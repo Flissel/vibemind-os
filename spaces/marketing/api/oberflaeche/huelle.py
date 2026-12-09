@@ -882,6 +882,13 @@ ul.marken-liste { list-style: none; padding: 0; margin: 0; display: flex; flex-d
 .marke-aktionen .anlegen button.leise { min-height: 32px; padding: 3px 12px; font-size: .85rem; color: var(--leise);
   border-color: var(--linie-leise); }
 .marke-aktionen .anlegen button.leise:hover { color: var(--text); border-color: var(--linie); }
+a.knopf.leise.gefahr { color: var(--schlecht); border-color: rgba(255,90,110,.35); }
+a.knopf.leise.gefahr:hover { color: var(--schlecht); border-color: var(--schlecht); }
+section.marke-loeschen { display: block; background: var(--flaeche); border: 1px solid var(--linie-leise);
+  border-radius: 14px; padding: 14px 18px; margin: 0 0 1rem; max-width: 72ch; }
+section.marke-loeschen > h2 { margin: 0 0 .6rem; }
+ul.loeschen-liste { margin: 4px 0 10px; padding-left: 18px; } ul.loeschen-liste li { margin: 2px 0; }
+.marke-loeschen .anlegen label { display: flex; flex-direction: column; gap: 6px; flex-basis: 100%; }
 """
 
 

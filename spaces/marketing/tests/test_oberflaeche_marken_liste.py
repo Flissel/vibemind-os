@@ -21,6 +21,8 @@ from spaces.marketing.api import oberflaeche
 from spaces.marketing.api.oberflaeche import assistent, daten, huelle, marke, marke_ansicht, marken_liste, sprache
 
 ECHT_MARKE, ECHT_MARKEN_ALLE = daten.marke, daten.marken_alle        # vor jeder Attrappe gemerkt
+ECHT_LOESCHEN = getattr(daten, "marke_loeschen", None)
+ECHT_VORSCHAU = getattr(daten, "marke_loeschen_vorschau", None)
 KEY = "test-ui-schluessel-marken-liste"
 H = {"Authorization": f"Bearer {KEY}"}
 SEITE = "/oberflaeche/marke"
@@ -68,7 +70,33 @@ def d(monkeypatch):
     monkeypatch.setattr(daten, "einrichtungen", lambda: [{"id": "gamma", "name": "Probe Bäckerei"}])
     monkeypatch.setattr(daten, "marke_neu", lambda n, w, v: gerufen["neu"].append((n, w, v)) or "delta")
     monkeypatch.setattr(daten, "einrichtung_abbrechen", lambda m, v: gerufen["abbr"].append(m))
+    # Loeschen (Task 6): Vorschau je Kennung aus gerufen["marken"], Loeschen nur gemerkt (nie echt)
+    gerufen.update({"vorschau": [], "loeschen": [], "zahlen": zahlen(), "sperre": {}, "loesch_fehler": None,
+                    "vorschau_fehler": None})
+
+    def _vorschau(mid):
+        gerufen["vorschau"].append(mid)
+        if gerufen["vorschau_fehler"] is not None:
+            raise gerufen["vorschau_fehler"]
+        eintrag = next((m for m in gerufen["marken"] if m["id"] == mid), None)
+        if eintrag is None:
+            raise daten.DatenFehler("abgelehnt", "Unbekannter Mandant")
+        return {"mandant": mid, "name": eintrag["name"], "aktiv": eintrag.get("aktiv") is True,
+                "zahlen": dict(gerufen["zahlen"]), "verteiler": False, "laeuft": False, **gerufen["sperre"]}
+
+    def _loeschen(mid, von):
+        gerufen["loeschen"].append((mid, von))
+        if gerufen["loesch_fehler"] is not None:
+            raise gerufen["loesch_fehler"]
+    monkeypatch.setattr(daten, "marke_loeschen_vorschau", _vorschau)
+    monkeypatch.setattr(daten, "marke_loeschen", _loeschen)
     return gerufen
+
+
+def zahlen(**mehr) -> dict:
+    """Zahlen der Loesch-Vorschau: 3 Newsletter, keine Reels und keine langen Videos, keine offenen Auftraege."""
+    return {"inhalte": 3, "plan": 2, "kampagnen": 1, "reels": 0, "folgen": 4, "lange_videos": 0, "vorlagen": 5,
+            "auftraege_offen": 0, **mehr}
 
 
 @pytest.fixture
@@ -202,7 +230,8 @@ def test_ruhende_marke_ohne_aktion_und_ohne_profil(c, d):
     assert r.status_code == 200
     zeile = _zeile(r.text, "ruhig")
     assert '<span class="chip">ruht</span>' in zeile and "Profil 0 von 21" in zeile
-    assert "<form" not in zeile and "<a " not in zeile
+    # seit Task 6 nur "Löschen" (Verweis auf die Bestaetigungsseite), sonst kein Weg
+    assert "<form" not in zeile and zeile.count("<a ") == 1 and ">Löschen</a>" in zeile
 
 
 def test_oeffnen_ist_firmenwechsel_formular(c, d):
@@ -354,3 +383,309 @@ def test_daten_marken_alle_nur_mit_kennung(monkeypatch):
 def test_texte_beider_sprachen():
     assert set(marken_liste.TEXTE["de"]) == set(marken_liste.TEXTE["en"])
     assert marken_liste in oberflaeche.MODULE_MIT_TEXTEN
+
+
+# --- Task 6: Marke loeschen mit Bestaetigungsseite ------------------------------------------------------------
+
+LOESCHEN = f"{SEITE}/loeschen"
+PFLICHT_SAETZE = ("Das lässt sich nicht zurückholen.",
+                  "Bild- und Videodateien bleiben auf dem Server liegen, gehören danach aber keiner Marke mehr.")
+
+
+def _bestaetigung(mid: str) -> str:
+    return f"{LISTE}&loeschen={mid}"
+
+
+def _main(text: str) -> str:
+    return text.split("<main>", 1)[1]
+
+
+def _verschwindet(text: str) -> str:
+    return text.split('<ul class="loeschen-liste">', 1)[1].split("</ul>", 1)[0]
+
+
+def test_jede_zeile_hat_loeschen_als_letzte_leise_aktion(c, d):
+    r = c.get(LISTE, headers=H)
+    for mid in ("alpha", "beta", "gamma", "delta"):
+        aktionen = _zeile(r.text, mid).split('<div class="marke-aktionen">', 1)[1]
+        verweis = f'<a class="knopf leise gefahr" href="/oberflaeche/marke?ansicht=alle&amp;loeschen={mid}">Löschen</a>'
+        assert aktionen.endswith(verweis + "</div>"), mid
+    assert d["loeschen"] == [] and d["vorschau"] == []                        # die Liste liest keine Vorschau
+    # Warnfarbe ruhig: im Marke-Block (dem letzten Block von STIL) mit var(--schlecht)
+    block = huelle.STIL.split("/* Marke (08.12.)", 1)[1]
+    assert "a.knopf.leise.gefahr {" in block and "var(--schlecht)" in block.split("a.knopf.leise.gefahr {", 1)[1]
+
+
+def test_loeschseite_zaehlt_auf(c, d):
+    r = c.get(_bestaetigung("beta"), headers=H)
+    assert r.status_code == 200
+    haupt = _main(r.text)
+    assert "<h2>Muster Werkstatt löschen</h2>" in haupt
+    liste = _verschwindet(haupt)
+    assert "<li>Newsletter und Entwürfe: 3</li>" in liste and "<li>Einträge im Kampagnenplan: 2</li>" in liste
+    assert "<li>Kampagnen: 1</li>" in liste and "<li>Podcast-Folgen: 4</li>" in liste
+    assert "<li>Vorlagen und Layouts: 5</li>" in liste
+    assert "Reels" not in liste and "Lange Videos" not in liste and "Aufträge" not in liste       # 0 entfaellt
+    assert "<li>Markenprofil und Verlauf mit dem Assistenten</li>" in liste                       # immer
+    for satz in PFLICHT_SAETZE:
+        assert satz in haupt, satz
+    form = haupt.split(f'<form method="post" action="{LOESCHEN}"', 1)[1].split("</form>", 1)[0]
+    assert f'name="csrf" value="{huelle.csrf_marke()}"' in form and 'name="id" value="beta"' in form
+    assert '<input type="text" name="name"' in form and "Muster Werkstatt" in form             # Aufforderung
+    assert '<button type="submit" class="gefahr">Endgültig löschen</button>' in form
+    assert 'value="Muster Werkstatt"' not in form                       # der erwartete Name reist nicht mit
+    assert '<a class="knopf leise" href="/oberflaeche/marke?ansicht=alle">Doch nicht</a>' in haupt
+    # statt der Liste: kein Formular "Neue Marke", keine Zeilen; die Reiter bleiben
+    assert 'id="neue-marke"' not in haupt and 'class="marken-liste"' not in haupt
+    assert ">Alle Marken (4)</a>" in _reiter(r.text)
+    # ein GET loescht nie
+    assert d["vorschau"] == ["beta"] and d["loeschen"] == []
+    # Reihenfolge: Liste und Saetze vor dem Formular
+    assert haupt.index("loeschen-liste") < haupt.index(PFLICHT_SAETZE[0]) < haupt.index(f'action="{LOESCHEN}"')
+
+
+def test_loeschseite_nennt_offene_auftraege(c, d):
+    d["zahlen"] = zahlen(auftraege_offen=2)
+    assert "<li>2 offene Aufträge werden geschlossen (nicht gelöscht)</li>" in \
+        _verschwindet(c.get(_bestaetigung("beta"), headers=H).text)
+    d["zahlen"] = zahlen(auftraege_offen=1)
+    assert "<li>1 offener Auftrag wird geschlossen (nicht gelöscht)</li>" in \
+        _verschwindet(c.get(_bestaetigung("beta"), headers=H).text)
+    d["zahlen"] = zahlen(auftraege_offen=0)
+    assert "Auftr" not in _verschwindet(c.get(_bestaetigung("beta"), headers=H).text)
+    d["zahlen"] = {n: w for n, w in zahlen().items() if n != "auftraege_offen"}     # fehlt der Schluessel: 0
+    r = c.get(_bestaetigung("beta"), headers=H)
+    assert r.status_code == 200 and "Auftr" not in _verschwindet(r.text) and f'action="{LOESCHEN}"' in r.text
+
+
+@pytest.mark.parametrize("feld", ["inhalte", "reels", "vorlagen"])
+@pytest.mark.parametrize("wert", [None, "drei", -1, True])
+def test_loeschseite_ohne_verlaessliche_zahl_ohne_formular(c, d, feld, wert):
+    """Eine fehlende oder unlesbare Zahl wird nie still zu 0: dann gibt es keine Loeschseite (fail closed)."""
+    d["zahlen"] = {**zahlen(), feld: wert} if wert is not None else {n: w for n, w in zahlen().items() if n != feld}
+    r = c.get(_bestaetigung("beta"), headers=H)
+    assert r.status_code == 503 and f'action="{LOESCHEN}"' not in r.text and "Traceback" not in r.text
+    assert d["loeschen"] == []
+
+
+@pytest.mark.parametrize("sperre, satz", [
+    ({"verteiler": True}, "Diese Marke hat noch einen Verteiler mit Empfängern."),
+    ({"laeuft": True}, "Für diese Marke läuft gerade noch Arbeit"),
+])
+def test_loeschseite_gesperrt_ohne_formular(c, d, sperre, satz):
+    d["sperre"] = sperre
+    r = c.get(_bestaetigung("beta"), headers=H)
+    assert r.status_code == 200
+    haupt = _main(r.text)
+    assert satz in haupt
+    assert f'action="{LOESCHEN}"' not in haupt and 'name="name"' not in haupt and "Endgültig löschen" not in haupt
+    # der Grund steht oben, vor der Aufzaehlung; der Rueckweg fuehrt in die Liste
+    assert haupt.index(satz) < haupt.index("loeschen-liste")
+    assert '<a href="/oberflaeche/marke?ansicht=alle">Zurück zu allen Marken</a>' in haupt
+    assert d["loeschen"] == []
+
+
+def test_loeschseite_bei_verteiler_ohne_formular(c, d):
+    d["sperre"] = {"verteiler": True}
+    haupt = _main(c.get(_bestaetigung("alpha"), headers=H).text)
+    assert "Verteiler" in haupt and f'action="{LOESCHEN}"' not in haupt
+
+
+def test_loeschseite_bei_laufendem_auftrag_ohne_formular(c, d):
+    d["sperre"] = {"laeuft": True, "verteiler": True}                       # beide Gruende stehen da
+    haupt = _main(c.get(_bestaetigung("gamma"), headers=H).text)
+    assert "läuft gerade noch Arbeit" in haupt and "Verteiler" in haupt and f'action="{LOESCHEN}"' not in haupt
+
+
+@pytest.mark.parametrize("mid", ["erfunden", "", "a%22%3E%3Cb%3E"])
+def test_loeschseite_unbekannte_kennung(c, d, mid):
+    r = c.get(_bestaetigung(mid), headers=H)
+    assert r.status_code == 200 and "Traceback" not in r.text
+    haupt = _main(r.text)
+    assert "Diese Marke gibt es nicht (mehr)." in haupt and f'action="{LOESCHEN}"' not in haupt
+    assert '<a href="/oberflaeche/marke?ansicht=alle">Zurück zu allen Marken</a>' in haupt
+    assert "<b>" not in haupt and d["loeschen"] == []
+    assert d["vorschau"] == ([] if mid == "" else [mid.replace("%22%3E%3Cb%3E", '"><b>')])
+
+
+def test_loeschseite_vorschau_nicht_lesbar(c, d):
+    d["vorschau_fehler"] = daten.DatenFehler("nicht_erreichbar")
+    r = c.get(_bestaetigung("beta"), headers=H)
+    assert r.status_code == 503 and f'action="{LOESCHEN}"' not in r.text and d["loeschen"] == []
+
+
+def test_loeschseite_maskiert(c, d):
+    d["marken"] = [{**marken()[1], "id": "beta", "name": '<script>x</script>"'}]
+    r = c.get(_bestaetigung("beta"), headers=H)
+    assert "<script>x" not in _main(r.text) and "&lt;script&gt;x&lt;/script&gt;&quot; löschen" in r.text
+    assert " style=" not in r.text
+
+
+def test_loeschseite_englisch(c, d):
+    c.cookies.set(sprache.COOKIE, "en")
+    d["zahlen"] = zahlen(auftraege_offen=2)
+    haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
+    assert "<h2>Delete Muster Werkstatt</h2>" in haupt and "Delete for good" in haupt and "Never mind" in haupt
+    assert "2 open tasks will be closed (not deleted)" in haupt and "This cannot be undone." in haupt
+    assert ">Delete</a>" in _zeile(c.get(LISTE, headers=H).text, "beta")
+
+
+@pytest.mark.parametrize("getippt", ["Muster Werkstatt", "  Muster   Werkstatt ", "Muster\tWerkstatt"])
+def test_loeschen_mit_richtigem_namen(c, d, getippt):
+    r = _post(c, LOESCHEN, {"id": "beta", "name": getippt})
+    assert r.status_code == 303 and r.headers["location"] == "/oberflaeche/marke?ansicht=alle&geloescht=1"
+    assert d["loeschen"] == [("beta", marke.VON)]
+    seite = c.get(r.headers["location"], headers=H).text
+    assert '<p class="erfolg">Die Marke ist gelöscht.</p>' in seite
+
+
+@pytest.mark.parametrize("getippt", ["muster werkstatt", "MUSTER WERKSTATT", "Muster", "", "   ",
+                                     "Beispiel Blumenladen", "beta", "Muster Werkstatt."])
+def test_loeschen_falscher_name_loescht_nicht(c, d, getippt):
+    r = _post(c, LOESCHEN, {"id": "beta", "name": getippt})
+    assert r.status_code == 422 and "Der getippte Name passt nicht zur Marke. Gelöscht wurde nichts." in r.text
+    assert d["loeschen"] == []
+
+
+def test_loeschen_ohne_namensfeld_loescht_nicht(c, d):
+    assert _post(c, LOESCHEN, {"id": "beta"}).status_code == 422 and d["loeschen"] == []
+
+
+@pytest.mark.parametrize("mid", ["erfunden", "", "BETA"])
+def test_loeschen_fremde_kennung_loescht_nicht(c, d, mid):
+    r = _post(c, LOESCHEN, {"id": mid, "name": "Muster Werkstatt"})
+    assert r.status_code == 422 and "Diese Marke gibt es nicht (mehr)." in r.text
+    assert d["loeschen"] == []
+
+
+def test_loeschen_liest_den_namen_frisch(c, d):
+    """Zwischen Seite und Klick umbenannt: der alte Name loescht nicht, der neue schon; geloescht: unbekannt."""
+    c.get(_bestaetigung("beta"), headers=H)
+    d["marken"] = [{**marken()[0]}, {**marken()[1], "name": "Muster Werkstatt Neu"}]
+    assert _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"}).status_code == 422
+    assert d["loeschen"] == []
+    d["marken"] = [marken()[0]]
+    r = _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"})
+    assert r.status_code == 422 and "gibt es nicht (mehr)" in r.text and d["loeschen"] == []
+
+
+def test_loeschen_ohne_csrf_403(c, d):
+    assert _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"}, csrf=False).status_code == 403
+    assert _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt", "csrf": "falsch"}, csrf=False
+                 ).status_code == 403
+    assert d["loeschen"] == []
+
+
+def test_loeschen_ohne_schluessel_401(c, d):
+    r = c.post(LOESCHEN, data={"id": "beta", "name": "Muster Werkstatt", "csrf": huelle.csrf_marke()},
+               follow_redirects=False)
+    assert r.status_code == 401 and d["loeschen"] == []
+    # auch die Bestaetigungsseite braucht den Schluessel
+    assert c.get(_bestaetigung("beta")).status_code == 401 and d["vorschau"] == []
+
+
+def test_loeschen_nur_per_post(c, d):
+    assert c.get(LOESCHEN, headers=H).status_code == 405 and d["loeschen"] == []
+
+
+def test_ablehnung_der_db_wird_satz(c, d):
+    d["loesch_fehler"] = daten.DatenFehler("abgelehnt", "Marke versendet noch an <b>Empfänger</b>")
+    r = _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"})
+    assert r.status_code == 422
+    assert "Grund: Marke versendet noch an &lt;b&gt;Empfänger&lt;/b&gt;" in r.text and "<b>Empf" not in r.text
+    assert "gelöscht." not in r.text and "location" not in r.headers
+    assert d["loeschen"] == [("beta", marke.VON)]
+
+
+@pytest.mark.parametrize("art, status", [("nicht_erreichbar", 503), ("nicht_verbunden", 503)])
+def test_loeschen_fehler_wird_fehlerseite(c, d, art, status):
+    d["loesch_fehler"] = daten.DatenFehler(art)
+    r = _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"})
+    assert r.status_code == status and "location" not in r.headers and "Traceback" not in r.text
+
+
+def test_loeschen_liste_nicht_lesbar_loescht_nicht(c, d, monkeypatch):
+    def _weg():
+        raise daten.DatenFehler("nicht_erreichbar")
+    monkeypatch.setattr(daten, "marken_alle", _weg)
+    assert _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"}).status_code == 503
+    assert d["loeschen"] == []
+
+
+@pytest.mark.parametrize("mid, name", [("gamma", "Probe Bäckerei"), ("delta", "Muster Laden")])
+def test_marke_in_einrichtung_und_abgebrochene_loeschbar(c, d, mid, name):
+    assert f'action="{LOESCHEN}"' in c.get(_bestaetigung(mid), headers=H).text
+    assert _post(c, LOESCHEN, {"id": mid, "name": name}).status_code == 303 and d["loeschen"] == [(mid, marke.VON)]
+
+
+def test_aktive_marke_loeschbar(c, d):
+    assert f'action="{LOESCHEN}"' in c.get(_bestaetigung("beta"), headers=H).text
+    r = _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"})
+    assert r.status_code == 303 and d["loeschen"] == [("beta", marke.VON)]
+    # nicht die gewaehlte Firma: das Cookie bleibt unberuehrt
+    assert huelle.COOKIE_FIRMA not in r.headers.get("set-cookie", "")
+
+
+def test_gewaehlte_marke_geloescht_seite_laedt_weiter(c, d, monkeypatch):
+    c.cookies.set(huelle.COOKIE_FIRMA, "alpha")
+    r = _post(c, LOESCHEN, {"id": "alpha", "name": "Beispiel Blumenladen"})
+    assert r.status_code == 303 and d["loeschen"] == [("alpha", marke.VON)]
+    keks = r.headers["set-cookie"]
+    assert keks.startswith(f'{huelle.COOKIE_FIRMA}=""') and "Max-Age=0" in keks and "Path=/oberflaeche" in keks
+    # die API kennt alpha nicht mehr; auch ein stehengebliebenes Cookie fuehrt auf die naechste aktive Firma
+    monkeypatch.setattr(daten, "firmen", lambda: FIRMEN[1:])
+    d["marken"] = marken()[1:]
+    c.cookies.set(huelle.COOKIE_FIRMA, "alpha")
+    d["marke"].clear()
+    seite = c.get(SEITE, headers=H)
+    assert seite.status_code == 200 and d["marke"] == ["beta"]
+    liste = c.get(r.headers["location"], headers=H)
+    assert liste.status_code == 200 and 'id="marke-alpha"' not in liste.text
+    assert '<span class="chip akzent">gewählt</span>' in _zeile(liste.text, "beta")
+
+
+def test_kein_markenname_im_log(c, d, caplog):
+    caplog.set_level("DEBUG")
+    c.get(_bestaetigung("beta"), headers=H)
+    _post(c, LOESCHEN, {"id": "beta", "name": "Muster"})
+    d["loesch_fehler"] = daten.DatenFehler("abgelehnt", "Grund")
+    _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"})
+    d["loesch_fehler"] = None
+    _post(c, LOESCHEN, {"id": "beta", "name": "Muster Werkstatt"})
+    assert "Muster Werkstatt" not in caplog.text and "Muster" not in caplog.text
+
+
+def test_daten_marke_loeschen_bestaetigt_mit_kennung(monkeypatch):
+    from spaces.marketing.api import marke as api_marke
+    gesehen = []
+
+    def _loeschen(payload, x_pult_key=None):
+        gesehen.append(payload)
+        return {"ok": True, "geloescht": {}}
+    monkeypatch.setattr(api_marke, "marke_loeschen", _loeschen)
+    assert ECHT_LOESCHEN("beta", marke.VON) is None
+    assert gesehen == [{"mandant": "beta", "bestaetigung": "beta", "von": marke.VON}]
+    # eine Antwort ohne ok ist kein Erfolg
+    monkeypatch.setattr(api_marke, "marke_loeschen", lambda payload, x_pult_key=None: {"ok": False})
+    with pytest.raises(daten.DatenFehler):
+        ECHT_LOESCHEN("beta", marke.VON)
+
+    def _abgelehnt(payload, x_pult_key=None):
+        from fastapi import HTTPException
+        raise HTTPException(422, "Marke hat noch einen Verteiler")
+    monkeypatch.setattr(api_marke, "marke_loeschen", _abgelehnt)
+    with pytest.raises(daten.DatenFehler) as f:
+        ECHT_LOESCHEN("beta", marke.VON)
+    assert f.value.art == "abgelehnt" and f.value.grund == "Marke hat noch einen Verteiler"
+
+
+def test_daten_marke_loeschen_vorschau_reicht_kennung_durch(monkeypatch):
+    from spaces.marketing.api import marke as api_marke
+    antwort = {"mandant": "beta", "name": "Muster Werkstatt", "zahlen": zahlen(), "verteiler": False,
+               "laeuft": False}
+    monkeypatch.setattr(api_marke, "marke_loeschen_vorschau",
+                        lambda mandant=None, x_pult_key=None: {**antwort, "mandant": mandant})
+    assert ECHT_VORSCHAU("beta") == antwort
+    monkeypatch.setattr(api_marke, "marke_loeschen_vorschau", lambda mandant=None, x_pult_key=None: "kaputt")
+    with pytest.raises(daten.DatenFehler):
+        ECHT_VORSCHAU("beta")
