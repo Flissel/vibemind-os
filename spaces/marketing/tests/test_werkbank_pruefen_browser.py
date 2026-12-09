@@ -408,11 +408,13 @@ def test_video_nicht_hoeher_als_fenster_bei_2560(lauf, seite):
     assert seite.locator(".pruefen .spieler video").bounding_box()["height"] <= 1440
 
 
-def test_szenentitel_hoechstens_zwei_zeilen(lauf, seite):
-    """Ein Szenentitel mit 160 Zeichen (die Grenze der Seite) bricht hoechstens auf zwei Zeilen um."""
+def test_szenentitel_hoechstens_zwei_zeilen(lauf, seite, monkeypatch):
+    """Ein Szenentitel mit 160 Zeichen (die Grenze der Seite) bricht hoechstens auf zwei Zeilen um. Der Probezustand
+    gilt fuer das ganze Modul: monkeypatch stellt den alten Titel nach dem Test wieder her."""
     probe = lauf["app"].state.probe
     with probe.sperre:
-        probe.werke[probelauf.FERTIG]["werk"]["szenen"][0]["kurz"] = ("Der Ansatz braucht Mehl und Wasser " * 5)[:160]
+        szene = probe.werke[probelauf.FERTIG]["werk"]["szenen"][0]
+        monkeypatch.setitem(szene, "kurz", ("Der Ansatz braucht Mehl und Wasser " * 5)[:160])
     seite.set_viewport_size({"width": 1400, "height": 900})
     _oeffnen(seite, lauf["url"]["fertig"])
     knopf = seite.locator(".pruefen button.sprung").first
