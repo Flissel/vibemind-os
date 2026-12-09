@@ -20,7 +20,7 @@ import pytest
 from spaces.marketing.chat import arbeiter_api
 from spaces.marketing.chat.arbeiter_api import ApiFehler, BittenApi
 from spaces.marketing.claw import chat_werkzeuge
-from spaces.marketing.chat.bereiche import BEREICHE
+from spaces.marketing.chat.bereiche import BEREICHE, MARKE_HINWEIS
 from spaces.marketing.claw.chat_werkzeuge import SERVER, UEBERGEBEN, gebunden, namen, werkzeuge
 
 WURZEL = Path(__file__).resolve().parents[4]
@@ -255,6 +255,22 @@ def test_uebergeben_ruft_die_api_mit_der_bitte():
     kaputt = FalscheApi(OSError(f"Netz weg {SCHLUESSEL}"))
     ueb = {f.__name__: f for f in werkzeuge("alpha", "allgemein", BITTE_ID, "leiste", kaputt)}[UEBERGEBEN]
     assert ueb(bereich="plan", bitte="x") == {"ok": False, "fehler": KEINE_ANTWORT}
+
+
+@pytest.mark.parametrize("eigener", sorted(n for n, b in BEREICHE.items() if b.platz != "marke"))
+def test_uebergeben_nennt_die_marke_nicht_als_ziel(eigener):
+    """Eine Uebergabe an die Marke kaeme beim Marken-Arbeiter als Worte des Betreibers an (Stufe 1: gesperrt).
+    Die Beschreibung nennt sie nicht als Ziel und sagt dem Modell, was der Betreiber stattdessen tut."""
+    ueb = {f.__name__: f for f in werkzeuge("alpha", eigener, BITTE_ID, "leiste", FalscheApi())}[UEBERGEBEN]
+    ziele = ueb.__doc__.split("bereich: einer von ", 1)[1].split(".\n", 1)[0]
+    for name, b in BEREICHE.items():
+        if b.platz == "marke":
+            assert f"{name} (" not in ziele, name
+        elif name not in ("allgemein", eigener):
+            assert f"{name} ({b.titel['de']})" in ziele, name
+    assert MARKE_HINWEIS in ueb.__doc__
+    assert MARKE_HINWEIS == ("Wünsche zur Marke sagt der Betreiber auf der Markenseite selbst; dorthin übergibst "
+                             "du nichts.")
 
 
 # ─── main ───────────────────────────────────────────────────────────────

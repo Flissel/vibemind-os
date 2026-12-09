@@ -65,11 +65,12 @@ def annehmen(anlegen: Callable[[dict], dict], firma: str, bezug: object, nachric
 def uebergeben(anlegen: Callable[[dict], dict], eltern: dict, bereich: str, bitte: str) -> str:
     """Laufende Bitte `eltern` (id, bereich, quelle, fremdtext, mandant) gibt einen Wunsch an `bereich` weiter.
 
-    Nie an `allgemein`, nie an den eigenen Bereich, nie aus einer Runde, die selbst eine Uebergabe ist. Die
-    Zielrunde erbt Firma und `fremdtext` und bekommt als Bezug nur den Bereich.
+    Nie an `allgemein`, nie an den eigenen Bereich, nie an einen Bereich mit platz "marke" (Stufe 1: dort gilt die
+    Nachricht als Worte des Betreibers, siehe bereiche.MARKE_HINWEIS), nie aus einer Runde, die selbst eine
+    Uebergabe ist. Die Zielrunde erbt Firma und `fremdtext` und bekommt als Bezug nur den Bereich.
     """
     if not isinstance(bereich, str) or bereich not in BEREICHE or bereich == "allgemein" \
-            or bereich == eltern.get("bereich"):
+            or bereich == eltern.get("bereich") or BEREICHE[bereich].platz == "marke":
         raise Abgelehnt("f_ziel")
     if eltern.get("quelle") == "uebergabe":
         raise Abgelehnt("f_weiter")

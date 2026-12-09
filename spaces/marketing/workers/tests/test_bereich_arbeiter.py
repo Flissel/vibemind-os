@@ -91,11 +91,21 @@ def test_auftrag_nennt_regeln_bereich_bezug_und_ziele():
     i_ort = system.index(bereiche.ort({"bereich": "plan", "titel": "Mai 2027"}, "de"))
     assert i_regeln < i_hinweis < i_ort
     assert "2027-05" in system[i_ort:]
+    ziele = system[i_ort:]
     for b in bereiche.BEREICHE.values():
-        assert b.name in system and b.titel["de"] in system and b.hinweis in system
-        assert system.index(b.hinweis, i_ort) > i_ort
+        if b.platz == "marke":
+            # Stufe 1: keine Uebergabe an die Marke (dort gilt eine Nachricht als Worte des Betreibers)
+            assert f"- {b.name} (" not in ziele and b.hinweis not in ziele, b.name
+            continue
+        assert f"- {b.name} ({b.titel['de']}): {b.hinweis}" in ziele, b.name
+    assert bereiche.MARKE_HINWEIS in ziele
     assert UEBERGABE_SATZ not in system
     assert nachrichten == [{"role": "user", "content": GEHEIM}]
+
+
+def test_regeln_bleiben_wortgleich():
+    """Die sieben festen Regeln sind Teil der Abnahme und bleiben Wort fuer Wort."""
+    assert len(ba.REGELN) == 7 and ba.REGELN == REGELN
 
 
 def test_uebergabe_runde_ohne_ziele():

@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from spaces.marketing.chat import verteiler
+from spaces.marketing.chat.bereiche import BEREICHE
 from spaces.marketing.chat.verteiler import NACHRICHT_MAX, Abgelehnt
 
 UUID_A = "0b6c3f1e-9a4d-4c2e-8f10-1a2b3c4d5e6f"
@@ -131,11 +132,28 @@ def test_uebergeben_vererbt_fremdtext():
     assert anlegen.zeilen[0]["fremdtext"] is True
 
 
-def test_uebergeben_an_die_marke_wartet_auf_den_marken_assistenten():
+MARKEN_PLAETZE = sorted(n for n, b in BEREICHE.items() if b.platz == "marke")
+
+
+@pytest.mark.parametrize("ziel", MARKEN_PLAETZE)
+@pytest.mark.parametrize("eltern", [_eltern(), _eltern(bereich="plan"), _eltern(bereich="newsletter", fremdtext=True)])
+def test_uebergeben_nie_an_die_marke(eltern, ziel):
+    """Der Marken-Arbeiter haelt eine Nachricht fuer die Worte des Betreibers (Rechtsangaben woertlich). Eine
+    Uebergabe ist Text des Modells: sie darf dort nie ankommen (Stufe 1)."""
     anlegen = Anlegen()
-    verteiler.uebergeben(anlegen, _eltern(bereich="plan"), "marke", "Farbe pruefen")
-    assert anlegen.zeilen[0]["ziel"] == "marke"
-    assert anlegen.zeilen[0]["mandant"] == "alpha"
+    with pytest.raises(Abgelehnt) as fehler:
+        verteiler.uebergeben(anlegen, eltern, ziel, "Farbe pruefen")
+    assert fehler.value.grund == "f_ziel"
+    assert anlegen.zeilen == []
+
+
+def test_bitte_auf_der_markenseite_geht_weiter_an_die_marke():
+    assert MARKEN_PLAETZE == ["marke"]
+    for quelle in ("leiste", "sprache"):
+        anlegen = Anlegen()
+        verteiler.annehmen(anlegen, "alpha", {"bereich": "marke"}, "Neue Farben", quelle=quelle)
+        assert anlegen.zeilen[0]["ziel"] == "marke" and anlegen.zeilen[0]["quelle"] == quelle
+        assert anlegen.zeilen[0]["eltern"] is None
 
 
 @pytest.mark.parametrize("eltern, ziel, grund", [

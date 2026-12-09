@@ -328,14 +328,14 @@ def test_uebergeben_nimmt_die_firma_aus_der_zeile(umg):
     assert """'{"bereich": "plan"}'::jsonb""" in anlegen
 
 
-def test_uebergeben_vererbt_fremdtext_und_reicht_an_die_marke(umg):
+def test_uebergeben_vererbt_fremdtext(umg):
     f, c = umg
     f.antworten += [[{**ZEILE, "fremdtext": True}],
-                    [{"b": {"id": NEU, "status": "fertig", "weitergereicht": f"marke:{NEU}"}}]]
+                    [{"b": {"id": NEU, "status": "offen", "weitergereicht": None}}]]
     r = c.post(f"/api/chat/arbeiter/bitten/{BID}/uebergeben", headers=HB,
-               json={"bereich": "marke", "bitte": "Mach die Farben waermer"})
-    assert r.status_code == 200 and r.json() == {"kennung": f"marke:{NEU}"}
-    assert f.sql[1].endswith(", 'marke', TRUE) AS b")
+               json={"bereich": "newsletter", "bitte": "Mach den Entwurf kuerzer"})
+    assert r.status_code == 200 and r.json() == {"kennung": f"bitte:{NEU}"}
+    assert f.sql[1].endswith(", '', TRUE) AS b")
 
 
 @pytest.mark.parametrize("zeile", [
@@ -360,6 +360,9 @@ def test_uebergeben_unbekannte_bitte_404(umg):
     (ZEILE, {"bereich": "allgemein", "bitte": "x"}, "Dorthin kann diese Runde nicht übergeben"),
     ({**ZEILE, "bereich": "plan"}, {"bereich": "plan", "bitte": "x"}, "Dorthin kann diese Runde nicht übergeben"),
     (ZEILE, {"bereich": "gibtsnicht", "bitte": "x"}, "Dorthin kann diese Runde nicht übergeben"),
+    # Stufe 1: nie an die Marke (der Marken-Arbeiter hielte den Text des Modells fuer die Worte des Betreibers)
+    (ZEILE, {"bereich": "marke", "bitte": "Mach die Farben waermer"}, "Dorthin kann diese Runde nicht übergeben"),
+    ({**ZEILE, "fremdtext": True}, {"bereich": "marke", "bitte": "x"}, "Dorthin kann diese Runde nicht übergeben"),
     ({**ZEILE, "quelle": "uebergabe"}, {"bereich": "plan", "bitte": "x"}, "Aus einer Übergabe wird nicht weiter"),
     (ZEILE, {"bereich": "plan", "bitte": "   "}, "Ohne Text gibt es keine Übergabe"),
     (ZEILE, {"bereich": "plan", "bitte": "/befehl"}, "Befehle mit / gibt es bei einer Übergabe nicht"),

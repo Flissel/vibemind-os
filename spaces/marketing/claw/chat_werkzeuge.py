@@ -28,7 +28,7 @@ if str(PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(PKG_ROOT))
 
 from spaces.marketing.chat.arbeiter_api import ApiFehler, BittenApi  # noqa: E402
-from spaces.marketing.chat.bereiche import BEREICHE, SPERRLISTE, satz, titel  # noqa: E402
+from spaces.marketing.chat.bereiche import BEREICHE, MARKE_HINWEIS, SPERRLISTE, satz, titel  # noqa: E402
 from spaces.marketing.workers.bild_worker import umgebung_laden  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -159,7 +159,8 @@ def namen(bereich: str, quelle: str = "leiste") -> tuple[str, ...]:
 
 def _uebergeben_bauen(eigener: str, bitte_id: str, api) -> Callable:
     """`uebergeben` fuer die Runde der Bitte `bitte_id` im Bereich `eigener`; die Regeln prueft die API."""
-    ziele = [b for b in BEREICHE.values() if b.name not in ("allgemein", eigener)]
+    # keine Ziele mit platz "marke" (Stufe 1, MARKE_HINWEIS); der Verteiler lehnt sie ohnehin ab
+    ziele = [b for b in BEREICHE.values() if b.name not in ("allgemein", eigener) and b.platz != "marke"]
 
     def uebergeben(bereich: str, bitte: str) -> dict:
         try:
@@ -180,7 +181,8 @@ def _uebergeben_bauen(eigener: str, bitte_id: str, api) -> Callable:
         "den der Betreiber auf der Seite des Bereichs annimmt.\n"
         "Nutze das höchstens einmal je Antwort.\n"
         "bereich: einer von " + ", ".join(f"{b.name} ({b.titel['de']})" for b in ziele) + ".\n"
-        "bitte: der Wunsch in ganzen Sätzen, so dass er ohne diese Unterhaltung verständlich ist.")
+        "bitte: der Wunsch in ganzen Sätzen, so dass er ohne diese Unterhaltung verständlich ist.\n"
+        + MARKE_HINWEIS)
     return uebergeben
 
 

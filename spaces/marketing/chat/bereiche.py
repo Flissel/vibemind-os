@@ -21,6 +21,10 @@ TITEL_MAX = 80
 BEZUG_MAX_BYTES = 2048
 SPERRLISTE = frozenset({"reel_beauftragen", "podcast_beauftragen", "newsletter_bild_beauftragen",
                         "versand_beauftragen", "kampagne_pruefen"})
+# Stufe 1: keine Uebergabe an einen Bereich mit platz "marke". Der Marken-Arbeiter haelt jede Nachricht fuer die
+# Worte des Betreibers (Rechtsangaben uebernimmt er woertlich), eine Uebergabe ist aber Text des Modells. Den Satz
+# lesen das Modell (Beschreibung von `uebergeben`) und der Auftrag des Arbeiters.
+MARKE_HINWEIS = "Wünsche zur Marke sagt der Betreiber auf der Markenseite selbst; dorthin übergibst du nichts."
 
 _MONAT = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
