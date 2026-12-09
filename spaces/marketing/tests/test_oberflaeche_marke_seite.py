@@ -284,6 +284,24 @@ def test_einrichtung_zeigt_die_neue_ansicht(c, d, monkeypatch):
     assert r.status_code == 200 and 'class="markenblatt"' in r.text and r.text.count('class="gruppe"') == 4
 
 
+def test_reiter_zahl_auf_dem_profil(c, d, monkeypatch):
+    """Der Reiter "Diese Marke" liest bei jedem Aufruf die Liste aller Marken (Zahl am Reiter "Alle Marken"). Die
+    Attrappe aus conftest liefert eine leere Liste, eigene Attrappen gewinnen; ein Lesefehler kostet nur die Zahl."""
+    def _reiter(text: str) -> str:
+        return text.split('<nav class="reiter"', 1)[1].split("</nav>", 1)[0]
+    r = c.get(SEITE, headers=H)
+    assert r.status_code == 200 and ">Alle Marken (0)</a>" in _reiter(r.text)
+    monkeypatch.setattr(daten, "marken_alle", lambda: [{"id": "alpha", "name": "Alpha GmbH", "aktiv": True},
+                                                       {"id": "beta", "name": "Beispiel Werkstatt", "aktiv": False}])
+    assert ">Alle Marken (2)</a>" in _reiter(c.get(SEITE, headers=H).text)
+
+    def _weg():
+        raise daten.DatenFehler("nicht_erreichbar")
+    monkeypatch.setattr(daten, "marken_alle", _weg)
+    r = c.get(SEITE, headers=H)
+    assert r.status_code == 200 and ">Alle Marken</a>" in _reiter(r.text) and r.text.count('class="gruppe"') == 4
+
+
 def test_texte_beider_sprachen():
     assert set(marke_ansicht.TEXTE["de"]) == set(marke_ansicht.TEXTE["en"])
     assert marke_ansicht in oberflaeche.MODULE_MIT_TEXTEN

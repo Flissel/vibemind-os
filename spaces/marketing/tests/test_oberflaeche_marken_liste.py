@@ -373,6 +373,7 @@ def test_liste_liest_einmal_je_seite(c, d):
 
 def test_daten_marken_alle_nur_mit_kennung(monkeypatch):
     from spaces.marketing.api import marke as api_marke
+    monkeypatch.setattr(daten, "marken_alle", ECHT_MARKEN_ALLE)          # die echte Funktion statt der conftest-Attrappe
     monkeypatch.setattr(api_marke, "marken_uebersicht", lambda x_pult_key=None: {"marken": [
         {"id": "alpha", "name": "Beispiel Blumenladen"}, {"id": 7}, "kaputt", {"name": "ohne"}]})
     assert daten.marken_alle() == [{"id": "alpha", "name": "Beispiel Blumenladen"}]
