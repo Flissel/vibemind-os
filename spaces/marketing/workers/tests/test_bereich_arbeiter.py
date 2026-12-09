@@ -95,12 +95,14 @@ def test_auftrag_nennt_regeln_bereich_bezug_und_ziele():
     assert "2027-05" in system[i_ort:]
     ziele = system[i_ort:]
     for b in bereiche.BEREICHE.values():
-        if b.platz == "marke":
-            # Stufe 1: keine Uebergabe an die Marke (dort gilt eine Nachricht als Worte des Betreibers)
+        if b.platz == "marke" or not b.uebergabe:
+            # Stufe 1: keine Uebergabe an die Marke (dort gilt eine Nachricht als Worte des Betreibers); der
+            # Merkzettel nimmt keine Uebergabe (uebergabe=False, dorthin schlaegt merkzettel_vorschlagen vor)
             assert f"- {b.name} (" not in ziele and b.hinweis not in ziele, b.name
             continue
         assert f"- {b.name} ({b.titel['de']}): {b.hinweis}" in ziele, b.name
     assert bereiche.MARKE_HINWEIS in ziele
+    assert "- merkzettel (" not in ziele
     assert UEBERGABE_SATZ not in system
     assert nachrichten == [{"role": "user", "content": GEHEIM}]
 

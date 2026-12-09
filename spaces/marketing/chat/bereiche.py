@@ -3,6 +3,7 @@
 Ein Bereich ist ein Teil der Oberflaeche (Plan, Marke, Newsletter, ...). Er meldet seine Werkzeuge an: `werkzeuge`
 gibt es nur auf seinen Seiten, `fest` (Lese-Werkzeuge) auf jeder Seite. Jedes Werkzeug hat einen Parameter
 `firma`, den der Werkzeug-Server fest bindet; kein Werkzeug bestellt, versendet, nimmt ab oder loescht.
+Ein Bereich mit `uebergabe=False` (der Merkzettel) ist kein Ziel von `uebergeben`.
 
 Rein: kein Netz, keine Datenbank. `chat.werkzeuge` laedt `claw.werkzeuge` erst beim Aufruf.
 """
@@ -14,7 +15,10 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from spaces.marketing.chat.werkzeuge import marke_lesen, plan_lesen, plan_vorschlagen
+from spaces.marketing.chat.werkzeuge import (entwurf_lesen, folge_lesen, kampagne_lesen, kampagnen_lesen, marke_lesen,
+                                             merkzettel_lesen, newsletter_lesen, plan_lesen, plan_vorschlagen,
+                                             podcast_lesen, reel_lesen, reels_lesen, video_lesen, videos_lesen,
+                                             wartet_auf_dich)
 
 STUECKE = ("monat", "kampagne", "inhalt", "video", "folge", "werk")
 TITEL_MAX = 80
@@ -45,6 +49,7 @@ class Bereich:
     hinweis: str = ""                              # fuer den Auftrag an das Modell: wofuer der Bereich da ist
     dateien: tuple = ()                            # Dateiarten, die der Bereich annimmt (ab Stufe 2)
     seite: Callable[[dict], str] | None = None     # Adresse der Seite zu einem Bezug
+    uebergabe: bool = True                         # Ziel von `uebergeben`?
 
 
 def _feste_seite(pfad: str) -> Callable[[dict], str]:
@@ -61,6 +66,9 @@ def _plan_seite(bezug: dict) -> str:
 BEREICHE: dict[str, Bereich] = {b.name: b for b in (
     Bereich(
         name="allgemein", titel={"de": "Marketing", "en": "Marketing"},
+        # der Projektleiter liest von jeder Seite aus alle Bereiche (fester_satz)
+        fest=(kampagnen_lesen, kampagne_lesen, newsletter_lesen, entwurf_lesen, reels_lesen, reel_lesen,
+              podcast_lesen, folge_lesen, videos_lesen, video_lesen, wartet_auf_dich, merkzettel_lesen),
         hinweis="Hier geht es um allgemeine Fragen zum Marketing der Firma, ohne eine bestimmte Seite. "
                 "Einen Vorschlag legst du hier nicht selbst an, sondern übergibst den Wunsch an den passenden "
                 "Bereich."),
@@ -98,6 +106,11 @@ BEREICHE: dict[str, Bereich] = {b.name: b for b in (
         hinweis="Hier geht es um lange Videos aus der Werkbank. "
                 "Ein Vorschlag ist hier ein Thema, eine Gliederung oder eine Szene, die erst nach einem Ja auf der "
                 "Werkbankseite umgesetzt wird."),
+    Bereich(
+        name="merkzettel", titel={"de": "Merkzettel", "en": "Notes"}, uebergabe=False,
+        seite=_feste_seite("/oberflaeche/merkzettel"),
+        hinweis="Der Merkzettel hält Vorlieben und feste Absprachen der Firma fest. Vorschläge des Assistenten "
+                "gelten erst, wenn der Betreiber sie annimmt."),
 )}
 
 

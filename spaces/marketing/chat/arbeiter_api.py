@@ -27,6 +27,12 @@ class BittenApi:
         koerper = json.dumps(daten).encode("utf-8") if daten is not None else b""
         req = urllib.request.Request(self.basis + self.PFAD + pfad, data=koerper, method="POST",
                                      headers={"Content-Type": "application/json"})
+        return self._senden(req)
+
+    def _get(self, pfad: str) -> dict:
+        return self._senden(urllib.request.Request(self.basis + self.PFAD + pfad, method="GET"))
+
+    def _senden(self, req: urllib.request.Request) -> dict:
         req.add_unredirected_header("X-Bild-Key", self.schluessel)
         try:
             with urllib.request.urlopen(req, timeout=60, context=self.tls) as r:
@@ -54,6 +60,20 @@ class BittenApi:
     def uebergeben(self, bid, bereich: str, bitte: str) -> str:
         """Kennung der Zielrunde; eine Ablehnung ist ApiFehler 422 mit dem Grund."""
         return str(self._post(f"/{self._bid(bid)}/uebergeben", {"bereich": bereich, "bitte": bitte})["kennung"])
+
+    def schreibt(self, bid) -> None:
+        """Meldet vor einem Schreiben die Bitte als schreibend; gestoppt oder abgelaufen ist ApiFehler 409."""
+        self._post(f"/{self._bid(bid)}/schreibt")
+
+    def merkzettel(self, bid, text: str) -> str:
+        """Merkzettel-Vorschlag fuer die Firma der Bitte; id des Eintrags. Gestoppt oder abgelaufen ist ApiFehler 409,
+        zu lang oder voll ApiFehler 422 mit dem Grund."""
+        return str(self._post(f"/{self._bid(bid)}/merkzettel", {"text": text})["id"])
+
+    def merkzettel_lesen(self, bid) -> list[str]:
+        """Die geltenden Texte des Merkzettels der Firma der Bitte (ohne Vorschlaege)."""
+        gilt = self._get(f"/{self._bid(bid)}/merkzettel").get("gilt")
+        return [t for t in gilt if isinstance(t, str)] if isinstance(gilt, list) else []
 
     def fertig(self, bid, daten: dict) -> str:
         """daten: {"antwort", "hinweise", "fremdtext"}."""

@@ -34,12 +34,24 @@ def _probe(firma: str, tage: int = 30) -> dict:
     return {"ok": True, "firma": firma, "tage": tage}
 
 
-class FalscheApi:
-    """Steht fuer BittenApi; merkt sich jeden Aufruf."""
+MERKZETTEL_ID = "00000000-0000-4000-8000-000000000009"
 
-    def __init__(self, uebergeben_fehler: Exception | None = None):
+
+class FalscheApi:
+    """Steht fuer BittenApi; merkt sich jeden Aufruf. `schreibt_wirft` steht fuer einen Stopp des Betreibers oder
+    eine abgelaufene Vergabe (die Route antwortet dann 409)."""
+
+    def __init__(self, uebergeben_fehler: Exception | None = None, merkzettel_fehler: Exception | None = None):
         self.aufrufe: list[tuple] = []
         self.uebergeben_fehler = uebergeben_fehler
+        self.merkzettel_fehler = merkzettel_fehler
+        self.schreibt_wirft = False
+        self.plan_aufrufe = 0
+
+    def schreibt(self, bid) -> None:
+        self.aufrufe.append(("schreibt", bid))
+        if self.schreibt_wirft:
+            raise ApiFehler(409, "Bitte ist gestoppt")
 
     def angelegt(self, bid, eintrag: dict) -> int:
         self.aufrufe.append(("angelegt", bid, eintrag))
@@ -50,6 +62,28 @@ class FalscheApi:
         if self.uebergeben_fehler is not None:
             raise self.uebergeben_fehler
         return "bitte:00000000-0000-4000-8000-000000000002"
+
+    def merkzettel(self, bid, text: str) -> str:
+        self.aufrufe.append(("merkzettel", bid, text))
+        if self.merkzettel_fehler is not None:
+            raise self.merkzettel_fehler
+        return MERKZETTEL_ID
+
+
+@pytest.fixture
+def fake_api(monkeypatch) -> FalscheApi:
+    """FalscheApi; dazu zaehlt sie die Aufrufe von claw.werkzeuge.plan_vorschlagen (kein Netz)."""
+    from spaces.marketing.claw import werkzeuge as claw
+
+    api = FalscheApi()
+
+    def plan_vorschlagen(**kw) -> dict:
+        api.plan_aufrufe += 1
+        api.aufrufe.append(("plan_vorschlagen", kw.get("firma")))
+        return {"ok": True, "id": "p1"}
+
+    monkeypatch.setattr(claw, "plan_vorschlagen", plan_vorschlagen)
+    return api
 
 
 # ─── gebunden ───────────────────────────────────────────────────────────
@@ -126,9 +160,155 @@ def test_angelegt_geht_ueber_die_api_zur_bitte(monkeypatch):
     antwort = fns["plan_vorschlagen"](datum="2027-05-03", art="post", titel="Probe")
     assert antwort["ok"] is True
     assert gesehen["firma"] == "alpha"
-    assert api.aufrufe == [("angelegt", BITTE_ID, {"bereich": "plan",
+    assert api.aufrufe == [("schreibt", BITTE_ID),
+                           ("angelegt", BITTE_ID, {"bereich": "plan",
                                                    "bezug": {"bereich": "plan", "monat": "2027-05"},
                                                    "titel": "Probe"})]
+
+
+# ─── Schreiben nur angemeldet, Stopp ────────────────────────────────────
+
+
+def test_gebunden_meldet_vor_dem_schreiben():
+    reihe: list[str] = []
+
+    def schreibt_etwas(firma: str, titel: str) -> dict:
+        """Schreibt etwas."""
+        reihe.append("fn")
+        return {"ok": True}
+
+    fn = gebunden(schreibt_etwas, "alpha", vor_schreiben=lambda: reihe.append("vor"))
+    assert list(inspect.signature(fn).parameters) == ["titel"]
+    assert fn(titel="x") == {"ok": True}
+    assert reihe == ["vor", "fn"]
+
+
+@pytest.mark.parametrize("fehler", [ApiFehler(409, "Bitte ist gestoppt"), OSError(f"Netz weg {SCHLUESSEL}")])
+def test_gebunden_nach_stopp_ruft_fn_nicht(caplog, fehler):
+    gerufen: list = []
+
+    def schreibt_etwas(firma: str) -> dict:
+        """Schreibt etwas."""
+        gerufen.append(firma)
+        return {"ok": True}
+
+    def vor() -> None:
+        raise fehler
+
+    with caplog.at_level(logging.DEBUG):
+        antwort = gebunden(schreibt_etwas, "alpha", vor_schreiben=vor)()
+    assert antwort == {"ok": False, "fehler": chat_werkzeuge.GESTOPPT}
+    assert gerufen == []
+    assert SCHLUESSEL not in caplog.text
+
+
+def test_gestoppt_wortlaut():
+    assert chat_werkzeuge.GESTOPPT == "Die Bitte wurde gestoppt oder ist abgelaufen; es wurde nichts angelegt."
+    assert chat_werkzeuge.SCHREIBEND == frozenset({"plan_vorschlagen"})
+
+
+def test_schreibend_nach_stopp_ruft_nichts(fake_api):
+    fake_api.schreibt_wirft = True
+    w = {f.__name__: f for f in chat_werkzeuge.werkzeuge("firma-a", "plan", BITTE_ID, "leiste", fake_api)}
+    assert w["plan_vorschlagen"](datum="2027-01-05", art="post", titel="X") == \
+        {"ok": False, "fehler": chat_werkzeuge.GESTOPPT}
+    assert fake_api.plan_aufrufe == 0
+    assert fake_api.aufrufe == [("schreibt", BITTE_ID)]          # kein angelegt
+
+
+def test_schreibend_meldet_sich_vor_dem_schreiben(fake_api):
+    w = {f.__name__: f for f in chat_werkzeuge.werkzeuge("firma-a", "plan", BITTE_ID, "leiste", fake_api)}
+    assert w["plan_vorschlagen"](datum="2027-01-05", art="post", titel="X")["ok"] is True
+    assert [a[0] for a in fake_api.aufrufe] == ["schreibt", "plan_vorschlagen", "angelegt"]
+    assert fake_api.plan_aufrufe == 1
+
+
+def test_lesende_werkzeuge_melden_kein_schreiben(monkeypatch, fake_api):
+    _api_antwortet(monkeypatch, 200, json.dumps({"eintraege": []}))
+    w = {f.__name__: f for f in chat_werkzeuge.werkzeuge("firma-a", "plan", BITTE_ID, "leiste", fake_api)}
+    fake_api.schreibt_wirft = True                          # auch nach einem Stopp darf gelesen werden
+    assert w["plan_lesen"](tage=7)["ok"] is True
+    assert w["kampagnen_lesen"]()["ok"] is True
+    assert fake_api.aufrufe == []
+    assert not (chat_werkzeuge.SCHREIBEND & {"plan_lesen", "marke_lesen", "kampagnen_lesen", "merkzettel_lesen"})
+
+
+def test_uebergeben_nach_stopp_legt_keine_kind_bitte_an(fake_api):
+    fake_api.schreibt_wirft = True
+    ueb = {f.__name__: f for f in chat_werkzeuge.werkzeuge("firma-a", "allgemein", BITTE_ID, "leiste",
+                                                           fake_api)}[UEBERGEBEN]
+    assert ueb(bereich="plan", bitte="Einen Post vorschlagen") == {"ok": False, "fehler": chat_werkzeuge.GESTOPPT}
+    assert fake_api.aufrufe == [("schreibt", BITTE_ID)]          # kein uebergeben
+
+
+def test_uebergeben_meldet_sich_vor_der_uebergabe(fake_api):
+    ueb = {f.__name__: f for f in chat_werkzeuge.werkzeuge("firma-a", "allgemein", BITTE_ID, "leiste",
+                                                           fake_api)}[UEBERGEBEN]
+    assert ueb(bereich="plan", bitte="Einen Post vorschlagen")["ok"] is True
+    assert [a[0] for a in fake_api.aufrufe] == ["schreibt", "uebergeben"]
+
+
+# ─── merkzettel_vorschlagen ─────────────────────────────────────────────
+
+MERKZETTEL_DOKU = ("Schlägt einen kurzen Eintrag für den Merkzettel der Firma vor (höchstens 300 Zeichen), etwa eine "
+                   "Vorliebe des Betreibers. Er gilt erst, wenn der Betreiber ihn auf der Merkzettel-Seite annimmt.")
+
+
+def _merkzettel(api, bereich: str = "plan", quelle: str = "leiste"):
+    return {f.__name__: f for f in chat_werkzeuge.werkzeuge("firma-a", bereich, BITTE_ID, quelle,
+                                                            api)}["merkzettel_vorschlagen"]
+
+
+def test_merkzettel_vorschlagen_form():
+    mz = _merkzettel(FalscheApi())
+    assert list(inspect.signature(mz).parameters) == ["text"]
+    assert inspect.signature(mz).parameters["text"].annotation in (str, "str")
+    assert mz.__doc__ == MERKZETTEL_DOKU
+
+
+def test_merkzettel_vorschlagen_meldet_angelegt(fake_api):
+    text = "Der Betreiber mag kurze Betreffzeilen ohne Ausrufezeichen. " * 3
+    antwort = _merkzettel(fake_api)(text=text)
+    assert antwort["ok"] is True
+    assert "Merkzettel" in antwort["hinweis"]
+    assert fake_api.aufrufe == [
+        ("merkzettel", BITTE_ID, text),
+        ("angelegt", BITTE_ID, {"bereich": "merkzettel", "bezug": {"bereich": "merkzettel"},
+                                "titel": text[:80]}),
+    ]
+    # die DB meldet die Bitte selbst als geschrieben (110): kein schreibt davor
+    assert ("schreibt", BITTE_ID) not in fake_api.aufrufe
+
+
+def test_merkzettel_vorschlagen_nach_stopp_gestoppt():
+    api = FalscheApi(merkzettel_fehler=ApiFehler(409, "Bitte ist gestoppt"))
+    assert _merkzettel(api)(text="Kurze Betreffzeilen") == {"ok": False, "fehler": chat_werkzeuge.GESTOPPT}
+    assert [a[0] for a in api.aufrufe] == ["merkzettel"]          # nichts gemeldet
+
+
+def test_merkzettel_vorschlagen_zu_lang_oder_voll_nennt_den_grund():
+    for grund in ("Merkzettel: Ein Eintrag hat 1 bis 300 Zeichen.", "Merkzettel: Höchstens 50 Einträge je Firma."):
+        api = FalscheApi(merkzettel_fehler=ApiFehler(422, grund))
+        assert _merkzettel(api)(text="x") == {"ok": False, "fehler": grund}
+        assert [a[0] for a in api.aufrufe] == ["merkzettel"]
+
+
+def test_merkzettel_vorschlagen_anderer_fehler_ohne_rohtext(caplog):
+    api = FalscheApi(merkzettel_fehler=OSError(f"Netz weg {SCHLUESSEL}"))
+    with caplog.at_level(logging.DEBUG):
+        assert _merkzettel(api)(text="x") == {"ok": False, "fehler": KEINE_ANTWORT}
+    assert SCHLUESSEL not in caplog.text
+    api = FalscheApi(merkzettel_fehler=ApiFehler(500, ""))
+    assert _merkzettel(api)(text="x") == {"ok": False, "fehler": KEINE_ANTWORT}
+
+
+def test_merkzettel_vorschlagen_auch_in_der_uebergabe_runde(fake_api):
+    assert _merkzettel(fake_api, "newsletter", "uebergabe")(text="Du statt Sie")["ok"] is True
+
+
+def test_merkzettel_kein_uebergabeziel(fake_api):
+    assert "merkzettel" not in chat_werkzeuge._uebergeben_bauen("plan", BITTE_ID, fake_api).__doc__
+    assert "Merkzettel" not in chat_werkzeuge._uebergeben_bauen("allgemein", BITTE_ID, fake_api).__doc__
 
 
 # ─── Rohtext der Marketing-API (M4) ─────────────────────────────────────
@@ -229,9 +409,30 @@ def test_werkzeuge_jedes_bereichs_lassen_sich_bauen(bereich, quelle):
         assert "firma" not in sig.parameters and "firma" not in f.__annotations__
 
 
+LESE_HUELLEN = ("kampagnen_lesen", "kampagne_lesen", "newsletter_lesen", "entwurf_lesen", "reels_lesen",
+               "reel_lesen", "podcast_lesen", "folge_lesen", "videos_lesen", "video_lesen", "wartet_auf_dich",
+               "merkzettel_lesen")
+
+
+def test_lese_werkzeuge_auf_jeder_seite():
+    for b in ("allgemein", "plan", "newsletter", "reels", "podcast", "werkbank", "merkzettel"):
+        assert {"video_lesen", "wartet_auf_dich", "merkzettel_lesen", "folge_lesen"} <= set(chat_werkzeuge.namen(b))
+        assert set(LESE_HUELLEN) <= set(chat_werkzeuge.namen(b)), b
+
+
+def test_namen_reihenfolge_endet_mit_merkzettel_und_uebergeben():
+    assert chat_werkzeuge.namen("plan")[-2:] == ("merkzettel_vorschlagen", "uebergeben")
+    assert chat_werkzeuge.namen("plan", "uebergabe")[-1] == "merkzettel_vorschlagen"
+    assert chat_werkzeuge.namen("plan") == ("plan_vorschlagen", *LESE_HUELLEN, "marke_lesen", "plan_lesen",
+                                            "merkzettel_vorschlagen", "uebergeben")
+    assert chat_werkzeuge.namen("reels", "uebergabe") == (*LESE_HUELLEN, "marke_lesen", "plan_lesen",
+                                                          "merkzettel_vorschlagen")
+
+
 def test_uebergabe_runde_kann_nicht_uebergeben():
     assert UEBERGEBEN not in namen("plan", "uebergabe")
     assert namen("plan", "uebergabe") == namen("plan")[:-1]
+    assert namen("plan", "uebergabe")[-1] == "merkzettel_vorschlagen"
     fns = werkzeuge("alpha", "plan", BITTE_ID, "uebergabe", FalscheApi())
     assert UEBERGEBEN not in [f.__name__ for f in fns]
 
@@ -246,7 +447,8 @@ def test_uebergeben_ruft_die_api_mit_der_bitte():
     assert "höchstens einmal je Antwort" in ueb.__doc__
     antwort = ueb(bereich="plan", bitte="Einen Post zum Sommerfest vorschlagen")
     assert antwort["ok"] is True and "Vorschlag" in antwort["hinweis"]
-    assert api.aufrufe == [("uebergeben", BITTE_ID, "plan", "Einen Post zum Sommerfest vorschlagen")]
+    assert api.aufrufe == [("schreibt", BITTE_ID),
+                           ("uebergeben", BITTE_ID, "plan", "Einen Post zum Sommerfest vorschlagen")]
 
     abgelehnt = FalscheApi(ApiFehler(422, "Dorthin kann diese Runde nicht übergeben"))
     ueb = {f.__name__: f for f in werkzeuge("alpha", "allgemein", BITTE_ID, "leiste", abgelehnt)}[UEBERGEBEN]
@@ -264,7 +466,7 @@ def test_uebergeben_nennt_die_marke_nicht_als_ziel(eigener):
     ueb = {f.__name__: f for f in werkzeuge("alpha", eigener, BITTE_ID, "leiste", FalscheApi())}[UEBERGEBEN]
     ziele = ueb.__doc__.split("bereich: einer von ", 1)[1].split(".\n", 1)[0]
     for name, b in BEREICHE.items():
-        if b.platz == "marke":
+        if b.platz == "marke" or not b.uebergabe:
             assert f"{name} (" not in ziele, name
         elif name not in ("allgemein", eigener):
             assert f"{name} ({b.titel['de']})" in ziele, name
@@ -435,6 +637,8 @@ def test_server_meldet_genau_die_namen(tmp_path):
     init, tools = anyio.run(liste)
     assert init.serverInfo.name == SERVER
     assert tuple(t.name for t in tools) == namen("plan", "leiste")
+    assert {*LESE_HUELLEN, "plan_lesen", "marke_lesen", "plan_vorschlagen", "merkzettel_vorschlagen",
+            UEBERGEBEN} == {t.name for t in tools}
     for t in tools:
         assert "firma" not in json.dumps(t.inputSchema), t.name
         assert "firma" not in (t.description or ""), t.name
@@ -501,3 +705,42 @@ def test_bitten_api_schickt_den_schluessel_nur_im_kopf(monkeypatch):
         api.uebergeben(BITTE_ID, "plan", "x")
     assert fehler.value.code == 422 and fehler.value.grund == "Grund der API"
     assert SCHLUESSEL not in str(fehler.value)
+
+
+def test_bitten_api_schreibt_und_merkzettel(monkeypatch):
+    gesendet: list[urllib.request.Request] = []
+    antworten = {
+        ("POST", f"/{BITTE_ID}/schreibt"): {"ok": True},
+        ("POST", f"/{BITTE_ID}/merkzettel"): {"id": MERKZETTEL_ID},
+        ("GET", f"/{BITTE_ID}/merkzettel"): {"gilt": ["Du statt Sie", 7, None, "Kurze Betreffzeilen"]},
+    }
+
+    def urlopen(req, timeout=None, context=None):
+        gesendet.append(req)
+        pfad = req.full_url.split(BittenApi.PFAD, 1)[1]
+        return _Antwort(json.dumps(antworten[(req.get_method(), pfad)]).encode("utf-8"))
+
+    monkeypatch.setattr(arbeiter_api.urllib.request, "urlopen", urlopen)
+    api = BittenApi("http://127.0.0.1:9/", SCHLUESSEL)
+    assert api.schreibt(BITTE_ID) is None
+    assert api.merkzettel(BITTE_ID, "Du statt Sie") == MERKZETTEL_ID
+    assert api.merkzettel_lesen(BITTE_ID) == ["Du statt Sie", "Kurze Betreffzeilen"]
+    assert [r.get_method() for r in gesendet] == ["POST", "POST", "GET"]
+    assert json.loads(gesendet[1].data) == {"text": "Du statt Sie"}
+    assert gesendet[2].data is None
+    for r in gesendet:
+        assert r.full_url.startswith("http://127.0.0.1:9/api/chat/arbeiter/bitten/")
+        assert SCHLUESSEL not in r.full_url
+        assert r.get_header("X-bild-key") == SCHLUESSEL
+        assert "X-bild-key" not in r.headers            # nicht weitergereicht bei einer Umleitung
+
+    def gestoppt(req, timeout=None, context=None):
+        raise urllib.error.HTTPError(req.full_url, 409, "Conflict", {},
+                                     io.BytesIO(json.dumps({"detail": "Bitte ist gestoppt"}).encode("utf-8")))
+
+    monkeypatch.setattr(arbeiter_api.urllib.request, "urlopen", gestoppt)
+    for aufruf in (lambda: api.schreibt(BITTE_ID), lambda: api.merkzettel(BITTE_ID, "x"),
+                   lambda: api.merkzettel_lesen(BITTE_ID)):
+        with pytest.raises(ApiFehler) as fehler:
+            aufruf()
+        assert fehler.value.code == 409 and fehler.value.grund == "Bitte ist gestoppt"

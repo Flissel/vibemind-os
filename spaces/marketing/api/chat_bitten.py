@@ -1,7 +1,8 @@
 """Wege des gemeinsamen Chats (Spec 2026-12-08-marketing-chat-gemeinsam-design.md Abschnitt 3 bis 6, Migration 107).
   /api/pult/chat/...                    Oberflaeche (X-Pult-Key, pult._schluessel): Verlauf lesen, Bitte anlegen
   /api/chat/arbeiter/bitten/...         Platz "bereich" im Chat-Dienst und Werkzeug-Server je Runde
-                                        (X-Bild-Key, bilder._bild_schluessel; in server.py ohne X-API-Key)
+                                        (X-Bild-Key, bilder._bild_schluessel; in server.py ohne X-API-Key);
+                                        dazu schreibt (Anmeldung vor jedem Schreiben) und merkzettel (110)
   /api/agent/chat/marke                 schmaler Lese-Weg der Marke fuer `marke_lesen` (X-Agent-Key)
 Die Regeln (eine laufende und fuenf wartende Bitten je Firma, Uebergabe hoechstens einmal, Nachreichen an die
 Marke, Aufraeumen) stehen in den DB-Funktionen aus 107; hier nur Formen und Weitergabe. Die Firma einer Bitte des
@@ -40,6 +41,12 @@ UEBERGABE_ABGELEHNT = {
     "f_weiter": "Aus einer Übergabe wird nicht weiter übergeben",
 }
 UEBERGABE_SONST = "Die Übergabe wurde abgelehnt"
+# Fehlervertrag aus 110 (alle Ablehnungen P0001, unterschieden am Satzanfang): "Bitte ist ..." = Stopp oder Ablauf
+# (409), "Merkzettel: ..." = zu lang oder voll (bleibt 422 mit dem Satz)
+STOPP_PRAEFIX = "Bitte ist "
+# Grobe Schranke vor dem SQL; die Regel (1 bis 300 Zeichen nach btrim) prueft chat_merkzettel_vorschlagen
+MERKZETTEL_ROH_MAX = 2000
+MERKZETTEL_ZU_LANG = "Merkzettel: Ein Eintrag hat 1 bis 300 Zeichen."
 
 
 def _bitte_id(wert: str) -> str:
@@ -216,6 +223,58 @@ def arbeiter_uebergeben(bid: str, payload: dict = Body(...), x_bild_key: str | N
         log.info("Uebergabe aus Bitte %s abgelehnt (%s)", b, e.grund)
         raise HTTPException(422, UEBERGABE_ABGELEHNT.get(e.grund, UEBERGABE_SONST))
     return {"kennung": kennung}
+
+
+def _schreiben_stopp(bauen, jede_ablehnung: bool = False) -> dict:
+    """Wie pult._schreiben (das jede Ablehnung der DB als 422 meldet), aber mit eigener Abbildung: eine Ablehnung
+    wegen Stopp oder Ablauf ("Bitte ist ...") wird 409 mit demselben Satz. Mit `jede_ablehnung` wird jede Ablehnung
+    der DB 409. DB weg bleibt 503."""
+    try:
+        return _schreiben(bauen)
+    except HTTPException as f:
+        if f.status_code == 422 and (jede_ablehnung or str(f.detail).startswith(STOPP_PRAEFIX)):
+            raise HTTPException(409, f.detail)
+        raise
+
+
+@arbeiter_router.post("/{bid}/schreibt")
+def arbeiter_schreibt(bid: str, x_bild_key: str | None = Header(None)):
+    """Vor jedem Schreiben eines Werkzeugs: die Bitte meldet sich als schreibend (chat_bitte_schreibt). Jede Ablehnung
+    der DB-Funktion (gestoppt, nicht mehr in Arbeit, abgelaufen) ist 409; der Werkzeug-Server legt dann nichts an."""
+    _bild_schluessel(x_bild_key)
+    b = _bitte_id(bid)
+    _schreiben_stopp(lambda: f"SELECT marketing.chat_bitte_schreibt({lit(b)}::uuid) AS s", jede_ablehnung=True)
+    return {"ok": True}
+
+
+@arbeiter_router.post("/{bid}/merkzettel")
+def arbeiter_merkzettel(bid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """Ein Merkzettel-Vorschlag der laufenden Bitte. Die Firma nimmt chat_merkzettel_vorschlagen aus der Zeile der
+    Bitte, nie aus dem Koerper (ein mitgeschicktes `mandant` wird nicht gelesen). Stopp oder Ablauf -> 409, zu lang
+    oder voll -> 422 mit dem Satz der DB. Gleicher Text noch einmal -> dieselbe id."""
+    _bild_schluessel(x_bild_key)
+    b = _bitte_id(bid)
+    text = payload.get("text")
+    if not isinstance(text, str):
+        raise HTTPException(422, "text muss Text sein")
+    if len(text) > MERKZETTEL_ROH_MAX:
+        raise HTTPException(422, MERKZETTEL_ZU_LANG)
+    zeile = _schreiben_stopp(lambda:
+        f"SELECT marketing.chat_merkzettel_vorschlagen({lit(b)}::uuid, {lit(text)}) AS id")
+    if not zeile.get("id"):
+        raise HTTPException(503, "Marketing-Datenbank nicht erreichbar")
+    return {"id": str(zeile["id"])}
+
+
+@arbeiter_router.get("/{bid}/merkzettel")
+def arbeiter_merkzettel_lesen(bid: str, x_bild_key: str | None = Header(None)):
+    """Die geltenden Texte des Merkzettels der Firma der Bitte, ohne Vorschlaege, ids und Zeiten (fuer den Auftrag an
+    das Modell). Nur fuer die laufende Bitte (sonst 404/409); die Firma kommt aus ihrer Zeile."""
+    _bild_schluessel(x_bild_key)
+    b = _bitte_id(bid)
+    m = str(_in_arbeit(b).get("mandant") or "")
+    gilt = chat_lesen._merkzettel(m)["gilt"]
+    return {"gilt": [e["text"] for e in gilt if isinstance(e.get("text"), str)]}
 
 
 @arbeiter_router.post("/{bid}/fertig")

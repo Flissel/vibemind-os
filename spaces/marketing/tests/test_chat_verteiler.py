@@ -181,6 +181,24 @@ def test_uebergeben_lehnt_ab(eltern, ziel, grund):
     assert anlegen.zeilen == []
 
 
+@pytest.mark.parametrize("eltern", [_eltern(), _eltern(bereich="plan"), _eltern(bereich="merkzettel")])
+def test_uebergabe_an_merkzettel_abgelehnt(eltern):
+    """Der Merkzettel ist kein Ziel einer Uebergabe (uebergabe=False): Vorschlaege dorthin legt nur
+    merkzettel_vorschlagen an."""
+    assert BEREICHE["merkzettel"].uebergabe is False
+    anlegen = Anlegen()
+    with pytest.raises(Abgelehnt) as fehler:
+        verteiler.uebergeben(anlegen, eltern, "merkzettel", "Merk dir kurze Betreffzeilen")
+    assert fehler.value.grund == "f_ziel"
+    assert anlegen.zeilen == []
+
+
+def test_aus_dem_merkzettel_darf_uebergeben_werden():
+    anlegen = Anlegen()
+    assert verteiler.uebergeben(anlegen, _eltern(bereich="merkzettel"), "plan", "Post planen") == "bitte:b-1"
+    assert anlegen.zeilen[0]["bereich"] == "plan"
+
+
 def test_uebergeben_prueft_die_bitte_wie_annehmen():
     anlegen = Anlegen()
     with pytest.raises(Abgelehnt) as fehler:

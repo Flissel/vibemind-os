@@ -2,12 +2,13 @@
 
 Die Tuer (`claw/shim/marketing_shim.py`) startet ihn fuer genau einen Aufruf mit `marketing_chat` als stdio-Server,
 Firma, Bereich, Bezug und Bitte stehen in der Umgebung (MK_CHAT_*). Er meldet nur den Satz des Bereichs
-(`chat.bereiche.satz`) und `uebergeben` an, jeweils mit fest gebundener Firma: das Modell sieht `firma` in keinem
-Schema und kann sie nicht setzen. Was ein Werkzeug anlegt, meldet der Server selbst zur Bitte (`angelegt`), nicht
-das Modell. Schluessel laedt er selbst: die der Arbeiter-Wege wie die Arbeiter (`umgebung_laden`), die der
-Marketing-API fuer `claw.werkzeuge._api` wie `claw/server.py` (`schluessel_laden`, bewusst mit denselben Namen wie
-dort, also ohne die Adresse der API). Sie stehen nie in einer Ausgabe,
-und auf stdout steht nur das Protokoll (Log nach stderr). Rohtext der Marketing-API (HTTP-Rumpf, Netzfehler) geht
+(`chat.bereiche.satz`), `merkzettel_vorschlagen` und `uebergeben` an, jeweils mit fest gebundener Firma (bzw. der
+Firma der Bitte): das Modell sieht `firma` in keinem Schema und kann sie nicht setzen. Was ein Werkzeug anlegt,
+meldet der Server selbst zur Bitte (`angelegt`), nicht das Modell. Vor jedem Schreiben meldet er die Bitte als
+schreibend (`BittenApi.schreibt`); ist sie gestoppt oder abgelaufen, wird nichts angelegt (GESTOPPT).
+Schluessel laedt er selbst: die der Arbeiter-Wege wie die Arbeiter (`umgebung_laden`), die der Marketing-API fuer
+`claw.werkzeuge._api` wie `claw/server.py` (`schluessel_laden`, bewusst mit denselben Namen wie dort, also ohne die
+Adresse der API). Sie stehen nie in einer Ausgabe, und auf stdout steht nur das Protokoll (Log nach stderr). Rohtext der Marketing-API (HTTP-Rumpf, Netzfehler) geht
 nie an das Modell (`_api_fehler_glaetten`).
 
 Start: python -m spaces.marketing.claw.chat_werkzeuge
@@ -36,8 +37,14 @@ log = logging.getLogger(__name__)
 
 SERVER = "mkchat"
 UEBERGEBEN = "uebergeben"
+MERKZETTEL_VORSCHLAGEN = "merkzettel_vorschlagen"
 KEINE_ANTWORT = "Das Werkzeug hat gerade nicht geantwortet."
 UEBERGABE_ABGELEHNT = "Die Übergabe wurde abgelehnt."
+GESTOPPT = "Die Bitte wurde gestoppt oder ist abgelaufen; es wurde nichts angelegt."
+# Werkzeuge, die etwas anlegen: vor jedem Aufruf meldet der Server die Bitte als schreibend (`BittenApi.schreibt`).
+# Lehnt die DB das ab (Stopp des Betreibers oder abgelaufene Vergabe), wird nichts angelegt.
+SCHREIBEND = frozenset({"plan_vorschlagen"})
+MERKZETTEL_TITEL_MAX = 80
 PFLICHT = ("MK_CHAT_FIRMA", "MK_CHAT_BEREICH", "MK_CHAT_BEZUG", "MK_CHAT_BITTE")
 
 # Schluessel der Marketing-API, die `claw.werkzeuge._api` nur aus der Umgebung liest. Die Tuer gibt sie dem Server
@@ -63,6 +70,15 @@ GRUND_MAX = 200
 
 def _keine_antwort() -> dict:
     return {"ok": False, "fehler": KEINE_ANTWORT}
+
+
+def _gestoppt() -> dict:
+    return {"ok": False, "fehler": GESTOPPT}
+
+
+def _fehlerart(e: Exception) -> str:
+    """Fuer das Log: Statuscode einer Ablehnung der API oder der Typname, nie der Rohtext."""
+    return f"HTTP {e.code}" if isinstance(e, ApiFehler) else type(e).__name__
 
 
 def schluessel_laden(datei: Path | None = None) -> None:
@@ -108,13 +124,15 @@ def _api_fehler_glaetten(name: str, ergebnis: dict) -> dict:
     return {"ok": False, "fehler": grund or KEINE_ANTWORT}
 
 
-def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = None) -> Callable:
+def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = None,
+             vor_schreiben: Callable[[], None] | None = None) -> Callable:
     """`fn` mit fest gebundener Firma: gleicher Name, gleiche Doku, Signatur ohne `firma`.
 
-    Wirft `fn` oder liefert es kein Objekt, ist das Ergebnis `{"ok": False, ...}` ohne den Rohtext des Fehlers (im
-    Log steht nur der Typname). Rohtext der Marketing-API wird ein fester Satz (`_api_fehler_glaetten`). Ein
-    Ergebnis mit `ok` und einem Objekt `angelegt` geht an `melden`; scheitert das Melden, bleibt das Ergebnis des
-    Werkzeugs.
+    Ist `vor_schreiben` gesetzt, wird es vor `fn` gerufen (Anmeldung des Schreibens bei der Bitte). Wirft es, ist das
+    Ergebnis GESTOPPT und `fn` wird nicht gerufen. Wirft `fn` oder liefert es kein Objekt, ist das Ergebnis
+    `{"ok": False, ...}` ohne den Rohtext des Fehlers (im Log steht nur der Typname). Rohtext der Marketing-API wird
+    ein fester Satz (`_api_fehler_glaetten`). Ein Ergebnis mit `ok` und einem Objekt `angelegt` geht an `melden`;
+    scheitert das Melden, bleibt das Ergebnis des Werkzeugs.
     """
     name = fn.__name__
     sig = inspect.signature(fn, eval_str=True)
@@ -124,6 +142,12 @@ def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = N
         if "firma" in kw:                 # die Firma setzt nie der Aufrufer
             log.warning("Werkzeug %s: Aufruf mit eigener Firma abgewiesen", name)
             return _keine_antwort()
+        if vor_schreiben is not None:
+            try:
+                vor_schreiben()
+            except Exception as e:  # noqa: BLE001 - Stopp, Ablauf oder Netz: nichts anlegen
+                log.info("Werkzeug %s: Schreiben nicht angemeldet (%s)", name, _fehlerart(e))
+                return _gestoppt()
         try:
             ergebnis = fn(firma=firma, **kw)
         except Exception as e:  # noqa: BLE001 - jeder Fehler wird ok False, nie der Rohtext
@@ -153,20 +177,29 @@ def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = N
 
 
 def namen(bereich: str, quelle: str = "leiste") -> tuple[str, ...]:
-    """Namen der Werkzeuge einer Runde: der Satz des Bereichs, dazu `uebergeben` (nicht in einer Uebergabe-Runde).
-    Unbekannter Bereich -> KeyError."""
+    """Namen der Werkzeuge einer Runde: der Satz des Bereichs, dann `merkzettel_vorschlagen`, dann `uebergeben`
+    (nicht in einer Uebergabe-Runde). Die Tuer gibt genau diese Namen frei. Unbekannter Bereich -> KeyError."""
     if bereich not in BEREICHE:
         raise KeyError(bereich)
     eigene = tuple(fn.__name__ for fn in satz(bereich) if fn.__name__ not in SPERRLISTE)
+    eigene = (*eigene, MERKZETTEL_VORSCHLAGEN)
     return eigene if quelle == "uebergabe" else (*eigene, UEBERGEBEN)
 
 
 def _uebergeben_bauen(eigener: str, bitte_id: str, api) -> Callable:
-    """`uebergeben` fuer die Runde der Bitte `bitte_id` im Bereich `eigener`; die Regeln prueft die API."""
-    # keine Ziele mit platz "marke" (Stufe 1, MARKE_HINWEIS); der Verteiler lehnt sie ohnehin ab
-    ziele = [b for b in BEREICHE.values() if b.name not in ("allgemein", eigener) and b.platz != "marke"]
+    """`uebergeben` fuer die Runde der Bitte `bitte_id` im Bereich `eigener`; die Regeln prueft die API. Vor der
+    Uebergabe meldet sie das Schreiben an (`api.schreibt`): nach einem Stopp entsteht keine Kind-Bitte mehr."""
+    # keine Ziele mit platz "marke" (Stufe 1, MARKE_HINWEIS) und keine ohne `uebergabe` (Merkzettel); der Verteiler
+    # lehnt beide ohnehin ab
+    ziele = [b for b in BEREICHE.values()
+             if b.name not in ("allgemein", eigener) and b.platz != "marke" and b.uebergabe]
 
     def uebergeben(bereich: str, bitte: str) -> dict:
+        try:
+            api.schreibt(bitte_id)
+        except Exception as e:  # noqa: BLE001 - Stopp, Ablauf oder Netz: keine Kind-Bitte
+            log.info("Uebergabe: Schreiben nicht angemeldet (%s)", _fehlerart(e))
+            return _gestoppt()
         try:
             api.uebergeben(bitte_id, bereich, bitte)
         except ApiFehler as e:
@@ -190,16 +223,60 @@ def _uebergeben_bauen(eigener: str, bitte_id: str, api) -> Callable:
     return uebergeben
 
 
+def _merkzettel_bauen(bitte_id: str, api) -> Callable:
+    """`merkzettel_vorschlagen` fuer die Runde der Bitte `bitte_id`. Die Firma kommt aus der Bitte (die API liest sie
+    aus deren Zeile), nicht aus einem Parameter. Stopp und Ablauf prueft die DB (409): dann GESTOPPT. Zu lang oder
+    voll (422): der kurze Grund der API. Die DB meldet die Bitte dabei selbst als schreibend, deshalb kein
+    `api.schreibt` davor."""
+
+    def merkzettel_vorschlagen(text: str) -> dict:
+        try:
+            api.merkzettel(bitte_id, text)
+        except ApiFehler as e:
+            log.info("Merkzettel-Vorschlag abgelehnt (%s)", e.code)
+            if e.code == 409:
+                return _gestoppt()
+            if e.code == 422 and e.grund:
+                return {"ok": False, "fehler": e.grund}
+            return _keine_antwort()
+        except Exception as e:  # noqa: BLE001 - nie der Rohtext
+            log.warning("Werkzeug %s gescheitert (%s)", MERKZETTEL_VORSCHLAGEN, type(e).__name__)
+            return _keine_antwort()
+        eintrag = {"bereich": "merkzettel", "bezug": {"bereich": "merkzettel"},
+                   "titel": str(text).strip()[:MERKZETTEL_TITEL_MAX]}
+        try:
+            api.angelegt(bitte_id, eintrag)
+        except Exception as e:  # noqa: BLE001 - der Vorschlag steht, nur der Knopf "dort ansehen" fehlt
+            log.warning("Werkzeug %s: Melden von angelegt gescheitert (%s)", MERKZETTEL_VORSCHLAGEN, _fehlerart(e))
+        return {"ok": True, "hinweis": "Der Vorschlag steht jetzt auf dem Merkzettel; er gilt erst, wenn der "
+                                       "Betreiber ihn dort annimmt."}
+
+    merkzettel_vorschlagen.__doc__ = (
+        "Schlägt einen kurzen Eintrag für den Merkzettel der Firma vor (höchstens 300 Zeichen), etwa eine Vorliebe "
+        "des Betreibers. Er gilt erst, wenn der Betreiber ihn auf der Merkzettel-Seite annimmt.")
+    return merkzettel_vorschlagen
+
+
 def werkzeuge(firma: str, bereich: str, bitte: str, quelle: str, api) -> list[Callable]:
     """Die gebundenen Werkzeuge einer Runde in der Reihenfolge von `namen`. `bitte` ist die id der laufenden Bitte;
-    `angelegt` und Uebergaben gehen ueber `api` (BittenApi) nur zu ihr."""
+    `angelegt`, Uebergaben, Merkzettel-Vorschlaege und die Anmeldung des Schreibens gehen ueber `api` (BittenApi)
+    nur zu ihr. Werkzeuge aus SCHREIBEND melden das Schreiben vor jedem Aufruf an (`api.schreibt`)."""
     fns = {fn.__name__: fn for fn in satz(bereich)}
 
     def melden(eintrag: dict) -> None:
         api.angelegt(bitte, eintrag)
 
-    return [_uebergeben_bauen(bereich, bitte, api) if n == UEBERGEBEN else gebunden(fns[n], firma, melden)
-            for n in namen(bereich, quelle)]
+    def vor_schreiben() -> None:
+        api.schreibt(bitte)
+
+    def bauen(n: str) -> Callable:
+        if n == UEBERGEBEN:
+            return _uebergeben_bauen(bereich, bitte, api)
+        if n == MERKZETTEL_VORSCHLAGEN:
+            return _merkzettel_bauen(bitte, api)
+        return gebunden(fns[n], firma, melden, vor_schreiben=vor_schreiben if n in SCHREIBEND else None)
+
+    return [bauen(n) for n in namen(bereich, quelle)]
 
 
 def _abbrechen(grund: str) -> None:

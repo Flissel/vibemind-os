@@ -70,10 +70,11 @@ def _ort_zeile(bezug: dict) -> str:
 
 
 def _ziele() -> str:
-    """Die Bereiche fuer eine Uebergabe; ohne Bereiche mit platz "marke" (Stufe 1, bereiche.MARKE_HINWEIS)."""
+    """Die Bereiche fuer eine Uebergabe; ohne Bereiche mit platz "marke" (Stufe 1, bereiche.MARKE_HINWEIS) und ohne
+    Bereiche ohne `uebergabe` (der Merkzettel)."""
     zeilen = ["Bereiche für eine Übergabe mit `uebergeben` (Name, Titel, wofür er da ist):"]
     zeilen += [f"- {b.name} ({bereiche.titel(b.name, 'de')}): {b.hinweis}" for b in bereiche.BEREICHE.values()
-               if b.platz != "marke"]
+               if b.platz != "marke" and b.uebergabe]
     zeilen.append(bereiche.MARKE_HINWEIS)
     return "\n".join(zeilen)
 
