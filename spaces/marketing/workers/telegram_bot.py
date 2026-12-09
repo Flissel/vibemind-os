@@ -297,30 +297,64 @@ class _Gesundheit(BaseHTTPRequestHandler):
 # KAMPAGNEN_TAKT_S fragt der Bot die API nach Kampagnen in Planung; nur wenn es welche gibt, bekommt
 # Claude den Auftrag (sonst kostet die Runde nichts). Claude plant mit den Marketing-Werkzeugen und
 # meldet das Ergebnis in den Chat des Betreibers. Versendet wird dadurch nichts.
+# Bremse fuer das Abo (08.12.2026): bleibt der Abdruck der offenen Kampagnen gleich (Kennung, Wunsch, Zahl der
+# Beitraege), fragt der Bot Claude erst nach KAMPAGNEN_PAUSE_S wieder; jede Aenderung gibt den normalen Takt frei.
 KAMPAGNEN_TAKT_S = int(os.environ.get("MARKETING_KAMPAGNEN_TAKT_S", "600"))
+KAMPAGNEN_PAUSE_S = int(os.environ.get("MARKETING_KAMPAGNEN_PAUSE_S", "3600"))
+_KAMPAGNEN_MERKER: dict = {}    # {"abdruck": tuple, "gefragt": float}; lebt im Prozess, nach Neustart wird einmal gefragt
 KAMPAGNEN_AUFTRAG = (
-    "Es gibt Kampagnen in Planung. Rufe kampagnen_offen() auf und plane JEDE davon komplett: lies vorher "
-    "plan_lesen und geschaeftsfakten, schlage mit kampagne_beitrag_vorschlagen passende Beitraege im "
-    "Zeitraum vor (Zielgruppe sales = Newsletter/Mails an Kontakte, oeffentlich = Posts/Reels/Podcast "
-    "auf den Kanaelen, verteiler = Newsletter), nicht zu dicht, mit klarer Notiz, was jeder Beitrag sagt, "
-    "und schliesse mit kampagne_geplant ab. Antworte danach kurz: welche Kampagne, wie viele Beitraege, "
-    "wann. Du versendest nichts.")
+    "Es gibt Kampagnen in Planung. Rufe kampagnen_offen() auf und plane JEDE davon komplett, in dieser "
+    "Reihenfolge: "
+    "1. Lies den wunsch der Kampagne: das will der Mensch, in seinen Worten, und das hat Vorrang. Lies dazu "
+    "plan_lesen und geschaeftsfakten. "
+    "2. Bei Zielgruppe sales rufe zuerst zielgruppe_zaehlen (firma = mandant der Kampagne, stufen und art aus "
+    "ihrem filter): wie viele Kontakte passen, wie viele ein Newsletter hoechstens erreicht, wie viele ohne "
+    "Einwilligung nur persoenlich ansprechbar sind. "
+    "3. Schreibe die Kampagne mit kampagne_ausschreiben aus (kernbotschaft, anlass, kanaele, ziel; bei sales "
+    "stufen und art). Fuelle nur leere Felder, ausser der wunsch verlangt anderes. "
+    "4. Schlage mit kampagne_beitrag_vorschlagen passende Beitraege im Zeitraum vor (Zielgruppe sales = "
+    "Newsletter/Mails an Kontakte und Schritte der Art sales, etwa Kontakte ohne Einwilligung persoenlich "
+    "ansprechen oder nachfassen; oeffentlich = Posts/Reels/Podcast auf den Kanaelen; verteiler = Newsletter), "
+    "nicht zu dicht, mit klarer Notiz, was jeder Beitrag sagt. "
+    "5. Schliesse mit kampagne_geplant ab. Danach wartet die Kampagne auf das Ja eines Menschen; du bestaetigst "
+    "nichts. "
+    "Lehnt ein Werkzeug ab mit \"Kampagne ist nicht in Planung\", hat ein Mensch schon entschieden: nicht "
+    "wiederholen, weiter mit der naechsten Kampagne. "
+    "Antworte danach kurz: welche Kampagne, wie viele Beitraege, wann. Du versendest nichts.")
+
+
+def kampagnen_abdruck(kampagnen: list) -> tuple:
+    """Abdruck der offenen Kampagnen fuer die Bremse: sortiert, je Kampagne (Kennung, Wunsch, Zahl der Beitraege).
+    Fehlen wunsch oder beitraege (aeltere API-Antwort), zaehlen sie als leer."""
+    return tuple(sorted((str(k.get("id") or ""), str(k.get("wunsch") or ""), len(k.get("beitraege") or []))
+                        for k in (kampagnen or []) if isinstance(k, dict)))
 
 
 def kampagnen_runde(telegram, chat_id: int, system: str, jetzt: float, letzte: float,
-                    offen=None, holen=None) -> float:
-    """-> Zeitpunkt der letzten Pruefung. Fragt Claude nur, wenn eine Kampagne in Planung ist."""
+                    offen=None, holen=None, merker=None) -> float:
+    """-> Zeitpunkt der letzten Pruefung. Fragt Claude nur, wenn eine Kampagne in Planung ist, und bei
+    unveraendertem Abdruck hoechstens einmal je KAMPAGNEN_PAUSE_S (merker: Vorgabe _KAMPAGNEN_MERKER)."""
+    if merker is None:
+        merker = _KAMPAGNEN_MERKER
     if jetzt - letzte < KAMPAGNEN_TAKT_S:
         return letzte
     if offen is None:
         from spaces.marketing.claw import werkzeuge
         offen = werkzeuge.kampagnen_offen
     stand = offen()
-    if not stand.get("ok") or not stand.get("daten"):
+    if not stand.get("ok"):
+        return jetzt                    # Liste nicht lesbar: nicht fragen, Merker bleibt (kein Fragesturm danach)
+    kampagnen = stand.get("daten") or []
+    if not kampagnen:
+        merker.clear()
         return jetzt
+    abdruck = kampagnen_abdruck(kampagnen)
+    if merker.get("abdruck") == abdruck and jetzt - float(merker.get("gefragt") or 0.0) < KAMPAGNEN_PAUSE_S:
+        return jetzt
+    merker.update(abdruck=abdruck, gefragt=jetzt)   # vor der Frage: auch ein abgebrochener Lauf bremst
     text, ok = (holen or antwort_holen)(KAMPAGNEN_AUFTRAG, [], system)
     if text:
-        telegram.senden(chat_id, ("Kampagnen geplant:\n" if ok else "") + text)
+        telegram.senden(chat_id, ("Kampagnen vorbereitet, sie warten auf dein Ja:\n" if ok else "") + text)
     return jetzt
 
 

@@ -340,6 +340,8 @@ class Kontext:
     hinweis: str | None = None
     # M2: Seite mit Chat-Leiste (assistent.leiste) - nur sie erlaubt Skript von hier
     skript: bool = False
+    # Lange Videos (08.12.): Skript von hier, das selbst nichts abruft (script-src 'self' ohne connect-src)
+    skript_still: bool = False
     # Hauptknopf (30.11.): (Text, Adresse, primaer) rechts im Kopf; hoechstens ein primaerer je Seite
     aktionen: list[tuple[str, str, bool]] = field(default_factory=list)
     # Plan 04.12.: offene Video-Uebergaben aus Sales, einmal je Seite gelesen (Menuezahl und Werkbank-Abschnitt).
@@ -473,11 +475,16 @@ def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     csp = CSP_RAHMEN if k.rahmen else CSP
     if k.skript:
         csp += "; script-src 'self'; connect-src 'self'"
+    elif k.skript_still:
+        csp += "; script-src 'self'"
     return _koepfe(HTMLResponse(_dokument(s, titel, kopf, inhalt)), s, csp)
 
 
-def fehlerseite(sprache: str, status: int, titel: str, text: str, mit_zurueck: bool = True) -> Response:
+def fehlerseite(sprache: str, status: int, titel: str, text: str, mit_zurueck: bool = True,
+                ziel: tuple[str, str] | None = None) -> Response:
     zurueck = f'<p><a href="{PFAD}/newsletter">{e(t(sprache, "zurueck"))}</a></p>' if mit_zurueck else ""
+    if mit_zurueck and ziel is not None:            # (09.12.) eigener Rueckweg (Adresse, Text), etwa "Alle Marken"
+        zurueck = f'<p><a href="{e(ziel[0])}">{e(ziel[1])}</a></p>'
     kopf = f'<nav class="seite" aria-label="{e(t(sprache, "menue"))}">{_marke(sprache)}</nav>'
     rumpf = f'<h1>{e(titel)}</h1><p class="fehler">{e(text)}</p>{zurueck}'
     return _koepfe(HTMLResponse(_dokument(sprache, titel, kopf, rumpf), status_code=status), sprache)
@@ -579,8 +586,8 @@ async def formular_mit_firma(request: Request, grenze: int = FORM_MAX
     return None, s, form, firma
 
 
-def abgelehnt(s: str, text: str) -> Response:
-    return fehlerseite(s, 422, t(s, "f_eingabe_titel"), text)
+def abgelehnt(s: str, text: str, ziel: tuple[str, str] | None = None) -> Response:
+    return fehlerseite(s, 422, t(s, "f_eingabe_titel"), text, ziel=ziel)
 
 
 def _zurueck(form: dict) -> str:
@@ -844,6 +851,233 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
 details.loeschen .anlegen { display: block; margin: 4px 0 0; }
 .anlegen button.gefahr { background: transparent; color: var(--schlecht); border-color: var(--schlecht); }
 .anlegen button.gefahr:hover { background: var(--schlecht); color: #fff; }
+/* mk-kampagnenplan */
+dl.kp-steckbrief { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; max-width: 900px;
+  margin: 12px 0 18px; } dl.kp-steckbrief dt { color: var(--leise); font-weight: 600; }
+dl.kp-steckbrief dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.kp-offen { color: var(--still); font-style: italic; } .kp-beitrag .kp-titel { overflow-wrap: anywhere; }
+.kp-knoepfe { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .kp-knoepfe .anlegen { margin: 8px 0 0; }
+.kp-beitraege { display: flex; flex-direction: column; gap: 8px; max-width: 900px; margin: 0 0 16px; }
+.kp-beitrag { background: var(--flaeche); border: 1px solid var(--linie-leise); border-radius: 12px; padding: 10px 14px; }
+.kp-beitrag p { margin: 2px 0; } .kp-wann { font-variant-numeric: tabular-nums; color: var(--leise); margin-right: 6px; }
+.kp-beitrag .kp-sagt { color: var(--leise); font-size: .9rem; } .kp-beitrag .anlegen { margin: 6px 0 0; }
+.kp-beitrag details.aufklapp > summary { padding: 2px 0; border: 0; background: none; font-size: .88rem; color: var(--leise); }
+.kp-beitrag.kp-abgesagt { opacity: .5; } .kp-abgesagt .kp-titel { text-decoration: line-through; }
+.editor fieldset.kp-wahl { border: 1px solid var(--linie-leise); border-radius: 12px; padding: 8px 12px; margin: 0;
+  display: flex; flex-wrap: wrap; gap: 6px 16px; } .editor fieldset.kp-wahl p.meta { flex-basis: 100%; margin: 0; }
+.editor fieldset.kp-wahl label { flex-direction: row; align-items: center; gap: 6px; font-weight: 400; }
+@media (max-width: 767px) { dl.kp-steckbrief { grid-template-columns: minmax(0, 1fr); } dl.kp-steckbrief dd { margin-bottom: 6px; } }
+/* Marke (08.12.): Markenblatt, Gruppen, Liste aller Marken */
+section.markenblatt, section.gruppe { display: block; background: var(--flaeche); border: 1px solid var(--linie-leise);
+  border-radius: 14px; padding: 14px 18px; margin: 0 0 1rem; }
+section.markenblatt { margin-top: 1.4rem; }
+section.markenblatt > h2 { margin: 0 0 .7rem; }
+.farben-blatt { display: flex; flex-wrap: wrap; gap: 12px 20px; margin: 12px 0; }
+.farben-blatt figure { margin: 0; display: flex; flex-direction: column; gap: 6px; font-size: .85rem; }
+.farben-blatt figcaption .meta { display: block; font-variant-numeric: tabular-nums; }
+svg.farbe-gross { display: block; }
+ul.blatt-angaben { list-style: none; padding: 0; margin: 8px 0; } ul.blatt-angaben li { margin: 2px 0; }
+section.gruppe > h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; margin: 0 0 .5rem;
+  font-size: 1rem; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--text); }
+section.gruppe .stand { font-size: .8rem; font-weight: 600; color: var(--leise); font-variant-numeric: tabular-nums; }
+dl.punkte { margin: 0; } dl.punkte dt { font-weight: 600; margin-top: 8px; }
+dl.punkte dd { margin: 2px 0 0; color: var(--leise); max-width: 72ch; }
+p.offen { margin: 10px 0 0; padding: .5rem .8rem; border-left: 3px solid var(--linie); background: var(--flaeche2);
+  border-radius: 0 10px 10px 0; font-size: .9rem; color: var(--leise); }
+details.aufklapp.recht { margin: 4px 0 0; }
+p.vorhanden { margin: 0 0 6px; font-size: .88rem; color: var(--leise); }
+p.von-hand { margin: 10px 0 0; }
+a.knopf.leise { min-height: 32px; padding: 3px 12px; font-size: .85rem; color: var(--leise);
+  border-color: var(--linie-leise); }
+a.knopf.leise:hover { color: var(--text); border-color: var(--linie); }
+section.gruppe .editor { margin: 6px 0 0; }
+.editor p.knoepfe { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.marke-reiter .reiter { margin-top: 0; }
+section.neue-marke { margin: 0 0 1.2rem; } section.neue-marke > h2 { margin: 0 0 .4rem; }
+.neue-marke .anlegen input[type=url] { font: inherit; padding: 6px 10px; min-width: 260px; border: 1px solid var(--linie);
+  border-radius: 10px; background: var(--flaeche2); color: var(--text); }
+ul.marken-liste { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .7rem; }
+.marke-zeile p.titel { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.marke-aktionen { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.marke-aktionen .anlegen { margin: 0; }
+.marke-aktionen .anlegen button { background: transparent; color: var(--text); border-color: var(--linie); }
+.marke-aktionen .anlegen button:hover { border-color: var(--akzent); }
+.marke-aktionen .anlegen button.leise { min-height: 32px; padding: 3px 12px; font-size: .85rem; color: var(--leise);
+  border-color: var(--linie-leise); }
+.marke-aktionen .anlegen button.leise:hover { color: var(--text); border-color: var(--linie); }
+a.knopf.leise.gefahr { color: var(--schlecht); border-color: rgba(255,90,110,.35); }
+a.knopf.leise.gefahr:hover { color: var(--schlecht); border-color: var(--schlecht); }
+section.marke-loeschen { display: block; background: var(--flaeche); border: 1px solid var(--linie-leise);
+  border-radius: 14px; padding: 14px 18px; margin: 0 0 1rem; max-width: 72ch; }
+section.marke-loeschen > h2 { margin: 0 0 .6rem; }
+ul.loeschen-liste { margin: 4px 0 10px; padding-left: 18px; } ul.loeschen-liste li { margin: 2px 0; }
+.marke-loeschen .anlegen label { display: flex; flex-direction: column; gap: 6px; flex-basis: 100%; }
+p.fortschritt { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: 6px 0 8px; font-weight: 600;
+  font-variant-numeric: tabular-nums; }
+p.fortschritt .balken svg { display: block; } p.fortschritt .balken-grund { fill: var(--linie); }
+p.fortschritt .balken-voll { fill: var(--akzent); }
+.einrichtung .einrichtung-schritte { list-style: none; margin-left: 0; }
+.einrichtung .einrichtung-schritte li.offen { color: var(--text); }
+p.loeschen-absage { color: var(--schlecht); font-weight: 600; margin: 10px 0 6px; }
+/* --- Lange Videos: Pruefseite (08.12.) --- */
+/* body ohne overflow-x: sonst ist body ein Scroll-Container und position: sticky greift nie (html schneidet weiter) */
+body:has(.pruefen) { overflow-x: visible; }
+.pruefen .zurueck { margin: 0 0 1rem; font-size: .9rem; }
+.pruefen ol.ablauf { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 .6rem; padding: 0;
+  counter-reset: schritt; }
+.pruefen ol.ablauf li { flex: 1 1 9rem; position: relative; display: flex; flex-direction: column; gap: 1px;
+  padding: 9px 12px 9px 2.7rem; border: 1px solid var(--linie-leise); border-radius: 12px; background: var(--flaeche2);
+  counter-increment: schritt; }
+.pruefen ol.ablauf li::before { content: counter(schritt); position: absolute; left: 11px; top: 50%;
+  transform: translateY(-50%); width: 1.5rem; height: 1.5rem; display: grid; place-items: center; border-radius: 50%;
+  border: 1px solid var(--linie-leise); color: var(--leise); font-size: .78rem; font-weight: 700; }
+.pruefen ol.ablauf .schritt { font-weight: 600; font-size: .92rem; }
+.pruefen ol.ablauf .zustand { font-size: .8rem; color: var(--leise); font-variant-numeric: tabular-nums; }
+.pruefen ol.ablauf li.fertig::before { content: "\\2713"; color: var(--gut); border-color: rgba(94,255,138,.35);
+  background: rgba(94,255,138,.08); }
+.pruefen ol.ablauf li.fertig .zustand { color: var(--gut); }
+.pruefen ol.ablauf li.wartet { border-color: var(--akzent); background: rgba(var(--akzent-rgb), .08); }
+.pruefen ol.ablauf li.wartet::before { border-color: var(--akzent); background: var(--akzent);
+  color: var(--akzent-auf); }
+.pruefen ol.ablauf li.wartet .zustand { color: var(--akzent); font-weight: 600; }
+.pruefen ol.ablauf li.laeuft::before { border-color: var(--info); color: var(--info); }
+.pruefen ol.ablauf li.laeuft .zustand { color: var(--info); }
+.pruefen ol.ablauf li.spaeter { opacity: .6; }
+.pruefen .ablauf-satz { margin: 0 0 1.2rem; color: var(--leise); font-size: .92rem; }
+.pruefen .flaeche { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
+.pruefen .buehne { position: sticky; top: 0; z-index: 2; padding: 8px 0; background: var(--grund2); }
+.pruefen .spieler { display: flex; flex-direction: column; gap: 8px; }
+.pruefen .spieler video { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: 26vh; border-radius: 14px;
+  border: 1px solid var(--linie); background: #000; }
+.pruefen .platzhalter { aspect-ratio: 16 / 9; max-height: 26vh; display: flex; flex-direction: column;
+  justify-content: center; align-items: center; gap: 4px; padding: 1rem 1.4rem; text-align: center;
+  border: 1px dashed var(--linie); border-radius: 14px; background: var(--flaeche2); color: var(--leise); }
+.pruefen .platzhalter p { margin: 0; max-width: 42ch; }
+.pruefen .platzhalter-titel { color: var(--text); font-weight: 600; }
+.pruefen .spur { display: flex; gap: 3px; }
+.pruefen .spur span { flex: 1 1 0; min-width: 0; height: 22px; display: grid; place-items: center; overflow: hidden;
+  border-radius: 5px; background: rgba(var(--akzent-rgb), .18); color: var(--leise); font-size: .68rem;
+  font-weight: 600; font-variant-numeric: tabular-nums; }
+.pruefen .spur span.ohne { background: transparent; border: 1px dashed var(--linie-leise); color: var(--still); }
+.pruefen .spur span.laeuft { background: var(--akzent); color: var(--akzent-auf); }
+.pruefen .spieler .lauf { margin: 0; color: var(--akzent); font-size: .85rem; font-weight: 600; }
+.pruefen .spieler .fehler { margin: 0; font-size: .88rem; }
+.pruefen ol.szenen { list-style: none; display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; }
+.pruefen ol.szenen li.szene { margin: 0; padding: 12px 16px 14px; border: 1px solid var(--linie-leise);
+  border-radius: 14px; background: var(--flaeche); scroll-margin-top: 1rem;
+  transition: border-color .15s, box-shadow .15s; }
+.pruefen ol.szenen li.szene:target { border-color: var(--linie); }
+.pruefen ol.szenen li.szene.laeuft { border-color: var(--akzent);
+  box-shadow: 0 0 0 1px var(--akzent), 0 0 18px rgba(var(--akzent-rgb), .18); }
+.pruefen .szene-kopf { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.pruefen .szene-kopf .meta { font-size: .8rem; }
+.pruefen button.sprung { min-height: 44px; padding: 6px 0; border: 0; background: none; color: var(--text);
+  font: inherit; font-size: 1rem; font-weight: 700; text-align: left; cursor: pointer; }
+.pruefen button.sprung:hover:not([disabled]) { color: var(--akzent); }
+.pruefen button.sprung[disabled] { cursor: default; opacity: 1; }
+.pruefen li.szene .lesetext { margin: 4px 0 8px; font-size: 1.02rem; line-height: 1.6; }
+.pruefen li.szene .vermerk { margin: 0 0 6px; }
+.pruefen .clip-zeile, .pruefen .kein-clip { margin: 4px 0; font-size: .88rem; }
+.pruefen .erzeugen-fehler { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 4px 0 8px; }
+.pruefen .erzeugen-fehler p { margin: 0; }
+.pruefen details.gliederung { margin: 0 0 10px; padding: 4px 16px; border: 1px solid var(--linie-leise);
+  border-radius: 14px; background: var(--flaeche); }
+.pruefen details.gliederung[open] { padding-bottom: 14px; }
+.pruefen details.gliederung h2 { margin: .8rem 0 .4rem; }
+.pruefen details > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: .45rem;
+  min-height: 40px; padding: 4px 0; border: 0; border-radius: 6px; background: none; color: var(--leise);
+  font-size: .88rem; font-weight: 600; }
+.pruefen details > summary::-webkit-details-marker { display: none; }
+.pruefen details > summary::before { content: "+"; width: .8em; color: var(--akzent); font-weight: 700; }
+.pruefen details > summary::after { content: none; }
+.pruefen details[open] > summary::before { content: "\\2212"; }
+.pruefen details > summary:hover { color: var(--text); }
+.pruefen details.gliederung > summary { min-height: 44px; color: var(--text); font-size: 1rem; font-weight: 700; }
+.pruefen details.mehr h3 { margin: 10px 0 4px; color: var(--leise); font-size: .85rem; }
+.pruefen details.mehr ul, .pruefen details.mehr ol { margin: 0 0 6px; padding-left: 1.2rem; font-size: .9rem; }
+.pruefen fieldset.urteil { min-width: 0; margin: 10px 0 4px; padding: 0; border: 0; }
+.pruefen fieldset.urteil legend { padding: 0; font-size: .92rem; font-weight: 600; }
+.pruefen .wahl { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; }
+.pruefen .wahl label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px;
+  padding: 6px 16px 6px 12px; border: 1px solid var(--linie); border-radius: 999px; background: var(--flaeche2);
+  font-size: .92rem; font-weight: 600; cursor: pointer; }
+.pruefen .wahl input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--akzent); }
+.pruefen .wahl label:hover { border-color: var(--akzent); }
+.pruefen .wahl label:has(input:checked) { border-color: var(--akzent); background: rgba(var(--akzent-rgb), .12); }
+.pruefen .wahl label:has(input[value=passt]:checked) { border-color: var(--gut); background: rgba(94,255,138,.10); }
+.pruefen .wahl label:has(input[value=nochmal]:checked) { border-color: var(--warn); background: rgba(255,193,69,.10); }
+.pruefen .wahl label:has(input:focus-visible) { outline: 2px solid var(--akzent); outline-offset: 2px; }
+.pruefen label.wunsch, .pruefen details.selbst label { display: flex; flex-direction: column; gap: 4px;
+  color: var(--leise); font-size: .85rem; font-weight: 600; }
+.pruefen textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--linie); border-radius: 10px;
+  background: var(--flaeche2); color: var(--text); font: inherit; font-size: .95rem; font-weight: 400;
+  resize: vertical; }
+.pruefen details.selbst p.meta { margin: 6px 0 0; font-size: .82rem; }
+.pruefen button[type=submit] { min-height: 44px; padding: 8px 20px; border: 1px solid var(--akzent);
+  border-radius: 10px; background: var(--akzent); color: var(--akzent-auf); font: inherit; font-size: .95rem;
+  font-weight: 600; cursor: pointer; }
+.pruefen button[type=submit].leise { border-color: var(--linie); background: transparent; color: var(--text); }
+.pruefen button[type=submit].leise:hover:not([disabled]) { border-color: var(--akzent); }
+.pruefen button[type=submit][disabled] { cursor: not-allowed; }
+.pruefen .abgabe-fuss { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 14px;
+  padding: 12px 16px; border: 1px solid var(--linie); border-radius: 14px; background: var(--balken); }
+.pruefen .zaehlung { flex: 1 1 16rem; margin: 0; color: var(--leise); font-size: .9rem;
+  font-variant-numeric: tabular-nums; }
+.pruefen .zaehlung span { color: var(--text); font-weight: 700; }
+.pruefen .abgabe-fuss .knoepfe { display: flex; flex-wrap: wrap; gap: 8px; }
+.pruefen .abgabe-fuss .knoepfe button[value=abgabe] { order: -1; }
+.pruefen li.szene .meldung { margin: 0 0 8px; color: var(--gut); font-weight: 600; }
+.pruefen .abgabe-fuss .gesperrt { flex: 1 1 100%; max-width: none; margin: 0; }
+.pruefen .abgabe-fuss > p.meta { flex: 1 1 100%; margin: 0; font-size: .8rem; }
+.pruefen .fertig-video { margin-top: 1.6rem; }
+@media (min-width: 900px) {
+  .pruefen .flaeche { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 1.6rem; }
+  .pruefen .buehne { top: 1rem; padding: 0; background: none; }
+  .pruefen .spieler video, .pruefen .platzhalter { max-height: none; }
+  .pruefen .abgabe-fuss { position: sticky; bottom: 0; z-index: 1; box-shadow: 0 -10px 24px rgba(10,8,18,.6); }
+}
+@media (prefers-reduced-motion: reduce) { .pruefen ol.szenen li.szene { transition: none; } }
+/* Skript (Task 4): Abschnitte der Spur mit Ziel sind anklickbar; schmal deckt der Player den Schein der laufenden
+   Szene ab, und ein Sprung oder Mitrollen laesst die Szene unter dem klebenden Player sichtbar */
+.pruefen .spur span:not(.ohne) { cursor: pointer; }
+@media (max-width: 899px) {
+  .pruefen .buehne { margin: 0 -1rem; padding: 8px 1rem; }
+  .pruefen ol.szenen li.szene { scroll-margin-top: calc(26vh + 5rem); }
+}
+/* Uebersicht (Task 5): je Karte eine Bildflaeche 16:9 oben (Video oder Platzhalter, gleich hoch); die ganze Karte
+   bleibt ein Link, das Video faengt keinen Klick. Schmal eine Spalte, breit zwei oder drei. */
+.werkbank .karten { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 1rem; }
+.werkbank .karten > a.karte { display: flex; flex-direction: column; overflow: hidden; color: var(--text);
+  text-decoration: none; }
+.werkbank .karten > a.karte:hover { border-color: var(--linie); text-decoration: none; }
+.werkbank .karten > a.karte:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px; }
+.werkbank .vorschau { aspect-ratio: 16 / 9; margin: -14px -16px 10px; overflow: hidden; background: var(--flaeche2);
+  border-bottom: 1px solid var(--linie-leise); }
+.werkbank .vorschau video { display: block; width: 100%; height: 100%; object-fit: cover; background: #000;
+  pointer-events: none; }
+.werkbank .vorschau .platzhalter { height: 100%; display: flex; flex-direction: column; justify-content: center;
+  align-items: center; gap: 4px; padding: .8rem 1rem; text-align: center; }
+.werkbank .vorschau .platzhalter p { margin: 0; max-width: 34ch; }
+.werkbank .vorschau p.platzhalter-titel { color: var(--text); font-size: .95rem; font-weight: 600; }
+/* Abschluss 09.12.: breit klebt der Fuss (gut 12rem hoch); was der Browser (Fokus, auch die Schreibmarke eines
+   Textfelds) oder das Skript (Szene) ins Bild holt, bleibt darueber. Die Seite scrollt in html (body ohne overflow-x,
+   s. o.), darum dort der Innenabstand. Am Ende der Liste steht der Fuss ohnehin unter der letzten Szene. */
+@media (min-width: 900px) {
+  html:has(.pruefen) { scroll-padding-bottom: 16rem; }
+}
+/* Ergebnisseite der Abgabe (werkbank_abgabe._ergebnis): je Stelle eine Karte, Kopierfelder wie die Felder der
+   Pruefseite, die Beschriftung darueber */
+.werkbank.ergebnis { max-width: 48rem; }
+.werkbank.ergebnis h1 { margin: 0 0 .8rem; }
+.werkbank.ergebnis .posten { margin: 14px 0; padding: 12px 16px 14px; border: 1px solid var(--linie-leise);
+  border-radius: 14px; background: var(--flaeche); }
+.werkbank.ergebnis .posten h2 { margin: 0 0 6px; }
+.werkbank.ergebnis .posten p { margin: 4px 0; }
+.werkbank.ergebnis .kopierfeld { display: flex; flex-direction: column; gap: 4px; max-width: none; margin: 10px 0 0;
+  color: var(--leise); font-size: .85rem; font-weight: 600; }
+.werkbank.ergebnis .kopierfeld textarea { width: 100%; min-height: 6rem; padding: 8px 10px;
+  border: 1px solid var(--linie); border-radius: 10px; background: var(--flaeche2); color: var(--text); font: inherit;
+  font-size: 1rem; font-weight: 400; line-height: 1.5; resize: vertical; }
 """
 
 

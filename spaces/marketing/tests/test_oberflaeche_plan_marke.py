@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import oberflaeche
-from spaces.marketing.api.oberflaeche import daten, huelle, marke, plan
+from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_ansicht, plan
 from spaces.marketing.claw.markenprofil import ABSCHNITT_REIHENFOLGE
 
 KEY = "test-ui-schluessel"
@@ -124,9 +124,35 @@ def test_plan_zeigt_formulare_und_neuen_hinweis(c, a):
     assert f'action="{PLAN}/anlegen"' in r.text and f'action="{PLAN}/kampagne"' in r.text
     assert r.text.count(f'action="{PLAN}/aendern"') == 3      # Bestaetigen/Absagen + zwei Bearbeiten
     assert 'value="geplant">Bestätigen</button>' in r.text
-    assert f'action="{PLAN}/kampagne/status"' in r.text
+    assert f'action="{PLAN}/kampagne/status"' not in r.text     # Stand wird auf der Kampagnenseite gesetzt
     assert "<script" not in r.text and "frame-src" not in r.headers["content-security-policy"]
     assert "Bestätigen oder absagen direkt am Eintrag" in r.text
+
+
+@pytest.mark.parametrize("anfrage, kopf, monat, titel", [
+    ("?monat=2026-12", {}, "2026-12", "Kampagnenplan Dezember 2026"),
+    ("?monat=2030-03", {"Accept-Language": "en"}, "2030-03", "Campaign plan March 2030"),
+    ("?monat=kaputt", {}, None, None),
+])
+def test_plan_chat_bezug_ist_der_gezeigte_monat(c, a, monkeypatch, anfrage, kopf, monat, titel):
+    """Seitenbezug fuer den gemeinsamen Chat: genau der gezeigte Monat als JJJJ-MM, Titel in der Seitensprache."""
+    gesehen: list = []
+    echt = huelle.seite
+
+    def seite(k, *w, **kw):
+        gesehen.append(k)
+        return echt(k, *w, **kw)
+    monkeypatch.setattr(huelle, "seite", seite)
+    assert c.get(f"{PLAN}{anfrage}", headers={**H, **kopf}).status_code == 200
+    (k,) = gesehen
+    chat = k.chat
+    assert chat["bereich"] == "plan" and set(chat) == {"bereich", "titel", "monat"}
+    assert re.fullmatch(r"\d{4}-\d{2}", chat["monat"])
+    assert 0 < len(chat["titel"]) <= 80 and not re.search(r"[\x00-\x1f\x7f-\x9f]", chat["titel"])
+    if monat is None:       # ungueltiger Monat: die Seite zeigt den heutigen, der Bezug auch
+        heute = date.today()
+        monat, titel = f"{heute.year:04d}-{heute.month:02d}", None
+    assert chat["monat"] == monat and (titel is None or chat["titel"] == titel)
 
 
 def test_plan_neuer_eintrag_vorgabe_ist_monatsanfang(c, a):
@@ -280,13 +306,16 @@ def test_kampagne_anlegen_abgewiesen(c, a, aenderung, text):
 
 
 def test_kampagne_status(c, a):
-    r = c.get(f"{PLAN}?monat=2026-12", headers=H)
-    werte = formularwerte(r.text, f"{PLAN}/kampagne/status")
-    assert werte["id"] == K1 and werte["status"] == "in_planung"
-    assert _post(c, f"{PLAN}/kampagne/status", werte).headers["location"].endswith("&unveraendert=1")
+    # Die Karte hat keine Statuswahl mehr (Kampagnenplan Stufe 1); der Weg nimmt laeuft und abgeschlossen an
+    a.kampagnen[0]["status"] = "geplant"             # nur geplant -> laeuft und laeuft -> abgeschlossen (A3)
+    werte = {**_csrf(), "monat": "2026-12", "id": K1}
     r = _post(c, f"{PLAN}/kampagne/status", {**werte, "status": "laeuft"})
     assert r.headers["location"] == f"{PLAN}?monat=2026-12&k_geaendert=1"
     assert a.aufruf("kampagne_status") == ("kampagne_status", K1, "laeuft")
+    a.kampagnen[0]["status"] = "laeuft"
+    assert _post(c, f"{PLAN}/kampagne/status", {**werte, "status": "laeuft"}).headers["location"].endswith(
+        "&unveraendert=1")
+    assert a.namen().count("kampagne_status") == 1
 
 
 @pytest.mark.parametrize("werte, text", [({"id": K1, "status": "fertig"}, "Diesen Status gibt es nicht."),
@@ -295,6 +324,198 @@ def test_kampagne_status(c, a):
 def test_kampagne_status_abgewiesen(c, a, werte, text):
     r = _post(c, f"{PLAN}/kampagne/status", {**_csrf(), **werte})
     assert r.status_code == 422 and text in r.text and "kampagne_status" not in a.namen()
+
+
+# --- Kampagnenplan Stufe 1: Wartet auf dich, Kampagnenkarten, Reiter Sales ------------------------
+
+K2 = "44444444-3333-4333-8444-555555555555"
+K3 = "55555555-3333-4333-8444-555555555555"
+K_ALT = "99999999-3333-4333-8444-555555555555"      # nicht unter den gelesenen Kampagnen
+
+
+def _kp(kid: str, name: str, status: str, beitraege=(), **mehr) -> dict:
+    return {"id": kid, "name": name, "ziel": "", "zielgruppe": "verteiler", "von": "2026-12-01",
+            "bis": "2026-12-24", "status": status, "beitraege": list(beitraege), **mehr}
+
+
+def _b(status: str, titel: str = "Beitrag") -> dict:
+    return {"id": P2, "datum": "2026-12-10", "art": "newsletter", "titel": titel, "notiz": "", "status": status}
+
+
+def _wartet(text: str) -> str:
+    """Der Bereich „Wartet auf dich“ bis zur naechsten Ueberschrift."""
+    return text.split("Wartet auf dich</h2>", 1)[1].split("<h2>", 1)[0]
+
+
+def _karten(text: str) -> str:
+    return text.split("<h2>Kampagnen</h2>", 1)[1].split("<h2>", 1)[0]
+
+
+def test_wartet_auf_dich_nennt_vorschlag_kampagne_und_einzelne(c, a):
+    from spaces.marketing.api.oberflaeche import kampagne
+    a.kampagnen = [_kp(K1, "Winteraktion", "vorschlag", [_b("vorschlag"), _b("vorschlag"), _b("abgesagt")])]
+    t = c.get(f"{PLAN}?monat=2026-12", headers=H).text      # P1 ist ein Vorschlag ohne Schluessel kampagne
+    assert t.index("Wartet auf dich</h2>") < t.index("<h2>Kampagnen</h2>") < t.index("<h2>Kalender</h2>")
+    w = _wartet(t)
+    assert f'<a href="{kampagne.pfad(K1)}">Winteraktion</a>' in w
+    assert "01.12.2026 bis 24.12.2026" in w and "Beiträge: 2" in w
+    assert f'<a class="knopf" href="{kampagne.pfad(K1)}">Ansehen</a>' in w
+    assert "Vorschläge ohne Kampagne in diesem Monat: 1" in w
+    assert "Nichts wartet auf eine Bestätigung." not in t
+
+
+def test_wartet_auf_dich_nennt_neue_vorschlaege_geplanter_kampagnen(c, a):
+    from spaces.marketing.api.oberflaeche import kampagne
+    a.kampagnen = [_kp(K1, "Planung", "in_planung", [_b("vorschlag")]),
+                   _kp(K2, "Fruehjahr", "geplant", [_b("vorschlag"), _b("geplant")]),
+                   _kp(K3, "Sommer", "laeuft", [_b("geplant"), _b("erledigt")])]
+    a.plan = [{**p, "kampagne": K2} for p in a.plan]       # kein Vorschlag ohne Kampagne
+    w = _wartet(c.get(f"{PLAN}?monat=2026-12", headers=H).text)
+    assert f'<a href="{kampagne.pfad(K2)}">Fruehjahr</a>' in w and "Neue Vorschläge: 1" in w
+    assert "Planung" not in w and "Sommer" not in w and "ohne Kampagne" not in w and "Ansehen" not in w
+    assert "der Agent noch plant" not in w
+    a.kampagnen[2]["beitraege"].append(_b("vorschlag"))
+    a.kampagnen[2]["beitraege"].append(_b("vorschlag"))
+    w = _wartet(c.get(f"{PLAN}?monat=2026-12", headers=H).text)
+    assert f'<a href="{kampagne.pfad(K3)}">Sommer</a>' in w and "Neue Vorschläge: 2" in w
+
+
+def test_wartet_auf_dich_nichts(c, a):
+    a.plan = [p for p in a.plan if p["status"] != "vorschlag"]
+    t = c.get(f"{PLAN}?monat=2026-12", headers=H).text
+    w = _wartet(t)
+    assert "Nichts wartet auf eine Bestätigung." in w and t.count("Nichts wartet auf eine Bestätigung.") == 1
+    assert "<ul" not in w and "<li" not in w
+
+
+@pytest.mark.parametrize("status", ["in_planung", None])
+def test_wartet_auf_dich_vorschlaege_ausserhalb_der_regeln(c, a, status):
+    """B5: Vorschlaege einer Kampagne in Planung (oder einer nicht gelesenen) zaehlen extra, nie „Nichts wartet“
+    neben „Vorschläge: n“."""
+    a.kampagnen = [_kp(K1, "Planung", status, [_b("vorschlag")])] if status else []
+    a.plan = [{**p, "kampagne": K1} for p in a.plan]      # P1 ist ein Vorschlag dieser Kampagne
+    a.plan.append({**_b("vorschlag"), "id": V1, "kampagne": K1.upper()})
+    t = c.get(f"{PLAN}?monat=2026-12", headers=H).text
+    w = _wartet(t)
+    assert "Nichts wartet" not in t and "Vorschläge vom Agenten in diesem Monat: 2" in t
+    assert "Vorschläge in Kampagnen, die der Agent noch plant: 2" in w
+    t = c.get(f"{PLAN}?monat=2026-12", headers={**H, "Accept-Language": "en"}).text
+    assert "Suggestions in campaigns the agent is still planning: 2" in _wartet_en(t)
+
+
+def test_wartet_auf_dich_regeln_und_rest_zusammen(c, a):
+    a.kampagnen = [_kp(K1, "Planung", "in_planung"), _kp(K2, "Fruehjahr", "geplant", [_b("vorschlag")])]
+    a.plan = [{**a.plan[0], "kampagne": K1}, {**_b("vorschlag"), "id": V1, "kampagne": K2}]
+    w = _wartet(c.get(f"{PLAN}?monat=2026-12", headers=H).text)
+    assert "Neue Vorschläge: 1" in w and "Vorschläge in Kampagnen, die der Agent noch plant: 1" in w
+
+
+def _wartet_en(text: str) -> str:
+    return text.split("Waiting for you</h2>", 1)[1].split("<h2>", 1)[0]
+
+
+def test_wartet_auf_dich_unabhaengig_von_reiter_und_abgesagten(c, a):
+    for frage in ("art=post", "art=sales", "abgesagt=1"):
+        w = _wartet(c.get(f"{PLAN}?monat=2026-12&{frage}", headers=H).text)
+        assert "Vorschläge ohne Kampagne in diesem Monat: 1" in w, frage
+
+
+def test_kampagnenkarte_mit_verweis_kernbotschaft_und_ohne_statuswahl(c, a):
+    from spaces.marketing.api.oberflaeche import kampagne
+    lang = "Jetzt vorbestellen, an den Feiertagen entspannt abholen. " + "x" * 120
+    alt = {"id": K3, "name": "<b>Alt</b>", "zielgruppe": "sales", "von": "2026-01-01", "bis": "2026-01-31",
+           "status": "abgeschlossen"}                         # Altbestand: keine Kernbotschaft, keine Beitraege
+    a.kampagnen = [_kp(K1, "Winteraktion", "vorschlag", [_b("vorschlag")], kernbotschaft=lang),
+                   _kp(K2, "Fruehjahr", "geplant", kernbotschaft="y" * 140),
+                   _kp(P1, "Leer", "geplant", kernbotschaft=None), _kp(P2, "Leer2", "geplant", kernbotschaft="  "),
+                   alt]
+    r = c.get(f"{PLAN}?monat=2026-12", headers=H)
+    assert r.status_code == 200
+    k = _karten(r.text)
+    assert f'<p class="titel"><a href="{kampagne.pfad(K1)}">Winteraktion</a> ' in k
+    assert f"<p>{huelle.e(lang[:140])}…</p>" in k and lang not in k
+    assert f"<p>{'y' * 140}</p>" in k
+    assert '<span class="chip">wartet auf dein Ja</span>' in k
+    assert '<select name="status">' not in k and f'action="{PLAN}/kampagne/status"' not in r.text
+    assert "&lt;b&gt;Alt&lt;/b&gt;" in k and "<b>Alt</b>" not in r.text and "<p></p>" not in k
+    assert "Noch keine Beiträge." in k
+
+
+def test_kampagnenkarte_ohne_gueltige_kennung_ohne_verweis(c, a):
+    a.kampagnen = [_kp("k1", "Ohne Kennung", "vorschlag")]
+    t = c.get(f"{PLAN}?monat=2026-12", headers=H).text
+    assert '<p class="titel">Ohne Kennung ' in _karten(t) and "Ohne Kennung" in _wartet(t)
+    assert f"{PLAN}/kampagne/k1" not in t
+
+
+@pytest.mark.parametrize("status, ok", [("laeuft", True), ("abgeschlossen", True), ("geplant", False),
+                                        ("vorschlag", False), ("in_planung", False), ("abgesagt", False)])
+def test_kampagne_status_nur_laeuft_und_abgeschlossen(c, a, status, ok):
+    a.kampagnen[0]["status"] = {"laeuft": "geplant", "abgeschlossen": "laeuft", "geplant": "laeuft"}.get(status,
+                                                                                                     "geplant")
+    r = _post(c, f"{PLAN}/kampagne/status", {**_csrf(), "monat": "2026-12", "id": K1, "status": status})
+    if ok:
+        assert r.status_code == 303 and a.aufruf("kampagne_status") == ("kampagne_status", K1, status)
+    else:       # den Stand gibt es, nur nicht auf diesem Weg (A3: derselbe Satz wie ein falscher Uebergang)
+        assert r.status_code == 422 and "Das geht bei diesem Stand der Kampagne nicht." in r.text
+        assert "kampagne_status" not in a.namen()
+    assert plan.K_STATUS_KARTE == ("laeuft", "abgeschlossen")
+
+
+@pytest.mark.parametrize("alt", plan.K_STATUS)
+@pytest.mark.parametrize("ziel", plan.K_STATUS_KARTE)
+def test_kampagne_status_nur_erlaubte_uebergaenge(c, a, alt, ziel):
+    """A3: eine veraltete Seite setzt keine Kampagne in Planung, mit Vorschlag, abgesagt oder abgeschlossen auf
+    laeuft; nur geplant -> laeuft und laeuft -> abgeschlossen, gleicher Stand bleibt unveraendert."""
+    a.kampagnen[0]["status"] = alt
+    for s, kopf in (("de", H), ("en", {**H, "Accept-Language": "en"})):
+        r = c.post(f"{PLAN}/kampagne/status", headers=kopf, follow_redirects=False,
+                   data={**_csrf(), "monat": "2026-12", "id": K1, "status": ziel})
+        if (alt, ziel) in (("geplant", "laeuft"), ("laeuft", "abgeschlossen")):
+            assert r.status_code == 303 and r.headers["location"].endswith("&k_geaendert=1")
+            assert a.aufrufe[-1] == ("kampagne_status", K1, ziel)
+        elif alt == ziel:
+            assert r.status_code == 303 and r.headers["location"].endswith("&unveraendert=1")
+        else:
+            satz = {"de": "Das geht bei diesem Stand der Kampagne nicht.",
+                    "en": "That is not possible while the campaign is in this state."}[s]
+            assert r.status_code == 422 and html.escape(satz, quote=False) in r.text
+            assert "kampagne_status" not in a.namen()
+
+
+def test_kalender_reiter_sales_und_verweis_auf_die_kampagne(c, a):
+    from spaces.marketing.api.oberflaeche import kampagne
+    a.kampagnen = [_kp(K1, "Winteraktion", "geplant")]
+    a.plan = [{"id": P1, "datum": "2026-12-10", "art": "sales", "titel": "Persönlich ansprechen",
+               "status": "geplant", "notiz": "", "kampagne": K1},
+              {"id": P2, "datum": "2026-12-11", "art": "post", "titel": "Altes Foto", "status": "geplant",
+               "notiz": "", "kampagne": K_ALT},
+              {"id": V1, "datum": "2026-12-12", "art": "post", "titel": "Kaputt verknuepft", "status": "geplant",
+               "notiz": "", "kampagne": "kaputt"}]
+    t = c.get(f"{PLAN}?monat=2026-12&art=sales", headers=H).text
+    assert '<a href="/oberflaeche/plan?monat=2026-12&amp;art=sales" class="aktiv" aria-current="page">Sales (1)</a>' in t
+    agenda = t.split('<nav class="blaettern">', 1)[1]
+    assert "Persönlich ansprechen" in agenda and "Altes Foto" not in agenda
+    assert f'<a href="{kampagne.pfad(K1)}">Winteraktion</a>' in agenda
+    r = c.get(f"{PLAN}?monat=2026-12", headers=H)
+    agenda = r.text.split('<nav class="blaettern">', 1)[1]
+    assert r.status_code == 200 and "Altes Foto" in agenda and "Kaputt verknuepft" in agenda
+    assert kampagne.pfad(K_ALT) not in r.text and f"{PLAN}/kampagne/kaputt" not in r.text
+
+
+def test_neuer_eintrag_kennt_sales_und_englisch(c, a):
+    t = c.get(f"{PLAN}?monat=2026-12", headers=H).text
+    formular = t.split(f'action="{PLAN}/anlegen"', 1)[1].split("</form>", 1)[0]
+    assert '<option value="sales">Sales</option>' in formular
+    a.kampagnen = [_kp(K1, "Winteraktion", "vorschlag", [_b("vorschlag")]),
+                   _kp(K2, "Fruehjahr", "laeuft", [_b("vorschlag")])]
+    t = c.get(f"{PLAN}?monat=2026-12", headers={**H, "Accept-Language": "en"}).text
+    assert "Waiting for you</h2>" in t and ">View</a>" in t and "waiting for your yes" in t
+    assert "New suggestions: 1" in t and "Suggestions without a campaign this month: 1" in t
+    assert "Wartet auf dich" not in t and "Ansehen" not in t and "Neue Vorschläge" not in t
+    a.kampagnen, a.plan = [], []
+    t = c.get(f"{PLAN}?monat=2026-12", headers={**H, "Accept-Language": "en"}).text
+    assert "Nothing is waiting for confirmation." in t
 
 
 # --- Marke: Seite -------------------------------------------------------------------------------
@@ -306,12 +527,16 @@ def test_marke_zeigt_vorschlag_und_formular(c, a):
     assert "Vorschlag des Assistenten" in r.text and "Akzentfarbe" in r.text
     assert "Freundlich &amp; &lt;direkt&gt;" in r.text and "<direkt>" not in r.text
     assert f'name="id" value="{V1}"' in r.text and 'value="uebernehmen">Übernehmen' in r.text
-    assert "Profil bearbeiten" in r.text and "Jede Änderung geht als Auftrag" in r.text
-    werte = formularwerte(r.text, f"{MARKE}/bearbeiten")
+    assert "Von Hand ändern" in r.text and "Jede Änderung geht als Auftrag" in r.text
+    # Seit 08.12. je Gruppe (?aendern=<gruppe>) statt eines langen Formulars; vorbefuellt wie bisher
+    werte = _marke_formular(c, "auftritt")
     assert werte["akzent"] == "#C2185B" and werte["zweitfarbe"] == "#fce4ec" and werte["grund"] == "#ffffff"
-    assert werte["schrift_anzeige"] == "inter" and werte["stimme"] == "warm"
-    assert werte[f"ab{ABSCHNITT_REIHENFOLGE.index('Ton')}"] == "Freundlich <und> klar"
-    assert werte["ab0"] == "Wir bauen Dinge." and len([n for n in werte if n.startswith("ab")]) == len(ABSCHNITT_REIHENFOLGE)
+    assert werte["schrift_anzeige"] == "inter"
+    werte = _marke_formular(c, "stimme")
+    assert werte["stimme"] == "warm" and werte[f"ab{ABSCHNITT_REIHENFOLGE.index('Ton')}"] == "Freundlich <und> klar"
+    assert _marke_formular(c, "inhalt")["ab0"] == "Wir bauen Dinge."
+    alle = [n for g, _, _ in marke_ansicht.GRUPPEN for n in _marke_formular(c, g) if n.startswith("ab")]
+    assert sorted(alle) == sorted(f"ab{i}" for i in range(len(ABSCHNITT_REIHENFOLGE)))
 
 
 def test_marke_ohne_vorschlag_und_mit_lauf(c, a):
@@ -319,7 +544,7 @@ def test_marke_ohne_vorschlag_und_mit_lauf(c, a):
     a.marke["laeuft"] = True
     a.marke["uebernahme"] = "laeuft"
     r = c.get(MARKE, headers={**H, "Accept-Language": "en"})
-    assert "Suggestion from the assistant" not in r.text and "Edit profile" in r.text
+    assert "Suggestion from the assistant" not in r.text and "Change by hand" in r.text
     assert "The assistant is working on a task right now." in r.text and "A takeover is running" in r.text
 
 
@@ -332,21 +557,27 @@ def test_marke_vorschlag_ohne_liste_mit_logo(c, a):
 
 # --- Marke: Bearbeiten --------------------------------------------------------------------------
 
-def _marke_formular(c) -> dict:
-    return formularwerte(c.get(MARKE, headers=H).text, f"{MARKE}/bearbeiten")
+def _marke_formular(c, gruppe: str = "auftritt") -> dict:
+    """Seit 08.12.: das kleine Formular "Von Hand ändern" einer Gruppe statt des langen Formulars."""
+    return formularwerte(c.get(f"{MARKE}?aendern={gruppe}", headers=H).text, f"{MARKE}/bearbeiten")
 
 
 def test_marke_bearbeiten_legt_auftrag_an(c, a):
-    werte = _marke_formular(c)
+    werte = _marke_formular(c, "auftritt")
     werte["akzent"] = "#00897b"
-    werte["ab0"] = "Wir bauen\r\nbessere Dinge.  "
     r = _post(c, f"{MARKE}/bearbeiten", werte)
     assert r.status_code == 303 and r.headers["location"] == f"{MARKE}?gesendet=1"
-    _, firma, formular = a.aufruf("marke_bearbeiten")
+    werte = _marke_formular(c, "inhalt")
+    werte["ab0"] = "Wir bauen\r\nbessere Dinge.  "
+    assert _post(c, f"{MARKE}/bearbeiten", werte).headers["location"] == f"{MARKE}?gesendet=1"
+    (_, firma, formular), (_, _, formular2) = [x for x in a.aufrufe if x[0] == "marke_bearbeiten"]
+    # jedes Mal das ganze Formular: die eigene Aenderung, alles andere wie bisher
     assert firma == "alpha" and formular["akzent"] == "#00897b" and formular["stimme"] == "warm"
     assert set(formular) == set(marke.WERTE) | {"abschnitte"}
     assert list(formular["abschnitte"]) == list(ABSCHNITT_REIHENFOLGE)
-    assert formular["abschnitte"]["Kurz gesagt"] == "Wir bauen\nbessere Dinge."
+    assert formular["abschnitte"]["Kurz gesagt"] == "Wir bauen Dinge."
+    assert formular["abschnitte"]["Ton"] == "Freundlich <und> klar"
+    assert formular2["abschnitte"]["Kurz gesagt"] == "Wir bauen\nbessere Dinge." and formular2["akzent"] == "#C2185B"
 
 
 def test_marke_bearbeiten_ohne_aenderung_kein_auftrag(c, a):
@@ -360,7 +591,7 @@ def test_marke_bearbeiten_zu_lang(c, a):
     werte = {**_marke_formular(c), "webseite": "https://example.org/" + "x" * 300}
     r = _post(c, f"{MARKE}/bearbeiten", werte)
     assert r.status_code == 422 and "Webseite, höchstens 300 Zeichen" in r.text
-    werte = {**_marke_formular(c), "ab1": "x" * 8001}
+    werte = {**_marke_formular(c, "inhalt"), "ab1": "x" * 8001}
     r = _post(c, f"{MARKE}/bearbeiten", werte)
     assert r.status_code == 422 and f"{ABSCHNITT_REIHENFOLGE[1]}, höchstens 8000 Zeichen" in r.text
     assert "marke_bearbeiten" not in a.namen()
@@ -482,7 +713,11 @@ def test_daten_marke(monkeypatch):
 def test_echte_formularwerte_passen_zur_api():
     """Was das Formular baut, nimmt _formular der API an (ohne Datenbank)."""
     from spaces.marketing.api import marke as api_marke
-    formular = marke.formular_lesen({"akzent": "#123456", "ab0": "Text", "stimme": "warm"}, "de")
+    for gruppe, mehr in (("auftritt", {"akzent": "#123456"}), ("stimme", {"stimme": "warm"}),
+                         ("inhalt", {"ab0": "Text"}), ("recht", {})):
+        formular = marke.formular_lesen({"gruppe": gruppe, **mehr}, "de", {})   # auch eine Marke ohne Profil
+        assert api_marke._formular(formular) == formular, gruppe
+    formular = marke.formular_lesen({"gruppe": "inhalt", "ab0": "Text"}, "de", {})
     assert api_marke._formular(formular)["abschnitte"]["Kurz gesagt"] == "Text"
     neu = plan.eintrag_lesen({"datum": "2026-12-01", "art": "post", "titel": "T"}, "de")
     from spaces.marketing.api import plan as api_plan
@@ -498,7 +733,7 @@ def test_server_haengt_die_wege_ein():
         assert pfad in pfade
 
 
-def test_plan_und_marke_haben_einen_hauptknopf(c, a):
+def test_plan_hat_einen_hauptknopf_marke_keinen(c, a):
     r = c.get(f"{PLAN}?monat=2026-12", headers=H)
     kopf = r.text.split("</header>")[0]
     assert kopf.count('class="knopf primaer"') == 1
@@ -507,9 +742,12 @@ def test_plan_und_marke_haben_einen_hauptknopf(c, a):
     assert '<a class="knopf" href="/oberflaeche/plan?monat=2026-12&amp;neu=kampagne">' in kopf
     assert 'id="neu-eintrag">' in r.text and 'id="neu-kampagne">' in r.text
     assert 'id="neu-kampagne" open>' in c.get(f"{PLAN}?monat=2026-12&neu=kampagne", headers=H).text
+    # Marke seit 08.12.: kein "Profil bearbeiten" mehr (Hauptweg ist der Chat), im Kopf nur "Neue Marke";
+    # ein alter Verweis ?neu=profil zeigt einfach die Seite. Seit 09.12. fuehrt "Neue Marke" in den Reiter
+    # "Alle Marken" (dort steht das Formular offen); ein alter Verweis ?neu=marke zeigt ebenfalls die Seite.
     r = c.get(f"{MARKE}?neu=profil", headers=H)
     kopf = r.text.split("</header>")[0]
-    assert kopf.count('class="knopf primaer"') == 1
-    assert '<a class="knopf primaer" href="/oberflaeche/marke?neu=profil">Profil bearbeiten</a>' in kopf
-    assert '<a class="knopf" href="/oberflaeche/marke?neu=marke">Neue Marke</a>' in kopf
-    assert 'id="neu-profil" open>' in r.text and 'id="neu-marke">' in r.text
+    assert kopf.count('class="knopf primaer"') == 0 and 'href="/oberflaeche/marke?neu=profil"' not in kopf
+    assert '<a class="knopf" href="/oberflaeche/marke?ansicht=alle">Neue Marke</a>' in kopf
+    assert 'id="neu-profil"' not in r.text and 'id="neu-marke"' not in r.text
+    assert c.get(f"{MARKE}?neu=marke", headers=H).status_code == 200

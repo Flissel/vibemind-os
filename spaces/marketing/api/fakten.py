@@ -117,3 +117,75 @@ def geschaeftsfakten(firma: str = Query(...), x_agent_key: str | None = Header(N
     werte = zeile.get("f") if isinstance(zeile.get("f"), dict) else {}
     return {"firma": m, "stand": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
             "hinweis": HINWEIS, **werte}
+
+
+# --- Zahlen zur Zielgruppe einer Kampagne (Kampagnenplan Stufe 1, 08.12.2026) ---------------------------------
+# Bei Zielgruppe 'sales' merkt sich eine Kampagne Stufen (leads.status) und Art (firma/person/alle). Seite und
+# Agent sehen dazu NUR Zahlen. Anders als geschaeftsfakten zaehlt 'kontakte' hier Archivierte NICHT mit: eine
+# Kampagne spricht niemanden im Archiv an. Zwei verschiedene Summen sind darum kein Fehler.
+
+ARTEN_KONTAKT = ("alle", "firma", "person")
+_SCHEMA = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
+
+
+def stufen_lesen(roh: str | list | None) -> tuple[str, ...]:
+    """Komma-Text oder Liste -> Stufen in der Reihenfolge von STUFEN, ohne doppelte. Leer heisst alle Stufen.
+    Ein unbekannter Wert -> 422 (er wird nicht zurueckgegeben)."""
+    if roh is None:
+        return ()
+    if isinstance(roh, str):
+        teile: list = roh.split(",")
+    elif isinstance(roh, (list, tuple)):
+        teile = list(roh)
+    else:
+        raise HTTPException(422, f"stufen: Komma-Liste aus {', '.join(STUFEN)}")
+    gewaehlt = set()
+    for teil in teile:
+        if not isinstance(teil, str) or teil.strip() not in STUFEN + ("",):
+            raise HTTPException(422, f"stufen: nur {', '.join(STUFEN)}")
+        if teil.strip():
+            gewaehlt.add(teil.strip())
+    return tuple(s for s in STUFEN if s in gewaehlt)
+
+
+def zielgruppe_sql(schema: str, stufen: tuple[str, ...], art: str) -> str:
+    """Zaehlt Kontakte einer Auswahl; gleiche Bauart wie _sql. Schema nur aus zuordnung, Werte nur aus STUFEN
+    und ARTEN_KONTAKT (alles andere ValueError). Gelesen werden nur Zaehler - E-Mail nur als Bedingung."""
+    if not isinstance(schema, str) or not _SCHEMA.fullmatch(schema):
+        raise ValueError("schema ungueltig")
+    if any(s not in STUFEN for s in stufen) or art not in ARTEN_KONTAKT:
+        raise ValueError("Auswahl ungueltig")
+    bedingungen = ["NOT (coalesce(l.enrichment, '{}'::jsonb) ? '_privat')",
+                   "NOT (coalesce(l.enrichment, '{}'::jsonb) ? 'archiviert')"]
+    if stufen:
+        bedingungen.append(f"l.status IN ({_liste(stufen)})")
+    if art != "alle":
+        bedingungen.append(f"l.enrichment->>'art' = {_liste((art,))}")
+    return f"""
+SELECT jsonb_build_object(
+  'kontakte', count(*),
+  'newsletter_hoechstens', count(*) FILTER (WHERE l.consent_status = 'opt_in' AND coalesce(btrim(l.email), '') <> '')
+) AS f FROM {schema}.leads l
+WHERE {' AND '.join(bedingungen)}"""
+
+
+def _zahl(wert) -> int:
+    return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert >= 0 else 0
+
+
+def zielgruppe_zahlen(mandant: str, stufen: tuple[str, ...], art: str) -> dict:
+    """{"kontakte", "newsletter_hoechstens", "ohne_einwilligung"} - nur Zahlen, nie Namen, Adressen oder Texte.
+    404, wenn die Firma keinen Laden mit Sales-Daten hat; 422 bei einer Auswahl ausserhalb der festen Listen."""
+    m = _mandant(mandant)
+    schema = zuordnung(os.environ.get("MARKETING_FAKTEN_SCHEMAS", VORGABE)).get(m)
+    if not schema:
+        raise HTTPException(404, f"Fuer {m} gibt es keinen Laden mit Sales-Daten (MARKETING_FAKTEN_SCHEMAS)")
+    if not isinstance(stufen, tuple) or any(s not in STUFEN for s in stufen):
+        raise HTTPException(422, f"stufen: nur {', '.join(STUFEN)}")
+    if art not in ARTEN_KONTAKT:
+        raise HTTPException(422, f"art muss eine von {', '.join(ARTEN_KONTAKT)} sein")
+    zeile = _lesen_einer(lambda: zielgruppe_sql(schema, stufen, art)) or {}
+    werte = zeile.get("f") if isinstance(zeile.get("f"), dict) else {}
+    kontakte, newsletter = _zahl(werte.get("kontakte")), _zahl(werte.get("newsletter_hoechstens"))
+    return {"kontakte": kontakte, "newsletter_hoechstens": newsletter,
+            "ohne_einwilligung": max(kontakte - newsletter, 0)}

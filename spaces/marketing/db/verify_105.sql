@@ -25,11 +25,12 @@ LANGUAGE sql AS $$
   RETURNING id;
 $$;
 
--- Versandauftrag mit einer Mediendatei in einem Status
+-- Versandauftrag mit einer Mediendatei in einem Status. empfaenger steht ausdruecklich da: im Repo (043) hat die
+-- Spalte DEFAULT '', auf der echten Datenbank ist sie Pflicht ohne Vorgabe - so laeuft die Probe in beiden.
 CREATE FUNCTION pg_temp.s105(p_datei text, p_status text) RETURNS void
 LANGUAGE sql AS $$
-  INSERT INTO marketing.versandauftraege (kanal, kennung, nachricht, medien_datei, textsumme, status)
-  VALUES ('email', 'probe-105', 'Probe', p_datei, md5(p_datei || p_status), p_status);
+  INSERT INTO marketing.versandauftraege (kanal, empfaenger, kennung, nachricht, medien_datei, textsumme, status)
+  VALUES ('email', 'probe-105@example.invalid', 'probe-105', 'Probe', p_datei, md5(p_datei || p_status), p_status);
 $$;
 
 CREATE FUNCTION pg_temp.m105(p_datei text) RETURNS void

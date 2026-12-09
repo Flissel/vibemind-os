@@ -26,7 +26,7 @@ from spaces.marketing.api.chat import (_ARBEITER_DATEI, SPUR_KOERPER_MAX, _json_
                                        _nachricht_und_kontext, spur_pruefen)
 from spaces.marketing.api.gestaltung import quellen
 from spaces.marketing.api.medien_mandant import _mandant_pflicht, ist_fremd, sicht
-from spaces.marketing.api.pult import (_auswahl, _bild_basis, _bloecke_html, _lesen,
+from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _auswahl, _bild_basis, _bloecke_html, _lesen,
                                        _lesen_einer, _schluessel, _schreiben, _uuid_oder_404,
                                        _vorlage_fuellen, lit)
 from spaces.marketing.claw import einrichtung, marken_prompt, markenprofil, schriften, skills
@@ -244,6 +244,63 @@ def marke_aussehen(mandant: str | None = None, x_pult_key: str | None = Header(N
             "logo": logo("logo"), "logo_dunkel": logo("logo_dunkel")}
 
 
+# Gemeinsame Herleitung von Markenseite (marke_stand) und Liste aller Marken (marken_uebersicht), 09.12.: der Stand
+# "x von y" muss auf beiden Seiten dieselbe Zahl ergeben. Spiegel = Gestalt des Standard-Layouts, Rueckfall-Profil
+# = zuletzt angenommener und fertig uebernommener ganzer Vorschlag, Logo = gueltiges Bild im Spiegel.
+GESTALT_SQL = ("(SELECT l.gestalt FROM marketing.layout_vorlagen l WHERE l.mandant = m.id AND l.standard "
+               "AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS gestalt")
+SPIEGEL_LOGOS = ("logo", "logo_dunkel")
+LOGO_BASE64_MAX = 210_000
+_SPIEGEL_LOGO = re.compile(rf"data:image/(?:png|jpeg);base64,[A-Za-z0-9+/=]{{1,{LOGO_BASE64_MAX}}}")
+
+
+def _angenommen_sql(mandant: str) -> str:
+    """Das zuletzt uebernommene Profil (Rowboat-Text selbst liefert die API nicht): Abschnitte + Werte. Nur ein
+    Vorschlag, dessen Uebernahme fertig ist - solange sie laeuft, steht er noch nicht in Rowboat. Ein Gegenvorschlag
+    (Rueckgaengig, 078) nennt nur einzelne Abschnitte - kein ganzes Profil, also nie. `mandant` ist ein SQL-Ausdruck
+    (lit(m) oder m.id)."""
+    return ("SELECT v.vorschlag FROM marketing.marken_vorschlaege v "
+            f"WHERE v.mandant = {mandant} AND v.status = 'angenommen' AND v.vorschlag->>'rueckgaengig_von' IS NULL "
+            "AND v.vorschlag ? 'abschnitte' "      # 091: ein Vorschlag nur mit Pflichtangaben ist kein Profil
+            "AND EXISTS (SELECT 1 FROM "
+            "marketing.marken_auftraege a WHERE a.vorschlag = v.id AND a.art = 'uebernehmen' AND a.status = 'fertig') "
+            "ORDER BY v.entschieden_am DESC LIMIT 1")
+
+
+def _aktuell(ang_v) -> dict | None:
+    """Rueckfall-Profil {abschnitte, werte} aus dem angenommenen Vorschlag (oder None)."""
+    if not isinstance(ang_v, dict):
+        return None
+    return {"abschnitte": ang_v.get("abschnitte") if isinstance(ang_v.get("abschnitte"), dict) else {},
+            "werte": {k: x for k, x in ang_v.items() if k not in ("abschnitte", "mustertext", "pflichtteil")}}
+
+
+def spiegel_gestalt(roh) -> dict:
+    """Die Spiegel-Felder der Gestalt (SPIEGEL_SCHLUESSEL), wie marke_stand sie unter spiegel.gestalt liefert."""
+    gestalt = roh if isinstance(roh, dict) else {}
+    return {k: gestalt[k] for k in SPIEGEL_SCHLUESSEL if k in gestalt}
+
+
+def logo_gueltig(wert) -> bool:
+    """Ein Logo, das die Markenseite zeigt: PNG oder JPEG als data:-URL in der Groessengrenze."""
+    return isinstance(wert, str) and _SPIEGEL_LOGO.fullmatch(wert) is not None
+
+
+def spiegel_hat_logo(gestalt) -> bool:
+    """Die eine Logo-Regel fuer den Stand der Markenseite und der Liste: ein gueltiges Logo im Spiegel."""
+    g = gestalt if isinstance(gestalt, dict) else {}
+    return any(logo_gueltig(g.get(s)) for s in SPIEGEL_LOGOS)
+
+
+def spiegel_ohne_logo(gestalt) -> dict:
+    """Was der Stand aus dem Spiegel liest, ohne Bilddaten (fuer die Liste): Farben und Schriften als kurzer Text."""
+    g = gestalt if isinstance(gestalt, dict) else {}
+    aus = {k: g[k] for k in ("akzent", "flaeche") if isinstance(g.get(k), str)}
+    if isinstance(g.get("schriften"), dict):
+        aus["schriften"] = {k: v for k, v in g["schriften"].items() if k in ("anzeige", "text") and isinstance(v, str)}
+    return aus
+
+
 @pult_router.get("/marke")
 def marke_stand(mandant: str | None = None, alle: bool = False, x_pult_key: str | None = Header(None)):
     _schluessel(x_pult_key)
@@ -252,8 +309,7 @@ def marke_stand(mandant: str | None = None, alle: bool = False, x_pult_key: str 
     kopf = _lesen_einer(lambda:
         "SELECT m.name, m.einrichtung, m.einrichtung_stand, m.pflichtteil, "
         "s.stand, s.gespiegelt_am::text AS gespiegelt_am, s.fehler, s.hinweise, s.profil, "
-        "(SELECT l.gestalt FROM marketing.layout_vorlagen l WHERE l.mandant = m.id AND l.standard "
-        "AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS gestalt "
+        f"{GESTALT_SQL} "
         "FROM marketing.mandanten m LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id "
         f"WHERE m.id = {lit(m)}")
     if not kopf:
@@ -281,20 +337,8 @@ def marke_stand(mandant: str | None = None, alle: bool = False, x_pult_key: str 
     v = _lesen_einer(lambda:
         "SELECT id, vorschlag, erstellt_am::text AS erstellt_am FROM marketing.marken_vorschlaege "
         f"WHERE mandant = {lit(m)} AND status = 'offen'")
-    # Das zuletzt uebernommene Profil (Rowboat-Text selbst liefert die API nicht): Abschnitte + Werte.
-    # Nur ein Vorschlag, dessen Uebernahme fertig ist - solange sie laeuft, steht er noch nicht in Rowboat.
-    # Ein Gegenvorschlag (Rueckgaengig, 078) nennt nur einzelne Abschnitte - kein ganzes Profil, also nie.
-    ang = _lesen_einer(lambda:
-        "SELECT v.vorschlag FROM marketing.marken_vorschlaege v "
-        f"WHERE v.mandant = {lit(m)} AND v.status = 'angenommen' AND v.vorschlag->>'rueckgaengig_von' IS NULL "
-        "AND v.vorschlag ? 'abschnitte' "      # 091: ein Vorschlag nur mit Pflichtangaben ist kein Profil
-        "AND EXISTS (SELECT 1 FROM "
-        "marketing.marken_auftraege a WHERE a.vorschlag = v.id AND a.art = 'uebernehmen' AND a.status = 'fertig') "
-        "ORDER BY v.entschieden_am DESC LIMIT 1")
-    ang_v = ang.get("vorschlag") if isinstance(ang, dict) and isinstance(ang.get("vorschlag"), dict) else None
-    aktuell = ({"abschnitte": ang_v.get("abschnitte") if isinstance(ang_v.get("abschnitte"), dict) else {},
-                "werte": {k: x for k, x in ang_v.items() if k not in ("abschnitte", "mustertext", "pflichtteil")}}
-               if ang_v is not None else None)
+    ang = _lesen_einer(lambda: _angenommen_sql(lit(m)))
+    aktuell = _aktuell(ang.get("vorschlag") if isinstance(ang, dict) else None)
     # Ergebnis der letzten abgeschlossenen Uebernahme: ein Fehlschlag hat sonst keinen Ort auf der Seite (I6)
     letzte = _lesen_einer(lambda:
         "SELECT status, antwort, hinweise, coalesce(schritte, '[]'::jsonb) AS schritte, "
@@ -337,7 +381,7 @@ def marke_stand(mandant: str | None = None, alle: bool = False, x_pult_key: str 
                if e_status == "laeuft" else None)
     vermittler = _dict_oder_leer(kopf.get("einrichtung_stand")).get("vermittler") if e_status == "laeuft" else None
     return {"mandant": m, "name": kopf.get("name"),
-            "spiegel": {"gestalt": {k: gestalt[k] for k in SPIEGEL_SCHLUESSEL if k in gestalt},
+            "spiegel": {"gestalt": spiegel_gestalt(gestalt),
                         "stand": kopf.get("stand") or "", "gespiegelt_am": kopf.get("gespiegelt_am"),
                         "fehler": kopf.get("fehler")},
             "profil_hinweise": [str(h) for h in hinweise],
@@ -518,18 +562,144 @@ def marke_einrichtung_abbrechen(payload: dict = Body(...), x_pult_key: str | Non
     return {"ok": True}
 
 
+EINZIGE_AKTIVE = ("Die einzige aktive Marke lässt sich nicht löschen; lege zuerst eine andere an und schließe ihre "
+                  "Einrichtung ab")
+_WAHRHEIT = ("t", "f", "true", "false")
+
+
+def _nicht_die_einzige_aktive(m: str) -> None:
+    """Eine lesende Abfrage, genau eine Zeile: ist m aktiv, ist eine andere aktiv? m aktiv und keine andere -> 422.
+    Fail closed: scheitert die Abfrage oder ist ein Wert kein lesbarer Wahrheitswert, 503 (nie weiter zum Loeschen)."""
+    k = lit(m)
+    z = _lesen_einer(lambda:
+        f"SELECT EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = {k} AND aktiv IS TRUE) AS aktiv, "
+        f"EXISTS (SELECT 1 FROM marketing.mandanten WHERE id <> {k} AND aktiv IS TRUE) AS andere_aktiv")
+    werte = [z.get(f) for f in ("aktiv", "andere_aktiv")] if isinstance(z, dict) else [None, None]
+    if not all(isinstance(w, bool) or (isinstance(w, str) and w.strip().lower() in _WAHRHEIT) for w in werte):
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    if _wahr(werte[0]) and not _wahr(werte[1]):
+        raise HTTPException(422, EINZIGE_AKTIVE)
+
+
 @pult_router.post("/marke/loeschen")
 def marke_loeschen(payload: dict = Body(...), x_pult_key: str | None = Header(None)):
     """Marke endgueltig loeschen (094, Betreiber 28.10.2026): `bestaetigung` muss die Kennung woertlich
     wiederholen. Die DB lehnt Marken mit Verteiler und mit laufenden Auftraegen ab (422 mit Grund) und
-    liefert die Zahl geloeschter Zeilen je Tabelle."""
+    liefert die Zahl geloeschter Zeilen je Tabelle.
+    Seit 09.12. (Task 6): die einzige aktive Marke loescht sie nicht (422). Ohne aktive Marke zeigt die
+    Marketing-Oberflaeche nur "keine Firma" und kein Formular geht mehr, auch "Neue Marke" nicht. Eine unbekannte
+    Marke ist nicht aktiv; ueber sie entscheidet wie bisher die DB."""
     _schluessel(x_pult_key)
     m = _mandant_pflicht(payload.get("mandant"))
     von = _von(payload)
     bestaetigung = str(payload.get("bestaetigung") or "").strip()
+    _nicht_die_einzige_aktive(m)
     zeile = _schreiben(lambda: f"SELECT marketing.pult_mandant_loeschen({lit(m)}, {lit(bestaetigung)}, "
                                f"{lit(von)}) AS ergebnis")
     return {"ok": True, "geloescht": zeile["ergebnis"]}
+
+
+def _wahr(wert) -> bool:
+    """Wahrheitswert aus der DB: JSON-true oder der Text 't'/'true'; alles andere ist falsch."""
+    return wert is True or (isinstance(wert, str) and wert.strip().lower() in ("t", "true"))
+
+
+def _anzahl(zeile: dict, feld: str) -> int:
+    """Zaehler `feld` aus der DB als int (auch als Text aus Ziffern). Fehlt er oder ist er keine ganze Zahl >= 0,
+    ist die Antwort nicht verlaesslich: 503 (fail closed) statt einer stillen 0 auf der Bestaetigungsseite."""
+    wert = zeile.get(feld)
+    if isinstance(wert, int) and not isinstance(wert, bool) and wert >= 0:
+        return wert
+    if isinstance(wert, str) and re.fullmatch(r"[0-9]+", wert.strip()):
+        return int(wert.strip())
+    log.warning("Loesch-Vorschau: Zaehler %s fehlt oder ist unlesbar (%r)", feld, type(wert).__name__)
+    raise HTTPException(503, _NICHT_ERREICHBAR)
+
+
+@pult_router.get("/marken")
+def marken_uebersicht(x_pult_key: str | None = Header(None)) -> dict:
+    """Alle Marken mit Stand (08.12.): aktiv zuerst, dann nach Name. Eine Abfrage, nur lesend; den Stand der
+    Einrichtung gibt es wie in marke_stand nur, solange sie laeuft.
+    Seit 09.12. dieselben Quellen wie marke_stand, damit der Stand "x von y" der Liste dem der Markenseite gleicht:
+    `gestalt` = Farben und Schriften des Spiegels ohne Bilddaten, `hat_logo` = spiegel_hat_logo (gueltiges Logo im
+    Spiegel), `aktuell` = Rueckfall-Profil aus dem angenommenen Vorschlag (nur Text-Werte und Abschnitte)."""
+    _schluessel(x_pult_key)
+    zeilen = _lesen(lambda:
+        "SELECT m.id, m.name, m.aktiv, m.einrichtung, m.einrichtung_stand, m.pflichtteil, s.profil, "
+        f"{GESTALT_SQL}, ({_angenommen_sql('m.id')}) AS angenommen "
+        "FROM marketing.mandanten m LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id "
+        "ORDER BY m.aktiv DESC, m.name")
+    marken = []
+    for z in zeilen:
+        if not isinstance(z, dict) or not z.get("id"):
+            continue
+        e_status = z.get("einrichtung") if z.get("einrichtung") in ("laeuft", "abgebrochen") else None
+        pflichtteil = z.get("pflichtteil") if isinstance(z.get("pflichtteil"), dict) else {}
+        gestalt, profil = spiegel_gestalt(z.get("gestalt")), _profil_lesen(z.get("profil"))
+        aktuell = _aktuell(z.get("angenommen"))
+        e_stand = (einrichtung.stand(str(z.get("name") or ""), profil, bool(gestalt.get("logo")), pflichtteil,
+                                     z.get("einrichtung_stand") or {})       # Logo-Regel der Einrichtung wie marke_stand
+                   if e_status == "laeuft" else None)
+        marken.append({"id": str(z["id"]), "name": str(z.get("name") or z["id"]), "aktiv": _wahr(z.get("aktiv")),
+                       "einrichtung": e_status, "profil": profil,
+                       "pflichtteil": pflichtteil, "hat_logo": spiegel_hat_logo(gestalt), "einrichtung_stand": e_stand,
+                       "gestalt": spiegel_ohne_logo(gestalt), "aktuell": _profil_lesen(aktuell) if aktuell else None})
+    return {"marken": marken}
+
+
+@pult_router.get("/marke/loeschen/vorschau")
+def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None = Header(None)) -> dict:
+    """Was beim Loeschen einer Marke wegfaellt (08.12.): Zahlen je Art und ob die DB das Loeschen gerade ablehnen
+    wuerde (Verteiler, laufender Auftrag). Geschrieben wird nur das Aufraeumen wie in marke_stand: ein haengender
+    in_arbeit-Marken-Auftrag stuende sonst als "laeuft gerade" hier. Unbekannte Marke 404 (_marke_aufraeumen ist
+    fuer eine unbekannte Kennung harmlos); ein fehlender oder unlesbarer Zaehler 503."""
+    _schluessel(x_pult_key)
+    m = _mandant_pflicht(mandant)
+    _schreiben(lambda: f"SELECT marketing._marke_aufraeumen({lit(m)}) IS NULL AS ok")
+
+    def abfrage() -> str:
+        k = lit(m)
+        # verteiler und laeuft: gleiche Bedingungen wie 104 (pult_mandant_loeschen), Text gleich bis auf die
+        # Kennung - test_loeschen_vorschau_gleiche_sperren_wie_die_loesch_funktion haelt beides gleich mit der
+        # neuesten Definition der Funktion.
+        return (
+            "SELECT m.name, m.aktiv, "
+            f"(SELECT count(*) FROM marketing.inhalte WHERE mandant = {k}) AS inhalte, "
+            f"(SELECT count(*) FROM marketing.kampagnen_plan WHERE mandant = {k} "
+            f"OR inhalt IN (SELECT id FROM marketing.inhalte WHERE mandant = {k})) AS plan, "
+            f"(SELECT count(*) FROM marketing.kampagnen WHERE mandant = {k}) AS kampagnen, "
+            f"(SELECT count(*) FROM marketing.video_auftraege WHERE mandant = {k}) AS reels, "
+            f"(SELECT count(*) FROM marketing.ton_auftraege WHERE mandant = {k}) AS folgen, "
+            f"(SELECT count(*) FROM marketing.video_werke WHERE mandant = {k}) AS lange_videos, "
+            f"(SELECT count(*) FROM marketing.newsletter_vorlagen WHERE mandant = {k}) "
+            f"+ (SELECT count(*) FROM marketing.layout_vorlagen WHERE mandant = {k}) AS vorlagen, "
+            # die Zeilen, die das UPDATE in 104 schliesst (gleiche Bedingung, gleiche fuenf Staende)
+            f"(SELECT count(*) FROM auftrag.auftraege WHERE mandant = {k} AND an = 'marketing' "
+            "AND stand IN ('offen', 'in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe')) AS auftraege_offen, "
+            "coalesce(cardinality(m.verteiler), 0) > 0 AS verteiler, "
+            "(EXISTS (SELECT 1 FROM marketing.bild_auftraege b JOIN marketing.inhalte i ON i.id = b.inhalt "
+            f"WHERE i.mandant = {k} AND b.status = 'in_arbeit') "
+            "OR EXISTS (SELECT 1 FROM marketing.chat_auftraege c JOIN marketing.inhalte i ON i.id = c.inhalt "
+            f"WHERE i.mandant = {k} AND c.status = 'in_arbeit') "
+            f"OR EXISTS (SELECT 1 FROM marketing.ton_auftraege WHERE mandant = {k} AND status = 'in_arbeit') "
+            f"OR EXISTS (SELECT 1 FROM marketing.video_auftraege WHERE mandant = {k} "
+            "AND status IN ('in_arbeit', 'bilder_laufen')) "
+            f"OR EXISTS (SELECT 1 FROM marketing.marken_auftraege WHERE mandant = {k} AND status = 'in_arbeit') "
+            "OR EXISTS (SELECT 1 FROM marketing.video_szenen s JOIN marketing.video_werke w ON w.auftrag = s.auftrag "
+            f"WHERE w.mandant = {k} AND s.vergeben_bis > now()) "
+            "OR EXISTS (SELECT 1 FROM marketing.video_hf_clips h JOIN marketing.video_werke w ON w.auftrag = h.auftrag "
+            f"WHERE w.mandant = {k} AND (h.vergeben_bis > now() OR h.stand = 'bestellt')) "
+            f"OR EXISTS (SELECT 1 FROM auftrag.auftraege WHERE mandant = {k} AND an = 'marketing' "
+            "AND stand = 'in_arbeit' AND vergeben_bis > now())) AS laeuft "
+            f"FROM marketing.mandanten m WHERE m.id = {k}")
+    z = _lesen_einer(abfrage)
+    if not z:
+        raise HTTPException(404, "Unbekannter Mandant")
+    zahlen = {feld: _anzahl(z, feld)
+              for feld in ("inhalte", "plan", "kampagnen", "reels", "folgen", "lange_videos", "vorlagen",
+                           "auftraege_offen")}
+    return {"mandant": m, "name": str(z.get("name") or m), "aktiv": _wahr(z.get("aktiv")), "zahlen": zahlen,
+            "verteiler": _wahr(z.get("verteiler")), "laeuft": _wahr(z.get("laeuft"))}
 
 
 @pult_router.post("/inhalte/{iid}/marke_hinweis_aus")

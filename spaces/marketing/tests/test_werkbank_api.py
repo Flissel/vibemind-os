@@ -597,7 +597,7 @@ def test_pult_werk_mit_lebender_gliederung_nennt_kennung(db, c):
                     [{"w": {"auftrag": AID, "szenen": []}, "gliederung_kennung": KENNUNG}]]
     r = c.get(f"{PW}/{AID}?mandant=fin2gether", headers=P)
     assert r.status_code == 200 and r.json()["gliederung_kennung"] == KENNUNG
-    assert set(r.json()) == {"werk", "stand", "werkbank", "gliederung_kennung"}   # bisherige Schluessel bleiben
+    assert set(r.json()) == {"werk", "stand", "werkbank", "gliederung_kennung", "kennungen"}  # bisherige bleiben
     sql = db.sql[1]
     assert "szene IS NULL" in sql and "tor = 'gliederung'" in sql and "'wartend', 'offen'" in sql
     assert f"v.auftrag = '{AID}'::uuid" in sql
@@ -667,6 +667,22 @@ def test_nochmal_versuchen_und_oeffnen(db, c):
     assert r.json() == {"ok": True} and "video_szene_oeffnen" in db.sql[5] and "anders" in db.sql[5]
     db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": False}]]
     assert c.post(f"{PW}/{AID}/szene/2/oeffnen", json={**body, "wunsch": "a"}, headers=P).status_code == 409
+
+
+@pytest.mark.parametrize("wunsch", ["", "   ", None])
+def test_oeffnen_ohne_wunsch_neuer_clip_gleicher_text(db, c, wunsch):
+    """Entwurf 08.12.: ohne Wunsch nur ein neuer Clip; die SQL-Funktion nimmt leer/NULL (nullif(btrim(...)))."""
+    body = {"mandant": KOPF_OK["mandant"], "von": "seite", **({} if wunsch is None else {"wunsch": wunsch})}
+    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
+    r = c.post(f"{PW}/{AID}/szene/2/oeffnen", json=body, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert "video_szene_oeffnen" in db.sql[2]
+    assert db.sql[2].endswith("NULL) AS ok") if wunsch is None else "''" in db.sql[2]
+
+
+def test_oeffnen_wunsch_zu_lang_422(db, c):
+    body = {"mandant": KOPF_OK["mandant"], "von": "seite", "wunsch": "x" * 2001}
+    assert c.post(f"{PW}/{AID}/szene/2/oeffnen", json=body, headers=P).status_code == 422 and db.sql == []
 
 
 def test_aufgegebene_szene_grund_sichtbar_dann_neuer_wunsch(db, c):
@@ -844,3 +860,93 @@ def test_uebergaben_keine_schreibroute():
     for r in server.app.routes:
         if "uebergab" in getattr(r, "path", ""):
             assert getattr(r, "methods", set()) <= {"GET", "HEAD"}, r.path
+
+
+# --- Eigener Text (Migration 106), Kennungen und Vorschau fuer die Oberflaeche ----------------------------------
+
+
+def test_pult_text_selbst_ruft_die_funktion(db, c):
+    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
+    r = c.post(f"{PW}/{AID}/szene/1/text", headers=P,
+               json={"mandant": KOPF_OK["mandant"], "von": "seite", "text": " Neuer Wortlaut. ", "fassung": 3})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert "an = 'marketing'" in db.sql[0] and "nr = 1" in db.sql[1]
+    assert db.sql[-1].startswith("SELECT marketing.video_szene_text_selbst(")
+    assert f"'{SID}'::uuid" in db.sql[-1] and "'Neuer Wortlaut.'" in db.sql[-1] and ", 3)" in db.sql[-1]
+
+
+def test_pult_text_selbst_abgelehnt_409(db, c):
+    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": False}]]
+    r = c.post(f"{PW}/{AID}/szene/1/text", headers=P,
+               json={"mandant": KOPF_OK["mandant"], "von": "seite", "text": "x", "fassung": 3})
+    assert r.status_code == 409 and r.json()["detail"] == "Der Text kann gerade nicht geändert werden"
+
+
+@pytest.mark.parametrize("koerper", [{"text": "", "fassung": 1}, {"text": "x" * 4001, "fassung": 1},
+                                     {"text": "x", "fassung": "1"}, {"text": "x"}, {"text": 5, "fassung": 1},
+                                     {"text": "x", "fassung": True}, {"text": "x", "fassung": -1}])
+def test_pult_text_selbst_eingaben_422(db, c, koerper):
+    r = c.post(f"{PW}/{AID}/szene/1/text", headers=P, json={"mandant": KOPF_OK["mandant"], "von": "seite", **koerper})
+    assert r.status_code == 422 and not db.sql      # vor jedem Datenbankzugriff abgelehnt
+
+
+def test_pult_text_selbst_fremde_firma_404_und_ohne_schluessel_401(db, c):
+    db.antworten = [[KOPF_OK]]
+    r = c.post(f"{PW}/{AID}/szene/1/text", headers=P,
+               json={"mandant": "beispielfirma", "von": "seite", "text": "x", "fassung": 3})
+    assert r.status_code == 404 and len(db.sql) == 1
+    r = c.post(f"{PW}/{AID}/szene/1/text",
+               json={"mandant": KOPF_OK["mandant"], "von": "seite", "text": "x", "fassung": 3})
+    assert r.status_code == 401 and len(db.sql) == 1
+    assert c.post(f"{PW}/kaputt/szene/1/text", headers=P,
+                  json={"mandant": KOPF_OK["mandant"], "von": "seite", "text": "x", "fassung": 3}).status_code == 404
+    assert len(db.sql) == 1
+
+
+def test_pult_werk_liefert_kennungen(db, c):
+    db.antworten = [[KOPF_OK], [{"w": {"auftrag": AID, "szenen": []}, "gliederung_kennung": None,
+                                 "kennungen": {"1": KENNUNG}}]]
+    r = c.get(f"{PW}/{AID}", params={"mandant": KOPF_OK["mandant"]}, headers=P)
+    assert r.status_code == 200 and r.json()["kennungen"] == {"1": KENNUNG}
+    sql = db.sql[1]
+    assert "jsonb_object_agg(" in sql and "DISTINCT ON (s.nr)" in sql and "ORDER BY s.nr, v.angelegt DESC" in sql
+    assert "'{}'::jsonb" in sql and "AS kennungen" in sql and sql.count("'wartend', 'offen'") == 2
+    db.antworten = [[KOPF_OK], [{"w": {"auftrag": AID}, "gliederung_kennung": None, "kennungen": None}]]
+    assert c.get(f"{PW}/{AID}", params={"mandant": KOPF_OK["mandant"]}, headers=P).json()["kennungen"] == {}
+
+
+def test_pult_liste_liefert_vorschau_und_gliederung(db, c):
+    db.antworten = [[{"id": AID, "stand": "werkbank", "vorschau_clip": NAME, "gliederung_stand": "text_ok"}]]
+    r = c.get(PW, params={"mandant": KOPF_OK["mandant"], "limit": 5}, headers=P)
+    assert r.status_code == 200
+    assert r.json()["werke"][0]["vorschau_clip"] == NAME and r.json()["werke"][0]["gliederung_stand"] == "text_ok"
+    sql = db.sql[0]
+    assert sql.lstrip().upper().startswith("SELECT") and len(db.sql) == 1
+    assert "AS vorschau_clip" in sql and "AS gliederung_stand" in sql
+    assert "s.stand IN ('clip_wartet', 'fertig')" in sql and "s.clip_datei IS NOT NULL" in sql
+    assert "ORDER BY s.nr LIMIT 1) AS vorschau_clip" in sql
+    assert "an = 'marketing'" in sql and "art = 'video'" in sql and "LIMIT 5" in sql
+    assert not re.search(r"\b(INSERT|UPDATE|DELETE)\b", sql, re.IGNORECASE)
+
+
+@pytest.mark.parametrize("wunsch", ["", "   "])
+def test_wunsch_leer_loescht_den_gespeicherten(db, c, wunsch):
+    db.antworten = [[VZ], [{"ok": True}]]
+    body = {"wunsch": wunsch, "mandant": KOPF_OK["mandant"], "von": "seite"}
+    r = c.post(f"{PW}/v/{KENNUNG}/wunsch", json=body, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert db.sql[1] == f"SELECT marketing.video_wunsch_setzen('{KENNUNG}', '') AS ok"
+
+
+def test_wunsch_zu_lang_oder_kein_text_422(db, c):
+    for wunsch in ["x" * 2001, 5, None]:
+        body = {"wunsch": wunsch, "mandant": KOPF_OK["mandant"], "von": "seite"}
+        assert c.post(f"{PW}/v/{KENNUNG}/wunsch", json=body, headers=P).status_code == 422
+    assert db.sql == []
+
+
+def test_wunsch_ohne_schluessel_abgelehnt_wie_vorher(db, c):
+    """Nur ein mitgeschicktes leeres Feld loescht; fehlt der Schluessel wunsch, bleibt es bei 422."""
+    body = {"mandant": KOPF_OK["mandant"], "von": "seite"}
+    assert c.post(f"{PW}/v/{KENNUNG}/wunsch", json=body, headers=P).status_code == 422
+    assert db.sql == []

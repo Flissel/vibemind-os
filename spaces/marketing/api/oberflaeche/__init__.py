@@ -15,12 +15,17 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
 
 from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entwuerfe, huelle, marke, medien, newsletter,
-                                              plan, podcast, reels, teilen, vorlagen, werkbank, loeschen)
+                                              plan, podcast, reels, teilen, vorlagen, werkbank, loeschen, werkbank_pruefen)
+from spaces.marketing.api.oberflaeche import kampagne
+from spaces.marketing.api.oberflaeche import marke_ansicht                              # Marke (08.12.)
+from spaces.marketing.api.oberflaeche import marken_liste                               # Alle Marken (09.12.)
+from spaces.marketing.api.oberflaeche import werkbank_abgabe
 
 SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
-MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen) + tuple(m for _, m in SEITEN)
+MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen, kampagne, werkbank_pruefen) + tuple(m for _, m in SEITEN)
+MODULE_MIT_TEXTEN += (marke_ansicht, marken_liste)                                      # Marke (08./09.12.)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 
@@ -64,11 +69,18 @@ router.add_api_route("/plan/anlegen", plan.anlegen, methods=["POST"])
 router.add_api_route("/plan/aendern", plan.aendern, methods=["POST"])
 router.add_api_route("/plan/kampagne", plan.kampagne_anlegen, methods=["POST"])
 router.add_api_route("/plan/kampagne/status", plan.kampagne_status, methods=["POST"])
+# Kampagnenplan Stufe 1: Seite je Kampagne mit einem Ja (versendet und bestellt nichts); die feste Route oben zuerst
+router.add_api_route("/plan/kampagne/{kid}", kampagne.seite_route, methods=["GET"])
+router.add_api_route("/plan/kampagne/{kid}/entscheiden", kampagne.entscheiden, methods=["POST"])
+router.add_api_route("/plan/kampagne/{kid}/aendern", kampagne.aendern, methods=["POST"])
+router.add_api_route("/plan/kampagne/{kid}/beitrag", kampagne.beitrag, methods=["POST"])
 router.add_api_route("/marke/bearbeiten", marke.bearbeiten, methods=["POST"])
 router.add_api_route("/marke/vorschlag", marke.vorschlag, methods=["POST"])
 router.add_api_route("/marke/neu", marke.neu, methods=["POST"])                       # M3
 router.add_api_route("/marke/einrichtung/abschliessen", marke.einrichtung_abschliessen, methods=["POST"])
 router.add_api_route("/marke/einrichtung/abbrechen", marke.einrichtung_abbrechen, methods=["POST"])
+router.add_api_route("/marke/fortsetzen", marken_liste.fortsetzen, methods=["POST"])   # Alle Marken (09.12.)
+router.add_api_route("/marke/loeschen", marken_liste.loeschen, methods=["POST"])       # Marke loeschen (Task 6)
 # Stufe B, Tag 4: Reels und Folgen abspielen (signierte Adressen, ohne Bearer, Range fuers Spulen)
 router.add_api_route("/medien/{name}", medien.abrufen, methods=["GET"])
 # Stufe B, Tag 5: Bilder der Firma im Editor (signierte Adressen wie bei den Medien)
@@ -86,15 +98,16 @@ router.add_api_route("/reels/{aid}/abbrechen", bestellen.reel_abbrechen, methods
 router.add_api_route("/podcast/bestellen", bestellen.folge_bestellen, methods=["POST"])
 router.add_api_route("/podcast/{aid}/abbrechen", bestellen.folge_abbrechen, methods=["POST"])
 # Stufe B, Punkt 3: Werkbank (lesen immer; Abnahme hinter dem Kosten-Schalter, Wunsch speichern immer)
-router.add_api_route("/werkbank/{aid}", huelle.seiten_route("/werkbank", werkbank.werk_bauen), methods=["GET"])
-router.add_api_route("/werkbank/{aid}/szene/{nr}", huelle.seiten_route("/werkbank", werkbank.szene_bauen),
+# Lange Videos (08.12.): eine Pruefseite je Video; die alte Szenenseite leitet auf ihr Sprungziel um
+router.add_api_route("/werkbank/pruefen.js", werkbank_pruefen.skript, methods=["GET"])     # vor {aid}
+router.add_api_route("/werkbank/{aid}", huelle.seiten_route("/werkbank", werkbank_pruefen.seite_bauen),
                      methods=["GET"])
-router.add_api_route("/werkbank/{aid}/urteil", werkbank.urteil, methods=["POST"])
-router.add_api_route("/werkbank/{aid}/wunsch", werkbank.wunsch_speichern, methods=["POST"])
+router.add_api_route("/werkbank/{aid}/szene/{nr}", werkbank_pruefen.zur_szene, methods=["GET"])
 router.add_api_route("/werkbank/{aid}/szene/{nr}/nochmal", werkbank.szene_nochmal, methods=["POST"])
-router.add_api_route("/werkbank/{aid}/szene/{nr}/oeffnen", werkbank.szene_oeffnen, methods=["POST"])
-router.add_api_route("/werkbank/{aid}/neu-schreiben", werkbank.neu_schreiben, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/neu-bauen", werkbank.neu_bauen, methods=["POST"])
+# Lange Videos (08.12.): einmal abgeben (Kosten-Schalter), Wuensche speichern (immer)
+router.add_api_route("/werkbank/{aid}/abgabe", werkbank_abgabe.abgabe, methods=["POST"])
+router.add_api_route("/werkbank/{aid}/wuensche", werkbank_abgabe.wuensche, methods=["POST"])
 # Stufe C, Punkt 5: Teilen als Versandauftrag an Sales (nur mit MARKETING_BESTELLEN=an; versendet nichts)
 router.add_api_route("/reels/{aid}/teilen", teilen.reel_teilen, methods=["POST"])
 router.add_api_route("/podcast/{aid}/teilen", teilen.folge_teilen, methods=["POST"])
