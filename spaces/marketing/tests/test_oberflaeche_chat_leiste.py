@@ -117,6 +117,12 @@ async def _probe_editor(k):
     return "Editor", "<p>Editor</p>"
 
 
+async def _probe_still(k):
+    # wie die Pruefseite der Werkbank (Lange Videos 08.12.): eigenes Skript von hier, das nichts abruft
+    k.skript_still = True
+    return "Still", '<p>Still</p><script src="/oberflaeche/werkbank/pruefen.js" defer></script>'
+
+
 @pytest.fixture
 def c():
     app = FastAPI()
@@ -125,6 +131,7 @@ def c():
     probe.add_api_route("/oberflaeche/probe-kaputt", huelle.seiten_route("/plan", _probe_kaputt), methods=["GET"])
     probe.add_api_route("/oberflaeche/editor-probe/x", huelle.seiten_route("/editor", _probe_editor), methods=["GET"])
     probe.add_api_route("/oberflaeche/editor/probe", huelle.seiten_route("/editor", _probe_editor), methods=["GET"])
+    probe.add_api_route("/oberflaeche/still-probe", huelle.seiten_route("/werkbank", _probe_still), methods=["GET"])
     app.include_router(probe)
     app.include_router(oberflaeche.router)
     return TestClient(app)
@@ -326,6 +333,23 @@ def test_seite_ohne_firma_und_fehlerseite_ohne_leiste(c, d, monkeypatch):
     r = c.get("/oberflaeche/newsletter", headers=H)
     assert r.status_code == 503 and "<vm-chat" not in r.text and "<script" not in r.text
     assert "script-src" not in r.headers["content-security-policy"]
+
+
+def test_eigenes_stilles_skript_und_leiste_ein_script_src(c, d):
+    """Seite mit eigenem Skript ohne Abrufe (k.skript_still, Pruefseite der Werkbank) und der Leiste: genau eine
+    script-src und eine connect-src, beide nur 'self' (zwei script-src liesse der Browser die zweite fallen)."""
+    r = c.get("/oberflaeche/still-probe", headers=H)
+    csp = r.headers["content-security-policy"]
+    assert r.status_code == 200 and r.text.count("<vm-chat") == 1 and r.text.count("<script") == 3
+    assert csp == huelle.CSP + "; script-src 'self'; connect-src 'self'"
+    assert csp.count("script-src") == 1 and csp.count("connect-src") == 1
+    # ohne Firma keine Leiste: dann bleibt es beim stillen Skript, ohne connect-src
+    from starlette.requests import Request
+    anfrage = Request({"type": "http", "method": "GET", "path": "/oberflaeche/still-probe", "query_string": b"",
+                       "headers": [], "scheme": "http", "server": ("test", 80)})
+    k = huelle.Kontext(request=anfrage, sprache="de", firma=None, skript_still=True)
+    assert huelle.seite(k, "/werkbank", "Still", "<p>x</p>").headers["content-security-policy"] == \
+        huelle.CSP + "; script-src 'self'"
 
 
 def test_editorseite_bleibt_ohne_leiste(c, d):
