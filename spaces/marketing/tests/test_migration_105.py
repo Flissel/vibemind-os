@@ -205,3 +205,15 @@ def test_verify_105_inhalt():
     for rolle in ("anon", "authenticated", "sales_app"):
         assert f"'{rolle}'" in v, rolle
     assert v.rstrip().endswith("SELECT 'verify_105 ok' AS ergebnis;")
+
+
+def test_verify_105_versandauftrag_nennt_empfaenger():
+    # Auf der echten Datenbank ist empfaenger Pflicht OHNE Vorgabe (im Repo, 043: DEFAULT ''): jede Probezeile
+    # muss die Spalte selbst fuellen, sonst scheitert verify_105 dort mit "null value in column empfaenger".
+    code = "\n".join(_code_zeilen(VERIFY.read_text(encoding="utf-8")))
+    einfuegungen = re.findall(r"INSERT\s+INTO\s+marketing\.versandauftraege\b\s*(\([^)]*\))?", code,
+                              flags=re.IGNORECASE)
+    assert einfuegungen, "keine Probezeile in marketing.versandauftraege gefunden"
+    for spalten in einfuegungen:
+        assert spalten, "INSERT ohne Spaltenliste"
+        assert re.search(r"\bempfaenger\b", spalten), spalten
