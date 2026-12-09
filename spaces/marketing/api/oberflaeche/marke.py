@@ -36,8 +36,7 @@ from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e, farbfeld
 from spaces.marketing.claw.markenprofil import ABSCHNITT_REIHENFOLGE
 from spaces.marketing.claw.schriften import REGISTER as SCHRIFTEN
 
-LOGO_BASE64_MAX = 210_000
-_BILD_DATEN = re.compile(rf"data:image/(?:png|jpeg);base64,[A-Za-z0-9+/=]{{1,{LOGO_BASE64_MAX}}}")
+# Logo-Regel (LOGO_BASE64_MAX, gueltiges Bild) seit 09.12. nur noch in api/marke.py (logo_gueltig)
 _SCHRIFT = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 SEITE = f"{PFAD}/marke"
 VON = "Betreiber (Marketing-Reiter)"
@@ -294,6 +293,10 @@ def _adresse(einrichtung: str | None, meldung: str = "") -> str:
     teile = ([f"einrichtung={urllib.parse.quote(einrichtung, safe='')}"] if einrichtung else []) \
         + ([f"{meldung}=1"] if meldung else [])
     return SEITE + ("?" + "&".join(teile) if teile else "")
+
+
+csrf_feld = _csrf                   # oeffentlich fuer marken_liste (09.12.); die alten Namen bleiben
+einrichtung_adresse = _adresse
 
 
 async def einrichtung_finden(wert: object) -> dict | None:

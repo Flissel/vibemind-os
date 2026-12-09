@@ -877,6 +877,11 @@ ul.marken-liste { list-style: none; padding: 0; margin: 0; display: flex; flex-d
 .marke-zeile p.titel { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .marke-aktionen { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .marke-aktionen .anlegen { margin: 0; }
+.marke-aktionen .anlegen button { background: transparent; color: var(--text); border-color: var(--linie); }
+.marke-aktionen .anlegen button:hover { border-color: var(--akzent); }
+.marke-aktionen .anlegen button.leise { min-height: 32px; padding: 3px 12px; font-size: .85rem; color: var(--leise);
+  border-color: var(--linie-leise); }
+.marke-aktionen .anlegen button.leise:hover { color: var(--text); border-color: var(--linie); }
 """
 
 

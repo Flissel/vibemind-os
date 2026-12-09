@@ -244,6 +244,63 @@ def marke_aussehen(mandant: str | None = None, x_pult_key: str | None = Header(N
             "logo": logo("logo"), "logo_dunkel": logo("logo_dunkel")}
 
 
+# Gemeinsame Herleitung von Markenseite (marke_stand) und Liste aller Marken (marken_uebersicht), 09.12.: der Stand
+# "x von y" muss auf beiden Seiten dieselbe Zahl ergeben. Spiegel = Gestalt des Standard-Layouts, Rueckfall-Profil
+# = zuletzt angenommener und fertig uebernommener ganzer Vorschlag, Logo = gueltiges Bild im Spiegel.
+GESTALT_SQL = ("(SELECT l.gestalt FROM marketing.layout_vorlagen l WHERE l.mandant = m.id AND l.standard "
+               "AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS gestalt")
+SPIEGEL_LOGOS = ("logo", "logo_dunkel")
+LOGO_BASE64_MAX = 210_000
+_SPIEGEL_LOGO = re.compile(rf"data:image/(?:png|jpeg);base64,[A-Za-z0-9+/=]{{1,{LOGO_BASE64_MAX}}}")
+
+
+def _angenommen_sql(mandant: str) -> str:
+    """Das zuletzt uebernommene Profil (Rowboat-Text selbst liefert die API nicht): Abschnitte + Werte. Nur ein
+    Vorschlag, dessen Uebernahme fertig ist - solange sie laeuft, steht er noch nicht in Rowboat. Ein Gegenvorschlag
+    (Rueckgaengig, 078) nennt nur einzelne Abschnitte - kein ganzes Profil, also nie. `mandant` ist ein SQL-Ausdruck
+    (lit(m) oder m.id)."""
+    return ("SELECT v.vorschlag FROM marketing.marken_vorschlaege v "
+            f"WHERE v.mandant = {mandant} AND v.status = 'angenommen' AND v.vorschlag->>'rueckgaengig_von' IS NULL "
+            "AND v.vorschlag ? 'abschnitte' "      # 091: ein Vorschlag nur mit Pflichtangaben ist kein Profil
+            "AND EXISTS (SELECT 1 FROM "
+            "marketing.marken_auftraege a WHERE a.vorschlag = v.id AND a.art = 'uebernehmen' AND a.status = 'fertig') "
+            "ORDER BY v.entschieden_am DESC LIMIT 1")
+
+
+def _aktuell(ang_v) -> dict | None:
+    """Rueckfall-Profil {abschnitte, werte} aus dem angenommenen Vorschlag (oder None)."""
+    if not isinstance(ang_v, dict):
+        return None
+    return {"abschnitte": ang_v.get("abschnitte") if isinstance(ang_v.get("abschnitte"), dict) else {},
+            "werte": {k: x for k, x in ang_v.items() if k not in ("abschnitte", "mustertext", "pflichtteil")}}
+
+
+def spiegel_gestalt(roh) -> dict:
+    """Die Spiegel-Felder der Gestalt (SPIEGEL_SCHLUESSEL), wie marke_stand sie unter spiegel.gestalt liefert."""
+    gestalt = roh if isinstance(roh, dict) else {}
+    return {k: gestalt[k] for k in SPIEGEL_SCHLUESSEL if k in gestalt}
+
+
+def logo_gueltig(wert) -> bool:
+    """Ein Logo, das die Markenseite zeigt: PNG oder JPEG als data:-URL in der Groessengrenze."""
+    return isinstance(wert, str) and _SPIEGEL_LOGO.fullmatch(wert) is not None
+
+
+def spiegel_hat_logo(gestalt) -> bool:
+    """Die eine Logo-Regel fuer den Stand der Markenseite und der Liste: ein gueltiges Logo im Spiegel."""
+    g = gestalt if isinstance(gestalt, dict) else {}
+    return any(logo_gueltig(g.get(s)) for s in SPIEGEL_LOGOS)
+
+
+def spiegel_ohne_logo(gestalt) -> dict:
+    """Was der Stand aus dem Spiegel liest, ohne Bilddaten (fuer die Liste): Farben und Schriften als kurzer Text."""
+    g = gestalt if isinstance(gestalt, dict) else {}
+    aus = {k: g[k] for k in ("akzent", "flaeche") if isinstance(g.get(k), str)}
+    if isinstance(g.get("schriften"), dict):
+        aus["schriften"] = {k: v for k, v in g["schriften"].items() if k in ("anzeige", "text") and isinstance(v, str)}
+    return aus
+
+
 @pult_router.get("/marke")
 def marke_stand(mandant: str | None = None, alle: bool = False, x_pult_key: str | None = Header(None)):
     _schluessel(x_pult_key)
@@ -252,8 +309,7 @@ def marke_stand(mandant: str | None = None, alle: bool = False, x_pult_key: str 
     kopf = _lesen_einer(lambda:
         "SELECT m.name, m.einrichtung, m.einrichtung_stand, m.pflichtteil, "
         "s.stand, s.gespiegelt_am::text AS gespiegelt_am, s.fehler, s.hinweise, s.profil, "
-        "(SELECT l.gestalt FROM marketing.layout_vorlagen l WHERE l.mandant = m.id AND l.standard "
-        "AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS gestalt "
+        f"{GESTALT_SQL} "
         "FROM marketing.mandanten m LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id "
         f"WHERE m.id = {lit(m)}")
     if not kopf:
@@ -281,20 +337,8 @@ def marke_stand(mandant: str | None = None, alle: bool = False, x_pult_key: str 
     v = _lesen_einer(lambda:
         "SELECT id, vorschlag, erstellt_am::text AS erstellt_am FROM marketing.marken_vorschlaege "
         f"WHERE mandant = {lit(m)} AND status = 'offen'")
-    # Das zuletzt uebernommene Profil (Rowboat-Text selbst liefert die API nicht): Abschnitte + Werte.
-    # Nur ein Vorschlag, dessen Uebernahme fertig ist - solange sie laeuft, steht er noch nicht in Rowboat.
-    # Ein Gegenvorschlag (Rueckgaengig, 078) nennt nur einzelne Abschnitte - kein ganzes Profil, also nie.
-    ang = _lesen_einer(lambda:
-        "SELECT v.vorschlag FROM marketing.marken_vorschlaege v "
-        f"WHERE v.mandant = {lit(m)} AND v.status = 'angenommen' AND v.vorschlag->>'rueckgaengig_von' IS NULL "
-        "AND v.vorschlag ? 'abschnitte' "      # 091: ein Vorschlag nur mit Pflichtangaben ist kein Profil
-        "AND EXISTS (SELECT 1 FROM "
-        "marketing.marken_auftraege a WHERE a.vorschlag = v.id AND a.art = 'uebernehmen' AND a.status = 'fertig') "
-        "ORDER BY v.entschieden_am DESC LIMIT 1")
-    ang_v = ang.get("vorschlag") if isinstance(ang, dict) and isinstance(ang.get("vorschlag"), dict) else None
-    aktuell = ({"abschnitte": ang_v.get("abschnitte") if isinstance(ang_v.get("abschnitte"), dict) else {},
-                "werte": {k: x for k, x in ang_v.items() if k not in ("abschnitte", "mustertext", "pflichtteil")}}
-               if ang_v is not None else None)
+    ang = _lesen_einer(lambda: _angenommen_sql(lit(m)))
+    aktuell = _aktuell(ang.get("vorschlag") if isinstance(ang, dict) else None)
     # Ergebnis der letzten abgeschlossenen Uebernahme: ein Fehlschlag hat sonst keinen Ort auf der Seite (I6)
     letzte = _lesen_einer(lambda:
         "SELECT status, antwort, hinweise, coalesce(schritte, '[]'::jsonb) AS schritte, "
@@ -337,7 +381,7 @@ def marke_stand(mandant: str | None = None, alle: bool = False, x_pult_key: str 
                if e_status == "laeuft" else None)
     vermittler = _dict_oder_leer(kopf.get("einrichtung_stand")).get("vermittler") if e_status == "laeuft" else None
     return {"mandant": m, "name": kopf.get("name"),
-            "spiegel": {"gestalt": {k: gestalt[k] for k in SPIEGEL_SCHLUESSEL if k in gestalt},
+            "spiegel": {"gestalt": spiegel_gestalt(gestalt),
                         "stand": kopf.get("stand") or "", "gespiegelt_am": kopf.get("gespiegelt_am"),
                         "fehler": kopf.get("fehler")},
             "profil_hinweise": [str(h) for h in hinweise],
@@ -552,12 +596,14 @@ def _anzahl(zeile: dict, feld: str) -> int:
 @pult_router.get("/marken")
 def marken_uebersicht(x_pult_key: str | None = Header(None)) -> dict:
     """Alle Marken mit Stand (08.12.): aktiv zuerst, dann nach Name. Eine Abfrage, nur lesend; den Stand der
-    Einrichtung gibt es wie in marke_stand nur, solange sie laeuft."""
+    Einrichtung gibt es wie in marke_stand nur, solange sie laeuft.
+    Seit 09.12. dieselben Quellen wie marke_stand, damit der Stand "x von y" der Liste dem der Markenseite gleicht:
+    `gestalt` = Farben und Schriften des Spiegels ohne Bilddaten, `hat_logo` = spiegel_hat_logo (gueltiges Logo im
+    Spiegel), `aktuell` = Rueckfall-Profil aus dem angenommenen Vorschlag (nur Text-Werte und Abschnitte)."""
     _schluessel(x_pult_key)
     zeilen = _lesen(lambda:
         "SELECT m.id, m.name, m.aktiv, m.einrichtung, m.einrichtung_stand, m.pflichtteil, s.profil, "
-        "(SELECT coalesce(l.gestalt->>'logo', '') <> '' FROM marketing.layout_vorlagen l WHERE l.mandant = m.id "
-        "AND l.standard AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS hat_logo "
+        f"{GESTALT_SQL}, ({_angenommen_sql('m.id')}) AS angenommen "
         "FROM marketing.mandanten m LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id "
         "ORDER BY m.aktiv DESC, m.name")
     marken = []
@@ -566,13 +612,15 @@ def marken_uebersicht(x_pult_key: str | None = Header(None)) -> dict:
             continue
         e_status = z.get("einrichtung") if z.get("einrichtung") in ("laeuft", "abgebrochen") else None
         pflichtteil = z.get("pflichtteil") if isinstance(z.get("pflichtteil"), dict) else {}
-        hat_logo, profil = _wahr(z.get("hat_logo")), _profil_lesen(z.get("profil"))
-        e_stand = (einrichtung.stand(str(z.get("name") or ""), profil, hat_logo, pflichtteil,
-                                     z.get("einrichtung_stand") or {})
+        gestalt, profil = spiegel_gestalt(z.get("gestalt")), _profil_lesen(z.get("profil"))
+        aktuell = _aktuell(z.get("angenommen"))
+        e_stand = (einrichtung.stand(str(z.get("name") or ""), profil, bool(gestalt.get("logo")), pflichtteil,
+                                     z.get("einrichtung_stand") or {})       # Logo-Regel der Einrichtung wie marke_stand
                    if e_status == "laeuft" else None)
         marken.append({"id": str(z["id"]), "name": str(z.get("name") or z["id"]), "aktiv": _wahr(z.get("aktiv")),
                        "einrichtung": e_status, "profil": profil,
-                       "pflichtteil": pflichtteil, "hat_logo": hat_logo, "einrichtung_stand": e_stand})
+                       "pflichtteil": pflichtteil, "hat_logo": spiegel_hat_logo(gestalt), "einrichtung_stand": e_stand,
+                       "gestalt": spiegel_ohne_logo(gestalt), "aktuell": _profil_lesen(aktuell) if aktuell else None})
     return {"marken": marken}
 
 

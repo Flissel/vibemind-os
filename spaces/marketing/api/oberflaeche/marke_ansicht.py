@@ -146,14 +146,32 @@ def vollstaendig(gruppen: list[dict]) -> tuple[int, int]:
     return sum(zahl(g, "fertig") for g in liste), sum(zahl(g, "gesamt") for g in liste)
 
 
+def _gruppen_stand(d: dict, hat_logo: bool | None = None) -> list[dict]:
+    """Stand der Gruppen einer Marke im Zustand von daten.marke (profil oder aktuell, pflichtteil, spiegel.gestalt).
+    Das Logo entscheidet api.marke.spiegel_hat_logo; hat_logo gibt dieses Ergebnis vor, wo die Bilddaten fehlen
+    (Liste aller Marken: die API hat dort dieselbe Regel schon angewandt)."""
+    from spaces.marketing.api import marke as api_marke      # im Rumpf wie daten.py
+    d = _dict(d)
+    werte, abschnitte, pflicht = _werte(d)
+    logo = (api_marke.spiegel_hat_logo(_dict(_dict(d.get("spiegel")).get("gestalt"))) if hat_logo is None
+            else hat_logo is True)
+    return stand(werte, abschnitte, pflicht, logo)
+
+
+def zaehlung(d: dict, hat_logo: bool | None = None) -> tuple[int, int]:
+    """(fertig, gesamt) einer Marke: dieselbe Zahl wie die Summe der Gruppen auf ihrer Seite (09.12., fuer die
+    Liste aller Marken). Eingabe wie _gruppen_stand."""
+    return vollstaendig(_gruppen_stand(d, hat_logo))
+
+
 # --- Daten aus der Antwort von daten.marke ------------------------------------------------------
 
 def _logos(d: dict) -> list[tuple[str, str]]:
-    """(Schluessel, data-URL) der Logos, die die Pruefung aus marke.py bestehen."""
-    from spaces.marketing.api.oberflaeche import marke     # im Rumpf: marke importiert dieses Modul
+    """(Schluessel, data-URL) der Logos, die die Pruefung der API bestehen (api.marke.logo_gueltig, seit 09.12.
+    dieselbe Regel wie der Stand und die Liste aller Marken)."""
+    from spaces.marketing.api import marke as api_marke      # im Rumpf wie daten.py
     g = _dict(_dict(d.get("spiegel")).get("gestalt"))
-    bilder = [(s, str(g.get(s) or "")) for s in ("logo", "logo_dunkel")]
-    return [(s, bild) for s, bild in bilder if marke._BILD_DATEN.fullmatch(bild)]
+    return [(s, g[s]) for s in api_marke.SPIEGEL_LOGOS if api_marke.logo_gueltig(g.get(s))]
 
 
 def _schrift(name: str) -> str:
@@ -250,7 +268,7 @@ def gruppen_html(k: Kontext, d: dict, aendern: str | None = None,
     d = _dict(d)
     werte, abschnitte, pflicht = _werte(d)
     teile = []
-    for g in stand(werte, abschnitte, pflicht, bool(_logos(d))):
+    for g in _gruppen_stand(d):                         # dieselbe Zaehlung wie zaehlung() fuer die Liste
         s = g["gruppe"]
         im_blatt = ", ".join(_punkt_name(k, p) for p in g["punkte"] if p["gefuellt"] and p["im_blatt"])
         vorhanden = f'<p class="vorhanden">{e(k.t(TEXTE, "im_blatt", was=im_blatt))}</p>' if im_blatt else ""

@@ -11,6 +11,8 @@ Chat-Leiste auf der Liste.
 """
 from __future__ import annotations
 
+import re
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -18,6 +20,7 @@ from fastapi.testclient import TestClient
 from spaces.marketing.api import oberflaeche
 from spaces.marketing.api.oberflaeche import assistent, daten, huelle, marke, marke_ansicht, marken_liste, sprache
 
+ECHT_MARKE, ECHT_MARKEN_ALLE = daten.marke, daten.marken_alle        # vor jeder Attrappe gemerkt
 KEY = "test-ui-schluessel-marken-liste"
 H = {"Authorization": f"Bearer {KEY}"}
 SEITE = "/oberflaeche/marke"
@@ -121,18 +124,76 @@ def test_liste_zeigt_alle_mit_stand(c, d):
     assert "Profil 11 von 21" in alpha and "Profil 0 von 21" in beta and "Profil 0 von 21" in delta
     assert "2 von 6 fertig" in gamma and "Profil" not in gamma
     # dieselbe Zahl wie das Modell selbst (keine zweite Zaehlregel)
-    werte, ab, pflicht = _werte_wie_die_markenseite(marken()[0])
-    assert marke_ansicht.vollstaendig(marke_ansicht.stand(werte, ab, pflicht, True)) == (11, 21)
+    m = marken()[0]
+    assert marke_ansicht.zaehlung({"profil": m["profil"], "pflichtteil": m["pflichtteil"]}, hat_logo=True) == (11, 21)
     c.cookies.set(sprache.COOKIE, "en")
     r = c.get(LISTE, headers=H)
     assert "Profile 11 of 21" in _zeile(r.text, "alpha") and "2 of 6 done" in _zeile(r.text, "gamma")
     assert ">active</span>" in r.text and ">in setup</span>" in r.text and ">cancelled</span>" in r.text
 
 
-def _werte_wie_die_markenseite(m: dict) -> tuple[dict, dict, dict]:
-    werte, _ = marke.formular_werte({"profil": m["profil"]})
-    _, ab = marke.profil_quelle({"profil": m["profil"]})
-    return werte, ab, m["pflichtteil"]
+LOGO = "data:image/png;base64,iVBORw0KGgo="
+SPIEGEL = {"akzent": "#c2185b", "flaeche": "#fce4ec", "schriften": {"anzeige": "playfair", "text": "dm-sans"},
+           "logo": LOGO}
+ANGENOMMEN = {"abschnitte": {"Ton": "warm", "Kurz gesagt": "Wir binden Sträuße."},
+              "webseite": "https://beispiel.test", "logo": LOGO}
+PFLICHT = {"impressum": "Beispiel Blumenladen, Musterweg 1"}
+
+
+def test_liste_zaehlt_wie_der_reiter(c, d, monkeypatch):
+    """Farben, Schriften und Logo nur im Spiegel, kein gemeldetes Profil (nur der angenommene Vorschlag): Liste und
+    Reiter der Marke laufen durch die echten daten- und API-Funktionen ueber dieselbe gefaelschte Datenbank und
+    zeigen dieselbe Zahl."""
+    from spaces.marketing.api import marke as api_marke
+    monkeypatch.setenv(daten.PULT_ENV, "test-pult-schluessel")
+    monkeypatch.setattr(daten, "marke", ECHT_MARKE)
+    monkeypatch.setattr(daten, "marken_alle", ECHT_MARKEN_ALLE)
+    kopf = {"name": "Beispiel Blumenladen", "einrichtung": None, "einrichtung_stand": None, "pflichtteil": PFLICHT,
+            "stand": "2026-12-01", "gespiegelt_am": None, "fehler": None, "hinweise": [], "profil": None,
+            "gestalt": SPIEGEL}
+    zeile = {"id": "alpha", "name": "Beispiel Blumenladen", "aktiv": True, "einrichtung": None,
+             "einrichtung_stand": None, "pflichtteil": PFLICHT, "profil": None, "gestalt": SPIEGEL,
+             "angenommen": ANGENOMMEN}
+
+    def _einer(bauen):
+        sql = bauen()
+        if "FROM marketing.mandanten m" in sql:
+            return dict(kopf)
+        if "v.vorschlag ? 'abschnitte'" in sql:
+            return {"vorschlag": ANGENOMMEN}
+        return None
+
+    def _viele(bauen):
+        return [dict(zeile)] if "ORDER BY m.aktiv DESC" in bauen() else []
+    monkeypatch.setattr(api_marke, "_lesen_einer", _einer)
+    monkeypatch.setattr(api_marke, "_lesen", _viele)
+    monkeypatch.setattr(api_marke, "_schreiben", lambda bauen: {"ok": True})
+
+    reiter = c.get(SEITE, headers=H)
+    assert reiter.status_code == 200 and f'<img src="{LOGO}"' in reiter.text      # das Logo steht im Markenblatt
+    zahlen = [tuple(map(int, z)) for z in re.findall(r'<span class="stand">(\d+) von (\d+)</span>', reiter.text)]
+    assert len(zahlen) == 4
+    fertig, gesamt = sum(z[0] for z in zahlen), sum(z[1] for z in zahlen)
+    liste = c.get(LISTE, headers=H)
+    assert liste.status_code == 200 and "data:image" not in liste.text
+    assert f"Profil {fertig} von {gesamt}" in _zeile(liste.text, "alpha")
+    # die Quellen aus dem Spiegel und dem Rueckfall zaehlen wirklich mit (Logo, Farben, Schriften, Webseite, ...)
+    assert (fertig, gesamt) == (7, 21)
+
+
+def test_zeilenaktionen_ohne_hauptknopf(c, d):
+    r = c.get(LISTE, headers=H)
+    haupt = r.text.split("</header>", 1)[1]
+    assert 'class="knopf primaer"' not in haupt and "primaer" not in haupt.split('id="neue-marke"', 1)[1]
+    assert '<button type="submit">Einrichtung starten</button>' in haupt     # der eine Hauptknopf der Ansicht
+    assert '<button type="submit">Öffnen</button>' in _zeile(r.text, "beta")
+    gamma = _zeile(r.text, "gamma")
+    assert f'<a class="knopf" href="{SEITE}?einrichtung=gamma">Fortsetzen</a>' in gamma
+    assert '<button type="submit" class="leise">Abbrechen</button>' in gamma
+    assert '<button type="submit">Fortsetzen</button>' in _zeile(r.text, "delta")
+    # im Stil: Knoepfe der Zeilen ohne Akzentflaeche, Abbrechen noch leiser
+    assert ".marke-aktionen .anlegen button { background: transparent;" in huelle.STIL
+    assert ".marke-aktionen .anlegen button.leise {" in huelle.STIL
 
 
 def test_ruhende_marke_ohne_aktion_und_ohne_profil(c, d):

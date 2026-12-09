@@ -6,7 +6,8 @@ kleine Hinweiszeile und abgebrochene gar nicht. Hier steht jede (Daten: GET /api
 - in Einrichtung: "Fortsetzen" fuehrt auf die Einrichtungsseite, "Abbrechen" nimmt die vorhandene Route;
 - abgebrochen: "Fortsetzen" startet die Einrichtung neu wie "+ Neue Marke" mit demselben Namen (/marke/fortsetzen);
 - ruht (nicht aktiv, keine Einrichtung): nur angezeigt.
-Vollstaendigkeit "Profil x von y" kommt aus dem Modell der Markenseite (marke_ansicht.stand), waehrend der
+Vollstaendigkeit "Profil x von y" ist marke_ansicht.zaehlung, dieselbe Zahl wie die Gruppen der Markenseite (die
+API liefert dieselben Quellen: Profil oder Rueckfall, Pflichtteil, Spiegel ohne Bilddaten, Logo-Regel), waehrend der
 Einrichtung "n von 6 fertig" aus den Schritten 1 bis 6 (Schritt 7 ist die Bestaetigung). Darueber steht das
 Formular "Neue Marke". Eine Chat-Leiste baut diese Ansicht nicht. Ein Lesefehler zeigt einen Satz statt der Liste,
 nie eine leere Liste."""
@@ -96,26 +97,28 @@ def _stand_text(k: Kontext, m: dict, art: str) -> str:
             return ""
         fertig = sum(s.get("erledigt") is True for s in schritte)
         return k.t(TEXTE, "schritte", fertig=fertig, gesamt=len(schritte))
-    # dieselbe Herleitung und Zaehlung wie die Gruppen der Markenseite
-    werte, abschnitte, pflicht = marke_ansicht._werte({"profil": m.get("profil"), "pflichtteil": m.get("pflichtteil")})
-    gruppen = marke_ansicht.stand(werte, abschnitte, pflicht, m.get("hat_logo") is True)
-    fertig, gesamt = marke_ansicht.vollstaendig(gruppen)
+    # dieselbe Zaehlung wie die Gruppen der Markenseite, aus denselben Quellen (GET /api/pult/marken liefert sie in
+    # der Form von daten.marke; das Logo hat die API mit derselben Regel schon entschieden)
+    zustand = {"profil": m.get("profil"), "aktuell": m.get("aktuell"), "pflichtteil": m.get("pflichtteil"),
+               "spiegel": {"gestalt": _dict(m.get("gestalt"))}}
+    fertig, gesamt = marke_ansicht.zaehlung(zustand, hat_logo=m.get("hat_logo") is True)
     return k.t(TEXTE, "profil", fertig=fertig, gesamt=gesamt)
 
 
 def _knopf(k: Kontext, ziel: str, felder: dict[str, str], text: str, leise: bool = False) -> str:
     versteckt = "".join(f'<input type="hidden" name="{n}" value="{e(w)}">' for n, w in felder.items())
     klasse = ' class="leise"' if leise else ""
-    return (f'<form method="post" action="{ziel}" class="anlegen">{marke._csrf()}{versteckt}'
+    return (f'<form method="post" action="{ziel}" class="anlegen">{marke.csrf_feld()}{versteckt}'
             f'<button type="submit"{klasse}>{e(k.t(TEXTE, text))}</button></form>')
 
 
 def _aktionen(k: Kontext, mid: str, art: str) -> str:
-    """Die Wege einer Marke in einer Zeile; weitere (Loeschen) reihen sich hinten an."""
+    """Die Wege einer Marke in einer Zeile; weitere (Loeschen) reihen sich hinten an. Kein Hauptknopf (der einzige
+    der Ansicht ist "Einrichtung starten"): normale Knoepfe, Abbrechen leise."""
     if art == "aktiv":
         teile = [_knopf(k, f"{PFAD}/firma", {"firma": mid, "zurueck": marke.SEITE}, "oeffnen")]
     elif art == "laeuft":
-        teile = [f'<a class="knopf primaer" href="{e(marke._adresse(mid))}">{e(k.t(TEXTE, "fortsetzen"))}</a>',
+        teile = [f'<a class="knopf" href="{e(marke.einrichtung_adresse(mid))}">{e(k.t(TEXTE, "fortsetzen"))}</a>',
                  _knopf(k, f"{marke.SEITE}/einrichtung/abbrechen", {"einrichtung": mid}, "abbrechen", leise=True)]
     elif art == "abgebrochen":
         teile = [_knopf(k, f"{marke.SEITE}/fortsetzen", {"id": mid}, "fortsetzen")]
@@ -171,4 +174,4 @@ async def fortsetzen(request: Request) -> Response:
         ein = await run_in_threadpool(daten.marke_neu, name, "", marke.VON)
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
-    return RedirectResponse(marke._adresse(ein), status_code=303)
+    return RedirectResponse(marke.einrichtung_adresse(ein), status_code=303)

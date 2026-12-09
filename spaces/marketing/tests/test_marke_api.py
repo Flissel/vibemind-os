@@ -1814,16 +1814,20 @@ def test_vorschlag_direkt_text_mit_unveraenderten_werten(umg):
 
 
 def test_marken_uebersicht_liefert_stand_je_marke(umg):
+    from spaces.marketing.api import marke as api_marke
     f, _, c = umg
     ton = markenprofil.ABSCHNITT_REIHENFOLGE[0]
     profil = {"werte": {"akzent": "#b45309", "fremd": "x", "grund": 7}, "abschnitte": {ton: "warm", "Fremd": "y"}}
+    # seit 09.12. die Gestalt des Spiegels statt einer eigenen Logo-Spalte (dieselbe Quelle wie marke_stand)
     f.antworten.append([
         {"id": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True, "einrichtung": None, "einrichtung_stand": None,
-         "pflichtteil": {"impressum": "Alpha GmbH, Musterweg 1"}, "profil": profil, "hat_logo": True},
+         "pflichtteil": {"impressum": "Alpha GmbH, Musterweg 1"}, "profil": profil,
+         "gestalt": {"logo": LOGO_URL}, "angenommen": None},
         {"id": "beispiel_werkstatt", "name": "Beispiel Werkstatt", "aktiv": False, "einrichtung": "laeuft",
-         "einrichtung_stand": {"vermittler": False}, "pflichtteil": {}, "profil": None, "hat_logo": False},
+         "einrichtung_stand": {"vermittler": False}, "pflichtteil": {}, "profil": None,
+         "gestalt": {"logo": ""}, "angenommen": None},
         {"id": "gamma_laden", "name": "Gamma Laden", "aktiv": False, "einrichtung": "abgebrochen",
-         "einrichtung_stand": {"vermittler": False}, "pflichtteil": None, "profil": None, "hat_logo": None},
+         "einrichtung_stand": {"vermittler": False}, "pflichtteil": None, "profil": None, "gestalt": None},
     ])
     r = c.get("/api/pult/marken", headers=H)
     assert r.status_code == 200, r.text
@@ -1843,12 +1847,46 @@ def test_marken_uebersicht_liefert_stand_je_marke(umg):
     assert len(f.sql) == 1                                                  # eine Abfrage fuer alle
     sql = f.sql[0]
     assert "FROM marketing.mandanten m LEFT JOIN marketing.marken_spiegel s ON s.mandant = m.id" in sql
-    # leerer Logo-Text zaehlt nicht als Logo (wie bool(gestalt.get("logo")) in marke_stand)
-    assert ("(SELECT coalesce(l.gestalt->>'logo', '') <> '' FROM marketing.layout_vorlagen l WHERE l.mandant = m.id "
-            "AND l.standard AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS hat_logo") in sql
+    # Gestalt und Rueckfall-Profil aus denselben Abfrage-Teilen wie marke_stand (09.12.)
+    assert ("(SELECT l.gestalt FROM marketing.layout_vorlagen l WHERE l.mandant = m.id AND l.standard "
+            "AND l.inhaltsart = 'newsletter' AND l.art = 'layout') AS gestalt") in sql
+    assert f"({api_marke._angenommen_sql('m.id')}) AS angenommen" in sql and "AS hat_logo" not in sql
+    assert "data:image" not in r.text                                       # nie Bilddaten in der Liste
+    assert marken[0]["gestalt"] == {} and marken[2]["gestalt"] == {} and marken[2]["aktuell"] is None
     assert "IS NOT NULL" not in sql
     assert "ORDER BY m.aktiv DESC, m.name" in sql
     assert "_marke_aufraeumen" not in sql
+
+
+def test_marken_uebersicht_zaehlt_aus_denselben_quellen_wie_marke_stand(umg):
+    """09.12.: Farben und Schriften des Spiegels ohne Bilddaten, Logo nach der Regel der Markenseite (gueltiges Bild,
+    auch nur das dunkle), Rueckfall-Profil aus dem angenommenen Vorschlag ohne Logo-Felder."""
+    from spaces.marketing.api import marke as api_marke
+    f, _, c = umg
+    gestalt = {"akzent": "#c2185b", "flaeche": "#fce4ec", "schriften": {"anzeige": "playfair", "text": 7, "x": "y"},
+               "logo": "javascript:alert(1)", "logo_dunkel": LOGO_URL, "grund": "#ffffff"}
+    angenommen = {"abschnitte": {"Ton": "warm", "Fremd": "y"}, "akzent": "#123456", "logo": LOGO_URL,
+                  "mustertext": "m", "pflichtteil": {"impressum": "x"}}
+    f.antworten.append([
+        {"id": "alpha_gmbh", "name": "Alpha GmbH", "aktiv": True, "profil": None, "gestalt": gestalt,
+         "angenommen": angenommen},
+        {"id": "beta", "name": "Beta", "aktiv": True, "profil": None, "gestalt": {"logo": "data:image/gif;base64,R0"},
+         "angenommen": {"vermittler": True}},                               # ohne Abschnitte: kein ganzes Profil
+    ])
+    marken = c.get("/api/pult/marken", headers=H).json()["marken"]
+    alpha, beta = marken
+    assert alpha["gestalt"] == {"akzent": "#c2185b", "flaeche": "#fce4ec", "schriften": {"anzeige": "playfair"}}
+    assert alpha["hat_logo"] is True and beta["hat_logo"] is False
+    assert alpha["aktuell"] == {"werte": {"akzent": "#123456"}, "abschnitte": {"Ton": "warm"}}
+    assert beta["aktuell"] == {"werte": {}, "abschnitte": {}}
+    # dieselben Regeln wie marke_stand und die Markenseite
+    assert api_marke.spiegel_hat_logo(gestalt) is True and api_marke.spiegel_hat_logo({"logo": ""}) is False
+    assert api_marke.logo_gueltig(LOGO_URL) and not api_marke.logo_gueltig("data:image/png;base64," + "A" * 210_001)
+    f.antworten += [[{"ok": True}], [{**KOPF[0], "gestalt": gestalt}], [], [], [], []]
+    stand = c.get("/api/pult/marke?mandant=radhaus", headers=H).json()
+    assert stand["spiegel"]["gestalt"] == api_marke.spiegel_gestalt(gestalt)
+    assert api_marke.GESTALT_SQL in f.sql[2]                    # Kopf-Abfrage von marke_stand (nach dem Aufraeumen)
+    assert f.sql[6] == api_marke._angenommen_sql(f.sql[6].split("v.mandant = ", 1)[1].split(" ", 1)[0])
 
 
 def test_marken_uebersicht_braucht_schluessel(umg):
