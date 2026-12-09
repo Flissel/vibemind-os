@@ -489,16 +489,29 @@ def _auswahl_aufloesen(auftrag: dict, kontext: dict) -> tuple[list[dict], list[s
     return markiert, [n for n in bilder if n], hinweise
 
 
-def _holen(api, aid, name: str, hinweise: list[str]) -> bytes | None:
+def _holen(api, aid, name: str, hinweise: list[str], anzeige: str | None = None) -> bytes | None:
     try:
         roh = api.medium(aid, name)
     except (ApiFehler, OSError, ValueError):
-        hinweise.append(f"{name} konnte nicht geladen werden.")
+        hinweise.append(f"{anzeige or name} konnte nicht geladen werden.")
         return None
     if not roh:
-        hinweise.append(f"{name} fehlt in den Medien.")
+        hinweise.append(f"{anzeige or name} fehlt in den Medien.")
         return None
     return roh
+
+
+def _titel(anhaenge: list[dict]) -> dict[str, str]:
+    """Name -> titel der Anhaenge, die einen tragen (Unterlagen der Marke, Migration 108): nur druckbarer Text mit
+    1 bis 80 Zeichen, sonst gilt der Name."""
+    return {a["name"]: a["titel"] for a in anhaenge
+            if isinstance(a.get("titel"), str) and 0 < len(a["titel"]) <= 80 and a["titel"].isprintable()}
+
+
+def _anzeige(titel: dict[str, str], name: str) -> str:
+    """titel statt Name; eine PDF-Seite "<name>#n" heisst "<titel>#n". Ohne titel der Name, wie er ist."""
+    datei, raute, nr = name.rpartition("#")
+    return f"{titel[datei]}#{nr}" if raute and datei in titel else titel.get(name, name)
 
 
 def _bild_als_teil(roh: bytes) -> dict | None:
@@ -549,20 +562,21 @@ def anhaenge_vorbereiten(api, aid, auftrag: dict, bilder: list[tuple[str, str]] 
     anhaenge = kontext.get("anhaenge") if isinstance(kontext.get("anhaenge"), list) else []
     anhaenge = [a for a in anhaenge if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"]]
     anhaenge = anhaenge[:MAX_ANHAENGE]
+    titel = _titel(anhaenge)
     anhang_namen = [a["name"] for a in anhaenge if a.get("art") == "bild"]
     namen = list(dict.fromkeys(anhang_namen + chip_bilder))
     bildteile: list[dict] = []
     for i, name in enumerate(namen):
         if len(bildteile) >= max_bilder:
             hinweise.append(f"Höchstens {max_bilder} Bilder je Nachricht{frei}, nicht mitgeschickt: "
-                            f"{', '.join(namen[i:])}.")
+                            f"{', '.join(_anzeige(titel, n) for n in namen[i:])}.")
             break
-        roh = _holen(api, aid, name, hinweise)
+        roh = _holen(api, aid, name, hinweise, _anzeige(titel, name))
         if roh is None:
             continue
         teil = _bild_als_teil(roh)
         if teil is None:
-            hinweise.append(f"{name} ist kein lesbares Bild oder zu groß und wurde übersprungen.")
+            hinweise.append(f"{_anzeige(titel, name)} ist kein lesbares Bild oder zu groß und wurde übersprungen.")
             continue
         bildteile.append(teil)
         if bilder is not None:
@@ -571,7 +585,7 @@ def anhaenge_vorbereiten(api, aid, auftrag: dict, bilder: list[tuple[str, str]] 
     pdf_seiten: list[tuple[str, bytes]] = []
     for a in anhaenge:
         if a.get("art") == "dokument":
-            roh = _holen(api, aid, a["name"], hinweise)
+            roh = _holen(api, aid, a["name"], hinweise, _anzeige(titel, a["name"]))
             if roh is None:
                 continue
             dateien.append((a["name"], roh))
@@ -580,20 +594,20 @@ def anhaenge_vorbereiten(api, aid, auftrag: dict, bilder: list[tuple[str, str]] 
                     pdf_seiten += [(pdf_bilder.seiten_name(a["name"], i), png)
                                    for i, png in enumerate(pdf_bilder.seiten(roh), 1)]
                 except pdf_bilder.PdfBildFehler as e:
-                    hinweise.append(f"{a['name']}: Seiten nicht als Bild darstellbar ({e})")
+                    hinweise.append(f"{_anzeige(titel, a['name'])}: Seiten nicht als Bild darstellbar ({e})")
     for i, (name, png) in enumerate(pdf_seiten):
         if len(bildteile) >= max_bilder:
             hinweise.append(f"Höchstens {max_bilder} Bilder je Nachricht{frei}, PDF-Seiten nicht mitgeschickt: "
-                            f"{', '.join(n for n, _ in pdf_seiten[i:])}.")
+                            f"{', '.join(_anzeige(titel, n) for n, _ in pdf_seiten[i:])}.")
             break
         teil = _bild_als_teil(png)
         if teil is None:
-            hinweise.append(f"{name} ließ sich nicht als Bild übergeben.")
+            hinweise.append(f"{_anzeige(titel, name)} ließ sich nicht als Bild übergeben.")
             continue
         bildteile.append(teil)
         if bilder is not None:
             bilder.append((name, f"{pdf_bilder.HERKUNFT} {name.rsplit('#', 1)[1]}"))
-    text, unlesbar = unterlagen.unterlagen_text(dateien) if dateien else ("", [])
+    text, unlesbar = unterlagen.unterlagen_text(dateien, titel=titel) if dateien else ("", [])
     hinweise += unlesbar
     auswahl_text = json.dumps(markiert, ensure_ascii=False, separators=(",", ":")) if markiert else ""
     return bildteile, text, auswahl_text, hinweise

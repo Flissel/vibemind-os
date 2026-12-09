@@ -366,6 +366,53 @@ def marke_loeschen(mandant: str, von: str) -> None:
         raise DatenFehler("nicht_erreichbar")
 
 
+# --- Unterlagen je Marke (Markenseite Stufe 2, 09.12.2026): ablegen, auflisten, entfernen, lesen lassen -----------
+
+_UNTERLAGEN_GRENZEN = ("groesse", "text", "je_marke", "je_lauf")
+
+
+def marke_unterlagen(mandant: str) -> dict:
+    """Unterlagen der Marke mit den Grenzen (GET /api/pult/marke/unterlagen): {"eingerichtet", "unterlagen",
+    "grenzen"}. Nur Eintraege mit Kennung als Text; eine Antwort ohne diese Gestalt ist nicht verlaesslich."""
+    from spaces.marketing.api import marke as _marke
+    antwort = _rufen(_marke.marke_unterlagen, mandant=mandant)
+    grenzen = antwort.get("grenzen") if isinstance(antwort, dict) else None
+    if not (isinstance(antwort, dict) and isinstance(antwort.get("eingerichtet"), bool)
+            and isinstance(antwort.get("unterlagen"), list) and isinstance(grenzen, dict)
+            and all(isinstance(grenzen.get(g), int) and not isinstance(grenzen.get(g), bool) and grenzen[g] > 0
+                    for g in _UNTERLAGEN_GRENZEN)):
+        raise DatenFehler("nicht_erreichbar")
+    unterlagen = [u for u in _liste(antwort, "unterlagen") if isinstance(u.get("id"), str) and u["id"]]
+    return {"eingerichtet": antwort["eingerichtet"], "unterlagen": unterlagen,
+            "grenzen": {g: grenzen[g] for g in _UNTERLAGEN_GRENZEN}}
+
+
+def unterlage_ablegen(mandant: str, name: str, roh: bytes, von: str) -> dict:
+    """Eine Unterlage ablegen (marke.unterlage_ablegen, keine HTTP-Route): {"id", "anzeigename", "art", "neu"}.
+    Abgelehnte Dateien kommen als DatenFehler abgelehnt mit dem Satz der API."""
+    from spaces.marketing.api import marke as _marke
+    antwort = _rufen(_marke.unterlage_ablegen, mandant=mandant, name=name, roh=roh, von=von)
+    if not (isinstance(antwort, dict) and isinstance(antwort.get("id"), str) and antwort["id"]):
+        raise DatenFehler("nicht_erreichbar")
+    return antwort
+
+
+def unterlage_entfernen(mandant: str, uid: str, von: str) -> None:
+    """Datei und Zeile entfernen (POST /api/pult/marke/unterlagen/entfernen); nur ok true ist Erfolg."""
+    from spaces.marketing.api import marke as _marke
+    antwort = _rufen(_marke.marke_unterlage_entfernen, payload={"mandant": mandant, "id": uid, "von": von})
+    if not (isinstance(antwort, dict) and antwort.get("ok") is True):
+        raise DatenFehler("nicht_erreichbar")
+
+
+def unterlagen_lesen(mandant: str, ids: list[str], von: str) -> str:
+    """EIN Auftrag an den Marken-Assistenten mit diesen Unterlagen (POST /api/pult/marke/unterlagen/lesen); gibt
+    die id des Auftrags zurueck. Arbeitet der Assistent gerade, lehnt die DB ab (DatenFehler abgelehnt)."""
+    from spaces.marketing.api import marke as _marke
+    return _auftrag_id(_rufen(_marke.marke_unterlagen_lesen, payload={"mandant": mandant, "ids": list(ids),
+                                                                        "von": von}))
+
+
 # --- Stufe B, Tag 5: Bilder zuordnen und Collagen bearbeiten (speichert Fassungen, versendet nichts) --
 
 def _bilder_lesen(mandant: str, x_pult_key: str | None) -> list[str]:
@@ -675,3 +722,17 @@ def chat_bitte(mandant: str, bezug: object, nachricht: str, quelle: str = "leist
         return antwort
 
     return verteiler.annehmen(anlegen, mandant, bezug, nachricht, quelle=quelle)
+
+
+# --- Neue Marke mit Unterlagen (Markenseite Stufe 3, 09.12.2026) ---
+
+def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[str, bytes]], von: str) -> dict:
+    """Neue Marke einrichten und dabei Unterlagen ablegen (marke.marke_neu_mit_unterlagen, keine HTTP-Route). Gibt
+    die Antwort unveraendert zurueck: {"auftrag", "einrichtung", "unterlagen": {"abgelegt", "gegeben", "abgelehnt",
+    "uebergabe"}}. Ablehnung vor dem Anlegen (Name, Webseite, zu lang) als DatenFehler abgelehnt mit dem Satz."""
+    from spaces.marketing.api import marke as _marke
+    antwort = _rufen(_marke.marke_neu_mit_unterlagen, name=name, webseite=webseite, unterlagen=unterlagen, von=von)
+    ein = antwort.get("einrichtung") if isinstance(antwort, dict) else None
+    if not (isinstance(ein, dict) and isinstance(ein.get("id"), str) and ein["id"]):
+        raise DatenFehler("nicht_erreichbar")
+    return antwort

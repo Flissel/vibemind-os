@@ -910,6 +910,39 @@ def test_txt_anhang_echt_gelesen():
     assert unterlagen == "Unterlage: notiz.txt\nBitte Herbstfarben" and hinweise == []
 
 
+T_TXT, T_PDF, T_WEG = ("unt-" + "1" * 32 + ".txt"), ("unt-" + "2" * 32 + ".pdf"), ("unt-" + "3" * 32 + ".docx")
+T_BILD, T_KAPUTT = ("unt-" + "4" * 32 + ".png"), ("unt-" + "5" * 32 + ".jpg")
+
+
+def test_unterlagen_der_marke_heissen_mit_ihrem_titel(monkeypatch):
+    """Fix-Welle F2: traegt ein Anhang einen titel (Unterlagen der Marke, 108), nennen Ueberschrift und Hinweise ihn
+    statt des Plattennamens; der Name bleibt der Schluessel zum Holen."""
+    monkeypatch.setattr(cw.pdf_bilder, "seiten", lambda roh, **kw: (_ for _ in ()).throw(
+        cw.pdf_bilder.PdfBildFehler("kaputt")))
+    api = MedienApi({T_TXT: "Bitte Herbstfarben".encode(), T_PDF: b"%PDF", T_BILD: _png(), T_KAPUTT: b"kein bild"})
+    _, unterlagen, _, hinweise = cw.anhaenge_vorbereiten(api, "a1", _mit_kontext(anhaenge=[
+        {"name": T_TXT, "art": "dokument", "titel": "notiz herbst.txt"},
+        {"name": T_PDF, "art": "dokument", "titel": "leitfaden.pdf"},
+        {"name": T_WEG, "art": "dokument", "titel": "fehlt.docx"},
+        {"name": T_BILD, "art": "bild", "titel": "logo.png"},
+        {"name": T_KAPUTT, "art": "bild", "titel": "foto.jpg"}]), max_bilder=1)
+    assert unterlagen == "Unterlage: notiz herbst.txt\nBitte Herbstfarben"
+    assert "leitfaden.pdf hat keinen lesbaren Text" in hinweise and "fehlt.docx fehlt in den Medien." in hinweise
+    assert any(h.startswith("leitfaden.pdf: Seiten nicht als Bild darstellbar") for h in hinweise)
+    assert any("nicht mitgeschickt: foto.jpg." in h for h in hinweise), hinweise
+    assert "unt-" not in json.dumps(hinweise) + unterlagen
+    assert [e[2] for e in api.aufrufe("medium")] == [T_BILD, T_TXT, T_PDF, T_WEG]      # geholt wird ueber den Namen
+
+
+@pytest.mark.parametrize("titel", [None, "", 5, "x" * 81, "zwei\nzeilen"], ids=["none", "leer", "zahl", "zu_lang",
+                                                                              "steuerzeichen"])
+def test_ungueltiger_titel_gilt_nicht(titel):
+    api = MedienApi({T_KAPUTT: b"kein bild"})
+    _, _, _, hinweise = cw.anhaenge_vorbereiten(api, "a1", _mit_kontext(anhaenge=[
+        {"name": T_KAPUTT, "art": "bild", "titel": titel}]))
+    assert hinweise == [f"{T_KAPUTT} ist kein lesbares Bild oder zu groß und wurde übersprungen."]
+
+
 def test_markierter_block_und_ebene_im_abschnitt_markiert():
     api = MedienApi({"katze.jpg": _jpg(), "hund.png": _png()})
     fragen = Fragen(NUR_TEXT)

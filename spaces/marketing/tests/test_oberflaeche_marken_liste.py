@@ -96,7 +96,7 @@ def d(monkeypatch):
 def zahlen(**mehr) -> dict:
     """Zahlen der Loesch-Vorschau: 3 Newsletter, keine Reels und keine langen Videos, keine offenen Auftraege."""
     return {"inhalte": 3, "plan": 2, "kampagnen": 1, "reels": 0, "folgen": 4, "lange_videos": 0, "vorlagen": 5,
-            "auftraege_offen": 0, **mehr}
+            "unterlagen": 0, "auftraege_offen": 0, **mehr}
 
 
 @pytest.fixture
@@ -577,6 +577,55 @@ def test_loeschseite_englisch(c, d):
     haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
     assert "Image and video files would stay on the server. Afterwards every brand could pick them, except the " \
            "logos." in haupt and "no longer belong" not in haupt
+
+
+# --- Unterlagen der Marke (108): gezaehlt und mit geloescht --------------------------------------------------------
+
+UNTERLAGEN_WEG = "Die abgelegten Unterlagen der Marke werden dagegen mitgelöscht, auch Bilder darunter."
+UNTERLAGEN_WEG_GESPERRT = "Die abgelegten Unterlagen der Marke würden dagegen mitgelöscht, auch Bilder darunter."
+
+
+def test_loeschseite_zaehlt_die_unterlagen(c, d):
+    d["zahlen"] = zahlen(unterlagen=2)
+    haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
+    liste = _verschwindet(haupt)
+    assert "<li>Unterlagen: 2</li>" in liste
+    # neben den anderen Zahlen, vor dem Markenprofil
+    assert liste.index("<li>Vorlagen und Layouts: 5</li>") < liste.index("<li>Unterlagen: 2</li>") \
+        < liste.index("<li>Markenprofil")
+    d["zahlen"] = zahlen(unterlagen=0)                                 # 0 entfaellt wie bei den Nachbarn
+    assert "Unterlagen:" not in _verschwindet(c.get(_bestaetigung("beta"), headers=H).text)
+
+
+def test_loeschseite_sagt_dass_die_unterlagen_mit_gehen(c, d):
+    haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
+    # im selben Absatz wie der Satz zu den Bild- und Videodateien, die bleiben, gleich danach
+    satz = PFLICHT_SAETZE[1] + " " + UNTERLAGEN_WEG
+    assert f'<p class="meta">{satz}</p>' in haupt and UNTERLAGEN_WEG_GESPERRT not in haupt
+    d["sperre"] = {"laeuft": True}
+    haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
+    assert f'<p class="meta">{DATEIEN_GESPERRT} {UNTERLAGEN_WEG_GESPERRT}</p>' in haupt
+    assert UNTERLAGEN_WEG not in haupt
+
+
+def test_loeschseite_unterlagen_englisch(c, d):
+    c.cookies.set(sprache.COOKIE, "en")
+    d["zahlen"] = zahlen(unterlagen=3)
+    haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
+    assert "<li>Documents: 3</li>" in _verschwindet(haupt)
+    assert ("Image and video files stay on the server. Afterwards every brand can pick them, except the logos. "
+            "The stored documents of the brand, images among them, are deleted with it.") in haupt
+    d["sperre"] = {"verteiler": True}
+    haupt = _main(c.get(_bestaetigung("beta"), headers=H).text)
+    assert "The stored documents of the brand, images among them, would be deleted with it." in haupt
+
+
+@pytest.mark.parametrize("wert", [None, "zwei", -1, True])
+def test_loeschseite_ohne_lesbare_zahl_der_unterlagen_ohne_formular(c, d, wert):
+    d["zahlen"] = ({**zahlen(), "unterlagen": wert} if wert is not None
+                   else {n: w for n, w in zahlen().items() if n != "unterlagen"})
+    r = c.get(_bestaetigung("beta"), headers=H)
+    assert r.status_code == 503 and f'action="{LOESCHEN}"' not in r.text and d["loeschen"] == []
 
 
 @pytest.mark.parametrize("getippt", ["Muster Werkstatt", "  Muster   Werkstatt ", "Muster\tWerkstatt"])

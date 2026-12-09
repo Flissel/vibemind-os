@@ -86,7 +86,8 @@ def test_neue_marke_startet_einrichtung_und_fuehrt_hin(c, d):
 
 @pytest.mark.parametrize("felder", [{"name": ""}, {"name": "x" * (marke.NAME_MAX + 1)},
                                     {"name": "Gut", "webseite": "beispiel.test"},
-                                    {"name": "Gut", "webseite": "javascript:alert(1)"}])
+                                    {"name": "Gut", "webseite": "javascript:alert(1)"},
+                                    {"name": "Gut", "webseite": "https://anna:erfunden@beispiel.test/"}])
 def test_neue_marke_lehnt_falsches_ab(c, d, felder):
     assert _post(c, "/oberflaeche/marke/neu", felder).status_code == 422
     assert d["neu"] == []

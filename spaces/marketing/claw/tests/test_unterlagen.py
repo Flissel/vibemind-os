@@ -182,6 +182,15 @@ class UnterlagenText(unittest.TestCase):
         self.assertIn("[gekürzt]", text)
         self.assertLessEqual(text.split("\n", 1)[1].count("a"), 100)
 
+    def test_titel_statt_name_in_kopf_und_hinweis(self):
+        """Fix-Welle F2: Unterlagen der Marke tragen einen titel; gelesen wird weiter ueber den Namen (Endung)."""
+        a, b = "unt-" + "a" * 32 + ".txt", "unt-" + "b" * 32 + ".pdf"
+        text, hinweise = unterlagen_text([(a, b"Preis 4,50"), (b, b"kein pdf")],
+                                         titel={a: "preise.txt", b: "leitfaden.pdf"})
+        self.assertEqual(text, "Unterlage: preise.txt\nPreis 4,50")
+        self.assertEqual(hinweise, ["leitfaden.pdf hat keinen lesbaren Text"])
+        self.assertEqual(unterlagen_text([(a, b"x")], titel={}), unterlagen_text([(a, b"x")]))
+
 
 if __name__ == "__main__":
     unittest.main()

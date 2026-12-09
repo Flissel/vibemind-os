@@ -928,6 +928,26 @@ p.fortschritt .balken-voll { fill: var(--akzent); }
 .einrichtung .einrichtung-schritte { list-style: none; margin-left: 0; }
 .einrichtung .einrichtung-schritte li.offen { color: var(--text); }
 p.loeschen-absage { color: var(--schlecht); font-weight: 600; margin: 10px 0 6px; }
+section.unterlagen h3 { margin: 1.1rem 0 .3rem; font-size: .95rem; }
+section.unterlagen > .anlegen { margin: 8px 0 4px; }
+ul.unterlagen-liste { list-style: none; padding: 0; margin: 10px 0; display: flex; flex-direction: column; gap: .6rem; }
+ul.unterlagen-liste li { border-top: 1px solid var(--linie-leise); padding-top: .6rem; }
+ul.unterlagen-liste p.titel { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+ul.unterlagen-liste p.meta { margin: 2px 0 0; } ul.unterlagen-liste .marke-aktionen { margin-top: 6px; }
+section.unterlagen .editor input[type=file] { font: inherit; font-weight: 400; width: 100%; max-width: 100%;
+  box-sizing: border-box; padding: 14px 10px; border: 1px dashed var(--linie); border-radius: 10px;
+  background: var(--flaeche2); color: var(--text); }
+section.unterlagen .editor textarea { width: 100%; box-sizing: border-box; }
+.neue-marke fieldset.neu-unterlagen { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; margin: 4px 0 0;
+  padding: 10px 14px; border: 1px solid var(--linie-leise); border-radius: 10px; min-width: 0; }
+.neue-marke fieldset.neu-unterlagen legend { font-weight: 600; padding: 0 4px; }
+.neue-marke fieldset.neu-unterlagen p.meta { margin: 0; }
+.neue-marke fieldset.neu-unterlagen label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+.neue-marke fieldset.neu-unterlagen input[type=file], .neue-marke fieldset.neu-unterlagen textarea { font: inherit;
+  font-weight: 400; width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid var(--linie);
+  border-radius: 10px; background: var(--flaeche2); color: var(--text); }
+.neue-marke fieldset.neu-unterlagen input[type=file] { border-style: dashed; }
+.neue-marke fieldset.neu-unterlagen textarea { resize: vertical; min-height: 5rem; }
 /* --- Lange Videos: Pruefseite (08.12.) --- */
 /* body ohne overflow-x: sonst ist body ein Scroll-Container und position: sticky greift nie (html schneidet weiter) */
 body:has(.pruefen) { overflow-x: visible; }

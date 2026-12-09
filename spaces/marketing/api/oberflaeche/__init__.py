@@ -19,13 +19,14 @@ from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entw
 from spaces.marketing.api.oberflaeche import kampagne
 from spaces.marketing.api.oberflaeche import marke_ansicht                              # Marke (08.12.)
 from spaces.marketing.api.oberflaeche import marken_liste                               # Alle Marken (09.12.)
+from spaces.marketing.api.oberflaeche import marke_unterlagen                           # Unterlagen (09.12.)
 from spaces.marketing.api.oberflaeche import werkbank_abgabe
 
 SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
 MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen, kampagne, werkbank_pruefen) + tuple(m for _, m in SEITEN)
-MODULE_MIT_TEXTEN += (marke_ansicht, marken_liste)                                      # Marke (08./09.12.)
+MODULE_MIT_TEXTEN += (marke_ansicht, marken_liste, marke_unterlagen)                    # Marke (08./09.12.)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 
@@ -81,6 +82,10 @@ router.add_api_route("/marke/einrichtung/abschliessen", marke.einrichtung_abschl
 router.add_api_route("/marke/einrichtung/abbrechen", marke.einrichtung_abbrechen, methods=["POST"])
 router.add_api_route("/marke/fortsetzen", marken_liste.fortsetzen, methods=["POST"])   # Alle Marken (09.12.)
 router.add_api_route("/marke/loeschen", marken_liste.loeschen, methods=["POST"])       # Marke loeschen (Task 6)
+router.add_api_route("/marke/unterlagen/hochladen", marke_unterlagen.hochladen, methods=["POST"])   # Unterlagen
+router.add_api_route("/marke/unterlagen/text", marke_unterlagen.text, methods=["POST"])
+router.add_api_route("/marke/unterlagen/entfernen", marke_unterlagen.entfernen, methods=["POST"])
+router.add_api_route("/marke/unterlagen/lesen", marke_unterlagen.lesen, methods=["POST"])
 # Stufe B, Tag 4: Reels und Folgen abspielen (signierte Adressen, ohne Bearer, Range fuers Spulen)
 router.add_api_route("/medien/{name}", medien.abrufen, methods=["GET"])
 # Stufe B, Tag 5: Bilder der Firma im Editor (signierte Adressen wie bei den Medien)
