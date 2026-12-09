@@ -200,6 +200,84 @@ def kampagne_status(kid: str, status: str) -> None:
     _rufen(_kampagnen.pult_status, kid=kid, payload={"status": status})
 
 
+# Kampagnenplan Stufe 1 (08.12.2026): eine Kampagne mit Beitraegen, ein Ja, Zahlen zur Zielgruppe (nur Zahlen)
+_KAMPAGNE_FELDER = ("name", "ziel", "kernbotschaft", "anlass", "kanaele", "zielgruppe", "stufen", "art", "von", "bis")
+_ZAHLEN = ("kontakte", "newsletter_hoechstens", "ohne_einwilligung")
+
+
+def kampagne(mandant: str, kid: str) -> dict | None:
+    """Eine Kampagne der Firma mit ihren Beitraegen; None, wenn es sie (bei dieser Firma) nicht gibt oder die
+    Kennung keine UUID ist. Datenbank weg bleibt DatenFehler, nie None."""
+    import uuid
+    from spaces.marketing.api import kampagnen as _kampagnen
+    try:
+        kid = str(uuid.UUID(str(kid)))
+    except ValueError:
+        return None
+
+    def eine(**werte):
+        try:
+            return _kampagnen.pult_eine(**werte)
+        except HTTPException as f:
+            if f.status_code == 404:
+                return None
+            raise
+    antwort = _rufen(eine, kid=kid, mandant=mandant)
+    if antwort is None:
+        return None
+    k = antwort.get("kampagne") if isinstance(antwort, dict) else None
+    if not isinstance(k, dict):
+        raise DatenFehler("nicht_erreichbar")
+    return k
+
+
+def kampagne_aendern(mandant: str, kid: str, felder: dict) -> str:
+    """Nur die genannten Felder; ein fehlender Schluessel heisst unveraendert (leere Werte: siehe api/kampagnen)."""
+    from spaces.marketing.api import kampagnen as _kampagnen
+    payload = {k: v for k, v in felder.items() if k in _KAMPAGNE_FELDER}
+    antwort = _rufen(_kampagnen.pult_aendern, kid=kid, payload={**payload, "mandant": mandant})
+    return str(antwort.get("status") or "") if isinstance(antwort, dict) else ""
+
+
+def kampagne_entscheiden(mandant: str, kid: str, wahl: str, wunsch: str = "") -> dict:
+    """Ja (bestaetigen), Nein (ablehnen) oder neu planen lassen; versendet und bestellt nichts. Wunsch nur bei
+    neu_planen. Antwort {status, bestaetigt, abgesagt}."""
+    from spaces.marketing.api import kampagnen as _kampagnen
+    payload = {"mandant": mandant, "wahl": wahl}
+    if wahl == "neu_planen":
+        payload["wunsch"] = wunsch
+    antwort = _rufen(_kampagnen.pult_entscheiden, kid=kid, payload=payload)
+    return antwort if isinstance(antwort, dict) else {}
+
+
+def kampagne_beitrag(mandant: str, kid: str, datum: str, art: str, titel: str, notiz: str) -> str:
+    """Neuer Beitrag der Kampagne als Betreiber ('geplant'); die API prueft, dass die Kampagne der Firma gehoert."""
+    from spaces.marketing.api import plan as _plan
+    antwort = _rufen(_plan.pult_anlegen, payload={"mandant": mandant, "datum": datum, "art": art, "titel": titel,
+                                                   "notiz": notiz, "kampagne": kid})
+    pid = antwort.get("id") if isinstance(antwort, dict) else None
+    if not isinstance(pid, str) or not pid:
+        raise DatenFehler("nicht_erreichbar")
+    return pid
+
+
+def zielgruppe_zahlen(mandant: str, stufen: list[str], art: str) -> dict | None:
+    """{kontakte, newsletter_hoechstens, ohne_einwilligung} aus Sales, nur Zahlen. None, wenn nicht lesbar (Firma
+    ohne Laden, Datenbank weg, Schluessel): die Seite zeigt dann einen Satz statt der Zahlen."""
+    from spaces.marketing.api import kampagnen as _kampagnen
+    try:
+        antwort = _rufen(_kampagnen.pult_zielgruppe, mandant=mandant, stufen=",".join(stufen), art=art)
+    except DatenFehler as f:
+        log.info("Zahlen zur Zielgruppe nicht lesbar (%s)", f.art)
+        return None
+    if not isinstance(antwort, dict):
+        return None
+    zahlen = {k: antwort.get(k) for k in _ZAHLEN}
+    if not all(isinstance(z, int) and not isinstance(z, bool) and z >= 0 for z in zahlen.values()):
+        return None
+    return zahlen
+
+
 def marke_bearbeiten(mandant: str, formular: dict) -> str:
     """Legt nur einen Bearbeitungs-Auftrag an: der Marken-Assistent macht daraus einen Vorschlag, den der
     Betreiber uebernimmt oder verwirft. Direkt gespeichert wird nichts."""

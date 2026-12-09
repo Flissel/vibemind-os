@@ -16,13 +16,14 @@ from fastapi.responses import RedirectResponse, Response
 
 from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entwuerfe, huelle, marke, medien, newsletter,
                                               plan, podcast, reels, teilen, vorlagen, werkbank, loeschen)
+from spaces.marketing.api.oberflaeche import kampagne
 from spaces.marketing.api.oberflaeche import marke_ansicht                              # Marke (08.12.)
 from spaces.marketing.api.oberflaeche import marken_liste                               # Alle Marken (09.12.)
 
 SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
-MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen) + tuple(m for _, m in SEITEN)
+MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen, kampagne) + tuple(m for _, m in SEITEN)
 MODULE_MIT_TEXTEN += (marke_ansicht, marken_liste)                                      # Marke (08./09.12.)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
@@ -67,6 +68,11 @@ router.add_api_route("/plan/anlegen", plan.anlegen, methods=["POST"])
 router.add_api_route("/plan/aendern", plan.aendern, methods=["POST"])
 router.add_api_route("/plan/kampagne", plan.kampagne_anlegen, methods=["POST"])
 router.add_api_route("/plan/kampagne/status", plan.kampagne_status, methods=["POST"])
+# Kampagnenplan Stufe 1: Seite je Kampagne mit einem Ja (versendet und bestellt nichts); die feste Route oben zuerst
+router.add_api_route("/plan/kampagne/{kid}", kampagne.seite_route, methods=["GET"])
+router.add_api_route("/plan/kampagne/{kid}/entscheiden", kampagne.entscheiden, methods=["POST"])
+router.add_api_route("/plan/kampagne/{kid}/aendern", kampagne.aendern, methods=["POST"])
+router.add_api_route("/plan/kampagne/{kid}/beitrag", kampagne.beitrag, methods=["POST"])
 router.add_api_route("/marke/bearbeiten", marke.bearbeiten, methods=["POST"])
 router.add_api_route("/marke/vorschlag", marke.vorschlag, methods=["POST"])
 router.add_api_route("/marke/neu", marke.neu, methods=["POST"])                       # M3
