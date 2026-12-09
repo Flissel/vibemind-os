@@ -72,11 +72,62 @@ def test_ohne_unterlagen_ohne_webseite(umg):
 
 
 def test_ohne_unterlagen_assistent_arbeitet_kein_auftrag(umg):
+    """Task 3, Teil A: auch ohne Unterlage sagt uebergabe "spaeter", dass die erste Runde nicht lief."""
     f, _, _ = umg
     f.antworten += [_eingerichtet(fortgesetzt=True)]
     f.fehler += [None, _db_fehler(ARBEITET)]
     aus = _neu()
-    assert aus == {"auftrag": None, "einrichtung": {**EINGERICHTET, "fortgesetzt": True}, "unterlagen": LEER}
+    assert aus == {"auftrag": None, "einrichtung": {**EINGERICHTET, "fortgesetzt": True},
+                   "unterlagen": {**LEER, "uebergabe": "spaeter"}}
+
+
+@pytest.mark.parametrize("fehler", [RuntimeError("db weg"), _db_fehler("Etwas anderes ging schief")],
+                         ids=["db_weg", "andere_ablehnung"])
+def test_ohne_unterlagen_erste_runde_gestoert_meldet_die_einrichtung(umg, fehler):
+    """Task 3, Teil A: steht die Einrichtung, wirft eine gestoerte erste Runde nie; die Antwort nennt die
+    Einrichtung, auftrag None und uebergabe "fehler"."""
+    f, ablage, _ = umg
+    f.antworten += [_eingerichtet()]
+    f.fehler += [None, fehler]
+    aus = _neu()
+    assert aus == {"auftrag": None, "einrichtung": EINGERICHTET, "unterlagen": {**LEER, "uebergabe": "fehler"}}
+    assert len(f.sql) == 2 and "pult_marke_anlegen" in f.sql[1]
+    assert _dateien(ablage) == []
+
+
+@pytest.mark.parametrize("fehler, uebergabe", [(RuntimeError("db weg"), "fehler"), (_db_fehler(ARBEITET), "spaeter")],
+                         ids=["fehler", "spaeter"])
+def test_alle_abgelehnt_und_erste_runde_gestoert_behaelt_die_gruende(umg, fehler, uebergabe):
+    f, _, _ = umg
+    f.antworten += [_eingerichtet()]
+    f.fehler += [None, fehler]
+    aus = _neu([("C:\\ordner\\programm.exe", b"MZ erfunden")])
+    assert aus == {"auftrag": None, "einrichtung": EINGERICHTET, "unterlagen": {
+        "abgelegt": [], "gegeben": 0, "uebergabe": uebergabe,
+        "abgelehnt": [{"name": "programm.exe", "grund": marke.UNTERLAGE_ABGELEHNT["art"]}]}}
+
+
+def test_chat_weg_wirft_bei_gestoerter_erster_runde_wie_bisher(umg):
+    """Der Chat-Weg (_marke_neu) bleibt, wie er ist: eine gestoerte erste Runde geht als 503 durch."""
+    f, _, _ = umg
+    f.antworten += [_eingerichtet()]
+    f.fehler += [None, RuntimeError("db weg")]
+    with pytest.raises(HTTPException) as e:
+        marke._marke_neu(NAME, {}, {"von": "Anna"})
+    assert e.value.status_code == 503
+
+
+def test_ohne_unterlagen_stoerung_ohne_namen_im_protokoll(umg, caplog):
+    f, _, _ = umg
+    caplog.set_level(logging.DEBUG)
+    f.antworten += [_eingerichtet()]
+    f.fehler += [None, RuntimeError("db weg blumen")]
+    _neu()
+    eigene = [r for r in caplog.records if not r.name.startswith(("httpx", "httpcore"))]
+    text = "\n".join(r.getMessage() for r in eigene)
+    assert any("Neue Marke" in r.getMessage() for r in eigene)
+    for verboten in ("blumen", "Blumenladen", "Anna", "beispiel"):
+        assert verboten not in text, verboten
 
 
 # ─── mit Unterlagen: ein Aufruf pult_unterlagen_geben ───────────────────
@@ -284,6 +335,38 @@ def test_webseite_ungueltig_vor_dem_anlegen(umg, webseite):
     e = _abgelehnt(lambda: _neu(webseite=webseite))
     assert e.status_code == 422 and e.detail == marke.WEBSEITE_UNGUELTIG
     assert f.sql == []
+
+
+def test_zu_langer_name_gleicher_satz_der_fuer_beide_stimmt(umg):
+    """Task 3, Teil A: der Satz sagt nicht mehr nur "kuerze die Webseite" - auch ein langer Name ohne Webseite
+    bekommt ihn, und er stimmt dann."""
+    f, ablage, _ = umg
+    e = _abgelehnt(lambda: _neu([("leitfaden.pdf", PDF)], name="x" * chat.NACHRICHT_MAX, webseite=""))
+    assert e.status_code == 422 and e.detail == marke.NEUE_MARKE_ZU_LANG
+    assert "Namen" in marke.NEUE_MARKE_ZU_LANG and "Webseite" in marke.NEUE_MARKE_ZU_LANG
+    assert "Bitte kürze die Webseite." not in marke.NEUE_MARKE_ZU_LANG
+    assert f.sql == [] and _dateien(ablage) == []
+
+
+@pytest.mark.parametrize("webseite", ["https://anna:geheim@beispiel-blumen.example/",
+                                      "https://anna@beispiel-blumen.example", "HTTPS://anna:geheim@beispiel.example",
+                                      "http://@beispiel.example/"],
+                         ids=["name_und_passwort", "nur_name", "gross", "leer_vor_at"])
+def test_webseite_mit_zugangsdaten_vor_dem_anlegen_abgelehnt(umg, webseite):
+    f, ablage, _ = umg
+    e = _abgelehnt(lambda: _neu([("leitfaden.pdf", PDF)], webseite=webseite))
+    assert e.status_code == 422 and e.detail == marke.WEBSEITE_UNGUELTIG
+    assert f.sql == [] and _dateien(ablage) == []
+
+
+def test_webseite_mit_at_im_pfad_geht(umg):
+    f, _, _ = umg
+    f.antworten += [_eingerichtet(), [{"id": AUFTRAG}]]
+    assert _neu(webseite="https://beispiel-blumen.example/team/@anna")["auftrag"] == AUFTRAG
+
+
+def test_satz_webseite_nennt_zugangsdaten():
+    assert "Passwort" in marke.WEBSEITE_UNGUELTIG
 
 
 def test_webseite_aussen_getrimmt(umg):

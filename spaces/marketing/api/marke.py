@@ -972,9 +972,11 @@ def marke_unterlagen_lesen(payload: dict = Body(...), x_pult_key: str | None = H
 
 
 def _unterlagen_geben(m: str, ids: list[str], nachricht: str) -> str:
-    """Die Unterlagen `ids` (normalisiert, ohne doppelte, hoechstens ANHAENGE_MAX) der Marke `m` mit `nachricht` in
-    EINEN Auftrag (marketing.pult_unterlagen_geben). Jede Kennung muss der Marke gehoeren (sonst 404); Nachricht und
-    Anhaenge laufen vorher durch die Pruefung des Marken-Chats. Ablehnung der Datenbank 422 mit ihrem Satz.
+    """Die Unterlagen `ids` der Marke `m` mit `nachricht` in EINEN Auftrag (marketing.pult_unterlagen_geben). Die
+    Kennungen sind Text in der Schreibweise von id::text, ohne doppelte, hoechstens ANHAENGE_MAX: beim Lesen-Knopf
+    normalisiert (_unterlage_id), bei der neuen Marke so, wie die Datenbank sie beim Ablegen zurueckgab. Jede Kennung
+    muss der Marke gehoeren (sonst 404); Nachricht und Anhaenge laufen vorher durch die Pruefung des Marken-Chats.
+    Ablehnung der Datenbank 422 mit ihrem Satz.
     -> Kennung des Auftrags"""
     def liste() -> str:
         return ", ".join(f"{lit(i)}::uuid" for i in ids)
@@ -999,8 +1001,9 @@ def _unterlagen_geben(m: str, ids: list[str], nachricht: str) -> str:
 
 
 # Neue Marke mit Unterlagen (Markenseite Stufe 3, 09.12.2026): keine Route (Bytes gehen nicht durch JSON).
-NEUE_MARKE_ZU_LANG = "Name und Webseite sind zusammen zu lang. Bitte kürze die Webseite."
-WEBSEITE_UNGUELTIG = "Die Webseite bitte als eine Adresse mit http:// oder https:// angeben, ohne Leerzeichen."
+NEUE_MARKE_ZU_LANG = "Name und Webseite sind zusammen zu lang. Bitte kürze den Namen oder die Webseite."
+WEBSEITE_UNGUELTIG = ("Die Webseite bitte als eine Adresse mit http:// oder https:// angeben, ohne Leerzeichen und "
+                      "ohne Benutzername oder Passwort.")
 UNTERLAGEN_FORM = "unterlagen muss eine Liste aus (Name, Inhalt) sein"
 _WEBSEITE = re.compile(r"(?i)https?://\S+")
 
@@ -1014,8 +1017,9 @@ def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[st
     dann jede Unterlage einzeln ueber unterlage_ablegen - eine Ablehnung haelt die anderen nicht auf.
     Erste Runde: ohne abgelegte Unterlage wie _marke_neu (pult_marke_anlegen mit dem Skill); sonst EIN Aufruf
     pult_unterlagen_geben mit derselben Startnachricht und den ersten ANHAENGE_MAX Unterlagen (der Rest bleibt
-    abgelegt und ungelesen). Scheitert das, bleiben Einrichtung und Unterlagen: uebergabe "spaeter" (der Assistent
-    arbeitet gerade) oder "fehler" (jede andere Stoerung), auftrag None.
+    abgelegt und ungelesen). Steht die Einrichtung, wirft eine gestoerte erste Runde nie (mit oder ohne abgelegte
+    Unterlage): Einrichtung und Unterlagen bleiben, auftrag None, uebergabe "spaeter" (der Assistent arbeitet gerade)
+    oder "fehler" (jede andere Stoerung). Die Webseite darf keine Zugangsdaten tragen (WEBSEITE_UNGUELTIG).
     -> {"auftrag", "einrichtung": {"id", "name", "fortgesetzt"}, "unterlagen": {"abgelegt": [<id>...], "gegeben",
     "abgelehnt": [{"name": <Anzeigename>, "grund": <Satz>}...], "uebergabe": None|"spaeter"|"fehler"}}"""
     _schluessel(x_pult_key)
@@ -1024,7 +1028,8 @@ def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[st
     if not isinstance(webseite, str):
         raise HTTPException(422, WEBSEITE_UNGUELTIG)
     webseite = webseite.strip()
-    if webseite and (not _WEBSEITE.fullmatch(webseite) or _QUELLE_ZEICHEN.search(webseite)):
+    if webseite and (not _WEBSEITE.fullmatch(webseite) or _QUELLE_ZEICHEN.search(webseite)
+                     or _QUELLE_ZUGANG.match(webseite.lower())):     # lower: _WEBSEITE nimmt auch HTTPS://
         raise HTTPException(422, WEBSEITE_UNGUELTIG)
     if not isinstance(unterlagen, list) or not all(
             isinstance(u, (tuple, list)) and len(u) == 2 and isinstance(u[0], str) for u in unterlagen):
@@ -1046,19 +1051,21 @@ def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[st
             abgelegt.append(u["id"])
     stand = {"abgelegt": abgelegt, "gegeben": 0, "abgelehnt": abgelehnt, "uebergabe": None}
     nachricht = _start_nachricht(ein["name"], webseite)
-    if not abgelegt:
-        return {"auftrag": _erste_runde(ein["id"], nachricht), "einrichtung": ein, "unterlagen": stand}
     ids = abgelegt[:ANHAENGE_MAX]
+    # Ab hier steht die Einrichtung: eine gestoerte erste Runde wirft nie, damit Kennung und Gruende ankommen
     try:
-        auftrag = _unterlagen_geben(ein["id"], ids, nachricht)
+        auftrag = _unterlagen_geben(ein["id"], ids, nachricht) if ids else _erste_runde(ein["id"], nachricht)
     except HTTPException as f:
         if f.status_code == 422 and f.detail == ASSISTENT_ARBEITET:
             stand["uebergabe"] = "spaeter"
         else:
-            log.warning("Neue Marke: Unterlagen nicht uebergeben (%s)", f.status_code)
+            log.warning("Neue Marke: erste Runde nicht gestartet (%s)", f.status_code)
             stand["uebergabe"] = "fehler"
         return {"auftrag": None, "einrichtung": ein, "unterlagen": stand}
-    stand["gegeben"] = len(ids)
+    if auftrag is None:                    # nur _erste_runde: der Assistent arbeitet gerade
+        stand["uebergabe"] = "spaeter"
+    else:
+        stand["gegeben"] = len(ids)
     return {"auftrag": auftrag, "einrichtung": ein, "unterlagen": stand}
 
 
