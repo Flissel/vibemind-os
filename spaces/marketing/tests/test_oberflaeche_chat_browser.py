@@ -464,3 +464,87 @@ def test_haengendes_senden_endet_als_nicht_angekommen(tab):
                ".querySelector('.vm-chat-marke').dataset.marke === 'fehler'", 5)
     assert _ist_fehlversuch(tab.letztes(), "Kommt das an?", tab.attr("data-t-nicht-angekommen")), tab.letztes()
     assert len(gehalten) == 1 and leiste_schau.gesendet() == [] and tab.fehler == []
+
+
+# --- Stoppen (Stufe 2, Task 7) -----------------------------------------------------------------------
+
+def _knoepfe_der_letzten_zeile(tab) -> list[str]:
+    return tab.seite.evaluate(
+        "[...[...document.querySelectorAll('vm-chat .vm-chat-paar')].pop()"
+        ".querySelectorAll('.vm-chat-knopf')].map((k) => k.textContent)")
+
+
+@pytest.mark.browser
+def test_stoppen_knopf_bei_laufender_runde(tab):
+    """Eine laufende Bitte zeigt "Stoppen" statt des Knopfs aus angelegt (vm-chat kann einen Knopf je Zeile). Ein
+    Klick schickt POST mit X-CSRF und dem Formularfeld kennung an data-stoppen; danach liest die Leiste neu und die
+    Zeile zeigt "Gestoppt"."""
+    bid = leiste_schau.runde_laeuft("Plane drei Posts im Mai", angelegt=[
+        {"bereich": "plan", "bezug": {"bereich": "plan", "monat": "2027-05"}, "titel": "Mai"}])
+    tab.oeffnen("/oberflaeche/plan")
+    tab.paare(4)
+    assert tab.attr("data-stoppen") == "/oberflaeche/chat/stoppen" and tab.attr("data-t-stoppen") == "Stoppen"
+    assert _knoepfe_der_letzten_zeile(tab) == ["Stoppen"]                  # Stopp vor "In ... ansehen"
+    knopf = tab.seite.locator("vm-chat .vm-chat-paar").last.locator(".vm-chat-knopf")
+    with tab.seite.expect_request(lambda r: r.url.endswith("/oberflaeche/chat/stoppen")
+                                  and r.method == "POST") as info:
+        knopf.click()
+    anfrage = info.value
+    assert anfrage.headers.get("x-csrf") == tab.attr("data-csrf") and anfrage.headers["x-csrf"]
+    assert anfrage.post_data == f"kennung=bitte%3A{bid}"
+    tab.warten("(() => { const p = [...document.querySelectorAll('vm-chat .vm-chat-paar')].pop();"
+               " return (p.querySelector('.vm-chat-text') || {}).textContent === 'Gestoppt'; })()")
+    assert leiste_schau.gestoppt() == [("alpha", bid)]
+    letzte = tab.letztes()
+    assert letzte["satz"].endswith("Plane drei Posts im Mai") and letzte["marke"] == "fehler"
+    assert _knoepfe_der_letzten_zeile(tab) == ["In Kampagnenplan ansehen"]   # gestoppt: wieder der Knopf aus angelegt
+    assert tab.csp() == [] and tab.fehler == []
+
+
+@pytest.mark.browser
+def test_kein_stopp_knopf_bei_newsletter_zeile(tab):
+    """newsletter:-Zeilen haben auch kann ["stoppen"] (107), stoppen aber ueber den Editor: kein Knopf in der Leiste."""
+    leiste_schau.runde_laeuft("Kürzer bitte", art="newsletter")
+    tab.oeffnen("/oberflaeche/plan")
+    tab.paare(4)
+    tab.letztes_mit_etikett("Kürzer bitte")
+    assert _knoepfe_der_letzten_zeile(tab) == []
+    assert tab.seite.locator("vm-chat .vm-chat-knopf").all_inner_texts() == ["In Kampagnenplan ansehen"]
+    assert leiste_schau.gestoppt() == [] and tab.csp() == [] and tab.fehler == []
+
+
+# --- Breite der Leiste (Stufe 2) ---------------------------------------------------------------------
+
+@pytest.fixture
+def seite_mit_groesse(browser, adresse):
+    """Oeffnet die Plan-Seite des Schau-Servers in einem neuen Kontext mit diesem Fenster (breite x hoehe)."""
+    leiste_schau.zuruecksetzen()
+    kontexte: list = []
+
+    def oeffnen(breite: int, hoehe: int):
+        kontext = browser.new_context(viewport={"width": breite, "height": hoehe},
+                                      extra_http_headers=leiste_schau.KOPF)
+        kontexte.append(kontext)
+        s = kontext.new_page()
+        s.goto(adresse + "/oberflaeche/plan")
+        s.wait_for_selector("vm-chat .vm-chat-eingabe", state="attached")
+        return s
+    yield oeffnen
+    for kontext in kontexte:
+        kontext.close()
+    leiste_schau.zuruecksetzen()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("breite,hoehe", [(2560, 1440), (1920, 1080)])
+def test_leiste_am_rechten_rand(seite_mit_groesse, breite, hoehe):
+    leiste = seite_mit_groesse(breite, hoehe).locator("aside.chat-leiste").bounding_box()
+    assert leiste["x"] + leiste["width"] >= breite - 24
+    assert 22 * 16 <= leiste["width"] <= 36 * 16
+
+
+@pytest.mark.browser
+def test_unter_1100_wie_heute(seite_mit_groesse):
+    s = seite_mit_groesse(1000, 800)
+    haupt, leiste = s.locator(".haupt").bounding_box(), s.locator("aside.chat-leiste").bounding_box()
+    assert leiste["y"] >= haupt["y"] + haupt["height"] - 1     # Leiste unter dem Inhalt

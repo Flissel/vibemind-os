@@ -15,13 +15,15 @@ Firma (huelle.seite ruft leiste_fuer), ein Verlauf je Firma (daten.chat_verlauf)
 (Kontext.chat, sonst der Bereich des Menuepunkts); eine Bitte geht ueber den Verteiler (daten.chat_bitte) an den
 passenden Bereich. Beim Bauen der Seite wird nichts gelesen: den Verlauf holt der Browser von /oberflaeche/chat.json.
 Die Firma kommt immer aus dem Cookie, nie aus dem Koerper. Befehle nimmt die Leiste nicht an. Der Newsletter-Editor
-bleibt bis Stufe 3 ohne Leiste (OHNE_LEISTE). Skript laeuft nur auf Seiten mit Leiste (Kontext.skript)."""
+bleibt bis Stufe 3 ohne Leiste (OHNE_LEISTE). Skript laeuft nur auf Seiten mit Leiste (Kontext.skript).
+Stufe 2 (09.12.2026): eine wartende oder laufende Bitte laesst sich aus der Leiste stoppen (stoppen_leiste)."""
 from __future__ import annotations
 
 import hmac
 import json
 import logging
 import urllib.parse
+import uuid
 from pathlib import Path
 
 from fastapi import Request
@@ -88,6 +90,9 @@ TEXTE = {
         "f_bezug": "Der Bezug dieser Seite passt nicht. Bitte die Seite neu laden.",
         "js_nicht_lesbar": "Der Verlauf lässt sich gerade nicht laden.",
         "js_nicht_angekommen": "Die Bitte ist nicht angekommen. Bitte noch einmal senden.",
+        "stoppen": "Stoppen",
+        "f_stoppen": "Stoppen hat gerade nicht geklappt. Bitte noch einmal versuchen.",
+        "merkzettel": "Merkzettel",
     },
     "en": {
         "titel": "Assistant",
@@ -137,6 +142,9 @@ TEXTE = {
         "f_bezug": "The context of this page does not fit. Please reload the page.",
         "js_nicht_lesbar": "The history cannot be loaded right now.",
         "js_nicht_angekommen": "The request did not arrive. Please send it again.",
+        "stoppen": "Stop",
+        "f_stoppen": "Stopping did not work just now. Please try again.",
+        "merkzettel": "Notes",
     },
 }
 
@@ -277,6 +285,9 @@ LEISTE_JS = Path(__file__).resolve().parent / "chat_leiste.js"
 SKRIPTE = {"vm-chat.js": VM_CHAT, "leiste.js": LEISTE_JS}
 LEISTE_PFAD = f"{huelle.PFAD}/chat"
 STAND_PFAD = f"{huelle.PFAD}/chat.json"
+STOPP_PFAD = f"{LEISTE_PFAD}/stoppen"     # Stufe 2: eine Bitte stoppen (in __init__ vor /chat/{faden})
+STOPP_KOERPER_MAX = 1024
+BITTE_ANFANG = "bitte:"                  # nur Bitten haben einen Stopp in der Leiste
 # Alte Wege /chat/{faden}...: duenne Weiterleitung auf stand und senden_leiste, bis die Markenseite umgestellt ist
 FAEDEN = ("marke",)
 STAND_MAX = 40
@@ -285,11 +296,13 @@ COOKIE_LEISTE = "mk_chat"              # "zu" = eingeklappt (setzt das Skript de
 # Menuepunkt -> Bereich, wenn die Seite keinen eigenen Bezug setzt (Schluessel: aktiv aus SEITEN und seiten_route)
 MENUE_BEREICH = {"/newsletter": "newsletter", "/entwuerfe": "newsletter", "/editor": "newsletter",
                  "/vorlagen": "newsletter", "/plan": "plan", "/marke": "marke", "/reels": "reels",
-                 "/podcast": "podcast", "/werkbank": "werkbank"}
+                 "/podcast": "podcast", "/werkbank": "werkbank", "/merkzettel": "merkzettel"}
 # Stufe 3: der Newsletter-Editor baut sein HTML selbst und hat sein eigenes Feld; unter diesem Pfad keine Leiste
 OHNE_LEISTE = ("/editor",)
 LAEUFT_STATUS = ("wartet", "offen", "in_arbeit")
 ABLEHNUNGEN = ("f_leer", "f_zu_lang", "f_befehl", "f_bezug")     # Gruende aus verteiler.Abgelehnt
+MERKZETTEL_AKTIV = "/merkzettel"                                  # wie merkzettel.AKTIV (Seite unter huelle.PFAD)
+MERKZETTEL_PFAD = huelle.PFAD + MERKZETTEL_AKTIV
 
 
 def _ohne_leiste(k: Kontext, aktiv: str) -> bool:
@@ -323,6 +336,7 @@ def leiste_fuer(k: Kontext, aktiv: str) -> str:
     if not VM_CHAT.is_file() or _ohne_leiste(k, aktiv):
         return ""
     k.skript = True
+    merkzettel = ""
     if k.chat_einrichtung:
         # M3: in einer Einrichtung spricht die Leiste nur mit dem Assistenten der neuen Marke (Faden marke)
         frage = "?einrichtung=" + urllib.parse.quote(k.chat_einrichtung, safe="")
@@ -333,6 +347,11 @@ def leiste_fuer(k: Kontext, aktiv: str) -> str:
         bezug = bezug_der_seite(k, aktiv)
         titel, leer = k.t(TEXTE, "hier", ort=bereiche.ort(bezug, k.sprache)), k.t(TEXTE, "leiste_leer")
         stand_ziel, senden_ziel = STAND_PFAD, LEISTE_PFAD
+        # Stufe 2: unter der Leiste der Weg zum Merkzettel der Firma (nicht in einer Einrichtung: dort spricht die
+        # Leiste mit der neuen Marke, der Merkzettel gehoert der gewaehlten Firma)
+        hier = ' aria-current="page"' if aktiv == MERKZETTEL_AKTIV else ""
+        merkzettel = (f'<a class="chat-merkzettel" href="{MERKZETTEL_PFAD}"{hier}>'
+                      f'{e(k.t(TEXTE, "merkzettel"))}</a>')
     zu = eingeklappt(k)
     knopf = k.t(TEXTE, "ausklappen" if zu else "einklappen")
     return (f'<aside class="chat-leiste" aria-label="{e(k.t(TEXTE, "leiste_titel"))}">'
@@ -342,11 +361,12 @@ def leiste_fuer(k: Kontext, aktiv: str) -> str:
             f'<vm-chat id="mk-chat" titel="{e(titel)}" leer="{e(leer)}" '
             f'platzhalter="{e(k.t(TEXTE, "leiste_platzhalter"))}" data-stand="{e(stand_ziel)}" '
             f'data-senden="{e(senden_ziel)}" data-csrf="{e(huelle.csrf_marke())}" '
+            f'data-stoppen="{e(STOPP_PFAD)}" data-t-stoppen="{e(k.t(TEXTE, "stoppen"))}" '
             f"data-bezug='{e(json.dumps(bezug, ensure_ascii=False))}' "
             f'data-t-nicht-lesbar="{e(k.t(TEXTE, "js_nicht_lesbar"))}" '
             f'data-t-nicht-angekommen="{e(k.t(TEXTE, "js_nicht_angekommen"))}" '
             f'data-t-einklappen="{e(k.t(TEXTE, "einklappen"))}" data-t-ausklappen="{e(k.t(TEXTE, "ausklappen"))}">'
-            '</vm-chat></aside>'
+            f'</vm-chat>{merkzettel}</aside>'
             f'<script src="{LEISTE_PFAD}/vm-chat.js" defer></script>'
             f'<script src="{LEISTE_PFAD}/leiste.js" defer></script>')
 
@@ -413,7 +433,8 @@ def _knopf(angelegt: object, s: str) -> dict | None:
 
 
 def _zeile(z: dict, s: str) -> dict:
-    """Eine Zeile aus marketing.chat_verlauf in der Form der Leiste (kann/stoppen zeigt Stufe 1 noch nicht)."""
+    """Eine Zeile aus marketing.chat_verlauf in der Form der Leiste. `kann` geht als Liste von Texten durch; welcher
+    Knopf daraus wird (Stopp nur bei Bitten, vor dem Knopf aus `angelegt`), entscheidet chat_leiste.js."""
     status = str(z.get("status") or "")
     antwort = str(z.get("antwort") or "").strip()
     if not antwort and status == "wartet":
@@ -421,10 +442,12 @@ def _zeile(z: dict, s: str) -> dict:
     roh = z.get("hinweise")
     hinweise = [h for h in roh if isinstance(h, str)] if isinstance(roh, list) else []
     bezug = z.get("bezug") if isinstance(z.get("bezug"), dict) else {}
+    kann = z.get("kann")
     return {"kennung": str(z.get("kennung") or ""), "satz": str(z.get("nachricht") or ""),
             "text": "\n".join([antwort, *hinweise]).strip(), "status": status,
             "etikett": bereiche.ort({**bezug, "bereich": z.get("bereich")}, s), "kind": bool(z.get("eltern")),
-            "knopf": _knopf(z.get("angelegt"), s)}
+            "knopf": _knopf(z.get("angelegt"), s),
+            "kann": [x for x in kann if isinstance(x, str)] if isinstance(kann, list) else []}
 
 
 async def stand(request: Request) -> Response:
@@ -458,23 +481,31 @@ def _csrf_kopf_ok(request: Request) -> bool:
                 or not hmac.compare_digest(marke.encode("utf-8", errors="replace"), erwartet.encode()))
 
 
-async def _koerper(request: Request, grenze: int = LEISTE_KOERPER_MAX) -> dict:
-    """JSON-Objekt des Koerpers oder {} (zu gross, kein JSON, kein Objekt; der Aufrufer lehnt dann als leer ab).
-    Die Grenze wirkt schon beim Lesen: ein Content-Length darueber liest nichts, und der Strom wird abgebrochen,
-    sobald er die Grenze ueberschreitet (auch ohne oder mit falschem Content-Length). Muster wie editor._koerper."""
+async def _roh(request: Request, grenze: int) -> bytes | None:
+    """Koerper bis `grenze` Bytes, sonst None. Die Grenze wirkt schon beim Lesen: ein Content-Length darueber liest
+    nichts, und der Strom wird abgebrochen, sobald er die Grenze ueberschreitet (auch ohne oder mit falschem
+    Content-Length). Muster wie editor._koerper."""
     try:
         laenge = int(request.headers.get("content-length") or 0)
     except ValueError:
         laenge = 0
     if laenge > grenze:
-        return {}
+        return None
     roh = bytearray()
     async for stueck in request.stream():
         roh += stueck
         if len(roh) > grenze:
-            return {}
+            return None
+    return bytes(roh)
+
+
+async def _koerper(request: Request, grenze: int = LEISTE_KOERPER_MAX) -> dict:
+    """JSON-Objekt des Koerpers oder {} (zu gross, kein JSON, kein Objekt; der Aufrufer lehnt dann als leer ab)."""
+    roh = await _roh(request, grenze)
+    if roh is None:
+        return {}
     try:
-        body = json.loads(bytes(roh))
+        body = json.loads(roh)
     except (ValueError, UnicodeDecodeError):
         return {}
     return body if isinstance(body, dict) else {}
@@ -534,6 +565,47 @@ async def senden_leiste(request: Request) -> Response:
     """POST /oberflaeche/chat: Bitte aus der Leiste (X-CSRF, JSON {nachricht, bezug}, hoechstens 8 KB). Der Bezug
     wird im Verteiler geprueft; ein Feld fuer die Firma im Koerper wird nicht gelesen. Versendet nichts."""
     return await _senden(request, None)
+
+
+async def _bitte_aus_formular(request: Request) -> str | None:
+    """uuid aus dem Formularfeld kennung ("bitte:<uuid>", urlencodiert, genau einmal, hoechstens STOPP_KOERPER_MAX
+    Bytes); sonst None. Andere Kennungen (newsletter:, marke:) haben keinen Stopp in der Leiste."""
+    roh = await _roh(request, STOPP_KOERPER_MAX)
+    if roh is None:
+        return None
+    werte = urllib.parse.parse_qs(roh.decode("utf-8", errors="replace")).get("kennung") or []
+    kennung = werte[0] if len(werte) == 1 else ""
+    if not kennung.startswith(BITTE_ANFANG):
+        return None
+    try:
+        return str(uuid.UUID(kennung[len(BITTE_ANFANG):]))
+    except ValueError:
+        return None
+
+
+async def stoppen_leiste(request: Request) -> Response:
+    """POST /oberflaeche/chat/stoppen: eine wartende oder laufende Bitte der Firma aus dem Cookie stoppen (X-CSRF wie
+    senden_leiste, Formularfeld kennung). Ein Feld fuer die Firma im Koerper wird nicht gelesen. Fremde oder
+    unbekannte Bitte: 404. Die laufende Modellrunde endet von selbst und legt nichts mehr an. Versendet nichts."""
+    s = huelle.sprache_von(request)
+    status = huelle.zugang_pruefen(request)
+    if status is not None:
+        return _json({"grund": ""}, status)
+    if not _csrf_kopf_ok(request):
+        return _json({"grund": huelle.t(s, "f_csrf_text")}, 403)
+    bid = await _bitte_aus_formular(request)
+    if bid is None:
+        return _json({"grund": tx(s, "f_auftrag")}, 422)
+    firma, fehler = await _firma(request, s, "f_stoppen")
+    if fehler is not None:
+        return fehler
+    try:
+        stand_danach = await run_in_threadpool(daten.chat_bitte_stoppen, firma, bid)
+    except daten.DatenFehler as f:
+        if f.art == "abgelehnt":
+            return _json({"grund": tx(s, "f_auftrag")}, 404)
+        return _json({"grund": tx(s, "f_stoppen")}, 503)
+    return _json({"status": stand_danach})
 
 
 async def _alter_faden(request: Request) -> Response | None:

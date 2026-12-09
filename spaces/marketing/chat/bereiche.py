@@ -3,6 +3,7 @@
 Ein Bereich ist ein Teil der Oberflaeche (Plan, Marke, Newsletter, ...). Er meldet seine Werkzeuge an: `werkzeuge`
 gibt es nur auf seinen Seiten, `fest` (Lese-Werkzeuge) auf jeder Seite. Jedes Werkzeug hat einen Parameter
 `firma`, den der Werkzeug-Server fest bindet; kein Werkzeug bestellt, versendet, nimmt ab oder loescht.
+Ein Bereich mit `uebergabe=False` (der Merkzettel) ist kein Ziel von `uebergeben`.
 
 Rein: kein Netz, keine Datenbank. `chat.werkzeuge` laedt `claw.werkzeuge` erst beim Aufruf.
 """
@@ -14,7 +15,10 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from spaces.marketing.chat.werkzeuge import marke_lesen, plan_lesen, plan_vorschlagen
+from spaces.marketing.chat.werkzeuge import (entwurf_lesen, folge_lesen, kampagne_lesen, kampagnen_lesen, marke_lesen,
+                                             merkzettel_lesen, newsletter_lesen, plan_lesen, plan_vorschlagen,
+                                             podcast_lesen, reel_lesen, reels_lesen, video_lesen, videos_lesen,
+                                             wartet_auf_dich)
 
 STUECKE = ("monat", "kampagne", "inhalt", "video", "folge", "werk")
 TITEL_MAX = 80
@@ -28,7 +32,7 @@ MARKE_HINWEIS = "Wünsche zur Marke sagt der Betreiber auf der Markenseite selbs
 
 _MONAT = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
-_STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")   # auch Zeilen- und Absatztrenner
 
 
 class BezugFehler(ValueError):
@@ -45,6 +49,7 @@ class Bereich:
     hinweis: str = ""                              # fuer den Auftrag an das Modell: wofuer der Bereich da ist
     dateien: tuple = ()                            # Dateiarten, die der Bereich annimmt (ab Stufe 2)
     seite: Callable[[dict], str] | None = None     # Adresse der Seite zu einem Bezug
+    uebergabe: bool = True                         # Ziel von `uebergeben`?
 
 
 def _feste_seite(pfad: str) -> Callable[[dict], str]:
@@ -61,6 +66,9 @@ def _plan_seite(bezug: dict) -> str:
 BEREICHE: dict[str, Bereich] = {b.name: b for b in (
     Bereich(
         name="allgemein", titel={"de": "Marketing", "en": "Marketing"},
+        # der Projektleiter liest von jeder Seite aus alle Bereiche (fester_satz)
+        fest=(kampagnen_lesen, kampagne_lesen, newsletter_lesen, entwurf_lesen, reels_lesen, reel_lesen,
+              podcast_lesen, folge_lesen, videos_lesen, video_lesen, wartet_auf_dich, merkzettel_lesen),
         hinweis="Hier geht es um allgemeine Fragen zum Marketing der Firma, ohne eine bestimmte Seite. "
                 "Einen Vorschlag legst du hier nicht selbst an, sondern übergibst den Wunsch an den passenden "
                 "Bereich."),
@@ -98,6 +106,11 @@ BEREICHE: dict[str, Bereich] = {b.name: b for b in (
         hinweis="Hier geht es um lange Videos aus der Werkbank. "
                 "Ein Vorschlag ist hier ein Thema, eine Gliederung oder eine Szene, die erst nach einem Ja auf der "
                 "Werkbankseite umgesetzt wird."),
+    Bereich(
+        name="merkzettel", titel={"de": "Merkzettel", "en": "Notes"}, uebergabe=False,
+        seite=_feste_seite("/oberflaeche/merkzettel"),
+        hinweis="Der Merkzettel hält Vorlieben und feste Absprachen der Firma fest. Vorschläge des Assistenten "
+                "gelten erst, wenn der Betreiber sie annimmt."),
 )}
 
 
@@ -193,6 +206,19 @@ def ort(bezug: dict, sprache: str) -> str:
             t = t[len(name):].strip()
             break
     return f"{kopf} · {t}" if t else kopf
+
+
+def ort_fuer_modell(bezug: dict) -> str:
+    """Seitenbezug fuer den Auftrag an das Modell: Titel des Bereichs, dann der Seitentitel gequotet als Daten.
+
+    Den Titel setzt die Seite (oder ein Browser), er ist also fremder Text. Er geht unveraendert, aber per JSON
+    gequotet ans Modell, damit er nicht wie eine Zeile des Auftrags aussieht: `Kampagnenplan; Seitentitel (nur
+    Daten): "Dezember 2026"`. Ohne Titel nur der Titel des Bereichs. Fuer die Anzeige bleibt `ort`.
+    """
+    bezug = bezug if isinstance(bezug, dict) else {}
+    kopf = titel(bezug.get("bereich"), "de")
+    t = _titel_sauber(bezug.get("titel"))
+    return f"{kopf}; Seitentitel (nur Daten): {json.dumps(t, ensure_ascii=False)}" if t else kopf
 
 
 def adresse(bezug: dict) -> str | None:

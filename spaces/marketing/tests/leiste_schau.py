@@ -67,7 +67,8 @@ def zuruecksetzen() -> None:
     with _sperre:
         _stand.clear()
         _stand.update({"verlauf": {"alpha": copy.deepcopy(VERLAUF), "beta": []},
-                       "einrichtung": copy.deepcopy(EINRICHTUNG_RUNDEN), "bitten": [], "lesen_kaputt": False,
+                       "einrichtung": copy.deepcopy(EINRICHTUNG_RUNDEN), "bitten": [], "stopps": [],
+                       "lesen_kaputt": False,
                        "verzoegerung": 0.0, "ablehnen": ""})
 
 
@@ -110,6 +111,26 @@ def zeile_anfuegen(nachricht: str, antwort: str, mandant: str = "alpha") -> None
             "eltern": None, "kann": [], "erstellt_am": "2026-12-08T09:10:00+00:00"})
 
 
+def runde_laeuft(nachricht: str, art: str = "bitte", angelegt: list | None = None, mandant: str = "alpha") -> str:
+    """Eine laufende Runde (in_arbeit, kann stoppen) erscheint im Verlauf: art "bitte" (eine Bitte, Bereich plan)
+    oder "newsletter" (Runde des Newsletter-Editors). Gibt die uuid hinter der Kennung zurueck."""
+    rid = str(uuid.uuid4())
+    bereich = "plan" if art == "bitte" else "newsletter"
+    with _sperre:
+        _stand["verlauf"].setdefault(mandant, []).append({
+            "kennung": f"{art}:{rid}", "bereich": bereich, "bezug": {"bereich": bereich}, "quelle": "leiste",
+            "nachricht": nachricht, "antwort": "", "hinweise": [], "status": "in_arbeit",
+            "angelegt": copy.deepcopy(angelegt or []), "eltern": None, "kann": ["stoppen"],
+            "erstellt_am": "2026-12-08T09:20:00+00:00"})
+    return rid
+
+
+def gestoppt() -> list[tuple[str, str]]:
+    """(Firma, uuid) jeder Bitte, die die Leiste gestoppt hat, in Reihenfolge."""
+    with _sperre:
+        return list(_stand.get("stopps", []))
+
+
 def alle_fertig(antwort: str = "Erledigt.") -> None:
     """Jede wartende Bitte wird fertig, als haette der Bereich geantwortet."""
     with _sperre:
@@ -150,6 +171,18 @@ def _chat_bitte(mandant: str, bezug: object, nachricht: str, quelle: str = "leis
     return verteiler.annehmen(_anlegen, mandant, bezug, nachricht, quelle=quelle)
 
 
+def _chat_bitte_stoppen(mandant: str, bid: str) -> str:
+    """Wie chat_bitte_stoppen (107) zusammen mit dem Ende der Runde: die Bitte der Firma endet sofort als "Gestoppt"
+    (in der echten Datenbank setzt erst fertig des Arbeiters diesen Stand). Fremd oder unbekannt: abgelehnt."""
+    with _sperre:
+        _stand["stopps"].append((mandant, bid))
+        for z in _stand["verlauf"].get(mandant, []):
+            if z.get("kennung") == f"bitte:{bid}":
+                z.update({"status": "fehler", "antwort": "Gestoppt", "kann": []})
+                return "fehler"
+    raise daten.DatenFehler("abgelehnt", "Unbekannte Bitte")
+
+
 def _marke(mandant: str) -> dict:
     with _sperre:
         if mandant == EINRICHTUNG:
@@ -184,6 +217,7 @@ def _ersatz() -> dict[str, object]:
         "uebergaben": lambda *_w, **_k: {"uebergaben": [], "ohne_firma": 0, "nicht_eingerichtet": 0},
         "reels_bleiben_bei_sales": lambda *_w, **_k: set(),
         "chat_verlauf": _chat_verlauf, "chat_bitte": _chat_bitte, "marke": _marke, "marke_chat": _marke_chat,
+        "chat_bitte_stoppen": _chat_bitte_stoppen,
         # Reiter "Alle Marken" (Markenseite Stufe 1): die beiden Firmen als Marken, ohne Profil
         "marken_alle": lambda: [{**f, "einrichtung": None, "profil": None, "pflichtteil": {}} for f in FIRMEN],
     })

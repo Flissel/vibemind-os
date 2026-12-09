@@ -54,6 +54,9 @@ def umg(monkeypatch):
 PULT_ROUTEN = [
     ("get", "/api/pult/chat/verlauf?mandant=alpha"),
     ("post", "/api/pult/chat/bitten"),
+    ("post", f"/api/pult/chat/bitten/{BID}/stoppen?mandant=firma-a"),
+    ("get", "/api/pult/chat/merkzettel?mandant=alpha"),
+    ("post", "/api/pult/chat/merkzettel/anlegen"),
 ]
 ARBEITER_ROUTEN = [
     ("post", "/api/chat/arbeiter/bitten/naechster"),
@@ -62,6 +65,9 @@ ARBEITER_ROUTEN = [
     ("post", f"/api/chat/arbeiter/bitten/{BID}/uebergeben"),
     ("post", f"/api/chat/arbeiter/bitten/{BID}/fertig"),
     ("post", f"/api/chat/arbeiter/bitten/{BID}/zurueck"),
+    ("post", f"/api/chat/arbeiter/bitten/{BID}/schreibt"),
+    ("post", f"/api/chat/arbeiter/bitten/{BID}/merkzettel"),
+    ("get", f"/api/chat/arbeiter/bitten/{BID}/merkzettel"),
 ]
 AGENT_ROUTEN = [
     ("get", "/api/agent/chat/marke?firma=alpha"),
@@ -225,6 +231,110 @@ def test_bitte_anlegen_db_ablehnung_422_mit_grund(umg):
     assert c.post("/api/pult/chat/bitten", headers=H, json=FELDER).status_code == 503
 
 
+# ─── Pult: Stueck im Seitenbezug gehoert der Firma ──────────────────────
+
+B_WERK = "66666666-6666-6666-6666-666666666666"
+WERKBANK = {"mandant": "firma-a", "bereich": "werkbank", "nachricht": "Was steht an?", "quelle": "leiste",
+            "eltern": None, "ziel": "", "fremdtext": False,
+            "bezug": {"bereich": "werkbank", "werk": B_WERK, "titel": "Thema B"}}
+ANGELEGT = [{"b": {"id": NEU, "status": "offen", "weitergereicht": None}}]
+
+
+def _gespeicherter_bezug(f) -> dict:
+    """Bezug aus dem letzten Aufruf von chat_bitte_anlegen (drittes Argument, jsonb)."""
+    anlegen = [s for s in f.sql if s.startswith("SELECT marketing.chat_bitte_anlegen(")]
+    assert anlegen, f.sql
+    treffer = re.search(r"'(\{.*?\})'::jsonb", anlegen[-1])
+    assert treffer, anlegen[-1]
+    return json.loads(treffer.group(1).replace("''", "'"))
+
+
+def test_fremdes_stueck_faellt_vor_dem_speichern_weg(umg):
+    f, c = umg
+    f.antworten += [[], ANGELEGT]          # das Werk gehoert nicht firma-a
+    r = c.post("/api/pult/chat/bitten", headers=H, json=WERKBANK)
+    assert r.status_code == 200, r.text
+    assert _gespeicherter_bezug(f) == {"bereich": "werkbank"}
+    assert "Thema B" not in f.sql[-1] and B_WERK not in f.sql[-1]
+    pruefung = f.sql[0]
+    assert "FROM auftrag.auftraege" in pruefung and f"'{B_WERK}'::uuid" in pruefung and "'firma-a'" in pruefung
+
+
+def test_eigenes_stueck_bleibt(umg):
+    f, c = umg
+    f.antworten += [[{"da": 1}], ANGELEGT]
+    r = c.post("/api/pult/chat/bitten", headers=H, json=WERKBANK)
+    assert r.status_code == 200, r.text
+    assert _gespeicherter_bezug(f) == {"bereich": "werkbank", "titel": "Thema B", "werk": B_WERK}
+    assert len(f.sql) == 2
+
+
+def test_stueckpruefung_ohne_db_speichert_nichts(umg):
+    """Fail-closed: laesst sich die Zugehoerigkeit nicht pruefen, wird die Bitte nicht angelegt (503)."""
+    f, c = umg
+    f.fehler.append(RuntimeError("ssh weg"))
+    r = c.post("/api/pult/chat/bitten", headers=H, json=WERKBANK)
+    assert r.status_code == 503
+    assert len(f.sql) == 1 and "chat_bitte_anlegen" not in f.sql[0]
+
+
+@pytest.mark.parametrize("bezug", [
+    {"bereich": "werkbank", "werk": B_WERK, "kampagne": B_WERK},
+    {"bereich": "werkbank", "titel": "x" * 3000},
+])
+def test_seitenbezug_falsche_form_422_ohne_sql(umg, bezug):
+    f, c = umg
+    r = c.post("/api/pult/chat/bitten", headers=H, json={**WERKBANK, "bezug": bezug})
+    assert r.status_code == 422, r.text
+    assert f.sql == []
+
+
+def test_seitenbezug_wird_vor_dem_speichern_bereinigt(umg):
+    """bezug_pruefen laeuft im Pult-Weg: Fremde Schluessel und ungueltige Kennungen fallen ohne Abfrage weg."""
+    f, c = umg
+    f.antworten.append(ANGELEGT)
+    bezug = {"bereich": "werkbank", "werk": "kein-werk", "titel": "Thema A", "extra": "weg"}
+    r = c.post("/api/pult/chat/bitten", headers=H, json={**WERKBANK, "bezug": bezug})
+    assert r.status_code == 200, r.text
+    assert _gespeicherter_bezug(f) == {"bereich": "werkbank", "titel": "Thema A"}
+    assert len(f.sql) == 1
+
+
+# ─── Pult: Bitte stoppen (Stufe 2, Task 7) ──────────────────────────────
+
+STOPPEN = f"/api/pult/chat/bitten/{BID}/stoppen"
+
+
+@pytest.mark.parametrize("stand", ["in_arbeit", "fehler", "fertig"])
+def test_stoppen_eigene_bitte(umg, stand):
+    """Die Firma kommt aus ?mandant=, die Bitte aus dem Pfad; chat_bitte_stoppen (107) prueft, dass sie zusammen
+    gehoeren, und meldet den Stand danach (in_arbeit: stopp gesetzt; wartend: sofort fehler; erledigt: unveraendert)."""
+    f, c = umg
+    f.antworten.append([{"s": stand}])
+    r = c.post(f"{STOPPEN}?mandant=firma-a", headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": stand}
+    assert f.sql == [f"SELECT marketing.chat_bitte_stoppen('firma-a', '{BID}'::uuid) AS s"]
+
+
+@pytest.mark.parametrize("satz", ["Unbekannte Bitte", "Unbekannte oder inaktive Firma"])
+def test_stoppen_fremde_bitte_404(umg, satz):
+    """Eine Bitte einer anderen Firma findet chat_bitte_stoppen nicht (WHERE mandant = p_mandant): 404, wie eine
+    unbekannte Bitte oder eine inaktive Firma. Kaputte Kennung 404 ohne SQL, fehlende Firma 422 ohne SQL."""
+    f, c = umg
+    f.fehler.append(_db_fehler(satz))
+    r = c.post(f"{STOPPEN}?mandant=firma-b", headers=H)
+    assert r.status_code == 404 and r.json()["detail"] == "Unbekannte Bitte"
+    assert f.sql == [f"SELECT marketing.chat_bitte_stoppen('firma-b', '{BID}'::uuid) AS s"]
+    assert c.post("/api/pult/chat/bitten/kein-uuid/stoppen?mandant=firma-a", headers=H).status_code == 404
+    assert c.post(STOPPEN, headers=H).status_code == 422
+    assert c.post(f"{STOPPEN}?mandant=GROSS", headers=H).status_code == 422
+    assert len(f.sql) == 1
+    f.fehler.append(RuntimeError("ssh: connect to host 10.0.0.9 refused"))
+    r = c.post(f"{STOPPEN}?mandant=firma-a", headers=H)
+    assert r.status_code == 503 and "10.0.0.9" not in r.text
+
+
 # ─── Arbeiter: naechster, weiter ────────────────────────────────────────
 
 
@@ -254,9 +364,10 @@ def test_weiter_meldet_ok_und_stopp(umg):
 
 def test_unbekannte_kennung_404_ohne_sql(umg):
     f, c = umg
-    for pfad in ("weiter", "angelegt", "uebergeben", "fertig", "zurueck"):
-        r = c.post(f"/api/chat/arbeiter/bitten/keine-uuid/{pfad}", headers=HB, json={})
+    for pfad in ("weiter", "angelegt", "uebergeben", "fertig", "zurueck", "schreibt", "merkzettel"):
+        r = c.post(f"/api/chat/arbeiter/bitten/keine-uuid/{pfad}", headers=HB, json={"text": "x"})
         assert r.status_code == 404, pfad
+    assert c.get("/api/chat/arbeiter/bitten/keine-uuid/merkzettel", headers=HB).status_code == 404
     assert f.sql == []
 
 
@@ -326,6 +437,7 @@ def test_uebergeben_nimmt_die_firma_aus_der_zeile(umg):
     assert "beta" not in anlegen
     assert f"'uebergabe', 'Plane einen Post', 'bitte:{BID}'::text, '', FALSE) AS b" in anlegen
     assert """'{"bereich": "plan"}'::jsonb""" in anlegen
+    assert len(f.sql) == 2          # die Uebergabe nimmt den schon geprueften Bezug, keine Stueckpruefung
 
 
 def test_uebergeben_vererbt_fremdtext(umg):
@@ -383,6 +495,115 @@ def test_uebergeben_db_ablehnung_422_mit_grund(umg):
     f.fehler += [None, _db_fehler("Diese Runde hat schon uebergeben")]
     r = c.post(f"/api/chat/arbeiter/bitten/{BID}/uebergeben", headers=HB, json={"bereich": "plan", "bitte": "x"})
     assert r.status_code == 422 and r.json()["detail"] == "Diese Runde hat schon uebergeben"
+
+
+# ─── Arbeiter: schreibt ─────────────────────────────────────────────────
+
+
+def test_schreibt_meldet_die_bitte_als_schreibend(umg):
+    f, c = umg
+    f.antworten.append([{"s": None}])                     # void
+    r = c.post(f"/api/chat/arbeiter/bitten/{BID}/schreibt", headers=HB)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert f.sql == [f"SELECT marketing.chat_bitte_schreibt('{BID}'::uuid) AS s"]
+
+
+@pytest.mark.parametrize("satz", ["Bitte ist gestoppt", "Bitte ist nicht (mehr) in Arbeit",
+                                  "Eine andere Ablehnung"])
+def test_schreibt_route_409_nach_stopp(umg, satz):
+    """Jede Ablehnung der DB-Funktion ist ein Stopp oder Ablauf: 409, nicht die 422 von pult._schreiben."""
+    f, c = umg
+    f.fehler.append(_db_fehler(satz))
+    r = c.post(f"/api/chat/arbeiter/bitten/{BID}/schreibt", headers=HB)
+    assert r.status_code == 409 and r.json()["detail"] == satz
+    assert len(f.sql) == 1
+
+
+def test_schreibt_db_weg_503(umg):
+    f, c = umg
+    f.fehler.append(RuntimeError("ssh: connect to host 10.0.0.9 refused"))
+    r = c.post(f"/api/chat/arbeiter/bitten/{BID}/schreibt", headers=HB)
+    assert r.status_code == 503 and "10.0.0.9" not in r.text
+
+
+# ─── Arbeiter: Merkzettel ───────────────────────────────────────────────
+
+MZ = "66666666-6666-4666-8666-666666666666"
+
+
+def test_merkzettel_route_firma_aus_bitte(umg):
+    """Die Firma steht nicht im Aufruf: chat_merkzettel_vorschlagen nimmt sie aus der Zeile der Bitte. Ein
+    mitgeschicktes `mandant` wird nicht gelesen."""
+    f, c = umg
+    f.antworten.append([{"id": MZ}])
+    r = c.post(f"/api/chat/arbeiter/bitten/{BID}/merkzettel", headers=HB,
+               json={"text": "Du statt Sie, bitte", "mandant": "beta", "firma": "beta"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"id": MZ}
+    assert f.sql == [f"SELECT marketing.chat_merkzettel_vorschlagen('{BID}'::uuid, 'Du statt Sie, bitte') AS id"]
+    assert "beta" not in f.sql[0]
+
+
+@pytest.mark.parametrize("satz", ["Bitte ist gestoppt", "Bitte ist nicht (mehr) in Arbeit"])
+def test_merkzettel_route_409_nach_stopp(umg, satz):
+    f, c = umg
+    f.fehler.append(_db_fehler(satz))
+    r = c.post(f"/api/chat/arbeiter/bitten/{BID}/merkzettel", headers=HB, json={"text": "x"})
+    assert r.status_code == 409 and r.json()["detail"] == satz
+
+
+@pytest.mark.parametrize("satz", ["Merkzettel: Ein Eintrag hat 1 bis 300 Zeichen.",
+                                  "Merkzettel: Höchstens 50 Einträge je Firma."])
+def test_merkzettel_route_zu_lang_oder_voll_422(umg, satz):
+    f, c = umg
+    f.fehler.append(_db_fehler(satz))
+    r = c.post(f"/api/chat/arbeiter/bitten/{BID}/merkzettel", headers=HB, json={"text": "x"})
+    assert r.status_code == 422 and r.json()["detail"] == satz
+
+
+@pytest.mark.parametrize("payload", [{}, {"text": None}, {"text": 7}, {"text": ["x"]},
+                                     {"text": "x" * (chat_bitten.MERKZETTEL_ROH_MAX + 1)}])
+def test_merkzettel_route_falsche_form_422_ohne_sql(umg, payload):
+    f, c = umg
+    r = c.post(f"/api/chat/arbeiter/bitten/{BID}/merkzettel", headers=HB, json=payload)
+    assert r.status_code == 422, (payload, r.text)
+    assert f.sql == []
+
+
+def test_merkzettel_route_db_weg_503(umg):
+    f, c = umg
+    f.fehler.append(RuntimeError("container weg"))
+    r = c.post(f"/api/chat/arbeiter/bitten/{BID}/merkzettel", headers=HB, json={"text": "x"})
+    assert r.status_code == 503
+
+
+def test_merkzettel_lesen_route_nur_gilt(umg):
+    """Nur die geltenden Texte der Firma der Bitte; Vorschlaege, ids und Zeiten bleiben draussen."""
+    f, c = umg
+    f.antworten += [[{**ZEILE, "mandant": "alpha"}],
+                    [{"z": {"gilt": [{"id": MZ, "text": "Du statt Sie", "erstellt_am": "2026-12-01"},
+                                     {"id": NEU, "text": "Kurze Betreffzeilen", "erstellt_am": "2026-12-02"}],
+                            "vorschlaege": [{"id": BID, "text": "Noch nicht angenommen", "erstellt_am": "x"}]}}]]
+    r = c.get(f"/api/chat/arbeiter/bitten/{BID}/merkzettel", headers=HB)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"gilt": ["Du statt Sie", "Kurze Betreffzeilen"]}
+    assert f"FROM marketing.chat_bitten WHERE id = '{BID}'::uuid" in f.sql[0]
+    assert f.sql[1] == "SELECT marketing.chat_merkzettel_lesen('alpha') AS z"
+
+
+@pytest.mark.parametrize("zeile", [{**ZEILE, "status": "fertig"}, {**ZEILE, "gueltig": False}])
+def test_merkzettel_lesen_nur_fuer_die_laufende_bitte(umg, zeile):
+    f, c = umg
+    f.antworten.append([zeile])
+    r = c.get(f"/api/chat/arbeiter/bitten/{BID}/merkzettel", headers=HB)
+    assert r.status_code == 409 and len(f.sql) == 1
+
+
+def test_merkzettel_lesen_unbekannte_bitte_404(umg):
+    f, c = umg
+    f.antworten.append([])
+    assert c.get(f"/api/chat/arbeiter/bitten/{BID}/merkzettel", headers=HB).status_code == 404
+    assert len(f.sql) == 1
 
 
 # ─── Arbeiter: fertig, zurueck ──────────────────────────────────────────

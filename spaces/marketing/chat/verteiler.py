@@ -12,6 +12,16 @@ from typing import Callable
 from spaces.marketing.chat.bereiche import BEREICHE, BezugFehler, bezug_pruefen
 
 NACHRICHT_MAX = 2000
+# Saetze zu den Ablehnungen einer Uebergabe (Abgelehnt.grund); die API (chat_bitten.UEBERGABE_ABGELEHNT) und der
+# Werkzeug-Server (Vorpruefung vor der Anmeldung des Schreibens) nehmen beide diese eine Liste.
+UEBERGABE_SAETZE = {
+    "f_leer": "Ohne Text gibt es keine Übergabe",
+    "f_zu_lang": f"Die Bitte ist zu lang (höchstens {NACHRICHT_MAX} Zeichen)",
+    "f_befehl": "Befehle mit / gibt es bei einer Übergabe nicht",
+    "f_bezug": "Der Bezug der Übergabe ist ungültig",
+    "f_ziel": "Dorthin kann diese Runde nicht übergeben",
+    "f_weiter": "Aus einer Übergabe wird nicht weiter übergeben",
+}
 
 
 class Abgelehnt(ValueError):
@@ -66,11 +76,13 @@ def uebergeben(anlegen: Callable[[dict], dict], eltern: dict, bereich: str, bitt
     """Laufende Bitte `eltern` (id, bereich, quelle, fremdtext, mandant) gibt einen Wunsch an `bereich` weiter.
 
     Nie an `allgemein`, nie an den eigenen Bereich, nie an einen Bereich mit platz "marke" (Stufe 1: dort gilt die
-    Nachricht als Worte des Betreibers, siehe bereiche.MARKE_HINWEIS), nie aus einer Runde, die selbst eine
+    Nachricht als Worte des Betreibers, siehe bereiche.MARKE_HINWEIS), nie an einen Bereich ohne `uebergabe` (der
+    Merkzettel: dorthin schlaegt nur `merkzettel_vorschlagen` vor), nie aus einer Runde, die selbst eine
     Uebergabe ist. Die Zielrunde erbt Firma und `fremdtext` und bekommt als Bezug nur den Bereich.
     """
     if not isinstance(bereich, str) or bereich not in BEREICHE or bereich == "allgemein" \
-            or bereich == eltern.get("bereich") or BEREICHE[bereich].platz == "marke":
+            or bereich == eltern.get("bereich") or BEREICHE[bereich].platz == "marke" \
+            or not BEREICHE[bereich].uebergabe:
         raise Abgelehnt("f_ziel")
     if eltern.get("quelle") == "uebergabe":
         raise Abgelehnt("f_weiter")
