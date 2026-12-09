@@ -130,21 +130,29 @@ SPEICHERN = f"{EDITOR}/speichern"
 
 # --- Liste --------------------------------------------------------------------------------------
 
-def test_liste_gruppiert_und_verlinkt(c, a):
-    r = c.get("/oberflaeche/entwuerfe", headers=H)
-    assert r.status_code == 200
+def test_liste_ist_die_newsletter_seite(c, a):
+    """Navigation 30.11.: /entwuerfe leitet auf die Newsletter-Seite; deren Karten fuehren in Editor oder Formular."""
+    r = c.get("/oberflaeche/entwuerfe", headers=H, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/oberflaeche/newsletter"
+    r = c.get("/oberflaeche/newsletter", headers=H)
     assert r.headers["Content-Security-Policy"] == huelle.CSP
-    for gruppe in ("In Arbeit (1)", "Zurückgegeben (1)", "Zur Freigabe in Sales (1)"):
-        assert gruppe in r.text
-    assert f'href="/oberflaeche/entwuerfe/{IID}"' in r.text
-    assert "Alt freigegeben" not in r.text
-    assert '<a href="/oberflaeche/entwuerfe" class="aktiv" aria-current="page">' in r.text
+    # Block-Entwurf: Titel in den Editor, Details (Einreichen, Rueckmeldungen) leise daneben
+    assert f'<a href="/oberflaeche/editor/{IID}">Frühlingsbrief</a>' in r.text
+    assert f'href="/oberflaeche/entwuerfe/{IID}"' in r.text and "Details und Einreichen" in r.text
+    assert '<a href="/oberflaeche/newsletter" class="aktiv" aria-current="page">' in r.text
+    assert 'href="/oberflaeche/entwuerfe"' not in r.text and 'href="/oberflaeche/editor"' not in r.text
     assert "<script" not in r.text.lower() and " style=" not in r.text
+    # ohne Format (Felder oder unbekannt): die Formular-Ansicht; Eingereichtes im eigenen Reiter
+    r = c.get("/oberflaeche/newsletter?status=zurueckgegeben", headers=H)
+    assert '<a href="/oberflaeche/entwuerfe/11111111-2222-4333-8444-555555555555">Zurückgegeben</a>' in r.text
+    r = c.get("/oberflaeche/newsletter?status=freigegeben", headers=H)
+    assert "Alt freigegeben" in r.text and "33333333-2222" not in r.text
 
 
 def test_liste_leer(c, a):
     a.liste = []
-    assert "Keine Entwürfe" in c.get("/oberflaeche/entwuerfe", headers=H).text
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    assert "Keine Newsletter mit diesem Status." in r.text and 'action="/oberflaeche/entwuerfe/neu-collage"' in r.text
 
 
 def test_liste_ohne_schluessel(c, a):

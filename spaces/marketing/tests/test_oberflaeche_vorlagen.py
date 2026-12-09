@@ -93,7 +93,9 @@ def test_vorlagen_seite_listet_und_bleibt_streng(c, a):
     assert "<title>Marketing – Vorlagen</title>" in r.text
     assert "fruehling" in r.text and "collage-gross" in r.text and "für alle Firmen" in r.text
     assert "<iframe" not in r.text                         # erst nach der Wahl
-    assert '<a href="/oberflaeche/vorlagen" class="aktiv" aria-current="page">' in r.text
+    # Vorlagen sind seit 30.11. eine Unterseite des Newsletters: im Menue leuchtet "Newsletter"
+    assert '<a href="/oberflaeche/newsletter" class="aktiv" aria-current="page">' in r.text
+    assert 'href="/oberflaeche/vorlagen"' not in r.text.split("</nav>")[0]
     assert "Versendet wird nichts" in r.text
 
 

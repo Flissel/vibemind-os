@@ -55,6 +55,7 @@ class Attrappe:
         mach("reel_abbrechen", lambda m, aid: None)
         mach("folge_bestellen", lambda m, t, s, sk: NEU)
         mach("folge_abbrechen", lambda aid: None)
+        mach("reels_bleiben_bei_sales", lambda m: set())      # Rueckfrage beim Loeschen (105)
 
     def namen(self) -> list[str]:
         return [x[0] for x in self.aufrufe]
@@ -120,6 +121,9 @@ def test_aus_reels_seite_zeigt_gesperrtes_formular(c, a):
     assert r.status_code == 200
     assert "Neues Reel bestellen" in r.text and "Kosten-Schalter" in r.text
     assert re.search(r'action="/oberflaeche/reels/bestellen"[^>]*>.*?<fieldset disabled>', r.text, re.S)
+    # gewollt aus ist kein Fehler: ruhige Karte statt roter Fehlerzeile (das Formular blendet der Stil aus)
+    assert '<p class="gesperrt">Bestellen ist ausgeschaltet' in r.text
+    assert '<p class="fehler">Bestellen ist ausgeschaltet' not in r.text
     assert "bilder" not in a.namen()       # aus: die Bilder werden gar nicht erst gelesen
 
 
@@ -310,3 +314,24 @@ def test_daten_folge_und_fehler(monkeypatch):
 def test_aus_sagt_nichts_ueber_bilder(c, a):
     r = c.get("/oberflaeche/reels", headers=H, cookies={"mk_firma": "alpha"})
     assert "noch keine Bilder" not in r.text and "nicht lesbar" not in r.text
+
+
+def test_reels_hauptknopf_und_weitere_auftraege(c, a):
+    r = c.get("/oberflaeche/reels", headers=H, cookies={"mk_firma": "alpha"})
+    kopf = r.text.split("</header>")[0]
+    assert kopf.count('class="knopf primaer"') == 1
+    assert '<a class="knopf primaer" href="/oberflaeche/reels?neu=reel">Neues Reel bestellen</a>' in kopf
+    assert '<details class="mehr"><summary>Weitere</summary>' in kopf
+    for art in ("material", "kurzfassung", "ki"):
+        assert f'href="/oberflaeche/reels?neu={art}"' in kopf
+    assert 'id="neu-reel">' in r.text and " open>" not in r.text.split("</header>")[1].split('class="reiter"')[0]
+    r = c.get("/oberflaeche/reels?reiter=arbeit&neu=ki", headers=H, cookies={"mk_firma": "alpha"})
+    assert 'id="neu-ki" open>' in r.text and 'id="neu-reel">' in r.text
+    assert 'href="/oberflaeche/reels?reiter=arbeit&amp;neu=reel"' in r.text
+
+
+def test_podcast_hauptknopf(c, a):
+    r = c.get("/oberflaeche/podcast?neu=folge", headers=H, cookies={"mk_firma": "alpha"})
+    kopf = r.text.split("</header>")[0]
+    assert '<a class="knopf primaer" href="/oberflaeche/podcast?neu=folge">Neue Folge bestellen</a>' in kopf
+    assert 'id="neu-folge" open>' in r.text and "mehr" not in kopf

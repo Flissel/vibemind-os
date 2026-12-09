@@ -163,7 +163,7 @@ def arbeiter_fertig(aid: str, payload: dict = Body(...), x_bild_key: str | None 
     return {"status": zeile.get("v")}
 
 
-# --- Pult (Betreiber, X-Pult-Key, Migration 074): Folgen sind nicht loeschbar, nur abbrechbar -------------
+# --- Pult (Betreiber, X-Pult-Key, Migration 074): hier nur abbrechen; loeschen in api/loeschen.py (105) ----
 
 def _mandant(wert) -> str:
     if not isinstance(wert, str) or not _NAME.fullmatch(wert.strip()):

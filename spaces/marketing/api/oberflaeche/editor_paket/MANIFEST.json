@@ -1,0 +1,14 @@
+{
+  "quelle": "usewaypoint/email-builder-js@ce3e610",
+  "gebaut": "2026-10-28T21:17:27.543Z",
+  "sales_claw_sha256": {
+    "editor.js": "891684399c4b889f143090dd7837fe6bb3155b8b6e5301b8af9ba0f160e7e35e",
+    "editor.css": "1f0188ebb4a62675f42cc5d8298ad0732393d3d414bfb28fa6b8c175caeea60a"
+  },
+  "sha256": {
+    "editor.js": "9eebb0797a579e58e7f21edb8b2c852e99c27e7cea67800fbe858cd53962c578",
+    "editor.css": "64a72a3100c95357398dd9099f90b88269f8dc0f503f6307ba7c04f14b60a965",
+    "dm-sans-400-normal.woff2": "4ab51eb2cd7305d177187908d6397474d4520663f6c6e572feb0a64f4fa80006",
+    "dm-sans-700-normal.woff2": "35c5efa0e5daa52ee5c6500f5be354bf751fb65c4e49e1d6806c6eb5883e8fe9"
+  }
+}

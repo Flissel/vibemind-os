@@ -42,8 +42,8 @@ VORSCHAU_CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; f
 TEXTE = {
     "de": {
         "titel": "Vorlagen",
-        "hinweis": "Aus einer Vorlage entsteht ein Entwurf. Versendet wird nichts; einreichen und freigeben "
-                   "geht vorerst noch in Sales.",
+        "hinweis": "Aus einer Vorlage entsteht ein Entwurf, den du danach im Editor bearbeitest und unter „Newsletter“ einreichst. "
+                   "Versendet wird nichts; freigeben geht in Sales.",
         "leer": "Für diese Firma gibt es noch keine freigegebene Vorlage.",
         "waehlen": "Vorlage wählen",
         "format": "Ansicht",
@@ -78,8 +78,8 @@ TEXTE = {
     },
     "en": {
         "titel": "Templates",
-        "hinweis": "A template becomes a draft. Nothing is sent; submitting and approving still happen in Sales "
-                   "for now.",
+        "hinweis": "A template becomes a draft that you then edit in the editor and submit under “Newsletters”. Nothing is sent; "
+                   "approving happens in Sales.",
         "leer": "There is no approved template for this company yet.",
         "waehlen": "Choose template",
         "format": "View",

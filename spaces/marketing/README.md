@@ -194,6 +194,8 @@ Supabase-Schema `marketing`. 62 Migrationsdateien `db/001` bis `db/062`
 - 050-052 Pult (Mandanten, Inhalte); 053-055 Newsletter-Bloecke;
   056-059 Bildauftraege, Ueberarbeiten, Profi-Vorlagen, Freistellen;
   060 Gestaltung und `chat_auftraege`; 061 Chat live; 062 `medien_mandant`.
+- 104 Marke loeschen raeumt auch die Video-Werkbank (`pult_mandant_loeschen`); Waechter
+  `tests/test_marke_loeschen_waechter.py`.
 
 Ob eine Migration angewendet wurde, sagen die Dateien nicht; dafuer die
 `verify_*.sql` gegen die Datenbank laufen lassen.

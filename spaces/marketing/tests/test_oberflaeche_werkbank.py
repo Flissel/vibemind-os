@@ -54,6 +54,7 @@ class Attrappe:
                        "werkbank": {"wartet": 1}},
                       {"id": "bbbbbbbb-2222-4222-8222-222222222222", "stand": "erzeugt", "thema": "",
                        "titel": "Wochenmarkt", "angelegt": "2026-11-20T09:00:00", "datei": VIDEO}]
+        self.uebergaben = {"uebergaben": [], "ohne_firma": 0, "nicht_eingerichtet": 0}
 
     def einsetzen(self, monkeypatch):
         def mach(name, holen):
@@ -65,6 +66,7 @@ class Attrappe:
             monkeypatch.setattr(daten, name, f)
         mach("firmen", lambda: FIRMEN)
         mach("werke", lambda m: self.liste)
+        mach("uebergaben", lambda m: self.uebergaben)
         mach("werk", lambda m, a: {"werk": self.werk, "gliederung_kennung": self.kennung})
         mach("werk_szene", lambda m, a, n: {"szene": self.szene, "kennung": self.kennung})
         for name in ("werk_wunsch", "werk_urteil", "werk_szene_nochmal", "werk_szene_oeffnen", "werk_neu_schreiben",
@@ -75,7 +77,7 @@ class Attrappe:
         return [x[1:] for x in self.aufrufe if x[0] == name]
 
     def schreibend(self) -> set[str]:
-        return {x[0] for x in self.aufrufe} - {"firmen", "werke", "werk", "werk_szene"}
+        return {x[0] for x in self.aufrufe} - {"firmen", "werke", "werk", "werk_szene", "uebergaben"}
 
 
 @pytest.fixture
@@ -324,3 +326,124 @@ def test_pult_liste_nur_die_firma_und_nur_lesend(monkeypatch):
     with pytest.raises(HTTPException) as f:
         werkbank_api.pult_liste(mandant="alpha", limit=5, x_pult_key="falsch")
     assert f.value.status_code in (401, 403)
+
+
+# --- Uebergaben aus Sales (Plan 04.12.): nur lesen, entschieden wird in Sales --------------------------------
+
+UID = "0123abcd-7777-4777-8777-777777777777"
+SALES = "https://laden.example"
+
+
+def _ue(**anders):
+    z = {"id": UID, "erstellt_am": "2026-12-04T10:00:00+00:00", "alter_s": 1800, "thema": "Brot backen erklärt",
+         "minuten": "8", "stufen": 3, "szenen": 9, "fehler": None, "schon_uebergeben": False}
+    z.update(anders)
+    return z
+
+
+def test_uebergaben_karte_mit_link_nach_sales(c, a, monkeypatch):
+    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES + "/")
+    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
+    t = _get(c, "/oberflaeche/werkbank").text
+    assert "Warten in Sales auf dein Ja" in t and "Brot backen erklärt" in t
+    assert "8 Minuten" in t and "3 Stufen" in t and "9 Szenen" in t
+    assert f'href="{SALES}/freigaben?tab=marketing&amp;art=uebergaben#u-0123abcd"' in t
+    assert ("uebergaben", "alpha") in a.aufrufe
+
+
+def test_uebergaben_ohne_formular_und_ohne_post(c, a, monkeypatch):
+    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
+    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
+    t = _get(c, "/oberflaeche/werkbank").text
+    abschnitt = t[t.index('id="uebergaben"'):]
+    abschnitt = abschnitt[:abschnitt.index("</section>")]
+    assert "<form" not in abschnitt and "<button" not in abschnitt
+    for r in oberflaeche.router.routes:
+        if "uebergab" in getattr(r, "path", ""):
+            assert getattr(r, "methods", set()) <= {"GET", "HEAD"}, r.path
+
+
+def test_uebergaben_ohne_sales_adresse_nur_satz(c, a, monkeypatch):
+    monkeypatch.delenv(werkbank.SALES_URL_ENV, raising=False)
+    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
+    t = _get(c, "/oberflaeche/werkbank").text
+    assert "freigaben?tab=marketing" not in t and "in Sales unter Freigaben" in t
+
+
+@pytest.mark.parametrize("url", ["javascript:alert(1)", "ftp://laden.example", "https://laden.example/\"><x"])
+def test_uebergaben_ungueltige_sales_adresse_kein_link(c, a, monkeypatch, url):
+    monkeypatch.setenv(werkbank.SALES_URL_ENV, url)
+    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
+    t = _get(c, "/oberflaeche/werkbank").text
+    assert "freigaben?tab=marketing" not in t and "javascript:" not in t and "<x" not in t
+
+
+def test_uebergaben_text_maskiert_und_unsichtbares_sichtbar(c, a, monkeypatch):
+    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
+    a.uebergaben = {"uebergaben": [_ue(thema="<b>Fett</b>​mit‮umkehr", minuten="<i>")],
+                    "ohne_firma": 0, "nicht_eingerichtet": 0}
+    t = _get(c, "/oberflaeche/werkbank").text
+    assert "<b>Fett" not in t and "&lt;b&gt;Fett" in t and "&lt;i&gt;" in t
+    assert "​" not in t and "‮" not in t and "[U+200B]" in t and "[U+202E]" in t
+
+
+def test_uebergaben_fremde_kennung_kein_sprungziel(c, a, monkeypatch):
+    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
+    a.uebergaben = {"uebergaben": [_ue(id="kaputt\"><x")], "ohne_firma": 0, "nicht_eingerichtet": 0}
+    t = _get(c, "/oberflaeche/werkbank").text
+    assert "kaputt" not in t and "#u-" not in t and "freigaben?tab=marketing&amp;art=uebergaben\"" in t
+
+
+def test_uebergaben_nicht_eingerichtet_und_ohne_firma(c, a):
+    a.uebergaben = {"uebergaben": [], "ohne_firma": 2, "nicht_eingerichtet": 1}
+    t = _get(c, "/oberflaeche/werkbank").text
+    assert "noch nicht eingerichtet" in t and "2 Übergaben ohne Firma" in t
+
+
+def test_uebergaben_leer_kein_abschnitt(c, a):
+    t = _get(c, "/oberflaeche/werkbank").text
+    assert 'id="uebergaben"' not in t
+
+
+def test_uebergaben_nicht_lesbar_liste_bleibt(c, a):
+    a.fehler["uebergaben"] = daten.DatenFehler("nicht_erreichbar")
+    r = _get(c, "/oberflaeche/werkbank")
+    assert r.status_code == 200 and "Sauerteig erklärt" in r.text and "gerade nicht lesbar" in r.text
+
+
+def test_uebergaben_englisch(c, a, monkeypatch):
+    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
+    a.uebergaben = {"uebergaben": [_ue(schon_uebergeben=True)], "ohne_firma": 0, "nicht_eingerichtet": 0}
+    t = c.get("/oberflaeche/werkbank", headers={**H, "cookie": "mk_firma=alpha; sprache=en"}).text
+    assert "Waiting for your yes in Sales" in t and "8 minutes" in t and "already handed over once" in t
+
+
+def test_uebergaben_csp_unveraendert(c, a, monkeypatch):
+    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
+    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
+    assert _get(c, "/oberflaeche/werkbank").headers["content-security-policy"] == huelle.CSP
+
+
+def test_menue_zahl_an_lange_videos(c, a):
+    a.uebergaben = {"uebergaben": [_ue(), _ue(id="0123abcd-8888-4888-8888-888888888888")], "ohne_firma": 0,
+                    "nicht_eingerichtet": 0}
+    t = _get(c, "/oberflaeche/werkbank").text
+    assert 'href="/oberflaeche/werkbank" class="aktiv" aria-current="page">Lange Videos <span class="zahl"' in t
+    assert ">2</span>" in t
+    assert len(a.von("uebergaben")) == 1   # einmal je Seite, Menue und Abschnitt teilen sich das Ergebnis
+
+
+def test_menue_ohne_zahl_wenn_nicht_lesbar(c, a):
+    a.fehler["uebergaben"] = daten.DatenFehler("nicht_erreichbar")
+    t = _get(c, "/oberflaeche/werkbank").text
+    assert 'aria-current="page">Lange Videos</a>' in t
+
+
+def test_daten_uebergaben_ruft_die_pult_route(monkeypatch):
+    monkeypatch.undo()   # die Attrappe aus conftest weg: hier zaehlt der echte Datenweg
+    gesehen = []
+    monkeypatch.setattr(werkbank_api, "pult_uebergaben",
+                        lambda **w: gesehen.append(w) or {"uebergaben": [{"id": UID}, "kaputt"], "ohne_firma": "x"})
+    d = daten.uebergaben("alpha")
+    assert d == {"uebergaben": [{"id": UID}], "ohne_firma": 0, "nicht_eingerichtet": 0}
+    assert gesehen[0]["mandant"] == "alpha"

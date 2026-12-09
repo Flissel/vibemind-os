@@ -208,6 +208,49 @@ def marke_bearbeiten(mandant: str, formular: dict) -> str:
     return str(antwort.get("auftrag") or "") if isinstance(antwort, dict) else ""
 
 
+def marke_chat(mandant: str, nachricht: str) -> str:
+    """Bitte an den Marken-Assistenten (Chat-Leiste, M2); gibt die id der Runde zurueck. Befehle filtert der
+    Aufrufer vorher (die Leiste legt keine Marke an)."""
+    from spaces.marketing.api import marke as _marke
+    antwort = _rufen(_marke.marke_chat, payload={"mandant": mandant, "nachricht": nachricht, "kontext": {}})
+    auftrag = antwort.get("auftrag") if isinstance(antwort, dict) else None
+    if not isinstance(auftrag, str) or not auftrag:
+        raise DatenFehler("nicht_erreichbar")
+    return auftrag
+
+
+def einrichtungen() -> list[dict]:
+    """Marken mit laufender Einrichtung (086), nur gegen diese Liste gilt ?einrichtung=<id> (M3)."""
+    from spaces.marketing.api import medien_mandant
+    return [f for f in _liste(_rufen(medien_mandant.mandanten_liste, einrichtung=True), "mandanten")
+            if isinstance(f.get("id"), str)]
+
+
+def marke_neu(name: str, webseite: str, von: str) -> str:
+    """Neue Marke einrichten wie /marke_neu im Sales-Chat (M3): legt die Einrichtung an oder setzt sie fort und
+    startet die erste Runde des Assistenten. Gibt die id der Einrichtung zurueck. Aktiv wird sie erst mit
+    einrichtung_abschliessen."""
+    from spaces.marketing.api import marke as _marke
+    nachricht = "/marke_neu " + name + (" " + webseite if webseite else "")
+    antwort = _rufen(_marke.marke_chat, payload={"nachricht": nachricht, "kontext": {}, "von": von})
+    ein = antwort.get("einrichtung") if isinstance(antwort, dict) else None
+    if not (isinstance(ein, dict) and isinstance(ein.get("id"), str) and ein["id"]):
+        raise DatenFehler("nicht_erreichbar")
+    return ein["id"]
+
+
+def einrichtung_abschliessen(mandant: str, von: str) -> None:
+    """Die DB prueft Name, Impressum, Abmeldehinweis und Vermittler-Regel; Ablehnung kommt mit Grund."""
+    from spaces.marketing.api import marke as _marke
+    _rufen(_marke.marke_einrichtung_abschliessen, payload={"mandant": mandant, "von": von})
+
+
+def einrichtung_abbrechen(mandant: str, von: str) -> None:
+    """laeuft -> abgebrochen; geloescht wird nichts, "+ Neue Marke" mit demselben Namen setzt fort."""
+    from spaces.marketing.api import marke as _marke
+    _rufen(_marke.marke_einrichtung_abbrechen, payload={"mandant": mandant, "von": von})
+
+
 def marke_uebernehmen(mandant: str, vid: str, von: str) -> None:
     from spaces.marketing.api import marke as _marke
     _rufen(_marke.marke_uebernehmen, vid=vid, payload={"von": von, "mandant": mandant})
@@ -356,6 +399,19 @@ def werke(mandant: str) -> list[dict]:
     return _liste(_rufen(werkbank.pult_liste, mandant=mandant, limit=werkbank.LISTE_MAX), "werke")
 
 
+def uebergaben(mandant: str) -> dict:
+    """Offene Video-Uebergaben aus Sales fuer eine Firma, nur lesend: {uebergaben, ohne_firma, nicht_eingerichtet}.
+    Entschieden wird in Sales (Plan 04.12.), deshalb gibt es hier keinen schreibenden Gegenweg."""
+    from spaces.marketing.api import werkbank
+    antwort = _rufen(werkbank.pult_uebergaben, mandant=mandant)
+
+    def zahl(feld: str) -> int:
+        w = antwort.get(feld) if isinstance(antwort, dict) else None
+        return w if isinstance(w, int) and not isinstance(w, bool) and w >= 0 else 0
+    return {"uebergaben": _liste(antwort, "uebergaben"), "ohne_firma": zahl("ohne_firma"),
+            "nicht_eingerichtet": zahl("nicht_eingerichtet")}
+
+
 def werk(mandant: str, aid: str) -> dict:
     """{werk, stand, werkbank, gliederung_kennung}; fremder oder unbekannter Auftrag -> abgelehnt (404)."""
     from spaces.marketing.api import werkbank
@@ -403,3 +459,90 @@ def werk_neu_schreiben(mandant: str, aid: str, nr: int | None, wunsch: str) -> b
 def werk_neu_bauen(mandant: str, aid: str) -> bool:
     from spaces.marketing.api import werkbank
     return _ok(_rufen(werkbank.pult_neu_bauen, aid=aid, payload={"mandant": mandant, "von": VON}))
+
+
+# --- Stufe C, Punkt 5: Teilen als Versandauftrag (hinter dem Kosten-Schalter in teilen.py; versendet nichts) ---
+
+def teilen(mandant: str, art: str, aid: str, kanal: str, empfaenger: str, betreff: str, nachricht: str) -> dict:
+    """{ok, id, wiederholung, grund}: eine Absage der DB-Funktion ist ok=False mit Grund."""
+    from spaces.marketing.api import teilen as _teilen
+    antwort = _rufen(_teilen.pult_teilen, payload={"mandant": mandant, "art": art, "id": aid, "kanal": kanal,
+                                                    "empfaenger": empfaenger, "betreff": betreff,
+                                                    "nachricht": nachricht})
+    return antwort if isinstance(antwort, dict) else {"ok": False, "grund": ""}
+
+
+def geteilt(mandant: str, art: str) -> list[dict]:
+    from spaces.marketing.api import teilen as _teilen
+    return _liste(_rufen(_teilen.pult_stand, mandant=mandant, art=art), "auftraege")
+
+
+# --- F5: weitere Bestellarten vor dem Abbau in Sales (hinter dem Kosten-Schalter in bestellen.py) ---------
+
+def reel_bestellen_art(mandant: str, art: str, titel: str, briefing: dict) -> str:
+    """Material, Kurzfassung oder KI-Bilder (art bilder mit briefing.ki); Regeln in video.briefing_pruefen."""
+    from spaces.marketing.api import video
+    return _auftrag_id(_rufen(video.pult_anlegen, payload={"mandant": mandant, "art": art, "titel": titel,
+                                                             "briefing": briefing}))
+
+
+def material() -> dict:
+    """Laura-Videos {videos: [{kennung, name, projekt, dauer_s}], hinweis?}; Laura weg = leere Liste mit Hinweis."""
+    from spaces.marketing.api import video
+    antwort = _rufen(video.pult_material)
+    return antwort if isinstance(antwort, dict) else {"videos": []}
+
+
+def reel_ki_neu(mandant: str, aid: str, bild: str, idee: str) -> None:
+    from spaces.marketing.api import reel_bilder
+    _rufen(reel_bilder.pult_ki_neu, aid=aid, payload={"mandant": mandant, "bild": bild, "idee": idee})
+
+
+def reel_ki_freigeben(mandant: str, aid: str) -> bool:
+    from spaces.marketing.api import reel_bilder
+    antwort = _rufen(reel_bilder.pult_ki_freigeben, aid=aid, payload={"mandant": mandant})
+    return bool(isinstance(antwort, dict) and antwort.get("ok"))
+
+
+# --- Loeschen (105): Reels und Folgen endgueltig loeschen ---
+
+def reel_loeschen(mandant: str, aid: str) -> dict:
+    """{ok, grund, dateien_entfernt, sales_behaelt}: eine Absage der DB-Funktion ist ok=False mit Grund."""
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_reel_loeschen, aid=aid, payload={"mandant": mandant})
+    return antwort if isinstance(antwort, dict) else {"ok": False, "grund": ""}
+
+
+def folge_loeschen(mandant: str, aid: str) -> dict:
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_folge_loeschen, aid=aid, payload={"mandant": mandant})
+    return antwort if isinstance(antwort, dict) else {"ok": False, "grund": ""}
+
+
+def reels_aufraeumen(mandant: str) -> int:
+    """Alle fehlgeschlagenen Reels (fehler, abgebrochen) der Firma loeschen; gibt ihre Zahl zurueck."""
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_reels_aufraeumen, payload={"mandant": mandant})
+    n = antwort.get("anzahl") if isinstance(antwort, dict) else None
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        raise DatenFehler("nicht_erreichbar")
+    return n
+
+
+def folgen_aufraeumen(mandant: str) -> int:
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_folgen_aufraeumen, payload={"mandant": mandant})
+    n = antwort.get("anzahl") if isinstance(antwort, dict) else None
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        raise DatenFehler("nicht_erreichbar")
+    return n
+
+
+def reels_bleiben_bei_sales(mandant: str) -> set[str]:
+    """IDs der erledigten Reels, deren Datei beim Loeschen bei Sales bleibt (fuer die Rueckfrage)."""
+    from spaces.marketing.api import loeschen as _loeschen
+    antwort = _rufen(_loeschen.pult_reels_bleiben_bei_sales, mandant=mandant)
+    ids = antwort.get("ids") if isinstance(antwort, dict) else None
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise DatenFehler("nicht_erreichbar")
+    return set(ids)

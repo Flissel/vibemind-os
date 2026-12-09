@@ -130,6 +130,34 @@ def ablegen(firma: str, name: str, roh: bytes) -> bool:
         return False
 
 
+def entfernen(firma: str, name: str, auch_laeden: bool) -> int:
+    """Datei eines geloeschten Auftrags entfernen: immer aus der eigenen Ablage der Firma, aus der Ablage der
+    Laeden nur mit auch_laeden (sonst braucht Sales sie noch). Gibt die Zahl entfernter Dateien zurueck.
+    Nie eine Ausnahme; eine fehlende Datei ist kein Fehler."""
+    if not firma_ok(firma) or not name_ok(name):
+        return 0
+    orte: list[str] = []
+    eigen = wurzel()
+    # Firmenordner nur nehmen, wenn es ihn gibt; nie anlegen (also nicht _firmenordner)
+    if eigen is not None and os.path.isdir(os.path.join(eigen, firma)):
+        orte.append(os.path.join(eigen, firma))
+    if auch_laeden:
+        laeden = _ordner_aus(LAEDEN_ENV)
+        if laeden is not None:
+            orte.append(laeden)
+    zahl = 0
+    for ordner in orte:
+        try:
+            pfad = _datei(ordner, name)
+            if pfad is None:
+                continue
+            os.remove(pfad)
+            zahl += 1
+        except OSError as f:
+            log.warning("Medienablage: %s nicht entfernt (%s)", name, type(f).__name__)
+    return zahl
+
+
 def uebernehmen(paare: list[tuple[str, str]], ausfuehren: bool = False) -> dict:
     """(firma, name)-Paare aus der Ablage der Laeden in die eigene kopieren. Zaehlt kopiert/schon_da/fehlt/
     ungueltig; ohne `ausfuehren` wird nur gezaehlt (kopiert = wuerde kopiert)."""

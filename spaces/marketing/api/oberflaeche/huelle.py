@@ -21,6 +21,7 @@ import html
 import logging
 import os
 import re
+import threading
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import date
@@ -31,6 +32,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from spaces.marketing.api.oberflaeche import daten, sprache as _sprache
+from spaces.zugang import einlass as _einlass_modul
 
 log = logging.getLogger(__name__)
 
@@ -50,32 +52,37 @@ _FARBE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _AKTIV = ' class="aktiv"'
 
 # (Pfad unter PFAD, Textschluessel) in der Reihenfolge des Menues
-MENUE = (("/newsletter", "menue_newsletter"), ("/entwuerfe", "menue_entwuerfe"), ("/vorlagen", "menue_vorlagen"),
-         ("/plan", "menue_plan"), ("/marke", "menue_marke"),
+MENUE = (("/newsletter", "menue_newsletter"), ("/plan", "menue_plan"), ("/marke", "menue_marke"),
          ("/reels", "menue_reels"), ("/podcast", "menue_podcast"), ("/werkbank", "menue_werkbank"))
+# Navigation (30.11.): Entwuerfe, Editor und Vorlagen sind Unterseiten des Newsletters, kein eigener Menuepunkt
+MENUE_UNTER = {"/entwuerfe": "/newsletter", "/editor": "/newsletter", "/vorlagen": "/newsletter"}
 
 TEXTE = {
     "de": {
         "space": "Marketing",
         "menue": "Bereiche",
         "menue_newsletter": "Newsletter",
-        "menue_entwuerfe": "Entwürfe",
-        "menue_vorlagen": "Vorlagen",
         "menue_plan": "Kampagnenplan",
         "menue_marke": "Marke",
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Lange Videos",
+        "menue_uebergaben": "{n} Übergaben warten in Sales auf dein Ja",
+        "weitere": "Weitere",
         "sprache": "Sprache",
         "firma": "Firma",
-        "nur_ansicht": "Nur Ansicht. Bearbeiten, Bestellen und Einreichen gehen vorerst noch in der Sales-Oberfläche. "
-                       "Was hinausgeht, gibt Sales frei.",
+        "nur_ansicht": "Überblick über die Newsletter der Firma. Bearbeitet wird im Editor; was hinausgeht, gibt "
+                       "Sales frei.",
         "keine_firma": "Es gibt noch keine aktive Firma im Marketing.",
         "zurueck": "Zur Übersicht",
         "f_zu_titel": "Marketing-Oberfläche nicht eingerichtet",
         "f_zu_text": "Auf dem Server fehlt der Schlüssel für diese Oberfläche. Sie bleibt deshalb geschlossen.",
         "f_anmeldung_titel": "Nicht angemeldet",
         "f_anmeldung_text": "Der Schlüssel fehlt oder stimmt nicht. Diese Seite öffnet sich im Marketing-Reiter der App.",
+        "f_bereich_titel": "Kein Zugang zu Marketing",
+        "f_bereich_text": "Mit dieser Anmeldung gibt es keinen Zugang zum Bereich Marketing.",
+        "f_pruefbar_titel": "Anmeldung gerade nicht prüfbar",
+        "f_pruefbar_text": "Der Zugangsdienst antwortet nicht. Bitte später neu laden.",
         "f_csrf_titel": "Abgewiesen",
         "f_csrf_text": "Fehlende oder falsche Formularmarke. Bitte die Seite neu laden.",
         "f_eingabe_titel": "Nicht möglich",
@@ -97,23 +104,27 @@ TEXTE = {
         "space": "Marketing",
         "menue": "Sections",
         "menue_newsletter": "Newsletters",
-        "menue_entwuerfe": "Drafts",
-        "menue_vorlagen": "Templates",
         "menue_plan": "Campaign plan",
         "menue_marke": "Brand",
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Long videos",
+        "menue_uebergaben": "{n} handovers waiting for your yes in Sales",
+        "weitere": "More",
         "sprache": "Language",
         "firma": "Company",
-        "nur_ansicht": "View only. Editing, ordering and submitting still happen in the Sales interface for now. "
-                       "Sales approves everything that goes out.",
+        "nur_ansicht": "Overview of the company's newsletters. Editing happens in the editor; Sales approves "
+                       "everything that goes out.",
         "keine_firma": "There is no active company in Marketing yet.",
         "zurueck": "Back to overview",
         "f_zu_titel": "Marketing interface not set up",
         "f_zu_text": "The key for this interface is missing on the server, so it stays closed.",
         "f_anmeldung_titel": "Not signed in",
         "f_anmeldung_text": "The key is missing or wrong. This page opens in the app's Marketing tab.",
+        "f_bereich_titel": "No access to Marketing",
+        "f_bereich_text": "This sign-in has no access to the Marketing section.",
+        "f_pruefbar_titel": "Sign-in cannot be checked right now",
+        "f_pruefbar_text": "The access service is not responding. Please reload later.",
         "f_csrf_titel": "Rejected",
         "f_csrf_text": "Missing or wrong form token. Please reload the page.",
         "f_eingabe_titel": "Not possible",
@@ -146,8 +157,9 @@ def _erwartet() -> str:
     return os.environ.get(SCHLUESSEL_ENV, "").strip()
 
 
-def schluessel_pruefen(request: Request) -> int | None:
-    """None, wenn der Bearer-Schluessel passt; sonst 503 (nicht eingerichtet) oder 401."""
+def _schluessel_vergleichen(request: Request) -> int | None:
+    """Wie schluessel_pruefen, aber ohne die Zeile fuer einen fehlenden oder falschen Schluessel: auf melden
+    und scharf kommt jede Anfrage mit einer Anmeldung hier vorbei, abgelehnt meldet der Einlass."""
     erwartet = _erwartet()
     if not erwartet:
         log.warning("Marketing-Oberflaeche zu: %s ist nicht gesetzt", SCHLUESSEL_ENV)
@@ -157,9 +169,86 @@ def schluessel_pruefen(request: Request) -> int | None:
     # Bytevergleich: compare_digest wirft bei zwei str mit Nicht-ASCII-Zeichen
     if art.lower() != "bearer" or not kandidat or not hmac.compare_digest(
             kandidat.encode("utf-8", errors="replace"), erwartet.encode("utf-8", errors="replace")):
-        log.info("Marketing-Oberflaeche: Schluessel fehlt oder falsch (%s %s)", request.method, request.url.path)
         return 401
     return None
+
+
+def schluessel_pruefen(request: Request) -> int | None:
+    """None, wenn der Bearer-Schluessel passt; sonst 503 (nicht eingerichtet) oder 401."""
+    status = _schluessel_vergleichen(request)
+    if status == 401:
+        log.info("Marketing-Oberflaeche: Schluessel fehlt oder falsch (%s %s)", request.method, request.url.path)
+    return status
+
+
+# --- Einlass: Anmeldung ueber den Zugangsdienst (Stufen aus, melden, scharf) --------------------
+
+EINLASS_DIENST = "marketing"     # VIBEMIND_ZUGANG_STUFE_MARKETING
+EINLASS_BEREICH = "marketing"    # der Bereich, den die Auskunft nennen muss
+_einlass_stueck: _einlass_modul.Einlass | None = None
+_einlass_sperre = threading.Lock()
+
+
+def einlass_setzen(stueck: _einlass_modul.Einlass | None) -> None:
+    """Fuer Tests: ein vorbereitetes Stueck setzen; None laesst das naechste Mal neu aus der Umgebung lesen."""
+    global _einlass_stueck
+    with _einlass_sperre:
+        _einlass_stueck = stueck
+
+
+def _einlass() -> _einlass_modul.Einlass:
+    """Ein Stueck je Prozess, beim ersten Gebrauch aus der Umgebung gelesen."""
+    global _einlass_stueck
+    with _einlass_sperre:
+        if _einlass_stueck is None:
+            _einlass_stueck = _einlass_modul.Einlass(
+                _einlass_modul.einstellungen_lesen(os.environ, EINLASS_DIENST))
+        return _einlass_stueck
+
+
+def _zugang_rechnen(request: Request) -> int | None:
+    """None = durch; sonst 401, 403 oder 503. Ohne MARKETING_UI_KEY ist die Oberflaeche auf jeder Stufe zu
+    (CSRF-Marke und signierte Adressen haengen an ihm), und es geht nichts ins Netz. Der feste Schluessel
+    selbst geht nie an den Zugangsdienst."""
+    stueck = _einlass()
+    if stueck.einstellungen.stufe == "aus":
+        return schluessel_pruefen(request)
+    alt = _schluessel_vergleichen(request)
+    if alt == 503:
+        return alt
+    if alt is None:
+        urteil = stueck.entscheiden(None, EINLASS_BEREICH, alt_erlaubt=True, wert_ist_alt=True)
+    else:
+        urteil = stueck.entscheiden(_einlass_modul.bearer_aus(request.headers.get("authorization")),
+                                    EINLASS_BEREICH, alt_erlaubt=False)
+    return None if urteil.durch else urteil.status
+
+
+_ohne_vorab: frozenset = frozenset()
+
+
+def vorab_auslassen(endpunkte) -> None:
+    """Endpunkte, die nie pruefen (Stil, Weiterleitung, signierte Adressen): fuer sie rechnet zugang_vorab
+    nichts. Fehlt einer, kostet das nur eine unnoetige Frage; steht einer zu viel darin, rechnet
+    zugang_pruefen selbst - offen wird dadurch nichts."""
+    global _ohne_vorab
+    _ohne_vorab = frozenset(endpunkte)
+
+
+async def zugang_vorab(request: Request) -> None:
+    """Abhaengigkeit des Routers: fragt die Auskunft im Threadpool, damit die Seite nicht die Schleife haelt.
+    Das Ergebnis liegt danach an der Anfrage; zugang_pruefen liest es dort."""
+    if request.scope.get("endpoint") in _ohne_vorab:
+        return
+    if _einlass().einstellungen.stufe != "aus":
+        request.state.zugang = (await run_in_threadpool(_zugang_rechnen, request),)
+
+
+def zugang_pruefen(request: Request) -> int | None:
+    """None, wenn die Anfrage durch darf; sonst der Status. Fehlt das vorab gerechnete Ergebnis, wird hier
+    gerechnet: nie offen."""
+    gemerkt = getattr(request.state, "zugang", None)
+    return gemerkt[0] if gemerkt is not None else _zugang_rechnen(request)
 
 
 def csrf_marke() -> str:
@@ -249,6 +338,13 @@ class Kontext:
     # Stufe B: eine Seite mit Vorschau-Rahmen erlaubt frame-src 'self' (nur fuer sie); hinweis ersetzt "nur Ansicht"
     rahmen: bool = False
     hinweis: str | None = None
+    # M2: Seite mit Chat-Leiste (assistent.leiste) - nur sie erlaubt Skript von hier
+    skript: bool = False
+    # Hauptknopf (30.11.): (Text, Adresse, primaer) rechts im Kopf; hoechstens ein primaerer je Seite
+    aktionen: list[tuple[str, str, bool]] = field(default_factory=list)
+    # Plan 04.12.: offene Video-Uebergaben aus Sales, einmal je Seite gelesen (Menuezahl und Werkbank-Abschnitt).
+    # None = nicht gelesen oder nicht lesbar; dann fehlt nur die Zahl.
+    uebergaben: dict | None = None
 
     def t(self, texte: dict, schluessel: str, **werte) -> str:
         return _sprache.text(texte, self.sprache, schluessel, **werte)
@@ -260,6 +356,22 @@ class Kontext:
     def hier(self) -> str:
         url = self.request.url
         return url.path + (f"?{url.query}" if url.query else "")
+
+    def neu_offen(self, schluessel: str) -> str:
+        """' open' fuer den Bereich, den ?neu=<schluessel> oeffnet (Knopf im Kopf, ohne Skript)."""
+        return " open" if self.request.query_params.get("neu") == schluessel else ""
+
+    def neu_ziel(self, schluessel: str) -> str:
+        """Diese Seite mit ?neu=<schluessel>; andere Parameter wie Monat oder Reiter bleiben. Kein Sprungziel:
+        die Bereiche stehen direkt unter dem Kopf, ein Sprung schoebe den Kopf aus dem Bild."""
+        werte = [(n, w) for n, w in self.request.query_params.multi_items() if n not in ("neu", "angelegt")]
+        return f"{self.request.url.path}?{urllib.parse.urlencode(werte + [('neu', schluessel)])}"
+
+
+def neu_bereich(k: Kontext, schluessel: str, klasse: str = "") -> str:
+    """Kopf eines Formular-Bereichs, den ein Knopf im Kopf oeffnet; zu ist er unsichtbar (stil: details.neu)."""
+    return (f'<details class="aufklapp neu{(" " + klasse) if klasse else ""}" id="neu-{schluessel}"'
+            f'{k.neu_offen(schluessel)}>')
 
 
 def _koepfe(antwort: Response, sprache: str, csp: str = CSP) -> Response:
@@ -276,7 +388,7 @@ def _dokument(sprache: str, titel: str, kopf: str, rumpf: str) -> str:
     return (f'<!doctype html><html lang="{sprache}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{e(t(sprache, "space"))} – {e(titel)}</title>'
-            f'<link rel="stylesheet" href="{PFAD}/stil.css"></head>'
+            f'<link rel="stylesheet" href="{PFAD}/stil.css?v={stil_fassung()}"></head>'
             f'<body><div class="rahmen">{kopf}<main>{rumpf}</main></div></body></html>')
 
 
@@ -305,22 +417,63 @@ def _firmen_umschalter(k: Kontext) -> str:
         for f in liste)
     return (f'<form method="post" action="{PFAD}/firma" class="umschalter firmen" '
             f'aria-label="{e(t(k.sprache, "firma"))}">'
+            f'<span class="beschriftung" aria-hidden="true">{e(t(k.sprache, "firma"))}</span>'
             f'<input type="hidden" name="csrf" value="{e(csrf_marke())}">'
             f'<input type="hidden" name="zurueck" value="{e(k.hier)}">{knoepfe}</form>')
 
 
+def _aktionen(k: Kontext) -> str:
+    """Ein gefuellter Hauptknopf; weitere Wege leise daneben, ab zwei in einem Menue 'Weitere'."""
+    if not k.aktionen:
+        return ""
+    haupt = [(x, z) for x, z, p in k.aktionen if p][:1]
+    neben = [(x, z) for x, z, _ in k.aktionen if (x, z) not in haupt]
+    teile = [f'<a class="knopf" href="{e(z)}">{e(x)}</a>' for x, z in neben] if len(neben) < 2 else [
+        f'<details class="mehr"><summary>{e(t(k.sprache, "weitere"))}</summary><div class="mehr-liste">'
+        + "".join(f'<a href="{e(z)}">{e(x)}</a>' for x, z in neben) + '</div></details>']
+    teile += [f'<a class="knopf primaer" href="{e(z)}">{e(x)}</a>' for x, z in haupt]
+    return f'<div class="aktionen">{"".join(teile)}</div>'
+
+
+def uebergaben_lesen(k: Kontext) -> dict | None:
+    """Offene Uebergaben der gewaehlten Firma, hoechstens einmal je Seite. Ein Fehler kostet nur die Zahl am
+    Menuepunkt und den Abschnitt, nie die Seite (blockierend: im Threadpool aufrufen)."""
+    if k.uebergaben is None and k.firma:
+        try:
+            k.uebergaben = daten.uebergaben(str(k.firma))
+        except Exception as f:
+            log.warning("Uebergaben aus Sales nicht lesbar: %s", type(f).__name__)
+            k.uebergaben = None
+    return k.uebergaben
+
+
+def _menue_zahl(k: Kontext, pfad: str) -> str:
+    """Entscheid F4: Zahl offener Uebergaben am Menuepunkt Lange Videos; ohne Daten keine Zahl."""
+    if pfad != "/werkbank" or not isinstance(k.uebergaben, dict):
+        return ""
+    n = len(k.uebergaben.get("uebergaben") or [])
+    return f' <span class="zahl" title="{e(t(k.sprache, "menue_uebergaben", n=n))}">{n}</span>' if n else ""
+
+
 def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     s = k.sprache
+    aktiv = MENUE_UNTER.get(aktiv, aktiv)
     menue = "".join(
         f'<a href="{PFAD}{p}"' + (' class="aktiv" aria-current="page"' if p == aktiv else "")
-        + f'>{e(t(s, schluessel))}</a>' for p, schluessel in MENUE)
+        + f'>{e(t(s, schluessel))}{_menue_zahl(k, p)}</a>' for p, schluessel in MENUE)
     # Aufbau wie die Sales-Oberflaeche (Seitenleiste links, Inhalt rechts), Farben aus VibeMind (STIL)
     kopf = (f'<nav class="seite" aria-label="{e(t(s, "menue"))}">{_marke(s)}'
             f'<div class="gruppe menue">{menue}</div>'
             f'<div class="unten">{_sprach_umschalter(s, k.hier)}</div></nav>')
-    inhalt = (f'<h1>{e(titel)}</h1>{_firmen_umschalter(k)}'
-              f'<p class="hinweis">{e(k.hinweis if k.hinweis is not None else t(s, "nur_ansicht"))}</p>{rumpf}')
-    return _koepfe(HTMLResponse(_dokument(s, titel, kopf, inhalt)), s, CSP_RAHMEN if k.rahmen else CSP)
+    # Kopfzeile: Titel mit leiser Unterzeile links, Firmenwahl rechts (statt Hinweisbalken auf jeder Seite)
+    hinweis = k.hinweis if k.hinweis is not None else t(s, "nur_ansicht")
+    inhalt = (f'<header class="kopf"><div class="kopf-text"><h1>{e(titel)}</h1>'
+              f'<p class="untertitel">{e(hinweis)}</p></div>'
+              f'<div class="kopf-rechts">{_aktionen(k)}{_firmen_umschalter(k)}</div></header>{rumpf}')
+    csp = CSP_RAHMEN if k.rahmen else CSP
+    if k.skript:
+        csp += "; script-src 'self'; connect-src 'self'"
+    return _koepfe(HTMLResponse(_dokument(s, titel, kopf, inhalt)), s, csp)
 
 
 def fehlerseite(sprache: str, status: int, titel: str, text: str, mit_zurueck: bool = True) -> Response:
@@ -336,15 +489,28 @@ def sprache_von(request: Request) -> str:
 
 def zugang_fehler(request: Request) -> Response | None:
     """Fehlerseite, wenn der Schluessel fehlt oder nicht passt; sonst None."""
-    status = schluessel_pruefen(request)
+    status = zugang_pruefen(request)
     if status is None:
         return None
     s = sprache_von(request)
-    if status == 503:
+    if status == 503 and not _erwartet():
         return fehlerseite(s, 503, t(s, "f_zu_titel"), t(s, "f_zu_text"), mit_zurueck=False)
+    if status == 503:
+        return fehlerseite(s, 503, t(s, "f_pruefbar_titel"), t(s, "f_pruefbar_text"), mit_zurueck=False)
+    if status == 403:
+        return fehlerseite(s, 403, t(s, "f_bereich_titel"), t(s, "f_bereich_text"), mit_zurueck=False)
     antwort = fehlerseite(s, 401, t(s, "f_anmeldung_titel"), t(s, "f_anmeldung_text"), mit_zurueck=False)
     antwort.headers["WWW-Authenticate"] = 'Bearer realm="marketing"'
     return antwort
+
+
+def zugang_kurztext(status: int) -> str:
+    """Kurzer Grund fuer JSON- und Textwege, wenn zugang_pruefen ablehnt (wie die Fehlerseite, nur knapp)."""
+    if status == 403:
+        return "Kein Zugang zu Marketing"
+    if status == 503:
+        return "Anmeldung gerade nicht prüfbar" if _erwartet() else "Marketing-Oberfläche nicht eingerichtet"
+    return "Anmeldung fehlt"
 
 
 def daten_fehlerseite(sprache: str, f: daten.DatenFehler) -> Response:
@@ -371,6 +537,7 @@ def seiten_route(aktiv: str, bauen: Bauer):
             k.firma = firma_waehlen(request.cookies.get(COOKIE_FIRMA), k.firmen)
             if k.firma is None:
                 return seite(k, aktiv, t(k.sprache, "space"), f'<p class="leer">{e(t(k.sprache, "keine_firma"))}</p>')
+            await run_in_threadpool(uebergaben_lesen, k)
             titel, rumpf = await bauen(k)
         except daten.DatenFehler as f:
             return daten_fehlerseite(k.sprache, f)
@@ -473,33 +640,85 @@ nav.seite .punkt { width: 1.1rem; height: 1.1rem; border-radius: 50%; background
 .gruppe { display: flex; flex-direction: column; gap: .15rem; }
 nav.seite a { color: var(--text); text-decoration: none; font-weight: 600; display: flex; align-items: center;
   min-height: 44px; padding: .5rem .7rem; border-radius: 10px; }
-nav.seite a:hover { background: rgba(var(--akzent-rgb), .10); }
-nav.seite a.aktiv { background: var(--akzent); color: var(--akzent-auf); }
+nav.seite a:hover { background: rgba(240,232,255,.06); }
+/* Ruhiger Look (30.11.): Akzent nur fuer Hauptknoepfe und den aktiven Zustand, nicht als Vollflaeche */
+nav.seite a.aktiv { background: rgba(var(--akzent-rgb), .12); color: var(--text);
+  box-shadow: inset 3px 0 0 var(--akzent); }
 nav.seite .unten { margin-top: auto; padding: 0 .5rem; }
-main { flex: 1 1 auto; min-width: 0; max-width: 80rem; padding: 1.2rem 2rem 4rem; }
-h1 { font-size: 1.5rem; margin: .2rem 0 .8rem; } h2 { font-size: 1.1rem; margin: 2rem 0 .6rem; }
-h3 { font-size: 1rem; margin: 0 0 6px; }
-a { color: var(--akzent); }
-.umschalter { display: inline-flex; gap: 4px; margin: 0; }
-.umschalter button { font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid var(--linie);
-  border-radius: 999px; background: transparent; color: var(--text); cursor: pointer; }
-.umschalter button.aktiv { background: var(--akzent); border-color: var(--akzent); color: var(--akzent-auf); }
-.firmen { margin: 0 0 8px; flex-wrap: wrap; }
+main { flex: 1 1 auto; min-width: 0; max-width: 80rem; padding: 1.4rem 2rem 4rem; }
+h1 { font-size: 1.6rem; line-height: 1.25; letter-spacing: -.01em; margin: 0; }
+h2 { font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--leise);
+  margin: 2.2rem 0 .7rem; }
+h3 { font-size: .95rem; margin: 0 0 6px; }
+a { color: var(--akzent); text-decoration: none; } a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--akzent); outline-offset: 2px; border-radius: 6px; }
+.kopf { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .8rem 1.5rem;
+  margin: 0 0 1.4rem; padding-bottom: 1rem; border-bottom: 1px solid var(--linie-leise); }
+.kopf-text { min-width: 0; flex: 1 1 20rem; }
+/* Hauptknopf (30.11.): ein gefuellter Knopf je Seite oben rechts, weitere Wege leise daneben */
+.kopf-rechts { display: flex; flex-direction: column; align-items: flex-end; gap: .6rem; }
+.aktionen { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+a.knopf { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 16px; border-radius: 10px;
+  font-weight: 600; font-size: .92rem; border: 1px solid var(--linie); color: var(--text); background: transparent; }
+a.knopf:hover { text-decoration: none; border-color: var(--akzent); }
+a.knopf.primaer { background: var(--akzent); border-color: var(--akzent); color: var(--akzent-auf); }
+details.mehr { position: relative; }
+details.mehr > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; min-height: 40px;
+  padding: 6px 14px; border-radius: 10px; font-weight: 600; font-size: .92rem; border: 1px solid var(--linie); }
+details.mehr > summary::-webkit-details-marker { display: none; }
+details.mehr > summary::after { content: "\\25BE"; margin-left: .45rem; color: var(--leise); }
+.mehr-liste { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; min-width: 15rem; display: flex;
+  flex-direction: column; padding: 6px; border: 1px solid var(--linie); border-radius: 12px; background: var(--flaeche); }
+.mehr-liste a { padding: 8px 10px; border-radius: 8px; color: var(--text); }
+.mehr-liste a:hover { background: var(--flaeche2); text-decoration: none; }
+/* Formular-Bereiche, die ein Knopf im Kopf oeffnet: zu sind sie unsichtbar, offen ein eigener Bereich */
+details.aufklapp.neu:not([open]) { display: none; }
+details.aufklapp.neu[open] { border: 1px solid var(--linie); border-radius: 14px; background: var(--flaeche);
+  padding: 12px 16px; margin: 0 0 1.4rem; }
+details.aufklapp.neu[open] > summary { border: 0; background: none; padding: 0; }
+.karte-titel a { color: var(--text); } .karte-titel a:hover { color: var(--akzent); }
+.untertitel { color: var(--leise); font-size: .88rem; margin: .35rem 0 0; max-width: 70ch; }
+.umschalter { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.umschalter button { font: inherit; font-size: .8rem; padding: 3px 11px; border: 1px solid var(--linie-leise);
+  border-radius: 999px; background: transparent; color: var(--leise); cursor: pointer; }
+.umschalter button:hover { color: var(--text); border-color: var(--linie); }
+.umschalter button.aktiv { background: rgba(var(--akzent-rgb), .16); border-color: var(--linie); color: var(--text); }
+.firmen { flex-wrap: wrap; } .firmen .beschriftung { font-size: .75rem; color: var(--still); margin-right: 4px;
+  text-transform: uppercase; letter-spacing: .08em; }
 .hinweis { color: var(--leise); font-size: .9rem; margin: 4px 0 16px; padding: .6rem .9rem;
-  border-left: 3px solid var(--akzent); background: var(--flaeche2); border-radius: 0 10px 10px 0; }
-.fehler { color: var(--schlecht); } .leer, .meta { color: var(--leise); }
-.reiter { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 8px 0 16px; border-bottom: 1px solid var(--linie); }
-.reiter a { text-decoration: none; color: var(--leise); padding: 4px 0; font-weight: 600; }
-.reiter a.aktiv { color: var(--akzent); border-bottom: 2px solid var(--akzent); }
+  border-left: 3px solid var(--linie-leise); background: var(--flaeche2); border-radius: 0 10px 10px 0; }
+.fehler { color: var(--schlecht); } .leer, .meta { color: var(--leise); } .meta { font-size: .88rem; }
+p.leer { margin: 8px 0 16px; padding: 1.6rem 1rem; text-align: center; border: 1px dashed var(--linie-leise);
+  border-radius: 14px; color: var(--still); }
+.gesperrt { display: flex; gap: .6rem; align-items: baseline; margin: 6px 0 10px; padding: .7rem .9rem;
+  max-width: 720px; border: 1px solid var(--linie-leise); border-radius: 12px; background: var(--flaeche2);
+  color: var(--leise); font-size: .88rem; }
+.gesperrt::before { content: "\\1F512"; font-size: .9rem; }
+.bestellen .gesperrt ~ form fieldset[disabled] { display: none; }
+.reiter { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 1.4rem 0 16px; border-bottom: 1px solid var(--linie-leise); }
+.reiter a { text-decoration: none; color: var(--leise); padding: 6px 0; font-weight: 600; font-size: .92rem;
+  font-variant-numeric: tabular-nums; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.reiter a:hover { color: var(--text); }
+.reiter a.aktiv { color: var(--text); border-bottom-color: var(--akzent); }
 .karten { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: .9rem; }
-.karte { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 14px; padding: 12px 14px; }
+.karte { background: var(--flaeche); border: 1px solid var(--linie-leise); border-radius: 14px; padding: 14px 16px;
+  transition: border-color .15s, transform .15s; }
+.karte:has(a):hover { border-color: var(--linie); transform: translateY(-1px); }
 .karte p { margin: 4px 0; } .karte .titel { font-weight: 600; } .karte .titel a { color: var(--text); }
+.karte .titel a:hover { color: var(--akzent); text-decoration: none; }
+.karte p:not(.titel):not(.fehler) { font-size: .88rem; color: var(--leise); }
 .karte.gewaehlt { border-color: var(--akzent); box-shadow: 0 0 0 1px var(--akzent); }
-.chip { display: inline-block; font-size: .8rem; font-weight: 700; padding: 1px 10px; border-radius: 999px;
-  border: 1px solid var(--linie-leise); color: var(--leise); }
-.chip.gut { color: var(--gut); border-color: var(--gut); } .chip.warn { color: var(--warn); border-color: var(--warn); }
-.chip.schlecht { color: var(--schlecht); border-color: var(--schlecht); }
-.chip.akzent { color: var(--akzent); border-color: var(--akzent); }
+.chip { display: inline-block; font-size: .72rem; font-weight: 600; line-height: 1.5; padding: 1px 9px;
+  border-radius: 999px; border: 1px solid var(--linie-leise); color: var(--leise); vertical-align: middle;
+  font-variant-numeric: tabular-nums; }
+.chip.gut { color: var(--gut); border-color: rgba(94,255,138,.35); background: rgba(94,255,138,.08); }
+.chip.warn { color: var(--warn); border-color: rgba(255,193,69,.35); background: rgba(255,193,69,.08); }
+.chip.schlecht { color: var(--schlecht); border-color: rgba(255,90,110,.35); background: rgba(255,90,110,.08); }
+.seite .menue a .zahl { display: inline-block; min-width: 1.4em; margin-left: 6px; padding: 0 6px; border-radius: 999px;
+  font-size: .72rem; font-weight: 700; line-height: 1.6; text-align: center; color: var(--akzent);
+  background: rgba(var(--akzent-rgb), .14); }
+.chip.akzent { color: var(--akzent); border-color: var(--linie); background: rgba(var(--akzent-rgb), .08); }
+@media (prefers-reduced-motion: reduce) { .karte { transition: none; } .karte:has(a):hover { transform: none; } }
 .blaettern { display: flex; gap: 12px; margin: 16px 0; }
 .tag { margin: 16px 0; } .tag h3 { color: var(--leise); font-weight: 600; }
 .farben { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
@@ -536,8 +755,20 @@ pre { white-space: pre-wrap; font: inherit; margin: 6px 0; }
 .editor select, .editor input[type=date], .anlegen select { font: inherit; font-weight: 400; padding: 6px 10px;
   border: 1px solid var(--linie); border-radius: 10px; background: var(--flaeche2); color: var(--text); }
 .editor .zeile { display: flex; flex-wrap: wrap; gap: 10px; } .editor .zeile label { flex: 1 1 10rem; }
-details.aufklapp { margin: 8px 0; } details.aufklapp > summary { cursor: pointer; color: var(--akzent);
-  font-weight: 600; padding: 4px 0; } details.aufklapp[open] > summary { margin-bottom: 4px; }
+.einrichtung-schritte { margin: 6px 0 10px 1.2rem; padding: 0; }
+.einrichtung-schritte li { margin: 2px 0; } .einrichtung-schritte li.erledigt { color: var(--leise); }
+/* Aufklapper als leiser Knopf mit Plus statt rosa Link mit Dreieck; in Karten bleibt er schlicht */
+details.aufklapp { margin: 8px 0; }
+details.aufklapp > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: .5rem;
+  font-weight: 600; font-size: .92rem; color: var(--text); padding: .45rem .9rem; border-radius: 10px;
+  border: 1px solid var(--linie-leise); background: var(--flaeche2); }
+details.aufklapp > summary::-webkit-details-marker { display: none; }
+details.aufklapp > summary::before { content: "+"; color: var(--akzent); font-weight: 700; width: .8em; }
+details.aufklapp[open] > summary::before { content: "\\2212"; }
+details.aufklapp > summary:hover { border-color: var(--linie); }
+details.aufklapp[open] > summary { margin-bottom: 10px; border-color: var(--linie); }
+.karte details.aufklapp > summary { padding: 2px 0; border: 0; background: none; font-size: .88rem; color: var(--leise); }
+.karte details.aufklapp > summary:hover { color: var(--text); }
 .karte .editor { margin: 4px 0 0; } .karte .anlegen { margin: 6px 0 0; }
 .anlegen button.leise, .editor button.leise { background: transparent; color: var(--text); border-color: var(--linie); }
 table.aenderungen { border-collapse: collapse; width: 100%; max-width: 900px; margin: 6px 0 10px; }
@@ -559,6 +790,8 @@ img.bildchen { display: block; max-width: 160px; max-height: 120px; object-fit: 
   overflow-wrap: anywhere; cursor: pointer; } .bildwahl input { align-self: flex-start; }
 .bestellen fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
 .bestellen fieldset[disabled] { opacity: .55; }
+ul.geteilt { margin: 4px 0 8px; padding-left: 18px; } ul.geteilt li { margin: 2px 0; }
+label.videowahl { display: block; font-weight: 400; } ol.kibilder li { margin: 8px 0; }
 .werkbank fieldset.still { border: 0; padding: 0; margin: 0; } .werkbank fieldset[disabled], .werkbank button[disabled] { opacity: .55; }
 .werkbank .knoepfe { align-items: center; } .werkbank ol.szenen li { margin: 6px 0; }
 .werkbank .lesetext { white-space: pre-wrap; max-width: 72ch; }
@@ -576,7 +809,47 @@ ol.verlauf li { border-left: 3px solid var(--akzent); background: var(--flaeche2
   nav.seite .unten { margin-top: 0; }
   main { padding: 1rem 16px 3rem; }
 }
+/* M2: Chat-Leiste rechts mit dem gemeinsamen Chatfenster <vm-chat> (Klassen aus spaces/coding/seite/vm-chat.js) */
+.mit-chat { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 1.2rem; align-items: start; }
+.chat-leiste { position: sticky; top: 1rem; }
+.vm-chat { display: flex; flex-direction: column; height: calc(100vh - 2rem); min-height: 360px;
+  background: var(--flaeche); border: 1px solid var(--linie); border-radius: 14px; overflow: hidden; }
+.vm-chat-kopf { padding: 10px 14px; font-size: .85rem; font-weight: 600; color: var(--leise);
+  border-bottom: 1px solid var(--linie-leise); }
+.vm-chat-leer { padding: 14px; color: var(--still); font-size: .9rem; }
+.vm-chat-verlauf { flex: 1; overflow: auto; padding: 6px 14px; margin: 0; list-style: none; }
+.vm-chat-paar { padding: 10px 0; border-bottom: 1px solid var(--linie-leise); }
+.vm-chat-satz { margin: 0; font: .85rem/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--text); }
+.vm-chat-antwort { margin: 6px 0 0 6px; padding-left: 12px; border-left: 2px solid var(--linie); }
+.vm-chat-text { margin: 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .92rem; }
+.vm-chat-marke { display: inline-block; margin-top: 4px; font-size: .78rem; color: var(--leise); }
+.vm-chat-marke[data-marke="fertig"] { color: var(--gut); }
+.vm-chat-marke[data-marke="fehler"] { color: var(--schlecht); }
+.vm-chat-marke[data-marke="rueckfrage"], .vm-chat-marke[data-marke="angenommen"] { color: var(--warn); }
+.vm-chat-status { margin: 0; padding: 0 14px 6px; font-size: .8rem; color: var(--warn); }
+.vm-chat-status:empty { display: none; }
+.vm-chat-eingabe { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--linie-leise); }
+.vm-chat-eingabe textarea { flex: 1; resize: none; font: inherit; color: var(--text); background: rgba(0,0,0,.35);
+  border: 1px solid var(--linie-leise); border-radius: 10px; padding: 8px 10px; }
+.vm-chat-eingabe textarea:focus { outline: none; border-color: var(--akzent); }
+.vm-chat-eingabe button { font: inherit; color: var(--akzent-auf); background: var(--akzent); cursor: pointer;
+  border: 0; border-radius: 10px; padding: 0 14px; }
+.vm-chat-eingabe :disabled { opacity: .45; cursor: not-allowed; }
+@media (max-width: 1100px) {
+  .mit-chat { grid-template-columns: minmax(0, 1fr); }
+  .chat-leiste { position: static; }
+  .vm-chat { height: 60vh; }
+}
+/* Loeschen bei Reels und Podcast (cc-mk-loeschen): Rueckfrage in der Karte, Knopf in der Warnfarbe */
+details.loeschen .anlegen { display: block; margin: 4px 0 0; }
+.anlegen button.gefahr { background: transparent; color: var(--schlecht); border-color: var(--schlecht); }
+.anlegen button.gefahr:hover { background: var(--schlecht); color: #fff; }
 """
+
+
+def stil_fassung() -> str:
+    """Kurze Pruefsumme des Stils fuer die Adresse: neuer Stil = neue Adresse, der Cache (1 h) haelt nichts Altes."""
+    return hashlib.sha256(STIL.encode("utf-8")).hexdigest()[:10]
 
 
 async def stil(request: Request) -> Response:

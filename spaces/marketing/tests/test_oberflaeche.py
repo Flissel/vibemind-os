@@ -23,6 +23,7 @@ FIRMEN = [{"id": "alpha", "name": "Alpha GmbH", "aktiv": True},
           {"id": "ruhend", "name": "Ruhend KG", "aktiv": False}]
 SEITEN = ("/oberflaeche/newsletter", "/oberflaeche/plan", "/oberflaeche/marke", "/oberflaeche/reels",
           "/oberflaeche/podcast")
+MIT_CHAT_LEISTE = ("/oberflaeche/marke",)
 LOGO = "data:image/png;base64,iVBORw0KGgo="
 
 
@@ -131,12 +132,16 @@ def test_jede_seite_hat_strenge_koepfe_und_kein_skript(c, a, pfad):
     r = c.get(pfad, headers=H)
     assert r.status_code == 200
     csp = r.headers["Content-Security-Policy"]
-    assert "default-src 'none'" in csp and "script-src" not in csp and "unsafe-inline" not in csp
+    assert "default-src 'none'" in csp and "unsafe-inline" not in csp
     assert "frame-ancestors 'none'" in csp
     assert r.headers["X-Frame-Options"] == "DENY"
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert "no-store" in r.headers["Cache-Control"]
-    assert "<script" not in r.text.lower()
+    if pfad in MIT_CHAT_LEISTE:   # M2: nur Seiten mit Chat-Leiste laden Skript, und nur Dateien von hier
+        assert "script-src 'self'" in csp and "connect-src 'self'" in csp
+        assert "<script>" not in r.text.lower() and r.text.count('<script src="/oberflaeche/chat/') == 2
+    else:
+        assert "script-src" not in csp and "<script" not in r.text.lower()
     assert " style=" not in r.text and "<style" not in r.text
     assert "<title>Marketing – " in r.text       # die App erkennt den Reiter am Titel (/Marketing/i)
 
@@ -161,6 +166,24 @@ def test_stylesheet_ohne_schluessel(c):
     assert r.headers["content-type"].startswith("text/css")
 
 
+def test_stylesheet_adresse_wechselt_mit_dem_stil(c, a, monkeypatch):
+    """Der Stil wird 1 h gecacht: jede Aenderung am Stil muss eine neue Adresse geben."""
+    alt = huelle.stil_fassung()
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    assert f'href="/oberflaeche/stil.css?v={alt}"' in r.text
+    assert c.get(f"/oberflaeche/stil.css?v={alt}").status_code == 200
+    monkeypatch.setattr(huelle, "STIL", huelle.STIL + "\n/* anders */")
+    assert huelle.stil_fassung() != alt
+    assert f"stil.css?v={huelle.stil_fassung()}" in c.get("/oberflaeche/newsletter", headers=H).text
+
+
+def test_kopfzeile_statt_hinweisbalken(c, a):
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    assert '<header class="kopf">' in r.text and '<p class="untertitel">' in r.text
+    assert 'class="hinweis"' not in r.text.split("</header>")[0]
+    assert "Eine Karte öffnet den Entwurf im Editor" in r.text and "vorerst noch" not in r.text
+
+
 def test_menue_markiert_die_aktive_seite(c, a):
     r = c.get("/oberflaeche/plan", headers=H)
     assert '<a href="/oberflaeche/plan" class="aktiv" aria-current="page">' in r.text
@@ -172,7 +195,7 @@ def test_formulare_tragen_die_csrf_marke(c, a):
     r = c.get("/oberflaeche/newsletter", headers=H)
     marke = huelle.csrf_marke()
     assert len(marke) == 64
-    assert r.text.count(f'name="csrf" value="{marke}"') == 2   # Sprache und Firma
+    assert r.text.count(f'name="csrf" value="{marke}"') == 3   # Sprache, Firma, Neue Collage
 
 
 def test_csrf_marke_haengt_am_schluessel(monkeypatch):
@@ -624,6 +647,8 @@ def test_reels_vorgabe_ohne_fertige_und_englisch(c, a):
     r = c.get("/oberflaeche/reels?reiter=unbekannt", headers={**H, "Accept-Language": "en"})
     assert "Im Bau" in r.text and "waiting" in r.text and "21.5 s" in r.text and "Square 1:1" in r.text
     assert 'href="/oberflaeche/reels?reiter=arbeit" class="aktiv"' in r.text
+    # der Satz zum Abspielen und Teilen gilt nur im Reiter "Fertig"
+    assert "Finished reels play right here." not in r.text
 
 
 def test_reels_leer(c, a):
@@ -662,3 +687,18 @@ def test_server_haengt_die_oberflaeche_ein(monkeypatch, a):
     sc = TestClient(server.app)
     assert sc.get("/oberflaeche/newsletter", headers=H).status_code == 200
     assert sc.get("/oberflaeche/newsletter").status_code == 401
+
+
+# --- Navigation (30.11.): ein Menuepunkt Newsletter, ein Hauptknopf je Seite ---------------------
+
+def test_newsletter_hauptknopf_und_neue_collage(c, a):
+    assert [p for p, _ in huelle.MENUE] == ["/newsletter", "/plan", "/marke", "/reels", "/podcast", "/werkbank"]
+    r = c.get("/oberflaeche/newsletter", headers=H)
+    kopf = r.text.split("</header>")[0]
+    assert kopf.count('class="knopf primaer"') == 1
+    assert '<a class="knopf primaer" href="/oberflaeche/vorlagen">Neu aus Vorlage</a>' in kopf
+    assert '<a class="knopf" href="/oberflaeche/newsletter?neu=collage">Neue Collage</a>' in kopf
+    assert 'id="neu-collage">' in r.text                  # zu, bis der Knopf es oeffnet (Stil blendet es aus)
+    r = c.get("/oberflaeche/newsletter?status=eingereicht&neu=collage", headers=H)
+    assert 'id="neu-collage" open>' in r.text
+    assert 'href="/oberflaeche/newsletter?status=eingereicht&amp;neu=collage"' in r.text

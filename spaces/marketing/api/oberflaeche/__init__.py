@@ -2,25 +2,27 @@
 seit Stufe B (25.11.) schreibend: Entwuerfe (vorlagen.py, entwuerfe.py), Plan und Kampagnen (plan.py),
 Markenprofil ueber den Assistenten (marke.py); Reels und Folgen abspielen (medien.py, Tag 4); Bilder zuordnen
 und Collagen bearbeiten (entwuerfe.py, Tag 5); Reels und Folgen bestellen hinter dem Kosten-Schalter
-(bestellen.py, Punkt 2); lange Videos in der Werkbank abnehmen (werkbank.py, Punkt 3).
+(bestellen.py, Punkt 2); lange Videos in der Werkbank abnehmen (werkbank.py, Punkt 3); fertige Reels und
+Folgen als Versandauftrag an Sales teilen (teilen.py, Punkt 5; gesendet wird erst nach der Freigabe in Sales);
+Reels aus Videomaterial, Kurzfassungen und KI-Reels mit Bildpruefung bestellen (bestellen.py, F5).
 
 Die App zeigt sie im Marketing-Reiter (MARKETING_UI_URL) und haengt den Schluessel aus der Umgebung
 als Bearer an (bearerEnv). Die API prueft ihn gegen MARKETING_UI_KEY. Gesendet wird hier nichts:
 was hinausgeht, gibt Sales in seinen Freigaben frei. Hilfe und Aufbau: huelle.py."""
 from __future__ import annotations
 
-from fastapi import APIRouter
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import RedirectResponse, Response
 
-from spaces.marketing.api.oberflaeche import (assistent, bestellen, entwuerfe, huelle, marke, medien, newsletter,
-                                              plan, podcast, reels, vorlagen, werkbank)
+from spaces.marketing.api.oberflaeche import (assistent, bestellen, editor, entwuerfe, huelle, marke, medien, newsletter,
+                                              plan, podcast, reels, teilen, vorlagen, werkbank, loeschen)
 
-SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
+SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
 # Module mit eigenem Woerterbuch (der Sprachtest prueft jedes)
-MODULE_MIT_TEXTEN = (huelle, assistent, bestellen) + tuple(m for _, m in SEITEN)
+MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen) + tuple(m for _, m in SEITEN)
 
-router = APIRouter(prefix=huelle.PFAD, include_in_schema=False)
+router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 
 
 async def _start() -> RedirectResponse:
@@ -32,8 +34,20 @@ router.add_api_route("/", _start, methods=["GET"])
 router.add_api_route("/stil.css", huelle.stil, methods=["GET"])
 router.add_api_route("/sprache", huelle.sprache_setzen, methods=["POST"])
 router.add_api_route("/firma", huelle.firma_setzen, methods=["POST"])
+# Navigation (30.11.): die Listen von Entwuerfen und Editor sind in der Newsletter-Seite aufgegangen
+ZUR_NEWSLETTER_SEITE = ("/entwuerfe", "/editor")
+
+
+async def _zur_newsletter_seite(request: Request) -> Response:
+    fehler = huelle.zugang_fehler(request)
+    return fehler or RedirectResponse(newsletter.SEITE, status_code=303)
+
+
 for _pfad, _modul in SEITEN:
-    router.add_api_route(_pfad, huelle.seiten_route(_pfad, _modul.bauen), methods=["GET"])
+    if _pfad in ZUR_NEWSLETTER_SEITE:
+        router.add_api_route(_pfad, _zur_newsletter_seite, methods=["GET"])
+    else:
+        router.add_api_route(_pfad, huelle.seiten_route(_pfad, _modul.bauen), methods=["GET"])
 # Stufe B, Tag 1: Entwurf aus Vorlage anlegen und ansehen; die Vorschau im Rahmen traegt eine Signatur
 router.add_api_route("/vorlagen/anlegen", vorlagen.anlegen, methods=["POST"])
 router.add_api_route("/vorlagen/entwurf/{iid}", huelle.seiten_route("/vorlagen", vorlagen.entwurf_bauen),
@@ -52,6 +66,9 @@ router.add_api_route("/plan/kampagne", plan.kampagne_anlegen, methods=["POST"])
 router.add_api_route("/plan/kampagne/status", plan.kampagne_status, methods=["POST"])
 router.add_api_route("/marke/bearbeiten", marke.bearbeiten, methods=["POST"])
 router.add_api_route("/marke/vorschlag", marke.vorschlag, methods=["POST"])
+router.add_api_route("/marke/neu", marke.neu, methods=["POST"])                       # M3
+router.add_api_route("/marke/einrichtung/abschliessen", marke.einrichtung_abschliessen, methods=["POST"])
+router.add_api_route("/marke/einrichtung/abbrechen", marke.einrichtung_abbrechen, methods=["POST"])
 # Stufe B, Tag 4: Reels und Folgen abspielen (signierte Adressen, ohne Bearer, Range fuers Spulen)
 router.add_api_route("/medien/{name}", medien.abrufen, methods=["GET"])
 # Stufe B, Tag 5: Bilder der Firma im Editor (signierte Adressen wie bei den Medien)
@@ -78,3 +95,30 @@ router.add_api_route("/werkbank/{aid}/szene/{nr}/nochmal", werkbank.szene_nochma
 router.add_api_route("/werkbank/{aid}/szene/{nr}/oeffnen", werkbank.szene_oeffnen, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/neu-schreiben", werkbank.neu_schreiben, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/neu-bauen", werkbank.neu_bauen, methods=["POST"])
+# Stufe C, Punkt 5: Teilen als Versandauftrag an Sales (nur mit MARKETING_BESTELLEN=an; versendet nichts)
+router.add_api_route("/reels/{aid}/teilen", teilen.reel_teilen, methods=["POST"])
+router.add_api_route("/podcast/{aid}/teilen", teilen.folge_teilen, methods=["POST"])
+# F5: KI-Bilder eines Reels pruefen (neu erzeugen, freigeben; beides hinter dem Kosten-Schalter)
+router.add_api_route("/reels/{aid}/ki/{bild}/neu", bestellen.reel_ki_neu, methods=["POST"])
+router.add_api_route("/reels/{aid}/ki/freigeben", bestellen.reel_ki_freigeben, methods=["POST"])
+# Loeschen (105): Reels und Folgen endgueltig loeschen, einzeln und alle fehlgeschlagenen (kostet nichts)
+router.add_api_route("/reels/aufraeumen", loeschen.reels_aufraeumen, methods=["POST"])
+router.add_api_route("/reels/{aid}/loeschen", loeschen.reel_loeschen, methods=["POST"])
+router.add_api_route("/podcast/aufraeumen", loeschen.folgen_aufraeumen, methods=["POST"])
+router.add_api_route("/podcast/{aid}/loeschen", loeschen.folge_loeschen, methods=["POST"])
+
+# M1: Newsletter-Editor aus Sales (einzige Seite mit Skript, CSP nur dort; versendet nichts)
+for _pfad, _funktion, _methode in editor.ROUTEN:
+    router.add_api_route(f"/editor{_pfad}", _funktion, methods=[_methode])
+
+# M2: Chat-Leiste mit <vm-chat> (Skript nur auf Seiten mit Leiste; versendet nichts)
+router.add_api_route("/chat/{faden}.json", assistent.leiste_stand, methods=["GET"])   # vor {datei}
+router.add_api_route("/chat/{datei}", assistent.skript, methods=["GET"])
+router.add_api_route("/chat/{faden}", assistent.leiste_senden, methods=["POST"])
+
+# Endpunkte, die den Zugang nie pruefen (keiner ruft zugang_fehler, _formular, formular_mit_firma, _zugang, _csrf
+# oder zugang_pruefen): das Stylesheet, die Weiterleitung und die signierten Adressen (die Signatur ist dort die
+# Berechtigung). Fuer sie fragt zugang_vorab den Zugangsdienst nicht.
+OHNE_PRUEFUNG = frozenset({huelle.stil, _start, medien.abrufen, medien.bild_abrufen, vorlagen.vorschau_vorlage,
+                           vorlagen.vorschau_entwurf, editor.vorschau_bild})
+huelle.vorab_auslassen(OHNE_PRUEFUNG)

@@ -301,7 +301,8 @@ def test_kampagne_status_abgewiesen(c, a, werte, text):
 
 def test_marke_zeigt_vorschlag_und_formular(c, a):
     r = c.get(MARKE, headers=H)
-    assert r.status_code == 200 and "<script" not in r.text
+    # Seit M2 laedt die Seite die Chat-Leiste (zwei Dateien von hier), nie Inline-Skript
+    assert r.status_code == 200 and "<script>" not in r.text and r.text.count("<script") == 2
     assert "Vorschlag des Assistenten" in r.text and "Akzentfarbe" in r.text
     assert "Freundlich &amp; &lt;direkt&gt;" in r.text and "<direkt>" not in r.text
     assert f'name="id" value="{V1}"' in r.text and 'value="uebernehmen">Übernehmen' in r.text
@@ -495,3 +496,20 @@ def test_server_haengt_die_wege_ein():
     for pfad in ("/oberflaeche/plan/anlegen", "/oberflaeche/plan/aendern", "/oberflaeche/plan/kampagne",
                  "/oberflaeche/plan/kampagne/status", "/oberflaeche/marke/bearbeiten", "/oberflaeche/marke/vorschlag"):
         assert pfad in pfade
+
+
+def test_plan_und_marke_haben_einen_hauptknopf(c, a):
+    r = c.get(f"{PLAN}?monat=2026-12", headers=H)
+    kopf = r.text.split("</header>")[0]
+    assert kopf.count('class="knopf primaer"') == 1
+    assert ('<a class="knopf primaer" href="/oberflaeche/plan?monat=2026-12&amp;neu=eintrag">'
+            'Neuer Eintrag</a>') in kopf
+    assert '<a class="knopf" href="/oberflaeche/plan?monat=2026-12&amp;neu=kampagne">' in kopf
+    assert 'id="neu-eintrag">' in r.text and 'id="neu-kampagne">' in r.text
+    assert 'id="neu-kampagne" open>' in c.get(f"{PLAN}?monat=2026-12&neu=kampagne", headers=H).text
+    r = c.get(f"{MARKE}?neu=profil", headers=H)
+    kopf = r.text.split("</header>")[0]
+    assert kopf.count('class="knopf primaer"') == 1
+    assert '<a class="knopf primaer" href="/oberflaeche/marke?neu=profil">Profil bearbeiten</a>' in kopf
+    assert '<a class="knopf" href="/oberflaeche/marke?neu=marke">Neue Marke</a>' in kopf
+    assert 'id="neu-profil" open>' in r.text and 'id="neu-marke">' in r.text
