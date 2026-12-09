@@ -68,10 +68,10 @@ TEXTE = {
         "l_auftraege_n": "{n} offene Aufträge werden geschlossen (nicht gelöscht)",
         "l_endgueltig": "Das lässt sich nicht zurückholen.",
         "l_dateien": "Bild- und Videodateien bleiben auf dem Server. Danach kann jede Marke sie auswählen, nur die "
-                     "Logos nicht. Die abgelegten Unterlagen der Marke werden dagegen mit gelöscht, auch Bilder "
+                     "Logos nicht. Die abgelegten Unterlagen der Marke werden dagegen mitgelöscht, auch Bilder "
                      "darunter.",
         "l_dateien_gesperrt": "Bild- und Videodateien blieben auf dem Server. Danach könnte jede Marke sie auswählen, "
-                              "nur die Logos nicht. Die abgelegten Unterlagen der Marke würden dagegen mit gelöscht, "
+                              "nur die Logos nicht. Die abgelegten Unterlagen der Marke würden dagegen mitgelöscht, "
                               "auch Bilder darunter.",
         "l_verteiler": "Diese Marke hat noch einen Verteiler mit Empfängern. Solange es ihn gibt, lässt sie sich "
                        "nicht löschen.",

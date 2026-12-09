@@ -99,6 +99,16 @@ def test_kopf_und_eine_transaktion():
     assert zeilen.count("BEGIN;") == 1 and zeilen.count("COMMIT;") == 1
 
 
+def test_sperrfrist_gleich_nach_begin_wie_107_und_109():
+    # das Anlegen des Fremdschluessels nimmt ShareRowExclusiveLock auf marketing.mandanten: ohne Frist koennte 108
+    # hinter einer liegengebliebenen Transaktion warten und alle Schreiber der Marken hinter sich stauen
+    zeilen = _code_zeilen(_sql())
+    assert zeilen[:2] == ["BEGIN;", "SET LOCAL lock_timeout = '5s';"]
+    assert sum("lock_timeout" in z for z in zeilen) == 1
+    for alt in ("107_chat_bitten.sql", "109_kampagne_absagen_alles.sql"):
+        assert _code_zeilen((DB / alt).read_text(encoding="utf-8"))[:2] == zeilen[:2], alt
+
+
 def test_idempotent_ohne_drop_von_tabelle_oder_funktion():
     code = _ohne_kommentare(_sql())
     assert "CREATE TABLE IF NOT EXISTS marketing.marken_unterlagen" in code
@@ -110,12 +120,29 @@ def test_idempotent_ohne_drop_von_tabelle_oder_funktion():
     assert len(re.findall(r"\bDROP\b", code)) == len(CHECKS)
 
 
-def test_rechte_wie_die_pult_funktionen_der_marke():
-    # 086/094/104/107 fuer pult_mandant_loeschen: kein SECURITY DEFINER, kein SET, kein GRANT, kein REVOKE
+REVOKES = [
+    "REVOKE ALL ON FUNCTION marketing.pult_unterlage_anlegen(text, text, text, text, integer, text) FROM PUBLIC;",
+    "REVOKE ALL ON FUNCTION marketing.pult_unterlage_entfernen(text, uuid, text) FROM PUBLIC;",
+    "REVOKE ALL ON FUNCTION marketing.pult_unterlagen_geben(text, uuid[], text) FROM PUBLIC;",
+]
+
+
+def test_rechte_die_drei_neuen_zu_fuer_public_die_loesch_funktion_wie_107():
+    # die drei neuen Funktionen wie 105-109 mit REVOKE ... FROM PUBLIC zu (die Rollen mit USAGE auf das Schema sind
+    # selbst Mitglieder von PUBLIC); pult_mandant_loeschen behaelt die Rechte aus 107: kein GRANT, kein REVOKE
     code = _ohne_kommentare(_sql())
-    for muster in (r"SECURITY\s+DEFINER", r"\bGRANT\b", r"\bREVOKE\b", r"ALTER\s+DEFAULT\s+PRIVILEGES",
-                   r"\bSET\s+search_path", r"ALTER\s+FUNCTION"):
+    zeilen = _code_zeilen(_sql())
+    assert [z for z in zeilen if re.search(r"\bREVOKE\b", z, flags=re.IGNORECASE)] == REVOKES
+    assert len(re.findall(r"\bREVOKE\b", code, flags=re.IGNORECASE)) == len(REVOKES)
+    # nach den drei neuen Funktionen, vor der Loesch-Funktion
+    s = _sql()
+    ende_geben = s.index("END $$;", s.index("CREATE OR REPLACE FUNCTION marketing.pult_unterlagen_geben("))
+    assert ende_geben < s.index(REVOKES[0]) < s.index(REVOKES[2]) \
+        < s.index("CREATE OR REPLACE FUNCTION marketing.pult_mandant_loeschen(")
+    for muster in (r"SECURITY\s+DEFINER", r"\bGRANT\b", r"ALTER\s+DEFAULT\s+PRIVILEGES",
+                   r"\bSET\s+search_path", r"ALTER\s+FUNCTION", r"\bOWNER\s+TO\b"):
         assert not re.search(muster, code, flags=re.IGNORECASE), muster
+    assert not re.search(r"(GRANT|REVOKE|ALTER\s+FUNCTION)[^;]*pult_mandant_loeschen", code, flags=re.IGNORECASE)
 
 
 # --- Tabelle -------------------------------------------------------------------------------------------------------
@@ -227,8 +254,16 @@ def test_verify_108_nimmt_keine_rolle_an():
         assert not re.search(rf"\b{rolle}\b", vcode), rolle
     assert not re.search(r"\bSET\s+(LOCAL\s+)?ROLE\b|\bGRANT\b|\bREVOKE\b|ALTER\s+DEFAULT\s+PRIVILEGES", vcode,
                          flags=re.IGNORECASE)
-    assert "has_function_privilege" not in vcode or set(
-        re.findall(r"has_function_privilege\(\s*'([^']*)'", vcode)) == {"public"}
+    assert set(re.findall(r"has_function_privilege\(\s*'([^']*)'", vcode)) == {"public"}
+
+
+def test_verify_108_prueft_kein_ausfuehrungsrecht_fuer_public():
+    vcode = " ".join(_ohne_kommentare(_verify()).split())
+    for sig in ("pult_unterlage_anlegen(text, text, text, text, integer, text)",
+                "pult_unterlage_entfernen(text, uuid, text)", "pult_unterlagen_geben(text, uuid[], text)"):
+        assert f"has_function_privilege('public', 'marketing.{sig}', 'EXECUTE')" in vcode, sig
+    # die Loesch-Funktion behaelt die Rechte aus 107: verify prueft dort nichts zu PUBLIC
+    assert not re.search(r"has_function_privilege\([^)]*pult_mandant_loeschen", vcode)
 
 
 def test_verify_108_prueft_das_loeschen_der_marke():

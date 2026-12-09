@@ -40,11 +40,17 @@
 --   * entfernen: nur die Zeilensperre des DELETE.
 -- Ablehnungen: RAISE EXCEPTION ohne eigenen ERRCODE (P0001) wie 086/094/104; die Pult-API (_schreiben) gibt
 -- jede ERROR:-Ablehnung als 422 mit dem Satz weiter.
--- Rechte: wie 086/094/104 - kein SECURITY DEFINER, kein SET search_path, keine eigenen GRANTs oder REVOKEs.
---   Aufgerufen wird von der Pult-API als Besitzerin des Schemas. Wo es Vorgabe-Rechte gibt (003), gelten sie; die
---   echte Datenbank hat fuer marketing keine, dort gilt die Postgres-Vorgabe. PUBLIC hat seit 002 keine USAGE auf
---   das Schema, und ohne SECURITY DEFINER braucht jeder Aufrufer ohnehin die Rechte an den Tabellen.
+-- Rechte: wie 105-109. Wer diese Funktionen aufruft, laeuft als Besitzer des Schemas (Pult-API ueber sync/_db).
+--   Darum braucht keine Funktion ein GRANT, und die drei neuen sind mit REVOKE ... FROM PUBLIC bewusst fuer alle
+--   anderen zu: Funktionen sind nach der Postgres-Vorgabe fuer PUBLIC ausfuehrbar, und die Rollen mit USAGE auf das
+--   Schema sind selbst Mitglieder von PUBLIC. Die Datei verlaesst sich nicht auf Vorgabe-Rechte (ALTER DEFAULT
+--   PRIVILEGES, wie 003 sie anlegt): die echte Datenbank hat fuer das Schema marketing keine. Kein SECURITY DEFINER,
+--   kein SET search_path. Die Loesch-Funktion behaelt die Rechte wie in 107: kein REVOKE, kein GRANT.
+-- Sperrfrist: lock_timeout 5 s wie 107/109. Das Anlegen des Fremdschluessels nimmt ShareRowExclusiveLock auf
+--   marketing.mandanten; ohne Frist koennte 108 hinter einer liegengebliebenen Transaktion warten und alle Schreiber
+--   der Marken hinter sich stauen. Laeuft die Frist ab, bricht 108 ganz ab und kann wiederholt werden.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- 1) Tabelle
 CREATE TABLE IF NOT EXISTS marketing.marken_unterlagen (
@@ -159,6 +165,12 @@ BEGIN
   UPDATE marketing.marken_unterlagen SET gegeben_am = now() WHERE mandant = p_mandant AND id = ANY (v_ids);
   RETURN v_auftrag;
 END $$;
+
+-- Rechte: die drei neuen Funktionen bewusst zu fuer PUBLIC. Kein GRANT noetig, denn die Aufrufer laufen als
+-- Besitzer (ueber sync/_db); auf Vorgabe-Rechte wird nicht gebaut (die echte Datenbank hat fuer marketing keine).
+REVOKE ALL ON FUNCTION marketing.pult_unterlage_anlegen(text, text, text, text, integer, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.pult_unterlage_entfernen(text, uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.pult_unterlagen_geben(text, uuid[], text) FROM PUBLIC;
 
 -- 5) Marke loeschen: Rumpf aus 107 woertlich, dazu gehen die Unterlagen der Marke vor der Marke mit. Rechte wie
 --    107 (kein REVOKE, kein GRANT).

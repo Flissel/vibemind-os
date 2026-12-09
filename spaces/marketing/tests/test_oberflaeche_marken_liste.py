@@ -581,8 +581,8 @@ def test_loeschseite_englisch(c, d):
 
 # --- Unterlagen der Marke (108): gezaehlt und mit geloescht --------------------------------------------------------
 
-UNTERLAGEN_WEG = "Die abgelegten Unterlagen der Marke werden dagegen mit gelöscht, auch Bilder darunter."
-UNTERLAGEN_WEG_GESPERRT = "Die abgelegten Unterlagen der Marke würden dagegen mit gelöscht, auch Bilder darunter."
+UNTERLAGEN_WEG = "Die abgelegten Unterlagen der Marke werden dagegen mitgelöscht, auch Bilder darunter."
+UNTERLAGEN_WEG_GESPERRT = "Die abgelegten Unterlagen der Marke würden dagegen mitgelöscht, auch Bilder darunter."
 
 
 def test_loeschseite_zaehlt_die_unterlagen(c, d):

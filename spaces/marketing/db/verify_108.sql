@@ -67,6 +67,12 @@ DO $$ DECLARE f text; BEGIN
                     ('pult_unterlage_anlegen', 'pult_unterlage_entfernen', 'pult_unterlagen_geben')
                 AND (p.prosecdef OR p.proconfig IS NOT NULL)) THEN
     RAISE EXCEPTION 'verify_108: kein SECURITY DEFINER, kein SET (wie 086/094/104)'; END IF;
+  -- die drei neuen Funktionen sind fuer PUBLIC zu (REVOKE in 108); andere Rollen prueft verify nicht
+  IF has_function_privilege('public', 'marketing.pult_unterlage_anlegen(text, text, text, text, integer, text)',
+                            'EXECUTE')
+     OR has_function_privilege('public', 'marketing.pult_unterlage_entfernen(text, uuid, text)', 'EXECUTE')
+     OR has_function_privilege('public', 'marketing.pult_unterlagen_geben(text, uuid[], text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'verify_108: PUBLIC darf eine der neuen Funktionen ausfuehren'; END IF;
   -- Loesch-Funktion: gleiche Signatur und Rueckgabe wie 107, kein SECURITY DEFINER, kein SET
   IF to_regprocedure('marketing.pult_mandant_loeschen(text, text, text)') IS NULL
      OR (SELECT format_type(prorettype, NULL) FROM pg_proc
