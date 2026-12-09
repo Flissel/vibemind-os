@@ -197,6 +197,20 @@ def test_ort():
     assert bereiche.ort(None, "de") == "Marketing"
 
 
+def test_ort_nennt_den_bereich_nicht_doppelt():
+    """Die Planseite (Kampagnenplan Stufe 1) setzt den Titel "Kampagnenplan Dezember 2026": der Name des Bereichs
+    steht dann nur einmal vorn, in jeder der beiden Sprachen."""
+    plan = {"bereich": "plan", "monat": "2026-12"}
+    assert bereiche.ort({**plan, "titel": "Kampagnenplan Dezember 2026"}, "de") == "Kampagnenplan · Dezember 2026"
+    assert bereiche.ort({**plan, "titel": "Campaign plan December 2026"}, "en") == "Campaign plan · December 2026"
+    assert bereiche.ort({**plan, "titel": "Campaign plan December 2026"}, "de") == "Kampagnenplan · December 2026"
+    assert bereiche.ort({**plan, "titel": "Kampagnenplan"}, "de") == "Kampagnenplan"
+    # nur ein ganzes Wort am Anfang faellt weg
+    assert bereiche.ort({"bereich": "plan", "titel": "Kampagnenplanung Herbst"}, "de") == \
+        "Kampagnenplan · Kampagnenplanung Herbst"
+    assert bereiche.ort({"bereich": "plan", "titel": "Winteraktion"}, "de") == "Kampagnenplan · Winteraktion"
+
+
 def test_adresse_bleibt_in_der_oberflaeche():
     erwartet = {"marke": "/oberflaeche/marke", "plan": "/oberflaeche/plan", "newsletter": "/oberflaeche/newsletter",
                 "reels": "/oberflaeche/reels", "podcast": "/oberflaeche/podcast", "werkbank": "/oberflaeche/werkbank"}

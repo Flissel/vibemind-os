@@ -175,7 +175,10 @@ def test_jede_seite_mit_firma_hat_die_leiste(c, d, pfad):
                                            ("/oberflaeche/reels", "reels"), ("/oberflaeche/podcast", "podcast"),
                                            ("/oberflaeche/werkbank", "werkbank")])
 def test_menuepunkt_gibt_den_bereich(c, d, pfad, bereich):
-    assert _bezug(c.get(pfad, headers=H).text) == {"bereich": bereich}
+    bezug = _bezug(c.get(pfad, headers=H).text)
+    assert bezug["bereich"] == bereich
+    # die Planseite setzt seit Kampagnenplan Stufe 1 ihren eigenen Bezug (gezeigter Monat), die anderen nicht
+    assert bezug == {"bereich": bereich} or (bereich == "plan" and set(bezug) == {"bereich", "titel", "monat"})
 
 
 def test_menue_bereich_kennt_jede_seite():
@@ -186,12 +189,14 @@ def test_menue_bereich_kennt_jede_seite():
 
 
 def test_hier_zeile_folgt_der_seite(c, d):
-    r = c.get("/oberflaeche/plan", headers=H)
-    assert _attr(r.text, "titel") == "Hier: Kampagnenplan"
+    r = c.get("/oberflaeche/plan?monat=2026-12", headers=H)
+    assert _attr(r.text, "titel") == "Hier: Kampagnenplan · Dezember 2026"
     assert _attr(r.text, "leer") == LEER_DE
     c.cookies.set(sprache.COOKIE, "en")
-    r = c.get("/oberflaeche/plan", headers=H)
-    assert _attr(r.text, "titel") == "Here: Campaign plan"
+    r = c.get("/oberflaeche/plan?monat=2026-12", headers=H)
+    assert _attr(r.text, "titel") == "Here: Campaign plan · December 2026"
+    r = c.get("/oberflaeche/reels", headers=H)              # ohne eigenen Bezug: nur der Bereich des Menuepunkts
+    assert _attr(r.text, "titel") == "Here: Reels"
     assert _attr(r.text, "data-t-einklappen") == assistent.TEXTE["en"]["einklappen"]
 
 

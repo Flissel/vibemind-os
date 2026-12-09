@@ -164,10 +164,10 @@ def tab(browser, adresse):
 
 @pytest.mark.browser
 def test_leiste_auf_plan_zeigt_hier_und_verlauf(tab):
-    tab.oeffnen("/oberflaeche/plan")
+    tab.oeffnen("/oberflaeche/plan?monat=2027-05")      # die Planseite setzt den gezeigten Monat als Bezug
     tab.paare(3)
     s = tab.seite
-    assert s.inner_text("vm-chat .vm-chat-kopf") == "Hier: Kampagnenplan"
+    assert s.inner_text("vm-chat .vm-chat-kopf") == "Hier: Kampagnenplan · Mai 2027"
     etiketten = s.locator("vm-chat .vm-chat-paar .vm-chat-satz .mk-etikett")
     assert etiketten.all_inner_texts() == ["Marke", "Reels", "Kampagnenplan"]
     assert etiketten.first.is_visible()
@@ -219,7 +219,7 @@ def test_knopf_und_etikett_haben_den_stil_der_oberflaeche(tab):
 @pytest.mark.browser
 def test_senden_sperrt_das_feld_nicht(tab):
     leiste_schau.senden_verzoegern(4.0)          # der Server laesst sich Zeit: das Feld darf trotzdem nicht warten
-    tab.oeffnen("/oberflaeche/plan")
+    tab.oeffnen("/oberflaeche/plan?monat=2027-05")      # die Planseite setzt den gezeigten Monat als Bezug
     tab.paare(3)
     feld = tab.seite.locator("vm-chat textarea")
     beginn = time.monotonic()
@@ -234,11 +234,12 @@ def test_senden_sperrt_das_feld_nicht(tab):
     tab.letztes_mit_etikett("Was steht im Mai an?")
     letzte = tab.seite.locator("vm-chat .vm-chat-paar").last
     assert letzte.locator(".vm-chat-marke").get_attribute("data-marke") == "angenommen"
-    assert letzte.locator(".mk-etikett").inner_text() == "Kampagnenplan"
+    assert letzte.locator(".mk-etikett").inner_text() == "Kampagnenplan · Mai 2027"
     assert tab.seite.locator("vm-chat .vm-chat-paar").count() == 4
     ((bitte),) = leiste_schau.gesendet()
     assert bitte["mandant"] == "alpha" and bitte["nachricht"] == "Was steht im Mai an?"
-    assert bitte["bezug"] == {"bereich": "plan"} and bitte["quelle"] == "leiste"
+    assert bitte["bezug"] == {"bereich": "plan", "titel": "Kampagnenplan Mai 2027", "monat": "2027-05"}
+    assert bitte["quelle"] == "leiste"
     assert not tab.fehler
 
 

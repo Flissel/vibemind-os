@@ -186,6 +186,12 @@ def ort(bezug: dict, sprache: str) -> str:
     bezug = bezug if isinstance(bezug, dict) else {}
     kopf = titel(bezug.get("bereich"), sprache)
     t = _titel_sauber(bezug.get("titel"))
+    # Beginnt der Titel mit dem Namen des Bereichs (die Planseite setzt "Kampagnenplan Dezember 2026"), faellt der
+    # Name dort weg: sonst stuende er doppelt in der Zeile. Beide Sprachen, der Titel kommt in der Sprache der Seite.
+    for name in sorted(_bereich(bezug.get("bereich")).titel.values(), key=len, reverse=True):
+        if t == name or t.startswith(name + " "):
+            t = t[len(name):].strip()
+            break
     return f"{kopf} · {t}" if t else kopf
 
 
