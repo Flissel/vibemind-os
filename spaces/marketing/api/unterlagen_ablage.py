@@ -10,7 +10,8 @@ Platte, keine Datenbank und kein HTTP:
 - **Benennen:** Der Name auf der Platte kommt aus dem Inhalt (sha256), nie vom Hochladenden. Der hochgeladene
   Name wird nur als Anzeigename gekuerzt und gesaeubert (`anzeigename`), nie als Pfad benutzt.
 - **Ablegen/Entfernen:** atomar ueber eine Zwischendatei `.teil` im selben Ordner; nie ein Pfad von aussen,
-  nie einem Link folgen.
+  nie einem Link folgen. `ablegen` meldet "lag schon da" mit False und alles, was das Ablegen verhindert, mit
+  einer Ausnahme (`NichtAblegbar`, OSError); `entfernen` meldet True nur bei eingerichteter Ablage.
 
 Die Ablage selbst und die Regel fuer Markennamen kommen aus `medienablage` (`wurzel`, `firma_ok`).
 Protokollzeilen nennen hoechstens den Fehlertyp, nie Datei, Anzeigename, Marke oder Inhalt."""
@@ -53,17 +54,27 @@ class Abgelehnt(Exception):
         self.grund = grund
 
 
+class NichtAblegbar(OSError):
+    """`ablegen` kann nicht ablegen. `.grund` (zugleich der ganze Text) ist einer von "keine_ablage" (Ablage nicht
+    eingerichtet), "marke" (Markenname ungueltig), "name" (Dateiname passt nicht zu NAME), "ordner" (Markenordner
+    oder unterlagen/ ist ein Link oder liegt woanders); nie ein Name, eine Marke oder ein Pfad."""
+
+    def __init__(self, grund: str) -> None:
+        super().__init__(grund)
+        self.grund = grund
+
+
 def _endung(name: str) -> str:
     letzter = re.split(r"[\\/]", name)[-1]
     return os.path.splitext(letzter)[1].lower()
 
 
 def _zip_hat(roh: bytes, kern: str) -> bool:
+    # ein kaputtes Zip kann fast jede Ausnahme werfen (struct.error, OverflowError, ...): alles ist "inhalt"
     try:
         with zipfile.ZipFile(io.BytesIO(roh)) as z:
             return kern in z.namelist()
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, ValueError, EOFError, RuntimeError,
-            NotImplementedError):
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -78,7 +89,10 @@ def _text_ok(roh: bytes) -> bool:
 
 
 def pruefen(name: str, roh: bytes) -> tuple[str, str]:
-    """(art, endung mit Punkt, normalisiert) oder Abgelehnt. Reihenfolge: leer, zu_gross, art, inhalt."""
+    """(art, endung mit Punkt, normalisiert) oder Abgelehnt. Reihenfolge: leer, zu_gross, art, inhalt.
+    Kein bytes/bytearray (z. B. str oder None) → gleich "inhalt"."""
+    if not isinstance(roh, (bytes, bytearray)):
+        raise Abgelehnt("inhalt")
     if not roh:
         raise Abgelehnt("leer")
     if len(roh) > GROESSE_MAX:
@@ -171,13 +185,19 @@ def pfad(mandant: str, dateiname: str) -> str | None:
 
 
 def ablegen(mandant: str, dateiname: str, roh: bytes) -> bool:
-    """True: neu geschrieben; False: lag schon da (oder fremde Marke/fremder Name/keine Ablage).
-    Ein OSError beim Schreiben geht durch; eine Zwischendatei bleibt dann nicht liegen."""
+    """True: neu geschrieben. False NUR: eine echte Datei dieses Namens liegt schon im Ordner der Marke.
+    Jeder andere Grund, nicht abzulegen, wirft NichtAblegbar (keine_ablage, marke, name, ordner); ein OSError beim
+    Anlegen oder Schreiben geht durch. In beiden Faellen bleibt keine Zwischendatei liegen. Wer nach True oder
+    False eine Zeile in die Datenbank schreibt, schreibt sie also nur fuer eine Datei, die wirklich daliegt."""
+    if not medienablage.firma_ok(mandant):
+        raise NichtAblegbar("marke")
     if not _name_ok(dateiname):
-        return False
+        raise NichtAblegbar("name")
+    if not eingerichtet():
+        raise NichtAblegbar("keine_ablage")
     o = ordner(mandant, anlegen=True)
     if o is None:
-        return False
+        raise NichtAblegbar("ordner")
     if _datei(o, dateiname) is not None:
         return False
     ziel = os.path.join(o, dateiname)
@@ -199,13 +219,17 @@ def ablegen(mandant: str, dateiname: str, roh: bytes) -> bool:
 
 
 def entfernen(mandant: str, dateiname: str) -> bool:
-    """True, wenn die Datei danach weg ist (auch wenn sie schon fehlte). False bei fremder Marke, fremdem Namen,
-    wenn an der Stelle etwas anderes liegt (Link, Ordner) oder bei OSError. Nie eine Ausnahme."""
-    if not medienablage.firma_ok(mandant) or not _name_ok(dateiname):
+    """True NUR, wenn die Ablage eingerichtet ist und die Datei danach sicher weg ist: jetzt entfernt, oder sie
+    fehlte schon (auch wenn es Markenordner oder unterlagen/ gar nicht gibt). False, wenn die Ablage nicht
+    eingerichtet ist (dann ist nichts bekannt, die Datei kann noch daliegen), bei ungueltiger Marke oder ungueltigem
+    Dateinamen, wenn an der Stelle etwas anderes als eine echte Datei liegt (Link, Ordner; bleibt unberuehrt), wenn
+    Markenordner oder unterlagen/ ein Link sind oder woanders liegen, oder bei OSError. Nie eine Ausnahme.
+    Der Aufrufer loescht die Datenbankzeile nur nach True."""
+    if not eingerichtet() or not medienablage.firma_ok(mandant) or not _name_ok(dateiname):
         return False
     o = ordner(mandant)
     if o is None:
-        return True
+        return _fehlt_ganz(mandant)
     try:
         p = os.path.join(o, dateiname)
         if not os.path.lexists(p):
@@ -218,6 +242,19 @@ def entfernen(mandant: str, dateiname: str) -> bool:
     except OSError as f:
         log.warning("Unterlagen: Datei nicht entfernt (%s)", type(f).__name__)
         return False
+
+
+def _fehlt_ganz(mandant: str) -> bool:
+    """Kein Ordner unterlagen/ (oder gar kein Markenordner) da, und auch kein Link an dessen Stelle."""
+    wurzel = medienablage.wurzel()
+    if wurzel is None:
+        return False
+    marke = os.path.join(wurzel, mandant)
+    if not os.path.lexists(marke):
+        return True
+    if os.path.islink(marke) or not os.path.isdir(marke):
+        return False
+    return not os.path.lexists(os.path.join(marke, UNTERORDNER))
 
 
 def alles_entfernen(mandant: str) -> int:

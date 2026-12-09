@@ -6,6 +6,7 @@ import hashlib
 import io
 import logging
 import os
+import struct
 import zipfile
 
 import pytest
@@ -90,6 +91,32 @@ def test_endung_passt_nicht_zum_inhalt(name, roh):
     assert _grund(name, roh) == "inhalt"
 
 
+@pytest.mark.parametrize("roh", [
+    b"PK\x03\x04" + b"\xff" * 40,
+    b"PK\x03\x04\x14\x00\x00\x00\x08\x00" + b"\x00" * 3,
+    DOCX[: len(DOCX) // 2],
+    DOCX[:-10],
+    b"PK\x05\x06" + b"\x00" * 18,
+    b"PK\x05\x06" + b"\xff" * 18,
+])
+def test_kaputtes_zip_ist_inhalt(roh):
+    assert _grund("profil.docx", roh) == "inhalt"
+    assert _grund("vortrag.pptx", roh) == "inhalt"
+
+
+@pytest.mark.parametrize("fehler", [struct.error, OverflowError, NotImplementedError, KeyError, MemoryError])
+def test_jeder_zipfehler_ist_inhalt(monkeypatch, fehler):
+    def kaputt(*_a, **_k):
+        raise fehler("probe")
+    monkeypatch.setattr(ua.zipfile, "ZipFile", kaputt)
+    assert _grund("profil.docx", DOCX) == "inhalt"
+
+
+@pytest.mark.parametrize("roh", ["%PDF-text", None, 123, ["x"]])
+def test_kein_bytes_ist_inhalt(roh):
+    assert _grund("leitfaden.pdf", roh) == "inhalt"
+
+
 def test_leer_und_zu_gross():
     assert _grund("leitfaden.pdf", b"") == "leer"
     assert _grund("schad.exe", b"") == "leer"
@@ -153,15 +180,41 @@ def test_ohne_ablage(tmp_path, monkeypatch):
     assert ua.ordner("blumen") is None
     assert ua.ordner("blumen", anlegen=True) is None
     name = ua.plattenname(PDF, ".pdf")
-    assert ua.ablegen("blumen", name, PDF) is False
+    assert _nicht_ablegbar("blumen", name) == "keine_ablage"
     assert ua.pfad("blumen", name) is None
+    assert ua.entfernen("blumen", name) is False                # ohne Ablage kein "weg"
     assert ua.alles_entfernen("blumen") == 0
+
+
+def _nicht_ablegbar(mandant, dateiname, roh=PDF) -> str:
+    with pytest.raises(ua.NichtAblegbar) as fehler:
+        ua.ablegen(mandant, dateiname, roh)
+    assert isinstance(fehler.value, OSError)
+    assert str(fehler.value) == fehler.value.grund               # nur der Grund, kein Name, kein Pfad
+    return fehler.value.grund
+
+
+def test_nicht_ablegbar_je_grund(ablage, tmp_path, monkeypatch):
+    name = ua.plattenname(PDF, ".pdf")
+    assert _nicht_ablegbar("../x", name) == "marke"
+    assert _nicht_ablegbar("blumen", "leitfaden.pdf") == "name"
+    with monkeypatch.context() as m:
+        m.delenv("MARKETING_FIRMEN_ABLAGE")
+        assert _nicht_ablegbar("blumen", name) == "keine_ablage"
+    assert not (ablage / "blumen").exists()
+    draussen = tmp_path / "draussen"                            # zuletzt: ohne Symlinks wird nur dieser Teil uebersprungen
+    draussen.mkdir()
+    _link(draussen, ablage / "werkstatt")
+    assert _nicht_ablegbar("werkstatt", name) == "ordner"
+    assert os.listdir(draussen) == []
 
 
 def test_ablage_gleich_flachem_medienordner_gilt_als_nicht_eingerichtet(ablage, monkeypatch):
     monkeypatch.setenv("MARKETING_MEDIEN_ORDNER", str(ablage))
     assert ua.eingerichtet() is False
     assert ua.ordner("blumen", anlegen=True) is None
+    assert _nicht_ablegbar("blumen", ua.plattenname(PDF, ".pdf")) == "keine_ablage"
+    assert ua.entfernen("blumen", ua.plattenname(PDF, ".pdf")) is False
 
 
 def test_ordner_anlegen(ablage):
@@ -200,10 +253,11 @@ def test_ablegen_fehler_laesst_keine_zwischendatei(ablage, monkeypatch):
 
     def kaputt(*_a, **_k):
         raise PermissionError("probe")
-    monkeypatch.setattr(ua.os, "replace", kaputt)
-    with pytest.raises(OSError):
-        ua.ablegen("blumen", name, PDF)
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(ua.os, "replace", kaputt)
+        with pytest.raises(OSError) as fehler:
+            ua.ablegen("blumen", name, PDF)
+        assert not isinstance(fehler.value, ua.NichtAblegbar)   # echter Schreibfehler geht durch
     assert os.listdir(ablage / "blumen" / "unterlagen") == []
 
 
@@ -235,7 +289,9 @@ def test_unterlagen_ordner_als_link_gilt_nicht(ablage, tmp_path):
     _link(draussen, ablage / "blumen" / "unterlagen")
     assert ua.ordner("blumen") is None
     assert ua.pfad("blumen", fremd.name) is None
+    assert ua.entfernen("blumen", fremd.name) is False
     assert ua.alles_entfernen("blumen") == 0
+    assert _nicht_ablegbar("blumen", fremd.name) == "ordner"
     assert fremd.is_file()
 
 
@@ -244,7 +300,8 @@ def test_markenordner_als_link_bekommt_nichts(ablage, tmp_path):
     draussen.mkdir()
     _link(draussen, ablage / "blumen")
     assert ua.ordner("blumen", anlegen=True) is None
-    assert ua.ablegen("blumen", ua.plattenname(PDF, ".pdf"), PDF) is False
+    assert _nicht_ablegbar("blumen", ua.plattenname(PDF, ".pdf")) == "ordner"
+    assert ua.entfernen("blumen", ua.plattenname(PDF, ".pdf")) is False
     assert os.listdir(draussen) == []
 
 
@@ -254,15 +311,16 @@ def test_fremder_mandant_name(ablage, mandant):
     assert ua.ordner(mandant) is None
     assert ua.ordner(mandant, anlegen=True) is None
     assert ua.pfad(mandant, name) is None
-    assert ua.ablegen(mandant, name, PDF) is False
+    assert _nicht_ablegbar(mandant, name) == "marke"
     assert ua.entfernen(mandant, name) is False
     assert ua.alles_entfernen(mandant) == 0
     assert os.listdir(ablage) == []
 
 
-@pytest.mark.parametrize("dateiname", ["leitfaden.pdf", "../unt-" + "0" * 32 + ".pdf", "unt-" + "0" * 32 + ".exe"])
+@pytest.mark.parametrize("dateiname", ["leitfaden.pdf", "../unt-" + "0" * 32 + ".pdf", "unt-" + "0" * 32 + ".exe",
+                                       None])
 def test_fremder_dateiname(ablage, dateiname):
-    assert ua.ablegen("blumen", dateiname, PDF) is False
+    assert _nicht_ablegbar("blumen", dateiname) == "name"
     assert ua.pfad("blumen", dateiname) is None
     assert ua.entfernen("blumen", dateiname) is False
 
@@ -270,11 +328,45 @@ def test_fremder_dateiname(ablage, dateiname):
 def test_entfernen_fehlende_datei_ist_true(ablage):
     name = ua.plattenname(PDF, ".pdf")
     assert ua.entfernen("blumen", name) is True                 # weder Markenordner noch Datei
+    (ablage / "blumen").mkdir()
+    assert ua.entfernen("blumen", name) is True                 # Markenordner ohne unterlagen/
     ua.ordner("blumen", anlegen=True)
     assert ua.entfernen("blumen", name) is True
     assert ua.ablegen("blumen", name, PDF) is True
     assert ua.entfernen("blumen", name) is True
     assert ua.pfad("blumen", name) is None
+
+
+def test_entfernen_ohne_ablage_ist_false(ablage, monkeypatch):
+    name = ua.plattenname(PDF, ".pdf")
+    assert ua.ablegen("blumen", name, PDF) is True
+    monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE")
+    assert ua.entfernen("blumen", name) is False
+    assert (ablage / "blumen" / "unterlagen" / name).is_file()
+
+
+def test_entfernen_ordner_an_der_stelle_ist_false(ablage):
+    name = ua.plattenname(PDF, ".pdf")
+    unterlagen = ablage / "blumen" / "unterlagen"
+    (unterlagen / name).mkdir(parents=True)
+    assert ua.entfernen("blumen", name) is False
+    assert (unterlagen / name).is_dir()
+
+
+def test_zwischendatei_wird_uebergangen_und_aufgeraeumt(ablage):
+    name = ua.plattenname(PDF, ".pdf")
+    unterlagen = ablage / "blumen" / "unterlagen"
+    unterlagen.mkdir(parents=True)
+    rest = name + ".0123456789abcdef.teil"
+    (unterlagen / rest).write_bytes(PDF[:5])
+    assert ua.pfad("blumen", name) is None
+    assert ua.pfad("blumen", rest) is None
+    assert ua.entfernen("blumen", rest) is False                # kein gueltiger Name
+    assert (unterlagen / rest).is_file()
+    assert ua.entfernen("blumen", name) is True                 # die Unterlage selbst fehlt
+    assert ua.ablegen("blumen", name, PDF) is True              # Rest stoert das Ablegen nicht
+    assert ua.alles_entfernen("blumen") == 2
+    assert not unterlagen.exists()
 
 
 def test_alles_entfernen_laesst_den_markenordner_stehen(ablage):
@@ -310,11 +402,11 @@ def test_keine_namen_im_protokoll(ablage, monkeypatch, caplog):
 
     def kaputt(*_a, **_k):
         raise PermissionError("probe")
-    monkeypatch.setattr(ua.os, "remove", kaputt)
-    monkeypatch.setattr(ua.os, "unlink", kaputt)
-    assert ua.entfernen("blumen", name) is False
-    assert ua.alles_entfernen("blumen") == 0
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(ua.os, "remove", kaputt)
+        m.setattr(ua.os, "unlink", kaputt)
+        assert ua.entfernen("blumen", name) is False
+        assert ua.alles_entfernen("blumen") == 0
     assert caplog.records, "Fehler sollen protokolliert werden"
     text = caplog.text + " ".join(str(r.args) for r in caplog.records)
     for geheim in ("blumen", name, name[4:20], "leitfaden", str(ablage)):
