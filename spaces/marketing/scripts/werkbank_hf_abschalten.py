@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import uuid
 
@@ -41,6 +42,9 @@ LISTE_SQL = """SELECT jsonb_build_object(
        WHERE art = 'video' AND stand IN ('erzeugt', 'wartet_freigabe')) k), '[]'::jsonb)
 );
 """
+
+SATZ_PSQL_FEHLER = "psql meldet einen Fehler ohne ERROR-Zeile (Text nicht gezeigt)"
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 CLIP_STAENDE = ("vorgeschlagen", "freigegeben", "bestellt", "fertig", "verworfen", "fehler", "ueberholt")
 
@@ -81,13 +85,22 @@ def _zeigen(daten: dict) -> None:
         print(f"  {_kurz(k['id'])}  {k['stand']:<15} geaendert {_zeit(k.get('geaendert'))}")
 
 
-def _abschalten(werk_id: str) -> dict | None:
-    """Ein Werk in einem eigenen psql-Aufruf. -> Antwort der Funktion oder None (Werk unbekannt)."""
-    gueltig = str(uuid.UUID(werk_id))                   # ValueError bei allem, was keine UUID ist
+def _abschalten(gueltig: str) -> dict | None:
+    """Ein Werk (geprueft: UUID) in einem eigenen psql-Aufruf. -> Antwort der Funktion oder None (Werk unbekannt).
+    json.JSONDecodeError: die Funktion lief schon (festgeschrieben), nur ihre Antwort ist unlesbar."""
     sql = f"SET lock_timeout = '5s';\nSELECT marketing.video_hf_abschalten('{gueltig}'::uuid);\n"
     zeilen = [z.strip() for z in _db._run_psql(sql, None, streng=True).splitlines()]
     antwort = next((z for z in zeilen if z.startswith("{")), None)
     return json.loads(antwort) if antwort else None
+
+
+def _psql_fehler(e: Exception) -> str:
+    """Nur die ERROR-Zeile von psql (ab "ERROR:"), nie CONTEXT/LINE/DETAIL; volle ids gekuerzt.
+    Ohne ERROR-Zeile ein fester Satz."""
+    zeile = next((z for z in str(e).splitlines() if "ERROR:" in z), None)
+    if zeile is None:
+        return SATZ_PSQL_FEHLER
+    return _UUID.sub(lambda m: m.group(0)[:8], zeile[zeile.index("ERROR:"):])[:200]
 
 
 def _ausfuehren(werke: list[dict]) -> int:
@@ -96,13 +109,19 @@ def _ausfuehren(werke: list[dict]) -> int:
     for w in werke:
         kurz = _kurz(w.get("id"))
         try:
-            antwort = _abschalten(str(w.get("id")))
+            gueltig = str(uuid.UUID(str(w.get("id"))))
         except ValueError:
             print(f"  {kurz}  FEHLER: keine gueltige id")
             fehler += 1
             continue
+        try:
+            antwort = _abschalten(gueltig)
+        except json.JSONDecodeError:
+            print(f"  {kurz}  geaendert, Antwort unlesbar")
+            fehler += 1
+            continue
         except RuntimeError as e:
-            print(f"  {kurz}  FEHLER: {str(e).splitlines()[-1][:200] if str(e) else type(e).__name__}")
+            print(f"  {kurz}  FEHLER: {_psql_fehler(e)}")
             fehler += 1
             continue
         if antwort is None:

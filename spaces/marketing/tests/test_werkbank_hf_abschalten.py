@@ -23,6 +23,7 @@ from spaces.marketing.tests.test_migration_112 import (HILFEN_SQL, M096, M098, M
 W1 = "0123abcd-0000-4000-8000-000000000001"
 W2 = "4567ef01-0000-4000-8000-000000000002"
 K1 = "89abcdef-0000-4000-8000-000000000003"
+LOCK = "psql failed: psql:<stdin>:2: ERROR:  canceling statement due to lock timeout"
 
 LISTE = {
     "werke": [
@@ -47,7 +48,8 @@ class Attrappe:
         self.sql: list[str] = []
         self.liste = liste
         self.antworten = antworten or {}
-        self.fehler_fuer = set(fehler_fuer)
+        # id -> Fehlertext von _run_psql (eine Menge: der Lock-Timeout)
+        self.fehler_fuer = fehler_fuer if isinstance(fehler_fuer, dict) else {i: LOCK for i in fehler_fuer}
 
     def __call__(self, sql, container, streng=False):
         assert container is None and streng is True
@@ -56,8 +58,10 @@ class Attrappe:
         if m is None:
             return json.dumps(self.liste) + "\n"
         if m.group(1) in self.fehler_fuer:
-            raise RuntimeError("psql failed: ERROR:  canceling statement due to lock timeout")
+            raise RuntimeError(self.fehler_fuer[m.group(1)])
         antwort = self.antworten.get(m.group(1), {"szenen": 0, "clips": 0, "bestellt": 0})
+        if isinstance(antwort, str):                               # rohe Ausgabe, z. B. unlesbar
+            return "SET\n" + antwort + "\n"
         return "SET\n" + ("" if antwort is None else json.dumps(antwort)) + "\n"
 
 
@@ -125,6 +129,32 @@ def test_hf_ausfuehren_macht_nach_fehler_weiter(monkeypatch, capsys):
     assert len(a.sql) == 3                                         # das zweite Werk kam trotzdem dran
     aus = capsys.readouterr().out
     assert "lock timeout" in [z for z in aus.splitlines() if "0123abcd" in z][-1]
+
+
+def test_hf_ausfuehren_unlesbare_antwort_heisst_geaendert(monkeypatch, capsys):
+    """Die Funktion lief schon (eigene Transaktion, festgeschrieben): nie "keine gueltige id" melden."""
+    a = Attrappe(antworten={W1: "{kaputt"})
+    monkeypatch.setattr(_db, "_run_psql", a)
+    assert skript.main(["--ausfuehren"]) == 1
+    zeile = [z for z in capsys.readouterr().out.splitlines() if "0123abcd" in z][-1]
+    assert "geaendert, Antwort unlesbar" in zeile and "keine gueltige id" not in zeile
+    assert len(a.sql) == 3                                         # das zweite Werk kam trotzdem dran
+
+
+def test_hf_fehler_zeigt_nur_die_error_zeile(monkeypatch, capsys):
+    text = ("psql failed: psql:<stdin>:2: ERROR:  deadlock detected\n"
+            "DETAIL:  Process 1 waits for ShareLock on transaction 2.\n"
+            "CONTEXT:  SQL statement \"UPDATE marketing.video_szenen\" PL/pgSQL function "
+            "marketing.video_hf_abschalten(uuid) line 11\n"
+            f"LINE 1: SELECT marketing.video_hf_abschalten('{W1}'::uuid);")
+    a = Attrappe(fehler_fuer={W1: text, W2: f"psql failed: irgendwas ohne Kennzeichen {W2}"})
+    monkeypatch.setattr(_db, "_run_psql", a)
+    assert skript.main(["--ausfuehren"]) == 1
+    aus = capsys.readouterr().out
+    assert [z for z in aus.splitlines() if "0123abcd" in z][-1].endswith("FEHLER: ERROR:  deadlock detected")
+    assert W1 not in aus and W2 not in aus and "CONTEXT" not in aus and "LINE 1" not in aus and "DETAIL" not in aus
+    assert [z for z in aus.splitlines() if "4567ef01" in z][-1].endswith("FEHLER: " + skript.SATZ_PSQL_FEHLER)
+    assert "irgendwas" not in aus
 
 
 def test_hf_ausfuehren_unbekanntes_werk(monkeypatch, capsys):
