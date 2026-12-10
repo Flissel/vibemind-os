@@ -15,6 +15,8 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -38,7 +40,7 @@ UNTERBAU = HILFEN / "unterbau_112.sql"
 BASIS = "ebef1a99"
 
 KOPF = "-- RUNBOOK: nach 110 (unabhängig von 111). Idempotent, eine Transaktion. Danach verify_112 (in ROLLBACK)."
-REGEL = "-- 096, 098, 099 und 102 nie erneut einspielen ohne danach 112."
+REGEL = "-- 096, 098, 099, 101 und 102 nie erneut einspielen ohne danach 112."
 
 # Name -> Signatur (fuer REVOKE). Teil B traegt seine neuen Funktionen hier nach.
 NEU = {
@@ -51,6 +53,8 @@ NEU = {
     "video_szene_neu_mit_wunsch": "marketing.video_szene_neu_mit_wunsch(uuid, text)",
     "video_verbessern": "marketing.video_verbessern(uuid)",
     "video_ganz_neu": "marketing.video_ganz_neu(uuid, text)",
+    # Abschluss: Sales markiert den Versand, bevor etwas hinausgeht (einziger GRANT, an sales_app)
+    "sales_video_senden": "auftrag.sales_video_senden(uuid)",
 }
 # Ersetzte Funktionen behalten ihre Rechte: kein REVOKE, kein GRANT.
 ERSETZT = {
@@ -58,6 +62,10 @@ ERSETZT = {
     "video_fertig_setzen": "marketing.video_fertig_setzen",
     "_video_werk_json": "marketing._video_werk_json",
     "sales_stand_setzen": "auftrag.sales_stand_setzen",
+    # Abschluss: werkbank -> fertig nach dem Senden; offene Videos laufen nicht ab und werden spaeter noch vergeben
+    "stand_setzen": "auftrag.stand_setzen",
+    "ablaufen": "auftrag.ablaufen",
+    "_vergeben": "auftrag._vergeben",
 }
 
 
@@ -105,7 +113,7 @@ def test_regel_nennt_jede_migration_die_eine_ersetzte_funktion_schreibt():
         code = _ohne_kommentare(p.read_text(encoding="utf-8"))
         if any(re.search(rf"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+{re.escape(v)}\(", code) for v in ERSETZT.values()):
             schreiben.add(p.name[:3])
-    assert sorted(schreiben) == ["096", "098", "099", "102"]
+    assert sorted(schreiben) == ["096", "098", "099", "101", "102"]
     assert re.findall(r"\d{3}", REGEL.split("nie erneut")[0]) == sorted(schreiben)
 
 
@@ -121,7 +129,9 @@ def test_revoke_je_neuer_funktion():
     for sig in NEU.values():
         assert code.count(f"REVOKE ALL ON FUNCTION {sig} FROM PUBLIC;") == 1, sig
     assert len(re.findall(r"^REVOKE ALL ON FUNCTION ", code, flags=re.MULTILINE)) == len(NEU)
-    assert not re.search(r"\bGRANT\b", code)
+    # einziger GRANT: der Versanddienst von Sales markiert den Versand (sales_app darf sonst nur die sales_*-Huellen)
+    assert re.findall(r"\bGRANT\b[^;]*;", code) == [
+        "GRANT EXECUTE ON FUNCTION auftrag.sales_video_senden(uuid) TO sales_app;"]
     for voll in ERSETZT.values():
         assert not re.search(rf"(REVOKE|ALTER\s+FUNCTION)[^;]*{re.escape(voll)}\(", code), voll
 
@@ -199,7 +209,7 @@ def test_sales_stand_setzen_ist_098_plus_rueckweg_nur_ungesendet():
     neu = _definition(_sql(), "auftrag.sales_stand_setzen")
     ersetzungen = (
         ("            ('wartet_freigabe', 'erzeugt')))) THEN\n",
-         "            ('wartet_freigabe', 'erzeugt'), ('erzeugt', 'werkbank')))) THEN\n"),
+         "            ('wartet_freigabe', 'erzeugt'), ('erzeugt', 'werkbank'), ('werkbank', 'fertig')))) THEN\n"),
         ("    RETURN auftrag.stand_setzen(p_id, p_von_stand, p_nach_stand, p_fehler);\n",
          "    -- schon gesendet (wie marketing._video_gesendet): das Video ist zu, kein Rueckweg in die Werkbank\n"
          "    IF v_art = 'video' AND p_von_stand = 'erzeugt' AND p_nach_stand = 'werkbank'\n"
@@ -213,6 +223,78 @@ def test_sales_stand_setzen_ist_098_plus_rueckweg_nur_ungesendet():
         assert erwartet.count(vorher) == 1, vorher
         erwartet = erwartet.replace(vorher, nachher)
     assert neu == erwartet
+
+
+def _wie_vorlage(alt: str, neu: str, ersetzungen) -> None:
+    erwartet = alt
+    for vorher, nachher in ersetzungen:
+        assert erwartet.count(vorher) == 1, vorher
+        erwartet = erwartet.replace(vorher, nachher)
+    assert neu == erwartet
+
+
+def test_stand_setzen_ist_098_plus_werkbank_fertig_nur_gesendet():
+    """F1c: ging ein Entwurf hinaus, waehrend das Video wieder in der Werkbank lag, schliesst Sales den Auftrag mit
+    werkbank -> fertig ab. Nur fuer Videos (Werkbank-Paare gelten nur fuer art video) und nur mit ergebnis.gesendet."""
+    _wie_vorlage(_definition(M098.read_text(encoding="utf-8"), "auftrag.stand_setzen"),
+                 _definition(_sql(), "auftrag.stand_setzen"), (
+        ("            ('wartet_freigabe', 'erzeugt'))) THEN\n",
+         "            ('wartet_freigabe', 'erzeugt'), ('werkbank', 'fertig'))) THEN\n"),
+        ("                              AND (p_von_stand, p_nach_stand) <> ('wartet_freigabe', 'erzeugt')));\n",
+         "                              AND (p_von_stand, p_nach_stand) <> ('wartet_freigabe', 'erzeugt')))\n"
+         "       AND ((p_von_stand, p_nach_stand) <> ('werkbank', 'fertig') OR ergebnis->>'gesendet' = 'true');\n"),
+    ))
+
+
+def test_ablaufen_ist_096_ohne_offene_videos():
+    """F2: ein offener Video-Auftrag wartet auf den Arbeiter, auch wenn der lange aus ist; in_arbeit laeuft ab wie
+    bisher."""
+    _wie_vorlage(_definition(M096.read_text(encoding="utf-8"), "auftrag.ablaufen"),
+                 _definition(_sql(), "auftrag.ablaufen"), (
+        ("     WHERE stand IN ('offen', 'in_arbeit') AND frist_bis < now();\n",
+         "     WHERE (stand = 'in_arbeit' OR (stand = 'offen' AND art <> 'video')) AND frist_bis < now();\n"),
+    ))
+
+
+def test_vergeben_ist_101_plus_spaete_videos():
+    """F2: ein offener Video-Auftrag nach Fristende wird noch vergeben, und seine Frist beginnt beim Vergeben neu
+    (sonst liefe er in_arbeit sofort ab)."""
+    _wie_vorlage(_definition(M101.read_text(encoding="utf-8"), "auftrag._vergeben"),
+                 _definition(_sql(), "auftrag._vergeben"), (
+        ("         WHERE an = p_an AND von <> 'brain' AND frist_bis > now() AND (art = 'video') = p_video\n",
+         "         WHERE an = p_an AND von <> 'brain' AND (art = 'video') = p_video\n"
+         "           AND (frist_bis > now() OR (p_video AND stand = 'offen'))\n"),
+        ("           SET stand = 'in_arbeit', versuche = versuche + 1, vergeben_bis = now() + p_lease,\n",
+         "           SET stand = 'in_arbeit', versuche = versuche + 1, vergeben_bis = now() + p_lease,\n"
+         "               frist_bis = CASE WHEN p_video AND stand = 'offen'\n"
+         "                                THEN greatest(frist_bis, now() + interval '120 minutes') ELSE frist_bis END,\n"),
+    ))
+
+
+def test_video_senden_sperrt_den_auftrag_und_markiert():
+    r = _einzeilig(_ohne_kommentare(_definition(_sql(), "auftrag.sales_video_senden")))
+    assert r.startswith("CREATE OR REPLACE FUNCTION auftrag.sales_video_senden(p_id uuid) RETURNS boolean "
+                        "LANGUAGE plpgsql SECURITY DEFINER SET search_path = auftrag, pg_temp AS $$")
+    sperre = r.index("FROM auftrag.auftraege WHERE id = p_id AND von = 'sales' AND art = 'video' FOR UPDATE;")
+    assert sperre < r.index("IF v_a.stand <> 'wartet_freigabe' THEN RETURN false; END IF;") \
+        < r.index("auftrag.ergebnis_mischen(p_id, '{\"gesendet\": true}'::jsonb)")
+
+
+def test_aenderungen_sperren_den_auftrag_vor_der_gesendet_pruefung():
+    """F1b: neu_mit_wunsch und ganz_neu sperren die Auftragszeile (wie sales_video_senden), bevor sie gesendet
+    pruefen. Ein gleichzeitiger Versand wartet so oder wird gesehen; Verbessern sagt dann ok false."""
+    for name, stand, gesendet in (
+            ("marketing.video_szene_neu_mit_wunsch",
+             "SELECT stand INTO v_stand FROM auftrag.auftraege WHERE id = v_s.auftrag AND art = 'video' FOR UPDATE;",
+             "marketing._video_gesendet(v_s.auftrag)"),
+            ("marketing.video_ganz_neu",
+             "SELECT stand INTO v_stand FROM auftrag.auftraege WHERE id = p_auftrag AND art = 'video' FOR UPDATE;",
+             "marketing._video_gesendet(p_auftrag)")):
+        r = _einzeilig(_ohne_kommentare(_definition(_sql(), name)))
+        assert r.index(stand) < r.index(gesendet), name
+    r = _einzeilig(_ohne_kommentare(_definition(_sql(), "marketing.video_verbessern")))
+    assert r.index("IF v_n = 0 AND marketing._video_gesendet(p_auftrag) THEN RETURN jsonb_build_object('ok', false); "
+                   "END IF;") < r.index("RAISE EXCEPTION '112: Szene %")
 
 
 def test_gesendet_liest_fertig_oder_ergebnis():
@@ -329,7 +411,7 @@ def test_verify_112_in_rollback_tauglich():
     code = _ohne_kommentare(v).upper()
     assert "COMMIT" not in code and "ROLLBACK" not in code and "VACUUM" not in code
     assert v.rstrip().endswith("RAISE NOTICE 'verify_112 ok';\nEND $$;")
-    for n in range(1, 15):
+    for n in range(1, 18):
         assert f"'112.{n}:" in v, n
     for name in (*NEU, "video_entscheiden", "video_fertig_setzen", "sales_stand_setzen"):
         assert f".{name}(" in v, name
@@ -1088,3 +1170,196 @@ def test_sales_rueckweg_nicht_nach_dem_senden(pg):
           + f"SELECT auftrag.ergebnis_mischen({a}, '{{\"gesendet\": false}}');\n"
           + _pruefe(f"auftrag.sales_stand_setzen({a}, 'erzeugt', 'werkbank')", "ungesendet gesperrt"),
           "rueckweg_gesendet")
+
+
+# --- Abschluss: Versand gegen Verbessern, werkbank -> fertig, offene Videos (live) ----------------------------------
+
+def _bis_wartet(a: str) -> str:
+    """Werk durch alle Szenen, Video melden, an Sales, Sales legt Entwuerfe an (wartet_freigabe)."""
+    return (f"SELECT pg_temp.fertig112({a});\n"
+            f"SELECT marketing.video_fertig_setzen({a}, '{{\"datei\":\"f1.mp4\"}}');\n"
+            + _pruefe(f"marketing.video_an_sales({a}, 1)", "an_sales")
+            + _pruefe(f"auftrag.sales_stand_setzen({a}, 'erzeugt', 'wartet_freigabe')", "wartet_freigabe"))
+
+
+@_OHNE_PG
+def test_video_senden_markiert_nur_in_wartet_freigabe(pg):
+    """F1a/b: Sales markiert den Versand (gesendet = true), bevor etwas hinausgeht, und nur in wartet_freigabe. Danach
+    sperrt Marketing Verbessern, eine neu geschriebene Szene und Ganz neu. Steht das Video wieder in der Werkbank,
+    darf Sales nicht senden, und nichts aendert sich."""
+    a, b = _a("w"), _a("b")
+    _lauf(pg, _werk("w", "t112y") + _werk("b", "t112y") + _bis_wartet(a) + _bis_wartet(b)
+          + f"SELECT marketing.video_szene_wunsch_entwurf({_sz('w', 1)}, 'Eins kuerzer');\n"
+          + _pruefe(f"auftrag.sales_video_senden({a})", "wartet_freigabe abgelehnt")
+          + _pruefe(f"(SELECT ergebnis->'gesendet' FROM auftrag.auftraege WHERE id = {a}) = 'true'::jsonb",
+                    "nicht markiert")
+          + _pruefe(f"auftrag.sales_video_senden({a})", "zweiter Entwurf abgelehnt")
+          + _pruefe(f"marketing.video_verbessern({a}) = '{{\"ok\": false}}'::jsonb", "Verbessern nach dem Markieren")
+          + _pruefe(f"NOT marketing.video_szene_neu_mit_wunsch({_sz('w', 2)}, 'x')", "Szene nach dem Markieren")
+          + _pruefe(f"NOT marketing.video_ganz_neu({a}, 'x')", "Ganz neu nach dem Markieren")
+          + _pruefe(f"(SELECT stand FROM auftrag.auftraege WHERE id = {a}) = 'wartet_freigabe'", "Stand veraendert")
+          # umgekehrt: Marketing war zuerst (Szene neu geschrieben, Auftrag werkbank) -> Sales sendet nicht
+          + _pruefe(f"marketing.video_szene_neu_mit_wunsch({_sz('b', 1)}, 'Kuerzer')", "Szene abgelehnt")
+          + _pruefe(f"(SELECT stand FROM auftrag.auftraege WHERE id = {b}) = 'werkbank'", "nicht werkbank")
+          + _pruefe(f"auftrag.sales_video_senden({b}) IS FALSE", "Senden aus werkbank")
+          + _pruefe(f"(SELECT ergebnis ? 'gesendet' FROM auftrag.auftraege WHERE id = {b}) IS FALSE",
+                    "werkbank markiert")
+          + f"UPDATE auftrag.auftraege SET stand = 'erzeugt' WHERE id = {b};\n"
+          + _pruefe(f"auftrag.sales_video_senden({b}) IS FALSE", "Senden aus erzeugt")
+          # kein Video-Auftrag von Sales: NULL (Reel, fremder Absender, unbekannt)
+          + "CREATE TEMP TABLE r112 AS SELECT auftrag.anlegen('sales', 'marketing', 't112z', 'probe', 'reel', "
+          + "'{}') AS r;\n"
+          + "UPDATE auftrag.auftraege SET stand = 'wartet_freigabe' WHERE id = (SELECT r FROM r112);\n"
+          + _pruefe("auftrag.sales_video_senden((SELECT r FROM r112)) IS NULL", "Reel")
+          + _pruefe("(SELECT ergebnis FROM auftrag.auftraege WHERE id = (SELECT r FROM r112)) = '{}'::jsonb",
+                    "Reel markiert")
+          + f"UPDATE auftrag.auftraege SET von = 'rowboat', stand = 'wartet_freigabe' WHERE id = {b};\n"
+          + _pruefe(f"auftrag.sales_video_senden({b}) IS NULL", "fremder Absender")
+          + _pruefe("auftrag.sales_video_senden(gen_random_uuid()) IS NULL", "unbekannt"), "senden")
+
+
+@_OHNE_PG
+def test_werkbank_fertig_nur_nach_dem_senden(pg):
+    """F1c: lag das Video wieder in der Werkbank, als ein Entwurf hinausging, schliesst Sales den Auftrag mit
+    werkbank -> fertig ab. Ohne ergebnis.gesendet nicht, und nie fuer ein Reel."""
+    a = _a("w")
+    _lauf(pg, _werk("w", "t112z") + _bis_wartet(a)
+          + _pruefe(f"marketing.video_szene_neu_mit_wunsch({_sz('w', 1)}, 'Kuerzer')", "Szene abgelehnt")
+          + _pruefe(f"NOT auftrag.sales_stand_setzen({a}, 'werkbank', 'fertig')", "fertig ohne gesendet")
+          + _pruefe(f"NOT auftrag.stand_setzen({a}, 'werkbank', 'fertig')", "Kern: fertig ohne gesendet")
+          + _pruefe(f"(SELECT stand FROM auftrag.auftraege WHERE id = {a}) = 'werkbank'", "Stand veraendert")
+          + f"SELECT auftrag.ergebnis_mischen({a}, '{{\"gesendet\": true}}');\n"
+          + _pruefe(f"auftrag.sales_stand_setzen({a}, 'werkbank', 'fertig')", "fertig abgelehnt")
+          + _pruefe(f"(SELECT stand || ':' || (verlauf[array_upper(verlauf, 1)]->>'stand') FROM auftrag.auftraege "
+                    f"WHERE id = {a}) = 'fertig:fertig'", "nicht fertig")
+          + _pruefe(f"marketing._video_gesendet({a})", "fertig nicht gesperrt")
+          + "CREATE TEMP TABLE r112 AS SELECT auftrag.anlegen('sales', 'marketing', 't112z', 'probe', 'reel', "
+          + "'{\"gesendet\": true}') AS r;\n"
+          + "UPDATE auftrag.auftraege SET stand = 'werkbank', ergebnis = '{\"gesendet\": true}' "
+          + "WHERE id = (SELECT r FROM r112);\n"
+          + _pruefe("NOT auftrag.sales_stand_setzen((SELECT r FROM r112), 'werkbank', 'fertig')", "Reel fertig"),
+          "werkbank_fertig")
+
+
+@_OHNE_PG
+def test_offene_videos_laufen_nicht_ab_und_werden_spaeter_vergeben(pg):
+    """F2: ablaufen laesst einen offenen Video-Auftrag stehen (der Arbeiter war aus), Reels und Auftraege in
+    in_arbeit laufen ab wie bisher. Holt der Arbeiter ihn spaeter, beginnt die Frist neu."""
+    _lauf(pg, "CREATE TEMP TABLE f112 (name text PRIMARY KEY, a uuid);\n"
+          + "INSERT INTO f112 SELECT 'vo', auftrag.anlegen('sales', 'marketing', 't112f', 'probe', 'video', '{}');\n"
+          + "INSERT INTO f112 SELECT 'vi', auftrag.anlegen('sales', 'marketing', 't112f', 'probe', 'video', '{}');\n"
+          + "INSERT INTO f112 SELECT 'ro', auftrag.anlegen('sales', 'marketing', 't112f', 'probe', 'reel', '{}');\n"
+          + "UPDATE auftrag.auftraege SET frist_bis = now() - interval '1 day', "
+          + "angelegt = now() - interval '1 day' WHERE id IN (SELECT a FROM f112);\n"
+          + "UPDATE auftrag.auftraege SET stand = 'in_arbeit', vergeben_bis = now() + interval '10 min' "
+          + "WHERE id = (SELECT a FROM f112 WHERE name = 'vi');\n"
+          + _pruefe("auftrag.ablaufen() >= 2", "nichts abgelaufen")
+          + _pruefe("(SELECT string_agg(f.name || ':' || x.stand, ',' ORDER BY f.name) FROM f112 f "
+                    "JOIN auftrag.auftraege x ON x.id = f.a) = 'ro:abgelaufen,vi:abgelaufen,vo:offen'",
+                    "falsch abgelaufen")
+          + "CREATE TEMP TABLE n112 AS SELECT auftrag.video_naechster(interval '10 min') AS j;\n"
+          + _pruefe("(SELECT (j->>'id')::uuid FROM n112) = (SELECT a FROM f112 WHERE name = 'vo')",
+                    "spaetes Video nicht vergeben")
+          + _pruefe("(SELECT stand = 'in_arbeit' AND frist_bis > now() + interval '119 minutes' "
+                    "FROM auftrag.auftraege WHERE id = (SELECT a FROM f112 WHERE name = 'vo'))", "Frist nicht neu")
+          + "SELECT auftrag.ablaufen();\n"
+          + _pruefe("(SELECT stand FROM auftrag.auftraege WHERE id = (SELECT a FROM f112 WHERE name = 'vo')) "
+                    "= 'in_arbeit'", "gleich wieder abgelaufen")
+          # ein Reel nach Fristende vergibt naechster weiter nicht
+          + "INSERT INTO f112 SELECT 'r2', auftrag.anlegen('sales', 'marketing', 't112f', 'probe', 'reel', '{}');\n"
+          + "UPDATE auftrag.auftraege SET frist_bis = now() - interval '1 min' "
+          + "WHERE id = (SELECT a FROM f112 WHERE name = 'r2');\n"
+          + _pruefe("auftrag.naechster('marketing', interval '10 min') IS NULL", "spaetes Reel vergeben"),
+          "ablaufen")
+
+
+def _ausgabe_wert(aus: str, schluessel: str) -> str:
+    treffer = re.findall(rf"{schluessel}=(\S+)", aus)
+    assert treffer, aus
+    return treffer[-1]
+
+
+def _wettlauf(pg, laden: str, erst: str, dann: str, vorher: str = "") -> tuple[str, str, str, float]:
+    """Echter Wettlauf zweier Sitzungen: Probe-Auftrag bis wartet_freigabe (festgeschrieben, Tabelle wl112; am Ende
+    wieder geloescht). Sitzung 1 fuehrt `erst` aus und haelt ihre Transaktion 3 s offen; waehrenddessen fuehrt
+    Sitzung 2 `dann` aus. `vorher` laeuft mit im Aufbau. Alle sehen die Auftrags-id als (SELECT a FROM wl112).
+    -> (Ausgabe 1, Ausgabe 2, Endstand 'stand:gesendet', Wartezeit von Sitzung 2 in s)."""
+    pg.ausfuehren("BEGIN;\n" + HILFEN_SQL + "CREATE TABLE wl112 (a uuid);\n"
+                  f"INSERT INTO wl112 SELECT pg_temp.werk112('{laden}', 2);\n"
+                  + _bis_wartet("(SELECT a FROM wl112)") + vorher + "COMMIT;\n")
+    try:
+        aus: dict[str, str] = {}
+        erste = threading.Thread(target=lambda: aus.update(
+            erst=pg.ausfuehren("BEGIN;\n" + erst + "SELECT pg_sleep(3);\nCOMMIT;\n")))
+        erste.start()
+        frist = time.monotonic() + 30
+        while "schlaeft=1" not in pg.ausfuehren(
+                "SELECT 'schlaeft=' || count(*) FROM pg_stat_activity "
+                "WHERE query LIKE 'SELECT pg_sleep(3)%' AND pid <> pg_backend_pid();"):
+            assert erste.is_alive() and time.monotonic() < frist, aus
+            time.sleep(0.05)
+        start = time.monotonic()
+        aus["dann"] = pg.ausfuehren("BEGIN;\n" + dann + "COMMIT;\n")
+        gewartet = time.monotonic() - start
+        erste.join(60)
+        ende = pg.ausfuehren("SELECT 'ende=' || stand || ':' || coalesce(ergebnis->>'gesendet', '-') "
+                             "FROM auftrag.auftraege WHERE id = (SELECT a FROM wl112);")
+        return aus["erst"], aus["dann"], _ausgabe_wert(ende, "ende"), gewartet
+    finally:
+        pg.ausfuehren("DELETE FROM marketing.video_vorschlaege WHERE auftrag IN (SELECT a FROM wl112);\n"
+                      "DELETE FROM marketing.video_hf_clips WHERE auftrag IN (SELECT a FROM wl112);\n"
+                      "DELETE FROM marketing.video_szenen WHERE auftrag IN (SELECT a FROM wl112);\n"
+                      "DELETE FROM marketing.video_werke WHERE auftrag IN (SELECT a FROM wl112);\n"
+                      "DELETE FROM auftrag.auftraege WHERE id IN (SELECT a FROM wl112);\n"
+                      "DROP TABLE wl112;\n")
+
+
+_SZENE_1 = "(SELECT id FROM marketing.video_szenen WHERE auftrag = (SELECT a FROM wl112) AND nr = 1)"
+
+
+@_OHNE_PG
+def test_wettlauf_versand_zuerst_dann_verbessern(pg):
+    """F1: Sales markiert den Versand und haelt die Zeile, gleichzeitig schreibt Marketing eine fertige Szene neu
+    (Verbessern). Marketing wartet, sieht danach gesendet und aendert nichts: der Auftrag bleibt wartet_freigabe."""
+    erst, dann, ende, gewartet = _wettlauf(
+        pg, "t112w",
+        "DO $$ BEGIN RAISE NOTICE 'senden=%', auftrag.sales_video_senden((SELECT a FROM wl112)); END $$;\n",
+        f"DO $$ BEGIN RAISE NOTICE 'neu=%', marketing.video_szene_neu_mit_wunsch({_SZENE_1}, 'Kuerzer'); END $$;\n")
+    assert _ausgabe_wert(erst, "senden") == "t"
+    assert _ausgabe_wert(dann, "neu") == "f"
+    assert ende == "wartet_freigabe:true"
+    assert gewartet > 0.5
+
+
+@_OHNE_PG
+def test_wettlauf_verbessern_zuerst_dann_versand(pg):
+    """F1 umgekehrt: Marketing schreibt eine fertige Szene neu (Auftrag -> werkbank) und haelt die Zeile, gleichzeitig
+    will Sales senden. Sales wartet, sieht danach werkbank und sendet nicht."""
+    erst, dann, ende, gewartet = _wettlauf(
+        pg, "t112x",
+        f"DO $$ BEGIN RAISE NOTICE 'neu=%', marketing.video_szene_neu_mit_wunsch({_SZENE_1}, 'Kuerzer'); END $$;\n",
+        "DO $$ BEGIN RAISE NOTICE 'senden=%', "
+        "coalesce(auftrag.sales_video_senden((SELECT a FROM wl112))::text, 'null'); END $$;\n")
+    assert _ausgabe_wert(erst, "neu") == "t"
+    assert _ausgabe_wert(dann, "senden") == "false"
+    assert ende == "werkbank:-"
+    assert gewartet > 0.5
+
+
+@_OHNE_PG
+def test_wettlauf_versand_zuerst_dann_verbessern_mit_entwurf(pg):
+    """Wie oben, aber ueber "Verbessern" mit gespeichertem Wunsch: Marketing bekommt ok false (kein Abbruch), der
+    Wunsch-Entwurf bleibt stehen, der Auftrag bleibt wartet_freigabe."""
+    erst, dann, ende, gewartet = _wettlauf(
+        pg, "t112v",
+        "DO $$ BEGIN RAISE NOTICE 'senden=%', auftrag.sales_video_senden((SELECT a FROM wl112)); END $$;\n",
+        "DO $$ BEGIN RAISE NOTICE 'verbessern=%', "
+        "replace(marketing.video_verbessern((SELECT a FROM wl112))::text, ' ', ''); END $$;\n"
+        "DO $$ BEGIN RAISE NOTICE 'entwurf=%', (SELECT wunsch_entwurf FROM marketing.video_szenen "
+        f"WHERE id = {_SZENE_1}); END $$;\n",
+        vorher=f"SELECT marketing.video_szene_wunsch_entwurf({_SZENE_1}, 'Kuerzer');\n")
+    assert _ausgabe_wert(erst, "senden") == "t"
+    assert _ausgabe_wert(dann, "verbessern") == '{"ok":false}'
+    assert _ausgabe_wert(dann, "entwurf") == "Kuerzer"
+    assert ende == "wartet_freigabe:true"
+    assert gewartet > 0.5

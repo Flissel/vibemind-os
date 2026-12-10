@@ -1,10 +1,11 @@
 -- verify_112: Werkbank im Selbstlauf (112). LAEUFT NUR in der zurueckgerollten migration_probe (112 + verify_112):
 -- die Bloecke legen Probe-Auftraege an - nie gegen die echte Datenbank ausfuehren. Fremde Zeilen werden nicht
--- angefasst: die Probe-Auftraege werden direkt auf in_arbeit gesetzt (nicht ueber video_naechster). Laeden p112a..p112e
+-- angefasst: die Probe-Auftraege werden direkt auf in_arbeit gesetzt (nicht ueber video_naechster). Laeden p112a..p112f
 -- (Tagesgrenze 2 Videos je Laden; die Grenze von 20 je Absender zaehlt die echten Auftraege von heute mit).
 -- o1 = Hauptweg (Gliederung bis an Sales und zurueck), o2 = Grenzen von video_selbst_entscheiden, r1 = Reel.
 -- Teil B: o3 = Wunsch-Entwurf und neu_mit_wunsch in geplant/text_wartet, o4 = Rueckweg von erzeugt und Verbessern,
 -- o5 = Ganz neu.
+-- Abschluss: o6 = Sales markiert den Versand, o7 = Versand verweigert in der Werkbank, dann werkbank -> fertig.
 -- Kein eigenes BEGIN/COMMIT: die Probe laeuft in der umschliessenden Transaktion (die Temp-Tabelle t112 und die
 -- pg_temp-Hilfen gehen mit dem ROLLBACK).
 -- Teil B haengt seine Bloecke (112.9 ...) vor dem Schluss an.
@@ -462,7 +463,97 @@ BEGIN
     RAISE EXCEPTION '112.14: Wunsch nicht genau einmal in der Historie'; END IF;
 END $$;
 
+-- ===== Abschluss =====
+
+-- Hilfe: Probe-Auftrag durch alle Szenen, Video melden, an Sales, Sales legt Entwuerfe an (wartet_freigabe)
+CREATE FUNCTION pg_temp.v112_wartet(p_laden text) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE a uuid; s record; k text; n jsonb;
+BEGIN
+  a := pg_temp.v112_werk(p_laden, 2);
+  PERFORM marketing.video_entscheiden(pg_temp.v112_k(a), 'passt', 'selbst');
+  FOR s IN SELECT id FROM marketing.video_szenen WHERE auftrag = a ORDER BY nr LOOP
+    k := marketing.video_szene_text_setzen(s.id, '{"sprechtext":"Probetext","bildart":"slide"}');
+    PERFORM marketing.video_entscheiden(k, 'passt', 'selbst');
+    n := marketing.video_szene_nehmen(a, interval '20 min');
+    k := marketing.video_szene_clip_setzen(s.id, (n->>'variante')::int, 'probe.mp4', 5, 'standard', 'chatterbox');
+    PERFORM marketing.video_entscheiden(k, 'passt', 'selbst');
+  END LOOP;
+  IF NOT marketing.video_fertig_setzen(a, '{"datei":"wb-0123abcd-video-f1.mp4"}')
+     OR NOT marketing.video_an_sales(a, 1)
+     OR NOT auftrag.sales_stand_setzen(a, 'erzeugt', 'wartet_freigabe') THEN
+    RAISE EXCEPTION 'verify_112: Probe-Auftrag nicht bis wartet_freigabe'; END IF;
+  RETURN a;
+END $$;
+
+-- 112.15: sales_video_senden (Recht nur fuer sales_app): in wartet_freigabe true und gesendet = true, danach sperrt
+-- Marketing Verbessern und eine neu geschriebene Szene; steht das Video wieder in der Werkbank, false und nichts
+-- aendert sich; kein Video-Auftrag von Sales: NULL
+DO $$ DECLARE a uuid; b uuid; BEGIN
+  IF to_regprocedure('auftrag.sales_video_senden(uuid)') IS NULL THEN
+    RAISE EXCEPTION '112.15: Funktion fehlt'; END IF;
+  IF has_function_privilege('public', 'auftrag.sales_video_senden(uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('sales_app', 'auftrag.sales_video_senden(uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION '112.15: Rechte falsch'; END IF;
+  a := pg_temp.v112_wartet('p112f');
+  INSERT INTO t112 VALUES ('o6', a);
+  PERFORM marketing.video_szene_wunsch_entwurf(pg_temp.v112_s(a, 1), 'Eins kuerzer');
+  IF auftrag.sales_video_senden(a) IS NOT TRUE THEN RAISE EXCEPTION '112.15: wartet_freigabe abgelehnt'; END IF;
+  IF (SELECT ergebnis->'gesendet' FROM auftrag.auftraege WHERE id = a) IS DISTINCT FROM 'true'::jsonb THEN
+    RAISE EXCEPTION '112.15: nicht markiert'; END IF;
+  IF marketing.video_verbessern(a) IS DISTINCT FROM '{"ok": false}'::jsonb
+     OR marketing.video_szene_neu_mit_wunsch(pg_temp.v112_s(a, 2), 'x') THEN
+    RAISE EXCEPTION '112.15: Marketing nach dem Markieren nicht gesperrt'; END IF;
+  IF (SELECT stand FROM auftrag.auftraege WHERE id = a) IS DISTINCT FROM 'wartet_freigabe' THEN
+    RAISE EXCEPTION '112.15: Stand veraendert'; END IF;
+  b := pg_temp.v112_wartet('p112f');
+  INSERT INTO t112 VALUES ('o7', b);
+  IF NOT marketing.video_szene_neu_mit_wunsch(pg_temp.v112_s(b, 1), 'Ruhiger') THEN
+    RAISE EXCEPTION '112.15: o7 Szene abgelehnt'; END IF;
+  IF auftrag.sales_video_senden(b) IS NOT FALSE THEN RAISE EXCEPTION '112.15: Senden aus werkbank'; END IF;
+  IF (SELECT stand || ':' || (ergebnis ? 'gesendet') FROM auftrag.auftraege WHERE id = b)
+     IS DISTINCT FROM 'werkbank:false' THEN
+    RAISE EXCEPTION '112.15: abgelehntes Senden hat etwas geaendert'; END IF;
+  IF auftrag.sales_video_senden((SELECT t112.v FROM t112 WHERE t112.k = 'r1')) IS NOT NULL
+     OR auftrag.sales_video_senden(gen_random_uuid()) IS NOT NULL THEN
+    RAISE EXCEPTION '112.15: Reel oder unbekannt nicht NULL'; END IF;
+END $$;
+
+-- 112.16: werkbank -> fertig nur mit ergebnis.gesendet (ein Entwurf ging hinaus, waehrend das Video in der Werkbank
+-- lag); Reel nie
+DO $$ DECLARE b uuid := (SELECT t112.v FROM t112 WHERE t112.k = 'o7'); BEGIN
+  IF auftrag.sales_stand_setzen(b, 'werkbank', 'fertig') OR auftrag.stand_setzen(b, 'werkbank', 'fertig') THEN
+    RAISE EXCEPTION '112.16: fertig ohne gesendet'; END IF;
+  PERFORM auftrag.ergebnis_mischen(b, '{"gesendet": true}');
+  IF NOT auftrag.sales_stand_setzen(b, 'werkbank', 'fertig') THEN RAISE EXCEPTION '112.16: fertig abgelehnt'; END IF;
+  IF (SELECT stand FROM auftrag.auftraege WHERE id = b) IS DISTINCT FROM 'fertig' THEN
+    RAISE EXCEPTION '112.16: nicht fertig'; END IF;
+  UPDATE auftrag.auftraege SET stand = 'werkbank', ergebnis = ergebnis || '{"gesendet": true}'
+   WHERE id = (SELECT t112.v FROM t112 WHERE t112.k = 'r1');
+  IF auftrag.sales_stand_setzen((SELECT t112.v FROM t112 WHERE t112.k = 'r1'), 'werkbank', 'fertig') THEN
+    RAISE EXCEPTION '112.16: Reel fertig'; END IF;
+END $$;
+
+-- 112.17: offene Video-Auftraege laufen nicht ab und werden nach Fristende noch vergeben (mit neuer Frist); die
+-- Aenderungen sperren den Auftrag vor der Pruefung auf gesendet. Nur am Text der Funktionen geprueft: ablaufen und
+-- video_naechster fassen fremde Zeilen an.
+DO $$ BEGIN
+  IF pg_get_functiondef('auftrag.ablaufen()'::regprocedure)
+       NOT LIKE '%(stand = ''in_arbeit'' OR (stand = ''offen'' AND art <> ''video'')) AND frist_bis < now()%' THEN
+    RAISE EXCEPTION '112.17: ablaufen laesst offene Videos nicht stehen'; END IF;
+  IF pg_get_functiondef('auftrag._vergeben(text,boolean,interval)'::regprocedure)
+       NOT LIKE '%(frist_bis > now() OR (p_video AND stand = ''offen''))%'
+     OR pg_get_functiondef('auftrag._vergeben(text,boolean,interval)'::regprocedure)
+       NOT LIKE '%greatest(frist_bis, now() + interval ''120 minutes'')%' THEN
+    RAISE EXCEPTION '112.17: _vergeben gibt spaete Videos nicht heraus'; END IF;
+  IF pg_get_functiondef('marketing.video_szene_neu_mit_wunsch(uuid,text)'::regprocedure)
+       NOT LIKE '%WHERE id = v_s.auftrag AND art = ''video'' FOR UPDATE;%'
+     OR pg_get_functiondef('marketing.video_ganz_neu(uuid,text)'::regprocedure)
+       NOT LIKE '%WHERE id = p_auftrag AND art = ''video'' FOR UPDATE;%' THEN
+    RAISE EXCEPTION '112.17: Aenderung sperrt den Auftrag nicht'; END IF;
+END $$;
+
 -- Schluss
+DROP FUNCTION pg_temp.v112_wartet(text);
 DROP FUNCTION pg_temp.v112_werk(text, int);
 DROP FUNCTION pg_temp.v112_k(uuid);
 DROP FUNCTION pg_temp.v112_s(uuid, int);

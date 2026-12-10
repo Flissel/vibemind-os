@@ -1,5 +1,5 @@
 -- RUNBOOK: nach 110 (unabhängig von 111). Idempotent, eine Transaktion. Danach verify_112 (in ROLLBACK).
--- 096, 098, 099 und 102 nie erneut einspielen ohne danach 112.
+-- 096, 098, 099, 101 und 102 nie erneut einspielen ohne danach 112.
 -- 112: Video-Werkbank im Selbstlauf (Spec docs/superpowers/specs/2026-12-10-werkbank-selbstlauf-design.md, 5.2/5.3).
 -- Teil A:
 --   * video_entscheiden kennt den Weg 'selbst' (der Arbeiter sagt passt; Endstand wie bei 'rowboat'). Szenen aus
@@ -16,8 +16,14 @@
 --   * video_verbessern: alle Entwuerfe auf einmal anwenden (atomar), danach beginnt eine neue Fassung.
 --   * video_ganz_neu: alte Szenen sichern und loeschen, die Gliederung mit Wunsch zurueck auf geplant.
 --   * Nach dem Senden ist das Video zu: alle vier lehnen ab, Sales darf nicht mehr erzeugt -> werkbank.
--- Die Marketing-API verbindet als supabase_admin; kein Grant an sales_app, anon, authenticated. Ersetzte Funktionen
--- behalten beim CREATE OR REPLACE ihre Rechte.
+-- Abschluss (letzte Pruefung):
+--   * sales_video_senden: Sales markiert den Versand (gesendet = true), bevor ein Entwurf hinausgeht, und nur in
+--     wartet_freigabe. Die Zeilensperre ordnet das gegen neu_mit_wunsch und ganz_neu (die sperren dieselbe Zeile).
+--   * Ging trotzdem ein Entwurf hinaus, waehrend das Video in der Werkbank lag: Sales setzt werkbank -> fertig.
+--   * ablaufen laesst offene Video-Auftraege stehen; _vergeben gibt sie auch nach Fristende noch heraus, mit neuer
+--     Frist ab dem Vergeben.
+-- Die Marketing-API verbindet als supabase_admin; kein Grant an anon, authenticated. Einziger Grant an sales_app:
+-- sales_video_senden. Ersetzte Funktionen behalten beim CREATE OR REPLACE ihre Rechte.
 BEGIN;
 -- Ein Sperrwunsch auf der echten Tabelle bricht nach 5 Sekunden ab, statt den Betrieb warten zu lassen.
 SET LOCAL lock_timeout = '5s';
@@ -259,8 +265,9 @@ $$;
 
 -- Wie 098 (nur eigene Zeilen, von = sales; fuer art video nur die Uebergaenge, die Sales braucht), dazu
 -- erzeugt -> werkbank: Nimmt kein Kanal das Video, gibt Sales es mit Hinweis an die Werkbank zurueck. Das gilt nur,
--- solange nichts gesendet ist (ergebnis.gesendet, wie marketing._video_gesendet). Fuer reel unveraendert
--- (stand_setzen laesst werkbank ohnehin nur fuer art video zu).
+-- solange nichts gesendet ist (ergebnis.gesendet, wie marketing._video_gesendet). Dazu werkbank -> fertig: ging ein
+-- Entwurf hinaus, waehrend das Video wieder in der Werkbank lag, schliesst Sales den Auftrag ab (stand_setzen
+-- verlangt dafuer ergebnis.gesendet). Fuer reel unveraendert (stand_setzen laesst werkbank nur fuer art video zu).
 CREATE OR REPLACE FUNCTION auftrag.sales_stand_setzen(p_id uuid, p_von_stand text, p_nach_stand text,
     p_fehler text DEFAULT NULL) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = auftrag, pg_temp AS $$
@@ -270,7 +277,7 @@ BEGIN
     IF v_art IS NULL THEN RETURN false; END IF;
     IF v_art = 'video' AND (p_von_stand IS NULL OR p_nach_stand IS NULL OR NOT ((p_von_stand, p_nach_stand) IN (
             ('erzeugt', 'wartet_freigabe'), ('wartet_freigabe', 'fertig'), ('wartet_freigabe', 'abgebrochen'),
-            ('wartet_freigabe', 'erzeugt'), ('erzeugt', 'werkbank')))) THEN
+            ('wartet_freigabe', 'erzeugt'), ('erzeugt', 'werkbank'), ('werkbank', 'fertig')))) THEN
         RETURN false;
     END IF;
     -- schon gesendet (wie marketing._video_gesendet): das Video ist zu, kein Rueckweg in die Werkbank
@@ -279,6 +286,112 @@ BEGIN
         RETURN false;
     END IF;
     RETURN auftrag.stand_setzen(p_id, p_von_stand, p_nach_stand, p_fehler);
+END $$;
+
+-- Wie 098, dazu werkbank -> fertig, nur fuer art video (wie jedes Werkbank-Paar) und nur mit ergebnis.gesendet:
+-- ein Entwurf ging hinaus, waehrend das Video wieder in der Werkbank lag (Wettlauf Senden gegen Verbessern).
+CREATE OR REPLACE FUNCTION auftrag.stand_setzen(p_id uuid, p_von_stand text, p_nach_stand text,
+    p_fehler text DEFAULT NULL) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = auftrag, pg_temp AS $$
+DECLARE v_fehler text := left(p_fehler, 300);
+BEGIN
+    IF (p_von_stand IS NULL OR p_nach_stand IS NULL) OR NOT ((p_von_stand, p_nach_stand) IN (
+            ('offen', 'erzeugt'), ('offen', 'fehler'),
+            ('in_arbeit', 'erzeugt'), ('in_arbeit', 'fehler'), ('in_arbeit', 'offen'),
+            ('erzeugt', 'wartet_freigabe'), ('erzeugt', 'fehler'),
+            ('wartet_freigabe', 'fertig'), ('wartet_freigabe', 'abgebrochen'),
+            ('wartet_freigabe', 'fehler'),
+            ('in_arbeit', 'werkbank'), ('werkbank', 'erzeugt'), ('werkbank', 'fehler'),
+            ('werkbank', 'abgebrochen'), ('erzeugt', 'werkbank'), ('wartet_freigabe', 'werkbank'),
+            ('wartet_freigabe', 'erzeugt'), ('werkbank', 'fertig'))) THEN
+        RETURN false;
+    END IF;
+    UPDATE auftrag.auftraege
+       SET stand = p_nach_stand,
+           fehler = coalesce(v_fehler, fehler),
+           vergeben_bis = NULL,
+           geaendert = now(),
+           verlauf = array_append(verlauf, jsonb_strip_nulls(jsonb_build_object(
+               'stand', p_nach_stand, 'zeit', now(), 'fehler', v_fehler)))
+     WHERE id = p_id AND stand = p_von_stand
+       AND (art = 'video' OR ('werkbank' NOT IN (p_von_stand, p_nach_stand)
+                              AND (p_von_stand, p_nach_stand) <> ('wartet_freigabe', 'erzeugt')))
+       AND ((p_von_stand, p_nach_stand) <> ('werkbank', 'fertig') OR ergebnis->>'gesendet' = 'true');
+    RETURN FOUND;
+END $$;
+
+-- Sales will einen Entwurf eines Video-Auftrags senden (der Versanddienst hat ihn eben beansprucht, noch ist nichts
+-- hinaus): nur, solange der Auftrag auf wartet_freigabe steht. Dann steht ergebnis.gesendet = true, bevor etwas
+-- hinausgeht, und Marketing sperrt das Video. Die Zeilensperre ordnet das gegen video_szene_neu_mit_wunsch und
+-- video_ganz_neu, die dieselbe Zeile sperren, bevor sie gesendet pruefen. true: darf senden. false: der Auftrag steht
+-- nicht mehr auf wartet_freigabe (etwa wieder in der Werkbank), nichts aendert sich. NULL: kein Video-Auftrag von Sales.
+CREATE OR REPLACE FUNCTION auftrag.sales_video_senden(p_id uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = auftrag, pg_temp AS $$
+DECLARE v_a auftrag.auftraege;
+BEGIN
+    SELECT * INTO v_a FROM auftrag.auftraege WHERE id = p_id AND von = 'sales' AND art = 'video' FOR UPDATE;
+    IF v_a.id IS NULL THEN RETURN NULL; END IF;
+    IF v_a.stand <> 'wartet_freigabe' THEN RETURN false; END IF;
+    IF v_a.ergebnis->>'gesendet' IS DISTINCT FROM 'true'
+       AND NOT auftrag.ergebnis_mischen(p_id, '{"gesendet": true}'::jsonb) THEN
+        RAISE EXCEPTION '112: gesendet liess sich nicht setzen'; END IF;
+    RETURN true;
+END $$;
+
+-- Wie 096, aber ein offener Video-Auftrag laeuft nicht ab: er wartet auf den Arbeiter, auch wenn der lange aus war
+-- (der Bote legt Video-Auftraege auch nachts und beim Nachholen an). in_arbeit laeuft weiter nach Fristende ab.
+CREATE OR REPLACE FUNCTION auftrag.ablaufen() RETURNS int
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = auftrag, pg_temp AS $$
+DECLARE v_n int;
+BEGIN
+    UPDATE auftrag.auftraege
+       SET stand = 'abgelaufen', vergeben_bis = NULL, geaendert = now(),
+           verlauf = array_append(verlauf, jsonb_build_object('stand', 'abgelaufen', 'zeit', now()))
+     WHERE (stand = 'in_arbeit' OR (stand = 'offen' AND art <> 'video')) AND frist_bis < now();
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    RETURN v_n;
+END $$;
+
+-- Wie 101, dazu: ein offener Video-Auftrag wird auch nach Fristende noch vergeben (ablaufen laesst ihn stehen), und
+-- seine Frist beginnt beim Vergeben neu (120 Minuten wie beim Anlegen), sonst liefe er in_arbeit sofort ab.
+CREATE OR REPLACE FUNCTION auftrag._vergeben(p_an text, p_video boolean, p_lease interval) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = auftrag, pg_temp AS $$
+DECLARE a auftrag.auftraege;
+BEGIN
+    IF p_lease IS NULL THEN RAISE EXCEPTION 'Die Leihdauer fehlt'; END IF;
+    LOOP
+        SELECT * INTO a FROM auftrag.auftraege
+         WHERE an = p_an AND von <> 'brain' AND (art = 'video') = p_video
+           AND (frist_bis > now() OR (p_video AND stand = 'offen'))
+           AND (stand = 'offen'
+                OR (stand = 'in_arbeit' AND vergeben_bis < now() AND (p_video OR NOT (ergebnis ? 'video'))))
+         ORDER BY angelegt
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED;
+        IF a.id IS NULL THEN RETURN NULL; END IF;
+
+        IF a.versuche >= 2 THEN
+            UPDATE auftrag.auftraege
+               SET stand = 'fehler', fehler = 'Zwei Versuche ohne Ergebnis', vergeben_bis = NULL,
+                   geaendert = now(),
+                   verlauf = array_append(verlauf, jsonb_build_object(
+                       'stand', 'fehler', 'zeit', now(), 'fehler', 'Zwei Versuche ohne Ergebnis'))
+             WHERE id = a.id;
+            a := NULL;
+            CONTINUE;
+        END IF;
+
+        UPDATE auftrag.auftraege
+           SET stand = 'in_arbeit', versuche = versuche + 1, vergeben_bis = now() + p_lease,
+               frist_bis = CASE WHEN p_video AND stand = 'offen'
+                                THEN greatest(frist_bis, now() + interval '120 minutes') ELSE frist_bis END,
+               geaendert = now(),
+               verlauf = CASE WHEN stand = 'in_arbeit' THEN verlauf
+                              ELSE array_append(verlauf, jsonb_build_object('stand', 'in_arbeit', 'zeit', now())) END
+         WHERE id = a.id
+        RETURNING * INTO a;
+        RETURN auftrag._uebergabe(a);
+    END LOOP;
 END $$;
 
 -- Higgsfield fuer ein Werk abschalten (einmaliger Schritt beim Ausrollen, Liste vorab): Uebergaenge 'higgsfield'
@@ -346,7 +459,9 @@ END $$;
 -- Ein noch offener alter Wunsch kommt zuerst in die Historie (Tor wie video_szene_text_selbst), dann der neue (Tor
 -- text). aufgegeben, fehler und die Leihe des Arbeiters fallen weg. Lebende Vorschlaege der Szene werden geschlossen
 -- wie in 106. War die Szene fertig, ist das Video veraltet und der Auftrag geht zurueck auf werkbank (wie
--- video_szene_oeffnen). Sperrfolge wie 106: erst die lebenden Vorschlaege der Szene, dann die Szene.
+-- video_szene_oeffnen). Sperrfolge wie 106: erst die lebenden Vorschlaege der Szene, dann die Szene, dann der
+-- Auftrag. Die Auftragszeile wird gesperrt, bevor gesendet geprueft wird (wie auftrag.sales_video_senden): ein
+-- gleichzeitiger Versand wartet hier oder wird gesehen, das Video kann nicht nach dem Senden wieder aufgehen.
 CREATE OR REPLACE FUNCTION marketing.video_szene_neu_mit_wunsch(p_szene uuid, p_wunsch text) RETURNS boolean
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -358,7 +473,7 @@ BEGIN
     PERFORM 1 FROM marketing.video_vorschlaege WHERE szene = p_szene AND stand IN ('wartend', 'offen') FOR UPDATE;
     SELECT * INTO v_s FROM marketing.video_szenen WHERE id = p_szene FOR UPDATE;
     IF v_s.id IS NULL THEN RETURN false; END IF;
-    SELECT stand INTO v_stand FROM auftrag.auftraege WHERE id = v_s.auftrag AND art = 'video';
+    SELECT stand INTO v_stand FROM auftrag.auftraege WHERE id = v_s.auftrag AND art = 'video' FOR UPDATE;
     IF v_stand IS NULL OR v_stand NOT IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe') THEN
         RETURN false; END IF;
     IF marketing._video_gesendet(v_s.auftrag) THEN RETURN false; END IF;
@@ -394,7 +509,8 @@ END $$;
 -- aendert sich, die Entwuerfe stehen noch. Danach beginnt eine neue Fassung: aufrufe_basis = aufrufe (der Deckel
 -- zaehlt neu), auch ohne Entwuerfe. {"ok": true, "szenen": n}; {"ok": false} ohne Werk, bei beendetem Auftrag oder
 -- wenn schon gesendet. Sperrfolge wie video_ganz_neu: lebende Vorschlaege des Auftrags, dann das Werk, dann die
--- Szenen mit Entwurf (nach nr).
+-- Szenen mit Entwurf (nach nr); den Auftrag sperrt erst neu_mit_wunsch bei der ersten Szene. Hat Sales bis dahin
+-- gesendet (gleichzeitiger Versand), hat sich noch nichts geaendert: dann {"ok": false} statt Abbruch.
 CREATE OR REPLACE FUNCTION marketing.video_verbessern(p_auftrag uuid) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -412,6 +528,7 @@ BEGIN
     FOR v_s IN SELECT id, nr, wunsch_entwurf FROM marketing.video_szenen
                 WHERE auftrag = p_auftrag AND wunsch_entwurf IS NOT NULL ORDER BY nr FOR UPDATE LOOP
         IF NOT marketing.video_szene_neu_mit_wunsch(v_s.id, v_s.wunsch_entwurf) THEN
+            IF v_n = 0 AND marketing._video_gesendet(p_auftrag) THEN RETURN jsonb_build_object('ok', false); END IF;
             RAISE EXCEPTION '112: Szene % liess sich nicht mit ihrem Wunsch neu setzen', v_s.nr; END IF;
         UPDATE marketing.video_szenen SET wunsch_entwurf = NULL WHERE id = v_s.id;
         v_n := v_n + 1;
@@ -435,7 +552,8 @@ END $$;
 --   6. Hinweise der alten Szenen fallen weg (video_szene_fehler: s<nr>:<k>; Arbeiter: <art>_s<nr>_f<fassung> mit
 --      optionalem _w<n>), damit eine neue Szene gleicher Nummer wieder gemeldet wird. Andere Hinweise (Gliederung,
 --      Budget, Higgsfield) bleiben in ihrer Reihenfolge.
--- Sperrfolge: lebende Vorschlaege des Auftrags, dann das Werk, dann die Szenen.
+-- Sperrfolge: lebende Vorschlaege des Auftrags, dann das Werk, dann die Szenen, dann der Auftrag (vor der Pruefung
+-- auf gesendet, wie video_szene_neu_mit_wunsch).
 CREATE OR REPLACE FUNCTION marketing.video_ganz_neu(p_auftrag uuid, p_wunsch text) RETURNS boolean
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -448,7 +566,7 @@ BEGIN
     SELECT * INTO v_w FROM marketing.video_werke WHERE auftrag = p_auftrag FOR UPDATE;
     IF v_w.auftrag IS NULL THEN RETURN false; END IF;
     PERFORM 1 FROM marketing.video_szenen WHERE auftrag = p_auftrag ORDER BY nr FOR UPDATE;
-    SELECT stand INTO v_stand FROM auftrag.auftraege WHERE id = p_auftrag AND art = 'video';
+    SELECT stand INTO v_stand FROM auftrag.auftraege WHERE id = p_auftrag AND art = 'video' FOR UPDATE;
     IF v_stand IS NULL OR v_stand NOT IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe') THEN
         RETURN false; END IF;
     IF marketing._video_gesendet(p_auftrag) THEN RETURN false; END IF;
@@ -499,6 +617,9 @@ REVOKE ALL ON FUNCTION marketing.video_szene_wunsch_entwurf(uuid, text) FROM PUB
 REVOKE ALL ON FUNCTION marketing.video_szene_neu_mit_wunsch(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_verbessern(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_ganz_neu(uuid, text) FROM PUBLIC;
--- Kein Grant an sales_app, anon, authenticated: nur die Marketing-API (supabase_admin) ruft die neuen Funktionen.
+REVOKE ALL ON FUNCTION auftrag.sales_video_senden(uuid) FROM PUBLIC;
+-- Kein Grant an anon, authenticated; die marketing-Funktionen ruft nur die Marketing-API (supabase_admin). Einziger
+-- Grant: der Versanddienst von Sales markiert den Versand (wie die sales_*-Huellen aus 096).
+GRANT EXECUTE ON FUNCTION auftrag.sales_video_senden(uuid) TO sales_app;
 
 COMMIT;
