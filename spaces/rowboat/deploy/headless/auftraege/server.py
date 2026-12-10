@@ -87,8 +87,8 @@ SATZ_NUL = "Das Konzept enthält ein unzulässiges Zeichen. Bitte die Datei prü
 SATZ_NICHT_BEREIT = ("Sales ist gerade nicht bereit. Ist die Übergabe dort schon gespeichert, wird sie von selbst "
                      "nachgeholt.")
 SATZ_RUMPF_GROSS = "Das Konzept ist zu groß für die Übergabe."
-SATZ_UNKLAR_ZEIT = ("Die Annahme hat nicht rechtzeitig geantwortet. Ob die Übergabe vorbereitet wurde, ist unklar – "
-                    "bitte auf der Werkbank-Seite nachsehen, bevor du es noch einmal versuchst.")
+SATZ_UNKLAR_ZEIT = ("Die Annahme hat nicht rechtzeitig geantwortet. Ob der Auftrag angelegt wurde, ist unklar – "
+                    "bitte in Marketing → Lange Videos nachsehen, bevor du es noch einmal versuchst.")
 SATZ_UNERWARTET = "Die Annahme hat unerwartet geantwortet. Bitte auf der Werkbank-Seite nachsehen."
 SATZ_NICHT_ERREICHBAR = "Die Annahme ist gerade nicht erreichbar. Es wurde nichts vorbereitet."
 SATZ_SALES_401 = "Die Annahme hat den Schlüssel dieses Dienstes nicht angenommen. Es wurde nichts vorbereitet."
@@ -96,8 +96,8 @@ SATZ_ABGELEHNT = "Die Annahme hat die Übergabe abgelehnt. Es wurde nichts vorbe
 SATZ_INTERN = "Im Dienst ist ein Fehler aufgetreten. Es wurde nichts vorbereitet."
 SATZ_TAGESGRENZE = ("Heute ist das Tageslimit erreicht. Das Konzept bleibt vorgemerkt und wird morgen automatisch "
                     "zum Auftrag.")
-SATZ_INTERN_UNKLAR = ("Im Dienst ist ein Fehler aufgetreten. Ob die Übergabe vorbereitet wurde, ist unklar – bitte "
-                      "auf der Werkbank-Seite nachsehen, bevor du es noch einmal versuchst.")
+SATZ_INTERN_UNKLAR = ("Im Dienst ist ein Fehler aufgetreten. Ob der Auftrag angelegt wurde, ist unklar – bitte "
+                      "in Marketing → Lange Videos nachsehen, bevor du es noch einmal versuchst.")
 
 _VORGANG = re.compile(r"[0-9a-f]{8}")
 _SALES_ABLEHNUNG = (400, 409, 413, 429)          # Sales hat nichts angelegt und sagt warum

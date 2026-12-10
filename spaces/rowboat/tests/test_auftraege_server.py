@@ -36,8 +36,10 @@ WERKZEUG = "video_auftrag_aus_konzept"
 LINK = "https://sales.example/marketing/werkbank/uebergabe/1a2b3c4d"
 VORBEREITET = {"status": "vorbereitet", "vorgang": "1a2b3c4d", "link": LINK}
 
-UNKLAR_ZEIT = ("Die Annahme hat nicht rechtzeitig geantwortet. Ob die Übergabe vorbereitet wurde, ist unklar – bitte "
-               "auf der Werkbank-Seite nachsehen, bevor du es noch einmal versuchst.")
+UNKLAR_ZEIT = ("Die Annahme hat nicht rechtzeitig geantwortet. Ob der Auftrag angelegt wurde, ist unklar – bitte in "
+               "Marketing → Lange Videos nachsehen, bevor du es noch einmal versuchst.")
+INTERN_UNKLAR = ("Im Dienst ist ein Fehler aufgetreten. Ob der Auftrag angelegt wurde, ist unklar – bitte in "
+                 "Marketing → Lange Videos nachsehen, bevor du es noch einmal versuchst.")
 NICHT_ERREICHBAR = "Die Annahme ist gerade nicht erreichbar. Es wurde nichts vorbereitet."
 UNERWARTET = "Die Annahme hat unerwartet geantwortet. Bitte auf der Werkbank-Seite nachsehen."
 INTERN = "Im Dienst ist ein Fehler aufgetreten. Es wurde nichts vorbereitet."
@@ -918,7 +920,7 @@ def test_fehler_beim_senden_ist_unklar(ort, sales, aufbau_fuer):
 
     aufbau.dienst.senden = kaputt
     ergebnis = aufbau.dienst.uebergeben(pfad)
-    assert "ist unklar" in ergebnis["fehler"] and "Werkbank-Seite" in ergebnis["fehler"]
+    assert ergebnis == {"fehler": INTERN_UNKLAR}
     assert SALES_KEY not in json.dumps(ergebnis)
     assert "fehler intern unklar RuntimeError" in protokoll(ort) and SALES_KEY not in protokoll(ort)
 
