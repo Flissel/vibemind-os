@@ -665,10 +665,10 @@ def test_sales_401(ort, sales, aufbau_fuer):
 
 
 NICHT_EINGERICHTET = "Die Übergabe ist auf diesem Laden noch nicht eingerichtet."
-NICHT_BEREIT = "Die Annahme ist gerade nicht bereit. Es wurde nichts vorbereitet."
+NICHT_BEREIT = "Sales ist gerade nicht bereit. Ist die Übergabe dort schon gespeichert, wird sie von selbst nachgeholt."
 
 
-def test_sales_503_mit_satz_heisst_nichts_vorbereitet(ort, sales, aufbau_fuer):
+def test_sales_503_mit_satz_geht_durch(ort, sales, aufbau_fuer):
     sales.status, sales.antwort = 503, {"fehler": NICHT_EINGERICHTET}
     pfad = ablegen(ort, "Konzepte/x.html", konzept_html())
     assert aufbau_fuer(sales.url).dienst.uebergeben(pfad) == {"fehler": NICHT_EINGERICHTET}

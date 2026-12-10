@@ -10,9 +10,10 @@ dieselben Bytes gehen in die Pruefung und in den Rumpf.
 Sales antwortet ``200 {"status": "angelegt", "auftrag": "<8 hex>", "link"?: "<URL>"}`` (Link auf die Werkbank-Seite
 in Marketing, geprueft gegen ``MARKETING_ANZEIGE_URL``; ein ungueltiger Link faellt weg) oder ``{"fehler": "<Satz>"}``
 mit 400/401/409/413/429 (409 beim Doppelschutz mit ``link`` auf den laufenden Auftrag, 429 an der Tagesgrenze: die
-Uebergabe bleibt in Sales vorgemerkt und wird spaeter von selbst zum Auftrag), oder 503 mit ``{"fehler": ...}`` (der
-Satz geht durch). Uebergangsweise gilt auch die alte Antwort ``{"status": "vorbereitet", "vorgang", "link"}`` (Link
-gegen ``SALES_UI_ANZEIGE_URL``), damit die Reihenfolge beim Ausrollen egal ist. Ein anderer 5xx-Status ohne
+Uebergabe bleibt in Sales vorgemerkt und wird spaeter von selbst zum Auftrag), oder 503 mit ``{"fehler": ...}``
+(Stoerung; der Satz geht durch; war die Uebergabe schon gespeichert, bleibt sie offen und Sales holt sie von selbst
+nach). Uebergangsweise gilt auch die alte Antwort ``{"status": "vorbereitet", "vorgang", "link"}`` (Link gegen
+``SALES_UI_ANZEIGE_URL``), damit die Reihenfolge beim Ausrollen egal ist. Ein anderer 5xx-Status ohne
 ``fehler`` bleibt "unerwartet". Durchgereicht werden nur diese Felder, geprueft und gedeckelt; Saetze von Sales
 hoechstens 300 Zeichen ohne Steuerzeichen. Alles andere ist "unerwartet".
 
@@ -21,8 +22,9 @@ Bindet nur ``127.0.0.1`` (Host-Netz), Pfad ``/mcp``, dazu ``GET /health`` ohne A
 der Datei in ``SALES_SCHLUESSEL_DATEI``. Beide Dateien werden beim START gelesen (neuer Schluessel = Neustart);
 fehlt eine oder ist sie leer, startet der Dienst nicht. Kein Schluessel steht je im Log, im ``repr`` oder in einer
 Antwort. Protokoll ``AUFTRAEGE_LOG``: je Aufruf eine Zeile mit Zeit, Pfad, Ergebnis (``angelegt <auftrag>``,
-``vorbereitet <vorgang>`` oder Fehlerart), nie Konzeptinhalt, nie ein Link. Kein Wiederholen: "unklar" heisst es nur, wenn die Anfrage moeglicherweise gesendet
-wurde (Zeitlimit oder Abbruch danach; das Zeitlimit gilt fuer Verbinden, Kopf und Koerper zusammen); jeder Fehler davor sagt, dass nichts vorbereitet wurde.
+``vorbereitet <vorgang>`` oder Fehlerart), nie Konzeptinhalt, nie ein Link. Kein Wiederholen: "unklar" heisst es
+nur, wenn die Anfrage moeglicherweise gesendet wurde (Zeitlimit oder Abbruch danach; das Zeitlimit gilt fuer
+Verbinden, Kopf und Koerper zusammen); jeder Fehler davor sagt, dass nichts vorbereitet wurde.
 """
 from __future__ import annotations
 
@@ -82,7 +84,8 @@ SATZ_ZU_GROSS = "Die Konzeptdatei ist größer als 1 MB."
 SATZ_KEIN_BLOCK = "In der Datei steht kein Datenblock eines Videokonzepts."
 SATZ_ZEICHEN = "Das Konzept enthält ungültige Zeichen (ein einzelnes Surrogat). Es wurde nichts vorbereitet."
 SATZ_NUL = "Das Konzept enthält ein unzulässiges Zeichen. Bitte die Datei prüfen."
-SATZ_NICHT_BEREIT = "Die Annahme ist gerade nicht bereit. Es wurde nichts vorbereitet."
+SATZ_NICHT_BEREIT = ("Sales ist gerade nicht bereit. Ist die Übergabe dort schon gespeichert, wird sie von selbst "
+                     "nachgeholt.")
 SATZ_RUMPF_GROSS = "Das Konzept ist zu groß für die Übergabe."
 SATZ_UNKLAR_ZEIT = ("Die Annahme hat nicht rechtzeitig geantwortet. Ob die Übergabe vorbereitet wurde, ist unklar – "
                     "bitte auf der Werkbank-Seite nachsehen, bevor du es noch einmal versuchst.")
@@ -445,7 +448,8 @@ def antwort_deuten(status: int, daten: bytes, anzeige: Ursprung | None = None,
     if status == 401:
         return {"fehler": SATZ_SALES_401}, "fehler sales 401"
     if status == 503 and isinstance(j, dict) and isinstance(j.get("fehler"), str):
-        # Sales antwortet 503 mit Satz nur VOR jedem Eintrag ("noch nicht eingerichtet"): nichts vorbereitet.
+        # Stoerung in Sales: vor dem Eintrag ("noch nicht eingerichtet") ist nichts gespeichert; danach bleibt die
+        # Uebergabe offen und Sales holt sie von selbst nach. Der Satz von Sales sagt, was gilt.
         return {"fehler": satz_saeubern(j["fehler"]) or SATZ_NICHT_BEREIT}, "fehler sales 503"
     if status in _SALES_ABLEHNUNG:
         satz = satz_saeubern(j.get("fehler")) if isinstance(j, dict) else None

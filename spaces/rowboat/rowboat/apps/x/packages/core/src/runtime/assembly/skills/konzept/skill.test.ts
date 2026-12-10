@@ -43,7 +43,7 @@ describe('Fähigkeit konzept: Übergabe an die Werkbank (Auftrag sofort, Link na
     expect(abschnitt).toMatch(/never try another way to reach the service/);
   });
 
-  it('nach angelegt: Nutzer informieren mit dem deutschen Satz, Link nur wenn vorhanden, keine Bestätigung in Sales', () => {
+  it('nach angelegt: deutscher Satz, Link nur wenn vorhanden, keine Bestätigung in Sales', () => {
     expect(abschnitt).toMatch(/On \`angelegt\`, tell the user in their language/);
     expect(abschnitt).toContain(
       '(German: "Auftrag angelegt. Die Werkbank baut ein erstes Video. Ansehen und verbessern in Marketing.")',
