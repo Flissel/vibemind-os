@@ -38,6 +38,7 @@ SELBST_STAENDE = ("text_wartet", "text_ok", "clip_wartet", "fertig")
 # Selbstlauf (10.12.): Fertig, an Sales nur, solange der Auftrag in der Werkbank steht
 AN_SALES_STAND = "werkbank"
 BEI_SALES = ("erzeugt", "wartet_freigabe")
+BEENDET = ("fertig", "abgebrochen", "fehler", "abgelaufen")     # Auftrag zu Ende: die Seite ist nur noch zum Lesen
 
 TEXTE = {
     "de": {
@@ -638,7 +639,7 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     gesendet = d.get("gesendet") is True or werk.get("gesendet") is True     # danach nur noch lesen
     if gesendet:
         k.hinweis = k.t(TEXTE, "hinweis_gesendet")
-    offen = not gesendet
+    offen = not gesendet and d.get("stand") not in BEENDET
     fertig = fertig_erlaubt(d, werk, gesendet)
     eigen = (_kurz(zeile.get("thema")) or _kurz(zeile.get("titel"))) if zeile else ""
     titel = eigen or _wt(k, "titel")

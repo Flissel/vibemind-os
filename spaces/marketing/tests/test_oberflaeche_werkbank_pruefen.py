@@ -745,6 +745,21 @@ def test_seite_gesendet_ohne_knoepfe(c, a):
     assert ("Already sent. This video can no longer be changed; a new version would be a new order." in en)
 
 
+@pytest.mark.parametrize("stand", ["abgebrochen", "fehler", "abgelaufen", "fertig"])
+def test_seite_beendeter_auftrag_ohne_knoepfe(c, a, stand):
+    """F6: ein beendeter Auftrag ist nur noch zum Lesen da, auch ungesendet (Marketing lehnt jede Aenderung ab)."""
+    _rohvideo(a)
+    a.gesendet, a.stand = False, stand
+    t = _seite(c)
+    t = t[t.index('<div class="werkbank pruefen"'):]
+    for weg in ("Wünsche speichern", "Verbessern", "Ganz neu ab Gliederung", "Fertig, an Sales",
+                'name="w-', 'id="wb-abgabe"', 'id="wb-ganz-neu"', 'id="wb-neu-bauen"', "<button type=\"submit\""):
+        assert weg not in t, (stand, weg)
+    assert '<div class="nur-lesen">' in t and 'id="wb-player"' in t
+    a.stand = "werkbank"
+    assert 'id="wb-abgabe"' in _seite(c)
+
+
 def test_kein_kanal_hinweis(c, a):
     _rohvideo(a)
     assert "Kein Kanal" not in _seite(c)
