@@ -1,0 +1,380 @@
+"""Bilder und Folienaufbau aus Unterlagen herausloesen, fuer das Stilprofil der Marke. Ohne Modell, ohne Netz.
+
+`bilder_aus` holt die Bilder einer Unterlage (Folien, Dokument, PDF, Bilddatei), `auswahl` waehlt die
+groessten zum Beschreiben, `folien_aufbau` fasst die Lage der Platzhalter je Folie als kurzen Text.
+Es gelten die Grenzen aus `unterlagen` (Byte-Budget je Archiv, hoechstens _MAX_SEITEN Folien/Seiten).
+Keine Funktion wirft; Unlesbares wird zum Hinweis (`bilder_aus`) oder zu "" (`folien_aufbau`).
+pypdfium2 gibt es nur am PC: fehlt es, liefern PDFs einen Hinweis statt Bilder.
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import io
+import os
+import posixpath
+import re
+import zipfile
+from dataclasses import dataclass
+
+from spaces.marketing.claw.pdf_bilder import _SPERRE   # pdfium ist nicht fadensicher: dieselbe Sperre
+from spaces.marketing.claw.unterlagen import (_BEZIEHUNG, _FOLIE, _MAX_DOCUMENT_XML, _MAX_ENTPACKT, _MAX_SEITEN,
+                                              _ZIEL, _block, _BudgetAus, _ZipLeser)
+
+MIN_KANTE = 300
+BESCHREIBEN_MAX = 18
+# Groesser wird kein Bild entpackt (rund 8000 x 5000), damit ein einzelnes Bild den Speicher nicht sprengt.
+_MAX_PIXEL = 40_000_000
+_IN_ARCHIVEN = {"png", "jpg", "jpeg", "jpe", "jfif", "bmp", "tif", "tiff"}   # emf, wmf, svg, gif u. a. nicht
+_BILDDATEIEN = {".png", ".jpg", ".jpeg"}
+_ALS_PNG = {"PNG", "BMP", "TIFF"}
+_PNG_MODI = {"1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"}
+_TYP = re.compile(r"\bType\s*=\s*[\"']([^\"']*)[\"']")
+_EXTERN = re.compile(r"\bTargetMode\s*=\s*[\"']External[\"']")
+
+
+@dataclass(frozen=True)
+class Bild:
+    kennung: str      # sha256 von roh, erste 32 Hex
+    endung: str       # "png" oder "jpg"
+    roh: bytes
+    breite: int
+    hoehe: int
+    herkunft: str     # "Folie 3", "Folien-Datei", "Dokument", "Seite 2", "Datei"
+
+
+class _Leser(_ZipLeser):
+    """_ZipLeser mit Rohbytes und Zwischenspeicher fuer XML-Teile, die mehrfach gebraucht werden (Layouts)."""
+
+    def __init__(self, z: zipfile.ZipFile):
+        super().__init__(z, {i.filename: i for i in z.infolist()})
+        self.rest = _MAX_ENTPACKT
+        self._xml: dict[str, str] = {}
+
+    def teil(self, name: str) -> str:
+        if name not in self._xml:
+            self._xml[name] = self.xml(name)
+        return self._xml[name]
+
+    def roh(self, name: str) -> bytes:
+        """Bytes des Teils; b"" wenn er fehlt, zu gross oder kaputt ist; _BudgetAus wenn das Budget aus ist."""
+        info = self.infos.get(name)
+        if info is None or name in self.gelesen or info.file_size > _MAX_DOCUMENT_XML:
+            return b""
+        if info.file_size > self.rest:
+            raise _BudgetAus
+        self.gelesen.add(name)
+        self.rest -= info.file_size
+        try:
+            return self.z.read(info)
+        except Exception:  # kaputter oder verschluesselter Teil: nur diesen ueberspringen
+            return b""
+
+
+class _Sammlung:
+    """Bilder eines Aufrufs: doppelte Kennung einmal, alle zusammen hoechstens _MAX_ENTPACKT Bytes."""
+
+    def __init__(self):
+        self.bilder: list[Bild] = []
+        self._kennungen: set[str] = set()
+        self._bytes = 0
+
+    def dazu(self, bild: Bild | None) -> None:
+        if bild is None or bild.kennung in self._kennungen:
+            return
+        if self._bytes + len(bild.roh) > _MAX_ENTPACKT:
+            raise _BudgetAus
+        self._kennungen.add(bild.kennung)
+        self._bytes += len(bild.roh)
+        self.bilder.append(bild)
+
+
+def _neu(roh: bytes, endung: str, breite: int, hoehe: int, herkunft: str) -> Bild:
+    return Bild(hashlib.sha256(roh).hexdigest()[:32], endung, roh, breite, hoehe, herkunft)
+
+
+def _png(bild) -> bytes:
+    if bild.mode not in _PNG_MODI:
+        bild = bild.convert("RGBA" if "A" in bild.mode else "RGB")
+    puffer = io.BytesIO()
+    bild.save(puffer, "PNG")
+    return puffer.getvalue()
+
+
+def _passt(breite: int, hoehe: int) -> bool:
+    return min(breite, hoehe) >= MIN_KANTE and breite * hoehe <= _MAX_PIXEL
+
+
+def _bild(roh: bytes, herkunft: str) -> Bild | None:
+    """Bild aus Dateibytes; None wenn Format oder Groesse nicht passen. Wirft, wenn die Bytes kein Bild sind."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(roh)) as bild:
+        art, (breite, hoehe) = bild.format, bild.size
+        if (art != "JPEG" and art not in _ALS_PNG) or not _passt(breite, hoehe):
+            return None
+        bild.load()                                         # prueft, dass das Bild ganz lesbar ist
+        if art == "JPEG":
+            return _neu(roh, "jpg", breite, hoehe, herkunft)
+        return _neu(roh if art == "PNG" else _png(bild), "png", breite, hoehe, herkunft)
+
+
+def _beziehungen(leser: _Leser, teil: str) -> list[tuple[str, str]]:
+    """(Typ, Teilname) aus den Beziehungen eines Teils, Ziele relativ zu dessen Ordner aufgeloest."""
+    ordner, datei = posixpath.split(teil)
+    ziele = []
+    for tag in _BEZIEHUNG.findall(leser.teil(posixpath.join(ordner, "_rels", datei + ".rels"))):
+        ziel, typ = _ZIEL.search(tag), _TYP.search(tag)
+        if ziel is None or _EXTERN.search(tag):
+            continue
+        roh = html.unescape(ziel.group(1) if ziel.group(1) is not None else ziel.group(2)).strip()
+        name = posixpath.normpath(roh.lstrip("/") if roh.startswith("/") else posixpath.join(ordner, roh))
+        ziele.append((typ.group(1) if typ else "", name))
+    return ziele
+
+
+def _folien(leser: _Leser) -> list[tuple[int, str]]:
+    """(Nummer, Teilname) der Folien nach Nummer, je Nummer der erste Name, hoechstens _MAX_SEITEN."""
+    folien: dict[int, str] = {}
+    for name in sorted(leser.infos):
+        if (m := _FOLIE.fullmatch(name)):
+            folien.setdefault(int(m.group(1)), name)
+    return sorted(folien.items())[:_MAX_SEITEN]
+
+
+def _endung(name: str) -> str:
+    return posixpath.splitext(name)[1].lower().lstrip(".")
+
+
+def _aus_archiv(leser: _Leser, sammlung: _Sammlung, ordner: str, herkunft: dict[str, str], sonst: str) -> None:
+    medien = [n for n in leser.infos if n.startswith(ordner) and _endung(n) in _IN_ARCHIVEN]
+    folge = {h: i for i, h in enumerate(dict.fromkeys(herkunft.values()))}
+    for name in sorted(medien, key=lambda n: (folge.get(herkunft.get(n, sonst), len(folge)), n)):
+        roh = leser.roh(name)
+        try:
+            bild = _bild(roh, herkunft.get(name, sonst)) if roh else None
+        except Exception:  # kaputtes Einzelbild: ueberspringen
+            continue
+        sammlung.dazu(bild)
+
+
+def _pptx(roh: bytes, sammlung: _Sammlung) -> None:
+    with zipfile.ZipFile(io.BytesIO(roh)) as z:
+        leser = _Leser(z)
+        herkunft: dict[str, str] = {}
+        for n, folie in _folien(leser):
+            for _, ziel in _beziehungen(leser, folie):
+                if ziel.startswith("ppt/media/"):
+                    herkunft.setdefault(ziel, f"Folie {n}")
+        _aus_archiv(leser, sammlung, "ppt/media/", herkunft, "Folien-Datei")
+
+
+def _docx(roh: bytes, sammlung: _Sammlung) -> None:
+    with zipfile.ZipFile(io.BytesIO(roh)) as z:
+        _aus_archiv(_Leser(z), sammlung, "word/media/", {}, "Dokument")
+
+
+class _KeinPdfium(Exception):
+    pass
+
+
+def _pdf(roh: bytes, sammlung: _Sammlung) -> None:
+    """Eingebettete Bildobjekte je Seite als PNG, ohne die Seite zu rendern."""
+    try:
+        import pypdfium2 as pdfium
+        import pypdfium2.raw as pdfium_c
+    except ImportError as e:
+        raise _KeinPdfium from e
+    with _SPERRE:
+        pdf = pdfium.PdfDocument(bytes(roh))
+        try:
+            for i in range(min(len(pdf), _MAX_SEITEN)):
+                seite = pdf[i]
+                try:
+                    for objekt in seite.get_objects(filter=(pdfium_c.FPDF_PAGEOBJ_IMAGE,)):
+                        try:
+                            breite, hoehe = objekt.get_px_size()
+                            if not _passt(breite, hoehe):
+                                continue
+                            pil = objekt.get_bitmap(render=False).to_pil()
+                            sammlung.dazu(_neu(_png(pil), "png", pil.width, pil.height, f"Seite {i + 1}"))
+                        except _BudgetAus:
+                            raise
+                        except Exception:  # einzelnes Bildobjekt nicht lesbar: ueberspringen
+                            continue
+                finally:
+                    seite.close()
+        finally:
+            pdf.close()
+
+
+def _datei(roh: bytes, sammlung: _Sammlung) -> None:
+    sammlung.dazu(_bild(roh, "Datei"))
+
+
+_LESER = {".pptx": _pptx, ".docx": _docx, ".pdf": _pdf, **{e: _datei for e in _BILDDATEIEN}}
+
+
+def bilder_aus(name: str, roh: bytes) -> tuple[list[Bild], list[str]]:
+    """(Bilder, Hinweise) einer Unterlage. Kante unter MIN_KANTE faellt weg, doppelte Bilder kommen einmal.
+    Fremde Endungen ergeben ([], []). Wirft nie."""
+    leser = _LESER.get(os.path.splitext(str(name))[1].lower())
+    if leser is None:
+        return [], []
+    sammlung = _Sammlung()
+    hinweise: list[str] = []
+    try:
+        leser(roh, sammlung)
+    except _BudgetAus:
+        hinweise.append(f"{name}: nicht alle Bilder gelesen (Größengrenze erreicht)")
+    except _KeinPdfium:
+        hinweise.append(f"{name}: Bilder aus PDF nicht verfügbar (pypdfium2 fehlt)")
+    except Exception:  # kaputt, verschluesselt, kein Archiv, kein Bild
+        hinweise.append(f"{name}: Bilder nicht lesbar")
+    return sammlung.bilder, hinweise
+
+
+def auswahl(bilder: list[Bild], n: int = BESCHREIBEN_MAX) -> list[Bild]:
+    """Die n groessten Bilder nach Flaeche; gleich grosse in ihrer Reihenfolge."""
+    return sorted(bilder, key=lambda b: -(b.breite * b.hoehe))[:max(0, n)]
+
+
+# --- Folienaufbau ------------------------------------------------------------------------------------------
+
+_FOLIENGROESSE = re.compile(r"<p:sldSz\b[^<>]*>")
+_FORM = re.compile(r"<p:(sp|pic)\b")
+_PLATZHALTER = re.compile(r"<p:ph\b[^<>]*>")
+_OFF = re.compile(r"<a:off\b[^<>]*>")
+_EXT = re.compile(r"<a:ext\b[^<>]*>")
+_STANDARD_GROESSE = (12192000, 6858000)          # PowerPoint-Standard 16:9, falls presentation.xml fehlt
+_EMU_JE_CM = 360000
+_FORMATE = {"16:9": 16 / 9, "16:10": 16 / 10, "4:3": 4 / 3}
+
+
+def _attr(tag: str, name: str) -> str | None:
+    m = re.search(rf"\b{name}\s*=\s*[\"']([^\"'<>]*)[\"']", tag)
+    return m.group(1) if m else None
+
+
+def _zahl(tag: str, name: str) -> int | None:
+    wert = _attr(tag, name)
+    try:
+        return int(wert) if wert is not None else None
+    except ValueError:
+        return None
+
+
+def _foliengroesse(xml: str) -> tuple[int, int] | None:
+    m = _FOLIENGROESSE.search(xml)
+    if not m:
+        return None
+    breite, hoehe = _zahl(m.group(0), "cx"), _zahl(m.group(0), "cy")
+    return (breite, hoehe) if breite and hoehe and breite > 0 and hoehe > 0 else None
+
+
+def _format_zeile(breite: int, hoehe: int) -> str:
+    verhaeltnis = breite / hoehe
+    name = next((k for k, v in _FORMATE.items() if abs(verhaeltnis - v) / v < 0.02), None)
+    cm = f"{breite / _EMU_JE_CM:.1f} × {hoehe / _EMU_JE_CM:.1f} cm".replace(".", ",")
+    return f"Folienformat: {cm} ({name or 'Seitenverhältnis ' + f'{verhaeltnis:.2f}'.replace('.', ',')})"
+
+
+def _platzhalter(xml: str) -> list[tuple[str | None, str | None, tuple[int, int, int, int] | None]]:
+    """(Typ, idx, Lage x/y/Breite/Hoehe in EMU oder None) je Form mit Platzhalter, in Reihenfolge."""
+    formen = []
+    for m in _FORM.finditer(xml):
+        ende = xml.find(f"</p:{m.group(1)}>", m.end())
+        stueck = xml[m.start():ende if ende >= 0 else len(xml)]
+        ph = _PLATZHALTER.search(stueck)
+        if not ph:
+            continue
+        lage = None
+        xfrm = _block(stueck, "xfrm")
+        off, ext = _OFF.search(xfrm), _EXT.search(xfrm)
+        if off and ext:
+            werte = (_zahl(off.group(0), "x"), _zahl(off.group(0), "y"),
+                     _zahl(ext.group(0), "cx"), _zahl(ext.group(0), "cy"))
+            lage = werte if None not in werte else None
+        formen.append((_attr(ph.group(0), "type"), _attr(ph.group(0), "idx"), lage))
+    return formen
+
+
+def _vorlage_finden(typ, idx, vorlagen):
+    """Passende Form in Layout, dann Master: zuerst gleicher idx, sonst gleicher Typ (ohne Typ = body)."""
+    for formen in vorlagen:
+        treffer = ([f for f in formen if idx is not None and f[1] == idx]
+                   or [f for f in formen if (f[0] or "body") == (typ or "body")])
+        if treffer and treffer[0][2]:
+            return treffer[0]
+    return None
+
+
+def _lage_text(lage: tuple[int, int, int, int], groesse: tuple[int, int]) -> str:
+    x, y, b, h = (100 * w / g for w, g in zip(lage, (groesse[0], groesse[1], groesse[0], groesse[1])))
+
+    def drittel(mitte, klein, gross):
+        return klein if mitte < 100 / 3 else gross if mitte > 200 / 3 else "mitte"
+
+    senkrecht, waagrecht = drittel(y + h / 2, "oben", "unten"), drittel(x + b / 2, "links", "rechts")
+    wort = "mitte" if senkrecht == waagrecht == "mitte" else f"{senkrecht} {waagrecht}"
+    return f"{wort} (x {round(x)} %, y {round(y)} %, Breite {round(b)} %, Höhe {round(h)} %)"
+
+
+def _hintergrund(xml: str) -> str:
+    anfang = xml.find("<p:bg>")
+    if anfang < 0:
+        anfang = xml.find("<p:bg ")
+    ende = xml.find("</p:bg>", anfang) if anfang >= 0 else -1
+    if ende < 0:
+        return ""
+    grund = xml[anfang:ende]
+    if "<a:blipFill" in grund:
+        return "Hintergrund Bild"
+    if "<a:gradFill" in grund:
+        return "Hintergrund Verlauf"
+    if (m := re.search(r"<a:srgbClr\b[^<>]*>", grund)) and (wert := _attr(m.group(0), "val")):
+        return f"Hintergrund #{wert.lower()}"
+    if (m := re.search(r"<a:schemeClr\b[^<>]*>", grund)) and (wert := _attr(m.group(0), "val")):
+        return f"Hintergrund Themenfarbe {wert}"
+    return "Hintergrund gesetzt"
+
+
+def _folie_zeile(leser: _Leser, n: int, folie: str, groesse: tuple[int, int]) -> str:
+    xml = leser.teil(folie)
+    vorlagen = []
+    layout = next((z for t, z in _beziehungen(leser, folie) if t.endswith("/slideLayout")), None)
+    if layout:
+        vorlagen.append(_platzhalter(leser.teil(layout)))
+        master = next((z for t, z in _beziehungen(leser, layout) if t.endswith("/slideMaster")), None)
+        if master:
+            vorlagen.append(_platzhalter(leser.teil(master)))
+    teile = []
+    for typ, idx, lage in _platzhalter(xml):
+        if lage is None and (vorlage := _vorlage_finden(typ, idx, vorlagen)):
+            typ, lage = typ or vorlage[0], vorlage[2]
+        name = typ or "obj"
+        teile.append(f"{name} {_lage_text(lage, groesse)}" if lage else f"{name} (Lage unbekannt)")
+    if (grund := _hintergrund(xml)):
+        teile.append(grund)
+    return f"Folie {n}: " + ("; ".join(teile) if teile else "keine Platzhalter")
+
+
+def folien_aufbau(roh: bytes, max_folien: int = 10) -> str:
+    """Folienformat und je Folie (hoechstens max_folien) die Platzhalter mit Lage in Prozent der Folie,
+    dazu der Hintergrund, falls die Folie einen setzt. "" bei Fehlern oder ohne Folien."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(roh)) as z:
+            leser = _Leser(z)
+            folien = _folien(leser)[:max(0, max_folien)]
+            if not folien:
+                return ""
+            groesse = _foliengroesse(leser.teil("ppt/presentation.xml"))
+            zeilen = [_format_zeile(*groesse)] if groesse else []
+            try:
+                for n, folie in folien:
+                    zeilen.append(_folie_zeile(leser, n, folie, groesse or _STANDARD_GROESSE))
+            except _BudgetAus:
+                pass
+            return "\n".join(zeilen)
+    except Exception:  # kein Zip, kaputte Teile: kein Aufbau
+        return ""

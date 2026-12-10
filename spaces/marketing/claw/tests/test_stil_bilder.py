@@ -1,0 +1,259 @@
+"""stil_bilder: Bilder und Folienaufbau aus Unterlagen herausloesen, ohne Modell.
+
+Alle Dateien baut jeder Test selbst (zipfile + Pillow); Inhalte sind erfunden.
+"""
+import hashlib
+import io
+import sys
+import zipfile
+
+import pytest
+from PIL import Image
+
+from spaces.marketing.claw import stil_bilder
+from spaces.marketing.claw.stil_bilder import (BESCHREIBEN_MAX, MIN_KANTE, Bild, auswahl, bilder_aus,
+                                               folien_aufbau)
+
+_NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+       'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
+_BILD_TYP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+_LAYOUT_TYP = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
+
+
+def _bild(breite, hoehe, format_="PNG", farbe=(40, 120, 200)) -> bytes:
+    puffer = io.BytesIO()
+    modus = "P" if format_ == "GIF" else "RGB"
+    Image.new(modus, (breite, hoehe), 3 if modus == "P" else farbe).save(puffer, format_)
+    return puffer.getvalue()
+
+
+def _rels(*beziehungen: tuple[str, str]) -> str:
+    teile = "".join(f'<Relationship Id="rId{i}" Type="{typ}" Target="{ziel}"/>'
+                    for i, (typ, ziel) in enumerate(beziehungen, 1))
+    return f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="x">{teile}</Relationships>'
+
+
+def _zip(teile: dict[str, bytes | str]) -> bytes:
+    puffer = io.BytesIO()
+    with zipfile.ZipFile(puffer, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        for name, inhalt in teile.items():
+            z.writestr(name, inhalt)
+    return puffer.getvalue()
+
+
+def _kennung(roh: bytes) -> str:
+    return hashlib.sha256(roh).hexdigest()[:32]
+
+
+# --- Bilder ----------------------------------------------------------------------------------------------
+
+def test_pptx_bild_mit_folie():
+    png = _bild(400, 300)
+    jpg = _bild(640, 480, "JPEG")
+    bmp = _bild(500, 400, "BMP", (200, 10, 10))
+    roh = _zip({
+        "ppt/slides/slide1.xml": "<p:sld/>",
+        "ppt/slides/slide2.xml": "<p:sld/>",
+        "ppt/slides/slide3.xml": "<p:sld/>",
+        "ppt/slides/_rels/slide2.xml.rels": _rels((_BILD_TYP, "../media/image1.png")),
+        "ppt/slides/_rels/slide3.xml.rels": _rels((_BILD_TYP, "../media/image1.png"),
+                                                  (_BILD_TYP, "/ppt/media/image3.bmp")),
+        "ppt/media/image1.png": png,
+        "ppt/media/image2.jpeg": jpg,       # nur im Folienmaster, keine Folie zeigt darauf
+        "ppt/media/image3.bmp": bmp,
+    })
+    bilder, hinweise = bilder_aus("vortrag.pptx", roh)
+    assert hinweise == []
+    nach_herkunft = {b.herkunft: b for b in bilder}
+    assert set(nach_herkunft) == {"Folie 2", "Folie 3", "Folien-Datei"}
+    erstes = nach_herkunft["Folie 2"]
+    assert (erstes.endung, erstes.breite, erstes.hoehe, erstes.roh) == ("png", 400, 300, png)
+    assert erstes.kennung == _kennung(png) and len(erstes.kennung) == 32
+    foto = nach_herkunft["Folien-Datei"]
+    assert (foto.endung, foto.roh, foto.breite, foto.hoehe) == ("jpg", jpg, 640, 480)   # JPEG bleibt unveraendert
+    umgewandelt = nach_herkunft["Folie 3"]
+    assert umgewandelt.endung == "png" and umgewandelt.roh.startswith(b"\x89PNG")
+    assert Image.open(io.BytesIO(umgewandelt.roh)).size == (500, 400)
+    assert umgewandelt.kennung == _kennung(umgewandelt.roh)
+    assert [b.herkunft for b in bilder] == ["Folie 2", "Folie 3", "Folien-Datei"]   # Folienreihenfolge zuerst
+
+
+def test_kleine_bilder_fallen_weg():
+    roh = _zip({
+        "word/document.xml": "<w:document/>",
+        "word/media/image1.png": _bild(299, 800),
+        "word/media/image2.png": _bild(800, 299),
+        "word/media/image3.png": _bild(300, 300),
+    })
+    bilder, hinweise = bilder_aus("angebot.docx", roh)
+    assert MIN_KANTE == 300
+    assert [(b.breite, b.hoehe, b.herkunft) for b in bilder] == [(300, 300, "Dokument")]
+    assert hinweise == []
+
+
+def test_doppelte_bilder_einmal():
+    png = _bild(400, 400)
+    roh = _zip({
+        "ppt/slides/slide1.xml": "<p:sld/>",
+        "ppt/slides/_rels/slide1.xml.rels": _rels((_BILD_TYP, "../media/image1.png")),
+        "ppt/media/image1.png": png,
+        "ppt/media/image2.png": png,
+    })
+    bilder, _ = bilder_aus("vortrag.pptx", roh)
+    assert len(bilder) == 1 and bilder[0].herkunft == "Folie 1"
+
+
+def test_pdf_eingebettetes_bild():
+    pytest.importorskip("pypdfium2")
+    seiten = [Image.new("RGB", (400, 320), (10, 90, 160)), Image.new("RGB", (200, 150), (1, 2, 3)),
+              Image.new("RGB", (360, 500), (200, 60, 30))]
+    puffer = io.BytesIO()
+    seiten[0].save(puffer, "PDF", save_all=True, append_images=seiten[1:])
+    bilder, hinweise = bilder_aus("broschuere.pdf", puffer.getvalue())
+    assert hinweise == []
+    assert [(b.herkunft, b.breite, b.hoehe, b.endung) for b in bilder] == [
+        ("Seite 1", 400, 320, "png"), ("Seite 3", 360, 500, "png")]
+    for b in bilder:
+        assert b.roh.startswith(b"\x89PNG") and Image.open(io.BytesIO(b.roh)).size == (b.breite, b.hoehe)
+
+
+def test_pdf_ohne_pypdfium2_gibt_hinweis(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pypdfium2", None)        # import schlaegt fehl wie auf dem Mini-PC
+    bilder, hinweise = bilder_aus("broschuere.pdf", b"%PDF-1.4 egal")
+    assert bilder == []
+    assert len(hinweise) == 1 and "broschuere.pdf" in hinweise[0] and "pypdfium2" in hinweise[0]
+
+
+def test_png_datei_selbst():
+    png = _bild(800, 600)
+    jpg = _bild(1024, 768, "JPEG")
+    bilder, hinweise = bilder_aus("logo.png", png)
+    assert hinweise == []
+    assert [(b.herkunft, b.endung, b.roh, b.breite, b.hoehe) for b in bilder] == [("Datei", "png", png, 800, 600)]
+    bilder, _ = bilder_aus("FOTO.JPG", jpg)
+    assert [(b.herkunft, b.endung, b.roh) for b in bilder] == [("Datei", "jpg", jpg)]
+    assert bilder_aus("klein.png", _bild(120, 120)) == ([], [])
+
+
+@pytest.mark.parametrize("name", ["kaputt.pptx", "kaputt.docx", "kaputt.pdf", "kaputt.png", "kaputt.jpg"])
+def test_kaputte_datei_hinweis_kein_fehler(name):
+    bilder, hinweise = bilder_aus(name, b"das ist keine echte Datei")
+    assert bilder == []
+    assert len(hinweise) == 1 and name in hinweise[0]
+
+
+def test_kaputtes_bild_im_archiv_wird_uebersprungen():
+    png = _bild(400, 400)
+    roh = _zip({"word/media/image1.png": b"\x89PNG kaputt", "word/media/image2.png": png})
+    bilder, hinweise = bilder_aus("angebot.docx", roh)
+    assert [b.roh for b in bilder] == [png] and hinweise == []
+
+
+def test_fremde_endung_ohne_bilder_und_ohne_hinweis():
+    assert bilder_aus("notizen.txt", b"Text") == ([], [])
+    assert bilder_aus(None, b"") == ([], [])
+
+
+def test_emf_uebersprungen():
+    roh = _zip({
+        "ppt/slides/slide1.xml": "<p:sld/>",
+        "ppt/slides/_rels/slide1.xml.rels": _rels(*[(_BILD_TYP, f"../media/image{i}.{e}")
+                                                    for i, e in enumerate(["emf", "wmf", "svg", "gif"], 1)]),
+        "ppt/media/image1.emf": b"\x01\x00\x00\x00" + b"\x00" * 200,
+        "ppt/media/image2.wmf": b"\xd7\xcd\xc6\x9a" + b"\x00" * 200,
+        "ppt/media/image3.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="900"/>',
+        "ppt/media/image4.gif": _bild(500, 500, "GIF"),    # lesbar, aber gif wird nicht genommen
+        "ppt/media/media5.mp4": b"\x00" * 64,
+    })
+    assert bilder_aus("vortrag.pptx", roh) == ([], [])
+
+
+def test_grenze_des_archivs_gilt(monkeypatch):
+    erstes, zweites = _bild(400, 400, farbe=(1, 1, 1)), _bild(400, 400, farbe=(2, 2, 2))
+    roh = _zip({"word/media/image1.png": erstes, "word/media/image2.png": zweites})
+    monkeypatch.setattr(stil_bilder, "_MAX_ENTPACKT", len(erstes) + len(zweites) // 2)
+    bilder, hinweise = bilder_aus("angebot.docx", roh)
+    assert [b.roh for b in bilder] == [erstes]
+    assert len(hinweise) == 1 and "angebot.docx" in hinweise[0]
+
+
+def test_auswahl_groesste_zuerst():
+    def b(name, breite, hoehe):
+        return Bild(kennung=name, endung="png", roh=b"", breite=breite, hoehe=hoehe, herkunft="Datei")
+
+    bilder = [b("a", 400, 400), b("b", 1000, 800), b("c", 800, 1000), b("d", 300, 300), b("e", 850, 900)]
+    assert [x.kennung for x in auswahl(bilder, 3)] == ["b", "c", "e"]            # b und c gleich gross: stabil
+    viele = [b(str(i), 300 + i, 300) for i in range(BESCHREIBEN_MAX + 5)]
+    assert BESCHREIBEN_MAX == 18
+    assert [x.kennung for x in auswahl(viele)] == [str(i) for i in range(BESCHREIBEN_MAX + 4, 4, -1)]
+    assert auswahl(bilder, 0) == [] and auswahl([], 5) == []
+
+
+# --- Folienaufbau ----------------------------------------------------------------------------------------
+
+_BREITE, _HOEHE = 12192000, 6858000
+
+
+def _form(typ: str | None, x=None, y=None, cx=None, cy=None, idx=None) -> str:
+    ph_attr = (f' type="{typ}"' if typ else "") + (f' idx="{idx}"' if idx is not None else "")
+    lage = ""
+    if x is not None:
+        lage = (f'<a:xfrm><a:off x="{int(_BREITE * x)}" y="{int(_HOEHE * y)}"/>'
+                f'<a:ext cx="{int(_BREITE * cx)}" cy="{int(_HOEHE * cy)}"/></a:xfrm>')
+    return (f'<p:sp><p:nvSpPr><p:cNvPr id="2" name="Form"/><p:cNvSpPr/><p:nvPr><p:ph{ph_attr}/></p:nvPr>'
+            f'</p:nvSpPr><p:spPr>{lage}</p:spPr><p:txBody><a:p><a:r><a:t>Text</a:t></a:r></a:p></p:txBody>'
+            '<p:extLst><p:ext uri="{X}"/></p:extLst></p:sp>')
+
+
+def _folie(*formen: str, grund: str = "") -> str:
+    return (f'<?xml version="1.0" encoding="UTF-8"?><p:sld {_NS}><p:cSld>{grund}<p:spTree>'
+            f'<p:nvGrpSpPr/><p:grpSpPr/>{"".join(formen)}</p:spTree></p:cSld></p:sld>')
+
+
+_PRAESENTATION = (f'<?xml version="1.0" encoding="UTF-8"?><p:presentation {_NS}>'
+                  f'<p:sldSz cx="{_BREITE}" cy="{_HOEHE}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>')
+
+
+def test_folien_aufbau_titel_oben_links():
+    grund = '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="1A2B3C"/></a:solidFill></p:bgPr></p:bg>'
+    roh = _zip({
+        "ppt/presentation.xml": _PRAESENTATION,
+        "ppt/slides/slide1.xml": _folie(_form("title", 0.05, 0.04, 0.40, 0.12),
+                                        _form(None, 0.05, 0.30, 0.90, 0.60, idx=1), grund=grund),
+    })
+    text = folien_aufbau(roh)
+    assert "16:9" in text
+    zeilen = text.splitlines()
+    folie = next(z for z in zeilen if z.startswith("Folie 1"))
+    assert "title" in folie and "oben" in folie and "links" in folie
+    assert "x 5 %" in folie and "y 4 %" in folie
+    assert "#1a2b3c" in folie
+
+
+def test_folien_aufbau_lage_aus_dem_layout():
+    layout = _folie(_form("title", 0.30, 0.45, 0.40, 0.10), _form("body", 0.05, 0.70, 0.90, 0.25, idx=1))
+    roh = _zip({
+        "ppt/presentation.xml": _PRAESENTATION,
+        "ppt/slides/slide1.xml": _folie(_form("title"), _form(None, idx=1)),
+        "ppt/slides/slide2.xml": _folie(_form("title")),
+        "ppt/slides/_rels/slide1.xml.rels": _rels((_LAYOUT_TYP, "../slideLayouts/slideLayout1.xml")),
+        "ppt/slides/_rels/slide2.xml.rels": _rels((_LAYOUT_TYP, "../slideLayouts/slideLayout1.xml")),
+        "ppt/slideLayouts/slideLayout1.xml": layout,
+    })
+    zeilen = folien_aufbau(roh).splitlines()
+    eins = next(z for z in zeilen if z.startswith("Folie 1"))
+    zwei = next(z for z in zeilen if z.startswith("Folie 2"))
+    assert "title mitte (x 30 %, y 45 %" in eins and "unten" in eins     # idx 1 aus dem Layout: body unten
+    assert "title mitte (x 30 %, y 45 %" in zwei                         # Layout zweimal genutzt
+
+
+def test_folien_aufbau_hoechstens_max_folien():
+    roh = _zip({f"ppt/slides/slide{n}.xml": _folie(_form("title", 0.05, 0.04, 0.4, 0.1)) for n in range(1, 13)})
+    zeilen = [z for z in folien_aufbau(roh, max_folien=10).splitlines() if z.startswith("Folie ")]
+    assert [z.split(":")[0] for z in zeilen] == [f"Folie {n}" for n in range(1, 11)]
+
+
+@pytest.mark.parametrize("roh", [b"", b"kein zip", _zip({"word/document.xml": "<w:document/>"})])
+def test_folien_aufbau_leer_bei_fehlern(roh):
+    assert folien_aufbau(roh) == ""
