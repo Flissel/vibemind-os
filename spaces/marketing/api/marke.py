@@ -740,6 +740,19 @@ def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None =
 UNTERLAGEN_AUFTRAG = "Lies diese Unterlagen und übernimm, was zur Marke gehört."
 # Auftragstext "Stilprofil neu erstellen" (Plan 2026-12-10): der Arbeiter erstellt nur das Stilprofil, keinen Vorschlag
 STILPROFIL_AUFTRAG = "Erstelle das Stilprofil aus diesen Unterlagen."
+STIL_KEINE = "Hake zuerst bei mindestens einer Unterlage an, wofür sie Vorbild ist."
+STIL_KOERPER_MAX = 64 * 1024              # Kurzfassung <= 16 KB (stilprofil.KURZ_MAX) und die Kaestchen je Unterlage
+# Saetze der Datenbank (113), hier schon vor dem SQL fuer eine Eingabe, die die Funktion nie erreichen soll
+KAESTCHEN_UNBEKANNT = "Unbekanntes Kästchen."
+SCHALTER_FEHLT = "Der Schalter braucht an oder aus."
+STIL_KEIN_OBJEKT = "Das Stilprofil muss ein Objekt sein."
+ZWECKE_MAX, ZWECK_LAENGE_MAX = 16, 40     # die acht Kaestchen stehen in der Datenbank (113); hier nur Deckel
+PLATTENNAME_ERSATZ = "eine Unterlage"     # ein Plattenname in einem Hinweis der Kurzfassung erreicht die Seite nie
+_TEIL_FELDER = ("folien", "ton", "hooks", "fakten", "bilder", "avatar")
+# Teil der Kurzfassung (marken_spiegel.stil->'teile') zur Unterlage u unter ihrem Dateinamen; der Dateiname bleibt in
+# der Datenbank. Ohne Zeile, ohne stil oder ohne Objekt unter dem Namen: kein Teil.
+_TEIL_SQL = "(SELECT s.stil->'teile'->u.dateiname FROM marketing.marken_spiegel s WHERE s.mandant = u.mandant)"
+_HAT_TEIL_SQL = f"coalesce(jsonb_typeof({_TEIL_SQL}) = 'object', false)"
 UNTERLAGE_ABGELEHNT = {
     "leer": "Die Datei ist leer.",
     "zu_gross": (f"Die Datei ist zu groß. Erlaubt sind höchstens "
@@ -909,23 +922,61 @@ def _unterlage_nachlesen(m: str, datei: str) -> dict | None:
 @pult_router.get("/marke/unterlagen")
 def marke_unterlagen(mandant: str | None = None, x_pult_key: str | None = Header(None)) -> dict:
     """Unterlagen der Marke, neueste zuerst, mit den Grenzen fuer die Oberflaeche; nie der Plattenname.
-    Eine unbekannte Marke hat keine Unterlagen (leere Liste)."""
+    Eine unbekannte Marke hat keine Unterlagen (leere Liste).
+    Seit 10.12. (Plan Unterlagen als Stilvorlage): je Eintrag die Kaestchen (zwecke, zwecke_von, frage) und oben
+    "stil" = {"kurz", "aktiv", "veraltet"} (_stil_block). Der Teil der Kurzfassung je Unterlage kommt aus der
+    Datenbank unter ihrem Dateinamen (_TEIL_SQL); der Dateiname selbst wird nie gelesen."""
     _schluessel(x_pult_key)
     m = _marke_kennung(mandant)
     zeilen = _lesen(lambda:
         "SELECT id::text AS id, anzeigename, art, groesse, angelegt_am::text AS angelegt_am, angelegt_von, "
-        "gegeben_am::text AS gegeben_am FROM marketing.marken_unterlagen "
+        f"gegeben_am::text AS gegeben_am, zwecke, zwecke_von, frage, {_TEIL_SQL} AS teil "
+        "FROM marketing.marken_unterlagen u "
         f"WHERE mandant = {lit(m)} ORDER BY angelegt_am DESC, id")
-    unterlagen = []
+    unterlagen, teile = [], {}
     for z in zeilen:
         if not isinstance(z, dict) or not z.get("id"):
             continue
         eintrag = {feld: z.get(feld) for feld in _UNTERLAGE_FELDER}
         eintrag["id"], eintrag["groesse"] = str(z["id"]), _zahl_oder_none(z.get("groesse"))
+        zwecke = z.get("zwecke")
+        eintrag["zwecke"] = [w for w in zwecke if isinstance(w, str)] if isinstance(zwecke, list) else []
+        eintrag["zwecke_von"] = z.get("zwecke_von") if isinstance(z.get("zwecke_von"), str) else ""
+        eintrag["frage"] = z.get("frage") if isinstance(z.get("frage"), str) and z.get("frage") else None
+        if isinstance(z.get("teil"), dict):
+            teile[eintrag["id"]] = _teil(z["teil"])
         unterlagen.append(eintrag)
     return {"eingerichtet": unterlagen_ablage.eingerichtet(), "unterlagen": unterlagen,
             "grenzen": {"groesse": unterlagen_ablage.GROESSE_MAX, "text": unterlagen_ablage.TEXT_MAX,
-                        "je_marke": unterlagen_ablage.JE_MARKE_MAX, "je_lauf": ANHAENGE_MAX}}
+                        "je_marke": unterlagen_ablage.JE_MARKE_MAX, "je_lauf": ANHAENGE_MAX},
+            "stil": _stil_block(m, unterlagen, teile)}
+
+
+def _teil(roh: dict) -> dict:
+    """Teil der Kurzfassung (stilprofil.kurzfassung) nur mit den bekannten Feldern; folien nur als Objekt."""
+    teil = {k: roh[k] for k in _TEIL_FELDER if k in roh}
+    if "folien" in teil and not isinstance(teil["folien"], dict):
+        teil["folien"] = {}
+    return teil
+
+
+def _stil_block(m: str, unterlagen: list[dict], teile: dict) -> dict:
+    """{"kurz", "aktiv", "veraltet"} der Marke. Fehlt die Zeile in marken_spiegel: Schalter an, keine Kurzfassung.
+    kurz: erstellt_am, die Teile der VORHANDENEN Unterlagen unter ihrer Kennung (Teile entfernter Unterlagen fallen
+    weg), Hinweise ohne Plattennamen. veraltet: Anzeigenamen der Unterlagen mit Kaestchen ohne Teil."""
+    s = _lesen_einer(lambda:
+        "SELECT stil_aktiv, stil->'erstellt_am' AS erstellt_am, stil->'hinweise' AS hinweise, "
+        f"jsonb_typeof(stil) = 'object' AS hat_stil FROM marketing.marken_spiegel WHERE mandant = {lit(m)}") or {}
+    kurz = None
+    if _wahr(s.get("hat_stil")):
+        hinweise = s.get("hinweise") if isinstance(s.get("hinweise"), list) else []
+        kurz = {"erstellt_am": s.get("erstellt_am") if isinstance(s.get("erstellt_am"), str) else None,
+                "teile": teile,
+                "hinweise": [unterlagen_ablage.NAME.sub(PLATTENNAME_ERSATZ, h) for h in hinweise if isinstance(h, str)]}
+    aus = s.get("stil_aktiv") is False or (isinstance(s.get("stil_aktiv"), str)
+                                           and s["stil_aktiv"].strip().lower() in ("f", "false"))
+    return {"kurz": kurz, "aktiv": not aus,
+            "veraltet": [str(u.get("anzeigename") or "") for u in unterlagen if u["zwecke"] and u["id"] not in teile]}
 
 
 @pult_router.post("/marke/unterlagen/entfernen")
@@ -1000,6 +1051,71 @@ def _unterlagen_geben(m: str, ids: list[str], nachricht: str) -> str:
     if not isinstance(auftrag, str) or not auftrag:
         raise HTTPException(503, _NICHT_ERREICHBAR)
     return auftrag
+
+
+def _ja_nein(zeile: dict, feld: str = "ok") -> bool:
+    """Wahrheitswert einer schreibenden Funktion; fehlt er, ist die Antwort nicht verlaesslich (503)."""
+    wert = zeile.get(feld)
+    if not (isinstance(wert, bool) or (isinstance(wert, str) and wert.strip().lower() in _WAHRHEIT)):
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    return _wahr(wert)
+
+
+@pult_router.post("/marke/unterlagen/zwecke")
+def marke_unterlage_zwecke(payload: dict = Body(...), x_pult_key: str | None = Header(None)) -> dict:
+    """Der Betreiber hakt die Kaestchen einer Unterlage um (marketing.pult_unterlage_zwecke, 113): die Datenbank
+    kennt die acht Kaestchen und lehnt Unbekanntes und Avatar bei Nicht-Bildern mit ihrem Satz ab (422). Eine
+    Unterlage einer anderen Marke oder eine unbekannte: 404. -> {"ok": true}"""
+    _schluessel(x_pult_key)
+    m = _marke_kennung(payload.get("mandant"))
+    von = _von(payload)
+    u = _unterlage_id(payload.get("id"))
+    zwecke = payload.get("zwecke")
+    if not isinstance(zwecke, list) or len(zwecke) > ZWECKE_MAX or not all(
+            isinstance(z, str) and len(z) <= ZWECK_LAENGE_MAX for z in zwecke):
+        raise HTTPException(422, KAESTCHEN_UNBEKANNT)
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.pult_unterlage_zwecke({lit(m)}, {lit(u)}::uuid, "
+        f"ARRAY[{', '.join(lit(z) for z in zwecke)}]::text[], {lit(von)}) AS ok")
+    if not _ja_nein(zeile):
+        raise HTTPException(404, UNTERLAGE_UNBEKANNT)
+    return {"ok": True}
+
+
+@pult_router.post("/marke/stil/aktiv")
+def marke_stil_aktiv(payload: dict = Body(...), x_pult_key: str | None = Header(None)) -> dict:
+    """Marken-Schalter "Unterlagen als Stilvorlage fuer Videos" (marketing.pult_stil_aktiv, 113). aktiv muss
+    true oder false sein (sonst 422 mit dem Satz der Datenbank); unbekannte Marke 404. -> {"ok": true}"""
+    _schluessel(x_pult_key)
+    m = _marke_kennung(payload.get("mandant"))
+    _von(payload)
+    aktiv = payload.get("aktiv")
+    if not isinstance(aktiv, bool):
+        raise HTTPException(422, SCHALTER_FEHLT)
+    zeile = _schreiben(lambda: f"SELECT marketing.pult_stil_aktiv({lit(m)}, {'true' if aktiv else 'false'}) AS ok")
+    if not _ja_nein(zeile):
+        raise HTTPException(404, "Unbekannter Mandant")
+    return {"ok": True}
+
+
+@pult_router.post("/marke/stil/neu")
+def marke_stil_neu(payload: dict = Body(...), x_pult_key: str | None = Header(None)) -> dict:
+    """Knopf "Stilprofil neu erstellen": bis ANHAENGE_MAX Unterlagen mit Kaestchen, zuerst die ohne Teil im
+    Stilprofil, dann die neuesten, in EINEN Marken-Auftrag mit STILPROFIL_AUFTRAG (_unterlagen_geben). Keine mit
+    Kaestchen: 422 STIL_KEINE; Ablage nicht eingerichtet: 422 wie beim Lesen-Knopf. -> {"auftrag": <Kennung>}"""
+    _schluessel(x_pult_key)
+    m = _marke_kennung(payload.get("mandant"))
+    _von(payload)
+    if not unterlagen_ablage.eingerichtet():
+        raise HTTPException(422, UNTERLAGEN_ABLAGE_FEHLT)
+    zeilen = _lesen(lambda:
+        "SELECT id::text AS id FROM marketing.marken_unterlagen u "
+        f"WHERE mandant = {lit(m)} AND cardinality(zwecke) > 0 "
+        f"ORDER BY {_HAT_TEIL_SQL}, angelegt_am DESC, id LIMIT {ANHAENGE_MAX}")
+    ids = list(dict.fromkeys(str(z["id"]) for z in zeilen if isinstance(z, dict) and z.get("id")))
+    if not ids:
+        raise HTTPException(422, STIL_KEINE)
+    return {"auftrag": _unterlagen_geben(m, ids, STILPROFIL_AUFTRAG)}
 
 
 # Neue Marke mit Unterlagen (Markenseite Stufe 3, 09.12.2026): keine Route (Bytes gehen nicht durch JSON).
@@ -1561,3 +1677,60 @@ def arbeiter_markieren(payload: dict = Body(...), x_bild_key: str | None = Heade
     m = _mandant_pflicht(payload.get("mandant"))
     zeile = _schreiben(lambda: f"SELECT marketing.pult_marke_markieren({lit(m)}) AS n")
     return {"markiert": int(zeile.get("n") or 0)}
+
+
+def _stil_zwecke(roh) -> list[dict]:
+    """Kaestchen-Vorschlaege des Lese-Laufs [{"dateiname", "zwecke", "frage"}]: Dateiname nach
+    unterlagen_ablage.NAME, zwecke eine Liste von Texten, frage Text oder null; sonst 422 (nichts erreicht die DB).
+    Welche Werte gelten, entscheidet die Datenbank (113: Ungueltiges laesst sie weg)."""
+    if not isinstance(roh, list):
+        raise HTTPException(422, "zwecke muss eine Liste sein")
+    aus = []
+    for e in roh:
+        if not isinstance(e, dict) or not isinstance(e.get("dateiname"), str) \
+                or unterlagen_ablage.NAME.fullmatch(e["dateiname"]) is None:
+            raise HTTPException(422, "zwecke nennt eine Unterlage ohne gültigen Dateinamen")
+        zwecke, frage = e.get("zwecke", []), e.get("frage")
+        if not isinstance(zwecke, list) or not all(isinstance(z, str) for z in zwecke):
+            raise HTTPException(422, "zwecke je Unterlage muss eine Liste von Texten sein")
+        if frage is not None and not isinstance(frage, str):
+            raise HTTPException(422, "frage muss Text oder null sein")
+        aus.append({"dateiname": e["dateiname"], "zwecke": zwecke, "frage": frage})
+    return aus
+
+
+@arbeiter_router.post("/stil")
+async def arbeiter_stil(request: Request, x_bild_key: str | None = Header(None)):
+    """Kurzfassung des Stilprofils und Kaestchen-Vorschlaege nach dem Lese-Lauf (stil_arbeiter, Plan 2026-12-10)
+    -> marketing.pult_marke_stil_melden (113): setzt nur marken_spiegel.stil (nie den Schalter) und die Kaestchen
+    der Unterlagen, die der Betreiber nicht umgehakt hat. Koerper hoechstens STIL_KOERPER_MAX (sonst 413 wie
+    arbeiter_spiegeln). Ablehnung der Datenbank 422 mit ihrem Satz. -> {"ok": true, "zwecke": <geaenderte Zeilen>}"""
+    _bild_schluessel(x_bild_key)
+    payload = await _json_gekappt(request, STIL_KOERPER_MAX, "Stilprofil zu groß")
+    m = _mandant_pflicht(payload.get("mandant"))
+    stil = payload.get("stil")
+    if not isinstance(stil, dict):
+        raise HTTPException(422, STIL_KEIN_OBJEKT)
+    zwecke = _stil_zwecke(payload.get("zwecke"))
+
+    def melden() -> dict:
+        zeile = _schreiben(lambda:
+            f"SELECT marketing.pult_marke_stil_melden({lit(m)}, {lit(json.dumps(stil, ensure_ascii=False))}::jsonb, "
+            f"{lit(json.dumps(zwecke, ensure_ascii=False))}::jsonb) AS n")
+        n = _zahl_oder_none(zeile.get("n"))
+        if n is None:
+            raise HTTPException(503, _NICHT_ERREICHBAR)
+        return {"ok": True, "zwecke": n}
+    return await run_in_threadpool(melden)
+
+
+@arbeiter_router.get("/unterlagen_namen")
+def arbeiter_unterlagen_namen(mandant: str | None = None, x_bild_key: str | None = Header(None)):
+    """Dateinamen der Unterlagen, die es bei der Marke gibt (stil_arbeiter._vorhanden: Teile entfernter Unterlagen
+    fallen beim Speichern des Stilprofils weg). Nur fuer den Arbeiter; die Seite sieht Dateinamen nie."""
+    _bild_schluessel(x_bild_key)
+    m = _mandant_pflicht(mandant)
+    zeilen = _lesen(lambda:
+        f"SELECT dateiname FROM marketing.marken_unterlagen WHERE mandant = {lit(m)} ORDER BY dateiname")
+    return {"namen": [z["dateiname"] for z in zeilen
+                      if isinstance(z, dict) and unterlagen_ablage._name_ok(z.get("dateiname"))]}
