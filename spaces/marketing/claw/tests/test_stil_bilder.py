@@ -5,6 +5,7 @@ Alle Dateien baut jeder Test selbst (zipfile + Pillow); Inhalte sind erfunden.
 import hashlib
 import io
 import sys
+import time
 import zipfile
 
 import pytest
@@ -136,6 +137,28 @@ def test_png_datei_selbst():
     assert bilder_aus("klein.png", _bild(120, 120)) == ([], [])
 
 
+def _mpo(breite, hoehe) -> bytes:
+    puffer = io.BytesIO()
+    Image.new("RGB", (breite, hoehe), (30, 60, 90)).save(
+        puffer, "MPO", save_all=True, append_images=[Image.new("RGB", (breite, hoehe), (90, 60, 30))])
+    return puffer.getvalue()
+
+
+def test_mpo_bleibt_jpg():
+    mpo = _mpo(640, 480)
+    assert Image.open(io.BytesIO(mpo)).format == "MPO"
+    bilder, hinweise = bilder_aus("handyfoto.jpg", mpo)
+    assert hinweise == []
+    assert [(b.endung, b.roh, b.breite, b.hoehe) for b in bilder] == [("jpg", mpo, 640, 480)]
+
+
+def test_mpo_ohne_lesbares_erstes_jpeg_wird_png(monkeypatch):
+    monkeypatch.setattr(stil_bilder, "_erstes_bild_ist_jpeg", lambda roh: False)
+    bilder, _ = bilder_aus("handyfoto.jpg", _mpo(640, 480))
+    assert [(b.endung, b.breite, b.hoehe) for b in bilder] == [("png", 640, 480)]
+    assert bilder[0].roh.startswith(b"\x89PNG")
+
+
 @pytest.mark.parametrize("name", ["kaputt.pptx", "kaputt.docx", "kaputt.pdf", "kaputt.png", "kaputt.jpg"])
 def test_kaputte_datei_hinweis_kein_fehler(name):
     bilder, hinweise = bilder_aus(name, b"das ist keine echte Datei")
@@ -252,6 +275,21 @@ def test_folien_aufbau_hoechstens_max_folien():
     roh = _zip({f"ppt/slides/slide{n}.xml": _folie(_form("title", 0.05, 0.04, 0.4, 0.1)) for n in range(1, 13)})
     zeilen = [z for z in folien_aufbau(roh, max_folien=10).splitlines() if z.startswith("Folie ")]
     assert [z.split(":")[0] for z in zeilen] == [f"Folie {n}" for n in range(1, 11)]
+
+
+def test_folien_aufbau_offene_formen_bleiben_linear():
+    offen = '<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:pic>' * 200_000   # ~16 MB
+    roh = _zip({"ppt/slides/slide1.xml": _folie(offen), "ppt/slides/slide2.xml": _folie(offen + "</p:pic>")})
+    start = time.perf_counter()
+    text = folien_aufbau(roh)
+    assert time.perf_counter() - start < 5     # quadratisch waeren es Stunden
+    assert "Folie 1: keine Platzhalter" in text and "Folie 2:" in text
+
+
+def test_folien_aufbau_hoechstens_500_formen_je_teil():
+    roh = _zip({"ppt/slides/slide1.xml": _folie(*[_form("body", 0.05, 0.3, 0.9, 0.6, idx=i) for i in range(600)])})
+    folie = next(z for z in folien_aufbau(roh).splitlines() if z.startswith("Folie 1"))
+    assert folie.count("body ") == 500
 
 
 @pytest.mark.parametrize("roh", [b"", b"kein zip", _zip({"word/document.xml": "<w:document/>"})])

@@ -27,6 +27,7 @@ BESCHREIBEN_MAX = 18
 _MAX_PIXEL = 40_000_000
 _IN_ARCHIVEN = {"png", "jpg", "jpeg", "jpe", "jfif", "bmp", "tif", "tiff"}   # emf, wmf, svg, gif u. a. nicht
 _BILDDATEIEN = {".png", ".jpg", ".jpeg"}
+_ALS_JPG = {"JPEG", "MPO"}
 _ALS_PNG = {"PNG", "BMP", "TIFF"}
 _PNG_MODI = {"1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"}
 _TYP = re.compile(r"\bType\s*=\s*[\"']([^\"']*)[\"']")
@@ -111,12 +112,24 @@ def _bild(roh: bytes, herkunft: str) -> Bild | None:
 
     with Image.open(io.BytesIO(roh)) as bild:
         art, (breite, hoehe) = bild.format, bild.size
-        if (art != "JPEG" and art not in _ALS_PNG) or not _passt(breite, hoehe):
+        if (art not in _ALS_JPG and art not in _ALS_PNG) or not _passt(breite, hoehe):
             return None
-        bild.load()                                         # prueft, dass das Bild ganz lesbar ist
-        if art == "JPEG":
+        bild.load()                                         # prueft, dass das (erste) Bild ganz lesbar ist
+        if art == "JPEG" or (art == "MPO" and _erstes_bild_ist_jpeg(roh)):
             return _neu(roh, "jpg", breite, hoehe, herkunft)
         return _neu(roh if art == "PNG" else _png(bild), "png", breite, hoehe, herkunft)
+
+
+def _erstes_bild_ist_jpeg(roh: bytes) -> bool:
+    """MPO (Handykamera, mehrere Bilder) ist vorne ein gewoehnliches JPEG; nur dann bleiben die Bytes."""
+    from PIL import JpegImagePlugin
+
+    try:
+        with JpegImagePlugin.JpegImageFile(io.BytesIO(roh)) as jpeg:
+            jpeg.load()
+        return True
+    except Exception:  # erstes Bild kein lesbares JPEG: wird PNG
+        return False
 
 
 def _beziehungen(leser: _Leser, teil: str) -> list[tuple[str, str]]:
@@ -243,6 +256,8 @@ def auswahl(bilder: list[Bild], n: int = BESCHREIBEN_MAX) -> list[Bild]:
 
 _FOLIENGROESSE = re.compile(r"<p:sldSz\b[^<>]*>")
 _FORM = re.compile(r"<p:(sp|pic)\b")
+_MAX_FORMEN = 500                   # Formen je Teil (Folie, Layout, Master)
+_MAX_FORM = 64 * 1024               # Zeichen je Form, in denen Platzhalter und Lage gesucht werden
 _PLATZHALTER = re.compile(r"<p:ph\b[^<>]*>")
 _OFF = re.compile(r"<a:off\b[^<>]*>")
 _EXT = re.compile(r"<a:ext\b[^<>]*>")
@@ -280,11 +295,21 @@ def _format_zeile(breite: int, hoehe: int) -> str:
 
 
 def _platzhalter(xml: str) -> list[tuple[str | None, str | None, tuple[int, int, int, int] | None]]:
-    """(Typ, idx, Lage x/y/Breite/Hoehe in EMU oder None) je Form mit Platzhalter, in Reihenfolge."""
+    """(Typ, idx, Lage x/y/Breite/Hoehe in EMU oder None) je Form mit Platzhalter, in Reihenfolge.
+    Linear: jede Form endet an ihrem Schluss-Tag, die Suche geht dahinter weiter (keine ueberlappenden
+    Stuecke); fehlt der Schluss-Tag, endet die Suche. Hoechstens _MAX_FORMEN Formen, je _MAX_FORM Zeichen."""
     formen = []
-    for m in _FORM.finditer(xml):
-        ende = xml.find(f"</p:{m.group(1)}>", m.end())
-        stueck = xml[m.start():ende if ende >= 0 else len(xml)]
+    pos = 0
+    for _ in range(_MAX_FORMEN):
+        m = _FORM.search(xml, pos)
+        if not m:
+            break
+        schluss = f"</p:{m.group(1)}>"
+        ende = xml.find(schluss, m.end())
+        if ende < 0:
+            break
+        pos = ende + len(schluss)
+        stueck = xml[m.start():min(ende, m.start() + _MAX_FORM)]
         ph = _PLATZHALTER.search(stueck)
         if not ph:
             continue
