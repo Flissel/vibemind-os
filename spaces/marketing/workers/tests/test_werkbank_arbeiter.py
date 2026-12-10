@@ -1527,7 +1527,8 @@ def test_higgsfield_wird_blende_auch_mit_alter_einstellung(F, monkeypatch):
     assert len(texte) == 6 and {t["uebergang"] for t in texte} == {"schnitt"}
     assert not hasattr(wa, "hf_stellen")
     # eine Szene, die mit higgsfield ans Tor kaeme, geht als blende hinaus
-    c = wa._Lauf(api, *[None] * 9, lambda: 0.0, None)
+    c = wa._Lauf(api, fragen=None, kontext=None, sprechen=None, rendern=None, fertigstellen=None, warte=None,
+                 marke=None, ordner=None, brief=None, jetzt=lambda: 0.0, heute=None)
     assert wa._abgeben(c, AID_A, zeile(4, stufe="Schluss"), szene_dict(4, uebergang="higgsfield")) is True
     assert api.rufe("szene_text")[-1]["uebergang"] == "blende"
 
@@ -1635,6 +1636,31 @@ def test_deckel_zaehlt_auch_den_laufenden_takt(F):
     assert ein_durchlauf(api, fragen=f, **F) == "deckel"
     assert len(f.nachrichten) == 1 and api.zaehlt("aufruf") == 1 and api.zaehlt("szene_text") == 10
     assert [x["key"] for x in api.rufe("hinweis")] == ["deckel_f0_b0"]
+
+
+def _gleiche_folge_bei_szene_2(nr, nachricht):
+    """Erste Runde: Szene 2 hat dieselbe Folge wie Szene 1 (bestanden, aber Muster) - sie wird Ersatz."""
+    return szene_dict(nr, bild=BILD) if nr == 2 and "Deine letzte Antwort" not in nachricht else szene_dict(nr)
+
+
+def test_deckel_in_der_nachfrage_gibt_die_ersatz_antworten_ab(F):
+    w = werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)], aufrufe=6)   # Grenze 7
+    api, f = FakeApi([w]), Fragen(szene=_gleiche_folge_bei_szene_2)
+    assert ein_durchlauf(api, fragen=f, **F) == "deckel"
+    assert len(f.nachrichten) == 1 and api.zaehlt("aufruf") == 1                    # keine Nachfrage mehr
+    assert [(r["nr"], r["bild"]) for r in api.rufe("szene_text")] == [(1, BILD), (2, BILD)]   # Ersatz von Szene 2
+    namen = _namen(api)
+    assert all(namen[i + 1] == "selbst" for i, n in enumerate(namen) if n == "szene_text")
+    assert [x["key"] for x in api.rufe("hinweis")] == ["deckel_f0_b0"] and not api.rufe("szene_aufgegeben")
+
+
+def test_deckel_im_zweiten_block_gibt_die_ersatz_antworten_des_ersten_ab(F):
+    w = werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(n) for n in range(1, 13)], aufrufe=19)   # Grenze 20
+    api, f = FakeApi([w]), Fragen(szene=_gleiche_folge_bei_szene_2)
+    assert ein_durchlauf(api, fragen=f, **F) == "deckel"
+    assert len(f.nachrichten) == 1 and api.zaehlt("aufruf") == 1
+    assert sorted(r["nr"] for r in api.rufe("szene_text")) == list(range(1, 11))     # Block 1 samt Ersatz von Szene 2
+    assert [r["bild"] for r in api.rufe("szene_text") if r["nr"] == 2] == [BILD]
 
 
 def test_deckel_vor_der_gliederung_rechnet_mit_szenen_max(F):

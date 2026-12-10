@@ -566,16 +566,16 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
     konzept = video_texte.konzepttext(werk.get("eingabe") or {})
     ziel = video_texte.ziel_woerter(werk.get("eingabe") or {}, len(werk.get("szenen") or []))   # None ohne minuten
     abgegeben = 0
+    durchgefallen: list[tuple[dict, list[str]]] = []
+    # Szenen, die nur die Pruefung ueber den Block zurueckschickte: ihre erste Antwort hat `_bewerten` bestanden
+    # und bleibt als Ersatz, falls die Nachfrage nichts Abgebbares bringt. Diese Pruefung gibt nie eine Szene auf.
+    ersatz: dict[str, dict] = {}
     try:
         ktx = c.kontext(str(werk.get("mandant") or ""), auftrag,
                         konzept_pfad=_konzept_pfad(werk.get("eingabe") or {}))
         neu = [s for s in zeilen if not s.get("rueckgabe_von")]
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
-        durchgefallen: list[tuple[dict, list[str]]] = []
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
-        # Szenen, die nur die Pruefung ueber den Block zurueckschickte: ihre erste Antwort hat `_bewerten` bestanden
-        # und bleibt als Ersatz, falls die Nachfrage nichts Abgebbares bringt. Diese Pruefung gibt nie eine Szene auf.
-        ersatz: dict[str, dict] = {}
         for gruppe in gruppen:
             antworten = _szenen_fragen(c, werk, ktx, gruppe, None, ziel)
             fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept) for z in gruppe}
@@ -606,7 +606,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
                     abgegeben += _abgeben_oder_durchfallen(c, aid, zeile, szene, versuch)
                 else:
                     versuch.append((zeile, fehler))
-                erste = ersatz.get(str(zeile["id"]))
+                erste = ersatz.pop(str(zeile["id"]), None)
                 if versuch and erste is not None:          # Nachfrage fehlt, faellt durch oder 422: erste Antwort
                     versuch = []
                     abgegeben += _abgeben_oder_durchfallen(c, aid, zeile, erste, versuch)
@@ -614,6 +614,14 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
     except BudgetErschoepft:
         _budget_getroffen(c, werk)
         return "budget"
+    except GrenzeErreicht:
+        # Deckel vor einer Frage (erste Runde oder Nachfrage): bestandene erste Antworten, die nur die Pruefung
+        # ueber den Block zurueckschickte, gehen ab wie auf dem normalen Weg ohne brauchbare Nachfrage
+        for zeile, _alt in durchgefallen:
+            erste = ersatz.pop(str(zeile["id"]), None)
+            if erste is not None:
+                _abgeben_oder_durchfallen(c, aid, zeile, erste, [])
+        raise
     for zeile, fehler in endgueltig:
         art, satz = _problem(fehler)
         satz = satz.format(nr=zeile["nr"])
