@@ -314,10 +314,10 @@ BEGIN
 END $$;
 
 -- ===== Teil B =====
--- Leerraum am Rand eines Wunsches: Leerzeichen, Tabulator, Zeilenumbruch (aus dem Textfeld der Pruefseite).
 
 -- Wunsch-Entwurf einer Szene speichern ("Wuensche speichern" auf der Pruefseite). Jeder Stand der Szene; der Text
--- wird getrimmt, leer oder nur Leerraum leert den Entwurf (NULL). Loest nichts aus: nur die Spalte wunsch_entwurf
+-- wird getrimmt (Leerzeichen, Tabulator, Zeilenumbruch aus dem Textfeld; so auch in den Funktionen darunter),
+-- leer oder nur Leerraum leert den Entwurf (NULL). Loest nichts aus: nur die Spalte wunsch_entwurf
 -- aendert sich. false bei unbekannter Szene, mehr als 2000 Zeichen, beendetem Auftrag oder schon gesendet.
 CREATE OR REPLACE FUNCTION marketing.video_szene_wunsch_entwurf(p_szene uuid, p_text text) RETURNS boolean
 LANGUAGE plpgsql AS $$
@@ -354,10 +354,10 @@ DECLARE
     v_w text := btrim(p_wunsch, E' \t\r\n');
     v_stand text;
 BEGIN
+    IF coalesce(v_w, '') = '' OR length(v_w) > 2000 THEN RETURN false; END IF;
     PERFORM 1 FROM marketing.video_vorschlaege WHERE szene = p_szene AND stand IN ('wartend', 'offen') FOR UPDATE;
     SELECT * INTO v_s FROM marketing.video_szenen WHERE id = p_szene FOR UPDATE;
     IF v_s.id IS NULL THEN RETURN false; END IF;
-    IF coalesce(v_w, '') = '' OR length(v_w) > 2000 THEN RETURN false; END IF;
     SELECT stand INTO v_stand FROM auftrag.auftraege WHERE id = v_s.auftrag AND art = 'video';
     IF v_stand IS NULL OR v_stand NOT IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe') THEN
         RETURN false; END IF;
@@ -393,8 +393,8 @@ END $$;
 -- leeren. Laesst sich eine Szene nicht neu setzen, bricht die ganze Funktion mit der Szenennummer ab (RAISE): nichts
 -- aendert sich, die Entwuerfe stehen noch. Danach beginnt eine neue Fassung: aufrufe_basis = aufrufe (der Deckel
 -- zaehlt neu), auch ohne Entwuerfe. {"ok": true, "szenen": n}; {"ok": false} ohne Werk, bei beendetem Auftrag oder
--- wenn schon gesendet. Sperrfolge wie video_ganz_neu: lebende Vorschlaege des Auftrags, dann das Werk, dann je
--- Szene (in neu_mit_wunsch) Vorschlaege und Szene.
+-- wenn schon gesendet. Sperrfolge wie video_ganz_neu: lebende Vorschlaege des Auftrags, dann das Werk, dann die
+-- Szenen mit Entwurf (nach nr).
 CREATE OR REPLACE FUNCTION marketing.video_verbessern(p_auftrag uuid) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -408,8 +408,9 @@ BEGIN
        OR NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = p_auftrag AND art = 'video'
                          AND stand IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe')) THEN
         RETURN jsonb_build_object('ok', false); END IF;
+    -- FOR UPDATE: ein gleichzeitig gespeicherter Entwurf wartet und geht nicht verloren
     FOR v_s IN SELECT id, nr, wunsch_entwurf FROM marketing.video_szenen
-                WHERE auftrag = p_auftrag AND wunsch_entwurf IS NOT NULL ORDER BY nr LOOP
+                WHERE auftrag = p_auftrag AND wunsch_entwurf IS NOT NULL ORDER BY nr FOR UPDATE LOOP
         IF NOT marketing.video_szene_neu_mit_wunsch(v_s.id, v_s.wunsch_entwurf) THEN
             RAISE EXCEPTION '112: Szene % liess sich nicht mit ihrem Wunsch neu setzen', v_s.nr; END IF;
         UPDATE marketing.video_szenen SET wunsch_entwurf = NULL WHERE id = v_s.id;
@@ -431,6 +432,9 @@ END $$;
 --      Gliederung bleibt als Vorlage fuer das Modell. video_entscheiden legt nach der neuen Gliederung frische
 --      Szenen ab variante_ab an.
 --   5. Ein vorhandenes Video ist veraltet, aufrufe_basis = aufrufe, der Auftrag geht zurueck auf werkbank.
+--   6. Hinweise der alten Szenen fallen weg (video_szene_fehler: s<nr>:<k>; Arbeiter: <art>_s<nr>_f<fassung> mit
+--      optionalem _w<n>), damit eine neue Szene gleicher Nummer wieder gemeldet wird. Andere Hinweise (Gliederung,
+--      Budget, Higgsfield) bleiben in ihrer Reihenfolge.
 -- Sperrfolge: lebende Vorschlaege des Auftrags, dann das Werk, dann die Szenen.
 CREATE OR REPLACE FUNCTION marketing.video_ganz_neu(p_auftrag uuid, p_wunsch text) RETURNS boolean
 LANGUAGE plpgsql AS $$
@@ -475,6 +479,10 @@ BEGIN
            video_veraltet = video_fassung > 0,
            video_fehler = NULL,
            aufrufe_basis = aufrufe,
+           hinweise = coalesce((SELECT jsonb_agg(h ORDER BY o) FROM jsonb_array_elements(hinweise) WITH ORDINALITY
+                                       x(h, o)
+                                 WHERE coalesce(h->>'key', '')
+                                       !~ '^(s[0-9]+:[0-9]+|[a-z]+_s[0-9]+_f[0-9]+(_w[0-9]+)?)$'), '[]'::jsonb),
            geaendert = now()
      WHERE auftrag = p_auftrag;
     IF v_stand <> 'werkbank' AND NOT auftrag.stand_setzen(p_auftrag, v_stand, 'werkbank') THEN

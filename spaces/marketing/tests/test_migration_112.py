@@ -258,6 +258,8 @@ def test_neu_mit_wunsch_sperrt_vorschlaege_dann_szene():
                           "FOR UPDATE;")
     szene = r.index("FROM marketing.video_szenen WHERE id = p_szene FOR UPDATE;")
     assert vorschlaege < szene
+    # leerer oder zu langer Wunsch: false, bevor eine Sperre genommen wird (wie video_ganz_neu)
+    assert r.index("IF coalesce(v_w, '') = '' OR length(v_w) > 2000 THEN RETURN false; END IF;") < vorschlaege
     assert "v_stand NOT IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe')" in r
     assert "marketing._video_gesendet(v_s.auftrag)" in r
     assert "length(v_w) > 2000" in r
@@ -280,6 +282,7 @@ def test_ganz_neu_reihenfolge():
         "DELETE FROM marketing.video_hf_clips WHERE auftrag = p_auftrag;",
         "DELETE FROM marketing.video_szenen WHERE auftrag = p_auftrag;",
         "gliederung_stand = 'geplant'",
+        "hinweise = coalesce((SELECT jsonb_agg(h ORDER BY o) FROM jsonb_array_elements(hinweise) WITH ORDINALITY",
         "PERFORM marketing._video_zaehlen(p_auftrag);",
     ]
     stellen = [r.index(t) for t in reihe]
@@ -291,7 +294,11 @@ def test_verbessern_atomar_und_basis():
     r = _einzeilig(_ohne_kommentare(_definition(_sql(), "marketing.video_verbessern")))
     werk = r.index("FROM marketing.video_werke WHERE auftrag = p_auftrag FOR UPDATE;")
     assert r.index("marketing._video_gesendet(p_auftrag)") > werk
-    schleife = r.index("ORDER BY nr")
+    # die Szenen mit Entwurf werden in der Schleife gesperrt (Vorschlaege -> Werk -> Szenen): ein gleichzeitig
+    # gespeicherter Entwurf geht nicht verloren
+    schleife = r.index("WHERE auftrag = p_auftrag AND wunsch_entwurf IS NOT NULL ORDER BY nr FOR UPDATE LOOP")
+    assert r.index("FROM marketing.video_vorschlaege WHERE auftrag = p_auftrag AND stand IN ('wartend', 'offen') "
+                   "FOR UPDATE;") < werk
     assert werk < schleife < r.index("marketing.video_szene_neu_mit_wunsch(v_s.id, v_s.wunsch_entwurf)")
     assert re.search(r"RAISE EXCEPTION '112: Szene %[^']*', v_s\.nr;", r)
     assert "SET wunsch_entwurf = NULL WHERE id = v_s.id" in r
@@ -976,6 +983,38 @@ def test_ganz_neu_laesst_keinen_lebenden_vorschlag_ohne_szene(pg):
           + _pruefe(f"NOT EXISTS (SELECT 1 FROM marketing.video_szenen WHERE auftrag = {a})", "Szenen angelegt")
           # selbst_entscheiden findet nichts mehr
           + _pruefe(f"marketing.video_selbst_entscheiden({a}) = 0", "selbst entschieden"), "ganzneu_lebend")
+
+
+@_OHNE_PG
+def test_ganz_neu_raeumt_szenen_hinweise(pg):
+    """Hinweise der ersetzten Szenen (aus video_szene_fehler 's<nr>:<k>' und vom Arbeiter '<art>_s<nr>_f<fassung>'
+    mit optionalem '_w<n>') fallen weg, damit die neue Szene gleicher Nummer wieder gemeldet wird. Andere Hinweise
+    (Gliederung, Budget, Higgsfield) bleiben in ihrer Reihenfolge."""
+    a = _a("w")
+    sz3 = f"(SELECT id FROM marketing.video_szenen WHERE auftrag = {a} AND nr = 3)"
+    keys = f"(SELECT string_agg(h->>'key', ',' ORDER BY o) FROM marketing.video_werke, " \
+           f"jsonb_array_elements(hinweise) WITH ORDINALITY x(h, o) WHERE auftrag = {a})"
+    _lauf(pg, _werk("w", "t112y", 3) + _gliederung_passt("w")
+          + f"SELECT marketing.video_hinweis({a}, 'gliederung_f1', 'G');\n"
+          + f"SELECT pg_temp.bis112({sz3}, 'wird_erzeugt');\n"
+          + f"SELECT marketing.video_szene_fehler({sz3}, 'kaputt');\n"
+          + f"SELECT marketing.video_hinweis({a}, 'quelle_s3_f1_w1', 'Q');\n"
+          + f"SELECT marketing.video_hinweis({a}, 'text_s12_f2', 'T');\n"
+          + f"SELECT marketing.video_hinweis({a}, 'budget_2026_12_10', 'B');\n"
+          + f"SELECT marketing.video_hinweis({a}, 'hf_0a1b2c3d', 'H');\n"
+          + _pruefe(f"{keys} = 'gliederung_f1,s3:1,quelle_s3_f1_w1,text_s12_f2,budget_2026_12_10,hf_0a1b2c3d'",
+                    "Vorbereitung")
+          + _pruefe(f"marketing.video_ganz_neu({a}, 'Neu')", "abgelehnt")
+          + _pruefe(f"{keys} = 'gliederung_f1,budget_2026_12_10,hf_0a1b2c3d'", "Szenen-Hinweise nicht geraeumt")
+          # neue Gliederung, neue Szene 3 scheitert erneut: der Hinweis kommt wieder
+          + "SELECT marketing.video_entscheiden(marketing.video_gliederung_setzen(" + a + ", jsonb_build_object("
+          + "'titel', 'Neu', 'stufen', jsonb_build_array(jsonb_build_object('name', 'A', 'szenen', "
+          + "jsonb_build_array('n1', 'n2', 'n3')))), '[]'), 'passt', 'selbst');\n"
+          + f"SELECT pg_temp.bis112({sz3}, 'wird_erzeugt');\n"
+          + _pruefe(f"marketing.video_szene_fehler({sz3}, 'wieder kaputt')", "Fehler abgelehnt")
+          + _pruefe(f"{keys} = 'gliederung_f1,budget_2026_12_10,hf_0a1b2c3d,s3:1'", "neuer Hinweis fehlt")
+          + _pruefe(f"marketing.video_hinweis({a}, 'quelle_s3_f1_w1', 'Q')", "Arbeiter-Hinweis abgelehnt"),
+          "ganzneu_hinweise")
 
 
 @_OHNE_PG
