@@ -59,7 +59,7 @@ def test_gliederung_quellen_und_aufgegebene_szene(c, a):
 def test_szene_inhalte_in_der_liste(c, a):
     a.werk["szenen"][0] = dict(SZENE)
     li = _li(_seite(c), 1)
-    assert "Clip wartet auf dich" in li and "Länge 0:42" in li and 'data-dauer="42.0"' in li
+    assert "Clip wird geprüft" in li and "Länge 0:42" in li and 'data-dauer="42.0"' in li
     assert 'class="clip-verweis" href="/oberflaeche/medien/wb-aaaaaaaa-s01-f1.mp4?' in li
     assert "Der Teig ruht zwölf Stunden." in li and "12 Stunden Ruhe" in li and "Quelle: Backbuch" in li
     assert "Bild 1: <b>Zahl</b> – 12 · Stunden Ruhe" in li and "Blende" in li

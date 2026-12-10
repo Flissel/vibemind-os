@@ -5,6 +5,7 @@ Firmen, Videos und Texte sind erfunden; ausgeloest oder versendet wird in keinem
 from __future__ import annotations
 
 import copy
+import re
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -136,7 +137,7 @@ def test_menue_und_liste(c, a):
     r = _get(c, "/oberflaeche/werkbank")
     assert r.status_code == 200 and "Lange Videos" in r.text
     assert f'href="/oberflaeche/werkbank/{AID}"' in r.text and "Sauerteig erklärt" in r.text
-    assert "1 wartet auf dich" in r.text and "Wochenmarkt" in r.text and "Video ist fertig" in r.text
+    assert "1 in Prüfung" in r.text and "Wochenmarkt" in r.text and "Video ist fertig" in r.text
 
 
 def test_liste_leer(c, a):
@@ -352,7 +353,7 @@ def test_karte_mit_erstem_clip_und_fortschritt(c, a):
     karte = _karte(_get(c, "/oberflaeche/werkbank").text)
     assert f'data-src="/oberflaeche/medien/{CLIP}?' in karte and VIDEO not in karte
     assert "4 von 9 Clips da" in karte and "Länge" not in karte
-    assert '<span class="chip akzent">5 warten auf dich</span>' in karte
+    assert '<span class="chip akzent">5 in Prüfung</span>' in karte
 
 
 def test_karte_ohne_szenen_kein_fortschritt(c, a):
@@ -363,9 +364,9 @@ def test_karte_ohne_szenen_kein_fortschritt(c, a):
 
 @pytest.mark.parametrize("anders, grund", [
     ({"gliederung_stand": "text_wartet", "werkbank": {"szenen": 0, "je_stand": _je(), "wartet": 1}},
-     "Gliederung wartet auf dein Ja"),
-    ({"werkbank": {"szenen": 4, "je_stand": _je(text_wartet=3, text_ok=1), "wartet": 3}}, "3 Texte warten auf dein Ja"),
-    ({"werkbank": {"szenen": 4, "je_stand": _je(text_wartet=1, geplant=3), "wartet": 1}}, "1 Text wartet auf dein Ja"),
+     "Gliederung wird geprüft"),
+    ({"werkbank": {"szenen": 4, "je_stand": _je(text_wartet=3, text_ok=1), "wartet": 3}}, "3 Texte werden geprüft"),
+    ({"werkbank": {"szenen": 4, "je_stand": _je(text_wartet=1, geplant=3), "wartet": 1}}, "1 Text wird geprüft"),
     ({"werkbank": {"szenen": 4, "je_stand": _je(text_ok=2, geplant=2), "wartet": 0}}, "Clips entstehen"),
     ({"werkbank": {"szenen": 4, "je_stand": _je(wird_erzeugt=1, geplant=3), "wartet": 0}}, "Clips entstehen"),
     ({"stand": "offen", "werkbank": {}}, "Wird vorbereitet"),
@@ -386,7 +387,7 @@ def test_karte_platzhalter_ohne_grund_bei_ende(c, a, stand, text):
     a.liste = [_zeile(stand=stand, werkbank={"szenen": 4, "je_stand": _je(text_wartet=2, text_ok=2), "wartet": 2})]
     karte = _karte(_get(c, "/oberflaeche/werkbank").text)
     assert '<div class="platzhalter"><p class="platzhalter-titel">Noch kein Bild</p></div>' in karte
-    assert "warten auf dein Ja" not in karte and f'<p class="meta">{text} · ' in karte
+    assert "geprüft" not in karte and f'<p class="meta">{text} · ' in karte
 
 
 @pytest.mark.parametrize("anders", [
@@ -434,7 +435,7 @@ def test_wartet_zahl_zaehlt_texte_clips_gliederung():
 def test_karte_chip_einzahl(c, a):
     a.liste = [_zeile(werkbank={"szenen": 4, "je_stand": _je(clip_wartet=1, geplant=3), "wartet": 0})]
     karte = _karte(_get(c, "/oberflaeche/werkbank").text)
-    assert '<span class="chip akzent">1 wartet auf dich</span>' in karte and "1 warten" not in karte
+    assert '<span class="chip akzent">1 in Prüfung</span>' in karte and "1 warten" not in karte
 
 
 def test_liste_ohne_vorschau_ohne_skript(c, a):
@@ -475,23 +476,31 @@ def test_karte_englisch(c, a):
                _zeile(id=FREMD, gliederung_stand="text_wartet", werkbank={"szenen": 0, "je_stand": _je()})]
     t = c.get("/oberflaeche/werkbank", headers={**H, "cookie": "mk_firma=alpha; sprache=en"}).text
     assert "Length 1:05" in _karte(t)
-    assert "4 of 9 clips ready" in _karte(t, AID_2) and "5 waiting for you" in _karte(t, AID_2)
+    assert "4 of 9 clips ready" in _karte(t, AID_2) and "5 being checked" in _karte(t, AID_2)
     karte = _karte(t, AID_3)
-    assert "No picture yet" in karte and "1 text waiting for your yes" in karte and "1 waiting for you" in karte
+    assert "No picture yet" in karte and "1 text being checked" in karte and "1 being checked" in karte
     assert "0 of 3 clips ready" in karte
-    assert "Outline waiting for your yes" in _karte(t, FREMD)
+    assert "Outline being checked" in _karte(t, FREMD)
     a.liste = [_zeile(werkbank={"szenen": 4, "je_stand": _je(text_wartet=2, geplant=2)}),
                _zeile(id=AID_2, werkbank={"szenen": 4, "je_stand": _je(text_ok=4)}),
                _zeile(id=AID_3, stand="offen", werkbank={})]
     t = c.get("/oberflaeche/werkbank", headers={**H, "cookie": "mk_firma=alpha; sprache=en"}).text
-    assert "2 texts waiting for your yes" in _karte(t) and "Clips are being made" in _karte(t, AID_2)
+    assert "2 texts being checked" in _karte(t) and "Clips are being made" in _karte(t, AID_2)
     assert "Being prepared" in _karte(t, AID_3)
 
 
 @pytest.mark.parametrize("stand", ["fehler", "abgebrochen", "abgelaufen"])
 def test_karte_ohne_wartet_chip_bei_ende(c, a, stand):
-    """Bei einem beendeten Auftrag ist nichts mehr zu entscheiden: kein "warten auf dich"."""
+    """Bei einem beendeten Auftrag ist nichts mehr zu entscheiden: kein "in Pruefung"."""
     a.liste = [_zeile(stand=stand, gliederung_stand="text_wartet",
                       werkbank={"szenen": 4, "je_stand": _je(text_wartet=2, clip_wartet=1), "wartet": 3})]
     karte = _karte(_get(c, "/oberflaeche/werkbank").text)
-    assert "auf dich" not in karte and 'class="chip' not in karte
+    assert "Prüfung" not in karte and 'class="chip' not in karte
+
+
+def test_kein_ja_und_kein_warten_auf_dich_in_den_texten():
+    """Selbstlauf: kein Ja mehr. Weder Uebersicht noch Szenen-Chips verlangen eins oder sagen, etwas warte auf dich
+    (wie test_oberflaeche_werkbank_pruefen fuer die Pruefseite)."""
+    for s, verboten in (("de", r"\b(dein(em)? Ja|warte[tn]? auf dich)\b"), ("en", r"\b(your yes|for you)\b")):
+        for schluessel, text in werkbank.TEXTE[s].items():
+            assert not re.search(verboten, text), (s, schluessel, text)

@@ -592,7 +592,7 @@ def test_karten_zeigen_vorschau_oder_platzhalter(lauf, seite):
     assert seite.locator(f"{_karte(probelauf.FERTIG)} .vorschau video").count() == 1
     assert seite.locator(f"{_karte(probelauf.GEMISCHT)} .vorschau video").count() == 1
     platzhalter = seite.locator(f"{_karte(probelauf.TEXTE)} .vorschau .platzhalter")
-    assert platzhalter.count() == 1 and "4 Texte warten auf dein Ja" in platzhalter.text_content()
+    assert platzhalter.count() == 1 and "4 Texte werden geprüft" in platzhalter.text_content()
     hoehen = seite.evaluate("[...document.querySelectorAll('.werkbank .karte .vorschau')]"
                             ".map(v => Math.round(v.getBoundingClientRect().height))")
     assert len(hoehen) == 3 and len(set(hoehen)) == 1 and hoehen[0] > 0   # gleiche Bildflaeche, auch ohne Bild

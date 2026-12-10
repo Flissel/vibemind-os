@@ -2,7 +2,7 @@
 Vorbild: sales-claw ui_werkbank (Liste, Uebersicht, Szenenseite, fertiges Video).
 
 - /oberflaeche/werkbank: die langen Videos der gewaehlten Firma als Karten mit Vorschau (seit 08.12.: stummes Video
-  oder Platzhalter mit Grund), Stand, Fortschritt und "warten auf dich".
+  oder Platzhalter mit Grund), Stand, Fortschritt und "in Pruefung".
 - /oberflaeche/werkbank/{aid}: seit 08.12. eine Pruefseite je Video (werkbank_pruefen.py: Player, alle Szenen,
   ein Formular); die alte Szenenseite /{aid}/szene/{nr} leitet auf /{aid}#szene-{nr} um. Hier bleiben die
   Liste, die POST-Wege und die Helfer, die die Pruefseite mitbenutzt.
@@ -52,15 +52,15 @@ TEXTE = {
         "hinweis": "Lange Videos Szene für Szene abnehmen. Versendet wird hier nichts.",
         "leer": "Noch kein langes Video für diese Firma. Bestellt wird es vorerst über den Salesman.",
         "ohne_titel": "Video ohne Titel",
-        "warten": "{n} warten auf dich", "warten_eins": "1 wartet auf dich",
-        "kein_bild": "Noch kein Bild", "pl_gliederung": "Gliederung wartet auf dein Ja",
-        "pl_texte": "{n} Texte warten auf dein Ja", "pl_text": "1 Text wartet auf dein Ja",
+        "warten": "{n} in Prüfung", "warten_eins": "1 in Prüfung",
+        "kein_bild": "Noch kein Bild", "pl_gliederung": "Gliederung wird geprüft",
+        "pl_texte": "{n} Texte werden geprüft", "pl_text": "1 Text wird geprüft",
         "pl_clips": "Clips entstehen", "pl_vorbereitet": "Wird vorbereitet", "clips_da": "{m} von {n} Clips da",
         "a_offen": "bestellt", "a_in_arbeit": "wird vorbereitet", "a_werkbank": "in der Werkbank",
         "a_erzeugt": "Video ist fertig", "a_wartet_freigabe": "wartet auf Freigabe", "a_fertig": "fertig",
         "a_abgebrochen": "abgebrochen", "a_fehler": "fehlgeschlagen", "a_abgelaufen": "abgelaufen",
-        "s_geplant": "wird geplant", "s_text_wartet": "Text wartet auf dich", "s_text_ok": "Text ist ok",
-        "s_wird_erzeugt": "Clip entsteht", "s_clip_wartet": "Clip wartet auf dich", "s_fertig": "fertig",
+        "s_geplant": "wird geplant", "s_text_wartet": "Text wird geprüft", "s_text_ok": "Text ist ok",
+        "s_wird_erzeugt": "Clip entsteht", "s_clip_wartet": "Clip wird geprüft", "s_fertig": "fertig",
         "fehler_chip": "Fehler beim Erzeugen", "braucht_wunsch": "braucht deinen Wunsch",
         "alle": "Alle langen Videos",
         "szene": "Szene {nr}", "quellen": "Quellen", "fehlt": "Dazu fehlt mir noch etwas:",
@@ -90,15 +90,15 @@ TEXTE = {
         "hinweis": "Review long videos scene by scene. Nothing is sent from here.",
         "leer": "No long video for this company yet. For now they are ordered through the Salesman.",
         "ohne_titel": "Untitled video",
-        "warten": "{n} waiting for you", "warten_eins": "1 waiting for you",
-        "kein_bild": "No picture yet", "pl_gliederung": "Outline waiting for your yes",
-        "pl_texte": "{n} texts waiting for your yes", "pl_text": "1 text waiting for your yes",
+        "warten": "{n} being checked", "warten_eins": "1 being checked",
+        "kein_bild": "No picture yet", "pl_gliederung": "Outline being checked",
+        "pl_texte": "{n} texts being checked", "pl_text": "1 text being checked",
         "pl_clips": "Clips are being made", "pl_vorbereitet": "Being prepared", "clips_da": "{m} of {n} clips ready",
         "a_offen": "ordered", "a_in_arbeit": "being prepared", "a_werkbank": "in the workbench",
         "a_erzeugt": "video is ready", "a_wartet_freigabe": "awaiting approval", "a_fertig": "done",
         "a_abgebrochen": "cancelled", "a_fehler": "failed", "a_abgelaufen": "expired",
-        "s_geplant": "being planned", "s_text_wartet": "text waiting for you", "s_text_ok": "text is ok",
-        "s_wird_erzeugt": "clip being made", "s_clip_wartet": "clip waiting for you", "s_fertig": "done",
+        "s_geplant": "being planned", "s_text_wartet": "text being checked", "s_text_ok": "text is ok",
+        "s_wird_erzeugt": "clip being made", "s_clip_wartet": "clip being checked", "s_fertig": "done",
         "fehler_chip": "error while making", "braucht_wunsch": "needs your wish",
         "alle": "All long videos",
         "szene": "Scene {nr}", "quellen": "Sources", "fehlt": "I'm still missing something:",
