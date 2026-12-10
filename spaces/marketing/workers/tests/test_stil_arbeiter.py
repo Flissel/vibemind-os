@@ -333,6 +333,34 @@ def test_zwecke_meldung_mit_dateinamen(ordner):
     assert erg.antwort == "Stilprofil aus 2 Unterlagen erstellt: 1 Hook, 1 Fakt, 1 Bild."
 
 
+def test_plattenname_erreicht_die_seite_nicht(ordner):
+    """Claude sieht die Plattennamen; in frage und Ton-Beschreibung (beide erreichen die Markenseite) wird jeder durch
+    den Anzeigenamen seiner Unterlage ersetzt, ein unbekannter durch "diese Unterlage"."""
+    fremd = "unt-" + "f" * 32 + ".pdf"
+    eintrag = _eintrag(UNT_TXT, frage=f"Ist {UNT_TXT} euer Ton, oder {fremd}?")
+    eintrag["ton"]["beschreibung"] = f"Klingt wie {UNT_PPTX}, herzlich; anders als {fremd}."
+    api = Api(_auftrag(sa.STILPROFIL_AUFTRAG, _anhang(UNT_TXT), _anhang(UNT_PPTX)),
+              medien={UNT_TXT: LEITFADEN, UNT_PPTX: _pptx([])})
+    _erstellen(api, Fragen(_lesen(eintrag, _eintrag(UNT_PPTX))))
+    (_, _, kurz, zwecke), = api.aufrufe("stil")
+    assert zwecke[0]["frage"] == "Ist Leitfaden.txt euer Ton, oder diese Unterlage?"
+    ton = "Klingt wie Vortrag.pptx, herzlich; anders als diese Unterlage."
+    assert kurz["teile"][UNT_TXT]["ton"] == ton
+    assert stilprofil.lesen(str(ordner), MANDANT)["teile"][UNT_TXT]["ton"]["beschreibung"] == ton
+    assert "unt-" not in json.dumps([list(kurz["teile"].values()), [z["frage"] for z in zwecke]])
+
+
+def test_plattenname_ersetzt_haelt_die_grenzen(ordner):
+    lang = "L" * 76 + ".txt"                      # Anzeigename (80 Zeichen) laenger als der Plattenname (40)
+    api = Api(_auftrag(sa.STILPROFIL_AUFTRAG, {**_anhang(UNT_TXT), "titel": lang}), medien={UNT_TXT: LEITFADEN})
+    eintrag = _eintrag(UNT_TXT, frage=f"{UNT_TXT} " * 4)
+    eintrag["ton"]["beschreibung"] = f"{UNT_TXT} " * 7
+    _erstellen(api, Fragen(_lesen(eintrag)))
+    (_, _, kurz, zwecke), = api.aufrufe("stil")
+    assert len(zwecke[0]["frage"]) <= stilprofil.FRAGE_MAX and zwecke[0]["frage"].startswith(lang)
+    assert len(kurz["teile"][UNT_TXT]["ton"]) <= stilprofil.BESCHREIBUNG_MAX
+
+
 def test_vorhandene_unterlagen_bleiben_entfernte_fallen_weg(ordner):
     alt = {"fassung": 1, "erstellt_am": "x", "teile": {UNT_ALT: {"hooks": []}, UNT_DOCX: {"hooks": []}}}
     assert stilprofil.speichern(str(ordner), MANDANT, alt, []) == []

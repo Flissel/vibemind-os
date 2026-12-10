@@ -180,6 +180,16 @@ def test_veraltet_ohne_entfernte(umg):
     assert "stil->'teile'->u.dateiname" in f.sql[0]
 
 
+def test_liste_frage_ohne_plattennamen(umg):
+    """Zweite Verteidigungslinie: eine frage mit Plattennamen (der Arbeiter ersetzt ihn schon) erreicht die Seite nie
+    damit, wie die Hinweise der Kurzfassung."""
+    f, _, c = umg
+    f.antworten += [[_zeile(zwecke=["ton"], von="assistent", frage=f"Ist {FREMD_PLATTE} euer Ton?")], _spiegel()]
+    r = c.get("/api/pult/marke/unterlagen?mandant=blumen", headers=H)
+    assert r.json()["unterlagen"][0]["frage"] == "Ist eine Unterlage euer Ton?"
+    assert FREMD_PLATTE not in r.text
+
+
 def test_liste_teil_nur_bekannte_felder(umg):
     f, _, c = umg
     f.antworten += [[_zeile(zwecke=["ton"], teil={**TEIL, "datei": "bilder/x.png", "folien": "kaputt"}),

@@ -42,6 +42,7 @@ LESEN_NICHT = "Stilprofil nicht erstellt, die Antwort war auch nach einer Korrek
 BILDER_NICHT = "Stilprofil: einige Bilder ließen sich nicht beschreiben und fallen weg."
 NICHT_GESPEICHERT = "Das Stilprofil wurde nicht gespeichert."
 MELDUNG_NICHT = "Das Stilprofil ist gespeichert, die Markenseite zeigt es aber erst nach dem nächsten Lesen."
+PLATTE_ERSATZ = "diese Unterlage"       # ein Plattenname ohne bekannte Unterlage
 
 
 @dataclass
@@ -67,6 +68,14 @@ class _KeinText(Exception):
 
 def _anzahl(n: int, eins: str, mehr: str) -> str:
     return f"{n} {eins if n == 1 else mehr}"
+
+
+def _ohne_plattennamen(text: str, anzeige: dict[str, str], grenze: int) -> str:
+    """Freitext von Claude (frage, Ton-Beschreibung) fuer die Markenseite: jeder Plattenname wird der Anzeigename
+    seiner Unterlage, ein unbekannter PLATTE_ERSATZ; danach wieder hoechstens grenze Zeichen."""
+    for datei, name in anzeige.items():
+        text = text.replace(datei, name)
+    return stilprofil.UNTERLAGE_NAME.sub(PLATTE_ERSATZ, text)[:grenze].strip()
 
 
 # --- Claude --------------------------------------------------------------------------------------------------------
@@ -276,6 +285,7 @@ def _erstellen(api, aid, auftrag, mandant, fragen_strom, halten_takt_s, spur, wu
         return StilErgebnis("", hinweise + [LESEN_NICHT + str(e)], 0)
 
     stand = jetzt().isoformat(timespec="seconds")
+    anzeige = {u.dateiname: u.anzeigename for u in liste}
     neu: dict[str, dict] = {}
     zwecke: list[dict] = []
     mit_teil: list[_Unterlage] = []
@@ -284,6 +294,9 @@ def _erstellen(api, aid, auftrag, mandant, fragen_strom, halten_takt_s, spur, wu
             hinweise.append(f"{u.anzeigename}: fehlt in der Antwort, kein Teil im Stilprofil.")
             continue
         teil, z, frage, teil_hinweise = stilprofil.teil_pruefen(antwort[u.dateiname], u.text, u.art)
+        frage = _ohne_plattennamen(frage, anzeige, stilprofil.FRAGE_MAX)
+        teil["ton"]["beschreibung"] = _ohne_plattennamen(teil["ton"]["beschreibung"], anzeige,
+                                                         stilprofil.BESCHREIBUNG_MAX)
         hinweise += [f"{u.anzeigename}: {h}" for h in teil_hinweise]
         neu[u.dateiname] = {**teil, "anzeigename": u.anzeigename, "art": u.art, "gelesen_am": stand}
         zwecke.append({"dateiname": u.dateiname, "zwecke": z, "frage": frage})

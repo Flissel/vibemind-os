@@ -942,7 +942,8 @@ def marke_unterlagen(mandant: str | None = None, x_pult_key: str | None = Header
         zwecke = z.get("zwecke")
         eintrag["zwecke"] = [w for w in zwecke if isinstance(w, str)] if isinstance(zwecke, list) else []
         eintrag["zwecke_von"] = z.get("zwecke_von") if isinstance(z.get("zwecke_von"), str) else ""
-        eintrag["frage"] = z.get("frage") if isinstance(z.get("frage"), str) and z.get("frage") else None
+        frage = z.get("frage") if isinstance(z.get("frage"), str) and z.get("frage") else None
+        eintrag["frage"] = unterlagen_ablage.NAME.sub(PLATTENNAME_ERSATZ, frage) if frage else None
         if isinstance(z.get("teil"), dict):
             teile[eintrag["id"]] = _teil(z["teil"])
         unterlagen.append(eintrag)
