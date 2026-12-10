@@ -1,8 +1,10 @@
 -- verify_112: Werkbank im Selbstlauf (112). LAEUFT NUR in der zurueckgerollten migration_probe (112 + verify_112):
 -- die Bloecke legen Probe-Auftraege an - nie gegen die echte Datenbank ausfuehren. Fremde Zeilen werden nicht
--- angefasst: die Probe-Auftraege werden direkt auf in_arbeit gesetzt (nicht ueber video_naechster). Laeden p112a..p112d
+-- angefasst: die Probe-Auftraege werden direkt auf in_arbeit gesetzt (nicht ueber video_naechster). Laeden p112a..p112e
 -- (Tagesgrenze 2 Videos je Laden; die Grenze von 20 je Absender zaehlt die echten Auftraege von heute mit).
 -- o1 = Hauptweg (Gliederung bis an Sales und zurueck), o2 = Grenzen von video_selbst_entscheiden, r1 = Reel.
+-- Teil B: o3 = Wunsch-Entwurf und neu_mit_wunsch in geplant/text_wartet, o4 = Rueckweg von erzeugt und Verbessern,
+-- o5 = Ganz neu.
 -- Kein eigenes BEGIN/COMMIT: die Probe laeuft in der umschliessenden Transaktion (die Temp-Tabelle t112 und die
 -- pg_temp-Hilfen gehen mit dem ROLLBACK).
 -- Teil B haengt seine Bloecke (112.9 ...) vor dem Schluss an.
@@ -45,7 +47,9 @@ DO $$ DECLARE f text; BEGIN
                   AND conname = 'video_szenen_wunsch_entwurf_chk' AND contype = 'c') THEN
     RAISE EXCEPTION '112.1: CHECK auf wunsch_entwurf fehlt'; END IF;
   FOREACH f IN ARRAY ARRAY['_video_gesendet(uuid)', 'video_selbst_entscheiden(uuid)', 'video_an_sales(uuid,integer)',
-                           'video_hf_abschalten(uuid)'] LOOP
+                           'video_hf_abschalten(uuid)', 'video_szene_wunsch_entwurf(uuid,text)',
+                           'video_szene_neu_mit_wunsch(uuid,text)', 'video_verbessern(uuid)',
+                           'video_ganz_neu(uuid,text)'] LOOP
     IF to_regprocedure('marketing.' || f) IS NULL THEN RAISE EXCEPTION '112.1: Funktion % fehlt', f; END IF;
     IF has_function_privilege('public', 'marketing.' || f, 'EXECUTE') THEN
       RAISE EXCEPTION '112.1: PUBLIC darf % ausfuehren', f; END IF;
@@ -229,9 +233,239 @@ BEGIN
     RAISE EXCEPTION '112.8: unbekanntes Werk'; END IF;
 END $$;
 
--- Schluss (Teil B haengt seine Bloecke davor an)
+-- ===== Teil B =====
+
+-- Hilfe: Szene nr eines Probe-Auftrags
+CREATE FUNCTION pg_temp.v112_s(p_auftrag uuid, p_nr int) RETURNS uuid LANGUAGE sql AS $$
+  SELECT id FROM marketing.video_szenen WHERE auftrag = p_auftrag AND nr = p_nr;
+$$;
+
+-- 112.9: Wunsch-Entwurf in jedem Stand der Szene, getrimmt; loest nichts aus; Leerraum leert; mehr als 2000 Zeichen
+-- und ein beendeter Auftrag: false, nichts aendert sich
+DO $$ DECLARE a uuid; s1 uuid; s2 uuid; k text; BEGIN
+  a := pg_temp.v112_werk('p112d', 2);
+  INSERT INTO t112 VALUES ('o3', a);
+  IF NOT (marketing.video_entscheiden(pg_temp.v112_k(a), 'passt', 'selbst')->>'ok')::boolean THEN
+    RAISE EXCEPTION '112.9: Gliederung'; END IF;
+  s1 := pg_temp.v112_s(a, 1);
+  s2 := pg_temp.v112_s(a, 2);
+  k := marketing.video_szene_text_setzen(s2, '{"sprechtext":"Probetext","bildart":"slide"}');
+  IF NOT marketing.video_szene_wunsch_entwurf(s1, '  Bitte waermer  ')
+     OR NOT marketing.video_szene_wunsch_entwurf(s2, 'Zwei anders') THEN
+    RAISE EXCEPTION '112.9: Entwurf abgelehnt'; END IF;
+  IF (SELECT string_agg(nr || ':' || stand || ':' || wunsch_entwurf || ':' || coalesce(wunsch, '-') || ':'
+                        || cardinality(wuensche), ',' ORDER BY nr)
+        FROM marketing.video_szenen WHERE auftrag = a)
+     IS DISTINCT FROM '1:geplant:Bitte waermer:-:0,2:text_wartet:Zwei anders:-:0' THEN
+    RAISE EXCEPTION '112.9: Entwurf falsch gespeichert oder etwas ausgeloest'; END IF;
+  IF (SELECT stand FROM marketing.video_vorschlaege WHERE kennung = k) IS DISTINCT FROM 'wartend' THEN
+    RAISE EXCEPTION '112.9: Vorschlag angefasst'; END IF;
+  -- Aufruf und Nachsehen getrennt: eine Abfrage im selben Ausdruck saehe die Aenderung der Funktion nicht
+  IF marketing.video_szene_wunsch_entwurf(s1, repeat('x', 2001)) THEN
+    RAISE EXCEPTION '112.9: 2001 Zeichen angenommen'; END IF;
+  IF (SELECT wunsch_entwurf FROM marketing.video_szenen WHERE id = s1) IS DISTINCT FROM 'Bitte waermer' THEN
+    RAISE EXCEPTION '112.9: 2001 Zeichen haben geaendert'; END IF;
+  UPDATE auftrag.auftraege SET stand = 'abgebrochen' WHERE id = a;
+  IF marketing.video_szene_wunsch_entwurf(s1, 'neu') THEN RAISE EXCEPTION '112.9: beendet angenommen'; END IF;
+  UPDATE auftrag.auftraege SET stand = 'werkbank' WHERE id = a;
+  IF NOT marketing.video_szene_wunsch_entwurf(s1, E'  \n ') THEN
+    RAISE EXCEPTION '112.9: Leerraum abgelehnt'; END IF;
+  IF (SELECT wunsch_entwurf FROM marketing.video_szenen WHERE id = s1) IS NOT NULL THEN
+    RAISE EXCEPTION '112.9: Leerraum leert nicht'; END IF;
+  IF marketing.video_szene_wunsch_entwurf(gen_random_uuid(), 'x') THEN
+    RAISE EXCEPTION '112.9: unbekannte Szene'; END IF;
+END $$;
+
+-- 112.10: neu_mit_wunsch je Stand (geplant: nur Wunsch; text_wartet: Text neu; fertig: Clip neu), dazu der
+-- Rueckweg von erzeugt: das Video ist veraltet und der Auftrag geht zurueck auf werkbank
+DO $$
+DECLARE a uuid := (SELECT t112.v FROM t112 WHERE t112.k = 'o3');
+        b uuid; s record; k text; n jsonb;
+BEGIN
+  IF NOT marketing.video_szene_neu_mit_wunsch(pg_temp.v112_s(a, 1), 'Mehr Bilder')
+     OR NOT marketing.video_szene_neu_mit_wunsch(pg_temp.v112_s(a, 2), '  Andere Worte ') THEN
+    RAISE EXCEPTION '112.10: abgelehnt'; END IF;
+  IF (SELECT string_agg(nr || ':' || stand || ':' || coalesce(rueckgabe_von, '-') || ':' || wunsch || ':'
+                        || (wuensche[cardinality(wuensche)]->>'text'), ',' ORDER BY nr)
+        FROM marketing.video_szenen WHERE auftrag = a)
+     IS DISTINCT FROM '1:geplant:-:Mehr Bilder:Mehr Bilder,2:geplant:text:Andere Worte:Andere Worte' THEN
+    RAISE EXCEPTION '112.10: geplant/text_wartet falsch'; END IF;
+  IF EXISTS (SELECT 1 FROM marketing.video_vorschlaege WHERE auftrag = a AND stand IN ('wartend', 'offen')) THEN
+    RAISE EXCEPTION '112.10: Vorschlag lebt noch'; END IF;
+  IF marketing.video_szene_neu_mit_wunsch(pg_temp.v112_s(a, 1), '   ')
+     OR marketing.video_szene_neu_mit_wunsch(pg_temp.v112_s(a, 1), repeat('x', 2001)) THEN
+    RAISE EXCEPTION '112.10: leer oder zu lang angenommen'; END IF;
+  -- o4: bis an Sales, dann eine fertige Szene mit Wunsch neu
+  b := pg_temp.v112_werk('p112d', 2);
+  INSERT INTO t112 VALUES ('o4', b);
+  PERFORM marketing.video_entscheiden(pg_temp.v112_k(b), 'passt', 'selbst');
+  FOR s IN SELECT id FROM marketing.video_szenen WHERE auftrag = b ORDER BY nr LOOP
+    k := marketing.video_szene_text_setzen(s.id, '{"sprechtext":"Probetext","bildart":"slide"}');
+    PERFORM marketing.video_entscheiden(k, 'passt', 'selbst');
+    n := marketing.video_szene_nehmen(b, interval '20 min');
+    k := marketing.video_szene_clip_setzen(s.id, (n->>'variante')::int, 'probe.mp4', 5, 'standard', 'chatterbox');
+    PERFORM marketing.video_entscheiden(k, 'passt', 'selbst');
+  END LOOP;
+  IF NOT marketing.video_fertig_setzen(b, '{"datei":"wb-0123abcd-video-f1.mp4"}') THEN
+    RAISE EXCEPTION '112.10: o4 kein Video'; END IF;
+  IF NOT marketing.video_an_sales(b, 1) THEN RAISE EXCEPTION '112.10: o4 nicht an Sales'; END IF;
+  IF (SELECT stand FROM auftrag.auftraege WHERE id = b) IS DISTINCT FROM 'erzeugt' THEN
+    RAISE EXCEPTION '112.10: o4 nicht erzeugt'; END IF;
+  IF NOT marketing.video_szene_neu_mit_wunsch(pg_temp.v112_s(b, 1), 'Ruhiger') THEN
+    RAISE EXCEPTION '112.10: fertige Szene abgelehnt'; END IF;
+  IF (SELECT stand || ':' || rueckgabe_von || ':' || wunsch FROM marketing.video_szenen WHERE id = pg_temp.v112_s(b, 1))
+     IS DISTINCT FROM 'geplant:clip:Ruhiger' THEN
+    RAISE EXCEPTION '112.10: fertige Szene falsch'; END IF;
+  IF (SELECT stand FROM auftrag.auftraege WHERE id = b) IS DISTINCT FROM 'werkbank'
+     OR NOT (SELECT video_veraltet FROM marketing.video_werke WHERE auftrag = b) THEN
+    RAISE EXCEPTION '112.10: Rueckweg von erzeugt fehlt'; END IF;
+END $$;
+
+-- 112.11: Verbessern ist atomar: scheitert eine Szene, bleibt alles wie vorher (auch die schon angewandte erste
+-- Szene, alle Entwuerfe stehen noch); danach wendet es alle an, leert die Entwuerfe und setzt aufrufe_basis
+DO $$
+DECLARE b uuid := (SELECT t112.v FROM t112 WHERE t112.k = 'o4');
+        vor_s jsonb; vor_w jsonb; r jsonb;
+BEGIN
+  PERFORM marketing.video_szene_wunsch_entwurf(pg_temp.v112_s(b, 1), 'Eins neu');
+  -- Leerraum kommt nur am Entwurf-Weg vorbei in die Spalte; neu_mit_wunsch lehnt ihn ab
+  UPDATE marketing.video_szenen SET wunsch_entwurf = '   ' WHERE id = pg_temp.v112_s(b, 2);
+  UPDATE marketing.video_werke SET aufrufe = 9 WHERE auftrag = b;
+  vor_s := (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.nr) FROM marketing.video_szenen s WHERE s.auftrag = b);
+  vor_w := (SELECT to_jsonb(w) FROM marketing.video_werke w WHERE w.auftrag = b);
+  BEGIN
+    PERFORM marketing.video_verbessern(b);
+    RAISE EXCEPTION '112.11: kaputte Szene nicht abgebrochen';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE '112: Szene 2 %' THEN RAISE EXCEPTION '112.11: falsche Meldung: %', SQLERRM; END IF;
+  END;
+  IF (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.nr) FROM marketing.video_szenen s WHERE s.auftrag = b)
+       IS DISTINCT FROM vor_s
+     OR (SELECT to_jsonb(w) FROM marketing.video_werke w WHERE w.auftrag = b) IS DISTINCT FROM vor_w THEN
+    RAISE EXCEPTION '112.11: nicht atomar'; END IF;
+  PERFORM marketing.video_szene_wunsch_entwurf(pg_temp.v112_s(b, 2), 'Zwei frischer');
+  r := marketing.video_verbessern(b);
+  IF r IS DISTINCT FROM '{"ok": true, "szenen": 2}'::jsonb THEN RAISE EXCEPTION '112.11: Antwort %', r; END IF;
+  IF (SELECT string_agg(nr || ':' || stand || ':' || rueckgabe_von || ':' || wunsch, ',' ORDER BY nr)
+        FROM marketing.video_szenen WHERE auftrag = b)
+     IS DISTINCT FROM '1:geplant:clip:Eins neu,2:geplant:clip:Zwei frischer' THEN
+    RAISE EXCEPTION '112.11: nicht angewandt'; END IF;
+  IF EXISTS (SELECT 1 FROM marketing.video_szenen WHERE auftrag = b AND wunsch_entwurf IS NOT NULL)
+     OR (SELECT aufrufe_basis FROM marketing.video_werke WHERE auftrag = b) IS DISTINCT FROM 9 THEN
+    RAISE EXCEPTION '112.11: Entwuerfe oder Basis falsch'; END IF;
+END $$;
+
+-- 112.12: Gesendet sperrt alles: Entwurf, neu_mit_wunsch, Verbessern, Ganz neu, an Sales und den Rueckweg von Sales;
+-- nichts aendert sich. Ungesendet geht der Rueckweg wieder.
+DO $$
+DECLARE a uuid := (SELECT t112.v FROM t112 WHERE t112.k = 'o3');
+        vor_s jsonb; vor_w jsonb;
+BEGIN
+  PERFORM marketing.video_szene_wunsch_entwurf(pg_temp.v112_s(a, 2), 'Steht schon');
+  PERFORM auftrag.ergebnis_mischen(a, '{"gesendet": true}');
+  vor_s := (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.nr) FROM marketing.video_szenen s WHERE s.auftrag = a);
+  vor_w := (SELECT to_jsonb(w) FROM marketing.video_werke w WHERE w.auftrag = a);
+  IF marketing.video_szene_wunsch_entwurf(pg_temp.v112_s(a, 1), 'x') THEN
+    RAISE EXCEPTION '112.12: Entwurf nach dem Senden'; END IF;
+  IF marketing.video_szene_neu_mit_wunsch(pg_temp.v112_s(a, 1), 'x') THEN
+    RAISE EXCEPTION '112.12: neu_mit_wunsch nach dem Senden'; END IF;
+  IF marketing.video_verbessern(a) IS DISTINCT FROM '{"ok": false}'::jsonb THEN
+    RAISE EXCEPTION '112.12: Verbessern nach dem Senden'; END IF;
+  IF marketing.video_ganz_neu(a, 'x') THEN RAISE EXCEPTION '112.12: Ganz neu nach dem Senden'; END IF;
+  IF marketing.video_an_sales(a, 1) THEN RAISE EXCEPTION '112.12: an Sales nach dem Senden'; END IF;
+  IF (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.nr) FROM marketing.video_szenen s WHERE s.auftrag = a)
+       IS DISTINCT FROM vor_s
+     OR (SELECT to_jsonb(w) FROM marketing.video_werke w WHERE w.auftrag = a) IS DISTINCT FROM vor_w
+     OR (SELECT stand FROM auftrag.auftraege WHERE id = a) IS DISTINCT FROM 'werkbank' THEN
+    RAISE EXCEPTION '112.12: gesperrter Aufruf hat etwas geaendert'; END IF;
+  UPDATE auftrag.auftraege SET stand = 'erzeugt' WHERE id = a;
+  IF auftrag.sales_stand_setzen(a, 'erzeugt', 'werkbank') THEN
+    RAISE EXCEPTION '112.12: Sales darf nach dem Senden zurueck'; END IF;
+  IF (SELECT stand FROM auftrag.auftraege WHERE id = a) IS DISTINCT FROM 'erzeugt' THEN
+    RAISE EXCEPTION '112.12: abgelehnter Rueckweg hat den Stand geaendert'; END IF;
+  PERFORM auftrag.ergebnis_mischen(a, '{"gesendet": false}');
+  IF NOT auftrag.sales_stand_setzen(a, 'erzeugt', 'werkbank') THEN
+    RAISE EXCEPTION '112.12: ungesendet kein Rueckweg'; END IF;
+END $$;
+
+-- 112.13: Ganz neu schliesst die lebenden Vorschlaege (kein lebender ohne Szene bleibt), sichert Szenen und Clips,
+-- loescht sie und setzt die Gliederung mit dem Wunsch auf geplant. Danach legen video_gliederung_setzen und
+-- video_entscheiden(passt, selbst) frische Szenen mit variante = variante_ab an.
+DO $$
+DECLARE c uuid; s1 uuid; s2 uuid; k text; kc text; n jsonb; gf int; mv int; r jsonb;
+BEGIN
+  c := pg_temp.v112_werk('p112e', 2);
+  INSERT INTO t112 VALUES ('o5', c);
+  PERFORM marketing.video_entscheiden(pg_temp.v112_k(c), 'passt', 'selbst');
+  s1 := pg_temp.v112_s(c, 1);
+  s2 := pg_temp.v112_s(c, 2);
+  k := marketing.video_szene_text_setzen(s2, '{"sprechtext":"Probetext","bildart":"slide"}');
+  PERFORM marketing.video_entscheiden(k, 'passt', 'selbst');
+  n := marketing.video_szene_nehmen(c, interval '20 min');
+  kc := marketing.video_szene_clip_setzen(s2, (n->>'variante')::int, 'probe.mp4', 5, 'standard', 'chatterbox');
+  PERFORM marketing.video_vorschlag_gepostet(kc, 'Clip');
+  k := marketing.video_szene_text_setzen(s1, '{"sprechtext":"Probetext","bildart":"slide"}');
+  PERFORM marketing.video_szene_wunsch_entwurf(s1, 'Entwurf eins');
+  INSERT INTO marketing.video_hf_clips (id, auftrag, art, von_szene, nach_szene, von_variante, nach_variante, versuch,
+                                        prompt, modell, dauer_s, preis, stand, angelegt, geaendert)
+  VALUES (gen_random_uuid(), c, 'uebergang', s1, s2, 0, 0, 1, 'Probe', 'kling3_0', 3, 1, 'verworfen', now(), now());
+  UPDATE marketing.video_szenen SET variante = 5 WHERE id = s2;
+  UPDATE marketing.video_werke SET aufrufe = 4 WHERE auftrag = c;
+  SELECT gliederung_fassung INTO gf FROM marketing.video_werke WHERE auftrag = c;
+  IF marketing.video_ganz_neu(c, '   ') OR marketing.video_ganz_neu(c, repeat('x', 2001)) THEN
+    RAISE EXCEPTION '112.13: leer oder zu lang angenommen'; END IF;
+  IF NOT marketing.video_ganz_neu(c, '  Kuerzer und frischer  ') THEN RAISE EXCEPTION '112.13: abgelehnt'; END IF;
+  IF EXISTS (SELECT 1 FROM marketing.video_vorschlaege
+              WHERE auftrag = c AND stand IN ('wartend', 'offen') AND szene IS NULL AND tor <> 'gliederung') THEN
+    RAISE EXCEPTION '112.13: lebender Vorschlag ohne Szene'; END IF;
+  IF (SELECT stand FROM marketing.video_vorschlaege WHERE kennung = k) IS DISTINCT FROM 'erledigt'
+     OR (SELECT stand FROM marketing.video_vorschlaege WHERE kennung = kc) IS DISTINCT FROM 'zurueckziehen' THEN
+    RAISE EXCEPTION '112.13: Vorschlaege nicht geschlossen'; END IF;
+  r := marketing.video_entscheiden(kc, 'passt', 'selbst');
+  IF r IS DISTINCT FROM '{"ok": false}'::jsonb THEN RAISE EXCEPTION '112.13: alte Kennung wirkt %', r; END IF;
+  IF EXISTS (SELECT 1 FROM marketing.video_vorschlaege WHERE auftrag = c AND szene IS NOT NULL)
+     OR EXISTS (SELECT 1 FROM marketing.video_szenen WHERE auftrag = c)
+     OR EXISTS (SELECT 1 FROM marketing.video_hf_clips WHERE auftrag = c) THEN
+    RAISE EXCEPTION '112.13: nicht geloescht'; END IF;
+  IF (SELECT jsonb_array_length(alte_szenen) = 1
+             AND (alte_szenen->0->>'gliederung_fassung')::int = gf AND alte_szenen->0 ? 'am'
+             AND jsonb_array_length(alte_szenen->0->'szenen') = 2
+             AND jsonb_array_length(alte_szenen->0->'hf_clips') = 1
+             AND alte_szenen->0->'szenen'->0->>'wunsch_entwurf' = 'Entwurf eins'
+        FROM marketing.video_werke WHERE auftrag = c) IS NOT TRUE THEN
+    RAISE EXCEPTION '112.13: nicht gesichert'; END IF;
+  IF (SELECT gliederung_stand || ':' || (gliederung_fassung - gf) || ':' || gliederung_wunsch || ':'
+             || (gliederung_aufgegeben IS NULL) || ':' || variante_ab || ':' || video_veraltet || ':' || aufrufe_basis
+        FROM marketing.video_werke WHERE auftrag = c)
+     IS DISTINCT FROM 'geplant:1:Kuerzer und frischer:true:6:false:4' THEN
+    RAISE EXCEPTION '112.13: Werk falsch'; END IF;
+  IF (SELECT stand FROM auftrag.auftraege WHERE id = c) IS DISTINCT FROM 'werkbank' THEN
+    RAISE EXCEPTION '112.13: nicht werkbank'; END IF;
+  k := marketing.video_gliederung_setzen(c, '{"titel":"Neu","stufen":[{"name":"A","szenen":["n1","n2","n3"]}]}', '[]');
+  IF k IS NULL THEN RAISE EXCEPTION '112.13: neue Gliederung abgelehnt'; END IF;
+  r := marketing.video_entscheiden(k, 'passt', 'selbst');
+  IF r IS DISTINCT FROM '{"ok": true, "stand": "text_ok"}'::jsonb THEN
+    RAISE EXCEPTION '112.13: neue Gliederung nicht angenommen %', r; END IF;
+  IF (SELECT string_agg(nr || ':' || stand || ':' || variante, ',' ORDER BY nr)
+        FROM marketing.video_szenen WHERE auftrag = c)
+     IS DISTINCT FROM '1:geplant:6,2:geplant:6,3:geplant:6' THEN
+    RAISE EXCEPTION '112.13: keine frischen Szenen ab variante_ab'; END IF;
+END $$;
+
+-- 112.14: Die Wunsch-Historie der Gliederung enthaelt den Wunsch von Ganz neu genau einmal (Tor gliederung)
+DO $$
+DECLARE c uuid := (SELECT t112.v FROM t112 WHERE t112.k = 'o5');
+BEGIN
+  IF (SELECT count(*) FROM marketing.video_werke, unnest(gliederung_wuensche) x
+       WHERE auftrag = c AND x->>'text' = 'Kuerzer und frischer' AND x->>'tor' = 'gliederung')
+     IS DISTINCT FROM 1::bigint THEN
+    RAISE EXCEPTION '112.14: Wunsch nicht genau einmal in der Historie'; END IF;
+END $$;
+
+-- Schluss
 DROP FUNCTION pg_temp.v112_werk(text, int);
 DROP FUNCTION pg_temp.v112_k(uuid);
+DROP FUNCTION pg_temp.v112_s(uuid, int);
 DO $$ BEGIN
   RAISE NOTICE 'verify_112 ok';
 END $$;

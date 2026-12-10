@@ -10,6 +10,12 @@
 --   * Rueckweg: Nimmt kein Kanal das Video, darf Sales erzeugt -> werkbank setzen (nur art video).
 --   * video_hf_abschalten: Higgsfield-Uebergaenge eines Werks werden Blenden (einmaliger Schritt beim Ausrollen).
 --   * Spalten fuer Teil B: aufrufe_basis, alte_szenen, variante_ab (video_werke), wunsch_entwurf (video_szenen).
+-- Teil B (Spec 5.4 und 8):
+--   * video_szene_wunsch_entwurf: Wunsch je Szene sammeln, ohne etwas auszuloesen.
+--   * video_szene_neu_mit_wunsch: eine Szene in jedem Stand mit Wunsch neu schreiben lassen.
+--   * video_verbessern: alle Entwuerfe auf einmal anwenden (atomar), danach beginnt eine neue Fassung.
+--   * video_ganz_neu: alte Szenen sichern und loeschen, die Gliederung mit Wunsch zurueck auf geplant.
+--   * Nach dem Senden ist das Video zu: alle vier lehnen ab, Sales darf nicht mehr erzeugt -> werkbank.
 -- Die Marketing-API verbindet als supabase_admin; kein Grant an sales_app, anon, authenticated. Ersetzte Funktionen
 -- behalten beim CREATE OR REPLACE ihre Rechte.
 BEGIN;
@@ -252,8 +258,9 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 -- Wie 098 (nur eigene Zeilen, von = sales; fuer art video nur die Uebergaenge, die Sales braucht), dazu
--- erzeugt -> werkbank: Nimmt kein Kanal das Video, gibt Sales es mit Hinweis an die Werkbank zurueck. Fuer reel
--- unveraendert (stand_setzen laesst werkbank ohnehin nur fuer art video zu).
+-- erzeugt -> werkbank: Nimmt kein Kanal das Video, gibt Sales es mit Hinweis an die Werkbank zurueck. Das gilt nur,
+-- solange nichts gesendet ist (ergebnis.gesendet, wie marketing._video_gesendet). Fuer reel unveraendert
+-- (stand_setzen laesst werkbank ohnehin nur fuer art video zu).
 CREATE OR REPLACE FUNCTION auftrag.sales_stand_setzen(p_id uuid, p_von_stand text, p_nach_stand text,
     p_fehler text DEFAULT NULL) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = auftrag, pg_temp AS $$
@@ -264,6 +271,11 @@ BEGIN
     IF v_art = 'video' AND (p_von_stand IS NULL OR p_nach_stand IS NULL OR NOT ((p_von_stand, p_nach_stand) IN (
             ('erzeugt', 'wartet_freigabe'), ('wartet_freigabe', 'fertig'), ('wartet_freigabe', 'abgebrochen'),
             ('wartet_freigabe', 'erzeugt'), ('erzeugt', 'werkbank')))) THEN
+        RETURN false;
+    END IF;
+    -- schon gesendet (wie marketing._video_gesendet): das Video ist zu, kein Rueckweg in die Werkbank
+    IF v_art = 'video' AND p_von_stand = 'erzeugt' AND p_nach_stand = 'werkbank'
+       AND EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = p_id AND ergebnis->>'gesendet' = 'true') THEN
         RETURN false;
     END IF;
     RETURN auftrag.stand_setzen(p_id, p_von_stand, p_nach_stand, p_fehler);
@@ -301,10 +313,184 @@ BEGIN
     RETURN jsonb_build_object('szenen', v_szenen, 'clips', v_clips, 'bestellt', v_bestellt);
 END $$;
 
+-- ===== Teil B =====
+-- Leerraum am Rand eines Wunsches: Leerzeichen, Tabulator, Zeilenumbruch (aus dem Textfeld der Pruefseite).
+
+-- Wunsch-Entwurf einer Szene speichern ("Wuensche speichern" auf der Pruefseite). Jeder Stand der Szene; der Text
+-- wird getrimmt, leer oder nur Leerraum leert den Entwurf (NULL). Loest nichts aus: nur die Spalte wunsch_entwurf
+-- aendert sich. false bei unbekannter Szene, mehr als 2000 Zeichen, beendetem Auftrag oder schon gesendet.
+CREATE OR REPLACE FUNCTION marketing.video_szene_wunsch_entwurf(p_szene uuid, p_text text) RETURNS boolean
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_s marketing.video_szenen;
+    v_t text := nullif(btrim(p_text, E' \t\r\n'), '');
+BEGIN
+    IF length(v_t) > 2000 THEN RETURN false; END IF;
+    SELECT * INTO v_s FROM marketing.video_szenen WHERE id = p_szene FOR UPDATE;
+    IF v_s.id IS NULL THEN RETURN false; END IF;
+    IF NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = v_s.auftrag AND art = 'video'
+                      AND stand IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe'))
+       OR marketing._video_gesendet(v_s.auftrag) THEN
+        RETURN false; END IF;
+    UPDATE marketing.video_szenen SET wunsch_entwurf = v_t WHERE id = p_szene;
+    RETURN true;
+END $$;
+
+-- Eine Szene in jedem Stand mit Wunsch neu schreiben lassen (Verbessern). Wunsch 1 bis 2000 Zeichen nach dem
+-- Trimmen; Auftrag in in_arbeit, werkbank, erzeugt oder wartet_freigabe und noch nicht gesendet; sonst false und
+-- nichts aendert sich. Danach steht die Szene in geplant mit dem Wunsch, der Arbeiter schreibt den Text neu:
+--   geplant: nur der Wunsch (rueckgabe_von bleibt);
+--   text_wartet, text_ok: rueckgabe_von = text;
+--   wird_erzeugt, clip_wartet, fertig: rueckgabe_von = clip (video_szene_text_setzen setzt dann die Variante +1 und
+--   leert den alten Clip).
+-- Ein noch offener alter Wunsch kommt zuerst in die Historie (Tor wie video_szene_text_selbst), dann der neue (Tor
+-- text). aufgegeben, fehler und die Leihe des Arbeiters fallen weg. Lebende Vorschlaege der Szene werden geschlossen
+-- wie in 106. War die Szene fertig, ist das Video veraltet und der Auftrag geht zurueck auf werkbank (wie
+-- video_szene_oeffnen). Sperrfolge wie 106: erst die lebenden Vorschlaege der Szene, dann die Szene.
+CREATE OR REPLACE FUNCTION marketing.video_szene_neu_mit_wunsch(p_szene uuid, p_wunsch text) RETURNS boolean
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_s marketing.video_szenen;
+    v_w text := btrim(p_wunsch, E' \t\r\n');
+    v_stand text;
+BEGIN
+    PERFORM 1 FROM marketing.video_vorschlaege WHERE szene = p_szene AND stand IN ('wartend', 'offen') FOR UPDATE;
+    SELECT * INTO v_s FROM marketing.video_szenen WHERE id = p_szene FOR UPDATE;
+    IF v_s.id IS NULL THEN RETURN false; END IF;
+    IF coalesce(v_w, '') = '' OR length(v_w) > 2000 THEN RETURN false; END IF;
+    SELECT stand INTO v_stand FROM auftrag.auftraege WHERE id = v_s.auftrag AND art = 'video';
+    IF v_stand IS NULL OR v_stand NOT IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe') THEN
+        RETURN false; END IF;
+    IF marketing._video_gesendet(v_s.auftrag) THEN RETURN false; END IF;
+    UPDATE marketing.video_szenen
+       SET stand = 'geplant',
+           rueckgabe_von = CASE WHEN v_s.stand IN ('text_wartet', 'text_ok') THEN 'text'
+                                WHEN v_s.stand IN ('wird_erzeugt', 'clip_wartet', 'fertig') THEN 'clip'
+                                ELSE rueckgabe_von END,
+           -- SET sieht die alten Werte: der alte Wunsch kommt vor dem neuen in die Historie
+           wuensche = marketing._video_wunsch_anhaengen(
+               marketing._video_wunsch_anhaengen(wuensche, wunsch,
+                   CASE WHEN v_s.stand IN ('wird_erzeugt', 'clip_wartet', 'fertig') THEN 'clip'
+                        ELSE coalesce(rueckgabe_von, 'text') END),
+               v_w, 'text'),
+           wunsch = v_w, aufgegeben = NULL, fehler = NULL, vergeben_bis = NULL,
+           geaendert = now()
+     WHERE id = p_szene;
+    UPDATE marketing.video_vorschlaege
+       SET stand = CASE WHEN stand = 'offen' THEN 'zurueckziehen' ELSE 'erledigt' END, entschieden_am = now()
+     WHERE szene = p_szene AND stand IN ('wartend', 'offen');
+    IF v_s.stand = 'fertig' THEN
+        UPDATE marketing.video_werke SET video_veraltet = true, video_fehler = NULL, geaendert = now()
+         WHERE auftrag = v_s.auftrag;
+        IF v_stand <> 'werkbank' AND NOT auftrag.stand_setzen(v_s.auftrag, v_stand, 'werkbank') THEN
+            RAISE EXCEPTION 'Der Auftrag liess sich nicht auf werkbank setzen'; END IF;
+    END IF;
+    PERFORM marketing._video_zaehlen(v_s.auftrag);
+    RETURN true;
+END $$;
+
+-- "Verbessern": alle Wunsch-Entwuerfe eines Werks anwenden (nach nr, je Szene video_szene_neu_mit_wunsch) und
+-- leeren. Laesst sich eine Szene nicht neu setzen, bricht die ganze Funktion mit der Szenennummer ab (RAISE): nichts
+-- aendert sich, die Entwuerfe stehen noch. Danach beginnt eine neue Fassung: aufrufe_basis = aufrufe (der Deckel
+-- zaehlt neu), auch ohne Entwuerfe. {"ok": true, "szenen": n}; {"ok": false} ohne Werk, bei beendetem Auftrag oder
+-- wenn schon gesendet. Sperrfolge wie video_ganz_neu: lebende Vorschlaege des Auftrags, dann das Werk, dann je
+-- Szene (in neu_mit_wunsch) Vorschlaege und Szene.
+CREATE OR REPLACE FUNCTION marketing.video_verbessern(p_auftrag uuid) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_w marketing.video_werke;
+    v_s record;
+    v_n int := 0;
+BEGIN
+    PERFORM 1 FROM marketing.video_vorschlaege WHERE auftrag = p_auftrag AND stand IN ('wartend', 'offen') FOR UPDATE;
+    SELECT * INTO v_w FROM marketing.video_werke WHERE auftrag = p_auftrag FOR UPDATE;
+    IF v_w.auftrag IS NULL OR marketing._video_gesendet(p_auftrag)
+       OR NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = p_auftrag AND art = 'video'
+                         AND stand IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe')) THEN
+        RETURN jsonb_build_object('ok', false); END IF;
+    FOR v_s IN SELECT id, nr, wunsch_entwurf FROM marketing.video_szenen
+                WHERE auftrag = p_auftrag AND wunsch_entwurf IS NOT NULL ORDER BY nr LOOP
+        IF NOT marketing.video_szene_neu_mit_wunsch(v_s.id, v_s.wunsch_entwurf) THEN
+            RAISE EXCEPTION '112: Szene % liess sich nicht mit ihrem Wunsch neu setzen', v_s.nr; END IF;
+        UPDATE marketing.video_szenen SET wunsch_entwurf = NULL WHERE id = v_s.id;
+        v_n := v_n + 1;
+    END LOOP;
+    UPDATE marketing.video_werke SET aufrufe_basis = aufrufe, geaendert = now() WHERE auftrag = p_auftrag;
+    RETURN jsonb_build_object('ok', true, 'szenen', v_n);
+END $$;
+
+-- "Ganz neu ab Gliederung": Wunsch 1 bis 2000 Zeichen nach dem Trimmen (Pflicht); Auftrag in in_arbeit, werkbank,
+-- erzeugt oder wartet_freigabe und noch nicht gesendet; sonst false und nichts aendert sich.
+--   1. Lebende Vorschlaege des Auftrags schliessen (offen -> zurueckziehen, wartend -> erledigt). Das geschieht VOR
+--      dem Loesen von der Szene: video_entscheiden haelt jeden Vorschlag mit szene = NULL fuer eine Gliederung.
+--   2. Szenen und Higgsfield-Clips als JSON an alte_szenen haengen, variante_ab = groesste Variante + 1 (kein neuer
+--      Clipname ueberschreibt einen alten).
+--   3. Vorschlaege behalten ihren Datensatz mit szene = NULL (video_vorschlaege_lebend liest per LEFT JOIN), Clips und
+--      Szenen werden geloescht.
+--   4. Gliederung zurueck auf geplant (Fassung + 1) mit dem Wunsch, der Wunsch kommt in die Historie; die alte
+--      Gliederung bleibt als Vorlage fuer das Modell. video_entscheiden legt nach der neuen Gliederung frische
+--      Szenen ab variante_ab an.
+--   5. Ein vorhandenes Video ist veraltet, aufrufe_basis = aufrufe, der Auftrag geht zurueck auf werkbank.
+-- Sperrfolge: lebende Vorschlaege des Auftrags, dann das Werk, dann die Szenen.
+CREATE OR REPLACE FUNCTION marketing.video_ganz_neu(p_auftrag uuid, p_wunsch text) RETURNS boolean
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_w marketing.video_werke;
+    v_t text := btrim(p_wunsch, E' \t\r\n');
+    v_stand text;
+BEGIN
+    IF coalesce(v_t, '') = '' OR length(v_t) > 2000 THEN RETURN false; END IF;
+    PERFORM 1 FROM marketing.video_vorschlaege WHERE auftrag = p_auftrag AND stand IN ('wartend', 'offen') FOR UPDATE;
+    SELECT * INTO v_w FROM marketing.video_werke WHERE auftrag = p_auftrag FOR UPDATE;
+    IF v_w.auftrag IS NULL THEN RETURN false; END IF;
+    PERFORM 1 FROM marketing.video_szenen WHERE auftrag = p_auftrag ORDER BY nr FOR UPDATE;
+    SELECT stand INTO v_stand FROM auftrag.auftraege WHERE id = p_auftrag AND art = 'video';
+    IF v_stand IS NULL OR v_stand NOT IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe') THEN
+        RETURN false; END IF;
+    IF marketing._video_gesendet(p_auftrag) THEN RETURN false; END IF;
+    UPDATE marketing.video_vorschlaege
+       SET stand = CASE WHEN stand = 'offen' THEN 'zurueckziehen' ELSE 'erledigt' END, entschieden_am = now()
+     WHERE auftrag = p_auftrag AND stand IN ('wartend', 'offen');
+    UPDATE marketing.video_werke
+       SET alte_szenen = alte_szenen || jsonb_build_array(jsonb_build_object(
+               'gliederung_fassung', v_w.gliederung_fassung, 'am', now(),
+               'szenen', coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.nr)
+                                     FROM marketing.video_szenen s WHERE s.auftrag = p_auftrag), '[]'::jsonb),
+               'hf_clips', coalesce((SELECT jsonb_agg(to_jsonb(h) ORDER BY h.angelegt, h.id)
+                                       FROM marketing.video_hf_clips h WHERE h.auftrag = p_auftrag), '[]'::jsonb))),
+           variante_ab = coalesce((SELECT max(variante) + 1 FROM marketing.video_szenen WHERE auftrag = p_auftrag),
+                                  variante_ab)
+     WHERE auftrag = p_auftrag;
+    UPDATE marketing.video_vorschlaege SET szene = NULL WHERE auftrag = p_auftrag AND szene IS NOT NULL;
+    DELETE FROM marketing.video_hf_clips WHERE auftrag = p_auftrag;
+    DELETE FROM marketing.video_szenen WHERE auftrag = p_auftrag;
+    UPDATE marketing.video_werke
+       SET gliederung_stand = 'geplant',
+           gliederung_fassung = gliederung_fassung + 1,
+           gliederung_wuensche = marketing._video_wunsch_anhaengen(
+               marketing._video_wunsch_anhaengen(gliederung_wuensche, gliederung_wunsch, 'gliederung'),
+               v_t, 'gliederung'),
+           gliederung_wunsch = v_t,
+           gliederung_aufgegeben = NULL,
+           video_veraltet = video_fassung > 0,
+           video_fehler = NULL,
+           aufrufe_basis = aufrufe,
+           geaendert = now()
+     WHERE auftrag = p_auftrag;
+    IF v_stand <> 'werkbank' AND NOT auftrag.stand_setzen(p_auftrag, v_stand, 'werkbank') THEN
+        RAISE EXCEPTION 'Der Auftrag liess sich nicht auf werkbank setzen'; END IF;
+    PERFORM marketing._video_zaehlen(p_auftrag);
+    RETURN true;
+END $$;
+
 REVOKE ALL ON FUNCTION marketing._video_gesendet(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_selbst_entscheiden(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_an_sales(uuid, int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_hf_abschalten(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.video_szene_wunsch_entwurf(uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.video_szene_neu_mit_wunsch(uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.video_verbessern(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.video_ganz_neu(uuid, text) FROM PUBLIC;
 -- Kein Grant an sales_app, anon, authenticated: nur die Marketing-API (supabase_admin) ruft die neuen Funktionen.
 
 COMMIT;
