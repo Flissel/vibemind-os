@@ -1,6 +1,6 @@
 # Unterlagen als Stilvorlage – Teil 1 (Kästchen, Stilprofil, Anzeige) Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Jede Marken-Unterlage bekommt Kästchen („wofür ist sie Vorbild“). Beim Lesen entsteht am PC ein Stilprofil
 je Unterlage, und die Markenseite zeigt Kästchen, Rückfrage, Profil-Kurzfassung und den Schalter „Unterlagen als
@@ -94,19 +94,19 @@ und schreibt das Profil nach `MARKETING_STIL_ABLAGE/<mandant>/`. Eine Kurzfassun
     und `zwecke_von <> 'betreiber'`: `zwecke` = gültige Werte (avatar nur bei bild), `zwecke_von = 'assistent'`,
     `frage` = getrimmt, leer → NULL, über 200 Zeichen gekürzt. Rückgabe: Zahl geänderter Zeilen.
 
-- [ ] **Step 1: Write the failing test** – statisch: Kopfzeile `-- RUNBOOK: nach 110`, die drei Signaturen wörtlich,
+- [x] **Step 1: Write the failing test** – statisch: Kopfzeile `-- RUNBOOK: nach 110`, die drei Signaturen wörtlich,
   die CHECK-Texte wörtlich, `verify_113.sql` existiert und endet mit `ROLLBACK`; kein `CREATE OR REPLACE` einer
   Funktion aus 064–112. Live (skip ohne `MARKETING_TEST_PG_BIN`): Unterbau wie `test_migration_110` (`tests/hilfen/unterbau_110.sql`), dann 113 zweimal (idempotent), dann `verify_113` ok. Live-Fälle:
   `test_betreiber_kaestchen_bleiben_beim_melden` (erst `pult_unterlage_zwecke(...,ARRAY['ton'],...)`, dann
   `pult_marke_stil_melden` mit `["folien"]` → Zeile behält `{ton}`, Rückgabe 0),
   `test_melden_setzt_vorschlag_und_frage`, `test_avatar_nur_bei_bild`, `test_melden_fremde_marke_aendert_nichts`,
   `test_stil_aktiv_bleibt_beim_melden` (`pult_stil_aktiv(m,false)` → melden → `stil_aktiv` false).
-- [ ] **Step 2: Run** `...python.exe -m pytest tests/test_migration_113.py -p no:cacheprovider --basetemp=...` → FAIL (Datei fehlt).
-- [ ] **Step 3: Implement** `db/113_unterlagen_stil.sql` (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, Constraints per
+- [x] **Step 2: Run** `...python.exe -m pytest tests/test_migration_113.py -p no:cacheprovider --basetemp=...` → FAIL (Datei fehlt).
+- [x] **Step 3: Implement** `db/113_unterlagen_stil.sql` (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, Constraints per
   `DO`-Block nur anlegen, wenn nicht vorhanden) und `db/verify_113.sql` (`BEGIN; ... RAISE bei Abweichung ...; ROLLBACK;`,
   prüft Spalten, Constraints, drei Funktionen, die Betreiber-Regel an einer Probezeile).
-- [ ] **Step 4: Run** wie Step 2, mit gesetztem `MARKETING_TEST_PG_BIN` → PASS (statisch und live).
-- [ ] **Step 5: Commit** `feat(marketing): Migration 113 – Kästchen je Unterlage und Stilprofil der Marke`.
+- [x] **Step 4: Run** wie Step 2, mit gesetztem `MARKETING_TEST_PG_BIN` → PASS (statisch und live).
+- [x] **Step 5: Commit** `feat(marketing): Migration 113 – Kästchen je Unterlage und Stilprofil der Marke`.
 
 ### Task 2: Bilder und Folienaufbau herauslösen (ohne Claude)
 
@@ -130,15 +130,15 @@ und schreibt das Profil nach `MARKETING_STIL_ABLAGE/<mandant>/`. Eine Kurzfassun
     `ppt/presentation.xml` (`p:sldSz`), je Platzhalter Typ (`p:ph type`) und Lage in Prozent der Folie (aus `a:off`/
     `a:ext`), Hintergrundfarbe falls `p:bg` gesetzt. Leer bei Fehlern. Für den Lese-Aufruf (Task 4).
 
-- [ ] **Step 1: Write the failing tests** – Fixtures im Test erzeugen (zipfile + Pillow, PDF mit Bild über
+- [x] **Step 1: Write the failing tests** – Fixtures im Test erzeugen (zipfile + Pillow, PDF mit Bild über
   reportlab oder pypdfium2): `test_pptx_bild_mit_folie`, `test_kleine_bilder_fallen_weg` (299 px raus, 300 px drin),
   `test_doppelte_bilder_einmal`, `test_pdf_eingebettetes_bild`, `test_png_datei_selbst`,
   `test_kaputte_datei_hinweis_kein_fehler`, `test_emf_uebersprungen`, `test_auswahl_groesste_zuerst`,
   `test_folien_aufbau_titel_oben_links` (Platzhalter `title` bei x=5 %, y=4 % → Text enthält „title“ und „oben“).
-- [ ] **Step 2: Run** `pytest claw/tests/test_stil_bilder.py ...` → FAIL (Modul fehlt).
-- [ ] **Step 3: Implement** `claw/stil_bilder.py` mit den obigen Signaturen.
-- [ ] **Step 4: Run** → PASS.
-- [ ] **Step 5: Commit** `feat(marketing): Bilder und Folienaufbau aus Unterlagen herauslösen`.
+- [x] **Step 2: Run** `pytest claw/tests/test_stil_bilder.py ...` → FAIL (Modul fehlt).
+- [x] **Step 3: Implement** `claw/stil_bilder.py` mit den obigen Signaturen.
+- [x] **Step 4: Run** → PASS.
+- [x] **Step 5: Commit** `feat(marketing): Bilder und Folienaufbau aus Unterlagen herauslösen`.
 
 ### Task 3: Stilprofil – Prüfung, Zusammenführen, Ablage, Kurzfassung
 
@@ -175,16 +175,16 @@ und schreibt das Profil nach `MARKETING_STIL_ABLAGE/<mandant>/`. Eine Kurzfassun
   Ein Teil hat zusätzlich (vom Worker gesetzt): `"anzeigename"`, `"art"`, `"gelesen_am"`, `"bilder": [{"kennung",
   "datei": "bilder/<kennung>.<endung>", "herkunft", "breite", "hoehe", "beschreibung"}]`, `"avatar": "bilder/..." | None`.
 
-- [ ] **Step 1: Write the failing tests** – `test_umformuliertes_zitat_faellt_weg`, `test_zahl_nicht_im_zitat_faellt_weg`,
+- [x] **Step 1: Write the failing tests** – `test_umformuliertes_zitat_faellt_weg`, `test_zahl_nicht_im_zitat_faellt_weg`,
   `test_anfuehrungszeichen_und_leerraum_gelten_gleich`, `test_merkmal_ausserhalb_faellt_weg`,
   `test_avatar_nur_bei_bild`, `test_zu_wenige_saetze_nur_beschreibung`, `test_zusammenfuehren_ersetzt_nur_gelesene`,
   `test_zusammenfuehren_entfernte_unterlage_faellt_weg`, `test_speichern_raeumt_verwaiste_bilder`,
   `test_speichern_ungueltiger_mandant_schreibt_nichts` (`"../x"`), `test_lesen_kaputte_datei_none`,
   `test_kurzfassung_hoechstens_16kb`, `test_wurzel_leer_ist_none` (alle mit `tmp_path`).
-- [ ] **Step 2: Run** `pytest claw/tests/test_stilprofil.py ...` → FAIL.
-- [ ] **Step 3: Implement** `claw/stilprofil.py`.
-- [ ] **Step 4: Run** → PASS.
-- [ ] **Step 5: Commit** `feat(marketing): Stilprofil prüfen, zusammenführen und ablegen`.
+- [x] **Step 2: Run** `pytest claw/tests/test_stilprofil.py ...` → FAIL.
+- [x] **Step 3: Implement** `claw/stilprofil.py`.
+- [x] **Step 4: Run** → PASS.
+- [x] **Step 5: Commit** `feat(marketing): Stilprofil prüfen, zusammenführen und ablegen`.
 
 ### Task 4: Prompts für Lese- und Bild-Aufruf
 
@@ -207,11 +207,11 @@ und schreibt das Profil nach `MARKETING_STIL_ABLAGE/<mandant>/`. Eine Kurzfassun
   - `antwort_json(text: str) -> dict` – erstes JSON-Objekt aus der Antwort (auch in ```json-Zaun); wirft
     `StilAntwortFehler` bei keinem gültigen Objekt.
 
-- [ ] **Step 1: Write the failing tests** – `test_lesen_text_nennt_alle_dateinamen_und_kaestchen`,
+- [x] **Step 1: Write the failing tests** – `test_lesen_text_nennt_alle_dateinamen_und_kaestchen`,
   `test_lesen_text_kuerzt_je_unterlage`, `test_bilder_text_kennungen_in_reihenfolge`, `test_antwort_json_mit_zaun`,
   `test_antwort_json_ohne_objekt_wirft`.
-- [ ] **Step 2: Run** → FAIL. **Step 3: Implement.** **Step 4: Run** → PASS.
-- [ ] **Step 5: Commit** `feat(marketing): Prompts für das Stilprofil`.
+- [x] **Step 2: Run** → FAIL. **Step 3: Implement.** **Step 4: Run** → PASS.
+- [x] **Step 5: Commit** `feat(marketing): Prompts für das Stilprofil`.
 
 ### Task 5: Stil-Schritt im Marken-Arbeiter
 
@@ -246,16 +246,16 @@ und schreibt das Profil nach `MARKETING_STIL_ABLAGE/<mandant>/`. Eine Kurzfassun
     kein Marken-Vorschlag. `nachricht == UNTERLAGEN_AUFTRAG` → `stil_erstellen` zuerst, seine Hinweise vor die
     Hinweise des Marken-Laufs, dann weiter wie heute.
 
-- [ ] **Step 1: Write the failing tests** (Fake-API mit `medium`, `stil`, `fertig`, `vorschlag`; `fragen_strom` als
+- [x] **Step 1: Write the failing tests** (Fake-API mit `medium`, `stil`, `fertig`, `vorschlag`; `fragen_strom` als
   Liste vorbereiteter Antworten; Zähler der Aufrufe): `test_stilprofil_auftrag_nur_profil_kein_vorschlag`,
   `test_unterlagen_auftrag_profil_dann_vorschlag`, `test_hoechstens_ein_lese_und_drei_bild_aufrufe` (20 Bilder →
   genau 1 + 3 Aufrufe), `test_ohne_ablage_kein_aufruf_und_hinweis`, `test_kaputte_unterlage_andere_gehen`,
   `test_unlesbare_antwort_marken_lauf_geht_weiter`, `test_zwecke_meldung_mit_dateinamen`,
   `test_konstanten_gleich_api` (vergleicht mit `api.marke.UNTERLAGEN_AUFTRAG`/`STILPROFIL_AUFTRAG`).
-- [ ] **Step 2: Run** `pytest workers/tests/test_stil_arbeiter.py tests/test_marken_arbeiter.py ...` → neue Tests FAIL.
-- [ ] **Step 3: Implement** `workers/stil_arbeiter.py`, Ergänzungen in `workers/marken_arbeiter.py`.
-- [ ] **Step 4: Run** → PASS, inklusive aller bestehenden Tests in `tests/test_marken_arbeiter.py`.
-- [ ] **Step 5: Commit** `feat(marketing): Stilprofil im Lese-Lauf des Marken-Assistenten`.
+- [x] **Step 2: Run** `pytest workers/tests/test_stil_arbeiter.py tests/test_marken_arbeiter.py ...` → neue Tests FAIL.
+- [x] **Step 3: Implement** `workers/stil_arbeiter.py`, Ergänzungen in `workers/marken_arbeiter.py`.
+- [x] **Step 4: Run** → PASS, inklusive aller bestehenden Tests in `tests/test_marken_arbeiter.py`.
+- [x] **Step 5: Commit** `feat(marketing): Stilprofil im Lese-Lauf des Marken-Assistenten`.
 
 ### Task 6: API – Arbeiter-Meldung und Pult-Routen
 
@@ -283,15 +283,15 @@ und schreibt das Profil nach `MARKETING_STIL_ABLAGE/<mandant>/`. Eine Kurzfassun
     `marken_spiegel.stil`, dann neueste mit Kästchen); keine → 422 `STIL_KEINE`; sonst
     `_unterlagen_geben(m, ids, STILPROFIL_AUFTRAG)` → `{"auftrag": id}`.
 
-- [ ] **Step 1: Write the failing tests** (Muster von `tests/test_marke_unterlagen_api.py`, DB über die vorhandenen
+- [x] **Step 1: Write the failing tests** (Muster von `tests/test_marke_unterlagen_api.py`, DB über die vorhandenen
   Test-Ersetzungen von `_lesen`/`_schreiben`): `test_arbeiter_stil_ohne_schluessel_401`,
   `test_arbeiter_stil_zu_gross` (gleicher Status wie `arbeiter_spiegeln` bei zu großem Körper), `test_arbeiter_stil_falscher_dateiname_422`,
   `test_liste_mit_zwecken_und_stil`, `test_veraltet_ohne_entfernte`, `test_zwecke_unbekannt_422`,
   `test_zwecke_fremde_unterlage_404`, `test_stil_neu_ohne_kaestchen_422`, `test_stil_neu_waehlt_ohne_teil_zuerst`,
   `test_stil_aktiv_aus`.
-- [ ] **Step 2: Run** → FAIL. **Step 3: Implement** in `api/marke.py`. **Step 4: Run** → PASS, inklusive
+- [x] **Step 2: Run** → FAIL. **Step 3: Implement** in `api/marke.py`. **Step 4: Run** → PASS, inklusive
   `tests/test_marke_unterlagen_api.py`, `tests/test_marke_api.py`.
-- [ ] **Step 5: Commit** `feat(marketing): Routen für Kästchen, Stilprofil und Schalter`.
+- [x] **Step 5: Commit** `feat(marketing): Routen für Kästchen, Stilprofil und Schalter`.
 
 ### Task 7: Markenseite – Kästchen, Rückfrage, Stilprofil-Block
 
@@ -316,24 +316,24 @@ und schreibt das Profil nach `MARKETING_STIL_ABLAGE/<mandant>/`. Eine Kurzfassun
   - Neue Kennworte in `MELDUNGEN`: `kaestchen`, `stil_neu`, `stil_aktiv`.
   - Alle Texte escapen (`html.escape`), auch `frage` und Anzeigenamen.
 
-- [ ] **Step 1: Write the failing tests** – `test_kaestchen_je_unterlage_avatar_nur_bei_bild`,
+- [x] **Step 1: Write the failing tests** – `test_kaestchen_je_unterlage_avatar_nur_bei_bild`,
   `test_frage_wird_gezeigt_und_escaped` (`<script>` in frage), `test_vorgeschlagen_vermerk`,
   `test_kurzfassung_in_worten`, `test_stilprofil_block_veraltet`, `test_schalter_aus_gezeigt`,
   `test_stil_neu_422_zeigt_satz`, `test_englische_texte_vollstaendig` (gleiche Schlüssel in de und en).
-- [ ] **Step 2: Run** → FAIL. **Step 3: Implement.** **Step 4: Run** → PASS, inklusive aller bestehenden Tests der Datei.
-- [ ] **Step 5: Commit** `feat(marketing): Kästchen und Stilprofil auf der Markenseite`.
+- [x] **Step 2: Run** → FAIL. **Step 3: Implement.** **Step 4: Run** → PASS, inklusive aller bestehenden Tests der Datei.
+- [x] **Step 5: Commit** `feat(marketing): Kästchen und Stilprofil auf der Markenseite`.
 
 ### Task 8: Gesamtlauf und Übergabe
 
 **Files:**
 - Modify: `docs/superpowers/plans/2026-12-10-unterlagen-stilvorlage-teil1.md` (Haken setzen, Ergebnis notieren)
 
-- [ ] **Step 1:** Ganze Marketing-Reihe laufen lassen:
+- [x] **Step 1:** Ganze Marketing-Reihe laufen lassen:
   `...python.exe -m pytest spaces/marketing -p no:cacheprovider --basetemp=C:\Users\User\AppData\Local\Temp\pt-stil -q`
   (vom Arbeitsbaum-Wurzelordner), mit gesetztem `MARKETING_TEST_PG_BIN`. Erwartet: nur die bekannten Altfehler von
   master `ebef1a99` (vorher auf master gleich gemessen und gegenübergestellt), keine neuen.
-- [ ] **Step 2:** Abschluss-Review über den ganzen Zweig (Spec 3, 6.1–6.3 und Review Focus).
-- [ ] **Step 3:** Commit `docs(marketing): Plan Teil 1 abgehakt`, Push an `origin` (`cc/unterlagen-stil`).
+- [x] **Step 2:** Abschluss-Review über den ganzen Zweig (Spec 3, 6.1–6.3 und Review Focus).
+- [x] **Step 3:** Commit `docs(marketing): Plan Teil 1 abgehakt`, Push an `origin` (`cc/unterlagen-stil`).
   Nicht zusammenführen, keine Migration einspielen, nichts ausrollen, `MARKETING_STIL_ABLAGE` nirgends setzen – das
   sind eigene Freigaben von Felix.
 
@@ -343,3 +343,15 @@ und schreibt das Profil nach `MARKETING_STIL_ABLAGE/<mandant>/`. Eine Kurzfassun
   Ausrollen am PC (Marken-Arbeiter, Umgebung `MARKETING_STIL_ABLAGE`) und an der VM (API) – je eigenes Ja.
 - Plan Teil 2 (Werkbank nutzt das Profil, Migration 114) auf dem Stand nach `cc/werkbank-selbstlauf`.
 - Offen für später: Profil-Ordner beim Löschen einer Marke am PC mit entfernen.
+
+## Ergebnis (10.12.2026)
+
+- Alle 8 Aufgaben gebaut und einzeln geprüft; Abschlussprüfung über den ganzen Zweig mit einer Nachbesserungsrunde
+  (Mindestlänge und Wortbezug für Wörtliches, Bild-Unterlagen im Lese-Aufruf, keine Plattennamen in Rückfrage und
+  Ton, Stil-Hinweise hinten und höchstens zehn, begrenztes Bilder-Lesen, alte Teile bleiben bei fehlender Namensliste).
+- Ganze Marketing-Reihe: Zweig 16 Fehler / 8074 bestanden, master `ebef1a99` 16 Fehler / 7892 bestanden – dieselben 16
+  Altfehler (Sales-Claw-Vergleiche ohne `SALES_CLAW_DIR`, `test_cockpit_contract`, Postgres-Tests), keine neuen.
+- Nicht gemacht (je eigenes Ja von Felix): Probelauf mit echtem Claude, Probe 113 mit ROLLBACK, Einspielen,
+  Zusammenführen, Ausrollen, `MARKETING_STIL_ABLAGE` setzen.
+- Für Teil 2 notiert: „Stilprofil neu erstellen“ setzt `gegeben_am`; Bild-Unterlagen unter 300 px werden nie Avatar;
+  kein CSS für Kästchen/Stilprofil (huelle.py erst nach cc/werkbank-selbstlauf); Profil-Ordner beim Löschen einer Marke.

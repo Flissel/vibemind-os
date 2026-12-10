@@ -191,6 +191,8 @@ Neu erstellt werden muss nur, wenn Unterlagen dazukommen.
 - Beispielsätze, Hooks und Zitate müssen wörtlich im Text der jeweiligen Unterlage stehen, nach Normalisierung von
   Leerraum und Anführungszeichen. Sonst fallen sie raus.
 - Jede Zahl in einem Fakt muss in dessen Zitat vorkommen, sonst fällt der Fakt raus.
+- Beispielsätze, Hooks und Zitate brauchen mindestens 20 Zeichen und 4 Wörter (Nachtrag Abschlussprüfung 10.12.).
+- Aussage und Zitat eines Fakts müssen mindestens ein Inhaltswort (ab 4 Buchstaben) teilen, sonst fällt der Fakt raus.
 - Folien-Merkmale müssen aus der Auswahl stammen.
 - Ungültiges wird weggelassen und nicht geraten.
 
