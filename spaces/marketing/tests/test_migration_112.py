@@ -267,7 +267,8 @@ def test_vergeben_ist_101_plus_spaete_videos():
         ("           SET stand = 'in_arbeit', versuche = versuche + 1, vergeben_bis = now() + p_lease,\n",
          "           SET stand = 'in_arbeit', versuche = versuche + 1, vergeben_bis = now() + p_lease,\n"
          "               frist_bis = CASE WHEN p_video AND stand = 'offen'\n"
-         "                                THEN greatest(frist_bis, now() + interval '120 minutes') ELSE frist_bis END,\n"),
+         "                                THEN greatest(frist_bis, now() + interval '120 minutes')"
+         " ELSE frist_bis END,\n"),
     ))
 
 

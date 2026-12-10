@@ -324,7 +324,8 @@ END $$;
 -- hinaus): nur, solange der Auftrag auf wartet_freigabe steht. Dann steht ergebnis.gesendet = true, bevor etwas
 -- hinausgeht, und Marketing sperrt das Video. Die Zeilensperre ordnet das gegen video_szene_neu_mit_wunsch und
 -- video_ganz_neu, die dieselbe Zeile sperren, bevor sie gesendet pruefen. true: darf senden. false: der Auftrag steht
--- nicht mehr auf wartet_freigabe (etwa wieder in der Werkbank), nichts aendert sich. NULL: kein Video-Auftrag von Sales.
+-- nicht mehr auf wartet_freigabe (etwa wieder in der Werkbank), nichts aendert sich. NULL: kein Video-Auftrag von
+-- Sales.
 CREATE OR REPLACE FUNCTION auftrag.sales_video_senden(p_id uuid) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = auftrag, pg_temp AS $$
 DECLARE v_a auftrag.auftraege;
