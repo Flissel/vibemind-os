@@ -2,22 +2,26 @@
 
 Genau ein Werkzeug, ``video_auftrag_aus_konzept(pfad)``: liest ein fertiges Videokonzept
 (``knowledge/Konzepte/**/*.html``, hoechstens 1 MB) selbst aus dem nur lesend eingehaengten Wissensordner, prueft den
-Datenblock wie die Rowboat-App (``konzept_lesen``, Nachbau von ``readKonzept``/``checkVideoKonzept``) und legt in
-Sales eine VORBEREITETE Uebergabe an (``POST /api/auftraege/video``). Es entsteht kein Auftrag: den legt Sales erst an,
-wenn Felix die Uebergabe auf der Werkbank-Seite hinter seinem Login bestaetigt (Spec Abschnitt 14). Die Datei wird
-genau einmal geoeffnet und gelesen; dieselben Bytes gehen in die Pruefung und in den Rumpf.
+Datenblock wie die Rowboat-App (``konzept_lesen``, Nachbau von ``readKonzept``/``checkVideoKonzept``) und uebergibt
+es an Sales (``POST /api/auftraege/video``). Seit dem Selbstlauf (Werkbank-Spec 2026-12-10, 5.1) legt Sales den
+Auftrag sofort an, die Werkbank in Marketing baut ein erstes Video. Die Datei wird genau einmal geoeffnet und gelesen;
+dieselben Bytes gehen in die Pruefung und in den Rumpf.
 
-Sales antwortet ``200 {"status": "vorbereitet", "vorgang": "<8 hex>", "link": "<URL>"}`` oder ``{"fehler": "<Satz>"}``
-mit 400/401/409/413/429, oder 503 mit ``{"fehler": ...}`` (Tabelle/Recht fehlt, vor jedem Eintrag: nichts
-vorbereitet, der Satz geht durch). Ein anderer 5xx-Status ohne ``fehler`` bleibt "unerwartet". Durchgereicht werden nur diese drei Felder, geprueft und gedeckelt; Saetze von Sales hoechstens
-300 Zeichen ohne Steuerzeichen. Alles andere ist "unerwartet".
+Sales antwortet ``200 {"status": "angelegt", "auftrag": "<8 hex>", "link"?: "<URL>"}`` (Link auf die Werkbank-Seite
+in Marketing, geprueft gegen ``MARKETING_ANZEIGE_URL``; ein ungueltiger Link faellt weg) oder ``{"fehler": "<Satz>"}``
+mit 400/401/409/413/429 (409 beim Doppelschutz mit ``link`` auf den laufenden Auftrag, 429 an der Tagesgrenze: die
+Uebergabe bleibt in Sales vorgemerkt und wird spaeter von selbst zum Auftrag), oder 503 mit ``{"fehler": ...}`` (der
+Satz geht durch). Uebergangsweise gilt auch die alte Antwort ``{"status": "vorbereitet", "vorgang", "link"}`` (Link
+gegen ``SALES_UI_ANZEIGE_URL``), damit die Reihenfolge beim Ausrollen egal ist. Ein anderer 5xx-Status ohne
+``fehler`` bleibt "unerwartet". Durchgereicht werden nur diese Felder, geprueft und gedeckelt; Saetze von Sales
+hoechstens 300 Zeichen ohne Steuerzeichen. Alles andere ist "unerwartet".
 
 Bindet nur ``127.0.0.1`` (Host-Netz), Pfad ``/mcp``, dazu ``GET /health`` ohne Anmeldung. Jede andere Anfrage braucht
 ``Authorization: Bearer <Dienstschluessel>`` (Datei aus ``AUFTRAEGE_ZUGANG_DATEI``). Der Sales-Schluessel kommt aus
 der Datei in ``SALES_SCHLUESSEL_DATEI``. Beide Dateien werden beim START gelesen (neuer Schluessel = Neustart);
 fehlt eine oder ist sie leer, startet der Dienst nicht. Kein Schluessel steht je im Log, im ``repr`` oder in einer
-Antwort. Protokoll ``AUFTRAEGE_LOG``: je Aufruf eine Zeile mit Zeit, Pfad, Ergebnis (``vorbereitet <vorgang>`` oder
-Fehlerart), nie Konzeptinhalt. Kein Wiederholen: "unklar" heisst es nur, wenn die Anfrage moeglicherweise gesendet
+Antwort. Protokoll ``AUFTRAEGE_LOG``: je Aufruf eine Zeile mit Zeit, Pfad, Ergebnis (``angelegt <auftrag>``,
+``vorbereitet <vorgang>`` oder Fehlerart), nie Konzeptinhalt, nie ein Link. Kein Wiederholen: "unklar" heisst es nur, wenn die Anfrage moeglicherweise gesendet
 wurde (Zeitlimit oder Abbruch danach; das Zeitlimit gilt fuer Verbinden, Kopf und Koerper zusammen); jeder Fehler davor sagt, dass nichts vorbereitet wurde.
 """
 from __future__ import annotations
@@ -62,8 +66,10 @@ ANTWORT_MAX = 64 * 1024
 SATZ_VON_SALES_MAX = 300
 LINK_MAX = 300
 WERKZEUG = "video_auftrag_aus_konzept"
-BESCHREIBUNG = ("Bereitet die Übergabe eines Videokonzepts an die Video-Werkbank des Ladens {laden} vor. "
-                "Der Auftrag entsteht erst, wenn die Übergabe in Sales bestätigt wird.")
+BESCHREIBUNG = ("Übergibt das Konzept an die Video-Werkbank des Ladens {laden}. "
+                "Der Auftrag entsteht sofort, die Werkbank baut ein erstes Video.")
+# Was der Agent bei "angelegt" sagt; steht wortgleich in der Rowboat-Faehigkeit konzept (skill.ts, Schritt 5).
+SATZ_ANGELEGT = "Auftrag angelegt. Die Werkbank baut ein erstes Video. Ansehen und verbessern in Marketing."
 
 SATZ_PFAD_FEHLT = "Bitte den Pfad der Konzeptdatei angeben, z. B. knowledge/Konzepte/Name.html."
 SATZ_PFAD_UNGUELTIG = "Der Pfad ist ungültig. Erwartet wird z. B. knowledge/Konzepte/Name.html."
@@ -85,11 +91,17 @@ SATZ_NICHT_ERREICHBAR = "Die Annahme ist gerade nicht erreichbar. Es wurde nicht
 SATZ_SALES_401 = "Die Annahme hat den Schlüssel dieses Dienstes nicht angenommen. Es wurde nichts vorbereitet."
 SATZ_ABGELEHNT = "Die Annahme hat die Übergabe abgelehnt. Es wurde nichts vorbereitet."
 SATZ_INTERN = "Im Dienst ist ein Fehler aufgetreten. Es wurde nichts vorbereitet."
+SATZ_TAGESGRENZE = ("Heute ist das Tageslimit erreicht. Das Konzept bleibt vorgemerkt und wird morgen automatisch "
+                    "zum Auftrag.")
 SATZ_INTERN_UNKLAR = ("Im Dienst ist ein Fehler aufgetreten. Ob die Übergabe vorbereitet wurde, ist unklar – bitte "
                       "auf der Werkbank-Seite nachsehen, bevor du es noch einmal versuchst.")
 
 _VORGANG = re.compile(r"[0-9a-f]{8}")
-_SALES_ABLEHNUNG = (400, 409, 413, 429)          # Sales hat nichts vorbereitet und sagt warum
+_SALES_ABLEHNUNG = (400, 409, 413, 429)          # Sales hat nichts angelegt und sagt warum
+# Saetze der Tagesgrenze, wie Sales sie bildet (sales-mcp video_uebergabe.SAETZE_TAGESGRENZE). Nur bei diesen bleibt
+# die Uebergabe in Sales offen und wird spaeter von selbst zum Auftrag; jeder andere 429-Satz geht unveraendert durch.
+_SAETZE_TAGESGRENZE = frozenset({"Heute sind schon zwei Videos bestellt – morgen wieder.",
+                                 "Die Tagesgrenze für Aufträge ist erreicht – morgen wieder."})
 
 
 class StartFehler(RuntimeError):
@@ -118,7 +130,8 @@ class Einstellungen:
     laden_anzeige: str
     log_datei: Path
     port: int
-    sales_anzeige: Ursprung | None = None        # Ursprung aus SALES_UI_ANZEIGE_URL; Links muessen dorthin zeigen
+    sales_anzeige: Ursprung | None = None        # Ursprung aus SALES_UI_ANZEIGE_URL; nur "vorbereitet" (Uebergang)
+    marketing_anzeige: Ursprung | None = None    # Ursprung aus MARKETING_ANZEIGE_URL; Links bei "angelegt" und 409
 
 
 def _schluessel_aus_datei(umgebung: Mapping[str, str], name: str) -> str:
@@ -154,6 +167,17 @@ def _http_adresse(wert: str) -> urllib.parse.SplitResult | None:
     return teile
 
 
+def _anzeige_aus(umgebung: Mapping[str, str], name: str) -> Ursprung | None:
+    """Ursprung einer optionalen Anzeige-Adresse (Links muessen genau dorthin zeigen); None, wenn nicht gesetzt."""
+    text = (umgebung.get(name) or "").strip()
+    if not text:
+        return None
+    teile = _http_adresse(text)
+    if teile is None:
+        raise StartFehler(f"{name} muss eine http(s)-Adresse sein.")
+    return _ursprung(teile)
+
+
 def einstellungen_aus(umgebung: Mapping[str, str]) -> Einstellungen:
     zugang = _schluessel_aus_datei(umgebung, "AUFTRAEGE_ZUGANG_DATEI")
     sales_schluessel = _schluessel_aus_datei(umgebung, "SALES_SCHLUESSEL_DATEI")
@@ -168,13 +192,8 @@ def einstellungen_aus(umgebung: Mapping[str, str]) -> Einstellungen:
     sales_url = ((umgebung.get("SALES_UI_URL") or "").strip() or SALES_URL_VORGABE).rstrip("/")
     if _http_adresse(sales_url) is None:
         raise StartFehler("SALES_UI_URL muss eine http(s)-Adresse sein.")
-    anzeige_text = (umgebung.get("SALES_UI_ANZEIGE_URL") or "").strip()
-    anzeige: Ursprung | None = None
-    if anzeige_text:
-        teile = _http_adresse(anzeige_text)
-        if teile is None:
-            raise StartFehler("SALES_UI_ANZEIGE_URL muss eine http(s)-Adresse sein.")
-        anzeige = _ursprung(teile)
+    anzeige = _anzeige_aus(umgebung, "SALES_UI_ANZEIGE_URL")
+    marketing_anzeige = _anzeige_aus(umgebung, "MARKETING_ANZEIGE_URL")
     log_datei = (umgebung.get("AUFTRAEGE_LOG") or "").strip()
     if not log_datei:
         raise StartFehler("AUFTRAEGE_LOG ist nicht gesetzt.")
@@ -182,7 +201,8 @@ def einstellungen_aus(umgebung: Mapping[str, str]) -> Einstellungen:
         port = int((umgebung.get("AUFTRAEGE_PORT") or "").strip() or PORT_VORGABE)
     except ValueError:
         raise StartFehler("AUFTRAEGE_PORT ist keine Zahl.") from None
-    return Einstellungen(Path(wissen), sales_url, sales_schluessel, zugang, laden, Path(log_datei), port, anzeige)
+    return Einstellungen(Path(wissen), sales_url, sales_schluessel, zugang, laden, Path(log_datei), port, anzeige,
+                         marketing_anzeige)
 
 
 # --- Pfad und Datei ------------------------------------------------------------------------------------------
@@ -383,8 +403,9 @@ def satz_saeubern(s: object) -> str | None:
 
 
 def link_gueltig(link: object, anzeige: Ursprung | None) -> bool:
-    """http(s)-Adresse, hoechstens LINK_MAX Zeichen, nur druckbares ASCII, ohne Zugangsdaten; ist
-    SALES_UI_ANZEIGE_URL gesetzt, muss der Ursprung genau dorthin zeigen."""
+    """http(s)-Adresse, hoechstens LINK_MAX Zeichen, nur druckbares ASCII, ohne Zugangsdaten; ist die passende
+    Anzeige-Adresse gesetzt (MARKETING_ANZEIGE_URL bzw. SALES_UI_ANZEIGE_URL), muss der Ursprung genau dorthin
+    zeigen."""
     if not isinstance(link, str) or not 0 < len(link) <= LINK_MAX or not all("!" <= z <= "~" for z in link):
         return False
     teile = urllib.parse.urlsplit(link)
@@ -397,8 +418,11 @@ def link_gueltig(link: object, anzeige: Ursprung | None) -> bool:
     return anzeige is None or ursprung == anzeige
 
 
-def antwort_deuten(status: int, daten: bytes, anzeige: Ursprung | None = None) -> tuple[dict, str]:
-    """-> (Ergebnis fuer den Agenten, Ergebnis fuers Protokoll)."""
+def antwort_deuten(status: int, daten: bytes, anzeige: Ursprung | None = None,
+                   marketing: Ursprung | None = None) -> tuple[dict, str]:
+    """-> (Ergebnis fuer den Agenten, Ergebnis fuers Protokoll). ``anzeige``: Ursprung der Sales-Oberflaeche (nur fuer
+    das uebergangsweise "vorbereitet"); ``marketing``: Ursprung der Marketing-Oberflaeche (Links bei "angelegt" und
+    beim Doppelschutz 409)."""
     j: object = None
     if len(daten) <= ANTWORT_MAX:
         try:
@@ -406,6 +430,12 @@ def antwort_deuten(status: int, daten: bytes, anzeige: Ursprung | None = None) -
         except (ValueError, UnicodeDecodeError):
             j = None
     if status == 200:
+        if (isinstance(j, dict) and j.get("status") == "angelegt"
+                and isinstance(j.get("auftrag"), str) and _VORGANG.fullmatch(j["auftrag"])):
+            ergebnis = {"status": "angelegt", "auftrag": j["auftrag"]}
+            if link_gueltig(j.get("link"), marketing):
+                ergebnis["link"] = j["link"]
+            return ergebnis, f"angelegt {j['auftrag']}"
         if (isinstance(j, dict) and j.get("status") == "vorbereitet"
                 and isinstance(j.get("vorgang"), str) and _VORGANG.fullmatch(j["vorgang"])
                 and link_gueltig(j.get("link"), anzeige)):
@@ -419,7 +449,12 @@ def antwort_deuten(status: int, daten: bytes, anzeige: Ursprung | None = None) -
         return {"fehler": satz_saeubern(j["fehler"]) or SATZ_NICHT_BEREIT}, "fehler sales 503"
     if status in _SALES_ABLEHNUNG:
         satz = satz_saeubern(j.get("fehler")) if isinstance(j, dict) else None
-        return {"fehler": satz or SATZ_ABGELEHNT}, f"fehler sales {status}"
+        if status == 429 and satz in _SAETZE_TAGESGRENZE:
+            return {"fehler": SATZ_TAGESGRENZE}, "fehler sales 429 tagesgrenze"
+        ergebnis = {"fehler": satz or SATZ_ABGELEHNT}
+        if status == 409 and isinstance(j, dict) and link_gueltig(j.get("link"), marketing):
+            ergebnis["link"] = j["link"]                 # Doppelschutz: Link auf den laufenden Auftrag
+        return ergebnis, f"fehler sales {status}"
     return {"fehler": SATZ_UNERWARTET}, f"fehler unerwartet {status}"
 
 
@@ -486,7 +521,7 @@ class Dienst:
             return {"fehler": SATZ_NICHT_ERREICHBAR}, "fehler nicht_erreichbar"
         except Unklar:
             return {"fehler": SATZ_UNKLAR_ZEIT}, "fehler unklar"
-        return antwort_deuten(status, antwort, self.e.sales_anzeige)
+        return antwort_deuten(status, antwort, self.e.sales_anzeige, self.e.marketing_anzeige)
 
 
 # --- Zugang am MCP-Endpunkt ------------------------------------------------------------------------------------

@@ -1,26 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import skill from './skill.js';
 
-describe('Fähigkeit konzept: Übergabe an die Werkbank (Bestätigung in Sales)', () => {
+describe('Fähigkeit konzept: Übergabe an die Werkbank (Auftrag sofort, Link nach Marketing)', () => {
   const abschnitt = skill.slice(skill.indexOf('## Handing over to the Werkbank'));
 
   it('hat den Abschnitt (Überschrift mit dem deutschen Namen)', () => {
     expect(skill).toContain('## Handing over to the Werkbank (Übergabe an die Werkbank)');
   });
 
-  it('bereitet nur auf ausdrücklichen Wunsch vor und sagt, dass kein Auftrag entsteht', () => {
+  it('übergibt nur auf ausdrücklichen Wunsch und sagt, dass der Auftrag sofort entsteht', () => {
     expect(abschnitt).toMatch(/only when the user explicitly asks/i);
-    expect(abschnitt).toMatch(/only PREPARED/);
-    expect(abschnitt).toMatch(/It does not create an order/);
+    expect(abschnitt).toContain('The order is created right away; the Werkbank builds a first video on its own.');
+    expect(abschnitt).not.toContain('PREPARED');
+    expect(abschnitt).not.toMatch(/It does not create an order/);
   });
 
   it('nennt das Werkzeug mit genau einem Parameter pfad und die zwei Antwortformen', () => {
     expect(abschnitt).toContain('rowboat-auftraege:video_auftrag_aus_konzept');
     expect(abschnitt).toMatch(/ONE parameter: the concept path in \`pfad\`/);
-    expect(abschnitt).toContain('"status": "vorbereitet"');
-    expect(abschnitt).toContain('"link"');
-    expect(abschnitt).toContain('"vorgang"');
-    expect(abschnitt).toContain('"fehler"');
+    expect(abschnitt).toContain('{ "status": "angelegt", "auftrag": "<8 hex>", "link"?: "<URL>" }');
+    expect(abschnitt).toContain('{ "fehler": "<sentence>" }');
   });
 
   it('nennt den Weg zum Werkzeug: MCP-Fähigkeit, Ausführungswerkzeug, Server, Werkzeug, Argument', () => {
@@ -44,16 +43,23 @@ describe('Fähigkeit konzept: Übergabe an die Werkbank (Bestätigung in Sales)'
     expect(abschnitt).toMatch(/never try another way to reach the service/);
   });
 
-  it('nach vorbereitet: Nutzer informieren, Bestätigung in Sales, Link, kein Auftrag behaupten', () => {
-    expect(abschnitt).toMatch(/On \`vorbereitet\`, tell the user plainly/);
-    expect(abschnitt).toContain('erst nach der Bestätigung');
-    expect(abschnitt).toMatch(/confirm it on the Sales page/);
-    expect(abschnitt).toMatch(/give the link/);
-    expect(abschnitt).toMatch(/Do not say that an order exists/);
+  it('nach angelegt: Nutzer informieren mit dem deutschen Satz, Link nur wenn vorhanden, keine Bestätigung in Sales', () => {
+    expect(abschnitt).toMatch(/On \`angelegt\`, tell the user in their language/);
+    expect(abschnitt).toContain(
+      '(German: "Auftrag angelegt. Die Werkbank baut ein erstes Video. Ansehen und verbessern in Marketing.")',
+    );
+    expect(abschnitt).toMatch(/On \`angelegt\`[^\n]*give the link if there is one/);
+    expect(abschnitt).not.toMatch(/confirm it on the Sales page/);
+    expect(skill).not.toContain('PREPARED');
+  });
+
+  it('übergangsweise: die alte Antwort vorbereitet behauptet keinen Auftrag', () => {
+    expect(abschnitt).toMatch(/older Sales may still answer[^\n]*"status": "vorbereitet"/);
+    expect(abschnitt).toMatch(/older Sales[^\n]*do not say that an order exists/);
   });
 
   it('schreibt direkt nach dem Werkzeugaufruf nichts in video.auftrag', () => {
-    expect(abschnitt).toMatch(/do not write anything into \`video\.auftrag\` at this point/);
+    expect(abschnitt).toMatch(/Do not write anything into \`video\.auftrag\` at this point/);
     // die einzige Schreibanweisung hängt an der Nummer, die der Nutzer nennt
     expect(abschnitt).toMatch(/Only if the user later tells you the order number \(exactly 8 lowercase hex characters\) and asks you to/);
     expect(abschnitt).toContain('file-editText');
@@ -61,30 +67,31 @@ describe('Fähigkeit konzept: Übergabe an die Werkbank (Bestätigung in Sales)'
     expect(abschnitt).not.toMatch(/first tell the user the order number/);
   });
 
-  it('fehler, Zeitüberschreitung, fehlendes Werkzeug: nichts behaupten, auf Sales verweisen', () => {
-    expect(abschnitt).toMatch(/On \`fehler\`, show the user the sentence/);
+  it('fehler, Zeitüberschreitung, fehlendes Werkzeug: nichts behaupten, Link beim Doppelschutz', () => {
+    expect(abschnitt).toMatch(/On \`fehler\`, show the user the sentence, and give the link if there is one/);
     expect(abschnitt).toMatch(/not available, say so/);
     expect(abschnitt).toMatch(/times out[^.]*result is unknown/);
     expect(abschnitt).toMatch(/never claim a handover happened/);
   });
 
-  it('unklare Antwort gilt als unbekannt: nichts behaupten, auf die Werkbank-Seite in Sales verweisen', () => {
-    expect(abschnitt).toMatch(/neither \`\{ "status": "vorbereitet"[^}]*\}\` nor \`\{ "fehler" \}\`/);
-    expect(abschnitt).toMatch(/without a usable link/);
+  it('unklare Antwort gilt als unbekannt: nichts behaupten, auf die Werkbank in Marketing verweisen', () => {
+    expect(abschnitt).toMatch(/neither \`\{ "status": "angelegt"[^}]*\}\` nor \`\{ "fehler" \}\`/);
+    expect(abschnitt).not.toMatch(/without a usable link/);
     expect(abschnitt).toMatch(/say the result is unclear/);
-    expect(abschnitt).toMatch(/do not claim a handover was prepared/);
-    expect(abschnitt).toMatch(/look at the Werkbank page in Sales/);
+    expect(abschnitt).toMatch(/do not claim an order was created/);
+    expect(abschnitt).toMatch(/look at the Werkbank in Marketing/);
   });
 
-  it('ohne URL kein Link-Versprechen: Ort in Worten nennen', () => {
+  it('ohne URL kein Link-Versprechen: Ort in Worten nennen (Werkbank in Marketing, nicht Sales)', () => {
     expect(abschnitt).toMatch(/do not promise a link/);
-    expect(abschnitt).toContain('Marketing → Werkbank, Abschnitt „Übergaben aus Rowboat"');
+    expect(abschnitt).toContain('"die Werkbank in Marketing (Marketing → Lange Videos)"');
+    expect(abschnitt).not.toContain('Werkbank-Seite in Sales');
   });
 
-  it('Bestätigen bleibt allein beim Nutzer: die Sales-Seite nie selbst öffnen', () => {
-    expect(abschnitt).toMatch(/Never open the Sales page yourself to confirm a handover/);
+  it('keine Umwege: Sales oder Marketing nie selbst öffnen, nichts mehr zu bestätigen', () => {
+    expect(abschnitt).toMatch(/Never open Sales or Marketing yourself/);
     expect(abschnitt).toMatch(/no browser tool, no other route/);
-    expect(abschnitt).toMatch(/confirming is the user's act alone/);
+    expect(abschnitt).not.toMatch(/confirming is the user's act/);
   });
 
   it('Datenschutz-Absatz: bis zur Entscheidung nicht vorbereiten', () => {
@@ -93,7 +100,7 @@ describe('Fähigkeit konzept: Übergabe an die Werkbank (Bestätigung in Sales)'
   });
 
   it('weist auf einen vorhandenen Auftrag hin, bevor erneut vorbereitet wird', () => {
-    expect(abschnitt).toMatch(/already has an order[\s\S]*BEFORE preparing another handover/);
+    expect(abschnitt).toMatch(/already has an order[\s\S]*BEFORE handing it over again/);
   });
 
   it('verbietet Namen, Kontaktdaten und Kundendetails, die der Nutzer nicht genannt hat, und stilles Ändern', () => {
