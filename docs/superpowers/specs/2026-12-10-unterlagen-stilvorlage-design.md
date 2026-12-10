@@ -168,7 +168,8 @@ dunkler Werte. Die übrigen Folienfarben (gedämpft, Fläche) leitet sie daraus 
 - `bilder`: Kennung, Datei, Herkunft (Seite oder Folie), Größe und Kurzbeschreibung.
 - `avatar`: nur bei Bild-Unterlagen, die Bilddatei.
 
-Dazu kommen `erstellt_am` und `aus`, die Liste der verarbeiteten Unterlagen.
+Dazu kommt `erstellt_am`. Die Schlüssel von `teile` sind die verarbeiteten Unterlagen; eine eigene Liste gibt es
+nicht.
 
 **Alle Teile werden immer herausgelöst (Vorschlag).** Das gilt unabhängig von den Kästchen, solange der Lauf ohnehin
 liest. Die Kästchen entscheiden erst beim Verwenden, welche Teile gelten. Umhaken braucht dann keinen neuen Lauf.
@@ -203,14 +204,14 @@ Neu erstellt werden muss nur, wenn Unterlagen dazukommen.
   Präsentation nicht löschen.
 - Auf der VM liegt eine Kurzfassung für die Markenseite. `marketing.marken_spiegel` bekommt dafür mit Migration 113 die
   Spalte `stil jsonb`. Sie enthält:
-  - `erstellt_am`, `aus`
+  - `erstellt_am`; die Schlüssel von `teile` sind die verarbeiteten Unterlagen
   - je Unterlage die Folien-Merkmale in Worten, die Ton-Beschreibung und die Anzahl von Hooks, Fakten und Bildern
   - Hinweise
 
   Gemeldet wird über eine eigene Route und SQL-Funktion, die **nur** `stil` ohne den Schalter ersetzt.
 - **Der Marken-Schalter** liegt nur auf der VM, in einer eigenen Spalte `marken_spiegel.stil_aktiv boolean NOT NULL
   DEFAULT true`. Das Profil überschreibt ihn nie.
-- **Veraltet:** Ist eine Unterlage mit Kästchen nicht in `aus`, zeigt die Seite „Stilprofil veraltet, neu
+- **Veraltet:** Ist eine Unterlage mit Kästchen kein Schlüssel von `teile`, zeigt die Seite „Stilprofil veraltet, neu
   erstellen“. Bis dahin nutzen Videos das alte Profil.
 
 **Auslöser (beim Planen festgelegt, 10.12.):**
@@ -268,7 +269,8 @@ nur Teile von Unterlagen, deren Kästchen gesetzt ist. Sonst läuft alles wie he
     direkt statt der drei Mundbilder. So kann ein späterer Schritt sie durch echte Bewegung ersetzen (Entscheid 10).
   - Ist mehr als eine Bild-Unterlage als Avatar angehakt, gilt die zuletzt hochgeladene (Vorschlag).
 - **Nachweis und Schalter am Video:**
-  - `video_werke.stil jsonb` (114) speichert `aus`, `erstellt_am` und `aktiv`.
+  - `video_werke.stil jsonb` (114) speichert `erstellt_am`, `aktiv` und die verarbeiteten Unterlagen (die Schlüssel
+    von `teile` im Profil).
   - Die Werkbank-Seite zeigt „Stil aus: …“ oder „ohne Unterlagen-Stil“, dazu den Schalter. Er gilt ab der nächsten
     neuen Fassung.
 
