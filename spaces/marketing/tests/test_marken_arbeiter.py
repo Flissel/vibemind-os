@@ -2311,12 +2311,13 @@ def test_unterlagen_auftrag_gleich_wie_die_api():
     from spaces.marketing.api import marke
     assert ma.einrichtung.UNTERLAGEN_AUFTRAG == marke.UNTERLAGEN_AUFTRAG == UNTERLAGEN_TEXT
 
-def test_unterlagen_auftrag_ohne_stil_ablage_hinweis_vorne_und_vorschlag_wie_bisher():
-    """Ohne MARKETING_STIL_ABLAGE kein Stil-Aufruf: ein Hinweis steht vorne, der Marken-Vorschlag kommt wie bisher."""
+def test_unterlagen_auftrag_ohne_stil_ablage_hinweis_hinten_und_vorschlag_wie_bisher():
+    """Ohne MARKETING_STIL_ABLAGE kein Stil-Aufruf: ein Hinweis steht hinter denen des Marken-Laufs, der
+    Marken-Vorschlag kommt wie bisher."""
     api = Api(_mit_unterlagen({**AKTIV, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
     fragen = Fragen(_antwort())
     assert _lauf(api, fragen) == "fertig" and len(fragen.gesehen) == 1
     daten = _gesendet(api)
-    assert daten["hinweise"][0] == ma.stil_arbeiter.ABLAGE_FEHLT
+    assert daten["hinweise"][-1] == ma.stil_arbeiter.ABLAGE_FEHLT
     assert daten["vorschlag"]["akzent"] == VORSCHLAG["akzent"]
     assert ma.stil_arbeiter.ABLAGE_FEHLT not in _text(fragen)        # Hinweise des Stil-Schritts gehen nicht an Claude

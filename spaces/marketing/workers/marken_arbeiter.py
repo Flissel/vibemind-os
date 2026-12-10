@@ -33,6 +33,7 @@ PROFIL_MAX = 60 * 1024     # wie api/marke.PROFIL_MAX (die DB nimmt hoechstens 6
 PROFIL_ZU_GROSS = "Profil zu groß für die Vorbefüllung des Formulars – nicht gemeldet"
 FEHLER_TAKT_S = 60         # nach einem gescheiterten Abgleich (VM weg) nicht 10 Minuten warten
 MAX_HINWEISE = 50          # Grenze der VM (api/marke._hinweise)
+STIL_HINWEISE_MAX = 10     # Hinweise des Stil-Schritts hinter denen des Marken-Laufs (_mit_stil)
 MAX_HINWEIS = 300
 UNBEKANNT = "Unbekannte Auftragsart"
 VON_VORGABE = "Marken-Chat"
@@ -127,6 +128,12 @@ def adresse(nachricht) -> str | None:
 
 def _hinweise(hinweise: list[str]) -> list[str]:
     return [str(h)[:MAX_HINWEIS] for h in dict.fromkeys(hinweise)][:MAX_HINWEISE]
+
+
+def _mit_stil(hinweise: list[str], stil_hinweise: list[str]) -> list[str]:
+    """Hinweise des Marken-Laufs zuerst, dahinter hoechstens STIL_HINWEISE_MAX des Stil-Schritts: MAX_HINWEISE
+    schneidet hinten ab, die Marken-Hinweise passen also immer."""
+    return _hinweise(list(hinweise) + list(stil_hinweise)[:STIL_HINWEISE_MAX])
 
 
 def _firma(auftrag: dict) -> tuple[str, str]:
@@ -609,8 +616,8 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
                    uhr, schlafen, halten_takt_s, *, comfy, jetzt, seite_lesen, arbeit_ordner: str) -> str:
     mandant, name = _firma(auftrag)
     # Feste Auftragstexte der Unterlagen (Plan 2026-12-10): erst das Stilprofil. STILPROFIL_AUFTRAG endet damit,
-    # UNTERLAGEN_AUFTRAG macht danach den Marken-Vorschlag wie bisher, mit den Hinweisen des Stil-Schritts vorne
-    # (sie gehen nur an die VM, nicht an Claude). Ein Fehler im Stil-Schritt ist dort ein Hinweis.
+    # UNTERLAGEN_AUFTRAG macht danach den Marken-Vorschlag wie bisher, mit den Hinweisen des Stil-Schritts hinten
+    # (_mit_stil; sie gehen nur an die VM, nicht an Claude). Ein Fehler im Stil-Schritt ist dort ein Hinweis.
     nachricht = str(auftrag.get("nachricht") or "").strip()
     stil_hinweise: list[str] = []
     if auftrag.get("art") == "chat" and nachricht in (stil_arbeiter.STILPROFIL_AUFTRAG,
@@ -746,13 +753,13 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
         spur.schritt("Vorschlag abgelegt (Pflichtangaben)")
         spur.ende()
         api.vorschlag(aid, {"vorschlag": {**basis, "pflichtteil": {**_offene_pflicht(offen, hinweise), **pflicht}},
-                            "antwort": erg["antwort"], "hinweise": _hinweise(stil_hinweise + hinweise),
+                            "antwort": erg["antwort"], "hinweise": _mit_stil(hinweise, stil_hinweise),
                             "direkt": False})
         return "fertig"
     if vorschlag is None:
         spur.schritt("Antwort ohne Vorschlag")
         spur.ende()
-        api.fertig(aid, {"antwort": erg["antwort"], "hinweise": _hinweise(stil_hinweise + hinweise)})
+        api.fertig(aid, {"antwort": erg["antwort"], "hinweise": _mit_stil(hinweise, stil_hinweise)})
         return "fertig"
     if formular is not None:           # leerer Formularabschnitt = Abschnitt geleert (Uebernehmen entfernt ihn)
         vorschlag["abschnitte"] = {n: vorschlag["abschnitte"].get(n, "") for n in markenprofil.ABSCHNITT_REIHENFOLGE}
@@ -770,7 +777,7 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
         spur.schritt("Vorschlag abgelegt")
         spur.ende()
         api.vorschlag(aid, {"vorschlag": gespeichert, "antwort": erg["antwort"],
-                            "hinweise": _hinweise(stil_hinweise + hinweise), "direkt": direkt})
+                            "hinweise": _mit_stil(hinweise, stil_hinweise), "direkt": direkt})
         return "fertig"
     if vorschlag.get("webseite") is None and markenprofil.webseite_gueltig(offen.get("webseite")):
         vorschlag["webseite"] = offen["webseite"]       # null = bleibt: die Webseite des offenen Vorschlags
@@ -798,7 +805,7 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
     spur.schritt("Vorschlag abgelegt")
     spur.ende()
     api.vorschlag(aid, {"vorschlag": gespeichert, "antwort": erg["antwort"],
-                        "hinweise": _hinweise(stil_hinweise + hinweise), "direkt": direkt})
+                        "hinweise": _mit_stil(hinweise, stil_hinweise), "direkt": direkt})
     return "fertig"
 
 # --- Spiegel -------------------------------------------------------------------------

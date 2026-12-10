@@ -214,11 +214,26 @@ def test_unterlagen_auftrag_profil_dann_vorschlag(ordner):
     assert namen.index("stil") < namen.index("vorschlag")
     (_, _, daten), = api.aufrufe("vorschlag")
     assert daten["vorschlag"]["akzent"] == VORSCHLAG["akzent"]
-    # die Hinweise des Stil-Schritts stehen vor denen des Marken-Laufs
-    assert daten["hinweise"][0] == "Leitfaden.txt: 1 Hook nicht wörtlich gefunden."
+    # die Hinweise des Stil-Schritts stehen hinter denen des Marken-Laufs
+    assert daten["hinweise"][-1] == "Leitfaden.txt: 1 Hook nicht wörtlich gefunden."
     assert stilprofil.lesen(str(ordner), MANDANT)["teile"][UNT_TXT]["hooks"] == [HOOK]
     # der Marken-Lauf hat die Unterlage wie heute gelesen
     assert "Seit 1998 in der Altstadt." in fragen.gesehen[1][1][0]["content"]
+
+
+def test_stil_hinweise_hinter_den_marken_hinweisen_und_gedeckelt(monkeypatch):
+    """Die Grenze der VM (MAX_HINWEISE = 50) schneidet hinten ab: Marken-Hinweise kommen zuerst, vom Stil-Schritt
+    hoechstens STIL_HINWEISE_MAX (10), damit sie die Marken-Hinweise nie verdraengen."""
+    assert (ma.MAX_HINWEISE, ma.STIL_HINWEISE_MAX) == (50, 10)
+    stil = [f"Stil-Hinweis {i}" for i in range(15)]
+    monkeypatch.setattr(sa, "stil_erstellen", lambda *a, **kw: sa.StilErgebnis("", list(stil), 0))
+    api = Api(_auftrag(sa.UNTERLAGEN_AUFTRAG, _anhang(UNT_TXT)), medien={UNT_TXT: LEITFADEN})
+    assert _lauf(api, Fragen(MARKE)) == "fertig"
+    (_, _, daten), = api.aufrufe("vorschlag")
+    hinweise = daten["hinweise"]
+    assert hinweise[-10:] == stil[:10] and stil[10] not in hinweise
+    assert ma._mit_stil([f"m{i}" for i in range(45)], stil) == [f"m{i}" for i in range(45)] + stil[:5]
+    assert ma._mit_stil(["m"], stil) == ["m"] + stil[:10]
 
 
 def test_unterlagen_auftrag_ohne_ablage_marken_lauf_wie_heute(monkeypatch):
@@ -228,7 +243,7 @@ def test_unterlagen_auftrag_ohne_ablage_marken_lauf_wie_heute(monkeypatch):
     assert _lauf(api, fragen) == "fertig"
     assert fragen.systeme() == [marken_prompt.SYSTEM]
     (_, _, daten), = api.aufrufe("vorschlag")
-    assert daten["hinweise"][0] == sa.ABLAGE_FEHLT
+    assert daten["hinweise"][-1] == sa.ABLAGE_FEHLT
 
 
 def test_andere_nachricht_ohne_stil_schritt():
