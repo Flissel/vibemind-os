@@ -15,7 +15,6 @@ Kennungen der Vorschlaege stehen nicht im Formular; die Abgabe liest sie frisch 
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import unicodedata
 import uuid
@@ -47,16 +46,16 @@ TEXTE = {
         "hinweis_gesendet": "Video ansehen und Texte lesen. Geändert wird hier nichts mehr.",
         "ablauf": "Arbeitsschritte",
         "k_gliederung": "Gliederung", "k_texte": "Texte", "k_clips": "Clips", "k_video": "Fertiges Video",
-        "z_fertig": "fertig", "z_wartet": "wartet auf dich ({n})", "z_laeuft": "in Arbeit",
+        "z_fertig": "fertig", "z_wartet": "offen ({n})", "z_laeuft": "in Arbeit",
         "z_spaeter": "noch nicht dran",
-        "satz_wartet": "Als Nächstes wartet auf dich: {schritt}.", "satz_laeuft": "Gerade in Arbeit: {schritt}.",
+        "satz_wartet": "Als Nächstes: {schritt}.", "satz_laeuft": "Gerade in Arbeit: {schritt}.",
         "satz_fertig": "Alles fertig.",
         "ue_wartet": "{n} Übergänge warten in Sales auf deine Freigabe.",
         "player": "Video zum Prüfen", "lauf": "Szene {nr} von {n}",
         "abspielfehler": "Das Video lässt sich gerade nicht abspielen. Bitte die Seite neu laden.",
         "p_titel": "Noch nichts zu sehen",
-        "p_gliederung": "Zuerst die Gliederung: Sie wartet auf dein Ja. Danach entstehen Texte und Clips.",
-        "p_texte": "Clips entstehen nach deinem Ja zu den Texten.",
+        "p_gliederung": "Zuerst die Gliederung: Sie wird gerade geprüft. Danach entstehen Texte und Clips.",
+        "p_texte": "Die Texte werden gerade geprüft. Danach entstehen die Clips.",
         "p_entstehen": "Die ersten Clips entstehen gerade. Schau bald wieder vorbei.",
         "p_vorbereitet": "Das Video wird vorbereitet.",
         "p_nicht_zeigbar": "Das Video kann gerade nicht gezeigt werden. Bitte die Seite später neu laden.",
@@ -82,12 +81,13 @@ TEXTE = {
                     "Auftrag.",
         "deckel": "Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter geht es mit „Verbessern“ oder „Ganz "
                   "neu ab Gliederung“.",
-        "p_gliederung_wunsch": "Die Gliederung braucht deinen Wunsch. Danach entstehen Texte und Clips.",
-        "p_wunsch": "Eine Szene braucht deinen Wunsch. Danach geht es weiter.",
+        "p_gliederung_wunsch": "Die Gliederung kam nicht durch. Mit „Ganz neu ab Gliederung“ und deinem Wunsch geht es "
+                               "weiter.",
+        "p_wunsch": "Eine Szene kam nicht durch. Schreib deinen Wunsch dazu und drück „Verbessern“.",
         # Wege der Seite (werkbank_abgabe.py)
         "m_wuensche": "Wünsche gespeichert.",
-        "m_verbessern": "{n} Szenen werden mit deinen Wünschen neu gebaut.",
-        "m_verbessern_eins": "1 Szene wird mit deinen Wünschen neu gebaut.",
+        "m_verbessern": "{n} Szenen werden neu gebaut.",
+        "m_verbessern_eins": "1 Szene wird neu gebaut.",
         "m_verbessern_keine": "Keine gespeicherten Wünsche – nichts zu verbessern.",
         "m_ganz_neu": "Das Video wird ab der Gliederung neu gemacht.",
         "wo_video": "Das ganze Video",
@@ -112,16 +112,16 @@ TEXTE = {
         "hinweis_gesendet": "Watch the video and read the texts. Nothing can be changed here any more.",
         "ablauf": "Steps",
         "k_gliederung": "Outline", "k_texte": "Texts", "k_clips": "Clips", "k_video": "Finished video",
-        "z_fertig": "done", "z_wartet": "waiting for you ({n})", "z_laeuft": "in progress",
+        "z_fertig": "done", "z_wartet": "open ({n})", "z_laeuft": "in progress",
         "z_spaeter": "not yet",
-        "satz_wartet": "Next up for you: {schritt}.", "satz_laeuft": "In progress right now: {schritt}.",
+        "satz_wartet": "Next up: {schritt}.", "satz_laeuft": "In progress right now: {schritt}.",
         "satz_fertig": "All done.",
         "ue_wartet": "{n} transitions are waiting in Sales for your approval.",
         "player": "Video to review", "lauf": "Scene {nr} of {n}",
         "abspielfehler": "The video can't be played right now. Please reload the page.",
         "p_titel": "Nothing to watch yet",
-        "p_gliederung": "The outline comes first: it is waiting for your yes. Texts and clips follow.",
-        "p_texte": "Clips are made after your yes to the texts.",
+        "p_gliederung": "The outline comes first: it is being checked right now. Texts and clips follow.",
+        "p_texte": "The texts are being checked right now. Clips follow.",
         "p_entstehen": "The first clips are being made. Check back soon.",
         "p_vorbereitet": "The video is being prepared.",
         "p_nicht_zeigbar": "The video can't be shown right now. Please reload the page later.",
@@ -145,11 +145,12 @@ TEXTE = {
         "gesendet": "Already sent. This video can no longer be changed; a new version would be a new order.",
         "deckel": "All model calls for this version are used up. Carry on with “Improve” or “Start again from the "
                   "outline”.",
-        "p_gliederung_wunsch": "The outline needs your wish. Texts and clips follow.",
-        "p_wunsch": "A scene needs your wish before things can go on.",
+        "p_gliederung_wunsch": "The outline did not get through. Carry on with “Start again from the outline” and your "
+                               "wish.",
+        "p_wunsch": "A scene did not get through. Write your wish for it and press “Improve”.",
         "m_wuensche": "Wishes saved.",
-        "m_verbessern": "{n} scenes will be rebuilt with your wishes.",
-        "m_verbessern_eins": "1 scene will be rebuilt with your wishes.",
+        "m_verbessern": "{n} scenes will be rebuilt.",
+        "m_verbessern_eins": "1 scene will be rebuilt.",
         "m_verbessern_keine": "No saved wishes – nothing to improve.",
         "m_ganz_neu": "The video is being remade from the outline.",
         "wo_video": "The whole video",
@@ -245,14 +246,6 @@ def szene_marke(szene: dict, kennung) -> str:
     return _marke("szene", szene.get("stand"), _ganz(szene.get("fassung")), _ganz(szene.get("variante")),
                   szene.get("clip_datei"), kennung if isinstance(kennung, str) else "", szene.get("aufgegeben"),
                   szene.get("fehler"))
-
-
-def gliederung_marke(werk: dict, kennung) -> str:
-    """Wie szene_marke fuer die Gliederung: Stand, Fassung, lebender Vorschlag und der gezeigte Inhalt."""
-    inhalt = json.dumps([werk.get("gliederung"), werk.get("quellen"), werk.get("gliederung_aufgegeben")],
-                        sort_keys=True, ensure_ascii=False, default=str)
-    return _marke("gliederung", werk.get("gliederung_stand"), _ganz(werk.get("gliederung_fassung")),
-                  kennung if isinstance(kennung, str) else "", hashlib.sha256(inhalt.encode("utf-8")).hexdigest())
 
 
 def video_marke(werk: dict) -> str:

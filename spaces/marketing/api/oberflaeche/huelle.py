@@ -704,9 +704,6 @@ p.leer { margin: 8px 0 16px; padding: 1.6rem 1rem; text-align: center; border: 1
 .chip.gut { color: var(--gut); border-color: rgba(94,255,138,.35); background: rgba(94,255,138,.08); }
 .chip.warn { color: var(--warn); border-color: rgba(255,193,69,.35); background: rgba(255,193,69,.08); }
 .chip.schlecht { color: var(--schlecht); border-color: rgba(255,90,110,.35); background: rgba(255,90,110,.08); }
-.seite .menue a .zahl { display: inline-block; min-width: 1.4em; margin-left: 6px; padding: 0 6px; border-radius: 999px;
-  font-size: .72rem; font-weight: 700; line-height: 1.6; text-align: center; color: var(--akzent);
-  background: rgba(var(--akzent-rgb), .14); }
 .chip.akzent { color: var(--akzent); border-color: var(--linie); background: rgba(var(--akzent-rgb), .08); }
 @media (prefers-reduced-motion: reduce) { .karte { transition: none; } .karte:has(a):hover { transform: none; } }
 .blaettern { display: flex; gap: 12px; margin: 16px 0; }
@@ -998,18 +995,6 @@ body:has(.pruefen) { overflow-x: visible; }
 .pruefen details.gliederung > summary { min-height: 44px; color: var(--text); font-size: 1rem; font-weight: 700; }
 .pruefen details.mehr h3 { margin: 10px 0 4px; color: var(--leise); font-size: .85rem; }
 .pruefen details.mehr ul, .pruefen details.mehr ol { margin: 0 0 6px; padding-left: 1.2rem; font-size: .9rem; }
-.pruefen fieldset.urteil { min-width: 0; margin: 10px 0 4px; padding: 0; border: 0; }
-.pruefen fieldset.urteil legend { padding: 0; font-size: .92rem; font-weight: 600; }
-.pruefen .wahl { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; }
-.pruefen .wahl label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px;
-  padding: 6px 16px 6px 12px; border: 1px solid var(--linie); border-radius: 999px; background: var(--flaeche2);
-  font-size: .92rem; font-weight: 600; cursor: pointer; }
-.pruefen .wahl input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--akzent); }
-.pruefen .wahl label:hover { border-color: var(--akzent); }
-.pruefen .wahl label:has(input:checked) { border-color: var(--akzent); background: rgba(var(--akzent-rgb), .12); }
-.pruefen .wahl label:has(input[value=passt]:checked) { border-color: var(--gut); background: rgba(94,255,138,.10); }
-.pruefen .wahl label:has(input[value=nochmal]:checked) { border-color: var(--warn); background: rgba(255,193,69,.10); }
-.pruefen .wahl label:has(input:focus-visible) { outline: 2px solid var(--akzent); outline-offset: 2px; }
 .pruefen label.wunsch, .pruefen details.selbst label { display: flex; flex-direction: column; gap: 4px;
   color: var(--leise); font-size: .85rem; font-weight: 600; }
 .pruefen textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--linie); border-radius: 10px;
@@ -1024,13 +1009,9 @@ body:has(.pruefen) { overflow-x: visible; }
 .pruefen button[type=submit][disabled] { cursor: not-allowed; }
 .pruefen .abgabe-fuss { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 14px;
   padding: 12px 16px; border: 1px solid var(--linie); border-radius: 14px; background: var(--balken); }
-.pruefen .zaehlung { flex: 1 1 16rem; margin: 0; color: var(--leise); font-size: .9rem;
-  font-variant-numeric: tabular-nums; }
-.pruefen .zaehlung span { color: var(--text); font-weight: 700; }
 .pruefen .abgabe-fuss .knoepfe { display: flex; flex-wrap: wrap; gap: 8px; }
 .pruefen .abgabe-fuss .knoepfe button[value=verbessern] { order: -1; }
 .pruefen li.szene .meldung { margin: 0 0 8px; color: var(--gut); font-weight: 600; }
-.pruefen .abgabe-fuss .gesperrt { flex: 1 1 100%; max-width: none; margin: 0; }
 .pruefen .abgabe-fuss > p.meta { flex: 1 1 100%; margin: 0; font-size: .8rem; }
 .pruefen .fertig-video { margin-top: 1.6rem; }
 @media (min-width: 900px) {

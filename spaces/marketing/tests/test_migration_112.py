@@ -957,6 +957,27 @@ def test_ganz_neu_sichert_loescht_und_neue_szenen_entstehen(pg):
 
 
 @_OHNE_PG
+def test_ganz_neu_nach_aufgegebener_gliederung(pg):
+    """Die Gliederung kam nicht durch (geplant + aufgegeben, noch keine Szenen): die Pruefseite hat kein "Nochmal
+    schreiben" mehr, Ganz neu ist der Weg weiter. Es nimmt den Fall an und gibt die Gliederung mit Wunsch frei."""
+    a = _a("w")
+    _lauf(pg, _werk("w", "t112ga")
+          + f"SELECT marketing.video_entscheiden(pg_temp.k112({a}), 'nochmal', 'selbst');\n"
+          + _pruefe(f"marketing.video_gliederung_aufgeben({a}, 'Zu wenig Quellen.', '')", "nicht aufgegeben")
+          + "CREATE TEMP TABLE vor112 AS SELECT gliederung_fassung gf FROM marketing.video_werke "
+          + f"WHERE auftrag = {a};\n"
+          + _pruefe(f"(SELECT gliederung_stand = 'geplant' AND gliederung_aufgegeben = 'Zu wenig Quellen.' "
+                    f"FROM marketing.video_werke WHERE auftrag = {a})", "Ausgangslage")
+          + _pruefe(f"NOT EXISTS (SELECT 1 FROM marketing.video_szenen WHERE auftrag = {a})", "Szenen da")
+          + _pruefe(f"marketing.video_ganz_neu({a}, 'Mit zwei Quellen')", "abgelehnt")
+          + _pruefe(f"(SELECT gliederung_stand = 'geplant' AND gliederung_aufgegeben IS NULL "
+                    "AND gliederung_wunsch = 'Mit zwei Quellen' AND gliederung_fassung = (SELECT gf FROM vor112) + 1 "
+                    f"FROM marketing.video_werke WHERE auftrag = {a})", "Werk falsch")
+          + _pruefe(f"(SELECT stand FROM auftrag.auftraege WHERE id = {a}) = 'werkbank'", "nicht werkbank"),
+          "ganzneu_aufgegeben")
+
+
+@_OHNE_PG
 def test_ganz_neu_laesst_keinen_lebenden_vorschlag_ohne_szene(pg):
     """video_entscheiden haelt einen Vorschlag mit szene = NULL fuer eine Gliederung. Nach Ganz neu darf darum kein
     lebender Text- oder Clip-Vorschlag mit szene = NULL bleiben, und eine alte Kennung bewirkt nichts mehr."""

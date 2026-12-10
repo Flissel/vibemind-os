@@ -53,7 +53,7 @@ def test_gliederung_quellen_und_aufgegebene_szene(c, a):
     t = _seite(c)
     assert "Warum Sauerteig" in t and "Eine Zahl zur Ruhezeit" in t and "Backbuch · S. 12" in t
     assert "Passt die Gliederung?" not in t and "Zweimal durchgefallen." in t and "braucht deinen Wunsch" in t
-    assert "Als Nächstes wartet auf dich: Gliederung." in t
+    assert "Als Nächstes: Gliederung." in t
 
 
 def test_szene_inhalte_in_der_liste(c, a):
@@ -128,7 +128,7 @@ def test_ohne_clip_platzhalter_mit_grund(c, a):
                               {"nr": 2, "stand": "text_wartet", "sprechtext": "Zwei."}]})
     t = _seite(c)
     assert 'data-modus="leer"' in t and "<video" not in t and 'class="platzhalter"' in t
-    assert "Clips entstehen nach deinem Ja zu den Texten." in t and "noch kein Clip" not in t
+    assert "Die Texte werden gerade geprüft. Danach entstehen die Clips." in t and "noch kein Clip" not in t
     assert '<span class="ohne" data-nr="1"' in t and '<span class="ohne" data-nr="2"' in t
     a.werk.update({"gliederung_stand": "text_wartet", "szenen": []})
     assert "Zuerst die Gliederung" in _seite(c)
@@ -190,16 +190,29 @@ def test_leiste_aufgegeben_wartet_auf_dich():
     assert s({}, szenen, "leer")[1] == ("texte", "wartet", 1)
 
 
-def test_platzhalter_aufgegeben_wartet_auf_deinen_wunsch(c, a):
+def test_platzhalter_aufgegeben_zeigt_den_weg_weiter(c, a):
+    """Selbstlauf: kein Ja mehr. Aufgegebenes zeigt den Knopf, mit dem es weitergeht; Wartendes wird geprueft."""
     a.werk.update({"gliederung_stand": "geplant", "gliederung_aufgegeben": "Zu wenig Quellen.", "szenen": []})
     t = _seite(c)
-    assert "Die Gliederung braucht deinen Wunsch." in t and "wird vorbereitet" not in t
-    assert "Als Nächstes wartet auf dich: Gliederung." in t
+    assert ("Die Gliederung kam nicht durch. Mit „Ganz neu ab Gliederung“ und deinem Wunsch geht es weiter."
+            in t and "wird vorbereitet" not in t)
+    assert "Als Nächstes: Gliederung." in t
     a.werk.update({"gliederung_stand": "text_ok", "szenen": [
         {"nr": 1, "stand": "geplant", "aufgegeben": "Zweimal durchgefallen."}, {"nr": 2, "stand": "text_ok"}]})
     t = _seite(c)
-    assert "Eine Szene braucht deinen Wunsch." in t and "Die ersten Clips entstehen" not in t
-    assert "Als Nächstes wartet auf dich: Texte." in t
+    assert "Eine Szene kam nicht durch. Schreib deinen Wunsch dazu und drück „Verbessern“." in t
+    assert "Die ersten Clips entstehen" not in t and "Als Nächstes: Texte." in t
+    a.werk.update({"gliederung_stand": "text_wartet", "gliederung_aufgegeben": None, "szenen": []})
+    assert "Zuerst die Gliederung: Sie wird gerade geprüft. Danach entstehen Texte und Clips." in _seite(c)
+    a.werk.update({"gliederung_stand": "text_ok", "szenen": [{"nr": 1, "stand": "text_wartet"}]})
+    assert "Die Texte werden gerade geprüft. Danach entstehen die Clips." in _seite(c)
+
+
+def test_kein_ja_und_kein_warten_auf_dich_in_den_texten():
+    """Im Selbstlauf gibt es kein Ja: kein Text der Pruefseite verlangt eins oder sagt, etwas warte auf dich."""
+    for s, verboten in (("de", r"\b(dein(em)? Ja|wartet auf dich)\b"), ("en", r"\b(your yes|for you)\b")):
+        for schluessel, text in werkbank_pruefen.TEXTE[s].items():
+            assert not re.search(verboten, text), (s, schluessel, text)
 
 
 def test_leiste_satz_auf_der_seite(c, a):
@@ -207,6 +220,7 @@ def test_leiste_satz_auf_der_seite(c, a):
     leiste = t[t.index('<ol class="ablauf"'):]
     leiste = leiste[:leiste.index("</ol>")]
     assert leiste.count("<li ") == 4 and '<li class="wartet"' in leiste and '<li class="spaeter"' in leiste
+    assert '<span class="zustand">offen (1)</span>' in leiste and "wartet auf" not in leiste
     a.werk.update({"gliederung_stand": "text_ok", "szenen": [{"nr": 1, "stand": "text_ok"}]})
     assert "Gerade in Arbeit: Clips." in _seite(c)
 
@@ -371,7 +385,7 @@ def test_szenenseite_falsche_nummer(c, a, nr):
 
 def test_englisch(c, a):
     t = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
-    assert ">Improve</button>" in t and ">Save wishes</button>" in t and "Next up for you: Outline." in t
+    assert ">Improve</button>" in t and ">Save wishes</button>" in t and "Next up: Outline." in t
     assert "Outline" in t and "Texts" in t and "Finished video" in t and ">Start again from the outline</button>" in t
     assert "no clip yet" in t and "Verbessern" not in t and "Wünsche" not in t
 
@@ -488,9 +502,10 @@ def test_verbessern_ohne_schalter_und_reihenfolge(c, a):
     assert a.von("werk_text_selbst") == [("alpha", AID, 3, "Neu drei.", 4)]
     assert a.von("werk_verbessern") == [("alpha", AID)]
     t = _get(c, r.headers["location"]).text
-    assert '<p class="erfolg">3 Szenen werden mit deinen Wünschen neu gebaut.</p>' in t
-    assert "1 Szene wird mit deinen Wünschen neu gebaut." in _get(c, f"{werkbank.SEITE}/{AID}?m=verbessern&n=1").text
-    assert "3 scenes will be rebuilt with your wishes." in c.get(r.headers["location"], headers=EN).text
+    assert '<p class="erfolg">3 Szenen werden neu gebaut.</p>' in t        # neutral: auch eigene Texte zaehlen
+    assert "1 Szene wird neu gebaut." in _get(c, f"{werkbank.SEITE}/{AID}?m=verbessern&n=1").text
+    assert "3 scenes will be rebuilt." in c.get(r.headers["location"], headers=EN).text
+    assert "1 scene will be rebuilt." in c.get(f"{werkbank.SEITE}/{AID}?m=verbessern&n=1", headers=EN).text
     a.aufrufe.clear()
     a.verbessert = 0
     r = _post(c, VERBESSERN, {})
@@ -525,7 +540,7 @@ def test_verbessern_teilfehler_zeigt_kopierfelder(c, a):
     r = _post(c, VERBESSERN, werte)
     assert r.status_code == 409 and a.von("werk_verbessern") == [("alpha", AID)]
     t = r.text
-    assert "<h1>Nicht alles ist durchgegangen</h1>" in t and "<p>1 Szene wird mit deinen Wünschen neu gebaut.</p>" in t
+    assert "<h1>Nicht alles ist durchgegangen</h1>" in t and "<p>1 Szene wird neu gebaut.</p>" in t
     assert "<h2>Szene 3</h2>" in t and "<h2>Szene 1</h2>" not in t and "Inzwischen anders entschieden" in t
     assert ">Mein &lt;i&gt;drei&lt;/i&gt;.</textarea>" in t and "<i>drei" not in t and "<textarea readonly" in t
     assert f'href="/oberflaeche/werkbank/{AID}"' in t and 'class="erfolg"' not in t
@@ -654,6 +669,19 @@ def test_ganz_neu_bestaetigt_ruft_daten(c, a):
     assert r.status_code == 503 and ">Kürzer</textarea>" in r.text
 
 
+def test_ganz_neu_nach_aufgegebener_gliederung(c, a):
+    """Die Gliederung kam nicht durch (geplant + aufgegeben): "Nochmal schreiben" gibt es nicht mehr, weiter geht es
+    mit Ganz neu ab Gliederung. video_ganz_neu prueft den Gliederungsstand nicht (test_migration_112)."""
+    a.werk.update({"gliederung_stand": "geplant", "gliederung_aufgegeben": "Zu wenig Quellen.", "szenen": []})
+    t = _seite(c)
+    assert "Zu wenig Quellen." in t and "Nochmal schreiben" not in t
+    assert f'<form id="wb-ganz-neu" method="post" action="/oberflaeche/werkbank/{AID}/ganz-neu"' in t
+    assert _post(c, GANZ_NEU, {"w-neu": "Mit zwei Quellen"}).status_code == 200 and not a.schreibend()
+    r = _post(c, GANZ_NEU, {"w-neu": "Mit zwei Quellen", "bestaetigt": "1"})
+    assert r.status_code == 303 and r.headers["location"].endswith("?m=ganz_neu")
+    assert a.von("werk_ganz_neu") == [("alpha", AID, "Mit zwei Quellen")] and a.schreibend() == {"werk_ganz_neu"}
+
+
 @pytest.mark.parametrize("anders", [{"video_veraltet": True}, {"video_fassung": 0}, {"alle_fertig": False},
                                     {"stand": "erzeugt"}, {"stand": "wartet_freigabe"}, {"gesendet": True}])
 def test_fertig_knopf_nur_mit_aktuellem_rohvideo(c, a, anders):
@@ -693,6 +721,9 @@ def test_an_sales_zeigt_satz(c, a):
     a.fehler["werk_an_sales"] = daten.DatenFehler("abgelehnt", "Das Rohvideo ist nicht mehr aktuell.")
     r = _post(c, AN_SALES, {"fassung": "2"})
     assert r.status_code == 422 and "Das Rohvideo ist nicht mehr aktuell." in r.text
+    a.fehler["werk_an_sales"] = daten.DatenFehler("abgelehnt")        # ohne Grund: der allgemeine Satz, nie leer
+    r = _post(c, AN_SALES, {"fassung": "2"})
+    assert r.status_code == 422 and "Inzwischen anders entschieden oder gerade nicht möglich." in r.text
 
 
 def test_seite_gesendet_ohne_knoepfe(c, a):
@@ -750,7 +781,10 @@ def test_texte_de_en_gleiche_schluessel():
         assert set(modul.TEXTE["de"]) == set(modul.TEXTE["en"]), modul.__name__
     de = werkbank_pruefen.TEXTE["de"]
     assert de["m_wuensche"] == "Wünsche gespeichert."
-    assert de["m_verbessern"] == "{n} Szenen werden mit deinen Wünschen neu gebaut."
+    assert de["m_verbessern"] == "{n} Szenen werden neu gebaut."
+    assert de["m_verbessern_eins"] == "1 Szene wird neu gebaut."
+    en = werkbank_pruefen.TEXTE["en"]
+    assert en["m_verbessern"] == "{n} scenes will be rebuilt." and en["m_verbessern_eins"] == "1 scene will be rebuilt."
     assert de["m_verbessern_keine"] == "Keine gespeicherten Wünsche – nichts zu verbessern."
     assert de["ganz_neu_satz"] == "Alle Szenen werden neu geschrieben und gerendert."
     assert de["an_sales"] == "An Sales übergeben – wartet dort auf Senden."
@@ -912,8 +946,16 @@ def test_alte_einzelwege_sind_weg(c, a):
                  "_meldung"):
         assert not hasattr(werkbank, name), name
     assert not hasattr(werkbank_abgabe, "abgabe") and not hasattr(daten, "werk_szene")
+    weg = {"zaehlung", "alle_szenen", "szenen", "speichern", "gliederung_frage", "text_frage", "clip_frage", "wunsch",
+           "anders", "passt", "nochmal", "oeffnen", "neu_schreiben", "m_gespeichert", "m_passt", "m_nochmal",
+           "m_geoeffnet", "m_neu", "f_wunsch_lang", "f_wunsch_leer"}
     for s in ("de", "en"):
-        assert not {"zaehlung", "alle_szenen", "szenen", "speichern"} & set(werkbank.TEXTE[s])
+        assert not weg & set(werkbank.TEXTE[s]), weg & set(werkbank.TEXTE[s])
+    assert set(werkbank.MELDUNGEN) == {"versucht", "neu_bauen", "entschieden"}
+    assert not hasattr(werkbank_pruefen, "gliederung_marke")
+    stil = huelle.STIL
+    for alt in (".zaehlung", ".wahl", "fieldset.urteil", ".abgabe-fuss .gesperrt", ".menue a .zahl"):
+        assert alt not in stil, alt
 
 
 def test_daten_werk_wunsch_leer_geht_bis_zur_funktion(monkeypatch):

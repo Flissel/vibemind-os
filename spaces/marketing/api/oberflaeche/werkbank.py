@@ -44,7 +44,7 @@ MIT_VIDEO = ("erzeugt", "wartet_freigabe", "fertig")
 ENDE = ("fehler", "abgebrochen", "abgelaufen")
 BILDARTEN = ("slide", "avatar_gross", "avatar_slide", "clip")
 VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm")
-MELDUNGEN = ("gespeichert", "passt", "nochmal", "versucht", "geoeffnet", "neu", "neu_bauen", "entschieden")
+MELDUNGEN = ("versucht", "neu_bauen", "entschieden")
 
 TEXTE = {
     "de": {
@@ -65,12 +65,7 @@ TEXTE = {
         "alle": "Alle langen Videos",
         "szene": "Szene {nr}", "quellen": "Quellen", "fehlt": "Dazu fehlt mir noch etwas:",
         "noch_kein_werk": "Für dieses Video gibt es noch keine Gliederung.",
-        "gliederung_frage": "Passt die Gliederung?", "text_frage": "Ist der Text so gut?",
-        "clip_frage": "Passt der Clip?",
-        "wunsch": "Dein Wunsch (freiwillig, bis {n} Zeichen)", "anders": "Was soll anders werden?",
-        "passt": "Passt", "nochmal": "Nochmal",
-        "nochmal_versuchen": "Nochmal versuchen", "oeffnen": "Szene wieder öffnen",
-        "neu_schreiben": "Nochmal schreiben", "neu_bauen": "Video neu zusammenfügen",
+        "nochmal_versuchen": "Nochmal versuchen", "neu_bauen": "Video neu zusammenfügen",
         "erzeugen_fehler": "Beim Erzeugen ist etwas schiefgegangen: {text}",
         "laenge": "Länge {zeit}",
         "sprechtext": "Sprechtext", "kein_text": "Der Text ist noch nicht geschrieben.",
@@ -85,12 +80,8 @@ TEXTE = {
         "belege": "Belege", "keine_belege": "Keine Belege angegeben.", "wuensche": "Bisherige Wünsche",
         "video": "Das fertige Video", "video_veraltet": "Seit dem Zusammenfügen hat sich eine Szene geändert.",
         "video_titel": "Titel", "beschreibung": "Beschreibung", "zeitmarken": "Zeitmarken für YouTube",
-        "m_gespeichert": "Dein Wunsch ist gespeichert.", "m_passt": "Danke, das ist abgenommen.",
-        "m_nochmal": "Verstanden, das wird noch einmal gemacht.", "m_versucht": "Die Szene wird noch einmal versucht.",
-        "m_geoeffnet": "Die Szene ist wieder offen.", "m_neu": "Danke – das wird mit deinem Wunsch neu geschrieben.",
+        "m_versucht": "Die Szene wird noch einmal versucht.",
         "m_neu_bauen": "Das Video wird neu zusammengefügt.", "m_entschieden": "Schon entschieden – Seite neu geladen.",
-        "f_wunsch_lang": "Der Wunsch darf höchstens {n} Zeichen haben.",
-        "f_wunsch_leer": "Schreib bitte auf, was anders werden soll.",
         "f_unbekannt": "Das gibt es bei dieser Firma nicht.",
         "zurueck_seite": "Seite neu laden",
     },
@@ -112,12 +103,7 @@ TEXTE = {
         "alle": "All long videos",
         "szene": "Scene {nr}", "quellen": "Sources", "fehlt": "I'm still missing something:",
         "noch_kein_werk": "This video has no outline yet.",
-        "gliederung_frage": "Is the outline right?", "text_frage": "Is the text good?",
-        "clip_frage": "Is the clip right?",
-        "wunsch": "Your wish (optional, up to {n} characters)", "anders": "What should change?",
-        "passt": "Looks good", "nochmal": "Again",
-        "nochmal_versuchen": "Try again", "oeffnen": "Reopen scene",
-        "neu_schreiben": "Write again", "neu_bauen": "Put the video together again",
+        "nochmal_versuchen": "Try again", "neu_bauen": "Put the video together again",
         "erzeugen_fehler": "Something went wrong while making it: {text}",
         "laenge": "Length {zeit}",
         "sprechtext": "Voice-over", "kein_text": "The text hasn't been written yet.",
@@ -132,12 +118,8 @@ TEXTE = {
         "belege": "Evidence", "keine_belege": "No evidence given.", "wuensche": "Earlier wishes",
         "video": "The finished video", "video_veraltet": "A scene has changed since the video was put together.",
         "video_titel": "Title", "beschreibung": "Description", "zeitmarken": "Timestamps for YouTube",
-        "m_gespeichert": "Your wish is saved.", "m_passt": "Thanks, that's approved.",
-        "m_nochmal": "Understood, it will be done again.", "m_versucht": "The scene will be tried again.",
-        "m_geoeffnet": "The scene is open again.", "m_neu": "Thanks – it will be rewritten with your wish.",
+        "m_versucht": "The scene will be tried again.",
         "m_neu_bauen": "The video is being put together again.", "m_entschieden": "Already decided – page reloaded.",
-        "f_wunsch_lang": "The wish may have at most {n} characters.",
-        "f_wunsch_leer": "Please write down what should change.",
         "f_unbekannt": "That doesn't exist for this company.",
         "zurueck_seite": "Reload page",
     },

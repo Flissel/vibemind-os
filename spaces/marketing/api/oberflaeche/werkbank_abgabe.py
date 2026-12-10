@@ -339,5 +339,7 @@ async def an_sales(request: Request) -> Response:
     try:
         await run_in_threadpool(daten.werk_an_sales, firma, aid, int(roh))
     except daten.DatenFehler as f:
-        return huelle.abgelehnt(s, f.grund) if f.art == "abgelehnt" else huelle.daten_fehlerseite(s, f)
+        if f.art != "abgelehnt":
+            return huelle.daten_fehlerseite(s, f)
+        return huelle.abgelehnt(s, str(f.grund or "").strip() or _tx(s, "e_abgelehnt"))
     return RedirectResponse(f"{werkbank.SEITE}/{aid}?m=an_sales", status_code=303)
