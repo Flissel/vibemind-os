@@ -51,10 +51,19 @@ Die Reihenfolge ist Pflicht. Grund: Die neue Marketing-API braucht die Migration
 startet.
 
 Wo was läuft:
-- **PC:** Betriebs-Checkout von vibemind-os (nicht ein Arbeitsbaum), darin Marketing-API, Werkbank-Arbeiter,
-  Higgsfield-Arbeiter und Shim. Von hier laufen auch die Marketing-Skripte gegen die Datenbank (Schritt 2 und 5).
-- **VM auf dem Mini-PC:** die echte Datenbank, Sales (Checkout `~/sales-claw`), die zweite Marketing-API
-  (`marketing-api.service`, schlanker vibemind-os-Checkout) und der Rowboat-Server samt Dienst `auftraege`
+- **PC, zwei Betriebs-Checkouts von vibemind-os** (beide stehen ohne Zweig, „detached“):
+  - `Vibemind_V1/vibemind-os`: Marketing. Daraus laufen Marketing-API, Werkbank-Arbeiter, Higgsfield-Arbeiter und
+    Shim, und von hier läuft das Skript aus Schritt 5. Nachziehen wie bisher: vorher `git status` und
+    `git diff --stat HEAD <neuer Stand>` lesen, dann nur `spaces/marketing` auf den neuen master-Stand bringen
+    (Muster: Betriebs-Commit „spaces/marketing auf master …“). Fremde, noch nicht ausgelieferte Arbeit auf master
+    nicht mitnehmen.
+  - `ClaudeWork/vibemind-betrieb`: Rowboat. Aus diesem Checkout baut `bauen.ps1` (Vorgabe von `-Quelle` ist dessen
+    `spaces/rowboat/rowboat/apps/x`). `-NurAuftraege` nimmt den Ordner `auftraege/` neben dem Skript. Darum
+    `bauen.ps1` immer aus diesem Checkout aufrufen, nachdem dort `spaces/rowboat` auf den neuen Stand gebracht ist
+    (vor 3c und noch einmal vor Schritt 7).
+- **VM auf dem Mini-PC:** die echte Datenbank, Sales (Checkout `~/sales-claw` auf dem Zweig
+  `feat/stufe-1-fundament`), die zweite Marketing-API (`marketing-api.service`, schlanker vibemind-os-Checkout), der
+  Werkbank-Bote (`marketing-werkbank-bote.service`) und der Rowboat-Server samt Dienst `auftraege`
   (`~/rowboat-headless`).
 - Sales-Befehle unten gelten im Verzeichnis `~/sales-claw` auf der VM, mit
   `C="docker compose -f docker-compose.yml -f docker-compose.fenster.yml"` wie im Sales-Runbook. Das gilt für den
@@ -87,10 +96,12 @@ Wo was läuft:
 
 ### Schritt 2 — Migration 112 (zwei Ja: eins für die Probe, eins fürs Einspielen)
 
-- Gearbeitet wird vom PC aus, im Betriebs-Checkout von vibemind-os. Die Skripte erreichen die Datenbank über
-  `spaces/marketing/sync/_db.py`. Vorher prüfen, dass `SUPABASE_SSH_HOST` und `SUPABASE_DB_CONTAINER` gesetzt sind
-  (Umgebung oder `.env` des äußeren Repos). Nur dann geht es per SSH an die echte Datenbank auf der VM. Fehlt
-  `SUPABASE_SSH_HOST`, trifft das Skript die lokale Datenbank am PC, und die ist nicht die Quelle der Wahrheit.
+- Gearbeitet wird vom PC aus, im lokalen Checkout, in dem Schritt 1 master zusammengeführt hat. Die
+  Betriebs-Checkouts haben die Datei 112 noch nicht, sie ist ja noch nicht gepusht. Die Skripte erreichen die
+  Datenbank über `spaces/marketing/sync/_db.py`. Vorher prüfen, dass `SUPABASE_SSH_HOST` und
+  `SUPABASE_DB_CONTAINER` gesetzt sind. Die `.env` des äußeren Repos liest `_db.py` nur, wenn der Checkout darin
+  liegt. Sonst die beiden Werte in der Umgebung setzen. Nur dann geht es per SSH an die echte Datenbank auf der VM.
+  Fehlt `SUPABASE_SSH_HOST`, trifft das Skript die lokale Datenbank am PC, und die ist nicht die Quelle der Wahrheit.
 - Vorher die heutigen Fassungen der vier Funktionen sichern, die 112 ersetzt. Das geht mit `pg_get_functiondef`,
   nur lesend, in eine Datei außerhalb des Repos:
   `marketing.video_entscheiden`, `marketing.video_fertig_setzen`, `marketing._video_werk_json`,
@@ -103,7 +114,11 @@ Wo was läuft:
 - Einspielen wie 110: eine Transaktion, `lock_timeout` 5 s, wiederholbar. 112 kommt nach 110 und hängt nicht von
   111 ab.
 - **Regel ab jetzt: 096, 098, 099 und 102 nie erneut einspielen ohne danach 112.**
-- Danach (eigenes Ja) vibemind-os und sales-claw auf `origin` pushen.
+- Danach (eigenes Ja) pushen, nur auf `origin`, in dieser Reihenfolge: erst die Teil-Repos, dann wer sie pinnt.
+  1. sales-claw `feat/stufe-1-fundament` und App `main` (VibeMind-VoiceDialog).
+  2. vibemind-os `master`, darin die Pins `spaces/sales-claw` und `voice`.
+  3. Zuletzt das äußere Repo mit den Pins `vibemind-os` und `voice`.
+  So zeigt nie ein Pin auf einen Stand, den GitHub noch nicht hat.
 - **Rückweg:** Die gesicherten vier Fassungen wieder einspielen. Die neuen Spalten und Funktionen bleiben und
   stören den alten Code nicht. Werke, die schon im neuen Ablauf ein Rohvideo haben, stehen dann auf `werkbank`.
   Der alte Code reicht sie nicht weiter, sie von Hand prüfen. Nur zusammen mit dem Rückweg von Schritt 3 sinnvoll.
@@ -111,7 +126,8 @@ Wo was läuft:
 ### Schritt 3 — Neustarts (je Dienst ein eigenes Ja, in dieser Reihenfolge)
 
 **3a Marketing-API am PC und auf der VM.** Nur nach Schritt 2.
-- PC: Betriebs-Checkout auf den neuen Stand bringen, den laufenden API-Prozess beenden und neu starten.
+- PC: `spaces/marketing` in `Vibemind_V1/vibemind-os` auf den neuen Stand bringen (siehe „Wo was läuft“), den
+  laufenden API-Prozess beenden und neu starten.
   `marketing-dienste-starten.ps1` startet nur fehlende Dienste.
 - VM: `bash ~/sales-claw/deploy/marketing-aktualisieren.sh`. Das Skript zieht den schlanken Checkout nach und
   startet `marketing-api` selbst neu, wenn sich unter `spaces/marketing` etwas geändert hat. Ein eigener Neustart
@@ -130,14 +146,17 @@ Wo was läuft:
 **3c Rowboat-Dienst `auftraege` auf der VM.** Vor Sales, denn der neue Dienst versteht die alte Antwort
 `vorbereitet` und die neue `angelegt`. Der alte Dienst versteht `angelegt` nicht. Er sagt dann „unerwartet“,
 obwohl der Auftrag schon angelegt ist.
-- `~/rowboat-headless/auftraege/` ist eine Kopie. Zuerst am PC aus dem aktuellen Betriebs-Checkout übertragen:
+- `~/rowboat-headless/auftraege/` ist eine Kopie. Zuerst am PC `spaces/rowboat` in `ClaudeWork/vibemind-betrieb`
+  auf den neuen master-Stand bringen (vorher `git status`, nur diesen Ordner). Dann aus diesem Checkout übertragen:
   `pwsh -File spaces/rowboat/deploy/headless/bauen.ps1 -NurAuftraege`. Das kopiert nur den Dienst, `compose.yml`,
-  `.dockerignore` und `mcp-eintrag.json` auf die VM und baut nichts mit npm.
+  `.dockerignore` und `mcp-eintrag.json` auf die VM und baut nichts mit npm. Die Rowboat-App selbst wird hier
+  nicht gebaut (das kommt in Schritt 7).
 - Auf der VM in `~/rowboat-headless/auftraege.env` die Zeile `MARKETING_ANZEIGE_URL=` setzen. Der Wert ist derselbe
   wie in Sales (siehe 3d). Die Datei enthält kein Geheimnis. `bauen.ps1` legt sie nie an und ändert sie nie.
 - Auf der VM: `cd ~/rowboat-headless && docker compose --profile auftraege up -d --build rowboat-auftraege`.
-- **Rückweg:** `bauen.ps1 -NurAuftraege` aus dem vorigen Stand, dann derselbe `up`-Befehl. Die neue Env-Zeile darf
-  stehen bleiben.
+- Prüfen auf der VM: `curl -s http://127.0.0.1:8156/health` meldet `{"status":"ok"}`.
+- **Rückweg:** `spaces/rowboat` in `vibemind-betrieb` auf den vorigen Stand, `bauen.ps1 -NurAuftraege`, dann
+  derselbe `up`-Befehl. Die neue Env-Zeile darf stehen bleiben.
 
 **3d Vor dem Sales-Neustart, auf der VM: prüfen und Liste ansehen (nur lesen und bauen).**
 - `MARKETING_ANZEIGE_URL` in `~/sales-claw/.env` eintragen. Der Wert ist der Ursprung (Schema, Host, Port, kein
@@ -149,11 +168,22 @@ obwohl der Auftrag schon angelegt ist.
   `has_table_privilege('sales_app', '<schema>.video_uebergabe', 'select, insert, update')`.
   Fehlt sie, wird der Herzschlag des Boten rot. Dann zuerst `db/video-uebergabe.sql` für dieses Schema einspielen
   (eigenes Ja).
-- In Rowboat nach alten Vorschlägen des Werkbank-Boten suchen, die einen Link auf `/marketing/werkbank/v/...`
-  tragen (`werkbank_bote.py:74`). Diese Seite gibt es in Sales nach dem Neustart nicht mehr (404). Gefundene
-  Vorschläge dem Betreiber nennen und verwerfen.
-- Den neuen Sales-Stand holen (`git -C ~/sales-claw fetch` und den gemergten Stand auschecken, wie im
-  Sales-Runbook). Die laufenden Container ändern sich dadurch nicht.
+- **Werkbank-Bote (`marketing-werkbank-bote.service`) läuft weiter.** Im Selbstlauf entscheidet der neue Arbeiter
+  (3b) jeden Vorschlag in jedem Takt selbst. Darum hat der Bote nichts Wartendes mehr zu posten (Spec, Nicht-Ziele).
+  Seine alten Vorschläge in Rowboat tragen einen Link auf Sales `/marketing/werkbank/v/...` (`werkbank_bote.py:74`).
+  Diese Seite gibt es nach dem Sales-Neustart nicht mehr (404). Entscheidet der Arbeiter eine Zeile selbst, steht
+  sie auf `angenommen` (112). Der Bote hakt sie im nächsten Durchgang ab. Im Durchgang danach hat ihr offener
+  Vorschlag keine lebende Zeile mehr, und der Bote zieht ihn zurück (`werkbank_bote.py:248`). Schon früher
+  angenommene Einträge in der Rowboat-Liste werden nur abgehakt und behalten ihren toten Link. Das schadet nicht.
+  Darum den Boten nicht stoppen, er räumt so auf.
+  Prüfen: In Rowboat stehen einige Minuten nach 3b keine offenen Vorschläge mit `/marketing/werkbank/v/` mehr.
+  Stehen noch welche, dem Betreiber nennen und von Hand verwerfen. Ein kurzes Fenster bleibt: Wird eine Zeile
+  zwischen zwei Takten des Arbeiters wartend, kann der Bote sie noch posten. Der Arbeiter entscheidet sie im
+  nächsten Takt, und der Bote räumt sie danach ab. Ob der Bote später ganz abgeschaltet wird, ist ein Folgepunkt.
+- Den neuen Sales-Stand holen, auf dem Zweig bleiben, nie „detached“ auschecken (`update.sh` braucht den Zweig).
+  Vorher den alten Stand notieren: `git -C ~/sales-claw rev-parse HEAD`. Dann `git -C ~/sales-claw fetch origin`
+  und `git -C ~/sales-claw merge --ff-only origin/feat/stufe-1-fundament`. Die laufenden Container ändern sich
+  dadurch nicht.
 - Erst das alte Abbild für den Rückweg markieren:
   `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vor-selbstlauf`
 - Dann das neue Abbild gedeckelt bauen: `bash deploy/bau-gedeckelt.sh`. Nie `$C build` und nie BuildKit ohne
@@ -164,27 +194,36 @@ obwohl der Auftrag schon angelegt ist.
   jünger als 24 Stunden sind. Stehen dort zwei oder mehr, verbraucht er damit die Tagesgrenze von 2 Videos je
   Laden. Was er an der Grenze nicht schafft, bleibt offen und wird am nächsten Tag Auftrag.
 - **Rückweg:** Es wurde nur gelesen und gebaut. `docker tag sales-claw-sales-mcp:vor-selbstlauf
-  sales-claw-sales-mcp:local`, den vorigen Stand auschecken, die `.env`-Zeile wieder entfernen.
+  sales-claw-sales-mcp:local`, auf den notierten alten Stand zurück, die `.env`-Zeile wieder entfernen.
 
 **3e Sales-Container auf der VM (Basis-Laden).** Nie ein nacktes `$C up -d`: Es würde `sales-auto` starten (zweiter
 Antwortweg neben dem Cron-Job, siehe `deploy/update.sh`) und auch Dienste wie `auftrag-abholer`, die bewusst nicht
 laufen. Darum nur namentlich, und nur, was vorher lief:
-- Laufende Dienste ansehen: `$C ps --services --filter status=running`.
+- Laufende Dienste am Containernamen erkennen, nicht über `$C ps`: `docker ps --format '{{.Names}}'`. Sonst fehlen
+  Dienste hinter einem Profil, etwa `sales-post-mcp` (Profil `besitzer`). Der Containername ist
+  `<LADEN_PRAEFIX>-<Dienst ohne „sales-“>`, im Basis-Laden also zum Beispiel `sales-mcp`, `sales-post-mcp`,
+  `sales-freigabe-bote`, `sales-auftrag-bote` (so wie `containername` in `update.sh`).
 - Davon alle mit dem Abbild `sales-claw-sales-mcp:local` neu erstellen, außer `sales-ui` und nie `sales-auto`.
   Das Abbild nutzen `sales-mcp`, `sales-dispatch`, `sales-inbox`, `sales-mail`, `sales-telegram`,
   `sales-linkedin`, `sales-kanaele`, `sales-kalender`, `sales-termine`, `sales-post`, `sales-post-mcp`,
-  `freigabe-bote`, `auftrag-bote` und `auftrag-abholer`. Befehl:
-  `$C up -d --no-deps --no-build <die laufenden Dienste aus dieser Liste>`.
+  `freigabe-bote`, `auftrag-bote` und `auftrag-abholer`. Befehl mit den Dienstnamen (nicht den Containernamen):
+  `$C up -d --no-deps --no-build <die laufenden Dienste aus dieser Liste>`. Für `sales-post-mcp` gehört
+  `--profile besitzer` dazu.
 - `auftrag-bote` und `freigabe-bote` gehören dazu. Der Auftrag-Bote macht aus dem Video die Kanal-Entwürfe und holt
   offene Übergaben nach. Lief er vorher nicht, ist sein erster Start eine eigene Entscheidung (eigenes Ja).
 - `sales-ui` nur über `bash deploy/sales-ui-neu.sh`. Sonst verliert sie das Netz zum Portal-Fenster.
-- Prüfen: `bash deploy/smoke.sh`, Herzschlag des Auftrag-Boten grün, `sudo -n /usr/local/sbin/sperren-pruefen` grün.
-- Statt dieser Handgriffe ginge auch `bash deploy/update.sh` (baut, startet nur, was lief, prüft, baut bei Rot
-  zurück). Es ruft aber am Ende auch `marketing-aktualisieren.sh` auf und baut ohne `bau-gedeckelt.sh`. Darum hier
-  die Handgriffe.
-- **Rückweg:** `docker tag sales-claw-sales-mcp:vor-selbstlauf sales-claw-sales-mcp:local`, den vorigen Stand
-  auschecken, dieselben Dienste mit `$C up -d --no-deps --no-build …` und `sales-ui-neu.sh` neu erstellen. Aufträge,
-  die der Bote schon angelegt hat, bleiben echt.
+- **Danach das Gateway neu starten:** Ein Neustart von `sales-mcp` trennt still die MCP-Verbindung des Gateways
+  (`update.sh`, Flag `GATEWAY_NEU`). Lief `sales-claw`, dann `docker restart sales-claw` und etwa 30 Sekunden warten.
+- Erst dann prüfen: `bash deploy/smoke.sh`, Herzschlag des Auftrag-Boten grün,
+  `sudo -n /usr/local/sbin/sperren-pruefen` grün.
+- Statt dieser Handgriffe ginge auch `bash deploy/update.sh` (holt den Stand, baut, startet nur, was lief, startet
+  das Gateway neu, prüft, baut bei Rot zurück). Es ruft aber am Ende auch `marketing-aktualisieren.sh` auf und baut
+  ohne `bau-gedeckelt.sh`. Weil sich `docker-compose.yml` geändert hat, baut es außerdem `openwa` neu, startet es neu
+  und wartet bis zu 4 Minuten auf die WhatsApp-Sitzung. Darum hier die Handgriffe.
+- **Rückweg:** `docker tag sales-claw-sales-mcp:vor-selbstlauf sales-claw-sales-mcp:local`, in `~/sales-claw`
+  auf den notierten alten Stand zurück (auf dem Zweig bleiben, kein Force-Push), dieselben Dienste
+  mit `$C up -d --no-deps --no-build …` und `sales-ui-neu.sh` neu erstellen, dann wieder `docker restart sales-claw`,
+  30 Sekunden warten und `deploy/smoke.sh`. Aufträge, die der Bote schon angelegt hat, bleiben echt.
 
 **3f Weitere Läden.** `update.sh` behandelt jede Datei `deploy/laeden/*.env` (außer `beispiel.env`) als eigenen
 Laden. Auf der VM nachsehen: `ls ~/sales-claw/deploy/laeden/`. Im Repo liegt nur `beispiel.env`.
@@ -212,7 +251,8 @@ Laden. Auf der VM nachsehen: `ls ~/sales-claw/deploy/laeden/`. Im Repo liegt nur
 
 ### Schritt 5 — Laufende Werke von Higgsfield auf Blende (braucht eigenes Ja)
 
-- Vom PC aus, im Betriebs-Checkout von vibemind-os, mit denselben Datenbank-Einstellungen wie in Schritt 2.
+- Vom PC aus, in `Vibemind_V1/vibemind-os` (nach 3a liegt das Skript dort), mit denselben Datenbank-Einstellungen
+  wie in Schritt 2. Dort liest `_db.py` sie aus der `.env` des äußeren Repos.
 - Liste (nur ein SELECT): `python -m spaces.marketing.scripts.werkbank_hf_abschalten`
 - Auf Ja: `python -m spaces.marketing.scripts.werkbank_hf_abschalten --ausfuehren`. Jedes Werk läuft in einer
   eigenen kurzen Transaktion. Ein Fehler bei einem Werk hält die anderen nicht auf (Rückgabe dann 1).
@@ -238,6 +278,9 @@ Laden. Auf der VM nachsehen: `ls ~/sales-claw/deploy/laeden/`. Im Repo liegt nur
   Dateien sind in diesem Zweig von Hand geändert. Das Skript hält dann an („edited by hand since the last sync“).
   Darum die drei Dateien zuerst auf den Pin-Stand zurücksetzen und dann synchronisieren. Der Inhalt kommt über den
   Fork gleich wieder.
+- Den neuen Pin pushen (eigenes Ja, Reihenfolge wie in Schritt 2) und `spaces/rowboat` in
+  `ClaudeWork/vibemind-betrieb` auf diesen Stand bringen. Erst dann aus diesem Checkout bauen. Alternativ
+  `bauen.ps1 -Quelle <Checkout mit dem neuen Pin>/spaces/rowboat/rowboat/apps/x` ausdrücklich angeben.
 - Die Rowboat-App am PC und den Rowboat-Server neu bauen und neu starten (`bauen.ps1` ohne `-NurAuftraege`, wie im
   README des Rowboat-Servers).
 - Die Fähigkeit und der Dienst nutzen denselben Satz für „angelegt“. `test_satz_angelegt_steht_in_der_faehigkeit`
@@ -314,3 +357,5 @@ Laden. Auf der VM nachsehen: `ls ~/sales-claw/deploy/laeden/`. Im Repo liegt nur
 - Ein Kanal-Entwurf prüft nicht, ob der `wb-`-Dateiname zu einem eigenen Auftrag gehört (war vor diesem Zweig schon
   so).
 - `medien_datei` in Sales lädt für jede Ansicht alle Aufträge. Das wird bei vielen Aufträgen langsam.
+- Der Werkbank-Bote hat im Selbstlauf nur noch Aufräumarbeit. Ob er abgeschaltet wird, und wie seine alten Links
+  auf Sales `/marketing/werkbank/v/` ersetzt werden, ist offen.
