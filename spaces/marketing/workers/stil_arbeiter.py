@@ -2,7 +2,8 @@
 
 Traegt ein Marken-Auftrag einen der festen Texte UNTERLAGEN_AUFTRAG oder STILPROFIL_AUFTRAG, baut `stil_erstellen` aus
 seinen Unterlagen das Stilprofil der Marke: Bytes ueber den Medienweg des Auftrags, Text, Folienaufbau und Bilder ohne
-Claude herausgeloest, dann EIN Lese-Aufruf (hoechstens eine Korrektur bei unlesbarer Antwort) und bis zu drei
+Claude herausgeloest, dann EIN Lese-Aufruf (hoechstens eine Korrektur bei unlesbarer Antwort; er traegt das Bild jeder
+Bild-Unterlage, hoechstens LESE_BILDER_MAX, damit ihre Kaestchen nicht am Dateinamen haengen) und bis zu drei
 Bild-Aufrufe zu je cw.MAX_BILDER Bildern. Was Claude liefert, prueft `stilprofil.teil_pruefen` streng. Das Profil
 landet am PC unter MARKETING_STIL_ABLAGE (`stilprofil.speichern`), Kurzfassung und Kaestchen-Vorschlaege gehen an die
 VM (`api.stil`).
@@ -29,6 +30,7 @@ UNTERLAGEN_AUFTRAG = "Lies diese Unterlagen und übernimm, was zur Marke gehört
 STILPROFIL_AUFTRAG = "Erstelle das Stilprofil aus diesen Unterlagen."
 
 BILD_AUFRUFE_MAX = 3
+LESE_BILDER_MAX = 5         # Bilder von Bild-Unterlagen im Lese-Aufruf (nie mehr als cw.MAX_BILDER)
 AUFBAU_MAX = 2000           # Zeichen Folienaufbau je Unterlage im Lese-Aufruf
 
 ABLAGE_FEHLT = "Die Ablage für Stilprofile ist nicht eingerichtet."
@@ -114,11 +116,29 @@ def _lese_antwort(text: str, dateinamen: set[str]) -> dict[str, object]:
     return je
 
 
+def _lese_inhalt(liste: list[_Unterlage]) -> str | list[dict]:
+    """Nutzerinhalt des Lese-Aufrufs: der Text, und haben Bild-Unterlagen ein Bild, dahinter je eines davon als
+    Bildteil (wie die Bild-Aufrufe, cw._bild_als_teil), hoechstens min(LESE_BILDER_MAX, cw.MAX_BILDER). Der Text
+    nennt je Bild-Unterlage die Nummer ihres Bildes."""
+    platz = min(LESE_BILDER_MAX, cw.MAX_BILDER)
+    bildteile: list[dict] = []
+    eintraege: list[dict] = []
+    for u in liste:
+        nr = None
+        if u.art == "bild" and u.bilder and len(bildteile) < platz:
+            teil = cw._bild_als_teil(u.bilder[0].roh)
+            if teil is not None:
+                bildteile.append(teil)
+                nr = len(bildteile)
+        eintraege.append({"dateiname": u.dateiname, "anzeigename": u.anzeigename, "art": u.art, "text": u.text,
+                          "aufbau": u.aufbau, "bild_nr": nr})
+    text = stil_prompt.lesen_text(eintraege)
+    return [{"type": "text", "text": text}, *bildteile] if bildteile else text
+
+
 def _lesen(api, aid, fragen_strom, liste: list[_Unterlage], halten_takt_s, spur) -> dict[str, object]:
     """Lese-Aufruf plus hoechstens eine Korrektur. Scheitert er, _KeinText oder StilAntwortFehler."""
-    nachrichten: list[dict] = [{"role": "user", "content": stil_prompt.lesen_text(
-        [{"dateiname": u.dateiname, "anzeigename": u.anzeigename, "art": u.art, "text": u.text, "aufbau": u.aufbau}
-         for u in liste])}]
+    nachrichten: list[dict] = [{"role": "user", "content": _lese_inhalt(liste)}]
     namen = {u.dateiname for u in liste}
     text = _fragen(api, aid, fragen_strom, stil_prompt.SYSTEM_LESEN, nachrichten, halten_takt_s, spur,
                    "Stilprofil: Frage an Claude")

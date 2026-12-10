@@ -1,6 +1,7 @@
 """Stil-Schritt im Marken-Arbeiter (Plan 2026-12-10 Unterlagen als Stilvorlage, Task 5): Unterlagen holen, Text und
 Bilder ohne Claude herausloesen, 1 Lese-Aufruf (+1 Korrektur) und bis zu 3 Bild-Aufrufe, Profil ablegen, Kurzfassung
 an die VM. API und Claude gefaelscht, Ablage und Rowboat nur unter tmp_path. Firmen und Texte erfunden."""
+import base64
 import datetime
 import io
 import json
@@ -383,6 +384,73 @@ def test_verlorene_vergabe_geht_durch():
     api = Api(_auftrag(sa.STILPROFIL_AUFTRAG, _anhang(UNT_TXT)), medien={UNT_TXT: LEITFADEN})
     with pytest.raises(cw._Verloren):
         _erstellen(api, Fragen(cw._Verloren()))
+
+
+def _bildgroessen(inhalt) -> list[tuple[int, int]]:
+    """Groessen der beigefuegten Bildteile eines Nutzerinhalts, in Reihenfolge."""
+    groessen = []
+    for t in inhalt if isinstance(inhalt, list) else []:
+        if t.get("type") == "image_url":
+            roh = base64.b64decode(t["image_url"]["url"].split(",", 1)[1])
+            with Image.open(io.BytesIO(roh)) as b:
+                groessen.append(b.size)
+    return groessen
+
+
+def test_bild_unterlage_haengt_ihr_bild_an_den_lese_aufruf(ordner):
+    """Die Kaestchen einer Bild-Unterlage (z. B. avatar) entscheidet Claude am Bild, nicht am Dateinamen: der
+    Lese-Aufruf traegt das Bild jeder Bild-Unterlage, und der Text sagt, welches Bild zu welcher Unterlage gehoert."""
+    figur = _png((200, 120, 40), (400, 500))
+    api = Api(_auftrag(sa.STILPROFIL_AUFTRAG, _anhang(UNT_TXT), _anhang(UNT_PNG, "bild")),
+              medien={UNT_TXT: LEITFADEN, UNT_PNG: figur})
+    fragen = Fragen(_lesen(_eintrag(UNT_TXT), _eintrag(UNT_PNG, zwecke=("avatar",), hooks=(), fakten=(), saetze=())),
+                    _bilder_antwort)
+    erg = _erstellen(api, fragen)
+    assert fragen.systeme() == [stil_prompt.SYSTEM_LESEN, stil_prompt.SYSTEM_BILDER]      # kein Aufruf mehr
+    inhalt = fragen.gesehen[0][1][0]["content"]
+    assert isinstance(inhalt, list) and inhalt[0]["type"] == "text"
+    assert _bildgroessen(inhalt) == [(400, 500)]
+    text = inhalt[0]["text"]
+    png = text.index(f"dateiname: {UNT_PNG}")
+    assert "bild: beigefügtes Bild 1" in text[png:] and "beigefügtes Bild" not in text[:png]
+    assert erg.teile == 2
+    (_, _, _, zwecke), = api.aufrufe("stil")
+    assert zwecke[1] == {"dateiname": UNT_PNG, "zwecke": ["avatar"], "frage": ""}
+
+
+def test_lese_aufruf_hoechstens_max_bilder(ordner, monkeypatch):
+    """Hoechstens LESE_BILDER_MAX (5) Bilder und nie mehr als cw.MAX_BILDER; die uebrigen heissen "nicht
+    beigefuegt"."""
+    assert sa.LESE_BILDER_MAX == 5
+    namen = ["unt-" + z * 32 + ".png" for z in "6789"] + ["unt-" + "a" * 32 + ".jpg"]
+    for i, n in enumerate(namen, 1):
+        monkeypatch.setitem(TITEL, n, f"Bild{i}.png")
+    medien = {n: _png((30 * i, 60, 90), (310 + i, 300)) for i, n in enumerate(namen, 1)}
+    anhaenge = [_anhang(n, "bild") for n in namen]
+    eintraege = [_eintrag(n, zwecke=(), hooks=(), fakten=(), saetze=()) for n in namen]
+
+    api = Api(_auftrag(sa.STILPROFIL_AUFTRAG, *anhaenge), medien=medien)
+    fragen = Fragen(_lesen(*eintraege), _bilder_antwort)
+    _erstellen(api, fragen)
+    inhalt = fragen.gesehen[0][1][0]["content"]
+    assert _bildgroessen(inhalt) == [(311, 300), (312, 300), (313, 300), (314, 300), (315, 300)]
+    assert "nicht beigefügt" not in inhalt[0]["text"] and "BEIGEFÜGTE BILDER: 5" in inhalt[0]["text"]
+
+    monkeypatch.setattr(cw, "MAX_BILDER", 2)
+    api = Api(_auftrag(sa.STILPROFIL_AUFTRAG, *anhaenge), medien=medien)
+    fragen = Fragen(_lesen(*eintraege), _bilder_antwort, _bilder_antwort, _bilder_antwort)
+    _erstellen(api, fragen)
+    inhalt = fragen.gesehen[0][1][0]["content"]
+    assert _bildgroessen(inhalt) == [(311, 300), (312, 300)]
+    assert inhalt[0]["text"].count("bild: nicht beigefügt") == 3
+
+
+def test_ohne_bild_unterlage_bleibt_der_lese_aufruf_text(ordner):
+    api = Api(_auftrag(sa.STILPROFIL_AUFTRAG, _anhang(UNT_TXT)), medien={UNT_TXT: LEITFADEN})
+    fragen = Fragen(_lesen(_eintrag(UNT_TXT)))
+    _erstellen(api, fragen)
+    inhalt = fragen.gesehen[0][1][0]["content"]
+    assert isinstance(inhalt, str) and "beigefügt" not in inhalt
 
 
 def test_aufbau_je_unterlage_gedeckelt(monkeypatch):

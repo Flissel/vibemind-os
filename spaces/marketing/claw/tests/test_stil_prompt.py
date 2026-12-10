@@ -79,6 +79,19 @@ def test_lesen_text_ungekuerzt_ohne_vermerk_und_ohne_text_hinweis():
     assert "kein lesbarer Text" in text
 
 
+def test_lesen_text_nennt_das_beigefuegte_bild_je_bild_unterlage():
+    _c = "unt-" + "c" * 32 + ".jpg"
+    text = lesen_text([_unterlage(_A, "Text.", art="dokument"),
+                       {**_unterlage(_B, "", art="bild", anzeigename="Figur.png"), "bild_nr": None},
+                       {**_unterlage(_c, "", art="bild", anzeigename="Team.jpg"), "bild_nr": 1}])
+    assert "BEIGEFÜGTE BILDER: 1" in text
+    b, c = text.index(f"dateiname: {_B}"), text.index(f"dateiname: {_c}")
+    assert "bild: nicht beigefügt" in text[b:c] and "bild: beigefügtes Bild 1" in text[c:]
+    assert "\nbild:" not in text[:b]                                # Dokumente haben keine Bildzeile
+    assert "BEIGEFÜGTE BILDER" not in lesen_text([_unterlage(_A, "Text.", art="dokument")])
+    assert 'art "bild"' in SYSTEM_LESEN and "beigefügt" in SYSTEM_LESEN
+
+
 def test_lesen_text_leere_liste_wirft_nicht():
     assert '"unterlagen"' in lesen_text([])
 
