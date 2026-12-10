@@ -288,7 +288,7 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
   er, ist `MARKETING_ANZEIGE_URL` gesetzt, genau auf deren Ursprung zeigen, sonst fällt er weg; bei `vorbereitet`
   gilt dasselbe mit `SALES_UI_ANZEIGE_URL`, sonst ist die Antwort „unerwartet"). Sätze von Sales höchstens
   300 Zeichen, ohne Steuer- und Formatzeichen.
-  Alles andere: „Die Annahme hat unerwartet geantwortet. Bitte auf der Werkbank-Seite nachsehen."
+  Alles andere: „Die Annahme hat unerwartet geantwortet. Bitte in Marketing → Lange Videos nachsehen."
 - **Pfadregel** (gleich der Sales-Grenze): genau `knowledge/Konzepte/…/<Name>.html`, höchstens 500 Zeichen, genauer 500 UTF-16-Einheiten (ein Emoji zählt 2), `/` als
   Trenner, keine leeren, `.`- oder `..`-Segmente, kein `\`, kein `:`, keine Steuerzeichen, kein einzelnes Surrogat,
   kein Segment mit Punkt oder Leerzeichen am Ende. Kein Segment ab `Konzepte` (auch `Konzepte` selbst) darf ein

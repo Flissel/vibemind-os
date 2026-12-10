@@ -89,7 +89,7 @@ SATZ_NICHT_BEREIT = ("Sales ist gerade nicht bereit. Ist die Übergabe dort scho
 SATZ_RUMPF_GROSS = "Das Konzept ist zu groß für die Übergabe."
 SATZ_UNKLAR_ZEIT = ("Die Annahme hat nicht rechtzeitig geantwortet. Ob der Auftrag angelegt wurde, ist unklar – "
                     "bitte in Marketing → Lange Videos nachsehen, bevor du es noch einmal versuchst.")
-SATZ_UNERWARTET = "Die Annahme hat unerwartet geantwortet. Bitte auf der Werkbank-Seite nachsehen."
+SATZ_UNERWARTET = "Die Annahme hat unerwartet geantwortet. Bitte in Marketing → Lange Videos nachsehen."
 SATZ_NICHT_ERREICHBAR = "Die Annahme ist gerade nicht erreichbar. Es wurde nichts vorbereitet."
 SATZ_SALES_401 = "Die Annahme hat den Schlüssel dieses Dienstes nicht angenommen. Es wurde nichts vorbereitet."
 SATZ_ABGELEHNT = "Die Annahme hat die Übergabe abgelehnt. Es wurde nichts vorbereitet."

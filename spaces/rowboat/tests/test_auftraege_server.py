@@ -41,7 +41,7 @@ UNKLAR_ZEIT = ("Die Annahme hat nicht rechtzeitig geantwortet. Ob der Auftrag an
 INTERN_UNKLAR = ("Im Dienst ist ein Fehler aufgetreten. Ob der Auftrag angelegt wurde, ist unklar – bitte in "
                  "Marketing → Lange Videos nachsehen, bevor du es noch einmal versuchst.")
 NICHT_ERREICHBAR = "Die Annahme ist gerade nicht erreichbar. Es wurde nichts vorbereitet."
-UNERWARTET = "Die Annahme hat unerwartet geantwortet. Bitte auf der Werkbank-Seite nachsehen."
+UNERWARTET = "Die Annahme hat unerwartet geantwortet. Bitte in Marketing → Lange Videos nachsehen."
 INTERN = "Im Dienst ist ein Fehler aufgetreten. Es wurde nichts vorbereitet."
 ZU_GROSS_RUMPF = "Das Konzept ist zu groß für die Übergabe."
 ABGELEHNT = "Die Annahme hat die Übergabe abgelehnt. Es wurde nichts vorbereitet."
