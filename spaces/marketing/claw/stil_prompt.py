@@ -11,7 +11,8 @@ import json
 from spaces.marketing.claw.agent_prompt import _ZAUN, _objekte
 from spaces.marketing.claw.stil_bilder import Bild
 from spaces.marketing.claw.stilprofil import (AUSSAGE_MAX, BESCHREIBUNG_MAX, FAKTEN_MAX, FRAGE_MAX, HOOKS_MAX,
-                                              MERKMALE, SAETZE_MAX, SAETZE_MIN, ZWECKE)
+                                              MERKMALE, SAETZE_MAX, SAETZE_MIN, WOERTLICH_MIN_WOERTER,
+                                              WOERTLICH_MIN_ZEICHEN, ZWECKE)
 from spaces.marketing.claw.unterlagen import MAX_ZEICHEN
 
 # Ein Satz je Kaestchen, in der Reihenfolge von ZWECKE (ein Test haelt beide gleich).
@@ -68,8 +69,9 @@ euer Folien-Vorbild?“. Nenne die Unterlage dabei mit ihrem Anzeigenamen. Sonst
 
 WÖRTLICH
 Ton-Sätze, Hooks und Zitate kopierst du Zeichen für Zeichen aus dem Text der Unterlage. Nie umformulieren, nie \
-kürzen, nie zusammensetzen, nie übersetzen, nie Rechtschreibung verbessern. Was nicht wörtlich im Text steht, fällt \
-weg. Erfinde nichts; was der Text nicht hergibt, lässt du leer.
+kürzen, nie zusammensetzen, nie übersetzen, nie Rechtschreibung verbessern. Jeder Eintrag hat mindestens \
+__MIN_ZEICHEN__ Zeichen und __MIN_WOERTER__ Wörter; einzelne Wörter oder Splitter fallen weg. Was nicht wörtlich im \
+Text steht, fällt weg. Erfinde nichts; was der Text nicht hergibt, lässt du leer.
 
 FOLIEN
 "folien" leitest du aus dem FOLIENAUFBAU und dem Text ab. Erlaubt sind nur diese Merkmale und Werte:
@@ -87,7 +89,8 @@ Höchstens __HOOKS_MAX__ starke Einstiegssätze, wörtlich aus dem Text. Keine g
 FAKTEN
 Höchstens __FAKTEN_MAX__ Fakten, Produkte oder Beispiele. "aussage" fasst in deinen Worten zusammen (höchstens \
 __AUSSAGE_MAX__ Zeichen), "zitat" ist die belegende Stelle wörtlich aus dem Text. Jede Zahl der Aussage steht genau \
-so im Zitat; sonst lass die Zahl weg oder den Fakt.
+so im Zitat; sonst lass die Zahl weg oder den Fakt. Mindestens ein Wort der Aussage (ab 4 Buchstaben) steht auch \
+im Zitat.
 """
 
 _SYSTEM_BILDER = """Du beschreibst Bilder aus Unterlagen einer kleinen Firma, damit ihre Videos sie passend \
@@ -110,7 +113,8 @@ def _einsetzen(vorlage: str) -> str:
     werte = {"__GEMEINSAM__": _GEMEINSAM.replace("__KAESTCHEN__", _kaestchen()), "__MERKMALE__": _merkmale(),
              "__FRAGE_MAX__": str(FRAGE_MAX), "__BESCHREIBUNG_MAX__": str(BESCHREIBUNG_MAX),
              "__SAETZE_MIN__": str(SAETZE_MIN), "__SAETZE_MAX__": str(SAETZE_MAX), "__HOOKS_MAX__": str(HOOKS_MAX),
-             "__FAKTEN_MAX__": str(FAKTEN_MAX), "__AUSSAGE_MAX__": str(AUSSAGE_MAX)}
+             "__FAKTEN_MAX__": str(FAKTEN_MAX), "__AUSSAGE_MAX__": str(AUSSAGE_MAX),
+             "__MIN_ZEICHEN__": str(WOERTLICH_MIN_ZEICHEN), "__MIN_WOERTER__": str(WOERTLICH_MIN_WOERTER)}
     for platz, wert in werte.items():
         vorlage = vorlage.replace(platz, wert)
     return vorlage

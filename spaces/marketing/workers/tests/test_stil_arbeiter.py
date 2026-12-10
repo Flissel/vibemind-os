@@ -205,7 +205,7 @@ def test_stilprofil_auftrag_ohne_ablage_meldet_den_grund(monkeypatch):
 
 def test_unterlagen_auftrag_profil_dann_vorschlag(ordner):
     api = Api(_auftrag(sa.UNTERLAGEN_AUFTRAG, _anhang(UNT_TXT)), medien={UNT_TXT: LEITFADEN})
-    erfunden = _eintrag(UNT_TXT, hooks=(HOOK, "Erfundener Einstieg."))
+    erfunden = _eintrag(UNT_TXT, hooks=(HOOK, "Erfundener Einstieg für alle Kunden."))
     fragen = Fragen(_lesen(erfunden), MARKE)
     assert _lauf(api, fragen) == "fertig"
     assert fragen.systeme() == [stil_prompt.SYSTEM_LESEN, marken_prompt.SYSTEM]

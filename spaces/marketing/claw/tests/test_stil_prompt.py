@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from spaces.marketing.claw import stil_prompt
+from spaces.marketing.claw import stil_prompt, stilprofil
 from spaces.marketing.claw.stil_bilder import Bild
 from spaces.marketing.claw.stil_prompt import (SYSTEM_BILDER, SYSTEM_LESEN, StilAntwortFehler, antwort_json,
                                                bilder_text, lesen_text)
@@ -54,6 +54,9 @@ def test_system_lesen_erklaert_kaestchen_und_regeln():
     assert "JSON" in SYSTEM_LESEN and "JSON" in SYSTEM_BILDER
     assert "wörtlich" in SYSTEM_LESEN
     assert str(FRAGE_MAX) in SYSTEM_LESEN
+    # die Mindestlaenge fuer Woertliches steht im Prompt, aus den Konstanten erzeugt
+    assert (f"mindestens {stilprofil.WOERTLICH_MIN_ZEICHEN} Zeichen und {stilprofil.WOERTLICH_MIN_WOERTER} Wörter"
+            in SYSTEM_LESEN)
     for werte in MERKMALE.values():
         for wert in werte:
             assert wert in SYSTEM_LESEN

@@ -18,16 +18,17 @@ from spaces.marketing.claw.stilprofil import (ENV, MERKMALE, UNTERLAGE_NAME, ZWE
 _TEXT = (
     "Die Musterwerk GmbH baut seit 1998 leise Lüfter.\n"
     "Wir liefern in   48 Stunden. Jeder Lüfter hält 10.000 Stunden.\n"
-    "„Leise ist unser Standard“, sagt das Team. Wir duzen dich. "
-    "Kurze Wege, klare Preise. Frag uns einfach."
+    "„Leise ist unser Standard“, sagt das Team. Wir duzen dich immer gern. "
+    "Kurze Wege, klare Preise. Frag uns einfach jederzeit. Wir liefern nach ganz Europa."
 )
-_SAETZE = ["Wir liefern in 48 Stunden.", "Wir duzen dich.", "Kurze Wege, klare Preise.", "Frag uns einfach."]
+_SAETZE = ["Wir liefern in 48 Stunden.", "Wir duzen dich immer gern.", "Kurze Wege, klare Preise.",
+           "Frag uns einfach jederzeit."]
 
 
 def _antwort(**ueber):
     roh = {"zwecke": ["ton", "hooks"], "frage": "", "folien": {"grund_art": "hell"},
            "ton": {"beschreibung": "Sachlich und nah.", "saetze": list(_SAETZE)},
-           "hooks": ["Frag uns einfach."],
+           "hooks": ["Frag uns einfach jederzeit."],
            "fakten": [{"aussage": "Lieferung in 48 Stunden", "zitat": "Wir liefern in 48 Stunden."}]}
     roh.update(ueber)
     return roh
@@ -51,17 +52,17 @@ def test_gueltige_antwort_bleibt_vollstaendig():
     teil, zwecke, frage, hinweise = teil_pruefen(_antwort(), _TEXT, "pdf")
     assert set(teil) == {"folien", "ton", "hooks", "fakten"}
     assert teil["ton"]["saetze"] == _SAETZE
-    assert teil["hooks"] == ["Frag uns einfach."]
+    assert teil["hooks"] == ["Frag uns einfach jederzeit."]
     assert teil["fakten"] == [{"aussage": "Lieferung in 48 Stunden", "zitat": "Wir liefern in 48 Stunden."}]
     assert zwecke == ["ton", "hooks"] and frage == "" and hinweise == []
 
 
 def test_umformuliertes_zitat_faellt_weg():
     roh = _antwort(fakten=[{"aussage": "Lieferung in 48 Stunden", "zitat": "Wir liefern binnen 48 Stunden."},
-                           {"aussage": "Gegründet 1998", "zitat": "seit 1998 leise Lüfter"}],
+                           {"aussage": "Seit 1998 leise Lüfter", "zitat": "seit 1998 leise Lüfter"}],
                    hooks=["Frag uns doch einfach.", "Kurze Wege, klare Preise."])
     teil, _, _, hinweise = teil_pruefen(roh, _TEXT, "pdf")
-    assert teil["fakten"] == [{"aussage": "Gegründet 1998", "zitat": "seit 1998 leise Lüfter"}]
+    assert teil["fakten"] == [{"aussage": "Seit 1998 leise Lüfter", "zitat": "seit 1998 leise Lüfter"}]
     assert teil["hooks"] == ["Kurze Wege, klare Preise."]
     assert len(hinweise) == 2
     assert any("1 Zitat" in h for h in hinweise) and any("1 Hook" in h for h in hinweise)
@@ -102,7 +103,7 @@ def test_avatar_nur_bei_bild():
 
 
 def test_zu_wenige_saetze_nur_beschreibung():
-    roh = _antwort(ton={"beschreibung": "x" * 400, "saetze": ["Wir duzen dich.", "Erfunden ist das hier.",
+    roh = _antwort(ton={"beschreibung": "x" * 400, "saetze": ["Wir duzen dich immer gern.", "Erfunden ist das hier.",
                                                              "Kurze Wege, klare Preise."]})
     teil, _, _, hinweise = teil_pruefen(roh, _TEXT, "pdf")
     assert teil["ton"] == {"beschreibung": "x" * 300, "saetze": []}
@@ -110,13 +111,45 @@ def test_zu_wenige_saetze_nur_beschreibung():
 
 
 def test_grenzen_und_frage():
-    hooks = _SAETZE + ["Wir duzen dich.", "Frag uns einfach.", "Die Musterwerk GmbH baut", "sagt das Team."]
-    fakten = [{"aussage": "Lieferung", "zitat": "Wir liefern"}] * 25
+    hooks = _SAETZE + ["Wir duzen dich immer gern.", "Frag uns einfach jederzeit.", "Die Musterwerk GmbH baut",
+                       "Jeder Lüfter hält 10.000 Stunden."]
+    fakten = [{"aussage": "Lieferung in 48 Stunden", "zitat": "Wir liefern in 48 Stunden."}] * 25
     roh = _antwort(hooks=hooks, fakten=fakten, frage="  " + "Ist das euer Vorbild? " * 20)
     teil, _, frage, _ = teil_pruefen(roh, _TEXT, "pdf")
     assert len(teil["hooks"]) == 5 and len(set(teil["hooks"])) == 5
     assert len(teil["fakten"]) == 1                      # doppelte zaehlen einmal
     assert len(frage) == 200 and not frage.startswith(" ")
+
+
+def test_woertlich_braucht_mindestlaenge():
+    """Ein Splitter wie "Wir" steht in fast jedem Text: Ton-Satz, Hook und Zitat brauchen mindestens
+    WOERTLICH_MIN_ZEICHEN Zeichen UND WOERTLICH_MIN_WOERTER Woerter (nach `normal`)."""
+    assert (stilprofil.WOERTLICH_MIN_ZEICHEN, stilprofil.WOERTLICH_MIN_WOERTER) == (20, 4)
+    roh = _antwort(hooks=["Wir", "Kurze Wege, klare", "Die Musterwerk GmbH baut", "Jeder Lüfter hält 10.000"],
+                   ton={"beschreibung": "Nah.", "saetze": _SAETZE + ["Frag uns", "Wir liefern in"]},
+                   fakten=[{"aussage": "Lieferung nach Europa", "zitat": "Europa"},
+                           {"aussage": "Wir liefern nach ganz Europa", "zitat": "nach ganz Europa."}])
+    teil, _, _, hinweise = teil_pruefen(roh, _TEXT, "pdf")
+    # 19 Zeichen / 3 Woerter fallen weg, 24 Zeichen / 4 Woerter bleiben
+    assert teil["hooks"] == ["Die Musterwerk GmbH baut", "Jeder Lüfter hält 10.000"]
+    assert teil["ton"]["saetze"] == _SAETZE
+    assert teil["fakten"] == []
+    assert "2 Hooks zu kurz (unter 20 Zeichen oder 4 Wörtern)." in hinweise
+    assert "2 Ton-Sätze zu kurz (unter 20 Zeichen oder 4 Wörtern)." in hinweise
+    assert "2 Zitate zu kurz (unter 20 Zeichen oder 4 Wörtern)." in hinweise
+    assert not any("wörtlich" in h for h in hinweise)
+
+
+def test_fakt_braucht_ein_gemeinsames_wort_mit_dem_zitat():
+    """Die Aussage ist frei formuliert; ohne Zahl haelt sie nur ein Inhaltswort (ab 4 Buchstaben, gross/klein
+    egal) am Zitat fest."""
+    zitat = "Kurze Wege, klare Preise."
+    roh = _antwort(fakten=[{"aussage": "Marktführer in ganz Deutschland", "zitat": zitat},
+                           {"aussage": "Wir sind gut", "zitat": "Wir duzen dich immer gern."},   # nur kurze Woerter
+                           {"aussage": "PREISE sind transparent", "zitat": zitat}])
+    teil, _, _, hinweise = teil_pruefen(roh, _TEXT, "pdf")
+    assert teil["fakten"] == [{"aussage": "PREISE sind transparent", "zitat": zitat}]
+    assert hinweise == ["2 Fakten ohne gemeinsames Wort mit ihrem Zitat weggelassen."]
 
 
 def test_kein_objekt_ergibt_leeren_teil():

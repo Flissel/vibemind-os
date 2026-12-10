@@ -1,8 +1,10 @@
 """Stilprofil je Marke: Claude-Antwort streng pruefen, Teile zusammenfuehren, am PC ablegen, Kurzfassung fuer die VM.
 
 Ein Profil hat je Unterlage einen Teil (`teile[<dateiname>]`). `teil_pruefen` laesst aus der Antwort nur stehen, was
-sich belegen laesst: Ton-Saetze, Hooks und Zitate muessen woertlich (nach `normal`) im Text der Unterlage stehen, jede
-Zahl einer Aussage in deren Zitat, Folien-Merkmale aus der festen Auswahl. Ungueltiges faellt weg und wird je Art
+sich belegen laesst: Ton-Saetze, Hooks und Zitate muessen woertlich (nach `normal`) im Text der Unterlage stehen und
+mindestens WOERTLICH_MIN_ZEICHEN Zeichen und WOERTLICH_MIN_WOERTER Woerter lang sein (ein Splitter wie "Wir" steht in
+fast jedem Text), jede Zahl einer Aussage steht in deren Zitat und mindestens ein Inhaltswort (ab 4 Buchstaben) der
+Aussage auch, Folien-Merkmale kommen aus der festen Auswahl. Ungueltiges faellt weg und wird je Art
 einmal als Hinweis gemeldet; Hinweise nennen nur Anzahlen, nie Inhalte der Unterlage.
 
 Ablage: `<MARKETING_STIL_ABLAGE>/<mandant>/stilprofil.json` und `bilder/<kennung>.<endung>`, nie unter dem
@@ -39,6 +41,8 @@ FAKTEN_MAX = 20
 BESCHREIBUNG_MAX = 300
 AUSSAGE_MAX = 300
 FRAGE_MAX = 200
+WOERTLICH_MIN_ZEICHEN = 20      # Ton-Saetze, Hooks, Zitate: mindestens so viele Zeichen (nach `normal`) ...
+WOERTLICH_MIN_WOERTER = 4       # ... und so viele Woerter
 KURZ_MAX = 16 * 1024
 KURZ_HINWEISE_MAX = 10
 _KURZ_HINWEIS_LANG = 200
@@ -48,6 +52,8 @@ _MANDANT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _BILD_DATEI = re.compile(BILDER + r"/[0-9a-f]{32}\.(?:png|jpg)")
 _KENNUNG = re.compile(r"[0-9a-f]{32}")
 _ZAHL = re.compile(r"\d+(?:[.,]\d+)*")
+_INHALTSWORT = re.compile(r"[^\W\d_]{4,}")
+_ZU_KURZ = f"zu kurz (unter {WOERTLICH_MIN_ZEICHEN} Zeichen oder {WOERTLICH_MIN_WOERTER} Wörtern)."
 _ANFUEHRUNG = str.maketrans({z: '"' for z in "„“”\"‚‘’'"})
 
 
@@ -80,19 +86,33 @@ def _liste(wert: object, was: str, hinweise: list[str]) -> list:
     return []
 
 
+def _lang_genug(n: str) -> bool:
+    """n (schon nach `normal`) hat mindestens WOERTLICH_MIN_ZEICHEN Zeichen und WOERTLICH_MIN_WOERTER Woerter."""
+    return len(n) >= WOERTLICH_MIN_ZEICHEN and len(n.split()) >= WOERTLICH_MIN_WOERTER
+
+
+def _inhaltswoerter(s: str) -> set[str]:
+    return {w.casefold() for w in _INHALTSWORT.findall(s)}
+
+
 def _woertlich(eintraege: list, quelle: str, grenze: int, eins: str, mehr: str,
                hinweise: list[str]) -> list[str]:
-    """Nur nicht leere Zeichenketten, die nach `normal` in der Quelle stehen; doppelte einmal; hoechstens grenze."""
+    """Nur nicht leere Zeichenketten, die lang genug sind (`_lang_genug`) und nach `normal` in der Quelle stehen;
+    doppelte einmal; hoechstens grenze."""
     gueltig: list[str] = []
     gesehen: set[str] = set()
-    fehlt = 0
+    fehlt = kurz = 0
     for eintrag in eintraege:
         n = normal(eintrag) if isinstance(eintrag, str) else ""
-        if not n or n not in quelle:
+        if n and not _lang_genug(n):
+            kurz += 1
+        elif not n or n not in quelle:
             fehlt += 1
         elif n not in gesehen:
             gesehen.add(n)
             gueltig.append(_einzeilig(eintrag))
+    if kurz:
+        hinweise.append(f"{_anzahl(kurz, eins, mehr)} {_ZU_KURZ}")
     if fehlt:
         hinweise.append(f"{_anzahl(fehlt, eins, mehr)} nicht wörtlich gefunden.")
     if len(gueltig) > grenze:
@@ -133,7 +153,7 @@ def _ton(wert: object, quelle: str, hinweise: list[str]) -> dict:
 def _fakten(wert: object, quelle: str, hinweise: list[str]) -> list[dict]:
     fakten: list[dict] = []
     gesehen: set[tuple[str, str]] = set()
-    unvollstaendig = nicht_woertlich = zahl_fehlt = 0
+    unvollstaendig = zu_kurz = nicht_woertlich = zahl_fehlt = ohne_wort = 0
     for eintrag in _liste(wert, "Die Fakten", hinweise):
         aussage = eintrag.get("aussage") if isinstance(eintrag, dict) else None
         zitat = eintrag.get("zitat") if isinstance(eintrag, dict) else None
@@ -142,6 +162,9 @@ def _fakten(wert: object, quelle: str, hinweise: list[str]) -> list[dict]:
             continue
         aussage = _einzeilig(aussage)[:AUSSAGE_MAX].strip()
         zitat_n = normal(zitat)
+        if not _lang_genug(zitat_n):
+            zu_kurz += 1
+            continue
         if zitat_n not in quelle:
             nicht_woertlich += 1
             continue
@@ -149,16 +172,23 @@ def _fakten(wert: object, quelle: str, hinweise: list[str]) -> list[dict]:
         if any(z not in zahlen_zitat for z in _ZAHL.findall(normal(aussage))):
             zahl_fehlt += 1
             continue
+        if not _inhaltswoerter(aussage) & _inhaltswoerter(zitat_n):
+            ohne_wort += 1
+            continue
         schluessel = (normal(aussage), zitat_n)
         if schluessel not in gesehen:
             gesehen.add(schluessel)
             fakten.append({"aussage": aussage, "zitat": _einzeilig(zitat)})
     if unvollstaendig:
         hinweise.append(f"{_anzahl(unvollstaendig, 'Fakt', 'Fakten')} ohne Aussage oder Zitat weggelassen.")
+    if zu_kurz:
+        hinweise.append(f"{_anzahl(zu_kurz, 'Zitat', 'Zitate')} {_ZU_KURZ}")
     if nicht_woertlich:
         hinweise.append(f"{_anzahl(nicht_woertlich, 'Zitat', 'Zitate')} nicht wörtlich gefunden.")
     if zahl_fehlt:
         hinweise.append(f"{_anzahl(zahl_fehlt, 'Fakt', 'Fakten')} mit einer Zahl, die nicht im Zitat steht.")
+    if ohne_wort:
+        hinweise.append(f"{_anzahl(ohne_wort, 'Fakt', 'Fakten')} ohne gemeinsames Wort mit ihrem Zitat weggelassen.")
     if len(fakten) > FAKTEN_MAX:
         hinweise.append(f"{_anzahl(len(fakten) - FAKTEN_MAX, 'Fakt', 'Fakten')} über der Grenze von "
                         f"{FAKTEN_MAX} weggelassen.")
