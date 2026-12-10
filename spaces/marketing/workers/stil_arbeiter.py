@@ -23,7 +23,6 @@ from dataclasses import dataclass
 
 from spaces.marketing.claw import stil_bilder, stil_prompt, stilprofil, unterlagen
 from spaces.marketing.workers import chat_worker as cw
-from spaces.marketing.workers.bild_worker import ApiFehler
 
 # Feste Auftragstexte wie api/marke.py (der Arbeiter importiert die API nicht; ein Test haelt beide gleich).
 UNTERLAGEN_AUFTRAG = "Lies diese Unterlagen und übernimm, was zur Marke gehört."
@@ -43,6 +42,8 @@ BILDER_NICHT = "Stilprofil: einige Bilder ließen sich nicht beschreiben und fal
 NICHT_GESPEICHERT = "Das Stilprofil wurde nicht gespeichert."
 MELDUNG_NICHT = "Das Stilprofil ist gespeichert, die Markenseite zeigt es aber erst nach dem nächsten Lesen."
 PLATTE_ERSATZ = "diese Unterlage"       # ein Plattenname ohne bekannte Unterlage
+NAMEN_FEHLEN = ("Die Liste der Unterlagen war nicht abrufbar: Teile entfernter Unterlagen bleiben bis zum nächsten "
+                "Lesen im Stilprofil.")
 
 
 @dataclass
@@ -240,17 +241,14 @@ def _unterlagen_holen(api, aid, auftrag: dict, halten_takt_s, hinweise: list[str
     return gelesen
 
 
-def _vorhanden(api, mandant: str, gelesen: set[str], alt: dict | None) -> set[str]:
-    """Dateinamen der Unterlagen, die es bei der Marke noch gibt. Fehlt die Route (404), die gelesenen; bei einer
-    anderen Stoerung bleiben auch die alten Teile (nichts wird auf Verdacht verworfen)."""
+def _vorhanden(api, mandant: str, gelesen: set[str], alt: dict | None, hinweise: list[str]) -> set[str]:
+    """Dateinamen der Unterlagen, die es bei der Marke noch gibt. Ohne Namensliste (Route fehlt, Netz, Antwort
+    kaputt) bleiben auch die alten Teile, mit dem Hinweis NAMEN_FEHLEN: nichts wird auf Verdacht verworfen."""
     try:
         namen = api.unterlagen_namen(mandant)
         return gelesen | {n for n in namen if isinstance(n, str)}
-    except ApiFehler as e:
-        if e.code == 404:
-            return set(gelesen)
-    except Exception:  # noqa: BLE001 - Netz, Antwort kaputt: die alten Teile bleiben
-        pass
+    except Exception:  # noqa: BLE001 - 404, Netz, Antwort kaputt: die alten Teile bleiben
+        hinweise.append(NAMEN_FEHLEN)
     alte = alt.get("teile") if isinstance(alt, dict) else None
     return gelesen | (set(alte) if isinstance(alte, dict) else set())
 
@@ -321,7 +319,7 @@ def _erstellen(api, aid, auftrag, mandant, fragen_strom, halten_takt_s, spur, wu
                           if u.art == "bild" and u.bilder else None)
 
     alt = stilprofil.lesen(wurzel_stil, mandant)
-    profil = stilprofil.zusammenfuehren(alt, neu, _vorhanden(api, mandant, set(neu), alt), stand)
+    profil = stilprofil.zusammenfuehren(alt, neu, _vorhanden(api, mandant, set(neu), alt, hinweise), stand)
     hinweise += stilprofil.speichern(wurzel_stil, mandant, profil, alle)
     if stilprofil.lesen(wurzel_stil, mandant) != profil:
         return StilErgebnis("", hinweise + [NICHT_GESPEICHERT], 0)

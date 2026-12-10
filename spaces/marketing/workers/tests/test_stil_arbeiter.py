@@ -386,16 +386,16 @@ def test_vorhandene_unterlagen_bleiben_entfernte_fallen_weg(ordner):
     assert api.aufrufe("unterlagen_namen") == [("unterlagen_namen", MANDANT)]
 
 
-@pytest.mark.parametrize("fehler, bleiben", [
-    (ApiFehler(404, "Not Found"), {UNT_TXT}),                     # Route fehlt: nur die gelesenen
-    (OSError("netz"), {UNT_TXT, UNT_ALT}),                          # Stoerung: nichts wird verworfen
-], ids=["route_fehlt", "netz"])
-def test_ohne_namensliste(ordner, fehler, bleiben):
+@pytest.mark.parametrize("fehler", [ApiFehler(404, "Not Found"), ApiFehler(500, "kaputt"), OSError("netz")],
+                         ids=["route_fehlt", "server", "netz"])
+def test_ohne_namensliste_bleiben_die_alten_teile(ordner, fehler):
+    """Ohne Namensliste (auch wenn die Route fehlt) wird kein alter Teil auf Verdacht verworfen; ein Hinweis sagt es."""
     alt = {"fassung": 1, "erstellt_am": "x", "teile": {UNT_ALT: {"hooks": []}}}
     assert stilprofil.speichern(str(ordner), MANDANT, alt, []) == []
     api = Api(_auftrag(sa.STILPROFIL_AUFTRAG, _anhang(UNT_TXT)), medien={UNT_TXT: LEITFADEN}, namen_fehler=fehler)
-    _erstellen(api, Fragen(_lesen(_eintrag(UNT_TXT))))
-    assert set(stilprofil.lesen(str(ordner), MANDANT)["teile"]) == bleiben
+    erg = _erstellen(api, Fragen(_lesen(_eintrag(UNT_TXT))))
+    assert set(stilprofil.lesen(str(ordner), MANDANT)["teile"]) == {UNT_TXT, UNT_ALT}
+    assert sa.NAMEN_FEHLEN in erg.hinweise
 
 
 def test_meldung_an_die_vm_scheitert_wird_hinweis(ordner):
