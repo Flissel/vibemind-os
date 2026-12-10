@@ -24,6 +24,7 @@ import urllib.parse
 from spaces.marketing.claw import (bild_comfy, denkspur, einrichtung, logo_bearbeiten, markenprofil, marken_prompt,
                                    markenwissen, pdf_bilder, skills, stimmen, unterlagen, webseite, webseite_speicher)
 from spaces.marketing.workers import chat_worker as cw
+from spaces.marketing.workers import stil_arbeiter
 from spaces.marketing.workers.bild_worker import ApiFehler
 
 ABGLEICH_S = 600
@@ -86,6 +87,15 @@ class MarkenApi(cw.ChatApi):
     def pflichtteil(self, aid, daten: dict) -> dict:
         """Einrichtung: {"pflichtteil"?: {...}, "stand"?: {"uebersprungen", "vermittler"}} an die Marke."""
         return self._post(f"/{aid}/pflichtteil", daten)
+
+    def stil(self, mandant: str, stil: dict, zwecke: list[dict]) -> dict:
+        """Kurzfassung des Stilprofils und Kaestchen-Vorschlaege [{"dateiname", "zwecke", "frage"}] an die Marke."""
+        return self._post("/stil", {"mandant": mandant, "stil": stil, "zwecke": zwecke})
+
+    def unterlagen_namen(self, mandant: str) -> list[str]:
+        """Dateinamen der Unterlagen, die es bei der Marke gibt."""
+        pfad = f"/unterlagen_namen?mandant={urllib.parse.quote(mandant)}"
+        return json.loads(self._anfrage("GET", pfad) or b"{}").get("namen") or []
 
 
 def _spur_ende(spur) -> None:
@@ -598,6 +608,19 @@ def chat_bearbeiten(api, auftrag: dict, fragen_strom, webseite_lesen, logo_laden
 def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_lesen, logo_laden, wurzel: str,
                    uhr, schlafen, halten_takt_s, *, comfy, jetzt, seite_lesen, arbeit_ordner: str) -> str:
     mandant, name = _firma(auftrag)
+    # Feste Auftragstexte der Unterlagen (Plan 2026-12-10): erst das Stilprofil. STILPROFIL_AUFTRAG endet damit,
+    # UNTERLAGEN_AUFTRAG macht danach den Marken-Vorschlag wie bisher, mit den Hinweisen des Stil-Schritts vorne
+    # (sie gehen nur an die VM, nicht an Claude). Ein Fehler im Stil-Schritt ist dort ein Hinweis.
+    nachricht = str(auftrag.get("nachricht") or "").strip()
+    stil_hinweise: list[str] = []
+    if auftrag.get("art") == "chat" and nachricht in (stil_arbeiter.STILPROFIL_AUFTRAG,
+                                                      stil_arbeiter.UNTERLAGEN_AUFTRAG):
+        stil = stil_arbeiter.stil_erstellen(api, aid, auftrag, mandant, fragen_strom, halten_takt_s, spur, jetzt=jetzt)
+        if nachricht == stil_arbeiter.STILPROFIL_AUFTRAG:
+            spur.ende()
+            api.fertig(aid, {"antwort": stil.antwort or stil_arbeiter.STIL_NICHT, "hinweise": _hinweise(stil.hinweise)})
+            return "fertig"
+        stil_hinweise = list(stil.hinweise)
     kontext = auftrag.get("kontext") if isinstance(auftrag.get("kontext"), dict) else {}
     formular = (kontext.get("formular") if auftrag.get("art") == "bearbeitung"
                 and isinstance(kontext.get("formular"), dict) else None)
@@ -723,12 +746,13 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
         spur.schritt("Vorschlag abgelegt (Pflichtangaben)")
         spur.ende()
         api.vorschlag(aid, {"vorschlag": {**basis, "pflichtteil": {**_offene_pflicht(offen, hinweise), **pflicht}},
-                            "antwort": erg["antwort"], "hinweise": _hinweise(hinweise), "direkt": False})
+                            "antwort": erg["antwort"], "hinweise": _hinweise(stil_hinweise + hinweise),
+                            "direkt": False})
         return "fertig"
     if vorschlag is None:
         spur.schritt("Antwort ohne Vorschlag")
         spur.ende()
-        api.fertig(aid, {"antwort": erg["antwort"], "hinweise": _hinweise(hinweise)})
+        api.fertig(aid, {"antwort": erg["antwort"], "hinweise": _hinweise(stil_hinweise + hinweise)})
         return "fertig"
     if formular is not None:           # leerer Formularabschnitt = Abschnitt geleert (Uebernehmen entfernt ihn)
         vorschlag["abschnitte"] = {n: vorschlag["abschnitte"].get(n, "") for n in markenprofil.ABSCHNITT_REIHENFOLGE}
@@ -745,8 +769,8 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
             gespeichert, direkt = {**gespeichert, "pflichtteil": offene, "direkt": False}, False
         spur.schritt("Vorschlag abgelegt")
         spur.ende()
-        api.vorschlag(aid, {"vorschlag": gespeichert, "antwort": erg["antwort"], "hinweise": _hinweise(hinweise),
-                            "direkt": direkt})
+        api.vorschlag(aid, {"vorschlag": gespeichert, "antwort": erg["antwort"],
+                            "hinweise": _hinweise(stil_hinweise + hinweise), "direkt": direkt})
         return "fertig"
     if vorschlag.get("webseite") is None and markenprofil.webseite_gueltig(offen.get("webseite")):
         vorschlag["webseite"] = offen["webseite"]       # null = bleibt: die Webseite des offenen Vorschlags
@@ -773,8 +797,8 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
         gespeichert, direkt = {**gespeichert, "pflichtteil": pflicht, "direkt": False}, False
     spur.schritt("Vorschlag abgelegt")
     spur.ende()
-    api.vorschlag(aid, {"vorschlag": gespeichert, "antwort": erg["antwort"], "hinweise": _hinweise(hinweise),
-                        "direkt": direkt})
+    api.vorschlag(aid, {"vorschlag": gespeichert, "antwort": erg["antwort"],
+                        "hinweise": _hinweise(stil_hinweise + hinweise), "direkt": direkt})
     return "fertig"
 
 # --- Spiegel -------------------------------------------------------------------------

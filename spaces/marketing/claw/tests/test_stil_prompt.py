@@ -103,3 +103,9 @@ def test_antwort_json_erstes_gueltiges_objekt():
 def test_antwort_json_ohne_objekt_wirft(antwort):
     with pytest.raises(StilAntwortFehler):
         antwort_json(antwort)
+
+
+def test_korrektur_text_nennt_fehler_und_antwortform():
+    text = stil_prompt.korrektur_text("Die Antwort enthält kein gültiges JSON-Objekt.")
+    assert "Die Antwort enthält kein gültiges JSON-Objekt." in text
+    assert '{"unterlagen": [' in text and "genau einem" in text

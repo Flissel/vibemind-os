@@ -161,6 +161,13 @@ def bilder_text(bilder: list[Bild]) -> str:
     return "\n".join(teile)
 
 
+def korrektur_text(fehler: str) -> str:
+    """Nachfrage nach einer unlesbaren Antwort des Lese-Aufrufs (wie marken_prompt.korrektur_text)."""
+    return (f"Deine Antwort konnte nicht gelesen werden: {fehler}\n"
+            "Antworte erneut mit genau einem vollständigen, korrigierten JSON-Objekt in der Antwortform "
+            '{"unterlagen": [...]} und sonst nichts.')
+
+
 def antwort_json(text: str) -> dict:
     """Erstes gueltige JSON-Objekt der Antwort (Markdown-Zaeune werden entfernt). Wirft StilAntwortFehler."""
     for roh in _objekte(_ZAUN.sub("", text if isinstance(text, str) else "")):

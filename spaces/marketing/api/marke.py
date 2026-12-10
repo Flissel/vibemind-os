@@ -738,6 +738,8 @@ def marke_loeschen_vorschau(mandant: str | None = None, x_pult_key: str | None =
 # nur "die Datenbank antwortet nicht", der Satz selbst bleibt fuer andere Rufer der API.
 
 UNTERLAGEN_AUFTRAG = "Lies diese Unterlagen und übernimm, was zur Marke gehört."
+# Auftragstext "Stilprofil neu erstellen" (Plan 2026-12-10): der Arbeiter erstellt nur das Stilprofil, keinen Vorschlag
+STILPROFIL_AUFTRAG = "Erstelle das Stilprofil aus diesen Unterlagen."
 UNTERLAGE_ABGELEHNT = {
     "leer": "Die Datei ist leer.",
     "zu_gross": (f"Die Datei ist zu groß. Erlaubt sind höchstens "

@@ -23,6 +23,12 @@ def wurzel(tmp_path, monkeypatch):
     return w
 
 
+@pytest.fixture(autouse=True)
+def ohne_stil_ablage(monkeypatch):
+    """Der Stil-Schritt (workers/test_stil_arbeiter.py) bleibt hier aus: nie in eine echte Ablage, keine Aufrufe mehr."""
+    monkeypatch.delenv("MARKETING_STIL_ABLAGE", raising=False)
+
+
 def _png(farbe="#b45309", groesse=(40, 30)):
     puffer = io.BytesIO()
     Image.new("RGB", groesse, farbe).save(puffer, "PNG")
@@ -2304,3 +2310,13 @@ def test_einrichtung_unterlagen_nie_im_protokoll(caplog, capsys):
 def test_unterlagen_auftrag_gleich_wie_die_api():
     from spaces.marketing.api import marke
     assert ma.einrichtung.UNTERLAGEN_AUFTRAG == marke.UNTERLAGEN_AUFTRAG == UNTERLAGEN_TEXT
+
+def test_unterlagen_auftrag_ohne_stil_ablage_hinweis_vorne_und_vorschlag_wie_bisher():
+    """Ohne MARKETING_STIL_ABLAGE kein Stil-Aufruf: ein Hinweis steht vorne, der Marken-Vorschlag kommt wie bisher."""
+    api = Api(_mit_unterlagen({**AKTIV, "nachricht": UNTERLAGEN_TEXT}, _leitfaden()), medien={UNT_TEXT: LEITFADEN})
+    fragen = Fragen(_antwort())
+    assert _lauf(api, fragen) == "fertig" and len(fragen.gesehen) == 1
+    daten = _gesendet(api)
+    assert daten["hinweise"][0] == ma.stil_arbeiter.ABLAGE_FEHLT
+    assert daten["vorschlag"]["akzent"] == VORSCHLAG["akzent"]
+    assert ma.stil_arbeiter.ABLAGE_FEHLT not in _text(fragen)        # Hinweise des Stil-Schritts gehen nicht an Claude
