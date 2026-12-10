@@ -145,9 +145,11 @@ dunkler Werte. Die übrigen Folienfarben (gedämpft, Fläche) leitet sie daraus 
   - `zwecke_von text`: `assistent` oder `betreiber`.
 - **Vorausfüllen.** Im Lese-Lauf schlägt der Assistent je Unterlage Kästchen vor. Kästchen, die Felix schon gesetzt
   hat (`zwecke_von = betreiber`), überschreibt er nie. „Avatar“ ist nur bei Bild-Unterlagen erlaubt.
-- **Rückfrage.** Ist der Assistent bei einer Unterlage unsicher, stellt er eine kurze Frage im Marken-Chat, zum
-  Beispiel „Ist ‚Präsentation.pptx‘ euer Folien-Vorbild?“ mit Knöpfen. Das kostet keinen eigenen Aufruf: Die Frage
-  entsteht im selben Lese-Lauf. Felix' Antwort setzt die Kästchen ohne Abo.
+- **Rückfrage (Vorschlag beim Planen, 10.12.).** Ist der Assistent bei einer Unterlage unsicher, legt er eine kurze
+  Frage an diese Unterlage, zum Beispiel „Ist ‚Präsentation.pptx‘ euer Folien-Vorbild?“. Die Frage steht direkt
+  über den vorausgefüllten Kästchen und nicht im Chat-Verlauf. Beantwortet wird sie durch Umhaken und Speichern. Das braucht keinen neuen Chat-Mechanismus
+  und keinen eigenen Aufruf, denn die Frage entsteht im selben Lese-Lauf. Felix' Antwort setzt die Kästchen ohne
+  Abo. Die Spalte dafür heißt `marken_unterlagen.frage text`.
 - **Umhaken.** Die Kästchen stehen an jeder Unterlage unter „Diese Marke → Unterlagen“. Ein Klick speichert ohne
   Abo-Aufruf.
 
@@ -195,7 +197,10 @@ Neu erstellt werden muss nur, wenn Unterlagen dazukommen.
 - Am PC, **außerhalb** des Rowboat-Wissensordners, damit Rowboat die Bilder nicht als Wissen einliest: ein eigener
   Wurzelordner `MARKETING_STIL_ABLAGE/<mandant>/`, darin `stilprofil.json` und `bilder/<hash>.<endung>`. Die Vorgabe
   für den Ordner legt der Bauende fest.
-- Ein neues Profil ersetzt das alte vollständig.
+- **Ergänzen statt ersetzen (Vorschlag beim Planen, 10.12.).** Ein Lauf erneuert nur die Teile der Unterlagen,
+  die er gelesen hat. Teile anderer Unterlagen bleiben. Teile entfernter Unterlagen fallen beim nächsten Speichern
+  weg. Der Grund: Ein Lauf trägt höchstens 5 Unterlagen, und das Lesen eines neuen Prospekts soll die Teile der
+  Präsentation nicht löschen.
 - Auf der VM liegt eine Kurzfassung für die Markenseite. `marketing.marken_spiegel` bekommt dafür mit Migration 113 die
   Spalte `stil jsonb`. Sie enthält:
   - `erstellt_am`, `aus`
@@ -208,10 +213,16 @@ Neu erstellt werden muss nur, wenn Unterlagen dazukommen.
 - **Veraltet:** Ist eine Unterlage mit Kästchen nicht in `aus`, zeigt die Seite „Stilprofil veraltet, neu
   erstellen“. Bis dahin nutzen Videos das alte Profil.
 
-**Auslöser:**
-- „Unterlagen lesen“, wie heute, mit 1 bis 5 angehakten Unterlagen.
-- Der Knopf „Stilprofil neu erstellen“ nimmt alle Unterlagen der Marke, in Paketen zu 5, und hält die Obergrenze von
-  6 Aufrufen ein.
+**Auslöser (beim Planen festgelegt, 10.12.):**
+- „Unterlagen lesen“, wie heute, mit 1 bis 5 angehakten Unterlagen. Derselbe Marken-Auftrag erstellt erst die
+  Profil-Teile und dann wie heute den Marken-Vorschlag. Es gibt keine neue Auftragsart: Eine neue Art müsste
+  Bedingungen ändern, die mehrere ältere Migrationen neu setzen.
+- Der Knopf „Stilprofil neu erstellen“ legt einen Marken-Auftrag mit dem festen Text `STILPROFIL_AUFTRAG` an,
+  über dasselbe `pult_unterlagen_geben`. Er nimmt bis zu 5 Unterlagen: zuerst die mit Kästchen ohne Profil-Teil,
+  dann die neuesten mit Kästchen. Dieser Auftrag erstellt nur die Profil-Teile und keinen Marken-Vorschlag.
+- Je Auftrag höchstens 1 Lese-Aufruf und 3 Bild-Aufrufe. Bei 5 Unterlagen bleibt das unter der Obergrenze von
+  6 Aufrufen.
+- Eine neue Marke mit Unterlagen (Einrichtung) erstellt kein Profil von selbst. Der Knopf reicht dafür.
 
 ### 6.3 Anzeige an der Marke (Teil 1)
 
