@@ -371,7 +371,7 @@ rm -f auftraege-zugang.neu sales-schluessel.neu
 ( umask 077; trap 'stty echo' EXIT; trap 'exit 1' INT TERM; stty -echo; IFS= read -r k; stty echo; echo
   [ -n "$k" ] && printf '%s\n' "$k" > sales-schluessel.neu && mv -f sales-schluessel.neu sales-schluessel )
 # MARKETING_ANZEIGE_URL: derselbe Wert wie in Sales (Ursprung der Marketing-Oberfläche, Schema, Host, Port)
-( umask 077; printf 'AUFTRAEGE_LADEN_ANZEIGE=%s\nMARKETING_ANZEIGE_URL=%s\n' 'Felix (fin2gether)' \
+( umask 077; printf 'AUFTRAEGE_LADEN_ANZEIGE=%s\nMARKETING_ANZEIGE_URL=%s\n' '<Laden>' \
     'http://<host>:<port>' > auftraege.env )
 ls -l auftraege-zugang sales-schluessel auftraege.env       # alle -rw------- ; Inhalt nie anzeigen
 ```

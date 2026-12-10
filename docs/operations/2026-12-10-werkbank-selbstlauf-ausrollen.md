@@ -102,10 +102,10 @@ Wo was läuft:
   `SUPABASE_DB_CONTAINER` gesetzt sind. Die `.env` des äußeren Repos liest `_db.py` nur, wenn der Checkout darin
   liegt. Sonst die beiden Werte in der Umgebung setzen. Nur dann geht es per SSH an die echte Datenbank auf der VM.
   Fehlt `SUPABASE_SSH_HOST`, trifft das Skript die lokale Datenbank am PC, und die ist nicht die Quelle der Wahrheit.
-- Vorher die heutigen Fassungen der vier Funktionen sichern, die 112 ersetzt. Das geht mit `pg_get_functiondef`,
+- Vorher die heutigen Fassungen der sieben Funktionen sichern, die 112 ersetzt. Das geht mit `pg_get_functiondef`,
   nur lesend, in eine Datei außerhalb des Repos:
   `marketing.video_entscheiden`, `marketing.video_fertig_setzen`, `marketing._video_werk_json`,
-  `auftrag.sales_stand_setzen`.
+  `auftrag.sales_stand_setzen`, `auftrag.stand_setzen`, `auftrag.ablaufen`, `auftrag._vergeben`.
 - Probe mit ROLLBACK auf der echten Datenbank:
   `python -m spaces.marketing.scripts.migration_probe spaces/marketing/db/112_video_selbstlauf.sql spaces/marketing/db/verify_112.sql`
   Am Ende muss `PROBE OK (zurueckgerollt)` stehen.
@@ -113,13 +113,16 @@ Wo was läuft:
   Endstand `erzeugt` erwarten. Das ist kein Fehler der Migration.
 - Einspielen wie 110: eine Transaktion, `lock_timeout` 5 s, wiederholbar. 112 kommt nach 110 und hängt nicht von
   111 ab.
-- **Regel ab jetzt: 096, 098, 099 und 102 nie erneut einspielen ohne danach 112.**
+- **Regel ab jetzt: 096, 098, 099, 101 und 102 nie erneut einspielen ohne danach 112.**
+- Neu mit 112 (Abschlussprüfung): Ein offener Video-Auftrag läuft nicht mehr ab. Er wartet auf den Arbeiter, auch
+  wenn der lange aus war, und bekommt beim Vergeben eine neue Frist von 120 Minuten. `in_arbeit` läuft weiter nach
+  Fristende ab. Reels sind unverändert. Video-Aufträge, die vor 112 schon abgelaufen sind, bleiben abgelaufen.
 - Danach (eigenes Ja) pushen, nur auf `origin`, in dieser Reihenfolge: erst die Teil-Repos, dann wer sie pinnt.
   1. sales-claw `feat/stufe-1-fundament` und App `main` (VibeMind-VoiceDialog).
   2. vibemind-os `master`, darin die Pins `spaces/sales-claw` und `voice`.
   3. Zuletzt das äußere Repo mit dem Pin `vibemind-os`.
   So zeigt nie ein Pin auf einen Stand, den GitHub noch nicht hat.
-- **Rückweg:** Die gesicherten vier Fassungen wieder einspielen. Die neuen Spalten und Funktionen bleiben und
+- **Rückweg:** Die gesicherten sieben Fassungen wieder einspielen. Die neuen Spalten und Funktionen bleiben und
   stören den alten Code nicht. Werke, die schon im neuen Ablauf ein Rohvideo haben, stehen dann auf `werkbank`.
   Der alte Code reicht sie nicht weiter, sie von Hand prüfen. Nur zusammen mit dem Rückweg von Schritt 3 sinnvoll.
 
@@ -194,6 +197,12 @@ obwohl der Auftrag schon angelegt ist.
   Deckel. Ein Bau genügt, alle Sales-Dienste unten nutzen dieses Abbild. Die laufenden Container behalten das alte.
 - **Liste der Nachholung zeigen (Schritt 4a)** in einem Einmal-Container mit dem neuen Abbild:
   `$C run --rm --no-deps sales-mcp python uebergaben_nachholen.py` (ohne `--ausfuehren`, ändert nichts).
+- **Videos, die schon bei Sales liegen, ansehen:** Am PC (nach 3a) die Liste aus Schritt 5 lesen, ohne
+  `--ausfuehren`: `python -m spaces.marketing.scripts.werkbank_hf_abschalten`. Unten stehen „nur zur Kenntnis“ die
+  Video-Aufträge in `erzeugt` und `wartet_freigabe`. Aus jedem davon macht der Auftrag-Bote nach dem Sales-Neustart
+  (3e) Kanal-Entwürfe, ohne dass jemand in Marketing „Fertig, an Sales“ gedrückt hat. Gesendet wird nichts ohne
+  „Senden“ in Sales. Die Liste dem Betreiber zeigen. Will er eins davon nicht, verwirft er dessen Entwürfe in Sales.
+  Dann endet der Auftrag als abgebrochen.
 - Warum vorher: Im ersten Takt nach dem Neustart bestätigt der Auftrag-Bote selbst alle offenen Übergaben, die
   jünger als 24 Stunden sind. Stehen dort zwei oder mehr, verbraucht er damit die Tagesgrenze von 2 Videos je
   Laden. Was er an der Grenze nicht schafft, bleibt offen und wird am nächsten Tag Auftrag.
@@ -309,8 +318,11 @@ Laden. Auf der VM nachsehen: `ls ~/sales-claw/deploy/laeden/`. Im Repo liegt nur
 3. **Tagesgrenze:** Eine Übergabe an der Tagesgrenze wird nicht abgelehnt. Sie bleibt offen und wird am nächsten
    Tag von selbst Auftrag. Ist sie nach 24 Stunden noch an der Grenze, fällt sie heraus. Dann holt sie nur das Skript
    aus Schritt 4 nach (bis 14 Tage).
-4. **Größe des Videos:** Auf Kanalwegen gilt für das fertige Werkbank-Video die Grenze des Kanals, höchstens 200 MiB
-   (LinkedIn). WhatsApp und Mail bleiben bei 15 MB. YouTube lehnt schon beim Entwurf ab, wenn das Video quer ist
+4. **Größe des Videos:** Auf Kanalwegen gilt für das fertige Werkbank-Video die Grenze des Kanals, höchstens 50 MiB
+   (LinkedIn hat keine eigene Grenze und bekommt die 50 MiB). Vorher waren es 200 MiB. Gesenkt in der
+   Abschlussprüfung, weil die Versanddienste das Video ganz in den Speicher lesen. Ein langes Video in hoher
+   Auflösung kann über 50 MiB liegen. Dann nimmt es kein Kanal, und es geht zurück an die Werkbank. Soll die Grenze
+   wieder steigen, muss der Versand erst in Teilen lesen. WhatsApp und Mail bleiben bei 15 MB. YouTube lehnt schon beim Entwurf ab, wenn das Video quer ist
    oder länger als 3 Minuten.
 5. **Satz bei vielen offenen Übergaben** (`SATZ_VOLL` in `video_uebergabe.py`) ist neu formuliert: „Es sind schon 5
    Übergaben offen. Sie werden nachgeholt, bitte später noch einmal.“ Früher: „Bitte erst in Sales entscheiden.“
@@ -332,9 +344,22 @@ Laden. Auf der VM nachsehen: `ls ~/sales-claw/deploy/laeden/`. Im Repo liegt nur
 7. Ein Video in `wartet_freigabe` ohne Entwürfe (Altbestand) geht nach `erzeugt` statt abgebrochen zu werden. Der
    alte Eingangseintrag wird geschlossen.
 8. Sperre „Schon gesendet“: Sales setzt `ergebnis.gesendet = true`, die Marketing-API prüft das vor Öffnen,
-   eigenem Text, Nochmal und Neu bauen. Ein Wettlauf im Sekundenfenster bleibt möglich.
+   eigenem Text, Nochmal und Neu bauen. Seit der Abschlussprüfung schließt 112 den Wettlauf mit Verbessern und Ganz
+   neu: Der Versanddienst ruft nach dem Beanspruchen eines Entwurfs `auftrag.sales_video_senden`. Das sperrt die
+   Auftragszeile und setzt `gesendet`, nur wenn der Auftrag auf `wartet_freigabe` steht. Sonst geht nichts hinaus,
+   der Entwurf steht mit einem Satz auf „fehlgeschlagen“. Verbessern und Ganz neu sperren dieselbe Zeile, bevor sie
+   `gesendet` prüfen. Öffnen, eigener Text und Nochmal prüfen nur in der API. Geht dort doch ein Video in die
+   Werkbank, nachdem gesendet wurde, setzt der Auftrag-Bote `werkbank → fertig`, sobald am Auftrag nur noch
+   gesendete Entwürfe hängen (112 erlaubt das nur mit `gesendet`). Vorsichtig gewählt: Scheitert ein Versand nach
+   der Markierung endgültig, bleibt `gesendet` stehen. Das Video ist dann in Marketing gesperrt, bis der Bote die
+   Entwürfe abräumt oder jemand neu freigibt.
 9. `MARKETING_ANZEIGE_URL` ist der Ursprung der Marketing-Oberfläche, so wie die App sie öffnet. Sales baut damit den
    Link, der Rowboat-Dienst prüft ihn damit.
+10. Offene Video-Aufträge laufen nicht ab (`auftrag.ablaufen`), und `auftrag._vergeben` gibt sie auch nach Fristende
+    noch heraus, mit neuer Frist. Ohne das könnte ein Video-Auftrag, der nachts oder beim Nachholen angelegt wird,
+    vor dem ersten Takt des Arbeiters verfallen.
+11. Die Prüfseite eines Videos ist auch ohne Senden nur noch zum Lesen da, wenn der Auftrag `fertig`, `abgebrochen`,
+    `fehler` oder `abgelaufen` ist.
 
 ## 5. Nicht ausgeführte Tests
 
@@ -356,7 +381,12 @@ Laden. Auf der VM nachsehen: `ls ~/sales-claw/deploy/laeden/`. Im Repo liegt nur
 - Veralteter Kommentar `chat_lesen.py:317` nennt `_uebergabe_karte`. Die Datei gehört einem anderen Claim.
 - Das Sales-Werkzeug zum Bearbeiten eines Entwurfs hat beim Medientausch auf LinkedIn noch die Grenze 15 MB.
 - Eine Übergabe, die dauerhaft scheitert, hält die Nachholung bis zu 24 Stunden auf.
-- Beim Senden liest Sales das Video ganz in den Speicher (bis 200 MiB).
+- Beim Senden liest Sales das Video ganz in den Speicher (bis 50 MiB). Wer die Grenze wieder heben will, braucht
+  einen Versand in Teilen (sechs Kanal-Adapter und LinkedIn arbeiten mit den ganzen Bytes).
+- Nimmt kein Kanal das Video ein zweites Mal in derselben Fassung, kommt keine neue Meldung von Sales
+  (`auftrag_meldung` meldet einmal je Fassung).
+- Der Deckel je Fassung kann zu wenig zählen, wenn `api.aufruf` scheitert: Der gescheiterte Aufruf wird nicht
+  mitgezählt.
 - Eine offene Übergabe an der Tagesgrenze trägt einen Text im Feld `fehler`. Wer `fehler` als „abgelehnt“ liest,
   deutet sie falsch. Die Leser dieses Felds prüfen.
 - Marketing-Prüfseite: „Wünsche gespeichert.“ erscheint auch, wenn sich nichts geändert hat.
