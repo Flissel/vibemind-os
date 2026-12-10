@@ -304,16 +304,18 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
 - **Nie in einer Kanal-Freigabeliste:** `video_auftrag_aus_konzept` gehört weder in die Fork-Vorgabe
   `DEFAULT_CHANNEL_READ_ONLY_MCP_TOOLS` noch in `~/rowboat-data/config/channels.json` -> `readOnlyMcpTools`
   (aus Telegram/WhatsApp gibt es keine Übergabe). `tests/test_zentrale_skill.py` prüft die Vorgabe.
-- **Kein Wiederholen:** keine Verbindung -> „Die Annahme ist gerade nicht erreichbar. Es wurde nichts vorbereitet.";
-  jeder Fehler vor dem Senden sagt ebenfalls „Es wurde nichts vorbereitet." Nur wenn die Anfrage gesendet sein
-  könnte (Antwort nicht vollständig binnen **einem** Budget von 20 s für Verbinden, Kopf und Körper zusammen, oder
-  Abbruch) -> „… ist unklar – bitte auf der Werkbank-Seite nachsehen …". Eine binnen des Budgets vollständig
-  empfangene Antwort wird nie verworfen. 400/409/413/429 und **503 mit `fehler`-Satz** geben den Satz von Sales
-  weiter. 503 heißt Störung in Sales: vor dem Eintrag (Tabelle oder Recht fehlt, „Die Übergabe ist auf diesem Laden
-  noch nicht eingerichtet.") ist nichts gespeichert; danach bleibt die Übergabe offen und Sales holt sie von selbst
-  nach. Ohne lesbaren Satz sagt der Dienst „Sales ist gerade nicht bereit. Ist die Übergabe dort schon gespeichert,
-  wird sie von selbst nachgeholt." Ein anderer 5xx ohne `fehler`-Satz heißt „unerwartet … nachsehen". 401 sagt,
-  dass Sales den Schlüssel nicht angenommen hat.
+- **Kein Wiederholen:** Der Dienst sendet höchstens einmal. Keine Verbindung -> „Die Annahme ist gerade nicht
+  erreichbar. Es wurde nichts vorbereitet."; jeder Fehler vor dem Senden sagt ebenfalls „Es wurde nichts vorbereitet."
+  Das stimmt weiter: Sales hat dann nichts erhalten, es gibt weder Übergabe noch Auftrag. Nur wenn die Anfrage
+  gesendet sein könnte (Antwort nicht vollständig binnen **einem** Budget von 20 s für Verbinden, Kopf und Körper
+  zusammen, oder Abbruch) -> „… ist unklar – bitte auf der Werkbank-Seite nachsehen …". Dann kann Sales den Auftrag
+  schon angelegt haben: nachsehen in der Werkbank in Marketing (Marketing → Lange Videos), nicht noch einmal
+  übergeben. Eine binnen des Budgets vollständig empfangene Antwort wird nie verworfen. 400/409/413/429 und **503 mit
+  `fehler`-Satz** geben den Satz von Sales weiter. 503 heißt Störung in Sales: vor dem Eintrag (Tabelle oder Recht
+  fehlt, „Die Übergabe ist auf diesem Laden noch nicht eingerichtet.") ist nichts gespeichert; danach bleibt die
+  Übergabe offen und Sales holt sie von selbst nach. Ohne lesbaren Satz sagt der Dienst „Sales ist gerade nicht
+  bereit. Ist die Übergabe dort schon gespeichert, wird sie von selbst nachgeholt." Ein anderer 5xx ohne `fehler`-Satz
+  heißt „unerwartet … nachsehen". 401 sagt, dass Sales den Schlüssel nicht angenommen hat.
 - **Unzulässige Zeichen:** ein U+0000 irgendwo im Konzepttext wird vor dem Senden abgelehnt („Das Konzept enthält
   ein unzulässiges Zeichen. Bitte die Datei prüfen."); Postgres kann es nicht speichern.
 - **Protokoll** `~/rowboat-headless/auftraege-log/auftraege.log` (dreht bei 1 MB, drei Vorgänger): je Aufruf Zeit,
