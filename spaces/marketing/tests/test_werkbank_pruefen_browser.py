@@ -252,25 +252,6 @@ def _zahlen(page) -> dict:
                          ".map(s => [s.dataset.zahl, s.textContent]))")
 
 
-def test_zaehlung_folgt_den_markierungen(lauf, seite):
-    """Noch offen zaehlt nur, was wartet (Szenen 2, 3, 4 und die aufgegebene 6); fertige Szenen auf "So lassen"
-    zaehlen nirgends, "wieder oeffnen" zaehlt als nochmal."""
-    _oeffnen(seite, lauf["url"]["gemischt"])
-    assert _zahlen(seite) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "4"}
-    seite.check("input[name='u-2'][value='passt']")
-    seite.check("input[name='u-3'][value='nochmal']")
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "2"}
-    seite.click("#szene-4 details.selbst summary")
-    seite.fill("textarea[name='t-4']", "Ich falte den Teig viermal.")
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "1", "offen": "1"}
-    seite.fill("textarea[name='t-4']", "Ich falte den Teig dreimal, mit nassen Händen.\n")
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "2"}
-    seite.check("input[name='u-1'][value='nochmal']")                  # fertige Szene wieder oeffnen
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "2", "selbst": "0", "offen": "2"}
-    seite.check("input[name='u-1'][value='offen']")                    # So lassen: zaehlt wieder nirgends
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "2"}
-
-
 def test_zaehlung_fertiges_video_nichts_offen(lauf, seite):
     _oeffnen(seite, lauf["url"]["fertig"])
     assert _zahlen(seite) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "0"}

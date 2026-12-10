@@ -1,7 +1,7 @@
-"""Marketing-Oberflaeche, Stufe B Punkt 3: Werkbank (lange Videos Szene fuer Szene abnehmen). Lesen geht immer,
-Abnahme nur mit dem Kosten-Schalter (MARKETING_BESTELLEN=an), Wunsch speichern immer. Ohne Datenbank: daten.* sind
-Attrappen, die Datenwege und die neue Pult-Liste werden gegen Faelschungen geprueft. Alle Firmen, Videos und
-Texte sind erfunden; ausgeloest oder versendet wird in keinem Test etwas."""
+"""Marketing-Oberflaeche, Stufe B Punkt 3: Werkbank (lange Videos). Seit dem Selbstlauf (10.12.) fragt die Werkbank
+den Kosten-Schalter nicht mehr, und die Uebergaben aus Sales sind von der Seite und aus dem Menue verschwunden. Ohne
+Datenbank: daten.* sind Attrappen, die Datenwege und die neue Pult-Liste werden gegen Faelschungen geprueft. Alle
+Firmen, Videos und Texte sind erfunden; ausgeloest oder versendet wird in keinem Test etwas."""
 from __future__ import annotations
 
 import copy
@@ -56,6 +56,12 @@ class Attrappe:
                       {"id": "bbbbbbbb-2222-4222-8222-222222222222", "stand": "erzeugt", "thema": "",
                        "titel": "Wochenmarkt", "angelegt": "2026-11-20T09:00:00", "datei": VIDEO}]
         self.uebergaben = {"uebergaben": [], "ohne_firma": 0, "nicht_eingerichtet": 0}
+        # Selbstlauf (112): Kopf aus pult_werk und die Antwort von werk_verbessern
+        self.stand = "werkbank"
+        self.gesendet = False
+        self.kein_kanal: str | None = None
+        self.zaehler: dict = {}
+        self.verbessert = 0
 
     def einsetzen(self, monkeypatch):
         def mach(name, holen):
@@ -69,10 +75,14 @@ class Attrappe:
         mach("werke", lambda m: self.liste)
         mach("uebergaben", lambda m: self.uebergaben)
         mach("werk", lambda m, a: {"werk": self.werk, "gliederung_kennung": self.kennung,
-                                   "kennungen": self.kennungen})
+                                   "kennungen": self.kennungen, "stand": self.stand, "werkbank": self.zaehler,
+                                   "gesendet": self.gesendet, "kein_kanal": self.kein_kanal})
         for name in ("werk_wunsch", "werk_urteil", "werk_szene_nochmal", "werk_szene_oeffnen", "werk_neu_schreiben",
                      "werk_neu_bauen", "werk_text_selbst"):
             mach(name, lambda *w: self.ok)
+        for name in ("werk_wunsch_entwurf", "werk_ganz_neu", "werk_an_sales"):
+            mach(name, lambda *w: {"ok": True})
+        mach("werk_verbessern", lambda *w: {"szenen": self.verbessert})
 
     def von(self, name: str) -> list[tuple]:
         return [x[1:] for x in self.aufrufe if x[0] == name]
@@ -141,15 +151,25 @@ def test_medienablage_kennt_werkbank_namen():
         assert not medienablage.name_ok(schlecht)
 
 
-# --- Kosten-Schalter -----------------------------------------------------------------------------
+# --- Ohne Kosten-Schalter (Selbstlauf 10.12.) ------------------------------------------------------
 
-@pytest.mark.parametrize("pfad, werte", [("szene/1/nochmal", {}), ("neu-bauen", {})])
-def test_aus_lehnt_jede_abnahme_ab(c, a, pfad, werte):
-    r = _post(c, f"/oberflaeche/werkbank/{AID}/{pfad}", werte)
-    assert r.status_code == 422 and "Kosten-Schalter" in r.text and not a.schreibend()
+def test_nochmal_und_neu_bauen_ohne_schalter(c, a):
+    """MARKETING_BESTELLEN ist nicht gesetzt (Fixture a): Nochmal versuchen und Neu zusammenfuegen gehen trotzdem."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen
+    a.werk.update({"alle_fertig": True, "video_fehler": "Ton fehlt"})
+    t = _get(c, f"/oberflaeche/werkbank/{AID}").text
+    assert 'form="wb-nochmal-3" class="leise">' in t and "disabled" not in t
+    assert "Kosten-Schalter" not in t and "ausgeschaltet" not in t
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/3/nochmal",
+              {"v": werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=versucht&s=3#szene-3"
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/neu-bauen", {"v": werkbank_pruefen.video_marke(a.werk)})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=neu_bauen"
+    assert a.von("werk_szene_nochmal") == [("alpha", AID, 3)] and a.von("werk_neu_bauen") == [("alpha", AID)]
+    assert not hasattr(werkbank, "bestellen") and "aus" not in werkbank.TEXTE["de"]
 
 
-# --- Abnahme mit Schalter an -------------------------------------------------------------------
+# --- Abnahme -------------------------------------------------------------------------------------
 
 def test_ok_false_heisst_schon_entschieden(c, an):
     from spaces.marketing.api.oberflaeche import werkbank_pruefen
@@ -225,10 +245,10 @@ def test_pult_liste_nur_die_firma_und_nur_lesend(monkeypatch):
     assert f.value.status_code in (401, 403)
 
 
-# --- Uebergaben aus Sales (Plan 04.12.): nur lesen, entschieden wird in Sales --------------------------------
+# --- Uebergaben aus Sales: seit dem Selbstlauf (10.12.) weder Abschnitt noch Menuezahl -----------------------------
+# Die Datenfunktion daten.uebergaben bleibt: der Marketing-Chat liest sie weiter (api/chat_lesen.py).
 
 UID = "0123abcd-7777-4777-8777-777777777777"
-SALES = "https://laden.example"
 
 
 def _ue(**anders):
@@ -238,108 +258,30 @@ def _ue(**anders):
     return z
 
 
-def test_uebergaben_karte_mit_link_nach_sales(c, a, monkeypatch):
-    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES + "/")
-    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
+def test_uebersicht_ohne_uebergaben_abschnitt(c, a):
+    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 2, "nicht_eingerichtet": 1}
     t = _get(c, "/oberflaeche/werkbank").text
-    assert "Warten in Sales auf dein Ja" in t and "Brot backen erklärt" in t
-    assert "8 Minuten" in t and "3 Stufen" in t and "9 Szenen" in t
-    assert f'href="{SALES}/freigaben?tab=marketing&amp;art=uebergaben#u-0123abcd"' in t
-    assert ("uebergaben", "alpha") in a.aufrufe
+    assert "Sauerteig erklärt" in t and 'id="uebergaben"' not in t and "Brot backen erklärt" not in t
+    assert "Warten in Sales" not in t and "freigaben?tab=marketing" not in t and "Übergaben ohne Firma" not in t
+    assert ("uebergaben", "alpha") not in a.aufrufe
+    for name in ("uebergaben_abschnitt", "_uebergabe_karte", "SALES_URL_ENV", "_sales_url"):
+        assert not hasattr(werkbank, name), name
+    for s in ("de", "en"):
+        assert not [x for x in werkbank.TEXTE[s] if x.startswith("ue_") and x not in ("ue_schnitt", "ue_blende")]
 
 
-def test_uebergaben_ohne_formular_und_ohne_post(c, a, monkeypatch):
-    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
-    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
-    t = _get(c, "/oberflaeche/werkbank").text
-    abschnitt = t[t.index('id="uebergaben"'):]
-    abschnitt = abschnitt[:abschnitt.index("</section>")]
-    assert "<form" not in abschnitt and "<button" not in abschnitt
-    for r in oberflaeche.router.routes:
-        if "uebergab" in getattr(r, "path", ""):
-            assert getattr(r, "methods", set()) <= {"GET", "HEAD"}, r.path
-
-
-def test_uebergaben_ohne_sales_adresse_nur_satz(c, a, monkeypatch):
-    monkeypatch.delenv(werkbank.SALES_URL_ENV, raising=False)
-    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
-    t = _get(c, "/oberflaeche/werkbank").text
-    assert "freigaben?tab=marketing" not in t and "in Sales unter Freigaben" in t
-
-
-@pytest.mark.parametrize("url", ["javascript:alert(1)", "ftp://laden.example", "https://laden.example/\"><x"])
-def test_uebergaben_ungueltige_sales_adresse_kein_link(c, a, monkeypatch, url):
-    monkeypatch.setenv(werkbank.SALES_URL_ENV, url)
-    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
-    t = _get(c, "/oberflaeche/werkbank").text
-    assert "freigaben?tab=marketing" not in t and "javascript:" not in t and "<x" not in t
-
-
-def test_uebergaben_text_maskiert_und_unsichtbares_sichtbar(c, a, monkeypatch):
-    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
-    a.uebergaben = {"uebergaben": [_ue(thema="<b>Fett</b>​mit‮umkehr", minuten="<i>")],
-                    "ohne_firma": 0, "nicht_eingerichtet": 0}
-    t = _get(c, "/oberflaeche/werkbank").text
-    assert "<b>Fett" not in t and "&lt;b&gt;Fett" in t and "&lt;i&gt;" in t
-    assert "​" not in t and "‮" not in t and "[U+200B]" in t and "[U+202E]" in t
-
-
-def test_uebergaben_fremde_kennung_kein_sprungziel(c, a, monkeypatch):
-    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
-    a.uebergaben = {"uebergaben": [_ue(id="kaputt\"><x")], "ohne_firma": 0, "nicht_eingerichtet": 0}
-    t = _get(c, "/oberflaeche/werkbank").text
-    assert "kaputt" not in t and "#u-" not in t and "freigaben?tab=marketing&amp;art=uebergaben\"" in t
-
-
-def test_uebergaben_nicht_eingerichtet_und_ohne_firma(c, a):
-    a.uebergaben = {"uebergaben": [], "ohne_firma": 2, "nicht_eingerichtet": 1}
-    t = _get(c, "/oberflaeche/werkbank").text
-    assert "noch nicht eingerichtet" in t and "2 Übergaben ohne Firma" in t
-
-
-def test_uebergaben_leer_kein_abschnitt(c, a):
-    t = _get(c, "/oberflaeche/werkbank").text
-    assert 'id="uebergaben"' not in t
-
-
-def test_uebergaben_nicht_lesbar_liste_bleibt(c, a):
-    a.fehler["uebergaben"] = daten.DatenFehler("nicht_erreichbar")
-    r = _get(c, "/oberflaeche/werkbank")
-    assert r.status_code == 200 and "Sauerteig erklärt" in r.text and "gerade nicht lesbar" in r.text
-
-
-def test_uebergaben_englisch(c, a, monkeypatch):
-    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
-    a.uebergaben = {"uebergaben": [_ue(schon_uebergeben=True)], "ohne_firma": 0, "nicht_eingerichtet": 0}
-    t = c.get("/oberflaeche/werkbank", headers={**H, "cookie": "mk_firma=alpha; sprache=en"}).text
-    assert "Waiting for your yes in Sales" in t and "8 minutes" in t and "already handed over once" in t
-
-
-def test_uebergaben_csp_unveraendert(c, a, monkeypatch):
-    """Der Abschnitt der Uebergaben aendert die CSP nicht (die Vorschau der Karten darf es, er nicht)."""
-    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
-    ohne = _get(c, "/oberflaeche/werkbank")
-    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
-    mit = _get(c, "/oberflaeche/werkbank")
-    assert 'id="uebergaben"' not in ohne.text and 'id="uebergaben"' in mit.text
-    assert mit.headers["content-security-policy"] == ohne.headers["content-security-policy"]
-    # mit der gemeinsamen Chat-Leiste: genau script-src und connect-src 'self', nichts sonst dazu
-    assert mit.headers["content-security-policy"] == huelle.CSP + "; script-src 'self'; connect-src 'self'"
-
-
-def test_menue_zahl_an_lange_videos(c, a):
+def test_menue_ohne_uebergaben_zahl(c, a):
     a.uebergaben = {"uebergaben": [_ue(), _ue(id="0123abcd-8888-4888-8888-888888888888")], "ohne_firma": 0,
                     "nicht_eingerichtet": 0}
-    t = _get(c, "/oberflaeche/werkbank").text
-    assert 'href="/oberflaeche/werkbank" class="aktiv" aria-current="page">Lange Videos <span class="zahl"' in t
-    assert ">2</span>" in t
-    assert len(a.von("uebergaben")) == 1   # einmal je Seite, Menue und Abschnitt teilen sich das Ergebnis
-
-
-def test_menue_ohne_zahl_wenn_nicht_lesbar(c, a):
-    a.fehler["uebergaben"] = daten.DatenFehler("nicht_erreichbar")
-    t = _get(c, "/oberflaeche/werkbank").text
-    assert 'aria-current="page">Lange Videos</a>' in t
+    for pfad in ("/oberflaeche/werkbank", f"/oberflaeche/werkbank/{AID}"):
+        t = _get(c, pfad).text
+        assert 'href="/oberflaeche/werkbank"' in t and 'class="zahl"' not in t, pfad
+    assert 'aria-current="page">Lange Videos</a>' in _get(c, "/oberflaeche/werkbank").text
+    assert not a.von("uebergaben")
+    assert not hasattr(huelle, "uebergaben_lesen") and not hasattr(huelle, "_menue_zahl")
+    assert "uebergaben" not in {f.name for f in huelle.Kontext.__dataclass_fields__.values()}
+    for s in ("de", "en"):
+        assert "menue_uebergaben" not in huelle.TEXTE[s]
 
 
 def test_daten_uebergaben_ruft_die_pult_route(monkeypatch):
@@ -523,18 +465,6 @@ def test_uebersicht_nennt_dem_chat_den_bereich(c, a, monkeypatch):
     gesehen = _kontexte(monkeypatch)
     assert _get(c, "/oberflaeche/werkbank").status_code == 200
     assert len(gesehen) == 1 and gesehen[0].chat == {"bereich": "werkbank"}
-
-
-def test_uebersicht_uebergaben_bleiben_wie_sie_sind(c, a, monkeypatch):
-    """Die Karten der Uebergaben bekommen keine Vorschau und stehen ausserhalb der Werkbank-Karten."""
-    monkeypatch.setenv(werkbank.SALES_URL_ENV, SALES)
-    a.uebergaben = {"uebergaben": [_ue()], "ohne_firma": 0, "nicht_eingerichtet": 0}
-    a.liste = [_zeile(stand="erzeugt", datei=VIDEO)]
-    t = _get(c, "/oberflaeche/werkbank").text
-    abschnitt = t[t.index('id="uebergaben"'):]
-    abschnitt = abschnitt[:abschnitt.index("</section>")]
-    assert "vorschau" not in abschnitt and "platzhalter" not in abschnitt
-    assert t.index("</section>") < t.index('<div class="werkbank uebersicht">')
 
 
 def test_karte_englisch(c, a):

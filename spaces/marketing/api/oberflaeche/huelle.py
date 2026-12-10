@@ -67,7 +67,6 @@ TEXTE = {
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Lange Videos",
-        "menue_uebergaben": "{n} Übergaben warten in Sales auf dein Ja",
         "weitere": "Weitere",
         "sprache": "Sprache",
         "firma": "Firma",
@@ -109,7 +108,6 @@ TEXTE = {
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Long videos",
-        "menue_uebergaben": "{n} handovers waiting for your yes in Sales",
         "weitere": "More",
         "sprache": "Language",
         "firma": "Company",
@@ -344,9 +342,6 @@ class Kontext:
     skript_still: bool = False
     # Hauptknopf (30.11.): (Text, Adresse, primaer) rechts im Kopf; hoechstens ein primaerer je Seite
     aktionen: list[tuple[str, str, bool]] = field(default_factory=list)
-    # Plan 04.12.: offene Video-Uebergaben aus Sales, einmal je Seite gelesen (Menuezahl und Werkbank-Abschnitt).
-    # None = nicht gelesen oder nicht lesbar; dann fehlt nur die Zahl.
-    uebergaben: dict | None = None
     # Gemeinsamer Chat (08.12.): Seitenbezug, den eine Seite in bauen setzt (sonst gilt der Menuepunkt), und die
     # laufende Einrichtung einer neuen Marke (nur die Markenseite). Die Leiste haengt seite an (assistent.leiste_fuer).
     chat: dict | None = None
@@ -441,32 +436,12 @@ def _aktionen(k: Kontext) -> str:
     return f'<div class="aktionen">{"".join(teile)}</div>'
 
 
-def uebergaben_lesen(k: Kontext) -> dict | None:
-    """Offene Uebergaben der gewaehlten Firma, hoechstens einmal je Seite. Ein Fehler kostet nur die Zahl am
-    Menuepunkt und den Abschnitt, nie die Seite (blockierend: im Threadpool aufrufen)."""
-    if k.uebergaben is None and k.firma:
-        try:
-            k.uebergaben = daten.uebergaben(str(k.firma))
-        except Exception as f:
-            log.warning("Uebergaben aus Sales nicht lesbar: %s", type(f).__name__)
-            k.uebergaben = None
-    return k.uebergaben
-
-
-def _menue_zahl(k: Kontext, pfad: str) -> str:
-    """Entscheid F4: Zahl offener Uebergaben am Menuepunkt Lange Videos; ohne Daten keine Zahl."""
-    if pfad != "/werkbank" or not isinstance(k.uebergaben, dict):
-        return ""
-    n = len(k.uebergaben.get("uebergaben") or [])
-    return f' <span class="zahl" title="{e(t(k.sprache, "menue_uebergaben", n=n))}">{n}</span>' if n else ""
-
-
 def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     s = k.sprache
     aktiv = MENUE_UNTER.get(aktiv, aktiv)
     menue = "".join(
         f'<a href="{PFAD}{p}"' + (' class="aktiv" aria-current="page"' if p == aktiv else "")
-        + f'>{e(t(s, schluessel))}{_menue_zahl(k, p)}</a>' for p, schluessel in MENUE)
+        + f'>{e(t(s, schluessel))}</a>' for p, schluessel in MENUE)
     # Aufbau wie die Sales-Oberflaeche (Seitenleiste links, Inhalt rechts), Farben aus VibeMind (STIL)
     kopf = (f'<nav class="seite" aria-label="{e(t(s, "menue"))}">{_marke(s)}'
             f'<div class="gruppe menue">{menue}</div>'
@@ -553,7 +528,6 @@ def seiten_route(aktiv: str, bauen: Bauer):
             k.firma = firma_waehlen(request.cookies.get(COOKIE_FIRMA), k.firmen)
             if k.firma is None:
                 return seite(k, aktiv, t(k.sprache, "space"), f'<p class="leer">{e(t(k.sprache, "keine_firma"))}</p>')
-            await run_in_threadpool(uebergaben_lesen, k)
             titel, rumpf = await bauen(k)
         except daten.DatenFehler as f:
             return daten_fehlerseite(k.sprache, f)
@@ -1054,7 +1028,7 @@ body:has(.pruefen) { overflow-x: visible; }
   font-variant-numeric: tabular-nums; }
 .pruefen .zaehlung span { color: var(--text); font-weight: 700; }
 .pruefen .abgabe-fuss .knoepfe { display: flex; flex-wrap: wrap; gap: 8px; }
-.pruefen .abgabe-fuss .knoepfe button[value=abgabe] { order: -1; }
+.pruefen .abgabe-fuss .knoepfe button[value=verbessern] { order: -1; }
 .pruefen li.szene .meldung { margin: 0 0 8px; color: var(--gut); font-weight: 600; }
 .pruefen .abgabe-fuss .gesperrt { flex: 1 1 100%; max-width: none; margin: 0; }
 .pruefen .abgabe-fuss > p.meta { flex: 1 1 100%; margin: 0; font-size: .8rem; }
