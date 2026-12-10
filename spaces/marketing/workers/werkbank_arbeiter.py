@@ -17,6 +17,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -52,10 +53,22 @@ SATZ_BUDGET = "Das Tagesbudget für Modell-Aufrufe ist aufgebraucht – morgen g
 STALE_CLIP = "keinen Clip an"          # Teil der 409-Meldung der API, wenn die Variante/der Stand nicht mehr passt
 SATZ_GLIEDERUNG = "Die Gliederung ließ sich nicht schreiben."
 GRUND_GLIEDERUNG = "Die Gliederung ließ sich nicht schreiben – bitte Wunsch ergänzen."
+SATZ_DECKEL = ("Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter geht es mit „Verbessern“ oder "
+               "„Ganz neu ab Gliederung“.")
 
 
 class BudgetErschoepft(Exception):
     """Die Shim hat den Aufruf wegen der Tagesgrenze des Agenten abgelehnt (HTTP 429, type budget)."""
+
+
+class GrenzeErreicht(Exception):
+    """Das Werk hat in dieser Fassung alle Modell-Aufrufe verbraucht (Deckel je Fassung, 112)."""
+
+
+def aufruf_grenze(szenen: int) -> int:
+    """Hoechstzahl der Modell-Aufrufe je Werk und Fassung: je Block bis zu drei (Frage, Nachfrage, Reserve), zwei
+    fuer die Gliederung und je Szene einer, weil Wunsch-Szenen einzeln gefragt werden."""
+    return math.ceil(szenen / BLOCK) * 3 + 2 + szenen
 
 
 def _budget_typ(e: urllib.error.HTTPError) -> bool:
@@ -108,14 +121,29 @@ class _Lauf:
         self.fertigstellen, self.warte, self.marke, self.ordner = fertigstellen, warte, marke, ordner
         self.brief, self.jetzt, self.heute = brief, jetzt, heute
         self.gedaechtnis = _gedaechtnis(api)
-        self.hf_stellen: set[int] = set()         # je Werk in _texte gesetzt
         self.budget = jetzt() < self.gedaechtnis.get("budget_bis", 0.0)
+        self.zaehler: dict[str, int] = {}           # Modell-Aufrufe je Werk in diesem Takt (fuer den Deckel)
 
     def gezaehlt(self, aid: str) -> None:
+        self.zaehler[aid] = self.zaehler.get(aid, 0) + 1
         try:
             self.api.aufruf(aid)
         except Exception as e:  # noqa: BLE001 - die Antwort ist da, das Zaehlen darf sie nicht kosten
             LOG.warning("Aufruf zaehlen scheiterte: %s", type(e).__name__)
+
+    def gezaehlt_fuer(self, aid: str) -> int:
+        """Modell-Aufrufe fuer dieses Werk in diesem Takt (das `aufrufe` aus arbeit() kennt sie noch nicht)."""
+        return self.zaehler.get(aid, 0)
+
+    def selbst(self, aid: str) -> int:
+        """Alle lebenden Vorschlaege des Werks selbst entscheiden (passt, Weg selbst). Ein Fehler kostet den Takt
+        nie: 404/409 (Werk weg oder anderer Stand) still, alles andere mit Typname im Log; Rueckgabe dann 0."""
+        try:
+            return int(self.api.selbst(aid) or 0)
+        except Exception as e:  # noqa: BLE001
+            if not (isinstance(e, ApiFehler) and e.code in (404, 409)):
+                LOG.warning("Selbst entscheiden scheiterte: %s", type(e).__name__)
+            return 0
 
     def lease(self, aid: str) -> bool:
         """Lease erneuern; False = der Auftrag ist nicht (mehr) in Arbeit (oder die Antwort ging verloren)."""
@@ -200,7 +228,7 @@ def _gedaechtnis(api) -> dict:
     g = getattr(api, "_werkbank_gedaechtnis", None)
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
-             "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set()}
+             "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set()}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -231,11 +259,41 @@ def _budget_melden(c: _Lauf, werk: dict) -> None:
     c.gedaechtnis["budget_gemeldet"].add((aid, tag))
 
 
-def _fragen_lesen(c: _Lauf, aid: str, system: str, nachricht: str, lesen):
+def _szenen_zahl(werk: dict) -> int:
+    """Szenenzahl fuer den Deckel: vor der Gliederung (und ohne Szenen) die hoechste erlaubte."""
+    szenen = werk.get("szenen") or []
+    if werk.get("gliederung_stand") == "geplant" or not szenen:
+        return video_texte.SZENEN_MAX
+    return len(szenen)
+
+
+def _deckel_pruefen(c: _Lauf, werk: dict) -> None:
+    """Vor jedem Modellaufruf: Aufrufe dieser Fassung (persistent `aufrufe - aufrufe_basis`, dazu die dieses Takts)
+    an der Grenze -> GrenzeErreicht. Erst "Verbessern" oder "Ganz neu" setzt aufrufe_basis neu."""
+    aid = str(werk["auftrag"])
+    verbraucht = int(werk.get("aufrufe") or 0) - int(werk.get("aufrufe_basis") or 0) + c.gezaehlt_fuer(aid)
+    if verbraucht >= aufruf_grenze(_szenen_zahl(werk)):
+        raise GrenzeErreicht
+
+
+def _deckel_melden(c: _Lauf, werk: dict) -> None:
+    """Einmal je Werk, Fassung und Basis den Hinweis an den Betreiber (der Server haelt ihn ueber Neustarts)."""
+    aid = str(werk["auftrag"])
+    schluessel = f"deckel_f{int(werk.get('gliederung_fassung') or 0)}_b{int(werk.get('aufrufe_basis') or 0)}"
+    if (aid, schluessel) in c.gedaechtnis["deckel_gemeldet"]:
+        return
+    c.hinweis(aid, schluessel, SATZ_DECKEL)
+    c.gedaechtnis["deckel_gemeldet"].add((aid, schluessel))
+
+
+def _fragen_lesen(c: _Lauf, werk: dict, system: str, nachricht: str, lesen):
     """Claude fragen und lesen. `lesen(antwort) -> (ergebnis | None, [Fehlersaetze])`. Unbrauchbar: einmal neu fragen
-    mit den Fehlersaetzen (vorher Lease erneuern). Jeder Aufruf wird gezaehlt. Rueckgabe (ergebnis, letzte Fehler)."""
+    mit den Fehlersaetzen (vorher Lease erneuern). Jeder Aufruf wird gezaehlt und vorher gegen den Deckel geprueft.
+    Rueckgabe (ergebnis, letzte Fehler)."""
+    aid = str(werk["auftrag"])
     fehler: list[str] = []
     for versuch in range(2):
+        _deckel_pruefen(c, werk)
         if versuch:
             c.warte(NOCH_EINMAL_PAUSE_S)
             c.lease(aid)
@@ -315,6 +373,7 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
     if c.budget:
         _budget_melden(c, werk)
         return "budget"
+    _deckel_pruefen(c, werk)              # schon vor Kontext und Lease: am Deckel kostet ein Takt nichts
     c.lease(aid)
     try:
         auftrag = video_texte.auftragstext(eingabe)
@@ -325,7 +384,7 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
         geholt = {d.name for d in ktx.dokumente}
         konzept = video_texte.konzepttext(eingabe)
         belegtexte = [auftrag, *([konzept] if konzept else []), *(d.text for d in ktx.dokumente)]   # M11: Zahlen in Titel, Hook, Stufennamen
-        gliederung, _ = _fragen_lesen(c, aid, system, nachricht,
+        gliederung, _ = _fragen_lesen(c, werk, system, nachricht,
                                       lambda a: video_texte.gliederung_lesen(a, geholt, belegtexte, bool(konzept)))
     except BudgetErschoepft:
         _budget_getroffen(c, werk)
@@ -354,6 +413,7 @@ def _gliederung_speichern(c: _Lauf, werk: dict, gliederung: dict) -> str | None:
             c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, GRUND_GLIEDERUNG, wunsch), schluessel)
             return "fehler"
         raise
+    c.selbst(aid)                         # Selbstlauf (112): der Vorschlag wird sofort entschieden
     return "gliederung"
 
 
@@ -393,6 +453,7 @@ def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: 
         nachricht += ("\n\n# Deine letzte Antwort war bei diesen Szenen nicht brauchbar\n" + zeilen_text
                       + "\nSchreibe genau diese Szenen vollständig neu und behebe die Fehler.")
     aid = str(werk["auftrag"])
+    _deckel_pruefen(c, werk)
     antwort = c.fragen(system, nachricht)
     c.gezaehlt(aid)
     gelesen = video_texte.szenen_lesen(antwort) or []
@@ -410,26 +471,17 @@ def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str =
             + video_texte.szene_pruefen(szene, auftrag, ktx, konzept))
 
 
-def hf_stellen(szenen: list[dict]) -> set[int]:
-    """Nummern der Szenen, IN die ein Higgsfield-Uebergang fuehren soll. Nur mit WERKBANK_HF_UEBERGAENGE=stufen:
-    dann die erste Szene jeder Stufe ausser der allerersten (die Datenbank laesst hoechstens 6 Stellen je Video
-    zu). Ohne die Einstellung leer - dann bleibt alles, wie es das Modell geschrieben hat."""
-    if os.environ.get("WERKBANK_HF_UEBERGAENGE", "").strip().lower() != "stufen":
-        return set()
-    reihe = sorted((s for s in szenen if isinstance(s, dict) and isinstance(s.get("nr"), int)), key=lambda s: s["nr"])
-    return {s["nr"] for vor, s in zip(reihe, reihe[1:]) if s.get("stufe") and s.get("stufe") != vor.get("stufe")}
-
-
-def _abgeben(c: _Lauf, zeile: dict, szene: dict) -> bool | list[str]:
+def _abgeben(c: _Lauf, aid: str, zeile: dict, szene: dict) -> bool | list[str]:
     """Eine bestandene Szene an ihr Tor geben. True = angenommen; False = die API nahm sie nicht (Stand hat sich
     geaendert). Eine Liste = 422: die API nimmt diese Form nie an. Das zaehlt wie eine durchgefallene Pruefung
-    (Nachfrage, dann Aufgabe mit sichtbarem Grund) - sonst wuerde die Szene jeden Lauf neu erfragt (N4)."""
+    (Nachfrage, dann Aufgabe mit sichtbarem Grund) - sonst wuerde die Szene jeden Lauf neu erfragt (N4).
+    Higgsfield ist fest aus (112): ein Uebergang higgsfield geht als blende hinaus."""
     sid = str(zeile["id"])
     try:
         if zeile.get("rueckgabe_von") == "clip" and szene.get("aendert_text") is False:
             c.api.szene_bild(sid, szene["bildart"], szene["bild"], _belegquellen(szene), _belege(szene))
         else:
-            uebergang = "higgsfield" if zeile.get("nr") in c.hf_stellen else szene["uebergang"]
+            uebergang = "blende" if szene["uebergang"] == "higgsfield" else szene["uebergang"]
             c.api.szene_text(sid, {"sprechtext": szene["sprechtext"], "bildart": szene["bildart"], "bild": szene["bild"],
                                    "uebergang": uebergang, "quellen": _belegquellen(szene),
                                    "belege": _belege(szene)})
@@ -438,12 +490,13 @@ def _abgeben(c: _Lauf, zeile: dict, szene: dict) -> bool | list[str]:
         if e.code == 422:
             return [f"{ABGELEHNT} {str(e.grund or '')[:200]}".rstrip()]
         return False
+    c.selbst(aid)                         # Selbstlauf (112): der Vorschlag wird sofort entschieden
     return True
 
 
-def _abgeben_oder_durchfallen(c: _Lauf, zeile: dict, szene: dict, durchgefallen: list) -> int:
+def _abgeben_oder_durchfallen(c: _Lauf, aid: str, zeile: dict, szene: dict, durchgefallen: list) -> int:
     """1, wenn die Szene am Tor ist; ein 422 kommt mit seinem Satz zu den Durchfallern."""
-    r = _abgeben(c, zeile, szene)
+    r = _abgeben(c, aid, zeile, szene)
     if isinstance(r, list):
         durchgefallen.append((zeile, r))
         return 0
@@ -507,8 +560,8 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
     if c.budget:
         _budget_melden(c, werk)
         return "budget"
+    _deckel_pruefen(c, werk)              # schon vor Kontext und Lease: am Deckel kostet ein Takt nichts
     c.lease(aid)
-    c.hf_stellen = hf_stellen(werk.get("szenen") or [])
     auftrag = video_texte.auftragstext(werk.get("eingabe") or {})
     konzept = video_texte.konzepttext(werk.get("eingabe") or {})
     ziel = video_texte.ziel_woerter(werk.get("eingabe") or {}, len(werk.get("szenen") or []))   # None ohne minuten
@@ -536,7 +589,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
                     if nr in bestanden:
                         ersatz[str(zeile["id"])] = bestanden[nr]
                     durchgefallen.append((zeile, fehler_je[nr]))
-                elif _abgeben_oder_durchfallen(c, zeile, bestanden[nr], durchgefallen):
+                elif _abgeben_oder_durchfallen(c, aid, zeile, bestanden[nr], durchgefallen):
                     abgegeben += 1
                     folgen[nr] = video_texte.vorlagen_folge(bestanden[nr])
         endgueltig: list[tuple[dict, list[str]]] = []
@@ -550,13 +603,13 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
                 fehler = _bewerten(zeile, szene, auftrag, ktx, konzept)
                 versuch: list[tuple[dict, list[str]]] = []
                 if not fehler:
-                    abgegeben += _abgeben_oder_durchfallen(c, zeile, szene, versuch)
+                    abgegeben += _abgeben_oder_durchfallen(c, aid, zeile, szene, versuch)
                 else:
                     versuch.append((zeile, fehler))
                 erste = ersatz.get(str(zeile["id"]))
                 if versuch and erste is not None:          # Nachfrage fehlt, faellt durch oder 422: erste Antwort
                     versuch = []
-                    abgegeben += _abgeben_oder_durchfallen(c, zeile, erste, versuch)
+                    abgegeben += _abgeben_oder_durchfallen(c, aid, zeile, erste, versuch)
                 endgueltig += versuch
     except BudgetErschoepft:
         _budget_getroffen(c, werk)
@@ -704,6 +757,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         phase = "melden"
         engine = "chatterbox" if gesprochen.rueckfall else str(gesprochen.engine)
         c.api.szene_clip(sid, variante, name, round(float(dauer), 2), stimme, engine)
+        c.selbst(aid)                     # Selbstlauf (112): der Clip-Vorschlag wird sofort entschieden
     except ApiFehler as e:
         if phase == "melden" and e.code == 409 and STALE_CLIP in e.grund:
             # die Szene nimmt keinen Clip mehr an (neue Variante, anderer Stand): der Clip wird nicht mehr gebraucht
@@ -731,9 +785,12 @@ def _szene_scheitert(c: _Lauf, sid: str, phase: str, e: Exception) -> str:
 # --- ein Werk, ein Durchlauf -------------------------------------------------------------------------
 
 def _schritt(werk: dict, schritt, c: _Lauf) -> str | None:
-    """Einen Teilschritt fuer sich absichern: ein Fehler hier laesst die naechsten Teilschritte laufen."""
+    """Einen Teilschritt fuer sich absichern: ein Fehler hier laesst die naechsten Teilschritte laufen. Nur der
+    Deckel (GrenzeErreicht) geht durch: ein_durchlauf haelt damit die Modell-Schritte dieses Werks an."""
     try:
         return schritt(c, werk)
+    except GrenzeErreicht:
+        raise
     except Exception as e:  # noqa: BLE001 - Typname genuegt; Texte koennen Prompts enthalten
         LOG.warning("%s scheiterte: %s", schritt.__name__.strip("_"), type(e).__name__)
         return "fehler"
@@ -772,13 +829,17 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
 def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen=szene_sprechen, rendern=szene_rendern,
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
                   brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None) -> str:
-    """Neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung, Szenentexte, hoechstens eine Szene
-    erzeugen, fertigstellen. Rueckgabe: das letzte Ergebnis - leer, gliederung, texte, clip, video, wartet, budget
-    oder fehler (budget gewinnt, wenn die Tagesgrenze im Durchlauf getroffen wurde)."""
+    """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
+    Szenentexte, hoechstens eine Szene erzeugen, fertigstellen. Rueckgabe: das letzte Ergebnis - leer, gliederung,
+    texte, clip, video, wartet, deckel, budget oder fehler (budget gewinnt, wenn die Tagesgrenze im Durchlauf
+    getroffen wurde). Am Deckel haelt nur das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
               stimme_bereit)
     _meldungen_nachholen(c)          # N1: vor dem Lesen, damit arbeit() den gemeldeten Grund schon zeigt
     werke = api.arbeit()
+    # Selbstlauf (112): Vorschlaege, die ein Absturz offen liess, vor dem ersten Modellaufruf entscheiden
+    if sum(c.selbst(str(werk["auftrag"])) for werk in werke) > 0:
+        werke = api.arbeit()
     for werk in werke:       # erst alle Leases, dann naechster: ein abgelaufener Auftrag wuerde sonst neu vergeben
         if (werk.get("gliederung_stand") == "geplant" and not werk.get("gliederung")
                 and not _gliederung_geparkt(c, werk)):                                  # in_arbeit = vor der ersten Gliederung
@@ -792,8 +853,15 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
         werke = api.arbeit()
     ergebnis = "wartet" if werke else "leer"
     for werk in werke:
+        gedeckelt = False
         for schritt in (_gliederung, _texte, _erzeugen, _fertig):
-            r = _schritt(werk, schritt, c)
+            if gedeckelt and schritt in (_gliederung, _texte):
+                continue
+            try:
+                r = _schritt(werk, schritt, c)
+            except GrenzeErreicht:
+                _deckel_melden(c, werk)
+                gedeckelt, r = True, "deckel"
             if r:
                 ergebnis = r
     return "budget" if c.budget else ergebnis
