@@ -75,8 +75,8 @@ Wo was läuft:
 - vibemind-os: `cc/werkbank-selbstlauf` nach `master`.
 - sales-claw: `cc/werkbank-selbstlauf` nach `feat/stufe-1-fundament`. Danach den Pin `spaces/sales-claw` in
   vibemind-os auf diesen Stand setzen.
-- App: `cc/werkbank-selbstlauf` nach `main`. Danach den Pin `voice` in vibemind-os und im äußeren Repo setzen.
-  Auch den Pin `vibemind-os` im äußeren Repo nachziehen.
+- App: `cc/werkbank-selbstlauf` nach `main`. Danach den Pin `voice` in vibemind-os setzen.
+- Im äußeren Repo den Pin `vibemind-os` nachziehen. Einen Pin `voice` hat das äußere Repo nicht.
 - Beim Zusammenführen: `test_kein_video_py_server_py` in `spaces/marketing/tests/test_migration_112.py` vergleicht
   gegen `ebef1a99`. Wenn die Änderungen von `cc-messbarkeit` an `api/video.py` und `api/server.py` im selben Stand
   sind, wird er rot. Dann die Basis im Test anpassen oder den Test streichen. Er bewacht nur diesen Zweig.
@@ -117,7 +117,7 @@ Wo was läuft:
 - Danach (eigenes Ja) pushen, nur auf `origin`, in dieser Reihenfolge: erst die Teil-Repos, dann wer sie pinnt.
   1. sales-claw `feat/stufe-1-fundament` und App `main` (VibeMind-VoiceDialog).
   2. vibemind-os `master`, darin die Pins `spaces/sales-claw` und `voice`.
-  3. Zuletzt das äußere Repo mit den Pins `vibemind-os` und `voice`.
+  3. Zuletzt das äußere Repo mit dem Pin `vibemind-os`.
   So zeigt nie ein Pin auf einen Stand, den GitHub noch nicht hat.
 - **Rückweg:** Die gesicherten vier Fassungen wieder einspielen. Die neuen Spalten und Funktionen bleiben und
   stören den alten Code nicht. Werke, die schon im neuen Ablauf ein Rohvideo haben, stehen dann auf `werkbank`.
@@ -147,7 +147,11 @@ Wo was läuft:
 `vorbereitet` und die neue `angelegt`. Der alte Dienst versteht `angelegt` nicht. Er sagt dann „unerwartet“,
 obwohl der Auftrag schon angelegt ist.
 - `~/rowboat-headless/auftraege/` ist eine Kopie. Zuerst am PC `spaces/rowboat` in `ClaudeWork/vibemind-betrieb`
-  auf den neuen master-Stand bringen (vorher `git status`, nur diesen Ordner). Dann aus diesem Checkout übertragen:
+  auf den neuen master-Stand bringen, wie bei Marketing. Vorher `git status` und
+  `git diff --stat HEAD <neuer Stand> -- spaces/rowboat` lesen. Enthält der Unterschied unter
+  `spaces/rowboat/deploy/headless/auftraege/` mehr als die Änderungen dieses Zweigs, liegt dort fremde, noch nicht
+  ausgelieferte Arbeit. Dann nicht übertragen, sondern erst mit deren Besitzer klären. Dann aus diesem Checkout
+  übertragen:
   `pwsh -File spaces/rowboat/deploy/headless/bauen.ps1 -NurAuftraege`. Das kopiert nur den Dienst, `compose.yml`,
   `.dockerignore` und `mcp-eintrag.json` auf die VM und baut nichts mit npm. Die Rowboat-App selbst wird hier
   nicht gebaut (das kommt in Schritt 7).
@@ -207,13 +211,17 @@ laufen. Darum nur namentlich, und nur, was vorher lief:
   Das Abbild nutzen `sales-mcp`, `sales-dispatch`, `sales-inbox`, `sales-mail`, `sales-telegram`,
   `sales-linkedin`, `sales-kanaele`, `sales-kalender`, `sales-termine`, `sales-post`, `sales-post-mcp`,
   `freigabe-bote`, `auftrag-bote` und `auftrag-abholer`. Befehl mit den Dienstnamen (nicht den Containernamen):
-  `$C up -d --no-deps --no-build <die laufenden Dienste aus dieser Liste>`. Für `sales-post-mcp` gehört
-  `--profile besitzer` dazu.
+  `$C up -d --no-deps --no-build <die laufenden Dienste aus dieser Liste>`. Ist `sales-post-mcp` dabei, steht das
+  Profil vor `up`: `$C --profile besitzer up -d --no-deps --no-build sales-post-mcp …`.
 - `auftrag-bote` und `freigabe-bote` gehören dazu. Der Auftrag-Bote macht aus dem Video die Kanal-Entwürfe und holt
   offene Übergaben nach. Lief er vorher nicht, ist sein erster Start eine eigene Entscheidung (eigenes Ja).
 - `sales-ui` nur über `bash deploy/sales-ui-neu.sh`. Sonst verliert sie das Netz zum Portal-Fenster.
 - **Danach das Gateway neu starten:** Ein Neustart von `sales-mcp` trennt still die MCP-Verbindung des Gateways
   (`update.sh`, Flag `GATEWAY_NEU`). Lief `sales-claw`, dann `docker restart sales-claw` und etwa 30 Sekunden warten.
+- **Und das Gateway des Besitzer-Chats (eigenes Ja):** `sales-besitzer-claw` hält MCP-Verbindungen zu `sales-mcp`
+  und `sales-post-mcp` (`deploy/post-besitzer-anbinden.sh`). Lief es, dann nach dem Neuerstellen der beiden
+  `docker restart sales-besitzer-claw`, etwa 30 Sekunden warten, danach `sudo -n /usr/local/sbin/sperren-pruefen`
+  (wie im Sales-Runbook). Läuft es, prüft `smoke.sh` die WhatsApp-Sitzung dort statt bei `sales-claw`.
 - Erst dann prüfen: `bash deploy/smoke.sh`, Herzschlag des Auftrag-Boten grün,
   `sudo -n /usr/local/sbin/sperren-pruefen` grün.
 - Statt dieser Handgriffe ginge auch `bash deploy/update.sh` (holt den Stand, baut, startet nur, was lief, startet
@@ -222,8 +230,9 @@ laufen. Darum nur namentlich, und nur, was vorher lief:
   und wartet bis zu 4 Minuten auf die WhatsApp-Sitzung. Darum hier die Handgriffe.
 - **Rückweg:** `docker tag sales-claw-sales-mcp:vor-selbstlauf sales-claw-sales-mcp:local`, in `~/sales-claw`
   auf den notierten alten Stand zurück (auf dem Zweig bleiben, kein Force-Push), dieselben Dienste
-  mit `$C up -d --no-deps --no-build …` und `sales-ui-neu.sh` neu erstellen, dann wieder `docker restart sales-claw`,
-  30 Sekunden warten und `deploy/smoke.sh`. Aufträge, die der Bote schon angelegt hat, bleiben echt.
+  mit `$C up -d --no-deps --no-build …` (mit `--profile besitzer` für `sales-post-mcp`) und `sales-ui-neu.sh` neu
+  erstellen, dann wieder `docker restart sales-claw` und, wenn es lief, `docker restart sales-besitzer-claw` (eigenes
+  Ja), 30 Sekunden warten und `deploy/smoke.sh`. Aufträge, die der Bote schon angelegt hat, bleiben echt.
 
 **3f Weitere Läden.** `update.sh` behandelt jede Datei `deploy/laeden/*.env` (außer `beispiel.env`) als eigenen
 Laden. Auf der VM nachsehen: `ls ~/sales-claw/deploy/laeden/`. Im Repo liegt nur `beispiel.env`.
