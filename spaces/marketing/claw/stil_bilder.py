@@ -2,7 +2,8 @@
 
 `bilder_aus` holt die Bilder einer Unterlage (Folien, Dokument, PDF, Bilddatei), `auswahl` waehlt die
 groessten zum Beschreiben, `folien_aufbau` fasst die Lage der Platzhalter je Folie als kurzen Text.
-Es gelten die Grenzen aus `unterlagen` (Byte-Budget je Archiv, hoechstens _MAX_SEITEN Folien/Seiten).
+Es gelten die Grenzen aus `unterlagen` (Byte-Budget je Archiv, hoechstens _MAX_SEITEN Folien/Seiten); dekodiert
+werden je Unterlage hoechstens KANDIDATEN_MAX Bilder, nur in den Formaten, die genommen werden (_BILD_FORMATE).
 Keine Funktion wirft; Unlesbares wird zum Hinweis (`bilder_aus`) oder zu "" (`folien_aufbau`).
 pypdfium2 gibt es nur am PC: fehlt es, liefern PDFs einen Hinweis statt Bilder.
 """
@@ -23,12 +24,16 @@ from spaces.marketing.claw.unterlagen import (_BEZIEHUNG, _FOLIE, _MAX_DOCUMENT_
 
 MIN_KANTE = 300
 BESCHREIBEN_MAX = 18
+KANDIDATEN_MAX = 60         # je Unterlage hoechstens so viele Bilder dekodiert (die ersten in Lesereihenfolge)
 # Groesser wird kein Bild entpackt (rund 8000 x 5000), damit ein einzelnes Bild den Speicher nicht sprengt.
 _MAX_PIXEL = 40_000_000
 _IN_ARCHIVEN = {"png", "jpg", "jpeg", "jpe", "jfif", "bmp", "tif", "tiff"}   # emf, wmf, svg, gif u. a. nicht
 _BILDDATEIEN = {".png", ".jpg", ".jpeg"}
 _ALS_JPG = {"JPEG", "MPO"}
 _ALS_PNG = {"PNG", "BMP", "TIFF"}
+# Image.open nur mit diesen Decodern (_ALS_JPG | _ALS_PNG). MPO hat keinen eigenen Eintrag: Pillow oeffnet es ueber
+# den JPEG-Decoder (Format danach "MPO"); ein "MPO" hier wirft KeyError.
+_BILD_FORMATE = ("JPEG", "PNG", "BMP", "TIFF")
 _PNG_MODI = {"1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"}
 _TYP = re.compile(r"\bType\s*=\s*[\"']([^\"']*)[\"']")
 _EXTERN = re.compile(r"\bTargetMode\s*=\s*[\"']External[\"']")
@@ -73,12 +78,22 @@ class _Leser(_ZipLeser):
 
 
 class _Sammlung:
-    """Bilder eines Aufrufs: doppelte Kennung einmal, alle zusammen hoechstens _MAX_ENTPACKT Bytes."""
+    """Bilder eines Aufrufs: doppelte Kennung einmal, alle zusammen hoechstens _MAX_ENTPACKT Bytes. `kandidat`
+    zaehlt die Bilder, die dekodiert werden sollen: ab KANDIDATEN_MAX sagt es nein und merkt sich das."""
 
     def __init__(self):
         self.bilder: list[Bild] = []
         self._kennungen: set[str] = set()
         self._bytes = 0
+        self._kandidaten = 0
+        self.gekappt = False
+
+    def kandidat(self) -> bool:
+        if self._kandidaten >= KANDIDATEN_MAX:
+            self.gekappt = True
+            return False
+        self._kandidaten += 1
+        return True
 
     def dazu(self, bild: Bild | None) -> None:
         if bild is None or bild.kennung in self._kennungen:
@@ -110,7 +125,7 @@ def _bild(roh: bytes, herkunft: str) -> Bild | None:
     """Bild aus Dateibytes; None wenn Format oder Groesse nicht passen. Wirft, wenn die Bytes kein Bild sind."""
     from PIL import Image
 
-    with Image.open(io.BytesIO(roh)) as bild:
+    with Image.open(io.BytesIO(roh), formats=_BILD_FORMATE) as bild:
         art, (breite, hoehe) = bild.format, bild.size
         if (art not in _ALS_JPG and art not in _ALS_PNG) or not _passt(breite, hoehe):
             return None
@@ -163,6 +178,8 @@ def _aus_archiv(leser: _Leser, sammlung: _Sammlung, ordner: str, herkunft: dict[
     medien = [n for n in leser.infos if n.startswith(ordner) and _endung(n) in _IN_ARCHIVEN]
     folge = {h: i for i, h in enumerate(dict.fromkeys(herkunft.values()))}
     for name in sorted(medien, key=lambda n: (folge.get(herkunft.get(n, sonst), len(folge)), n)):
+        if not sammlung.kandidat():
+            break
         roh = leser.roh(name)
         try:
             bild = _bild(roh, herkunft.get(name, sonst)) if roh else None
@@ -209,6 +226,8 @@ def _pdf(roh: bytes, sammlung: _Sammlung) -> None:
                             breite, hoehe = objekt.get_px_size()
                             if not _passt(breite, hoehe):
                                 continue
+                            if not sammlung.kandidat():
+                                return
                             pil = objekt.get_bitmap(render=False).to_pil()
                             sammlung.dazu(_neu(_png(pil), "png", pil.width, pil.height, f"Seite {i + 1}"))
                         except _BudgetAus:
@@ -244,6 +263,8 @@ def bilder_aus(name: str, roh: bytes) -> tuple[list[Bild], list[str]]:
         hinweise.append(f"{name}: Bilder aus PDF nicht verfügbar (pypdfium2 fehlt)")
     except Exception:  # kaputt, verschluesselt, kein Archiv, kein Bild
         hinweise.append(f"{name}: Bilder nicht lesbar")
+    if sammlung.gekappt:
+        hinweise.append(f"{name}: nur die ersten {KANDIDATEN_MAX} Bilder gelesen")
     return sammlung.bilder, hinweise
 
 

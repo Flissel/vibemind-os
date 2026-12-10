@@ -201,6 +201,58 @@ def test_grenze_des_archivs_gilt(monkeypatch):
     assert len(hinweise) == 1 and "angebot.docx" in hinweise[0]
 
 
+def _gezaehlt(monkeypatch) -> list[dict]:
+    """Zeichnet die Schluesselwoerter jedes Image.open waehrend des Tests auf (ohne es zu aendern)."""
+    aufrufe, original = [], Image.open
+
+    def open_(*a, **kw):
+        aufrufe.append(kw)
+        return original(*a, **kw)
+    monkeypatch.setattr(Image, "open", open_)
+    return aufrufe
+
+
+def test_hoechstens_kandidaten_max_bilder_je_unterlage(monkeypatch):
+    """Vor der Auswahl wird nicht jedes Bild dekodiert: je Unterlage hoechstens KANDIDATEN_MAX Kandidaten (die
+    ersten in Lesereihenfolge), der Rest wird ein Hinweis."""
+    assert stil_bilder.KANDIDATEN_MAX == 60
+    monkeypatch.setattr(stil_bilder, "KANDIDATEN_MAX", 3)
+    pngs = [_bild(400, 400, farbe=(i, i, i)) for i in range(1, 6)]
+    roh = _zip({f"word/media/image{i}.png": png for i, png in enumerate(pngs, 1)})
+    aufrufe = _gezaehlt(monkeypatch)
+    bilder, hinweise = bilder_aus("angebot.docx", roh)
+    assert [b.roh for b in bilder] == pngs[:3]
+    assert len(aufrufe) == 3
+    assert hinweise == ["angebot.docx: nur die ersten 3 Bilder gelesen"]
+    monkeypatch.setattr(stil_bilder, "KANDIDATEN_MAX", 5)
+    bilder, hinweise = bilder_aus("angebot.docx", roh)
+    assert len(bilder) == 5 and hinweise == []                    # genau KANDIDATEN_MAX: kein Hinweis
+
+
+def test_pdf_hoechstens_kandidaten_max_bilder(monkeypatch):
+    pytest.importorskip("pypdfium2")
+    monkeypatch.setattr(stil_bilder, "KANDIDATEN_MAX", 1)
+    seiten = [Image.new("RGB", (400, 320), (10, 90, 160)), Image.new("RGB", (360, 500), (200, 60, 30))]
+    puffer = io.BytesIO()
+    seiten[0].save(puffer, "PDF", save_all=True, append_images=seiten[1:])
+    bilder, hinweise = bilder_aus("broschuere.pdf", puffer.getvalue())
+    assert [b.herkunft for b in bilder] == ["Seite 1"]
+    assert hinweise == ["broschuere.pdf: nur die ersten 1 Bilder gelesen"]
+
+
+def test_bilder_nur_mit_erlaubten_formaten_geoeffnet(monkeypatch):
+    """Image.open nur mit formats= (keine fremden Decoder fuer fremde Bytes): dieselben Formate, die genommen
+    werden. MPO laeuft ueber den JPEG-Decoder und bleibt lesbar."""
+    assert set(stil_bilder._BILD_FORMATE) == (stil_bilder._ALS_JPG | stil_bilder._ALS_PNG) - {"MPO"}
+    aufrufe = _gezaehlt(monkeypatch)
+    roh = _zip({"word/media/image1.png": _bild(400, 400), "word/media/image2.png": _bild(500, 500, "GIF")})
+    bilder, _ = bilder_aus("angebot.docx", roh)
+    assert len(bilder) == 1
+    bilder, _ = bilder_aus("handyfoto.jpg", _mpo(640, 480))
+    assert [b.endung for b in bilder] == ["jpg"]
+    assert aufrufe and all(kw.get("formats") == stil_bilder._BILD_FORMATE for kw in aufrufe)
+
+
 def test_auswahl_groesste_zuerst():
     def b(name, breite, hoehe):
         return Bild(kennung=name, endung="png", roh=b"", breite=breite, hoehe=hoehe, herkunft="Datei")
