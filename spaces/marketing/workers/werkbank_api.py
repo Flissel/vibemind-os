@@ -109,6 +109,10 @@ class WerkbankApi:
     def aufruf(self, aid: str) -> int:
         return int(self._anfrage("POST", f"/{aid}/aufruf").get("aufrufe") or 0)
 
+    def selbst(self, aid: str) -> int:
+        """Selbstlauf (112): alle lebenden Vorschlaege des Werks selbst entscheiden; Rueckgabe: wie viele."""
+        return int(self._anfrage("POST", f"/{aid}/selbst").get("entschieden") or 0)
+
     def fertig(self, aid: str, teil: dict) -> bool:
         return bool(self._anfrage("POST", f"/{aid}/fertig", teil).get("ok"))
 
