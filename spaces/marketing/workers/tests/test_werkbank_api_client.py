@@ -171,3 +171,16 @@ def test_holen_http_fehler_wird_api_fehler(tmp_path):
     with pytest.raises(ApiFehler) as e:
         api.holen(AID_A, "a.mp4", tmp_path / "a.mp4")
     assert e.value.code == 404 and list(tmp_path.iterdir()) == []
+
+
+def test_werkbank_api_selbst():
+    """Selbstlauf (112): POST auf /{aid}/selbst ohne Koerper, die Zahl der entschiedenen Vorschlaege kommt zurueck."""
+    api = UploadApi([lambda m, p, k: (200, {"entschieden": 3})])
+    assert api.selbst(AID_A) == 3
+    assert api.log == [("POST", f"/{AID_A}/selbst", None)]
+    api = UploadApi([lambda m, p, k: (200, {})])
+    assert api.selbst(AID_A) == 0
+    api = UploadApi([lambda m, p, k: (404, {"detail": "Unbekannter Auftrag"})])
+    with pytest.raises(ApiFehler) as e:
+        api.selbst(AID_A)
+    assert e.value.code == 404

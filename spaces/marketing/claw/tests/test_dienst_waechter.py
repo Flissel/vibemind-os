@@ -319,4 +319,4 @@ def test_higgsfield_arbeiter_steht_im_startskript_und_wird_nie_wegen_stille_been
     assert "Port = 8158" in hf and "workers.werkbank_hf" in hf
     assert len(re.findall(r"Port = (\d+)", skript)) == len(set(re.findall(r"Port = (\d+)", skript)))
     assert w.REGELN["marketing_werkbank_hf"] == w.Regel("/", False, True)
-    assert "WERKBANK_HF_UEBERGAENGE = ''" in skript          # aus, bis der Betreiber es einschaltet
+    assert "WERKBANK_HF_UEBERGAENGE" not in skript           # Selbstlauf 10.12.2026: Higgsfield ist fest aus

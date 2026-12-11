@@ -242,7 +242,6 @@ $Dienste = @(
         Args = @('-u', '-m', 'spaces.marketing.workers.werkbank_arbeiter')
         Cwd  = $OsRoot
         # WERKBANK_ROWBOAT_QUELLEN: Namen der Rowboat-Wissensquellen, die Videos nutzen duerfen (kommagetrennt, leer = keine)
-        # WERKBANK_HF_UEBERGAENGE: 'stufen' = an jeder Stufen-Grenze einen Higgsfield-Uebergang vorsehen (leer = keine)
         # WERKBANK_ERKLAER: '1' = jede Szene im Rahmen des Erklaervideos (Kopfzeile, Stufe, Figur mit Mund im Takt)
         # WERKBANK_FIGUR: Figur im Kreis (Ordner video_werkbank\figuren\<name>), Vorgabe tux
         # WERKBANK_CODE_WURZELN: Code-Ordner fuer Code-Folien, 'name=C:\pfad;name2=D:\pfad' (leer = keine Code-Folien)
@@ -251,7 +250,6 @@ $Dienste = @(
         # WERKBANK_STIMME = '' stellt auf den Sprech-Dienst zurueck. Schluessel: ELEVENLABS_API_KEY in Vibemind_V1\.env.
         # Stimme "standard" = Daniel. Tonformat MP3, weil pcm_44100 erst ab dem Pro-Tarif geliefert wird.
         Env  = @{ TON_STIMMEN_ORDNER = 'E:\marketing-stimmen'; WERKBANK_ROWBOAT_QUELLEN = ''; WERKBANK_ERKLAER = '1';
-                  WERKBANK_HF_UEBERGAENGE = ''
                   WERKBANK_STIMME = 'elevenlabs'; ELEVENLABS_FORMAT = 'mp3_44100_192'
                   TON_ELEVENLABS_STIMMEN = '{"standard": "onwK4e9ZLuTAKqWW03F9"}'
                   WERKBANK_FIGUR = 'tux'

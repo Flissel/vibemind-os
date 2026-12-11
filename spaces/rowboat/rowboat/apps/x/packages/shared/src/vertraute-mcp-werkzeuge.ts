@@ -15,15 +15,18 @@ export type VertrauterMcpAufruf = { serverName: string; toolName: string; url: s
  * Die Liste steht absichtlich im Code und wird aus keiner Datei gelesen, die der Agent schreiben kann
  * (`mcp.json`, Kanal-Einstellungen o. ä.): sonst könnte er sich selbst Rückfragen ersparen.
  *
- * Einziger Eintrag: die Übergabe eines Videokonzepts an die Video-Werkbank. `video_auftrag_aus_konzept`
- * BEREITET die Übergabe nur VOR; den verbindlichen Auftrag legt erst das Ja des Betreibers in Sales an
- * (eigene Oberfläche, eigene Anmeldung). Eine zweite Rückfrage in Rowboat schützt also nichts zusätzlich.
- * Das gilt auch für Läufe ohne Menschen (Hintergrund-Agenten): sie dürfen das Werkzeug jetzt rufen und
- * erzeugen damit höchstens eine Übergabe, die ohne das Ja in Sales folgenlos bleibt. Kanal-Läufe
- * (Telegram/WhatsApp) sperrt weiterhin der Kanal-Wächter: das Werkzeug steht nicht auf `readOnlyMcpTools`.
+ * Einziger Eintrag: die Übergabe eines Videokonzepts an die Video-Werkbank. Seit dem Selbstlauf (Werkbank-Spec
+ * 2026-12-10) legt `video_auftrag_aus_konzept` in Sales DIREKT einen echten Auftrag an, ohne Ja des Betreibers;
+ * die Werkbank in Marketing baut daraus ein erstes Video. Was den Aufruf begrenzt: Die Fähigkeit `konzept` lässt
+ * den Agenten nur auf ausdrücklichen Wunsch des Nutzers übergeben; Sales legt keinen zweiten Auftrag an, solange
+ * einer aus demselben Konzept läuft (Doppelschutz); je Laden gilt die Tagesgrenze für Aufträge. Läufe ohne
+ * Menschen (Hintergrund-Agenten) dürfen das Werkzeug ebenfalls rufen und legen damit einen echten Auftrag an,
+ * innerhalb derselben Grenzen. Kanal-Läufe (Telegram/WhatsApp) sperrt weiterhin der Kanal-Wächter: das Werkzeug
+ * steht nicht auf `readOnlyMcpTools`.
  *
- * Wer hier ein Werkzeug ergänzt, braucht dasselbe Argument: es darf für sich allein nichts Verbindliches
- * auslösen, das Ja muss anderswo von einem angemeldeten Menschen kommen.
+ * Wer hier ein Werkzeug ergänzt, muss dieselbe Abwägung treffen: Was löst ein Aufruf ohne Rückfrage für sich
+ * allein aus, und welche Grenzen außerhalb von Rowboat (Doppelschutz, Tageslimit, eigene Anmeldung) fangen
+ * einen ungewollten Aufruf ab?
  */
 const VERTRAUTE_MCP_WERKZEUGE: readonly VertrautesWerkzeug[] = Object.freeze([
   Object.freeze({

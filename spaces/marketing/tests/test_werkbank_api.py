@@ -23,6 +23,7 @@ KENNUNG = "wb-abcdefghij"
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 100
 KOPF_OK = {"mandant": "fin2gether", "stand": "in_arbeit", "werkbank": None}
 SZENE_OK = {"auftrag": AID, "nr": 1, "mandant": "fin2gether"}
+GESENDET_NEIN = [{"gesendet": False}]     # Antwort auf marketing._video_gesendet vor dem Schreiben (112)
 
 
 def gliederung(n: int) -> dict:
@@ -597,7 +598,8 @@ def test_pult_werk_mit_lebender_gliederung_nennt_kennung(db, c):
                     [{"w": {"auftrag": AID, "szenen": []}, "gliederung_kennung": KENNUNG}]]
     r = c.get(f"{PW}/{AID}?mandant=fin2gether", headers=P)
     assert r.status_code == 200 and r.json()["gliederung_kennung"] == KENNUNG
-    assert set(r.json()) == {"werk", "stand", "werkbank", "gliederung_kennung", "kennungen"}  # bisherige bleiben
+    assert set(r.json()) == {"werk", "stand", "werkbank", "gliederung_kennung", "kennungen",   # bisherige bleiben
+                             "gesendet", "kein_kanal"}
     sql = db.sql[1]
     assert "szene IS NULL" in sql and "tor = 'gliederung'" in sql and "'wartend', 'offen'" in sql
     assert f"v.auftrag = '{AID}'::uuid" in sql
@@ -659,13 +661,13 @@ def test_urteil_ungueltig_422(db, c):
 
 def test_nochmal_versuchen_und_oeffnen(db, c):
     body = {"mandant": "fin2gether", "von": "felix"}
-    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
+    db.antworten = [[KOPF_OK], [{"id": SID}], GESENDET_NEIN, [{"ok": True}]]
     assert c.post(f"{PW}/{AID}/szene/2/nochmal-versuchen", json=body, headers=P).json() == {"ok": True}
-    assert "video_szene_nochmal" in db.sql[2] and "nr = 2" in db.sql[1]
-    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
+    assert "video_szene_nochmal" in db.sql[3] and "nr = 2" in db.sql[1] and "_video_gesendet" in db.sql[2]
+    db.antworten = [[KOPF_OK], [{"id": SID}], GESENDET_NEIN, [{"ok": True}]]
     r = c.post(f"{PW}/{AID}/szene/2/oeffnen", json={**body, "wunsch": "anders"}, headers=P)
-    assert r.json() == {"ok": True} and "video_szene_oeffnen" in db.sql[5] and "anders" in db.sql[5]
-    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": False}]]
+    assert r.json() == {"ok": True} and "video_szene_oeffnen" in db.sql[7] and "anders" in db.sql[7]
+    db.antworten = [[KOPF_OK], [{"id": SID}], GESENDET_NEIN, [{"ok": False}]]
     assert c.post(f"{PW}/{AID}/szene/2/oeffnen", json={**body, "wunsch": "a"}, headers=P).status_code == 409
 
 
@@ -673,11 +675,11 @@ def test_nochmal_versuchen_und_oeffnen(db, c):
 def test_oeffnen_ohne_wunsch_neuer_clip_gleicher_text(db, c, wunsch):
     """Entwurf 08.12.: ohne Wunsch nur ein neuer Clip; die SQL-Funktion nimmt leer/NULL (nullif(btrim(...)))."""
     body = {"mandant": KOPF_OK["mandant"], "von": "seite", **({} if wunsch is None else {"wunsch": wunsch})}
-    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
+    db.antworten = [[KOPF_OK], [{"id": SID}], GESENDET_NEIN, [{"ok": True}]]
     r = c.post(f"{PW}/{AID}/szene/2/oeffnen", json=body, headers=P)
     assert r.status_code == 200 and r.json() == {"ok": True}
-    assert "video_szene_oeffnen" in db.sql[2]
-    assert db.sql[2].endswith("NULL) AS ok") if wunsch is None else "''" in db.sql[2]
+    assert "video_szene_oeffnen" in db.sql[3]
+    assert db.sql[3].endswith("NULL) AS ok") if wunsch is None else "''" in db.sql[3]
 
 
 def test_oeffnen_wunsch_zu_lang_422(db, c):
@@ -713,10 +715,10 @@ def test_gliederung_wunsch_und_neu_bauen(db, c):
     assert f"marketing.video_gliederung_wunsch('{AID}'::uuid, 'kürzer')" in db.sql[1]
     db.antworten = [[KOPF_OK], [{"ok": False}]]
     assert c.post(f"{PW}/{AID}/gliederung/wunsch", json={**body, "wunsch": "x"}, headers=P).status_code == 409
-    db.antworten = [[KOPF_OK], [{"ok": True}]]
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": True}]]
     assert c.post(f"{PW}/{AID}/video/neu-bauen", json=body, headers=P).json() == {"ok": True}
     assert f"marketing.video_neu_bauen('{AID}'::uuid)" in db.sql[-1]
-    db.antworten = [[KOPF_OK], [{"ok": False}]]
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": False}]]
     assert c.post(f"{PW}/{AID}/video/neu-bauen", json=body, headers=P).status_code == 409
 
 
@@ -767,9 +769,10 @@ def test_nur_funktionsaufrufe_kein_insert_update_delete(db, c, monkeypatch):
     lauf([[VZ], ok], lambda: c.post(f"{PW}/v/{KENNUNG}/wunsch", json={"wunsch": "w", "mandant": "fin2gether", "von": "f"}, headers=P))
     lauf([[VZ], ok, [{"e": {"ok": True}}]], lambda: c.post(
         f"{PW}/v/{KENNUNG}/urteil", json={"urteil": "passt", "wunsch": "w", "mandant": "fin2gether", "von": "f"}, headers=P))
-    lauf([[KOPF_OK], [{"id": SID}], ok], lambda: c.post(
+    nein = [{"gesendet": False}]
+    lauf([[KOPF_OK], [{"id": SID}], nein, ok], lambda: c.post(
         f"{PW}/{AID}/szene/1/nochmal-versuchen", json={"mandant": "fin2gether", "von": "f"}, headers=P))
-    lauf([[KOPF_OK], [{"id": SID}], ok], lambda: c.post(
+    lauf([[KOPF_OK], [{"id": SID}], nein, ok], lambda: c.post(
         f"{PW}/{AID}/szene/1/oeffnen", json={"mandant": "fin2gether", "von": "f", "wunsch": "w"}, headers=P))
     lauf([[KOPF_OK], [{"w": {}}]], lambda: c.get(f"{PW}/{AID}?mandant=fin2gether", headers=P))
     lauf([[KOPF_OK], [{"szene": {}}]], lambda: c.get(f"{PW}/{AID}/szene/1?mandant=fin2gether", headers=P))
@@ -781,13 +784,26 @@ def test_nur_funktionsaufrufe_kein_insert_update_delete(db, c, monkeypatch):
         f"{PW}/{AID}/szene/1/wunsch", json={"mandant": "fin2gether", "von": "f", "wunsch": "w"}, headers=P))
     lauf([[KOPF_OK], ok], lambda: c.post(
         f"{PW}/{AID}/gliederung/wunsch", json={"mandant": "fin2gether", "von": "f", "wunsch": "w"}, headers=P))
-    lauf([[KOPF_OK], ok], lambda: c.post(f"{PW}/{AID}/video/neu-bauen", json={"mandant": "fin2gether", "von": "f"}, headers=P))
+    lauf([[KOPF_OK], nein, ok], lambda: c.post(
+        f"{PW}/{AID}/video/neu-bauen", json={"mandant": "fin2gether", "von": "f"}, headers=P))
+    lauf([[KOPF_OK], [{"n": 1}]], lambda: c.post(f"{A}/{AID}/selbst", headers=B))
+    lauf([[KOPF_OK], [{"id": SID}], ok], lambda: c.post(
+        f"{PW}/{AID}/szene/1/wunsch-entwurf", json={"mandant": "fin2gether", "von": "f", "text": "w"}, headers=P))
+    lauf([[KOPF_OK], nein, [{"e": {"ok": True, "szenen": 1}}]], lambda: c.post(
+        f"{PW}/{AID}/verbessern", json={"mandant": "fin2gether", "von": "f"}, headers=P))
+    lauf([[KOPF_OK], nein, ok], lambda: c.post(
+        f"{PW}/{AID}/ganz-neu", json={"mandant": "fin2gether", "von": "f", "wunsch": "w"}, headers=P))
+    lauf([[KOPF_OK], nein, ok], lambda: c.post(
+        f"{PW}/{AID}/an-sales", json={"mandant": "fin2gether", "von": "f", "fassung": 1}, headers=P))
     assert len(db.sql) > 40
     schreibend = [s for s in db.sql if re.search(r"\b(INSERT|UPDATE|DELETE)\b", s, re.IGNORECASE)]
     assert schreibend == []
     assert not any(re.search(r"\bWITH\b", s) for s in db.sql)
     funktionen = [s for s in db.sql if s.startswith("SELECT marketing.video_") or s.startswith("SELECT auftrag.")]
-    assert len(funktionen) >= 14                       # die Schreibwege laufen wirklich ueber Funktionen
+    assert len(funktionen) >= 19                       # die Schreibwege laufen wirklich ueber Funktionen
+    for neu in ("video_selbst_entscheiden(", "video_szene_wunsch_entwurf(", "video_verbessern(", "video_ganz_neu(",
+                "video_an_sales("):
+        assert any(f"SELECT marketing.{neu}" in s for s in funktionen), neu
 
 
 # --- Uebergaben aus Sales (Plan 04.12.: nur lesen, nur ueber die Funktion des Basis-Schemas) -----------------
@@ -866,7 +882,7 @@ def test_uebergaben_keine_schreibroute():
 
 
 def test_pult_text_selbst_ruft_die_funktion(db, c):
-    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
+    db.antworten = [[KOPF_OK], [{"id": SID}], GESENDET_NEIN, [{"ok": True}]]
     r = c.post(f"{PW}/{AID}/szene/1/text", headers=P,
                json={"mandant": KOPF_OK["mandant"], "von": "seite", "text": " Neuer Wortlaut. ", "fassung": 3})
     assert r.status_code == 200 and r.json() == {"ok": True}
@@ -876,7 +892,7 @@ def test_pult_text_selbst_ruft_die_funktion(db, c):
 
 
 def test_pult_text_selbst_abgelehnt_409(db, c):
-    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": False}]]
+    db.antworten = [[KOPF_OK], [{"id": SID}], GESENDET_NEIN, [{"ok": False}]]
     r = c.post(f"{PW}/{AID}/szene/1/text", headers=P,
                json={"mandant": KOPF_OK["mandant"], "von": "seite", "text": "x", "fassung": 3})
     assert r.status_code == 409 and r.json()["detail"] == "Der Text kann gerade nicht geändert werden"
@@ -950,3 +966,187 @@ def test_wunsch_ohne_schluessel_abgelehnt_wie_vorher(db, c):
     body = {"mandant": KOPF_OK["mandant"], "von": "seite"}
     assert c.post(f"{PW}/v/{KENNUNG}/wunsch", json=body, headers=P).status_code == 422
     assert db.sql == []
+
+
+# --- Selbstlauf (Migration 112): Arbeiter-Route selbst, Pult-Routen, Sperre nach dem Senden -----------------------
+
+BODY = {"mandant": KOPF_OK["mandant"], "von": "seite"}
+
+
+def test_selbst_ruft_die_funktion(db, c):
+    db.antworten = [[KOPF_OK], [{"n": 2}]]
+    r = c.post(f"{A}/{AID}/selbst", headers=B)
+    assert r.status_code == 200 and r.json() == {"entschieden": 2}
+    assert "an = 'marketing'" in db.sql[0] and "art = 'video'" in db.sql[0]
+    assert db.sql[1] == f"SELECT marketing.video_selbst_entscheiden('{AID}'::uuid) AS n"
+
+
+def test_selbst_nur_fuer_marketing_video(db, c):
+    db.antworten = [[]]
+    r = c.post(f"{A}/{AID}/selbst", headers=B)
+    assert r.status_code == 404
+    assert len(db.sql) == 1 and "an = 'marketing'" in db.sql[0] and "art = 'video'" in db.sql[0]
+    assert "marketing.video_" not in db.sql[0]
+    assert c.post(f"{A}/kaputt/selbst", headers=B).status_code == 404 and len(db.sql) == 1
+
+
+def test_selbst_ohne_schluessel_401(db, c):
+    assert c.post(f"{A}/{AID}/selbst").status_code == 401
+    assert c.post(f"{A}/{AID}/selbst", headers={"X-Bild-Key": "falsch"}).status_code == 401
+    assert c.post(f"{A}/{AID}/selbst", headers=P).status_code == 401
+    assert db.sql == []
+
+
+def test_wunsch_entwurf_speichert_und_leert(db, c):
+    pfad = f"{PW}/{AID}/szene/2/wunsch-entwurf"
+    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
+    r = c.post(pfad, json={**BODY, "text": " Mehr Zahlen "}, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert "an = 'marketing'" in db.sql[0] and "nr = 2" in db.sql[1]
+    assert db.sql[2] == f"SELECT marketing.video_szene_wunsch_entwurf('{SID}'::uuid, 'Mehr Zahlen') AS ok"
+    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
+    r = c.post(pfad, json={**BODY, "text": ""}, headers=P)              # leer leert den Entwurf
+    assert r.status_code == 200
+    assert db.sql[-1] == f"SELECT marketing.video_szene_wunsch_entwurf('{SID}'::uuid, '') AS ok"
+    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": False}]]
+    r = c.post(pfad, json={**BODY, "text": "x"}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == "Der Wunsch kann gerade nicht gespeichert werden"
+
+
+def test_wunsch_entwurf_2001_zeichen_422_vor_db(db, c):
+    pfad = f"{PW}/{AID}/szene/2/wunsch-entwurf"
+    for koerper in ({"text": "x" * 2001}, {"text": None}, {"text": 5}, {}):
+        assert c.post(pfad, json={**BODY, **koerper}, headers=P).status_code == 422
+    assert c.post(pfad, json={"mandant": KOPF_OK["mandant"], "text": "x"}, headers=P).status_code == 422  # ohne von
+    assert db.sql == []
+    db.antworten = [[KOPF_OK], [{"id": SID}], [{"ok": True}]]
+    assert c.post(pfad, json={**BODY, "text": "x" * 2000}, headers=P).status_code == 200
+
+
+def test_verbessern_liefert_szenenzahl(db, c):
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"e": {"ok": True, "szenen": 3}}]]
+    r = c.post(f"{PW}/{AID}/verbessern", json=BODY, headers=P)
+    assert r.status_code == 200 and r.json() == {"szenen": 3}
+    assert db.sql[1] == f"SELECT marketing._video_gesendet('{AID}'::uuid) AS gesendet"
+    assert db.sql[2] == f"SELECT marketing.video_verbessern('{AID}'::uuid) AS e"
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"e": {"ok": False}}]]
+    r = c.post(f"{PW}/{AID}/verbessern", json=BODY, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == "Das Video kann gerade nicht verbessert werden"
+
+
+def test_ganz_neu_braucht_wunsch_422(db, c):
+    pfad = f"{PW}/{AID}/ganz-neu"
+    for koerper in ({"wunsch": ""}, {"wunsch": "   "}, {}, {"wunsch": "x" * 2001}, {"wunsch": 5}):
+        assert c.post(pfad, json={**BODY, **koerper}, headers=P).status_code == 422
+    assert db.sql == []
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": True}]]
+    r = c.post(pfad, json={**BODY, "wunsch": " Alles kürzer "}, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert db.sql[-1] == f"SELECT marketing.video_ganz_neu('{AID}'::uuid, 'Alles kürzer') AS ok"
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": False}]]
+    r = c.post(pfad, json={**BODY, "wunsch": "w"}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == "Das Video kann gerade nicht neu begonnen werden"
+
+
+def test_an_sales_ruft_mit_fassung(db, c):
+    pfad = f"{PW}/{AID}/an-sales"
+    for koerper in ({"fassung": 0}, {"fassung": "2"}, {"fassung": True}, {"fassung": 1.5}, {}):
+        assert c.post(pfad, json={**BODY, **koerper}, headers=P).status_code == 422
+    assert db.sql == []
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": True}]]
+    r = c.post(pfad, json={**BODY, "fassung": 2}, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert db.sql[-1] == f"SELECT marketing.video_an_sales('{AID}'::uuid, 2) AS ok"
+
+
+def test_an_sales_alte_fassung_409(db, c):
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": False}]]
+    r = c.post(f"{PW}/{AID}/an-sales", json={**BODY, "fassung": 1}, headers=P)
+    assert r.status_code == 409
+    assert r.json()["detail"] == "Das Rohvideo ist nicht mehr aktuell. Bitte die Seite neu laden."
+
+
+@pytest.mark.parametrize("pfad, extra", [("szene/2/wunsch-entwurf", {"text": "w"}), ("verbessern", {}),
+                                         ("ganz-neu", {"wunsch": "w"}), ("an-sales", {"fassung": 1})])
+def test_selbstlauf_routen_fremde_firma_404_ohne_schluessel_401(db, c, pfad, extra):
+    db.antworten = [[KOPF_OK]]
+    r = c.post(f"{PW}/{AID}/{pfad}", json={"mandant": "beispielfirma", "von": "seite", **extra}, headers=P)
+    assert r.status_code == 404 and len(db.sql) == 1
+    assert c.post(f"{PW}/{AID}/{pfad}", json={**BODY, **extra}).status_code == 401 and len(db.sql) == 1
+
+
+@pytest.mark.parametrize("pfad, extra, szene", [
+    ("szene/2/oeffnen", {"wunsch": "w"}, True), ("szene/2/text", {"text": "t", "fassung": 1}, True),
+    ("szene/2/nochmal-versuchen", {}, True), ("video/neu-bauen", {}, False), ("verbessern", {}, False),
+    ("ganz-neu", {"wunsch": "w"}, False), ("an-sales", {"fassung": 1}, False)])
+def test_gesendet_sperrt_alle_aenderungen(db, c, pfad, extra, szene):
+    db.antworten = [[KOPF_OK]] + ([[{"id": SID}]] if szene else []) + [[{"gesendet": True}]]
+    r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, **extra}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == werkbank.GESENDET_SATZ
+    assert r.json()["detail"] == ("Schon gesendet. Dieses Video lässt sich nicht mehr ändern; "
+                                  "eine neue Fassung wäre ein neuer Auftrag.")
+    assert db.sql[-1] == f"SELECT marketing._video_gesendet('{AID}'::uuid) AS gesendet"
+    assert not any(s.startswith("SELECT marketing.video_") for s in db.sql)   # keine Schreibfunktion
+
+
+def test_pult_werk_liefert_gesendet_und_kein_kanal(db, c):
+    satz = "Kein Kanal hat das Video genommen: LinkedIn lehnt Videos über 10 Minuten ab."
+    kopf = {**KOPF_OK, "stand": "werkbank", "kein_kanal": satz, "kein_kanal_fassung": 2}
+    db.antworten = [[kopf], [{"w": {"auftrag": AID, "video_fassung": 2, "gesendet": False}}]]
+    r = c.get(f"{PW}/{AID}", params={"mandant": KOPF_OK["mandant"]}, headers=P)
+    assert r.status_code == 200 and r.json()["kein_kanal"] == satz and r.json()["gesendet"] is False
+    assert "ergebnis->'kein_kanal' AS kein_kanal" in db.sql[0]
+    assert "ergebnis->'kein_kanal_fassung' AS kein_kanal_fassung" in db.sql[0]
+    # alte Fassung: der Satz gilt nicht mehr
+    db.antworten = [[{**kopf, "kein_kanal_fassung": 1}], [{"w": {"auftrag": AID, "video_fassung": 2}}]]
+    r = c.get(f"{PW}/{AID}", params={"mandant": KOPF_OK["mandant"]}, headers=P)
+    assert r.json()["kein_kanal"] is None and r.json()["gesendet"] is False
+    # ohne Vermerk, schon gesendet
+    db.antworten = [[KOPF_OK], [{"w": {"auftrag": AID, "video_fassung": 2, "gesendet": True}}]]
+    r = c.get(f"{PW}/{AID}", params={"mandant": KOPF_OK["mandant"]}, headers=P)
+    assert r.json()["kein_kanal"] is None and r.json()["gesendet"] is True
+    # Fassung als Wahrheitswert oder Text zaehlt nicht
+    for falsch in (True, "2"):
+        db.antworten = [[{**kopf, "kein_kanal_fassung": falsch}], [{"w": {"auftrag": AID, "video_fassung": 2}}]]
+        assert c.get(f"{PW}/{AID}", params={"mandant": KOPF_OK["mandant"]}, headers=P).json()["kein_kanal"] is None
+
+
+def test_daten_selbstlauf_ruft_die_pult_routen(monkeypatch):
+    from spaces.marketing.api.oberflaeche import daten
+    monkeypatch.delenv("MARKETING_PULT_KEY", raising=False)
+    gesehen = []
+
+    def falsch(name, antwort):
+        def f(**werte):
+            gesehen.append((name, werte))
+            return antwort
+        return f
+    monkeypatch.setattr(werkbank, "pult_wunsch_entwurf", falsch("pult_wunsch_entwurf", {"ok": True}))
+    monkeypatch.setattr(werkbank, "pult_verbessern", falsch("pult_verbessern", {"szenen": 2}))
+    monkeypatch.setattr(werkbank, "pult_ganz_neu", falsch("pult_ganz_neu", {"ok": True}))
+    monkeypatch.setattr(werkbank, "pult_an_sales", falsch("pult_an_sales", {"ok": True}))
+    assert daten.werk_wunsch_entwurf("alpha", AID, 3, "Mehr Zahlen") == {"ok": True}
+    assert daten.werk_verbessern("alpha", AID) == {"szenen": 2}
+    assert daten.werk_ganz_neu("alpha", AID, "Alles neu") == {"ok": True}
+    assert daten.werk_an_sales("alpha", AID, 4) == {"ok": True}
+    von = "marketing-oberflaeche"
+    assert gesehen == [
+        ("pult_wunsch_entwurf", {"aid": AID, "nr": 3, "x_pult_key": "",
+                                 "payload": {"mandant": "alpha", "von": von, "text": "Mehr Zahlen"}}),
+        ("pult_verbessern", {"aid": AID, "payload": {"mandant": "alpha", "von": von}, "x_pult_key": ""}),
+        ("pult_ganz_neu", {"aid": AID, "payload": {"mandant": "alpha", "von": von, "wunsch": "Alles neu"},
+                           "x_pult_key": ""}),
+        ("pult_an_sales", {"aid": AID, "payload": {"mandant": "alpha", "von": von, "fassung": 4}, "x_pult_key": ""})]
+
+
+def test_daten_selbstlauf_gesendet_wird_abgelehnt(monkeypatch):
+    from fastapi import HTTPException
+
+    from spaces.marketing.api.oberflaeche import daten
+
+    def gesendet(**werte):
+        raise HTTPException(409, werkbank.GESENDET_SATZ)
+    monkeypatch.setattr(werkbank, "pult_verbessern", gesendet)
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_verbessern("alpha", AID)
+    assert f.value.art == "abgelehnt" and f.value.grund == werkbank.GESENDET_SATZ

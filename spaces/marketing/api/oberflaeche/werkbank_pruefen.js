@@ -1,12 +1,12 @@
 // Lange Videos (08.12.): Pruefseite und Vorschau der Uebersicht. Nur Bequemlichkeit: ohne dieses Skript bleibt
 // alles benutzbar. Es liest nur data-Angaben aus dem HTML (Modus, Start, Laenge, Quelle je Szene), ruft nichts ab
-// und merkt sich noch nicht abgegebene Eingaben nur in sessionStorage dieses Tabs. Seitenvertrag:
+// und merkt sich noch nicht geschickte Eingaben nur in sessionStorage dieses Tabs. Seitenvertrag:
 // werkbank_pruefen.py (.werkbank.pruefen[data-modus][data-aid], #wb-player, .spur, li.szene, #wb-abgabe).
 (function () {
   "use strict";
 
   const SPEICHER = "wb-pruefen:";
-  const FELD = /^([uwt])-(g|[1-9][0-9]{0,2})$/;
+  const FELD = /^([wt])-([1-9][0-9]{0,2})$/;
 
   const alle = (wurzel, auswahl) => Array.from(wurzel.querySelectorAll(auswahl));
   const zahl = (roh) => (roh === null || roh === "" || !isFinite(Number(roh)) ? null : Number(roh));
@@ -50,40 +50,36 @@
     });
   }
 
-  // --- Pruefseite: Eingaben merken und zaehlen ---------------------------------------------------------
+  // --- Pruefseite: Eingaben merken ---------------------------------------------------------------------
 
   function textGleich(a, b) {
     const norm = (x) => x.replace(/\r\n?/g, "\n").split("\n").map((z) => z.replace(/\s+$/, "")).join("\n").trim();
     return norm(a) === norm(b);
   }
 
-  // Die Marke dessen, was die Seite fuer diese Stelle zeigte (v-{nr}, v-g; Stand, Fassung, Clip, Vorschlag).
-  // Ohne Marke (Gliederung ohne Urteil) zaehlt sie als leer.
+  // Die Marke dessen, was die Seite fuer diese Szene zeigte (v-{nr}; Stand, Fassung, Clip). Ohne Marke: leer.
   function marke(form, wo) {
     const feld = form.elements.namedItem("v-" + wo);
     return feld && typeof feld.value === "string" ? feld.value : "";
   }
 
-  // Die Marke des gespeicherten Wunsches, den die Seite zeigte (ws-{nr}, ws-g); fehlt sie, null. Das Skript liest
+  // Die Marke des gespeicherten Entwurfs, den die Seite zeigte (ws-{nr}); fehlt sie, null. Das Skript liest
   // sie nur, setzt und speichert sie nie als Feld.
   function wunschMarke(form, wo) {
     const feld = form.elements.namedItem("ws-" + wo);
     return feld && typeof feld.value === "string" ? feld.value : null;
   }
 
-  // Nur was vom Anfangswert abweicht, je Feld mit der Marke der Stelle, die die Seite zeigte; ein Wunsch dazu mit
-  // der Marke des Wunsches, den die Seite dabei zeigte.
+  // Nur was vom Anfangswert abweicht, je Feld mit der Marke der Szene, die die Seite zeigte; ein Wunsch dazu mit
+  // der Marke des Entwurfs, den die Seite dabei zeigte.
   function eingabenSammeln(form) {
     const gemerkt = {};
-    alle(form, "input[type=radio], textarea").forEach((feld) => {
+    alle(form, "textarea").forEach((feld) => {
       const teile = FELD.exec(feld.name);
-      if (!teile) return;
+      if (!teile || feld.value === feld.defaultValue) return;
       const v = marke(form, teile[2]);
-      if (feld.type === "radio" && feld.checked && !feld.defaultChecked) gemerkt[feld.name] = { w: feld.value, v };
-      if (feld.type !== "radio" && feld.value !== feld.defaultValue) {
-        gemerkt[feld.name] = teile[1] === "w" ? { w: feld.value, v, ws: wunschMarke(form, teile[2]) }
-          : { w: feld.value, v };
-      }
+      gemerkt[feld.name] = teile[1] === "w" ? { w: feld.value, v, ws: wunschMarke(form, teile[2]) }
+        : { w: feld.value, v };
     });
     return gemerkt;
   }
@@ -105,21 +101,15 @@
     }
   }
 
-  // Nie in eine Stelle, die sich seitdem geaendert hat (andere Marke: neue Fassung, neuer Clip, neuer Vorschlag),
-  // nie ein Radio, das die Seite fuer die Szene nicht (mehr) anbietet. Ein Wunsch nur, wenn die Seite noch denselben
-  // gespeicherten Wunsch zeigt wie beim Merken: sonst loeschte ein gemerktes leeres Feld einen Wunsch, den niemand
-  // gesehen hat. Was nicht passt, faellt beim anschliessenden Speichern aus dem Speicher.
+  // Nie in eine Szene, die sich seitdem geaendert hat (andere Marke: neue Fassung, neuer Clip). Ein Wunsch nur, wenn
+  // die Seite noch denselben gespeicherten Entwurf zeigt wie beim Merken: sonst loeschte ein gemerktes leeres Feld
+  // einen Entwurf, den niemand gesehen hat. Was nicht passt, faellt beim anschliessenden Speichern aus dem Speicher.
   function einsetzen(form, gemerkt) {
     Object.keys(gemerkt).forEach((name) => {
       const teile = FELD.exec(name);
       const eintrag = gemerkt[name];
       if (!teile || !eintrag || typeof eintrag.w !== "string" || eintrag.v !== marke(form, teile[2])) return;
       if (teile[1] === "w" && (typeof eintrag.ws !== "string" || eintrag.ws !== wunschMarke(form, teile[2]))) return;
-      if (teile[1] === "u") {
-        const knopf = alle(form, "input[type=radio]").find((r) => r.name === name && r.value === eintrag.w);
-        if (knopf) knopf.checked = true;
-        return;
-      }
       const feld = alle(form, "textarea").find((t) => t.name === name);
       if (!feld) return;
       feld.value = eintrag.w;
@@ -128,41 +118,16 @@
     });
   }
 
-  // Wie werkbank_pruefen.py zaehlt: "noch offen" nur, wo eine Entscheidung auf dich wartet. Eine fertige Szene
-  // (data-art="oeffnen") auf "So lassen" zaehlt nirgends, "wieder oeffnen" zaehlt als nochmal.
-  function zaehlen(wurzel, form) {
-    const stand = { passt: 0, nochmal: 0, selbst: 0, offen: 0 };
-    const orte = new Set();
-    alle(form, "input[type=radio], textarea").forEach((feld) => {
-      const teile = FELD.exec(feld.name);
-      if (teile && (teile[1] === "u" || teile[1] === "t")) orte.add(teile[2]);
-    });
-    orte.forEach((wo) => {
-      const text = form.elements.namedItem("t-" + wo);
-      if (text && text.tagName === "TEXTAREA" && !textGleich(text.value, text.defaultValue)) {
-        stand.selbst += 1;                  // eigener Text hat beim Abgeben Vorrang vor der Wahl
-        return;
-      }
-      const gewaehlt = alle(form, "input[type=radio]:checked").find((r) => r.name === "u-" + wo);
-      if (!gewaehlt || !(gewaehlt.value in stand)) return;
-      const urteil = gewaehlt.closest("fieldset[data-art]");
-      if (gewaehlt.value === "offen" && urteil && urteil.dataset.art === "oeffnen") return;
-      stand[gewaehlt.value] += 1;
-    });
-    alle(wurzel, "[data-zahl]").forEach((s) => {
-      if (s.dataset.zahl in stand) s.textContent = String(stand[s.dataset.zahl]);
-    });
-  }
-
   function formularAnschliessen(wurzel) {
     const form = document.getElementById("wb-abgabe");
     if (!form) return;
     const schluessel = SPEICHER + wurzel.dataset.aid;
     const meldung = new URLSearchParams(window.location.search).get("m");
-    // Nur die gelungene Abgabe leert, und nur einmal beim Ankommen: danach verschwinden m/n/s aus der Adresse
-    // (Hash und andere Angaben bleiben), damit Neuladen oder Zurueck neue Markierungen nicht wieder loescht.
-    // "Wuensche speichern" schickt keine Markierungen, die bleiben stehen.
-    if (meldung === "abgabe") {
+    // Nur das gelungene Verbessern leert, und nur einmal beim Ankommen: danach verschwinden m/n/s aus der Adresse
+    // (Hash und andere Angaben bleiben), damit Neuladen oder Zurueck neue Eingaben nicht wieder loescht. Nach
+    // "Wuensche speichern" zeigt die Seite die Entwuerfe selbst (andere Marke: sie fallen aus dem Speicher); ein
+    // eigener Text bleibt gemerkt, er zaehlt erst mit Verbessern.
+    if (meldung === "verbessern") {
       try { sessionStorage.removeItem(schluessel); } catch (_) { /* nichts zu leeren */ }
       const adresse = new URL(window.location.href);
       ["m", "n", "s"].forEach((k) => adresse.searchParams.delete(k));
@@ -173,17 +138,17 @@
       einsetzen(form, lesen(schluessel));
       speichern(schluessel, form);          // nur behalten, was eingesetzt wurde: Veraltetes faellt heraus
     }
-    const aenderung = () => { zaehlen(wurzel, form); speichern(schluessel, form); };
+    const aenderung = () => { speichern(schluessel, form); };
     form.addEventListener("change", aenderung);
     form.addEventListener("input", aenderung);
-    zaehlen(wurzel, form);
   }
 
   // Doppelt gedrueckt schickt nur einmal: das zweite Absenden derselben Seite faellt weg. Der Knopf bleibt
   // bedienbar (nicht disabled, sonst fehlt sein Wert im Formular); kommt die Seite aus dem Verlauf zurueck, gilt
   // sie wieder als frisch.
   function einmalSenden() {
-    const formulare = alle(document, "form#wb-abgabe, form[id^='wb-nochmal-'], form#wb-neu-bauen");
+    const formulare = alle(document, "form#wb-abgabe, form[id^='wb-nochmal-'], form#wb-neu-bauen, form#wb-ganz-neu, "
+      + "form#wb-an-sales");
     formulare.forEach((form) => {
       form.addEventListener("submit", (ereignis) => {
         if (form.dataset.gesendet === "1") { ereignis.preventDefault(); return; }
