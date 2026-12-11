@@ -1,7 +1,8 @@
 """Bilder und Folienaufbau aus Unterlagen herausloesen, fuer das Stilprofil der Marke. Ohne Modell, ohne Netz.
 
 `bilder_aus` holt die Bilder einer Unterlage (Folien, Dokument, PDF, Bilddatei), `auswahl` waehlt die
-groessten zum Beschreiben, `folien_aufbau` fasst die Lage der Platzhalter je Folie als kurzen Text.
+groessten zum Beschreiben, `folien_aufbau` fasst die Lage der Platzhalter je Folie als kurzen Text, darunter je
+frei gesetzter Form (Textfeld, Bild, Balken, Linie, Flaeche; typisch fuer Canva-/Google-Exporte) eine Zeile.
 Es gelten die Grenzen aus `unterlagen` (Byte-Budget je Archiv, hoechstens _MAX_SEITEN Folien/Seiten); dekodiert
 werden je Unterlage hoechstens KANDIDATEN_MAX Bilder, nur in den Formaten, die genommen werden (_BILD_FORMATE).
 Keine Funktion wirft; Unlesbares wird zum Hinweis (`bilder_aus`) oder zu "" (`folien_aufbau`).
@@ -279,9 +280,16 @@ _FOLIENGROESSE = re.compile(r"<p:sldSz\b[^<>]*>")
 _FORM = re.compile(r"<p:(sp|pic)\b")
 _MAX_FORMEN = 500                   # Formen je Teil (Folie, Layout, Master)
 _MAX_FORM = 64 * 1024               # Zeichen je Form, in denen Platzhalter und Lage gesucht werden
+_FREIE_MAX = 12                     # freie Formen (ohne Platzhalter) je Folie als Zeile, der Rest "+n weitere"
+_KLEIN = 15                         # Bild schmaler als so viel Prozent der Folienbreite: "Bild klein"
+_DUENN, _LANG, _HAARFEIN = 3, 10, 1  # Prozent der Folie: Balken, Linie (siehe _frei_zeile)
 _PLATZHALTER = re.compile(r"<p:ph\b[^<>]*>")
 _OFF = re.compile(r"<a:off\b[^<>]*>")
 _EXT = re.compile(r"<a:ext\b[^<>]*>")
+_TEXTLAUF = re.compile(r"<a:t(?:\s[^<>]*)?>\s*[^\s<]")    # ein Lauf mit sichtbarem Text
+_SCHRIFT = re.compile(r"<a:(?:rPr|defRPr)\b[^<>]*>")       # nicht endParaRPr: das Absatzende ist unsichtbar
+_LINIE = re.compile(r"<a:ln\b")
+_SRGB = re.compile(r"<a:srgbClr\b[^<>]*>")
 _STANDARD_GROESSE = (12192000, 6858000)          # PowerPoint-Standard 16:9, falls presentation.xml fehlt
 _EMU_JE_CM = 360000
 _FORMATE = {"16:9": 16 / 9, "16:10": 16 / 10, "4:3": 4 / 3}
@@ -315,11 +323,47 @@ def _format_zeile(breite: int, hoehe: int) -> str:
     return f"Folienformat: {cm} ({name or 'Seitenverhältnis ' + f'{verhaeltnis:.2f}'.replace('.', ',')})"
 
 
-def _platzhalter(xml: str) -> list[tuple[str | None, str | None, tuple[int, int, int, int] | None]]:
-    """(Typ, idx, Lage x/y/Breite/Hoehe in EMU oder None) je Form mit Platzhalter, in Reihenfolge.
-    Linear: jede Form endet an ihrem Schluss-Tag, die Suche geht dahinter weiter (keine ueberlappenden
+Lage = tuple[int, int, int, int]                # x, y, Breite, Hoehe in EMU
+
+
+def _lage(stueck: str) -> Lage | None:
+    xfrm = _block(stueck, "xfrm")
+    off, ext = _OFF.search(xfrm), _EXT.search(xfrm)
+    if not (off and ext):
+        return None
+    werte = (_zahl(off.group(0), "x"), _zahl(off.group(0), "y"), _zahl(ext.group(0), "cx"), _zahl(ext.group(0), "cy"))
+    return werte if None not in werte else None
+
+
+def _pt(sz: int) -> str:
+    return f"{sz / 100:g}".replace(".", ",")      # sz in Hundertstel Punkt
+
+
+def _frei(art: str, stueck: str, lage: Lage) -> tuple[str, Lage, str]:
+    """(Art, Lage, Zusatz) einer Form ohne Platzhalter. Art "Form" (ohne Text) wird erst mit der Foliengroesse
+    Balken, Linie oder Flaeche. Nie der Textinhalt."""
+    if art == "pic":
+        return "Bild", lage, ""
+    if _TEXTLAUF.search(stueck):
+        groessen = [sz for m in _SCHRIFT.finditer(stueck) if (sz := _zahl(m.group(0), "sz")) and sz > 0]
+        return "Textfeld", lage, f"Schrift bis {_pt(max(groessen))} pt" if groessen else ""
+    anfang = stueck.find("<p:spPr")
+    ende = stueck.find("</p:spPr>", anfang) if anfang >= 0 else -1
+    form = stueck[anfang:ende] if ende >= 0 else ""
+    if "<a:blipFill" in form:
+        return "Bild", lage, ""
+    linie = _LINIE.search(form)
+    farbe = _SRGB.search(_block(form[:linie.start()] if linie else form, "solidFill"))
+    wert = _attr(farbe.group(0), "val") if farbe else None
+    return "Form", lage, f"Farbe #{wert.lower()}" if wert else ""
+
+
+def _formen(xml: str, frei: bool = False) -> tuple[list, list[tuple[str, Lage, str]], int]:
+    """(Platzhalter, freie Formen, weitere): je Form mit Platzhalter (Typ, idx, Lage oder None), in Reihenfolge;
+    mit frei=True dazu die ersten _FREIE_MAX Formen ohne Platzhalter, aber mit Lage (`_frei`), und die Zahl der
+    uebrigen. Linear: jede Form endet an ihrem Schluss-Tag, die Suche geht dahinter weiter (keine ueberlappenden
     Stuecke); fehlt der Schluss-Tag, endet die Suche. Hoechstens _MAX_FORMEN Formen, je _MAX_FORM Zeichen."""
-    formen = []
+    platzhalter, freie, weitere = [], [], 0
     pos = 0
     for _ in range(_MAX_FORMEN):
         m = _FORM.search(xml, pos)
@@ -332,17 +376,18 @@ def _platzhalter(xml: str) -> list[tuple[str | None, str | None, tuple[int, int,
         pos = ende + len(schluss)
         stueck = xml[m.start():min(ende, m.start() + _MAX_FORM)]
         ph = _PLATZHALTER.search(stueck)
-        if not ph:
-            continue
-        lage = None
-        xfrm = _block(stueck, "xfrm")
-        off, ext = _OFF.search(xfrm), _EXT.search(xfrm)
-        if off and ext:
-            werte = (_zahl(off.group(0), "x"), _zahl(off.group(0), "y"),
-                     _zahl(ext.group(0), "cx"), _zahl(ext.group(0), "cy"))
-            lage = werte if None not in werte else None
-        formen.append((_attr(ph.group(0), "type"), _attr(ph.group(0), "idx"), lage))
-    return formen
+        if ph:
+            platzhalter.append((_attr(ph.group(0), "type"), _attr(ph.group(0), "idx"), _lage(stueck)))
+        elif frei and (lage := _lage(stueck)):
+            if len(freie) < _FREIE_MAX:
+                freie.append(_frei(m.group(1), stueck, lage))
+            else:
+                weitere += 1
+    return platzhalter, freie, weitere
+
+
+def _platzhalter(xml: str) -> list[tuple[str | None, str | None, Lage | None]]:
+    return _formen(xml)[0]
 
 
 def _vorlage_finden(typ, idx, vorlagen):
@@ -355,15 +400,36 @@ def _vorlage_finden(typ, idx, vorlagen):
     return None
 
 
-def _lage_text(lage: tuple[int, int, int, int], groesse: tuple[int, int]) -> str:
-    x, y, b, h = (100 * w / g for w, g in zip(lage, (groesse[0], groesse[1], groesse[0], groesse[1])))
+def _prozent(lage: Lage, groesse: tuple[int, int]) -> tuple[float, float, float, float]:
+    return tuple(100 * w / g for w, g in zip(lage, (groesse[0], groesse[1], groesse[0], groesse[1])))
 
+
+def _bereich(x: float, y: float, b: float, h: float) -> str:
+    """Drittel der Folie, in dem die Mitte der Form liegt: "oben links", "mitte rechts", "mitte" usw."""
     def drittel(mitte, klein, gross):
         return klein if mitte < 100 / 3 else gross if mitte > 200 / 3 else "mitte"
 
     senkrecht, waagrecht = drittel(y + h / 2, "oben", "unten"), drittel(x + b / 2, "links", "rechts")
-    wort = "mitte" if senkrecht == waagrecht == "mitte" else f"{senkrecht} {waagrecht}"
-    return f"{wort} (x {round(x)} %, y {round(y)} %, Breite {round(b)} %, Höhe {round(h)} %)"
+    return "mitte" if senkrecht == waagrecht == "mitte" else f"{senkrecht} {waagrecht}"
+
+
+def _lage_text(lage: Lage, groesse: tuple[int, int]) -> str:
+    x, y, b, h = _prozent(lage, groesse)
+    return f"{_bereich(x, y, b, h)} (x {round(x)} %, y {round(y)} %, Breite {round(b)} %, Höhe {round(h)} %)"
+
+
+def _frei_zeile(art: str, lage: Lage, zusatz: str, groesse: tuple[int, int]) -> str:
+    """Eine eingerueckte Zeile je freier Form. Ohne Text: Balken (Hoehe unter _DUENN %, Breite ab _LANG %),
+    Linie (senkrecht duenn: Breite unter _DUENN %, Hoehe ab _LANG %; oder unter _HAARFEIN %), sonst Flaeche.
+    Bilder unter _KLEIN % der Folienbreite heissen "Bild klein"."""
+    x, y, b, h = _prozent(lage, groesse)
+    if art == "Form":
+        art = ("Balken" if h < _DUENN and b >= _LANG
+               else "Linie" if (b < _DUENN and h >= _LANG) or min(b, h) < _HAARFEIN else "Fläche")
+    elif art == "Bild" and b < _KLEIN:
+        art = "Bild klein"
+    zeile = f"  - {art} {_bereich(x, y, b, h)} (x {round(x)} %, y {round(y)} %, Breite {round(b)} %)"
+    return f"{zeile}, {zusatz}" if zusatz else zeile
 
 
 def _hintergrund(xml: str) -> str:
@@ -394,20 +460,26 @@ def _folie_zeile(leser: _Leser, n: int, folie: str, groesse: tuple[int, int]) ->
         master = next((z for t, z in _beziehungen(leser, layout) if t.endswith("/slideMaster")), None)
         if master:
             vorlagen.append(_platzhalter(leser.teil(master)))
+    platzhalter, freie, weitere = _formen(xml, frei=True)
     teile = []
-    for typ, idx, lage in _platzhalter(xml):
+    for typ, idx, lage in platzhalter:
         if lage is None and (vorlage := _vorlage_finden(typ, idx, vorlagen)):
             typ, lage = typ or vorlage[0], vorlage[2]
         name = typ or "obj"
         teile.append(f"{name} {_lage_text(lage, groesse)}" if lage else f"{name} (Lage unbekannt)")
     if (grund := _hintergrund(xml)):
         teile.append(grund)
-    return f"Folie {n}: " + ("; ".join(teile) if teile else "keine Platzhalter")
+    zeilen = [f"Folie {n}: " + ("; ".join(teile) if teile else "keine Platzhalter")]
+    zeilen += [_frei_zeile(*form, groesse) for form in freie]
+    if weitere:
+        zeilen.append(f"  - +{weitere} weitere Formen")
+    return "\n".join(zeilen)
 
 
 def folien_aufbau(roh: bytes, max_folien: int = 10) -> str:
     """Folienformat und je Folie (hoechstens max_folien) die Platzhalter mit Lage in Prozent der Folie,
-    dazu der Hintergrund, falls die Folie einen setzt. "" bei Fehlern oder ohne Folien."""
+    dazu der Hintergrund, falls die Folie einen setzt; darunter eingerueckt je freier Form mit Lage eine Zeile
+    (`_frei_zeile`, hoechstens _FREIE_MAX je Folie). "" bei Fehlern oder ohne Folien."""
     try:
         with zipfile.ZipFile(io.BytesIO(roh)) as z:
             leser = _Leser(z)

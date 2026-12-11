@@ -71,6 +71,14 @@ def test_system_lesen_nennt_den_wortanteil_der_fakten(monkeypatch):
     assert "Mindestens 75 % der Wörter" in stil_prompt._einsetzen(stil_prompt._SYSTEM_LESEN)
 
 
+def test_system_lesen_erklaert_die_zeilen_freier_formen():
+    """Die eingerueckten Zeilen aus `folien_aufbau` (Textfeld, Bild, Balken, Linie, Flaeche) sind erklaert und an
+    die Merkmale geknuepft, damit Claude Titellage, Logo-Ecke, Akzent und Dichte zuordnen kann."""
+    for wort in ("Textfeld", "Bild klein", "Balken", "Linie", "Fläche", "Formmitte", "„oben links“ ist oben_links",
+                 "titel_lage", "logo_ecke", "akzent_form", "dichte"):
+        assert wort in SYSTEM_LESEN, wort
+
+
 def test_lesen_text_kuerzt_je_unterlage():
     je = MAX_ZEICHEN // 2                       # zwei Unterlagen: je die Haelfte
     lang_a = "A" * (je - 6) + "ENDE_A" + "x" * 5000     # genau je Zeichen bis einschliesslich ENDE_A

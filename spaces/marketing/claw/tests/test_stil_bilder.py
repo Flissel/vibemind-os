@@ -344,6 +344,115 @@ def test_folien_aufbau_hoechstens_500_formen_je_teil():
     assert folie.count("body ") == 500
 
 
+def _xfrm(x, y, cx, cy) -> str:
+    return (f'<a:xfrm><a:off x="{int(_BREITE * x)}" y="{int(_HOEHE * y)}"/>'
+            f'<a:ext cx="{int(_BREITE * cx)}" cy="{int(_HOEHE * cy)}"/></a:xfrm>')
+
+
+def _textfeld(x, y, cx, cy, text="Erfundener Text", sz=None) -> str:
+    """Frei gesetztes Textfeld ohne Platzhalter, wie Canva oder Google es exportieren."""
+    rpr = f'<a:rPr lang="de-DE" sz="{sz}"/>' if sz else '<a:rPr lang="de-DE"/>'
+    return (f'<p:sp><p:nvSpPr><p:cNvPr id="3" name="TextBox"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+            f'<p:spPr>{_xfrm(x, y, cx, cy)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>'
+            f'<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r>{rpr}<a:t>{text}</a:t></a:r>'
+            '<a:endParaRPr lang="de-DE" sz="9900"/></a:p></p:txBody></p:sp>')
+
+
+def _flaeche(x, y, cx, cy, farbe=None, fuellung="") -> str:
+    """Form ohne Text (leerer Absatz wie bei PowerPoint), Linienfarbe darf nicht als Fuellung gelten."""
+    fill = f'<a:solidFill><a:srgbClr val="{farbe}"/></a:solidFill>' if farbe else fuellung
+    return (f'<p:sp><p:nvSpPr><p:cNvPr id="4" name="Rechteck"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+            f'<p:spPr>{_xfrm(x, y, cx, cy)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{fill}'
+            '<a:ln><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></p:spPr>'
+            '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:t> </a:t></a:r></a:p></p:txBody>'
+            '</p:sp>')
+
+
+def _pic(x, y, cx, cy) -> str:
+    return ('<p:pic><p:nvPicPr><p:cNvPr id="5" name="Bild"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/>'
+            '</p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/>'
+            f'</a:stretch></p:blipFill><p:spPr>{_xfrm(x, y, cx, cy)}<a:prstGeom prst="rect"><a:avLst/>'
+            '</a:prstGeom></p:spPr></p:pic>')
+
+
+def _freie_zeilen(text: str, n: int) -> list[str]:
+    """Die eingerueckten Zeilen unter der Zeile "Folie n: ..." bis zur naechsten Folie."""
+    zeilen = text.splitlines()
+    start = next(i for i, z in enumerate(zeilen) if z.startswith(f"Folie {n}:"))
+    folgende = []
+    for z in zeilen[start + 1:]:
+        if not z.startswith("  "):
+            break
+        folgende.append(z)
+    return folgende
+
+
+def test_folien_aufbau_nennt_freie_formen():
+    """Ein Deck ohne Platzhalter (Canva-/Google-Export): Titel-Textfeld oben links, Balken darunter, Fliesstext
+    links, Bild rechts, Logo klein unten rechts. Je Form eine Zeile mit Art, Bereich der Formmitte, Lage und
+    Breite in Prozent, groesster Schrift oder Fuellfarbe; nie der Textinhalt."""
+    grund = '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFF8E6"/></a:solidFill></p:bgPr></p:bg>'
+    bildflaeche = '<a:blipFill><a:blip r:embed="rId3"/></a:blipFill>'
+    roh = _zip({
+        "ppt/presentation.xml": _PRAESENTATION,
+        "ppt/slides/slide1.xml": _folie(
+            _textfeld(0.05, 0.05, 0.40, 0.12, "Geheimer Titeltext", sz=4000),
+            _flaeche(0.05, 0.20, 0.25, 0.016, farbe="E8A020"),
+            _textfeld(0.05, 0.30, 0.45, 0.60, "Geheimer Fliesstext"),
+            _pic(0.57, 0.27, 0.39, 0.46),
+            _pic(0.89, 0.84, 0.075, 0.13),
+            _flaeche(0.97, 0.10, 0.01, 0.80, farbe="112233"),         # duenn senkrecht: Linie
+            _flaeche(0.40, 0.40, 0.20, 0.20),                         # ohne eigene Fuellfarbe: Flaeche
+            _flaeche(0.70, 0.05, 0.20, 0.20, fuellung=bildflaeche),   # Bild als Fuellung einer Form
+            '<p:sp><p:nvSpPr><p:cNvPr id="9" name="ohne Lage"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>',
+            grund=grund),
+    })
+    text = folien_aufbau(roh)
+    assert "Folie 1: Hintergrund #fff8e6" in text.splitlines()          # die Folienzeile bleibt wie bisher
+    assert _freie_zeilen(text, 1) == [
+        "  - Textfeld oben links (x 5 %, y 5 %, Breite 40 %), Schrift bis 40 pt",
+        "  - Balken oben links (x 5 %, y 20 %, Breite 25 %), Farbe #e8a020",
+        "  - Textfeld mitte links (x 5 %, y 30 %, Breite 45 %)",
+        "  - Bild mitte rechts (x 57 %, y 27 %, Breite 39 %)",
+        "  - Bild klein unten rechts (x 89 %, y 84 %, Breite 8 %)",
+        "  - Linie mitte rechts (x 97 %, y 10 %, Breite 1 %), Farbe #112233",
+        "  - Fläche mitte (x 40 %, y 40 %, Breite 20 %)",
+        "  - Bild oben rechts (x 70 %, y 5 %, Breite 20 %)",
+    ]
+    assert "Geheim" not in text
+
+
+def test_folien_aufbau_platzhalter_und_freie_formen_zusammen():
+    roh = _zip({"ppt/slides/slide1.xml": _folie(_form("title", 0.05, 0.04, 0.40, 0.12), _pic(0.85, 0.85, 0.1, 0.1)),
+                "ppt/slides/slide2.xml": _folie(_form("title", 0.05, 0.04, 0.40, 0.12))})
+    text = folien_aufbau(roh)
+    zeilen = text.splitlines()
+    assert zeilen[0].startswith("Folie 1: title oben links (x 5 %, y 4 %")
+    assert _freie_zeilen(text, 1) == ["  - Bild klein unten rechts (x 85 %, y 85 %, Breite 10 %)"]
+    assert _freie_zeilen(text, 2) == []
+
+
+def test_folien_aufbau_freie_formen_hoechstens_zwoelf_je_folie():
+    """Je Folie hoechstens _FREIE_MAX Zeilen, der Rest als "+n weitere"; gezaehlt wird nur innerhalb der
+    _MAX_FORMEN Formen des linearen Durchlaufs."""
+    assert stil_bilder._FREIE_MAX == 12
+    roh = _zip({"ppt/slides/slide1.xml": _folie(*[_pic(0.1, 0.1, 0.2, 0.2) for _ in range(15)]),
+                "ppt/slides/slide2.xml": _folie(*[_pic(0.1, 0.1, 0.2, 0.2) for _ in range(600)])})
+    text = folien_aufbau(roh)
+    eins, zwei = _freie_zeilen(text, 1), _freie_zeilen(text, 2)
+    assert len(eins) == 13 and eins[-1] == "  - +3 weitere Formen"
+    assert len(zwei) == 13 and zwei[-1] == f"  - +{stil_bilder._MAX_FORMEN - 12} weitere Formen"
+
+
+def test_folien_aufbau_freie_formen_bleiben_linear():
+    offen = '<p:sp><p:spPr><a:xfrm><a:off x="1" y="1"/><a:ext cx="9" cy="9"/></a:xfrm></p:spPr>' * 200_000
+    roh = _zip({"ppt/slides/slide1.xml": _folie(offen), "ppt/slides/slide2.xml": _folie(offen + "</p:sp>")})
+    start = time.perf_counter()
+    text = folien_aufbau(roh)
+    assert time.perf_counter() - start < 5
+    assert "Folie 1: keine Platzhalter" in text and "Folie 2:" in text
+
+
 @pytest.mark.parametrize("roh", [b"", b"kein zip", _zip({"word/document.xml": "<w:document/>"})])
 def test_folien_aufbau_leer_bei_fehlern(roh):
     assert folien_aufbau(roh) == ""

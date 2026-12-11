@@ -128,6 +128,10 @@ dunkler Werte. Die übrigen Folienfarben (gedämpft, Fläche) leitet sie daraus 
   - Obergrenze: **6 Aufrufe je Erstellen** (Vorschlag).
 - PDF-Seiten werden nur am PC als Bild dargestellt. Für pptx gibt es keine Darstellung als Bild. Den Folienaufbau
   einer pptx schätzt Claude aus Theme, Text und Folienstruktur (`ppt/slides/*.xml`, Lage der Platzhalter).
+  Nachtrag Probelauf 11.12.: Decks aus Canva oder Google haben oft keine Platzhalter. `folien_aufbau` nennt darum
+  unter jeder Folie auch frei gesetzte Formen mit Lage, eine Zeile je Form (höchstens 12 je Folie, Rest „+n
+  weitere“): Textfeld mit größter Schrift, Bild (unter 15 % der Folienbreite „klein“), Balken, Linie oder Fläche
+  mit Füllfarbe, dazu das Drittel der Formmitte und x, y, Breite in Prozent. Den Textinhalt nennt die Zeile nicht.
 - **Parallele Arbeit.** `cc-werkbank-selbstlauf` ändert `workers/werkbank_arbeiter.py`, `workers/werkbank_api.py`,
   `api/werkbank.py`, `api/oberflaeche/daten.py`, die Werkbank-Seite und Migration 112.
   - **Teil 1** (Kästchen, Profil, Anzeige, Marken-Schalter, Migration **113**) fasst diese Dateien nicht an.
