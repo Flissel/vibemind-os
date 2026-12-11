@@ -64,6 +64,8 @@ HF_GRUENDE = {"weg": "Diese Freigabe geht nur auf der Sales-Seite.",
               "preis": "Der Preis hat sich geändert. Bitte die Seite neu laden und noch einmal prüfen.",
               "prompt": "Der Auftragstext ist leer, zu lang oder enthält Steuerzeichen.",
               "auftrag": "Das Video ist nicht mehr in Arbeit."}
+# Nach dem ersten gesendeten Entwurf ist das Video zu (Migration 112, marketing._video_gesendet)
+GESENDET_SATZ = "Schon gesendet. Dieses Video lässt sich nicht mehr ändern; eine neue Fassung wäre ein neuer Auftrag."
 
 
 # ─── Gemeinsames ─────────────────────────────────────────────────────────
@@ -95,9 +97,11 @@ def _ganz(wert, feld: str, minimum: int = 0, maximum: int = 10 ** 12) -> int:
 
 
 def _werk(aid: str) -> dict:
-    """Auftragszeile eines Marketing-Videoauftrags ({mandant, stand, werkbank}); sonst 404 (vor jedem Schreiben)."""
+    """Auftragszeile eines Marketing-Videoauftrags ({mandant, stand, werkbank, kein_kanal, kein_kanal_fassung});
+    sonst 404 (vor jedem Schreiben). kein_kanal: Vermerk aus Sales, wenn kein Kanal das Video genommen hat (112)."""
     zeile = _lesen_einer(lambda:
-        f"SELECT mandant, stand, ergebnis->'werkbank' AS werkbank FROM auftrag.auftraege "
+        f"SELECT mandant, stand, ergebnis->'werkbank' AS werkbank, ergebnis->'kein_kanal' AS kein_kanal, "
+        f"ergebnis->'kein_kanal_fassung' AS kein_kanal_fassung FROM auftrag.auftraege "
         f"WHERE id = {lit(aid)}::uuid AND an = {lit(AN)} AND art = {lit(ART)}")
     if not zeile:
         raise HTTPException(404, "Unbekannter Auftrag")
@@ -436,6 +440,16 @@ def aufruf(aid: str, x_bild_key: str | None = Header(None)):
     if zeile.get("n") is None:
         raise HTTPException(409, "Der Auftrag hat noch kein Werk")
     return {"aufrufe": int(zeile["n"])}
+
+
+@arbeiter_router.post("/{aid}/selbst")
+def arbeiter_selbst(aid: str, x_bild_key: str | None = Header(None)):
+    """Selbstlauf (112): alle lebenden Vorschlaege des Werks mit passt/selbst entscheiden ({entschieden: n})."""
+    _bild_schluessel(x_bild_key)
+    a = _uuid_oder_404(aid)
+    _werk(a)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_selbst_entscheiden({lit(a)}::uuid) AS n")
+    return {"entschieden": int(zeile.get("n") or 0)}
 
 
 @arbeiter_router.post("/{aid}/fertig")
@@ -907,6 +921,20 @@ def _szene_id(aid: str, nr: int) -> str:
     return str(z["id"])
 
 
+def _gesendet(aid: str) -> bool:
+    """Ist das Video schon an einen Kanal gegangen (112)? Gelesen in derselben Anfrage direkt vor dem Schreiben;
+    die Funktionen aus 099/106 pruefen das selbst nicht (ein Wettlauf im Sekundenfenster bleibt moeglich)."""
+    return _bool(_lesen_einer(lambda: f"SELECT marketing._video_gesendet({lit(aid)}::uuid) AS gesendet"), "gesendet")
+
+
+def _kein_kanal(kopf: dict, werk: dict) -> str | None:
+    """Satz aus Sales, wenn kein Kanal das Video genommen hat; nur fuer die aktuelle Fassung des Rohvideos."""
+    satz, fassung = kopf.get("kein_kanal"), kopf.get("kein_kanal_fassung")
+    if not isinstance(satz, str) or not satz.strip() or isinstance(fassung, bool) or not isinstance(fassung, int):
+        return None
+    return satz if fassung == werk.get("video_fassung") else None
+
+
 LISTE_MAX = 100
 
 
@@ -997,8 +1025,10 @@ def pult_werk(aid: str, mandant: str = Query(...), x_pult_key: str | None = Head
         f"ORDER BY s.nr, v.angelegt DESC) k) AS kennungen")
     if not zeile or not zeile.get("w"):
         raise HTTPException(404, "Der Auftrag hat noch kein Werk")
+    werk = zeile["w"] if isinstance(zeile["w"], dict) else {}
     return {"werk": zeile["w"], "stand": kopf.get("stand"), "werkbank": kopf.get("werkbank"),
-            "gliederung_kennung": zeile.get("gliederung_kennung"), "kennungen": zeile.get("kennungen") or {}}
+            "gliederung_kennung": zeile.get("gliederung_kennung"), "kennungen": zeile.get("kennungen") or {},
+            "gesendet": werk.get("gesendet") is True, "kein_kanal": _kein_kanal(kopf, werk)}
 
 
 @pult_router.get("/{aid}/szene/{nr}")
@@ -1051,6 +1081,8 @@ def pult_nochmal(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str |
     a = _uuid_oder_404(aid)
     _pult_werk(a, _kopf(payload))
     sid = _szene_id(a, nr)
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
     zeile = _schreiben(lambda: f"SELECT marketing.video_szene_nochmal({lit(sid)}::uuid) AS ok")
     if not _bool(zeile):
         raise HTTPException(409, "Die Szene kann gerade nicht neu versucht werden")
@@ -1092,6 +1124,8 @@ def pult_neu_bauen(aid: str, payload: dict = Body(...), x_pult_key: str | None =
     _schluessel(x_pult_key)
     a = _uuid_oder_404(aid)
     _pult_werk(a, _kopf(payload))
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
     zeile = _schreiben(lambda: f"SELECT marketing.video_neu_bauen({lit(a)}::uuid) AS ok")
     if not _bool(zeile):
         raise HTTPException(409, "Das Video kann gerade nicht neu zusammengefügt werden")
@@ -1106,6 +1140,8 @@ def pult_oeffnen(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str |
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX, pflicht=False)
     _pult_werk(a, mandant)
     sid = _szene_id(a, nr)
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
     zeile = _schreiben(lambda: f"SELECT marketing.video_szene_oeffnen({lit(sid)}::uuid, {lit(wunsch)}) AS ok")
     if not _bool(zeile):
         raise HTTPException(409, "Die Szene kann gerade nicht geöffnet werden")
@@ -1123,10 +1159,83 @@ def pult_text_selbst(aid: str, nr: int, payload: dict = Body(...), x_pult_key: s
     fassung = _ganz(payload.get("fassung"), "fassung", 0, 100000)
     _pult_werk(a, mandant)
     sid = _szene_id(a, nr)
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
     zeile = _schreiben(lambda:
         f"SELECT marketing.video_szene_text_selbst({lit(sid)}::uuid, {lit(text)}, {int(fassung)}) AS ok")
     if not _bool(zeile):
         raise HTTPException(409, "Der Text kann gerade nicht geändert werden")
+    return {"ok": True}
+
+
+# ─── Pult: Selbstlauf (112) ──────────────────────────────────────────────
+# Die Pruefseite sammelt Wuensche je Szene (Entwurf, loest nichts aus) und wendet sie mit "Verbessern" auf einmal
+# an; "Ganz neu" beginnt ab der Gliederung; "An Sales" gibt die gesehene Fassung des Rohvideos weiter. Nach dem
+# Senden ist das Video zu (GESENDET_SATZ). Eine Szene einzeln mit Wunsch neu setzen geht nur ueber Verbessern
+# (Sperrfolge der Funktionen), darum gibt es dafuer keine eigene Route.
+
+
+@pult_router.post("/{aid}/szene/{nr}/wunsch-entwurf")
+def pult_wunsch_entwurf(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """{mandant, von, text}: Wunsch-Entwurf der Szene speichern; leerer Text leert ihn."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    mandant = _kopf(payload)
+    roh = payload.get("text")
+    text = _text(roh, "text", WUNSCH_MAX, pflicht=not isinstance(roh, str)) or ""
+    _pult_werk(a, mandant)
+    sid = _szene_id(a, nr)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_szene_wunsch_entwurf({lit(sid)}::uuid, {lit(text)}) AS ok")
+    if not _bool(zeile):
+        raise HTTPException(409, "Der Wunsch kann gerade nicht gespeichert werden")
+    return {"ok": True}
+
+
+@pult_router.post("/{aid}/verbessern")
+def pult_verbessern(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """{mandant, von}: alle Wunsch-Entwuerfe anwenden, danach beginnt eine neue Fassung ({szenen: n})."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    _pult_werk(a, _kopf(payload))
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_verbessern({lit(a)}::uuid) AS e")
+    erg = zeile.get("e")
+    if not isinstance(erg, dict) or erg.get("ok") is not True:
+        raise HTTPException(409, "Das Video kann gerade nicht verbessert werden")
+    szenen = erg.get("szenen")
+    return {"szenen": szenen if isinstance(szenen, int) and not isinstance(szenen, bool) else 0}
+
+
+@pult_router.post("/{aid}/ganz-neu")
+def pult_ganz_neu(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """{mandant, von, wunsch}: ganz neu ab der Gliederung; der Wunsch ist Pflicht."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    mandant = _kopf(payload)
+    wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX)
+    _pult_werk(a, mandant)
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_ganz_neu({lit(a)}::uuid, {lit(wunsch)}) AS ok")
+    if not _bool(zeile):
+        raise HTTPException(409, "Das Video kann gerade nicht neu begonnen werden")
+    return {"ok": True}
+
+
+@pult_router.post("/{aid}/an-sales")
+def pult_an_sales(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """{mandant, von, fassung}: das Rohvideo der gesehenen Fassung an Sales geben (werkbank -> erzeugt)."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    mandant = _kopf(payload)
+    fassung = _ganz(payload.get("fassung"), "fassung", 1, 100000)
+    _pult_werk(a, mandant)
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_an_sales({lit(a)}::uuid, {int(fassung)}) AS ok")
+    if not _bool(zeile):
+        raise HTTPException(409, "Das Rohvideo ist nicht mehr aktuell. Bitte die Seite neu laden.")
     return {"ok": True}
 
 

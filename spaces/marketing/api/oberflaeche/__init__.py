@@ -104,7 +104,7 @@ router.add_api_route("/reels/{aid}/nochmal", bestellen.reel_nochmal, methods=["P
 router.add_api_route("/reels/{aid}/abbrechen", bestellen.reel_abbrechen, methods=["POST"])
 router.add_api_route("/podcast/bestellen", bestellen.folge_bestellen, methods=["POST"])
 router.add_api_route("/podcast/{aid}/abbrechen", bestellen.folge_abbrechen, methods=["POST"])
-# Stufe B, Punkt 3: Werkbank (lesen immer; Abnahme hinter dem Kosten-Schalter, Wunsch speichern immer)
+# Stufe B, Punkt 3: Werkbank (seit dem Selbstlauf 10.12. ohne Kosten-Schalter)
 # Lange Videos (08.12.): eine Pruefseite je Video; die alte Szenenseite leitet auf ihr Sprungziel um
 router.add_api_route("/werkbank/pruefen.js", werkbank_pruefen.skript, methods=["GET"])     # vor {aid}
 router.add_api_route("/werkbank/{aid}", huelle.seiten_route("/werkbank", werkbank_pruefen.seite_bauen),
@@ -112,9 +112,11 @@ router.add_api_route("/werkbank/{aid}", huelle.seiten_route("/werkbank", werkban
 router.add_api_route("/werkbank/{aid}/szene/{nr}", werkbank_pruefen.zur_szene, methods=["GET"])
 router.add_api_route("/werkbank/{aid}/szene/{nr}/nochmal", werkbank.szene_nochmal, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/neu-bauen", werkbank.neu_bauen, methods=["POST"])
-# Lange Videos (08.12.): einmal abgeben (Kosten-Schalter), Wuensche speichern (immer)
-router.add_api_route("/werkbank/{aid}/abgabe", werkbank_abgabe.abgabe, methods=["POST"])
+# Selbstlauf (10.12.): Wuensche speichern, Verbessern, Ganz neu ab Gliederung, Fertig an Sales
 router.add_api_route("/werkbank/{aid}/wuensche", werkbank_abgabe.wuensche, methods=["POST"])
+router.add_api_route("/werkbank/{aid}/verbessern", werkbank_abgabe.verbessern, methods=["POST"])
+router.add_api_route("/werkbank/{aid}/ganz-neu", werkbank_abgabe.ganz_neu, methods=["POST"])
+router.add_api_route("/werkbank/{aid}/an-sales", werkbank_abgabe.an_sales, methods=["POST"])
 # Stufe C, Punkt 5: Teilen als Versandauftrag an Sales (nur mit MARKETING_BESTELLEN=an; versendet nichts)
 router.add_api_route("/reels/{aid}/teilen", teilen.reel_teilen, methods=["POST"])
 router.add_api_route("/podcast/{aid}/teilen", teilen.folge_teilen, methods=["POST"])

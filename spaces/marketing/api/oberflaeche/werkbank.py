@@ -1,31 +1,28 @@
-"""Werkbank im Marketing-Reiter (Stufe B, Punkt 3): lange Videos Szene fuer Szene abnehmen.
+"""Werkbank im Marketing-Reiter (Stufe B, Punkt 3): lange Videos.
 Vorbild: sales-claw ui_werkbank (Liste, Uebersicht, Szenenseite, fertiges Video).
 
 - /oberflaeche/werkbank: die langen Videos der gewaehlten Firma als Karten mit Vorschau (seit 08.12.: stummes Video
-  oder Platzhalter mit Grund), Stand, Fortschritt und "warten auf dich".
+  oder Platzhalter mit Grund), Stand, Fortschritt und "in Pruefung".
 - /oberflaeche/werkbank/{aid}: seit 08.12. eine Pruefseite je Video (werkbank_pruefen.py: Player, alle Szenen,
   ein Formular); die alte Szenenseite /{aid}/szene/{nr} leitet auf /{aid}#szene-{nr} um. Hier bleiben die
   Liste, die POST-Wege und die Helfer, die die Pruefseite mitbenutzt.
 
-Lesen geht immer. Wer abnimmt, loest Arbeit aus (Text -> Clip, Nochmal, Zusammenfuegen): darum stehen die
-Abgabe (werkbank_abgabe.py), Nochmal versuchen und Neu zusammenfuegen hinter demselben Kosten-Schalter wie das
-Bestellen (bestellen.an, MARKETING_BESTELLEN, Vorgabe aus). Nur "Wuensche speichern" loest nichts aus und geht
-immer. Die alten Einzelwege (Urteil, Wunsch, Oeffnen, Neu schreiben) sind seit der Abschlusswelle 09.12. weg. Geprueft wird in der Marketing-API (werkbank.py, eine Wahrheit); die Seite
-schickt nur, was sie selbst anzeigen konnte. Clips und Video spielen ueber signierte Adressen (medien.py).
-Der Handy-Sprung (/v/{kennung}) bleibt vorerst in Sales. Uebergaben aus Rowboat (Plan 04.12.): die Liste zeigt die
-offenen der gewaehlten Firma NUR LESEND ("Warten in Sales auf dein Ja") mit einem Verweis auf die Sales-Freigaben;
-Ja und Nein gibt es nur dort (Entscheide F1, F5). Kein Formular, kein POST. Versendet wird nichts."""
+Seit dem Selbstlauf (10.12.) entscheidet der Arbeiter selbst; die Werkbank fragt den Kosten-Schalter nicht mehr
+(die Obergrenze je Fassung liegt beim Arbeiter). Die Wege der Pruefseite (Wuensche, Verbessern, Ganz neu, Fertig an
+Sales) stehen in werkbank_abgabe.py, Nochmal versuchen und Neu zusammenfuegen hier. Geprueft wird in der
+Marketing-API (werkbank.py, eine Wahrheit); die Seite schickt nur, was sie selbst anzeigen konnte. Clips und Video
+spielen ueber signierte Adressen (medien.py). Der Handy-Sprung (/v/{kennung}) bleibt vorerst in Sales. Die
+Uebergaben aus Rowboat stehen nicht mehr auf der Seite (der Marketing-Chat liest sie weiter ueber
+daten.uebergaben). Versendet wird nichts."""
 from __future__ import annotations
 
-import os
 import re
-import unicodedata
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, medien
+from spaces.marketing.api.oberflaeche import daten, huelle, medien
 from spaces.marketing.api.oberflaeche.huelle import PFAD, Kontext, e
 
 SEITE = f"{PFAD}/werkbank"
@@ -47,10 +44,7 @@ MIT_VIDEO = ("erzeugt", "wartet_freigabe", "fertig")
 ENDE = ("fehler", "abgebrochen", "abgelaufen")
 BILDARTEN = ("slide", "avatar_gross", "avatar_slide", "clip")
 VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm")
-# Plan 04.12.: Adresse der Sales-Oberflaeche fuer den Verweis "In Sales entscheiden"; ohne sie nur ein Satz
-SALES_URL_ENV = "MARKETING_SALES_URL"
-_SALES_URL = re.compile(r"^https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~\-/]*)?$")
-MELDUNGEN = ("gespeichert", "passt", "nochmal", "versucht", "geoeffnet", "neu", "neu_bauen", "entschieden")
+MELDUNGEN = ("versucht", "neu_bauen", "entschieden")
 
 TEXTE = {
     "de": {
@@ -58,36 +52,20 @@ TEXTE = {
         "hinweis": "Lange Videos Szene für Szene abnehmen. Versendet wird hier nichts.",
         "leer": "Noch kein langes Video für diese Firma. Bestellt wird es vorerst über den Salesman.",
         "ohne_titel": "Video ohne Titel",
-        "warten": "{n} warten auf dich", "warten_eins": "1 wartet auf dich",
-        "kein_bild": "Noch kein Bild", "pl_gliederung": "Gliederung wartet auf dein Ja",
-        "pl_texte": "{n} Texte warten auf dein Ja", "pl_text": "1 Text wartet auf dein Ja",
+        "warten": "{n} in Prüfung", "warten_eins": "1 in Prüfung",
+        "kein_bild": "Noch kein Bild", "pl_gliederung": "Gliederung wird geprüft",
+        "pl_texte": "{n} Texte werden geprüft", "pl_text": "1 Text wird geprüft",
         "pl_clips": "Clips entstehen", "pl_vorbereitet": "Wird vorbereitet", "clips_da": "{m} von {n} Clips da",
         "a_offen": "bestellt", "a_in_arbeit": "wird vorbereitet", "a_werkbank": "in der Werkbank",
         "a_erzeugt": "Video ist fertig", "a_wartet_freigabe": "wartet auf Freigabe", "a_fertig": "fertig",
         "a_abgebrochen": "abgebrochen", "a_fehler": "fehlgeschlagen", "a_abgelaufen": "abgelaufen",
-        "s_geplant": "wird geplant", "s_text_wartet": "Text wartet auf dich", "s_text_ok": "Text ist ok",
-        "s_wird_erzeugt": "Clip entsteht", "s_clip_wartet": "Clip wartet auf dich", "s_fertig": "fertig",
+        "s_geplant": "wird geplant", "s_text_wartet": "Text wird geprüft", "s_text_ok": "Text ist ok",
+        "s_wird_erzeugt": "Clip entsteht", "s_clip_wartet": "Clip wird geprüft", "s_fertig": "fertig",
         "fehler_chip": "Fehler beim Erzeugen", "braucht_wunsch": "braucht deinen Wunsch",
         "alle": "Alle langen Videos",
         "szene": "Szene {nr}", "quellen": "Quellen", "fehlt": "Dazu fehlt mir noch etwas:",
         "noch_kein_werk": "Für dieses Video gibt es noch keine Gliederung.",
-        "gliederung_frage": "Passt die Gliederung?", "text_frage": "Ist der Text so gut?",
-        "ue_titel": "Warten in Sales auf dein Ja",
-        "ue_hinweis": "Aus Rowboat übergebene Konzepte. Entschieden wird nur in Sales, hier kannst du sie lesen.",
-        "ue_umfang": "{minuten} Minuten · {stufen} Stufen · {szenen} Szenen",
-        "ue_alter": "seit {zeit}", "ue_min": "{n} Min.", "ue_std": "{n} Std.",
-        "ue_link": "In Sales entscheiden", "ue_ohne_link": "Entscheiden kannst du in Sales unter Freigaben.",
-        "ue_schon": "schon einmal übergeben", "ue_fehler": "Konzept unvollständig",
-        "ue_ohne_firma": "{n} Übergaben ohne Firma sind nur in Sales zu sehen.",
-        "ue_nicht_eingerichtet": "Übergaben aus Sales sind noch nicht eingerichtet.",
-        "ue_nicht_lesbar": "Übergaben aus Sales sind gerade nicht lesbar.",
-        "clip_frage": "Passt der Clip?",
-        "wunsch": "Dein Wunsch (freiwillig, bis {n} Zeichen)", "anders": "Was soll anders werden?",
-        "passt": "Passt", "nochmal": "Nochmal",
-        "nochmal_versuchen": "Nochmal versuchen", "oeffnen": "Szene wieder öffnen",
-        "neu_schreiben": "Nochmal schreiben", "neu_bauen": "Video neu zusammenfügen",
-        "aus": "Abnehmen ist ausgeschaltet (Kosten-Schalter): jede Abnahme löst Arbeit aus. Lesen und Wünsche "
-               "speichern gehen.",
+        "nochmal_versuchen": "Nochmal versuchen", "neu_bauen": "Video neu zusammenfügen",
         "erzeugen_fehler": "Beim Erzeugen ist etwas schiefgegangen: {text}",
         "laenge": "Länge {zeit}",
         "sprechtext": "Sprechtext", "kein_text": "Der Text ist noch nicht geschrieben.",
@@ -102,12 +80,8 @@ TEXTE = {
         "belege": "Belege", "keine_belege": "Keine Belege angegeben.", "wuensche": "Bisherige Wünsche",
         "video": "Das fertige Video", "video_veraltet": "Seit dem Zusammenfügen hat sich eine Szene geändert.",
         "video_titel": "Titel", "beschreibung": "Beschreibung", "zeitmarken": "Zeitmarken für YouTube",
-        "m_gespeichert": "Dein Wunsch ist gespeichert.", "m_passt": "Danke, das ist abgenommen.",
-        "m_nochmal": "Verstanden, das wird noch einmal gemacht.", "m_versucht": "Die Szene wird noch einmal versucht.",
-        "m_geoeffnet": "Die Szene ist wieder offen.", "m_neu": "Danke – das wird mit deinem Wunsch neu geschrieben.",
+        "m_versucht": "Die Szene wird noch einmal versucht.",
         "m_neu_bauen": "Das Video wird neu zusammengefügt.", "m_entschieden": "Schon entschieden – Seite neu geladen.",
-        "f_wunsch_lang": "Der Wunsch darf höchstens {n} Zeichen haben.",
-        "f_wunsch_leer": "Schreib bitte auf, was anders werden soll.",
         "f_unbekannt": "Das gibt es bei dieser Firma nicht.",
         "zurueck_seite": "Seite neu laden",
     },
@@ -116,36 +90,20 @@ TEXTE = {
         "hinweis": "Review long videos scene by scene. Nothing is sent from here.",
         "leer": "No long video for this company yet. For now they are ordered through the Salesman.",
         "ohne_titel": "Untitled video",
-        "warten": "{n} waiting for you", "warten_eins": "1 waiting for you",
-        "kein_bild": "No picture yet", "pl_gliederung": "Outline waiting for your yes",
-        "pl_texte": "{n} texts waiting for your yes", "pl_text": "1 text waiting for your yes",
+        "warten": "{n} being checked", "warten_eins": "1 being checked",
+        "kein_bild": "No picture yet", "pl_gliederung": "Outline being checked",
+        "pl_texte": "{n} texts being checked", "pl_text": "1 text being checked",
         "pl_clips": "Clips are being made", "pl_vorbereitet": "Being prepared", "clips_da": "{m} of {n} clips ready",
         "a_offen": "ordered", "a_in_arbeit": "being prepared", "a_werkbank": "in the workbench",
         "a_erzeugt": "video is ready", "a_wartet_freigabe": "awaiting approval", "a_fertig": "done",
         "a_abgebrochen": "cancelled", "a_fehler": "failed", "a_abgelaufen": "expired",
-        "s_geplant": "being planned", "s_text_wartet": "text waiting for you", "s_text_ok": "text is ok",
-        "s_wird_erzeugt": "clip being made", "s_clip_wartet": "clip waiting for you", "s_fertig": "done",
+        "s_geplant": "being planned", "s_text_wartet": "text being checked", "s_text_ok": "text is ok",
+        "s_wird_erzeugt": "clip being made", "s_clip_wartet": "clip being checked", "s_fertig": "done",
         "fehler_chip": "error while making", "braucht_wunsch": "needs your wish",
         "alle": "All long videos",
         "szene": "Scene {nr}", "quellen": "Sources", "fehlt": "I'm still missing something:",
         "noch_kein_werk": "This video has no outline yet.",
-        "gliederung_frage": "Is the outline right?", "text_frage": "Is the text good?",
-        "ue_titel": "Waiting for your yes in Sales",
-        "ue_hinweis": "Concepts handed over from Rowboat. They are decided only in Sales; here you can read them.",
-        "ue_umfang": "{minuten} minutes · {stufen} stages · {szenen} scenes",
-        "ue_alter": "for {zeit}", "ue_min": "{n} min", "ue_std": "{n} h",
-        "ue_link": "Decide in Sales", "ue_ohne_link": "You can decide in Sales under Approvals.",
-        "ue_schon": "already handed over once", "ue_fehler": "concept incomplete",
-        "ue_ohne_firma": "{n} handovers without a company are only visible in Sales.",
-        "ue_nicht_eingerichtet": "Handovers from Sales are not set up yet.",
-        "ue_nicht_lesbar": "Handovers from Sales cannot be read right now.",
-        "clip_frage": "Is the clip right?",
-        "wunsch": "Your wish (optional, up to {n} characters)", "anders": "What should change?",
-        "passt": "Looks good", "nochmal": "Again",
-        "nochmal_versuchen": "Try again", "oeffnen": "Reopen scene",
-        "neu_schreiben": "Write again", "neu_bauen": "Put the video together again",
-        "aus": "Reviewing is switched off (cost switch): every review triggers work. Reading and saving wishes "
-               "still work.",
+        "nochmal_versuchen": "Try again", "neu_bauen": "Put the video together again",
         "erzeugen_fehler": "Something went wrong while making it: {text}",
         "laenge": "Length {zeit}",
         "sprechtext": "Voice-over", "kein_text": "The text hasn't been written yet.",
@@ -160,12 +118,8 @@ TEXTE = {
         "belege": "Evidence", "keine_belege": "No evidence given.", "wuensche": "Earlier wishes",
         "video": "The finished video", "video_veraltet": "A scene has changed since the video was put together.",
         "video_titel": "Title", "beschreibung": "Description", "zeitmarken": "Timestamps for YouTube",
-        "m_gespeichert": "Your wish is saved.", "m_passt": "Thanks, that's approved.",
-        "m_nochmal": "Understood, it will be done again.", "m_versucht": "The scene will be tried again.",
-        "m_geoeffnet": "The scene is open again.", "m_neu": "Thanks – it will be rewritten with your wish.",
+        "m_versucht": "The scene will be tried again.",
         "m_neu_bauen": "The video is being put together again.", "m_entschieden": "Already decided – page reloaded.",
-        "f_wunsch_lang": "The wish may have at most {n} characters.",
-        "f_wunsch_leer": "Please write down what should change.",
         "f_unbekannt": "That doesn't exist for this company.",
         "zurueck_seite": "Reload page",
     },
@@ -225,68 +179,6 @@ def _stand_chip(k: Kontext, stand: str, fehler: bool = False) -> str:
     chip = (f'<span class="chip {CHIP.get(stand, "")}">{e(k.t(TEXTE, "s_" + stand))}</span>'
             if stand in STAENDE else "")
     return chip + (f' <span class="chip schlecht">{e(k.t(TEXTE, "fehler_chip"))}</span>' if fehler else "")
-
-
-# --- Uebergaben aus Sales (nur lesen) -------------------------------------------------------------
-
-def _sichtbar(text: str) -> str:
-    """Unsichtbare und Steuerzeichen (Breite null, Richtungswechsel) als [U+XXXX] zeigen, wie Sales es tut."""
-    return "".join(f"[U+{ord(z):04X}]" if unicodedata.category(z) in ("Cc", "Cf") else z for z in text)
-
-
-def _sales_url() -> str | None:
-    roh = os.environ.get(SALES_URL_ENV, "").strip().rstrip("/")
-    return roh if _SALES_URL.fullmatch(roh) else None
-
-
-def _alter(k: Kontext, sekunden) -> str:
-    s = _ganz(sekunden)
-    if s is None or s < 0:
-        return ""
-    zeit = k.t(TEXTE, "ue_min", n=max(1, s // 60)) if s < 3600 else k.t(TEXTE, "ue_std", n=s // 3600)
-    return k.t(TEXTE, "ue_alter", zeit=zeit)
-
-
-def _uebergabe_karte(k: Kontext, z: dict, basis: str | None) -> str:
-    kennung = str(z.get("id") or "")
-    vorgang = kennung[:8] if _AID.fullmatch(kennung) else None
-    titel = _sichtbar(_kurz(z.get("thema"))) or k.t(TEXTE, "ohne_titel")
-    umfang = k.t(TEXTE, "ue_umfang", minuten=_sichtbar(_kurz(z.get("minuten"), 10)) or "?",
-                 stufen=_ganz(z.get("stufen")) or 0, szenen=_ganz(z.get("szenen")) or 0)
-    chips = "".join(f' <span class="chip {art}">{e(k.t(TEXTE, schluessel))}</span>' for schluessel, art, an in (
-        ("ue_schon", "warn", z.get("schon_uebergeben") is True), ("ue_fehler", "schlecht", bool(z.get("fehler"))))
-        if an)
-    if basis:
-        ziel = f"{basis}/freigaben?tab=marketing&art=uebergaben" + (f"#u-{vorgang}" if vorgang else "")
-        weiter = f'<p><a href="{e(ziel)}" rel="noopener noreferrer">{e(k.t(TEXTE, "ue_link"))}</a></p>'
-    else:
-        weiter = f'<p class="meta">{e(k.t(TEXTE, "ue_ohne_link"))}</p>'
-    return (f'<div class="karte"><p class="titel">{e(titel)}</p>'
-            f'<p class="meta">{e(umfang)} · {e(_alter(k, z.get("alter_s")))}{chips}</p>{weiter}</div>')
-
-
-def uebergaben_abschnitt(k: Kontext) -> str:
-    """Abschnitt "Warten in Sales auf dein Ja": nur lesen, kein Formular (Entscheide F1, F5). Liest nicht selbst,
-    sondern nimmt, was die Seite schon gelesen hat (huelle.uebergaben_lesen), damit Menuezahl und Abschnitt
-    dieselbe Antwort zeigen."""
-    d = k.uebergaben
-    if not isinstance(d, dict):
-        return (f'<section class="uebergaben" id="uebergaben"><h2>{e(k.t(TEXTE, "ue_titel"))}</h2>'
-                f'<p class="meta">{e(k.t(TEXTE, "ue_nicht_lesbar"))}</p></section>') if k.firma else ""
-    liste = [z for z in d.get("uebergaben") or [] if isinstance(z, dict)]
-    ohne, fehlt = _ganz(d.get("ohne_firma")) or 0, _ganz(d.get("nicht_eingerichtet")) or 0
-    if not (liste or ohne or fehlt):
-        return ""
-    basis = _sales_url()
-    teile = [f'<section class="uebergaben" id="uebergaben"><h2>{e(k.t(TEXTE, "ue_titel"))}</h2>']
-    if liste:
-        teile.append(f'<p class="meta">{e(k.t(TEXTE, "ue_hinweis"))}</p><div class="karten">'
-                     + "".join(_uebergabe_karte(k, z, basis) for z in liste) + "</div>")
-    if ohne:
-        teile.append(f'<p class="meta">{e(k.t(TEXTE, "ue_ohne_firma", n=ohne))}</p>')
-    if fehlt:
-        teile.append(f'<p class="meta">{e(k.t(TEXTE, "ue_nicht_eingerichtet"))}</p>')
-    return "".join(teile) + "</section>"
 
 
 # --- Liste ---------------------------------------------------------------------------------------
@@ -387,7 +279,7 @@ async def bauen(k: Kontext) -> tuple[str, str]:
               else f'<p class="leer">{e(k.t(TEXTE, "leer"))}</p>')
     # Skript nur, wenn eine Karte ein Video hat (vorschau_html setzt skript_still); sonst bleibt die CSP unveraendert
     skript = f'<script src="{werkbank_pruefen.SKRIPT}" defer></script>' if k.skript_still else ""
-    return k.t(TEXTE, "titel"), uebergaben_abschnitt(k) + f'<div class="werkbank uebersicht">{inhalt}{skript}</div>'
+    return k.t(TEXTE, "titel"), f'<div class="werkbank uebersicht">{inhalt}{skript}</div>'
 
 
 # --- Helfer der Pruefseite (werkbank_pruefen.py) ------------------------------------------------
@@ -496,13 +388,11 @@ def _aussagen(belege) -> list[tuple[str, str]]:
 
 # --- POST-Wege -----------------------------------------------------------------------------------
 
-async def _anfang(request: Request, kostet: bool):
-    """-> (fehler, s, form, firma, aid). Bei Arbeit ausloesenden Wegen zuerst der Kosten-Schalter (422)."""
+async def _anfang(request: Request):
+    """-> (fehler, s, form, firma, aid). Ohne Kosten-Schalter (Selbstlauf 10.12.)."""
     fehler, s, form, firma = await huelle.formular_mit_firma(request, FORM_GRENZE)
     if fehler is not None:
         return fehler, s, form, None, ""
-    if kostet and not bestellen.an():
-        return huelle.abgelehnt(s, tx(s, "aus")), s, form, None, ""
     aid = str(request.path_params.get("aid", ""))
     if not _AID.fullmatch(aid):
         return huelle.abgelehnt(s, tx(s, "f_unbekannt")), s, form, None, ""
@@ -550,7 +440,7 @@ async def _marke_passt(s: str, form: dict, firma: str, aid: str, nr: int | None)
 
 
 async def szene_nochmal(request: Request) -> Response:
-    fehler, s, form, firma, aid = await _anfang(request, kostet=True)
+    fehler, s, form, firma, aid = await _anfang(request)
     if fehler is not None:
         return fehler
     try:
@@ -564,7 +454,7 @@ async def szene_nochmal(request: Request) -> Response:
 
 
 async def neu_bauen(request: Request) -> Response:
-    fehler, s, form, firma, aid = await _anfang(request, kostet=True)
+    fehler, s, form, firma, aid = await _anfang(request)
     if fehler is not None:
         return fehler
     veraltet = await _marke_passt(s, form, firma, aid, None)

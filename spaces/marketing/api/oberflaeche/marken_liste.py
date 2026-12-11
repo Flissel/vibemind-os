@@ -350,7 +350,6 @@ async def _nochmal_bestaetigen(request: Request, s: str, firma: str, mid: str, m
     k = Kontext(request=Request(scope), sprache=s, firma=firma)
     k.request.state.marken_alle = marken                      # eben frisch gelesen: kein zweiter Lesezugriff
     k.firmen = await run_in_threadpool(daten.firmen)
-    await run_in_threadpool(huelle.uebergaben_lesen, k)
     k.hinweis = k.t(TEXTE, "hinweis")
     reiter, _ = await marke.reiter_html(k, ANSICHT)
     rumpf = reiter + await loeschen_html(k, mid, absage=tx(s, "f_name_falsch"))

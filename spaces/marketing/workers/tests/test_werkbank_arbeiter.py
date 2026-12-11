@@ -73,6 +73,7 @@ class FakeApi:
     def __init__(self, werke=(), naechster=None, nehmen=None):
         self.werke, self.neu, self.nehmen = list(werke), naechster, dict(nehmen or {})
         self.log, self.weiter_ok = [], True
+        self.selbst_n, self.selbst_fehler = {}, None       # aid -> entschieden; Ausnahme fuer jeden selbst-Ruf
 
     def rufe(self, name):
         return [a for n, a in self.log if n == name]
@@ -88,7 +89,14 @@ class FakeApi:
         return self.neu
 
     def arbeit(self):
+        self._("arbeit")
         return self.werke
+
+    def selbst(self, aid):
+        self._("selbst", aid=aid)
+        if self.selbst_fehler is not None:
+            raise self.selbst_fehler
+        return self.selbst_n.pop(aid, 0)
 
     def weiter(self, aid):
         self._("weiter", aid=aid)
@@ -1511,25 +1519,196 @@ def test_ohne_einstellung_bleibt_der_uebergang_wie_geschrieben(F, monkeypatch):
     assert len(texte) == 6 and {t["uebergang"] for t in texte} == {"schnitt"}
 
 
-def test_mit_einstellung_bekommt_die_erste_szene_jeder_weiteren_stufe_higgsfield(F, monkeypatch):
-    monkeypatch.setenv("WERKBANK_HF_UEBERGAENGE", "stufen")
+def test_higgsfield_wird_blende_auch_mit_alter_einstellung(F, monkeypatch):
+    monkeypatch.setenv("WERKBANK_HF_UEBERGAENGE", "stufen")         # alte Einstellung: wird nicht mehr beachtet
     api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=_zwei_stufen())])
     ein_durchlauf(api, fragen=Fragen(), **F)
     texte = api.rufe("szene_text")
-    assert len(texte) == 6 and [t["uebergang"] for t in texte].count("higgsfield") == 1
-    assert [t["uebergang"] for t in texte][3] == "higgsfield"       # Szene 4 beginnt die zweite Stufe
+    assert len(texte) == 6 and {t["uebergang"] for t in texte} == {"schnitt"}
+    assert not hasattr(wa, "hf_stellen")
+    # eine Szene, die mit higgsfield ans Tor kaeme, geht als blende hinaus
+    c = wa._Lauf(api, fragen=None, kontext=None, sprechen=None, rendern=None, fertigstellen=None, warte=None,
+                 marke=None, ordner=None, brief=None, jetzt=lambda: 0.0, heute=None)
+    assert wa._abgeben(c, AID_A, zeile(4, stufe="Schluss"), szene_dict(4, uebergang="higgsfield")) is True
+    assert api.rufe("szene_text")[-1]["uebergang"] == "blende"
 
 
-def test_hf_stellen(monkeypatch):
-    from spaces.marketing.workers.werkbank_arbeiter import hf_stellen
-    szenen = [{"nr": 3, "stufe": "B"}, {"nr": 1, "stufe": "A"}, {"nr": 2, "stufe": "A"}, {"nr": 4, "stufe": "B"},
-              {"nr": 5, "stufe": "C"}, {"nr": 6, "stufe": None}]
-    monkeypatch.delenv("WERKBANK_HF_UEBERGAENGE", raising=False)
-    assert hf_stellen(szenen) == set()
-    monkeypatch.setenv("WERKBANK_HF_UEBERGAENGE", "Stufen")
-    assert hf_stellen(szenen) == {3, 5}
-    monkeypatch.setenv("WERKBANK_HF_UEBERGAENGE", "alle")
-    assert hf_stellen(szenen) == set()
+# --- Selbstlauf und Deckel je Fassung (Migration 112) ------------------------------------------
+
+def _namen(api):
+    return [n for n, _ in api.log]
+
+
+def test_nach_gliederung_entscheidet_er_selbst(F):
+    api = FakeApi([werk()])
+    assert ein_durchlauf(api, fragen=Fragen(), **F) == "gliederung"
+    namen = _namen(api)
+    assert namen[namen.index("gliederung") + 1] == "selbst" and api.rufe("selbst")[-1]["aid"] == AID_A
+
+
+def test_nach_gliederung_aus_dem_konzept_entscheidet_er_selbst(F):
+    api = FakeApi([_konzept_werk(_konzept())])
+    assert ein_durchlauf(api, fragen=Fragen(), **F) == "gliederung"
+    namen = _namen(api)
+    assert namen[namen.index("gliederung") + 1] == "selbst"
+
+
+def test_nach_szenentext_und_clip_entscheidet_er_selbst(F):
+    z = zeile(9, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2), z])], nehmen={AID_A: z})
+    ein_durchlauf(api, fragen=Fragen(), **F)
+    namen = _namen(api)
+    for art in ("szene_text", "szene_clip"):
+        stellen = [i for i, n in enumerate(namen) if n == art]
+        assert stellen and all(namen[i + 1] == "selbst" for i in stellen), art
+    assert len([n for n in namen if n == "szene_text"]) == 2
+
+
+def test_nach_nur_bild_entscheidet_er_selbst(F):
+    z = zeile(2, rueckgabe_von="clip", wunsch="Anderes Bild", sprechtext=SATZ)
+    api = FakeApi([werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[z])])
+    ein_durchlauf(api, fragen=Fragen(szene=lambda nr, n: szene_dict(nr, aendert_text=False)), **F)
+    namen = _namen(api)
+    assert namen[namen.index("szene_bild") + 1] == "selbst"
+
+
+def test_takt_beginnt_mit_nachholen(F):
+    api = FakeApi([werk(AID_A), werk(AID_B, "text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1, AID_B)])])
+    api.selbst_n = {AID_B: 2}
+    f = Fragen()
+
+    def fragen(system, nachricht):
+        api._("fragen")
+        return f(system, nachricht)
+    ein_durchlauf(api, fragen=fragen, **F)
+    vorne = [(n, a.get("aid")) for n, a in api.log[:_namen(api).index("fragen")]]
+    assert ("selbst", AID_A) in vorne and ("selbst", AID_B) in vorne
+    nach_nachholen = vorne[max(vorne.index(("selbst", AID_A)), vorne.index(("selbst", AID_B))) + 1:]
+    assert ("arbeit", None) in nach_nachholen                       # > 0 entschieden: arbeit() neu gelesen
+    api2 = FakeApi([werk(AID_A)])
+    ein_durchlauf(api2, fragen=Fragen(), **F)
+    assert api2.zaehlt("arbeit") == 1 and api2.rufe("selbst")[0] == {"aid": AID_A}   # nichts entschieden: einmal
+
+
+@pytest.mark.parametrize("fehler, geloggt", [(ApiFehler(404, "weg"), False), (ApiFehler(409, "stand"), False),
+                                             (ApiFehler(500, "kaputt"), True), (OSError("netz"), True)])
+def test_selbst_fehler_bricht_den_takt_nicht_ab(F, caplog, fehler, geloggt):
+    z = zeile(9, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    api = FakeApi([werk(AID_A), werk(AID_B, "text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1, AID_B), z])],
+                  nehmen={AID_B: z})
+    api.selbst_fehler = fehler
+    caplog.set_level("WARNING", logger="werkbank_arbeiter")
+    assert ein_durchlauf(api, fragen=Fragen(), **F) == "clip"
+    assert api.zaehlt("gliederung") == 1 and api.zaehlt("szene_text") == 1 and api.zaehlt("szene_clip") == 1
+    assert api.zaehlt("arbeit") == 1 and api.zaehlt("selbst") >= 5
+    assert any("selbst" in r.getMessage().lower() for r in caplog.records) is geloggt
+
+
+def test_aufruf_grenze():
+    assert wa.aufruf_grenze(15) == 23 and wa.aufruf_grenze(8) == 13 and wa.aufruf_grenze(10) == 15
+    assert wa.SATZ_DECKEL == ("Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter geht es mit „Verbessern“ "
+                              "oder „Ganz neu ab Gliederung“.")
+    assert issubclass(wa.GrenzeErreicht, Exception)
+
+
+def test_deckel_haelt_texte_an_rendert_weiter(F):
+    z = zeile(9, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    szenen = [zeile(n) for n in range(1, 9)] + [z]                  # 9 Szenen: Grenze 3 + 2 + 9 = 14
+    w = werk(stand="text_ok", gliederung=GLIEDERUNG, gliederung_fassung=1, szenen=szenen, aufrufe=21, aufrufe_basis=7,
+             alle_fertig=True)
+    api = FakeApi([w], nehmen={AID_A: z})
+    f, gerufen, ktx = Fragen(), [], []
+    F["kontext"] = lambda mandant, frage, konzept_pfad=None: ktx.append(1) or KONTEXT
+    hook = lambda api, w: gerufen.append(w["auftrag"]) or "video"    # noqa: E731
+    assert ein_durchlauf(api, fragen=f, fertigstellen=hook, **F) == "video"
+    ein_durchlauf(api, fragen=f, fertigstellen=hook, **F)
+    assert f.nachrichten == [] and api.zaehlt("aufruf") == 0 and api.zaehlt("szene_text") == 0
+    assert ktx == []                                                  # am Deckel wird nicht einmal Kontext geholt
+    h = api.rufe("hinweis")
+    assert [x["key"] for x in h] == ["deckel_f1_b7"] and h[0]["satz"] == wa.SATZ_DECKEL
+    assert re.fullmatch(r"[a-z0-9_]{1,60}", h[0]["key"])
+    assert api.zaehlt("szene_clip") == 2 and gerufen == [AID_A, AID_A]   # Rendern und Zusammenfuegen laufen weiter
+
+
+def test_deckel_zaehlt_auch_den_laufenden_takt(F):
+    w = werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(n) for n in range(1, 16)], aufrufe=22)
+    api, f = FakeApi([w]), Fragen()                                  # 15 Szenen: Grenze 23, zwei Bloecke noetig
+    assert ein_durchlauf(api, fragen=f, **F) == "deckel"
+    assert len(f.nachrichten) == 1 and api.zaehlt("aufruf") == 1 and api.zaehlt("szene_text") == 10
+    assert [x["key"] for x in api.rufe("hinweis")] == ["deckel_f0_b0"]
+
+
+def _gleiche_folge_bei_szene_2(nr, nachricht):
+    """Erste Runde: Szene 2 hat dieselbe Folge wie Szene 1 (bestanden, aber Muster) - sie wird Ersatz."""
+    return szene_dict(nr, bild=BILD) if nr == 2 and "Deine letzte Antwort" not in nachricht else szene_dict(nr)
+
+
+def test_deckel_in_der_nachfrage_gibt_die_ersatz_antworten_ab(F):
+    w = werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)], aufrufe=6)   # Grenze 7
+    api, f = FakeApi([w]), Fragen(szene=_gleiche_folge_bei_szene_2)
+    assert ein_durchlauf(api, fragen=f, **F) == "deckel"
+    assert len(f.nachrichten) == 1 and api.zaehlt("aufruf") == 1                    # keine Nachfrage mehr
+    assert [(r["nr"], r["bild"]) for r in api.rufe("szene_text")] == [(1, BILD), (2, BILD)]   # Ersatz von Szene 2
+    namen = _namen(api)
+    assert all(namen[i + 1] == "selbst" for i, n in enumerate(namen) if n == "szene_text")
+    assert [x["key"] for x in api.rufe("hinweis")] == ["deckel_f0_b0"] and not api.rufe("szene_aufgegeben")
+
+
+def test_deckel_im_zweiten_block_gibt_die_ersatz_antworten_des_ersten_ab(F):
+    w = werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(n) for n in range(1, 13)], aufrufe=19)   # Grenze 20
+    api, f = FakeApi([w]), Fragen(szene=_gleiche_folge_bei_szene_2)
+    assert ein_durchlauf(api, fragen=f, **F) == "deckel"
+    assert len(f.nachrichten) == 1 and api.zaehlt("aufruf") == 1
+    assert sorted(r["nr"] for r in api.rufe("szene_text")) == list(range(1, 11))     # Block 1 samt Ersatz von Szene 2
+    assert [r["bild"] for r in api.rufe("szene_text") if r["nr"] == 2] == [BILD]
+
+
+def test_deckel_vor_der_gliederung_rechnet_mit_szenen_max(F):
+    api, f = FakeApi([werk(aufrufe=22)]), Fragen(gliederung="kein json")   # Grenze 23: nur ein Versuch frei
+    ein_durchlauf(api, fragen=f, **F)
+    assert len(f.nachrichten) == 1 and api.zaehlt("gliederung_aufgegeben") == 0
+    assert [x["key"] for x in api.rufe("hinweis")] == ["deckel_f0_b0"]
+
+
+def test_nach_verbessern_wieder_frei(F):
+    w = werk(stand="text_ok", gliederung=GLIEDERUNG, gliederung_fassung=1, szenen=[zeile(n) for n in range(1, 9)],
+             aufrufe=30, aufrufe_basis=30)
+    api, f = FakeApi([w]), Fragen()
+    assert ein_durchlauf(api, fragen=f, **F) == "texte"
+    assert len(f.nachrichten) == 1 and api.zaehlt("szene_text") == 8 and api.zaehlt("hinweis") == 0
+
+
+def test_erste_gliederung_eins_zu_eins_nur_fassung_null(F):
+    api, f = FakeApi([_konzept_werk(_konzept())]), Fragen()
+    ein_durchlauf(api, fragen=f, **F)
+    assert f.nachrichten == [] and api.zaehlt("gliederung") == 1
+    api, f = FakeApi([_konzept_werk(_konzept(), gliederung_fassung=1)]), Fragen()
+    ein_durchlauf(api, fragen=f, **F)
+    assert len(f.nachrichten) == 1 and api.zaehlt("gliederung") == 1
+
+
+def test_ganz_neu_schreibt_gliederung_mit_modell(F, monkeypatch):
+    aus_konzept, echt = [], wa.video_texte.gliederung_aus_konzept
+    monkeypatch.setattr(wa.video_texte, "gliederung_aus_konzept", lambda e: aus_konzept.append(1) or echt(e))
+    w = _konzept_werk(_konzept(), gliederung_fassung=1, gliederung_wunsch="Ganz anders, mit einem Beispiel",
+                      gliederung=GLIEDERUNG)
+    api, f = FakeApi([w]), Fragen()
+    assert ein_durchlauf(api, fragen=f, **F) == "gliederung"
+    assert aus_konzept == [] and len(f.nachrichten) == 1
+    assert "Ganz anders, mit einem Beispiel" in f.nachrichten[0] and "Bisherige Gliederung" in f.nachrichten[0]
+
+
+def test_zweiter_takt_nach_dem_fertigstellen_baut_nicht_neu(F):
+    gerufen = []
+
+    def hook(api, w):
+        gerufen.append(w["auftrag"])
+        w["video_fassung"] = 1           # wie der Server (112): der Auftrag bleibt auf werkbank, alle Szenen fertig
+        return "video"
+    api = FakeApi([werk(AID_A, "text_ok", alle_fertig=True, szenen=[_fertige_szene(1), _fertige_szene(2)])])
+    assert ein_durchlauf(api, fertigstellen=hook, **F) == "video"
+    assert ein_durchlauf(api, fertigstellen=hook, **F) == "wartet"
+    assert gerufen == [AID_A] and api.zaehlt("szene_clip") == 0 and api.zaehlt("szene_text") == 0
 
 
 # --- Vorlage bildschirm (08.12.2026): die genannte Bilddatei muss es in einem freigegebenen Ordner geben ----------
