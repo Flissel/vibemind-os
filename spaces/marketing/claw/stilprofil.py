@@ -3,9 +3,9 @@
 Ein Profil hat je Unterlage einen Teil (`teile[<dateiname>]`). `teil_pruefen` laesst aus der Antwort nur stehen, was
 sich belegen laesst: Ton-Saetze, Hooks und Zitate muessen woertlich (nach `normal`) im Text der Unterlage stehen und
 mindestens WOERTLICH_MIN_ZEICHEN Zeichen und WOERTLICH_MIN_WOERTER Woerter lang sein (ein Splitter wie "Wir" steht in
-fast jedem Text), jede Zahl einer Aussage steht in deren Zitat und mindestens ein Inhaltswort (ab 4 Buchstaben) der
-Aussage auch, Folien-Merkmale kommen aus der festen Auswahl. Ungueltiges faellt weg und wird je Art
-einmal als Hinweis gemeldet; Hinweise nennen nur Anzahlen, nie Inhalte der Unterlage.
+fast jedem Text), jede Zahl einer Aussage steht in deren Zitat und mindestens FAKT_WORTANTEIL ihrer verschiedenen
+Inhaltswoerter (ab 4 Buchstaben) auch (`_wortanteil_ok`), Folien-Merkmale kommen aus der festen Auswahl. Ungueltiges
+faellt weg und wird je Art einmal als Hinweis gemeldet; Hinweise nennen nur Anzahlen, nie Inhalte der Unterlage.
 
 Ablage: `<MARKETING_STIL_ABLAGE>/<mandant>/stilprofil.json` und `bilder/<kennung>.<endung>`, nie unter dem
 Rowboat-Wissensordner. `speichern` und `lesen` werfen nicht.
@@ -43,6 +43,8 @@ AUSSAGE_MAX = 300
 FRAGE_MAX = 200
 WOERTLICH_MIN_ZEICHEN = 20      # Ton-Saetze, Hooks, Zitate: mindestens so viele Zeichen (nach `normal`) ...
 WOERTLICH_MIN_WOERTER = 4       # ... und so viele Woerter
+FAKT_WORTANTEIL = 0.6           # so viel der verschiedenen Inhaltswoerter einer Aussage steht auch in ihrem Zitat
+_WORTSTAMM = 5                  # gleiche erste 5 Buchstaben = dasselbe Wort ("regionalen"/"Region")
 KURZ_MAX = 16 * 1024
 KURZ_HINWEISE_MAX = 10
 _KURZ_HINWEIS_LANG = 200
@@ -93,6 +95,17 @@ def _lang_genug(n: str) -> bool:
 
 def _inhaltswoerter(s: str) -> set[str]:
     return {w.casefold() for w in _INHALTSWORT.findall(s)}
+
+
+def _wortanteil_ok(aussage: str, zitat: str) -> bool:
+    """Mindestens FAKT_WORTANTEIL der verschiedenen Inhaltswoerter der Aussage stehen im Zitat. Ein Wort steht
+    darin, wenn ein Zitat-Wort mit denselben ersten _WORTSTAMM Buchstaben beginnt (kuerzere: dasselbe Wort).
+    Ohne Inhaltswort nie."""
+    woerter = _inhaltswoerter(aussage)
+    im_zitat = _inhaltswoerter(zitat)
+    staemme = {w[:_WORTSTAMM] for w in im_zitat if len(w) >= _WORTSTAMM}
+    treffer = sum(1 for w in woerter if (w[:_WORTSTAMM] in staemme if len(w) >= _WORTSTAMM else w in im_zitat))
+    return bool(woerter) and treffer >= FAKT_WORTANTEIL * len(woerter)
 
 
 def _woertlich(eintraege: list, quelle: str, grenze: int, eins: str, mehr: str,
@@ -153,7 +166,7 @@ def _ton(wert: object, quelle: str, hinweise: list[str]) -> dict:
 def _fakten(wert: object, quelle: str, hinweise: list[str]) -> list[dict]:
     fakten: list[dict] = []
     gesehen: set[tuple[str, str]] = set()
-    unvollstaendig = zu_kurz = nicht_woertlich = zahl_fehlt = ohne_wort = 0
+    unvollstaendig = zu_kurz = nicht_woertlich = zahl_fehlt = zu_frei = 0
     for eintrag in _liste(wert, "Die Fakten", hinweise):
         aussage = eintrag.get("aussage") if isinstance(eintrag, dict) else None
         zitat = eintrag.get("zitat") if isinstance(eintrag, dict) else None
@@ -172,8 +185,8 @@ def _fakten(wert: object, quelle: str, hinweise: list[str]) -> list[dict]:
         if any(z not in zahlen_zitat for z in _ZAHL.findall(normal(aussage))):
             zahl_fehlt += 1
             continue
-        if not _inhaltswoerter(aussage) & _inhaltswoerter(zitat_n):
-            ohne_wort += 1
+        if not _wortanteil_ok(aussage, zitat_n):
+            zu_frei += 1
             continue
         schluessel = (normal(aussage), zitat_n)
         if schluessel not in gesehen:
@@ -187,8 +200,8 @@ def _fakten(wert: object, quelle: str, hinweise: list[str]) -> list[dict]:
         hinweise.append(f"{_anzahl(nicht_woertlich, 'Zitat', 'Zitate')} nicht wörtlich gefunden.")
     if zahl_fehlt:
         hinweise.append(f"{_anzahl(zahl_fehlt, 'Fakt', 'Fakten')} mit einer Zahl, die nicht im Zitat steht.")
-    if ohne_wort:
-        hinweise.append(f"{_anzahl(ohne_wort, 'Fakt', 'Fakten')} ohne gemeinsames Wort mit ihrem Zitat weggelassen.")
+    if zu_frei:
+        hinweise.append(f"{_anzahl(zu_frei, 'Fakt', 'Fakten')} mit Wörtern, die nicht im Zitat stehen, weggelassen.")
     if len(fakten) > FAKTEN_MAX:
         hinweise.append(f"{_anzahl(len(fakten) - FAKTEN_MAX, 'Fakt', 'Fakten')} über der Grenze von "
                         f"{FAKTEN_MAX} weggelassen.")

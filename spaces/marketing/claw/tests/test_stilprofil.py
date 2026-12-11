@@ -140,16 +140,62 @@ def test_woertlich_braucht_mindestlaenge():
     assert not any("wörtlich" in h for h in hinweise)
 
 
-def test_fakt_braucht_ein_gemeinsames_wort_mit_dem_zitat():
-    """Die Aussage ist frei formuliert; ohne Zahl haelt sie nur ein Inhaltswort (ab 4 Buchstaben, gross/klein
-    egal) am Zitat fest."""
+_ANTEIL_HINWEIS = "Fakt{} mit Wörtern, die nicht im Zitat stehen, weggelassen."
+
+
+def test_fakt_braucht_genug_woerter_aus_dem_zitat():
+    """Die Aussage ist frei formuliert, gibt aber nur wieder, was im Zitat steht: mindestens FAKT_WORTANTEIL der
+    verschiedenen Inhaltswoerter (ab 4 Buchstaben, gross/klein egal) stehen im Zitat. Ein einziges gemeinsames
+    Wort reicht nicht mehr."""
+    assert stilprofil.FAKT_WORTANTEIL == 0.6
     zitat = "Kurze Wege, klare Preise."
     roh = _antwort(fakten=[{"aussage": "Marktführer in ganz Deutschland", "zitat": zitat},
                            {"aussage": "Wir sind gut", "zitat": "Wir duzen dich immer gern."},   # nur kurze Woerter
-                           {"aussage": "PREISE sind transparent", "zitat": zitat}])
+                           {"aussage": "PREISE sind transparent", "zitat": zitat},               # 1 von 3 Woertern
+                           {"aussage": "Kurze WEGE und klare Preise", "zitat": zitat}])
     teil, _, _, hinweise = teil_pruefen(roh, _TEXT, "pdf")
-    assert teil["fakten"] == [{"aussage": "PREISE sind transparent", "zitat": zitat}]
-    assert hinweise == ["2 Fakten ohne gemeinsames Wort mit ihrem Zitat weggelassen."]
+    assert teil["fakten"] == [{"aussage": "Kurze WEGE und klare Preise", "zitat": zitat}]
+    assert hinweise == ["3 " + _ANTEIL_HINWEIS.format("en")]
+
+
+_BAECKEREI = (
+    "Unser Sauerteig reift mindestens 24 Stunden, bevor er in den Ofen kommt. "
+    "Wir backen jeden Morgen 400 Brötchen aus Mehl von Mühlen aus der Region. "
+    "Was übrig bleibt, geht jeden Abend an die Tafel in unserer Stadt. "
+    "Unser Café öffnet um 7 Uhr und schließt um 18 Uhr. "
+    "Drei Filialen, ein Anspruch: ehrliches Handwerk."
+)
+
+
+def _nur_fakten(*fakten: dict) -> dict:
+    return _antwort(ton={"beschreibung": "", "saetze": []}, hooks=[], fakten=list(fakten))
+
+
+@pytest.mark.parametrize("aussage, zitat", [
+    ("Der Sauerteig reift mindestens 24 Stunden.",
+     "Unser Sauerteig reift mindestens 24 Stunden, bevor er in den Ofen kommt."),
+    ("Die Bäckerei backt jeden Morgen 400 Brötchen mit Mehl von regionalen Mühlen.",
+     "Wir backen jeden Morgen 400 Brötchen aus Mehl von Mühlen aus der Region."),
+    ("Übriges Brot geht abends an die Tafel der Stadt.",
+     "Was übrig bleibt, geht jeden Abend an die Tafel in unserer Stadt."),
+    ("Das Café öffnet um 7 Uhr und schließt um 18 Uhr.", "Unser Café öffnet um 7 Uhr und schließt um 18 Uhr."),
+])
+def test_fakt_aus_dem_probelauf_besteht(aussage, zitat):
+    """Gleiche erste 5 Buchstaben zaehlen als dasselbe Wort ("regionalen"/"Region", "abends"/"Abend")."""
+    assert stilprofil._lang_genug(normal(zitat))
+    teil, _, _, hinweise = teil_pruefen(_nur_fakten({"aussage": aussage, "zitat": zitat}), _BAECKEREI, "pdf")
+    assert teil["fakten"] == [{"aussage": aussage, "zitat": zitat}] and hinweise == []
+
+
+def test_fakt_mit_zusatzbehauptung_faellt():
+    """Aus dem Probelauf: zwei von sechs Woertern im Zitat, der Samstag und die Backstube sind erfunden."""
+    zitat = "Drei Filialen, ein Anspruch: ehrliches Handwerk."
+    assert stilprofil._lang_genug(normal(zitat))                    # faellt nicht schon an der Mindestlaenge
+    roh = _nur_fakten({"aussage": "Es gibt drei Filialen, und samstags gibt es Einblick in die Backstube.",
+                       "zitat": zitat})
+    teil, _, _, hinweise = teil_pruefen(roh, _BAECKEREI, "pdf")
+    assert teil["fakten"] == []
+    assert hinweise == ["1 " + _ANTEIL_HINWEIS.format("")]
 
 
 def test_kein_objekt_ergibt_leeren_teil():

@@ -62,6 +62,15 @@ def test_system_lesen_erklaert_kaestchen_und_regeln():
             assert wert in SYSTEM_LESEN
 
 
+def test_system_lesen_nennt_den_wortanteil_der_fakten(monkeypatch):
+    """Die Regel fuer Fakten steht im Prompt, aus FAKT_WORTANTEIL erzeugt; die alte Ein-Wort-Regel nicht mehr."""
+    assert ("Mindestens 60 % der Wörter der Aussage (ab 4 Buchstaben) stehen auch im Zitat: die Aussage gibt nur "
+            "wieder, was im Zitat steht." in SYSTEM_LESEN)
+    assert "Mindestens ein Wort der Aussage" not in SYSTEM_LESEN
+    monkeypatch.setattr(stil_prompt, "FAKT_WORTANTEIL", 0.75)
+    assert "Mindestens 75 % der Wörter" in stil_prompt._einsetzen(stil_prompt._SYSTEM_LESEN)
+
+
 def test_lesen_text_kuerzt_je_unterlage():
     je = MAX_ZEICHEN // 2                       # zwei Unterlagen: je die Haelfte
     lang_a = "A" * (je - 6) + "ENDE_A" + "x" * 5000     # genau je Zeichen bis einschliesslich ENDE_A

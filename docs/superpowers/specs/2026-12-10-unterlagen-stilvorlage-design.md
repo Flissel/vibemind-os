@@ -192,7 +192,11 @@ Neu erstellt werden muss nur, wenn Unterlagen dazukommen.
   Leerraum und Anführungszeichen. Sonst fallen sie raus.
 - Jede Zahl in einem Fakt muss in dessen Zitat vorkommen, sonst fällt der Fakt raus.
 - Beispielsätze, Hooks und Zitate brauchen mindestens 20 Zeichen und 4 Wörter (Nachtrag Abschlussprüfung 10.12.).
-- Aussage und Zitat eines Fakts müssen mindestens ein Inhaltswort (ab 4 Buchstaben) teilen, sonst fällt der Fakt raus.
+- Die Aussage eines Fakts gibt nur wieder, was im Zitat steht: mindestens 60 % ihrer verschiedenen Inhaltswörter
+  (ab 4 Buchstaben, groß/klein egal) stehen im Zitat, sonst fällt der Fakt raus. Ein Wort zählt als vorhanden, wenn
+  ein Zitat-Wort mit denselben ersten 5 Buchstaben beginnt (kürzere Wörter: dasselbe Wort), so zählen
+  „regionalen“/„Region“ und „abends“/„Abend“. Konstante `FAKT_WORTANTEIL`; der Satz im Prompt kommt aus ihr
+  (Nachtrag Probelauf 11.12.: ein einziges gemeinsames Wort ließ eine erfundene Zusatzbehauptung durch).
 - Folien-Merkmale müssen aus der Auswahl stammen.
 - Ungültiges wird weggelassen und nicht geraten.
 
