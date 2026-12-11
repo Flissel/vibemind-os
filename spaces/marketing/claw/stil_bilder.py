@@ -283,6 +283,7 @@ _MAX_FORM = 64 * 1024               # Zeichen je Form, in denen Platzhalter und 
 _FREIE_MAX = 12                     # freie Formen (ohne Platzhalter) je Folie als Zeile, der Rest "+n weitere"
 _KLEIN = 15                         # Bild schmaler als so viel Prozent der Folienbreite: "Bild klein"
 _DUENN, _LANG, _HAARFEIN = 3, 10, 1  # Prozent der Folie: Balken, Linie (siehe _frei_zeile)
+_RAND_MITTE = 10                    # Prozentpunkte: Raender links/rechts naeher beieinander = waagrecht "mitte"
 _PLATZHALTER = re.compile(r"<p:ph\b[^<>]*>")
 _OFF = re.compile(r"<a:off\b[^<>]*>")
 _EXT = re.compile(r"<a:ext\b[^<>]*>")
@@ -405,11 +406,14 @@ def _prozent(lage: Lage, groesse: tuple[int, int]) -> tuple[float, float, float,
 
 
 def _bereich(x: float, y: float, b: float, h: float) -> str:
-    """Drittel der Folie, in dem die Mitte der Form liegt: "oben links", "mitte rechts", "mitte" usw."""
-    def drittel(mitte, klein, gross):
-        return klein if mitte < 100 / 3 else gross if mitte > 200 / 3 else "mitte"
-
-    senkrecht, waagrecht = drittel(y + h / 2, "oben", "unten"), drittel(x + b / 2, "links", "rechts")
+    """Bereich der Form in Prozent der Folie: "oben links", "mitte rechts", "mitte" usw. Senkrecht das Drittel der
+    Formmitte; waagrecht die Raender (links = x, rechts = 100 - x - Breite): unterscheiden sie sich um weniger als
+    _RAND_MITTE Punkte "mitte", sonst die Seite mit dem kleineren Rand. So steht ein breites, linksbuendiges
+    Titelfeld links, auch wenn seine Mitte weiter rechts liegt."""
+    mitte = y + h / 2
+    senkrecht = "oben" if mitte < 100 / 3 else "unten" if mitte > 200 / 3 else "mitte"
+    links, rechts = x, 100 - (x + b)
+    waagrecht = "mitte" if abs(links - rechts) < _RAND_MITTE else "links" if links < rechts else "rechts"
     return "mitte" if senkrecht == waagrecht == "mitte" else f"{senkrecht} {waagrecht}"
 
 

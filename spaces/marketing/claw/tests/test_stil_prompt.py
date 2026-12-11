@@ -77,6 +77,8 @@ def test_system_lesen_erklaert_die_zeilen_freier_formen():
     for wort in ("Textfeld", "Bild klein", "Balken", "Linie", "Fläche", "Formmitte", "„oben links“ ist oben_links",
                  "titel_lage", "logo_ecke", "akzent_form", "dichte"):
         assert wort in SYSTEM_LESEN, wort
+    assert "nach den Rändern" in SYSTEM_LESEN                 # waagrecht entscheiden die Raender, im Code
+    assert "auch wenn seine Mitte" not in SYSTEM_LESEN       # kein Hilfssatz mehr fuer breite Textfelder
 
 
 def test_lesen_text_kuerzt_je_unterlage():

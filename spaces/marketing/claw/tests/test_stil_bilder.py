@@ -422,6 +422,24 @@ def test_folien_aufbau_nennt_freie_formen():
     assert "Geheim" not in text
 
 
+@pytest.mark.parametrize("x, breite, waagrecht", [
+    (0.10, 0.80, "mitte"),       # zentriert: Raender 10 / 10
+    (0.05, 0.68, "links"),       # breit linksbuendig wie im Probelauf: Raender 5 / 27, Mitte bei 39 %
+    (0.27, 0.68, "rechts"),      # breit rechtsbuendig: Raender 27 / 5, Mitte bei 61 %
+    (0.20, 0.65, "mitte"),       # Raender 20 / 15: Unterschied unter 10 Punkten
+    (0.89, 0.075, "rechts"),     # kleines Logo
+])
+def test_folien_aufbau_waagrecht_nach_den_raendern(x, breite, waagrecht):
+    """Links/mitte/rechts entscheiden die Raender (links = x, rechts = 100 - x - Breite, in Prozent der
+    Folienbreite): Unterschied unter 10 Punkten "mitte", sonst die Seite mit dem kleineren Rand. Gilt fuer freie
+    Formen und Platzhalter gleich; senkrecht zaehlt weiter die Formmitte."""
+    roh = _zip({"ppt/slides/slide1.xml": _folie(_form("title", x, 0.05, breite, 0.12),
+                                                _textfeld(x, 0.05, breite, 0.12, sz=4000))})
+    text = folien_aufbau(roh)
+    assert text.splitlines()[0].startswith(f"Folie 1: title oben {waagrecht} (")
+    assert _freie_zeilen(text, 1)[0].startswith(f"  - Textfeld oben {waagrecht} (")
+
+
 def test_folien_aufbau_platzhalter_und_freie_formen_zusammen():
     roh = _zip({"ppt/slides/slide1.xml": _folie(_form("title", 0.05, 0.04, 0.40, 0.12), _pic(0.85, 0.85, 0.1, 0.1)),
                 "ppt/slides/slide2.xml": _folie(_form("title", 0.05, 0.04, 0.40, 0.12))})

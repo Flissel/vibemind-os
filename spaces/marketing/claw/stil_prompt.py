@@ -79,11 +79,11 @@ FOLIEN
 "folien" leitest du aus dem FOLIENAUFBAU und dem Text ab. Erlaubt sind nur diese Merkmale und Werte:
 __MERKMALE__
 Unter einer Zeile „Folie n:“ steht eingerückt je frei gesetzter Form eine Zeile: Art (Textfeld, Bild, Bild klein, \
-Balken, Linie, Fläche), das Drittel der Folie, in dem die Formmitte liegt („oben links“ ist oben_links), x und y der \
-linken oberen Ecke und die Breite in Prozent der Folie, beim Textfeld die größte Schrift, bei Formen die Füllfarbe. \
-Das Textfeld mit der größten Schrift weit oben ist meist der Titel (titel_lage; ein breites Textfeld mit kleinem x \
-steht links, auch wenn seine Mitte weiter rechts liegt), ein kleines Bild in einer Ecke meist das Logo (logo_ecke), \
-Balken, Linie oder Fläche ohne Text der Akzent (akzent_form). Viele Textfelder mit kleiner Schrift sprechen für \
+Balken, Linie, Fläche), ihre Lage (oben, mitte, unten nach der Formmitte; links, mitte, rechts nach den Rändern; \
+„oben links“ ist oben_links), x und y der linken oberen Ecke und die Breite in Prozent der Folie, beim Textfeld die \
+größte Schrift, bei Formen die Füllfarbe. Das Textfeld mit der größten Schrift weit oben ist meist der Titel \
+(titel_lage), ein kleines Bild in einer Ecke meist das Logo (logo_ecke), Balken, Linie oder Fläche ohne Text der \
+Akzent (akzent_form). Viele Textfelder mit kleiner Schrift sprechen für \
 dicht, wenige Formen mit viel freier Fläche für luftig (dichte).
 Ein Merkmal, das du nicht sicher erkennst, lässt du weg (nicht null, nicht raten). Ohne Hinweise: "folien": {}.
 

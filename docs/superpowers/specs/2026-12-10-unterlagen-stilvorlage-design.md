@@ -131,7 +131,10 @@ dunkler Werte. Die übrigen Folienfarben (gedämpft, Fläche) leitet sie daraus 
   Nachtrag Probelauf 11.12.: Decks aus Canva oder Google haben oft keine Platzhalter. `folien_aufbau` nennt darum
   unter jeder Folie auch frei gesetzte Formen mit Lage, eine Zeile je Form (höchstens 12 je Folie, Rest „+n
   weitere“): Textfeld mit größter Schrift, Bild (unter 15 % der Folienbreite „klein“), Balken, Linie oder Fläche
-  mit Füllfarbe, dazu das Drittel der Formmitte und x, y, Breite in Prozent. Den Textinhalt nennt die Zeile nicht.
+  mit Füllfarbe, dazu die Lage und x, y, Breite in Prozent. Den Textinhalt nennt die Zeile nicht. Die Lage gilt für
+  Platzhalter und freie Formen gleich: oben/mitte/unten nach der Formmitte, links/mitte/rechts nach den Rändern
+  (links = x, rechts = 100 − x − Breite; Unterschied unter 10 Punkten „mitte“, sonst die Seite mit dem kleineren
+  Rand). So steht ein breites, linksbündiges Titelfeld links, auch wenn seine Mitte weiter rechts liegt.
 - **Parallele Arbeit.** `cc-werkbank-selbstlauf` ändert `workers/werkbank_arbeiter.py`, `workers/werkbank_api.py`,
   `api/werkbank.py`, `api/oberflaeche/daten.py`, die Werkbank-Seite und Migration 112.
   - **Teil 1** (Kästchen, Profil, Anzeige, Marken-Schalter, Migration **113**) fasst diese Dateien nicht an.
