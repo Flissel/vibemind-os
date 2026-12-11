@@ -67,7 +67,6 @@ TEXTE = {
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Lange Videos",
-        "menue_uebergaben": "{n} Übergaben warten in Sales auf dein Ja",
         "weitere": "Weitere",
         "sprache": "Sprache",
         "firma": "Firma",
@@ -109,7 +108,6 @@ TEXTE = {
         "menue_reels": "Reels",
         "menue_podcast": "Podcast",
         "menue_werkbank": "Long videos",
-        "menue_uebergaben": "{n} handovers waiting for your yes in Sales",
         "weitere": "More",
         "sprache": "Language",
         "firma": "Company",
@@ -344,9 +342,6 @@ class Kontext:
     skript_still: bool = False
     # Hauptknopf (30.11.): (Text, Adresse, primaer) rechts im Kopf; hoechstens ein primaerer je Seite
     aktionen: list[tuple[str, str, bool]] = field(default_factory=list)
-    # Plan 04.12.: offene Video-Uebergaben aus Sales, einmal je Seite gelesen (Menuezahl und Werkbank-Abschnitt).
-    # None = nicht gelesen oder nicht lesbar; dann fehlt nur die Zahl.
-    uebergaben: dict | None = None
     # Gemeinsamer Chat (08.12.): Seitenbezug, den eine Seite in bauen setzt (sonst gilt der Menuepunkt), und die
     # laufende Einrichtung einer neuen Marke (nur die Markenseite). Die Leiste haengt seite an (assistent.leiste_fuer).
     chat: dict | None = None
@@ -441,32 +436,12 @@ def _aktionen(k: Kontext) -> str:
     return f'<div class="aktionen">{"".join(teile)}</div>'
 
 
-def uebergaben_lesen(k: Kontext) -> dict | None:
-    """Offene Uebergaben der gewaehlten Firma, hoechstens einmal je Seite. Ein Fehler kostet nur die Zahl am
-    Menuepunkt und den Abschnitt, nie die Seite (blockierend: im Threadpool aufrufen)."""
-    if k.uebergaben is None and k.firma:
-        try:
-            k.uebergaben = daten.uebergaben(str(k.firma))
-        except Exception as f:
-            log.warning("Uebergaben aus Sales nicht lesbar: %s", type(f).__name__)
-            k.uebergaben = None
-    return k.uebergaben
-
-
-def _menue_zahl(k: Kontext, pfad: str) -> str:
-    """Entscheid F4: Zahl offener Uebergaben am Menuepunkt Lange Videos; ohne Daten keine Zahl."""
-    if pfad != "/werkbank" or not isinstance(k.uebergaben, dict):
-        return ""
-    n = len(k.uebergaben.get("uebergaben") or [])
-    return f' <span class="zahl" title="{e(t(k.sprache, "menue_uebergaben", n=n))}">{n}</span>' if n else ""
-
-
 def seite(k: Kontext, aktiv: str, titel: str, rumpf: str) -> Response:
     s = k.sprache
     aktiv = MENUE_UNTER.get(aktiv, aktiv)
     menue = "".join(
         f'<a href="{PFAD}{p}"' + (' class="aktiv" aria-current="page"' if p == aktiv else "")
-        + f'>{e(t(s, schluessel))}{_menue_zahl(k, p)}</a>' for p, schluessel in MENUE)
+        + f'>{e(t(s, schluessel))}</a>' for p, schluessel in MENUE)
     # Aufbau wie die Sales-Oberflaeche (Seitenleiste links, Inhalt rechts), Farben aus VibeMind (STIL)
     kopf = (f'<nav class="seite" aria-label="{e(t(s, "menue"))}">{_marke(s)}'
             f'<div class="gruppe menue">{menue}</div>'
@@ -553,7 +528,6 @@ def seiten_route(aktiv: str, bauen: Bauer):
             k.firma = firma_waehlen(request.cookies.get(COOKIE_FIRMA), k.firmen)
             if k.firma is None:
                 return seite(k, aktiv, t(k.sprache, "space"), f'<p class="leer">{e(t(k.sprache, "keine_firma"))}</p>')
-            await run_in_threadpool(uebergaben_lesen, k)
             titel, rumpf = await bauen(k)
         except daten.DatenFehler as f:
             return daten_fehlerseite(k.sprache, f)
@@ -730,9 +704,6 @@ p.leer { margin: 8px 0 16px; padding: 1.6rem 1rem; text-align: center; border: 1
 .chip.gut { color: var(--gut); border-color: rgba(94,255,138,.35); background: rgba(94,255,138,.08); }
 .chip.warn { color: var(--warn); border-color: rgba(255,193,69,.35); background: rgba(255,193,69,.08); }
 .chip.schlecht { color: var(--schlecht); border-color: rgba(255,90,110,.35); background: rgba(255,90,110,.08); }
-.seite .menue a .zahl { display: inline-block; min-width: 1.4em; margin-left: 6px; padding: 0 6px; border-radius: 999px;
-  font-size: .72rem; font-weight: 700; line-height: 1.6; text-align: center; color: var(--akzent);
-  background: rgba(var(--akzent-rgb), .14); }
 .chip.akzent { color: var(--akzent); border-color: var(--linie); background: rgba(var(--akzent-rgb), .08); }
 @media (prefers-reduced-motion: reduce) { .karte { transition: none; } .karte:has(a):hover { transform: none; } }
 .blaettern { display: flex; gap: 12px; margin: 16px 0; }
@@ -1024,18 +995,6 @@ body:has(.pruefen) { overflow-x: visible; }
 .pruefen details.gliederung > summary { min-height: 44px; color: var(--text); font-size: 1rem; font-weight: 700; }
 .pruefen details.mehr h3 { margin: 10px 0 4px; color: var(--leise); font-size: .85rem; }
 .pruefen details.mehr ul, .pruefen details.mehr ol { margin: 0 0 6px; padding-left: 1.2rem; font-size: .9rem; }
-.pruefen fieldset.urteil { min-width: 0; margin: 10px 0 4px; padding: 0; border: 0; }
-.pruefen fieldset.urteil legend { padding: 0; font-size: .92rem; font-weight: 600; }
-.pruefen .wahl { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; }
-.pruefen .wahl label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px;
-  padding: 6px 16px 6px 12px; border: 1px solid var(--linie); border-radius: 999px; background: var(--flaeche2);
-  font-size: .92rem; font-weight: 600; cursor: pointer; }
-.pruefen .wahl input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--akzent); }
-.pruefen .wahl label:hover { border-color: var(--akzent); }
-.pruefen .wahl label:has(input:checked) { border-color: var(--akzent); background: rgba(var(--akzent-rgb), .12); }
-.pruefen .wahl label:has(input[value=passt]:checked) { border-color: var(--gut); background: rgba(94,255,138,.10); }
-.pruefen .wahl label:has(input[value=nochmal]:checked) { border-color: var(--warn); background: rgba(255,193,69,.10); }
-.pruefen .wahl label:has(input:focus-visible) { outline: 2px solid var(--akzent); outline-offset: 2px; }
 .pruefen label.wunsch, .pruefen details.selbst label { display: flex; flex-direction: column; gap: 4px;
   color: var(--leise); font-size: .85rem; font-weight: 600; }
 .pruefen textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--linie); border-radius: 10px;
@@ -1050,13 +1009,9 @@ body:has(.pruefen) { overflow-x: visible; }
 .pruefen button[type=submit][disabled] { cursor: not-allowed; }
 .pruefen .abgabe-fuss { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 14px;
   padding: 12px 16px; border: 1px solid var(--linie); border-radius: 14px; background: var(--balken); }
-.pruefen .zaehlung { flex: 1 1 16rem; margin: 0; color: var(--leise); font-size: .9rem;
-  font-variant-numeric: tabular-nums; }
-.pruefen .zaehlung span { color: var(--text); font-weight: 700; }
 .pruefen .abgabe-fuss .knoepfe { display: flex; flex-wrap: wrap; gap: 8px; }
-.pruefen .abgabe-fuss .knoepfe button[value=abgabe] { order: -1; }
+.pruefen .abgabe-fuss .knoepfe button[value=verbessern] { order: -1; }
 .pruefen li.szene .meldung { margin: 0 0 8px; color: var(--gut); font-weight: 600; }
-.pruefen .abgabe-fuss .gesperrt { flex: 1 1 100%; max-width: none; margin: 0; }
 .pruefen .abgabe-fuss > p.meta { flex: 1 1 100%; margin: 0; font-size: .8rem; }
 .pruefen .fertig-video { margin-top: 1.6rem; }
 @media (min-width: 900px) {

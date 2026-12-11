@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from spaces.marketing.api.oberflaeche import bestellen, daten
+from spaces.marketing.api.oberflaeche import daten
 from spaces.marketing.tests import werkbank_probelauf as probelauf
 
 pytestmark = pytest.mark.browser
@@ -245,118 +245,82 @@ def test_abspielfehler_verschwindet_wenn_es_wieder_laeuft(lauf, seite):
     _warte(seite, "document.querySelector('[data-abspielfehler]').hidden")
 
 
-# --- Zaehlung und Markierungen ------------------------------------------------------------------------
-
-def _zahlen(page) -> dict:
-    return page.evaluate("Object.fromEntries([...document.querySelectorAll('[data-zahl]')]"
-                         ".map(s => [s.dataset.zahl, s.textContent]))")
-
-
-def test_zaehlung_folgt_den_markierungen(lauf, seite):
-    """Noch offen zaehlt nur, was wartet (Szenen 2, 3, 4 und die aufgegebene 6); fertige Szenen auf "So lassen"
-    zaehlen nirgends, "wieder oeffnen" zaehlt als nochmal."""
-    _oeffnen(seite, lauf["url"]["gemischt"])
-    assert _zahlen(seite) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "4"}
-    seite.check("input[name='u-2'][value='passt']")
-    seite.check("input[name='u-3'][value='nochmal']")
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "2"}
-    seite.click("#szene-4 details.selbst summary")
-    seite.fill("textarea[name='t-4']", "Ich falte den Teig viermal.")
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "1", "offen": "1"}
-    seite.fill("textarea[name='t-4']", "Ich falte den Teig dreimal, mit nassen Händen.\n")
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "2"}
-    seite.check("input[name='u-1'][value='nochmal']")                  # fertige Szene wieder oeffnen
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "2", "selbst": "0", "offen": "2"}
-    seite.check("input[name='u-1'][value='offen']")                    # So lassen: zaehlt wieder nirgends
-    assert _zahlen(seite) == {"passt": "1", "nochmal": "1", "selbst": "0", "offen": "2"}
-
-
-def test_zaehlung_fertiges_video_nichts_offen(lauf, seite):
-    _oeffnen(seite, lauf["url"]["fertig"])
-    assert _zahlen(seite) == {"passt": "0", "nochmal": "0", "selbst": "0", "offen": "0"}
-    seite.check("input[name='u-2'][value='nochmal']")
-    assert _zahlen(seite) == {"passt": "0", "nochmal": "1", "selbst": "0", "offen": "0"}
-
-
-def test_markierungen_ueberstehen_neuladen(lauf, seite):
-    _oeffnen(seite, lauf["url"]["gemischt"])
-    seite.check("input[name='u-2'][value='nochmal']")
-    seite.fill("textarea[name='w-2']", "heller und ruhiger")
-    seite.click("#szene-5 details.selbst summary")
-    seite.fill("textarea[name='t-5']", "Dampf im Ofen macht die Kruste.")
-    seite.reload()
-    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert seite.is_checked("input[name='u-2'][value='nochmal']")
-    assert seite.input_value("textarea[name='w-2']") == "heller und ruhiger"
-    assert seite.input_value("textarea[name='t-5']") == "Dampf im Ofen macht die Kruste."
-    assert seite.evaluate("document.querySelector('#szene-5 details.selbst').open")
-    assert _zahlen(seite)["nochmal"] == "1" and _zahlen(seite)["selbst"] == "1"
-    _oeffnen(seite, lauf["url"]["gemischt"] + "?m=abgabe&n=2")                # erfolgreiche Abgabe: weg damit
-    assert seite.evaluate(f"sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}')") is None
-    assert seite.is_checked("input[name='u-2'][value='offen']")
-
+# --- Eingaben merken (Wuensche je Szene, eigener Text) ------------------------------------------------------
 
 def _marke(page, wo) -> str:
     return page.evaluate(f"document.querySelector(\"#wb-abgabe [name='v-{wo}']\").value")
-
-
-def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
-    """Kein Radio, das die Seite fuer die Szene nicht mehr anbietet; nichts in eine Szene, die sich geaendert hat
-    (andere Marke)."""
-    _oeffnen(seite, lauf["url"]["gemischt"])
-    from spaces.marketing.api.oberflaeche import werkbank_pruefen
-    v1, v2, v4 = _marke(seite, 1), _marke(seite, 2), _marke(seite, 4)
-    leer = werkbank_pruefen.text_marke("")
-    alt = {"u-1": {"w": "passt", "v": v1},                  # fertige Szene bietet kein Passt an
-           "u-2": {"w": "nochmal", "v": v2}, "w-2": {"w": "ruhiger", "v": v2, "ws": leer},
-           "w-4": {"w": "ohne Wunschmarke", "v": v4},       # Wunsch ohne Marke des gezeigten Wunsches: nie
-           "u-3": {"w": "passt", "v": "0" * 16}, "w-3": {"w": "alte Fassung", "v": "0" * 16},
-           "t-4": {"w": "Alter Text.", "f": "1"},           # altes Format ohne Marke: nie eingesetzt
-           "u-g": {"w": "passt", "v": ""}, "w-99": {"w": "weg", "v": ""},
-           "ws-2": {"w": "0" * 16, "v": v2}}                # Marke des gezeigten Wunsches: nie aus dem Speicher
-    seite.evaluate("([k, v]) => sessionStorage.setItem(k, JSON.stringify(v))", [SPEICHER + probelauf.GEMISCHT, alt])
-    seite.reload()
-    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert seite.is_checked("input[name='u-1'][value='offen']")
-    assert not seite.locator("input[name='u-1'][value='passt']").count()
-    assert seite.is_checked("input[name='u-2'][value='nochmal']")
-    assert seite.input_value("textarea[name='w-2']") == "ruhiger"
-    assert seite.is_checked("input[name='u-3'][value='offen']") and seite.input_value("textarea[name='w-3']") == ""
-    assert seite.input_value("textarea[name='t-4']") == "Ich falte den Teig dreimal, mit nassen Händen."
-    assert seite.input_value("textarea[name='w-4']") == ""
-    assert not seite.locator("input[name='u-g']").count() and not seite.locator("textarea[name='w-99']").count()
-    assert not [m for m in seite.konsole if "pageerror" in m]
-    assert seite.evaluate("document.querySelector(\"#wb-abgabe [name='ws-2']\").value") == leer
-    gemerkt = seite.evaluate(f"JSON.parse(sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}'))")
-    assert set(gemerkt) == {"u-2", "w-2"}                   # Veraltetes faellt beim Einsetzen aus dem Speicher
-
-
-def _wunsch_setzen(lauf, aid: str, nr: int, wunsch: str) -> None:
-    """Den gespeicherten Wunsch einer Szene im Probelauf aendern (wie ein Speichern aus einem anderen Tab)."""
-    probe = lauf["app"].state.probe
-    with probe.sperre:
-        next(s for s in probe.werke[aid]["werk"]["szenen"] if s["nr"] == nr)["wunsch"] = wunsch
 
 
 def _gemerkt(page, aid: str) -> dict:
     return page.evaluate(f"JSON.parse(sessionStorage.getItem('{SPEICHER}{aid}') || '{{}}')")
 
 
-def test_wunsch_kommt_nur_zum_gezeigten_wunsch_zurueck(lauf, seite):
-    """Geleert oder getippt, dann speichert jemand anderes einen anderen Wunsch: nach dem Neuladen steht der neue
-    Wunsch im Feld, und der alte Eintrag ist aus dem Speicher (sonst loeschte das leere Feld den neuen Wunsch)."""
+def _entwurf_setzen(lauf, aid: str, nr: int, text: str | None) -> None:
+    """Den gespeicherten Wunsch-Entwurf einer Szene im Probelauf aendern (wie ein Speichern aus einem anderen Tab)."""
+    probe = lauf["app"].state.probe
+    with probe.sperre:
+        next(s for s in probe.werke[aid]["werk"]["szenen"] if s["nr"] == nr)["wunsch_entwurf"] = text
+
+
+def _neu_laden(page) -> None:
+    page.reload()
+    _warte(page, "document.querySelector('.pruefen').dataset.bereit")
+
+
+def test_eingaben_ueberstehen_neuladen(lauf, seite):
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    seite.fill("textarea[name='w-2']", "heller und ruhiger")
+    seite.click("#szene-5 details.selbst summary")
+    seite.fill("textarea[name='t-5']", "Dampf im Ofen macht die Kruste.")
+    _neu_laden(seite)
+    assert seite.input_value("textarea[name='w-2']") == "heller und ruhiger"
+    assert seite.input_value("textarea[name='t-5']") == "Dampf im Ofen macht die Kruste."
+    assert seite.evaluate("document.querySelector('#szene-5 details.selbst').open")
+    assert set(_gemerkt(seite, probelauf.GEMISCHT)) == {"w-2", "t-5"}
+    _oeffnen(seite, lauf["url"]["gemischt"] + "?m=verbessern&n=2")          # gelungenes Verbessern: weg damit
+    assert seite.evaluate(f"sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}')") is None
+    assert seite.input_value("textarea[name='w-2']") == ""
+
+
+def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
+    """Nichts in eine Szene, die sich geaendert hat (andere Marke), kein Wunsch ohne die Marke des gezeigten
+    Entwurfs, kein Feld, das die Seite nicht anbietet, und nichts aus dem alten Format mit Urteilen (u-*)."""
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen
+    v2, v4, v6 = _marke(seite, 2), _marke(seite, 4), _marke(seite, 6)
+    leer = werkbank_pruefen.text_marke("")
+    alt = {"w-2": {"w": "ruhiger", "v": v2, "ws": leer},
+           "w-4": {"w": "ohne Entwurfsmarke", "v": v4},    # Wunsch ohne Marke des gezeigten Entwurfs: nie
+           "w-3": {"w": "alte Fassung", "v": "0" * 16, "ws": leer},
+           "t-4": {"w": "Alter Text.", "f": "1"},           # altes Format ohne Marke: nie eingesetzt
+           "t-6": {"w": "Kein Feld dafür.", "v": v6},      # aufgegeben: die Seite bietet keinen eigenen Text an
+           "u-2": {"w": "passt", "v": v2}, "w-99": {"w": "weg", "v": ""},
+           "ws-2": {"w": "0" * 16, "v": v2}}                # Marke des gezeigten Entwurfs: nie aus dem Speicher
+    seite.evaluate("([k, v]) => sessionStorage.setItem(k, JSON.stringify(v))", [SPEICHER + probelauf.GEMISCHT, alt])
+    _neu_laden(seite)
+    assert seite.input_value("textarea[name='w-2']") == "ruhiger"
+    assert seite.input_value("textarea[name='w-3']") == "" and seite.input_value("textarea[name='w-4']") == ""
+    assert seite.input_value("textarea[name='t-4']") == "Ich falte den Teig dreimal, mit nassen Händen."
+    assert not seite.locator("textarea[name='t-6']").count() and not seite.locator("input[type=radio]").count()
+    assert not [m for m in seite.konsole if "pageerror" in m]
+    assert seite.evaluate("document.querySelector(\"#wb-abgabe [name='ws-2']\").value") == leer
+    assert set(_gemerkt(seite, probelauf.GEMISCHT)) == {"w-2"}      # Veraltetes faellt beim Einsetzen heraus
+
+
+def test_wunsch_kommt_nur_zum_gezeigten_entwurf_zurueck(lauf, seite):
+    """Geleert oder getippt, dann speichert jemand anderes einen anderen Entwurf: nach dem Neuladen steht der neue
+    Entwurf im Feld, und der alte Eintrag ist aus dem Speicher (sonst loeschte das leere Feld den neuen Entwurf)."""
     g = probelauf.GEMISCHT
-    _wunsch_setzen(lauf, g, 2, "etwas ruhiger")
+    _entwurf_setzen(lauf, g, 2, "etwas ruhiger")
     _oeffnen(seite, lauf["url"]["gemischt"])
     assert seite.input_value("textarea[name='w-2']") == "etwas ruhiger"
     seite.fill("textarea[name='w-2']", "")
     seite.fill("textarea[name='w-4']", "mit Mehl auf dem Brett")
     seite.fill("textarea[name='w-3']", "wärmer erzählen")             # hier aendert sich nichts: bleibt
     assert {"w-2", "w-3", "w-4"} <= set(_gemerkt(seite, g))
-    _wunsch_setzen(lauf, g, 2, "lieber schneller")
-    _wunsch_setzen(lauf, g, 4, "mit Nahaufnahme")
-    seite.reload()
-    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    _entwurf_setzen(lauf, g, 2, "lieber schneller")
+    _entwurf_setzen(lauf, g, 4, "mit Nahaufnahme")
+    _neu_laden(seite)
     assert seite.input_value("textarea[name='w-2']") == "lieber schneller"
     assert seite.input_value("textarea[name='w-4']") == "mit Nahaufnahme"
     assert seite.input_value("textarea[name='w-3']") == "wärmer erzählen"
@@ -366,12 +330,11 @@ def test_wunsch_kommt_nur_zum_gezeigten_wunsch_zurueck(lauf, seite):
 
 def test_wunsch_bleibt_wenn_sich_nichts_geaendert_hat(lauf, seite):
     g = probelauf.GEMISCHT
-    _wunsch_setzen(lauf, g, 2, "etwas ruhiger")
+    _entwurf_setzen(lauf, g, 2, "etwas ruhiger")
     _oeffnen(seite, lauf["url"]["gemischt"])
     seite.fill("textarea[name='w-2']", "")
     seite.fill("textarea[name='w-4']", "mit Mehl auf dem Brett")
-    seite.reload()
-    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    _neu_laden(seite)
     assert seite.input_value("textarea[name='w-2']") == ""
     assert seite.input_value("textarea[name='w-4']") == "mit Mehl auf dem Brett"
     gemerkt = _gemerkt(seite, g)
@@ -391,8 +354,8 @@ def test_fuss_verdeckt_das_feld_nicht(lauf, seite):
             " return [f.top, f.bottom, u.top, window.innerHeight]; })()")
     oben, unten, fuss, hoehe = seite.evaluate(lage)
     assert oben < hoehe and unten > fuss, (oben, unten, fuss, hoehe)          # Ausgangslage: verdeckt
-    seite.focus("input[name='u-6'][value='offen']")
-    seite.keyboard.press("Tab")                                              # aus der Wahl ins Wunschfeld
+    seite.focus("#szene-6 details.mehr summary")
+    seite.keyboard.press("Tab")                                              # aus der Szene ins Wunschfeld
     assert seite.evaluate(f"document.activeElement === document.querySelector(\"{feld}\")")
     seite.wait_for_timeout(100)
     oben, unten, fuss, hoehe = seite.evaluate(lage)
@@ -425,34 +388,42 @@ def test_szenentitel_hoechstens_zwei_zeilen(lauf, seite, monkeypatch):
     assert kurz.bounding_box()["height"] <= max(44, zeile + 12) + 1
 
 
+def _probe_szene(lauf, aid: str, nr: int) -> dict:
+    return next(s for s in lauf["app"].state.probe.werke[aid]["werk"]["szenen"] if s["nr"] == nr)
+
+
+def _verbessern(page) -> None:
+    with page.expect_navigation():
+        page.click("button[value='verbessern']")
+
+
 def test_nach_409_kommt_die_geaenderte_szene_nicht_zurueck(lauf, seite, monkeypatch):
-    """Szene 2 aendert sich nach dem Laden (neuer Clip), Szene 3 wird abgelehnt (unveraendert): die Abgabe zeigt
-    beides zum Kopieren; nach dem Neuladen steht die Markierung nur noch bei Szene 3."""
-    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
+    """Szene 4 bekommt nach dem Laden eine neue Textfassung, der eigene Text zu Szene 3 wird abgelehnt: die Antwort
+    zeigt beides zum Kopieren; nach dem Neuladen steht nur der Text zu Szene 3 wieder im Feld."""
+    g = probelauf.GEMISCHT
     _oeffnen(seite, lauf["url"]["gemischt"])
-    seite.check("input[name='u-2'][value='passt']")
-    seite.check("input[name='u-3'][value='passt']")
+    seite.click("#szene-3 details.selbst summary")
+    seite.fill("textarea[name='t-3']", "Warme Küche, schneller Teig.")
+    seite.click("#szene-4 details.selbst summary")
+    seite.fill("textarea[name='t-4']", "Dreimal falten, nasse Hände.")
     probe = lauf["app"].state.probe
     with probe.sperre:
-        probe.werke[probelauf.GEMISCHT]["werk"]["szenen"][1]["variante"] = 2
+        _probe_szene(lauf, g, 4).update({"fassung": 3, "sprechtext": "Neu vom Agenten.", "text_selbst_fassung": None})
     gerufen = []
-    monkeypatch.setattr(daten, "werk_urteil", lambda *werte: gerufen.append(werte) or False)
-    with seite.expect_navigation():
-        seite.click("button[value='abgabe']")
+    monkeypatch.setattr(daten, "werk_text_selbst", lambda *werte: gerufen.append(werte) or False)
+    _verbessern(seite)
     inhalt = seite.content()
     assert "Diese Szene hat sich inzwischen geändert." in inhalt and "Inzwischen anders entschieden" in inhalt
-    assert len(gerufen) == 1                                # nur Szene 3; Szene 2 ging gar nicht hinaus
+    assert [w[2] for w in gerufen] == [3]                    # nur Szene 3; Szene 4 ging gar nicht hinaus
     _oeffnen(seite, lauf["url"]["gemischt"])
-    assert seite.is_checked("input[name='u-2'][value='offen']")
-    assert seite.is_checked("input[name='u-3'][value='passt']")
-    gemerkt = seite.evaluate(f"JSON.parse(sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}'))")
-    assert set(gemerkt) == {"u-3"}
+    assert seite.input_value("textarea[name='t-3']") == "Warme Küche, schneller Teig."
+    assert seite.input_value("textarea[name='t-4']") == "Neu vom Agenten."
+    assert set(_gemerkt(seite, g)) == {"t-3"}
 
 
 def test_doppelt_gedrueckt_schickt_einmal(lauf, seite, monkeypatch):
-    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
     _oeffnen(seite, lauf["url"]["gemischt"])
-    seite.check("input[name='u-2'][value='passt']")
+    seite.fill("textarea[name='w-2']", "ruhiger")
     posts = []
     seite.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
     lesen = daten.werk
@@ -462,109 +433,116 @@ def test_doppelt_gedrueckt_schickt_einmal(lauf, seite, monkeypatch):
         return lesen(*werte)
     monkeypatch.setattr(daten, "werk", langsam)
     # zwei Klicks im Abstand von 0,3 s: der erste ist dann unterwegs, die Seite steht noch
-    seite.evaluate("(() => { const b = document.querySelector(\"button[value='abgabe']\"); b.click();"
+    seite.evaluate("(() => { const b = document.querySelector(\"button[value='verbessern']\"); b.click();"
                    " setTimeout(() => b.click(), 300); })()")
     seite.wait_for_timeout(4000)                            # beide Antworten (falls zwei) sind dann da; Ereignisse
     seite.wait_for_load_state("load")                       # kommen nur waehrend Playwright-Aufrufen an
     assert len(posts) == 1, posts
-    assert "1 abgegeben." in seite.content()
+    assert "1 Szene wird neu gebaut." in seite.content()
 
 
-def test_eingaben_ueberstehen_ablehnung_bis_zur_abgabe(lauf, seite, monkeypatch):
-    """422 (Nochmal schreiben ohne Wunsch): nach dem Zurueck steht alles wieder da; erst die gelungene Abgabe
-    leert den Speicher."""
-    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
+def test_eingaben_ueberstehen_ablehnung_bis_zum_verbessern(lauf, seite):
+    """422 (eigener Text und Wunsch in derselben Szene): nach dem Zurueck steht alles wieder da; erst das gelungene
+    Verbessern leert den Speicher."""
+    g = probelauf.GEMISCHT
     _oeffnen(seite, lauf["url"]["gemischt"])
-    seite.check("input[name='u-6'][value='nochmal']")
-    seite.check("input[name='u-2'][value='passt']")
+    seite.fill("textarea[name='w-2']", "ruhiger sprechen")
     seite.click("#szene-5 details.selbst summary")
     seite.fill("textarea[name='t-5']", "Dampf im Ofen macht die Kruste.")
-    with seite.expect_navigation():
-        seite.click("button[value='abgabe']")
-    assert "Schreib bitte auf" in seite.content()
-    assert lauf["app"].state.probe.werke[probelauf.GEMISCHT]["werk"]["szenen"][1]["stand"] == "clip_wartet"
+    seite.fill("textarea[name='w-5']", "kürzer")
+    _verbessern(seite)
+    assert "Szene 5: entweder eigener Text oder Wunsch" in seite.content()
+    assert _probe_szene(lauf, g, 2)["stand"] == "clip_wartet" and _probe_szene(lauf, g, 2)["wunsch_entwurf"] is None
     seite.go_back()
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert seite.is_checked("input[name='u-6'][value='nochmal']")
-    assert seite.is_checked("input[name='u-2'][value='passt']")
+    assert seite.input_value("textarea[name='w-2']") == "ruhiger sprechen"
     assert seite.input_value("textarea[name='t-5']") == "Dampf im Ofen macht die Kruste."
-    seite.fill("textarea[name='w-6']", "mit Quelle fuer die Zahl")
-    with seite.expect_navigation():
-        seite.click("button[value='abgabe']")
+    assert seite.input_value("textarea[name='w-5']") == "kürzer"
+    seite.fill("textarea[name='w-5']", "")
+    _verbessern(seite)
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert "3 abgegeben." in seite.content()                          # Meldung des Servers aus ?m=abgabe&n=3
+    assert "2 Szenen werden neu gebaut." in seite.content()           # Meldung des Servers aus ?m=verbessern&n=2
     assert seite.url == lauf["url"]["gemischt"]                       # m/n danach aus der Adresse genommen
-    assert seite.evaluate(f"sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}')") is None
-    szenen = lauf["app"].state.probe.werke[probelauf.GEMISCHT]["werk"]["szenen"]
-    assert szenen[1]["stand"] == "fertig" and szenen[4]["text_selbst_fassung"] == 2 and szenen[5]["aufgegeben"] is None
+    assert seite.evaluate(f"sessionStorage.getItem('{SPEICHER}{g}')") is None
+    zwei, fuenf = _probe_szene(lauf, g, 2), _probe_szene(lauf, g, 5)
+    assert zwei["stand"] == "geplant" and zwei["wunsch"] == "ruhiger sprechen" and zwei["wunsch_entwurf"] is None
+    assert fuenf["text_selbst_fassung"] == 2 and fuenf["sprechtext"] == "Dampf im Ofen macht die Kruste."
 
 
-def test_markierungen_bleiben_nach_dem_abgeben(lauf, seite, monkeypatch):
-    """Geleert wird einmal beim Ankommen nach der Abgabe; danach ist ?m=abgabe aus der Adresse, und was auf der
-    Seite danach markiert wird, uebersteht Neuladen und das Zurueck nach einer abgelehnten zweiten Abgabe."""
-    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
-    schluessel = SPEICHER + probelauf.GEMISCHT
+def test_eingaben_ueberstehen_den_verbindungsabbruch(lauf, seite, monkeypatch):
+    """503 (Verbindung weg): die Antwort zeigt den Wunsch zum Kopieren, und nach dem Zurueck steht er noch im Feld."""
     _oeffnen(seite, lauf["url"]["gemischt"])
-    seite.check("input[name='u-2'][value='passt']")
-    with seite.expect_navigation():
-        seite.click("button[value='abgabe']")
-    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert "1 abgegeben." in seite.content() and seite.url == lauf["url"]["gemischt"]
-    assert seite.evaluate(f"sessionStorage.getItem('{schluessel}')") is None
-    seite.check("input[name='u-3'][value='passt']")
-    seite.check("input[name='u-6'][value='nochmal']")                  # ohne Wunsch: die zweite Abgabe scheitert
-    seite.reload()
-    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert seite.is_checked("input[name='u-3'][value='passt']")
-    assert seite.is_checked("input[name='u-6'][value='nochmal']")
-    with seite.expect_navigation():
-        seite.click("button[value='abgabe']")
-    assert "Schreib bitte auf" in seite.content()
+    seite.fill("textarea[name='w-3']", "mit einem Thermometer")
+
+    def weg(*werte):
+        raise daten.DatenFehler("nicht_erreichbar")
+    monkeypatch.setattr(daten, "werk_wunsch_entwurf", weg)
+    _verbessern(seite)
+    inhalt = seite.content()
+    assert "Die Verbindung ist abgebrochen" in inhalt and ">mit einem Thermometer</textarea>" in inhalt
     seite.go_back()
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert seite.is_checked("input[name='u-3'][value='passt']")
-    assert seite.is_checked("input[name='u-6'][value='nochmal']")
+    assert seite.input_value("textarea[name='w-3']") == "mit einem Thermometer"
 
 
-def test_nach_der_abgabe_bleiben_hash_und_andere_angaben(lauf, seite):
-    _oeffnen(seite, lauf["url"]["gemischt"] + "?x=1&m=abgabe&n=2#szene-4")
-    assert seite.url == lauf["url"]["gemischt"] + "?x=1#szene-4"
-    assert "2 abgegeben." in seite.content() and _laeuft(seite) == "4"
-
-
-def test_markierungen_ueberstehen_das_speichern_der_wuensche(lauf, seite, monkeypatch):
-    """"Wuensche speichern" schickt keine Markierungen: nach ?m=wuensche stehen Passt und eigener Text noch da,
-    erst die gelungene Abgabe leert den Speicher. (Ein eigener Text im Formular fuehrt beim Wuensche-Speichern auf
-    die Liste "nicht uebernommen" statt zurueck; deshalb steht er hier vorher nur im Speicher des Tabs.)"""
-    monkeypatch.setenv(bestellen.SCHALTER_ENV, "an")
-    _oeffnen(seite, lauf["url"]["gemischt"])
+def test_eingaben_bleiben_nach_dem_verbessern(lauf, seite):
+    """Geleert wird einmal beim Ankommen nach dem Verbessern; danach ist ?m=verbessern aus der Adresse, und was danach
+    eingegeben wird, uebersteht Neuladen und das Zurueck nach einer abgelehnten zweiten Runde."""
     schluessel = SPEICHER + probelauf.GEMISCHT
-    seite.check("input[name='u-2'][value='passt']")
+    _oeffnen(seite, lauf["url"]["gemischt"])
+    seite.fill("textarea[name='w-2']", "ruhiger")
+    _verbessern(seite)
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert "1 Szene wird neu gebaut." in seite.content() and seite.url == lauf["url"]["gemischt"]
+    assert seite.evaluate(f"sessionStorage.getItem('{schluessel}')") is None
+    seite.fill("textarea[name='w-3']", "kürzer")
+    seite.click("#szene-3 details.selbst summary")
+    seite.fill("textarea[name='t-3']", "Warme Küche, schneller Teig.")   # mit Wunsch: die zweite Runde scheitert
+    _neu_laden(seite)
+    assert seite.input_value("textarea[name='w-3']") == "kürzer"
+    assert seite.input_value("textarea[name='t-3']") == "Warme Küche, schneller Teig."
+    _verbessern(seite)
+    assert "Szene 3: entweder eigener Text oder Wunsch" in seite.content()
+    seite.go_back()
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert seite.input_value("textarea[name='w-3']") == "kürzer"
+    assert seite.input_value("textarea[name='t-3']") == "Warme Küche, schneller Teig."
+
+
+def test_nach_dem_verbessern_bleiben_hash_und_andere_angaben(lauf, seite):
+    _oeffnen(seite, lauf["url"]["gemischt"] + "?x=1&m=verbessern&n=2#szene-4")
+    assert seite.url == lauf["url"]["gemischt"] + "?x=1#szene-4"
+    assert "2 Szenen werden neu gebaut." in seite.content() and _laeuft(seite) == "4"
+
+
+def test_eingaben_ueberstehen_das_speichern_der_wuensche(lauf, seite):
+    """"Wuensche speichern" speichert die Entwuerfe (die Seite zeigt sie danach selbst) und laesst einen eigenen Text
+    gemerkt; erst das gelungene Verbessern leert den Speicher. (Ein eigener Text im Formular fuehrt beim Speichern
+    auf die Liste "nicht uebernommen"; deshalb steht er hier vorher nur im Speicher des Tabs.)"""
+    g = probelauf.GEMISCHT
+    schluessel = SPEICHER + g
+    _oeffnen(seite, lauf["url"]["gemischt"])
     seite.fill("textarea[name='w-3']", "kürzer und ruhiger")
     with seite.expect_navigation():
         seite.click("button[formaction$='/wuensche']")
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert "?m=wuensche" in seite.url
-    szenen = lauf["app"].state.probe.werke[probelauf.GEMISCHT]["werk"]["szenen"]
-    assert szenen[2]["wunsch"] == "kürzer und ruhiger" and szenen[1]["stand"] == "clip_wartet"
-    assert seite.is_checked("input[name='u-2'][value='passt']")
-    assert seite.input_value("textarea[name='w-3']") == "kürzer und ruhiger"
-    gemerkt = seite.evaluate(f"JSON.parse(sessionStorage.getItem('{schluessel}'))")
+    assert "?m=wuensche" in seite.url and "Wünsche gespeichert." in seite.content()
+    assert _probe_szene(lauf, g, 3)["wunsch_entwurf"] == "kürzer und ruhiger"
+    assert _probe_szene(lauf, g, 3)["stand"] == "text_wartet"                 # gespeichert loest nichts aus
+    assert seite.input_value("textarea[name='w-3']") == "kürzer und ruhiger"   # vom Server, nicht aus dem Speicher
+    assert "w-3" not in _gemerkt(seite, g)
+    gemerkt = _gemerkt(seite, g)
     gemerkt["t-5"] = {"w": "Dampf im Ofen macht die Kruste.", "v": _marke(seite, 5)}
     seite.evaluate("([k, v]) => sessionStorage.setItem(k, JSON.stringify(v))", [schluessel, gemerkt])
-    seite.reload()                                                     # weiter mit ?m=wuensche in der Adresse
-    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert "?m=wuensche" in seite.url and seite.is_checked("input[name='u-2'][value='passt']")
+    _neu_laden(seite)                                                        # weiter mit ?m=wuensche in der Adresse
+    assert "?m=wuensche" in seite.url
     assert seite.input_value("textarea[name='t-5']") == "Dampf im Ofen macht die Kruste."
-    assert _zahlen(seite)["passt"] == "1" and _zahlen(seite)["selbst"] == "1"
-    with seite.expect_navigation():
-        seite.click("button[value='abgabe']")
+    _verbessern(seite)
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
-    assert "abgegeben." in seite.content() and "?m=" not in seite.url
-    assert seite.evaluate(f"sessionStorage.getItem('{SPEICHER}{probelauf.GEMISCHT}')") is None
-    assert seite.is_checked("input[name='u-2'][value='offen']") or not seite.locator("input[name='u-2']").count()
-    szenen = lauf["app"].state.probe.werke[probelauf.GEMISCHT]["werk"]["szenen"]
-    assert szenen[1]["stand"] == "fertig" and szenen[4]["text_selbst_fassung"] == 2
+    assert "2 Szenen werden neu gebaut." in seite.content() and "?m=" not in seite.url
+    assert seite.evaluate(f"sessionStorage.getItem('{schluessel}')") is None
+    drei, fuenf = _probe_szene(lauf, g, 3), _probe_szene(lauf, g, 5)
+    assert drei["stand"] == "geplant" and drei["wunsch"] == "kürzer und ruhiger" and fuenf["text_selbst_fassung"] == 2
 
 
 # --- Ruhe ohne Player und Inhaltsrichtlinie -------------------------------------------------------------
@@ -573,8 +551,8 @@ def test_ohne_player_bleibt_die_seite_ruhig(lauf, seite):
     _oeffnen(seite, lauf["url"]["texte"])
     assert seite.get_attribute(".pruefen", "data-modus") == "leer" and not seite.locator("#wb-player").count()
     assert seite.is_disabled("button.sprung[data-nr='1']") and seite.is_hidden("[data-lauf]")
-    seite.check("input[name='u-1'][value='passt']")
-    assert _zahlen(seite)["passt"] == "1"
+    seite.fill("textarea[name='w-1']", "ruhiger")
+    assert _gemerkt(seite, probelauf.TEXTE)["w-1"]["w"] == "ruhiger"
     assert not [m for m in seite.konsole if "pageerror" in m]
 
 
@@ -614,7 +592,7 @@ def test_karten_zeigen_vorschau_oder_platzhalter(lauf, seite):
     assert seite.locator(f"{_karte(probelauf.FERTIG)} .vorschau video").count() == 1
     assert seite.locator(f"{_karte(probelauf.GEMISCHT)} .vorschau video").count() == 1
     platzhalter = seite.locator(f"{_karte(probelauf.TEXTE)} .vorschau .platzhalter")
-    assert platzhalter.count() == 1 and "4 Texte warten auf dein Ja" in platzhalter.text_content()
+    assert platzhalter.count() == 1 and "4 Texte werden geprüft" in platzhalter.text_content()
     hoehen = seite.evaluate("[...document.querySelectorAll('.werkbank .karte .vorschau')]"
                             ".map(v => Math.round(v.getBoundingClientRect().height))")
     assert len(hoehen) == 3 and len(set(hoehen)) == 1 and hoehen[0] > 0   # gleiche Bildflaeche, auch ohne Bild

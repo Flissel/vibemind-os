@@ -614,6 +614,37 @@ def werk_text_selbst(mandant: str, aid: str, nr: int, text: str, fassung: int) -
                       payload={"mandant": mandant, "von": VON, "text": text, "fassung": fassung}))
 
 
+# Selbstlauf (112): Antwort der Pult-Route als dict; Absagen (409, auch "Schon gesendet") kommen als DatenFehler.
+
+def _antwort(antwort) -> dict:
+    return antwort if isinstance(antwort, dict) else {}
+
+
+def werk_wunsch_entwurf(mandant: str, aid: str, nr: int, text: str) -> dict:
+    """Wunsch-Entwurf einer Szene speichern (loest nichts aus); leerer Text leert ihn."""
+    from spaces.marketing.api import werkbank
+    return _antwort(_rufen(werkbank.pult_wunsch_entwurf, aid=aid, nr=nr,
+                           payload={"mandant": mandant, "von": VON, "text": text}))
+
+
+def werk_verbessern(mandant: str, aid: str) -> dict:
+    """Alle Wunsch-Entwuerfe anwenden: {szenen: n}."""
+    from spaces.marketing.api import werkbank
+    return _antwort(_rufen(werkbank.pult_verbessern, aid=aid, payload={"mandant": mandant, "von": VON}))
+
+
+def werk_ganz_neu(mandant: str, aid: str, wunsch: str) -> dict:
+    from spaces.marketing.api import werkbank
+    return _antwort(_rufen(werkbank.pult_ganz_neu, aid=aid, payload={"mandant": mandant, "von": VON, "wunsch": wunsch}))
+
+
+def werk_an_sales(mandant: str, aid: str, fassung: int) -> dict:
+    """Rohvideo der gesehenen Fassung an Sales geben."""
+    from spaces.marketing.api import werkbank
+    return _antwort(_rufen(werkbank.pult_an_sales, aid=aid,
+                           payload={"mandant": mandant, "von": VON, "fassung": fassung}))
+
+
 # --- Stufe C, Punkt 5: Teilen als Versandauftrag (hinter dem Kosten-Schalter in teilen.py; versendet nichts) ---
 
 def teilen(mandant: str, art: str, aid: str, kanal: str, empfaenger: str, betreff: str, nachricht: str) -> dict:

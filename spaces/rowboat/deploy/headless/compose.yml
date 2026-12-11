@@ -134,12 +134,15 @@ services:
 
   # Auftraege (Konzept-Flaeche Teil B): MCP rowboat-auftraege nur auf 127.0.0.1:8156/mcp mit genau einem Werkzeug,
   # video_auftrag_aus_konzept (Videokonzept aus knowledge/Konzepte -> Sales-Annahme POST /api/auftraege/video).
-  # Der Dienst BEREITET NUR VOR: den Auftrag legt Sales erst an, wenn Felix auf der Werkbank-Seite bestaetigt.
+  # Jeder Aufruf legt in Sales sofort einen echten Auftrag an (kein Klick mehr); die Werkbank in Marketing baut
+  # ein erstes Video. Schutz: Uebergabe nur auf ausdruecklichen Wunsch (Faehigkeit konzept), Doppelschutz,
+  # Tagesgrenze je Laden - und der Dienstschluessel.
   # Jede MCP-Anfrage braucht den Dienstschluessel (./auftraege-zugang, 0600); den Sales-Schluessel liest der Dienst
   # aus ./sales-schluessel (0600). Beide als nur lesende Datei-Mounts ohne create_host_path: fehlt eine Datei, legt
   # compose den Container nicht an; ist sie leer, startet der Dienst nicht. Wissensordner nur lesend.
-  # ./auftraege.env traegt AUFTRAEGE_LADEN_ANZEIGE (Pflicht) und SALES_UI_ANZEIGE_URL (optional; dann muessen die
-  # Links von Sales genau dorthin zeigen) - beides kein Geheimnis.
+  # ./auftraege.env traegt AUFTRAEGE_LADEN_ANZEIGE (Pflicht), MARKETING_ANZEIGE_URL (optional; Links bei
+  # "angelegt" muessen genau dorthin zeigen) und SALES_UI_ANZEIGE_URL (optional; nur fuer die alte Antwort
+  # "vorbereitet") - alles kein Geheimnis.
   # Profil "auftraege": ein "docker compose up -d" fuer den ganzen Stapel laesst den Dienst aus, damit er nicht an
   # fehlenden Schluesseldateien scheitert. Start nur mit "docker compose --profile auftraege up -d rowboat-auftraege".
   rowboat-auftraege:

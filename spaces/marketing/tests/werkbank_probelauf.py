@@ -10,9 +10,10 @@ im mp4-Behaelter: das Chromium von Playwright kann kein H.264/AAC abspielen.
 Abgeschottet: liest keine .env, ruft keine Datenbank und keinen Dienst (jede Funktion in daten ist ersetzt, sonst
 startet der Lauf nicht), legt Clips nur in den eigenen Ordner (MARKETING_FIRMEN_ABLAGE dieses Prozesses), bindet nur
 127.0.0.1 und laesst nur die Wege der Werkbank durch. MARKETING_UI_KEY ist ein Zufallswert; eine Middleware haengt ihn
-an jede Anfrage ohne Authorization. Schreibende Wege aendern nur die erfundenen Daten im Speicher.
+an jede Anfrage ohne Authorization. Schreibende Wege aendern nur die erfundenen Daten im Speicher. Seit dem Selbstlauf
+(10.12.) ohne Kosten-Schalter: Wuensche speichern, Verbessern, Ganz neu und Fertig, an Sales wirken auf diese Daten.
 
-    python -m spaces.marketing.tests.werkbank_probelauf --port 8791 [--bestellen an|aus] [--ordner PFAD]
+    python -m spaces.marketing.tests.werkbank_probelauf --port 8791 [--ordner PFAD]
 """
 from __future__ import annotations
 
@@ -36,7 +37,7 @@ from fastapi import FastAPI
 from starlette.responses import PlainTextResponse, RedirectResponse
 
 from spaces.marketing.api import medienablage, oberflaeche
-from spaces.marketing.api.oberflaeche import bestellen, daten, huelle, werkbank
+from spaces.marketing.api.oberflaeche import daten, huelle, werkbank
 from spaces.zugang import einlass
 
 log = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ DURCHLASS = ("/oberflaeche/werkbank", "/oberflaeche/medien", "/oberflaeche/stil.
 FARBEN = ("0x3b5b92", "0x8a4f2a", "0x2f7a52", "0x7a2f6b", "0x6b6b2f", "0x2f6b7a", "0x5b3b92", "0x925b3b", "0x3b925b")
 SCHRIFTEN = ("C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
              "/Library/Fonts/Arial.ttf")
-_ENV = {huelle.SCHLUESSEL_ENV, medienablage.ENV, bestellen.SCHALTER_ENV, *medienablage.FLACHE_ENVS}
+_ENV = {huelle.SCHLUESSEL_ENV, medienablage.ENV, *medienablage.FLACHE_ENVS}
 
 
 def clip_name(aid: str, nr: int, fassung: int = 1) -> str:
@@ -82,7 +83,7 @@ def _szene(aid: str, nr: int, kurz: str, stand: str, sprechtext: str = "", dauer
          "bild": {"schritte": [{"vorlage": "titel", "titel": kurz}]},
          "belege": [{"aussage": "Sauerteig braucht Zeit.", "quelle": {"titel": "Backbuch"}}],
          "quellen": [{"titel": "Backbuch", "stelle": "S. 12"}], "wuensche": [], "wunsch": "", "fehler": None,
-         "aufgegeben": None, "text_selbst_fassung": None}
+         "aufgegeben": None, "text_selbst_fassung": None, "wunsch_entwurf": None}
     s.update(mehr)
     return s
 
@@ -190,9 +191,11 @@ class Probe:
     def werk_lesen(self, mandant: str, aid: str) -> dict:
         with self.sperre:
             werk = self._werk(mandant, aid)
-            return copy.deepcopy({"werk": werk, "stand": self.werke[aid]["zeile"]["stand"],
+            zeile = self.werke[aid]["zeile"]
+            return copy.deepcopy({"werk": werk, "stand": zeile["stand"],
                                   "werkbank": self._zaehler(aid), "gliederung_kennung": self._gl_kennung(aid),
-                                  "kennungen": self._kennungen(aid)})
+                                  "kennungen": self._kennungen(aid), "gesendet": zeile.get("gesendet") is True,
+                                  "kein_kanal": False})
 
     # Schreiben
     def _ort(self, mandant: str, gesucht: str) -> tuple[str, dict | None] | None:
@@ -289,6 +292,54 @@ class Probe:
             self._wunsch_merken(s, wunsch)
             return True
 
+    def wunsch_entwurf(self, mandant: str, aid: str, nr: int, text: str) -> dict | bool:
+        """Wie video_szene_wunsch_entwurf: leerer Text leert den Entwurf; nach dem Senden abgelehnt."""
+        with self.sperre:
+            s = self._szene(mandant, aid, nr)
+            if s is None or self.werke[aid]["zeile"].get("gesendet") is True or len(text) > werkbank.WUNSCH_MAX:
+                return False
+            s["wunsch_entwurf"] = text.strip() or None
+            return {"ok": True}
+
+    def verbessern(self, mandant: str, aid: str) -> dict | bool:
+        """Wie video_verbessern: jede Szene mit Entwurf wird mit ihm neu geschrieben (geplant) -> {szenen: n}."""
+        with self.sperre:
+            werk = self._werk(mandant, aid)
+            if self.werke[aid]["zeile"].get("gesendet") is True:
+                return False
+            n = 0
+            for s in sorted(werk["szenen"], key=lambda s: s["nr"]):
+                if not s.get("wunsch_entwurf"):
+                    continue
+                if s["stand"] == "fertig":
+                    werk["video_veraltet"] = True
+                s.update({"stand": "geplant", "clip_datei": None, "dauer_s": None, "fehler": None,
+                          "aufgegeben": None})
+                self._wunsch_merken(s, s["wunsch_entwurf"])
+                s["wunsch_entwurf"] = None
+                n += 1
+            return {"ok": True, "szenen": n}
+
+    def ganz_neu(self, mandant: str, aid: str, wunsch: str) -> dict | bool:
+        """Wie video_ganz_neu: Szenen weg, die Gliederung mit Wunsch zurueck auf geplant."""
+        with self.sperre:
+            werk = self._werk(mandant, aid)
+            if self.werke[aid]["zeile"].get("gesendet") is True or not wunsch.strip():
+                return False
+            werk.update({"szenen": [], "gliederung_stand": "geplant", "gliederung_wunsch": wunsch.strip(),
+                         "gliederung_aufgegeben": None, "alle_fertig": False, "video_fehler": None})
+            self.werke[aid]["zeile"]["stand"] = "werkbank"
+            return {"ok": True}
+
+    def an_sales(self, mandant: str, aid: str, fassung: int) -> dict | bool:
+        """Wie video_an_sales: nur das aktuelle, fertige Rohvideo; der Auftrag geht auf erzeugt."""
+        with self.sperre:
+            werk = self._werk(mandant, aid)
+            if fassung != werk.get("video_fassung") or werk.get("video_veraltet") or not werk.get("alle_fertig"):
+                return False
+            self.werke[aid]["zeile"]["stand"] = "erzeugt"
+            return {"ok": True}
+
     def nochmal(self, mandant: str, aid: str, nr: int) -> bool:
         with self.sperre:
             s = self._szene(mandant, aid, nr)
@@ -309,7 +360,8 @@ class Probe:
                 "werke": self.werke_liste, "werk": self.werk_lesen, "werk_urteil": self.urteil,
                 "werk_wunsch": self.wunsch, "werk_text_selbst": self.text_selbst, "werk_szene_oeffnen": self.oeffnen,
                 "werk_neu_schreiben": self.neu_schreiben, "werk_szene_nochmal": self.nochmal,
-                "werk_neu_bauen": self.neu_bauen}
+                "werk_neu_bauen": self.neu_bauen, "werk_wunsch_entwurf": self.wunsch_entwurf,
+                "werk_verbessern": self.verbessern, "werk_ganz_neu": self.ganz_neu, "werk_an_sales": self.an_sales}
 
 
 def _gesperrt(name: str):
@@ -424,7 +476,7 @@ class Abschottung:
         return await self.app(scope, receive, send)
 
 
-def app_bauen(ordner: Path, bestellen_an: bool = False) -> FastAPI:
+def app_bauen(ordner: Path) -> FastAPI:
     """App mit oberflaeche.router und erfundenen Daten. Clips entstehen sofort in ordner; Umgebung, Einlass und
     daten-Wege setzt erst der Start der App (lifespan) und holt sie beim Ende zurueck."""
     ordner = Path(ordner).resolve()
@@ -439,8 +491,7 @@ def app_bauen(ordner: Path, bestellen_an: bool = False) -> FastAPI:
         alt_daten = daten_ersetzen(probe)
         for n in medienablage.FLACHE_ENVS:            # nie die echten Medienordner
             os.environ.pop(n, None)
-        os.environ.update({huelle.SCHLUESSEL_ENV: schluessel, medienablage.ENV: str(ordner),
-                           bestellen.SCHALTER_ENV: "an" if bestellen_an else "aus"})
+        os.environ.update({huelle.SCHLUESSEL_ENV: schluessel, medienablage.ENV: str(ordner)})
         huelle.einlass_setzen(einlass.Einlass(einlass.einstellungen_lesen({}, huelle.EINLASS_DIENST)))
         try:
             yield
@@ -470,11 +521,10 @@ def main(argv: list[str]) -> int:
     import uvicorn
     teile = argparse.ArgumentParser(description="Probelauf der Pruefseite langer Videos (erfundene Daten)")
     teile.add_argument("--port", type=int, default=8791)
-    teile.add_argument("--bestellen", choices=("an", "aus"), default="aus")
     teile.add_argument("--ordner", type=Path, default=Path(tempfile.gettempdir()) / "wb-probelauf")
     werte = teile.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    app = app_bauen(werte.ordner, bestellen_an=werte.bestellen == "an")
+    app = app_bauen(werte.ordner)
     for name, url in adressen(werte.port).items():
         log.info("%-11s %s", name, url)
     uvicorn.run(app, host=HOST, port=werte.port, log_level="warning")
