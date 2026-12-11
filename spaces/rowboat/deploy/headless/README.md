@@ -253,7 +253,8 @@ dunkel):
    Datei öffnen): `UI_SESSION_SECRET` gesetzt (sonst 403 beim Bestätigen), `UI_BASIS_URL` = die Adresse, die Felix
    wirklich öffnet (sonst zeigt der Link auf `127.0.0.1:8791`), `MARKETING_MANDANT` gesetzt.
 3. **Dieser Dienst** mit `--profile auftraege`: Schlüssel und `auftraege.env` anlegen (s. u.; dort
-   `SALES_UI_ANZEIGE_URL` = `UI_BASIS_URL` des Ladens), **Port 8156 muss frei sein**:
+   `MARKETING_ANZEIGE_URL` = derselbe Wert wie in Sales, `SALES_UI_ANZEIGE_URL` = `UI_BASIS_URL` des Ladens),
+   **Port 8156 muss frei sein**:
    `ss -ltn | grep ':8156 '` (keine Ausgabe = frei), nur `rowboat-auftraege` bauen (nicht parallel zu anderen
    Builds, vorher freien Speicher prüfen), `docker compose config` einmal auf der VM laufen lassen
    (`env_file` mit `required: false` und `create_host_path` brauchen ein neues Compose), dann Start und Probe.
@@ -273,15 +274,21 @@ den 236 Fällen in `tests/konzept_vektoren.json`) und legt in Sales eine **vorbe
 (`POST /api/auftraege/video`, `SALES_UI_URL`, Vorgabe `http://127.0.0.1:8791`). Quelle: `auftraege/`, Konzept-Fläche
 Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md`, Aufgaben 5 und 10).
 
-- **Das Ja sitzt in Sales** (Spec Abschnitt 14): Der Dienst erzeugt keinen Auftrag. Sales antwortet
-  `{"status": "vorbereitet", "vorgang": "<8 hex>", "link": "<URL>"}`; der Agent nennt den Link. Den Auftrag legt
-  Sales erst an, wenn Felix die Übergabe auf der Werkbank-Seite hinter seinem Login mit „Ja, übergeben" bestätigt.
-  Übergeben wird der Stand, den Sales beim Vorbereiten gespeichert hat. Vorbereitete Übergaben verfallen nach 24 h,
-  je Laden sind höchstens 5 offen (429), dasselbe Konzept nicht zweimal (409).
-- **Was zum Modell zurückgeht, ist geprüft:** nur `status`, `vorgang` (genau 8 Kleinbuchstaben-Hex) und `link`
-  (http(s), höchstens 300 Zeichen, nur druckbares ASCII, ohne Zugangsdaten; ist `SALES_UI_ANZEIGE_URL` gesetzt, muss
-  der Link genau auf deren Ursprung zeigen). Sätze von Sales höchstens 300 Zeichen, ohne Steuer- und Formatzeichen.
-  Alles andere: „Die Annahme hat unerwartet geantwortet. Bitte auf der Werkbank-Seite nachsehen."
+- **Auftrag sofort, ohne Klick** (Werkbank-Spec 2026-12-10, 5.1): Sales legt den Auftrag gleich an und antwortet
+  `{"status": "angelegt", "auftrag": "<8 hex>", "link"?: "<URL>"}`; `link` ist die Werkbank-Seite des Auftrags in
+  Marketing (`MARKETING_ANZEIGE_URL` in Sales). Der Agent sagt „Auftrag angelegt. Die Werkbank baut ein erstes Video.
+  Ansehen und verbessern in Marketing." und nennt den Link, falls einer da ist. Läuft aus demselben Konzept schon ein
+  Auftrag, antwortet Sales 409 mit `fehler` und `link` dorthin; beides geht durch. An der Tagesgrenze (429) bleibt die
+  Übergabe in Sales vorgemerkt und wird von selbst zum Auftrag, sobald die Grenze es zulässt; der Agent sagt dann
+  „Heute ist das Tageslimit erreicht. Das Konzept bleibt vorgemerkt und wird morgen automatisch zum Auftrag."
+  Übergangsweise versteht der Dienst auch die alte Antwort `{"status": "vorbereitet", "vorgang", "link"}` (Ja in
+  Sales), damit die Reihenfolge beim Ausrollen egal ist.
+- **Was zum Modell zurückgeht, ist geprüft:** nur `status`, `auftrag` bzw. `vorgang` (genau 8 Kleinbuchstaben-Hex)
+  und `link` (http(s), höchstens 300 Zeichen, nur druckbares ASCII, ohne Zugangsdaten; bei `angelegt` und 409 muss
+  er, ist `MARKETING_ANZEIGE_URL` gesetzt, genau auf deren Ursprung zeigen, sonst fällt er weg; bei `vorbereitet`
+  gilt dasselbe mit `SALES_UI_ANZEIGE_URL`, sonst ist die Antwort „unerwartet"). Sätze von Sales höchstens
+  300 Zeichen, ohne Steuer- und Formatzeichen.
+  Alles andere: „Die Annahme hat unerwartet geantwortet. Bitte in Marketing → Lange Videos nachsehen."
 - **Pfadregel** (gleich der Sales-Grenze): genau `knowledge/Konzepte/…/<Name>.html`, höchstens 500 Zeichen, genauer 500 UTF-16-Einheiten (ein Emoji zählt 2), `/` als
   Trenner, keine leeren, `.`- oder `..`-Segmente, kein `\`, kein `:`, keine Steuerzeichen, kein einzelnes Surrogat,
   kein Segment mit Punkt oder Leerzeichen am Ende. Kein Segment ab `Konzepte` (auch `Konzepte` selbst) darf ein
@@ -289,23 +296,31 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
   und am offenen Griff geprüft (dieselbe Datei wie beim Prüfen, Größe). Der Rumpf an Sales darf 64 KiB nicht
   überschreiten („Das Konzept ist zu groß für die Übergabe.", es geht nichts hinaus).
 - **Mit Anmeldung:** außer `GET /health` braucht jede Anfrage `Authorization: Bearer <Dienstschlüssel>`, sonst 401.
-  Der Agent erreicht den Dienst (der Schlüssel steht in Rowboats `config/mcp.json`) und kann Übergaben ungefragt
-  vorbereiten; ohne den Klick von Felix in Sales bleiben sie folgenlos.
+  Der Agent erreicht den Dienst (der Schlüssel steht in Rowboats `config/mcp.json`). **Jeder Aufruf legt in Sales
+  direkt einen echten Auftrag an**, ohne Klick von Felix. Was bleibt: Der Agent übergibt nur auf ausdrücklichen
+  Wunsch (Fähigkeit `konzept`); solange ein Auftrag aus demselben Konzept läuft, kommt kein zweiter (Doppelschutz,
+  409); je Laden gilt die Tagesgrenze (429). Den Dienstschlüssel darum wie jeden Schlüssel schützen: wer ihn hat,
+  kann Aufträge anlegen.
 - **Nie in einer Kanal-Freigabeliste:** `video_auftrag_aus_konzept` gehört weder in die Fork-Vorgabe
   `DEFAULT_CHANNEL_READ_ONLY_MCP_TOOLS` noch in `~/rowboat-data/config/channels.json` -> `readOnlyMcpTools`
   (aus Telegram/WhatsApp gibt es keine Übergabe). `tests/test_zentrale_skill.py` prüft die Vorgabe.
-- **Kein Wiederholen:** keine Verbindung -> „Die Annahme ist gerade nicht erreichbar. Es wurde nichts vorbereitet.";
-  jeder Fehler vor dem Senden sagt ebenfalls „Es wurde nichts vorbereitet." Nur wenn die Anfrage gesendet sein
-  könnte (Antwort nicht vollständig binnen **einem** Budget von 20 s für Verbinden, Kopf und Körper zusammen, oder
-  Abbruch) -> „… ist unklar – bitte auf der Werkbank-Seite nachsehen …". Eine binnen des Budgets vollständig
-  empfangene Antwort wird nie verworfen. 400/409/413/429 und **503 mit `fehler`-Satz** (Tabelle oder Recht fehlt in
-  Sales: „Die Übergabe ist auf diesem Laden noch nicht eingerichtet." – Sales antwortet so nur vor jedem Eintrag,
-  es wurde nichts vorbereitet) geben den Satz von Sales weiter; ein anderer 5xx ohne `fehler`-Satz heißt
-  „unerwartet … nachsehen". 401 sagt, dass Sales den Schlüssel nicht angenommen hat.
+- **Kein Wiederholen:** Der Dienst sendet höchstens einmal. Keine Verbindung -> „Die Annahme ist gerade nicht
+  erreichbar. Es wurde nichts vorbereitet."; jeder Fehler vor dem Senden sagt ebenfalls „Es wurde nichts vorbereitet."
+  Das stimmt weiter: Sales hat dann nichts erhalten, es gibt weder Übergabe noch Auftrag. Nur wenn die Anfrage
+  gesendet sein könnte (Antwort nicht vollständig binnen **einem** Budget von 20 s für Verbinden, Kopf und Körper
+  zusammen, oder Abbruch) -> „Ob der Auftrag angelegt wurde, ist unklar – bitte in Marketing → Lange Videos nachsehen,
+  bevor du es noch einmal versuchst." Sales kann den Auftrag dann schon angelegt haben. Eine binnen des Budgets
+  vollständig empfangene Antwort wird nie verworfen. 400/409/413/429 und **503 mit `fehler`-Satz** geben den Satz von
+  Sales weiter. 503 heißt Störung in Sales: vor dem Eintrag (Tabelle oder Recht fehlt, „Die Übergabe ist auf diesem
+  Laden noch nicht eingerichtet.") ist nichts gespeichert; danach bleibt die Übergabe offen und Sales holt sie von
+  selbst nach. Ohne lesbaren Satz sagt der Dienst „Sales ist gerade nicht bereit. Ist die Übergabe dort schon
+  gespeichert, wird sie von selbst nachgeholt." Ein anderer 5xx ohne `fehler`-Satz heißt „unerwartet … nachsehen". 401
+  sagt, dass Sales den Schlüssel nicht angenommen hat.
 - **Unzulässige Zeichen:** ein U+0000 irgendwo im Konzepttext wird vor dem Senden abgelehnt („Das Konzept enthält
   ein unzulässiges Zeichen. Bitte die Datei prüfen."); Postgres kann es nicht speichern.
 - **Protokoll** `~/rowboat-headless/auftraege-log/auftraege.log` (dreht bei 1 MB, drei Vorgänger): je Aufruf Zeit,
-  Pfad und Ergebnis (`vorbereitet <vorgang>` oder `fehler <art>`); nie ein Schlüssel, nie Konzeptinhalt, nie der Link.
+  Pfad und Ergebnis (`angelegt <auftrag>`, `vorbereitet <vorgang>` oder `fehler <art>`); nie ein Schlüssel, nie
+  Konzeptinhalt, nie der Link.
 - **Container gehärtet:** nur lesbares Wurzeldateisystem (`read_only`, `/tmp` als tmpfs, schreibbar nur
   `auftraege-log/`), `cap_drop: [ALL]`, `no-new-privileges`, uid 1000, `pids_limit` 64.
 - **Eigenes Compose-Profil `auftraege`:** `docker compose up -d` für den ganzen Stapel lässt den Dienst aus und
@@ -320,7 +335,17 @@ Dateien auf der VM unter `~/rowboat-headless/` (alle 0600, keine im Repo, keine 
 |---|---|---|
 | `auftraege-zugang` | Dienstschlüssel (Bearer am MCP-Endpunkt) | auf der VM erzeugt, s. u. |
 | `sales-schluessel` | Schlüssel der Herkunft `rowboat` der Sales-Annahme | Sales: `python -m freigabe_schluessel anlegen rowboat` (sales-mcp) |
-| `auftraege.env` | `AUFTRAEGE_LADEN_ANZEIGE=<Laden>` (Pflicht, steht in der Werkzeugbeschreibung) und `SALES_UI_ANZEIGE_URL=<Ursprung der Sales-Oberfläche>` (prüft die Links; **muss dem `UI_BASIS_URL` des Ladens genau entsprechen**: Schema, Host, Port; sonst gilt jeder Erfolg als „unerwartet", obwohl die Übergabe existiert); kein Geheimnis | Betreiber |
+| `auftraege.env` | kein Geheimnis, drei Zeilen (s. u.) | Betreiber |
+
+`auftraege.env` im Einzelnen:
+
+- `AUFTRAEGE_LADEN_ANZEIGE=<Laden>`: Pflicht, steht in der Werkzeugbeschreibung.
+- `MARKETING_ANZEIGE_URL=<Ursprung der Marketing-Oberfläche>`: optional, prüft die Links bei `angelegt` und beim
+  Doppelschutz 409. Genau wie `MARKETING_UI_URL` der App (Schema, Host, Port) und gleich dem
+  `MARKETING_ANZEIGE_URL` in Sales. Passt ein Link nicht, fällt er weg und der Agent nennt nur den Satz.
+- `SALES_UI_ANZEIGE_URL=<Ursprung der Sales-Oberfläche>`: optional, nur für die alte Antwort `vorbereitet`
+  (Übergang). **Muss dem `UI_BASIS_URL` des Ladens genau entsprechen** (Schema, Host, Port), sonst gilt jeder
+  Erfolg als „unerwartet", obwohl die Übergabe existiert.
 
 Es gibt genau diese zwei Schlüsseldateien, überall mit denselben Namen (compose, `bauen.ps1`, `mcp-eintrag.json`,
 Tests): `auftraege-zugang` und `sales-schluessel`. Ein anderer Name aus älteren Plänen
@@ -345,7 +370,9 @@ rm -f auftraege-zugang.neu sales-schluessel.neu
     && mv -f auftraege-zugang.neu auftraege-zugang )
 ( umask 077; trap 'stty echo' EXIT; trap 'exit 1' INT TERM; stty -echo; IFS= read -r k; stty echo; echo
   [ -n "$k" ] && printf '%s\n' "$k" > sales-schluessel.neu && mv -f sales-schluessel.neu sales-schluessel )
-( umask 077; printf 'AUFTRAEGE_LADEN_ANZEIGE=%s\n' 'Felix (fin2gether)' > auftraege.env )
+# MARKETING_ANZEIGE_URL: derselbe Wert wie in Sales (Ursprung der Marketing-Oberfläche, Schema, Host, Port)
+( umask 077; printf 'AUFTRAEGE_LADEN_ANZEIGE=%s\nMARKETING_ANZEIGE_URL=%s\n' '<Laden>' \
+    'http://<host>:<port>' > auftraege.env )
 ls -l auftraege-zugang sales-schluessel auftraege.env       # alle -rw------- ; Inhalt nie anzeigen
 ```
 
