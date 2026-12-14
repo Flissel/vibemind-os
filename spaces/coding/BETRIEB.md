@@ -69,6 +69,7 @@ Der Dienst prüft die VibeMind-Anmeldung über den Einlass (`spaces/zugang/einla
 | `VIBEMIND_ZUGANG_STUFE_CODING` | `aus`, `melden` oder `scharf`. Fehlt sie oder ist sie leer, gilt `aus`; ein unbekannter Wert gilt als `scharf` |
 | `VIBEMIND_ZUGANG_URL` | Adresse des Zugangsdienstes (https, oder http nur zum eigenen Rechner) |
 | `VIBEMIND_ZUGANG_ORGANISATION` | Kurzname der Organisation |
+| `VIBEMIND_ZUGANG_UEBER` | Kurzname der übergeordneten Organisation (seit Welle 1a). Nur mit ihm nimmt der Dienst Anfragen für eine andere Marke an (Kopf `X-VibeMind-Organisation`, siehe „Marke eines Space“); leer bekommt jede andere Marke 403 |
 
 Der Dienst liest sie einmal beim ersten Aufruf. Eine Änderung wirkt erst nach einem Neustart.
 
@@ -191,7 +192,7 @@ Jeder eigene Space gehört der Marke, die ihn übernommen hat. Die Marke kommt n
 - „Space entfernen“ auf einem Space einer anderen Marke ergibt 404 mit „Den Space <kennung> gibt es nicht.“, genau wie für einen Space, den es gar nicht gibt.
 - Eine Kennung gehört für immer der ersten Marke, die einen Space mit ihr hatte. Das steht in einer eigenen Datei neben der Zusatzdatei: `custom-spaces-vergeben.jsonl` (gleicher Ordner, Vorgabe `%LOCALAPPDATA%\VibeMind\`). Je Zeile steht ein Objekt `{"kennung": …, "org": …}`. Die Datei wird nur angehängt (eine Zeile, dann flush und fsync) und nie neu geschrieben. Gibt es eine Kennung zweimal, gilt die erste Zeile. Nichts löscht eine Zeile, auch „Space entfernen“ nicht. Die Datei nicht von Hand kürzen oder umschreiben.
 - Gelesen wird streng. Ist die Datei nicht lesbar oder eine Zeile ungültig (auch eine halbe letzte Zeile), lehnt Befördern mit „Die Liste der eigenen Spaces ist gerade nicht lesbar.“ ab. Dann wird nichts geschrieben und keine Kennung vergeben, bis jemand die Datei repariert.
-- Beim ersten Gebrauch legt der Dienst die Datei einmal an. Er füllt sie aus der Zusatzdatei: aus dem alten Schlüssel `vergeben` (Stand Fix-Runde 1, danach fällt er dort weg), aus den Einträgen und aus `austragen`. Kennungen, die schon vor dieser Änderung entfernt wurden und nirgends mehr stehen, kennt die Datei nicht; eine andere Marke könnte sie übernehmen. Einen Schritt für den Betreiber, sie nachzutragen, bringt Aufgabe 8.
+- Beim ersten Gebrauch legt der Dienst die Datei einmal an. Er füllt sie aus der Zusatzdatei: aus dem alten Schlüssel `vergeben` (Stand Fix-Runde 1, danach fällt er dort weg), aus den Einträgen und aus `austragen`. Kennungen, die schon vor dieser Änderung entfernt wurden und nirgends mehr stehen, kennt die Datei nicht; eine andere Marke könnte sie übernehmen. Der Betreiber trägt sie einmal als `vibemind` nach, bevor eine andere Marke einen Space bauen kann: `docs/operations/2026-12-14-orga-marken-welle-1a-ausrollen.md`, Schritt 4.
 - Ist die Zusatzdatei kein JSON, schreibt der Dienst nichts in sie, weil sonst `austragen` verloren ginge. Ist sie JSON, aber ohne gültige Liste `spaces`, sichert er sie als `.kaputt` und beginnt ohne Einträge. `austragen` und unbekannte Schlüssel behält er dabei.
 - Befördern einer Kennung, die einer anderen Marke gehört (laufend, in Arbeit, gescheitert oder schon entfernt), ergibt 409 mit „Dieser Space gehört einer anderen Marke.“ Am Eintrag ändert sich nichts.
 - Die Grenze von 3 Plätzen gilt für alle Marken zusammen.

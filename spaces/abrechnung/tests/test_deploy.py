@@ -222,9 +222,11 @@ def test_gitignore_haelt_laufzeit_und_compose_env_fern() -> None:
 def test_werte_beispiel_nennt_alle_werte_mit_platzhaltern(dienst_compose: dict) -> None:
     werte = db_abrechnung.werte_lesen(WERTE)
     assert set(werte) == {"VIBEMIND_ZUGANG_ORGANISATION", "VIBEMIND_ZUGANG_URL", "VIBEMIND_ZUGANG_STUFE_ABRECHNUNG",
-                          "ABRECHNUNG_PM_URL", "ABRECHNUNG_SALES_SCHEMA", *db_abrechnung.DB_WERTE}
+                          "VIBEMIND_ZUGANG_UEBER", "ABRECHNUNG_PM_URL", "ABRECHNUNG_SALES_SCHEMA",
+                          *db_abrechnung.DB_WERTE}
     assert werte.pop("VIBEMIND_ZUGANG_STUFE_ABRECHNUNG") == "aus"
     assert werte.pop("VIBEMIND_ZUGANG_URL") == ""
+    assert werte.pop("VIBEMIND_ZUGANG_UEBER") == ""              # leer = nur die eingestellte Organisation
     assert werte.pop("ABRECHNUNG_PM_URL") == ""                  # leer = pm-claw aus
     assert werte.pop("ABRECHNUNG_SALES_SCHEMA") == "sales"
     assert all(re.fullmatch(r"<[A-Z-]+>", w) for w in werte.values()), werte

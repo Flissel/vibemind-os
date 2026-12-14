@@ -194,6 +194,12 @@ Programm-Schlüssel bekommen 403. Die drei Einstellungen stehen in `laufzeit/wer
 - `VIBEMIND_ZUGANG_STUFE_PORTFOLIO`: bis hier `aus`. Der Dienst startet nur auf `scharf`; eine Stufe `melden` gibt es
   für das Portfolio nicht.
 
+Seit Welle 1a kommt eine vierte Einstellung dazu, die diese Stufe noch nicht braucht: `VIBEMIND_ZUGANG_UEBER`, der
+Kurzname der übergeordneten Organisation. Nur mit ihr nimmt der Dienst Anfragen für eine andere Marke als `<kurzname>`
+an (Kopf `X-VibeMind-Organisation`). Leer bekommt jede andere Marke 403. Eine andere Marke kann das Portfolio erst
+nutzen, wenn `verwalten.py` mit `--organisation` ihre erste Geschäftsführung angelegt hat. Beides steht in der
+Ausroll-Liste „Organisationen und Marken, Welle 1a“ unter `docs/operations/`, Schritt 3.
+
 1. **Zugangsdienst da?** Auf dem Mini-PC: `curl -fsS http://127.0.0.1:<Zugangs-Port>/gesund` zeigt `{"gesund":true}`.
    Sonst zuerst den Zugangsdienst ausrollen (`spaces/zugang/deploy/ausrollen.md`). Dieser Schritt liest nur und
    ändert nichts.

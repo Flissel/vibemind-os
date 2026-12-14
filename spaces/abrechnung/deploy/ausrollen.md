@@ -248,6 +248,11 @@ Zugangsdienst, wer anfragt, und lässt nur hinein, wer den Bereich `abrechnung` 
 - `VIBEMIND_ZUGANG_STUFE_ABRECHNUNG`: `aus`, `melden` oder `scharf`. Fehlt sie, gilt `aus`; jeder unbekannte Wert gilt
   als `scharf`.
 
+Seit Welle 1a kommt eine vierte Einstellung dazu, die diese Stufe noch nicht braucht: `VIBEMIND_ZUGANG_UEBER`, der
+Kurzname der übergeordneten Organisation. Nur mit ihr nimmt der Dienst Anfragen für eine andere Marke als `<kurzname>`
+an (Kopf `X-VibeMind-Organisation`, nur auf `melden` und `scharf`). Leer bekommt jede andere Marke 403. Gesetzt wird
+sie nach der Ausroll-Liste von Welle 1a (`docs/operations/2026-12-14-orga-marken-welle-1a-ausrollen.md`, Schritt 3).
+
 Was die Stufen tun: Auf `aus` öffnet nur der Dienst-Schlüssel. Auf `melden` öffnet er weiter, und dazu kommt hinein,
 wen der Zugangsdienst mit dem Bereich `abrechnung` kennt; was `scharf` ablehnen würde, steht gebündelt im Log. Auf
 `scharf` kommt nur hinein, wen der Zugangsdienst erlaubt; der Dienst-Schlüssel öffnet nicht mehr. Jeder Wechsel

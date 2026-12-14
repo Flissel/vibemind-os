@@ -97,9 +97,9 @@ gemeint ist, sagt die Anfrage selbst, im Kopf `X-VibeMind-Organisation` (im Modu
 
 Was der Dienst tun muss (Welle 1): Er liest den Kopf mit `organisation_aus(request.headers.get(KOPF_ORGANISATION))`
 und reicht das Ergebnis als `organisation=` an `entscheiden` (oder `fragen`) weiter. `organisation_aus` gibt `None`
-zurück, wenn der Kopf fehlt, und `""`, wenn er ungültig ist. Beides reicht der Dienst unverändert weiter. In Welle 0
-tut das noch kein Dienst: Ohne den Parameter verhält sich jeder Dienst wie bisher, und ohne `VIBEMIND_ZUGANG_UEBER`
-nimmt keiner eine andere Marke an.
+zurück, wenn der Kopf fehlt, und `""`, wenn er ungültig ist. Beides reicht der Dienst unverändert weiter. Seit Welle
+1a tun das Abrechnung, Portfolio und der Coding-Dienst; jeder andere Dienst verhält sich ohne den Parameter wie
+bisher. Ohne `VIBEMIND_ZUGANG_UEBER` nimmt keiner eine andere Marke an.
 
 Auf `melden` gilt weiter der bisherige Weg: Kommt eine Anfrage nur über ihn hinein (`ueber=alt`), hat der Einlass keine
 Marke geprüft. Ein Dienst, der Marken annimmt, darf auf diesem Weg nur die eingestellte Organisation bedienen.

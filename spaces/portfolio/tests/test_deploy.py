@@ -259,9 +259,9 @@ def test_gitignore_haelt_laufzeit_und_compose_env_fern() -> None:
 def test_werte_beispiel_nennt_alle_werte_mit_platzhaltern(dienst_compose: dict) -> None:
     werte = db_portfolio.werte_lesen(WERTE)
     assert set(werte) == {"VIBEMIND_ZUGANG_ORGANISATION", "VIBEMIND_ZUGANG_URL", "VIBEMIND_ZUGANG_STUFE_PORTFOLIO",
-                          "PORTFOLIO_ABO_URL", "PORTFOLIO_ABO_MODELL", *db_portfolio.DB_WERTE}
+                          "VIBEMIND_ZUGANG_UEBER", "PORTFOLIO_ABO_URL", "PORTFOLIO_ABO_MODELL", *db_portfolio.DB_WERTE}
     assert werte.pop("VIBEMIND_ZUGANG_STUFE_PORTFOLIO") == "aus"
-    for leer in ("VIBEMIND_ZUGANG_URL", "PORTFOLIO_ABO_URL", "PORTFOLIO_ABO_MODELL"):
+    for leer in ("VIBEMIND_ZUGANG_URL", "VIBEMIND_ZUGANG_UEBER", "PORTFOLIO_ABO_URL", "PORTFOLIO_ABO_MODELL"):
         assert werte.pop(leer) == "", leer
     assert all(re.fullmatch(r"<[A-Z-]+>", w) for w in werte.values()), werte
     # Was der Dienst liest, setzt Compose, die Werte-Datei oder die Vorgabe im Code. PORTFOLIO_ABO_SCHLUESSEL
