@@ -124,54 +124,54 @@ _PERSONEN = {
 }
 
 
-def firma(s=None):
-    """Drei Abteilungen und sieben Personen unter `ORG` in `s` (ohne: ein neuer Speicher im Gedaechtnis);
-    gibt den Speicher. Kennungen liefert `kennung`.
+def firma(s=None, org=ORG):
+    """Drei Abteilungen und sieben Personen unter `org` (Vorgabe `ORG`) in `s` (ohne: ein neuer Speicher im
+    Gedaechtnis); gibt den Speicher. Kennungen liefert `kennung`.
 
     Jede Person hat die Zugangskennung `member:<vorname klein>` (etwa `member:ida`).
     """
     s = SpeicherImGedaechtnis() if s is None else s
-    abteilung = {name: s.abteilung_einspielen(ORG, name).id for name in ("IT", "Kundenservice", "Marketing")}
+    abteilung = {name: s.abteilung_einspielen(org, name).id for name in ("IT", "Kundenservice", "Marketing")}
     for name, (abteilung_name, stufe) in _PERSONEN.items():
-        s.mitglied_anlegen(ORG, name, abteilung[abteilung_name], stufe, zugang_kennung=f"member:{name.lower()}")
+        s.mitglied_anlegen(org, name, abteilung[abteilung_name], stufe, zugang_kennung=f"member:{name.lower()}")
     return s
 
 
-def kennung(s, name):
-    """Kennung einer Person oder Abteilung der Firma, gesucht ueber den Speicher."""
-    for x in [*s.mitglieder(ORG), *s.abteilungen(ORG)]:
+def kennung(s, name, org=ORG):
+    """Kennung einer Person oder Abteilung der Firma in `org` (Vorgabe `ORG`), gesucht ueber den Speicher."""
+    for x in [*s.mitglieder(org), *s.abteilungen(org)]:
         if x.name == name:
             return x.id
     raise AssertionError(name)
 
 
-def milos_angaben(s):
+def milos_angaben(s, org=ORG):
     return Angaben(name="Rücksendung im Kundenportal", art="intern", auftraggeber="Kundenservice",
                    ziel="Kunden melden Rücksendungen selbst im Portal an.",
                    nutzen="Weniger Anrufe im Kundenservice.", profiteure="Kundenservice und Kunden",
                    abbruchkriterien="Nach drei Monaten nutzen weniger als 10 % das Formular.",
                    wunschtermin=date(2027, 6, 30),
-                   aufwaende=(AufwandsAngabe(kennung(s, "Marketing"), 20, "2027-01", "2027-03"),))
+                   aufwaende=(AufwandsAngabe(kennung(s, "Marketing", org), 20, "2027-01", "2027-03"),))
 
 
-def vorhaben(s, jetzt=T):
+def vorhaben(s, jetzt=T, org=ORG):
     """Milos vollstaendiges Vorhaben mit einem Nutzen-Beleg (`B1`), bestaetigt. Gibt `(s, projekt_id)`."""
-    return vorhaben_mit(s, milos_angaben(s), jetzt)
+    return vorhaben_mit(s, milos_angaben(s, org), jetzt, org)
 
 
-def vorhaben_mit(s, angaben, jetzt=T):
+def vorhaben_mit(s, angaben, jetzt=T, org=ORG):
     """Wie `vorhaben`, aber mit diesen Angaben. Gibt `(s, projekt_id)`."""
-    milo = kennung(s, "Milo")
-    projekt = s.vorhaben_anlegen(ORG, angaben, milo, jetzt)
-    s.beleg_anlegen(ORG, projekt.id, "nutzen", "Anrufstatistik 2026", "Ablage Kundenservice", milo, jetzt)
-    s.einreichung_bestaetigen(ORG, projekt.id, milo, jetzt)
+    milo = kennung(s, "Milo", org)
+    projekt = s.vorhaben_anlegen(org, angaben, milo, jetzt)
+    s.beleg_anlegen(org, projekt.id, "nutzen", "Anrufstatistik 2026", "Ablage Kundenservice", milo, jetzt)
+    s.einreichung_bestaetigen(org, projekt.id, milo, jetzt)
     return s, projekt.id
 
 
-def bewertet(s, pid, punkte, jetzt=T):
+def bewertet(s, pid, punkte, jetzt=T, org=ORG):
     """Legt einen Pruefauftrag an und speichert `alles(punkte, ("B1",))`. Gibt die Bewertung zurueck."""
-    auftrag = s.pruefauftrag_anlegen(ORG, pid, "eingang", None, jetzt)
-    return s.bewertung_speichern(ORG, auftrag.id, alles(punkte, ("B1",)), jetzt)
+    auftrag = s.pruefauftrag_anlegen(org, pid, "eingang", None, jetzt)
+    return s.bewertung_speichern(org, auftrag.id, alles(punkte, ("B1",)), jetzt)
 
 
 # --- Einlass ohne Netz (Muster: spaces/abrechnung/tests/hilfen.py) ------------------------------
@@ -179,11 +179,16 @@ ZUGANG_ADRESSE = "http://127.0.0.1:1"  # nie gefragt: `holen` ersetzt das Netz
 
 
 def auskunft(org: str = ORG, art: str = "member", kennung: str = "ida",
-             bereiche: tuple[str, ...] = ("portfolio",), gesperrt: bool = False) -> tuple[int, bytes]:
+             bereiche: tuple[str, ...] = ("portfolio",), gesperrt: bool = False,
+             ueber: str | None = None) -> tuple[int, bytes]:
     """Eine Antwort der Auskunft des Zugangsdienstes, wie der Einlass sie liest. Das Subjekt ist `<art>:<kennung>`;
-    mit der Vorgabe also `member:ida`, die Zugangskennung von Ida in `firma`."""
+    mit der Vorgabe also `member:ida`, die Zugangskennung von Ida in `firma`. `ueber`: die uebergeordnete
+    Organisation, die eine Antwort fuer eine andere Marke nennen muss."""
+    organisation: dict[str, str] = {"slug": org}
+    if ueber is not None:
+        organisation["ueber"] = ueber
     return 200, json.dumps({
-        "organization": {"slug": org},
+        "organization": organisation,
         "subject": {"kind": art, "id": kennung},
         "access": {"spaces": list(bereiche), "blocked": {"seit": "2026-01-01"} if gesperrt else None},
     }).encode()
@@ -191,19 +196,24 @@ def auskunft(org: str = ORG, art: str = "member", kennung: str = "ida",
 
 class Holen:
     """Die `holen`-Funktion des Einlass in Tests: eine feste Antwort je Wert, sonst nicht erreichbar.
-    Merkt sich jeden Wert, nach dem gefragt wurde."""
+    Ein Schluessel `(organisation, wert)` gilt nur fuer die Frage nach dieser Organisation und geht dem
+    blossen Wert vor. Merkt sich jeden Wert, nach dem gefragt wurde, und in `rufe` dazu die Organisation."""
 
-    def __init__(self, antworten: dict[str, tuple[int, bytes]] | None = None) -> None:
+    def __init__(self, antworten: dict[str | tuple[str, str], tuple[int, bytes]] | None = None) -> None:
         self.antworten = dict(antworten or {})
         self.werte: list[str] = []
+        self.rufe: list[tuple[str, str]] = []
 
     def __call__(self, adresse: str, organisation: str, wert: str) -> tuple[int, bytes]:
         self.werte.append(wert)
-        if wert not in self.antworten:
-            raise OSError("nicht erreichbar")
-        return self.antworten[wert]
+        self.rufe.append((organisation, wert))
+        for schluessel in ((organisation, wert), wert):
+            if schluessel in self.antworten:
+                return self.antworten[schluessel]
+        raise OSError("nicht erreichbar")
 
 
-def einlass_fuer(holen: Holen, stufe: str = "scharf", org: str = ORG) -> Einlass:
-    """Ein Einlass des Dienstes `portfolio` auf `stufe`, der nur `holen` fragt."""
-    return Einlass(EinlassEinstellungen("portfolio", stufe, ZUGANG_ADRESSE, org), holen=holen)
+def einlass_fuer(holen: Holen, stufe: str = "scharf", org: str = ORG, ueber: str = "") -> Einlass:
+    """Ein Einlass des Dienstes `portfolio` auf `stufe`, der nur `holen` fragt. `ueber`: die uebergeordnete
+    Organisation (VIBEMIND_ZUGANG_UEBER); leer gilt nur die eingestellte Organisation."""
+    return Einlass(EinlassEinstellungen("portfolio", stufe, ZUGANG_ADRESSE, org, ueber), holen=holen)

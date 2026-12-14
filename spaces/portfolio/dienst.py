@@ -191,7 +191,8 @@ _SEITEN_KOEPFE = {
 
 @dataclass(frozen=True)
 class Angemeldet:
-    """Wer fragt: die Organisation, die Kennung des Zugangsdienstes (`member:<id>`) und das Mitglied dazu.
+    """Wer fragt: die Organisation der Anfrage (die Marke aus dem Einlass, zutritt.py), die Kennung des
+    Zugangsdienstes (`member:<id>`) und das Mitglied dazu in dieser Organisation.
 
     `mitglied` ist None fuer einen Anwaerter oder eine Kennung, die sich noch nicht gemeldet hat. Die Wege
     bekommen es nur ueber die Abhaengigkeit `angemeldet` aus `app_bauen`; die liest das Mitglied je Anfrage

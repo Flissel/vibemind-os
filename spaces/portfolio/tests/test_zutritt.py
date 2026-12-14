@@ -11,7 +11,7 @@ from spaces.portfolio import zutritt
 from spaces.portfolio.dienst import KEIN_ZUGANG, NICHT_PRUEFBAR, Abgelehnt, Angemeldet, NichtAngemeldet
 from spaces.portfolio.modell import ZUGANG_KENNUNG_MAX
 from spaces.portfolio.tests.hilfen import ORG, T, Holen, auskunft, einlass_fuer, firma, kennung
-from spaces.zugang.einlass import Auskunft, Entscheidung
+from spaces.zugang.einlass import KOPF_ORGANISATION, Auskunft, Entscheidung
 
 MITGLIED = "mitglied-wert"
 NEU = "neu-wert"
@@ -86,8 +86,8 @@ class _Spion:
         self.entscheidung = entscheidung
         self.aufrufe: list[tuple] = []
 
-    def entscheiden(self, wert, bereich, *, alt_erlaubt, wert_ist_alt=False) -> Entscheidung:
-        self.aufrufe.append((wert, bereich, alt_erlaubt, wert_ist_alt))
+    def entscheiden(self, wert, bereich, *, alt_erlaubt, wert_ist_alt=False, organisation=None) -> Entscheidung:
+        self.aufrufe.append((wert, bereich, alt_erlaubt, wert_ist_alt, organisation))
         return self.entscheidung
 
 
@@ -96,8 +96,77 @@ def test_fragt_immer_mit_bereich_portfolio_und_ohne_alten_weg(s):
     wer = zutritt.wer_bauen(spion, ORG, s)
     for kopf in (f"Bearer {MITGLIED}", None, "Basic abc", f"  bearer   {MITGLIED} "):
         wer(anfrage(kopf))
-    assert spion.aufrufe == [(MITGLIED, "portfolio", False, False), (None, "portfolio", False, False),
-                             (None, "portfolio", False, False), (MITGLIED, "portfolio", False, False)]
+    assert spion.aufrufe == [(MITGLIED, "portfolio", False, False, None), (None, "portfolio", False, False, None),
+                             (None, "portfolio", False, False, None), (MITGLIED, "portfolio", False, False, None)]
+
+
+# --- Marke aus dem Kopf X-VibeMind-Organisation ----------------------------------------------
+MARKE = "markeb"
+UEBER = "plattform"
+
+
+def mit_marke(wert: str, marke: str) -> Request:
+    """Eine Anfrage mit `Bearer <wert>` und der Marke im Kopf X-VibeMind-Organisation."""
+    koepfe = [(b"authorization", f"Bearer {wert}".encode("latin-1")),
+              (KOPF_ORGANISATION.lower().encode("latin-1"), marke.encode("latin-1"))]
+    return Request({"type": "http", "method": "GET", "path": "/v1/ich", "headers": koepfe, "query_string": b""})
+
+
+@pytest.mark.parametrize("marke, gefragt", [(MARKE, MARKE), (ORG, ORG), ("Markeb!", "")])
+def test_der_kopf_geht_als_marke_an_den_einlass(s, marke, gefragt):
+    spion = _Spion(Entscheidung(False, 401, "", None))
+    wer = zutritt.wer_bauen(spion, ORG, s)
+    abgelehnt(wer, mit_marke(MITGLIED, marke))
+    abgelehnt(wer, bearer(MITGLIED))
+    assert [a[-1] for a in spion.aufrufe] == [gefragt, None]
+
+
+@pytest.mark.parametrize("stufe", ["melden", "scharf"])
+def test_erlaubte_marke_ist_die_organisation_der_anfrage(s, stufe):
+    """Das Mitglied wird in der Marke der Anfrage gesucht, nie in der eingestellten Organisation."""
+    firma(s, MARKE)
+    holen = Holen({(MARKE, MITGLIED): auskunft(MARKE, kennung="ida", ueber=UEBER),
+                   (MARKE, NEU): auskunft(MARKE, kennung="neu", ueber=UEBER)})
+    wer = zutritt.wer_bauen(einlass_fuer(holen, stufe, ORG, UEBER), ORG, s)
+    ida = s.mitglied(MARKE, kennung(s, "Ida", MARKE))
+    assert wer(mit_marke(MITGLIED, MARKE)) == Angemeldet(MARKE, ida, "member:ida")
+    assert ida != s.mitglied(ORG, kennung(s, "Ida"))
+    assert wer(mit_marke(NEU, MARKE)) == Angemeldet(MARKE, None, "member:neu")
+    assert holen.rufe == [(MARKE, MITGLIED), (MARKE, NEU)]
+
+
+def test_kopf_der_eingestellten_organisation_ist_wie_keiner(s):
+    wer = zutritt.wer_bauen(einlass_fuer(holen_mit(), "scharf", ORG, UEBER), ORG, s)
+    assert wer(mit_marke(MITGLIED, ORG)) == wer(bearer(MITGLIED))
+
+
+@pytest.mark.parametrize("antwort", [
+    (403, b""),                                                     # die Auskunft sagt fremd
+    auskunft(ORG, kennung="ida", ueber=UEBER),                      # sie nennt die eingestellte
+    auskunft(MARKE, kennung="ida"),                                 # ohne uebergeordnete Organisation
+    auskunft(MARKE, kennung="ida", ueber="andere"),                 # mit einer anderen uebergeordneten
+], ids=["403", "eingestellte", "ohne-ueber", "anderes-ueber"])
+def test_marke_ohne_erlaubnis_ist_403(s, antwort):
+    firma(s, MARKE)
+    wer = zutritt.wer_bauen(einlass_fuer(Holen({(MARKE, MITGLIED): antwort}), "scharf", ORG, UEBER), ORG, s)
+    nein = abgelehnt(wer, mit_marke(MITGLIED, MARKE))
+    assert (nein.status, nein.text) == (403, KEIN_ZUGANG)
+
+
+@pytest.mark.parametrize("marke", ["", "MarkeB", "m", "x" * 40, "markeb,firma", "1markeb"])
+def test_ungueltiger_kopf_ist_403_ohne_frage(s, marke):
+    holen = holen_mit()
+    nein = abgelehnt(zutritt.wer_bauen(einlass_fuer(holen, "scharf", ORG, UEBER), ORG, s), mit_marke(MITGLIED, marke))
+    assert (nein.status, nein.text) == (403, KEIN_ZUGANG)
+    assert holen.werte == []
+
+
+def test_durchgelassen_aber_marke_passt_nicht_ist_403(s):
+    """Laesst der Einlass durch, nennt seine Auskunft aber eine andere Marke als der Kopf: 403, nie die
+    eingestellte Organisation, und das Mitglied wird gar nicht erst gesucht."""
+    spion = _Spion(Entscheidung(True, 200, "zugang", Auskunft("erlaubt", "member:ida", organisation="andere")))
+    nein = abgelehnt(zutritt.wer_bauen(spion, ORG, s), mit_marke(MITGLIED, MARKE))
+    assert (nein.status, nein.text) == (403, KEIN_ZUGANG)
 
 
 # --- abgelehnt -------------------------------------------------------------------------------

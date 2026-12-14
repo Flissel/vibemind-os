@@ -106,6 +106,45 @@ def test_organisation_in_falscher_form(umgebung, capsys):
     assert rueckgabe == 2 and "VIBEMIND_ZUGANG_ORGANISATION" in fehler
 
 
+def test_verwalten_mit_organisation(umgebung, capsys):
+    """`--organisation markeb` legt die erste Geschaeftsfuehrung in markeb an, auch wenn die eingestellte
+    Organisation schon eine hat; ohne den Schalter gilt die Einstellung."""
+    oeffnen = _Oeffner()
+    assert aufruf(BEFEHL, umgebung, oeffnen, capsys)[0] == 0
+    rueckgabe, aus, fehler = aufruf([*BEFEHL, "--organisation", "markeb"], umgebung, oeffnen, capsys)
+    assert (rueckgabe, aus, fehler) == (0, "Erste Geschäftsführung angelegt: Greta, Abteilung Betrieb.\n", "")
+    [greta] = oeffnen.speicher.mitglieder("markeb")
+    assert (greta.stufe, greta.zugang_kennung) == ("geschaeftsfuehrung", "member:gf-1")
+    assert [a.name for a in oeffnen.speicher.abteilungen("markeb")] == ["Betrieb"]
+    assert len(oeffnen.speicher.mitglieder(ORG)) == 1
+    # Ein zweiter Aufruf fuer markeb endet wie fuer die eingestellte.
+    assert aufruf([*BEFEHL, "--organisation", "markeb"], umgebung, oeffnen, capsys)[1:] == ("", SCHON_DA + "\n")
+
+
+def test_organisation_braucht_die_einstellung_nicht(umgebung, capsys):
+    del umgebung["VIBEMIND_ZUGANG_ORGANISATION"]
+    oeffnen = _Oeffner()
+    assert aufruf([*BEFEHL, "--organisation", "markeb"], umgebung, oeffnen, capsys)[0] == 0
+    assert [m.name for m in oeffnen.speicher.mitglieder("markeb")] == ["Greta"]
+
+
+@pytest.mark.parametrize("wert", ["", "MarkeB", "m", "x" * 32, "marke-b", "1markeb", "markeb ", "marke_b"])
+def test_organisation_in_falscher_form_ist_2(umgebung, capsys, wert):
+    """Der Schalter folgt dem Muster einer Marke (`^[a-z][a-z0-9]{1,30}$`); sonst wird nichts geoeffnet."""
+    oeffnen = _Oeffner()
+    rueckgabe, aus, fehler = aufruf([*BEFEHL, "--organisation", wert], umgebung, oeffnen, capsys)
+    assert (rueckgabe, aus) == (2, "")
+    assert fehler == "portfolio verwalten: --organisation ist kein Kurzname einer Marke.\n"
+    assert oeffnen.dsns == []
+
+
+@pytest.mark.parametrize("wert", ["ab", "x" * 31, "m2"])
+def test_organisation_an_der_grenze(umgebung, capsys, wert):
+    oeffnen = _Oeffner()
+    assert aufruf([*BEFEHL, "--organisation", wert], umgebung, oeffnen, capsys)[0] == 0
+    assert [m.name for m in oeffnen.speicher.mitglieder(wert)] == ["Greta"]
+
+
 @pytest.mark.parametrize("kennung", ["key:abc", "gf-1", "member:", "Member:gf", " member:gf"])
 def test_nur_eine_mitglieds_kennung(umgebung, capsys, kennung):
     oeffnen = _Oeffner()

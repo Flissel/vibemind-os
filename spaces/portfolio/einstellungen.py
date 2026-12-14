@@ -3,7 +3,8 @@ nicht. Muster: spaces/abrechnung/einstellungen.py.
 
     VIBEMIND_ZUGANG_STUFE_PORTFOLIO  muss `scharf` sein; einen alten Weg und einen Dienst-Schluessel gibt es nicht
     PORTFOLIO_DSN_FILE               Datei mit der Verbindung zur Datenbank (Pflicht)
-    VIBEMIND_ZUGANG_ORGANISATION     Kurzname der Organisation, in der jeder Angemeldete arbeitet (Pflicht)
+    VIBEMIND_ZUGANG_ORGANISATION     Kurzname der eingestellten Organisation (Pflicht): die Heim-Marke, in der jede
+                                     Anfrage ohne Kopf X-VibeMind-Organisation arbeitet (zutritt.py)
     PORTFOLIO_HOST                   Vorgabe 127.0.0.1
     PORTFOLIO_PORT                   Pflicht, 1 bis 65535, ohne Vorgabe (der Wert kommt aus der Registry)
     PORTFOLIO_ABO_URL                freiwillig, nur http://127.0.0.1:<port>; ohne sie keine Laeufe des Agenten
