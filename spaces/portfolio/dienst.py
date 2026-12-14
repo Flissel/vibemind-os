@@ -65,6 +65,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, field_validator
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -99,6 +100,7 @@ from spaces.portfolio.speicher import (
     vertrag_setzbar,
     von_hand_beteiligen,
 )
+from spaces.zugang.einlass import KOPF_ORGANISATION
 
 if TYPE_CHECKING:
     from spaces.portfolio.dienst_rang import Rangfolge
@@ -597,6 +599,32 @@ class _Auffangen:
             await _antwort(500, UNERWARTET)(scope, receive, send)
 
 
+class _KeinZwischenspeicher:
+    """Jede Antwort, die Wege unter /v1 wie die Seiten, auch Fehler: Die App speichert Antworten nach der Adresse
+    und setzt den Kopf der Marke erst danach. `Cache-Control: no-store` (wenn die Antwort nichts Eigenes sagt) und
+    `Vary` mit dem Kopf der Marke (angehaengt, nie doppelt) halten die Antwort einer Marke von jeder anderen fern."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def senden(nachricht: Message) -> None:
+            if nachricht["type"] == "http.response.start":
+                koepfe = MutableHeaders(scope=nachricht)
+                koepfe.setdefault("Cache-Control", "no-store")
+                vary = [t.strip() for wert in koepfe.getlist("Vary") for t in wert.split(",") if t.strip()]
+                if KOPF_ORGANISATION.lower() not in (t.lower() for t in vary):
+                    del koepfe["Vary"]
+                    koepfe["Vary"] = ", ".join([*vary, KOPF_ORGANISATION])
+            await send(nachricht)
+
+        await self.app(scope, receive, senden)
+
+
 # --- Die App ----------------------------------------------------------------------------------
 def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
               uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -623,6 +651,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
     app = FastAPI(title="portfolio", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(_RumpfGrenze)
     app.add_middleware(_Auffangen)  # zuletzt angehaengt, also aussen: faengt auch, was in _RumpfGrenze geschieht
+    app.add_middleware(_KeinZwischenspeicher)  # ganz aussen: auch die 413 und 500 der beiden darunter
 
     @app.exception_handler(Abgelehnt)
     async def abgelehnt(request: Request, f: Abgelehnt):

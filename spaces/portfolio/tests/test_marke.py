@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 
 from spaces.portfolio import verwalten, zutritt
 from spaces.portfolio.beispiel import BeispielPruefer
-from spaces.portfolio.dienst import KEIN_ZUGANG, NICHT_ANGEMELDET, NICHT_EINGERICHTET, app_bauen
+from spaces.portfolio.dienst import KEIN_ZUGANG, NICHT_ANGEMELDET, NICHT_EINGERICHTET, RUMPF_MAX, app_bauen
 from spaces.portfolio.gespraech import FuehrerAntwort
 from spaces.portfolio.lauf import LAEUFE
 from spaces.portfolio.pg_speicher import PgSpeicher
@@ -527,3 +527,52 @@ def test_seiten_zutritt_mit_kopf():
         for wert_, kopf in (("wert-fremd", MARKE), (wert("Gesa"), "Kaputt!")):
             r = client(w, wert_, kopf).get(seite)
             assert (r.status_code, r.json()) == (403, {"fehler": KEIN_ZUGANG}), (seite, kopf)
+
+
+# --- Kein Zwischenspeicher ueber Marken hinweg ----------------------------------------------------
+
+def _vary(r) -> list[str]:
+    return [t.strip().lower() for t in r.headers.get("vary", "").split(",") if t.strip()]
+
+
+def test_antworten_sind_nie_zwischengespeichert_und_variieren_mit_der_marke():
+    """Die App speichert Antworten nach der Adresse; den Kopf der Marke setzt sie erst danach. Darum sagt jede
+    Antwort `no-store` und `Vary: X-VibeMind-Organisation`, die Wege unter /v1 wie die Seiten, auch Fehler
+    (401, 403, 404, 503), damit nie die Antwort einer Marke fuer eine andere gilt."""
+    w = welt()
+    ids = einrichten(w.s, ORG)
+    firma(w.s, MARKE)
+    antworten = [als(w, ORG).get("/v1/eingang"), als(w, MARKE).get("/v1/eingang"),
+                 als(w, ORG).get(f"/v1/projekte/{ids['projekt']}"), als(w, MARKE).get("/v1/ich"),
+                 client(w, wert("Gesa"), "Kaputt!").get("/v1/eingang"),
+                 als(w, ORG).get("/v1/projekte/gibt-es-nicht"), client(w, "wert-unbekannt").get("/v1/ich"),
+                 als(w, MARKE).get("/"), als(w, ORG).get("/web/stil.css"),
+                 als(w, MARKE).post("/v1/ich/melden", content=b" " * (RUMPF_MAX + 1),
+                                    headers={"content-type": "application/json"})]
+    assert [r.status_code for r in antworten] == [200, 200, 200, 200, 403, 404, 503, 200, 200, 413]
+    for r in antworten:
+        assert r.headers["cache-control"] == "no-store", r.url
+        assert _vary(r).count(KOPF_ORGANISATION.lower()) == 1, r.url
+
+
+def test_vary_wird_ergaenzt_nicht_ersetzt():
+    """Setzt eine Antwort selbst `Vary` oder `Cache-Control`, haengt das Portfolio nur an bzw. laesst es."""
+    from fastapi import Response
+
+    w = welt()
+
+    @w.app.get("/v1/test-vary")
+    def _mit_vary() -> Response:
+        return Response("x", headers={"Vary": f"Accept-Encoding, {KOPF_ORGANISATION.lower()}",
+                                      "Cache-Control": "private, max-age=5"})
+
+    @w.app.get("/v1/test-vary-ohne")
+    def _ohne_marke() -> Response:
+        return Response("x", headers={"Vary": "Accept-Encoding"})
+
+    r = TestClient(w.app).get("/v1/test-vary")
+    assert _vary(r) == ["accept-encoding", KOPF_ORGANISATION.lower()], "schon da: nicht doppelt"
+    assert r.headers["cache-control"] == "private, max-age=5"
+    r = TestClient(w.app).get("/v1/test-vary-ohne")
+    assert _vary(r) == ["accept-encoding", KOPF_ORGANISATION.lower()]
+    assert r.headers["cache-control"] == "no-store"

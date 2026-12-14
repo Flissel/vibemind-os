@@ -270,6 +270,10 @@ zeigt `no-store | X-VibeMind-Organisation` (der alte Stand zeigt `None | None`).
 
 **b) Portfolio,** auf dem Mini-PC in `~/portfolio-build/spaces/portfolio`.
 
+Erledigt im Code von 1a, wie bei der Abrechnung: Jede Antwort des Portfolios, auch jede unter `/v1`, trägt
+`Cache-Control: no-store` (wenn sie nichts Eigenes sagt) und `Vary: X-VibeMind-Organisation`. Bisher trugen nur die
+Seiten und ihre Dateien `no-store`.
+
 1. Stufe prüfen. Dieser Schritt liest nur und ändert nichts: `grep '^VIBEMIND_ZUGANG_STUFE_PORTFOLIO=' laufzeit/werte.env`
    zeigt `scharf`, und `PORTFOLIO_TAG=<alter-Tag> docker compose ps portfolio` zeigt `healthy`. Das Portfolio läuft nur
    auf `scharf`. Läuft es nicht: anhalten, erst `spaces/portfolio/deploy/ausrollen.md`.
@@ -286,7 +290,9 @@ zeigt `no-store | X-VibeMind-Organisation` (der alte Stand zeigt `None | None`).
 
 **Prüfen** (liest nur): `PORTFOLIO_TAG=<Git-Kurz-SHA> docker compose ps portfolio` zeigt `healthy`,
 `docker logs portfolio 2>&1 | grep -c 'ohne gültige VIBEMIND_ZUGANG_URL'` zeigt `0`, und
-`docker exec portfolio python -m spaces.portfolio.deploy.rauchprobe` zeigt vier Zeilen mit `ok`.
+`docker exec portfolio python -m spaces.portfolio.deploy.rauchprobe` zeigt vier Zeilen mit `ok`, und
+`docker exec portfolio python -c "import os, urllib.request as u; r = u.urlopen('http://127.0.0.1:' + os.environ['PORTFOLIO_PORT'] + '/gesund', timeout=4); print(r.headers['Cache-Control'], '|', r.headers['Vary'])"`
+zeigt `no-store | X-VibeMind-Organisation` (der alte Stand zeigt `None | None`).
 
 **Rückweg:** `PORTFOLIO_TAG=<alter-Tag> docker compose up -d --no-deps portfolio`. Die Zeile `VIBEMIND_ZUGANG_UEBER`
 darf stehen bleiben.
