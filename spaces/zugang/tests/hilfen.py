@@ -62,8 +62,8 @@ import uuid  # noqa: E402
 from dataclasses import replace  # noqa: E402
 
 from spaces.zugang.regeln import Regel  # noqa: E402
-from spaces.zugang.speicher import (Einladung, GibtEsSchon, Mitglied, Org, Schluessel, art_pruefen,  # noqa: E402
-                                    kurzname_pruefen)
+from spaces.zugang.speicher import (Einladung, GibtEsSchon, KontoIstAdmin, Mitglied, Org, Schluessel,  # noqa: E402
+                                    art_pruefen, kurzname_pruefen)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, Sitzung,  # noqa: E402
                                          SupabaseNichtErreichbar)
 
@@ -189,7 +189,13 @@ class SpeicherImGedaechtnis:
     def einladung_nach_hash(self, sha256):
         return next((z for z, h in self._einladungen.values() if h == sha256), None)
 
-    def einladung_anlegen(self, org_id, konto_kennung, sha256, gueltig_bis, jetzt):
+    def _irgendwo_admin(self, konto_kennung):
+        # Gegenstueck zu PgSpeicher._konto_sperren; im Gedaechtnis laeuft ohnehin alles nacheinander.
+        return any(m.admin for m in self._mitglieder.values() if m.konto_kennung == konto_kennung)
+
+    def einladung_anlegen(self, org_id, konto_kennung, sha256, gueltig_bis, jetzt, nur_ohne_admin=False):
+        if nur_ohne_admin and self._irgendwo_admin(konto_kennung):
+            raise KontoIstAdmin()
         for eid, (zeile, h) in list(self._einladungen.items()):
             if zeile.org_id == org_id and zeile.konto_kennung == konto_kennung and not zeile.verbraucht:
                 self._einladungen[eid] = (replace(zeile, verbraucht=True), h)
@@ -203,10 +209,12 @@ class SpeicherImGedaechtnis:
         self._einladungen[einladung_id] = (replace(eintrag[0], verbraucht=True), eintrag[1])
         return True
 
-    def einladung_freigeben(self, einladung_id):
+    def einladung_freigeben(self, einladung_id, admin_vorher):
         eintrag = self._einladungen.get(einladung_id)
-        if eintrag:
-            self._einladungen[einladung_id] = (replace(eintrag[0], verbraucht=False), eintrag[1])
+        if not eintrag or (self._irgendwo_admin(eintrag[0].konto_kennung) and not admin_vorher):
+            return False
+        self._einladungen[einladung_id] = (replace(eintrag[0], verbraucht=False), eintrag[1])
+        return True
 
 
 class FalscheAuth:

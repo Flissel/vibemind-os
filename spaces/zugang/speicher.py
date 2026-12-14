@@ -52,6 +52,10 @@ class GibtEsSchon(Exception):
     """Kurzname, Mitglied oder Hash ist schon vergeben."""
 
 
+class KontoIstAdmin(Exception):
+    """Ein Link ohne Recht auf Admin-Vergabe sollte entstehen, aber das Konto ist (inzwischen) Admin."""
+
+
 @dataclass(frozen=True)
 class Org:
     id: str
@@ -112,9 +116,9 @@ class Speicher(Protocol):
                      bereiche: Sequence[str] | None, meldung: str) -> None: ...
     def einladung_nach_hash(self, sha256: str) -> Einladung | None: ...
     def einladung_anlegen(self, org_id: str, konto_kennung: str, sha256: str, gueltig_bis: float,
-                          jetzt: float) -> None: ...
+                          jetzt: float, nur_ohne_admin: bool = False) -> None: ...
     def einladung_verbrauchen(self, einladung_id: str, jetzt: float) -> bool: ...
-    def einladung_freigeben(self, einladung_id: str) -> None: ...
+    def einladung_freigeben(self, einladung_id: str, admin_vorher: bool) -> bool: ...
 
 
 def kette_von(speicher: Speicher, org_id: str, konto_kennung: str | None,
@@ -231,10 +235,24 @@ class PgSpeicher:
         conn.execute("update zugang.einladung set verbraucht_am = now()"
                      " where konto_kennung = %s::uuid and verbraucht_am is null", (konto_kennung,))
 
+    @staticmethod
+    def _konto_sperren(conn: Any, konto_kennung: str) -> bool:
+        """Sperrt die Mitglieds-Zeilen des Kontos bis zum Ende der Transaktion; liefert: irgendwo Admin?
+
+        Ernennung, Ausstellen eines Links ohne Recht auf Admin und Wieder-Oeffnen eines Links nehmen diese
+        Sperre, damit sie nacheinander laufen (keine Migration noetig). Die feste Reihenfolge nach
+        Organisation haelt mehrere Sperren frei von Verklemmungen.
+        """
+        zeilen = conn.execute("select admin from zugang.mitglied where konto_kennung = %s::uuid"
+                              " order by org_id for update", (konto_kennung,)).fetchall()
+        return any(z[0] for z in zeilen)
+
     def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool,
                          aktiviert: bool) -> Mitglied:
         def tun() -> None:
             with self._pool.connection() as conn:
+                if admin:
+                    self._konto_sperren(conn, konto_kennung)
                 conn.execute(
                     "insert into zugang.mitglied (org_id, konto_kennung, mail, admin, aktiviert_am)"
                     " values (%s::uuid, %s::uuid, %s, %s, case when %s then now() end)",
@@ -253,6 +271,8 @@ class PgSpeicher:
     def mitglied_admin_setzen(self, org_id: str, konto_kennung: str, admin: bool) -> None:
         # Nur ein echter Wechsel auf Admin entwertet die Einladungen; ein unveraendertes Speichern nicht.
         with self._pool.connection() as conn:
+            if admin:
+                self._konto_sperren(conn, konto_kennung)
             gewechselt = conn.execute(
                 "update zugang.mitglied set admin = %s where org_id = %s::uuid and konto_kennung = %s::uuid"
                 " and admin <> %s returning konto_kennung", (admin, org_id, konto_kennung, admin)).fetchone()
@@ -332,9 +352,13 @@ class PgSpeicher:
         return Einladung(str(z[0]), str(z[1]), str(z[2]), float(z[3]), bool(z[4])) if z else None
 
     def einladung_anlegen(self, org_id: str, konto_kennung: str, sha256: str, gueltig_bis: float,
-                          jetzt: float) -> None:
+                          jetzt: float, nur_ohne_admin: bool = False) -> None:
         # Eine neue Einladung macht jede offene desselben Mitglieds ungueltig.
+        # nur_ohne_admin: Wer ausstellt, darf keine Admin-Rolle vergeben. Dann unter der Sperre des Kontos
+        # nachsehen; ist es inzwischen Admin, entsteht kein Link (KontoIstAdmin).
         with self._pool.connection() as conn:
+            if nur_ohne_admin and self._konto_sperren(conn, konto_kennung):
+                raise KontoIstAdmin()
             conn.execute(
                 "update zugang.einladung set verbraucht_am = to_timestamp(%s)"
                 " where org_id = %s::uuid and konto_kennung = %s::uuid and verbraucht_am is null",
@@ -350,5 +374,16 @@ class PgSpeicher:
             (jetzt, einladung_id, jetzt))
         return z is not None
 
-    def einladung_freigeben(self, einladung_id: str) -> None:
-        self._tun("update zugang.einladung set verbraucht_am = null where id = %s::uuid", (einladung_id,))
+    def einladung_freigeben(self, einladung_id: str, admin_vorher: bool) -> bool:
+        """Oeffnet einen verbrauchten Link wieder (das Setzen des Passworts scheiterte). Liefert, ob er offen ist.
+
+        `admin_vorher`: War das Konto beim Beginn des Einloesens irgendwo Admin? Ist es das jetzt, vorher aber
+        nicht, wurde es dazwischen ernannt: Dann bleibt der Link verbraucht, es braucht einen neuen.
+        """
+        with self._pool.connection() as conn:
+            z = conn.execute("select konto_kennung from zugang.einladung where id = %s::uuid",
+                             (einladung_id,)).fetchone()
+            if z is None or (self._konto_sperren(conn, str(z[0])) and not admin_vorher):
+                return False
+            conn.execute("update zugang.einladung set verbraucht_am = null where id = %s::uuid", (einladung_id,))
+            return True

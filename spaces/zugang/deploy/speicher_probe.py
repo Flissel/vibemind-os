@@ -24,7 +24,7 @@ from typing import Callable
 
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.regeln import Regel
-from spaces.zugang.speicher import GibtEsSchon, Speicher
+from spaces.zugang.speicher import GibtEsSchon, KontoIstAdmin, Speicher
 
 
 def _doppelt(tun: Callable[[], object]) -> bool:
@@ -35,13 +35,21 @@ def _doppelt(tun: Callable[[], object]) -> bool:
     return False
 
 
+def _ist_admin(tun: Callable[[], object]) -> bool:
+    try:
+        tun()
+    except KontoIstAdmin:
+        return True
+    return False
+
+
 def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tuple[str, bool]]:
     """Liefert je Schritt (Name, ok). Bricht beim ersten Fehler ab und raeumt auf."""
     ergebnis: list[tuple[str, bool]] = []
     kurz = "probe" + secrets.token_hex(6)            # Marken-Kurzname: weder '-' noch '_'
     ueber_kurz = "probe-ueber-" + secrets.token_hex(6)
     k1, k2 = str(uuid.uuid4()), str(uuid.uuid4())
-    hashes = [schluessel_form.hash_von(secrets.token_urlsafe(32)) for _ in range(6)]
+    hashes = [schluessel_form.hash_von(secrets.token_urlsafe(32)) for _ in range(8)]
     jetzt = float(int(uhr()))
     org_id: str | None = None
     ueber_ids: list[str] = []       # Probe-Organisationen mit art 'ueber', die noch weg muessen
@@ -126,8 +134,8 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
         e2 = speicher.einladung_nach_hash(hashes[3])
         schritt("einloesen nur einmal", speicher.einladung_verbrauchen(e2.id, jetzt)  # type: ignore[union-attr]
                 and not speicher.einladung_verbrauchen(e2.id, jetzt))  # type: ignore[union-attr]
-        speicher.einladung_freigeben(e2.id)  # type: ignore[union-attr]
-        schritt("freigeben", speicher.einladung_verbrauchen(e2.id, jetzt))  # type: ignore[union-attr]
+        schritt("freigeben", speicher.einladung_freigeben(e2.id, False)  # type: ignore[union-attr]
+                and speicher.einladung_verbrauchen(e2.id, jetzt))  # type: ignore[union-attr]
         speicher.einladung_anlegen(org.id, k2, hashes[4], jetzt - 1, jetzt)
         e3 = speicher.einladung_nach_hash(hashes[4])
         schritt("abgelaufen laesst sich nicht einloesen", not speicher.einladung_verbrauchen(e3.id, jetzt))  # type: ignore[union-attr]
@@ -138,6 +146,16 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
         speicher.mitglied_admin_setzen(org.id, k1, True)
         schritt("admin-ernennung entwertet die einladung", speicher.einladung_nach_hash(hashes[5]).verbraucht  # type: ignore[union-attr]
                 and speicher.mitglied(org.id, k1).admin)  # type: ignore[union-attr]
+        schritt("ohne recht kein link fuer einen admin",
+                _ist_admin(lambda: speicher.einladung_anlegen(org.id, k1, hashes[6], jetzt + 100, jetzt, nur_ohne_admin=True))
+                and speicher.einladung_nach_hash(hashes[6]) is None)
+        speicher.einladung_anlegen(org.id, k1, hashes[7], jetzt + 100, jetzt)
+        e4 = speicher.einladung_nach_hash(hashes[7])
+        speicher.einladung_verbrauchen(e4.id, jetzt)  # type: ignore[union-attr]
+        schritt("dazwischen ernannt: nicht wieder freigeben",
+                not speicher.einladung_freigeben(e4.id, False)  # type: ignore[union-attr]
+                and speicher.einladung_nach_hash(hashes[7]).verbraucht)  # type: ignore[union-attr]
+        schritt("schon vorher admin: wieder freigeben", speicher.einladung_freigeben(e4.id, True))  # type: ignore[union-attr]
 
         speicher.mitglied_loeschen(org.id, k1)
         schritt("mitglied loeschen nimmt alles mit", speicher.mitglied(org.id, k1) is None

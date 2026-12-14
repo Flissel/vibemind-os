@@ -25,8 +25,8 @@ from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.anmeldung import AnmeldungUngueltig, Konto, Pruefer
 from spaces.zugang.einstellungen import Einstellungen
 from spaces.zugang.regeln import Regel, Zugang, bereich_gueltig, wirksam, wirksam_ueber
-from spaces.zugang.speicher import (MARKE_KURZNAME, GibtEsSchon, KurznameUngueltig, Mitglied, Org, Schluessel,
-                                    Speicher, kette_von)
+from spaces.zugang.speicher import (MARKE_KURZNAME, GibtEsSchon, KontoIstAdmin, KurznameUngueltig, Mitglied, Org,
+                                    Schluessel, Speicher, kette_von)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, SupabaseAuth,
                                          SupabaseNichtErreichbar)
 
@@ -252,9 +252,13 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         """
         konto = konto_von(request)
         org = org_oder_403(kurzname)
-        if not ist_betreiber(konto) and not aktiver_admin(org, speicher.mitglied(org.id, konto.kennung)):
+        if not kann_admin_vergeben(konto, org):
             raise _fehler(403, KEIN_ZUGANG)
         return konto, org
+
+    def kann_admin_vergeben(konto: Konto, org: Org) -> bool:
+        """Der Kern von direkter_verwalter/darf_admin_vergeben: Betreiber oder aktiver direkter Admin."""
+        return ist_betreiber(konto) or aktiver_admin(org, speicher.mitglied(org.id, konto.kennung))
 
     def darf_admin_vergeben(request: Request, kurzname: str) -> None:
         """403, wenn der Aufrufer die Admin-Rolle in dieser Organisation nicht vergeben oder nehmen darf.
@@ -354,11 +358,17 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         if aktive_admins(org) == [konto_kennung]:
             raise _fehler(409, "Der letzte Admin der Organisation bleibt")
 
-    def einladung_ausstellen(org: Org, konto_kennung: str) -> dict:
+    def einladung_ausstellen(org: Org, konto_kennung: str, wer: Konto) -> dict:
         wert, hash_wert = schluessel_form.einladung_erzeugen()
         jetzt = uhr()
         bis = jetzt + EINLADUNG_GILT_SEKUNDEN
-        speicher.einladung_anlegen(org.id, konto_kennung, hash_wert, bis, jetzt)
+        # Wer keine Admin-Rolle vergeben darf, bekommt auch keinen Link fuer ein Admin-Konto: Der Speicher
+        # prueft das unter der Sperre des Kontos noch einmal, gegen eine gleichzeitige Ernennung.
+        try:
+            speicher.einladung_anlegen(org.id, konto_kennung, hash_wert, bis, jetzt,
+                                       nur_ohne_admin=not kann_admin_vergeben(wer, org))
+        except KontoIstAdmin:
+            raise _fehler(403, KEIN_ZUGANG) from None
         # Der Wert steht hinter dem #: Er erreicht den Server nicht als Pfad und steht in keinem Log.
         return {"link": f"{einstellungen.oeffentliche_adresse}/einladung#{wert}", "gueltig_bis": int(bis)}
 
@@ -503,16 +513,20 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         if einladung.verbraucht or einladung.gueltig_bis <= jetzt:
             raise _fehler(410, "Diese Einladung gilt nicht mehr")
         passwort_pruefen(ein.passwort)
+        # Vor dem Verbrauchen festhalten, ob das Konto schon Admin ist: Wird es waehrend des Einloesens
+        # ernannt, geht der Link nach einem gescheiterten Passwort nicht wieder auf.
+        admin_vorher = any(admin for _, admin in speicher.organisationen_von(einladung.konto_kennung))
         if not speicher.einladung_verbrauchen(einladung.id, jetzt):
             raise _fehler(410, "Diese Einladung gilt nicht mehr")
         # Zuerst merken, dass das Konto jetzt seinem Besitzer gehoert: Danach stellt kein Admin mehr
         # einen Link dafuer aus. Scheitert das Setzen des Passworts, bleibt das so (sichere Seite);
-        # derselbe Link gilt dann weiter.
+        # derselbe Link gilt dann weiter, ausser das Konto wurde inzwischen Admin.
         speicher.mitglied_aktivieren(einladung.konto_kennung)
         try:
             auth.passwort_setzen(einladung.konto_kennung, ein.passwort)
         except (AnmeldungAbgelehnt, SupabaseNichtErreichbar) as fehler:
-            speicher.einladung_freigeben(einladung.id)
+            if not speicher.einladung_freigeben(einladung.id, admin_vorher):
+                log.warning("Einladung bleibt verbraucht (inzwischen Admin): konto=%s", einladung.konto_kennung)
             if isinstance(fehler, SupabaseNichtErreichbar):
                 raise
             raise _fehler(422, "Das Passwort wurde abgelehnt") from None
@@ -560,7 +574,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
             mitglied = speicher.mitglied_anlegen(o.id, kennung, mail, ein.admin, False)
             if ein.bereiche is not None:
                 speicher.regel_setzen(o.id, "member", kennung, None, sorted(set(ein.bereiche)), "")
-            einladung = einladung_ausstellen(o, kennung)
+            einladung = einladung_ausstellen(o, kennung, wer)
         except Exception:
             try:
                 speicher.mitglied_loeschen(o.id, kennung)
@@ -620,7 +634,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         if (mitglied.aktiviert or konto.lower() in einstellungen.betreiber
                 or len(speicher.organisationen_von(konto)) != 1):
             raise _fehler(409, "Dieses Konto hat sein Passwort schon. Einen neuen Link stellt nur der Betreiber aus.")
-        einladung = einladung_ausstellen(o, konto)
+        einladung = einladung_ausstellen(o, konto, wer)
         log.info("Einladung ausgestellt: org=%s konto=%s durch=%s", o.kurzname, konto, wer.kennung)
         return {"einladung": einladung}
 
