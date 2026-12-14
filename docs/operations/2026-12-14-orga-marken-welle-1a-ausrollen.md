@@ -38,8 +38,6 @@ Zusätzliche Platzhalter:
 - `<marke-b>`: die zweite Marke für die Prüfung in Schritt 7 (in den Tests `markeb`).
 - `<db-verwalter>`: der Verwalter-Benutzer der Datenbank `custom-spaces-db` auf der VM (Einrichtung der VM in
   `docs/superpowers/plans/2026-12-01-custom-space-stufe3-4.md`).
-- `<probe-kennung>`: Kennung eines Custom Space nur für die Prüfung in Schritt 7; `<probe-app-kennung>` ist
-  `custom-<probe-kennung>` mit `-` statt `_`.
 
 Vorab: Claim in `002_Koordination_Live.md` (Mini-PC: Zugangsdienst, Abrechnung, Portfolio, Supabase; PC:
 Coding-Dienst, brain-core, Betriebs-voice; VM nur lesend) und im `WORKBOARD.md` setzen und sofort committen; bei
@@ -511,36 +509,28 @@ Nur mit eigenem Ja des Betreibers.
 ## Schritt 7: Prüfung mit einer zweiten Marke
 
 `<marke-b>` ist eine Marke aus Welle 0, Schritt 5, oder eine Prüfmarke `markeb`, angelegt wie dort (Rückweg ebenfalls
-dort). Zwei Teile dieser Prüfung lassen sich nicht ganz zurücknehmen: Ein in `<marke-b>` eingerichtetes Portfolio
-(Schritt 3 c) bleibt, und die Kennung eines Space aus Punkt 5 gehört für immer `<marke-b>`.
+dort). Ein in `<marke-b>` eingerichtetes Portfolio (Schritt 3 c) bleibt; das lässt sich nicht zurücknehmen.
 
-Punkt 1 bis 4 lesen nur und ändern nichts:
+Alle Punkte lesen nur und ändern nichts:
 
 1. In `vibemind` ist alles wie vorher (Schritt 6).
 2. Wechsel auf `<marke-b>` ohne Neustart. Die Abrechnung zeigt keine Angebote, Kunden oder Verträge von `vibemind`,
-   und es gibt keine Chat-Spalte. Projekt- und Kontakt-Quellen (pm-claw, Sales) bietet sie dort nicht an.
+   und es gibt keine Chat-Spalte. pm-claw und Sales fragt sie für `<marke-b>` nie. Ein Angebot an ein Projekt lässt
+   sich trotzdem anlegen. Beim Senden versucht die Seite, den Empfänger aus Sales und Aufträgen vorauszufüllen. Sie
+   bekommt „nicht gefunden“ und zeigt „Vorausfüllen nicht möglich: Dieses Projekt gibt es in Aufträge nicht.“, mit
+   Sales-Kontakt dazu „Diesen Sales-Kontakt gibt es nicht.“ Die Felder bleiben leer und lassen sich von Hand füllen.
+   Das ist so erwartet und kein Fehler.
 3. Das Portfolio in `<marke-b>`: ohne Schritt 3 c) der Satz „Das Portfolio ist für diese Marke noch nicht
    eingerichtet.“, mit Schritt 3 c) eigene, leere Listen ohne ein Vorhaben von `vibemind`.
 4. Die Coding-Seite in `<marke-b>` zeigt keinen Auftrag von `vibemind`.
-5. Ein Custom Space in `<marke-b>` (eigenes Ja: Er belegt einen der drei Plätze für alle Marken und kostet
-   Modellaufrufe). Vorher prüfen, ob ein Platz frei ist (liest nur), im `<betriebs-checkout>` als Benutzer des
-   Dienstes, mit `$env:CODING_CUSTOM_DATEI` wie in Schritt 4, Punkt 4:
-   `<python> -c "from spaces.coding import custom_ablage as a; print(a.freier_port(a.lesen()))"`. Eine Zahl heißt,
-   ein Platz ist frei. `None` heißt, alle drei sind belegt: Punkt 5 entfällt, denn er soll keinen Space von `vibemind`
-   verdrängen. Dann in `<marke-b>` einen Auftrag der Form `space` mit `<probe-kennung>` als Kennung bauen, den
-   App-Test abwarten und den Space übernehmen. Prüfen:
-   - In `<marke-b>` erscheint er nach einem Wechsel der Marke hin und zurück, spätestens nach einem Neustart der App,
-     und öffnet sich.
-   - Wechsel auf `vibemind`: Der Reiter fehlt, eine offene Ansicht des Space schließt sich, und die Coding-Seite nennt
-     ihn nicht.
-   - Liest nur:
-     `printf '%s\n' "SELECT o.kurzname FROM zugang.regel r JOIN zugang.organisation o ON o.id = r.org_id WHERE r.ebene = 'org' AND r.betrifft = o.id::text AND '<probe-app-kennung>' = ANY(r.bereiche);" | <psql> -At`
-     zeigt genau `<marke-b>`.
-   - `<vergeben-datei>` hat die Zeile `{"kennung":"<probe-kennung>","org":"<marke-b>"}`.
-
-**Rückweg** für Punkt 5: In `<marke-b>` „Space entfernen“ (eigenes Ja). Der Container ist weg, der Platz frei, und die
-Abfrage oben zeigt keine Zeile mehr. Volume, Abbild, Repository und Schema bleiben wie bei jedem Entfernen. Die
-Kennung bleibt `<marke-b>` zugeordnet.
+5. Custom Spaces. In 1a baut kein Teil des Produkts einen Custom Space für eine andere Marke als `vibemind`
+   (Bekannte Grenzen). Darum entsteht hier keiner, auch nicht von Hand. Prüfen:
+   - In `<marke-b>` zeigt die App keinen Reiter eines Custom Space von `vibemind`. Eine offene Ansicht eines solchen
+     Space hat sich beim Wechsel geschlossen.
+   - Wechsel zurück auf `vibemind`: Die Custom Spaces von `vibemind` sind wieder da und öffnen sich.
+   - Die Abfrage der Bereiche von `vibemind` aus Schritt 1 c) nennt weiter jeden laufenden Custom Space, wie in
+     Schritt 6, Punkt 3.
+   - `Select-String -LiteralPath <vergeben-datei> -Pattern '"org":"<marke-b>"'` findet nichts.
 
 Bei einer Abweichung: anhalten, den Rückweg des letzten Schritts gehen.
 
@@ -559,10 +549,18 @@ Nur mit eigenem Ja des Betreibers, soweit dabei etwas umgestellt wird.
 - Marketing samt Video Studio folgt der Marke erst mit 1b. Der Weg Konzept → Rowboat-Aufträge → Sales folgt mit 1c,
   Event-Management und Auftragsbuch folgen mit 1d.
 - Echte Trennung zwischen Marken gibt es erst mit Einlass-Stufe `scharf`. Auf `melden` kommt weiter hinein, wer
-  keine gültige Anmeldung hat, und arbeitet dann in der eingestellten Marke.
+  keine gültige Anmeldung hat, und arbeitet dann in der eingestellten Marke. Die App schickt die aktive Marke auch
+  ohne gültige Anmeldung mit (etwa wenn die Anmeldung abgelaufen oder der Zugangsdienst nicht erreichbar ist). Ist
+  dann eine andere Marke aktiv, lehnt der Dienst mit 403 ab und zeigt nie die Daten der eingestellten Marke.
 - Auf den Stufen `aus` und `melden` bekommt eine nicht erlaubte fremde Marke teils 401 statt 403. Das ist Verhalten
   des Einlasses; Daten der eingestellten Marke fließen dabei nie.
-- Das Gehirn spricht bis Welle 3 nur Custom Spaces von `vibemind` an. Den Kopf der Marke prüft das Gehirn nicht, es
+- In 1a legt kein Teil des Produkts einen Coding-Auftrag und damit einen Custom Space für eine andere Marke als
+  `vibemind` an. `code.build` des Gehirns schickt dem Coding-Dienst keinen Kopf der Marke, der Weg über Werkbank und
+  Rowboat folgt mit 1c, und die App schickt dem Gehirn den Kopf erst ab Welle 3. Custom Spaces anderer Marken gibt es
+  also frühestens mit 1c oder Welle 3.
+- Das Gehirn spricht bis Welle 3 nur Custom Spaces von `vibemind` an, auch wenn in der App eine andere Marke aktiv
+  ist: Die App schickt dem Gehirn keinen Kopf der Marke. Ist etwa `<marke-b>` aktiv, erreicht der Chat trotzdem die
+  Custom Spaces von `vibemind`, obwohl ihre Reiter in `<marke-b>` fehlen. Den Kopf der Marke prüft das Gehirn nicht, es
   hat keinen Einlass: Wer das Gehirn erreicht, kann eine Marke nennen. Erreicht wird ein Space trotzdem nur mit dem
   Beleg „getippt“ der App. Ab Welle 3 muss jeder Einstieg in `pe.execute` die Marke setzen (`anfrage_org_setzen`);
   außerhalb einer Anfrage gilt sonst `vibemind`.
@@ -586,6 +584,10 @@ Nur mit eigenem Ja des Betreibers, soweit dabei etwas umgestellt wird.
 - Die Kommandozeile der Pipeline des Coding-Dienstes kennt keine Marke und sieht alle Aufträge. Sie ist nur für den
   Betreiber.
 - Fehlt beim Coding-Dienst `VIBEMIND_ZUGANG_ORGANISATION`, gilt `vibemind`.
+- `vibemind` ist an mehreren Stellen fest als Heim-Marke eingetragen: in der App (`HEIM_MARKE`, auch für die
+  Chat-Spalte der Abrechnung), im Gehirn (`ORG_VORGABE`) und im Coding-Dienst als Rückfall. Abrechnung und Portfolio
+  nehmen dagegen die eingestellte Organisation. Alles passt nur zusammen, solange überall
+  `VIBEMIND_ZUGANG_ORGANISATION=vibemind` gilt.
 - pm-claw, Sales und die Chat-Spalte der Abrechnung gehören bis 1c oder später nur der Heim-Marke (der eingestellten
   Organisation). Verträge anderer Marken erreichen pm-claw erst mit 1c; der Nachholer zählt sie bis dahin bei jedem
   Lauf als offen.

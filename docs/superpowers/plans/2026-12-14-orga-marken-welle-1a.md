@@ -16,7 +16,9 @@
 - 1b ist Marketing samt Video Studio. Dorthin gehört auch die Prüfung beim Start, dass jeder Kurzname zu einer Marke in `marketing.mandanten` passt, weil sie `marketing.mandanten` liest.
 - 1c ist der Weg Konzept → Rowboat-Aufträge → Sales, 1d sind Event-Management und Auftragsbuch.
 
-**Repos:** vibemind-os auf Zweig `cc/orga-1a` (Arbeitsbaum `C:\Users\User\ClaudeWork\wt-orga-1a`, ab master `49200c03`). voice auf Zweig `cc/orga-1a` (Arbeitsbaum `C:\Users\User\ClaudeWork\wt-orga-1a-voice`, ab main `d8f50ac`).
+**Repos:** vibemind-os auf Zweig `cc/orga-1a` (Arbeitsbaum `<arbeitsbaum-vos>`, ab master `49200c03`). voice auf Zweig `cc/orga-1a` (Arbeitsbaum `<arbeitsbaum-voice>`, ab main `d8f50ac`).
+
+Platzhalter für Pfade am Arbeitsrechner: `<arbeitsbaum-vos>` und `<arbeitsbaum-voice>` sind die beiden Arbeitsbäume, `<projekt-python>` das Python der Projektumgebung, `<temp-ordner>` der Temp-Ordner des Benutzers, `<betriebs-voice>` der Betriebs-Checkout von voice, `<sitzungs-ablage>` die Ablage der Sitzung für Zwischenstände.
 
 ## Global Constraints
 
@@ -32,9 +34,9 @@
 - Nie die echte Datenbank, den Mini-PC, den PC-Betrieb oder die laufende VibeMind-App anfassen. Nichts pushen.
 - Commits: Conventional Commits auf Deutsch, Dateien einzeln mit `git add <pfad>`, am Ende `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Testbefehle:
-  - Python: aus der Wurzel des Arbeitsbaums `C:\Users\User\Desktop\Vibemind_V1\.venv\Scripts\python.exe -m pytest <pfad> -q -p no:cacheprovider --basetemp C:\Users\User\AppData\Local\Temp\pt-o1a`.
+  - Python: aus der Wurzel des Arbeitsbaums `<projekt-python> -m pytest <pfad> -q -p no:cacheprovider --basetemp <temp-ordner>\pt-o1a`.
   - App: `npm run -s test:unit` in `electron-app`. Neue Testdateien kommen in die Liste von `test:unit`.
-  - Das `node_modules` der App ist eine Verknüpfung auf `C:\Users\User\ClaudeWork\vibemind-betrieb\voice\electron-app\node_modules`. Sie wird vor dem ersten App-Test angelegt (`New-Item -ItemType Junction`). Nie `npm install` oder `npm ci`.
+  - Das `node_modules` der App ist eine Verknüpfung auf `<betriebs-voice>\electron-app\node_modules`. Sie wird vor dem ersten App-Test angelegt (`New-Item -ItemType Junction`). Nie `npm install` oder `npm ci`.
 - Texte für Menschen auf Deutsch mit echten Umlauten. Im Python-Code bleibt die Schreibweise der Datei (oft ohne Umlaute).
 
 ## Review Focus
@@ -293,7 +295,7 @@ def test_abgelehnt_bleibt_abgelehnt(): assert organisation_der_anfrage(Entscheid
   - Eine Test-`custom-spaces.json` über `CUSTOM_SPACES_DATEI` im Profil des Beweises, mit `custom-probea` (`org` `vibemind`) und `custom-probeb` (`org` `markeb`).
   - Beide Kennungen stehen in der Vorschau des Zugangsdienstes in den Bereichen ihrer Marke. Die Vorschau in `spaces/zugang` bekommt sie dazu mit, falls nötig.
   - Auf `vibemind` ist nur `custom-probea` als Reiter da, auf `markeb` nur `custom-probeb`. Ein Bildschirmfoto je Zustand.
-  - Bilder nach `C:\Users\User\AppData\Local\Temp\claude\s\203302768128\scratchpad\welle1a-beweis\`, den Ordner vorher leeren.
+  - Bilder nach `<sitzungs-ablage>\welle1a-beweis\`, den Ordner vorher leeren.
 - [ ] **Schritt 5: Unit-Tests und Beweis grün.** `npm run -s test:unit` ganz (vorher 1105), `npm run test:anmeldung-beweis` endet mit `BEWEIS OK`.
 - [ ] **Schritt 6: Commit(s)** `feat(app): Marke an Abrechnung, Portfolio und Coding; Custom Spaces je Marke` und `test(app): Beweis Custom Spaces je Marke`
 
