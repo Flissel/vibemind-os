@@ -125,7 +125,15 @@ class SpeicherImGedaechtnis:
         if (org_id, konto_kennung) in self._mitglieder:
             raise GibtEsSchon()
         self._mitglieder[(org_id, konto_kennung)] = Mitglied(org_id, konto_kennung, mail, admin, aktiviert)
+        if admin:
+            self._einladungen_entwerten(konto_kennung)
         return self._mitglieder[(org_id, konto_kennung)]
+
+    def _einladungen_entwerten(self, konto_kennung):
+        """Wie PgSpeicher: Wird ein Konto Admin, verfaellt jede offene Einladung des Kontos (jede Organisation)."""
+        for eid, (zeile, h) in list(self._einladungen.items()):
+            if zeile.konto_kennung == konto_kennung and not zeile.verbraucht:
+                self._einladungen[eid] = (replace(zeile, verbraucht=True), h)
 
     def mitglied_aktivieren(self, konto_kennung):
         for ort, alt in list(self._mitglieder.items()):
@@ -134,8 +142,10 @@ class SpeicherImGedaechtnis:
 
     def mitglied_admin_setzen(self, org_id, konto_kennung, admin):
         alt = self._mitglieder.get((org_id, konto_kennung))
-        if alt is not None:
+        if alt is not None and alt.admin != admin:
             self._mitglieder[(org_id, konto_kennung)] = replace(alt, admin=admin)
+            if admin:
+                self._einladungen_entwerten(konto_kennung)
 
     def mitglied_loeschen(self, org_id, konto_kennung):
         for sid, (zeile, _, _) in list(self._schluessel.items()):

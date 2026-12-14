@@ -150,6 +150,23 @@ def test_vorhandenes_konto_gilt_ueberall_als_aktiviert(teile):
     assert speicher.mitglied(acme.id, dan).aktiviert is True
 
 
+def test_als_admin_anhaengen_entwertet_alte_links_des_kontos(teile):
+    # Ein offener Link aus acme setzte sonst das Passwort eines Kontos, das in zwei inzwischen Admin ist.
+    speicher, auth = teile
+    lauf(teile, *ORG, "ada@example.invalid")
+    acme = speicher.organisation("acme")
+    lauf(teile, "organisation", "--kurzname", "zwei", "--name", "Zwei", "--admin-mail", "c@example.invalid",
+         "--admin-konto", KENNUNG)
+    dan = "88888888-8888-4888-8888-888888888888"
+    speicher.mitglied_anlegen(acme.id, dan, "dan@example.invalid", False, False)
+    code, zeilen = lauf(teile, "einladung-neu", "--kurzname", "acme", "--konto-kennung", dan)
+    wert = zeilen[1].split("#")[1]
+    assert speicher.einladung_nach_hash(schluessel.hash_von(wert)).verbraucht is False
+    assert lauf(teile, "mitglied-anhaengen", "--kurzname", "zwei", "--konto-kennung", dan,
+                "--mail", "dan@example.invalid", "--admin")[0] == 0
+    assert speicher.einladung_nach_hash(schluessel.hash_von(wert)).verbraucht is True
+
+
 def test_einladung_neu_nur_fuer_mitglieder_und_ohne_weitere_ausgabe(teile):
     speicher, auth = teile
     lauf(teile, *ORG, "ada@example.invalid")

@@ -81,10 +81,13 @@ def test_jeder_satz_ausser_den_drei_nachschlage_wegen_traegt_die_organisation():
     # Erlaubt ohne Organisation: Nachschlagen ueber den Hash, Aendern einer Einladung ueber ihre Kennung
     # und das Merkmal "Passwort gesetzt", das am Konto haengt und nur gesetzt, nie geloescht wird.
     aktivieren = "update zugang.mitglied set aktiviert_am = now() where konto_kennung = %s::uuid and aktiviert_am is null"
+    # Ebenso am Konto: Wird es Admin, verfallen seine offenen Einladungen in jeder Organisation (ein Link
+    # setzt das Passwort des Kontos). Nur entwerten, nie freigeben.
+    entwerten = "update zugang.einladung set verbraucht_am = now() where konto_kennung = %s::uuid and verbraucht_am is null"
     for satz in ohne:
         assert ("sha256 = %s" in satz or ("zugang.einladung" in satz and "id = %s::uuid" in satz)
-                or satz == aktivieren), satz
-    assert aktivieren in ohne
+                or satz in (aktivieren, entwerten)), satz
+    assert aktivieren in ohne and entwerten in ohne
 
 
 def test_nur_abfrage_parameter():

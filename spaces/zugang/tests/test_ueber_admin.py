@@ -6,9 +6,11 @@ wieder einschaltet. Welt: UeberWelt; cas wird hier direkter Admin von markeb.
 """
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
-from spaces.zugang.tests.hilfen import UeberWelt
+from spaces.zugang.tests.hilfen import SpeicherImGedaechtnis, UeberWelt
 
 M = "/v1/verwaltung/markeb/mitglieder"
 
@@ -122,6 +124,34 @@ def test_einladung_fuer_einen_admin_nur_durch_die_marke(w):
     assert w.client.post(f"{M}/{konto}/einladung", headers=w.als(w.cas)).status_code == 201
 
 
+def einloesen(w: UeberWelt, link: str):
+    return w.client.post("/v1/einladung", json={"wert": link.split("#")[1], "passwort": "ein-neues-langes-passwort"})
+
+
+def test_alter_link_verfaellt_bei_admin_ernennung(w):
+    # Der Admin der uebergeordneten haelt einen erlaubten Link fuer ein gewoehnliches Mitglied. Ernennt die
+    # Marke das Konto spaeter zum Admin, uebernimmt er mit dem alten Link kein Admin-Konto.
+    neu = w.client.post(M, json={"mail": "neu@example.invalid"}, headers=w.als(w.ben)).json()
+    konto, link = neu["mitglied"]["konto"], neu["einladung"]["link"]
+    assert w.client.patch(f"{M}/{konto}", json={"admin": True}, headers=w.als(w.cas)).status_code == 200
+    antwort = einloesen(w, link)
+    assert antwort.status_code == 410 and antwort.json()["detail"] == "Diese Einladung gilt nicht mehr"
+    assert konto not in w.auth.passwoerter
+    assert not any(r[0] == "passwort_setzen" for r in w.auth.rufe)
+    assert w.speicher.mitglied(w.markeb.id, konto).aktiviert is False
+    # Die Marke stellt danach einen neuen Link aus; der gilt.
+    neuer = w.client.post(f"{M}/{konto}/einladung", headers=w.als(w.cas)).json()["einladung"]["link"]
+    assert einloesen(w, neuer).status_code == 204
+
+
+def test_unveraendertes_speichern_laesst_den_link_eines_admins_stehen(w):
+    neu = w.client.post(M, json={"mail": "neu@example.invalid", "admin": True}, headers=w.als(w.cas)).json()
+    konto, link = neu["mitglied"]["konto"], neu["einladung"]["link"]
+    assert w.client.patch(f"{M}/{konto}", json={"admin": True, "bereiche": ["ideas"]},
+                          headers=w.als(w.cas)).status_code == 200
+    assert einloesen(w, link).status_code == 204
+
+
 def test_eingeschleuster_admin_kann_mitarbeit_nicht_wieder_einschalten(w):
     # Der ganze Weg aus dem Befund: Ohne Admin in der Marke bleibt die Entscheidung bei ihr.
     kopf = w.als(w.ben)
@@ -130,3 +160,37 @@ def test_eingeschleuster_admin_kann_mitarbeit_nicht_wieder_einschalten(w):
     assert w.client.patch(f"{M}/{plain}", json={"admin": True}, headers=kopf).status_code == 403
     assert w.client.patch("/v1/verwaltung/markeb", json={"ueber_mitarbeit": False}, headers=w.als(w.cas)).status_code == 200
     assert [m.konto_kennung for m in w.speicher.mitglieder(w.markeb.id) if m.admin] == [w.cas]
+
+
+# --- Der Speicher entwertet die Einladungen in derselben Ernennung ------------------------------
+
+def _offen(s: SpeicherImGedaechtnis, h: str) -> bool:
+    return not s.einladung_nach_hash(h).verbraucht
+
+
+def test_speicher_admin_ernennung_entwertet_jede_offene_einladung_des_kontos():
+    s = SpeicherImGedaechtnis()
+    a, b = s.organisation_anlegen("markea", "A"), s.organisation_anlegen("markeb", "B")
+    konto, anderes = str(uuid.uuid4()), str(uuid.uuid4())
+    s.mitglied_anlegen(a.id, konto, "x@example.invalid", False, False)
+    s.mitglied_anlegen(b.id, konto, "x@example.invalid", False, False)
+    s.mitglied_anlegen(b.id, anderes, "y@example.invalid", False, False)
+    s.einladung_anlegen(a.id, konto, "1" * 64, 9e12, 0)
+    s.einladung_anlegen(b.id, anderes, "2" * 64, 9e12, 0)
+    s.mitglied_admin_setzen(b.id, konto, False)                   # kein Wechsel: nichts verfaellt
+    assert _offen(s, "1" * 64)
+    s.mitglied_admin_setzen(b.id, konto, True)                    # Admin in B: auch der Link aus A verfaellt
+    assert not _offen(s, "1" * 64) and _offen(s, "2" * 64)
+    s.einladung_anlegen(b.id, konto, "3" * 64, 9e12, 0)           # nach der Ernennung ausgestellt: gilt
+    s.mitglied_admin_setzen(b.id, konto, True)                    # unveraendert: bleibt
+    assert _offen(s, "3" * 64)
+
+
+def test_speicher_anlegen_als_admin_entwertet_alte_einladungen():
+    s = SpeicherImGedaechtnis()
+    a, b = s.organisation_anlegen("markea", "A"), s.organisation_anlegen("markeb", "B")
+    konto = str(uuid.uuid4())
+    s.mitglied_anlegen(a.id, konto, "x@example.invalid", False, False)
+    s.einladung_anlegen(a.id, konto, "1" * 64, 9e12, 0)
+    s.mitglied_anlegen(b.id, konto, "x@example.invalid", True, True)
+    assert not _offen(s, "1" * 64)

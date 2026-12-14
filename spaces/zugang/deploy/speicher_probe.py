@@ -131,6 +131,13 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
         speicher.einladung_anlegen(org.id, k2, hashes[4], jetzt - 1, jetzt)
         e3 = speicher.einladung_nach_hash(hashes[4])
         schritt("abgelaufen laesst sich nicht einloesen", not speicher.einladung_verbrauchen(e3.id, jetzt))  # type: ignore[union-attr]
+        speicher.einladung_anlegen(org.id, k1, hashes[5], jetzt + 100, jetzt)
+        speicher.mitglied_admin_setzen(org.id, k1, False)                      # schon kein Admin: kein Wechsel
+        schritt("unveraendert laesst die einladung stehen",
+                not speicher.einladung_nach_hash(hashes[5]).verbraucht)  # type: ignore[union-attr]
+        speicher.mitglied_admin_setzen(org.id, k1, True)
+        schritt("admin-ernennung entwertet die einladung", speicher.einladung_nach_hash(hashes[5]).verbraucht  # type: ignore[union-attr]
+                and speicher.mitglied(org.id, k1).admin)  # type: ignore[union-attr]
 
         speicher.mitglied_loeschen(org.id, k1)
         schritt("mitglied loeschen nimmt alles mit", speicher.mitglied(org.id, k1) is None

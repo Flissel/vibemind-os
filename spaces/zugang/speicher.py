@@ -220,12 +220,28 @@ class PgSpeicher:
             " where org_id = %s::uuid order by mail", (org_id,))
         return [Mitglied(str(z[0]), str(z[1]), z[2], bool(z[3]), bool(z[4])) for z in zeilen]
 
+    @staticmethod
+    def _einladungen_entwerten(conn: Any, konto_kennung: str) -> None:
+        """Wird ein Konto irgendwo Admin, verfaellt jede offene Einladung dieses Kontos.
+
+        Mit Absicht ohne Organisation: Ein Link setzt das Passwort des Kontos, gilt also in jeder
+        Organisation. Sonst uebernaehme, wer einen alten Link fuer ein gewoehnliches Mitglied hat, nach
+        der Ernennung ein Admin-Konto. Laeuft in der Transaktion der Ernennung.
+        """
+        conn.execute("update zugang.einladung set verbraucht_am = now()"
+                     " where konto_kennung = %s::uuid and verbraucht_am is null", (konto_kennung,))
+
     def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool,
                          aktiviert: bool) -> Mitglied:
-        self._einmalig(lambda: self._tun(
-            "insert into zugang.mitglied (org_id, konto_kennung, mail, admin, aktiviert_am)"
-            " values (%s::uuid, %s::uuid, %s, %s, case when %s then now() end)",
-            (org_id, konto_kennung, mail, admin, aktiviert)))
+        def tun() -> None:
+            with self._pool.connection() as conn:
+                conn.execute(
+                    "insert into zugang.mitglied (org_id, konto_kennung, mail, admin, aktiviert_am)"
+                    " values (%s::uuid, %s::uuid, %s, %s, case when %s then now() end)",
+                    (org_id, konto_kennung, mail, admin, aktiviert))
+                if admin:
+                    self._einladungen_entwerten(conn, konto_kennung)
+        self._einmalig(tun)
         return Mitglied(org_id, konto_kennung, mail, admin, aktiviert)
 
     def mitglied_aktivieren(self, konto_kennung: str) -> None:
@@ -235,8 +251,13 @@ class PgSpeicher:
                   " where konto_kennung = %s::uuid and aktiviert_am is null", (konto_kennung,))
 
     def mitglied_admin_setzen(self, org_id: str, konto_kennung: str, admin: bool) -> None:
-        self._tun("update zugang.mitglied set admin = %s where org_id = %s::uuid and konto_kennung = %s::uuid",
-                  (admin, org_id, konto_kennung))
+        # Nur ein echter Wechsel auf Admin entwertet die Einladungen; ein unveraendertes Speichern nicht.
+        with self._pool.connection() as conn:
+            gewechselt = conn.execute(
+                "update zugang.mitglied set admin = %s where org_id = %s::uuid and konto_kennung = %s::uuid"
+                " and admin <> %s returning konto_kennung", (admin, org_id, konto_kennung, admin)).fetchone()
+            if gewechselt and admin:
+                self._einladungen_entwerten(conn, konto_kennung)
 
     def mitglied_loeschen(self, org_id: str, konto_kennung: str) -> None:
         # Schluessel und Einladungen des Mitglieds fallen ueber den Fremdschluessel mit weg.
