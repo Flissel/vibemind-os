@@ -39,6 +39,15 @@ def _adresse(env: Mapping[str, str], name: str) -> str:
     return wert
 
 
+def _kennungen(env: Mapping[str, str], name: str, art: str) -> frozenset[str]:
+    """Kommagetrennte Kennungen (uuid), kleingeschrieben; leer heisst keine."""
+    kennungen = frozenset(k.strip().lower() for k in (env.get(name) or "").split(",") if k.strip())
+    for kennung in kennungen:
+        if not _KENNUNG.fullmatch(kennung):
+            raise ValueError(f"{name} enthaelt etwas, das keine {art} ist")
+    return kennungen
+
+
 @dataclass(frozen=True)
 class Einstellungen:
     host: str
@@ -51,6 +60,8 @@ class Einstellungen:
     oeffentliche_adresse: str
     schluessel_vorsatz: str
     betreiber: frozenset[str]
+    # Schluessel-Kennungen, die Custom Spaces in die Bereiche jeder Marke eintragen duerfen (Coding-Dienst).
+    custom_schluessel: frozenset[str] = frozenset()
 
     @classmethod
     def aus_umgebung(cls, env: Mapping[str, str]) -> "Einstellungen":
@@ -68,10 +79,8 @@ class Einstellungen:
         vorsatz = (env.get("ZUGANG_SCHLUESSEL_VORSATZ") or "vmk_").strip()
         if not _VORSATZ.fullmatch(vorsatz):
             raise ValueError("ZUGANG_SCHLUESSEL_VORSATZ ungueltig")
-        betreiber = frozenset(k.strip().lower() for k in (env.get("ZUGANG_BETREIBER") or "").split(",") if k.strip())
-        for kennung in betreiber:
-            if not _KENNUNG.fullmatch(kennung):
-                raise ValueError("ZUGANG_BETREIBER enthaelt etwas, das keine Konto-Kennung ist")
+        betreiber = _kennungen(env, "ZUGANG_BETREIBER", "Konto-Kennung")
+        custom_schluessel = _kennungen(env, "ZUGANG_CUSTOM_SCHLUESSEL", "Schluessel-Kennung")
         return cls(
             host=(env.get("ZUGANG_HOST") or "127.0.0.1").strip(),
             port=port,
@@ -83,4 +92,5 @@ class Einstellungen:
             oeffentliche_adresse=oeffentlich,
             schluessel_vorsatz=vorsatz,
             betreiber=betreiber,
+            custom_schluessel=custom_schluessel,
         )

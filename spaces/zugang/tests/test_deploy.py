@@ -110,14 +110,14 @@ def test_gitignore_haelt_laufzeit_und_compose_env_fern() -> None:
 def test_werte_beispiel_nennt_alle_werte_mit_platzhaltern() -> None:
     werte = db_zugang.werte_lesen(BEISPIEL)
     assert set(werte) == {"ZUGANG_SUPABASE_URL", "ZUGANG_AUSSTELLER", "ZUGANG_OEFFENTLICHE_ADRESSE",
-                          "ZUGANG_BETREIBER", *db_zugang.DB_WERTE}
-    assert werte.pop("ZUGANG_BETREIBER") == ""
+                          "ZUGANG_BETREIBER", "ZUGANG_CUSTOM_SCHLUESSEL", *db_zugang.DB_WERTE}
+    assert werte.pop("ZUGANG_BETREIBER") == "" and werte.pop("ZUGANG_CUSTOM_SCHLUESSEL") == ""
     assert all(re.fullmatch(r"<[A-Z-]+>", w) for w in werte.values()), werte
     quelle = (DIENST / "einstellungen.py").read_text(encoding="utf-8")
     gelesen = set(re.findall(r'"(ZUGANG_[A-Z_]+)"', quelle))
     in_compose = set(yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["zugang"]["environment"])
     vorgabe = {"ZUGANG_ZIELGRUPPE", "ZUGANG_SCHLUESSEL_VORSATZ"}
-    assert gelesen - in_compose - vorgabe <= set(werte) | {"ZUGANG_BETREIBER"}
+    assert gelesen - in_compose - vorgabe <= set(werte) | {"ZUGANG_BETREIBER", "ZUGANG_CUSTOM_SCHLUESSEL"}
 
 
 def test_skript_ohne_crlf_und_ohne_ausgabe_des_passworts() -> None:

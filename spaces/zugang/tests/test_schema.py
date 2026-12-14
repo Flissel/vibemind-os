@@ -54,7 +54,7 @@ _SQL_WORTE = {
     "select", "from", "where", "and", "order", "by", "insert", "into", "values", "returning", "update",
     "set", "delete", "join", "on", "is", "not", "null", "in", "conflict", "do", "excluded", "now",
     "to_timestamp", "extract", "epoch", "text", "uuid", "zugang", "s", "o", "m",
-    "case", "when", "then", "end", "for", "no", "key",
+    "case", "when", "then", "end", "for", "no", "key", "else", "any", "array_append", "array_remove",
 }
 
 
@@ -145,6 +145,23 @@ def test_speicher_im_gedaechtnis_hat_dieselben_methoden():
     protokoll = methoden(speicher.Speicher)
     assert methoden(speicher.PgSpeicher) == protokoll
     assert methoden(SpeicherImGedaechtnis) == protokoll
+
+
+def _saetze_von(methode: str) -> list[str]:
+    baum = ast.parse(textwrap.dedent(inspect.getsource(getattr(speicher.PgSpeicher, methode))))
+    return [k.value for k in ast.walk(baum) if isinstance(k, ast.Constant) and isinstance(k.value, str)
+            and re.match(r"(select|insert|update|delete) ", k.value)]
+
+
+def test_org_bereich_aendern_je_ein_satz_ohne_lesen_und_zurueckschreiben():
+    # Nur die Regel der Organisation selbst; eine fehlende Liste (null) bleibt null, eine fehlende Regel fehlt.
+    aufnehmen = ("update zugang.regel set bereiche = case when not (%s::text = any(bereiche))"
+                 " then array_append(bereiche, %s::text) else bereiche end"
+                 " where org_id = %s::uuid and ebene = 'org' and betrifft = org_id::text returning bereiche")
+    entfernen = ("update zugang.regel set bereiche = array_remove(bereiche, %s::text)"
+                 " where org_id = %s::uuid and ebene = 'org' and betrifft = org_id::text returning bereiche")
+    assert _saetze_von("org_bereich_aufnehmen") == [aufnehmen]
+    assert _saetze_von("org_bereich_entfernen") == [entfernen]
 
 
 def test_ernennung_und_einladung_laufen_unter_derselben_kontosperre():

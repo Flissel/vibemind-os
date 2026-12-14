@@ -114,6 +114,8 @@ class Speicher(Protocol):
     def regel(self, org_id: str, ebene: Ebene, betrifft: str) -> Regel: ...
     def regel_setzen(self, org_id: str, ebene: Ebene, betrifft: str, gesperrt: bool | None,
                      bereiche: Sequence[str] | None, meldung: str) -> None: ...
+    def org_bereich_aufnehmen(self, org_id: str, kennung: str) -> list[str] | None: ...
+    def org_bereich_entfernen(self, org_id: str, kennung: str) -> list[str] | None: ...
     def einladung_nach_hash(self, sha256: str) -> Einladung | None: ...
     def einladung_anlegen(self, org_id: str, konto_kennung: str, sha256: str, gueltig_bis: float,
                           jetzt: float, nur_ohne_admin: bool = False) -> None: ...
@@ -345,6 +347,25 @@ class PgSpeicher:
             " bereiche = excluded.bereiche, meldung = excluded.meldung",
             (org_id, _EBENE_DB[ebene], betrifft, gesperrt,
              sorted(bereiche) if bereiche is not None else None, meldung))
+
+    # Bereiche der Organisation um genau eine Kennung aendern: je eine Anweisung, damit zwei gleichzeitige
+    # Aufrufe einander nichts ueberschreiben (kein Lesen und Zurueckschreiben). Nur eine vorhandene Liste
+    # aendert sich: Ist sie null (die Organisation hat dann keine Bereiche, regeln.wirksam), bleibt sie null,
+    # und fehlt die Regel, entsteht keine. Rueckgabe: die Liste danach, None fuer null oder keine Regel.
+    def org_bereich_aufnehmen(self, org_id: str, kennung: str) -> list[str] | None:
+        z = self._eine(
+            "update zugang.regel set bereiche = case when not (%s::text = any(bereiche))"
+            " then array_append(bereiche, %s::text) else bereiche end"
+            " where org_id = %s::uuid and ebene = 'org' and betrifft = org_id::text returning bereiche",
+            (kennung, kennung, org_id))
+        return list(z[0]) if z and z[0] is not None else None
+
+    def org_bereich_entfernen(self, org_id: str, kennung: str) -> list[str] | None:
+        z = self._eine(
+            "update zugang.regel set bereiche = array_remove(bereiche, %s::text)"
+            " where org_id = %s::uuid and ebene = 'org' and betrifft = org_id::text returning bereiche",
+            (kennung, org_id))
+        return list(z[0]) if z and z[0] is not None else None
 
     # --- Einladung ------------------------------------------------------------------------
     def einladung_nach_hash(self, sha256: str) -> Einladung | None:

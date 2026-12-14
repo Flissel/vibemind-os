@@ -91,6 +91,19 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
         speicher.regel_setzen(org.id, "organization", org.id, None, ["b", "a"], "")
         schritt("regel setzen und lesen", speicher.regel(org.id, "organization", org.id)
                 == Regel("organization", None, frozenset({"a", "b"}), ""))
+        neu = speicher.org_bereich_aufnehmen(org.id, "custom-probe")
+        schritt("bereich eintragen", sorted(neu or []) == ["a", "b", "custom-probe"]
+                and speicher.regel(org.id, "organization", org.id).bereiche == {"a", "b", "custom-probe"})
+        neu = speicher.org_bereich_aufnehmen(org.id, "custom-probe")
+        schritt("bereich doppelt eintragen: einmal drin", sorted(neu or []) == ["a", "b", "custom-probe"])
+        neu = speicher.org_bereich_entfernen(org.id, "custom-probe")
+        schritt("bereich entfernen", sorted(neu or []) == ["a", "b"]
+                and speicher.regel(org.id, "organization", org.id).bereiche == {"a", "b"})
+        schritt("fehlenden bereich entfernen", sorted(speicher.org_bereich_entfernen(org.id, "custom-probe") or [])
+                == ["a", "b"])
+        speicher.regel_setzen(org.id, "organization", org.id, None, None, "")
+        schritt("ohne bereichsliste bleibt sie ohne", speicher.org_bereich_aufnehmen(org.id, "custom-probe") is None
+                and speicher.regel(org.id, "organization", org.id).bereiche is None)
         speicher.regel_setzen(org.id, "organization", org.id, True, [], "Probe")
         schritt("regel ueberschreiben", speicher.regel(org.id, "organization", org.id)
                 == Regel("organization", True, frozenset(), "Probe"))

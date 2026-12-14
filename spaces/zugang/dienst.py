@@ -53,6 +53,10 @@ _KENNUNG = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 _MAIL = re.compile(r"[^\s@\x00-\x1f\x7f]{1,64}@[^\s@\x00-\x1f\x7f]{1,255}")
 _STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f]")
 _BEARER = re.compile(r"[\x21-\x7e]+")
+# Kennung eines Custom Space (Coding-Dienst: custom_ablage.APP_ID, etwas strenger, und APP_ID_MAX). Eigene
+# Kopie, denn der Zugangsdienst wird ohne den Coding-Dienst gebaut. Eingebaute Bereiche passen nie darauf.
+_CUSTOM_KENNUNG = re.compile(r"custom-[a-z0-9-]+")
+CUSTOM_KENNUNG_MAX = 40
 _CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 KEIN_ZUGANG = "Kein Zugang zu dieser Organisation"
@@ -284,20 +288,22 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         """
         konto = konto_von(request)
         org = org_oder_403(kurzname)
+        if not ist_verwalter(konto, org):
+            raise _fehler(403, KEIN_ZUGANG)
+        return konto, org
+
+    def ist_verwalter(konto: Konto, org: Org) -> bool:
+        """Der Kern von verwalter: Betreiber, aktiver Admin von `org` oder (Mitarbeit) der uebergeordneten."""
         if ist_betreiber(konto):
-            return konto, org
+            return True
         mitglied = speicher.mitglied(org.id, konto.kennung)
         if mitglied is not None:
-            if not aktiver_admin(org, mitglied):
-                raise _fehler(403, KEIN_ZUGANG)
-            return konto, org
+            return aktiver_admin(org, mitglied)
         ueber = ueber_fuer(org)
         ueber_mitglied = speicher.mitglied(ueber.id, konto.kennung) if ueber is not None else None
         if ueber is None or ueber_mitglied is None or not ueber_mitglied.admin:
-            raise _fehler(403, KEIN_ZUGANG)
-        if zugang_ueber(org, ueber, konto.kennung, None).gesperrt is not None:
-            raise _fehler(403, KEIN_ZUGANG)
-        return konto, org
+            return False
+        return zugang_ueber(org, ueber, konto.kennung, None).gesperrt is None
 
     def betreiber(request: Request) -> Konto:
         konto = konto_von(request)
@@ -705,6 +711,50 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         speicher.schluessel_widerrufen(o.id, gefunden.id)
         log.info("Schluessel widerrufen: org=%s id=%s durch=%s", o.kurzname, gefunden.id, wer.kennung)
         return Response(status_code=204)
+
+    # --- Verwaltung: Custom Spaces in den Bereichen einer Marke ---------------------------------
+    def custom_bereich_pruefen(request: Request, kurzname: str, kennung: str) -> tuple[str, Org]:
+        """Wer fragt, welche Marke, welche Kennung. Liefert (wer fuer das Log, Marke).
+
+        401 ohne gueltige Anmeldung; 404, wenn es die Marke nicht gibt (auch fuer die uebergeordnete
+        Organisation: deren Bereiche sind die eingebauten); 403 ohne Recht; 422 fuer eine Kennung, die keine
+        Custom-Space-Kennung ist. Recht hat ein Verwalter der Marke oder ein Schluessel aus
+        ZUGANG_CUSTOM_SCHLUESSEL, dessen Kette in seiner eigenen Organisation nicht gesperrt ist.
+        """
+        wer = wer_fragt(request)
+        org = speicher.organisation(kurzname) if MARKE_KURZNAME.fullmatch(kurzname or "") else None
+        if org is None or org.art != "marke":
+            raise _fehler(404, "Diese Marke gibt es nicht")
+        if isinstance(wer, Schluessel):
+            erlaubt = (wer.id.lower() in einstellungen.custom_schluessel
+                       and wirksam(kette_von(speicher, wer.org_id, wer.konto_kennung, wer.id)).gesperrt is None)
+            durch = "schluessel:" + wer.id
+        else:
+            erlaubt = ist_verwalter(wer, org)
+            durch = wer.kennung
+        if not erlaubt:
+            raise _fehler(403, KEIN_ZUGANG)
+        if len(kennung) > CUSTOM_KENNUNG_MAX or not _CUSTOM_KENNUNG.fullmatch(kennung) or not bereich_gueltig(kennung):
+            raise _fehler(422, "Das ist keine Kennung eines Custom Space")
+        return durch, org
+
+    def custom_bereich_antwort(bereiche: list[str] | None) -> dict:
+        # null: Die Marke hat keine Bereichsliste (damit keine Bereiche); der Weg legt keine an.
+        return {"bereiche": sorted(bereiche) if bereiche is not None else None}
+
+    @app.post("/v1/verwaltung/{org}/bereiche/{kennung}")
+    def custom_bereich_aufnehmen(request: Request, org: str, kennung: str) -> dict:
+        durch, o = custom_bereich_pruefen(request, org, kennung)
+        bereiche = speicher.org_bereich_aufnehmen(o.id, kennung)
+        log.info("Bereich eingetragen: org=%s bereich=%s durch=%s", o.kurzname, kennung, durch)
+        return custom_bereich_antwort(bereiche)
+
+    @app.delete("/v1/verwaltung/{org}/bereiche/{kennung}")
+    def custom_bereich_entfernen(request: Request, org: str, kennung: str) -> dict:
+        durch, o = custom_bereich_pruefen(request, org, kennung)
+        bereiche = speicher.org_bereich_entfernen(o.id, kennung)
+        log.info("Bereich ausgetragen: org=%s bereich=%s durch=%s", o.kurzname, kennung, durch)
+        return custom_bereich_antwort(bereiche)
 
     # --- Uebergeordnete Organisation: Marken anlegen ---------------------------------------------
     @app.post("/v1/ueber/marken", status_code=201)

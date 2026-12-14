@@ -186,6 +186,21 @@ class SpeicherImGedaechtnis:
         self._regeln[(org_id, ebene, betrifft)] = Regel(
             ebene, gesperrt, frozenset(bereiche) if bereiche is not None else None, meldung)
 
+    def _org_bereiche_aendern(self, org_id, aendern):
+        """Wie PgSpeicher: nur eine vorhandene Liste der Organisation; null bleibt null, keine Regel bleibt keine."""
+        alt = self._regeln.get((org_id, "organization", org_id))
+        if alt is None or alt.bereiche is None:
+            return None
+        neu = aendern(alt.bereiche)
+        self._regeln[(org_id, "organization", org_id)] = replace(alt, bereiche=neu)
+        return sorted(neu)
+
+    def org_bereich_aufnehmen(self, org_id, kennung):
+        return self._org_bereiche_aendern(org_id, lambda alt: alt | {kennung})
+
+    def org_bereich_entfernen(self, org_id, kennung):
+        return self._org_bereiche_aendern(org_id, lambda alt: alt - {kennung})
+
     def einladung_nach_hash(self, sha256):
         return next((z for z, h in self._einladungen.values() if h == sha256), None)
 

@@ -25,6 +25,7 @@ def test_vorgaben(env):
     e = Einstellungen.aus_umgebung(env)
     assert (e.host, e.port, e.zielgruppe, e.schluessel_vorsatz) == ("127.0.0.1", 8173, "authenticated", "vmk_")
     assert e.betreiber == frozenset()
+    assert e.custom_schluessel == frozenset()
     assert e.dsn == "postgresql://zugang_dienst@127.0.0.1/postgres"     # ohne Zeilenende, auch bei CRLF
     assert e.supabase_schluessel == "dienst-schluessel"
     assert e.supabase_url == "http://supabase.example.invalid:8000"
@@ -56,6 +57,7 @@ def test_leere_oder_fehlende_datei(env, tmp_path, name):
     ("ZUGANG_PORT", "abc"), ("ZUGANG_PORT", "0"), ("ZUGANG_PORT", "70000"),
     ("ZUGANG_SCHLUESSEL_VORSATZ", "VMK_"), ("ZUGANG_SCHLUESSEL_VORSATZ", "vmk"),
     ("ZUGANG_BETREIBER", "ada@example.invalid"), ("ZUGANG_BETREIBER", KENNUNG + ",x"),
+    ("ZUGANG_CUSTOM_SCHLUESSEL", "vmk_abc"), ("ZUGANG_CUSTOM_SCHLUESSEL", KENNUNG + ",x"),
     ("ZUGANG_SUPABASE_URL", "supabase.example.invalid"), ("ZUGANG_OEFFENTLICHE_ADRESSE", "ftp://x"),
 ])
 def test_ungueltige_werte(env, name, wert):
@@ -67,3 +69,10 @@ def test_ungueltige_werte(env, name, wert):
 def test_betreiber_liste(env):
     env["ZUGANG_BETREIBER"] = f" {KENNUNG.upper()} , 66666666-6666-4666-8666-666666666666,"
     assert Einstellungen.aus_umgebung(env).betreiber == {KENNUNG, "66666666-6666-4666-8666-666666666666"}
+
+
+def test_custom_schluessel_liste(env):
+    env["ZUGANG_CUSTOM_SCHLUESSEL"] = f" {KENNUNG.upper()} , 66666666-6666-4666-8666-666666666666,"
+    e = Einstellungen.aus_umgebung(env)
+    assert e.custom_schluessel == {KENNUNG, "66666666-6666-4666-8666-666666666666"}
+    assert e.betreiber == frozenset()
