@@ -928,10 +928,10 @@ def test_zu_grosse_liste_mit_vertrag_laesst_den_space_laufen_ohne_gehirn(auftrag
     _vertrag_schreiben(VERTRAG)
     echt = custom_ablage._schreiben
 
-    def schreiben(eintraege) -> None:
+    def schreiben(eintraege, *rest) -> None:
         if any(e.get("vertrag") for e in eintraege):
             raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
-        echt(eintraege)
+        echt(eintraege, *rest)
 
     monkeypatch.setattr(custom_ablage, "_schreiben", schreiben)
     with caplog.at_level("WARNING", logger=custom_space._log.name):

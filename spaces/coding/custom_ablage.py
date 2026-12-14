@@ -1,14 +1,11 @@
 """Zusatzdatei der Custom Spaces und ihre drei festen Plaetze.
 
 Die Datei (``CODING_CUSTOM_DATEI``, Vorgabe ``%LOCALAPPDATA%\\VibeMind\\custom-spaces.json``) ist ein
-JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...], "gehirn": [...], "austragen": [...], "vergeben": {...}}``: ``spaces``
+JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...], "gehirn": [...], "austragen": [...]}``: ``spaces``
 haelt die vollen Eintraege des Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur laufende Spaces mit
 Adresse), ``gehirn`` die Liste fuer das Gehirn (``fuer_gehirn``: nur laufende Spaces mit gepruefter Vertragsliste
 ``vertrag``, in der Form, die ``brain/the_brain/core/custom_spaces.pruefen`` liest), ``austragen`` die Bereiche
-entfernter Spaces, die der Zugangsdienst noch nicht ausgetragen hat (``{"org", "kennung"}``; fehlt, wenn leer),
-``vergeben`` die Marke je Kennung, der die Kennung fuer immer gehoert (die erste, die einen Space mit ihr hatte;
-jedes Schreiben uebernimmt die Marke jedes Eintrags, dessen Kennung noch fehlt, und nichts loescht einen Wert; fehlt,
-wenn leer). Ein
+entfernter Spaces, die der Zugangsdienst noch nicht ausgetragen hat (``{"org", "kennung"}``; fehlt, wenn leer). Ein
 Eintrag hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke`` (die Fassung, z. B. ``v3``; nie die
 Marke im Sinn einer Organisation), ``org`` (Kurzname der Marke, der der Space gehoert; fehlt bei altem Bestand, der
 dann ``ORG_VORGABE`` gehoert; ein ungueltiger Wert laesst den Space in ``app`` und ``gehirn`` weg),
@@ -31,7 +28,15 @@ Es gibt genau drei Plaetze (Ports 6201 bis 6203). Ein gescheiterter Eintrag bele
 mit ``aufraeumen_offen``; "Space entfernen" auf ihm raeumt auf und gibt den Platz frei.
 Jedes Lesen-Aendern-Schreiben laeuft unter einer Modul-Sperre; geschrieben wird atomar ueber eine
 ``.tmp``-Datei und ``os.replace``. ``satz`` und ``titel`` werden gekuerzt; eine Datei ueber 200 000 Bytes wird
-nicht geschrieben (``ValueError``). Die Zeit setzt der Aufrufer (Feld ``zeit``), nicht dieses Modul.
+nicht geschrieben (``ValueError``). Die Zeit setzt der Aufrufer (Feld ``zeit``), nicht dieses Modul. Ein Aendern liest
+die Datei genau einmal (``_aenderbar``) und schreibt fremde Schluessel und ``austragen`` aus genau diesem Lesen
+zurueck; ist sie kein JSON, wird nichts geschrieben.
+
+Vergebene Kennungen stehen in einer eigenen Datei daneben (``vergeben_datei``: ``custom-spaces-vergeben.jsonl``), je
+Zeile ``{"kennung", "org"}``: die Marke, der die Kennung fuer immer gehoert. Die Datei wird nur angehaengt (eine
+Zeile, flush, fsync), nie neu geschrieben; die erste Zeile je Kennung gilt. Beim ersten Gebrauch wird sie einmal aus
+der Zusatzdatei gefuellt (alter Schluessel ``vergeben``, Eintraege, ``austragen``). ``setzen`` haengt fuer einen neuen
+Eintrag oder ein gesetztes ``org`` die Zeile an, bevor es den Eintrag schreibt. Gelesen wird streng (``vergeben``).
 """
 
 from __future__ import annotations
@@ -45,7 +50,7 @@ import time
 import unicodedata
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from spaces.coding import space_form
 
@@ -55,7 +60,10 @@ VERSION = 1
 # Ein Feldname mit einem dieser Teile (ohne Gross/Klein) gilt als Geheimnis.
 GEHEIMNIS_FELDER = ("token", "passwort", "password", "secret", "schluessel", "key")
 # Schluessel der obersten Ebene, die dieses Modul besitzt; alle anderen bleiben beim Schreiben stehen.
-EIGENE_SCHLUESSEL = ("version", "spaces", "app", "gehirn", "austragen", "vergeben")
+EIGENE_SCHLUESSEL = ("version", "spaces", "app", "gehirn", "austragen")
+# Schluessel, die frueher hier standen und beim Schreiben wegfallen (``vergeben`` steht seit Fix-Runde 2 in
+# ``vergeben_datei``; sie wird vor dem ersten Schreiben aus dem alten Schluessel gefuellt).
+ABGELOESTE_SCHLUESSEL = ("vergeben",)
 # Marke (Organisation) eines Eintrags: ohne Feld ``org`` gehoert er ``ORG_VORGABE`` (Bestand vor Welle 1).
 ORG_VORGABE = "vibemind"
 ORG = re.compile(r"[a-z][a-z0-9]{1,30}")
@@ -302,15 +310,6 @@ def fuer_gehirn(eintraege: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return liste
 
 
-def _oberste_ebene(pfad: Path) -> Dict[str, Any]:
-    """Das Objekt der Datei; fehlende oder ungueltige Datei ergibt ``{}``."""
-    try:
-        roh = json.loads(pfad.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return roh if isinstance(roh, dict) else {}
-
-
 def _austragen_liste(roh: Any) -> List[Dict[str, str]]:
     """Die gueltigen Punkte von ``austragen`` (``{"org", "kennung"}``), ohne doppelte."""
     liste: List[Dict[str, str]] = []
@@ -326,60 +325,24 @@ def _austragen_liste(roh: Any) -> List[Dict[str, str]]:
     return liste
 
 
-def _vergeben_karte(roh: Any, eintraege: List[Dict[str, Any]]) -> Dict[str, str]:
-    """Kennung -> Marke: die gueltigen Werte von ``vergeben``, dazu die Marke jedes Eintrags, dessen Kennung dort noch
-    fehlt (so kommt auch alter Bestand hinein). Ein vorhandener Wert wird nie ueberschrieben."""
-    karte: Dict[str, str] = {}
-    for kennung, org in (roh.items() if isinstance(roh, dict) else ()):
-        if (isinstance(kennung, str) and space_form.KENNUNG_STRENG.fullmatch(kennung)
-                and isinstance(org, str) and ORG.fullmatch(org)):
-            karte[kennung] = org
-    for e in eintraege:
-        kennung, org = e.get("kennung"), org_von(e)
-        if isinstance(kennung, str) and space_form.KENNUNG_STRENG.fullmatch(kennung) and org is not None:
-            karte.setdefault(kennung, org)
-    return karte
-
-
-def _text(pfad: Path, eintraege: List[Dict[str, Any]], austragen: Optional[List[Dict[str, str]]] = None) -> str:
-    """Der Inhalt der Datei fuer ``eintraege`` (mit den fremden Schluesseln der obersten Ebene). ``austragen``:
-    die neue Liste der offenen Austragungen; ``None`` behaelt die vorhandene. ``vergeben`` behaelt jeden Wert und
-    nimmt die Marken der bisherigen und der neuen Eintraege dazu (die bisherigen zuerst)."""
-    roh = _oberste_ebene(pfad)
-    inhalt = {k: v for k, v in roh.items() if k not in EIGENE_SCHLUESSEL}
+def _text(roh: Dict[str, Any], eintraege: List[Dict[str, Any]],
+          austragen: Optional[List[Dict[str, str]]] = None) -> str:
+    """Der Inhalt der Datei fuer ``eintraege``. ``roh`` ist die oberste Ebene, wie ``_aenderbar`` sie gelesen hat
+    (nie neu gelesen): ihre fremden Schluessel bleiben, ``austragen`` ``None`` behaelt ihre Liste. Der alte Schluessel
+    ``vergeben`` (Fix-Runde 1) faellt weg; er steht seit Fix-Runde 2 in ``vergeben_datei``."""
+    inhalt = {k: v for k, v in roh.items() if k not in EIGENE_SCHLUESSEL and k not in ABGELOESTE_SCHLUESSEL}
     offen = _austragen_liste(roh.get("austragen")) if austragen is None else austragen
-    alte = [e for e in roh.get("spaces", []) if isinstance(e, dict)] if isinstance(roh.get("spaces"), list) else []
-    vergeben_ = _vergeben_karte(roh.get("vergeben"), alte + eintraege)   # auch ein Eintrag, der gerade geht
     inhalt.update({"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege),
                    "gehirn": fuer_gehirn(eintraege)})
     if offen:
         inhalt["austragen"] = offen
-    if vergeben_:
-        inhalt["vergeben"] = vergeben_
     return json.dumps(inhalt, ensure_ascii=False, separators=(",", ":"))
 
 
-def vergeben() -> Dict[str, str]:
-    """Kennung -> Marke, der die Kennung fuer immer gehoert (mit den Marken der Eintraege, auch wenn die Datei sie noch
-    nicht unter ``vergeben`` hat). Fehlende oder leere Datei: ``{}``. Ein Lesefehler (``OSError``) oder ungueltiger
-    Inhalt (``ValueError``) wird weitergereicht: ohne diese Liste darf niemand eine Kennung uebernehmen."""
-    with _sperre:
-        try:
-            text = datei().read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return {}
-        if not text.strip():
-            return {}
-        roh = json.loads(text)
-        if not isinstance(roh, dict) or not isinstance(roh.get("spaces", []), list):
-            raise ValueError("Die Zusatzdatei der Custom Spaces hat keinen gueltigen Inhalt.")
-        eintraege = [e for e in roh.get("spaces", []) if isinstance(e, dict)]
-        return _vergeben_karte(roh.get("vergeben"), eintraege)
-
-
-def _schreiben(eintraege: List[Dict[str, Any]], austragen: Optional[List[Dict[str, str]]] = None) -> None:
+def _schreiben(eintraege: List[Dict[str, Any]], roh: Dict[str, Any],
+               austragen: Optional[List[Dict[str, str]]] = None) -> None:
     pfad = datei()
-    text = _text(pfad, eintraege, austragen)
+    text = _text(roh, eintraege, austragen)
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
     pfad.parent.mkdir(parents=True, exist_ok=True)
@@ -415,16 +378,136 @@ def _sicherung_pfad(pfad: Path) -> Path:
     return ziel
 
 
-def _aenderbar() -> List[Dict[str, Any]]:
-    """Eintraege fuer ein Aendern. Ein Lesefehler bricht ab (``OSError``). Nur gelesener, ungueltiger
-    Inhalt wird vorher gesichert; scheitert die Sicherung, bricht das Aendern ebenfalls ab."""
-    eintraege = _lesen_roh()
-    if eintraege is not None:
-        return eintraege
+def _aenderbar(sichern: bool = True) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Eintraege und oberste Ebene fuer ein Aendern, aus genau einem Lesen der Datei (unter ``_sperre``).
+
+    Fehlt die Datei oder ist sie leer: ``([], {})``. Ein Lesefehler bricht ab (``OSError``). Ist sie kein JSON, laesst
+    sich nicht sagen, was in ``austragen`` stand: ``ValueError``, es wird nichts geschrieben (die Datei bleibt, wie sie
+    ist). Ist sie JSON, aber ohne gueltige Liste ``spaces``, wird sie gesichert (``.kaputt``; scheitert das, bricht das
+    Aendern ab) und ein Aendern beginnt ohne Eintraege, behaelt aber ``austragen`` und die fremden Schluessel. Mit
+    ``sichern=False`` ist auch das ein ``ValueError``.
+
+    Danach steht ``vergeben_datei`` sicher (beim ersten Mal aus dieser Datei gefuellt); geht das nicht, bricht das
+    Aendern ab. Fehlt die Datei der Kennungen und ist diese Datei kaputt, ebenso: sonst fehlten Kennungen fuer immer."""
     pfad = datei()
-    if pfad.read_bytes().strip():
-        shutil.copyfile(pfad, _sicherung_pfad(pfad))
-    return []
+    try:
+        text = pfad.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    except UnicodeDecodeError:
+        raise ValueError("Die Zusatzdatei der Custom Spaces ist kein lesbarer Text; geschrieben wird nichts.") from None
+    if not text.strip():
+        eintraege: List[Dict[str, Any]] = []
+        roh: Dict[str, Any] = {}
+        heil = True
+    else:
+        try:
+            gelesen = json.loads(text)
+        except ValueError:
+            raise ValueError("Die Zusatzdatei der Custom Spaces ist kein JSON; geschrieben wird nichts.") from None
+        heil = isinstance(gelesen, dict) and isinstance(gelesen.get("spaces"), list)
+        if heil:
+            roh = gelesen
+            eintraege = [e for e in gelesen["spaces"] if isinstance(e, dict)]
+        else:
+            if not sichern:
+                raise ValueError("Die Zusatzdatei der Custom Spaces hat keinen gueltigen Inhalt.")
+            shutil.copyfile(pfad, _sicherung_pfad(pfad))
+            roh = {k: v for k, v in gelesen.items() if k != "spaces"} if isinstance(gelesen, dict) else {}
+            eintraege = []
+    if not vergeben_datei().exists():
+        if not heil:
+            raise ValueError("Die Datei der vergebenen Kennungen fehlt und die Zusatzdatei ist kaputt; "
+                             "geschrieben wird nichts.")
+        _vergeben_anlegen(roh, eintraege)
+    return eintraege, roh
+
+
+# --- Vergebene Kennungen: eigene Datei, nur anhaengen -------------------------------------------------
+
+def vergeben_datei() -> Path:
+    """``custom-spaces-vergeben.jsonl`` neben der Zusatzdatei: je Zeile ``{"kennung", "org"}``, nur angehaengt."""
+    pfad = datei()
+    return pfad.with_name(pfad.stem + "-vergeben.jsonl")
+
+
+def _zeile(kennung: str, org: str) -> str:
+    return json.dumps({"kennung": kennung, "org": org}, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def _vergeben_lesen() -> Dict[str, str]:
+    """Streng: jede Zeile ein Objekt mit gueltiger Kennung und Marke, die Datei endet mit einem Zeilenende; sonst
+    ``ValueError`` (ein Lesefehler ``OSError``). Kommt eine Kennung mehrfach vor, gilt die erste Zeile."""
+    text = vergeben_datei().read_text(encoding="utf-8")
+    if text and not text.endswith("\n"):
+        raise ValueError("Die letzte Zeile der vergebenen Kennungen ist unvollstaendig.")
+    karte: Dict[str, str] = {}
+    for zeile in text.splitlines():
+        punkt = json.loads(zeile)
+        kennung = punkt.get("kennung") if isinstance(punkt, dict) else None
+        org = punkt.get("org") if isinstance(punkt, dict) else None
+        if not (isinstance(kennung, str) and space_form.KENNUNG_STRENG.fullmatch(kennung)
+                and isinstance(org, str) and ORG.fullmatch(org)):
+            raise ValueError("Eine Zeile der vergebenen Kennungen ist ungueltig.")
+        karte.setdefault(kennung, org)
+    return karte
+
+
+def _vergeben_anlegen(roh: Dict[str, Any], eintraege: List[Dict[str, Any]]) -> None:
+    """Legt ``vergeben_datei`` einmal an, gefuellt aus dem alten Schluessel ``vergeben`` (Fix-Runde 1), den Eintraegen
+    und den offenen Austragungen (in dieser Reihenfolge; die erste Marke gilt). Nur unter ``_sperre``; danach wird die
+    Datei nie mehr neu geschrieben, nur angehaengt."""
+    karte: Dict[str, str] = {}
+    alt = roh.get("vergeben")
+    for kennung, org in (alt.items() if isinstance(alt, dict) else ()):
+        if (isinstance(kennung, str) and space_form.KENNUNG_STRENG.fullmatch(kennung)
+                and isinstance(org, str) and ORG.fullmatch(org)):
+            karte.setdefault(kennung, org)
+    for e in eintraege:
+        kennung, org = e.get("kennung"), org_von(e)
+        if isinstance(kennung, str) and space_form.KENNUNG_STRENG.fullmatch(kennung) and org is not None:
+            karte.setdefault(kennung, org)
+    for punkt in _austragen_liste(roh.get("austragen")):
+        karte.setdefault(punkt["kennung"], punkt["org"])
+    ziel = vergeben_datei()
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ziel.with_name(ziel.name + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as datei_:
+            datei_.write("".join(_zeile(k, o) for k, o in karte.items()))
+            datei_.flush()
+            os.fsync(datei_.fileno())
+        if ziel.exists():   # nie ueberschreiben
+            raise FileExistsError(str(ziel.name))
+        os.replace(tmp, ziel)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def _vergeben_sichern(kennung: str, org: str) -> None:
+    """Haengt ``(kennung, org)`` an, wenn die Kennung noch keiner Marke gehoert (unter ``_sperre``; die Datei steht
+    schon, siehe ``_aenderbar``). Ein Lese- oder Schreibfehler wird weitergereicht: ohne Zeile kein Eintrag."""
+    if not space_form.KENNUNG_STRENG.fullmatch(kennung) or not ORG.fullmatch(org):
+        return
+    if kennung in _vergeben_lesen():
+        return
+    with open(vergeben_datei(), "a", encoding="utf-8") as datei_:
+        datei_.write(_zeile(kennung, org))
+        datei_.flush()
+        os.fsync(datei_.fileno())
+
+
+def vergeben() -> Dict[str, str]:
+    """Kennung -> Marke, der die Kennung fuer immer gehoert (die erste Zeile je Kennung in ``vergeben_datei``). Gibt
+    es die Datei noch nicht, wird sie einmal aus der Zusatzdatei gefuellt. Ein Lesefehler (``OSError``) oder eine
+    ungueltige Zeile (``ValueError``) wird weitergereicht: ohne diese Liste darf niemand eine Kennung uebernehmen."""
+    with _sperre:
+        if not vergeben_datei().exists():
+            _aenderbar(sichern=False)   # legt sie einmal an (aus der Zusatzdatei; ist die kaputt: ValueError)
+        return _vergeben_lesen()
 
 
 def _url_ohne_zugangsdaten(url: Any) -> None:
@@ -480,12 +563,16 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
         if isinstance(felder.get(name), str):
             felder[name] = felder[name][:grenze]
     with _sperre:
-        eintraege = _aenderbar()
+        eintraege, roh = _aenderbar()
         vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
+        neu = vorhanden is None
         if vorhanden is None:
             vorhanden = {"kennung": kennung}
             eintraege.append(vorhanden)
         vorhanden.update(felder)
+        org = org_von(vorhanden)
+        if (neu or "org" in felder) and org is not None:
+            _vergeben_sichern(kennung, org)   # zuerst die Zeile: ohne sie kein Eintrag
         if "vertrag" in felder and felder["vertrag"] is None:
             vorhanden.pop("vertrag", None)     # ungueltig oder fehlend: kein Feld, auch kein altes
         if "agent" in felder and felder["agent"] is None:
@@ -505,7 +592,7 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
                 e.pop("nachholen", None)   # nachgeholt wird nur fuer einen laufenden Space
                 e.pop("bereich_offen", None)   # ebenso das Eintragen in die Bereiche der Marke
         _gescheiterte_kappen(eintraege, kennung)
-        _schreiben(eintraege)
+        _schreiben(eintraege, roh)
         return dict(vorhanden)
 
 
@@ -514,13 +601,13 @@ def passt(kennung: str, **felder: Any) -> bool:
     nicht lesbare Datei gilt als passend (``setzen`` sagt dann selbst, was nicht geht)."""
     try:
         with _sperre:
-            eintraege = _lesen_roh() or []
+            eintraege, roh = _aenderbar(sichern=False)
             vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
             if vorhanden is None:
                 vorhanden = {"kennung": kennung}
                 eintraege.append(vorhanden)
             vorhanden.update({k: v for k, v in felder.items() if v is not None})
-            return len(_text(datei(), eintraege).encode("utf-8")) <= MAX_BYTES
+            return len(_text(roh, eintraege).encode("utf-8")) <= MAX_BYTES
     except (OSError, ValueError, TypeError):
         return True
 
@@ -528,31 +615,34 @@ def passt(kennung: str, **felder: Any) -> bool:
 def loeschen(kennung: str) -> bool:
     """Entfernt den Eintrag; ``False``, wenn es ihn nicht gab."""
     with _sperre:
-        eintraege = _aenderbar()
+        eintraege, roh = _aenderbar()
         rest = [e for e in eintraege if e.get("kennung") != kennung]
         if len(rest) == len(eintraege):
             return False
-        _schreiben(rest)
+        _schreiben(rest, roh)
         return True
 
 
 # --- Offene Austragungen: Bereiche entfernter Spaces, die der Zugangsdienst noch hat ------------
 
 def austragen_offen() -> List[Dict[str, str]]:
-    """Die offenen Austragungen (``{"org", "kennung"}``); eine fehlende oder kaputte Datei ergibt ``[]``."""
+    """Die offenen Austragungen (``{"org", "kennung"}``); eine fehlende oder leere Datei ergibt ``[]``. Ein Lesefehler
+    (``OSError``) oder ungueltiger Inhalt (``ValueError``) wird weitergereicht, nie still zu ``[]``."""
     with _sperre:
-        return _austragen_liste(_oberste_ebene(datei()).get("austragen"))
+        _eintraege, roh = _aenderbar(sichern=False)
+        return _austragen_liste(roh.get("austragen"))
 
 
 def _austragen_aendern(org: str, kennung: str, dazu: bool) -> None:
     with _sperre:
-        vorher = _austragen_liste(_oberste_ebene(datei()).get("austragen"))
+        eintraege, roh = _aenderbar()
+        vorher = _austragen_liste(roh.get("austragen"))
         offen = [p for p in vorher if p != {"org": org, "kennung": kennung}]
         if dazu:
             offen.append({"org": org, "kennung": kennung})
         if offen == vorher:
             return
-        _schreiben(_aenderbar(), offen)
+        _schreiben(eintraege, roh, offen)
 
 
 def austragen_vormerken(org: str, kennung: str) -> None:

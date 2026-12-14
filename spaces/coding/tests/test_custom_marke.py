@@ -460,36 +460,94 @@ def test_kennung_gehoert_fuer_immer_der_ersten_marke(zugang: Zugang, schritte: S
     assert custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org=HEIM)["org"] == HEIM
 
 
-def test_vergeben_wird_aus_dem_bestand_nachgetragen_und_nie_geloescht(tmp_path: Path) -> None:
-    """Bestand ohne ``vergeben`` (vor Fix-Runde 1): beim Lesen gilt die Marke des Eintrags, beim naechsten Schreiben
-    steht sie in der Datei. Ein vorhandener Wert wird nie ueberschrieben oder geloescht."""
+def _vergeben_zeilen(tmp_path: Path) -> str:
+    return (tmp_path / "custom-spaces-vergeben.jsonl").read_text(encoding="utf-8")
+
+
+def test_vergeben_wird_einmal_aus_dem_bestand_angelegt_und_nur_angehaengt(tmp_path: Path) -> None:
+    """Bestand (auch im Format von Fix-Runde 1 mit ``vergeben`` in der Zusatzdatei) fuellt die eigene Datei einmal:
+    alter Schluessel zuerst, dann die Eintraege, dann ``austragen``. Danach wird nur angehaengt, nie ueberschrieben;
+    der alte Schluessel verschwindet aus der Zusatzdatei."""
     datei = tmp_path / "custom-spaces.json"
-    datei.write_text(json.dumps({"version": 1, "spaces": [
+    datei.write_text(json.dumps({"version": 1, "vergeben": {"frueher": "markc", "leseliste": "markd", "Boese": "x"},
+                                 "austragen": [{"org": "marke", "kennung": "entfernt"}], "spaces": [
         {"kennung": "altbestand", "titel": "A", "port": 6201, "zustand": "laeuft", "url": "http://100.64.0.1:6201/"},
         {"kennung": "leseliste", "titel": "L", "port": 6202, "zustand": "gescheitert", "org": "markeb"},
         {"kennung": "kaputt", "titel": "K", "port": 6203, "zustand": "gescheitert", "org": "Marke B"}]}),
         encoding="utf-8")
-    assert custom_ablage.vergeben() == {"altbestand": HEIM, "leseliste": "markeb"}
+    erwartet = {"frueher": "markc", "leseliste": "markd", "altbestand": HEIM, "entfernt": "marke"}
+    assert custom_ablage.vergeben() == erwartet
+    angelegt = _vergeben_zeilen(tmp_path)
     custom_ablage.loeschen("leseliste")
-    assert json.loads(datei.read_text(encoding="utf-8"))["vergeben"] == {"altbestand": HEIM, "leseliste": "markeb"}
+    assert "vergeben" not in json.loads(datei.read_text(encoding="utf-8"))
     custom_ablage.setzen("leseliste", titel="L", zustand="gescheitert", org=HEIM)   # ueberschreibt nichts
-    assert custom_ablage.vergeben()["leseliste"] == "markeb"
-    roh = json.loads(datei.read_text(encoding="utf-8"))
-    roh["vergeben"]["Boese"] = "markeb"
-    roh["vergeben"]["neu"] = "Marke B"
-    datei.write_text(json.dumps(roh), encoding="utf-8")
-    assert custom_ablage.vergeben() == {"altbestand": HEIM, "leseliste": "markeb"}   # ungueltige Werte gelten nicht
+    custom_ablage.setzen("neu_space", titel="N", zustand="gescheitert", org="markeb")
+    assert _vergeben_zeilen(tmp_path) == angelegt + '{"kennung":"neu_space","org":"markeb"}\n'   # nur angehaengt
+    assert custom_ablage.vergeben() == {**erwartet, "neu_space": "markeb"}
 
 
-def test_vergeben_nicht_lesbar_lehnt_befoerdern_ab(zugang: Zugang, schritte: Schritte,
-                                                    monkeypatch: pytest.MonkeyPatch) -> None:
-    def kaputt() -> Dict[str, str]:
-        raise ValueError("kaputt")
+def test_bei_doppelter_kennung_gilt_die_erste_zeile(tmp_path: Path) -> None:
+    (tmp_path / "custom-spaces-vergeben.jsonl").write_text(
+        '{"kennung":"leseliste","org":"vibemind"}\n{"kennung":"leseliste","org":"markeb"}\n', encoding="utf-8")
+    assert custom_ablage.vergeben() == {"leseliste": HEIM}
 
-    monkeypatch.setattr(custom_ablage, "vergeben", kaputt)
+
+@pytest.mark.parametrize("inhalt", ['{"kennung":"leseliste","org":"vibemind"}\n{kaputt\n',
+                                    '{"kennung":"leseliste","org":"vibemind"}\n{"kennung":"x","org":"markeb"}\n',
+                                    '{"kennung":"leseliste","org":"vibemind"}'])
+def test_ungueltige_zeile_wird_nicht_ueberlesen(tmp_path: Path, inhalt: str) -> None:
+    (tmp_path / "custom-spaces-vergeben.jsonl").write_text(inhalt, encoding="utf-8")
+    with pytest.raises(ValueError):
+        custom_ablage.vergeben()
+
+
+def test_kaputte_zusatzdatei_verliert_keine_vergebene_kennung(zugang: Zugang, schritte: Schritte,
+                                                                tmp_path: Path) -> None:
+    """Fehlerweg 1: die Zusatzdatei ist kaputt und wird danach neu geschrieben (gesichert, leer begonnen). Die
+    Kennung von vibemind bleibt fuer markeb gesperrt, auch wenn die Zusatzdatei ganz fehlt."""
+    custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org=HEIM)
+    custom_space.entfernen("leseliste", im_hintergrund=False, schritte=schritte, org=HEIM)
+    datei = tmp_path / "custom-spaces.json"
+    datei.write_text('{"spaces": "kaputt"}', encoding="utf-8")
+    custom_ablage.setzen("anderer", titel="A", zustand="gescheitert", org="markeb")   # Schreiben nach dem Fehler
+    assert (tmp_path / "custom-spaces.json.kaputt").exists()
+    von_b = _auftrag("c-marke-0002", org="markeb")
+    with pytest.raises(custom_space.CustomFehler, match=SATZ_FREMD):
+        custom_space.befoerdern(von_b, im_hintergrund=False, schritte=schritte, org="markeb")
+    datei.unlink()
+    with pytest.raises(custom_space.CustomFehler, match=SATZ_FREMD):
+        custom_space.befoerdern(von_b, im_hintergrund=False, schritte=schritte, org="markeb")
+    assert custom_ablage.eintrag("leseliste") is None
+
+
+def test_lesefehler_der_kennungen_sperrt_befoerdern(zugang: Zugang, schritte: Schritte, tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fehlerweg 2: die Datei der Kennungen ist nicht lesbar (Lesefehler oder kaputte Zeile). Befoerdern lehnt ab
+    (``GRUND_LESEN``), nichts wird geschrieben, keine Kennung vergeben; danach gilt die alte Zeile weiter."""
+    custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org=HEIM)
+    custom_space.entfernen("leseliste", im_hintergrund=False, schritte=schritte, org=HEIM)
+    zeilen = tmp_path / "custom-spaces-vergeben.jsonl"
+    vorher, zeilen_vorher = (tmp_path / "custom-spaces.json").read_bytes(), zeilen.read_bytes()
+    von_b = _auftrag("c-marke-0002", org="markeb")
+    echt = Path.read_text
+
+    def gesperrt(self: Path, *a: Any, **k: Any) -> str:
+        if self.name == zeilen.name:
+            raise PermissionError("geteilt")
+        return echt(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", gesperrt)
+    schritte.gesehen.clear()
     with pytest.raises(custom_space.CustomFehler, match="nicht lesbar"):
-        custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org=HEIM)
-    assert custom_ablage.eintrag("leseliste") is None and schritte.gesehen == []
+        custom_space.befoerdern(von_b, im_hintergrund=False, schritte=schritte, org="markeb")
+    monkeypatch.setattr(Path, "read_text", echt)
+    zeilen.write_bytes(zeilen_vorher + b"{kaputt\n")
+    with pytest.raises(custom_space.CustomFehler, match="nicht lesbar"):
+        custom_space.befoerdern(von_b, im_hintergrund=False, schritte=schritte, org="markeb")
+    assert (tmp_path / "custom-spaces.json").read_bytes() == vorher and schritte.gesehen == []
+    zeilen.write_bytes(zeilen_vorher)
+    with pytest.raises(custom_space.CustomFehler, match=SATZ_FREMD):
+        custom_space.befoerdern(von_b, im_hintergrund=False, schritte=schritte, org="markeb")
 
 
 def test_absturz_nach_laeuft_laesst_bereich_offen_stehen(zugang: Zugang, schritte: Schritte,

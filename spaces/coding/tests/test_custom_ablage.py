@@ -15,11 +15,21 @@ def test_fehlende_leere_und_kaputte_datei(_datei: Path) -> None:
     assert ablage.lesen() == []
     _datei.write_text("", encoding="utf-8")
     assert ablage.lesen() == []
+    ablage.vergeben()                                    # die Datei der Kennungen steht (leer)
     _datei.write_text("{kaputt", encoding="utf-8")
     assert ablage.lesen() == []
+    # kein JSON: was in ``austragen`` stand, laesst sich nicht sagen; geschrieben wird nichts
+    with pytest.raises(ValueError, match="kein JSON"):
+        ablage.setzen("notizen", titel="Notizen", port=6201, zustand="wird_befoerdert")
+    assert _datei.read_text(encoding="utf-8") == "{kaputt" and not list(_datei.parent.glob("*.kaputt*"))
+    # JSON ohne gueltige Liste: gesichert, ``austragen`` und fremde Schluessel bleiben
+    alt = json.dumps({"spaces": 7, "austragen": [{"org": "markeb", "kennung": "alt_space"}], "fremd": 1})
+    _datei.write_text(alt, encoding="utf-8")
     ablage.setzen("notizen", titel="Notizen", port=6201, zustand="wird_befoerdert")
-    assert (_datei.parent / "custom-spaces.json.kaputt").read_text(encoding="utf-8") == "{kaputt"
+    assert (_datei.parent / "custom-spaces.json.kaputt").read_text(encoding="utf-8") == alt
     assert [e["kennung"] for e in ablage.lesen()] == ["notizen"]
+    roh = json.loads(_datei.read_text(encoding="utf-8"))
+    assert roh["austragen"] == [{"org": "markeb", "kennung": "alt_space"}] and roh["fremd"] == 1
 
 
 def test_setzen_ergaenzt_und_schreibt_die_liste_fuer_die_app(_datei: Path) -> None:
@@ -128,21 +138,24 @@ def test_lesefehler_bricht_das_aendern_ab_und_laesst_die_datei(_datei: Path, mon
 
 
 def test_sicherung_wird_nie_ueberschrieben(_datei: Path) -> None:
-    _datei.write_text("{eins", encoding="utf-8")
+    ablage.vergeben()                                    # die Datei der Kennungen steht schon
+    _datei.write_text('{"spaces": 1}', encoding="utf-8")
     ablage.setzen("a_space", titel="A")
-    _datei.write_text("{zwei", encoding="utf-8")
+    _datei.write_text('{"spaces": "zwei"}', encoding="utf-8")
     ablage.setzen("b_space", titel="B")
     _datei.write_text("[3]", encoding="utf-8")
     ablage.setzen("c_space", titel="C")
     ordner = _datei.parent
-    assert (ordner / "custom-spaces.json.kaputt").read_text(encoding="utf-8") == "{eins"
-    assert (ordner / "custom-spaces.json.kaputt.1").read_text(encoding="utf-8") == "{zwei"
+    assert (ordner / "custom-spaces.json.kaputt").read_text(encoding="utf-8") == '{"spaces": 1}'
+    assert (ordner / "custom-spaces.json.kaputt.1").read_text(encoding="utf-8") == '{"spaces": "zwei"}'
     assert (ordner / "custom-spaces.json.kaputt.2").read_text(encoding="utf-8") == "[3]"
+    assert set(ablage.vergeben()) == {"a_space", "b_space", "c_space"}   # die Kennungen bleiben vergeben
 
 
 def test_ersetzen_wiederholt_bei_permissionerror(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import os
     monkeypatch.setattr(ablage, "_pause", lambda: None)
+    ablage.vergeben()                                    # die Datei der Kennungen steht schon (eigenes os.replace)
     echt = os.replace
     aufrufe = []
 
@@ -408,12 +421,13 @@ def test_unbekannte_schluessel_der_obersten_ebene_bleiben_stehen(_datei: Path) -
 
 
 def test_tmp_wird_vor_dem_ersetzen_auf_den_datentraeger_geschrieben(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ablage.vergeben()                                    # die Datei der Kennungen steht schon
     ereignisse = []
     echt_fsync, echt_replace = ablage.os.fsync, ablage.os.replace
     monkeypatch.setattr(ablage.os, "fsync", lambda fd: (ereignisse.append("fsync"), echt_fsync(fd))[1])
     monkeypatch.setattr(ablage.os, "replace", lambda a, b: (ereignisse.append("replace"), echt_replace(a, b))[1])
     ablage.setzen("notizen", titel="Notizen")
-    assert ereignisse == ["fsync", "replace"]
+    assert ereignisse == ["fsync", "fsync", "replace"]   # erst die angehaengte Kennung, dann die Zusatzdatei
 
 
 def test_schreibfehler_der_tmp_datei_raeumt_auf_und_laesst_die_datei(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -430,7 +444,8 @@ def test_schreibfehler_der_tmp_datei_raeumt_auf_und_laesst_die_datei(_datei: Pat
 
 
 def test_scheitert_die_sicherung_wird_nichts_geschrieben(_datei: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _datei.write_text("{kaputt", encoding="utf-8")
+    ablage.vergeben()
+    _datei.write_text('{"spaces": 1}', encoding="utf-8")
 
     def keine_sicherung(*a: object, **k: object) -> None:
         raise OSError("kein Platz")
@@ -438,7 +453,7 @@ def test_scheitert_die_sicherung_wird_nichts_geschrieben(_datei: Path, monkeypat
     monkeypatch.setattr(ablage.shutil, "copyfile", keine_sicherung)
     with pytest.raises(OSError):
         ablage.setzen("notizen", titel="Notizen")
-    assert _datei.read_text(encoding="utf-8") == "{kaputt"
+    assert _datei.read_text(encoding="utf-8") == '{"spaces": 1}'
     assert not list(_datei.parent.glob("*.tmp")) and not list(_datei.parent.glob("*.kaputt*"))
 
 
