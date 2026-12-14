@@ -2,7 +2,8 @@
 
 Wege: POST und DELETE /v1/verwaltung/{marke}/bereiche/{kennung}. Erlaubt fuer einen Verwalter der Marke
 (Admin der Marke, Betreiber, bei Mitarbeit auch Admin der uebergeordneten) und fuer einen Schluessel aus
-ZUGANG_CUSTOM_SCHLUESSEL (der Coding-Dienst), solange dieser nicht gesperrt ist. Welt: UeberWelt; cas ist
+ZUGANG_CUSTOM_SCHLUESSEL (der Coding-Dienst), solange dieser nicht gesperrt ist. 404 fuer eine unbekannte
+Marke nur an Betreiber und Custom-Schluessel, alle anderen 403. Welt: UeberWelt; cas ist
 hier direkter Admin von markeb, der Custom-Schluessel gehoert der uebergeordneten Organisation.
 """
 from __future__ import annotations
@@ -14,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.dienst import app_bauen
+from spaces.zugang.regeln import Regel
 from spaces.zugang.tests.hilfen import UeberWelt
 
 K = "custom-kalender"
@@ -170,9 +172,16 @@ def test_laengste_kennung_geht(w):
 
 
 def test_uebergeordnete_organisation_404(w):
-    for wer in (w.als(w.opa), w.als(w.ben), w.mit(w.custom_klartext)):
+    for wer in (w.als(w.opa), w.mit(w.custom_klartext)):
         assert w.client.post(weg("plattform"), headers=wer).status_code == 404
         assert w.client.delete(weg("plattform"), headers=wer).status_code == 404
+    assert w.bereiche(w.plattform) == {"ideas", "marketing", "sales"}
+
+
+def test_uebergeordnete_organisation_fuer_ihren_admin_403(w):
+    # ben ist Admin der uebergeordneten, darf aber nicht jede Marke aendern: Fuer ihn ist es 403, nicht 404.
+    for methode in (w.client.post, w.client.delete):
+        assert methode(weg("plattform"), headers=w.als(w.ben)).status_code == 403
     assert w.bereiche(w.plattform) == {"ideas", "marketing", "sales"}
 
 
@@ -181,6 +190,18 @@ def test_unbekannte_marke_404(w, marke):
     for wer in (w.als(w.opa), w.mit(w.custom_klartext)):
         assert w.client.post(weg(marke), headers=wer).status_code == 404
         assert w.client.delete(weg(marke), headers=wer).status_code == 404
+
+
+@pytest.mark.parametrize("marke", ["gibtsnicht", "Markeb", "x", "markec"])
+def test_unbekannte_marke_fuer_andere_403_wie_eine_fremde(w, marke):
+    # Wer nicht jede Marke aendern darf, sieht keinen Unterschied zwischen unbekannt und fremd (markec
+    # verwaltet keiner von ihnen: Mitarbeit aus, ada und cas sind dort nicht Mitglied).
+    for wer in (w.als(w.ada), w.als(w.cas), w.als(w.ben), w.mit(w.anderer_klartext)):
+        for methode in (w.client.post, w.client.delete):
+            antwort = methode(weg(marke), headers=wer)
+            assert antwort.status_code == 403
+            assert antwort.json() == {"detail": "Kein Zugang zu dieser Organisation"}
+    assert w.bereiche(w.markec) == {"ideas"}
 
 
 # --- Idempotent und genau ------------------------------------------------------------------------
@@ -221,20 +242,36 @@ def test_aendert_nur_die_bereiche_der_regel(w):
     assert w.bereiche(w.markec) == {"ideas"}                   # andere Marken bleiben
 
 
-def test_marke_ohne_bereichsliste_bleibt_ohne(w):
-    # Ohne gesetzte Liste hat eine Organisation keine Bereiche (regeln.wirksam). Der Weg legt keine Liste an:
-    # Er aendert nur eine vorhandene, und die Antwort sagt mit null, dass es keine gibt.
-    w.speicher.regel_setzen(w.markeb.id, "organization", w.markeb.id, None, None, "")
-    for methode in (w.client.post, w.client.delete):
-        antwort = methode(weg(), headers=w.als(w.opa))
-        assert antwort.status_code == 200 and antwort.json() == {"bereiche": None}
-    assert w.bereiche(w.markeb) is None
+def test_entfernen_aus_null_bleibt_null(w):
+    w.speicher.regel_setzen(w.markeb.id, "organization", w.markeb.id, None, None, "Hinweis")
+    antwort = w.client.delete(weg(), headers=w.als(w.opa))
+    assert antwort.status_code == 200 and antwort.json() == {"bereiche": None}
+    assert w.speicher.regel(w.markeb.id, "organization", w.markeb.id).bereiche is None
 
 
-# --- Speicher im Gedaechtnis ---------------------------------------------------------------------
+def test_eintragen_in_null_ergibt_genau_die_kennung(w):
+    # Null heisst bei der Organisation: keine Bereiche (regeln.wirksam). Danach hat sie genau den Custom Space.
+    w.speicher.regel_setzen(w.markeb.id, "organization", w.markeb.id, None, None, "Hinweis")
+    antwort = w.client.post(weg(), headers=w.als(w.opa))
+    assert antwort.status_code == 200 and antwort.json() == {"bereiche": [K]}
+    regel = w.speicher.regel(w.markeb.id, "organization", w.markeb.id)
+    assert (regel.gesperrt, regel.bereiche, regel.meldung) == (None, {K}, "Hinweis")
+    assert auskunft(w, w.als(w.cas)) == [K]
 
-def test_speicher_ohne_regel_legt_keine_an(w):
+
+def test_eintragen_in_leere_liste_ergibt_genau_die_kennung(w):
+    w.speicher.regel_setzen(w.markeb.id, "organization", w.markeb.id, None, [], "")
+    assert w.client.post(weg(), headers=w.als(w.opa)).json() == {"bereiche": [K]}
+    assert auskunft(w, w.als(w.cas)) == [K]
+
+
+def test_marke_ohne_regel(w):
+    # Eine fehlende Regel entsteht beim Eintragen wie beim Anlegen einer Marke (gesperrt null, Meldung leer);
+    # Entfernen legt keine an.
     leer = w.speicher.organisation_anlegen("leer", "Leer")
-    assert w.speicher.org_bereich_aufnehmen(leer.id, K) is None
-    assert w.speicher.org_bereich_entfernen(leer.id, K) is None
+    antwort = w.client.delete(weg("leer"), headers=w.mit(w.custom_klartext))
+    assert antwort.status_code == 200 and antwort.json() == {"bereiche": None}
     assert (leer.id, "organization", leer.id) not in w.speicher._regeln
+    antwort = w.client.post(weg("leer"), headers=w.mit(w.custom_klartext))
+    assert antwort.status_code == 200 and antwort.json() == {"bereiche": [K]}
+    assert w.speicher._regeln[(leer.id, "organization", leer.id)] == Regel("organization", None, frozenset({K}), "")

@@ -88,6 +88,12 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
         schritt("uebergeordnete wie vorher", speicher.ueber_organisation() == vorhanden)
 
         schritt("regel fehlt: leere vorgabe", speicher.regel(org.id, "organization", org.id) == Regel("organization"))
+        schritt("bereich entfernen ohne regel legt keine an", speicher.org_bereich_entfernen(org.id, "custom-probe") is None
+                and speicher.regel(org.id, "organization", org.id) == Regel("organization"))
+        schritt("bereich eintragen ohne regel legt sie an",
+                speicher.org_bereich_aufnehmen(org.id, "custom-probe") == ["custom-probe"]
+                and speicher.regel(org.id, "organization", org.id)
+                == Regel("organization", None, frozenset({"custom-probe"}), ""))
         speicher.regel_setzen(org.id, "organization", org.id, None, ["b", "a"], "")
         schritt("regel setzen und lesen", speicher.regel(org.id, "organization", org.id)
                 == Regel("organization", None, frozenset({"a", "b"}), ""))
@@ -101,9 +107,13 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
                 and speicher.regel(org.id, "organization", org.id).bereiche == {"a", "b"})
         schritt("fehlenden bereich entfernen", sorted(speicher.org_bereich_entfernen(org.id, "custom-probe") or [])
                 == ["a", "b"])
-        speicher.regel_setzen(org.id, "organization", org.id, None, None, "")
-        schritt("ohne bereichsliste bleibt sie ohne", speicher.org_bereich_aufnehmen(org.id, "custom-probe") is None
+        speicher.regel_setzen(org.id, "organization", org.id, None, None, "Probe")
+        schritt("aus null entfernen bleibt null", speicher.org_bereich_entfernen(org.id, "custom-probe") is None
                 and speicher.regel(org.id, "organization", org.id).bereiche is None)
+        schritt("in null eintragen ergibt genau die kennung",
+                speicher.org_bereich_aufnehmen(org.id, "custom-probe") == ["custom-probe"]
+                and speicher.regel(org.id, "organization", org.id)
+                == Regel("organization", None, frozenset({"custom-probe"}), "Probe"))
         speicher.regel_setzen(org.id, "organization", org.id, True, [], "Probe")
         schritt("regel ueberschreiben", speicher.regel(org.id, "organization", org.id)
                 == Regel("organization", True, frozenset(), "Probe"))

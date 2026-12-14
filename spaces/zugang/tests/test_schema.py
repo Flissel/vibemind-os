@@ -55,6 +55,7 @@ _SQL_WORTE = {
     "set", "delete", "join", "on", "is", "not", "null", "in", "conflict", "do", "excluded", "now",
     "to_timestamp", "extract", "epoch", "text", "uuid", "zugang", "s", "o", "m",
     "case", "when", "then", "end", "for", "no", "key", "else", "any", "array_append", "array_remove",
+    "array", "coalesce",
 }
 
 
@@ -154,10 +155,13 @@ def _saetze_von(methode: str) -> list[str]:
 
 
 def test_org_bereich_aendern_je_ein_satz_ohne_lesen_und_zurueckschreiben():
-    # Nur die Regel der Organisation selbst; eine fehlende Liste (null) bleibt null, eine fehlende Regel fehlt.
-    aufnehmen = ("update zugang.regel set bereiche = case when not (%s::text = any(bereiche))"
-                 " then array_append(bereiche, %s::text) else bereiche end"
-                 " where org_id = %s::uuid and ebene = 'org' and betrifft = org_id::text returning bereiche")
+    # Nur die Regel der Organisation selbst. Aufnehmen: null oder keine Regel heisst keine Bereiche, also
+    # entsteht genau [kennung] (fehlende Regel wie beim Anlegen einer Marke). Entfernen: null bleibt null.
+    aufnehmen = ("insert into zugang.regel (org_id, ebene, betrifft, gesperrt, bereiche, meldung)"
+                 " values (%s::uuid, 'org', %s::uuid::text, null, array[%s::text], '')"
+                 " on conflict (org_id, ebene, betrifft) do update set bereiche = case"
+                 " when %s::text = any(regel.bereiche) then regel.bereiche"
+                 " else array_append(coalesce(regel.bereiche, '{}'), %s::text) end returning bereiche")
     entfernen = ("update zugang.regel set bereiche = array_remove(bereiche, %s::text)"
                  " where org_id = %s::uuid and ebene = 'org' and betrifft = org_id::text returning bereiche")
     assert _saetze_von("org_bereich_aufnehmen") == [aufnehmen]

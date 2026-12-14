@@ -716,30 +716,33 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     def custom_bereich_pruefen(request: Request, kurzname: str, kennung: str) -> tuple[str, Org]:
         """Wer fragt, welche Marke, welche Kennung. Liefert (wer fuer das Log, Marke).
 
-        401 ohne gueltige Anmeldung; 404, wenn es die Marke nicht gibt (auch fuer die uebergeordnete
-        Organisation: deren Bereiche sind die eingebauten); 403 ohne Recht; 422 fuer eine Kennung, die keine
-        Custom-Space-Kennung ist. Recht hat ein Verwalter der Marke oder ein Schluessel aus
-        ZUGANG_CUSTOM_SCHLUESSEL, dessen Kette in seiner eigenen Organisation nicht gesperrt ist.
+        401 ohne gueltige Anmeldung; 403 ohne Recht; 422 fuer eine Kennung, die keine Custom-Space-Kennung ist.
+        Recht hat ein Verwalter der Marke oder ein Schluessel aus ZUGANG_CUSTOM_SCHLUESSEL, dessen Kette in
+        seiner eigenen Organisation nicht gesperrt ist. Eine unbekannte Marke oder die uebergeordnete
+        Organisation (deren Bereiche sind die eingebauten) ergibt 404 nur fuer die, die jede Marke aendern
+        duerfen (Betreiber, Custom-Schluessel). Alle anderen bekommen 403 wie bei einer fremden Marke: So
+        erfaehrt niemand, welche Kurznamen es gibt.
         """
         wer = wer_fragt(request)
-        org = speicher.organisation(kurzname) if MARKE_KURZNAME.fullmatch(kurzname or "") else None
-        if org is None or org.art != "marke":
-            raise _fehler(404, "Diese Marke gibt es nicht")
+        gefunden = speicher.organisation(kurzname) if MARKE_KURZNAME.fullmatch(kurzname or "") else None
+        org = gefunden if gefunden is not None and gefunden.art == "marke" else None
         if isinstance(wer, Schluessel):
-            erlaubt = (wer.id.lower() in einstellungen.custom_schluessel
-                       and wirksam(kette_von(speicher, wer.org_id, wer.konto_kennung, wer.id)).gesperrt is None)
+            jede_marke = (wer.id.lower() in einstellungen.custom_schluessel
+                          and wirksam(kette_von(speicher, wer.org_id, wer.konto_kennung, wer.id)).gesperrt is None)
             durch = "schluessel:" + wer.id
         else:
-            erlaubt = ist_verwalter(wer, org)
+            jede_marke = ist_betreiber(wer)
             durch = wer.kennung
-        if not erlaubt:
+        if org is None:
+            raise _fehler(404, "Diese Marke gibt es nicht") if jede_marke else _fehler(403, KEIN_ZUGANG)
+        if not jede_marke and (isinstance(wer, Schluessel) or not ist_verwalter(wer, org)):
             raise _fehler(403, KEIN_ZUGANG)
         if len(kennung) > CUSTOM_KENNUNG_MAX or not _CUSTOM_KENNUNG.fullmatch(kennung) or not bereich_gueltig(kennung):
             raise _fehler(422, "Das ist keine Kennung eines Custom Space")
         return durch, org
 
     def custom_bereich_antwort(bereiche: list[str] | None) -> dict:
-        # null: Die Marke hat keine Bereichsliste (damit keine Bereiche); der Weg legt keine an.
+        # null nur nach dem Entfernen: Die Marke hatte keine Bereichsliste (also keine Bereiche) und hat weiter keine.
         return {"bereiche": sorted(bereiche) if bereiche is not None else None}
 
     @app.post("/v1/verwaltung/{org}/bereiche/{kennung}")
