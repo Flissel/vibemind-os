@@ -22,6 +22,11 @@ Vorab: Claim in `002_Koordination_Live.md` (Mini-PC, Schema `zugang`, Port 8173,
 setzen und sofort committen; bei fremdem aktivem Claim nichts anfassen und nachfragen. Voraussetzung: Der Zugangsdienst
 läuft schon nach `deploy/ausrollen.md` (Stufen 1 bis 4).
 
+**Code übertragen** (eigenes Ja des Betreibers; muss vor Schritt 1 geschehen, denn die Schritte 1 bis 2 lesen
+`db/002_ueber_marke.sql` auf dem Mini-PC). Am PC im Zweig-Checkout:
+`git archive --format=tar <commit> spaces/__init__.py spaces/zugang | ssh <mini-pc> 'mkdir -p ~/zugang-build && tar -x -C ~/zugang-build'`.
+Das überschreibt nur Dateien in `~/zugang-build`, `laufzeit/` bleibt. Der laufende Dienst ändert sich dadurch nicht.
+
 ## Schritt 1: Probe auf der echten Datenbank
 
 **Was:** Erst lesen, ob 002 überhaupt passt, dann 002 samt Prüfabfragen in **einer** Transaktion mit `ROLLBACK`
@@ -31,7 +36,7 @@ durchspielen. 002 macht jede bestehende Organisation zur Marke und verlangt für
 **a) Vorab-Prüfung der Kurznamen.** Dieser Schritt liest nur und ändert nichts:
 
 ```
-printf '%s\n' "SELECT kurzname FROM zugang.organisation WHERE kurzname !~ '^[a-z][a-z0-9]{1,30}\$' ORDER BY kurzname;" | <psql>
+printf '%s\n' "SELECT kurzname FROM zugang.organisation WHERE NOT (kurzname ~ '^[a-z][a-z0-9]{1,30}\$') ORDER BY kurzname;" | <psql>
 ```
 
 Erwartung: keine Zeile. Gibt es einen Treffer: **anhalten**. Diese Zeile (zum Beispiel ein Kurzname mit `-`, `_` oder
@@ -48,7 +53,7 @@ bevor es weitergeht.
 ```
 
 **Prüfen:** kein Fehler, die beiden Spalten erscheinen, alle bestehenden Zeilen stehen unter `marke`, letzte Zeile
-`ROLLBACK`. Nach dem Lauf fehlen die Spalten wieder (Abfrage wie oben ohne den Rollback-Teil liefert null Zeilen).
+`ROLLBACK`. Nach dem Lauf fehlen die Spalten wieder (`printf '%s\n' "SELECT column_name FROM information_schema.columns WHERE table_schema='zugang' AND table_name='organisation' AND column_name IN ('art','ueber_mitarbeit');" | <psql>` liefert null Zeilen).
 
 **Rückweg:** Es gibt nichts zurückzugehen, der Lauf hinterlässt nichts. Bei einem Fehler: nichts einspielen.
 
@@ -59,7 +64,7 @@ Nur mit eigenem Ja des Betreibers.
 **Was:** Die Spalten `art` und `ueber_mitarbeit`, den Teilindex „höchstens eine übergeordnete“ und die Prüfung des
 Marken-Kurznamens anlegen. Bestehende Organisationen werden zu Marken; Daten gehen nicht verloren.
 
-**Befehl,** auf dem Mini-PC (die Datei vorher wie in `ausrollen.md` Stufe 1 Schritt 5 mit dem Code übertragen):
+**Befehl,** auf dem Mini-PC (die Datei liegt nach der Übertragung unter „Vorab“ dort):
 
 ```
 <psql> < db/002_ueber_marke.sql
@@ -83,8 +88,7 @@ Stufe 3 Schritt 1 und 2, mit neuem `<commit>`.
 
 **Befehle,** auf dem Mini-PC, je mit eigenem Ja:
 
-1. Code übertragen (am PC im Zweig-Checkout):
-   `git archive --format=tar <commit> spaces/__init__.py spaces/zugang | ssh <mini-pc> 'mkdir -p ~/zugang-build && tar -x -C ~/zugang-build'`
+1. Code liegt schon durch die Übertragung unter „Vorab“ (bei neuem `<commit>` dort wiederholen).
 2. Abbild bauen: `ZUGANG_TAG=<Git-Kurz-SHA> docker compose build zugang`
 3. Probe des Speichers (muss nach Schritt 2 und **vor** Schritt 4 laufen):
    `ZUGANG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps zugang python -m spaces.zugang.deploy.speicher_probe`
@@ -112,8 +116,8 @@ Nur mit eigenem Ja des Betreibers.
 `vibemind` bleibt unverändert (sie bleibt eine Marke).
 
 **Befehl,** auf dem Mini-PC. Diesen Schritt führt der Betreiber selbst aus, weil die Ausgabe einen Einladungs-Link
-enthält, der nur hier erscheint (gilt einmal, 48 Stunden). Hat der Betreiber schon ein Konto, statt `--admin-mail`
-`--admin-konto <konto-kennung>` verwenden:
+enthält, der nur hier erscheint (gilt einmal, 48 Stunden). `--admin-mail` ist Pflicht und bleibt. Hat der Betreiber schon ein Konto, kommt zusätzlich
+`--admin-konto <konto-kennung>` dazu (neben `--admin-mail`):
 
 ```
 docker exec -it zugang python -m spaces.zugang.einrichten organisation \
@@ -125,8 +129,8 @@ eine Zeile `ueber` und `vibemind` unverändert als `marke` (liest nur). Ein zwei
 einer Meldung scheitern.
 
 **Rückweg:** Die Zeile löschen, bevor Marken- oder Mitglieder-Daten daran hängen:
-`printf '%s\n' "DELETE FROM zugang.organisation WHERE art = 'ueber';" | <psql>` (eigenes Ja; löscht ihre Mitglieder
-und Regeln mit). Das Konto in der Anmeldung der Supabase bleibt und wird bei Bedarf einzeln dort entfernt.
+`printf '%s\n' "DELETE FROM zugang.organisation WHERE art = 'ueber';" | <psql>` (eigenes Ja; die Kaskade löscht
+Mitglieder, Schlüssel, Regeln und Einladungen der Organisation mit). Das Konto in der Anmeldung der Supabase bleibt und wird bei Bedarf einzeln dort entfernt.
 
 Nur mit eigenem Ja des Betreibers.
 
@@ -156,7 +160,7 @@ docker exec -it zugang python -m spaces.zugang.einrichten marke <marke-kennung> 
 Art `marke` und `ueber_mitarbeit` auf `true` (liest nur). Ein zweiter Aufruf mit derselben Kennung meldet „gibt es
 schon“.
 
-**Rückweg:** Eine Marke ohne Mitglieder und Regeln lässt sich einzeln löschen:
+**Rückweg:** Eine Marke ohne Mitglieder lässt sich einzeln löschen:
 `DELETE FROM zugang.organisation WHERE kurzname = '<marke-kennung>' AND art = 'marke';` (eigenes Ja je Marke).
 
 Nur mit eigenem Ja des Betreibers.
@@ -169,7 +173,7 @@ App gegen den alten Dienst findet die Auskunft über Marken nicht. Danach brauch
 damit der neue Code läuft. Spätere Wechsel der Marke brauchen keinen Neustart mehr.
 
 **Befehl:** Betriebs-voice nach seiner eigenen Anleitung auf den gemergten Stand `<voice-commit>` bringen (nicht im
-Arbeitsbaum, im Betriebs-Checkout, nach Rückfrage über den Claim in Schritt 0). Dann die App neu starten. Der
+Arbeitsbaum, im Betriebs-Checkout, nach Rückfrage über den Claim unter „Vorab“). Dann die App neu starten. Der
 Neustart unterbricht laufende Sitzungen und braucht den Moment, den der Betreiber nennt.
 
 **Prüfen:** Die App startet, meldet sich an, der Umschalter erscheint (Schritt 7).
