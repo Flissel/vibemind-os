@@ -62,7 +62,7 @@ import uuid  # noqa: E402
 from dataclasses import replace  # noqa: E402
 
 from spaces.zugang.regeln import Regel  # noqa: E402
-from spaces.zugang.speicher import Einladung, GibtEsSchon, Mitglied, Org, Schluessel  # noqa: E402
+from spaces.zugang.speicher import Einladung, GibtEsSchon, Mitglied, Org, Schluessel, art_pruefen  # noqa: E402
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, Sitzung,  # noqa: E402
                                          SupabaseNichtErreichbar)
 
@@ -87,10 +87,12 @@ class SpeicherImGedaechtnis:
         return sorted(((self.orgs[m.org_id], m.admin) for m in self._mitglieder.values()
                        if m.konto_kennung == konto_kennung), key=lambda p: p[0].kurzname)
 
-    def organisation_anlegen(self, kurzname, name):
-        if self.organisation(kurzname) is not None:
+    def organisation_anlegen(self, kurzname, name, art="marke"):
+        art_pruefen(art)
+        # Wie in der Datenbank: Kurzname eindeutig, und hoechstens eine 'ueber' (Teilindex).
+        if self.organisation(kurzname) is not None or (art == "ueber" and self.ueber_organisation() is not None):
             raise GibtEsSchon()
-        org = Org(str(uuid.uuid4()), kurzname, name)
+        org = Org(str(uuid.uuid4()), kurzname, name, art)
         self.orgs[org.id] = org
         return org
 
@@ -101,6 +103,14 @@ class SpeicherImGedaechtnis:
                 del sammlung[schluessel]
         self._schluessel = {k: v for k, v in self._schluessel.items() if v[0].org_id != org_id}
         self._einladungen = {k: v for k, v in self._einladungen.items() if v[0].org_id != org_id}
+
+    def ueber_organisation(self):
+        return next((o for o in self.orgs.values() if o.art == "ueber"), None)
+
+    def ueber_mitarbeit_setzen(self, org_id, an):
+        alt = self.orgs.get(org_id)
+        if alt is not None:
+            self.orgs[org_id] = replace(alt, ueber_mitarbeit=an)
 
     def mitglied(self, org_id, konto_kennung):
         return self._mitglieder.get((org_id, konto_kennung))

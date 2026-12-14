@@ -16,20 +16,32 @@ from spaces.zugang.tests.hilfen import SpeicherImGedaechtnis
 DIENST = Path(__file__).resolve().parents[1]
 SQL = (DIENST / "db" / "001_zugang.sql").read_text(encoding="utf-8")
 ZURUECK = (DIENST / "db" / "rueckweg" / "001_zugang_zurueck.sql").read_text(encoding="utf-8")
-OHNE_KOMMENTAR = "\n".join(z for z in SQL.splitlines() if not z.lstrip().startswith("--"))
+SQL_002 = (DIENST / "db" / "002_ueber_marke.sql").read_text(encoding="utf-8")
+ZURUECK_002 = (DIENST / "db" / "rueckweg" / "002_ueber_marke_zurueck.sql").read_text(encoding="utf-8")
+
+
+def _ohne_kommentar(text: str) -> str:
+    return "\n".join(z for z in text.splitlines() if not z.lstrip().startswith("--"))
+
+
+OHNE_KOMMENTAR = _ohne_kommentar(SQL)
 _KEIN_SPALTENNAME = {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}
 
 
 def tabellen() -> dict[str, tuple[str, ...]]:
+    """Spalten nach 001 und den Ergaenzungen aus 002 (ADD COLUMN haengt hinten an)."""
     gefunden: dict[str, tuple[str, ...]] = {}
     for name, rumpf in re.findall(r"CREATE TABLE zugang\.(\w+) \((.*?)\n\);", OHNE_KOMMENTAR, flags=re.S):
         spalten = [z.split()[0] for z in rumpf.splitlines() if z.strip()]
         gefunden[name] = tuple(s for s in spalten if s not in _KEIN_SPALTENNAME)
+    for name, spalte in re.findall(r"ALTER TABLE zugang\.(\w+)\s+ADD COLUMN (\w+)", _ohne_kommentar(SQL_002)):
+        gefunden[name] += (spalte,)
     return gefunden
 
 
 def test_spalten_im_gleichstand_mit_dem_code():
     assert tabellen() == speicher.SPALTEN
+    assert speicher.SPALTEN["organisation"] == ("id", "kurzname", "name", "angelegt_am", "art", "ueber_mitarbeit")
 
 
 def test_jede_tabelle_traegt_die_organisation():
@@ -94,12 +106,32 @@ def test_kein_kennwort_und_keine_anmeldung_im_sql():
 
 
 def test_eine_transaktion():
-    assert OHNE_KOMMENTAR.strip().startswith("BEGIN;") and OHNE_KOMMENTAR.strip().endswith("COMMIT;")
+    for text in (SQL, SQL_002, ZURUECK_002):
+        rein = _ohne_kommentar(text).strip()
+        assert rein.startswith("BEGIN;") and rein.endswith("COMMIT;")
 
 
 def test_rueckweg_fasst_nur_das_eigene_schema_an():
     befehle = [z.strip() for z in ZURUECK.splitlines() if z.strip() and not z.lstrip().startswith("--")]
     assert befehle == ["BEGIN;", "DROP SCHEMA zugang CASCADE;", "DROP ROLE IF EXISTS zugang_dienst;", "COMMIT;"]
+
+
+def test_002_fasst_nur_die_organisation_an_und_vergibt_keine_rechte():
+    rein = _ohne_kommentar(SQL_002)
+    assert set(re.findall(r"zugang\.(\w+)", rein)) == {"organisation"}
+    assert not re.search(r"\b(GRANT|REVOKE|DROP|CREATE ROLE|anon|authenticated|PUBLIC)\b", rein)
+
+
+def test_rueckweg_002_entfernt_genau_die_ergaenzung():
+    befehle = [z.strip() for z in ZURUECK_002.splitlines() if z.strip() and not z.lstrip().startswith("--")]
+    assert befehle == [
+        "BEGIN;",
+        "DROP INDEX zugang.organisation_eine_ueber;",
+        "ALTER TABLE zugang.organisation DROP CONSTRAINT organisation_marke_kurzname;",
+        "ALTER TABLE zugang.organisation DROP COLUMN ueber_mitarbeit;",
+        "ALTER TABLE zugang.organisation DROP COLUMN art;",
+        "COMMIT;",
+    ]
 
 
 def test_speicher_im_gedaechtnis_hat_dieselben_methoden():

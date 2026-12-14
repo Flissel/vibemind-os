@@ -8,20 +8,32 @@ der echten Datenbank laeuft, zeigt deploy/speicher_probe.py.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Protocol, Sequence
 
 from spaces.zugang.regeln import Ebene, Regel
 
-# Spalten je Tabelle; ein Test haelt diese Liste und db/001_zugang.sql im Gleichstand.
+# Spalten je Tabelle; ein Test haelt diese Liste und db/001_zugang.sql samt db/002_ueber_marke.sql im Gleichstand.
 SPALTEN = {
-    "organisation": ("id", "kurzname", "name", "angelegt_am"),
+    "organisation": ("id", "kurzname", "name", "angelegt_am", "art", "ueber_mitarbeit"),
     "mitglied": ("org_id", "konto_kennung", "mail", "admin", "angelegt_am", "aktiviert_am"),
     "schluessel": ("id", "org_id", "sha256", "name", "konto_kennung", "angelegt_am", "widerrufen_am"),
     "regel": ("org_id", "ebene", "betrifft", "gesperrt", "bereiche", "meldung"),
     "einladung": ("id", "org_id", "konto_kennung", "sha256", "gueltig_bis", "verbraucht_am"),
 }
 _EBENE_DB = {"organization": "org", "member": "member", "key": "key"}
+
+# Kurzname einer Marke (art 'marke'): wie die Pruefung organisation_marke_kurzname in db/002_ueber_marke.sql.
+# Fuer die uebergeordnete Organisation (art 'ueber') gilt weiter die Regel aus db/001_zugang.sql.
+MARKE_KURZNAME = re.compile(r"[a-z][a-z0-9]{1,30}")
+ARTEN = ("ueber", "marke")
+
+
+def art_pruefen(art: str) -> None:
+    """Wirft ValueError, wenn `art` weder 'ueber' noch 'marke' ist (wie die Pruefung in db/002)."""
+    if art not in ARTEN:
+        raise ValueError("Art der Organisation muss 'ueber' oder 'marke' sein")
 
 
 class GibtEsSchon(Exception):
@@ -33,6 +45,8 @@ class Org:
     id: str
     kurzname: str
     name: str
+    art: str = "marke"              # 'ueber' (hoechstens eine) oder 'marke'
+    ueber_mitarbeit: bool = True    # nur bei einer Marke: Mitglieder der uebergeordneten arbeiten mit
 
 
 @dataclass(frozen=True)
@@ -65,8 +79,10 @@ class Speicher(Protocol):
     def organisation(self, kurzname: str) -> Org | None: ...
     def organisationen(self) -> list[Org]: ...
     def organisationen_von(self, konto_kennung: str) -> list[tuple[Org, bool]]: ...
-    def organisation_anlegen(self, kurzname: str, name: str) -> Org: ...
+    def organisation_anlegen(self, kurzname: str, name: str, art: str = "marke") -> Org: ...
     def organisation_loeschen(self, org_id: str) -> None: ...
+    def ueber_organisation(self) -> Org | None: ...
+    def ueber_mitarbeit_setzen(self, org_id: str, an: bool) -> None: ...
     def mitglied(self, org_id: str, konto_kennung: str) -> Mitglied | None: ...
     def mitglieder(self, org_id: str) -> list[Mitglied]: ...
     def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool,
@@ -127,29 +143,47 @@ class PgSpeicher:
             raise GibtEsSchon() from None
 
     # --- Organisation ---------------------------------------------------------------------
+    @staticmethod
+    def _org(z: tuple) -> Org:
+        """Zeile (id, kurzname, name, art, ueber_mitarbeit) als Org."""
+        return Org(str(z[0]), z[1], z[2], z[3], bool(z[4]))
+
     def organisation(self, kurzname: str) -> Org | None:
-        z = self._eine("select id, kurzname, name from zugang.organisation where kurzname = %s", (kurzname,))
-        return Org(str(z[0]), z[1], z[2]) if z else None
+        z = self._eine("select id, kurzname, name, art, ueber_mitarbeit from zugang.organisation"
+                       " where kurzname = %s", (kurzname,))
+        return self._org(z) if z else None
 
     def organisationen(self) -> list[Org]:
-        zeilen = self._alle("select id, kurzname, name from zugang.organisation order by kurzname", ())
-        return [Org(str(z[0]), z[1], z[2]) for z in zeilen]
+        zeilen = self._alle("select id, kurzname, name, art, ueber_mitarbeit from zugang.organisation"
+                            " order by kurzname", ())
+        return [self._org(z) for z in zeilen]
 
     def organisationen_von(self, konto_kennung: str) -> list[tuple[Org, bool]]:
         zeilen = self._alle(
-            "select o.id, o.kurzname, o.name, m.admin from zugang.mitglied m"
+            "select o.id, o.kurzname, o.name, o.art, o.ueber_mitarbeit, m.admin from zugang.mitglied m"
             " join zugang.organisation o on o.id = m.org_id"
             " where m.konto_kennung = %s::uuid order by o.kurzname", (konto_kennung,))
-        return [(Org(str(z[0]), z[1], z[2]), bool(z[3])) for z in zeilen]
+        return [(self._org(z), bool(z[5])) for z in zeilen]
 
-    def organisation_anlegen(self, kurzname: str, name: str) -> Org:
+    def organisation_anlegen(self, kurzname: str, name: str, art: str = "marke") -> Org:
+        # Eine zweite 'ueber' scheitert am Teilindex organisation_eine_ueber: auch das ist GibtEsSchon.
+        art_pruefen(art)
         z = self._einmalig(lambda: self._eine(
-            "insert into zugang.organisation (kurzname, name) values (%s, %s) returning id, kurzname, name",
-            (kurzname, name)))
-        return Org(str(z[0]), z[1], z[2])
+            "insert into zugang.organisation (kurzname, name, art) values (%s, %s, %s)"
+            " returning id, kurzname, name, art, ueber_mitarbeit",
+            (kurzname, name, art)))
+        return self._org(z)
 
     def organisation_loeschen(self, org_id: str) -> None:
         self._tun("delete from zugang.organisation where id = %s::uuid", (org_id,))
+
+    def ueber_organisation(self) -> Org | None:
+        z = self._eine("select id, kurzname, name, art, ueber_mitarbeit from zugang.organisation"
+                       " where art = 'ueber'", ())
+        return self._org(z) if z else None
+
+    def ueber_mitarbeit_setzen(self, org_id: str, an: bool) -> None:
+        self._tun("update zugang.organisation set ueber_mitarbeit = %s where id = %s::uuid", (an, org_id))
 
     # --- Mitglied -------------------------------------------------------------------------
     def mitglied(self, org_id: str, konto_kennung: str) -> Mitglied | None:

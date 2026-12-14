@@ -4,6 +4,10 @@ Die Tests des Dienstes nutzen einen Speicher im Gedaechtnis. Diese Probe spielt 
 `Speicher` in einer eigenen Probe-Organisation durch und loescht sie wieder, auch wenn ein Schritt
 scheitert. Die Konto-Kennungen sind erfunden; die Anmeldung der Supabase wird nicht beruehrt.
 
+Uebergeordnete Organisation: Gibt es schon eine, prueft die Probe nur, dass keine zweite entsteht.
+Gibt es keine, legt sie kurz eine Probe-Organisation mit art 'ueber' an (ohne Mitglieder und Regeln)
+und loescht sie gleich wieder.
+
 Aufruf (im Abbild des Dienstes, liest ZUGANG_DSN_FILE; legt kurz Zeilen im Schema `zugang` an):
     python -m spaces.zugang.deploy.speicher_probe
 
@@ -34,16 +38,23 @@ def _doppelt(tun: Callable[[], object]) -> bool:
 def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tuple[str, bool]]:
     """Liefert je Schritt (Name, ok). Bricht beim ersten Fehler ab und raeumt auf."""
     ergebnis: list[tuple[str, bool]] = []
-    kurz = "probe-" + secrets.token_hex(6)
+    kurz = "probe" + secrets.token_hex(6)            # Marken-Kurzname: weder '-' noch '_'
+    ueber_kurz = "probe-ueber-" + secrets.token_hex(6)
     k1, k2 = str(uuid.uuid4()), str(uuid.uuid4())
     hashes = [schluessel_form.hash_von(secrets.token_urlsafe(32)) for _ in range(6)]
     jetzt = float(int(uhr()))
     org_id: str | None = None
+    ueber_ids: list[str] = []       # Probe-Organisationen mit art 'ueber', die noch weg muessen
 
     def schritt(name: str, ok: bool) -> None:
         ergebnis.append((name, bool(ok)))
         if not ok:
             raise AssertionError(name)
+
+    def ueber_anlegen(kurzname: str):
+        neu = speicher.organisation_anlegen(kurzname, "Probe", "ueber")
+        ueber_ids.append(neu.id)
+        return neu
 
     try:
         org = speicher.organisation_anlegen(kurz, "Probe")
@@ -51,6 +62,22 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
         schritt("organisation anlegen und lesen", speicher.organisation(kurz) == org)
         schritt("organisation in der liste", org in speicher.organisationen())
         schritt("kurzname nur einmal", _doppelt(lambda: speicher.organisation_anlegen(kurz, "Probe")))
+        schritt("neue organisation ist marke mit mitarbeit", org.art == "marke" and org.ueber_mitarbeit is True)
+        speicher.ueber_mitarbeit_setzen(org.id, False)
+        schritt("mitarbeit abschalten", speicher.organisation(kurz).ueber_mitarbeit is False)  # type: ignore[union-attr]
+        speicher.ueber_mitarbeit_setzen(org.id, True)
+        schritt("mitarbeit einschalten", speicher.organisation(kurz).ueber_mitarbeit is True)  # type: ignore[union-attr]
+
+        vorhanden = speicher.ueber_organisation()
+        schritt("uebergeordnete lesen", vorhanden is None or vorhanden.art == "ueber")
+        if vorhanden is None:
+            neu = ueber_anlegen(ueber_kurz)
+            schritt("uebergeordnete anlegen und lesen", neu.art == "ueber" and speicher.ueber_organisation() == neu)
+        schritt("nur eine uebergeordnete", _doppelt(lambda: ueber_anlegen(ueber_kurz + "-zwei")))
+        for ueber_id in list(ueber_ids):
+            speicher.organisation_loeschen(ueber_id)
+            ueber_ids.remove(ueber_id)
+        schritt("uebergeordnete wie vorher", speicher.ueber_organisation() == vorhanden)
 
         schritt("regel fehlt: leere vorgabe", speicher.regel(org.id, "organization", org.id) == Regel("organization"))
         speicher.regel_setzen(org.id, "organization", org.id, None, ["b", "a"], "")
@@ -123,12 +150,14 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
     except Exception as fehler:  # noqa: BLE001 - die Probe meldet nur die Art des Fehlers
         ergebnis.append(("unerwarteter fehler: " + type(fehler).__name__, False))
     finally:
-        if org_id is not None:
+        reste = ueber_ids + ([org_id] if org_id is not None else [])
+        if reste:
             try:
-                speicher.organisation_loeschen(org_id)
+                for rest in reste:
+                    speicher.organisation_loeschen(rest)
                 ergebnis.append(("aufgeraeumt", True))
             except Exception:  # noqa: BLE001
-                ergebnis.append(("aufraeumen (Probe-Organisation von Hand loeschen: kurzname beginnt mit probe-)", False))
+                ergebnis.append(("aufraeumen (Probe-Organisation von Hand loeschen: kurzname beginnt mit probe)", False))
     return ergebnis
 
 
