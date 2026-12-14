@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.anmeldung import AnmeldungUngueltig, Konto, Pruefer
 from spaces.zugang.einstellungen import Einstellungen
-from spaces.zugang.regeln import Regel, bereich_gueltig, wirksam
+from spaces.zugang.regeln import Regel, Zugang, bereich_gueltig, wirksam, wirksam_ueber
 from spaces.zugang.speicher import GibtEsSchon, Mitglied, Org, Schluessel, Speicher, kette_von
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, SupabaseAuth,
                                          SupabaseNichtErreichbar)
@@ -217,16 +217,40 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
             raise _fehler(403, KEIN_ZUGANG)
         return org
 
+    def ueber_fuer(org: Org) -> Org | None:
+        """Die uebergeordnete Organisation, wenn ihre Mitglieder in dieser Marke mitarbeiten."""
+        if org.art != "marke" or not org.ueber_mitarbeit:
+            return None
+        ueber = speicher.ueber_organisation()
+        return ueber if ueber is not None and ueber.id != org.id else None
+
+    def zugang_ueber(org: Org, ueber: Org, konto_kennung: str | None, schluessel_id: str | None) -> Zugang:
+        """Zugang in der Marke `org` fuer ein Mitglied oder einen Schluessel der uebergeordneten."""
+        kette = kette_von(speicher, ueber.id, konto_kennung, schluessel_id)
+        return wirksam_ueber(speicher.regel(org.id, "organization", org.id), kette[0], kette[1:])
+
     def verwalter(request: Request, kurzname: str) -> tuple[Konto, Org]:
-        """Admin dieser Organisation (nicht gesperrt) oder Betreiber."""
+        """Admin dieser Organisation (nicht gesperrt) oder Betreiber.
+
+        Bei einer Marke mit Mitarbeit auch ein nicht gesperrter Admin der uebergeordneten, aber nur,
+        wenn er nicht selbst direkt Mitglied der Marke ist: Dann gilt allein die direkte Mitgliedschaft.
+        """
         konto = konto_von(request)
         org = org_oder_403(kurzname)
         if ist_betreiber(konto):
             return konto, org
         mitglied = speicher.mitglied(org.id, konto.kennung)
-        if mitglied is None or not mitglied.admin:
+        if mitglied is not None:
+            if not mitglied.admin:
+                raise _fehler(403, KEIN_ZUGANG)
+            if wirksam(kette_von(speicher, org.id, konto.kennung, None)).gesperrt is not None:
+                raise _fehler(403, KEIN_ZUGANG)
+            return konto, org
+        ueber = ueber_fuer(org)
+        ueber_mitglied = speicher.mitglied(ueber.id, konto.kennung) if ueber is not None else None
+        if ueber is None or ueber_mitglied is None or not ueber_mitglied.admin:
             raise _fehler(403, KEIN_ZUGANG)
-        if wirksam(kette_von(speicher, org.id, konto.kennung, None)).gesperrt is not None:
+        if zugang_ueber(org, ueber, konto.kennung, None).gesperrt is not None:
             raise _fehler(403, KEIN_ZUGANG)
         return konto, org
 
@@ -283,7 +307,8 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     def org_bild(org: Org) -> dict:
         regel = speicher.regel(org.id, "organization", org.id)
         return {"id": org.id, "slug": org.kurzname, "name": org.name, "gesperrt": bool(regel.gesperrt),
-                "meldung": regel.meldung, "bereiche": sorted(regel.bereiche or ())}
+                "meldung": regel.meldung, "bereiche": sorted(regel.bereiche or ()), "art": org.art,
+                "ueber_mitarbeit": org.ueber_mitarbeit}
 
     def aktive_admins(org: Org) -> list[str]:
         return [m.konto_kennung for m in speicher.mitglieder(org.id)
@@ -322,31 +347,57 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     def auskunft(request: Request, organization: str = Query(min_length=1, max_length=63)) -> dict:
         wer = wer_fragt(request)
         org = org_oder_403(organization)
+        # 1. Direkt: Schluessel oder Mitglied dieser Organisation. Dann gilt nur dieser Weg, auch gesperrt.
+        # 2. Sonst bei einer Marke mit Mitarbeit: Schluessel oder Mitglied der uebergeordneten.
+        ueber = ueber_fuer(org)
         if isinstance(wer, Schluessel):
-            if wer.org_id != org.id:
+            if wer.org_id == org.id:
+                zugang = wirksam(kette_von(speicher, org.id, wer.konto_kennung, wer.id))
+                subjekt = {"kind": "key", "id": wer.id, "via": "mitglied"}
+            elif ueber is not None and wer.org_id == ueber.id:
+                zugang = zugang_ueber(org, ueber, wer.konto_kennung, wer.id)
+                subjekt = {"kind": "key", "id": wer.id, "via": "ueber"}
+            else:
                 raise _fehler(403, KEIN_ZUGANG)
-            kette = kette_von(speicher, org.id, wer.konto_kennung, wer.id)
-            subjekt = {"kind": "key", "id": wer.id}
         else:
             mitglied = speicher.mitglied(org.id, wer.kennung)
-            if mitglied is None:
-                raise _fehler(403, KEIN_ZUGANG)
-            kette = kette_von(speicher, org.id, wer.kennung, None)
+            if mitglied is not None:
+                zugang = wirksam(kette_von(speicher, org.id, wer.kennung, None))
+                via = "mitglied"
+            else:
+                mitglied = speicher.mitglied(ueber.id, wer.kennung) if ueber is not None else None
+                if ueber is None or mitglied is None:
+                    raise _fehler(403, KEIN_ZUGANG)
+                zugang = zugang_ueber(org, ueber, wer.kennung, None)
+                via = "ueber"
             # Die hinterlegte Adresse, nicht die aus der Anmeldung: die kann der Mensch selbst aendern.
-            subjekt = {"kind": "member", "id": wer.kennung, "mail": mitglied.mail}
-        zugang = wirksam(kette)
+            subjekt = {"kind": "member", "id": wer.kennung, "mail": mitglied.mail, "via": via}
         gesperrt = None
         if zugang.gesperrt is not None:
             gesperrt = {"reason": "blocked", "level": zugang.gesperrt.ebene, "message": zugang.gesperrt.meldung}
-        return {"organization": {"id": org.id, "slug": org.kurzname}, "subject": subjekt,
+        organisation = {"id": org.id, "slug": org.kurzname, "art": org.art}
+        if org.art == "marke":
+            oben = speicher.ueber_organisation()
+            if oben is not None:
+                organisation["ueber"] = oben.kurzname
+        return {"organization": organisation, "subject": subjekt,
                 "access": {"blocked": gesperrt, "spaces": list(zugang.bereiche)}}
 
     @app.get("/v1/organisationen")
     def meine_organisationen(request: Request) -> dict:
         konto = konto_von(request)
-        return {"betreiber": ist_betreiber(konto),
-                "organizations": [{"id": o.id, "slug": o.kurzname, "name": o.name, "admin": admin}
-                                  for o, admin in speicher.organisationen_von(konto.kennung)]}
+        direkt = speicher.organisationen_von(konto.kennung)
+        zeilen = [{"id": o.id, "slug": o.kurzname, "name": o.name, "admin": admin, "art": o.art, "via": "mitglied"}
+                  for o, admin in direkt]
+        ueber = speicher.ueber_organisation()
+        ueber_admin = next((admin for o, admin in direkt if ueber is not None and o.id == ueber.id), None)
+        if ueber_admin is not None:
+            schon = {o.id for o, _ in direkt}
+            zeilen += [{"id": o.id, "slug": o.kurzname, "name": o.name, "admin": ueber_admin, "art": o.art,
+                        "via": "ueber"}
+                       for o in speicher.organisationen()
+                       if o.id not in schon and o.art == "marke" and o.ueber_mitarbeit]
+        return {"betreiber": ist_betreiber(konto), "organizations": sorted(zeilen, key=lambda z: z["slug"])}
 
     # --- Anmelden -------------------------------------------------------------------------------
     @app.post("/v1/anmelden")

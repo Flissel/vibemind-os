@@ -30,8 +30,8 @@ def test_mitglied_mit_eigener_regel(w):
     antwort = frage(w, w.als(w.ben))
     assert antwort.status_code == 200
     assert antwort.json() == {
-        "organization": {"id": w.acme.id, "slug": "acme"},
-        "subject": {"kind": "member", "id": w.ben, "mail": "ben@example.invalid"},
+        "organization": {"id": w.acme.id, "slug": "acme", "art": "marke"},
+        "subject": {"kind": "member", "id": w.ben, "mail": "ben@example.invalid", "via": "mitglied"},
         "access": {"blocked": None, "spaces": ["ideas", "sales"]},
     }
     assert antwort.headers["cache-control"] == "no-store"
@@ -46,7 +46,7 @@ def test_mail_kommt_aus_dem_mitglied_nicht_aus_der_anmeldung(w):
 def test_schluessel_eines_mitglieds_hat_keine_mail(w):
     klartext, sid = schluessel_fuer(w, w.acme, konto=w.ben)
     koerper = frage(w, w.mit(klartext)).json()
-    assert koerper["subject"] == {"kind": "key", "id": sid}
+    assert koerper["subject"] == {"kind": "key", "id": sid, "via": "mitglied"}
     assert "mail" not in koerper["subject"]
 
 
@@ -57,7 +57,7 @@ def test_mitglied_ohne_regel_bekommt_die_der_organisation(w):
 def test_schluessel_der_organisation(w):
     klartext, sid = schluessel_fuer(w, w.acme, bereiche=["marketing"])
     koerper = frage(w, w.mit(klartext)).json()
-    assert koerper["subject"] == {"kind": "key", "id": sid}
+    assert koerper["subject"] == {"kind": "key", "id": sid, "via": "mitglied"}
     assert koerper["access"]["spaces"] == ["marketing"]
     assert klartext not in str(koerper)
 
@@ -143,8 +143,9 @@ def test_meine_organisationen(w):
     w.speicher.mitglied_anlegen(w.andere.id, w.ada, "ada@example.invalid", False, True)
     antwort = w.client.get("/v1/organisationen", headers=w.als(w.ada))
     assert antwort.json() == {"betreiber": False, "organizations": [
-        {"id": w.acme.id, "slug": "acme", "name": "Acme", "admin": True},
-        {"id": w.andere.id, "slug": "andere", "name": "Andere", "admin": False},
+        {"id": w.acme.id, "slug": "acme", "name": "Acme", "admin": True, "art": "marke", "via": "mitglied"},
+        {"id": w.andere.id, "slug": "andere", "name": "Andere", "admin": False, "art": "marke",
+         "via": "mitglied"},
     ]}
     assert w.client.get("/v1/organisationen", headers=w.als(w.opa)).json() == {"betreiber": True, "organizations": []}
 
