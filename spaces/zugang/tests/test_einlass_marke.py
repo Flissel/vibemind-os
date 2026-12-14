@@ -7,6 +7,7 @@ import json
 import pytest
 
 from spaces.zugang import einlass
+from spaces.zugang.einlass import Auskunft, Entscheidung, organisation_der_anfrage
 
 ADRESSE = "https://zugang.example.invalid"
 ORG = "vibemind"          # die eingestellte Organisation des Dienstes
@@ -264,3 +265,55 @@ def test_auskunft_vergleich_ohne_organisation():
     # Bestehende Dienste vergleichen die Auskunft mit Positionen; die Organisation zaehlt dabei nicht.
     assert einlass.Auskunft("erlaubt", "member:m-1") == einlass.Auskunft("erlaubt", "member:m-1", organisation="x")
     assert einlass.Auskunft("fremd").organisation == ""
+
+
+# --- Fuer welche Organisation die Anfrage gilt ---------------------------------------------------
+
+def durch_alt(auskunft: "Auskunft | None" = None) -> Entscheidung:
+    return Entscheidung(True, 200, "alt", auskunft)
+
+
+def durch_zugang(org: str) -> Entscheidung:
+    return Entscheidung(True, 200, "zugang", Auskunft(art="erlaubt", subjekt="member:1", organisation=org))
+
+
+def fremd() -> Auskunft:
+    return Auskunft("fremd")
+
+
+def test_ohne_kopf_gilt_die_eingestellte():
+    assert organisation_der_anfrage(durch_alt(), None, "vibemind") == "vibemind"
+
+
+def test_kopf_nennt_die_eingestellte():
+    assert organisation_der_anfrage(durch_alt(), "vibemind", "vibemind") == "vibemind"
+
+
+def test_auskunft_erlaubt_genau_diese_marke():
+    assert organisation_der_anfrage(durch_zugang("markeb"), "markeb", "vibemind") == "markeb"
+
+
+def test_alter_weg_reicht_fuer_fremde_marke_nicht():
+    assert organisation_der_anfrage(durch_alt(auskunft=fremd()), "markeb", "vibemind") is None
+
+
+def test_stufe_aus_ohne_auskunft_fremde_marke():
+    assert organisation_der_anfrage(Entscheidung(True, 200, "alt", None), "markeb", "vibemind") is None
+
+
+def test_auskunft_fuer_andere_marke():
+    assert organisation_der_anfrage(durch_zugang("acme"), "markeb", "vibemind") is None
+
+
+def test_hilfe_ungueltiger_kopf():
+    assert organisation_der_anfrage(durch_alt(), "Marke B", "vibemind") is None
+
+
+def test_abgelehnt_bleibt_abgelehnt():
+    assert organisation_der_anfrage(Entscheidung(False, 403, "", fremd()), None, "vibemind") is None
+
+
+def test_ungueltiger_kopf_ohne_eingestellte():
+    # Ein ungueltiger Kopf wird nie zur Organisation, auch wenn die eingestellte leer ist.
+    assert organisation_der_anfrage(durch_alt(), "", "") is None
+    assert organisation_der_anfrage(durch_alt(), "Marke B", "") is None

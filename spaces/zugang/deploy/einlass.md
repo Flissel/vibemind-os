@@ -90,17 +90,52 @@ gemeint ist, sagt die Anfrage selbst, im Kopf `X-VibeMind-Organisation` (im Modu
 - Der Einlass merkt sich jede Antwort je Organisation und Wert. Dieselbe Anmeldung für zwei Marken sind zwei Einträge.
   Antwortet der Zugangsdienst nicht, gilt eine alte Antwort nur für die Marke, für die sie kam, nie für eine andere.
 - Die Auskunft des Einlasses nennt in `organisation` den Kurznamen, für den sie gilt. Das Feld ist nur bei `erlaubt`
-  gefüllt, sonst leer.
+  gefüllt, sonst leer. Beim Vergleich zweier Auskünfte zählt das Feld nicht (`compare=False`): Bestehende Dienste
+  vergleichen die Auskunft mit Positionen, und diese Vergleiche bleiben gleich. Wer die Organisation prüfen will,
+  liest das Feld ausdrücklich, am einfachsten über `organisation_der_anfrage` (unten).
 - Die Zeile im Log (unten) ist dieselbe wie bisher; sie nennt keine Marke.
 
 Was der Dienst tun muss (Welle 1): Er liest den Kopf mit `organisation_aus(request.headers.get(KOPF_ORGANISATION))`
 und reicht das Ergebnis als `organisation=` an `entscheiden` (oder `fragen`) weiter. `organisation_aus` gibt `None`
-zurück, wenn der Kopf fehlt, und `""`, wenn er ungültig ist. Beides reicht der Dienst unverändert weiter. Danach
-arbeitet er mit den Daten der Marke aus `auskunft.organisation`. In Welle 0 tut das noch kein Dienst: Ohne den
-Parameter verhält sich jeder Dienst wie bisher, und ohne `VIBEMIND_ZUGANG_UEBER` nimmt keiner eine andere Marke an.
+zurück, wenn der Kopf fehlt, und `""`, wenn er ungültig ist. Beides reicht der Dienst unverändert weiter. In Welle 0
+tut das noch kein Dienst: Ohne den Parameter verhält sich jeder Dienst wie bisher, und ohne `VIBEMIND_ZUGANG_UEBER`
+nimmt keiner eine andere Marke an.
 
 Auf `melden` gilt weiter der bisherige Weg: Kommt eine Anfrage nur über ihn hinein (`ueber=alt`), hat der Einlass keine
 Marke geprüft. Ein Dienst, der Marken annimmt, darf auf diesem Weg nur die eingestellte Organisation bedienen.
+
+### Für welche Marke eine Anfrage gilt: `organisation_der_anfrage`
+
+Seit Welle 1 fragt ein Dienst nach dem Einlass nicht selbst nach `auskunft.organisation`, sondern ruft die Hilfe
+`organisation_der_anfrage(urteil, kopf, eingestellt)`:
+
+```python
+kopf = request.headers.get(KOPF_ORGANISATION)
+urteil = einlass.entscheiden(wert, bereich, alt_erlaubt=..., organisation=organisation_aus(kopf))
+if not urteil.durch:
+    abort(urteil.status)
+org = organisation_der_anfrage(urteil, kopf, einlass.einstellungen.organisation)
+if org is None:
+    abort(403)
+# ab hier liest und schreibt der Dienst nur Daten von `org`
+```
+
+`kopf` ist der rohe Wert des Kopfes (oder `None`), `eingestellt` die Organisation des Dienstes. Die Hilfe gibt den
+Kurznamen zurück, für den die Anfrage gilt, oder `None`. Bei `None` lehnt der Dienst mit 403 ab. Er zeigt nie still
+die Daten der eingestellten Organisation. Die Regel, in dieser Reihenfolge:
+
+1. Hat der Einlass die Anfrage abgelehnt, ist das Ergebnis `None`.
+2. Ohne Kopf gilt die eingestellte Organisation, genau wie bisher.
+3. Ein ungültiger Kopf ergibt `None`.
+4. Nennt der Kopf die eingestellte Organisation, gilt sie.
+5. Eine andere Marke gilt nur, wenn die Auskunft die Anfrage erlaubt hat (`ueber=zugang`) und
+   `auskunft.organisation` genau diese Marke ist.
+6. Sonst ist das Ergebnis `None`.
+
+Der Kopf mit einer fremden Marke wird also nur auf den Stufen `melden` und `scharf` angenommen. Auf `aus` fragt der
+Einlass die Auskunft nicht (`auskunft=None`), und der bisherige Weg (`ueber=alt`) reicht für eine fremde Marke nie.
+Deshalb muss ein Dienst auf `melden` stehen, bevor die App ihm den Kopf mit einer anderen Marke schickt. Sonst lehnt
+er jede solche Anfrage mit 403 ab.
 
 ## Die App
 

@@ -136,6 +136,27 @@ def organisation_aus(kopf: object) -> "str | None":
     return kopf if isinstance(kopf, str) and _MARKE.fullmatch(kopf) else ""
 
 
+def organisation_der_anfrage(urteil: "Entscheidung", kopf: "str | None", eingestellt: str) -> "str | None":
+    """Der Kurzname der Organisation, fuer die eine eingelassene Anfrage gilt; None: der Dienst lehnt mit 403 ab.
+
+    `urteil`: was `entscheiden` gesagt hat. `kopf`: der rohe Wert von KOPF_ORGANISATION (None, wenn er fehlt).
+    `eingestellt`: die Organisation des Dienstes. Ohne Kopf gilt die eingestellte, ebenso, wenn der Kopf sie
+    nennt. Eine andere Marke gilt nur, wenn die Auskunft genau diese Marke erlaubt hat; der bisherige Weg
+    (`ueber == "alt"`, auch auf Stufe aus) reicht dafuer nie."""
+    if not urteil.durch:
+        return None
+    wert = organisation_aus(kopf)
+    if wert is None:
+        return eingestellt
+    if not wert:
+        return None   # ungueltiger Kopf: nie die eingestellte, auch wenn sie leer ist
+    if wert == eingestellt:
+        return eingestellt
+    if urteil.ueber == "zugang" and urteil.auskunft is not None and urteil.auskunft.organisation == wert:
+        return wert
+    return None
+
+
 # --- Die Auskunft fragen und merken ------------------------------------------------------------
 
 _WERT = re.compile(r"[\x21-\x7e]+")
