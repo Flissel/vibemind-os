@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from spaces.zugang.regeln import Regel, Sperre, bereich_gueltig, wirksam
+from spaces.zugang.regeln import Regel, Sperre, bereich_gueltig, wirksam, wirksam_ueber
 
 ORG = Regel("organization", bereiche=frozenset({"ideas", "sales", "marketing"}))
 
@@ -78,3 +78,89 @@ def test_falsche_kette_ist_fehler(kette):
 ])
 def test_bereich_gueltig(k, ok):
     assert bereich_gueltig(k) is ok
+
+
+# Regelkette ueber die uebergeordnete Organisation: Marke, dann die uebergeordnete, dann deren
+# Mitglied und/oder Schluessel.
+
+MARKE = Regel("organization", bereiche=frozenset({"ideas", "sales"}))
+UEBER = Regel("organization", bereiche=frozenset({"ideas", "sales", "marketing"}))
+
+
+def test_ueber_ohne_eigene_regeln_bekommt_die_bereiche_der_marke():
+    z = wirksam_ueber(MARKE, UEBER, ())
+    assert z.bereiche == ("ideas", "sales")
+    assert z.gesperrt is None
+
+
+def test_mitglied_der_ueber_schraenkt_eingebaute_ein():
+    z = wirksam_ueber(MARKE, UEBER, (Regel("member", bereiche=frozenset({"ideas"})),))
+    assert z.bereiche == ("ideas",)
+
+
+def test_custom_space_der_marke_bleibt():
+    z = wirksam_ueber(
+        Regel("organization", bereiche=frozenset({"ideas", "belege"})),
+        Regel("organization", bereiche=frozenset({"ideas"})),
+        (Regel("member", bereiche=frozenset({"ideas"})),),
+    )
+    assert z.bereiche == ("belege", "ideas")
+
+
+def test_sperre_der_marke_gewinnt():
+    z = wirksam_ueber(
+        Regel("organization", gesperrt=True, bereiche=MARKE.bereiche, meldung="marke aus"),
+        Regel("organization", gesperrt=True, bereiche=UEBER.bereiche, meldung="ueber aus"),
+        (Regel("member", gesperrt=True, meldung="mitglied aus"),),
+    )
+    assert z.gesperrt == Sperre("organization", "marke aus")
+    assert z.gesperrt.ebene == "organization"
+    assert z.bereiche == ()
+
+
+def test_sperre_des_mitglieds_der_ueber_sperrt():
+    z = wirksam_ueber(MARKE, UEBER, (Regel("member", gesperrt=True, meldung="aus"),))
+    assert z.gesperrt == Sperre("member", "aus")
+    assert z.gesperrt.ebene == "member"
+    assert z.bereiche == ()
+
+
+def test_sperre_der_ueber_sperrt():
+    z = wirksam_ueber(MARKE, Regel("organization", gesperrt=True, meldung="ueber aus"), ())
+    assert z.gesperrt == Sperre("organization", "ueber aus")
+    assert z.bereiche == ()
+
+
+def test_ueber_mit_mitglied_und_schluessel():
+    z = wirksam_ueber(
+        Regel("organization", bereiche=frozenset({"ideas", "sales", "belege"})),
+        UEBER,
+        (
+            Regel("member", bereiche=frozenset({"ideas", "sales"})),
+            Regel("key", bereiche=frozenset({"sales", "marketing"})),
+        ),
+    )
+    assert z.bereiche == ("belege", "sales")
+
+
+def test_ungesetzte_bereiche_von_marke_und_ueber_sind_leer():
+    assert wirksam_ueber(Regel("organization"), UEBER, ()).bereiche == ()
+    # Ohne eingebaute Bereiche der uebergeordneten ist alles der Marke eigen und bleibt.
+    z = wirksam_ueber(MARKE, Regel("organization"), (Regel("member", bereiche=frozenset()),))
+    assert z.bereiche == ("ideas", "sales")
+
+
+def test_falsche_kette():
+    with pytest.raises(ValueError):
+        wirksam_ueber(MARKE, UEBER, (Regel("key"), Regel("member")))
+
+
+@pytest.mark.parametrize("marke,ueber,rest", [
+    (Regel("member"), UEBER, ()),
+    (MARKE, Regel("key"), ()),
+    (MARKE, UEBER, (Regel("organization"),)),
+    (MARKE, UEBER, (Regel("member"), Regel("member"))),
+])
+def test_falsche_ebenen_sind_fehler(marke, ueber, rest):
+    with pytest.raises(ValueError):
+        wirksam_ueber(marke, ueber, rest)

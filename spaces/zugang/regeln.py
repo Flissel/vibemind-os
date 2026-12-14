@@ -62,3 +62,28 @@ def wirksam(kette: Sequence[Regel]) -> Zugang:
         if regel.bereiche is not None:
             menge = menge & regel.bereiche
     return Zugang(None, tuple(sorted(menge)))
+
+
+def wirksam_ueber(marke: Regel, ueber: Regel, rest: Sequence[Regel]) -> Zugang:
+    """Zugang eines Mitglieds oder Schluessels der uebergeordneten Organisation in einer Marke.
+
+    `marke` und `ueber` sind Regeln der Ebene `organization`, `rest` ist Mitglied und/oder
+    Schluessel der uebergeordneten Organisation. Die erste Sperre in der Reihenfolge `marke`,
+    `ueber`, `rest` gewinnt. Die Bereiche der uebergeordneten sind die eingebauten: nur sie
+    schraenkt `rest` ein. Was die Marke darueber hinaus hat, bleibt ihr eigen.
+    Wirft `ValueError` bei einer Kette in falscher Form.
+    """
+    if marke.ebene != "organization" or ueber.ebene != "organization":
+        raise ValueError("Regelkette in falscher Form")
+    if ("organization",) + tuple(r.ebene for r in rest) not in _ERLAUBTE_KETTEN:
+        raise ValueError("Regelkette in falscher Form")
+    for regel in (marke, ueber, *rest):
+        if regel.gesperrt:
+            return Zugang(Sperre(regel.ebene, regel.meldung), ())
+    eigene = marke.bereiche or frozenset()
+    eingebaute = ueber.bereiche or frozenset()
+    erlaubt = eingebaute
+    for regel in rest:
+        if regel.bereiche is not None:
+            erlaubt = erlaubt & regel.bereiche
+    return Zugang(None, tuple(sorted((eigene & erlaubt) | (eigene - eingebaute))))
