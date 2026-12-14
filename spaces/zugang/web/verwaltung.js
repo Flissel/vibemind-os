@@ -11,6 +11,12 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const appZeichen = new URLSearchParams(location.search).get("app") === "1";
+  // Mit ?app=1&org=<kurzname> waehlt die App ihre aktive Organisation vor. Gilt nur, wenn es sie in
+  // der linken Liste gibt; ein unbekannter oder ungueltiger Wert bleibt ohne Wirkung.
+  const vorwahl = (function () {
+    const wert = appZeichen ? new URLSearchParams(location.search).get("org") : null;
+    return wert && /^[a-z][a-z0-9-]{1,62}$/.test(wert) ? wert : null;
+  })();
   const NICHT_ERREICHBAR = "Der Zugangsdienst ist gerade nicht erreichbar. Den Reiter später erneut öffnen.";
   let anmeldung = null;          // { access_token, refresh_token, expires_at }
   let ueberApp = appZeichen;     // true mit dem Zeichen der App, oder wenn der Dienst ohne eigene Anmeldung antwortet
@@ -323,6 +329,7 @@
     $("anmelden").hidden = true;
     $("org-neu-zeigen").hidden = !betreiber;
     $("innen").hidden = false;
+    if (vorwahl) org = vorwahl;         // organisationenLaden behaelt sie nur, wenn sie in der Liste steht
     await organisationenLaden(meine);   // ohne Organisation sagt es die leere Ansicht rechts
     if (org) await laden();
   }

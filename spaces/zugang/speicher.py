@@ -27,13 +27,25 @@ _EBENE_DB = {"organization": "org", "member": "member", "key": "key"}
 # Kurzname einer Marke (art 'marke'): wie die Pruefung organisation_marke_kurzname in db/002_ueber_marke.sql.
 # Fuer die uebergeordnete Organisation (art 'ueber') gilt weiter die Regel aus db/001_zugang.sql.
 MARKE_KURZNAME = re.compile(r"[a-z][a-z0-9]{1,30}")
+UEBER_KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
 ARTEN = ("ueber", "marke")
+
+
+class KurznameUngueltig(ValueError):
+    """Der Kurzname passt nicht zur Art der Organisation (Pruefungen in db/001 und db/002)."""
 
 
 def art_pruefen(art: str) -> None:
     """Wirft ValueError, wenn `art` weder 'ueber' noch 'marke' ist (wie die Pruefung in db/002)."""
     if art not in ARTEN:
         raise ValueError("Art der Organisation muss 'ueber' oder 'marke' sein")
+
+
+def kurzname_pruefen(kurzname: str, art: str) -> None:
+    """Wirft KurznameUngueltig, wo die Datenbank den Kurznamen fuer diese Art ablehnen wuerde."""
+    regel = MARKE_KURZNAME if art == "marke" else UEBER_KURZNAME
+    if not regel.fullmatch(kurzname or ""):
+        raise KurznameUngueltig("Ungueltiger Kurzname")
 
 
 class GibtEsSchon(Exception):
@@ -167,11 +179,21 @@ class PgSpeicher:
 
     def organisation_anlegen(self, kurzname: str, name: str, art: str = "marke") -> Org:
         # Eine zweite 'ueber' scheitert am Teilindex organisation_eine_ueber: auch das ist GibtEsSchon.
+        # Den Kurznamen prueft schon die Python-Seite; schluepft doch einer durch, wird die
+        # CheckViolation der Datenbank ebenfalls zu KurznameUngueltig.
+        import psycopg.errors
+
         art_pruefen(art)
-        z = self._einmalig(lambda: self._eine(
-            "insert into zugang.organisation (kurzname, name, art) values (%s, %s, %s)"
-            " returning id, kurzname, name, art, ueber_mitarbeit",
-            (kurzname, name, art)))
+        kurzname_pruefen(kurzname, art)
+        try:
+            z = self._einmalig(lambda: self._eine(
+                "insert into zugang.organisation (kurzname, name, art) values (%s, %s, %s)"
+                " returning id, kurzname, name, art, ueber_mitarbeit",
+                (kurzname, name, art)))
+        except psycopg.errors.CheckViolation as fehler:
+            if fehler.diag.constraint_name in ("organisation_marke_kurzname", "organisation_kurzname_check"):
+                raise KurznameUngueltig("Ungueltiger Kurzname") from None
+            raise
         return self._org(z)
 
     def organisation_loeschen(self, org_id: str) -> None:

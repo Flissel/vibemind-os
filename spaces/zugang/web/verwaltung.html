@@ -42,7 +42,7 @@
       <h1>Neue Organisation</h1>
       <form id="org-neu" class="stapel">
         <div class="reihe">
-          <label>Kurzname <input id="org-kurzname" type="text" pattern="[a-z][a-z0-9\-]{1,62}" placeholder="z. B. acme" required></label>
+          <label>Kurzname <input id="org-kurzname" type="text" pattern="[a-z][a-z0-9]{1,30}" maxlength="31" placeholder="z. B. acme" required></label>
           <label>Name <input id="org-name" type="text" maxlength="200" required></label>
         </div>
         <div class="etikett">Bereiche der Organisation</div>

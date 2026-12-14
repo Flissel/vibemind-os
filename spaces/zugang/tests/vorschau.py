@@ -11,6 +11,13 @@ Konten (Passwort: Welt.PASSWORT):
     ben@example.invalid   acme                    ideas, marketing, sales
     cas@example.invalid   andere (Admin)          ideas
     dan@example.invalid   acme und andere         waehlt beim Anmelden die Organisation
+    vorschau@example.invalid
+                          plattform (uebergeordnet, Admin), vibemind (Marke, direkt Admin),
+                          markeb (Marke, ueber plattform)
+
+Organisationen: plattform (art 'ueber'; ideas, marketing, sales), die Marken vibemind (ideas,
+marketing, sales) und markeb (ideas, sales) mit Mitarbeit der uebergeordneten, dazu acme und andere
+ohne diese Mitarbeit (die alten Konten sehen dieselbe Welt wie bisher).
 
 Befehle auf der Standardeingabe, je eine Zeile, Antwort je eine Zeile ("ok ..." oder "fehler ..."):
     bereiche <organisation> <mail> <bereich,bereich|->   "-" hebt die Einschraenkung der Person auf
@@ -32,14 +39,28 @@ from spaces.zugang.tests.hilfen import Welt
 HOST = "127.0.0.1"
 PORT = 8179
 DAN = "dan@example.invalid"
+VORSCHAU = "vorschau@example.invalid"
 
 
 def welt_bauen() -> Welt:
-    """Die Welt der Tests, dazu ein Konto in zwei Organisationen."""
+    """Die Welt der Tests, dazu ein Konto in zwei Organisationen und die uebergeordnete mit zwei Marken."""
     welt = Welt()
+    s = welt.speicher
     dan = welt.auth.konto(DAN, Welt.PASSWORT)
-    welt.speicher.mitglied_anlegen(welt.acme.id, dan, DAN, False, True)
-    welt.speicher.mitglied_anlegen(welt.andere.id, dan, DAN, False, True)
+    s.mitglied_anlegen(welt.acme.id, dan, DAN, False, True)
+    s.mitglied_anlegen(welt.andere.id, dan, DAN, False, True)
+    # acme und andere bleiben fuer sich: Der Admin der uebergeordneten sieht nur die beiden Marken.
+    for alt in (welt.acme, welt.andere):
+        s.ueber_mitarbeit_setzen(alt.id, False)
+    plattform = s.organisation_anlegen("plattform", "Plattform", "ueber")
+    s.regel_setzen(plattform.id, "organization", plattform.id, None, ["ideas", "marketing", "sales"], "")
+    vibemind = s.organisation_anlegen("vibemind", "VibeMind")
+    s.regel_setzen(vibemind.id, "organization", vibemind.id, None, ["ideas", "marketing", "sales"], "")
+    markeb = s.organisation_anlegen("markeb", "Marke B")
+    s.regel_setzen(markeb.id, "organization", markeb.id, None, ["ideas", "sales"], "")
+    konto = welt.auth.konto(VORSCHAU, Welt.PASSWORT)
+    s.mitglied_anlegen(plattform.id, konto, VORSCHAU, True, True)
+    s.mitglied_anlegen(vibemind.id, konto, VORSCHAU, True, True)
     return welt
 
 

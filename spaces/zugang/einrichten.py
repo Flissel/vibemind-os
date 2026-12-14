@@ -1,10 +1,18 @@
 """Befehle des Betreibers: erste Organisation mit Admin anlegen, vorhandenes Konto anhaengen.
 
     python -m spaces.zugang.einrichten organisation --kurzname <k> --name <n> --bereiche a,b \
-        --admin-mail <mail> [--admin-konto <konto-kennung>]
+        --admin-mail <mail> [--admin-konto <konto-kennung>] [--art ueber|marke]
+    python -m spaces.zugang.einrichten marke <kurzname> <name>
     python -m spaces.zugang.einrichten mitglied-anhaengen --kurzname <k> --konto-kennung <uuid> \
         --mail <mail> [--admin]
     python -m spaces.zugang.einrichten einladung-neu --kurzname <k> --konto-kennung <uuid>
+
+`--art` ist ohne Angabe `marke`. Es gibt hoechstens eine Organisation mit `--art ueber` (die
+uebergeordnete). Der Kurzname einer Marke hat nur Kleinbuchstaben und Ziffern (2 bis 31 Zeichen, vorne
+ein Buchstabe); der der uebergeordneten darf auch Bindestriche haben.
+
+`marke` legt eine Marke ohne Mitglieder an, mit den Bereichen der uebergeordneten Organisation. Deren
+Admins arbeiten darin mit, solange die Marke die Mitarbeit nicht abschaltet.
 
 Ohne --admin-konto entsteht ein neues Konto, und der Befehl gibt den Einladungs-Link aus (einmal,
 48 Stunden). Ein vorhandenes Konto wird nur hier angehaengt, nie ueber die Verwaltungsseite: Wer
@@ -24,10 +32,12 @@ from typing import Callable, Sequence
 
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.regeln import bereich_gueltig
-from spaces.zugang.speicher import Speicher
+from spaces.zugang.speicher import ARTEN, MARKE_KURZNAME, Org, Speicher
 from spaces.zugang.supabase_auth import KontoGibtEsSchon, SupabaseAuth
 
 _KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
+MARKE_UNGUELTIG = ("Ungueltiger Kurzname fuer eine Marke (klein, Buchstaben und Ziffern, ohne Bindestrich,"
+                   " 2 bis 31 Zeichen, vorne ein Buchstabe)")
 _KENNUNG = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _MAIL = re.compile(r"[^\s@\x00-\x1f\x7f]{1,64}@[^\s@\x00-\x1f\x7f]{1,255}")
 _STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f]")
@@ -50,16 +60,27 @@ def _pruefen(kurzname: str, mail: str, bereiche: Sequence[str] = (), konto: str 
         raise Abbruch("Das ist keine Konto-Kennung")
 
 
+def _name_pruefen(name: str) -> None:
+    if not name.strip() or _STEUERZEICHEN.search(name) or len(name.strip()) > 200:
+        raise Abbruch("Der Name fehlt oder ist ungueltig (1 bis 200 Zeichen, keine Steuerzeichen)")
+
+
 def organisation_einrichten(speicher: Speicher, auth: SupabaseAuth, oeffentliche_adresse: str, kurzname: str,
                             name: str, bereiche: Sequence[str], admin_mail: str,
-                            admin_konto: str | None = None, uhr: Callable[[], float] = time.time) -> str | None:
+                            admin_konto: str | None = None, uhr: Callable[[], float] = time.time,
+                            art: str = "marke") -> str | None:
     """Legt Organisation, ihre Regel und den ersten Admin an. Liefert den Einladungs-Link oder None."""
     admin_mail = admin_mail.strip().lower()
     _pruefen(kurzname, admin_mail, bereiche, admin_konto)
-    if not name.strip() or _STEUERZEICHEN.search(name) or len(name.strip()) > 200:
-        raise Abbruch("Der Name fehlt oder ist ungueltig (1 bis 200 Zeichen, keine Steuerzeichen)")
+    if art not in ARTEN:
+        raise Abbruch("Die Art ist 'ueber' oder 'marke'")
+    if art == "marke" and not MARKE_KURZNAME.fullmatch(kurzname):
+        raise Abbruch(MARKE_UNGUELTIG)
+    _name_pruefen(name)
     if speicher.organisation(kurzname) is not None:
         raise Abbruch("Diesen Kurznamen gibt es schon")
+    if art == "ueber" and speicher.ueber_organisation() is not None:
+        raise Abbruch("Es gibt schon eine uebergeordnete Organisation")
     neu_angelegt = admin_konto is None
     if neu_angelegt:
         try:
@@ -70,7 +91,7 @@ def organisation_einrichten(speicher: Speicher, auth: SupabaseAuth, oeffentliche
         konto = admin_konto  # type: ignore[assignment]
     org = None
     try:
-        org = speicher.organisation_anlegen(kurzname, name.strip())
+        org = speicher.organisation_anlegen(kurzname, name.strip(), art)
         speicher.regel_setzen(org.id, "organization", org.id, None, sorted(set(bereiche)), "")
         speicher.mitglied_anlegen(org.id, konto, admin_mail, True, not neu_angelegt)
         if not neu_angelegt:
@@ -88,6 +109,26 @@ def organisation_einrichten(speicher: Speicher, auth: SupabaseAuth, oeffentliche
         if neu_angelegt:
             auth.konto_loeschen(konto)
         raise
+
+
+def marke_einrichten(speicher: Speicher, kurzname: str, name: str) -> Org:
+    """Legt eine Marke ohne Mitglieder an, mit den Bereichen der uebergeordneten Organisation."""
+    if not MARKE_KURZNAME.fullmatch(kurzname or ""):
+        raise Abbruch(MARKE_UNGUELTIG)
+    _name_pruefen(name)
+    ueber = speicher.ueber_organisation()
+    if ueber is None:
+        raise Abbruch("Es gibt keine uebergeordnete Organisation (zuerst organisation --art ueber)")
+    if speicher.organisation(kurzname) is not None:
+        raise Abbruch("Diesen Kurznamen gibt es schon")
+    bereiche = speicher.regel(ueber.id, "organization", ueber.id).bereiche or frozenset()
+    org = speicher.organisation_anlegen(kurzname, name.strip(), "marke")
+    try:
+        speicher.regel_setzen(org.id, "organization", org.id, None, sorted(bereiche), "")
+    except Exception:
+        speicher.organisation_loeschen(org.id)
+        raise
+    return org
 
 
 def mitglied_anhaengen(speicher: Speicher, kurzname: str, konto_kennung: str, mail: str, admin: bool) -> str:
@@ -133,6 +174,10 @@ def _argumente(argv: Sequence[str]) -> argparse.Namespace:
     o.add_argument("--bereiche", default="")
     o.add_argument("--admin-mail", required=True)
     o.add_argument("--admin-konto")
+    o.add_argument("--art", choices=ARTEN, default="marke")
+    k = befehle.add_parser("marke")
+    k.add_argument("kurzname")
+    k.add_argument("name")
     m = befehle.add_parser("mitglied-anhaengen")
     m.add_argument("--kurzname", required=True)
     m.add_argument("--konto-kennung", required=True)
@@ -151,11 +196,14 @@ def ausfuehren(argv: Sequence[str], speicher: Speicher, auth: SupabaseAuth, oeff
         if a.befehl == "organisation":
             bereiche = [b.strip() for b in a.bereiche.split(",") if b.strip()]
             link = organisation_einrichten(speicher, auth, oeffentliche_adresse, a.kurzname, a.name, bereiche,
-                                           a.admin_mail, a.admin_konto)
+                                           a.admin_mail, a.admin_konto, art=a.art)
             aus(f"Organisation {a.kurzname} angelegt.")
             if link is not None:
                 aus("Einladung fuer den ersten Admin (gilt einmal und 48 Stunden):")
                 aus(link)
+        elif a.befehl == "marke":
+            marke_einrichten(speicher, a.kurzname, a.name)
+            aus(f"Marke {a.kurzname} angelegt, ohne Mitglieder, mit den Bereichen der uebergeordneten Organisation.")
         elif a.befehl == "einladung-neu":
             link = einladung_neu(speicher, oeffentliche_adresse, a.kurzname, a.konto_kennung)
             aus("Link zum Setzen des Passworts (gilt einmal und 48 Stunden):")

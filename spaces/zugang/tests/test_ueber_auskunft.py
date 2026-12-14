@@ -8,28 +8,7 @@ from __future__ import annotations
 import pytest
 
 from spaces.zugang import schluessel
-from spaces.zugang.speicher import Org
-from spaces.zugang.tests.hilfen import Welt
-
-
-class UeberWelt(Welt):
-    """Welt plus uebergeordnete Organisation `plattform` und die Marken `markeb` und `markec`."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        s = self.speicher
-        self.plattform: Org = s.organisation_anlegen("plattform", "Plattform", "ueber")
-        s.regel_setzen(self.plattform.id, "organization", self.plattform.id, None,
-                       ["ideas", "marketing", "sales"], "")
-        s.mitglied_anlegen(self.plattform.id, self.ben, "ben@example.invalid", True, True)
-        self.markeb: Org = s.organisation_anlegen("markeb", "Marke B")
-        s.regel_setzen(self.markeb.id, "organization", self.markeb.id, None, ["ideas", "sales"], "")
-        markec = s.organisation_anlegen("markec", "Marke C")
-        s.regel_setzen(markec.id, "organization", markec.id, None, ["ideas"], "")
-        s.ueber_mitarbeit_setzen(markec.id, False)
-        neu = s.organisation("markec")
-        assert neu is not None
-        self.markec: Org = neu
+from spaces.zugang.tests.hilfen import UeberWelt, Welt
 
 
 @pytest.fixture()

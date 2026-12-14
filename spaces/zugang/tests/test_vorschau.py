@@ -27,6 +27,27 @@ def test_ein_konto_in_zwei_organisationen():
     assert welt.auth.passwoerter[dan] == Welt.PASSWORT
 
 
+def test_vorschau_konto_mit_ueber_und_zwei_marken():
+    welt = vorschau.welt_bauen()
+    konto = welt.auth.konten[vorschau.VORSCHAU]
+    assert welt.auth.passwoerter[konto] == Welt.PASSWORT
+    antwort = welt.client.get("/v1/organisationen", headers=welt.als(konto))
+    zeilen = {o["slug"]: o for o in antwort.json()["organizations"]}
+    assert set(zeilen) == {"plattform", "vibemind", "markeb"}
+    assert zeilen["plattform"]["art"] == "ueber" and zeilen["plattform"]["admin"] is True
+    assert zeilen["vibemind"] == {"id": zeilen["vibemind"]["id"], "slug": "vibemind", "name": "VibeMind",
+                                  "admin": True, "art": "marke", "via": "mitglied"}
+    assert zeilen["markeb"]["art"] == "marke" and zeilen["markeb"]["via"] == "ueber"
+    assert _zugang(welt, konto, "markeb")["spaces"] == ["ideas", "sales"]
+
+
+def test_die_alten_konten_sehen_die_marken_nicht():
+    welt = vorschau.welt_bauen()
+    for kennung, slugs in ((welt.ada, ["acme"]), (welt.ben, ["acme"]), (welt.cas, ["andere"])):
+        antwort = welt.client.get("/v1/organisationen", headers=welt.als(kennung))
+        assert [o["slug"] for o in antwort.json()["organizations"]] == slugs
+
+
 def test_bereiche_einer_person_einschraenken_und_wieder_freigeben():
     welt = vorschau.welt_bauen()
     assert _zugang(welt, welt.ben)["spaces"] == ["ideas", "marketing", "sales"]

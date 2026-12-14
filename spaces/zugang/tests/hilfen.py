@@ -62,7 +62,8 @@ import uuid  # noqa: E402
 from dataclasses import replace  # noqa: E402
 
 from spaces.zugang.regeln import Regel  # noqa: E402
-from spaces.zugang.speicher import Einladung, GibtEsSchon, Mitglied, Org, Schluessel, art_pruefen  # noqa: E402
+from spaces.zugang.speicher import (Einladung, GibtEsSchon, Mitglied, Org, Schluessel, art_pruefen,  # noqa: E402
+                                    kurzname_pruefen)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, Sitzung,  # noqa: E402
                                          SupabaseNichtErreichbar)
 
@@ -89,7 +90,9 @@ class SpeicherImGedaechtnis:
 
     def organisation_anlegen(self, kurzname, name, art="marke"):
         art_pruefen(art)
-        # Wie in der Datenbank: Kurzname eindeutig, und hoechstens eine 'ueber' (Teilindex).
+        # Wie in der Datenbank: Kurzname passend zur Art (Pruefungen in db/001 und db/002) und
+        # eindeutig, und hoechstens eine 'ueber' (Teilindex).
+        kurzname_pruefen(kurzname, art)
         if self.organisation(kurzname) is not None or (art == "ueber" and self.ueber_organisation() is not None):
             raise GibtEsSchon()
         org = Org(str(uuid.uuid4()), kurzname, name, art)
@@ -313,3 +316,27 @@ class Welt:
 
     def mit(self, wert: str) -> dict:
         return {"Authorization": "Bearer " + wert}
+
+
+class UeberWelt(Welt):
+    """Welt plus uebergeordnete Organisation `plattform` und die Marken `markeb` und `markec`.
+
+    plattform (art 'ueber', Bereiche ideas, marketing, sales), ben Admin dort; Marke markeb
+    (ideas, sales) mit Mitarbeit; Marke markec (ideas) ohne Mitarbeit der uebergeordneten.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        s = self.speicher
+        self.plattform: Org = s.organisation_anlegen("plattform", "Plattform", "ueber")
+        s.regel_setzen(self.plattform.id, "organization", self.plattform.id, None,
+                       ["ideas", "marketing", "sales"], "")
+        s.mitglied_anlegen(self.plattform.id, self.ben, "ben@example.invalid", True, True)
+        self.markeb: Org = s.organisation_anlegen("markeb", "Marke B")
+        s.regel_setzen(self.markeb.id, "organization", self.markeb.id, None, ["ideas", "sales"], "")
+        markec = s.organisation_anlegen("markec", "Marke C")
+        s.regel_setzen(markec.id, "organization", markec.id, None, ["ideas"], "")
+        s.ueber_mitarbeit_setzen(markec.id, False)
+        neu = s.organisation("markec")
+        assert neu is not None
+        self.markec: Org = neu

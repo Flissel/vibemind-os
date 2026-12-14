@@ -19,13 +19,14 @@ from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.anmeldung import AnmeldungUngueltig, Konto, Pruefer
 from spaces.zugang.einstellungen import Einstellungen
 from spaces.zugang.regeln import Regel, Zugang, bereich_gueltig, wirksam, wirksam_ueber
-from spaces.zugang.speicher import GibtEsSchon, Mitglied, Org, Schluessel, Speicher, kette_von
+from spaces.zugang.speicher import (MARKE_KURZNAME, GibtEsSchon, KurznameUngueltig, Mitglied, Org, Schluessel,
+                                    Speicher, kette_von)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, SupabaseAuth,
                                          SupabaseNichtErreichbar)
 
@@ -121,6 +122,15 @@ class OrgAendern(_Streng):
     bereiche: list[str] | None = None
     gesperrt: bool | None = None
     meldung: str | None = Field(default=None, max_length=500)
+
+
+class MarkeNeu(_Streng):
+    kurzname: str
+    name: str = Field(min_length=1, max_length=200)
+
+
+class MitarbeitAendern(_Streng):
+    ueber_mitarbeit: StrictBool
 
 
 class Bremse:
@@ -229,6 +239,23 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         kette = kette_von(speicher, ueber.id, konto_kennung, schluessel_id)
         return wirksam_ueber(speicher.regel(org.id, "organization", org.id), kette[0], kette[1:])
 
+    def aktiver_admin(org: Org, mitglied: Mitglied | None) -> bool:
+        """Ist dieses Mitglied von `org` Admin und weder selbst noch ueber die Organisation gesperrt?"""
+        return (mitglied is not None and mitglied.admin
+                and wirksam(kette_von(speicher, org.id, mitglied.konto_kennung, None)).gesperrt is None)
+
+    def direkter_verwalter(request: Request, kurzname: str) -> tuple[Konto, Org]:
+        """Nur ein nicht gesperrter Admin dieser Organisation selbst oder der Betreiber.
+
+        Fuer Entscheidungen, die eine Marke ueber sich selbst trifft: Der Admin der uebergeordneten
+        zaehlt hier nicht.
+        """
+        konto = konto_von(request)
+        org = org_oder_403(kurzname)
+        if not ist_betreiber(konto) and not aktiver_admin(org, speicher.mitglied(org.id, konto.kennung)):
+            raise _fehler(403, KEIN_ZUGANG)
+        return konto, org
+
     def verwalter(request: Request, kurzname: str) -> tuple[Konto, Org]:
         """Admin dieser Organisation (nicht gesperrt) oder Betreiber.
 
@@ -241,9 +268,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
             return konto, org
         mitglied = speicher.mitglied(org.id, konto.kennung)
         if mitglied is not None:
-            if not mitglied.admin:
-                raise _fehler(403, KEIN_ZUGANG)
-            if wirksam(kette_von(speicher, org.id, konto.kennung, None)).gesperrt is not None:
+            if not aktiver_admin(org, mitglied):
                 raise _fehler(403, KEIN_ZUGANG)
             return konto, org
         ueber = ueber_fuer(org)
@@ -485,6 +510,18 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         log.info("Einladung eingeloest: konto=%s", einladung.konto_kennung)
         return Response(status_code=204)
 
+    # --- Verwaltung: die Organisation selbst ----------------------------------------------------
+    @app.patch("/v1/verwaltung/{org}")
+    def organisation_einstellen(request: Request, org: str, ein: MitarbeitAendern) -> dict:
+        # Ob die Mitglieder der uebergeordneten mitarbeiten, entscheidet die Marke selbst (oder der Betreiber).
+        wer, o = direkter_verwalter(request, org)
+        if o.art != "marke":
+            raise _fehler(422, "Nur eine Marke hat die Mitarbeit der uebergeordneten Organisation")
+        speicher.ueber_mitarbeit_setzen(o.id, ein.ueber_mitarbeit)
+        neu = speicher.organisation(o.kurzname) or o
+        log.info("Mitarbeit geaendert: org=%s an=%s durch=%s", o.kurzname, ein.ueber_mitarbeit, wer.kennung)
+        return {"organization": org_bild(neu)}
+
     # --- Verwaltung: Mitglieder -----------------------------------------------------------------
     @app.get("/v1/verwaltung/{org}/mitglieder")
     def mitglieder(request: Request, org: str) -> dict:
@@ -613,6 +650,34 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         log.info("Schluessel widerrufen: org=%s id=%s durch=%s", o.kurzname, gefunden.id, wer.kennung)
         return Response(status_code=204)
 
+    # --- Uebergeordnete Organisation: Marken anlegen ---------------------------------------------
+    @app.post("/v1/ueber/marken", status_code=201)
+    def marke_anlegen(request: Request, ein: MarkeNeu) -> dict:
+        """Neue Marke ohne Mitglieder, mit den Bereichen der uebergeordneten. Betreiber oder deren Admin."""
+        konto = konto_von(request)
+        ueber = speicher.ueber_organisation()
+        if not ist_betreiber(konto):
+            if ueber is None or not aktiver_admin(ueber, speicher.mitglied(ueber.id, konto.kennung)):
+                raise _fehler(403, KEIN_ZUGANG)
+        if ueber is None:
+            raise _fehler(409, "Es gibt keine uebergeordnete Organisation")
+        if not MARKE_KURZNAME.fullmatch(ein.kurzname):
+            raise _fehler(422, "Ungueltiger Kurzname")
+        name = name_von(ein.name)
+        try:
+            org = speicher.organisation_anlegen(ein.kurzname, name, "marke")
+        except KurznameUngueltig:
+            raise _fehler(422, "Ungueltiger Kurzname") from None
+        except GibtEsSchon:
+            raise _fehler(409, "Diesen Kurznamen gibt es schon") from None
+        try:
+            speicher.regel_setzen(org.id, "organization", org.id, None, sorted(bereiche_der_org(ueber)), "")
+        except Exception:
+            speicher.organisation_loeschen(org.id)    # keine Marke ohne ihre Regel zuruecklassen
+            raise
+        log.info("Marke angelegt: org=%s durch=%s", org.kurzname, konto.kennung)
+        return {"organization": org_bild(org)}
+
     # --- Betrieb: Organisationen ----------------------------------------------------------------
     @app.get("/v1/betrieb/organisationen")
     def organisationen(request: Request) -> dict:
@@ -622,12 +687,15 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     @app.post("/v1/betrieb/organisationen", status_code=201)
     def organisation_anlegen(request: Request, ein: OrgNeu) -> dict:
         wer = betreiber(request)
-        if not _KURZNAME.fullmatch(ein.kurzname):
+        # Hier entsteht eine Marke (art 'marke'): deren Kurzname ist strenger als der allgemeine.
+        if not MARKE_KURZNAME.fullmatch(ein.kurzname):
             raise _fehler(422, "Ungueltiger Kurzname")
         bereiche_pruefen(ein.bereiche, None)
         name = name_von(ein.name)
         try:
             org = speicher.organisation_anlegen(ein.kurzname, name)
+        except KurznameUngueltig:
+            raise _fehler(422, "Ungueltiger Kurzname") from None
         except GibtEsSchon:
             raise _fehler(409, "Diesen Kurznamen gibt es schon") from None
         speicher.regel_setzen(org.id, "organization", org.id, None, sorted(set(ein.bereiche)), "")

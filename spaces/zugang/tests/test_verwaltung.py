@@ -196,13 +196,13 @@ def test_schluessel_falsche_eingabe_und_fremde_organisation(w):
 
 def test_organisation_anlegen_und_aendern(w):
     kopf = w.als(w.opa)
-    antwort = w.client.post(B, json={"kurzname": "neu-gmbh", "name": "Neu", "bereiche": ["ideas", "sales"]}, headers=kopf)
+    antwort = w.client.post(B, json={"kurzname": "neugmbh", "name": "Neu", "bereiche": ["ideas", "sales"]}, headers=kopf)
     assert antwort.status_code == 201
     assert antwort.json()["organization"]["bereiche"] == ["ideas", "sales"]
-    assert w.client.post(B, json={"kurzname": "neu-gmbh", "name": "Nochmal"}, headers=kopf).status_code == 409
+    assert w.client.post(B, json={"kurzname": "neugmbh", "name": "Nochmal"}, headers=kopf).status_code == 409
     assert w.client.post(B, json={"kurzname": "Neu GmbH", "name": "x"}, headers=kopf).status_code == 422
-    assert w.client.post(B, json={"kurzname": "ok-name", "name": "x", "bereiche": ["A"]}, headers=kopf).status_code == 422
-    assert {o["slug"] for o in w.client.get(B, headers=kopf).json()["organizations"]} == {"acme", "andere", "neu-gmbh"}
+    assert w.client.post(B, json={"kurzname": "okname", "name": "x", "bereiche": ["A"]}, headers=kopf).status_code == 422
+    assert {o["slug"] for o in w.client.get(B, headers=kopf).json()["organizations"]} == {"acme", "andere", "neugmbh"}
     assert w.client.put(B + "/gibtsnicht", json={"gesperrt": True}, headers=kopf).status_code == 404
     assert w.client.put(B + "/acme", json={"bereiche": None}, headers=kopf).status_code == 422
 
@@ -238,9 +238,9 @@ def test_kein_klartext_im_log(w, caplog):
 @pytest.mark.parametrize("name", [" ", "\t", "a\x00b", "zeile\numbruch"])
 def test_namen_ohne_inhalt_oder_mit_steuerzeichen_sind_422(w, name):
     assert w.client.post(S, json={"name": name}, headers=w.als(w.ada)).status_code == 422
-    assert w.client.post("/v1/betrieb/organisationen", json={"kurzname": "neu-org", "name": name},
+    assert w.client.post("/v1/betrieb/organisationen", json={"kurzname": "neuorg", "name": name},
                          headers=w.als(w.opa)).status_code == 422
-    assert w.speicher.schluessel_liste(w.acme.id) == [] and w.speicher.organisation("neu-org") is None
+    assert w.speicher.schluessel_liste(w.acme.id) == [] and w.speicher.organisation("neuorg") is None
 
 
 def test_meldung_und_mail_ohne_steuerzeichen(w):

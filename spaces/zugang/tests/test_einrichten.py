@@ -166,3 +166,86 @@ def test_name_mit_steuerzeichen_bricht_ab(teile):
     speicher, auth = teile
     code, _ = lauf(teile, "organisation", "--kurzname", "acme", "--name", "A\x00B", "--admin-mail", "a@example.invalid")
     assert code == 1 and speicher.organisationen() == [] and auth.rufe == []
+
+
+# --- Uebergeordnete Organisation und Marken -------------------------------------------------------
+
+UEBER = ("organisation", "--kurzname", "plattform", "--name", "Plattform", "--bereiche", "ideas,sales",
+         "--admin-mail", "ada@example.invalid", "--art", "ueber")
+
+
+def test_organisation_ist_ohne_art_eine_marke(teile):
+    speicher, _ = teile
+    assert lauf(teile, *ORG, "ada@example.invalid")[0] == 0
+    assert speicher.organisation("acme").art == "marke"
+
+
+def test_organisation_als_ueber(teile):
+    speicher, _ = teile
+    code, zeilen = lauf(teile, *UEBER)
+    assert code == 0 and zeilen[0] == "Organisation plattform angelegt."
+    assert speicher.ueber_organisation() == speicher.organisation("plattform")
+    assert speicher.organisation("plattform").art == "ueber"
+
+
+def test_zweite_ueber_bricht_ab_und_aendert_nichts(teile):
+    speicher, auth = teile
+    lauf(teile, *UEBER)
+    rufe = list(auth.rufe)
+    code, zeilen = lauf(teile, "organisation", "--kurzname", "zweite", "--name", "Zweite", "--admin-mail",
+                        "bea@example.invalid", "--art", "ueber")
+    assert code == 1 and "nichts geaendert" in zeilen[0] and "uebergeordnete" in zeilen[0]
+    assert auth.rufe == rufe and [o.kurzname for o in speicher.organisationen()] == ["plattform"]
+
+
+def test_ueber_darf_bindestrich_marke_nicht(teile):
+    speicher, auth = teile
+    assert lauf(teile, "organisation", "--kurzname", "plattform-eins", "--name", "P", "--admin-mail",
+                "a@example.invalid", "--art", "ueber")[0] == 0
+    code, zeilen = lauf(teile, "organisation", "--kurzname", "neu-gmbh", "--name", "Neu", "--admin-mail",
+                        "b@example.invalid")
+    assert code == 1 and "Kurzname" in zeilen[0]
+    assert speicher.organisation("neu-gmbh") is None
+    assert ("konto_anlegen", "b@example.invalid") not in auth.rufe
+
+
+def test_unbekannte_art_bricht_ab(teile):
+    with pytest.raises(SystemExit):
+        lauf(teile, *ORG, "ada@example.invalid", "--art", "konzern")
+
+
+def test_einrichten_marke(teile):
+    speicher, auth = teile
+    lauf(teile, *UEBER)
+    rufe = list(auth.rufe)
+    code, zeilen = lauf(teile, "marke", "markeb", "Marke B")
+    assert code == 0 and zeilen[0].startswith("Marke markeb angelegt")
+    org = speicher.organisation("markeb")
+    assert org.art == "marke" and org.name == "Marke B" and org.ueber_mitarbeit is True
+    assert speicher.mitglieder(org.id) == []
+    assert speicher.regel(org.id, "organization", org.id).bereiche == {"ideas", "sales"}   # die von plattform
+    assert auth.rufe == rufe                                                             # kein Konto, keine Mail
+
+
+@pytest.mark.parametrize("argv", [
+    ("marke", "marke-b", "Marke B"),
+    ("marke", "Markeb", "Marke B"),
+    ("marke", "1marke", "Marke B"),
+    ("marke", "a" * 32, "Marke B"),
+    ("marke", "markeb", " "),
+    ("marke", "markeb", "A\x00B"),
+    ("marke", "plattform", "Nochmal"),
+])
+def test_einrichten_marke_ungueltig(teile, argv):
+    speicher, _ = teile
+    lauf(teile, *UEBER)
+    code, zeilen = lauf(teile, *argv)
+    assert code == 1 and "nichts geaendert" in zeilen[0]
+    assert [o.kurzname for o in speicher.organisationen()] == ["plattform"]
+
+
+def test_einrichten_marke_ohne_ueber(teile):
+    speicher, _ = teile
+    code, zeilen = lauf(teile, "marke", "markeb", "Marke B")
+    assert code == 1 and "uebergeordnete" in zeilen[0]
+    assert speicher.organisationen() == []

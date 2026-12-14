@@ -1,7 +1,10 @@
 """Tests der zwei Seiten: Auslieferung, Sicherheits-Koepfe, keine Fremd-Quellen."""
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -311,6 +314,74 @@ def test_meldung_verdeckt_die_einstellungen_nicht():
     stil = (WEB / "stil.css").read_text(encoding="utf-8")
     regel = re.search(r"body\.verwaltung \.meldung \{([^}]*)\}", stil).group(1)
     assert re.search(r"(?<![-\w])bottom\s*:", regel) and not re.search(r"(?<![-\w])top\s*:", regel)
+
+
+# --- Vorwahl der Organisation ueber ?app=1&org=<kurzname> ---------------------------------------
+
+# Laeuft verwaltung.js in node mit einer Attrappe fuer DOM und fetch und gibt aus, welche Organisation
+# die Seite laedt (der erste Abruf /v1/verwaltung/<kurzname>/mitglieder).
+_LAUF = r"""
+const fs = require("node:fs"), vm = require("node:vm");
+const [skriptPfad, suche] = process.argv.slice(2);
+const ding = new Proxy(function () {}, {
+  get: (_, k) => (k === "then" ? undefined : k === Symbol.toPrimitive ? () => "" : ding),
+  set: () => true, apply: () => ding,
+});
+const orgs = ["acme", "markeb", "vibemind"].map((s) => ({ id: s, slug: s, name: s, admin: true, art: "marke", via: "mitglied" }));
+const wege = [];
+async function fetch(pfad) {
+  wege.push(pfad);
+  let daten = { betreiber: false, organizations: orgs };
+  const m = /^\/v1\/verwaltung\/([^/]+)\/(mitglieder|schluessel)$/.exec(pfad);
+  if (m && m[2] === "mitglieder") daten = { organization: { slug: m[1], name: m[1], bereiche: [], gesperrt: false, meldung: "" }, mitglieder: [] };
+  if (m && m[2] === "schluessel") daten = { schluessel: [] };
+  return { status: 200, ok: true, json: async () => daten };
+}
+const umgebung = { document: { getElementById: () => ding, createElement: () => ding }, location: { search: suche },
+  URLSearchParams, fetch, setTimeout, clearTimeout, confirm: () => false, console };
+vm.runInNewContext(fs.readFileSync(skriptPfad, "utf8"), umgebung);
+setTimeout(() => {
+  const erster = wege.find((w) => w.endsWith("/mitglieder"));
+  console.log(JSON.stringify({ geladen: erster ? erster.split("/")[3] : null }));
+}, 200);
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node fehlt")
+@pytest.mark.parametrize("suche,erwartet", [
+    ("?app=1&org=markeb", "markeb"),
+    ("?app=1&org=vibemind", "vibemind"),
+    ("?app=1", "acme"),                         # ohne Vorwahl die erste der Liste
+    ("?app=1&org=gibtsnicht", "acme"),          # unbekannt: ignoriert
+    ("?app=1&org=../markeb", "acme"),           # ungueltig: ignoriert
+    ("?app=1&org=Markeb", "acme"),
+    ("?app=1&org=", "acme"),
+])
+def test_app_waehlt_die_organisation_vor(tmp_path, suche, erwartet):
+    lauf = tmp_path / "lauf.js"
+    lauf.write_text(_LAUF, encoding="utf-8")
+    fertig = subprocess.run(["node", str(lauf), str(WEB / "verwaltung.js"), suche],
+                            capture_output=True, text=True, timeout=30)
+    assert fertig.returncode == 0, fertig.stderr
+    assert json.loads(fertig.stdout.strip().splitlines()[-1]) == {"geladen": erwartet}
+
+
+def test_vorwahl_nur_mit_dem_zeichen_der_app_und_nur_aus_der_liste():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    vorwahl = skript[skript.index("const vorwahl ="):]
+    vorwahl = vorwahl[:vorwahl.index("})();")]
+    assert "appZeichen" in vorwahl and '.get("org")' in vorwahl
+    assert "/^[a-z][a-z0-9-]{1,62}$/" in vorwahl
+    betreten = _funktion(skript, "async function betreten(")
+    assert betreten.index("org = vorwahl") < betreten.index("await organisationenLaden(meine)")
+    # organisationenLaden behaelt eine gewaehlte Organisation nur, wenn sie in der Liste steht
+    assert "orgs.some((o) => o.slug === vorher) ? vorher" in _funktion(skript, "async function organisationenLaden(")
+
+
+def test_neue_organisation_nimmt_nur_einen_markennamen():
+    # Der Betreiber legt hier eine Marke an: dieselbe Regel wie MARKE_KURZNAME, schon vor dem Absenden.
+    seite = (WEB / "verwaltung.html").read_text(encoding="utf-8")
+    assert re.search(r'<input id="org-kurzname"[^>]*\spattern="\[a-z\]\[a-z0-9\]\{1,30\}"', seite)
 
 
 def test_bereich_ausserhalb_der_organisation_bleibt_erhalten():
