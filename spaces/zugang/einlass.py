@@ -11,7 +11,8 @@ merkt sich der Einlass kurz. Ob eine Ablehnung wirkt, sagt die Stufe des Dienste
 
 Was der Einlass aus der Antwort der Auskunft (GET /v1/zugang) uebernimmt:
 
-    organization.slug   muss die eingestellte Organisation sein
+    organization.slug   muss die gefragte Organisation sein (ohne Kopf: die eingestellte)
+    organization.ueber  nur bei einer anderen Marke als der eingestellten: muss VIBEMIND_ZUGANG_UEBER sein
     subject.kind        member | key
     subject.id          Kennung des Mitglieds oder des Schluessels
     subject.mail        nur bei member: die hinterlegte Adresse, unveraendert; fehlt sie oder passt sie nicht
@@ -27,6 +28,13 @@ Einstellungen (Umgebung des Dienstes):
     VIBEMIND_ZUGANG_URL             Adresse des Zugangsdienstes (https, oder http nur zum eigenen Rechner)
     VIBEMIND_ZUGANG_ORGANISATION    Kurzname der Organisation, fuer die der Dienst laeuft
     VIBEMIND_ZUGANG_STUFE_<DIENST>  aus | melden | scharf; fehlt sie, gilt aus; Unbekanntes gilt als scharf
+    VIBEMIND_ZUGANG_UEBER           Kurzname der uebergeordneten Organisation; leer: nur die eingestellte gilt
+
+Marken: Eine Anfrage kann mit dem Kopf `X-VibeMind-Organisation` (KOPF_ORGANISATION) eine Marke waehlen. Der
+Dienst reicht `organisation_aus(<Kopf>)` als `organisation` an `entscheiden` oder `fragen` weiter. Ohne Kopf gilt
+die eingestellte Organisation wie bisher. Eine andere Marke gilt nur, wenn die Auskunft sie mit derselben
+uebergeordneten Organisation nennt, die der Dienst eingestellt hat; sonst ist die Antwort `fremd`. Das Gedaechtnis
+gilt je Organisation und Wert, auch im Ausfall.
 """
 from __future__ import annotations
 
@@ -59,7 +67,10 @@ MAIL_MIN, MAIL_MAX = 3, 320         # Laenge einer Adresse, die der Einlass uebe
 _STUECK = 4096
 SCHLUESSEL_VORSATZ = "vmk_"
 
-_KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
+KOPF_ORGANISATION = "X-VibeMind-Organisation"   # waehlt in einer Anfrage die Marke
+
+_KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")   # eingestellte und uebergeordnete Organisation
+_MARKE = re.compile(r"[a-z][a-z0-9]{1,30}")        # eine Marke, wie sie im Kopf steht
 _EIGENER_RECHNER = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -69,6 +80,8 @@ class Einstellungen:
     stufe: str          # eine aus STUFEN
     adresse: str        # ohne Schraegstrich am Ende; "" wenn leer oder ungueltig
     organisation: str   # Kurzname; "" wenn leer oder ungueltig
+    ueber: str = ""     # Kurzname der uebergeordneten Organisation; "" wenn leer oder ungueltig (dann keine
+                        # andere Marke)
 
     @property
     def vollstaendig(self) -> bool:
@@ -105,12 +118,22 @@ def einstellungen_lesen(env: Mapping[str, str], dienst: str) -> Einstellungen:
     """Liest die Einstellungen eines Dienstes. Falsches wird leer, nie geraten."""
     name = dienst.strip().lower()
     organisation = (env.get("VIBEMIND_ZUGANG_ORGANISATION") or "").strip()
+    ueber = (env.get("VIBEMIND_ZUGANG_UEBER") or "").strip()
     return Einstellungen(
         dienst=name,
         stufe=_stufe(env.get("VIBEMIND_ZUGANG_STUFE_" + name.upper()) or ""),
         adresse=_adresse(env.get("VIBEMIND_ZUGANG_URL") or ""),
         organisation=organisation if _KURZNAME.fullmatch(organisation) else "",
+        ueber=ueber if _KURZNAME.fullmatch(ueber) else "",
     )
+
+
+def organisation_aus(kopf: object) -> "str | None":
+    """Die Marke aus dem Kopf KOPF_ORGANISATION: der Wert, wenn er ein gueltiger Kurzname einer Marke ist;
+    "" wenn er ungueltig ist (dann lehnt der Einlass ohne Frage ab); None, wenn der Kopf fehlt."""
+    if kopf is None:
+        return None
+    return kopf if isinstance(kopf, str) and _MARKE.fullmatch(kopf) else ""
 
 
 # --- Die Auskunft fragen und merken ------------------------------------------------------------
@@ -127,6 +150,9 @@ class Auskunft:
     alt: bool = False   # True: aus dem Gedaechtnis jenseits der Merkzeit, weil die Auskunft nicht antwortete
     mail: str = field(default="", repr=False)   # die hinterlegte Adresse des Mitglieds, unveraendert;
                                                 # bei einem Schluessel immer ""; steht in keiner Darstellung
+    organisation: str = field(default="", compare=False)   # Kurzname, fuer den die Antwort gilt; nur bei
+                                                           # erlaubt, sonst "". Zaehlt beim Vergleich nicht,
+                                                           # damit Vergleiche mit Positionen gleich bleiben
 
 
 Holen = Callable[[str, str, str], "tuple[int, bytes]"]
@@ -235,8 +261,13 @@ def _ablauf(wert: str) -> "float | None":
     return float(exp) if isinstance(exp, (int, float)) and not isinstance(exp, bool) else None
 
 
-def _lesen(status: int, koerper: bytes, organisation: str, wert: str, jetzt: float) -> "_Eintrag | None":
-    """Macht aus der Antwort der Auskunft einen Eintrag; None bei allem Unerwarteten."""
+def _lesen(status: int, koerper: bytes, organisation: str, wert: str, jetzt: float,
+           ueber: "str | None" = None) -> "_Eintrag | None":
+    """Macht aus der Antwort der Auskunft einen Eintrag; None bei allem Unerwarteten.
+
+    `ueber=None`: gefragt ist die eingestellte Organisation; die Antwort muss sie nennen. Sonst ist eine andere
+    Marke gefragt: eine Antwort gilt nur, wenn sie diese Marke mit genau dieser (nicht leeren) uebergeordneten
+    Organisation nennt; jede andere gueltige Antwort ist `fremd`."""
     if status == 401:
         return _Eintrag("unbekannt", jetzt, 0.0)
     if status == 403:
@@ -254,11 +285,16 @@ def _lesen(status: int, koerper: bytes, organisation: str, wert: str, jetzt: flo
         return None
     art, kennung = wer.get("kind"), wer.get("id")
     bereiche, sperre = zugang.get("spaces"), zugang.get("blocked", False)
-    if (org.get("slug") != organisation or art not in ("member", "key")
+    if (art not in ("member", "key")
             or not isinstance(kennung, str) or not kennung
             or not isinstance(bereiche, list) or not all(isinstance(b, str) for b in bereiche)
             or not (sperre is None or isinstance(sperre, dict))):
         return None
+    if ueber is None:
+        if org.get("slug") != organisation:
+            return None
+    elif not ueber or org.get("slug") != organisation or org.get("ueber") != ueber:
+        return _Eintrag("fremd", jetzt, 0.0)
     hoechstens = jetzt + SCHLUESSEL_AUSFALL_S
     if wert.startswith(SCHLUESSEL_VORSATZ):
         grenze = hoechstens
@@ -316,7 +352,8 @@ class Einlass:
         self._zeitgrenze_s = zeitgrenze_s
         self._ausfall_s = ausfall_s
         self._sperre = threading.Lock()
-        # SHA-256 des Werts -> Eintrag; Antworten und Ablehnungen getrennt, damit Ablehnungen keine Antwort verdraengen
+        # SHA-256 aus Organisation und Wert -> Eintrag; Antworten und Ablehnungen getrennt, damit Ablehnungen
+        # keine Antwort verdraengen
         self._antworten: "OrderedDict[str, _Eintrag]" = OrderedDict()
         self._ablehnungen: "OrderedDict[str, _Eintrag]" = OrderedDict()
         self._laufend: "dict[str, _Laufend]" = {}
@@ -325,17 +362,18 @@ class Einlass:
         self._gemeldet: "dict[tuple[str, str], list[float]]" = {}   # (art, ueber) -> [letzte Zeile, Anzahl seitdem]
 
     def entscheiden(self, wert: object, bereich: "str | None", *, alt_erlaubt: bool,
-                    wert_ist_alt: bool = False) -> Entscheidung:
+                    wert_ist_alt: bool = False, organisation: "str | None" = None) -> Entscheidung:
         """Ob die Anfrage hinein darf. `alt_erlaubt`: was die bisherige Pruefung des Dienstes dazu sagt
         (bei einem Dienst ohne eigene Pruefung immer True). `wert_ist_alt`: der Wert ist der eigene alte
-        Schluessel des Dienstes; er geht nie an die Auskunft und wird weder gehasht noch gemerkt."""
+        Schluessel des Dienstes; er geht nie an die Auskunft und wird weder gehasht noch gemerkt.
+        `organisation`: die Marke aus dem Kopf (`organisation_aus`); None: die eingestellte, wie bisher."""
         stufe = self.einstellungen.stufe
         if stufe == "aus":
             return Entscheidung(alt_erlaubt, 200 if alt_erlaubt else 401, "alt" if alt_erlaubt else "", None)
         if wert_ist_alt:
             auskunft = Auskunft("alter_schluessel" if self.einstellungen.vollstaendig else "nicht_eingerichtet")
         else:
-            auskunft = self.fragen(wert, bereich)
+            auskunft = self.fragen(wert, bereich, organisation)
         if auskunft.art == "erlaubt":
             return Entscheidung(True, 200, "zugang", auskunft)
         durch = stufe == "melden" and alt_erlaubt
@@ -360,16 +398,33 @@ class Einlass:
         except Exception:  # noqa: BLE001 - ein volles Log darf die Pruefung nicht stoeren
             pass
 
-    def fragen(self, wert: object, bereich: "str | None") -> Auskunft:
-        """Was die Auskunft zu diesem Wert sagt. `bereich=None`: irgendein gueltiger Zugang der Organisation."""
-        if not self.einstellungen.vollstaendig:
+    def fragen(self, wert: object, bereich: "str | None", organisation: "str | None" = None) -> Auskunft:
+        """Was die Auskunft zu diesem Wert sagt. `bereich=None`: irgendein gueltiger Zugang der Organisation.
+        `organisation`: die Marke aus dem Kopf; None: die eingestellte Organisation, wie bisher. "" oder ein
+        ungueltiger Kurzname ist `fremd`, ebenso eine andere Marke, solange VIBEMIND_ZUGANG_UEBER leer ist;
+        beides ohne Frage an die Auskunft."""
+        e = self.einstellungen
+        if not e.vollstaendig:
             return Auskunft("nicht_eingerichtet")
         if not isinstance(wert, str) or len(wert) > WERT_MAX or not _WERT.fullmatch(wert):
             return Auskunft("kein_wert")
-        eintrag, alt = self._eintrag(hashlib.sha256(wert.encode("ascii")).hexdigest(), wert)
-        return Auskunft("nicht_erreichbar") if eintrag is None else _auswerten(eintrag, bereich, alt)
+        ziel = e.organisation if organisation is None else organisation
+        if ziel == e.organisation:
+            ueber = None
+        elif isinstance(ziel, str) and _MARKE.fullmatch(ziel) and e.ueber:
+            ueber = e.ueber
+        else:
+            return Auskunft("fremd")
+        # je Organisation und Wert ein Eintrag: die Antwort einer Marke gilt nie fuer eine andere
+        kennung = hashlib.sha256((ziel + "\n" + wert).encode("utf-8")).hexdigest()
+        eintrag, alt = self._eintrag(kennung, wert, ziel, ueber)
+        if eintrag is None:
+            return Auskunft("nicht_erreichbar")
+        auskunft = _auswerten(eintrag, bereich, alt)
+        return replace(auskunft, organisation=ziel) if auskunft.art == "erlaubt" else auskunft
 
-    def _eintrag(self, kennung: str, wert: str) -> "tuple[_Eintrag | None, bool]":
+    def _eintrag(self, kennung: str, wert: str, organisation: str,
+                 ueber: "str | None") -> "tuple[_Eintrag | None, bool]":
         jetzt = self._uhr()
         with self._sperre:
             gemerkt = self._antworten.get(kennung)
@@ -395,7 +450,7 @@ class Einlass:
             laufend.fertig.wait(self._zeitgrenze_s + 1)
             return laufend.ergebnis
         try:
-            laufend.ergebnis = self._neu(kennung, wert, laufend)
+            laufend.ergebnis = self._neu(kennung, wert, organisation, ueber, laufend)
         finally:
             with self._sperre:
                 self._laufend.pop(kennung, None)
@@ -425,11 +480,12 @@ class Einlass:
                     laufend.roh = roh
             laufend.geholt.set()
 
-    def _neu(self, kennung: str, wert: str, laufend: _Laufend) -> "tuple[_Eintrag | None, bool]":
+    def _neu(self, kennung: str, wert: str, organisation: str, ueber: "str | None",
+             laufend: _Laufend) -> "tuple[_Eintrag | None, bool]":
         e = self.einstellungen
         gestartet = False
         try:
-            threading.Thread(target=self._arbeiten, args=(e.adresse, e.organisation, wert, laufend),
+            threading.Thread(target=self._arbeiten, args=(e.adresse, organisation, wert, laufend),
                              name="zugang-einlass", daemon=True).start()
             gestartet = True
         except Exception:  # noqa: BLE001 - kein Thread zu haben: wie kein freier Platz
@@ -453,7 +509,7 @@ class Einlass:
             try:
                 status, koerper = roh
                 transportfehler = isinstance(status, int) and status >= 500
-                neu = _lesen(status, koerper, e.organisation, wert, self._uhr())
+                neu = _lesen(status, koerper, organisation, wert, self._uhr(), ueber)
             except Exception:  # noqa: BLE001 - eine Pruefung darf den Dienst nie abstuerzen lassen
                 neu = None
         jetzt = self._uhr()

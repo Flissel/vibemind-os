@@ -66,6 +66,42 @@ Zwei Grenzen gegen einen hängenden Zugangsdienst:
 - Scheitert eine Frage, weil er nicht erreichbar ist (keine Antwort, Zeitgrenze oder Status ab 500), werden 5 Sekunden
   lang Anmeldungen ohne alte Antwort sofort abgewiesen, ohne ihn zu fragen. Eine alte Antwort gilt nur für eine Anmeldung, deren eigene Prüfung gerade gescheitert ist.
 
+## Marken unter derselben übergeordneten Organisation
+
+Ein Dienst läuft für die eingestellte Organisation (`VIBEMIND_ZUGANG_ORGANISATION`). Seit Welle 0 kann der Einlass
+auch Anfragen für eine andere Marke annehmen, wenn sie unter derselben übergeordneten Organisation steht. Welche Marke
+gemeint ist, sagt die Anfrage selbst, im Kopf `X-VibeMind-Organisation` (im Modul `KOPF_ORGANISATION`).
+
+- `VIBEMIND_ZUGANG_UEBER`: der Kurzname der übergeordneten Organisation. Es gilt dieselbe Regel wie für
+  `VIBEMIND_ZUGANG_ORGANISATION` (Kleinbuchstaben, Ziffern und `-`, 2 bis 63 Zeichen, vorne ein Buchstabe). Leer,
+  fehlend oder ungültig heißt: Der Dienst nimmt nur die eingestellte Organisation an. Ein ungültiger Wert schreibt
+  keine Zeile ins Log; er gilt still als leer, wie bei den anderen Einstellungen.
+- Ohne Kopf gilt die eingestellte Organisation, genau wie bisher. Dasselbe gilt, wenn der Kopf die eingestellte
+  Organisation nennt.
+- Ein Kopf mit einer anderen Marke: Der Einlass fragt den Zugangsdienst für diese Marke
+  (`GET /v1/zugang?organization=<marke>`). Er nimmt die Antwort nur an, wenn sie genau diese Marke nennt und als ihre
+  übergeordnete Organisation den Wert von `VIBEMIND_ZUGANG_UEBER`. Jede andere Antwort heißt `fremd` (auf `scharf`
+  403). Ist `VIBEMIND_ZUGANG_UEBER` leer, heißt jede andere Marke sofort `fremd`, ohne Frage.
+- Die übergeordnete Organisation selbst ist über den Kopf nur dann erreichbar, wenn sie die eingestellte Organisation
+  ist. Als Marke gilt sie nie.
+- Ein ungültiger Kopf (leer, Großbuchstaben, `-`, `_`, Punkte oder Schrägstriche, ein Zeichen oder mehr als 31
+  Zeichen) heißt `fremd`, ohne Frage an den Zugangsdienst. Der Kurzname einer Marke hat 2 bis 31 Zeichen aus
+  Kleinbuchstaben und Ziffern, vorne ein Buchstabe.
+- Der Einlass merkt sich jede Antwort je Organisation und Wert. Dieselbe Anmeldung für zwei Marken sind zwei Einträge.
+  Antwortet der Zugangsdienst nicht, gilt eine alte Antwort nur für die Marke, für die sie kam, nie für eine andere.
+- Die Auskunft des Einlasses nennt in `organisation` den Kurznamen, für den sie gilt. Das Feld ist nur bei `erlaubt`
+  gefüllt, sonst leer.
+- Die Zeile im Log (unten) ist dieselbe wie bisher; sie nennt keine Marke.
+
+Was der Dienst tun muss (Welle 1): Er liest den Kopf mit `organisation_aus(request.headers.get(KOPF_ORGANISATION))`
+und reicht das Ergebnis als `organisation=` an `entscheiden` (oder `fragen`) weiter. `organisation_aus` gibt `None`
+zurück, wenn der Kopf fehlt, und `""`, wenn er ungültig ist. Beides reicht der Dienst unverändert weiter. Danach
+arbeitet er mit den Daten der Marke aus `auskunft.organisation`. In Welle 0 tut das noch kein Dienst: Ohne den
+Parameter verhält sich jeder Dienst wie bisher, und ohne `VIBEMIND_ZUGANG_UEBER` nimmt keiner eine andere Marke an.
+
+Auf `melden` gilt weiter der bisherige Weg: Kommt eine Anfrage nur über ihn hinein (`ueber=alt`), hat der Einlass keine
+Marke geprüft. Ein Dienst, der Marken annimmt, darf auf diesem Weg nur die eingestellte Organisation bedienen.
+
 ## Die App
 
 Mit `VIBEMIND_ANMELDUNG=an` meldet sich die App beim Start an. Dafür braucht sie auch selbst `VIBEMIND_ZUGANG_URL`.
