@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -835,3 +836,35 @@ def test_weitergabe_laesst_nichts_halb(s: PgSpeicher, monkeypatch: pytest.Monkey
                 s.vertrag_weitergabe_abgelehnt("o1", v.id, "andere Nummer", M, T)
     assert geschrieben == [1]
     assert (s.vertraege("o1"), s.verlauf("o1", ALLE)) == vorher
+
+
+# --- ohne Datenbank: das SQL als Text ---------------------------------------------------------------
+
+def test_organisationen_liest_angebot_und_vertrag_ohne_datenbank():
+    """`organisationen` fragt beide Tabellen in einer Anweisung ohne Werte und sortiert selbst (wie der
+    Speicher im Gedaechtnis, unabhaengig von der Sortierfolge der Datenbank). Gegen ein echtes Postgres
+    prueft es test_speicher.py."""
+    gesehen: list[tuple[str, tuple[object, ...]]] = []
+
+    class Zeiger:
+        def execute(self, satz: str, werte: tuple[object, ...]) -> Zeiger:
+            gesehen.append((satz, tuple(werte)))
+            return self
+
+        def fetchall(self) -> list[dict[str, str]]:
+            return [{"org": "vibemind"}, {"org": "acme"}, {"org": "markeb"}]
+
+    class Verbindung:
+        def cursor(self, row_factory: object = None) -> Zeiger:
+            return Zeiger()
+
+    class Pool:
+        @contextmanager
+        def connection(self) -> Iterator[Verbindung]:
+            yield Verbindung()
+
+    assert PgSpeicher(Pool()).organisationen() == ["acme", "markeb", "vibemind"]     # type: ignore[arg-type]
+    [(satz, werte)] = gesehen
+    assert " ".join(satz.split()) == ("select org from abrechnung.angebot"
+                                      " union select org from abrechnung.vertrag")
+    assert werte == ()

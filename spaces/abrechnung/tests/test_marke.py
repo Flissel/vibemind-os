@@ -1,0 +1,391 @@
+"""Die Abrechnung folgt der Marke der Anfrage (Welle 1a, Aufgabe 2).
+
+Die Marke kommt nur aus dem Ergebnis des Einlass (`organisation_der_anfrage`), gewaehlt mit dem Kopf
+`X-VibeMind-Organisation`. Ohne Kopf gilt die eingestellte Organisation `vibemind` wie bisher. Ein Datensatz
+einer anderen Marke ist fuer die Anfrage nicht da (404). Eine Marke, die die Auskunft nicht erlaubt hat, ist 403,
+nie still die Daten der eingestellten. Der Nachholer bearbeitet jede Organisation fuer sich.
+
+Der Einlass fragt nie das Netz, sondern `hilfen.Holen`. Alle Werte sind erfunden.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+from spaces.abrechnung import zutritt
+from spaces.abrechnung.auftraege import nachholen_alle
+from spaces.abrechnung.dienst import app_bauen
+from spaces.abrechnung.druck import Aussteller
+from spaces.abrechnung.modell import Angebot, PaketZeile, Position, Urheber, Vertrag
+from spaces.abrechnung.speicher import Speicher, SpeicherImGedaechtnis, ZeilenEingabe
+from spaces.abrechnung.tests.hilfen import Holen, auskunft, einlass_fuer
+from spaces.abrechnung.tests.test_auftraege import AuftraegeAttrappe
+from spaces.zugang.einlass import KOPF_ORGANISATION
+
+ORG = "vibemind"            # die eingestellte Organisation, die Heim-Marke ohne Kopf
+MARKE = "markeb"            # eine andere Marke unter derselben uebergeordneten Organisation
+UEBER = "plattform"
+SCHLUESSEL = "dienst-schluessel-0123456789abcdefghij"      # der eigene Schluessel des Dienstes
+MITGLIED = "mitglied-wert"
+PROGRAMM = "vmk_sales-programm-wert"
+KONTO = "5a7c0e11b2d34f6a8b9c0d1e2f3a4b5c"
+KEY = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"                    # der Programm-Schluessel von Sales
+T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+M = Urheber("Fenja", "mensch")
+AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
+BERATUNG = Position("beratung", "Beratung", "stunde", 12000, "")
+KOMMEND_AB = date(2027, 1, 4)
+ZEILE = [{"schluessel": "beratung", "menge_hundertstel": 100}]
+KEIN_ZUGANG = {"fehler": "Kein Zugang zur Abrechnung."}
+
+
+def holen_beide() -> Holen:
+    """Mitglied und Sales-Schluessel duerfen in beiden Marken in die Abrechnung."""
+    return Holen({
+        (ORG, MITGLIED): auskunft(ORG, "member", KONTO),
+        (MARKE, MITGLIED): auskunft(MARKE, "member", KONTO, ueber=UEBER),
+        (ORG, PROGRAMM): auskunft(ORG, "key", KEY),
+        (MARKE, PROGRAMM): auskunft(MARKE, "key", KEY, ueber=UEBER),
+    })
+
+
+def welt(stufe: str = "melden", holen: Holen | None = None, ueber: str = UEBER) -> SimpleNamespace:
+    """Ein Speicher im Gedaechtnis und die App darueber, mit dem echten Zutritt und einem Einlass ohne Netz."""
+    holen = holen if holen is not None else holen_beide()
+    speicher = SpeicherImGedaechtnis()
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen, ueber), ORG, SCHLUESSEL, KEY)
+    return SimpleNamespace(s=speicher, holen=holen, app=app_bauen(speicher, wer, AU, uhr=lambda: T))
+
+
+def client(w: SimpleNamespace, wert: str, kopf: str | None = None) -> TestClient:
+    koepfe = {"authorization": f"Bearer {wert}"}
+    if kopf is not None:
+        koepfe[KOPF_ORGANISATION] = kopf
+    return TestClient(w.app, headers=koepfe)
+
+
+def als(w: SimpleNamespace, org: str, wert: str = MITGLIED) -> TestClient:
+    """Eine Anfrage fuer `org`: die Heim-Marke ohne Kopf, jede andere mit Kopf."""
+    return client(w, wert, None if org == ORG else org)
+
+
+def stand(s: Speicher) -> tuple:
+    """Alles, was eine Anfrage in irgendeiner der beiden Marken aendern koennte."""
+    return tuple((s.fassungen(o), s.pakete(o), s.kunden(o), s.angebote(o), s.vertraege(o), s.verlauf(o, 500))
+                 for o in (ORG, MARKE))
+
+
+def einrichten(s: Speicher, org: str) -> dict[str, str]:
+    """Daten einer Organisation, direkt im Speicher: Preisliste mit kommender Fassung, Paket, Kunde mit
+    Sales-Kontakt, ein Entwurf, ein gesendetes, ein angenommenes Angebot und ein Vertrag."""
+    s.fassung_anlegen(org, date(2026, 1, 1), [BERATUNG], M, T)
+    kommend = s.fassung_anlegen(org, KOMMEND_AB, [BERATUNG], M, T)
+    paket = s.paket_anlegen(org, "Einstieg", [PaketZeile("beratung", 100)], M, T)
+    k = s.kunde_anlegen(org, "Beispiel GmbH", "Musterweg 1\n00000 Beispielstadt", "", "lead-1", M, T)
+
+    def angebot(stand_: str) -> Angebot:
+        a = s.angebot_speichern(org, None, None, k.id, [ZeilenEingabe("beratung", 100)], 30, M, T)
+        if stand_ != "entwurf":
+            a = s.angebot_senden(org, a.id, a.version, k.version, M, T)
+        if stand_ == "angenommen":
+            a = s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
+        return a
+
+    entwurf, gesendet, angenommen, mit_vertrag = (angebot("entwurf"), angebot("gesendet"), angebot("angenommen"),
+                                                  angebot("angenommen"))
+    v, _ = s.vertrag_unterschreiben(org, mit_vertrag.id, None, None, None, None, M, T)
+    return {"fassung": kommend.id, "paket": paket.id, "kunde": k.id, "entwurf": entwurf.id, "gesendet": gesendet.id,
+            "angenommen": angenommen.id, "vertrag": v.id}
+
+
+# --- Mit Kopf arbeitet die Anfrage in der Marke --------------------------------------------------
+
+def test_kopf_markeb_legt_angebot_in_markeb_an():
+    w = welt()
+    b = als(w, MARKE)
+    assert b.post("/v1/preisliste/fassungen", json={"gueltig_ab": "2026-01-01", "positionen": [
+        {"schluessel": "beratung", "name": "Beratung", "einheit": "stunde", "preis_cent": 12000, "text": ""}]}
+    ).status_code == 201
+    kunde = b.post("/v1/kunden", json={"rechnungsname": "Marke B GmbH", "anschrift": "", "mail": "",
+                                       "kontakt_ref": ""}).json()["id"]
+    r = b.post("/v1/angebote", json={"kunde_id": kunde, "zeilen": ZEILE})
+    assert r.status_code == 201
+    kennung = r.json()["id"]
+
+    assert b.get(f"/v1/angebote/{kennung}").status_code == 200
+    assert [a["id"] for a in b.get("/v1/angebote").json()] == [kennung]
+    # Ohne Kopf gilt vibemind: dort gibt es das Angebot nicht.
+    heim = als(w, ORG)
+    assert heim.get(f"/v1/angebote/{kennung}").status_code == 404
+    assert (heim.get("/v1/angebote").json(), heim.get("/v1/kunden").json(), heim.get("/v1/verlauf").json()) == \
+        ([], [], [])
+    assert heim.get("/v1/preisliste").json()["fassung"] is None
+    # Im Speicher steht alles unter markeb, nichts unter vibemind.
+    assert w.s.angebot(MARKE, kennung) is not None and w.s.angebot(ORG, kennung) is None
+    assert [e.urheber.kennung for e in w.s.verlauf(MARKE, 500)] == [f"member:{KONTO}"] * 3
+    # Der Kopf, der vibemind ausdruecklich nennt, ist dasselbe wie keiner.
+    assert client(w, MITGLIED, ORG).get(f"/v1/angebote/{kennung}").status_code == 404
+
+
+def test_kopf_fragt_die_auskunft_nach_genau_dieser_marke():
+    """Der Kopf der eingestellten Marke ist dieselbe Frage wie keiner (die Antwort kommt aus dem Gedaechtnis);
+    eine andere Marke ist eine eigene Frage."""
+    w = welt()
+    for kopf in (None, ORG, MARKE):
+        assert client(w, MITGLIED, kopf).get("/v1/angebote").status_code == 200
+    assert w.holen.rufe == [(ORG, MITGLIED), (MARKE, MITGLIED)]
+
+
+# --- Ein Datensatz der anderen Marke ist nicht da: 404 auf jedem Weg ------------------------------
+
+_RUMPF_FASSUNG = {"gueltig_ab": KOMMEND_AB.isoformat(), "ersetzt": "{fassung}", "positionen": [
+    {"schluessel": "beratung", "name": "Beratung", "einheit": "stunde", "preis_cent": 13000, "text": ""}]}
+_SALES_VERTRAG = {"kontakt_ref": "lead-1", "wer": "Probe Mensch"}
+
+# (Weg in der App, Methode, Adresse mit Platzhaltern, Rumpf, Wert). Jeder Weg mit einer Kennung steht hier;
+# die Kennungen stammen aus der Organisation, die die Anfrage NICHT nennt.
+FREMDE_WEGE = [
+    ("/v1/angebote/{angebot_id}", "GET", "/v1/angebote/{entwurf}", None, MITGLIED),
+    ("/v1/angebote/{angebot_id}", "PUT", "/v1/angebote/{entwurf}",
+     {"version": 1, "kunde_id": "{kunde}", "zeilen": ZEILE}, MITGLIED),
+    ("/v1/angebote/{angebot_id}/druck", "GET", "/v1/angebote/{gesendet}/druck", None, MITGLIED),
+    ("/v1/angebote/{angebot_id}/senden", "POST", "/v1/angebote/{entwurf}/senden",
+     {"version": 1, "kunde_version": 1}, MITGLIED),
+    ("/v1/angebote/{angebot_id}/verwerfen", "POST", "/v1/angebote/{entwurf}/verwerfen", {}, MITGLIED),
+    ("/v1/angebote/{angebot_id}/entscheidung", "POST", "/v1/angebote/{gesendet}/entscheidung",
+     {"stand": "angenommen"}, MITGLIED),
+    ("/v1/angebote/{angebot_id}/zurueckziehen", "POST", "/v1/angebote/{gesendet}/zurueckziehen",
+     {"grund": "Kunde hat abgesagt"}, MITGLIED),
+    ("/v1/angebote/{angebot_id}/berichtigen", "POST", "/v1/angebote/{angenommen}/berichtigen",
+     {"stand": "gesendet", "grund": "versehentlich"}, MITGLIED),
+    ("/v1/angebote/{angebot_id}/vertrag", "POST", "/v1/angebote/{angenommen}/vertrag", {}, MITGLIED),
+    ("/v1/angebote", "POST", "/v1/angebote", {"kunde_id": "{kunde}", "zeilen": ZEILE}, MITGLIED),
+    ("/v1/kunden/{kunde_id}", "PUT", "/v1/kunden/{kunde}",
+     {"version": 1, "rechnungsname": "x", "anschrift": "", "mail": ""}, MITGLIED),
+    ("/v1/pakete/{paket_id}/ausblenden", "POST", "/v1/pakete/{paket}/ausblenden", {}, MITGLIED),
+    ("/v1/preisliste/fassungen", "POST", "/v1/preisliste/fassungen", _RUMPF_FASSUNG, MITGLIED),
+    ("/v1/weitergabe/{vertrag_id}", "POST", "/v1/weitergabe/{vertrag}", {}, MITGLIED),
+    ("/v1/sales/angebote/{angebot_id}/vertrag", "POST", "/v1/sales/angebote/{angenommen}/vertrag",
+     _SALES_VERTRAG, PROGRAMM),
+    ("/v1/sales/angebote/{angebot_id}/druck", "GET", "/v1/sales/angebote/{gesendet}/druck?kontakt_ref=lead-1",
+     None, PROGRAMM),
+]
+# Wege mit einem Platzhalter, der keinen Datensatz der Abrechnung nennt: pm-claw und Sales lesen sie
+# (noch ohne Marke), und die Angebote zum Sales-Kontakt sind eine Liste, die test_listen_der_anderen_marke_
+# sind_leer prueft.
+OHNE_DATENSATZ = {"/v1/quellen/projekte/{slug}", "/v1/quellen/kontakte/{kontakt_ref}",
+                  "/v1/quellen/kontakte/{kontakt_ref}/mails", "/v1/sales/kontakte/{kontakt_ref}/angebote"}
+
+
+def _fuellen(wert: object, ids: dict[str, str]) -> object:
+    if isinstance(wert, str):
+        for name, kennung in ids.items():
+            wert = wert.replace("{" + name + "}", kennung)
+        return wert
+    if isinstance(wert, dict):
+        return {k: _fuellen(v, ids) for k, v in wert.items()}
+    if isinstance(wert, list):
+        return [_fuellen(v, ids) for v in wert]
+    return wert
+
+
+def test_jeder_weg_mit_kennung_steht_in_der_tabelle():
+    w = welt()
+    mit_kennung = {(m, r.path) for r in w.app.routes if isinstance(r, APIRoute) and r.path.startswith("/v1")
+                   for m in r.methods if "{" in r.path or m in ("POST", "PUT")}
+    in_tabelle = {(methode, weg) for weg, methode, *_ in FREMDE_WEGE}
+    # Ohne Kennung im Rumpf: Pakete und Kunden anlegen ziehen nichts aus einer anderen Marke heran.
+    ohne_fremde_kennung = {("POST", "/v1/pakete"), ("POST", "/v1/kunden")}
+    rest = {(m, p) for m, p in mit_kennung - in_tabelle - ohne_fremde_kennung if p not in OHNE_DATENSATZ}
+    assert rest == set()
+
+
+@pytest.mark.parametrize("eigen, fremd", [(ORG, MARKE), (MARKE, ORG)], ids=["vibemind-daten", "markeb-daten"])
+@pytest.mark.parametrize("weg, methode, adresse, rumpf, wert", FREMDE_WEGE, ids=[f"{m} {a}" for _, m, a, *_ in FREMDE_WEGE])
+def test_fremdes_angebot_ist_404(eigen, fremd, weg, methode, adresse, rumpf, wert):
+    """Lesen, Aendern und Loeschen (Verwerfen) eines Angebots, Kunden und Vertrags mit Kennungen der anderen
+    Marke: 404, und in keiner Marke aendert sich etwas. Dieselbe Anfrage aus der eigenen Marke ist nie 404."""
+    w = welt()
+    ids = einrichten(w.s, eigen)
+    einrichten(w.s, fremd)                     # die anfragende Marke hat eigene Daten derselben Art
+    vorher = stand(w.s)
+    r = als(w, fremd, wert).request(methode, _fuellen(adresse, ids), json=_fuellen(rumpf, ids))
+    assert r.status_code == 404, r.text
+    assert stand(w.s) == vorher
+    assert als(w, eigen, wert).request(methode, _fuellen(adresse, ids), json=_fuellen(rumpf, ids)).status_code != 404
+
+
+@pytest.mark.parametrize("eigen, fremd", [(ORG, MARKE), (MARKE, ORG)], ids=["vibemind-daten", "markeb-daten"])
+def test_listen_der_anderen_marke_sind_leer(eigen, fremd):
+    w = welt()
+    einrichten(w.s, eigen)
+    f = als(w, fremd)
+    for adresse in ("/v1/angebote", "/v1/kunden", "/v1/vertraege", "/v1/verlauf", "/v1/wartet"):
+        assert f.get(adresse).json() == [], adresse
+    assert f.get("/v1/preisliste").json() == {"fassung": None, "kommende": [], "verworfene": [], "pakete": []}
+    assert als(w, fremd, PROGRAMM).get("/v1/sales/kontakte/lead-1/angebote").json() == {"angebote": []}
+    assert len(als(w, eigen, PROGRAMM).get("/v1/sales/kontakte/lead-1/angebote").json()["angebote"]) == 3
+
+
+# --- Eine Marke ohne Erlaubnis: 403, nie die Daten der eingestellten ------------------------------
+
+@pytest.mark.parametrize("ueber, antwort", [
+    (UEBER, (403, b"")),                                                # die Auskunft sagt fremd
+    (UEBER, auskunft(ORG, "member", KONTO, ueber=UEBER)),               # sie nennt die eingestellte
+    (UEBER, auskunft(MARKE, "member", KONTO)),                          # ohne uebergeordnete Organisation
+    (UEBER, auskunft(MARKE, "member", KONTO, ueber="andere")),          # mit einer anderen uebergeordneten
+    ("", auskunft(MARKE, "member", KONTO, ueber=UEBER)),                # der Dienst kennt keine uebergeordnete
+], ids=["403", "eingestellte", "ohne-ueber", "anderes-ueber", "dienst-ohne-ueber"])
+def test_fremde_marke_ohne_erlaubnis_403(ueber, antwort):
+    holen = Holen({(ORG, MITGLIED): auskunft(ORG, "member", KONTO), (MARKE, MITGLIED): antwort})
+    w = welt("scharf", holen, ueber)
+    einrichten(w.s, ORG)
+    vorher = stand(w.s)
+    for methode, adresse, rumpf in (("GET", "/v1/angebote", None), ("GET", "/v1/ich", None),
+                                    ("POST", "/v1/kunden", {"rechnungsname": "x", "anschrift": "", "mail": "",
+                                                            "kontakt_ref": ""})):
+        r = client(w, MITGLIED, MARKE).request(methode, adresse, json=rumpf)
+        assert (r.status_code, r.json()) == (403, KEIN_ZUGANG), adresse
+    assert stand(w.s) == vorher
+    assert len(client(w, MITGLIED).get("/v1/angebote").json()) == 4          # ohne Kopf wie bisher
+
+
+def test_fremde_marke_auf_melden_ist_abgelehnt_ohne_daten():
+    """Auf `melden` lehnt der Einlass jeden Wert ab, den die Auskunft nicht erlaubt, mit 401 (Welle 0); auch
+    dann kommen die Daten der eingestellten Marke nie heraus."""
+    w = welt("melden", Holen({(ORG, MITGLIED): auskunft(ORG, "member", KONTO), (MARKE, MITGLIED): (403, b"")}))
+    einrichten(w.s, ORG)
+    r = client(w, MITGLIED, MARKE).get("/v1/angebote")
+    assert (r.status_code, r.json()) == (401, {"fehler": "Nicht angemeldet."})
+
+
+@pytest.mark.parametrize("kopf", ["", "MarkeB", "m", "x" * 40, "markeb,vibemind", "1markeb"])
+def test_ungueltiger_kopf_ist_403(kopf):
+    w = welt("scharf")
+    einrichten(w.s, ORG)
+    r = client(w, MITGLIED, kopf).get("/v1/angebote")
+    assert (r.status_code, r.json()) == (403, KEIN_ZUGANG)
+
+
+def test_stufe_aus_mit_fremdem_kopf_403():
+    """Review Focus 1: Auf `aus` fragt niemand die Auskunft; eine andere Marke ist 403, nie vibemind."""
+    w = welt("aus")
+    einrichten(w.s, ORG)
+    r = client(w, SCHLUESSEL, MARKE).get("/v1/angebote")
+    assert (r.status_code, r.json()) == (403, KEIN_ZUGANG)
+    assert client(w, SCHLUESSEL, "Kaputt!").get("/v1/angebote").status_code == 403
+    assert len(client(w, SCHLUESSEL).get("/v1/angebote").json()) == 4
+    assert len(client(w, SCHLUESSEL, ORG).get("/v1/angebote").json()) == 4
+    assert client(w, MITGLIED, MARKE).get("/v1/angebote").status_code == 401      # nur der eigene Schluessel
+    assert w.holen.werte == []
+
+
+def test_eigener_schluessel_gilt_nur_fuer_die_eingestellte():
+    """Der eigene Schluessel hat keine Auskunft, also keine Marke ausser der eingestellten."""
+    w = welt("melden")
+    einrichten(w.s, MARKE)
+    r = client(w, SCHLUESSEL, MARKE).get("/v1/angebote")
+    assert (r.status_code, r.json()) == (403, KEIN_ZUGANG)
+    ohne = client(w, SCHLUESSEL).get("/v1/ich")
+    assert (ohne.status_code, ohne.json()["name"]) == (200, "Betreiber")
+    assert client(w, SCHLUESSEL).get("/v1/angebote").json() == []
+    assert w.holen.werte == []                  # der eigene Schluessel geht auch mit Kopf nie an die Auskunft
+
+
+# --- Der Nachholer: jede Organisation fuer sich (Review Focus 5) ---------------------------------
+
+def _projekt_vertrag(s: Speicher, org: str, projekt: str) -> tuple[Angebot, Vertrag]:
+    """Ein Vertrag zu einem angenommenen Angebot an `projekt`, mit offener Weitergabe."""
+    s.fassung_anlegen(org, date(2026, 1, 1), [BERATUNG], M, T)
+    a = s.angebot_speichern(org, None, None, None, [ZeilenEingabe("beratung", 200)], 30, M, T,
+                            projekt_ref=projekt, kontakt_ref="lead-1")
+    a = s.angebot_senden(org, a.id, a.version, None, M, T, empfaenger_name="Probe GmbH")
+    a = s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
+    v, _ = s.vertrag_unterschreiben(org, a.id, None, None, None, None, M, T)
+    return a, v
+
+
+class _Spion:
+    """Der Speicher, der sich merkt, fuer welche Organisation gerade gelesen und geschrieben wird."""
+
+    def __init__(self, s: SpeicherImGedaechtnis) -> None:
+        self._s = s
+        self.lauf = ""
+        self.gelesen: list[tuple[str, str]] = []
+        self.geschrieben: list[tuple[str, str]] = []
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._s, name)
+
+    def angebote(self, org: str) -> list[Angebot]:
+        self.gelesen.append(("angebote", org))
+        return self._s.angebote(org)
+
+    def vertraege(self, org: str) -> list[Vertrag]:
+        self.gelesen.append(("vertraege", org))
+        self.lauf = org
+        return self._s.vertraege(org)
+
+    def vertrag_weitergegeben(self, org: str, vertrag_id: str, urheber: Urheber, jetzt: datetime) -> Vertrag:
+        self.geschrieben.append((org, vertrag_id))
+        return self._s.vertrag_weitergegeben(org, vertrag_id, urheber, jetzt)
+
+
+class _Anschluss(AuftraegeAttrappe):
+    """Merkt sich zu jeder Meldung die Organisation, deren Lauf sie geschickt hat."""
+
+    def __init__(self, spion: _Spion) -> None:
+        super().__init__()
+        self.spion = spion
+        self.je_lauf: list[tuple[str, str, str]] = []
+
+    def vertrag_melden(self, slug: str, angebotsnummer: str) -> None:
+        self.je_lauf.append((self.spion.lauf, slug, angebotsnummer))
+        super().vertrag_melden(slug, angebotsnummer)
+
+
+def test_nachholer_bearbeitet_jede_organisation_fuer_sich():
+    s = SpeicherImGedaechtnis()
+    vertraege = {org: _projekt_vertrag(s, org, f"projekt-{org}") for org in (ORG, MARKE)}
+    s.kunde_anlegen("nurkunde", "Ohne Angebot KG", "", "", "", M, T)          # ohne Angebot: nichts zu tun
+    spion = _Spion(s)
+    anschluss = _Anschluss(spion)
+    jetzt = T + timedelta(minutes=5)
+
+    assert nachholen_alle(spion, anschluss, jetzt) == {MARKE: (1, 0), ORG: (1, 0)}   # type: ignore[arg-type]
+
+    # Jede Organisation genau einmal, und ihr Lauf meldet nur ihr eigenes Angebot.
+    assert sorted(spion.gelesen) == sorted([("angebote", MARKE), ("vertraege", MARKE),
+                                            ("angebote", ORG), ("vertraege", ORG)])
+    assert sorted(anschluss.je_lauf) == sorted([(org, f"projekt-{org}", a.nummer) for org, (a, _) in vertraege.items()])
+    assert sorted(spion.geschrieben) == sorted([(org, v.id) for org, (_, v) in vertraege.items()])
+    for org, (_, v) in vertraege.items():
+        assert [x.weitergegeben_am for x in s.vertraege(org)] == [jetzt]
+    # Ein zweiter Lauf hat nichts mehr zu melden.
+    assert nachholen_alle(spion, anschluss, jetzt) == {MARKE: (0, 0), ORG: (0, 0)}   # type: ignore[arg-type]
+    assert len(anschluss.meldungen) == 2
+
+
+def test_nachholer_eine_organisation_haelt_die_anderen_nicht_auf(caplog):
+    s = SpeicherImGedaechtnis()
+    _, v = _projekt_vertrag(s, MARKE, "projekt-markeb")
+    _projekt_vertrag(s, ORG, "projekt-vibemind")
+
+    class Kaputt(_Spion):
+        def angebote(self, org: str) -> list[Angebot]:
+            if org == ORG:
+                raise RuntimeError("Geheimtext")
+            return super().angebote(org)
+
+    caplog.set_level(logging.DEBUG)
+    spion = Kaputt(s)
+    assert nachholen_alle(spion, _Anschluss(spion), T) == {MARKE: (1, 0)}        # type: ignore[arg-type]
+    assert s.vertraege(MARKE)[0].weitergegeben_am == T and s.vertraege(ORG)[0].weitergegeben_am is None
+    zeilen = [r.getMessage() for r in caplog.records if r.name == "abrechnung.auftraege"]
+    assert zeilen == [f"Nachholen: Organisation {ORG} uebersprungen (RuntimeError)"]
+    assert "Geheimtext" not in caplog.text

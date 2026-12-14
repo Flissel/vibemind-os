@@ -285,6 +285,7 @@ class Speicher(Protocol):
     def angebot(self, org: str, angebot_id: str) -> Angebot | None: ...
     def verlauf(self, org: str, hoechstens: int) -> list[VerlaufsEintrag]: ...   # neuester zuerst
     def vertraege(self, org: str) -> list[Vertrag]: ...                 # neuester zuerst
+    def organisationen(self) -> list[str]: ...                          # mit Angebot oder Vertrag, sortiert
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,
                         jetzt: datetime, ersetzt: str | None = None) -> Fassung: ...
     def paket_anlegen(self, org: str, name: str, zeilen: Sequence[PaketZeile], urheber: Urheber,
@@ -952,6 +953,12 @@ class SpeicherImGedaechtnis:
         with self._schloss:
             juengste_zuerst = list(reversed(self._lesen(org).vertraege.values()))
             return sorted(juengste_zuerst, key=lambda v: v.unterschrieben_am, reverse=True)
+
+    def organisationen(self) -> list[str]:
+        """Jede Organisation mit mindestens einem Angebot oder Vertrag, sortiert. Fuer den Nachholer, der jede
+        fuer sich bearbeitet; Preisliste und Kunden allein zaehlen nicht."""
+        with self._schloss:
+            return sorted(org for org, d in self._orgs.items() if d.angebote or d.vertraege)
 
     # -- schreiben --
 

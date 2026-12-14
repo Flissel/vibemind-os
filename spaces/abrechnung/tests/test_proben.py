@@ -58,8 +58,11 @@ SCHEMA_003 = "schema_003 eingespielt"
 # Die Spaltenrechte der Dienst-Rolle am Vertrag nach 003: die drei Spalten der Weitergabe ja, den Kunden nicht.
 RECHTE_003 = ["recht weitergegeben_am schreiben", "recht weitergabe_abgelehnt_am schreiben",
               "recht weitergabe_abgelehnt_grund schreiben", "kein recht kunde_id schreiben"]
+# Was die Probe fuer die Organisation des Dienstes liest: jede Methode mit `org` und ohne Urheber.
+# `organisationen` hat keine Organisation (sie liest ueber alle); die Probe laesst sie aus.
 LESEND = {n for n, w in vars(Speicher).items()
-          if inspect.isfunction(w) and not n.startswith("_") and "urheber" not in inspect.signature(w).parameters}
+          if inspect.isfunction(w) and not n.startswith("_") and "org" in inspect.signature(w).parameters
+          and "urheber" not in inspect.signature(w).parameters}
 
 
 def zeilen_je_tabelle(verwalter: str) -> dict[str, int]:

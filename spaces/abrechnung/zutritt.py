@@ -10,8 +10,13 @@ Entscheidung je Stufe ausfaellt, steht im Einlass; hier wird sie nur in `Angemel
 
 Ein Mitglied handelt als Mensch ("Konto <8 Zeichen>"), ein Programm-Schluessel als Agent
 ("Schluessel <8 Zeichen>"); die volle Kennung (`member:<id>`, `key:<id>`) steht in
-`Urheber.kennung`. Jeder Angemeldete arbeitet in der Organisation des Dienstes. Was der Einlass
-durchlaesst, aber zu keinem Urheber passt, bleibt zu (503), nie offen.
+`Urheber.kennung`. Was der Einlass durchlaesst, aber zu keinem Urheber passt, bleibt zu (503), nie offen.
+
+Marke: Ein Angemeldeter arbeitet in der Organisation der Anfrage, die `organisation_der_anfrage` aus der
+Entscheidung des Einlass und dem Kopf `X-VibeMind-Organisation` nennt. Ohne Kopf ist das die eingestellte
+Organisation des Dienstes, wie bisher. Eine andere Marke gilt nur, wenn die Auskunft genau sie erlaubt hat;
+sonst ist die Antwort 403, nie still die eingestellte. Der eigene Schluessel hat keine Auskunft und gilt darum
+nur fuer die eingestellte Organisation. Die Organisation kommt nie aus Adresse, Cookie oder Rumpf.
 
 Sales ruft die Abrechnung mit einem eigenen Programm-Schluessel. Ist `sales_kennung` gesetzt
 (ABRECHNUNG_SALES_KENNUNG, ohne `key:`), wird genau das Subjekt `key:<sales_kennung>` zu
@@ -31,7 +36,8 @@ from starlette.requests import Request
 from spaces.abrechnung.dienst import Abgelehnt, Angemeldet
 from spaces.abrechnung.modell import HandelndeArt, Urheber
 from spaces.abrechnung.speicher import aufruf_pruefen
-from spaces.zugang.einlass import Einlass, Entscheidung, bearer_aus
+from spaces.zugang.einlass import (KOPF_ORGANISATION, Einlass, Entscheidung, bearer_aus, organisation_aus,
+                                   organisation_der_anfrage)
 
 BEREICH = "abrechnung"
 DIENST = "abrechnung"
@@ -60,6 +66,7 @@ def _urheber(organisation: str, subjekt: str) -> Urheber | None:
 
 def _angemeldet(entscheidung: Entscheidung, eigener: bool, organisation: str,
                 sales_subjekt: str | None) -> Angemeldet:
+    """`organisation` ist die Organisation der Anfrage, nicht die eingestellte."""
     if not entscheidung.durch:
         raise Abgelehnt(entscheidung.status)
     if eigener and entscheidung.ueber == "alt":
@@ -77,19 +84,29 @@ def _angemeldet(entscheidung: Entscheidung, eigener: bool, organisation: str,
 
 def wer_bauen(einlass: Einlass, organisation: str, schluessel: str | None,
               sales_kennung: str | None = None) -> Callable[[Request], Angemeldet]:
-    """`wer` fuer `dienst.app_bauen`. `schluessel` ist der eigene Schluessel des Dienstes (None: keiner),
-    `sales_kennung` die Kennung des Programm-Schluessels von Sales ohne `key:` (None oder leer: keiner)."""
+    """`wer` fuer `dienst.app_bauen`. `organisation` ist die eingestellte Organisation des Dienstes, die
+    Heim-Marke ohne Kopf. `schluessel` ist der eigene Schluessel des Dienstes (None: keiner), `sales_kennung`
+    die Kennung des Programm-Schluessels von Sales ohne `key:` (None oder leer: keiner)."""
     # Nur ein Programm-Schluessel (`key:`) kann Sales sein; ein Mitglied mit derselben Kennung nie.
     sales_subjekt = f"key:{sales_kennung}" if sales_kennung else None
 
     def wer(request: Request) -> Angemeldet:
         wert = bearer_aus(request.headers.get("authorization"))
+        kopf = request.headers.get(KOPF_ORGANISATION)
+        marke = organisation_aus(kopf)
         eigener = (schluessel is not None and wert is not None
                    and hmac.compare_digest(wert.encode(), schluessel.encode()))
         if eigener:     # der eigene Schluessel geht nie an den Zugangsdienst
-            entscheidung = einlass.entscheiden(None, BEREICH, alt_erlaubt=True, wert_ist_alt=True)
+            entscheidung = einlass.entscheiden(None, BEREICH, alt_erlaubt=True, wert_ist_alt=True,
+                                               organisation=marke)
         else:
-            entscheidung = einlass.entscheiden(wert, BEREICH, alt_erlaubt=False)
-        return _angemeldet(entscheidung, eigener, organisation, sales_subjekt)
+            entscheidung = einlass.entscheiden(wert, BEREICH, alt_erlaubt=False, organisation=marke)
+        if not entscheidung.durch:
+            raise Abgelehnt(entscheidung.status)
+        # Auch fuer den eigenen Schluessel: ohne Auskunft gilt nur die eingestellte Organisation.
+        org = organisation_der_anfrage(entscheidung, kopf, organisation)
+        if org is None:
+            raise Abgelehnt(403)
+        return _angemeldet(entscheidung, eigener, org, sales_subjekt)
 
     return wer

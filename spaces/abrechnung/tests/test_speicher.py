@@ -279,6 +279,28 @@ def test_fremde_organisation_sieht_und_aendert_nichts(w):                      #
             aufruf()
 
 
+def test_organisationen_mit_angebot_oder_vertrag(speicher):
+    """Nur wer ein Angebot hat (ein Vertrag hat immer eines), sortiert; Preisliste und Kunden allein zaehlen
+    nicht, ein gescheiterter Aufruf in einer neuen Organisation auch nicht."""
+    s = speicher
+    assert s.organisationen() == []
+    for org in ("markeb", "acme", "vibemind"):
+        s.fassung_anlegen(org, date(2026, 1, 1), [Position("beratung", "Beratung", "stunde", 12000, "")], M, T)
+    k = s.kunde_anlegen("vibemind", "Beispiel GmbH", "", "", "", M, T)
+    s.kunde_anlegen("markeb", "Marke B GmbH", "", "", "", M, T)
+    with pytest.raises(NichtGefunden):
+        s.angebot_speichern("leer", None, None, k.id, [E("beratung", 100)], 30, M, T)
+    assert s.organisationen() == []
+    a = s.angebot_speichern("vibemind", None, None, k.id, [E("beratung", 100)], 30, M, T)
+    p = s.angebot_speichern("acme", None, None, None, [E("beratung", 100)], 30, M, T, projekt_ref="probe")
+    assert s.organisationen() == ["acme", "vibemind"]
+    a = s.angebot_entscheiden("vibemind", s.angebot_senden("vibemind", a.id, a.version, k.version, M, T).id,
+                              "angenommen", "", M, T)
+    s.vertrag_unterschreiben("vibemind", a.id, None, None, None, None, M, T)
+    s.angebot_verwerfen("acme", p.id, M, T)                     # auch ein verworfenes ist ein Angebot
+    assert s.organisationen() == ["acme", "vibemind"]
+
+
 def test_es_gibt_nichts_zum_loeschen_oder_aendern_des_verlaufs(speicher):
     assert not [n for n in dir(type(speicher)) if re.search("loeschen|entfernen|verlauf_", n)]
 

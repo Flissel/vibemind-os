@@ -13,7 +13,7 @@ from spaces.abrechnung import zutritt
 from spaces.abrechnung.dienst import Abgelehnt, Angemeldet, NichtAngemeldet
 from spaces.abrechnung.modell import Urheber
 from spaces.abrechnung.tests.hilfen import ZUGANG_ADRESSE, Holen, auskunft, einlass_fuer
-from spaces.zugang.einlass import Auskunft, Einlass, Einstellungen, Entscheidung
+from spaces.zugang.einlass import KOPF_ORGANISATION, Auskunft, Einlass, Einstellungen, Entscheidung
 
 ORG = "beispiel"
 SCHLUESSEL = "dienst-schluessel-0123456789abcdefghij"      # erfunden, 38 Zeichen
@@ -169,13 +169,52 @@ def test_angemeldet_in_der_organisation_des_dienstes():
 
 
 class _Fest:
-    """Ein Einlass, der immer dasselbe entscheidet."""
+    """Ein Einlass, der immer dasselbe entscheidet und sich merkt, welche Marke er gefragt wurde."""
 
     def __init__(self, entscheidung: Entscheidung) -> None:
         self.entscheidung = entscheidung
+        self.organisationen: list[str | None] = []
 
-    def entscheiden(self, wert, bereich, *, alt_erlaubt, wert_ist_alt=False) -> Entscheidung:
+    def entscheiden(self, wert, bereich, *, alt_erlaubt, wert_ist_alt=False, organisation=None) -> Entscheidung:
+        self.organisationen.append(organisation)
         return self.entscheidung
+
+
+def mit_marke(wert: str, marke: str) -> Request:
+    """Eine Anfrage mit `Bearer <wert>` und der Marke im Kopf X-VibeMind-Organisation."""
+    koepfe = [(b"authorization", f"Bearer {wert}".encode("latin-1")),
+              (KOPF_ORGANISATION.lower().encode("latin-1"), marke.encode("latin-1"))]
+    return Request({"type": "http", "method": "GET", "path": "/v1/ich", "headers": koepfe, "query_string": b""})
+
+
+@pytest.mark.parametrize("marke, gefragt", [("markeb", "markeb"), ("beispiel", "beispiel"), ("Markeb!", "")])
+def test_der_kopf_geht_als_marke_an_den_einlass(marke, gefragt):
+    einlass = _Fest(Entscheidung(False, 401, "", None))
+    wer = zutritt.wer_bauen(einlass, ORG, SCHLUESSEL)
+    abgelehnt(wer, mit_marke(MITGLIED, marke))
+    abgelehnt(wer, mit_marke(SCHLUESSEL, marke))
+    abgelehnt(wer, bearer(MITGLIED))
+    assert einlass.organisationen == [gefragt, gefragt, None]
+
+
+@pytest.mark.parametrize("stufe", ["melden", "scharf"])
+def test_erlaubte_marke_ist_die_organisation_der_anfrage(stufe):
+    holen = Holen({("markeb", MITGLIED): auskunft("markeb", "member", KONTO, ueber="plattform"),
+                   ("markeb", PROGRAMM): auskunft("markeb", "key", KEY, ueber="plattform")})
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen, "plattform"), ORG, SCHLUESSEL, KEY)
+    assert wer(mit_marke(MITGLIED, "markeb")) == Angemeldet("markeb", Urheber("Konto 5a7c0e11", "mensch",
+                                                                              f"member:{KONTO}"))
+    assert wer(mit_marke(PROGRAMM, "markeb")) == Angemeldet("markeb", SALES, sales=True)
+
+
+@pytest.mark.parametrize("stufe", ["aus", "melden"])
+def test_eigener_schluessel_mit_anderer_marke_ist_403(stufe):
+    holen = holen_mit()
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen, "plattform"), ORG, SCHLUESSEL)
+    assert abgelehnt(wer, mit_marke(SCHLUESSEL, "markeb")) == 403
+    assert abgelehnt(wer, mit_marke(SCHLUESSEL, "")) == 403
+    assert wer(mit_marke(SCHLUESSEL, ORG)) == Angemeldet(ORG, zutritt.BETREIBER)
+    assert holen.werte == []
 
 
 @pytest.mark.parametrize("subjekt", ["", "robot:1", "member", "Member:abc", "key", " key:abc", "member:", "key:",

@@ -79,10 +79,15 @@ ZUGANG_ADRESSE = "https://zugang.example.invalid"
 
 
 def auskunft(org: str, art: str = "member", kennung: str = "0123456789abcdef0123456789abcdef",
-             bereiche: tuple[str, ...] = ("abrechnung",), gesperrt: bool = False) -> tuple[int, bytes]:
-    """Eine Antwort der Auskunft des Zugangsdienstes, wie der Einlass sie liest."""
+             bereiche: tuple[str, ...] = ("abrechnung",), gesperrt: bool = False,
+             ueber: str | None = None) -> tuple[int, bytes]:
+    """Eine Antwort der Auskunft des Zugangsdienstes, wie der Einlass sie liest. `ueber`: die
+    uebergeordnete Organisation, die eine Antwort fuer eine andere Marke nennen muss."""
+    organisation: dict[str, str] = {"slug": org}
+    if ueber is not None:
+        organisation["ueber"] = ueber
     return 200, json.dumps({
-        "organization": {"slug": org},
+        "organization": organisation,
         "subject": {"kind": art, "id": kennung},
         "access": {"spaces": list(bereiche), "blocked": {"seit": "2026-01-01"} if gesperrt else None},
     }).encode()
@@ -90,19 +95,24 @@ def auskunft(org: str, art: str = "member", kennung: str = "0123456789abcdef0123
 
 class Holen:
     """Die `holen`-Funktion des Einlass in Tests: eine feste Antwort je Wert, sonst nicht erreichbar.
-    Merkt sich jeden Wert, nach dem gefragt wurde."""
+    Ein Schluessel `(organisation, wert)` gilt nur fuer die Frage nach dieser Organisation und geht dem
+    blossen Wert vor. Merkt sich jeden Wert, nach dem gefragt wurde, und in `rufe` dazu die Organisation."""
 
-    def __init__(self, antworten: dict[str, tuple[int, bytes]] | None = None) -> None:
+    def __init__(self, antworten: dict[str | tuple[str, str], tuple[int, bytes]] | None = None) -> None:
         self.antworten = dict(antworten or {})
         self.werte: list[str] = []
+        self.rufe: list[tuple[str, str]] = []
 
     def __call__(self, adresse: str, organisation: str, wert: str) -> tuple[int, bytes]:
         self.werte.append(wert)
-        if wert not in self.antworten:
-            raise OSError("nicht erreichbar")
-        return self.antworten[wert]
+        self.rufe.append((organisation, wert))
+        for schluessel in ((organisation, wert), wert):
+            if schluessel in self.antworten:
+                return self.antworten[schluessel]
+        raise OSError("nicht erreichbar")
 
 
-def einlass_fuer(stufe: str, org: str, holen: Holen) -> Einlass:
-    """Ein Einlass des Dienstes `abrechnung` auf `stufe`, der nur `holen` fragt."""
-    return Einlass(Einstellungen("abrechnung", stufe, ZUGANG_ADRESSE, org), holen=holen)
+def einlass_fuer(stufe: str, org: str, holen: Holen, ueber: str = "") -> Einlass:
+    """Ein Einlass des Dienstes `abrechnung` auf `stufe`, der nur `holen` fragt. `ueber`: die
+    uebergeordnete Organisation (VIBEMIND_ZUGANG_UEBER); leer gilt nur die eingestellte Organisation."""
+    return Einlass(Einstellungen("abrechnung", stufe, ZUGANG_ADRESSE, org, ueber), holen=holen)

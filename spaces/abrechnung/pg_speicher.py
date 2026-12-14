@@ -439,6 +439,14 @@ class PgSpeicher:
                       " unterschrieben_von_art, weitergegeben_am, weitergabe_abgelehnt_am, weitergabe_abgelehnt_grund"
                       " from abrechnung.vertrag where org = %s order by unterschrieben_am desc, folge desc", (org,))]
 
+    def organisationen(self) -> list[str]:
+        """Jede Organisation mit mindestens einem Angebot oder Vertrag, sortiert wie im Speicher im Gedaechtnis
+        (in Python, nicht nach der Sortierfolge der Datenbank). Fuer den Nachholer."""
+        with self._verbindung() as conn:
+            reihen = _alle(conn, "select org from abrechnung.angebot"
+                                 " union select org from abrechnung.vertrag", ())
+        return sorted(r["org"] for r in reihen)
+
     # --- schreiben --------------------------------------------------------------------------
 
     def fassung_anlegen(self, org: str, gueltig_ab: date, positionen: Sequence[Position], urheber: Urheber,

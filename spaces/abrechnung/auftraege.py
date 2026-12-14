@@ -10,7 +10,8 @@ wann es nochmal versucht wird und welcher Fehler wozu fuehrt:
 - `weitergeben` ist der Weg fuer den Knopf: Es meldet und wirft jeden Fehler von Auftraege weiter.
 - `weitergabe_versuchen` ist der Weg nach dem Vertrag und fuer den Nachholer: Es wirft nie wegen
   Auftraege oder einer gestoerten Ablage und sagt nur, wie es steht.
-- `nachholen` versucht jeden offenen Vertrag einer Organisation, `Nachholer` tut das alle
+- `nachholen` versucht jeden offenen Vertrag einer Organisation, `nachholen_alle` tut das fuer jede
+  Organisation des Speichers (`Speicher.organisationen`) fuer sich, und `Nachholer` ruft das alle
   `NACHHOLEN_S` Sekunden in einem eigenen Faden.
 
 Nur die Ablehnung wegen einer anderen Angebotsnummer (`"grund": "andere_nummer"`) ist ein Endstand
@@ -282,6 +283,21 @@ def nachholen(speicher: Speicher, auftraege: Auftraege, org: str, jetzt: datetim
         elif stand == "offen":
             offen += 1
     return erledigt, offen
+
+
+def nachholen_alle(speicher: Speicher, auftraege: Auftraege, jetzt: datetime) -> dict[str, tuple[int, int]]:
+    """`nachholen` fuer jede Organisation aus `speicher.organisationen()`, jede fuer sich: Ein Lauf liest und
+    schreibt nur die Angebote und Vertraege seiner Organisation. Gibt je Organisation zurueck, was `nachholen`
+    sagt. Scheitert eine Organisation (etwa beim Lesen ihrer Listen), steht das mit ihrem Kurznamen und dem
+    Typnamen im Log, ohne Inhalt; sie fehlt im Ergebnis, und die naechste laeuft. Nur ein Fehler beim Lesen der
+    Organisationen selbst geht an den Aufrufer."""
+    ergebnis: dict[str, tuple[int, int]] = {}
+    for org in speicher.organisationen():
+        try:
+            ergebnis[org] = nachholen(speicher, auftraege, org, jetzt)
+        except Exception as fehler:                 # noqa: BLE001  (eine Organisation haelt die anderen nicht auf)
+            _log.warning("Nachholen: Organisation %s uebersprungen (%s)", org, type(fehler).__name__)
+    return ergebnis
 
 
 # --- Nachholer -------------------------------------------------------------------------------------

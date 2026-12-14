@@ -243,7 +243,7 @@ _SQL_WORTE = {
     "update",
     "set", "delete", "in", "on", "conflict", "do", "for", "share", "no", "key", "transaction", "isolation",
     "level", "repeatable", "read", "committed", "pg_advisory_xact_lock", "hashtext", "abrechnung", "s", "left", "join",
-    "nothing", "is", "null",
+    "nothing", "is", "null", "union",
 }
 # Die Sperre beim Anlegen einer Fassung; ihr Parameter ist die Organisation.
 SPERRE_FASSUNG = "select pg_advisory_xact_lock(hashtext('abrechnung.fassung'), hashtext(%s))"
@@ -326,7 +326,7 @@ def test_beide_speicher_haben_die_methoden_des_protokolls():
                 for n, f in inspect.getmembers(klasse, inspect.isfunction) if not n.startswith("_")}
 
     protokoll = methoden(speicher.Speicher)
-    assert len(protokoll) == 22
+    assert len(protokoll) == 23
     assert methoden(speicher.SpeicherImGedaechtnis) == protokoll
     assert methoden(pg_speicher.PgSpeicher) == protokoll
 

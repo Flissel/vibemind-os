@@ -55,7 +55,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from spaces.abrechnung.auftraege import (ERSATZGRUND, Auftraege, AuftraegeAbgelehnt, AuftraegeAndereNummer,
-                                         AuftraegeNichtErreichbar, Nachholer, PmAuftraege, Weitergabe, nachholen,
+                                         AuftraegeNichtErreichbar, Nachholer, PmAuftraege, Weitergabe, nachholen_alle,
                                          weitergabe_stand, weitergabe_versuchen, weitergeben)
 from spaces.abrechnung.beleg import Beleg, belege, preis_stand
 from spaces.abrechnung.druck import CSP_BLATT, Aussteller, angebot_html
@@ -1182,7 +1182,7 @@ def _fremde_logger_daempfen() -> None:
 def main(argv: list[str] | None = None) -> int:
     """Liest die Einstellungen, oeffnet den Pool, baut den Einlass einmal je Prozess und startet
     uvicorn ohne Zugriffslog (es schriebe Wege und Abfragen mit). Mit pm startet dazu der Nachholer, der
-    offene Weitergaben der Organisation alle `NACHHOLEN_S` Sekunden an Auftraege meldet. Scheitert der Start
+    offene Weitergaben jeder Organisation alle `NACHHOLEN_S` Sekunden an Auftraege meldet. Scheitert der Start
     an den Einstellungen: eine Zeile auf stderr, Rueckgabe 2. Beim Beenden wird erst der Nachholer gehalten,
     dann werden pm-Leser und Pool geschlossen."""
     import psycopg_pool
@@ -1228,8 +1228,9 @@ def main(argv: list[str] | None = None) -> int:
         wer = wer_bauen(einlass.Einlass(zugang), e.organisation, e.schluessel, e.sales_kennung)
         app = app_bauen(speicher, wer, e.aussteller, seiten_offen=False, quellen=quellen, auftraege=auftraege)
         if auftraege is not None:
-            anschluss, organisation = auftraege, e.organisation
-            nachholer = Nachholer(lambda: nachholen(speicher, anschluss, organisation, datetime.now(timezone.utc)))
+            # Ohne feste Organisation: jeder Lauf bearbeitet jede Organisation mit Angeboten fuer sich.
+            anschluss = auftraege
+            nachholer = Nachholer(lambda: nachholen_alle(speicher, anschluss, datetime.now(timezone.utc)))
             nachholer.start()
         _log.info("Abrechnung startet: %s:%d, Stufe %s, Aufträge %s", e.host, e.port, zugang.stufe,
                   "an" if pm is not None else "aus")

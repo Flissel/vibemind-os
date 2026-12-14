@@ -2337,7 +2337,7 @@ class _NachholerAttrappe:
 
 @pytest.fixture()
 def nachholer_ersetzt(monkeypatch, ersetzt):
-    """Dazu: Nachholer, `nachholen` und `wer_bauen` ersetzt; der Pool meldet sein Schliessen in die Ereignisse."""
+    """Dazu: Nachholer, `nachholen_alle` und `wer_bauen` ersetzt; der Pool meldet sein Schliessen in die Ereignisse."""
     import psycopg_pool
 
     _NachholerAttrappe.gebaut, _NachholerAttrappe.ereignisse = [], []
@@ -2351,7 +2351,7 @@ def nachholer_ersetzt(monkeypatch, ersetzt):
 
     def _nachholen(*werte):
         gerufen["nachholen"].append(werte)
-        return (0, 0)
+        return {}
 
     def _wer_bauen(*werte, **benannt):
         gerufen["wer_bauen"].append((werte, benannt))
@@ -2359,7 +2359,7 @@ def nachholer_ersetzt(monkeypatch, ersetzt):
 
     monkeypatch.setattr(psycopg_pool, "ConnectionPool", _PoolMitEreignis)
     monkeypatch.setattr(dienst, "Nachholer", _NachholerAttrappe)
-    monkeypatch.setattr(dienst, "nachholen", _nachholen)
+    monkeypatch.setattr(dienst, "nachholen_alle", _nachholen)
     monkeypatch.setattr(zutritt, "wer_bauen", _wer_bauen)
     return gerufen
 
@@ -2386,8 +2386,9 @@ def test_main_baut_nachholer_und_sales(umgebung, ersetzt, nachholer_ersetzt, mon
     [nachholer] = _NachholerAttrappe.gebaut
     assert nachholer.gestartet and nachholer.gehalten and nachholer.angaben == {}
     nachholer.schritt()
-    [(speicher_, auftraege_, org, jetzt)] = nachholer_ersetzt["nachholen"]
-    assert (speicher_, auftraege_, org) == (args[0], auftraege, ORG) and isinstance(speicher_, PgSpeicher)
+    # Ohne feste Organisation: der Nachholer laeuft fuer jede Organisation, die der Speicher kennt.
+    [(speicher_, auftraege_, jetzt)] = nachholer_ersetzt["nachholen"]
+    assert (speicher_, auftraege_) == (args[0], auftraege) and isinstance(speicher_, PgSpeicher)
     assert jetzt.tzinfo is not None and abs((datetime.now(timezone.utc) - jetzt).total_seconds()) < 60
     # Erst der Nachholer, dann der Pool (M4 aus Aufgabe 6): kein Lauf mehr auf einem geschlossenen Pool.
     assert _NachholerAttrappe.ereignisse == ["nachholer.start", "nachholer.stop", "pool.close"]
