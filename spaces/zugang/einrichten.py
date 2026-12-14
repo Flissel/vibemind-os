@@ -12,8 +12,8 @@ uebergeordnete). Der Kurzname einer Marke hat nur Kleinbuchstaben und Ziffern (2
 ein Buchstabe); der der uebergeordneten darf auch Bindestriche haben.
 
 `marke` legt eine Marke ohne Mitglieder an, mit den Bereichen der uebergeordneten Organisation (hat
-diese keine, bricht der Befehl ab). Deren
-Admins arbeiten darin mit, solange die Marke die Mitarbeit nicht abschaltet.
+diese keine, bricht der Befehl ab). Deren Admins arbeiten darin mit, solange die Marke die Mitarbeit
+nicht abschaltet.
 
 Ohne --admin-konto entsteht ein neues Konto, und der Befehl gibt den Einladungs-Link aus (einmal,
 48 Stunden). Ein vorhandenes Konto wird nur hier angehaengt, nie ueber die Verwaltungsseite: Wer
