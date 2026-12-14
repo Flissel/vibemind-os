@@ -17,6 +17,7 @@ Zusätzliche Platzhalter:
   steht nur auf dem Rechner, nicht im Repo. Ihr Anzeigename ist „VibeMind (Plattform)“.
 - `<marke-kennung>`, `<marke-name>`: Kurzname und Anzeigename einer Marke.
 - `<betreiber-mail>`: Adresse des Betreibers, der Admin der übergeordneten Organisation wird.
+- `<bereiche-vibemind>`: die Bereiche der Organisation `vibemind`, mit Komma getrennt, wie Schritt 4 a) sie liest.
 
 Vorab: Claim in `002_Koordination_Live.md` (Mini-PC, Schema `zugang`, Port 8173, Betriebs-voice) und im `WORKBOARD.md`
 setzen und sofort committen; bei fremdem aktivem Claim nichts anfassen und nachfragen. Voraussetzung: Der Zugangsdienst
@@ -29,9 +30,9 @@ Das überschreibt nur Dateien in `~/zugang-build`, `laufzeit/` bleibt. Der laufe
 
 ## Schritt 1: Probe auf der echten Datenbank
 
-**Was:** Erst lesen, ob 002 überhaupt passt, dann 002 samt Prüfabfragen in **einer** Transaktion mit `ROLLBACK`
-durchspielen. 002 macht jede bestehende Organisation zur Marke und verlangt für Marken den Kurznamen
-`^[a-z][a-z0-9]{1,30}$`. Jede Zeile, die das verletzt, lässt 002 scheitern und zurückrollen.
+**Was:** Erst lesen, ob 002 überhaupt passt, dann 002 samt Prüfabfragen und danach den Rückweg von 002 in **einer**
+Transaktion mit `ROLLBACK` durchspielen. 002 macht jede bestehende Organisation zur Marke und verlangt für Marken den
+Kurznamen `^[a-z][a-z0-9]{1,30}$`. Jede Zeile, die das verletzt, lässt 002 scheitern und zurückrollen.
 
 **a) Vorab-Prüfung der Kurznamen.** Dieser Schritt liest nur und ändert nichts:
 
@@ -49,11 +50,15 @@ bevor es weitergeht.
 ( printf 'BEGIN;\n'; grep -v -x -e 'BEGIN;' -e 'COMMIT;' db/002_ueber_marke.sql; \
   printf "SELECT column_name FROM information_schema.columns WHERE table_schema='zugang' AND table_name='organisation' AND column_name IN ('art','ueber_mitarbeit') ORDER BY 1;\n"; \
   printf "SELECT art, count(*) FROM zugang.organisation GROUP BY 1;\n"; \
+  grep -v -x -e 'BEGIN;' -e 'COMMIT;' db/rueckweg/002_ueber_marke_zurueck.sql; \
+  printf "SELECT column_name FROM information_schema.columns WHERE table_schema='zugang' AND table_name='organisation' AND column_name IN ('art','ueber_mitarbeit');\n"; \
+  printf "SELECT count(*) FROM zugang.organisation;\n"; \
   printf 'ROLLBACK;\n' ) | <psql>
 ```
 
-**Prüfen:** kein Fehler, die beiden Spalten erscheinen, alle bestehenden Zeilen stehen unter `marke`, letzte Zeile
-`ROLLBACK`. Nach dem Lauf fehlen die Spalten wieder (`printf '%s\n' "SELECT column_name FROM information_schema.columns WHERE table_schema='zugang' AND table_name='organisation' AND column_name IN ('art','ueber_mitarbeit');" | <psql>` liefert null Zeilen).
+**Prüfen:** kein Fehler, die beiden Spalten erscheinen, alle bestehenden Zeilen stehen unter `marke`. Nach dem Rückweg
+liefert die zweite Abfrage der Spalten null Zeilen, und die Zahl der Organisationen ist dieselbe wie unter `marke`
+davor (der Rückweg verliert keine Zeile). Letzte Zeile `ROLLBACK`. Nach dem Lauf fehlen die Spalten wieder (`printf '%s\n' "SELECT column_name FROM information_schema.columns WHERE table_schema='zugang' AND table_name='organisation' AND column_name IN ('art','ueber_mitarbeit');" | <psql>` liefert null Zeilen).
 
 **Rückweg:** Es gibt nichts zurückzugehen, der Lauf hinterlässt nichts. Bei einem Fehler: nichts einspielen.
 
@@ -95,11 +100,27 @@ Stufe 3 Schritt 1 und 2, mit neuem `<commit>`.
 4. Dienst neu erzeugen: `ZUGANG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps zugang`
 
 **Zur Probe:** Sie spielt jetzt auch die neuen Methoden durch, die Entwertung der Einladung bei der Ernennung zum
-Admin und die Sperre des Kontos (`select … for update`). Gibt es noch keine übergeordnete Organisation, legt sie
+Admin und die Sperre des Kontos (`select … for no key update`). Gibt es noch keine übergeordnete Organisation, legt sie
 kurz eine Probe-Organisation mit Art `ueber` an und löscht sie gleich wieder; gibt es schon eine, prüft sie nur, dass
 keine zweite entsteht. Darum läuft sie vor Schritt 4: Danach fasst sie die echte übergeordnete Organisation nicht an.
-Erwartung: nur Zeilen mit `ok`. Bei `FEHLER` den Dienst nicht starten. Bleibt eine `probe-…`-Zeile stehen, von Hand
-löschen (`DELETE FROM zugang.organisation WHERE kurzname LIKE 'probe-%'`, eigenes Ja).
+Erwartung: nur Zeilen mit `ok`. Bei `FEHLER` den Dienst nicht starten.
+
+**Reste der Probe.** Meldet die Probe, dass sie nicht aufräumen konnte, bleiben Organisationen mit diesen Kurznamen
+stehen: `probe` und 12 Hex-Zeichen (die Marke), `probe-ueber-` und 12 Hex-Zeichen, gegebenenfalls mit `-zwei` (die
+übergeordnete der Probe). Erst lesen (ändert nichts):
+
+```
+printf '%s\n' "SELECT id, kurzname, art FROM zugang.organisation WHERE kurzname ~ '^probe([0-9a-f]{12}|-ueber-[0-9a-f]{12}(-zwei)?)\$';" | <psql>
+```
+
+Nur wenn genau die erwarteten Probe-Zeilen erscheinen, mit eigenem Ja löschen (die Kaskade nimmt Mitglieder,
+Schlüssel, Regeln und Einladungen der Probe mit):
+
+```
+printf '%s\n' "DELETE FROM zugang.organisation WHERE kurzname ~ '^probe([0-9a-f]{12}|-ueber-[0-9a-f]{12}(-zwei)?)\$';" | <psql>
+```
+
+Die Zahl hinter `DELETE` muss die Zahl der Zeilen aus dem `SELECT` sein.
 
 **Prüfen:** `ZUGANG_TAG=<Git-Kurz-SHA> docker compose ps zugang` zeigt `healthy`;
 `docker exec -e ZUGANG_ADRESSE=http://127.0.0.1:8173 zugang python -m spaces.zugang.deploy.rauchprobe` zeigt nur `ok`
@@ -115,18 +136,37 @@ Nur mit eigenem Ja des Betreibers.
 **Was:** Die eine Organisation mit Art `ueber` anlegen, der Betreiber wird ihr Admin. Die bestehende Organisation
 `vibemind` bleibt unverändert (sie bleibt eine Marke).
 
-**Befehl,** auf dem Mini-PC. Diesen Schritt führt der Betreiber selbst aus, weil die Ausgabe einen Einladungs-Link
+**a) Bereiche lesen.** Die übergeordnete Organisation bekommt dieselben Bereiche wie `vibemind`: Jede danach
+angelegte Marke übernimmt sie, und nur über sie wirken Einschränkungen der übergeordneten in einer Marke. Ohne
+Bereiche wäre jede neue Marke leer (`einrichten marke` bricht dann ab). Dieser Schritt liest nur und ändert nichts:
+
+```
+printf '%s\n' "SELECT array_to_string(r.bereiche, ',') FROM zugang.regel r JOIN zugang.organisation o ON o.id = r.org_id WHERE o.kurzname = 'vibemind' AND r.ebene = 'org' AND r.betrifft = o.id::text;" | <psql>
+```
+
+(Die Ebene der Organisation heißt in der Datenbank `org`, siehe `db/001_zugang.sql`; der Code nennt sie
+`organization`.) Erwartung: genau eine Zeile mit einer nicht leeren Liste, zum Beispiel `ideas,sales`. Das ist
+`<bereiche-vibemind>`. Ist sie leer, `NULL` oder fehlt die Zeile: **anhalten**, der Betreiber entscheidet die Bereiche.
+
+**b) Anlegen,** auf dem Mini-PC. Diesen Schritt führt der Betreiber selbst aus, weil die Ausgabe einen Einladungs-Link
 enthält, der nur hier erscheint (gilt einmal, 48 Stunden). `--admin-mail` ist Pflicht und bleibt. Hat der Betreiber schon ein Konto, kommt zusätzlich
 `--admin-konto <konto-kennung>` dazu (neben `--admin-mail`):
 
 ```
 docker exec -it zugang python -m spaces.zugang.einrichten organisation \
-  --kurzname <kurzname-plattform> --name 'VibeMind (Plattform)' --art ueber --admin-mail <betreiber-mail>
+  --kurzname <kurzname-plattform> --name 'VibeMind (Plattform)' --art ueber \
+  --bereiche '<bereiche-vibemind>' --admin-mail <betreiber-mail>
 ```
 
 **Prüfen:** `printf '%s\n' "SELECT kurzname, art FROM zugang.organisation ORDER BY art, kurzname;" | <psql>` zeigt genau
-eine Zeile `ueber` und `vibemind` unverändert als `marke` (liest nur). Ein zweiter Aufruf mit `--art ueber` muss mit
-einer Meldung scheitern.
+eine Zeile `ueber` und `vibemind` unverändert als `marke` (liest nur). Die Abfrage aus a) mit
+`<kurzname-plattform>` statt `vibemind` zeigt dieselbe Liste wie für `vibemind` (liest nur). Ein zweiter Aufruf mit
+`--art ueber` muss mit einer Meldung scheitern.
+
+**Achtung bis Schritt 6:** Zwischen Schritt 4 und Schritt 6 die laufende App **nicht neu starten**. Die alte App
+kennt keine Marken: Sie würde die übergeordnete Organisation als Wahl anbieten und sich diese Wahl merken. Ist
+die App doch neu gestartet worden, in der App die gemerkte Wahl vergessen („Organisation wechseln…“) und wieder
+`vibemind` wählen.
 
 **Rückweg:** Die Zeile löschen, bevor Marken- oder Mitglieder-Daten daran hängen:
 `printf '%s\n' "DELETE FROM zugang.organisation WHERE art = 'ueber';" | <psql>` (eigenes Ja; die Kaskade löscht
@@ -160,8 +200,14 @@ docker exec -it zugang python -m spaces.zugang.einrichten marke <marke-kennung> 
 Art `marke` und `ueber_mitarbeit` auf `true` (liest nur). Ein zweiter Aufruf mit derselben Kennung meldet „gibt es
 schon“.
 
-**Rückweg:** Eine Marke ohne Mitglieder lässt sich einzeln löschen:
-`DELETE FROM zugang.organisation WHERE kurzname = '<marke-kennung>' AND art = 'marke';` (eigenes Ja je Marke).
+**Rückweg:** Eine Marke ohne Mitglieder lässt sich einzeln löschen (eigenes Ja je Marke):
+
+```
+printf '%s\n' "DELETE FROM zugang.organisation WHERE kurzname = '<marke-kennung>' AND art = 'marke' AND NOT EXISTS (SELECT 1 FROM zugang.mitglied m WHERE m.org_id = organisation.id);" | <psql>
+```
+
+Erwartung `DELETE 1`. `DELETE 0` heißt: Die Marke hat schon Mitglieder (oder ist keine Marke) und bleibt stehen;
+dann anhalten, der Betreiber entscheidet.
 
 Nur mit eigenem Ja des Betreibers.
 
