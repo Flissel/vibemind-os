@@ -580,8 +580,8 @@ def test_runbook_datenbank_probelauf_vor_dem_einspielen_und_rechte_danach() -> N
     assert JA in stufe2[probelauf] and JA in stufe2[einspielen] and LIEST in stufe2[rechte]
 
 
-ZAHLWORT = {4: "vier", 6: "sechs", 14: "vierzehn", 23: "dreiundzwanzig", 36: "sechsunddreißig",
-            48: "achtundvierzig"}
+ZAHLWORT = {4: "vier", 6: "sechs", 14: "vierzehn", 23: "dreiundzwanzig", 37: "siebenunddreißig",
+            49: "neunundvierzig"}
 
 
 def tabellen_im_schema() -> list[str]:

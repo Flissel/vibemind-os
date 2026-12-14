@@ -78,12 +78,13 @@ def dienst_pool(datenbank) -> Iterator[Any]:  # noqa: F811
 
 # --- Speicher-Probe gegen das Test-Postgres ------------------------------------------------------
 
-def test_lesend_sind_die_dreissig_lese_methoden():
+def test_lesend_sind_die_einunddreissig_lese_methoden():
     assert LESEND == {
         "abteilungen", "mitglieder", "mitglied", "projekt", "projekte", "projekte_der_abteilung", "anteile",
         "anteil", "pakete", "paket", "verlauf", "einreichung", "belege", "beleg", "bewertungen", "pruefauftrag",
         "entscheidungen", "vorgezogen", "kapazitaeten", "ziele", "schwelle", "lauf_stand", "gespraech",
-        "gespraeche_von", "plan", "plaene", "zugriffe", "org_verlauf", "mitglied_zu_kennung", "anwaerter"}
+        "gespraeche_von", "plan", "plaene", "zugriffe", "org_verlauf", "mitglied_zu_kennung", "anwaerter",
+        "eingerichtet"}
     assert len(speicher_probe._lesen(None, BORG)) == len(LESEND)  # type: ignore[arg-type]
 
 

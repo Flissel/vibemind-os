@@ -307,6 +307,22 @@ def test_anwaerter_sieht_nur_melden_oder_warten():
     assert "nur-anmeldung" in skript and "body.nur-anmeldung" in _text("stil.css")
 
 
+def test_nicht_eingerichtete_marke_zeigt_den_satz_statt_melden():
+    """`/v1/ich` mit `eingerichtet: false`: statt des Formulars steht nur der Satz des Dienstes da, denn Melden
+    ginge ins Leere (404 mit demselben Satz)."""
+    skript = _text("gemeinsam.js")
+    assert f'const NICHT_EINGERICHTET = "{dienst.NICHT_EINGERICHTET}";' in skript
+    assert "antwort.eingerichtet !== false" in skript
+    teil = skript[skript.index("function anmeldungZeigen("):skript.index("function knopf(")]
+    # Der Satz kommt vor dem Warten und vor dem Formular und endet den Block.
+    satz = teil.index("if (!eingerichtet) {")
+    assert satz < teil.index("if (anwaerter) {") < teil.index('"/v1/ich/melden"')
+    zweig = teil[satz:teil.index("if (anwaerter) {")]
+    assert "textContent: NICHT_EINGERICHTET" in zweig and "return;" in zweig
+    # Auch ein 403 mit `anwaerter` aus einem anderen Weg reicht `eingerichtet` weiter.
+    assert "anmeldungZeigen(f.anwaerter, f.eingerichtet !== false);" in skript
+
+
 def test_projekt_vertrag_und_pflege_nur_nach_darf():
     skript = _text("projekt.js")
     for wort in ("p.darf_vertrag", "p.darf_pflegen", "p.darf_projektleitung", '"/vertrag"', '"/angaben"',

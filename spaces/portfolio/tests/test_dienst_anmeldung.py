@@ -86,7 +86,8 @@ def test_mitglied_kommt_hinein_und_eine_neue_person_wartet(s):
     app = echte_app(s)
     assert mit_wert(app, MITGLIED).get("/v1/ich").json()["mitglied"]["name"] == "Ida"
     assert mit_wert(app, MITGLIED).get("/v1/abteilungen").status_code == 200
-    assert mit_wert(app, NEU).get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False}
+    assert mit_wert(app, NEU).get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False,
+                                                           "eingerichtet": True}
     assert mit_wert(app, NEU).post("/v1/ich/melden", json={"name": "Ole"}).status_code == 201
     assert [a.kennung for a in s.anwaerter(ORG)] == ["member:neu"]
 

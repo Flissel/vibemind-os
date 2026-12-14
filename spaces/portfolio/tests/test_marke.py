@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 
 from spaces.portfolio import verwalten, zutritt
 from spaces.portfolio.beispiel import BeispielPruefer
-from spaces.portfolio.dienst import KEIN_ZUGANG, NICHT_ANGEMELDET, app_bauen
+from spaces.portfolio.dienst import KEIN_ZUGANG, NICHT_ANGEMELDET, NICHT_EINGERICHTET, app_bauen
 from spaces.portfolio.gespraech import FuehrerAntwort
 from spaces.portfolio.lauf import LAEUFE
 from spaces.portfolio.pg_speicher import PgSpeicher
@@ -208,24 +208,34 @@ ANGABEN = {
 speicher = speicher_fixture()
 
 
-def test_erster_eintrag_einer_neuen_marke_legt_die_organisation_an(speicher, tmp_path):
-    """Eine Anfrage legt keine Marke an, auch nicht ihr Melden (404 wie fuer jede unbekannte Organisation). Erst
-    `verwalten --organisation markeb` legt sie an, im Gedaechtnis wie in Postgres (`umfang.anlegen`); danach legt
-    Greta mit dem Kopf ein Vorhaben an und liest es, und es steht nur unter markeb."""
+def test_nur_verwalten_richtet_eine_neue_marke_ein(speicher, tmp_path):
+    """Eine Anfrage legt keine Marke an, auch nicht ihr Melden. Bis `verwalten --organisation markeb` die erste
+    Geschaeftsfuehrung anlegt, sagt `/v1/ich` `eingerichtet: false`, und Melden antwortet 404 mit dem Satz dazu.
+    Danach gibt es die Organisation, im Gedaechtnis wie in Postgres (`umfang.anlegen`): Greta legt mit dem Kopf ein
+    Vorhaben an und liest es, und es steht nur unter markeb."""
     s = firma(speicher)
     w = welt(s=s)
     assert organisationen(s) == [ORG]
+    assert (s.eingerichtet(ORG), s.eingerichtet(MARKE)) == (True, False)
     greta = client(w, GRETA, MARKE)
-    assert greta.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False}
-    assert greta.post("/v1/ich/melden", json={"name": "Greta"}).status_code == 404
-    assert organisationen(s) == [ORG]
+    assert greta.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False, "eingerichtet": False}
+    r = greta.post("/v1/ich/melden", json={"name": "Greta"})
+    assert (r.status_code, r.json()) == (404, {"fehler": "Das Portfolio ist für diese Marke noch nicht eingerichtet."})
+    assert r.json()["fehler"] == NICHT_EINGERICHTET
+    assert organisationen(s) == [ORG] and not s.eingerichtet(MARKE)
 
     (tmp_path / "dsn").write_text(DSN, encoding="utf-8")
     umgebung = {"PORTFOLIO_DSN_FILE": str(tmp_path / "dsn"), "VIBEMIND_ZUGANG_ORGANISATION": ORG}
     befehl = ["erste-geschaeftsfuehrung", "--kennung", "member:greta", "--name", "Greta", "--abteilung", "Betrieb",
               "--organisation", MARKE]
     assert verwalten.main(befehl, umgebung=umgebung, oeffnen=lambda dsn: nullcontext(s), uhr=lambda: T) == 0
-    assert organisationen(s) == [ORG, MARKE]
+    assert organisationen(s) == [ORG, MARKE] and s.eingerichtet(MARKE)
+    assert greta.get("/v1/ich").json()["eingerichtet"] is True
+    # Eine weitere Person in markeb kann sich jetzt melden.
+    neu = client(w, "wert-ole", MARKE)
+    w.holen.antworten[(MARKE, "wert-ole")] = auskunft(MARKE, kennung="ole", ueber=UEBER)
+    assert neu.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False, "eingerichtet": True}
+    assert neu.post("/v1/ich/melden", json={"name": "Ole"}).status_code == 201
 
     angaben = _fuellen(ANGABEN, {"marketing": kennung(s, "Betrieb", MARKE)}) | {"ziel_id": None}
     r = greta.post("/v1/vorhaben", json=angaben)

@@ -7,9 +7,10 @@ Liest `PORTFOLIO_DSN_FILE` und `VIBEMIND_ZUGANG_ORGANISATION` (einstellungen.py)
 `erste_geschaeftsfuehrung` am Speicher in Postgres. `--organisation` nennt eine andere Marke als die eingestellte
 und ersetzt dann die Einstellung; der Wert folgt dem Muster einer Marke (`^[a-z][a-z0-9]{1,30}$`, wie der Kopf
 `X-VibeMind-Organisation`). So entsteht eine neue Marke im Portfolio: Eine Anfrage legt nie eine Organisation an.
-Das geht nur, solange die Organisation kein Mitglied hat;
-jede weitere Person meldet sich im Dienst und wird dort eingeordnet. Ein zweiter Aufruf endet mit einem Satz und
-Rueckgabe 1. Die Ausgabe nennt nie die DSN, auch nicht, wenn die Datenbank nicht erreichbar ist.
+
+Das geht nur, solange die Organisation kein Mitglied hat; jede weitere Person meldet sich im Dienst und wird dort
+eingeordnet. Ein zweiter Aufruf endet mit einem Satz und Rueckgabe 1. Die Ausgabe nennt nie die DSN, auch nicht,
+wenn die Datenbank nicht erreichbar ist.
 
 Rueckgabe: 0 angelegt, 1 abgelehnt (schon eingerichtet, Datenbank), 2 falsche Angabe oder Einstellung.
 """

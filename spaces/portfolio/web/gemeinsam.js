@@ -26,6 +26,7 @@ window.gemeinsam = (function () {
   const PUNKTE_JE_KRITERIUM = 5;
   const OHNE_SICHT = "Nicht angemeldet. Bitte oben unter „Sicht als“ eine Person wählen.";
   const WARTEN = "Die Geschäftsführung ordnet dich noch ein.";
+  const NICHT_EINGERICHTET = "Das Portfolio ist für diese Marke noch nicht eingerichtet.";
   const OHNE_NAME = "Bitte deinen Namen angeben.";
   const NAME_MAX = 80;
   const ANWAERTER = "anwaerter"; // Wert im Umschalter der Vorschau fuer eine neue Person
@@ -110,9 +111,11 @@ window.gemeinsam = (function () {
     return daten;
   }
 
-  function anwaerterFehler(anwaerter) {
-    const f = fehlerMit(WARTEN, 403);
+  // `eingerichtet` false: Die Marke der Anfrage gibt es im Portfolio noch nicht; Melden ginge ins Leere.
+  function anwaerterFehler(anwaerter, eingerichtet) {
+    const f = fehlerMit(eingerichtet ? WARTEN : NICHT_EINGERICHTET, 403);
     f.anwaerter = anwaerter;
+    f.eingerichtet = eingerichtet;
     return f;
   }
 
@@ -133,7 +136,7 @@ window.gemeinsam = (function () {
       melden($("sicht-als-feld").hidden ? f.message : OHNE_SICHT, true);
     } else if (f.status === 403 && typeof f.anwaerter === "boolean") {
       niemand();
-      anmeldungZeigen(f.anwaerter);
+      anmeldungZeigen(f.anwaerter, f.eingerichtet !== false);
     } else {
       melden(f.message, true);
     }
@@ -151,10 +154,11 @@ window.gemeinsam = (function () {
 
   // --- Noch nicht eingeordnet: Melden oder Warten -----------------------------------------------
   // Ein eigener Block unter dem Kopf; die Klasse `nur-anmeldung` am body blendet alles andere aus
-  // (stil.css), ohne die `hidden` der Seite anzufassen. `anwaerter` null raeumt ihn wieder weg.
+  // (stil.css), ohne die `hidden` der Seite anzufassen. `anwaerter` null raeumt ihn wieder weg. Ist die Marke
+  // im Portfolio noch nicht eingerichtet (`eingerichtet` false), steht nur dieser Satz da, kein Formular.
   let anmeldung = null;
 
-  function anmeldungZeigen(anwaerter) {
+  function anmeldungZeigen(anwaerter, eingerichtet = true) {
     document.body.classList.toggle("nur-anmeldung", anwaerter !== null);
     if (anwaerter === null) {
       if (anmeldung) anmeldung.replaceChildren();
@@ -165,6 +169,10 @@ window.gemeinsam = (function () {
       document.querySelector("header").after(anmeldung);
     }
     if ($("sicht-als").querySelector('option[value="' + ANWAERTER + '"]')) $("sicht-als").value = ANWAERTER;
+    if (!eingerichtet) {
+      anmeldung.replaceChildren(el("p", { className: "bewertung-kopf", textContent: NICHT_EINGERICHTET }));
+      return;
+    }
     if (anwaerter) {
       anmeldung.replaceChildren(el("p", { className: "bewertung-kopf", textContent: WARTEN }));
       return;
@@ -195,7 +203,9 @@ window.gemeinsam = (function () {
   // Geschaeftsfuehrung. Ohne Einordnung wirft es wie ein Weg, der mit 403 und `anwaerter` antwortet.
   async function ichLaden() {
     const antwort = await ruf("GET", "/v1/ich");
-    if (!antwort.eingeordnet || !antwort.mitglied) throw anwaerterFehler(antwort.anwaerter === true);
+    if (!antwort.eingeordnet || !antwort.mitglied) {
+      throw anwaerterFehler(antwort.anwaerter === true, antwort.eingerichtet !== false);
+    }
     const ich = antwort.mitglied;
     anmeldungZeigen(null);
     $("sicht-als").value = ich.id;

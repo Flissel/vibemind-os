@@ -350,11 +350,11 @@ def test_wege_bekommen_eine_eingeordnete_anmeldung(app):
 
 
 def test_ich_fuer_anwaerter_und_mitglied(c, s):
-    assert c(NEU).get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False}
+    assert c(NEU).get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False, "eingerichtet": True}
     gemeldet(s)
-    assert c(NEU).get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": True}
+    assert c(NEU).get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": True, "eingerichtet": True}
     ida = c("Ida").get("/v1/ich").json()
-    assert ida == {"eingeordnet": True, "anwaerter": False,
+    assert ida == {"eingeordnet": True, "anwaerter": False, "eingerichtet": True,
                    "mitglied": {"id": kennung(s, "Ida"), "name": "Ida", "stufe": "leitung",
                                 "abteilung": {"id": kennung(s, "IT"), "name": "IT"}}}
 
@@ -453,7 +453,7 @@ def test_ablehnen_ueber_den_dienst(c, s, uhr):
     assert c("Gesa").post(f"/v1/anwaerter/{a.id}/ablehnen", json={"grund": ""}).status_code == 422
     antwort = c("Gesa").post(f"/v1/anwaerter/{a.id}/ablehnen", json={"grund": GRUND})
     assert antwort.status_code == 200 and antwort.json() == {"id": a.id, "name": "Ole", "abgelehnt": True}
-    assert c(NEU).get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False}
+    assert c(NEU).get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False, "eingerichtet": True}
     uhr.jetzt = T + timedelta(hours=23)
     gesperrt = c(NEU).post("/v1/ich/melden", json={"name": "Ole"})
     assert gesperrt.status_code == 409

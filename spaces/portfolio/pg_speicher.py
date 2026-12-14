@@ -1016,6 +1016,11 @@ class PgSpeicher:
                 conn, "select id, zeit, urheber_id, art, alt, neu from portfolio.org_verlauf"
                       " where org = %s order by folge desc limit %s", (org, anzahl))]
 
+    def eingerichtet(self, org: str) -> bool:
+        """Ob die Organisation eine Zeile in portfolio.organisation hat."""
+        with self._lesen() as conn:
+            return _eine(conn, "select org from portfolio.organisation where org = %s", (org,)) is not None
+
     def mitglied_zu_kennung(self, org: str, kennung: str) -> Mitglied | None:
         """Das Mitglied mit dieser Zugangskennung, oder None (Anwaerter, unbekannt oder andere Organisation)."""
         if not isinstance(kennung, str) or not kennung or hat_nullzeichen(kennung):  # auch einzelne Surrogate

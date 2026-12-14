@@ -128,7 +128,7 @@ def test_jede_beispielperson_hat_eine_vorschau_kennung(v):
 def test_sicht_als_anwaerter_bis_zur_einordnung(v):
     antwort = v.post("/vorschau/sicht-als", json={"mitglied_id": "anwaerter"})
     assert antwort.status_code == 200 and antwort.json() == {"id": "anwaerter", "name": "Neue Person"}
-    assert v.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False}
+    assert v.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": False, "eingerichtet": True}
     for weg in ("/v1/abteilungen", "/v1/mitglieder", "/v1/rangfolge", "/v1/ziele", "/v1/eingang"):
         antwort = v.get(weg)
         assert antwort.status_code == 403, weg
@@ -341,7 +341,7 @@ def test_sicht_als_ole_bis_zur_einordnung(v):
     [ole] = v.get("/v1/anwaerter").json()
     antwort = v.post("/vorschau/sicht-als", json={"mitglied_id": ole["id"]})
     assert antwort.status_code == 200 and antwort.json() == {"id": ole["id"], "name": "Ole"}
-    assert v.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": True}
+    assert v.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": True, "eingerichtet": True}
     sicht_als(v, "Gesa")
     it = next(a["id"] for a in v.get("/v1/abteilungen").json() if a["name"] == "IT")
     assert v.post(f"/v1/anwaerter/{ole['id']}/einordnen",

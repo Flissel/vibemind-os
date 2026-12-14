@@ -228,7 +228,7 @@ def test_ungeplanter_anteil_wird_beim_namen_genannt(c):
 
 def test_ich_und_abteilungen(c, speicher):
     ich = c("Ida").get("/v1/ich").json()
-    assert ich == {"eingeordnet": True, "anwaerter": False,
+    assert ich == {"eingeordnet": True, "anwaerter": False, "eingerichtet": True,
                    "mitglied": {"id": person(speicher, "Ida").id, "name": "Ida", "stufe": "leitung",
                                 "abteilung": {"id": abteilung_von(speicher, "Ida"), "name": "IT"}}}
     assert [a["name"] for a in c("Ida").get("/v1/abteilungen").json()] == ["IT", "Kundenservice", "Marketing"]

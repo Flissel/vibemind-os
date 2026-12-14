@@ -32,6 +32,9 @@ Wer fragt, kommt mit einer Kennung des Zugangsdienstes. Ist sie (noch) kein Mitg
 mit `{"fehler": "Die Geschäftsführung ordnet dich noch ein.", "anwaerter": ...}`, ausser `GET /v1/ich` und
 `POST /v1/ich/melden` (die Person nennt ihren Namen und wartet als Anwaerter). Das Mitglied und damit Abteilung
 und Stufe liest der Dienst je Anfrage frisch aus dem Speicher. Einordnen und Ablehnen stehen in dienst_verwaltung.py.
+`GET /v1/ich` sagt mit `eingerichtet`, ob es die Organisation der Anfrage im Portfolio gibt; eine Marke entsteht
+erst mit ihrer ersten Geschaeftsfuehrung (verwalten.py). Bis dahin antwortet Melden 404 mit `NICHT_EINGERICHTET`,
+und die Seiten zeigen diesen Satz statt des Formulars.
 
 Die sieben Seiten (`/` Portfolio, `/projekt?id=` Projekt, `/eingang` Eingang mit dem Gespraech,
 `/rangfolge` Rangfolge, `/hinweise` Hinweise, `/fragen` Fragen an den Agenten, `/verwaltung` Verwaltung) und
@@ -115,6 +118,7 @@ NICHT_EINGEORDNET = "Die Geschäftsführung ordnet dich noch ein."
 SCHON_EINGEORDNET = "Du bist schon eingeordnet."
 SCHON_GEMELDET = "Du hast dich schon gemeldet. Die Geschäftsführung ordnet dich noch ein."
 MELDUNG_ABGELEHNT = "Deine Meldung wurde abgelehnt. Neu melden kannst du dich erst 24 Stunden danach."
+NICHT_EINGERICHTET = "Das Portfolio ist für diese Marke noch nicht eingerichtet."
 SCHON_DA = "Diese Abteilung hat an dem Projekt schon einen Anteil."
 RUMPF_FALSCH = "Die Angaben passen nicht: Ein Feld fehlt, hat einen falschen Wert oder ist unbekannt."
 UNERWARTET = "Da ist etwas schiefgegangen. Bitte später erneut versuchen."
@@ -715,8 +719,9 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
         """Wer fragt; auch fuer einen Anwaerter oder eine Kennung, die sich noch nicht gemeldet hat."""
         m = ich.mitglied
         if m is None:
-            return {"eingeordnet": False, "anwaerter": ist_anwaerter(ich)}
-        return {"eingeordnet": True, "anwaerter": False,
+            return {"eingeordnet": False, "anwaerter": ist_anwaerter(ich),
+                    "eingerichtet": speicher.eingerichtet(ich.org)}
+        return {"eingeordnet": True, "anwaerter": False, "eingerichtet": True,  # ein Mitglied hat eine Organisation
                 "mitglied": {"id": m.id, "name": m.name, "stufe": m.stufe,
                              "abteilung": _abteilung(abteilungen_von(speicher, ich), m.abteilung_id)}}
 
@@ -727,6 +732,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet],
             raise _Fehler(409, SCHON_EINGEORDNET)
         try:
             speicher.anwaerter_melden(ich.org, ich.kennung, rumpf.name, uhr())
+        except NichtGefunden:  # die Organisation der Anfrage gibt es noch nicht (verwalten.py legt sie an)
+            raise _Fehler(404, NICHT_EINGERICHTET) from None
         except Doppelt:
             raise _Fehler(409, SCHON_GEMELDET) from None
         except Gesperrt as f:

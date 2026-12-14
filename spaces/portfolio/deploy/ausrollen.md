@@ -141,7 +141,7 @@ genau das.
    `PORTFOLIO_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps portfolio python -m spaces.portfolio.deploy.speicher_probe; echo "Rückgabe $?"`.
    Sie ruft jede lesende Abfrage des Dienstes für `<kurzname>` auf und versucht in einer Transaktion, die immer
    zurückgerollt wird, an jeder Tabelle, an die nur angehängt wird, einen Eintrag zu ändern und zu löschen und die
-   Tabelle zu leeren. Sie schreibt nichts. Erwartung jetzt: sechsunddreißig Zeilen mit `ok`, sechs Zeilen mit
+   Tabelle zu leeren. Sie schreibt nichts. Erwartung jetzt: siebenunddreißig Zeilen mit `ok`, sechs Zeilen mit
    `OFFEN` (noch kein Eintrag, an dem sich Ändern und Löschen prüfen ließen) und `Rückgabe 3`. Steht dort irgendein
    `FEHLER`: anhalten, den Dienst nicht starten und klären.
 4. **Eigenes Ja des Betreibers:** Startsperre prüfen, auf dem Mini-PC:
@@ -281,7 +281,7 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
 - Die Probe des Speichers prüft Ändern und Löschen nur an Tabellen, in denen für `<kurzname>` schon ein Eintrag
   steht; in Stufe 3 ist das noch keiner. Wiederholt im laufenden Container
   (`docker exec portfolio python -m spaces.portfolio.deploy.speicher_probe; echo "Rückgabe $?"`, eigenes Ja), sobald
-  in allen sechs Tabellen etwas steht, zeigt sie achtundvierzig Zeilen mit `ok` und `Rückgabe 0`.
+  in allen sechs Tabellen etwas steht, zeigt sie neunundvierzig Zeilen mit `ok` und `Rückgabe 0`.
 - Die Probe des Speichers prüft die Sperren als Rolle des Dienstes: „gesperrt“ zeigt dort nur, dass der Rolle die
   Rechte fehlen (ändern, löschen und leeren darf sie an diesen Tabellen nichts). Die Trigger selbst, die auch den
   Verwalter sperren, sind nur durch die Tests gegen PostgreSQL 17 belegt.

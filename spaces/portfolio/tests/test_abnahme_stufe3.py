@@ -261,7 +261,7 @@ def test_anwaerter_bis_zur_einordnung(v):
 
     # Ole hat sich gemeldet und sieht nichts: weder Daten noch die Auskunft.
     assert v.post("/vorschau/sicht-als", json={"mitglied_id": ole["id"]}).json() == {"id": ole["id"], "name": "Ole"}
-    assert v.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": True}
+    assert v.get("/v1/ich").json() == {"eingeordnet": False, "anwaerter": True, "eingerichtet": True}
     for weg in ("/v1/abteilungen", "/v1/mitglieder", "/v1/rangfolge", "/v1/ziele", "/v1/eingang", "/v1/hinweise"):
         antwort = v.get(weg)
         assert antwort.status_code == 403, weg

@@ -408,6 +408,7 @@ class Speicher(Protocol):
     def ziel_beenden(self, org: str, ziel_id: str, grund: str, urheber_id: str, jetzt: datetime) -> Ziel: ...
     def org_verlauf(self, org: str, hoechstens: int = _ORG_VERLAUF_MAX) -> list[OrgEintrag]: ...
     def mitglied_zu_kennung(self, org: str, kennung: str) -> Mitglied | None: ...
+    def eingerichtet(self, org: str) -> bool: ...
     def anwaerter_melden(self, org: str, kennung: str, name: str, jetzt: datetime) -> Anwaerter: ...
     def anwaerter(self, org: str) -> list[Anwaerter]: ...
     def einordnen(self, org: str, anwaerter_id: str, abteilung_id: str, stufe: Stufe, urheber_id: str,
@@ -1711,6 +1712,12 @@ class SpeicherImGedaechtnis:
             return list(reversed(self._bestand(org).org_verlauf))[:hoechstens]
 
     # --- Anwaerter und Einordnung: wer neu kommt, meldet sich; die Geschaeftsfuehrung ordnet ein ---
+    def eingerichtet(self, org: str) -> bool:
+        """Ob es die Organisation gibt. Sie entsteht nur mit der ersten Geschaeftsfuehrung (verwalten.py) oder beim
+        Befuellen; vorher nimmt `anwaerter_melden` niemanden an (`NichtGefunden`)."""
+        with self._schloss:
+            return org in self._orgs
+
     def mitglied_zu_kennung(self, org: str, kennung: str) -> Mitglied | None:
         """Das Mitglied mit dieser Zugangskennung, oder None (Anwaerter, unbekannt oder andere Organisation)."""
         with self._schloss:

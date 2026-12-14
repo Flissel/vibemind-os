@@ -162,6 +162,7 @@ def _lesen(speicher: PgSpeicher, org: str) -> list[tuple[str, Callable[[], bool]
         ("org_verlauf lesen", lambda: liste(speicher.org_verlauf(org, 1))),
         ("mitglied_zu_kennung lesen", mitglied_zu_kennung),
         ("anwaerter lesen", lambda: liste(speicher.anwaerter(org))),
+        ("eingerichtet lesen", lambda: isinstance(speicher.eingerichtet(org), bool)),  # auch vor verwalten.py
     ]
 
 
