@@ -19,6 +19,15 @@ Zeitpunkt und ein Satz fuer die Seite. ``nachholen_wache`` versucht es beim Star
 erneut, mit wachsendem Abstand und hoechstens ``NACHHOLEN_MAX`` Versuchen; angebunden wird nur genau diese
 Beschreibung und nur, solange dieselbe Fassung laeuft.
 
+Marke: ein Space gehoert der Marke (Organisation), die ihn uebernommen hat (Feld ``org``; ohne Feld
+``custom_ablage.ORG_VORGABE``). Befoerdern, Entfernen und ``liste`` handeln nur fuer die Marke der Anfrage: einen
+Space einer anderen Marke gibt es fuer sie nicht (Entfernen: ``CustomUnbekannt``), eine neue Fassung aus einer
+anderen Marke lehnt Befoerdern mit ``GRUND_ANDERE_MARKE`` ab. Sobald der Space laeuft, traegt der Ablauf seine
+App-Kennung beim Zugangsdienst in die Bereiche seiner Marke ein (``zugang_bereiche``); scheitert das, steht im
+Eintrag ``bereich_offen``. Vor dem Loeschen des Eintrags traegt Entfernen sie wieder aus; scheitert das, bleibt eine
+offene Austragung in der Zusatzdatei. ``nachholen_wache`` holt beides beim Start und danach alle
+``BEREICHE_TAKT_S`` nach (``bereiche_nachholen``). Die Grenze von drei laufenden Spaces gilt fuer alle Marken.
+
 Nur Standardbibliothek.
 """
 
@@ -37,7 +46,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from spaces.coding import (custom_ablage, custom_gitea, custom_laufzeit, gehirn_anbindung, openfang_anbindung, pipeline,
-                           space_form)
+                           space_form, zugang_bereiche)
 
 _log = logging.getLogger(__name__)
 
@@ -49,6 +58,8 @@ GRUND_LESEN = "Die Liste der eigenen Spaces ist gerade nicht lesbar."
 GRUND_ZIEL = "Der Auftrag hat keinen Zielordner."
 GRUND_VOLL = "Es laufen schon 3 eigene Spaces. Entferne zuerst einen."
 GRUND_VIBE = "Gerade bessert der Vibe-Coder nach. Bitte danach noch einmal versuchen."
+GRUND_ANDERE_MARKE = "Dieser Space gehört einer anderen Marke."
+GRUND_ORG = "Die Marke dieser Anfrage ist ungültig."
 
 SATZ_GITEA = "Code wird in Gitea abgelegt."
 SATZ_BAUEN = "Das Abbild wird gebaut."
@@ -78,12 +89,18 @@ NACHHOLEN_ABSTAENDE_S = (60, 300, 900, 1800, 3600)
 NACHHOLEN_MAX = 8
 NACHHOLEN_TAKT_S = 30.0
 NACHHOLEN_TEILE = ("openfang", "gehirn")
+# Bereiche beim Zugangsdienst (``bereich_offen``, offene Austragungen): beim Start, danach in diesem Abstand.
+BEREICHE_TAKT_S = 300.0
 # Kennungen, fuer die dieser Prozess gerade nachholt; Befoerdern und Entfernen warten so lange (Satz, kein Warten).
 _nachholt: set = set()
 
 
 class CustomFehler(Exception):
     """Ein Satz fuer den Menschen: warum der Space nicht befoerdert oder entfernt werden kann."""
+
+
+class CustomUnbekannt(CustomFehler):
+    """Den Space gibt es fuer diese Anfrage nicht (gar nicht oder nur in einer anderen Marke)."""
 
 
 class Schritte:
@@ -102,6 +119,9 @@ class Schritte:
         self.abbinden: Callable[[str], Any] = openfang_anbindung.abbinden
         self.gehirn_aufnehmen: Callable[[str], Dict[str, Any]] = gehirn_anbindung.aufnehmen
         self.gehirn_entfernen: Callable[[str], Optional[str]] = gehirn_anbindung.entfernen
+        # Zugangsdienst (Marke, App-Kennung): ``False`` heisst nachholen, nie ein Grund zu scheitern.
+        self.bereich_aufnehmen: Callable[[str, str], bool] = zugang_bereiche.aufnehmen
+        self.bereich_entfernen: Callable[[str, str], bool] = zugang_bereiche.entfernen
 
 
 # --- Vorbedingungen --------------------------------------------------------------------------
@@ -137,9 +157,9 @@ def _adresse() -> Optional[str]:
         return None
 
 
-def liste() -> List[Dict[str, Any]]:
-    """Alle Eintraege der Zusatzdatei."""
-    return custom_ablage.lesen()
+def liste(org: str) -> List[Dict[str, Any]]:
+    """Die Eintraege der Zusatzdatei, die der Marke ``org`` gehoeren (``custom_ablage.org_von``)."""
+    return [e for e in custom_ablage.lesen() if custom_ablage.org_von(e) == org]
 
 
 def faden(kennung: str) -> Optional[threading.Thread]:
@@ -269,6 +289,39 @@ def _melden(kennung: str, **felder: Any) -> None:
         custom_ablage.setzen(kennung, **felder)
     except (OSError, ValueError) as fehler:
         _log.warning("Eintrag %s ließ sich nicht schreiben: %s", kennung, type(fehler).__name__)
+
+
+def _bereich_eintragen(kennung: str, org: str, schritte: Schritte) -> bool:
+    """Der Space laeuft: seine App-Kennung in die Bereiche der Marke ``org`` beim Zugangsdienst. Gelingt es nicht,
+    steht ``bereich_offen`` im Eintrag (nachgeholt wird spaeter). Wirft nie; ``True`` bei Erfolg."""
+    try:
+        erfolg = bool(schritte.bereich_aufnehmen(org, custom_ablage.app_id(kennung)))
+    except Exception as fehler:  # noqa: BLE001 - der Space laeuft weiter
+        _log.warning("Bereich für %s ließ sich nicht eintragen: %s", kennung, type(fehler).__name__)
+        erfolg = False
+    _melden(kennung, bereich_offen=not erfolg)
+    if erfolg:
+        try:   # eine alte offene Austragung derselben Marke gilt nicht mehr: der Space ist wieder da
+            custom_ablage.austragen_erledigt(org, kennung)
+        except (OSError, ValueError) as fehler:
+            _log.warning("Offene Austragung von %s ließ sich nicht aufheben: %s", kennung, type(fehler).__name__)
+    return erfolg
+
+
+def _bereich_austragen(kennung: str, org: str, schritte: Schritte) -> None:
+    """Vor dem Loeschen des Eintrags: die App-Kennung aus den Bereichen der Marke ``org``. Gelingt es nicht, bleibt
+    eine offene Austragung stehen. Wirft nie: das Entfernen des Space haengt nicht daran."""
+    try:
+        erfolg = bool(schritte.bereich_entfernen(org, custom_ablage.app_id(kennung)))
+    except Exception as fehler:  # noqa: BLE001
+        _log.warning("Bereich für %s ließ sich nicht austragen: %s", kennung, type(fehler).__name__)
+        erfolg = False
+    if erfolg:
+        return
+    try:
+        custom_ablage.austragen_vormerken(org, kennung)
+    except (OSError, ValueError) as fehler:
+        _log.warning("Offene Austragung von %s ließ sich nicht vormerken: %s", kennung, type(fehler).__name__)
 
 
 def _aufraeumen(kennung: str, schritte: Schritte) -> bool:
@@ -527,9 +580,10 @@ def _anbinden_und_aufnehmen(kennung: str, titel: str, adresse: str, port: int, a
 
 def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str, port: int, schritte: Schritte,
             alte_marke: Optional[str] = None, neue_fassung: bool = False,
-            agent_fingerabdruck: Optional[str] = None) -> None:
+            agent_fingerabdruck: Optional[str] = None, org: str = custom_ablage.ORG_VORGABE) -> None:
     """Die Schritte nach den Pruefungen; endet mit ``laeuft`` oder ``gescheitert``. Eine neue Fassung eines
-    laufenden Space laesst die bisherige stehen, solange deren Container noch nicht angefasst ist."""
+    laufenden Space laesst die bisherige stehen, solange deren Container noch nicht angefasst ist. Sobald der Space
+    laeuft, kommt er in die Bereiche der Marke ``org`` (vor OpenFang und Gehirn)."""
     angefasst = False   # ab ``starten`` ist der alte Container weg
     stand: Optional[Path] = None
     try:
@@ -558,7 +612,7 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
         war_angebunden = _war_angebunden(kennung)   # vor dem Ueberschreiben des Eintrags
         felder = dict(zustand="laeuft", url=f"http://{adresse}:{port}/", marke=marke, zeit=time.time(),
                       auftrag=auftrag_id, titel=titel, neue_fassung=None, aufraeumen_offen=False, satz="",
-                      nachholen=None)
+                      nachholen=None, org=org)
         try:
             custom_ablage.setzen(kennung, vertrag=vertrag, **felder)
         except ValueError as zu_gross:
@@ -569,6 +623,7 @@ def _ablauf(kennung: str, titel: str, auftrag_id: str, ziel: Path, adresse: str,
                          kennung)
             vertrag = None
             custom_ablage.setzen(kennung, vertrag=None, **felder)
+        _bereich_eintragen(kennung, org, schritte)
         if agent is not None and vertrag is None:   # die Liste war mit dem Vertrag zu gross: kein Agent
             _anbinden_und_aufnehmen(kennung, titel, adresse, port, None, schritte, war_angebunden,
                                     SATZ_VERTRAG_ZU_GROSS)
@@ -625,17 +680,22 @@ def _faden_starten(kennung: str, marke: object, ziel: Callable[[], None], schlie
 
 
 def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Optional[Schritte] = None,
-               agent_fingerabdruck: Optional[str] = None) -> Dict[str, Any]:
+               agent_fingerabdruck: Optional[str] = None, org: str = custom_ablage.ORG_VORGABE) -> Dict[str, Any]:
     """Prueft alles, belegt den Platz (``wird_befoerdert``), startet den Ablauf und liefert den Eintrag.
 
     Laeuft die Kennung schon, ist es eine neue Fassung: der Eintrag bleibt ``laeuft`` (mit der alten Marke und
     Adresse), nur das Feld ``neue_fassung`` zeigt die Arbeit.
+
+    ``org`` ist die Marke der Anfrage; ihr gehoert ein neuer Space. Gehoert ein vorhandener Eintrag dieser Kennung
+    einer anderen Marke, gibt es ``CustomFehler`` mit ``GRUND_ANDERE_MARKE`` und nichts aendert sich.
 
     Gibt es eine Agenten-Datei, gilt nur die Fassung, die der Mensch gesehen hat: ``agent_fingerabdruck`` muss
     zu ihr passen (sonst ``CustomFehler``, bevor etwas beginnt)."""
     schritte = schritte or Schritte()
     if not custom_ablage.an():
         raise CustomFehler(GRUND_AUS)
+    if not isinstance(org, str) or not custom_ablage.ORG.fullmatch(org):
+        raise CustomFehler(GRUND_ORG)
     try:
         pfad = pipeline._pfad(auftrag_id)
         with pipeline._SPERRE:   # wie ``_laden``, aber roh: ohne Zielordner liesse sich der Auftrag nicht auffrischen
@@ -672,6 +732,8 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
             raise CustomFehler(GRUND_NACHHOLEN)
         eintraege = _lesen_geschlossen(kennung)
         vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
+        if vorhanden is not None and custom_ablage.org_von(vorhanden) != org:
+            raise CustomFehler(GRUND_ANDERE_MARKE)   # nie den Eintrag einer anderen Marke uebernehmen
         if vorhanden is not None and (vorhanden.get("zustand") in IN_ARBEIT
                                       or vorhanden.get("neue_fassung") in NEUE_FASSUNG_IN_ARBEIT):
             return dict(vorhanden)
@@ -683,7 +745,8 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
                 port = int(vorhanden["port"])   # neue Fassung: gleicher Platz, die laufende bleibt stehen
                 neue_fassung = True
                 alte_marke = str(vorhanden["marke"]) if vorhanden.get("marke") else None
-                eintrag = custom_ablage.setzen(kennung, neue_fassung="wird_befoerdert", satz="Die Beförderung beginnt.")
+                eintrag = custom_ablage.setzen(kennung, neue_fassung="wird_befoerdert", org=org,
+                                               satz="Die Beförderung beginnt.")
             else:
                 if (vorhanden is not None and vorhanden.get("aufraeumen_offen")
                         and vorhanden.get("port") in custom_ablage.PORTS):
@@ -695,7 +758,7 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
                     raise CustomFehler(GRUND_VOLL)
                 port = frei
                 eintrag = custom_ablage.setzen(kennung, titel=titel, port=port, zustand="wird_befoerdert",
-                                               auftrag=auftrag_id, url="", neue_fassung=None,
+                                               auftrag=auftrag_id, url="", neue_fassung=None, org=org,
                                                satz="Die Beförderung beginnt.")
         except OSError:
             raise CustomFehler("Die Zusatzdatei der eigenen Spaces ließ sich nicht schreiben.") from None
@@ -705,7 +768,7 @@ def befoerdern(auftrag_id: str, *, im_hintergrund: bool = True, schritte: Option
         _aktiv[kennung] = marke
 
     def ablauf() -> None:
-        _ablauf(kennung, titel, auftrag_id, ziel, adresse, port, schritte, alte_marke, neue_fassung, aktuell)
+        _ablauf(kennung, titel, auftrag_id, ziel, adresse, port, schritte, alte_marke, neue_fassung, aktuell, org)
 
     def schliessen() -> None:   # nichts ist angefasst: die bisherige Fassung laeuft, sonst ist nichts entstanden
         if neue_fassung:
@@ -821,16 +884,99 @@ def nachholen_faellige(*, schritte: Optional[Schritte] = None, jetzt: Optional[f
     return gelaufen
 
 
+def _bereich_nachholen_einer(kennung: str, schritte: Schritte) -> bool:
+    """Ein Versuch, den laufenden Space ``kennung`` mit ``bereich_offen`` einzutragen; ``True`` bei Erfolg. Waehrend
+    eines Ablaufs dieser Kennung geschieht nichts; solange der Versuch laeuft, warten Befoerdern und Entfernen."""
+    with _sperre:
+        if kennung in _aktiv or kennung in _nachholt:
+            return False
+        e = custom_ablage.eintrag(kennung)
+        org = custom_ablage.org_von(e) if isinstance(e, dict) else None
+        if (org is None or e.get("zustand") != "laeuft" or e.get("bereich_offen") is not True
+                or e.get("neue_fassung") in NEUE_FASSUNG_IN_ARBEIT):
+            return False
+        _nachholt.add(kennung)
+    try:
+        return _bereich_eintragen(kennung, org, schritte)
+    finally:
+        with _sperre:
+            _nachholt.discard(kennung)
+
+
+def _austragen_nachholen_einer(org: str, kennung: str, schritte: Schritte) -> bool:
+    """Ein Versuch fuer eine offene Austragung; ``True`` bei Erfolg. Gehoert die Kennung inzwischen wieder einem
+    Space dieser Marke, wird nicht ausgetragen, nur die offene Austragung verworfen."""
+    with _sperre:
+        if kennung in _aktiv or kennung in _nachholt:
+            return False
+        e = custom_ablage.eintrag(kennung)
+        if isinstance(e, dict) and custom_ablage.org_von(e) == org:
+            custom_ablage.austragen_erledigt(org, kennung)
+            return False
+        _nachholt.add(kennung)
+    try:
+        try:
+            erfolg = bool(schritte.bereich_entfernen(org, custom_ablage.app_id(kennung)))
+        except Exception as fehler:  # noqa: BLE001
+            _log.warning("Bereich für %s ließ sich nicht austragen: %s", kennung, type(fehler).__name__)
+            erfolg = False
+        if erfolg:
+            custom_ablage.austragen_erledigt(org, kennung)
+        return erfolg
+    finally:
+        with _sperre:
+            _nachholt.discard(kennung)
+
+
+def bereiche_nachholen(*, schritte: Optional[Schritte] = None) -> List[str]:
+    """Ein Durchgang beim Zugangsdienst: jeder laufende Eintrag mit ``bereich_offen`` wird eingetragen, jede offene
+    Austragung ausgetragen. Gibt die Kennungen zurueck, fuer die es gelang."""
+    if not custom_ablage.an():
+        return []
+    schritte = schritte or Schritte()
+    try:
+        eintraege = custom_ablage.lesen_streng()
+        offen = custom_ablage.austragen_offen()
+    except (OSError, ValueError) as fehler:
+        _log.warning("Die Liste der eigenen Spaces ist nicht lesbar: %s", type(fehler).__name__)
+        return []
+    gelungen: List[str] = []
+    for e in eintraege:
+        kennung = e.get("kennung")
+        if not isinstance(kennung, str) or e.get("bereich_offen") is not True:
+            continue
+        try:
+            if _bereich_nachholen_einer(kennung, schritte):
+                gelungen.append(kennung)
+        except Exception as fehler:  # noqa: BLE001 - ein Eintrag darf die anderen nicht aufhalten
+            _log.warning("Bereich für %s: Nachholen brach ab: %s", kennung, type(fehler).__name__)
+    for punkt in offen:
+        try:
+            if _austragen_nachholen_einer(punkt["org"], punkt["kennung"], schritte):
+                gelungen.append(punkt["kennung"])
+        except Exception as fehler:  # noqa: BLE001
+            _log.warning("Austragen für %s: Nachholen brach ab: %s", punkt["kennung"], type(fehler).__name__)
+    return gelungen
+
+
 def nachholen_wache(halt: threading.Event, *, takt: float = NACHHOLEN_TAKT_S,
-                    schritte: Optional[Schritte] = None) -> None:
+                    schritte: Optional[Schritte] = None, bereiche_takt: float = BEREICHE_TAKT_S) -> None:
     """Faden des Dienstes: beim Start sofort ein Durchgang fuer alles Offene, danach alle ``takt`` Sekunden die
-    faelligen, bis ``halt`` gesetzt ist."""
+    faelligen, bis ``halt`` gesetzt ist. Die Bereiche beim Zugangsdienst (``bereiche_nachholen``) beim Start und
+    danach alle ``bereiche_takt`` Sekunden."""
     sofort = True
+    bereiche_zuletzt = float("-inf")
     while True:
         try:
             nachholen_faellige(schritte=schritte, sofort=sofort)
         except Exception as fehler:  # noqa: BLE001 - die Wache laeuft weiter
             _log.warning("Nachholen brach ab: %s", type(fehler).__name__)
+        if time.monotonic() - bereiche_zuletzt >= bereiche_takt:
+            bereiche_zuletzt = time.monotonic()
+            try:
+                bereiche_nachholen(schritte=schritte)
+            except Exception as fehler:  # noqa: BLE001
+                _log.warning("Nachholen der Bereiche brach ab: %s", type(fehler).__name__)
         sofort = False
         if halt.wait(takt):
             return
@@ -838,10 +984,12 @@ def nachholen_wache(halt: threading.Event, *, takt: float = NACHHOLEN_TAKT_S,
 
 # --- Entfernen -------------------------------------------------------------------------------
 
-def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool, angebunden: bool = True) -> None:
+def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool, angebunden: bool = True,
+                      org: str = custom_ablage.ORG_VORGABE) -> None:
     """Scheitert das Entfernen des Containers, bleibt ``aufraeumen_offen``; ist er sicher weg und nur der
     Eintrag nicht loeschbar, ist der Platz frei (``aufraeumen_offen`` False). Ohne ``angebunden`` (der Eintrag
-    war nie an OpenFang gebunden) fragt das Entfernen weder Gehirn noch OpenFang."""
+    war nie an OpenFang gebunden) fragt das Entfernen weder Gehirn noch OpenFang. Vor dem Loeschen des Eintrags
+    kommt die App-Kennung aus den Bereichen der Marke ``org`` (scheitert das, bleibt eine offene Austragung)."""
     container_weg = False
     notizen: List[str] = []   # Gehirn und OpenFang zuerst; ihre Fehler blockieren das Entfernen nicht
     abbinden_grund: Optional[str] = None
@@ -865,6 +1013,7 @@ def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool, a
         schritte.entfernen(kennung)
         container_weg = True
         if abbinden_grund is None:
+            _bereich_austragen(kennung, org, schritte)
             custom_ablage.loeschen(kennung)
     except Exception as fehler:  # noqa: BLE001
         satz = " ".join([_grund(fehler, "Entfernung")] + notizen)
@@ -884,12 +1033,16 @@ def _entfernen_ablauf(kennung: str, schritte: Schritte, fehler_ausgeben: bool, a
 
 
 
-def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[Schritte] = None) -> Dict[str, Any]:
-    """Container weg, Datenbank-Rolle gesperrt, Eintrag geloescht; Volume und Abbild bleiben.
+def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[Schritte] = None,
+              org: str = custom_ablage.ORG_VORGABE) -> Dict[str, Any]:
+    """Container weg, Datenbank-Rolle gesperrt, Bereich ausgetragen, Eintrag geloescht; Volume und Abbild bleiben.
 
     Scheitert der Schritt, wird der Eintrag ``gescheitert`` mit ``aufraeumen_offen`` (nie wieder ``laeuft``
     mit toter Adresse); ein neuer Versuch auf diesem Eintrag loescht ihn nach einem weiteren Entfernen. Das
-    ist auch der Weg, einen gescheiterten Eintrag mit ``aufraeumen_offen`` zu klaeren."""
+    ist auch der Weg, einen gescheiterten Eintrag mit ``aufraeumen_offen`` zu klaeren.
+
+    ``org`` ist die Marke der Anfrage: einen Space einer anderen Marke gibt es fuer sie nicht (``CustomUnbekannt``,
+    derselbe Satz wie fuer einen Space, den es gar nicht gibt)."""
     schritte = schritte or Schritte()
     if not custom_ablage.an():
         raise CustomFehler(GRUND_AUS)
@@ -898,8 +1051,8 @@ def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[S
             raise CustomFehler(GRUND_NACHHOLEN)
         eintraege = _lesen_geschlossen(kennung)
         vorhanden = next((e for e in eintraege if e.get("kennung") == kennung), None)
-        if vorhanden is None:
-            raise CustomFehler(f"Den Space {kennung} gibt es nicht.")
+        if vorhanden is None or custom_ablage.org_von(vorhanden) != org:
+            raise CustomUnbekannt(f"Den Space {kennung} gibt es nicht.")
         if vorhanden.get("zustand") == "wird_entfernt":
             return dict(vorhanden)
         if vorhanden.get("zustand") == "wird_befoerdert" or vorhanden.get("neue_fassung") in NEUE_FASSUNG_IN_ARBEIT:
@@ -915,8 +1068,8 @@ def entfernen(kennung: str, *, im_hintergrund: bool = True, schritte: Optional[S
         _aktiv[kennung] = marke
     if im_hintergrund:
         # Ohne Faden steht der Container noch: gescheitert mit offenem Aufraeumen, "Space entfernen" geht wieder.
-        _faden_starten(kennung, marke, lambda: _entfernen_ablauf(kennung, schritte, False, angebunden),
+        _faden_starten(kennung, marke, lambda: _entfernen_ablauf(kennung, schritte, False, angebunden, org),
                        lambda: _melden(kennung, zustand="gescheitert", url="", aufraeumen_offen=True, satz=GRUND_FADEN))
         return eintrag
-    _lauf(kennung, marke, lambda: _entfernen_ablauf(kennung, schritte, True, angebunden))
+    _lauf(kennung, marke, lambda: _entfernen_ablauf(kennung, schritte, True, angebunden, org))
     return eintrag

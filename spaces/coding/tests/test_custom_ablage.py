@@ -29,7 +29,8 @@ def test_setzen_ergaenzt_und_schreibt_die_liste_fuer_die_app(_datei: Path) -> No
     roh = json.loads(_datei.read_text(encoding="utf-8"))
     assert roh["version"] == 1 and roh["spaces"][0]["titel"] == "Meine Notizen"
     assert roh["app"] == [{"id": "custom-meine-notizen", "label": "Meine Notizen", "icon": "◆",
-                           "color": "#7c3aed", "url": "http://100.64.0.1:6201/", "fassung": "v1"}]
+                           "color": "#7c3aed", "url": "http://100.64.0.1:6201/", "org": "vibemind",
+                           "fassung": "v1"}]
 
 
 def test_plaetze(_datei: Path) -> None:
@@ -250,7 +251,7 @@ def test_gehirn_liste_hat_die_form_des_gehirns(_datei: Path) -> None:
     roh = json.loads(_datei.read_text(encoding="utf-8"))
     assert roh["version"] == 1 and roh["spaces"][0]["vertrag"] == FAEHIGKEITEN and len(roh["app"]) == 0
     assert roh["gehirn"] == [{"kennung": "notizen", "id": "custom.notizen", "prefix": "custom.notizen.",
-                              "basis": f"http://{HOST}:6201", "capabilities": FAEHIGKEITEN}]
+                              "basis": f"http://{HOST}:6201", "capabilities": FAEHIGKEITEN, "org": "vibemind"}]
 
 
 def test_gehirn_liste_besteht_die_echte_pruefung_des_gehirns(_datei: Path) -> None:
@@ -513,7 +514,7 @@ AGENT = {"name": "Notizen", "auftrag": "Notizen verwalten", "agent_name": "space
                         "beschreibung": "Listet Notizen", "parameter": []}],
          "beispielsaetze": {"liste": ["zeig meine notizen"]}, "gegenbeispiele": ["wie wird das wetter"],
          "prueffaelle": [{"satz": "zeig meine notizen", "werkzeug": "liste"}]}
-OHNE_AGENT = {"kennung", "id", "prefix", "basis", "capabilities"}
+OHNE_AGENT = {"kennung", "id", "prefix", "basis", "capabilities", "org"}
 
 
 def test_fuer_gehirn_mit_agent_teil() -> None:

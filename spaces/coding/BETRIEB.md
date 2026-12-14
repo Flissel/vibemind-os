@@ -141,7 +141,7 @@ Umgebung (nur Namen):
 | `CODING_GITEA_URL`, `CODING_GITEA_ORG`, `CODING_GITEA_TOKEN` | Gitea für den Code |
 | `CODING_VORSCHAU_VM` | ssh-Ziel der VM (dasselbe wie bei der Vorschau) |
 
-Wege: `/seite/custom/befoerdern` mit `{"auftrag": "<id>"}` und `/seite/custom/entfernen` mit `{"kennung": "<kennung>"}`. Das sind Seitenwege wie die des Vibe-Coders, keine Wege mit Schlüssel: sie gelten nur für die eigene Seite (gleicher Ursprung, Loopback, Kopf `X-Vibemind-Seite` mit dem Zufall dieses Dienststarts); ohne das antworten sie 403. Beide antworten 202 und arbeiten im Hintergrund; ein Grund dagegen ergibt 409 mit einem Satz, ein unerwarteter Fehler 500 mit „Das hat nicht geklappt. Bitte noch einmal versuchen.“ Lesen: `GET /api/custom`.
+Wege: `/seite/custom/befoerdern` mit `{"auftrag": "<id>"}` und `/seite/custom/entfernen` mit `{"kennung": "<kennung>"}`. Das sind Seitenwege wie die des Vibe-Coders, keine Wege mit Schlüssel: sie gelten nur für die eigene Seite (gleicher Ursprung, Loopback, Kopf `X-Vibemind-Seite` mit dem Zufall dieses Dienststarts); ohne das antworten sie 403. Beide antworten 202 und arbeiten im Hintergrund; ein Space, den es für die Marke der Anfrage nicht gibt, ergibt 404 mit einem Satz, ein anderer Grund dagegen 409 mit einem Satz, ein unerwarteter Fehler 500 mit „Das hat nicht geklappt. Bitte noch einmal versuchen.“ Lesen: `GET /api/custom`.
 
 ### Was vorher stimmen muss
 
@@ -182,6 +182,30 @@ Startet der Dienst neu, während etwas in Arbeit war, schließt er diese Einträ
 
 „Space entfernen“ löscht den Container, sperrt die Datenbank-Rolle (`NOLOGIN`) und löscht den Eintrag. Es bleiben das Volume mit den Daten, das Abbild, das Repository mit seinen Marken und das Schema. Scheitert das Entfernen, steht der Eintrag auf `gescheitert` mit `aufraeumen_offen` (nie auf `laeuft` mit toter Adresse) und hält seinen Platz; ein weiteres Entfernen räumt ihn dann weg. Das ist auch der Weg für jeden anderen gescheiterten Eintrag mit `aufraeumen_offen`. Während einer Beförderung lässt sich der Space nicht entfernen.
 
+### Marke eines Space (seit Welle 1a)
+
+Jeder eigene Space gehört der Marke, die ihn übernommen hat. Die Marke kommt nur aus dem Einlass: Die App schickt sie im Kopf `X-VibeMind-Organisation`, und der Dienst nimmt sie nur an, wenn die Auskunft genau diese Marke erlaubt (`organisation_der_anfrage`, siehe `spaces/zugang/deploy/einlass.md`). Ohne Kopf gilt die eingestellte Organisation (`VIBEMIND_ZUGANG_ORGANISATION`); ist sie leer, gilt `vibemind`. Eine andere Marke ohne Erlaubnis ergibt 403, auf jeder Stufe, also auch auf `aus`. Vor dem ersten Kopf mit einer anderen Marke muss der Dienst darum auf `melden` oder `scharf` stehen.
+
+- Der Eintrag in der Zusatzdatei trägt `org`, den Kurznamen der Marke. Ein Eintrag ohne `org` (Bestand) gehört `vibemind`. Das alte Feld `marke` bleibt die Fassung (`v1`, `v2`, …). Die Listen für App und Gehirn (`app`, `gehirn`) nennen `org` ebenfalls; ein Eintrag mit ungültigem `org` fehlt dort.
+- `GET /api/custom` zeigt nur die Spaces der Marke der Anfrage.
+- „Space entfernen“ auf einem Space einer anderen Marke ergibt 404 mit „Den Space <kennung> gibt es nicht.“, genau wie für einen Space, den es gar nicht gibt.
+- Befördern eines Auftrags, dessen Kennung schon einer anderen Marke gehört (laufend, in Arbeit oder gescheitert), ergibt 409 mit „Dieser Space gehört einer anderen Marke.“ Am Eintrag ändert sich nichts.
+- Die Grenze von 3 Plätzen gilt für alle Marken zusammen.
+
+Bereiche beim Zugangsdienst: Sobald ein Space läuft, trägt der Dienst seine App-Kennung (`custom-<kennung>`, `_` wird `-`) in die Bereiche seiner Marke ein (`POST /v1/verwaltung/<marke>/bereiche/<kennung>`). Beim Entfernen trägt er sie vor dem Löschen des Eintrags wieder aus (`DELETE` auf denselben Weg). Beides steht in `zugang_bereiche.py`.
+
+| Name | Wofür |
+|---|---|
+| `CODING_ZUGANG_SCHLUESSEL_FILE` | Pfad zu einer Datei mit einem Schlüssel des Zugangsdienstes (`vmk_…`, nur dieser Wert, Leerraum am Rand zählt nicht). Die Kennung dieses Schlüssels muss beim Zugangsdienst in `ZUGANG_CUSTOM_SCHLUESSEL` stehen, sonst antwortet er 403 |
+| `VIBEMIND_ZUGANG_URL` | dieselbe Adresse wie beim Einlass, dieselbe Regel: https, oder http nur zum eigenen Rechner |
+
+- Fehlt die Einstellung, die Datei oder ihr Schlüssel, oder gilt die Adresse nicht, gibt es keinen Aufruf, nur eine Zeile im Log. Der Space läuft trotzdem.
+- Der Aufruf geht ohne Zwischenrechner aus der Umgebung, folgt keiner Weiterleitung und wartet höchstens 5 Sekunden. Der Schlüssel steht nie im Log.
+- Eingetragen gilt nur, wenn der Zugangsdienst mit 200 antwortet und die Kennung in seiner Liste steht. Sonst trägt der Eintrag `bereich_offen: true`. Der Dienst versucht es beim Start und danach alle 5 Minuten erneut; bei Erfolg verschwindet das Feld.
+- Scheitert das Austragen, wird der Space trotzdem entfernt. Die Austragung steht dann offen in der Zusatzdatei (`austragen`) und wird ebenso nachgeholt. Wird derselbe Space in derselben Marke wieder übernommen, entfällt sie.
+- Ein Eintrag in den Bereichen einer Marke allein reicht nie: Jeder Admin einer Marke kann eine `custom-…`-Kennung in ihre Bereiche schreiben. Der Dienst prüft deshalb bei jedem Weg zusätzlich das `org` des Eintrags.
+- Grenze: Die Seite eines Space läuft direkt auf seinem Port der VM; der Dienst leitet sie nicht weiter und kann sie darum nicht nach Marke sperren (siehe „Grenzen“).
+
 ### Nach einem Neustart der VM
 
 Ein Space kommt mit dem Wellen-Start der VM wieder (`--restart unless-stopped`). Antwortet er danach nicht, startet man ihn neu, indem man den Auftrag noch einmal befördert (eine neue Fassung auf demselben Platz), oder man fragt den Betreiber. Die Netze `custom-platz-<port>` müssen dafür auf der VM vorhanden sein.
@@ -191,7 +215,7 @@ Ein Space kommt mit dem Wellen-Start der VM wieder (`--restart unless-stopped`).
 - Genau 3 Plätze. Ist keiner frei, kommt „Es laufen schon 3 eigene Spaces. Entferne zuerst einen.“
 - 256 MB Arbeitsspeicher je Space.
 - Erreichbar nur über die Tailnet-Adresse der VM (zum Beispiel `100.64.0.1`); der Port ist nicht öffentlich.
-- Die Seite eines Space hat keine Anmeldung. Wer die Adresse im Tailnet erreicht, sieht sie.
+- Die Seite eines Space hat keine Anmeldung. Wer die Adresse im Tailnet erreicht, sieht sie, gleich welcher Marke der Space gehört. Die Trennung nach Marke gilt nur in diesem Dienst, in der App und im Gehirn.
 - Die App zeigt einen neuen Space erst nach einem Neustart der App.
 - Die gebaute App hat noch keinen Datenbank-Treiber. `DATABASE_URL` liegt bereit, die Daten liegen aber als JSON-Dateien unter `DATA_DIR`. Bei der Abnahme bekommt die App dafür einen temporären Ordner, der danach verschwindet.
 - Ein beförderter Space ist über das Gehirn noch nicht erreichbar.

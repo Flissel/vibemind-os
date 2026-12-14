@@ -75,6 +75,7 @@ class _Schritte:
         self.gehirn_entfernen_grund: Optional[str] = None
         self.gehirn_entfernen_ausnahme = False
         self.agent_beim_aufnehmen: Any = None
+        self.bereiche: List[Any] = []   # Zugangsdienst: eigene Liste, die alten Reihenfolgen bleiben unberuehrt
 
     def _schritt(self, name: str, *args: Any) -> None:
         self.gesehen.append(name)
@@ -139,6 +140,14 @@ class _Schritte:
         if self.gehirn_entfernen_ausnahme:
             raise RuntimeError("boom")
         return self.gehirn_entfernen_grund
+
+    def bereich_aufnehmen(self, org: str, app_id: str) -> bool:
+        self.bereiche.append(("aufnehmen", org, app_id))
+        return True
+
+    def bereich_entfernen(self, org: str, app_id: str) -> bool:
+        self.bereiche.append(("entfernen", org, app_id))
+        return True
 
 
 @pytest.fixture
@@ -337,9 +346,9 @@ def test_entfernen_im_hintergrund(auftrag, schritte) -> None:
 
 
 def test_liste_gibt_die_eintraege(auftrag, schritte) -> None:
-    assert custom_space.liste() == []
+    assert custom_space.liste("vibemind") == []
     custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte)
-    assert [e["kennung"] for e in custom_space.liste()] == ["notizen"]
+    assert [e["kennung"] for e in custom_space.liste("vibemind")] == ["notizen"]
 
 
 def test_schalter_aus(auftrag, schritte, monkeypatch) -> None:
@@ -870,7 +879,7 @@ def test_befoerdern_speichert_den_normalisierten_vertrag_und_schreibt_die_liste_
     assert eintrag["zustand"] == "laeuft" and eintrag["vertrag"] == erwartet
     roh = json.loads((tmp_path / "custom-spaces.json").read_text(encoding="utf-8"))
     assert roh["gehirn"] == [{"kennung": "notizen", "id": "custom.notizen", "prefix": "custom.notizen.",
-                              "basis": "http://100.64.0.1:6201", "capabilities": erwartet}]
+                              "basis": "http://100.64.0.1:6201", "capabilities": erwartet, "org": "vibemind"}]
     assert "description" not in json.dumps(roh["gehirn"])
 
 

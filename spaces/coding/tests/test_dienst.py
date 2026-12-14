@@ -772,7 +772,7 @@ def test_entfernen_ueber_die_seite_gibt_202_und_ruft_den_ablauf(laufend: Tuple[s
     url, _ = laufend
     gerufen: List[str] = []
     monkeypatch.setattr(dienst.custom_space, "entfernen",
-                        lambda kennung: gerufen.append(kennung) or {"kennung": kennung, "zustand": "wird_entfernt"})
+                        lambda kennung, **kw: gerufen.append(kennung) or {"kennung": kennung, "zustand": "wird_entfernt"})
     status, _, koerper = _frage(url + "/seite/custom/entfernen", {"kennung": "notizen"}, _seite(url))
     assert status == 202 and gerufen == ["notizen"] and json.loads(koerper)["zustand"] == "wird_entfernt"
 

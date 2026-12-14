@@ -1,11 +1,16 @@
 """Zusatzdatei der Custom Spaces und ihre drei festen Plaetze.
 
 Die Datei (``CODING_CUSTOM_DATEI``, Vorgabe ``%LOCALAPPDATA%\\VibeMind\\custom-spaces.json``) ist ein
-JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...], "gehirn": [...]}``: ``spaces`` haelt die vollen
-Eintraege des Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur laufende Spaces mit Adresse),
-``gehirn`` die Liste fuer das Gehirn (``fuer_gehirn``: nur laufende Spaces mit gepruefter Vertragsliste
-``vertrag``, in der Form, die ``brain/the_brain/core/custom_spaces.pruefen`` liest). Ein Eintrag
-hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke``, ``zustand``, ``satz``, ``zeit``,
+JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...], "gehirn": [...], "austragen": [...]}``: ``spaces``
+haelt die vollen Eintraege des Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur laufende Spaces mit
+Adresse), ``gehirn`` die Liste fuer das Gehirn (``fuer_gehirn``: nur laufende Spaces mit gepruefter Vertragsliste
+``vertrag``, in der Form, die ``brain/the_brain/core/custom_spaces.pruefen`` liest), ``austragen`` die Bereiche
+entfernter Spaces, die der Zugangsdienst noch nicht ausgetragen hat (``{"org", "kennung"}``; fehlt, wenn leer). Ein
+Eintrag hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke`` (die Fassung, z. B. ``v3``; nie die
+Marke im Sinn einer Organisation), ``org`` (Kurzname der Marke, der der Space gehoert; fehlt bei altem Bestand, der
+dann ``ORG_VORGABE`` gehoert; ein ungueltiger Wert laesst den Space in ``app`` und ``gehirn`` weg),
+``bereich_offen`` (True, solange der Zugangsdienst den laufenden Space noch nicht in die Bereiche seiner Marke
+aufgenommen hat; ``setzen`` entfernt es bei jedem Eintrag, der nicht ``laeuft``), ``zustand``, ``satz``, ``zeit``,
 ``vertrag`` (die geprueften Capabilities des Space, solange sie gueltig waren und er ``laeuft``; sonst fehlt
 das Feld: ``setzen`` entfernt es bei jedem Eintrag, der nicht ``laeuft``; ebenso ``agent``, der Agent-Teil fuer
 das Gehirn mit Werkzeugen, Beispielsaetzen, Gegenbeispielen und Prueffaellen, und ``gehirn_stand``; dazu
@@ -47,7 +52,10 @@ VERSION = 1
 # Ein Feldname mit einem dieser Teile (ohne Gross/Klein) gilt als Geheimnis.
 GEHEIMNIS_FELDER = ("token", "passwort", "password", "secret", "schluessel", "key")
 # Schluessel der obersten Ebene, die dieses Modul besitzt; alle anderen bleiben beim Schreiben stehen.
-EIGENE_SCHLUESSEL = ("version", "spaces", "app", "gehirn")
+EIGENE_SCHLUESSEL = ("version", "spaces", "app", "gehirn", "austragen")
+# Marke (Organisation) eines Eintrags: ohne Feld ``org`` gehoert er ``ORG_VORGABE`` (Bestand vor Welle 1).
+ORG_VORGABE = "vibemind"
+ORG = re.compile(r"[a-z][a-z0-9]{1,30}")
 # Icon und Farbe kommen fest aus dem Platz.
 PLATZ_AUSSEHEN = {
     6201: ("◆", "#7c3aed"),
@@ -94,6 +102,15 @@ def datei() -> Path:
 
 def app_id(kennung: str) -> str:
     return "custom-" + kennung.replace("_", "-")
+
+
+def org_von(e: Dict[str, Any]) -> Optional[str]:
+    """Die Marke, der der Eintrag gehoert: ``org``, ohne Feld ``ORG_VORGABE``; ``None`` bei einem ungueltigen Wert
+    (dann gehoert er fuer jede Anfrage einer anderen Marke)."""
+    roh = e.get("org")
+    if roh is None:
+        return ORG_VORGABE
+    return roh if isinstance(roh, str) and ORG.fullmatch(roh) else None
 
 
 def _lesen_roh() -> Optional[List[Dict[str, Any]]]:
@@ -165,7 +182,9 @@ def fuer_app(eintraege: List[Dict[str, Any]]) -> List[Dict[str, str]]:
     (Kennung ``custom-...`` mit hoechstens 40 Zeichen, Adresse ``http://<IPv4>:<Platz>/``).
 
     ``fassung`` (die Marke, z. B. ``v3``; nur bei gueltiger Marke) sagt der Huelle, dass unter derselben Adresse
-    eine neue Fassung laeuft: sie kann dann die Ansicht neu laden. Die Huelle liest sonst nur die fuenf Felder."""
+    eine neue Fassung laeuft: sie kann dann die Ansicht neu laden. ``org`` nennt die Marke (Organisation), der der
+    Space gehoert (``org_von``; ein Eintrag mit ungueltigem ``org`` fehlt). Die Huelle liest sonst nur die fuenf
+    Felder."""
     liste: List[Dict[str, str]] = []
     for e in eintraege:
         if e.get("zustand") != "laeuft" or not e.get("url"):
@@ -173,7 +192,9 @@ def fuer_app(eintraege: List[Dict[str, Any]]) -> List[Dict[str, str]]:
         kennung = str(e.get("kennung", ""))
         kennung_app = app_id(kennung)
         url = str(e["url"])
-        if len(kennung_app) > APP_ID_MAX or not APP_ID.fullmatch(kennung_app) or not APP_URL.fullmatch(url):
+        org = org_von(e)
+        if (len(kennung_app) > APP_ID_MAX or not APP_ID.fullmatch(kennung_app) or not APP_URL.fullmatch(url)
+                or org is None):
             continue
         port = e.get("port")
         icon, farbe = PLATZ_AUSSEHEN.get(port, ("◆", "#7c3aed")) if isinstance(port, int) else ("◆", "#7c3aed")
@@ -183,6 +204,7 @@ def fuer_app(eintraege: List[Dict[str, Any]]) -> List[Dict[str, str]]:
             "icon": icon,
             "color": farbe,
             "url": url,
+            "org": org,
         })
         marke = e.get("marke")
         if isinstance(marke, str) and space_form.MARKE_STRENG.fullmatch(marke):
@@ -250,9 +272,10 @@ def _agent_teil(e: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def fuer_gehirn(eintraege: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Liste fuer das Gehirn: nur laufende Eintraege mit gueltiger Kennung, Adresse, Platz und Vertragsliste,
-    hoechstens ``GEHIRN_MAX``. Je Eintrag Kennung, id, prefix, basis und capabilities; dazu ``agent``,
-    ``beispielsaetze``, ``gegenbeispiele`` und ``prueffaelle``, wenn der Eintrag einen gueltigen ``agent`` hat
-    (sonst fehlt dieser Teil, der Eintrag bleibt)."""
+    hoechstens ``GEHIRN_MAX``. Je Eintrag Kennung, id, prefix, basis, capabilities und ``org`` (wie in
+    ``fuer_app``; ein Eintrag mit ungueltigem ``org`` fehlt); dazu ``agent``, ``beispielsaetze``, ``gegenbeispiele``
+    und ``prueffaelle``, wenn der Eintrag einen gueltigen ``agent`` hat (sonst fehlt dieser Teil, der Eintrag
+    bleibt)."""
     liste: List[Dict[str, Any]] = []
     for e in eintraege:
         kennung = e.get("kennung")
@@ -262,10 +285,12 @@ def fuer_gehirn(eintraege: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not isinstance(vertrag, list) or not vertrag:
             continue
         basis = _basis(e)
-        if basis is None:
+        org = org_von(e)
+        if basis is None or org is None:
             continue
         liste.append({"kennung": kennung, "id": "custom." + kennung, "prefix": "custom." + kennung + ".",
-                      "basis": basis, "capabilities": [dict(c) for c in vertrag if isinstance(c, dict)]})
+                      "basis": basis, "capabilities": [dict(c) for c in vertrag if isinstance(c, dict)],
+                      "org": org})
         teil = _agent_teil(e)
         if teil is not None:
             liste[-1].update(teil)
@@ -274,28 +299,46 @@ def fuer_gehirn(eintraege: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return liste
 
 
-def _fremde_schluessel(pfad: Path) -> Dict[str, Any]:
-    """Schluessel der obersten Ebene, die nicht diesem Modul gehoeren; fehlende oder ungueltige Datei ergibt ``{}``."""
+def _oberste_ebene(pfad: Path) -> Dict[str, Any]:
+    """Das Objekt der Datei; fehlende oder ungueltige Datei ergibt ``{}``."""
     try:
         roh = json.loads(pfad.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    if not isinstance(roh, dict):
-        return {}
-    return {k: v for k, v in roh.items() if k not in EIGENE_SCHLUESSEL}
+    return roh if isinstance(roh, dict) else {}
 
 
-def _text(pfad: Path, eintraege: List[Dict[str, Any]]) -> str:
-    """Der Inhalt der Datei fuer ``eintraege`` (mit den fremden Schluesseln der obersten Ebene)."""
-    inhalt = _fremde_schluessel(pfad)
+def _austragen_liste(roh: Any) -> List[Dict[str, str]]:
+    """Die gueltigen Punkte von ``austragen`` (``{"org", "kennung"}``), ohne doppelte."""
+    liste: List[Dict[str, str]] = []
+    for punkt in roh if isinstance(roh, list) else []:
+        if not isinstance(punkt, dict):
+            continue
+        org, kennung = punkt.get("org"), punkt.get("kennung")
+        if (isinstance(org, str) and ORG.fullmatch(org) and isinstance(kennung, str)
+                and space_form.KENNUNG_STRENG.fullmatch(kennung)):
+            sauber = {"org": org, "kennung": kennung}
+            if sauber not in liste:
+                liste.append(sauber)
+    return liste
+
+
+def _text(pfad: Path, eintraege: List[Dict[str, Any]], austragen: Optional[List[Dict[str, str]]] = None) -> str:
+    """Der Inhalt der Datei fuer ``eintraege`` (mit den fremden Schluesseln der obersten Ebene). ``austragen``:
+    die neue Liste der offenen Austragungen; ``None`` behaelt die vorhandene."""
+    roh = _oberste_ebene(pfad)
+    inhalt = {k: v for k, v in roh.items() if k not in EIGENE_SCHLUESSEL}
+    offen = _austragen_liste(roh.get("austragen")) if austragen is None else austragen
     inhalt.update({"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege),
                    "gehirn": fuer_gehirn(eintraege)})
+    if offen:
+        inhalt["austragen"] = offen
     return json.dumps(inhalt, ensure_ascii=False, separators=(",", ":"))
 
 
-def _schreiben(eintraege: List[Dict[str, Any]]) -> None:
+def _schreiben(eintraege: List[Dict[str, Any]], austragen: Optional[List[Dict[str, str]]] = None) -> None:
     pfad = datei()
-    text = _text(pfad, eintraege)
+    text = _text(pfad, eintraege, austragen)
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Die Liste der eigenen Spaces ist zu groß.")
     pfad.parent.mkdir(parents=True, exist_ok=True)
@@ -410,6 +453,8 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
             vorhanden.pop("gehirn_stand", None)
         if "nachholen" in felder and felder["nachholen"] is None:
             vorhanden.pop("nachholen", None)
+        if "bereich_offen" in felder and not felder["bereich_offen"]:
+            vorhanden.pop("bereich_offen", None)
         for e in eintraege:
             if e.get("zustand") != "laeuft":
                 # Ein Vertrag gilt nur fuer einen laufenden Space; ein alter frisst sonst das Budget der Datei.
@@ -417,6 +462,7 @@ def setzen(kennung: str, **felder: Any) -> Dict[str, Any]:
                 e.pop("agent", None)   # gleiche Regel: der Agent-Teil gilt nur fuer einen laufenden Space
                 e.pop("gehirn_stand", None)   # ebenso der Stand des Gehirns; ``anbindung`` bleibt (OpenFang)
                 e.pop("nachholen", None)   # nachgeholt wird nur fuer einen laufenden Space
+                e.pop("bereich_offen", None)   # ebenso das Eintragen in die Bereiche der Marke
         _gescheiterte_kappen(eintraege, kennung)
         _schreiben(eintraege)
         return dict(vorhanden)
@@ -447,3 +493,35 @@ def loeschen(kennung: str) -> bool:
             return False
         _schreiben(rest)
         return True
+
+
+# --- Offene Austragungen: Bereiche entfernter Spaces, die der Zugangsdienst noch hat ------------
+
+def austragen_offen() -> List[Dict[str, str]]:
+    """Die offenen Austragungen (``{"org", "kennung"}``); eine fehlende oder kaputte Datei ergibt ``[]``."""
+    with _sperre:
+        return _austragen_liste(_oberste_ebene(datei()).get("austragen"))
+
+
+def _austragen_aendern(org: str, kennung: str, dazu: bool) -> None:
+    with _sperre:
+        vorher = _austragen_liste(_oberste_ebene(datei()).get("austragen"))
+        offen = [p for p in vorher if p != {"org": org, "kennung": kennung}]
+        if dazu:
+            offen.append({"org": org, "kennung": kennung})
+        if offen == vorher:
+            return
+        _schreiben(_aenderbar(), offen)
+
+
+def austragen_vormerken(org: str, kennung: str) -> None:
+    """Merkt vor, dass der Bereich ``kennung`` (Kennung des Space, nicht die der App) noch aus der Marke ``org``
+    ausgetragen werden muss. Ein ungueltiger Wert wird abgelehnt (``ValueError``)."""
+    if not ORG.fullmatch(org or "") or not space_form.KENNUNG_STRENG.fullmatch(kennung or ""):
+        raise ValueError("Ungueltige Marke oder Kennung fuer das Austragen.")
+    _austragen_aendern(org, kennung, True)
+
+
+def austragen_erledigt(org: str, kennung: str) -> None:
+    """Nimmt die offene Austragung ``(org, kennung)`` weg (gab es sie nicht, aendert sich nichts am Inhalt)."""
+    _austragen_aendern(org, kennung, False)

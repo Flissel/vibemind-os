@@ -284,7 +284,8 @@ def test_scharf_ohne_einstellungen_zu(laufend: Tuple[str, dienst.Aufsicht]) -> N
 
 def test_zugang_direkt_none_heisst_durch() -> None:
     _setzen("scharf", Holen(_auskunft(["projects"])))
-    assert dienst.zugang("/health", None, seite=False) is None
-    assert dienst.zugang("/api/liste", "Bearer " + WERT, seite=False) is None
-    abgelehnt: Optional[Tuple[int, str, bytes]] = dienst.zugang("/api/liste", None, seite=False)
-    assert abgelehnt is not None and abgelehnt[0] == 401
+    assert dienst.zugang("/health", None, seite=False)[0] is None
+    assert dienst.zugang("/api/liste", "Bearer " + WERT, seite=False) == (None, ORGANISATION)
+    abgelehnt: Optional[Tuple[int, str, bytes]]
+    abgelehnt, org = dienst.zugang("/api/liste", None, seite=False)
+    assert abgelehnt is not None and abgelehnt[0] == 401 and org is None

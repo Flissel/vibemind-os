@@ -18,6 +18,9 @@ Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
 - Anmeldung: jeder Weg ausser ``/health`` geht durch den Einlass (``spaces.zugang.einlass``, Dienst ``coding``,
   Bereich ``projects``). Stufe ``VIBEMIND_ZUGANG_STUFE_CODING``; fehlt sie, aendert sich nichts. Auf ``scharf``
   braucht ein Schreibweg die Anmeldung und danach den Schreibschluessel.
+- Marke: der Kopf ``X-VibeMind-Organisation`` waehlt sie; der Einlass entscheidet (``zugang``). Ohne Kopf gilt die
+  eingestellte Organisation (leer: ``vibemind``), eine andere Marke nur mit Auskunft fuer genau sie, sonst 403.
+  Die eigenen Spaces (``/api/custom``, ``/seite/custom/...``) zeigen und aendern nur Spaces dieser Marke.
 - Anstoss: dieser Dienst ist die eine Stelle, die den Erzeuger der Engine
   startet - als Kindprozess mit sauberer Umgebung, hoechstens einer zugleich.
 - Aufsicht: er kennt den Prozess. Endet der Erzeuger ohne Abschluss, gilt der
@@ -558,7 +561,9 @@ def pruefung_bild(auftrag_id: str, runde: str, datei: str) -> Tuple[int, str, by
         return _json(404, {"error": "kein_bild"})
 
 
-def lesen(pfad: str) -> Tuple[int, str, bytes]:
+def lesen(pfad: str, org: str = custom_ablage.ORG_VORGABE) -> Tuple[int, str, bytes]:
+    """Die Lesewege. ``org``: die Marke der Anfrage aus dem Einlass (``zugang``); ``/api/custom`` zeigt nur ihre
+    eigenen Spaces."""
     teile = urllib.parse.urlsplit(pfad)
     frage = {k: v[0] for k, v in urllib.parse.parse_qs(teile.query).items()}
     weg = teile.path.rstrip("/") or "/"
@@ -601,7 +606,7 @@ def lesen(pfad: str) -> Tuple[int, str, bytes]:
         if weg == "/api/custom":
             if not custom_ablage.an():
                 return _json(200, {"an": False, "spaces": [], "plaetze": len(custom_ablage.PORTS)})
-            return _json(200, {"an": True, "spaces": custom_space.liste(), "plaetze": len(custom_ablage.PORTS)})
+            return _json(200, {"an": True, "spaces": custom_space.liste(org), "plaetze": len(custom_ablage.PORTS)})
     except pipeline.PipelineFehler as fehler:
         return _fehler(fehler)
     except ValueError:
@@ -680,16 +685,19 @@ def _pruefung_aktiv() -> bool:
 SATZ_CUSTOM_FEHLER = "Das hat nicht geklappt. Bitte noch einmal versuchen."
 
 
-def _custom_weg(weg: str, angaben: Dict[str, Any]) -> Tuple[int, str, bytes]:
-    """Die zwei Seitenwege der eigenen Spaces: 202 mit dem Eintrag, 409 mit dem Satz, sonst 500 mit einem
-    festen Satz (ins Log nur der Typ der Ausnahme, nie ihr Text)."""
+def _custom_weg(weg: str, angaben: Dict[str, Any], org: str) -> Tuple[int, str, bytes]:
+    """Die zwei Seitenwege der eigenen Spaces, fuer die Marke ``org`` der Anfrage: 202 mit dem Eintrag, 404 mit dem
+    Satz fuer einen Space, den es fuer diese Marke nicht gibt, 409 mit dem Satz, sonst 500 mit einem festen Satz
+    (ins Log nur der Typ der Ausnahme, nie ihr Text)."""
     try:
         if weg == "/seite/custom/befoerdern":
             fingerabdruck = angaben.get("agent_fingerabdruck")
             return _json(202, custom_space.befoerdern(
                 str(angaben.get("auftrag") or ""),
-                agent_fingerabdruck=fingerabdruck if isinstance(fingerabdruck, str) else None))
-        return _json(202, custom_space.entfernen(str(angaben.get("kennung") or "")))
+                agent_fingerabdruck=fingerabdruck if isinstance(fingerabdruck, str) else None, org=org))
+        return _json(202, custom_space.entfernen(str(angaben.get("kennung") or ""), org=org))
+    except custom_space.CustomUnbekannt as fehler:
+        return _json(404, {"error": "custom", "satz": str(fehler)})
     except custom_space.CustomFehler as fehler:
         return _json(409, {"error": "custom", "satz": str(fehler)})
     except Exception as fehler:  # noqa: BLE001 - die Seite bekommt immer eine Antwort mit Satz
@@ -698,8 +706,10 @@ def _custom_weg(weg: str, angaben: Dict[str, Any]) -> Tuple[int, str, bytes]:
 
 
 def seite_schreiben(pfad: str, koerper: bytes,
-                    aufrufer: Optional[Callable[[], Optional[vibe.Aufrufer]]] = None) -> Tuple[int, str, bytes]:
-    """Schreibwege der eigenen Seite: Vibe-Coder (Schalter ``CODING_VIBE_AN``) und Vorschau-Knopf."""
+                    aufrufer: Optional[Callable[[], Optional[vibe.Aufrufer]]] = None,
+                    org: str = custom_ablage.ORG_VORGABE) -> Tuple[int, str, bytes]:
+    """Schreibwege der eigenen Seite: Vibe-Coder (Schalter ``CODING_VIBE_AN``), Vorschau-Knopf und die eigenen
+    Spaces (fuer die Marke ``org`` der Anfrage aus dem Einlass)."""
     try:
         angaben = json.loads(koerper.decode("utf-8") or "{}")
     except (ValueError, UnicodeDecodeError):
@@ -722,7 +732,7 @@ def seite_schreiben(pfad: str, koerper: bytes,
                     "Gerade läuft eine App-Prüfung; die Sandbox gehört ihr. Bitte danach noch einmal versuchen.")
             return _json(202, vorschau_modul.fuer_lauf(str(angaben.get("auftrag") or "")))
         if weg in ("/seite/custom/befoerdern", "/seite/custom/entfernen"):
-            return _custom_weg(weg, angaben)
+            return _custom_weg(weg, angaben, org)
     except vibe.VibeFehler as fehler:
         return _json(409, {"error": "vibe", "satz": str(fehler)})
     except vorschau_modul.VorschauFehler as fehler:
@@ -765,23 +775,35 @@ def _einlass() -> einlass_modul.Einlass:
         return _einlass_stueck
 
 
-def zugang(pfad: str, kopf: Optional[str], *, seite: bool) -> Optional[Tuple[int, str, bytes]]:
-    """None = durch; sonst die fertige Ablehnung (Status, Art, Koerper). ``kopf`` ist ``Authorization``.
+def zugang(pfad: str, kopf: Optional[str], *, seite: bool,
+           org_kopf: Optional[str] = None) -> Tuple[Optional[Tuple[int, str, bytes]], Optional[str]]:
+    """``(None, org)`` = durch fuer die Marke ``org``; sonst ``(Ablehnung, None)`` mit der fertigen Ablehnung
+    (Status, Art, Koerper). ``kopf`` ist ``Authorization``, ``org_kopf`` der rohe Wert von
+    ``X-VibeMind-Organisation`` (None, wenn er fehlt).
 
     Heute ist jeder Weg ohne Anmeldung offen, deshalb gilt der bisherige Weg immer als erlaubt
     (``alt_erlaubt``): auf ``aus`` und ``melden`` kommt alles durch, nur ``scharf`` lehnt ab.
-    Die Ablehnung nennt nie den Wert der Anmeldung."""
+    Die Marke kommt nur aus dem Einlass (``organisation_der_anfrage``): ohne Kopf die eingestellte Organisation
+    (ist sie leer, ``vibemind``: der Bestand gehoert vibemind); eine andere Marke nur, wenn die Auskunft genau sie
+    erlaubt hat, sonst 403. Die Ablehnung nennt nie den Wert der Anmeldung."""
     if (urllib.parse.urlsplit(pfad).path.rstrip("/") or "/") in OFFEN:
-        return None
-    urteil = _einlass().entscheiden(einlass_modul.bearer_aus(kopf), EINLASS_BEREICH, alt_erlaubt=True)
+        return None, None
+    einlass = _einlass()
+    urteil = einlass.entscheiden(einlass_modul.bearer_aus(kopf), EINLASS_BEREICH, alt_erlaubt=True,
+                                 organisation=einlass_modul.organisation_aus(org_kopf))
     if urteil.durch:
-        return None
-    status = urteil.status if urteil.status in _ABLEHNUNG_JSON else 503
+        eingestellt = einlass.einstellungen.organisation or custom_ablage.ORG_VORGABE
+        org = einlass_modul.organisation_der_anfrage(urteil, org_kopf, eingestellt)
+        if org is not None:
+            return None, org
+        status = 403
+    else:
+        status = urteil.status if urteil.status in _ABLEHNUNG_JSON else 503
     if seite:
         satz = _ABLEHNUNG_SATZ[status]
         koerper = f"<!doctype html>\n<meta charset=\"utf-8\">\n<p>{satz}</p>\n".encode("utf-8")
-        return status, "text/html; charset=utf-8", koerper
-    return _json(status, {"error": _ABLEHNUNG_JSON[status]})
+        return (status, "text/html; charset=utf-8", koerper), None
+    return _json(status, {"error": _ABLEHNUNG_JSON[status]}), None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -836,10 +858,11 @@ class Handler(BaseHTTPRequestHandler):
         # Die Seite traegt den Zufall der Seiten-POSTs: nur lokal ausliefern, nie an Container.
         if weg == "/" and not self._lokal():
             return self._antwort(*_json(403, {"error": "seite_nur_lokal"}))
-        abgelehnt = zugang(self.path, self.headers.get("Authorization"), seite=weg in SEITEN_WEGE)
-        if abgelehnt is not None:
-            return self._antwort(*abgelehnt)
-        self._antwort(*lesen(self.path))
+        abgelehnt, org = zugang(self.path, self.headers.get("Authorization"), seite=weg in SEITEN_WEGE,
+                                org_kopf=self.headers.get(einlass_modul.KOPF_ORGANISATION))
+        if abgelehnt is not None or org is None:
+            return self._antwort(*(abgelehnt or _json(403, {"error": "kein_zugang"})))
+        self._antwort(*lesen(self.path, org))
 
     def _lokal(self) -> bool:
         return (lokaler_host(self.headers.get("Host"), self.server.server_address[1])
@@ -867,10 +890,11 @@ class Handler(BaseHTTPRequestHandler):
             laenge = int(self.headers.get("Content-Length") or "0") if (self.headers.get("Content-Length") or "0").isdigit() else -1
             if laenge < 0 or laenge > GROESSTER_KOERPER:
                 return self._ablehnen(413, "koerper_zu_gross")
-            abgelehnt = zugang(self.path, self.headers.get("Authorization"), seite=False)
-            if abgelehnt is not None:
-                return self._abweisen(abgelehnt)
-            return self._antwort(*seite_schreiben(self.path, self.rfile.read(laenge)))
+            abgelehnt, org = zugang(self.path, self.headers.get("Authorization"), seite=False,
+                                    org_kopf=self.headers.get(einlass_modul.KOPF_ORGANISATION))
+            if abgelehnt is not None or org is None:
+                return self._abweisen(abgelehnt or _json(403, {"error": "kein_zugang"}))
+            return self._antwort(*seite_schreiben(self.path, self.rfile.read(laenge), org=org))
         # Eine Seite in einem Browser schickt "Origin" mit; dieser Weg ist fuer Dienste, nicht fuer Seiten.
         if self.headers.get("Origin") or "application/json" not in (self.headers.get("Content-Type") or ""):
             return self._ablehnen(403, "nur_json_ohne_origin")
@@ -881,7 +905,8 @@ class Handler(BaseHTTPRequestHandler):
         if laenge < 0 or laenge > GROESSTER_KOERPER:
             return self._ablehnen(413, "koerper_zu_gross")
         # Auf scharf braucht ein Schreibweg beides: die Anmeldung hier, danach den Schreibschluessel.
-        abgelehnt = zugang(self.path, self.headers.get("Authorization"), seite=False)
+        abgelehnt, _org = zugang(self.path, self.headers.get("Authorization"), seite=False,
+                                 org_kopf=self.headers.get(einlass_modul.KOPF_ORGANISATION))
         if abgelehnt is not None:
             return self._abweisen(abgelehnt)
         self._antwort(*schreiben(self.path, self.rfile.read(laenge), self.headers.get(KOPF_SCHLUESSEL), self.aufsicht))
