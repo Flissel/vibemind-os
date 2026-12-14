@@ -1,11 +1,14 @@
 """Zusatzdatei der Custom Spaces und ihre drei festen Plaetze.
 
 Die Datei (``CODING_CUSTOM_DATEI``, Vorgabe ``%LOCALAPPDATA%\\VibeMind\\custom-spaces.json``) ist ein
-JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...], "gehirn": [...], "austragen": [...]}``: ``spaces``
+JSON-Objekt ``{"version": 1, "spaces": [...], "app": [...], "gehirn": [...], "austragen": [...], "vergeben": {...}}``: ``spaces``
 haelt die vollen Eintraege des Dienstes, ``app`` die Liste fuer die Huelle (``fuer_app``: nur laufende Spaces mit
 Adresse), ``gehirn`` die Liste fuer das Gehirn (``fuer_gehirn``: nur laufende Spaces mit gepruefter Vertragsliste
 ``vertrag``, in der Form, die ``brain/the_brain/core/custom_spaces.pruefen`` liest), ``austragen`` die Bereiche
-entfernter Spaces, die der Zugangsdienst noch nicht ausgetragen hat (``{"org", "kennung"}``; fehlt, wenn leer). Ein
+entfernter Spaces, die der Zugangsdienst noch nicht ausgetragen hat (``{"org", "kennung"}``; fehlt, wenn leer),
+``vergeben`` die Marke je Kennung, der die Kennung fuer immer gehoert (die erste, die einen Space mit ihr hatte;
+jedes Schreiben uebernimmt die Marke jedes Eintrags, dessen Kennung noch fehlt, und nichts loescht einen Wert; fehlt,
+wenn leer). Ein
 Eintrag hat ``kennung``, ``titel``, ``auftrag``, ``port``, ``url``, ``marke`` (die Fassung, z. B. ``v3``; nie die
 Marke im Sinn einer Organisation), ``org`` (Kurzname der Marke, der der Space gehoert; fehlt bei altem Bestand, der
 dann ``ORG_VORGABE`` gehoert; ein ungueltiger Wert laesst den Space in ``app`` und ``gehirn`` weg),
@@ -52,7 +55,7 @@ VERSION = 1
 # Ein Feldname mit einem dieser Teile (ohne Gross/Klein) gilt als Geheimnis.
 GEHEIMNIS_FELDER = ("token", "passwort", "password", "secret", "schluessel", "key")
 # Schluessel der obersten Ebene, die dieses Modul besitzt; alle anderen bleiben beim Schreiben stehen.
-EIGENE_SCHLUESSEL = ("version", "spaces", "app", "gehirn", "austragen")
+EIGENE_SCHLUESSEL = ("version", "spaces", "app", "gehirn", "austragen", "vergeben")
 # Marke (Organisation) eines Eintrags: ohne Feld ``org`` gehoert er ``ORG_VORGABE`` (Bestand vor Welle 1).
 ORG_VORGABE = "vibemind"
 ORG = re.compile(r"[a-z][a-z0-9]{1,30}")
@@ -323,17 +326,55 @@ def _austragen_liste(roh: Any) -> List[Dict[str, str]]:
     return liste
 
 
+def _vergeben_karte(roh: Any, eintraege: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Kennung -> Marke: die gueltigen Werte von ``vergeben``, dazu die Marke jedes Eintrags, dessen Kennung dort noch
+    fehlt (so kommt auch alter Bestand hinein). Ein vorhandener Wert wird nie ueberschrieben."""
+    karte: Dict[str, str] = {}
+    for kennung, org in (roh.items() if isinstance(roh, dict) else ()):
+        if (isinstance(kennung, str) and space_form.KENNUNG_STRENG.fullmatch(kennung)
+                and isinstance(org, str) and ORG.fullmatch(org)):
+            karte[kennung] = org
+    for e in eintraege:
+        kennung, org = e.get("kennung"), org_von(e)
+        if isinstance(kennung, str) and space_form.KENNUNG_STRENG.fullmatch(kennung) and org is not None:
+            karte.setdefault(kennung, org)
+    return karte
+
+
 def _text(pfad: Path, eintraege: List[Dict[str, Any]], austragen: Optional[List[Dict[str, str]]] = None) -> str:
     """Der Inhalt der Datei fuer ``eintraege`` (mit den fremden Schluesseln der obersten Ebene). ``austragen``:
-    die neue Liste der offenen Austragungen; ``None`` behaelt die vorhandene."""
+    die neue Liste der offenen Austragungen; ``None`` behaelt die vorhandene. ``vergeben`` behaelt jeden Wert und
+    nimmt die Marken der bisherigen und der neuen Eintraege dazu (die bisherigen zuerst)."""
     roh = _oberste_ebene(pfad)
     inhalt = {k: v for k, v in roh.items() if k not in EIGENE_SCHLUESSEL}
     offen = _austragen_liste(roh.get("austragen")) if austragen is None else austragen
+    alte = [e for e in roh.get("spaces", []) if isinstance(e, dict)] if isinstance(roh.get("spaces"), list) else []
+    vergeben_ = _vergeben_karte(roh.get("vergeben"), alte + eintraege)   # auch ein Eintrag, der gerade geht
     inhalt.update({"version": VERSION, "spaces": eintraege, "app": fuer_app(eintraege),
                    "gehirn": fuer_gehirn(eintraege)})
     if offen:
         inhalt["austragen"] = offen
+    if vergeben_:
+        inhalt["vergeben"] = vergeben_
     return json.dumps(inhalt, ensure_ascii=False, separators=(",", ":"))
+
+
+def vergeben() -> Dict[str, str]:
+    """Kennung -> Marke, der die Kennung fuer immer gehoert (mit den Marken der Eintraege, auch wenn die Datei sie noch
+    nicht unter ``vergeben`` hat). Fehlende oder leere Datei: ``{}``. Ein Lesefehler (``OSError``) oder ungueltiger
+    Inhalt (``ValueError``) wird weitergereicht: ohne diese Liste darf niemand eine Kennung uebernehmen."""
+    with _sperre:
+        try:
+            text = datei().read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        if not text.strip():
+            return {}
+        roh = json.loads(text)
+        if not isinstance(roh, dict) or not isinstance(roh.get("spaces", []), list):
+            raise ValueError("Die Zusatzdatei der Custom Spaces hat keinen gueltigen Inhalt.")
+        eintraege = [e for e in roh.get("spaces", []) if isinstance(e, dict)]
+        return _vergeben_karte(roh.get("vergeben"), eintraege)
 
 
 def _schreiben(eintraege: List[Dict[str, Any]], austragen: Optional[List[Dict[str, str]]] = None) -> None:

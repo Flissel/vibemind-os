@@ -186,8 +186,9 @@ def _dateiliste(o: Path, grenze: int = 60) -> str:
     return ", ".join(dateien[:grenze]) + rest
 
 
-def verlauf(auftrag_id: Optional[str]) -> Dict[str, Any]:
-    auftrag = pipeline._waehle(auftrag_id)
+def verlauf(auftrag_id: Optional[str], org: Optional[str] = None) -> Dict[str, Any]:
+    """Die letzten Paare des Vibe-Coders; ``org``: nur ein Auftrag dieser Marke."""
+    auftrag = pipeline._waehle(auftrag_id, org=org)
     datei = Path(str(auftrag.get("projektordner") or "")) / VERLAUF
     paare: List[Dict[str, Any]] = []
     if auftrag.get("art") == "engine" and pipeline._unter_wurzel(datei, pipeline.arbeitswurzel()) and datei.is_file():
@@ -218,8 +219,11 @@ def _prompt(satz: str, o: Path, frueher: List[Dict[str, Any]], befehle: List[Dic
 
 
 def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
-        befehl: Callable[[str, str], Dict[str, Any]] = sandbox.befehl, aus_schleife: bool = False) -> Dict[str, Any]:
+        befehl: Callable[[str, str], Dict[str, Any]] = sandbox.befehl, aus_schleife: bool = False,
+        org: Optional[str] = None) -> Dict[str, Any]:
     """Ein Satz, ein Zug. Liefert Antwort, geaenderte Dateien, Commit, Befehle, Aufrufe.
+
+    ``org``: die Marke der Anfrage; einen Auftrag einer anderen Marke gibt es fuer sie nicht.
 
     ``aus_schleife``: der Zug kommt aus der Pruef- und Reparaturschleife des Dienstes (``pruefschleife.py``).
     Dann gilt der Schalter ``an()`` als erfuellt (den Autotest schaltet ``CODING_AUTOTEST_AN``), und der Auftrag
@@ -241,7 +245,7 @@ def zug(auftrag_id: str, satz: str, aufrufer: Optional[Aufrufer],
     commit: Optional[str] = None
     veraendert = False              # der Zug hat Dateien geaendert (auch wenn der Commit danach scheitert)
     try:
-        auftrag = pipeline._laden(auftrag_id)
+        auftrag = pipeline._laden(auftrag_id, org)
         repariert = aus_schleife and (auftrag.get("pruefung") or {}).get("zustand") == "in_reparatur"
         if aus_schleife and not repariert:
             raise VibeFehler("Die Pruefschleife repariert diesen Auftrag gerade nicht. Geändert habe ich nichts.")
@@ -335,21 +339,22 @@ def _spiegeln(auftrag_id: str, dateien: List[str]) -> Optional[str]:
     return f"Die Vorschau auf der VM ist nicht nachgezogen: {ergebnis['grund']}"
 
 
-def rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
+def rueckgaengig(auftrag_id: str, commit: str, org: Optional[str] = None) -> Dict[str, Any]:
     """Nimmt genau einen Zug des Vibe-Coders zurueck (git revert), nichts anderes. Haelt dabei die Sperre des
-    Vibe-Coders: waehrend eines Zugs (oder einer Beförderung, die den Stand liest) geht es nicht."""
+    Vibe-Coders: waehrend eines Zugs (oder einer Beförderung, die den Stand liest) geht es nicht. ``org``: nur ein
+    Auftrag dieser Marke."""
     if not _SHA.match(commit or ""):
         raise VibeFehler("Unbekannter Zug.")
     if not _sperre.acquire(blocking=False):
         raise VibeFehler("Gerade läuft schon ein Zug des Vibe-Coders. Bitte kurz warten.")
     try:
-        return _rueckgaengig(auftrag_id, commit)
+        return _rueckgaengig(auftrag_id, commit, org)
     finally:
         _sperre.release()
 
 
-def _rueckgaengig(auftrag_id: str, commit: str) -> Dict[str, Any]:
-    auftrag = pipeline._laden(auftrag_id)
+def _rueckgaengig(auftrag_id: str, commit: str, org: Optional[str] = None) -> Dict[str, Any]:
+    auftrag = pipeline._laden(auftrag_id, org)
     # Wie beim Zug: waehrend Lauf oder Pruefschleife darf sich der Code nicht aendern, sonst wird
     # ungetesteter Code spaeter befoerdert (der Vermerk "ungeprueft" schweigt, solange die Schleife laeuft).
     # Die Schleife zuerst: bei Engine-Auftraegen steht der Auftrag waehrenddessen ohnehin auf "laeuft".

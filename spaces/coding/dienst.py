@@ -20,7 +20,8 @@ Nur Standardbibliothek. Gebunden an ``127.0.0.1``.
   braucht ein Schreibweg die Anmeldung und danach den Schreibschluessel.
 - Marke: der Kopf ``X-VibeMind-Organisation`` waehlt sie; der Einlass entscheidet (``zugang``). Ohne Kopf gilt die
   eingestellte Organisation (leer: ``vibemind``), eine andere Marke nur mit Auskunft fuer genau sie, sonst 403.
-  Die eigenen Spaces (``/api/custom``, ``/seite/custom/...``) zeigen und aendern nur Spaces dieser Marke.
+  Die eigenen Spaces (``/api/custom``, ``/seite/custom/...``) zeigen und aendern nur Spaces dieser Marke, jeder
+  Auftragsweg nur Auftraege dieser Marke (ein neuer Auftrag gehoert ihr; ein fremder antwortet wie ein fehlender).
 - Anstoss: dieser Dienst ist die eine Stelle, die den Erzeuger der Engine
   startet - als Kindprozess mit sauberer Umgebung, hoechstens einer zugleich.
 - Aufsicht: er kennt den Prozess. Endet der Erzeuger ohne Abschluss, gilt der
@@ -335,11 +336,12 @@ class Aufsicht:
         finally:
             self._pruefung_laeuft = None
 
-    def nachholen(self, auftrag_id: Any) -> Dict[str, Any]:
+    def nachholen(self, auftrag_id: Any, org: Optional[str] = None) -> Dict[str, Any]:
         """Holt die Pruef- und Reparaturschleife fuer einen fertigen Auftrag nach, dessen App nicht getestet wurde
         (z. B. weil die Sandbox keinen Speicher bekam). Kein neuer Bau, keine neue Abnahme: die Schleife bekommt das
         gespeicherte Urteil. Nur mit Autotest und nur, wenn sonst nichts laeuft; die Schleife belegt den
-        Abnahme-Platz, solange startet kein Erzeuger. Wirft ``PipelineFehler`` mit dem Grund, wenn es nicht geht."""
+        Abnahme-Platz, solange startet kein Erzeuger. Wirft ``PipelineFehler`` mit dem Grund, wenn es nicht geht.
+        ``org``: die Marke der Anfrage; einen Auftrag einer anderen Marke gibt es fuer sie nicht."""
         if not isinstance(auftrag_id, str) or not auftrag_id:
             raise pipeline.PipelineFehler("Angabe auftrag fehlt")
         if not vorschau_modul.autotest_an():
@@ -347,7 +349,7 @@ class Aufsicht:
         with self._sperre:
             if self._laufend or self._reihe or self._abnahme_faden or self._abnahme_reihe or self._pruefung_laeuft:
                 raise pipeline.PipelineFehler("Der Dienst ist beschaeftigt; nachholen erst, wenn nichts laeuft")
-            auftrag = pipeline._laden(auftrag_id)
+            auftrag = pipeline._laden(auftrag_id, org)
             urteil, stand = auftrag.get("abnahme"), auftrag.get("pruefung")
             if not isinstance(urteil, dict) or urteil.get("zustand") != pipeline.FERTIG:
                 raise pipeline.PipelineFehler("Nachholen nur nach bestandener Abnahme")
@@ -385,9 +387,10 @@ class Aufsicht:
         except subprocess.TimeoutExpired:
             prozess.kill()
 
-    def abbrechen(self, auftrag_id: Optional[str]) -> Dict[str, Any]:
+    def abbrechen(self, auftrag_id: Optional[str], org: Optional[str] = None) -> Dict[str, Any]:
+        """Bricht ab wie ``pipeline.abbrechen`` (mit ``org`` nur einen Auftrag dieser Marke) und haelt den Erzeuger an."""
         with self._sperre:
-            sicht = pipeline.abbrechen(auftrag_id)
+            sicht = pipeline.abbrechen(auftrag_id, org)
             kennung = sicht["auftrag"]
             if kennung in self._reihe:
                 self._reihe.remove(kennung)
@@ -522,9 +525,10 @@ def _echte_datei(pfad: Path, wurzel: Path) -> bool:
         return False
 
 
-def pruefung_lesen(auftrag_id: str) -> Dict[str, Any]:
-    """Das Feld ``pruefung`` des Auftrags und je Runde Befund und Namen der Screenshots (nie Pfade)."""
-    auftrag = pipeline._laden(auftrag_id)
+def pruefung_lesen(auftrag_id: str, org: Optional[str] = None) -> Dict[str, Any]:
+    """Das Feld ``pruefung`` des Auftrags und je Runde Befund und Namen der Screenshots (nie Pfade). ``org``: nur ein
+    Auftrag dieser Marke."""
+    auftrag = pipeline._laden(auftrag_id, org)
     stand = auftrag.get("pruefung") if isinstance(auftrag.get("pruefung"), dict) else None
     runden: List[Dict[str, Any]] = []
     wurzel = _pruefordner(auftrag)
@@ -545,11 +549,12 @@ def pruefung_lesen(auftrag_id: str) -> Dict[str, Any]:
     return {"pruefung": stand, "runden": runden}
 
 
-def pruefung_bild(auftrag_id: str, runde: str, datei: str) -> Tuple[int, str, bytes]:
-    """Ein Screenshot: nur ``<n>.png`` aus ``<projektordner>/pruefung/runde-<1..4>/``, nie ausserhalb."""
+def pruefung_bild(auftrag_id: str, runde: str, datei: str, org: Optional[str] = None) -> Tuple[int, str, bytes]:
+    """Ein Screenshot: nur ``<n>.png`` aus ``<projektordner>/pruefung/runde-<1..4>/``, nie ausserhalb. ``org``: nur
+    ein Auftrag dieser Marke."""
     if not BILD_RUNDE.fullmatch(runde) or not BILD_NAME.fullmatch(datei):
         return _json(400, {"error": "ungueltige_angabe"})
-    wurzel = _pruefordner(pipeline._laden(auftrag_id))
+    wurzel = _pruefordner(pipeline._laden(auftrag_id, org))
     if wurzel is None:
         return _json(404, {"error": "kein_bild"})
     pfad = wurzel / f"runde-{runde}" / datei
@@ -562,8 +567,8 @@ def pruefung_bild(auftrag_id: str, runde: str, datei: str) -> Tuple[int, str, by
 
 
 def lesen(pfad: str, org: str = custom_ablage.ORG_VORGABE) -> Tuple[int, str, bytes]:
-    """Die Lesewege. ``org``: die Marke der Anfrage aus dem Einlass (``zugang``); ``/api/custom`` zeigt nur ihre
-    eigenen Spaces."""
+    """Die Lesewege. ``org``: die Marke der Anfrage aus dem Einlass (``zugang``). Jeder Weg zeigt nur Auftraege und
+    Spaces dieser Marke; ein Auftrag einer anderen Marke antwortet genau wie ein fehlender."""
     teile = urllib.parse.urlsplit(pfad)
     frage = {k: v[0] for k, v in urllib.parse.parse_qs(teile.query).items()}
     weg = teile.path.rstrip("/") or "/"
@@ -584,25 +589,26 @@ def lesen(pfad: str, org: str = custom_ablage.ORG_VORGABE) -> Tuple[int, str, by
         return _json(200, {"start": DIENST_START, "seite": seiten_stand()})
     try:
         if weg == "/api/liste":
-            return _json(200, pipeline.liste(int(frage.get("grenze", "20"))))
+            return _json(200, pipeline.liste(int(frage.get("grenze", "20")), org=org))
         if weg == "/api/stand":
-            return _json(200, pipeline.stand(frage.get("auftrag")))
+            return _json(200, pipeline.stand(frage.get("auftrag"), org=org))
         if weg == "/api/ergebnis":
-            return _json(200, pipeline.ergebnis(frage.get("auftrag")))
+            return _json(200, pipeline.ergebnis(frage.get("auftrag"), org=org))
         if weg == "/api/protokoll":
             ab = frage.get("ab")
-            return _json(200, laufsicht.protokoll(frage.get("auftrag"), int(ab) if ab not in (None, "") else None))
+            return _json(200, laufsicht.protokoll(frage.get("auftrag"), int(ab) if ab not in (None, "") else None,
+                                                  org=org))
         if weg == "/api/aufgaben":
-            return _json(200, laufsicht.aufgaben(frage.get("auftrag")))
+            return _json(200, laufsicht.aufgaben(frage.get("auftrag"), org=org))
         if weg == "/api/pruefung":
-            return _json(200, pruefung_lesen(str(frage.get("auftrag") or "")))
+            return _json(200, pruefung_lesen(str(frage.get("auftrag") or ""), org))
         if weg == "/api/pruefung/bild":
             return pruefung_bild(str(frage.get("auftrag") or ""), str(frage.get("runde") or ""),
-                                 str(frage.get("datei") or ""))
+                                 str(frage.get("datei") or ""), org)
         if weg == "/api/vibe/verlauf":
-            return _json(200, vibe.verlauf(frage.get("auftrag")))
+            return _json(200, vibe.verlauf(frage.get("auftrag"), org=org))
         if weg == "/api/oberflaechen":
-            return _json(200, oberflaechen.stand())
+            return _json(200, oberflaechen.stand(org))
         if weg == "/api/custom":
             if not custom_ablage.an():
                 return _json(200, {"an": False, "spaces": [], "plaetze": len(custom_ablage.PORTS)})
@@ -614,7 +620,10 @@ def lesen(pfad: str, org: str = custom_ablage.ORG_VORGABE) -> Tuple[int, str, by
     return _json(404, {"error": "unbekannter_pfad"})
 
 
-def schreiben(pfad: str, koerper: bytes, schluessel: Optional[str], aufsicht: Aufsicht) -> Tuple[int, str, bytes]:
+def schreiben(pfad: str, koerper: bytes, schluessel: Optional[str], aufsicht: Aufsicht,
+              org: str = custom_ablage.ORG_VORGABE) -> Tuple[int, str, bytes]:
+    """Die Schreibwege der Dienste (mit Schreibschluessel). ``org``: die Marke der Anfrage aus dem Einlass; ein neuer
+    Auftrag gehoert ihr, und ein Auftrag einer anderen Marke antwortet genau wie ein fehlender."""
     soll = os.environ.get("CODING_DIENST_SCHLUESSEL", "")
     if not soll:
         return _json(403, {"error": "schreiben_aus"})
@@ -633,11 +642,11 @@ def schreiben(pfad: str, koerper: bytes, schluessel: Optional[str], aufsicht: Au
                 aufgabe=angaben.get("aufgabe"), entwurf=angaben.get("entwurf"), titel=angaben.get("titel"),
                 arbeitspaket=angaben.get("arbeitspaket"), ohne_npm=angaben.get("ohne_npm", True) is not False,
                 bestehend=angaben.get("bestehend"), pruefer=angaben.get("pruefer"),
-                form=angaben.get("form"), anstoss=aufsicht.anstoss))
+                form=angaben.get("form"), anstoss=aufsicht.anstoss, org=org))
         if weg == "/api/abbrechen":
-            return _json(200, aufsicht.abbrechen(angaben.get("auftrag")))
+            return _json(200, aufsicht.abbrechen(angaben.get("auftrag"), org))
         if weg == "/api/pruefung/nachholen":
-            return _json(202, aufsicht.nachholen(angaben.get("auftrag")))
+            return _json(202, aufsicht.nachholen(angaben.get("auftrag"), org))
     except pipeline.PipelineFehler as fehler:
         return _fehler(fehler)
     return _json(404, {"error": "unbekannter_pfad"})
@@ -709,7 +718,8 @@ def seite_schreiben(pfad: str, koerper: bytes,
                     aufrufer: Optional[Callable[[], Optional[vibe.Aufrufer]]] = None,
                     org: str = custom_ablage.ORG_VORGABE) -> Tuple[int, str, bytes]:
     """Schreibwege der eigenen Seite: Vibe-Coder (Schalter ``CODING_VIBE_AN``), Vorschau-Knopf und die eigenen
-    Spaces (fuer die Marke ``org`` der Anfrage aus dem Einlass)."""
+    Spaces, alle fuer die Marke ``org`` der Anfrage aus dem Einlass (ein Auftrag einer anderen Marke antwortet genau
+    wie ein fehlender)."""
     try:
         angaben = json.loads(koerper.decode("utf-8") or "{}")
     except (ValueError, UnicodeDecodeError):
@@ -720,17 +730,18 @@ def seite_schreiben(pfad: str, koerper: bytes,
     try:
         if weg == "/seite/vibe/zug":
             return _json(200, vibe.zug(str(angaben.get("auftrag") or ""), str(angaben.get("satz") or ""),
-                                       (aufrufer or vibe.abo_aufrufer)()))
+                                       (aufrufer or vibe.abo_aufrufer)(), org=org))
         if weg == "/seite/vibe/rueckgaengig":
             if not vibe.an():
                 raise vibe.VibeFehler("Nachbessern ist noch nicht angeschlossen.")
-            return _json(200, vibe.rueckgaengig(str(angaben.get("auftrag") or ""), str(angaben.get("commit") or "")))
+            return _json(200, vibe.rueckgaengig(str(angaben.get("auftrag") or ""), str(angaben.get("commit") or ""),
+                                                org=org))
         if weg == "/seite/vorschau":
             if _pruefung_aktiv():
                 # fuer_lauf wuerde die Sandbox mitten im Test fuer einen anderen Lauf neu setzen.
                 raise vorschau_modul.VorschauFehler(
                     "Gerade läuft eine App-Prüfung; die Sandbox gehört ihr. Bitte danach noch einmal versuchen.")
-            return _json(202, vorschau_modul.fuer_lauf(str(angaben.get("auftrag") or "")))
+            return _json(202, vorschau_modul.fuer_lauf(str(angaben.get("auftrag") or ""), org=org))
         if weg in ("/seite/custom/befoerdern", "/seite/custom/entfernen"):
             return _custom_weg(weg, angaben, org)
     except vibe.VibeFehler as fehler:
@@ -905,11 +916,12 @@ class Handler(BaseHTTPRequestHandler):
         if laenge < 0 or laenge > GROESSTER_KOERPER:
             return self._ablehnen(413, "koerper_zu_gross")
         # Auf scharf braucht ein Schreibweg beides: die Anmeldung hier, danach den Schreibschluessel.
-        abgelehnt, _org = zugang(self.path, self.headers.get("Authorization"), seite=False,
-                                 org_kopf=self.headers.get(einlass_modul.KOPF_ORGANISATION))
-        if abgelehnt is not None:
-            return self._abweisen(abgelehnt)
-        self._antwort(*schreiben(self.path, self.rfile.read(laenge), self.headers.get(KOPF_SCHLUESSEL), self.aufsicht))
+        abgelehnt, org = zugang(self.path, self.headers.get("Authorization"), seite=False,
+                                org_kopf=self.headers.get(einlass_modul.KOPF_ORGANISATION))
+        if abgelehnt is not None or org is None:
+            return self._abweisen(abgelehnt or _json(403, {"error": "kein_zugang"}))
+        self._antwort(*schreiben(self.path, self.rfile.read(laenge), self.headers.get(KOPF_SCHLUESSEL), self.aufsicht,
+                                 org))
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return  # still: die Seite fragt alle zwei Sekunden

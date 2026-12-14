@@ -29,6 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
+from spaces.coding.custom_ablage import APP_ID, APP_ID_MAX, ORG
 from spaces.zugang import einlass as einlass_modul
 from spaces.zugang import vertrauen
 
@@ -38,9 +39,8 @@ EINSTELLUNG_SCHLUESSEL = "CODING_ZUGANG_SCHLUESSEL_FILE"
 ZEIT_S = 5.0
 KOERPER_MAX = 65536
 SCHLUESSEL_MAX = 8192
-_MARKE = re.compile(r"[a-z][a-z0-9]{1,30}")          # Kurzname einer Marke
-_APP_ID = re.compile(r"custom-[a-z0-9-]+")           # wie der Zugangsdienst; hoechstens APP_ID_MAX Zeichen
-APP_ID_MAX = 40
+# Kurzname der Marke (ORG) und App-Kennung (APP_ID, hoechstens APP_ID_MAX Zeichen): dieselben Regeln wie die Liste
+# der eigenen Spaces (custom_ablage), eine Spur strenger als der Zugangsdienst.
 _WERT = re.compile(r"[\x21-\x7e]+")                  # ein Schluessel: druckbar, ohne Leerraum
 
 
@@ -101,8 +101,8 @@ def _bereiche(roh: bytes) -> Any:
 
 def _rufen(methode: str, org: str, app_id: str) -> bool:
     was = "eintragen" if methode == "POST" else "austragen"
-    if (not isinstance(org, str) or not _MARKE.fullmatch(org) or not isinstance(app_id, str)
-            or len(app_id) > APP_ID_MAX or not _APP_ID.fullmatch(app_id)):
+    if (not isinstance(org, str) or not ORG.fullmatch(org) or not isinstance(app_id, str)
+            or len(app_id) > APP_ID_MAX or not APP_ID.fullmatch(app_id)):
         _log.warning("Bereich %s: ungueltige Marke oder Kennung, kein Aufruf", was)
         return False
     basis = adresse()

@@ -113,7 +113,9 @@ def schritte() -> Schritte:
     return Schritte()
 
 
-def _auftrag(auftrag_id: str = "c-marke-0001", kennung: str = "leseliste", titel: str = "Leseliste") -> str:
+def _auftrag(auftrag_id: str = "c-marke-0001", kennung: str = "leseliste", titel: str = "Leseliste",
+             org: Optional[str] = None) -> str:
+    """Ein fertiger, gepruefter Auftrag der Form Space; ``org`` die Marke, der er gehoert (ohne: vibemind)."""
     projekt = pipeline.arbeitswurzel() / auftrag_id
     out = projekt / "out"
     out.mkdir(parents=True, exist_ok=True)
@@ -129,6 +131,8 @@ def _auftrag(auftrag_id: str = "c-marke-0001", kennung: str = "leseliste", titel
         "form": "space", "space_kennung": kennung,
         "pruefung": {"zustand": "fertig_zum_testen", "runde": 1, "runden": [], "satz": ""},
     }
+    if org is not None:
+        daten["org"] = org
     pipeline.auftragsordner().mkdir(parents=True, exist_ok=True)
     (pipeline.auftragsordner() / f"{auftrag_id}.json").write_text(json.dumps(daten), encoding="utf-8")
     return auftrag_id
@@ -201,7 +205,7 @@ def synchron(monkeypatch: pytest.MonkeyPatch, schritte: Schritte) -> None:
 
 def test_uebernehmen_mit_kopf_markeb_setzt_org(laufend: str, zugang: Zugang, synchron: None) -> None:
     _einlass("scharf", vibemind=_auskunft(HEIM), markeb=_auskunft("markeb"))
-    auftrag = _auftrag()
+    auftrag = _auftrag(org="markeb")
     status, antwort = _frage(laufend + "/seite/custom/befoerdern", {"auftrag": auftrag}, marke="markeb", seite=True)
     assert status == 202 and antwort["zustand"] == "laeuft" and antwort["org"] == "markeb"
     assert custom_ablage.eintrag("leseliste")["org"] == "markeb"
@@ -226,7 +230,7 @@ def test_ohne_eingestellte_organisation_gilt_vibemind(laufend: str, zugang: Zuga
 def test_neue_fassung_aus_anderer_marke_409(laufend: str, zugang: Zugang, synchron: None,
                                            schritte: Schritte, tmp_path: Path) -> None:
     _einlass("scharf", vibemind=_auskunft(HEIM), markeb=_auskunft("markeb"))
-    auftrag = _auftrag()
+    auftrag = _auftrag(org="markeb")    # ein eigener Auftrag von markeb, mit der Kennung eines Space von vibemind
     _laeuft("leseliste", HEIM)
     vorher = (tmp_path / "custom-spaces.json").read_bytes()
     status, antwort = _frage(laufend + "/seite/custom/befoerdern", {"auftrag": auftrag}, marke="markeb", seite=True)
@@ -238,17 +242,19 @@ def test_neue_fassung_aus_anderer_marke_409(laufend: str, zugang: Zugang, synchr
 @pytest.mark.parametrize("org", [None, HEIM])
 def test_neue_fassung_eines_eintrags_ohne_org_gehoert_vibemind(org: Optional[str], zugang: Zugang,
                                                               schritte: Schritte) -> None:
-    """Bestand ohne ``org`` ist ein Space von vibemind: vibemind darf eine neue Fassung bringen, markeb nicht."""
+    """Bestand ohne ``org`` ist ein Space von vibemind: vibemind darf eine neue Fassung bringen, markeb nicht (auch
+    nicht mit einem eigenen Auftrag derselben Kennung)."""
     auftrag = _auftrag()
+    von_b = _auftrag("c-marke-0002", org="markeb")
     _laeuft("leseliste", org)
     with pytest.raises(custom_space.CustomFehler, match=SATZ_FREMD):
-        custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte, org="markeb")
+        custom_space.befoerdern(von_b, im_hintergrund=False, schritte=schritte, org="markeb")
     eintrag = custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte, org=HEIM)
     assert eintrag["zustand"] == "laeuft" and eintrag["org"] == HEIM
 
 
 def test_fremde_marke_uebernimmt_auch_keinen_gescheiterten_eintrag(zugang: Zugang, schritte: Schritte) -> None:
-    auftrag = _auftrag()
+    auftrag = _auftrag(org="markeb")
     custom_ablage.setzen("leseliste", titel="L", port=6201, zustand="gescheitert", org=HEIM, satz="x")
     with pytest.raises(custom_space.CustomFehler, match=SATZ_FREMD):
         custom_space.befoerdern(auftrag, im_hintergrund=False, schritte=schritte, org="markeb")
@@ -271,7 +277,7 @@ def test_entfernen_aus_anderer_marke_404(laufend: str, zugang: Zugang, synchron:
     assert status == 404 and antwort["satz"] == "Den Space gibtsnicht gibt es nicht."
 
 
-def test_status_eines_fremden_space_404(laufend: str, zugang: Zugang) -> None:
+def test_custom_liste_zeigt_nur_spaces_der_eigenen_marke(laufend: str, zugang: Zugang) -> None:
     """Der einzige lesende Custom-Weg der Seite ist ``/api/custom``: ein Space einer anderen Marke steht dort nicht
     (fuer die Anfrage gibt es ihn nicht), ein Eintrag ohne ``org`` nur fuer vibemind."""
     _einlass("scharf", vibemind=_auskunft(HEIM), markeb=_auskunft("markeb"))
@@ -336,7 +342,7 @@ def test_fuer_app_und_gehirn_tragen_org() -> None:
 # --- Bereiche im Zugangsdienst ----------------------------------------------------------------------
 
 def test_laufender_space_wird_eingetragen(zugang: Zugang, schritte: Schritte) -> None:
-    eintrag = custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org="markeb")
+    eintrag = custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
     assert eintrag["zustand"] == "laeuft" and "bereich_offen" not in eintrag
     assert zugang.anfragen == [("POST", "/v1/verwaltung/markeb/bereiche/custom-leseliste")]
     assert zugang.bereiche == {"markeb": ["custom-leseliste"]}
@@ -344,12 +350,12 @@ def test_laufender_space_wird_eingetragen(zugang: Zugang, schritte: Schritte) ->
 
 def test_eingetragen_wird_erst_wenn_der_space_laeuft(zugang: Zugang, schritte: Schritte) -> None:
     schritte.antwortet = lambda adresse, port: "Keine Antwort von /health."
-    eintrag = custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org="markeb")
+    eintrag = custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
     assert eintrag["zustand"] == "gescheitert" and zugang.anfragen == []
 
 
 def test_entfernen_traegt_aus(zugang: Zugang, schritte: Schritte) -> None:
-    custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org="markeb")
+    custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
     custom_space.entfernen("leseliste", im_hintergrund=False, schritte=schritte, org="markeb")
     assert zugang.anfragen[-1] == ("DELETE", "/v1/verwaltung/markeb/bereiche/custom-leseliste")
     assert zugang.bereiche == {"markeb": []} and custom_ablage.eintrag("leseliste") is None
@@ -359,7 +365,7 @@ def test_entfernen_traegt_aus(zugang: Zugang, schritte: Schritte) -> None:
 def test_zugang_nicht_erreichbar_markiert_bereich_offen(zugang: Zugang, schritte: Schritte,
                                                         monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VIBEMIND_ZUGANG_URL", "http://127.0.0.1:9")   # niemand antwortet
-    eintrag = custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org="markeb")
+    eintrag = custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
     assert eintrag["zustand"] == "laeuft" and eintrag["bereich_offen"] is True
     assert custom_ablage.fuer_app(custom_ablage.lesen())[0]["id"] == "custom-leseliste"
 
@@ -367,14 +373,14 @@ def test_zugang_nicht_erreichbar_markiert_bereich_offen(zugang: Zugang, schritte
 @pytest.mark.parametrize("status", [404, 500])
 def test_ablehnung_des_zugangs_markiert_bereich_offen(zugang: Zugang, schritte: Schritte, status: int) -> None:
     zugang.status = status
-    eintrag = custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org="markeb")
+    eintrag = custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
     assert eintrag["zustand"] == "laeuft" and eintrag["bereich_offen"] is True
 
 
 def test_ohne_schluesseldatei_bereich_offen_ohne_aufruf(zugang: Zugang, schritte: Schritte,
                                                        monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(zugang_bereiche.EINSTELLUNG_SCHLUESSEL)
-    eintrag = custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org="markeb")
+    eintrag = custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
     assert eintrag["zustand"] == "laeuft" and eintrag["bereich_offen"] is True and zugang.anfragen == []
 
 
@@ -409,7 +415,7 @@ def test_nachholen_nicht_waehrend_eines_ablaufs(zugang: Zugang, schritte: Schrit
 
 
 def test_austragen_scheitert_wird_nachgeholt(zugang: Zugang, schritte: Schritte) -> None:
-    custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org="markeb")
+    custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
     zugang.status = 503
     custom_space.entfernen("leseliste", im_hintergrund=False, schritte=schritte, org="markeb")
     assert custom_ablage.eintrag("leseliste") is None              # der Space ist trotzdem weg
@@ -420,11 +426,11 @@ def test_austragen_scheitert_wird_nachgeholt(zugang: Zugang, schritte: Schritte)
 
 
 def test_neu_uebernommen_hebt_das_offene_austragen_auf(zugang: Zugang, schritte: Schritte) -> None:
-    custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org="markeb")
+    custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
     zugang.status = 503
     custom_space.entfernen("leseliste", im_hintergrund=False, schritte=schritte, org="markeb")
     zugang.status = 200
-    custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org="markeb")
+    custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
     assert custom_ablage.austragen_offen() == []
     assert custom_space.bereiche_nachholen(schritte=schritte) == []
     assert zugang.bereiche == {"markeb": ["custom-leseliste"]}
@@ -437,6 +443,146 @@ def test_offenes_austragen_bleibt_beim_schreiben_der_liste_stehen(zugang: Zugang
     assert custom_ablage.austragen_offen() == [{"org": "markeb", "kennung": "leseliste"}]
 
 
+# --- Fix-Runde 1: Kennung, Absturz, Bestand, Austragen -------------------------------------------------------
+
+def test_kennung_gehoert_fuer_immer_der_ersten_marke(zugang: Zugang, schritte: Schritte, tmp_path: Path) -> None:
+    """Nach dem Entfernen ist der Eintrag weg, ``vergeben`` bleibt: markeb bekommt die Kennung von vibemind nie."""
+    custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org=HEIM)
+    custom_space.entfernen("leseliste", im_hintergrund=False, schritte=schritte, org=HEIM)
+    assert custom_ablage.eintrag("leseliste") is None
+    assert custom_ablage.vergeben() == {"leseliste": HEIM}
+    vorher = (tmp_path / "custom-spaces.json").read_bytes()
+    with pytest.raises(custom_space.CustomFehler, match=SATZ_FREMD):
+        custom_space.befoerdern(_auftrag("c-marke-0002", org="markeb"), im_hintergrund=False, schritte=schritte,
+                                org="markeb")
+    assert (tmp_path / "custom-spaces.json").read_bytes() == vorher
+    # die erste Marke darf die Kennung wieder nehmen
+    assert custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org=HEIM)["org"] == HEIM
+
+
+def test_vergeben_wird_aus_dem_bestand_nachgetragen_und_nie_geloescht(tmp_path: Path) -> None:
+    """Bestand ohne ``vergeben`` (vor Fix-Runde 1): beim Lesen gilt die Marke des Eintrags, beim naechsten Schreiben
+    steht sie in der Datei. Ein vorhandener Wert wird nie ueberschrieben oder geloescht."""
+    datei = tmp_path / "custom-spaces.json"
+    datei.write_text(json.dumps({"version": 1, "spaces": [
+        {"kennung": "altbestand", "titel": "A", "port": 6201, "zustand": "laeuft", "url": "http://100.64.0.1:6201/"},
+        {"kennung": "leseliste", "titel": "L", "port": 6202, "zustand": "gescheitert", "org": "markeb"},
+        {"kennung": "kaputt", "titel": "K", "port": 6203, "zustand": "gescheitert", "org": "Marke B"}]}),
+        encoding="utf-8")
+    assert custom_ablage.vergeben() == {"altbestand": HEIM, "leseliste": "markeb"}
+    custom_ablage.loeschen("leseliste")
+    assert json.loads(datei.read_text(encoding="utf-8"))["vergeben"] == {"altbestand": HEIM, "leseliste": "markeb"}
+    custom_ablage.setzen("leseliste", titel="L", zustand="gescheitert", org=HEIM)   # ueberschreibt nichts
+    assert custom_ablage.vergeben()["leseliste"] == "markeb"
+    roh = json.loads(datei.read_text(encoding="utf-8"))
+    roh["vergeben"]["Boese"] = "markeb"
+    roh["vergeben"]["neu"] = "Marke B"
+    datei.write_text(json.dumps(roh), encoding="utf-8")
+    assert custom_ablage.vergeben() == {"altbestand": HEIM, "leseliste": "markeb"}   # ungueltige Werte gelten nicht
+
+
+def test_vergeben_nicht_lesbar_lehnt_befoerdern_ab(zugang: Zugang, schritte: Schritte,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    def kaputt() -> Dict[str, str]:
+        raise ValueError("kaputt")
+
+    monkeypatch.setattr(custom_ablage, "vergeben", kaputt)
+    with pytest.raises(custom_space.CustomFehler, match="nicht lesbar"):
+        custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org=HEIM)
+    assert custom_ablage.eintrag("leseliste") is None and schritte.gesehen == []
+
+
+def test_absturz_nach_laeuft_laesst_bereich_offen_stehen(zugang: Zugang, schritte: Schritte,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """``laeuft`` und ``bereich_offen`` kommen in einem Schreiben: stirbt der Dienst davor, holt der Start es nach."""
+    def absturz(*_a: Any) -> bool:
+        raise SystemExit("Absturz zwischen laeuft und Bereich")
+
+    echt = custom_space._bereich_eintragen
+    monkeypatch.setattr(custom_space, "_bereich_eintragen", absturz)
+    with pytest.raises(SystemExit):
+        custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
+    eintrag = custom_ablage.eintrag("leseliste")
+    assert eintrag["zustand"] == "laeuft" and eintrag["bereich_offen"] is True and zugang.anfragen == []
+    monkeypatch.setattr(custom_space, "_bereich_eintragen", echt)
+    custom_space._aktiv.pop("leseliste", None)    # der abgestuerzte Prozess haette keine Marke hinterlassen
+    assert custom_space.bereiche_nachholen(schritte=Schritte()) == ["leseliste"]
+    assert zugang.bereiche == {"markeb": ["custom-leseliste"]}
+
+
+def test_start_traegt_einmal_jeden_laufenden_space_ein(zugang: Zugang, schritte: Schritte,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bestand von vor den Bereichen (ohne ``bereich_offen``) kommt beim ersten Durchgang hinein, danach nur Offenes."""
+    _laeuft("leseliste", "markeb", 6201)
+    _laeuft("altbestand", None, 6202)
+    custom_ablage.setzen("gescheitert", titel="G", port=6203, zustand="gescheitert", org="markeb")
+    zugang.bereiche = {"markeb": ["custom-leseliste"]}     # schon drin: wiederholbar, bleibt einmal drin
+    halt = threading.Event()
+    runden = iter([False, True])
+    monkeypatch.setattr(halt, "wait", lambda _t: next(runden))
+    custom_space.nachholen_wache(halt, takt=0, schritte=schritte, bereiche_takt=0)
+    posts = [a for a in zugang.anfragen if a[0] == "POST"]
+    assert sorted(posts) == [("POST", "/v1/verwaltung/markeb/bereiche/custom-leseliste"),
+                             ("POST", "/v1/verwaltung/vibemind/bereiche/custom-altbestand")]   # nur im ersten
+    assert zugang.bereiche == {"markeb": ["custom-leseliste"], "vibemind": ["custom-altbestand"]}
+
+
+def test_start_wiederholt_den_bestand_wenn_die_liste_nicht_lesbar_war(zugang: Zugang, schritte: Schritte,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    _laeuft("altbestand", None, 6201)
+    echt = custom_ablage.austragen_offen
+    versuche = iter([OSError("gesperrt")])
+
+    def offen() -> List[Dict[str, str]]:
+        fehler = next(versuche, None)
+        if fehler is not None:
+            raise fehler
+        return echt()
+
+    monkeypatch.setattr(custom_ablage, "austragen_offen", offen)
+    halt = threading.Event()
+    runden = iter([False, True])
+    monkeypatch.setattr(halt, "wait", lambda _t: next(runden))
+    custom_space.nachholen_wache(halt, takt=0, schritte=schritte, bereiche_takt=0)
+    assert zugang.anfragen == [("POST", "/v1/verwaltung/vibemind/bereiche/custom-altbestand")]   # im zweiten
+
+
+def test_austragen_nicht_vormerkbar_behaelt_den_eintrag(zugang: Zugang, schritte: Schritte,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """S2: weder ausgetragen noch vorgemerkt: der Eintrag bleibt (gescheitert, ``aufraeumen_offen``) und haelt die
+    Austragung fest; ein neues "Space entfernen" holt sie nach."""
+    custom_space.befoerdern(_auftrag(org="markeb"), im_hintergrund=False, schritte=schritte, org="markeb")
+    zugang.status = 503
+
+    def voll(org: str, kennung: str) -> None:
+        raise OSError("Datentraeger voll")
+
+    monkeypatch.setattr(custom_ablage, "austragen_vormerken", voll)
+    with pytest.raises(custom_space.CustomFehler, match="noch in ihren Bereichen"):
+        custom_space.entfernen("leseliste", im_hintergrund=False, schritte=schritte, org="markeb")
+    eintrag = custom_ablage.eintrag("leseliste")
+    assert eintrag["zustand"] == "gescheitert" and eintrag["aufraeumen_offen"] is True
+    assert custom_ablage.austragen_offen() == [] and zugang.bereiche == {"markeb": ["custom-leseliste"]}
+    zugang.status = 200
+    custom_space.entfernen("leseliste", im_hintergrund=False, schritte=schritte, org="markeb")
+    assert custom_ablage.eintrag("leseliste") is None and zugang.bereiche == {"markeb": []}
+
+
+def test_offene_austragung_faellt_nur_fuer_einen_laufenden_space_derselben_marke(zugang: Zugang,
+                                                                                schritte: Schritte) -> None:
+    custom_ablage.austragen_vormerken("markeb", "leseliste")
+    zugang.bereiche = {"markeb": ["custom-leseliste"]}
+    custom_ablage.setzen("leseliste", titel="L", port=6201, zustand="gescheitert", org="markeb",
+                         aufraeumen_offen=True)
+    assert custom_space.bereiche_nachholen(schritte=schritte) == ["leseliste"]   # gescheitert: wird ausgetragen
+    assert zugang.bereiche == {"markeb": []} and custom_ablage.austragen_offen() == []
+    custom_ablage.austragen_vormerken("markeb", "leseliste")
+    _laeuft("leseliste", "markeb", 6201)
+    zugang.anfragen.clear()
+    assert custom_space.bereiche_nachholen(schritte=schritte) == []              # laeuft: nur verworfen
+    assert custom_ablage.austragen_offen() == [] and zugang.anfragen == []
+
+
 # --- Grenze -----------------------------------------------------------------------------------------
 
 def test_grenze_drei_bleibt_ueber_alle_marken(zugang: Zugang, schritte: Schritte) -> None:
@@ -444,5 +590,5 @@ def test_grenze_drei_bleibt_ueber_alle_marken(zugang: Zugang, schritte: Schritte
     _laeuft("zweiter", HEIM, 6202)
     _laeuft("dritter", "markeb", 6203)
     with pytest.raises(custom_space.CustomFehler, match="Es laufen schon 3 eigene Spaces"):
-        custom_space.befoerdern(_auftrag(), im_hintergrund=False, schritte=schritte, org="markc")
+        custom_space.befoerdern(_auftrag(org="markc"), im_hintergrund=False, schritte=schritte, org="markc")
     assert custom_ablage.eintrag("leseliste") is None and schritte.gesehen == []

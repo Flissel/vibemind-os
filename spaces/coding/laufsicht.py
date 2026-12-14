@@ -47,9 +47,11 @@ def _projekt(auftrag: Dict[str, Any]) -> Optional[Path]:
     return projekt if pipeline._unter_wurzel(projekt, pipeline.arbeitswurzel()) else None
 
 
-def protokoll(auftrag_id: Optional[str], ab: Optional[int] = None, grenze: int = GRENZE) -> Dict[str, Any]:
-    """Das Protokoll ab Byte ``ab``; ohne ``ab`` das Ende. ``weiter`` ist das ``ab`` der naechsten Abfrage."""
-    auftrag = pipeline._waehle(auftrag_id)
+def protokoll(auftrag_id: Optional[str], ab: Optional[int] = None, grenze: int = GRENZE,
+              org: Optional[str] = None) -> Dict[str, Any]:
+    """Das Protokoll ab Byte ``ab``; ohne ``ab`` das Ende. ``weiter`` ist das ``ab`` der naechsten Abfrage.
+    ``org``: nur ein Auftrag dieser Marke."""
+    auftrag = pipeline._waehle(auftrag_id, org=org)
     leer = {"auftrag": auftrag["id"], "text": "", "weiter": 0, "groesse": 0, "neu": True, "gekuerzt": False}
     projekt = _projekt(auftrag)
     if projekt is None:
@@ -95,9 +97,10 @@ def _zustand(status: str) -> str:
             "skipped": pipeline.ABGEBROCHEN}.get(status, pipeline.WARTET)
 
 
-def aufgaben(auftrag_id: Optional[str]) -> Dict[str, Any]:
-    """Aufgaben je Paket mit Zustand und Anteil fertig; ohne Kennungen (Name des Pakets statt AP-01)."""
-    auftrag = pipeline._waehle(auftrag_id)
+def aufgaben(auftrag_id: Optional[str], org: Optional[str] = None) -> Dict[str, Any]:
+    """Aufgaben je Paket mit Zustand und Anteil fertig; ohne Kennungen (Name des Pakets statt AP-01). ``org``: nur
+    ein Auftrag dieser Marke."""
+    auftrag = pipeline._waehle(auftrag_id, org=org)
     projekt = _projekt(auftrag)
     pakete: List[Dict[str, Any]] = []
     zaehler = {"gesamt": 0, "fertig": 0, "laeuft": 0, "fehlgeschlagen": 0}

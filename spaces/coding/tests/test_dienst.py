@@ -1002,7 +1002,8 @@ def test_api_nachholen_nur_mit_schluessel_und_mit_klarer_ablehnung(laufend: Tupl
                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     url, aufsicht = laufend
     gerufen: List[Any] = []
-    monkeypatch.setattr(aufsicht, "nachholen", lambda k: gerufen.append(k) or {"auftrag": k, "nachholen": "gestartet"})
+    monkeypatch.setattr(aufsicht, "nachholen",
+                        lambda k, org=None: gerufen.append(k) or {"auftrag": k, "nachholen": "gestartet"})
     weg = url + "/api/pruefung/nachholen"
     assert _frage(weg, {"auftrag": "c-x"})[0] == 403  # ohne gesetzten Schluessel aus
     monkeypatch.setenv("CODING_DIENST_SCHLUESSEL", SCHLUESSEL)
@@ -1010,7 +1011,7 @@ def test_api_nachholen_nur_mit_schluessel_und_mit_klarer_ablehnung(laufend: Tupl
     status, _, roh = _frage(weg, {"auftrag": "c-x"}, {dienst.KOPF_SCHLUESSEL: SCHLUESSEL})
     assert status == 202 and json.loads(roh) == {"auftrag": "c-x", "nachholen": "gestartet"} and gerufen == ["c-x"]
 
-    def lehnt_ab(k: Any) -> Dict[str, Any]:
+    def lehnt_ab(k: Any, org: Any = None) -> Dict[str, Any]:
         raise pipeline.PipelineFehler("Der Dienst ist beschaeftigt")
 
     monkeypatch.setattr(aufsicht, "nachholen", lehnt_ab)

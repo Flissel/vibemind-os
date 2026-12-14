@@ -9,6 +9,11 @@ Die fuenf oeffentlichen Werkzeuge (``auftrag_starten``, ``stand``, ``ergebnis``,
 ``liste``, ``abbrechen``) sind als ``direct:spaces.coding.pipeline:<name>`` gedacht.
 Der Stand liegt als eine JSON-Datei je Auftrag im Auftragsordner; die Anzeige liest
 nur diesen Stand, nie den Text des Agenten.
+
+Marke: jeder Auftrag gehoert der Marke (Organisation), die ihn angelegt hat (Feld ``org``; fehlt es, gehoert er
+``vibemind``; ein ungueltiger Wert gehoert keiner Marke). Wer ``org`` mitgibt, sieht nur Auftraege dieser Marke;
+einer anderen Marke gibt es fuer ihn nicht (derselbe Fehler wie fuer einen fehlenden Auftrag). Ohne ``org`` (nur
+der Dienst selbst: Aufsicht, Pruefschleife) gilt jeder Auftrag.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from spaces.coding import space_form
+from spaces.coding import custom_ablage, space_form
 
 logger = logging.getLogger(__name__)
 
@@ -168,30 +173,54 @@ def _auffrischen(auftrag: Dict[str, Any]) -> Dict[str, Any]:
     return auftrag
 
 
-def _laden(auftrag_id: str) -> Dict[str, Any]:
+def org_von(auftrag: Dict[str, Any]) -> Optional[str]:
+    """Die Marke des Auftrags: ``org``, ohne Feld ``vibemind``, ``None`` bei einem ungueltigen Wert (dieselbe Regel
+    wie fuer einen Eintrag der eigenen Spaces)."""
+    return custom_ablage.org_von(auftrag)
+
+
+def _gehoert(auftrag: Dict[str, Any], org: Optional[str]) -> bool:
+    return org is None or org_von(auftrag) == org
+
+
+def _fehlt(auftrag_id: str) -> PipelineFehler:
+    """Derselbe Fehler fuer einen fehlenden Auftrag und einen Auftrag einer anderen Marke."""
+    return PipelineFehler(f"Auftrag {auftrag_id} gibt es nicht")
+
+
+def _laden(auftrag_id: str, org: Optional[str] = None) -> Dict[str, Any]:
+    """Der Auftrag; mit ``org`` nur, wenn er dieser Marke gehoert (sonst wie ein fehlender)."""
     pfad = _pfad(auftrag_id)
     if not pfad.exists():
-        raise PipelineFehler(f"Auftrag {auftrag_id} gibt es nicht")
+        raise _fehlt(auftrag_id)
     with _SPERRE:
-        return _auffrischen(json.loads(pfad.read_text(encoding="utf-8")))
+        roh = json.loads(pfad.read_text(encoding="utf-8"))
+        if not isinstance(roh, dict) or not _gehoert(roh, org):
+            raise _fehlt(auftrag_id)
+        return _auffrischen(roh)
 
 
-def _alle() -> List[Dict[str, Any]]:
+def _alle(org: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Alle Auftraege, neueste zuerst; mit ``org`` nur die dieser Marke."""
     auftraege: List[Dict[str, Any]] = []
     for pfad in auftragsordner().glob("*.json"):
         try:
-            auftraege.append(_auffrischen(json.loads(pfad.read_text(encoding="utf-8"))))
+            roh = json.loads(pfad.read_text(encoding="utf-8"))
+            if isinstance(roh, dict) and _gehoert(roh, org):
+                auftraege.append(_auffrischen(roh))
         except (OSError, ValueError) as fehler:
             logger.warning("Auftragsdatei %s nicht lesbar: %s", pfad.name, fehler)
     auftraege.sort(key=lambda a: a.get("angelegt", 0), reverse=True)
     return auftraege
 
 
-def _waehle(auftrag_id: Optional[str], nur: Optional[tuple[str, ...]] = None) -> Dict[str, Any]:
-    """Der genannte Auftrag, sonst der neueste (wahlweise nur in bestimmten Zustaenden)."""
+def _waehle(auftrag_id: Optional[str], nur: Optional[tuple[str, ...]] = None,
+            org: Optional[str] = None) -> Dict[str, Any]:
+    """Der genannte Auftrag, sonst der neueste (wahlweise nur in bestimmten Zustaenden); mit ``org`` nur Auftraege
+    dieser Marke."""
     if auftrag_id:
-        return _laden(str(auftrag_id))
-    for auftrag in _alle():
+        return _laden(str(auftrag_id), org)
+    for auftrag in _alle(org):
         if nur is None or auftrag.get("zustand") in nur:
             return auftrag
     raise PipelineFehler("Es gibt keinen passenden Auftrag")
@@ -520,12 +549,18 @@ def auftrag_starten(
     agent: Optional[AgentAufruf] = None,
     melder: Optional[Melder] = None,
     im_hintergrund: bool = True,
+    org: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Stufe ``annahme``: prueft die Eingabe und legt den Auftrag an.
 
     Ohne ``agent`` bleibt der Auftrag nach der Annahme auf ``wartet`` stehen; es
     laeuft kein Agent. Mit ``agent`` laufen die uebrigen Stufen.
+
+    ``org``: die Marke der Anfrage, der der Auftrag gehoert (ohne Angabe ``vibemind``).
     """
+    org = custom_ablage.ORG_VORGABE if org is None else org
+    if not isinstance(org, str) or not custom_ablage.ORG.fullmatch(org):
+        raise PipelineFehler("Die Marke dieser Anfrage ist ungueltig")
     # Die Form wird zuerst geprueft, bevor etwas gelesen oder geschrieben wird.
     if form is not None and form != space_form.FORM:
         raise PipelineFehler(f"Unbekannte Form des Auftrags: {form}")
@@ -564,6 +599,7 @@ def auftrag_starten(
                                             ohne_npm=ohne_npm, herkunft=herkunft,
                                             projektordner=_zielordner(zielordner, auftrag_id),
                                             bestehend=quelle, pruefer=pruefer, form=form)
+        neu["org"] = org
         _speichern(neu)
         _melde(melder, neu, "annahme", FERTIG)
         neu["angestossen"] = bool(anstoss(dict(neu))) if anstoss else False
@@ -581,6 +617,7 @@ def auftrag_starten(
         "space": SPACE,
         "agent": AGENT,
         **eingabe,
+        "org": org,
         "titel": (titel or eingabe["titel"] or eingabe["aufgabe"][:60]).strip(),
         "zielordner": str(ziel.resolve()),
         "stufe": "annahme",
@@ -602,14 +639,14 @@ def auftrag_starten(
     return _sicht(ausfuehren(auftrag_id, agent, melder))
 
 
-def stand(auftrag: Optional[str] = None) -> Dict[str, Any]:
-    """Stand des genannten, sonst des neuesten Auftrags."""
-    return _sicht(_waehle(auftrag))
+def stand(auftrag: Optional[str] = None, org: Optional[str] = None) -> Dict[str, Any]:
+    """Stand des genannten, sonst des neuesten Auftrags (mit ``org`` nur der Marke)."""
+    return _sicht(_waehle(auftrag, org=org))
 
 
-def ergebnis(auftrag: Optional[str] = None) -> Dict[str, Any]:
+def ergebnis(auftrag: Optional[str] = None, org: Optional[str] = None) -> Dict[str, Any]:
     """Ergebnis des genannten, sonst des neuesten gebauten Auftrags (fertig oder ungeprueft)."""
-    gewaehlt = _waehle(auftrag, nur=(FERTIG, UNGEPRUEFT) if not auftrag else None)
+    gewaehlt = _waehle(auftrag, nur=(FERTIG, UNGEPRUEFT) if not auftrag else None, org=org)
     if gewaehlt["zustand"] not in (FERTIG, UNGEPRUEFT):
         raise PipelineFehler(f"Auftrag {gewaehlt['id']} ist {gewaehlt['zustand']}, es gibt noch kein Ergebnis")
     if gewaehlt.get("art") == "engine":
@@ -619,9 +656,9 @@ def ergebnis(auftrag: Optional[str] = None) -> Dict[str, Any]:
     return {"auftrag": gewaehlt["id"], "titel": gewaehlt["titel"], **gewaehlt["ergebnis"]}
 
 
-def liste(grenze: int = 20) -> Dict[str, Any]:
-    """Die neuesten Auftraege, neueste zuerst."""
-    auftraege = _alle()
+def liste(grenze: int = 20, org: Optional[str] = None) -> Dict[str, Any]:
+    """Die neuesten Auftraege, neueste zuerst (mit ``org`` nur die der Marke)."""
+    auftraege = _alle(org)
     return {"anzahl": len(auftraege), "auftraege": [_sicht(a) for a in auftraege[: max(1, int(grenze))]]}
 
 
@@ -684,13 +721,13 @@ def pruefung_eintragen(auftrag_id: str, pruefung: Dict[str, Any]) -> Dict[str, A
     return _sicht(_auffrischen(auftrag))
 
 
-def abbrechen(auftrag: Optional[str] = None) -> Dict[str, Any]:
-    """Bricht den genannten, sonst den neuesten laufenden oder wartenden Auftrag ab.
+def abbrechen(auftrag: Optional[str] = None, org: Optional[str] = None) -> Dict[str, Any]:
+    """Bricht den genannten, sonst den neuesten laufenden oder wartenden Auftrag ab (mit ``org`` nur der Marke).
 
     Ein laufender Agentenlauf wird nicht unterbrochen; nach ihm startet keine Stufe mehr.
     """
     with _SPERRE:
-        gewaehlt = _waehle(auftrag, nur=(LAEUFT, WARTET) if not auftrag else None)
+        gewaehlt = _waehle(auftrag, nur=(LAEUFT, WARTET) if not auftrag else None, org=org)
         if gewaehlt["zustand"] in ENDZUSTAENDE:
             raise PipelineFehler(f"Auftrag {gewaehlt['id']} ist schon {gewaehlt['zustand']}")
         gewaehlt["zustand"] = ABGEBROCHEN

@@ -189,8 +189,17 @@ Jeder eigene Space gehört der Marke, die ihn übernommen hat. Die Marke kommt n
 - Der Eintrag in der Zusatzdatei trägt `org`, den Kurznamen der Marke. Ein Eintrag ohne `org` (Bestand) gehört `vibemind`. Das alte Feld `marke` bleibt die Fassung (`v1`, `v2`, …). Die Listen für App und Gehirn (`app`, `gehirn`) nennen `org` ebenfalls; ein Eintrag mit ungültigem `org` fehlt dort.
 - `GET /api/custom` zeigt nur die Spaces der Marke der Anfrage.
 - „Space entfernen“ auf einem Space einer anderen Marke ergibt 404 mit „Den Space <kennung> gibt es nicht.“, genau wie für einen Space, den es gar nicht gibt.
-- Befördern eines Auftrags, dessen Kennung schon einer anderen Marke gehört (laufend, in Arbeit oder gescheitert), ergibt 409 mit „Dieser Space gehört einer anderen Marke.“ Am Eintrag ändert sich nichts.
+- Eine Kennung gehört für immer der ersten Marke, die einen Space mit ihr hatte. Die Zusatzdatei hält das unter `vergeben` fest (Kennung → Marke). Jedes Schreiben übernimmt die Marke jedes Eintrags, dessen Kennung dort noch fehlt; so kommt auch Bestand hinein. Nichts löscht einen Wert, auch „Space entfernen“ nicht.
+- Befördern einer Kennung, die einer anderen Marke gehört (laufend, in Arbeit, gescheitert oder schon entfernt), ergibt 409 mit „Dieser Space gehört einer anderen Marke.“ Am Eintrag ändert sich nichts.
 - Die Grenze von 3 Plätzen gilt für alle Marken zusammen.
+
+Aufträge gehören ebenfalls einer Marke. Ein neuer Auftrag (`POST /api/auftrag`) trägt `org`, die Marke der Anfrage. Ein Auftrag ohne `org` (Bestand) gehört `vibemind`. Ein Auftrag mit ungültigem `org` gehört keiner Marke und ist für niemanden zu sehen.
+
+- Jeder Weg, der einen Auftrag liest oder ändert, sieht nur Aufträge der Marke der Anfrage. Das gilt für `/api/liste`, `/api/stand`, `/api/ergebnis`, `/api/protokoll`, `/api/aufgaben`, `/api/pruefung` (auch `/bild`), `/api/vibe/verlauf`, `/api/abbrechen`, `/api/pruefung/nachholen` und die Seitenwege `/seite/vibe/zug`, `/seite/vibe/rueckgaengig`, `/seite/vorschau` und `/seite/custom/befoerdern`.
+- Ein Auftrag einer anderen Marke antwortet genau wie ein fehlender: 404 mit demselben Text. Befördern eines solchen Auftrags ergibt 404 mit „Auftrag <kennung> gibt es nicht“.
+- Ohne Kennung nimmt ein Weg den neuesten Auftrag der eigenen Marke.
+- Die Sandbox der Vorschau ist für alle Marken dieselbe. `/api/oberflaechen` nennt den Auftrag darin nur der Marke, der er gehört; eine andere Marke sieht dieselbe Karte wie für eine fremde App.
+- `tests/test_auftrag_marke.py` hält jeden Weg unter `/api` und `/seite` in einer Tabelle. Ein neuer Weg ohne Tabelle lässt den Test scheitern.
 
 Bereiche beim Zugangsdienst: Sobald ein Space läuft, trägt der Dienst seine App-Kennung (`custom-<kennung>`, `_` wird `-`) in die Bereiche seiner Marke ein (`POST /v1/verwaltung/<marke>/bereiche/<kennung>`). Beim Entfernen trägt er sie vor dem Löschen des Eintrags wieder aus (`DELETE` auf denselben Weg). Beides steht in `zugang_bereiche.py`.
 
@@ -201,8 +210,10 @@ Bereiche beim Zugangsdienst: Sobald ein Space läuft, trägt der Dienst seine Ap
 
 - Fehlt die Einstellung, die Datei oder ihr Schlüssel, oder gilt die Adresse nicht, gibt es keinen Aufruf, nur eine Zeile im Log. Der Space läuft trotzdem.
 - Der Aufruf geht ohne Zwischenrechner aus der Umgebung, folgt keiner Weiterleitung und wartet höchstens 5 Sekunden. Der Schlüssel steht nie im Log.
-- Eingetragen gilt nur, wenn der Zugangsdienst mit 200 antwortet und die Kennung in seiner Liste steht. Sonst trägt der Eintrag `bereich_offen: true`. Der Dienst versucht es beim Start und danach alle 5 Minuten erneut; bei Erfolg verschwindet das Feld.
-- Scheitert das Austragen, wird der Space trotzdem entfernt. Die Austragung steht dann offen in der Zusatzdatei (`austragen`) und wird ebenso nachgeholt. Wird derselbe Space in derselben Marke wieder übernommen, entfällt sie.
+- Eingetragen gilt nur, wenn der Zugangsdienst mit 200 antwortet und die Kennung in seiner Liste steht. Der Eintrag bekommt `bereich_offen: true` im selben Schreiben wie `laeuft`; erst ein gelungenes Eintragen nimmt das Feld weg. Stirbt der Dienst dazwischen, bleibt es also offen. Der Dienst versucht es alle 5 Minuten erneut.
+- Beim Start trägt der Dienst einmal jeden laufenden Space ein, auch Bestand von vor den Bereichen. Das Eintragen ist wiederholbar; ein Space, der schon drin ist, bleibt einmal drin. Ohne diesen Durchgang verschwänden die bisherigen Spaces von `vibemind` aus der App, sobald sie nach Bereichen filtert. Ist die Zusatzdatei dabei nicht lesbar, holt der nächste Durchgang ihn nach.
+- Scheitert das Austragen, wird der Space trotzdem entfernt. Die Austragung steht dann offen in der Zusatzdatei (`austragen`) und wird ebenso nachgeholt. Läuft unter derselben Kennung wieder ein Space derselben Marke, entfällt sie.
+- Lässt sich auch die offene Austragung nicht festhalten (Zusatzdatei nicht schreibbar), bleibt der Eintrag stehen: `gescheitert` mit `aufraeumen_offen` und dem Satz „Der Space ist entfernt, aber die Marke hat ihn noch in ihren Bereichen. Bitte „Space entfernen“ noch einmal versuchen.“ Der Platz bleibt belegt, bis ein neuer Versuch das Austragen schafft.
 - Ein Eintrag in den Bereichen einer Marke allein reicht nie: Jeder Admin einer Marke kann eine `custom-…`-Kennung in ihre Bereiche schreiben. Der Dienst prüft deshalb bei jedem Weg zusätzlich das `org` des Eintrags.
 - Grenze: Die Seite eines Space läuft direkt auf seinem Port der VM; der Dienst leitet sie nicht weiter und kann sie darum nicht nach Marke sperren (siehe „Grenzen“).
 

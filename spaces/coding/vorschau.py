@@ -855,17 +855,18 @@ class VorschauFehler(Exception):
 
 
 def fuer_lauf(auftrag_id: str, starter: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
-              speicher: Callable[[], Optional[float]] = freier_speicher_gb, faden: bool = True) -> Dict[str, Any]:
+              speicher: Callable[[], Optional[float]] = freier_speicher_gb, faden: bool = True,
+              org: Optional[str] = None) -> Dict[str, Any]:
     """Knopf der Seite: die Vorschau fuer einen schon fertigen Lauf starten.
 
     Dieselben Bedingungen wie nach gruener Abnahme (Schalter an, Lauf fertig, Ordner unter der
     Arbeitswurzel, genug Speicher). ``docker run`` laeuft in einem Faden; die Karte zeigt den
     Stand, sobald die Sandbox antwortet. Wirft ``VorschauFehler`` mit einem Satz, sonst
-    ``pipeline.PipelineFehler``, wenn es den Lauf nicht gibt.
+    ``pipeline.PipelineFehler``, wenn es den Lauf nicht gibt (mit ``org`` auch, wenn er einer anderen Marke gehoert).
     """
     if not an():
         raise VorschauFehler("Der Autostart der Vorschau ist aus; ohne ihn startet keine Sandbox.")
-    auftrag = pipeline._laden(auftrag_id)
+    auftrag = pipeline._laden(auftrag_id, org)
     if auftrag.get("zustand") != pipeline.FERTIG:
         raise VorschauFehler("Die Vorschau startet nur für einen Lauf, der die Abnahme bestanden hat.")
     if _ordner(auftrag) is None:

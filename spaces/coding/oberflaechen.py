@@ -6,7 +6,7 @@ gerade etwas zu sehen ist. Nur Adressen auf diesem Rechner sind erlaubt; alles
 andere faellt auf die Vorgabe zurueck.
 
 Die Vorschau gilt nur als laufend, wenn noVNC antwortet, die Sandbox laeuft und
-ihr eingehaengter Ordner zu einem Auftrag der Liste gehoert. Sonst zeigt die
+ihr eingehaengter Ordner zu einem Auftrag der Liste gehoert (der Liste der Marke der Anfrage). Sonst zeigt die
 Seite eine Karte statt eines Rahmens (Pruefung 28.11.: eine Sandbox auf einem
 fremden Ordner zeigte eine rohe noVNC-Seite ohne Hinweis, welche App das ist).
 
@@ -93,8 +93,8 @@ def _gleich(a: str, b: str) -> bool:
     return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
 
 
-def _auftrag_zu(ordner: str) -> Optional[Dict[str, Any]]:
-    for auftrag in pipeline._alle():
+def _auftrag_zu(ordner: str, org: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    for auftrag in pipeline._alle(org):
         ziel = auftrag.get("zielordner")
         if ziel and _gleich(str(ziel), ordner):
             return auftrag
@@ -114,7 +114,7 @@ def _wann() -> str:
     return "Der Autostart der Vorschau ist aus; sie startet erst, wenn er eingeschaltet ist."
 
 
-def _vorschau(eintrag: Dict[str, Any]) -> Dict[str, Any]:
+def _vorschau(eintrag: Dict[str, Any], org: Optional[str] = None) -> Dict[str, Any]:
     aus = {**eintrag, "laeuft": False, "auftrag": None, "hinweis": _wann()}
     if not antwortet(eintrag["url"]):
         # Auf der VM: fehlt nur der Tunnel, wird er nachgezogen; ist die Sandbox weg, endet er (alle 30 s).
@@ -125,7 +125,7 @@ def _vorschau(eintrag: Dict[str, Any]) -> Dict[str, Any]:
         vorschau.tunnel_stoppen()  # die Sandbox ist weg; kein Tunnel ins Leere
     if not sandbox["laeuft"] or not sandbox["ordner"]:
         return aus
-    auftrag = _auftrag_zu(sandbox["ordner"])
+    auftrag = _auftrag_zu(sandbox["ordner"], org)
     if auftrag is None:
         return {**aus, "hinweis": "In der Sandbox liegt keine App eines Laufs aus der Liste. " + _wann()}
     pruefung = auftrag.get("pruefung") if isinstance(auftrag.get("pruefung"), dict) else {}
@@ -134,8 +134,11 @@ def _vorschau(eintrag: Dict[str, Any]) -> Dict[str, Any]:
             "auftrag": {"id": auftrag.get("id"), "titel": auftrag.get("titel") or auftrag.get("id")}}
 
 
-def stand() -> List[Dict[str, Any]]:
-    return [_vorschau(e) if e["name"] == "vorschau" else {**e, "laeuft": antwortet(e["url"])} for e in adressen()]
+def stand(org: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Die Oberflaechen. Die Sandbox ist geteilt; mit ``org`` nennt die Vorschau nur einen Auftrag dieser Marke. Liegt
+    darin die App einer anderen Marke, sieht die Anfrage dieselbe Karte wie fuer eine fremde App (kein Rahmen,
+    weder Kennung noch Titel des Auftrags)."""
+    return [_vorschau(e, org) if e["name"] == "vorschau" else {**e, "laeuft": antwortet(e["url"])} for e in adressen()]
 
 
 def rahmen_quellen() -> str:

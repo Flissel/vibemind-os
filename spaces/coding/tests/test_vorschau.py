@@ -82,7 +82,7 @@ def test_docker_scheitert(wurzel: Path) -> None:
 
 def test_nach_abnahme_nur_bei_fertig(monkeypatch, wurzel: Path) -> None:
     gestartet: List[str] = []
-    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id: {"id": auftrag_id, "zielordner": str(wurzel)})
+    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id, org=None: {"id": auftrag_id, "zielordner": str(wurzel)})
     monkeypatch.setattr(vorschau, "starten", lambda auftrag: gestartet.append(auftrag["id"]) or {})
     vorschau.nach_abnahme("c-1", {"zustand": "fehlgeschlagen"})
     vorschau.nach_abnahme("c-2", {"zustand": "fertig"})
@@ -159,7 +159,7 @@ def test_knopf_startet_nur_fertige_laeufe(monkeypatch, wurzel: Path) -> None:
     laeufe = {"c-1": {"id": "c-1", "zustand": "fertig", "zielordner": str(wurzel)},
               "c-2": {"id": "c-2", "zustand": "fehlgeschlagen", "zielordner": str(wurzel)},
               "c-3": {"id": "c-3", "zustand": "fertig", "zielordner": str(wurzel.parent / "fehlt")}}
-    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id: laeufe[auftrag_id])
+    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id, org=None: laeufe[auftrag_id])
     gestartet: List[str] = []
 
     def knopf(auftrag_id: str, frei: float = 5.0):
@@ -175,7 +175,7 @@ def test_knopf_startet_nur_fertige_laeufe(monkeypatch, wurzel: Path) -> None:
 
 def test_knopf_ohne_schalter(monkeypatch, tmp_path: Path, wurzel: Path) -> None:
     monkeypatch.setenv("CODING_VORSCHAU_AUTOSTART", "0")
-    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id: pytest.fail("darf nicht laden"))
+    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id, org=None: pytest.fail("darf nicht laden"))
     with pytest.raises(vorschau.VorschauFehler, match="Autostart"):
         vorschau.fuer_lauf("c-1", starter=lambda a: pytest.fail("darf nicht starten"), faden=False)
 
@@ -360,7 +360,7 @@ def test_archiv_grenzen(monkeypatch, wurzel: Path) -> None:
 
 def test_spiegeln_nur_auf_der_vm_und_nur_in_den_eigenen_lauf(monkeypatch, vm, wurzel: Path) -> None:
     (wurzel / "index.html").write_text("<h1>neu</h1>", encoding="utf-8")
-    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id: {"id": auftrag_id, "zielordner": str(wurzel)})
+    monkeypatch.setattr(pipeline, "_laden", lambda auftrag_id, org=None: {"id": auftrag_id, "zielordner": str(wurzel)})
     fremd = _VmDocker(label="c-2")
     assert vorschau.spiegeln("c-1", ["index.html"], ausfuehren=fremd)["gespiegelt"] is False
     assert [a[1] for a, _ in fremd.docker()] == ["inspect"]
@@ -376,7 +376,8 @@ def test_spiegeln_nur_auf_der_vm_und_nur_in_den_eigenen_lauf(monkeypatch, vm, wu
 
 def test_knopf_auf_der_vm_misst_deren_speicher(monkeypatch, vm, wurzel: Path) -> None:
     monkeypatch.setattr(pipeline, "_laden",
-                        lambda auftrag_id: {"id": auftrag_id, "zielordner": str(wurzel), "zustand": pipeline.FERTIG})
+                        lambda auftrag_id, org=None: {"id": auftrag_id, "zielordner": str(wurzel),
+                                                      "zustand": pipeline.FERTIG})
     monkeypatch.setattr(vorschau, "vm_speicher_gb", lambda ausfuehren=None: 2.0)
     with pytest.raises(vorschau.VorschauFehler, match="VM sind nur 2.0 GB"):
         vorschau.fuer_lauf("c-1", starter=lambda a: pytest.fail("darf nicht starten"), speicher=lambda: 99.0,
