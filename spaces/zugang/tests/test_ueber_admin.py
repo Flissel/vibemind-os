@@ -60,6 +60,40 @@ def test_admin_der_ueber_verwaltet_gewoehnliche_mitglieder(w):
     assert w.speicher.mitglied(w.markeb.id, konto) is None
 
 
+@pytest.mark.parametrize("koerper", [{"gesperrt": True}, {"gesperrt": False}, {"bereiche": ["ideas"]},
+                                     {"meldung": "x"}, {"admin": True, "gesperrt": True}])
+def test_admin_der_ueber_aendert_keinen_admin_der_marke(w, koerper):
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ada, "ada@example.invalid", True, True)
+    w.speicher.regel_setzen(w.markeb.id, "member", w.ada, None, None, "")
+    vorher = w.speicher.regel(w.markeb.id, "member", w.ada)
+    assert w.client.patch(f"{M}/{w.ada}", json=koerper, headers=w.als(w.ben)).status_code == 403
+    assert w.speicher.regel(w.markeb.id, "member", w.ada) == vorher
+    assert w.speicher.mitglied(w.markeb.id, w.ada).admin is True
+
+
+def test_admin_der_ueber_entsperrt_keinen_gesperrten_admin(w):
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ada, "ada@example.invalid", True, True)
+    w.speicher.regel_setzen(w.markeb.id, "member", w.ada, True, None, "Pause")
+    assert w.client.patch(f"{M}/{w.ada}", json={"gesperrt": False}, headers=w.als(w.ben)).status_code == 403
+    assert w.speicher.regel(w.markeb.id, "member", w.ada).gesperrt is True
+
+
+def test_admin_der_ueber_sperrt_und_entsperrt_gewoehnliche_mitglieder(w):
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ada, "ada@example.invalid", False, True)
+    kopf = w.als(w.ben)
+    assert w.client.patch(f"{M}/{w.ada}", json={"gesperrt": True}, headers=kopf).status_code == 200
+    assert w.speicher.regel(w.markeb.id, "member", w.ada).gesperrt is True
+    assert w.client.patch(f"{M}/{w.ada}", json={"gesperrt": False}, headers=kopf).status_code == 200
+    assert w.speicher.regel(w.markeb.id, "member", w.ada).gesperrt is False
+
+
+def test_marke_sperrt_ihren_admin_selbst(w):
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ada, "ada@example.invalid", True, True)
+    for wer in (w.cas, w.opa):
+        assert w.client.patch(f"{M}/{w.ada}", json={"gesperrt": True}, headers=w.als(wer)).status_code == 200
+        assert w.client.patch(f"{M}/{w.ada}", json={"gesperrt": False}, headers=w.als(wer)).status_code == 200
+
+
 @pytest.mark.parametrize("wer", ["cas", "opa"])
 def test_direkter_admin_und_betreiber_vergeben_admin(w, wer):
     kopf = w.als(getattr(w, wer))

@@ -582,7 +582,9 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         wer, o = verwalter(request, org)
         mitglied = mitglied_oder_404(o, konto)
         gesetzt = ein.model_fields_set
-        if "admin" in gesetzt and ein.admin is not None and ein.admin != mitglied.admin:
+        # Alles an einem Admin (Sperre, Bereiche, Meldung, Rolle) und jede Aenderung der Rolle: nur die
+        # Organisation selbst. Gewoehnliche Mitglieder darf auch der Admin der uebergeordneten aendern.
+        if mitglied.admin or ("admin" in gesetzt and ein.admin is not None and ein.admin != mitglied.admin):
             darf_admin_vergeben(request, org)
         bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
         verliert_admin = "admin" in gesetzt and ein.admin is False and mitglied.admin
