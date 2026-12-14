@@ -8,23 +8,33 @@ from __future__ import annotations
 import pytest
 
 from spaces.zugang import schluessel
+from spaces.zugang.speicher import Org
 from spaces.zugang.tests.hilfen import Welt
 
 
+class UeberWelt(Welt):
+    """Welt plus uebergeordnete Organisation `plattform` und die Marken `markeb` und `markec`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        s = self.speicher
+        self.plattform: Org = s.organisation_anlegen("plattform", "Plattform", "ueber")
+        s.regel_setzen(self.plattform.id, "organization", self.plattform.id, None,
+                       ["ideas", "marketing", "sales"], "")
+        s.mitglied_anlegen(self.plattform.id, self.ben, "ben@example.invalid", True, True)
+        self.markeb: Org = s.organisation_anlegen("markeb", "Marke B")
+        s.regel_setzen(self.markeb.id, "organization", self.markeb.id, None, ["ideas", "sales"], "")
+        markec = s.organisation_anlegen("markec", "Marke C")
+        s.regel_setzen(markec.id, "organization", markec.id, None, ["ideas"], "")
+        s.ueber_mitarbeit_setzen(markec.id, False)
+        neu = s.organisation("markec")
+        assert neu is not None
+        self.markec: Org = neu
+
+
 @pytest.fixture()
-def w() -> Welt:
-    w = Welt()
-    s = w.speicher
-    w.plattform = s.organisation_anlegen("plattform", "Plattform", "ueber")
-    s.regel_setzen(w.plattform.id, "organization", w.plattform.id, None, ["ideas", "marketing", "sales"], "")
-    s.mitglied_anlegen(w.plattform.id, w.ben, "ben@example.invalid", True, True)
-    w.markeb = s.organisation_anlegen("markeb", "Marke B")
-    s.regel_setzen(w.markeb.id, "organization", w.markeb.id, None, ["ideas", "sales"], "")
-    markec = s.organisation_anlegen("markec", "Marke C")
-    s.regel_setzen(markec.id, "organization", markec.id, None, ["ideas"], "")
-    s.ueber_mitarbeit_setzen(markec.id, False)
-    w.markec = s.organisation("markec")
-    return w
+def w() -> UeberWelt:
+    return UeberWelt()
 
 
 def frage(w: Welt, kopf: dict, org: str):
@@ -76,6 +86,35 @@ def test_schluessel_der_ueber_gilt_fuer_marke(w):
     antwort = frage(w, w.mit(klartext), "markeb")
     assert antwort.status_code == 200
     koerper = antwort.json()
+    assert koerper["subject"] == {"kind": "key", "id": sid, "via": "ueber"}
+    assert koerper["access"] == {"blocked": None, "spaces": ["ideas", "sales"]}
+
+
+def test_persoenlicher_schluessel_der_ueber_folgt_direkter_sperre(w):
+    # ben ist direkt in markeb gesperrt: sein Schluessel der uebergeordneten umgeht das nicht.
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ben, "ben@example.invalid", False, True)
+    w.speicher.regel_setzen(w.markeb.id, "member", w.ben, True, None, "gesperrt")
+    klartext, sid = schluessel_fuer(w, w.plattform, konto=w.ben)
+    antwort = frage(w, w.mit(klartext), "markeb")
+    assert antwort.status_code == 200
+    koerper = antwort.json()
+    assert koerper["subject"] == {"kind": "key", "id": sid, "via": "mitglied"}
+    assert koerper["access"] == {"blocked": {"reason": "blocked", "level": "member", "message": "gesperrt"},
+                                 "spaces": []}
+
+
+def test_persoenlicher_schluessel_der_ueber_folgt_direkten_bereichen(w):
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ben, "ben@example.invalid", False, True)
+    w.speicher.regel_setzen(w.markeb.id, "member", w.ben, None, ["ideas"], "")
+    klartext, sid = schluessel_fuer(w, w.plattform, konto=w.ben)
+    koerper = frage(w, w.mit(klartext), "markeb").json()
+    assert koerper["subject"] == {"kind": "key", "id": sid, "via": "mitglied"}
+    assert koerper["access"] == {"blocked": None, "spaces": ["ideas"]}
+
+
+def test_persoenlicher_schluessel_der_ueber_ohne_direkte_mitgliedschaft(w):
+    klartext, sid = schluessel_fuer(w, w.plattform, konto=w.ben)
+    koerper = frage(w, w.mit(klartext), "markeb").json()
     assert koerper["subject"] == {"kind": "key", "id": sid, "via": "ueber"}
     assert koerper["access"] == {"blocked": None, "spaces": ["ideas", "sales"]}
 

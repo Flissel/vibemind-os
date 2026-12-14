@@ -60,7 +60,8 @@ def test_liste_zeigt_gesetzt_und_wirksam(w):
     w.speicher.regel_setzen(w.acme.id, "member", w.ben, None, ["sales", "ideas"], "")
     koerper = w.client.get(M, headers=w.als(w.ada)).json()
     assert koerper["organization"]["bereiche"] == ["ideas", "marketing", "sales"]
-    assert koerper["organization"]["art"] == "marke" and koerper["organization"]["ueber_mitarbeit"] is True
+    assert koerper["organization"]["art"] == "marke"
+    assert koerper["organization"]["ueber_mitarbeit"] is True
     nach_mail = {m["mail"]: m for m in koerper["mitglieder"]}
     assert nach_mail["ben@example.invalid"] == {
         "konto": w.ben, "mail": "ben@example.invalid", "admin": False, "aktiviert": True, "gesperrt": False,

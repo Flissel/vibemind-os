@@ -355,8 +355,13 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
                 zugang = wirksam(kette_von(speicher, org.id, wer.konto_kennung, wer.id))
                 subjekt = {"kind": "key", "id": wer.id, "via": "mitglied"}
             elif ueber is not None and wer.org_id == ueber.id:
-                zugang = zugang_ueber(org, ueber, wer.konto_kennung, wer.id)
-                subjekt = {"kind": "key", "id": wer.id, "via": "ueber"}
+                if wer.konto_kennung is not None and speicher.mitglied(org.id, wer.konto_kennung) is not None:
+                    # Der Schluessel folgt seinem Mitglied: Ist es direkt in der Marke, gilt nur das, auch gesperrt.
+                    zugang = wirksam(kette_von(speicher, org.id, wer.konto_kennung, None))
+                    subjekt = {"kind": "key", "id": wer.id, "via": "mitglied"}
+                else:
+                    zugang = zugang_ueber(org, ueber, wer.konto_kennung, wer.id)
+                    subjekt = {"kind": "key", "id": wer.id, "via": "ueber"}
             else:
                 raise _fehler(403, KEIN_ZUGANG)
         else:
