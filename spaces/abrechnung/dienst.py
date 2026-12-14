@@ -89,6 +89,7 @@ from spaces.abrechnung.speicher import (
     Verboten,
     ZeilenEingabe,
 )
+from spaces.zugang.einlass import KOPF_ORGANISATION
 
 GUELTIG_TAGE_VORGABE = 30
 VERLAUF_HOECHSTENS = 100
@@ -613,8 +614,15 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @app.middleware("http")
     async def koepfe(request: Request, call_next):
+        """Sicherheitskoepfe fuer jede Antwort. Die App speichert Antworten nach der Adresse und setzt den
+        Kopf der Marke erst danach: `no-store` (wenn die Antwort nichts Eigenes sagt) und `Vary` mit dem
+        Kopf der Marke halten die Antwort einer Marke von jeder anderen fern."""
         antwort = await call_next(request)
         antwort.headers["X-Content-Type-Options"] = "nosniff"
+        antwort.headers.setdefault("Cache-Control", "no-store")
+        vary = [t.strip() for t in antwort.headers.get("Vary", "").split(",") if t.strip()]
+        if KOPF_ORGANISATION.lower() not in (t.lower() for t in vary):
+            antwort.headers["Vary"] = ", ".join([*vary, KOPF_ORGANISATION])
         return antwort
 
     # --- Fehlerbilder: die eine Stelle, an der Ausnahmen zu Antworten werden ------------------

@@ -273,14 +273,15 @@ def test_speicher_probe_main_gegen_die_datenbank(datenbank, tmp_path, capsys):  
     env = {"ABRECHNUNG_DSN_FILE": str(tmp_path / "dsn"), "VIBEMIND_ZUGANG_ORGANISATION": ORG}
     assert speicher_probe.main(env) == 3
     zeilen = capsys.readouterr().out.splitlines()
-    assert [z.split()[0] for z in zeilen] == ["ok"] * 15 + ["OFFEN"] * 3 + ["ok"] * 5
-    assert zeilen[8:10] == ["ok isolation read committed", f"ok {SCHEMA_002}"]
-    assert zeilen[10:15] == [f"ok {SCHEMA_003}", *(f"ok {n}" for n in RECHTE_003)]
+    assert [z.split()[0] for z in zeilen] == ["ok"] * 16 + ["OFFEN"] * 3 + ["ok"] * 5
+    assert zeilen[8] == "ok organisationen lesen"
+    assert zeilen[9:11] == ["ok isolation read committed", f"ok {SCHEMA_002}"]
+    assert zeilen[11:16] == [f"ok {SCHEMA_003}", *(f"ok {n}" for n in RECHTE_003)]
     with pool_fuer(datenbank[1]) as pool:
         befuellen(PgSpeicher(pool))
     assert speicher_probe.main(env) == 0
     ausgabe = capsys.readouterr()
-    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 27
+    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 28
     assert "abrechnung_dienst" not in ausgabe.out + ausgabe.err and "127.0.0.1" not in ausgabe.out + ausgabe.err
 
 
@@ -291,7 +292,7 @@ def test_speicher_probe_ohne_vertrag_ist_nur_der_vertrag_offen(datenbank, dienst
     ergebnis = speicher_probe.probe(dienst_pool, ORG)
     assert [n for n, ok in ergebnis if not ok] == [
         f"{speicher_probe.NICHT_PRUEFBAR}vertrag aendern und loeschen (noch kein Eintrag)"]
-    assert ("vertrag leeren gesperrt", True) in ergebnis and len(ergebnis) == 25
+    assert ("vertrag leeren gesperrt", True) in ergebnis and len(ergebnis) == 26
     assert speicher_probe.ausgeben(ergebnis, io.StringIO()) == 3
 
 
@@ -334,6 +335,8 @@ def test_speicher_probe_auf_001_ohne_002_meldet_das_schema(vorlage):  # noqa: F8
             namen = dict(ergebnis)
             assert namen[SCHEMA_002] is False
             assert namen["isolation read committed"] is True and namen["fassungen lesen"] is True
+            # ohne die Tabelle vertrag scheitern die Leser, die sie brauchen, mit der Art ihres Fehlers
+            assert namen["vertraege lesen: Gestoert"] is False and namen["organisationen lesen: Gestoert"] is False
             assert [n for n in namen if "gesperrt" in n] == LEEREN_001 and all(namen[n] for n in LEEREN_001)
             assert not any("vertrag" in n for n in namen
                            if "gesperrt" in n or n.startswith(speicher_probe.NICHT_PRUEFBAR))

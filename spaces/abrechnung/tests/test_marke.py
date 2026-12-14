@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.routing import APIRoute
+from fastapi import Response
 from fastapi.testclient import TestClient
 
 from spaces.abrechnung import zutritt
@@ -478,3 +479,39 @@ def test_quellen_ohne_heim_marke_lassen_sich_nicht_bauen():
         with pytest.raises(ValueError, match="heim"):
             app_bauen(SpeicherImGedaechtnis(), wer, AU, **angaben)          # type: ignore[arg-type]
     assert app_bauen(SpeicherImGedaechtnis(), wer, AU) is not None          # ohne Quellen braucht es keine
+
+
+# --- Kein Zwischenspeicher ueber Marken hinweg ----------------------------------------------------
+
+def _vary(r) -> list[str]:
+    return [t.strip().lower() for t in r.headers.get("vary", "").split(",") if t.strip()]
+
+
+def test_antworten_sind_nie_zwischengespeichert_und_variieren_mit_der_marke():
+    """Die App speichert Antworten nach der Adresse; den Kopf der Marke setzt sie erst danach. Darum sagt
+    jede Antwort `no-store` und `Vary: X-VibeMind-Organisation`, damit nie die Antwort einer Marke fuer
+    die andere gilt. Auch Fehler (401, 404); ein eigenes Cache-Control bleibt, wie es ist."""
+    w = welt()
+    einrichten(w.s, ORG)
+    einrichten(w.s, MARKE)
+    antworten = [als(w, ORG).get("/v1/angebote"), als(w, MARKE).get("/v1/angebote"),
+                 client(w, MITGLIED, "fremd").get("/v1/angebote"), als(w, MARKE).get("/v1/ich"),
+                 als(w, ORG).get("/v1/angebote/gibt-es-nicht"), TestClient(w.app).get("/gesund")]
+    assert [r.status_code for r in antworten] == [200, 200, 401, 200, 404, 200]
+    for r in antworten:
+        assert r.headers["cache-control"] == "no-store", r.url
+        assert _vary(r).count(KOPF_ORGANISATION.lower()) == 1, r.url
+        assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_vary_wird_ergaenzt_nicht_ersetzt():
+    """Setzt eine Antwort selbst `Vary` oder `Cache-Control`, haengt die Abrechnung nur an bzw. laesst es."""
+    w = welt()
+
+    @w.app.get("/test-vary")
+    def _mit_vary() -> Response:
+        return Response("x", headers={"Vary": "Accept-Encoding", "Cache-Control": "private, max-age=5"})
+
+    r = TestClient(w.app).get("/test-vary")
+    assert _vary(r) == ["accept-encoding", KOPF_ORGANISATION.lower()]
+    assert r.headers["cache-control"] == "private, max-age=5"
