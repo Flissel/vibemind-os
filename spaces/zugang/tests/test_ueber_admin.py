@@ -194,3 +194,62 @@ def test_speicher_anlegen_als_admin_entwertet_alte_einladungen():
     s.einladung_anlegen(a.id, konto, "1" * 64, 9e12, 0)
     s.mitglied_anlegen(b.id, konto, "x@example.invalid", True, True)
     assert not _offen(s, "1" * 64)
+
+
+# --- Schluessel, die an einen Admin der Marke gebunden sind ------------------------------------
+
+S = "/v1/verwaltung/markeb/schluessel"
+
+
+def _schluessel(w: UeberWelt, kopf: dict, konto=None):
+    return w.client.post(S, json={"name": "dienst", "konto": konto}, headers=kopf)
+
+
+def test_admin_der_ueber_legt_keinen_schluessel_fuer_einen_admin_an(w):
+    antwort = _schluessel(w, w.als(w.ben), w.cas)
+    assert antwort.status_code == 403 and "klartext" not in antwort.text
+    assert w.speicher.schluessel_liste(w.markeb.id) == []
+
+
+def test_admin_der_ueber_legt_freie_und_mitglieds_schluessel_an(w):
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ada, "ada@example.invalid", False, True)
+    assert _schluessel(w, w.als(w.ben)).status_code == 201
+    assert _schluessel(w, w.als(w.ben), w.ada).status_code == 201
+
+
+@pytest.mark.parametrize("koerper", [{"gesperrt": True}, {"bereiche": ["ideas"]}, {"meldung": "x"}])
+def test_admin_der_ueber_aendert_keinen_schluessel_eines_admins(w, koerper):
+    sid = _schluessel(w, w.als(w.cas), w.cas).json()["schluessel"]["id"]
+    vorher = w.speicher.regel(w.markeb.id, "key", sid)
+    assert w.client.patch(f"{S}/{sid}", json=koerper, headers=w.als(w.ben)).status_code == 403
+    assert w.speicher.regel(w.markeb.id, "key", sid) == vorher
+
+
+def test_admin_der_ueber_widerruft_keinen_schluessel_eines_admins(w):
+    sid = _schluessel(w, w.als(w.cas), w.cas).json()["schluessel"]["id"]
+    assert w.client.delete(f"{S}/{sid}", headers=w.als(w.ben)).status_code == 403
+    assert w.speicher.schluessel_nach_id(w.markeb.id, sid) is not None
+
+
+def test_admin_der_ueber_sperrt_und_widerruft_freie_und_mitglieds_schluessel(w):
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ada, "ada@example.invalid", False, True)
+    kopf = w.als(w.ben)
+    for konto in (None, w.ada):
+        sid = _schluessel(w, kopf, konto).json()["schluessel"]["id"]
+        assert w.client.patch(f"{S}/{sid}", json={"gesperrt": True}, headers=kopf).status_code == 200
+        assert w.client.delete(f"{S}/{sid}", headers=kopf).status_code == 204
+
+
+@pytest.mark.parametrize("wer", ["cas", "opa"])
+def test_marke_und_betreiber_verwalten_schluessel_ihrer_admins(w, wer):
+    kopf = w.als(getattr(w, wer))
+    sid = _schluessel(w, kopf, w.cas).json()["schluessel"]["id"]
+    assert w.client.patch(f"{S}/{sid}", json={"gesperrt": True}, headers=kopf).status_code == 200
+    assert w.client.delete(f"{S}/{sid}", headers=kopf).status_code == 204
+
+
+def test_schluessel_eines_spaeter_ernannten_mitglieds_ist_geschuetzt(w):
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ada, "ada@example.invalid", False, True)
+    sid = _schluessel(w, w.als(w.ben), w.ada).json()["schluessel"]["id"]
+    w.speicher.mitglied_admin_setzen(w.markeb.id, w.ada, True)
+    assert w.client.delete(f"{S}/{sid}", headers=w.als(w.ben)).status_code == 403

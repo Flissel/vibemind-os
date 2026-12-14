@@ -650,6 +650,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         if ein.konto is not None:
             if not _KENNUNG.fullmatch(ein.konto) or speicher.mitglied(o.id, ein.konto) is None:
                 raise _fehler(422, "Dieses Mitglied gibt es nicht")
+            schluessel_eines_admins_pruefen(request, o, ein.konto)
         bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
         name = name_von(ein.name)
         klartext, hash_wert = schluessel_form.erzeugen(vorsatz)
@@ -658,6 +659,16 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
             speicher.regel_setzen(o.id, "key", neu.id, None, sorted(set(ein.bereiche)), "")
         log.info("Schluessel angelegt: org=%s id=%s durch=%s", o.kurzname, neu.id, wer.kennung)
         return {"schluessel": schluessel_bild(o, neu), "klartext": klartext}
+
+    def schluessel_eines_admins_pruefen(request: Request, o: Org, konto_kennung: str | None) -> None:
+        """Ein Schluessel, der an einen Admin gebunden ist (oder wuerde), gehoert zur Organisation selbst.
+
+        Anlegen (der Klartext wuerde ausgegeben), Sperren, Bereiche und Widerrufen dann nur ueber
+        darf_admin_vergeben. Freie Schluessel und die gewoehnlicher Mitglieder verwaltet jeder Verwalter.
+        """
+        mitglied = speicher.mitglied(o.id, konto_kennung) if konto_kennung is not None else None
+        if mitglied is not None and mitglied.admin:
+            darf_admin_vergeben(request, o.kurzname)
 
     def schluessel_oder_404(o: Org, schluessel_id: str) -> Schluessel:
         gefunden = speicher.schluessel_nach_id(o.id, schluessel_id) if _KENNUNG.fullmatch(schluessel_id) else None
@@ -669,6 +680,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     def schluessel_aendern(request: Request, org: str, schluessel_id: str, ein: SchluesselAendern) -> dict:
         wer, o = verwalter(request, org)
         gefunden = schluessel_oder_404(o, schluessel_id)
+        schluessel_eines_admins_pruefen(request, o, gefunden.konto_kennung)
         bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
         regel_aendern(o, "key", gefunden.id, ein)
         log.info("Schluessel geaendert: org=%s id=%s durch=%s", o.kurzname, gefunden.id, wer.kennung)
@@ -678,6 +690,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     def schluessel_widerrufen(request: Request, org: str, schluessel_id: str) -> Response:
         wer, o = verwalter(request, org)
         gefunden = schluessel_oder_404(o, schluessel_id)
+        schluessel_eines_admins_pruefen(request, o, gefunden.konto_kennung)
         speicher.schluessel_widerrufen(o.id, gefunden.id)
         log.info("Schluessel widerrufen: org=%s id=%s durch=%s", o.kurzname, gefunden.id, wer.kennung)
         return Response(status_code=204)
