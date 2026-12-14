@@ -171,7 +171,7 @@ Dienst den Start ab und nennt den Namen der Einstellung.
    `show default_transaction_isolation` ab, prüft, ob 002 und 003 eingespielt sind, fragt die Rechte der Rolle an
    den Spalten des Vertrags ab und versucht in einer Transaktion, die immer zurückgerollt wird, Verlauf, Fassung und
    Vertrag zu ändern (am Vertrag den Namen und den Kunden) und zu löschen und `paket`, `paket_zeile`,
-   `fassung_verworfen`, `paket_ausgeblendet` und `vertrag` zu leeren. Sie schreibt nichts. Erwartung jetzt: zwanzig
+   `fassung_verworfen`, `paket_ausgeblendet` und `vertrag` zu leeren. Sie schreibt nichts. Erwartung jetzt: einundzwanzig
    Zeilen mit `ok`, drei Zeilen mit `OFFEN` (noch kein Verlauf, keine Fassung und kein Vertrag, also nichts, woran
    sich Ändern und Löschen prüfen ließen) und `Rückgabe 3`. Eine der Zeilen mit `ok` ist `ok schema_002 eingespielt`;
    steht dort `FEHLER schema_002 eingespielt`, fehlt Schritt 3 von Stufe 2. Ebenso `ok schema_003 eingespielt`;
@@ -228,7 +228,7 @@ Preis in einer schon geltenden wird nur durch eine neue Fassung mit einem späte
    und lässt die Fassung, wie sie ist.
 3. **Eigenes Ja des Betreibers:** die Probe des Speichers wiederholen, jetzt mit Verlauf und Fassung, im laufenden
    Container: `docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
-   Erwartung: vierundzwanzig Zeilen mit `ok`, darunter `isolation read committed`, `schema_002 eingespielt`,
+   Erwartung: fünfundzwanzig Zeilen mit `ok`, darunter `isolation read committed`, `schema_002 eingespielt`,
    `schema_003 eingespielt`,
    `verlauf aendern gesperrt`, `verlauf loeschen gesperrt`, `fassung aendern gesperrt`, `fassung loeschen gesperrt`,
    `fassung_verworfen leeren gesperrt`, `paket_ausgeblendet leeren gesperrt`, `paket leeren gesperrt`,
@@ -359,8 +359,8 @@ Projekt, mit je einem Telegram aus pm-claw. Sales kommt erst mit „Migration 00
    `docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`. Erwartung: nur
    Zeilen mit `ok`, darunter `ok schema_002 eingespielt`, `ok schema_003 eingespielt`, `ok vertraege lesen` und
    `ok vertrag leeren gesperrt`, außer `OFFEN nicht pruefbar: vertrag aendern und loeschen (noch kein Eintrag)`,
-   solange es keinen Vertrag gibt. Nach Stufe 4 und ohne Vertrag sind das vierundzwanzig Zeilen mit `ok`, diese eine
-   Zeile mit `OFFEN` und `Rückgabe 3`; sobald es einen Vertrag gibt, siebenundzwanzig Zeilen mit `ok` und
+   solange es keinen Vertrag gibt. Nach Stufe 4 und ohne Vertrag sind das fünfundzwanzig Zeilen mit `ok`, diese eine
+   Zeile mit `OFFEN` und `Rückgabe 3`; sobald es einen Vertrag gibt, achtundzwanzig Zeilen mit `ok` und
    `Rückgabe 0`. Steht dort irgendein `FEHLER`: anhalten und klären. `FEHLER schema_002 eingespielt` heißt, Schritt 4
    hat 002 nicht eingespielt, `FEHLER schema_003 eingespielt`, er hat 003 nicht eingespielt. Führt das Klären nicht
    weiter und ist 003 eingespielt, zuerst unter „Rückweg der Migration 003 und der Sales-Anbindung“ die beiden
@@ -575,8 +575,8 @@ Platzhalter dieses Abschnitts:
    `ok recht weitergabe_abgelehnt_am schreiben`, `ok recht weitergabe_abgelehnt_grund schreiben`,
    `ok kein recht kunde_id schreiben` und, sobald es einen Vertrag gibt, `ok vertrag kunde aendern gesperrt`; außer
    `OFFEN nicht pruefbar: vertrag aendern und loeschen (noch kein Eintrag)`, solange es keinen Vertrag gibt. Ohne
-   Vertrag sind das vierundzwanzig Zeilen mit `ok`, diese eine Zeile mit `OFFEN` und `Rückgabe 3`; mit Vertrag
-   siebenundzwanzig Zeilen mit `ok` und `Rückgabe 0`. Steht dort irgendein `FEHLER`: anhalten und klären.
+   Vertrag sind das fünfundzwanzig Zeilen mit `ok`, diese eine Zeile mit `OFFEN` und `Rückgabe 3`; mit Vertrag
+   achtundzwanzig Zeilen mit `ok` und `Rückgabe 0`. Steht dort irgendein `FEHLER`: anhalten und klären.
    `FEHLER schema_003 eingespielt` heißt, Schritt 5 hat 003 nicht eingespielt. Führt das Klären nicht weiter, gilt
    „Rückweg der Migration 003 und der Sales-Anbindung“ ab dem Punkt, der den Dienst anhält.
 8. **Eigenes Ja des Betreibers:** den Programm-Schlüssel für Sales anlegen. Den legt der Betreiber selbst an und gibt

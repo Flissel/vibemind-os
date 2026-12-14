@@ -19,12 +19,15 @@ from fastapi.testclient import TestClient
 
 from spaces.abrechnung import zutritt
 from spaces.abrechnung.auftraege import nachholen_alle
-from spaces.abrechnung.dienst import app_bauen
+from spaces.abrechnung.dienst import WEITERGABE_NICHT_EINGERICHTET, app_bauen
 from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import Angebot, PaketZeile, Position, Urheber, Vertrag
+from spaces.abrechnung.quellen import KONTAKT_FEHLT, PROJEKT_FEHLT
 from spaces.abrechnung.speicher import Speicher, SpeicherImGedaechtnis, ZeilenEingabe
 from spaces.abrechnung.tests.hilfen import Holen, auskunft, einlass_fuer
+from spaces.abrechnung.tests.pm_attrappe import PmAttrappe
 from spaces.abrechnung.tests.test_auftraege import AuftraegeAttrappe
+from spaces.abrechnung.tests.test_quellen_wege import KONTAKT, SLUG, pm_antworten, quellen_attrappen, sales_attrappe
 from spaces.zugang.einlass import KOPF_ORGANISATION
 
 ORG = "vibemind"            # die eingestellte Organisation, die Heim-Marke ohne Kopf
@@ -54,12 +57,27 @@ def holen_beide() -> Holen:
     })
 
 
+class _Auftraege(AuftraegeAttrappe):
+    """Wie die Attrappe aus test_auftraege, merkt sich dazu jede Frage nach der Steuernummer (K4)."""
+
+    def __init__(self) -> None:
+        super().__init__(steuer="12/345/67890")
+        self.k4: list[str] = []
+
+    def steuernummer(self, slug: str) -> str:
+        self.k4.append(slug)
+        return super().steuernummer(slug)
+
+
 def welt(stufe: str = "melden", holen: Holen | None = None, ueber: str = UEBER) -> SimpleNamespace:
-    """Ein Speicher im Gedaechtnis und die App darueber, mit dem echten Zutritt und einem Einlass ohne Netz."""
+    """Ein Speicher im Gedaechtnis und die App darueber, mit dem echten Zutritt und einem Einlass ohne Netz.
+    pm-claw, Sales und Auftraege sind Attrappen, die jeden Aufruf mitschreiben; Heim-Marke ist vibemind."""
     holen = holen if holen is not None else holen_beide()
     speicher = SpeicherImGedaechtnis()
     wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen, ueber), ORG, SCHLUESSEL, KEY)
-    return SimpleNamespace(s=speicher, holen=holen, app=app_bauen(speicher, wer, AU, uhr=lambda: T))
+    pm, sales, att = PmAttrappe(antworten=pm_antworten()), sales_attrappe(), _Auftraege()
+    app = app_bauen(speicher, wer, AU, uhr=lambda: T, quellen=quellen_attrappen(pm, sales), auftraege=att, heim=ORG)
+    return SimpleNamespace(s=speicher, holen=holen, app=app, pm=pm, sales=sales, att=att)
 
 
 def client(w: SimpleNamespace, wert: str, kopf: str | None = None) -> TestClient:
@@ -175,11 +193,16 @@ FREMDE_WEGE = [
     ("/v1/sales/angebote/{angebot_id}/druck", "GET", "/v1/sales/angebote/{gesendet}/druck?kontakt_ref=lead-1",
      None, PROGRAMM),
 ]
-# Wege mit einem Platzhalter, der keinen Datensatz der Abrechnung nennt: pm-claw und Sales lesen sie
-# (noch ohne Marke), und die Angebote zum Sales-Kontakt sind eine Liste, die test_listen_der_anderen_marke_
-# sind_leer prueft.
-OHNE_DATENSATZ = {"/v1/quellen/projekte/{slug}", "/v1/quellen/kontakte/{kontakt_ref}",
-                  "/v1/quellen/kontakte/{kontakt_ref}/mails", "/v1/sales/kontakte/{kontakt_ref}/angebote"}
+# Die Quellen-Wege lesen pm-claw und Sales, die bis Welle 1c nur der Heim-Marke gehoeren: Fuer jede andere Marke
+# sind sie 404, ohne dass die Quelle gefragt wird (test_quellen_nur_fuer_die_heim_marke).
+QUELLEN_WEGE = [
+    ("/v1/quellen/projekte/{slug}", f"/v1/quellen/projekte/{SLUG}", PROJEKT_FEHLT),
+    ("/v1/quellen/kontakte/{kontakt_ref}", f"/v1/quellen/kontakte/{KONTAKT}", KONTAKT_FEHLT),
+    ("/v1/quellen/kontakte/{kontakt_ref}/mails", f"/v1/quellen/kontakte/{KONTAKT}/mails", KONTAKT_FEHLT),
+]
+# Die Angebote zum Sales-Kontakt sind eine Liste ohne Kennung eines Datensatzes; test_listen_der_anderen_marke_
+# sind_leer prueft sie.
+OHNE_DATENSATZ = {"/v1/sales/kontakte/{kontakt_ref}/angebote"}
 
 
 def _fuellen(wert: object, ids: dict[str, str]) -> object:
@@ -198,7 +221,7 @@ def test_jeder_weg_mit_kennung_steht_in_der_tabelle():
     w = welt()
     mit_kennung = {(m, r.path) for r in w.app.routes if isinstance(r, APIRoute) and r.path.startswith("/v1")
                    for m in r.methods if "{" in r.path or m in ("POST", "PUT")}
-    in_tabelle = {(methode, weg) for weg, methode, *_ in FREMDE_WEGE}
+    in_tabelle = {(methode, weg) for weg, methode, *_ in FREMDE_WEGE} | {("GET", weg) for weg, *_ in QUELLEN_WEGE}
     # Ohne Kennung im Rumpf: Pakete und Kunden anlegen ziehen nichts aus einer anderen Marke heran.
     ohne_fremde_kennung = {("POST", "/v1/pakete"), ("POST", "/v1/kunden")}
     rest = {(m, p) for m, p in mit_kennung - in_tabelle - ohne_fremde_kennung if p not in OHNE_DATENSATZ}
@@ -230,6 +253,59 @@ def test_listen_der_anderen_marke_sind_leer(eigen, fremd):
     assert f.get("/v1/preisliste").json() == {"fassung": None, "kommende": [], "verworfene": [], "pakete": []}
     assert als(w, fremd, PROGRAMM).get("/v1/sales/kontakte/lead-1/angebote").json() == {"angebote": []}
     assert len(als(w, eigen, PROGRAMM).get("/v1/sales/kontakte/lead-1/angebote").json()["angebote"]) == 3
+
+
+# --- pm-claw und Sales nur fuer die Heim-Marke (bis Welle 1c) ------------------------------------
+
+@pytest.mark.parametrize("weg, adresse, text", QUELLEN_WEGE, ids=[w for w, *_ in QUELLEN_WEGE])
+def test_quellen_nur_fuer_die_heim_marke(weg, adresse, text):
+    """Eine andere Marke bekommt 404 mit dem Satz eines unbekannten Projekts oder Kontakts; weder pm-claw noch
+    Sales wird gefragt. Die Heim-Marke liest wie bisher."""
+    w = welt()
+    r = als(w, MARKE).get(adresse)
+    assert (r.status_code, r.json()) == (404, {"fehler": text})
+    assert (w.pm.anfragen, w.pm.aufrufe, w.sales.aufrufe) == ([], [], [])
+    assert als(w, ORG).get(adresse).status_code == 200
+    assert w.pm.aufrufe or w.sales.aufrufe
+
+
+def _projekt_angebot(s: Speicher, org: str) -> Angebot:
+    """Ein angenommenes Angebot an das Projekt SLUG zum Sales-Kontakt KONTAKT, noch ohne Vertrag."""
+    s.fassung_anlegen(org, date(2026, 1, 1), [BERATUNG], M, T)
+    a = s.angebot_speichern(org, None, None, None, [ZeilenEingabe("beratung", 200)], 30, M, T,
+                            projekt_ref=SLUG, kontakt_ref=KONTAKT)
+    a = s.angebot_senden(org, a.id, a.version, None, M, T, empfaenger_name="Probe GmbH")
+    return s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
+
+
+@pytest.mark.parametrize("org, steuer, k4", [(ORG, "12/345/67890", [SLUG]), (MARKE, "", [])])
+def test_k4_vorschlag_nur_fuer_die_heim_marke(org, steuer, k4):
+    w = welt()
+    _projekt_angebot(w.s, org)
+    [eintrag] = als(w, org, PROGRAMM).get(f"/v1/sales/kontakte/{KONTAKT}/angebote").json()["angebote"]
+    assert eintrag["unterschreibbar"] and eintrag["vorschlag"]["steuernummer"] == steuer
+    assert w.att.k4 == k4
+
+
+def test_weitergabe_nur_fuer_die_heim_marke():
+    """Fuer eine andere Marke gilt Auftraege als nicht eingerichtet: Der Vertrag aus Sales bleibt offen, der
+    Knopf sagt 503 „nicht eingerichtet“, und pm-claw bekommt nichts. Die Heim-Marke meldet wie bisher."""
+    w = welt()
+    for org in (ORG, MARKE):
+        _projekt_angebot(w.s, org)
+    vertraege = {}
+    for org in (MARKE, ORG):
+        a = w.s.angebote(org)[0]
+        r = als(w, org, PROGRAMM).post(f"/v1/sales/angebote/{a.id}/vertrag", json={"kontakt_ref": KONTAKT,
+                                                                                   "wer": "Probe Mensch"})
+        assert r.status_code == 200
+        vertraege[org] = r.json()
+    assert (vertraege[MARKE]["weitergabe"], vertraege[ORG]["weitergabe"]) == ("offen", "erledigt")
+    assert w.att.meldungen == [(SLUG, w.s.angebote(ORG)[0].nummer)]
+    knopf = als(w, MARKE).post(f"/v1/weitergabe/{vertraege[MARKE]['vertrag']['id']}", json={})
+    assert (knopf.status_code, knopf.json()) == (503, {"fehler": WEITERGABE_NICHT_EINGERICHTET})
+    assert len(w.att.meldungen) == 1
+    assert [v.weitergegeben_am for v in w.s.vertraege(MARKE)] == [None]
 
 
 # --- Eine Marke ohne Erlaubnis: 403, nie die Daten der eingestellten ------------------------------
@@ -350,6 +426,8 @@ class _Anschluss(AuftraegeAttrappe):
 
 
 def test_nachholer_bearbeitet_jede_organisation_fuer_sich():
+    """Jede Organisation wird genau einmal und nur mit ihren eigenen Vertraegen bearbeitet. pm-claw gehoert bis
+    Welle 1c nur der Heim-Marke: Nur deren Vertrag wird gemeldet, der von markeb bleibt offen."""
     s = SpeicherImGedaechtnis()
     vertraege = {org: _projekt_vertrag(s, org, f"projekt-{org}") for org in (ORG, MARKE)}
     s.kunde_anlegen("nurkunde", "Ohne Angebot KG", "", "", "", M, T)          # ohne Angebot: nichts zu tun
@@ -357,35 +435,46 @@ def test_nachholer_bearbeitet_jede_organisation_fuer_sich():
     anschluss = _Anschluss(spion)
     jetzt = T + timedelta(minutes=5)
 
-    assert nachholen_alle(spion, anschluss, jetzt) == {MARKE: (1, 0), ORG: (1, 0)}   # type: ignore[arg-type]
+    assert nachholen_alle(spion, anschluss, jetzt, ORG) == {MARKE: (0, 1), ORG: (1, 0)}   # type: ignore[arg-type]
 
-    # Jede Organisation genau einmal, und ihr Lauf meldet nur ihr eigenes Angebot.
     assert sorted(spion.gelesen) == sorted([("angebote", MARKE), ("vertraege", MARKE),
                                             ("angebote", ORG), ("vertraege", ORG)])
-    assert sorted(anschluss.je_lauf) == sorted([(org, f"projekt-{org}", a.nummer) for org, (a, _) in vertraege.items()])
-    assert sorted(spion.geschrieben) == sorted([(org, v.id) for org, (_, v) in vertraege.items()])
-    for org, (_, v) in vertraege.items():
-        assert [x.weitergegeben_am for x in s.vertraege(org)] == [jetzt]
-    # Ein zweiter Lauf hat nichts mehr zu melden.
-    assert nachholen_alle(spion, anschluss, jetzt) == {MARKE: (0, 0), ORG: (0, 0)}   # type: ignore[arg-type]
-    assert len(anschluss.meldungen) == 2
+    a_heim, v_heim = vertraege[ORG]
+    assert anschluss.je_lauf == [(ORG, f"projekt-{ORG}", a_heim.nummer)]
+    assert spion.geschrieben == [(ORG, v_heim.id)]
+    assert ([x.weitergegeben_am for x in s.vertraege(ORG)], [x.weitergegeben_am for x in s.vertraege(MARKE)]) == \
+        ([jetzt], [None])
+    # Ein zweiter Lauf meldet nichts mehr; markeb bleibt offen und wird nie gemeldet.
+    assert nachholen_alle(spion, anschluss, jetzt, ORG) == {MARKE: (0, 1), ORG: (0, 0)}   # type: ignore[arg-type]
+    assert len(anschluss.meldungen) == 1
 
 
 def test_nachholer_eine_organisation_haelt_die_anderen_nicht_auf(caplog):
     s = SpeicherImGedaechtnis()
-    _, v = _projekt_vertrag(s, MARKE, "projekt-markeb")
-    _projekt_vertrag(s, ORG, "projekt-vibemind")
+    _projekt_vertrag(s, MARKE, "projekt-markeb")
+    a, _ = _projekt_vertrag(s, ORG, "projekt-vibemind")
 
     class Kaputt(_Spion):
         def angebote(self, org: str) -> list[Angebot]:
-            if org == ORG:
+            if org == MARKE:
                 raise RuntimeError("Geheimtext")
             return super().angebote(org)
 
     caplog.set_level(logging.DEBUG)
     spion = Kaputt(s)
-    assert nachholen_alle(spion, _Anschluss(spion), T) == {MARKE: (1, 0)}        # type: ignore[arg-type]
-    assert s.vertraege(MARKE)[0].weitergegeben_am == T and s.vertraege(ORG)[0].weitergegeben_am is None
+    anschluss = _Anschluss(spion)
+    assert nachholen_alle(spion, anschluss, T, ORG) == {ORG: (1, 0)}                   # type: ignore[arg-type]
+    assert anschluss.meldungen == [("projekt-vibemind", a.nummer)]
+    assert s.vertraege(ORG)[0].weitergegeben_am == T and s.vertraege(MARKE)[0].weitergegeben_am is None
     zeilen = [r.getMessage() for r in caplog.records if r.name == "abrechnung.auftraege"]
-    assert zeilen == [f"Nachholen: Organisation {ORG} uebersprungen (RuntimeError)"]
+    assert zeilen == [f"Nachholen: Organisation {MARKE} uebersprungen (RuntimeError)"]
     assert "Geheimtext" not in caplog.text
+
+
+def test_quellen_ohne_heim_marke_lassen_sich_nicht_bauen():
+    """Fail closed: Wer pm-claw, Sales oder Auftraege anschliesst, muss die Heim-Marke nennen."""
+    wer = zutritt.wer_bauen(einlass_fuer("melden", ORG, holen_beide(), UEBER), ORG, SCHLUESSEL, KEY)
+    for angaben in ({"quellen": quellen_attrappen()}, {"auftraege": _Auftraege()}):
+        with pytest.raises(ValueError, match="heim"):
+            app_bauen(SpeicherImGedaechtnis(), wer, AU, **angaben)          # type: ignore[arg-type]
+    assert app_bauen(SpeicherImGedaechtnis(), wer, AU) is not None          # ohne Quellen braucht es keine

@@ -68,7 +68,8 @@ class Welt:
         self.s: SpeicherImGedaechtnis = beispiel(T)
         self.att = auftraege if auftraege is not None else Attrappe()
         self.app = app_bauen(self.s, _wer, AU, uhr=lambda: T, seiten_offen=seiten_offen,
-                             quellen=quellen_attrappen(), auftraege=self.att if mit_auftraege else None)
+                             quellen=quellen_attrappen(), auftraege=self.att if mit_auftraege else None,
+                             heim=ORG)
 
     def c(self, art: str) -> TestClient:
         return TestClient(self.app, headers={"x-test-wer": art})

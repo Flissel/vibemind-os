@@ -146,7 +146,7 @@ def _wer(request: Request) -> Angemeldet:
 def bauen(quellen: Quellen | None) -> FastAPI:
     global speicher
     speicher = beispiel(T)
-    return app_bauen(speicher, _wer, AU, uhr=lambda: T, quellen=quellen)
+    return app_bauen(speicher, _wer, AU, uhr=lambda: T, quellen=quellen, heim=ORG)
 
 
 def c(a: FastAPI, art: str = "mensch") -> TestClient:

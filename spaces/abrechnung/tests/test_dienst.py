@@ -748,7 +748,7 @@ def test_kennung_nicht_in_antworten():
     """Mensch und Agent tragen eine Kennung; keine Antwort unter /v1 nennt das Feld oder den Wert."""
     s = beispiel(T)
     kennung_app = app_bauen(s, lambda r: _MIT_KENNUNG[r.headers["x-test-wer"]], AU, uhr=lambda: T,
-                            quellen=quellen_attrappen())
+                            quellen=quellen_attrappen(), heim=ORG)
     m = TestClient(kennung_app, headers={"x-test-wer": "mensch"})
     ag = TestClient(kennung_app, headers={"x-test-wer": "agent"})
     sa = TestClient(kennung_app, headers={"x-test-wer": "sales"})
@@ -1982,7 +1982,7 @@ def test_sales_kommt_auf_keinen_alten_weg():
     """Sales ist ein Agent mit eigener Sperre: 403 vor `darf` und vor dem Rumpf, auch auf den Wegen,
     die jeder Agent darf. Den Durchlauf ueber alle Wege macht Aufgabe 7."""
     vorher = _stand()
-    mit_quellen = app_bauen(speicher, _wer, AU, uhr=lambda: T, quellen=quellen_attrappen())
+    mit_quellen = app_bauen(speicher, _wer, AU, uhr=lambda: T, quellen=quellen_attrappen(), heim=ORG)
     s = TestClient(mit_quellen, headers={"x-test-wer": "sales"})
     quelle = f"/v1/quellen/kontakte/{KONTAKT}"
     for r in (s.get("/v1/ich"), s.get("/v1/angebote"), s.get(quelle),
@@ -2051,7 +2051,7 @@ _SALES_RUMPF = {"kontakt_ref": "lead-1", "wer": "Probe Mensch", "rechnungsname":
 
 def _mit(att: AuftraegeAttrappe | None) -> FastAPI:
     """Die App ueber dem Speicher dieses Tests, mit der Attrappe als Anschluss an Auftraege."""
-    return app_bauen(speicher, _wer, AU, uhr=lambda: T, auftraege=att)
+    return app_bauen(speicher, _wer, AU, uhr=lambda: T, auftraege=att, heim=ORG)
 
 
 def _als(a: FastAPI, art: str) -> TestClient:
@@ -2387,8 +2387,10 @@ def test_main_baut_nachholer_und_sales(umgebung, ersetzt, nachholer_ersetzt, mon
     assert nachholer.gestartet and nachholer.gehalten and nachholer.angaben == {}
     nachholer.schritt()
     # Ohne feste Organisation: der Nachholer laeuft fuer jede Organisation, die der Speicher kennt.
-    [(speicher_, auftraege_, jetzt)] = nachholer_ersetzt["nachholen"]
-    assert (speicher_, auftraege_) == (args[0], auftraege) and isinstance(speicher_, PgSpeicher)
+    # pm-claw bekommt nur die Vertraege der Heim-Marke, der eingestellten Organisation (bis Welle 1c).
+    [(speicher_, auftraege_, jetzt, heim)] = nachholer_ersetzt["nachholen"]
+    assert (speicher_, auftraege_, heim) == (args[0], auftraege, ORG) and isinstance(speicher_, PgSpeicher)
+    assert kwargs["heim"] == ORG
     assert jetzt.tzinfo is not None and abs((datetime.now(timezone.utc) - jetzt).total_seconds()) < 60
     # Erst der Nachholer, dann der Pool (M4 aus Aufgabe 6): kein Lauf mehr auf einem geschlossenen Pool.
     assert _NachholerAttrappe.ereignisse == ["nachholer.start", "nachholer.stop", "pool.close"]

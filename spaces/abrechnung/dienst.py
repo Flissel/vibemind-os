@@ -30,6 +30,11 @@ der Antwort und aendert nie deren 200. Bleibt sie offen, holt sie ein Mensch mit
 nach, und mit pm-claw holt sie der Nachholer alle fuenf Minuten nach; `/v1/wartet` nennt offene und
 abgelehnte Weitergaben.
 
+pm-claw und Sales gehoeren bis Welle 1c nur der Heim-Marke, der eingestellten Organisation (`heim`). Fuer
+eine Anfrage einer anderen Marke sind die Quellen-Wege 404 (wie ein unbekanntes Projekt oder ein unbekannter
+Kontakt), ohne dass die Quelle gefragt wird; der Vorschlag hat keine Steuernummer aus K4, und die Weitergabe
+an Auftraege gilt als nicht eingerichtet (sie bleibt offen, nichts wird gemeldet).
+
 Start als Dienst: `python -m spaces.abrechnung.dienst`, Einstellungen siehe einstellungen.py.
 """
 from __future__ import annotations
@@ -62,8 +67,8 @@ from spaces.abrechnung.druck import CSP_BLATT, Aussteller, angebot_html
 from spaces.abrechnung.geld import summe, zeilenbetrag
 from spaces.abrechnung.modell import (Angebot, Einheit, Fassung, Kunde, Paket, PaketZeile, Position, Urheber,
                                       Vertrag)
-from spaces.abrechnung.quellen import (PM_AUS, PM_GESTOERT, Quellen, QuelleNichtDa, kontakt_lesen, mails_lesen,
-                                       projekt_lesen)
+from spaces.abrechnung.quellen import (KONTAKT_FEHLT, PM_AUS, PM_GESTOERT, PROJEKT_FEHLT, Quellen, QuelleNichtDa,
+                                       kontakt_lesen, mails_lesen, projekt_lesen)
 from spaces.abrechnung.rechte import HANDLUNGEN, Handlung, darf
 from spaces.abrechnung.regeln import abweichungen, anzeige_stand, geschaeftstag, gueltige_fassung
 from spaces.abrechnung.speicher import (
@@ -584,14 +589,27 @@ _HTTP_TEXTE = {404: "Nicht gefunden.", 405: "Diese Methode gibt es hier nicht."}
 def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], aussteller: Aussteller,
               uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
               seiten_offen: bool = True, quellen: Quellen | None = None,
-              auftraege: Auftraege | None = None) -> FastAPI:
+              auftraege: Auftraege | None = None, heim: str | None = None) -> FastAPI:
     """`seiten_offen=False`: die Seiten und ihre Dateien verlangen dieselbe Pruefung wie /v1.
     `quellen`: die Zugaenge zu pm-claw und Sales fuer `/v1/quellen/...`; ohne sie sind beide nicht
     eingerichtet (503). `auftraege`: der Anschluss an Auftraege (pm-claw) fuer die Weitergabe eines
     Vertrags und die Steuernummer im Vorschlag; ohne ihn bleibt die Weitergabe offen und die Steuernummer
-    leer."""
+    leer. `heim`: die Heim-Marke, die eingestellte Organisation; nur ihre Anfragen erreichen pm-claw und
+    Sales. Wer `quellen` oder `auftraege` gibt, muss `heim` nennen (sonst `ValueError`): ohne Heim-Marke
+    gingen die Quellen an jede Marke."""
+    if heim is None and (quellen is not None or auftraege is not None):
+        raise ValueError("app_bauen: Mit Quellen oder Auftraegen braucht es die Heim-Marke (heim).")
     app = FastAPI(title="abrechnung", docs_url=None, redoc_url=None, openapi_url=None)
     q = quellen if quellen is not None else Quellen()
+
+    def ist_heim(org: str) -> bool:
+        """pm-claw und Sales gehoeren bis Welle 1c nur der Heim-Marke."""
+        return heim is not None and org == heim
+
+    def auftraege_fuer(org: str) -> Auftraege | None:
+        """Der Anschluss an Auftraege fuer eine Anfrage von `org`; fuer jede andere Marke als die Heim-Marke
+        keiner, als waere er nicht eingerichtet."""
+        return auftraege if ist_heim(org) else None
 
     @app.middleware("http")
     async def koepfe(request: Request, call_next):
@@ -861,17 +879,23 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
                  "art": e.art, "bezug": e.bezug, "alt": e.alt, "neu": e.neu}
                 for e in speicher.verlauf(ich.org, VERLAUF_HOECHSTENS)]
 
-    # --- Quellen: pm-claw und Sales, nur lesend, fuer jede Organisation dieselben (Entscheidung 10) --
+    # --- Quellen: pm-claw und Sales, nur lesend, bis Welle 1c nur fuer die Heim-Marke (sonst 404) ----------
     @weg("GET", "/v1/quellen/projekte/{slug}", "lesen")
     def quelle_projekt(ich: Angemeldet, jetzt: datetime, slug: str) -> dict[str, object]:
+        if not ist_heim(ich.org):           # eine andere Marke fragt pm-claw nie
+            raise NichtGefunden(PROJEKT_FEHLT)
         return projekt_lesen(q.pm, slug)
 
     @weg("GET", "/v1/quellen/kontakte/{kontakt_ref}", "lesen")
     def quelle_kontakt(ich: Angemeldet, jetzt: datetime, kontakt_ref: str) -> dict[str, object]:
+        if not ist_heim(ich.org):           # eine andere Marke fragt Sales nie
+            raise NichtGefunden(KONTAKT_FEHLT)
         return kontakt_lesen(q.sales, kontakt_ref)
 
     @weg("GET", "/v1/quellen/kontakte/{kontakt_ref}/mails", "lesen")
     def quelle_mails(ich: Angemeldet, jetzt: datetime, kontakt_ref: str) -> dict[str, object]:
+        if not ist_heim(ich.org):
+            raise NichtGefunden(KONTAKT_FEHLT)
         return mails_lesen(q.sales, kontakt_ref)
 
     # --- Preisliste und Kunden pflegen ----------------------------------------------------------
@@ -1011,10 +1035,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
             raise Gesperrt(WEITERGABE_ABGELEHNT)
         if stand == "nicht_noetig":
             raise Gesperrt(WEITERGABE_NICHT_NOETIG)
-        if auftraege is None:
+        anschluss = auftraege_fuer(ich.org)
+        if anschluss is None:
             return _fehler(503, WEITERGABE_NICHT_EINGERICHTET)
         try:
-            v = weitergeben(speicher, auftraege, ich.org, v, a, ich.urheber, jetzt)
+            v = weitergeben(speicher, anschluss, ich.org, v, a, ich.urheber, jetzt)
         except AuftraegeAbgelehnt as fehler:        # auch die andere Nummer; deren Endstand steht schon fest
             _log.warning("Weitergabe nachholen abgelehnt: Vertrag %s (%s)", v.id, type(fehler).__name__)
             if str(fehler).strip():
@@ -1051,7 +1076,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
             zum_vertrag = speicher.angebot(org, v.angebot_id)
             if zum_vertrag is None:                 # kommt nicht vor: der Fremdschluessel haelt das Angebot
                 raise NichtGefunden(ANGEBOT_FEHLT)
-            return weitergabe_versuchen(speicher, auftraege, org, v, zum_vertrag, urheber, jetzt)
+            return weitergabe_versuchen(speicher, auftraege_fuer(org), org, v, zum_vertrag, urheber, jetzt)
         except Exception as fehler:                 # noqa: BLE001  (der Vertrag gilt, die Antwort bleibt 200)
             _log.warning("Weitergabe nach dem Vertrag nicht versucht: Vertrag %s (%s)", v.id, type(fehler).__name__)
             return weitergabe_stand(v, a) if a.id == v.angebot_id else "offen"
@@ -1068,7 +1093,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         alle = speicher.angebote(ich.org)
         kunden_hier = speicher.kunden(ich.org)
         nach_id = {k.id: k for k in kunden_hier}
-        steuernummer_von = _SteuernummerMitFrist(auftraege, K4_BUDGET_S)
+        steuernummer_von = _SteuernummerMitFrist(auftraege_fuer(ich.org), K4_BUDGET_S)
         eintraege: list[dict[str, object]] = []
         for a in alle:
             if a.stand not in FESTGESCHRIEBEN or not gehoert_zu_kontakt(a, nach_id, kontakt):
@@ -1226,11 +1251,13 @@ def main(argv: list[str] | None = None) -> int:
         # gibt es nicht. Ohne pm keine Weitergabe und kein Nachholer.
         auftraege = None if quellen.pm is None else PmAuftraege(quellen.pm)
         wer = wer_bauen(einlass.Einlass(zugang), e.organisation, e.schluessel, e.sales_kennung)
-        app = app_bauen(speicher, wer, e.aussteller, seiten_offen=False, quellen=quellen, auftraege=auftraege)
+        app = app_bauen(speicher, wer, e.aussteller, seiten_offen=False, quellen=quellen, auftraege=auftraege,
+                        heim=e.organisation)
         if auftraege is not None:
-            # Ohne feste Organisation: jeder Lauf bearbeitet jede Organisation mit Angeboten fuer sich.
-            anschluss = auftraege
-            nachholer = Nachholer(lambda: nachholen_alle(speicher, anschluss, datetime.now(timezone.utc)))
+            # Ohne feste Organisation: jeder Lauf bearbeitet jede Organisation mit Angeboten fuer sich; pm-claw
+            # bekommt nur die Vertraege der Heim-Marke.
+            anschluss, heim = auftraege, e.organisation
+            nachholer = Nachholer(lambda: nachholen_alle(speicher, anschluss, datetime.now(timezone.utc), heim))
             nachholer.start()
         _log.info("Abrechnung startet: %s:%d, Stufe %s, Aufträge %s", e.host, e.port, zugang.stufe,
                   "an" if pm is not None else "aus")

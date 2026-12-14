@@ -5,7 +5,8 @@ Eine Probe mit Wegwerf-Daten wie beim Zugangsdienst geht hier nicht: Die Datenba
 Loeschen von Verlauf und Fassungen, also bliebe jede Probe-Zeile fuer immer stehen. Darum schreibt
 diese Probe nichts:
 
-- Jede lesende Methode des Speichers laeuft einmal fuer die Organisation des Dienstes.
+- Jede lesende Methode des Speichers laeuft einmal fuer die Organisation des Dienstes; `organisationen`,
+  die ueber alle Organisationen liest, laeuft ohne.
 - Als Rolle des Dienstes fragt sie `show default_transaction_isolation`: Es soll `read committed`
   sein, die Vorgabe von Postgres, fuer die die schreibenden Wege des Speichers gebaut sind. Das
   Anlegen einer Fassung stellt READ COMMITTED selbst ein und gelingt auch sonst; die uebrigen
@@ -131,6 +132,8 @@ def _lesen(speicher: PgSpeicher, org: str) -> list[tuple[str, Callable[[], bool]
         ("angebot lesen", angebot),
         ("verlauf lesen", lambda: isinstance(speicher.verlauf(org, 1), list)),
         ("vertraege lesen", lambda: isinstance(speicher.vertraege(org), list)),
+        # ueber alle Organisationen (der Nachholer): dieselbe Rolle, ohne Organisation
+        ("organisationen lesen", lambda: isinstance(speicher.organisationen(), list)),
     ]
 
 

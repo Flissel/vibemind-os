@@ -257,8 +257,9 @@ def weitergabe_versuchen(speicher: Speicher, auftraege: Auftraege | None, org: s
         return "offen"
 
 
-def nachholen(speicher: Speicher, auftraege: Auftraege, org: str, jetzt: datetime) -> tuple[int, int]:
-    """Versucht jeden offenen Vertrag der Organisation, mit dem Urheber `NACHHOLER`. Gibt zurueck, wie viele
+def nachholen(speicher: Speicher, auftraege: Auftraege | None, org: str, jetzt: datetime) -> tuple[int, int]:
+    """Versucht jeden offenen Vertrag der Organisation, mit dem Urheber `NACHHOLER`. Ohne `auftraege` (nicht
+    eingerichtet) wird nichts gemeldet; offene Vertraege zaehlen als offen. Gibt zurueck, wie viele
     dabei weitergegeben wurden und wie viele offen bleiben. Abgelehnte werden nie versucht und nicht
     gezaehlt, ebenso einer, den pm-claw jetzt wegen der anderen Nummer ablehnt.
 
@@ -285,16 +286,20 @@ def nachholen(speicher: Speicher, auftraege: Auftraege, org: str, jetzt: datetim
     return erledigt, offen
 
 
-def nachholen_alle(speicher: Speicher, auftraege: Auftraege, jetzt: datetime) -> dict[str, tuple[int, int]]:
+def nachholen_alle(speicher: Speicher, auftraege: Auftraege, jetzt: datetime,
+                   heim: str) -> dict[str, tuple[int, int]]:
     """`nachholen` fuer jede Organisation aus `speicher.organisationen()`, jede fuer sich: Ein Lauf liest und
-    schreibt nur die Angebote und Vertraege seiner Organisation. Gibt je Organisation zurueck, was `nachholen`
-    sagt. Scheitert eine Organisation (etwa beim Lesen ihrer Listen), steht das mit ihrem Kurznamen und dem
-    Typnamen im Log, ohne Inhalt; sie fehlt im Ergebnis, und die naechste laeuft. Nur ein Fehler beim Lesen der
+    schreibt nur die Angebote und Vertraege seiner Organisation. pm-claw gehoert bis Welle 1c nur der
+    Heim-Marke `heim`: Fuer jede andere Organisation gilt Auftraege als nicht eingerichtet, sie meldet nichts,
+    und ihre offenen Vertraege zaehlen als offen. Gibt je Organisation zurueck, was `nachholen` sagt.
+
+    Scheitert eine Organisation (etwa beim Lesen ihrer Listen), steht das mit ihrem Kurznamen und dem Typnamen
+    im Log, ohne Inhalt; sie fehlt im Ergebnis, und die naechste laeuft. Nur ein Fehler beim Lesen der
     Organisationen selbst geht an den Aufrufer."""
     ergebnis: dict[str, tuple[int, int]] = {}
     for org in speicher.organisationen():
         try:
-            ergebnis[org] = nachholen(speicher, auftraege, org, jetzt)
+            ergebnis[org] = nachholen(speicher, auftraege if org == heim else None, org, jetzt)
         except Exception as fehler:                 # noqa: BLE001  (eine Organisation haelt die anderen nicht auf)
             _log.warning("Nachholen: Organisation %s uebersprungen (%s)", org, type(fehler).__name__)
     return ergebnis

@@ -561,7 +561,7 @@ def test_runbook_datenbank_probelauf_vor_dem_einspielen_und_rechte_danach() -> N
 
 ZAHLWORT = {4: "vier", 8: "acht", 9: "neun", 10: "zehn", 11: "elf", 12: "zwölf", 13: "dreizehn", 14: "vierzehn",
             15: "fünfzehn", 16: "sechzehn", 19: "neunzehn", 20: "zwanzig", 21: "einundzwanzig", 24: "vierundzwanzig",
-            27: "siebenundzwanzig"}
+            25: "fünfundzwanzig", 27: "siebenundzwanzig", 28: "achtundzwanzig"}
 
 
 def tabellen_im_schema(datei: Path = SCHEMA) -> list[str]:

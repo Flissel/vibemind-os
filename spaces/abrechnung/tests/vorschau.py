@@ -100,7 +100,7 @@ def vorschau_app(jetzt: datetime | None = None, speicher: Speicher | None = None
         speicher = beispiel(uhr(), ersetzte_fassung)
     else:
         beispieldaten_sichern(speicher, uhr(), ersetzte_fassung)
-    app = app_bauen(speicher, _wer, AUSSTELLER, uhr, quellen=quellen, auftraege=auftraege)
+    app = app_bauen(speicher, _wer, AUSSTELLER, uhr, quellen=quellen, auftraege=auftraege, heim=ORG)
 
     @app.get("/sicht")
     def sicht(request: Request) -> dict[str, str]:
