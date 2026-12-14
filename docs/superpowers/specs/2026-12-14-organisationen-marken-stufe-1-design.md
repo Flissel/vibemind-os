@@ -124,8 +124,8 @@ wird einzeln mit dem Betreiber ausgerollt. Reihenfolge vom Betreiber bestätigt 
 
 | Welle | Inhalt | Warum hier |
 |---|---|---|
-| 0 Fundament | Zugangsdienst (Abschnitte 1, 2, 6), Einlass (3), App-Umschalter und „Neue Marke" (5), Bestand übernehmen (9) | Ohne sie geht keine andere Welle |
-| 1 Bereiche mit Firmenbezug | Marketing samt Video Studio (4), Custom Spaces (7), Rowboat-Konzepte und Video-Aufträge mit Sales (8), Abrechnung, Portfolio, Event-Management, Auftragsbuch (10) | Ein Firmenbegriff ist schon da und wird nur auf die Organisation abgebildet; danach ist der Umschalter brauchbar |
+| 0 Fundament | Zugangsdienst (Abschnitte 1, 2, 6), Einlass (3), App-Umschalter und „Neue Marke" (5), Bestand übernehmen (10) | Ohne sie geht keine andere Welle |
+| 1 Bereiche mit Firmenbezug | Marketing samt Video Studio (4), Custom Spaces (7), Rowboat-Konzepte und Video-Aufträge mit Sales (8), Abrechnung, Portfolio, Event-Management, Auftragsbuch (9) | Ein Firmenbegriff ist schon da und wird nur auf die Organisation abgebildet; danach ist der Umschalter brauchbar |
 | 2 Gemeinsame Tabellen | Ideas, Project, SWE Design, Blue Rose, Agent Farm, Lernen | Tabellen in `public` ohne Firma, verdrahtet über Abgleich-Trigger; eigener Entwurfsnachtrag |
 | 3 Wissensgraphen | Gehirn und Chat (Qdrant, Neo4j), MiroFish, Rowboat-Wissensordner | Am teuersten und mit dem größten Risiko; Wachstumszahlen je Organisation (Stufe 3) hängen daran; eigener Entwurfsnachtrag |
 
@@ -289,7 +289,7 @@ Einlass auch Anfragen für jede andere Marke unter derselben übergeordneten Org
 - Markenhandbücher in Rowboat: Der Ordner einer Firma wird über den Namen der Organisation gefunden.
   Groß- und Kleinschreibung zählt dabei nicht.
 
-### 10. Weitere Bereiche mit Firmenbezug (Welle 1)
+### 9. Weitere Bereiche mit Firmenbezug (Welle 1)
 
 Gelesen am 14.12., die Einzelheiten klärt der Plan der Welle:
 
@@ -305,7 +305,7 @@ Gelesen am 14.12., die Einzelheiten klärt der Plan der Welle:
 - **Sales** trennt je Laden mit eigenem Schema. Jeder Laden gehört genau einer Organisation
   (Liste in Sales), die Sales-Oberfläche zeigt nur Läden der aktiven Marke.
 
-### 9. Bestand übernehmen
+### 10. Bestand übernehmen
 
 - Die heutige Organisation `vibemind` bleibt, was sie ist, und wird die Marken-Organisation
   VibeMind. Mitglieder, Schlüssel, Regeln und Bereiche bleiben unverändert, ebenso die
