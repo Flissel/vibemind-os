@@ -36,6 +36,8 @@ Zusätzliche Platzhalter:
 - `<wegwerf-port>`, `<dsn-datei>`: ein freier Port am PC und eine Datei im Temp-Ordner für die Wegwerf-Datenbank.
 - `<voice-commit>`: der gemergte Stand von voice mit Welle 1a.
 - `<marke-b>`: die zweite Marke für die Prüfung in Schritt 7 (in den Tests `markeb`).
+- `<db-verwalter>`: der Verwalter-Benutzer der Datenbank `custom-spaces-db` auf der VM (Einrichtung der VM in
+  `docs/superpowers/plans/2026-12-01-custom-space-stufe3-4.md`).
 - `<probe-kennung>`: Kennung eines Custom Space nur für die Prüfung in Schritt 7; `<probe-app-kennung>` ist
   `custom-<probe-kennung>` mit `-` statt `_`.
 
@@ -49,6 +51,12 @@ App liest Bereiche und Custom Spaces beim Start. Sie soll sie erst lesen, wenn a
 und der Coding-Dienst die bisherigen Spaces in die Bereiche von `vibemind` eingetragen hat (Schritt 4). Ist die App
 doch neu gestartet worden: nichts zurückdrehen, nach Schritt 4 die Prüfung dort machen und in Schritt 6 wie geplant
 neu starten.
+
+**Zurück geht es in umgekehrter Reihenfolge:** erst der Rückweg von Schritt 7, dann 6, 5, 4, 3 und zuletzt 2. Der
+Rückweg von Schritt 2 (Zugangsdienst) nie, solange der neue Coding-Dienst aus Schritt 4 läuft: Er trägt Spaces über
+die Bereiche-Wege des neuen Zugangsdienstes ein und aus. Gegen den alten Stand scheitert jeder solche Aufruf, der
+Space bleibt `bereich_offen`, und ein entfernter Space bliebe in den Bereichen seiner Marke stehen. Also erst den
+Rückweg von Schritt 4, dann den von Schritt 2.
 
 ## Schritt 1: Voraussetzungen und Proben
 
@@ -206,7 +214,8 @@ Den neuen Weg gibt es:
 zeigt `401` (ohne Anmeldung, es ändert sich nichts; der alte Stand antwortet mit `404` oder `405`). Startet der Dienst
 nicht und nennt das Log `ZUGANG_CUSTOM_SCHLUESSEL`, ist die eingetragene Kennung keine uuid: b) wiederholen.
 
-**Rückweg:** `ZUGANG_TAG=<alter-Tag> docker compose up -d --no-deps zugang`. Die Zeile `ZUGANG_CUSTOM_SCHLUESSEL`
+**Rückweg** (erst nach dem Rückweg von Schritt 4, siehe oben):
+`ZUGANG_TAG=<alter-Tag> docker compose up -d --no-deps zugang`. Die Zeile `ZUGANG_CUSTOM_SCHLUESSEL`
 darf stehen bleiben, der alte Stand liest sie nicht. Wird der Schlüssel nicht mehr gebraucht, widerruft ihn der
 Betreiber selbst in der Verwaltung.
 
@@ -227,6 +236,10 @@ Dienst noch auf `aus`, gilt zuerst seine eigene Anleitung zum Einlass, dann geht
 
 **a) Abrechnung,** auf dem Mini-PC in `~/abrechnung-build/spaces/abrechnung`.
 
+Erledigt im Code von 1a: Jede Antwort der Abrechnung trägt `Cache-Control: no-store` (wenn sie nichts Eigenes sagt)
+und `Vary: X-VibeMind-Organisation`. Die App speichert Antworten nach der Adresse und setzt den Kopf der Marke erst
+danach. Ohne diese Köpfe könnte nach einem Wechsel der Marke eine gespeicherte Antwort der alten Marke erscheinen.
+
 1. Stufe prüfen. Dieser Schritt liest nur und ändert nichts:
    `grep -E '^VIBEMIND_ZUGANG_(URL|ORGANISATION|STUFE_ABRECHNUNG|UEBER)=' laufzeit/werte.env` und
    `docker logs abrechnung 2>&1 | grep 'Abrechnung startet' | tail -n 1`. Erwartung: `Stufe melden` oder
@@ -240,12 +253,17 @@ Dienst noch auf `aus`, gilt zuerst seine eigene Anleitung zum Einlass, dann geht
 5. Probe des Speichers mit dem neuen Abbild:
    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
    Sie schreibt nichts. Erwartung wie in `spaces/abrechnung/deploy/ausrollen.md` (die Zahlen dort gelten schon für
-   1a), darunter neu `ok organisationen lesen`. Bei `FEHLER` nicht weiter.
+   1a, die neue Zeile ist mitgezählt), darunter neu `ok organisationen lesen`. Bei `FEHLER` nicht weiter. Fehlt der
+   Datenbank die Tabelle `vertrag` (Migration 002 der Abrechnung nicht eingespielt), steht dort
+   `FEHLER organisationen lesen: Gestoert`, zusammen mit `FEHLER schema_002 eingespielt` und
+   `FEHLER vertraege lesen: Gestoert`: dann zuerst die Anleitung der Abrechnung, nicht 1a.
 6. Dienst neu erzeugen: `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`
 
 **Prüfen** (liest nur): Die letzte Zeile `Abrechnung startet` nennt dieselbe Stufe wie in 1;
 `docker logs abrechnung 2>&1 | grep -c 'ohne gültige VIBEMIND_ZUGANG_URL'` zeigt `0`; die Rauchprobe wie in der
-Anleitung der Abrechnung (Stufe 5, Schritt 6 auf `melden`, Schritt 12 auf `scharf`) zeigt nur `ok`.
+Anleitung der Abrechnung (Stufe 5, Schritt 6 auf `melden`, Schritt 12 auf `scharf`) zeigt nur `ok`;
+`docker exec abrechnung python -c "import urllib.request as u; r = u.urlopen('http://127.0.0.1:8176/gesund', timeout=4); print(r.headers['Cache-Control'], '|', r.headers['Vary'])"`
+zeigt `no-store | X-VibeMind-Organisation` (der alte Stand zeigt `None | None`).
 
 **Rückweg:** `ABRECHNUNG_TAG=<alter-Tag> docker compose up -d --no-deps abrechnung`. Die Zeile
 `VIBEMIND_ZUGANG_UEBER` darf stehen bleiben: Der alte Stand reicht keinen Kopf an den Einlass weiter.
@@ -348,6 +366,22 @@ Am PC, je mit eigenem Ja:
      `custom-space/<kennung>` nennt eine Kennung.
    - Repositories in Gitea: in der Oberfläche die Repositories der Organisation `<gitea-org>` ansehen. Ein Repository
      mit Marken `v1`, `v2`, … gehört zu einem Custom Space, sein Name ist die Kennung.
+   - Schemas und Rollen in der Datenbank der Custom Spaces auf der VM (Container `custom-spaces-db`; `<db-verwalter>`
+     ist der Verwalter-Benutzer dort, nach der Einrichtung der VM), in PowerShell 7:
+
+     ```
+     @'
+     SELECT 'schema ' || nspname FROM pg_namespace WHERE nspname LIKE 'custom\_%'
+     UNION ALL SELECT 'rolle ' || rolname FROM pg_roles WHERE rolname LIKE 'custom\_%' ORDER BY 1;
+     '@ | ssh <vm> "docker exec -i custom-spaces-db psql -X -At -U <db-verwalter> -d postgres"
+     ```
+
+     Das schließende `'@` steht ganz am Anfang seiner Zeile, ohne Einrückung. Liegen die Schemas in einer anderen Datenbank als `postgres`, dieselbe Abfrage mit deren `-d`. Ein Schema oder
+     eine Rolle `custom_<kennung>` nennt eine Kennung. `space-db` legt beide an, „Space entfernen“ sperrt nur die Rolle
+     und lässt beide stehen.
+   - Zugangsdateien auf der VM: `ssh <vm> "ls -1 /home/debian/custom-spaces"`. Eine Datei `<kennung>.env` nennt eine
+     Kennung. `db.env` gehört der Datenbank selbst, `bin` und `sicherung` sind Ordner; beide nennen keine Kennung.
+     Nur die Namen ansehen, nie den Inhalt: Dort stehen Passwörter.
 
    Jede Kennung aus diesen Quellen, die in der Ausgabe von Punkt 4 fehlt, ist ein Rest von `vibemind`. Sie muss
    `^[a-z][a-z0-9_]{2,30}$` erfüllen. Eine Kennung, die das nicht tut, nicht eintragen: Eine ungültige Zeile sperrt
@@ -375,6 +409,34 @@ Am PC, je mit eigenem Ja:
 - `Select-String -LiteralPath <zusatzdatei> -Pattern 'bereich_offen'` findet nichts. Findet es etwas, nennt
   `logs\project-space\dienst.err.log` den Grund (`kein Aufruf`, `nicht erreicht` oder `gescheitert`): Schlüssel,
   Datei oder Adresse prüfen. Der Dienst versucht es alle 5 Minuten erneut.
+- Eingeschränkte Mitglieder und Schlüssel von `vibemind`. Der Coding-Dienst trägt einen Space nur in die Regel der
+  Organisation ein. Hat ein Mitglied oder ein Schlüssel eine eigene Liste von Bereichen, gilt für ihn nur die
+  Schnittmenge (`spaces/zugang/regeln.py`, `wirksam`). Ein Custom Space, der nicht auf seiner Liste steht, fehlt ihm
+  dann in der App. Hat ein Mitglied Schlüssel, gilt das auch für sie. Diese Abfrage listet jeden solchen Fall, mit
+  den fehlenden Spaces:
+
+  ```
+  <psql> -At <<'SQL'
+  SELECT r.ebene, coalesce(m.mail, 'schluessel ' || s.name) AS wer,
+         array_to_string(ARRAY(SELECT b FROM unnest(o.bereiche) b
+                               WHERE b LIKE 'custom-%' AND NOT b = ANY(r.bereiche) ORDER BY b), ',') AS fehlt
+  FROM zugang.organisation g
+  JOIN zugang.regel o ON o.org_id = g.id AND o.ebene = 'org' AND o.betrifft = g.id::text
+  JOIN zugang.regel r ON r.org_id = g.id AND r.ebene IN ('member', 'key') AND r.bereiche IS NOT NULL
+  LEFT JOIN zugang.mitglied m ON r.ebene = 'member' AND m.org_id = g.id AND m.konto_kennung::text = r.betrifft
+  LEFT JOIN zugang.schluessel s ON r.ebene = 'key' AND s.org_id = g.id AND s.id::text = r.betrifft
+  WHERE g.kurzname = 'vibemind' AND s.widerrufen_am IS NULL
+    AND EXISTS (SELECT 1 FROM unnest(o.bereiche) b WHERE b LIKE 'custom-%' AND NOT b = ANY(r.bereiche))
+  ORDER BY 1, 2;
+  SQL
+  ```
+
+  Keine Zeile: Niemandem fehlt ein Custom Space. Sonst steht je Zeile die Ebene, die Mail oder der Name des Schlüssels und die
+  fehlenden Spaces. Mit Schritt 6 verliert niemand etwas: Die App vor 1a rechnete dieselbe Schnittmenge, ein solcher
+  Space fehlte also schon vorher. Neu ist, dass jeder später gebaute Space nur in die Regel der Organisation kommt,
+  also nie von selbst zu einer solchen Person, auch nicht zu der, die ihn gebaut hat. Ob ein Space auf ihre Liste
+  kommt, entscheidet der Betreiber je Person in der Verwaltung (eigenes Ja, das ist eine Änderung). Die Abfrage ändert
+  nichts. Die Ausgabe enthält Mail-Adressen: nicht ins Repo und nicht in den Chat.
 - Ob die Spaces von `vibemind` in der App sichtbar bleiben, zeigt sich erst nach dem Neustart in Schritt 6 (Prüfung
   dort und in Schritt 7).
 
@@ -408,10 +470,21 @@ Nur mit eigenem Ja des Betreibers.
 
 ## Schritt 6: Erst danach die App
 
-**Vorher prüfen.** Dieser Schritt liest nur und ändert nichts. Schritt 2 bis 5 sind durch. Abrechnung und Coding
-stehen auf `melden` oder `scharf`, das Portfolio läuft (also `scharf`), und alle drei haben `VIBEMIND_ZUGANG_UEBER`
-(Schritt 3). Sonst nicht weiter: Ein Dienst auf `aus` oder ohne die Einstellung lehnt jede Anfrage einer fremden Marke
-ab, sobald die App sie schickt.
+**Vorher prüfen.** Dieser Schritt liest nur und ändert nichts. Alle Punkte müssen stimmen, sonst nicht weiter:
+
+1. Schritt 2 bis 5 sind durch. Abrechnung und Coding stehen auf `melden` oder `scharf`, das Portfolio läuft (also
+   `scharf`), und alle drei haben `VIBEMIND_ZUGANG_UEBER` (Schritt 3). Ein Dienst auf `aus` oder ohne die Einstellung
+   lehnt jede Anfrage einer fremden Marke ab, sobald die App sie schickt.
+2. Jeder Punkt unter „Prüfen“ von Schritt 4 ist grün, jetzt noch einmal gelesen.
+3. Die Abfrage der Bereiche von `vibemind` aus Schritt 1 c) nennt jeden laufenden Custom Space. Die laufenden zeigt
+   `ssh <vm> "docker ps --format '{{.Names}}'"`: jeder Name `custom-<kennung>`, dessen `<kennung>` in `<zusatzdatei>`
+   steht (also nicht `custom-spaces-db`). Zu jedem
+   muss in der Liste `custom-<kennung>` stehen, mit `-` statt `_`. Vor 1a gab es nur `vibemind`, also gehört jeder
+   laufende Space ihr. Fehlt einer, sieht ihn mit Anmeldung niemand in `vibemind`: zurück zu den Prüfungen in
+   Schritt 4.
+4. `Select-String -LiteralPath <zusatzdatei> -Pattern 'bereich_offen'` findet nichts.
+5. Die Abfrage der eingeschränkten Mitglieder und Schlüssel aus Schritt 4 ist durchgesehen. Der Betreiber hat jede
+   Zeile in der Verwaltung gelöst oder bewusst so gelassen.
 
 **Was:** Die App schickt die aktive Marke im Kopf `X-VibeMind-Organisation` an Abrechnung, Portfolio und die
 Coding-Seite. Sie zeigt einen Custom Space nur in seiner Marke. Ein Wechsel der Marke lädt diese Seiten neu und
@@ -444,8 +517,12 @@ Punkt 1 bis 4 lesen nur und ändern nichts:
    eingerichtet.“, mit Schritt 3 c) eigene, leere Listen ohne ein Vorhaben von `vibemind`.
 4. Die Coding-Seite in `<marke-b>` zeigt keinen Auftrag von `vibemind`.
 5. Ein Custom Space in `<marke-b>` (eigenes Ja: Er belegt einen der drei Plätze für alle Marken und kostet
-   Modellaufrufe). In `<marke-b>` einen Auftrag der Form `space` mit `<probe-kennung>` als Kennung bauen, den App-Test
-   abwarten und den Space übernehmen. Prüfen:
+   Modellaufrufe). Vorher prüfen, ob ein Platz frei ist (liest nur), im `<betriebs-checkout>` als Benutzer des
+   Dienstes, mit `$env:CODING_CUSTOM_DATEI` wie in Schritt 4, Punkt 4:
+   `<python> -c "from spaces.coding import custom_ablage as a; print(a.freier_port(a.lesen()))"`. Eine Zahl heißt,
+   ein Platz ist frei. `None` heißt, alle drei sind belegt: Punkt 5 entfällt, denn er soll keinen Space von `vibemind`
+   verdrängen. Dann in `<marke-b>` einen Auftrag der Form `space` mit `<probe-kennung>` als Kennung bauen, den
+   App-Test abwarten und den Space übernehmen. Prüfen:
    - In `<marke-b>` erscheint er nach einem Wechsel der Marke hin und zurück, spätestens nach einem Neustart der App,
      und öffnet sich.
    - Wechsel auf `vibemind`: Der Reiter fehlt, eine offene Ansicht des Space schließt sich, und die Coding-Seite nennt
@@ -460,6 +537,14 @@ Abfrage oben zeigt keine Zeile mehr. Volume, Abbild, Repository und Schema bleib
 Kennung bleibt `<marke-b>` zugeordnet.
 
 Bei einer Abweichung: anhalten, den Rückweg des letzten Schritts gehen.
+
+**Bevor `<marke-b>` echte Nutzer bekommt:** Diese Prüfung trennt nur, solange alle beteiligten Dienste auf `scharf`
+stehen. Auf `melden` kommt auch hinein, wer keine gültige Anmeldung hat, und arbeitet dann in `vibemind` (Bekannte
+Grenzen). Darum, bevor jemand außer dem Betreiber in `<marke-b>` arbeitet: Abrechnung und Coding nach ihren
+Anleitungen auf `scharf` stellen (eigenes Ja je Dienst; das Portfolio läuft ohnehin nur auf `scharf`) und Punkt 1 bis
+4 noch einmal prüfen. Zusätzlich auf `scharf`, liest nur: Ohne Anmeldung antwortet jeder der drei Dienste mit `401`,
+nie mit Daten. Für die Coding-Seite steht die Gegenprobe in Schritt 3 d), Punkt 1; für Abrechnung und Portfolio die
+Rauchprobe nach ihrer Anleitung auf `scharf`. Erst wenn das hält, bekommt `<marke-b>` echte Nutzer.
 
 Nur mit eigenem Ja des Betreibers, soweit dabei etwas umgestellt wird.
 
@@ -481,6 +566,11 @@ Nur mit eigenem Ja des Betreibers, soweit dabei etwas umgestellt wird.
   Tailnet erreicht, sieht sie, gleich welcher Marke der Space gehört.
 - Der OpenFang-Agent eines Space (`space-<kennung>`) ist global, nicht je Marke.
 - Die Sandbox der Vorschau und ihr noVNC sind für alle Marken dieselben. Sie können die App einer anderen Marke zeigen.
+- Der Coding-Dienst trägt einen Custom Space nur in die Regel der Organisation seiner Marke ein. Ein Mitglied oder
+  ein Schlüssel mit eigener Liste von Bereichen bekommt ihn nicht von selbst, auch nicht, wer ihn gebaut hat; er muss
+  in der Verwaltung auf dessen Liste. Welche Personen das betrifft, zeigt die Abfrage in Schritt 4 unter „Prüfen“.
+  Für Mitglieder von `<kurzname-plattform>`, die in einer anderen Marke arbeiten, gilt das nicht: Was die Marke über
+  die Bereiche der übergeordneten Organisation hinaus hat, bleibt ihnen (`wirksam_ueber`).
 - Die drei Plätze für Custom Spaces gelten für alle Marken zusammen. Kennungen sind ein gemeinsamer Raum: Eine Marke
   erfährt, dass eine Kennung vergeben ist (409), und schon ein Versuch kann eine freie Kennung für eine Marke
   besetzen.
