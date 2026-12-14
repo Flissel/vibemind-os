@@ -47,7 +47,7 @@
 
 ---
 
-### Aufgabe 1: Einlass sagt, für welche Organisation eine Anfrage gilt
+### Task 1: Einlass sagt, für welche Organisation eine Anfrage gilt
 
 **Files:**
 - Modify: `spaces/zugang/einlass.py` (neben `organisation_aus`, ~Zeile 131)
@@ -88,7 +88,7 @@ def test_abgelehnt_bleibt_abgelehnt(): assert organisation_der_anfrage(Entscheid
 - [ ] **Schritt 5: Tests grün.** `spaces/zugang/tests` ganz, erwartet 766 plus die neuen Tests.
 - [ ] **Schritt 6: Commit** `feat(zugang): Einlass nennt die Organisation der Anfrage`
 
-### Aufgabe 2: Abrechnung folgt der Marke
+### Task 2: Abrechnung folgt der Marke
 
 **Files:**
 - Modify: `spaces/abrechnung/zutritt.py:62-95` (`_angemeldet`, `wer_bauen`)
@@ -118,7 +118,7 @@ def test_abgelehnt_bleibt_abgelehnt(): assert organisation_der_anfrage(Entscheid
 - [ ] **Schritt 5: Tests grün.** `spaces/abrechnung/tests` ganz. Die Pg-Tests laufen nur mit Postgres, also wie bisher: das SQL von `organisationen()` als Text prüfen, im Stil der vorhandenen Pg-Texttests.
 - [ ] **Schritt 6: Commit** `feat(abrechnung): Abrechnung folgt der Marke aus dem Einlass`
 
-### Aufgabe 3: Portfolio folgt der Marke
+### Task 3: Portfolio folgt der Marke
 
 **Files:**
 - Modify: `spaces/portfolio/zutritt.py:44-67`
@@ -142,7 +142,7 @@ def test_abgelehnt_bleibt_abgelehnt(): assert organisation_der_anfrage(Entscheid
 - [ ] **Schritt 5: Tests grün.** `spaces/portfolio/tests` ganz.
 - [ ] **Schritt 6: Commit** `feat(portfolio): Portfolio folgt der Marke aus dem Einlass`
 
-### Aufgabe 4: Zugangsdienst trägt Custom Spaces in die Bereiche einer Marke ein
+### Task 4: Zugangsdienst trägt Custom Spaces in die Bereiche einer Marke ein
 
 **Files:**
 - Modify: `spaces/zugang/einstellungen.py` (neue Einstellung)
@@ -181,7 +181,7 @@ def test_abgelehnt_bleibt_abgelehnt(): assert organisation_der_anfrage(Entscheid
 - [ ] **Schritt 5: Tests grün.** `spaces/zugang/tests` ganz.
 - [ ] **Schritt 6: Commit** `feat(zugang): Custom Spaces in die Bereiche einer Marke eintragen`
 
-### Aufgabe 5: Coding-Dienst übernimmt Custom Spaces für die aktive Marke
+### Task 5: Coding-Dienst übernimmt Custom Spaces für die aktive Marke
 
 **Files:**
 - Modify: `spaces/coding/dienst.py:683-696, 768-784, 860-871` (die Organisation aus dem Einlass bis `_custom_weg` durchreichen)
@@ -229,7 +229,7 @@ def test_abgelehnt_bleibt_abgelehnt(): assert organisation_der_anfrage(Entscheid
 - [ ] **Schritt 5: Tests grün.** `spaces/coding/tests` ganz.
 - [ ] **Schritt 6: Commit** `feat(coding): Custom Spaces gehören der Marke, die sie übernimmt`
 
-### Aufgabe 6: Gehirn spricht Custom Spaces nur für ihre Marke an
+### Task 6: Gehirn spricht Custom Spaces nur für ihre Marke an
 
 **Files:**
 - Modify: `brain/the_brain/core/custom_spaces.py` (`CustomSpace`, `_eintrag`, `freie_spaces`)
@@ -261,7 +261,7 @@ def test_abgelehnt_bleibt_abgelehnt(): assert organisation_der_anfrage(Entscheid
 - [ ] **Schritt 4: Tests grün.** Alle `test_custom_*` und `test_http_executor_zugang.py`.
 - [ ] **Schritt 5: Commit** `feat(gehirn): Custom Spaces nur für ihre Marke`
 
-### Aufgabe 7: App schickt die Marke an Abrechnung, Portfolio und Coding und zeigt Custom Spaces nur in ihrer Marke
+### Task 7: App schickt die Marke an Abrechnung, Portfolio und Coding und zeigt Custom Spaces nur in ihrer Marke
 
 **Files (voice, `electron-app/`):**
 - Modify: `marken.js` (`MARKENFAEHIG = Object.freeze(['abrechnung', 'portfolio', 'projects'])`)
@@ -297,7 +297,7 @@ def test_abgelehnt_bleibt_abgelehnt(): assert organisation_der_anfrage(Entscheid
 - [ ] **Schritt 5: Unit-Tests und Beweis grün.** `npm run -s test:unit` ganz (vorher 1105), `npm run test:anmeldung-beweis` endet mit `BEWEIS OK`.
 - [ ] **Schritt 6: Commit(s)** `feat(app): Marke an Abrechnung, Portfolio und Coding; Custom Spaces je Marke` und `test(app): Beweis Custom Spaces je Marke`
 
-### Aufgabe 8: Ausroll-Liste für 1a
+### Task 8: Ausroll-Liste für 1a
 
 **Files:**
 - Create: `docs/operations/2026-12-14-orga-marken-welle-1a-ausrollen.md`
