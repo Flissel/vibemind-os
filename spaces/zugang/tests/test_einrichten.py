@@ -277,6 +277,21 @@ def test_einrichten_marke_fehler_des_speichers_ist_abbruch(teile, monkeypatch, f
     assert [o.kurzname for o in speicher.organisationen()] == ["plattform"]
 
 
+@pytest.mark.parametrize("argv", [ORG + ("ada@example.invalid",), UEBER])
+def test_organisation_wettlauf_im_speicher_ist_abbruch(teile, monkeypatch, argv):
+    # Kurzname (oder die uebergeordnete) zwischen Pruefung und Anlegen vergeben: Abbruch, kein Traceback,
+    # das neu angelegte Konto wird wieder entfernt.
+    speicher, auth = teile
+
+    def vergeben(*a, **k):
+        raise GibtEsSchon()
+
+    monkeypatch.setattr(speicher, "organisation_anlegen", vergeben)
+    code, zeilen = lauf(teile, *argv)
+    assert code == 1 and zeilen[0].startswith("Abgebrochen, nichts geaendert")
+    assert speicher.organisationen() == [] and auth.konten == {}
+
+
 def test_einrichten_marke_ohne_ueber(teile):
     speicher, _ = teile
     code, zeilen = lauf(teile, "marke", "markeb", "Marke B")

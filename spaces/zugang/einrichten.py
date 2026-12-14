@@ -103,11 +103,16 @@ def organisation_einrichten(speicher: Speicher, auth: SupabaseAuth, oeffentliche
         jetzt = uhr()
         speicher.einladung_anlegen(org.id, konto, hash_wert, jetzt + EINLADUNG_GILT_SEKUNDEN, jetzt)
         return f"{oeffentliche_adresse}/einladung#{wert}"
-    except Exception:
+    except Exception as fehler:
         if org is not None:
             speicher.organisation_loeschen(org.id)
         if neu_angelegt:
             auth.konto_loeschen(konto)
+        if org is None and isinstance(fehler, GibtEsSchon):
+            # zwischen Pruefung und Anlegen vergeben (Kurzname oder die eine uebergeordnete)
+            raise Abbruch("Diesen Kurznamen oder die uebergeordnete Organisation gibt es schon") from None
+        if org is None and isinstance(fehler, KurznameUngueltig):
+            raise Abbruch(MARKE_UNGUELTIG if art == "marke" else "Ungueltiger Kurzname") from None
         raise
 
 
