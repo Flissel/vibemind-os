@@ -271,7 +271,8 @@ def _custom_aufnehmen(kennung: str, abbruch: threading.Event, geschrieben: dict)
     space = next((s for s in spaces if s.kennung == kennung), None)
     if space is None:
         return cs.ohne_treffer(cs.SATZ_NICHT_IN_LISTE)
-    andere = [s for s in spaces if s.kennung != kennung and s.agent is not None]
+    # Nur die Karten derselben Marke zaehlen mit, wie im Chat dieser Marke (cs.auswerten filtert auch selbst).
+    andere = [s for s in cs.der_marke(spaces, space.org) if s.kennung != kennung and s.agent is not None]
     ergebnis = cs.auswerten(space, custom_weiche(), andere)
     if space.agent is None or ergebnis["satz"] == cs.SATZ_EINBETTEN:
         return ergebnis                       # nichts schreiben: ohne Agent-Teil gibt es nichts freizugeben

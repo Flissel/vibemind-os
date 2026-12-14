@@ -104,7 +104,7 @@ def test_aufnehmen_gibt_genau_den_vertrag_zurueck(umgebung, client):
     assert set(d) == {"frei", "treffer", "faelle", "gegen_treffer", "satz"}
     assert d["frei"] is True and (d["treffer"], d["faelle"], d["gegen_treffer"]) == (4, 4, 0)
     assert d["satz"] == "Gehirn: frei (4 von 4 Prüffällen, kein Gegenbeispiel)."
-    assert [s.kennung for s in cs.freie_spaces()] == [KENNUNG]
+    assert [s.kennung for s in cs.freie_spaces("vibemind")] == [KENNUNG]
 
 
 def _pruefer(tmp_path):
@@ -135,7 +135,7 @@ def test_gegenbeispiel_beim_space_heisst_nicht_frei(umgebung, client):
     d = _aufnehmen(client).json()
     assert d["frei"] is False and d["gegen_treffer"] == 1
     assert d["satz"] == "Gehirn: nicht frei (4 von 4 Prüffällen; 1 Gegenbeispiele landen beim Space)."
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
 
 
 def test_lesender_pruefffall_verfehlt_heisst_nicht_frei(umgebung, client):
@@ -171,7 +171,7 @@ def test_nicht_frei_ueberschreibt_alte_freigabe(umgebung, client):
     assert _aufnehmen(client).json()["frei"] is True
     _schreiben(umgebung, _eintrag(GUT, gegenbeispiele=[LISTE[2]]))
     assert _aufnehmen(client).json()["frei"] is False
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
 
 
 def test_unbekannte_kennung_gibt_200_nicht_frei(umgebung, client):
@@ -198,7 +198,7 @@ def test_ohne_prueffaelle_gibt_200_nicht_frei(umgebung, client):
     assert r.status_code == 200
     assert r.json() == {"frei": False, "treffer": 0, "faelle": 0, "gegen_treffer": 0,
                         "satz": "Gehirn: keine Prüffälle."}
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
     assert json.loads(umgebung[1].read_text(encoding="utf-8"))[KENNUNG]["frei"] is False
 
 
@@ -208,7 +208,7 @@ def test_mit_origin_kopf_403(umgebung, client):
     assert r.status_code == 403 and r.json() == {"fehler": "nicht erlaubt"}
     r = client.post(PFAD_E, json={"kennung": KENNUNG}, headers={"Origin": "http://evil.example"})
     assert r.status_code == 403
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
 
 
 def test_ohne_json_kopf_403(umgebung, client):
@@ -287,7 +287,7 @@ def test_zu_lange_auswertung_ist_nicht_frei_und_schreibt_nichts(umgebung, client
                         "satz": "Gehirn: Auswertung dauerte zu lange."}
     assert fertig.wait(30), "der Arbeits-Thread wurde nicht fertig"   # erst jetzt ist ein spaetes Schreiben ausgeschlossen
     assert not umgebung[1].exists()
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
 
 
 def test_schreiben_knapp_vor_der_grenze_und_antwort_stimmen_ueberein(umgebung, client, monkeypatch):
@@ -307,7 +307,7 @@ def test_schreiben_knapp_vor_der_grenze_und_antwort_stimmen_ueberein(umgebung, c
     d = _aufnehmen(client).json()
     assert fertig.wait(30)
     assert d["frei"] is True and d["satz"].startswith("Gehirn: frei")
-    assert [s.kennung for s in cs.freie_spaces()] == [KENNUNG]
+    assert [s.kennung for s in cs.freie_spaces("vibemind")] == [KENNUNG]
 
 
 def test_unerwarteter_fehler_ist_nicht_einbetten(umgebung, client, monkeypatch):
@@ -348,7 +348,7 @@ def test_entfernen_nimmt_aus_dem_chat(umgebung, client):
     assert _aufnehmen(client).json()["frei"] is True
     r = client.post(PFAD_E, json={"kennung": KENNUNG})
     assert r.status_code == 200
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
 
 
 def test_entfernen_unbekannt_200(umgebung, client):

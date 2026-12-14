@@ -18,9 +18,15 @@ eigene ist (``space-<kennung>``), Werkzeuge nur, wenn sie eine Faehigkeit dessel
 bestaetigt wurden (gekuerzt, ohne Steuerzeichen). ``agent_id`` aus der Datei gilt nie. NIE aus der
 Datei: MCP-Server, Werkzeug-Erlaubnisse, Systemtexte, Schluessel. Ein ungueltiger Agent-Teil
 laesst den Space ohne Agent; der Rest des Eintrags gilt.
+
+Jeder Space gehoert einer Marke (``org``, Kurzname; ohne Feld ``vibemind``, ein ungueltiger Wert verwirft
+den Eintrag). Geladen werden alle Marken zusammen; eine Anfrage sieht nur die Spaces ihrer Marke
+(``der_marke``, ``freie_spaces(org)``). Ein Space einer anderen Marke ist fuer sie nicht vorhanden, genau
+wie ein fehlender. Die Sperren gegen jeden Direktweg (Plan, HTTP-Ziel) gelten weiter fuer alle Marken.
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
@@ -56,6 +62,12 @@ _KENNUNG = re.compile(r"[a-z][a-z0-9_]{2,30}")
 _PARAMETER_NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
 _PFAD = re.compile(r"/api(?:/[a-z0-9_-]+|/\{[a-z][a-z0-9_]{0,30}\})+")
 _PLATZHALTER = re.compile(r"\{([a-z][a-z0-9_]{0,30})\}")
+
+# Die Marke eines Space: dieselbe Regel wie im Coding-Dienst (spaces/coding/custom_ablage.ORG und
+# ORG_VORGABE; tests/test_custom_spaces_marke.py haelt beide gleich). Das Gehirn importiert ihn nicht.
+ORG_VORGABE = "vibemind"
+ORG = re.compile(r"[a-z][a-z0-9]{1,30}")
+KOPF_ORGANISATION = "X-VibeMind-Organisation"
 
 
 @dataclass(frozen=True)
@@ -108,6 +120,7 @@ class CustomSpace:
     faehigkeiten: Tuple[Faehigkeit, ...]
     titel: str = ""                                  # nur fuer feste Saetze des Gehirns
     agent: Optional[AgentTeil] = None
+    org: str = ORG_VORGABE                           # die Marke, der der Space gehoert
 
     def werkzeug(self, wort_oder_voller_name: Any) -> Optional[Werkzeug]:
         """Das Werkzeug zu einem Wort oder dem vollen Namen, sonst ``None``."""
@@ -302,7 +315,9 @@ def agent_teil(roh: Any, space: CustomSpace) -> Optional[AgentTeil]:
 def fingerabdruck(space: CustomSpace) -> str:
     """SHA-256 (hex) ueber die gepruefte Fassung von Faehigkeiten und Agent-Teil. ``agent_id`` und
     ``basis`` gehen nicht ein: sie aendern nichts daran, was der Space tut oder wie er erkannt wird.
-    ``titel`` fehlt absichtlich: er ist nur Anzeige fuer feste Saetze und aendert nichts an Erkennung oder Vertrag."""
+    ``titel`` fehlt absichtlich: er ist nur Anzeige fuer feste Saetze und aendert nichts an Erkennung oder Vertrag.
+    ``org`` geht ein, ausser bei ``vibemind`` (so bleiben bestehende Freigaben gueltig): mit der Marke
+    aendert sich, welche Karten beim Aufnehmen und im Chat mitzaehlen."""
     inhalt: Dict[str, Any] = {
         "kennung": space.kennung,
         "faehigkeiten": [
@@ -311,6 +326,8 @@ def fingerabdruck(space: CustomSpace) -> str:
             for f in space.faehigkeiten],
         "agent": None,
     }
+    if space.org != ORG_VORGABE:
+        inhalt["org"] = space.org
     a = space.agent
     if a is not None:
         inhalt["agent"] = {
@@ -346,9 +363,20 @@ def _vergeben(namen: Tuple[str, ...], vergeben: Collection[str], prefix: str) ->
     return False
 
 
+def _org(roh: Mapping[str, Any]) -> Optional[str]:
+    """Die Marke des Eintrags: ``org``, ohne Feld ``ORG_VORGABE``; ``None`` bei einem ungueltigen Wert."""
+    wert = roh.get("org")
+    if wert is None:
+        return ORG_VORGABE
+    return wert if isinstance(wert, str) and ORG.fullmatch(wert) else None
+
+
 def _eintrag(roh: Any, host: str, lokal_erlaubt: bool, vergeben: Collection[str]) -> Optional[CustomSpace]:
     if not isinstance(roh, dict):
         return None
+    org = _org(roh)
+    if org is None:
+        return None                                # ungueltige Marke: der Eintrag gilt fuer niemanden
     kennung = roh.get("kennung")
     if not isinstance(kennung, str) or not _KENNUNG.fullmatch(kennung):
         return None
@@ -369,7 +397,7 @@ def _eintrag(roh: Any, host: str, lokal_erlaubt: bool, vergeben: Collection[str]
         faehigkeiten.append(f)
     if _vergeben((space_id, prefix) + tuple(f.name for f in faehigkeiten), vergeben, prefix):
         return None
-    space = CustomSpace(space_id, kennung, prefix, basis, tuple(faehigkeiten))
+    space = CustomSpace(space_id, kennung, prefix, basis, tuple(faehigkeiten), org=org)
     teil = agent_teil(roh, space)
     if teil is None:
         return space
@@ -502,8 +530,46 @@ def laden(*, neu: bool = False) -> Tuple[CustomSpace, ...]:
         return _GELADEN
 
 
+# ── Die Marke einer Anfrage ──────────────────────────────────────────────────────────────
+
+def org_aus_kopf(werte: Any) -> Optional[str]:
+    """Die Marke zu den Werten des Kopfes ``X-VibeMind-Organisation`` (Liste, wie die Anfrage sie traegt):
+    kein Wert ``ORG_VORGABE`` (wie heute), genau ein gueltiger Kurzname dieser, sonst ``None`` (dann gibt
+    es fuer die Anfrage keine Custom Spaces). Wirft nie."""
+    if not werte:
+        return ORG_VORGABE
+    if not isinstance(werte, (list, tuple)) or len(werte) != 1:
+        return None                                # doppelt genannt: nicht raten
+    wert = werte[0]
+    return wert if isinstance(wert, str) and ORG.fullmatch(wert) else None
+
+
+# Die Marke der laufenden Anfrage fuer Wege ohne die Anfrage selbst (der Space eines Plan-Schritts in den
+# Ereignissen der App, core/step_space). Gesetzt am Eingang des Chats; ``asyncio.to_thread`` nimmt sie in den
+# Plan-Ausfuehrer mit. Ohne gesetzten Wert (anderer Eingang, Hintergrund) gilt ``ORG_VORGABE`` wie heute.
+_ANFRAGE_ORG: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "custom_spaces_anfrage_org", default=ORG_VORGABE)
+
+
+def anfrage_org_setzen(org: Optional[str]) -> None:
+    """Setzt die Marke der laufenden Anfrage (``None``: keine Custom Spaces). Gilt nur im eigenen Kontext."""
+    _ANFRAGE_ORG.set(org if isinstance(org, str) and ORG.fullmatch(org) else None)
+
+
+def anfrage_org() -> Optional[str]:
+    return _ANFRAGE_ORG.get()
+
+
+def der_marke(spaces: Any, org: Any) -> Tuple[CustomSpace, ...]:
+    """Nur die Spaces der Marke ``org``, in derselben Reihenfolge. Ohne gueltige Marke: keine."""
+    if not isinstance(org, str) or not ORG.fullmatch(org):
+        return ()
+    return tuple(s for s in spaces if s.org == org)
+
+
 def faehigkeit(name: Any) -> Optional[Faehigkeit]:
-    """Die Faehigkeit mit genau diesem Namen, sonst ``None``."""
+    """Die Faehigkeit mit genau diesem Namen, sonst ``None``. Ueber alle Marken: nur fuer die Sperre im
+    Plan-Ausfuehrer, die jeden Custom-Schritt gleich ablehnt (bekannt, fremd oder erfunden)."""
     if not isinstance(name, str) or not name:
         return None
     laden()
@@ -511,9 +577,14 @@ def faehigkeit(name: Any) -> Optional[Faehigkeit]:
 
 
 def space_von(name: Any) -> Optional[str]:
-    """``custom.<kennung>`` zu einem Namen, sonst ``None``. Ein ``custom:``-Ziel kennt niemand mehr."""
-    f = faehigkeit(name)
-    return f.space_id if f is not None else None
+    """``custom.<kennung>`` zu einem Namen, sonst ``None``. Nur Spaces der Marke der laufenden Anfrage
+    (``anfrage_org``): ein fremder Space wird nicht genannt. Ein ``custom:``-Ziel kennt niemand mehr."""
+    if not isinstance(name, str) or not name:
+        return None
+    for s in der_marke(laden(), anfrage_org()):
+        if any(f.name == name for f in s.faehigkeiten):
+            return s.id
+    return None
 
 
 def ist_adresse_eines_custom_space(adresse: Any) -> bool:
@@ -550,10 +621,16 @@ def ist_adresse_eines_custom_space(adresse: Any) -> bool:
         return False
 
 
-def sieht_aus_wie_custom(text: Any) -> bool:
+_JEDE_MARKE: Any = object()
+
+
+def sieht_aus_wie_custom(text: Any, org: Any = _JEDE_MARKE) -> bool:
     """Beginnt der Satz mit ``custom.``? Nur wahr, wenn ueberhaupt ein Custom Space geladen ist:
-    ohne Zusatzdatei kennt das Gehirn das Wort nicht und behandelt den Satz wie jeden anderen."""
-    return bool(laden()) and isinstance(text, str) and text.strip().startswith("custom.")
+    ohne Zusatzdatei kennt das Gehirn das Wort nicht und behandelt den Satz wie jeden anderen.
+    Mit ``org`` (Satz einer Anfrage) zaehlen nur die Spaces dieser Marke: hat sie keinen, laeuft der Satz
+    wie ohne Zusatzdatei. Ohne ``org`` (Sperre im Plan-Ausfuehrer) zaehlt jeder geladene Space."""
+    spaces = laden() if org is _JEDE_MARKE else der_marke(laden(), org)
+    return bool(spaces) and isinstance(text, str) and text.strip().startswith("custom.")
 
 
 def space(kennung: Any) -> Optional[CustomSpace]:
@@ -622,14 +699,15 @@ def _freigabe_lesen() -> Optional[Dict[str, Any]]:
         return _FREIGABE
 
 
-def freie_spaces() -> Tuple[CustomSpace, ...]:
-    """Die geladenen Spaces mit Agent-Teil, deren Freigabe ``frei is True`` ist und deren Fingerabdruck
-    zur geladenen Fassung passt. Ist die Freigabe-Datei kaputt, ist nichts frei. Wirft nie.
+def freie_spaces(org: Optional[str]) -> Tuple[CustomSpace, ...]:
+    """Die geladenen Spaces der Marke ``org`` mit Agent-Teil, deren Freigabe ``frei is True`` ist und deren
+    Fingerabdruck zur geladenen Fassung passt. Ohne gueltige Marke (``None``) und bei kaputter
+    Freigabe-Datei ist nichts frei. Wirft nie.
 
     Der Fingerabdruck wird an genau den Objekten berechnet, die ``laden()`` hier zurueckgab: liest ein
     anderer Faden dazwischen neu, passt er trotzdem zur geprueften Fassung (eine Sperre, kein zweiter Griff)."""
     try:
-        spaces = laden()
+        spaces = der_marke(laden(), org)
         if not spaces:
             return ()
         freigabe = _freigabe_lesen()
@@ -817,7 +895,9 @@ def ohne_treffer(satz: str) -> Dict[str, Any]:
 def auswerten(space: CustomSpace, weiche: Any, andere: Any) -> Dict[str, Any]:
     """Wertet die Pruefsaetze und Gegenbeispiele eines Space mit der Weiche aus.
 
-    ``andere``: die uebrigen geladenen Spaces mit Agent-Teil; ihre Karten zaehlen im Vergleich mit.
+    ``andere``: die uebrigen geladenen Spaces mit Agent-Teil; ihre Karten zaehlen im Vergleich mit, aber nur
+    die derselben Marke (wie im Chat dieser Marke): sonst laege ein Gegenbeispiel hier bei einem fremden
+    Space und im Chat, wo dessen Karte fehlt, beim eigenen.
     Ergebnis genau ``{frei, treffer, faelle, gegen_treffer, satz}``. Nur ein Fehler beim Einbetten
     (Aufrufe der Weiche) gibt ``SATZ_EINBETTEN``; jeder andere Fehler wirft weiter (der Aufrufer meldet ihn).
     """
@@ -826,7 +906,7 @@ def auswerten(space: CustomSpace, weiche: Any, andere: Any) -> Dict[str, Any]:
     agent = space.agent
     if not agent.prueffaelle:
         return ohne_treffer(SATZ_KEINE_PRUEFFAELLE)
-    karten = [zusatzkarte(space)] + [zusatzkarte(a) for a in andere
+    karten = [zusatzkarte(space)] + [zusatzkarte(a) for a in der_marke(andere, space.org)
                                      if a.agent is not None and a.kennung != space.kennung]
 
     def waehlt(v: Any) -> Tuple[Optional[str], Optional[str]]:

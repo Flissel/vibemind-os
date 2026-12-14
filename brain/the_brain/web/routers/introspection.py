@@ -3928,10 +3928,25 @@ def _custom_protokoll_setzen(request: Request, satz: str, rueckmeldung: str) -> 
         pass
 
 
+def organisation_der_anfrage(request: Request) -> Optional[str]:
+    """Die Marke, fuer die die Anfrage Custom Spaces sieht: Kopf ``X-VibeMind-Organisation``. Ohne Kopf
+    ``vibemind`` (wie heute), ein ungueltiger oder doppelter Kopf ``None`` (dann keine Custom Spaces).
+
+    Das Gehirn hat keinen Einlass; den Kopf schickt die App (ab Welle 3). Er waehlt nur, welche Custom
+    Spaces die Anfrage sieht; erreicht wird ein Space weiter nur mit dem Beleg "getippt" der App. Wirft nie."""
+    from core import custom_spaces as _cs
+
+    try:
+        return _cs.org_aus_kopf(request.headers.getlist(_cs.KOPF_ORGANISATION))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _custom_erkennen(satz: str, karten: Any) -> Dict[str, Any]:
     """Bewertet den Satz mit der Weiche fuer Custom Spaces: alle eingebauten Karten und die Karten
-    ALLER geladenen Spaces mit Agent-Teil (dieselbe Menge wie beim Aufnehmen, routing._custom_aufnehmen),
-    nicht nur der freien. Laeuft in eigenem Faden; Fehler (auch des Einbettens) gehen nach oben."""
+    ALLER geladenen Spaces der Marke der Anfrage mit Agent-Teil (dieselbe Menge wie beim Aufnehmen,
+    routing._custom_aufnehmen), nicht nur der freien. Laeuft in eigenem Faden; Fehler (auch des
+    Einbettens) gehen nach oben."""
     from core import weiche as _weiche
 
     return _weiche.custom_weiche().bewerten_mit(satz, karten)
@@ -3941,23 +3956,25 @@ async def _custom_space_stufe(request: Request, pe: Any, trace_id: str, intent: 
                               body: Dict[str, Any]) -> Optional[JSONResponse]:
     """Neue Stufe im Chat-Weg (Stufe 6): ein getippter Satz fuer einen freien Custom Space geht ueber
     die Weiche zum Agenten (core/custom_space_ziel.ablauf). Sonst ``None``: der Satz laeuft unveraendert
-    weiter. Vorbedingungen: kein mitgebrachter Plan, mindestens ein freier Space, Beleg "getippt" der
-    App. Ohne Beleg erfaehrt der Satz nicht, ob es Custom Spaces gibt. Jedes andere Ergebnis der Weiche,
-    jede Ausnahme und die Zeitgrenze fuehren auf den normalen Weg. Logs nennen nie den Satz."""
+    weiter. Vorbedingungen: kein mitgebrachter Plan, mindestens ein freier Space der Marke der Anfrage,
+    Beleg "getippt" der App. Ohne Beleg erfaehrt der Satz nicht, ob es Custom Spaces gibt. Jedes andere
+    Ergebnis der Weiche, jede Ausnahme und die Zeitgrenze fuehren auf den normalen Weg. Logs nennen nie
+    den Satz. Spaces anderer Marken gibt es hier nicht: weder als Ziel noch als Karte im Vergleich."""
     if body.get("plan") is not None:
         return None
     from core import custom_spaces as _cs
 
-    frei = _cs.freie_spaces()                      # wirft nie
+    org = organisation_der_anfrage(request)
+    frei = _cs.freie_spaces(org)                   # wirft nie; ohne gueltige Marke leer
     if not frei:
         return None
-    # Verglichen wird mit den Karten aller geladenen Spaces mit Agent-Teil, wie beim Aufnehmen: sonst
-    # landete ein Gegenbeispiel von X, das dort beim nicht freien Y lag, im Chat bei X. Gehandelt wird
-    # nur, wenn der gewaehlte Bereich ein freier Space ist.
+    # Verglichen wird mit den Karten aller geladenen Spaces dieser Marke mit Agent-Teil, wie beim
+    # Aufnehmen: sonst landete ein Gegenbeispiel von X, das dort beim nicht freien Y lag, im Chat bei X.
+    # Gehandelt wird nur, wenn der gewaehlte Bereich ein freier Space ist.
     try:
         from core import weiche as _weiche
 
-        karten = [_cs.zusatzkarte(s) for s in _cs.laden() if s.agent is not None]
+        karten = [_cs.zusatzkarte(s) for s in _cs.der_marke(_cs.laden(), org) if s.agent is not None]
         # Kalte Weiche oder neue Fassung einer Karte: im Hintergrund aufwaermen; dieser Satz geht den
         # normalen Weg. In die Zeitgrenze unten zaehlen nur Einbetten des Satzes und Bewerten.
         if not _weiche.custom_bereit(karten):
@@ -4037,6 +4054,11 @@ async def _multihop_execute(request: Request):
     skip_shortcut = bool(body.get("force_planner"))
     from core import chat_ereignis as _chat_ereignis
     _chat_ereignis.kontext_setzen(body.get("context"))
+    # Marke der Anfrage fuer die Custom Spaces (Kopf X-VibeMind-Organisation, ohne Kopf vibemind). Auch
+    # fuer Wege ohne die Anfrage (Space eines Plan-Schritts in den Ereignissen): to_thread nimmt sie mit.
+    from core import custom_spaces as _cs_marke
+    _org = organisation_der_anfrage(request)
+    _cs_marke.anfrage_org_setzen(_org)
 
     # E2E-Trace (2026-06-09): EINE durchgaengige Correlation-ID am Eingang. Faedelt
     # durch ALLE Zweige (auch SoM/som-team/no-plan, die kein plan_id haben) - sie
@@ -4179,10 +4201,11 @@ async def _multihop_execute(request: Request):
         # erfaehrt nicht, welche Custom Spaces es gibt. Mit dem Beleg: ein fester Hinweis auf normale
         # Saetze. Danach Stufe 6 (_custom_space_stufe): ein getippter Satz fuer einen freien Custom
         # Space geht ueber die Weiche zum Agenten; alles andere laeuft unveraendert weiter.
-        # Ohne Zusatzdatei trifft nichts davon zu, und der Satz laeuft wie bisher.
+        # Ohne Zusatzdatei trifft nichts davon zu, und der Satz laeuft wie bisher. Dasselbe gilt, wenn die
+        # Marke der Anfrage keinen Custom Space hat: Spaces anderer Marken sind fuer sie nicht vorhanden.
         if plan is None:
             from core import custom_spaces as _cs
-            if _cs.sieht_aus_wie_custom(intent):
+            if _cs.sieht_aus_wie_custom(intent, _org):
                 from core.desktop_tagesrest import KOPF_EINGABE as _cs_kopf, herkunft_pruefen as _cs_herkunft
                 from core.herkunft import ABLEHNUNG as _cs_ablehnung
                 # Ins Plan-Protokoll ein fester Platzhalter statt des Satzes: custom.x.y {...} kann

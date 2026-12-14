@@ -115,7 +115,7 @@ def umgebung(tmp_path, monkeypatch):
 def frei(umgebung, weiche):
     (s,) = cs.laden()
     cs.freigabe_setzen(s, ERGEBNIS)
-    assert [x.kennung for x in cs.freie_spaces()] == [KENNUNG]
+    assert [x.kennung for x in cs.freie_spaces("vibemind")] == [KENNUNG]
     weiche.einbetten_zusatz(cs.zusatzkarte(s))
     return s
 
@@ -227,7 +227,7 @@ def test_nicht_freier_space_wird_nicht_erkannt(client, umgebung, ablauf, weiche,
         daten = json.loads(freigabe.read_text(encoding="utf-8"))
         daten[KENNUNG]["fingerabdruck"] = "0" * 64
         _schreiben(freigabe, daten)
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
     r = _frage(client, SATZ_CUSTOM, getippt=True)
     _normal(r)
     assert ablauf == [] and weiche.ergebnisse == []
@@ -390,7 +390,7 @@ def zwei(umgebung, weiche):
     spaces = cs.laden()
     assert [s.kennung for s in spaces] == [KENNUNG, ANDERE] and all(s.agent is not None for s in spaces)
     cs.freigabe_setzen(spaces[0], ERGEBNIS)
-    assert [s.kennung for s in cs.freie_spaces()] == [KENNUNG]
+    assert [s.kennung for s in cs.freie_spaces("vibemind")] == [KENNUNG]
     for s in spaces:
         weiche.einbetten_zusatz(cs.zusatzkarte(s))
     return spaces

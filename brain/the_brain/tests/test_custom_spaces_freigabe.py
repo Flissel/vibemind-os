@@ -114,11 +114,11 @@ def test_frei_nur_mit_freigabe_und_gleichem_fingerabdruck(umgebung):
     zusatz, freigabe = umgebung
     _schreiben(zusatz, _eintrag())
     (s,) = cs.laden()
-    assert cs.freie_spaces() == ()                             # keine Freigabe-Datei
+    assert cs.freie_spaces("vibemind") == ()                             # keine Freigabe-Datei
     cs.freigabe_setzen(s, {**ERGEBNIS, "frei": False})
-    assert cs.freie_spaces() == ()                             # Freigabe verweigert
+    assert cs.freie_spaces("vibemind") == ()                             # Freigabe verweigert
     cs.freigabe_setzen(s, ERGEBNIS)
-    assert [x.kennung for x in cs.freie_spaces()] == [KENNUNG]
+    assert [x.kennung for x in cs.freie_spaces("vibemind")] == [KENNUNG]
     eintrag = json.loads(freigabe.read_text(encoding="utf-8"))[KENNUNG]
     assert set(eintrag) == {"fingerabdruck", "frei", "treffer", "faelle", "gegen_treffer", "zeit"}
     assert eintrag["fingerabdruck"] == cs.fingerabdruck(s) and eintrag["frei"] is True
@@ -127,7 +127,7 @@ def test_frei_nur_mit_freigabe_und_gleichem_fingerabdruck(umgebung):
     daten = json.loads(freigabe.read_text(encoding="utf-8"))
     daten[KENNUNG]["fingerabdruck"] = "0" * 64
     _schreiben(freigabe, daten)
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
 
 
 @pytest.mark.parametrize("frei", ["true", 1, "ja", None, [True]])
@@ -136,7 +136,7 @@ def test_nur_ein_echtes_true_gilt_als_frei(umgebung, frei):
     _schreiben(zusatz, _eintrag())
     (s,) = cs.laden()
     _schreiben(freigabe, {KENNUNG: {"fingerabdruck": cs.fingerabdruck(s), "frei": frei}})
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
 
 
 def test_neue_fassung_ohne_aufnehmen_ist_nicht_frei(umgebung):
@@ -144,14 +144,14 @@ def test_neue_fassung_ohne_aufnehmen_ist_nicht_frei(umgebung):
     _schreiben(zusatz, _eintrag())
     (s,) = cs.laden()
     cs.freigabe_setzen(s, ERGEBNIS)
-    assert len(cs.freie_spaces()) == 1
+    assert len(cs.freie_spaces("vibemind")) == 1
     neu = _eintrag()
     neu["gehirn"][0]["beispielsaetze"]["liste"][0] = "zeig mir bitte alle Ausgaben"
     _schreiben(zusatz, neu)
-    assert cs.freie_spaces() == ()                             # kein aufnehmen dazwischen
+    assert cs.freie_spaces("vibemind") == ()                             # kein aufnehmen dazwischen
     assert len(cs.laden()) == 1                                # der Space selbst gilt weiter
     cs.freigabe_setzen(cs.laden()[0], ERGEBNIS)
-    assert len(cs.freie_spaces()) == 1                         # nach aufnehmen wieder frei
+    assert len(cs.freie_spaces("vibemind")) == 1                         # nach aufnehmen wieder frei
 
 
 def test_freigabe_aus_anderem_prozess_wird_gesehen(umgebung):
@@ -160,11 +160,11 @@ def test_freigabe_aus_anderem_prozess_wird_gesehen(umgebung):
     (s,) = cs.laden()
     _schreiben(freigabe, {KENNUNG: {"fingerabdruck": cs.fingerabdruck(s), "frei": False,
                                     "treffer": 1, "faelle": 4, "gegen_treffer": 0, "zeit": 1.0}})
-    assert cs.freie_spaces() == ()                             # Stand in diesem Prozess gemerkt
+    assert cs.freie_spaces("vibemind") == ()                             # Stand in diesem Prozess gemerkt
     # Prozess B schreibt von Hand: nur Aenderungszeit und Inhalt aendern sich
     _schreiben(freigabe, {KENNUNG: {"fingerabdruck": cs.fingerabdruck(s), "frei": True,
                                     "treffer": 4, "faelle": 4, "gegen_treffer": 0, "zeit": 2.0}})
-    assert [x.kennung for x in cs.freie_spaces()] == [KENNUNG]
+    assert [x.kennung for x in cs.freie_spaces("vibemind")] == [KENNUNG]
 
 
 def test_entfernen_nimmt_die_freigabe_weg(umgebung):
@@ -172,9 +172,9 @@ def test_entfernen_nimmt_die_freigabe_weg(umgebung):
     _schreiben(zusatz, _eintrag())
     (s,) = cs.laden()
     cs.freigabe_setzen(s, ERGEBNIS)
-    assert len(cs.freie_spaces()) == 1
+    assert len(cs.freie_spaces("vibemind")) == 1
     cs.freigabe_loeschen(KENNUNG)
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
     assert KENNUNG not in json.loads(freigabe.read_text(encoding="utf-8"))
 
 
@@ -185,7 +185,7 @@ def test_entfernen_eines_unbekannten_ist_kein_fehler(umgebung):
     (s,) = cs.laden()
     cs.freigabe_setzen(s, ERGEBNIS)
     cs.freigabe_loeschen("gibts_nicht")                        # Datei, anderer Eintrag
-    assert len(cs.freie_spaces()) == 1
+    assert len(cs.freie_spaces("vibemind")) == 1
     _schreiben(freigabe, "{", text=True)
     cs.freigabe_loeschen(KENNUNG)                              # kaputte Datei: kein Fehler
 
@@ -195,13 +195,13 @@ def test_kaputte_freigabe_datei_heisst_nichts_ist_frei(umgebung, caplog):
     _schreiben(zusatz, _eintrag())
     (s,) = cs.laden()
     cs.freigabe_setzen(s, ERGEBNIS)
-    assert len(cs.freie_spaces()) == 1
+    assert len(cs.freie_spaces("vibemind")) == 1
     for inhalt in ("{", "", "[1,2]", '{"reisekasse": 5}', "\x00\x01"):
         caplog.clear()
         _schreiben(freigabe, inhalt, text=True)
         with caplog.at_level(logging.WARNING, logger=cs.logger.name):
-            assert cs.freie_spaces() == ()                     # wirft nicht
-            assert cs.freie_spaces() == ()
+            assert cs.freie_spaces("vibemind") == ()                     # wirft nicht
+            assert cs.freie_spaces("vibemind") == ()
         warnungen = [r for r in caplog.records if r.levelno >= logging.WARNING]
         assert len(warnungen) <= 1                             # hoechstens eine je Aenderung
         text = " ".join(r.getMessage() for r in caplog.records)
@@ -215,7 +215,7 @@ def test_kaputte_freigabe_datei_wird_einmal_gemeldet(umgebung, caplog):
     _schreiben(freigabe, "{", text=True)
     with caplog.at_level(logging.WARNING, logger=cs.logger.name):
         for _ in range(4):
-            assert cs.freie_spaces() == ()
+            assert cs.freie_spaces("vibemind") == ()
     assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
 
 
@@ -225,7 +225,7 @@ def test_freigabe_ohne_agent_teil_ist_nie_frei(umgebung):
     (s,) = cs.laden()
     assert s.agent is None
     cs.freigabe_setzen(s, ERGEBNIS)
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
 
 
 def test_freigabe_setzen_schreibt_atomar_und_behaelt_andere_eintraege(umgebung):
@@ -290,6 +290,6 @@ def test_freie_spaces_prueft_den_fingerabdruck_der_gelesenen_fassung(umgebung, m
     (b,) = cs.laden()                                         # der Zustand im Modul ist jetzt Fassung B
     assert cs.fingerabdruck(b) != cs.fingerabdruck(a)
     monkeypatch.setattr(cs, "laden", lambda **k: (a,))        # ... die Hand haelt noch Fassung A
-    assert [s.kennung for s in cs.freie_spaces()] == [KENNUNG]
+    assert [s.kennung for s in cs.freie_spaces("vibemind")] == [KENNUNG]
     monkeypatch.setattr(cs, "laden", lambda **k: (b,))        # Fassung B ist nicht aufgenommen
-    assert cs.freie_spaces() == ()
+    assert cs.freie_spaces("vibemind") == ()
