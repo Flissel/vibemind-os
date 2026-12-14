@@ -194,8 +194,9 @@ Einlass auch Anfragen für jede andere Marke unter derselben übergeordneten Org
 - Die App schickt die aktive Marke in einem Kopf `X-VibeMind-Organisation: <kurzname>` mit. Der
   Einlass fragt die Auskunft für genau diese Organisation und nimmt die Anfrage an, wenn sie die
   eingestellte Organisation ist oder eine Marke mit derselben übergeordneten Organisation
-  (`organization.ueber`). Die übergeordnete Organisation der eigenen Einstellung erfährt der
-  Einlass einmal aus der Auskunft und merkt sie sich.
+  (`organization.ueber`). Die übergeordnete Organisation steht als eigene Einstellung
+  `VIBEMIND_ZUGANG_UEBER` am Dienst (Nachtrag 14.12. beim Plan: einfacher und prüfbarer als sie aus
+  der Auskunft zu lernen). Fehlt sie, nimmt der Einlass wie heute nur die eigene Organisation an.
 - Ohne Kopf gilt die eingestellte Organisation, genau wie heute. So bleiben alle bestehenden
   Schlüssel (Gehirn, Rowboat-Aufträge, Coding) gültig, und kein Dienst muss umgestellt werden.
 - Das Ergebnis des Einlasses gibt dem Dienst die Organisation weiter (Kurzname). Ein Dienst, der
