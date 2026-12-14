@@ -41,6 +41,9 @@ der App zwischen den Marken springen.
   wechseln gehört **auf die Hauptseite** der App.
 - Konzepte in Rowboat sind **gemeinsame Vorlagen** je Space, damit sie immer gleich ausgefüllt
   werden. Unterscheiden muss sich, für wen die Daten gelten und wer sie sieht.
+- **Alle Bereiche hängen an der Marke**, nicht nur die Marketing-Strecke: auch Ideas, Project,
+  Gehirn und Chat, Lernen, Sales-Oberfläche, Abrechnung, Portfolio, Events und die übrigen Spaces
+  trennen ihre Daten je Organisation.
 
 ## Ziele
 
@@ -48,7 +51,7 @@ der App zwischen den Marken springen.
   Bereichen.
 - Die übergeordnete Organisation VibeMind sieht alle Marken-Organisationen und arbeitet in ihnen mit.
 - Oben in der App wählt man die aktive Marke. Alles, was die App danach zeigt, gilt für diese
-  Marke: Bereiche, Marketing, Custom Spaces, Rowboat-Konzepte.
+  Marke. Nach der letzten Welle (siehe „Wellen") gilt das für jeden Bereich.
 - Der Wechsel geht ohne Neustart der App.
 - Mitglieder der übergeordneten Organisation legen neue Marken direkt auf der Hauptseite an.
 - Ein Custom Space gehört der Marke, in der er übernommen wurde, und erscheint nur dort.
@@ -114,7 +117,38 @@ dazukommen, ohne A zu ersetzen.
 - **Custom Spaces**: Einträge in `custom-spaces.json` (Kennung, Titel, Port, Zustand, Vertrag) ohne
   Besitzer. Die Kennung des Space ist zugleich sein Bereich im Zugangsdienst.
 
+## Wellen
+
+Stufe 1 wird in vier Wellen gebaut und ausgerollt. Jede Welle bekommt einen eigenen Plan, jede
+wird einzeln mit dem Betreiber ausgerollt. Reihenfolge vom Betreiber bestätigt (14.12.).
+
+| Welle | Inhalt | Warum hier |
+|---|---|---|
+| 0 Fundament | Zugangsdienst (Abschnitte 1, 2, 6), Einlass (3), App-Umschalter und „Neue Marke" (5), Bestand übernehmen (9) | Ohne sie geht keine andere Welle |
+| 1 Bereiche mit Firmenbezug | Marketing samt Video Studio (4), Custom Spaces (7), Rowboat-Konzepte und Video-Aufträge mit Sales (8), Abrechnung, Portfolio, Event-Management, Auftragsbuch (10) | Ein Firmenbegriff ist schon da und wird nur auf die Organisation abgebildet; danach ist der Umschalter brauchbar |
+| 2 Gemeinsame Tabellen | Ideas, Project, SWE Design, Blue Rose, Agent Farm, Lernen | Tabellen in `public` ohne Firma, verdrahtet über Abgleich-Trigger; eigener Entwurfsnachtrag |
+| 3 Wissensgraphen | Gehirn und Chat (Qdrant, Neo4j), MiroFish, Rowboat-Wissensordner | Am teuersten und mit dem größten Risiko; Wachstumszahlen je Organisation (Stufe 3) hängen daran; eigener Entwurfsnachtrag |
+
+Welle 2 und 3 bekommen vor ihrem Plan je einen kurzen Nachtrag zu diesem Entwurf, weil dort die
+Datenablage erst genauer gelesen werden muss (Lernen ist noch gar nicht erhoben). Die Regeln in
+Abschnitt 0 gelten für alle Wellen.
+
 ## Entwurf
+
+### 0. Regeln für jeden Bereich
+
+- Ein Bereich nimmt die Organisation nur aus dem Ergebnis des Einlasses, nie aus Adresse, Cookie,
+  Formular oder dem Text einer Anfrage.
+- Jeder gespeicherte Datensatz eines Bereichs trägt die Organisation (Kurzname). Ein vorhandener
+  Firmenbegriff (`org`, `mandant`, `laden`, `firma`) wird darauf abgebildet, nicht doppelt geführt.
+- Lesen filtert immer auf die aktive Organisation. Ein Datensatz einer anderen Organisation ist für
+  die Anfrage nicht vorhanden (404, nicht 403).
+- Alle heutigen Daten gehören der Marke `vibemind`.
+- *Meine Festlegung:* Der Desktop Space hängt nicht an der Marke. Er steuert den Bildschirm des
+  Geräts und hat keine eigenen Daten.
+- Ein Bereich, der den Kopf noch nicht versteht, steht nicht auf der Liste der App (Abschnitt 3)
+  und zeigt bis zu seiner Welle für jede Marke die Daten von `vibemind`. Der Umschalter sagt bei
+  solchen Bereichen „gilt noch für alle Marken".
 
 ### 1. Datenmodell im Zugangsdienst
 
@@ -255,6 +289,22 @@ Einlass auch Anfragen für jede andere Marke unter derselben übergeordneten Org
 - Markenhandbücher in Rowboat: Der Ordner einer Firma wird über den Namen der Organisation gefunden.
   Groß- und Kleinschreibung zählt dabei nicht.
 
+### 10. Weitere Bereiche mit Firmenbezug (Welle 1)
+
+Gelesen am 14.12., die Einzelheiten klärt der Plan der Welle:
+
+- **Abrechnung** hat `org` in allen Tabellen und hängt am Einlass. Die Organisation kommt künftig
+  aus dem Einlass statt aus der Einstellung.
+- **Portfolio** hat eine eigene Tabelle `portfolio.organisation` und hängt am Einlass. Ihre
+  Kennungen werden auf die Kurznamen des Zugangsdienstes abgebildet; die eigene Tabelle bleibt
+  für die Daten der Organisation im Portfolio, nicht für Rechte.
+- **Event-Management** führt `event.firma` mit `firma_id` in fast allen Tabellen und hängt noch
+  nicht am Einlass. Eine Firma dort ist ein Geschäftspartner einer Messe, nicht die eigene
+  Organisation; die eigene Organisation kommt als neue Spalte dazu.
+- **Auftragsbuch** kennt `mandant` und `laden`. `mandant` wird der Kurzname der Organisation.
+- **Sales** trennt je Laden mit eigenem Schema. Jeder Laden gehört genau einer Organisation
+  (Liste in Sales), die Sales-Oberfläche zeigt nur Läden der aktiven Marke.
+
 ### 9. Bestand übernehmen
 
 - Die heutige Organisation `vibemind` bleibt, was sie ist, und wird die Marken-Organisation
@@ -298,5 +348,4 @@ dem neuen Einlass und ihren Marken-Änderungen; erst dann die App, die den Kopf 
   wird.
 - Wie die App die aktive Marke an das eingebettete Rowboat weitergibt.
 - Wie Sales die Liste der Marken je Laden speichert.
-- Aufteilung in Pläne: vermutlich (a) Zugangsdienst und Einlass, (b) App, (c) Marketing,
-  (d) Custom Spaces, (e) Rowboat und Sales.
+- Aufteilung innerhalb einer Welle in mehrere Pläne, wenn eine Welle zu groß für einen wird.
