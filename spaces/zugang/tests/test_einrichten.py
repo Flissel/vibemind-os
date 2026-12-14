@@ -297,3 +297,15 @@ def test_einrichten_marke_ohne_ueber(teile):
     code, zeilen = lauf(teile, "marke", "markeb", "Marke B")
     assert code == 1 and "uebergeordnete" in zeilen[0]
     assert speicher.organisationen() == []
+
+@pytest.mark.parametrize("bereiche", [None, []])
+def test_einrichten_marke_ohne_bereiche_der_ueber(teile, bereiche):
+    # Eine Marke ohne Bereiche waere leer, und Einschraenkungen der uebergeordneten griffen nicht.
+    speicher, _ = teile
+    lauf(teile, *UEBER)
+    ueber = speicher.organisation("plattform")
+    speicher.regel_setzen(ueber.id, "organization", ueber.id, None, bereiche, "")
+    code, zeilen = lauf(teile, "marke", "markeb", "Marke B")
+    assert code == 1 and zeilen[0].startswith("Abgebrochen, nichts geaendert")
+    assert "keine Bereiche" in zeilen[0]
+    assert [o.kurzname for o in speicher.organisationen()] == ["plattform"]

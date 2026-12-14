@@ -11,7 +11,8 @@
 uebergeordnete). Der Kurzname einer Marke hat nur Kleinbuchstaben und Ziffern (2 bis 31 Zeichen, vorne
 ein Buchstabe); der der uebergeordneten darf auch Bindestriche haben.
 
-`marke` legt eine Marke ohne Mitglieder an, mit den Bereichen der uebergeordneten Organisation. Deren
+`marke` legt eine Marke ohne Mitglieder an, mit den Bereichen der uebergeordneten Organisation (hat
+diese keine, bricht der Befehl ab). Deren
 Admins arbeiten darin mit, solange die Marke die Mitarbeit nicht abschaltet.
 
 Ohne --admin-konto entsteht ein neues Konto, und der Befehl gibt den Einladungs-Link aus (einmal,
@@ -127,6 +128,9 @@ def marke_einrichten(speicher: Speicher, kurzname: str, name: str) -> Org:
     if speicher.organisation(kurzname) is not None:
         raise Abbruch("Diesen Kurznamen gibt es schon")
     bereiche = speicher.regel(ueber.id, "organization", ueber.id).bereiche or frozenset()
+    if not bereiche:
+        # Die Marke waere leer, und Einschraenkungen der uebergeordneten griffen in ihr nicht.
+        raise Abbruch("Die uebergeordnete Organisation hat keine Bereiche (zuerst ihre Bereiche setzen)")
     try:
         org = speicher.organisation_anlegen(kurzname, name.strip(), "marke")
     except GibtEsSchon:

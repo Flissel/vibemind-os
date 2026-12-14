@@ -717,6 +717,10 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
                 raise _fehler(403, KEIN_ZUGANG)
         if ueber is None:
             raise _fehler(409, "Es gibt keine uebergeordnete Organisation")
+        bereiche = bereiche_der_org(ueber)
+        if not bereiche:
+            # Die Marke waere leer, und Einschraenkungen der uebergeordneten griffen in ihr nicht.
+            raise _fehler(409, "Die uebergeordnete Organisation hat keine Bereiche")
         if not MARKE_KURZNAME.fullmatch(ein.kurzname):
             raise _fehler(422, "Ungueltiger Kurzname")
         name = name_von(ein.name)
@@ -727,7 +731,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         except GibtEsSchon:
             raise _fehler(409, "Diesen Kurznamen gibt es schon") from None
         try:
-            speicher.regel_setzen(org.id, "organization", org.id, None, sorted(bereiche_der_org(ueber)), "")
+            speicher.regel_setzen(org.id, "organization", org.id, None, sorted(bereiche), "")
         except Exception:
             speicher.organisation_loeschen(org.id)    # keine Marke ohne ihre Regel zuruecklassen
             raise

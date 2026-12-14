@@ -81,6 +81,17 @@ def test_ohne_ueber_409():
     assert w.speicher.organisation("markez") is None
 
 
+@pytest.mark.parametrize("bereiche", [None, []])
+def test_ueber_ohne_bereiche_409(w, bereiche):
+    # Eine Marke ohne Bereiche waere leer, und Einschraenkungen der uebergeordneten griffen nicht.
+    w.speicher.regel_setzen(w.plattform.id, "organization", w.plattform.id, None, bereiche, "")
+    for kopf in (w.als(w.ben), w.als(w.opa)):
+        antwort = w.client.post(MARKEN, json={"kurzname": "markez", "name": "Marke Z"}, headers=kopf)
+        assert antwort.status_code == 409
+        assert antwort.json()["detail"] == "Die uebergeordnete Organisation hat keine Bereiche"
+    assert w.speicher.organisation("markez") is None
+
+
 def test_doppelter_kurzname_409(w):
     for kurzname in ("markeb", "plattform", "acme"):
         antwort = w.client.post(MARKEN, json={"kurzname": kurzname, "name": "Nochmal"}, headers=w.als(w.ben))
