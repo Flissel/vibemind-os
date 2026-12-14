@@ -32,7 +32,7 @@ from typing import Callable, Sequence
 
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.regeln import bereich_gueltig
-from spaces.zugang.speicher import ARTEN, MARKE_KURZNAME, Org, Speicher
+from spaces.zugang.speicher import ARTEN, MARKE_KURZNAME, GibtEsSchon, KurznameUngueltig, Org, Speicher
 from spaces.zugang.supabase_auth import KontoGibtEsSchon, SupabaseAuth
 
 _KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
@@ -122,7 +122,12 @@ def marke_einrichten(speicher: Speicher, kurzname: str, name: str) -> Org:
     if speicher.organisation(kurzname) is not None:
         raise Abbruch("Diesen Kurznamen gibt es schon")
     bereiche = speicher.regel(ueber.id, "organization", ueber.id).bereiche or frozenset()
-    org = speicher.organisation_anlegen(kurzname, name.strip(), "marke")
+    try:
+        org = speicher.organisation_anlegen(kurzname, name.strip(), "marke")
+    except GibtEsSchon:
+        raise Abbruch("Diesen Kurznamen gibt es schon") from None      # zwischen Pruefung und Anlegen vergeben
+    except KurznameUngueltig:
+        raise Abbruch(MARKE_UNGUELTIG) from None
     try:
         speicher.regel_setzen(org.id, "organization", org.id, None, sorted(bereiche), "")
     except Exception:

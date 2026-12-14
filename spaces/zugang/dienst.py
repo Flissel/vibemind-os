@@ -125,7 +125,7 @@ class OrgAendern(_Streng):
 
 
 class MarkeNeu(_Streng):
-    kurzname: str
+    kurzname: str = Field(max_length=63)
     name: str = Field(min_length=1, max_length=200)
 
 
@@ -255,6 +255,15 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         if not ist_betreiber(konto) and not aktiver_admin(org, speicher.mitglied(org.id, konto.kennung)):
             raise _fehler(403, KEIN_ZUGANG)
         return konto, org
+
+    def darf_admin_vergeben(request: Request, kurzname: str) -> None:
+        """403, wenn der Aufrufer die Admin-Rolle in dieser Organisation nicht vergeben oder nehmen darf.
+
+        Das darf nur ein direkter Admin der Organisation oder der Betreiber. Ein Admin der
+        uebergeordneten verwaltet in einer Marke nur gewoehnliche Mitglieder: Sonst setzte er dort einen
+        eigenen Admin ein, der die abgeschaltete Mitarbeit wieder einschaltet.
+        """
+        direkter_verwalter(request, kurzname)
 
     def verwalter(request: Request, kurzname: str) -> tuple[Konto, Org]:
         """Admin dieser Organisation (nicht gesperrt) oder Betreiber.
@@ -531,6 +540,8 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     @app.post("/v1/verwaltung/{org}/mitglieder", status_code=201)
     def mitglied_anlegen(request: Request, org: str, ein: MitgliedNeu) -> dict:
         wer, o = verwalter(request, org)
+        if ein.admin:
+            darf_admin_vergeben(request, org)
         mail = ein.mail.strip().lower()
         if not _MAIL.fullmatch(mail):
             raise _fehler(422, "Das ist keine Mail-Adresse")
@@ -571,6 +582,8 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         wer, o = verwalter(request, org)
         mitglied = mitglied_oder_404(o, konto)
         gesetzt = ein.model_fields_set
+        if "admin" in gesetzt and ein.admin is not None and ein.admin != mitglied.admin:
+            darf_admin_vergeben(request, org)
         bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
         verliert_admin = "admin" in gesetzt and ein.admin is False and mitglied.admin
         wird_gesperrt = "gesperrt" in gesetzt and ein.gesperrt is True
@@ -586,7 +599,8 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     @app.delete("/v1/verwaltung/{org}/mitglieder/{konto}", status_code=204)
     def mitglied_loeschen(request: Request, org: str, konto: str) -> Response:
         wer, o = verwalter(request, org)
-        mitglied_oder_404(o, konto)
+        if mitglied_oder_404(o, konto).admin:
+            darf_admin_vergeben(request, org)     # einen Admin nimmt nur die Organisation selbst heraus
         letzter_admin_schuetzen(o, konto)
         speicher.mitglied_loeschen(o.id, konto)
         log.info("Mitglied geloescht: org=%s konto=%s durch=%s", o.kurzname, konto, wer.kennung)
@@ -596,6 +610,8 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     def einladung_neu(request: Request, org: str, konto: str) -> dict:
         wer, o = verwalter(request, org)
         mitglied = mitglied_oder_404(o, konto)
+        if mitglied.admin:
+            darf_admin_vergeben(request, org)     # wer den Link oeffnet, uebernimmt ein Admin-Konto
         # Ein Link setzt das Passwort ohne Beweis, wem das Konto gehoert. Darum nur, solange das
         # eingeladene Mitglied sein Passwort noch nie selbst gesetzt hat, und nie fuer ein Konto, das
         # der Betreiber angehaengt hat, das noch woanders Mitglied ist oder das selbst Betreiber ist.

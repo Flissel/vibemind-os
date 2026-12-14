@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from spaces.zugang import einrichten, schluessel
+from spaces.zugang.speicher import GibtEsSchon, KurznameUngueltig
 from spaces.zugang.tests.hilfen import FalscheAuth, Schluesselpaar, SpeicherImGedaechtnis
 
 ADRESSE = "https://zugang.example.invalid"
@@ -241,6 +242,21 @@ def test_einrichten_marke_ungueltig(teile, argv):
     lauf(teile, *UEBER)
     code, zeilen = lauf(teile, *argv)
     assert code == 1 and "nichts geaendert" in zeilen[0]
+    assert [o.kurzname for o in speicher.organisationen()] == ["plattform"]
+
+
+@pytest.mark.parametrize("fehler", [GibtEsSchon, KurznameUngueltig])
+def test_einrichten_marke_fehler_des_speichers_ist_abbruch(teile, monkeypatch, fehler):
+    # z. B. zwischen Pruefung und Anlegen vergeben: die normale Meldung, kein Traceback
+    speicher, _ = teile
+    lauf(teile, *UEBER)
+
+    def scheitert(*a, **k):
+        raise fehler()
+
+    monkeypatch.setattr(speicher, "organisation_anlegen", scheitert)
+    code, zeilen = lauf(teile, "marke", "markeb", "Marke B")
+    assert code == 1 and zeilen[0].startswith("Abgebrochen, nichts geaendert")
     assert [o.kurzname for o in speicher.organisationen()] == ["plattform"]
 
 
