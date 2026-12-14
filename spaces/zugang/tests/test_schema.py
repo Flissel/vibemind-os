@@ -54,7 +54,7 @@ _SQL_WORTE = {
     "select", "from", "where", "and", "order", "by", "insert", "into", "values", "returning", "update",
     "set", "delete", "join", "on", "is", "not", "null", "in", "conflict", "do", "excluded", "now",
     "to_timestamp", "extract", "epoch", "text", "uuid", "zugang", "s", "o", "m",
-    "case", "when", "then", "end", "for",
+    "case", "when", "then", "end", "for", "no", "key",
 }
 
 
@@ -150,7 +150,7 @@ def test_speicher_im_gedaechtnis_hat_dieselben_methoden():
 def test_ernennung_und_einladung_laufen_unter_derselben_kontosperre():
     # Ohne Migration: Die Mitglieds-Zeilen des Kontos werden gesperrt (feste Reihenfolge), in der
     # Ernennung, beim Ausstellen ohne Recht auf Admin und beim Wieder-Oeffnen eines Links.
-    sperre = "select admin from zugang.mitglied where konto_kennung = %s::uuid order by org_id for update"
+    sperre = "select admin from zugang.mitglied where konto_kennung = %s::uuid order by org_id for no key update"
     assert sperre in sql_saetze()
     quelle = inspect.getsource(speicher.PgSpeicher)
     for methode in ("mitglied_anlegen", "mitglied_admin_setzen", "einladung_anlegen", "einladung_freigeben"):

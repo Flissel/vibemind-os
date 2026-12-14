@@ -241,10 +241,12 @@ class PgSpeicher:
 
         Ernennung, Ausstellen eines Links ohne Recht auf Admin und Wieder-Oeffnen eines Links nehmen diese
         Sperre, damit sie nacheinander laufen (keine Migration noetig). Die feste Reihenfolge nach
-        Organisation haelt mehrere Sperren frei von Verklemmungen.
+        Organisation haelt mehrere Sperren frei von Verklemmungen. `for no key update` statt `for update`:
+        Das Anlegen von Schluesseln und Einladungen nimmt ueber den Fremdschluessel ein `key share` auf
+        dieselbe Zeile; damit kollidiert nur `for update` und kann sich verklemmen.
         """
         zeilen = conn.execute("select admin from zugang.mitglied where konto_kennung = %s::uuid"
-                              " order by org_id for update", (konto_kennung,)).fetchall()
+                              " order by org_id for no key update", (konto_kennung,)).fetchall()
         return any(z[0] for z in zeilen)
 
     def mitglied_anlegen(self, org_id: str, konto_kennung: str, mail: str, admin: bool,
