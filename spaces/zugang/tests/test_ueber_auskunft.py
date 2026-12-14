@@ -91,6 +91,36 @@ def test_persoenlicher_schluessel_der_ueber_folgt_direkten_bereichen(w):
     assert koerper["access"] == {"blocked": None, "spaces": ["ideas"]}
 
 
+def test_persoenlicher_schluessel_der_ueber_gesperrt_bleibt_in_der_marke_gesperrt(w):
+    # Der Schluessel ist in der uebergeordneten gesperrt: die direkte Mitgliedschaft seines Kontos hebt das nicht auf.
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ben, "ben@example.invalid", False, True)
+    klartext, sid = schluessel_fuer(w, w.plattform, konto=w.ben)
+    w.speicher.regel_setzen(w.plattform.id, "key", sid, True, None, "schluessel aus")
+    koerper = frage(w, w.mit(klartext), "markeb").json()
+    assert koerper["subject"] == {"kind": "key", "id": sid, "via": "mitglied"}
+    assert koerper["access"] == {"blocked": {"reason": "blocked", "level": "key", "message": "schluessel aus"},
+                                 "spaces": []}
+
+
+def test_persoenlicher_schluessel_der_ueber_eingeschraenkt_bleibt_in_der_marke_eingeschraenkt(w):
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ben, "ben@example.invalid", False, True)
+    w.speicher.regel_setzen(w.markeb.id, "member", w.ben, None, ["ideas", "sales"], "")
+    klartext, sid = schluessel_fuer(w, w.plattform, konto=w.ben)
+    w.speicher.regel_setzen(w.plattform.id, "key", sid, None, ["ideas"], "")
+    koerper = frage(w, w.mit(klartext), "markeb").json()
+    assert koerper["subject"] == {"kind": "key", "id": sid, "via": "mitglied"}
+    assert koerper["access"] == {"blocked": None, "spaces": ["ideas"]}
+
+
+def test_persoenlicher_schluessel_der_ueber_custom_space_der_marke_bleibt(w):
+    w.speicher.regel_setzen(w.markeb.id, "organization", w.markeb.id, None, ["belege", "ideas", "sales"], "")
+    w.speicher.mitglied_anlegen(w.markeb.id, w.ben, "ben@example.invalid", False, True)
+    klartext, sid = schluessel_fuer(w, w.plattform, konto=w.ben)
+    w.speicher.regel_setzen(w.plattform.id, "key", sid, None, ["ideas"], "")
+    koerper = frage(w, w.mit(klartext), "markeb").json()
+    assert koerper["access"] == {"blocked": None, "spaces": ["belege", "ideas"]}
+
+
 def test_persoenlicher_schluessel_der_ueber_ohne_direkte_mitgliedschaft(w):
     klartext, sid = schluessel_fuer(w, w.plattform, konto=w.ben)
     koerper = frage(w, w.mit(klartext), "markeb").json()

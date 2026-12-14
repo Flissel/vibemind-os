@@ -87,3 +87,26 @@ def wirksam_ueber(marke: Regel, ueber: Regel, rest: Sequence[Regel]) -> Zugang:
         if regel.bereiche is not None:
             erlaubt = erlaubt & regel.bereiche
     return Zugang(None, tuple(sorted((eigene & erlaubt) | (eigene - eingebaute))))
+
+
+def wirksam_mitglied_schluessel(direkt: Sequence[Regel], ueber: Regel, schluessel: Regel) -> Zugang:
+    """Zugang eines Schluessels der uebergeordneten Organisation, dessen Konto direkt Mitglied der Marke ist.
+
+    `direkt` ist die Kette des Kontos in der Marke (Organisation, Mitglied), `ueber` die Regel der
+    uebergeordneten Organisation, `schluessel` die Regel des Schluessels dort. Die erste Sperre in der
+    Reihenfolge Marke, Mitglied, Schluessel gewinnt. Die Schluessel-Regel schraenkt nur die eingebauten
+    Bereiche ein (die der uebergeordneten); was die Marke darueber hinaus hat, bleibt.
+    Wirft `ValueError` bei einer Kette in falscher Form.
+    """
+    if (tuple(r.ebene for r in direkt) != ("organization", "member") or ueber.ebene != "organization"
+            or schluessel.ebene != "key"):
+        raise ValueError("Regelkette in falscher Form")
+    for regel in (*direkt, schluessel):
+        if regel.gesperrt:
+            return Zugang(Sperre(regel.ebene, regel.meldung), ())
+    zugang = frozenset(wirksam(direkt).bereiche)
+    eingebaute = ueber.bereiche or frozenset()
+    erlaubt = zugang & eingebaute
+    if schluessel.bereiche is not None:
+        erlaubt = erlaubt & schluessel.bereiche
+    return Zugang(None, tuple(sorted(erlaubt | (zugang - eingebaute))))

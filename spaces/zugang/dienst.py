@@ -24,7 +24,14 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.anmeldung import AnmeldungUngueltig, Konto, Pruefer
 from spaces.zugang.einstellungen import Einstellungen
-from spaces.zugang.regeln import Regel, Zugang, bereich_gueltig, wirksam, wirksam_ueber
+from spaces.zugang.regeln import (
+    Regel,
+    Zugang,
+    bereich_gueltig,
+    wirksam,
+    wirksam_mitglied_schluessel,
+    wirksam_ueber,
+)
 from spaces.zugang.speicher import (MARKE_KURZNAME, GibtEsSchon, KontoIstAdmin, KurznameUngueltig, Mitglied, Org,
                                     Schluessel, Speicher, kette_von)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, SupabaseAuth,
@@ -400,8 +407,12 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
                 subjekt = {"kind": "key", "id": wer.id, "via": "mitglied"}
             elif ueber is not None and wer.org_id == ueber.id:
                 if wer.konto_kennung is not None and speicher.mitglied(org.id, wer.konto_kennung) is not None:
-                    # Der Schluessel folgt seinem Mitglied: Ist es direkt in der Marke, gilt nur das, auch gesperrt.
-                    zugang = wirksam(kette_von(speicher, org.id, wer.konto_kennung, None))
+                    # Der Schluessel folgt seinem Mitglied: Ist es direkt in der Marke, gilt dessen Kette, auch
+                    # gesperrt. Die Regel des Schluessels in der uebergeordneten gilt weiter.
+                    zugang = wirksam_mitglied_schluessel(
+                        kette_von(speicher, org.id, wer.konto_kennung, None),
+                        speicher.regel(ueber.id, "organization", ueber.id),
+                        speicher.regel(ueber.id, "key", wer.id))
                     subjekt = {"kind": "key", "id": wer.id, "via": "mitglied"}
                 else:
                     zugang = zugang_ueber(org, ueber, wer.konto_kennung, wer.id)
