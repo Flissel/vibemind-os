@@ -35,7 +35,7 @@ zusammengeführt. Ist Tux später gewünscht, geht das als eigener Schritt (Patc
 - **Folge bis zum Merge:**
   - Der nächste Sales-Lauf von `update.sh` scheitert im Marketing-Teil mit „Not possible to fast-forward“. Das bricht Sales nicht ab, und Marketing bleibt auf `ac38b227`.
   - Bis zum Merge bei Sales-Läufen `MARKETING_OS=` (leer) setzen, damit der Marketing-Teil übersprungen wird.
-- **Merge auf master (später, eigenes Ja):** `ac38b227` lässt sich konfliktfrei in `origin/master` (`ac2a1752`) zusammenführen. Geprüft am 15.12. um 18:15 in einem Wegwerf-Arbeitsbaum. Vor dem Merge erneut prüfen, falls master sich bis dahin bewegt.
+- **Merge auf master (später, eigenes Ja):** `ac38b227` lässt sich konfliktfrei in `origin/master` (`ac2a1752`) zusammenführen. Geprüft am 15.12. kurz vor 18:14 in einem Wegwerf-Arbeitsbaum. Vor dem Merge erneut prüfen, falls master sich bis dahin bewegt.
   - Danach läge auf master beides: 1b mit 114 und dieser Block.
   - `~/marketing-os` darf dann erst wieder auf master, wenn 114 eingespielt und 1b freigegeben ist.
 
