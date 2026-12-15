@@ -18,6 +18,7 @@ import hashlib
 import re
 import unicodedata
 import uuid
+from datetime import date
 from pathlib import Path
 
 from fastapi import Request
@@ -85,6 +86,7 @@ TEXTE = {
                     "Auftrag.",
         "deckel": "Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter geht es mit „Verbessern“ oder „Ganz "
                   "neu ab Gliederung“.",
+        "tagesgrenze": "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die Szene wartet bis morgen.",
         "p_gliederung_wunsch": "Die Gliederung kam nicht durch. Mit „Ganz neu ab Gliederung“ und deinem Wunsch geht es "
                                "weiter.",
         "p_wunsch": "Eine Szene kam nicht durch. Schreib deinen Wunsch dazu und drück „Verbessern“.",
@@ -155,6 +157,7 @@ TEXTE = {
         "gesendet": "Already sent. This video can no longer be changed; a new version would be a new order.",
         "deckel": "All model calls for this version are used up. Carry on with “Improve” or “Start again from the "
                   "outline”.",
+        "tagesgrenze": "Daily limit for ElevenLabs reached ({n} scenes today). The scene waits until tomorrow.",
         "p_gliederung_wunsch": "The outline did not get through. Carry on with “Start again from the outline” and your "
                                "wish.",
         "p_wunsch": "A scene did not get through. Write your wish for it and press “Improve”.",
@@ -591,6 +594,26 @@ def deckel_erreicht(d: dict, werk: dict) -> bool:
     return any(isinstance(h, dict) and h.get("key") == schluessel for h in _liste(zaehler.get("hinweise")))
 
 
+_TAGESGRENZE = re.compile(r"elevenlabs_tag_(\d{4})_(\d{2})_(\d{2})_g(\d{1,6})")
+
+
+def _heute() -> date:
+    return date.today()
+
+
+def tagesgrenze_heute(d: dict) -> int | None:
+    """Der Arbeiter meldet die Tagesgrenze fuers Sprechen als Hinweis elevenlabs_tag_<JJJJ_MM_TT>_g<Grenze>
+    (Brief 5). Gilt nur am selben Tag; Rueckgabe die Grenze aus dem Schluessel, sonst None. Der gespeicherte Satz
+    wird nie gezeigt."""
+    zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
+    heute = _heute()
+    for h in _liste(zaehler.get("hinweise")):
+        treffer = _TAGESGRENZE.fullmatch(str(h.get("key") or "")) if isinstance(h, dict) else None
+        if treffer and (int(treffer[1]), int(treffer[2]), int(treffer[3])) == (heute.year, heute.month, heute.day):
+            return int(treffer[4])
+    return None
+
+
 # --- Seite und Umleitung -----------------------------------------------------------------------------
 
 MELDUNGEN = ("wuensche", "ganz_neu", "an_sales", "ton_neu", "ton_laeuft")
@@ -649,6 +672,9 @@ def _hinweise(k: Kontext, d: dict, werk: dict, gesendet: bool, meldung_m: str) -
         teile.append(f'<p class="hinweis">{e(kein_kanal.strip())}</p>')
     if deckel_erreicht(d, werk):
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "deckel"))}</p>')
+    grenze = tagesgrenze_heute(d)
+    if grenze is not None:
+        teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "tagesgrenze", n=grenze))}</p>')
     zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
     hf = _ganz(zaehler.get("hf_wartet"))
     if hf and hf > 0:

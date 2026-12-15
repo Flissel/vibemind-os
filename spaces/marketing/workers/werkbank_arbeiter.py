@@ -33,8 +33,9 @@ from spaces.marketing.claw import stil_werkbank, video_bild, video_code, video_k
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
 from spaces.marketing.workers.video_rendern import szene_rendern
+from spaces.marketing.workers.video_stimme import (Tageszaehler, ZaehlerFehler, direkt_elevenlabs, szene_sprechen,
+                                                   tagesgrenze)
 from spaces.marketing.workers.video_stimme import stimme_bereit as dienst_stimme_bereit
-from spaces.marketing.workers.video_stimme import szene_sprechen
 from spaces.marketing.workers.video_zusammen import fertigstellen as video_fertigstellen
 from spaces.marketing.workers.werkbank_api import WerkbankApi
 
@@ -55,6 +56,7 @@ SATZ_GLIEDERUNG = "Die Gliederung ließ sich nicht schreiben."
 GRUND_GLIEDERUNG = "Die Gliederung ließ sich nicht schreiben – bitte Wunsch ergänzen."
 SATZ_DECKEL = ("Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter geht es mit „Verbessern“ oder "
                "„Ganz neu ab Gliederung“.")
+SATZ_TAGESGRENZE = "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die Szene wartet bis morgen."
 
 
 class BudgetErschoepft(Exception):
@@ -169,8 +171,13 @@ class _Lauf:
     """Alles, was ein Durchlauf braucht (die einspritzbaren Teile und das Gedaechtnis des Arbeiters)."""
 
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-                 stimme_bereit=None):
+                 stimme_bereit=None, tageszaehler=None):
         self.stimme_bereit = stimme_bereit
+        # Tagesgrenze fuers Sprechen ueber ElevenLabs (Brief 5): im Betrieb (echtes szene_sprechen) immer mit dem
+        # Zaehler am PC; mit eingespritztem `sprechen` ohne eingespritzten Zaehler (Tests) wird nicht gezaehlt.
+        if tageszaehler is None and sprechen is szene_sprechen:
+            tageszaehler = Tageszaehler()
+        self.tageszaehler = tageszaehler
         self.api, self.fragen, self.kontext, self.sprechen, self.rendern = api, fragen, kontext, sprechen, rendern
         self.fertigstellen, self.warte, self.marke, self.ordner = fertigstellen, warte, marke, ordner
         self.brief, self.jetzt, self.heute = brief, jetzt, heute
@@ -282,7 +289,8 @@ def _gedaechtnis(api) -> dict:
     g = getattr(api, "_werkbank_gedaechtnis", None)
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
-             "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set()}
+             "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
+             "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -756,6 +764,87 @@ def an_wortgrenze(text: str, n: int = 60) -> str:
     return kopf.rstrip(_ENDE_WEG) or text[:n]
 
 
+# --- Tagesgrenze fuers Sprechen ueber ElevenLabs (Brief 5, 15.12.2026) ------------------------------------
+# Weg "direkt" (WERKBANK_STIMME=elevenlabs): jede Szene spricht ueber ElevenLabs, also vor dem Nehmen pruefen und
+# vor dem Sprechen eine Zeile buchen. Weg "dienst": ob der Sprech-Dienst ElevenLabs nimmt, zeigt erst die Antwort
+# (X-Ton-Engine). Gezaehlt wird dann nach dem Sprechen; begrenzt wird, sobald der Dienst heute ueber ElevenLabs
+# gesprochen hat. Eine lokale Stimme zaehlt nie und wird nie begrenzt.
+
+def _sprech_weg(c: _Lauf) -> str | None:
+    """"direkt", "dienst" oder None (ohne Zaehler: nicht zaehlen, nicht begrenzen)."""
+    if c.tageszaehler is None:
+        return None
+    return "direkt" if direkt_elevenlabs() else "dienst"
+
+
+def _zaehler_kaputt(c: _Lauf, e: Exception) -> None:
+    """Warnzeile ohne Inhalt (nur der Typname), einmal je Wechsel in den kaputten Zustand."""
+    if not c.gedaechtnis["zaehler_kaputt"]:
+        c.gedaechtnis["zaehler_kaputt"] = True
+        LOG.warning("Zaehler fuer die Tagesgrenze nicht lesbar oder schreibbar (%s) - Szenen warten",
+                    type(e).__name__)
+
+
+def _tagesgrenze_frei(c: _Lauf, werk: dict, weg: str | None) -> bool | None:
+    """Vor `szene_nehmen`: True = sprechen erlaubt, False = Tagesgrenze erreicht (Hinweis einmal je Werk und Tag),
+    None = Zaehler kaputt (fail-closed: die Szene wartet, kein Fehler, keine Leihe verbraucht)."""
+    if weg is None:
+        return True
+    z, tag = c.tageszaehler, c.heute().isoformat()
+    try:
+        gezaehlt, dienst = z.stand()
+        dienst = dienst or c.gedaechtnis["tag_dienst"] == tag
+        if weg == "direkt" or dienst:
+            z.schreibbar()
+    except ZaehlerFehler as e:
+        _zaehler_kaputt(c, e)
+        return None
+    c.gedaechtnis["zaehler_kaputt"] = False
+    grenze = tagesgrenze()
+    if gezaehlt < grenze or (weg == "dienst" and not dienst):
+        return True
+    aid = str(werk["auftrag"])
+    schluessel = f"elevenlabs_tag_{tag.replace('-', '_')}_g{grenze}"
+    if (aid, schluessel) not in c.gedaechtnis["tag_gemeldet"]:
+        c.hinweis(aid, schluessel, SATZ_TAGESGRENZE.format(n=grenze))
+        c.gedaechtnis["tag_gemeldet"].add((aid, schluessel))
+    return False
+
+
+def _buchen(c: _Lauf, art: str, aid8: str, nr: int, weg: str, ergebnis: str) -> bool:
+    try:
+        c.tageszaehler.buchen(art, aid8, nr, weg, ergebnis)
+        return True
+    except ZaehlerFehler as e:
+        LOG.warning("Zaehler buchen scheiterte (%s)", type(e).__name__)
+        return False
+
+
+def _sprechen_gezaehlt(c: _Lauf, weg: str | None, aid8: str, nr: int, text: str, stimme: str, ordner: Path):
+    """`c.sprechen` mit Buchung nach dem Sprechen: direkt die Ergebniszeile (die gezaehlte Zeile steht schon),
+    ueber den Dienst eine gezaehlte Zeile nur, wenn ElevenLabs sprach oder sprechen sollte."""
+    try:
+        gesprochen = c.sprechen(text, stimme, ordner)
+    except Exception as e:
+        if weg == "direkt":
+            _buchen(c, "ergebnis", aid8, nr, weg, "fehler")
+        elif weg == "dienst" and getattr(e, "elevenlabs", False) is True:
+            _dienst_buchen(c, aid8, nr, "fehler")
+        raise
+    if weg == "direkt":
+        _buchen(c, "ergebnis", aid8, nr, weg, "ok")
+    elif weg == "dienst" and str(getattr(gesprochen, "engine", "")) == "elevenlabs":
+        _dienst_buchen(c, aid8, nr, "ok")
+    return gesprochen
+
+
+def _dienst_buchen(c: _Lauf, aid8: str, nr: int, ergebnis: str) -> None:
+    """Der Dienst sprach heute ueber ElevenLabs: ab jetzt gilt die Grenze auch fuer ihn (auch wenn die Zeile
+    nicht geschrieben werden konnte - dann wartet die naechste Szene, weil der Zaehler nicht schreibbar ist)."""
+    c.gedaechtnis["tag_dienst"] = c.heute().isoformat()
+    _buchen(c, "sprechen", aid8, nr, "dienst", ergebnis)
+
+
 _FAKTEN_ZUSATZ = "+fakten"
 _OHNE_LISTE_GEMELDET: set[int] = set()     # Eintraege ohne Mandantenliste: eine Warnzeile je Eintrag und Prozess
 
@@ -846,6 +935,10 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     _fehler_nachmelden(c, werk)
     if not _stimme_bereit(c):       # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
         return None
+    weg = _sprech_weg(c)
+    frei = _tagesgrenze_frei(c, werk, weg)     # vor dem Nehmen: ueber der Grenze wird keine Leihe verbraucht
+    if frei is not True:
+        return None if frei is None else "tagesgrenze"
     zeile = c.api.szene_nehmen(aid)
     if not zeile:
         return None
@@ -858,10 +951,15 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     ordner = Path(c.ordner(aid8, nr))
     shutil.rmtree(ordner, ignore_errors=True)       # hoechstens der letzte Versuch je Szene bleibt liegen
     stimme = str(werk.get("stimme") or "standard")
+    if weg == "direkt" and not _buchen(c, "sprechen", aid8, nr, weg, "begonnen"):
+        # fail-closed: ohne gebuchte Zeile kein Sprechen. Die Szene wartet; ihre Leihe laeuft ab und sie wird neu
+        # vergeben (kein Fehler, den erst "Nochmal versuchen" loest).
+        _zaehler_kaputt(c, ZaehlerFehler())
+        return None
     phase = "sprechen"
     try:
         ordner.mkdir(parents=True, exist_ok=True)
-        gesprochen = c.sprechen(str(zeile.get("sprechtext") or ""), stimme, ordner)
+        gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner)
         phase = "rendern"
         ziel = ordner / name
         rahmen = erklaer_rahmen(werk, zeile)
@@ -952,13 +1050,14 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
 
 def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen=szene_sprechen, rendern=szene_rendern,
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
-                  brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None) -> str:
+                  brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, hoechstens eine Szene erzeugen, fertigstellen. Rueckgabe: das letzte Ergebnis - leer, gliederung,
-    texte, clip, video, wartet, deckel, budget oder fehler (budget gewinnt, wenn die Tagesgrenze im Durchlauf
-    getroffen wurde). Am Deckel haelt nur das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen."""
+    texte, clip, video, wartet, deckel, tagesgrenze, budget oder fehler (budget gewinnt, wenn die Tagesgrenze der
+    Modell-Aufrufe im Durchlauf getroffen wurde; tagesgrenze = die Szene wartet auf den naechsten Tag fuers
+    Sprechen). Am Deckel haelt nur das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-              stimme_bereit)
+              stimme_bereit, tageszaehler)
     _meldungen_nachholen(c)          # N1: vor dem Lesen, damit arbeit() den gemeldeten Grund schon zeigt
     werke = api.arbeit()
     # Selbstlauf (112): Vorschlaege, die ein Absturz offen liess, vor dem ersten Modellaufruf entscheiden

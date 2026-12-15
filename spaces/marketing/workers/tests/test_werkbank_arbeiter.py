@@ -2036,3 +2036,181 @@ def test_fremder_mandant_bekommt_weder_aussehen_noch_fakten_der_erklaer_firma(F,
     assert ein_durchlauf(FakeApi([w2], nehmen={AID_A: z}), fragen=Fragen(),
                          **{**F, "marke": lambda m: gefragt.append(m) or {}}) == "clip"
     assert gefragt == ["firma-a"]
+
+
+# --- Tagesgrenze fuer ElevenLabs (Brief 5, 15.12.) ----------------------------------------------------
+
+SATZ_TAG = "Tagesgrenze für ElevenLabs erreicht (40 Szenen heute). Die Szene wartet bis morgen."
+
+
+def _tag_zeilen(ordner: Path) -> list[dict]:
+    return [json.loads(r) for d in sorted(ordner.glob("*.jsonl"))
+            for r in d.read_text(encoding="utf-8").splitlines() if r.strip()]
+
+
+def _zaehler(ordner: Path, tag=None):
+    from datetime import date
+    from spaces.marketing.workers.video_stimme import Tageszaehler
+    return Tageszaehler(ordner=ordner, heute=(lambda: tag) if tag else date.today)
+
+
+def _voll(z, n=40, weg="direkt"):
+    for nr in range(n):
+        z.buchen("sprechen", "feedbeef", nr, weg, "begonnen")
+
+
+@pytest.fixture
+def direkt(monkeypatch):
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    monkeypatch.delenv("WERKBANK_ELEVENLABS_TAG", raising=False)
+
+
+def _szene_werk():
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    return z, FakeApi([werk(szenen=[z], stand="text_ok")], nehmen={AID_A: z})
+
+
+def test_unter_der_grenze_wird_gesprochen_und_gezaehlt(F, tmp_path, direkt):
+    z, api = _szene_werk()
+    zaehler = _zaehler(tmp_path / "el")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "anna")]
+    zeilen = _tag_zeilen(tmp_path / "el")
+    assert [(r["art"], r["auftrag"], r["szene"], r["weg"], r["ergebnis"]) for r in zeilen] == [
+        ("sprechen", "0123abcd", 3, "direkt", "begonnen"), ("ergebnis", "0123abcd", 3, "direkt", "ok")]
+    roh = "".join(d.read_text(encoding="utf-8") for d in (tmp_path / "el").glob("*.jsonl"))
+    assert "Satz" not in roh and "anna" not in roh and AID_A not in roh          # kein Text, keine Stimme
+    assert zaehler.stand()[0] == 1
+
+
+def test_an_der_grenze_wartet_die_szene_mit_hinweis(F, tmp_path, direkt):
+    z, api = _szene_werk()
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "tagesgrenze"
+    assert not api.rufe("szene_nehmen") and not sprechen_fake.gerufen
+    assert not api.rufe("szene_fehler") and not api.rufe("szene_clip")
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["satz"] == SATZ_TAG and re.fullmatch(r"[a-z0-9_]{1,60}", h[0]["key"])
+    assert h[0]["key"].startswith("elevenlabs_tag_") and h[0]["key"].endswith("_g40")
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F)              # derselbe Tag: nur einmal melden
+    assert len(api.rufe("hinweis")) == 1 and not api.rufe("szene_nehmen")
+    assert zaehler.stand()[0] == 40
+
+
+def test_grenze_aus_der_einstellung_und_ungueltig_vierzig(F, tmp_path, direkt, monkeypatch):
+    z, api = _szene_werk()
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler, 2)
+    monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", "2")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "tagesgrenze"
+    assert "(2 Szenen heute)" in api.rufe("hinweis")[0]["satz"]
+    monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", "viele")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "clip"   # ungueltig: 40 gilt
+
+
+def test_neuer_tag_gibt_die_szene_frei(F, tmp_path, direkt):
+    from datetime import date
+    gestern = _zaehler(tmp_path / "el", date(2026, 12, 14))
+    _voll(gestern)
+    z, api = _szene_werk()
+    heute = _zaehler(tmp_path / "el", date(2026, 12, 15))
+    assert heute.stand() == (0, False)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=heute, **F) == "clip"
+    assert heute.stand()[0] == 1 and gestern.stand()[0] == 40
+
+
+@pytest.mark.parametrize("kaputt", ["nicht_lesbar", "nicht_schreibbar"])
+def test_zaehler_kaputt_kein_sprechen(F, tmp_path, direkt, kaputt, caplog):
+    from datetime import date
+    ordner = tmp_path / "el"
+    if kaputt == "nicht_lesbar":
+        (ordner / f"{date.today():%Y-%m-%d}.jsonl").mkdir(parents=True)
+    else:
+        ordner.write_text("kein Ordner", encoding="utf-8")
+    z, api = _szene_werk()
+    caplog.set_level("WARNING")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=_zaehler(ordner), **F) == "wartet"
+    assert not api.rufe("szene_nehmen") and not sprechen_fake.gerufen and not api.rufe("szene_fehler")
+    warnungen = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("Zaehler" in w for w in warnungen) and not any(str(tmp_path) in w for w in warnungen)
+
+
+def test_buchen_scheitert_nach_dem_nehmen_kein_sprechen(F, tmp_path, direkt):
+    z, api = _szene_werk()
+    zaehler = _zaehler(tmp_path / "el")
+
+    def kaputt(*a, **k):
+        from spaces.marketing.workers.video_stimme import ZaehlerFehler
+        raise ZaehlerFehler("x")
+    zaehler.buchen = kaputt
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F)
+    assert api.rufe("szene_nehmen") and not sprechen_fake.gerufen and not api.rufe("szene_fehler")
+
+
+def test_direkt_sprechen_scheitert_wird_als_fehler_gebucht(F, tmp_path, direkt):
+    from spaces.marketing.workers.video_stimme import StimmeFehler
+    z, api = _szene_werk()
+    zaehler = _zaehler(tmp_path / "el")
+
+    def scheitert(text, stimme, ordner, **_):
+        raise StimmeFehler("ElevenLabs hat die Szene nicht gesprochen.", elevenlabs=True)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **{**F, "sprechen": scheitert}) == "fehler"
+    assert [(r["art"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")] == [("sprechen", "begonnen"),
+                                                                                ("ergebnis", "fehler")]
+    assert zaehler.stand()[0] == 1
+
+
+def _lokal_sprechen(text, stimme, ordner, **_):
+    ordner.mkdir(parents=True, exist_ok=True)
+    wav = ordner / "stimme.wav"
+    wav.write_bytes(b"RIFF")
+    sprechen_fake.gerufen.append((text, stimme))
+    return SimpleNamespace(saetze=[1], engine="chatterbox", rueckfall=False, wav=wav, dauer_s=3.0)
+
+
+def test_lokale_stimme_zaehlt_nicht_und_wird_nicht_begrenzt(F, tmp_path, monkeypatch):
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)         # ueber den Sprech-Dienst
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler, 45)                                            # heute schon voll (ueber den Direktweg)
+    for _ in range(2):
+        sprechen_fake.gerufen.clear()
+        z, api = _szene_werk()
+        assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **{**F, "sprechen": _lokal_sprechen}) == "clip"
+        assert sprechen_fake.gerufen and not api.rufe("hinweis")
+    assert zaehler.stand() == (45, False)                         # nichts dazugezaehlt
+
+
+def test_dienst_mit_elevenlabs_wird_gezaehlt_und_begrenzt(F, tmp_path, monkeypatch):
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+    monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", "1")
+    zaehler = _zaehler(tmp_path / "el")
+    z, api = _szene_werk()
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "clip"    # sprechen_fake: elevenlabs
+    assert [(r["art"], r["weg"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")] == [("sprechen", "dienst", "ok")]
+    sprechen_fake.gerufen.clear()
+    z, api = _szene_werk()
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "tagesgrenze"
+    assert not api.rufe("szene_nehmen") and not sprechen_fake.gerufen
+    assert api.rufe("hinweis")[0]["satz"] == SATZ_TAG.replace("40", "1")
+
+
+def test_dienst_ausfall_von_elevenlabs_wird_gezaehlt(F, tmp_path, monkeypatch):
+    from spaces.marketing.workers.video_stimme import StimmeFehler
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+    zaehler = _zaehler(tmp_path / "el")
+
+    def scheitert(text, stimme, ordner, **_):
+        raise StimmeFehler("ElevenLabs hat die Szene nicht gesprochen.", elevenlabs=True)
+    z, api = _szene_werk()
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **{**F, "sprechen": scheitert}) == "fehler"
+    zeilen = [(r["art"], r["weg"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")]
+    assert zeilen == [("sprechen", "dienst", "fehler")]
+    assert len(api.rufe("szene_fehler")) == 1                  # Fehler der Szene, "Nochmal versuchen" holt sie neu
+
+
+def test_ohne_zaehler_und_mit_eingespritztem_sprechen_kein_zaehlen(F, tmp_path, direkt, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lad"))
+    z, api = _szene_werk()
+    assert ein_durchlauf(api, fragen=Fragen(), **F) == "clip"
+    assert not (tmp_path / "lad").exists()

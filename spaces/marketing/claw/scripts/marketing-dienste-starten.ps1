@@ -249,6 +249,8 @@ $Dienste = @(
         # Stimme (Felix 29.11.2026): die Werkbank spricht direkt ueber ElevenLabs, der Sprech-Dienst :8138 bleibt aus.
         # WERKBANK_STIMME = '' stellt auf den Sprech-Dienst zurueck. Schluessel: ELEVENLABS_API_KEY in Vibemind_V1\.env.
         # Stimme "standard" = Daniel. Tonformat MP3, weil pcm_44100 erst ab dem Pro-Tarif geliefert wird.
+        # WERKBANK_ELEVENLABS_TAG: Szenen am Tag ueber ElevenLabs (Zaehler %LOCALAPPDATA%\VibeMind\elevenlabs_tag);
+        # der Wert wird beim Ausrollen von Felix festgelegt, bis dahin gilt die Vorgabe im Code (40).
         Env  = @{ TON_STIMMEN_ORDNER = 'E:\marketing-stimmen'; WERKBANK_ROWBOAT_QUELLEN = ''; WERKBANK_ERKLAER = '1';
                   WERKBANK_STIMME = 'elevenlabs'; ELEVENLABS_FORMAT = 'mp3_44100_192'
                   TON_ELEVENLABS_STIMMEN = '{"standard": "onwK4e9ZLuTAKqWW03F9"}'

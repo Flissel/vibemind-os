@@ -66,18 +66,40 @@ def test_elevenlabs_szene_meldet_engine_ohne_rueckfall(tmp_path):
     assert g.engine == "elevenlabs" and g.rueckfall is False
 
 
-def test_ausfall_mitten_in_der_szene_spricht_alles_lokal(tmp_path):
+def test_ausfall_mitten_in_der_szene_ist_stimmefehler_ohne_ersatzstimme(tmp_path):
+    """Pruefer 15.12.: in der Werkbank gibt es keine Ersatzstimme. Faellt ElevenLabs im Dienst-Modus aus, endet die
+    Szene mit einem klaren Satz (wie im Direktmodus); "Nochmal versuchen" loest sie erneut aus."""
     fake = Fake(dauer=[1.0, 1.0, 1.0], ausfall_bei=2)
-    g = vs.szene_sprechen("Eins. Zwei. Drei.", "eigene-c", tmp_path, senden=fake)
-    assert g.engine == "chatterbox" and g.rueckfall is True
-    assert fake.aufrufe_mit_engine("chatterbox") == 3        # alle drei neu, nichts gemischt
-    assert len(g.saetze) == 3 and round(g.dauer_s, 2) == 3.3
+    with pytest.raises(vs.StimmeFehler) as e:
+        vs.szene_sprechen("Eins. Zwei. Drei.", "eigene-c", tmp_path, senden=fake)
+    assert fake.aufrufe_mit_engine("chatterbox") == 0 and len(fake.nutzlasten) == 2     # nach dem Ausfall nichts mehr
+    assert "ElevenLabs" in e.value.grund and "Ersatzstimme" in e.value.grund and "Eins" not in e.value.grund
+    assert "geheim" not in e.value.grund and e.value.elevenlabs is True
+    assert not (tmp_path / "stimme.wav").exists()
 
 
-def test_unterschiedliche_engines_in_einer_szene_werden_nicht_gemischt(tmp_path):
+def test_elevenlabs_liefert_nichts_kein_lokales_sprechen(tmp_path):
+    def immer_ausfall(nutzlast):
+        assert nutzlast["engine"] == "auto", "lokal nachgesprochen"
+        return 502, {"X-Ton-Engine-Fehler": "elevenlabs"}, b""
+    with pytest.raises(vs.StimmeFehler) as e:
+        vs.szene_sprechen("Eins. Zwei.", "eigene-c", tmp_path, senden=immer_ausfall)
+    assert e.value.elevenlabs is True
+
+
+def test_unterschiedliche_engines_in_einer_szene_sind_stimmefehler(tmp_path):
     fake = Fake(dauer=[1.0], engine_je_satz={2: "chatterbox"})
-    g = vs.szene_sprechen("Eins. Zwei. Drei.", "eigene-c", tmp_path, senden=fake)
-    assert g.engine == "chatterbox" and g.rueckfall is True and fake.aufrufe_mit_engine("chatterbox") == 3
+    with pytest.raises(vs.StimmeFehler) as e:
+        vs.szene_sprechen("Eins. Zwei. Drei.", "eigene-c", tmp_path, senden=fake)
+    assert fake.aufrufe_mit_engine("chatterbox") == 0 and "einheitliche" in e.value.grund
+    assert e.value.elevenlabs is True                       # ElevenLabs hat Saetze gesprochen (bezahlt)
+
+
+def test_lokale_stimme_von_anfang_an_bleibt_unberuehrt(tmp_path):
+    fake = Fake(dauer=[1.0], lokal=True)
+    g = vs.szene_sprechen("Eins. Zwei.", "eigene-c", tmp_path, senden=fake)
+    assert g.engine == "chatterbox" and g.rueckfall is False and len(fake.nutzlasten) == 2
+    assert all(p["engine"] == "auto" for p in fake.nutzlasten)
 
 
 def test_abweichende_rate_wird_auf_48k_vereinheitlicht(tmp_path, monkeypatch):
@@ -219,3 +241,72 @@ def test_schluessel_wird_aus_der_env_datei_gelesen_und_nie_gezeigt(tmp_path, mon
     assert os.environ["ELEVENLABS_API_KEY"] == "geheim-123"
     assert "geheim" not in capsys.readouterr().out
     monkeypatch.delenv("ELEVENLABS_API_KEY")
+
+
+# --- Tagesgrenze fuer ElevenLabs (Brief 5, 15.12.): Zaehler am PC, eine Zeile je gesprochener Szene ----------
+
+def test_tagesgrenze_aus_der_einstellung(monkeypatch, caplog):
+    monkeypatch.setattr(vs, "_GRENZE_GEWARNT", False)
+    monkeypatch.delenv("WERKBANK_ELEVENLABS_TAG", raising=False)
+    assert vs.tagesgrenze() == 40
+    monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", " 12 ")
+    assert vs.tagesgrenze() == 12
+    monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", "0")
+    assert vs.tagesgrenze() == 0
+    caplog.set_level("WARNING")
+    for kaputt in ("vierzig-x7", "-3", "1.5", "1e3", "99999999"):
+        monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", kaputt)
+        assert vs.tagesgrenze() == 40, kaputt
+    warnungen = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnungen) == 1 and "WERKBANK_ELEVENLABS_TAG" in warnungen[0]
+    assert not any(k in warnungen[0] for k in ("vierzig", "-3", "1.5", "1e3", "9999"))    # ohne Inhalt
+
+
+def test_zaehler_zeile_ohne_text_und_zaehlt_nur_sprechen(tmp_path):
+    from datetime import date, datetime
+    z = vs.Tageszaehler(ordner=tmp_path / "el", heute=lambda: date(2026, 12, 15),
+                        jetzt=lambda: datetime(2026, 12, 15, 9, 30, 0))
+    assert z.stand() == (0, False)                                # noch keine Datei: nichts gezaehlt
+    z.buchen("sprechen", "0123abcd", 3, "direkt", "begonnen")
+    z.buchen("ergebnis", "0123abcd", 3, "direkt", "ok")
+    z.buchen("sprechen", "feedbeef", 1, "dienst", "ok")
+    datei = tmp_path / "el" / "2026-12-15.jsonl"
+    zeilen = [__import__("json").loads(r) for r in datei.read_text(encoding="utf-8").splitlines() if r.strip()]
+    assert zeilen[0] == {"art": "sprechen", "zeit": "2026-12-15T09:30:00", "auftrag": "0123abcd", "szene": 3,
+                         "weg": "direkt", "ergebnis": "begonnen"}
+    assert z.stand() == (2, True)
+    datei.write_text(datei.read_text(encoding="utf-8") + "{halb", encoding="utf-8")
+    assert z.stand()[0] == 3                                      # eine kaputte Zeile zaehlt vorsichtshalber mit
+
+
+def test_zaehler_neuer_tag_beginnt_bei_null(tmp_path):
+    from datetime import date
+    tag = {"d": date(2026, 12, 15)}
+    z = vs.Tageszaehler(ordner=tmp_path, heute=lambda: tag["d"])
+    for nr in range(5):
+        z.buchen("sprechen", "0123abcd", nr, "direkt", "begonnen")
+    assert z.stand()[0] == 5
+    tag["d"] = date(2026, 12, 16)
+    assert z.stand() == (0, False)
+
+
+def test_zaehler_kaputt_oder_nicht_schreibbar_ist_zaehlerfehler(tmp_path):
+    from datetime import date
+    heute = date(2026, 12, 15)
+    (tmp_path / "a" / "2026-12-15.jsonl").mkdir(parents=True)      # die Tagesdatei ist ein Ordner: nicht lesbar
+    z = vs.Tageszaehler(ordner=tmp_path / "a", heute=lambda: heute)
+    with pytest.raises(vs.ZaehlerFehler):
+        z.stand()
+    with pytest.raises(vs.ZaehlerFehler):
+        z.buchen("sprechen", "0123abcd", 1, "direkt", "begonnen")
+    (tmp_path / "b").write_text("kein Ordner", encoding="utf-8")   # der Zaehlordner ist eine Datei
+    z = vs.Tageszaehler(ordner=tmp_path / "b", heute=lambda: heute)
+    with pytest.raises(vs.ZaehlerFehler):
+        z.schreibbar()
+    with pytest.raises(vs.ZaehlerFehler):
+        z.buchen("sprechen", "0123abcd", 1, "direkt", "begonnen")
+
+
+def test_zaehler_liegt_neben_der_abo_tagesdatei(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert vs.Tageszaehler().ordner() == tmp_path / "VibeMind" / "elevenlabs_tag"

@@ -784,6 +784,27 @@ def test_deckel_hinweis_nur_fuer_die_laufende_fassung(c, a):
         assert satz not in _seite(c), zaehler
 
 
+def test_tagesgrenze_hinweis_nur_fuer_heute(c, a, monkeypatch):
+    """Brief 5: der Arbeiter meldet die Tagesgrenze fuer das Sprechen als Hinweis elevenlabs_tag_<JJJJ_MM_TT>_g<n>;
+    die Seite zeigt den Satz nur am selben Tag, mit der Grenze aus dem Schluessel (nie den gespeicherten Satz)."""
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    satz = "Tagesgrenze für ElevenLabs erreicht (40 Szenen heute). Die Szene wartet bis morgen."
+    a.zaehler = {"hinweise": [{"key": "elevenlabs_tag_2026_12_15_g40", "satz": "<b>egal</b>"}]}
+    t = _seite(c)
+    assert satz in t and "egal" not in t
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert "Daily limit for ElevenLabs reached (40 scenes today). The scene waits until tomorrow." in en
+    a.zaehler = {"hinweise": [{"key": "elevenlabs_tag_2026_12_15_g7"}]}
+    assert "(7 Szenen heute)" in _seite(c)
+    for zaehler in ({"hinweise": [{"key": "elevenlabs_tag_2026_12_14_g40"}]},
+                    {"hinweise": [{"key": "elevenlabs_tag_2026_12_15"}]},
+                    {"hinweise": [{"key": "elevenlabs_tag_2026_12_15_g40x"}]},
+                    {"hinweise": [{"key": "budget_2026_12_15"}]}, {"hinweise": "kaputt"}, {}):
+        a.zaehler = zaehler
+        assert "Tagesgrenze für ElevenLabs" not in _seite(c), zaehler
+
+
 def test_skript_ohne_radio_zaehlung():
     skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
     assert "input[type=radio]" not in skript and "fetch" not in skript
