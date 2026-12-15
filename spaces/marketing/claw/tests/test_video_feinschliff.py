@@ -99,3 +99,38 @@ def test_schild_rueckt_nur_in_v2_aus_der_akzentflaeche():
     assert regeln and all("layout-v2" in r and "layout-v0" not in r and "layout-v1" not in r for r in regeln)
 
 
+
+
+# --- 3. Grosse Zahl auf hellem Grund ---------------------------------------------------------------
+
+@pytest.mark.parametrize("akzent", ["#F0C850", AKZENT])
+def test_heller_akzent_auf_hellem_grund_bekommt_marker(akzent):
+    for erklaer in (None, ERKLAER):
+        html = html_erklaer([S("titel", 0), S("zahl", 2)], marke={"akzent": akzent, "grund_art": "hell"}, erklaer=erklaer)
+        assert "zahl-marker" in wurzel_klassen(html)
+    css = css_aus(html)
+    regel = re.search(r"\.zahl-marker \.zahl \{([^}]*)\}", css).group(1)
+    assert "color: var(--text)" in regel and "box-shadow: inset 0 -.16em 0 var(--akzent)" in regel
+    assert "gradient" not in regel
+
+
+def test_weniger_heller_akzent_und_dunkler_grund_ohne_marker():
+    hell_blau = html_fuer([S("titel", 0), S("zahl", 2)], marke={"akzent": "#4C8DFF", "grund_art": "hell"})
+    dunkel_gelb = html_fuer([S("titel", 0), S("zahl", 2)], marke={"akzent": "#F0C850"})
+    dunkel_erklaer = html_erklaer([S("titel", 0), S("zahl", 2)], marke={"akzent": "#F0C850", "grund_art": "dunkel"})
+    for html in (hell_blau, dunkel_gelb, dunkel_erklaer):
+        assert "zahl-marker" not in wurzel_klassen(html)
+    assert wurzel_klassen(dunkel_gelb) == ["wurzel"]
+
+
+def test_akzent_text_bleibt_wie_bisher():
+    html = html_fuer([S("titel", 0), S("zahl", 2)], marke={"akzent": "#F0C850", "grund_art": "hell"})
+    akzent = video_slides._farbe("#F0C850")
+    erwartet = video_slides._hex(video_slides._abdunkeln(akzent, video_slides._farbe(video_slides.HELL_GRUND)))
+    assert f"--akzent-text: {erwartet};" in html
+
+
+def test_marker_grenze_bei_0_40():
+    assert video_slides.ZAHL_MARKER_AB == 0.40
+
+

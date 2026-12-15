@@ -64,6 +64,10 @@ _LOGO_ENDUNG = (".png", ".jpg", ".jpeg")
 GRUND, TEXT, LEISE = "#0D1117", "#F3F5F8", "#A9B2BF"
 HELL_GRUND, HELL_TEXT, HELL_LEISE = "#F7F5F0", "#14181F", "#5A6472"     # heller Grund (Stilprofil grund_art "hell")
 PLAKETTE = "#14181F"
+# Grosse Zahl auf hellem Grund (15.12.2026): --akzent-text mischt den Akzent mit Schwarz; bei sehr hellen Akzenten
+# (Gelb, Tuerkis) wird die 300px-Zahl dadurch oliv. Ab dieser Helligkeit traegt die Wurzel zahl-marker: dunkle Zahl
+# mit flachem Leuchtmarker in Akzentfarbe (stil.css). --akzent-text selbst bleibt fuer alle anderen Stellen.
+ZAHL_MARKER_AB = 0.40
 # Nur bei hellem Grund angehaengt: jedes Logo (Folie und Kopfzeile des Erklaer-Rahmens) auf eine dunkle Plakette,
 # denn Logos fuer dunklen Grund (oft weiss) waeren auf hellem Grund unsichtbar; Karten bekommen dunkle statt helle Flaechen.
 HELL_CSS = (f".logo, .erklaer .kopfzeile .logo {{ background: {PLAKETTE}; padding: 10px 16px; border-radius: 12px; "
@@ -676,6 +680,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         # Layout an der Wurzel (nur im Erklaervideo): das Schild der Stufe liegt ausserhalb der Schritte und rueckt
         # in v2 aus der Akzentflaeche. Nie die Klasse v2 selbst, sonst greift etwa .v2 .logo auf die Wurzel.
         klasse += f" layout-v{variante}"
+    if hell and _helligkeit(akzent) > ZAHL_MARKER_AB:
+        klasse += " zahl-marker"
     blende = ""
     if szene.get("uebergang") == "blende":
         blende = (f'<div class="blende ein"></div>'

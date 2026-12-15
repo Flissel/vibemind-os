@@ -29,6 +29,9 @@ html, body { margin: 0; background: var(--grund); }
 .zahlzeile { display: flex; flex-direction: column; align-items: flex-start; gap: 20px; }
 .zahl { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige); font-size: calc(300px * var(--s, 1)); line-height: .95;
   letter-spacing: -.03em; color: var(--akzent-text); white-space: nowrap; }
+/* Heller Grund + sehr heller Akzent (Wurzel .zahl-marker, video_slides.ZAHL_MARKER_AB): abgedunkelt wuerde die
+   Zahl oliv; sie steht dunkel auf einem flachen Leuchtmarker in Akzentfarbe (kein Verlauf: H.264 baendert ihn). */
+.zahl-marker .zahl { color: var(--text); box-shadow: inset 0 -.16em 0 var(--akzent); padding: 0 .04em; }
 .einheit { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige); font-size: calc(64px * var(--s, 1)); line-height: 1.12;
   overflow-wrap: anywhere; min-width: 0; }
 
