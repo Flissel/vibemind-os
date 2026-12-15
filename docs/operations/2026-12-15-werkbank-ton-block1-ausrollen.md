@@ -123,7 +123,7 @@ zur Durchsicht; unten heißt er `<BLOCK1>`. Der Zweig enthält alles, was die Ko
   git apply --check --3way <scratchpad>\block1.patch
   git apply --3way <scratchpad>\block1.patch
   ```
-  Im Startskript den Wert der Tagesgrenze eintragen: `WERKBANK_ELEVENLABS_TAG = '<Wert>'`, siehe Punkt 4.
+  Im Startskript den Wert der Tagesgrenze eintragen: `WERKBANK_ELEVENLABS_TAG = '100'` (beim Werkbank-Arbeiter, Wert vom Betreiber), siehe Punkt 4.
   ```
   git add -- spaces/marketing
   git commit -m "chore(betrieb): spaces/marketing Werkbank Ton Block 1 (cc/werkbank-ton-block1 <STAND>)"
@@ -152,8 +152,8 @@ zur Durchsicht; unten heißt er `<BLOCK1>`. Der Zweig enthält alles, was die Ko
 
 ## 4. Was der Betreiber vorher festlegt
 
-- `WERKBANK_ELEVENLABS_TAG`: Höchstzahl der Szenen am Tag über ElevenLabs.
-  - Vorgabe im Code ist 40. Ohne Eintrag gilt 40.
+- `WERKBANK_ELEVENLABS_TAG`: Höchstzahl der Szenen am Tag über ElevenLabs. **Festgelegt vom Betreiber am 15.12.: 100.**
+  - Der Wert steht nur im Startskript des PC-Betriebs. Im Zweig bleibt die Vorgabe im Code bei 40, ohne Eintrag gilt 40.
   - Ein Video mit 8 bis 15 Szenen braucht beim ersten Durchlauf so viele Plätze, wie es Szenen hat, und jedes „Nur Ton neu“ einen weiteren.
 - Ob für Schritt B bis zum Merge `MARKETING_OS=` (leer) bei Sales-Läufen gelten soll.
 
