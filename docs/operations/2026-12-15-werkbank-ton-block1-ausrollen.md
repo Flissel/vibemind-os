@@ -5,7 +5,9 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 
 ## 1. Fester Stand
 
-**`33ea11eb`** (feat: Kasten der laufenden Szene). Der Stand umfasst alles, was die Koordination durchgesehen hat, OHNE Stimmwahl:
+Der Stand liegt auf einem eigenen Zweig **`cc/werkbank-ton-block1`**. Dieser Zweig ist `33ea11eb` plus die
+Nacharbeit „Wunsch notiert“ (brief8b), die noch nicht durchgesehen ist. Den Commit der Nacharbeit nennt die Meldung
+zur Durchsicht; unten heißt er `<BLOCK1>`. Der Zweig enthält alles, was die Koordination durchgesehen hat, OHNE Stimmwahl:
 
 | Teil | Commits |
 |---|---|
@@ -15,8 +17,18 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 | „Nur Ton neu“ behält das Layout (Migration 115) | e7969a29, 6df6f28d, d5c2b922 |
 | Aussprache je Firma (Datei, ohne Migration) | ce41e15c, 83ee220e, 5cb701bb |
 | Werkbank-Seite: laufende Szene unter dem Video | 33ea11eb |
+| Marke „Wunsch notiert“ in der Szenenliste | `<BLOCK1>` (Nacharbeit, Durchsicht offen) |
 
-- Stimmwahl mit Migration 116 und alle Commits nach 33ea11eb gehören NICHT dazu. Sie kommen später.
+**Zwei Varianten, die Wahl trifft der Betreiber:**
+- **Variante A, nur Block 1:** Der Stand heißt `<BLOCK1>`.
+- **Variante T, Block 1 plus Tux:** Mit dem Ja des Betreibers wird `cc/tux-bewegt` (`49891ae4`) in
+  `cc/werkbank-ton-block1` zusammengeführt. Der Merge-Commit heißt unten `<BLOCK1T>`.
+  - Tux liegt auf `bb6b46c9` und berührt nur `claw/video_slides.py`, `video_werkbank/vorlagen/{erklaer,stil}.css` und deren Tests. Keine dieser Dateien ändert Block 1.
+  - Die Koordination hat Tux durchgesehen und eine Probe-Zusammenführung ohne Konflikt gemacht.
+  - Vorteil: Der Arbeiter am PC startet nur einmal neu. Für die API am Mini-PC ist Tux ohne Wirkung, weil nur der Arbeiter rendert.
+- In beiden Varianten heißt der Stand unten `<STAND>`.
+
+- Die Stimmwahl mit Migration 116 baut auf `cc/stil-werkbank` und gehört NICHT dazu. Sie kommt später.
 - Alle Änderungen liegen unter `spaces/marketing/`. Neue Abhängigkeiten gibt es nicht.
 - Basis ist `58147afa`, das ist der Stand von Welle 1a. Auf genau diesem Stand läuft heute die Marketing-API am Mini-PC.
 - Welle 1b und Migration 114 sind NICHT im Zweig. Sie liegen nur auf master, von 4b98f0c3 bis 712e7aa9.
@@ -25,11 +37,11 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 
 - **Heute:** `~/marketing-os` steht auf `58147afa`, Branch `master`, sauber.
 - **Normaler Weg:** Der Sales-Laden ruft `deploy/marketing-aktualisieren.sh` auf, das `git merge --ff-only origin/master` ausführt. Dieser Weg würde 1b mitnehmen und darf deshalb NICHT benutzt werden.
-- **Statt dessen:** Den Checkout direkt auf den Zweig-Stand stellen, losgelöst vom Branch. Das geht, weil `33ea11eb` ein Nachfahre von `58147afa` ist.
+- **Statt dessen:** Den Checkout direkt auf `<STAND>` stellen, losgelöst vom Branch. Das geht, weil `<STAND>` ein Nachfahre von `58147afa` ist. Für Tux gilt das ebenfalls, denn `bb6b46c9` stammt von `58147afa` ab.
 - **Folge bis zum Merge:**
-  - Der nächste Sales-Lauf von `update.sh` scheitert im Marketing-Teil mit „Not possible to fast-forward“. Das bricht Sales nicht ab, und Marketing bleibt auf `33ea11eb`.
+  - Der nächste Sales-Lauf von `update.sh` scheitert im Marketing-Teil mit „Not possible to fast-forward“. Das bricht Sales nicht ab, und Marketing bleibt auf `<STAND>`.
   - Bis zum Merge bei Sales-Läufen `MARKETING_OS=` (leer) setzen, damit der Marketing-Teil übersprungen wird.
-- **Merge auf master (später, eigenes Ja):** `cc/stil-werkbank` bis `33ea11eb` lässt sich konfliktfrei in `origin/master` (`ac2a1752`) zusammenführen. Geprüft 15.12. in einem Wegwerf-Arbeitsbaum, automatisch zusammengeführt wurden `oberflaeche/__init__.py`, `daten.py`, `huelle.py` und das Startskript.
+- **Merge auf master (später, eigenes Ja):** `33ea11eb` lässt sich konfliktfrei in `origin/master` (`ac2a1752`) zusammenführen. Geprüft 15.12. in einem Wegwerf-Arbeitsbaum, automatisch zusammengeführt wurden `oberflaeche/__init__.py`, `daten.py`, `huelle.py` und das Startskript. Vor dem Merge für `<STAND>` erneut prüfen.
   - Danach läge auf master beides: 1b mit 114 und dieser Block.
   - `~/marketing-os` darf dann erst wieder auf master, wenn 114 eingespielt und 1b freigegeben ist.
 
@@ -42,7 +54,7 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
   ```
   cat spaces/marketing/db/115_video_ton_neu.sql | ssh offload-vm "docker exec -i debian-supabase-db-1 psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d postgres"
   ```
-  Die Datei kommt aus `33ea11eb`.
+  Die Datei kommt aus `<STAND>`. Seit der Probe ist sie unverändert.
 - **Was er ändert:**
   - Neue Spalte `marketing.video_szenen.layout_versatz`, Vorgabe 0.
   - Neue Funktion `marketing.video_szene_ton_neu(uuid)`.
@@ -65,8 +77,8 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
   ```
   git status --porcelain --untracked-files=no   # muss leer sein
   git rev-parse HEAD                             # muss 58147afa… sein
-  git fetch --no-recurse-submodules origin cc/stil-werkbank
-  git merge-base --is-ancestor 58147afa 33ea11eb && git checkout --detach 33ea11eb
+  git fetch --no-recurse-submodules origin cc/werkbank-ton-block1
+  git merge-base --is-ancestor 58147afa <STAND> && git checkout --detach <STAND>
   sudo -n systemctl restart marketing-api
   curl -fsS --max-time 5 http://127.0.0.1:5510/api/health
   git rev-parse HEAD > .git/marketing-api-gestartet
@@ -93,14 +105,14 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 - **PC-Betrieb** (`C:\Users\User\Desktop\Vibemind_V1\vibemind-os`, Betriebszweig) steht heute auf `72755b52`, das entspricht `bb6b46c9`. Fremde Änderungen im Checkout nicht anfassen.
 - **Befehle**, wie bei 72755b52:
   ```
-  git diff bb6b46c9 33ea11eb -- spaces/marketing > <scratchpad>\block1.patch
+  git diff bb6b46c9 <STAND> -- spaces/marketing > <scratchpad>\block1.patch
   git apply --check --3way <scratchpad>\block1.patch
   git apply --3way <scratchpad>\block1.patch
   ```
   Im Startskript den Wert der Tagesgrenze eintragen: `WERKBANK_ELEVENLABS_TAG = '<Wert>'`, siehe Punkt 4.
   ```
   git add -- spaces/marketing
-  git commit -m "chore(betrieb): spaces/marketing Werkbank Ton Block 1 (cc/stil-werkbank 33ea11eb)"
+  git commit -m "chore(betrieb): spaces/marketing Werkbank Ton Block 1 (cc/werkbank-ton-block1 <STAND>)"
   ```
   Arbeiter neu starten:
   - Prozesse mit `spaces.marketing.workers.werkbank_arbeiter` beenden.
@@ -113,6 +125,7 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
   - Layout-Versatz beim Rendern.
   - Aussprache je Firma beim Sprechen.
   - Thema und Stufe werden an der Wortgrenze gekürzt.
+  - Nur in Variante T: die bewegte Figur und der Feinschliff der Folien (Tux).
 - **Erfolg:**
   - Genau ein Prozess-Paar des Arbeiters läuft, geprüft mit Python psutil.
   - `/healthz` auf Port 8155 meldet „wartet“.
