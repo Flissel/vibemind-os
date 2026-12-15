@@ -140,6 +140,8 @@ TEXTE = {
         # Kasten der laufenden Szene (Brief 8)
         "kasten_titel": "Laufende Szene",
         "kasten_kopf": "Szene {nr} von {n} · {von}–{bis}", "kasten_kopf_ab": "Szene {nr} von {n} · ab {von}",
+        # Marke einer noch nicht geschickten Eingabe im Kopf der Szene (Brief 8b)
+        "notiert": "Wunsch notiert", "gespeichert": "Wunsch gespeichert",
     },
     "en": {
         "hinweis": "Watch the video, read the texts and write down a wish per scene. “Improve” rebuilds the scenes "
@@ -226,6 +228,7 @@ TEXTE = {
         "f_aus_voll": "Pronunciation: at most {n} entries per company. Please remove one first.",
         "kasten_titel": "Current scene",
         "kasten_kopf": "Scene {nr} of {n} · {von}–{bis}", "kasten_kopf_ab": "Scene {nr} of {n} · from {von}",
+        "notiert": "Wish noted", "gespeichert": "Wish saved",
     },
 }
 
@@ -506,8 +509,12 @@ def _mehr_html(k: Kontext, s: dict) -> str:
     return f'<details class="mehr"><summary>{e(k.t(TEXTE, "mehr"))}</summary>{"".join(teile)}</details>'
 
 
-def _szene_kopf(k: Kontext, s: dict, beginn: str = "") -> str:
-    """beginn: m:ss der Szene im fertigen Video (nur mit Kasten), rechts im Kopf."""
+def _szene_kopf(k: Kontext, s: dict, beginn: str = "", notiert: bool = False) -> str:
+    """beginn: m:ss der Szene im fertigen Video (nur mit Kasten), rechts im Kopf. notiert: die Marke "Wunsch
+    notiert" (Brief 8b) verborgen in den Chips neben dem Knopf; das Skript zeigt sie, solange ein Feld der Szene vom
+    Anfangswert abweicht. Nur mit Kasten und offenen Feldern: dort steht die Eingabe oft ausser Sicht. Unter
+    derselben Bedingung, unabhaengig davon und ohne Skript sichtbar: "Wunsch gespeichert", wenn der gespeicherte
+    Entwurf (wunsch_entwurf) nicht leer ist; er geht mit Verbessern ebenfalls hinaus."""
     nr, stand = s["nr"], str(s.get("stand") or "")
     kurz = _kurz(s.get("kurz"), 160)
     kopf = k.t(TEXTE, "szene_kurz", nr=nr, kurz=kurz) if kurz else _wt(k, "szene", nr=nr)
@@ -516,6 +523,10 @@ def _szene_kopf(k: Kontext, s: dict, beginn: str = "") -> str:
         chips += f' <span class="chip schlecht">{e(_wt(k, "braucht_wunsch"))}</span>'
     if _selbst_geaendert(s):
         chips += f' <span class="chip warn">{e(k.t(TEXTE, "selbst_chip"))}</span>'
+    if notiert and str(s.get("wunsch_entwurf") or "").strip():
+        chips += f' <span class="chip akzent" data-gespeichert>{e(k.t(TEXTE, "gespeichert"))}</span>'
+    if notiert:
+        chips += f' <span class="chip warn kasten-notiert" data-notiert hidden>{e(k.t(TEXTE, "notiert"))}</span>'
     stufe = f'<span class="meta">{e(_kurz(s.get("stufe"), 120))}</span>' if _kurz(s.get("stufe")) else ""
     zeit = f'<span class="meta kasten-start">{e(beginn)}</span>' if beginn else ""
     return (f'<div class="szene-kopf"><button type="button" class="sprung" data-nr="{nr}">{e(kopf)}</button>'
@@ -679,7 +690,7 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
     vorher."""
     nr = s["nr"]
     kopf = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
-    kopf.append(_szene_kopf(k, s, uhr(start) if kasten else ""))
+    kopf.append(_szene_kopf(k, s, uhr(start) if kasten else "", bool(kasten) and offen))
     teile = []
     if _selbst_geaendert(s):
         teile.append(f'<p class="meta vermerk">{e(k.t(TEXTE, "selbst_satz"))}</p>')

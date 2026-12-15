@@ -1603,6 +1603,122 @@ def test_kasten_stil_mit_eigenem_praefix():
     assert ".pruefen.kasten-an ol.szenen .kasten-rumpf { display: none; }" in huelle.STIL
 
 
+# --- Marke "Wunsch notiert" (Brief 8b) ------------------------------------------------------------------
+
+NOTIERT = '<span class="chip warn kasten-notiert" data-notiert hidden>Wunsch notiert</span>'
+
+
+def test_notiert_marke_verborgen_im_kopf_jeder_offenen_szene(c, a):
+    """Mit Kasten steht im Kopf jeder Szene (in den Chips neben dem Knopf, als Text) die Marke, verborgen: erst das
+    Skript zeigt sie bei einer noch nicht geschickten Eingabe. Im Rumpf, der in den Kasten wandert, steht sie nie."""
+    _kasten_video(a)
+    t = _seite(c)
+    for nr in (1, 2, 3):
+        li = _li(t, nr)
+        kopf = li[li.index('<div class="szene-kopf">'):li.index('<div class="kasten-rumpf"')]
+        assert kopf.count(NOTIERT) == 1, nr
+        chips = kopf[kopf.index('<span class="chips">'):]
+        assert chips.index(NOTIERT) < chips.index('<span class="meta kasten-start">'), nr
+        assert kopf.index('class="sprung"') < kopf.index(NOTIERT), nr
+        assert "data-notiert" not in _rumpf(li), nr
+    assert t.count("data-notiert") == 3 and "data-notiert" not in KASTEN
+
+
+def test_notiert_marke_englisch(c, a):
+    _kasten_video(a)
+    t = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert t.count('<span class="chip warn kasten-notiert" data-notiert hidden>Wish noted</span>') == 3
+    assert werkbank_pruefen.TEXTE["de"]["notiert"] == "Wunsch notiert"
+
+
+def test_notiert_marke_nicht_nach_dem_senden(c, a):
+    """Gesendet: keine Felder, also auch keine Marke."""
+    _kasten_video(a)
+    a.stand, a.gesendet = "erzeugt", True
+    t = _seite(c)
+    assert KASTEN in t and "data-notiert" not in t and "Wunsch notiert" not in t
+
+
+@pytest.mark.parametrize("anders", [{"video_veraltet": True}, "leer"])
+def test_notiert_marke_ohne_video_nicht_da(c, a, anders):
+    """Ohne fertiges Video bleibt die Seite wie heute (die Felder stehen dort sichtbar in der Liste)."""
+    _kasten_video(a)
+    if anders == "leer":
+        for s in a.werk["szenen"]:
+            s.update({"stand": "text_wartet", "clip_datei": None})
+        a.werk["alle_fertig"] = False
+    else:
+        a.werk.update(anders)
+    t = _seite(c)
+    assert "data-notiert" not in t and "Wunsch notiert" not in t
+
+
+def test_notiert_stil_verbirgt_den_chip():
+    """.chip setzt display: inline-block und schlaegt damit [hidden]; die eigene Regel (Praefix kasten) verbirgt
+    die Marke wieder."""
+    assert ".pruefen .kasten-notiert[hidden] { display: none; }" in huelle.STIL
+
+
+def test_notiert_skript_folgt_den_feldern():
+    """Seitenvertrag: das Skript schaltet nur hidden der Marke (kein HTML), nach dem Wiederherstellen und bei jeder
+    Eingabe, und vergleicht wie beim Wiederherstellen mit dem Anfangswert (textGleich, defaultValue)."""
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    teil = skript[skript.index("function notiertZeigen"):]
+    teil = teil[:teil.index("\n  }\n") + 4]
+    assert "[data-notiert]" in teil and ".hidden =" in teil and "textGleich(" in teil and "defaultValue" in teil
+    form = skript[skript.index("function formularAnschliessen"):skript.index("function einmalSenden")]
+    assert form.count("notiertZeigen(") >= 2
+
+
+GESPEICHERT = '<span class="chip akzent" data-gespeichert>Wunsch gespeichert</span>'
+
+
+def test_gespeichert_chip_bei_nicht_leerem_entwurf(c, a):
+    """Mit Kasten und offenen Feldern: im Kopf der Szene ein sichtbarer Text-Chip, wenn ihr Wunsch-Entwurf nicht leer
+    ist (geht mit Verbessern hinaus). Ohne Entwurf, leer oder nur Leerraum: kein Chip. Unabhaengig von der Marke
+    "Wunsch notiert", die daneben verborgen steht."""
+    _kasten_video(a)
+    a.werk["szenen"][2]["wunsch_entwurf"] = "  "
+    t = _seite(c)
+    eins = _li(t, 1)
+    kopf = eins[eins.index('<div class="szene-kopf">'):eins.index('<div class="kasten-rumpf"')]
+    assert kopf.count(GESPEICHERT) == 1 and NOTIERT in kopf
+    assert kopf.index('class="sprung"') < kopf.index(GESPEICHERT) < kopf.index('<span class="meta kasten-start">')
+    assert "data-gespeichert" not in _rumpf(eins)
+    assert "data-gespeichert" not in _li(t, 2) and "data-gespeichert" not in _li(t, 3)
+    assert t.count("data-gespeichert") == 1
+
+
+def test_gespeichert_chip_englisch(c, a):
+    _kasten_video(a)
+    t = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert t.count('<span class="chip akzent" data-gespeichert>Wish saved</span>') == 1
+    assert werkbank_pruefen.TEXTE["de"]["gespeichert"] == "Wunsch gespeichert"
+
+
+def test_gespeichert_chip_nicht_nach_dem_senden(c, a):
+    _kasten_video(a)
+    a.stand, a.gesendet = "erzeugt", True
+    t = _seite(c)
+    assert KASTEN in t and "data-gespeichert" not in t and "Wunsch gespeichert" not in t
+
+
+@pytest.mark.parametrize("anders", [{"video_veraltet": True}, "ohne_datei"])
+def test_gespeichert_chip_ohne_video_nicht_da(c, a, anders):
+    _kasten_video(a)
+    if anders == "ohne_datei":
+        a.liste[0]["datei"] = None
+    else:
+        a.werk.update(anders)
+    t = _seite(c)
+    assert 'name="w-1"' in t and "data-gespeichert" not in t and "Wunsch gespeichert" not in t
+
+
+def test_gespeichert_chip_braucht_kein_skript():
+    """Der Chip kommt nur vom Server: das Skript kennt ihn nicht."""
+    assert "data-gespeichert" not in werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+
+
 def test_daten_aussprache_bis_zur_datei(monkeypatch, tmp_path):
     """daten -> Pult-Route -> Datei unter tmp_path; der Mandant kommt aus dem Auftrag, nie eine echte Datei."""
     import json

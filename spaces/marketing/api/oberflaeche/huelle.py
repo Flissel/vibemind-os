@@ -1126,6 +1126,7 @@ body:has(.pruefen) { overflow-x: visible; }
 .pruefen .kasten .kasten-rumpf .lesetext { margin: 4px 0 8px; font-size: 1.02rem; line-height: 1.6; }
 .pruefen .kasten .kasten-rumpf .vermerk { margin: 0 0 6px; }
 .pruefen .kasten-start { margin-left: auto; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.pruefen .kasten-notiert[hidden] { display: none; }
 .pruefen.kasten-an ol.szenen .kasten-rumpf { display: none; }
 .pruefen.kasten-an .spieler .lauf { display: none; }
 @media (min-width: 900px) {
