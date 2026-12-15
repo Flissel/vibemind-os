@@ -127,7 +127,8 @@ Rowboat über `POST /rpc/<kanal>` wie `werkbank_bote._rpc`.
   - Rückweg wirft → bisheriger `durchgang` liefert seine Zähler unverändert, Fehler nur als Typname im Log.
   - Schlüsselwert erscheint in keinem Log-Text (caplog).
 - [ ] Implementieren: `_rpc` um einen Schlüssel-Parameter erweitern (Vorgabe bisheriger Schlüssel), in der
-      Hauptschleife nach `durchgang()` `rueckweg_durchgang(...)` in eigenem `try`. Bestehende Tests bleiben grün.
+      Hauptschleife nach `durchgang()` `rueckweg_durchgang(...)` in eigenem `try`, mit `MARKETING_ANZEIGE_URL` (getrimmt,
+      ohne Schrägstrich am Ende) und `WERKBANK_RUECKWEG_STAND`. Bestehende Tests bleiben grün.
 - [ ] Commit `feat(marketing): Werkbank-Bote schreibt den Video-Rueckweg nach Rowboat`.
 
 ### Task 5: Ausroll-Anleitung
