@@ -77,6 +77,23 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 
 ### Schritt B: Marketing-API am Mini-PC
 
+- **ERLEDIGT 15.12. 19:04:15** durch die Koordination, Ja des Betreibers 19:03 („Ja, umstellen“).
+  - Claim cc-koordination-stimmwahl-b in WORKBOARD und Vault, um 19:04 eingetragen und geschlossen. Die Sperre gegen
+    `git checkout master` steht dort jetzt mit dem neuen Stand.
+  - Vorab lesend 19:03:39: `~/marketing-os` sauber auf `ac38b227`, API aktiv, health 200. `ac38b227..82a9618a`
+    hat 22 Dateien, davon eine außerhalb von spaces/marketing (die Ausroll-Liste von Block 1). Keine Abhängigkeit ist
+    geändert, nichts davon lädt der Bote. 72 Szenen fertig, 116 da, Arbeiter „wartet“.
+  - Bedingung 2 von der Koordination geprüft: `MARKETING_BILD_URL` und `MARKETING_UI_URL` (PC) und
+    `MARKETING_ANZEIGE_URL` (Mini-PC, auftraege.env und Sales) zeigen auf denselben Host und Port 8446, der am Mini-PC
+    auf 5510 führt.
+  - 19:04:10 fetch, losgelöster Checkout `82a9618a`, Baum sauber. Neustart: health 200, aktiv seit 19:04:15,
+    Standdatei `82a9618a`, kein Traceback und kein 5xx.
+  - Routen ohne Schlüssel: `…/stimme`, `…/szene/1/stimme`, `…/szene/1/ton-neu`, `…/aussprache` und
+    `arbeiter/stimmen` antworten 401, eine erfundene Route 404.
+  - Arbeiter am PC durchgehend „wartet“ (19:03:52, 19:04:24), Fehler-Log leer, an der API nur 200. Szenen und
+    Aufträge unverändert, keine Wahl gesetzt.
+  - **Stand jetzt:** Mischstand neue API und alter Arbeiter. Es gibt keine Auswahl, weil der alte Arbeiter keine Namen
+    meldet. Schritt C braucht ein eigenes Ja.
 - Losgelöster Checkout von `~/marketing-os` auf `82a9618a`, wie in Block 1. Die Sperre gegen `git checkout master`
   aus Block 1 gilt weiter.
 - Danach die Marketing-API neu starten und die Gesundheitsprobe abwarten.
