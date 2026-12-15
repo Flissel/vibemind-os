@@ -100,6 +100,14 @@ Zustandswechsel ist eine SQL-Funktion `marketing.video_*`.
   eine Szene zum Sprechen haben. Randfall im Dienst-Modus (Sprech-Dienst :8138): Ob der Dienst ElevenLabs nimmt,
   zeigt erst seine Antwort. Wechselt der Weg am selben Tag von direkt auf den Dienst, kann bei vollem Zaehler noch
   genau eine Szene durchgehen. Am PC laeuft der Direktmodus.
+- Aussprache je Firma (seit 15.12.2026): An jeder Szene der Pruefseite traegt der Betreiber "Wort -> so sprechen" ein;
+  das gilt fuer alle Videos dieser Firma, nie fuer eine andere. Abgelegt in
+  `<MARKETING_FIRMEN_ABLAGE>/_aussprache/aussprache-<mandant>.json` (nur ueber die Pult-Routen, atomar; hoechstens 200
+  Eintraege, Wort bis 60, Lautung bis 80 Zeichen). Der Arbeiter verbindet sie je Sprechen mit der gemeinsamen Liste am
+  PC (`aussprache.json` des Sprech-Dienstes); die Firma geht vor. Die Lautung wird woertlich eingesetzt, die
+  Untertitel behalten den Originaltext. Achtung: Auch ohne Firmenliste laeuft die gemeinsame Liste jetzt durch diese
+  Verbindung. Eintraege der gemeinsamen Datei mit Wort oder Lautung ueber 200 Zeichen, und alles jenseits von 400
+  Eintraegen insgesamt, fallen dabei still weg.
 - Aussehen einer anderen Firma: `WERKBANK_ERKLAER_MARKEN = "Muster=Firmenordner|Anzeigename|Logo-Datei|Mandanten;..."` am Werkbank-Arbeiter.
   Das Muster (`*`, `?`, Gross-/Kleinschreibung egal) passt auf den Namen des Konzepts aus Rowboat
   (`eingabe.konzept.name`); Farbe, Schriften und Logo kommen dann aus `companys/<Firmenordner>/Marke.md`, der

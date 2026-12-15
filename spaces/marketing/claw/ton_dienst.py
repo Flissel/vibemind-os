@@ -430,9 +430,12 @@ def aussprache_laden(datei: Path | None = None) -> dict[str, str]:
 def aussprache_anwenden(text: str, verzeichnis: dict[str, str]) -> str:
     """Ganze Woerter ersetzen (18.10.2026: das deutsche Modell sprach "Sales"/"Bot" nach deutschen Regeln).
     Gross/klein genau wie eingetragen; Bindestrich und Satzzeichen trennen ("Sales-Bot," -> "Sejls-Bott,").
-    Laengere Eintraege zuerst, damit "Sales-Bot" vor "Sales" greift. Die Untertitel nehmen den Originaltext."""
+    Laengere Eintraege zuerst, damit "Sales-Bot" vor "Sales" greift. Die Untertitel nehmen den Originaltext.
+    Die Lautung wird woertlich eingesetzt (15.12.2026: sie kommt auch aus einem Formular; ein Rueckstrich ist Text,
+    kein Ersetzungsmuster)."""
     for alt in sorted(verzeichnis, key=len, reverse=True):
-        text = re.sub(rf"(?<![\w]){re.escape(alt)}(?![\w])", verzeichnis[alt], text)
+        laut = verzeichnis[alt]
+        text = re.sub(rf"(?<![\w]){re.escape(alt)}(?![\w])", lambda _treffer, laut=laut: laut, text)
     return text
 
 

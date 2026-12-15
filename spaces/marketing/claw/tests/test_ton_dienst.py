@@ -827,3 +827,10 @@ def test_aussprache_verbinden_passt_immer_in_den_satz_rumpf():
                         "sprache": "de", "stimme": "standard", "engine": "auto", "aussprache": v}).encode("utf-8")
     assert len(rumpf) < td.SATZ_RUMPF_MAX
     assert td.satz_pruefen(json.loads(rumpf))["aussprache"] == v
+
+
+@pytest.mark.parametrize("laut", ["x\\1", "50\\", "a\\b", "x\\g<0>"])
+def test_aussprache_anwenden_setzt_lautung_woertlich_ein(laut):
+    """Die Lautung kommt aus einem Formular: ein Rueckstrich ist Text, kein Ersetzungsmuster (kein re.error, kein
+    Steuerzeichen, kein wieder eingesetztes Originalwort)."""
+    assert td.aussprache_anwenden("Wir nutzen Abc heute.", {"Abc": laut}) == f"Wir nutzen {laut} heute."

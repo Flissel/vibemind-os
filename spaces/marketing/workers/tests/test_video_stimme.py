@@ -361,3 +361,37 @@ def test_direkt_weg_bekommt_dieselbe_verbundene_liste(tmp_path, monkeypatch):
     soll = {"Abc": "a-be-ze", "Xyz": "iks"}
     assert rufe == [("Abc ist da.", soll), ("Xyz auch.", soll)]
     assert [s.text for s in g.saetze] == ["Abc ist da.", "Xyz auch."]
+
+
+def test_firmenliste_mit_rueckstrich_geht_woertlich_an_elevenlabs(tmp_path, monkeypatch):
+    """Durch szene_sprechen (Direktmodus): Eine Lautung mit Rueckstrich aus der Firmenliste geht woertlich in den
+    Text an ElevenLabs; kein Fehler, die Untertitel behalten den Originaltext."""
+    import json
+    from spaces.marketing.claw import ton_dienst
+    _gemeinsame_datei(tmp_path, monkeypatch, {})
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-schluessel")
+    monkeypatch.setenv("ELEVENLABS_FORMAT", "pcm_44100")
+    monkeypatch.setattr(ton_dienst, "_stille_gekuerzt", lambda wav: wav)
+    monkeypatch.setattr(ton_dienst, "elevenlabs_stimme", lambda stimme: "stimme-test")
+    gesendet = []
+
+    class _Antwort:
+        def __init__(self, anfrage):
+            gesendet.append(json.loads(anfrage.data.decode("utf-8"))["text"])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"\x01\x00" * 4410
+
+    echt = ton_dienst.sprechen_elevenlabs
+    monkeypatch.setattr(ton_dienst, "sprechen_elevenlabs",
+                        lambda *a, **k: echt(*a, **{**k, "oeffnen": lambda anfrage, timeout=None: _Antwort(anfrage)}))
+    g = vs.szene_sprechen("Abc ist da.", "standard", tmp_path / "s", aussprache={"Abc": "x\\1 a\\b"})
+    assert gesendet == ["x\\1 a\\b ist da."]
+    assert [s.text for s in g.saetze] == ["Abc ist da."]
