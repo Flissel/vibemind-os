@@ -245,3 +245,14 @@ def test_mit_bild_nutzt_den_platz_der_grossen_figur():
     assert k(mit) < k(ohne)
     f = {"ueberschrift": "Kopf", "punkte": lang}
     assert k(mit) == video_slides._dichte("stichpunkte", f, 0, "gross")
+
+
+def test_mit_mehr_karte_rueckt_das_bild_unter_die_karte():
+    html = html_erklaer([S("titel", 0), S("stichpunkte", 1, punkte=["Eins", "Zwei"], bilder=["a.png"],
+                                          mehr="Ein anderes Video")])
+    schritt = re.search(r'<div id="schritt2" class="([^"]*)"', html).group(1).split()
+    assert "mit-bild" in schritt and "mit-mehr" in schritt
+    css = css_aus(html)
+    assert re.search(r"\.erklaer \.mit-bild\.mit-mehr \.popbild \{[^}]*top: 160px[^}]*max-height: 240px", css)
+    nur_mehr = html_erklaer([S("titel", 0), S("stichpunkte", 1, punkte=["Eins", "Zwei"], mehr="Ein anderes Video")])
+    assert "mit-mehr" not in nur_mehr.split("</style>")[1]

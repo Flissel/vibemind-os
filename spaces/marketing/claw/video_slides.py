@@ -725,7 +725,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
                  if isinstance(mehr, str) and mehr.strip() else "")
         # Bilder ploppen nur im Erklaervideo auf; der Inhalt rueckt dann wie bei der grossen Figur nach links
         bilder = _bilder(p) if erklaer is not None else []
-        mit_bild = " mit-bild" if bilder else ""
+        mit_bild = (" mit-bild mit-mehr" if karte else " mit-bild") if bilder else ""   # Karte oben rechts: Bild darunter
         teile.append(
             f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}" data-start="{p.start_s:.3f}" '
             f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
