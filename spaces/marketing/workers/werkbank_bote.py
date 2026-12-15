@@ -175,8 +175,15 @@ def planen(lebend: list[dict], stand: RowboatStand, basis: str) -> Plan:
     return plan
 
 
+RUMPF_MAX = 64 * 1024           # so viel vom Rumpf eines HTTP 500 wird hoechstens gelesen (nur fuer datei_fehlt)
+
+
 def _rpc(kanal: str, body, schluessel: str | None = None):
-    """``schluessel`` None = der bisherige Schluessel aus WERKBANK_ROWBOAT_SCHLUESSEL_DATEI."""
+    """``schluessel`` None = der bisherige Schluessel aus WERKBANK_ROWBOAT_SCHLUESSEL_DATEI.
+
+    Ein HTTPError traegt danach ``datei_fehlt`` (bool): True nur bei HTTP 500, dessen Rumpf (hoechstens 64 KiB)
+    ``ENOENT`` enthaelt. So meldet Rowboat eine fehlende Datei bei ``workspace:readFile``. Der Rumpf enthaelt dann
+    einen absoluten Pfad; er wird nie geloggt und nicht aufbewahrt."""
     if schluessel is None:
         schluessel = _schluessel()
     anfrage = urllib.request.Request(
@@ -190,6 +197,13 @@ def _rpc(kanal: str, body, schluessel: str | None = None):
         with urllib.request.urlopen(anfrage, timeout=RPC_ZEITLIMIT_S) as antwort:
             return json.loads(antwort.read().decode("utf-8"))
     except urllib.error.HTTPError as e:  # Status und Typ ins Log, nie der Rumpf
+        datei_fehlt = False
+        if e.code == 500:
+            try:
+                datei_fehlt = b"ENOENT" in e.read(RUMPF_MAX)
+            except Exception:  # noqa: BLE001 - Rumpf nicht lesbar: kein Merkmal
+                datei_fehlt = False
+        e.datei_fehlt = datei_fehlt
         e.close()
         LOG.error("RPC %s: %s %d", kanal, type(e).__name__, e.code)
         raise

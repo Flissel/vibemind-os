@@ -453,10 +453,12 @@ def fertige_lesen(db, mandant: str) -> list[Fertig]:
 
 
 def _merker_laden(pfad: str) -> dict[str, dict]:
-    """Merker ``{notizpfad: {"auftrag", "fassung", "konzept", "versuche", "angelegt_ts"}}``; fehlt/kaputt -> leer.
+    """Merker ``{notizpfad: {"auftrag", "fassung", "konzept", "versuche", "angelegt_ts", "notiz", "fehlt"}}``;
+    fehlt/kaputt -> leer.
 
     Kaputte Eintraege fallen weg; ``versuche`` fehlend oder kaputt -> 0; ``angelegt_ts`` fehlend oder keine endliche
-    Zahl -> der Schluessel fehlt (dann gilt der Eintrag als ohne Zeitstempel, Schreiben erlaubt).
+    Zahl -> der Schluessel fehlt (dann gilt der Eintrag als ohne Zeitstempel, Schreiben erlaubt). ``notiz`` und
+    ``fehlt`` bleiben nur als bool; ohne ``notiz`` gilt die Notiz als geschrieben (Eintraege von vor dem 15.12.).
     """
     try:
         with open(pfad, encoding="utf-8") as f:
@@ -477,6 +479,9 @@ def _merker_laden(pfad: str) -> dict[str, dict]:
             angelegt_ts = _zahl(e.get("angelegt_ts"))
             if angelegt_ts is not None:
                 merker[schluessel]["angelegt_ts"] = angelegt_ts
+            for merkmal in ("notiz", "fehlt"):
+                if isinstance(e.get(merkmal), bool):
+                    merker[schluessel][merkmal] = e[merkmal]
     return merker
 
 
@@ -558,26 +563,41 @@ def _konzept_lesen(rpc, pfad: str) -> tuple[str, str]:
     return data, etag
 
 
+def _datei_fehlt(e: BaseException) -> bool:
+    """Meldet Rowboat beim Lesen, dass die Datei fehlt? (HTTP 500 mit ENOENT, erkannt in ``werkbank_bote._rpc``)"""
+    return getattr(e, "datei_fehlt", False) is True
+
+
 def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str) -> dict:
-    """Ein Durchgang: Notiz neben jedes Konzept mit neu fertigem Video, dann Verweis im Konzept.
+    """Ein Durchgang: erst das Konzept lesen, dann die Notiz daneben, dann der Verweis im Konzept.
 
     - Ohne ``mandant`` weder Datenbank noch Rowboat. DB-Fehler: ``fehler`` +1, kein RPC.
-    - Je Konzept zaehlt nur der juengste fertige Auftrag. Die Notiz wird nur geschrieben, wenn Auftrag oder Fassung
-      vom Merker abweichen; danach der Verweis im Konzept (``expectedEtag`` aus dem Lesen). Scheitert dessen
-      Schreiben, zaehlt ``konflikte`` und nur der Verweis wird im naechsten Durchgang wiederholt. Nach
-      ``MAX_KONZEPT_VERSUCHE`` gescheiterten Verweis-Versuchen (Lesen oder Schreiben) in Folge gilt der Verweis fuer
-      diese Fassung als aufgegeben, damit ein dauerhaft kaputtes Konzept keinen der Plaetze belegt.
-    - Hoechstens ``MAX_JE_DURCHGANG`` Konzepte mit Schreibversuch, juengste zuerst; der Rest wartet.
+    - Je Konzept zaehlt nur der juengste fertige Auftrag. Die Notiz ist noetig, wenn Auftrag oder Fassung vom Merker
+      abweichen oder der Eintrag ``notiz: False`` traegt (ohne den Schluessel gilt sie als geschrieben).
+    - Zuerst wird das Konzept gelesen. Fehlt die Datei (Betreiber, 15.12.: HTTP 500 mit ENOENT), entsteht keine
+      Notiz und nichts wird geschrieben; der Merker haelt ``fehlt`` fuer Auftrag und Fassung fest, ``ausgelassen``
+      +1, eine INFO-Zeile ``Rueckweg <id>: Konzept fehlt, ausgelassen``. Spaetere Takte lesen es fuer diesen
+      Auftrag und diese Fassung nicht mehr; ein neuer Auftrag oder eine neue Fassung prueft wieder.
+    - Jeder andere Lesefehler: ``fehler`` +1, keine Notiz in diesem Takt, ein Versuch mehr im Merker.
+    - Erst nach erfolgreichem Lesen die Notiz, dann der Verweis im Konzept (``expectedEtag`` aus dem Lesen).
+      Scheitert dessen Schreiben, zaehlt ``konflikte`` und nur der Verweis wird im naechsten Durchgang wiederholt.
+      Nach ``MAX_KONZEPT_VERSUCHE`` gescheiterten Versuchen (Lesen oder Schreiben) in Folge gilt der Verweis fuer
+      diese Fassung als aufgegeben, damit ein dauerhaft kaputtes Konzept keinen der Plaetze belegt; stand bis dahin
+      keine Notiz, bleibt es dabei.
+    - Hoechstens ``MAX_JE_DURCHGANG`` Konzepte mit einem Versuch, juengste zuerst; ein fehlendes Konzept belegt den
+      Platz nur in dem Takt, in dem es gelesen wird. Der Rest wartet.
     - Ein Auftrag, dessen (angelegt_ts, fassung) kleiner ist als der im Merker, wird still uebersprungen: faellt der
       juengere Auftrag aus dem 14-Tage-Fenster, ueberschreibt der aeltere nie dessen Notiz.
     - Vor dem ersten RPC wird geprueft, ob der Merker gespeichert werden kann. Wenn nicht: kein RPC, ``fehler`` +1,
       einmal je Prozess geloggt (nur der Typname).
     - Netzfehler ohne HTTP-Status (URLError, Zeitlimit, Verbindung): ``fehler`` +1 und Ende des Durchgangs; der Rest
-      wartet auf den naechsten Takt, ein Verweis-Versuch wird dafuer nicht gezaehlt.
-    - Ins Log nur Zaehler, 8 Zeichen der Auftrags-ID und Typnamen von Fehlern.
+      wartet auf den naechsten Takt, ein Versuch wird dafuer nicht gezaehlt.
+    - Zaehler: ``notizen``, ``konzepte``, ``konflikte``, ``fehler``, ``ausgelassen``.
+    - Ins Log nur Zaehler, 8 Zeichen der Auftrags-ID und Typnamen von Fehlern; nie der Fehlertext von Rowboat (er
+      enthaelt einen absoluten Pfad).
     """
     global _MERKER_GEMELDET
-    zaehler = {"notizen": 0, "konzepte": 0, "konflikte": 0, "fehler": 0}
+    zaehler = {"notizen": 0, "konzepte": 0, "konflikte": 0, "fehler": 0, "ausgelassen": 0}
     if not isinstance(mandant, str) or not mandant.strip():
         return zaehler
     try:
@@ -597,12 +617,13 @@ def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str
         eintrag = merker.get(pfad)
         if _aelter_als_merker(f, eintrag):
             continue
-        notiz_noetig = eintrag is None or eintrag["auftrag"] != f.auftrag_id or eintrag["fassung"] != f.fassung
-        if not notiz_noetig and "angelegt_ts" not in eintrag:
+        gleich = eintrag is not None and eintrag["auftrag"] == f.auftrag_id and eintrag["fassung"] == f.fassung
+        notiz_noetig = not gleich or eintrag.get("notiz") is False
+        if gleich and "angelegt_ts" not in eintrag:
             eintrag["angelegt_ts"] = f.angelegt_ts                    # alter Eintrag: Zeitstempel nachtragen
             geaendert = True
-        if not notiz_noetig and eintrag["konzept"]:
-            continue
+        if gleich and eintrag["konzept"]:
+            continue                                                   # fertig, aufgegeben oder Konzept fehlt
         if versuche >= MAX_JE_DURCHGANG:
             break
         if not geprueft:
@@ -617,6 +638,40 @@ def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str
             geprueft = True
         versuche += 1
 
+        def gescheitert(e: BaseException) -> None:
+            eintrag["versuche"] += 1
+            if eintrag["versuche"] >= MAX_KONZEPT_VERSUCHE:
+                eintrag["konzept"] = True
+                LOG.warning("Rueckweg %s: Konzept nach %d Versuchen aufgegeben (%s)", kurz, eintrag["versuche"],
+                            type(e).__name__)
+
+        # 1. Konzept lesen, bevor irgendetwas geschrieben wird.
+        try:
+            alt, etag = _konzept_lesen(rpc, f.konzept_pfad)
+            neu = konzept_ergaenzen(alt, name, f)
+        except Exception as e:  # noqa: BLE001 - nur der Typ ins Log, nie der Text (absoluter Pfad)
+            if _datei_fehlt(e):
+                merker[pfad] = {"auftrag": f.auftrag_id, "fassung": f.fassung, "angelegt_ts": f.angelegt_ts,
+                                "konzept": True, "notiz": not notiz_noetig, "fehlt": True, "versuche": 0}
+                geaendert = True
+                zaehler["ausgelassen"] += 1
+                LOG.info("Rueckweg %s: Konzept fehlt, ausgelassen", kurz)
+                continue
+            LOG.warning("Rueckweg %s: Konzept lesen %s", kurz, type(e).__name__)
+            zaehler["fehler"] += 1
+            if _netzfehler(e):
+                break
+            if notiz_noetig:                                           # noch keine Notiz: auch keine schreiben
+                eintrag = {"auftrag": f.auftrag_id, "fassung": f.fassung, "angelegt_ts": f.angelegt_ts,
+                           "konzept": False, "notiz": False,
+                           "versuche": eintrag["versuche"] if gleich else 0}
+                merker[pfad] = eintrag
+            gescheitert(e)
+            geaendert = True
+            continue
+
+        # 2. Notiz. Der Etag aus dem Lesen bleibt gueltig: er ist computeEtag(size, mtimeMs) der Konzeptdatei selbst,
+        #    und writeFile prueft expectedEtag gegen deren eigenen stat. Die Notiz ist eine andere Datei.
         if notiz_noetig:
             try:
                 _schreiben(rpc, pfad, notiz_text(f, name, anzeige_url))
@@ -628,28 +683,11 @@ def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str
                 continue
             zaehler["notizen"] += 1
             eintrag = {"auftrag": f.auftrag_id, "fassung": f.fassung, "konzept": False, "versuche": 0,
-                       "angelegt_ts": f.angelegt_ts}
+                       "angelegt_ts": f.angelegt_ts, "notiz": True}
             merker[pfad] = eintrag
-            geaendert = True
 
-        def gescheitert(e: BaseException) -> None:
-            eintrag["versuche"] += 1
-            if eintrag["versuche"] >= MAX_KONZEPT_VERSUCHE:
-                eintrag["konzept"] = True
-                LOG.warning("Rueckweg %s: Konzept nach %d Versuchen aufgegeben (%s)", kurz, eintrag["versuche"],
-                            type(e).__name__)
-
+        # 3. Verweis im Konzept, mit dem Etag aus Schritt 1.
         geaendert = True
-        try:
-            alt, etag = _konzept_lesen(rpc, f.konzept_pfad)
-            neu = konzept_ergaenzen(alt, name, f)
-        except Exception as e:  # noqa: BLE001
-            LOG.warning("Rueckweg %s: Konzept lesen %s", kurz, type(e).__name__)
-            zaehler["fehler"] += 1
-            if _netzfehler(e):
-                break
-            gescheitert(e)
-            continue
         if neu is None:
             LOG.info("Rueckweg %s: Konzept unveraendert gelassen", kurz)
         elif neu != alt:

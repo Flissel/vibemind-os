@@ -347,6 +347,50 @@ def test_rpc_traegt_schluessel_aus_datei_und_host(monkeypatch, tmp_path):
                        "host": "127.0.0.1:3220", "timeout": 10, "body": b"null"}
 
 
+# Rowboat-Antwort auf workspace:readFile einer fehlenden Datei (Fork d4d2eeb37): HTTP 500, absoluter Pfad im Text.
+ENOENT_RUMPF = (b'{"error":{"code":"internal","message":"ENOENT: no such file or directory, lstat '
+                b"'/home/geheimnutzer/.rowboat/knowledge/Konzepte/Geheimes Konzept.html'\"}}")
+
+
+class KaputterRumpf(io.RawIOBase):
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        raise OSError("lesen kaputt: /home/geheimnutzer")
+
+
+@pytest.mark.parametrize("code, rumpf, erwartet", [
+    (500, ENOENT_RUMPF, True),
+    (500, b'{"error":{"code":"internal","message":"etag mismatch /home/geheimnutzer"}}', False),
+    (500, b"", False),
+    (500, b"x" * (64 * 1024) + b"ENOENT /home/geheimnutzer", False),     # Rumpf hoechstens 64 KiB gelesen
+    (500, None, False),                                                  # Rumpf nicht lesbar
+    (403, ENOENT_RUMPF, False),
+    (404, ENOENT_RUMPF, False),
+], ids=["500-enoent", "500-anders", "500-leer", "500-enoent-hinter-64k", "500-unlesbar", "403", "404"])
+def test_rpc_http_fehler_merkt_datei_fehlt_ohne_rumpf_im_log(monkeypatch, tmp_path, caplog, code, rumpf, erwartet):
+    datei = tmp_path / "key"
+    datei.write_text("geheim-schluessel\n", encoding="utf-8")
+    monkeypatch.setenv("WERKBANK_ROWBOAT_SCHLUESSEL_DATEI", str(datei))
+    monkeypatch.setenv("WERKBANK_ROWBOAT_RPC_URL", "http://127.0.0.1:3220/")
+    fp = KaputterRumpf() if rumpf is None else io.BytesIO(rumpf)
+
+    def urlopen(anfrage, timeout):
+        raise wb.urllib.error.HTTPError(anfrage.full_url, code, "Internal Server Error", {}, fp)
+
+    monkeypatch.setattr(wb.urllib.request, "urlopen", urlopen)
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(wb.urllib.error.HTTPError) as info:
+            wb._rpc("workspace:readFile", {"path": "knowledge/Konzepte/Geheimes Konzept.html"})
+    assert info.value.datei_fehlt is erwartet
+    assert info.value.code == code
+    assert [r.getMessage() for r in caplog.records] == [f"RPC workspace:readFile: HTTPError {code}"]
+    alles = caplog.text + repr(vars(info.value))
+    for verboten in ("ENOENT", "geheimnutzer", "Geheimes", "etag mismatch", "lesen kaputt"):
+        assert verboten not in alles, verboten
+
+
 # ---------- wartend mit Spur in Rowboat ----------
 
 def test_wartend_im_fach_wird_als_gepostet_gemeldet_und_zaehlt_als_offen():
@@ -661,3 +705,22 @@ def test_notiz_schluessel_erscheint_nie_im_log(fehler, rueckweg_env, monkeypatch
     assert erwartet in caplog.text                       # der Fehlerweg wurde wirklich durchlaufen
     alles = caplog.text + " ".join(r.getMessage() for r in caplog.records)
     assert NOTIZ_GEHEIM not in alles and ALT_GEHEIM not in alles
+
+
+def test_rueckweg_ende_zu_ende_konzept_fehlt_ueber_echtes_rpc(rueckweg_env, monkeypatch, caplog):
+    """Echter _rpc und echter rueckweg_durchgang: readFile antwortet wie Rowboat mit HTTP 500 und ENOENT."""
+    kanaele = []
+
+    def urlopen(anfrage, timeout):
+        kanaele.append(anfrage.full_url.rsplit("/", 1)[-1])
+        raise wb.urllib.error.HTTPError(anfrage.full_url, 500, "Internal Server Error", {}, io.BytesIO(ENOENT_RUMPF))
+
+    monkeypatch.setattr(wb.urllib.request, "urlopen", urlopen)
+    with caplog.at_level(logging.DEBUG):
+        z = wb.rueckweg(FertigeDb())
+    assert z == {"notizen": 0, "konzepte": 0, "konflikte": 0, "fehler": 0, "ausgelassen": 1}
+    assert kanaele == ["workspace:readFile"]
+    assert "Rueckweg abcdef12: Konzept fehlt, ausgelassen" in [r.getMessage() for r in caplog.records]
+    assert "ENOENT" not in caplog.text and "geheimnutzer" not in caplog.text
+    kanaele.clear()
+    assert wb.rueckweg(FertigeDb())["ausgelassen"] == 0 and kanaele == []
