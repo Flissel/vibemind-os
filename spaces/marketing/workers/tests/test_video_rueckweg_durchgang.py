@@ -138,7 +138,8 @@ def test_fertige_lesen_sql_und_parameter():
     for teil in ("%(mandant)s", "a.mandant::text", "a.art = 'video'", "auftrag.auftraege a",
                  "marketing.video_werke w", "w.auftrag = a.id", "knowledge/Konzepte/", "ergebnis ? 'datei'",
                  "interval '14 days'", "Europe/Berlin", "DD.MM.YYYY HH24:MI", "epoch from a.angelegt",
-                 "now() AT TIME ZONE 'Europe/Berlin'"):
+                 "now() AT TIME ZONE 'Europe/Berlin'", "a.stand AS stand",
+                 "AND a.stand <> 'abgebrochen'"):
         assert teil in sql, teil
     assert "w.geaendert" not in sql            # geaendert springt auch bei Nacharbeit, Aufrufzaehler, Hinweisen
     for verboten in ("INSERT", "UPDATE", "DELETE"):
@@ -508,6 +509,22 @@ def test_fremder_mandant_kein_rpc(tmp_path):
     assert rpc.aufrufe == []
     (_, params, _), = db.aufrufe
     assert params == {"mandant": MANDANT}
+
+
+def test_abgebrochener_auftrag_kein_rpc(tmp_path):
+    db = FakeDB([zeile(stand="abgebrochen")])    # SQL-Filter versagt: Python prueft trotzdem
+    rpc = FakeRPC({kpfad(): seite()})
+    merker = tmp_path / "stand.json"
+    assert lauf(db, rpc, merker) == NULL
+    assert rpc.aufrufe == []
+    assert not merker.exists()
+
+
+@pytest.mark.parametrize("stand", ["wartet_freigabe", "fertig", "erzeugt", None])
+def test_andere_staende_schreiben_notiz_und_konzept(tmp_path, stand):
+    db = FakeDB([zeile(stand=stand)])            # None: fehlender Stand gilt nicht als abgebrochen
+    rpc = FakeRPC({kpfad(): seite()})
+    assert lauf(db, rpc, tmp_path / "stand.json") == {"notizen": 1, "konzepte": 1, "konflikte": 0, "fehler": 0}
 
 
 @pytest.mark.parametrize("mandant", ["", None, "   "])

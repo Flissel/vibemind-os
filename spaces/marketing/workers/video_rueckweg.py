@@ -394,9 +394,13 @@ MAX_KONZEPT_VERSUCHE = 10       # danach gibt der Rueckweg den Verweis fuer dies
 # Geordnet wird nach a.angelegt: w.geaendert springt auch bei Nacharbeit, Aufrufzaehler und Hinweisen. Ein Schema-Feld
 # "fertig um" gibt es nicht; fertig_um ist darum der Zeitpunkt, an dem der Bote die Zeile sieht (now()). Die Notiz
 # entsteht nur bei neuer Fassung, also liegt das hoechstens einen Takt neben dem echten Fertigwerden.
+# Abgebrochene Auftraege (Felix, 15.12.) fallen heraus, im SQL und noch einmal in Python. Ist der juengste Auftrag
+# eines Konzepts abgebrochen, wird er einfach nicht gewaehlt; hatte er schon geschrieben, sperrt sein angelegt_ts im
+# Merker aeltere Auftraege weiter. Notizen eines spaeter abgebrochenen Auftrags bleiben stehen (kein Loeschen).
 _FERTIGE_SQL = """
 SELECT a.id::text AS id,
        a.mandant::text AS mandant,
+       a.stand AS stand,
        a.eingabe->'konzept'->>'pfad' AS konzept_pfad,
        a.ergebnis->'datei' AS datei,
        a.ergebnis->'fassung' AS fassung,
@@ -407,6 +411,7 @@ SELECT a.id::text AS id,
   JOIN marketing.video_werke w ON w.auftrag = a.id
  WHERE a.art = 'video'
    AND a.mandant::text = %(mandant)s
+   AND a.stand <> 'abgebrochen'
    AND left(a.eingabe->'konzept'->>'pfad', 19) = 'knowledge/Konzepte/'
    AND a.ergebnis ? 'datei'
    AND a.geaendert > now() - interval '14 days'
@@ -421,8 +426,8 @@ def _zahl(v: object) -> float | None:
 
 
 def _fertig_aus_zeile(z: object, mandant: str) -> Fertig | None:
-    """Eine DB-Zeile als Fertig, oder None (anderer Mandant, ungueltiger Pfad, fehlende/kaputte Werte)."""
-    if not isinstance(z, dict) or z.get("mandant") != mandant:
+    """Eine DB-Zeile als Fertig, oder None (anderer Mandant, abgebrochen, ungueltiger Pfad, kaputte Werte)."""
+    if not isinstance(z, dict) or z.get("mandant") != mandant or z.get("stand") == "abgebrochen":
         return None
     auftrag, pfad, datei, fertig_um = z.get("id"), z.get("konzept_pfad"), z.get("datei"), z.get("fertig_um")
     if not isinstance(auftrag, str) or not auftrag or konzept_name(pfad) is None:
@@ -441,7 +446,7 @@ def _fertig_aus_zeile(z: object, mandant: str) -> Fertig | None:
 def fertige_lesen(db, mandant: str) -> list[Fertig]:
     """Fertige Video-Auftraege des Mandanten aus Rowboat-Konzepten (letzte 14 Tage). Wirft bei DB-Fehlern.
 
-    Der Mandant steht als Parameter im SQL und wird hier je Zeile noch einmal geprueft.
+    Der Mandant steht als Parameter im SQL und wird hier je Zeile noch einmal geprueft, ebenso der Stand.
     """
     zeilen = db.query_via_docker(_FERTIGE_SQL, {"mandant": mandant}, streng=True)
     return [f for f in (_fertig_aus_zeile(z, mandant) for z in zeilen or []) if f is not None]
