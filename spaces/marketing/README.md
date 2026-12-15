@@ -97,7 +97,7 @@ Zustandswechsel ist eine SQL-Funktion `marketing.video_*`.
   Anzeigename steht in der Kopfzeile; eine eigene Logo-Datei (ganzer Pfad, freiwillig) geht vor dem Logo des Ordners.
   Das vierte Feld (15.12.2026) nennt kommagetrennt die Mandanten, fuer die der Eintrag gilt; ohne Liste gilt er fuer
   keinen. Der Zusatz `+fakten` an einem Mandanten erlaubt auch die Fakten der Firma im Kontext, sonst nur Aussehen,
-  Ton und Grund. Ton, Grund und Fakten der Firma gelten nur mit Erklaer-Rahmen (`eingabe.stil = "erklaer"` oder
+  Ton (mit Beispielsaetzen aus den Unterlagen der Firma) und Grund. Ton, Grund und Fakten der Firma gelten nur mit Erklaer-Rahmen (`eingabe.stil = "erklaer"` oder
   `WERKBANK_ERKLAER=1`).
   Der Mandant des Auftrags bleibt, wie er ist. Gilt nur im Rahmen des Erklaervideos.
 - Verlinkung der Videos (Vorlage `ausgaenge`, Zusatzfeld `mehr`): die letzte Folie zeigt drei Ausgaenge (`tiefer` =
