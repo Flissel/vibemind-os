@@ -606,7 +606,7 @@ async def bearbeiten(request: Request) -> Response:
 
 
 async def vorschlag(request: Request) -> Response:
-    fehler, s, form, firma = await huelle.formular_mit_firma(request)
+    fehler, s, form, firma = await huelle.formular_mit_firma(request, einrichtungsweg=True)   # auch in der Einrichtung
     if fehler is not None:
         return fehler
     vid, wahl = str(form.get("id") or ""), str(form.get("wahl") or "")
@@ -779,7 +779,7 @@ async def _neu_mit_unterlagen(request: Request, kennung: str | None = None) -> R
 
 def _einrichtung_aktion(aktion: str):
     async def endpunkt(request: Request) -> Response:
-        fehler, s, form, _firma = await huelle.formular_mit_firma(request)
+        fehler, s, form, _firma = await huelle.formular_mit_firma(request, einrichtungsweg=True)
         if fehler is not None:
             return fehler
         try:

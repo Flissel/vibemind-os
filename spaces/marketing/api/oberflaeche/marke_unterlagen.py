@@ -857,10 +857,12 @@ def dateien(stuecke: list[Teil]) -> list[Teil]:
             and not (t.dateiname == "" and t.inhalt == b"")]
 
 
-async def _firma(request: Request, s: str, felder: dict) -> tuple[Response | None, str | None]:
+async def _firma(request: Request, s: str, felder: dict, einrichtungsweg: bool = False
+                 ) -> tuple[Response | None, str | None]:
     """Firma der Anfrage wie huelle.formular_mit_firma (huelle.firma_fuer_formular): fest aus dem Einlass, die Felder
-    einrichtung und firma nur mit dieser Marke (sonst 404); sonst wie bisher das Cookie gegen die aktiven Firmen."""
-    fehler, firma = await huelle.firma_fuer_formular(request, s, felder)
+    einrichtung und firma nur mit dieser Marke (sonst 404); sonst wie bisher das Cookie gegen die aktiven Firmen.
+    einrichtungsweg: nur hochladen (Unterlagen einer laufenden Einrichtung), nie marke.neu."""
+    fehler, firma = await huelle.firma_fuer_formular(request, s, felder, einrichtungsweg)
     if fehler is not None:
         return fehler, None
     if firma is None:
@@ -947,7 +949,7 @@ async def hochladen(request: Request) -> Response:
         return _vorab_abgelehnt(s, zu_gross, status=413)
     if fehler == KAPUTT:
         return _vorab_abgelehnt(s, tx(s, "f_kaputt"))
-    fehler, firma = await _firma(request, s, felder)
+    fehler, firma = await _firma(request, s, felder, einrichtungsweg=True)   # _bezug: auch in der Einrichtung
     if fehler is not None:
         return fehler
     fehler, mandant, ein = await _bezug(s, felder, firma)
@@ -1051,7 +1053,7 @@ async def text(request: Request) -> Response:
     if not (laenge.isascii() and laenge.isdigit()) or int(laenge) > text_grenze():
         s = huelle.sprache_von(request)
         return _vorab_abgelehnt(s, tx(s, "f_text_lang", max=_zahl(s, text_max)))
-    fehler, s, form, firma = await huelle.formular_mit_firma(request, text_grenze())
+    fehler, s, form, firma = await huelle.formular_mit_firma(request, text_grenze(), einrichtungsweg=True)
     if fehler is not None:
         return fehler
     fehler, mandant, ein = await _bezug(s, form, firma)
@@ -1084,7 +1086,7 @@ async def _liste(s: str, mandant: str, einrichtung: str | None = None) -> tuple[
 
 
 async def entfernen(request: Request) -> Response:
-    fehler, s, form, firma = await huelle.formular_mit_firma(request)
+    fehler, s, form, firma = await huelle.formular_mit_firma(request, einrichtungsweg=True)   # _bezug
     if fehler is not None:
         return fehler
     fehler, mandant, ein = await _bezug(s, form, firma)
@@ -1109,7 +1111,7 @@ async def lesen(request: Request) -> Response:
     """Eine Unterlage noch einmal lesen lassen, oder (id = UNGELESEN) die ersten je_lauf ungelesenen, oder (id = ALLE,
     Fix-Welle F2) die ersten je_lauf der Liste, gleich ob schon gegeben. Jeder andere Wert muss eine Kennung der
     frisch gelesenen Liste sein."""
-    fehler, s, form, firma = await huelle.formular_mit_firma(request)
+    fehler, s, form, firma = await huelle.formular_mit_firma(request, einrichtungsweg=True)   # _bezug
     if fehler is not None:
         return fehler
     fehler, mandant, ein = await _bezug(s, form, firma)
@@ -1152,7 +1154,7 @@ async def zwecke(request: Request) -> Response:
     """Kaestchen einer Unterlage speichern: angehakt sind die Felder z_<kaestchen> mit dem Wert "an", in der Reihenfolge
     von ZWECKE; alles andere faellt weg (welche gelten, prueft die Datenbank). Nur Kennungen der frisch gelesenen
     Liste. Ein Satz der Datenbank (Avatar bei einem Nicht-Bild) kommt als Seite mit dem Satz."""
-    fehler, s, form, firma = await huelle.formular_mit_firma(request)
+    fehler, s, form, firma = await huelle.formular_mit_firma(request, einrichtungsweg=True)   # _bezug
     if fehler is not None:
         return fehler
     fehler, mandant, ein = await _bezug(s, form, firma)
@@ -1175,7 +1177,7 @@ async def zwecke(request: Request) -> Response:
 async def stil_aktiv(request: Request) -> Response:
     """Schalter "Unterlagen als Stilvorlage fuer Videos": angehakt (aktiv=an) ist an, sonst aus (ein nicht
     angehaktes Kaestchen schickt der Browser gar nicht)."""
-    fehler, s, form, firma = await huelle.formular_mit_firma(request)
+    fehler, s, form, firma = await huelle.formular_mit_firma(request, einrichtungsweg=True)   # _bezug
     if fehler is not None:
         return fehler
     fehler, mandant, ein = await _bezug(s, form, firma)
@@ -1191,7 +1193,7 @@ async def stil_aktiv(request: Request) -> Response:
 async def stil_neu(request: Request) -> Response:
     """Knopf "Stilprofil neu erstellen": EIN Auftrag an den Assistenten (die API waehlt die Unterlagen). Ohne
     angehakte Unterlage zeigt die Seite den Satz der API (STIL_KEINE)."""
-    fehler, s, form, firma = await huelle.formular_mit_firma(request)
+    fehler, s, form, firma = await huelle.formular_mit_firma(request, einrichtungsweg=True)   # _bezug
     if fehler is not None:
         return fehler
     fehler, mandant, ein = await _bezug(s, form, firma)

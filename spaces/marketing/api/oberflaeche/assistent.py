@@ -407,7 +407,8 @@ async def _firma(request: Request, s: str, fehlertext: str = "f_nicht_lesbar"
     if isinstance(wahl, Response):
         return None, _json({"grund": tx(s, fehlertext)}, 503)
     einrichtung = str(request.query_params.get("einrichtung") or "")
-    absage = huelle.fest_pruefen(s, wahl, {"einrichtung": einrichtung})
+    # der Chat einer laufenden Einrichtung ist ein Weg der Einrichtung (nur mit ?einrichtung=<Marke>)
+    absage = huelle.fest_pruefen(s, wahl, {"einrichtung": einrichtung}, einrichtungsweg=True)
     if absage is not None:
         grund = huelle.t(s, "f_unbekannt_text" if absage.status_code == 404 else
                          "abgeschaltet" if huelle.zustand(wahl) == huelle.AUS else "einrichtung_fehlt")

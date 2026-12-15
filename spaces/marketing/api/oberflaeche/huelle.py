@@ -430,13 +430,14 @@ def _fremd(wert: object, firma: str | None) -> bool:
     return wert is not None and wert != "" and wert != firma
 
 
-def fest_pruefen(sprache: str, wahl: FirmaWahl, werte) -> Response | None:
+def fest_pruefen(sprache: str, wahl: FirmaWahl, werte, einrichtungsweg: bool = False) -> Response | None:
     """Fuer eine feste Marke: Absage, wenn ein Formular oder eine Seite nicht mit ihr arbeiten darf; sonst None.
     - `einrichtung` oder `firma` in `werte` (Formularfelder oder Adressparameter) nennt eine andere Marke: 404;
     - abgeschaltet: 409 mit ABGESCHALTET, ohne Formular;
     - ohne aktive Zeile: 409 mit EINRICHTUNG_FEHLT und dem Weg in die Einrichtung - ausser bei laufender
-      Einrichtung ein Formular, das sie selbst nennt (Feld einrichtung = Marke: die Wege der
-      Einrichtung wie Vorschlag, Unterlagen, Abschluss und Abbruch)."""
+      Einrichtung auf einem Weg der Einrichtung (einrichtungsweg, nur von deren Handlern gesetzt: Vorschlag,
+      Unterlagen, Abschluss, Abbruch, Chat der Einrichtung), der sie zugleich nennt (Feld einrichtung = Marke).
+      Das Feld allein oeffnet nichts: es kommt vom Client, der Weg nicht."""
     if not wahl.fest:
         return None
     if any(_fremd(werte.get(feld), wahl.firma) for feld in ("einrichtung", "firma")):
@@ -446,20 +447,21 @@ def fest_pruefen(sprache: str, wahl: FirmaWahl, werte) -> Response | None:
         return None
     if z == AUS:
         return abgeschaltet(sprache)
-    if z == LAEUFT and werte.get("einrichtung") == wahl.firma:
+    if einrichtungsweg and z == LAEUFT and werte.get("einrichtung") == wahl.firma:
         return None
     return fehlerseite(sprache, 409, t(sprache, "f_eingabe_titel"), t(sprache, "einrichtung_fehlt"),
                        ziel=(einrichtung_adresse(str(wahl.firma)), t(sprache, "zur_einrichtung")))
 
 
-async def firma_fuer_formular(request: Request, sprache: str, form: dict) -> tuple[Response | None, str | None]:
+async def firma_fuer_formular(request: Request, sprache: str, form: dict, einrichtungsweg: bool = False
+                              ) -> tuple[Response | None, str | None]:
     """Nach _formular (Zugang, CSRF): die Firma, mit der ein POST arbeitet -> (Absage, Firma). Fest: die Marke aus
     dem Einlass nach fest_pruefen; sonst wie bisher das Cookie gegen die aktiven Firmen (keine aktive: Firma None,
-    der Aufrufer entscheidet wie bisher)."""
+    der Aufrufer entscheidet wie bisher). einrichtungsweg: nur die Handler der Einrichtung (fest_pruefen)."""
     wahl = await firma_der_anfrage(request)
     if isinstance(wahl, Response):
         return wahl, None
-    absage = fest_pruefen(sprache, wahl, form)
+    absage = fest_pruefen(sprache, wahl, form, einrichtungsweg)
     if absage is not None:
         return absage, None
     return None, wahl.firma
@@ -760,14 +762,14 @@ async def _formular(request: Request, grenze: int = FORM_MAX) -> tuple[Response 
     return None, s, form
 
 
-async def formular_mit_firma(request: Request, grenze: int = FORM_MAX
+async def formular_mit_firma(request: Request, grenze: int = FORM_MAX, einrichtungsweg: bool = False
                              ) -> tuple[Response | None, str, dict, str | None]:
     """Wie _formular, dazu die Firma der Anfrage (firma_der_anfrage: fest aus dem Einlass, sonst das Cookie gegen
-    die aktiven Firmen). Ohne Firma: Fehlerseite."""
+    die aktiven Firmen). Ohne Firma: Fehlerseite. einrichtungsweg: nur die Handler der Einrichtung (fest_pruefen)."""
     fehler, s, form = await _formular(request, grenze)
     if fehler is not None:
         return fehler, s, form, None
-    fehler, firma = await firma_fuer_formular(request, s, form)
+    fehler, firma = await firma_fuer_formular(request, s, form, einrichtungsweg)
     if fehler is not None:
         return fehler, s, form, None
     if firma is None:

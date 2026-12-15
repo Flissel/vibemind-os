@@ -241,6 +241,30 @@ def test_feste_marke_ohne_aktive_zeile_abgeschaltet(c, a, kontexte):
     assert r.status_code == 409 and huelle.ABGESCHALTET in r.text
 
 
+def test_firma_der_anfrage_und_zugang_am_request(c, a):
+    """Die Schnittstelle fuer die naechsten Aufgaben: FirmaWahl und request.state.zugang = (status, organisation)."""
+    stufe("melden", {"vibemind", "markeb"})
+    gesehen: list = []
+
+    async def zeigen(request: Request):
+        wahl = await huelle.firma_der_anfrage(request)
+        gesehen.append((request.state.zugang, wahl))
+        return huelle.fehlerseite("de", 200, "ok", "ok")
+
+    probe = APIRouter(prefix=huelle.PFAD, dependencies=[Depends(huelle.zugang_vorab)])
+    probe.add_api_route("/wahl", zeigen, methods=["GET"])
+    app = FastAPI()
+    app.include_router(probe)
+    d = TestClient(app)
+    d.get(f"{huelle.PFAD}/wahl", headers=anmeldung("markeb"))
+    d.get(f"{huelle.PFAD}/wahl", headers=schluessel())
+    (zugang_fest, fest), (zugang_frei, frei) = gesehen
+    assert zugang_fest == (None, "markeb")
+    assert fest == huelle.FirmaWahl("markeb", True, FIRMEN[1])
+    assert zugang_frei == (None, None)
+    assert frei == huelle.FirmaWahl("vibemind", False, FIRMEN[0])
+
+
 def test_chat_leiste_folgt_kopf(c, a, monkeypatch):
     stufe("melden", {"vibemind", "markeb"})
     gelesen_von: list = []

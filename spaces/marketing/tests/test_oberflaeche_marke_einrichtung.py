@@ -208,6 +208,25 @@ def test_einrichtung_laeuft_fuehrt_dorthin(c, a, g):
     assert r.status_code == 303 and kein_cookie(r)
 
 
+def test_einrichtung_laeuft_feld_oeffnet_keine_fremden_formulare(c, a, g, monkeypatch):
+    """Das Feld einrichtung=<Marke> kommt vom Client: es oeffnet waehrend einer laufenden Einrichtung nur die Wege der
+    Einrichtung, nie die Formulare anderer Seiten (409, nichts geschrieben)."""
+    stufe("melden", {"vibemind", "markeb"})
+    a.firmen = [FIRMEN[0], LAEUFT]
+    g["offen"].append(LAEUFT)
+    monkeypatch.setattr(daten, "marken_alle", lambda: [{**FIRMEN[0], "einrichtung": None}, LAEUFT])
+    geschrieben: list = []
+    monkeypatch.setattr(daten, "plan_anlegen", lambda *w: geschrieben.append(w) or "p1")
+    kopf = anmeldung("markeb")
+    r = post(c, f"{P}/plan/anlegen",
+             {"einrichtung": "markeb", "datum": "2026-12-20", "art": "newsletter", "titel": "x"}, kopf)
+    assert r.status_code == 409 and huelle.EINRICHTUNG_FEHLT in r.text
+    r = post(c, f"{P}/marke/loeschen", {"einrichtung": "markeb", "id": "markeb", "name": "Marke B"}, kopf)
+    assert r.status_code == 409 and huelle.EINRICHTUNG_FEHLT in r.text
+    assert geschrieben == [] and g["loeschen"] == []
+    # die Wege der Einrichtung bleiben offen
+    assert post(c, f"{P}/marke/einrichtung/abbrechen", {"einrichtung": "markeb"}, kopf).status_code == 303
+
 def test_abgeschaltet(c, a, g):
     stufe("melden", {"vibemind", "markeb"})
     a.firmen = [FIRMEN[0], {**LAEUFT, "einrichtung": None}]
