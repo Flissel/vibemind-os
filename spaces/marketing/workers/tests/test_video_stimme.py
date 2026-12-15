@@ -310,3 +310,54 @@ def test_zaehler_kaputt_oder_nicht_schreibbar_ist_zaehlerfehler(tmp_path):
 def test_zaehler_liegt_neben_der_abo_tagesdatei(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     assert vs.Tageszaehler().ordner() == tmp_path / "VibeMind" / "elevenlabs_tag"
+
+
+# --- Aussprache je Firma (Brief 6): beide Sprechwege bekommen dieselbe verbundene Liste, Untertitel Originaltext ---
+
+def _gemeinsame_datei(tmp_path, monkeypatch, eintraege: dict):
+    import json
+    datei = tmp_path / "gemeinsam.json"
+    datei.write_text(json.dumps(eintraege), encoding="utf-8")
+    monkeypatch.setenv("TON_AUSSPRACHE", str(datei))
+    return datei
+
+
+def test_dienst_weg_bekommt_die_verbundene_liste_und_untertitel_bleiben(tmp_path, monkeypatch):
+    datei = _gemeinsame_datei(tmp_path, monkeypatch, {"Abc": "gemeinsam", "Xyz": "iks"})
+    vorher = datei.read_bytes()
+    fake = Fake(dauer=[0.5], lokal=True)
+    g = vs.szene_sprechen("Abc ist da. Xyz auch.", "eigene-c", tmp_path / "s", senden=fake,
+                          aussprache={"Abc": "a-be-ze"})
+    soll = {"Abc": "a-be-ze", "Xyz": "iks"}                       # die Firma geht vor
+    assert [p["aussprache"] for p in fake.nutzlasten] == [soll, soll]
+    assert [p["text"] for p in fake.nutzlasten] == ["Abc ist da.", "Xyz auch."]     # ersetzt wird im Dienst
+    assert [s.text for s in g.saetze] == ["Abc ist da.", "Xyz auch."]               # Untertitel: Originaltext
+    assert datei.read_bytes() == vorher
+
+
+def test_dienst_weg_ohne_firmenliste_gilt_die_gemeinsame(tmp_path, monkeypatch):
+    _gemeinsame_datei(tmp_path, monkeypatch, {"Xyz": "iks"})
+    fake = Fake(dauer=[0.5], lokal=True)
+    vs.szene_sprechen("Xyz.", "eigene-c", tmp_path / "s", senden=fake, aussprache={})
+    assert fake.nutzlasten[0]["aussprache"] == {"Xyz": "iks"}
+    fake = Fake(dauer=[0.5], lokal=True)
+    vs.szene_sprechen("Xyz.", "eigene-c", tmp_path / "t", senden=fake)          # ohne Angabe wie bisher: kein Feld
+    assert "aussprache" not in fake.nutzlasten[0]
+
+
+def test_direkt_weg_bekommt_dieselbe_verbundene_liste(tmp_path, monkeypatch):
+    from spaces.marketing.claw import ton_dienst
+    _gemeinsame_datei(tmp_path, monkeypatch, {"Abc": "gemeinsam", "Xyz": "iks"})
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-schluessel")
+    monkeypatch.setattr(ton_dienst, "_stille_gekuerzt", lambda wav: wav)
+    rufe = []
+
+    def sprechen(text, sprache, stimme, oeffnen=None, vorher="", nachher="", aussprache=None):
+        rufe.append((text, aussprache))
+        return _wav()
+    monkeypatch.setattr(ton_dienst, "sprechen_elevenlabs", sprechen)
+    g = vs.szene_sprechen("Abc ist da. Xyz auch.", "standard", tmp_path / "s", aussprache={"Abc": "a-be-ze"})
+    soll = {"Abc": "a-be-ze", "Xyz": "iks"}
+    assert rufe == [("Abc ist da.", soll), ("Xyz auch.", soll)]
+    assert [s.text for s in g.saetze] == ["Abc ist da.", "Xyz auch."]

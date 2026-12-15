@@ -10,21 +10,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
+import tempfile
+import threading
 
 from fastapi import APIRouter, Body, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 
-from spaces.marketing.api import medien_mandant
+from spaces.marketing.api import medien_mandant, medienablage
 from spaces.marketing.api.bilder import _bild_schluessel, _ordner
 from spaces.marketing.api.pult import (_lesen, _lesen_einer, _schluessel, _schreiben, _uuid_oder_404, lit)
 from spaces.marketing.api.video import _ist_mp4, _markenstimme_aufgeloest
+from spaces.marketing.claw import ton_dienst                # Aussprache: Grenzen und Pruefung, eine Quelle (Brief 6)
 from spaces.marketing.claw.video_slides import VORLAGEN   # Slide-Vorlagen (Spec 5.4), eine Quelle
 from spaces.marketing.claw.werkbank_grenzen import BELEG_AUSSAGE_MAX, BELEG_QUELLE_MAX, BELEGE_MAX  # eine Quelle (N4)
 
+log = logging.getLogger(__name__)
 arbeiter_router = APIRouter(prefix="/api/werkbank/arbeiter")
 pult_router = APIRouter(prefix="/api/pult/werkbank")
 
@@ -219,6 +224,122 @@ def _name_pruefen(aid: str, name: str, fremd: int = 422) -> re.Match:
     return m
 
 
+# ─── Aussprache je Firma (Brief 6, Weg W2: Datei je Firma am Mini-PC, ohne Migration) ──────────────────────
+# Der Betreiber traegt an einer Szene "Wort -> so sprechen" ein; das gilt fuer alle Videos DIESER Firma. Abgelegt
+# wird eine JSON-Datei je Mandant in der Firmen-Ablage (medienablage.wurzel, MARKETING_FIRMEN_ABLAGE):
+#     <Ablage>/_aussprache/aussprache-<mandant>.json
+# Der Ordner beginnt mit "_" und kann darum nie ein Firmenordner der Ablage sein. Der Mandant kommt immer aus der
+# Auftragszeile und muss dem Muster der Stil-Mandanten folgen; ein Pfad aus Nutzereingaben entsteht nie. Geschrieben
+# wird nur ueber die Pult-Routen (Schluessel), atomar (Zwischendatei + replace) und unter einer Sperre je Prozess.
+# Der Arbeiter bekommt die Liste ueber /arbeit (Feld `aussprache` je Werk, wie `stimme`).
+
+AUSSPRACHE_ORDNER = "_aussprache"
+_AUSSPRACHE_MANDANT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")      # wie claw/stilprofil._MANDANT
+_aussprache_sperre = threading.Lock()
+
+
+def aussprache_datei(mandant) -> str | None:
+    """Pfad der Liste eines Mandanten; None bei ungueltigem Namen oder ohne eingerichtete Ablage."""
+    if not isinstance(mandant, str) or not _AUSSPRACHE_MANDANT.fullmatch(mandant):
+        return None
+    wurzel = medienablage.wurzel()
+    if wurzel is None:
+        return None
+    return os.path.join(wurzel, AUSSPRACHE_ORDNER, f"aussprache-{mandant}.json")
+
+
+def _aussprache_ordner_echt(datei: str) -> bool:
+    """Liegt der Ordner der Datei wirklich in der Ablage (kein Link, keine Verbindung nach draussen)?"""
+    ordner = os.path.dirname(datei)
+    wurzel = os.path.dirname(ordner)
+    return (not os.path.islink(ordner)
+            and os.path.realpath(ordner) == os.path.join(os.path.realpath(wurzel), AUSSPRACHE_ORDNER))
+
+
+def _aussprache_roh(datei: str) -> dict:
+    """Inhalt der Datei; fehlt sie: {}. Nicht lesbar, kein Objekt oder ein Link -> ValueError/OSError (wer schreibt,
+    bricht dann ab, damit keine Eintraege verloren gehen)."""
+    if not os.path.lexists(datei):
+        return {}
+    if os.path.islink(datei) or not os.path.isfile(datei) or not _aussprache_ordner_echt(datei):
+        raise ValueError("keine echte Datei")
+    with open(datei, encoding="utf-8") as f:
+        roh = json.load(f)
+    if not isinstance(roh, dict):
+        raise ValueError("kein Objekt")
+    return roh
+
+
+def aussprache_lesen(mandant) -> dict[str, str]:
+    """Liste eines Mandanten (nur gueltige Eintraege); ohne Ablage, ohne Datei oder bei einem Lesefehler {}. Wirft
+    nie: /arbeit und die Seite laufen auch ohne Liste."""
+    datei = aussprache_datei(mandant)
+    if datei is None:
+        return {}
+    try:
+        return ton_dienst.aussprache_firma(_aussprache_roh(datei))
+    except (OSError, ValueError) as e:
+        log.warning("Aussprache-Liste nicht lesbar (%s)", type(e).__name__)
+        return {}
+
+
+def _aussprache_schreiben(datei: str, eintraege: dict[str, str]) -> None:
+    """Atomar: Zwischendatei im selben Ordner, dann os.replace. Bei einem Fehler bleibt die alte Datei ganz und die
+    Zwischendatei verschwindet."""
+    ordner = os.path.dirname(datei)
+    os.makedirs(ordner, mode=0o755, exist_ok=True)
+    if not _aussprache_ordner_echt(datei):
+        raise OSError("Ordner der Aussprache ist kein echter Ordner der Ablage")
+    fd, zwischen = tempfile.mkstemp(prefix=".aussprache-", suffix=".teil", dir=ordner)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(eintraege, f, ensure_ascii=False, indent=1, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(zwischen, datei)
+    except BaseException:
+        try:
+            os.remove(zwischen)
+        except OSError:
+            pass
+        raise
+
+
+def _aussprache_aendern(mandant: str, wort: str, sprechen: str | None) -> dict:
+    """Eintrag setzen/ueberschreiben (sprechen) oder entfernen (sprechen None) fuer den Mandanten des Auftrags."""
+    if not _AUSSPRACHE_MANDANT.fullmatch(mandant or ""):
+        raise HTTPException(422, "Aussprache: Der Firmenname passt nicht zum erlaubten Muster.")
+    datei = aussprache_datei(mandant)
+    if datei is None:
+        raise HTTPException(503, "Die Ablage für die Aussprache ist nicht eingerichtet.")
+    with _aussprache_sperre:
+        try:
+            alt = _aussprache_roh(datei)
+        except (OSError, ValueError) as e:
+            log.warning("Aussprache-Liste nicht lesbar (%s) - nichts geschrieben", type(e).__name__)
+            raise HTTPException(503, "Die Aussprache-Liste ist gerade nicht lesbar. Nichts geändert.") from None
+        neu = ton_dienst.aussprache_firma(alt)
+        if sprechen is None:
+            if wort not in neu:
+                raise HTTPException(409, "Diesen Eintrag gibt es nicht (mehr).")
+            del neu[wort]
+        else:
+            if wort not in neu and len(neu) >= ton_dienst.AUSSPRACHE_MAX:
+                raise HTTPException(422, f"Höchstens {ton_dienst.AUSSPRACHE_MAX} Einträge je Firma.")
+            neu[wort] = sprechen
+        try:
+            _aussprache_schreiben(datei, neu)
+        except OSError as e:
+            log.warning("Aussprache nicht gespeichert (%s)", type(e).__name__)
+            raise HTTPException(503, "Die Aussprache ließ sich nicht speichern. Nichts geändert.") from None
+    return {"ok": True, "eintraege": len(neu)}
+
+
+def _aussprache_auskunft(mandant) -> dict:
+    """Fuer die Pruefseite: {eintraege, eingerichtet}. eingerichtet = es gibt eine Ablage und der Name passt."""
+    return {"eintraege": aussprache_lesen(mandant), "eingerichtet": aussprache_datei(mandant) is not None}
+
+
 # ─── Arbeiter: Auftrag, Werk, Szenen ─────────────────────────────────────
 
 
@@ -237,10 +358,11 @@ def naechster(x_bild_key: str | None = Header(None)):
 
 @arbeiter_router.get("/arbeit")
 def arbeit(x_bild_key: str | None = Header(None)):
-    """Alle Werke in Arbeit (Werk-Form); `stimme` aus der Markenstimme, sonst 'standard'."""
+    """Alle Werke in Arbeit (Werk-Form); `stimme` aus der Markenstimme, sonst 'standard'; `aussprache` die Liste
+    der Firma des Werks (Brief 6, nur dieser Mandant; ohne Liste {})."""
     _bild_schluessel(x_bild_key)
     zeilen = _lesen(lambda: "SELECT marketing.video_arbeit() AS w")
-    werke = []
+    werke, aussprache = [], {}
     for z in zeilen:
         w = z.get("w") if isinstance(z, dict) else None
         if not isinstance(w, dict):
@@ -248,7 +370,10 @@ def arbeit(x_bild_key: str | None = Header(None)):
         stimme = None
         if w.get("mandant"):
             stimme, _hinweis = _markenstimme_aufgeloest(w["mandant"])
-        werke.append({**w, "stimme": stimme or "standard"})
+        mandant = w.get("mandant") if isinstance(w.get("mandant"), str) else ""
+        if mandant not in aussprache:
+            aussprache[mandant] = aussprache_lesen(mandant)
+        werke.append({**w, "stimme": stimme or "standard", "aussprache": dict(aussprache[mandant])})
     return {"werke": werke}
 
 
@@ -1028,7 +1153,8 @@ def pult_werk(aid: str, mandant: str = Query(...), x_pult_key: str | None = Head
     werk = zeile["w"] if isinstance(zeile["w"], dict) else {}
     return {"werk": zeile["w"], "stand": kopf.get("stand"), "werkbank": kopf.get("werkbank"),
             "gliederung_kennung": zeile.get("gliederung_kennung"), "kennungen": zeile.get("kennungen") or {},
-            "gesendet": werk.get("gesendet") is True, "kein_kanal": _kein_kanal(kopf, werk)}
+            "gesendet": werk.get("gesendet") is True, "kein_kanal": _kein_kanal(kopf, werk),
+            "aussprache": _aussprache_auskunft(kopf.get("mandant"))}
 
 
 @pult_router.get("/{aid}/szene/{nr}")
@@ -1182,6 +1308,35 @@ def pult_text_selbst(aid: str, nr: int, payload: dict = Body(...), x_pult_key: s
     if not _bool(zeile):
         raise HTTPException(409, "Der Text kann gerade nicht geändert werden")
     return {"ok": True}
+
+
+@pult_router.post("/{aid}/aussprache")
+def pult_aussprache_setzen(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """Aussprache je Firma (Brief 6): {mandant, von, wort, sprechen} setzt oder ueberschreibt einen Eintrag der Liste
+    der Firma dieses Auftrags. Gilt fuer alle Videos dieser Firma, nie fuer eine andere. Keine Datenbank-Schreibung."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    mandant = _kopf(payload)
+    wort, sprechen = payload.get("wort"), payload.get("sprechen")
+    fehler = ton_dienst.aussprache_eintrag_fehler(wort, sprechen)
+    if fehler:
+        raise HTTPException(422, fehler)
+    kopf = _pult_werk(a, mandant)
+    return _aussprache_aendern(str(kopf.get("mandant") or ""), wort.strip(), sprechen.strip())
+
+
+@pult_router.post("/{aid}/aussprache/entfernen")
+def pult_aussprache_entfernen(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """{mandant, von, wort}: Eintrag aus der Liste der Firma dieses Auftrags nehmen; gibt es ihn nicht, 409."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    mandant = _kopf(payload)
+    wort = payload.get("wort")
+    fehler = ton_dienst.aussprache_wort_fehler(wort)
+    if fehler:
+        raise HTTPException(422, fehler)
+    kopf = _pult_werk(a, mandant)
+    return _aussprache_aendern(str(kopf.get("mandant") or ""), wort.strip(), None)
 
 
 # ─── Pult: Selbstlauf (112) ──────────────────────────────────────────────

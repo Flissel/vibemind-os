@@ -207,11 +207,12 @@ def _post_elevenlabs(nutzlast: dict) -> tuple[int, dict, bytes]:
     from spaces.marketing.claw import ton_dienst   # erst hier: nur dieser Modus braucht das Modul
     if nutzlast.get("engine") == "chatterbox" or not _schluessel_laden():
         return 503, {}, b""
+    extra = {"aussprache": nutzlast["aussprache"]} if isinstance(nutzlast.get("aussprache"), dict) else {}
     try:
         wav = ton_dienst.sprechen_elevenlabs(str(nutzlast.get("text") or ""), str(nutzlast.get("sprache") or "de"),
                                              str(nutzlast.get("stimme") or "standard"),
                                              vorher=str(nutzlast.get("vorher") or ""),
-                                             nachher=str(nutzlast.get("nachher") or ""))
+                                             nachher=str(nutzlast.get("nachher") or ""), **extra)
         wav = ton_dienst._stille_gekuerzt(wav)
     except ton_dienst.ElevenLabsFehler as e:
         return 502, {"X-Ton-Engine-Fehler": str(e)[:80]}, b""
@@ -281,15 +282,19 @@ def _vereinheitlichen(wavs: list[bytes]) -> list[tuple[tuple[int, int, int], byt
     return neu
 
 
-def _durchlauf(teile: list[str], stimme: str, sprache: str, engine: str, senden) -> tuple[str, list[bytes]] | None:
+def _durchlauf(teile: list[str], stimme: str, sprache: str, engine: str, senden,
+               aussprache: dict[str, str] | None = None) -> tuple[str, list[bytes]] | None:
     """Alle Saetze mit einer Engine-Vorgabe sprechen. None = ElevenLabs fiel aus (502 mit X-Ton-Engine-Fehler,
     nur bei engine='auto'; danach wird kein Satz mehr geschickt). Ergebnis (engine, wavs); melden die Saetze
-    verschiedene Engines, ist die Szene gemischt -> StimmeFehler."""
+    verschiedene Engines, ist die Szene gemischt -> StimmeFehler. aussprache: die verbundene Liste, geht in jede
+    Nutzlast (nur wenn nicht leer)."""
     wavs, engines = [], set()
     for i, text in enumerate(teile):
         nutzlast = {"text": text, "vorher": teile[i - 1] if i > 0 else "",
                     "nachher": teile[i + 1] if i + 1 < len(teile) else "",
                     "sprache": sprache, "stimme": stimme, "engine": engine}
+        if aussprache:
+            nutzlast["aussprache"] = aussprache
         try:
             status, kopf, rumpf = senden(nutzlast)
         except (OSError, ValueError) as e:     # Dienst weg, Zeitlimit, kaputte Antwort
@@ -306,9 +311,14 @@ def _durchlauf(teile: list[str], stimme: str, sprache: str, engine: str, senden)
     return engines.pop(), wavs
 
 
-def szene_sprechen(text: str, stimme: str, ordner: Path, senden=None, sprache: str = "de") -> Gesprochen:
+def szene_sprechen(text: str, stimme: str, ordner: Path, senden=None, sprache: str = "de",
+                   aussprache: dict | None = None) -> Gesprochen:
     """Szenentext -> eine WAV `ordner/stimme.wav` plus Start und Dauer je Satz. `stimme` nennt der Aufrufer
-    (Stimmprobe im Ordner des Dienstes); hier steht kein Stimmname fest."""
+    (Stimmprobe im Ordner des Dienstes); hier steht kein Stimmname fest.
+    aussprache (Brief 6): die Liste der Firma des Werks. Sie wird hier mit der gemeinsamen Liste dieses Rechners
+    verbunden (die Firma geht vor) und geht an beide Wege gleich: als Feld `aussprache` im /satz-Rumpf bzw. an
+    sprechen_elevenlabs. Ersetzt wird erst beim Sprechen; die Saetze (Untertitel) behalten den Originaltext. Ohne
+    Angabe (None) bleibt alles wie bisher."""
     direkt = senden is None and direkt_elevenlabs()
     if senden is None:
         senden = _post_elevenlabs if direkt else _post
@@ -317,7 +327,11 @@ def szene_sprechen(text: str, stimme: str, ordner: Path, senden=None, sprache: s
         raise StimmeFehler("Kein Text zum Sprechen.")
     if direkt and not _schluessel_laden():
         raise StimmeFehler("Der ElevenLabs-Schluessel fehlt (ELEVENLABS_API_KEY).")
-    ergebnis = _durchlauf(teile, stimme, sprache, "auto", senden)
+    verzeichnis = None
+    if aussprache is not None:
+        from spaces.marketing.claw import ton_dienst
+        verzeichnis = ton_dienst.aussprache_verbinden(aussprache)
+    ergebnis = _durchlauf(teile, stimme, sprache, "auto", senden, verzeichnis)
     if ergebnis is None and direkt:
         raise StimmeFehler("ElevenLabs hat die Szene nicht gesprochen; eine lokale Stimme gibt es in diesem Modus "
                            "nicht.", elevenlabs=True)

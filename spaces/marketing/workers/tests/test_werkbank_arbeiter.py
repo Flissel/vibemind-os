@@ -2375,3 +2375,56 @@ def test_ohne_zaehler_und_mit_eingespritztem_sprechen_kein_zaehlen(F, tmp_path, 
     z, api = _szene_werk()
     assert ein_durchlauf(api, fragen=Fragen(), **F) == "clip"
     assert not (tmp_path / "lad").exists()
+
+
+# --- Aussprache je Firma (Brief 6): die Liste kommt ueber /arbeit je Werk und gilt nur fuer dessen Mandanten ---------
+
+def _sprechen_mit_aussprache(gerufen: list):
+    def sprechen(text, stimme, ordner, aussprache=None, **_):
+        gerufen.append((text, aussprache))
+        return sprechen_fake(text, stimme, ordner)
+    return sprechen
+
+
+def test_aussprache_der_firma_wirkt_nur_bei_ihren_videos(F, monkeypatch):
+    """Pflichttest der Koordination: Firma A traegt ein, das wirkt bei A und nie bei Firma B."""
+    text_a, text_b = SATZ + " Abc fuer A.", SATZ + " Abc fuer B."
+    za = zeile(1, AID_A, stand="wird_erzeugt", sprechtext=text_a, bild=BILD)
+    zb = zeile(1, AID_B, stand="wird_erzeugt", sprechtext=text_b, bild=BILD)
+    api = FakeApi([werk(AID_A, stand="text_ok", szenen=[za], mandant="firma-a", aussprache={"Abc": "a-be-ze"}),
+                   werk(AID_B, stand="text_ok", szenen=[zb], mandant="firma-b", aussprache={})],
+                  nehmen={AID_A: za, AID_B: zb})
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+    gerufen = []
+    for _ in range(2):
+        ein_durchlauf(api, fragen=Fragen(), **{**F, "sprechen": _sprechen_mit_aussprache(gerufen)})
+    assert dict(gerufen) == {text_a: {"Abc": "a-be-ze"}, text_b: {}}
+
+
+def test_aussprache_nur_fuer_den_mandanten_des_werks(F, monkeypatch):
+    """Es gilt der Mandant des Werks, nicht die Erklaer-Marke; ein ungueltiger Mandant bekommt keine Liste, ungueltige
+    Eintraege fallen weg."""
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "*=andere-marke|Andere||firma-a")
+    assert wa.firmen_aussprache(werk(mandant="firma-a", aussprache={"Abc": "x", "": "y", "Zu": "z\n"})) == {"Abc": "x"}
+    for mandant in ("../x", "a/b", "Firma-A", "", None):
+        assert wa.firmen_aussprache(werk(mandant=mandant, aussprache={"Abc": "x"})) == {}, mandant
+    for unsinn in (None, [], "Abc=x", 5):
+        assert wa.firmen_aussprache(werk(mandant="firma-a", aussprache=unsinn)) == {}
+
+
+def test_aussprache_zaehlung_bleibt_unberuehrt(F, tmp_path, monkeypatch):
+    """Die Aussprache haengt sich an c.sprechen an: die Tagesgrenze zaehlt wie bisher (direkt: begonnen + ok)."""
+    from spaces.marketing.workers.video_stimme import Tageszaehler
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    monkeypatch.delenv("WERKBANK_ELEVENLABS_TAG", raising=False)
+    zaehler = Tageszaehler(ordner=tmp_path / "el")
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    api = FakeApi([werk(szenen=[{**z, "stand": "text_ok"}], stand="text_ok", mandant="firma-a",
+                        aussprache={"Abc": "x"})], nehmen={AID_A: z})
+    gerufen = []
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler,
+                         **{**F, "sprechen": _sprechen_mit_aussprache(gerufen)}) == "clip"
+    assert gerufen == [(SATZ, {"Abc": "x"})]
+    assert [(r["art"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")] == [("sprechen", "begonnen"),
+                                                                                  ("ergebnis", "ok")]

@@ -36,6 +36,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -49,6 +50,8 @@ RATE_MIN, RATE_MAX = 8000, 96000
 # Obergrenze der Slotlaenge: fit_to_slot fuellt per apad bis dahin mit Stille auf - ohne Grenze
 # erzeugte EINE Anfrage (duration_frames=10**9) eine beliebig grosse WAV (Sicherheitspruefung 17.10.).
 SLOT_MAX_S = 300
+# /satz liest hoechstens so viel Rumpf (Brief 6: dazu die verbundene Aussprache-Liste); ein groesserer endet als 422
+SATZ_RUMPF_MAX = 256 * 1024
 
 
 class Anfragefehler(ValueError):
@@ -433,6 +436,108 @@ def aussprache_anwenden(text: str, verzeichnis: dict[str, str]) -> str:
     return text
 
 
+# Aussprache je Firma (Brief 6, 15.12.2026): der Betreiber traegt an einer Szene "Wort -> so sprechen" ein; das gilt
+# fuer alle Videos dieser Firma. Die Marketing-API schreibt die Liste je Firma (Pult-Route), der Werkbank-Arbeiter
+# bekommt sie ueber /arbeit und verbindet sie je Sprechen mit der gemeinsamen Datei (aussprache_laden); die Firma geht
+# vor. Die gemeinsame Datei wird dabei nie geschrieben. Grenzen hier, damit API, Arbeiter und /satz dieselben pruefen.
+AUSSPRACHE_MAX = 200                         # Eintraege je Firma
+AUSSPRACHE_WORT_MAX = 60
+AUSSPRACHE_LAUT_MAX = 80
+AUSSPRACHE_SATZ_MAX = 2 * AUSSPRACHE_MAX     # verbundene Liste im /satz-Rumpf (Firma und gemeinsame Liste)
+AUSSPRACHE_SATZ_TEXT_MAX = 200               # je Wort und Lautung im /satz-Rumpf (gemeinsame Datei ohne Grenze)
+# Die verbundene Liste bleibt kodiert unter dieser Groesse, damit sie mit Text und Nachbarsaetzen sicher in
+# SATZ_RUMPF_MAX passt (die Firmenliste allein ist hoechstens ~170 KiB, auch ganz in \\uXXXX kodiert)
+AUSSPRACHE_SATZ_BYTES = 200 * 1024
+
+
+def aussprache_art(wert, maximal: int) -> str | None:
+    """Was an einem Wort oder einer Lautung nicht passt: 'leer', 'lang', 'steuer' (Zeilenumbruch, Steuer- oder
+    Formatzeichen); None = in Ordnung. Gemessen wird ohne Leerraum am Rand."""
+    if not isinstance(wert, str) or not wert.strip():
+        return "leer"
+    if len(wert.strip()) > maximal:
+        return "lang"
+    if any(unicodedata.category(z)[0] == "C" or unicodedata.category(z) in ("Zl", "Zp") for z in wert):
+        return "steuer"
+    return None
+
+
+_ART_SATZ = {"leer": "{feld}: darf nicht leer sein", "lang": "{feld}: höchstens {n} Zeichen",
+             "steuer": "{feld}: keine Zeilenumbrüche oder Steuerzeichen"}
+
+
+def _art_satz(wert, feld: str, maximal: int) -> str | None:
+    art = aussprache_art(wert, maximal)
+    return _ART_SATZ[art].format(feld=feld, n=maximal) if art else None
+
+
+def aussprache_wort_fehler(wort) -> str | None:
+    return _art_satz(wort, "Wort", AUSSPRACHE_WORT_MAX)
+
+
+def aussprache_eintrag_fehler(wort, sprechen) -> str | None:
+    """Kurzer deutscher Satz, warum ein Eintrag der Firmenliste nicht geht; None = in Ordnung."""
+    return aussprache_wort_fehler(wort) or _art_satz(sprechen, "So sprechen", AUSSPRACHE_LAUT_MAX)
+
+
+def aussprache_firma(roh) -> dict[str, str]:
+    """Liste einer Firma (aus ihrer Datei oder aus /arbeit): nur gueltige Eintraege, getrimmt, hoechstens
+    AUSSPRACHE_MAX. Wirft nie."""
+    if not isinstance(roh, dict):
+        return {}
+    aus: dict[str, str] = {}
+    for wort, laut in roh.items():
+        if len(aus) >= AUSSPRACHE_MAX:
+            break
+        if aussprache_eintrag_fehler(wort, laut) is None:
+            aus[wort.strip()] = laut.strip()
+    return aus
+
+
+def _satz_eintrag_ok(wort, laut) -> bool:
+    return (aussprache_art(wort, AUSSPRACHE_SATZ_TEXT_MAX) is None
+            and aussprache_art(laut, AUSSPRACHE_SATZ_TEXT_MAX) is None)
+
+
+def aussprache_verbinden(firma, gemeinsam: dict | None = None) -> dict[str, str]:
+    """Die gemeinsame Liste (sonst aussprache_laden) und die Liste der Firma; die Firma geht vor. Nur Eintraege, die
+    /satz annimmt, hoechstens AUSSPRACHE_SATZ_MAX (die der Firma zuerst). Schreibt nie."""
+    eigen = aussprache_firma(firma)
+    platz = AUSSPRACHE_SATZ_MAX - len(eigen)
+    groesse = len(json.dumps(eigen))            # wie der Rumpf kodiert wird (ensure_ascii): die Firma passt immer
+    basis: dict[str, str] = {}
+    for wort, laut in (aussprache_laden() if gemeinsam is None else gemeinsam).items():
+        if len(basis) >= platz:
+            break
+        if wort not in eigen and _satz_eintrag_ok(wort, laut):
+            groesse += len(json.dumps(wort)) + len(json.dumps(laut)) + 4
+            if groesse > AUSSPRACHE_SATZ_BYTES:
+                break
+            basis[wort] = laut
+    return {**basis, **eigen}
+
+
+def _satz_aussprache(roh) -> dict[str, str] | None:
+    """Feld `aussprache` im /satz-Rumpf: fehlt oder leer -> None; sonst geprueft (Anzahl, Typ, Laenge, Zeichen)."""
+    if roh in (None, {}):
+        return None
+    if not isinstance(roh, dict):
+        raise Anfragefehler("aussprache muss ein Objekt sein")
+    if len(roh) > AUSSPRACHE_SATZ_MAX:
+        raise Anfragefehler(f"aussprache: hoechstens {AUSSPRACHE_SATZ_MAX} Eintraege")
+    if not all(_satz_eintrag_ok(wort, laut) for wort, laut in roh.items()):
+        raise Anfragefehler(f"aussprache: je Eintrag 1 bis {AUSSPRACHE_SATZ_TEXT_MAX} Zeichen, ohne Steuerzeichen")
+    return dict(roh)
+
+
+def aussprache_treffer(text, verzeichnis: dict) -> list[str]:
+    """Die Woerter des Verzeichnisses, die im Text als ganze Woerter vorkommen (wie aussprache_anwenden), sortiert."""
+    if not isinstance(text, str) or not text or not isinstance(verzeichnis, dict):
+        return []
+    return sorted(w for w in verzeichnis if isinstance(w, str) and w
+                  and re.search(rf"(?<![\w]){re.escape(w)}(?![\w])", text))
+
+
 # Regler des Modells (18.10.2026, Betonung englischer Woerter): Name im Dienst -> (Parameter, min, max).
 REGLER = {"ausdruck": ("exaggeration", 0.25, 1.5), "taktung": ("cfg_weight", 0.0, 1.0),
           "temperatur": ("temperature", 0.3, 1.2)}
@@ -537,15 +642,16 @@ def _pcm_zu_wav(pcm: bytes, rate: int) -> bytes:
 
 
 def sprechen_elevenlabs(text: str, sprache: str, stimme: str, oeffnen=None,
-                        vorher: str = "", nachher: str = "") -> bytes:
+                        vorher: str = "", nachher: str = "", aussprache: dict | None = None) -> bytes:
     """Text -> WAV (mono, 16 Bit, 44,1 kHz) ueber die ElevenLabs-API. Der Schluessel geht nur in den
     Kopf `xi-api-key`, nie in Log oder Fehlertext. vorher/nachher (Nachbarsaetze, Video-Werkbank) gehen als
-    previous_text/next_text mit, damit die Satzmelodie traegt - nur wenn nicht leer."""
+    previous_text/next_text mit, damit die Satzmelodie traegt - nur wenn nicht leer. aussprache: die schon
+    verbundene Liste (Firma vor gemeinsamer, Brief 6); ohne sie gilt wie bisher die gemeinsame Datei."""
     import urllib.error
     import urllib.request
     voice = elevenlabs_stimme(stimme)
     tonformat = elevenlabs_format()
-    felder = {"text": aussprache_anwenden(text, aussprache_laden()),
+    felder = {"text": aussprache_anwenden(text, aussprache_laden() if aussprache is None else aussprache),
               "model_id": ELEVENLABS_MODELL, "language_code": sprache}
     if vorher:
         felder["previous_text"] = vorher
@@ -588,8 +694,9 @@ def _stille_gekuerzt(wav: bytes) -> bytes:
 
 
 def satz_pruefen(nutzlast) -> dict:
-    """/satz-Vertrag (Video-Werkbank): {text, vorher?, nachher?, sprache?, stimme?, engine?}. Antwort:
-    text, vorher, nachher, sprache, probe, engine ('auto' | 'chatterbox'). Ohne Torch pruefbar."""
+    """/satz-Vertrag (Video-Werkbank): {text, vorher?, nachher?, sprache?, stimme?, engine?, aussprache?}. Antwort:
+    text, vorher, nachher, sprache, probe, engine ('auto' | 'chatterbox'), dazu `aussprache` nur, wenn mitgeschickt
+    (die verbundene Liste des Arbeiters, Brief 6). Ohne Torch pruefbar."""
     text, sprache, probe = anfrage_pruefen(nutzlast)
     nachbarn = {}
     for feld in ("vorher", "nachher"):
@@ -602,21 +709,27 @@ def satz_pruefen(nutzlast) -> dict:
     engine_wahl = nutzlast.get("engine", "auto")
     if engine_wahl not in ("auto", "chatterbox"):
         raise Anfragefehler("engine: auto oder chatterbox")
-    return {"text": text, "vorher": nachbarn["vorher"], "nachher": nachbarn["nachher"], "sprache": sprache,
-            "probe": probe, "engine": engine_wahl}
+    p = {"text": text, "vorher": nachbarn["vorher"], "nachher": nachbarn["nachher"], "sprache": sprache,
+         "probe": probe, "engine": engine_wahl}
+    aussprache = _satz_aussprache(nutzlast.get("aussprache"))
+    if aussprache is not None:
+        p["aussprache"] = aussprache
+    return p
 
 
 def satz_sprechen(p: dict) -> tuple[bytes, str]:
     """Ein Satz -> (wav, engine). 'auto' nimmt engine(). ElevenLabsFehler wird NICHT aufgefangen: ein
     stiller Rueckfall liesse eine Szene mit zwei Stimmen entstehen - der Client holt dann die ganze Szene
-    lokal. Danach kuerzt STILLE_FILTER die Stille."""
+    lokal. Danach kuerzt STILLE_FILTER die Stille. Mit `aussprache` (Brief 6) bekommen beide Engines dieselbe
+    Liste: die gemeinsame Datei dieses Dienstes darunter, die mitgeschickte geht vor."""
+    extra = {"aussprache": {**aussprache_laden(), **p["aussprache"]}} if p.get("aussprache") else {}
     wahl = engine() if p["engine"] == "auto" else p["engine"]
     if wahl == "elevenlabs":
         wav = sprechen_elevenlabs(p["text"], p["sprache"], p["probe"].stem if p["probe"] is not None else "standard",
-                                  vorher=p["vorher"], nachher=p["nachher"])
+                                  vorher=p["vorher"], nachher=p["nachher"], **extra)
     else:
         wahl = "chatterbox"
-        wav = _sprechen_chatterbox(p["text"], p["sprache"], p["probe"])
+        wav = _sprechen_chatterbox(p["text"], p["sprache"], p["probe"], **extra)
     return _stille_gekuerzt(wav), wahl
 
 
@@ -632,11 +745,11 @@ def sprechen(text: str, sprache: str, probe: Path | None, regler: dict[str, floa
 
 
 def _sprechen_chatterbox(text: str, sprache: str, probe: Path | None,
-                         regler: dict[str, float] | None = None) -> bytes:
+                         regler: dict[str, float] | None = None, aussprache: dict | None = None) -> bytes:
     frist = time.monotonic() + LADEN_WARTEN_S      # Gesamtbudget dieser Anfrage fuer alles Warten aufs Laden
     modell = _modell_laden(max(0.0, frist - time.monotonic()))
     torchaudio = _torchaudio_holen(max(0.0, frist - time.monotonic()))
-    text = aussprache_anwenden(text, aussprache_laden())
+    text = aussprache_anwenden(text, aussprache_laden() if aussprache is None else aussprache)
     parameter = {**einstellungen_laden(probe.stem if probe is not None else "standard"), **(regler or {})}
     with _sprech_lock:   # ein Modell, eine GPU: nacheinander
         kw = {"language_id": sprache, **parameter}
@@ -693,7 +806,7 @@ class Handler(BaseHTTPRequestHandler):
         """POST /satz: ein Satz mit Nachbarsaetzen -> audio/wav + X-Ton-Engine, X-Ton-Dauer-S. Faellt
         ElevenLabs aus: 502 + X-Ton-Engine-Fehler (kein stiller Rueckfall, s. satz_sprechen)."""
         try:
-            laenge = min(int(self.headers.get("Content-Length") or 0), 64 * 1024)
+            laenge = min(int(self.headers.get("Content-Length") or 0), SATZ_RUMPF_MAX)
             p = satz_pruefen(json.loads(self.rfile.read(laenge) or b"{}"))
         except (Anfragefehler, ValueError) as e:
             self._antwort(422, str(e).encode("utf-8"), "text/plain; charset=utf-8")

@@ -691,3 +691,139 @@ def test_mp3_zu_wav_mit_echtem_ffmpeg(tmp_path):
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (44100, 1, 2) and 0.9 < w.getnframes() / 44100 < 1.2
     with pytest.raises(td.ElevenLabsFehler):
         td._mp3_zu_wav(b"kein mp3")
+
+
+# --- Aussprache je Firma (Brief 6, 15.12.2026): Grenzen, Verbinden mit der gemeinsamen Liste, /satz -----------------
+
+def _gemeinsam(tmp_path, monkeypatch, eintraege: dict):
+    """Gemeinsame Liste als Datei unter tmp_path (TON_AUSSPRACHE); nie eine echte Datei."""
+    import json
+    datei = tmp_path / "aussprache.json"
+    datei.write_text(json.dumps(eintraege, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setenv("TON_AUSSPRACHE", str(datei))
+    return datei
+
+
+@pytest.mark.parametrize("wort, sprechen", [
+    ("", "ok"), ("   ", "ok"), ("ok", ""), ("ok", "  "), (None, "ok"), ("ok", 5),
+    ("x" * 61, "ok"), ("ok", "x" * 81), ("zwei\nzeilen", "ok"), ("ok", "zwei\r\nzeilen"), ("tab\tdrin", "ok"),
+    ("ok", "nul\x00"), ("ok", "steuer\x1b"), ("ok", "trenner "), ("ok", "unsichtbar​")])
+def test_aussprache_eintrag_grenzen(wort, sprechen):
+    assert td.aussprache_eintrag_fehler(wort, sprechen)                 # klarer Grund, kein None
+    assert td.aussprache_firma({wort: sprechen} if isinstance(wort, str) else {}) == {}
+
+
+def test_aussprache_eintrag_erlaubt_bis_zur_grenze():
+    assert td.aussprache_eintrag_fehler("x" * 60, "y" * 80) is None
+    assert td.aussprache_eintrag_fehler("Wort mit Leerzeichen", "so-und-so, betont") is None
+    assert td.AUSSPRACHE_MAX == 200 and td.AUSSPRACHE_WORT_MAX == 60 and td.AUSSPRACHE_LAUT_MAX == 80
+
+
+def test_aussprache_firma_filtert_trimmt_und_kappt():
+    roh = {f"w{i}": f"l{i}" for i in range(250)}
+    assert len(td.aussprache_firma(roh)) == td.AUSSPRACHE_MAX
+    assert td.aussprache_firma({" Wort ": " so ", "": "x", "gut": "\n"}) == {"Wort": "so"}
+    for unsinn in (None, [], "text", 5):
+        assert td.aussprache_firma(unsinn) == {}
+
+
+def test_firma_geht_vor_der_gemeinsamen_liste(tmp_path, monkeypatch):
+    datei = _gemeinsam(tmp_path, monkeypatch, {"Abc": "gemeinsam", "Xyz": "iks-ypsilon-zett"})
+    vorher = datei.read_bytes()
+    verbunden = td.aussprache_verbinden({"Abc": "firma"})
+    assert verbunden == {"Abc": "firma", "Xyz": "iks-ypsilon-zett"}
+    assert td.aussprache_anwenden("Abc und Xyz.", verbunden) == "firma und iks-ypsilon-zett."
+    assert datei.read_bytes() == vorher                                   # die gemeinsame Datei wird nie geschrieben
+
+
+def test_gemeinsame_liste_gilt_ohne_firmenliste(tmp_path, monkeypatch):
+    _gemeinsam(tmp_path, monkeypatch, {"Xyz": "iks"})
+    assert td.aussprache_verbinden({}) == {"Xyz": "iks"}
+    assert td.aussprache_verbinden(None) == {"Xyz": "iks"}
+    assert td.aussprache_verbinden({"Abc": "firma"}, gemeinsam={}) == {"Abc": "firma"}
+
+
+def test_verbinden_kappt_auf_die_satzgrenze_und_die_firma_bleibt(tmp_path, monkeypatch):
+    gemeinsam = {f"g{i}": "x" for i in range(td.AUSSPRACHE_SATZ_MAX + 50)}
+    gemeinsam["lang"] = "x" * (td.AUSSPRACHE_SATZ_TEXT_MAX + 1)       # passt nicht in /satz: faellt weg
+    firma = {f"f{i}": "y" for i in range(td.AUSSPRACHE_MAX)}
+    verbunden = td.aussprache_verbinden(firma, gemeinsam=gemeinsam)
+    assert len(verbunden) == td.AUSSPRACHE_SATZ_MAX and all(verbunden[w] == "y" for w in firma)
+    assert "lang" not in verbunden
+    td.satz_pruefen({"text": "Hi", "aussprache": verbunden})              # /satz nimmt, was der Arbeiter verbindet
+
+
+def test_satz_pruefen_aussprache_feld(monkeypatch):
+    monkeypatch.delenv("TON_STIMMEN_ORDNER", raising=False)
+    assert "aussprache" not in td.satz_pruefen({"text": "Hi"})
+    assert "aussprache" not in td.satz_pruefen({"text": "Hi", "aussprache": {}})
+    assert "aussprache" not in td.satz_pruefen({"text": "Hi", "aussprache": None})
+    assert td.satz_pruefen({"text": "Hi", "aussprache": {"Abc": "a-be-ze"}})["aussprache"] == {"Abc": "a-be-ze"}
+    zu_viele = {f"w{i}": "x" for i in range(td.AUSSPRACHE_SATZ_MAX + 1)}
+    for schlecht in ([["Abc", "x"]], "Abc", 5, zu_viele, {"Abc": ""}, {"": "x"}, {"Abc": 5},
+                     {"Abc": "zwei\nzeilen"}, {"x" * (td.AUSSPRACHE_SATZ_TEXT_MAX + 1): "y"}):
+        with pytest.raises(td.Anfragefehler):
+            td.satz_pruefen({"text": "Hi", "aussprache": schlecht})
+
+
+def test_satz_sprechen_beide_engines_bekommen_die_verbundene_liste(tmp_path, monkeypatch):
+    """Die Liste aus dem Rumpf geht vor; die gemeinsame Datei des Dienstes gilt darunter weiter."""
+    _gemeinsam(tmp_path, monkeypatch, {"Abc": "gemeinsam", "Xyz": "iks"})
+    monkeypatch.setattr(td, "_stille_gekuerzt", lambda wav: wav)
+    gesehen = []
+
+    def eleven(text, sprache, stimme, oeffnen=None, vorher="", nachher="", aussprache=None):
+        gesehen.append(("elevenlabs", aussprache))
+        return _wav()
+
+    def lokal(text, sprache, probe, regler=None, aussprache=None):
+        gesehen.append(("chatterbox", aussprache))
+        return _wav()
+
+    monkeypatch.setattr(td, "sprechen_elevenlabs", eleven)
+    monkeypatch.setattr(td, "_sprechen_chatterbox", lokal)
+    monkeypatch.setenv("TON_ENGINE", "elevenlabs")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "k")
+    p = td.satz_pruefen({"text": "Abc.", "aussprache": {"Abc": "firma"}})
+    td.satz_sprechen(p)
+    td.satz_sprechen({**p, "engine": "chatterbox"})
+    soll = {"Abc": "firma", "Xyz": "iks"}
+    assert gesehen == [("elevenlabs", soll), ("chatterbox", soll)]
+
+
+def test_sprechen_elevenlabs_nimmt_die_mitgegebene_liste(tmp_path, monkeypatch):
+    import json
+    _el_umgebung(monkeypatch)
+    _gemeinsam(tmp_path, monkeypatch, {"Abc": "gemeinsam"})
+    rumpf = {}
+
+    def oeffnen(anfrage, timeout=0):
+        rumpf.update(json.loads(anfrage.data))
+        return _Antwort(b"\x00\x01" * 100)
+
+    td.sprechen_elevenlabs("Abc und Xyz.", "de", "standard", oeffnen=oeffnen, aussprache={"Xyz": "iks"})
+    assert rumpf["text"] == "Abc und iks."                     # nur die mitgegebene (schon verbundene) Liste
+    td.sprechen_elevenlabs("Abc und Xyz.", "de", "standard", oeffnen=oeffnen)
+    assert rumpf["text"] == "gemeinsam und Xyz."               # ohne Liste wie bisher die gemeinsame Datei
+
+
+def test_aussprache_treffer_ganze_woerter():
+    eintraege = {"Abc": "a", "Abc-Pro": "b", "Xyz": "c", "abc": "d"}
+    assert td.aussprache_treffer("Mit Abc-Pro und Abcde.", eintraege) == ["Abc", "Abc-Pro"]
+    assert td.aussprache_treffer("Nichts davon.", eintraege) == []
+    assert td.aussprache_treffer("", eintraege) == [] and td.aussprache_treffer("Abc", {}) == []
+
+
+def test_aussprache_verbinden_passt_immer_in_den_satz_rumpf():
+    """Schlimmster Fall: volle Firmenliste in Hoechstlaenge, nur Zeichen ausserhalb ASCII (je 6 Byte kodiert), dazu eine
+    grosse gemeinsame Liste. Der /satz-Rumpf mit Text und Nachbarsaetzen bleibt unter SATZ_RUMPF_MAX, die Firma ganz."""
+    import json
+    firma = {f"{i:03d}" + "ä" * (td.AUSSPRACHE_WORT_MAX - 3): "ö" * td.AUSSPRACHE_LAUT_MAX
+             for i in range(td.AUSSPRACHE_MAX)}
+    gemeinsam = {f"g{i:03d}" + "ü" * 190: "ß" * td.AUSSPRACHE_SATZ_TEXT_MAX for i in range(td.AUSSPRACHE_SATZ_MAX)}
+    v = td.aussprache_verbinden(firma, gemeinsam)
+    assert all(v[w] == laut for w, laut in firma.items())
+    rumpf = json.dumps({"text": "ä" * td.TEXT_MAX, "vorher": "ä" * td.TEXT_MAX, "nachher": "ä" * td.TEXT_MAX,
+                        "sprache": "de", "stimme": "standard", "engine": "auto", "aussprache": v}).encode("utf-8")
+    assert len(rumpf) < td.SATZ_RUMPF_MAX
+    assert td.satz_pruefen(json.loads(rumpf))["aussprache"] == v

@@ -6,7 +6,7 @@ import types
 import pytest
 from fastapi.testclient import TestClient
 
-from spaces.marketing.api import medien_mandant, server, video, werkbank
+from spaces.marketing.api import medien_mandant, medienablage, server, video, werkbank
 from spaces.marketing.sync import _db
 from spaces.marketing.tests.test_bilder_api import FalschePsql
 from spaces.marketing.tests.test_pult_api import FalscheDB
@@ -599,7 +599,7 @@ def test_pult_werk_mit_lebender_gliederung_nennt_kennung(db, c):
     r = c.get(f"{PW}/{AID}?mandant=fin2gether", headers=P)
     assert r.status_code == 200 and r.json()["gliederung_kennung"] == KENNUNG
     assert set(r.json()) == {"werk", "stand", "werkbank", "gliederung_kennung", "kennungen",   # bisherige bleiben
-                             "gesendet", "kein_kanal"}
+                             "gesendet", "kein_kanal", "aussprache"}                   # Brief 6: Aussprache je Firma
     sql = db.sql[1]
     assert "szene IS NULL" in sql and "tor = 'gliederung'" in sql and "'wartend', 'offen'" in sql
     assert f"v.auftrag = '{AID}'::uuid" in sql
@@ -1192,3 +1192,143 @@ def test_daten_selbstlauf_gesendet_wird_abgelehnt(monkeypatch):
     with pytest.raises(daten.DatenFehler) as f:
         daten.werk_verbessern("alpha", AID)
     assert f.value.art == "abgelehnt" and f.value.grund == werkbank.GESENDET_SATZ
+
+
+# --- Aussprache je Firma (Brief 6, Weg W2): Datei je Firma in der Firmen-Ablage, Schreiben nur ueber die Pult-Route ---
+
+KOPF_A = {"mandant": "firma-a", "stand": "werkbank", "werkbank": None}
+AUS = {"mandant": "firma-a", "von": "seite"}
+
+
+@pytest.fixture
+def ablage(monkeypatch, tmp_path):
+    wurzel = tmp_path / "firmen"
+    wurzel.mkdir()
+    monkeypatch.setenv("MARKETING_FIRMEN_ABLAGE", str(wurzel))
+    monkeypatch.delenv("MARKETING_MEDIEN_ORDNER", raising=False)
+    return wurzel
+
+
+def _aus_datei(ablage, mandant="firma-a"):
+    return ablage / werkbank.AUSSPRACHE_ORDNER / f"aussprache-{mandant}.json"
+
+
+def _aus_lesen(ablage, mandant="firma-a"):
+    import json
+    return json.loads(_aus_datei(ablage, mandant).read_text(encoding="utf-8"))
+
+
+def _setzen(db, c, wort, sprechen, kopf=KOPF_A, body=AUS):
+    db.antworten = [[kopf]]
+    return c.post(f"{PW}/{AID}/aussprache", json={**body, "wort": wort, "sprechen": sprechen}, headers=P)
+
+
+def test_aussprache_setzen_ueberschreiben_entfernen(db, c, ablage):
+    r = _setzen(db, c, " Abc ", " a-be-ze ")
+    assert r.status_code == 200 and r.json() == {"ok": True, "eintraege": 1}
+    assert _aus_lesen(ablage) == {"Abc": "a-be-ze"}
+    assert "an = 'marketing'" in db.sql[0] and "art = 'video'" in db.sql[0]
+    assert _setzen(db, c, "Abc", "neu").status_code == 200 and _aus_lesen(ablage) == {"Abc": "neu"}
+    assert _setzen(db, c, "Xyz", "iks").json()["eintraege"] == 2
+    db.antworten = [[KOPF_A]]
+    r = c.post(f"{PW}/{AID}/aussprache/entfernen", json={**AUS, "wort": "Abc"}, headers=P)
+    assert r.status_code == 200 and _aus_lesen(ablage) == {"Xyz": "iks"}
+    db.antworten = [[KOPF_A]]
+    r = c.post(f"{PW}/{AID}/aussprache/entfernen", json={**AUS, "wort": "Abc"}, headers=P)
+    assert r.status_code == 409 and _aus_lesen(ablage) == {"Xyz": "iks"}
+    schreibend = [s for s in db.sql if re.search(r"\b(INSERT|UPDATE|DELETE|WITH)\b", s, re.IGNORECASE)]
+    assert schreibend == [] and not any(s.startswith("SELECT marketing.") for s in db.sql)   # keine DB, keine Migration
+    assert sorted(p.name for p in _aus_datei(ablage).parent.iterdir()) == ["aussprache-firma-a.json"]  # nichts Halbes
+
+
+def test_aussprache_firma_a_nie_bei_firma_b(db, c, ablage):
+    """Pflichttest der Koordination: was Firma A eintraegt, liest Firma B nie (Datei, /arbeit und Pult-Werk)."""
+    assert _setzen(db, c, "Abc", "a-be-ze").status_code == 200
+    assert werkbank.aussprache_lesen("firma-a") == {"Abc": "a-be-ze"}
+    assert werkbank.aussprache_lesen("firma-b") == {}
+    db.antworten = [[{"w": {"auftrag": AID, "mandant": "firma-a"}}, {"w": {"auftrag": VID2, "mandant": "firma-b"}}],
+                    [], []]
+    werke = c.get(f"{A}/arbeit", headers=B).json()["werke"]
+    assert [(w["mandant"], w["aussprache"]) for w in werke] == [("firma-a", {"Abc": "a-be-ze"}), ("firma-b", {})]
+    db.antworten = [[{**KOPF_A, "mandant": "firma-b"}], [{"w": {"auftrag": AID}}]]
+    r = c.get(f"{PW}/{AID}", params={"mandant": "firma-b"}, headers=P)
+    assert r.json()["aussprache"] == {"eintraege": {}, "eingerichtet": True}
+    db.antworten = [[KOPF_A], [{"w": {"auftrag": AID}}]]
+    r = c.get(f"{PW}/{AID}", params={"mandant": "firma-a"}, headers=P)
+    assert r.json()["aussprache"] == {"eintraege": {"Abc": "a-be-ze"}, "eingerichtet": True}
+
+
+def test_aussprache_mandant_kommt_aus_dem_auftrag(db, c, ablage):
+    """Ein fremder Mandant im Rumpf ist 404 (wie die anderen Pult-Wege); geschrieben wird fuer den des Auftrags."""
+    r = _setzen(db, c, "Abc", "x", body={**AUS, "mandant": "firma-b"})
+    assert r.status_code == 404 and not (ablage / werkbank.AUSSPRACHE_ORDNER).exists()
+    assert c.post(f"{PW}/{AID}/aussprache", json={**AUS, "wort": "Abc", "sprechen": "x"}).status_code == 401
+    assert c.post(f"{PW}/kein-auftrag/aussprache", json={**AUS, "wort": "Abc", "sprechen": "x"},
+                  headers=P).status_code == 404
+    assert c.post(f"{PW}/{AID}/aussprache", json={"mandant": "firma-a", "wort": "Abc", "sprechen": "x"},
+                  headers=P).status_code == 422                                   # ohne von
+    assert not (ablage / werkbank.AUSSPRACHE_ORDNER).exists()
+
+
+@pytest.mark.parametrize("mandant", ["../x", "a/b", "a\\b", "Firma-A", "-a", "", "x" * 65, "a.b"])
+def test_aussprache_ungueltiger_mandant_abgelehnt_ohne_datei(db, c, ablage, mandant):
+    r = _setzen(db, c, "Abc", "x", kopf={**KOPF_A, "mandant": mandant}, body={**AUS, "mandant": mandant})
+    assert r.status_code in (404, 422), r.status_code
+    assert list(ablage.rglob("*")) == [] and not list(ablage.parent.glob("aussprache*"))
+    assert werkbank.aussprache_datei(mandant) is None and werkbank.aussprache_lesen(mandant) == {}
+
+
+@pytest.mark.parametrize("wort, sprechen", [
+    ("", "x"), ("Abc", ""), ("  ", "x"), ("x" * 61, "y"), ("Abc", "y" * 81), ("zwei\nzeilen", "x"),
+    ("Abc", "a\rb"), ("Abc", "steuer\x07"), (5, "x"), ("Abc", None)])
+def test_aussprache_grenzen_klare_ablehnung(db, c, ablage, wort, sprechen):
+    r = _setzen(db, c, wort, sprechen)
+    assert r.status_code == 422 and r.json()["detail"]
+    assert not (ablage / werkbank.AUSSPRACHE_ORDNER).exists()
+
+
+def test_aussprache_hoechstens_200_eintraege(db, c, ablage):
+    import json
+    datei = _aus_datei(ablage)
+    datei.parent.mkdir()
+    voll = {f"w{i}": "x" for i in range(200)}
+    datei.write_text(json.dumps(voll), encoding="utf-8")
+    r = _setzen(db, c, "Neu", "x")
+    assert r.status_code == 422 and "200" in r.json()["detail"] and _aus_lesen(ablage) == voll
+    assert _setzen(db, c, "w7", "anders").status_code == 200 and _aus_lesen(ablage)["w7"] == "anders"   # ueberschreiben
+
+
+def test_aussprache_schreiben_atomar(db, c, ablage, monkeypatch):
+    assert _setzen(db, c, "Abc", "a-be-ze").status_code == 200
+    alt = _aus_datei(ablage).read_bytes()
+
+    def kaputt(*a, **k):
+        raise OSError("Platte voll")
+    with monkeypatch.context() as m:
+        m.setattr(werkbank.os, "replace", kaputt)
+        r = _setzen(db, c, "Xyz", "iks")
+    assert r.status_code == 503 and "Platte" not in r.text
+    assert _aus_datei(ablage).read_bytes() == alt                                # die alte Datei bleibt ganz
+    assert [p.name for p in _aus_datei(ablage).parent.iterdir()] == ["aussprache-firma-a.json"]
+
+
+def test_aussprache_kaputte_datei_wird_nicht_ueberschrieben(db, c, ablage):
+    datei = _aus_datei(ablage)
+    datei.parent.mkdir()
+    datei.write_text("{kaputt", encoding="utf-8")
+    assert _setzen(db, c, "Abc", "x").status_code == 503 and datei.read_text(encoding="utf-8") == "{kaputt"
+    assert werkbank.aussprache_lesen("firma-a") == {}                            # Lesen faellt still auf leer
+
+
+def test_aussprache_ohne_ablage(db, c, monkeypatch):
+    monkeypatch.delenv("MARKETING_FIRMEN_ABLAGE", raising=False)
+    assert _setzen(db, c, "Abc", "x").status_code == 503
+    assert werkbank.aussprache_lesen("firma-a") == {}
+    db.antworten = [[KOPF_A], [{"w": {"auftrag": AID}}]]
+    r = c.get(f"{PW}/{AID}", params={"mandant": "firma-a"}, headers=P)
+    assert r.json()["aussprache"] == {"eintraege": {}, "eingerichtet": False}
+
+
+def test_aussprache_ordner_ist_keine_firma():
+    """Der Ordner der Listen kann nie ein Firmenordner der Medienablage sein (die verlangen einen Buchstaben vorn)."""
+    assert not medienablage.firma_ok(werkbank.AUSSPRACHE_ORDNER)

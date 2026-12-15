@@ -29,7 +29,8 @@ from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from spaces.marketing.claw import stil_werkbank, video_bild, video_code, video_kontext, video_slides, video_texte
+from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_slides,
+                                   video_texte)
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
 from spaces.marketing.workers.video_rendern import szene_rendern
@@ -133,6 +134,18 @@ def _stil_eintrag(werk: dict) -> tuple[str, bool] | None:
     if kandidat and _STIL_MANDANT.fullmatch(kandidat) and stil_werkbank.hat_profil(kandidat):
         return kandidat, eintrag[3]
     return None
+
+
+def firmen_aussprache(werk: dict) -> dict[str, str]:
+    """Aussprache der Firma des Werks (Brief 6): das Feld `aussprache`, das /arbeit je Werk mitliefert. Es gilt der
+    Mandant des Werks (`werk["mandant"]`), nie die Erklaer-Marke; ein Mandant ausserhalb des Musters bekommt keine
+    Liste. Ungueltige Eintraege fallen weg (ton_dienst.aussprache_firma). Wirft nie."""
+    try:
+        if not _STIL_MANDANT.fullmatch(_werk_mandant(werk)):
+            return {}
+        return ton_dienst.aussprache_firma(werk.get("aussprache"))
+    except Exception:  # noqa: BLE001 - ohne Liste spricht die Szene wie bisher
+        return {}
 
 
 def stil_mandant(werk: dict) -> str:
@@ -863,11 +876,13 @@ def _buchen(c: _Lauf, art: str, aid8: str, nr: int, weg: str, ergebnis: str) -> 
         return False
 
 
-def _sprechen_gezaehlt(c: _Lauf, weg: str | None, aid8: str, nr: int, text: str, stimme: str, ordner: Path):
+def _sprechen_gezaehlt(c: _Lauf, weg: str | None, aid8: str, nr: int, text: str, stimme: str, ordner: Path,
+                       aussprache: dict[str, str] | None = None):
     """`c.sprechen` mit Buchung nach dem Sprechen: direkt die Ergebniszeile (die gezaehlte Zeile steht schon),
-    ueber den Dienst eine gezaehlte Zeile nur, wenn ElevenLabs sprach oder sprechen sollte."""
+    ueber den Dienst eine gezaehlte Zeile nur, wenn ElevenLabs sprach oder sprechen sollte. aussprache: die Liste
+    der Firma (Brief 6), geht unveraendert an `c.sprechen`; an der Zaehlung aendert sie nichts."""
     try:
-        gesprochen = c.sprechen(text, stimme, ordner)
+        gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {})
     except Exception as e:
         if weg == "direkt":
             _buchen(c, "ergebnis", aid8, nr, weg, "fehler")
@@ -1014,7 +1029,8 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     phase = "sprechen"
     try:
         ordner.mkdir(parents=True, exist_ok=True)
-        gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner)
+        gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner,
+                                        firmen_aussprache(werk))
         phase = "rendern"
         ziel = ordner / name
         rahmen = erklaer_rahmen(werk, zeile)
