@@ -414,11 +414,13 @@ def test_ablegen_platte_scheitert_503(umg, monkeypatch):
 
 def test_keine_route_nimmt_unterlagen_an():
     """Hochladen geht nur ueber die Funktion (die Oberflaeche ruft sie, hinter Anmeldung und CSRF); unter /api/ gibt
-    es nur Liste, Entfernen und Lesen-lassen, und keine dieser Routen nimmt eine Datei oder rohe Bytes an."""
+    es nur Liste, Entfernen, Lesen-lassen, Kaestchen (10.12.) und die Dateinamen fuer den Arbeiter (10.12.), und keine
+    dieser Routen nimmt eine Datei oder rohe Bytes an."""
     api = [r for r in server.app.routes if r.path.startswith("/api/") and "unterlage" in r.path]
     routen = {(r.path, m) for r in api for m in (getattr(r, "methods", None) or ())}
     assert routen == {("/api/pult/marke/unterlagen", "GET"), ("/api/pult/marke/unterlagen/entfernen", "POST"),
-                      ("/api/pult/marke/unterlagen/lesen", "POST")}
+                      ("/api/pult/marke/unterlagen/lesen", "POST"), ("/api/pult/marke/unterlagen/zwecke", "POST"),
+                      ("/api/marke/arbeiter/unterlagen_namen", "GET")}
     for r in api:
         hinweise = typing.get_type_hints(r.endpoint)
         for name, typ in hinweise.items():
@@ -443,12 +445,16 @@ def test_liste_ohne_plattenname(umg):
     assert r.json() == {
         "eingerichtet": True,
         "unterlagen": [{"id": U1, "anzeigename": "leitfaden.pdf", "art": "pdf", "groesse": 1234,
-                        "angelegt_am": "2026-12-09 10:00:00+01", "angelegt_von": "Anna", "gegeben_am": None}],
+                        "angelegt_am": "2026-12-09 10:00:00+01", "angelegt_von": "Anna", "gegeben_am": None,
+                        "zwecke": [], "zwecke_von": "", "frage": None}],
         "grenzen": {"groesse": unterlagen_ablage.GROESSE_MAX, "text": unterlagen_ablage.TEXT_MAX,
-                    "je_marke": unterlagen_ablage.JE_MARKE_MAX, "je_lauf": 5}}
+                    "je_marke": unterlagen_ablage.JE_MARKE_MAX, "je_lauf": 5},
+        "stil": {"kurz": None, "aktiv": True, "veraltet": []}}
     assert PDF_PLATTE not in r.text and "dateiname" not in r.text
     assert "WHERE mandant = 'blumen'" in f.sql[0]
-    assert "dateiname" not in f.sql[0].split("FROM")[0]
+    # der Dateiname steht nur im Schluessel fuer den Teil der Kurzfassung, nie als eigene Spalte (Plan 2026-12-10)
+    spalten = f.sql[0].split(" FROM marketing.marken_unterlagen")[0]
+    assert "dateiname" not in spalten.replace("stil->'teile'->u.dateiname", "")
 
 
 def test_liste_ohne_ablage_und_falsche_eingaben(umg, monkeypatch):

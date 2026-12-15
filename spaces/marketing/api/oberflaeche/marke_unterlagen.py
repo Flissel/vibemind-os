@@ -23,6 +23,10 @@ daten.unterlagen_lesen (EIN Auftrag fuer alle Unterlagen eines Laufs). Gespeiche
   (gegeben_am bleibt gesetzt; Fix-Welle F2). Die Saetze nach einer Weiterleitung nennen diesen Knopf.
 - Ablehnungssaetze der API (api/marke.py) zeigt die deutsche Seite woertlich, die englische ueber `grund`.
 - Entfernen und Lesen nehmen nur Kennungen aus der frisch gelesenen Liste der gewaehlten Marke.
+- Seit 10.12. (Plan Unterlagen als Stilvorlage): je Unterlage die Kaestchen, wofuer sie Vorbild ist (avatar nur bei
+  Bildern), mit Rueckfrage des Assistenten und darunter ihr Teil des Stilprofils in Worten; unter der Liste der Block
+  "Stilprofil" mit Schalter und "Stilprofil neu erstellen". Daten ueber stil_daten (zweiter Aufruf der
+  Unterlagen-Route fuer den Block "stil"); Kaestchen nehmen wie Entfernen nur Kennungen der frisch gelesenen Liste.
 - Jedes Formular traegt die Marke, fuer die die Seite gebaut wurde (verstecktes Feld "firma"); weicht die Marke des
   Cookies beim POST ab, wird nichts geschrieben (wie loeschen.py). Die Marke selbst kommt nur aus dem Cookie.
   Auf der Einrichtungsseite traegt es statt dessen "einrichtung": geschrieben wird nur, wenn marke.einrichtung_finden
@@ -44,7 +48,7 @@ from starlette.concurrency import run_in_threadpool
 
 from spaces.marketing.api import marke as api_marke
 from spaces.marketing.api import unterlagen_ablage
-from spaces.marketing.api.oberflaeche import daten, huelle, marke, sprache
+from spaces.marketing.api.oberflaeche import daten, huelle, marke, sprache, stil_daten
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 from spaces.marketing.claw.unterlagen import MAX_ZEICHEN as LESEN_ZEICHEN   # so viel liest der Assistent je Lauf
 
@@ -62,10 +66,18 @@ ALLE = "alle"
 MELDUNGEN = ("abgelegt", "spaeter", "uebergabe", "gelesen", "entfernt",      # die einzigen Kennworte in der Adresse
              "rest",                # neue Marke: mehr abgelegt, als der Assistent in der ersten Runde liest
              # neue Marke: abgelegt, aber die erste Runde (mit der Startnachricht) lief nicht; _web: mit Webseite
-             "nicht_gestartet", "nicht_gestartet_web")
+             "nicht_gestartet", "nicht_gestartet_web",
+             "kaestchen", "stil_neu", "stil_aktiv")     # 10.12.: Kaestchen gespeichert, Stilprofil, Schalter
 UEBERGABE = ("spaeter", "uebergabe")       # Ablegen gelungen, Uebergabe an den Assistenten nicht (siehe _lesen_lassen)
 ARTEN = ("pdf", "word", "folien", "text", "bild")
 ANNEHMEN = ".pdf,.docx,.pptx,.txt,.md,.png,.jpg,.jpeg"
+# Kaestchen und Stilprofil (Plan Unterlagen als Stilvorlage, 10.12.2026). Werte wie claw/stilprofil.py (ZWECKE,
+# MERKMALE; ein Test haelt sie gleich): die Seite importiert es nicht, es zieht die Bild-Werkzeuge nach. Welche
+# Kaestchen es gibt, prueft die Datenbank (113); avatar zeigt die Seite nur bei Bildern.
+ZWECKE = ("folien", "design", "bilder", "ton", "hooks", "inhalt", "avatar", "stimme")
+MERKMAL_REIHE = ("grund_art", "titel_lage", "logo_ecke", "dichte", "akzent_form")   # Reihenfolge in der Kurzfassung
+AVATAR_NUR_BILD = "Avatar geht nur bei Bildern."        # Satz der Datenbank (113, pult_unterlage_zwecke)
+TON_ZEICHEN = 300                   # so viel der Ton-Beschreibung zeigt die Zeile (Beschreibung <= 300 Zeichen)
 
 TEXTE = {
     "de": {
@@ -179,6 +191,41 @@ TEXTE = {
         "g_webseite": api_marke.WEBSEITE_UNGUELTIG,
         "g_nicht_gespeichert": api_marke.UNTERLAGE_NICHT_GESPEICHERT,
         "g_nicht_erreichbar": api_marke._NICHT_ERREICHBAR,
+        # 10.12. (Plan Unterlagen als Stilvorlage): Kaestchen je Unterlage, Rueckfrage, Kurzfassung, Stilprofil
+        "z_folien": "Folien-Set", "z_design": "Design & Look", "z_bilder": "Bilder", "z_ton": "Ton",
+        "z_hooks": "Hooks", "z_inhalt": "Inhalt", "z_avatar": "Avatar", "z_stimme": "Stimme",
+        "speichern": "Speichern",
+        "frage": "Der Assistent fragt: {frage}",
+        "frage_tun": "Hake an, was stimmt, und speichere.",
+        "vorgeschlagen": "vom Assistenten vorgeschlagen",
+        "k_folien": "Folien: {merkmale}", "k_ton": "Ton: {text}",
+        "k_hooks_1": "1 Hook", "k_hooks_n": "{n} Hooks", "k_fakten_1": "1 Fakt", "k_fakten_n": "{n} Fakten",
+        "k_bilder_1": "1 Bild", "k_bilder_n": "{n} Bilder", "k_avatar": "Avatar-Bild",
+        "mm_grund_art_hell": "heller Grund", "mm_grund_art_dunkel": "dunkler Grund",
+        "mm_titel_lage_oben_links": "Titel oben links", "mm_titel_lage_oben_mitte": "Titel oben mittig",
+        "mm_titel_lage_mitte": "Titel in der Mitte",
+        "mm_logo_ecke_oben_rechts": "Logo oben rechts", "mm_logo_ecke_unten_rechts": "Logo unten rechts",
+        "mm_logo_ecke_unten_links": "Logo unten links", "mm_logo_ecke_keins": "ohne Logo",
+        "mm_dichte_luftig": "luftig", "mm_dichte_dicht": "dicht",
+        "mm_akzent_form_balken": "Balken", "mm_akzent_form_linie": "Linie", "mm_akzent_form_flaeche": "Fläche",
+        "mm_akzent_form_keine": "ohne Akzent",
+        "stil_titel": "Stilprofil",
+        "stil_wozu": "Hake bei jeder Unterlage an, wofür sie Vorbild ist. Daraus macht der Assistent das Stilprofil "
+                     "für Videos.",
+        "stil_erstellt": "Stilprofil erstellt am {datum}",
+        "stil_da": "Es gibt ein Stilprofil.",
+        "stil_keins": "Noch kein Stilprofil.",
+        "stil_veraltet": "Veraltet: {namen} – neu erstellen",
+        "stil_schalter": "Unterlagen als Stilvorlage für Videos",
+        "stil_neu": "Stilprofil neu erstellen",
+        "stil_nicht_lesbar": "Das Stilprofil ist gerade nicht lesbar. Bitte später neu laden.",
+        "m_kaestchen": "Die Kästchen sind gespeichert.",
+        "m_stil_neu": "Der Assistent erstellt das Stilprofil jetzt. Das dauert ein paar Minuten.",
+        "m_stil_aktiv": "Der Schalter ist gespeichert.",
+        "g_stil_keine": api_marke.STIL_KEINE,
+        "g_kaestchen_unbekannt": api_marke.KAESTCHEN_UNBEKANNT,
+        "g_schalter": api_marke.SCHALTER_FEHLT,
+        "g_avatar": AVATAR_NUR_BILD,
     },
     "en": {
         "titel": "Documents",
@@ -287,6 +334,40 @@ TEXTE = {
                       "and without a user name or password.",
         "g_nicht_gespeichert": "The document could not be saved just now. Please try again later.",
         "g_nicht_erreichbar": "The marketing database cannot be reached.",
+        "z_folien": "Slide set", "z_design": "Design & look", "z_bilder": "Images", "z_ton": "Tone",
+        "z_hooks": "Hooks", "z_inhalt": "Content", "z_avatar": "Avatar", "z_stimme": "Voice",
+        "speichern": "Save",
+        "frage": "The assistant asks: {frage}",
+        "frage_tun": "Tick what is right and save.",
+        "vorgeschlagen": "suggested by the assistant",
+        "k_folien": "Slides: {merkmale}", "k_ton": "Tone: {text}",
+        "k_hooks_1": "1 hook", "k_hooks_n": "{n} hooks", "k_fakten_1": "1 fact", "k_fakten_n": "{n} facts",
+        "k_bilder_1": "1 image", "k_bilder_n": "{n} images", "k_avatar": "Avatar image",
+        "mm_grund_art_hell": "light background", "mm_grund_art_dunkel": "dark background",
+        "mm_titel_lage_oben_links": "title top left", "mm_titel_lage_oben_mitte": "title top centre",
+        "mm_titel_lage_mitte": "title in the middle",
+        "mm_logo_ecke_oben_rechts": "logo top right", "mm_logo_ecke_unten_rechts": "logo bottom right",
+        "mm_logo_ecke_unten_links": "logo bottom left", "mm_logo_ecke_keins": "no logo",
+        "mm_dichte_luftig": "airy", "mm_dichte_dicht": "dense",
+        "mm_akzent_form_balken": "bar", "mm_akzent_form_linie": "line", "mm_akzent_form_flaeche": "area",
+        "mm_akzent_form_keine": "no accent",
+        "stil_titel": "Style profile",
+        "stil_wozu": "Tick for each document what it is a model for. From that, the assistant makes the style "
+                     "profile for videos.",
+        "stil_erstellt": "Style profile created on {datum}",
+        "stil_da": "There is a style profile.",
+        "stil_keins": "No style profile yet.",
+        "stil_veraltet": "Out of date: {namen} – create it again",
+        "stil_schalter": "Use documents as a style template for videos",
+        "stil_neu": "Create the style profile again",
+        "stil_nicht_lesbar": "The style profile cannot be read right now. Please reload later.",
+        "m_kaestchen": "The boxes are saved.",
+        "m_stil_neu": "The assistant is creating the style profile now. This takes a few minutes.",
+        "m_stil_aktiv": "The switch is saved.",
+        "g_stil_keine": "First tick for at least one document what it is a model for.",
+        "g_kaestchen_unbekannt": "Unknown box.",
+        "g_schalter": "The switch needs on or off.",
+        "g_avatar": "Avatar only works for images.",
     },
 }
 
@@ -304,7 +385,9 @@ def _api_saetze() -> dict[str, str]:
             api_marke.UNTERLAGE_UNBEKANNT: "g_unbekannt", api_marke.UNTERLAGEN_ZAHL: "g_zahl",
             api_marke.NEUE_MARKE_ZU_LANG: "g_neu_zu_lang", api_marke.WEBSEITE_UNGUELTIG: "g_webseite",
             api_marke.UNTERLAGE_NICHT_GESPEICHERT: "g_nicht_gespeichert",
-            api_marke._NICHT_ERREICHBAR: "g_nicht_erreichbar"}
+            api_marke._NICHT_ERREICHBAR: "g_nicht_erreichbar",
+            api_marke.STIL_KEINE: "g_stil_keine", api_marke.KAESTCHEN_UNBEKANNT: "g_kaestchen_unbekannt",
+            api_marke.SCHALTER_FEHLT: "g_schalter", AVATAR_NUR_BILD: "g_avatar"}
 
 
 def grund(s: str, satz: str) -> str:
@@ -411,7 +494,9 @@ def _lese_knopf(liste: list[dict], je_lauf: int) -> tuple[str, str] | None:
     return ALLE, "alle_nochmal" if len(liste) <= je_lauf else "erste_nochmal"
 
 
-def _zeile(k: Kontext, kopf: str, u: dict) -> str:
+def _zeile(k: Kontext, kopf: str, u: dict, teil: object = None) -> str:
+    """Ein Eintrag der Liste: Name, Angaben, die Kaestchen mit Rueckfrage (_kaestchen), darunter die Kurzfassung
+    seines Teils im Stilprofil (_kurzfassung), dann Noch einmal lesen und Entfernen."""
     art = u.get("art") if u.get("art") in ARTEN else "datei"
     teile = [k.t(TEXTE, "art_" + art)]
     groesse = _groesse(k.sprache, u.get("groesse"))
@@ -424,8 +509,83 @@ def _zeile(k: Kontext, kopf: str, u: dict) -> str:
     uid = str(u["id"])
     return (f'<li class="unterlage"><p class="titel">{e(str(u.get("anzeigename") or ""))}</p>'
             f'<p class="meta">{e(" · ".join(teile))}</p>'
+            f'{_kaestchen(k, kopf, u)}{_kurzfassung(k, teil)}'
             f'<div class="marke-aktionen">{_knopf(k, kopf, f"{WEG}/lesen", uid, "nochmal")}'
             f'{_knopf(k, kopf, f"{WEG}/entfernen", uid, "entfernen")}</div></li>')
+
+
+def _kaestchen(k: Kontext, kopf: str, u: dict) -> str:
+    """Kaestchenzeile einer Unterlage (ohne Skript: angehakt + "Speichern"); avatar nur bei Bildern. Liegt eine
+    Rueckfrage des Assistenten vor, steht sie darueber; hat er die Kaestchen gesetzt, steht es dahinter."""
+    zwecke = u.get("zwecke") if isinstance(u.get("zwecke"), list) else []
+    frage = u.get("frage") if isinstance(u.get("frage"), str) and u["frage"].strip() else None
+    kopfzeile = (f'<p class="meta frage">{e(k.t(TEXTE, "frage", frage=frage))} {e(k.t(TEXTE, "frage_tun"))}</p>'
+                 if frage else "")
+    felder = "".join(
+        f'<label><input type="checkbox" name="z_{z}" value="an"{" checked" if z in zwecke else ""}> '
+        f'{e(k.t(TEXTE, "z_" + z))}</label> '
+        for z in ZWECKE if z != "avatar" or u.get("art") == "bild")
+    vermerk = (f' <span class="meta">{e(k.t(TEXTE, "vorgeschlagen"))}</span>'
+               if u.get("zwecke_von") == "assistent" else "")
+    return (f'{kopfzeile}<div class="marke-aktionen">'
+            f'<form method="post" action="{WEG}/zwecke" class="anlegen kaestchen">{kopf}'
+            f'<input type="hidden" name="id" value="{e(str(u["id"]))}">{felder}'
+            f'<button type="submit" class="leise">{e(k.t(TEXTE, "speichern"))}</button>{vermerk}</form></div>')
+
+
+def _kurzfassung(k: Kontext, teil: object) -> str:
+    """Teil der Unterlage im Stilprofil in Worten ("Folien: heller Grund · ... · 6 Bilder"). Die API prueft je Teil
+    nur folien auf ein Objekt; hier zaehlt nur, was den erwarteten Typ und einen bekannten Wert hat, Rest faellt
+    still weg."""
+    if not isinstance(teil, dict):
+        return ""
+    worte: list[str] = []
+    folien = teil.get("folien")
+    if isinstance(folien, dict):
+        merkmale = [k.t(TEXTE, f"mm_{m}_{folien[m]}") for m in MERKMAL_REIHE
+                    if isinstance(folien.get(m), str) and f"mm_{m}_{folien[m]}" in TEXTE["de"]]
+        if merkmale:
+            worte.append(k.t(TEXTE, "k_folien", merkmale=" · ".join(merkmale)))
+    ton = " ".join(teil["ton"].split())[:TON_ZEICHEN] if isinstance(teil.get("ton"), str) else ""
+    if ton:
+        worte.append(k.t(TEXTE, "k_ton", text=ton))
+    for feld in ("hooks", "fakten", "bilder"):
+        n = _ganz(teil.get(feld))
+        if n:
+            worte.append(k.t(TEXTE, f"k_{feld}_1" if n == 1 else f"k_{feld}_n", n=n))
+    if teil.get("avatar") is True:
+        worte.append(k.t(TEXTE, "k_avatar"))
+    return f'<p class="meta kurz">{e(" · ".join(worte))}</p>' if worte else ""
+
+
+def _stilprofil(k: Kontext, kopf: str, stil: dict | None) -> str:
+    """Block "Stilprofil" unter der Liste: Stand (erstellt am, oder noch keins), veraltete Unterlagen, Schalter
+    "Unterlagen als Stilvorlage fuer Videos" und "Stilprofil neu erstellen". stil None: nicht lesbar, nur ein Satz.
+    Ohne Kurzfassung keine veraltet-Liste (Ruling 4): sie nennte jede angehakte Unterlage."""
+    teile = [f'<h3>{e(k.t(TEXTE, "stil_titel"))}</h3>']
+    if stil is None:
+        teile.append(f'<p class="fehler">{e(k.t(TEXTE, "stil_nicht_lesbar"))}</p>')
+        return f'<div class="stilprofil">{"".join(teile)}</div>'
+    teile.append(f'<p class="meta">{e(k.t(TEXTE, "stil_wozu"))}</p>')
+    kurz = stil.get("kurz")
+    if isinstance(kurz, dict):
+        erstellt = kurz.get("erstellt_am")
+        stand = (k.t(TEXTE, "stil_erstellt", datum=k.datum(erstellt)) if isinstance(erstellt, str) and erstellt
+                 else k.t(TEXTE, "stil_da"))
+        teile.append(f'<p class="meta">{e(stand)}</p>')
+        veraltet = [n for n in stil.get("veraltet") or [] if isinstance(n, str) and n]
+        if veraltet:
+            teile.append(f'<p class="meta">{e(k.t(TEXTE, "stil_veraltet", namen=", ".join(veraltet)))}</p>')
+    else:
+        teile.append(f'<p class="meta">{e(k.t(TEXTE, "stil_keins"))}</p>')
+    an = " checked" if stil.get("aktiv") is not False else ""
+    schalter = (f'<form method="post" action="{WEG}/stil_aktiv" class="anlegen">{kopf}'
+                f'<label><input type="checkbox" name="aktiv" value="an"{an}> {e(k.t(TEXTE, "stil_schalter"))}</label> '
+                f'<button type="submit" class="leise">{e(k.t(TEXTE, "speichern"))}</button></form>')
+    neu = (f'<form method="post" action="{WEG}/stil_neu" class="anlegen">{kopf}'
+           f'<button type="submit">{e(k.t(TEXTE, "stil_neu"))}</button></form>')
+    teile.append(f'<div class="marke-aktionen">{schalter}{neu}</div>')
+    return f'<div class="stilprofil">{"".join(teile)}</div>'
 
 
 def _meldung(k: Kontext, knopf: str | None = None) -> str:
@@ -489,11 +649,25 @@ async def abschnitt_html(k: Kontext, einrichtung: str | None = None) -> str:
     if len(ungelesen) > je_lauf:
         teile.append(f'<p class="meta">{e(k.t(TEXTE, "mehr_ungelesen", n=len(ungelesen), je_lauf=je_lauf))}</p>')
     if liste:
-        teile.append(f'<ul class="unterlagen-liste">{"".join(_zeile(k, kopf, u) for u in liste)}</ul>')
+        stil = await _stil_lesen(einrichtung or str(k.firma))
+        kurz = stil.get("kurz") if stil is not None else None
+        je_id = kurz.get("teile") if isinstance(kurz, dict) and isinstance(kurz.get("teile"), dict) else {}
+        teile.append(f'<ul class="unterlagen-liste">{"".join(_zeile(k, kopf, u, je_id.get(u["id"])) for u in liste)}'
+                     f'</ul>')
+        teile.append(_stilprofil(k, kopf, stil))
     else:
         teile.append(f'<p class="leer">{e(k.t(TEXTE, "leer"))}</p>')
     teile.append(_formulare(k, kopf, grenzen))
     return _abschnitt(teile)
+
+
+async def _stil_lesen(mandant: str) -> dict | None:
+    """Block "stil" der Marke (stil_daten.stil, ein zweiter Aufruf der Unterlagen-Route; Ruling 5), None wenn nicht
+    lesbar: dann bleiben Liste und Kaestchen, nur der Block sagt es."""
+    try:
+        return await run_in_threadpool(stil_daten.stil, mandant)
+    except daten.DatenFehler:
+        return None
 
 
 def _abschnitt(teile: list[str]) -> str:
@@ -965,3 +1139,67 @@ async def lesen(request: Request) -> Response:
             return _abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=grund(s, f.grund)), einrichtung=ein)
         return huelle.daten_fehlerseite(s, f)
     return RedirectResponse(_adresse("gelesen", ein), status_code=303)
+
+
+# --- Kaestchen und Stilprofil (Plan Unterlagen als Stilvorlage, 10.12.2026) --------------------------------------
+
+def _abgelehnt_oder_gestoert(s: str, f: daten.DatenFehler, einrichtung: str | None) -> Response:
+    if f.art == "abgelehnt":
+        return _abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=grund(s, f.grund)), einrichtung=einrichtung)
+    return huelle.daten_fehlerseite(s, f)
+
+
+async def zwecke(request: Request) -> Response:
+    """Kaestchen einer Unterlage speichern: angehakt sind die Felder z_<kaestchen> mit dem Wert "an", in der Reihenfolge
+    von ZWECKE; alles andere faellt weg (welche gelten, prueft die Datenbank). Nur Kennungen der frisch gelesenen
+    Liste. Ein Satz der Datenbank (Avatar bei einem Nicht-Bild) kommt als Seite mit dem Satz."""
+    fehler, s, form, firma = await huelle.formular_mit_firma(request)
+    if fehler is not None:
+        return fehler
+    fehler, mandant, ein = await _bezug(s, form, firma)
+    if fehler is not None:
+        return fehler
+    uid = str(form.get("id") or "")
+    gewaehlt = [z for z in ZWECKE if form.get("z_" + z) == "an"]
+    try:
+        fehler, liste, _ = await _liste(s, mandant, ein)
+        if fehler is not None:
+            return fehler
+        if not uid or uid not in {u["id"] for u in liste}:
+            return _abgelehnt(s, tx(s, "f_unbekannt"), einrichtung=ein)
+        await run_in_threadpool(stil_daten.unterlage_zwecke, mandant, uid, gewaehlt, marke.VON)
+    except daten.DatenFehler as f:
+        return _abgelehnt_oder_gestoert(s, f, ein)
+    return RedirectResponse(_adresse("kaestchen", ein), status_code=303)
+
+
+async def stil_aktiv(request: Request) -> Response:
+    """Schalter "Unterlagen als Stilvorlage fuer Videos": angehakt (aktiv=an) ist an, sonst aus (ein nicht
+    angehaktes Kaestchen schickt der Browser gar nicht)."""
+    fehler, s, form, firma = await huelle.formular_mit_firma(request)
+    if fehler is not None:
+        return fehler
+    fehler, mandant, ein = await _bezug(s, form, firma)
+    if fehler is not None:
+        return fehler
+    try:
+        await run_in_threadpool(stil_daten.stil_aktiv, mandant, form.get("aktiv") == "an", marke.VON)
+    except daten.DatenFehler as f:
+        return _abgelehnt_oder_gestoert(s, f, ein)
+    return RedirectResponse(_adresse("stil_aktiv", ein), status_code=303)
+
+
+async def stil_neu(request: Request) -> Response:
+    """Knopf "Stilprofil neu erstellen": EIN Auftrag an den Assistenten (die API waehlt die Unterlagen). Ohne
+    angehakte Unterlage zeigt die Seite den Satz der API (STIL_KEINE)."""
+    fehler, s, form, firma = await huelle.formular_mit_firma(request)
+    if fehler is not None:
+        return fehler
+    fehler, mandant, ein = await _bezug(s, form, firma)
+    if fehler is not None:
+        return fehler
+    try:
+        await run_in_threadpool(stil_daten.stil_neu, mandant, marke.VON)
+    except daten.DatenFehler as f:
+        return _abgelehnt_oder_gestoert(s, f, ein)
+    return RedirectResponse(_adresse("stil_neu", ein), status_code=303)

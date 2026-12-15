@@ -530,8 +530,9 @@ def test_einrichtungsseite_zeigt_den_abschnitt_der_einrichtung(c, d):
     a = _abschnitt(r.text)
     assert "<h2>Unterlagen</h2>" in a and "Leitfaden Muster.pdf" in a
     assert "Was hier liegt, liest der Assistent während der Einrichtung." in a
-    assert a.count('<input type="hidden" name="einrichtung" value="gamma">') == a.count("<form") == 7
-    assert a.count('name="csrf"') == 7 and 'name="firma"' not in a
+    # seit 10.12. dazu je Unterlage die Kaestchen und der Block "Stilprofil" mit zwei Formularen (7 + 2 + 2)
+    assert a.count('<input type="hidden" name="einrichtung" value="gamma">') == a.count("<form") == 11
+    assert a.count('name="csrf"') == 11 and 'name="firma"' not in a
     # unter dem Kopf mit Fortschritt und Knoepfen
     assert r.text.index('class="karte einrichtung"') < r.text.index('id="unterlagen"')
     assert r.text.index("einrichtung/abbrechen") < r.text.index('id="unterlagen"')
@@ -540,7 +541,7 @@ def test_einrichtungsseite_zeigt_den_abschnitt_der_einrichtung(c, d):
 def test_seite_der_aktiven_marke_unveraendert(c, d):
     a = _abschnitt(c.get(SEITE, headers=H).text)
     assert "während der Einrichtung" not in a and 'name="einrichtung"' not in a
-    assert a.count('<input type="hidden" name="firma" value="alpha">') == 7
+    assert a.count('<input type="hidden" name="firma" value="alpha">') == 11     # 7 + Kaestchen + Stilprofil (10.12.)
 
 
 def test_einrichtungsseite_meldung(c, d):

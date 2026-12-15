@@ -53,3 +53,12 @@ def _keine_unterlagen_aus_der_db(monkeypatch):
     monkeypatch.setattr(daten, "marke_unterlagen", lambda mandant: {
         "eingerichtet": True, "unterlagen": [],
         "grenzen": {"groesse": 10485760, "text": 200000, "je_marke": 50, "je_lauf": 5}})
+
+
+@pytest.fixture(autouse=True)
+def _kein_stilprofil_aus_der_db(monkeypatch):
+    """Der Abschnitt "Unterlagen" liest seit 10.12. dazu das Stilprofil der Marke (stil_daten.stil, ein zweiter
+    Aufruf der Unterlagen-Route). Ohne diese Attrappe liefe jeder Seitentest der Marke gegen die Pult-Funktion.
+    Tests des Stilprofils setzen stil_daten.stil selbst."""
+    from spaces.marketing.api.oberflaeche import stil_daten
+    monkeypatch.setattr(stil_daten, "stil", lambda mandant: {"kurz": None, "aktiv": True, "veraltet": []})

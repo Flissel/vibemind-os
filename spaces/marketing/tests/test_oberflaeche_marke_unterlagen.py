@@ -23,10 +23,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import oberflaeche, unterlagen_ablage
-from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_unterlagen, sprache
+from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_unterlagen, sprache, stil_daten
 
 ECHT = {n: getattr(daten, n, None) for n in ("marke_unterlagen", "unterlage_ablegen", "unterlage_entfernen",
                                               "unterlagen_lesen")}      # vor jeder Attrappe gemerkt
+ECHT_STIL = {n: getattr(stil_daten, n) for n in ("stil", "unterlage_zwecke", "stil_aktiv", "stil_neu")}
 KEY = "test-ui-schluessel-unterlagen"
 H = {"Authorization": f"Bearer {KEY}"}
 SEITE = "/oberflaeche/marke"
@@ -87,6 +88,37 @@ def d(monkeypatch):
     monkeypatch.setattr(daten, "unterlage_ablegen", _ablegen)
     monkeypatch.setattr(daten, "unterlagen_lesen", _lesen)
     monkeypatch.setattr(daten, "unterlage_entfernen", _entfernen)
+    # Kaestchen und Stilprofil (Plan Unterlagen als Stilvorlage, 10.12.)
+    g.update({"stil": {"kurz": None, "aktiv": True, "veraltet": []}, "stil_fehler": None, "stil_gelesen": [],
+              "zwecke": [], "zwecke_fehler": None, "aktiv": [], "aktiv_fehler": None,
+              "neu": [], "neu_fehler": None})
+
+    def _stil(m):
+        g["stil_gelesen"].append(m)
+        if g["stil_fehler"] is not None:
+            raise g["stil_fehler"]
+        return g["stil"]
+
+    def _zwecke(m, uid, zwecke, von):
+        g["zwecke"].append((m, uid, list(zwecke), von))
+        if g["zwecke_fehler"] is not None:
+            raise g["zwecke_fehler"]
+
+    def _aktiv(m, aktiv, von):
+        g["aktiv"].append((m, aktiv, von))
+        if g["aktiv_fehler"] is not None:
+            raise g["aktiv_fehler"]
+
+    def _neu(m, von):
+        g["neu"].append((m, von))
+        if g["neu_fehler"] is not None:
+            raise g["neu_fehler"]
+        return "auftrag-stil"
+
+    monkeypatch.setattr(stil_daten, "stil", _stil)
+    monkeypatch.setattr(stil_daten, "unterlage_zwecke", _zwecke)
+    monkeypatch.setattr(stil_daten, "stil_aktiv", _aktiv)
+    monkeypatch.setattr(stil_daten, "stil_neu", _neu)
     return g
 
 
@@ -167,8 +199,9 @@ def test_abschnitt_zeigt_liste_und_grenzen(c, d):
     assert "Dateien lassen sich auch auf das Feld ziehen." in a
     assert f'action="{WEG}/text"' in a and '<textarea name="text"' in a and 'name="titel"' in a
     assert a.count('name="csrf"') == a.count("<form")
-    # jedes Formular nennt die Marke, fuer die die Seite gebaut wurde (Fix-Runde 1)
-    assert a.count('<input type="hidden" name="firma" value="alpha">') == a.count("<form") == 7
+    # jedes Formular nennt die Marke, fuer die die Seite gebaut wurde (Fix-Runde 1); seit 10.12. dazu je Unterlage
+    # die Kaestchen und im Block "Stilprofil" Schalter und "Stilprofil neu erstellen" (7 + 2 + 2)
+    assert a.count('<input type="hidden" name="firma" value="alpha">') == a.count("<form") == 11
 
 
 def test_abschnitt_ohne_ungelesene_kein_alle_knopf(c, d):
@@ -951,7 +984,9 @@ def _alle_api_saetze() -> list[str]:
             api_marke.UNTERLAGE_UNBEKANNT, api_marke.UNTERLAGEN_ZAHL,
             # Stufe 3 (Task 3): neue Marke mit Unterlagen, und je Datei moegliche Stoerungen beim Ablegen
             api_marke.NEUE_MARKE_ZU_LANG, api_marke.WEBSEITE_UNGUELTIG, api_marke.UNTERLAGE_NICHT_GESPEICHERT,
-            api_marke._NICHT_ERREICHBAR]
+            api_marke._NICHT_ERREICHBAR,
+            # 10.12.: Kaestchen und Stilprofil (Saetze der API und der Datenbank 113)
+            api_marke.STIL_KEINE, api_marke.KAESTCHEN_UNBEKANNT, api_marke.SCHALTER_FEHLT, AVATAR_SATZ]
 
 
 def test_jeder_satz_der_api_hat_einen_englischen_text():
@@ -1213,3 +1248,381 @@ def test_spaeter_neutral_auch_auf_der_seite_mit_gruenden(c, d):
     c.cookies.set(sprache.COOKIE, "en")
     r = _hochladen(c, [("datei", "a.pdf", PDF), ("datei", "b.pdf", b"")])
     assert "Start reading later with the button above the list of documents." in r.text
+
+
+# --- Kaestchen, Rueckfrage und Stilprofil (Plan Unterlagen als Stilvorlage, Task 7, 10.12.2026) --------------------
+
+AVATAR_SATZ = "Avatar geht nur bei Bildern."          # Satz der Datenbank (113), wie test_migration_113.AVATAR
+U_BILD = "44444444-4444-4444-8444-444444444444"
+ACHT = ("folien", "design", "bilder", "ton", "hooks", "inhalt", "avatar", "stimme")
+
+
+def _mit_kaestchen() -> list[dict]:
+    """Die beiden Unterlagen mit Kaestchen und dazu ein Bild (alles erfunden)."""
+    pdf, txt = unterlagen()
+    pdf.update({"zwecke": ["folien", "bilder"], "zwecke_von": "betreiber", "frage": None})
+    txt.update({"zwecke": [], "zwecke_von": "", "frage": None})
+    bild = {"id": U_BILD, "anzeigename": "Figur Probe.png", "art": "bild", "groesse": 4096,
+            "angelegt_am": "2026-12-06 09:00:00+00", "angelegt_von": marke.VON, "gegeben_am": None,
+            "zwecke": ["avatar"], "zwecke_von": "assistent", "frage": None}
+    return [pdf, txt, bild]
+
+
+def _zeile_von(a: str, name: str) -> str:
+    """Der Listeneintrag der Unterlage mit diesem Anzeigenamen."""
+    return next(li for li in a.split('<li class="unterlage">')[1:] if name in li).split("</li>", 1)[0]
+
+
+def _kaestchen(li: str) -> dict[str, bool]:
+    """Kaestchen eines Eintrags -> angehakt ja/nein, in der Reihenfolge der Seite."""
+    return {m.group(1): bool(m.group(2)) for m in
+            re.finditer(r'<input type="checkbox" name="z_([a-z]+)" value="an"( checked)?>', li)}
+
+
+def test_kaestchen_je_unterlage_avatar_nur_bei_bild(c, d):
+    d["unterlagen"] = _mit_kaestchen()
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    pdf, txt, bild = (_zeile_von(a, n) for n in ("Leitfaden Muster.pdf", "Notizen Probe.txt", "Figur Probe.png"))
+    assert _kaestchen(pdf) == {"folien": True, "design": False, "bilder": True, "ton": False, "hooks": False,
+                               "inhalt": False, "stimme": False}
+    assert list(_kaestchen(txt)) == [z for z in ACHT if z != "avatar"] and not any(_kaestchen(txt).values())
+    assert list(_kaestchen(bild)) == list(ACHT) and _kaestchen(bild)["avatar"] is True
+    for li in (pdf, txt, bild):
+        assert li.count(f'action="{WEG}/zwecke"') == 1 and ">Speichern</button>" in li
+    assert "Folien-Set" in pdf and "Design &amp; Look" in pdf and "Stimme" in pdf and "Avatar" not in pdf
+    # Speichern: genau die angehakten, in der festen Reihenfolge; Unbekanntes faellt weg
+    r = _post(c, f"{WEG}/zwecke", {"id": U_PDF, "z_ton": "an", "z_folien": "an", "z_fantasie": "an", "z_hooks": ""})
+    assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?unterlagen=kaestchen#unterlagen"
+    assert d["zwecke"] == [("alpha", U_PDF, ["folien", "ton"], marke.VON)]
+    assert "Die Kästchen sind gespeichert." in _abschnitt(c.get(f"{SEITE}?unterlagen=kaestchen", headers=H).text)
+    # nichts angehakt: leert die Kaestchen
+    _post(c, f"{WEG}/zwecke", {"id": U_BILD})
+    assert d["zwecke"][-1] == ("alpha", U_BILD, [], marke.VON)
+    # fremde Kennung, fehlendes CSRF, andere Marke: nichts geschrieben
+    n = len(d["zwecke"])
+    assert _post(c, f"{WEG}/zwecke", {"id": "fremd", "z_ton": "an"}).status_code == 422
+    assert _post(c, f"{WEG}/zwecke", {"id": U_PDF, "z_ton": "an"}, csrf=False).status_code == 403
+    assert _post(c, f"{WEG}/zwecke", {"id": U_PDF, "z_ton": "an"}, firma="beta").status_code == 422
+    assert len(d["zwecke"]) == n
+    # Satz der Datenbank (Avatar bei einem Nicht-Bild) kommt woertlich, englisch uebersetzt
+    d["zwecke_fehler"] = daten.DatenFehler("abgelehnt", AVATAR_SATZ)
+    r = _post(c, f"{WEG}/zwecke", {"id": U_PDF, "z_avatar": "an"})
+    assert r.status_code == 422 and AVATAR_SATZ in r.text
+    c.cookies.set(sprache.COOKIE, "en")
+    r = _post(c, f"{WEG}/zwecke", {"id": U_PDF, "z_avatar": "an"})
+    assert r.status_code == 422 and AVATAR_SATZ not in r.text and "Avatar only works for images." in r.text
+
+
+def test_kaestchen_in_der_einrichtung(c, d):
+    d["unterlagen"] = _mit_kaestchen()
+    a = _abschnitt(c.get(f"{SEITE}?einrichtung=gamma", headers=H).text)
+    assert a.count(f'action="{WEG}/zwecke"') == 3 and d["stil_gelesen"] == ["gamma"]
+    assert a.count('<input type="hidden" name="einrichtung" value="gamma">') == a.count("<form")
+    r = _post(c, f"{WEG}/zwecke", {"einrichtung": "gamma", "id": U_TXT, "z_inhalt": "an"}, firma=None)
+    assert r.status_code == 303
+    assert r.headers["location"] == f"{SEITE}?einrichtung=gamma&unterlagen=kaestchen#unterlagen"
+    assert d["zwecke"] == [("gamma", U_TXT, ["inhalt"], marke.VON)]
+
+
+def test_frage_wird_gezeigt_und_escaped(c, d):
+    d["unterlagen"] = _mit_kaestchen()
+    d["unterlagen"][1].update({"frage": 'Sind das <script>alert(1)</script> Notizen für den "Ton"?',
+                               "zwecke": ["ton"], "zwecke_von": "assistent"})
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    li = _zeile_von(a, "Notizen Probe.txt")
+    assert "<script>" not in a
+    assert "Der Assistent fragt: Sind das &lt;script&gt;alert(1)&lt;/script&gt; Notizen für den &quot;Ton&quot;?" in li
+    assert "Hake an, was stimmt, und speichere." in li
+    # die Frage steht ueber den Kaestchen
+    assert li.index("Der Assistent fragt:") < li.index('name="z_folien"')
+    # ohne Frage kein Hinweis
+    assert "Der Assistent fragt" not in _zeile_von(a, "Leitfaden Muster.pdf")
+    assert "Hake an, was stimmt" not in _zeile_von(a, "Leitfaden Muster.pdf")
+
+
+def test_vorgeschlagen_vermerk(c, d):
+    d["unterlagen"] = _mit_kaestchen()
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "vom Assistenten vorgeschlagen" in _zeile_von(a, "Figur Probe.png")
+    for name in ("Leitfaden Muster.pdf", "Notizen Probe.txt"):          # betreiber und leer: kein Vermerk
+        assert "vom Assistenten vorgeschlagen" not in _zeile_von(a, name)
+
+
+def _kurz(teile: dict, erstellt_am: str | None = "2026-12-10T08:30:00+00:00") -> dict:
+    return {"erstellt_am": erstellt_am, "teile": teile}
+
+
+def test_kurzfassung_in_worten(c, d):
+    d["unterlagen"] = _mit_kaestchen()
+    d["stil"] = {"aktiv": True, "veraltet": [], "kurz": _kurz({
+        U_PDF: {"folien": {"grund_art": "hell", "titel_lage": "oben_links", "logo_ecke": "unten_rechts",
+                           "akzent_form": "balken"}, "ton": "", "hooks": 0, "fakten": 0, "bilder": 6, "avatar": False},
+        U_TXT: {"folien": {}, "ton": "sachlich, duzt, kurze Sätze", "hooks": 4, "fakten": 18, "bilder": 9,
+                "avatar": False},
+        U_BILD: {"folien": {}, "ton": "", "hooks": 0, "fakten": 0, "bilder": 0, "avatar": True}})}
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert ("Folien: heller Grund · Titel oben links · Logo unten rechts · Balken · 6 Bilder"
+            in _zeile_von(a, "Leitfaden Muster.pdf"))
+    assert "Ton: sachlich, duzt, kurze Sätze · 4 Hooks · 18 Fakten · 9 Bilder" in _zeile_von(a, "Notizen Probe.txt")
+    assert "Avatar-Bild" in _zeile_von(a, "Figur Probe.png")
+    # die Kurzfassung steht unter den Kaestchen
+    li = _zeile_von(a, "Leitfaden Muster.pdf")
+    assert li.index('name="z_stimme"') < li.index("Folien: heller Grund")
+    # alle Merkmale in Worten; Einzahl
+    d["stil"]["kurz"]["teile"] = {U_PDF: {"folien": {"grund_art": "dunkel", "titel_lage": "mitte",
+                                                     "logo_ecke": "keins", "dichte": "luftig", "akzent_form": "keine"},
+                                          "hooks": 1, "fakten": 1, "bilder": 1}}
+    li = _zeile_von(_abschnitt(c.get(SEITE, headers=H).text), "Leitfaden Muster.pdf")
+    assert ("Folien: dunkler Grund · Titel in der Mitte · ohne Logo · luftig · ohne Akzent · 1 Hook · 1 Fakt · 1 Bild"
+            in li)
+
+
+@pytest.mark.parametrize("teil", [
+    {"folien": "hell", "ton": ["laut"], "hooks": "4", "fakten": True, "bilder": -2, "avatar": "ja"},
+    {"folien": {"grund_art": ["hell"], "titel_lage": "irgendwo", "erfunden": "hell", 7: "dicht"}, "ton": 12},
+    {"folien": None, "ton": None, "hooks": None, "fakten": 2.5, "bilder": None, "avatar": 1},
+    "kein Objekt", [], None,
+])
+def test_kurzfassung_traut_den_typen_nicht(c, d, teil):
+    """Die API prueft je Teil nur, dass folien ein Objekt ist: alles andere kann jeden Typ haben. Falsches faellt
+    still weg, die Seite bleibt (200)."""
+    d["unterlagen"] = _mit_kaestchen()
+    d["stil"] = {"aktiv": True, "veraltet": [], "kurz": _kurz({U_PDF: teil})}
+    r = c.get(SEITE, headers=H)
+    assert r.status_code == 200
+    li = _zeile_von(_abschnitt(r.text), "Leitfaden Muster.pdf")
+    assert 'class="meta kurz"' not in li
+    for verboten in ("Folien:", "Ton:", "Avatar-Bild", "laut", "irgendwo", "erfunden"):
+        assert verboten not in li, verboten
+
+
+def test_kurzfassung_langer_ton_gekuerzt_und_escaped(c, d):
+    d["unterlagen"] = _mit_kaestchen()
+    d["stil"] = {"aktiv": True, "veraltet": [], "kurz": _kurz({U_TXT: {"ton": "<b>laut</b> " + "x" * 1000}})}
+    li = _zeile_von(_abschnitt(c.get(SEITE, headers=H).text), "Notizen Probe.txt")
+    assert "<b>laut</b>" not in li and "Ton: &lt;b&gt;laut&lt;/b&gt;" in li and "x" * 400 not in li
+
+
+def test_stilprofil_block_veraltet(c, d):
+    d["unterlagen"] = _mit_kaestchen()
+    d["stil"] = {"aktiv": True, "veraltet": ["Leitfaden Muster.pdf", "<i>Figur</i>.png"],
+                 "kurz": _kurz({U_TXT: {"ton": "sachlich"}})}
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    block = a.split('class="stilprofil"', 1)[1]
+    assert "<h3>Stilprofil</h3>" in a and "Stilprofil erstellt am 10.12.2026" in block
+    assert "Veraltet: Leitfaden Muster.pdf, &lt;i&gt;Figur&lt;/i&gt;.png – neu erstellen" in block
+    assert "<i>Figur</i>" not in a
+    assert f'action="{WEG}/stil_neu"' in block and ">Stilprofil neu erstellen</button>" in block
+    # der Block steht unter der Liste und vor dem Hochladen
+    assert a.index('class="unterlagen-liste"') < a.index('class="stilprofil"') < a.index(f'action="{WEG}/hochladen"')
+    # nichts veraltet: kein Hinweis
+    d["stil"]["veraltet"] = []
+    assert "Veraltet" not in _abschnitt(c.get(SEITE, headers=H).text)
+    # Profil ohne Datum
+    d["stil"]["kurz"]["erstellt_am"] = None
+    block = _abschnitt(c.get(SEITE, headers=H).text).split('class="stilprofil"', 1)[1]
+    assert "Es gibt ein Stilprofil." in block and "erstellt am" not in block
+
+
+def test_ohne_profil_noch_kein_stilprofil_ohne_veraltet(c, d):
+    """Ruling 4: ohne Kurzfassung waere jede angehakte Unterlage "veraltet" - die Seite sagt nur, dass es noch kein
+    Stilprofil gibt."""
+    d["unterlagen"] = _mit_kaestchen()
+    d["stil"] = {"aktiv": True, "kurz": None, "veraltet": ["Leitfaden Muster.pdf", "Figur Probe.png"]}
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    block = a.split('class="stilprofil"', 1)[1]
+    assert "Noch kein Stilprofil." in block and "Veraltet" not in block and "erstellt am" not in block
+    assert f'action="{WEG}/stil_neu"' in block and f'action="{WEG}/stil_aktiv"' in block
+
+
+def test_ohne_unterlagen_kein_stilprofil_block(c, d):
+    d["unterlagen"] = []
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert 'class="stilprofil"' not in a and "stil_neu" not in a
+
+
+def test_stilprofil_nicht_lesbar_kaestchen_bleiben(c, d):
+    d["unterlagen"] = _mit_kaestchen()
+    d["stil_fehler"] = daten.DatenFehler("nicht_erreichbar")
+    r = c.get(SEITE, headers=H)
+    a = _abschnitt(r.text)
+    assert r.status_code == 200 and "Das Stilprofil ist gerade nicht lesbar." in a
+    assert a.count(f'action="{WEG}/zwecke"') == 3
+    assert f'action="{WEG}/stil_neu"' not in a and f'action="{WEG}/stil_aktiv"' not in a
+
+
+def test_schalter_aus_gezeigt(c, d):
+    d["unterlagen"] = _mit_kaestchen()
+    d["stil"] = {"aktiv": False, "kurz": None, "veraltet": []}
+    block = _abschnitt(c.get(SEITE, headers=H).text).split('class="stilprofil"', 1)[1]
+    assert f'action="{WEG}/stil_aktiv"' in block
+    assert '<input type="checkbox" name="aktiv" value="an">' in block
+    assert "Unterlagen als Stilvorlage für Videos" in block
+    d["stil"]["aktiv"] = True
+    block = _abschnitt(c.get(SEITE, headers=H).text).split('class="stilprofil"', 1)[1]
+    assert '<input type="checkbox" name="aktiv" value="an" checked>' in block
+    # Speichern: angehakt an, sonst aus
+    r = _post(c, f"{WEG}/stil_aktiv", {"aktiv": "an"})
+    assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?unterlagen=stil_aktiv#unterlagen"
+    _post(c, f"{WEG}/stil_aktiv", {})
+    _post(c, f"{WEG}/stil_aktiv", {"aktiv": "ja"})
+    assert d["aktiv"] == [("alpha", True, marke.VON), ("alpha", False, marke.VON), ("alpha", False, marke.VON)]
+    assert "Der Schalter ist gespeichert." in _abschnitt(c.get(f"{SEITE}?unterlagen=stil_aktiv", headers=H).text)
+    # ohne CSRF oder fuer eine andere Marke: nichts geschrieben
+    assert _post(c, f"{WEG}/stil_aktiv", {"aktiv": "an"}, csrf=False).status_code == 403
+    assert _post(c, f"{WEG}/stil_aktiv", {"aktiv": "an"}, firma="beta").status_code == 422
+    assert len(d["aktiv"]) == 3
+    d["aktiv_fehler"] = daten.DatenFehler("nicht_erreichbar")
+    assert _post(c, f"{WEG}/stil_aktiv", {"aktiv": "an"}).status_code >= 500
+
+
+def test_stil_neu_422_zeigt_satz(c, d):
+    from spaces.marketing.api import marke as api_marke
+    r = _post(c, f"{WEG}/stil_neu", {})
+    assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?unterlagen=stil_neu#unterlagen"
+    assert d["neu"] == [("alpha", marke.VON)]
+    assert "Der Assistent erstellt das Stilprofil jetzt." in _abschnitt(
+        c.get(f"{SEITE}?unterlagen=stil_neu", headers=H).text)
+    d["neu_fehler"] = daten.DatenFehler("abgelehnt", api_marke.STIL_KEINE)
+    r = _post(c, f"{WEG}/stil_neu", {})
+    assert r.status_code == 422 and api_marke.STIL_KEINE in r.text and "Zurück zu den Unterlagen" in r.text
+    c.cookies.set(sprache.COOKIE, "en")
+    r = _post(c, f"{WEG}/stil_neu", {})
+    assert r.status_code == 422 and api_marke.STIL_KEINE not in r.text
+    assert marke_unterlagen.TEXTE["en"]["g_stil_keine"] in r.text
+    # in der Einrichtung, ohne CSRF
+    c.cookies.set(sprache.COOKIE, "de")
+    d["neu_fehler"] = None
+    r = _post(c, f"{WEG}/stil_neu", {"einrichtung": "gamma"}, firma=None)
+    assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?einrichtung=gamma&unterlagen=stil_neu#unterlagen"
+    assert d["neu"][-1] == ("gamma", marke.VON)
+    n = len(d["neu"])
+    assert _post(c, f"{WEG}/stil_neu", {}, csrf=False).status_code == 403 and len(d["neu"]) == n
+
+
+def test_englische_texte_vollstaendig(c, d):
+    texte = marke_unterlagen.TEXTE
+    assert set(texte["de"]) == set(texte["en"])
+    assert all(isinstance(v, str) and v for s in ("de", "en") for v in texte[s].values())
+    d["unterlagen"] = _mit_kaestchen()
+    d["unterlagen"][1]["frage"] = "Wofür ist das?"
+    d["stil"] = {"aktiv": True, "veraltet": ["Figur Probe.png"], "kurz": _kurz({
+        U_PDF: {"folien": {"grund_art": "hell", "titel_lage": "oben_mitte", "logo_ecke": "oben_rechts",
+                           "dichte": "dicht", "akzent_form": "flaeche"}, "ton": "ruhig", "hooks": 2, "fakten": 3,
+                "bilder": 4},
+        U_BILD: {"avatar": True}})}
+    c.cookies.set(sprache.COOKIE, "en")
+    seiten = [_abschnitt(c.get(f"{SEITE}?unterlagen={code}", headers=H).text)
+              for code in ("kaestchen", "stil_neu", "stil_aktiv")]
+    a = seiten[0]
+    assert "Slide set" in a and "Design &amp; look" in a and "suggested by the assistant" in a
+    assert "The assistant asks: Wofür ist das?" in a and "Tick what is right and save." in a
+    assert ("Slides: light background · title top centre · logo top right · dense · area · Tone: ruhig · 2 hooks · "
+            "3 facts · 4 images") in a
+    assert "Avatar image" in a and "Style profile created on 10 Dec 2026" in a
+    assert "Out of date: Figur Probe.png – create it again" in a
+    assert "Use documents as a style template for videos" in a and "Create the style profile again" in a
+    deutsch = [stueck for k, v in texte["de"].items() if v != texte["en"][k] for stueck in _statisch(v)]
+    # die kurzen Worte (Kaestchen, Merkmale) als ganze Worte: "Ton" steckt in "Tone"
+    worte = [wort for k, wort in texte["de"].items() if k.startswith(("z_", "mm_")) and wort != texte["en"][k]]
+    for teil in seiten:
+        for stueck in deutsch:
+            assert stueck not in teil, stueck
+        for wort in worte:
+            assert re.search(rf"(?<!\w){re.escape(wort)}(?!\w)", teil) is None, wort
+    d["stil"] = {"aktiv": False, "veraltet": [], "kurz": None}
+    assert "No style profile yet." in _abschnitt(c.get(SEITE, headers=H).text)
+    d["stil_fehler"] = daten.DatenFehler("nicht_erreichbar")
+    assert "The style profile cannot be read right now." in _abschnitt(c.get(SEITE, headers=H).text)
+
+
+def test_worte_wie_stilprofil():
+    """Die Kaestchen und die Merkmal-Worte der Seite decken genau die Werte von claw/stilprofil.py (die Seite
+    importiert es nicht: es zieht die Bild-Werkzeuge nach)."""
+    from spaces.marketing.claw import stilprofil
+    assert marke_unterlagen.ZWECKE == stilprofil.ZWECKE
+    from pathlib import Path
+    sql = Path(unterlagen_ablage.__file__).parents[1] / "db" / "113_unterlagen_stil.sql"
+    assert f"RAISE EXCEPTION '{marke_unterlagen.AVATAR_NUR_BILD}'" in sql.read_text(encoding="utf-8")
+    for s in ("de", "en"):
+        texte = marke_unterlagen.TEXTE[s]
+        assert {k for k in texte if k.startswith("mm_")} == {
+            f"mm_{m}_{w}" for m, werte in stilprofil.MERKMALE.items() for w in werte}
+        assert {k for k in texte if k.startswith("z_")} == {f"z_{z}" for z in stilprofil.ZWECKE}
+    assert tuple(marke_unterlagen.MERKMAL_REIHE) == tuple(stilprofil.MERKMALE)
+    worte = {k: v for k, v in marke_unterlagen.TEXTE["de"].items() if k.startswith("mm_")}
+    assert worte == {"mm_grund_art_hell": "heller Grund", "mm_grund_art_dunkel": "dunkler Grund",
+                     "mm_titel_lage_oben_links": "Titel oben links", "mm_titel_lage_oben_mitte": "Titel oben mittig",
+                     "mm_titel_lage_mitte": "Titel in der Mitte", "mm_logo_ecke_oben_rechts": "Logo oben rechts",
+                     "mm_logo_ecke_unten_rechts": "Logo unten rechts", "mm_logo_ecke_unten_links": "Logo unten links",
+                     "mm_logo_ecke_keins": "ohne Logo", "mm_dichte_luftig": "luftig", "mm_dichte_dicht": "dicht",
+                     "mm_akzent_form_balken": "Balken", "mm_akzent_form_linie": "Linie",
+                     "mm_akzent_form_flaeche": "Fläche", "mm_akzent_form_keine": "ohne Akzent"}
+
+
+def test_stil_wege_sind_eingehaengt():
+    wege = {(r.path, m) for r in oberflaeche.router.routes for m in getattr(r, "methods", set()) or ()}
+    for weg in ("zwecke", "stil_aktiv", "stil_neu"):
+        assert (f"{WEG}/{weg}", "POST") in wege and (f"{WEG}/{weg}", "GET") not in wege
+    assert {"kaestchen", "stil_neu", "stil_aktiv"} <= set(marke_unterlagen.MELDUNGEN)
+
+
+def test_stil_kein_name_in_der_adresse(c, d):
+    d["unterlagen"] = _mit_kaestchen()
+    for r in (_post(c, f"{WEG}/zwecke", {"id": U_PDF, "z_ton": "an"}), _post(c, f"{WEG}/stil_aktiv", {"aktiv": "an"}),
+              _post(c, f"{WEG}/stil_neu", {})):
+        ort = r.headers["location"]
+        assert r.status_code == 303 and ort.split("=", 1)[1].split("#")[0] in marke_unterlagen.MELDUNGEN
+        assert "alpha" not in ort and U_PDF not in ort and "Leitfaden" not in ort
+
+
+def test_stil_daten_reichen_durch_und_pruefen_die_form(monkeypatch):
+    from fastapi import HTTPException
+
+    from spaces.marketing.api import marke as api_marke
+    gesehen = []
+    stil = {"kurz": {"erstellt_am": "2026-12-10T08:00:00+00:00", "teile": {U_PDF: {"ton": "ruhig"}, U_TXT: "x"},
+                     "hinweise": []}, "aktiv": False, "veraltet": ["a.pdf", 3, ""]}
+    antwort = {"eingerichtet": True, "unterlagen": [], "grenzen": dict(GRENZEN), "stil": stil}
+    monkeypatch.setattr(api_marke, "marke_unterlagen",
+                        lambda mandant=None, x_pult_key=None: gesehen.append(mandant) or antwort)
+    assert ECHT_STIL["stil"]("alpha") == {"kurz": {"erstellt_am": "2026-12-10T08:00:00+00:00",
+                                                   "teile": {U_PDF: {"ton": "ruhig"}}},
+                                          "aktiv": False, "veraltet": ["a.pdf"]}
+    assert gesehen == ["alpha"]
+    antwort["stil"] = {"kurz": None, "aktiv": True, "veraltet": "x"}
+    assert ECHT_STIL["stil"]("alpha") == {"kurz": None, "aktiv": True, "veraltet": []}
+    for kaputt in ({}, {"kurz": None}, {"kurz": None, "aktiv": "ja"}, {"kurz": [], "aktiv": True}, "x"):
+        antwort["stil"] = kaputt
+        with pytest.raises(daten.DatenFehler):
+            ECHT_STIL["stil"]("alpha")
+    del antwort["stil"]
+    with pytest.raises(daten.DatenFehler):
+        ECHT_STIL["stil"]("alpha")
+
+    monkeypatch.setattr(api_marke, "marke_unterlage_zwecke",
+                        lambda payload, x_pult_key=None: gesehen.append(payload) or {"ok": True})
+    assert ECHT_STIL["unterlage_zwecke"]("alpha", U_PDF, ["ton"], marke.VON) is None
+    assert gesehen[-1] == {"mandant": "alpha", "id": U_PDF, "zwecke": ["ton"], "von": marke.VON}
+    monkeypatch.setattr(api_marke, "marke_stil_aktiv",
+                        lambda payload, x_pult_key=None: gesehen.append(payload) or {"ok": True})
+    assert ECHT_STIL["stil_aktiv"]("alpha", False, marke.VON) is None
+    assert gesehen[-1] == {"mandant": "alpha", "aktiv": False, "von": marke.VON}
+    monkeypatch.setattr(api_marke, "marke_stil_neu",
+                        lambda payload, x_pult_key=None: gesehen.append(payload) or {"auftrag": "a-7"})
+    assert ECHT_STIL["stil_neu"]("alpha", marke.VON) == "a-7"
+    assert gesehen[-1] == {"mandant": "alpha", "von": marke.VON}
+    for name, aufruf in (("marke_unterlage_zwecke", lambda: ECHT_STIL["unterlage_zwecke"]("alpha", U_PDF, [], "v")),
+                         ("marke_stil_aktiv", lambda: ECHT_STIL["stil_aktiv"]("alpha", True, "v")),
+                         ("marke_stil_neu", lambda: ECHT_STIL["stil_neu"]("alpha", "v"))):
+        monkeypatch.setattr(api_marke, name, lambda payload, x_pult_key=None: {})
+        with pytest.raises(daten.DatenFehler) as f:
+            aufruf()
+        assert f.value.art == "nicht_erreichbar"
+
+        def _abgelehnt(payload, x_pult_key=None):
+            raise HTTPException(422, api_marke.STIL_KEINE)
+        monkeypatch.setattr(api_marke, name, _abgelehnt)
+        with pytest.raises(daten.DatenFehler) as f:
+            aufruf()
+        assert f.value.art == "abgelehnt" and f.value.grund == api_marke.STIL_KEINE
