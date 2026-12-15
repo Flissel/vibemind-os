@@ -98,8 +98,14 @@ gemeint ist, sagt die Anfrage selbst, im Kopf `X-VibeMind-Organisation` (im Modu
 Was der Dienst tun muss (Welle 1): Er liest den Kopf mit `organisation_aus(request.headers.get(KOPF_ORGANISATION))`
 und reicht das Ergebnis als `organisation=` an `entscheiden` (oder `fragen`) weiter. `organisation_aus` gibt `None`
 zurück, wenn der Kopf fehlt, und `""`, wenn er ungültig ist. Beides reicht der Dienst unverändert weiter. Seit Welle
-1a tun das Abrechnung, Portfolio und der Coding-Dienst; jeder andere Dienst verhält sich ohne den Parameter wie
-bisher. Ohne `VIBEMIND_ZUGANG_UEBER` nimmt keiner eine andere Marke an.
+1a tun das Abrechnung, Portfolio und der Coding-Dienst, seit Welle 1b auch die Marketing-Oberfläche; jeder andere
+Dienst verhält sich ohne den Parameter wie bisher. Ohne `VIBEMIND_ZUGANG_UEBER` nimmt keiner eine andere Marke an.
+
+Die Marketing-Oberfläche hat keine eigene Vorlage der Umgebung. Soll sie eine andere Marke annehmen, braucht ihre
+Umgebung zusätzlich `VIBEMIND_ZUGANG_UEBER=<übergeordnete Organisation>`. Trägt eine Anfrage den Kopf oder steht
+der Dienst auf `scharf`, gilt die Marke aus dem Einlass fest: Das Cookie `mk_firma` zählt dann nicht, der Umschalter
+der Firmen fehlt, und `POST /oberflaeche/firma` antwortet mit 404. Ist `VIBEMIND_ZUGANG_ORGANISATION` leer, gilt
+dort `vibemind` als eingestellte Organisation. Ohne Kopf auf `aus` und `melden` wählt das Cookie wie bisher.
 
 Auf `melden` gilt weiter der bisherige Weg: Kommt eine Anfrage nur über ihn hinein (`ueber=alt`), hat der Einlass keine
 Marke geprüft. Ein Dienst, der Marken annimmt, darf auf diesem Weg nur die eingestellte Organisation bedienen.

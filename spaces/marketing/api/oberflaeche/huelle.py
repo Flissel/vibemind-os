@@ -204,22 +204,46 @@ def _einlass() -> _einlass_modul.Einlass:
         return _einlass_stueck
 
 
-def _zugang_rechnen(request: Request) -> int | None:
-    """None = durch; sonst 401, 403 oder 503. Ohne MARKETING_UI_KEY ist die Oberflaeche auf jeder Stufe zu
-    (CSRF-Marke und signierte Adressen haengen an ihm), und es geht nichts ins Netz. Der feste Schluessel
-    selbst geht nie an den Zugangsdienst."""
+def _eingestellt(stueck: _einlass_modul.Einlass) -> str:
+    """Die eingestellte Organisation (VIBEMIND_ZUGANG_ORGANISATION); leer gilt die Vorgabe."""
+    return stueck.einstellungen.organisation or VORGABE_FIRMA
+
+
+def _zugang_rechnen(request: Request) -> tuple[int | None, str | None]:
+    """(Status, Organisation). Status None = durch; sonst 401, 403 oder 503. Ohne MARKETING_UI_KEY ist die
+    Oberflaeche auf jeder Stufe zu (CSRF-Marke und signierte Adressen haengen an ihm), und es geht nichts ins
+    Netz. Der feste Schluessel selbst geht nie an den Zugangsdienst.
+
+    Organisation (Welle 1b): die Marke, die der Einlass festlegt, wenn die Anfrage den Kopf KOPF_ORGANISATION
+    traegt oder die Stufe scharf ist (einlass.organisation_der_anfrage); dann gilt sie fest und das Cookie nicht.
+    Sonst None: die Firma kommt wie bisher aus dem Cookie. Legt der Einlass keine Marke fest, obwohl er eine
+    festlegen muss (fremde Marke ohne Erlaubnis, ungueltiger Kopf), ist die Antwort 403, nie still die eingestellte.
+    Auf aus fragt der Einlass nie: dort gilt mit Kopf nur die eingestellte Organisation."""
     stueck = _einlass()
-    if stueck.einstellungen.stufe == "aus":
-        return schluessel_pruefen(request)
-    alt = _schluessel_vergleichen(request)
-    if alt == 503:
-        return alt
-    if alt is None:
+    stufe = stueck.einstellungen.stufe
+    kopf = request.headers.get(_einlass_modul.KOPF_ORGANISATION)
+    if stufe == "aus":
+        status = schluessel_pruefen(request)
+        if status is not None or kopf is None:
+            return status, None
         urteil = stueck.entscheiden(None, EINLASS_BEREICH, alt_erlaubt=True, wert_ist_alt=True)
     else:
-        urteil = stueck.entscheiden(_einlass_modul.bearer_aus(request.headers.get("authorization")),
-                                    EINLASS_BEREICH, alt_erlaubt=False)
-    return None if urteil.durch else urteil.status
+        marke = _einlass_modul.organisation_aus(kopf)
+        alt = _schluessel_vergleichen(request)
+        if alt == 503:
+            return alt, None
+        if alt is None:
+            urteil = stueck.entscheiden(None, EINLASS_BEREICH, alt_erlaubt=True, wert_ist_alt=True,
+                                        organisation=marke)
+        else:
+            urteil = stueck.entscheiden(_einlass_modul.bearer_aus(request.headers.get("authorization")),
+                                        EINLASS_BEREICH, alt_erlaubt=False, organisation=marke)
+        if not urteil.durch:
+            return urteil.status, None
+        if kopf is None and stufe != "scharf":
+            return None, None
+    organisation = _einlass_modul.organisation_der_anfrage(urteil, kopf, _eingestellt(stueck))
+    return (None, organisation) if organisation is not None else (403, None)
 
 
 _ohne_vorab: frozenset = frozenset()
@@ -239,14 +263,21 @@ async def zugang_vorab(request: Request) -> None:
     if request.scope.get("endpoint") in _ohne_vorab:
         return
     if _einlass().einstellungen.stufe != "aus":
-        request.state.zugang = (await run_in_threadpool(_zugang_rechnen, request),)
+        request.state.zugang = await run_in_threadpool(_zugang_rechnen, request)
+
+
+def _zugang(request: Request) -> tuple[int | None, str | None]:
+    """(Status, Organisation) wie _zugang_rechnen, je Anfrage einmal gerechnet und an request.state.zugang
+    gemerkt. Fehlt das vorab gerechnete Ergebnis (Stufe aus), wird hier gerechnet: nie offen."""
+    gemerkt = getattr(request.state, "zugang", None)
+    if gemerkt is None:
+        gemerkt = request.state.zugang = _zugang_rechnen(request)
+    return gemerkt
 
 
 def zugang_pruefen(request: Request) -> int | None:
-    """None, wenn die Anfrage durch darf; sonst der Status. Fehlt das vorab gerechnete Ergebnis, wird hier
-    gerechnet: nie offen."""
-    gemerkt = getattr(request.state, "zugang", None)
-    return gemerkt[0] if gemerkt is not None else _zugang_rechnen(request)
+    """None, wenn die Anfrage durch darf; sonst der Status."""
+    return _zugang(request)[0]
 
 
 def csrf_marke() -> str:
@@ -287,6 +318,48 @@ def firma_waehlen(cookie: str | None, firmen: list[dict]) -> str | None:
     if VORGABE_FIRMA in ids:
         return VORGABE_FIRMA
     return ids[0] if ids else None
+
+
+@dataclass(frozen=True)
+class FirmaWahl:
+    """Die Firma einer Anfrage. fest: die Marke kommt aus dem Einlass (Kopf oder Stufe scharf), kein Cookie und kein
+    Umschalter. zeile: ihre Zeile aus marketing.mandanten, falls es sie gibt (auch ruhend oder in Einrichtung)."""
+    firma: str | None
+    fest: bool
+    zeile: dict | None
+
+
+def _nutzbar(wahl: FirmaWahl) -> str | None:
+    """Die Firma, mit der eine Seite arbeitet. Eine feste Marke ohne aktive Zeile hat noch keine (Aufgabe 3 zeigt
+    dafuer eine eigene Seite; bis dahin die bisherige Seite keine_firma)."""
+    if wahl.fest and not (wahl.zeile and wahl.zeile.get("aktiv")):
+        return None
+    return wahl.firma
+
+
+async def _firma_wahl(request: Request) -> tuple[FirmaWahl, list[dict]] | Response:
+    """Die Firma der Anfrage und die Firmen fuer den Umschalter (bei fest nur die eine Zeile, also kein Umschalter).
+    Erst nach zugang_fehler aufrufen; lehnt der Zugang ab, kommt dessen Fehlerseite zurueck."""
+    fehler = zugang_fehler(request)
+    if fehler is not None:
+        return fehler
+    organisation = _zugang(request)[1]
+    try:
+        if organisation is not None:
+            zeile = await run_in_threadpool(daten.firma_zeile, organisation)
+            return FirmaWahl(organisation, True, zeile), [zeile] if zeile is not None else []
+        firmen = await run_in_threadpool(daten.firmen)
+    except daten.DatenFehler as f:
+        return daten_fehlerseite(sprache_von(request), f)
+    firma = firma_waehlen(request.cookies.get(COOKIE_FIRMA), firmen)
+    return FirmaWahl(firma, False, next((f for f in firmen if f["id"] == firma), None)), firmen
+
+
+async def firma_der_anfrage(request: Request) -> FirmaWahl | Response:
+    """Die Firma der Anfrage: fest aus dem Einlass, sonst wie bisher aus dem Cookie gegen die aktiven Firmen.
+    Bei Ablehnung die Fehlerseite (403 vom Einlass, 503 wenn die Daten fehlen)."""
+    wahl = await _firma_wahl(request)
+    return wahl if isinstance(wahl, Response) else wahl[0]
 
 
 # --- Anzeige-Helfer ----------------------------------------------------------------------------
@@ -333,6 +406,8 @@ class Kontext:
     sprache: str
     firmen: list[dict] = field(default_factory=list)
     firma: str | None = None
+    # Welle 1b: die Marke kommt aus dem Einlass (Kopf oder Stufe scharf); dann kein Umschalter, firmen nur die eine
+    fest: bool = False
     # Stufe B: eine Seite mit Vorschau-Rahmen erlaubt frame-src 'self' (nur fuer sie); hinweis ersetzt "nur Ansicht"
     rahmen: bool = False
     hinweis: str | None = None
@@ -409,7 +484,7 @@ def _sprach_umschalter(sprache: str, zurueck: str) -> str:
 
 def _firmen_umschalter(k: Kontext) -> str:
     liste = aktive(k.firmen)
-    if len(liste) < 2:
+    if k.fest or len(liste) < 2:
         return ""
     knoepfe = "".join(
         f'<button type="submit" name="firma" value="{e(f["id"])}" '
@@ -519,13 +594,12 @@ def seiten_route(aktiv: str, bauen: Bauer):
     """Eine lesende Seite: Schluessel, Sprache, Firmenliste, dann der Inhalt des Moduls im Rahmen.
     `bauen` liefert (Titel, HTML-Rumpf) und darf DatenFehler werfen."""
     async def endpunkt(request: Request) -> Response:
-        fehler = zugang_fehler(request)
-        if fehler is not None:
-            return fehler
-        k = Kontext(request=request, sprache=sprache_von(request))
+        wahl = await _firma_wahl(request)
+        if isinstance(wahl, Response):
+            return wahl
+        k = Kontext(request=request, sprache=sprache_von(request), firmen=wahl[1], firma=_nutzbar(wahl[0]),
+                    fest=wahl[0].fest)
         try:
-            k.firmen = await run_in_threadpool(daten.firmen)
-            k.firma = firma_waehlen(request.cookies.get(COOKIE_FIRMA), k.firmen)
             if k.firma is None:
                 return seite(k, aktiv, t(k.sprache, "space"), f'<p class="leer">{e(t(k.sprache, "keine_firma"))}</p>')
             titel, rumpf = await bauen(k)
@@ -555,15 +629,15 @@ async def _formular(request: Request, grenze: int = FORM_MAX) -> tuple[Response 
 
 async def formular_mit_firma(request: Request, grenze: int = FORM_MAX
                              ) -> tuple[Response | None, str, dict, str | None]:
-    """Wie _formular, dazu die gewaehlte Firma (Cookie gegen die aktiven Firmen). Ohne Firma: Fehlerseite."""
+    """Wie _formular, dazu die Firma der Anfrage (firma_der_anfrage: fest aus dem Einlass, sonst das Cookie gegen
+    die aktiven Firmen). Ohne Firma: Fehlerseite."""
     fehler, s, form = await _formular(request, grenze)
     if fehler is not None:
         return fehler, s, form, None
-    try:
-        firmen = await run_in_threadpool(daten.firmen)
-    except daten.DatenFehler as f:
-        return daten_fehlerseite(s, f), s, form, None
-    firma = firma_waehlen(request.cookies.get(COOKIE_FIRMA), firmen)
+    wahl = await firma_der_anfrage(request)
+    if isinstance(wahl, Response):
+        return wahl, s, form, None
+    firma = _nutzbar(wahl)
     if firma is None:
         return fehlerseite(s, 422, t(s, "f_eingabe_titel"), t(s, "keine_firma")), s, form, None
     return None, s, form, firma
@@ -594,6 +668,9 @@ async def firma_setzen(request: Request) -> Response:
     fehler, s, form = await _formular(request)
     if fehler is not None:
         return fehler
+    if _zugang(request)[1] is not None:
+        # Welle 1b: die Marke legt der Einlass fest; ein Cookie wuerde nichts aendern, darum gibt es den Weg hier nicht
+        return fehlerseite(s, 404, t(s, "f_unbekannt_titel"), t(s, "f_unbekannt_text"))
     wahl = str(form.get("firma") or "")
     try:
         firmen = await run_in_threadpool(daten.firmen)

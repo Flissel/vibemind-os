@@ -60,6 +60,13 @@ def firmen() -> list[dict]:
             if isinstance(f.get("id"), str)]
 
 
+def firma_zeile(mid: str) -> dict | None:
+    """Die Zeile einer Marke aus marketing.mandanten, gleich ob aktiv, in Einrichtung oder ruhend; None, wenn es
+    sie nicht gibt (Welle 1b: die Marke aus dem Einlass). Liest dieselbe Liste wie firmen: ohne ?einrichtung nennt
+    mandanten_liste jede Zeile, mit ?einrichtung=1 nur die laufenden Einrichtungen."""
+    return next((f for f in firmen() if f["id"] == mid), None)
+
+
 def newsletter(mandant: str) -> list[dict]:
     from spaces.marketing.api import pult
     return _liste(_rufen(pult.inhalte, mandant=mandant, art="newsletter", status=None), "inhalte")
