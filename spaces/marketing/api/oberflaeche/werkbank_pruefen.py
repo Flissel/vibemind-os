@@ -128,7 +128,7 @@ TEXTE = {
         "m_aussprache": "Aussprache gemerkt.", "m_aussprache_weg": "Aussprache entfernt.",
         # Stimmwahl (Brief 9)
         "stimme": "Stimme", "stimme_wie_firma": "wie Firma", "stimme_wie_video": "wie das Video",
-        "stimme_uebernehmen": "Übernehmen",
+        "stimme_uebernehmen": "Übernehmen", "stimme_nicht_eingetragen": "nicht eingetragen",
         "stimme_satz": "Die neue Stimme gilt beim nächsten Sprechen, z. B. mit \u201aNur Ton neu\u2018.",
         "stimme_fehlt": "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet.",
         "stimmen_gemischt": "In diesem Video sprechen {n} Stimmen.",
@@ -216,7 +216,7 @@ TEXTE = {
         "aus_satz": "Applies to all videos of this company. Then press \u201cVoice only, again\u201d.",
         "m_aussprache": "Pronunciation saved.", "m_aussprache_weg": "Pronunciation removed.",
         "stimme": "Voice", "stimme_wie_firma": "like the company", "stimme_wie_video": "like the video",
-        "stimme_uebernehmen": "Apply",
+        "stimme_uebernehmen": "Apply", "stimme_nicht_eingetragen": "not set up",
         "stimme_satz": "The new voice applies the next time the scene is voiced, e.g. with \u201cVoice only, "
                        "again\u201d.",
         "stimme_fehlt": "The voice \u201c{name}\u201d is not set up on the speech computer. The scene waits.",
@@ -581,23 +581,49 @@ def _aussprache_html(k: Kontext, s: dict, eintraege: dict[str, str]) -> str:
 
 
 # --- Stimmwahl (Brief 9, Migration 116) ---------------------------------------------------------------------
-# Auswahl "Stimme" im Kopf (ganzes Video) und an jeder Szene, nur mit mindestens zwei gemeldeten Namen, solange das
-# Video offen ist und der Auftrag in TON_STAENDE steht (wie die SQL-Funktionen). Leer = NULL (wie Firma bzw. wie das
-# Video). Eine Aenderung spricht nichts.
+# Auswahl "Stimme" im Kopf (ganzes Video) und an jeder Szene, mit mindestens zwei gemeldeten Namen oder, wenn am Werk
+# oder an einer Szene eine Wahl gesetzt ist, auch mit weniger (Nacharbeit N1: sonst liesse sich eine ausgetragene
+# Stimme nicht mehr zuruecksetzen), solange das Video offen ist und der Auftrag in TON_STAENDE steht (wie die
+# SQL-Funktionen). Leer = NULL (wie Firma bzw. wie das Video). Ein gesetzter, nicht gemeldeter Name steht als
+# "nicht eingetragen" in der Auswahl. Eine Aenderung spricht nichts.
 
 STIMME_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")          # wie Migration 116
 
 
-def stimmen_auswahl(d: dict) -> list[str] | None:
-    """Die Namen fuer die Auswahl (aus pult_werk, Feld stimmwahl), wenn die Seite sie zeigt; sonst None: alte API
-    ohne Feld, Datenbank ohne 116 (da false), hoechstens ein Name, Video gesendet oder beendet, anderer Auftragsstand."""
+def stimmwahl_offen(d: dict) -> bool:
+    """Darf die Wahl ueberhaupt geaendert werden: API mit Feld stimmwahl, Datenbank mit 116 (da), Video nicht
+    gesendet oder beendet, Auftragsstand in TON_STAENDE. Zuruecksetzen braucht nur das, keine gemeldeten Namen."""
     roh = d.get("stimmwahl") if isinstance(d, dict) else None
-    if not isinstance(roh, dict) or roh.get("da") is not True or not isinstance(roh.get("namen"), list):
-        return None
-    namen = list(dict.fromkeys(n for n in roh["namen"] if isinstance(n, str) and STIMME_NAME.fullmatch(n)))
+    if not isinstance(roh, dict) or roh.get("da") is not True:
+        return False
     werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
     gesendet = d.get("gesendet") is True or werk.get("gesendet") is True
-    if len(namen) < 2 or gesendet or d.get("stand") in BEENDET or d.get("stand") not in TON_STAENDE:
+    return not gesendet and d.get("stand") not in BEENDET and d.get("stand") in TON_STAENDE
+
+
+def _gemeldete_namen(d: dict) -> list[str]:
+    roh = d.get("stimmwahl")
+    liste = roh.get("namen") if isinstance(roh, dict) else None
+    if not isinstance(liste, list):
+        return []
+    return list(dict.fromkeys(n for n in liste if isinstance(n, str) and STIMME_NAME.fullmatch(n)))
+
+
+def _wahl_gesetzt(d: dict) -> bool:
+    """Steht am Werk oder an einer Szene eine Wahl (gemeldet oder nicht)?"""
+    werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
+    return werk_wahl(d) is not None or any(
+        isinstance(s.get("stimme_wahl"), str) and STIMME_NAME.fullmatch(s["stimme_wahl"]) for s in _szenen(werk))
+
+
+def stimmen_auswahl(d: dict) -> list[str] | None:
+    """Die gemeldeten Namen fuer die Auswahl (aus pult_werk, Feld stimmwahl), wenn die Seite sie zeigt; sonst None:
+    alte API ohne Feld, Datenbank ohne 116 (da false), Video gesendet oder beendet, anderer Auftragsstand, oder
+    hoechstens ein Name und nirgends eine Wahl. Mit gesetzter Wahl auch eine kurze oder leere Liste (N1)."""
+    if not isinstance(d, dict) or not stimmwahl_offen(d):
+        return None
+    namen = _gemeldete_namen(d)
+    if len(namen) < 2 and not _wahl_gesetzt(d):
         return None
     return namen
 
@@ -613,11 +639,14 @@ def stimme_marke(werk: dict, wahl) -> str:
     return _marke("stimme", werk.get("auftrag"), wahl)
 
 
-def _stimme_optionen(namen: list[str], gewaehlt, leer: str) -> str:
+def _stimme_optionen(namen: list[str], gewaehlt, leer: str, fremd: str) -> str:
+    """Leer, die gemeldeten Namen und, falls gesetzt, aber nicht gemeldet, die Wahl mit dem Zusatz fremd (N1)."""
     gewaehlt = gewaehlt if isinstance(gewaehlt, str) and STIMME_NAME.fullmatch(gewaehlt) else None
     teile = [f'<option value=""{" selected" if gewaehlt is None else ""}>{e(leer)}</option>']
-    for n in namen + ([gewaehlt] if gewaehlt is not None and gewaehlt not in namen else []):
+    for n in namen:
         teile.append(f'<option value="{e(n)}"{" selected" if n == gewaehlt else ""}>{e(n)}</option>')
+    if gewaehlt is not None and gewaehlt not in namen:
+        teile.append(f'<option value="{e(gewaehlt)}" selected>{e(gewaehlt)} ({e(fremd)})</option>')
     return "".join(teile)
 
 
@@ -626,7 +655,8 @@ def stimme_kopf_html(k: Kontext, aid: str, werk: dict, namen: list[str], wahl: s
     return (f'<form id="wb-stimme" class="stimme-wahl" method="post" action="{SEITE}/{aid}/stimme">'
             f'{werkbank._csrf()}<input type="hidden" name="v" value="{e(stimme_marke(werk, wahl))}">'
             f'<label>{e(k.t(TEXTE, "stimme"))} <select name="name">'
-            f'{_stimme_optionen(namen, wahl, k.t(TEXTE, "stimme_wie_firma"))}</select></label> '
+            f'{_stimme_optionen(namen, wahl, k.t(TEXTE, "stimme_wie_firma"), k.t(TEXTE, "stimme_nicht_eingetragen"))}'
+            f'</select></label> '
             f'<button type="submit" class="leise">{e(k.t(TEXTE, "stimme_uebernehmen"))}</button></form>')
 
 
@@ -636,7 +666,8 @@ def _stimme_szene_html(k: Kontext, s: dict, namen: list[str], werk_gewaehlt: boo
     nr = s["nr"]
     leer = k.t(TEXTE, "stimme_wie_video" if werk_gewaehlt else "stimme_wie_firma")
     return (f'<div class="stimme-szene"><label>{e(k.t(TEXTE, "stimme"))} '
-            f'<select name="name" form="wb-stimme-{nr}">{_stimme_optionen(namen, s.get("stimme_wahl"), leer)}'
+            f'<select name="name" form="wb-stimme-{nr}">'
+            f'{_stimme_optionen(namen, s.get("stimme_wahl"), leer, k.t(TEXTE, "stimme_nicht_eingetragen"))}'
             f'</select></label> <button type="submit" form="wb-stimme-{nr}" class="leise">'
             f'{e(k.t(TEXTE, "stimme_uebernehmen"))}</button><p class="meta">{e(k.t(TEXTE, "stimme_satz"))}</p></div>')
 
@@ -983,7 +1014,7 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
             f'<p class="zurueck"><a href="{SEITE}">{e(_wt(k, "alle"))}</a></p>',
             leiste_html(k, schritte(werk, szenen, m))]
     kopf += _hinweise(k, d, werk, gesendet, k.request.query_params.get("m", "") if meldung else "")
-    namen = stimmen_auswahl(d) if offen else None          # Stimmwahl (Brief 9): nur mit mindestens zwei Namen
+    namen = stimmen_auswahl(d) if offen else None          # Stimmwahl (Brief 9): ab zwei Namen oder mit Wahl (N1)
     wahl = werk_wahl(d)
     if namen is not None:
         kopf.append(stimme_kopf_html(k, aid, werk, namen, wahl))

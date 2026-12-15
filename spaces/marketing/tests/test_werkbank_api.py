@@ -1479,16 +1479,49 @@ def test_stimme_mandant_aus_dem_auftrag_und_schluessel(db, c, stimmen, pfad):
 
 @pytest.mark.parametrize("pfad", ["stimme", "szene/2/stimme"])
 def test_stimme_name_muster_und_liste_ohne_db(db, c, stimmen, pfad):
-    """Falscher Name: 422 ohne Datenbank. Ein Name, den der Sprech-Rechner nicht gemeldet hat: 409 ohne Datenbank
-    (so kann bei einem alten Arbeiter, der nichts meldet, nichts gewaehlt werden, was nie gesprochen wuerde)."""
+    """Falscher Name: 422 ohne Datenbank. Ein Name, den der Sprech-Rechner nicht gemeldet hat: 409 ohne Schreiben
+    (so kann bei einem alten Arbeiter, der nichts meldet, nichts gewaehlt werden, was nie gesprochen wuerde). Seit
+    der Nacharbeit K1 liest die Route vor dem 409 die Auftragszeile (erst der Mandant, dann der Name), sonst nichts."""
     for falsch in ("", "Gross", "-a", "a b", "a" * 33, 5, True, ["alpha"], {"a": 1}, ID_ATTRAPPE):
         r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": falsch}, headers=P)
         assert r.status_code == 422, falsch
-    r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": "alpha"}, headers=P)
-    assert r.status_code == 409 and "nicht eingetragen" in r.json()["detail"]
-    _melden(c, ["beta"])
-    assert c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": "alpha"}, headers=P).status_code == 409
     assert db.sql == []
+    for gemeldet in ([], ["beta"]):
+        _melden(c, gemeldet)
+        db.sql.clear()
+        db.antworten = [[KOPF_OK]]
+        r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": "alpha"}, headers=P)
+        assert r.status_code == 409 and "nicht eingetragen" in r.json()["detail"], gemeldet
+        assert len(db.sql) == 1 and "an = 'marketing'" in db.sql[0] and "art = 'video'" in db.sql[0]
+
+
+@pytest.mark.parametrize("pfad", ["stimme", "szene/2/stimme"])
+def test_stimme_erst_der_mandant_dann_der_name(db, c, stimmen, pfad):
+    """Nacharbeit K1: ein fremder Mandant bekommt auch mit einem nicht gemeldeten Namen die Antwort fuer den fremden
+    Mandanten (404 Unbekannter Auftrag), nicht 409; er erfaehrt so nichts ueber die gemeldeten Namen."""
+    _melden(c, ["beta"])
+    for name in ("alpha", "beta", None):
+        db.sql.clear()
+        db.antworten = [[KOPF_OK]]
+        r = c.post(f"{PW}/{AID}/{pfad}", json={"mandant": "beispielfirma", "von": "seite", "name": name},
+                   headers=P)
+        assert r.status_code == 404 and r.json() == {"detail": "Unbekannter Auftrag"}, name
+        assert len(db.sql) == 1
+
+
+@pytest.mark.parametrize("pfad, szene", [("stimme", False), ("szene/2/stimme", True)])
+def test_stimme_zuruecksetzen_ohne_gemeldete_namen(db, c, stimmen, pfad, szene):
+    """Nacharbeit N1: nach einem Neustart der API (Liste leer, Arbeiter aus) oder wenn die Stimme am PC ausgetragen
+    ist, geht Zuruecksetzen (name null) weiter; nur ein neuer Name braucht die Liste."""
+    funktion = "video_szene_stimme_setzen" if szene else "video_werk_stimme_setzen"
+    ziel = SID if szene else AID
+    for gemeldet in ([], ["standard"]):
+        _melden(c, gemeldet)
+        db.sql.clear()
+        db.antworten = [[KOPF_OK]] + ([[{"id": SID}]] if szene else []) + [GESENDET_NEIN, [{"ok": True}]]
+        r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": None}, headers=P)
+        assert r.status_code == 200 and r.json() == {"ok": True}, gemeldet
+        assert db.sql[-1] == f"SELECT marketing.{funktion}('{ziel}'::uuid, NULL) AS ok"
 
 
 def test_stimme_aendern_spricht_nichts(db, c, stimmen):

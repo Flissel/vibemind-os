@@ -572,8 +572,8 @@ async def szene_aussprache_weg(request: Request) -> Response:
 async def _stimme(request: Request, szene: bool) -> Response:
     """Stimmwahl (Brief 9, Migration 116): fuer das ganze Video oder eine Szene einen gemeldeten Stimmnamen setzen,
     leer = wie Firma (NULL). Schutz wie die anderen kleinen Formulare: CSRF (formular_mit_firma), Marke v gegen den
-    frischen Stand, nur wenn die Seite die Auswahl zeigt und nur Namen aus der Auswahl. Spricht nichts: die neue Stimme
-    gilt beim naechsten Sprechen."""
+    frischen Stand, solange die Wahl offen ist (stimmwahl_offen); ein neuer Name nur aus den gemeldeten Namen,
+    Zuruecksetzen auch ohne sie (Nacharbeit N1). Spricht nichts: die neue Stimme gilt beim naechsten Sprechen."""
     from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
     fehler, s, form, firma, aid = await _anfang(request)
     if fehler is not None:
@@ -593,8 +593,10 @@ async def _stimme(request: Request, szene: bool) -> Response:
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid, nr))
     d = d if isinstance(d, dict) else {}
-    namen = werkbank_pruefen.stimmen_auswahl(d)
-    if namen is None or (name is not None and name not in namen):
+    if not werkbank_pruefen.stimmwahl_offen(d):
+        return _schon(s, seite_url(aid, nr))
+    namen = werkbank_pruefen.stimmen_auswahl(d)          # Zuruecksetzen (leer) braucht keine Namen (N1)
+    if name is not None and (namen is None or name not in namen):
         return _schon(s, seite_url(aid, nr))
     if szene:
         if not werkbank_pruefen.marke_passt(form, d, nr):

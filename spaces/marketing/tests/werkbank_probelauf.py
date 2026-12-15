@@ -195,7 +195,10 @@ class Probe:
             return copy.deepcopy({"werk": werk, "stand": zeile["stand"],
                                   "werkbank": self._zaehler(aid), "gliederung_kennung": self._gl_kennung(aid),
                                   "kennungen": self._kennungen(aid), "gesendet": zeile.get("gesendet") is True,
-                                  "kein_kanal": False})
+                                  "kein_kanal": False,
+                                  # Stimmwahl (Brief 9) nur, wenn ein Test sie setzt: {namen, werk, da}
+                                  **({"stimmwahl": self.werke[aid]["stimmwahl"]}
+                                     if "stimmwahl" in self.werke[aid] else {})})
 
     # Schreiben
     def _ort(self, mandant: str, gesucht: str) -> tuple[str, dict | None] | None:
@@ -360,6 +363,26 @@ class Probe:
             s.update({"fehler": None, "stand": "wird_erzeugt"})
             return True
 
+    def stimme(self, mandant: str, aid: str, name: str | None) -> bool:
+        """Wie video_werk_stimme_setzen: nur die Wahl des Werks, gesprochen wird nichts."""
+        with self.sperre:
+            self._werk(mandant, aid)
+            wahl = self.werke[aid].get("stimmwahl")
+            if not isinstance(wahl, dict) or wahl.get("da") is not True:
+                return False
+            wahl["werk"] = name
+            return True
+
+    def szene_stimme(self, mandant: str, aid: str, nr: int, name: str | None) -> bool:
+        """Wie video_szene_stimme_setzen: nur die Wahl der Szene, ihr Stand bleibt."""
+        with self.sperre:
+            s = self._szene(mandant, aid, nr)
+            wahl = self.werke[aid].get("stimmwahl")
+            if s is None or not isinstance(wahl, dict) or wahl.get("da") is not True:
+                return False
+            s["stimme_wahl"] = name
+            return True
+
     def neu_bauen(self, mandant: str, aid: str) -> bool:
         with self.sperre:
             self._werk(mandant, aid)["video_fehler"] = None
@@ -371,7 +394,7 @@ class Probe:
                 "uebergaben": lambda mandant: {"uebergaben": [], "ohne_firma": 0, "nicht_eingerichtet": 0},
                 "werke": self.werke_liste, "werk": self.werk_lesen, "werk_urteil": self.urteil,
                 "werk_wunsch": self.wunsch, "werk_text_selbst": self.text_selbst, "werk_szene_oeffnen": self.oeffnen,
-                "werk_szene_ton_neu": self.ton_neu,
+                "werk_szene_ton_neu": self.ton_neu, "werk_stimme": self.stimme, "werk_szene_stimme": self.szene_stimme,
                 "werk_neu_schreiben": self.neu_schreiben, "werk_szene_nochmal": self.nochmal,
                 "werk_neu_bauen": self.neu_bauen, "werk_wunsch_entwurf": self.wunsch_entwurf,
                 "werk_verbessern": self.verbessern, "werk_ganz_neu": self.ganz_neu, "werk_an_sales": self.an_sales}

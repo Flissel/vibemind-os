@@ -570,6 +570,68 @@ def test_nur_ton_neu_doppelt_gedrueckt_schickt_einmal(lauf, seite, monkeypatch):
     assert seite.locator(knopf).count() == 0
 
 
+# --- Stimmwahl: Zuruecksetzen auch ohne gemeldete Namen (Brief 9, Nacharbeit N1) ------------------------------------
+# Ausgetragene Stimme oder API neu gestartet und Arbeiter aus: die Liste meldet hoechstens einen Namen, die Wahl steht
+# aber noch. Die Auswahl muss dann da sein, den gesetzten Namen als nicht eingetragen zeigen und Zuruecksetzen erlauben.
+
+def _stimmwahl(lauf, aid: str, namen: list[str], werk: str | None) -> None:
+    lauf["app"].state.probe.werke[aid]["stimmwahl"] = {"namen": namen, "werk": werk, "da": True}
+
+
+def _gewaehlt(page, auswahl: str) -> str:
+    return page.evaluate(f"(() => {{ const s = document.querySelector(\"{auswahl}\");"
+                         f" return s.options[s.selectedIndex].textContent; }})()")
+
+
+@pytest.mark.parametrize("namen", [[], ["standard"]])
+def test_stimme_ausgetragen_im_kopf_zuruecksetzen(lauf, seite, namen):
+    _stimmwahl(lauf, probelauf.FERTIG, namen, "eigene-x")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    auswahl = "#wb-stimme select[name='name']"
+    assert seite.is_visible(auswahl) and _gewaehlt(seite, auswahl) == "eigene-x (nicht eingetragen)"
+    assert _gewaehlt(seite, "select[form='wb-stimme-2']") == "wie das Video"
+    posts = []
+    seite.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    seite.select_option(auswahl, "")
+    with seite.expect_navigation():
+        seite.click("#wb-stimme button[type='submit']")
+    assert len(posts) == 1 and posts[0].endswith(f"/{probelauf.FERTIG}/stimme"), posts
+    assert "Stimme gespeichert." in seite.content()
+    assert lauf["app"].state.probe.werke[probelauf.FERTIG]["stimmwahl"]["werk"] is None
+    assert seite.locator("#wb-stimme").count() == 0                     # keine Wahl mehr, hoechstens ein Name
+
+
+def test_stimme_ausgetragen_an_der_szene_zuruecksetzen(lauf, seite):
+    """Szene 1: ihr Rumpf steht beim Laden im Kasten unter dem Video (Brief 8), die Auswahl ist sichtbar."""
+    _stimmwahl(lauf, probelauf.FERTIG, [], None)
+    _probe_szene(lauf, probelauf.FERTIG, 1)["stimme_wahl"] = "eigene-x"
+    _oeffnen(seite, lauf["url"]["fertig"])
+    auswahl = "select[form='wb-stimme-1']"
+    assert seite.is_visible(auswahl) and _gewaehlt(seite, auswahl) == "eigene-x (nicht eingetragen)"
+    assert _gewaehlt(seite, "#wb-stimme select[name='name']") == "wie Firma"
+    seite.select_option(auswahl, "")
+    with seite.expect_navigation():
+        seite.click("button[form='wb-stimme-1']")
+    assert "Stimme gespeichert." in seite.content()
+    eins = _probe_szene(lauf, probelauf.FERTIG, 1)
+    assert eins.get("stimme_wahl") is None and eins["stand"] == "fertig"        # nichts gesprochen
+    assert seite.locator("select[form='wb-stimme-1']").count() == 0
+
+
+def test_stimme_ausgetragen_nicht_neu_setzen(lauf, seite):
+    """Die gesetzte, nicht gemeldete Stimme laesst sich nicht erneut setzen; ein gemeldeter Name geht."""
+    _stimmwahl(lauf, probelauf.FERTIG, ["standard"], "eigene-x")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    with seite.expect_navigation():
+        seite.click("#wb-stimme button[type='submit']")             # unveraendert: eigene-x (nicht eingetragen)
+    assert "Stimme gespeichert." not in seite.content()
+    assert lauf["app"].state.probe.werke[probelauf.FERTIG]["stimmwahl"]["werk"] == "eigene-x"
+    seite.select_option("#wb-stimme select[name='name']", "standard")
+    with seite.expect_navigation():
+        seite.click("#wb-stimme button[type='submit']")
+    assert "Stimme gespeichert." in seite.content()
+    assert lauf["app"].state.probe.werke[probelauf.FERTIG]["stimmwahl"]["werk"] == "standard"
+
 # --- Kasten der laufenden Szene unter dem Video (Brief 8) ------------------------------------------------------
 # Probelauf fertig: vier Szenen, Beginn 0, 4, 9 und 15 s, Video 20 s, alle fertig und noch offen (Wunschfeld, Nur Ton
 # neu). Der Kasten zeigt den verschobenen Rumpf der Szene; die Liste rechts behaelt den Kopf zum Springen.

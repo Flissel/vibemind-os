@@ -378,14 +378,19 @@ def stimmen_namen() -> tuple[str, ...]:
 
 
 def _stimme_name(wert) -> str | None:
-    """Name nach dem Muster oder None (= wie Firma); alles andere 422, ohne den Wert zu nennen."""
+    """Name nach dem Muster oder None (= wie Firma); alles andere 422, ohne den Wert zu nennen. Ob der Name gemeldet
+    ist, prueft erst _stimme_gemeldet, nach dem Mandanten (Nacharbeit K1)."""
     if wert is None:
         return None
     if not isinstance(wert, str) or not STIMME_MUSTER.fullmatch(wert):
         raise HTTPException(422, "name: Kleinbuchstaben, Ziffern, - und _, höchstens 32 Zeichen, oder null")
-    if wert not in stimmen_namen():
-        raise HTTPException(409, STIMME_UNBEKANNT_SATZ)
     return wert
+
+
+def _stimme_gemeldet(name: str | None) -> None:
+    """Ein neuer Name nur aus der gemeldeten Liste (409); None (zuruecksetzen) geht immer, auch mit leerer Liste."""
+    if name is not None and name not in stimmen_namen():
+        raise HTTPException(409, STIMME_UNBEKANNT_SATZ)
 
 
 @arbeiter_router.post("/stimmen")
@@ -1371,7 +1376,8 @@ def pult_werk_stimme(aid: str, payload: dict = Body(...), x_pult_key: str | None
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     name = _stimme_name(payload.get("name"))
-    _pult_werk(a, mandant)
+    _pult_werk(a, mandant)                  # erst der Mandant, dann die Liste (K1)
+    _stimme_gemeldet(name)
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
     zeile = _schreiben(lambda: f"SELECT marketing.video_werk_stimme_setzen({lit(a)}::uuid, {lit(name)}) AS ok")
@@ -1388,7 +1394,8 @@ def pult_szene_stimme(aid: str, nr: int, payload: dict = Body(...), x_pult_key: 
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     name = _stimme_name(payload.get("name"))
-    _pult_werk(a, mandant)
+    _pult_werk(a, mandant)                  # erst der Mandant, dann die Liste (K1)
+    _stimme_gemeldet(name)
     sid = _szene_id(a, nr)
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)

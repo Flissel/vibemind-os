@@ -1767,6 +1767,103 @@ def test_stimme_keine_auswahl_mit_hoechstens_einem_namen(c, a):
     assert "wb-stimme" not in _seite(c)
 
 
+
+# Nacharbeit N1: ist am Werk oder an einer Szene eine Wahl gesetzt, steht die Auswahl immer da (auch mit keinem oder
+# einem gemeldeten Namen), damit der Betreiber zuruecksetzen kann. Ein gesetzter, nicht gemeldeter Name steht sichtbar
+# darin, als nicht eingetragen markiert. Neu setzen geht weiter nur mit gemeldeten Namen.
+
+def _kopf_form(t: str) -> str:
+    kopf = t[t.index('<form id="wb-stimme"'):]
+    return kopf[:kopf.index("</form>")]
+
+
+def test_stimme_auswahl_bei_werkwahl_auch_mit_wenigen_namen(c, a):
+    for namen in ((), ("standard",)):
+        _stimm_seite(a, namen, werk="eigene-x")
+        t = _seite(c)
+        kopf = _kopf_form(t)
+        assert '<option value="">wie Firma</option>' in kopf, namen
+        assert '<option value="eigene-x" selected>eigene-x (nicht eingetragen)</option>' in kopf, namen
+        assert ('<option value="standard">standard</option>' in kopf) == bool(namen)
+        for nr in (1, 2, 3, 4):
+            li = _li(t, nr)
+            assert f'<select name="name" form="wb-stimme-{nr}"' in li, (namen, nr)
+            assert '<option value="" selected>wie das Video</option>' in li, (namen, nr)
+            assert "nicht eingetragen" not in li, (namen, nr)
+            assert f'<form id="wb-stimme-{nr}" method="post"' in t
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert '<option value="eigene-x" selected>eigene-x (not set up)</option>' in en
+
+
+def test_stimme_auswahl_bei_szenenwahl_auch_mit_wenigen_namen(c, a):
+    for namen in ((), ("standard",)):
+        _stimm_seite(a, namen)
+        a.werk["szenen"][2]["stimme_wahl"] = "eigene-x"
+        t = _seite(c)
+        kopf = _kopf_form(t)
+        assert '<option value="" selected>wie Firma</option>' in kopf and "nicht eingetragen" not in kopf, namen
+        drei = _li(t, 3)
+        assert '<option value="eigene-x" selected>eigene-x (nicht eingetragen)</option>' in drei, namen
+        assert '<option value="" selected>' not in drei
+        eins = _li(t, 1)
+        assert '<option value="" selected>wie Firma</option>' in eins and "eigene-x" not in eins, namen
+
+
+def test_stimme_gemeldeter_name_ohne_markierung(c, a):
+    _stimm_seite(a, ("eigene-b",), werk="eigene-b")
+    kopf = _kopf_form(_seite(c))
+    assert '<option value="eigene-b" selected>eigene-b</option>' in kopf and "nicht eingetragen" not in kopf
+
+
+def test_stimme_ohne_wahl_und_ein_name_bleibt_ohne_auswahl(c, a):
+    """Gegenprobe zu N1: eine Szene ohne Wahl und ein Werk ohne Wahl zeigen mit hoechstens einem Namen nichts."""
+    _stimm_seite(a, ("standard",))
+    for s in a.werk["szenen"]:
+        s["stimme_wahl"] = None
+    assert "wb-stimme" not in _seite(c)
+
+
+def test_stimme_zuruecksetzen_ohne_namensliste(c, a):
+    for namen in ((), ("standard",), None):
+        _stimm_seite(a, namen or (), werk="eigene-x")
+        if namen is None:                                       # Feld namen fehlt ganz
+            a.stimmwahl = {"werk": "eigene-x", "da": True}
+        v = werkbank_pruefen.stimme_marke(a.werk, "eigene-x")
+        r = _post(c, STIMME_WERK, {"v": v, "name": ""})
+        assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=stimme", namen
+    assert a.von("werk_stimme") == [("alpha", AID, None)] * 3
+    _stimm_seite(a, ())
+    a.werk["szenen"][2]["stimme_wahl"] = "eigene-x"
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, STIMME_SZENE, {"v": v3, "name": ""})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=stimme&s=3#szene-3"
+    assert a.von("werk_szene_stimme") == [("alpha", AID, 3, None)]
+    assert a.schreibend() == {"werk_stimme", "werk_szene_stimme"}
+
+
+def test_stimme_neu_setzen_nur_aus_gemeldeten_namen(c, a):
+    _stimm_seite(a, ("standard",), werk="eigene-x")
+    v = werkbank_pruefen.stimme_marke(a.werk, "eigene-x")
+    for name in ("eigene-x", "eigene-y", "Gross"):              # die gesetzte, nicht gemeldete auch nicht erneut
+        r = _post(c, STIMME_WERK, {"v": v, "name": name})
+        assert r.status_code == 303 and "m=entschieden" in r.headers["location"], name
+    assert not a.schreibend()
+    r = _post(c, STIMME_WERK, {"v": v, "name": "standard"})
+    assert r.status_code == 303 and "m=stimme" in r.headers["location"]
+    assert a.von("werk_stimme") == [("alpha", AID, "standard")]
+
+
+def test_stimme_zuruecksetzen_nicht_nach_dem_senden_oder_ohne_116(c, a):
+    v = None
+    for art in ("fertig", "gesendet", "ohne_116", "veraltet"):
+        _stimm_seite(a, (), werk="eigene-x", stand="fertig" if art == "fertig" else "werkbank", da=art != "ohne_116")
+        a.gesendet = art == "gesendet"
+        v = "0" * 16 if art == "veraltet" else werkbank_pruefen.stimme_marke(a.werk, "eigene-x")
+        r = _post(c, STIMME_WERK, {"v": v, "name": ""})
+        assert r.status_code == 303 and "m=stimme" not in r.headers["location"], art
+        assert "wb-stimme" not in _seite(c) or art == "veraltet", art
+    assert not a.schreibend()
+
 def test_stimme_auswahl_ab_zwei_namen_kopf_und_szenen(c, a):
     _stimm_seite(a, werk="eigene-b")
     a.werk["szenen"][2]["stimme_wahl"] = "standard"
