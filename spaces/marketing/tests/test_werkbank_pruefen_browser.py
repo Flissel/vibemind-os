@@ -545,6 +545,31 @@ def test_eingaben_ueberstehen_das_speichern_der_wuensche(lauf, seite):
     assert drei["stand"] == "geplant" and drei["wunsch"] == "kürzer und ruhiger" and fuenf["text_selbst_fassung"] == 2
 
 
+def test_nur_ton_neu_doppelt_gedrueckt_schickt_einmal(lauf, seite, monkeypatch):
+    """Nur Ton neu (15.12.): zwei schnelle Klicks schicken ein Formular; die Szene spricht neu, ihr Text bleibt."""
+    _oeffnen(seite, lauf["url"]["fertig"])
+    knopf = "#szene-2 button[form='wb-ton-2']"
+    assert seite.locator(knopf).count() == 1 and "bezahlter" in seite.inner_text("#szene-2 .ton-neu")
+    text = _probe_szene(lauf, probelauf.FERTIG, 2)["sprechtext"]
+    posts = []
+    seite.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    lesen = daten.werk
+
+    def langsam(*werte):
+        time.sleep(1.0)                                     # die Antwort kommt spaet: Zeit fuer den zweiten Klick
+        return lesen(*werte)
+    monkeypatch.setattr(daten, "werk", langsam)
+    seite.evaluate("(() => { const b = document.querySelector(\"" + knopf + "\"); b.click();"
+                   " setTimeout(() => b.click(), 300); })()")
+    seite.wait_for_timeout(4000)
+    seite.wait_for_load_state("load")
+    assert len(posts) == 1 and posts[0].endswith("/szene/2/ton-neu"), posts
+    assert "Die Szene wird neu gesprochen." in seite.content()
+    zwei = _probe_szene(lauf, probelauf.FERTIG, 2)
+    assert zwei["stand"] == "text_ok" and zwei["sprechtext"] == text and not zwei.get("wunsch")
+    assert seite.locator(knopf).count() == 0
+
+
 # --- Ruhe ohne Player und Inhaltsrichtlinie -------------------------------------------------------------
 
 def test_ohne_player_bleibt_die_seite_ruhig(lauf, seite):

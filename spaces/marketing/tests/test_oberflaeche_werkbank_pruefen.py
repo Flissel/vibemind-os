@@ -1052,3 +1052,186 @@ def test_schon_ohne_wunschzweig():
     import inspect
     assert list(inspect.signature(werkbank._schon).parameters) == ["s", "ziel"]
     assert "wunsch" not in inspect.signature(werkbank._senden).parameters
+
+
+# --- Nur Ton neu je Szene (15.12.): der Text bleibt, nur die Stimme wird neu gesprochen -----------------------------
+
+TON_NEU = f"/oberflaeche/werkbank/{AID}/szene/3/ton-neu"
+TON_SATZ = "Spricht den Text dieser Szene neu, ohne ihn zu ändern. Das ist ein bezahlter ElevenLabs-Aufruf."
+TON_KNOPF = '<button type="submit" form="wb-ton-3" class="leise">Nur Ton neu</button>'
+
+
+def _ton_seite(a, stand: str = "werkbank", gesendet: bool = False):
+    """Vier Szenen (Szene 3 fertig), Auftrag im gegebenen Stand."""
+    _vier(a)
+    a.stand, a.gesendet = stand, gesendet
+
+
+def _neu_gesprochen(a, nr: int = 3) -> None:
+    """Was video_szene_oeffnen ohne Wunsch aus der Szene macht: text_ok, neue Variante, Clip leer."""
+    s = next(s for s in a.werk["szenen"] if s["nr"] == nr)
+    s.update({"stand": "text_ok", "variante": (s.get("variante") or 1) + 1, "clip_datei": None, "dauer_s": None})
+
+
+@pytest.mark.parametrize("stand", ["werkbank", "erzeugt", "wartet_freigabe"])
+def test_ton_neu_knopf_bei_fertig_und_erlaubtem_auftrag(c, a, stand):
+    _ton_seite(a, stand)
+    t = _seite(c)
+    drei = _li(t, 3)
+    assert TON_KNOPF in drei and TON_SATZ in drei
+    for nr in (1, 2, 4):
+        assert "wb-ton-" not in _li(t, nr) and "Nur Ton neu" not in _li(t, nr), nr
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    form = (f'<form id="wb-ton-3" method="post" action="/oberflaeche/werkbank/{AID}/szene/3/ton-neu">'
+            f'<input type="hidden" name="csrf" value="{huelle.csrf_marke()}">'
+            f'<input type="hidden" name="v" value="{v3}"></form>')
+    assert form in t
+    abgabe = t[t.index('<form id="wb-abgabe"'):]
+    abgabe = abgabe[:abgabe.index("</form>")]
+    assert "<form" not in abgabe[1:] and t.index('id="wb-ton-3"') > t.index('id="wb-abgabe"') + len(abgabe)
+    assert t.count('id="wb-ton-') == 1
+
+
+@pytest.mark.parametrize("stand", ["offen", "in_arbeit", "fertig", "abgebrochen", "fehler", "abgelaufen"])
+def test_ton_neu_fehlt_bei_anderem_auftragsstand(c, a, stand):
+    _ton_seite(a, stand)
+    t = _seite(c)
+    assert "wb-ton-" not in t and "Nur Ton neu" not in t and TON_SATZ not in t
+
+
+def test_ton_neu_fehlt_nach_dem_senden_und_waehrend_es_laeuft(c, a):
+    _ton_seite(a, "wartet_freigabe", gesendet=True)
+    t = _seite(c)
+    assert "wb-ton-" not in t and "Nur Ton neu" not in t and TON_SATZ not in t
+    for stand in ("text_ok", "wird_erzeugt", "clip_wartet", "text_wartet", "geplant"):
+        _ton_seite(a)
+        a.werk["szenen"][2]["stand"] = stand                 # wird gerade neu gesprochen oder noch nicht fertig
+        t = _seite(c)
+        assert "wb-ton-" not in t and "Nur Ton neu" not in t, stand
+    _ton_seite(a)
+    a.werk["szenen"][2]["fehler"] = "Ton fehlt"              # mit Fehler gilt "Nochmal versuchen"
+    t = _seite(c)
+    assert "wb-ton-" not in t and 'form="wb-nochmal-3"' in _li(t, 3)
+
+
+def test_ton_neu_kostensatz_wortlaut_am_knopf(c, a):
+    assert werkbank_pruefen.TEXTE["de"]["ton_neu_satz"] == TON_SATZ
+    _ton_seite(a)
+    drei = _li(_seite(c), 3)
+    assert f'<div class="ton-neu">{TON_KNOPF}<p class="meta">{TON_SATZ}</p></div>' in drei
+    en = _li(c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text, 3)
+    assert 'form="wb-ton-3"' in en and werkbank_pruefen.TEXTE["en"]["ton_neu_satz"] in en
+    block = drei[drei.index('<div class="ton-neu">'):]
+    block = block[:block.index("</div>")]
+    for verboten in (KENNUNG, "stimme", "Stimmen-ID", "voice_id", "Schlüssel", "key"):
+        assert verboten not in block, verboten
+
+
+def test_ton_neu_ruft_oeffnen_ohne_wunsch(c, a):
+    _ton_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, TON_NEU, {"v": v3, "wunsch": "anders", "w-3": "anders", "t-3": "Neuer Text."})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=ton_neu&s=3#szene-3"
+    assert a.von("werk_szene_oeffnen") == [("alpha", AID, 3)]          # ohne Wunsch: kein Text, keine Fassung
+    assert a.schreibend() == {"werk_szene_oeffnen"}
+    _neu_gesprochen(a)
+    t = _get(c, r.headers["location"].split("#", 1)[0]).text
+    li = _li(t, 3)
+    assert li.split(">", 1)[1].startswith('<p class="meldung">Die Szene wird neu gesprochen.</p>')
+    assert "Alt drei." in li and "Nur Ton neu" not in li
+
+
+def test_daten_werk_szene_oeffnen_ohne_wunsch_bis_zur_funktion(monkeypatch):
+    monkeypatch.setenv(daten.PULT_ENV, "pult")
+    sid = "cccccccc-3333-4333-8333-333333333333"
+    sql = []
+    monkeypatch.setattr(werkbank_api, "_pult_werk", lambda a_, m: {"mandant": m})
+    monkeypatch.setattr(werkbank_api, "_szene_id", lambda a_, nr: sid)
+    monkeypatch.setattr(werkbank_api, "_gesendet", lambda a_: False)
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: sql.append(f()) or {"ok": True})
+    assert daten.werk_szene_oeffnen("alpha", AID, 3) is True
+    assert sql == [f"SELECT marketing.video_szene_oeffnen('{sid}'::uuid, NULL) AS ok"]
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: {"ok": False})
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_szene_oeffnen("alpha", AID, 3)
+    assert f.value.art == "abgelehnt"
+
+
+def test_ton_neu_doppelt_abgeschickt_ruhiger_hinweis(c, a):
+    """Zweites Absenden derselben Seite: die Szene spricht schon neu (text_ok), die Marke passt nicht mehr. Kein
+    zweiter Aufruf, statt eines Fehlers der ruhige Hinweis "laeuft schon" in der Szene."""
+    _ton_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    assert _post(c, TON_NEU, {"v": v3}).status_code == 303
+    _neu_gesprochen(a)
+    for stand in ("text_ok", "wird_erzeugt"):
+        a.werk["szenen"][2]["stand"] = stand
+        r = _post(c, TON_NEU, {"v": v3})
+        assert r.status_code == 303, stand
+        assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=ton_laeuft&s=3#szene-3", stand
+    assert a.von("werk_szene_oeffnen") == [("alpha", AID, 3)]
+    t = _get(c, f"/oberflaeche/werkbank/{AID}?m=ton_laeuft&s=3").text
+    li = _li(t, 3)
+    laeuft = "Läuft schon: Diese Szene wird gerade neu gesprochen."
+    assert li.split(">", 1)[1].startswith(f'<p class="meldung">{laeuft}</p>')
+    assert 'class="fehler"' not in li
+
+
+def test_ton_neu_409_ruhiger_hinweis(c, a, monkeypatch):
+    """Zwei Klicks kommen gleichzeitig durch die Marke: die SQL-Sperre lehnt den zweiten ab (409/false). Ist die Szene
+    dann schon beim Neusprechen, steht "laeuft schon" da; sonst wie bei den anderen Wegen "schon entschieden"."""
+    _ton_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    gerufen = []
+
+    def anderer_klick_war_schneller(*werte):
+        gerufen.append(werte)
+        _neu_gesprochen(a)
+        raise daten.DatenFehler("abgelehnt", "Die Szene kann gerade nicht geöffnet werden")
+    monkeypatch.setattr(daten, "werk_szene_oeffnen", anderer_klick_war_schneller)
+    r = _post(c, TON_NEU, {"v": v3})
+    assert r.status_code == 303 and "m=ton_laeuft&s=3" in r.headers["location"] and len(gerufen) == 1
+
+    _ton_seite(a)
+    monkeypatch.setattr(daten, "werk_szene_oeffnen", lambda *w: gerufen.append(w) or (_neu_gesprochen(a) or False))
+    r = _post(c, TON_NEU, {"v": werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)})
+    assert r.status_code == 303 and "m=ton_laeuft&s=3" in r.headers["location"] and len(gerufen) == 2
+
+    _ton_seite(a)                                              # abgelehnt, Szene unveraendert fertig (Auftragsstand)
+    monkeypatch.setattr(daten, "werk_szene_oeffnen", lambda *w: gerufen.append(w) or False)
+    r = _post(c, TON_NEU, {"v": werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden&s=3#szene-3"
+
+    def weg(*w):
+        raise daten.DatenFehler("nicht_erreichbar")
+    monkeypatch.setattr(daten, "werk_szene_oeffnen", weg)
+    r = _post(c, TON_NEU, {"v": werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)})
+    assert r.status_code == 503
+
+
+def test_ton_neu_veraltete_marke_abgewiesen(c, a):
+    _ton_seite(a)
+    v1 = werkbank_pruefen.szene_marke(a.werk["szenen"][0], None)
+    for werte in ({"v": "0" * 16}, {}, {"v": v1}):
+        r = _post(c, TON_NEU, werte)
+        assert r.status_code == 303, werte
+        assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden&s=3#szene-3", werte
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    a.werk["szenen"][2]["variante"] = 7                       # inzwischen ein neuer Clip: alte Seite
+    r = _post(c, TON_NEU, {"v": v3})
+    assert r.status_code == 303 and "m=entschieden" in r.headers["location"]
+    assert not a.schreibend()
+    a.fehler["werk"] = daten.DatenFehler("nicht_erreichbar")  # frisch lesen nicht moeglich: nichts geschickt
+    assert _post(c, TON_NEU, {"v": v3}).status_code == 503 and not a.schreibend()
+    del a.fehler["werk"]
+    r = _post(c, TON_NEU, {"v": v3}, csrf=False)
+    assert r.status_code == 403 and not a.schreibend()
+    for nr in ("0", "abc", "1000"):
+        assert _post(c, f"/oberflaeche/werkbank/{AID}/szene/{nr}/ton-neu", {"v": v3}).status_code in (404, 422), nr
+    assert not a.schreibend()
+
+
+def test_ton_neu_skript_schickt_einmal():
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    teil = skript[skript.index("function einmalSenden"):]
+    assert "form[id^='wb-ton-']" in teil[:teil.index("forEach")]

@@ -588,7 +588,9 @@ def werk_szene_nochmal(mandant: str, aid: str, nr: int) -> bool:
     return _ok(_rufen(werkbank.pult_nochmal, aid=aid, nr=nr, payload={"mandant": mandant, "von": VON}))
 
 
-def werk_szene_oeffnen(mandant: str, aid: str, nr: int, wunsch: str) -> bool:
+def werk_szene_oeffnen(mandant: str, aid: str, nr: int, wunsch: str | None = None) -> bool:
+    """Fertige Szene wieder oeffnen. Ohne Wunsch (Nur Ton neu, 15.12.): Text und Fassung bleiben, nur Stimme und Clip
+    entstehen neu (video_szene_oeffnen mit NULL)."""
     from spaces.marketing.api import werkbank
     return _ok(_rufen(werkbank.pult_oeffnen, aid=aid, nr=nr,
                       payload={"mandant": mandant, "von": VON, "wunsch": wunsch}))

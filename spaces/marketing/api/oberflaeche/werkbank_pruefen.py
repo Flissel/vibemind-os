@@ -39,6 +39,9 @@ SELBST_STAENDE = ("text_wartet", "text_ok", "clip_wartet", "fertig")
 AN_SALES_STAND = "werkbank"
 BEI_SALES = ("erzeugt", "wartet_freigabe")
 BEENDET = ("fertig", "abgebrochen", "fehler", "abgelaufen")     # Auftrag zu Ende: die Seite ist nur noch zum Lesen
+# Nur Ton neu (15.12.): wie video_szene_oeffnen (099) nur in diesen Auftragsstaenden und nur aus einer fertigen Szene
+TON_STAENDE = (AN_SALES_STAND, *BEI_SALES)
+TON_LAEUFT = ("text_ok", "wird_erzeugt")      # die Szene wird gerade neu gesprochen
 
 TEXTE = {
     "de": {
@@ -106,6 +109,12 @@ TEXTE = {
         "e_nicht_gesendet": "Nicht sicher angekommen: Die Verbindung ist abgebrochen.",
         "e_nicht_uebernommen": "Nicht übernommen: Ein eigener Text zählt erst mit „Verbessern“.",
         "e_wunsch": "Dein Wunsch", "e_text": "Dein Text",
+        # Nur Ton neu (15.12.)
+        "ton_neu": "Nur Ton neu",
+        "ton_neu_satz": "Spricht den Text dieser Szene neu, ohne ihn zu ändern. Das ist ein bezahlter "
+                        "ElevenLabs-Aufruf.",
+        "m_ton_neu": "Die Szene wird neu gesprochen.",
+        "m_ton_laeuft": "Läuft schon: Diese Szene wird gerade neu gesprochen.",
     },
     "en": {
         "hinweis": "Watch the video, read the texts and write down a wish per scene. “Improve” rebuilds the scenes "
@@ -169,6 +178,10 @@ TEXTE = {
         "e_nicht_gesendet": "May not have arrived: the connection was interrupted.",
         "e_nicht_uebernommen": "Not taken over: your own text only counts with “Improve”.",
         "e_wunsch": "Your wish", "e_text": "Your text",
+        "ton_neu": "Voice only, again",
+        "ton_neu_satz": "Speaks the text of this scene again without changing it. This is a paid ElevenLabs call.",
+        "m_ton_neu": "The scene is being voiced again.",
+        "m_ton_laeuft": "Already running: this scene is being voiced again right now.",
     },
 }
 
@@ -264,6 +277,12 @@ def text_norm(text) -> str:
 def text_marke(text) -> str:
     """Der Text, den die Seite im Feld zeigte (h-{nr}): nur was davon abweicht, ist ein eigener Text."""
     return _marke("text", text_norm(text))
+
+
+def ton_neu_erlaubt(szene: dict, auftrag_stand, offen: bool) -> bool:
+    """Nur Ton neu: eine fertige Szene ohne Fehler (mit Fehler gilt Nochmal versuchen), solange das Video offen ist
+    und der Auftrag in TON_STAENDE steht. Waehrend die Szene neu gesprochen wird, ist sie nicht fertig: kein Knopf."""
+    return offen and auftrag_stand in TON_STAENDE and szene.get("stand") == "fertig" and not szene.get("fehler")
 
 
 def _selbst_geaendert(szene: dict) -> bool:
@@ -419,6 +438,12 @@ def _selbst_html(k: Kontext, s: dict) -> str:
             f'<p class="meta">{e(k.t(TEXTE, "selbst_wunsch"))}</p></details>')
 
 
+def _ton_html(k: Kontext, s: dict) -> str:
+    """Knopf Nur Ton neu mit dem Kostensatz direkt daneben; er gehoert zum kleinen Formular wb-ton-{nr}."""
+    return (f'<div class="ton-neu"><button type="submit" form="wb-ton-{s["nr"]}" class="leise">'
+            f'{e(k.t(TEXTE, "ton_neu"))}</button><p class="meta">{e(k.t(TEXTE, "ton_neu_satz"))}</p></div>')
+
+
 def _wunsch_html(k: Kontext, s: dict) -> str:
     """Wunschfeld der Szene, vorbelegt mit dem gespeicherten Entwurf (wunsch_entwurf, Migration 112)."""
     return (f'<label class="wunsch">{e(k.t(TEXTE, "wunsch_feld", n=WUNSCH_MAX))} <textarea name="w-{s["nr"]}" '
@@ -426,10 +451,10 @@ def _wunsch_html(k: Kontext, s: dict) -> str:
 
 
 def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, offen: bool,
-               meldung: str = "", quelle: str = "") -> str:
+               meldung: str = "", quelle: str = "", ton: bool = False) -> str:
     """meldung: Rueckmeldung eines Einzel-Formulars dieser Szene (?s=nr), oben in der Szene statt oben auf der Seite.
     quelle: signierte Adresse des Clips (quellen), leer ohne Clip. offen: das Video laesst sich noch aendern (nicht
-    gesendet); sonst nur lesen, ohne Felder und Knoepfe."""
+    gesendet); sonst nur lesen, ohne Felder und Knoepfe. ton: der Knopf Nur Ton neu (ton_neu_erlaubt)."""
     nr = s["nr"]
     teile = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
     teile.append(_szene_kopf(k, s))
@@ -444,7 +469,10 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
         teile.append(f'<p class="fehler">{e(_kurz(s.get("aufgegeben")))}</p>')
     sprech = str(s.get("sprechtext") or "").strip()
     teile.append(f'<p class="lesetext">{e(sprech)}</p>' if sprech else f'<p class="meta">{e(_wt(k, "kein_text"))}</p>')
-    teile += [_clip_zeile(k, s, quelle, m), _mehr_html(k, s)]
+    teile.append(_clip_zeile(k, s, quelle, m))
+    if ton:
+        teile.append(_ton_html(k, s))
+    teile.append(_mehr_html(k, s))
     if offen:
         teile.append(_wunsch_html(k, s))
         if selbst_erlaubt(s):
@@ -514,14 +542,20 @@ def _fertig_html(k: Kontext, werk: dict, zeile: dict | None, offen: bool) -> str
     return f'<section class="fertig-video">{inhalt}</section>' if inhalt else ""
 
 
-def _kleine_formulare(aid: str, szenen: list[dict], werk: dict, kennungen: dict, fertig: int | None) -> str:
-    """Nochmal versuchen, Neu zusammenfuegen und Fertig an Sales: eigene Formulare NACH dem grossen (keine
-    verschachtelten). Die ersten beiden tragen die Marke dessen, was die Seite zeigte (v); der Weg prueft sie gegen
-    den frischen Stand. Fertig an Sales traegt die Fassung des gezeigten Rohvideos (die API prueft sie)."""
+def _kleine_formulare(aid: str, szenen: list[dict], werk: dict, kennungen: dict, fertig: int | None,
+                      ton: set[int] | frozenset[int] = frozenset()) -> str:
+    """Nochmal versuchen, Nur Ton neu, Neu zusammenfuegen und Fertig an Sales: eigene Formulare NACH dem grossen
+    (keine verschachtelten). Die ersten drei tragen die Marke dessen, was die Seite zeigte (v); der Weg prueft sie
+    gegen den frischen Stand. Fertig an Sales traegt die Fassung des gezeigten Rohvideos (die API prueft sie).
+    ton: die Szenen mit Knopf Nur Ton neu."""
     marke = werkbank._csrf()
-    teile = [f'<form id="wb-nochmal-{s["nr"]}" method="post" action="{SEITE}/{aid}/szene/{s["nr"]}/nochmal">'
-             f'{marke}<input type="hidden" name="v" value="{e(szene_marke(s, kennungen.get(str(s["nr"]))))}">'
-             f'</form>' for s in szenen if s.get("fehler")]
+
+    def klein(s: dict, weg: str, art: str) -> str:
+        return (f'<form id="wb-{art}-{s["nr"]}" method="post" action="{SEITE}/{aid}/szene/{s["nr"]}/{weg}">'
+                f'{marke}<input type="hidden" name="v" value="{e(szene_marke(s, kennungen.get(str(s["nr"]))))}">'
+                f'</form>')
+    teile = [klein(s, "nochmal", "nochmal") for s in szenen if s.get("fehler")]
+    teile += [klein(s, "ton-neu", "ton") for s in szenen if s["nr"] in ton]
     if _kurz(werk.get("video_fehler")) and werk.get("alle_fertig") is True:
         teile.append(f'<form id="wb-neu-bauen" method="post" action="{SEITE}/{aid}/neu-bauen">{marke}'
                      f'<input type="hidden" name="v" value="{e(video_marke(werk))}"></form>')
@@ -559,7 +593,7 @@ def deckel_erreicht(d: dict, werk: dict) -> bool:
 
 # --- Seite und Umleitung -----------------------------------------------------------------------------
 
-MELDUNGEN = ("wuensche", "ganz_neu", "an_sales")
+MELDUNGEN = ("wuensche", "ganz_neu", "an_sales", "ton_neu", "ton_laeuft")
 
 
 def meldung_schluessel(m: str, n: int) -> str:
@@ -655,8 +689,9 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
             leiste_html(k, schritte(werk, szenen, m))]
     kopf += _hinweise(k, d, werk, gesendet, k.request.query_params.get("m", "") if meldung else "")
     gliederung = gliederung_abschnitt(k, werk)
+    ton = {s["nr"] for s in szenen if ton_neu_erlaubt(s, d.get("stand"), offen)}
     liste = [szene_html(k, s, kennungen.get(str(s["nr"])), m, starts.get(s["nr"]), offen,
-                        meldung if s["nr"] == bei else "", clips.get(s["nr"], "")) for s in szenen]
+                        meldung if s["nr"] == bei else "", clips.get(s["nr"], ""), s["nr"] in ton) for s in szenen]
     leer = "" if gliederung or liste else f'<p class="leer">{e(_wt(k, "noch_kein_werk"))}</p>'
     inhalt = f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>'
     if offen:
@@ -667,7 +702,7 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     spieler = player_html(k, werk, szenen, m, video, clips, nicht_zeigbar=roh != "leer" and m == "leer")
     flaeche = f'<div class="flaeche">{spieler}{formular}</div>'
     unten = (_fertig_html(k, werk, zeile, offen) + (ganz_neu_html(k, aid) if offen else "")
-             + (_kleine_formulare(aid, szenen, werk, kennungen, fertig) if offen else ""))
+             + (_kleine_formulare(aid, szenen, werk, kennungen, fertig, ton) if offen else ""))
     rumpf = (f'<div class="werkbank pruefen" data-modus="{m}" data-aid="{aid}">{"".join(kopf)}{flaeche}'
              f'{unten}<script src="{SKRIPT}" defer></script></div>')
     k.skript_still = True

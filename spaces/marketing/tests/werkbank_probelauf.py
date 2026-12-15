@@ -266,7 +266,7 @@ class Probe:
                       "wunsch": ""})
             return True
 
-    def oeffnen(self, mandant: str, aid: str, nr: int, wunsch: str) -> bool:
+    def oeffnen(self, mandant: str, aid: str, nr: int, wunsch: str | None = None) -> bool:
         """Mit Wunsch schreibt der Agent neu (geplant), ohne entsteht nur der Clip neu (text_ok)."""
         with self.sperre:
             s = self._szene(mandant, aid, nr)

@@ -9,7 +9,7 @@ Vorbild: sales-claw ui_werkbank (Liste, Uebersicht, Szenenseite, fertiges Video)
 
 Seit dem Selbstlauf (10.12.) entscheidet der Arbeiter selbst; die Werkbank fragt den Kosten-Schalter nicht mehr
 (die Obergrenze je Fassung liegt beim Arbeiter). Die Wege der Pruefseite (Wuensche, Verbessern, Ganz neu, Fertig an
-Sales) stehen in werkbank_abgabe.py, Nochmal versuchen und Neu zusammenfuegen hier. Geprueft wird in der
+Sales) stehen in werkbank_abgabe.py, Nochmal versuchen, Nur Ton neu und Neu zusammenfuegen hier. Geprueft wird in der
 Marketing-API (werkbank.py, eine Wahrheit); die Seite schickt nur, was sie selbst anzeigen konnte. Clips und Video
 spielen ueber signierte Adressen (medien.py). Der Handy-Sprung (/v/{kennung}) bleibt vorerst in Sales. Die
 Uebergaben aus Rowboat stehen nicht mehr auf der Seite (der Marketing-Chat liest sie weiter ueber
@@ -451,6 +451,54 @@ async def szene_nochmal(request: Request) -> Response:
     if veraltet is not None:
         return veraltet
     return await _senden(s, seite_url(aid, nr), "versucht", daten.werk_szene_nochmal, firma, aid, nr)
+
+
+async def _ton_schon(s: str, firma: str, aid: str, nr: int, d: dict | None = None) -> Response:
+    """Nur Ton neu wurde nicht (noch einmal) ausgeloest. Spricht die Szene gerade schon neu (doppelt gedrueckt, zwei
+    Klicks zugleich), der ruhige Hinweis "laeuft schon"; sonst wie die anderen Wege "schon entschieden". d: der
+    frische Stand, falls schon gelesen; sonst hier lesen (ohne Erfolg: schon entschieden)."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    if d is None:
+        try:
+            d = await run_in_threadpool(daten.werk, firma, aid)
+        except daten.DatenFehler:
+            d = {}
+    werk = d.get("werk") if isinstance(d, dict) and isinstance(d.get("werk"), dict) else {}
+    szene = next((x for x in werkbank_pruefen._szenen(werk) if x["nr"] == nr), {})
+    if szene.get("stand") in werkbank_pruefen.TON_LAEUFT and not szene.get("fehler"):
+        return RedirectResponse(_mit_meldung(seite_url(aid, nr), "ton_laeuft"), status_code=303)
+    return _schon(s, seite_url(aid, nr))
+
+
+async def szene_ton_neu(request: Request) -> Response:
+    """Nur Ton neu (15.12.): die fertige Szene ohne Wunsch wieder oeffnen (daten.werk_szene_oeffnen ohne Wunsch ->
+    video_szene_oeffnen mit NULL): Text und Fassung bleiben, Stimme und Clip entstehen neu, das Video gilt als
+    veraltet. Ohne Abo-Aufruf. Schutz wie bei Nochmal versuchen: Marke v gegen den frischen Stand, die SQL-Sperre
+    (nur aus fertig) gegen einen zweiten Auftrag."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    fehler, s, form, firma, aid = await _anfang(request)
+    if fehler is not None:
+        return fehler
+    try:
+        nr = _nr_aus(request.path_params.get("nr"), s)
+    except ValueError as f:
+        return huelle.abgelehnt(s, str(f))
+    try:
+        d = await run_in_threadpool(daten.werk, firma, aid)
+    except daten.DatenFehler as f:
+        return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid, nr))
+    d = d if isinstance(d, dict) else {}
+    if not werkbank_pruefen.marke_passt(form, d, nr):
+        return await _ton_schon(s, firma, aid, nr, d)
+    try:
+        ok = await run_in_threadpool(daten.werk_szene_oeffnen, firma, aid, nr)
+    except daten.DatenFehler as f:
+        if f.art != "abgelehnt":
+            return huelle.daten_fehlerseite(s, f)
+        ok = False
+    if ok is False:
+        return await _ton_schon(s, firma, aid, nr)
+    return RedirectResponse(_mit_meldung(seite_url(aid, nr), "ton_neu"), status_code=303)
 
 
 async def neu_bauen(request: Request) -> Response:
