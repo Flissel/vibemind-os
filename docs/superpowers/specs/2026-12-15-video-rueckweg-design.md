@@ -98,17 +98,22 @@ Schutz für die Konzeptdatei:
 - Der Schlüssel des Boten bekommt dafür zusätzlich `workspace:readFile`.
 
 ## Ausrollen (Vorschlag, je eigenes Ja)
-1. Schlüssel anlegen: `scoped-key add werkbank-notiz workspace:readFile,workspace:writeFile` im Rowboat-Server, Wert ungesehen in die
-   Schlüsseldatei auf der VM.
-0. Voraussetzung: Pfadgrenze für Schlüssel im Rowboat-Server ausgerollt (Fork, Sitzung Rowboat), und die
-   Schutzregel im Konzept-Skill (Fork `cc/haengender-lauf`, 412897e13). Der Schlüssel wird mit Grenze
-   `knowledge/Konzepte/` angelegt.
+0. Voraussetzung: Pfadgrenze für enge Schlüssel im Rowboat-Server ausgerollt (Fork `cc/haengender-lauf`,
+   3ca180f0a) und die Schutzregel im Konzept-Skill (412897e13). Ohne Pfadgrenze wird kein Schlüssel angelegt.
+1. Schlüssel anlegen im Rowboat-Server:
+   `node rowboat-server.cjs scoped-key add werkbank-notiz workspace:readFile,workspace:writeFile --path knowledge/Konzepte/`
+   Wert ungesehen in die Schlüsseldatei auf der VM (0600). Danach `scoped-key list`: der Eintrag zeigt `paths=`.
 2. Env des Boten: `WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI`, `WERKBANK_RUECKWEG_MANDANT`, `MARKETING_ANZEIGE_URL`,
    `WERKBANK_RUECKWEG_STAND`.
 3. `~/marketing-os` nachziehen, `marketing-werkbank-bote.service` neu starten.
-4. Probe mit dem heutigen Auftrag `50bbaab3`: Notiz erscheint neben „Technologie Probe LiteLLM kurz.html“.
+4. Probe mit dem heutigen Auftrag `50bbaab3`: Notiz erscheint neben „Technologie Probe LiteLLM kurz.html“, das
+   Konzept zeigt den Kasten, und ein Schreibversuch des Schlüssels außerhalb `knowledge/Konzepte/` wird abgelehnt.
 - Rückweg: Env-Zeile für den Schlüssel entfernen und den Boten neu starten; Schlüssel mit `scoped-key remove`
   widerrufen; geschriebene Notizen bleiben oder werden von Hand gelöscht.
+- **Pflicht vor jedem Zurückgehen auf ein Rowboat-Bündel ohne Pfadgrenze:** Ein altes Bündel kennt die Grenze
+  nicht und liest den Eintrag als Schlüssel OHNE Grenze. Darum zuerst `scoped-key list`, jeden Eintrag mit
+  `paths=` per `scoped-key remove <name>` entfernen, erneut `list`; erst wenn kein `paths=` mehr erscheint, das
+  alte Bündel einsetzen.
 
 ## Was dem Bauer bleibt
 Namen der Hilfsfunktionen, Form des Merkers, Testaufbau. Tests zuerst, ohne echte Datenbank und ohne echtes Rowboat

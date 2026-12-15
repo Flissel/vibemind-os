@@ -149,9 +149,9 @@ Rowboat über `POST /rpc/<kanal>` wie `werkbank_bote._rpc`.
 
 - [ ] Voraussetzung zuerst: Pfadgrenze für Schlüssel im Rowboat-Server (Fork, Sitzung Rowboat) ausgerollt; ohne
       sie wird der Schlüssel nicht angelegt. Hinweis: Link „Ansehen“ ist intern, Notiz nie nach außen.
-- [ ] Schritte je eigenes Ja (aus der Spec): Schlüssel mit Pfadgrenze `knowledge/Konzepte/` `scoped-key add werkbank-notiz workspace:readFile,workspace:writeFile`
+- [ ] Schritte je eigenes Ja (aus der Spec): Schlüssel mit Pfadgrenze `knowledge/Konzepte/` `node rowboat-server.cjs scoped-key add werkbank-notiz workspace:readFile,workspace:writeFile --path knowledge/Konzepte/` (Pfadgrenze Fork 3ca180f0a)
       (Wert ungesehen in Datei, 0600), Env-Zeilen des Boten, `~/marketing-os` nachziehen (prüft, dass
       `konzept_lesen.py` dort liegt), `marketing-werkbank-bote.service` neu, Probe mit `50bbaab3`, Rückweg.
       Abhängigkeit nennen: Schutzregel im Konzept-Skill (Rowboat-Fork, Zweig cc/haengender-lauf, Commit
       412897e13), damit Agenten Kasten und „– Video“-Eintrag nicht entfernen; sie sollte vor oder mit diesem
-      Rückweg ausgerollt sein. Nennen: was nicht geprüft ist (echtes Rowboat, echter Etag-Konflikt). Commit `docs(marketing): Ausrollen Video-Rueckweg`.
+      Rückweg ausgerollt sein. Pflicht-Abschnitt aus der Spec übernehmen: vor jedem Zurückgehen auf ein Rowboat-Bündel ohne Pfadgrenze alle Schlüssel mit `paths=` entfernen. Nennen: was nicht geprüft ist (echtes Rowboat, echter Etag-Konflikt). Commit `docs(marketing): Ausrollen Video-Rueckweg`.
