@@ -83,6 +83,19 @@ zusammengeführt. Ist Tux später gewünscht, geht das als eigener Schritt (Patc
 
 ### Schritt B: Marketing-API am Mini-PC
 
+- **ERLEDIGT 15.12. 18:43:50** durch die Koordination, Ja des Betreibers 18:42 („Ja, umstellen“).
+  - Claim cc-koordination-ton-block1-api in WORKBOARD und Vault, 18:43 eingetragen, 18:45 geschlossen. Die Sperre
+    gegen `git checkout master` am Mini-PC steht dort weiter.
+  - Vorab lesend 18:42: `~/marketing-os` sauber auf `58147afa` (master), Standdatei `58147afa`, API aktiv, 72 Szenen
+    fertig, 4 Video-Aufträge in werkbank, 2 in wartet_freigabe, 2 fertig, nichts in Arbeit, kein fremder Claim.
+  - 18:43:39 fetch und losgelöster Checkout: FETCH_HEAD `ac38b227`, 27 Dateien gewechselt, alle unter spaces/marketing, Baum sauber.
+  - 18:43:50 Neustart marketing-api: health 200, aktiv seit 18:43:51, Standdatei `ac38b227`, kein Traceback und kein 5xx seit dem Start.
+  - Routen ohne Schlüssel: `…/szene/1/ton-neu`, `…/aussprache` und `…/aussprache/entfernen` antworten 401, eine erfundene Route 404.
+  - Der Arbeiter am PC lief genau in den Neustart: ein Durchlauf „fehler“, dabei einmal 503 auf szene-nehmen in der
+    Sekunde des Stopps. Der nächste Durchlauf um 18:44:23 meldete wieder „wartet“, alle Aufrufe 200. Szenen und Aufträge danach unverändert.
+  - **Stand jetzt:** der Mischstand unten (neue API, alter Arbeiter). Schritt C braucht ein eigenes Ja.
+- **Nicht neu gestartet werden** der marketing-werkbank-bote und die Rowboat-Läufe aus demselben Ordner. Der Bote
+  importiert aus dem Paket nur `sync/_db`, das der Block nicht berührt.
 - **Befehle** (`~/marketing-os`):
   ```
   git status --porcelain --untracked-files=no   # muss leer sein
