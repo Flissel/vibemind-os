@@ -129,6 +129,18 @@ zusammengeführt. Ist Tux später gewünscht, geht das als eigener Schritt (Patc
 
 ### Schritt C: Arbeiter und Startskript am PC (ein Neustart)
 
+- **ERLEDIGT 15.12. 18:51:59** durch die Koordination, Ja des Betreibers 18:47 („Ja, umstellen“). **Damit ist Block 1 ganz ausgerollt.**
+  - Claim cc-koordination-ton-block1-pc in WORKBOARD und Vault, 18:49 eingetragen, 18:53 geschlossen.
+  - Vorab 18:48: PC-Betrieb auf `72755b52`, unter spaces/marketing nichts geändert und nichts gestaged, `git apply --check --3way` für `bb6b46c9..ac38b227` (24 Dateien) exit 0.
+  - 18:49:27 Patch eingespielt, dreimal „Falling back to direct application“, kein Konflikt. Danach weicht der Stand vom Block nur im Startskript und in `test_starter_sperre.py` ab, wie erwartet.
+  - Startskript beim Werkbank-Arbeiter: `WERKBANK_ELEVENLABS_TAG = '100'`, Kommentar „Wert des Betreibers vom 15.12.2026: 100“.
+  - Tests im eingespielten Stand: test_starter_sperre, test_dienst_waechter, test_werkbank_arbeiter, test_video_stimme, test_werkbank_api_client, 261 grün.
+  - Betriebs-Commit **`cca2991d`** (Elter `72755b52`), 24 Dateien unter spaces/marketing, nur die Patch-Dateien gestaged, nicht gepusht. Die 10 fremden Änderungen im Checkout sind unberührt.
+  - Vor dem Neustart 18:51:19: 72 Szenen fertig, keine in einem anderen Stand, Arbeiter „wartet“, kein Render-Prozess. Vier Video-Aufträge im Stand werkbank, aber keiner sprach oder renderte.
+  - 18:51:53 beide alten Prozesse per PID beendet, Port 8155 zu. 18:51:59 Start mit `-Nur marketing_werkbank_arbeiter`: „0 liefen, 1 gestartet“.
+  - Danach: genau ein Prozess-Paar, `/healthz` auf 8155 „wartet“ (18:52:02, 18:52:34, 18:53:06). Am Prozess TAG 100, STIMME elevenlabs, Stil-Ablage gesetzt. Fehler-Log leer, an der API am Mini-PC seit dem Start nur 200.
+  - Der Zähler-Ordner `elevenlabs_tag` entsteht erst mit der ersten gesprochenen Szene.
+  - **Nicht geprüft:** ein echter „Nur Ton neu“-Lauf und eine Aussprache-Regel am echten Video. Beides kostet einen ElevenLabs-Aufruf und braucht ein eigenes Ja des Betreibers.
 - **PC-Betrieb** (`C:\Users\User\Desktop\Vibemind_V1\vibemind-os`, losgelöster HEAD, kein Zweig) steht heute auf `72755b52`.
   - Unter spaces/marketing entspricht das `bb6b46c9` plus zwei Abweichungen des Betriebs: die Start-Sperre im Startskript (80227cf3, mit `test_starter_sperre.py`) und `MARKETING_STIL_ABLAGE`.
   - Die Abweichungen sind gewollt und kein Fehler. Der Patch passt trotzdem: `git apply --check` für `bb6b46c9..ac38b227` (24 Dateien) lief bei der Koordination am 15.12. um 18:14 sauber durch, auch ohne `--3way`.
@@ -147,7 +159,7 @@ zusammengeführt. Ist Tux später gewünscht, geht das als eigener Schritt (Patc
   Arbeiter neu starten:
   - Prozesse mit `spaces.marketing.workers.werkbank_arbeiter` beenden.
   - Dann `marketing-dienste-starten.ps1 -Nur marketing_werkbank_arbeiter`.
-- **Vorher prüfen:** Läuft gerade kein Werk (keine Szene in `wird_erzeugt`, kein offener Video-Auftrag in der Werkbank)? Sonst warten.
+- **Vorher prüfen:** Spricht oder rendert gerade nichts? Das heißt: keine Szene in `wird_erzeugt`, kein Render-Prozess, der Arbeiter meldet „wartet“. Video-Aufträge, die nur im Stand werkbank stehen und auf Durchsicht warten, stören nicht. Sonst warten.
 - **Was er ändert:**
   - Mandantengrenze der Erklär-Marke. Startskript und Arbeiter gehen zusammen, weil die Kopplung in beide Richtungen gilt.
   - Tagesgrenze mit Zähler `%LOCALAPPDATA%\VibeMind\elevenlabs_tag\`.

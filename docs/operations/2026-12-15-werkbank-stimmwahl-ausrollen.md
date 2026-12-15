@@ -9,7 +9,8 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
   Stimmwahl mit Migration 116 (`749aa7cb`, `18d7495e`) und die Nacharbeiten N1 und K1 (`82a9618a`).
 - **Voraussetzung:** Block 1 ist vollständig ausgerollt (siehe `2026-12-15-werkbank-ton-block1-ausrollen.md`).
   - Migration 115 ist eingespielt (erledigt 15.12. 18:39:58). `verify_116` braucht `video_szene_ton_neu`.
-  - Der Mini-PC steht losgelöst auf `ac38b227`, der PC-Betrieb trägt den Patch `bb6b46c9..ac38b227`.
+  - Erledigt am 15.12. um 18:51:59: Der Mini-PC steht losgelöst auf `ac38b227`. Der PC-Betrieb trägt den Patch `bb6b46c9..ac38b227` als Betriebs-Commit **`cca2991d`** (Elter `72755b52`).
+  - Ausgangsstand am PC für Block 2 ist also `cca2991d`. Der Patch `ac38b227..82a9618a -- spaces/marketing` (21 Dateien) geht dort sauber durch `git apply --check`, auch ohne `--3way`. Geprüft am 15.12. um 18:53 in einem Wegwerf-Arbeitsbaum. Keine der 21 Dateien weicht in `cca2991d` von `ac38b227` ab.
 - `82a9618a` ist ein Nachfahre von `ac38b227`. Der losgelöste Checkout am Mini-PC geht also wie in Block 1.
 - Alle Änderungen liegen unter `spaces/marketing/`. Neue Abhängigkeiten gibt es nicht.
 
@@ -72,7 +73,7 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 
 ### Schritt C: Werkbank-Arbeiter am PC
 
-- **Vorher prüfen:** Läuft gerade kein Werk, also keine Szene in `wird_erzeugt` und kein Werk, das spricht oder rendert? Sonst warten, wie in Block 1.
+- **Vorher prüfen:** Spricht oder rendert gerade nichts? Das heißt: keine Szene in `wird_erzeugt`, kein Render-Prozess, der Arbeiter meldet „wartet“. Video-Aufträge, die nur im Stand werkbank stehen, stören nicht. Sonst warten, wie in Block 1.
 - Patch für den PC-Betrieb: `git diff ac38b227 82a9618a -- spaces/marketing`, dann `git apply --3way`, ein
   „chore(betrieb)“-Commit und ein Neustart mit `marketing-dienste-starten.ps1 -Nur marketing_werkbank_arbeiter`.
   Der Patch berührt 21 Dateien unter `spaces/marketing`, weder das Startskript noch `test_starter_sperre.py` und keine
