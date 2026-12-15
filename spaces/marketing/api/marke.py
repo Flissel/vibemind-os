@@ -31,6 +31,7 @@ from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _auswahl, _bild_basis,
                                        _vorlage_fuellen, lit)
 from spaces.marketing.claw import einrichtung, marken_prompt, markenprofil, schriften, skills
 from spaces.marketing.claw.stimmen import stimmen_liste
+from spaces.zugang import einlass
 
 log = logging.getLogger(__name__)
 pult_router = APIRouter(prefix="/api/pult")
@@ -418,12 +419,25 @@ def _befehl_fehler() -> HTTPException:
 
 
 ASSISTENT_ARBEITET = "Der Assistent arbeitet gerade"     # Satz der Datenbank (pult_marke_anlegen)
+KENNUNG_UNGUELTIG = "Ungültige Kennung"
 
 
-def _einrichten(name: str, von: str) -> dict:
-    """Einrichtung anlegen oder fortsetzen (086); die Datenbank prueft den Namen (422) und vergibt die Kennung.
+def _kennung(wert: object) -> str | None:
+    """Vorgegebene Kennung einer neuen Marke (114): None = keine, sonst ein gueltiger Kurzname einer Marke
+    (einlass.marke_kurzname_ok); ungueltig -> ValueError."""
+    if wert is None:
+        return None
+    if not (isinstance(wert, str) and einlass.marke_kurzname_ok(wert)):
+        raise ValueError(KENNUNG_UNGUELTIG)
+    return wert
+
+
+def _einrichten(name: str, von: str, kennung: str | None = None) -> dict:
+    """Einrichtung anlegen oder fortsetzen (086); die Datenbank prueft den Namen (422). Ohne Kennung vergibt sie
+    die Kennung aus dem Namen, mit Kennung nimmt sie genau diese (114, Form mit drei Argumenten).
     -> {"id", "name", "fortgesetzt"}"""
-    zeile = _schreiben(lambda: f"SELECT marketing.pult_mandant_einrichten({lit(name)}, {lit(von)}) AS e")
+    mit = f", {lit(kennung)}" if kennung is not None else ""
+    zeile = _schreiben(lambda: f"SELECT marketing.pult_mandant_einrichten({lit(name)}, {lit(von)}{mit}) AS e")
     e = zeile.get("e")
     if not (isinstance(e, dict) and isinstance(e.get("id"), str)):
         raise HTTPException(503, "Marketing-Datenbank nicht erreichbar")
@@ -451,9 +465,14 @@ def _erste_runde(mandant: str, nachricht: str) -> str | None:
 
 def _marke_neu(rest: str, kontext: dict, payload: dict) -> dict:
     """/marke_neu Firmenname [Webseite]: Einrichtung anlegen oder fortsetzen (086), dann die erste Runde mit dem
-    Skill. Arbeitet der Assistent gerade (fortgesetzte Einrichtung), gibt es keine neue Runde (auftrag None)."""
+    Skill. Arbeitet der Assistent gerade (fortgesetzte Einrichtung), gibt es keine neue Runde (auftrag None).
+    kontext["kennung"] gibt die Kennung der Marke vor (114); ungueltig -> 400 vor jedem SQL."""
     if kontext.get("anhaenge"):
         raise HTTPException(400, "Dateien bitte erst in der Einrichtung schicken")
+    try:
+        kennung = _kennung(kontext.get("kennung"))
+    except ValueError:
+        raise HTTPException(400, KENNUNG_UNGUELTIG)
     worte = rest.split()
     webseite = worte.pop() if worte and _QUELLE_URL.match(worte[-1]) else None
     name = " ".join(worte)
@@ -461,7 +480,7 @@ def _marke_neu(rest: str, kontext: dict, payload: dict) -> dict:
         raise HTTPException(400, "Bitte so: /marke_neu Firmenname [Webseite]")
     von = payload.get("von")
     von = von.strip() if isinstance(von, str) and von.strip() and len(von) <= 200 else "Marken-Chat"
-    ergebnis = _einrichten(name, von)
+    ergebnis = _einrichten(name, von, kennung)
     auftrag = _erste_runde(ergebnis["id"], _start_nachricht(ergebnis["name"], webseite))
     return {"auftrag": auftrag, "einrichtung": ergebnis}
 
@@ -1128,12 +1147,13 @@ _WEBSEITE = re.compile(r"(?i)https?://\S+")
 
 
 def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[str, bytes]], von: str,
-                             x_pult_key: str | None = None) -> dict:
+                             x_pult_key: str | None = None, kennung: str | None = None) -> dict:
     """Neue Marke wie /marke_neu und dabei gleich Unterlagen ablegen. KEINE HTTP-Route: die Oberflaeche liest die
-    Dateien selbst und ruft das auf. Reihenfolge: Schluessel, von, Webseite, Form der Liste, Groesse der
-    Startnachricht (zu lang: 422 NEUE_MARKE_ZU_LANG, bevor etwas entsteht; nie gekuerzt), Einrichtung (die
-    Datenbank prueft den Namen und vergibt die Kennung; fortgesetzt legt die Unterlagen bei dieser Einrichtung ab),
-    dann jede Unterlage einzeln ueber unterlage_ablegen - eine Ablehnung haelt die anderen nicht auf.
+    Dateien selbst und ruft das auf. Reihenfolge: Schluessel, von, Kennung (ungueltig: 422 KENNUNG_UNGUELTIG),
+    Webseite, Form der Liste, Groesse der Startnachricht (zu lang: 422 NEUE_MARKE_ZU_LANG, bevor etwas entsteht;
+    nie gekuerzt), Einrichtung (die Datenbank prueft den Namen und vergibt die Kennung oder nimmt die vorgegebene,
+    114; fortgesetzt legt die Unterlagen bei dieser Einrichtung ab), dann jede Unterlage einzeln ueber
+    unterlage_ablegen - eine Ablehnung haelt die anderen nicht auf.
     Erste Runde: ohne abgelegte Unterlage wie _marke_neu (pult_marke_anlegen mit dem Skill); sonst EIN Aufruf
     pult_unterlagen_geben mit derselben Startnachricht und den ersten ANHAENGE_MAX Unterlagen (der Rest bleibt
     abgelegt und ungelesen). Steht die Einrichtung, wirft eine gestoerte erste Runde nie (mit oder ohne abgelegte
@@ -1143,6 +1163,10 @@ def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[st
     "abgelehnt": [{"name": <Anzeigename>, "grund": <Satz>}...], "uebergabe": None|"spaeter"|"fehler"}}"""
     _schluessel(x_pult_key)
     von = _von({"von": von})
+    try:
+        kennung = _kennung(kennung)
+    except ValueError:
+        raise HTTPException(422, KENNUNG_UNGUELTIG)
     name = " ".join(name.split()) if isinstance(name, str) else ""
     if not isinstance(webseite, str):
         raise HTTPException(422, WEBSEITE_UNGUELTIG)
@@ -1157,7 +1181,7 @@ def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[st
         _nachricht_und_kontext({"nachricht": _start_nachricht(name, webseite)})
     except HTTPException:
         raise HTTPException(422, NEUE_MARKE_ZU_LANG)
-    ein = _einrichten(name, von)
+    ein = _einrichten(name, von, kennung)
     abgelegt: list[str] = []
     abgelehnt: list[dict] = []
     for anzeige, roh in unterlagen:

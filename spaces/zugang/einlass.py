@@ -128,6 +128,12 @@ def einstellungen_lesen(env: Mapping[str, str], dienst: str) -> Einstellungen:
     )
 
 
+def marke_kurzname_ok(wert: object) -> bool:
+    """True, wenn `wert` ein gueltiger Kurzname einer Marke ist (`_MARKE`): zugleich die Kennung der Marke in
+    Marketing, darum weder - noch _."""
+    return isinstance(wert, str) and _MARKE.fullmatch(wert) is not None
+
+
 def organisation_aus(kopf: object) -> "str | None":
     """Die Marke aus dem Kopf KOPF_ORGANISATION: der Wert, wenn er ein gueltiger Kurzname einer Marke ist;
     "" wenn er ungueltig ist (dann lehnt der Einlass ohne Frage ab); None, wenn der Kopf fehlt."""

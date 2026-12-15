@@ -145,6 +145,17 @@ def test_organisation_aus(kopf, erwartet):
     assert einlass.organisation_aus(kopf) == erwartet
 
 
+@pytest.mark.parametrize("wert", ["markeb", "ab", "acme2", "a" * 31])
+def test_marke_kurzname_ok(wert):
+    assert einlass.marke_kurzname_ok(wert) is True
+
+
+@pytest.mark.parametrize("wert", [None, "", "a", "a" * 32, "marke_b", "marke-b", "Mb", "1marke", "markeb\n",
+                                  " markeb", "märke", 7, b"markeb", ["markeb"]])
+def test_marke_kurzname_nicht_ok(wert):
+    assert einlass.marke_kurzname_ok(wert) is False
+
+
 @pytest.mark.parametrize("roh", ["../x", "MarkeB", "marke-b", "a" * 32, "a", " markeb"])
 def test_ungueltige_organisation_direkt_wird_nie_gefragt(roh):
     # Ein Dienst, der den Kopf ohne organisation_aus weiterreicht, bekommt trotzdem keine Frage hinaus.
