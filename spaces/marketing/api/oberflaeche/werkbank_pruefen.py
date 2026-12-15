@@ -87,6 +87,7 @@ TEXTE = {
         "deckel": "Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter geht es mit „Verbessern“ oder „Ganz "
                   "neu ab Gliederung“.",
         "tagesgrenze": "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die Szene wartet bis morgen.",
+        "zaehler_kaputt": "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet.",
         "p_gliederung_wunsch": "Die Gliederung kam nicht durch. Mit „Ganz neu ab Gliederung“ und deinem Wunsch geht es "
                                "weiter.",
         "p_wunsch": "Eine Szene kam nicht durch. Schreib deinen Wunsch dazu und drück „Verbessern“.",
@@ -158,6 +159,7 @@ TEXTE = {
         "deckel": "All model calls for this version are used up. Carry on with “Improve” or “Start again from the "
                   "outline”.",
         "tagesgrenze": "Daily limit for ElevenLabs reached ({n} scenes today). The scene waits until tomorrow.",
+        "zaehler_kaputt": "The counter for ElevenLabs is not usable right now. The scene waits.",
         "p_gliederung_wunsch": "The outline did not get through. Carry on with “Start again from the outline” and your "
                                "wish.",
         "p_wunsch": "A scene did not get through. Write your wish for it and press “Improve”.",
@@ -614,6 +616,22 @@ def tagesgrenze_heute(d: dict) -> int | None:
     return None
 
 
+_ZAEHLER_KAPUTT = re.compile(r"elevenlabs_zaehler_(\d{4})_(\d{2})_(\d{2})")
+
+
+def zaehler_kaputt_heute(d: dict) -> bool:
+    """Der Arbeiter meldet einen Zaehler fuers Sprechen, der nicht lesbar oder schreibbar ist, als Hinweis
+    elevenlabs_zaehler_<JJJJ_MM_TT> (Brief 5b), nur wenn eine Szene wartet. Gilt wie die Tagesgrenze nur am selben
+    Tag; der gespeicherte Satz wird nie gezeigt."""
+    zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
+    heute = _heute()
+    for h in _liste(zaehler.get("hinweise")):
+        treffer = _ZAEHLER_KAPUTT.fullmatch(str(h.get("key") or "")) if isinstance(h, dict) else None
+        if treffer and (int(treffer[1]), int(treffer[2]), int(treffer[3])) == (heute.year, heute.month, heute.day):
+            return True
+    return False
+
+
 # --- Seite und Umleitung -----------------------------------------------------------------------------
 
 MELDUNGEN = ("wuensche", "ganz_neu", "an_sales", "ton_neu", "ton_laeuft")
@@ -675,6 +693,8 @@ def _hinweise(k: Kontext, d: dict, werk: dict, gesendet: bool, meldung_m: str) -
     grenze = tagesgrenze_heute(d)
     if grenze is not None:
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "tagesgrenze", n=grenze))}</p>')
+    if zaehler_kaputt_heute(d):
+        teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "zaehler_kaputt"))}</p>')
     zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
     hf = _ganz(zaehler.get("hf_wartet"))
     if hf and hf > 0:

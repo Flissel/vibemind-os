@@ -1490,6 +1490,19 @@ def test_erklaer_rahmen_kuerzt_titel_und_firma_an_der_wortgrenze(monkeypatch):
     assert erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["firma"] == r["firma"]
 
 
+def test_erklaer_rahmen_kuerzt_die_stufe_an_der_wortgrenze(monkeypatch):
+    """Brief 5b: auch "stufe" endet nie mitten im Wort; die Nummer der Stufe zaehlt weiter mit dem ganzen Namen."""
+    from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
+    lang = "Warum gute Texte fuer die Suche in kleine und sinnvolle Abschnitte zerlegt werden"
+    w = _werk_erklaer()
+    w["gliederung"]["stufen"] = [{"name": "Das Problem"}, {"name": lang}]
+    r = erklaer_rahmen(w, zeile(2, stufe=lang))
+    assert r["stufe"] == "Warum gute Texte fuer die Suche in kleine und sinnvolle" and r["stufe_nr"] == 2
+    assert erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["stufe"] == "Das Problem"
+
+
 def test_erklaer_rahmen_geht_an_den_render(F, monkeypatch):
     monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)
     gesehen = []
@@ -2122,8 +2135,99 @@ def direkt(monkeypatch):
 
 
 def _szene_werk():
+    # wie am Server: arbeit() zeigt die Szene vor dem Nehmen in text_ok, szene_nehmen gibt sie in wird_erzeugt
     z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
-    return z, FakeApi([werk(szenen=[z], stand="text_ok")], nehmen={AID_A: z})
+    vorher = {**z, "stand": "text_ok"}
+    return z, FakeApi([werk(szenen=[vorher], stand="text_ok")], nehmen={AID_A: z})
+
+
+SATZ_ZAEHLER = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
+
+
+def _werk_ohne_wartende_szene(aid=AID_A):
+    """Keine Szene, die szene_nehmen jetzt vergeben wuerde (wie video_szene_nehmen): Clip wartet, fertig, Fehler,
+    in Arbeit mit laufender Leihe, noch ohne Text."""
+    szenen = [zeile(1, aid, stand="clip_wartet"), zeile(2, aid, stand="fertig"),
+              zeile(3, aid, stand="text_ok", fehler="Die Szene ließ sich nicht sprechen (StimmeFehler)."),
+              zeile(4, aid, stand="wird_erzeugt", vergeben_bis="2999-01-01T00:00:00+00:00"),
+              zeile(5, aid, stand="text_wartet")]
+    return werk(aid, "text_ok", szenen=szenen, gliederung=GLIEDERUNG)
+
+
+def test_an_der_grenze_ohne_wartende_szene_kein_hinweis(F, tmp_path, direkt):
+    """Brief 5b: Hinweis und Ergebnis "tagesgrenze" nur, wenn das Werk eine Szene hat, die jetzt gesprochen wuerde."""
+    api = FakeApi([_werk_ohne_wartende_szene()])
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "wartet"
+    assert not api.rufe("hinweis") and not api.rufe("szene_nehmen") and not sprechen_fake.gerufen
+
+
+def test_an_der_grenze_hinweis_nur_am_werk_mit_wartender_szene(F, tmp_path, direkt):
+    _, api = _szene_werk()
+    api.werke.append(_werk_ohne_wartende_szene(AID_B))       # zuletzt: sein Ergebnis waere das des Durchlaufs
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "tagesgrenze"
+    assert [h["aid"] for h in api.rufe("hinweis")] == [AID_A]
+
+
+def test_an_der_grenze_zaehlt_eine_abgelaufene_leihe_als_wartend(F, tmp_path, direkt):
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, vergeben_bis="2000-01-01T00:00:00.123456+01:00")
+    api = FakeApi([werk(szenen=[z], stand="text_ok")], nehmen={AID_A: z})
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "tagesgrenze"
+    assert [h["satz"] for h in api.rufe("hinweis")] == [SATZ_TAG] and not api.rufe("szene_nehmen")
+
+
+def _kaputter_zaehler(tmp_path, kaputt):
+    from datetime import date
+    ordner = tmp_path / "el"
+    if kaputt == "nicht_lesbar":
+        (ordner / f"{date.today():%Y-%m-%d}.jsonl").mkdir(parents=True)
+    else:
+        ordner.write_text("kein Ordner", encoding="utf-8")
+    return _zaehler(ordner)
+
+
+@pytest.mark.parametrize("kaputt", ["nicht_lesbar", "nicht_schreibbar"])
+def test_zaehler_kaputt_hinweis_bei_wartender_szene(F, tmp_path, direkt, kaputt):
+    """Brief 5b: kaputter Zaehler und eine wartende Szene: ein eigener Hinweis am Werk, einmal je Werk und Tag,
+    ohne Pfad und ohne Fehlertext."""
+    from datetime import date
+    _, api = _szene_werk()
+    zaehler = _kaputter_zaehler(tmp_path, kaputt)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "wartet"
+    assert not api.rufe("szene_nehmen") and not sprechen_fake.gerufen and not api.rufe("szene_fehler")
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["aid"] == AID_A and h[0]["satz"] == SATZ_ZAEHLER
+    assert h[0]["key"] == f"elevenlabs_zaehler_{date.today():%Y_%m_%d}"
+    assert re.fullmatch(r"[a-z0-9_]{1,60}", h[0]["key"])
+    for teil in (str(tmp_path), "el", "jsonl", "Error", "Fehler", "\\", "/"):
+        assert teil not in h[0]["satz"], teil
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F)               # derselbe Tag: nur einmal melden
+    assert len(api.rufe("hinweis")) == 1
+
+
+@pytest.mark.parametrize("kaputt", ["nicht_lesbar", "nicht_schreibbar"])
+def test_zaehler_kaputt_ohne_wartende_szene_kein_hinweis(F, tmp_path, direkt, kaputt):
+    api = FakeApi([_werk_ohne_wartende_szene()])
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=_kaputter_zaehler(tmp_path, kaputt), **F)
+    assert not api.rufe("hinweis") and not api.rufe("szene_nehmen") and not sprechen_fake.gerufen
+
+
+def test_zaehler_kaputt_hinweis_gilt_je_tag(F, tmp_path, direkt):
+    """Der Hinweis zum Zaehler kommt einmal je Werk und Tag: am naechsten Tag mit neuem Schluessel wieder."""
+    from datetime import date
+    _, api = _szene_werk()
+    ordner = tmp_path / "el"
+    ordner.write_text("kein Ordner", encoding="utf-8")
+    tage = iter([date(2026, 12, 15), date(2026, 12, 15), date(2026, 12, 16)])
+    for _ in range(3):
+        tag = next(tage)
+        ein_durchlauf(api, fragen=Fragen(), tageszaehler=_zaehler(ordner, tag), heute=lambda t=tag: t, **F)
+    assert [h["key"] for h in api.rufe("hinweis")] == ["elevenlabs_zaehler_2026_12_15", "elevenlabs_zaehler_2026_12_16"]
 
 
 def test_unter_der_grenze_wird_gesprochen_und_gezaehlt(F, tmp_path, direkt):
@@ -2202,6 +2306,7 @@ def test_buchen_scheitert_nach_dem_nehmen_kein_sprechen(F, tmp_path, direkt):
     zaehler.buchen = kaputt
     ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F)
     assert api.rufe("szene_nehmen") and not sprechen_fake.gerufen and not api.rufe("szene_fehler")
+    assert [h["satz"] for h in api.rufe("hinweis")] == [SATZ_ZAEHLER]      # die genommene Szene wartet (5b)
 
 
 def test_direkt_sprechen_scheitert_wird_als_fehler_gebucht(F, tmp_path, direkt):

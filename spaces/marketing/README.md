@@ -91,6 +91,15 @@ Zustandswechsel ist eine SQL-Funktion `marketing.video_*`.
   `TON_ELEVENLABS_STIMMEN` (`{"standard": "<voice_id>"}`), Tonformat aus `ELEVENLABS_FORMAT` (`pcm_44100` gibt es
   erst ab dem Pro-Tarif; `mp3_44100_192` geht im Creator-Tarif). Faellt ElevenLabs aus, scheitert die Szene mit
   einem klaren Satz; eine lokale Stimme gibt es in diesem Modus nicht.
+- Tagesgrenze fuer ElevenLabs (seit 15.12.2026): `WERKBANK_ELEVENLABS_TAG` am Werkbank-Arbeiter ist die Hoechstzahl
+  der Szenen am Tag ueber ElevenLabs (ganze Zahl ab 0, Standard 40; ungueltig gilt ebenfalls 40). Gezaehlt wird in
+  `%LOCALAPPDATA%\VibeMind\elevenlabs_tag\<JJJJ-MM-TT>.jsonl` (eine Datei je Tag, ohne Text und Schluessel). An der
+  Grenze wartet die Szene bis morgen, ohne Fehler, und das Werk bekommt einmal am Tag einen Hinweis. Fail-closed:
+  Ist der Zaehler nicht lesbar oder schreibbar, wird nicht gesprochen; die Szene wartet mit eigenem Hinweis. Eine
+  Ersatzstimme gibt es nicht, weder an der Grenze noch bei einem Ausfall. Hinweise kommen nur an Werke, die wirklich
+  eine Szene zum Sprechen haben. Randfall im Dienst-Modus (Sprech-Dienst :8138): Ob der Dienst ElevenLabs nimmt,
+  zeigt erst seine Antwort. Wechselt der Weg am selben Tag von direkt auf den Dienst, kann bei vollem Zaehler noch
+  genau eine Szene durchgehen. Am PC laeuft der Direktmodus.
 - Aussehen einer anderen Firma: `WERKBANK_ERKLAER_MARKEN = "Muster=Firmenordner|Anzeigename|Logo-Datei|Mandanten;..."` am Werkbank-Arbeiter.
   Das Muster (`*`, `?`, Gross-/Kleinschreibung egal) passt auf den Namen des Konzepts aus Rowboat
   (`eingabe.konzept.name`); Farbe, Schriften und Logo kommen dann aus `companys/<Firmenordner>/Marke.md`, der

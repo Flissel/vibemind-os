@@ -805,6 +805,28 @@ def test_tagesgrenze_hinweis_nur_fuer_heute(c, a, monkeypatch):
         assert "Tagesgrenze für ElevenLabs" not in _seite(c), zaehler
 
 
+def test_zaehler_hinweis_nur_fuer_heute(c, a, monkeypatch):
+    """Brief 5b: der Arbeiter meldet einen kaputten Zaehler fuers Sprechen als Hinweis elevenlabs_zaehler_<JJJJ_MM_TT>;
+    die Seite zeigt ihren eigenen Satz nur am selben Tag (nie den gespeicherten)."""
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    satz = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
+    a.zaehler = {"hinweise": [{"key": "elevenlabs_zaehler_2026_12_15", "satz": "<b>egal</b>"}]}
+    t = _seite(c)
+    assert satz in t and "egal" not in t and "Tagesgrenze für ElevenLabs" not in t
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert "The counter for ElevenLabs is not usable right now. The scene waits." in en
+    a.zaehler = {"hinweise": [{"key": "elevenlabs_zaehler_2026_12_15"}, {"key": "elevenlabs_tag_2026_12_15_g40"}]}
+    t = _seite(c)
+    assert satz in t and "Tagesgrenze für ElevenLabs erreicht (40 Szenen heute)" in t
+    for zaehler in ({"hinweise": [{"key": "elevenlabs_zaehler_2026_12_14"}]},
+                    {"hinweise": [{"key": "elevenlabs_zaehler_2026_12_15x"}]},
+                    {"hinweise": [{"key": "elevenlabs_zaehler"}]},
+                    {"hinweise": [{"key": "elevenlabs_tag_2026_12_15_g40"}]}, {"hinweise": "kaputt"}, {}):
+        a.zaehler = zaehler
+        assert "Der Zähler für ElevenLabs" not in _seite(c), zaehler
+
+
 def test_skript_ohne_radio_zaehlung():
     skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
     assert "input[type=radio]" not in skript and "fetch" not in skript

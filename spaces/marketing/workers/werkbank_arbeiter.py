@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import date
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -57,6 +57,7 @@ GRUND_GLIEDERUNG = "Die Gliederung ließ sich nicht schreiben – bitte Wunsch e
 SATZ_DECKEL = ("Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter geht es mit „Verbessern“ oder "
                "„Ganz neu ab Gliederung“.")
 SATZ_TAGESGRENZE = "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die Szene wartet bis morgen."
+SATZ_ZAEHLER = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
 
 
 class BudgetErschoepft(Exception):
@@ -785,9 +786,50 @@ def _zaehler_kaputt(c: _Lauf, e: Exception) -> None:
                     type(e).__name__)
 
 
+def _leihe_abgelaufen(bis, jetzt: datetime) -> bool:
+    """vergeben_bis (ISO-Zeit vom Server) liegt vor `jetzt`. Fehlt der Wert oder ist er nicht lesbar: nein (wie
+    `vergeben_bis < now()` mit NULL am Server)."""
+    try:
+        zeit = datetime.fromisoformat(str(bis))
+    except (TypeError, ValueError):
+        return False
+    if zeit.tzinfo is None:
+        zeit = zeit.replace(tzinfo=timezone.utc)
+    return zeit < jetzt
+
+
+def _szene_wartet(c: _Lauf, werk: dict) -> bool:
+    """Hat das Werk eine Szene, die `szene_nehmen` jetzt vergeben und der Arbeiter sprechen wuerde? Wie
+    video_szene_nehmen (099): text_ok ohne Fehler oder wird_erzeugt mit abgelaufener Leihe. Eine Szene mit einem
+    Fehler, den der Server noch nicht kennt (fehler_offen), wird nicht gesprochen."""
+    jetzt, offen = datetime.now(timezone.utc), c.gedaechtnis["fehler_offen"]
+    for s in werk.get("szenen") or []:
+        if not isinstance(s, dict) or str(s.get("id")) in offen:
+            continue
+        if s.get("stand") == "text_ok" and s.get("fehler") is None:
+            return True
+        if s.get("stand") == "wird_erzeugt" and _leihe_abgelaufen(s.get("vergeben_bis"), jetzt):
+            return True
+    return False
+
+
+def _tag_hinweis(c: _Lauf, aid: str, schluessel: str, satz: str) -> None:
+    """Hinweis zum Sprechen einmal je Werk und Schluessel (der Schluessel traegt den Tag)."""
+    if (aid, schluessel) not in c.gedaechtnis["tag_gemeldet"]:
+        c.hinweis(aid, schluessel, satz)
+        c.gedaechtnis["tag_gemeldet"].add((aid, schluessel))
+
+
+def _zaehler_hinweis(c: _Lauf, aid: str) -> None:
+    """Zaehler nicht nutzbar und eine Szene wartet: eigener Hinweis, einmal je Werk und Tag, ohne Pfad und
+    Fehlertext."""
+    _tag_hinweis(c, aid, f"elevenlabs_zaehler_{c.heute():%Y_%m_%d}", SATZ_ZAEHLER)
+
+
 def _tagesgrenze_frei(c: _Lauf, werk: dict, weg: str | None) -> bool | None:
-    """Vor `szene_nehmen`: True = sprechen erlaubt, False = Tagesgrenze erreicht (Hinweis einmal je Werk und Tag),
-    None = Zaehler kaputt (fail-closed: die Szene wartet, kein Fehler, keine Leihe verbraucht)."""
+    """Vor `szene_nehmen`: True = sprechen erlaubt, False = Tagesgrenze erreicht, None = Zaehler kaputt (fail-closed:
+    die Szene wartet, kein Fehler, keine Leihe verbraucht). Hinweis (einmal je Werk und Tag) und False gibt es nur,
+    wenn das Werk eine Szene hat, die jetzt gesprochen wuerde; sonst None ohne Hinweis (Brief 5b)."""
     if weg is None:
         return True
     z, tag = c.tageszaehler, c.heute().isoformat()
@@ -798,16 +840,17 @@ def _tagesgrenze_frei(c: _Lauf, werk: dict, weg: str | None) -> bool | None:
             z.schreibbar()
     except ZaehlerFehler as e:
         _zaehler_kaputt(c, e)
+        if _szene_wartet(c, werk):
+            _zaehler_hinweis(c, str(werk["auftrag"]))
         return None
     c.gedaechtnis["zaehler_kaputt"] = False
     grenze = tagesgrenze()
     if gezaehlt < grenze or (weg == "dienst" and not dienst):
         return True
-    aid = str(werk["auftrag"])
-    schluessel = f"elevenlabs_tag_{tag.replace('-', '_')}_g{grenze}"
-    if (aid, schluessel) not in c.gedaechtnis["tag_gemeldet"]:
-        c.hinweis(aid, schluessel, SATZ_TAGESGRENZE.format(n=grenze))
-        c.gedaechtnis["tag_gemeldet"].add((aid, schluessel))
+    if not _szene_wartet(c, werk):
+        return None
+    _tag_hinweis(c, str(werk["auftrag"]), f"elevenlabs_tag_{tag.replace('-', '_')}_g{grenze}",
+                 SATZ_TAGESGRENZE.format(n=grenze))
     return False
 
 
@@ -924,7 +967,8 @@ def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
     marke = erklaer_marke(werk)
     return {"firma": marke[1] if marke else an_wortgrenze(str(eingabe.get("firma") or werk.get("mandant") or "")),
             "titel": an_wortgrenze(str(gliederung.get("titel") or eingabe.get("thema") or "")),
-            "stufe": stufe[:60], "stufe_nr": namen.index(stufe) + 1 if stufe in namen else None, "stufen": len(namen),
+            "stufe": an_wortgrenze(stufe), "stufe_nr": namen.index(stufe) + 1 if stufe in namen else None,
+            "stufen": len(namen),
             "figur": figur, "figur_name": figur.capitalize(),
             "figur_gross": (bool(nummern) and zeile.get("nr") in (nummern[0], nummern[-1]))
                            or zeile.get("bildart") == "avatar_gross"}
@@ -965,6 +1009,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         # fail-closed: ohne gebuchte Zeile kein Sprechen. Die Szene wartet; ihre Leihe laeuft ab und sie wird neu
         # vergeben (kein Fehler, den erst "Nochmal versuchen" loest).
         _zaehler_kaputt(c, ZaehlerFehler())
+        _zaehler_hinweis(c, aid)
         return None
     phase = "sprechen"
     try:
