@@ -111,3 +111,19 @@
 .erklaer .bildschirm-bild { max-width: min(100%, 1300px); max-height: 620px; }
 .erklaer .t-bildschirm .kopf.mittel { font-size: calc(46px * var(--s, 1)); margin-bottom: 20px; }
 .erklaer .unterschrift { margin-top: 18px; font-size: 32px; }
+
+/* Bilder, die aufploppen (15.12.2026, Feld `bilder` eines Schritts): oben rechts ueber der kleinen Figur (ab y 700)
+   und ueber der grossen (ab y 530). top zaehlt ab dem Schritt, der im Erklaervideo bei y 120 beginnt: das Bild steht
+   also bei y 190 bis hoechstens 520. Jedes Bild bis auf das letzte geht (.geht, --weg), wenn das naechste kommt. */
+.erklaer .popbild { position: absolute; right: 150px; top: 70px; z-index: 6; max-width: 330px; max-height: 330px;
+  width: auto; height: auto; border-radius: 22px; box-shadow: 0 18px 40px rgba(0,0,0,.28); opacity: 0;
+  animation: pop .5s cubic-bezier(.3,1.4,.6,1) var(--d, 0s) both; }
+.erklaer .popbild.geht { animation: pop .5s cubic-bezier(.3,1.4,.6,1) var(--d, 0s) both, weg .25s ease-in var(--weg) forwards; }
+@keyframes pop { 0% { opacity: 0; transform: scale(.2) rotate(-14deg); } 60% { opacity: 1; transform: scale(1.12) rotate(4deg); } 100% { opacity: 1; transform: scale(1) rotate(var(--r, -3deg)); } }
+@keyframes weg { from { opacity: 1; transform: scale(1) rotate(var(--r, -3deg)); } to { opacity: 0; transform: scale(.6) rotate(8deg); } }
+/* Mit Bild rueckt der Inhalt wie bei der grossen Figur nach links (video_slides._BREITE["gross"]); .mit-bild sitzt
+   am Schritt neben .v0/.v1/.v2 und schlaegt so .erklaer .v<n> .inhalt. */
+.erklaer .mit-bild.v0 .inhalt { width: 1220px; }                                        /* x 160-1380 */
+.erklaer .mit-bild.v1 .inhalt { width: 1220px; }                                        /* x 150-1370 */
+.erklaer .mit-bild.v1 .agenda { width: 100%; }
+.erklaer .mit-bild.v2 .inhalt { width: 1060px; }                                        /* Inhalt x 420-1340 */

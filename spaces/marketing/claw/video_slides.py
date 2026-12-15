@@ -6,6 +6,9 @@ am Satz `ab_satz` der gesprochenen Szene und steht bis zum Beginn des naechsten 
 HTML-Bausteine unter video_werkbank/vorlagen/ (rahmen.html, <vorlage>.html, stil.css); Schriften kommen aus
 claw/schriftdateien (lokal, nie von einem CDN). Alle Texte laufen durch html.escape. Dieses Modul importiert nichts
 Schweres (kein Sprechmodell, kein Netz, kein HyperFrames-Aufruf).
+
+Freiwillige Felder eines Schritts neben denen der Vorlage: `mehr` (Karte "Mehr dazu im Video") und `bilder` (1 bis 3
+Bilddateien neben der HTML-Datei, die im Erklaervideo auf der Folie aufploppen; siehe BILDER_VORLAGEN, komposition).
 """
 from __future__ import annotations
 
@@ -76,6 +79,12 @@ HELL_CSS = (f".logo, .erklaer .kopfzeile .logo {{ background: {PLAKETTE}; paddin
             ".codezeilen li.markiert { background: rgba(0,0,0,.07); }")
 _PUNKT_FELDER = {"punkte", "erklaerung", "zitat"}        # Obergrenze PUNKT_MAX; alle anderen Textfelder ZEILE_MAX
 _BILD_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.(png|jpg|jpeg|webp)")   # Bild der Bildschirm-Folie neben der HTML-Datei
+# Bilder, die aufploppen (15.12.2026): freiwilliges Feld `bilder` eines Schritts (nicht in FELDER, wie `mehr`), eine
+# Liste von 1 bis BILDER_MAX schlichten Dateinamen (_BILD_NAME), die neben der HTML-Datei liegen. Nur auf den
+# BILDER_VORLAGEN erlaubt und nur im Erklaervideo gezeigt; ohne Rahmen wird das Feld uebergangen.
+BILDER_MAX = 3
+BILDER_VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich")
+_BILD_DREHUNG = ("-3deg", "3deg", "-2deg")
 
 
 @dataclass
@@ -170,6 +179,14 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
             fehler.append(f"{vorlage}: mehr gibt es auf dieser Folie nicht")
         else:
             _text_fehler(vorlage, "mehr", f.get("mehr"), ZEILE_MAX, fehler)
+    if "bilder" in f:                    # freiwillig; steht es da, gelten die Regeln (auch eine leere Liste ist falsch)
+        if vorlage not in BILDER_VORLAGEN:
+            fehler.append(f"{vorlage}: bilder gibt es auf dieser Folie nicht")
+        else:
+            b = f.get("bilder")
+            if not (isinstance(b, list) and 1 <= len(b) <= BILDER_MAX
+                    and all(isinstance(n, str) and _BILD_NAME.fullmatch(n) for n in b)):
+                fehler.append(f"{vorlage}: bilder nennt 1 bis {BILDER_MAX} Bilddateien (png, jpg, jpeg, webp)")
     return fehler
 
 
@@ -479,6 +496,41 @@ def _punkt_zeiten(n: int, p: Schritt, erste: float = 0.45) -> list[float]:
     return [min(z, spaet) for z in zeiten]
 
 
+def _bilder(p: Schritt) -> list[str]:
+    """Schlichte Dateinamen aus `bilder` (hoechstens BILDER_MAX), nur auf den Vorlagen mit Bildern; sonst leer."""
+    roh = p.felder.get("bilder")
+    if p.vorlage not in BILDER_VORLAGEN or not isinstance(roh, list):
+        return []
+    return [n for n in roh if isinstance(n, str) and _BILD_NAME.fullmatch(n)][:BILDER_MAX]
+
+
+def _bild_zeiten(n: int, p: Schritt) -> list[float]:
+    """Erscheinen je Bild, relativ zum Schritt: bei Vorlagen, deren Inhalt einblendet, zusammen mit Punkt i; sonst
+    das erste nach 0,6 s und jedes weitere an der naechsten Einblendung (ohne sie 2,0 s nach dem vorigen)."""
+    if p.vorlage in EINBLENDEN:
+        return _punkt_zeiten(n, p)
+    zeiten = [0.6]
+    for k in range(1, n):
+        if k - 1 < len(p.einblendungen):
+            zeiten.append(max(zeiten[-1] + 0.1, p.einblendungen[k - 1] - p.start_s))
+        else:
+            zeiten.append(zeiten[-1] + 2.0)
+    spaet = max(0.0, p.dauer_s - 0.6)
+    return [min(z, spaet) for z in zeiten][:n]
+
+
+def _popbilder(namen: list[str], p: Schritt) -> str:
+    """<img class="popbild"> je Bild; jedes ausser dem letzten geht kurz bevor das naechste erscheint (--weg)."""
+    zeiten = _bild_zeiten(len(namen), p)
+    teile = []
+    for i, (name, z) in enumerate(zip(namen, zeiten)):
+        klasse, stil = "popbild", f"--d:{z:.2f}s; --r:{_BILD_DREHUNG[i % len(_BILD_DREHUNG)]}"
+        if i + 1 < len(namen):
+            klasse, stil = "popbild geht", f"{stil}; --weg:{max(0.0, zeiten[i + 1] - 0.05):.2f}s"
+        teile.append(f'<img class="{klasse}" src="{_e(name)}" alt="" style="{stil}">')
+    return "".join(teile)
+
+
 def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
     f, v = p.felder, p.vorlage
     k = f"{_dichte(v, f, variante, modus):.2f}"
@@ -623,7 +675,12 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
 
     Mit `erklaer` ({firma, titel, stufe, stufe_nr, stufen, figur, figur_name, figur_gross}) bekommt die Szene den
     Rahmen des Erklaervideos; die Mundbilder der Figur (`figur_dateien`) liegen dann neben der HTML-Datei und
-    `mund_css` (aus `video_mund.keyframes`) bewegt den Mund im Takt der Stimme. Ohne `erklaer` bleibt alles wie bisher."""
+    `mund_css` (aus `video_mund.keyframes`) bewegt den Mund im Takt der Stimme. Ohne `erklaer` bleibt alles wie bisher.
+
+    Nennt ein Schritt `bilder` (1 bis BILDER_MAX schlichte Dateinamen neben der HTML-Datei, nur auf BILDER_VORLAGEN),
+    ploppen sie im Erklaervideo oben rechts auf (bei einblendenden Vorlagen mit Punkt i, sonst ab 0,6 s nacheinander),
+    jedes bis auf das letzte geht, wenn das naechste kommt; der Schritt traegt dann mit-bild und nutzt fuer die Dichte
+    den Platz der grossen Figur. Ohne `erklaer` wird `bilder` uebergangen."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
@@ -666,10 +723,13 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         mehr = p.felder.get("mehr") if p.vorlage != "ausgaenge" else None
         karte = (f'<div class="mehr"><span>Mehr dazu im Video</span><b>{_e(mehr)}</b></div>'
                  if isinstance(mehr, str) and mehr.strip() else "")
+        # Bilder ploppen nur im Erklaervideo auf; der Inhalt rueckt dann wie bei der grossen Figur nach links
+        bilder = _bilder(p) if erklaer is not None else []
+        mit_bild = " mit-bild" if bilder else ""
         teile.append(
-            f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}" data-start="{p.start_s:.3f}" '
+            f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}" data-start="{p.start_s:.3f}" '
             f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
-            f'<div{zoom}>{_inhalt(p, variante, modus)}</div>{karte}</div>')
+            f'<div{zoom}>{_inhalt(p, variante, "gross" if bilder else modus)}</div>{_popbilder(bilder, p)}{karte}</div>')
 
     logo = logo_name(marke)
     klasse = ""

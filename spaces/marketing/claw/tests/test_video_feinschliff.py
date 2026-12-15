@@ -134,3 +134,114 @@ def test_marker_grenze_bei_0_40():
     assert video_slides.ZAHL_MARKER_AB == 0.40
 
 
+
+
+# --- 4. Bilder, die aufploppen ----------------------------------------------------------------------
+
+def pruefen(schritt):
+    return bild_pruefen({"schritte": [S("titel", 0), schritt]}, 3)
+
+
+@pytest.mark.parametrize("vorlage", ["titel", "stichpunkte", "zahl", "zitat", "vergleich"])
+def test_bilder_gueltig(vorlage):
+    assert pruefen(S(vorlage, 1, bilder=["a.png"])) == []
+    assert pruefen(S(vorlage, 1, bilder=["a.png", "b-2.jpg", "c_3.webp"])) == []
+
+
+def test_bilder_vorlagen():
+    assert video_slides.BILDER_VORLAGEN == ("titel", "stichpunkte", "zahl", "zitat", "vergleich")
+    assert video_slides.BILDER_MAX == 3
+
+
+@pytest.mark.parametrize("bilder", [[], ["a.png"] * 4, ["../x.png"], ["a b.png"], ["a.gif"], "a.png", None, [5],
+                                    ["a.png", "http://x/y.png"]])
+def test_bilder_ungueltig(bilder):
+    fehler = pruefen(S("stichpunkte", 1, bilder=bilder))
+    assert any("stichpunkte: bilder nennt 1 bis 3 Bilddateien (png, jpg, jpeg, webp)" in f for f in fehler), fehler
+
+
+@pytest.mark.parametrize("vorlage", ["agenda", "code", "ausgaenge", "bildschirm"])
+def test_bilder_auf_falscher_vorlage(vorlage):
+    fehler = pruefen(S(vorlage, 1, bilder=["a.png"]))
+    assert any(f"{vorlage}: bilder gibt es auf dieser Folie nicht" in f for f in fehler), fehler
+
+
+def test_ohne_feld_keine_pruefung():
+    assert pruefen(S("stichpunkte", 1)) == []
+
+
+def drei_punkte_zwei_bilder(**extra):
+    return [S("titel", 0), S("stichpunkte", 1, punkte=["Eins", "Zwei", "Drei"], bilder=["a.png", "b.webp"], **extra)]
+
+
+def test_bilder_ploppen_mit_den_punkten_auf():
+    html = html_erklaer(drei_punkte_zwei_bilder())
+    teil = html[html.index('id="schritt2"'):]
+    schritt = re.search(r'<div id="schritt2" class="([^"]*)"', html).group(1).split()
+    assert "mit-bild" in schritt and "v0" in schritt
+    bilder = re.findall(r'<img class="(popbild[^"]*)" src="([^"]*)" alt="" style="([^"]*)">', teil)
+    assert [(k, s) for k, s, _ in bilder] == [("popbild geht", "a.png"), ("popbild", "b.webp")]
+    punkte = re.findall(r'<li class="rein" style="--d:([0-9.]+)s"', teil)
+    d = [re.search(r"--d:([0-9.]+)s", st).group(1) for _, _, st in bilder]
+    assert d == punkte[:2]
+    weg = re.search(r"--weg:([0-9.]+)s", bilder[0][2]).group(1)
+    assert abs(float(weg) - (float(d[1]) - 0.05)) < 0.006 and "--weg" not in bilder[1][2]
+    assert "--r:-3deg" in bilder[0][2] and "--r:3deg" in bilder[1][2]
+    # die Bilder stehen nach dem Bewegungsblock im Schritt
+    assert teil.index('class="bewegung') < teil.index('class="popbild')
+    assert html.count('class="popbild') == 2
+
+
+def test_bilder_ohne_einblendung_kommen_nacheinander():
+    saetze = [SAETZE_1_2_3[0], SAETZE_1_2_3[1]]
+    plan = zeitplan({"schritte": [S("titel", 0), S("zahl", 1, bilder=["a.png", "b.png", "c.png"])]}, saetze, 9.0)
+    html = komposition(szene(), plan, {}, "ton.wav", 9.0, erklaer=ERKLAER)
+    d = [float(x) for x in re.findall(r'class="popbild[^"]*" src="[^"]*" alt="" style="--d:([0-9.]+)s', html)]
+    assert d == [0.6, 2.6, 4.6]
+    assert re.findall(r"--r:(-?\d)deg", html) == ["-3", "3", "-2"]
+    assert html.count('class="popbild geht"') == 2
+
+
+def test_bilder_kommen_hoechstens_kurz_vor_dem_ende():
+    html = html_erklaer([S("titel", 0), S("zahl", 2, bilder=["a.png", "b.png", "c.png"])])   # Schritt 4,3 bis 6,0 s
+    d = [float(x) for x in re.findall(r'class="popbild[^"]*" src="[^"]*" alt="" style="--d:([0-9.]+)s', html)]
+    assert d and max(d) <= 1.7 - 0.6 + 1e-9
+
+
+def test_ohne_erklaer_werden_bilder_ignoriert():
+    mit = html_fuer(drei_punkte_zwei_bilder())
+    ohne = html_fuer([S("titel", 0), S("stichpunkte", 1, punkte=["Eins", "Zwei", "Drei"])])
+    assert mit == ohne and 'class="popbild' not in mit
+
+
+def test_ohne_bilder_kein_popbild_im_markup():
+    html = html_erklaer([S("titel", 0), S("stichpunkte", 1, punkte=["Eins", "Zwei", "Drei"])])
+    assert 'class="popbild' not in html and " mit-bild" not in html.split("</style>")[1]
+
+
+def test_nur_schlichte_namen_erscheinen():
+    plan = zeitplan({"schritte": [S("titel", 0), S("zitat", 1)]}, SAETZE_1_2_3, 6.0)
+    plan[1].felder = {**plan[1].felder, "bilder": ['"><script>.png', "../x.png", "ok.png"]}
+    html = komposition(szene(), plan, {}, "ton.wav", 6.0, erklaer=ERKLAER)
+    assert "<script>" not in html and "../x.png" not in html and 'src="ok.png"' in html
+    assert html.count('class="popbild') == 1
+
+
+def test_popbild_css_steht_im_html():
+    css = css_aus(html_erklaer(drei_punkte_zwei_bilder()))
+    assert "@keyframes pop" in css and "@keyframes weg" in css
+    assert re.search(r"\.erklaer \.popbild \{[^}]*max-height: 330px", css)
+    assert re.search(r"\.erklaer \.popbild\.geht \{[^}]*weg \.25s ease-in var\(--weg\) forwards", css)
+    for v, breite in ((0, 1220), (1, 1220), (2, 1060)):
+        assert re.search(rf"\.erklaer \.mit-bild\.v{v} \.inhalt \{{[^}}]*width: {breite}px", css)
+
+
+def test_mit_bild_nutzt_den_platz_der_grossen_figur():
+    lang = ["Jede Anfrage laeuft ueber denselben Weg und wird dort einheitlich protokolliert"] * 3
+    def k(html):
+        return float(re.findall(r'<div class="inhalt" style="--k:([0-9.]+)"', html)[-1])
+    ohne = html_erklaer([S("titel", 0), S("stichpunkte", 1, punkte=lang)])
+    mit = html_erklaer([S("titel", 0), S("stichpunkte", 1, punkte=lang, bilder=["a.png"])])
+    assert k(mit) < k(ohne)
+    f = {"ueberschrift": "Kopf", "punkte": lang}
+    assert k(mit) == video_slides._dichte("stichpunkte", f, 0, "gross")
