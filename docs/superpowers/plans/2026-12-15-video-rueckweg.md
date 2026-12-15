@@ -31,6 +31,12 @@ Rowboat über `POST /rpc/<kanal>` wie `werkbank_bote._rpc`.
   `<aside id="rowboat-video-rueckweg">…</aside>` direkt vor dem letzten `</body>`, bei neuer Fassung ersetzt.
   `video` (samt `video.auftrag`) bleibt unverändert. Neue Seite muss mit `konzept_lesen.lesen` gültig lesbar sein,
   gleiches `video`, Block ≤ 20.000 UTF-16-Einheiten; sonst Konzept nicht schreiben.
+- Knopf im Kasten: `<button type="button" data-pfad="<HTML-maskierter Notizpfad>"
+  onclick="parent.postMessage({type:'rowboat:notiz-oeffnen',pfad:this.dataset.pfad},'*')">`. Der Konzeptname steht
+  nie in einem JavaScript-String; im Kasten-Text nur HTML-maskiert (`html.escape(..., quote=True)`).
+- Datenblock nach dem Ergänzen Zeichen für Zeichen gleich bis auf den Wert von `bezuege` (Test).
+- Nur Aufträge mit `mandant` = `WERKBANK_RUECKWEG_MANDANT`; fehlt die Einstellung, bleibt der Rückweg aus.
+- Höchstens 5 Konzepte (Notiz + Verweis) je Durchgang schreiben (`MAX_JE_DURCHGANG = 5`), Rest im nächsten Takt.
 - Konzept schreiben nur mit `expectedEtag` aus dem vorherigen `workspace:readFile`. Fehlschlag = nächster Takt.
 - Env: `WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI` (fehlt → Rückweg aus, einmal im Log), `MARKETING_ANZEIGE_URL`,
   `WERKBANK_RUECKWEG_STAND` (Merker-Datei, Vorgabe `~/.local/state/werkbank-rueckweg.json`).
@@ -46,7 +52,8 @@ Rowboat über `POST /rpc/<kanal>` wie `werkbank_bote._rpc`.
 2. Konzept wurde zwischen Lesen und Schreiben geändert → kein Überschreiben, Merker bleibt offen, nächster Takt neu.
 3. Zwei fertige Aufträge zum selben Konzept → nur der jüngste zählt; ältere Fassung überschreibt nie die neuere.
 4. Rowboat oder DB nicht erreichbar → bisheriger Bote-Durchgang läuft unverändert, Rückweg zählt Fehler.
-5. Merker-Datei fehlt oder ist kaputt → jede Notiz genau einmal neu, kein Absturz.
+5. Merker-Datei fehlt oder ist kaputt → jede Notiz genau einmal neu, höchstens 5 je Durchgang, kein Absturz.
+6. Auftrag eines anderen Mandanten mit passendem Konzeptpfad → weder Notiz noch Verweis.
 
 ---
 
@@ -85,7 +92,9 @@ Rowboat über `POST /rpc/<kanal>` wie `werkbank_bote._rpc`.
   - `konzept_ergaenzen` auf einem Musterkonzept (gültiger Block mit `video`, `bezuege: ["[[Marke/Marke]]"]`):
     `bezuege` enthält danach beide; `lesen(neu)` gültig, `video` gleich; Kasten mit `id="rowboat-video-rueckweg"`
     steht vor `</body>`, enthält `Fassung 1` und den `rowboat:notiz-oeffnen`-Pfad; zweiter Aufruf mit Fassung 2 →
-    genau ein Kasten, Fassung 2, `bezuege` ohne Dopplung; Name mit `</script` und `"` → Block bleibt gültig;
+    genau ein Kasten, Fassung 2, `bezuege` ohne Dopplung; Name mit `'`, `"`, `</script>`, `<` und Zeilenumbruch → Block bleibt gültig,
+    Kasten enthält den Namen nur maskiert, kein `pfad:'` im Kasten, Pfad nur in `data-pfad`; Block-Text nach dem
+    Ergänzen gleich dem alten bis auf den `bezuege`-Wert;
     kein Block / ungültiger Block / kein `</body>` / Block würde > 20.000 → None.
 - [ ] FAIL sehen, implementieren (Block per `konzept_lesen`-Regeln finden: das `<script id="rowboat-konzept"
       type="application/json">`-Element; nur dessen Inhalt neu serialisieren mit `json.dumps(..., ensure_ascii=False)`
@@ -98,7 +107,7 @@ Rowboat über `POST /rpc/<kanal>` wie `werkbank_bote._rpc`.
 **Interfaces:**
 - Consumes Task 2.
 - Produces `fertige_lesen(db) -> list[Fertig]` (eine SELECT-Abfrage, siehe unten) und
-  `rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str) -> dict` mit Zählern
+  `rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str) -> dict` mit Zählern
   `{"notizen": n, "konzepte": n, "konflikte": n, "fehler": n}`. `rpc(kanal, body)` wie `werkbank_bote._rpc`.
 - SQL (nur lesen, Ergebnis als jsonb je Zeile): Video-Aufträge `a.art = 'video'`, `a.eingabe->'konzept'->>'pfad'`
   beginnt mit `knowledge/Konzepte/`, `a.ergebnis ? 'datei'`, `a.geaendert > now() - interval '14 days'`, verbunden
@@ -112,6 +121,8 @@ Rowboat über `POST /rpc/<kanal>` wie `werkbank_bote._rpc`.
   - Konzept-Schreiben wirft (Etag-Konflikt) → `konflikte` +1, Merker nicht gesetzt, nächster Durchgang versucht erneut.
   - `konzept_ergaenzen` gibt None → nur Notiz, Merker gesetzt (kein endloses Wiederholen).
   - ungültiger Konzeptpfad aus DB → übersprungen, kein RPC.
+  - Auftrag mit anderem `mandant` und passendem Konzeptpfad → kein RPC (Filter im SQL als Parameter UND in Python geprüft).
+  - 7 neue fertige Konzepte, leerer Merker → genau 5 geschrieben, die übrigen 2 im nächsten Durchgang.
   - DB wirft → `fehler` +1, kein RPC. Merker-Datei fehlt/kaputt → behandelt wie leer; Speichern atomar (temp + replace).
 - [ ] FAIL, implementieren, PASS, Commit `feat(marketing): Durchgang fuer den Video-Rueckweg`.
 
@@ -122,7 +133,8 @@ Rowboat über `POST /rpc/<kanal>` wie `werkbank_bote._rpc`.
 **Interfaces:** Consumes `video_rueckweg.rueckweg_durchgang`.
 
 - [ ] Tests:
-  - ohne `WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI` → Rückweg wird nicht aufgerufen, ein Log-Eintrag pro Prozess.
+  - ohne `WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI` oder ohne `WERKBANK_RUECKWEG_MANDANT` → Rückweg wird nicht
+    aufgerufen, ein Log-Eintrag pro Prozess.
   - mit Datei → Rückweg bekommt ein `rpc`, das den Notiz-Schlüssel nutzt (nicht den bisherigen), Host/URL wie `_rpc`.
   - Rückweg wirft → bisheriger `durchgang` liefert seine Zähler unverändert, Fehler nur als Typname im Log.
   - Schlüsselwert erscheint in keinem Log-Text (caplog).
@@ -135,7 +147,9 @@ Rowboat über `POST /rpc/<kanal>` wie `werkbank_bote._rpc`.
 
 **Files:** Create `docs/operations/2026-12-15-video-rueckweg-ausrollen.md`
 
-- [ ] Schritte je eigenes Ja (aus der Spec): Schlüssel `scoped-key add werkbank-notiz workspace:readFile,workspace:writeFile`
+- [ ] Voraussetzung zuerst: Pfadgrenze für Schlüssel im Rowboat-Server (Fork, Sitzung Rowboat) ausgerollt; ohne
+      sie wird der Schlüssel nicht angelegt. Hinweis: Link „Ansehen“ ist intern, Notiz nie nach außen.
+- [ ] Schritte je eigenes Ja (aus der Spec): Schlüssel mit Pfadgrenze `knowledge/Konzepte/` `scoped-key add werkbank-notiz workspace:readFile,workspace:writeFile`
       (Wert ungesehen in Datei, 0600), Env-Zeilen des Boten, `~/marketing-os` nachziehen (prüft, dass
       `konzept_lesen.py` dort liegt), `marketing-werkbank-bote.service` neu, Probe mit `50bbaab3`, Rückweg.
       Abhängigkeit nennen: Schutzregel im Konzept-Skill (Rowboat-Fork, Zweig cc/haengender-lauf, Commit

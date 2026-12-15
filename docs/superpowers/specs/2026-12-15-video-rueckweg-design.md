@@ -62,6 +62,19 @@ Ablauf in Ansatz A:
 - Jeder Wert in der Notiz wird einzeilig gemacht und von `[`, `]`, `(`, `)` befreit (kein eingeschleuster Link).
 - Der Schlüssel erscheint nie in Log oder Fehlertext (wie heute).
 
+Auflagen der Koordination (15.12., 16:44):
+1. **Pfadgrenze auf dem Server.** Der Rowboat-Server begrenzt den neuen Schlüssel selbst auf `knowledge/Konzepte/`
+   (Lesen und Schreiben). Das baut die Sitzung am Rowboat-Fork. Ohne diese Grenze wird der Schlüssel nicht
+   angelegt. Die Pfadprüfung im Boten bleibt zusätzlich.
+2. **Nur der Mandant des Betreibers.** Einstellung `WERKBANK_RUECKWEG_MANDANT`; nur Aufträge mit genau diesem
+   `mandant` zählen. Fehlt sie, bleibt der Rückweg aus (fail-closed).
+3. **Knopf ohne Skript-String.** Der Notizpfad steht HTML-maskiert in einem `data-pfad`-Attribut; der Klick liest
+   ihn aus (`this.dataset.pfad`). Kein Konzeptname in einem JavaScript-String. Der Datenblock ist nach dem Schreiben
+   Zeichen für Zeichen gleich bis auf `bezuege`.
+- Hinweis: Der Link „Ansehen“ ist eine interne Adresse. Die Notiz liegt nur in der Rowboat-Wissensbasis des
+  Betreibers und darf nie in ein öffentliches Repo oder nach außen gehen.
+- Merker kaputt oder fehlend: höchstens 5 Konzepte je Durchgang neu schreiben, der Rest folgt in den nächsten Takten.
+
 ## Verweis im Konzept (Felix, 15.12.: „Verweis auch im Konzept“)
 Das Konzept `knowledge/Konzepte/<Name>.html` bekommt zwei Dinge, beide nur einmal angelegt bzw. bei neuer Fassung
 ersetzt:
@@ -72,7 +85,8 @@ ersetzt:
 2. **Auf der Seite** ein kleiner Kasten am Ende von `<body>`, erkennbar an `id="rowboat-video-rueckweg"`: „Video
    fertig (Fassung n, m:ss)“ mit einem Knopf, der die Notiz öffnet. Der Knopf folgt der Regel des Konzept-Skills
    (`parent.postMessage({type: 'rowboat:notiz-oeffnen', pfad: 'knowledge/Konzepte/<Name> – Video.md'}, '*')`).
-   Bei neuer Fassung wird nur dieser Kasten ersetzt.
+   Bei neuer Fassung wird nur dieser Kasten ersetzt. Der Pfad steht im Attribut `data-pfad`, nicht im Skript
+   (Auflage 3 unten).
 
 Schutz für die Konzeptdatei:
 - Lesen mit `workspace:readFile`, Schreiben mit `workspace:writeFile` und `expectedEtag`. Hat jemand die Datei
@@ -86,7 +100,11 @@ Schutz für die Konzeptdatei:
 ## Ausrollen (Vorschlag, je eigenes Ja)
 1. Schlüssel anlegen: `scoped-key add werkbank-notiz workspace:readFile,workspace:writeFile` im Rowboat-Server, Wert ungesehen in die
    Schlüsseldatei auf der VM.
-2. Env des Boten: `WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI`, `MARKETING_ANZEIGE_URL`, `WERKBANK_RUECKWEG_STAND`.
+0. Voraussetzung: Pfadgrenze für Schlüssel im Rowboat-Server ausgerollt (Fork, Sitzung Rowboat), und die
+   Schutzregel im Konzept-Skill (Fork `cc/haengender-lauf`, 412897e13). Der Schlüssel wird mit Grenze
+   `knowledge/Konzepte/` angelegt.
+2. Env des Boten: `WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI`, `WERKBANK_RUECKWEG_MANDANT`, `MARKETING_ANZEIGE_URL`,
+   `WERKBANK_RUECKWEG_STAND`.
 3. `~/marketing-os` nachziehen, `marketing-werkbank-bote.service` neu starten.
 4. Probe mit dem heutigen Auftrag `50bbaab3`: Notiz erscheint neben „Technologie Probe LiteLLM kurz.html“.
 - Rückweg: Env-Zeile für den Schlüssel entfernen und den Boten neu starten; Schlüssel mit `scoped-key remove`
