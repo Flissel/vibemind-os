@@ -11,18 +11,18 @@ Plan: `docs/superpowers/plans/2026-12-15-video-rueckweg.md`.
 
 **Regel für jeden Schritt unten:** Jeder Schritt braucht ein eigenes Ja von Felix. Ein Ja gilt nur für diesen einen
 Schritt, nicht für den nächsten. Schritte, die nur lesen, sind als solche markiert. Auch sie laufen erst nach einem
-Ja, weil sie die VM, die Datenbank oder Rowboat berühren.
+Ja, weil sie den Mini-PC, die Datenbank oder Rowboat berühren.
 
-**Claims für jeden Schritt auf der VM:** Vor dem Start wird der Schritt zweimal geclaimt: in `WORKBOARD.md` im Repo
+**Claims für jeden Schritt auf dem Mini-PC:** Vor dem Start wird der Schritt zweimal geclaimt: in `WORKBOARD.md` im Repo
 Vibemind_V1 und im Vault in `C:\Users\User\Desktop\secondbrain\00_Meta\002_Koordination_Live.md`. Beide Claims
 sofort committen. Im Vault nur `git add <Pfad>`, nie `commit -a`. Nach dem Schritt beide Claims freigeben und das
-ebenso sofort committen. Steht dort ein fremder aktiver Claim auf der VM oder auf `~/marketing-os`: nicht anfangen,
+ebenso sofort committen. Steht dort ein fremder aktiver Claim auf dem Mini-PC oder auf `~/marketing-os`: nicht anfangen,
 Felix fragen.
 
 ## Was der Rückweg tut
 
-Felix übergibt in Rowboat ein Videokonzept an die Werkbank. Ist das Video fertig, schreibt der Werkbank-Bote auf der
-VM spätestens einen Takt (60 s) später zwei Dinge nach Rowboat:
+Felix übergibt in Rowboat ein Videokonzept an die Werkbank. Ist das Video fertig, schreibt der Werkbank-Bote auf dem
+Mini-PC spätestens einen Takt (60 s) später zwei Dinge nach Rowboat:
 
 1. **Eine Notiz neben dem Konzept:** `knowledge/Konzepte/<Name> – Video.md` (Gedankenstrich, je ein Leerzeichen
    davor und danach). Bei einer neuen Fassung wird die Notiz ersetzt.
@@ -38,7 +38,7 @@ das Konzept unberührt, und nur die Notiz entsteht. Nach 10 gescheiterten Versuc
 für diese Fassung auf.
 
 Der Bote liest die Datenbank nur (ein SELECT). Er spricht Rowboat nur über `workspace:readFile` und
-`workspace:writeFile` an, mit einem eigenen, engen Schlüssel. Ein kleiner Merker auf der VM hält fest, welche Fassung
+`workspace:writeFile` an, mit einem eigenen, engen Schlüssel. Ein kleiner Merker auf dem Mini-PC hält fest, welche Fassung
 schon geschrieben ist. So schreibt der Bote nur bei einer Änderung.
 
 ### Der Code
@@ -99,17 +99,18 @@ Die Regel sagt den Rowboat-Agenten, dass sie den Kasten `rowboat-video-rueckweg`
 der nächsten Fassung zurück. Die Notiz selbst bleibt davon unberührt. Die Regel kommt mit dem nächsten Rowboat-Bau aus
 dem Fork. Sie hindert den Rückweg nicht, er funktioniert auch ohne sie.
 
-**0c Code-Stand für die VM: ein fester Stand, nicht master.** `~/marketing-os` auf der VM folgt master nicht mehr.
-Der Checkout steht losgelöst (detached) auf einem festen Commit: heute `ac38b227`, nach dem nächsten Block `82a9618a`.
+**0c Code-Stand für den Mini-PC: ein fester Stand, nicht master.** `~/marketing-os` auf dem Mini-PC folgt master nicht mehr.
+Der Checkout steht losgelöst (detached) auf einem festen Commit, seit 15.12. 19:04 auf `82a9618a`.
 Eine Sperre verbietet dort, master auszuchecken oder vorzuspulen. master enthält Arbeit, die noch nicht ausgerollt
-ist. Darum kommt der Rückweg nicht über master auf die VM, sondern so:
+ist. Darum kommt der Rückweg nicht über master auf den Mini-PC, sondern so:
 
 1. Die Koordination nennt die Basis: den Commit, der dann in `~/marketing-os` läuft. Unten heißt er `<Basis>` (der
-   Mini-PC-/VM-Stand).
+   Mini-PC-Stand). **Stand 15.12. 19:04:** `<Basis>` = `82a9618a`, `<Ausroll-Zweig>` = `cc/video-rueckweg-ausrollen`.
+   Läuft am Mini-PC beim Ausrollen ein anderer Commit, baut die Rückweg-Sitzung den Zweig neu.
 2. Erst danach baut die Rückweg-Sitzung auf Wort der Koordination einen eigenen Zweig `<Ausroll-Zweig>`: `<Basis>`
    plus nur die Rückweg-Commits (per cherry-pick oder rebase). Sie pusht ihn nach `origin`. Sein Kopf heißt unten
    `<neuer Stand>`. Wer ausrollt, baut diesen Zweig nicht selbst.
-3. Vor jedem Schritt auf der VM prüfen (nur lesen, im Checkout der Rückweg-Sitzung):
+3. Vor jedem Schritt auf dem Mini-PC prüfen (nur lesen, im Checkout der Rückweg-Sitzung):
 
    ```
    git merge-base --is-ancestor <Basis> <neuer Stand> && echo "ok: baut auf der Basis auf"
@@ -137,12 +138,12 @@ ist. Darum kommt der Rückweg nicht über master auf die VM, sondern so:
 Ohne die Einstellungen aus Schritt 2 bleibt der Rückweg auch mit dem neuen Code aus. Der Bote meldet das einmal im
 Log. Das ist gewollt (fail-closed).
 
-**0d Unit und Umgebung des Boten (nur lesen).** Die Koordination hat das am 15.12. auf der VM gelesen. Vor dem
+**0d Unit und Umgebung des Boten (nur lesen).** Die Koordination hat das am 15.12. auf dem Mini-PC gelesen. Vor dem
 Ausrollen nur die Namen noch einmal nachprüfen.
 
 - System-Unit `/etc/systemd/system/marketing-werkbank-bote.service`. Darum unten immer `sudo systemctl …` und
   `journalctl -u …`. Varianten mit `--user` gelten hier nicht.
-- `User=debian`. Alle Schritte auf der VM laufen als `debian`. Auch die Schlüsseldatei aus Schritt 1 gehört `debian`,
+- `User=debian`. Alle Schritte auf dem Mini-PC laufen als `debian`. Auch die Schlüsseldatei aus Schritt 1 gehört `debian`,
   mit den Rechten `0600`.
 - `WorkingDirectory=` ist `~/marketing-os` im Home von `debian`.
 - `EnvironmentFile=/home/debian/marketing-api.env` (Rechte 600). **Diese Datei teilt der Bote mit `marketing-api`.
@@ -192,7 +193,7 @@ tr '\0' '\n' < /proc/$pid/environ | grep '^WERKBANK_ROWBOAT_RPC_URL=' | cut -d= 
 
 ## Schritt 1 — Schlüssel anlegen und von Ende zu Ende prüfen (eigenes Ja von Felix)
 
-Auf der VM, als `debian`.
+Auf dem Mini-PC, als `debian`.
 
 **1a Vorher nachsehen (nur lesen):**
 `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key list`
@@ -262,7 +263,7 @@ Erwartet: `1`. Dann hat die Grenze abgelehnt (403 mit genau diesem Satz).
 
 ## Schritt 2 — Einstellungen des Boten (eigenes Ja von Felix)
 
-Erst nach Schritt 1d mit dem Ergebnis `1`. Auf der VM, als `debian`.
+Erst nach Schritt 1d mit dem Ergebnis `1`. Auf dem Mini-PC, als `debian`.
 
 | Einstellung | Wert | Pflicht |
 |---|---|---|
@@ -417,7 +418,7 @@ SQL
 ## Schritt 3 — Code auf den festen Stand und Bote neu starten (eigenes Ja von Felix)
 
 Erst nach 0c: Die Koordination hat `<Basis>` genannt, `<Ausroll-Zweig>` ist gepusht, und der Diff zeigt genau die
-zehn Dateien. Auf der VM, als `debian`.
+zehn Dateien. Auf dem Mini-PC, als `debian`.
 
 **3a `~/marketing-os` losgelöst auf `<neuer Stand>` stellen.** Kein Auschecken von master, kein `merge --ff-only`,
 kein `pull`, nicht `deploy/update.sh` und nicht `marketing-aktualisieren.sh`. Die Sperre verbietet das, und master
@@ -542,7 +543,7 @@ bis der Ordner des Merkers schreibbar ist (siehe 4b). In allen Fällen versucht 
 
 ## Rückweg (je eigenes Ja von Felix)
 
-Jeder Punkt auf der VM wird wie oben geclaimt und danach freigegeben.
+Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
 
 1. **Einstellungen:** Drop-in `rueckweg.conf` löschen, `sudo systemctl daemon-reload`, dann
    `/home/debian/werkbank-rueckweg.env` löschen und den Boten neu starten (Befehle im Rückweg von Schritt 2). Der
@@ -624,4 +625,4 @@ Jeder Punkt auf der VM wird wie oben geclaimt und danach freigegeben.
    Bündel), dann der Rückweg. Pfadgrenze und Schutzregel (`412897e13`) liegen auf demselben Fork-Zweig wie andere,
    noch nicht ausgerollte Arbeit (`cc/haengender-lauf`). Wann der Fork ausgerollt wird, entscheidet die Sitzung am
    Rowboat-Fork mit Felix.
-3. **Unit und Env des Boten** sind geklärt (0d). Auf der VM werden nur die Namen noch einmal nachgeprüft.
+3. **Unit und Env des Boten** sind geklärt (0d). Auf dem Mini-PC werden nur die Namen noch einmal nachgeprüft.
