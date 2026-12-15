@@ -32,6 +32,10 @@ Mini-PC spätestens einen Takt (60 s) später zwei Dinge nach Rowboat:
    - am Ende der Seite einen kleinen Kasten mit `id="rowboat-video-rueckweg"`: „Video fertig (Fassung n, m:ss)“ und
      ein Knopf „Notiz zum Video öffnen“. Bei neuer Fassung wird nur dieser Kasten ersetzt.
 
+Der Bote liest das Konzept zuerst. Erst danach schreibt er die Notiz und dann den Verweis. Fehlt die Konzept-Datei
+(Betreiber, 15.12.), schreibt er nichts: keine Notiz, kein Verweis. Er merkt sich das für diesen Auftrag und diese
+Fassung und liest das Konzept dafür nicht wieder. Ein neuer Auftrag oder eine neue Fassung prüft wieder.
+
 Das Konzept wird mit `expectedEtag` geschrieben. Hat jemand die Seite inzwischen geändert, scheitert das Schreiben,
 und der Bote versucht es im nächsten Takt mit dem neuen Stand. Ist der Datenblock kaputt oder fehlt `</body>`, bleibt
 das Konzept unberührt, und nur die Notiz entsteht. Nach 10 gescheiterten Versuchen in Folge gibt der Bote den Verweis
@@ -483,6 +487,14 @@ Prüfen:
 > angenommen. Die 7 Änderungen an den Konzepten lassen sich nur von Hand zurücknehmen. **Vor dem Ja nennt man dem Betreiber
 > die dann aktuelle Zahl `konzepte`** aus der Probe vor Schritt 3. Sein Ja zu 3b gilt für alle diese Konzepte.
 
+**Zwei der 7 Konzepte fehlen.** Die Probe vom 15.12. 19:58 fand 7 Konzepte, aber für 2 davon gibt es die
+Konzept-Datei in Rowboat nicht mehr. Für diese 2 schreibt der Bote nichts. Zu erwarten sind darum **5 Notizen** im
+ersten Takt und **2 Zeilen** `Rueckweg <8 Zeichen>: Konzept fehlt, ausgelassen`. Ein fehlendes Konzept belegt in dem
+Takt, in dem es gelesen wird, einen der 5 Plätze. Liegen die 2 fehlenden unter den 5 jüngsten, verteilt sich das auf
+zwei Takte: erst 3 Notizen und die 2 Zeilen, dann 2 Notizen. Zu jeder Zeile `Konzept fehlt` gehört eine Zeile
+`ERROR werkbank-bote RPC workspace:readFile: HTTPError 500` aus `_rpc`. So meldet Rowboat eine fehlende Datei, das ist
+erwartet. In späteren Takten erscheinen beide Zeilen für diese 2 Konzepte nicht mehr.
+
 ```
 sudo systemctl restart marketing-werkbank-bote.service
 ```
@@ -518,6 +530,8 @@ nimmt die jüngsten zuerst.
 - Das Konzept zeigt unten den Kasten „Video fertig (Fassung n, m:ss)“. Der Knopf „Notiz zum Video öffnen“ öffnet die
   Notiz.
 - Im Graphen ist das Konzept mit der Notiz verbunden (Eintrag in `bezuege`).
+- Zu den 2 Konzepten ohne Konzept-Datei (Probe 15.12. 19:58) liegt keine Notiz `<Name> – Video` im Ordner. Das ist
+  richtig.
 
 Wer es ohne Oberfläche prüfen will, liest das Konzept mit dem neuen Schlüssel und zählt nur, ohne den Text zu zeigen.
 `<RPC>` wie in 0d:
@@ -535,9 +549,14 @@ Erwartet: beide Treffer je einmal.
 **4b Log des Boten:**
 `journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep 'Rueckweg:'`
 
-Erwartet ist eine Zeile wie `Rueckweg: {'notizen': 1, 'konzepte': 1, 'konflikte': 0, 'fehler': 0}` (beim Erstlauf
-höhere Zahlen, zuerst 5, dann 2). Der Bote loggt die Zähler nur, wenn einer davon nicht null ist. Sind alle Konzepte
-geschrieben, kommt darum keine Zeile mehr, das ist richtig.
+Erwartet ist eine Zeile wie `Rueckweg: {'notizen': 1, 'konzepte': 1, 'konflikte': 0, 'fehler': 0, 'ausgelassen': 0}`.
+Beim Erstlauf stehen höhere Zahlen darin. Zusammen über die ersten Takte: 5 Notizen, bis zu 5 Konzepte und
+`ausgelassen` 2.
+`ausgelassen` zählt Konzepte, deren Datei fehlt. Dazu gehört je eine Zeile `Rueckweg <8 Zeichen>: Konzept fehlt,
+ausgelassen`:
+`journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep -c 'Konzept fehlt, ausgelassen'` liefert `2`.
+Der Bote loggt die Zähler nur, wenn einer davon nicht null ist. Sind alle Konzepte geschrieben, kommt darum keine
+Zeile mehr, das ist richtig.
 
 Nach dem ersten Takt außerdem den Merker prüfen (als `debian`, Pfad aus `WERKBANK_RUECKWEG_STAND`, sonst die
 Vorgabe):
@@ -561,6 +580,15 @@ Etag-Konflikt oder Ablehnung. `Notiz URLError` oder `… TimeoutError` heißt: R
 der Bote bricht den Takt nach dem ersten solchen Fehler ab. `Merker nicht schreibbar` heißt: kein Aufruf an Rowboat,
 bis der Ordner des Merkers schreibbar ist (siehe 4b). In allen Fällen versucht es der Bote im nächsten Takt wieder.
 
+`Konzept fehlt, ausgelassen` heißt: Die Konzept-Datei gibt es in Rowboat nicht. Der Bote schreibt dafür nichts und
+versucht es für diesen Auftrag und diese Fassung nicht wieder (Zähler `ausgelassen`). `Konzept lesen HTTPError` ohne
+diese Zeile heißt: Rowboat lehnt das Lesen aus einem anderen Grund ab. Dann entsteht auch keine Notiz. Der Bote
+versucht es im nächsten Takt wieder und gibt nach 10 Versuchen für diese Fassung auf.
+
+**Konzept später wieder angelegt:** Legt jemand ein fehlendes Konzept später wieder an, bekommt es seine Notiz erst
+mit der nächsten Fassung (oder dem nächsten Auftrag) zu diesem Konzept. Für die schon gemerkte Fassung liest der Bote
+es nicht wieder.
+
 ## Rückweg (je eigenes Ja des Betreibers)
 
 Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
@@ -577,7 +605,8 @@ Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
    Wer sie nicht will, löscht sie in Rowboat von Hand: die Notiz `<Name> – Video.md`, im Konzept den Kasten
    `rowboat-video-rueckweg` und den Eintrag `[[Konzepte/<Name> – Video]]` in `bezuege`.
 5. Der Merker (`~/.local/state/werkbank-rueckweg.json` oder der Pfad aus `WERKBANK_RUECKWEG_STAND`) darf liegen
-   bleiben. Er enthält nur Notizpfade, Auftrags-IDs, Fassungen und den Anlage-Zeitpunkt der Aufträge.
+   bleiben. Er enthält nur Notizpfade, Auftrags-IDs, Fassungen, den Anlage-Zeitpunkt der Aufträge, Versuche und
+   Ja/Nein-Merkmale (`konzept`, `notiz`, `fehlt`). Kein Fehlertext von Rowboat.
 
 ## PFLICHT vor jedem Zurückgehen auf ein Rowboat-Bündel OHNE Pfadgrenze
 
@@ -623,6 +652,11 @@ Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
 
 - **Echtes Rowboat:** Alle Tests laufen gegen Attrappen. Weder `workspace:readFile` noch `workspace:writeFile` lief
   gegen einen echten Server.
+- **Erkennung „Konzept fehlt“:** Nur gegen den Quelltext des Forks (`d4d2eeb37`) geprüft, nicht live. Dort wirft
+  `workspace:readFile` bei einer fehlenden Datei `ENOENT` aus `fs.lstat`, und die RPC-Antwort ist HTTP 500 mit
+  `ENOENT` im Rumpf. `_rpc` liest bei HTTP 500 höchstens 64 KiB des Rumpfs, sucht nur nach `ENOENT` und vergisst ihn
+  dann (er enthält einen absoluten Pfad und kommt nie ins Log). Ändert Rowboat diesen Text, gilt eine fehlende Datei
+  wieder als gewöhnlicher Lesefehler: keine Notiz, nach 10 Versuchen aufgegeben.
 - **Echter Etag-Konflikt:** Der Weg im Server ist im Code nachgesehen: Ein veraltetes `expectedEtag` wirft
   `EtagMismatchError` innerhalb der Sperre je Datei, die RPC-Antwort ist HTTP 500. Der Bote zählt das als `konflikte`
   und versucht es im nächsten Takt. Im Betrieb ist es nicht gesehen.
@@ -637,7 +671,8 @@ Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
   alle Konzepte aus der Probe (am 15.12.: 7): Ihre Notizen tragen den Zeitpunkt des Ausrollens. Der Betreiber hat das am
   15.12. so angenommen.
 - **Merker verloren:** Dann schreibt der Bote jede Notiz der letzten 14 Tage einmal neu (gleicher Inhalt bis auf
-  „Fertig“), höchstens 5 Konzepte je Takt. Nicht im Betrieb gesehen.
+  „Fertig“), höchstens 5 Konzepte je Takt. Fehlende Konzepte liest er dabei einmal neu und lässt sie wieder aus. Nicht
+  im Betrieb gesehen.
 
 ## Offene Punkte
 

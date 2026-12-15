@@ -11,6 +11,7 @@ Rowboat beim Konzept „reingelegt“ wird: „einfach so eine Übergabe-Prompt 
 3. Bei einer neuen Fassung wird die Notiz **ersetzt**. Sie zeigt immer die neueste Fassung.
 4. Betreiber, 15.12.: Aufträge mit stand 'abgebrochen' bekommen keine Notiz und keinen Verweis; schon geschriebene bleiben.
 5. Betreiber, 15.12.: Erstlauf beschreibt alle vorhandenen fertigen Videos (heute 7); die Zeile heißt weiter „Fertig:“ und zeigt bei alten Videos den Ausroll-Zeitpunkt.
+6. Betreiber, 15.12.: fehlt die Konzept-Datei, keine Notiz; gemerkt je Auftrag und Fassung.
 
 ## Ziel, Nicht-Ziele
 - Ziel: Wird ein Video aus einem Rowboat-Konzept fertig, steht spätestens einen Takt des Werkbank-Boten (60 s)
@@ -94,6 +95,9 @@ ersetzt:
    (Auflage 3 unten).
 
 Schutz für die Konzeptdatei:
+- Der Bote liest das Konzept zuerst und schreibt erst danach die Notiz (Entscheidung 6). Fehlt die Datei (Rowboat
+  antwortet mit HTTP 500 und `ENOENT`), schreibt er nichts und liest dieses Konzept für denselben Auftrag und dieselbe
+  Fassung nicht wieder.
 - Lesen mit `workspace:readFile`, Schreiben mit `workspace:writeFile` und `expectedEtag`. Hat jemand die Datei
   inzwischen geändert (Konzept-Skill, Betreiber), scheitert das Schreiben, und der Bote versucht es im nächsten Takt
   mit dem neuen Stand. Nichts wird überschrieben.
