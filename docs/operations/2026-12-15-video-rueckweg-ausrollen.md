@@ -262,7 +262,8 @@ getestet, nie gegen die echte Datenbank. Darum vorher einmal lesend proben, in e
 
 Die Abfrage steht unten vollständig, wörtlich aus dem Code. Nur der Platzhalter `%(mandant)s` ist durch die
 psql-Variable `:'mandant'` ersetzt. Den Mandanten aus Schritt 2 bei `-v mandant=` eintragen. Gezeigt werden nur drei
-Werte: wie viele Konzepte und Aufträge die Abfrage findet und die Zeile des Probe-Auftrags.
+Werte: wie viele Konzepte und Aufträge die Abfrage findet und die Zeile des Probe-Auftrags. Aufträge mit Stand
+`abgebrochen` nimmt die Abfrage aus; Notizen eines Auftrags, der erst danach abgebrochen wird, bleiben stehen.
 
 ```
 docker exec -i <DB-Container> psql -U <Rolle> -d <Datenbank> -v ON_ERROR_STOP=1 -tA -v mandant='<Mandant>' <<'SQL'
@@ -270,6 +271,7 @@ BEGIN READ ONLY;
 WITH fertige AS (
 SELECT a.id::text AS id,
        a.mandant::text AS mandant,
+       a.stand AS stand,
        a.eingabe->'konzept'->>'pfad' AS konzept_pfad,
        a.ergebnis->'datei' AS datei,
        a.ergebnis->'fassung' AS fassung,
@@ -280,6 +282,7 @@ SELECT a.id::text AS id,
   JOIN marketing.video_werke w ON w.auftrag = a.id
  WHERE a.art = 'video'
    AND a.mandant::text = :'mandant'
+   AND a.stand <> 'abgebrochen'
    AND left(a.eingabe->'konzept'->>'pfad', 19) = 'knowledge/Konzepte/'
    AND a.ergebnis ? 'datei'
    AND a.geaendert > now() - interval '14 days'
@@ -297,9 +300,9 @@ SQL
 - **Die Zahl `konzepte` ist die Zahl der Konzepte, die der Bote in den ersten Takten nach Schritt 3 anfasst**, höchstens
   5 je Takt. Es ist eine Obergrenze: Konzepte mit ungültigem Namen oder unvollständigem Ergebnis überspringt der Bote.
   **Felix die Zahl immer vor dem Ja zu 3b nennen**, auch wenn sie klein ist.
-- Steht in `probe` die Zeile von `50bbaab3` mit Fassung und Länge, ist alles bereit. Fehlt sie, gibt es drei Gründe:
-  Das Video ist noch nicht fertig (kein `datei` im Ergebnis), der Auftrag gehört nicht zu diesem Mandanten, oder er
-  wurde vor mehr als 14 Tagen zuletzt geändert (`geaendert`). Dann vor Schritt 4 klären.
+- Steht in `probe` die Zeile von `50bbaab3` mit Fassung und Länge, ist alles bereit. Fehlt sie, gibt es vier Gründe:
+  Das Video ist noch nicht fertig (kein `datei` im Ergebnis), der Auftrag gehört nicht zu diesem Mandanten, er ist
+  abgebrochen (`stand`), oder er wurde vor mehr als 14 Tagen zuletzt geändert (`geaendert`). Dann vor Schritt 4 klären.
 
 ## Schritt 3 — Code nachziehen und Bote neu starten (eigenes Ja von Felix)
 

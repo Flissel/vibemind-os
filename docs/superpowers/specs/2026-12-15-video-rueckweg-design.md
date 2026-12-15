@@ -9,6 +9,7 @@ Rowboat beim Konzept „reingelegt“ wird: „einfach so eine Übergabe-Prompt 
 1. In Rowboat kommt eine **Notiz mit Link**. Die Videodatei bleibt auf dem Mini-PC bei Sales.
 2. **Nur die Notiz.** Kein Eintrag im Rowboat-Eingang, keine Chat-Nachricht.
 3. Bei einer neuen Fassung wird die Notiz **ersetzt**. Sie zeigt immer die neueste Fassung.
+4. Felix, 15.12.: Aufträge mit stand 'abgebrochen' bekommen keine Notiz und keinen Verweis; schon geschriebene bleiben.
 
 ## Ziel, Nicht-Ziele
 - Ziel: Wird ein Video aus einem Rowboat-Konzept fertig, steht spätestens einen Takt des Werkbank-Boten (60 s)
