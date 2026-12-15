@@ -13,7 +13,7 @@ Rowboat beim Konzept „reingelegt“ wird: „einfach so eine Übergabe-Prompt 
 ## Ziel, Nicht-Ziele
 - Ziel: Wird ein Video aus einem Rowboat-Konzept fertig, steht spätestens einen Takt des Werkbank-Boten (60 s)
   später neben dem Konzept die Notiz `knowledge/Konzepte/<Konzeptname> – Video.md`.
-- Nicht-Ziel: das Konzept selbst ändern (siehe Abweichung unten), die Videodatei kopieren, Rowboat-Chat, die
+- Nicht-Ziel: im Konzept mehr ändern als den Verweis (siehe unten), die Videodatei kopieren, Rowboat-Chat, die
   Rowboat-App oder den Konzept-Skill ändern, den Arbeiter oder die API anfassen.
 - Anti-Ziel: sensible Daten in der Wissensbasis. In der Notiz steht nur Konzeptname, Auftragskennung, Dateipfad,
   Link, Länge und Datum. Kein Konzepttext, keine Kundendaten, kein Schlüssel.
@@ -51,7 +51,7 @@ Ablauf in Ansatz A:
    indiziert. Fehlt der Merker, wird jede Notiz einmal neu geschrieben (gleicher Inhalt, harmlos).
 4. Schreiben mit `workspace:writeFile` (`{path, data, opts: {encoding: "utf8", atomic: true}}`). Der Pfad ist
    relativ zum Rowboat-Arbeitsordner, also `knowledge/Konzepte/<Name> – Video.md`.
-5. Eigener enger Schlüssel nur mit `workspace:writeFile`, eigene Schlüsseldatei
+5. Eigener enger Schlüssel nur mit `workspace:readFile` und `workspace:writeFile`, eigene Schlüsseldatei
    (`WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI`). Fehlt sie, bleibt der Rückweg aus und meldet das einmal im Log; die
    bisherigen Aufgaben des Boten laufen unverändert.
 
@@ -62,14 +62,29 @@ Ablauf in Ansatz A:
 - Jeder Wert in der Notiz wird einzeilig gemacht und von `[`, `]`, `(`, `)` befreit (kein eingeschleuster Link).
 - Der Schlüssel erscheint nie in Log oder Fehlertext (wie heute).
 
-## Abweichung von meinem Vorschlag an Felix
-Im Vorschlag stand „das Konzept bekommt einen Verweis auf die Notiz“. Das Konzept ist eine HTML-Datei mit
-Datenblock, die der Konzept-Skill liest und schreibt (fremder Bereich). Ein zweiter Schreiber in derselben Datei
-riskiert, dass einer den anderen überschreibt. Darum verweist nur die Notiz auf das Konzept. Rowboat zeigt den
-Rückverweis im Graphen. Will Felix den Verweis im Konzept selbst, ist das ein Schritt für den Konzept-Skill.
+## Verweis im Konzept (Felix, 15.12.: „Verweis auch im Konzept“)
+Das Konzept `knowledge/Konzepte/<Name>.html` bekommt zwei Dinge, beide nur einmal angelegt bzw. bei neuer Fassung
+ersetzt:
+1. **Im Datenblock** (`<script id="rowboat-konzept" type="application/json">`) wird `bezuege` um
+   `"[[Konzepte/<Name> – Video]]"` ergänzt, falls der Eintrag fehlt. So zeigt Rowboat die Verbindung im Graphen.
+   Sonst bleibt der Block Zeichen für Zeichen gleich, auch `video` und `video.auftrag` (das setzt laut Konzept-Skill
+   nur der Betreiber; es geht in den Doppelschutz von Sales ein).
+2. **Auf der Seite** ein kleiner Kasten am Ende von `<body>`, erkennbar an `id="rowboat-video-rueckweg"`: „Video
+   fertig (Fassung n, m:ss)“ mit einem Knopf, der die Notiz öffnet. Der Knopf folgt der Regel des Konzept-Skills
+   (`parent.postMessage({type: 'rowboat:notiz-oeffnen', pfad: 'knowledge/Konzepte/<Name> – Video.md'}, '*')`).
+   Bei neuer Fassung wird nur dieser Kasten ersetzt.
+
+Schutz für die Konzeptdatei:
+- Lesen mit `workspace:readFile`, Schreiben mit `workspace:writeFile` und `expectedEtag`. Hat jemand die Datei
+  inzwischen geändert (Konzept-Skill, Betreiber), scheitert das Schreiben, und der Bote versucht es im nächsten Takt
+  mit dem neuen Stand. Nichts wird überschrieben.
+- Vor dem Schreiben liest der Bote die neue Seite mit `konzept_lesen.lesen` (byte-gleiche Kopie, wie in Sales) und
+  schreibt nur, wenn der Block gültig bleibt, `video` unverändert ist und der Block unter 20.000 Zeichen bleibt.
+- Kein Datenblock, ungültiger Block oder kein `</body>`: Das Konzept bleibt unberührt, nur die Notiz entsteht.
+- Der Schlüssel des Boten bekommt dafür zusätzlich `workspace:readFile`.
 
 ## Ausrollen (Vorschlag, je eigenes Ja)
-1. Schlüssel anlegen: `scoped-key add werkbank-notiz workspace:writeFile` im Rowboat-Server, Wert ungesehen in die
+1. Schlüssel anlegen: `scoped-key add werkbank-notiz workspace:readFile,workspace:writeFile` im Rowboat-Server, Wert ungesehen in die
    Schlüsseldatei auf der VM.
 2. Env des Boten: `WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI`, `MARKETING_ANZEIGE_URL`, `WERKBANK_RUECKWEG_STAND`.
 3. `~/marketing-os` nachziehen, `marketing-werkbank-bote.service` neu starten.
