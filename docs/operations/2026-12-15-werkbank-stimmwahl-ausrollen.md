@@ -44,6 +44,18 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 
 ### Schritt A: Migration 116 auf der echten Datenbank
 
+- **ERLEDIGT 15.12. 19:01:08** durch die Koordination, Ja des Betreibers 19:00 („Ja, einspielen“).
+  - Claim cc-koordination-stimmwahl-a in WORKBOARD und Vault, 19:00 eingetragen, 19:01 geschlossen.
+  - Vorab lesend 19:00:28: keine Spalte `stimme_wahl`, keine Setz-Funktion, 115 da, 72 Szenen fertig, 8 Werke, keine
+    exklusive Sperre, keine lange Transaktion, API health 200 auf `ac38b227`, Arbeiter „wartet“. Der Blob von 116 ist
+    in `82a9618a` und `749aa7cb` derselbe (`3baf7723a3`).
+  - Probe mit ROLLBACK 19:00:59 über migration_probe: „PROBE OK (zurueckgerollt)“, exit 0, danach nichts übrig.
+  - Eingespielt 19:01:08 aus dem Blob, exit 0. Danach `verify_116 ok` aus dem Blob.
+  - Lesend danach 19:01:22: `stimme_wahl` text, nullbar, ohne Vorgabe an `video_werke` und `video_szenen`. Beide
+    Setz-Funktionen geben boolean, PUBLIC darf sie nicht ausführen. 0 von 8 Werken und 0 von 72 Szenen haben eine
+    Wahl, 72 Szenen fertig, Aufträge unverändert, keine Probe-Reste, API health 200 ohne 5xx, Arbeiter „wartet“.
+  - **Stand jetzt:** Die Spalten sind leer, der laufende Code nutzt sie nicht, also noch keine Wirkung. Schritt B und C
+    brauchen je ein eigenes Ja.
 - **Probe auf der echten Datenbank: GRÜN 15.12. 18:40:53** (Koordination, aus ihrem Arbeitsbaum auf `82a9618a`,
   116 plus verify_116 über migration_probe): „PROBE OK (zurueckgerollt)“, exit 0. Lesend danach keine Spalte
   `stimme_wahl`, keine Setz-Funktion, kein Probe-Auftrag übrig. 115 war zu dem Zeitpunkt eingespielt (18:39:58).
