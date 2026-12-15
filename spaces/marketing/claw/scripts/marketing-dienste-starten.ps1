@@ -253,6 +253,8 @@ $Dienste = @(
                   WERKBANK_STIMME = 'elevenlabs'; ELEVENLABS_FORMAT = 'mp3_44100_192'
                   TON_ELEVENLABS_STIMMEN = '{"standard": "onwK4e9ZLuTAKqWW03F9"}'
                   WERKBANK_FIGUR = 'tux'
+                  # Stilprofil der Marke (15.12.2026): dieselbe Ablage wie der Marken-Assistent; leer = ohne Unterlagen-Stil
+                  MARKETING_STIL_ABLAGE = 'E:\marketing-stil'
                   WERKBANK_CODE_WURZELN = 'la_fungus_search=C:\Users\User\ClaudeWork\wt-fungus-gate1'
                   # Bildordner fuer Bildschirm-Folien, gleiches Format (leer oder leerer Ordner = keine Bildschirm-Folien).
                   # Eingeschaltet 08.12.2026 (Felix 'Ja, ausrollen'): eigener Ordner, nur was dort liegt, darf ins Video.
