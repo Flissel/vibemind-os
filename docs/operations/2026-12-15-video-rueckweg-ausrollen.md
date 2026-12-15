@@ -1,6 +1,6 @@
 # Rückweg des fertigen Videos nach Rowboat — Liste fürs Ausrollen
 
-Stand: 2026-12-15, überarbeitet nach der Durchsicht der Koordination und Felix' Entscheid zum Erstlauf. Gebaut ist
+Stand: 2026-12-15, überarbeitet nach der Durchsicht der Koordination und dem Entscheid des Betreibers zum Erstlauf. Gebaut ist
 der Zweig `cc/video-rueckweg` in vibemind-os; der Ausroll-Zweig `cc/video-rueckweg-ausrollen` liegt auf `origin` (siehe 0c).
 Nichts ist zusammengeführt, nichts ausgerollt, nichts neu gestartet, kein Schlüssel angelegt. Diese Sitzung hat keine echte Datenbank und kein echtes Rowboat angefasst. Die Koordination
 hat die Abfrage am 15.12. einmal lesend geprobt (siehe „Vor Schritt 3“).
@@ -9,7 +9,7 @@ Spec: `docs/superpowers/specs/2026-12-15-video-rueckweg-design.md` (Abschnitte �
 Koordination“, „Verweis im Konzept“).
 Plan: `docs/superpowers/plans/2026-12-15-video-rueckweg.md`.
 
-**Regel für jeden Schritt unten:** Jeder Schritt braucht ein eigenes Ja von Felix. Ein Ja gilt nur für diesen einen
+**Regel für jeden Schritt unten:** Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Ja gilt nur für diesen einen
 Schritt, nicht für den nächsten. Schritte, die nur lesen, sind als solche markiert. Auch sie laufen erst nach einem
 Ja, weil sie den Mini-PC, die Datenbank oder Rowboat berühren.
 
@@ -17,11 +17,11 @@ Ja, weil sie den Mini-PC, die Datenbank oder Rowboat berühren.
 Vibemind_V1 und im Vault in `C:\Users\User\Desktop\secondbrain\00_Meta\002_Koordination_Live.md`. Beide Claims
 sofort committen. Im Vault nur `git add <Pfad>`, nie `commit -a`. Nach dem Schritt beide Claims freigeben und das
 ebenso sofort committen. Steht dort ein fremder aktiver Claim auf dem Mini-PC oder auf `~/marketing-os`: nicht anfangen,
-Felix fragen.
+den Betreiber fragen.
 
 ## Was der Rückweg tut
 
-Felix übergibt in Rowboat ein Videokonzept an die Werkbank. Ist das Video fertig, schreibt der Werkbank-Bote auf dem
+Der Betreiber übergibt in Rowboat ein Videokonzept an die Werkbank. Ist das Video fertig, schreibt der Werkbank-Bote auf dem
 Mini-PC spätestens einen Takt (60 s) später zwei Dinge nach Rowboat:
 
 1. **Eine Notiz neben dem Konzept:** `knowledge/Konzepte/<Name> – Video.md` (Gedankenstrich, je ein Leerzeichen
@@ -71,8 +71,8 @@ Prüfungen unten bleiben trotzdem Pflicht: Sie zeigen, dass am Tag des Ausrollen
 **Reihenfolge:** Der Rückweg kommt erst nach Teil A des Rowboat-Pakets (Pfadgrenze; Server-Prozess jünger als das
 Bündel). Teil A ist seit 15.12. 19:23:04 ausgerollt.
 
-Prüfen, ob die Grenze im Bündel steht UND der laufende Prozess dieses Bündel geladen hat (nur lesen, eigenes Ja von
-Felix):
+Prüfen, ob die Grenze im Bündel steht UND der laufende Prozess dieses Bündel geladen hat (nur lesen, eigenes Ja des
+Betreibers):
 - `docker exec rowboat-headless-rowboat-server-1 grep -cF '[scoped-key] fatal:' rowboat-server.cjs` liefert
   mindestens `1`. Bei `0` anhalten: Ein altes Bündel kennt den Unterbefehl `scoped-key` nicht und startete stattdessen
   einen zweiten Rowboat-Server im laufenden Container.
@@ -196,7 +196,7 @@ tr '\0' '\n' < /proc/$pid/environ | grep '^WERKBANK_ROWBOAT_RPC_URL=' | cut -d= 
 - Ist `pid` gleich `0`, läuft der Bote nicht: anhalten und klären.
 - Als `debian` geht das ohne `sudo`, der Prozess gehört `debian`.
 
-## Schritt 1 — Schlüssel anlegen und von Ende zu Ende prüfen (eigenes Ja von Felix)
+## Schritt 1 — Schlüssel anlegen und von Ende zu Ende prüfen (eigenes Ja des Betreibers)
 
 Auf dem Mini-PC, als `debian`.
 
@@ -266,7 +266,7 @@ Erwartet: `1`. Dann hat die Grenze abgelehnt (403 mit genau diesem Satz).
 **Rückweg:** `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key remove werkbank-notiz`
 (wirkt sofort, ohne Neustart), dann `rm <Ordner>/rowboat-notiz-schluessel`.
 
-## Schritt 2 — Einstellungen des Boten (eigenes Ja von Felix)
+## Schritt 2 — Einstellungen des Boten (eigenes Ja des Betreibers)
 
 Erst nach Schritt 1d mit dem Ergebnis `1`. Auf dem Mini-PC, als `debian`.
 
@@ -365,7 +365,7 @@ sudo systemctl restart marketing-werkbank-bote.service
 
 Nur der Bote wird neu gestartet, `marketing-api` nicht.
 
-## Vor Schritt 3: die Abfrage auf der echten Datenbank proben (nur lesen, eigenes Ja von Felix)
+## Vor Schritt 3: die Abfrage auf der echten Datenbank proben (nur lesen, eigenes Ja des Betreibers)
 
 Die SQL-Abfrage des Rückwegs (`_FERTIGE_SQL` in `spaces/marketing/workers/video_rueckweg.py`) ist in den Tests nur
 als Text geprüft. Die Koordination hat sie am 15.12. einmal lesend geprobt. Am Tag des Ausrollens noch einmal
@@ -411,16 +411,16 @@ SQL
   sonst in jedem Takt `Rueckweg: Datenbank …` loggen und nichts schreiben.
 - **Die Zahl `konzepte` ist die Zahl der Konzepte, die der Bote in den ersten Takten nach Schritt 3 anfasst**, höchstens
   5 je Takt. Es ist eine Obergrenze: Konzepte mit ungültigem Namen oder unvollständigem Ergebnis überspringt der Bote.
-  **Felix die Zahl immer vor dem Ja zu 3b nennen**, auch wenn sie klein ist.
+  **Dem Betreiber die Zahl immer vor dem Ja zu 3b nennen**, auch wenn sie klein ist.
 - **Stand der Probe der Koordination am 15.12.: 7 Konzepte**, 5 im ersten Takt, 2 im zweiten. Vier davon sind
   Aufträge vom 15.11. bis 29.11. Alle 7 bekommen „Fertig: <Zeitpunkt des Ausrollens>“, weil es in der Datenbank kein
-  Feld für das Fertigwerden gibt. Felix hat das am 15.12. so entschieden („Alle 7 beschreiben“, die Zeile heißt weiter
-  „Fertig:“). Weicht die Zahl am Tag des Ausrollens ab, Felix die neue Zahl nennen.
+  Feld für das Fertigwerden gibt. Der Betreiber hat das am 15.12. so entschieden („Alle 7 beschreiben“, die Zeile heißt weiter
+  „Fertig:“). Weicht die Zahl am Tag des Ausrollens ab, dem Betreiber die neue Zahl nennen.
 - Steht in `probe` die Zeile von `50bbaab3` mit Fassung und Länge, ist alles bereit. Fehlt sie, gibt es vier Gründe:
   Das Video ist noch nicht fertig (kein `datei` im Ergebnis), der Auftrag gehört nicht zu diesem Mandanten, er ist
   abgebrochen (`stand`), oder er wurde vor mehr als 14 Tagen zuletzt geändert (`geaendert`). Dann vor Schritt 4 klären.
 
-## Schritt 3 — Code auf den festen Stand und Bote neu starten (eigenes Ja von Felix)
+## Schritt 3 — Code auf den festen Stand und Bote neu starten (eigenes Ja des Betreibers)
 
 Erst nach 0c: Die Koordination hat `<Basis>` genannt, `<Ausroll-Zweig>` ist gepusht, und der Diff zeigt genau die
 zehn Dateien. Auf dem Mini-PC, als `debian`.
@@ -474,8 +474,8 @@ Prüfen:
 > fertige Video dieses Mandanten aus den letzten 14 Tagen eine Notiz und ändert das zugehörige Konzept (Eintrag in
 > `bezuege` und Kasten), höchstens 5 Konzepte je Takt, bis alle durch sind. Nach der Probe der Koordination vom
 > 15.12. sind das 7 Konzepte (5 im ersten Takt, 2 im zweiten), vier davon Aufträge vom 15.11. bis 29.11. Alle 7
-> bekommen „Fertig: <Zeitpunkt des Ausrollens>“, weil es kein Feld für das Fertigwerden gibt. Felix hat das am 15.12.
-> angenommen. Die 7 Änderungen an den Konzepten lassen sich nur von Hand zurücknehmen. **Vor dem Ja nennt man Felix
+> bekommen „Fertig: <Zeitpunkt des Ausrollens>“, weil es kein Feld für das Fertigwerden gibt. Der Betreiber hat das am 15.12.
+> angenommen. Die 7 Änderungen an den Konzepten lassen sich nur von Hand zurücknehmen. **Vor dem Ja nennt man dem Betreiber
 > die dann aktuelle Zahl `konzepte`** aus der Probe vor Schritt 3. Sein Ja zu 3b gilt für alle diese Konzepte.
 
 ```
@@ -501,7 +501,7 @@ Prüfen: `systemctl status marketing-werkbank-bote.service` zeigt `active (runni
   zurückstellen, die Koordination fragen. Nur der Bote wird neu gestartet, `marketing-api` nicht. Kein master, kein
   Vorspulen.
 
-## Schritt 4 — Probe mit dem Auftrag `50bbaab3` (eigenes Ja von Felix)
+## Schritt 4 — Probe mit dem Auftrag `50bbaab3` (eigenes Ja des Betreibers)
 
 Der Auftrag gehört zum Konzept „Technologie Probe LiteLLM kurz“. Nach dem Neustart in Schritt 3 etwa eine Minute
 warten (ein Takt). Sind laut Probe mehr als 5 Konzepte offen (am 15.12.: 7), dauert es zwei oder mehr Takte. Der Bote
@@ -556,7 +556,7 @@ Etag-Konflikt oder Ablehnung. `Notiz URLError` oder `… TimeoutError` heißt: R
 der Bote bricht den Takt nach dem ersten solchen Fehler ab. `Merker nicht schreibbar` heißt: kein Aufruf an Rowboat,
 bis der Ordner des Merkers schreibbar ist (siehe 4b). In allen Fällen versucht es der Bote im nächsten Takt wieder.
 
-## Rückweg (je eigenes Ja von Felix)
+## Rückweg (je eigenes Ja des Betreibers)
 
 Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
 
@@ -629,7 +629,7 @@ Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
 - **Zeit „Fertig“:** Es gibt in der Datenbank kein Feld „fertig um“. Die Notiz zeigt die Zeit, zu der der Bote die
   neue Fassung erkennt. Das ist höchstens einen Takt nach dem echten Fertigwerden. Nach einem Ausfall des Boten oder
   einem verlorenen Merker zeigt sie die Zeit der Erkennung, nicht die des Fertigwerdens. Beim Erstlauf gilt das für
-  alle Konzepte aus der Probe (am 15.12.: 7): Ihre Notizen tragen den Zeitpunkt des Ausrollens. Felix hat das am
+  alle Konzepte aus der Probe (am 15.12.: 7): Ihre Notizen tragen den Zeitpunkt des Ausrollens. Der Betreiber hat das am
   15.12. so angenommen.
 - **Merker verloren:** Dann schreibt der Bote jede Notiz der letzten 14 Tage einmal neu (gleicher Inhalt bis auf
   „Fertig“), höchstens 5 Konzepte je Takt. Nicht im Betrieb gesehen.

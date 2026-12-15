@@ -394,7 +394,7 @@ MAX_KONZEPT_VERSUCHE = 10       # danach gibt der Rueckweg den Verweis fuer dies
 # Geordnet wird nach a.angelegt: w.geaendert springt auch bei Nacharbeit, Aufrufzaehler und Hinweisen. Ein Schema-Feld
 # "fertig um" gibt es nicht; fertig_um ist darum der Zeitpunkt, an dem der Bote die Zeile sieht (now()). Die Notiz
 # entsteht nur bei neuer Fassung, also liegt das hoechstens einen Takt neben dem echten Fertigwerden.
-# Abgebrochene Auftraege (Felix, 15.12.) fallen heraus, im SQL und noch einmal in Python. Ist der juengste Auftrag
+# Abgebrochene Auftraege (Betreiber, 15.12.) fallen heraus, im SQL und noch einmal in Python. Ist der juengste Auftrag
 # eines Konzepts abgebrochen, wird er einfach nicht gewaehlt; hatte er schon geschrieben, sperrt sein angelegt_ts im
 # Merker aeltere Auftraege weiter. Notizen eines spaeter abgebrochenen Auftrags bleiben stehen (kein Loeschen).
 _FERTIGE_SQL = """

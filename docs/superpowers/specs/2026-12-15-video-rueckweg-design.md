@@ -1,16 +1,16 @@
 # Rückweg des fertigen Videos nach Rowboat — Entwurf (15.12.2026)
 
 ## Warum
-Felix übergibt in Rowboat ein Videokonzept (`video_auftrag_aus_konzept`). Die Übergabe bleibt asynchron, Rowboat
-wartet nicht. Ist das Video fertig, erfährt in Rowboat heute niemand davon. Felix will, dass das fertige Video in
+Der Betreiber übergibt in Rowboat ein Videokonzept (`video_auftrag_aus_konzept`). Die Übergabe bleibt asynchron, Rowboat
+wartet nicht. Ist das Video fertig, erfährt in Rowboat heute niemand davon. Der Betreiber will, dass das fertige Video in
 Rowboat beim Konzept „reingelegt“ wird: „einfach so eine Übergabe-Prompt mit Dateipfad und sowas“.
 
-## Entscheidungen von Felix (15.12., 16:3x)
+## Entscheidungen des Betreibers (15.12., 16:3x)
 1. In Rowboat kommt eine **Notiz mit Link**. Die Videodatei bleibt auf dem Mini-PC bei Sales.
 2. **Nur die Notiz.** Kein Eintrag im Rowboat-Eingang, keine Chat-Nachricht.
 3. Bei einer neuen Fassung wird die Notiz **ersetzt**. Sie zeigt immer die neueste Fassung.
-4. Felix, 15.12.: Aufträge mit stand 'abgebrochen' bekommen keine Notiz und keinen Verweis; schon geschriebene bleiben.
-5. Felix, 15.12.: Erstlauf beschreibt alle vorhandenen fertigen Videos (heute 7); die Zeile heißt weiter „Fertig:“ und zeigt bei alten Videos den Ausroll-Zeitpunkt.
+4. Betreiber, 15.12.: Aufträge mit stand 'abgebrochen' bekommen keine Notiz und keinen Verweis; schon geschriebene bleiben.
+5. Betreiber, 15.12.: Erstlauf beschreibt alle vorhandenen fertigen Videos (heute 7); die Zeile heißt weiter „Fertig:“ und zeigt bei alten Videos den Ausroll-Zeitpunkt.
 
 ## Ziel, Nicht-Ziele
 - Ziel: Wird ein Video aus einem Rowboat-Konzept fertig, steht spätestens einen Takt des Werkbank-Boten (60 s)
@@ -80,7 +80,7 @@ Auflagen der Koordination (15.12., 16:44):
   Betreibers und darf nie in ein öffentliches Repo oder nach außen gehen.
 - Merker kaputt oder fehlend: höchstens 5 Konzepte je Durchgang neu schreiben, der Rest folgt in den nächsten Takten.
 
-## Verweis im Konzept (Felix, 15.12.: „Verweis auch im Konzept“)
+## Verweis im Konzept (Betreiber, 15.12.: „Verweis auch im Konzept“)
 Das Konzept `knowledge/Konzepte/<Name>.html` bekommt zwei Dinge, beide nur einmal angelegt bzw. bei neuer Fassung
 ersetzt:
 1. **Im Datenblock** (`<script id="rowboat-konzept" type="application/json">`) wird `bezuege` um
