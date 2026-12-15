@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -107,3 +108,63 @@ def test_ungueltiger_mandant_leer(tmp_path, monkeypatch, mandant):
     _ablage(tmp_path, monkeypatch, {"unt-a.pdf": _teil(grund="hell", hooks=["Ein Hook mit genug Wörtern drin."])})
     assert stil_werkbank.schreibvorgabe(mandant) == ""
     assert stil_werkbank.grund_art(mandant) == ""
+
+
+# --- Folien: heller Grund -------------------------------------------------------------------------------------
+
+from spaces.marketing.claw import video_slides  # noqa: E402
+from spaces.marketing.claw.tests.slide_hilfen import szene  # noqa: E402
+from spaces.marketing.claw.video_slides import Schritt, komposition  # noqa: E402
+
+PLAN = [Schritt("titel", {"zeile": "Titel", "unterzeile": "Unter"}, 0.0, 3.0, [])]
+ERKLAER = {"firma": "Probe", "titel": "Titel", "stufe": "Start", "stufe_nr": 1, "stufen": 3, "figur": "",
+           "figur_name": "", "figur_gross": False}
+
+
+def _var(html, name):
+    return re.search(rf"--{name}: ([^;]+);", html).group(1)
+
+
+@pytest.mark.parametrize("grund", ["dunkel", ""])
+def test_dunkel_oder_leer_byte_gleich(grund):
+    heute = komposition(szene(), PLAN, {"akzent": "#E8A33D"}, "ton.wav", 3.0)
+    assert komposition(szene(), PLAN, {"akzent": "#E8A33D", "grund_art": grund}, "ton.wav", 3.0) == heute
+    assert video_slides.HELL_CSS not in heute
+
+
+@pytest.mark.parametrize("akzent", ["#E8A33D", "#FFE600", "#4C8DFF", "#0D1117", "#FFFFFF"])
+def test_hell_palette_lesbar(akzent):
+    html = komposition(szene(), PLAN, {"akzent": akzent, "grund_art": "hell"}, "ton.wav", 3.0)
+    grund = video_slides._farbe(_var(html, "grund"))
+    assert _var(html, "grund") == video_slides.HELL_GRUND
+    assert _var(html, "text") == video_slides.HELL_TEXT
+    assert video_slides._kontrast(video_slides._farbe(_var(html, "text")), grund) >= 4.5
+    assert video_slides._kontrast(video_slides._farbe(_var(html, "akzent-text")), grund) >= 4.5
+    assert video_slides._kontrast(video_slides._farbe(_var(html, "auf-akzent")),
+                                  video_slides._farbe(_var(html, "akzent"))) >= 3.0
+    assert "rgba(0,0,0,.12)" in html and "rgba(255,255,255,.12)" not in _var(html, "linie")
+
+
+def test_hell_logo_auf_plakette_folie_und_kopfzeile(tmp_path):
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"\x89PNG")
+    marke = {"logo": str(logo), "grund_art": "hell"}
+    folie = komposition(szene(), PLAN, marke, "ton.wav", 3.0)
+    rahmen = komposition(szene(), PLAN, marke, "ton.wav", 3.0, erklaer=ERKLAER)
+    for html in (folie, rahmen):
+        assert video_slides.HELL_CSS in html
+        assert '<img class="logo" src="logo.png"' in html
+    assert ".erklaer .kopfzeile .logo { background: #14181F" in video_slides.HELL_CSS
+    assert ".logo, " in video_slides.HELL_CSS
+    dunkel = komposition(szene(), PLAN, {"logo": str(logo)}, "ton.wav", 3.0, erklaer=ERKLAER)
+    assert video_slides.HELL_CSS not in dunkel and "#14181F" not in dunkel
+
+
+def test_marke_fuer_nimmt_grund_aus_dem_stilprofil(tmp_path, monkeypatch):
+    stil = tmp_path / "stil"
+    stil.mkdir()
+    _ablage(stil, monkeypatch, {"unt-a.pdf": _teil(grund="hell")})
+    m = video_slides.marke_fuer(M, wurzel=str(tmp_path / "leer"))
+    assert m["grund_art"] == "hell"
+    monkeypatch.delenv(stilprofil.ENV)
+    assert "grund_art" not in video_slides.marke_fuer(M, wurzel=str(tmp_path / "leer"))

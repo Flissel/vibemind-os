@@ -58,6 +58,14 @@ VORGABE_SCHRIFT = "manrope"
 _FARBE = re.compile(r"#[0-9A-Fa-f]{6}")
 _LOGO_ENDUNG = (".png", ".jpg", ".jpeg")
 GRUND, TEXT, LEISE = "#0D1117", "#F3F5F8", "#A9B2BF"
+HELL_GRUND, HELL_TEXT, HELL_LEISE = "#F7F5F0", "#14181F", "#5A6472"     # heller Grund (Stilprofil grund_art "hell")
+PLAKETTE = "#14181F"
+# Nur bei hellem Grund angehaengt: jedes Logo (Folie und Kopfzeile des Erklaer-Rahmens) auf eine dunkle Plakette,
+# denn Logos fuer dunklen Grund (oft weiss) waeren auf hellem Grund unsichtbar; Karten bekommen dunkle statt helle Flaechen.
+HELL_CSS = (f".logo, .erklaer .kopfzeile .logo {{ background: {PLAKETTE}; padding: 10px 16px; border-radius: 12px; "
+            "box-sizing: content-box; opacity: 1; }\n"
+            ".codekarte, .ausgang, .erklaer .figurname { background: rgba(0,0,0,.05); }\n"
+            ".codezeilen li.markiert { background: rgba(0,0,0,.07); }")
 _PUNKT_FELDER = {"punkte", "erklaerung", "zitat"}        # Obergrenze PUNKT_MAX; alle anderen Textfelder ZEILE_MAX
 _BILD_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.(png|jpg|jpeg|webp)")   # Bild der Bildschirm-Folie neben der HTML-Datei
 
@@ -221,14 +229,26 @@ def marke_fuer(mandant: str, name: str | None = None, wurzel: str | None = None)
     """`marke` fuer `komposition` aus der Marke.md des Mandanten (companys/<Firma>/Marke.md); fehlende oder
     ungueltige Werte bleiben leer und fallen in `komposition` auf die Vorgaben zurueck. Wirft nie."""
     leer = {"akzent": "", "schrift_anzeige": "", "schrift_text": "", "logo": ""}
+    grund = _grund_art(mandant)
     try:
         from spaces.marketing.claw import markenprofil, markenwissen   # erst hier: schwerere Abhaengigkeiten
         profil = markenprofil.lesen(wurzel or markenwissen.wurzel(), mandant, name or mandant)
     except Exception:
-        return leer
+        return {**leer, "grund_art": grund} if grund else leer
     w = profil.werte
-    return {"akzent": w.get("akzent", ""), "schrift_anzeige": w.get("schrift_anzeige", ""),
-            "schrift_text": w.get("schrift_text", ""), "logo": profil.logo_dunkel_pfad or profil.logo_pfad or ""}
+    # Logo: auch auf hellem Grund das fuer dunklen Grund, denn dort steht jedes Logo auf einer dunklen Plakette
+    aus = {"akzent": w.get("akzent", ""), "schrift_anzeige": w.get("schrift_anzeige", ""),
+           "schrift_text": w.get("schrift_text", ""), "logo": profil.logo_dunkel_pfad or profil.logo_pfad or ""}
+    return {**aus, "grund_art": grund} if grund else aus
+
+
+def _grund_art(mandant: str) -> str:
+    """"hell"/"dunkel" aus dem Stilprofil der Marke (stil_werkbank), "" ohne Angabe. Wirft nie."""
+    try:
+        from spaces.marketing.claw import stil_werkbank
+        return stil_werkbank.grund_art(mandant)
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _farbe(wert: object) -> tuple[int, int, int] | None:
@@ -256,6 +276,21 @@ def _aufhellen(rgb: tuple[int, int, int], bis: float = 0.28) -> tuple[float, flo
     while _helligkeit(mix) < bis and t < 1:
         t += 0.05
         mix = tuple(c + (255 - c) * t for c in rgb)
+    return mix
+
+
+def _kontrast(a: tuple, b: tuple) -> float:
+    ha, hb = sorted((_helligkeit(a), _helligkeit(b)), reverse=True)
+    return (ha + 0.05) / (hb + 0.05)
+
+
+def _abdunkeln(rgb: tuple[int, int, int], grund: tuple[int, int, int], mindest: float = 4.5) -> tuple[float, ...]:
+    """Fuer Text auf dem hellen Grund: Akzent mit Schwarz mischen, bis der Kontrast zum Grund reicht."""
+    t = 0.0
+    mix: tuple[float, ...] = rgb
+    while _kontrast(mix, grund) < mindest and t < 1:
+        t += 0.05
+        mix = tuple(c * (1 - t) for c in rgb)
     return mix
 
 
@@ -575,10 +610,17 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     variante = layout_variante(szene)
     akzent = _farbe(marke.get("akzent")) or _farbe(VORGABE_AKZENT)
     schriften, schrift_variablen = _schriften_css(marke)
-    auf_akzent = GRUND if _helligkeit(akzent) > 0.30 else "#FFFFFF"
-    variablen = (f"--grund: {GRUND}; --text: {TEXT}; --leise: {LEISE}; --akzent: {_hex(akzent)}; "
-                 f"--akzent-text: {_hex(_aufhellen(akzent))}; --auf-akzent: {auf_akzent}; "
-                 f"--linie: rgba(255,255,255,.12); --linie-stark: rgba(255,255,255,.34); {schrift_variablen}")
+    hell = marke.get("grund_art") == "hell"
+    if hell:      # heller Grund aus dem Stilprofil der Marke
+        auf_akzent = HELL_TEXT if _helligkeit(akzent) > 0.30 else "#FFFFFF"
+        variablen = (f"--grund: {HELL_GRUND}; --text: {HELL_TEXT}; --leise: {HELL_LEISE}; --akzent: {_hex(akzent)}; "
+                     f"--akzent-text: {_hex(_abdunkeln(akzent, _farbe(HELL_GRUND)))}; --auf-akzent: {auf_akzent}; "
+                     f"--linie: rgba(0,0,0,.12); --linie-stark: rgba(0,0,0,.34); {schrift_variablen}")
+    else:
+        auf_akzent = GRUND if _helligkeit(akzent) > 0.30 else "#FFFFFF"
+        variablen = (f"--grund: {GRUND}; --text: {TEXT}; --leise: {LEISE}; --akzent: {_hex(akzent)}; "
+                     f"--akzent-text: {_hex(_aufhellen(akzent))}; --auf-akzent: {auf_akzent}; "
+                     f"--linie: rgba(255,255,255,.12); --linie-stark: rgba(255,255,255,.34); {schrift_variablen}")
 
     erklaer = erklaer if isinstance(erklaer, dict) else None
     gross = False
@@ -620,7 +662,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
                   f'<div class="blende aus" style="animation-delay:{max(0.0, dauer_s - BLENDE_S):.3f}s"></div>')
     return _fuellen(_baustein("rahmen.html"), {
         "schriften": schriften, "variablen": variablen, "klasse": klasse,
-        "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css") + ("\n" + mund_css if erklaer is not None and mund_css else ""),
+        "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css") + ("\n" + mund_css if erklaer is not None and mund_css else "")
+                + ("\n" + HELL_CSS if hell else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),
         "fortschritt": f'<div class="fortschritt"><i style="animation-duration:{dauer_s:.3f}s"></i></div>',
         "logo": f'<img class="logo" src="{_e(logo)}" alt="">' if logo else "",

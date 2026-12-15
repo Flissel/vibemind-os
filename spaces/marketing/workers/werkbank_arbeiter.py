@@ -763,6 +763,9 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         marke = c.marke(eigene[0] if eigene else str(werk.get("mandant") or ""))
         if eigene and eigene[2] and os.path.isfile(eigene[2]):
             marke = {**(marke if isinstance(marke, dict) else {}), "logo": eigene[2]}
+        if eigene and isinstance(marke, dict) and not marke.get("grund_art"):   # Grund aus dem Stilprofil des Werks
+            grund = stil_werkbank.grund_art(str(werk.get("mandant") or ""))
+            marke = {**marke, "grund_art": grund} if grund else marke
         dauer = c.rendern(szene, gesprochen, marke, ordner, ziel)
         if not isinstance(dauer, (int, float)) or isinstance(dauer, bool):
             dauer = gesprochen.dauer_s

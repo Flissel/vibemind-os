@@ -1737,3 +1737,20 @@ def test_brief_mit_stil_haengt_abschnitt_an(monkeypatch):
 def test_brief_mit_stil_ohne_profil_unveraendert(monkeypatch):
     monkeypatch.setattr(wa.stil_werkbank, "schreibvorgabe", lambda m: "")
     assert wa._brief_mit_stil(SimpleNamespace(brief=lambda: "BRIEF"), {}) == "BRIEF"
+
+def test_erklaer_marke_bekommt_grund_aus_dem_stilprofil_des_werks(F, monkeypatch):
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe-Ordner|Probe GmbH")
+    gefragt, gesehen = [], []
+    monkeypatch.setattr(wa.stil_werkbank, "grund_art", lambda m: gefragt.append(m) or "hell")
+
+    def rendern(szene, gesprochen, marke, ordner, ziel):
+        gesehen.append(marke)
+        return rendern_fake(szene, gesprochen, marke, ordner, ziel)
+    w = _werk_reihe("Technologie 1 Chunking erklärt")
+    z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
+    w["szenen"] = [z]
+    assert ein_durchlauf(FakeApi([w], nehmen={AID_A: z}), fragen=Fragen(),
+                         **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca"}}) == "clip"
+    assert gesehen[0] == {"akzent": "#3ddbca", "grund_art": "hell"}
+    assert gefragt == [w["mandant"]]
