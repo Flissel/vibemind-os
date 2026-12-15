@@ -1,0 +1,108 @@
+# Ausroll-Liste Stimmwahl, Block 2 (15.12.2026)
+
+Zweig `cc/stil-werkbank` im Repo vibemind-os. Diese Liste wird nur gelesen. **Nichts davon ist ausgeführt.**
+Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master braucht ebenfalls ein eigenes Ja.
+
+## 1. Fester Stand und Voraussetzung
+
+- **Fester Stand:** `82a9618a` auf `cc/stil-werkbank`. Er umfasst Block 1 (`ac38b227`, per Merge `9dd69323`), die
+  Stimmwahl mit Migration 116 (`749aa7cb`, `18d7495e`) und die Nacharbeiten N1 und K1 (`82a9618a`).
+- **Voraussetzung:** Block 1 ist vollständig ausgerollt (siehe `2026-12-15-werkbank-ton-block1-ausrollen.md`).
+  - Migration 115 ist eingespielt. `verify_116` braucht `video_szene_ton_neu`.
+  - Der Mini-PC steht losgelöst auf `ac38b227`, der PC-Betrieb trägt den Patch `bb6b46c9..ac38b227`.
+- `82a9618a` ist ein Nachfahre von `ac38b227`. Der losgelöste Checkout am Mini-PC geht also wie in Block 1.
+- Alle Änderungen liegen unter `spaces/marketing/`. Neue Abhängigkeiten gibt es nicht.
+
+| Teil | Commits |
+|---|---|
+| Migration 116: Spalten `stimme_wahl` an Werk und Szene, zwei Setz-Funktionen | 749aa7cb |
+| API, Arbeiter, Prüfseite | 18d7495e |
+| Wahl immer zurücksetzbar (N1), erst Mandant, dann Name (K1) | `82a9618a` |
+
+## 2. Bedingungen (vor dem ersten Schritt prüfen)
+
+1. **Nur mit dem direkten Weg.** Am PC muss `WERKBANK_STIMME=elevenlabs` gelten.
+   - Grund: Der Sprech-Dienst (Port 8138) fällt bei einem Namen ohne Eintrag still auf `standard` zurück.
+   - Solange das so ist, wird die Stimmwahl nicht über den Sprech-Dienst ausgerollt.
+2. **Dieselbe API für Meldung und Prüfseite.** `MARKETING_BILD_URL` (Arbeiter am PC), `MARKETING_UI_URL` (App am PC)
+   und `MARKETING_ANZEIGE_URL` (Sales und Rowboat-Dienst `auftraege` am Mini-PC) müssen auf denselben Host und Port zeigen.
+   - Stand 15.12. 18:23: Alle drei zeigen auf die Tailscale-Adresse des Mini-PC, Port 8446. `tailscale serve` leitet
+     dort weiter an `127.0.0.1:5510`, die Marketing-API.
+   - Die Liste der Namen liegt nur im Speicher der API, an die der Arbeiter meldet. Die Marketing-API am PC (auch 5510)
+     bekommt keine Meldung. Öffnet man die Prüfseite dort direkt, gibt es keine Auswahl.
+3. **Mindestens zwei Stimmen am PC.** Mit nur einer eingetragenen Stimme zeigt die Seite keine Auswahl.
+   - Stimmen trägt nur der Betreiber ein (`TON_ELEVENLABS_STIMMEN`, nur über die App, Klartext ungesehen).
+   - Die Liste nennt nur Namen. IDs stehen nie im Code, in Tests oder in dieser Liste.
+
+## 3. Schritte (Reihenfolge Pflicht: 116, API, Arbeiter)
+
+**Vor jedem Schritt:**
+- Einen Claim im WORKBOARD eintragen und sofort committen.
+- Auch einen Claim im Vault eintragen (`secondbrain\00_Meta\002_Koordination_Live.md`) und sofort committen.
+- Die Koordination führt aus, Schritt für Schritt, nach dem jeweiligen Ja des Betreibers.
+
+### Schritt A: Migration 116 auf der echten Datenbank
+
+- **Probe zuerst** (Koordination, erst nachdem 115 eingespielt ist): `116_video_stimmwahl.sql` und `verify_116.sql`
+  in einer Transaktion mit ROLLBACK, mit `spaces/marketing/scripts/migration_probe.py`. Erwartet: „verify_116 ok“ und
+  „PROBE OK (zurueckgerollt)“.
+- **Befehl** am Mini-PC, an den Commit gebunden und ohne Wagenrückläufe:
+  ```
+  git cat-file blob 82a9618a:spaces/marketing/db/116_video_stimmwahl.sql | tr -d '\r' | ssh offload-vm "docker exec -i debian-supabase-db-1 psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d postgres"
+  ```
+  Danach `verify_116.sql` allein laufen lassen, ebenfalls aus dem Blob.
+- **Was sie ändert:** Spalten `video_werke.stimme_wahl` und `video_szenen.stimme_wahl` (text, ohne Vorgabe,
+  NULL = „wie Firma“ bzw. „wie das Video“). Neue Funktionen `video_werk_stimme_setzen(uuid, text)` und
+  `video_szene_stimme_setzen(uuid, text)`. Keine bestehende Funktion wird ersetzt.
+- `ADD COLUMN` ohne Vorgabe ändert nur Metadaten, nimmt aber kurz eine exklusive Sperre. `lock_timeout` bricht nach
+  5 s ab, dann wiederholen.
+- **Erfolg:** `verify_116` meldet ok. In der DB steht keine Szene in `wird_erzeugt`, die hängen bleibt.
+- **Mischstand:** Ohne neuen Code bleiben die Spalten leer. Keine Wirkung.
+
+### Schritt B: Marketing-API am Mini-PC
+
+- Losgelöster Checkout von `~/marketing-os` auf `82a9618a`, wie in Block 1. Die Sperre gegen `git checkout master`
+  aus Block 1 gilt weiter.
+- Danach die Marketing-API neu starten und die Gesundheitsprobe abwarten.
+- **Erfolg:** Gesundheitsprobe 200. Bis der Arbeiter meldet, ist die Namensliste leer, und es gibt keine Auswahl.
+- **Mischstand:** Der alte Arbeiter meldet keine Namen. Gewählt werden kann nichts, die Markenstimme spricht wie heute.
+
+### Schritt C: Werkbank-Arbeiter am PC
+
+- Patch für den PC-Betrieb: `git diff ac38b227 82a9618a -- spaces/marketing`, dann `git apply --3way`, ein
+  „chore(betrieb)“-Commit und ein Neustart mit `marketing-dienste-starten.ps1 -Nur marketing_werkbank_arbeiter`.
+- **Erfolg:** Spätestens 30 s nach dem Start steht die Namensliste in der API. Auf der Prüfseite, über die App
+  geöffnet, erscheint die Auswahl „Stimme“, sofern Bedingung 3 erfüllt ist.
+- **Mischstand:** Arbeiter vor der API ginge auch. Das Melden gibt dann 404 und wird mit einer Logzeile geschluckt.
+
+## 4. Rückweg
+
+1. **Pflicht, bevor der Arbeiter zurückgeht: alle Wahlen auf NULL.** Sonst übergeht der alte Arbeiter eine gesetzte
+   Wahl und spricht still die Markenstimme.
+   ```sql
+   BEGIN;
+   UPDATE marketing.video_szenen SET stimme_wahl = NULL WHERE stimme_wahl IS NOT NULL;
+   UPDATE marketing.video_werke SET stimme_wahl = NULL WHERE stimme_wahl IS NOT NULL;
+   COMMIT;
+   ```
+2. Arbeiter am PC und API am Mini-PC auf `ac38b227` zurück und beide neu starten.
+3. **116 zurücknehmen**, erst nach Punkt 2, sonst bekommt die neue API 503 auf den Setz-Routen:
+   ```sql
+   BEGIN;
+   SET LOCAL lock_timeout = '5s';
+   DROP FUNCTION IF EXISTS marketing.video_szene_stimme_setzen(uuid, text);
+   DROP FUNCTION IF EXISTS marketing.video_werk_stimme_setzen(uuid, text);
+   ALTER TABLE marketing.video_szenen DROP COLUMN IF EXISTS stimme_wahl;
+   ALTER TABLE marketing.video_werke DROP COLUMN IF EXISTS stimme_wahl;
+   COMMIT;
+   ```
+
+## 5. Was der Betreiber danach sieht
+
+- Im Kopf der Prüfseite die Auswahl „Stimme“ für das ganze Video, mit „wie Firma“ als leerem Eintrag.
+- An jeder Szene eine eigene Auswahl. Der leere Eintrag heißt dort „wie das Video“, sobald das Video eine eigene Wahl hat.
+- Die neue Stimme gilt beim nächsten Sprechen. Sie öffnet keine Szene und spricht nichts von selbst.
+- Ist eine gewählte Stimme am PC nicht (mehr) eingetragen, wartet die Szene. Das Werk bekommt einmal je Tag den Hinweis
+  „Die Stimme ‚name‘ ist am Sprech-Rechner nicht eingetragen. Die Szene wartet.“ Die Wahl lässt sich auf der Seite
+  immer zurücksetzen (N1).
+- Wartet die Szene mit der kleinsten Nummer, bleiben die späteren Szenen dieses Videos liegen (dieselbe Regel wie 099).
