@@ -155,8 +155,10 @@ Ausrollen nur die Namen noch einmal nachprüfen.
   Rückweg-Zeilen kommen nie dort hinein.** `MARKETING_ANZEIGE_URL` darf nicht in die Umgebung der API kommen. Ein
   anderer Block hängt davon ab.
 - Die Unit setzt selbst `SUPABASE_SSH_HOST`, `SUPABASE_DB_CONTAINER`, `WERKBANK_ROWBOAT_SCHLUESSEL_DATEI` und
-  `WERKBANK_ROWBOAT_RPC_URL`. Der Bote erreicht die Datenbank also über `ssh` und `docker exec`
-  (`spaces/marketing/sync/_db.py`). Die Abfragen unten gehen denselben Weg.
+  `WERKBANK_ROWBOAT_RPC_URL`. **`SUPABASE_SSH_HOST` ist bewusst leer** (am 15.12. 19:56 von der Koordination
+  gelesen). Der Bote geht darum lokal per `docker exec` in den Container aus `SUPABASE_DB_CONTAINER`, ohne `ssh`
+  (`spaces/marketing/sync/_db.py`: `ssh` nur, wenn `SUPABASE_SSH_HOST` nicht leer ist). Die Abfragen unten gehen
+  denselben Weg und entscheiden das genauso.
 - Die Rückweg-Zeilen kommen nur in einen eigenen Drop-in der Bote-Unit mit eigener Env-Datei (Schritt 2).
 
 Nachprüfen. Gezeigt werden nur Pfade und Namen, kein Wert:
@@ -282,22 +284,25 @@ Erst nach Schritt 1d mit dem Ergebnis `1`. Auf dem Mini-PC, als `debian`.
 mit `marketing-api` (siehe 0d). Die Unit von `marketing-api` wird nicht angefasst.
 
 **Mandant finden (nur lesen).** Der Mandant des Probe-Auftrags `50bbaab3` ist der des Betreibers. Nur diese eine
-Spalte abfragen, in einer Transaktion nur zum Lesen. Der Weg zur Datenbank ist derselbe wie beim Boten: `ssh` zum
-Host aus `SUPABASE_SSH_HOST`, dort `docker exec` in den Container aus `SUPABASE_DB_CONTAINER`, Rolle
-`SUPABASE_DB_USER` (Vorgabe `supabase_admin`), Datenbank `SUPABASE_DB_NAME` (Vorgabe `postgres`). Die Werte kommen aus
-der Umgebung des laufenden Boten in Shell-Variablen und werden nicht angezeigt:
+Spalte abfragen, in einer Transaktion nur zum Lesen. Der Weg zur Datenbank ist derselbe wie beim Boten: `docker exec`
+in den Container aus `SUPABASE_DB_CONTAINER`, lokal, wenn `SUPABASE_SSH_HOST` leer ist (so am 15.12.), sonst über
+`ssh` zu diesem Host. Rolle `SUPABASE_DB_USER` (Vorgabe `supabase_admin`), Datenbank `SUPABASE_DB_NAME` (Vorgabe
+`postgres`). Die Werte kommen aus der Umgebung des laufenden Boten in Shell-Variablen und werden nicht angezeigt.
+`db` führt `psql` auf genau diesem Weg aus (`-X`: keine persönliche psql-Einstellung):
 
 ```
 pid=$(systemctl show -p MainPID --value marketing-werkbank-bote.service)
 wert() { tr '\0' '\n' < /proc/$pid/environ | grep "^$1=" | cut -d= -f2-; }
 h=$(wert SUPABASE_SSH_HOST); c=$(wert SUPABASE_DB_CONTAINER); u=$(wert SUPABASE_DB_USER); d=$(wert SUPABASE_DB_NAME)
-[ -n "$h" ] && [ -n "$c" ] && echo "ok: DB-Weg wie beim Boten" || echo "ANHALTEN: SSH-Host oder Container fehlt"
+db() { if [ -n "$h" ]; then ssh "$h" docker exec -i "$c" psql -X -U "${u:-supabase_admin}" -d "${d:-postgres}" "$@"; else docker exec -i "$c" psql -X -U "${u:-supabase_admin}" -d "${d:-postgres}" "$@"; fi; }
+[ -n "$c" ] || echo "ANHALTEN: Container fehlt"
+[ -n "$c" ] && { [ -n "$h" ] && echo "ok: DB-Weg ueber ssh wie beim Boten" || echo "ok: DB-Weg lokal wie beim Boten"; }
 ```
 
 Dann, in derselben Shell:
 
 ```
-printf '%s\n' "BEGIN READ ONLY;" "SELECT mandant::text FROM auftrag.auftraege WHERE id::text LIKE '50bbaab3%' AND art = 'video';" "ROLLBACK;" | ssh "$h" docker exec -i "$c" psql -U "${u:-supabase_admin}" -d "${d:-postgres}" -tA
+printf '%s\n' "BEGIN READ ONLY;" "SELECT mandant::text FROM auftrag.auftraege WHERE id::text LIKE '50bbaab3%' AND art = 'video';" "ROLLBACK;" | db -tA
 ```
 
 Es muss genau eine Zeile mit dem Mandanten kommen (dazu `BEGIN` und `ROLLBACK`). Bei keiner oder mehreren Zeilen
@@ -373,12 +378,12 @@ lesend proben, in einer Transaktion mit ROLLBACK.
 
 Die Abfrage steht unten vollständig, wörtlich aus dem Code. Nur der Platzhalter `%(mandant)s` ist durch die
 psql-Variable `:'mandant'` ersetzt. Den Mandanten aus Schritt 2 bei `-v mandant=` eintragen. `h`, `c`, `u` und `d`
-wie in Schritt 2 setzen (die vier Zeilen ab `pid=`). Gezeigt werden nur drei Werte: wie viele Konzepte und Aufträge
+und `db` wie in Schritt 2 setzen (die Zeilen ab `pid=`). Gezeigt werden nur drei Werte: wie viele Konzepte und Aufträge
 die Abfrage findet und die Zeile des Probe-Auftrags. Aufträge mit Stand `abgebrochen` nimmt die Abfrage aus; Notizen
 eines Auftrags, der erst danach abgebrochen wird, bleiben stehen.
 
 ```
-ssh "$h" docker exec -i "$c" psql -U "${u:-supabase_admin}" -d "${d:-postgres}" -v ON_ERROR_STOP=1 -tA -v mandant='<Mandant>' <<'SQL'
+db -v ON_ERROR_STOP=1 -tA -v mandant='<Mandant>' <<'SQL'
 BEGIN READ ONLY;
 WITH fertige AS (
 SELECT a.id::text AS id,
