@@ -673,6 +673,9 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         teile.append(_erklaer_rahmen(erklaer, logo))
         logo = ""                 # das Logo steht in der Kopfzeile
         klasse = " erklaer figur-gross" if gross else " erklaer"
+        # Layout an der Wurzel (nur im Erklaervideo): das Schild der Stufe liegt ausserhalb der Schritte und rueckt
+        # in v2 aus der Akzentflaeche. Nie die Klasse v2 selbst, sonst greift etwa .v2 .logo auf die Wurzel.
+        klasse += f" layout-v{variante}"
     blende = ""
     if szene.get("uebergang") == "blende":
         blende = (f'<div class="blende ein"></div>'

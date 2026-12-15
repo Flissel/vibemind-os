@@ -74,3 +74,28 @@ def test_thema_wird_nach_dem_kuerzen_maskiert():
     titel = "Vergleich <A> & <B> im ganzen Ablauf mit allen Varianten der Pruefung"
     html = html_erklaer([S("titel", 0), S("zahl", 2)], erklaer={**ERKLAER, "titel": titel})
     assert "&lt;A&gt; &amp; &lt;B&gt;" in html and "<A>" not in html
+
+
+# --- 2. Schild neben der Akzentflaeche in v2 -----------------------------------------------------
+
+def test_wurzel_traegt_das_layout_im_erklaervideo():
+    for v in (0, 1, 2):
+        klassen = wurzel_klassen(html_erklaer([S("titel", 0), S("zahl", 2)], variante=v))
+        assert f"layout-v{v}" in klassen and "erklaer" in klassen
+        assert not {"v0", "v1", "v2"} & set(klassen)          # nie v2 selbst: sonst greift .v2 .logo auf die Wurzel
+
+
+def test_ohne_erklaer_keine_layout_klasse():
+    for v in (0, 1, 2):
+        html = html_fuer([S("titel", 0), S("zahl", 2)], variante=v)
+        assert not any(k.startswith("layout-") for k in wurzel_klassen(html))
+
+
+def test_schild_rueckt_nur_in_v2_aus_der_akzentflaeche():
+    css = css_aus(html_erklaer([S("titel", 0), S("zahl", 2)], variante=2))
+    assert re.search(r"\.erklaer\.layout-v2 \.schild \{[^}]*left: 420px", css)
+    assert re.search(r"\.erklaer \.schild \{[^}]*left: 160px", css)              # v0/v1 unveraendert
+    regeln = re.findall(r"[^{}]*layout-v\d[^{}]*\{", css)
+    assert regeln and all("layout-v2" in r and "layout-v0" not in r and "layout-v1" not in r for r in regeln)
+
+

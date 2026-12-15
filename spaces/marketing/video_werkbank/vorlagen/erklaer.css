@@ -10,7 +10,10 @@
 .erklaer .schild { position: absolute; left: 160px; top: 104px; z-index: 6; padding: 6px 22px; border-radius: 999px;
   background: var(--akzent); color: var(--auf-akzent); font-family: var(--schrift-anzeige);
   font-weight: var(--gewicht-anzeige); font-size: 24px;
-  box-shadow: 0 0 0 4px var(--grund); }     /* dunkler Ring: in v2 hebt sich das Schild von der Akzentflaeche ab */
+  box-shadow: 0 0 0 4px var(--grund); }     /* Ring in Grundfarbe: hebt das Schild von Flaechen ab */
+/* v2 (15.12.2026): die Akzentflaeche (.v2 .deko, 320px) hat die Farbe des Schilds; das Schild beginnt deshalb
+   dort, wo der Inhalt in v2 beginnt (x 420), statt halb auf der Flaeche zu liegen. Die Wurzel traegt layout-v2. */
+.erklaer.layout-v2 .schild { left: 420px; }
 .erklaer .stufen { position: absolute; right: 160px; top: 108px; z-index: 6; display: flex; align-items: center; gap: 10px;
   font-size: 20px; letter-spacing: .1em; text-transform: uppercase; color: var(--leise); }
 .erklaer .stufen span { white-space: nowrap; }     /* das Thema kuerzt video_slides.thema_kurz an der Wortgrenze */
