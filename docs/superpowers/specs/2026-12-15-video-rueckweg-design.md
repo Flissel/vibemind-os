@@ -10,6 +10,7 @@ Rowboat beim Konzept „reingelegt“ wird: „einfach so eine Übergabe-Prompt 
 2. **Nur die Notiz.** Kein Eintrag im Rowboat-Eingang, keine Chat-Nachricht.
 3. Bei einer neuen Fassung wird die Notiz **ersetzt**. Sie zeigt immer die neueste Fassung.
 4. Felix, 15.12.: Aufträge mit stand 'abgebrochen' bekommen keine Notiz und keinen Verweis; schon geschriebene bleiben.
+5. Felix, 15.12.: Erstlauf beschreibt alle vorhandenen fertigen Videos (heute 7); die Zeile heißt weiter „Fertig:“ und zeigt bei alten Videos den Ausroll-Zeitpunkt.
 
 ## Ziel, Nicht-Ziele
 - Ziel: Wird ein Video aus einem Rowboat-Konzept fertig, steht spätestens einen Takt des Werkbank-Boten (60 s)

@@ -1,7 +1,9 @@
 # Rückweg des fertigen Videos nach Rowboat — Liste fürs Ausrollen
 
-Stand: 2026-12-15. Gebaut ist nur der Zweig `cc/video-rueckweg` in vibemind-os. Nichts ist zusammengeführt, nichts
-gepusht, nichts neu gestartet, kein Schlüssel angelegt, keine echte Datenbank und kein echtes Rowboat angefasst.
+Stand: 2026-12-15, überarbeitet nach der Durchsicht der Koordination und Felix' Entscheid zum Erstlauf. Gebaut ist
+nur der Zweig `cc/video-rueckweg` in vibemind-os. Nichts ist zusammengeführt, nichts gepusht, nichts neu gestartet,
+kein Schlüssel angelegt. Diese Sitzung hat keine echte Datenbank und kein echtes Rowboat angefasst. Die Koordination
+hat die Abfrage am 15.12. einmal lesend geprobt (siehe „Vor Schritt 3“).
 
 Spec: `docs/superpowers/specs/2026-12-15-video-rueckweg-design.md` (Abschnitte „Ausrollen“, „Auflagen der
 Koordination“, „Verweis im Konzept“).
@@ -10,6 +12,12 @@ Plan: `docs/superpowers/plans/2026-12-15-video-rueckweg.md`.
 **Regel für jeden Schritt unten:** Jeder Schritt braucht ein eigenes Ja von Felix. Ein Ja gilt nur für diesen einen
 Schritt, nicht für den nächsten. Schritte, die nur lesen, sind als solche markiert. Auch sie laufen erst nach einem
 Ja, weil sie die VM, die Datenbank oder Rowboat berühren.
+
+**Claims für jeden Schritt auf der VM:** Vor dem Start wird der Schritt zweimal geclaimt: in `WORKBOARD.md` im Repo
+Vibemind_V1 und im Vault in `C:\Users\User\Desktop\secondbrain\00_Meta\002_Koordination_Live.md`. Beide Claims
+sofort committen. Im Vault nur `git add <Pfad>`, nie `commit -a`. Nach dem Schritt beide Claims freigeben und das
+ebenso sofort committen. Steht dort ein fremder aktiver Claim auf der VM oder auf `~/marketing-os`: nicht anfangen,
+Felix fragen.
 
 ## Was der Rückweg tut
 
@@ -35,8 +43,7 @@ schon geschrieben ist. So schreibt der Bote nur bei einer Änderung.
 
 ### Der Code
 
-Zweig `cc/video-rueckweg` in vibemind-os, Code und Tests in `55b35019..7b0f36d7` (sechs Commits) und der
-Nachbesserung `9bb1c8ed`:
+Zweig `cc/video-rueckweg` in vibemind-os, alle Commits ab `bb6b46c9`. Code und Tests:
 
 | Datei | Was |
 |---|---|
@@ -48,8 +55,10 @@ Nachbesserung `9bb1c8ed`:
 | `spaces/marketing/workers/tests/test_video_rueckweg_durchgang.py` | neu |
 | `spaces/marketing/workers/tests/test_werkbank_bote.py` | erweitert |
 
+Dazu drei Doku-Dateien (diese Liste, Spec, Plan). Die volle Liste der zehn Dateien steht in 0c.
+
 Ein Fehler im Rückweg hält die bisherige Arbeit des Boten nie an. `takt()` fängt ihn ab und schreibt nur den Typnamen
-ins Log.
+ins Log. Keine der zehn Dateien wird von `marketing-api` geladen.
 
 ## Schritt 0 — Voraussetzungen (nur lesen)
 
@@ -57,6 +66,9 @@ ins Log.
 können. Das ist im Rowboat-Fork auf dem Zweig `cc/haengender-lauf` gebaut, Commit `3ca180f0a` (eine andere Sitzung,
 noch nicht ausgerollt; heutiger Zweig-Kopf `d4d2eeb37` mit weiteren Tests dazu). **Ohne diese Grenze wird KEIN
 Schlüssel angelegt.** Das Ausrollen des Forks ist nicht Teil dieser Liste. Es braucht sein eigenes Ja.
+
+**Reihenfolge:** Der Rückweg kommt erst nach Teil A des Rowboat-Pakets (Pfadgrenze; Server-Prozess jünger als das
+Bündel). Teil A ist noch nicht ausgerollt.
 
 Prüfen, ob die Grenze im Bündel steht UND der laufende Prozess dieses Bündel geladen hat (nur lesen, eigenes Ja von
 Felix):
@@ -87,50 +99,100 @@ Die Regel sagt den Rowboat-Agenten, dass sie den Kasten `rowboat-video-rueckweg`
 der nächsten Fassung zurück. Die Notiz selbst bleibt davon unberührt. Die Regel kommt mit dem nächsten Rowboat-Bau aus
 dem Fork. Sie hindert den Rückweg nicht, er funktioniert auch ohne sie.
 
-**0c Code auf master.** Der Zweig `cc/video-rueckweg` muss nach vibemind-os `master` zusammengeführt und gepusht sein.
-Ob und wann, entscheidet die Koordination. Das ist nicht Teil dieser Liste. Gut zu wissen: Ein normales Sales-Update
-(`deploy/update.sh`) spult `~/marketing-os` danach von selbst auf den neuen master-Stand vor. Der laufende Bote merkt
-davon nichts, erst bei seinem nächsten Neustart läuft der neue Code. Auch dann bleibt der Rückweg aus, solange die
-Einstellungen aus Schritt 2 fehlen (er meldet das einmal im Log). Das ist gewollt (fail-closed).
+**0c Code-Stand für die VM: ein fester Stand, nicht master.** `~/marketing-os` auf der VM folgt master nicht mehr.
+Der Checkout steht losgelöst (detached) auf einem festen Commit: heute `ac38b227`, nach dem nächsten Block `82a9618a`.
+Eine Sperre verbietet dort, master auszuchecken oder vorzuspulen. master enthält Arbeit, die noch nicht ausgerollt
+ist. Darum kommt der Rückweg nicht über master auf die VM, sondern so:
 
-**0d Wo der Bote läuft und woher er seine Umgebung hat (nur lesen). Offener Punkt:** Die Unit
-`marketing-werkbank-bote.service` und ihre Env-Datei liegen nicht im Repo. Ich habe sie nicht gefunden (gesucht in
-`spaces/marketing`, `deploy`, `docs`). Darum auf der VM nachsehen. Gezeigt werden nur Namen, Pfade und die Adresse,
-nie ein anderer Wert.
+1. Die Koordination nennt die Basis: den Commit, der dann in `~/marketing-os` läuft. Unten heißt er `<Basis>` (der
+   Mini-PC-/VM-Stand).
+2. Erst danach baut die Rückweg-Sitzung auf Wort der Koordination einen eigenen Zweig `<Ausroll-Zweig>`: `<Basis>`
+   plus nur die Rückweg-Commits (per cherry-pick oder rebase). Sie pusht ihn nach `origin`. Sein Kopf heißt unten
+   `<neuer Stand>`. Wer ausrollt, baut diesen Zweig nicht selbst.
+3. Vor jedem Schritt auf der VM prüfen (nur lesen, im Checkout der Rückweg-Sitzung):
 
-Erst die Art der Unit klären: `systemctl cat marketing-werkbank-bote.service` (System-Unit) oder
-`systemctl --user cat marketing-werkbank-bote.service` (Unit des Benutzers). Unten steht `systemctl` für die Variante,
-die antwortet. Bei einer Unit des Benutzers also überall `systemctl --user` und `journalctl --user -u …`.
+   ```
+   git merge-base --is-ancestor <Basis> <neuer Stand> && echo "ok: baut auf der Basis auf"
+   git diff --name-only <Basis> <neuer Stand>
+   ```
+
+   Die erste Zeile muss `ok` zeigen. Die zweite muss genau diese zehn Dateien zeigen und sonst nichts:
+
+   ```
+   docs/operations/2026-12-15-video-rueckweg-ausrollen.md
+   docs/superpowers/plans/2026-12-15-video-rueckweg.md
+   docs/superpowers/specs/2026-12-15-video-rueckweg-design.md
+   spaces/marketing/workers/konzept_lesen.py
+   spaces/marketing/workers/tests/test_konzept_lesen_kopie.py
+   spaces/marketing/workers/tests/test_video_rueckweg.py
+   spaces/marketing/workers/tests/test_video_rueckweg_durchgang.py
+   spaces/marketing/workers/tests/test_werkbank_bote.py
+   spaces/marketing/workers/video_rueckweg.py
+   spaces/marketing/workers/werkbank_bote.py
+   ```
+
+   Steht eine andere Datei da oder fehlt eine: anhalten, die Koordination fragen. (Gegengeprüft am 15.12. mit
+   `git diff --name-only bb6b46c9 610bb061` auf `cc/video-rueckweg`: genau diese zehn.)
+
+Ohne die Einstellungen aus Schritt 2 bleibt der Rückweg auch mit dem neuen Code aus. Der Bote meldet das einmal im
+Log. Das ist gewollt (fail-closed).
+
+**0d Unit und Umgebung des Boten (nur lesen).** Die Koordination hat das am 15.12. auf der VM gelesen. Vor dem
+Ausrollen nur die Namen noch einmal nachprüfen.
+
+- System-Unit `/etc/systemd/system/marketing-werkbank-bote.service`. Darum unten immer `sudo systemctl …` und
+  `journalctl -u …`. Varianten mit `--user` gelten hier nicht.
+- `User=debian`. Alle Schritte auf der VM laufen als `debian`. Auch die Schlüsseldatei aus Schritt 1 gehört `debian`,
+  mit den Rechten `0600`.
+- `WorkingDirectory=` ist `~/marketing-os` im Home von `debian`.
+- `EnvironmentFile=/home/debian/marketing-api.env` (Rechte 600). **Diese Datei teilt der Bote mit `marketing-api`.
+  Rückweg-Zeilen kommen nie dort hinein.** `MARKETING_ANZEIGE_URL` darf nicht in die Umgebung der API kommen. Ein
+  anderer Block hängt davon ab.
+- Die Unit setzt selbst `SUPABASE_SSH_HOST`, `SUPABASE_DB_CONTAINER`, `WERKBANK_ROWBOAT_SCHLUESSEL_DATEI` und
+  `WERKBANK_ROWBOAT_RPC_URL`. Der Bote erreicht die Datenbank also über `ssh` und `docker exec`
+  (`spaces/marketing/sync/_db.py`). Die Abfragen unten gehen denselben Weg.
+- Die Rückweg-Zeilen kommen nur in einen eigenen Drop-in der Bote-Unit mit eigener Env-Datei (Schritt 2).
+
+Nachprüfen. Gezeigt werden nur Pfade und Namen, kein Wert:
 
 ```
-systemctl cat marketing-werkbank-bote.service | grep -E '^(User|EnvironmentFile|WorkingDirectory|ExecStart)='
+systemctl cat marketing-werkbank-bote.service | grep -E '^(# /|User=|WorkingDirectory=|EnvironmentFile=)'
 systemctl cat marketing-werkbank-bote.service | grep -oE '^Environment="?[A-Z_]+'
 ```
 
-- **Benutzer des Boten:** die Zeile `User=`. Fehlt sie bei einer Unit des Benutzers, ist es der angemeldete Benutzer.
-  Schritt 1 läuft als dieser Benutzer.
-- **Ort für die neuen Zeilen (`<Env-Datei>`):** Hat die Unit eine `EnvironmentFile=`, kommen die Zeilen dort hinein.
-  Sonst einen Drop-in anlegen (`systemctl edit marketing-werkbank-bote.service`, eigenes Ja in Schritt 2) mit einer
-  eigenen `EnvironmentFile=` für die Rückweg-Zeilen. Das macht den Rückweg leicht.
+Erwartet: die Unit unter `/etc/systemd/system/`, noch kein Drop-in `rueckweg.conf`, `User=debian`, genau die eine
+`EnvironmentFile=` von oben und die vier Namen. Weicht etwas ab: anhalten, die Koordination fragen.
 
-Die zwei Werte, die die folgenden Schritte brauchen, aus der Umgebung des laufenden Boten lesen. Das deckt
-`Environment=` und `EnvironmentFile=` zugleich ab. Gezeigt wird nur der Ordner der bisherigen Schlüsseldatei (ein Pfad)
-und die Rowboat-Adresse (eine URL), kein Schlüssel:
+Prüfen, dass der Platz für den Rückweg frei ist (zeigt nur eine Zahl und Hinweise):
+
+```
+grep -cE '^(WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI|WERKBANK_RUECKWEG_MANDANT|WERKBANK_RUECKWEG_STAND|MARKETING_ANZEIGE_URL)=' /home/debian/marketing-api.env
+for f in /etc/systemd/system/marketing-werkbank-bote.service.d/rueckweg.conf /home/debian/werkbank-rueckweg.env; do
+  [ -e "$f" ] && echo "ANHALTEN: $f gibt es schon"
+done; echo geprueft
+```
+
+Erwartet: `0`, dann nur `geprueft`.
+
+Die zwei Werte, die die folgenden Schritte brauchen, aus der Umgebung des laufenden Boten lesen. Gezeigt wird nur der
+Ordner der bisherigen Schlüsseldatei (ein Pfad, aus `WERKBANK_ROWBOAT_SCHLUESSEL_DATEI` der Unit) und die
+Rowboat-Adresse (eine URL), kein Schlüssel:
 
 ```
 pid=$(systemctl show -p MainPID --value marketing-werkbank-bote.service)
-dirname "$(sudo cat /proc/$pid/environ | tr '\0' '\n' | grep '^WERKBANK_ROWBOAT_SCHLUESSEL_DATEI=' | cut -d= -f2-)"
-sudo cat /proc/$pid/environ | tr '\0' '\n' | grep '^WERKBANK_ROWBOAT_RPC_URL=' | cut -d= -f2-
+dirname "$(tr '\0' '\n' < /proc/$pid/environ | grep '^WERKBANK_ROWBOAT_SCHLUESSEL_DATEI=' | cut -d= -f2-)"
+tr '\0' '\n' < /proc/$pid/environ | grep '^WERKBANK_ROWBOAT_RPC_URL=' | cut -d= -f2-
 ```
 
 - Die erste Ausgabe ist `<Ordner>`. Dorthin kommt die neue Schlüsseldatei. `dirname "$(…)"` hält Pfade mit
   Leerzeichen zusammen. Kommt nur `.`, ist die Einstellung leer oder fehlt: anhalten und klären.
 - Die zweite Ausgabe ist `<RPC>`. Ist sie leer, gilt die Vorgabe des Boten `http://127.0.0.1:3220`.
-- `sudo` ist nur nötig, wenn man nicht selbst der Benutzer des Boten ist.
+- Ist `pid` gleich `0`, läuft der Bote nicht: anhalten und klären.
+- Als `debian` geht das ohne `sudo`, der Prozess gehört `debian`.
 
 ## Schritt 1 — Schlüssel anlegen und von Ende zu Ende prüfen (eigenes Ja von Felix)
 
-Auf der VM, als der Benutzer des Boten (aus 0d).
+Auf der VM, als `debian`.
 
 **1a Vorher nachsehen (nur lesen):**
 `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key list`
@@ -149,7 +211,7 @@ Schlüssel.
 
 **1c Prüfen, ohne den Schlüssel zu zeigen:**
 - `wc -l < <Ordner>/rowboat-notiz-schluessel` liefert `1`.
-- `stat -c '%U %a' <Ordner>/rowboat-notiz-schluessel` zeigt den Benutzer des Boten und `600`.
+- `stat -c '%U %a' <Ordner>/rowboat-notiz-schluessel` zeigt `debian 600`.
 - `grep -c $'\r' <Ordner>/rowboat-notiz-schluessel` liefert `0`.
 - `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key list` zeigt
   `werkbank-notiz	workspace:readFile,workspace:writeFile	paths=knowledge/Konzepte/`, sonst unverändert.
@@ -200,7 +262,7 @@ Erwartet: `1`. Dann hat die Grenze abgelehnt (403 mit genau diesem Satz).
 
 ## Schritt 2 — Einstellungen des Boten (eigenes Ja von Felix)
 
-Erst nach Schritt 1d mit dem Ergebnis `1`.
+Erst nach Schritt 1d mit dem Ergebnis `1`. Auf der VM, als `debian`.
 
 | Einstellung | Wert | Pflicht |
 |---|---|---|
@@ -209,42 +271,74 @@ Erst nach Schritt 1d mit dem Ergebnis `1`.
 | `MARKETING_ANZEIGE_URL` | derselbe Wert, den der Dienst `auftraege` schon nutzt | nein, ohne sie fehlt nur die Zeile „Ansehen“ |
 | `WERKBANK_RUECKWEG_STAND` | Pfad des Merkers | nein, Vorgabe `~/.local/state/werkbank-rueckweg.json` |
 
+**Wohin die Zeilen kommen:** nur in die eigene Datei `/home/debian/werkbank-rueckweg.env` (Besitzer `debian`, Rechte
+600). Ein Drop-in der Bote-Unit bindet sie ein. **Nie in `/home/debian/marketing-api.env`**, die teilt sich der Bote
+mit `marketing-api` (siehe 0d). Die Unit von `marketing-api` wird nicht angefasst.
+
 **Mandant finden (nur lesen).** Der Mandant des Probe-Auftrags `50bbaab3` ist der des Betreibers. Nur diese eine
-Spalte abfragen, in einer Transaktion nur zum Lesen. Container, Rolle und Datenbank wie beim Boten
-(`SUPABASE_DB_CONTAINER`, `SUPABASE_DB_USER` mit Vorgabe `supabase_admin`, `SUPABASE_DB_NAME` mit Vorgabe
-`postgres`):
+Spalte abfragen, in einer Transaktion nur zum Lesen. Der Weg zur Datenbank ist derselbe wie beim Boten: `ssh` zum
+Host aus `SUPABASE_SSH_HOST`, dort `docker exec` in den Container aus `SUPABASE_DB_CONTAINER`, Rolle
+`SUPABASE_DB_USER` (Vorgabe `supabase_admin`), Datenbank `SUPABASE_DB_NAME` (Vorgabe `postgres`). Die Werte kommen aus
+der Umgebung des laufenden Boten in Shell-Variablen und werden nicht angezeigt:
 
 ```
-printf '%s\n' "BEGIN READ ONLY;" "SELECT mandant::text FROM auftrag.auftraege WHERE id::text LIKE '50bbaab3%' AND art = 'video';" "ROLLBACK;" | docker exec -i <DB-Container> psql -U <Rolle> -d <Datenbank> -tA
+pid=$(systemctl show -p MainPID --value marketing-werkbank-bote.service)
+wert() { tr '\0' '\n' < /proc/$pid/environ | grep "^$1=" | cut -d= -f2-; }
+h=$(wert SUPABASE_SSH_HOST); c=$(wert SUPABASE_DB_CONTAINER); u=$(wert SUPABASE_DB_USER); d=$(wert SUPABASE_DB_NAME)
+[ -n "$h" ] && [ -n "$c" ] && echo "ok: DB-Weg wie beim Boten" || echo "ANHALTEN: SSH-Host oder Container fehlt"
+```
+
+Dann, in derselben Shell:
+
+```
+printf '%s\n' "BEGIN READ ONLY;" "SELECT mandant::text FROM auftrag.auftraege WHERE id::text LIKE '50bbaab3%' AND art = 'video';" "ROLLBACK;" | ssh "$h" docker exec -i "$c" psql -U "${u:-supabase_admin}" -d "${d:-postgres}" -tA
 ```
 
 Es muss genau eine Zeile mit dem Mandanten kommen (dazu `BEGIN` und `ROLLBACK`). Bei keiner oder mehreren Zeilen
 anhalten und klären.
 
-**`MARKETING_ANZEIGE_URL` nur per Namen übernehmen, nie anzeigen.** Die Zeile steht seit dem 11.12. in
-`~/rowboat-headless/auftraege.env` (Ausrollen des Selbstlaufs, Schritt 3c). Erst zählen, dann anhängen. `sudo tee -a`
-geht auch, wenn die Env-Datei root gehört, und zeigt den Wert nicht:
+**Eigene Env-Datei anlegen.** `MARKETING_ANZEIGE_URL` wird nur per Namen übernommen und nie angezeigt. Die Zeile steht
+seit dem 11.12. in `~/rowboat-headless/auftraege.env` (Ausrollen des Selbstlaufs, Schritt 3c). Der Block bricht ab,
+wenn die Datei schon da ist oder die Zeile dort nicht genau einmal steht. `umask 077` legt die Datei gleich mit den
+Rechten 600 an:
 
 ```
-grep -c '^MARKETING_ANZEIGE_URL=' ~/rowboat-headless/auftraege.env      # muss 1 sein
-grep '^MARKETING_ANZEIGE_URL=' ~/rowboat-headless/auftraege.env | sudo tee -a <Env-Datei> >/dev/null
+(
+  set -e
+  umask 077
+  f=/home/debian/werkbank-rueckweg.env
+  test ! -e "$f"
+  test "$(grep -c '^MARKETING_ANZEIGE_URL=' ~/rowboat-headless/auftraege.env)" = 1
+  grep '^MARKETING_ANZEIGE_URL=' ~/rowboat-headless/auftraege.env > "$f"
+  printf '%s\n' 'WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI=<Ordner>/rowboat-notiz-schluessel' \
+                'WERKBANK_RUECKWEG_MANDANT=<Mandant aus der Abfrage>' >> "$f"
+) && echo "ok: Datei angelegt" || echo "ANHALTEN: Datei pruefen"
 ```
 
-Nur falls der erste Befehl doch `0` liefert: derselbe Weg mit `~/sales-claw/.env`. Der Wert muss mit `http://` oder
-`https://` beginnen, sonst lässt der Bote „Ansehen“ weg.
+Die Zeilen stehen ohne Anführungszeichen. Endet der Block mit „ANHALTEN“: Gab es die Datei schon vorher, nichts
+löschen und klären. Hat `auftraege.env` die Zeile nicht (`grep -c` liefert `0`), denselben Block mit
+`~/sales-claw/.env` statt `~/rowboat-headless/auftraege.env`. `WERKBANK_RUECKWEG_STAND` nur anhängen, wenn der Merker woanders liegen soll.
 
-Die übrigen Zeilen in `<Env-Datei>` (ohne Anführungszeichen):
+**Drop-in anlegen.** Er enthält nur `[Service]` und die eine Zeile `EnvironmentFile=`:
 
 ```
-WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI=<Ordner>/rowboat-notiz-schluessel
-WERKBANK_RUECKWEG_MANDANT=<Mandant aus der Abfrage>
+sudo mkdir -p /etc/systemd/system/marketing-werkbank-bote.service.d
+printf '%s\n' '[Service]' 'EnvironmentFile=/home/debian/werkbank-rueckweg.env' \
+  | sudo tee /etc/systemd/system/marketing-werkbank-bote.service.d/rueckweg.conf >/dev/null
+sudo systemctl daemon-reload
 ```
 
-`WERKBANK_RUECKWEG_STAND` nur setzen, wenn der Merker woanders liegen soll.
+`daemon-reload` startet nichts neu. Der laufende Bote bekommt die Zeilen erst mit dem Neustart in Schritt 3b.
 
 Prüfen, ohne Werte zu zeigen:
-`grep -cE '^(WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI|WERKBANK_RUECKWEG_MANDANT|MARKETING_ANZEIGE_URL)=' <Env-Datei>`
-liefert `3`, oder `2`, wenn die freiwillige `MARKETING_ANZEIGE_URL` nicht gesetzt ist.
+- `stat -c '%U %a' /home/debian/werkbank-rueckweg.env` zeigt `debian 600`.
+- `grep -cE '^(WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI|WERKBANK_RUECKWEG_MANDANT|MARKETING_ANZEIGE_URL)=' /home/debian/werkbank-rueckweg.env`
+  liefert `3`.
+- `grep -cE '^MARKETING_ANZEIGE_URL=https?://' /home/debian/werkbank-rueckweg.env` liefert `1`. Sonst lässt der Bote
+  „Ansehen“ weg.
+- `systemctl cat marketing-werkbank-bote.service | grep -E '^(# /|EnvironmentFile=)'` zeigt die Unit, den Drop-in
+  `rueckweg.conf` und zwei Zeilen `EnvironmentFile=`: `marketing-api.env` und `werkbank-rueckweg.env`.
+- Der Zähler aus 0d für `/home/debian/marketing-api.env` liefert weiter `0`.
 
 **Verhalten bei fehlender Einstellung:** Fehlt `WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI` oder
 `WERKBANK_RUECKWEG_MANDANT`, bleibt der Rückweg aus. Der Bote meldet das einmal je Prozess im Log, nur mit dem Namen
@@ -252,21 +346,33 @@ der Einstellung. Fehlen beide, nennt er zuerst nur die Schlüsseldatei. Erst nac
 Schlüsseldatei meldet er den fehlenden Mandanten. Ist die Schlüsseldatei leer oder nicht lesbar, setzt der Rückweg
 aus und meldet nur den Typnamen des Fehlers. Die bisherigen Aufgaben des Boten laufen in allen Fällen weiter.
 
-**Rückweg:** die Zeilen wieder entfernen (oder den Drop-in löschen) und `systemctl daemon-reload`. Wirkt erst mit dem
-Neustart in Schritt 3.
+**Rückweg:** zuerst den Drop-in löschen, dann die Env-Datei. Andersherum startet der Bote nicht, solange der Drop-in
+eine fehlende Datei nennt.
+
+```
+sudo rm /etc/systemd/system/marketing-werkbank-bote.service.d/rueckweg.conf
+sudo rmdir --ignore-fail-on-non-empty /etc/systemd/system/marketing-werkbank-bote.service.d
+sudo systemctl daemon-reload
+rm /home/debian/werkbank-rueckweg.env
+sudo systemctl restart marketing-werkbank-bote.service
+```
+
+Nur der Bote wird neu gestartet, `marketing-api` nicht.
 
 ## Vor Schritt 3: die Abfrage auf der echten Datenbank proben (nur lesen, eigenes Ja von Felix)
 
-Die SQL-Abfrage des Rückwegs (`_FERTIGE_SQL` in `spaces/marketing/workers/video_rueckweg.py`) ist nur als Text
-getestet, nie gegen die echte Datenbank. Darum vorher einmal lesend proben, in einer Transaktion mit ROLLBACK.
+Die SQL-Abfrage des Rückwegs (`_FERTIGE_SQL` in `spaces/marketing/workers/video_rueckweg.py`) ist in den Tests nur
+als Text geprüft. Die Koordination hat sie am 15.12. einmal lesend geprobt. Am Tag des Ausrollens noch einmal
+lesend proben, in einer Transaktion mit ROLLBACK.
 
 Die Abfrage steht unten vollständig, wörtlich aus dem Code. Nur der Platzhalter `%(mandant)s` ist durch die
-psql-Variable `:'mandant'` ersetzt. Den Mandanten aus Schritt 2 bei `-v mandant=` eintragen. Gezeigt werden nur drei
-Werte: wie viele Konzepte und Aufträge die Abfrage findet und die Zeile des Probe-Auftrags. Aufträge mit Stand
-`abgebrochen` nimmt die Abfrage aus; Notizen eines Auftrags, der erst danach abgebrochen wird, bleiben stehen.
+psql-Variable `:'mandant'` ersetzt. Den Mandanten aus Schritt 2 bei `-v mandant=` eintragen. `h`, `c`, `u` und `d`
+wie in Schritt 2 setzen (die vier Zeilen ab `pid=`). Gezeigt werden nur drei Werte: wie viele Konzepte und Aufträge
+die Abfrage findet und die Zeile des Probe-Auftrags. Aufträge mit Stand `abgebrochen` nimmt die Abfrage aus; Notizen
+eines Auftrags, der erst danach abgebrochen wird, bleiben stehen.
 
 ```
-docker exec -i <DB-Container> psql -U <Rolle> -d <Datenbank> -v ON_ERROR_STOP=1 -tA -v mandant='<Mandant>' <<'SQL'
+ssh "$h" docker exec -i "$c" psql -U "${u:-supabase_admin}" -d "${d:-postgres}" -v ON_ERROR_STOP=1 -tA -v mandant='<Mandant>' <<'SQL'
 BEGIN READ ONLY;
 WITH fertige AS (
 SELECT a.id::text AS id,
@@ -300,56 +406,90 @@ SQL
 - **Die Zahl `konzepte` ist die Zahl der Konzepte, die der Bote in den ersten Takten nach Schritt 3 anfasst**, höchstens
   5 je Takt. Es ist eine Obergrenze: Konzepte mit ungültigem Namen oder unvollständigem Ergebnis überspringt der Bote.
   **Felix die Zahl immer vor dem Ja zu 3b nennen**, auch wenn sie klein ist.
+- **Stand der Probe der Koordination am 15.12.: 7 Konzepte**, 5 im ersten Takt, 2 im zweiten. Vier davon sind
+  Aufträge vom 15.11. bis 29.11. Alle 7 bekommen „Fertig: <Zeitpunkt des Ausrollens>“, weil es in der Datenbank kein
+  Feld für das Fertigwerden gibt. Felix hat das am 15.12. so entschieden („Alle 7 beschreiben“, die Zeile heißt weiter
+  „Fertig:“). Weicht die Zahl am Tag des Ausrollens ab, Felix die neue Zahl nennen.
 - Steht in `probe` die Zeile von `50bbaab3` mit Fassung und Länge, ist alles bereit. Fehlt sie, gibt es vier Gründe:
   Das Video ist noch nicht fertig (kein `datei` im Ergebnis), der Auftrag gehört nicht zu diesem Mandanten, er ist
   abgebrochen (`stand`), oder er wurde vor mehr als 14 Tagen zuletzt geändert (`geaendert`). Dann vor Schritt 4 klären.
 
-## Schritt 3 — Code nachziehen und Bote neu starten (eigenes Ja von Felix)
+## Schritt 3 — Code auf den festen Stand und Bote neu starten (eigenes Ja von Felix)
 
-**3a `~/marketing-os` nachziehen.** Erst nachsehen, was mitkommt (nur lesen):
+Erst nach 0c: Die Koordination hat `<Basis>` genannt, `<Ausroll-Zweig>` ist gepusht, und der Diff zeigt genau die
+zehn Dateien. Auf der VM, als `debian`.
+
+**3a `~/marketing-os` losgelöst auf `<neuer Stand>` stellen.** Kein Auschecken von master, kein `merge --ff-only`,
+kein `pull`, nicht `deploy/update.sh` und nicht `marketing-aktualisieren.sh`. Die Sperre verbietet das, und master
+trägt Arbeit, die noch nicht ausgerollt ist.
+
+Erst nachsehen (nur lesen):
 
 ```
 git -C ~/marketing-os rev-parse HEAD
-git -C ~/marketing-os fetch --no-recurse-submodules origin master
-git -C ~/marketing-os log --oneline HEAD..origin/master -- spaces/marketing
+git -C ~/marketing-os status --porcelain --untracked-files=no
+git -C ~/marketing-os fetch --no-recurse-submodules origin <Ausroll-Zweig>
+git -C ~/marketing-os merge-base --is-ancestor HEAD <neuer Stand> && echo "ok: baut auf dem laufenden Stand auf"
+git -C ~/marketing-os diff --name-only HEAD <neuer Stand>
 ```
 
-Den alten Stand (erste Zeile) notieren. Steht in der Liste fremde Arbeit, die noch nicht ausgerollt sein soll, das
-Felix vor dem Ja nennen. Dann vorspulen: `git -C ~/marketing-os merge --ff-only origin/master`.
+- Die erste Zeile ist der alte Stand. **Notieren** (`<alter Stand>`), er ist der Rückweg. Er muss `<Basis>` sein.
+  Sonst hat inzwischen ein anderer Block den Stand gewechselt: anhalten, die Koordination fragen.
+- Die zweite Ausgabe muss leer sein. Sonst liegen Änderungen im Checkout: anhalten.
+- Die vierte zeigt `ok`, die fünfte genau die zehn Dateien aus 0c. Sonst anhalten.
 
-Hinweis: `bash ~/sales-claw/deploy/marketing-aktualisieren.sh` macht dasselbe Vorspulen, startet aber auch
-`marketing-api` neu, wenn sich unter `spaces/marketing` etwas geändert hat. Für diesen Schritt reicht das Vorspulen
-von Hand.
+Dann umstellen:
 
-Prüfen: Beide neuen Dateien liegen da.
-`ls ~/marketing-os/spaces/marketing/workers/konzept_lesen.py ~/marketing-os/spaces/marketing/workers/video_rueckweg.py`
+```
+git -C ~/marketing-os checkout --detach <neuer Stand>
+```
 
-**3b Bote neu starten.**
+Nichts sonst. `marketing-api` wird nicht neu gestartet, und die Zustandsdatei der API wird nicht angefasst.
+
+Prüfen:
+- `git -C ~/marketing-os rev-parse HEAD` zeigt `<neuer Stand>`.
+- `git -C ~/marketing-os status | head -1` zeigt `HEAD detached at …`.
+- `ls ~/marketing-os/spaces/marketing/workers/konzept_lesen.py ~/marketing-os/spaces/marketing/workers/video_rueckweg.py`
+  zeigt beide Dateien.
+
+**3b Nur den Boten neu starten.**
 
 > **Was dieses Ja umfasst:** Nach dem Neustart schreibt der Bote nicht nur für `50bbaab3`. Er schreibt für JEDES
 > fertige Video dieses Mandanten aus den letzten 14 Tagen eine Notiz und ändert das zugehörige Konzept (Eintrag in
-> `bezuege` und Kasten), höchstens 5 Konzepte je Takt, bis alle durch sind. Wie viele es sind, zeigt die Zahl
-> `konzepte` aus der Probe vor Schritt 3. Felix' Ja zu 3b gilt für alle diese Konzepte. Die Änderungen an den
-> Konzepten lassen sich nur von Hand zurücknehmen.
+> `bezuege` und Kasten), höchstens 5 Konzepte je Takt, bis alle durch sind. Nach der Probe der Koordination vom
+> 15.12. sind das 7 Konzepte (5 im ersten Takt, 2 im zweiten), vier davon Aufträge vom 15.11. bis 29.11. Alle 7
+> bekommen „Fertig: <Zeitpunkt des Ausrollens>“, weil es kein Feld für das Fertigwerden gibt. Felix hat das am 15.12.
+> angenommen. Die 7 Änderungen an den Konzepten lassen sich nur von Hand zurücknehmen. **Vor dem Ja nennt man Felix
+> die dann aktuelle Zahl `konzepte`** aus der Probe vor Schritt 3. Sein Ja zu 3b gilt für alle diese Konzepte.
 
-- System-Unit: `sudo systemctl restart marketing-werkbank-bote.service`
-- Unit des Benutzers: `systemctl --user restart marketing-werkbank-bote.service`
+```
+sudo systemctl restart marketing-werkbank-bote.service
+```
 
-Prüfen: `systemctl status marketing-werkbank-bote.service` (bzw. mit `--user`) zeigt `active (running)`. Im Log nach
-dem Start keine Zeile `… fehlt - Rueckweg nach Rowboat ist aus.` und keine Zeile `Notiz-Schluessel nicht lesbar`:
-- System-Unit: `journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep -i rueckweg`
-- Unit des Benutzers: `journalctl --user -u marketing-werkbank-bote.service --since '5 min ago' | grep -i rueckweg`
+Prüfen: `systemctl status marketing-werkbank-bote.service` zeigt `active (running)`. Im Log nach dem Start keine Zeile
+`… fehlt - Rueckweg nach Rowboat ist aus.` und keine Zeile `Notiz-Schluessel nicht lesbar`:
+`journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep -i rueckweg`
 
-**Rückweg:** der Weg über die Einstellungen (Rückweg Punkt 1 ganz unten): Zeilen raus, neu starten. Der neue Code
-bleibt dann still, die bisherige Arbeit des Boten läuft weiter. `~/marketing-os` NICHT zurücksetzen. Der Checkout wird
-auch von `marketing-api` und von Sales-`update.sh` benutzt. Ein Zurücksetzen dort ist zerstörerisch für fremde Stände
-und braucht ein eigenes Ja mit eigener Planung. Darum steht hier kein Befehl dafür.
+**Rückweg:**
+- Am einfachsten über die Einstellungen (Rückweg von Schritt 2): Drop-in raus, Bote neu starten. Der neue Code bleibt
+  dann still, die bisherige Arbeit des Boten läuft weiter.
+- Code zurück auf den notierten alten Stand, wieder losgelöst. Nur wenn der Checkout noch auf `<neuer Stand>` steht:
+
+  ```
+  git -C ~/marketing-os rev-parse HEAD
+  git -C ~/marketing-os checkout --detach <alter Stand>
+  sudo systemctl restart marketing-werkbank-bote.service
+  ```
+
+  Zeigt die erste Zeile nicht `<neuer Stand>`, hat inzwischen ein anderer Block den Stand gewechselt: nicht
+  zurückstellen, die Koordination fragen. Nur der Bote wird neu gestartet, `marketing-api` nicht. Kein master, kein
+  Vorspulen.
 
 ## Schritt 4 — Probe mit dem Auftrag `50bbaab3` (eigenes Ja von Felix)
 
 Der Auftrag gehört zum Konzept „Technologie Probe LiteLLM kurz“. Nach dem Neustart in Schritt 3 etwa eine Minute
-warten (ein Takt). Sind laut Probe mehr als 5 Konzepte offen, kann es einige Takte dauern. Der Bote nimmt die jüngsten
-zuerst.
+warten (ein Takt). Sind laut Probe mehr als 5 Konzepte offen (am 15.12.: 7), dauert es zwei oder mehr Takte. Der Bote
+nimmt die jüngsten zuerst.
 
 **4a In Rowboat ansehen:**
 - Im Ordner `Konzepte` liegt neben „Technologie Probe LiteLLM kurz“ die Notiz „Technologie Probe LiteLLM kurz – Video“.
@@ -372,21 +512,20 @@ curl -s -X POST '<RPC>/rpc/workspace:readFile' \
 Erwartet: beide Treffer je einmal.
 
 **4b Log des Boten:**
-- System-Unit: `journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep 'Rueckweg:'`
-- Unit des Benutzers: `journalctl --user -u marketing-werkbank-bote.service --since '5 min ago' | grep 'Rueckweg:'`
+`journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep 'Rueckweg:'`
 
-Erwartet ist eine Zeile wie `Rueckweg: {'notizen': 1, 'konzepte': 1, 'konflikte': 0, 'fehler': 0}` (bei mehreren
-offenen Konzepten höhere Zahlen). Der Bote loggt die Zähler nur, wenn einer davon nicht null ist. Sind alle Konzepte
+Erwartet ist eine Zeile wie `Rueckweg: {'notizen': 1, 'konzepte': 1, 'konflikte': 0, 'fehler': 0}` (beim Erstlauf
+höhere Zahlen, zuerst 5, dann 2). Der Bote loggt die Zähler nur, wenn einer davon nicht null ist. Sind alle Konzepte
 geschrieben, kommt darum keine Zeile mehr, das ist richtig.
 
-Nach dem ersten Takt außerdem den Merker prüfen (als Benutzer des Boten, Pfad aus `WERKBANK_RUECKWEG_STAND`, sonst die
+Nach dem ersten Takt außerdem den Merker prüfen (als `debian`, Pfad aus `WERKBANK_RUECKWEG_STAND`, sonst die
 Vorgabe):
-- `stat -c '%U %s' ~/.local/state/werkbank-rueckweg.json` zeigt den Benutzer des Boten und eine Größe über 0. Fehlt
-  die Datei, obwohl 4a die Notiz zeigt oder das Log `fehler` zählt, stimmt etwas am Merker nicht (nächster Punkt).
+- `stat -c '%U %s' ~/.local/state/werkbank-rueckweg.json` zeigt `debian` und eine Größe über 0. Fehlt die Datei,
+  obwohl 4a die Notiz zeigt oder das Log `fehler` zählt, stimmt etwas am Merker nicht (nächster Punkt).
 - Im Log keine Merker-Fehlerzeile. Der Code kennt genau zwei: `Rueckweg: Merker nicht schreibbar (…) - Rueckweg setzt
   aus.` (einmal je Prozess, dann kein Aufruf an Rowboat) und `Rueckweg: Merker speichern …`.
   `journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep -cE 'Rueckweg: Merker (nicht schreibbar|speichern)'`
-  (bzw. mit `--user`) liefert `0`. Sonst anhalten und den Ordner des Merkers klären (Rechte, Platz).
+  liefert `0`. Sonst anhalten und den Ordner des Merkers klären (Rechte, Platz).
 
 Normal bei gleichzeitiger Bearbeitung eines Konzepts: eine Zeile `ERROR werkbank-bote RPC workspace:writeFile:
 HTTPError 500` (aus `_rpc`) zusammen mit `Rueckweg <8 Zeichen>: Konzept schreiben HTTPError`. Das ist der
@@ -403,15 +542,20 @@ bis der Ordner des Merkers schreibbar ist (siehe 4b). In allen Fällen versucht 
 
 ## Rückweg (je eigenes Ja von Felix)
 
-1. Die Rückweg-Zeilen aus `<Env-Datei>` entfernen (oder den Drop-in löschen), `systemctl daemon-reload`, Bote neu
-   starten. Der Rückweg ist dann aus. Die bisherige Arbeit des Boten läuft weiter.
-2. Schlüssel widerrufen (wirkt sofort):
+Jeder Punkt auf der VM wird wie oben geclaimt und danach freigegeben.
+
+1. **Einstellungen:** Drop-in `rueckweg.conf` löschen, `sudo systemctl daemon-reload`, dann
+   `/home/debian/werkbank-rueckweg.env` löschen und den Boten neu starten (Befehle im Rückweg von Schritt 2). Der
+   Rückweg ist dann aus. Die bisherige Arbeit des Boten läuft weiter. `marketing-api.env` bleibt unberührt.
+2. **Code:** `~/marketing-os` losgelöst zurück auf den in 3a notierten `<alter Stand>`, nur den Boten neu starten
+   (Befehle im Rückweg von Schritt 3). Nur wenn der Checkout noch auf `<neuer Stand>` steht.
+3. **Schlüssel widerrufen** (wirkt sofort):
    `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key remove werkbank-notiz`,
    dann `rm <Ordner>/rowboat-notiz-schluessel`.
-3. Geschriebene Notizen und Kästen bleiben stehen, in allen Konzepten, die der Bote angefasst hat. Wer sie nicht will,
-   löscht sie in Rowboat von Hand: die Notiz `<Name> – Video.md`, im Konzept den Kasten `rowboat-video-rueckweg` und
-   den Eintrag `[[Konzepte/<Name> – Video]]` in `bezuege`.
-4. Der Merker (`~/.local/state/werkbank-rueckweg.json` oder der Pfad aus `WERKBANK_RUECKWEG_STAND`) darf liegen
+4. Geschriebene Notizen und Kästen bleiben stehen, in allen Konzepten, die der Bote angefasst hat (beim Erstlauf 7).
+   Wer sie nicht will, löscht sie in Rowboat von Hand: die Notiz `<Name> – Video.md`, im Konzept den Kasten
+   `rowboat-video-rueckweg` und den Eintrag `[[Konzepte/<Name> – Video]]` in `bezuege`.
+5. Der Merker (`~/.local/state/werkbank-rueckweg.json` oder der Pfad aus `WERKBANK_RUECKWEG_STAND`) darf liegen
    bleiben. Er enthält nur Notizpfade, Auftrags-IDs, Fassungen und den Anlage-Zeitpunkt der Aufträge.
 
 ## PFLICHT vor jedem Zurückgehen auf ein Rowboat-Bündel OHNE Pfadgrenze
@@ -436,8 +580,13 @@ bis der Ordner des Merkers schreibbar ist (siehe 4b). In allen Fällen versucht 
   (`3ca180f0a`, Ablehnung mit 403 vor dem Handler). Der Bote prüft die Pfade zusätzlich selbst: genau
   `knowledge/Konzepte/<Name>.html`, ein Segment, keine `..`, keine Steuerzeichen, kein `\`, keine Wikilink-Zeichen,
   Name höchstens 160 Zeichen, nicht mit `.` beginnend. Die Notiz landet nur als `knowledge/Konzepte/<Name> – Video.md`.
+- **Die Notiz wird ohne erwarteten Stand geschrieben** (kein `expectedEtag`), auch die erste zu einem Konzept. Eine
+  schon vorhandene Datei gleichen Namens `knowledge/Konzepte/<Name> – Video.md` wird dabei ersetzt. Nur das Konzept
+  selbst wird mit `expectedEtag` geschrieben.
 - **Nur der Mandant des Betreibers.** Ohne `WERKBANK_RUECKWEG_MANDANT` bleibt der Rückweg aus. Der Mandant steht als
   Parameter in der Abfrage und wird je Zeile noch einmal geprüft.
+- **Die Rückweg-Einstellungen stehen nur im Drop-in des Boten** und in dessen eigener Env-Datei, nie in der mit
+  `marketing-api` geteilten `marketing-api.env`. So kommt `MARKETING_ANZEIGE_URL` nicht in die Umgebung der API.
 - **Der Link „Ansehen“ ist eine interne Adresse.** Die Notiz bleibt nur in der Rowboat-Wissensbasis des Betreibers.
   Sie darf nie in ein öffentliches Repo oder sonst nach außen gehen.
 - **Inhalt der Notiz:** nur Konzeptname, Auftragskennung (8 Zeichen), Fassung, Länge, Zeit, Dateipfad und Link. Kein
@@ -457,19 +606,22 @@ bis der Ordner des Merkers schreibbar ist (siehe 4b). In allen Fällen versucht 
   `EtagMismatchError` innerhalb der Sperre je Datei, die RPC-Antwort ist HTTP 500. Der Bote zählt das als `konflikte`
   und versucht es im nächsten Takt. Im Betrieb ist es nicht gesehen.
 - **Pfadgrenze von Ende zu Ende:** nur in den Tests des Forks geprüft, nicht mit diesem Boten. Schritt 1d holt das nach.
-- **Echte Datenbank:** Die Abfrage ist nur als Text getestet. Darum die lesende Probe mit ROLLBACK vor Schritt 3.
+- **Echte Datenbank:** In den Tests ist die Abfrage nur als Text geprüft. Die Koordination hat sie am 15.12. lesend
+  geprobt (7 Konzepte). Die lesende Probe mit ROLLBACK vor Schritt 3 wiederholt das am Tag des Ausrollens.
 - **Zeit „Fertig“:** Es gibt in der Datenbank kein Feld „fertig um“. Die Notiz zeigt die Zeit, zu der der Bote die
   neue Fassung erkennt. Das ist höchstens einen Takt nach dem echten Fertigwerden. Nach einem Ausfall des Boten oder
-  einem verlorenen Merker zeigt sie die Zeit der Erkennung, nicht die des Fertigwerdens. Beim ersten Start gilt das
-  für alle Konzepte aus der Probe: Ihre Notizen tragen die Zeit des ersten Durchgangs.
+  einem verlorenen Merker zeigt sie die Zeit der Erkennung, nicht die des Fertigwerdens. Beim Erstlauf gilt das für
+  alle Konzepte aus der Probe (am 15.12.: 7): Ihre Notizen tragen den Zeitpunkt des Ausrollens. Felix hat das am
+  15.12. so angenommen.
 - **Merker verloren:** Dann schreibt der Bote jede Notiz der letzten 14 Tage einmal neu (gleicher Inhalt bis auf
   „Fertig“), höchstens 5 Konzepte je Takt. Nicht im Betrieb gesehen.
 
 ## Offene Punkte
 
-1. **Unit und Env-Datei des Boten** sind nicht im Repo. Ort, Benutzer und Art (System- oder Benutzer-Unit) werden in
-   Schritt 0d auf der VM nachgesehen.
-2. **Reihenfolge mit dem Fork:** Pfadgrenze (`3ca180f0a`) und Schutzregel (`412897e13`) liegen auf demselben
-   Fork-Zweig wie andere, noch nicht ausgerollte Arbeit (`cc/haengender-lauf`). Wann der Fork ausgerollt wird,
-   entscheidet die Sitzung am Rowboat-Fork mit Felix.
-3. **Zusammenführen nach master** entscheidet die Koordination (Schritt 0c).
+1. **Basis und Ausroll-Zweig:** Die Koordination nennt `<Basis>` (heute `ac38b227`, nach dem nächsten Block
+   `82a9618a`). Erst dann baut die Rückweg-Sitzung `<Ausroll-Zweig>` (Schritt 0c).
+2. **Reihenfolge mit dem Fork:** Erst Teil A des Rowboat-Pakets (Pfadgrenze `3ca180f0a`, Server-Prozess jünger als das
+   Bündel), dann der Rückweg. Pfadgrenze und Schutzregel (`412897e13`) liegen auf demselben Fork-Zweig wie andere,
+   noch nicht ausgerollte Arbeit (`cc/haengender-lauf`). Wann der Fork ausgerollt wird, entscheidet die Sitzung am
+   Rowboat-Fork mit Felix.
+3. **Unit und Env des Boten** sind geklärt (0d). Auf der VM werden nur die Namen noch einmal nachgeprüft.
