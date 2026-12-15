@@ -403,14 +403,29 @@ def _gueltige_id(roh) -> bool:
 
 # --- Editor -------------------------------------------------------------------------------------
 
-def _laden_pruefen(antwort: dict, firma: str | None, s: str) -> tuple[dict, dict | None]:
+def _laden_pruefen(antwort: dict, firma: str | None, s: str, fest: bool = False) -> tuple[dict, dict | None]:
+    """Kopf und neueste Fassung, wenn der Entwurf der Firma gehoert. Bei fester Marke (Welle 1b) wirft ein fremder
+    oder leerer Entwurf huelle.NichtVorhanden (404 wie eine unbekannte Kennung); sonst wie bisher DatenFehler."""
     kopf = antwort.get("inhalt") if isinstance(antwort.get("inhalt"), dict) else {}
+    if fest and (not kopf or kopf.get("mandant") != firma):
+        raise huelle.NichtVorhanden
     if not kopf:
         raise daten.DatenFehler("abgelehnt", tx(s, "f_kein_entwurf"))
     if kopf.get("mandant") != firma:
         raise daten.DatenFehler("abgelehnt", tx(s, "f_fremd"))
     fassungen = [f for f in (antwort.get("fassungen") or []) if isinstance(f, dict)]
     return kopf, (fassungen[0] if fassungen else None)
+
+
+async def entwurf_lesen(iid: str, fest: bool) -> dict:
+    """daten.entwurf; bei fester Marke wird eine unbekannte Kennung (die API lehnt ab) zu huelle.NichtVorhanden,
+    damit sie wie ein Entwurf einer anderen Marke antwortet."""
+    try:
+        return await run_in_threadpool(daten.entwurf, iid)
+    except daten.DatenFehler as f:
+        if fest and f.art == "abgelehnt":
+            raise huelle.NichtVorhanden
+        raise
 
 
 def _iid(request: Request, s: str) -> str:
@@ -570,8 +585,8 @@ async def editor_bauen(k: Kontext) -> tuple[str, str]:
     k.rahmen = True
     k.hinweis = k.t(TEXTE, "hinweis")
     iid = _iid(k.request, k.sprache)
-    antwort = await run_in_threadpool(daten.entwurf, iid)
-    kopf, neueste = _laden_pruefen(antwort, k.firma, k.sprache)
+    antwort = await entwurf_lesen(iid, k.fest)
+    kopf, neueste = _laden_pruefen(antwort, k.firma, k.sprache, k.fest)
     titel = str(kopf.get("titel") or "")
     status = str(kopf.get("status") or "")
     hier = f"{SEITE}/{iid}"
@@ -642,9 +657,12 @@ async def _vorbereiten(request: Request, grenze: int = huelle.FORM_MAX):
     fehler, firma = await huelle.firma_fuer_formular(request, s, form)   # fest aus dem Einlass, sonst das Cookie
     if fehler is not None:
         return fehler, s, form, "", {}, {}, None
+    fest = huelle.fest(request)
     try:
-        antwort = await run_in_threadpool(daten.entwurf, iid)
-        kopf, neueste = _laden_pruefen(antwort, firma, s)
+        antwort = await entwurf_lesen(iid, fest)
+        kopf, neueste = _laden_pruefen(antwort, firma, s, fest)
+    except huelle.NichtVorhanden:
+        return huelle.nicht_vorhanden(s), s, form, "", {}, {}, None
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f), s, form, "", {}, {}, None
     return None, s, form, iid, antwort, kopf, neueste

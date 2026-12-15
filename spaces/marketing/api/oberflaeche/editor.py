@@ -34,6 +34,7 @@ from starlette.concurrency import run_in_threadpool
 
 from spaces.marketing.api.oberflaeche import daten, huelle, medien
 from spaces.marketing.api.oberflaeche.huelle import e
+from spaces.zugang.einlass import marke_kurzname_ok
 
 SEITE = f"{huelle.PFAD}/editor"
 PAKET = Path(__file__).resolve().parent / "editor_paket"
@@ -238,6 +239,66 @@ def _gerahmt(inhalt, typ: str = "text/html; charset=utf-8", status: int = 200) -
                              "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
+# --- Marke der Anfrage (Welle 1b) ---------------------------------------------------------------
+# Legt der Einlass die Marke fest (huelle.fest), oeffnet der Editor nur Inhalte dieser Marke. Was einer anderen
+# Marke gehoert, antwortet genau wie eine unbekannte Kennung (404, derselbe Text). Ohne feste Marke folgt der
+# Editor wie bisher der Firma des Newsletters, ohne einen Aufruf mehr.
+
+UNBEKANNT = "Unbekannter Inhalt"
+NICHT_LESBAR = "Der Newsletter lässt sich gerade nicht lesen"
+UNBEKANNTE_DATEI = "Unbekannte Datei"
+
+
+async def _inhalt_der_firma(iid: str, wahl: huelle.FirmaWahl) -> dict | None:
+    """Der Inhalt (Pult GET /inhalte/<iid>) fuer die Firma der Anfrage. Bei fester Marke None, wenn es ihn nicht
+    gibt oder er einer anderen Marke gehoert: der Aufrufer antwortet dann 404. Ohne feste Marke der Inhalt, gleich
+    welcher Firma (wie bisher). Andere PultFehler als 'abgelehnt' gehen weiter."""
+    try:
+        d = await pult("GET", f"/inhalte/{iid}")
+    except PultFehler as f:
+        if wahl.fest and f.art == "abgelehnt":
+            return None
+        raise
+    if not wahl.fest:
+        return d
+    inhalt = d.get("inhalt") if isinstance(d, dict) else None
+    mandant = inhalt.get("mandant") if isinstance(inhalt, dict) else None
+    return d if isinstance(mandant, str) and mandant and mandant == wahl.firma else None
+
+
+async def _nur_eigene(request: Request, iid: str, gerahmt: bool = False
+                      ) -> tuple[huelle.FirmaWahl | None, Response | None]:
+    """Nach Schluessel und Kennung: (Wahl, None), wenn bei fester Marke der Inhalt ihr gehoert; (None, Absage),
+    wenn nicht (404 wie fuer eine unbekannte Kennung) oder nichts lesbar ist (503). Ohne feste Marke (None, None)
+    ohne jeden Aufruf. gerahmt: Absage fuer die abgeschottete Vorschau statt JSON."""
+    if not huelle.fest(request):
+        return None, None
+
+    def absage(status: int, grund: str) -> Response:
+        return _gerahmt(f"<p>{e(grund)}</p>", status=status) if gerahmt else json_grund(status, grund)
+    wahl = await huelle.firma_der_anfrage(request)
+    if isinstance(wahl, Response):
+        return None, absage(503, NICHT_LESBAR)
+    try:
+        d = await _inhalt_der_firma(iid, wahl)
+    except PultFehler:
+        return None, absage(503, NICHT_LESBAR)
+    if d is None:
+        return None, absage(404, UNBEKANNT)
+    return wahl, None
+
+
+def _bild_fremd(name: str, marke: str) -> bool:
+    """Bildregel aus medien_mandant (keine Zeile oder NULL = gemeinsam, logo-<marke>-<hex10> gehoert der Marke):
+    gehoert das Bild einer anderen Marke? Datenbank weg oder Marke unbekannt: ja (fail-closed)."""
+    from spaces.marketing.api import medien_mandant
+    try:
+        return medien_mandant.ist_fremd(name, marke, medien_mandant.sicht(marke))
+    except Exception as f:  # noqa: BLE001 - nie den Rohtext zeigen
+        huelle.log.warning("Editor: Bildregel nicht lesbar (%s)", type(f).__name__)
+        return True
+
+
 def _json_im_html(werte: dict) -> str:
     # "</" und "<!--" duerfen im Daten-Element nie vorkommen; JSON.parse liest "<\/" als "</"
     return json.dumps(werte, ensure_ascii=False).replace("</", "<\\/").replace("<!--", "<\\u0021--")
@@ -275,27 +336,38 @@ def _bild_geheimnis() -> bytes:
         if schluessel else b""
 
 
-def bild_token(jetzt: float | None = None) -> str:
+def _bild_nachricht(ablauf: str, marke: str | None) -> bytes:
+    """Was die Signatur deckt: der Ablauf, bei einer festen Marke (Welle 1b) dazu die Marke. Das Format des Tokens
+    (<ablauf>.<hex>) bleibt; ein Token ohne Marke gilt nie fuer eine Marke und umgekehrt."""
+    return ablauf.encode() if marke is None else f"{ablauf}\n{marke}".encode()
+
+
+def bild_token(jetzt: float | None = None, marke: str | None = None) -> str:
     ablauf = int(jetzt if jetzt is not None else time.time()) + GUELTIG_S
-    return f"{ablauf}.{hmac.new(_bild_geheimnis(), str(ablauf).encode(), hashlib.sha256).hexdigest()}"
+    sig = hmac.new(_bild_geheimnis(), _bild_nachricht(str(ablauf), marke), hashlib.sha256).hexdigest()
+    return f"{ablauf}.{sig}"
 
 
-def bild_token_ok(token: str, jetzt: float | None = None) -> bool:
+def bild_token_ok(token: str, jetzt: float | None = None, marke: str | None = None) -> bool:
     geheim = _bild_geheimnis()
     ablauf, _, sig = (token or "").partition(".")
     if not geheim or not ablauf.isascii() or not ablauf.isdigit() or len(ablauf) > 12:
         return False
-    erwartet = hmac.new(geheim, ablauf.encode(), hashlib.sha256).hexdigest()
+    erwartet = hmac.new(geheim, _bild_nachricht(ablauf, marke), hashlib.sha256).hexdigest()
     jetzt = int(jetzt if jetzt is not None else time.time())
     return hmac.compare_digest(sig.encode(), erwartet.encode()) and jetzt <= int(ablauf) <= jetzt + GUELTIG_S
 
 
-def bild_basis() -> str:
-    """Praefix fuer Bilder in der Vorschau; leer ohne https-Basis (die API nimmt nur https an) oder Schluessel."""
+def bild_basis(marke: str | None = None) -> str:
+    """Praefix fuer Bilder in der Vorschau; leer ohne https-Basis (die API nimmt nur https an) oder Schluessel.
+    Mit fester Marke (Welle 1b) an sie gebunden: /bild/<token ueber Ablauf und Marke>/<marke>/ zeigt nur Bilder,
+    die die Marke sehen darf (vorschau_bild_marke)."""
     basis = os.environ.get(BASIS_ENV, "").strip().rstrip("/")
     if not basis.startswith("https://") or not _bild_geheimnis():
         return ""
-    return f"{basis}{SEITE}/bild/{bild_token()}/"
+    if marke is None:
+        return f"{basis}{SEITE}/bild/{bild_token()}/"
+    return f"{basis}{SEITE}/bild/{bild_token(marke=marke)}/{marke}/"
 
 
 # --- Editor-Seite -------------------------------------------------------------------------------
@@ -384,7 +456,16 @@ async def seite(request: Request) -> Response:
     if iid is None:
         return huelle.abgelehnt(s, huelle._sprache.text(TEXTE, s, "nicht_im_editor"))
     try:
-        d = await pult("GET", f"/inhalte/{iid}")
+        if huelle.fest(request):
+            # Welle 1b: nur ein Inhalt der Marke der Anfrage; ein fremder antwortet wie ein unbekannter
+            wahl = await huelle.firma_der_anfrage(request)
+            if isinstance(wahl, Response):
+                return wahl
+            d = await _inhalt_der_firma(iid, wahl)
+            if d is None:
+                return huelle.nicht_vorhanden(s)
+        else:
+            d = await pult("GET", f"/inhalte/{iid}")
     except PultFehler as f:
         return huelle.daten_fehlerseite(s, daten.DatenFehler(f.art, f.grund))
     i, fassungen = d.get("inhalt") or {}, d.get("fassungen") or []
@@ -463,13 +544,18 @@ def _bild_antwort(name: str, pfad: str | None) -> Response:
 
 
 async def medien_bild(request: Request) -> Response:
-    """Bild im Editor (hinter dem Schluessel): nur Bildnamen, keine Unterlagen, nie Pfade."""
+    """Bild im Editor (hinter dem Schluessel): nur Bildnamen, keine Unterlagen, nie Pfade. Bei fester Marke nur
+    Bilder, die sie sehen darf (Bildregel); ein fremdes antwortet wie ein fehlendes."""
     zu = _zugang(request)
     if zu is not None:
         return zu
     name = str(request.path_params.get("name", ""))
     if not medien.bild_name_ok(name):
         return _bild_antwort(name, None)
+    if huelle.fest(request):
+        wahl = await huelle.firma_der_anfrage(request)
+        if isinstance(wahl, Response) or await run_in_threadpool(_bild_fremd, name, str(wahl.firma)):
+            return _bild_antwort(name, None)
     return _bild_antwort(name, await run_in_threadpool(medien._bild_datei, name))
 
 
@@ -477,6 +563,17 @@ async def vorschau_bild(request: Request) -> Response:
     """Bild der abgeschotteten Vorschau: ohne Schluessel, die Signatur (15 Minuten) ist die Berechtigung."""
     name = str(request.path_params.get("name", ""))
     if not bild_token_ok(str(request.path_params.get("token", ""))) or not medien.bild_name_ok(name):
+        return _bild_antwort(name, None)
+    return _bild_antwort(name, await run_in_threadpool(medien._bild_datei, name))
+
+
+async def vorschau_bild_marke(request: Request) -> Response:
+    """Bild der abgeschotteten Vorschau einer festen Marke (Welle 1b): ohne Schluessel - die Anfrage traegt weder
+    ihn noch die Marke -, darum deckt die Signatur Ablauf und Marke. Gezeigt wird nur, was die Marke sehen darf
+    (Bildregel); alles andere antwortet wie ein fehlendes Bild."""
+    name, marke = str(request.path_params.get("name", "")), str(request.path_params.get("marke", ""))
+    if (not marke_kurzname_ok(marke) or not bild_token_ok(str(request.path_params.get("token", "")), marke=marke)
+            or not medien.bild_name_ok(name) or await run_in_threadpool(_bild_fremd, name, marke)):
         return _bild_antwort(name, None)
     return _bild_antwort(name, await run_in_threadpool(medien._bild_datei, name))
 
@@ -507,6 +604,9 @@ async def medien_json(request: Request) -> Response:
     iid = _iid(request.query_params.get("iid", ""))
     if iid is None:
         return json_grund(422, "iid fehlt")
+    _, abgewiesen = await _nur_eigene(request, iid)
+    if abgewiesen is not None:
+        return abgewiesen
     leer = {"bilder": [], "zuordnung": {}, "mandanten": [], "mandant": "", "hinweis": "Bildzuordnung nicht erreichbar"}
     mandant, abgewiesen = await _firma_des_inhalts(iid)
     if abgewiesen is not None:
@@ -522,19 +622,32 @@ async def medien_json(request: Request) -> Response:
 
 
 async def medien_zuordnung(request: Request) -> Response:
-    """Bild einer Firma oder (mandant null) allen zuordnen - nie "" an die API."""
+    """Bild einer Firma oder (mandant null) allen zuordnen - nie "" an die API. Bei fester Marke (Welle 1b) nur
+    an einem Inhalt dieser Marke und immer an sie: das Feld mandant im Koerper zaehlt dann nicht (auch nicht null),
+    und ein Bild einer anderen Marke antwortet wie eine unbekannte Datei."""
     fehler = _csrf(request)
     if fehler is not None:
         return fehler
+    wahl = None
+    if huelle.fest(request):                 # ohne feste Marke prueft der Weg die Kennung wie bisher nicht
+        iid = _iid(request.path_params.get("iid"))
+        if iid is None:
+            return json_grund(422, "iid ist ungültig")
+        wahl, fehler = await _nur_eigene(request, iid)
+        if fehler is not None:
+            return fehler
     body, fehler = await _koerper(request)
     if fehler is not None:
         return fehler
     name, mandant = body.get("name"), body.get("mandant", "")
+    if wahl is not None:
+        mandant = wahl.firma
     if not isinstance(name, str) or not medien.bild_name_ok(name) \
             or not (mandant is None or (isinstance(mandant, str) and mandant)):
         return json_grund(422, "name (Bild) und mandant (Firma oder null) erwartet")
-    if await run_in_threadpool(medien._bild_datei, name) is None:
-        return json_grund(422, "Unbekannte Datei")
+    if await run_in_threadpool(medien._bild_datei, name) is None \
+            or (wahl is not None and await run_in_threadpool(_bild_fremd, name, str(wahl.firma))):
+        return json_grund(422, UNBEKANNTE_DATEI)
     try:
         await pult("POST", "/medien/zuordnung", {"dateiname": name, "mandant": mandant})
     except PultFehler as f:
@@ -562,6 +675,9 @@ async def _speichern(request: Request, feld: str, ende: str) -> Response:
     iid = _iid(request.path_params.get("iid"))
     if iid is None:
         return json_grund(422, "iid ist ungültig")
+    _, fehler = await _nur_eigene(request, iid)
+    if fehler is not None:
+        return fehler
     body, fehler = await _koerper(request, KOERPER_MAX)
     if fehler is not None:
         return json_grund(413, "Das Dokument ist zu groß (höchstens 300 KB)") if fehler.status_code == 413 else fehler
@@ -609,6 +725,9 @@ async def _weiter(request: Request, pfad: str, pruefen=None, gerade: str = ASSIS
     iid = _iid(request.path_params.get("iid"))
     if iid is None:
         return json_grund(422, "iid ist ungültig")
+    _, fehler = await _nur_eigene(request, iid)
+    if fehler is not None:
+        return fehler
     nutzlast: dict = {}
     if not ohne_koerper:
         body, fehler = await _koerper(request)
@@ -730,6 +849,9 @@ async def chat_stand(request: Request) -> Response:
     iid = _iid(request.path_params.get("iid"))
     if iid is None:
         return json_grund(422, "iid ist ungültig")
+    _, abgewiesen = await _nur_eigene(request, iid)
+    if abgewiesen is not None:
+        return abgewiesen
     try:
         r = await pult("GET", f"/inhalte/{iid}/chat")
     except PultFehler:
@@ -744,6 +866,9 @@ async def stand(request: Request) -> Response:
     iid = _iid(request.path_params.get("iid"))
     if iid is None:
         return json_grund(422, "iid ist ungültig")
+    _, abgewiesen = await _nur_eigene(request, iid)
+    if abgewiesen is not None:
+        return abgewiesen
     try:
         d = await pult("GET", f"/inhalte/{iid}")
         b = await pult("GET", f"/inhalte/{iid}/bilder")
@@ -764,7 +889,11 @@ async def vorschau(request: Request) -> Response:
     fmt = request.query_params.get("format", "mail")
     if iid is None or not FASSUNG_ZAHL.fullmatch(roh) or fmt not in ("mail", "handy", "seite"):
         return _gerahmt("<p>Vorschau nicht möglich.</p>", status=422)
-    q = urllib.parse.urlencode({"fassung": int(roh), "format": fmt, "bild_basis": bild_basis()})
+    wahl, abgewiesen = await _nur_eigene(request, iid, gerahmt=True)
+    if abgewiesen is not None:
+        return abgewiesen
+    basis = bild_basis(wahl.firma if wahl is not None else None)
+    q = urllib.parse.urlencode({"fassung": int(roh), "format": fmt, "bild_basis": basis})
     try:
         inhalt, typ = await pult("GET", f"/inhalte/{iid}/vorschau?{q}", roh=True)
     except PultFehler as f:
@@ -782,6 +911,9 @@ async def vorlagen_json(request: Request) -> Response:
     iid = _iid(request.path_params.get("iid"))
     if iid is None:
         return json_grund(422, "iid ist ungültig")
+    _, abgewiesen = await _nur_eigene(request, iid)
+    if abgewiesen is not None:
+        return abgewiesen
     mandant, abgewiesen = await _firma_des_inhalts(iid)
     if abgewiesen is not None:
         return abgewiesen
@@ -808,11 +940,14 @@ async def vorlage_bild(request: Request) -> Response:
     name, iid = str(request.path_params.get("name", "")), _iid(request.path_params.get("iid"))
     if not VORLAGE_NAME.match(name) or iid is None:
         return _gerahmt("<p>Unbekannte Vorlage.</p>", status=404)
+    wahl, abgewiesen = await _nur_eigene(request, iid, gerahmt=True)
+    if abgewiesen is not None:
+        return abgewiesen
     mandant, abgewiesen = await _firma_des_inhalts(iid)
     if abgewiesen is not None:
         return _gerahmt(f"<p>{e(json.loads(abgewiesen.body)['grund'])}</p>", status=abgewiesen.status_code)
     q = {"format": "seite" if request.query_params.get("format") == "seite" else "mail", "mandant": mandant}
-    if (b := bild_basis()):
+    if (b := bild_basis(wahl.firma if wahl is not None else None)):
         q["bild_basis"] = b
     try:
         inhalt, typ = await pult("GET", f"/vorlagen/{name}/vorschau?{urllib.parse.urlencode(q)}", roh=True)
@@ -831,6 +966,9 @@ async def vorlage(request: Request) -> Response:
     iid = _iid(request.path_params.get("iid"))
     if iid is None:
         return json_grund(422, "iid ist ungültig")
+    _, fehler = await _nur_eigene(request, iid)
+    if fehler is not None:
+        return fehler
     body, fehler = await _koerper(request)
     if fehler is not None:
         return fehler
@@ -876,6 +1014,9 @@ async def pruefung(request: Request) -> Response:
     iid = _iid(request.path_params.get("iid"))
     if iid is None:
         return json_grund(422, "iid ist ungültig")
+    _, abgewiesen = await _nur_eigene(request, iid)
+    if abgewiesen is not None:
+        return abgewiesen
     pfad, roh = f"/inhalte/{iid}/pruefung", request.query_params.get("fassung")
     if roh is not None:
         if not FASSUNG_ZAHL.fullmatch(roh):
@@ -899,6 +1040,9 @@ async def wiederherstellen(request: Request) -> Response:
     iid = _iid(request.path_params.get("iid"))
     if iid is None:
         return json_grund(422, "iid ist ungültig")
+    _, fehler = await _nur_eigene(request, iid)
+    if fehler is not None:
+        return fehler
     body, fehler = await _koerper(request)
     if fehler is not None:
         return fehler
@@ -926,6 +1070,7 @@ ROUTEN = (
     ("/schrift/{datei}", schrift, "GET"),
     ("/paket/{datei}", paket, "GET"),
     ("/bild/{token}/{name}", vorschau_bild, "GET"),
+    ("/bild/{token}/{marke}/{name}", vorschau_bild_marke, "GET"),      # Welle 1b: an eine feste Marke gebunden
     ("/{iid}", seite, "GET"),
     ("/{iid}/speichern", speichern, "POST"),
     ("/{iid}/seite", seite_speichern, "POST"),

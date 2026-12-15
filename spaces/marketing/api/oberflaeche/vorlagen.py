@@ -262,9 +262,12 @@ async def entwurf_bauen(k: Kontext) -> tuple[str, str]:
         iid = str(uuid.UUID(str(k.request.path_params.get("iid", ""))))
     except ValueError:
         raise daten.DatenFehler("abgelehnt", k.t(TEXTE, "f_kein_entwurf"))
-    antwort = await run_in_threadpool(daten.entwurf, iid)
+    from spaces.marketing.api.oberflaeche import entwuerfe     # im Rumpf wie in assistent: kein Ringimport
+    antwort = await entwuerfe.entwurf_lesen(iid, k.fest)
     kopf = antwort.get("inhalt") if isinstance(antwort.get("inhalt"), dict) else {}
     if kopf.get("mandant") != k.firma:
+        if k.fest:                       # Welle 1b: fremd antwortet wie unbekannt (404)
+            raise huelle.NichtVorhanden
         raise daten.DatenFehler("abgelehnt", k.t(TEXTE, "f_fremd"))
     titel = str(kopf.get("titel") or "")
     fassungen = [f for f in (antwort.get("fassungen") or []) if isinstance(f, dict)]

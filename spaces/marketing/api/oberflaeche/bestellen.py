@@ -594,6 +594,8 @@ async def folge_abbrechen(request: Request, aid: str) -> Response:
         folge = next((a for a in await run_in_threadpool(daten.podcast, str(firma)) if str(a.get("id")) == aid),
                      None)
         if folge is None:
+            if huelle.fest(request):      # Welle 1b: fremd oder unbekannt, beides 404 ohne Unterschied
+                return huelle.nicht_vorhanden(s)
             raise Abgelehnt(tx(s, "f_auftrag"))
         if folge.get("status") not in FOLGE_ABBRECHBAR:
             raise Abgelehnt(tx(s, "f_status"))

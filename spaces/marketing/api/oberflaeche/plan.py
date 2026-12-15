@@ -585,6 +585,12 @@ def _zurueck_oder_kampagne(form: dict, meldung: str, datum: str | None = None) -
     return RedirectResponse(f"{kampagne.pfad(str(uuid.UUID(str(kid))))}?ok={meldung}", status_code=303)
 
 
+def _weg(request: Request, s: str, schluessel: str) -> Response:
+    """Eintrag oder Kampagne gibt es bei der Firma der Anfrage nicht. Bei fester Marke (Welle 1b) 404 wie eine
+    unbekannte Seite, gleich ob unbekannt oder einer anderen Marke; sonst wie bisher 422 mit dem Satz."""
+    return huelle.nicht_vorhanden(s) if huelle.fest(request) else huelle.abgelehnt(s, tx(s, schluessel))
+
+
 async def anlegen(request: Request) -> Response:
     fehler, s, form, firma = await huelle.formular_mit_firma(request)
     if fehler is not None:
@@ -616,8 +622,8 @@ async def aendern(request: Request) -> Response:
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
     alt = next((p for p in am_tag if str(p.get("id")) == pid), None)
-    if alt is None:
-        return huelle.abgelehnt(s, tx(s, "f_eintrag_weg"))
+    if alt is None:      # gelesen nur bei der Firma der Anfrage: ein fremder Eintrag ist hier nicht vorhanden
+        return _weg(request, s, "f_eintrag_weg")
     try:
         aenderung = aenderung_lesen(form, alt, s)
     except Abgelehnt as f:
@@ -661,8 +667,8 @@ async def kampagne_status(request: Request) -> Response:
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
     alt = next((kp for kp in kampagnen if str(kp.get("id")) == kid), None)
-    if alt is None:
-        return huelle.abgelehnt(s, tx(s, "f_kampagne_weg"))
+    if alt is None:      # wie beim Eintrag: nur die Kampagnen der Firma der Anfrage
+        return _weg(request, s, "f_kampagne_weg")
     if alt.get("status") == status:
         return _zurueck_oder_kampagne(form, "unveraendert")
     if (alt.get("status"), status) not in K_UEBERGAENGE:      # etwa eine veraltete Seite

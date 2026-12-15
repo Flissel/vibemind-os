@@ -160,7 +160,7 @@ router.add_api_route("/chat/{faden}", assistent.leiste_senden, methods=["POST"])
 # oder zugang_pruefen): das Stylesheet, die Weiterleitung und die signierten Adressen (die Signatur ist dort die
 # Berechtigung). Fuer sie fragt zugang_vorab den Zugangsdienst nicht.
 OHNE_PRUEFUNG = frozenset({huelle.stil, _start, medien.abrufen, medien.bild_abrufen, vorlagen.vorschau_vorlage,
-                           vorlagen.vorschau_entwurf, editor.vorschau_bild})
+                           vorlagen.vorschau_entwurf, editor.vorschau_bild, editor.vorschau_bild_marke})
 huelle.vorab_auslassen(OHNE_PRUEFUNG)
 
 
