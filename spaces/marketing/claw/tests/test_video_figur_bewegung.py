@@ -180,7 +180,7 @@ def test_figur_ist_gespiegelt():
 
 def test_punkt_blitzt_nur_im_erklaervideo():
     css = erklaer_css()
-    assert ("@keyframes blitz { 0% { transform: scaleX(1); } 35% { transform: scaleX(2.4); } "
+    assert ("@keyframes blitz { 0% { transform: scaleX(1); } 35% { transform: scaleX(1.8); } "
             "100% { transform: scaleX(1); } }") in css
     assert (".erklaer .punkte .marke { transform-origin: 0 50%; animation: blitz .7s ease-out both; "
             "animation-delay: calc(var(--d, 0s) + .2s); }") in css

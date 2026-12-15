@@ -42,9 +42,11 @@
   transform: scaleX(-1); }
 .erklaer .figur .m1, .erklaer .figur .m2 { opacity: 0; }
 @keyframes wippen { from { transform: rotate(-2.2deg) translateY(0); } to { transform: rotate(2.2deg) translateY(-5px); } }
-/* Blitz des gerade erscheinenden Punkts: der Akzentstrich wird kurz breit. --d steht am <li>, .marke erbt es. */
+/* Blitz des gerade erscheinenden Punkts: der Akzentstrich wird kurz breit. --d steht am <li>, .marke erbt es.
+   Hoechstens 1,8-fach: Strich plus Abstand ist 2,0 (Stichpunkte 34+34) und 2,18 (Vergleich 22+26) Strichbreiten,
+   breiter liefe er ueber den Textanfang (im Render bei 2,4 gesehen). */
 .erklaer .punkte .marke { transform-origin: 0 50%; animation: blitz .7s ease-out both; animation-delay: calc(var(--d, 0s) + .2s); }
-@keyframes blitz { 0% { transform: scaleX(1); } 35% { transform: scaleX(2.4); } 100% { transform: scaleX(1); } }
+@keyframes blitz { 0% { transform: scaleX(1); } 35% { transform: scaleX(1.8); } 100% { transform: scaleX(1); } }
 .erklaer .figurname { position: absolute; right: 88px; bottom: 104px; width: 238px; z-index: 6; text-align: center;
   font-size: 20px; color: var(--text); padding: 4px 0; border-radius: 999px; background: rgba(255,255,255,.08);
   border: 1px solid var(--linie); }
