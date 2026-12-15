@@ -1420,22 +1420,25 @@ def test_erklaer_marke_nach_dem_namen_des_konzepts(monkeypatch):
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
     monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
     assert erklaer_marke(_werk_reihe("Technologie 1 Chunking erklärt")) is None
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", " technologie *=Pexon|Pexon Consulting GmbH ; Roast *=Pexon ;=Leer;kaputt")
-    assert erklaer_marke(_werk_reihe("Technologie 1 Chunking erklärt")) == ("Pexon", "Pexon Consulting GmbH", "")
-    assert erklaer_marke(_werk_reihe("ROAST 1 la_fungus_search")) == ("Pexon", "Pexon", "")
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", r"Technologie *=Pexon|Pexon GmbH| C:\logos\pexon weiss.png ;Roast *=Pexon||D:\r.png")
-    assert erklaer_marke(_werk_reihe("Technologie 9 x")) == ("Pexon", "Pexon GmbH", r"C:\logos\pexon weiss.png")
-    assert erklaer_marke(_werk_reihe("Roast 1")) == ("Pexon", "Pexon", r"D:\r.png")
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", " technologie *=Pexon|Pexon Consulting GmbH ; Roast *=Pexon ;=Leer;kaputt")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN",
+                       " technologie *=Probe|Probe Beratung GmbH||vibemind ; Roast *=Probe|||vibemind ;=Leer;kaputt")
+    assert erklaer_marke(_werk_reihe("Technologie 1 Chunking erklärt")) == ("Probe", "Probe Beratung GmbH", "")
+    assert erklaer_marke(_werk_reihe("ROAST 1 la_fungus_search")) == ("Probe", "Probe", "")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN",
+                       r"Technologie *=Probe|Probe GmbH| C:\logos\probe weiss.png |vibemind;Roast *=Probe||D:\r.png|vibemind")
+    assert erklaer_marke(_werk_reihe("Technologie 9 x")) == ("Probe", "Probe GmbH", r"C:\logos\probe weiss.png")
+    assert erklaer_marke(_werk_reihe("Roast 1")) == ("Probe", "Probe", r"D:\r.png")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN",
+                       " technologie *=Probe|Probe Beratung GmbH||vibemind ; Roast *=Probe|||vibemind ;=Leer;kaputt")
     assert erklaer_marke(_werk_reihe("Newsletter-Agent")) is None
     assert erklaer_marke(_werk_erklaer()) is None and erklaer_marke({}) is None       # Auftrag ohne Konzept
-    assert erklaer_rahmen(_werk_reihe("Technologie 2 Was sind Embeddings"), zeile(1, stufe="Das Problem"))["firma"] == "Pexon Consulting GmbH"
+    assert erklaer_rahmen(_werk_reihe("Technologie 2 Was sind Embeddings"), zeile(1, stufe="Das Problem"))["firma"] == "Probe Beratung GmbH"
     assert erklaer_rahmen(_werk_reihe("Newsletter-Agent"), zeile(1, stufe="Das Problem"))["firma"] == "VibeMind"
 
 
 def test_erklaer_marke_bestimmt_die_marke_im_render(F, monkeypatch):
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Pexon|Pexon Consulting GmbH")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe|Probe Beratung GmbH||vibemind")
     gefragt = []
 
     def marke(m):
@@ -1446,12 +1449,12 @@ def test_erklaer_marke_bestimmt_die_marke_im_render(F, monkeypatch):
         z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
         w["szenen"] = [z]
         assert ein_durchlauf(FakeApi([w], nehmen={AID_A: z}), fragen=Fragen(), **{**F, "marke": marke}) == "clip"
-    assert gefragt == ["Pexon", w["mandant"]]
+    assert gefragt == ["Probe", w["mandant"]]
 
 
 def test_ohne_rahmen_bleibt_die_marke_des_mandanten(F, monkeypatch):
     monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Pexon")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe|||vibemind")
     gefragt = []
     w = _werk_reihe("Technologie 1 Chunking erklärt")
     z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
@@ -1462,7 +1465,7 @@ def test_ohne_rahmen_bleibt_die_marke_des_mandanten(F, monkeypatch):
 
 
 def test_eigenes_logo_geht_vor_dem_logo_des_markenordners(F, monkeypatch, tmp_path):
-    logo = tmp_path / "pexon weiss.png"
+    logo = tmp_path / "probe weiss.png"
     logo.write_bytes(b"x")
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
     gesehen = []
@@ -1470,7 +1473,8 @@ def test_eigenes_logo_geht_vor_dem_logo_des_markenordners(F, monkeypatch, tmp_pa
     def rendern(szene, gesprochen, marke, ordner, ziel):
         gesehen.append(marke)
         return rendern_fake(szene, gesprochen, marke, ordner, ziel)
-    for wert in (f"Technologie *=Pexon|Pexon Consulting GmbH|{logo}", f"Technologie *=Pexon|Pexon Consulting GmbH|{tmp_path / 'fehlt.png'}"):
+    for wert in (f"Technologie *=Probe|Probe Beratung GmbH|{logo}|vibemind",
+                 f"Technologie *=Probe|Probe Beratung GmbH|{tmp_path / 'fehlt.png'}|vibemind"):
         monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", wert)
         w = _werk_reihe("Technologie 1 Chunking erklärt")
         z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
@@ -1740,7 +1744,7 @@ def test_brief_mit_stil_ohne_profil_unveraendert(monkeypatch):
 
 def test_erklaer_marke_bekommt_grund_aus_dem_stilprofil_des_werks(F, monkeypatch):
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe-Ordner|Probe GmbH")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe-Ordner|Probe GmbH||vibemind")
     gefragt, gesehen = [], []
     monkeypatch.setattr(wa.stil_werkbank, "grund_art", lambda m: gefragt.append(m) or "hell")
 
@@ -1764,21 +1768,27 @@ _PROBE_TEIL = {"folien": {"grund_art": "hell"}, "ton": {"beschreibung": _PROBE_T
                "fakten": [{"aussage": "Die Firma hat 40 Leute.", "zitat": "40 Mitarbeitende"}]}
 
 
-def _stil_ablage(tmp_path, monkeypatch, mit_probe: bool):
+def _profil_schreiben(wurzel, mandant: str, teil: dict):
+    (wurzel / mandant).mkdir(parents=True)
+    (wurzel / mandant / _stilprofil.DATEI).write_text(json.dumps({"fassung": 1, "teile": {"unt-a.pdf": teil}}),
+                                                      encoding="utf-8")
+
+
+def _stil_ablage(tmp_path, monkeypatch, mit_probe: bool, mandanten: str = "vibemind+fakten"):
     wurzel = tmp_path / "stil-ablage"
     if mit_probe:
-        (wurzel / "probe").mkdir(parents=True)
-        (wurzel / "probe" / _stilprofil.DATEI).write_text(json.dumps({"fassung": 1, "teile": {"unt-a.pdf": _PROBE_TEIL}}),
-                                                          encoding="utf-8")
+        _profil_schreiben(wurzel, "probe", _PROBE_TEIL)
     else:
         wurzel.mkdir(parents=True)
     monkeypatch.setenv(_stilprofil.ENV, str(wurzel))
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe|Probe GmbH")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", f"Technologie *=Probe|Probe GmbH||{mandanten}")
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")       # Erklaer-Rahmen an: nur dann gilt die Erklaer-Marke als Stil
+    return wurzel
 
 
 def _probe_werk(**kw):
     eingabe = {"thema": "Thema", "beschreibung": "Text", "minuten": 4, "konzept": {"name": "Technologie 1 Chunking"}}
-    return werk(mandant="vibemind", eingabe=eingabe, **kw)
+    return werk(**{"mandant": "vibemind", "eingabe": eingabe, **kw})
 
 
 def test_stil_mandant_nimmt_die_erklaer_marke_nur_mit_profil(tmp_path, monkeypatch):
@@ -1788,7 +1798,7 @@ def test_stil_mandant_nimmt_die_erklaer_marke_nur_mit_profil(tmp_path, monkeypat
     _stil_ablage(tmp_path / "zwei", monkeypatch, mit_probe=True)
     assert wa.stil_mandant(w) == "probe"
     assert wa.stil_mandant({**w, "eingabe": {"konzept": {"name": "Anderes"}}}) == "vibemind"   # keine Erklaer-Marke
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Pro be|Probe GmbH")      # kein gueltiger Mandant
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Pro be|Probe GmbH||vibemind")   # kein gueltiger Mandant
     assert wa.stil_mandant(w) == "vibemind"
     assert wa.stil_mandant({}) == "" and wa.stil_mandant({"eingabe": "kaputt", "mandant": "m"}) == "m"
 
@@ -1834,8 +1844,9 @@ def test_szenentexte_geben_den_stil_mandanten_an_den_kontext(F, tmp_path, monkey
     assert any(_PROBE_TON in s for s in f.systeme)
 
 
-@pytest.mark.parametrize("mit_probe,erklaer", [(True, "1"), (True, ""), (False, "1")])
-def test_folien_grund_aus_dem_profil_der_erklaer_marke(F, tmp_path, monkeypatch, mit_probe, erklaer):
+@pytest.mark.parametrize("mit_probe,erklaer,grund", [(True, "1", True), (True, "", False), (False, "1", False)])
+def test_folien_grund_aus_dem_profil_der_erklaer_marke(F, tmp_path, monkeypatch, mit_probe, erklaer, grund):
+    """Ohne Erklaer-Rahmen gilt die Erklaer-Marke weder fuer das Aussehen noch fuer den Grund (Brief 3)."""
     _stil_ablage(tmp_path, monkeypatch, mit_probe)
     monkeypatch.setenv("WERKBANK_ERKLAER", erklaer)
     gesehen = []
@@ -1848,7 +1859,7 @@ def test_folien_grund_aus_dem_profil_der_erklaer_marke(F, tmp_path, monkeypatch,
     w.update(mandant="vibemind", szenen=[z])
     assert ein_durchlauf(FakeApi([w], nehmen={AID_A: z}), fragen=Fragen(),
                          **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca"}}) == "clip"
-    assert gesehen[0] == ({"akzent": "#3ddbca", "grund_art": "hell"} if mit_probe else {"akzent": "#3ddbca"})
+    assert gesehen[0] == ({"akzent": "#3ddbca", "grund_art": "hell"} if grund else {"akzent": "#3ddbca"})
 
 
 def test_folien_grund_aus_dem_profil_des_mandanten_ohne_erklaer_marke(F, tmp_path, monkeypatch):
@@ -1875,3 +1886,113 @@ def test_folien_grund_aus_dem_profil_des_mandanten_ohne_erklaer_marke(F, tmp_pat
     ein_durchlauf(FakeApi([w2], nehmen={AID_A: z2}), fragen=Fragen(),
                   **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca", "grund_art": "dunkel"}})
     assert gesehen[0] == {"akzent": "#3ddbca", "grund_art": "dunkel"}
+
+# --- Mandantengrenze der Erklaer-Marke (Brief 3, 15.12.) ------------------------------------------------------------
+
+@pytest.mark.parametrize("wert", ["Technologie *=Probe|Probe GmbH", "Technologie *=Probe|Probe GmbH|",
+                                  "Technologie *=Probe|Probe GmbH|| , ;"])
+def test_eintrag_ohne_mandantenliste_gilt_fuer_niemanden(tmp_path, monkeypatch, caplog, wert):
+    import logging
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True)
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", wert)
+    monkeypatch.setattr(wa, "_OHNE_LISTE_GEMELDET", set())
+    w = _probe_werk()
+    with caplog.at_level(logging.WARNING, logger="werkbank_arbeiter"):
+        assert wa.erklaer_marke(w) is None                       # auch das Aussehen nicht
+        assert wa.erklaer_marke(w) is None
+        assert wa.stil_mandant(w) == "vibemind"
+        assert wa.fakten_mandant(w) == "vibemind"
+    assert wa.erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["firma"] == "vibemind"
+    zeilen = [r.getMessage() for r in caplog.records if r.name == "werkbank_arbeiter"]
+    assert len(zeilen) == 1 and "1" in zeilen[0]                  # eine Zeile, nur der Index des Eintrags
+    assert not any(n in zeilen[0].casefold() for n in ("probe", "vibemind", "technologie", "chunking"))
+
+
+def test_eintrag_mit_liste_ohne_den_mandanten_gilt_nicht(tmp_path, monkeypatch):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True, mandanten="firma-a, firma-b+fakten")
+    w = _probe_werk()
+    assert wa.erklaer_marke(w) is None
+    assert wa.stil_mandant(w) == "vibemind" and wa.fakten_mandant(w) == "vibemind"
+    assert wa.erklaer_marke(_probe_werk(mandant="firma-a")) == ("Probe", "Probe GmbH", "")
+
+
+@pytest.mark.parametrize("mandanten", ["vibemind", " firma-a , VibeMind ", "VIBEMIND+fakten", " vibemind +fakten,firma-a"])
+def test_eintrag_mit_dem_mandanten_in_der_liste_gilt(tmp_path, monkeypatch, mandanten):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True, mandanten=mandanten)
+    w = _probe_werk(mandant=" VibeMind ")
+    assert wa.erklaer_marke(w) == ("Probe", "Probe GmbH", "")
+    assert wa.stil_mandant(w) == "probe"
+
+
+def test_leere_felder_vor_der_liste_und_spaeterer_eintrag(monkeypatch):
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe|||firma-a;Technologie *=Zweite|||vibemind")
+    assert wa.erklaer_marke(_probe_werk()) == ("Zweite", "Zweite", "")       # erster Eintrag fuer diesen Mandanten
+    assert wa.erklaer_marke(_probe_werk(mandant="firma-a")) == ("Probe", "Probe", "")
+    assert wa.erklaer_marke(_probe_werk(mandant="")) is None
+
+
+@pytest.mark.parametrize("fakten", [True, False])
+def test_fakten_der_erklaer_firma_nur_mit_plus_fakten(F, tmp_path, monkeypatch, fakten):
+    wurzel = _stil_ablage(tmp_path, monkeypatch, mit_probe=True, mandanten="vibemind+fakten" if fakten else "vibemind")
+    eigener_fakt = "Das Werk hat eigene Zahlen."
+    _profil_schreiben(wurzel, "vibemind", {"fakten": [{"aussage": eigener_fakt, "zitat": "eigene Zahlen"}]})
+    w = _probe_werk()
+    assert wa.fakten_mandant(w) == ("probe" if fakten else "vibemind")
+    gesehen = []
+    f = _FragenMitSystem()
+    assert ein_durchlauf(FakeApi([w]), fragen=f, **{**F, "kontext": _kontext_echt(gesehen)}) == "gliederung"
+    assert gesehen == [("vibemind", "probe" if fakten else "vibemind")]
+    im_prompt = "\n".join(f.systeme + f.nachrichten)
+    assert _PROBE_TON in im_prompt                                     # Ton weiter aus der Erklaer-Marke
+    assert ("Die Firma hat 40 Leute." in im_prompt) is fakten
+    assert (eigener_fakt in im_prompt) is not fakten
+
+
+def test_szenentexte_ohne_plus_fakten_nehmen_die_fakten_des_werks(F, tmp_path, monkeypatch):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True, mandanten="vibemind")
+    gesehen = []
+    f = _FragenMitSystem()
+    api = FakeApi([_probe_werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)])])
+    ein_durchlauf(api, fragen=f, **{**F, "kontext": _kontext_echt(gesehen)})
+    assert gesehen == [("vibemind", "vibemind")] and api.zaehlt("szene_text") == 2
+    assert any(_PROBE_TON in s for s in f.systeme)
+
+
+def test_ohne_erklaer_rahmen_gilt_der_stil_des_werks(tmp_path, monkeypatch):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True)
+    monkeypatch.setenv("WERKBANK_ERKLAER", "")
+    w = _probe_werk()
+    assert wa.erklaer_an(w) is False
+    assert wa.stil_mandant(w) == "vibemind" and wa.fakten_mandant(w) == "vibemind"
+    monkeypatch.delenv("WERKBANK_ERKLAER")
+    assert wa.stil_mandant(w) == "vibemind"
+    w["eingabe"]["stil"] = "erklaer"                                   # je Auftrag eingeschaltet
+    assert wa.erklaer_an(w) is True
+    assert wa.stil_mandant(w) == "probe" and wa.fakten_mandant(w) == "probe"
+    assert wa.erklaer_an({}) is False and wa.erklaer_an({"eingabe": "kaputt"}) is False
+
+
+def test_fremder_mandant_bekommt_weder_aussehen_noch_fakten_der_erklaer_firma(F, tmp_path, monkeypatch):
+    """Liste nennt nur vibemind (mit +fakten): ein Werk von firma-a mit passendem Konzeptnamen bekommt weder das
+    Aussehen noch Ton oder Fakten der Erklaer-Firma; c.kontext sieht nur firma-a."""
+    wurzel = _stil_ablage(tmp_path, monkeypatch, mit_probe=True, mandanten="vibemind+fakten")
+    _profil_schreiben(wurzel, "firma-a", {"fakten": [{"aussage": "Fakt von firma-a.", "zitat": "firma-a"}]})
+    w = _probe_werk(mandant="firma-a")
+    assert wa.erklaer_marke(w) is None
+    assert wa.stil_mandant(w) == "firma-a" and wa.fakten_mandant(w) == "firma-a"
+    gesehen = []
+    f = _FragenMitSystem()
+    # Ausgang egal (firma-a hat kein Marke.md, die Testantwort verweist darauf): es zaehlt, was c.kontext bekommt
+    ein_durchlauf(FakeApi([w]), fragen=f, **{**F, "kontext": _kontext_echt(gesehen)})
+    assert gesehen == [("firma-a", "firma-a")] and f.systeme
+    assert wa.erklaer_marke(w) is None
+    im_prompt = "\n".join(f.systeme + f.nachrichten)
+    assert "Die Firma hat 40 Leute." not in im_prompt and _PROBE_TON not in im_prompt
+    assert "Fakt von firma-a." in im_prompt
+    # Aussehen im Render: die Marke von firma-a, nicht der Ordner der Erklaer-Firma
+    gefragt = []
+    z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
+    w2 = _probe_werk(mandant="firma-a", stand="text_ok", szenen=[z])
+    assert ein_durchlauf(FakeApi([w2], nehmen={AID_A: z}), fragen=Fragen(),
+                         **{**F, "marke": lambda m: gefragt.append(m) or {}}) == "clip"
+    assert gefragt == ["firma-a"]

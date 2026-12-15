@@ -568,7 +568,8 @@ def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
             einzig.append(d)
 
     marke = [d for d in einzig if d.herkunft == "marke" and d.name.casefold() == "marke.md"]
-    # Fakten aus den Unterlagen der Firma: fest hinter Marke.md; stil_mandant = Firma der Erklaer-Marke (15.12.)
+    # Fakten aus den Unterlagen der Firma: fest hinter Marke.md. stil_mandant = Mandant, dessen Fakten gelten duerfen;
+    # der Arbeiter gibt hier nur mit "+fakten" in der Liste der Erklaer-Marke einen anderen als `mandant` (Brief 3)
     marke += _stil_fakten(stil_mandant or mandant, einzig)
     platz = budget - sum(len(d.text) for d in vorn + marke)
     # Bezuege: Marke.md ist immer da und kommt nicht doppelt; die anderen der Reihe nach, solange sie passen

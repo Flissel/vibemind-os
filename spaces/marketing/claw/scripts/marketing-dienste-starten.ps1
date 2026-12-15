@@ -260,10 +260,12 @@ $Dienste = @(
                   # Eingeschaltet 08.12.2026 (Felix 'Ja, ausrollen'): eigener Ordner, nur was dort liegt, darf ins Video.
                   WERKBANK_BILD_WURZELN = 'vibemind=C:\Users\User\AppData\Local\VibeMind\werkbank\bilder'
                   # Aussehen einer anderen Firma je Konzeptname (Felix 27.11.2026: die Reihe laeuft im Pexon-Aussehen):
-                  # 'Muster=Firmenordner|Anzeigename|Logo-Datei;...', Muster passt auf den Namen des Konzepts aus Rowboat.
+                  # 'Muster=Firmenordner|Anzeigename|Logo-Datei|Mandanten;...', Muster passt auf den Namen des Konzepts aus Rowboat.
+                  # Mandanten (15.12.2026): kommagetrennt, nur fuer diese Mandanten gilt der Eintrag; ohne Liste fuer keinen.
+                  # Zusatz '+fakten' am Mandanten erlaubt auch die Fakten der Erklaer-Firma im Kontext, sonst nur Aussehen und Ton.
                   # Eigene Logo-Datei, weil companys\Pexon\logo.png am 27.11.2026 ein fremdes Logo war.
-                  WERKBANK_ERKLAER_MARKEN = ('Technologie *=Pexon|Pexon Consulting GmbH|C:\Users\User\AppData\Local\VibeMind\werkbank\pexon-logo-weiss.png;' +
-                                             'Roast *=Pexon|Pexon Consulting GmbH|C:\Users\User\AppData\Local\VibeMind\werkbank\pexon-logo-weiss.png') }
+                  WERKBANK_ERKLAER_MARKEN = ('Technologie *=Pexon|Pexon Consulting GmbH|C:\Users\User\AppData\Local\VibeMind\werkbank\pexon-logo-weiss.png|vibemind+fakten;' +
+                                             'Roast *=Pexon|Pexon Consulting GmbH|C:\Users\User\AppData\Local\VibeMind\werkbank\pexon-logo-weiss.png|vibemind+fakten') }
         Was  = 'Werkbank-Arbeiter (Video-Auftraege: schreibt, spricht, rendert, laedt Clips hoch; fragt ueber :8154)'
     },
     # Higgsfield-Uebergaenge der Werkbank (24.11.2026, Migration 102): schlaegt je Stelle einen Uebergang vor

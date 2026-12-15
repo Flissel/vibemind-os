@@ -114,21 +114,49 @@ def _brief() -> str:
 _STIL_MANDANT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")      # wie Mandanten in stilprofil
 
 
-def stil_mandant(werk: dict) -> str:
-    """Mandant, dessen Stilprofil fuer dieses Werk gilt (15.12.): der Ordner der Erklaer-Marke (`erklaer_marke`)
-    kleingeschrieben, wenn er ein gueltiger Mandant ist und die Ablage fuer ihn ein Stilprofil hat; sonst der
-    Mandant des Werks. So schreibt ein Video im Aussehen einer anderen Firma auch in deren Ton. Wirft nie."""
-    try:
-        eigene = erklaer_marke(werk)
-        kandidat = eigene[0].strip().casefold() if eigene else ""
-        if kandidat and _STIL_MANDANT.fullmatch(kandidat) and stil_werkbank.hat_profil(kandidat):
-            return kandidat
-    except Exception:  # noqa: BLE001 - dann gilt der Mandant des Werks
-        pass
+def _werk_mandant(werk: dict) -> str:
     try:
         return str(werk.get("mandant") or "")
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _stil_eintrag(werk: dict) -> tuple[str, bool] | None:
+    """(Mandant des Stilprofils der Erklaer-Marke, Fakten erlaubt) oder None (= Stil des Werk-Mandanten)."""
+    if not erklaer_an(werk):                 # nur mit Erklaer-Rahmen (Brief 3)
+        return None
+    eintrag = _erklaer_eintrag(werk)
+    kandidat = eintrag[0].strip().casefold() if eintrag else ""
+    if kandidat and _STIL_MANDANT.fullmatch(kandidat) and stil_werkbank.hat_profil(kandidat):
+        return kandidat, eintrag[3]
+    return None
+
+
+def stil_mandant(werk: dict) -> str:
+    """Mandant, dessen Stilprofil (Ton, Grund) fuer dieses Werk gilt (15.12.): bei eingeschaltetem Erklaer-Rahmen
+    (`erklaer_an`) der Ordner der Erklaer-Marke (`erklaer_marke`, also nur fuer Mandanten in deren Liste)
+    kleingeschrieben, wenn er ein gueltiger Mandant ist und die Ablage fuer ihn ein Stilprofil hat; sonst der
+    Mandant des Werks. So schreibt ein Video im Aussehen einer anderen Firma auch in deren Ton. Wirft nie."""
+    try:
+        stil = _stil_eintrag(werk)
+        if stil:
+            return stil[0]
+    except Exception:  # noqa: BLE001 - dann gilt der Mandant des Werks
+        pass
+    return _werk_mandant(werk)
+
+
+def fakten_mandant(werk: dict) -> str:
+    """Mandant, dessen Fakten (Unterlagen aus dem Stilprofil) in den Kontext duerfen: der von `stil_mandant` nur,
+    wenn der Mandant des Werks in der Liste der Erklaer-Marke den Zusatz "+fakten" hat; sonst der Mandant des
+    Werks. So fliessen Fakten einer Firma nie ungewollt in das Video eines anderen Mandanten. Wirft nie."""
+    try:
+        stil = _stil_eintrag(werk)
+        if stil and stil[1]:
+            return stil[0]
+    except Exception:  # noqa: BLE001 - dann gilt der Mandant des Werks
+        pass
+    return _werk_mandant(werk)
 
 
 def _brief_mit_stil(c, werk: dict) -> str:
@@ -404,7 +432,7 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
     try:
         auftrag = video_texte.auftragstext(eingabe)
         ktx = c.kontext(str(werk.get("mandant") or ""), auftrag, konzept_pfad=_konzept_pfad(eingabe),
-                        stil_mandant=stil_mandant(werk))
+                        stil_mandant=fakten_mandant(werk))
         vorige = werk.get("gliederung") if wunsch and isinstance(werk.get("gliederung"), dict) and werk["gliederung"] else None
         system, nachricht = video_texte.gliederung_prompt(eingabe, ktx, _brief_mit_stil(c, werk), wunsch, vorige,
                                                       _eingebaute_wuensche(werk))
@@ -599,7 +627,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
     ersatz: dict[str, dict] = {}
     try:
         ktx = c.kontext(str(werk.get("mandant") or ""), auftrag,
-                        konzept_pfad=_konzept_pfad(werk.get("eingabe") or {}), stil_mandant=stil_mandant(werk))
+                        konzept_pfad=_konzept_pfad(werk.get("eingabe") or {}), stil_mandant=fakten_mandant(werk))
         neu = [s for s in zeilen if not s.get("rueckgabe_von")]
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
@@ -710,37 +738,77 @@ def _stimme_bereit(c: _Lauf) -> bool:
     return bereit
 
 
+_FAKTEN_ZUSATZ = "+fakten"
+_OHNE_LISTE_GEMELDET: set[int] = set()     # Eintraege ohne Mandantenliste: eine Warnzeile je Eintrag und Prozess
+
+
+def _erklaer_eintrag(werk: dict) -> tuple[str, str, str, bool] | None:
+    """(Ordner, Anzeigename, Logo-Datei, Fakten erlaubt) des ersten Eintrags, dessen Muster auf den Konzeptnamen passt
+    UND dessen Mandantenliste den Mandanten des Werks nennt; sonst None. Ohne Liste gilt ein Eintrag fuer niemanden."""
+    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
+    konzept = eingabe.get("konzept") if isinstance(eingabe.get("konzept"), dict) else {}
+    name = str(konzept.get("name") or "").strip().casefold()
+    mandant = str(werk.get("mandant") or "").strip().casefold()
+    if not name or not mandant:
+        return None
+    for index, teil in enumerate(os.environ.get("WERKBANK_ERKLAER_MARKEN", "").split(";"), start=1):
+        muster, _, ziel = teil.partition("=")
+        ordner, anzeige, logo, liste = ([x.strip() for x in ziel.split("|", 3)] + ["", "", ""])[:4]
+        muster = muster.strip().casefold()
+        if not (muster and ordner):
+            continue
+        erlaubt: dict[str, bool] = {}            # Mandant -> Fakten der Erklaer-Firma erlaubt
+        for eintrag in liste.split(","):
+            eintrag = eintrag.strip().casefold()
+            fakten = eintrag.endswith(_FAKTEN_ZUSATZ)
+            eintrag = eintrag[:-len(_FAKTEN_ZUSATZ)].strip() if fakten else eintrag
+            if eintrag:
+                erlaubt[eintrag] = erlaubt.get(eintrag, False) or fakten
+        if not erlaubt:
+            if index not in _OHNE_LISTE_GEMELDET:    # nie Mandant, Ordner oder Konzeptname im Log
+                _OHNE_LISTE_GEMELDET.add(index)
+                LOG.warning("WERKBANK_ERKLAER_MARKEN: Eintrag %d ohne Mandantenliste gilt fuer niemanden", index)
+            continue
+        if mandant in erlaubt and fnmatch.fnmatchcase(name, muster):
+            return ordner, (anzeige or ordner)[:60], logo, erlaubt[mandant]
+    return None
+
+
 def erklaer_marke(werk: dict) -> tuple[str, str, str] | None:
     """(Firmenordner, Anzeigename, Logo-Datei oder "") fuer das Erklaervideo dieses Auftrags, oder None (= Marke des
     Mandanten).
 
-    WERKBANK_ERKLAER_MARKEN = "Muster=Ordner|Anzeigename|Logo-Datei;Muster2=Ordner2": das Muster (wie bei Dateinamen, * und ?,
-    ohne Gross-/Kleinschreibung) passt auf den Namen des Konzepts (eingabe.konzept.name), der erste Treffer gilt.
+    WERKBANK_ERKLAER_MARKEN = "Muster=Ordner|Anzeigename|Logo-Datei|mandant1,mandant2;Muster2=Ordner2|||mandant3":
+    das Muster (wie bei Dateinamen, * und ?, ohne Gross-/Kleinschreibung) passt auf den Namen des Konzepts
+    (eingabe.konzept.name); es gilt der erste passende Eintrag, dessen Mandantenliste (viertes Feld, kommagetrennt,
+    ohne Gross-/Kleinschreibung) den Mandanten des Werks nennt. Fail-closed (Brief 3, 15.12.): ein Eintrag ohne
+    Liste gilt fuer keinen Mandanten. Der Zusatz "+fakten" an einem Mandanten (z. B. "firma-a+fakten") erlaubt
+    zusaetzlich die Fakten der Erklaer-Firma im Kontext (`fakten_mandant`). Leere Felder dazwischen sind erlaubt.
     Der Ordner ist ein Firmenordner im Markenwissen (companys/<Ordner>/Marke.md); ohne Anzeigename steht der Ordner
     in der Kopfzeile. Die Logo-Datei (ganzer Pfad, .png oder .jpg) ist freiwillig und geht vor dem Logo des Ordners.
     So laeuft eine Videoreihe im Aussehen einer anderen Firma, ohne dass der Mandant wechselt."""
-    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
-    konzept = eingabe.get("konzept") if isinstance(eingabe.get("konzept"), dict) else {}
-    name = str(konzept.get("name") or "").strip().casefold()
-    if not name:
-        return None
-    for teil in os.environ.get("WERKBANK_ERKLAER_MARKEN", "").split(";"):
-        muster, _, ziel = teil.partition("=")
-        ordner, anzeige, logo = ([x.strip() for x in ziel.split("|", 2)] + ["", ""])[:3]
-        muster = muster.strip().casefold()
-        if muster and ordner and fnmatch.fnmatchcase(name, muster):
-            return ordner, (anzeige or ordner)[:60], logo
-    return None
+    eintrag = _erklaer_eintrag(werk)
+    return eintrag[:3] if eintrag else None
+
+
+def erklaer_an(werk: dict) -> bool:
+    """Ist der Erklaer-Rahmen fuer dieses Werk an? Je Auftrag mit eingabe.stil = "erklaer" oder fuer alle mit
+    WERKBANK_ERKLAER=1 (Vorgabe: aus). Gilt fuer den Rahmen und fuer den Stil der Erklaer-Marke (`stil_mandant`)."""
+    try:
+        eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
+        return eingabe.get("stil") == "erklaer" or os.environ.get("WERKBANK_ERKLAER", "").strip() == "1"
+    except Exception:  # noqa: BLE001 - kaputtes Werk: Rahmen aus
+        return False
 
 
 def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
     """Rahmen des Erklaervideos fuer eine Szene ({firma, titel, stufe, stufe_nr, stufen, figur, ...}) oder None.
-    Eingeschaltet je Auftrag mit eingabe.stil = "erklaer" oder fuer alle mit WERKBANK_ERKLAER=1 (Vorgabe: aus).
+    Eingeschaltet wie in `erklaer_an`.
     Die Figur kommt aus eingabe.figur, sonst WERKBANK_FIGUR, sonst "tux"; in der ersten und letzten Szene
     und in Szenen mit der Bildart "avatar_gross" ist sie gross."""
-    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
-    if eingabe.get("stil") != "erklaer" and os.environ.get("WERKBANK_ERKLAER", "").strip() != "1":
+    if not erklaer_an(werk):
         return None
+    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
     gliederung = werk.get("gliederung") if isinstance(werk.get("gliederung"), dict) else {}
     namen = [str(st.get("name") or st.get("titel") or "") for st in gliederung.get("stufen") or [] if isinstance(st, dict)]
     stufe = str(zeile.get("stufe") or "")
