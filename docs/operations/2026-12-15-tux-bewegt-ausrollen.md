@@ -159,3 +159,23 @@ Danach gilt wieder der Ausgangsstand. Einen Neustart braucht es nicht, weil der 
   - Probe-Merge `82a9618a` + `49891ae4`: 8104 grün, 4 rot, 92 übersprungen.
   - Die 4 roten sind in beiden Läufen dieselben: `test_abschnitte.py`, `test_formular_entwurf.py`, `test_gestaltung_pruefen.py`, `test_cockpit_contract.py`.
   - Keine davon berührt Tux; durch Tux wird kein Test rot. Die 77 zusätzlichen Tests sind die Tux-Tests.
+
+## 7. Nachtrag: ausgerollt am PC, 15.12.2026 19:13 (Variante T2)
+
+Ausgeführt von der Koordination unter dem Claim `cc-koordination-stimmwahl-c-tux` (19:06 bis 19:14).
+Ja des Betreibers 19:05, wörtlich: „Ja, mit Tux“.
+
+- **Block 2 zuerst:** Betriebs-Commit `8d22782f` auf `cca2991d`.
+- **Schritt 0** gegen `8d22782f`: Die sechs Dateien sind sauber, nichts ist vorgemerkt, alles ist gleich `bb6b46c9`.
+- **Schritt 1, 19:09:**
+  - Patch mit sha256 `ae1713d7…bd21`; `git apply --check --3way` endet mit 0 und spielt ohne Konflikt ein, nur die sechs Pfade sind vorgemerkt.
+  - Betriebs-Commit **`d6711ded`** (Eltern `8d22782f`) mit genau sechs Dateien; `diff 49891ae4 HEAD -- $TUX` ist leer.
+  - Tests: 152 grün in den vier Testdateien, gemeinsamer Lauf mit Block 2 1522 grün.
+- **Schritt 2:** ein Neustart für Block 2 und Tux zusammen.
+  - 19:12:41 altes Paar per PID über psutil beendet.
+  - 19:12:52 neues Paar 45696/56596.
+  - `/healthz` meldet „wartet“, das Fehler-Log ist leer, `WERKBANK_ELEVENLABS_TAG` ist gesetzt.
+  - **Korrektur zu Abschnitt 4:** Der `Get-CimInstance`-Befehl aus Schritt 2 geht an diesem PC nicht. Beendet wird per PID über psutil, gefiltert auf die Kommandozeile mit `spaces.marketing.workers.werkbank_arbeiter`.
+- **Schritt 3 nicht ausgeführt:** Kein Bild aus dem echten Arbeiter ist angesehen. Ein Probe-Video oder „Nur Ton neu“ ist ein bezahlter Aufruf und braucht ein eigenes Ja des Betreibers.
+- **Zurück nur für Tux:** im PC-Betrieb `git revert --no-edit d6711ded`, dann den Arbeiter neu starten. Block 2 (`8d22782f`) bleibt davon unberührt.
+- **Weiter offen:** Zusammenführen von `cc/tux-bewegt` in die Integrationslinie (nicht beauftragt), Bildquelle und Verdrahtung der aufploppenden Bilder (eigene Sitzung).
