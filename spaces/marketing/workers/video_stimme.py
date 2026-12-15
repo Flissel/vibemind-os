@@ -221,6 +221,44 @@ def _post_elevenlabs(nutzlast: dict) -> tuple[int, dict, bytes]:
     return 200, {"X-Ton-Engine": "elevenlabs"}, wav
 
 
+# --- Bekannte Stimmen (Brief 9, 15.12.2026) ------------------------------------------------------------------------
+# Welche Stimmnamen kennt dieser Sprech-Rechner? Nur die SCHLUESSELNAMEN, nie die Stimmen-IDs: der Arbeiter meldet
+# sie der API (fuer die Auswahl auf der Seite) und prueft damit eine gewaehlte Stimme vor dem Sprechen.
+STIMME_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")        # wie Migration 116
+_STIMME_ID = re.compile(r"[A-Za-z0-9]{8,64}")                 # wie ton_dienst.elevenlabs_stimme
+
+
+@dataclass(frozen=True)
+class Stimmen:
+    """namen: die eingetragenen Namen; None = hier nicht feststellbar. standard_ersatz: direkter Weg, eine nicht
+    eingetragene MARKENSTIMME spricht (wie bisher) mit der Standardstimme und wird ehrlich als "standard" gemeldet."""
+    namen: frozenset | None
+    standard_ersatz: bool
+
+
+def bekannte_stimmen() -> Stimmen:
+    """Direkter Weg (WERKBANK_STIMME=elevenlabs): die Schluessel aus TON_ELEVENLABS_STIMMEN, deren Wert eine
+    gueltige ID ist (die Werte bleiben hier). Weg ueber den Sprech-Dienst: die Stimmproben <name>.wav in
+    TON_STIMMEN_ORDNER plus "standard"; ohne lesbaren Ordner nicht feststellbar (None)."""
+    if direkt_elevenlabs():
+        try:
+            roh = json.loads(os.environ.get("TON_ELEVENLABS_STIMMEN", "") or "{}")
+        except ValueError:
+            roh = {}
+        if not isinstance(roh, dict):
+            roh = {}
+        return Stimmen(frozenset(k for k, v in roh.items() if isinstance(k, str) and STIMME_NAME.fullmatch(k)
+                                 and isinstance(v, str) and _STIMME_ID.fullmatch(v)), True)
+    ordner = os.environ.get("TON_STIMMEN_ORDNER", "").strip()
+    if not ordner or not Path(ordner).is_dir():
+        return Stimmen(None, False)
+    try:
+        namen = {p.stem for p in Path(ordner).glob("*.wav") if p.is_file() and STIMME_NAME.fullmatch(p.stem)}
+    except OSError:
+        return Stimmen(None, False)
+    return Stimmen(frozenset(namen | {"standard"}), False)
+
+
 def stimme_bereit(url: str | None = None) -> bool:
     """Ist der Sprech-Dienst bereit, eine Szene anzunehmen? /healthz mit "modell": "laedt" oder "defekt" = nein
     (die Szene liefe in das 503 nach der Wartezeit); "geladen", "nicht-geladen" (Laden bei Bedarf) und ein alter

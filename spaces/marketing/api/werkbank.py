@@ -356,10 +356,71 @@ def naechster(x_bild_key: str | None = Header(None)):
     return {"auftrag": None}
 
 
+# ─── Stimmwahl (Brief 9, Migration 116) ──────────────────────────────────
+# Der Arbeiter meldet die SCHLUESSELNAMEN der Stimmen, die der Sprech-Rechner kennt (nie IDs). Die API prueft jeden
+# Namen gegen das Muster, nimmt hoechstens STIMMEN_MAX und haelt sie nur im Speicher dieses Prozesses: nach einem
+# Neustart ist die Liste leer, bis der Arbeiter wieder meldet; bis dahin zeigt die Seite keine Auswahl. Verworfene
+# Eintraege werden nie zurueckgegeben und nie geloggt (es koennte eine ID darunter sein).
+
+STIMME_MUSTER = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")         # wie 116 (video_*_stimme_setzen)
+STIMMEN_MAX = 20
+_UUID_MUSTER = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+STIMMEN_EINGANG_MAX = 200
+STIMME_UNBEKANNT_SATZ = "Diese Stimme ist am Sprech-Rechner nicht eingetragen."
+_stimmen: dict = {"namen": ()}
+_stimmen_sperre = threading.Lock()
+
+
+def stimmen_namen() -> tuple[str, ...]:
+    """Die zuletzt gemeldeten Namen (sortiert, hoechstens STIMMEN_MAX); leer, solange nichts gemeldet ist."""
+    with _stimmen_sperre:
+        return tuple(_stimmen["namen"])
+
+
+def _stimme_name(wert) -> str | None:
+    """Name nach dem Muster oder None (= wie Firma); alles andere 422, ohne den Wert zu nennen."""
+    if wert is None:
+        return None
+    if not isinstance(wert, str) or not STIMME_MUSTER.fullmatch(wert):
+        raise HTTPException(422, "name: Kleinbuchstaben, Ziffern, - und _, höchstens 32 Zeichen, oder null")
+    if wert not in stimmen_namen():
+        raise HTTPException(409, STIMME_UNBEKANNT_SATZ)
+    return wert
+
+
+@arbeiter_router.post("/stimmen")
+def stimmen_melden(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """{namen: [...]}: die Schluesselnamen, die der Sprech-Rechner kennt. Ersetzt die Liste; ungueltige Eintraege
+    fallen still heraus. Antwort nur die Zahl der angenommenen Namen."""
+    _bild_schluessel(x_bild_key)
+    namen = payload.get("namen")
+    if not isinstance(namen, list) or len(namen) > STIMMEN_EINGANG_MAX:
+        raise HTTPException(422, f"namen muss eine Liste mit höchstens {STIMMEN_EINGANG_MAX} Einträgen sein")
+    gut = sorted({n for n in namen if isinstance(n, str) and STIMME_MUSTER.fullmatch(n)})[:STIMMEN_MAX]
+    with _stimmen_sperre:
+        _stimmen["namen"] = tuple(gut)
+    if len(gut) != len(namen):
+        log.info("Stimmen gemeldet: %d angenommen, %d verworfen oder doppelt", len(gut), len(namen) - len(gut))
+    return {"ok": True, "namen": len(gut)}
+
+
+def _werk_wahlen(auftraege: list[str]) -> dict[str, str | None]:
+    """stimme_wahl je Werk (116). _video_werk_json gibt sie nicht aus (die Funktion bleibt unveraendert); gelesen
+    wird per to_jsonb(w), darum ohne 116 einfach NULL statt eines Fehlers."""
+    if not auftraege:
+        return {}
+    liste = ", ".join(f"{lit(a)}::uuid" for a in auftraege)
+    zeilen = _lesen(lambda: f"SELECT auftrag, to_jsonb(w)->>'stimme_wahl' AS wahl FROM marketing.video_werke w "
+                            f"WHERE auftrag IN ({liste})")
+    return {str(z.get("auftrag")): (z.get("wahl") if isinstance(z.get("wahl"), str) else None)
+            for z in zeilen if isinstance(z, dict)}
+
+
 @arbeiter_router.get("/arbeit")
 def arbeit(x_bild_key: str | None = Header(None)):
     """Alle Werke in Arbeit (Werk-Form); `stimme` aus der Markenstimme, sonst 'standard'; `aussprache` die Liste
-    der Firma des Werks (Brief 6, nur dieser Mandant; ohne Liste {})."""
+    der Firma des Werks (Brief 6, nur dieser Mandant; ohne Liste {}); `stimme_wahl` die Wahl am Werk (116, sonst
+    None). Die Wahl je Szene steht in szenen[].stimme_wahl (per to_jsonb)."""
     _bild_schluessel(x_bild_key)
     zeilen = _lesen(lambda: "SELECT marketing.video_arbeit() AS w")
     werke, aussprache = [], {}
@@ -374,6 +435,11 @@ def arbeit(x_bild_key: str | None = Header(None)):
         if mandant not in aussprache:
             aussprache[mandant] = aussprache_lesen(mandant)
         werke.append({**w, "stimme": stimme or "standard", "aussprache": dict(aussprache[mandant])})
+    ids = [str(w["auftrag"]) for w in werke
+           if isinstance(w.get("auftrag"), str) and _UUID_MUSTER.fullmatch(w["auftrag"])]
+    wahlen = _werk_wahlen(ids)
+    for w in werke:
+        w["stimme_wahl"] = wahlen.get(str(w.get("auftrag")))
     return {"werke": werke}
 
 
@@ -1147,14 +1213,21 @@ def pult_werk(aid: str, mandant: str = Query(...), x_pult_key: str | None = Head
         f"SELECT DISTINCT ON (s.nr) s.nr, v.kennung FROM marketing.video_vorschlaege v "
         f"JOIN marketing.video_szenen s ON s.id = v.szene "
         f"WHERE v.auftrag = {lit(a)}::uuid AND v.stand IN ('wartend', 'offen') "
-        f"ORDER BY s.nr, v.angelegt DESC) k) AS kennungen")
+        f"ORDER BY s.nr, v.angelegt DESC) k) AS kennungen, "
+        # Stimmwahl (116) per to_jsonb: ohne die Spalte NULL bzw. false statt eines Fehlers
+        f"(SELECT to_jsonb(x)->>'stimme_wahl' FROM marketing.video_werke x WHERE x.auftrag = {lit(a)}::uuid) "
+        f"AS stimme_wahl, (SELECT (to_jsonb(x)->'stimme_wahl') IS NOT NULL FROM marketing.video_werke x "
+        f"WHERE x.auftrag = {lit(a)}::uuid) AS stimmwahl_da")
     if not zeile or not zeile.get("w"):
         raise HTTPException(404, "Der Auftrag hat noch kein Werk")
     werk = zeile["w"] if isinstance(zeile["w"], dict) else {}
+    wahl = zeile.get("stimme_wahl")
     return {"werk": zeile["w"], "stand": kopf.get("stand"), "werkbank": kopf.get("werkbank"),
             "gliederung_kennung": zeile.get("gliederung_kennung"), "kennungen": zeile.get("kennungen") or {},
             "gesendet": werk.get("gesendet") is True, "kein_kanal": _kein_kanal(kopf, werk),
-            "aussprache": _aussprache_auskunft(kopf.get("mandant"))}
+            "aussprache": _aussprache_auskunft(kopf.get("mandant")),
+            "stimmwahl": {"namen": list(stimmen_namen()), "werk": wahl if isinstance(wahl, str) else None,
+                          "da": zeile.get("stimmwahl_da") is True}}
 
 
 @pult_router.get("/{aid}/szene/{nr}")
@@ -1287,6 +1360,41 @@ def pult_ton_neu(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str |
     zeile = _schreiben(lambda: f"SELECT marketing.video_szene_ton_neu({lit(sid)}::uuid) AS ok")
     if not _bool(zeile):
         raise HTTPException(409, "Die Szene kann gerade nicht neu gesprochen werden")
+    return {"ok": True}
+
+
+@pult_router.post("/{aid}/stimme")
+def pult_werk_stimme(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """Stimme fuer das ganze Video (116): {mandant, von, name}; name null = wie Firma. Nur ein Name, den der
+    Sprech-Rechner gemeldet hat. Aendert nur die Wahl; gesprochen wird erst beim naechsten Sprechen."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    mandant = _kopf(payload)
+    name = _stimme_name(payload.get("name"))
+    _pult_werk(a, mandant)
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_werk_stimme_setzen({lit(a)}::uuid, {lit(name)}) AS ok")
+    if not _bool(zeile):
+        raise HTTPException(409, "Die Stimme kann gerade nicht geändert werden")
+    return {"ok": True}
+
+
+@pult_router.post("/{aid}/szene/{nr}/stimme")
+def pult_szene_stimme(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """Stimme fuer eine Szene (116): {mandant, von, name}; name null = wie das Video. Der Stand der Szene bleibt,
+    nichts wird geoeffnet oder gesprochen (die neue Stimme gilt beim naechsten Sprechen, z. B. mit Nur Ton neu)."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    mandant = _kopf(payload)
+    name = _stimme_name(payload.get("name"))
+    _pult_werk(a, mandant)
+    sid = _szene_id(a, nr)
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_szene_stimme_setzen({lit(sid)}::uuid, {lit(name)}) AS ok")
+    if not _bool(zeile):
+        raise HTTPException(409, "Die Stimme kann gerade nicht geändert werden")
     return {"ok": True}
 
 

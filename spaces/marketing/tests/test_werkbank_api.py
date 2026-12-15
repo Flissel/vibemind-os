@@ -599,7 +599,8 @@ def test_pult_werk_mit_lebender_gliederung_nennt_kennung(db, c):
     r = c.get(f"{PW}/{AID}?mandant=fin2gether", headers=P)
     assert r.status_code == 200 and r.json()["gliederung_kennung"] == KENNUNG
     assert set(r.json()) == {"werk", "stand", "werkbank", "gliederung_kennung", "kennungen",   # bisherige bleiben
-                             "gesendet", "kein_kanal", "aussprache"}                   # Brief 6: Aussprache je Firma
+                             "gesendet", "kein_kanal", "aussprache",                   # Brief 6: Aussprache je Firma
+                             "stimmwahl"}                                              # Brief 9: Stimmwahl (116)
     sql = db.sql[1]
     assert "szene IS NULL" in sql and "tor = 'gliederung'" in sql and "'wartend', 'offen'" in sql
     assert f"v.auftrag = '{AID}'::uuid" in sql
@@ -836,6 +837,14 @@ def test_nur_funktionsaufrufe_kein_insert_update_delete(db, c, monkeypatch):
         f"{PW}/{AID}/an-sales", json={"mandant": "fin2gether", "von": "f", "fassung": 1}, headers=P))
     lauf([[KOPF_OK], [{"id": SID}], nein, ok], lambda: c.post(
         f"{PW}/{AID}/szene/1/ton-neu", json={"mandant": KOPF_OK["mandant"], "von": "f"}, headers=P))
+    monkeypatch.setattr(werkbank, "_stimmen", {"namen": ()})                 # Stimmwahl (Brief 9, 116)
+    lauf([], lambda: c.post(f"{A}/stimmen", json={"namen": ["alpha", "beta"]}, headers=B))
+    lauf([[{"w": {"auftrag": AID, "mandant": "m"}}], [], [{"auftrag": AID, "wahl": None}]],
+         lambda: c.get(f"{A}/arbeit", headers=B))
+    lauf([[KOPF_OK], nein, ok], lambda: c.post(
+        f"{PW}/{AID}/stimme", json={"mandant": KOPF_OK["mandant"], "von": "f", "name": "alpha"}, headers=P))
+    lauf([[KOPF_OK], [{"id": SID}], nein, ok], lambda: c.post(
+        f"{PW}/{AID}/szene/1/stimme", json={"mandant": KOPF_OK["mandant"], "von": "f", "name": None}, headers=P))
     assert len(db.sql) > 40
     schreibend = [s for s in db.sql if re.search(r"\b(INSERT|UPDATE|DELETE)\b", s, re.IGNORECASE)]
     assert schreibend == []
@@ -843,7 +852,7 @@ def test_nur_funktionsaufrufe_kein_insert_update_delete(db, c, monkeypatch):
     funktionen = [s for s in db.sql if s.startswith("SELECT marketing.video_") or s.startswith("SELECT auftrag.")]
     assert len(funktionen) >= 19                       # die Schreibwege laufen wirklich ueber Funktionen
     for neu in ("video_selbst_entscheiden(", "video_szene_wunsch_entwurf(", "video_verbessern(", "video_ganz_neu(",
-                "video_an_sales(", "video_szene_ton_neu("):
+                "video_an_sales(", "video_szene_ton_neu(", "video_werk_stimme_setzen(", "video_szene_stimme_setzen("):
         assert any(f"SELECT marketing.{neu}" in s for s in funktionen), neu
 
 
@@ -1120,7 +1129,8 @@ def test_selbstlauf_routen_fremde_firma_404_ohne_schluessel_401(db, c, pfad, ext
     ("szene/2/oeffnen", {"wunsch": "w"}, True), ("szene/2/text", {"text": "t", "fassung": 1}, True),
     ("szene/2/nochmal-versuchen", {}, True), ("szene/2/ton-neu", {}, True), ("video/neu-bauen", {}, False),
     ("verbessern", {}, False),
-    ("ganz-neu", {"wunsch": "w"}, False), ("an-sales", {"fassung": 1}, False)])
+    ("ganz-neu", {"wunsch": "w"}, False), ("an-sales", {"fassung": 1}, False),
+    ("stimme", {"name": None}, False), ("szene/2/stimme", {"name": None}, True)])
 def test_gesendet_sperrt_alle_aenderungen(db, c, pfad, extra, szene):
     db.antworten = [[KOPF_OK]] + ([[{"id": SID}]] if szene else []) + [[{"gesendet": True}]]
     r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, **extra}, headers=P)
@@ -1332,3 +1342,162 @@ def test_aussprache_ohne_ablage(db, c, monkeypatch):
 def test_aussprache_ordner_ist_keine_firma():
     """Der Ordner der Listen kann nie ein Firmenordner der Medienablage sein (die verlangen einen Buchstaben vorn)."""
     assert not medienablage.firma_ok(werkbank.AUSSPRACHE_ORDNER)
+
+
+# --- Stimmwahl je Auftrag und je Szene (Brief 9, Migration 116) ------------------------------------------------------
+# Der Arbeiter meldet die SCHLUESSELNAMEN der Stimmen, die der Sprech-Rechner kennt (nie IDs); die API haelt sie im
+# Speicher (nach einem Neustart leer, bis der Arbeiter wieder meldet). Gesetzt wird nur ueber die Pult-Routen.
+# ID_ATTRAPPE ist frei erfunden und sieht nur aus wie eine ID; sie darf in keiner Antwort und keinem Log auftauchen.
+
+ID_ATTRAPPE = "AbCdEfGhIjKlMnOpQrSt"
+
+
+@pytest.fixture
+def stimmen(monkeypatch):
+    """Frische Liste im Speicher je Test (sonst wuerde sie zwischen Tests stehen bleiben)."""
+    monkeypatch.setattr(werkbank, "_stimmen", {"namen": ()})
+    return werkbank
+
+
+def _melden(c, namen, headers=B):
+    return c.post(f"{A}/stimmen", json={"namen": namen}, headers=headers)
+
+
+def test_stimmen_melden_nur_mit_bild_schluessel_ohne_db(db, c, stimmen):
+    assert _melden(c, ["alpha"], headers={}).status_code == 401
+    assert _melden(c, ["alpha"], headers={"X-Bild-Key": "falsch"}).status_code == 401
+    assert werkbank.stimmen_namen() == ()
+    r = _melden(c, ["beta", "alpha", "alpha"])
+    assert r.status_code == 200 and r.json() == {"ok": True, "namen": 2}
+    assert werkbank.stimmen_namen() == ("alpha", "beta") and db.sql == []
+
+
+def test_stimmen_melden_prueft_muster_und_nimmt_hoechstens_20(db, c, stimmen, caplog):
+    import logging
+    caplog.set_level(logging.DEBUG)
+    namen = [f"s{i:02d}" for i in range(25)] + ["Gross", "-a", "a b", "a" * 33, "", 7, None, ID_ATTRAPPE, "ä"]
+    r = _melden(c, namen)
+    assert r.status_code == 200 and r.json() == {"ok": True, "namen": 20}
+    assert werkbank.stimmen_namen() == tuple(f"s{i:02d}" for i in range(20))
+    assert ID_ATTRAPPE not in r.text and ID_ATTRAPPE not in caplog.text and "Gross" not in caplog.text
+    for falsch in ({"namen": "alpha"}, {"namen": {"a": 1}}, {}, {"namen": ["a"] * 201}):
+        r = c.post(f"{A}/stimmen", json=falsch, headers=B)
+        assert r.status_code == 422, falsch
+        assert ID_ATTRAPPE not in r.text
+    assert werkbank.stimmen_namen() == tuple(f"s{i:02d}" for i in range(20))       # Ablehnung laesst die Liste
+    assert _melden(c, []).json() == {"ok": True, "namen": 0} and werkbank.stimmen_namen() == ()
+
+
+def test_stimmen_zwei_bis_zwanzig_gueltige_grenzen(db, c, stimmen):
+    gut = ["a", "0", "a" * 32, "eigene-b", "eigene_c9"]
+    assert _melden(c, gut).json() == {"ok": True, "namen": 5}
+    assert set(werkbank.stimmen_namen()) == set(gut)
+
+
+def test_arbeit_gibt_die_werkwahl_mit(db, c, monkeypatch, stimmen):
+    """stimme_wahl des Werks kommt nicht ueber _video_werk_json (Funktion bleibt), die API liest sie per to_jsonb(w);
+    ohne Migration 116 (Feld fehlt) ist sie None. Die Szenenwahl kommt per to_jsonb(s) von selbst."""
+    monkeypatch.setattr(video, "stimmen_liste", lambda: [])
+    szene = {"nr": 1, "stimme_wahl": "eigene-c"}
+    db.antworten = [[{"w": {"auftrag": AID, "mandant": "firma-a", "szenen": [szene]}},
+                     {"w": {"auftrag": VID2, "mandant": "firma-b"}}],
+                    [], [],
+                    [{"auftrag": AID, "wahl": "eigene-b"}, {"auftrag": VID2, "wahl": None}]]
+    werke = c.get(f"{A}/arbeit", headers=B).json()["werke"]
+    assert [w["stimme_wahl"] for w in werke] == ["eigene-b", None]
+    assert werke[0]["szenen"][0]["stimme_wahl"] == "eigene-c"
+    lesen = db.sql[-1]
+    assert "to_jsonb(w)->>'stimme_wahl'" in lesen and "marketing.video_werke w" in lesen
+    assert f"'{AID}'::uuid" in lesen and f"'{VID2}'::uuid" in lesen
+    assert not re.search(r"\b(INSERT|UPDATE|DELETE|WITH)\b", lesen)
+    # ohne 116 (die Spalte fehlt): to_jsonb(w)->>'stimme_wahl' ist NULL, kein Fehler
+    db.antworten = [[{"w": {"auftrag": AID, "mandant": "firma-a"}}], [], [{"auftrag": AID, "wahl": None}]]
+    assert c.get(f"{A}/arbeit", headers=B).json()["werke"][0]["stimme_wahl"] is None
+    # ohne Werke: kein zweites Lesen
+    db.sql.clear()
+    db.antworten = [[]]
+    assert c.get(f"{A}/arbeit", headers=B).json() == {"werke": []} and len(db.sql) == 1
+
+
+def test_pult_werk_liefert_stimmwahl_nur_namen(db, c, stimmen):
+    _melden(c, ["alpha", "beta"])
+    db.antworten = [[KOPF_OK], [{"w": {"auftrag": AID}, "stimme_wahl": "beta", "stimmwahl_da": True}]]
+    r = c.get(f"{PW}/{AID}", params={"mandant": KOPF_OK["mandant"]}, headers=P)
+    assert r.json()["stimmwahl"] == {"namen": ["alpha", "beta"], "werk": "beta", "da": True}
+    assert "to_jsonb(x)->>'stimme_wahl'" in db.sql[1] and "(to_jsonb(x)->'stimme_wahl') IS NOT NULL" in db.sql[1]
+    # ohne 116: da false, keine Wahl
+    db.antworten = [[KOPF_OK], [{"w": {"auftrag": AID}, "stimme_wahl": None, "stimmwahl_da": False}]]
+    r = c.get(f"{PW}/{AID}", params={"mandant": KOPF_OK["mandant"]}, headers=P)
+    assert r.json()["stimmwahl"] == {"namen": ["alpha", "beta"], "werk": None, "da": False}
+
+
+def test_keine_id_in_einer_antwort(db, c, stimmen, monkeypatch):
+    monkeypatch.setattr(video, "stimmen_liste", lambda: [])
+    texte = [_melden(c, ["alpha", ID_ATTRAPPE, "beta"]).text]
+    db.antworten = [[{"w": {"auftrag": AID, "mandant": "firma-a"}}], [], [{"auftrag": AID, "wahl": "alpha"}]]
+    texte.append(c.get(f"{A}/arbeit", headers=B).text)
+    db.antworten = [[KOPF_OK], [{"w": {"auftrag": AID}, "stimme_wahl": "alpha", "stimmwahl_da": True}]]
+    texte.append(c.get(f"{PW}/{AID}", params={"mandant": KOPF_OK["mandant"]}, headers=P).text)
+    texte.append(c.post(f"{PW}/{AID}/stimme", json={**BODY, "name": ID_ATTRAPPE}, headers=P).text)
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": True}]]
+    texte.append(c.post(f"{PW}/{AID}/stimme", json={**BODY, "name": "alpha"}, headers=P).text)
+    for t in texte:
+        assert ID_ATTRAPPE not in t and ID_ATTRAPPE.lower() not in t, t
+
+
+@pytest.mark.parametrize("pfad, szene", [("stimme", False), ("szene/2/stimme", True)])
+def test_stimme_setzen_und_zuruecksetzen(db, c, stimmen, pfad, szene):
+    _melden(c, ["alpha", "beta"])
+    funktion = "video_szene_stimme_setzen" if szene else "video_werk_stimme_setzen"
+    ziel = SID if szene else AID
+    for name, sql_name in (("beta", "'beta'"), (None, "NULL")):
+        db.sql.clear()
+        db.antworten = [[KOPF_OK]] + ([[{"id": SID}]] if szene else []) + [GESENDET_NEIN, [{"ok": True}]]
+        r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": name}, headers=P)
+        assert r.status_code == 200 and r.json() == {"ok": True}
+        assert db.sql[-2] == f"SELECT marketing._video_gesendet('{AID}'::uuid) AS gesendet"
+        assert db.sql[-1] == f"SELECT marketing.{funktion}('{ziel}'::uuid, {sql_name}) AS ok"
+        assert "an = 'marketing'" in db.sql[0] and "art = 'video'" in db.sql[0]
+    # die Datenbank lehnt ab (Stand, falscher Name): 409, nichts weiter
+    db.antworten = [[KOPF_OK]] + ([[{"id": SID}]] if szene else []) + [GESENDET_NEIN, [{"ok": False}]]
+    assert c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": "alpha"}, headers=P).status_code == 409
+
+
+@pytest.mark.parametrize("pfad", ["stimme", "szene/2/stimme"])
+def test_stimme_mandant_aus_dem_auftrag_und_schluessel(db, c, stimmen, pfad):
+    _melden(c, ["alpha", "beta"])
+    db.antworten = [[KOPF_OK]]
+    r = c.post(f"{PW}/{AID}/{pfad}", json={"mandant": "beispielfirma", "von": "seite", "name": "alpha"}, headers=P)
+    assert r.status_code == 404 and len(db.sql) == 1
+    assert c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": "alpha"}).status_code == 401
+    assert c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": "alpha"},
+                  headers={"X-Pult-Key": "falsch"}).status_code == 401
+    assert c.post(f"{PW}/{AID}/{pfad}", json={"mandant": KOPF_OK["mandant"], "name": "alpha"},
+                  headers=P).status_code == 422                                    # ohne von
+    assert len(db.sql) == 1
+
+
+@pytest.mark.parametrize("pfad", ["stimme", "szene/2/stimme"])
+def test_stimme_name_muster_und_liste_ohne_db(db, c, stimmen, pfad):
+    """Falscher Name: 422 ohne Datenbank. Ein Name, den der Sprech-Rechner nicht gemeldet hat: 409 ohne Datenbank
+    (so kann bei einem alten Arbeiter, der nichts meldet, nichts gewaehlt werden, was nie gesprochen wuerde)."""
+    for falsch in ("", "Gross", "-a", "a b", "a" * 33, 5, True, ["alpha"], {"a": 1}, ID_ATTRAPPE):
+        r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": falsch}, headers=P)
+        assert r.status_code == 422, falsch
+    r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": "alpha"}, headers=P)
+    assert r.status_code == 409 and "nicht eingetragen" in r.json()["detail"]
+    _melden(c, ["beta"])
+    assert c.post(f"{PW}/{AID}/{pfad}", json={**BODY, "name": "alpha"}, headers=P).status_code == 409
+    assert db.sql == []
+
+
+def test_stimme_aendern_spricht_nichts(db, c, stimmen):
+    """Eine Stimmaenderung ruft nie video_szene_ton_neu, oeffnen oder nochmal: nur die Setz-Funktion."""
+    _melden(c, ["alpha", "beta"])
+    db.antworten = [[KOPF_OK], [{"id": SID}], GESENDET_NEIN, [{"ok": True}]]
+    c.post(f"{PW}/{AID}/szene/2/stimme", json={**BODY, "name": "alpha"}, headers=P)
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": True}]]
+    c.post(f"{PW}/{AID}/stimme", json={**BODY, "name": "beta"}, headers=P)
+    aufrufe = [s for s in db.sql if s.startswith("SELECT marketing.video_")]
+    assert [s.split("(")[0] for s in aufrufe] == ["SELECT marketing.video_szene_stimme_setzen",
+                                                  "SELECT marketing.video_werk_stimme_setzen"]

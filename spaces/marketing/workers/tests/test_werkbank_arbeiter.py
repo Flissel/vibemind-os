@@ -2428,3 +2428,175 @@ def test_aussprache_zaehlung_bleibt_unberuehrt(F, tmp_path, monkeypatch):
     assert gerufen == [(SATZ, {"Abc": "x"})]
     assert [(r["art"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")] == [("sprechen", "begonnen"),
                                                                                   ("ergebnis", "ok")]
+
+
+# --- Stimmwahl je Auftrag und je Szene (Brief 9, Migration 116) ------------------------------------------------------
+# Die Stimme: Szene stimme_wahl, sonst Werk stimme_wahl, sonst Markenstimme (werk["stimme"]), sonst "standard". Ist ein
+# GEWAEHLTER Name am Sprech-Rechner nicht eingetragen, wartet die Szene vor dem Nehmen: nichts gesprochen, nichts
+# gezaehlt, ein Hinweis je Werk und Tag. Gemeldet wird die Stimme, die wirklich sprach.
+
+from spaces.marketing.workers.video_stimme import Stimmen  # noqa: E402
+
+SATZ_STIMME = "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
+
+
+class StimmenApi(FakeApi):
+    """Wie FakeApi, dazu die Meldung der bekannten Stimmnamen (neue API)."""
+
+    def stimmen(self, namen):
+        self._("stimmen", namen=list(namen))
+        return {"ok": True, "namen": len(namen)}
+
+
+def _wahl_api(szene_wahl=None, werk_wahl="fehlt", nehmen_wahl="wie_vorher", api_klasse=StimmenApi, stimme="anna"):
+    """Ein Werk mit Szene 3 in text_ok (arbeit) bzw. wird_erzeugt (szene_nehmen). werk_wahl "fehlt": kein Feld (alte
+    API); szene_wahl None: kein Feld an der Szene (alte Datenbank)."""
+    extra = {} if szene_wahl is None else {"stimme_wahl": szene_wahl}
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, **extra)
+    vorher = {**z, "stand": "text_ok"}
+    if nehmen_wahl != "wie_vorher":
+        z["stimme_wahl"] = nehmen_wahl
+    w = werk(szenen=[vorher], stand="text_ok", stimme=stimme,
+             **({} if werk_wahl == "fehlt" else {"stimme_wahl": werk_wahl}))
+    return z, api_klasse([w], nehmen={AID_A: z})
+
+
+def _st(*namen, ersatz=True):
+    return lambda: Stimmen(frozenset(namen), ersatz)
+
+
+@pytest.mark.parametrize("szene_wahl, werk_wahl, erwartet", [
+    ("eigene-c", "eigene-b", "eigene-c"),        # Szene vor Werk
+    (None, "eigene-b", "eigene-b"),              # Werk vor Marke
+    (None, None, "anna"),                        # Marke (Werkwahl NULL)
+    (None, "fehlt", "anna"),                     # Marke (altes Feld fehlt)
+])
+def test_reihenfolge_szene_werk_marke(F, szene_wahl, werk_wahl, erwartet):
+    _, api = _wahl_api(szene_wahl, werk_wahl)
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "eigene-b", "eigene-c", "standard"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, erwartet)]
+    assert [x["stimme"] for x in api.rufe("szene_clip")] == [erwartet]      # gemeldet = gesprochen
+    assert not api.rufe("hinweis")
+
+
+def test_ohne_marke_standard(F):
+    _, api = _wahl_api(stimme=None)
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("standard"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "standard")] and api.rufe("szene_clip")[0]["stimme"] == "standard"
+
+
+def test_stimme_bestimmen_regel():
+    from spaces.marketing.workers.werkbank_arbeiter import stimme_bestimmen
+    bekannt = Stimmen(frozenset({"anna", "eigene-b", "standard"}), True)
+    assert stimme_bestimmen({"stimme": "anna"}, {}, bekannt) == ("anna", False)
+    assert stimme_bestimmen({"stimme": "anna", "stimme_wahl": "eigene-b"}, {"stimme_wahl": None}, bekannt) == (
+        "eigene-b", False)
+    assert stimme_bestimmen({"stimme": "anna"}, {"stimme_wahl": "eigene-x"}, bekannt) == ("eigene-x", True)
+    assert stimme_bestimmen({"stimme": "anna", "stimme_wahl": "eigene-x"}, {}, bekannt) == ("eigene-x", True)
+    assert stimme_bestimmen({"stimme": "anna"}, {"stimme_wahl": "Gross"}, bekannt)[1] is True        # nie sprechen
+    assert stimme_bestimmen({"stimme": "anna"}, {"stimme_wahl": ""}, bekannt) == ("anna", False)     # leer = keine
+    # Ausnahme (direkt): nichts gewaehlt, Markenstimme nicht eingetragen -> ehrlich "standard"
+    assert stimme_bestimmen({"stimme": "alt"}, {}, bekannt) == ("standard", False)
+    # Dienst-Weg: Markenstimme wie bisher (der Dienst lehnt eine fehlende Stimmprobe laut ab)
+    dienst = Stimmen(frozenset({"standard"}), False)
+    assert stimme_bestimmen({"stimme": "alt"}, {}, dienst) == ("alt", False)
+    # nicht feststellbar: Gewaehltes wartet, Markenstimme wie bisher
+    weiss_nicht = Stimmen(None, False)
+    assert stimme_bestimmen({"stimme": "anna"}, {"stimme_wahl": "eigene-b"}, weiss_nicht) == ("eigene-b", True)
+    assert stimme_bestimmen({"stimme": "anna"}, {}, weiss_nicht) == ("anna", False)
+    assert stimme_bestimmen({}, {}, weiss_nicht) == ("standard", False)
+
+
+@pytest.mark.parametrize("szene_wahl, werk_wahl", [("eigene-x", "eigene-b"), (None, "eigene-x")])
+def test_unbekannte_gewaehlte_stimme_wartet_ohne_sprechen_und_zaehlen(F, tmp_path, direkt, szene_wahl, werk_wahl):
+    from datetime import date
+    _, api = _wahl_api(szene_wahl, werk_wahl)
+    zaehler = _zaehler(tmp_path / "el")
+    st = _st("anna", "eigene-b", "standard")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=st, **F) == "stimme_fehlt"
+    assert not sprechen_fake.gerufen and not api.rufe("szene_nehmen") and not api.rufe("szene_clip")
+    assert not api.rufe("szene_fehler") and zaehler.stand()[0] == 0 and not (tmp_path / "el").exists()
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["aid"] == AID_A and h[0]["satz"] == SATZ_STIMME.format(name="eigene-x")
+    assert h[0]["key"] == f"stimme_{date.today():%Y_%m_%d}_eigene_x"
+    assert re.fullmatch(r"[a-z0-9_]{1,60}", h[0]["key"])
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=st, **F)       # derselbe Tag: einmal
+    assert len(api.rufe("hinweis")) == 1 and not sprechen_fake.gerufen
+
+
+def test_unbekannte_stimme_hinweis_je_tag(F):
+    from datetime import date
+    _, api = _wahl_api("eigene-x")
+    tage = iter([date(2026, 12, 15), date(2026, 12, 16)])
+    for _ in range(2):
+        tag = next(tage)
+        ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna"), heute=lambda t=tag: t, **F)
+    assert [h["key"] for h in api.rufe("hinweis")] == ["stimme_2026_12_15_eigene_x", "stimme_2026_12_16_eigene_x"]
+
+
+def test_wahl_nach_dem_nehmen_unbekannt_spricht_nicht(F, tmp_path, direkt):
+    """Zwischen arbeit() und szene_nehmen wurde die Stimme umgestellt: die genommene Zeile zaehlt. Nicht sprechen,
+    nicht buchen, Hinweis; die Leihe laeuft ab und die Szene wird neu vergeben."""
+    _, api = _wahl_api(None, nehmen_wahl="eigene-x")
+    zaehler = _zaehler(tmp_path / "el")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=_st("anna", "standard"),
+                         **F) == "stimme_fehlt"
+    assert api.rufe("szene_nehmen") and not sprechen_fake.gerufen and not api.rufe("szene_clip")
+    assert not api.rufe("szene_fehler") and zaehler.stand()[0] == 0
+    assert [h["satz"] for h in api.rufe("hinweis")] == [SATZ_STIMME.format(name="eigene-x")]
+
+
+def test_nach_dem_nehmen_gilt_die_frische_wahl(F):
+    _, api = _wahl_api("eigene-b", nehmen_wahl="eigene-c")
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "eigene-b", "eigene-c"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "eigene-c")] and api.rufe("szene_clip")[0]["stimme"] == "eigene-c"
+
+
+def test_markenstimme_nicht_eingetragen_spricht_ehrlich_standard(F):
+    """Begruendete Ausnahme (direkter Weg): nichts gewaehlt und die Markenstimme ist nicht eingetragen -> wie bisher
+    die Standardstimme, aber auch als "standard" gemeldet (frueher stand dort still der Markenname)."""
+    _, api = _wahl_api()
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("standard", "eigene-b"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "standard")] and api.rufe("szene_clip")[0]["stimme"] == "standard"
+    assert not api.rufe("hinweis")
+
+
+def test_ohne_feld_wie_heute(F):
+    """Alte API und alte Datenbank: kein stimme_wahl, keine Stimmenliste eingespritzt -> die Markenstimme spricht und
+    wird gemeldet, wie vor Brief 9; eine alte FakeApi ohne stimmen() stoert nicht."""
+    _, api = _wahl_api(api_klasse=FakeApi)
+    assert ein_durchlauf(api, fragen=Fragen(), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "anna")] and api.rufe("szene_clip")[0]["stimme"] == "anna"
+    assert not api.rufe("hinweis")
+
+
+def test_ohne_feststellbare_liste_wartet_eine_gewaehlte_stimme(F):
+    _, api = _wahl_api("eigene-b")
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=lambda: Stimmen(None, False), **F) == "stimme_fehlt"
+    assert not sprechen_fake.gerufen and api.rufe("stimmen") == [{"namen": []}]
+
+
+def test_arbeiter_meldet_nur_namen_hoechstens_zwanzig(F):
+    namen = [f"s{i:02d}" for i in range(25)]
+    api = StimmenApi([])
+    ein_durchlauf(api, fragen=Fragen(), stimmen=lambda: Stimmen(frozenset(namen), True), **F)
+    assert api.rufe("stimmen") == [{"namen": sorted(namen)[:20]}]
+
+
+def test_melden_scheitert_still(F):
+    class Kaputt(StimmenApi):
+        def stimmen(self, namen):
+            raise ApiFehler(404, "Not Found")
+    _, api = _wahl_api("eigene-b", api_klasse=Kaputt)
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "eigene-b"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "eigene-b")]
+
+
+def test_liste_wirft_szene_mit_wahl_wartet(F):
+    def kaputt():
+        raise OSError("weg")
+    _, api = _wahl_api("eigene-b")
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=kaputt, **F) == "stimme_fehlt"
+    assert not sprechen_fake.gerufen
+    _, api = _wahl_api()                                         # ohne Wahl: Markenstimme wie bisher
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=kaputt, **F) == "clip"

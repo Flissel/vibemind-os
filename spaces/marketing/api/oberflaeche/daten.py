@@ -603,6 +603,20 @@ def werk_szene_ton_neu(mandant: str, aid: str, nr: int) -> bool:
     return _ok(_rufen(werkbank.pult_ton_neu, aid=aid, nr=nr, payload={"mandant": mandant, "von": VON}))
 
 
+def werk_stimme(mandant: str, aid: str, name: str | None) -> bool:
+    """Stimmwahl fuer das ganze Video (Brief 9, Migration 116): name None = wie Firma. Nur die Wahl aendert sich,
+    gesprochen wird erst beim naechsten Sprechen."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_werk_stimme, aid=aid, payload={"mandant": mandant, "von": VON, "name": name}))
+
+
+def werk_szene_stimme(mandant: str, aid: str, nr: int, name: str | None) -> bool:
+    """Stimmwahl fuer eine Szene (116): name None = wie das Video. Der Stand der Szene bleibt; nie Ton neu."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_szene_stimme, aid=aid, nr=nr,
+                      payload={"mandant": mandant, "von": VON, "name": name}))
+
+
 def werk_neu_schreiben(mandant: str, aid: str, nr: int | None, wunsch: str) -> bool:
     from spaces.marketing.api import werkbank
     payload = {"mandant": mandant, "von": VON, "wunsch": wunsch}

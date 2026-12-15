@@ -120,6 +120,9 @@ router.add_api_route("/werkbank/{aid}/szene/{nr}/aussprache", werkbank.szene_aus
 router.add_api_route("/werkbank/{aid}/szene/{nr}/aussprache-weg", werkbank.szene_aussprache_weg,
                     methods=["POST"])
 router.add_api_route("/werkbank/{aid}/neu-bauen", werkbank.neu_bauen, methods=["POST"])
+# Stimmwahl (Brief 9, Migration 116): ganzes Video und je Szene; spricht nichts
+router.add_api_route("/werkbank/{aid}/stimme", werkbank.werk_stimme, methods=["POST"])
+router.add_api_route("/werkbank/{aid}/szene/{nr}/stimme", werkbank.szene_stimme, methods=["POST"])
 # Selbstlauf (10.12.): Wuensche speichern, Verbessern, Ganz neu ab Gliederung, Fertig an Sales
 router.add_api_route("/werkbank/{aid}/wuensche", werkbank_abgabe.wuensche, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/verbessern", werkbank_abgabe.verbessern, methods=["POST"])

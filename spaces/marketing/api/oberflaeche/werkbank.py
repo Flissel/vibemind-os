@@ -569,6 +569,51 @@ async def szene_aussprache_weg(request: Request) -> Response:
     return await _aussprache(request, entfernen=True)
 
 
+async def _stimme(request: Request, szene: bool) -> Response:
+    """Stimmwahl (Brief 9, Migration 116): fuer das ganze Video oder eine Szene einen gemeldeten Stimmnamen setzen,
+    leer = wie Firma (NULL). Schutz wie die anderen kleinen Formulare: CSRF (formular_mit_firma), Marke v gegen den
+    frischen Stand, nur wenn die Seite die Auswahl zeigt und nur Namen aus der Auswahl. Spricht nichts: die neue Stimme
+    gilt beim naechsten Sprechen."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    fehler, s, form, firma, aid = await _anfang(request)
+    if fehler is not None:
+        return fehler
+    nr = None
+    if szene:
+        try:
+            nr = _nr_aus(request.path_params.get("nr"), s)
+        except ValueError as f:
+            return huelle.abgelehnt(s, str(f))
+        if nr is None:
+            return huelle.abgelehnt(s, tx(s, "f_unbekannt"))
+    roh = form.get("name")
+    name = str(roh) if isinstance(roh, str) and roh else None
+    try:
+        d = await run_in_threadpool(daten.werk, firma, aid)
+    except daten.DatenFehler as f:
+        return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid, nr))
+    d = d if isinstance(d, dict) else {}
+    namen = werkbank_pruefen.stimmen_auswahl(d)
+    if namen is None or (name is not None and name not in namen):
+        return _schon(s, seite_url(aid, nr))
+    if szene:
+        if not werkbank_pruefen.marke_passt(form, d, nr):
+            return _schon(s, seite_url(aid, nr))
+        return await _senden(s, seite_url(aid, nr), "stimme", daten.werk_szene_stimme, firma, aid, nr, name)
+    werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
+    if str(form.get("v") or "") != werkbank_pruefen.stimme_marke(werk, werkbank_pruefen.werk_wahl(d)):
+        return _schon(s, seite_url(aid))
+    return await _senden(s, seite_url(aid), "stimme", daten.werk_stimme, firma, aid, name)
+
+
+async def werk_stimme(request: Request) -> Response:
+    return await _stimme(request, szene=False)
+
+
+async def szene_stimme(request: Request) -> Response:
+    return await _stimme(request, szene=True)
+
+
 async def neu_bauen(request: Request) -> Response:
     fehler, s, form, firma, aid = await _anfang(request)
     if fehler is not None:

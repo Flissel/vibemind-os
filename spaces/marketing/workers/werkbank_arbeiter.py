@@ -34,8 +34,8 @@ from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
 from spaces.marketing.workers.video_rendern import szene_rendern
-from spaces.marketing.workers.video_stimme import (Tageszaehler, ZaehlerFehler, direkt_elevenlabs, szene_sprechen,
-                                                   tagesgrenze)
+from spaces.marketing.workers.video_stimme import (STIMME_NAME, Stimmen, Tageszaehler, ZaehlerFehler,
+                                                   bekannte_stimmen, direkt_elevenlabs, szene_sprechen, tagesgrenze)
 from spaces.marketing.workers.video_stimme import stimme_bereit as dienst_stimme_bereit
 from spaces.marketing.workers.video_zusammen import fertigstellen as video_fertigstellen
 from spaces.marketing.workers.werkbank_api import WerkbankApi
@@ -59,6 +59,8 @@ SATZ_DECKEL = ("Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter g
                "„Ganz neu ab Gliederung“.")
 SATZ_TAGESGRENZE = "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die Szene wartet bis morgen."
 SATZ_ZAEHLER = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
+SATZ_STIMME = "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
+STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
 
 
 class BudgetErschoepft(Exception):
@@ -185,8 +187,14 @@ class _Lauf:
     """Alles, was ein Durchlauf braucht (die einspritzbaren Teile und das Gedaechtnis des Arbeiters)."""
 
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-                 stimme_bereit=None, tageszaehler=None):
+                 stimme_bereit=None, tageszaehler=None, stimmen=None):
         self.stimme_bereit = stimme_bereit
+        # Stimmwahl (Brief 9): im Betrieb (echtes szene_sprechen) die Namen dieses Sprech-Rechners; mit eingespritztem
+        # `sprechen` ohne eingespritzte Liste (Tests) nicht feststellbar und nichts gemeldet.
+        if stimmen is None and sprechen is szene_sprechen:
+            stimmen = bekannte_stimmen
+        self.stimmen_quelle = stimmen
+        self.stimmen = Stimmen(None, False)
         # Tagesgrenze fuers Sprechen ueber ElevenLabs (Brief 5): im Betrieb (echtes szene_sprechen) immer mit dem
         # Zaehler am PC; mit eingespritztem `sprechen` ohne eingespritzten Zaehler (Tests) wird nicht gezaehlt.
         if tageszaehler is None and sprechen is szene_sprechen:
@@ -304,7 +312,7 @@ def _gedaechtnis(api) -> dict:
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
              "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
-             "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False}
+             "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -867,6 +875,72 @@ def _tagesgrenze_frei(c: _Lauf, werk: dict, weg: str | None) -> bool | None:
     return False
 
 
+# --- Stimmwahl je Auftrag und je Szene (Brief 9, Migration 116) ----------------------------------------------------
+# Die Stimme einer Szene: Szene stimme_wahl, sonst Werk stimme_wahl, sonst die Markenstimme (werk["stimme"] aus der
+# API), sonst "standard". Ein GEWAEHLTER Name, den dieser Sprech-Rechner nicht kennt, spricht nie still mit einer
+# anderen Stimme: die Szene wartet vor dem Nehmen (nichts gesprochen, nichts gezaehlt) und das Werk bekommt einen
+# Hinweis, einmal je Werk und Tag. Ohne Feld stimme_wahl (alte API oder Datenbank ohne 116) bleibt alles wie bisher.
+
+def stimme_bestimmen(werk: dict, szene: dict, stimmen: Stimmen) -> tuple[str, bool]:
+    """(Name, wartet). wartet = True: gewaehlt, aber hier nicht eingetragen (oder nicht feststellbar oder kein
+    gueltiger Name). Ausnahme: nichts gewaehlt und die Markenstimme ist auf dem direkten Weg nicht eingetragen ->
+    "standard" (so sprach es schon bisher; jetzt wird es auch so gemeldet)."""
+    for wahl in (szene.get("stimme_wahl"), werk.get("stimme_wahl")):
+        if isinstance(wahl, str) and wahl:
+            bekannt = (STIMME_NAME.fullmatch(wahl) is not None and stimmen.namen is not None
+                       and wahl in stimmen.namen)
+            return wahl, not bekannt
+    marke = str(werk.get("stimme") or "standard")
+    if stimmen.standard_ersatz and stimmen.namen is not None and marke not in stimmen.namen:
+        return "standard", False
+    return marke, False
+
+
+def _stimmen_feststellen(c: _Lauf) -> None:
+    """Einmal je Durchlauf: die Namen dieses Sprech-Rechners lesen und der API melden (nur Namen, hoechstens
+    STIMMEN_MELDEN_MAX). Eine alte API ohne die Route oder ein Fehler kostet den Durchlauf nicht (eine Logzeile je
+    Wechsel); eine unlesbare Liste heisst: nicht feststellbar."""
+    if c.stimmen_quelle is None:
+        return
+    try:
+        c.stimmen = c.stimmen_quelle()
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Stimmenliste nicht lesbar: %s", type(e).__name__)
+        c.stimmen = Stimmen(None, False)
+    namen = sorted(c.stimmen.namen or ())[:STIMMEN_MELDEN_MAX]
+    try:
+        c.api.stimmen(namen)
+        fehler = None
+    except Exception as e:  # noqa: BLE001
+        fehler = type(e).__name__
+    if fehler != c.gedaechtnis["stimmen_fehler"]:
+        c.gedaechtnis["stimmen_fehler"] = fehler
+        if fehler:
+            LOG.warning("Stimmen melden scheiterte: %s", fehler)
+
+
+def _naechste_szene(c: _Lauf, werk: dict) -> dict | None:
+    """Die Szene, die szene_nehmen jetzt vergeben wuerde (kleinste nr, wie video_szene_nehmen), oder None."""
+    jetzt, offen = datetime.now(timezone.utc), c.gedaechtnis["fehler_offen"]
+    kandidaten = []
+    for s in werk.get("szenen") or []:
+        if not isinstance(s, dict) or str(s.get("id")) in offen or not isinstance(s.get("nr"), int):
+            continue
+        if (s.get("stand") == "text_ok" and s.get("fehler") is None) or (
+                s.get("stand") == "wird_erzeugt" and _leihe_abgelaufen(s.get("vergeben_bis"), jetzt)):
+            kandidaten.append(s)
+    return min(kandidaten, key=lambda s: s["nr"]) if kandidaten else None
+
+
+def _stimme_fehlt(c: _Lauf, aid: str, name: str) -> str:
+    """Hinweis zur nicht eingetragenen Stimme (einmal je Werk, Name und Tag); nur mit gueltigem Namen."""
+    if STIMME_NAME.fullmatch(name):
+        _tag_hinweis(c, aid, f"stimme_{c.heute():%Y_%m_%d}_{name.replace('-', '_')}", SATZ_STIMME.format(name=name))
+    else:
+        LOG.warning("Gewaehlte Stimme ist kein gueltiger Name - die Szene wartet")
+    return "stimme_fehlt"
+
+
 def _buchen(c: _Lauf, art: str, aid8: str, nr: int, weg: str, ergebnis: str) -> bool:
     try:
         c.tageszaehler.buchen(art, aid8, nr, weg, ergebnis)
@@ -1004,6 +1078,11 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     _fehler_nachmelden(c, werk)
     if not _stimme_bereit(c):       # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
         return None
+    naechste = _naechste_szene(c, werk)
+    if naechste is not None:        # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
+        name, wartet = stimme_bestimmen(werk, naechste, c.stimmen)
+        if wartet:
+            return _stimme_fehlt(c, aid, name)
     weg = _sprech_weg(c)
     frei = _tagesgrenze_frei(c, werk, weg)     # vor dem Nehmen: ueber der Grenze wird keine Leihe verbraucht
     if frei is not True:
@@ -1014,12 +1093,15 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     sid, nr = str(zeile["id"]), int(zeile["nr"])
     if sid in c.gedaechtnis["fehler_offen"]:        # der Server kennt ihren Fehler noch nicht: nicht noch einmal rendern
         return "fehler"
+    stimme, wartet = stimme_bestimmen(werk, zeile, c.stimmen)     # die frisch genommene Zeile zaehlt
+    if wartet:
+        # inzwischen umgestellt: nicht sprechen, nicht buchen; die Leihe laeuft ab und die Szene wird neu vergeben
+        return _stimme_fehlt(c, aid, stimme)
     variante = int(zeile.get("variante") or 0)
     aid8 = aid.replace("-", "")[:8]
     name = f"wb-{aid8}-s{nr:02d}-f{variante}.mp4"
     ordner = Path(c.ordner(aid8, nr))
     shutil.rmtree(ordner, ignore_errors=True)       # hoechstens der letzte Versuch je Szene bleibt liegen
-    stimme = str(werk.get("stimme") or "standard")
     if weg == "direkt" and not _buchen(c, "sprechen", aid8, nr, weg, "begonnen"):
         # fail-closed: ohne gebuchte Zeile kein Sprechen. Die Szene wartet; ihre Leihe laeuft ab und sie wird neu
         # vergeben (kein Fehler, den erst "Nochmal versuchen" loest).
@@ -1123,14 +1205,18 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
 
 def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen=szene_sprechen, rendern=szene_rendern,
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
-                  brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None) -> str:
+                  brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
+                  stimmen=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, hoechstens eine Szene erzeugen, fertigstellen. Rueckgabe: das letzte Ergebnis - leer, gliederung,
-    texte, clip, video, wartet, deckel, tagesgrenze, budget oder fehler (budget gewinnt, wenn die Tagesgrenze der
-    Modell-Aufrufe im Durchlauf getroffen wurde; tagesgrenze = die Szene wartet auf den naechsten Tag fuers
-    Sprechen). Am Deckel haelt nur das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen."""
+    texte, clip, video, wartet, deckel, tagesgrenze, stimme_fehlt, budget oder fehler (budget gewinnt, wenn die
+    Tagesgrenze der Modell-Aufrufe im Durchlauf getroffen wurde; tagesgrenze = die Szene wartet auf den naechsten Tag
+    fuers Sprechen; stimme_fehlt = die gewaehlte Stimme ist am Sprech-Rechner nicht eingetragen). Am Deckel haelt nur
+    das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen. `stimmen`: liefert die bekannten
+    Stimmnamen (Brief 9; im Betrieb bekannte_stimmen)."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-              stimme_bereit, tageszaehler)
+              stimme_bereit, tageszaehler, stimmen)
+    _stimmen_feststellen(c)
     _meldungen_nachholen(c)          # N1: vor dem Lesen, damit arbeit() den gemeldeten Grund schon zeigt
     werke = api.arbeit()
     # Selbstlauf (112): Vorschlaege, die ein Absturz offen liess, vor dem ersten Modellaufruf entscheiden

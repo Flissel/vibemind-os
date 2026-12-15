@@ -395,3 +395,45 @@ def test_firmenliste_mit_rueckstrich_geht_woertlich_an_elevenlabs(tmp_path, monk
     g = vs.szene_sprechen("Abc ist da.", "standard", tmp_path / "s", aussprache={"Abc": "x\\1 a\\b"})
     assert gesendet == ["x\\1 a\\b ist da."]
     assert [s.text for s in g.saetze] == ["Abc ist da."]
+
+
+# --- Bekannte Stimmen am Sprech-Rechner (Brief 9): nur Schluesselnamen, nie IDs ---------------------------------------
+# Die Werte unten sind erfundene Platzhalter in der Form einer ID; sie duerfen nirgends im Ergebnis auftauchen.
+
+PLATZHALTER_A, PLATZHALTER_B = "PlatzhalterIdEins1", "PlatzhalterIdZwei2"
+
+
+def test_bekannte_stimmen_direkt_nur_namen(monkeypatch):
+    import json
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    monkeypatch.setenv("TON_ELEVENLABS_STIMMEN", json.dumps({
+        "standard": PLATZHALTER_A, "eigene-b": PLATZHALTER_B, "Gross": PLATZHALTER_A, "kaputt": "kurz",
+        "leer": "", "zahl": 5, "x" * 33: PLATZHALTER_A}))
+    st = vs.bekannte_stimmen()
+    assert st.namen == frozenset({"standard", "eigene-b"}) and st.standard_ersatz is True
+    assert PLATZHALTER_A not in repr(st) and PLATZHALTER_B not in repr(st)
+
+
+@pytest.mark.parametrize("roh", ["", "kein json", "[1, 2]", '"text"'])
+def test_bekannte_stimmen_direkt_ohne_liste(monkeypatch, roh):
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    monkeypatch.setenv("TON_ELEVENLABS_STIMMEN", roh)
+    assert vs.bekannte_stimmen() == vs.Stimmen(frozenset(), True)
+
+
+def test_bekannte_stimmen_dienst_aus_dem_stimmenordner(monkeypatch, tmp_path):
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+    for name in ("eigene-a.wav", "eigene_b.wav", "Gross.wav", "notiz.txt", "a b.wav"):
+        (tmp_path / name).write_bytes(b"RIFF")
+    (tmp_path / "ordner.wav").mkdir()
+    monkeypatch.setenv("TON_STIMMEN_ORDNER", str(tmp_path))
+    st = vs.bekannte_stimmen()
+    assert st.namen == frozenset({"eigene-a", "eigene_b", "standard"}) and st.standard_ersatz is False
+
+
+def test_bekannte_stimmen_dienst_ohne_ordner_nicht_feststellbar(monkeypatch, tmp_path):
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+    monkeypatch.delenv("TON_STIMMEN_ORDNER", raising=False)
+    assert vs.bekannte_stimmen() == vs.Stimmen(None, False)
+    monkeypatch.setenv("TON_STIMMEN_ORDNER", str(tmp_path / "fehlt"))
+    assert vs.bekannte_stimmen() == vs.Stimmen(None, False)

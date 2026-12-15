@@ -108,6 +108,16 @@ Zustandswechsel ist eine SQL-Funktion `marketing.video_*`.
   Untertitel behalten den Originaltext. Achtung: Auch ohne Firmenliste laeuft die gemeinsame Liste jetzt durch diese
   Verbindung. Eintraege der gemeinsamen Datei mit Wort oder Lautung ueber 200 Zeichen, und alles jenseits von 400
   Eintraegen insgesamt, fallen dabei still weg.
+- Stimmwahl je Video und je Szene (seit 15.12.2026, Migration 116): Auf der Pruefseite waehlt der Betreiber im Kopf
+  eine Stimme fuers ganze Video und an jeder Szene eine eigene ("wie Firma" = keine Wahl). Es gilt: Szene, sonst
+  Video, sonst Markenstimme, sonst `standard`. Zur Auswahl stehen nur die SCHLUESSELNAMEN, die der Werkbank-Arbeiter
+  meldet (direkter Weg: die Schluessel aus `TON_ELEVENLABS_STIMMEN`; Weg ueber den Sprech-Dienst: die `<name>.wav` in
+  `TON_STIMMEN_ORDNER` plus `standard`), nie Stimmen-IDs; die API haelt hoechstens 20 Namen nur im Speicher (nach
+  einem Neustart bis zur naechsten Meldung leer, dann keine Auswahl). Mit hoechstens einem Namen gibt es keine
+  Auswahl. Eine Aenderung spricht nichts; die neue Stimme gilt beim naechsten Sprechen (z. B. mit "Nur Ton neu").
+  Ist eine gewaehlte Stimme am Sprech-Rechner nicht eingetragen, wartet die Szene vor dem Nehmen (nichts gesprochen,
+  nichts gezaehlt) mit einem Hinweis am Werk, einmal je Tag. Ausnahme auf dem direkten Weg: Ist nichts gewaehlt und
+  die Markenstimme nicht eingetragen, spricht wie bisher die Standardstimme, gemeldet jetzt ehrlich als `standard`.
 - Aussehen einer anderen Firma: `WERKBANK_ERKLAER_MARKEN = "Muster=Firmenordner|Anzeigename|Logo-Datei|Mandanten;..."` am Werkbank-Arbeiter.
   Das Muster (`*`, `?`, Gross-/Kleinschreibung egal) passt auf den Namen des Konzepts aus Rowboat
   (`eingabe.konzept.name`); Farbe, Schriften und Logo kommen dann aus `companys/<Firmenordner>/Marke.md`, der

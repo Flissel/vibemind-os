@@ -1621,3 +1621,186 @@ def test_daten_aussprache_bis_zur_datei(monkeypatch, tmp_path):
     with pytest.raises(daten.DatenFehler) as f:
         daten.werk_aussprache_entfernen("alpha", AID, "Abc")
     assert f.value.art == "abgelehnt"
+
+
+# --- Stimmwahl je Auftrag und je Szene (Brief 9, Migration 116) ------------------------------------------------------
+# Auswahl "Stimme" im Kopf der Seite (ganzes Video) und an jeder Szene; "wie Firma" = NULL. Die Namen kommen aus der
+# API (gemeldet vom Sprech-Rechner, nie IDs). Mit hoechstens einem Namen keine Auswahl. Eine Aenderung spricht nichts.
+
+STIMME_SATZ = "Die neue Stimme gilt beim nächsten Sprechen, z. B. mit \u201aNur Ton neu\u2018."
+STIMME_WERK = f"/oberflaeche/werkbank/{AID}/stimme"
+STIMME_SZENE = f"/oberflaeche/werkbank/{AID}/szene/3/stimme"
+
+
+def _stimm_seite(a, namen=("eigene-b", "standard"), werk=None, da=True, stand="werkbank"):
+    _vier(a)
+    a.stand = stand
+    a.stimmwahl = {"namen": list(namen), "werk": werk, "da": da}
+
+
+def test_stimme_keine_auswahl_mit_hoechstens_einem_namen(c, a):
+    for namen in ((), ("standard",)):
+        _stimm_seite(a, namen)
+        t = _seite(c)
+        assert "wb-stimme" not in t and 'name="name"' not in t and "wie Firma" not in t, namen
+        assert STIMME_SATZ not in t
+    _stimm_seite(a)
+    a.stimmwahl = None                                          # alte API ohne Feld
+    assert "wb-stimme" not in _seite(c)
+    _stimm_seite(a, da=False)                                   # API ohne Migration 116
+    assert "wb-stimme" not in _seite(c)
+
+
+def test_stimme_auswahl_ab_zwei_namen_kopf_und_szenen(c, a):
+    _stimm_seite(a, werk="eigene-b")
+    a.werk["szenen"][2]["stimme_wahl"] = "standard"
+    t = _seite(c)
+    kopf = t[t.index('<form id="wb-stimme"'):]
+    kopf = kopf[:kopf.index("</form>")]
+    assert f'action="/oberflaeche/werkbank/{AID}/stimme"' in kopf and f'value="{huelle.csrf_marke()}"' in kopf
+    assert "Stimme" in kopf and '<option value="">wie Firma</option>' in kopf
+    assert '<option value="eigene-b" selected>eigene-b</option>' in kopf and '<option value="standard">' in kopf
+    assert t.index('id="wb-stimme"') < t.index('id="wb-abgabe"')                   # nicht im grossen Formular
+    for nr in (1, 2, 3, 4):
+        li = _li(t, nr)
+        assert f'<select name="name" form="wb-stimme-{nr}"' in li and f'form="wb-stimme-{nr}"' in li, nr
+        assert f'<form id="wb-stimme-{nr}" method="post" action="/oberflaeche/werkbank/{AID}/szene/{nr}/stimme">' in t
+    drei = _li(t, 3)
+    assert '<option value="standard" selected>standard</option>' in drei
+    assert '<option value="" selected>' not in drei
+    eins = _li(t, 1)
+    assert '<option value="" selected>' in eins
+    abgabe = t[t.index('<form id="wb-abgabe"'):]
+    assert "<form" not in abgabe[1:abgabe.index("</form>")]                        # keine verschachtelten Formulare
+
+
+def test_stimme_satz_neben_nur_ton_neu(c, a):
+    _stimm_seite(a)
+    drei = _li(_seite(c), 3)
+    ton = f'<div class="ton-neu">{TON_KNOPF}<p class="meta">{TON_SATZ}</p></div>'
+    assert ton in drei
+    danach = drei[drei.index(ton) + len(ton):]
+    assert danach.startswith('<div class="stimme-szene">') and STIMME_SATZ in danach[:danach.index("</div>")]
+    assert werkbank_pruefen.TEXTE["de"]["stimme_satz"] == STIMME_SATZ
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert werkbank_pruefen.TEXTE["en"]["stimme_satz"] in en and "like the company" in en
+
+
+@pytest.mark.parametrize("stand", ["offen", "in_arbeit", "fertig", "abgebrochen", "fehler", "abgelaufen"])
+def test_stimme_fehlt_bei_anderem_auftragsstand(c, a, stand):
+    _stimm_seite(a, stand=stand)
+    assert "wb-stimme" not in _seite(c)
+
+
+def test_stimme_fehlt_nach_dem_senden(c, a):
+    _stimm_seite(a, stand="wartet_freigabe")
+    a.gesendet = True
+    assert "wb-stimme" not in _seite(c)
+
+
+def test_stimme_werk_setzen_und_wie_firma(c, a):
+    _stimm_seite(a, werk="eigene-b")
+    v = werkbank_pruefen.stimme_marke(a.werk, "eigene-b")
+    r = _post(c, STIMME_WERK, {"v": v, "name": "standard"})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=stimme"
+    r = _post(c, STIMME_WERK, {"v": v, "name": ""})
+    assert r.status_code == 303 and "m=stimme" in r.headers["location"]
+    assert a.von("werk_stimme") == [("alpha", AID, "standard"), ("alpha", AID, None)]
+    assert a.schreibend() == {"werk_stimme"}                                    # kein Ton neu, nichts gesprochen
+    assert "Stimme gespeichert." in _get(c, r.headers["location"]).text
+
+
+def test_stimme_szene_setzen_spricht_nichts(c, a):
+    _stimm_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, STIMME_SZENE, {"v": v3, "name": "eigene-b"})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=stimme&s=3#szene-3"
+    r = _post(c, STIMME_SZENE, {"v": v3, "name": ""})
+    assert a.von("werk_szene_stimme") == [("alpha", AID, 3, "eigene-b"), ("alpha", AID, 3, None)]
+    assert a.schreibend() == {"werk_szene_stimme"}
+    assert a.von("werk_szene_ton_neu") == [] and a.von("werk_szene_oeffnen") == []
+
+
+def test_stimme_abgelehnt_ohne_aufruf(c, a):
+    _stimm_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    vw = werkbank_pruefen.stimme_marke(a.werk, None)
+    for pfad, v in ((STIMME_SZENE, v3), (STIMME_WERK, vw)):
+        for name in ("unbekannt", "Gross", "a b", "x" * 40):              # nicht gemeldet oder kein Name
+            r = _post(c, pfad, {"v": v, "name": name})
+            assert r.status_code == 303 and "m=entschieden" in r.headers["location"], (pfad, name)
+        assert _post(c, pfad, {"v": "0" * 16, "name": "standard"}).status_code == 303       # veraltete Seite
+        assert _post(c, pfad, {"v": v, "name": "standard"}, csrf=False).status_code == 403
+    _stimm_seite(a, namen=("standard",))                                       # eine Stimme: keine Auswahl
+    assert _post(c, STIMME_SZENE, {"v": v3, "name": "standard"}).status_code == 303
+    _stimm_seite(a, stand="fertig")
+    assert _post(c, STIMME_WERK, {"v": vw, "name": "standard"}).status_code == 303
+    assert not a.schreibend()
+
+
+def test_stimmen_gemischt_hinweis(c, a):
+    _vier(a)
+    a.werk["szenen"][0].update({"stand": "fertig", "stimme": "eigene-b"})
+    a.werk["szenen"][2]["stimme"] = "standard"
+    t = _seite(c)
+    assert "In diesem Video sprechen 2 Stimmen." in t
+    assert "2 voices speak in this video." in c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    a.werk["szenen"][0]["stimme"] = "standard"
+    assert "Stimmen." not in _seite(c)
+    a.werk["szenen"][0].update({"stand": "clip_wartet", "stimme": "eigene-b"})    # nur fertige Szenen zaehlen
+    assert "sprechen 2 Stimmen" not in _seite(c)
+
+
+def test_stimme_fehlt_hinweis_nur_fuer_heute(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    satz = "Die Stimme \u201aeigene-x\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
+    a.zaehler = {"hinweise": [{"key": "stimme_2026_12_15_eigene_x", "satz": satz}]}
+    t = _seite(c)
+    assert satz in t
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert "The voice \u201ceigene-x\u201d is not set up on the speech computer. The scene waits." in en
+    for zaehler in ({"hinweise": [{"key": "stimme_2026_12_14_eigene_x", "satz": satz}]},
+                    {"hinweise": [{"key": "stimme_2026_12_15_eigene_y", "satz": satz}]},       # Name passt nicht
+                    {"hinweise": [{"key": "stimme_2026_12_15_eigene_x", "satz": "<b>x</b>"}]},
+                    {"hinweise": [{"key": "stimme_2026_12_15_eigene_x"}]},
+                    {"hinweise": [{"key": "stimme_2026_12_15_x", "satz": satz.replace("eigene-x", "<b>")}]},
+                    {"hinweise": "kaputt"}, {}):
+        a.zaehler = zaehler
+        assert "am Sprech-Rechner nicht eingetragen" not in _seite(c), zaehler
+    a.zaehler = {"hinweise": [{"key": "stimme_2026_12_15_eigene_x", "satz": satz},
+                              {"key": "stimme_2026_12_15_eigene_x", "satz": satz}]}
+    assert _seite(c).count("am Sprech-Rechner nicht eingetragen") == 1
+
+
+def test_stimme_skript_schickt_einmal():
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    teil = skript[skript.index("function einmalSenden"):]
+    assert "form[id^='wb-stimme']" in teil[:teil.index("forEach")]
+
+
+def test_daten_stimme_bis_zur_funktion(monkeypatch):
+    """Werk und Szene: eigene Pult-Routen, eigene SQL-Funktionen (116); Mandant, nicht nach dem Senden, nur gemeldete
+    Namen; false -> abgelehnt. Nie video_szene_ton_neu."""
+    monkeypatch.setenv(daten.PULT_ENV, "pult")
+    monkeypatch.setattr(werkbank_api, "_stimmen", {"namen": ("eigene-b", "standard")})
+    sid = "cccccccc-3333-4333-8333-333333333333"
+    sql, gepruefte = [], []
+    monkeypatch.setattr(werkbank_api, "_pult_werk", lambda a_, m: gepruefte.append(("mandant", a_, m)) or {"mandant": m})
+    monkeypatch.setattr(werkbank_api, "_szene_id", lambda a_, nr: sid)
+    monkeypatch.setattr(werkbank_api, "_gesendet", lambda a_: gepruefte.append(("gesendet", a_)) or False)
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: sql.append(f()) or {"ok": True})
+    assert daten.werk_stimme("alpha", AID, "eigene-b") is True
+    assert daten.werk_stimme("alpha", AID, None) is True
+    assert daten.werk_szene_stimme("alpha", AID, 3, "standard") is True
+    assert sql == [f"SELECT marketing.video_werk_stimme_setzen('{AID}'::uuid, 'eigene-b') AS ok",
+                   f"SELECT marketing.video_werk_stimme_setzen('{AID}'::uuid, NULL) AS ok",
+                   f"SELECT marketing.video_szene_stimme_setzen('{sid}'::uuid, 'standard') AS ok"]
+    assert gepruefte[:2] == [("mandant", AID, "alpha"), ("gesendet", AID)]
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_stimme("alpha", AID, "unbekannt")
+    assert f.value.art == "abgelehnt" and len(sql) == 3
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: {"ok": False})
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_szene_stimme("alpha", AID, 3, "standard")
+    assert f.value.art == "abgelehnt"
