@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import oberflaeche
-from spaces.marketing.api.oberflaeche import huelle
+from spaces.marketing.api.oberflaeche import daten, huelle
 from spaces.marketing.tests.test_oberflaeche import H, KEY, a  # noqa: F401 - Fixtures
 from spaces.zugang import einlass
 
@@ -227,38 +227,55 @@ def test_eingestellte_leer_gilt_vibemind(c, a, kontexte, monkeypatch):
     assert c.get(SEITE, headers=schluessel("markeb")).status_code == 403
 
 
-def test_feste_marke_ohne_aktive_zeile_zeigt_keine_firma(c, a, kontexte):
+def test_feste_marke_ohne_aktive_zeile_abgeschaltet(c, a, kontexte):
+    """Aufgabe 3: eine ruhende Zeile ohne Einrichtung ist abgeschaltet (409, kein Formular), nie keine_firma."""
     stufe("melden", {"vibemind", "markeb"})
     a.firmen = [FIRMEN[0], {**FIRMEN[1], "aktiv": False}]
     r = c.get(PROBE, headers=anmeldung("markeb"))
-    assert r.status_code == 200
-    assert huelle.t("de", "keine_firma") in r.text
+    assert r.status_code == 409
+    assert huelle.ABGESCHALTET in r.text and "<form" not in r.text
     assert kontexte == [] and UMSCHALTER not in r.text
     r = c.post(f"{huelle.PFAD}/plan/anlegen", headers=anmeldung("markeb"),
                data={"csrf": huelle.csrf_marke(), "datum": "2026-12-20", "art": "newsletter", "titel": "x"},
                follow_redirects=False)
-    assert r.status_code == 422 and huelle.t("de", "keine_firma") in r.text
+    assert r.status_code == 409 and huelle.ABGESCHALTET in r.text
 
 
-def test_firma_der_anfrage_und_zugang_am_request(c, a):
-    """Die Schnittstelle fuer die naechsten Aufgaben: FirmaWahl und request.state.zugang = (status, organisation)."""
+def test_chat_leiste_folgt_kopf(c, a, monkeypatch):
     stufe("melden", {"vibemind", "markeb"})
-    gesehen: list = []
+    gelesen_von: list = []
+    monkeypatch.setattr(daten, "chat_verlauf", lambda m, n: gelesen_von.append(m) or [])
+    c.cookies.set(huelle.COOKIE_FIRMA, "vibemind")
+    r = c.get(f"{huelle.PFAD}/chat.json", headers=anmeldung("markeb"))
+    assert r.status_code == 200, r.text
+    assert gelesen_von == ["markeb"]
+    # ohne Kopf wie bisher das Cookie
+    r = c.get(f"{huelle.PFAD}/chat.json", headers=schluessel())
+    assert r.status_code == 200 and gelesen_von == ["markeb", "vibemind"]
 
-    async def zeigen(request: Request):
-        wahl = await huelle.firma_der_anfrage(request)
-        gesehen.append((request.state.zugang, wahl))
-        return huelle.fehlerseite("de", 200, "ok", "ok")
 
-    probe = APIRouter(prefix=huelle.PFAD, dependencies=[Depends(huelle.zugang_vorab)])
-    probe.add_api_route("/wahl", zeigen, methods=["GET"])
-    app = FastAPI()
-    app.include_router(probe)
-    d = TestClient(app)
-    d.get(f"{huelle.PFAD}/wahl", headers=anmeldung("markeb"))
-    d.get(f"{huelle.PFAD}/wahl", headers=schluessel())
-    (zugang_fest, fest), (zugang_frei, frei) = gesehen
-    assert zugang_fest == (None, "markeb")
-    assert fest == huelle.FirmaWahl("markeb", True, FIRMEN[1])
-    assert zugang_frei == (None, None)
-    assert frei == huelle.FirmaWahl("vibemind", False, FIRMEN[0])
+def test_start_warnt_bei_unterstrich(monkeypatch, caplog):
+    warnungen = oberflaeche.mandanten_warnungen([{"id": "marke_b"}, {"id": "vibemind"}, {"id": "markeb"}])
+    assert len(warnungen) == 1 and "marke_b" in warnungen[0]
+    assert warnungen[0] == "Marke marke_b kann keine Organisation werden"
+    assert oberflaeche.mandanten_warnungen([{"id": "vibemind"}, {"name": "ohne"}, "kaputt"]) == []
+    # die Pruefung beim Start liest die Liste ueber daten.firmen (hier eine Attrappe) und schreibt je Zeile eine Warnung
+    monkeypatch.setattr(daten, "firmen", lambda: [{"id": "marke_b"}, {"id": "markeb"}])
+    with caplog.at_level("WARNING", logger=oberflaeche.__name__):
+        oberflaeche.marken_kurznamen_pruefen()
+    assert [r.getMessage() for r in caplog.records if "Organisation" in r.getMessage()] == [
+        "Marke marke_b kann keine Organisation werden"]
+
+    def kaputt():
+        raise daten.DatenFehler("nicht_erreichbar")
+
+    monkeypatch.setattr(daten, "firmen", kaputt)
+    oberflaeche.marken_kurznamen_pruefen()                # nie ein Abbruch
+
+
+def test_start_hook_haengt_an_marketing_api():
+    """Der Hook haengt am Router der Oberflaeche; marketing-api (server.app) bindet ihn beim Einbinden ein. Gerufen
+    wird er hier nicht: der Test fragt nie die Datenbank."""
+    from spaces.marketing.api import server
+    assert oberflaeche._beim_start in oberflaeche.router.on_startup
+    assert oberflaeche._beim_start in server.app.router.on_startup

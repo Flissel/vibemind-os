@@ -311,13 +311,15 @@ def einrichtungen() -> list[dict]:
             if isinstance(f.get("id"), str)]
 
 
-def marke_neu(name: str, webseite: str, von: str) -> str:
+def marke_neu(name: str, webseite: str, von: str, kennung: str | None = None) -> str:
     """Neue Marke einrichten wie /marke_neu im Sales-Chat (M3): legt die Einrichtung an oder setzt sie fort und
     startet die erste Runde des Assistenten. Gibt die id der Einrichtung zurueck. Aktiv wird sie erst mit
-    einrichtung_abschliessen."""
+    einrichtung_abschliessen. kennung (Welle 1b, 114): die Kennung der Marke, als kontext["kennung"]; nur die Marke
+    aus dem Einlass (marke.einrichten), nie ein Feld. Ohne sie vergibt die Datenbank die Kennung aus dem Namen."""
     from spaces.marketing.api import marke as _marke
     nachricht = "/marke_neu " + name + (" " + webseite if webseite else "")
-    antwort = _rufen(_marke.marke_chat, payload={"nachricht": nachricht, "kontext": {}, "von": von})
+    kontext = {"kennung": kennung} if kennung is not None else {}
+    antwort = _rufen(_marke.marke_chat, payload={"nachricht": nachricht, "kontext": kontext, "von": von})
     ein = antwort.get("einrichtung") if isinstance(antwort, dict) else None
     if not (isinstance(ein, dict) and isinstance(ein.get("id"), str) and ein["id"]):
         raise DatenFehler("nicht_erreichbar")
@@ -801,12 +803,16 @@ def merkzettel_aendern(mandant: str, aktion: str, mid: str | None, text: str | N
 
 # --- Neue Marke mit Unterlagen (Markenseite Stufe 3, 09.12.2026) ---
 
-def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[str, bytes]], von: str) -> dict:
+def marke_neu_mit_unterlagen(name: str, webseite: str, unterlagen: list[tuple[str, bytes]], von: str,
+                             kennung: str | None = None) -> dict:
     """Neue Marke einrichten und dabei Unterlagen ablegen (marke.marke_neu_mit_unterlagen, keine HTTP-Route). Gibt
     die Antwort unveraendert zurueck: {"auftrag", "einrichtung", "unterlagen": {"abgelegt", "gegeben", "abgelehnt",
-    "uebergabe"}}. Ablehnung vor dem Anlegen (Name, Webseite, zu lang) als DatenFehler abgelehnt mit dem Satz."""
+    "uebergabe"}}. Ablehnung vor dem Anlegen (Name, Webseite, zu lang) als DatenFehler abgelehnt mit dem Satz.
+    kennung wie bei marke_neu (Welle 1b): nur die Marke aus dem Einlass."""
     from spaces.marketing.api import marke as _marke
-    antwort = _rufen(_marke.marke_neu_mit_unterlagen, name=name, webseite=webseite, unterlagen=unterlagen, von=von)
+    mit = {"kennung": kennung} if kennung is not None else {}       # ohne Kennung der Aufruf von heute
+    antwort = _rufen(_marke.marke_neu_mit_unterlagen, name=name, webseite=webseite, unterlagen=unterlagen, von=von,
+                     **mit)
     ein = antwort.get("einrichtung") if isinstance(antwort, dict) else None
     if not (isinstance(ein, dict) and isinstance(ein.get("id"), str) and ein["id"]):
         raise DatenFehler("nicht_erreichbar")

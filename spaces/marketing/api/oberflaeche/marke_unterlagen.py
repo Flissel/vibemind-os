@@ -857,13 +857,12 @@ def dateien(stuecke: list[Teil]) -> list[Teil]:
             and not (t.dateiname == "" and t.inhalt == b"")]
 
 
-async def _firma(request: Request, s: str) -> tuple[Response | None, str | None]:
-    """Gewaehlte Firma wie huelle.formular_mit_firma."""
-    try:
-        firmen = await run_in_threadpool(daten.firmen)
-    except daten.DatenFehler as f:
-        return huelle.daten_fehlerseite(s, f), None
-    firma = huelle.firma_waehlen(request.cookies.get(huelle.COOKIE_FIRMA), firmen)
+async def _firma(request: Request, s: str, felder: dict) -> tuple[Response | None, str | None]:
+    """Firma der Anfrage wie huelle.formular_mit_firma (huelle.firma_fuer_formular): fest aus dem Einlass, die Felder
+    einrichtung und firma nur mit dieser Marke (sonst 404); sonst wie bisher das Cookie gegen die aktiven Firmen."""
+    fehler, firma = await huelle.firma_fuer_formular(request, s, felder)
+    if fehler is not None:
+        return fehler, None
     if firma is None:
         return huelle.fehlerseite(s, 422, huelle.t(s, "f_eingabe_titel"), huelle.t(s, "keine_firma")), None
     return None, firma
@@ -948,7 +947,7 @@ async def hochladen(request: Request) -> Response:
         return _vorab_abgelehnt(s, zu_gross, status=413)
     if fehler == KAPUTT:
         return _vorab_abgelehnt(s, tx(s, "f_kaputt"))
-    fehler, firma = await _firma(request, s)
+    fehler, firma = await _firma(request, s, felder)
     if fehler is not None:
         return fehler
     fehler, mandant, ein = await _bezug(s, felder, firma)

@@ -135,6 +135,10 @@ TEXTE = {
         "n_kaputt": "Das Formular kam nicht vollständig an. Angelegt wurde nichts. Bitte versuche es noch einmal.",
         "n_zu_viele": "Höchstens {anzahl} Dateien auf einmal. Angelegt wurde nichts.",
         "n_text_lang": "Der Text ist zu lang. Erlaubt sind höchstens {max} Zeichen. Angelegt wurde nichts.",
+        # Welle 1b: Einrichtung der Marke aus dem Einlass (ohne Zeile in Marketing)
+        "einrichten_titel": "Marke einrichten",
+        "einrichten_hinweis": "Der Einrichtungs-Assistent führt danach Schritt für Schritt durch Name, Rechtsangaben, "
+                              "Farben, Logo und Stimme. Aktiv wird die Marke erst, wenn du sie anlegst.",
     },
     "en": {
         "titel": "Brand",
@@ -208,6 +212,9 @@ TEXTE = {
         "n_kaputt": "The form did not arrive completely. Nothing was created. Please try again.",
         "n_zu_viele": "At most {anzahl} files at once. Nothing was created.",
         "n_text_lang": "The text is too long. At most {max} characters are allowed. Nothing was created.",
+        "einrichten_titel": "Set up brand",
+        "einrichten_hinweis": "The setup assistant then walks you through name, legal details, colours, logo and "
+                              "voice step by step. The brand only becomes active when you create it.",
     },
 }
 
@@ -351,16 +358,18 @@ async def einrichtung_finden(wert: object) -> dict | None:
     return next((x for x in await run_in_threadpool(daten.einrichtungen) if x["id"] == wert), None)
 
 
-def neue_marke_html(k: Kontext) -> str:
+def neue_marke_html(k: Kontext, ziel: str = f"{SEITE}/neu", titel: str = "neue_marke",
+                    hinweis: str = "neue_marke_hinweis") -> str:
     """Formular "Neue Marke"; seit 09.12. offen oben im Reiter "Alle Marken" statt aufklappbar. Seit Stufe 3
     mehrteilig: freiwillig Dateien (mehrere) und ein eingefuegter Text mit Titel, die neu() gleich bei der
-    Einrichtung ablegt; die Grenzen im Hinweis kommen aus den Konstanten."""
+    Einrichtung ablegt; die Grenzen im Hinweis kommen aus den Konstanten. Welle 1b: dasselbe Formular richtet die
+    Marke aus dem Einlass ein (ziel /marke/einrichten); ein Feld fuer die Kennung gibt es nie."""
     from spaces.marketing.api import unterlagen_ablage
     from spaces.marketing.api.oberflaeche import marke_unterlagen     # im Rumpf: marke_unterlagen importiert marke
     grenzen = marke_unterlagen.neue_marke_grenzen(k.sprache)
-    return (f'<section class="karte neue-marke" id="neue-marke"><h2>{e(k.t(TEXTE, "neue_marke"))}</h2>'
-            f'<form method="post" action="{SEITE}/neu" enctype="multipart/form-data" class="anlegen">{_csrf()}'
-            f'<p class="meta">{e(k.t(TEXTE, "neue_marke_hinweis"))}</p>'
+    return (f'<section class="karte neue-marke" id="neue-marke"><h2>{e(k.t(TEXTE, titel))}</h2>'
+            f'<form method="post" action="{e(ziel)}" enctype="multipart/form-data" class="anlegen">{_csrf()}'
+            f'<p class="meta">{e(k.t(TEXTE, hinweis))}</p>'
             f'<label><span>{e(k.t(TEXTE, "n_name"))}</span> '
             f'<input type="text" name="name" maxlength="{NAME_MAX}" required></label>'
             f'<label><span>{e(k.t(TEXTE, "n_webseite"))}</span> '
@@ -484,11 +493,23 @@ async def reiter_html(k: Kontext, aktiv: str) -> tuple[str, list[dict] | None]:
     return f'<div class="marke-reiter">{nav}</div>', marken
 
 
+def einrichten_html(k: Kontext) -> tuple[str, str]:
+    """Welle 1b: die Marke aus dem Einlass hat keine Zeile in Marketing (oder eine abgebrochene Einrichtung). Der
+    Satz EINRICHTUNG_FEHLT und das Formular wie "Neue Marke" (Name, Webseite, Unterlagen) auf /marke/einrichten; die
+    Kennung ist die Marke der Anfrage und steht in keinem Feld."""
+    k.hinweis = k.t(TEXTE, "einrichten_hinweis")
+    rumpf = (f'<p class="leer">{e(huelle.t(k.sprache, "einrichtung_fehlt"))}</p>'
+             + neue_marke_html(k, f"{SEITE}/einrichten", "einrichten_titel", "einrichten_hinweis"))
+    return k.t(TEXTE, "einrichten_titel"), rumpf
+
+
 async def bauen(k: Kontext) -> tuple[str, str]:
     from spaces.marketing.api.oberflaeche import marke_unterlagen, marken_liste
+    if k.fest and k.zustand == huelle.FEHLT:
+        return einrichten_html(k)             # huelle.seiten_route laesst nur /marke?einrichtung=<Marke> bis hier
     if k.request.query_params.get("ansicht") == marken_liste.ANSICHT:
         # Reiter "Alle Marken" (09.12.): keine eigene Chat-Leiste, kein Profil gelesen
-        k.hinweis = k.t(marken_liste.TEXTE, "hinweis")
+        k.hinweis = k.t(marken_liste.TEXTE, "hinweis_fest" if k.fest else "hinweis")
         liste = await marken_liste.liste_html(k)
         reiter, _ = await reiter_html(k, marken_liste.ANSICHT)
         return k.t(marken_liste.TEXTE, "titel"), reiter + liste
@@ -515,8 +536,9 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         reiter, marken = await reiter_html(k, "diese")
         laufend = sum(1 for m in marken or [] if m.get("einrichtung") == "laeuft")  # Lesefehler: kein Hinweis
         # Seit 08.12. kein "Profil bearbeiten" mehr: der Weg ist der Chat rechts, still daneben "Von Hand ändern"
-        # je Gruppe. Im Kopf bleibt nur "Neue Marke"; seit 09.12. fuehrt es in den Reiter "Alle Marken".
-        k.aktionen = [(k.t(TEXTE, "neue_marke"), marken_liste.adresse(), False)]
+        # je Gruppe. Im Kopf bleibt nur "Neue Marke"; seit 09.12. fuehrt es in den Reiter "Alle Marken". Bei fester
+        # Marke (Welle 1b) gibt es keine neue Marke hier: sie entsteht in der App.
+        k.aktionen = [] if k.fest else [(k.t(TEXTE, "neue_marke"), marken_liste.adresse(), False)]
         haupt = (_meldung(k) + in_einrichtung_html(k, laufend)
                  + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d, von_hand=True))
         haupt += await marke_unterlagen.abschnitt_html(k)        # Unterlagen (Stufe 2, 09.12.), nach den Gruppen
@@ -616,8 +638,11 @@ async def vorschlag(request: Request) -> Response:
 async def neu(request: Request) -> Response:
     """+ Neue Marke: derselbe Weg wie /marke_neu in Sales. Legt nur die Einrichtung an (inaktiv) und startet
     die erste Runde des Assistenten; weiter geht es auf der Einrichtungs-Seite. Das Formular ist seit Stufe 3
-    mehrteilig (_neu_mit_unterlagen); das urlencodierte (ohne Datei) bleibt gueltig."""
-    if (request.headers.get("content-type") or "").partition(";")[0].strip().lower() == "multipart/form-data":
+    mehrteilig (_neu_mit_unterlagen); das urlencodierte (ohne Datei) bleibt gueltig. Bei fester Marke (Welle 1b)
+    gibt es den Weg nicht (404): eine neue Marke entsteht in der App, die eigene richtet /marke/einrichten ein."""
+    if huelle.fest(request):
+        return huelle.nicht_vorhanden(huelle.sprache_von(request))
+    if _mehrteilig(request):
         return await _neu_mit_unterlagen(request)
     fehler, s, form, _firma = await huelle.formular_mit_firma(request)
     if fehler is not None:
@@ -626,6 +651,42 @@ async def neu(request: Request) -> Response:
     if fehler is not None:
         return fehler
     return await _neu_ohne_unterlagen(s, name, webseite)
+
+
+def _mehrteilig(request: Request) -> bool:
+    return (request.headers.get("content-type") or "").partition(";")[0].strip().lower() == "multipart/form-data"
+
+
+async def einrichten(request: Request) -> Response:
+    """POST /oberflaeche/marke/einrichten (Welle 1b): die Marke aus dem Einlass einrichten, die noch keine Zeile in
+    Marketing hat (oder deren Einrichtung abgebrochen ist). Nur bei fester Marke, sonst 404. Die Kennung ist allein
+    FirmaWahl.firma aus dem Einlass, nie ein Feld, eine Adresse oder ein Cookie; das Formular traegt keine. Formular
+    und Ablauf wie "Neue Marke" (urlencodiert oder mehrteilig mit Unterlagen); danach dieselbe Einrichtungsseite.
+    Laeuft die Einrichtung schon: dorthin (303); aktiv: auf die Markenseite; abgeschaltet: 409. Saetze der Datenbank
+    (schon eingerichtet, abgeschaltet) erscheinen wie jede Absage der API."""
+    s = huelle.sprache_von(request)
+    if not huelle.fest(request):
+        return huelle.zugang_fehler(request) or huelle.nicht_vorhanden(s)
+    wahl = await huelle.firma_der_anfrage(request)
+    if isinstance(wahl, Response):
+        return wahl
+    z = huelle.zustand(wahl)
+    if z == huelle.AUS:
+        return huelle.abgeschaltet(s)
+    if z == huelle.LAEUFT:
+        return RedirectResponse(_adresse(wahl.firma), status_code=303)
+    if z == huelle.AKTIV:
+        return RedirectResponse(SEITE, status_code=303)
+    kennung = str(wahl.firma)
+    if _mehrteilig(request):
+        return await _neu_mit_unterlagen(request, kennung)
+    fehler, s, form = await huelle._formular(request)
+    if fehler is not None:
+        return fehler
+    name, webseite, fehler = _name_und_webseite(s, form)
+    if fehler is not None:
+        return fehler
+    return await _neu_ohne_unterlagen(s, name, webseite, kennung)
 
 
 def _name_und_webseite(s: str, form: dict) -> tuple[str, str, Response | None]:
@@ -640,10 +701,16 @@ def _name_und_webseite(s: str, form: dict) -> tuple[str, str, Response | None]:
     return name, webseite, None
 
 
-async def _neu_ohne_unterlagen(s: str, name: str, webseite: str) -> Response:
-    """Der Weg von heute (daten.marke_neu): weiter auf die Einrichtungsseite, ohne Kennwort."""
+def _mit_kennung(kennung: str | None) -> dict:
+    """kennung= nur fuer die Einrichtung der Marke aus dem Einlass; ohne sie der Aufruf von heute."""
+    return {"kennung": kennung} if kennung is not None else {}
+
+
+async def _neu_ohne_unterlagen(s: str, name: str, webseite: str, kennung: str | None = None) -> Response:
+    """Der Weg von heute (daten.marke_neu): weiter auf die Einrichtungsseite, ohne Kennwort. kennung: nur aus
+    einrichten (die Marke aus dem Einlass)."""
     try:
-        ein = await run_in_threadpool(daten.marke_neu, name, webseite, VON)
+        ein = await run_in_threadpool(daten.marke_neu, name, webseite, VON, **_mit_kennung(kennung))
     except daten.DatenFehler as f:
         return huelle.daten_fehlerseite(s, f)
     return RedirectResponse(_adresse(ein), status_code=303)
@@ -665,13 +732,14 @@ def _neu_abgelehnt(s: str, text: str, status: int = 422) -> Response:
     return huelle.fehlerseite(s, status, huelle.t(s, "f_eingabe_titel"), text, ziel=ziel)
 
 
-async def _neu_mit_unterlagen(request: Request) -> Response:
+async def _neu_mit_unterlagen(request: Request, kennung: str | None = None) -> Response:
     """Neue Marke aus dem mehrteiligen Formular. Gelesen wie beim Hochladen (marke_unterlagen.mehrteilig_lesen:
     cross-site und Groesse vor dem Lesen, harte Grenze, Zerlegen im Threadpool, CSRF aus den Feldern), dann
     Firma, Name und Webseite wie bisher. Hoechstens DATEIEN_MAX Dateien und ein Text (als .txt mit denselben Regeln
     wie "Text einfuegen"), in dieser Reihenfolge. Ohne Datei und Text der Weg von heute; sonst EIN Aufruf
     daten.marke_neu_mit_unterlagen. Eine Ablehnung vorher (zu viele, zu lang, Satz der API vor dem Anlegen): nichts
-    angelegt. Danach entscheidet marke_unterlagen.nach_neuer_marke (Kennwort oder Seite mit Gruenden)."""
+    angelegt. Danach entscheidet marke_unterlagen.nach_neuer_marke (Kennwort oder Seite mit Gruenden).
+    kennung (Welle 1b, nur aus einrichten): die Marke aus dem Einlass; dann gibt es keine gewaehlte Firma zu lesen."""
     from spaces.marketing.api import unterlagen_ablage
     from spaces.marketing.api.oberflaeche import marke_unterlagen as mu
     fehler, s, stuecke, felder = await mu.mehrteilig_lesen(request, neu_koerper_max())
@@ -681,9 +749,10 @@ async def _neu_mit_unterlagen(request: Request) -> Response:
         return _neu_abgelehnt(s, tx(s, "n_zu_gross", **mu.neue_marke_grenzen(s)), status=413)
     if fehler == mu.KAPUTT:
         return _neu_abgelehnt(s, tx(s, "n_kaputt"))
-    fehler, _firma = await mu.firma_lesen(request, s)
-    if fehler is not None:
-        return fehler
+    if kennung is None:
+        fehler, _firma = await mu.firma_lesen(request, s, felder)
+        if fehler is not None:
+            return fehler
     name, webseite, fehler = _name_und_webseite(s, felder)
     if fehler is not None:
         return fehler
@@ -697,9 +766,10 @@ async def _neu_mit_unterlagen(request: Request) -> Response:
             return _neu_abgelehnt(s, tx(s, "n_text_lang", max=mu.neue_marke_grenzen(s)["zeichen"]))
         unterlagen.append((mu.text_titel(s, felder.get("titel")), text.encode("utf-8")))
     if not unterlagen:
-        return await _neu_ohne_unterlagen(s, name, webseite)
+        return await _neu_ohne_unterlagen(s, name, webseite, kennung)
     try:
-        antwort = await run_in_threadpool(daten.marke_neu_mit_unterlagen, name, webseite, unterlagen, VON)
+        antwort = await run_in_threadpool(daten.marke_neu_mit_unterlagen, name, webseite, unterlagen, VON,
+                                          **_mit_kennung(kennung))
     except daten.DatenFehler as f:
         if f.art == "abgelehnt":       # vor dem Anlegen (Name, Webseite, zu lang): nichts angelegt
             return _neu_abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=mu.grund(s, f.grund)))
@@ -725,10 +795,11 @@ def _einrichtung_aktion(aktion: str):
         if aktion == "abbrechen":                 # seit 09.12. in den Reiter "Alle Marken"
             from spaces.marketing.api.oberflaeche import marken_liste
             return RedirectResponse(marken_liste.adresse(abgebrochen=1), status_code=303)
-        # Jetzt aktiv: sie wird die gewaehlte Firma (wie in Sales)
+        # Jetzt aktiv: sie wird die gewaehlte Firma (wie in Sales). Bei fester Marke gibt es kein Cookie (Welle 1b)
         antwort = RedirectResponse(_adresse(None, "angelegt"), status_code=303)
-        antwort.set_cookie(huelle.COOKIE_FIRMA, eintrag["id"], max_age=huelle.COOKIE_JAHR, httponly=True,
-                           samesite="lax", path=PFAD)
+        if not huelle.fest(request):
+            antwort.set_cookie(huelle.COOKIE_FIRMA, eintrag["id"], max_age=huelle.COOKIE_JAHR, httponly=True,
+                               samesite="lax", path=PFAD)
         return antwort
     endpunkt.__name__ = f"oberflaeche_marke_einrichtung_{aktion}"
     return endpunkt

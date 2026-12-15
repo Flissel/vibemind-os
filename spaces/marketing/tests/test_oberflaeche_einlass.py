@@ -254,6 +254,9 @@ def test_ohne_pruefung_nur_was_nie_prueft():
 
 def test_vorab_rechnet_ausserhalb_der_schleife(c, a, auskunft, monkeypatch):
     stufe("scharf", auskunft)
+    # die eingestellte Marke braucht eine aktive Zeile, sonst leitet die Seite in ihre Einrichtung um (Welle 1b,
+    # Aufgabe 3) und die Umleitung zaehlte als weitere Anfrage
+    a.firmen = [*a.firmen, {"id": "acme", "name": "Acme", "aktiv": True}]
     echt = huelle._zugang_rechnen
     in_schleife: list[bool] = []
 

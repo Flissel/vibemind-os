@@ -232,11 +232,12 @@ async def anlegen(request: Request) -> Response:
         return huelle.fehlerseite(s, 422, unmoeglich, huelle._sprache.text(TEXTE, s, "f_titel"))
     if not _NAME.fullmatch(name):
         return huelle.fehlerseite(s, 422, unmoeglich, huelle._sprache.text(TEXTE, s, "unbekannt"))
+    fehler, firma = await huelle.firma_fuer_formular(request, s, form)   # fest aus dem Einlass, sonst das Cookie
+    if fehler is not None:
+        return fehler
+    if firma is None:
+        return huelle.fehlerseite(s, 422, unmoeglich, huelle.t(s, "keine_firma"))
     try:
-        firmen = await run_in_threadpool(daten.firmen)
-        firma = huelle.firma_waehlen(request.cookies.get(huelle.COOKIE_FIRMA), firmen)
-        if firma is None:
-            return huelle.fehlerseite(s, 422, unmoeglich, huelle.t(s, "keine_firma"))
         vorlage = next((v for v in await run_in_threadpool(daten.vorlagen, firma) if v["name"] == name), None)
         if vorlage is None:
             return huelle.fehlerseite(s, 422, unmoeglich, huelle._sprache.text(TEXTE, s, "unbekannt"))

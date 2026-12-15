@@ -17,7 +17,11 @@ liest nur die Vorschau (GET /api/pult/marke/loeschen/vorschau) und zaehlt auf, w
 laufender Arbeit oder der einzigen aktiven Marke (ohne sie geht keine Seite mehr) steht der Grund oben und es gibt
 kein Formular; der POST prueft die letzte aktive frisch noch einmal. Geloescht wird nur per POST /marke/loeschen, wenn
 der getippte Name dem Namen gleicht, den der Server in dem Moment liest (nie ein mitgeschicktes Feld). Jede Absage
-der DB erscheint als Absage mit Grund. War die geloeschte Marke die gewaehlte, faellt das Cookie weg."""
+der DB erscheint als Absage mit Grund. War die geloeschte Marke die gewaehlte, faellt das Cookie weg.
+
+Feste Marke (Welle 1b, Kopf oder Stufe scharf): die Liste ist nur die eigene Marke, "Neue Marke" und "Fortsetzen"
+gibt es nicht (eine neue Marke entsteht in der App, die eigene richtet /marke/einrichten ein), eine fremde Kennung
+(Loeschen, Fortsetzen) ist 404, und das Cookie wird weder gesetzt noch geloescht."""
 from __future__ import annotations
 
 import urllib.parse
@@ -38,6 +42,7 @@ TEXTE = {
     "de": {
         "titel": "Marken",
         "hinweis": "Alle deine Marken: aktive, solche in Einrichtung und abgebrochene. Oben legst du eine neue an.",
+        "hinweis_fest": "Deine Marke mit ihrem Stand.",
         "s_aktiv": "aktiv", "s_laeuft": "in Einrichtung", "s_abgebrochen": "abgebrochen", "s_ruht": "ruht",
         "gewaehlt": "gewählt",
         "profil": "Profil {fertig} von {gesamt}",
@@ -88,6 +93,7 @@ TEXTE = {
     "en": {
         "titel": "Brands",
         "hinweis": "All your brands: active ones, ones in setup and cancelled ones. Create a new one at the top.",
+        "hinweis_fest": "Your brand and its status.",
         "s_aktiv": "active", "s_laeuft": "in setup", "s_abgebrochen": "cancelled", "s_ruht": "inactive",
         "gewaehlt": "selected",
         "profil": "Profile {fertig} of {gesamt}",
@@ -145,14 +151,19 @@ def adresse(**werte) -> str:
     return f"{marke.SEITE}?{urllib.parse.urlencode(teile)}"
 
 
+def nur_eigene(marken: list[dict], fest: bool, firma: str | None) -> list[dict]:
+    """Bei fester Marke nur ihre Zeile: jede andere ist fuer die Anfrage nicht vorhanden."""
+    return [m for m in marken if m["id"] == firma] if fest else marken
+
+
 async def alle(k: Kontext) -> list[dict]:
-    """Alle Marken, je Seitenaufruf einmal gelesen (Zahl am Reiter und Liste). Wirft DatenFehler; ein Fehler wird
-    nicht gemerkt."""
+    """Alle Marken, je Seitenaufruf einmal gelesen (Zahl am Reiter und Liste); bei fester Marke nur die eigene. Wirft
+    DatenFehler; ein Fehler wird nicht gemerkt."""
     gelesen = getattr(k.request.state, "marken_alle", None)
     if gelesen is None:
         gelesen = await run_in_threadpool(daten.marken_alle)
         k.request.state.marken_alle = gelesen
-    return gelesen
+    return nur_eigene(gelesen, k.fest, k.firma)
 
 
 def _dict(wert) -> dict:
@@ -189,7 +200,9 @@ def _aktionen(k: Kontext, mid: str, art: str) -> str:
     """Die Wege einer Marke in einer Zeile. Kein Hauptknopf (der einzige der Ansicht ist "Einrichtung starten"):
     normale Knoepfe, Abbrechen leise. Zuletzt bei jeder Marke leise "Löschen" in der Warnfarbe: nur ein Verweis auf
     die Bestaetigungsseite, geloescht wird dort erst per POST."""
-    if art == "aktiv":
+    if art == "aktiv" and k.fest:                              # kein Firmenwechsel: die Marke kommt aus dem Einlass
+        teile = [f'<a class="knopf" href="{e(marke.SEITE)}">{e(k.t(TEXTE, "oeffnen"))}</a>']
+    elif art == "aktiv":
         teile = [_knopf(k, f"{PFAD}/firma", {"firma": mid, "zurueck": marke.SEITE}, "oeffnen")]
     elif art == "laeuft":
         teile = [f'<a class="knopf" href="{e(marke.einrichtung_adresse(mid))}">{e(k.t(TEXTE, "fortsetzen"))}</a>',
@@ -227,7 +240,10 @@ def _meldung(k: Kontext) -> str:
 
 async def liste_html(k: Kontext) -> str:
     if "loeschen" in k.request.query_params:                  # Bestaetigungsseite statt der Liste
-        return await loeschen_html(k, k.request.query_params.get("loeschen") or "")
+        mid = k.request.query_params.get("loeschen") or ""
+        if k.fest and mid and mid != k.firma:                 # fremde Marke: fuer die Anfrage nicht vorhanden
+            raise huelle.NichtVorhanden(mid)
+        return await loeschen_html(k, mid)
     try:
         marken = await alle(k)
     except daten.DatenFehler:
@@ -235,12 +251,15 @@ async def liste_html(k: Kontext) -> str:
     else:
         liste = (f'<ul class="marken-liste">{"".join(_zeile(k, m) for m in marken)}</ul>' if marken
                  else f'<p class="leer">{e(k.t(TEXTE, "keine"))}</p>')
-    return _meldung(k) + marke.neue_marke_html(k) + liste
+    return _meldung(k) + ("" if k.fest else marke.neue_marke_html(k)) + liste
 
 
 async def fortsetzen(request: Request) -> Response:
     """Abgebrochene Einrichtung wieder aufnehmen: derselbe Weg wie "+ Neue Marke" mit ihrem Namen (die API setzt
-    die Einrichtung fort). Nur fuer eine Marke, die die Liste als abgebrochen fuehrt."""
+    die Einrichtung fort). Nur fuer eine Marke, die die Liste als abgebrochen fuehrt. Bei fester Marke gibt es den
+    Weg nicht (404): er setzte per Name fort, die eigene Marke richtet /marke/einrichten mit ihrer Kennung ein."""
+    if huelle.fest(request):
+        return huelle.nicht_vorhanden(huelle.sprache_von(request))
     fehler, s, form, _firma = await huelle.formular_mit_firma(request)
     if fehler is not None:
         return fehler
@@ -347,10 +366,13 @@ async def _nochmal_bestaetigen(request: Request, s: str, firma: str, mid: str, m
     (?ansicht=alle&loeschen=<id>), damit Sprach- und Firmenwahl dorthin zurueckfuehren statt auf diesen POST-Weg."""
     scope = {**request.scope, "method": "GET", "path": request.scope["path"].removesuffix("/loeschen"),
              "query_string": urllib.parse.urlencode([("ansicht", ANSICHT), ("loeschen", mid)]).encode()}
-    k = Kontext(request=Request(scope), sprache=s, firma=firma)
+    gelesen = await huelle.firma_und_firmen(request)          # Firmen fuer den Umschalter; bei fest nur die eine
+    if isinstance(gelesen, Response):
+        return gelesen
+    wahl, firmen = gelesen
+    k = Kontext(request=Request(scope), sprache=s, firma=firma, firmen=firmen, fest=wahl.fest)
     k.request.state.marken_alle = marken                      # eben frisch gelesen: kein zweiter Lesezugriff
-    k.firmen = await run_in_threadpool(daten.firmen)
-    k.hinweis = k.t(TEXTE, "hinweis")
+    k.hinweis = k.t(TEXTE, "hinweis_fest" if k.fest else "hinweis")
     reiter, _ = await marke.reiter_html(k, ANSICHT)
     rumpf = reiter + await loeschen_html(k, mid, absage=tx(s, "f_name_falsch"))
     antwort = huelle.seite(k, "/marke", k.t(TEXTE, "titel"), rumpf)
@@ -367,8 +389,11 @@ async def loeschen(request: Request) -> Response:
     if fehler is not None:
         return fehler
     mid, getippt = str(form.get("id") or ""), _name(form.get("name"))
+    fest = huelle.fest(request)
+    if fest and mid != firma:                                 # fremde Marke: fuer die Anfrage nicht vorhanden
+        return huelle.nicht_vorhanden(s)
     try:
-        marken = await run_in_threadpool(daten.marken_alle) if mid else []
+        marken = nur_eigene(await run_in_threadpool(daten.marken_alle), fest, firma) if mid else []
         eintrag = next((m for m in marken if m["id"] == mid), None)
         if eintrag is None:
             return huelle.abgelehnt(s, tx(s, "f_marke_unbekannt"), ziel=_zur_liste(s))
@@ -383,6 +408,6 @@ async def loeschen(request: Request) -> Response:
             return huelle.abgelehnt(s, huelle.t(s, "f_abgelehnt_text", grund=f.grund), ziel=_zur_liste(s))
         return huelle.daten_fehlerseite(s, f)
     antwort = RedirectResponse(adresse(geloescht=1), status_code=303)
-    if request.cookies.get(huelle.COOKIE_FIRMA) == mid:       # die gewaehlte Marke ist weg: Wahl neu wie ohne Cookie
+    if not fest and huelle.cookie_firma(request) == mid:      # die gewaehlte Marke ist weg: Wahl neu wie ohne Cookie
         antwort.delete_cookie(huelle.COOKIE_FIRMA, path=PFAD, httponly=True, samesite="lax")
     return antwort

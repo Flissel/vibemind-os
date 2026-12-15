@@ -637,8 +637,12 @@ async def _vorbereiten(request: Request, grenze: int = huelle.FORM_MAX):
         return fehler, s, form, "", {}, {}, None
     try:
         iid = _iid(request, s)
-        firmen = await run_in_threadpool(daten.firmen)
-        firma = huelle.firma_waehlen(request.cookies.get(huelle.COOKIE_FIRMA), firmen)
+    except daten.DatenFehler as f:
+        return huelle.daten_fehlerseite(s, f), s, form, "", {}, {}, None
+    fehler, firma = await huelle.firma_fuer_formular(request, s, form)   # fest aus dem Einlass, sonst das Cookie
+    if fehler is not None:
+        return fehler, s, form, "", {}, {}, None
+    try:
         antwort = await run_in_threadpool(daten.entwurf, iid)
         kopf, neueste = _laden_pruefen(antwort, firma, s)
     except daten.DatenFehler as f:

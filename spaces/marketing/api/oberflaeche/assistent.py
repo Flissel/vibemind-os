@@ -400,12 +400,18 @@ async def skript(request: Request) -> Response:
 
 async def _firma(request: Request, s: str, fehlertext: str = "f_nicht_lesbar"
                  ) -> tuple[str | None, JSONResponse | None]:
-    """Firma aus dem Cookie bzw. die laufende Einrichtung. fehlertext: Schluessel fuer 503 (Lesen oder Senden)."""
-    try:
-        firmen = await run_in_threadpool(daten.firmen)
-    except daten.DatenFehler:
+    """Firma der Anfrage (huelle.firma_der_anfrage: fest aus dem Einlass, sonst das Cookie) bzw. die laufende
+    Einrichtung. fehlertext: Schluessel fuer 503 (Lesen oder Senden). Bei fester Marke nennt ?einrichtung= nur sie
+    (sonst 404), und ohne aktive Zeile geht nur die laufende Einrichtung der Marke (sonst 409, wie die Formulare)."""
+    wahl = await huelle.firma_der_anfrage(request)
+    if isinstance(wahl, Response):
         return None, _json({"grund": tx(s, fehlertext)}, 503)
     einrichtung = str(request.query_params.get("einrichtung") or "")
+    absage = huelle.fest_pruefen(s, wahl, {"einrichtung": einrichtung})
+    if absage is not None:
+        grund = huelle.t(s, "f_unbekannt_text" if absage.status_code == 404 else
+                         "abgeschaltet" if huelle.zustand(wahl) == huelle.AUS else "einrichtung_fehlt")
+        return None, _json({"grund": grund}, absage.status_code)
     if einrichtung:
         # Nur eine laufende Einrichtung; das Cookie bleibt bei den aktiven Firmen
         try:
@@ -415,7 +421,7 @@ async def _firma(request: Request, s: str, fehlertext: str = "f_nicht_lesbar"
         if any(x["id"] == einrichtung for x in offen):
             return einrichtung, None
         return None, _json({"grund": tx(s, "f_einrichtung")}, 422)
-    firma = huelle.firma_waehlen(request.cookies.get(huelle.COOKIE_FIRMA), firmen)
+    firma = wahl.firma
     return (firma, None) if firma else (None, _json({"grund": tx(s, "f_firma")}, 422))
 
 

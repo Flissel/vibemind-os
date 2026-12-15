@@ -10,7 +10,9 @@ Bearer-Schluessels. Die App haengt den Schluessel nur an die Adresse dieses Spac
   passende Marke oder mit `Sec-Fetch-Site: cross-site` wird abgewiesen (403).
 - CSP: `default-src 'none'`, kein Skript; Stil nur aus /oberflaeche/stil.css, Bilder nur von
   hier oder als data:-URL (Logo der Marke). Farbfelder sind SVG-Attribute, keine style-Attribute.
-- Sprache: siehe sprache.py. Firma: Cookie `mk_firma`, nur gueltig fuer eine aktive Firma.
+- Sprache: siehe sprache.py. Firma: Cookie `mk_firma`, nur gueltig fuer eine aktive Firma. Legt der Einlass die
+  Marke fest (Welle 1b), zaehlt das Cookie nie: dann gilt nur sie, und ohne aktive Zeile fuehrt jede Seite in ihre
+  Einrichtung (zustand, fest_pruefen).
 
 Versendet wird hier nichts. Was hinausgeht, entscheidet Sales in seinen Freigaben."""
 from __future__ import annotations
@@ -57,6 +59,10 @@ MENUE = (("/newsletter", "menue_newsletter"), ("/plan", "menue_plan"), ("/marke"
 # Navigation (30.11.): Entwuerfe, Editor und Vorlagen sind Unterseiten des Newsletters, kein eigener Menuepunkt
 MENUE_UNTER = {"/entwuerfe": "/newsletter", "/editor": "/newsletter", "/vorlagen": "/newsletter"}
 
+# Welle 1b, Aufgabe 3: die Marke der Anfrage hat keine aktive Zeile in marketing.mandanten
+EINRICHTUNG_FEHLT = "Diese Marke ist in Marketing noch nicht eingerichtet."
+ABGESCHALTET = "Diese Marke ist in Marketing abgeschaltet."
+
 TEXTE = {
     "de": {
         "space": "Marketing",
@@ -94,6 +100,10 @@ TEXTE = {
         "f_abgelehnt_text": "Die Marketing-API lehnt die Anfrage ab. Grund: {grund}",
         "f_unbekannt_titel": "Nicht gefunden",
         "f_unbekannt_text": "Diese Seite gibt es nicht.",
+        # Welle 1b: die Marke der Anfrage ohne aktive Zeile
+        "einrichtung_fehlt": EINRICHTUNG_FEHLT,
+        "abgeschaltet": ABGESCHALTET,
+        "zur_einrichtung": "Zur Einrichtung",
         "monat_1": "Jan.", "monat_2": "Feb.", "monat_3": "März", "monat_4": "Apr.", "monat_5": "Mai",
         "monat_6": "Juni", "monat_7": "Juli", "monat_8": "Aug.", "monat_9": "Sept.", "monat_10": "Okt.",
         "monat_11": "Nov.", "monat_12": "Dez.",
@@ -135,6 +145,9 @@ TEXTE = {
         "f_abgelehnt_text": "The marketing API declined the request. Reason: {grund}",
         "f_unbekannt_titel": "Not found",
         "f_unbekannt_text": "This page does not exist.",
+        "einrichtung_fehlt": "This brand has not been set up in Marketing yet.",
+        "abgeschaltet": "This brand has been switched off in Marketing.",
+        "zur_einrichtung": "Go to the setup",
         "monat_1": "Jan", "monat_2": "Feb", "monat_3": "Mar", "monat_4": "Apr", "monat_5": "May",
         "monat_6": "Jun", "monat_7": "Jul", "monat_8": "Aug", "monat_9": "Sep", "monat_10": "Oct",
         "monat_11": "Nov", "monat_12": "Dec",
@@ -329,12 +342,58 @@ class FirmaWahl:
     zeile: dict | None
 
 
+# Stand einer festen Marke (zustand): aktiv; FEHLT = keine Zeile oder eine abgebrochene Einrichtung (die Einrichtung
+# mit der Kennung legt an oder setzt fort, Ruling R4); LAEUFT = Einrichtung laeuft; AUS = ruhend ohne Einrichtung.
+AKTIV, FEHLT, LAEUFT, AUS = "aktiv", "fehlt", "laeuft", "aus"
+# Die Seite, die eine feste Marke ohne aktive Zeile selbst zeigt (Einrichtung); jede andere leitet dorthin um
+EINRICHTUNG_SEITE = "/marke"
+
+
+def zustand(wahl: FirmaWahl) -> str:
+    """Stand der Marke der Anfrage. Ohne feste Marke immer AKTIV: dort gilt wie bisher das Cookie gegen die aktiven
+    Firmen (keine aktive: die Seite keine_firma)."""
+    z = wahl.zeile
+    if not wahl.fest or (z is not None and z.get("aktiv") is True):
+        return AKTIV
+    if z is None or z.get("einrichtung") == "abgebrochen":
+        return FEHLT
+    return LAEUFT if z.get("einrichtung") == "laeuft" else AUS
+
+
+def fest(request: Request) -> bool:
+    """Legt der Einlass die Marke dieser Anfrage fest (Kopf oder Stufe scharf)? Dann kein Cookie, kein Umschalter,
+    keine neue Marke. Lehnt der Zugang ab, ist nichts festgelegt (der Aufrufer zeigt ohnehin dessen Fehlerseite)."""
+    return _zugang(request)[1] is not None
+
+
+def einrichtung_adresse(firma: str) -> str:
+    """Die Einrichtungsseite einer Marke (dieselbe Adresse wie marke.einrichtung_adresse)."""
+    return f"{PFAD}{EINRICHTUNG_SEITE}?{urllib.parse.urlencode([('einrichtung', firma)])}"
+
+
+class NichtVorhanden(Exception):
+    """Ein Bauer einer Seite nennt etwas, das es fuer die Marke der Anfrage nicht gibt: seiten_route antwortet 404."""
+
+
+def nicht_vorhanden(sprache: str) -> Response:
+    """404 wie eine unbekannte Seite: was einer anderen Marke gehoert, ist fuer die Anfrage nicht vorhanden."""
+    return fehlerseite(sprache, 404, t(sprache, "f_unbekannt_titel"), t(sprache, "f_unbekannt_text"))
+
+
+def abgeschaltet(sprache: str) -> Response:
+    """409 mit ABGESCHALTET, ohne Formular und ohne Rueckweg (jede Seite der Marke zeigt dasselbe)."""
+    return fehlerseite(sprache, 409, t(sprache, "f_eingabe_titel"), t(sprache, "abgeschaltet"), mit_zurueck=False)
+
+
+def cookie_firma(request: Request) -> str | None:
+    """Das Cookie mk_firma - die einzige Stelle, die es liest. Bei fester Marke zaehlt es nie (None)."""
+    return None if fest(request) else request.cookies.get(COOKIE_FIRMA)
+
+
 def _nutzbar(wahl: FirmaWahl) -> str | None:
-    """Die Firma, mit der eine Seite arbeitet. Eine feste Marke ohne aktive Zeile hat noch keine (Aufgabe 3 zeigt
-    dafuer eine eigene Seite; bis dahin die bisherige Seite keine_firma)."""
-    if wahl.fest and not (wahl.zeile and wahl.zeile.get("aktiv")):
-        return None
-    return wahl.firma
+    """Die Firma, mit der eine Seite arbeitet. Eine feste Marke ohne aktive Zeile hat keine; nur die Einrichtungsseite
+    einer laufenden Einrichtung arbeitet mit ihr (seiten_route)."""
+    return wahl.firma if zustand(wahl) == AKTIV else None
 
 
 async def _firma_wahl(request: Request) -> tuple[FirmaWahl, list[dict]] | Response:
@@ -351,8 +410,11 @@ async def _firma_wahl(request: Request) -> tuple[FirmaWahl, list[dict]] | Respon
         firmen = await run_in_threadpool(daten.firmen)
     except daten.DatenFehler as f:
         return daten_fehlerseite(sprache_von(request), f)
-    firma = firma_waehlen(request.cookies.get(COOKIE_FIRMA), firmen)
+    firma = firma_waehlen(cookie_firma(request), firmen)
     return FirmaWahl(firma, False, next((f for f in firmen if f["id"] == firma), None)), firmen
+
+
+firma_und_firmen = _firma_wahl      # oeffentlich fuer Seiten, die einen Kontext selbst bauen (marken_liste)
 
 
 async def firma_der_anfrage(request: Request) -> FirmaWahl | Response:
@@ -360,6 +422,47 @@ async def firma_der_anfrage(request: Request) -> FirmaWahl | Response:
     Bei Ablehnung die Fehlerseite (403 vom Einlass, 503 wenn die Daten fehlen)."""
     wahl = await _firma_wahl(request)
     return wahl if isinstance(wahl, Response) else wahl[0]
+
+
+def _fremd(wert: object, firma: str | None) -> bool:
+    """Nennt ein Wert aus Adresse oder Formular (einrichtung, firma) eine andere Marke als die feste? Leer zaehlt
+    nicht (dann gilt, was der Weg ohne Wert tut)."""
+    return wert is not None and wert != "" and wert != firma
+
+
+def fest_pruefen(sprache: str, wahl: FirmaWahl, werte) -> Response | None:
+    """Fuer eine feste Marke: Absage, wenn ein Formular oder eine Seite nicht mit ihr arbeiten darf; sonst None.
+    - `einrichtung` oder `firma` in `werte` (Formularfelder oder Adressparameter) nennt eine andere Marke: 404;
+    - abgeschaltet: 409 mit ABGESCHALTET, ohne Formular;
+    - ohne aktive Zeile: 409 mit EINRICHTUNG_FEHLT und dem Weg in die Einrichtung - ausser bei laufender
+      Einrichtung ein Formular, das sie selbst nennt (Feld einrichtung = Marke: die Wege der
+      Einrichtung wie Vorschlag, Unterlagen, Abschluss und Abbruch)."""
+    if not wahl.fest:
+        return None
+    if any(_fremd(werte.get(feld), wahl.firma) for feld in ("einrichtung", "firma")):
+        return nicht_vorhanden(sprache)
+    z = zustand(wahl)
+    if z == AKTIV:
+        return None
+    if z == AUS:
+        return abgeschaltet(sprache)
+    if z == LAEUFT and werte.get("einrichtung") == wahl.firma:
+        return None
+    return fehlerseite(sprache, 409, t(sprache, "f_eingabe_titel"), t(sprache, "einrichtung_fehlt"),
+                       ziel=(einrichtung_adresse(str(wahl.firma)), t(sprache, "zur_einrichtung")))
+
+
+async def firma_fuer_formular(request: Request, sprache: str, form: dict) -> tuple[Response | None, str | None]:
+    """Nach _formular (Zugang, CSRF): die Firma, mit der ein POST arbeitet -> (Absage, Firma). Fest: die Marke aus
+    dem Einlass nach fest_pruefen; sonst wie bisher das Cookie gegen die aktiven Firmen (keine aktive: Firma None,
+    der Aufrufer entscheidet wie bisher)."""
+    wahl = await firma_der_anfrage(request)
+    if isinstance(wahl, Response):
+        return wahl, None
+    absage = fest_pruefen(sprache, wahl, form)
+    if absage is not None:
+        return absage, None
+    return None, wahl.firma
 
 
 # --- Anzeige-Helfer ----------------------------------------------------------------------------
@@ -408,6 +511,8 @@ class Kontext:
     firma: str | None = None
     # Welle 1b: die Marke kommt aus dem Einlass (Kopf oder Stufe scharf); dann kein Umschalter, firmen nur die eine
     fest: bool = False
+    # Aufgabe 3: Stand der festen Marke (zustand); FEHLT nur auf der Einrichtungsseite (marke.bauen zeigt das Formular)
+    zustand: str = AKTIV
     # Stufe B: eine Seite mit Vorschau-Rahmen erlaubt frame-src 'self' (nur fuer sie); hinweis ersetzt "nur Ansicht"
     rahmen: bool = False
     hinweis: str | None = None
@@ -590,19 +695,47 @@ def daten_fehlerseite(sprache: str, f: daten.DatenFehler) -> Response:
 Bauer = Callable[[Kontext], Awaitable[tuple[str, str]]]
 
 
+def _feste_seite(request: Request, sprache: str, wahl: FirmaWahl, aktiv: str) -> Response | None:
+    """Vor dem Bauen einer Seite mit fester Marke: ?einrichtung= mit einer anderen Marke ist 404; abgeschaltet ist
+    409 ohne Formular; ohne aktive Zeile fuehrt jede Seite in die Einrichtung der Marke (303), ausgenommen die
+    Einrichtungsseite selbst (/marke?einrichtung=<Marke>). None: die Seite wird gebaut."""
+    if not wahl.fest:
+        return None
+    ein = request.query_params.get("einrichtung")
+    if _fremd(ein, wahl.firma):
+        return nicht_vorhanden(sprache)
+    z = zustand(wahl)
+    if z == AKTIV:
+        return None
+    if z == AUS:
+        return abgeschaltet(sprache)
+    if aktiv == EINRICHTUNG_SEITE and ein == wahl.firma:
+        return None
+    return RedirectResponse(einrichtung_adresse(str(wahl.firma)), status_code=303)
+
+
 def seiten_route(aktiv: str, bauen: Bauer):
     """Eine lesende Seite: Schluessel, Sprache, Firmenliste, dann der Inhalt des Moduls im Rahmen.
     `bauen` liefert (Titel, HTML-Rumpf) und darf DatenFehler werfen."""
     async def endpunkt(request: Request) -> Response:
-        wahl = await _firma_wahl(request)
-        if isinstance(wahl, Response):
-            return wahl
-        k = Kontext(request=request, sprache=sprache_von(request), firmen=wahl[1], firma=_nutzbar(wahl[0]),
-                    fest=wahl[0].fest)
+        gelesen = await _firma_wahl(request)
+        if isinstance(gelesen, Response):
+            return gelesen
+        wahl, firmen = gelesen
+        s = sprache_von(request)
+        absage = _feste_seite(request, s, wahl, aktiv)
+        if absage is not None:
+            return absage
+        z = zustand(wahl)
+        # die Einrichtungsseite einer laufenden Einrichtung arbeitet mit der Marke (Leiste der Einrichtung)
+        firma = wahl.firma if z == LAEUFT else _nutzbar(wahl)
+        k = Kontext(request=request, sprache=s, firmen=firmen, firma=firma, fest=wahl.fest, zustand=z)
         try:
-            if k.firma is None:
+            if k.firma is None and z != FEHLT:
                 return seite(k, aktiv, t(k.sprache, "space"), f'<p class="leer">{e(t(k.sprache, "keine_firma"))}</p>')
             titel, rumpf = await bauen(k)
+        except NichtVorhanden:
+            return nicht_vorhanden(k.sprache)
         except daten.DatenFehler as f:
             return daten_fehlerseite(k.sprache, f)
         return seite(k, aktiv, titel, rumpf)
@@ -634,10 +767,9 @@ async def formular_mit_firma(request: Request, grenze: int = FORM_MAX
     fehler, s, form = await _formular(request, grenze)
     if fehler is not None:
         return fehler, s, form, None
-    wahl = await firma_der_anfrage(request)
-    if isinstance(wahl, Response):
-        return wahl, s, form, None
-    firma = _nutzbar(wahl)
+    fehler, firma = await firma_fuer_formular(request, s, form)
+    if fehler is not None:
+        return fehler, s, form, None
     if firma is None:
         return fehlerseite(s, 422, t(s, "f_eingabe_titel"), t(s, "keine_firma")), s, form, None
     return None, s, form, firma

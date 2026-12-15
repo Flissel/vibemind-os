@@ -11,6 +11,9 @@ als Bearer an (bearerEnv). Die API prueft ihn gegen MARKETING_UI_KEY. Gesendet w
 was hinausgeht, gibt Sales in seinen Freigaben frei. Hilfe und Aufbau: huelle.py."""
 from __future__ import annotations
 
+import logging
+import threading
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
 
@@ -22,6 +25,10 @@ from spaces.marketing.api.oberflaeche import marken_liste                       
 from spaces.marketing.api.oberflaeche import marke_unterlagen                           # Unterlagen (09.12.)
 from spaces.marketing.api.oberflaeche import werkbank_abgabe
 from spaces.marketing.api.oberflaeche import merkzettel                                 # Merkzettel (Stufe 2)
+from spaces.marketing.api.oberflaeche import daten
+from spaces.zugang import einlass as _einlass
+
+_log = logging.getLogger(__name__)
 
 SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", editor), ("/vorlagen", vorlagen), ("/plan", plan), ("/marke", marke), ("/reels", reels),
           ("/podcast", podcast), ("/werkbank", werkbank))
@@ -80,6 +87,7 @@ router.add_api_route("/plan/kampagne/{kid}/beitrag", kampagne.beitrag, methods=[
 router.add_api_route("/marke/bearbeiten", marke.bearbeiten, methods=["POST"])
 router.add_api_route("/marke/vorschlag", marke.vorschlag, methods=["POST"])
 router.add_api_route("/marke/neu", marke.neu, methods=["POST"])                       # M3
+router.add_api_route("/marke/einrichten", marke.einrichten, methods=["POST"])         # Welle 1b: Marke des Einlasses
 router.add_api_route("/marke/einrichtung/abschliessen", marke.einrichtung_abschliessen, methods=["POST"])
 router.add_api_route("/marke/einrichtung/abbrechen", marke.einrichtung_abbrechen, methods=["POST"])
 router.add_api_route("/marke/fortsetzen", marken_liste.fortsetzen, methods=["POST"])   # Alle Marken (09.12.)
@@ -154,3 +162,40 @@ router.add_api_route("/chat/{faden}", assistent.leiste_senden, methods=["POST"])
 OHNE_PRUEFUNG = frozenset({huelle.stil, _start, medien.abrufen, medien.bild_abrufen, vorlagen.vorschau_vorlage,
                            vorlagen.vorschau_entwurf, editor.vorschau_bild})
 huelle.vorab_auslassen(OHNE_PRUEFUNG)
+
+
+# --- Beim Start von marketing-api (Welle 1b): Marken, die keine Organisation werden koennen ----------------------
+# Der Hook haengt am Router; server.py bindet ihn ein und uebernimmt damit den Start (api/server.py bleibt unberuehrt,
+# test_migration_112.test_kein_video_py_server_py). FastAPI ruft einen Router-Hook ueber include_router zweimal auf
+# (on_startup und zusammengefuehrte lifespan): darum startet die Pruefung je Prozess hoechstens einmal.
+
+def mandanten_warnungen(mandanten: list) -> list[str]:
+    """Je Zeile aus marketing.mandanten, deren id kein Kurzname einer Marke ist (^[a-z][a-z0-9]{1,30}$,
+    einlass.marke_kurzname_ok), eine Warnzeile: solche Marken (etwa mit _) koennen keine Organisation werden, der
+    Einlass liesse sie nie als Marke der Anfrage zu. Nur lesen, nie ein Abbruch."""
+    return [f"Marke {m['id']} kann keine Organisation werden" for m in mandanten
+            if isinstance(m, dict) and isinstance(m.get("id"), str) and not _einlass.marke_kurzname_ok(m["id"])]
+
+
+def marken_kurznamen_pruefen() -> None:
+    """Liest die Marken (daten.firmen ueber den Pult-Schluessel) und schreibt je mandanten_warnungen eine Warnung.
+    Jeder Fehler (Datenbank weg, Schluessel fehlt) ist nur eine Zeile im Log: der Start geht immer weiter."""
+    try:
+        for zeile in mandanten_warnungen(daten.firmen()):
+            _log.warning("%s", zeile)
+    except Exception as f:  # noqa: BLE001 - beim Start nie ein Abbruch
+        _log.warning("Kurznamen der Marken beim Start nicht prüfbar (%s), es geht weiter", type(f).__name__)
+
+
+_start_geprueft = threading.Event()
+
+
+def _beim_start() -> None:
+    """Im Hintergrund: eine langsame Datenbank haelt den Start nicht auf."""
+    if _start_geprueft.is_set():
+        return
+    _start_geprueft.set()
+    threading.Thread(target=marken_kurznamen_pruefen, name="marken-kurznamen", daemon=True).start()
+
+
+router.add_event_handler("startup", _beim_start)
