@@ -13,6 +13,7 @@
   box-shadow: 0 0 0 4px var(--grund); }     /* dunkler Ring: in v2 hebt sich das Schild von der Akzentflaeche ab */
 .erklaer .stufen { position: absolute; right: 160px; top: 108px; z-index: 6; display: flex; align-items: center; gap: 10px;
   font-size: 20px; letter-spacing: .1em; text-transform: uppercase; color: var(--leise); }
+.erklaer .stufen span { white-space: nowrap; }     /* das Thema kuerzt video_slides.thema_kurz an der Wortgrenze */
 .erklaer .stufen i { display: block; width: 14px; height: 14px; border: 2px solid var(--linie-stark); }
 .erklaer .stufen i.an { background: var(--akzent); border-color: var(--akzent); }
 .erklaer .leuchtlinie { position: absolute; left: 0; right: 0; bottom: 64px; height: 3px; z-index: 4;

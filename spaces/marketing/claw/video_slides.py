@@ -47,6 +47,10 @@ AUSGAENGE = (("tiefer", "Tiefer", "\u2193"), ("seitlich", "Daneben", "\u2192"), 
 ZEITMARKE = re.compile(r"\d{1,2}:[0-5]\d(:[0-5]\d)?")
 BLENDE_S = 0.2
 VARIANTEN = 3
+# Themenzeile im Erklaer-Rahmen (15.12.2026): der Arbeiter liefert den Titel schon auf 60 Zeichen mitten im Wort
+# gekuerzt ("... HINTER EINEM ENDP"); `thema_kurz` schneidet ihn an der Wortgrenze auf hoechstens THEMA_MAX + "…"
+THEMA_MAX = 44
+_THEMA_TRENNER = ":;,.-–—·/ \t\r\n"
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
 FIGUREN_ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "figuren"
@@ -568,6 +572,18 @@ def figur_dateien(figur: object) -> dict[str, Path]:
     return quellen if all(q.is_file() for q in quellen.values()) else {}
 
 
+def thema_kurz(text: object, grenze: int = THEMA_MAX) -> str:
+    """Thema fuer die Anzeige "Titel · Stufe n/m": kurzer Text bleibt (nur strip); langer endet am letzten
+    Leerraum bei oder vor `grenze`, ohne Satzzeichen davor, mit "…" (hoechstens grenze + 1 Zeichen). Nur ein
+    Riesenwort ohne Leerraum wird hart bei grenze - 1 geschnitten."""
+    s = str(text).strip() if text is not None else ""
+    if len(s) <= grenze:
+        return s
+    schnitt = max((i for i, z in enumerate(s[:grenze + 1]) if z.isspace()), default=-1)
+    kopf = s[:schnitt].rstrip(_THEMA_TRENNER) if schnitt > 0 else ""
+    return (kopf or s[:grenze - 1]) + "…"
+
+
 def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
     """Kopfzeile, Schild der Stufe, Stufenanzeige, Leuchtlinie und Figur des Erklaervideos (alles durch html.escape)."""
     teile = [f'<div class="kopfzeile"><span class="firma">{_e(erklaer.get("firma"))}</span>'
@@ -577,7 +593,8 @@ def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
     nr, anzahl = erklaer.get("stufe_nr"), erklaer.get("stufen")
     if all(isinstance(x, int) and not isinstance(x, bool) for x in (nr, anzahl)) and 1 <= nr <= anzahl <= 12:
         kaestchen = "".join(f'<i class="{"an" if i < nr else ""}"></i>' for i in range(anzahl))
-        teile.append(f'<div class="stufen"><span>{_e(erklaer.get("titel"))} · Stufe {nr}/{anzahl}</span>{kaestchen}</div>')
+        teile.append(f'<div class="stufen"><span>{_e(thema_kurz(erklaer.get("titel")))} · Stufe {nr}/{anzahl}</span>'
+                     f'{kaestchen}</div>')
     teile.append('<div class="leuchtlinie"></div>')
     if figur_dateien(erklaer.get("figur")):
         gross = " gross" if erklaer.get("figur_gross") else ""
