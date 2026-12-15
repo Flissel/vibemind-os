@@ -1,5 +1,7 @@
 """Werkbank-Bote ohne Netz und ohne Datenbank: planen() rein, durchgang() mit Fake-DB und Fake-RPC."""
+import io
 import logging
+import os
 
 import pytest
 
@@ -452,3 +454,210 @@ def test_zaehler_zaehlen_nur_echte_aenderungen():
     rpc = FakeRpc(vorschlaege=[T(0)])
     z = wb.durchgang(db, rpc)
     assert z == {"eingestellt": 0, "zurueckgezogen": 1, "abgehakt": 0, "entschieden": 0}
+
+
+# ---------- Rueckweg des fertigen Videos (eigener Notiz-Schluessel) ----------
+
+NOTIZ_GEHEIM = "NOTIZ-schluessel-q7Zx9"
+ALT_GEHEIM = "ALT-schluessel-k3Pw2"
+
+
+class Antwort:
+    def __init__(self, rumpf=b'{"ok": true}'):
+        self.rumpf = rumpf
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return self.rumpf
+
+
+@pytest.fixture
+def rueckweg_env(monkeypatch, tmp_path):
+    """Notiz-Schluessel, alter Schluessel, Mandant, Anzeige-URL und Merker; Meldungen je Prozess zurueckgesetzt."""
+    notiz = tmp_path / "notiz-key"
+    notiz.write_text(NOTIZ_GEHEIM + "\n", encoding="utf-8")
+    alt = tmp_path / "alt-key"
+    alt.write_text(ALT_GEHEIM + "\n", encoding="utf-8")
+    stand = tmp_path / "stand" / "rueckweg.json"
+    monkeypatch.setenv("WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI", f"  {notiz}  ")
+    monkeypatch.setenv("WERKBANK_ROWBOAT_SCHLUESSEL_DATEI", str(alt))
+    monkeypatch.setenv("WERKBANK_ROWBOAT_RPC_URL", "http://127.0.0.1:3220/")
+    monkeypatch.setenv("WERKBANK_RUECKWEG_MANDANT", "  m-1  ")
+    monkeypatch.setenv("MARKETING_ANZEIGE_URL", "  https://anzeige.example.ts.net/  ")
+    monkeypatch.setenv("WERKBANK_RUECKWEG_STAND", str(stand))
+    monkeypatch.setattr(wb, "_RUECKWEG_GEMELDET", set())
+    return {"notiz": notiz, "alt": alt, "stand": stand}
+
+
+class RueckwegSpion:
+    def __init__(self, zaehler=None, kanal=None):
+        self.aufrufe, self.zaehler, self.kanal = [], zaehler, kanal
+
+    def __call__(self, db, rpc, merker_pfad, anzeige_url, mandant):
+        self.aufrufe.append({"db": db, "merker_pfad": merker_pfad, "anzeige_url": anzeige_url, "mandant": mandant})
+        if self.kanal:
+            rpc(self.kanal, {"path": "knowledge/Konzepte/X.html"})
+        return self.zaehler or {"notizen": 0, "konzepte": 0, "konflikte": 0, "fehler": 0}
+
+
+@pytest.mark.parametrize("fehlt", ["WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI", "WERKBANK_RUECKWEG_MANDANT"])
+@pytest.mark.parametrize("wert", [None, "   "])
+def test_rueckweg_aus_ohne_einstellung_ein_log_je_prozess(fehlt, wert, rueckweg_env, monkeypatch, caplog):
+    if wert is None:
+        monkeypatch.delenv(fehlt)
+    else:
+        monkeypatch.setenv(fehlt, wert)
+    spion = RueckwegSpion()
+    monkeypatch.setattr(wb.video_rueckweg, "rueckweg_durchgang", spion)
+    urlopen_aufrufe = []
+    monkeypatch.setattr(wb.urllib.request, "urlopen", lambda *a, **k: urlopen_aufrufe.append(a) or Antwort())
+    with caplog.at_level(logging.INFO, logger="werkbank-bote"):
+        assert wb.rueckweg(object()) is None
+        assert wb.rueckweg(object()) is None
+    assert spion.aufrufe == [] and urlopen_aufrufe == []
+    meldungen = [r.getMessage() for r in caplog.records if fehlt in r.getMessage()]
+    assert len(meldungen) == 1
+    andere = ({"WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI", "WERKBANK_RUECKWEG_MANDANT"} - {fehlt}).pop()
+    assert andere not in caplog.text
+    assert "m-1" not in caplog.text and NOTIZ_GEHEIM not in caplog.text and str(rueckweg_env["notiz"]) not in caplog.text
+
+
+def test_rueckweg_bekommt_einstellungen_und_rpc_mit_notiz_schluessel(rueckweg_env, monkeypatch):
+    gesehen = []
+
+    def urlopen(anfrage, timeout):
+        gesehen.append(dict(url=anfrage.full_url, auth=anfrage.get_header("Authorization"),
+                            host=anfrage.get_header("Host"), timeout=timeout, body=anfrage.data))
+        return Antwort()
+
+    monkeypatch.setattr(wb.urllib.request, "urlopen", urlopen)
+    spion = RueckwegSpion(zaehler={"notizen": 1, "konzepte": 1, "konflikte": 0, "fehler": 0},
+                          kanal="workspace:readFile")
+    monkeypatch.setattr(wb.video_rueckweg, "rueckweg_durchgang", spion)
+    db = object()
+    z = wb.rueckweg(db)
+    assert z == {"notizen": 1, "konzepte": 1, "konflikte": 0, "fehler": 0}
+    assert spion.aufrufe == [{"db": db, "merker_pfad": str(rueckweg_env["stand"]),
+                              "anzeige_url": "https://anzeige.example.ts.net", "mandant": "m-1"}]
+    assert gesehen == [{"url": "http://127.0.0.1:3220/rpc/workspace:readFile", "auth": f"Bearer {NOTIZ_GEHEIM}",
+                        "host": "127.0.0.1:3220", "timeout": 10,
+                        "body": b'{"path": "knowledge/Konzepte/X.html"}'}]
+    # der bisherige Weg bleibt beim alten Schluessel
+    gesehen.clear()
+    wb._rpc("todo:get", None)
+    assert gesehen[0]["auth"] == f"Bearer {ALT_GEHEIM}"
+
+
+def test_rueckweg_liest_den_schluessel_jeden_durchgang_neu(rueckweg_env, monkeypatch):
+    auth = []
+    monkeypatch.setattr(wb.urllib.request, "urlopen",
+                        lambda anfrage, timeout: auth.append(anfrage.get_header("Authorization")) or Antwort())
+    monkeypatch.setattr(wb.video_rueckweg, "rueckweg_durchgang", RueckwegSpion(kanal="workspace:readFile"))
+    wb.rueckweg(object())
+    rueckweg_env["notiz"].write_text("NEU-schluessel-2", encoding="utf-8")
+    wb.rueckweg(object())
+    assert auth == [f"Bearer {NOTIZ_GEHEIM}", "Bearer NEU-schluessel-2"]
+
+
+def test_rueckweg_merker_vorgabe_im_home(rueckweg_env, monkeypatch):
+    monkeypatch.delenv("WERKBANK_RUECKWEG_STAND")
+    monkeypatch.delenv("MARKETING_ANZEIGE_URL")
+    spion = RueckwegSpion()
+    monkeypatch.setattr(wb.video_rueckweg, "rueckweg_durchgang", spion)
+    wb.rueckweg(object())
+    assert spion.aufrufe[0]["merker_pfad"] == os.path.expanduser("~/.local/state/werkbank-rueckweg.json")
+    assert spion.aufrufe[0]["anzeige_url"] == ""
+
+
+@pytest.mark.parametrize("art", ["fehlt", "leer"])
+def test_rueckweg_ohne_lesbaren_schluessel_setzt_aus_ein_log_nur_typname(art, rueckweg_env, monkeypatch, caplog):
+    if art == "fehlt":
+        rueckweg_env["notiz"].unlink()
+    else:
+        rueckweg_env["notiz"].write_text("  \n", encoding="utf-8")
+    spion = RueckwegSpion()
+    monkeypatch.setattr(wb.video_rueckweg, "rueckweg_durchgang", spion)
+    with caplog.at_level(logging.INFO, logger="werkbank-bote"):
+        assert wb.rueckweg(object()) is None
+        assert wb.rueckweg(object()) is None
+    assert spion.aufrufe == []
+    fehler = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(fehler) == 1
+    assert str(rueckweg_env["notiz"]) not in caplog.text and "notiz-key" not in caplog.text
+    erwartet = "FileNotFoundError" if art == "fehlt" else "ValueError"
+    assert erwartet in fehler[0].getMessage()
+
+
+def test_takt_rueckweg_wirft_durchgang_bleibt_gleich(rueckweg_env, monkeypatch, caplog):
+    class Boese(Exception):
+        pass
+
+    def wirft(db=None):
+        raise Boese(f"Bearer {NOTIZ_GEHEIM}")
+
+    lebend = [V(0, "wartend"), V(1, "wartend")]
+    erwartet = wb.durchgang(FakeDb(lebend), FakeRpc())
+    monkeypatch.setattr(wb, "rueckweg", wirft)
+    db, rpc = FakeDb(lebend), FakeRpc()
+    with caplog.at_level(logging.INFO, logger="werkbank-bote"):
+        z = wb.takt(db, rpc)
+    assert z == erwartet == {"eingestellt": 2, "zurueckgezogen": 0, "abgehakt": 0, "entschieden": 0}
+    assert "Boese" in caplog.text and NOTIZ_GEHEIM not in caplog.text and "Bearer" not in caplog.text
+
+
+def test_takt_ruft_rueckweg_nach_durchgang_auch_ohne_basis_url(rueckweg_env, monkeypatch):
+    monkeypatch.delenv("WERKBANK_UI_BASIS_URL")
+    reihenfolge = []
+    monkeypatch.setattr(wb, "durchgang", lambda db, rpc: reihenfolge.append("durchgang") or {"x": 1})
+    monkeypatch.setattr(wb, "rueckweg", lambda db: reihenfolge.append(("rueckweg", db)) or {})
+    db = object()
+    assert wb.takt(db, FakeRpc()) == {"x": 1}
+    assert reihenfolge == ["durchgang", ("rueckweg", db)]
+
+
+def test_hauptschleife_nutzt_takt(monkeypatch):
+    aufrufe = []
+    monkeypatch.setattr(wb, "_logging_einrichten", lambda: None)
+    monkeypatch.setattr(wb.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(wb, "takt", lambda: aufrufe.append(1) or wb._STOPP.set())
+    try:
+        assert wb.main() == 0
+    finally:
+        wb._STOPP.clear()
+    assert aufrufe == [1]
+
+
+class FertigeDb:
+    def query_via_docker(self, sql, params=None, container=None, streng=False):
+        assert streng and params == {"mandant": "m-1"}
+        return [{"id": "abcdef12-0000-0000-0000-000000000000", "mandant": "m-1",
+                 "konzept_pfad": "knowledge/Konzepte/Mein Konzept.html", "datei": "clip.mp4", "fassung": 1,
+                 "dauer_s": 75, "angelegt_ts": 1765800000.0, "fertig_um": "15.12.2026 10:00"}]
+
+
+@pytest.mark.parametrize("fehler", ["http", "netz"])
+def test_notiz_schluessel_erscheint_nie_im_log(fehler, rueckweg_env, monkeypatch, caplog):
+    """Echter rueckweg_durchgang, gescheiterte HTTP-Aufrufe, deren Fehlertext den Schluessel enthaelt."""
+    gesendet = []
+
+    def urlopen(anfrage, timeout):
+        gesendet.append(anfrage.get_header("Authorization"))
+        if fehler == "http":
+            raise wb.urllib.error.HTTPError(anfrage.full_url, 401, f"Bearer {NOTIZ_GEHEIM}", {},
+                                            io.BytesIO(f"Bearer {NOTIZ_GEHEIM}".encode()))
+        raise wb.urllib.error.URLError(f"Bearer {NOTIZ_GEHEIM}")
+
+    monkeypatch.setattr(wb.urllib.request, "urlopen", urlopen)
+    with caplog.at_level(logging.DEBUG):
+        z = wb.rueckweg(FertigeDb())
+    assert gesendet and set(gesendet) == {f"Bearer {NOTIZ_GEHEIM}"}
+    assert z is not None and z["fehler"] >= 1 and NOTIZ_GEHEIM not in repr(z)
+    erwartet = "HTTPError" if fehler == "http" else "URLError"
+    assert erwartet in caplog.text                       # der Fehlerweg wurde wirklich durchlaufen
+    alles = caplog.text + " ".join(r.getMessage() for r in caplog.records)
+    assert NOTIZ_GEHEIM not in alles and ALT_GEHEIM not in alles

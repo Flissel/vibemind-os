@@ -14,7 +14,9 @@ Muster ist freigabe_bote.py aus sales-claw. Regeln:
   wird; ein Durchgang in diesem kurzen Fenster hielte die Zeile fuer verloren und stellte sie erneut ein. (2) Das
   Signal-Buch von Rowboat behaelt nur die letzten 200 Eintraege; nach langem Ausfall des Boten kann ein "dismissed"
   herausgefallen sein, die Zeile wird dann erneut eingestellt statt als "nochmal" gelesen.
-- Fehlt WERKBANK_UI_BASIS_URL, fasst der Bote weder Rowboat noch die Datenbank an."""
+- Fehlt WERKBANK_UI_BASIS_URL, fasst der Bote weder Rowboat noch die Datenbank an (fuer die Vorschlaege).
+- Nach jedem Durchgang laeuft der Rueckweg des fertigen Videos (video_rueckweg) mit eigenem, engem Notiz-Schluessel
+  aus WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI; er haengt nicht an WERKBANK_UI_BASIS_URL und stoert den Durchgang nie."""
 from __future__ import annotations
 
 import json
@@ -29,6 +31,7 @@ import urllib.request
 from dataclasses import dataclass, field
 
 from spaces.marketing.sync import _db
+from spaces.marketing.workers import video_rueckweg
 
 LOG = logging.getLogger("werkbank-bote")
 
@@ -42,6 +45,8 @@ KURZ_MAX = 80
 _KENNUNG_IM_LINK = re.compile(r"/marketing/werkbank/v/(wb-[a-z2-7]{10})\)", re.IGNORECASE)
 _STOPP = threading.Event()
 _BASIS_GEMELDET = False
+_RUECKWEG_GEMELDET: set[str] = set()   # je Prozess hoechstens eine Meldung je Grund (Rueckweg aus/ausgesetzt)
+RUECKWEG_STAND_VORGABE = "~/.local/state/werkbank-rueckweg.json"
 
 
 def _rpc_url() -> str:
@@ -170,11 +175,14 @@ def planen(lebend: list[dict], stand: RowboatStand, basis: str) -> Plan:
     return plan
 
 
-def _rpc(kanal: str, body):
+def _rpc(kanal: str, body, schluessel: str | None = None):
+    """``schluessel`` None = der bisherige Schluessel aus WERKBANK_ROWBOAT_SCHLUESSEL_DATEI."""
+    if schluessel is None:
+        schluessel = _schluessel()
     anfrage = urllib.request.Request(
         f"{_rpc_url()}/rpc/{kanal}",
         data=json.dumps(body).encode("utf-8"),
-        headers={"Authorization": f"Bearer {_schluessel()}",
+        headers={"Authorization": f"Bearer {schluessel}",
                  "Host": ROWBOAT_HOST,
                  "Content-Type": "application/json"},
         method="POST")
@@ -312,6 +320,61 @@ def durchgang(db=_db, rpc=_rpc) -> dict:
     return zaehler
 
 
+def _einmal_melden(grund: str, text: str, *args) -> None:
+    if grund not in _RUECKWEG_GEMELDET:
+        _RUECKWEG_GEMELDET.add(grund)
+        LOG.error(text, *args)
+
+
+def _notiz_schluessel(datei: str) -> str:
+    with open(datei, encoding="utf-8") as f:
+        schluessel = f.read().strip()
+    if not schluessel:
+        raise ValueError("leer")
+    return schluessel
+
+
+def rueckweg(db=_db) -> dict | None:
+    """Rueckweg des fertigen Videos nach Rowboat (video_rueckweg) mit eigenem, engem Notiz-Schluessel.
+
+    Unabhaengig von WERKBANK_UI_BASIS_URL. Einstellungen werden je Durchgang gelesen (Schluesselwechsel greift ohne
+    Neustart). Fehlt WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI oder WERKBANK_RUECKWEG_MANDANT, ist der Rueckweg aus
+    (None, einmal je Prozess gemeldet, nur der Name der Einstellung). Ist die Schluesseldatei nicht lesbar oder leer,
+    setzt dieser Durchgang aus (None, einmal je Prozess, nur der Typname). Der Schluessel steht nie in Log oder
+    Rueckgabe."""
+    datei = os.environ.get("WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI", "").strip()
+    mandant = os.environ.get("WERKBANK_RUECKWEG_MANDANT", "").strip()
+    if not datei:
+        _einmal_melden("datei", "WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI fehlt - Rueckweg nach Rowboat ist aus.")
+        return None
+    if not mandant:
+        _einmal_melden("mandant", "WERKBANK_RUECKWEG_MANDANT fehlt - Rueckweg nach Rowboat ist aus.")
+        return None
+    try:
+        schluessel = _notiz_schluessel(datei)
+    except Exception as e:  # noqa: BLE001 - nur der Typ ins Log, nie Pfad oder Inhalt
+        _einmal_melden("schluessel", "Notiz-Schluessel nicht lesbar (%s) - Rueckweg setzt aus.", type(e).__name__)
+        return None
+    anzeige_url = os.environ.get("MARKETING_ANZEIGE_URL", "").strip().rstrip("/")
+    stand = os.path.expanduser(os.environ.get("WERKBANK_RUECKWEG_STAND", "").strip() or RUECKWEG_STAND_VORGABE)
+
+    def rpc(kanal: str, body):
+        return _rpc(kanal, body, schluessel=schluessel)
+
+    return video_rueckweg.rueckweg_durchgang(db, rpc, stand, anzeige_url, mandant)
+
+
+def takt(db=_db, rpc=_rpc) -> dict:
+    """Ein Takt der Hauptschleife: erst der bisherige Durchgang, dann der Rueckweg in eigenem try. Ein Fehler im
+    Rueckweg aendert weder den Durchgang noch haelt er die Schleife an; geloggt wird nur der Typname."""
+    zaehler = durchgang(db, rpc)
+    try:
+        rueckweg(db)
+    except Exception as e:  # noqa: BLE001 - nur der Typ ins Log, nie der Text (Schluessel)
+        LOG.error("Rueckweg abgebrochen: %s", type(e).__name__)
+    return zaehler
+
+
 def _stopp_anfordern(signum, _rahmen) -> None:
     LOG.info("%s empfangen - nach diesem Durchgang ist Schluss.", signal.Signals(signum).name)
     _STOPP.set()
@@ -333,7 +396,7 @@ def main() -> int:
     signal.signal(signal.SIGINT, _stopp_anfordern)
     LOG.info("Start: takt=%ds max_offen=%d", TAKT_S, MAX_OFFEN)
     while not _STOPP.is_set():
-        durchgang()
+        takt()
         _STOPP.wait(TAKT_S)
     return 0
 
