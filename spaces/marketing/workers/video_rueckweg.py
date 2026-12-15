@@ -12,6 +12,9 @@ nur Texte, ohne Netz, Datenbank oder Dateien:
   Steuerzeichen, gekappt auf 160 Zeichen (kein eingeschleuster Link); der Link ``Ansehen`` ungekappt, hoechstens 500.
 - ``konzept_ergaenzen(html, name, fertig)``: Konzeptseite mit Verweis (``bezuege`` im Datenblock und Kasten vor
   ``</body>``) oder None, wenn das Konzept unberuehrt bleiben muss.
+- ``fertige_lesen(db, mandant)`` und ``rueckweg_durchgang(db, rpc, merker_pfad, anzeige_url, mandant)``: der
+  Durchgang je Takt (nur SELECT auf der Datenbank, Rowboat nur ueber ``workspace:readFile``/``workspace:writeFile``,
+  ein kleiner Merker in einer Datei).
 
 Der Datenblock bleibt Zeichen fuer Zeichen gleich bis auf den Wert von ``bezuege``: er wird nicht neu serialisiert,
 der neue Eintrag wird als JSON-Text direkt nach dem oeffnenden ``[`` eingefuegt. Danach wird die neue Seite mit
@@ -22,8 +25,11 @@ from __future__ import annotations
 
 import html as _html
 import json
+import logging
 import math
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -369,3 +375,204 @@ def konzept_ergaenzen(html: str, name: str, f: Fertig) -> str | None:
     if {s: w for s, w in neu_obj.items() if s != "bezuege"} != ohne or neu_obj.get("bezuege") != erwartet_bezuege:
         return None
     return neu
+
+
+# --- Durchgang je Takt -----------------------------------------------------------------------------------
+
+LOG = logging.getLogger("werkbank-bote.rueckweg")
+
+MAX_JE_DURCHGANG = 5            # Konzepte mit einem Schreibversuch (Notiz oder Verweis) je Durchgang
+
+# Eine einzige SELECT-Abfrage ohne Semikolon (``_db.query_via_docker`` legt sie in jsonb_agg). Nur lesen.
+_FERTIGE_SQL = """
+SELECT a.id::text AS id,
+       a.mandant::text AS mandant,
+       a.eingabe->'konzept'->>'pfad' AS konzept_pfad,
+       a.ergebnis->'datei' AS datei,
+       a.ergebnis->'fassung' AS fassung,
+       a.ergebnis->'dauer_s' AS dauer_s,
+       extract(epoch from w.geaendert)::float8 AS fertig_ts,
+       to_char(w.geaendert AT TIME ZONE 'Europe/Berlin', 'DD.MM.YYYY HH24:MI') AS fertig_um
+  FROM auftrag.auftraege a
+  JOIN marketing.video_werke w ON w.auftrag = a.id
+ WHERE a.art = 'video'
+   AND a.mandant::text = %(mandant)s
+   AND left(a.eingabe->'konzept'->>'pfad', 19) = 'knowledge/Konzepte/'
+   AND a.ergebnis ? 'datei'
+   AND a.geaendert > now() - interval '14 days'
+"""
+
+
+def _zahl(v: object) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    x = float(v)
+    return x if math.isfinite(x) else None
+
+
+def _fertig_aus_zeile(z: object, mandant: str) -> Fertig | None:
+    """Eine DB-Zeile als Fertig, oder None (anderer Mandant, ungueltiger Pfad, fehlende/kaputte Werte)."""
+    if not isinstance(z, dict) or z.get("mandant") != mandant:
+        return None
+    auftrag, pfad, datei, fertig_um = z.get("id"), z.get("konzept_pfad"), z.get("datei"), z.get("fertig_um")
+    if not isinstance(auftrag, str) or not auftrag or konzept_name(pfad) is None:
+        return None
+    if not isinstance(datei, str) or not datei or not isinstance(fertig_um, str):
+        return None
+    fassung, dauer_s, fertig_ts = _zahl(z.get("fassung")), _zahl(z.get("dauer_s")), _zahl(z.get("fertig_ts"))
+    if fassung is None or not fassung.is_integer() or fassung < 1:
+        return None
+    if dauer_s is None or dauer_s < 0 or fertig_ts is None:
+        return None
+    return Fertig(auftrag_id=auftrag, konzept_pfad=pfad, datei=datei, fassung=int(fassung), dauer_s=dauer_s,
+                  fertig_um=fertig_um, fertig_ts=fertig_ts)
+
+
+def fertige_lesen(db, mandant: str) -> list[Fertig]:
+    """Fertige Video-Auftraege des Mandanten aus Rowboat-Konzepten (letzte 14 Tage). Wirft bei DB-Fehlern.
+
+    Der Mandant steht als Parameter im SQL und wird hier je Zeile noch einmal geprueft.
+    """
+    zeilen = db.query_via_docker(_FERTIGE_SQL, {"mandant": mandant}, streng=True)
+    return [f for f in (_fertig_aus_zeile(z, mandant) for z in zeilen or []) if f is not None]
+
+
+def _merker_laden(pfad: str) -> dict[str, dict]:
+    """Merker ``{notizpfad: {"auftrag", "fassung", "konzept"}}``; fehlt/kaputt -> leer, kaputte Eintraege fallen weg."""
+    try:
+        with open(pfad, encoding="utf-8") as f:
+            roh = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(roh, dict):
+        return {}
+    merker: dict[str, dict] = {}
+    for schluessel, e in roh.items():
+        if (isinstance(e, dict) and isinstance(e.get("auftrag"), str) and type(e.get("fassung")) is int
+                and isinstance(e.get("konzept"), bool)):
+            merker[schluessel] = {"auftrag": e["auftrag"], "fassung": e["fassung"], "konzept": e["konzept"]}
+    return merker
+
+
+def _merker_speichern(pfad: str, merker: dict[str, dict]) -> None:
+    """Atomar: Temp-Datei im selben Ordner, dann os.replace. Legt den Ordner bei Bedarf an."""
+    ordner = os.path.dirname(os.path.abspath(pfad))
+    os.makedirs(ordner, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".rueckweg-", suffix=".tmp", dir=ordner)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(merker, f, ensure_ascii=False, indent=1, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, pfad)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def _juengste_je_konzept(fertige: list[Fertig]) -> list[tuple[str, Fertig]]:
+    """Je Konzept nur der juengste fertige Auftrag; Ergebnis juengste zuerst."""
+    geordnet = sorted(fertige, key=lambda f: (f.fertig_ts, f.fassung, f.auftrag_id), reverse=True)
+    gesehen: dict[str, Fertig] = {}
+    for f in geordnet:
+        name = konzept_name(f.konzept_pfad)
+        if name is not None and name not in gesehen:
+            gesehen[name] = f
+    return list(gesehen.items())
+
+
+def _schreiben(rpc, pfad: str, text: str, etag: str | None = None) -> None:
+    opts: dict[str, object] = {"encoding": "utf8", "atomic": True}
+    if etag is not None:
+        opts["expectedEtag"] = etag
+    antwort = rpc("workspace:writeFile", {"path": pfad, "data": text, "opts": opts})
+    if not isinstance(antwort, dict):
+        raise ValueError("writeFile ohne Antwort")
+
+
+def _konzept_lesen(rpc, pfad: str) -> tuple[str, str]:
+    antwort = rpc("workspace:readFile", {"path": pfad})
+    if not isinstance(antwort, dict):
+        raise ValueError("readFile ohne Antwort")
+    data, etag = antwort.get("data"), antwort.get("etag")
+    if antwort.get("encoding", "utf8") != "utf8" or not isinstance(data, str) or not isinstance(etag, str) or not etag:
+        raise ValueError("readFile unbrauchbar")
+    return data, etag
+
+
+def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str) -> dict:
+    """Ein Durchgang: Notiz neben jedes Konzept mit neu fertigem Video, dann Verweis im Konzept.
+
+    - Ohne ``mandant`` weder Datenbank noch Rowboat. DB-Fehler: ``fehler`` +1, kein RPC.
+    - Je Konzept zaehlt nur der juengste fertige Auftrag. Die Notiz wird nur geschrieben, wenn Auftrag oder Fassung
+      vom Merker abweichen; danach der Verweis im Konzept (``expectedEtag`` aus dem Lesen). Scheitert dessen
+      Schreiben, zaehlt ``konflikte`` und nur der Verweis wird im naechsten Durchgang wiederholt.
+    - Hoechstens ``MAX_JE_DURCHGANG`` Konzepte mit Schreibversuch, juengste zuerst; der Rest wartet.
+    - Ins Log nur Zaehler, 8 Zeichen der Auftrags-ID und Typnamen von Fehlern.
+    """
+    zaehler = {"notizen": 0, "konzepte": 0, "konflikte": 0, "fehler": 0}
+    if not isinstance(mandant, str) or not mandant.strip():
+        return zaehler
+    try:
+        fertige = fertige_lesen(db, mandant)
+    except Exception as e:  # noqa: BLE001 - nur der Typ ins Log
+        LOG.error("Rueckweg: Datenbank %s", type(e).__name__)
+        zaehler["fehler"] += 1
+        return zaehler
+
+    merker = _merker_laden(merker_pfad)
+    geaendert = False
+    versuche = 0
+    for name, f in _juengste_je_konzept(fertige):
+        kurz = f.auftrag_id[:8]
+        pfad = notiz_pfad(name)
+        eintrag = merker.get(pfad)
+        notiz_noetig = eintrag is None or eintrag["auftrag"] != f.auftrag_id or eintrag["fassung"] != f.fassung
+        if not notiz_noetig and eintrag["konzept"]:
+            continue
+        if versuche >= MAX_JE_DURCHGANG:
+            break
+        versuche += 1
+
+        if notiz_noetig:
+            try:
+                _schreiben(rpc, pfad, notiz_text(f, name, anzeige_url))
+            except Exception as e:  # noqa: BLE001
+                LOG.warning("Rueckweg %s: Notiz %s", kurz, type(e).__name__)
+                zaehler["fehler"] += 1
+                continue
+            zaehler["notizen"] += 1
+            eintrag = {"auftrag": f.auftrag_id, "fassung": f.fassung, "konzept": False}
+            merker[pfad] = eintrag
+            geaendert = True
+
+        try:
+            alt, etag = _konzept_lesen(rpc, f.konzept_pfad)
+            neu = konzept_ergaenzen(alt, name, f)
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("Rueckweg %s: Konzept lesen %s", kurz, type(e).__name__)
+            zaehler["fehler"] += 1
+            continue
+        if neu is not None and neu != alt:
+            try:
+                _schreiben(rpc, f.konzept_pfad, neu, etag)
+            except Exception as e:  # noqa: BLE001 - Etag-Konflikt und andere Fehler sehen gleich aus
+                LOG.warning("Rueckweg %s: Konzept schreiben %s", kurz, type(e).__name__)
+                zaehler["konflikte"] += 1
+                continue
+            zaehler["konzepte"] += 1
+        eintrag["konzept"] = True
+        geaendert = True
+
+    if geaendert:
+        try:
+            _merker_speichern(merker_pfad, merker)
+        except Exception as e:  # noqa: BLE001
+            LOG.error("Rueckweg: Merker speichern %s", type(e).__name__)
+            zaehler["fehler"] += 1
+    if any(zaehler.values()):
+        LOG.info("Rueckweg: %s", zaehler)
+    return zaehler
