@@ -38,9 +38,10 @@ Agent Notes/, ...) wird still uebersprungen, ohne Hinweis. Aus companys/ nur der
 (real aufgeloest, wie beim Markenwissen ueber `markenwissen.ordner_finden`); ein fremder Mandant oder kein
 Mandantenordner: still uebersprungen. Sie zaehlen gegen das Budget.
 
-Material fuer Videos kommt damit aus genau fuenf Stellen: Marke.md/Markenhandbuch.md/Newsletter/ der Firma,
+Material fuer Videos kommt damit aus genau sechs Stellen (15.12.: dazu die Fakten aus dem Stilprofil der Marke): Marke.md/Markenhandbuch.md/Newsletter/ der Firma,
 `Video-Material/` im Firmenordner, die in WERKBANK_ROWBOAT_QUELLEN freigegebenen Rowboat-Quellen, die
-Konzeptdatei des Auftrags unter knowledge/Konzepte/ und deren Bezuege unter knowledge/.
+Konzeptdatei des Auftrags unter knowledge/Konzepte/, deren Bezuege unter knowledge/ und das Dokument
+"Unterlagen der Firma (Auszug)" aus `stil_werkbank.fakten_dokument` (PC-Ablage MARKETING_STIL_ABLAGE).
 Kundennamen darf ein Video nur nennen, wenn sie im Auftrag stehen.
 
 `holen` wirft nie. Rowboat ist fail-soft: ist es nicht erreichbar, steht das in `hinweise`.
