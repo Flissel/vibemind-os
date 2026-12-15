@@ -277,6 +277,18 @@ class Probe:
             self.werke[aid]["werk"]["video_veraltet"] = True
             return True
 
+    def ton_neu(self, mandant: str, aid: str, nr: int) -> bool:
+        """Nur Ton neu (115): wie oeffnen ohne Wunsch; das Layout bleibt (layout_versatz - 1)."""
+        with self.sperre:
+            s = self._szene(mandant, aid, nr)
+            if s is None or s["stand"] != "fertig":
+                return False
+            s.update({"stand": "text_ok", "clip_datei": None, "dauer_s": None,
+                      "layout_versatz": int(s.get("layout_versatz") or 0) - 1})
+            self._wunsch_merken(s, None)
+            self.werke[aid]["werk"]["video_veraltet"] = True
+            return True
+
     def neu_schreiben(self, mandant: str, aid: str, nr: int | None, wunsch: str) -> bool:
         with self.sperre:
             werk = self._werk(mandant, aid)
@@ -359,6 +371,7 @@ class Probe:
                 "uebergaben": lambda mandant: {"uebergaben": [], "ohne_firma": 0, "nicht_eingerichtet": 0},
                 "werke": self.werke_liste, "werk": self.werk_lesen, "werk_urteil": self.urteil,
                 "werk_wunsch": self.wunsch, "werk_text_selbst": self.text_selbst, "werk_szene_oeffnen": self.oeffnen,
+                "werk_szene_ton_neu": self.ton_neu,
                 "werk_neu_schreiben": self.neu_schreiben, "werk_szene_nochmal": self.nochmal,
                 "werk_neu_bauen": self.neu_bauen, "werk_wunsch_entwurf": self.wunsch_entwurf,
                 "werk_verbessern": self.verbessern, "werk_ganz_neu": self.ganz_neu, "werk_an_sales": self.an_sales}

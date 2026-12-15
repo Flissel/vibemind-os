@@ -1089,9 +1089,10 @@ def _ton_seite(a, stand: str = "werkbank", gesendet: bool = False):
 
 
 def _neu_gesprochen(a, nr: int = 3) -> None:
-    """Was video_szene_oeffnen ohne Wunsch aus der Szene macht: text_ok, neue Variante, Clip leer."""
+    """Was video_szene_ton_neu (115) aus der Szene macht: text_ok, neue Variante, Layout-Versatz - 1, Clip leer."""
     s = next(s for s in a.werk["szenen"] if s["nr"] == nr)
-    s.update({"stand": "text_ok", "variante": (s.get("variante") or 1) + 1, "clip_datei": None, "dauer_s": None})
+    s.update({"stand": "text_ok", "variante": (s.get("variante") or 1) + 1,
+              "layout_versatz": (s.get("layout_versatz") or 0) - 1, "clip_datei": None, "dauer_s": None})
 
 
 @pytest.mark.parametrize("stand", ["werkbank", "erzeugt", "wartet_freigabe"])
@@ -1148,13 +1149,14 @@ def test_ton_neu_kostensatz_wortlaut_am_knopf(c, a):
         assert verboten not in block, verboten
 
 
-def test_ton_neu_ruft_oeffnen_ohne_wunsch(c, a):
+def test_ton_neu_ruft_ton_neu_nicht_oeffnen(c, a):
     _ton_seite(a)
     v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
     r = _post(c, TON_NEU, {"v": v3, "wunsch": "anders", "w-3": "anders", "t-3": "Neuer Text."})
     assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=ton_neu&s=3#szene-3"
-    assert a.von("werk_szene_oeffnen") == [("alpha", AID, 3)]          # ohne Wunsch: kein Text, keine Fassung
-    assert a.schreibend() == {"werk_szene_oeffnen"}
+    assert a.von("werk_szene_ton_neu") == [("alpha", AID, 3)]          # ohne Wunsch: kein Text, keine Fassung
+    assert a.von("werk_szene_oeffnen") == []                            # oeffnen schoebe das Layout weiter (115)
+    assert a.schreibend() == {"werk_szene_ton_neu"}
     _neu_gesprochen(a)
     t = _get(c, r.headers["location"].split("#", 1)[0]).text
     li = _li(t, 3)
@@ -1178,6 +1180,30 @@ def test_daten_werk_szene_oeffnen_ohne_wunsch_bis_zur_funktion(monkeypatch):
     assert f.value.art == "abgelehnt"
 
 
+def test_daten_werk_szene_ton_neu_bis_zur_funktion(monkeypatch):
+    """Nur Ton neu (115): eigene Pult-Route und eigene SQL-Funktion, die das Layout behaelt; nie video_szene_oeffnen.
+    Schutz wie dort: Mandant, nicht nach dem Senden, false -> abgelehnt."""
+    monkeypatch.setenv(daten.PULT_ENV, "pult")
+    sid = "cccccccc-3333-4333-8333-333333333333"
+    sql, gepruefte = [], []
+    monkeypatch.setattr(werkbank_api, "_pult_werk", lambda a_, m: gepruefte.append(("mandant", a_, m)) or {"mandant": m})
+    monkeypatch.setattr(werkbank_api, "_szene_id", lambda a_, nr: sid)
+    monkeypatch.setattr(werkbank_api, "_gesendet", lambda a_: gepruefte.append(("gesendet", a_)) or False)
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: sql.append(f()) or {"ok": True})
+    assert daten.werk_szene_ton_neu("alpha", AID, 3) is True
+    assert sql == [f"SELECT marketing.video_szene_ton_neu('{sid}'::uuid) AS ok"]
+    assert gepruefte == [("mandant", AID, "alpha"), ("gesendet", AID)]
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: {"ok": False})
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_szene_ton_neu("alpha", AID, 3)
+    assert f.value.art == "abgelehnt"
+    monkeypatch.setattr(werkbank_api, "_gesendet", lambda a_: True)
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: sql.append(f()) or {"ok": True})
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_szene_ton_neu("alpha", AID, 3)
+    assert f.value.art == "abgelehnt" and len(sql) == 1
+
+
 def test_ton_neu_doppelt_abgeschickt_ruhiger_hinweis(c, a):
     """Zweites Absenden derselben Seite: die Szene spricht schon neu (text_ok), die Marke passt nicht mehr. Kein
     zweiter Aufruf, statt eines Fehlers der ruhige Hinweis "laeuft schon" in der Szene."""
@@ -1190,7 +1216,7 @@ def test_ton_neu_doppelt_abgeschickt_ruhiger_hinweis(c, a):
         r = _post(c, TON_NEU, {"v": v3})
         assert r.status_code == 303, stand
         assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=ton_laeuft&s=3#szene-3", stand
-    assert a.von("werk_szene_oeffnen") == [("alpha", AID, 3)]
+    assert a.von("werk_szene_ton_neu") == [("alpha", AID, 3)] and a.von("werk_szene_oeffnen") == []
     t = _get(c, f"/oberflaeche/werkbank/{AID}?m=ton_laeuft&s=3").text
     li = _li(t, 3)
     laeuft = "Läuft schon: Diese Szene wird gerade neu gesprochen."
@@ -1208,24 +1234,24 @@ def test_ton_neu_409_ruhiger_hinweis(c, a, monkeypatch):
     def anderer_klick_war_schneller(*werte):
         gerufen.append(werte)
         _neu_gesprochen(a)
-        raise daten.DatenFehler("abgelehnt", "Die Szene kann gerade nicht geöffnet werden")
-    monkeypatch.setattr(daten, "werk_szene_oeffnen", anderer_klick_war_schneller)
+        raise daten.DatenFehler("abgelehnt", "Die Szene kann gerade nicht neu gesprochen werden")
+    monkeypatch.setattr(daten, "werk_szene_ton_neu", anderer_klick_war_schneller)
     r = _post(c, TON_NEU, {"v": v3})
     assert r.status_code == 303 and "m=ton_laeuft&s=3" in r.headers["location"] and len(gerufen) == 1
 
     _ton_seite(a)
-    monkeypatch.setattr(daten, "werk_szene_oeffnen", lambda *w: gerufen.append(w) or (_neu_gesprochen(a) or False))
+    monkeypatch.setattr(daten, "werk_szene_ton_neu", lambda *w: gerufen.append(w) or (_neu_gesprochen(a) or False))
     r = _post(c, TON_NEU, {"v": werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)})
     assert r.status_code == 303 and "m=ton_laeuft&s=3" in r.headers["location"] and len(gerufen) == 2
 
     _ton_seite(a)                                              # abgelehnt, Szene unveraendert fertig (Auftragsstand)
-    monkeypatch.setattr(daten, "werk_szene_oeffnen", lambda *w: gerufen.append(w) or False)
+    monkeypatch.setattr(daten, "werk_szene_ton_neu", lambda *w: gerufen.append(w) or False)
     r = _post(c, TON_NEU, {"v": werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)})
     assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden&s=3#szene-3"
 
     def weg(*w):
         raise daten.DatenFehler("nicht_erreichbar")
-    monkeypatch.setattr(daten, "werk_szene_oeffnen", weg)
+    monkeypatch.setattr(daten, "werk_szene_ton_neu", weg)
     r = _post(c, TON_NEU, {"v": werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)})
     assert r.status_code == 503
 

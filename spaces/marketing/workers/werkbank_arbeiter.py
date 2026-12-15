@@ -930,6 +930,16 @@ def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
                            or zeile.get("bildart") == "avatar_gross"}
 
 
+def _layout_variante(zeile: dict, variante: int) -> int:
+    """Variante, mit der die Szene gerendert wird (Folien-Layout): variante + layout_versatz (Migration 115). "Nur Ton
+    neu" zaehlt variante hoch und layout_versatz herunter, das Layout bleibt also. Fehlt das Feld (alter Server) oder
+    ist es keine ganze Zahl, gilt 0. Dateiname und Clip-Schutz nehmen weiter die echte variante."""
+    versatz = zeile.get("layout_versatz")
+    if not isinstance(versatz, int) or isinstance(versatz, bool):
+        versatz = 0
+    return variante + versatz
+
+
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     aid = str(werk["auftrag"])
     _fehler_nachmelden(c, werk)
@@ -963,7 +973,9 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         phase = "rendern"
         ziel = ordner / name
         rahmen = erklaer_rahmen(werk, zeile)
-        szene = {**zeile, "erklaer": rahmen} if rahmen is not None else zeile
+        szene = {**zeile, "variante": _layout_variante(zeile, variante)}     # nur fuers Layout (115)
+        if rahmen is not None:
+            szene["erklaer"] = rahmen
         eigene = erklaer_marke(werk) if rahmen is not None else None      # Aussehen einer anderen Firma
         marke = c.marke(eigene[0] if eigene else str(werk.get("mandant") or ""))
         if eigene and eigene[2] and os.path.isfile(eigene[2]):

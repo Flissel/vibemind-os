@@ -687,6 +687,45 @@ def test_oeffnen_wunsch_zu_lang_422(db, c):
     assert c.post(f"{PW}/{AID}/szene/2/oeffnen", json=body, headers=P).status_code == 422 and db.sql == []
 
 
+# --- Nur Ton neu (Migration 115): eigene Funktion, die das Layout der Szene behaelt ----------------------------------
+
+TON_NEU_SQL = f"SELECT marketing.video_szene_ton_neu('{SID}'::uuid) AS ok"
+
+
+def test_pult_ton_neu_ruft_die_neue_funktion_nicht_oeffnen(db, c):
+    body = {"mandant": KOPF_OK["mandant"], "von": "seite", "wunsch": "anders"}     # ein Wunsch zaehlt hier nicht
+    db.antworten = [[KOPF_OK], [{"id": SID}], GESENDET_NEIN, [{"ok": True}]]
+    r = c.post(f"{PW}/{AID}/szene/2/ton-neu", json=body, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert "an = 'marketing'" in db.sql[0] and "nr = 2" in db.sql[1]
+    assert db.sql[2] == f"SELECT marketing._video_gesendet('{AID}'::uuid) AS gesendet"
+    assert db.sql[3:] == [TON_NEU_SQL]
+    assert not any("video_szene_oeffnen" in s or "anders" in s for s in db.sql)
+
+
+def test_pult_ton_neu_abgelehnt_409(db, c):
+    db.antworten = [[KOPF_OK], [{"id": SID}], GESENDET_NEIN, [{"ok": False}]]
+    r = c.post(f"{PW}/{AID}/szene/2/ton-neu", json={"mandant": KOPF_OK["mandant"], "von": "seite"}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == "Die Szene kann gerade nicht neu gesprochen werden"
+    assert db.sql[-1] == TON_NEU_SQL
+
+
+def test_pult_ton_neu_fremder_mandant_404_ohne_schluessel_401_unbekannte_szene_404(db, c):
+    db.antworten = [[KOPF_OK]]
+    r = c.post(f"{PW}/{AID}/szene/2/ton-neu", json={"mandant": "beispielfirma", "von": "seite"}, headers=P)
+    assert r.status_code == 404 and len(db.sql) == 1
+    assert c.post(f"{PW}/{AID}/szene/2/ton-neu", json={"mandant": KOPF_OK["mandant"], "von": "seite"}
+                  ).status_code == 401 and len(db.sql) == 1
+    db.antworten = [[KOPF_OK], []]
+    r = c.post(f"{PW}/{AID}/szene/9/ton-neu", json={"mandant": KOPF_OK["mandant"], "von": "seite"}, headers=P)
+    assert r.status_code == 404 and not any("video_szene_ton_neu" in s for s in db.sql)
+    db.sql.clear()
+    assert c.post(f"{PW}/kein-auftrag/szene/2/ton-neu", json={"mandant": KOPF_OK["mandant"], "von": "seite"},
+                  headers=P).status_code == 404 and db.sql == []
+    assert c.post(f"{PW}/{AID}/szene/2/ton-neu", json={"mandant": KOPF_OK["mandant"]},
+                  headers=P).status_code == 422 and db.sql == []
+
+
 def test_aufgegebene_szene_grund_sichtbar_dann_neuer_wunsch(db, c):
     """C1 an der API: der Arbeiter meldet die Aufgabe, die Szenenseite sieht den Grund, der Wunsch geht an die
     SQL-Funktion (die den Grund loescht; danach fragt der Arbeiter einmal neu)."""
@@ -795,6 +834,8 @@ def test_nur_funktionsaufrufe_kein_insert_update_delete(db, c, monkeypatch):
         f"{PW}/{AID}/ganz-neu", json={"mandant": "fin2gether", "von": "f", "wunsch": "w"}, headers=P))
     lauf([[KOPF_OK], nein, ok], lambda: c.post(
         f"{PW}/{AID}/an-sales", json={"mandant": "fin2gether", "von": "f", "fassung": 1}, headers=P))
+    lauf([[KOPF_OK], [{"id": SID}], nein, ok], lambda: c.post(
+        f"{PW}/{AID}/szene/1/ton-neu", json={"mandant": KOPF_OK["mandant"], "von": "f"}, headers=P))
     assert len(db.sql) > 40
     schreibend = [s for s in db.sql if re.search(r"\b(INSERT|UPDATE|DELETE)\b", s, re.IGNORECASE)]
     assert schreibend == []
@@ -802,7 +843,7 @@ def test_nur_funktionsaufrufe_kein_insert_update_delete(db, c, monkeypatch):
     funktionen = [s for s in db.sql if s.startswith("SELECT marketing.video_") or s.startswith("SELECT auftrag.")]
     assert len(funktionen) >= 19                       # die Schreibwege laufen wirklich ueber Funktionen
     for neu in ("video_selbst_entscheiden(", "video_szene_wunsch_entwurf(", "video_verbessern(", "video_ganz_neu(",
-                "video_an_sales("):
+                "video_an_sales(", "video_szene_ton_neu("):
         assert any(f"SELECT marketing.{neu}" in s for s in funktionen), neu
 
 
@@ -1077,7 +1118,8 @@ def test_selbstlauf_routen_fremde_firma_404_ohne_schluessel_401(db, c, pfad, ext
 
 @pytest.mark.parametrize("pfad, extra, szene", [
     ("szene/2/oeffnen", {"wunsch": "w"}, True), ("szene/2/text", {"text": "t", "fassung": 1}, True),
-    ("szene/2/nochmal-versuchen", {}, True), ("video/neu-bauen", {}, False), ("verbessern", {}, False),
+    ("szene/2/nochmal-versuchen", {}, True), ("szene/2/ton-neu", {}, True), ("video/neu-bauen", {}, False),
+    ("verbessern", {}, False),
     ("ganz-neu", {"wunsch": "w"}, False), ("an-sales", {"fassung": 1}, False)])
 def test_gesendet_sperrt_alle_aenderungen(db, c, pfad, extra, szene):
     db.antworten = [[KOPF_OK]] + ([[{"id": SID}]] if szene else []) + [[{"gesendet": True}]]

@@ -589,11 +589,18 @@ def werk_szene_nochmal(mandant: str, aid: str, nr: int) -> bool:
 
 
 def werk_szene_oeffnen(mandant: str, aid: str, nr: int, wunsch: str | None = None) -> bool:
-    """Fertige Szene wieder oeffnen. Ohne Wunsch (Nur Ton neu, 15.12.): Text und Fassung bleiben, nur Stimme und Clip
-    entstehen neu (video_szene_oeffnen mit NULL)."""
+    """Fertige Szene wieder oeffnen. Ohne Wunsch: Text und Fassung bleiben, nur Stimme und Clip entstehen neu
+    (video_szene_oeffnen mit NULL), das Layout wechselt dabei. Der Knopf "Nur Ton neu" nimmt werk_szene_ton_neu."""
     from spaces.marketing.api import werkbank
     return _ok(_rufen(werkbank.pult_oeffnen, aid=aid, nr=nr,
                       payload={"mandant": mandant, "von": VON, "wunsch": wunsch}))
+
+
+def werk_szene_ton_neu(mandant: str, aid: str, nr: int) -> bool:
+    """Nur Ton neu (Migration 115): wie werk_szene_oeffnen ohne Wunsch, aber die Szene behaelt ihr Layout
+    (video_szene_ton_neu: variante + 1 und layout_versatz - 1)."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_ton_neu, aid=aid, nr=nr, payload={"mandant": mandant, "von": VON}))
 
 
 def werk_neu_schreiben(mandant: str, aid: str, nr: int | None, wunsch: str) -> bool:

@@ -1148,6 +1148,22 @@ def pult_oeffnen(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str |
     return {"ok": True}
 
 
+@pult_router.post("/{aid}/szene/{nr}/ton-neu")
+def pult_ton_neu(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """"Nur Ton neu" (Migration 115): wie oeffnen ohne Wunsch (Text und Fassung bleiben, Stimme und Clip neu), aber
+    die Szene behaelt ihr Layout (video_szene_ton_neu). Ein mitgeschickter Wunsch zaehlt hier nicht."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    _pult_werk(a, _kopf(payload))
+    sid = _szene_id(a, nr)
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_szene_ton_neu({lit(sid)}::uuid) AS ok")
+    if not _bool(zeile):
+        raise HTTPException(409, "Die Szene kann gerade nicht neu gesprochen werden")
+    return {"ok": True}
+
+
 @pult_router.post("/{aid}/szene/{nr}/text")
 def pult_text_selbst(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
     """Eigener Sprechtext des Inhabers (Migration 106): {mandant, von, text, fassung}. `fassung` ist die Fassung, die

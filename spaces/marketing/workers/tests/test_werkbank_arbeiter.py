@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
+from spaces.marketing.claw.video_slides import layout_variante
 from spaces.marketing.workers import werkbank_arbeiter as wa
 from spaces.marketing.workers.bild_worker import ApiFehler
 from spaces.marketing.workers.werkbank_arbeiter import BudgetErschoepft, ein_durchlauf
@@ -441,6 +442,61 @@ def test_clipname_traegt_die_variante(F):
     api = FakeApi([werk(szenen=[z], stand="text_ok")], nehmen={AID_A: z})
     ein_durchlauf(api, **F)
     assert api.rufe("hochladen")[0]["name"] == "wb-0123abcd-s12-f2.mp4" and api.rufe("szene_clip")[0]["variante"] == 2
+
+
+# --- Nur Ton neu behaelt das Layout (Migration 115) -------------------------------------------------------------
+
+def test_befund_neue_variante_schiebt_das_layout():
+    """Befund (15.12.): variante + 1 allein schiebt jede Szene ins naechste Layout (nur gelesen, video_slides)."""
+    for nr in range(1, 8):
+        for n in range(0, 5):
+            assert layout_variante({"nr": nr, "variante": n}) != layout_variante({"nr": nr, "variante": n + 1}), (nr, n)
+
+
+def _gerendert(F, z) -> tuple[dict, "FakeApi"]:
+    """Eine Szene einmal erzeugen; gibt das szene-dict zurueck, das an rendern ging, und die Fake-API."""
+    gesehen = []
+    F["rendern"] = lambda szene, *rest: gesehen.append(szene) or rendern_fake(szene, *rest)
+    api = FakeApi([werk(szenen=[z], stand="text_ok")], nehmen={AID_A: z})
+    assert ein_durchlauf(api, **F) == "clip"
+    assert len(gesehen) == 1
+    return gesehen[0], api
+
+
+@pytest.mark.parametrize("nr", [1, 2, 3, 5])
+def test_nur_ton_neu_behaelt_das_layout(F, nr):
+    """Nur Ton neu: variante + 1 und layout_versatz - 1 -> gleiches Layout, auch nach zwei Klicks in Folge.
+    Dateiname und Clip-Meldung tragen weiter die echte variante aus der Zeile."""
+    vorher, _ = _gerendert(F, zeile(nr, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, variante=2,
+                                    layout_versatz=0))
+    for klicks in (1, 2):
+        z = zeile(nr, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, variante=2 + klicks, layout_versatz=-klicks)
+        szene, api = _gerendert(F, z)
+        assert layout_variante(szene) == layout_variante(vorher), klicks
+        assert api.rufe("hochladen")[0]["name"] == f"wb-0123abcd-s{nr:02d}-f{2 + klicks}.mp4"
+        assert api.rufe("szene_clip")[0]["variante"] == 2 + klicks
+        assert z["variante"] == 2 + klicks              # die Zeile selbst bleibt unveraendert
+
+
+def test_clip_ablehnen_ohne_wunsch_wechselt_das_layout_wie_heute(F):
+    """Clip abgelehnt ohne Wunsch (112 video_entscheiden): variante + 1, layout_versatz bleibt -> neues Layout."""
+    vorher, _ = _gerendert(F, zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, variante=4,
+                                    layout_versatz=-1))
+    szene, api = _gerendert(F, zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, variante=5,
+                                     layout_versatz=-1))
+    assert layout_variante(szene) != layout_variante(vorher)
+    assert layout_variante(szene) == layout_variante({"nr": 3, "variante": 5 - 1})
+    assert api.rufe("szene_clip")[0]["variante"] == 5
+
+
+@pytest.mark.parametrize("ohne", [{}, {"layout_versatz": None}])
+def test_zeile_ohne_layout_versatz_wie_bisher(F, ohne):
+    """Alter Server ohne das Feld (oder ohne Wert): es gilt 0, das Layout folgt der variante wie bisher."""
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, variante=2, **ohne)
+    szene, api = _gerendert(F, z)
+    assert layout_variante(szene) == layout_variante({"nr": 3, "variante": 2})
+    assert szene["variante"] == 2 and api.rufe("szene_clip")[0]["variante"] == 2
+    assert api.rufe("hochladen")[0]["name"] == "wb-0123abcd-s03-f2.mp4"
 
 
 def test_renderfehler_meldet_szene_und_haelt_andere_nicht_auf(F, tmp_path):

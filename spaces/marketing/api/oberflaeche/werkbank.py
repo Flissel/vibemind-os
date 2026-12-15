@@ -471,10 +471,10 @@ async def _ton_schon(s: str, firma: str, aid: str, nr: int, d: dict | None = Non
 
 
 async def szene_ton_neu(request: Request) -> Response:
-    """Nur Ton neu (15.12.): die fertige Szene ohne Wunsch wieder oeffnen (daten.werk_szene_oeffnen ohne Wunsch ->
-    video_szene_oeffnen mit NULL): Text und Fassung bleiben, Stimme und Clip entstehen neu, das Video gilt als
-    veraltet. Ohne Abo-Aufruf. Schutz wie bei Nochmal versuchen: Marke v gegen den frischen Stand, die SQL-Sperre
-    (nur aus fertig) gegen einen zweiten Auftrag."""
+    """Nur Ton neu (15.12.): die fertige Szene ohne Wunsch wieder oeffnen (daten.werk_szene_ton_neu ->
+    video_szene_ton_neu, Migration 115): Text, Fassung und Folien-Layout bleiben, Stimme und Clip entstehen neu, das
+    Video gilt als veraltet. Ohne Abo-Aufruf. Schutz wie bei Nochmal versuchen: Marke v gegen den frischen Stand, die
+    SQL-Sperre (nur aus fertig) gegen einen zweiten Auftrag."""
     from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
     fehler, s, form, firma, aid = await _anfang(request)
     if fehler is not None:
@@ -491,7 +491,7 @@ async def szene_ton_neu(request: Request) -> Response:
     if not werkbank_pruefen.marke_passt(form, d, nr):
         return await _ton_schon(s, firma, aid, nr, d)
     try:
-        ok = await run_in_threadpool(daten.werk_szene_oeffnen, firma, aid, nr)
+        ok = await run_in_threadpool(daten.werk_szene_ton_neu, firma, aid, nr)
     except daten.DatenFehler as f:
         if f.art != "abgelehnt":
             return huelle.daten_fehlerseite(s, f)

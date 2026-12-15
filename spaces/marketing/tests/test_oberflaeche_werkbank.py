@@ -78,8 +78,8 @@ class Attrappe:
         mach("werk", lambda m, a: {"werk": self.werk, "gliederung_kennung": self.kennung,
                                    "kennungen": self.kennungen, "stand": self.stand, "werkbank": self.zaehler,
                                    "gesendet": self.gesendet, "kein_kanal": self.kein_kanal})
-        for name in ("werk_wunsch", "werk_urteil", "werk_szene_nochmal", "werk_szene_oeffnen", "werk_neu_schreiben",
-                     "werk_neu_bauen", "werk_text_selbst"):
+        for name in ("werk_wunsch", "werk_urteil", "werk_szene_nochmal", "werk_szene_oeffnen", "werk_szene_ton_neu",
+                     "werk_neu_schreiben", "werk_neu_bauen", "werk_text_selbst"):
             mach(name, lambda *w: self.ok)
         for name in ("werk_wunsch_entwurf", "werk_ganz_neu", "werk_an_sales"):
             mach(name, lambda *w: {"ok": True})
