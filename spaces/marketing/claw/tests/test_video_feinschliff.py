@@ -256,3 +256,11 @@ def test_mit_mehr_karte_rueckt_das_bild_unter_die_karte():
     assert re.search(r"\.erklaer \.mit-bild\.mit-mehr \.popbild \{[^}]*top: 160px[^}]*max-height: 240px", css)
     nur_mehr = html_erklaer([S("titel", 0), S("stichpunkte", 1, punkte=["Eins", "Zwei"], mehr="Ein anderes Video")])
     assert "mit-mehr" not in nur_mehr.split("</style>")[1]
+
+
+def test_popbild_steht_auf_dunkler_plakette():
+    # Symbole aus Unterlagen sind oft weiss auf durchsichtigem Grund; auf hellem Grund waeren sie sonst unsichtbar
+    hell = css_aus(html_erklaer(drei_punkte_zwei_bilder(), marke={"akzent": AKZENT, "grund_art": "hell"}))
+    assert f".erklaer .popbild {{ background: {video_slides.PLAKETTE}; }}" in hell
+    dunkel = css_aus(html_erklaer(drei_punkte_zwei_bilder(), marke={"akzent": AKZENT}))
+    assert video_slides.PLAKETTE not in dunkel      # dunkler Grund: weisse Symbole sind ohne Plakette sichtbar

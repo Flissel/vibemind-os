@@ -76,7 +76,9 @@ ZAHL_MARKER_AB = 0.40
 HELL_CSS = (f".logo, .erklaer .kopfzeile .logo {{ background: {PLAKETTE}; padding: 10px 16px; border-radius: 12px; "
             "box-sizing: content-box; opacity: 1; }\n"
             ".codekarte, .ausgang, .erklaer .figurname { background: rgba(0,0,0,.05); }\n"
-            ".codezeilen li.markiert { background: rgba(0,0,0,.07); }")
+            ".codezeilen li.markiert { background: rgba(0,0,0,.07); }\n"
+            # aufploppende Bilder ebenso: Symbole aus Unterlagen sind oft weiss auf durchsichtigem Grund
+            f".erklaer .popbild {{ background: {PLAKETTE}; }}")
 _PUNKT_FELDER = {"punkte", "erklaerung", "zitat"}        # Obergrenze PUNKT_MAX; alle anderen Textfelder ZEILE_MAX
 _BILD_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.(png|jpg|jpeg|webp)")   # Bild der Bildschirm-Folie neben der HTML-Datei
 # Bilder, die aufploppen (15.12.2026): freiwilliges Feld `bilder` eines Schritts (nicht in FELDER, wie `mehr`), eine
