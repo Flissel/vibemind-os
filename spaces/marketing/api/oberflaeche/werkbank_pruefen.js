@@ -2,7 +2,7 @@
 // alles benutzbar. Es liest nur data-Angaben aus dem HTML (Modus, Start, Laenge, Quelle je Szene), ruft nichts ab
 // und merkt sich noch nicht geschickte Eingaben nur in sessionStorage dieses Tabs. Seitenvertrag:
 // werkbank_pruefen.py (.werkbank.pruefen[data-modus][data-aid], #wb-player, .spur, li.szene, #wb-abgabe, mit
-// fertigem Video #wb-kasten und je Szene .kasten-rumpf).
+// fertigem Video #wb-kasten und je Szene .kasten-rumpf und im Kopf [data-notiert]).
 (function () {
   "use strict";
 
@@ -124,6 +124,18 @@
     });
   }
 
+  // Marke "Wunsch notiert" (Brief 8b) im Kopf jeder Szene: zu sehen, solange ihr Wunsch oder ihr eigener Text vom
+  // Anfangswert abweicht, also noch nicht geschickt ist. Verglichen wie beim Wiederherstellen und wie der Server
+  // (Zeilenenden, Leerraum am Rand). Das Skript schaltet nur hidden; ohne Skript bleibt die Marke verborgen.
+  function notiertZeigen(wurzel, form) {
+    const felder = textfelder(form);
+    alle(wurzel, "li.szene[data-nr] [data-notiert]").forEach((zeichen) => {
+      const nr = zeichen.closest("li.szene").dataset.nr;
+      zeichen.hidden = !felder.some((feld) => (feld.name === "w-" + nr || feld.name === "t-" + nr)
+        && !textGleich(feld.value, feld.defaultValue));
+    });
+  }
+
   function formularAnschliessen(wurzel) {
     const form = document.getElementById("wb-abgabe");
     if (!form) return;
@@ -144,10 +156,14 @@
       einsetzen(form, lesen(schluessel));
       speichern(schluessel, form);          // nur behalten, was eingesetzt wurde: Veraltetes faellt heraus
     }
+    notiertZeigen(wurzel, form);
     // An der Wurzel, nicht am Formular: Felder im Kasten stehen ausserhalb des Formulars, ihre Ereignisse steigen
     // nur bis zur Wurzel auf
     const aenderung = (ereignis) => {
-      if (ereignis.target && ereignis.target.form === form) speichern(schluessel, form);
+      if (ereignis.target && ereignis.target.form === form) {
+        speichern(schluessel, form);
+        notiertZeigen(wurzel, form);
+      }
     };
     wurzel.addEventListener("change", aenderung);
     wurzel.addEventListener("input", aenderung);

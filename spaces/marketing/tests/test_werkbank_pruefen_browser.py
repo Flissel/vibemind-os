@@ -676,6 +676,69 @@ def test_kasten_eingabe_geht_mit_verbessern_hinaus(lauf, seite):
     assert drei["stand"] == "geplant" and drei["wunsch"] == "mit Nahaufnahme"
 
 
+# Marke "Wunsch notiert" (Brief 8b): eine noch nicht geschickte Eingabe ist im Kopf ihrer Szene zu sehen, auch wenn
+# der Kasten schon eine andere Szene zeigt.
+
+def _notiert(page, nr: str) -> bool:
+    return page.is_visible(f"#szene-{nr} .szene-kopf [data-notiert]")
+
+
+def test_notiert_wunsch_tippen_springen_leeren(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _warte(seite, f"{_KASTEN} === '1'")
+    assert not any(_notiert(seite, nr) for nr in ("1", "2", "3", "4"))
+    seite.focus("#wb-kasten textarea[name='w-1']")
+    seite.keyboard.type("heller")
+    assert _notiert(seite, "1") and not _notiert(seite, "2")
+    seite.click("button.sprung[data-nr='3']")                       # springen: Szene 1 steht nicht mehr im Kasten
+    _warte(seite, f"{_KASTEN} === '3'")
+    assert _notiert(seite, "1") and not _notiert(seite, "3")
+    assert seite.text_content("#szene-1 [data-notiert]") == "Wunsch notiert"   # Text, nicht nur Farbe
+    assert seite.input_value("#szene-1 textarea[name='w-1']") == "heller"
+    seite.click("button.sprung[data-nr='1']")
+    _warte(seite, f"{_KASTEN} === '1'")
+    seite.fill("#wb-kasten textarea[name='w-1']", "")               # leeren: wieder der Anfangswert
+    assert not _notiert(seite, "1")
+    assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_notiert_eigener_text_bis_er_wieder_gleicht(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"] + "#szene-2")
+    _warte(seite, f"{_KASTEN} === '2'")
+    feld = "#wb-kasten textarea[name='t-2']"
+    seite.click("#wb-kasten details.selbst summary")
+    alt = seite.input_value(feld)
+    seite.fill(feld, alt + " Und noch ein Satz.")
+    assert _notiert(seite, "2")
+    seite.fill(feld, alt + "  ")                                     # nur Leerraum am Rand: gleicht wieder
+    assert not _notiert(seite, "2")
+
+
+def test_notiert_steht_nach_dem_neuladen(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"] + "#szene-2")
+    _warte(seite, f"{_KASTEN} === '2'")
+    seite.fill("#wb-kasten textarea[name='w-2']", "lieber ruhiger")
+    seite.goto(lauf["url"]["fertig"])                                # neu laden, ohne Sprungziel: Kasten bei 1
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    _warte(seite, f"{_KASTEN} === '1'")
+    assert seite.input_value("#szene-2 textarea[name='w-2']") == "lieber ruhiger"
+    assert _notiert(seite, "2") and not _notiert(seite, "1")
+    _oeffnen(seite, lauf["url"]["fertig"] + "?m=verbessern&n=1")    # gelungenes Verbessern leert: Marke weg
+    assert not any(_notiert(seite, nr) for nr in ("1", "2", "3", "4"))
+
+
+def test_notiert_ohne_skript_nicht_zu_sehen(lauf):
+    lauf["app"].state.probe.zuruecksetzen()
+    kontext = lauf["browser"].new_context(viewport={"width": 1400, "height": 900}, java_script_enabled=False)
+    try:
+        page = kontext.new_page()
+        page.goto(lauf["url"]["fertig"])
+        assert page.locator("[data-notiert]").count() == 4
+        assert all(page.is_hidden(f"#szene-{nr} [data-notiert]") for nr in ("1", "2", "3", "4"))
+    finally:
+        kontext.close()
+
+
 def test_ohne_skript_bleibt_die_liste_wie_heute(lauf):
     """Ohne Skript: kein Kasten zu sehen, jede Szene zeigt ihren Text und ihre Felder in der Liste."""
     lauf["app"].state.probe.zuruecksetzen()
