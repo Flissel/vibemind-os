@@ -168,3 +168,51 @@ def test_marke_fuer_nimmt_grund_aus_dem_stilprofil(tmp_path, monkeypatch):
     assert m["grund_art"] == "hell"
     monkeypatch.delenv(stilprofil.ENV)
     assert "grund_art" not in video_slides.marke_fuer(M, wurzel=str(tmp_path / "leer"))
+
+# --- Fakten als Quelle ----------------------------------------------------------------------------------------
+
+from spaces.marketing.claw import video_kontext, video_texte  # noqa: E402
+
+FAKT = {"aussage": "Die Firma betreut 240 Kunden in der Region.",
+        "zitat": "Heute betreuen wir 240 Kunden in der ganzen Region."}
+
+
+def test_fakten_dokument(tmp_path, monkeypatch):
+    fakten = [FAKT] + [{"aussage": f"Aussage {i}", "zitat": f"Zitat Nummer {i} aus dem Prospekt"} for i in range(30)]
+    _ablage(tmp_path, monkeypatch, {"unt-a.pdf": _teil(fakten=fakten[:10]), "unt-b.pdf": _teil(fakten=fakten[10:])})
+    d = stil_werkbank.fakten_dokument(M)
+    assert isinstance(d, video_kontext.Dokument)
+    assert d.name == "Unterlagen der Firma (Auszug)" and d.herkunft == "stil"
+    zeilen = d.text.split("\n")
+    assert len(zeilen) == stil_werkbank.FAKTEN_MAX
+    assert zeilen[0] == "- Die Firma betreut 240 Kunden in der Region. (wörtlich: „Heute betreuen wir 240 Kunden in der ganzen Region.“)"
+
+
+def test_fakten_dokument_leer(tmp_path, monkeypatch):
+    monkeypatch.delenv(stilprofil.ENV, raising=False)
+    assert stil_werkbank.fakten_dokument(M) is None
+    _ablage(tmp_path, monkeypatch, {"unt-a.pdf": _teil(fakten=[{"aussage": "", "zitat": "x"}, "kaputt"])})
+    assert stil_werkbank.fakten_dokument(M) is None
+
+
+def test_holen_haengt_fakten_hinter_marke_und_pruefung_findet_zahl(tmp_path, monkeypatch):
+    _ablage(tmp_path, monkeypatch, {"unt-a.pdf": _teil(fakten=[FAKT])})
+    marke = video_kontext.Dokument("Marke.md", "Wir sind die Probe.", "marke")
+    monkeypatch.setattr(video_kontext, "_marke", lambda m, h: [marke])
+    k = video_kontext.holen(M, "Kunden", quellen=lambda: {"ok": False}, dokumente=lambda *a: {})
+    assert [d.name for d in k.dokumente][:2] == ["Marke.md", stil_werkbank.FAKTEN_NAME]
+    szene = {"sprechtext": "Wir betreuen 240 Kunden.", "belege": [{"quelle": stil_werkbank.FAKTEN_NAME,
+                                                                  "aussage": "Die Firma betreut 240 Kunden."}]}
+    fehler = video_texte.szene_pruefen(szene, "Auftrag", k)
+    assert not any("240" in f or "nicht geholt" in f for f in fehler), fehler
+    # Budget: das Fakten-Dokument zaehlt mit, wie Marke.md
+    klein = video_kontext.holen(M, "Kunden", budget=len(marke.text) + len(k.dokumente[1].text),
+                                quellen=lambda: {"ok": False}, dokumente=lambda *a: {})
+    assert [d.name for d in klein.dokumente] == ["Marke.md", stil_werkbank.FAKTEN_NAME]
+
+
+def test_holen_ohne_stilprofil_wie_vorher(monkeypatch):
+    monkeypatch.delenv(stilprofil.ENV, raising=False)
+    monkeypatch.setattr(video_kontext, "_marke", lambda m, h: [video_kontext.Dokument("Marke.md", "x", "marke")])
+    k = video_kontext.holen(M, "Kunden", quellen=lambda: {"ok": False}, dokumente=lambda *a: {})
+    assert [d.name for d in k.dokumente] == ["Marke.md"]

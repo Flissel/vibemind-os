@@ -89,3 +89,29 @@ def grund_art(mandant: str) -> str:
     except Exception:  # noqa: BLE001
         pass
     return ""
+
+
+FAKTEN_NAME = "Unterlagen der Firma (Auszug)"
+FAKTEN_MAX = 20
+
+
+def fakten_dokument(mandant: str):
+    """Fakten aus den Unterlagen als Quelle fuer den Kontext (`video_kontext.Dokument`, Herkunft "stil"): je Fakt
+    eine Zeile mit Aussage und woertlichem Zitat, hoechstens FAKTEN_MAX. None, wenn nichts da ist. Wirft nie."""
+    try:
+        from spaces.marketing.claw.video_kontext import Dokument   # erst hier: video_kontext laedt dieses Modul
+        zeilen: list[str] = []
+        for teil in _teile(mandant):
+            fakten = teil.get("fakten")
+            for f in fakten if isinstance(fakten, list) else ():
+                aussage = f.get("aussage") if isinstance(f, dict) else None
+                zitat = f.get("zitat") if isinstance(f, dict) else None
+                if not (isinstance(aussage, str) and aussage.strip() and isinstance(zitat, str) and zitat.strip()):
+                    continue
+                zeile = f"- {' '.join(aussage.split())} (wörtlich: „{' '.join(zitat.split())}“)"
+                if zeile not in zeilen:
+                    zeilen.append(zeile)
+        zeilen = zeilen[:FAKTEN_MAX]
+        return Dokument(FAKTEN_NAME, "\n".join(zeilen), "stil") if zeilen else None
+    except Exception:  # noqa: BLE001
+        return None

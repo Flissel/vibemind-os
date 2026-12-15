@@ -93,7 +93,7 @@ _LISTEN = ("quellen", "sources", "items", "dokumente", "documents", "daten")
 class Dokument:
     name: str
     text: str
-    herkunft: str      # "marke" | "rowboat" | "rowboat-konzept" | "rowboat-bezug"
+    herkunft: str      # "marke" | "rowboat" | "rowboat-konzept" | "rowboat-bezug" | "stil"
     pfad: str = field(default="", repr=False, compare=False)   # realer Dateipfad, nur zum Erkennen von Doppeln
 
 
@@ -509,6 +509,18 @@ def _datei_schluessel(d: Dokument) -> str:
         return ""
 
 
+def _stil_fakten(mandant: str, einzig: list[Dokument]) -> list[Dokument]:
+    """Das Fakten-Dokument aus dem Stilprofil (stil_werkbank) oder []; ein gleichnamiges anderes Dokument geht vor,
+    gekappt wie andere Dokumente. Wirft nie."""
+    try:
+        from spaces.marketing.claw import stil_werkbank
+        d = stil_werkbank.fakten_dokument(mandant)
+    except Exception:  # noqa: BLE001 - ohne Stilprofil geht es weiter
+        return []
+    if d is None or any(e.name == d.name for e in einzig):
+        return []
+    return [Dokument(d.name, _kappen(d.text, DOKUMENT_MAX), d.herkunft)]
+
 def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
           quellen=werkzeuge.wissensquellen, dokumente=werkzeuge.dokumente,
           konzept_pfad: str | None = None) -> Kontext:
@@ -555,6 +567,7 @@ def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
             einzig.append(d)
 
     marke = [d for d in einzig if d.herkunft == "marke" and d.name.casefold() == "marke.md"]
+    marke += _stil_fakten(mandant, einzig)      # Fakten aus den Unterlagen der Firma: fest hinter Marke.md
     platz = budget - sum(len(d.text) for d in vorn + marke)
     # Bezuege: Marke.md ist immer da und kommt nicht doppelt; die anderen der Reihe nach, solange sie passen
     marke_pfade = {_datei_schluessel(d) for d in marke} - {""}
