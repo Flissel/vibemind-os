@@ -115,11 +115,17 @@ def test_konzept_name_ungueltig(pfad):
 
 
 def test_konzept_name_laenge_grenze():
-    rest = 500 - len("knowledge/Konzepte/.html")
-    assert konzept_name("knowledge/Konzepte/" + "x" * rest + ".html") == "x" * rest
-    assert konzept_name("knowledge/Konzepte/" + "x" * (rest + 1) + ".html") is None
-    # Astralzeichen zaehlen wie in JavaScript doppelt
-    assert konzept_name("knowledge/Konzepte/" + "x" * (rest - 1) + "\U0001F600.html") is None
+    assert konzept_name("knowledge/Konzepte/" + "x" * 160 + ".html") == "x" * 160
+    assert konzept_name("knowledge/Konzepte/" + "x" * 161 + ".html") is None
+
+
+@pytest.mark.parametrize("name", ["a[b", "a]b", "a|b", "a#b", "a^b", "Folge #3", "x]] [[Marke/Geheim"])
+def test_konzept_name_wikilink_zeichen(name):
+    assert konzept_name(f"knowledge/Konzepte/{name}.html") is None
+
+
+def test_konzept_name_klammern_erlaubt():
+    assert konzept_name("knowledge/Konzepte/Probe (kurz).html") == "Probe (kurz)"
 
 
 @pytest.mark.parametrize("pfad", [None, 3, b"knowledge/Konzepte/x.html", ["knowledge/Konzepte/x.html"], {}])
@@ -168,32 +174,54 @@ def test_notiz_text_laenge_formate():
     assert "Länge: 0:00" in notiz_text(fertig(dauer_s=-5), NAME, "")
 
 
-def test_notiz_text_kein_eingeschleuster_link():
-    boese = "Probe](http://böse) [x](y)"
-    t = notiz_text(fertig(), boese, "https://x.test")
-    kopf = t.splitlines()[0]
-    assert kopf == "# Video: Probehttp://böse xy"
-    konzept = [z for z in t.splitlines() if z.startswith("Konzept: ")][0]
-    assert konzept == "Konzept: [[Konzepte/Probehttp://böse xy.html]]"
-    # ausser den eigenen [[...]] im Konzept-Verweis keine Klammern
-    rest = t.replace(konzept, "")
-    for z in "[]()":
-        assert z not in rest.replace("(Ortszeit)", "").replace("(Mini-PC, ~/sales-claw)", "")
+def test_notiz_text_name_unveraendert_mit_klammern():
+    t = notiz_text(fertig(), "Probe (kurz)", "https://x.test")
+    zeilen = t.splitlines()
+    assert zeilen[0] == "# Video: Probe (kurz)"
+    assert "Konzept: [[Konzepte/Probe (kurz).html]]" in zeilen
 
 
-def test_notiz_text_zeilenumbruch_wird_leerzeichen():
-    t = notiz_text(fertig(), "Zeile eins\nZeile\r\nzwei\tdrei\x00\x7f", "")
-    assert t.splitlines()[0] == "# Video: Zeile eins Zeile zwei drei"
+def test_notiz_text_langer_name_ungekappt():
+    name = "N" * 160
+    t = notiz_text(fertig(), name, "")
+    assert f"Konzept: [[Konzepte/{name}.html]]" in t.splitlines()
+    assert t.splitlines()[0] == "# Video: " + name
+
+
+@pytest.mark.parametrize("name", ["Probe](http://böse) [x](y)", "Zeile eins\nzwei", "N" * 161, "a/b", "", "a|b"])
+def test_notiz_text_ungueltiger_name(name):
+    with pytest.raises(ValueError):
+        notiz_text(fertig(), name, "https://x.test")
 
 
 def test_notiz_text_werte_gekappt_und_einzeilig():
-    t = notiz_text(fertig(datei="d" * 400 + "\n" + "e" * 10, auftrag_id="a\nb" * 100), "N" * 400, "https://x.test")
+    t = notiz_text(fertig(datei="d" * 400 + "\n" + "e(x)" * 10, fertig_um="15.12.\n[2026]"), NAME, "https://x.test")
     zeilen = t.splitlines()
-    assert zeilen[0] == "# Video: " + "N" * 160
     datei = [z for z in zeilen if z.startswith("Datei: ")][0]
-    assert "\n" not in datei and "e" not in datei.split(" (")[0][-20:]
-    assert all(len(z) < 400 for z in zeilen)
+    assert datei == "Datei: media-erzeugt/" + "d" * 160 + " (Mini-PC, ~/sales-claw)"
+    assert "Fertig: 15.12. 2026 (Ortszeit)" in zeilen
     assert len(zeilen) == 9
+
+
+def test_notiz_text_auftrag_einzeilig_ohne_klammern():
+    t = notiz_text(fertig(auftrag_id="(a\nb]cdefghij"), NAME, "")
+    assert "Auftrag: a bcdefg" in t.splitlines()
+
+
+def test_notiz_text_ansehen_nicht_gekappt():
+    basis = "https://x.test/" + "p" * 200
+    t = notiz_text(fertig(), NAME, basis)
+    assert f"Ansehen: {basis}/oberflaeche/werkbank/{AID}" in t.splitlines()
+
+
+def test_notiz_text_ansehen_hoechstens_500():
+    rest = f"/oberflaeche/werkbank/{AID}"
+    basis500 = "https://x.test/" + "p" * (500 - len("https://x.test/") - len(rest))
+    assert len(basis500 + rest) == 500
+    assert f"Ansehen: {basis500}{rest}" in notiz_text(fertig(), NAME, basis500).splitlines()
+    t = notiz_text(fertig(), NAME, basis500 + "p")
+    assert "Ansehen" not in t
+    assert len(t.splitlines()) == 8
 
 
 # --- konzept_ergaenzen ----------------------------------------------------------------------------------
@@ -266,8 +294,14 @@ def test_konzept_ergaenzen_eintrag_schon_da():
     assert "<aside " + KASTEN_ID in neu
 
 
+def test_konzept_ergaenzen_name_mit_schraegstrich_oder_umbruch():
+    # "</script>" geht als Name gar nicht (Schraegstrich), Zeilenumbruch auch nicht
+    assert konzept_ergaenzen(seite(), "Ein 'x' \"y\" </script><b>z & <!--<script>\nzwei", fertig()) is None
+    assert konzept_ergaenzen(seite(), "Zeile\nzwei", fertig()) is None
+
+
 def test_konzept_ergaenzen_sonderzeichen_im_namen():
-    name = "Ein 'x' \"y\" </script><b>z & <!--<script>\nzwei"
+    name = "Ein 'x' \"y\" <b>z & <!--<script> zwei (kurz)"
     alt = seite()
     neu = konzept_ergaenzen(alt, name, fertig())
     assert neu is not None
@@ -278,7 +312,8 @@ def test_konzept_ergaenzen_sonderzeichen_im_namen():
     assert "</script" not in roh and "<!--" not in roh
     k = kasten(neu)
     assert "</script>" not in k and "<b>" not in k and "<!--" not in k
-    assert "&lt;/script&gt;&lt;b&gt;z &amp; &lt;!--&lt;script&gt;" in k
+    assert f"{html_mod.escape(name, quote=True)}</p>" in k
+    assert "&lt;b&gt;z &amp; &lt;!--&lt;script&gt; zwei (kurz)" in k
     assert "&#x27;x&#x27; &quot;y&quot;" in k
     assert "pfad:'" not in k
     assert k.count("Konzepte/") == 1       # der Pfad nur im data-pfad-Attribut
@@ -288,8 +323,9 @@ def test_konzept_ergaenzen_sonderzeichen_im_namen():
     assert ohne_bezuege_wert(roh) == ohne_bezuege_wert(konzept_lesen._block_finden(alt))
 
 
-@pytest.mark.parametrize("name", ["a]] [[Marke/Geheim", "a[b", "a]b"])
-def test_konzept_ergaenzen_eckige_klammern_im_namen(name):
+@pytest.mark.parametrize("name", ["a]] [[Marke/Geheim", "a[b", "a]b", "a|b", "a#b", "a^b", "N" * 161, "a\nb",
+                                  ".x", "a:b", "a/b", ""])
+def test_konzept_ergaenzen_ungueltiger_name(name):
     assert konzept_ergaenzen(seite(), name, fertig()) is None
 
 
@@ -382,6 +418,44 @@ def test_konzept_ergaenzen_block_text_zweimal_auf_der_seite():
 def test_konzept_ergaenzen_kein_string():
     assert konzept_ergaenzen(None, NAME, fertig()) is None
     assert konzept_ergaenzen(seite(), None, fertig()) is None
+
+
+def test_konzept_ergaenzen_kasten_in_head_kommentar():
+    alt = seite().replace("</head>", '<!-- <aside id="rowboat-video-rueckweg">alt</aside> -->\n</head>')
+    assert konzept_ergaenzen(alt, NAME, fertig()) is None
+
+
+def test_konzept_ergaenzen_kasten_aber_kein_body_ende():
+    alt = seite(koerper_ende='<aside id="rowboat-video-rueckweg"><p>alt</p></aside>')
+    assert konzept_ergaenzen(alt, NAME, fertig()) is None
+
+
+def test_konzept_ergaenzen_kasten_mitten_im_body_wird_verschoben():
+    alt = seite().replace("<h1>Konzept</h1>", '<h1>Konzept</h1><aside id="rowboat-video-rueckweg"><p>alt</p></aside>')
+    neu = konzept_ergaenzen(alt, NAME, fertig())
+    assert neu is not None
+    assert neu.count(KASTEN_ID) == 1
+    assert "<p>alt</p>" not in neu
+    k = kasten(neu)
+    assert neu.index(k) + len(k) == neu.rindex("</body>")
+    assert "<h1>Konzept</h1>\n<p>Text</p>" in neu
+
+
+@pytest.mark.parametrize("fremd", [
+    "<ASIDE id='rowboat-video-rueckweg'>handgeschrieben</ASIDE>",
+    '<aside id="rowboat-video-rueckweg" class="x">a</aside>',
+    "<p>ROWBOAT-VIDEO-RUECKWEG</p>",
+    '<div id="rowboat-video-rueckweg-2"></div>',
+])
+def test_konzept_ergaenzen_fremde_markierung(fremd):
+    alt = seite().replace("<p>Text</p>", "<p>Text</p>" + fremd)
+    assert konzept_ergaenzen(alt, NAME, fertig()) is None
+
+
+def test_konzept_ergaenzen_eigener_kasten_plus_fremde_markierung():
+    eins = konzept_ergaenzen(seite(), NAME, fertig())
+    zwei = eins.replace("<p>Text</p>", "<p>Text rowboat-video-rueckweg</p>")
+    assert konzept_ergaenzen(zwei, NAME, fertig(fassung=2)) is None
 
 
 def test_konzept_ergaenzen_fremder_kasten_vor_body_wird_ersetzt():

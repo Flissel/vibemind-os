@@ -5,10 +5,11 @@ Notiz ``knowledge/Konzepte/<Name> \u2013 Video.md`` an und ergaenzt im Konzept e
 nur Texte, ohne Netz, Datenbank oder Dateien:
 
 - ``konzept_name(pfad)``: Name aus einem gueltigen Konzeptpfad, sonst None (strenge Pfadgrenze, Entwurf
-  ``docs/superpowers/specs/2026-12-15-video-rueckweg-design.md``).
+  ``docs/superpowers/specs/2026-12-15-video-rueckweg-design.md``; dazu ohne Wikilink-Zeichen, hoechstens 160).
+  Der Name wird nicht bereinigt, sondern streng geprueft und dann ueberall unveraendert benutzt.
 - ``notiz_pfad(name)``: Pfad der Notiz neben dem Konzept.
-- ``notiz_text(fertig, name, anzeige_url)``: Inhalt der Notiz. Jeder Wert einzeilig, ohne ``[ ] ( )``, ohne
-  Steuerzeichen, gekappt auf 160 Zeichen (kein eingeschleuster Link).
+- ``notiz_text(fertig, name, anzeige_url)``: Inhalt der Notiz. Jeder uebrige Wert einzeilig, ohne ``[ ] ( )``, ohne
+  Steuerzeichen, gekappt auf 160 Zeichen (kein eingeschleuster Link); der Link ``Ansehen`` ungekappt, hoechstens 500.
 - ``konzept_ergaenzen(html, name, fertig)``: Konzeptseite mit Verweis (``bezuege`` im Datenblock und Kasten vor
   ``</body>``) oder None, wenn das Konzept unberuehrt bleiben muss.
 
@@ -26,17 +27,23 @@ import re
 from dataclasses import dataclass
 from urllib.parse import quote
 
+# Byte-gleiche Kopie des Rowboat-Pruefers. Benutzt werden auch private Helfer (_block_finden, _text, _json_parse);
+# eine Umbenennung in der Quelle macht nach dem erneuten Kopieren die Tests von video_rueckweg rot.
 from spaces.marketing.workers import konzept_lesen
 
 KASTEN_ID = "rowboat-video-rueckweg"
 KONZEPT_ORDNER = "knowledge/Konzepte"
 PFAD_MAX = 500                  # UTF-16-Einheiten, wie String.length in Rowboat
+NAME_MAX = 160                  # Zeichen des Namens allein
 WERT_MAX = 160
+URL_MAX = 500                   # Ansehen-Link wird nie gekappt, laengere Links entfallen
 GEDANKENSTRICH = "\u2013"
 
-_KASTEN_ANFANG = f'<aside id="{KASTEN_ID}"'
+_KASTEN_ANFANG = f'<aside id="{KASTEN_ID}">'
 _KASTEN_ENDE = "</aside>"
+_MARKE = re.compile(re.escape(KASTEN_ID), re.IGNORECASE | re.ASCII)
 _BODY_ENDE = re.compile(r"</body>", re.IGNORECASE | re.ASCII)
+_NAME_VERBOTEN = frozenset("/\\:[]|#^")     # Pfad- und Wikilink-Zeichen ([[...]], Alias |, Abschnitt #, Block ^)
 _KLAMMERN = str.maketrans("", "", "[]()")
 _JSON_WS = " \t\n\r"
 
@@ -63,8 +70,10 @@ def _steuerzeichen(z: str) -> bool:
 def konzept_name(pfad: object) -> str | None:
     """Name aus ``knowledge/Konzepte/<Name>.html``; None fuer jeden anderen Pfad.
 
-    Genau drei Segmente, ``<Name>`` nicht leer, ohne ``/``, ``\\``, ``:``, ``..``, ohne Steuerzeichen (< U+0020,
-    U+007F), ohne Surrogate, nicht mit ``.`` beginnend (Rowboat lehnt solche Segmente ab), Gesamtlaenge <= 500.
+    Genau drei Segmente, ``<Name>`` nicht leer, hoechstens 160 Zeichen, ohne ``/``, ``\\``, ``:``, ``..``, ohne die
+    Wikilink-Zeichen ``[ ] | # ^``, ohne Steuerzeichen (< U+0020, U+007F), ohne Surrogate, nicht mit ``.`` beginnend
+    (Rowboat lehnt solche Segmente ab), Gesamtlaenge <= 500. Ein so gepruefter Name wird ueberall unveraendert benutzt
+    (Notiz, Konzept-Link, Kasten maskiert, ``bezuege``); Klammern ``( )`` bleiben erlaubt.
     """
     if not isinstance(pfad, str) or not pfad:
         return None
@@ -79,9 +88,15 @@ def konzept_name(pfad: object) -> str | None:
     if not datei.endswith(".html"):
         return None
     name = datei[: -len(".html")]
-    if not name or name.startswith(".") or ".." in name or "\\" in name or ":" in name:
+    if not name or len(name) > NAME_MAX or name.startswith(".") or ".." in name:
+        return None
+    if any(z in _NAME_VERBOTEN for z in name):
         return None
     return name
+
+
+def _gueltiger_name(name: object) -> bool:
+    return isinstance(name, str) and konzept_name(f"{KONZEPT_ORDNER}/{name}.html") == name
 
 
 def notiz_pfad(name: str) -> str:
@@ -127,12 +142,19 @@ def _ansehen(anzeige_url: object, auftrag_id: object) -> str | None:
     basis = anzeige_url.strip().rstrip("/")
     if not basis.lower().startswith(("http://", "https://")):
         return None
-    return _wert(f"{basis}/oberflaeche/werkbank/{quote(str(auftrag_id), safe='')}")
+    link = _wert(f"{basis}/oberflaeche/werkbank/{quote(str(auftrag_id), safe='')}", max_laenge=URL_MAX + 1)
+    return link if len(link) <= URL_MAX else None
 
 
 def notiz_text(f: Fertig, name: str, anzeige_url: str) -> str:
-    """Inhalt der Notiz ``knowledge/Konzepte/<Name> \u2013 Video.md``. Ohne (http/https-)URL entfaellt ``Ansehen``."""
-    n = _wert(name)
+    """Inhalt der Notiz ``knowledge/Konzepte/<Name> \u2013 Video.md``.
+
+    ``name`` muss ein gueltiger Konzeptname sein (wie ``konzept_name``), sonst ValueError; er steht unveraendert in
+    Kopf und Konzept-Link. Ohne http/https-URL oder bei einem Link ueber 500 Zeichen entfaellt ``Ansehen``.
+    """
+    if not _gueltiger_name(name):
+        raise ValueError("ungueltiger Konzeptname")
+    n = name
     zeilen = [
         f"# Video: {n}",
         "",
@@ -209,10 +231,10 @@ def _bezuege_stelle(roh: str) -> int | None:
 
 
 def _kasten(name: str, f: Fertig) -> str:
-    anzeige = _html.escape(_einzeilig(name), quote=True)
+    anzeige = _html.escape(name, quote=True)
     fassung = _html.escape(_einzeilig(f.fassung), quote=True)
     pfad = _html.escape(notiz_pfad(name), quote=True)
-    return (f'{_KASTEN_ANFANG}>'
+    return (f"{_KASTEN_ANFANG}"
             f"<p>Video fertig (Fassung {fassung}, {_laenge(f.dauer_s)}): {anzeige}</p>"
             f'<button type="button" data-pfad="{pfad}" '
             "onclick=\"parent.postMessage({type:'rowboat:notiz-oeffnen',pfad:this.dataset.pfad},'*')\">"
@@ -227,22 +249,49 @@ def _ueberlappt(a: int, e: int, block_a: int, block_e: int) -> bool:
     return a < block_e and block_a < e
 
 
+def _eigener_kasten(html: str, body_ende: int) -> tuple[int, int] | None | bool:
+    """Spanne des vorhandenen eigenen Kastens, None ohne Kasten, False bei allem Zweifelhaften (fail-closed).
+
+    Jede Fundstelle von ``rowboat-video-rueckweg`` (Gross/Klein egal) muss in genau einem Kasten genau unserer Form
+    ``<aside id="rowboat-video-rueckweg">...</aside>`` liegen. Der Kasten muss im ``<body>`` vor dem letzten
+    ``</body>`` stehen und darf nicht in einem HTML-Kommentar liegen.
+    """
+    marken = [m.start() for m in _MARKE.finditer(html)]
+    if not marken:
+        return None
+    a = html.find(_KASTEN_ANFANG)
+    if a == -1 or html.find(_KASTEN_ANFANG, a + 1) != -1:
+        return False
+    e = html.find(_KASTEN_ENDE, a)
+    if e == -1:
+        return False
+    e += len(_KASTEN_ENDE)
+    if any(not a <= p < e for p in marken) or e > body_ende:
+        return False
+    body = re.search(r"<body[\s>]", html, re.IGNORECASE | re.ASCII)
+    if body is None or body.start() > a:
+        return False
+    kommentar = html.rfind("<!--", 0, a)
+    if kommentar != -1 and html.find("-->", kommentar + 4, a) == -1:
+        return False
+    return a, e
+
+
 def konzept_ergaenzen(html: str, name: str, f: Fertig) -> str | None:
     """Konzeptseite mit Verweis auf die Videonotiz, oder None (Konzept dann nicht schreiben).
 
     - ``bezuege`` bekommt ``"[[Konzepte/<Name> \u2013 Video]]"`` vorne, falls der Eintrag fehlt; sonst bleibt der Block
       unveraendert.
-    - Der Kasten ``<aside id="rowboat-video-rueckweg">`` steht direkt vor dem letzten ``</body>``; ein schon
-      vorhandener (eigener) Kasten wird ersetzt.
-    - None bei: kein oder ungueltiger Datenblock, Blocktext nicht genau einmal auf der Seite, ``bezuege`` nicht genau
-      einmal auf oberster Ebene, mehr als ein Kasten, Kasten ohne Ende, kein ``</body>``, Block wuerde zu lang,
-      ``[`` oder ``]`` im Namen (sonst eingeschleuster Link im Graphen), oder Nachpruefung scheitert.
+    - Der Kasten ``<aside id="rowboat-video-rueckweg">`` steht immer direkt vor dem letzten ``</body>``; ein schon
+      vorhandener eigener Kasten wird dort entfernt, wo er steht.
+    - None bei: ungueltigem Namen (wie ``konzept_name``), kein oder ungueltiger Datenblock, Blocktext nicht genau
+      einmal auf der Seite, ``bezuege`` nicht genau einmal auf oberster Ebene, kein ``</body>``, Block wuerde zu lang,
+      ``rowboat-video-rueckweg`` (Gross/Klein egal) irgendwo ausser in genau einem Kasten genau unserer Form (auch ein
+      Kasten in einem Kommentar oder vor ``<body>``), oder Nachpruefung scheitert.
 
     Ist alles schon da (gleiche Fassung), ist die Rueckgabe gleich ``html``.
     """
-    if not isinstance(html, str) or not isinstance(name, str) or not name:
-        return None
-    if "[" in name or "]" in name or any(0xD800 <= ord(z) <= 0xDFFF for z in name):
+    if not isinstance(html, str) or not _gueltiger_name(name):
         return None
     daten, fehler = konzept_lesen.lesen(html)
     if daten is None or fehler is not None:
@@ -276,26 +325,23 @@ def konzept_ergaenzen(html: str, name: str, f: Fertig) -> str | None:
         aenderungen.append((block_a + p + 1, block_a + p + 1, einschub))
         erwartet_bezuege = [eintrag] + erwartet_bezuege
 
-    kasten = _kasten(name, f)
-    anzahl = html.count(_KASTEN_ANFANG)
-    if anzahl > 1:
+    letztes = None
+    for m in _BODY_ENDE.finditer(html):
+        letztes = m
+    if letztes is None:
         return None
-    if anzahl == 1:
-        a = html.find(_KASTEN_ANFANG)
-        e = html.find(_KASTEN_ENDE, a)
-        if e == -1:
-            return None
-        e += len(_KASTEN_ENDE)
-    else:
-        letztes = None
-        for m in _BODY_ENDE.finditer(html):
-            letztes = m
-        if letztes is None:
-            return None
-        a = e = letztes.start()
-    if _ueberlappt(a, e, block_a, block_e):
+    body_ende = letztes.start()
+    if _ueberlappt(body_ende, body_ende, block_a, block_e):
         return None
-    aenderungen.append((a, e, kasten))
+    alt_kasten = _eigener_kasten(html, body_ende)
+    if alt_kasten is False:
+        return None
+    if alt_kasten is not None:
+        a, e = alt_kasten
+        if _ueberlappt(a, e, block_a, block_e):
+            return None
+        aenderungen.append((a, e, ""))
+    aenderungen.append((body_ende, body_ende, _kasten(name, f)))
 
     neu = html
     for anfang, ende, text in sorted(aenderungen, key=lambda t: t[0], reverse=True):
