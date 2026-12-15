@@ -40,9 +40,13 @@
 
 .PARAMETER MitBedarf
     Auch die Dienste aus logs\marketing\bei_bedarf.txt betrachten (sonst bleiben sie aus).
+
+.PARAMETER SperreWartenS
+    So lange wartet ein Start auf einen anderen, der gerade laeuft (Sekunden). Danach Abbruch ohne Start,
+    Ausgang 3. Unter der Frist des Waechters (180 s fuer -Nur) halten.
 #>
 [CmdletBinding()]
-param([switch]$Pruefen, [switch]$Liste, [string[]]$Nur, [switch]$MitBedarf)
+param([switch]$Pruefen, [switch]$Liste, [string[]]$Nur, [switch]$MitBedarf, [int]$SperreWartenS = 120)
 
 $ErrorActionPreference = 'Stop'
 
@@ -319,6 +323,28 @@ if ($Nur) {
     $Dienste = @($Dienste | Where-Object { $_.Name -in $namen })
 }
 
+# Nur ein Start zur Zeit (15.12.2026). Am 14.12. liefen Anmelde-Aufgabe und Waechter in derselben Sekunde:
+# beide lasen die Prozessliste, bevor einer etwas gestartet hatte, und sechs Dienste liefen doppelt. Ein
+# zweiter Start wartet jetzt, bis der erste fertig ist, und liest die Prozessliste erst danach (Test-Kopie
+# sieht dann die frischen Kopien). Global, weil der Waechter als geplante Aufgabe laeuft. Nur nachsehen
+# (-Pruefen, -Liste) braucht die Sperre nicht.
+$SperrName = 'Global\VibeMind-Marketing-Dienste-Starter'
+$Sperre = $null
+if (-not $Pruefen) {
+    $Sperre = [System.Threading.Mutex]::new($false, $SperrName)
+    try {
+        $bekommen = $Sperre.WaitOne([TimeSpan]::FromSeconds($SperreWartenS))
+    } catch [System.Threading.AbandonedMutexException] {
+        $bekommen = $true   # der vorige Start ist ohne Freigabe gestorben; die Sperre gehoert jetzt uns
+    }
+    if (-not $bekommen) {
+        $Sperre.Dispose()
+        Write-Warning "Ein anderer Start haelt die Sperre seit ueber $SperreWartenS s - Abbruch ohne Start."
+        exit 3
+    }
+}
+try {
+
 # reportlab liegt NUR im gemeinsamen venv. Gemessen 12.09.2026: mit
 # pyenv-Python gestartet, meldete der Agent korrekt „No module named
 # 'reportlab'" - und konnte kein einziges PDF setzen.
@@ -413,3 +439,6 @@ if ($gestartet -and -not $Pruefen) {
     }
 }
 Write-Output ("  -> {0} liefen, {1} gestartet" -f $liefen, $gestartet)
+} finally {
+    if ($Sperre) { $Sperre.ReleaseMutex(); $Sperre.Dispose() }
+}
