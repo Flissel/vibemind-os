@@ -49,9 +49,12 @@ GitHub. voice, der Pin `voice` in vibemind-os und der Pin `vibemind-os` im äuß
 neue App nie aufgegriffen wird, bevor beide `marketing-api` auf dem neuen Stand sind. Bis Schritt 4 läuft auf der VM
 kein `marketing-aktualisieren.sh`, auch nicht über das Update von Sales (`deploy/update.sh` ruft es auf).
 
-**Zurück geht es in umgekehrter Reihenfolge:** erst der Rückweg von Schritt 6, dann 4, zuletzt 2 (Schritt 1, 3 und
-5 hinterlassen nichts). Der Rückweg von Schritt 2 nie, solange irgendwo der neue Stand der `marketing-api` läuft: Er
-ruft die neue Form `pult_mandant_einrichten(name, von, kennung)`, die der Rückweg entfernt.
+**Zurück geht es in umgekehrter Reihenfolge:** erst der Rückweg von Schritt 6, dann 4, zuletzt 2. Schritt 3 und 5
+hinterlassen nichts. Schritt 1 lässt nichts in der Datenbank, aber auf dem Mini-PC den Ordner `~/marketing-1b` mit
+den vier SQL-Dateien und der Sicherung `vor-114.sql`. Er bleibt, solange der Rückweg von Schritt 2 gebraucht werden
+kann; aufgeräumt wird er wie am Ende von Schritt 2 beschrieben, nach einem vollständigen Rückweg ebenso (eigenes Ja).
+Der Rückweg von Schritt 2 nie, solange irgendwo der neue Stand der `marketing-api` läuft: Er ruft die neue Form
+`pult_mandant_einrichten(name, von, kennung)`, die der Rückweg entfernt.
 
 ## Schritt 1: Voraussetzungen und Probe auf der echten Datenbank
 
@@ -179,7 +182,7 @@ aus Schritt 1 d) wieder `t` und `marke_b`, und `verify_086` gilt wieder.
 
 **Aufräumen** (eigenes Ja, auf dem Mini-PC): `~/marketing-1b` bleibt stehen, solange dieser Rückweg gebraucht werden
 kann, denn dort liegen die Rückweg-Datei, der Abgleich für Schritt 3 und die Sicherung `vor-114.sql`. Erst wenn der
-Betreiber Welle 1b nach Schritt 6 als bleibend erklärt: `rm -r ~/marketing-1b`.
+Betreiber Welle 1b nach Schritt 6 als bleibend erklärt oder dieser Rückweg gegangen ist: `rm -r ~/marketing-1b`.
 
 Nur mit eigenem Ja des Betreibers.
 
@@ -225,7 +228,10 @@ Marketing wie bisher (Cookie, Umschalter, „Neue Marke“). Die Stufe aus Schri
 müssen auf den neuen Stand, denn die App kann auf jede der beiden zeigen (`MARKETING_UI_URL`).
 
 Der neue Stand braucht in seinem Checkout auch `spaces/zugang/einlass.py` mit `organisation_der_anfrage` (1a) und
-`marke_kurzname_ok` (1b). Fehlt eines, startet die `marketing-api` nicht (Fehler beim Import).
+`marke_kurzname_ok` (1b). Fehlt `marke_kurzname_ok`, startet die `marketing-api` nicht (Fehler beim Import, der
+Editor holt sie beim Laden). Fehlt `organisation_der_anfrage`, startet sie zwar, aber jede Anfrage an die
+Oberfläche mit dem Kopf `X-VibeMind-Organisation` (auf `scharf` jede Anfrage) scheitert mit einem Fehler. Darum
+prüft Punkt 2 beide.
 
 **a) PC,** je mit eigenem Ja:
 
@@ -242,11 +248,17 @@ Der neue Stand braucht in seinem Checkout auch `spaces/zugang/einlass.py` mit `o
 4. Die laufende `marketing-api` neu starten, nach der Anleitung des PC-Betriebs. Den Prozess nie über den Port
    suchen: `Get-NetTCPConnection -State Listen` liefert auf diesem Rechner für lauschende Ports nichts
    (`marketing-dienste-starten.ps1`, Kommentar bei `Test-Port`). Gibt die Anleitung keinen Weg vor, so:
-   - Den Prozess über seine Kommandozeile finden, liest nur:
-     `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'spaces\.marketing\.api\.server' } | Select-Object ProcessId, ParentProcessId`.
-     Erwartung: genau eine Zeile. Keine oder mehrere: anhalten, der Betreiber entscheidet.
-   - Genau diesen Prozess beenden: `Stop-Process -Id <ProcessId>`. Danach dieselbe Abfrage: keine Zeile.
-   - Neu starten lässt ihn der Marketing-Wächter, losgelöst von jeder Shell (geplante Aufgabe „VibeMind Marketing
+   - Die Prozesse über ihre Kommandozeile finden, liest nur:
+     `$p = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'spaces\.marketing\.api\.server' }); $p | Select-Object ProcessId, ParentProcessId, ExecutablePath; $p | Where-Object { $_.ParentProcessId -notin $p.ProcessId } | ForEach-Object { "Wurzel: $($_.ProcessId)" }`.
+     Erwartung: genau zwei Zeilen und genau eine `Wurzel`. Der PC startet die API über `.venv\Scripts\python.exe`
+     (`marketing-dienste-starten.ps1`, `$Venv`). Das ist ein Starter, der den eigentlichen Python als Kind mit
+     derselben Kommandozeile startet. Die Wurzel ist der Treffer, dessen `ParentProcessId` keine `ProcessId` eines
+     anderen Treffers ist; die zweite Zeile ist ihr Kind (ihre `ParentProcessId` ist die `ProcessId` der Wurzel).
+     Sieht es anders aus (keine Zeile, eine, mehr als zwei, mehr als eine Wurzel oder zwei Zeilen, die nicht Wurzel
+     und Kind sind): anhalten, der Betreiber entscheidet.
+   - Die Wurzel samt Kind beenden: `taskkill /T /F /PID <ProcessId der Wurzel>`. Danach dieselbe Abfrage: keine
+     Zeile mehr. Steht noch eine da: anhalten, nicht neu starten, der Betreiber entscheidet.
+   - Neu starten lässt die API der Marketing-Wächter, losgelöst von jeder Shell (geplante Aufgabe „VibeMind Marketing
      (Waechter)“, alle 5 Minuten; er startet über `marketing-dienste-starten.ps1 -Nur`). Sofort statt in bis zu
      5 Minuten: `Start-ScheduledTask -TaskName 'VibeMind Marketing (Waechter)'`. Nicht `powershell -File …` aus
      einer offenen Shell: Was daraus startet, hängt an dieser Sitzung. Ist der Wächter abgeschaltet
@@ -256,7 +268,8 @@ Der neue Stand braucht in seinem Checkout auch `spaces/zugang/einlass.py` mit `o
 **Prüfen** (liest nur):
 
 - `curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:5510/api/health` zeigt `200`, und die Abfrage der
-  Kommandozeile aus 4 zeigt wieder genau eine Zeile, mit einer neuen `ProcessId`.
+  Kommandozeile aus 4 zeigt wieder das Paar aus Starter und Python: zwei Zeilen, eine `Wurzel` und ihr Kind, beide
+  mit neuer `ProcessId`.
 - **Nur der neue Stand besteht:** der Ausschnitt aus Schritt 5 (führt der Betreiber selbst aus) zeigt `markeb 403`
   und bei `vibemind` `kein Umschalter`. Der alte Stand kennt den Kopf nicht und antwortet beide Male wie ohne Kopf
   (`200`). Auf Stufe `scharf` öffnet der Schlüssel allein nichts (`401` für alle drei): Dann belegen die neue
@@ -401,6 +414,9 @@ Nur mit eigenem Ja des Betreibers.
 - Pult-, Agent- und Arbeiterwege (`/api/pult/*`, `/api/agent/*`, `/api/*/arbeiter/*`) vertrauen dem mitgegebenen
   `mandant` (Sales-Oberfläche, Agenten). Das ändert 1c bzw. `scharf`.
 - Der Telegram-Bot des Betreibers wählt die Firma selbst.
+- `POST /api/pult/marke/chat` beachtet jetzt `kontext["kennung"]`: Wer einen Pult-Schlüssel hat (Sales, Agenten,
+  Telegram-Bot), kann die Kennung einer neuen Marke wählen. Das ist nicht mehr, als ein Pult-Schlüssel ohnehin
+  erlaubt.
 - Die Arbeiter bearbeiten alle Marken.
 - `WERKBANK_ERKLAER_MARKEN` zeigt absichtlich eine fremde Marke.
 - Das Laura-Material ist eine gemeinsame Liste für alle Marken.

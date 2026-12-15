@@ -223,3 +223,45 @@ def test_ablage_auf_dem_mini_pc_wird_aufgeraeumt():
     t = _liste()
     assert "rm -r ~/marketing-1b" in _schritt(t, 2)
     assert "hinterlässt nichts" not in _schritt(t, 1).split("**Rückweg:**", 1)[1].split("\n\n", 1)[0]
+
+
+# --- Abschlussprüfung --------------------------------------------------------------------------------------------------
+
+def _flach(s: str) -> str:
+    """Ohne Zeilenumbrueche und doppelte Leerzeichen: Saetze bleiben findbar, wie immer die Liste umbricht."""
+    return " ".join(s.split())
+
+
+def test_neustart_am_pc_beendet_starter_und_kind():
+    """.venv\\Scripts\\python.exe ist ein Starter: die Kommandozeile steht zweimal (Starter und Python als Kind)."""
+    s4 = _flach(_schritt(_liste(), 4))
+    assert "Erwartung: genau eine Zeile" not in s4
+    assert "Stop-Process -Id <ProcessId>" not in s4
+    assert "$_.ParentProcessId -notin $p.ProcessId" in s4
+    assert "Erwartung: genau zwei Zeilen und genau eine `Wurzel`" in s4
+    beenden = s4.index("`taskkill /T /F /PID <ProcessId der Wurzel>`")
+    leer = s4.index("Danach dieselbe Abfrage: keine Zeile mehr", beenden)
+    assert leer < s4.index("Start-ScheduledTask -TaskName 'VibeMind Marketing (Waechter)'")
+    assert "zwei Zeilen, eine `Wurzel` und ihr Kind, beide mit neuer `ProcessId`" in s4
+
+
+def test_rueckweg_nennt_was_schritt_1_auf_dem_mini_pc_laesst():
+    t = _flach(_liste())
+    kopf = t[:t.index("## Schritt 1")]
+    assert "Schritt 1, 3 und 5 hinterlassen nichts" not in kopf
+    assert "Schritt 3 und 5 hinterlassen nichts" in kopf
+    assert "`~/marketing-1b`" in kopf and "`vor-114.sql`" in kopf
+
+
+def test_fehlende_einlass_funktion_import_oder_je_anfrage():
+    s4 = _flach(_schritt(_liste(), 4))
+    assert "Fehlt eines, startet die `marketing-api` nicht" not in s4
+    assert "Fehlt `marke_kurzname_ok`, startet die `marketing-api` nicht (Fehler beim Import" in s4
+    assert "Fehlt `organisation_der_anfrage`, startet sie zwar" in s4
+
+
+def test_grenzen_nennen_kennung_ueber_den_pult_schluessel():
+    t = _liste()
+    grenzen = _flach(t[t.index("## Bekannte Grenzen"):])
+    assert '`POST /api/pult/marke/chat` beachtet jetzt `kontext["kennung"]`' in grenzen
+    assert "Pult-Schlüssel" in grenzen
