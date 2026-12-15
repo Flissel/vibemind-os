@@ -1,8 +1,8 @@
 # Rückweg des fertigen Videos nach Rowboat — Liste fürs Ausrollen
 
 Stand: 2026-12-15, überarbeitet nach der Durchsicht der Koordination und Felix' Entscheid zum Erstlauf. Gebaut ist
-nur der Zweig `cc/video-rueckweg` in vibemind-os. Nichts ist zusammengeführt, nichts gepusht, nichts neu gestartet,
-kein Schlüssel angelegt. Diese Sitzung hat keine echte Datenbank und kein echtes Rowboat angefasst. Die Koordination
+der Zweig `cc/video-rueckweg` in vibemind-os; der Ausroll-Zweig `cc/video-rueckweg-ausrollen` liegt auf `origin` (siehe 0c).
+Nichts ist zusammengeführt, nichts ausgerollt, nichts neu gestartet, kein Schlüssel angelegt. Diese Sitzung hat keine echte Datenbank und kein echtes Rowboat angefasst. Die Koordination
 hat die Abfrage am 15.12. einmal lesend geprobt (siehe „Vor Schritt 3“).
 
 Spec: `docs/superpowers/specs/2026-12-15-video-rueckweg-design.md` (Abschnitte „Ausrollen“, „Auflagen der
@@ -446,6 +446,10 @@ git -C ~/marketing-os checkout --detach <neuer Stand>
 ```
 
 Nichts sonst. `marketing-api` wird nicht neu gestartet, und die Zustandsdatei der API wird nicht angefasst.
+
+`.git/marketing-api-gestartet` bleibt danach **mit Absicht** auf `<Basis>` (`82a9618a`) stehen und weicht damit vom
+HEAD ab, denn die API läuft weiter mit dem alten Stand und wird hier nicht neu gestartet. Das ist kein Fehler. Wer später
+den Dienst `marketing-api` neu startet, zieht die Datei dabei nach.
 
 Prüfen:
 - `git -C ~/marketing-os rev-parse HEAD` zeigt `<neuer Stand>`.
