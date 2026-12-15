@@ -182,3 +182,44 @@ def test_abgleich_schreibt_nie(pg):
                                         "ROLLBACK;")
     with pytest.raises(RuntimeError, match="read-only transaction"):
         pg.ausfuehren(rumpf)
+
+
+# --- Korrekturrunde 1 -------------------------------------------------------------------------------------------------
+
+def _schritt(t: str, nr: int) -> str:
+    start = t.index(f"## Schritt {nr}")
+    ende = t.find("\n## ", start + 1)
+    return t[start:ende if ende != -1 else len(t)]
+
+
+def test_neustart_am_pc_nie_ueber_den_port():
+    """Get-NetTCPConnection -State Listen liefert auf dem PC nichts (marketing-dienste-starten.ps1, Test-Port)."""
+    s4 = _schritt(_liste(), 4)
+    assert "Stop-Process -Id (Get-NetTCPConnection" not in s4
+    assert "Win32_Process" in s4 and "spaces\\.marketing\\.api\\.server" in s4
+    assert "Start-ScheduledTask -TaskName 'VibeMind Marketing (Waechter)'" in s4
+
+
+def test_schritt_4_prueft_was_nur_der_neue_stand_besteht():
+    s4 = _schritt(_liste(), 4)
+    assert s4.count("`markeb 403`") >= 2          # PC und VM
+    assert "Kurznamen der Marken beim Start nicht prüfbar" in s4
+    assert "marketing_api.err.log" in s4
+
+
+def test_voice_und_pins_erst_in_schritt_6():
+    t = _liste()
+    assert "voice (`<voice-commit>`)" in _schritt(t, 6)
+    s2 = _schritt(t, 2)
+    assert "nur vibemind-os `master` pushen" in s2
+    assert "erst voice" not in s2
+
+
+def test_unausgelieferte_arbeit_heisst_anhalten():
+    assert "anhalten und den Betreiber fragen" in _schritt(_liste(), 4)
+
+
+def test_ablage_auf_dem_mini_pc_wird_aufgeraeumt():
+    t = _liste()
+    assert "rm -r ~/marketing-1b" in _schritt(t, 2)
+    assert "hinterlässt nichts" not in _schritt(t, 1).split("**Rückweg:**", 1)[1].split("\n\n", 1)[0]

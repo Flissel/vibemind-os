@@ -44,8 +44,10 @@ Rechnern:** Der alte Stand von Marketing kennt den Kopf `X-VibeMind-Organisation
 aus dem Cookie `mk_firma`, auch wenn in der App eine andere Marke aktiv ist. Die alte App darf dagegen jederzeit neu
 starten; sie schickt Marketing keinen Kopf.
 
-**Gepusht wird erst nach Schritt 2**, nur auf `origin`: Die VM holt Marketing von GitHub. Bis Schritt 4 läuft auf
-der VM kein `marketing-aktualisieren.sh`, auch nicht über das Update von Sales (`deploy/update.sh` ruft es auf).
+**Gepusht wird in zwei Teilen**, nur auf `origin`. Nach Schritt 2 nur vibemind-os: Die VM holt Marketing von
+GitHub. voice, der Pin `voice` in vibemind-os und der Pin `vibemind-os` im äußeren Repo erst in Schritt 6, damit die
+neue App nie aufgegriffen wird, bevor beide `marketing-api` auf dem neuen Stand sind. Bis Schritt 4 läuft auf der VM
+kein `marketing-aktualisieren.sh`, auch nicht über das Update von Sales (`deploy/update.sh` ruft es auf).
 
 **Zurück geht es in umgekehrter Reihenfolge:** erst der Rückweg von Schritt 6, dann 4, zuletzt 2 (Schritt 1, 3 und
 5 hinterlassen nichts). Der Rückweg von Schritt 2 nie, solange irgendwo der neue Stand der `marketing-api` läuft: Er
@@ -118,8 +120,10 @@ Probe legt nur Probe-Marken `probe114…` an, und auch die nur innerhalb der zur
 Nur `verify_114` gilt. `verify_086` und `verify_091` hier nicht gegen 114 laufen lassen, sie werden rot (siehe
 Schritt 2).
 
-**Rückweg:** Es gibt nichts zurückzugehen, der Lauf hinterlässt nichts. Bei einem Fehler: anhalten, nichts
-einspielen, die echte Datenbank nicht still „reparieren“, sondern den Befund der Bau-Sitzung geben.
+**Rückweg:** In der Datenbank hinterlässt der Lauf nichts. Auf dem Mini-PC bleibt `~/marketing-1b` mit den vier
+SQL-Dateien aus c) und der Sicherung `vor-114.sql` aus d); er wird erst nach Schritt 6 aufgeräumt (Ende von
+Schritt 2). Bei einem Fehler: anhalten, nichts einspielen, die echte Datenbank nicht still „reparieren“, sondern den
+Befund der Bau-Sitzung geben.
 
 Nur mit eigenem Ja des Betreibers.
 
@@ -142,7 +146,9 @@ Kennungen ohne `_`.
 
 **Prüfen:** kein Fehler; `verify_114` endet mit `NOTICE:  verify_114 ok` und `ROLLBACK` (es klammert sich selbst und
 ändert nichts). Die erste Abfrage aus Schritt 1 d) zeigt jetzt `ohne_drei` gleich `f` und `regel` gleich `markeb`.
-Danach (eigenes Ja) pushen, nur auf `origin`, erst voice, dann vibemind-os, zuletzt das äußere Repo mit dem Pin.
+Danach (eigenes Ja) nur vibemind-os `master` pushen, nur auf `origin`. Sein Pin `voice` zeigt dabei noch nicht auf
+`<voice-commit>` (sonst zeigte ein Pin auf einen Stand, den GitHub noch nicht hat). voice und beide Pins folgen in
+Schritt 6.
 
 **Bekannt rot nach 114, kein Grund für den Rückweg.** Zwei ältere Prüfdateien erwarten Kennungen mit `_`:
 
@@ -170,6 +176,10 @@ einem erneuten Einspielen von 064, 066, 078 oder 086 gilt wie bisher „danach 0
 Er entfernt die Form mit drei Argumenten und stellt die beiden anderen Funktionen wörtlich wie in 086 her. Er fasst
 keine Zeile an: Marken, die mit 114 entstanden sind, behalten ihre Kennung ohne `_`. Danach zeigt die erste Abfrage
 aus Schritt 1 d) wieder `t` und `marke_b`, und `verify_086` gilt wieder.
+
+**Aufräumen** (eigenes Ja, auf dem Mini-PC): `~/marketing-1b` bleibt stehen, solange dieser Rückweg gebraucht werden
+kann, denn dort liegen die Rückweg-Datei, der Abgleich für Schritt 3 und die Sicherung `vor-114.sql`. Erst wenn der
+Betreiber Welle 1b nach Schritt 6 als bleibend erklärt: `rm -r ~/marketing-1b`.
 
 Nur mit eigenem Ja des Betreibers.
 
@@ -220,22 +230,47 @@ Der neue Stand braucht in seinem Checkout auch `spaces/zugang/einlass.py` mit `o
 **a) PC,** je mit eigenem Ja:
 
 1. Im `<marketing-checkout-pc>` zuerst `git status`: Vorbestehende Arbeit dort gehört nicht dieser Liste und wird
-   nicht verworfen. `<vorher>` notieren. Dann `spaces/marketing` und `spaces/zugang` auf `<commit>` bringen, wie
-   bisher als Betriebs-Commit („spaces/marketing und spaces/zugang auf master …“). Fremde, noch nicht ausgelieferte
-   Arbeit auf master nicht mitnehmen.
+   nicht verworfen. `<vorher>` notieren. Erst lesen: `git diff --stat <vorher> <commit> -- spaces/marketing spaces/zugang`.
+   Steht dort auf master noch nicht ausgelieferte Arbeit außer Welle 1b: **anhalten und den Betreiber fragen.** Sonst
+   `spaces/marketing` und `spaces/zugang` auf `<commit>` bringen, wie bisher als Betriebs-Commit
+   („spaces/marketing und spaces/zugang auf master …“).
 2. Prüfen, liest nur:
    `Select-String -LiteralPath <marketing-checkout-pc>\spaces\zugang\einlass.py -Pattern '^def organisation_der_anfrage', '^def marke_kurzname_ok'`
    findet zwei Zeilen. Sonst anhalten.
 3. In `<marketing-umgebung-pc>` die Zeile `VIBEMIND_ZUGANG_UEBER=<kurzname-plattform>` ergänzen, nach der Anleitung
    des PC-Betriebs. Das ändert nur die Konfiguration; die laufende API liest sie erst beim Start.
-4. Die laufende `marketing-api` neu starten, nach der Anleitung des PC-Betriebs. Sonst nur diesen einen Prozess
-   beenden: `Stop-Process -Id (Get-NetTCPConnection -LocalPort 5510 -State Listen).OwningProcess`, dann im
-   `<marketing-checkout-pc>` `powershell -File spaces/marketing/claw/scripts/marketing-dienste-starten.ps1` (es
-   startet nur fehlende Dienste).
+4. Die laufende `marketing-api` neu starten, nach der Anleitung des PC-Betriebs. Den Prozess nie über den Port
+   suchen: `Get-NetTCPConnection -State Listen` liefert auf diesem Rechner für lauschende Ports nichts
+   (`marketing-dienste-starten.ps1`, Kommentar bei `Test-Port`). Gibt die Anleitung keinen Weg vor, so:
+   - Den Prozess über seine Kommandozeile finden, liest nur:
+     `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'spaces\.marketing\.api\.server' } | Select-Object ProcessId, ParentProcessId`.
+     Erwartung: genau eine Zeile. Keine oder mehrere: anhalten, der Betreiber entscheidet.
+   - Genau diesen Prozess beenden: `Stop-Process -Id <ProcessId>`. Danach dieselbe Abfrage: keine Zeile.
+   - Neu starten lässt ihn der Marketing-Wächter, losgelöst von jeder Shell (geplante Aufgabe „VibeMind Marketing
+     (Waechter)“, alle 5 Minuten; er startet über `marketing-dienste-starten.ps1 -Nur`). Sofort statt in bis zu
+     5 Minuten: `Start-ScheduledTask -TaskName 'VibeMind Marketing (Waechter)'`. Nicht `powershell -File …` aus
+     einer offenen Shell: Was daraus startet, hängt an dieser Sitzung. Ist der Wächter abgeschaltet
+     (`logs\marketing\waechter.aus`) oder die Aufgabe nicht angelegt: anhalten und die Anleitung des PC-Betriebs
+     fragen.
 
-**Prüfen** (liest nur): `curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:5510/api/health` zeigt `200`. Im Log
-der API stehen beim Start höchstens die Zeilen „Marke <id> kann keine Organisation werden“ für genau die Marken
-`kennung_ungueltig` aus Schritt 3, und kein Fehler beim Import.
+**Prüfen** (liest nur):
+
+- `curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:5510/api/health` zeigt `200`, und die Abfrage der
+  Kommandozeile aus 4 zeigt wieder genau eine Zeile, mit einer neuen `ProcessId`.
+- **Nur der neue Stand besteht:** der Ausschnitt aus Schritt 5 (führt der Betreiber selbst aus) zeigt `markeb 403`
+  und bei `vibemind` `kein Umschalter`. Der alte Stand kennt den Kopf nicht und antwortet beide Male wie ohne Kopf
+  (`200`). Auf Stufe `scharf` öffnet der Schlüssel allein nichts (`401` für alle drei): Dann belegen die neue
+  `ProcessId` nach dem Neustart aus dem geprüften Checkout (Punkt 2) den Stand, und den Unterschied zeigt erst die
+  App in Schritt 6.
+- Das Log der API liegt in `logs\marketing` im Ordner über `<marketing-checkout-pc>` (so setzt es
+  `marketing-dienste-starten.ps1`): `marketing_api.err.log` (Python-Log, Warnungen) und `marketing_api.log`; der Lauf
+  vor dem Neustart liegt in `marketing_api.prev.log` bzw. `marketing_api.err.prev.log`. Darin kein Fehler beim
+  Import. Beim Start erlaubt und erwartet sind nur diese Zeilen von Welle 1b:
+  - „Marke <id> kann keine Organisation werden“, für genau die Marken `kennung_ungueltig` aus Schritt 3;
+  - „Kurznamen der Marken beim Start nicht prüfbar (<Fehlerart>), es geht weiter“, wenn die Datenbank beim Start
+    nicht lesbar war (harmlos, der Start läuft weiter; die Prüfung ist dann nur nicht geschehen).
+  Keine dieser Zeilen heißt nicht „alter Stand“: Ohne ungültige Kennung und mit lesbarer Datenbank schreibt der neue
+  Stand nichts. Darum zählt der Ausschnitt oben.
 
 **Rückweg:** Im `<marketing-checkout-pc>` `spaces/marketing` und `spaces/zugang` auf `<vorher>`, die API wie in 4 neu
 starten. Die Zeile `VIBEMIND_ZUGANG_UEBER` darf stehen bleiben: Der alte Stand reicht keinen Kopf an den Einlass
@@ -256,7 +291,9 @@ weiter.
 `grep -c -e '^def organisation_der_anfrage' -e '^def marke_kurzname_ok' ~/marketing-os/spaces/zugang/einlass.py`
 zeigt `2`; `systemctl is-active marketing-api` zeigt `active`; `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5510/api/health`
 zeigt `200`; `journalctl -u marketing-api -n 200` zeigt keinen Fehler beim Import und höchstens dieselben Zeilen
-„Marke <id> kann keine Organisation werden“ wie am PC.
+„Marke <id> kann keine Organisation werden“ wie am PC, gegebenenfalls „Kurznamen der Marken beim Start nicht prüfbar
+…“. **Nur der neue Stand besteht:** der Ausschnitt aus Schritt 5 auf der VM (führt der Betreiber selbst aus) zeigt
+`markeb 403` und bei `vibemind` `kein Umschalter`; der alte Stand antwortete wie ohne Kopf.
 
 **Rückweg:** `git -C ~/marketing-os checkout --detach <vorher>` und `sudo systemctl restart marketing-api`. Solange
 der Rückweg gilt, kein `marketing-aktualisieren.sh`: Es holte master wieder. Dauerhaft zurück geht es nur mit einem
@@ -333,9 +370,11 @@ Marke dann fest: kein Umschalter der Firmen, die Liste der Marken zeigt nur die 
 der App nicht mehr. Eine neue Marke entsteht als Organisation (Welle 0, Schritt 5); ihre erste Seite im Marketing
 ist die Einrichtung („Diese Marke ist in Marketing noch nicht eingerichtet.“).
 
-**Befehl:** Betriebs-voice nach seiner eigenen Anleitung auf `<voice-commit>` bringen (im Betriebs-Checkout, nicht im
-Arbeitsbaum; vorher `git status`). Dann die App **einmal** neu starten. Der Neustart unterbricht laufende Sitzungen
-und braucht den Moment, den der Betreiber nennt.
+**Befehl:** Erst jetzt (eigenes Ja) pushen, nur auf `origin`, in dieser Reihenfolge: voice (`<voice-commit>`), dann
+vibemind-os mit dem Pin `voice` auf `<voice-commit>`, zuletzt das äußere Repo mit dem Pin `vibemind-os`. So zeigt
+nie ein Pin auf einen Stand, den GitHub noch nicht hat. Dann Betriebs-voice nach seiner eigenen Anleitung auf
+`<voice-commit>` bringen (im Betriebs-Checkout, nicht im Arbeitsbaum; vorher `git status`). Dann die App **einmal**
+neu starten. Der Neustart unterbricht laufende Sitzungen und braucht den Moment, den der Betreiber nennt.
 
 **Prüfen** (liest nur):
 
@@ -351,7 +390,8 @@ Eine Einrichtung nur für eine Marke starten, die Marketing wirklich nutzen soll
 
 Bei Abweichung: anhalten, den Rückweg dieses Schritts gehen.
 
-**Rückweg:** Betriebs-voice auf den vorherigen Commit und die App neu starten. Die `marketing-api` darf auf dem neuen
+**Rückweg:** Betriebs-voice auf den vorherigen Commit und die App neu starten. Die gepushten Stände bleiben; ein
+Revert ist eine eigene Entscheidung (nie Force-Push). Die `marketing-api` darf auf dem neuen
 Stand bleiben: Ohne Kopf arbeitet sie wie bisher.
 
 Nur mit eigenem Ja des Betreibers.
