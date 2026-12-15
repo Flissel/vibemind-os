@@ -51,7 +51,15 @@ zusammengeführt. Ist Tux später gewünscht, geht das als eigener Schritt (Patc
 
 ### Schritt A: Migration 115 auf der echten Datenbank
 
-- **Stand:** Probe grün, 15.12. 17:54, von der Koordination mit `verify_115.sql` in einer Transaktion mit ROLLBACK.
+- **ERLEDIGT 15.12. 18:39:58** durch die Koordination, Ja des Betreibers 18:38 („Ja, einspielen“).
+  - Claim cc-koordination-ton-block1 in WORKBOARD und Vault, 18:39 eingetragen, 18:40 geschlossen.
+  - Vorab lesend: Spalte und Funktion fehlten, 72 Szenen alle fertig, keine Sperren, keine lange Transaktion.
+  - Eingespielt aus dem Blob `ac38b227`, exit 0. Danach `verify_115 ok`.
+  - Lesend danach: `layout_versatz` integer NOT NULL Vorgabe 0, `video_szene_ton_neu(p_szene uuid)` gibt boolean,
+    PUBLIC ohne Ausführrecht, 72 Szenen fertig, keine mit Versatz ungleich 0, keine Probe-Reste. Marketing-API
+    health 200, `~/marketing-os` unverändert auf `58147afa`, Arbeiter am PC „wartet“.
+  - **Stand jetzt:** Spalte und Funktion sind da, der laufende alte Code nutzt sie nicht, also noch keine Wirkung. Schritt B und C brauchen je ein eigenes Ja.
+- **Stand vorher:** Probe grün, 15.12. 17:54, von der Koordination mit `verify_115.sql` in einer Transaktion mit ROLLBACK.
 - **Befehl** am Mini-PC, SQL über stdin, Muster wie bei den bisherigen Migrationen:
   ```
   git cat-file blob ac38b227:spaces/marketing/db/115_video_ton_neu.sql | tr -d '\r' | ssh offload-vm "docker exec -i debian-supabase-db-1 psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d postgres"

@@ -8,7 +8,7 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 - **Fester Stand:** `82a9618a` auf `cc/stil-werkbank`. Die Koordination hat ihn am 15.12. um 18:33 durchgesehen, bestanden. Er umfasst Block 1 (`ac38b227`, per Merge `9dd69323`), die
   Stimmwahl mit Migration 116 (`749aa7cb`, `18d7495e`) und die Nacharbeiten N1 und K1 (`82a9618a`).
 - **Voraussetzung:** Block 1 ist vollständig ausgerollt (siehe `2026-12-15-werkbank-ton-block1-ausrollen.md`).
-  - Migration 115 ist eingespielt. `verify_116` braucht `video_szene_ton_neu`.
+  - Migration 115 ist eingespielt (erledigt 15.12. 18:39:58). `verify_116` braucht `video_szene_ton_neu`.
   - Der Mini-PC steht losgelöst auf `ac38b227`, der PC-Betrieb trägt den Patch `bb6b46c9..ac38b227`.
 - `82a9618a` ist ein Nachfahre von `ac38b227`. Der losgelöste Checkout am Mini-PC geht also wie in Block 1.
 - Alle Änderungen liegen unter `spaces/marketing/`. Neue Abhängigkeiten gibt es nicht.
@@ -43,6 +43,9 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 
 ### Schritt A: Migration 116 auf der echten Datenbank
 
+- **Probe auf der echten Datenbank: GRÜN 15.12. 18:40:53** (Koordination, aus ihrem Arbeitsbaum auf `82a9618a`,
+  116 plus verify_116 über migration_probe): „PROBE OK (zurueckgerollt)“, exit 0. Lesend danach keine Spalte
+  `stimme_wahl`, keine Setz-Funktion, kein Probe-Auftrag übrig. 115 war zu dem Zeitpunkt eingespielt (18:39:58).
 - **Probe zuerst** (Koordination, erst nachdem 115 eingespielt ist): `116_video_stimmwahl.sql` und `verify_116.sql`
   in einer Transaktion mit ROLLBACK, mit `spaces/marketing/scripts/migration_probe.py`. Erwartet: „verify_116 ok“ und
   „PROBE OK (zurueckgerollt)“.
