@@ -7,7 +7,13 @@ import { isRpcChannel, type RpcHandlers } from './channels.js';
 // POST /rpc/{channel} — body and response are the channel's existing Zod
 // req/res schemas from @x/shared ipcSchemas, so the wire contract is the IPC
 // contract. The router is generic; only the handler map knows the channels.
-export function createRpcRoutes(handlers: RpcHandlers): Hono {
+export interface RpcRouteOptions {
+  // Last check before the handler runs, on the validated arguments: a reason
+  // string refuses the call with 403 (so does a throw: fails closed).
+  authorizeCall?: (channel: string, args: unknown) => Promise<string | null>;
+}
+
+export function createRpcRoutes(handlers: RpcHandlers, opts: RpcRouteOptions = {}): Hono {
   const app = new Hono();
 
   app.post('/rpc/:channel', async (c) => {
@@ -45,6 +51,20 @@ export function createRpcRoutes(handlers: RpcHandlers): Hono {
     } catch (err) {
       const issues = err instanceof z.ZodError ? err.issues : undefined;
       return c.json({ error: { code: 'invalid_request', message: 'request failed validation', issues } }, 400);
+    }
+
+    if (opts.authorizeCall) {
+      let refusal: string | null;
+      try {
+        refusal = await opts.authorizeCall(channel, args);
+      } catch {
+        refusal = 'authorization check failed';
+      }
+      if (refusal !== null) {
+        // The reason stays in the server log; the caller learns only the refusal.
+        console.error(`[server] rpc ${channel} refused for a scoped key: ${refusal}`);
+        return c.json({ error: { code: 'forbidden', message: 'key not allowed for this path' } }, 403);
+      }
     }
 
     try {

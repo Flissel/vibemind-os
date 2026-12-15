@@ -8,14 +8,24 @@ To re-pin the kernel plugin catalog, change `DESKTOP_PLUGIN_CATALOG_PIN` on bran
 Flissel/rowboat (in `apps/x/apps/renderer/src/lib/rowboat-plugin-api.ts`), then run the sync.
 
 - Fork: https://github.com/Vibemind-LAB/vibemind-business-data-space (branch `vibemind`)
-- Fork commit: `fbfea0699cf9e75271ff753a44114e1cec15a51b`
-- Note: this fork commit is on branch `cc/freigabe-begruendung` of Flissel/rowboat (one commit on top of `411f3760`, branch `cc/konzept-aktiv-zeichnen`), not merged into `vibemind` yet.
+- Fork commit: `d4d2eeb3742e39455b7533d9ba799c63459ac5b0`
+- Note: this fork commit is on the local branch `cc/haengender-lauf` of Flissel/rowboat (nine commits on top of `b25fde636`), not pushed and not merged into `vibemind` yet.
 - Upstream base: rowboatlabs/rowboat `72e9d8c`
 - EHL repo: https://github.com/Flissel/ehl-munich-2026 (`schema/`)
 - EHL commit: `44c1024c7804c696bc283bd14a9d08bd87a38230`
 
 ## Patches on top of upstream (EHL hierarchy graph, VibeMind)
 
+- d4d2eeb37 test(server): Pfadgrenze unter Linux - Schreibweise, Symlinks, Hardlinks
+- 3ca180f0a feat(server): Pfadgrenze fuer enge Schluessel
+- c5c405e6e feat(renderer): wartender Lauf sagt, worauf er wartet; Hinweis nach 15 Minuten
+- 81f933b40 fix(renderer): Stopp trifft immer den neuesten Turn und steigt nie still aus
+- eeb96a653 test(core): wartender Lauf mit human-only Dateifreigaben - beantworten und stoppen
+- d24be3e1e fix(renderer): Karte fuer human-only Freigaben auch bei automatischer Freigabe
+- 412897e13 feat(konzept): Kasten und Bezug des fertigen Videos bleiben beim Aendern stehen
+- e9c6edec8 feat(konzept): offene Bitte um ein Erklaervideo fuehrt direkt zum Werkzeug
+- 4f2965358 feat(konzept): Werkbank-Uebergabe legt den Auftrag sofort an (Fork-Fassung)
+- b25fde636 fix(konzept): Anleitung prueft Konzepte ohne Befehle (kein Warten auf Freigabe)
 - fbfea0699 fix(permission): auto permission no longer falls back to the human when the classifier omits the reason
 - 411f37602 fix(renderer): bereitgehaltenes Konzept wieder vorn wird neu gezeichnet
 - 5d1b4adc8 feat(renderer): optionaler window.vibemind-Haken fuer Produktname, Space und Agent

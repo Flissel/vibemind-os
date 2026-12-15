@@ -329,18 +329,27 @@ export class SessionChatStore {
     return removed
   }
 
+  // The latest turn from the live log, not from the derived snapshot: the
+  // snapshot lags a frame behind (coalesced emit), and when the latest log
+  // fails to reduce it falls back to the earlier turns — an action routed
+  // through it would then do nothing or hit an already-settled turn.
+  latestTurnId = (): string | null =>
+    this.latestEvents?.[0]?.turnId ??
+    this.priorTurns[this.priorTurns.length - 1]?.definition.turnId ??
+    null
+
   respondToPermission = async (
     toolCallId: string,
     decision: 'allow' | 'deny',
     metadata?: JsonValue,
   ): Promise<void> => {
-    const turnId = this.snapshot.latestTurnId
+    const turnId = this.latestTurnId()
     if (!turnId) return
     await this.client.respondToPermission(turnId, toolCallId, decision, metadata)
   }
 
   answerAskHuman = async (toolCallId: string, answer: string): Promise<void> => {
-    const turnId = this.snapshot.latestTurnId
+    const turnId = this.latestTurnId()
     if (!turnId) return
     await this.client.respondToAskHuman(turnId, toolCallId, answer)
   }
@@ -349,7 +358,7 @@ export class SessionChatStore {
   // (never auto-started after it) and returned so the composer can restore
   // their text.
   stop = async (): Promise<QueuedSessionMessage[]> => {
-    const turnId = this.snapshot.latestTurnId
+    const turnId = this.latestTurnId()
     if (!turnId) return []
     const { dequeued } = await this.client.stopTurn(turnId)
     return dequeued

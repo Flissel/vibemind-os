@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { TurnConversation } from './turn-conversation'
 import type { ConversationItem } from '@/lib/chat-conversation'
+import { reduceTurn } from '@x/shared/src/turns.js'
+import { buildSessionChatState, emptyOverlay } from '@/lib/session-chat/turn-view'
+import { humanOnlyWaitCancelledLog, humanOnlyWaitLog } from '@/lib/session-chat/test-fixtures'
 
 // Streamdown / collapsibles want these in jsdom.
 class ResizeObserverStub {
@@ -64,5 +67,66 @@ describe('TurnConversation — streaming → durable identity', () => {
     render(<TurnConversation items={[durableItem]} />)
     const node = document.querySelector('[data-message-id="turn-1:a0"]')
     expect(node?.textContent).toContain('Hello world, all done.')
+  })
+})
+
+describe('TurnConversation — permission cards for a waiting run', () => {
+  function waitingState() {
+    return buildSessionChatState([reduceTurn(humanOnlyWaitLog('turn-1', 'sess-1'))], emptyOverlay())
+  }
+
+  it('renders an answerable card for each human-only request the run waits on', async () => {
+    const state = waitingState()
+    const onPermissionResponse = vi.fn()
+    render(
+      <TurnConversation
+        items={state.conversation}
+        permissionRequests={state.allPermissionRequests}
+        permissionResponses={state.permissionResponses}
+        autoPermissionDecisions={state.autoPermissionDecisions}
+        onPermissionResponse={onPermissionResponse}
+        // chat-session passes isActive && isProcessing && !isWaitingOnHuman.
+        permissionIsProcessing={state.isProcessing && !state.isWaitingOnHuman}
+      />,
+    )
+    const allow = screen.getAllByRole('button', { name: 'Allow' })
+    const deny = screen.getAllByRole('button', { name: 'Deny' })
+    expect(allow).toHaveLength(2)
+    expect(deny).toHaveLength(2)
+    expect(allow.every((button) => !(button as HTMLButtonElement).disabled)).toBe(true)
+    fireEvent.click(allow[0])
+    fireEvent.click(deny[1])
+    // The card answers on a microtask.
+    await waitFor(() => expect(onPermissionResponse).toHaveBeenCalledTimes(2))
+    expect(onPermissionResponse).toHaveBeenCalledWith('grep-1', [], 'approve')
+    expect(onPermissionResponse).toHaveBeenCalledWith('list-1', [], 'deny')
+  })
+
+  it('renders a card even when no tool row carries its id, once', () => {
+    const state = waitingState()
+    const items = state.conversation.filter((item) => item.id !== 'grep-1')
+    render(
+      <TurnConversation
+        items={items}
+        permissionRequests={state.allPermissionRequests}
+        onPermissionResponse={vi.fn()}
+      />,
+    )
+    expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(2)
+  })
+
+  it('shows no card once the waiting run was stopped', () => {
+    const state = buildSessionChatState(
+      [reduceTurn(humanOnlyWaitCancelledLog('turn-1', 'sess-1'))],
+      emptyOverlay(),
+    )
+    render(
+      <TurnConversation
+        items={state.conversation}
+        permissionRequests={state.allPermissionRequests}
+        onPermissionResponse={vi.fn()}
+      />,
+    )
+    expect(screen.queryAllByRole('button', { name: 'Allow' })).toHaveLength(0)
   })
 })

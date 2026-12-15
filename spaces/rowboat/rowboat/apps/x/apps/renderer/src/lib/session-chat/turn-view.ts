@@ -26,6 +26,7 @@ import type {
   ToolCall,
 } from '@/lib/chat-conversation'
 import { addTokenUsage, hasTokenUsage } from '@/lib/token-usage'
+import type { PermissionWait } from './permission-wait'
 
 // Pure derivations from reduced turn state (+ the ephemeral live overlay) to
 // the view shapes the existing chat components already consume. No IPC, no
@@ -462,6 +463,55 @@ export type SessionChatState = {
   // effort it ran with. A reopened session's composer restores its
   // selection from this (settings only seed brand-new chats).
   lastSelection: { provider: string; model: string; effort?: 'low' | 'medium' | 'high' } | null
+  // The open wait on permission cards (null when none): drives the notice
+  // shown after PERMISSION_WAIT_NOTICE_MINUTES. Ask-human waits excluded.
+  permissionWait: PermissionWait | null
+}
+
+// What a waiting request is about, for the notice: the path of a file
+// request, the command of a command request, the action of the others.
+function permissionTarget(request: z.infer<typeof ToolPermissionRequestEvent>): string | null {
+  const permission = request.permission
+  if (!permission) return null
+  switch (permission.kind) {
+    case 'file':
+      return permission.pathPrefix || permission.paths.join(', ') || null
+    case 'command': {
+      const args = request.toolCall.arguments
+      const command =
+        typeof args === 'object' && args !== null && 'command' in args
+          ? (args as { command?: unknown }).command
+          : undefined
+      return typeof command === 'string' && command ? command : permission.commandNames.join(', ') || null
+    }
+    case 'composio':
+      return permission.toolSlug
+    case 'mcp':
+    case 'tool':
+      return permission.toolName
+  }
+}
+
+// The run waits on the cards since its last turn_suspended — but only while
+// that suspension still describes the open requests. Right after an answer
+// the run moves on (the suspension is stale) until it suspends again.
+function permissionWaitOf(
+  latest: TurnState,
+  requests: Map<string, z.infer<typeof ToolPermissionRequestEvent>>,
+): PermissionWait | null {
+  const suspension = latest.suspension
+  if (!suspension || requests.size === 0) return null
+  const outstanding = outstandingPermissions(latest).map((tc) => tc.toolCallId).sort()
+  const suspended = suspension.pendingPermissions.map((p) => p.toolCallId).sort()
+  if (outstanding.join('\n') !== suspended.join('\n')) return null
+  const unique = (values: Array<string | null>) =>
+    values.filter((v): v is string => v !== null).filter((v, i, all) => all.indexOf(v) === i)
+  const waiting = [...requests.values()]
+  return {
+    since: suspension.ts,
+    toolNames: unique(waiting.map((r) => r.toolCall.toolName)),
+    targets: unique(waiting.map(permissionTarget)),
+  }
 }
 
 function toolCallPartOf(tc: ToolCallState) {
@@ -479,11 +529,26 @@ function toolCallPartOf(tc: ToolCallState) {
 // resolving), or cannot classify the request. Keeping this distinction here
 // prevents both a transient permission card and a false human-wait state
 // while the classifier is working.
+//
+// A human-only request (protected paths, keys, ...) is the exception: the core
+// never sends it to the classifier, so it carries no classification and waits
+// for the human even in auto mode. Without this case the run sat suspended
+// with no card to answer (see core turns/permission.ts isHumanOnlyRequest).
+function isHumanOnlyRequest(request: unknown): boolean {
+  return (
+    typeof request === 'object' &&
+    request !== null &&
+    !Array.isArray(request) &&
+    (request as { humanOnly?: unknown }).humanOnly === true
+  )
+}
+
 function permissionNeedsHuman(state: TurnState, tc: ToolCallState): boolean {
   if (!state.definition.config.humanAvailable) return false
   if (!state.definition.config.autoPermission) return true
   const permission = tc.permission
   return (
+    isHumanOnlyRequest(permission?.required.request) ||
     permission?.required.checkerError !== undefined ||
     permission?.classificationFailed === true ||
     permission?.classification?.decision === 'defer' ||
@@ -645,5 +710,6 @@ export function buildSessionChatState(
     isProcessing: latest !== undefined && !settled,
     isReasoning: latest !== undefined && !settled && isModelReasoning(latest),
     isWaitingOnHuman: waitingOnHuman,
+    permissionWait: latest && !settled ? permissionWaitOf(latest, allPermissionRequests) : null,
   }
 }

@@ -30,6 +30,7 @@ import { ASSISTANT_LAYOUT_KEY, chatLocation, defaultWindowSize, restoreAssistant
 import { ASSISTANT_TABS_KEY, createAssistantTab, readAssistantPreference, restoreAssistantTabs, writeAssistantPreference } from './lib/assistant-dock';
 import { useSessionChat } from '@/hooks/useSessionChat';
 import { subscribeSessionFeed } from '@/lib/session-chat/feed';
+import { stopLatestTurn } from '@/lib/session-chat/stop';
 import { queuedMessageText } from './components/chat-session';
 // Value import: the Home to-do surface mounts a standalone composer directly
 // (not tab-bound); chat tabs render theirs through ChatSessionComposer.
@@ -4559,7 +4560,6 @@ function App() {
   }, [sessionChat.chatState])
 
   const handleStop = useCallback(async () => {
-    if (!runId) return
     const stoppedTabId = activeChatTabIdRef.current
     const stoppedChatId = chatIdForTab(stoppedTabId)
     setStopClickedAt(Date.now())
@@ -4569,25 +4569,33 @@ function App() {
     // long after the turn is aborted.
     ttsRef.current.cancel()
     setAssistantCaption('')
-    try {
-      // Stop drains the pending queue (queued messages must not auto-start
-      // after an explicit stop) — restore their text into the composer so
-      // nothing the user typed is lost.
-      const dequeued = await sessionChat.stop()
-      const drainedText = dequeued
-        .map((entry) => queuedMessageText(entry.message))
-        .filter(Boolean)
-        .join('\n\n')
-      if (drainedText) {
-        const draft = chatDraftsRef.current.get(stoppedChatId)?.trim()
-        const restored = draft ? `${draft}\n\n${drainedText}` : drainedText
-        chatDraftsRef.current.set(stoppedChatId, restored)
-        if (activeChatTabIdRef.current === stoppedTabId) setPresetMessage(restored)
+    // The session's latest turn is the target (a run waiting on a permission
+    // included); stopLatestTurn never throws, so the stopping state is always
+    // cleared and a failure is shown instead of leaving Stop stuck.
+    const result = await stopLatestTurn(sessionChat)
+    if (result.kind !== 'stopped') {
+      setIsStopping(false)
+      setStopClickedAt(null)
+      if (result.kind === 'failed') {
+        console.error('Failed to stop turn:', result.message)
+        toast.error(`Could not stop the run: ${result.message}`)
       }
-    } catch (error) {
-      console.error('Failed to stop turn:', error)
+      return
     }
-  }, [runId, sessionChat, chatIdForTab])
+    // Stop drains the pending queue (queued messages must not auto-start
+    // after an explicit stop) — restore their text into the composer so
+    // nothing the user typed is lost.
+    const drainedText = result.dequeued
+      .map((entry) => queuedMessageText(entry.message))
+      .filter(Boolean)
+      .join('\n\n')
+    if (drainedText) {
+      const draft = chatDraftsRef.current.get(stoppedChatId)?.trim()
+      const restored = draft ? `${draft}\n\n${drainedText}` : drainedText
+      chatDraftsRef.current.set(stoppedChatId, restored)
+      if (activeChatTabIdRef.current === stoppedTabId) setPresetMessage(restored)
+    }
+  }, [sessionChat, chatIdForTab])
   stopRunRef.current = handleStop
 
   // Pending-queue chips (messages sent while the turn was running): ✕

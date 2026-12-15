@@ -55,6 +55,8 @@ export function useSessionChat(
       respondToPermission: store.respondToPermission,
       answerAskHuman: store.answerAskHuman,
       stop: store.stop,
+      // Live (not snapshot-lagged) latest turn id, for the Stop control.
+      currentTurnId: store.latestTurnId,
     }),
     [snapshot, store, sessionId],
   )

@@ -8,11 +8,12 @@ import type { SessionBusEvent } from '@x/shared/dist/sessions.js';
 import { WorkspaceChangeEvent } from '@x/shared/dist/workspace.js';
 import { z } from 'zod';
 import { extractBearer, findScopedKey, loadOrCreateServerKey, loadScopedKeys, tokenMatches } from './auth.js';
-import { runWithAuth } from './auth-context.js';
+import { currentPathPrefixes, runWithAuth } from './auth-context.js';
 import type { RpcHandlers } from './channels.js';
 import { loadServerConfig } from './config.js';
 import { acquireWorkdirLock } from './lock.js';
 import { createRpcRoutes } from './router.js';
+import { pathScopeRefusal } from './path-scope.js';
 import { createWorkspaceRoutes } from './workspace-route.js';
 import { createWsHub, type WsHub, type PushChannel } from './ws-hub.js';
 import { setCapabilityTransport } from './capabilities.js';
@@ -178,10 +179,17 @@ export async function createRowboatServer(opts: RowboatServerOptions): Promise<R
     if (!scopedRouteAllowed(c.req.method, new URL(c.req.url).pathname, scoped.channels)) {
       return c.json({ error: { code: 'forbidden', message: 'key not allowed for this route' } }, 403);
     }
-    await runWithAuth('scoped', () => next());
+    await runWithAuth('scoped', () => next(), { pathPrefixes: scoped.pathPrefixes });
   });
 
-  app.route('/', createRpcRoutes(opts.handlers));
+  // A scoped key with a path limit (path-scope.ts): every call is checked on
+  // its validated arguments against the key's folders before a handler runs.
+  app.route('/', createRpcRoutes(opts.handlers, {
+    authorizeCall: async (channel, args) => {
+      const prefixes = currentPathPrefixes();
+      return prefixes ? pathScopeRefusal(channel, args, prefixes, opts.workDir) : null;
+    },
+  }));
   app.route('/', createWorkspaceRoutes(opts.resolveWorkspacePath));
 
   const httpServer = createAdaptorServer({ fetch: app.fetch }) as HttpServer;

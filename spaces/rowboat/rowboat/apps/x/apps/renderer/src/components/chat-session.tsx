@@ -19,6 +19,7 @@ import { AskHumanRequest } from '@/components/ai-elements/ask-human-request'
 import { ReasoningRow } from '@/components/reasoning-row'
 import { TurnActivityIndicator } from '@/components/turn-activity-indicator'
 import { TurnConversation } from '@/components/turn-conversation'
+import { PermissionWaitNotice } from '@/components/permission-wait-notice'
 import { streamdownComponents } from '@/lib/markdown-render'
 import { useSmoothedText } from '@/hooks/useSmoothedText'
 import type { useVoiceMode } from '@/hooks/useVoiceMode'
@@ -141,6 +142,14 @@ export function ChatSessionPane({
     if (messageId) setJump((prev) => ({ messageId, key: (prev?.key ?? 0) + 1 }))
   }, [pendingJump, tab.runId])
 
+  // A run parked on the human is not "working": the indicator says what it
+  // waits for (an unanswered permission card first, else an open question).
+  const waitingOn = [...tabState.allPermissionRequests.keys()].some((id) => !tabState.permissionResponses.has(id))
+    ? 'permission'
+    : tabState.pendingAskHumanRequests.size > 0
+      ? 'answer'
+      : null
+
   const tabHasConversation = tabState.conversation.length > 0 || tabState.currentAssistantMessage
   // Store-backed chats stream through synthetic conversation items that carry
   // their durable ids (turn-view.ts), so completion updates the mounted nodes
@@ -200,6 +209,9 @@ export function ChatSessionPane({
                 onComposioConnected={onComposioConnected}
               />
 
+              {/* After the deadline: a clear notice next to the open cards.
+                  The run stays open; nothing is answered automatically. */}
+              {onPermissionResponse && <PermissionWaitNotice wait={tabState.permissionWait} />}
 
               {onAskHumanResponse && currentAsk && (
                 <AskHumanRequest
@@ -241,7 +253,7 @@ export function ChatSessionPane({
               {isActive && activeIsProcessing && !(activeIsReasoning && tabState.currentReasoning) && (
                 <Message from="assistant">
                   <MessageContent>
-                    <TurnActivityIndicator isReasoning={activeIsReasoning} />
+                    <TurnActivityIndicator isReasoning={activeIsReasoning} waitingOn={waitingOn} />
                   </MessageContent>
                 </Message>
               )}

@@ -3,6 +3,7 @@ import z from 'zod'
 import { AskHumanRequestEvent, ToolPermissionAutoDecisionEvent, ToolPermissionRequestEvent } from '@x/shared/src/runs.js'
 import { COMPOSIO_DISPLAY_NAMES } from '@x/shared/src/composio.js'
 import type { CodeRunEvent, PermissionAsk } from '@x/shared/src/code-mode.js'
+import type { PermissionWait } from '@/lib/session-chat/permission-wait'
 
 export interface TokenUsage {
   inputTokens?: number
@@ -108,6 +109,9 @@ export type ChatTabViewState = {
   allPermissionRequests: Map<string, z.infer<typeof ToolPermissionRequestEvent>>
   permissionResponses: Map<string, PermissionResponse>
   autoPermissionDecisions: Map<string, z.infer<typeof ToolPermissionAutoDecisionEvent>>
+  // Session-store chats only: the open wait on permission cards, for the
+  // notice after the deadline (lib/session-chat/permission-wait.ts).
+  permissionWait?: PermissionWait | null
 }
 
 export type ChatViewportAnchorState = {

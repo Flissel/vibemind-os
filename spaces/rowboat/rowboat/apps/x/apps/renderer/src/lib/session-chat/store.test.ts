@@ -11,6 +11,7 @@ import {
   completed,
   completedTurnLog,
   created,
+  humanOnlyWaitLog,
   indexEntry,
   requested,
   sessionState,
@@ -422,6 +423,61 @@ describe('SessionChatStore', () => {
       { method: 'sendMessage', args: [S1, user('next'), { agent: { agentId: 'copilot' } }] },
       { method: 'respondToPermission', args: ['turn-1', 'tc1', 'allow', undefined] },
       { method: 'respondToAskHuman', args: ['turn-1', 'ah1', '42'] },
+      { method: 'stopTurn', args: ['turn-1'] },
+    ])
+  })
+
+  it('stops a run waiting on human-only permissions with the latest turn id', async () => {
+    const { client, store } = makeStore()
+    client.sessions.set(S1, sessionState(S1, ['turn-0', 'turn-1']))
+    client.turns.set('turn-0', completedTurnLog('turn-0', S1, 'q', 'a'))
+    client.turns.set('turn-1', humanOnlyWaitLog('turn-1', S1))
+    await store.setSession(S1)
+    expect(store.getSnapshot().chatState?.isWaitingOnHuman).toBe(true)
+
+    await store.stop()
+
+    expect(client.calls.filter((c) => c.method === 'stopTurn')).toEqual([
+      { method: 'stopTurn', args: ['turn-1'] },
+    ])
+  })
+
+  it('stops the latest turn even before the coalesced snapshot flushed', async () => {
+    // Default scheduling defers the derived snapshot to the next frame; a
+    // Stop in that window used to find no latest turn and silently do nothing.
+    const { client, store } = makeStore({ scheduleEmit: () => () => {} })
+    client.sessions.set(S1, sessionState(S1, ['turn-1']))
+    client.turns.set('turn-1', humanOnlyWaitLog('turn-1', S1))
+    await store.setSession(S1)
+    expect(store.getSnapshot().latestTurnId).toBeNull()
+
+    await store.stop()
+
+    expect(client.calls.filter((c) => c.method === 'stopTurn')).toEqual([
+      { method: 'stopTurn', args: ['turn-1'] },
+    ])
+  })
+
+  it('never stops an earlier turn when the latest turn cannot be reduced', async () => {
+    const { client, store, emit } = makeStore()
+    const log = humanOnlyWaitLog('turn-1', S1)
+    client.sessions.set(S1, sessionState(S1, ['turn-0', 'turn-1']))
+    client.turns.set('turn-0', completedTurnLog('turn-0', S1, 'q', 'a'))
+    client.turns.set('turn-1', log)
+    await store.setSession(S1)
+    // A live event the reducer rejects (a suspension that claims nothing is
+    // pending): the derived snapshot falls back to the earlier turns.
+    emit({
+      turnId: 'turn-1',
+      sessionId: S1,
+      offset: log.length + 1,
+      event: { type: 'turn_suspended', turnId: 'turn-1', ts: TS, pendingPermissions: [], pendingAsyncTools: [], usage: {} },
+    })
+    expect(store.getSnapshot().latestTurnId).toBe('turn-0')
+
+    await store.stop()
+
+    expect(client.calls.filter((c) => c.method === 'stopTurn')).toEqual([
       { method: 'stopTurn', args: ['turn-1'] },
     ])
   })

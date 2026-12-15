@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isRpcChannel } from './channels.js';
+import { PATH_SCOPED_CHANNELS, validatePathPrefixes } from './path-scope.js';
 
 // Server key: a single random bearer token minted on first boot
 // (~/.rowboat/server-key, mode 0600). Every client — the Electron forwarder,
@@ -44,6 +45,10 @@ export function tokenMatches(presented: string, expected: string): boolean {
 // ~/.rowboat/scoped-keys.json (0600) holds only sha256 hashes:
 //   { "keys": [ { "name": "freigabe-bote", "sha256": "<hex>", "channels": ["todo:get"] } ] }
 // Read per request (cached by mtime+size), so removing an entry revokes at once.
+// Optional path limit (path-scope.ts): an entry may add
+//   "pathPrefixes": ["knowledge/Konzepte/"]
+// (folders relative to the workspace root). Such a key may then only use the
+// workspace file channels, and only on paths under one of these folders.
 
 export const SCOPED_KEYS_FILE = 'scoped-keys.json';
 
@@ -51,6 +56,8 @@ export interface ScopedKey {
   name: string;
   sha256: string;
   channels: string[];
+  /** Folders (relative to the workspace root) the key's file channels are limited to. */
+  pathPrefixes?: string[];
 }
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -65,13 +72,18 @@ function parseScopedKeys(raw: string): ScopedKey[] {
   const data = JSON.parse(raw) as { keys?: unknown };
   if (!Array.isArray(data.keys)) throw new Error('keys is not a list');
   return data.keys.map((k: unknown) => {
-    const { name, sha256: hash, channels } = (k ?? {}) as Record<string, unknown>;
+    const entry = (k ?? {}) as Record<string, unknown>;
+    const { name, sha256: hash, channels } = entry;
     if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Error('bad name');
     if (typeof hash !== 'string' || !HEX_RE.test(hash)) throw new Error('bad hash');
     if (!Array.isArray(channels) || channels.length === 0 || !channels.every((c) => typeof c === 'string')) {
       throw new Error('bad channels');
     }
-    return { name, sha256: hash, channels: [...(channels as string[])] };
+    const key: ScopedKey = { name, sha256: hash, channels: [...(channels as string[])] };
+    // A present but invalid list (null, empty, "..", absolute, ...) makes the
+    // whole file unreadable, like a bad channel list: no scoped keys at all.
+    if ('pathPrefixes' in entry) key.pathPrefixes = validatePathPrefixes(entry.pathPrefixes);
+    return key;
   });
 }
 
@@ -127,16 +139,35 @@ async function readScopedKeysStrict(workDir: string): Promise<ScopedKey[]> {
   }
 }
 
-/** Mint a scoped key (replacing one of the same name). Returns the token — the only time it exists in clear. */
-export async function addScopedKey(workDir: string, name: string, channels: string[]): Promise<string> {
+/**
+ * Mint a scoped key (replacing one of the same name). Returns the token — the only time it exists in clear.
+ * With `pathPrefixes` the key is limited to those folders (checked like the loader does) and may only
+ * carry the workspace file channels a path limit can check.
+ */
+export async function addScopedKey(
+  workDir: string,
+  name: string,
+  channels: string[],
+  pathPrefixes?: string[],
+): Promise<string> {
   if (!NAME_RE.test(name)) throw new Error(`bad name '${name}' (a-z, 0-9, -; max 40)`);
   if (channels.length === 0) throw new Error('at least one channel is required');
   for (const ch of channels) {
     if (!isRpcChannel(ch)) throw new Error(`unknown channel: ${ch}`);
   }
+  let prefixes: string[] | undefined;
+  if (pathPrefixes !== undefined) {
+    prefixes = [...new Set(validatePathPrefixes(pathPrefixes))];
+    const unusable = channels.filter((ch) => !PATH_SCOPED_CHANNELS.has(ch));
+    if (unusable.length > 0) {
+      throw new Error(`a path-limited key cannot use these channels: ${unusable.join(', ')}`);
+    }
+  }
   const keys = (await readScopedKeysStrict(workDir)).filter((k) => k.name !== name);
   const token = crypto.randomBytes(32).toString('base64url');
-  keys.push({ name, sha256: sha256(token).toString('hex'), channels: [...new Set(channels)] });
+  const key: ScopedKey = { name, sha256: sha256(token).toString('hex'), channels: [...new Set(channels)] };
+  if (prefixes) key.pathPrefixes = prefixes;
+  keys.push(key);
   await writeScopedKeys(workDir, keys);
   return token;
 }

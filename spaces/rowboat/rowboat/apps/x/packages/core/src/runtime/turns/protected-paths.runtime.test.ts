@@ -57,6 +57,8 @@ const agent: z.infer<typeof ResolvedAgent> = {
         builtinDescriptor("executeCommand"),
         builtinDescriptor("file-readText"),
         builtinDescriptor("addMcpServer"),
+        builtinDescriptor("file-grep"),
+        builtinDescriptor("file-list"),
     ],
 };
 
@@ -513,6 +515,112 @@ describe("addMcpServer with a command in the turn loop", () => {
             const denied = { type: "permission_decision", toolCallId: "A", decision: "deny" } as unknown as Parameters<typeof runtime.advanceTurn>[1];
             expect((await settle(runtime.advanceTurn(turnId, denied))).status).toBe("completed");
             expect(resolvedOf(await repo.read(turnId), "A")).toMatchObject({ decision: "deny", source: "delegated" });
+        });
+    });
+});
+
+// The recorded hanging run: auto permission on, a human available, one model
+// response with two human-only reads of the protected config directory plus
+// one ordinary search. The run suspends on the two; these tests pin that the
+// human can answer them (allow continues, deny continues) and that a stop
+// ends the waiting run cleanly — the classifier is never asked either way.
+describe("a run waiting on human-only file requests in auto mode", () => {
+    const grepConfig = (id: string): Call => ({ id, name: "file-grep", args: { pattern: "x", searchPath: ws("config") } });
+    const listConfig = (id: string): Call => ({ id, name: "file-list", args: { path: ws("config") } });
+    const grepNotes = (id: string): Call => ({ id, name: "file-grep", args: { pattern: "x", searchPath: "." } });
+
+    function pendingIds(outcome: TurnOutcome): string[] {
+        return outcome.status === "suspended" ? outcome.pendingPermissions.map((p) => p.toolCallId).sort() : [];
+    }
+
+    it("suspends on exactly the two human-only requests; the ordinary search runs", async () => {
+        const classifier = new SpyClassifier();
+        const { runtime, repo } = makeRuntime(
+            new ScriptedModels([respondCalls(grepConfig("A"), listConfig("B"), grepNotes("C"))]),
+            classifier,
+        );
+        const turnId = await startTurn(runtime, DA);
+        const outcome = await settle(runtime.advanceTurn(turnId));
+        expect(pendingIds(outcome)).toEqual(["A", "B"]);
+        const log = await repo.read(turnId);
+        expect(required(log, "A")?.request).toMatchObject({ kind: "file", operation: "search", humanOnly: true });
+        expect(required(log, "B")?.request).toMatchObject({ kind: "file", operation: "list", humanOnly: true });
+        expect(result(log, "C")).toBeDefined();
+        expect(log.some((e) => e.type === "tool_permission_classified")).toBe(false);
+        expect(classifier.batches).toEqual([]);
+    });
+
+    it("the human's allow runs the call, the human's deny continues the run; classifier never asked", async () => {
+        const classifier = new SpyClassifier();
+        const { runtime, repo } = makeRuntime(
+            new ScriptedModels([respondCalls(grepConfig("A"), listConfig("B"), grepNotes("C")), respondText("done")]),
+            classifier,
+        );
+        const turnId = await startTurn(runtime, DA);
+        await settle(runtime.advanceTurn(turnId));
+
+        const afterAllow = await settle(
+            runtime.advanceTurn(turnId, { type: "permission_decision", toolCallId: "A", decision: "allow", answeredBy: "human" }),
+        );
+        expect(pendingIds(afterAllow)).toEqual(["B"]);
+        let log = await repo.read(turnId);
+        expect(result(log, "A")?.result).toMatchObject({ isError: false });
+
+        const afterDeny = await settle(
+            runtime.advanceTurn(turnId, { type: "permission_decision", toolCallId: "B", decision: "deny", answeredBy: "human" }),
+        );
+        expect(afterDeny.status).toBe("completed");
+        log = await repo.read(turnId);
+        expect(result(log, "B")?.result).toMatchObject({ isError: true, output: "Permission denied by user." });
+        expect(log.some((e) => e.type === "tool_permission_classified")).toBe(false);
+        expect(classifier.batches).toEqual([]);
+    });
+
+    it("stopTurn ends the waiting run: cancelled, open calls get a cancel result, nothing left pending", async () => {
+        const { SessionsImpl } = await import("../sessions/sessions.js");
+        const { InMemorySessionRepo } = await import("../sessions/in-memory-session-repo.js");
+        const { EmitterSessionBus } = await import("../sessions/bus.js");
+        const { reduceTurn, outstandingPermissions, deriveTurnStatus } = await import("@x/shared/dist/turns.js");
+
+        const classifier = new SpyClassifier();
+        const { runtime, repo } = makeRuntime(
+            new ScriptedModels([respondCalls(grepConfig("A"), listConfig("B"), grepNotes("C"))]),
+            classifier,
+        );
+        let sessionIds = 0;
+        const sessions = new SessionsImpl({
+            sessionRepo: new InMemorySessionRepo(),
+            turnRuntime: runtime,
+            idGenerator: { next: async () => `2026-11-16T10-00-00Z-s${String(++sessionIds).padStart(6, "0")}-000` },
+            clock: { now: () => "2026-11-16T10:00:00Z" },
+            sessionBus: new EmitterSessionBus(),
+        });
+        // A title skips the background title generation (a model call).
+        const sessionId = await sessions.createSession({ title: "hanging run" });
+        const { turnId } = await sessions.sendMessage(
+            sessionId,
+            { role: "user", content: "look into the config" },
+            { agent: { agentId: "copilot" }, humanAvailable: true, autoPermission: true },
+        );
+        await vi.waitFor(async () => {
+            const log = await repo.read(turnId);
+            expect(log[log.length - 1]?.type).toBe("turn_suspended");
+        });
+
+        await sessions.stopTurn(turnId);
+
+        const log = await repo.read(turnId);
+        expect(log[log.length - 1]?.type).toBe("turn_cancelled");
+        for (const id of ["A", "B"]) {
+            expect(result(log, id)?.result, id).toMatchObject({ isError: true, output: "Tool call was cancelled before completion." });
+            expect(log.some((e) => e.type === "tool_permission_resolved" && e.toolCallId === id), id).toBe(false);
+        }
+        const state = reduceTurn(log);
+        expect(deriveTurnStatus(state)).toBe("cancelled");
+        expect(outstandingPermissions(state)).toEqual([]);
+        expect(classifier.batches).toEqual([]);
+        await vi.waitFor(() => {
+            expect(sessions.listSessions().find((s) => s.sessionId === sessionId)?.latestTurnStatus).toBe("cancelled");
         });
     });
 });

@@ -170,3 +170,88 @@ export function sessionState(
     updatedAt: TS,
   }
 }
+
+// The recorded hanging run (auto permission on, human available): one model
+// response with three tool calls; two need a human-only file permission for a
+// protected config path, the third runs without one, then the turn suspends
+// on the two. Human-only requests never reach the classifier, so no
+// tool_permission_classified follows them.
+export const HUMAN_ONLY_FILE_REQUEST_SEARCH = {
+  kind: 'file',
+  operation: 'search',
+  paths: ['/data/config'],
+  pathPrefix: '/data/config',
+  humanOnly: true,
+}
+export const HUMAN_ONLY_FILE_REQUEST_LIST = {
+  kind: 'file',
+  operation: 'list',
+  paths: ['/data/config'],
+  pathPrefix: '/data/config',
+  humanOnly: true,
+}
+
+export function humanOnlyWaitLog(turnId: string, sessionId: string): TEvent[] {
+  const turnCreated = created(turnId, sessionId, user('look into the config'))
+  return [
+    { ...turnCreated, config: { ...turnCreated.config, autoPermission: true, humanAvailable: true } },
+    requested(turnId, 0),
+    completed(turnId, 0, {
+      role: 'assistant',
+      content: [
+        toolCallPart('grep-1', 'file-grep', { pattern: 'x', path: '/data/config' }),
+        toolCallPart('list-1', 'file-list', { path: '/data/config' }),
+        toolCallPart('grep-2', 'file-grep', { pattern: 'x', path: 'notes' }),
+      ],
+    }),
+    {
+      type: 'tool_permission_required',
+      turnId,
+      ts: TS,
+      toolCallId: 'grep-1',
+      toolName: 'file-grep',
+      request: HUMAN_ONLY_FILE_REQUEST_SEARCH,
+    },
+    {
+      type: 'tool_permission_required',
+      turnId,
+      ts: TS,
+      toolCallId: 'list-1',
+      toolName: 'file-list',
+      request: HUMAN_ONLY_FILE_REQUEST_LIST,
+    },
+    invocation(turnId, 'grep-2', 'file-grep'),
+    toolResult(turnId, 'grep-2', 'file-grep', 'no matches'),
+    {
+      type: 'turn_suspended',
+      turnId,
+      ts: TS,
+      pendingPermissions: [
+        { toolCallId: 'grep-1', toolName: 'file-grep', request: HUMAN_ONLY_FILE_REQUEST_SEARCH },
+        { toolCallId: 'list-1', toolName: 'file-list', request: HUMAN_ONLY_FILE_REQUEST_LIST },
+      ],
+      pendingAsyncTools: [],
+      usage: {},
+    },
+  ]
+}
+
+// The same run stopped while it waited: the runtime's cancel gives both
+// unanswered calls a cancellation result, then appends turn_cancelled.
+export function humanOnlyWaitCancelledLog(turnId: string, sessionId: string): TEvent[] {
+  const cancelled = (toolCallId: string, toolName: string): TEvent => ({
+    type: 'tool_result',
+    turnId,
+    ts: TS,
+    toolCallId,
+    toolName,
+    source: 'runtime',
+    result: { output: 'Tool call was cancelled before completion.', isError: true },
+  })
+  return [
+    ...humanOnlyWaitLog(turnId, sessionId),
+    cancelled('grep-1', 'file-grep'),
+    cancelled('list-1', 'file-list'),
+    { type: 'turn_cancelled', turnId, ts: TS, usage: {} },
+  ]
+}

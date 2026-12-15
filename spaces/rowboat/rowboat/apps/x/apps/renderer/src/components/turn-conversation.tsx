@@ -470,6 +470,22 @@ export function TurnConversation({
         }
         return rendered
       })}
+      {/* A request the run waits on must always be answerable: one whose tool
+          row is missing from `items` still gets its card, after the rest. */}
+      {onPermissionResponse &&
+        [...permissionRequests.values()]
+          .filter((request) => !items.some((item) => item.id === request.toolCall.toolCallId))
+          .map((request) => (
+            <PermissionRequest
+              key={`permission:${request.toolCall.toolCallId}`}
+              toolCall={request.toolCall}
+              permission={request.permission}
+              onApprove={() => onPermissionResponse(request.toolCall.toolCallId, request.subflow, 'approve')}
+              onDeny={() => onPermissionResponse(request.toolCall.toolCallId, request.subflow, 'deny')}
+              isProcessing={permissionIsProcessing}
+              response={permissionResponses.get(request.toolCall.toolCallId) || null}
+            />
+          ))}
     </div>
   )
 }
