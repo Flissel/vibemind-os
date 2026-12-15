@@ -116,6 +116,9 @@ router.add_api_route("/werkbank/{aid}/szene/{nr}", werkbank_pruefen.zur_szene, m
 router.add_api_route("/werkbank/{aid}/szene/{nr}/nochmal", werkbank.szene_nochmal, methods=["POST"])
 # Nur Ton neu (15.12.): Text bleibt, Stimme und Clip entstehen neu
 router.add_api_route("/werkbank/{aid}/szene/{nr}/ton-neu", werkbank.szene_ton_neu, methods=["POST"])
+router.add_api_route("/werkbank/{aid}/szene/{nr}/aussprache", werkbank.szene_aussprache, methods=["POST"])
+router.add_api_route("/werkbank/{aid}/szene/{nr}/aussprache-weg", werkbank.szene_aussprache_weg,
+                    methods=["POST"])
 router.add_api_route("/werkbank/{aid}/neu-bauen", werkbank.neu_bauen, methods=["POST"])
 # Selbstlauf (10.12.): Wuensche speichern, Verbessern, Ganz neu ab Gliederung, Fertig an Sales
 router.add_api_route("/werkbank/{aid}/wuensche", werkbank_abgabe.wuensche, methods=["POST"])

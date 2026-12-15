@@ -501,6 +501,74 @@ async def szene_ton_neu(request: Request) -> Response:
     return RedirectResponse(_mit_meldung(seite_url(aid, nr), "ton_neu"), status_code=303)
 
 
+def _aussprache_feld_fehler(s: str, wort: str, sprechen: str | None) -> str | None:
+    """Klare Ablehnung in der Sprache der Seite (Grenzen aus ton_dienst, dieselben wie in der API)."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    from spaces.marketing.claw import ton_dienst
+    arten = [ton_dienst.aussprache_art(wort, ton_dienst.AUSSPRACHE_WORT_MAX)]
+    if sprechen is not None:
+        arten.append(ton_dienst.aussprache_art(sprechen, ton_dienst.AUSSPRACHE_LAUT_MAX))
+    for art in ("leer", "steuer", "lang"):
+        if art in arten:
+            return huelle._sprache.text(werkbank_pruefen.TEXTE, s, f"f_aus_{art}", w=ton_dienst.AUSSPRACHE_WORT_MAX,
+                                        l=ton_dienst.AUSSPRACHE_LAUT_MAX)
+    return None
+
+
+async def _aussprache(request: Request, entfernen: bool) -> Response:
+    """Aussprache je Firma (Brief 6): "Wort -> so sprechen" merken oder einen Eintrag entfernen. Gilt fuer alle Videos
+    der Firma dieses Auftrags (die API nimmt den Mandanten aus dem Auftrag). Schutz wie bei den anderen
+    Szenen-Formularen: CSRF (formular_mit_firma), Marke v gegen den frischen Stand, die Zeile nur an Szenen, an denen
+    die Seite sie zeigt. Kein Abo-Aufruf, keine Datenbank-Schreibung."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    from spaces.marketing.claw import ton_dienst
+    fehler, s, form, firma, aid = await _anfang(request)
+    if fehler is not None:
+        return fehler
+    try:
+        nr = _nr_aus(request.path_params.get("nr"), s)
+    except ValueError as f:
+        return huelle.abgelehnt(s, str(f))
+    wort = str(form.get("wort") or "").strip()
+    sprechen = None if entfernen else str(form.get("sprechen") or "").strip()
+    grund = _aussprache_feld_fehler(s, wort, sprechen)
+    if grund:
+        return huelle.abgelehnt(s, grund)
+    try:
+        d = await run_in_threadpool(daten.werk, firma, aid)
+    except daten.DatenFehler as f:
+        return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid, nr))
+    d = d if isinstance(d, dict) else {}
+    if (nr is None or not werkbank_pruefen.marke_passt(form, d, nr)
+            or not werkbank_pruefen.aussprache_szene_erlaubt(d, nr)):
+        return _schon(s, seite_url(aid, nr))
+    eintraege = werkbank_pruefen.aussprache_eintraege(d) or {}
+    if not entfernen and wort not in eintraege and len(eintraege) >= ton_dienst.AUSSPRACHE_MAX:
+        return huelle.abgelehnt(s, huelle._sprache.text(werkbank_pruefen.TEXTE, s, "f_aus_voll",
+                                                        n=ton_dienst.AUSSPRACHE_MAX))
+    try:
+        if entfernen:
+            ok = await run_in_threadpool(daten.werk_aussprache_entfernen, firma, aid, wort)
+        else:
+            ok = await run_in_threadpool(daten.werk_aussprache_merken, firma, aid, wort, sprechen)
+    except daten.DatenFehler as f:
+        if f.art != "abgelehnt":
+            return huelle.daten_fehlerseite(s, f)
+        ok = False
+    if ok is False:
+        return _schon(s, seite_url(aid, nr))
+    return RedirectResponse(_mit_meldung(seite_url(aid, nr), "aussprache_weg" if entfernen else "aussprache"),
+                            status_code=303)
+
+
+async def szene_aussprache(request: Request) -> Response:
+    return await _aussprache(request, entfernen=False)
+
+
+async def szene_aussprache_weg(request: Request) -> Response:
+    return await _aussprache(request, entfernen=True)
+
+
 async def neu_bauen(request: Request) -> Response:
     fehler, s, form, firma, aid = await _anfang(request)
     if fehler is not None:

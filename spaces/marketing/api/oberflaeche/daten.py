@@ -623,6 +623,21 @@ def werk_text_selbst(mandant: str, aid: str, nr: int, text: str, fassung: int) -
                       payload={"mandant": mandant, "von": VON, "text": text, "fassung": fassung}))
 
 
+def werk_aussprache_merken(mandant: str, aid: str, wort: str, sprechen: str) -> bool:
+    """Aussprache je Firma (Brief 6): "Wort -> so sprechen" fuer die Firma dieses Auftrags setzen oder ueberschreiben.
+    Die Pult-Route nimmt den Mandanten aus dem Auftrag und schreibt die Datei der Firma (keine Datenbank)."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_aussprache_setzen, aid=aid,
+                      payload={"mandant": mandant, "von": VON, "wort": wort, "sprechen": sprechen}))
+
+
+def werk_aussprache_entfernen(mandant: str, aid: str, wort: str) -> bool:
+    """Einen Eintrag der Firma nehmen; gibt es ihn nicht mehr, kommt eine Absage (DatenFehler abgelehnt)."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_aussprache_entfernen, aid=aid,
+                      payload={"mandant": mandant, "von": VON, "wort": wort}))
+
+
 # Selbstlauf (112): Antwort der Pult-Route als dict; Absagen (409, auch "Schon gesendet") kommen als DatenFehler.
 
 def _antwort(antwort) -> dict:

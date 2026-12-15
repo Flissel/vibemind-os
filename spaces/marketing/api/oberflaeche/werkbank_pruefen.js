@@ -148,7 +148,7 @@
   // sie wieder als frisch.
   function einmalSenden() {
     const formulare = alle(document, "form#wb-abgabe, form[id^='wb-nochmal-'], form[id^='wb-ton-'], "
-      + "form#wb-neu-bauen, form#wb-ganz-neu, form#wb-an-sales");
+      + "form[id^='wb-aus-'], form#wb-neu-bauen, form#wb-ganz-neu, form#wb-an-sales");
     formulare.forEach((form) => {
       form.addEventListener("submit", (ereignis) => {
         if (form.dataset.gesendet === "1") { ereignis.preventDefault(); return; }

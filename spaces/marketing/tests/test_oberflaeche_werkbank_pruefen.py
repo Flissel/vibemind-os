@@ -1304,3 +1304,154 @@ def test_ton_neu_skript_schickt_einmal():
     skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
     teil = skript[skript.index("function einmalSenden"):]
     assert "form[id^='wb-ton-']" in teil[:teil.index("forEach")]
+
+
+# --- Aussprache je Firma (Brief 6): Zeile an jeder Szene bei fertig und text_ok, gilt fuer alle Videos der Firma ------
+
+AUS_MERKEN = f"/oberflaeche/werkbank/{AID}/szene/3/aussprache"
+AUS_WEG = f"/oberflaeche/werkbank/{AID}/szene/3/aussprache-weg"
+AUS_SATZ = "Gilt für alle Videos dieser Firma. Danach ‚Nur Ton neu‘ drücken."
+
+
+def _aus_seite(a, eintraege: dict | None = None, eingerichtet: bool = True):
+    _vier(a)
+    a.werk["szenen"][1]["sprechtext"] = "Mit Abc im Text."        # Szene 2: text_ok
+    a.werk["szenen"][2]["sprechtext"] = "Abc und Xyz-Pro, dazu Abcde."  # Szene 3: fertig
+    a.aussprache = {"eintraege": {"Abc": "a-be-ze", "Xyz-Pro": "iks-pro", "Fremd": "nicht hier"}
+                    if eintraege is None else eintraege, "eingerichtet": eingerichtet}
+
+
+def test_aussprache_zeile_bei_fertig_und_text_ok(c, a):
+    _aus_seite(a)
+    t = _seite(c)
+    for nr in (2, 3):
+        li = _li(t, nr)
+        assert f'form="wb-aus-{nr}"' in li and 'name="wort"' in li and 'name="sprechen"' in li, nr
+        assert "Aussprache:" in li and "Merken" in li and AUS_SATZ in li, nr
+    for nr in (1, 4):                                              # clip_wartet, geplant
+        assert "wb-aus-" not in _li(t, nr) and AUS_SATZ not in _li(t, nr), nr
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    for art, weg in (("aus", "aussprache"), ("aus-weg", "aussprache-weg")):
+        form = (f'<form id="wb-{art}-3" method="post" action="/oberflaeche/werkbank/{AID}/szene/3/{weg}">'
+                f'<input type="hidden" name="csrf" value="{huelle.csrf_marke()}">'
+                f'<input type="hidden" name="v" value="{v3}"></form>')
+        assert form in t, art
+    abgabe = t[t.index('<form id="wb-abgabe"'):]
+    abgabe = abgabe[:abgabe.index("</form>")]
+    assert "<form" not in abgabe[1:]                               # keine verschachtelten Formulare
+
+
+def test_aussprache_zeigt_nur_eintraege_aus_dem_szenentext(c, a):
+    _aus_seite(a)
+    t = _seite(c)
+    drei, zwei = _li(t, 3), _li(t, 2)
+    assert "a-be-ze" in drei and "iks-pro" in drei and "nicht hier" not in drei
+    assert drei.count('form="wb-aus-weg-3"') == 2
+    assert 'name="wort" value="Abc"' in drei and 'name="wort" value="Xyz-Pro"' in drei
+    assert "a-be-ze" in zwei and "iks-pro" not in zwei and "nicht hier" not in zwei
+
+
+def test_aussprache_fehlt_ohne_ablage_nach_dem_senden_und_beendet(c, a):
+    _aus_seite(a, eingerichtet=False)
+    assert "wb-aus-" not in _seite(c)
+    _aus_seite(a)
+    a.aussprache = None                                            # alte API ohne Feld
+    assert "wb-aus-" not in _seite(c)
+    _aus_seite(a)
+    a.gesendet = True
+    assert "wb-aus-" not in _seite(c)
+    _aus_seite(a)
+    a.stand = "fertig"
+    assert "wb-aus-" not in _seite(c)
+
+
+def test_aussprache_alles_maskiert(c, a):
+    _aus_seite(a, {"Abc": '<b>"x"</b>'})
+    a.werk["szenen"][2]["sprechtext"] = "Abc ist da."
+    t = _li(_seite(c), 3)
+    assert "<b>" not in t and "&lt;b&gt;" in t
+
+
+def test_aussprache_merken_ruft_daten_mit_firma_und_werk(c, a):
+    _aus_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, AUS_MERKEN, {"v": v3, "wort": " Abc ", "sprechen": " a-be-ze "})
+    assert r.status_code == 303
+    assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=aussprache&s=3#szene-3"
+    assert a.von("werk_aussprache_merken") == [("alpha", AID, "Abc", "a-be-ze")]
+    assert a.schreibend() == {"werk_aussprache_merken"}
+    li = _li(_get(c, r.headers["location"].split("#", 1)[0]).text, 3)
+    assert li.split(">", 1)[1].startswith('<p class="meldung">')
+
+
+def test_aussprache_entfernen(c, a):
+    _aus_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, AUS_WEG, {"v": v3, "wort": "Abc"})
+    assert r.status_code == 303 and "m=aussprache_weg&s=3" in r.headers["location"]
+    assert a.von("werk_aussprache_entfernen") == [("alpha", AID, "Abc")]
+    assert a.schreibend() == {"werk_aussprache_entfernen"}
+
+
+@pytest.mark.parametrize("wort, sprechen", [
+    ("", "x"), ("Abc", ""), ("x" * 61, "y"), ("Abc", "y" * 81), ("zwei\nzeilen", "x"), ("Abc", "tab\there")])
+def test_aussprache_grenzen_klare_ablehnung_ohne_aufruf(c, a, wort, sprechen):
+    _aus_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, AUS_MERKEN, {"v": v3, "wort": wort, "sprechen": sprechen})
+    assert r.status_code == 422 and not a.schreibend()
+
+
+def test_aussprache_voll_klare_ablehnung(c, a):
+    _aus_seite(a, {f"w{i}": "x" for i in range(200)})
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, AUS_MERKEN, {"v": v3, "wort": "Neu", "sprechen": "x"})
+    assert r.status_code == 422 and "200" in r.text and not a.schreibend()
+    assert _post(c, AUS_MERKEN, {"v": v3, "wort": "w3", "sprechen": "y"}).status_code == 303     # ueberschreiben geht
+
+
+def test_aussprache_gleicher_schutz_wie_die_anderen_szenenformulare(c, a):
+    _aus_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    for ziel, werte in ((AUS_MERKEN, {"wort": "Abc", "sprechen": "x"}), (AUS_WEG, {"wort": "Abc"})):
+        r = _post(c, ziel, {**werte, "v": "0" * 16})              # veraltete Seite: nichts geschickt
+        assert r.status_code == 303 and "m=entschieden" in r.headers["location"]
+        assert _post(c, ziel, {**werte, "v": v3}, csrf=False).status_code == 403
+        assert c.post(ziel, data={"csrf": huelle.csrf_marke(), "v": v3, **werte},
+                      follow_redirects=False).status_code == 401
+    v1 = werkbank_pruefen.szene_marke(a.werk["szenen"][0], None)    # Szene 1 (clip_wartet) hat keine Zeile
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/1/aussprache", {"v": v1, "wort": "Abc", "sprechen": "x"})
+    assert r.status_code == 303 and "m=entschieden" in r.headers["location"]
+    a.gesendet = True
+    r = _post(c, AUS_MERKEN, {"v": v3, "wort": "Abc", "sprechen": "x"})
+    assert r.status_code == 303 and "m=entschieden" in r.headers["location"]
+    assert not a.schreibend()
+
+
+def test_aussprache_texte_und_skript():
+    de, en = werkbank_pruefen.TEXTE["de"], werkbank_pruefen.TEXTE["en"]
+    assert de["aus_satz"] == AUS_SATZ and en["aus_satz"]
+    assert de["aus_merken"] == "Merken" and de["aus_entfernen"] == "Entfernen"
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    teil = skript[skript.index("function einmalSenden"):]
+    assert "form[id^='wb-aus-']" in teil[:teil.index("forEach")]
+
+
+def test_daten_aussprache_bis_zur_datei(monkeypatch, tmp_path):
+    """daten -> Pult-Route -> Datei unter tmp_path; der Mandant kommt aus dem Auftrag, nie eine echte Datei."""
+    import json
+    monkeypatch.setenv(daten.PULT_ENV, "pult")
+    wurzel = tmp_path / "firmen"
+    wurzel.mkdir()
+    monkeypatch.setenv("MARKETING_FIRMEN_ABLAGE", str(wurzel))
+    monkeypatch.delenv("MARKETING_MEDIEN_ORDNER", raising=False)
+    monkeypatch.delenv("MARKETING_BILD_ORDNER", raising=False)
+    monkeypatch.setattr(werkbank_api, "_pult_werk", lambda a_, m: {"mandant": m})
+    assert daten.werk_aussprache_merken("alpha", AID, "Abc", "a-be-ze") is True
+    datei = wurzel / werkbank_api.AUSSPRACHE_ORDNER / "aussprache-alpha.json"
+    assert json.loads(datei.read_text(encoding="utf-8")) == {"Abc": "a-be-ze"}
+    assert daten.werk_aussprache_entfernen("alpha", AID, "Abc") is True
+    assert json.loads(datei.read_text(encoding="utf-8")) == {}
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_aussprache_entfernen("alpha", AID, "Abc")
+    assert f.value.art == "abgelehnt"
