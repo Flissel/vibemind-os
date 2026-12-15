@@ -739,6 +739,42 @@ def test_notiert_ohne_skript_nicht_zu_sehen(lauf):
         kontext.close()
 
 
+def _gespeichert(page, nr: str) -> bool:
+    return page.is_visible(f"#szene-{nr} .szene-kopf [data-gespeichert]")
+
+
+def test_gespeichert_chip_beim_laden_und_nach_dem_sprung(lauf, seite):
+    """Ein gespeicherter Wunsch zeigt seinen Chip schon beim Laden, auch wenn der Kasten eine andere Szene zeigt und
+    nach einem Sprung. Aendert man ihn, steht auch "Wunsch notiert" da; beide sind unabhaengig."""
+    _entwurf_setzen(lauf, probelauf.FERTIG, 2, "heller")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _warte(seite, f"{_KASTEN} === '1'")
+    assert _gespeichert(seite, "2") and not _notiert(seite, "2")
+    assert seite.text_content("#szene-2 [data-gespeichert]") == "Wunsch gespeichert"
+    assert not any(_gespeichert(seite, nr) for nr in ("1", "3", "4"))
+    seite.click("button.sprung[data-nr='4']")
+    _warte(seite, f"{_KASTEN} === '4'")
+    assert _gespeichert(seite, "2")
+    seite.click("button.sprung[data-nr='2']")
+    _warte(seite, f"{_KASTEN} === '2'")
+    seite.fill("#wb-kasten textarea[name='w-2']", "heller und ruhiger")
+    assert _gespeichert(seite, "2") and _notiert(seite, "2")
+    assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_gespeichert_chip_ohne_skript_sichtbar(lauf):
+    lauf["app"].state.probe.zuruecksetzen()
+    _entwurf_setzen(lauf, probelauf.FERTIG, 3, "mit Nahaufnahme")
+    kontext = lauf["browser"].new_context(viewport={"width": 1400, "height": 900}, java_script_enabled=False)
+    try:
+        page = kontext.new_page()
+        page.goto(lauf["url"]["fertig"])
+        assert page.is_visible("#szene-3 .szene-kopf [data-gespeichert]")
+        assert page.locator("[data-gespeichert]").count() == 1
+    finally:
+        kontext.close()
+
+
 def test_ohne_skript_bleibt_die_liste_wie_heute(lauf):
     """Ohne Skript: kein Kasten zu sehen, jede Szene zeigt ihren Text und ihre Felder in der Liste."""
     lauf["app"].state.probe.zuruecksetzen()
