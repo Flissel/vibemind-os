@@ -31,6 +31,11 @@ def _teile(mandant: str) -> list[dict]:
         return []
 
 
+def hat_profil(mandant: str) -> bool:
+    """True, wenn die Ablage fuer diesen Mandanten ein Stilprofil mit mindestens einem Teil hat. Wirft nie."""
+    return bool(_teile(mandant))
+
+
 def _texte(wert: object) -> list[str]:
     return [" ".join(s.split()) for s in wert if isinstance(s, str) and s.strip()] if isinstance(wert, list) else []
 
@@ -63,7 +68,8 @@ def schreibvorgabe(mandant: str) -> str:
             return ""
         kopf = ("## Ton der Firma (aus ihren Unterlagen)\n"
                 "Übernimm nur Ton und Wortwahl. Die Sätze unten sind keine Belege: nicht als Fakten verwenden "
-                "und nichts daraus erfinden.")
+                "und nichts daraus erfinden. Die Anrede (du oder Sie) richtet sich nach Auftrag und Konzept, nicht nach "
+                "diesen Beispielen.")
         zeilen = [kopf, *beschreibungen]
         if saetze:
             zeilen.append("Beispielsätze: " + " | ".join(f"„{s}“" for s in saetze))

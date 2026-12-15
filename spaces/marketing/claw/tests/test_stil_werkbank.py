@@ -216,3 +216,29 @@ def test_holen_ohne_stilprofil_wie_vorher(monkeypatch):
     monkeypatch.setattr(video_kontext, "_marke", lambda m, h: [video_kontext.Dokument("Marke.md", "x", "marke")])
     k = video_kontext.holen(M, "Kunden", quellen=lambda: {"ok": False}, dokumente=lambda *a: {})
     assert [d.name for d in k.dokumente] == ["Marke.md"]
+
+# --- Nachtrag 15.12.: Anrede, hat_profil, Fakten der Erklaer-Marke ------------------------------------------------
+
+def test_schreibvorgabe_nennt_die_anrede_aus_auftrag_und_konzept(tmp_path, monkeypatch):
+    _ablage(tmp_path, monkeypatch, {"unt-a.pdf": _teil(saetze=["Du schaffst das."])})
+    assert ("Die Anrede (du oder Sie) richtet sich nach Auftrag und Konzept, nicht nach diesen Beispielen."
+            in stil_werkbank.schreibvorgabe(M))
+
+
+def test_hat_profil(tmp_path, monkeypatch):
+    monkeypatch.delenv(stilprofil.ENV, raising=False)
+    assert stil_werkbank.hat_profil(M) is False
+    _ablage(tmp_path, monkeypatch, {"unt-a.pdf": _teil(grund="hell")})
+    assert stil_werkbank.hat_profil(M) is True
+    assert stil_werkbank.hat_profil("andere-marke") is False
+    assert stil_werkbank.hat_profil("") is False
+
+
+def test_holen_nimmt_fakten_des_stil_mandanten(tmp_path, monkeypatch):
+    _ablage(tmp_path, monkeypatch, {"unt-a.pdf": _teil(fakten=[{"aussage": "Die Firma hat 40 Leute.",
+                                                                "zitat": "40 Mitarbeitende"}])})
+    leer = dict(quellen=lambda: {"ok": False}, dokumente=lambda *a: {})
+    k = video_kontext.holen("werk-mandant", "Kunden", stil_mandant=M, **leer)
+    assert stil_werkbank.FAKTEN_NAME in [d.name for d in k.dokumente]
+    ohne = video_kontext.holen("werk-mandant", "Kunden", **leer)
+    assert stil_werkbank.FAKTEN_NAME not in [d.name for d in ohne.dokumente]

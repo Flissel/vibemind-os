@@ -214,7 +214,7 @@ def rendern_fake(szene, gesprochen, marke, ordner, ziel):
 @pytest.fixture
 def F(tmp_path):
     sprechen_fake.gerufen.clear()
-    return dict(kontext=lambda mandant, frage, konzept_pfad=None: KONTEXT, sprechen=sprechen_fake, rendern=rendern_fake,
+    return dict(kontext=lambda mandant, frage, konzept_pfad=None, stil_mandant=None: KONTEXT, sprechen=sprechen_fake, rendern=rendern_fake,
                 warte=lambda s: None, marke=lambda m: {}, ordner=lambda aid8, nr: tmp_path / aid8 / f"s{nr}",
                 brief=lambda: "Brief")
 
@@ -1077,7 +1077,7 @@ def _konzept_werk(konzept, **kw):
 def test_konzept_auftrag_bekommt_gliederung_ohne_kontext_und_modell(F):
     api = FakeApi([_konzept_werk(_konzept())], naechster={"id": AID_A})
     f, ktx = Fragen(), []
-    F["kontext"] = lambda mandant, frage, konzept_pfad=None: ktx.append(1) or KONTEXT
+    F["kontext"] = lambda mandant, frage, konzept_pfad=None, stil_mandant=None: ktx.append(1) or KONTEXT
     assert ein_durchlauf(api, fragen=f, **F) == "gliederung"
     assert f.nachrichten == [] and ktx == [] and api.zaehlt("aufruf") == 0
     g = api.rufe("gliederung")[0]
@@ -1091,7 +1091,7 @@ def test_kontext_bekommt_konzept_pfad(F):
     pfad = "knowledge/Konzepte/Technologie 1 Chunking erklärt.html"
     gesehen = []
 
-    def kontext(mandant, frage, konzept_pfad=None):
+    def kontext(mandant, frage, konzept_pfad=None, stil_mandant=None):
         gesehen.append(konzept_pfad)
         return KONTEXT
     F["kontext"] = kontext
@@ -1618,7 +1618,7 @@ def test_deckel_haelt_texte_an_rendert_weiter(F):
              alle_fertig=True)
     api = FakeApi([w], nehmen={AID_A: z})
     f, gerufen, ktx = Fragen(), [], []
-    F["kontext"] = lambda mandant, frage, konzept_pfad=None: ktx.append(1) or KONTEXT
+    F["kontext"] = lambda mandant, frage, konzept_pfad=None, stil_mandant=None: ktx.append(1) or KONTEXT
     hook = lambda api, w: gerufen.append(w["auftrag"]) or "video"    # noqa: E731
     assert ein_durchlauf(api, fragen=f, fertigstellen=hook, **F) == "video"
     ein_durchlauf(api, fragen=f, fertigstellen=hook, **F)
@@ -1754,3 +1754,124 @@ def test_erklaer_marke_bekommt_grund_aus_dem_stilprofil_des_werks(F, monkeypatch
                          **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca"}}) == "clip"
     assert gesehen[0] == {"akzent": "#3ddbca", "grund_art": "hell"}
     assert gefragt == [w["mandant"]]
+
+# --- Stilprofil der Erklaer-Marke statt des Werk-Mandanten (15.12. Nachtrag) --------------------------------------
+
+from spaces.marketing.claw import stil_werkbank as _stil_werkbank, stilprofil as _stilprofil, video_kontext as _vk  # noqa: E402
+
+_PROBE_TON = "Ruhig und genau, kurze Sätze."
+_PROBE_TEIL = {"folien": {"grund_art": "hell"}, "ton": {"beschreibung": _PROBE_TON, "saetze": []}, "hooks": [],
+               "fakten": [{"aussage": "Die Firma hat 40 Leute.", "zitat": "40 Mitarbeitende"}]}
+
+
+def _stil_ablage(tmp_path, monkeypatch, mit_probe: bool):
+    wurzel = tmp_path / "stil-ablage"
+    if mit_probe:
+        (wurzel / "probe").mkdir(parents=True)
+        (wurzel / "probe" / _stilprofil.DATEI).write_text(json.dumps({"fassung": 1, "teile": {"unt-a.pdf": _PROBE_TEIL}}),
+                                                          encoding="utf-8")
+    else:
+        wurzel.mkdir(parents=True)
+    monkeypatch.setenv(_stilprofil.ENV, str(wurzel))
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe|Probe GmbH")
+
+
+def _probe_werk(**kw):
+    eingabe = {"thema": "Thema", "beschreibung": "Text", "minuten": 4, "konzept": {"name": "Technologie 1 Chunking"}}
+    return werk(mandant="vibemind", eingabe=eingabe, **kw)
+
+
+def test_stil_mandant_nimmt_die_erklaer_marke_nur_mit_profil(tmp_path, monkeypatch):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=False)
+    w = _probe_werk()
+    assert wa.stil_mandant(w) == "vibemind"                         # kein Profil unter "probe": Mandant des Werks
+    _stil_ablage(tmp_path / "zwei", monkeypatch, mit_probe=True)
+    assert wa.stil_mandant(w) == "probe"
+    assert wa.stil_mandant({**w, "eingabe": {"konzept": {"name": "Anderes"}}}) == "vibemind"   # keine Erklaer-Marke
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Pro be|Probe GmbH")      # kein gueltiger Mandant
+    assert wa.stil_mandant(w) == "vibemind"
+    assert wa.stil_mandant({}) == "" and wa.stil_mandant({"eingabe": "kaputt", "mandant": "m"}) == "m"
+
+
+class _FragenMitSystem(Fragen):
+    def __init__(self):
+        super().__init__()
+        self.systeme = []
+
+    def __call__(self, system, nachricht):
+        self.systeme.append(system)
+        return super().__call__(system, nachricht)
+
+
+def _kontext_echt(gesehen):
+    def kontext(mandant, frage, konzept_pfad=None, stil_mandant=None):
+        gesehen.append((mandant, stil_mandant))
+        return _vk.holen(mandant, frage, quellen=lambda: {"ok": False}, dokumente=lambda *a: {},
+                         konzept_pfad=konzept_pfad, stil_mandant=stil_mandant)
+    return kontext
+
+
+@pytest.mark.parametrize("mit_probe", [True, False])
+def test_gliederung_schreibt_im_ton_und_mit_fakten_der_erklaer_marke(F, tmp_path, monkeypatch, mit_probe):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe)
+    gesehen = []
+    f = _FragenMitSystem()
+    api = FakeApi([_probe_werk()])
+    assert ein_durchlauf(api, fragen=f, **{**F, "kontext": _kontext_echt(gesehen)}) == "gliederung"
+    assert gesehen == [("vibemind", "probe" if mit_probe else "vibemind")]
+    im_prompt = "\n".join(f.systeme + f.nachrichten)
+    assert (_PROBE_TON in im_prompt) is mit_probe
+    assert (_stil_werkbank.FAKTEN_NAME in im_prompt) is mit_probe
+
+
+def test_szenentexte_geben_den_stil_mandanten_an_den_kontext(F, tmp_path, monkeypatch):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True)
+    gesehen = []
+    f = _FragenMitSystem()
+    api = FakeApi([_probe_werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)])])
+    ein_durchlauf(api, fragen=f, **{**F, "kontext": _kontext_echt(gesehen)})
+    assert gesehen == [("vibemind", "probe")] and api.zaehlt("szene_text") == 2
+    assert any(_PROBE_TON in s for s in f.systeme)
+
+
+@pytest.mark.parametrize("mit_probe,erklaer", [(True, "1"), (True, ""), (False, "1")])
+def test_folien_grund_aus_dem_profil_der_erklaer_marke(F, tmp_path, monkeypatch, mit_probe, erklaer):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe)
+    monkeypatch.setenv("WERKBANK_ERKLAER", erklaer)
+    gesehen = []
+
+    def rendern(szene, gesprochen, marke, ordner, ziel):
+        gesehen.append(marke)
+        return rendern_fake(szene, gesprochen, marke, ordner, ziel)
+    z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
+    w = _werk_reihe("Technologie 1 Chunking erklärt")
+    w.update(mandant="vibemind", szenen=[z])
+    assert ein_durchlauf(FakeApi([w], nehmen={AID_A: z}), fragen=Fragen(),
+                         **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca"}}) == "clip"
+    assert gesehen[0] == ({"akzent": "#3ddbca", "grund_art": "hell"} if mit_probe else {"akzent": "#3ddbca"})
+
+
+def test_folien_grund_aus_dem_profil_des_mandanten_ohne_erklaer_marke(F, tmp_path, monkeypatch):
+    """Ohne Erklaer-Marke (kein Muster passt) gilt der Grund aus dem Profil des Werk-Mandanten, wenn die Marke
+    selbst keinen mitbringt."""
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True)
+    monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
+    monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)
+    gesehen = []
+
+    def rendern(szene, gesprochen, marke, ordner, ziel):
+        gesehen.append(marke)
+        return rendern_fake(szene, gesprochen, marke, ordner, ziel)
+    z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
+    w = werk(AID_A, "text_ok", mandant="probe", szenen=[z])
+    assert wa.erklaer_marke(w) is None
+    assert ein_durchlauf(FakeApi([w], nehmen={AID_A: z}), fragen=Fragen(),
+                         **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca"}}) == "clip"
+    assert gesehen[0] == {"akzent": "#3ddbca", "grund_art": "hell"}
+    # eine Marke mit eigenem Grund behaelt ihn
+    gesehen.clear()
+    z2 = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
+    w2 = werk(AID_A, "text_ok", mandant="probe", szenen=[z2])
+    ein_durchlauf(FakeApi([w2], nehmen={AID_A: z2}), fragen=Fragen(),
+                  **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca", "grund_art": "dunkel"}})
+    assert gesehen[0] == {"akzent": "#3ddbca", "grund_art": "dunkel"}

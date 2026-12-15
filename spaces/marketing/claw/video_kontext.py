@@ -524,7 +524,7 @@ def _stil_fakten(mandant: str, einzig: list[Dokument]) -> list[Dokument]:
 
 def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
           quellen=werkzeuge.wissensquellen, dokumente=werkzeuge.dokumente,
-          konzept_pfad: str | None = None) -> Kontext:
+          konzept_pfad: str | None = None, stil_mandant: str | None = None) -> Kontext:
     """Kontext zur Frage: die Konzeptdatei des Auftrags (falls `konzept_pfad`) vorn, Marke.md immer, dann die
     Bezuege der Konzeptdatei, solange sie ins Budget passen, alles andere nach Bezug zur Frage bis `budget` Zeichen;
     Konzeptdatei und Bezuege zaehlen gegen das Budget. Wirft nie."""
@@ -568,7 +568,8 @@ def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
             einzig.append(d)
 
     marke = [d for d in einzig if d.herkunft == "marke" and d.name.casefold() == "marke.md"]
-    marke += _stil_fakten(mandant, einzig)      # Fakten aus den Unterlagen der Firma: fest hinter Marke.md
+    # Fakten aus den Unterlagen der Firma: fest hinter Marke.md; stil_mandant = Firma der Erklaer-Marke (15.12.)
+    marke += _stil_fakten(stil_mandant or mandant, einzig)
     platz = budget - sum(len(d.text) for d in vorn + marke)
     # Bezuege: Marke.md ist immer da und kommt nicht doppelt; die anderen der Reihe nach, solange sie passen
     marke_pfade = {_datei_schluessel(d) for d in marke} - {""}

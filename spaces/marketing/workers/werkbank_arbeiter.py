@@ -111,9 +111,29 @@ def _brief() -> str:
     return (Path(video_texte.__file__).parent / "video_brief.md").read_text(encoding="utf-8")
 
 
+_STIL_MANDANT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")      # wie Mandanten in stilprofil
+
+
+def stil_mandant(werk: dict) -> str:
+    """Mandant, dessen Stilprofil fuer dieses Werk gilt (15.12.): der Ordner der Erklaer-Marke (`erklaer_marke`)
+    kleingeschrieben, wenn er ein gueltiger Mandant ist und die Ablage fuer ihn ein Stilprofil hat; sonst der
+    Mandant des Werks. So schreibt ein Video im Aussehen einer anderen Firma auch in deren Ton. Wirft nie."""
+    try:
+        eigene = erklaer_marke(werk)
+        kandidat = eigene[0].strip().casefold() if eigene else ""
+        if kandidat and _STIL_MANDANT.fullmatch(kandidat) and stil_werkbank.hat_profil(kandidat):
+            return kandidat
+    except Exception:  # noqa: BLE001 - dann gilt der Mandant des Werks
+        pass
+    try:
+        return str(werk.get("mandant") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _brief_mit_stil(c, werk: dict) -> str:
     """Schreibvorgabe plus Ton und Hooks aus dem Stilprofil der Marke (leer ohne Profil: wie vorher)."""
-    zusatz = stil_werkbank.schreibvorgabe(str(werk.get("mandant") or ""))
+    zusatz = stil_werkbank.schreibvorgabe(stil_mandant(werk))
     return c.brief() + ("\n\n" + zusatz if zusatz else "")
 
 
@@ -383,7 +403,8 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
     c.lease(aid)
     try:
         auftrag = video_texte.auftragstext(eingabe)
-        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag, konzept_pfad=_konzept_pfad(eingabe))
+        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag, konzept_pfad=_konzept_pfad(eingabe),
+                        stil_mandant=stil_mandant(werk))
         vorige = werk.get("gliederung") if wunsch and isinstance(werk.get("gliederung"), dict) and werk["gliederung"] else None
         system, nachricht = video_texte.gliederung_prompt(eingabe, ktx, _brief_mit_stil(c, werk), wunsch, vorige,
                                                       _eingebaute_wuensche(werk))
@@ -578,7 +599,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
     ersatz: dict[str, dict] = {}
     try:
         ktx = c.kontext(str(werk.get("mandant") or ""), auftrag,
-                        konzept_pfad=_konzept_pfad(werk.get("eingabe") or {}))
+                        konzept_pfad=_konzept_pfad(werk.get("eingabe") or {}), stil_mandant=stil_mandant(werk))
         neu = [s for s in zeilen if not s.get("rueckgabe_von")]
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
@@ -763,8 +784,8 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         marke = c.marke(eigene[0] if eigene else str(werk.get("mandant") or ""))
         if eigene and eigene[2] and os.path.isfile(eigene[2]):
             marke = {**(marke if isinstance(marke, dict) else {}), "logo": eigene[2]}
-        if eigene and isinstance(marke, dict) and not marke.get("grund_art"):   # Grund aus dem Stilprofil des Werks
-            grund = stil_werkbank.grund_art(str(werk.get("mandant") or ""))
+        if isinstance(marke, dict) and not marke.get("grund_art"):   # Grund aus dem Stilprofil (stil_mandant)
+            grund = stil_werkbank.grund_art(stil_mandant(werk))
             marke = {**marke, "grund_art": grund} if grund else marke
         dauer = c.rendern(szene, gesprochen, marke, ordner, ziel)
         if not isinstance(dauer, (int, float)) or isinstance(dauer, bool):
