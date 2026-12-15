@@ -682,7 +682,10 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     Nennt ein Schritt `bilder` (1 bis BILDER_MAX schlichte Dateinamen neben der HTML-Datei, nur auf BILDER_VORLAGEN),
     ploppen sie im Erklaervideo oben rechts auf (bei einblendenden Vorlagen mit Punkt i, sonst ab 0,6 s nacheinander),
     jedes bis auf das letzte geht, wenn das naechste kommt; der Schritt traegt dann mit-bild und nutzt fuer die Dichte
-    den Platz der grossen Figur. Ohne `erklaer` wird `bilder` uebergangen."""
+    den Platz der grossen Figur. Ohne `erklaer` wird `bilder` uebergangen.
+
+    Auf hellem Grund mit sehr hellem Akzent (Helligkeit ueber ZAHL_MARKER_AB) traegt die Wurzel zahl-marker: die
+    grosse Zahl steht dunkel auf einem Leuchtmarker in Akzentfarbe. Das gilt mit und ohne `erklaer`."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":

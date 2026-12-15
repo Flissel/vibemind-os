@@ -117,6 +117,7 @@
    also bei y 190 bis hoechstens 520. Jedes Bild bis auf das letzte geht (.geht, --weg), wenn das naechste kommt. */
 .erklaer .popbild { position: absolute; right: 150px; top: 70px; z-index: 6; max-width: 330px; max-height: 330px;
   width: auto; height: auto; border-radius: 22px; box-shadow: 0 18px 40px rgba(0,0,0,.28); opacity: 0;
+  background: rgba(255,255,255,.06); border: 1px solid var(--linie-stark);   /* hell: Plakette aus HELL_CSS */
   animation: pop .5s cubic-bezier(.3,1.4,.6,1) var(--d, 0s) both; }
 /* Mit der Karte "Mehr dazu im Video" (oben rechts, y 160 bis etwa 260) rueckt das Bild darunter und wird kleiner:
    y 280 bis hoechstens 520, weiter ueber der grossen Figur. */

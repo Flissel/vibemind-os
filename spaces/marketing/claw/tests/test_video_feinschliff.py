@@ -264,3 +264,14 @@ def test_popbild_steht_auf_dunkler_plakette():
     assert f".erklaer .popbild {{ background: {video_slides.PLAKETTE}; }}" in hell
     dunkel = css_aus(html_erklaer(drei_punkte_zwei_bilder(), marke={"akzent": AKZENT}))
     assert video_slides.PLAKETTE not in dunkel      # dunkler Grund: weisse Symbole sind ohne Plakette sichtbar
+
+
+def test_popbild_hebt_sich_auf_dunklem_grund_ab():
+    # Durchsicht 15.12.: auf dunklem Grund war die Bildkarte kaum vom Grund zu unterscheiden
+    css = css_aus(html_erklaer(drei_punkte_zwei_bilder(), marke={"akzent": AKZENT}))
+    regel = re.search(r"\.erklaer \.popbild \{([^}]*)\}", css).group(1)
+    assert "background: rgba(255,255,255,.06)" in regel and "border: 1px solid var(--linie-stark)" in regel
+
+
+def test_komposition_beschreibt_den_zahl_marker():
+    assert "zahl-marker" in komposition.__doc__
