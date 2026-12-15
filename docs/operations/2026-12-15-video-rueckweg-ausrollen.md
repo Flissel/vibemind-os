@@ -63,12 +63,13 @@ ins Log. Keine der zehn Dateien wird von `marketing-api` geladen.
 ## Schritt 0 — Voraussetzungen (nur lesen)
 
 **0a Pfadgrenze im Rowboat-Server (Pflicht).** Der Rowboat-Server muss enge Schlüssel auf einen Ordner begrenzen
-können. Das ist im Rowboat-Fork auf dem Zweig `cc/haengender-lauf` gebaut, Commit `3ca180f0a` (eine andere Sitzung,
-noch nicht ausgerollt; heutiger Zweig-Kopf `d4d2eeb37` mit weiteren Tests dazu). **Ohne diese Grenze wird KEIN
-Schlüssel angelegt.** Das Ausrollen des Forks ist nicht Teil dieser Liste. Es braucht sein eigenes Ja.
+können. Das ist im Rowboat-Fork auf dem Zweig `cc/haengender-lauf` gebaut, Commit `3ca180f0a`.
+**Ausgerollt** als Rowboat-Paket Teil A am 15.12. um 19:23:04 (Container-Start): Fork-Stand `d4d2eeb37`, enthält `3ca180f0a` und `412897e13`, Bündel sha256 `e48a83cf…5c2902` (von der Koordination 19:27/19:29 gemessen).
+**Ohne diese Grenze wird KEIN Schlüssel angelegt.** Das Ausrollen des Forks ist nicht Teil dieser Liste. Die
+Prüfungen unten bleiben trotzdem Pflicht: Sie zeigen, dass am Tag des Ausrollens noch dieses Bündel läuft.
 
 **Reihenfolge:** Der Rückweg kommt erst nach Teil A des Rowboat-Pakets (Pfadgrenze; Server-Prozess jünger als das
-Bündel). Teil A ist noch nicht ausgerollt.
+Bündel). Teil A ist seit 15.12. 19:23:04 ausgerollt.
 
 Prüfen, ob die Grenze im Bündel steht UND der laufende Prozess dieses Bündel geladen hat (nur lesen, eigenes Ja von
 Felix):
@@ -91,13 +92,17 @@ Felix):
   ```
 
   Bei „ANHALTEN“ keinen Schlüssel anlegen. Erst den Server neu starten (eigenes Ja, gehört zum Ausrollen des Forks).
+- `docker exec rowboat-headless-rowboat-server-1 grep -cF 'rowboat-video-rueckweg' rowboat-server.cjs` liefert
+  mindestens `1`. Das ist der Nachweis für die Schutzregel aus 0b. Bei `0` kein Halt: Der Rückweg geht auch ohne sie,
+  aber die Koordination wissen lassen.
 - Die Prüfung von Ende zu Ende folgt in Schritt 1d, direkt nach dem Anlegen und vor jeder Einstellung am Boten.
 
-**0b Schutzregel im Konzept-Skill (sollte vorher oder zugleich kommen).** Gleicher Fork-Zweig, Commit `412897e13`.
+**0b Schutzregel im Konzept-Skill.** Gleicher Fork-Zweig, Commit `412897e13`, seit 15.12. 19:23:04 mit Teil A
+ausgerollt (Nachweis: letzte Prüfzeile in 0a).
 Die Regel sagt den Rowboat-Agenten, dass sie den Kasten `rowboat-video-rueckweg` und den Eintrag „– Video“ in
 `bezuege` beim Ändern eines Konzepts stehen lassen. Ohne sie kann ein Agent beides entfernen. Dann kommt es erst mit
 der nächsten Fassung zurück. Die Notiz selbst bleibt davon unberührt. Die Regel kommt mit dem nächsten Rowboat-Bau aus
-dem Fork. Sie hindert den Rückweg nicht, er funktioniert auch ohne sie.
+dem Fork; mit `d4d2eeb37` ist sie drin. Sie hindert den Rückweg nicht, er funktioniert auch ohne sie.
 
 **0c Code-Stand für den Mini-PC: ein fester Stand, nicht master.** `~/marketing-os` auf dem Mini-PC folgt master nicht mehr.
 Der Checkout steht losgelöst (detached) auf einem festen Commit, seit 15.12. 19:04 auf `82a9618a`.
@@ -588,7 +593,7 @@ Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
 ## Sicherheit
 
 - **Der Schlüssel darf nur unter `knowledge/Konzepte/` lesen und schreiben.** Das erzwingt der Rowboat-Server
-  (`3ca180f0a`, Ablehnung mit 403 vor dem Handler). Der Bote prüft die Pfade zusätzlich selbst: genau
+  (`3ca180f0a`, ausgerollt mit `d4d2eeb37`; Ablehnung mit 403 vor dem Handler). Der Bote prüft die Pfade zusätzlich selbst: genau
   `knowledge/Konzepte/<Name>.html`, ein Segment, keine `..`, keine Steuerzeichen, kein `\`, keine Wikilink-Zeichen,
   Name höchstens 160 Zeichen, nicht mit `.` beginnend. Die Notiz landet nur als `knowledge/Konzepte/<Name> – Video.md`.
 - **Die Notiz wird ohne erwarteten Stand geschrieben** (kein `expectedEtag`), auch die erste zu einem Konzept. Eine
@@ -616,7 +621,9 @@ Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
 - **Echter Etag-Konflikt:** Der Weg im Server ist im Code nachgesehen: Ein veraltetes `expectedEtag` wirft
   `EtagMismatchError` innerhalb der Sperre je Datei, die RPC-Antwort ist HTTP 500. Der Bote zählt das als `konflikte`
   und versucht es im nächsten Takt. Im Betrieb ist es nicht gesehen.
-- **Pfadgrenze von Ende zu Ende:** nur in den Tests des Forks geprüft, nicht mit diesem Boten. Schritt 1d holt das nach.
+- **Pfadgrenze von Ende zu Ende:** Ausgerollt ist sie (15.12. 19:23:04, `d4d2eeb37`; die Koordination hat die
+  Prüf-Texte im laufenden Bündel gefunden). Mit einem echten Schlüssel und diesem Boten ist sie noch nicht
+  geprobt. Schritt 1d holt das nach.
 - **Echte Datenbank:** In den Tests ist die Abfrage nur als Text geprüft. Die Koordination hat sie am 15.12. lesend
   geprobt (7 Konzepte). Die lesende Probe mit ROLLBACK vor Schritt 3 wiederholt das am Tag des Ausrollens.
 - **Zeit „Fertig“:** Es gibt in der Datenbank kein Feld „fertig um“. Die Notiz zeigt die Zeit, zu der der Bote die
@@ -629,10 +636,8 @@ Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
 
 ## Offene Punkte
 
-1. **Basis und Ausroll-Zweig:** Die Koordination nennt `<Basis>` (heute `ac38b227`, nach dem nächsten Block
-   `82a9618a`). Erst dann baut die Rückweg-Sitzung `<Ausroll-Zweig>` (Schritt 0c).
-2. **Reihenfolge mit dem Fork:** Erst Teil A des Rowboat-Pakets (Pfadgrenze `3ca180f0a`, Server-Prozess jünger als das
-   Bündel), dann der Rückweg. Pfadgrenze und Schutzregel (`412897e13`) liegen auf demselben Fork-Zweig wie andere,
-   noch nicht ausgerollte Arbeit (`cc/haengender-lauf`). Wann der Fork ausgerollt wird, entscheidet die Sitzung am
-   Rowboat-Fork mit Felix.
+1. **Basis und Ausroll-Zweig:** erledigt. `<Basis>` = `82a9618a`, `<Ausroll-Zweig>` = `cc/video-rueckweg-ausrollen`
+   auf `origin` (Schritt 0c). Läuft am Mini-PC ein anderer Stand, baut die Rückweg-Sitzung den Zweig neu.
+2. **Reihenfolge mit dem Fork:** erfüllt. Teil A des Rowboat-Pakets läuft seit 15.12. 19:23:04 (`d4d2eeb37`, mit
+   Pfadgrenze `3ca180f0a` und Schutzregel `412897e13`). Die Prüfungen in 0a bleiben am Tag des Ausrollens Pflicht.
 3. **Unit und Env des Boten** sind geklärt (0d). Auf dem Mini-PC werden nur die Namen noch einmal nachgeprüft.
