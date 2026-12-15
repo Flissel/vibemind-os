@@ -87,6 +87,15 @@ _BILD_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.(png|jpg|jpeg|webp)")   # Bild de
 BILDER_MAX = 3
 BILDER_VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich")
 _BILD_DREHUNG = ("-3deg", "3deg", "-2deg")
+# Die Figur bewegt sich (15.12.2026, Betreiber-Wahl Variante A "Huepfen und Zeigen"): bei jedem neuen Inhalt (neue
+# Folie, neuer Punkt) duckt sie sich, huepft HUEPF_HOEHE_PX hoch, landet mit kleinem Quetschen und neigt sich zum
+# gerade erschienenen Punkt (obere Punkte staerker). Gespiegelt in erklaer.css, damit der Stock zum Text zeigt.
+NEIGUNG_OBEN, NEIGUNG_UNTEN = 14.0, 4.0      # Grad beim ersten und beim letzten Punkt einer Liste
+NEIGUNG_LINKS, NEIGUNG_RECHTS = 12.0, 6.0    # Vergleich: linke und rechte Seite
+NEIGUNG_FOLIE = 8.0                          # neue Folie, deren Inhalt nicht nach und nach erscheint
+HUEPF_ABSTAND_S = 0.6                        # ein Moment naeher am vorigen behaltenen entfaellt
+HUEPF_HOEHE_PX = 46
+MOMENTE_MAX = 40                             # Schutz vor riesigem CSS
 
 
 @dataclass
@@ -533,6 +542,77 @@ def _popbilder(namen: list[str], p: Schritt) -> str:
     return "".join(teile)
 
 
+def _rechts_ab(p: Schritt) -> float:
+    """Vergleich: Erscheinen der rechten Seite relativ zum Schritt (erste Satzgrenze, sonst spaetestens nach 1,4 s)."""
+    return (p.einblendungen[0] - p.start_s) if p.einblendungen else min(1.4, max(0.0, p.dauer_s - 0.6))
+
+
+def _neigung(k: int, n: int) -> float:
+    """Neigung zum Punkt k (0-basiert) von n: oben NEIGUNG_OBEN, unten NEIGUNG_UNTEN, dazwischen gleichmaessig."""
+    return NEIGUNG_OBEN - (NEIGUNG_OBEN - NEIGUNG_UNTEN) * k / max(1, n - 1)
+
+
+def figur_momente(plan: list[Schritt]) -> list[tuple[float, float]]:
+    """(Szenenzeit in s, Neigung in Grad) je neuem Inhalt, aufsteigend: bei Vorlagen aus EINBLENDEN jede Einblendung
+    (wie in _inhalt), bei allen anderen ein Moment 0,3 s nach dem Start. Momente naeher als HUEPF_ABSTAND_S am vorigen
+    behaltenen entfallen; hoechstens MOMENTE_MAX."""
+    roh: list[tuple[float, float]] = []
+    for p in plan:
+        if p.vorlage == "stichpunkte":
+            n = len(list(p.felder.get("punkte") or []))
+            zeiten = _punkt_zeiten(n, p)[:n]
+            roh += [(p.start_s + z, _neigung(k, n)) for k, z in enumerate(zeiten)]
+            if zeiten:
+                continue
+        elif p.vorlage == "vergleich":
+            roh += [(p.start_s + 0.3, NEIGUNG_LINKS), (p.start_s + _rechts_ab(p), NEIGUNG_RECHTS)]
+            continue
+        elif p.vorlage == "ausgaenge":
+            n = len(AUSGAENGE)
+            roh += [(p.start_s + z, _neigung(k, n)) for k, z in enumerate(_punkt_zeiten(n, p))]
+            continue
+        roh.append((p.start_s + 0.3, NEIGUNG_FOLIE))      # auch Stichpunkte ohne Punkte
+    momente: list[tuple[float, float]] = []
+    for t, w in sorted(((round(t, 3), w) for t, w in roh), key=lambda m: m[0]):
+        if momente and t - momente[-1][0] < HUEPF_ABSTAND_S:
+            continue
+        momente.append((t, w))
+        if len(momente) == MOMENTE_MAX:
+            break
+    return momente
+
+
+def _pose(w: float, skala: str = "1,1", hoch: bool = False) -> str:
+    """transform einer Pose, immer translateY, rotate, scale (gleiche Reihenfolge, sonst interpoliert der Browser
+    ueber eine Matrix). Die Figur ist gespiegelt und neigt sich nach links zum Text, daher das Minus."""
+    grad = "0" if not w else f"{-w:.2f}".rstrip("0").rstrip(".")
+    return f"translateY({f'-{HUEPF_HOEHE_PX}px' if hoch else '0'}) rotate({grad}deg) scale({skala})"
+
+
+def figur_bewegung_css(momente: list[tuple[float, float]], dauer_s: float) -> str:
+    """@keyframes tux ueber die ganze Szene und die Regel an .figur; je Moment t: vorige Pose (t - 0,18), ducken
+    (t - 0,08), Sprung (t + 0,08), landen (t + 0,22), geneigt stehen (t + 0,34). Zeiten auf [0, dauer] geklemmt, die
+    Prozente steigen streng (ein Stopp, der nicht hinter dem vorigen liegt, rueckt um 0,001 % weiter). Ohne Momente ''."""
+    if not momente or not dauer_s or dauer_s <= 0:
+        return ""
+    stopps = [(0.0, _pose(0.0))]
+    vorige = 0.0
+    for t, w in momente:
+        stopps += [(t - 0.18, _pose(vorige)), (t - 0.08, _pose(vorige, "1.06,.9")), (t + 0.08, _pose(w, ".94,1.08", True)),
+                   (t + 0.22, _pose(w, "1.05,.94")), (t + 0.34, _pose(w))]
+        vorige = w
+    teile, letzter = [], -1
+    for t, form in stopps:
+        tausendstel = max(round(min(max(t, 0.0), dauer_s) / dauer_s * 100_000), letzter + 1)
+        if tausendstel >= 100_000:
+            break
+        teile.append(f"{tausendstel / 1000:.3f}% {{ transform: {form}; }}")
+        letzter = tausendstel
+    teile.append(f"100.000% {{ transform: {_pose(vorige)}; }}")
+    return (f"@keyframes tux {{ {' '.join(teile)} }}\n"
+            f".erklaer .figur {{ animation: tux {dauer_s:.3f}s linear both; transform-origin: 50% 90%; }}")
+
+
 def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
     f, v = p.felder, p.vorlage
     k = f"{_dichte(v, f, variante, modus):.2f}"
@@ -571,7 +651,7 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
     if v == "vergleich":
         seiten = {s: (f.get(s) if isinstance(f.get(s), dict) else {}) for s in ("links", "rechts")}
         links, rechts = (list(seiten[s].get("punkte") or []) for s in ("links", "rechts"))
-        rechts_ab = (p.einblendungen[0] - p.start_s) if p.einblendungen else min(1.4, max(0.0, p.dauer_s - 0.6))
+        rechts_ab = _rechts_ab(p)
         return _fuellen(_baustein("vergleich.html"), {
             "links_titel": _e(seiten["links"].get("titel")), "rechts_titel": _e(seiten["rechts"].get("titel")),
             "s_links": f"{_s_spalte(seiten['links'].get('titel')):.2f}",
@@ -747,6 +827,9 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         klasse += f" layout-v{variante}"
     if hell and _helligkeit(akzent) > ZAHL_MARKER_AB:
         klasse += " zahl-marker"
+    # die Figur huepft und zeigt (Variante A), nur mit Erklaer-Rahmen und vorhandener Figur
+    bewegung = (figur_bewegung_css(figur_momente(plan), dauer_s)
+                if erklaer is not None and figur_dateien(erklaer.get("figur")) else "")
     blende = ""
     if szene.get("uebergang") == "blende":
         blende = (f'<div class="blende ein"></div>'
@@ -754,7 +837,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     return _fuellen(_baustein("rahmen.html"), {
         "schriften": schriften, "variablen": variablen, "klasse": klasse,
         "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css") + ("\n" + mund_css if erklaer is not None and mund_css else "")
-                + ("\n" + HELL_CSS if hell else ""),
+                + ("\n" + bewegung if bewegung else "") + ("\n" + HELL_CSS if hell else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),
         "fortschritt": f'<div class="fortschritt"><i style="animation-duration:{dauer_s:.3f}s"></i></div>',
         "logo": f'<img class="logo" src="{_e(logo)}" alt="">' if logo else "",
