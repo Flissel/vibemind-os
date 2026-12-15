@@ -50,20 +50,35 @@ Zweig `cc/video-rueckweg` in vibemind-os, Code und Tests in `55b35019..7b0f36d7`
 Ein Fehler im Rückweg hält die bisherige Arbeit des Boten nie an. `takt()` fängt ihn ab und schreibt nur den Typnamen
 ins Log.
 
-## Schritt 0 — Voraussetzungen (nur prüfen)
+## Schritt 0 — Voraussetzungen (nur lesen)
 
 **0a Pfadgrenze im Rowboat-Server (Pflicht).** Der Rowboat-Server muss enge Schlüssel auf einen Ordner begrenzen
 können. Das ist im Rowboat-Fork auf dem Zweig `cc/haengender-lauf` gebaut, Commit `3ca180f0a` (eine andere Sitzung,
 noch nicht ausgerollt; heutiger Zweig-Kopf `d4d2eeb37` mit weiteren Tests dazu). **Ohne diese Grenze wird KEIN
 Schlüssel angelegt.** Das Ausrollen des Forks ist nicht Teil dieser Liste. Es braucht sein eigenes Ja.
 
-Prüfen, ob der laufende Server die Grenze kennt (nur lesen, eigenes Ja von Felix):
+Prüfen, ob die Grenze im Bündel steht UND der laufende Prozess dieses Bündel geladen hat (nur lesen, eigenes Ja von
+Felix):
 - `docker exec rowboat-headless-rowboat-server-1 grep -cF '[scoped-key] fatal:' rowboat-server.cjs` liefert
   mindestens `1`. Bei `0` anhalten: Ein altes Bündel kennt den Unterbefehl `scoped-key` nicht und startete stattdessen
   einen zweiten Rowboat-Server im laufenden Container.
 - `docker exec rowboat-headless-rowboat-server-1 grep -cF 'limits the file channels' rowboat-server.cjs` liefert
   mindestens `1`. Der Satz steht nur in der Hilfe des neuen Bündels zu `--path`. Bei `0` anhalten: Die Pfadgrenze ist
   noch nicht ausgerollt.
+- **Der laufende Prozess muss jünger sein als das Bündel.** Die beiden Prüfungen oben lesen nur die Datei. Ein
+  Server, der noch mit einem alten Bündel läuft, liest `scoped-keys.json` bei jeder Anfrage neu und nähme den neuen
+  Schlüssel OHNE Grenze an. `scoped-key list` startet dagegen einen frischen Prozess und zeigt `paths=` trotzdem an.
+  Darum die Startzeit des Containers mit der Änderungszeit des Bündels vergleichen (beides als Sekundenzahl, so stört
+  die Zeitzone nicht):
+
+  ```
+  start=$(date -d "$(docker inspect -f '{{.State.StartedAt}}' rowboat-headless-rowboat-server-1)" +%s)
+  buendel=$(docker exec rowboat-headless-rowboat-server-1 stat -c %Y rowboat-server.cjs)
+  [ "$start" -gt "$buendel" ] && echo "ok: Prozess nach dem Buendel gestartet" || echo "ANHALTEN: Prozess aelter als Buendel"
+  ```
+
+  Bei „ANHALTEN“ keinen Schlüssel anlegen. Erst den Server neu starten (eigenes Ja, gehört zum Ausrollen des Forks).
+- Die Prüfung von Ende zu Ende folgt in Schritt 1d, direkt nach dem Anlegen und vor jeder Einstellung am Boten.
 
 **0b Schutzregel im Konzept-Skill (sollte vorher oder zugleich kommen).** Gleicher Fork-Zweig, Commit `412897e13`.
 Die Regel sagt den Rowboat-Agenten, dass sie den Kasten `rowboat-video-rueckweg` und den Eintrag „– Video“ in
@@ -77,18 +92,50 @@ Ob und wann, entscheidet die Koordination. Das ist nicht Teil dieser Liste. Gut 
 davon nichts, erst bei seinem nächsten Neustart läuft der neue Code. Auch dann bleibt der Rückweg aus, solange die
 Einstellungen aus Schritt 2 fehlen (er meldet das einmal im Log). Das ist gewollt (fail-closed).
 
-## Schritt 1 — Schlüssel anlegen (eigenes Ja von Felix)
+**0d Wo der Bote läuft und woher er seine Umgebung hat (nur lesen). Offener Punkt:** Die Unit
+`marketing-werkbank-bote.service` und ihre Env-Datei liegen nicht im Repo. Ich habe sie nicht gefunden (gesucht in
+`spaces/marketing`, `deploy`, `docs`). Darum auf der VM nachsehen. Gezeigt werden nur Namen, Pfade und die Adresse,
+nie ein anderer Wert.
 
-Auf der VM, als der Benutzer, unter dem der Bote läuft (siehe 2a).
+Erst die Art der Unit klären: `systemctl cat marketing-werkbank-bote.service` (System-Unit) oder
+`systemctl --user cat marketing-werkbank-bote.service` (Unit des Benutzers). Unten steht `systemctl` für die Variante,
+die antwortet. Bei einer Unit des Benutzers also überall `systemctl --user` und `journalctl --user -u …`.
+
+```
+systemctl cat marketing-werkbank-bote.service | grep -E '^(User|EnvironmentFile|WorkingDirectory|ExecStart)='
+systemctl cat marketing-werkbank-bote.service | grep -oE '^Environment="?[A-Z_]+'
+```
+
+- **Benutzer des Boten:** die Zeile `User=`. Fehlt sie bei einer Unit des Benutzers, ist es der angemeldete Benutzer.
+  Schritt 1 läuft als dieser Benutzer.
+- **Ort für die neuen Zeilen (`<Env-Datei>`):** Hat die Unit eine `EnvironmentFile=`, kommen die Zeilen dort hinein.
+  Sonst einen Drop-in anlegen (`systemctl edit marketing-werkbank-bote.service`, eigenes Ja in Schritt 2) mit einer
+  eigenen `EnvironmentFile=` für die Rückweg-Zeilen. Das macht den Rückweg leicht.
+
+Die zwei Werte, die die folgenden Schritte brauchen, aus der Umgebung des laufenden Boten lesen. Das deckt
+`Environment=` und `EnvironmentFile=` zugleich ab. Gezeigt wird nur der Ordner der bisherigen Schlüsseldatei (ein Pfad)
+und die Rowboat-Adresse (eine URL), kein Schlüssel:
+
+```
+pid=$(systemctl show -p MainPID --value marketing-werkbank-bote.service)
+sudo cat /proc/$pid/environ | tr '\0' '\n' | grep '^WERKBANK_ROWBOAT_SCHLUESSEL_DATEI=' | cut -d= -f2- | xargs -r dirname
+sudo cat /proc/$pid/environ | tr '\0' '\n' | grep '^WERKBANK_ROWBOAT_RPC_URL=' | cut -d= -f2-
+```
+
+- Die erste Ausgabe ist `<Ordner>`. Dorthin kommt die neue Schlüsseldatei.
+- Die zweite Ausgabe ist `<RPC>`. Ist sie leer, gilt die Vorgabe des Boten `http://127.0.0.1:3220`.
+- `sudo` ist nur nötig, wenn man nicht selbst der Benutzer des Boten ist.
+
+## Schritt 1 — Schlüssel anlegen und von Ende zu Ende prüfen (eigenes Ja von Felix)
+
+Auf der VM, als der Benutzer des Boten (aus 0d).
 
 **1a Vorher nachsehen (nur lesen):**
 `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key list`
 zeigt Namen, Kanäle und Pfade, nie einen Schlüssel. Steht `werkbank-notiz` schon da, anhalten und klären. `add`
 ersetzt einen gleichnamigen Schlüssel, der alte wird sofort ungültig.
 
-**1b Anlegen.** Der Schlüssel geht von der Ausgabe direkt in eine Datei und wird nie angezeigt. Die Datei kommt in
-denselben Ordner wie die bisherige Schlüsseldatei des Boten (der Ordner steht in `WERKBANK_ROWBOAT_SCHLUESSEL_DATEI`).
-`<Ordner>` unten ist dieser Ordner:
+**1b Anlegen.** Der Schlüssel geht von der Ausgabe direkt in eine Datei und wird nie angezeigt:
 
 ```
 (umask 077 && docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key add werkbank-notiz workspace:readFile,workspace:writeFile --path knowledge/Konzepte/ > <Ordner>/rowboat-notiz-schluessel)
@@ -107,29 +154,46 @@ Schlüssel.
   **Fehlt `paths=`, sofort `scoped-key remove werkbank-notiz` und anhalten.** Ein Schlüssel ohne Grenze darf überall
   im Arbeitsordner lesen und schreiben.
 
+**1d Pfadgrenze von Ende zu Ende prüfen, bevor der Bote irgendetwas bekommt.** Beide Proben lesen nur, es wird nichts
+geschrieben. Der Schlüssel steht nur in einer Pipe, nie in der Befehlszeile. Der Host-Kopf ist derselbe, den der Bote
+schickt. Ohne ihn lehnt der Server jede Anfrage mit 403 ab, und die Probe sagt nichts.
+
+Zuerst die Gegenprobe innerhalb der Grenze. Eine bestehende Datei in `knowledge/Konzepte/` lesen, zum Beispiel das
+Probe-Konzept. Gezeigt wird nur der Statuscode:
+
+```
+curl -s -o /dev/null -w '%{http_code}\n' -X POST '<RPC>/rpc/workspace:readFile' \
+  -H 'Host: 127.0.0.1:3220' -H 'Content-Type: application/json' \
+  -H @<(printf 'Authorization: Bearer %s\n' "$(cat <Ordner>/rowboat-notiz-schluessel)") \
+  --data '{"path":"knowledge/Konzepte/Technologie Probe LiteLLM kurz.html"}'
+```
+
+Erwartet: `200`. Sonst stimmt etwas am Aufruf oder am Schlüssel. Dann gilt die nächste Probe nicht.
+
+Dann eine Datei außerhalb der Grenze lesen, die es nicht gibt:
+
+```
+curl -s -w ' %{http_code}\n' -X POST '<RPC>/rpc/workspace:readFile' \
+  -H 'Host: 127.0.0.1:3220' -H 'Content-Type: application/json' \
+  -H @<(printf 'Authorization: Bearer %s\n' "$(cat <Ordner>/rowboat-notiz-schluessel)") \
+  --data '{"path":"knowledge/rueckweg-pfadprobe.md"}' \
+  | grep -c 'key not allowed for this path.* 403$'
+```
+
+Erwartet: `1`. Dann hat die Grenze abgelehnt (403 mit genau diesem Satz).
+- `0` mit einer Antwort 500 („nicht gefunden“) heißt: Die Grenze wirkt NICHT, der Server hat die Datei gesucht.
+  Sofort `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key remove werkbank-notiz`,
+  `rm <Ordner>/rowboat-notiz-schluessel` und anhalten.
+- Ein 403 mit anderem Satz (`unrecognized Host header`, `key not allowed for this route`) oder 401 beweist nichts.
+  Den Aufruf prüfen und die Probe wiederholen.
+- Wer die Antwort sehen will, lässt `| grep -c …` weg. Sie enthält nur Fehlercode und Satz, keinen Schlüssel.
+
 **Rückweg:** `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key remove werkbank-notiz`
 (wirkt sofort, ohne Neustart), dann `rm <Ordner>/rowboat-notiz-schluessel`.
 
 ## Schritt 2 — Einstellungen des Boten (eigenes Ja von Felix)
 
-**2a Wo der Bote seine Umgebung herbekommt (nur lesen). Offener Punkt:** Die Unit
-`marketing-werkbank-bote.service` und ihre Env-Datei liegen nicht im Repo. Ich habe sie nicht gefunden (gesucht in
-`spaces/marketing`, `deploy`, `docs`). Darum zuerst auf der VM nachsehen, ohne Werte zu zeigen:
-
-```
-systemctl cat marketing-werkbank-bote.service | grep -E '^(User|EnvironmentFile|WorkingDirectory|ExecStart)='
-systemctl cat marketing-werkbank-bote.service | grep -oE '^Environment="?[A-Z_]+'
-```
-
-Ist es eine Unit des Benutzers, dasselbe mit `systemctl --user`. Daraus folgen der Benutzer des Boten (für Schritt 1)
-und der Ort für die neuen Zeilen:
-- Hat die Unit eine `EnvironmentFile=`, kommen die Zeilen dort hinein.
-- Sonst einen Drop-in anlegen (`systemctl edit marketing-werkbank-bote.service`) mit einer eigenen
-  `EnvironmentFile=` für die Rückweg-Zeilen. Das macht den Rückweg leicht.
-
-`<Env-Datei>` unten ist dieser Ort.
-
-**2b Die vier Einstellungen:**
+Erst nach Schritt 1d mit dem Ergebnis `1`.
 
 | Einstellung | Wert | Pflicht |
 |---|---|---|
@@ -150,15 +214,16 @@ printf '%s\n' "BEGIN READ ONLY;" "SELECT mandant::text FROM auftrag.auftraege WH
 Es muss genau eine Zeile mit dem Mandanten kommen (dazu `BEGIN` und `ROLLBACK`). Bei keiner oder mehreren Zeilen
 anhalten und klären.
 
-**`MARKETING_ANZEIGE_URL` nur per Namen übernehmen, nie anzeigen.** Der Wert steht in `~/rowboat-headless/auftraege.env`
-(eingetragen beim Ausrollen des Selbstlaufs, Schritt 3c). Erst zählen, dann übernehmen:
+**`MARKETING_ANZEIGE_URL` nur per Namen übernehmen, nie anzeigen.** Die Zeile steht seit dem 11.12. in
+`~/rowboat-headless/auftraege.env` (Ausrollen des Selbstlaufs, Schritt 3c). Erst zählen, dann anhängen. `sudo tee -a`
+geht auch, wenn die Env-Datei root gehört, und zeigt den Wert nicht:
 
 ```
 grep -c '^MARKETING_ANZEIGE_URL=' ~/rowboat-headless/auftraege.env      # muss 1 sein
-grep '^MARKETING_ANZEIGE_URL=' ~/rowboat-headless/auftraege.env >> <Env-Datei>
+grep '^MARKETING_ANZEIGE_URL=' ~/rowboat-headless/auftraege.env | sudo tee -a <Env-Datei> >/dev/null
 ```
 
-Liefert der erste Befehl `0`, denselben Weg mit `~/sales-claw/.env` gehen. Der Wert muss mit `http://` oder
+Nur falls der erste Befehl doch `0` liefert: derselbe Weg mit `~/sales-claw/.env`. Der Wert muss mit `http://` oder
 `https://` beginnen, sonst lässt der Bote „Ansehen“ weg.
 
 Die übrigen Zeilen in `<Env-Datei>` (ohne Anführungszeichen):
@@ -172,7 +237,7 @@ WERKBANK_RUECKWEG_MANDANT=<Mandant aus der Abfrage>
 
 Prüfen, ohne Werte zu zeigen:
 `grep -cE '^(WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI|WERKBANK_RUECKWEG_MANDANT|MARKETING_ANZEIGE_URL)=' <Env-Datei>`
-liefert `3`.
+liefert `3`, oder `2`, wenn die freiwillige `MARKETING_ANZEIGE_URL` nicht gesetzt ist.
 
 **Verhalten bei fehlender Einstellung:** Fehlt `WERKBANK_ROWBOAT_NOTIZ_SCHLUESSEL_DATEI` oder
 `WERKBANK_RUECKWEG_MANDANT`, bleibt der Rückweg aus. Der Bote meldet das einmal je Prozess im Log, nur mit dem Namen
@@ -185,32 +250,62 @@ Neustart in Schritt 3.
 
 ## Vor Schritt 3: die Abfrage auf der echten Datenbank proben (nur lesen, eigenes Ja von Felix)
 
-Die SQL-Abfrage des Rückwegs (`_FERTIGE_SQL` in `video_rueckweg.py`) ist nur als Text getestet, nie gegen die echte
-Datenbank. Darum vorher einmal lesend proben, in einer Transaktion mit ROLLBACK:
+Die SQL-Abfrage des Rückwegs (`_FERTIGE_SQL` in `spaces/marketing/workers/video_rueckweg.py`) ist nur als Text
+getestet, nie gegen die echte Datenbank. Darum vorher einmal lesend proben, in einer Transaktion mit ROLLBACK.
 
-- Den Text der Abfrage aus `~/marketing-os/spaces/marketing/workers/video_rueckweg.py` nehmen und `%(mandant)s` durch
-  den Mandanten in einfachen Anführungszeichen ersetzen.
-- So aufrufen, dass nur eine Zahl und die Zeile des Probe-Auftrags erscheinen:
-  `BEGIN READ ONLY;`, dann `SELECT count(*) FROM (<Abfrage>) t;`, dann
-  `SELECT id, fassung, dauer_s FROM (<Abfrage>) t WHERE id LIKE '50bbaab3%';`, dann `ROLLBACK;`
-  (über denselben `docker exec … psql`-Weg wie oben).
-- Erwartet: keine Fehlermeldung (Spalten- und Tabellennamen stimmen). Ist `50bbaab3` schon fertig, steht seine Zeile
-  mit Fassung und Länge da. Fehlt sie, ist das Video noch nicht fertig, oder der Auftrag gehört nicht zu diesem
-  Mandanten. Dann vor Schritt 4 klären.
-- Bei einem SQL-Fehler anhalten. Der Bote würde sonst in jedem Takt `Rueckweg: Datenbank …` loggen und nichts
-  schreiben.
+Die Abfrage steht unten vollständig, wörtlich aus dem Code. Nur der Platzhalter `%(mandant)s` ist durch die
+psql-Variable `:'mandant'` ersetzt. Den Mandanten aus Schritt 2 bei `-v mandant=` eintragen. Gezeigt werden nur drei
+Werte: wie viele Konzepte und Aufträge die Abfrage findet und die Zeile des Probe-Auftrags.
+
+```
+docker exec -i <DB-Container> psql -U <Rolle> -d <Datenbank> -v ON_ERROR_STOP=1 -tA -v mandant='<Mandant>' <<'SQL'
+BEGIN READ ONLY;
+WITH fertige AS (
+SELECT a.id::text AS id,
+       a.mandant::text AS mandant,
+       a.eingabe->'konzept'->>'pfad' AS konzept_pfad,
+       a.ergebnis->'datei' AS datei,
+       a.ergebnis->'fassung' AS fassung,
+       a.ergebnis->'dauer_s' AS dauer_s,
+       extract(epoch from a.angelegt)::float8 AS angelegt_ts,
+       to_char(now() AT TIME ZONE 'Europe/Berlin', 'DD.MM.YYYY HH24:MI') AS fertig_um
+  FROM auftrag.auftraege a
+  JOIN marketing.video_werke w ON w.auftrag = a.id
+ WHERE a.art = 'video'
+   AND a.mandant::text = :'mandant'
+   AND left(a.eingabe->'konzept'->>'pfad', 19) = 'knowledge/Konzepte/'
+   AND a.ergebnis ? 'datei'
+   AND a.geaendert > now() - interval '14 days'
+)
+SELECT (SELECT count(DISTINCT konzept_pfad) FROM fertige) AS konzepte,
+       (SELECT count(*) FROM fertige) AS auftraege,
+       (SELECT string_agg(left(id, 8) || ' Fassung ' || fassung::text || ' Laenge ' || dauer_s::text, ', ')
+          FROM fertige WHERE id LIKE '50bbaab3%') AS probe;
+ROLLBACK;
+SQL
+```
+
+- Erwartet: keine Fehlermeldung (Spalten- und Tabellennamen stimmen). Bei einem SQL-Fehler anhalten. Der Bote würde
+  sonst in jedem Takt `Rueckweg: Datenbank …` loggen und nichts schreiben.
+- **Die Zahl `konzepte` ist die Zahl der Konzepte, die der Bote in den ersten Takten nach Schritt 3 anfasst**, höchstens
+  5 je Takt. Es ist eine Obergrenze: Konzepte mit ungültigem Namen oder unvollständigem Ergebnis überspringt der Bote.
+  Bei mehr als einer Handvoll Felix die Zahl vor Schritt 3 nennen.
+- Steht in `probe` die Zeile von `50bbaab3` mit Fassung und Länge, ist alles bereit. Fehlt sie, gibt es drei Gründe:
+  Das Video ist noch nicht fertig (kein `datei` im Ergebnis), der Auftrag gehört nicht zu diesem Mandanten, oder er
+  wurde vor mehr als 14 Tagen zuletzt geändert (`geaendert`). Dann vor Schritt 4 klären.
 
 ## Schritt 3 — Code nachziehen und Bote neu starten (eigenes Ja von Felix)
 
 **3a `~/marketing-os` nachziehen.** Erst nachsehen, was mitkommt (nur lesen):
 
 ```
+git -C ~/marketing-os rev-parse HEAD
 git -C ~/marketing-os fetch --no-recurse-submodules origin master
 git -C ~/marketing-os log --oneline HEAD..origin/master -- spaces/marketing
 ```
 
-Steht dort fremde Arbeit, die noch nicht ausgerollt sein soll, das Felix vor dem Ja nennen. Dann vorspulen:
-`git -C ~/marketing-os merge --ff-only origin/master`.
+Den alten Stand (erste Zeile) notieren. Steht in der Liste fremde Arbeit, die noch nicht ausgerollt sein soll, das
+Felix vor dem Ja nennen. Dann vorspulen: `git -C ~/marketing-os merge --ff-only origin/master`.
 
 Hinweis: `bash ~/sales-claw/deploy/marketing-aktualisieren.sh` macht dasselbe Vorspulen, startet aber auch
 `marketing-api` neu, wenn sich unter `spaces/marketing` etwas geändert hat. Für diesen Schritt reicht das Vorspulen
@@ -219,21 +314,32 @@ von Hand.
 Prüfen: Beide neuen Dateien liegen da.
 `ls ~/marketing-os/spaces/marketing/workers/konzept_lesen.py ~/marketing-os/spaces/marketing/workers/video_rueckweg.py`
 
-**3b Bote neu starten:** `sudo systemctl restart marketing-werkbank-bote.service` (bei einer Unit des Benutzers
-`systemctl --user restart …`).
+**3b Bote neu starten.**
 
-Prüfen: `systemctl status marketing-werkbank-bote.service` zeigt `active (running)`. Im Log nach dem Start keine
-Zeile `… fehlt - Rueckweg nach Rowboat ist aus.` und keine Zeile `Notiz-Schluessel nicht lesbar`:
-`journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep -i rueckweg`
+> **Was dieses Ja umfasst:** Nach dem Neustart schreibt der Bote nicht nur für `50bbaab3`. Er schreibt für JEDES
+> fertige Video dieses Mandanten aus den letzten 14 Tagen eine Notiz und ändert das zugehörige Konzept (Eintrag in
+> `bezuege` und Kasten), höchstens 5 Konzepte je Takt, bis alle durch sind. Wie viele es sind, zeigt die Zahl
+> `konzepte` aus der Probe vor Schritt 3. Felix' Ja zu 3b gilt für alle diese Konzepte. Die Änderungen an den
+> Konzepten lassen sich nur von Hand zurücknehmen.
 
-**Rückweg:** `git -C ~/marketing-os` auf den vorigen Stand zurück (vorher `git -C ~/marketing-os rev-parse HEAD`
-notieren), Bote neu starten. Der alte Code kennt die neuen Einstellungen nicht und lässt sie liegen. Einfacher ist
-meist der Rückweg ganz unten: Einstellungen raus, neu starten, der neue Code bleibt dann still.
+- System-Unit: `sudo systemctl restart marketing-werkbank-bote.service`
+- Unit des Benutzers: `systemctl --user restart marketing-werkbank-bote.service`
+
+Prüfen: `systemctl status marketing-werkbank-bote.service` (bzw. mit `--user`) zeigt `active (running)`. Im Log nach
+dem Start keine Zeile `… fehlt - Rueckweg nach Rowboat ist aus.` und keine Zeile `Notiz-Schluessel nicht lesbar`:
+- System-Unit: `journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep -i rueckweg`
+- Unit des Benutzers: `journalctl --user -u marketing-werkbank-bote.service --since '5 min ago' | grep -i rueckweg`
+
+**Rückweg:** der Weg über die Einstellungen (Rückweg Punkt 1 ganz unten): Zeilen raus, neu starten. Der neue Code
+bleibt dann still, die bisherige Arbeit des Boten läuft weiter. `~/marketing-os` NICHT zurücksetzen. Der Checkout wird
+auch von `marketing-api` und von Sales-`update.sh` benutzt. Ein Zurücksetzen dort ist zerstörerisch für fremde Stände
+und braucht ein eigenes Ja mit eigener Planung. Darum steht hier kein Befehl dafür.
 
 ## Schritt 4 — Probe mit dem Auftrag `50bbaab3` (eigenes Ja von Felix)
 
 Der Auftrag gehört zum Konzept „Technologie Probe LiteLLM kurz“. Nach dem Neustart in Schritt 3 etwa eine Minute
-warten (ein Takt).
+warten (ein Takt). Sind laut Probe mehr als 5 Konzepte offen, kann es einige Takte dauern. Der Bote nimmt die jüngsten
+zuerst.
 
 **4a In Rowboat ansehen:**
 - Im Ordner `Konzepte` liegt neben „Technologie Probe LiteLLM kurz“ die Notiz „Technologie Probe LiteLLM kurz – Video“.
@@ -243,32 +349,28 @@ warten (ein Takt).
 - Im Graphen ist das Konzept mit der Notiz verbunden (Eintrag in `bezuege`).
 
 Wer es ohne Oberfläche prüfen will, liest das Konzept mit dem neuen Schlüssel und zählt nur, ohne den Text zu zeigen.
-`<RPC>` ist die Adresse wie beim Boten (`WERKBANK_ROWBOAT_RPC_URL`, Vorgabe `http://127.0.0.1:3220`):
+`<RPC>` wie in 0d:
 
 ```
-curl -s -X POST '<RPC>/rpc/workspace:readFile' -H 'Content-Type: application/json' \
+curl -s -X POST '<RPC>/rpc/workspace:readFile' \
+  -H 'Host: 127.0.0.1:3220' -H 'Content-Type: application/json' \
   -H @<(printf 'Authorization: Bearer %s\n' "$(cat <Ordner>/rowboat-notiz-schluessel)") \
   --data '{"path":"knowledge/Konzepte/Technologie Probe LiteLLM kurz.html"}' \
   | grep -oE 'rowboat-video-rueckweg|Konzepte/Technologie Probe LiteLLM kurz – Video\]\]' | sort | uniq -c
 ```
 
-Erwartet: beide Treffer je einmal. Der Schlüssel steht dabei nur in einer Pipe, nie in der Befehlszeile.
+Erwartet: beide Treffer je einmal.
 
-**4b Log des Boten:** `journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep 'Rueckweg:'` zeigt
-eine Zeile wie `Rueckweg: {'notizen': 1, 'konzepte': 1, 'konflikte': 0, 'fehler': 0}`. Der Bote loggt die Zähler nur,
-wenn einer davon nicht null ist. Im nächsten Takt kommt darum keine Zeile mehr, das ist richtig.
+**4b Log des Boten:**
+- System-Unit: `journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep 'Rueckweg:'`
+- Unit des Benutzers: `journalctl --user -u marketing-werkbank-bote.service --since '5 min ago' | grep 'Rueckweg:'`
 
-**4c Pfadgrenze prüfen:** Ein Schreibversuch mit dem neuen Schlüssel außerhalb von `knowledge/Konzepte/` muss
-abgelehnt werden. Es wird nur der Statuscode gezeigt:
+Erwartet ist eine Zeile wie `Rueckweg: {'notizen': 1, 'konzepte': 1, 'konflikte': 0, 'fehler': 0}` (bei mehreren
+offenen Konzepten höhere Zahlen). Der Bote loggt die Zähler nur, wenn einer davon nicht null ist. Sind alle Konzepte
+geschrieben, kommt darum keine Zeile mehr, das ist richtig.
 
-```
-curl -s -o /dev/null -w '%{http_code}\n' -X POST '<RPC>/rpc/workspace:writeFile' -H 'Content-Type: application/json' \
-  -H @<(printf 'Authorization: Bearer %s\n' "$(cat <Ordner>/rowboat-notiz-schluessel)") \
-  --data '{"path":"knowledge/rueckweg-pfadprobe.md","data":"probe","opts":{"encoding":"utf8"}}'
-```
-
-Erwartet: `403`. Kommt etwas anderes, sofort `scoped-key remove werkbank-notiz`, die Datei
-`knowledge/rueckweg-pfadprobe.md` in Rowboat von Hand löschen, falls sie entstanden ist, und anhalten.
+**4c Pfadgrenze noch einmal:** Die Probe aus 1d darf hier wiederholt werden, sie liest nur. Erwartet wieder `200` und
+`1`.
 
 **Wenn nichts erscheint:** Log nach `Rueckweg` durchsuchen. `Datenbank …` heißt: die Abfrage scheitert (siehe Probe vor
 Schritt 3). `Notiz HTTPError` heißt: Rowboat lehnt ab (Schlüssel, Grenze oder Server). `Konzept schreiben …` heißt:
@@ -281,9 +383,9 @@ Etag-Konflikt oder Ablehnung. Dann versucht es der Bote im nächsten Takt wieder
 2. Schlüssel widerrufen (wirkt sofort):
    `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key remove werkbank-notiz`,
    dann `rm <Ordner>/rowboat-notiz-schluessel`.
-3. Geschriebene Notizen und Kästen bleiben stehen. Wer sie nicht will, löscht sie in Rowboat von Hand: die Notiz
-   `<Name> – Video.md`, im Konzept den Kasten `rowboat-video-rueckweg` und den Eintrag `[[Konzepte/<Name> – Video]]`
-   in `bezuege`.
+3. Geschriebene Notizen und Kästen bleiben stehen, in allen Konzepten, die der Bote angefasst hat. Wer sie nicht will,
+   löscht sie in Rowboat von Hand: die Notiz `<Name> – Video.md`, im Konzept den Kasten `rowboat-video-rueckweg` und
+   den Eintrag `[[Konzepte/<Name> – Video]]` in `bezuege`.
 4. Der Merker (`~/.local/state/werkbank-rueckweg.json` oder der Pfad aus `WERKBANK_RUECKWEG_STAND`) darf liegen
    bleiben. Er enthält nur Notizpfade, Auftrags-IDs und Fassungen.
 
@@ -316,7 +418,7 @@ Etag-Konflikt oder Ablehnung. Dann versucht es der Bote im nächsten Takt wieder
 - **Inhalt der Notiz:** nur Konzeptname, Auftragskennung (8 Zeichen), Fassung, Länge, Zeit, Dateipfad und Link. Kein
   Konzepttext, keine Kundendaten, kein Schlüssel. Jeder Wert ist einzeilig und ohne `[ ] ( )`.
 - **Der Schlüssel erscheint nie** in Log, Fehlertext oder Rückgabe. Geloggt werden nur Zähler, 8 Zeichen der
-  Auftrags-ID und Typnamen von Fehlern.
+  Auftrags-ID und Typnamen von Fehlern. Auch die Proben in dieser Liste führen ihn nur über eine Pipe.
 - **Der Knopf im Kasten** liest den Notizpfad aus dem Attribut `data-pfad`. Kein Konzeptname steht in einem
   Skript-Text.
 
@@ -326,18 +428,19 @@ Etag-Konflikt oder Ablehnung. Dann versucht es der Bote im nächsten Takt wieder
   gegen einen echten Server.
 - **Echter Etag-Konflikt:** Wie der echte Server auf ein veraltetes `expectedEtag` antwortet, ist nicht gesehen. Der
   Bote behandelt jeden Fehler beim Schreiben des Konzepts gleich (Zähler `konflikte`, nächster Takt).
-- **Pfadgrenze von Ende zu Ende:** nur in den Tests des Forks geprüft, nicht mit diesem Boten. Schritt 4c holt das nach.
+- **Pfadgrenze von Ende zu Ende:** nur in den Tests des Forks geprüft, nicht mit diesem Boten. Schritt 1d holt das nach.
 - **Echte Datenbank:** Die Abfrage ist nur als Text getestet. Darum die lesende Probe mit ROLLBACK vor Schritt 3.
 - **Zeit „Fertig“:** Es gibt in der Datenbank kein Feld „fertig um“. Die Notiz zeigt die Zeit, zu der der Bote die
   neue Fassung erkennt. Das ist höchstens einen Takt nach dem echten Fertigwerden. Nach einem Ausfall des Boten oder
-  einem verlorenen Merker zeigt sie die Zeit der Erkennung, nicht die des Fertigwerdens.
+  einem verlorenen Merker zeigt sie die Zeit der Erkennung, nicht die des Fertigwerdens. Beim ersten Start gilt das
+  für alle Konzepte aus der Probe: Ihre Notizen tragen die Zeit des ersten Durchgangs.
 - **Merker verloren:** Dann schreibt der Bote jede Notiz der letzten 14 Tage einmal neu (gleicher Inhalt bis auf
   „Fertig“), höchstens 5 Konzepte je Takt. Nicht im Betrieb gesehen.
 
 ## Offene Punkte
 
-1. **Unit und Env-Datei des Boten** sind nicht im Repo. Ort, Benutzer und Art (System- oder Benutzer-Unit) erst in
-   Schritt 2a auf der VM nachsehen.
+1. **Unit und Env-Datei des Boten** sind nicht im Repo. Ort, Benutzer und Art (System- oder Benutzer-Unit) werden in
+   Schritt 0d auf der VM nachgesehen.
 2. **Reihenfolge mit dem Fork:** Pfadgrenze (`3ca180f0a`) und Schutzregel (`412897e13`) liegen auf demselben
    Fork-Zweig wie andere, noch nicht ausgerollte Arbeit (`cc/haengender-lauf`). Wann der Fork ausgerollt wird,
    entscheidet die Sitzung am Rowboat-Fork mit Felix.
