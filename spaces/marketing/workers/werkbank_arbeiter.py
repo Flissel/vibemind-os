@@ -738,6 +738,24 @@ def _stimme_bereit(c: _Lauf) -> bool:
     return bereit
 
 
+_ENDE_WEG = " \t\r\n.,;:!?…-–—/\\(|&+„‚«»\"'"     # am Ende einer gekuerzten Zeile nicht stehen lassen
+
+
+def an_wortgrenze(text: str, n: int = 60) -> str:
+    """`text` auf hoechstens `n` Zeichen, an der letzten Wortgrenze (Leerraum) innerhalb der Grenze gekuerzt, ohne
+    Satzzeichen oder Bindestrich am Ende. Passt der Text, bleibt er unveraendert; ein einzelnes Wort ueber der
+    Grenze wird hart gekuerzt."""
+    if len(text) <= n:
+        return text
+    kopf = text[:n]
+    if not text[n].isspace():
+        luecke = max((i for i, z in enumerate(kopf) if z.isspace()), default=-1)
+        if luecke < 0:
+            return kopf
+        kopf = kopf[:luecke]
+    return kopf.rstrip(_ENDE_WEG) or text[:n]
+
+
 _FAKTEN_ZUSATZ = "+fakten"
 _OHNE_LISTE_GEMELDET: set[int] = set()     # Eintraege ohne Mandantenliste: eine Warnzeile je Eintrag und Prozess
 
@@ -770,7 +788,7 @@ def _erklaer_eintrag(werk: dict) -> tuple[str, str, str, bool] | None:
                 LOG.warning("WERKBANK_ERKLAER_MARKEN: Eintrag %d ohne Mandantenliste gilt fuer niemanden", index)
             continue
         if mandant in erlaubt and fnmatch.fnmatchcase(name, muster):
-            return ordner, (anzeige or ordner)[:60], logo, erlaubt[mandant]
+            return ordner, an_wortgrenze(anzeige or ordner), logo, erlaubt[mandant]
     return None
 
 
@@ -815,8 +833,8 @@ def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
     nummern = sorted(int(s["nr"]) for s in werk.get("szenen") or [] if isinstance(s, dict) and isinstance(s.get("nr"), int))
     figur = str(eingabe.get("figur") or os.environ.get("WERKBANK_FIGUR", "") or "tux").strip().lower()
     marke = erklaer_marke(werk)
-    return {"firma": marke[1] if marke else str(eingabe.get("firma") or werk.get("mandant") or "")[:60],
-            "titel": str(gliederung.get("titel") or eingabe.get("thema") or "")[:60],
+    return {"firma": marke[1] if marke else an_wortgrenze(str(eingabe.get("firma") or werk.get("mandant") or "")),
+            "titel": an_wortgrenze(str(gliederung.get("titel") or eingabe.get("thema") or "")),
             "stufe": stufe[:60], "stufe_nr": namen.index(stufe) + 1 if stufe in namen else None, "stufen": len(namen),
             "figur": figur, "figur_name": figur.capitalize(),
             "figur_gross": (bool(nummern) and zeile.get("nr") in (nummern[0], nummern[-1]))

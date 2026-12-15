@@ -1394,6 +1394,46 @@ def test_figur_gross_bei_avatar_gross(monkeypatch):
     assert erklaer_rahmen(w, zeile(3, stufe="Die Lösung", bildart="slide"))["figur_gross"] is True
 
 
+def test_an_wortgrenze_kuerzt_nie_mitten_im_wort():
+    from spaces.marketing.workers.werkbank_arbeiter import an_wortgrenze
+    kurz = "Was ist Chunking"
+    assert an_wortgrenze(kurz) == kurz                                     # kuerzer: unveraendert
+    genau = "A" * 20 + " " + "B" * 20 + " " + "C" * 18                      # genau 60
+    assert len(genau) == 60 and an_wortgrenze(genau) == genau
+    # die Grenze faellt mitten in "Abschnitte" (Zeichen 56-65): es endet am Wort davor
+    mitte = "Warum gute Texte fuer die Suche in kleine und sinnvolle Abschnitte zerlegt werden"
+    assert len(mitte) > 60 and mitte[59] not in " "
+    assert an_wortgrenze(mitte) == "Warum gute Texte fuer die Suche in kleine und sinnvolle"
+    # ohne Satzzeichen oder Bindestrich am Ende
+    assert an_wortgrenze("Erst ein kurzer Teil, dann der lange Rest - Zusammenfassungen folgen") \
+        == "Erst ein kurzer Teil, dann der lange Rest"
+    assert an_wortgrenze("Ein Teil mit Komma am Ende vor der Grenze genau hier, Fortsetzung") \
+        == "Ein Teil mit Komma am Ende vor der Grenze genau hier"
+    # Wortende genau an der Grenze: das ganze Wort bleibt
+    an_der_grenze = "D" * 30 + " " + "E" * 29 + " weiter"
+    assert an_wortgrenze(an_der_grenze) == "D" * 30 + " " + "E" * 29
+    lang = "Donaudampfschifffahrtsgesellschaftskapitaensmuetzenabzeichenhalter"
+    assert len(lang) > 60 and an_wortgrenze(lang) == lang[:60]              # ein einzelnes langes Wort: hart
+    assert an_wortgrenze(lang + " und mehr") == lang[:60]
+    assert an_wortgrenze("") == "" and an_wortgrenze("x" * 61, 10) == "x" * 10
+
+
+def test_erklaer_rahmen_kuerzt_titel_und_firma_an_der_wortgrenze(monkeypatch):
+    from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
+    titel = "Warum gute Texte fuer die Suche in kleine und sinnvolle Abschnitte zerlegt werden"
+    firma = "Beispiel Beratung und Entwicklung fuer kleine und mittlere Unternehmen im Sueden"
+    w = _werk_erklaer(firma=firma)
+    w["gliederung"]["titel"] = titel
+    r = erklaer_rahmen(w, zeile(1, stufe="Das Problem"))
+    assert r["titel"] == "Warum gute Texte fuer die Suche in kleine und sinnvolle"
+    assert r["firma"] == "Beispiel Beratung und Entwicklung fuer kleine und mittlere"
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", f"Reihe *=probe|{firma}||vibemind")
+    w = _werk_reihe("Reihe 1")
+    assert erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["firma"] == r["firma"]
+
+
 def test_erklaer_rahmen_geht_an_den_render(F, monkeypatch):
     monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)
     gesehen = []
