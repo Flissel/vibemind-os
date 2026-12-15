@@ -419,7 +419,7 @@ def _befehl_fehler() -> HTTPException:
 
 
 ASSISTENT_ARBEITET = "Der Assistent arbeitet gerade"     # Satz der Datenbank (pult_marke_anlegen)
-KENNUNG_UNGUELTIG = "Ungültige Kennung"
+KENNUNG_UNGUELTIG = "Ungültige Kennung"                  # derselbe Satz wie die Datenbank (114)
 
 
 def _kennung(wert: object) -> str | None:

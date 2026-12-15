@@ -32,7 +32,7 @@ ZWEI = "marketing.pult_mandant_einrichten(text, text)"
 DREI = "marketing.pult_mandant_einrichten(text, text, text)"
 
 # Saetze (P0001)
-UNGUELTIG = "Ungueltige Kennung"
+UNGUELTIG = "Ungültige Kennung"                    # wie marke.KENNUNG_UNGUELTIG
 SCHON_EINGERICHTET = "Diese Marke ist schon eingerichtet"
 ABGESCHALTET = "Diese Marke ist abgeschaltet"
 NAME_AKTIV = "Diese Marke gibt es schon – bitte im normalen Marken-Chat weiterarbeiten"     # wie 086
@@ -113,6 +113,10 @@ def test_114_kennung_regel_und_saetze():
         assert f"RAISE EXCEPTION '{satz}'" in drei, satz
     # dieselbe Sperre wie 086
     assert "PERFORM pg_advisory_xact_lock(hashtext('marketing.pult_mandant_einrichten'));" in drei
+    # R4: laufende und abgebrochene Einrichtung fortsetzen wie 086
+    einzeilig = re.sub(r"\s+", " ", drei)
+    assert ("IF m.einrichtung IS NOT NULL THEN UPDATE marketing.mandanten SET einrichtung = 'laeuft' WHERE id = m.id; "
+            "RETURN jsonb_build_object('id', m.id, 'name', m.name, 'fortgesetzt', true); END IF;") in einzeilig
     zwei = _ohne_kommentare(_funktion(_sql(), "marketing.pult_mandant_einrichten(p_name text, p_von text)"))
     assert "v_id := left(v_basis, 31 - char_length(v_n::text)) || v_n;" in zwei
     assert "'_'" not in zwei
@@ -254,11 +258,26 @@ def test_kennung_schon_aktiv(pg):
 
 @_OHNE_PG
 def test_kennung_abgeschaltet(pg):
-    _lauf(pg, _marke("markeb", "Marke B", False) + _marke("markec", "Marke C", False, "abgebrochen")
+    """Abgeschaltet ist nur eine inaktive Marke ohne Einrichtung (einrichtung IS NULL)."""
+    _lauf(pg, _marke("markeb", "Marke B", False)
           + _wirft("marketing.pult_mandant_einrichten('Marke B', 'Test', 'markeb')", ABGESCHALTET)
-          + _wirft("marketing.pult_mandant_einrichten('Marke C', 'Test', 'markec')", ABGESCHALTET)
-          + _pruefe("(SELECT einrichtung FROM marketing.mandanten WHERE id = 'markec') = 'abgebrochen'",
-                    "abgebrochen veraendert"), "abgeschaltet")
+          + _wirft("marketing.pult_mandant_einrichten('Ganz anders', 'Test', 'markeb')", ABGESCHALTET)
+          + _pruefe("(SELECT NOT aktiv AND einrichtung IS NULL FROM marketing.mandanten WHERE id = 'markeb')",
+                    "abgeschaltet veraendert"), "abgeschaltet")
+
+
+@_OHNE_PG
+def test_kennung_abgebrochen_wird_fortgesetzt(pg):
+    """R4: eine abgebrochene Einrichtung mit dieser Kennung wird fortgesetzt wie in 086 (wieder laeuft)."""
+    _lauf(pg, _marke("markeb", "Marke B", False, "abgebrochen")
+          + _pruefe("marketing.pult_mandant_einrichten('Marke B', 'Test', 'markeb') = "
+                    "'{\"id\":\"markeb\",\"name\":\"Marke B\",\"fortgesetzt\":true}'::jsonb", "Rueckgabe falsch")
+          + _pruefe("(SELECT NOT aktiv AND einrichtung = 'laeuft' FROM marketing.mandanten WHERE id = 'markeb')",
+                    "nicht wieder laeuft")
+          + _pruefe("(SELECT count(*) FROM marketing.mandanten) = 1", "zweite Zeile")
+          # ein weiterer Aufruf setzt die nun laufende Einrichtung fort
+          + _pruefe("(marketing.pult_mandant_einrichten('Marke B', 'Test', 'markeb')->>'fortgesetzt')::boolean",
+                    "zweites Fortsetzen falsch"), "abgebrochen")
 
 
 @_OHNE_PG

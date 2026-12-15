@@ -12,9 +12,11 @@
 --   2) pult_mandant_einrichten(name, von) neu gefasst: woertlich wie 086, nur die Kollisionsschleife haengt 2, 3 ...
 --      ohne _ an und kuerzt vorher so, dass 31 Zeichen nicht ueberschritten werden.
 --   3) pult_mandant_einrichten(name, von, kennung) neu: dieselbe Namenspruefung und dieselbe Advisory-Sperre wie 086,
---      Kennung gegen ^[a-z][a-z0-9]{1,30}$ ('Ungueltige Kennung'). Dann die Zeile mit dieser id: laeuft ihre
---      Einrichtung -> fortsetzen (Rueckgabe mit ihrem gespeicherten Namen); aktiv -> 'Diese Marke ist schon
---      eingerichtet'; sonst (inaktiv ohne Einrichtung oder abgebrochen) -> 'Diese Marke ist abgeschaltet'.
+--      Kennung gegen ^[a-z][a-z0-9]{1,30}$ ('Ungültige Kennung', derselbe Satz wie die Marketing-API). Dann die
+--      Zeile mit dieser id: hat sie eine Einrichtung (laeuft oder abgebrochen) -> fortsetzen wie 086 (einrichtung
+--      wieder 'laeuft', Rueckgabe mit ihrem gespeicherten Namen); aktiv -> 'Diese Marke ist schon eingerichtet';
+--      sonst (inaktiv, einrichtung NULL) -> 'Diese Marke ist abgeschaltet'. Eine in der App abgebrochene
+--      Einrichtung bleibt so nie haengen.
 --      Ohne Zeile wie 086: der Name einer aktiven Marke -> Satz aus 086, der Name jeder anderen Marke -> 'Eine
 --      inaktive Marke mit diesem Namen gibt es schon' (pro Name hoechstens eine Firma), sonst neu anlegen.
 --      Rueckgabe wie die Form mit zwei Argumenten: {"id", "name", "fortgesetzt"}.
@@ -81,14 +83,17 @@ BEGIN
   v_f := marketing._mandant_name_fehler(p_name);
   IF v_f IS NOT NULL THEN RAISE EXCEPTION '%', v_f; END IF;
   IF length(btrim(coalesce(p_von, ''))) = 0 THEN RAISE EXCEPTION 'Ohne Namen keine Einrichtung'; END IF;
-  IF p_kennung IS NULL OR p_kennung !~ '^[a-z][a-z0-9]{1,30}$' THEN RAISE EXCEPTION 'Ungueltige Kennung'; END IF;
+  IF p_kennung IS NULL OR p_kennung !~ '^[a-z][a-z0-9]{1,30}$' THEN RAISE EXCEPTION 'Ungültige Kennung'; END IF;
   v_name := btrim(p_name);
   -- dieselbe Sperre wie die Form mit zwei Argumenten: beide Formen laufen hintereinander
   PERFORM pg_advisory_xact_lock(hashtext('marketing.pult_mandant_einrichten'));
   SELECT * INTO m FROM marketing.mandanten WHERE id = p_kennung FOR NO KEY UPDATE;
   IF FOUND THEN
-    IF m.einrichtung = 'laeuft' THEN
-      RETURN jsonb_build_object('id', m.id, 'name', m.name, 'fortgesetzt', true); END IF;
+    -- laeuft oder abgebrochen: fortsetzen wie 086 (eine Einrichtung ist nie aktiv, Tabellen-CHECK)
+    IF m.einrichtung IS NOT NULL THEN
+      UPDATE marketing.mandanten SET einrichtung = 'laeuft' WHERE id = m.id;
+      RETURN jsonb_build_object('id', m.id, 'name', m.name, 'fortgesetzt', true);
+    END IF;
     IF m.aktiv THEN RAISE EXCEPTION 'Diese Marke ist schon eingerichtet'; END IF;
     RAISE EXCEPTION 'Diese Marke ist abgeschaltet';
   END IF;

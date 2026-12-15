@@ -1,6 +1,8 @@
 """Kennung einer neuen Marke vorgeben (114): marke._einrichten, /marke_neu mit kontext["kennung"] und
 marke.marke_neu_mit_unterlagen(kennung=). Falsche DB wie test_pult_api (Fixture umg aus test_marke_api).
 Nur erfundene Daten (Marke markeb, "Marke B")."""
+from pathlib import Path
+
 import pytest
 from fastapi import HTTPException
 
@@ -81,3 +83,10 @@ def test_neu_mit_unterlagen_kennung_ungueltig_422_ohne_sql(umg, kennung):
         marke.marke_neu_mit_unterlagen("Marke B", "", [], "Anna", x_pult_key=PK, kennung=kennung)
     assert e.value.status_code == 422 and e.value.detail == "Ungültige Kennung"
     assert f.sql == []
+
+
+def test_satz_gleich_in_api_und_datenbank():
+    """R5: API und Datenbank (114) lehnen mit demselben Satz ab."""
+    sql = (Path(__file__).resolve().parents[1] / "db" / "114_marke_kennung.sql").read_text(encoding="utf-8")
+    assert marke.KENNUNG_UNGUELTIG == "Ungültige Kennung"
+    assert f"RAISE EXCEPTION '{marke.KENNUNG_UNGUELTIG}'" in sql

@@ -87,27 +87,23 @@ DO $$ DECLARE msg text; k text; BEGIN
   FOREACH k IN ARRAY ARRAY['probe114_b', 'Pb', 'p', '1probe', 'probe-114', repeat('p', 32)] LOOP
     msg := pg_temp.v114_fehler(format('SELECT marketing.pult_mandant_einrichten(%L, %L, %L)',
                                       'Probe 114 U', 'Probe', k));
-    IF msg IS DISTINCT FROM 'Ungueltige Kennung' THEN
+    IF msg IS DISTINCT FROM 'Ungültige Kennung' THEN
       RAISE EXCEPTION 'verify_114: (e) Kennung % muss abgelehnt werden, war: %', k, msg; END IF;
   END LOOP;
   msg := pg_temp.v114_fehler('SELECT marketing.pult_mandant_einrichten(''Probe 114 U'', ''Probe'', NULL)');
-  IF msg IS DISTINCT FROM 'Ungueltige Kennung' THEN
+  IF msg IS DISTINCT FROM 'Ungültige Kennung' THEN
     RAISE EXCEPTION 'verify_114: (e) Kennung NULL muss abgelehnt werden, war: %', msg; END IF;
   -- aktiv
   msg := pg_temp.v114_fehler('SELECT marketing.pult_mandant_einrichten(''Probe 114 K Belegt'', ''Probe'', ''probe114k'')');
   IF msg IS DISTINCT FROM 'Diese Marke ist schon eingerichtet' THEN
     RAISE EXCEPTION 'verify_114: (e) aktive Kennung, war: %', msg; END IF;
-  -- inaktiv ohne Einrichtung, abgebrochen
+  -- inaktiv ohne Einrichtung (einrichtung NULL): abgeschaltet
   INSERT INTO marketing.mandanten (id, name, aktiv, verteiler, pflichtteil, einrichtung, einrichtung_stand,
                                    eingerichtet_von)
-  VALUES ('probe114x', 'Probe 114 X', false, '{}', '{}', NULL, '{}', NULL),
-         ('probe114y', 'Probe 114 Y', false, '{}', '{}', 'abgebrochen', '{}', 'Probe');
-  FOREACH k IN ARRAY ARRAY['probe114x', 'probe114y'] LOOP
-    msg := pg_temp.v114_fehler(format('SELECT marketing.pult_mandant_einrichten(%L, %L, %L)',
-                                      'Probe 114 Z', 'Probe', k));
-    IF msg IS DISTINCT FROM 'Diese Marke ist abgeschaltet' THEN
-      RAISE EXCEPTION 'verify_114: (e) Kennung % muss abgeschaltet melden, war: %', k, msg; END IF;
-  END LOOP;
+  VALUES ('probe114x', 'Probe 114 X', false, '{}', '{}', NULL, '{}', NULL);
+  msg := pg_temp.v114_fehler('SELECT marketing.pult_mandant_einrichten(''Probe 114 Z'', ''Probe'', ''probe114x'')');
+  IF msg IS DISTINCT FROM 'Diese Marke ist abgeschaltet' THEN
+    RAISE EXCEPTION 'verify_114: (e) Kennung probe114x muss abgeschaltet melden, war: %', msg; END IF;
   -- Name einer anderen Marke (aktiv wie 086, inaktiv wie 086)
   msg := pg_temp.v114_fehler('SELECT marketing.pult_mandant_einrichten('' probe 114 k belegt '', ''Probe'', ''probe114n'')');
   IF msg IS DISTINCT FROM 'Diese Marke gibt es schon – bitte im normalen Marken-Chat weiterarbeiten' THEN
@@ -117,6 +113,19 @@ DO $$ DECLARE msg text; k text; BEGIN
     RAISE EXCEPTION 'verify_114: (e) Name einer inaktiven Marke, war: %', msg; END IF;
   IF EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'probe114n') THEN
     RAISE EXCEPTION 'verify_114: (e) abgelehnt und trotzdem angelegt'; END IF;
+END $$;
+
+-- (f) abgebrochene Einrichtung mit dieser Kennung: fortsetzen wie 086
+DO $$ DECLARE r jsonb; BEGIN
+  INSERT INTO marketing.mandanten (id, name, aktiv, verteiler, pflichtteil, einrichtung, einrichtung_stand,
+                                   eingerichtet_von)
+  VALUES ('probe114y', 'Probe 114 Y', false, '{}', '{}', 'abgebrochen', '{}', 'Probe');
+  r := marketing.pult_mandant_einrichten('Probe 114 Y', 'Probe', 'probe114y');
+  IF r IS DISTINCT FROM '{"id":"probe114y","name":"Probe 114 Y","fortgesetzt":true}'::jsonb THEN
+    RAISE EXCEPTION 'verify_114: (f) abgebrochen fortsetzen gab %', r; END IF;
+  IF (SELECT einrichtung FROM marketing.mandanten WHERE id = 'probe114y') IS DISTINCT FROM 'laeuft'
+     OR (SELECT count(*) FROM marketing.mandanten WHERE lower(name) = 'probe 114 y') <> 1 THEN
+    RAISE EXCEPTION 'verify_114: (f) nach dem Fortsetzen muss genau eine Zeile mit einrichtung laeuft stehen'; END IF;
 END $$;
 
 DO $$ BEGIN RAISE NOTICE 'verify_114 ok'; END $$;
