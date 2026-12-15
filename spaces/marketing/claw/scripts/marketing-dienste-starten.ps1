@@ -119,7 +119,9 @@ $Dienste = @(
         Port = 8134
         Args = @('-u', '-m', 'spaces.marketing.workers.chat_worker')
         Cwd  = $OsRoot
-        Env  = @{}
+        # Unterlagen-Stil (15.12.2026): der Marken-Arbeiter im Chat-Arbeiter legt das Stilprofil
+        # je Marke hier ab. Nie unter den Rowboat-Wissensordner. Leer = kein Stilprofil, nur ein Hinweis.
+        Env  = @{ MARKETING_STIL_ABLAGE = 'E:\marketing-stil' }
         Was  = 'Chat-Arbeiter (Gestaltungs-Agent, fragt Claude ueber den Shim :8117)'
     },
     @{
