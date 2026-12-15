@@ -138,4 +138,6 @@ Rowboat über `POST /rpc/<kanal>` wie `werkbank_bote._rpc`.
 - [ ] Schritte je eigenes Ja (aus der Spec): Schlüssel `scoped-key add werkbank-notiz workspace:readFile,workspace:writeFile`
       (Wert ungesehen in Datei, 0600), Env-Zeilen des Boten, `~/marketing-os` nachziehen (prüft, dass
       `konzept_lesen.py` dort liegt), `marketing-werkbank-bote.service` neu, Probe mit `50bbaab3`, Rückweg.
-      Nennen: was nicht geprüft ist (echtes Rowboat, echter Etag-Konflikt). Commit `docs(marketing): Ausrollen Video-Rueckweg`.
+      Abhängigkeit nennen: Schutzregel im Konzept-Skill (Rowboat-Fork, Zweig cc/haengender-lauf, Commit
+      412897e13), damit Agenten Kasten und „– Video“-Eintrag nicht entfernen; sie sollte vor oder mit diesem
+      Rückweg ausgerollt sein. Nennen: was nicht geprüft ist (echtes Rowboat, echter Etag-Konflikt). Commit `docs(marketing): Ausrollen Video-Rueckweg`.
