@@ -35,7 +35,8 @@ schon geschrieben ist. So schreibt der Bote nur bei einer Änderung.
 
 ### Der Code
 
-Zweig `cc/video-rueckweg` in vibemind-os, Code und Tests in `55b35019..7b0f36d7` (sechs Commits):
+Zweig `cc/video-rueckweg` in vibemind-os, Code und Tests in `55b35019..7b0f36d7` (sechs Commits) und der
+Nachbesserung `9bb1c8ed`:
 
 | Datei | Was |
 |---|---|
@@ -118,11 +119,12 @@ und die Rowboat-Adresse (eine URL), kein Schlüssel:
 
 ```
 pid=$(systemctl show -p MainPID --value marketing-werkbank-bote.service)
-sudo cat /proc/$pid/environ | tr '\0' '\n' | grep '^WERKBANK_ROWBOAT_SCHLUESSEL_DATEI=' | cut -d= -f2- | xargs -r dirname
+dirname "$(sudo cat /proc/$pid/environ | tr '\0' '\n' | grep '^WERKBANK_ROWBOAT_SCHLUESSEL_DATEI=' | cut -d= -f2-)"
 sudo cat /proc/$pid/environ | tr '\0' '\n' | grep '^WERKBANK_ROWBOAT_RPC_URL=' | cut -d= -f2-
 ```
 
-- Die erste Ausgabe ist `<Ordner>`. Dorthin kommt die neue Schlüsseldatei.
+- Die erste Ausgabe ist `<Ordner>`. Dorthin kommt die neue Schlüsseldatei. `dirname "$(…)"` hält Pfade mit
+  Leerzeichen zusammen. Kommt nur `.`, ist die Einstellung leer oder fehlt: anhalten und klären.
 - Die zweite Ausgabe ist `<RPC>`. Ist sie leer, gilt die Vorgabe des Boten `http://127.0.0.1:3220`.
 - `sudo` ist nur nötig, wenn man nicht selbst der Benutzer des Boten ist.
 
@@ -186,7 +188,12 @@ Erwartet: `1`. Dann hat die Grenze abgelehnt (403 mit genau diesem Satz).
   `rm <Ordner>/rowboat-notiz-schluessel` und anhalten.
 - Ein 403 mit anderem Satz (`unrecognized Host header`, `key not allowed for this route`) oder 401 beweist nichts.
   Den Aufruf prüfen und die Probe wiederholen.
-- Wer die Antwort sehen will, lässt `| grep -c …` weg. Sie enthält nur Fehlercode und Satz, keinen Schlüssel.
+- **Jedes andere Ergebnis** (ein anderer Status oder ein anderer Text, zum Beispiel 404, 415 oder 200): Die Grenze ist
+  nicht nachgewiesen. Sofort
+  `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key remove werkbank-notiz`,
+  `rm <Ordner>/rowboat-notiz-schluessel` und anhalten.
+- Bei `0` die Antwort ansehen, um den Fall oben zuzuordnen: denselben Befehl ohne `| grep -c …`. Sie enthält Fehlercode
+  und Satz (bei einem unerwarteten 200 den Inhalt der Datei), nie den Schlüssel.
 
 **Rückweg:** `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key remove werkbank-notiz`
 (wirkt sofort, ohne Neustart), dann `rm <Ordner>/rowboat-notiz-schluessel`.
@@ -289,7 +296,7 @@ SQL
   sonst in jedem Takt `Rueckweg: Datenbank …` loggen und nichts schreiben.
 - **Die Zahl `konzepte` ist die Zahl der Konzepte, die der Bote in den ersten Takten nach Schritt 3 anfasst**, höchstens
   5 je Takt. Es ist eine Obergrenze: Konzepte mit ungültigem Namen oder unvollständigem Ergebnis überspringt der Bote.
-  Bei mehr als einer Handvoll Felix die Zahl vor Schritt 3 nennen.
+  **Felix die Zahl immer vor dem Ja zu 3b nennen**, auch wenn sie klein ist.
 - Steht in `probe` die Zeile von `50bbaab3` mit Fassung und Länge, ist alles bereit. Fehlt sie, gibt es drei Gründe:
   Das Video ist noch nicht fertig (kein `datei` im Ergebnis), der Auftrag gehört nicht zu diesem Mandanten, oder er
   wurde vor mehr als 14 Tagen zuletzt geändert (`geaendert`). Dann vor Schritt 4 klären.
@@ -369,12 +376,27 @@ Erwartet ist eine Zeile wie `Rueckweg: {'notizen': 1, 'konzepte': 1, 'konflikte'
 offenen Konzepten höhere Zahlen). Der Bote loggt die Zähler nur, wenn einer davon nicht null ist. Sind alle Konzepte
 geschrieben, kommt darum keine Zeile mehr, das ist richtig.
 
+Nach dem ersten Takt außerdem den Merker prüfen (als Benutzer des Boten, Pfad aus `WERKBANK_RUECKWEG_STAND`, sonst die
+Vorgabe):
+- `stat -c '%U %s' ~/.local/state/werkbank-rueckweg.json` zeigt den Benutzer des Boten und eine Größe über 0. Fehlt
+  die Datei, obwohl 4a die Notiz zeigt oder das Log `fehler` zählt, stimmt etwas am Merker nicht (nächster Punkt).
+- Im Log keine Merker-Fehlerzeile. Der Code kennt genau zwei: `Rueckweg: Merker nicht schreibbar (…) - Rueckweg setzt
+  aus.` (einmal je Prozess, dann kein Aufruf an Rowboat) und `Rueckweg: Merker speichern …`.
+  `journalctl -u marketing-werkbank-bote.service --since '5 min ago' | grep -cE 'Rueckweg: Merker (nicht schreibbar|speichern)'`
+  (bzw. mit `--user`) liefert `0`. Sonst anhalten und den Ordner des Merkers klären (Rechte, Platz).
+
+Normal bei gleichzeitiger Bearbeitung eines Konzepts: eine Zeile `ERROR werkbank-bote RPC workspace:writeFile:
+HTTPError 500` (aus `_rpc`) zusammen mit `Rueckweg <8 Zeichen>: Konzept schreiben HTTPError`. Das ist der
+Etag-Konflikt. Der Bote zählt ihn als `konflikte` und versucht es im nächsten Takt mit dem neuen Stand.
+
 **4c Pfadgrenze noch einmal:** Die Probe aus 1d darf hier wiederholt werden, sie liest nur. Erwartet wieder `200` und
 `1`.
 
 **Wenn nichts erscheint:** Log nach `Rueckweg` durchsuchen. `Datenbank …` heißt: die Abfrage scheitert (siehe Probe vor
 Schritt 3). `Notiz HTTPError` heißt: Rowboat lehnt ab (Schlüssel, Grenze oder Server). `Konzept schreiben …` heißt:
-Etag-Konflikt oder Ablehnung. Dann versucht es der Bote im nächsten Takt wieder.
+Etag-Konflikt oder Ablehnung. `Notiz URLError` oder `… TimeoutError` heißt: Rowboat ist nicht erreichbar oder hängt;
+der Bote bricht den Takt nach dem ersten solchen Fehler ab. `Merker nicht schreibbar` heißt: kein Aufruf an Rowboat,
+bis der Ordner des Merkers schreibbar ist (siehe 4b). In allen Fällen versucht es der Bote im nächsten Takt wieder.
 
 ## Rückweg (je eigenes Ja von Felix)
 
@@ -387,7 +409,7 @@ Etag-Konflikt oder Ablehnung. Dann versucht es der Bote im nächsten Takt wieder
    löscht sie in Rowboat von Hand: die Notiz `<Name> – Video.md`, im Konzept den Kasten `rowboat-video-rueckweg` und
    den Eintrag `[[Konzepte/<Name> – Video]]` in `bezuege`.
 4. Der Merker (`~/.local/state/werkbank-rueckweg.json` oder der Pfad aus `WERKBANK_RUECKWEG_STAND`) darf liegen
-   bleiben. Er enthält nur Notizpfade, Auftrags-IDs und Fassungen.
+   bleiben. Er enthält nur Notizpfade, Auftrags-IDs, Fassungen und den Anlage-Zeitpunkt der Aufträge.
 
 ## PFLICHT vor jedem Zurückgehen auf ein Rowboat-Bündel OHNE Pfadgrenze
 
@@ -416,7 +438,9 @@ Etag-Konflikt oder Ablehnung. Dann versucht es der Bote im nächsten Takt wieder
 - **Der Link „Ansehen“ ist eine interne Adresse.** Die Notiz bleibt nur in der Rowboat-Wissensbasis des Betreibers.
   Sie darf nie in ein öffentliches Repo oder sonst nach außen gehen.
 - **Inhalt der Notiz:** nur Konzeptname, Auftragskennung (8 Zeichen), Fassung, Länge, Zeit, Dateipfad und Link. Kein
-  Konzepttext, keine Kundendaten, kein Schlüssel. Jeder Wert ist einzeilig und ohne `[ ] ( )`.
+  Konzepttext, keine Kundendaten, kein Schlüssel. Der Konzeptname wird nicht bereinigt, sondern streng geprüft (ohne
+  `[ ] | # ^`, ohne Steuerzeichen) und steht unverändert im Konzept-Link. Er darf `( )` enthalten; ohne `[ ]` entsteht
+  daraus kein Link. In der Überschrift sind `&` und `<` maskiert. Alle anderen Werte sind einzeilig und ohne `[ ] ( )`.
 - **Der Schlüssel erscheint nie** in Log, Fehlertext oder Rückgabe. Geloggt werden nur Zähler, 8 Zeichen der
   Auftrags-ID und Typnamen von Fehlern. Auch die Proben in dieser Liste führen ihn nur über eine Pipe.
 - **Der Knopf im Kasten** liest den Notizpfad aus dem Attribut `data-pfad`. Kein Konzeptname steht in einem
@@ -426,8 +450,9 @@ Etag-Konflikt oder Ablehnung. Dann versucht es der Bote im nächsten Takt wieder
 
 - **Echtes Rowboat:** Alle Tests laufen gegen Attrappen. Weder `workspace:readFile` noch `workspace:writeFile` lief
   gegen einen echten Server.
-- **Echter Etag-Konflikt:** Wie der echte Server auf ein veraltetes `expectedEtag` antwortet, ist nicht gesehen. Der
-  Bote behandelt jeden Fehler beim Schreiben des Konzepts gleich (Zähler `konflikte`, nächster Takt).
+- **Echter Etag-Konflikt:** Der Weg im Server ist im Code nachgesehen: Ein veraltetes `expectedEtag` wirft
+  `EtagMismatchError` innerhalb der Sperre je Datei, die RPC-Antwort ist HTTP 500. Der Bote zählt das als `konflikte`
+  und versucht es im nächsten Takt. Im Betrieb ist es nicht gesehen.
 - **Pfadgrenze von Ende zu Ende:** nur in den Tests des Forks geprüft, nicht mit diesem Boten. Schritt 1d holt das nach.
 - **Echte Datenbank:** Die Abfrage ist nur als Text getestet. Darum die lesende Probe mit ROLLBACK vor Schritt 3.
 - **Zeit „Fertig“:** Es gibt in der Datenbank kein Feld „fertig um“. Die Notiz zeigt die Zeit, zu der der Bote die

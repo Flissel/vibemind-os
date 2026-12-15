@@ -59,7 +59,10 @@ Ablauf in Ansatz A:
 - Der Kanal `workspace:writeFile` erlaubt Schreiben überall außerhalb der geschützten Einträge. Darum prüft der Bote
   den Pfad selbst streng: genau `knowledge/Konzepte/<Name>.html`, ein Segment, keine `..`, keine Steuerzeichen, kein
   `\`, Länge begrenzt. Die Notiz landet nur als `knowledge/Konzepte/<Name> – Video.md`.
-- Jeder Wert in der Notiz wird einzeilig gemacht und von `[`, `]`, `(`, `)` befreit (kein eingeschleuster Link).
+- Der Konzeptname wird nicht bereinigt, sondern streng geprüft (ohne `[ ] | # ^`, ohne Steuerzeichen, höchstens
+  160 Zeichen) und steht unverändert im Konzept-Link. Er darf `(`, `)` enthalten; ohne `[`, `]` entsteht daraus kein
+  Link (Ruling 6). In der Überschrift der Notiz sind `&` und `<` maskiert. Jeder andere Wert in der Notiz wird
+  einzeilig gemacht und von `[`, `]`, `(`, `)` befreit (kein eingeschleuster Link).
 - Der Schlüssel erscheint nie in Log oder Fehlertext (wie heute).
 
 Auflagen der Koordination (15.12., 16:44):
