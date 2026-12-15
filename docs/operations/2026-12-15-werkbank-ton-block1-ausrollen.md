@@ -27,6 +27,8 @@ zur Durchsicht; unten heißt er `<BLOCK1>`. Der Zweig enthält alles, was die Ko
   - Die Koordination hat Tux durchgesehen und eine Probe-Zusammenführung ohne Konflikt gemacht.
   - Vorteil: Der Arbeiter am PC startet nur einmal neu. Für die API am Mini-PC ist Tux ohne Wirkung, weil nur der Arbeiter rendert.
 - In beiden Varianten heißt der Stand unten `<STAND>`.
+- **Variante T am PC:** Der Patch heißt weiter `bb6b46c9..<STAND>` mit `<STAND> = <BLOCK1T>`. Block 1 und Tux stammen beide von `bb6b46c9` ab, ein Patch trägt also beides.
+- **Variante T am Mini-PC:** Der Weg bleibt derselbe, nur mit `<BLOCK1T>`. Die API importiert aus `claw/video_slides.py` nur `VORLAGEN` (`api/werkbank.py:29`). Tux lässt `VORLAGEN` unverändert und fügt nur `BILDER_VORLAGEN` hinzu. Die CSS-Vorlagen in `video_werkbank/vorlagen/` liest nur der Arbeiter. Am Mini-PC ändert Tux also nichts am Verhalten.
 
 - Die Stimmwahl mit Migration 116 baut auf `cc/stil-werkbank` und gehört NICHT dazu. Sie kommt später.
 - Alle Änderungen liegen unter `spaces/marketing/`. Neue Abhängigkeiten gibt es nicht.
@@ -47,14 +49,19 @@ zur Durchsicht; unten heißt er `<BLOCK1>`. Der Zweig enthält alles, was die Ko
 
 ## 3. Schritte (Reihenfolge Pflicht)
 
+**Vor jedem Schritt:**
+- Einen Claim im WORKBOARD eintragen und sofort committen.
+- Weil Datenbank und Dienst am Mini-PC maschinenweit sind, auch einen Claim im Vault eintragen (`secondbrain\00_Meta\002_Koordination_Live.md`) und sofort committen.
+- Die Koordination führt aus, Schritt für Schritt, nach dem jeweiligen Ja des Betreibers.
+
 ### Schritt A: Migration 115 auf der echten Datenbank
 
 - **Stand:** Probe grün, 15.12. 17:54, von der Koordination mit `verify_115.sql` in einer Transaktion mit ROLLBACK.
 - **Befehl** am Mini-PC, SQL über stdin, Muster wie bei den bisherigen Migrationen:
   ```
-  cat spaces/marketing/db/115_video_ton_neu.sql | ssh offload-vm "docker exec -i debian-supabase-db-1 psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d postgres"
+  git cat-file blob <STAND>:spaces/marketing/db/115_video_ton_neu.sql | tr -d '\r' | ssh offload-vm "docker exec -i debian-supabase-db-1 psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d postgres"
   ```
-  Die Datei kommt aus `<STAND>`. Seit der Probe ist sie unverändert.
+  Die Datei wird an den Commit gebunden, nicht aus dem Arbeitsbaum gelesen, und ohne Wagenrückläufe übergeben. Der Arbeitsbaum am PC kann CRLF haben und steht nicht auf `<STAND>`. Seit der Probe ist die Datei unverändert.
 - **Was er ändert:**
   - Neue Spalte `marketing.video_szenen.layout_versatz`, Vorgabe 0.
   - Neue Funktion `marketing.video_szene_ton_neu(uuid)`.
@@ -91,6 +98,10 @@ zur Durchsicht; unten heißt er `<BLOCK1>`. Der Zweig enthält alles, was die Ko
 - **Erfolg:**
   - `systemctl is-active marketing-api` meldet active, die Gesundheitsprobe antwortet mit 200.
   - Eine Prüfseite eines fertigen Videos öffnen: Kasten unter dem Video, die Szene wechselt beim Abspielen.
+- **Sperre, solange der Mini-PC losgelöst auf dem Block steht:**
+  - Niemand macht dort `git checkout master` mit Vorspulen, auch nicht für Welle 1b.
+  - Grund: Das nähme den Block aus der API, während 115 in der Datenbank bleibt.
+  - Erst nach dem Merge des Blocks auf master und der Freigabe von 1b und 114 geht es wieder über den normalen Weg.
 - **Mischstand:** Die API kommt vor dem Arbeiter. Der alte Arbeiter übergeht das neue Feld `aussprache`, er spricht ohne Firmenliste wie heute. „Nur Ton neu“ wirkt dann schon, nur die Layout-Treue fehlt bis Schritt C.
 - **Zurück:**
   ```
@@ -102,7 +113,10 @@ zur Durchsicht; unten heißt er `<BLOCK1>`. Der Zweig enthält alles, was die Ko
 
 ### Schritt C: Arbeiter und Startskript am PC (ein Neustart)
 
-- **PC-Betrieb** (`C:\Users\User\Desktop\Vibemind_V1\vibemind-os`, Betriebszweig) steht heute auf `72755b52`, das entspricht `bb6b46c9`. Fremde Änderungen im Checkout nicht anfassen.
+- **PC-Betrieb** (`C:\Users\User\Desktop\Vibemind_V1\vibemind-os`, losgelöster HEAD, kein Zweig) steht heute auf `72755b52`.
+  - Unter spaces/marketing entspricht das `bb6b46c9` plus zwei Abweichungen des Betriebs: die Start-Sperre im Startskript (80227cf3, mit `test_starter_sperre.py`) und `MARKETING_STIL_ABLAGE`.
+  - Die Abweichungen sind gewollt und kein Fehler. Der Patch passt trotzdem: `git apply --check` für `bb6b46c9..33ea11eb` (24 Dateien) lief bei der Koordination sauber durch, auch ohne `--3way`.
+  - Fremde Änderungen im Checkout nicht anfassen.
 - **Befehle**, wie bei 72755b52:
   ```
   git diff bb6b46c9 <STAND> -- spaces/marketing > <scratchpad>\block1.patch
