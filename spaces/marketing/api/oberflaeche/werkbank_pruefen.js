@@ -1,7 +1,8 @@
 // Lange Videos (08.12.): Pruefseite und Vorschau der Uebersicht. Nur Bequemlichkeit: ohne dieses Skript bleibt
 // alles benutzbar. Es liest nur data-Angaben aus dem HTML (Modus, Start, Laenge, Quelle je Szene), ruft nichts ab
 // und merkt sich noch nicht geschickte Eingaben nur in sessionStorage dieses Tabs. Seitenvertrag:
-// werkbank_pruefen.py (.werkbank.pruefen[data-modus][data-aid], #wb-player, .spur, li.szene, #wb-abgabe).
+// werkbank_pruefen.py (.werkbank.pruefen[data-modus][data-aid], #wb-player, .spur, li.szene, #wb-abgabe, mit
+// fertigem Video #wb-kasten und je Szene .kasten-rumpf).
 (function () {
   "use strict";
 
@@ -70,11 +71,16 @@
     return feld && typeof feld.value === "string" ? feld.value : null;
   }
 
+  // Die Textfelder des grossen Formulars, auch die, die gerade im Kasten stehen (dort per form= angehaengt).
+  function textfelder(form) {
+    return Array.from(form.elements).filter((feld) => feld.tagName === "TEXTAREA");
+  }
+
   // Nur was vom Anfangswert abweicht, je Feld mit der Marke der Szene, die die Seite zeigte; ein Wunsch dazu mit
   // der Marke des Entwurfs, den die Seite dabei zeigte.
   function eingabenSammeln(form) {
     const gemerkt = {};
-    alle(form, "textarea").forEach((feld) => {
+    textfelder(form).forEach((feld) => {
       const teile = FELD.exec(feld.name);
       if (!teile || feld.value === feld.defaultValue) return;
       const v = marke(form, teile[2]);
@@ -110,7 +116,7 @@
       const eintrag = gemerkt[name];
       if (!teile || !eintrag || typeof eintrag.w !== "string" || eintrag.v !== marke(form, teile[2])) return;
       if (teile[1] === "w" && (typeof eintrag.ws !== "string" || eintrag.ws !== wunschMarke(form, teile[2]))) return;
-      const feld = alle(form, "textarea").find((t) => t.name === name);
+      const feld = textfelder(form).find((t) => t.name === name);
       if (!feld) return;
       feld.value = eintrag.w;
       const huelle = feld.closest("details");
@@ -138,9 +144,13 @@
       einsetzen(form, lesen(schluessel));
       speichern(schluessel, form);          // nur behalten, was eingesetzt wurde: Veraltetes faellt heraus
     }
-    const aenderung = () => { speichern(schluessel, form); };
-    form.addEventListener("change", aenderung);
-    form.addEventListener("input", aenderung);
+    // An der Wurzel, nicht am Formular: Felder im Kasten stehen ausserhalb des Formulars, ihre Ereignisse steigen
+    // nur bis zur Wurzel auf
+    const aenderung = (ereignis) => {
+      if (ereignis.target && ereignis.target.form === form) speichern(schluessel, form);
+    };
+    wurzel.addEventListener("change", aenderung);
+    wurzel.addEventListener("input", aenderung);
   }
 
   // Doppelt gedrueckt schickt nur einmal: das zweite Absenden derselben Seite faellt weg. Der Knopf bleibt
@@ -183,6 +193,49 @@
     return Boolean(liste && aktiv && liste.contains(aktiv) && /^(INPUT|TEXTAREA|SELECT)$/.test(aktiv.tagName));
   }
 
+  // --- Pruefseite: Kasten der laufenden Szene (Brief 8) ---------------------------------------------------------
+  // Nur mit fertigem Video: unter dem Video zeigt der Kasten den Rumpf (.kasten-rumpf) einer Szene. Der Rumpf wird
+  // verschoben, nicht nachgebaut: Felder, Marken (v, Fassung) und kleine Formulare bleiben dieselben, die Wege des
+  // Servers pruefen wie bisher. Was aus dem grossen Formular hinauswandert, haengt per form= weiter daran. Ohne
+  // Skript bleibt die Huelle verborgen und jede Szene zeigt ihren Rumpf in der Liste.
+  function kastenAnschliessen(wurzel, szenen) {
+    const kasten = document.getElementById("wb-kasten");
+    const kopf = kasten ? kasten.querySelector("[data-kasten-kopf]") : null;
+    const inhalt = kasten ? kasten.querySelector("[data-kasten-inhalt]") : null;
+    if (!kopf || !inhalt || wurzel.dataset.modus !== "video") return null;
+    const form = document.getElementById("wb-abgabe");
+    szenen.forEach((s) => {
+      s.rumpf = alle(s.li, ".kasten-rumpf").find((r) => r.parentNode === s.li) || null;
+      if (!form || !s.rumpf) return;
+      alle(s.rumpf, "input, textarea, select, button").forEach((feld) => {
+        if (!feld.hasAttribute("form")) feld.setAttribute("form", form.id);
+      });
+    });
+    let gezeigt = null;
+
+    // Der Rumpf von s in den Kasten, der vorige zurueck an das Ende seines li. Die Kopfzeile (aria-live) wird nur
+    // hier geschrieben, also nur beim Wechsel, nie bei jedem Zeitschritt. Sichtbar wird der Kasten erst mit der
+    // ersten Szene (deren Kopfzeile wird so nicht als Wechsel angesagt); bis dahin bleibt die Liste wie ohne Skript.
+    function zeigen(s) {
+      if (!s || !s.rumpf || s === gezeigt) return;
+      if (gezeigt) gezeigt.li.appendChild(gezeigt.rumpf);
+      inhalt.appendChild(s.rumpf);
+      gezeigt = s;
+      kopf.textContent = s.li.dataset.kasten || "";
+      if (kasten.hidden) {
+        kasten.hidden = false;
+        wurzel.classList.add("kasten-an");
+      }
+    }
+
+    // Solange der Fokus im Kasten liegt (Tippen in einem Feld, ein Knopf), wechselt er nicht von selbst
+    function gesperrt() {
+      return kasten.contains(document.activeElement);
+    }
+
+    return { zeigen, gesperrt };
+  }
+
   function playerAnschliessen(wurzel, szenen) {
     const player = document.getElementById("wb-player");
     const modus = player ? wurzel.dataset.modus : "leer";
@@ -193,8 +246,22 @@
     let aktuell = null;
     let gestartet = false;
     const versucht = new Set();
+    const kasten = player && ziele.length ? kastenAnschliessen(wurzel, ziele) : null;
+    const breit = window.matchMedia ? window.matchMedia("(min-width: 900px)") : null;
 
     szenen.forEach((s) => { if (s.knopf) s.knopf.disabled = ziele.indexOf(s) < 0; });
+
+    // Mitrollen der Liste nie, solange ein Feld der Liste oder der Kasten den Fokus hat; mit Kasten nur breit (schmal
+    // steht der Kasten nicht fest, das Rollen truege ihn aus dem Bild)
+    function mitrollen() {
+      if (feldHatFokus(liste)) return false;
+      return !kasten || (!kasten.gesperrt() && (!breit || breit.matches));
+    }
+
+    // Der Kasten folgt der laufenden Szene von selbst nur, solange das Video spielt und der Fokus nicht im Kasten liegt
+    function kastenFolgen() {
+      if (kasten && aktuell && !player.paused && !kasten.gesperrt()) kasten.zeigen(aktuell);
+    }
 
     function markieren(s, rollen) {
       if (!s || s === aktuell) return;
@@ -209,7 +276,7 @@
         lauf.textContent = (lauf.dataset.vorlage || "").replace("{nr}", s.nr).replace("{n}", String(szenen.length));
         lauf.hidden = false;
       }
-      if (rollen && !feldHatFokus(liste)) s.li.scrollIntoView({ block: "nearest" });
+      if (rollen && mitrollen()) s.li.scrollIntoView({ block: "nearest" });
     }
 
     function spielen() { ruhig(player.play()); }
@@ -229,8 +296,9 @@
 
     // Klick auf Knopf oder Spur, in beiden Arten gleich: die Szene laeuft. Der Knopf steht schon in der Szene,
     // ein Spurabschnitt holt sie ins Bild (auch wenn sie schon laeuft), ausser ein Feld der Liste hat den Fokus.
+    // Mit Kasten zeigt er die gewaehlte Szene sofort: der Klick ist ein ausdruecklicher Wunsch.
     function springen(s, insBild) {
-      if (modus === "video") { spulen(s.start); markieren(s, false); spielen(); }
+      if (modus === "video") { spulen(s.start); markieren(s, false); if (kasten) kasten.zeigen(s); spielen(); }
       else clipLaden(ziele.indexOf(s), true, false);
       if (insBild && !feldHatFokus(liste)) s.li.scrollIntoView({ block: "nearest" });
     }
@@ -256,6 +324,7 @@
       const folgen = () => {
         const t = player.currentTime + 0.05;
         markieren(ziele.filter((s) => s.start <= t).pop() || ziele[0], !player.paused);
+        kastenFolgen();
       };
       player.addEventListener("timeupdate", folgen);
       player.addEventListener("seeked", folgen);
@@ -271,6 +340,7 @@
     if (modus === "video") {
       if (anfang) spulen(anfang.start);
       markieren(anfang || ziele[0], false);
+      if (kasten) kasten.zeigen(aktuell);
     } else {
       const quelle = player.getAttribute("src");
       const i = anfang ? ziele.indexOf(anfang) : Math.max(0, ziele.findIndex((s) => s.src === quelle));

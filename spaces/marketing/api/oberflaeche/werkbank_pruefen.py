@@ -130,6 +130,9 @@ TEXTE = {
         "f_aus_lang": "Aussprache: Wort höchstens {w} Zeichen, „so sprechen“ höchstens {l} Zeichen.",
         "f_aus_steuer": "Aussprache: bitte ohne Zeilenumbrüche oder Steuerzeichen.",
         "f_aus_voll": "Aussprache: höchstens {n} Einträge je Firma. Bitte zuerst einen entfernen.",
+        # Kasten der laufenden Szene (Brief 8)
+        "kasten_titel": "Laufende Szene",
+        "kasten_kopf": "Szene {nr} von {n} · {von}–{bis}", "kasten_kopf_ab": "Szene {nr} von {n} · ab {von}",
     },
     "en": {
         "hinweis": "Watch the video, read the texts and write down a wish per scene. “Improve” rebuilds the scenes "
@@ -207,6 +210,8 @@ TEXTE = {
         "f_aus_lang": "Pronunciation: word at most {w} characters, “say it like” at most {l} characters.",
         "f_aus_steuer": "Pronunciation: please no line breaks or control characters.",
         "f_aus_voll": "Pronunciation: at most {n} entries per company. Please remove one first.",
+        "kasten_titel": "Current scene",
+        "kasten_kopf": "Scene {nr} of {n} · {von}–{bis}", "kasten_kopf_ab": "Scene {nr} of {n} · from {von}",
     },
 }
 
@@ -221,6 +226,14 @@ def _sek(wert, null_ok: bool = False) -> str:
     if isinstance(wert, bool) or not isinstance(wert, (int, float)) or wert < 0 or (wert == 0 and not null_ok):
         return ""
     return str(round(float(wert), 3))
+
+
+def uhr(sekunden) -> str:
+    """Zeitpunkt im Video als m:ss (abgerundet wie die Anzeige des Players, 0 gilt); leer, wenn unbekannt."""
+    if isinstance(sekunden, bool) or not isinstance(sekunden, (int, float)) or sekunden < 0:
+        return ""
+    s = int(sekunden)
+    return f"{s // 60}:{s % 60:02d}"
 
 
 def _szenen(werk: dict) -> list[dict]:
@@ -431,9 +444,32 @@ def player_html(k: Kontext, werk: dict, szenen: list[dict], m: str, video: str, 
         f'<span{"" if m == "video" or (m == "clips" and clips.get(s["nr"])) else ohne} data-nr="{s["nr"]}" '
         f'data-dauer="{_sek(s.get("dauer_s"))}">{s["nr"]}</span>' for s in szenen)
     spur = f'<div class="spur" aria-hidden="true">{abschnitte}</div>' if szenen else ""
+    kasten = kasten_html(k) if m == "video" and quelle and szenen else ""
     return (f'<section class="buehne"><div class="spieler">{buehne}{spur}'
             f'<p class="lauf" data-lauf hidden data-vorlage="{e(k.t(TEXTE, "lauf"))}"></p>'
-            f'<p class="fehler" data-abspielfehler hidden>{e(k.t(TEXTE, "abspielfehler"))}</p></div></section>')
+            f'<p class="fehler" data-abspielfehler hidden>{e(k.t(TEXTE, "abspielfehler"))}</p></div>{kasten}</section>')
+
+
+def kasten_html(k: Kontext) -> str:
+    """Kasten der laufenden Szene (Brief 8), nur mit fertigem Video: eine leere Huelle mit Ueberschrift, verborgen.
+    Erst das Skript zeigt sie und verschiebt den Rumpf (.kasten-rumpf) der laufenden Szene hinein; ohne Skript bleibt
+    die Seite wie vorher. Die Kopfzeile sagt einen Szenenwechsel hoeflich an; das Skript schreibt sie nur beim
+    Wechsel."""
+    return (f'<section class="kasten" id="wb-kasten" hidden aria-labelledby="wb-kasten-titel">'
+            f'<h2 id="wb-kasten-titel">{e(k.t(TEXTE, "kasten_titel"))}</h2>'
+            f'<p class="kasten-kopf" aria-live="polite" data-kasten-kopf></p>'
+            f'<div class="kasten-inhalt" data-kasten-inhalt></div></section>')
+
+
+def kasten_kopf(k: Kontext, nr: int, n: int, start, dauer) -> str:
+    """Kopfzeile im Kasten: "Szene x von n · Beginn–Ende" im Video; ohne Laenge nur der Beginn, ohne Beginn leer."""
+    von = uhr(start)
+    if not von:
+        return ""
+    gueltig = isinstance(dauer, (int, float)) and not isinstance(dauer, bool) and dauer > 0
+    bis = uhr(float(start) + float(dauer)) if gueltig else ""
+    return (k.t(TEXTE, "kasten_kopf", nr=nr, n=n, von=von, bis=bis) if bis
+            else k.t(TEXTE, "kasten_kopf_ab", nr=nr, n=n, von=von))
 
 
 def _mehr_html(k: Kontext, s: dict) -> str:
@@ -456,7 +492,8 @@ def _mehr_html(k: Kontext, s: dict) -> str:
     return f'<details class="mehr"><summary>{e(k.t(TEXTE, "mehr"))}</summary>{"".join(teile)}</details>'
 
 
-def _szene_kopf(k: Kontext, s: dict) -> str:
+def _szene_kopf(k: Kontext, s: dict, beginn: str = "") -> str:
+    """beginn: m:ss der Szene im fertigen Video (nur mit Kasten), rechts im Kopf."""
     nr, stand = s["nr"], str(s.get("stand") or "")
     kurz = _kurz(s.get("kurz"), 160)
     kopf = k.t(TEXTE, "szene_kurz", nr=nr, kurz=kurz) if kurz else _wt(k, "szene", nr=nr)
@@ -466,8 +503,9 @@ def _szene_kopf(k: Kontext, s: dict) -> str:
     if _selbst_geaendert(s):
         chips += f' <span class="chip warn">{e(k.t(TEXTE, "selbst_chip"))}</span>'
     stufe = f'<span class="meta">{e(_kurz(s.get("stufe"), 120))}</span>' if _kurz(s.get("stufe")) else ""
+    zeit = f'<span class="meta kasten-start">{e(beginn)}</span>' if beginn else ""
     return (f'<div class="szene-kopf"><button type="button" class="sprung" data-nr="{nr}">{e(kopf)}</button>'
-            f'<span class="chips">{chips}</span>{stufe}</div>')
+            f'<span class="chips">{chips}</span>{stufe}{zeit}</div>')
 
 
 def _clip_zeile(k: Kontext, s: dict, quelle: str, m: str) -> str:
@@ -525,14 +563,18 @@ def _wunsch_html(k: Kontext, s: dict) -> str:
 
 def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, offen: bool,
                meldung: str = "", quelle: str = "", ton: bool = False,
-               aussprache: dict[str, str] | None = None) -> str:
+               aussprache: dict[str, str] | None = None, kasten: str = "") -> str:
     """meldung: Rueckmeldung eines Einzel-Formulars dieser Szene (?s=nr), oben in der Szene statt oben auf der Seite.
     quelle: signierte Adresse des Clips (quellen), leer ohne Clip. offen: das Video laesst sich noch aendern (nicht
     gesendet); sonst nur lesen, ohne Felder und Knoepfe. ton: der Knopf Nur Ton neu (ton_neu_erlaubt).
-    aussprache: die Liste der Firma; mit ihr die Aussprache-Zeile (aussprache_erlaubt), None = keine Zeile."""
+    aussprache: die Liste der Firma; mit ihr die Aussprache-Zeile (aussprache_erlaubt), None = keine Zeile.
+    kasten: Kopfzeile fuer den Kasten (kasten_kopf), nur mit fertigem Video. Dann steht alles nach dem Kopf in einem
+    Rumpf (.kasten-rumpf, letztes Kind des li), den das Skript in den Kasten verschiebt; ohne bleibt das li wie
+    vorher."""
     nr = s["nr"]
-    teile = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
-    teile.append(_szene_kopf(k, s))
+    kopf = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
+    kopf.append(_szene_kopf(k, s, uhr(start) if kasten else ""))
+    teile = []
     if _selbst_geaendert(s):
         teile.append(f'<p class="meta vermerk">{e(k.t(TEXTE, "selbst_satz"))}</p>')
     if s.get("fehler"):
@@ -558,8 +600,12 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
         teile.append(f'<input type="hidden" name="f-{nr}" value="{"" if fassung is None else fassung}">'
                      f'<input type="hidden" name="v-{nr}" value="{e(szene_marke(s, kennung))}">'
                      f'<input type="hidden" name="ws-{nr}" value="{e(text_marke(s.get("wunsch_entwurf")))}">')
+    rumpf = "".join(teile)
+    if kasten:
+        rumpf = f'<div class="kasten-rumpf" data-nr="{nr}">{rumpf}</div>'
+    zusatz = f' data-kasten="{e(kasten)}"' if kasten else ""
     return (f'<li class="szene" id="szene-{nr}" data-nr="{nr}" data-start="{_sek(start, True)}" '
-            f'data-dauer="{_sek(s.get("dauer_s"))}" data-src="{e(quelle)}">{"".join(teile)}</li>')
+            f'data-dauer="{_sek(s.get("dauer_s"))}" data-src="{e(quelle)}"{zusatz}>{"".join(kopf)}{rumpf}</li>')
 
 
 def gliederung_abschnitt(k: Kontext, werk: dict) -> str:
@@ -814,9 +860,12 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     ton = {s["nr"] for s in szenen if ton_neu_erlaubt(s, d.get("stand"), offen)}
     eintraege = aussprache_eintraege(d)
     aus = {s["nr"] for s in szenen if eintraege is not None and aussprache_erlaubt(s, offen)}
+    # Kasten (Brief 8): nur mit fertigem Video (gezeigter Modus video, dann gibt es auch die Startzeiten)
+    kaesten = ({s["nr"]: kasten_kopf(k, s["nr"], len(szenen), starts.get(s["nr"]), s.get("dauer_s")) for s in szenen}
+               if m == "video" else {})
     liste = [szene_html(k, s, kennungen.get(str(s["nr"])), m, starts.get(s["nr"]), offen,
                         meldung if s["nr"] == bei else "", clips.get(s["nr"], ""), s["nr"] in ton,
-                        eintraege if s["nr"] in aus else None) for s in szenen]
+                        eintraege if s["nr"] in aus else None, kaesten.get(s["nr"], "")) for s in szenen]
     leer = "" if gliederung or liste else f'<p class="leer">{e(_wt(k, "noch_kein_werk"))}</p>'
     inhalt = f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>'
     if offen:

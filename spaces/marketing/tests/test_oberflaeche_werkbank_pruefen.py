@@ -1437,6 +1437,172 @@ def test_aussprache_texte_und_skript():
     assert "form[id^='wb-aus-']" in teil[:teil.index("forEach")]
 
 
+# --- Kasten der laufenden Szene unter dem Video (Brief 8): nur mit fertigem Video und Skript -----------------------
+
+KASTEN = ('<section class="kasten" id="wb-kasten" hidden aria-labelledby="wb-kasten-titel">'
+          '<h2 id="wb-kasten-titel">Laufende Szene</h2>'
+          '<p class="kasten-kopf" aria-live="polite" data-kasten-kopf></p>'
+          '<div class="kasten-inhalt" data-kasten-inhalt></div></section>')
+_STEUER = re.compile(r"<(?:input|textarea|button)\b[^>]*>")
+
+
+def _kasten_video(a):
+    """Fertiges Video aus drei Szenen (30 s, Uebergang 2 s, 20,5 s, 9 s), Szene 2 mit Fehler, Aussprache
+    eingerichtet, Auftrag in der Werkbank: Modus video, alle Szenen-Formulare von heute sind dabei."""
+    a.werk.update({"alle_fertig": True, "video_fassung": 2, "video_veraltet": False, "gliederung_stand": "text_ok",
+                   "hf_uebergaenge": [{"nach_nr": 2, "dauer_s": 2.0}], "szenen": [
+                       {"nr": 1, "kurz": "Der Teig ruht", "stand": "fertig", "fassung": 1, "sprechtext": "Abc ruht.",
+                        "clip_datei": CLIP, "dauer_s": 30, "wunsch_entwurf": "ruhiger"},
+                       {"nr": 2, "kurz": "Im Ofen", "stand": "fertig", "fassung": 2, "sprechtext": "Heiß backen.",
+                        "clip_datei": "wb-aaaaaaaa-s02-f1.mp4", "dauer_s": 20.5, "fehler": "Ton fehlt"},
+                       {"nr": 3, "kurz": "Anschnitt", "stand": "fertig", "fassung": 1, "sprechtext": "Schneiden.",
+                        "clip_datei": CLIP3, "dauer_s": 9}]})
+    for s in a.werk["szenen"]:
+        s["text_selbst_fassung"] = None
+    a.liste[0].update({"datei": VIDEO, "dauer_s": 62})
+    a.kennungen, a.kennung = {}, None
+    a.aussprache = {"eintraege": {"Abc": "a-be-ze"}, "eingerichtet": True}
+
+
+def _rumpf(li: str) -> str:
+    """Der Rumpf einer Szene (alles nach dem Kopf bis zum Ende des li), den das Skript in den Kasten verschiebt; er
+    ist das letzte Kind des li."""
+    teil = li[li.index('<div class="kasten-rumpf"'):]
+    teil = teil[:teil.rindex("</li>")]                  # das Ende des Szenen-li (die Aussprache-Liste hat eigene)
+    assert teil.endswith("</div>"), teil[-40:]
+    return teil
+
+
+def test_kasten_huelle_mit_video_und_liste(c, a):
+    _kasten_video(a)
+    t = _seite(c)
+    assert 'data-modus="video"' in t and 'id="wb-player"' in t and '<ol class="szenen">' in t
+    assert t.count(KASTEN) == 1 and t.count('id="wb-kasten"') == 1
+    buehne = t[t.index('<section class="buehne">'):t.index('<form id="wb-abgabe"')]
+    assert KASTEN in buehne and buehne.index(KASTEN) > buehne.index('id="wb-player"')   # unter dem Video
+    assert t.index(KASTEN) < t.index('<form id="wb-abgabe"')                            # vor der Liste rechts
+    for nr, kopf, start in ((1, "Szene 1 von 3 · 0:00–0:30", "0:00"), (2, "Szene 2 von 3 · 0:32–0:52", "0:32"),
+                            (3, "Szene 3 von 3 · 0:52–1:01", "0:52")):
+        li = _li(t, nr)
+        assert f'data-kasten="{kopf}"' in li, nr
+        rumpf = f'<div class="kasten-rumpf" data-nr="{nr}">'
+        assert f'<span class="meta kasten-start">{start}</span></div>{rumpf}' in li, nr
+        kopf_teil = li[:li.index('<div class="kasten-rumpf"')]
+        assert 'class="sprung"' in kopf_teil and "lesetext" not in kopf_teil and "<textarea" not in kopf_teil, nr
+    assert "Abc ruht." in _rumpf(_li(t, 1)) and 'name="w-1"' in _rumpf(_li(t, 1))
+
+
+def test_kasten_englisch(c, a):
+    _kasten_video(a)
+    t = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert '<h2 id="wb-kasten-titel">Current scene</h2>' in t
+    assert 'data-kasten="Scene 2 of 3 · 0:32–0:52"' in t
+    assert werkbank_pruefen.TEXTE["de"].keys() == werkbank_pruefen.TEXTE["en"].keys()
+
+
+def test_kasten_kopf_ohne_laenge_nur_mit_beginn(c, a):
+    _kasten_video(a)
+    a.werk["szenen"][2]["dauer_s"] = None
+    li = _li(_seite(c), 3)
+    assert 'data-kasten="Szene 3 von 3 · ab 0:52"' in li
+    assert werkbank_pruefen.uhr(0) == "0:00" and werkbank_pruefen.uhr(69.9) == "1:09"
+    assert werkbank_pruefen.uhr(600) == "10:00" and werkbank_pruefen.uhr(None) == "" and werkbank_pruefen.uhr(-1) == ""
+    assert werkbank_pruefen.uhr(True) == ""
+
+
+@pytest.mark.parametrize("anders", [{"video_veraltet": True}, {"alle_fertig": False}, "ohne_datei", "leer"])
+def test_ohne_fertiges_video_keine_kasten_huelle(c, a, anders):
+    """Clips, Platzhalter oder ein Video ohne Adresse: keine Kasten-Huelle, kein Rumpf, keine Startzeit im Kopf."""
+    _kasten_video(a)
+    if anders == "ohne_datei":
+        a.liste[0]["datei"] = None
+    elif anders == "leer":
+        for s in a.werk["szenen"]:
+            s.update({"stand": "text_wartet", "clip_datei": None})
+        a.werk["alle_fertig"] = False
+    else:
+        a.werk.update(anders)
+    t = _seite(c)
+    assert 'data-modus="video"' not in t
+    assert "kasten" not in t and "data-kasten" not in t and "wb-kasten" not in t
+
+
+def test_ohne_video_ist_die_szene_wie_heute(c, a):
+    """Der Standardfall der Attrappe (Clips) liefert dieselbe Szene wie vor dem Kasten: der Kopf ohne Startzeit, der
+    Rumpf ohne Huelle direkt im li."""
+    _vier(a)
+    t = _seite(c)
+    li = _li(t, 3)
+    assert li.startswith('<li class="szene" id="szene-3" data-nr="3" data-start="" data-dauer="" data-src="">'
+                         '<div class="szene-kopf">')
+    assert '</span></div><p class="lesetext">Alt drei.</p>' in li and "kasten" not in t
+
+
+def test_kasten_formulare_bleiben_unveraendert_erreichbar(c, a):
+    """Mit Video stehen in jeder Szene genau dieselben Felder und Knoepfe wie ohne (Clips), alle im Rumpf, der im
+    grossen Formular steht; die kleinen Formulare danach sind dieselben. Die Kasten-Huelle selbst hat kein Feld."""
+    _kasten_video(a)
+    a.stand = "erzeugt"                       # bei Sales: kein Fertig, an Sales, das nur mit aktuellem Video kaeme
+    mit = _seite(c)
+    a.werk["video_veraltet"] = True
+    ohne = _seite(c)
+    assert 'data-modus="video"' in mit and 'data-modus="clips"' in ohne
+    for nr in (1, 2, 3):
+        steuer_mit, steuer_ohne = _STEUER.findall(_li(mit, nr)), _STEUER.findall(_li(ohne, nr))
+        assert steuer_mit == steuer_ohne, nr
+        sprung = [x for x in steuer_mit if 'class="sprung"' in x]
+        assert len(sprung) == 1 and _STEUER.findall(_rumpf(_li(mit, nr))) == [x for x in steuer_mit if x not in sprung]
+    zwei = _rumpf(_li(mit, 2))
+    for teil in ('name="w-2"', 'name="t-2"', 'name="f-2"', 'name="v-2"', 'name="ws-2"', 'name="h-2"',
+                 'form="wb-nochmal-2"', 'form="wb-aus-2"'):
+        assert teil in zwei, teil
+    eins = _rumpf(_li(mit, 1))
+    assert 'form="wb-ton-1"' in eins and "bezahlter ElevenLabs-Aufruf" in eins and 'form="wb-aus-weg-1"' in eins
+    klein = re.compile(r'<form id="wb-(?!abgabe)[^"]+"[^>]*>.*?</form>')
+    assert klein.findall(mit) == klein.findall(ohne) and klein.findall(mit)
+    abgabe = mit[mit.index('<form id="wb-abgabe"'):]
+    abgabe = abgabe[:abgabe.index("</form>")]
+    assert "<form" not in abgabe[1:] and all(f'name="v-{nr}"' in abgabe for nr in (1, 2, 3))
+    assert "name=" not in KASTEN and "<input" not in KASTEN
+
+
+def test_kasten_nur_lesen_nach_dem_senden(c, a):
+    """Gesendet: der Kasten zeigt die Szene trotzdem (nur lesen), ohne Felder und ohne grosses Formular."""
+    _kasten_video(a)
+    a.stand, a.gesendet = "erzeugt", True
+    t = _seite(c)
+    assert KASTEN in t and '<form id="wb-abgabe"' not in t and '<div class="nur-lesen">' in t
+    rumpf = _rumpf(t[t.index('<li class="szene" id="szene-1"'):t.index('<li class="szene" id="szene-2"')])
+    assert "Abc ruht." in rumpf and "<textarea" not in rumpf and "<input" not in rumpf
+
+
+def test_kasten_alles_maskiert(c, a):
+    _kasten_video(a)
+    a.werk["szenen"][0]["sprechtext"] = '<b>"x"</b>'
+    t = _seite(c)
+    assert "<b>" not in _li(t, 1) and "&lt;b&gt;&quot;x&quot;&lt;/b&gt;" in _rumpf(_li(t, 1))
+
+
+def test_kasten_skript_verschiebt_statt_nachzubauen():
+    """Seitenvertrag des Skripts: es verschiebt den Rumpf (appendChild) in den Kasten und zurueck, haengt verschobene
+    Felder per form= an das grosse Formular, merkt Eingaben ueber form.elements (auch im Kasten) und baut kein HTML."""
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    assert "wb-kasten" in skript and ".kasten-rumpf" in skript and "kasten-an" in skript
+    assert "appendChild(" in skript and 'setAttribute("form"' in skript
+    assert "innerHTML" not in skript and "insertAdjacentHTML" not in skript and "createElement(" not in skript
+    assert "form.elements" in skript and 'alle(form, "textarea")' not in skript
+    teil = skript[skript.index("function kastenAnschliessen"):]
+    assert "paused" in skript and "activeElement" in teil
+    assert "fetch" not in skript and "XMLHttpRequest" not in skript
+
+
+def test_kasten_stil_mit_eigenem_praefix():
+    """Die neuen Regeln der Huelle nennen nur Klassen mit dem Praefix kasten (Brief 8)."""
+    regeln = [z for z in huelle.STIL.splitlines() if "kasten" in z]
+    assert regeln and all(re.search(r"\.kasten[\w-]*", z) for z in regeln)
+    assert ".pruefen.kasten-an ol.szenen .kasten-rumpf { display: none; }" in huelle.STIL
+
+
 def test_daten_aussprache_bis_zur_datei(monkeypatch, tmp_path):
     """daten -> Pult-Route -> Datei unter tmp_path; der Mandant kommt aus dem Auftrag, nie eine echte Datei."""
     import json

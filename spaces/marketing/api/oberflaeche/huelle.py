@@ -1116,6 +1116,23 @@ body:has(.pruefen) { overflow-x: visible; }
   -webkit-mask-image: linear-gradient(to bottom, black calc(1.8em + 12px), transparent calc(3em + 12px));
   mask-image: linear-gradient(to bottom, black calc(1.8em + 12px), transparent calc(3em + 12px)); }
 .pruefen button.sprung:focus-visible { -webkit-mask-image: none; mask-image: none; }
+/* Kasten der laufenden Szene (Brief 8): nur mit fertigem Video und Skript (.kasten-an an der Wurzel). Unter dem Video
+   steht der Rumpf der laufenden Szene, rechts bleibt von jeder Szene der Kopf zum Springen. Breit klebt die Buehne mit
+   dem Kasten und rollt in sich, das Video wird dafuer niedriger; schmal klebt sie nicht, sonst deckte sie alles zu. */
+.pruefen .kasten { margin-top: 10px; padding: 10px 16px 14px; border: 1px solid var(--akzent); border-radius: 14px;
+  background: var(--flaeche); }
+.pruefen .kasten h2 { margin: 0; color: var(--leise); font-size: .8rem; font-weight: 600; }
+.pruefen .kasten .kasten-kopf { margin: 2px 0 6px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pruefen .kasten .kasten-rumpf .lesetext { margin: 4px 0 8px; font-size: 1.02rem; line-height: 1.6; }
+.pruefen .kasten .kasten-rumpf .vermerk { margin: 0 0 6px; }
+.pruefen .kasten-start { margin-left: auto; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.pruefen.kasten-an ol.szenen .kasten-rumpf { display: none; }
+.pruefen.kasten-an .spieler .lauf { display: none; }
+@media (min-width: 900px) {
+  .pruefen.kasten-an .buehne { max-height: calc(100vh - 2rem); overflow-y: auto; }
+  .pruefen.kasten-an .spieler video { max-height: 50vh; }
+}
+@media (max-width: 899px) { .pruefen.kasten-an .buehne { position: static; } }
 /* Merkzettel (Stufe 2): Vorschlaege und geltende Eintraege je Firma, Knoepfe wie "Alle Marken". Der Verweis unter der
    Leiste ist 1.5rem hoch (Zeilenhoehe) plus der Abstand der Leiste (6px); ab 1101 px zieht das Fenster beides ab, damit
    die Leiste weiter ganz ins Fenster passt. Eingeklappt verschwindet der Verweis mit dem Fenster. */

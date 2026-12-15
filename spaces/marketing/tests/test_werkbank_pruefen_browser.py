@@ -570,6 +570,127 @@ def test_nur_ton_neu_doppelt_gedrueckt_schickt_einmal(lauf, seite, monkeypatch):
     assert seite.locator(knopf).count() == 0
 
 
+# --- Kasten der laufenden Szene unter dem Video (Brief 8) ------------------------------------------------------
+# Probelauf fertig: vier Szenen, Beginn 0, 4, 9 und 15 s, Video 20 s, alle fertig und noch offen (Wunschfeld, Nur Ton
+# neu). Der Kasten zeigt den verschobenen Rumpf der Szene; die Liste rechts behaelt den Kopf zum Springen.
+
+_KASTEN = "(document.querySelector('#wb-kasten .kasten-rumpf') || {dataset: {}}).dataset.nr"   # Szene im Kasten
+
+
+def _kasten(page) -> str:
+    """Nummer der Szene, deren Rumpf gerade im Kasten steht ('' ohne)."""
+    return page.evaluate(f"{_KASTEN} || ''")
+
+
+def _kasten_kopf(page) -> str:
+    return page.text_content("#wb-kasten [data-kasten-kopf]") or ""
+
+
+def _abspielen_ab(page, sekunden: float) -> None:
+    page.evaluate(f"(() => {{ const v = document.getElementById('wb-player'); v.muted = true;"
+                  f" v.currentTime = {sekunden}; return v.play(); }})()")
+
+
+def test_kasten_zeigt_die_szene_zur_videozeit(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    assert seite.is_visible("#wb-kasten") and seite.is_visible("#wb-kasten h2")
+    assert _kasten(seite) == "1" and _kasten_kopf(seite) == "Szene 1 von 4 · 0:00–0:04"
+    assert seite.get_attribute("#wb-kasten [data-kasten-kopf]", "aria-live") == "polite"
+    _abspielen_ab(seite, 9.5)
+    _warte(seite, f"{_KASTEN} === '3'")
+    assert _kasten_kopf(seite) == "Szene 3 von 4 · 0:09–0:15" and _laeuft(seite) == "3"
+    kasten = seite.locator("#wb-kasten")
+    assert "Zwölf Stunden Ruhe" in kasten.inner_text()
+    assert kasten.locator("textarea[name='w-3']").is_visible()
+    assert kasten.locator("button[form='wb-ton-3']").is_visible() and "bezahlter" in kasten.inner_text()
+    # Die Liste rechts zeigt nur noch die Koepfe; der Rumpf von Szene 1 steht wieder in seinem li, verborgen
+    assert seite.locator("#szene-3 .kasten-rumpf").count() == 0 and seite.is_visible("#szene-3 button.sprung")
+    assert seite.locator("#szene-1 .kasten-rumpf").count() == 1 and seite.is_hidden("#szene-1 .kasten-rumpf")
+    # Verschobene Felder gehoeren weiter zum grossen Formular, die kleinen behalten ihr eigenes
+    assert seite.evaluate("document.querySelector(\"#wb-kasten textarea[name='w-3']\").form.id") == "wb-abgabe"
+    assert seite.evaluate("document.querySelector(\"#wb-kasten [name='v-3']\").form.id") == "wb-abgabe"
+    assert seite.evaluate("document.querySelector(\"#wb-kasten button[form='wb-ton-3']\").form.id") == "wb-ton-3"
+    assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_kasten_folgt_dem_klick_in_der_liste(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    seite.click("button.sprung[data-nr='4']")
+    _warte(seite, "Math.abs(document.getElementById('wb-player').currentTime - 15) < 0.5")
+    _warte(seite, f"{_KASTEN} === '4'")
+    assert _kasten_kopf(seite) == "Szene 4 von 4 · 0:15–0:20"
+    # Tastatur: Enter und Leertaste auf einem Eintrag der Liste
+    seite.focus("button.sprung[data-nr='2']")
+    seite.keyboard.press("Enter")
+    _warte(seite, f"{_KASTEN} === '2'")
+    assert abs(seite.evaluate("document.getElementById('wb-player').currentTime") - 4.0) < 0.6
+    seite.focus("button.sprung[data-nr='3']")
+    seite.keyboard.press("Space")
+    _warte(seite, f"{_KASTEN} === '3'")
+
+
+def test_kasten_bleibt_stehen_wenn_das_video_pausiert(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _abspielen_ab(seite, 4.5)
+    _warte(seite, f"{_KASTEN} === '2'")
+    seite.evaluate("document.getElementById('wb-player').pause()")
+    _warte(seite, "document.getElementById('wb-player').paused")
+    seite.evaluate("document.getElementById('wb-player').currentTime = 15.5")     # Szene 4, das Video steht
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '4'")  # die Liste zeigt, wo es steht
+    seite.wait_for_timeout(800)
+    assert _kasten(seite) == "2" and _kasten_kopf(seite).startswith("Szene 2 von 4")
+    seite.evaluate("(() => { const v = document.getElementById('wb-player'); v.muted = true; return v.play(); })()")
+    _warte(seite, f"{_KASTEN} === '4'")   # spielt: folgt wieder
+
+
+def test_kasten_wechselt_nicht_mit_fokus_im_formular(lauf, seite):
+    """Fokus und Tippen im Kasten: das Video laeuft weiter in eine andere Szene, der Kasten bleibt, nichts geht
+    verloren. Erst ohne Fokus folgt er; der Text bleibt im Feld (jetzt verborgen in seinem li) und im Speicher."""
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _abspielen_ab(seite, 4.5)
+    _warte(seite, f"{_KASTEN} === '2'")
+    feld = "#wb-kasten textarea[name='w-2']"
+    seite.focus(feld)
+    seite.keyboard.type("lieber ruhiger")
+    seite.evaluate("document.getElementById('wb-player').currentTime = 15.5")
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '4'")
+    seite.wait_for_timeout(800)
+    assert not seite.evaluate("document.getElementById('wb-player').paused")
+    assert _kasten(seite) == "2" and seite.evaluate(f"document.activeElement === document.querySelector(\"{feld}\")")
+    assert seite.input_value(feld) == "lieber ruhiger"
+    seite.evaluate("document.activeElement.blur()")
+    _warte(seite, f"{_KASTEN} === '4'")
+    assert seite.input_value("#szene-2 textarea[name='w-2']") == "lieber ruhiger"
+    assert _gemerkt(seite, probelauf.FERTIG)["w-2"]["w"] == "lieber ruhiger"
+
+
+def test_kasten_eingabe_geht_mit_verbessern_hinaus(lauf, seite):
+    """Ein Wunsch, im Kasten getippt, zaehlt zum grossen Formular: Verbessern nimmt ihn mit."""
+    _oeffnen(seite, lauf["url"]["fertig"] + "#szene-3")
+    _warte(seite, f"{_KASTEN} === '3'")
+    seite.fill("#wb-kasten textarea[name='w-3']", "mit Nahaufnahme")
+    _verbessern(seite)
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert "1 Szene wird neu gebaut." in seite.content()
+    drei = _probe_szene(lauf, probelauf.FERTIG, 3)
+    assert drei["stand"] == "geplant" and drei["wunsch"] == "mit Nahaufnahme"
+
+
+def test_ohne_skript_bleibt_die_liste_wie_heute(lauf):
+    """Ohne Skript: kein Kasten zu sehen, jede Szene zeigt ihren Text und ihre Felder in der Liste."""
+    lauf["app"].state.probe.zuruecksetzen()
+    kontext = lauf["browser"].new_context(viewport={"width": 1400, "height": 900}, java_script_enabled=False)
+    try:
+        page = kontext.new_page()
+        page.goto(lauf["url"]["fertig"])
+        assert page.is_hidden("#wb-kasten")
+        for nr in ("1", "2", "3", "4"):
+            assert page.is_visible(f"#szene-{nr} .lesetext") and page.is_visible(f"#szene-{nr} textarea[name='w-{nr}']")
+        assert page.locator("#wb-kasten .kasten-rumpf").count() == 0
+    finally:
+        kontext.close()
+
+
 # --- Ruhe ohne Player und Inhaltsrichtlinie -------------------------------------------------------------
 
 def test_ohne_player_bleibt_die_seite_ruhig(lauf, seite):
