@@ -5,7 +5,7 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 
 ## 1. Fester Stand und Voraussetzung
 
-- **Fester Stand:** `82a9618a` auf `cc/stil-werkbank`. Er umfasst Block 1 (`ac38b227`, per Merge `9dd69323`), die
+- **Fester Stand:** `82a9618a` auf `cc/stil-werkbank`. Die Koordination hat ihn am 15.12. um 18:33 durchgesehen, bestanden. Er umfasst Block 1 (`ac38b227`, per Merge `9dd69323`), die
   Stimmwahl mit Migration 116 (`749aa7cb`, `18d7495e`) und die Nacharbeiten N1 und K1 (`82a9618a`).
 - **Voraussetzung:** Block 1 ist vollständig ausgerollt (siehe `2026-12-15-werkbank-ton-block1-ausrollen.md`).
   - Migration 115 ist eingespielt. `verify_116` braucht `video_szene_ton_neu`.
@@ -69,16 +69,23 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 
 ### Schritt C: Werkbank-Arbeiter am PC
 
+- **Vorher prüfen:** Läuft gerade kein Werk, also keine Szene in `wird_erzeugt` und kein Werk, das spricht oder rendert? Sonst warten, wie in Block 1.
 - Patch für den PC-Betrieb: `git diff ac38b227 82a9618a -- spaces/marketing`, dann `git apply --3way`, ein
   „chore(betrieb)“-Commit und ein Neustart mit `marketing-dienste-starten.ps1 -Nur marketing_werkbank_arbeiter`.
+  Der Patch berührt 21 Dateien unter `spaces/marketing`, weder das Startskript noch `test_starter_sperre.py` und keine
+  Datei des Tux-Pakets (Koordination, 15.12.).
+- **Reihenfolge mit Tux:** Tux und Block 2 berühren verschiedene Dateien, die Reihenfolge am PC ist frei.
+  `git apply --check` wird aber jeweils gegen den dann laufenden Betriebsstand neu gemacht.
 - **Erfolg:** Spätestens 30 s nach dem Start steht die Namensliste in der API. Auf der Prüfseite, über die App
   geöffnet, erscheint die Auswahl „Stimme“, sofern Bedingung 3 erfüllt ist.
 - **Mischstand:** Arbeiter vor der API ginge auch. Das Melden gibt dann 404 und wird mit einer Logzeile geschluckt.
 
 ## 4. Rückweg
 
-1. **Pflicht, bevor der Arbeiter zurückgeht: alle Wahlen auf NULL.** Sonst übergeht der alte Arbeiter eine gesetzte
-   Wahl und spricht still die Markenstimme.
+1. **Pflicht, in dieser Reihenfolge: erst den Arbeiter anhalten, dann alle Wahlen auf NULL, dann den Code zurück.**
+   - Ohne Zurücksetzen übergeht der alte Arbeiter eine gesetzte Wahl und spricht still die Markenstimme.
+   - Ohne Anhalten spricht der noch laufende neue Arbeiter wartende Szenen sofort mit der Markenstimme, bevor jemand
+     hinsieht.
    ```sql
    BEGIN;
    UPDATE marketing.video_szenen SET stimme_wahl = NULL WHERE stimme_wahl IS NOT NULL;
