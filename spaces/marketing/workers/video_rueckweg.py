@@ -8,8 +8,10 @@ nur Texte, ohne Netz, Datenbank oder Dateien:
   ``docs/superpowers/specs/2026-12-15-video-rueckweg-design.md``; dazu ohne Wikilink-Zeichen, hoechstens 160).
   Der Name wird nicht bereinigt, sondern streng geprueft und dann ueberall unveraendert benutzt.
 - ``notiz_pfad(name)``: Pfad der Notiz neben dem Konzept.
-- ``notiz_text(fertig, name, anzeige_url)``: Inhalt der Notiz. Jeder uebrige Wert einzeilig, ohne ``[ ] ( )``, ohne
-  Steuerzeichen, gekappt auf 160 Zeichen (kein eingeschleuster Link); der Link ``Ansehen`` ungekappt, hoechstens 500.
+- ``notiz_text(fertig, name, anzeige_url)``: Inhalt der Notiz. Der Name ist geprueft (darf ``( )`` enthalten, nie
+  ``[ ]``) und steht unveraendert im Konzept-Link, in der Ueberschrift mit ``&``/``<`` maskiert. Jeder uebrige Wert
+  einzeilig, ohne ``[ ] ( )``, ohne Steuerzeichen, gekappt auf 160 Zeichen (kein eingeschleuster Link); der Link
+  ``Ansehen`` ungekappt, hoechstens 500.
 - ``konzept_ergaenzen(html, name, fertig)``: Konzeptseite mit Verweis (``bezuege`` im Datenblock und Kasten vor
   ``</body>``) oder None, wenn das Konzept unberuehrt bleiben muss.
 - ``fertige_lesen(db, mandant)`` und ``rueckweg_durchgang(db, rpc, merker_pfad, anzeige_url, mandant)``: der
@@ -29,7 +31,9 @@ import logging
 import math
 import os
 import re
+import socket
 import tempfile
+import urllib.error
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -155,14 +159,16 @@ def _ansehen(anzeige_url: object, auftrag_id: object) -> str | None:
 def notiz_text(f: Fertig, name: str, anzeige_url: str) -> str:
     """Inhalt der Notiz ``knowledge/Konzepte/<Name> \u2013 Video.md``.
 
-    ``name`` muss ein gueltiger Konzeptname sein (wie ``konzept_name``), sonst ValueError; er steht unveraendert in
-    Kopf und Konzept-Link. Ohne http/https-URL oder bei einem Link ueber 500 Zeichen entfaellt ``Ansehen``.
+    ``name`` muss ein gueltiger Konzeptname sein (wie ``konzept_name``), sonst ValueError; er steht unveraendert im
+    Konzept-Link und in der Ueberschrift mit ``&`` -> ``&amp;`` und ``<`` -> ``&lt;``. Ohne http/https-URL oder bei
+    einem Link ueber 500 Zeichen entfaellt ``Ansehen``.
     """
     if not _gueltiger_name(name):
         raise ValueError("ungueltiger Konzeptname")
     n = name
+    kopf = n.replace("&", "&amp;").replace("<", "&lt;")     # nur die Ueberschrift; der Link bleibt exakt
     zeilen = [
-        f"# Video: {n}",
+        f"# Video: {kopf}",
         "",
         f"Konzept: [[Konzepte/{n}.html]]",
         f"Auftrag: {_wert(f.auftrag_id)[:8]}",
@@ -442,9 +448,10 @@ def fertige_lesen(db, mandant: str) -> list[Fertig]:
 
 
 def _merker_laden(pfad: str) -> dict[str, dict]:
-    """Merker ``{notizpfad: {"auftrag", "fassung", "konzept", "versuche"}}``; fehlt/kaputt -> leer.
+    """Merker ``{notizpfad: {"auftrag", "fassung", "konzept", "versuche", "angelegt_ts"}}``; fehlt/kaputt -> leer.
 
-    Kaputte Eintraege fallen weg; ``versuche`` fehlend oder kaputt -> 0.
+    Kaputte Eintraege fallen weg; ``versuche`` fehlend oder kaputt -> 0; ``angelegt_ts`` fehlend oder keine endliche
+    Zahl -> der Schluessel fehlt (dann gilt der Eintrag als ohne Zeitstempel, Schreiben erlaubt).
     """
     try:
         with open(pfad, encoding="utf-8") as f:
@@ -462,6 +469,9 @@ def _merker_laden(pfad: str) -> dict[str, dict]:
                 versuche = 0
             merker[schluessel] = {"auftrag": e["auftrag"], "fassung": e["fassung"], "konzept": e["konzept"],
                                   "versuche": versuche}
+            angelegt_ts = _zahl(e.get("angelegt_ts"))
+            if angelegt_ts is not None:
+                merker[schluessel]["angelegt_ts"] = angelegt_ts
     return merker
 
 
@@ -482,6 +492,35 @@ def _merker_speichern(pfad: str, merker: dict[str, dict]) -> None:
         except OSError:
             pass
         raise
+
+
+_MERKER_GEMELDET = False       # "Merker nicht schreibbar" hoechstens einmal je Prozess ins Log
+
+
+def _merker_probe(pfad: str) -> None:
+    """Wirft, wenn im Ordner des Merkers keine Datei angelegt werden kann (Ordner anlegen, Probe anlegen, loeschen).
+
+    Ohne schreibbaren Merker saehe jeder Takt alles als neu an und schriebe dieselben Notizen immer wieder."""
+    ordner = os.path.dirname(os.path.abspath(pfad))
+    os.makedirs(ordner, exist_ok=True)
+    fd, probe = tempfile.mkstemp(prefix=".rueckweg-probe-", suffix=".tmp", dir=ordner)
+    os.close(fd)
+    os.unlink(probe)
+
+
+def _netzfehler(e: BaseException) -> bool:
+    """Rowboat nicht erreichbar oder haengt (kein HTTP-Status): der Rest des Durchgangs wartet auf den naechsten
+    Takt."""
+    if isinstance(e, urllib.error.HTTPError):
+        return False
+    return isinstance(e, (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError))
+
+
+def _aelter_als_merker(f: Fertig, eintrag: dict | None) -> bool:
+    """Ist ``f`` (angelegt_ts, fassung) kleiner als der Merker-Eintrag? Ohne Zeitstempel im Eintrag: nein."""
+    if eintrag is None or "angelegt_ts" not in eintrag:
+        return False
+    return (f.angelegt_ts, f.fassung) < (eintrag["angelegt_ts"], eintrag["fassung"])
 
 
 def _juengste_je_konzept(fertige: list[Fertig]) -> list[tuple[str, Fertig]]:
@@ -524,8 +563,15 @@ def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str
       ``MAX_KONZEPT_VERSUCHE`` gescheiterten Verweis-Versuchen (Lesen oder Schreiben) in Folge gilt der Verweis fuer
       diese Fassung als aufgegeben, damit ein dauerhaft kaputtes Konzept keinen der Plaetze belegt.
     - Hoechstens ``MAX_JE_DURCHGANG`` Konzepte mit Schreibversuch, juengste zuerst; der Rest wartet.
+    - Ein Auftrag, dessen (angelegt_ts, fassung) kleiner ist als der im Merker, wird still uebersprungen: faellt der
+      juengere Auftrag aus dem 14-Tage-Fenster, ueberschreibt der aeltere nie dessen Notiz.
+    - Vor dem ersten RPC wird geprueft, ob der Merker gespeichert werden kann. Wenn nicht: kein RPC, ``fehler`` +1,
+      einmal je Prozess geloggt (nur der Typname).
+    - Netzfehler ohne HTTP-Status (URLError, Zeitlimit, Verbindung): ``fehler`` +1 und Ende des Durchgangs; der Rest
+      wartet auf den naechsten Takt, ein Verweis-Versuch wird dafuer nicht gezaehlt.
     - Ins Log nur Zaehler, 8 Zeichen der Auftrags-ID und Typnamen von Fehlern.
     """
+    global _MERKER_GEMELDET
     zaehler = {"notizen": 0, "konzepte": 0, "konflikte": 0, "fehler": 0}
     if not isinstance(mandant, str) or not mandant.strip():
         return zaehler
@@ -539,15 +585,31 @@ def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str
     merker = _merker_laden(merker_pfad)
     geaendert = False
     versuche = 0
+    geprueft = False
     for name, f in _juengste_je_konzept(fertige):
         kurz = f.auftrag_id[:8]
         pfad = notiz_pfad(name)
         eintrag = merker.get(pfad)
+        if _aelter_als_merker(f, eintrag):
+            continue
         notiz_noetig = eintrag is None or eintrag["auftrag"] != f.auftrag_id or eintrag["fassung"] != f.fassung
+        if not notiz_noetig and "angelegt_ts" not in eintrag:
+            eintrag["angelegt_ts"] = f.angelegt_ts                    # alter Eintrag: Zeitstempel nachtragen
+            geaendert = True
         if not notiz_noetig and eintrag["konzept"]:
             continue
         if versuche >= MAX_JE_DURCHGANG:
             break
+        if not geprueft:
+            try:
+                _merker_probe(merker_pfad)
+            except Exception as e:  # noqa: BLE001 - nur der Typ ins Log, nie der Pfad
+                zaehler["fehler"] += 1
+                if not _MERKER_GEMELDET:
+                    _MERKER_GEMELDET = True
+                    LOG.error("Rueckweg: Merker nicht schreibbar (%s) - Rueckweg setzt aus.", type(e).__name__)
+                return zaehler
+            geprueft = True
         versuche += 1
 
         if notiz_noetig:
@@ -556,9 +618,12 @@ def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str
             except Exception as e:  # noqa: BLE001
                 LOG.warning("Rueckweg %s: Notiz %s", kurz, type(e).__name__)
                 zaehler["fehler"] += 1
+                if _netzfehler(e):
+                    break
                 continue
             zaehler["notizen"] += 1
-            eintrag = {"auftrag": f.auftrag_id, "fassung": f.fassung, "konzept": False, "versuche": 0}
+            eintrag = {"auftrag": f.auftrag_id, "fassung": f.fassung, "konzept": False, "versuche": 0,
+                       "angelegt_ts": f.angelegt_ts}
             merker[pfad] = eintrag
             geaendert = True
 
@@ -576,13 +641,20 @@ def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str
         except Exception as e:  # noqa: BLE001
             LOG.warning("Rueckweg %s: Konzept lesen %s", kurz, type(e).__name__)
             zaehler["fehler"] += 1
+            if _netzfehler(e):
+                break
             gescheitert(e)
             continue
-        if neu is not None and neu != alt:
+        if neu is None:
+            LOG.info("Rueckweg %s: Konzept unveraendert gelassen", kurz)
+        elif neu != alt:
             try:
                 _schreiben(rpc, f.konzept_pfad, neu, etag)
-            except Exception as e:  # noqa: BLE001 - Etag-Konflikt und andere Fehler sehen gleich aus
+            except Exception as e:  # noqa: BLE001 - Etag-Konflikt (HTTP 500) und andere Ablehnungen sehen gleich aus
                 LOG.warning("Rueckweg %s: Konzept schreiben %s", kurz, type(e).__name__)
+                if _netzfehler(e):
+                    zaehler["fehler"] += 1
+                    break
                 zaehler["konflikte"] += 1
                 gescheitert(e)
                 continue

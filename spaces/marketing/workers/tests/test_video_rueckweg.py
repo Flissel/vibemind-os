@@ -181,6 +181,18 @@ def test_notiz_text_name_unveraendert_mit_klammern():
     assert "Konzept: [[Konzepte/Probe (kurz).html]]" in zeilen
 
 
+@pytest.mark.parametrize("name, kopf", [
+    ("<img src=x onerror=1>", "# Video: &lt;img src=x onerror=1>"),
+    ("Tom & Jerry", "# Video: Tom &amp; Jerry"),
+    ("a &lt; b", "# Video: a &amp;lt; b"),
+])
+def test_notiz_text_kopf_maskiert_link_exakt(name, kopf):
+    """Nur die Ueberschrift maskiert & und <; der Konzept-Link bleibt der exakte Name (Ruling 6)."""
+    zeilen = notiz_text(fertig(), name, "https://x.test").splitlines()
+    assert zeilen[0] == kopf
+    assert f"Konzept: [[Konzepte/{name}.html]]" in zeilen
+
+
 def test_notiz_text_langer_name_ungekappt():
     name = "N" * 160
     t = notiz_text(fertig(), name, "")

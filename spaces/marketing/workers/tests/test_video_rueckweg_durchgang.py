@@ -18,6 +18,8 @@ URL = "https://anzeige.example.test"
 AID = "50bbaab3-1111-4222-8333-444455556666"
 AID2 = "7c0ffee0-1111-4222-8333-444455556666"
 NAME = "Technologie Probe LiteLLM kurz"
+TS = 1_765_814_700.0                 # angelegt_ts der Vorgabezeile
+TS2 = 1_765_900_000.0                # angelegt_ts des juengeren Auftrags
 
 BLOCK = """
 {
@@ -43,7 +45,7 @@ def kpfad(name=NAME):
     return f"knowledge/Konzepte/{name}.html"
 
 
-def zeile(auftrag=AID, name=NAME, fassung=1, ts=1_765_814_700.0, mandant=MANDANT, **kw):
+def zeile(auftrag=AID, name=NAME, fassung=1, ts=TS, mandant=MANDANT, **kw):
     z = {"id": auftrag, "mandant": mandant, "konzept_pfad": kpfad(name),
          "datei": f"wb-{auftrag[:8]}-video-f{fassung}.mp4", "fassung": fassung, "dauer_s": 187.4,
          "angelegt_ts": ts, "fertig_um": "15.12.2026 17:05"}
@@ -187,7 +189,8 @@ def test_neuer_auftrag_notiz_und_konzept_dann_ruhe(tmp_path):
     assert konzept_body["data"] == vr.konzept_ergaenzen(seite(), NAME, fertig_aus(zeile()))
     daten, fehler = konzept_lesen.lesen(rpc.dateien[kpfad()][0])
     assert fehler is None and f"[[Konzepte/{NAME} – Video]]" in daten["bezuege"]
-    assert merker_lesen(merker) == {npfad: {"auftrag": AID, "fassung": 1, "konzept": True, "versuche": 0}}
+    assert merker_lesen(merker) == {npfad: {"auftrag": AID, "fassung": 1, "konzept": True, "versuche": 0,
+                                            "angelegt_ts": TS}}
 
     rpc.aufrufe.clear()
     assert lauf(db, rpc, merker) == NULL
@@ -220,7 +223,8 @@ def test_neue_fassung_desselben_auftrags_schreibt_beides_neu(tmp_path):
     konzept = rpc.dateien[kpfad()][0]
     assert konzept.count('id="rowboat-video-rueckweg"') == 1
     assert "Fassung 2" in konzept and "Fassung 1" not in konzept
-    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID, "fassung": 2, "konzept": True, "versuche": 0}
+    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID, "fassung": 2, "konzept": True, "versuche": 0,
+                                                       "angelegt_ts": TS}
 
 
 def test_juengerer_auftrag_zum_selben_konzept_schreibt_beides_neu(tmp_path):
@@ -233,7 +237,8 @@ def test_juengerer_auftrag_zum_selben_konzept_schreibt_beides_neu(tmp_path):
     assert lauf(FakeDB([alt, jung]), rpc, merker) == {"notizen": 1, "konzepte": 1, "konflikte": 0, "fehler": 0}
     assert rpc.aufrufe[0][1]["data"] == notiz_text(fertig_aus(jung), NAME, URL)
     assert "Fassung 1, 1:01" in rpc.dateien[kpfad()][0]
-    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID2, "fassung": 1, "konzept": True, "versuche": 0}
+    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID2, "fassung": 1, "konzept": True, "versuche": 0,
+                                                       "angelegt_ts": TS2}
 
 
 def test_juengerer_auftrag_gleicher_kasten_nur_notiz(tmp_path):
@@ -244,7 +249,8 @@ def test_juengerer_auftrag_gleicher_kasten_nur_notiz(tmp_path):
     jung = zeile(auftrag=AID2, ts=1_765_900_000.0)           # Kasten gleich (Fassung 1, 3:07)
     assert lauf(FakeDB([jung]), rpc, merker) == {"notizen": 1, "konzepte": 0, "konflikte": 0, "fehler": 0}
     assert ("workspace:writeFile", kpfad()) not in rpc.kanaele()
-    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID2, "fassung": 1, "konzept": True, "versuche": 0}
+    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID2, "fassung": 1, "konzept": True, "versuche": 0,
+                                                       "angelegt_ts": TS2}
 
 
 def test_spaeter_angelegter_auftrag_gewinnt_auch_gegen_spaeter_geaenderten(tmp_path):
@@ -287,7 +293,8 @@ def test_konzept_konflikt_zaehlt_und_wird_naechstes_mal_wiederholt(tmp_path):
 
     assert lauf(db, rpc, merker) == {"notizen": 1, "konzepte": 0, "konflikte": 1, "fehler": 0}
     assert rpc.dateien[kpfad()][0] == seite()
-    assert merker_lesen(merker) == {notiz_pfad(NAME): {"auftrag": AID, "fassung": 1, "konzept": False, "versuche": 1}}
+    assert merker_lesen(merker) == {notiz_pfad(NAME): {"auftrag": AID, "fassung": 1, "konzept": False, "versuche": 1,
+                                                       "angelegt_ts": TS}}
 
     rpc.wirft.clear()
     rpc.aufrufe.clear()
@@ -320,7 +327,8 @@ def test_konzept_ergaenzen_none_nur_notiz_und_kein_endloses_wiederholen(tmp_path
     assert lauf(db, rpc, merker) == {"notizen": 1, "konzepte": 0, "konflikte": 0, "fehler": 0}
     assert rpc.kanaele() == [("workspace:writeFile", notiz_pfad(NAME)), ("workspace:readFile", kpfad())]
     assert rpc.dateien[kpfad()][0] == OHNE_BLOCK
-    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID, "fassung": 1, "konzept": True, "versuche": 0}
+    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID, "fassung": 1, "konzept": True, "versuche": 0,
+                                                      "angelegt_ts": TS}
     rpc.aufrufe.clear()
     assert lauf(db, rpc, merker) == NULL
     assert rpc.aufrufe == []
@@ -373,10 +381,11 @@ def test_konzept_nach_zehn_fehlschlaegen_aufgegeben(tmp_path, caplog):
         for i in range(1, 10):
             assert lauf(db, rpc, merker)["konflikte"] == 1
             assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID, "fassung": 1, "konzept": False,
-                                                              "versuche": i}
+                                                              "versuche": i, "angelegt_ts": TS}
         assert "aufgegeben" not in caplog.text
         assert lauf(db, rpc, merker)["konflikte"] == 1                          # 10. Fehlschlag
-    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID, "fassung": 1, "konzept": True, "versuche": 10}
+    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID, "fassung": 1, "konzept": True, "versuche": 10,
+                                                      "angelegt_ts": TS}
     aufgegeben = [r.getMessage() for r in caplog.records if "aufgegeben" in r.getMessage()]
     assert len(aufgegeben) == 1 and AID[:8] in aufgegeben[0] and AID not in aufgegeben[0]
     assert NAME not in caplog.text
@@ -385,7 +394,8 @@ def test_konzept_nach_zehn_fehlschlaegen_aufgegeben(tmp_path, caplog):
     assert rpc.aufrufe == []
     rpc.wirft.clear()                                                           # neue Fassung: neuer Anlauf
     assert lauf(FakeDB([zeile(fassung=2)]), rpc, merker) == {"notizen": 1, "konzepte": 1, "konflikte": 0, "fehler": 0}
-    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID, "fassung": 2, "konzept": True, "versuche": 0}
+    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID, "fassung": 2, "konzept": True, "versuche": 0,
+                                                       "angelegt_ts": TS}
 
 
 def test_lesefehler_zaehlen_als_versuch(tmp_path):
@@ -567,7 +577,8 @@ def test_kaputter_merker_wie_leer(tmp_path, inhalt):
     merker.write_text(inhalt, encoding="utf-8")
     rpc = FakeRPC({kpfad(): seite()})
     assert lauf(FakeDB([zeile()]), rpc, merker) == {"notizen": 1, "konzepte": 1, "konflikte": 0, "fehler": 0}
-    assert merker_lesen(merker) == {notiz_pfad(NAME): {"auftrag": AID, "fassung": 1, "konzept": True, "versuche": 0}}
+    assert merker_lesen(merker) == {notiz_pfad(NAME): {"auftrag": AID, "fassung": 1, "konzept": True, "versuche": 0,
+                                                      "angelegt_ts": TS}}
 
 
 @pytest.mark.parametrize("eintrag", [None, "x", [], {"auftrag": AID}, {"auftrag": AID, "fassung": "1", "konzept": True},
@@ -623,3 +634,204 @@ def test_log_ohne_notiztext_url_und_volle_kennung(tmp_path, caplog):
     assert AID not in caplog.text
     assert NAME not in caplog.text
     assert AID[:8] in caplog.text
+
+
+# --- Fenster: aelterer Auftrag ueberschreibt nie einen juengeren (Gesamtdurchsicht Important 1) ---------------
+
+def test_juengerer_verlaesst_fenster_aelterer_schreibt_nichts(tmp_path):
+    """A2 (juenger angelegt) wurde gezeigt; danach faellt A2 aus dem 14-Tage-Fenster, A1 bleibt -> nichts."""
+    rpc = FakeRPC({kpfad(): seite()})
+    merker = tmp_path / "stand.json"
+    a1, a2 = zeile(fassung=4), zeile(auftrag=AID2, ts=TS2)
+    assert lauf(FakeDB([a1, a2]), rpc, merker)["notizen"] == 1
+    vorher_merker = merker.read_text(encoding="utf-8")
+    vorher_dateien = dict(rpc.dateien)
+    rpc.aufrufe.clear()
+
+    assert lauf(FakeDB([a1]), rpc, merker) == NULL
+    assert rpc.aufrufe == []
+    assert rpc.dateien == vorher_dateien
+    assert merker.read_text(encoding="utf-8") == vorher_merker
+    assert merker_lesen(merker)[notiz_pfad(NAME)]["auftrag"] == AID2
+
+
+def test_gleicher_auftrag_niedrigere_fassung_schreibt_nichts(tmp_path):
+    rpc = FakeRPC({kpfad(): seite()})
+    merker = tmp_path / "stand.json"
+    lauf(FakeDB([zeile(fassung=3)]), rpc, merker)
+    rpc.aufrufe.clear()
+    assert lauf(FakeDB([zeile(fassung=2)]), rpc, merker) == NULL
+    assert rpc.aufrufe == []
+    assert merker_lesen(merker)[notiz_pfad(NAME)]["fassung"] == 3
+
+
+def test_aelterer_auftrag_belegt_keinen_platz(tmp_path):
+    """Der still uebersprungene aeltere Auftrag zaehlt nicht gegen MAX_JE_DURCHGANG."""
+    namen = [f"K{i}" for i in range(6)]
+    merker = tmp_path / "stand.json"
+    merker.write_text(json.dumps({notiz_pfad(n): {"auftrag": AID2, "fassung": 1, "konzept": True, "versuche": 0,
+                                                  "angelegt_ts": TS2} for n in namen[:5]}), encoding="utf-8")
+    zeilen = [zeile(name=n, ts=TS + i) for i, n in enumerate(namen[:5])]
+    zeilen.append(zeile(auftrag=AID2, name="K5", ts=1.0))
+    rpc = FakeRPC({kpfad(n): seite() for n in namen})
+    assert lauf(FakeDB(zeilen), rpc, merker) == {"notizen": 1, "konzepte": 1, "konflikte": 0, "fehler": 0}
+    assert {p for _, p in rpc.kanaele()} == {notiz_pfad("K5"), kpfad("K5")}
+
+
+@pytest.mark.parametrize("ts", ["fehlt", None, "x", True, float("nan"), float("inf"), [1]])
+def test_merker_ohne_brauchbares_angelegt_ts_erlaubt_schreiben(tmp_path, ts):
+    merker = tmp_path / "stand.json"
+    eintrag = {"auftrag": AID2, "fassung": 9, "konzept": True, "versuche": 0}
+    if ts != "fehlt":
+        eintrag["angelegt_ts"] = ts
+    merker.write_text(json.dumps({notiz_pfad(NAME): eintrag}), encoding="utf-8")
+    rpc = FakeRPC({kpfad(): seite()})
+    assert lauf(FakeDB([zeile()]), rpc, merker) == {"notizen": 1, "konzepte": 1, "konflikte": 0, "fehler": 0}
+    assert merker_lesen(merker)[notiz_pfad(NAME)] == {"auftrag": AID, "fassung": 1, "konzept": True, "versuche": 0,
+                                                      "angelegt_ts": TS}
+
+
+def test_merker_ohne_angelegt_ts_wird_nachgetragen(tmp_path):
+    merker = tmp_path / "stand.json"
+    merker.write_text(json.dumps({notiz_pfad(NAME): {"auftrag": AID, "fassung": 1, "konzept": True,
+                                                     "versuche": 0}}), encoding="utf-8")
+    rpc = FakeRPC({kpfad(): seite()})
+    assert lauf(FakeDB([zeile()]), rpc, merker) == NULL
+    assert rpc.aufrufe == []
+    assert merker_lesen(merker)[notiz_pfad(NAME)]["angelegt_ts"] == TS
+
+
+# --- Merker nicht schreibbar (Gesamtdurchsicht Important 2) ---------------------------------------------------
+
+@pytest.fixture
+def merker_meldung_frisch(monkeypatch):
+    monkeypatch.setattr(vr, "_MERKER_GEMELDET", False)
+
+
+def _merker_zeilen(caplog):
+    return [r.getMessage() for r in caplog.records if "Merker" in r.getMessage()]
+
+
+def test_merker_ordner_nicht_schreibbar_kein_rpc_ein_log(tmp_path, caplog, merker_meldung_frisch):
+    sperre = tmp_path / "sperre"
+    sperre.write_text("keine Ordner", encoding="utf-8")         # Elternpfad ist eine Datei
+    merker = sperre / "stand.json"
+    rpc = FakeRPC({kpfad(): seite()})
+    with caplog.at_level(logging.DEBUG):
+        for _ in range(2):
+            assert lauf(FakeDB([zeile()]), rpc, merker) == {"notizen": 0, "konzepte": 0, "konflikte": 0, "fehler": 1}
+    assert rpc.aufrufe == []
+    zeilen = _merker_zeilen(caplog)
+    assert len(zeilen) == 1
+    assert "Rueckweg: Merker nicht schreibbar" in zeilen[0]
+    assert str(tmp_path) not in caplog.text and "sperre" not in caplog.text and NAME not in caplog.text
+
+
+def test_merker_temp_datei_nicht_anlegbar_kein_rpc(tmp_path, monkeypatch, caplog, merker_meldung_frisch):
+    def verboten(*a, **kw):
+        raise PermissionError("nur lesen: /home/geheim")
+    monkeypatch.setattr(vr.tempfile, "mkstemp", verboten)
+    rpc = FakeRPC({kpfad(): seite()})
+    merker = tmp_path / "stand.json"
+    with caplog.at_level(logging.DEBUG):
+        assert lauf(FakeDB([zeile()]), rpc, merker)["fehler"] == 1
+        assert lauf(FakeDB([zeile()]), rpc, merker)["fehler"] == 1
+    assert rpc.aufrufe == []
+    assert len(_merker_zeilen(caplog)) == 1 and "PermissionError" in caplog.text and "geheim" not in caplog.text
+    assert not merker.exists()
+
+
+def test_merker_probe_hinterlaesst_nichts(tmp_path, merker_meldung_frisch):
+    merker = tmp_path / "stand.json"
+    rpc = FakeRPC({kpfad(): seite()})
+    rpc.wirft.add(("workspace:writeFile", notiz_pfad(NAME)))
+    assert lauf(FakeDB([zeile()]), rpc, merker)["fehler"] == 1
+    assert os.listdir(tmp_path) == []
+
+
+def test_ohne_arbeit_keine_merker_probe(tmp_path, monkeypatch, merker_meldung_frisch):
+    def verboten(*a, **kw):
+        raise AssertionError("Probe ohne Arbeit")
+    monkeypatch.setattr(vr.tempfile, "mkstemp", verboten)
+    assert lauf(FakeDB([]), FakeRPC(), tmp_path / "stand.json") == NULL
+
+
+# --- Konzept unveraendert gelassen: eine Zeile im Log (Minor 4) -----------------------------------------------
+
+def test_konzept_unveraendert_gelassen_eine_info_zeile(tmp_path, caplog):
+    rpc = FakeRPC({kpfad(): OHNE_BLOCK})
+    with caplog.at_level(logging.DEBUG):
+        lauf(FakeDB([zeile()]), rpc, tmp_path / "stand.json")
+    zeilen = [r for r in caplog.records if "unveraendert" in r.getMessage()]
+    assert len(zeilen) == 1
+    assert zeilen[0].levelno == logging.INFO
+    assert zeilen[0].getMessage() == f"Rueckweg {AID[:8]}: Konzept unveraendert gelassen"
+    assert NAME not in caplog.text and kpfad() not in caplog.text
+
+
+def test_konzept_schon_vollstaendig_keine_unveraendert_zeile(tmp_path, caplog):
+    rpc = FakeRPC({kpfad(): vr.konzept_ergaenzen(seite(), NAME, fertig_aus(zeile()))})
+    with caplog.at_level(logging.DEBUG):
+        lauf(FakeDB([zeile()]), rpc, tmp_path / "stand.json")
+    assert "unveraendert" not in caplog.text
+
+
+# --- Rowboat nicht erreichbar: Durchgang endet beim ersten Netzfehler (Minor 5) -------------------------------
+
+def _drei_konzepte():
+    namen = ["A", "B", "C"]
+    zeilen = [zeile(auftrag=f"{i:08d}-1111-4222-8333-444455556666", name=n, ts=float(300 - i))
+              for i, n in enumerate(namen)]
+    return namen, zeilen
+
+
+@pytest.mark.parametrize("fehler", [lambda: vr.urllib.error.URLError("timed out"), lambda: TimeoutError("lesen"),
+                                    lambda: vr.socket.timeout("lesen"), lambda: ConnectionRefusedError(111, "x")])
+def test_netzfehler_beendet_den_durchgang_nach_einem_versuch(tmp_path, fehler):
+    namen, zeilen = _drei_konzepte()
+    aufrufe = []
+
+    def rpc(kanal, body):
+        aufrufe.append((kanal, body["path"]))
+        raise fehler()
+
+    merker = tmp_path / "stand.json"
+    assert lauf(FakeDB(zeilen), rpc, merker) == {"notizen": 0, "konzepte": 0, "konflikte": 0, "fehler": 1}
+    assert aufrufe == [("workspace:writeFile", notiz_pfad("A"))]
+    assert not merker.exists()
+
+
+@pytest.mark.parametrize("kanal", ["workspace:readFile", "workspace:writeFile"])
+def test_netzfehler_am_konzept_kein_versuch_und_rest_wartet(tmp_path, kanal):
+    namen, zeilen = _drei_konzepte()
+    rpc = FakeRPC({kpfad(n): seite() for n in namen})
+    echt = rpc.__call__
+
+    def haengt(k, body):
+        if k == kanal and body["path"] == kpfad("A"):
+            rpc.aufrufe.append((k, body))
+            raise vr.urllib.error.URLError(TimeoutError("timed out"))
+        return echt(k, body)
+
+    merker = tmp_path / "stand.json"
+    assert lauf(FakeDB(zeilen), haengt, merker) == {"notizen": 1, "konzepte": 0, "konflikte": 0, "fehler": 1}
+    assert {p for _, p in rpc.kanaele()} == {notiz_pfad("A"), kpfad("A")}
+    assert merker_lesen(merker) == {notiz_pfad("A"): {"auftrag": zeilen[0]["id"], "fassung": 1, "konzept": False,
+                                                      "versuche": 0, "angelegt_ts": 300.0}}
+    rpc.aufrufe.clear()
+    assert lauf(FakeDB(zeilen), rpc, merker) == {"notizen": 2, "konzepte": 3, "konflikte": 0, "fehler": 0}
+
+
+def test_http_fehler_beendet_den_durchgang_nicht(tmp_path):
+    namen, zeilen = _drei_konzepte()
+    rpc = FakeRPC({kpfad(n): seite() for n in namen})
+    echt = rpc.__call__
+
+    def abgelehnt(k, body):
+        if body["path"] == notiz_pfad("A"):
+            rpc.aufrufe.append((k, body))
+            raise vr.urllib.error.HTTPError("http://x", 500, "x", {}, None)
+        return echt(k, body)
+
+    assert lauf(FakeDB(zeilen), abgelehnt, tmp_path / "stand.json") == {"notizen": 2, "konzepte": 2,
+                                                                         "konflikte": 0, "fehler": 1}
