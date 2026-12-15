@@ -102,6 +102,24 @@ Jeder Schritt braucht ein eigenes Ja des Betreibers. Ein Merge auf master brauch
 
 ### Schritt C: Werkbank-Arbeiter am PC
 
+- **ERLEDIGT 15.12. 19:12:52** durch die Koordination, Ja des Betreibers 19:05 („Ja, mit Tux“). **Damit ist Block 2
+  ganz ausgerollt, Tux im selben Neustart.**
+  - Claim cc-koordination-stimmwahl-c-tux in WORKBOARD und Vault, 19:06 eingetragen, 19:14 geschlossen.
+  - Vorab lesend 19:06: PC-Betrieb `cca2991d`, unter spaces/marketing sauber, 10 fremde Änderungen außerhalb. Der Patch
+    hat 21 Dateien, ohne Startskript, `test_starter_sperre.py` und Tux-Dateien. `git apply --check --3way` exit 0.
+  - 19:06:37 eingespielt, 0 Konflikte. Tests im Checkout: 1370 grün. Betriebs-Commit **`8d22782f`** (Elter
+    `cca2991d`, 21 Dateien). Gegen `82a9618a` weichen nur das Startskript und `test_starter_sperre.py` ab.
+  - Tux als eigener Betriebs-Commit **`d6711ded`** (6 Dateien, gleich `49891ae4`). Gemeinsamer Lauf beider Pakete: 1522 grün.
+  - Vor dem Neustart (19:11:51, 19:12:40): 72 Szenen fertig, Arbeiter „wartet“, kein Render-Prozess. Altes Paar per PID
+    beendet 19:12:41, Start mit `-Nur marketing_werkbank_arbeiter`: „0 liefen, 1 gestartet“, neues Paar seit 19:12:52.
+  - Danach: `/healthz` „wartet“ (19:12:55, 19:13:27), Fehler-Log leer, TAG 100, STIMME elevenlabs. `POST
+    arbeiter/stimmen` 200 um 19:12:53 und 19:13:25, alle Arbeiter-Wege 200, kein Fehler im API-Log. Keine Wahl
+    gesetzt, Aufträge unverändert.
+  - **Stand jetzt:** Am PC ist genau eine Stimme eingetragen. Die Auswahl erscheint deshalb noch nicht (Bedingung 3).
+    Die zweite Stimme trägt nur der Betreiber ein.
+  - **Nicht geprüft:** die Prüfseite selbst (hinter der Anmeldung) und ein echter Lauf mit gewählter Stimme (bezahlter
+    Aufruf, eigenes Ja).
+- **Neuer Rückweg-Stand am PC:** Code zurück heißt jetzt auf `cca2991d` (vor Block 2) oder, nur ohne Tux, auf `8d22782f`.
 - **Vorher prüfen:** Spricht oder rendert gerade nichts? Das heißt: keine Szene in `wird_erzeugt`, kein Render-Prozess, der Arbeiter meldet „wartet“. Video-Aufträge, die nur im Stand werkbank stehen, stören nicht. Sonst warten, wie in Block 1.
 - Patch für den PC-Betrieb: `git diff ac38b227 82a9618a -- spaces/marketing`, dann `git apply --3way`, ein
   „chore(betrieb)“-Commit und ein Neustart mit `marketing-dienste-starten.ps1 -Nur marketing_werkbank_arbeiter`.
