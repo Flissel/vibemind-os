@@ -29,7 +29,7 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from spaces.marketing.claw import video_bild, video_code, video_kontext, video_slides, video_texte
+from spaces.marketing.claw import stil_werkbank, video_bild, video_code, video_kontext, video_slides, video_texte
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
 from spaces.marketing.workers.video_rendern import szene_rendern
@@ -109,6 +109,12 @@ def arbeitsordner(aid8: str, nr: int) -> Path:
 
 def _brief() -> str:
     return (Path(video_texte.__file__).parent / "video_brief.md").read_text(encoding="utf-8")
+
+
+def _brief_mit_stil(c, werk: dict) -> str:
+    """Schreibvorgabe plus Ton und Hooks aus dem Stilprofil der Marke (leer ohne Profil: wie vorher)."""
+    zusatz = stil_werkbank.schreibvorgabe(str(werk.get("mandant") or ""))
+    return c.brief() + ("\n\n" + zusatz if zusatz else "")
 
 
 class _Lauf:
@@ -379,7 +385,7 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
         auftrag = video_texte.auftragstext(eingabe)
         ktx = c.kontext(str(werk.get("mandant") or ""), auftrag, konzept_pfad=_konzept_pfad(eingabe))
         vorige = werk.get("gliederung") if wunsch and isinstance(werk.get("gliederung"), dict) and werk["gliederung"] else None
-        system, nachricht = video_texte.gliederung_prompt(eingabe, ktx, c.brief(), wunsch, vorige,
+        system, nachricht = video_texte.gliederung_prompt(eingabe, ktx, _brief_mit_stil(c, werk), wunsch, vorige,
                                                       _eingebaute_wuensche(werk))
         geholt = {d.name for d in ktx.dokumente}
         konzept = video_texte.konzepttext(eingabe)
@@ -447,7 +453,7 @@ def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: 
     Laengenziel je Szene (Woerter) oder None; mit einer zurueckgegebenen Szene im Stapel faellt es weg."""
     ziel = _ziel_fuer(zeilen, ziel)
     system, nachricht = video_texte.szenen_prompt(werk.get("eingabe") or {}, werk.get("gliederung") or {},
-                                                  zeilen, ktx, c.brief(), ziel=ziel)
+                                                  zeilen, ktx, _brief_mit_stil(c, werk), ziel=ziel)
     if fehler_je_nr:
         zeilen_text = "\n".join(f"Szene {nr}: " + " ".join(f) for nr, f in sorted(fehler_je_nr.items()))
         nachricht += ("\n\n# Deine letzte Antwort war bei diesen Szenen nicht brauchbar\n" + zeilen_text

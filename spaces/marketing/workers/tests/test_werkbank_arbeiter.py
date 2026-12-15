@@ -1723,3 +1723,17 @@ def test_bewerten_meldet_bild_das_es_nicht_gibt(tmp_path, monkeypatch):
         return wa._bewerten({}, szene_dict(1, bild=bild), "Auftrag", KONTEXT)
     assert mit("app/start.png") == []
     assert "Das Bild nennt eine Bilddatei, die es nicht gibt: app/erfunden.png" in mit("app/erfunden.png")
+
+# --- Stilprofil: Ton und Hooks in der Schreibvorgabe (15.12.) ------------------------------------------------------
+
+def test_brief_mit_stil_haengt_abschnitt_an(monkeypatch):
+    gesehen = []
+    monkeypatch.setattr(wa.stil_werkbank, "schreibvorgabe", lambda m: gesehen.append(m) or "## Ton der Firma\nx")
+    c = SimpleNamespace(brief=lambda: "BRIEF")
+    assert wa._brief_mit_stil(c, {"mandant": "probe-marke"}) == "BRIEF\n\n## Ton der Firma\nx"
+    assert gesehen == ["probe-marke"]
+
+
+def test_brief_mit_stil_ohne_profil_unveraendert(monkeypatch):
+    monkeypatch.setattr(wa.stil_werkbank, "schreibvorgabe", lambda m: "")
+    assert wa._brief_mit_stil(SimpleNamespace(brief=lambda: "BRIEF"), {}) == "BRIEF"
