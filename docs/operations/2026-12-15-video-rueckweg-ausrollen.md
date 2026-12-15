@@ -424,6 +424,12 @@ zehn Dateien. Auf dem Mini-PC, als `debian`.
 kein `pull`, nicht `deploy/update.sh` und nicht `marketing-aktualisieren.sh`. Die Sperre verbietet das, und master
 trägt Arbeit, die noch nicht ausgerollt ist.
 
+> **Warnung:** Die Sperre ist eine Regel im WORKBOARD, kein Mechanismus. `~/sales-claw/deploy/update.sh` (auch über
+> `marketing-aktualisieren.sh`) zieht `~/marketing-os` auf master, wenn es nicht mit `MARKETING_OS=` (leerer Pfad)
+> läuft, und nimmt damit diesen Stand weg. Solange der Rückweg losgelöst läuft, dieses Skript nur mit
+> `MARKETING_OS=` starten. Der losgelöste Checkout selbst löst nichts aus: `.git/marketing-api-gestartet` liest nur
+> `marketing-aktualisieren.sh` (von der Koordination am 15.12. 19:17 nachgesehen).
+
 Erst nachsehen (nur lesen):
 
 ```
