@@ -63,8 +63,9 @@ class Pult:
             return inhalt(teile[2])
         if roh:
             return b"<p>Vorschau</p>", "text/html; charset=utf-8"
-        if weg == "/medien/sichtbar":
-            return {"sichtbar": [], "zuordnung": {}, "mandanten": []}
+        if weg == "/medien/sichtbar":         # wie die API: jede aktive Marke in "mandanten"
+            return {"sichtbar": [], "zuordnung": {}, "mandanten": [{"id": f["id"], "name": f["name"]}
+                                                                   for f in FIRMEN if f["aktiv"]]}
         if weg == "/vorlagen":
             return {"vorlagen": []}
         if weg.endswith("/pruefung"):
@@ -244,6 +245,21 @@ def test_editor_medien_fremd_404(c, p, d, bilder, monkeypatch):
     # ohne Marke bleibt die bisherige Adresse, wie sie ist
     assert c.get(f"{EDITOR}/bild/{editor.bild_token()}/{FREMDES_LOGO}").status_code == 200
     assert editor.bild_basis().endswith(f"/oberflaeche/editor/bild/{editor.bild_token()}/")
+
+
+def test_editor_medien_json_nennt_nur_die_eigene_marke(c, p, d, bilder, monkeypatch):
+    """/medien/sichtbar nennt jede aktive Marke; bei fester Marke reicht der Editor nur ihren Eintrag weiter."""
+    stufe("melden", {"vibemind", "markeb"})
+    monkeypatch.setattr(editor, "_alle_bilder", lambda: [])
+    r = c.get(f"{EDITOR}/medien.json?iid={N2}", headers=anmeldung("markeb"))
+    assert r.status_code == 200, r.text
+    assert r.json()["mandanten"] == [{"id": "markeb", "name": "Marke B"}]
+    assert r.json()["mandant"] == "markeb" and r.json()["hinweis"] is None
+    assert "vibemind" not in r.text.lower()
+    # ohne Kopf wie bisher: jede aktive Marke
+    r = c.get(f"{EDITOR}/medien.json?iid={N1}", headers=schluessel())
+    assert r.status_code == 200, r.text
+    assert sorted(m["id"] for m in r.json()["mandanten"]) == ["markeb", "vibemind"]
 
 
 def test_editor_zuordnung_mandant_aus_body_zaehlt_nicht(c, p, d, bilder):

@@ -597,14 +597,16 @@ def _alle_bilder() -> list[str]:
 
 
 async def medien_json(request: Request) -> Response:
-    """Bildwahl: nur Bilder der Firma des Newsletters plus gemeinsame (Regel: POST /medien/sichtbar)."""
+    """Bildwahl: nur Bilder der Firma des Newsletters plus gemeinsame (Regel: POST /medien/sichtbar). Die Liste
+    "mandanten" (Ziele der Zuordnung) nennt bei fester Marke (Welle 1b) nur diese Marke, sonst wie bisher jede
+    aktive Firma."""
     zu = _zugang(request)
     if zu is not None:
         return zu
     iid = _iid(request.query_params.get("iid", ""))
     if iid is None:
         return json_grund(422, "iid fehlt")
-    _, abgewiesen = await _nur_eigene(request, iid)
+    wahl, abgewiesen = await _nur_eigene(request, iid)
     if abgewiesen is not None:
         return abgewiesen
     leer = {"bilder": [], "zuordnung": {}, "mandanten": [], "mandant": "", "hinweis": "Bildzuordnung nicht erreichbar"}
@@ -615,8 +617,11 @@ async def medien_json(request: Request) -> Response:
         alle = await run_in_threadpool(_alle_bilder)
         r = await pult("POST", "/medien/sichtbar", {"mandant": mandant, "namen": alle})
         sichtbar = set(r["sichtbar"])
+        mandanten = list(r.get("mandanten") or [])
+        if wahl is not None:                 # feste Marke: keine andere Marke nennen
+            mandanten = [m for m in mandanten if isinstance(m, dict) and m.get("id") == wahl.firma]
         return _json({"bilder": [n for n in alle if n in sichtbar], "zuordnung": dict(r.get("zuordnung") or {}),
-                      "mandanten": list(r.get("mandanten") or []), "mandant": mandant, "hinweis": None})
+                      "mandanten": mandanten, "mandant": mandant, "hinweis": None})
     except (PultFehler, OSError, TypeError, KeyError, ValueError, AttributeError):
         return _json(leer)
 
