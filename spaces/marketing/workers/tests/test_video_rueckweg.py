@@ -19,7 +19,7 @@ KASTEN_ID = 'id="rowboat-video-rueckweg"'
 def fertig(fassung=1, **kw):
     werte = dict(auftrag_id=AID, konzept_pfad=f"knowledge/Konzepte/{NAME}.html",
                  datei=f"wb-50bbaab3-video-f{fassung}.mp4", fassung=fassung, dauer_s=187.4,
-                 fertig_um="15.12.2026 17:05", fertig_ts=1_765_814_700.0)
+                 fertig_um="15.12.2026 17:05", angelegt_ts=1_765_814_700.0)
     werte.update(kw)
     return Fertig(**werte)
 

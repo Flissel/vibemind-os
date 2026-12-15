@@ -63,7 +63,7 @@ class Fertig:
     fassung: int
     dauer_s: float
     fertig_um: str              # schon als TT.MM.JJJJ HH:MM (Europe/Berlin)
-    fertig_ts: float            # Epoch von w.geaendert, zum Ordnen
+    angelegt_ts: float          # Epoch von a.angelegt, zum Ordnen (juengster Auftrag je Konzept)
 
 
 # --- Pfade -----------------------------------------------------------------------------------------------
@@ -382,8 +382,12 @@ def konzept_ergaenzen(html: str, name: str, f: Fertig) -> str | None:
 LOG = logging.getLogger("werkbank-bote.rueckweg")
 
 MAX_JE_DURCHGANG = 5            # Konzepte mit einem Schreibversuch (Notiz oder Verweis) je Durchgang
+MAX_KONZEPT_VERSUCHE = 10       # danach gibt der Rueckweg den Verweis fuer diese Fassung auf (Platz frei)
 
 # Eine einzige SELECT-Abfrage ohne Semikolon (``_db.query_via_docker`` legt sie in jsonb_agg). Nur lesen.
+# Geordnet wird nach a.angelegt: w.geaendert springt auch bei Nacharbeit, Aufrufzaehler und Hinweisen. Ein Schema-Feld
+# "fertig um" gibt es nicht; fertig_um ist darum der Zeitpunkt, an dem der Bote die Zeile sieht (now()). Die Notiz
+# entsteht nur bei neuer Fassung, also liegt das hoechstens einen Takt neben dem echten Fertigwerden.
 _FERTIGE_SQL = """
 SELECT a.id::text AS id,
        a.mandant::text AS mandant,
@@ -391,8 +395,8 @@ SELECT a.id::text AS id,
        a.ergebnis->'datei' AS datei,
        a.ergebnis->'fassung' AS fassung,
        a.ergebnis->'dauer_s' AS dauer_s,
-       extract(epoch from w.geaendert)::float8 AS fertig_ts,
-       to_char(w.geaendert AT TIME ZONE 'Europe/Berlin', 'DD.MM.YYYY HH24:MI') AS fertig_um
+       extract(epoch from a.angelegt)::float8 AS angelegt_ts,
+       to_char(now() AT TIME ZONE 'Europe/Berlin', 'DD.MM.YYYY HH24:MI') AS fertig_um
   FROM auftrag.auftraege a
   JOIN marketing.video_werke w ON w.auftrag = a.id
  WHERE a.art = 'video'
@@ -419,13 +423,13 @@ def _fertig_aus_zeile(z: object, mandant: str) -> Fertig | None:
         return None
     if not isinstance(datei, str) or not datei or not isinstance(fertig_um, str):
         return None
-    fassung, dauer_s, fertig_ts = _zahl(z.get("fassung")), _zahl(z.get("dauer_s")), _zahl(z.get("fertig_ts"))
+    fassung, dauer_s, angelegt_ts = _zahl(z.get("fassung")), _zahl(z.get("dauer_s")), _zahl(z.get("angelegt_ts"))
     if fassung is None or not fassung.is_integer() or fassung < 1:
         return None
-    if dauer_s is None or dauer_s < 0 or fertig_ts is None:
+    if dauer_s is None or dauer_s < 0 or angelegt_ts is None:
         return None
     return Fertig(auftrag_id=auftrag, konzept_pfad=pfad, datei=datei, fassung=int(fassung), dauer_s=dauer_s,
-                  fertig_um=fertig_um, fertig_ts=fertig_ts)
+                  fertig_um=fertig_um, angelegt_ts=angelegt_ts)
 
 
 def fertige_lesen(db, mandant: str) -> list[Fertig]:
@@ -438,11 +442,14 @@ def fertige_lesen(db, mandant: str) -> list[Fertig]:
 
 
 def _merker_laden(pfad: str) -> dict[str, dict]:
-    """Merker ``{notizpfad: {"auftrag", "fassung", "konzept"}}``; fehlt/kaputt -> leer, kaputte Eintraege fallen weg."""
+    """Merker ``{notizpfad: {"auftrag", "fassung", "konzept", "versuche"}}``; fehlt/kaputt -> leer.
+
+    Kaputte Eintraege fallen weg; ``versuche`` fehlend oder kaputt -> 0.
+    """
     try:
         with open(pfad, encoding="utf-8") as f:
             roh = json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(roh, dict):
         return {}
@@ -450,7 +457,11 @@ def _merker_laden(pfad: str) -> dict[str, dict]:
     for schluessel, e in roh.items():
         if (isinstance(e, dict) and isinstance(e.get("auftrag"), str) and type(e.get("fassung")) is int
                 and isinstance(e.get("konzept"), bool)):
-            merker[schluessel] = {"auftrag": e["auftrag"], "fassung": e["fassung"], "konzept": e["konzept"]}
+            versuche = e.get("versuche")
+            if type(versuche) is not int or versuche < 0:
+                versuche = 0
+            merker[schluessel] = {"auftrag": e["auftrag"], "fassung": e["fassung"], "konzept": e["konzept"],
+                                  "versuche": versuche}
     return merker
 
 
@@ -474,8 +485,8 @@ def _merker_speichern(pfad: str, merker: dict[str, dict]) -> None:
 
 
 def _juengste_je_konzept(fertige: list[Fertig]) -> list[tuple[str, Fertig]]:
-    """Je Konzept nur der juengste fertige Auftrag; Ergebnis juengste zuerst."""
-    geordnet = sorted(fertige, key=lambda f: (f.fertig_ts, f.fassung, f.auftrag_id), reverse=True)
+    """Je Konzept nur der zuletzt angelegte Auftrag (darin die hoechste Fassung); Ergebnis juengste zuerst."""
+    geordnet = sorted(fertige, key=lambda f: (f.angelegt_ts, f.fassung, f.auftrag_id), reverse=True)
     gesehen: dict[str, Fertig] = {}
     for f in geordnet:
         name = konzept_name(f.konzept_pfad)
@@ -509,7 +520,9 @@ def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str
     - Ohne ``mandant`` weder Datenbank noch Rowboat. DB-Fehler: ``fehler`` +1, kein RPC.
     - Je Konzept zaehlt nur der juengste fertige Auftrag. Die Notiz wird nur geschrieben, wenn Auftrag oder Fassung
       vom Merker abweichen; danach der Verweis im Konzept (``expectedEtag`` aus dem Lesen). Scheitert dessen
-      Schreiben, zaehlt ``konflikte`` und nur der Verweis wird im naechsten Durchgang wiederholt.
+      Schreiben, zaehlt ``konflikte`` und nur der Verweis wird im naechsten Durchgang wiederholt. Nach
+      ``MAX_KONZEPT_VERSUCHE`` gescheiterten Verweis-Versuchen (Lesen oder Schreiben) in Folge gilt der Verweis fuer
+      diese Fassung als aufgegeben, damit ein dauerhaft kaputtes Konzept keinen der Plaetze belegt.
     - Hoechstens ``MAX_JE_DURCHGANG`` Konzepte mit Schreibversuch, juengste zuerst; der Rest wartet.
     - Ins Log nur Zaehler, 8 Zeichen der Auftrags-ID und Typnamen von Fehlern.
     """
@@ -545,16 +558,25 @@ def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str
                 zaehler["fehler"] += 1
                 continue
             zaehler["notizen"] += 1
-            eintrag = {"auftrag": f.auftrag_id, "fassung": f.fassung, "konzept": False}
+            eintrag = {"auftrag": f.auftrag_id, "fassung": f.fassung, "konzept": False, "versuche": 0}
             merker[pfad] = eintrag
             geaendert = True
 
+        def gescheitert(e: BaseException) -> None:
+            eintrag["versuche"] += 1
+            if eintrag["versuche"] >= MAX_KONZEPT_VERSUCHE:
+                eintrag["konzept"] = True
+                LOG.warning("Rueckweg %s: Konzept nach %d Versuchen aufgegeben (%s)", kurz, eintrag["versuche"],
+                            type(e).__name__)
+
+        geaendert = True
         try:
             alt, etag = _konzept_lesen(rpc, f.konzept_pfad)
             neu = konzept_ergaenzen(alt, name, f)
         except Exception as e:  # noqa: BLE001
             LOG.warning("Rueckweg %s: Konzept lesen %s", kurz, type(e).__name__)
             zaehler["fehler"] += 1
+            gescheitert(e)
             continue
         if neu is not None and neu != alt:
             try:
@@ -562,10 +584,10 @@ def rueckweg_durchgang(db, rpc, merker_pfad: str, anzeige_url: str, mandant: str
             except Exception as e:  # noqa: BLE001 - Etag-Konflikt und andere Fehler sehen gleich aus
                 LOG.warning("Rueckweg %s: Konzept schreiben %s", kurz, type(e).__name__)
                 zaehler["konflikte"] += 1
+                gescheitert(e)
                 continue
             zaehler["konzepte"] += 1
         eintrag["konzept"] = True
-        geaendert = True
 
     if geaendert:
         try:
