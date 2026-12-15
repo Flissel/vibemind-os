@@ -1,8 +1,10 @@
 -- RUNBOOK: nach 086. Idempotent, eine Transaktion. Danach verify_114 (in ROLLBACK).
 -- 086 nie erneut einspielen ohne danach 114 (086 schreibt _mandant_id_aus_name und die Form mit zwei Argumenten
 -- zurueck auf Kennungen mit Unterstrich). Rueckweg: rueckweg/114_marke_kennung_zurueck.sql.
--- verify_086 (b)/(d) und verify_091 erwarten Kennungen mit Unterstrich (probe_086_a, probe_091_e): sie gelten fuer
--- 086/091 allein, nach 114 gilt verify_114.
+-- verify_086 und verify_091 erwarten Kennungen mit Unterstrich (probe_086_a, probe_091_e) und werden nach 114 rot:
+-- verify_086 bricht in (b) ab, auch (c), (d) und spaetere Faelle mit einer Probe-Marke ueber pult_mandant_einrichten
+-- waeren rot; verify_091 bricht in (e) ab, (f) waere ebenso rot. Sie gelten fuer 086/091 allein, nach 114 gilt
+-- verify_114 (Ausroll-Liste Welle 1b, Schritt 2).
 -- 114: Kennung einer Marke vorgeben, neue Kennungen ohne Unterstrich (Spec 2026-12-14-organisationen-marken-stufe-1,
 -- Abschnitte 1 und 4). Der Kurzname einer Marken-Organisation im Zugangsdienst ist zugleich die Kennung ihrer Marke
 -- hier und passt auf ^[a-z][a-z0-9]{1,30}$ (weder - noch _).

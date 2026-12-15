@@ -2,7 +2,8 @@
 -- _mandant_id_aus_name und pult_mandant_einrichten(name, von) woertlich wie in 086 wieder her (neue Kennungen
 -- wieder mit Unterstrich, Kollisionen _2, _3 ...). Fasst keine Zeile an: Marken, die mit 114 angelegt wurden,
 -- behalten ihre Kennung. Vorher sicherstellen, dass niemand mehr die Form mit drei Argumenten ruft (Marketing-API
--- auf den Stand vor Welle 1b). Danach gilt verify_086 (b)/(d) wieder.
+-- auf den Stand vor Welle 1b). Danach gelten verify_086 und verify_091 wieder vollstaendig (verify_086 ab (b),
+-- verify_091 auch (e) und (f)).
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
