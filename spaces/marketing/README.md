@@ -91,10 +91,14 @@ Zustandswechsel ist eine SQL-Funktion `marketing.video_*`.
   `TON_ELEVENLABS_STIMMEN` (`{"standard": "<voice_id>"}`), Tonformat aus `ELEVENLABS_FORMAT` (`pcm_44100` gibt es
   erst ab dem Pro-Tarif; `mp3_44100_192` geht im Creator-Tarif). Faellt ElevenLabs aus, scheitert die Szene mit
   einem klaren Satz; eine lokale Stimme gibt es in diesem Modus nicht.
-- Aussehen einer anderen Firma: `WERKBANK_ERKLAER_MARKEN = "Muster=Firmenordner|Anzeigename|Logo-Datei;..."` am Werkbank-Arbeiter.
+- Aussehen einer anderen Firma: `WERKBANK_ERKLAER_MARKEN = "Muster=Firmenordner|Anzeigename|Logo-Datei|Mandanten;..."` am Werkbank-Arbeiter.
   Das Muster (`*`, `?`, Gross-/Kleinschreibung egal) passt auf den Namen des Konzepts aus Rowboat
   (`eingabe.konzept.name`); Farbe, Schriften und Logo kommen dann aus `companys/<Firmenordner>/Marke.md`, der
   Anzeigename steht in der Kopfzeile; eine eigene Logo-Datei (ganzer Pfad, freiwillig) geht vor dem Logo des Ordners.
+  Das vierte Feld (15.12.2026) nennt kommagetrennt die Mandanten, fuer die der Eintrag gilt; ohne Liste gilt er fuer
+  keinen. Der Zusatz `+fakten` an einem Mandanten erlaubt auch die Fakten der Firma im Kontext, sonst nur Aussehen,
+  Ton und Grund. Ton, Grund und Fakten der Firma gelten nur mit Erklaer-Rahmen (`eingabe.stil = "erklaer"` oder
+  `WERKBANK_ERKLAER=1`).
   Der Mandant des Auftrags bleibt, wie er ist. Gilt nur im Rahmen des Erklaervideos.
 - Verlinkung der Videos (Vorlage `ausgaenge`, Zusatzfeld `mehr`): die letzte Folie zeigt drei Ausgaenge (`tiefer` =
   Beispiel, `seitlich` = naechster Baustein, `zurueck` = Hauptvideo, auf Wunsch `zurueck_bei` als Zeitmarke wie
