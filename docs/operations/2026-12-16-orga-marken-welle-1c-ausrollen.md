@@ -1,0 +1,671 @@
+# Organisationen und Marken, Welle 1c: Ausroll-Liste
+
+Diese Liste ist nur Dokumentation. Nichts davon ist gelaufen. Jeder Schritt, der etwas ändert, startet oder stoppt,
+braucht sein eigenes Ja des Betreibers, auch jeder Rückweg. Ein Ja für einen Schritt gilt nicht für einen anderen.
+Ausrollen, Neustarts und Zusammenführen fragt nur die Koordination beim Betreiber an. Schritte, die nur lesen, sagen
+das ausdrücklich. Was mit einem Schlüssel zu tun hat, macht der Betreiber selbst; diese Schritte sagen das ebenfalls.
+
+Welle 1c sorgt dafür, dass ein Video aus einem Rowboat-Konzept bei der Marke landet, die in der App gerade aktiv ist
+(Plan `docs/superpowers/plans/2026-12-16-orga-marken-welle-1c.md`). Beteiligt sind vier Repos: Sales (Annahme und
+Auftrag-Bote), vibemind-os (Dienst Rowboat-Aufträge, Marketing-API, Werkbank-Arbeiter, Startskript), der Rowboat-Fork
+(Kern und Server) und voice (die App). Keine Datenbank-Migration.
+
+Ohne Marke verhält sich jeder Teil wie heute. Für den Betreiber ändert sich darum erst mit Schritt 6 etwas. Zwei kleine
+Ausnahmen vorher: Ab Schritt 1 zählt in Sales die Groß- und Kleinschreibung der `firma` nicht mehr, und ab Schritt 3
+nennt die Kopfzeile eines neuen Videos den Namen der Marke aus Marketing statt ihres Kurznamens (außer bei Werken mit
+Behelf-Eintrag, siehe Schritt 8).
+
+Das Repo ist öffentlich: Hier stehen keine echten Namen, Adressen, Kennungen oder Schlüssel. Platzhalter stehen in
+`<…>`. Schlüssel und Passwörter stehen nie auf einer Kommandozeile, nie in einer Ausgabe und in keinem Log. Die
+Platzhalter `<psql>`, `<db-container>`, `<db-name>`, `<vm>`, `<python>`, `<vorher>`, `<marke-b>` und
+`<marketing-checkout-pc>` bedeuten dasselbe wie in der Ausroll-Liste von Welle 1b
+(`docs/operations/2026-12-15-orga-marken-welle-1b-ausrollen.md`). `<vm>` ist der Rechner, auf dem die Datenbank,
+Sales (`~/sales-claw`), der Rowboat-Server samt Rowboat-Aufträgen (`~/rowboat-headless`) und die zweite
+`marketing-api` (`~/marketing-os`) laufen.
+
+## Gebauter Stand
+
+Dies ist die einzige Stelle mit Commits. Die Schritte nennen nur die Kürzel aus der ersten Spalte. Die Commits können
+sich durch die Gesamtprüfung noch ändern; vor dem Ausrollen trägt die Koordination hier die endgültigen Stände ein.
+
+| Kürzel | Repo | Zweig | Commit | Aufgabe | Inhalt |
+|---|---|---|---|---|---|
+| `<S1>` | sales-claw | `cc/orga-1c` | `49a3baa` | 1 | Annahme und Nachholen nehmen die Marke aus dem Auftrag; Liste `MARKETING_MANDANTEN_ERLAUBT` |
+| `<R2a>` | vibemind-os | `cc/orga-1c` | `761ba18f` | 2 | Rowboat-Aufträge: Argument `marke`, Antwort nennt die Marke |
+| `<R2b>` | vibemind-os | `cc/orga-1c` | `e9b2c54a` | 2 | README des Dienstes Rowboat-Aufträge |
+| `<K5>` | vibemind-os | `cc/orga-1c` | `36bb732d` | 5 | Kopfzeile: Marketing-API (`mandant_name`) und Werkbank-Arbeiter |
+| `<B5>` | vibemind-os | `cc/orga-1c` | `ecdfc146` | 5 | Startskript ohne den Behelf `WERKBANK_ERKLAER_MARKEN` |
+| `<F3a>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `9a4289cc2` | 3 | Kern: Marke am Lauf, Kern setzt das Argument |
+| `<F3b>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `3ad5402ca` | 3 | Kern: Regel zentral am aufgelösten MCP-Eintrag |
+| `<F4>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | **`<Commit Aufgabe 4>`** (noch offen, Aufgabe 4 im Bau) | 4 | Server liest den Kopf `x-vibemind-organisation` |
+| `<V6a>` | voice | `cc/orga-1c` | `39628dc` | 6 | App schickt die aktive Marke als Kopf |
+| `<V6b>` | voice | `cc/orga-1c` | `958de73` | 6 | Test: Direkt-Aufbau reicht die Marke durch |
+
+Ausgangsstände der Zweige: sales-claw `192f1af`, vibemind-os `6314d0e9`, Rowboat-Fork `d4d2eeb37` (das Bündel, das
+seit dem 15.12. am Rowboat-Server läuft, mit Pfadgrenze), voice `94551b8`.
+
+Zusätzliche Platzhalter:
+
+- `<arbeitsbaum-os>`: ein Checkout von vibemind-os, der `<R2a>` bis `<B5>` enthält. Aus ihm entstehen die Patches.
+- `<rowboat-checkout-pc>`: der Betriebs-Checkout von vibemind-os am PC, aus dem `bauen.ps1` läuft und die Einbettung
+  von Rowboat gebaut ist. Nicht derselbe wie `<marketing-checkout-pc>`.
+- `<fork-arbeitsbaum>`: ein Arbeitsbaum des Rowboat-Forks auf `<F4>`, mit installierten Paketen.
+- `<betriebs-voice>`: der Checkout von voice, aus dem die App am PC läuft.
+- `<app-umgebung>`: die Datei mit Zeilen `NAME=WERT`, aus der die App ihre Umgebung liest.
+- `<aeussere-umgebung>`: die `.env` des äußeren Repos, aus der der Werkbank-Arbeiter `MARKETING_BILD_URL` liest.
+- `<firmenordner>`: die Ablage der Firmenordner (`<firmenordner>\<Firma>\Marke.md`).
+- `<scratchpad>`: ein Ordner außerhalb jedes Repos für Patches.
+- `<temp-ordner>`: ein Ordner auf dem Systemlaufwerk für `pytest --basetemp`.
+- `<datum>`: das Datum des Ausrollens als `JJJJMMTT`.
+- `$C`: `docker compose -f docker-compose.yml -f docker-compose.fenster.yml`, wie im Sales-Runbook (Basis-Laden).
+- `<praefix>`: `LADEN_PRAEFIX` des Ladens, im Basis-Laden `sales`. Containernamen sind `<praefix>-<Dienst ohne
+  „sales-“>`, also `<praefix>-mcp`, `<praefix>-ui`, `<praefix>-auftrag-bote`.
+
+Vorab: Claim in `002_Koordination_Live.md` (VM: Sales, Rowboat-Server, Rowboat-Aufträge, `marketing-api`; PC:
+`marketing-api`, Werkbank-Arbeiter, Betriebs-voice, `<rowboat-checkout-pc>`) und im `WORKBOARD.md` setzen und sofort
+committen. Bei fremdem aktivem Claim nichts anfassen und nachfragen. Nicht gleichzeitig mit anderen Ausrollungen am
+Rowboat-Server.
+
+**Reihenfolge in einem Satz:** erst Sales mit leerer Liste, dann Rowboat-Aufträge, dann die Kopfzeile in Marketing,
+dann der Rowboat-Server mit dem neuen Kern, erst danach die Liste in Sales, dann die App, dann die Probe, zuletzt der
+Behelf aus.
+
+**Sicherheits-Reihenfolge: die Liste erst nach dem neuen Kern.** Ab Schritt 2 nimmt das Werkzeug von
+Rowboat-Aufträge ein Argument `marke` an. Bis Schritt 4 läuft noch der alte Kern. Er reicht die Argumente des
+Sprachmodells unverändert weiter. Das Modell könnte `marke` also selbst füllen. Erst der neue Kern aus Schritt 4
+verwirft das `marke` des Modells und setzt die aktive Marke selbst, oder gar keine. Solange die Liste
+`MARKETING_MANDANTEN_ERLAUBT` leer ist, lehnt Sales jede andere Marke als die des Ladens ab. Darum wird die Liste erst
+in Schritt 5 gesetzt, nachdem der Rowboat-Server mit dem neuen Kern läuft und geprüft ist. Aus demselben Grund gilt
+beim Zurückgehen: erst die Liste leeren (Schritt 5 rückwärts), dann einen Server ohne den neuen Kern einsetzen.
+
+**Gepusht wird in Teilen**, nur auf `origin`, nie mit Force: Sales und vibemind-os vor Schritt 1, voice und die Pins
+`voice` und `vibemind-os` erst in Schritt 6, wie in Welle 1b. Der Rowboat-Fork bleibt lokal; den Server baut Schritt 4
+am PC. Ob und wann der Fork-Zweig gepusht wird, entscheidet der Betreiber.
+
+**Zurück geht es in umgekehrter Reihenfolge:** 8, 6, 5, 4, 3, 2, 1. Schritt 7 hat keinen Rückweg. **Der schnellste
+Rückweg für alles** ist Schritt 5 rückwärts: Liste leeren und die Sales-Dienste neu starten. Danach lehnt Sales jede
+andere Marke als die des Ladens ab, egal was die übrigen Teile tun.
+
+## Voraussetzungen
+
+Dieser Abschnitt liest nur und ändert nichts. Stimmt ein Punkt nicht: **anhalten.**
+
+**a) Welle 1a und 1b sind ausgerollt, auch ihre App-Teile.** Auf der VM die erste Abfrage aus Welle 1b, Schritt 1 a)
+und die erste aus Welle 1b, Schritt 1 d). Erwartung: die Organisationen wie dort beschrieben, und `ohne_drei` ist `f`
+(Migration 114 ist eingespielt). In der App: Der Umschalter der Marke ist da, und der Marketing-Reiter folgt ihm (wie
+in Welle 1b, Schritt 6 geprüft).
+
+**b) Jede Marke, für die Videos entstehen sollen, ist in Marketing eingerichtet:**
+
+```
+printf '%s\n' "SELECT id, aktiv, einrichtung FROM marketing.mandanten ORDER BY id;" | <psql>
+```
+
+Eingerichtet ist eine Marke, wenn ihre Zeile `aktiv` gleich `t` und `einrichtung` leer hat (`laeuft` oder
+`abgebrochen` heißt: nicht eingerichtet). Nur solche Marken kommen in Schritt 5 in die Liste.
+
+**c) Im Firmenordner jeder dieser Marken liegen `Marke.md` und das Logo für dunklen Grund.** Am PC, je Marke:
+
+```
+Select-String -LiteralPath <firmenordner>\<Firma>\Marke.md -Pattern '^logo_dunkel:'
+```
+
+findet eine Zeile, und die Datei, die sie nennt, liegt im selben Ordner. Ob es das richtige Logo ist, sieht der
+Betreiber selbst im Bild an.
+
+**d) Die App öffnet Rowboat im Direkt-Modus.** Nur dann kommt die Marke beim Rowboat-Server an. Am PC:
+
+```
+Select-String -LiteralPath <app-umgebung> -Pattern '^VIBEMIND_ROWBOAT_MODUS='
+```
+
+zeigt `direkt` (ohne Groß- und Kleinschreibung). Jeder andere Wert oder keine Zeile heißt Embed-Modus. Dann wirkt Welle
+1c in der App nicht, und Schritt 6 und 7 sind sinnlos.
+
+**e) Die Tabelle oben ist endgültig,** auch `<F4>`. `<F4>` enthält `<F3a>` und `<F3b>`:
+`git -C <fork-arbeitsbaum> merge-base --is-ancestor <F3b> <F4> && echo ok`.
+
+## Vor Schritt 1: Zusammenführen und Pushen
+
+Je Repo ein eigenes Ja. Vorher laufen die Testreihen des Repos wie im Plan beschrieben; kein neuer Fehlschlag.
+
+1. **sales-claw:** `cc/orga-1c` nach `feat/stufe-1-fundament`, dann nur diesen Zweig auf `origin` pushen. Die VM holt
+   Sales von GitHub.
+2. **vibemind-os:** `cc/orga-1c` nach `master`, den Pin `spaces/sales-claw` auf den Stand aus Punkt 1, dann nur
+   `master` auf `origin` pushen. Den Pin `voice` noch nicht ändern. Die VM holt Marketing von GitHub (Schritt 3 b).
+3. **voice und das äußere Repo:** erst in Schritt 6.
+4. **Rowboat-Fork:** bleibt lokal (siehe oben).
+
+Danach liegen `<K5>` und `<B5>` auf `master`. **Bis Schritt 3 kein `deploy/update.sh` auf der VM**, das die
+Marketing-Seite mitnimmt (siehe Schritt 1).
+
+**Rückweg:** Reverts auf den Zweigen, nie Force-Push. Solange nichts ausgerollt ist, ändert das Zusammenführen allein
+am Betrieb nichts.
+
+Nur mit eigenem Ja des Betreibers.
+
+## Schritt 1: Sales, Code (Liste noch leer)
+
+**Stand vorher** (liest nur, auf der VM): `git -C ~/sales-claw rev-parse HEAD` als `<vorher-sales>` notieren.
+`docker ps --format '{{.Names}}'` notieren: welche Sales-Container laufen.
+
+**Was:** Sales nimmt die Marke aus dem Auftrag (`konzept.firma`), wenn der Laden für sie freigegeben ist. Ohne
+`firma`, oder mit der Marke des Ladens, bleibt alles wie heute. Neu sind drei Dinge, auch mit leerer Liste: Die
+Antwort `angelegt` trägt `marke` (die Marke des Ladens). Groß- und Kleinschreibung der `firma` zählt nicht mehr. Eine
+andere Marke bekommt 400 mit „Dieser Laden ist für die Marke … nicht freigegeben.“ (statt des bisherigen Satzes zur
+Firma). Das Nachholen im Auftrag-Boten prüft die Liste bei jeder Übergabe neu.
+
+**Befehl,** auf der VM in `~/sales-claw`, je mit eigenem Ja (Handgriffe wie beim Selbstlauf,
+`docs/operations/2026-12-10-werkbank-selbstlauf-ausrollen.md`, 3d und 3e):
+
+1. Lesen: `git -C ~/sales-claw fetch origin`, dann `git -C ~/sales-claw log --oneline HEAD..origin/feat/stufe-1-fundament`
+   und `git -C ~/sales-claw merge-base --is-ancestor <S1> origin/feat/stufe-1-fundament && echo ok`. Steht dort mehr
+   als `<S1>` und sein Merge: **anhalten und den Betreiber fragen.**
+2. `git -C ~/sales-claw merge --ff-only origin/feat/stufe-1-fundament` (auf dem Zweig bleiben, nie losgelöst). Die
+   laufenden Container ändern sich dadurch nicht.
+3. Altes Abbild für den Rückweg markieren: `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vor-orga-1c`.
+4. Neues Abbild gedeckelt bauen: `bash deploy/bau-gedeckelt.sh`. Nie `$C build`.
+5. Nur die Dienste neu erstellen, die vorher liefen und das Abbild nutzen, nie `sales-auto`, nie ein nacktes
+   `$C up -d`: `$C up -d --no-deps --no-build <die laufenden Dienste>`. Die Liste der Dienste und der Weg für
+   `sales-post-mcp` (`--profile besitzer`) stehen im Selbstlauf, 3e. `auftrag-bote` gehört dazu, wenn er lief.
+   `sales-ui` nur über `bash deploy/sales-ui-neu.sh`.
+6. Gateway neu starten, weil ein Neustart von `sales-mcp` die MCP-Verbindung still trennt: `docker restart sales-claw`,
+   etwa 30 Sekunden warten. Lief `sales-besitzer-claw`: eigenes Ja, `docker restart sales-besitzer-claw`, 30 Sekunden,
+   dann `sudo -n /usr/local/sbin/sperren-pruefen`.
+
+**Nicht `deploy/update.sh`.** `<S1>` ändert `docker-compose.yml`. `update.sh` baut darum auch `openwa` neu, wartet
+bis zu 4 Minuten auf die WhatsApp-Sitzung, baut ohne `bau-gedeckelt.sh` und zieht am Ende die Marketing-Seite mit
+(`marketing-aktualisieren.sh`). Wer es trotzdem nimmt, überspringt die Marketing-Seite mit einem Ordner, den es nicht
+gibt: `MARKETING_OS=$HOME/marketing-os-uebersprungen bash deploy/update.sh`. **Ein leeres `MARKETING_OS=` reicht
+nicht:** `marketing-aktualisieren.sh` setzt mit `${MARKETING_OS:-…}` dann wieder `~/marketing-os`.
+
+**Prüfen** (liest nur):
+
+- `bash deploy/smoke.sh` grün, Herzschlag des Auftrag-Boten grün, `sudo -n /usr/local/sbin/sperren-pruefen` grün.
+- Die neue Compose-Datei wirkt, die Liste ist leer:
+  `docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' <praefix>-mcp | grep '^MARKETING_MANDANTEN_ERLAUBT='`
+  zeigt `MARKETING_MANDANTEN_ERLAUBT=` ohne Wert. Dasselbe für `<praefix>-ui` und `<praefix>-auftrag-bote`.
+- Die nächste echte Übergabe ohne `firma` entsteht wie bisher, und die Antwort von Sales nennt in `marke` die Marke
+  des Ladens. Im Agenten sichtbar wird `marke` erst ab Schritt 2; der alte Dienst Rowboat-Aufträge reicht das Feld
+  nicht durch. Eine eigens ausgelöste Probe legt einen echten Auftrag an und braucht ein eigenes Ja.
+
+**Weitere Läden** (`deploy/laeden/*.env`): wie im Selbstlauf, 3f, je Laden ein eigenes Ja, mit
+`docker compose -f docker-compose.yml --env-file deploy/laeden/<laden>.env` statt `$C`.
+
+**Rückweg:** `docker tag sales-claw-sales-mcp:vor-orga-1c sales-claw-sales-mcp:local`,
+`git -C ~/sales-claw reset --hard <vorher-sales>` (wie `rueckbau` in `deploy/update.sh`, auf dem Zweig bleiben),
+dieselben Dienste mit `$C up -d --no-deps --no-build …` und `sales-ui-neu.sh` neu erstellen, Gateway wie in 6,
+`deploy/smoke.sh`. Aufträge, die inzwischen angelegt sind, bleiben echt.
+
+Nur mit eigenem Ja des Betreibers.
+
+## Schritt 2: Rowboat-Aufträge, neues Abbild
+
+**Stand vorher** (liest nur): auf der VM `docker image inspect -f '{{.Id}}' rowboat-auftraege:local` notieren. Am PC
+`git -C <rowboat-checkout-pc> rev-parse --short HEAD` als `<vorher>` notieren.
+
+**Was:** Das Werkzeug heißt jetzt `video_auftrag_aus_konzept(pfad, marke=None)`. Mit `marke` steht sie als
+`konzept.firma` im Auftrag. Eine ungültige Marke lehnt der Dienst ab, bevor er die Datei liest. Bei `angelegt` reicht
+er `marke` von Sales durch und ergänzt `hinweis`, wenn das Konzept eine andere Marke nennt. Ohne `marke` ist der
+Rumpf an Sales Byte für Byte wie bisher. Die Protokollzeile endet auf `marke=<kurzname>` oder `marke=-`.
+
+Ab hier kann das Werkzeug `marke` annehmen, und bis Schritt 4 setzt es der Kern nicht. Das ist hinnehmbar, weil die
+Liste in Sales leer ist (siehe Sicherheits-Reihenfolge).
+
+**Befehl,** je mit eigenem Ja:
+
+1. Am PC, im `<rowboat-checkout-pc>`, erst lesen: `git status`. Vorbestehende Arbeit dort gehört nicht dieser Liste
+   und wird nicht verworfen. `git diff --cached --quiet` endet mit 0 (nichts vorgemerkt).
+2. Patch, nur die Dateien von `<R2a>` und `<R2b>`, als Betriebs-Commit (Muster der Tux-Liste,
+   `docs/operations/2026-12-15-tux-bewegt-ausrollen.md`, Schritt 1):
+
+   ```
+   git -C <arbeitsbaum-os> diff --binary <R2a>^ <R2b> -- spaces/rowboat > <scratchpad>\orga1c-auftraege.patch
+   git -C <rowboat-checkout-pc> apply --check --3way <scratchpad>\orga1c-auftraege.patch
+   git -C <rowboat-checkout-pc> apply --3way <scratchpad>\orga1c-auftraege.patch
+   git -C <rowboat-checkout-pc> add -- spaces/rowboat/deploy/headless/auftraege/server.py spaces/rowboat/deploy/headless/README.md spaces/rowboat/tests/test_auftraege_server.py
+   git -C <rowboat-checkout-pc> commit -m "chore(betrieb): spaces/rowboat Rowboat-Auftraege mit Marke (Welle 1c)"
+   ```
+
+   Meldet `--check` einen Konflikt: anhalten. Prüfen: `git -C <rowboat-checkout-pc> show --stat --format= HEAD` nennt
+   genau diese drei Dateien.
+3. Lesen: `bauen.ps1 -NurAuftraege` überträgt auch `compose.yml`, `.dockerignore` und `mcp-eintrag.json`. Darum
+   vorher vergleichen: `ssh <vm> "cd ~/rowboat-headless && sha256sum compose.yml .dockerignore"` gegen
+   `Get-FileHash -Algorithm SHA256` derselben zwei Dateien unter
+   `<rowboat-checkout-pc>\spaces\rowboat\deploy\headless\`. Weichen sie ab: anhalten, die Koordination klärt, woher die
+   Abweichung kommt.
+4. Am PC aus diesem Checkout übertragen (wie im Selbstlauf, 3c):
+   `pwsh -File spaces/rowboat/deploy/headless/bauen.ps1 -NurAuftraege`. Das baut nichts mit npm.
+5. Auf der VM: `free -m` lesen; nicht parallel zu einem anderen Bau. Dann
+
+   ```
+   cd ~/rowboat-headless
+   docker tag rowboat-auftraege:local rowboat-auftraege:vor-orga-1c
+   docker compose --profile auftraege up -d --build rowboat-auftraege
+   ```
+
+**Prüfen** (liest nur, auf der VM in `~/rowboat-headless`):
+
+- `curl -s http://127.0.0.1:8156/health` zeigt `{"status":"ok"}`.
+- `curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8156/mcp` zeigt `401`.
+- `docker compose --profile auftraege exec -T rowboat-auftraege grep -c BESCHREIBUNG_MARKE /opt/auftraege/server.py`
+  zeigt mindestens `1`.
+- Ohne `marke` wie bisher: Das belegen die Tests (`test_ohne_marke_wie_bisher`). Im Betrieb endet die nächste Zeile in
+  `~/rowboat-headless/auftraege-log/auftraege.log` auf `marke=-`, solange niemand `marke` füllt.
+
+**Rückweg:** schnell `docker tag rowboat-auftraege:vor-orga-1c rowboat-auftraege:local` und
+`docker compose --profile auftraege up -d --no-build rowboat-auftraege`, dann `/health`. Dauerhaft:
+`git -C <rowboat-checkout-pc> revert --no-edit <Betriebs-Commit aus 2>`, `bauen.ps1 -NurAuftraege`, dann
+`docker compose --profile auftraege up -d --build rowboat-auftraege` (wie im Selbstlauf, 3c).
+
+Nur mit eigenem Ja des Betreibers.
+
+## Schritt 3: Marketing-API und Werkbank-Arbeiter, nur die Kopfzeile (`<K5>`)
+
+**Stand vorher** (liest nur): `git -C <marketing-checkout-pc> rev-parse --short HEAD` und auf der VM
+`git -C ~/marketing-os rev-parse --short HEAD` als `<vorher>` notieren.
+
+**Was:** Die Arbeiter-Route `GET /api/werkbank/arbeiter/arbeit` der Marketing-API gibt jedem Werk zusätzlich
+`mandant_name` mit, den Namen der Marke aus `marketing.mandanten`. Der Arbeiter setzt die Kopfzeile des Videos aus
+`eingabe.firma`, sonst aus diesem Namen, sonst aus dem Kurznamen. Ein passender Behelf-Eintrag gewinnt weiter. Die
+Pult-Route ist unverändert. Keine Migration.
+
+**Nur `<K5>`, nicht `<B5>`.** Der Behelf im Startskript bleibt bis Schritt 8 an, damit zwischen Schritt 3 und 6 kein
+Video der Behelf-Reihe im falschen Aussehen entsteht.
+
+**Reihenfolge:** API vor Arbeiter oder umgekehrt ist beides verträglich. Ohne das Feld zeigt der Arbeiter wie bisher
+den Kurznamen; die alte API kennt das Feld nicht, der neue Arbeiter fällt dann auf den Kurznamen zurück.
+
+**Welche API der Arbeiter fragt** (liest nur): `Select-String -LiteralPath <aeussere-umgebung> -Pattern '^MARKETING_BILD_URL='`.
+Für die Kopfzeile braucht nur diese `marketing-api` den neuen Stand. Die andere darf mitziehen oder später folgen: Das
+Feld ist nur zusätzlich.
+
+**a) PC.** API und Arbeiter laufen beide aus `<marketing-checkout-pc>`. Je mit eigenem Ja:
+
+1. Lesen, wie in der Tux-Liste, Schritt 0: `git -C <marketing-checkout-pc> status --short -- <vier Pfade>` ist leer,
+   `git -C <marketing-checkout-pc> diff --cached --quiet` endet mit 0, und es läuft kein Werk: `/healthz` auf Port 8155
+   meldet „wartet“, keine Szene steht in `wird_erzeugt`, kein offener Video-Auftrag liegt in der Werkbank. Sonst warten.
+   Die vier Pfade sind `spaces/marketing/api/werkbank.py`, `spaces/marketing/workers/werkbank_arbeiter.py`,
+   `spaces/marketing/tests/test_werkbank_api.py`, `spaces/marketing/workers/tests/test_werkbank_arbeiter.py`.
+2. Patch als Betriebs-Commit:
+
+   ```
+   git -C <arbeitsbaum-os> diff --binary <K5>^ <K5> -- spaces/marketing > <scratchpad>\orga1c-kopfzeile.patch
+   git -C <marketing-checkout-pc> apply --check --3way <scratchpad>\orga1c-kopfzeile.patch
+   git -C <marketing-checkout-pc> apply --3way <scratchpad>\orga1c-kopfzeile.patch
+   git -C <marketing-checkout-pc> add -- <vier Pfade>
+   git -C <marketing-checkout-pc> commit -m "chore(betrieb): spaces/marketing Kopfzeile nennt die Marke (Welle 1c)"
+   ```
+
+   Prüfen: `show --stat --format= HEAD` nennt genau die vier Dateien. Im Betriebs-Checkout lesend testen, ohne Dienste
+   und ohne Modell:
+   `<python> -m pytest spaces/marketing/tests/test_werkbank_api.py spaces/marketing/workers/tests/test_werkbank_arbeiter.py -q -p no:cacheprovider --basetemp <temp-ordner>`
+   ist grün. Wirkung bis zum Neustart: keine.
+3. Die `marketing-api` am PC neu starten wie in Welle 1b, Schritt 4 a), Punkt 4 (Wurzel und Kind beenden, dann der
+   Marketing-Wächter). Die Prozesse an diesem PC mit Python psutil suchen, nicht mit `Get-CimInstance`: Das scheitert
+   hier (Nachtrag der Tux-Liste, Abschnitt 7).
+4. Den Arbeiter neu starten wie in der Tux-Liste, Schritt 2 mit Nachtrag: den Arbeiter per PID über psutil beenden,
+   nur Python-Prozesse mit `spaces.marketing.workers.werkbank_arbeiter` in der Kommandozeile, dann
+   `marketing-dienste-starten.ps1 -Nur marketing_werkbank_arbeiter`.
+
+**Prüfen** (liest nur): `curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:5510/api/health` zeigt `200`. Genau
+ein Prozess-Paar des Arbeiters, `/healthz` auf 8155 meldet „wartet“, `logs\marketing\marketing_werkbank_arbeiter.err.log`
+ohne neuen Fehler. `WERKBANK_ERKLAER_MARKEN` ist am Arbeiter weiter gesetzt (nur prüfen, ob gesetzt).
+
+**Rückweg:** `git -C <marketing-checkout-pc> revert --no-edit <Betriebs-Commit aus 2>`, API und Arbeiter wie in 3 und
+4 neu starten.
+
+**b) VM.** Erst nach dem Push vor Schritt 1. Der Weg hängt davon ab, wie `~/marketing-os` am Tag des Ausrollens steht
+(liest nur: `git -C ~/marketing-os status | head -1`):
+
+- **Folgt der Checkout wieder `master`:** wie Welle 1b, Schritt 4 b), Punkt 3 (`marketing-aktualisieren.sh`). Vorher
+  lesen: `git -C ~/marketing-os fetch --no-recurse-submodules origin master` und
+  `git -C ~/marketing-os log --oneline HEAD..origin/master -- spaces/marketing`. Steht dort Arbeit, die noch nicht
+  ausgerollt sein soll: **anhalten und den Betreiber fragen.**
+- **Steht er losgelöst auf einem festen Stand** (so seit dem 15.12., mit der Sperre „kein Wechsel auf master“): dann
+  auf einen Ausroll-Zweig aus diesem festen Stand plus `<K5>`, nach dem Muster der Rückweg-Liste
+  (`docs/operations/2026-12-15-video-rueckweg-ausrollen.md`, 0c und 3a) und von Block 1, Schritt B. Basis und Bau
+  dieses Zweigs sind **von der Koordination festzulegen.** Dort danach `sudo -n systemctl restart marketing-api` und
+  `git rev-parse HEAD > .git/marketing-api-gestartet` wie in Block 1, Schritt B.
+
+**Prüfen** (liest nur): `git -C ~/marketing-os rev-parse --short HEAD` zeigt den erwarteten Stand;
+`grep -c mandant_name ~/marketing-os/spaces/marketing/api/werkbank.py` zeigt mindestens `1`;
+`systemctl is-active marketing-api` zeigt `active`;
+`curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5510/api/health` zeigt `200`;
+`journalctl -u marketing-api -n 200` ohne Fehler beim Import.
+
+**Rückweg:** `git -C ~/marketing-os checkout --detach <vorher>`, `sudo -n systemctl restart marketing-api`,
+`git -C ~/marketing-os rev-parse HEAD > ~/marketing-os/.git/marketing-api-gestartet`.
+
+Nur mit eigenem Ja des Betreibers.
+
+## Schritt 4: Rowboat-Server, schmal (`<F4>`)
+
+**Stand vorher:** Am Rowboat-Server läuft seit dem 15.12. das Bündel aus Fork `d4d2eeb37`, mit Pfadgrenze (Rückweg-Liste,
+0a). Liest nur, auf der VM in `~/rowboat-headless`: `sha256sum app/rowboat-server.cjs` als `<vorher-sha>` notieren;
+`docker compose exec -T rowboat-server node rowboat-server.cjs scoped-key list` notieren (zeigt Namen, Kanäle und
+Pfade, nie einen Schlüssel).
+
+**Was:** Geändert ist der Kern (Pakete `shared` und `core`), nicht nur der Server. Der Kern trägt die Marke am Lauf.
+Beim Werkzeug `video_auftrag_aus_konzept` verwirft er ein `marke` des Modells und setzt die Marke des Laufs, oder
+entfernt `marke`, wenn keine aktiv ist. Der Server liest den Kopf `x-vibemind-organisation` nur beim vollen
+Besitzer-Schlüssel. Fehlt der Kopf, ist alles wie bisher. Ist er ungültig, leer oder mehrfach da, antwortet der
+Server mit 400 und `invalid_organisation`. Bei eingeschränkten Schlüsseln wird der Kopf nicht beachtet.
+
+**Schmal** heißt: Kern und Server an Ort übersetzen und am Rowboat-Server nur `rowboat-server.cjs` tauschen. Nicht
+`bauen.ps1` ohne Schalter: Das baut aus der gepinnten Kopie im `<rowboat-checkout-pc>`, die Welle 1c nicht enthält,
+und kopiert dazu Shim, Werkzeuge, Aufträge und Skills mit. So wurde der Server zuletzt am 15.12. getauscht.
+
+**a) Bau am PC, im `<fork-arbeitsbaum>`.** Nicht im `<rowboat-checkout-pc>`: Dort läuft die Einbettung. Lesen:
+`git -C <fork-arbeitsbaum> rev-parse --short HEAD` zeigt `<F4>`, `git -C <fork-arbeitsbaum> status --short` zeigt
+nichts Fremdes (eine `.snap`-Datei mit nur anderen Zeilenenden darf bleiben; nicht committen). Dann übersetzen, der Kern zuerst. Direkt mit `tsc`,
+nicht mit dem Paket-Build, der vorher `dist` löscht:
+
+```
+cd <fork-arbeitsbaum>\apps\x\packages\shared ; npx tsc -p tsconfig.build.json
+cd <fork-arbeitsbaum>\apps\x\packages\core   ; npx tsc -p tsconfig.build.json
+cd <fork-arbeitsbaum>\apps\x\packages\client ; npx tsc -p tsconfig.build.json
+cd <fork-arbeitsbaum>\apps\x\apps\server     ; npx tsc -p tsconfig.build.json
+cd <fork-arbeitsbaum>\apps\x\apps\server     ; node scripts/build-headless.mjs
+```
+
+Erfolg: kein neuer Fehler von `tsc` (beim Kern höchstens die bekannten alten). `dist-headless\rowboat-server.cjs`
+existiert. Darin stehen `invalid_organisation` (Server), `into the arguments yourself` (Kern, Fähigkeit `konzept`) und
+weiter `limits the file channels` (Pfadgrenze), je mindestens einmal; prüfen mit `Select-String -SimpleMatch`.
+`dist-headless\package.json` hat nur `node-pty` als Abhängigkeit. Prüfsumme notieren:
+`Get-FileHash -Algorithm SHA256 dist-headless\rowboat-server.cjs` als `<neu-sha>`.
+
+**b) Vorprüfung auf der VM** (liest nur):
+
+- Kein Lauf aktiv: `find ~/rowboat-data/storage/turns -name '*.jsonl' -mmin -3` ist leer.
+- `docker compose ps rowboat-server` zeigt `healthy`.
+- `app/package.json` am Server und `dist-headless\package.json` sind als JSON gleich. Am Rechner gibt es kein `jq`:
+  die Datei per `ssh <vm> cat ~/rowboat-headless/app/package.json` holen und am PC in Python vergleichen. Weichen sie
+  ab: anhalten, sonst baut Schritt e) die npm-Schicht neu.
+- `free -m`: `available` mindestens 2048 MB. Sonst anhalten und melden.
+
+**c) Sicherung:** `cp -a ~/rowboat-headless/app ~/rowboat-headless/app.vor-orga-1c-<datum>`. Erfolg:
+`sha256sum ~/rowboat-headless/app.vor-orga-1c-<datum>/rowboat-server.cjs` zeigt `<vorher-sha>`.
+
+**d) Tausch:** nur `rowboat-server.cjs` per `scp` nach `~/rowboat-headless/app/`. Erfolg:
+`sha256sum ~/rowboat-headless/app/rowboat-server.cjs` zeigt `<neu-sha>`.
+
+**e) Nur diesen Dienst neu bauen und starten:**
+
+```
+cd ~/rowboat-headless
+docker compose build rowboat-server
+docker compose up -d --no-deps rowboat-server
+```
+
+**Prüfen** (liest nur, in `~/rowboat-headless`):
+
+- `docker compose ps rowboat-server` zeigt `healthy`;
+  `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3220/health` zeigt `200`;
+  `docker compose logs --since 2m rowboat-server | grep -ciE 'error|exception'` zeigt `0` (die bekannten Hinweise zu
+  OAuth und Sync zählen nicht). Die anderen Dienste laufen unverändert weiter.
+- Der laufende Prozess ist jünger als das Bündel:
+
+  ```
+  start=$(date -d "$(docker inspect -f '{{.State.StartedAt}}' $(docker compose ps -q rowboat-server))" +%s)
+  buendel=$(docker compose exec -T rowboat-server stat -c %Y rowboat-server.cjs)
+  [ "$start" -gt "$buendel" ] && echo "ok: Prozess nach dem Buendel gestartet" || echo "ANHALTEN: Prozess aelter als Buendel"
+  ```
+
+- `docker compose exec -T rowboat-server grep -cF 'invalid_organisation' rowboat-server.cjs` und
+  `docker compose exec -T rowboat-server grep -cF 'limits the file channels' rowboat-server.cjs` zeigen je mindestens
+  `1`. `scoped-key list` zeigt dasselbe wie vorher, Einträge mit `paths=` weiter mit `paths=`.
+- **Kopf-Probe. Diese Probe führt der Betreiber selbst aus,** weil sie den Besitzer-Schlüssel braucht. Der Schlüssel
+  steht nur in einer Pipe, nie in der Befehlszeile. Gelesen wird eine vorhandene Datei unter `knowledge/`; es wird
+  nichts geschrieben und kein Lauf gestartet. Ohne Kopf und mit Kopf `vibemind`, je einmal:
+
+  ```
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST 'http://127.0.0.1:3220/rpc/workspace:readFile' \
+    -H 'Host: 127.0.0.1:3220' -H 'Content-Type: application/json' \
+    -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/rowboat-data/server-key)") \
+    --data '{"path":"<vorhandene Datei unter knowledge/>"}'
+  ```
+
+  und dasselbe mit zusätzlich `-H 'x-vibemind-organisation: vibemind'`. Erwartung: beide Male `200`. Dann der kaputte
+  Kopf:
+
+  ```
+  curl -s -w ' %{http_code}\n' -X POST 'http://127.0.0.1:3220/rpc/workspace:readFile' \
+    -H 'Host: 127.0.0.1:3220' -H 'Content-Type: application/json' -H 'x-vibemind-organisation: Marke B' \
+    -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/rowboat-data/server-key)") \
+    --data '{"path":"<vorhandene Datei unter knowledge/>"}' | grep -c 'invalid_organisation.* 400$'
+  ```
+
+  Erwartung: `1`. Die Erwartungen gelten so, wenn der Server den Kopf bei jeder RPC-Anfrage des Besitzers prüft (so
+  ist Aufgabe 4 beauftragt). Vor dem Ausrollen mit `<F4>` abgleichen.
+- In der App: Die Rowboat-Fläche zeigt wieder Chats. Im Direkt-Modus prüft die App die Gesundheit des Servers alle
+  30 Sekunden und verbindet sich neu. Die App ist hier noch alt und schickt keinen Kopf.
+
+**Rückweg:** **Erst Schritt 5 rückwärts, falls die Liste schon gesetzt ist.** Ohne den neuen Kern könnte das Modell
+`marke` wieder selbst füllen. Dann lesen: `grep -cF 'limits the file channels' ~/rowboat-headless/app.vor-orga-1c-<datum>/rowboat-server.cjs`
+zeigt mindestens `1`, die Sicherung hat also die Pfadgrenze. Zeigt es `0`, gilt vorher die Pflicht aus der
+Rückweg-Liste („PFLICHT vor jedem Zurückgehen auf ein Rowboat-Bündel OHNE Pfadgrenze“). Dann:
+`cp -a ~/rowboat-headless/app.vor-orga-1c-<datum>/rowboat-server.cjs ~/rowboat-headless/app/`, Prüfsumme gleich
+`<vorher-sha>`, `docker compose build rowboat-server`, `docker compose up -d --no-deps rowboat-server`, `/health`
+zeigt `200`. Eine neue App (Schritt 6) mit dem alten Server: Der alte Server kennt den Kopf nicht, die Marke kommt
+nicht an, und es gilt die Marke des Ladens.
+
+**Aufräumen** (eigenes Ja): `~/rowboat-headless/app.vor-orga-1c-<datum>` bleibt, bis der Betreiber Welle 1c als
+bleibend erklärt.
+
+Nur mit eigenem Ja des Betreibers.
+
+## Schritt 5: Sales, Liste setzen
+
+**Vorher prüfen** (liest nur): Schritt 4 ist durch und geprüft, auch die Kopf-Probe und „Prozess jünger als Bündel“.
+Sonst nicht weiter. In die Liste kommen nur Marken aus Voraussetzung b) und c), und nur solche, für die die Grenze
+„Zugriff über die Shell“ (unten, Bekannte Grenzen) hinnehmbar ist. Die Marke des Ladens selbst muss nicht in die
+Liste. **Stand vorher:** `grep -c '^MARKETING_MANDANTEN_ERLAUBT=' ~/sales-claw/.env` notieren.
+
+**Was:** Sales nimmt danach Aufträge für die Marken der Liste an, zusätzlich zur Marke des Ladens. Die Variable lesen
+drei Dienste: `sales-mcp`, `sales-ui` (Annahme) und `auftrag-bote` (Nachholen). **Sie muss in jedem davon ankommen,
+auch im Auftrag-Boten.** Fehlt sie dort, verwirft das Nachholen still jede offene Übergabe für eine andere Marke.
+
+**Befehl,** auf der VM in `~/sales-claw`, mit eigenem Ja. Die Kurznamen durch Komma getrennt, ohne Leerzeichen:
+
+```
+( sed -i '/^MARKETING_MANDANTEN_ERLAUBT=/d' .env; [ -z "$(tail -c1 .env)" ] || echo >> .env; printf 'MARKETING_MANDANTEN_ERLAUBT=%s\n' '<marke-b>' >> .env )
+grep -cE '^MARKETING_MANDANTEN_ERLAUBT=[a-z][a-z0-9]{1,30}(,[a-z][a-z0-9]{1,30})*$' .env
+```
+
+Die zweite Zeile zeigt `1`. Sonst steht ein Eintrag da, der kein Kurzname ist; Sales ließe ihn still weg. Dann die
+drei Dienste neu erstellen, nur die, die laufen: `$C up -d --no-deps --no-build sales-mcp auftrag-bote` und
+`bash deploy/sales-ui-neu.sh`. Danach das Gateway wie in Schritt 1, Punkt 6.
+
+**Prüfen** (liest nur), Pflicht für alle drei Container:
+
+```
+for c in <praefix>-mcp <praefix>-ui <praefix>-auftrag-bote; do
+  printf '%s ' "$c"; docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | grep '^MARKETING_MANDANTEN_ERLAUBT='
+done
+```
+
+Alle drei Zeilen zeigen dieselbe Liste wie die `.env`. Fehlt sie bei einem, besonders bei `<praefix>-auftrag-bote`:
+anhalten und den Rückweg gehen. Danach `bash deploy/smoke.sh`, Herzschlag des Auftrag-Boten grün,
+`sudo -n /usr/local/sbin/sperren-pruefen` grün.
+
+**Weitere Läden:** Die Liste gehört nur in den Laden, auf den der Dienst Rowboat-Aufträge zeigt; nur dort kommen
+Übergaben aus Rowboat an. Für einen anderen Laden: dieselbe Zeile in `deploy/laeden/<laden>.env`, neu erstellen mit
+`--env-file` wie im Selbstlauf, 3f, je Laden ein eigenes Ja.
+
+**Rückweg, zugleich der schnellste für alles:** `sed -i '/^MARKETING_MANDANTEN_ERLAUBT=/d' .env`, dieselben drei
+Dienste neu erstellen, Gateway wie oben, dieselbe Prüfung zeigt dreimal `MARKETING_MANDANTEN_ERLAUBT=` ohne Wert.
+Danach lehnt Sales jede andere Marke als die des Ladens ab. Offene Übergaben anderer Marken verwirft das Nachholen;
+das ist gewollt. Schon angelegte Aufträge bleiben.
+
+Nur mit eigenem Ja des Betreibers.
+
+## Schritt 6: App (`<V6a>`, `<V6b>`)
+
+**Vorher prüfen** (liest nur): Schritt 1 bis 5 sind durch. Voraussetzung d) stimmt (Direkt-Modus). Die Liste ist
+gesetzt oder bewusst leer; mit leerer Liste bekommt jede andere Marke in Rowboat den Satz „nicht freigegeben“.
+**Stand vorher:** `git -C <betriebs-voice> rev-parse --short HEAD` als `<vorher>` notieren.
+
+**Was:** Die App schickt die aktive Marke bei jeder RPC-Anfrage an den Rowboat-Server im Kopf
+`x-vibemind-organisation` mit. Nicht bei `/health`, nicht beim WebSocket-Aufbau, nicht über den Zugang
+`app://workspace`. Ein Wechsel der Marke wirkt ab der nächsten Anfrage, ohne Neuaufbau. Der Embed-Modus bleibt
+unverändert. **Ab hier gilt die aktive Marke:** Ein Video aus einem Konzept geht an die Marke, die in der App aktiv
+ist.
+
+**Befehl,** je mit eigenem Ja:
+
+1. voice: `cc/orga-1c` nach `main`. Dann pushen, nur auf `origin`, in dieser Reihenfolge: voice, dann vibemind-os mit
+   dem Pin `voice` auf diesen Stand, zuletzt das äußere Repo mit dem Pin `vibemind-os` (wie Welle 1b, Schritt 6).
+2. Betriebs-voice auf einen Stand bringen, der die App-Teile von Welle 1a und 1b und dazu `<V6a>` und `<V6b>` enthält.
+   Im Betriebs-Checkout, nicht im Arbeitsbaum; vorher `git status`. Steht Betriebs-voice losgelöst auf einem eigenen
+   Stand (wie seit Welle 0), ist der Weg dorthin **von der Koordination festzulegen**; nicht einfach auf `main` setzen.
+3. Die App einmal neu starten, nach der Anleitung des PC-Betriebs. Der Neustart unterbricht laufende Sitzungen und
+   braucht den Moment, den der Betreiber nennt.
+
+**Prüfen** (liest nur):
+
+- `git -C <betriebs-voice> merge-base --is-ancestor <V6b> HEAD && echo ok`, und
+  `Select-String -LiteralPath <betriebs-voice>\electron-app\rowboat-direkt-verbindung.js -SimpleMatch 'x-vibemind-organisation'`
+  findet eine Zeile.
+- In `vibemind`: Die Rowboat-Fläche zeigt Chats und öffnet einen. Wechsel auf `<marke-b>` ohne Neustart: Die Fläche
+  zeigt weiter Chats und keinen Fehler. Ein Fehler hier kann ein abgelehnter Kopf sein (400). Wechsel zurück auf
+  `vibemind`: wie vorher.
+- Ob die Marke am Lauf ankommt, zeigt erst Schritt 7; dafür braucht es einen Rowboat-Lauf.
+
+**Rückweg:** Betriebs-voice auf `<vorher>`, die App neu starten. Die gepushten Stände bleiben; ein Revert ist eine
+eigene Entscheidung (nie Force-Push). Server und Sales dürfen bleiben: Ohne Kopf gilt die Marke des Ladens.
+
+Nur mit eigenem Ja des Betreibers.
+
+## Schritt 7: Probe mit einer zweiten Marke
+
+**Braucht ein eigenes Ja,** weil dabei das Sprachmodell (Abo) und ElevenLabs laufen. Die Probe verbraucht einen
+Platz der Tagesgrenze für Videos in Sales und Plätze der Tagesgrenze für gesprochene Szenen.
+
+**Vorher prüfen** (liest nur): `<marke-b>` steht in der Liste (Schritt 5) und ist eingerichtet (Voraussetzung b und
+c). Für `<marke-b>` gibt es keinen Behelf-Eintrag; sonst zeigt das Video bis Schritt 8 das Aussehen des Behelfs. Aus
+dem gewählten Konzept läuft für `<marke-b>` noch kein Auftrag.
+
+**Ablauf:** In der App `<marke-b>` aktiv setzen, in Rowboat einen neuen Chat öffnen und darum bitten, das Konzept
+`<Konzept>` als Video zu übergeben. Die Fähigkeit `konzept` kündigt das bezahlte Video an; danach ruft der Agent das
+Werkzeug auf.
+
+**Erwartung:**
+
+1. Rowboat sagt „Auftrag angelegt“ und nennt `<marke-b>`. Nennt das Konzept eine andere Marke, folgt der Hinweis
+   „Das Konzept nennt die Marke … Das Video geht an die aktive Marke <marke-b>.“
+2. Auf der VM: `tail -n 1 ~/rowboat-headless/auftraege-log/auftraege.log` endet auf `marke=<marke-b>`.
+3. Auf der VM, nur Dateinamen:
+   `find ~/rowboat-data/storage/turns -name '*.jsonl' -mmin -30 -exec grep -l '"organisation":"<marke-b>"' {} +`
+   nennt mindestens eine Datei.
+4. Im Auftragsbuch, liest nur:
+
+   ```
+   printf '%s\n' "BEGIN READ ONLY;" "SELECT left(id::text, 8), mandant::text, stand FROM auftrag.auftraege WHERE art = 'video' ORDER BY angelegt DESC LIMIT 1;" "ROLLBACK;" | <psql>
+   ```
+
+   zeigt dieselben 8 Zeichen wie die Antwort und den Mandanten `<marke-b>`.
+5. In der App mit `<marke-b>` aktiv: Marketing, „Lange Videos“ zeigt das Werk. Nach dem Lauf des Arbeiters hat das
+   Video das Aussehen von `<marke-b>` (Farben aus `Marke.md`, Logo für dunklen Grund), und die Kopfzeile nennt den
+   Namen der Marke aus Marketing. Mit `vibemind` aktiv erscheint das Werk dort nicht.
+6. `logs\marketing\marketing_werkbank_arbeiter.err.log` ohne neuen Fehler.
+
+Bei Abweichung: anhalten, Schritt 5 rückwärts (Liste leeren), dann den Befund der Bau-Sitzung geben.
+
+**Rückweg:** keiner. Der Auftrag ist echt, die Kosten sind entstanden. Das Werk lässt sich in Marketing verwerfen, die
+Entwürfe in Sales.
+
+Nur mit eigenem Ja des Betreibers.
+
+## Schritt 8: Behelf abschalten (`<B5>`)
+
+**Stand vorher** (liest nur): Am laufenden Arbeiter ist `WERKBANK_ERKLAER_MARKEN` gesetzt (nur ob gesetzt).
+
+**Was:** Das Startskript setzt den Behelf `WERKBANK_ERKLAER_MARKEN` nicht mehr. Der Code des Behelfs im Arbeiter
+bleibt. Neue Videos der bisherigen Behelf-Reihe zeigen ab dem Neustart Aussehen und Namen ihrer eigenen Marke. Das ist
+gewollt, aber eine sichtbare Änderung am laufenden Video-Betrieb. Videos, die über den Behelf entstanden sind, bleiben
+bei der Marke, unter der sie angelegt wurden.
+
+**Befehl,** am PC, je mit eigenem Ja:
+
+1. Lesen wie in Schritt 3 a), Punkt 1: nichts vorgemerkt, die zwei Pfade unverändert, kein Werk läuft. Die zwei Pfade
+   sind `spaces/marketing/claw/scripts/marketing-dienste-starten.ps1` und
+   `spaces/marketing/claw/tests/test_dienst_waechter.py`.
+2. Patch als Betriebs-Commit:
+
+   ```
+   git -C <arbeitsbaum-os> diff --binary <B5>^ <B5> -- spaces/marketing > <scratchpad>\orga1c-behelf-aus.patch
+   git -C <marketing-checkout-pc> apply --check --3way <scratchpad>\orga1c-behelf-aus.patch
+   git -C <marketing-checkout-pc> apply --3way <scratchpad>\orga1c-behelf-aus.patch
+   git -C <marketing-checkout-pc> add -- <zwei Pfade>
+   git -C <marketing-checkout-pc> commit -m "chore(betrieb): Behelf fuer fremdes Aussehen im Startskript aus (Welle 1c)"
+   ```
+
+   Das Startskript im Betrieb hat eigene Abweichungen (Start-Sperre, Tagesgrenze, der Behelf-Eintrag selbst). Meldet
+   `--check` einen Konflikt: anhalten. Ob der Eintrag dann von Hand entfernt wird (nur er und seine Kommentarzeilen),
+   ist **von der Koordination festzulegen.**
+   Prüfen: `show --stat --format= HEAD` nennt genau die zwei Dateien;
+   `<python> -m pytest spaces/marketing/claw/tests/test_dienst_waechter.py -q -p no:cacheprovider --basetemp <temp-ordner>`
+   ist grün.
+3. Den Arbeiter neu starten wie in Schritt 3 a), Punkt 4. Nur über das Startskript übernimmt er dessen Umgebung.
+
+**Prüfen** (liest nur): genau ein Prozess-Paar, `/healthz` auf 8155 meldet „wartet“, das Fehler-Log ohne neuen
+Fehler. Am Prozess nur die Namen ansehen, nie Werte:
+
+```
+<python> -c "import psutil; print([sorted(k for k in p.environ() if k.startswith('WERKBANK_')) for p in psutil.process_iter(['name','cmdline']) if (p.info['name'] or '').lower()=='python.exe' and 'spaces.marketing.workers.werkbank_arbeiter' in ' '.join(p.info['cmdline'] or [])])"
+```
+
+`WERKBANK_ERKLAER_MARKEN` fehlt; die übrigen Namen, die vorher da waren (etwa `WERKBANK_FIGUR` und
+`WERKBANK_STIMME`), sind weiter da.
+
+**Rückweg:** `git -C <marketing-checkout-pc> revert --no-edit <Betriebs-Commit aus 2>`, den Arbeiter neu starten. Neue
+Videos der Reihe bekommen wieder das Aussehen des Behelfs.
+
+Nur mit eigenem Ja des Betreibers.
+
+## Bekannte Grenzen
+
+- **Einrichtung nicht geprüft:** Ob eine freigegebene Marke in Marketing eingerichtet ist, prüft niemand. Ein Video
+  für eine nicht eingerichtete Marke entsteht im Vorgabe-Aussehen und ist erst nach der Einrichtung sichtbar. Die
+  Prüfung gehört ins Auftragsbuch (Welle 1d).
+- **Gleiches Material für alle Marken:** Bild- und Code-Ordner, Figur, Rahmen und Stimme sind für alle Marken gleich
+  (eigener Plan „Video-Setup je Marke“).
+- **Wo keine aktive Marke ankommt:** im Embed-Modus von Rowboat, bei direkten Werkzeugaufrufen ohne Lauf und bei
+  Hintergrund-Läufen. Hintergrund-Läufe von Rowboat rufen das Werkzeug weiter ohne Rückfrage auf; der Auftrag geht dann
+  an die Marke des Ladens.
+- **Wechsel während eines Laufs:** Eine Nachricht in einen laufenden Lauf ändert dessen Marke nicht. Der Wechsel der
+  Marke wirkt ab dem nächsten Lauf.
+- **Zwei Marken, ein Konzept:** Dasselbe Konzept kann nacheinander für zwei Marken übergeben werden. Der Doppelschutz
+  gilt je Marke.
+- **Wissen nicht getrennt:** Das Wissen in Rowboat ist nicht nach Marken getrennt (Stufe 2).
+- **Zugriff über die Shell:** Ein Agent mit Shell-Zugriff kann den Dienst Rowboat-Aufträge direkt über seine lokale
+  Adresse ansprechen, am Kern vorbei. Dann begrenzt nur die Liste in Sales, zwischen welchen Marken gewählt werden
+  kann. In die Liste gehören deshalb nur Marken, für die das hinnehmbar ist.
+- **Erkennung des Dienstes im Kern:** Der Kern erkennt den Dienst am Namen des Eintrags oder an der lokalen Adresse
+  (`127.0.0.1`, `localhost`, `[::1]`). Ein Eintrag über einen anderen Rechnernamen, eine Netz-Adresse oder als
+  stdio-Programm wird nicht erkannt; dort setzt der Kern die Marke nicht, und es begrenzt wieder nur die Liste in
+  Sales. Den Eintrag `rowboat-auftraege` darum nur mit der lokalen Adresse führen, wie in `mcp-eintrag.json`.
+- **Schreibweise der `firma` in Sales:** Sales gleicht Groß- und Kleinschreibung des Firmennamens aus, speichert im
+  Konzept aber die Schreibweise der Anfrage. Folge: Eine Übergabe, die offen bleibt (Tagesgrenze, Störung), ist mit
+  abweichender Schreibweise im Marketing-Chat nicht zu sehen, bis der Bote sie nachholt. Und der Doppelschutz greift
+  nicht zwischen zwei Schreibweisen. Über Rowboat kommt immer der Kurzname; dort tritt das nicht auf.
+
+## Von der Koordination festzulegen
+
+1. **`marketing-api` auf der VM** (Schritt 3 b), solange `~/marketing-os` losgelöst auf einem festen Stand steht:
+   Basis und Bau des Ausroll-Zweigs.
+2. **Betriebs-voice** (Schritt 6): der Weg auf einen Stand mit Welle 1a, 1b und `<V6a>`, `<V6b>`.
+3. **Behelf-Eintrag im Betriebs-Startskript** (Schritt 8), falls der Patch nicht passt.
+4. **Gepinnte Rowboat-Kopie in vibemind-os:** `spaces/rowboat/rowboat` und `UPSTREAM.md` kennen `<F3a>` bis `<F4>`
+   nicht. Der Abgleich mit `spaces/rowboat/scripts/sync_desktop.py` gehört in einen eigenen Arbeitsbaum auf dem
+   Betriebsstand, nicht in den `<rowboat-checkout-pc>`. **Bis er steht, kein volles `bauen.ps1`:** Es baute den Server
+   aus der gepinnten Kopie ohne Welle 1c. Liefe die Liste in Sales danach weiter, bestimmte wieder das Modell die
+   Marke mit. Vorher Schritt 5 rückwärts.
+5. **Neustart der App** (Schritt 6): Eine Anleitung dafür steht in keiner Liste im Repo, auch nicht in Welle 1b.
+
+## Nicht in dieser Liste
+
+- Video-Setup je Marke: Rahmen, Figur, Folien, Stimme und Bildordner als Daten der Marke, Avatare zum Auswählen.
+- Die Werkbank als Agentensystem (Entwurf „Video-Skills und Hermes-Regie“, eigene Sitzung).
+- Event-Management und Auftragsbuch (Welle 1d).
