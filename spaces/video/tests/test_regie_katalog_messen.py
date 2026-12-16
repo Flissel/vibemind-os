@@ -476,10 +476,30 @@ def test_fehllauf_nach_erfolg_entfernt_alte_messung(tmp_path: Path) -> None:
     ordner = _eintrag(tmp_path)
     _messen(ordner, FakeClient())
     assert (ordner / "messung.json").exists()
+    assert (ordner / "transkript.json").exists()
     _scheitert(ordner, FakeClient(phasen=["ready"], laeufe=[OK], transkript=[]))
     assert not (ordner / "messung.json").exists()
+    assert not (ordner / "transkript.json").exists()
     quelle = _quelle(ordner)
     assert quelle["auswertung"] == "fehler" and quelle["laura"]["asset_id"] == "a1"
+
+
+def test_fehllauf_vor_jeder_anfrage_entfernt_alte_ergebnisse(tmp_path: Path) -> None:
+    ordner = _eintrag(tmp_path)
+    _messen(ordner, FakeClient())
+    _quelle_setzen(ordner, laura={"projekt_id": "p1"})          # unbrauchbar: Abbruch vor jeder Anfrage
+    client = FakeClient()
+    _scheitert(ordner, client)
+    assert client.namen() == []
+    assert not (ordner / "messung.json").exists() and not (ordner / "transkript.json").exists()
+
+
+def test_transkript_als_ordner_bricht_vor_laura_ab(tmp_path: Path) -> None:
+    ordner = _eintrag(tmp_path)
+    (ordner / "transkript.json").mkdir()
+    client = FakeClient()
+    assert "transkript.json" in _scheitert(ordner, client)
+    assert client.namen() == []
 
 
 # --- Falsche Formen sind MessFehler ------------------------------------------------------------------------------
@@ -592,7 +612,7 @@ def test_scheitert_die_letzte_quelle_ist_nichts_gemessen(tmp_path: Path, monkeyp
     monkeypatch.setattr(messen_modul, "quelle_schreiben", nur_fehler)
     satz = _scheitert(ordner, FakeClient())
     assert "quelle.json nicht schreibbar" in satz
-    assert not (ordner / "messung.json").exists()
+    assert not (ordner / "messung.json").exists() and not (ordner / "transkript.json").exists()
     quelle = eintrag_lesen(ordner)
     assert quelle["auswertung"] == "fehler" and quelle["laura"]["asset_id"] == "a1"
 

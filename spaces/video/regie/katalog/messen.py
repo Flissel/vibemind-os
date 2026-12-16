@@ -15,8 +15,8 @@ Grenzen, die hier gelten:
   einen absoluten Pfad.
 - Geschrieben wird atomar (Wegwerf-Datei im selben Ordner, dann ``os.replace``), UTF-8, ``\\n``, stabile
   Schluesselfolge, ohne Zeitstempel. Reihenfolge am Ende: Bilder, ``transkript.json``, ``messung.json``, zuletzt
-  ``quelle.json`` mit ``auswertung: "gemessen"``. ``messung.json`` liegt nur nach einem gelungenen Lauf da: ein neuer
-  Lauf entfernt sie zuerst, ein gescheiterter entfernt sie wieder.
+  ``quelle.json`` mit ``auswertung: "gemessen"``. ``messung.json`` und ``transkript.json`` liegen nur nach einem
+  gelungenen Lauf da: ein neuer Lauf entfernt beide zuerst, ein gescheiterter entfernt sie wieder.
 - Gewartet wird nur mit dem uebergebenen ``schlafen`` und ``uhr``; ``zeitlimit_s`` und ``takt_s`` muessen endliche
   Zahlen groesser 0 sein, sonst wird vor jeder Anfrage abgelehnt.
 - Der Client wird uebergeben; dieses Modul selbst spricht mit niemandem.
@@ -367,26 +367,30 @@ def _warten_auf_auswertung(client: LauraClient, asset_id: str, zeitlimit_s: floa
         schlafen(takt_s)
 
 
-def _messung_weg(ordner: Path) -> None:
-    pfad = ordner / MESSUNG
-    typ = ""
-    try:
-        if os.path.lexists(pfad):
-            os.unlink(pfad)
-    except OSError as fehler:
-        typ = type(fehler).__name__
-    if typ:
-        raise MessFehler(f"{ordner.name}: die alte messung.json lässt sich nicht entfernen ({typ}).")
+def _ergebnisse_weg(ordner: Path) -> None:
+    """Entfernt ``messung.json`` und ``transkript.json`` eines frueheren Laufs, bevor etwas an Laura geht."""
+    for name in (MESSUNG, TRANSKRIPT):
+        pfad = ordner / name
+        typ = ""
+        try:
+            if os.path.lexists(pfad):
+                os.unlink(pfad)
+        except OSError as fehler:
+            typ = type(fehler).__name__
+        if typ:
+            raise MessFehler(f"{ordner.name}: die alte {name} lässt sich nicht entfernen ({typ}).")
 
 
 def _fehler_vermerken(ordner: Path, quelle: dict, satz: str) -> None:
-    """``auswertung: "fehler"`` und den Satz in ``quelle.json``; ``laura`` bleibt. Scheitert das, bleibt es still:
-    der urspruengliche ``MessFehler`` geht trotzdem hinaus."""
-    try:
-        if os.path.lexists(ordner / MESSUNG) and not os.path.isdir(ordner / MESSUNG):
-            os.unlink(ordner / MESSUNG)
-    except OSError:
-        pass
+    """Entfernt ``messung.json`` und ``transkript.json``, dann ``auswertung: "fehler"`` und den Satz in
+    ``quelle.json``; ``laura`` bleibt. Scheitert das, bleibt es still: der urspruengliche ``MessFehler`` geht trotzdem
+    hinaus."""
+    for name in (MESSUNG, TRANSKRIPT):
+        try:
+            if os.path.lexists(ordner / name) and not os.path.isdir(ordner / name):
+                os.unlink(ordner / name)
+        except OSError:
+            pass
     try:
         quelle_schreiben(ordner, {**quelle, "auswertung": "fehler", "fehler": satz})
     except KatalogFehler:
@@ -458,7 +462,7 @@ def _lauf_durchfuehren(ordner: Path, quelle: dict, client: LauraClient, *, absch
         asset_id = _kennung(laura.get("asset_id")) if isinstance(laura, dict) else None
         if asset_id is None:
             raise MessFehler(LAURA_UNBRAUCHBAR)
-    _messung_weg(ordner)
+    _ergebnisse_weg(ordner)
     video = _videodatei(ordner)
 
     _laura(client.erreichbar)
