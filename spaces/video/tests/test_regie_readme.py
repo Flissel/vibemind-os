@@ -1,50 +1,73 @@
 """Die README der Regie-Pakete ist die Schnittstelle fuer die Anbindung; dieser Test haelt sie ehrlich.
 
-Geprueft wird jede Nennung in einfachen Backticks (Codebloecke mit drei Backticks nicht), die wie ein Name aus Python
-aussieht und einen Punkt traegt oder eine Klammer oeffnet:
+Was geprueft wird (``pruefen``):
 
-- ``spaces.video.regie.<paket>.<modul>.<name>`` (voller Pfad, wird importiert),
-- ``<modul>.<name>`` mit einem Modul aus ``_MODULE`` (Kurzform),
-- ``<Klasse>.<feld>`` mit einer Klasse aus diesen Modulen (Attribut, Eigenschaft oder Feld einer dataclass),
-- ``<name>(`` ohne Punkt: der Name muss in genau einem Modul aus ``_MODULE`` stehen (CSS-Funktionen wie ``var``
-  ausgenommen).
+1. Jede Spanne in einfachen Backticks ausserhalb von Codebloecken, die ganz ein Name ist (Buchstaben, Ziffern,
+   Unterstrich, auch mit Punkten, auch mit ``(…)`` und ``-> …`` dahinter). Vorher wird Leerraum um Punkte und vor ``(``
+   entfernt, damit ein Zeilenumbruch nicht an der Pruefung vorbeifuehrt. Ein solcher Name muss aufgehen:
+   - mit Punkten streng: voller Pfad ``spaces.…`` (Import), sonst erster Teil ein Modul aus ``_module()`` (alle Module
+     von ``spaces.video.regie.skills`` und ``.katalog``), ein Modul, das eines davon importiert (``video_slides``),
+     oder eine oeffentliche Klasse daraus; dann Attribut fuer Attribut (Felder einer dataclass ueber ``fields``);
+   - ohne Punkt: ein Name in einem dieser Module, ein Feld einer ihrer dataclasses, ein Parameter einer ihrer
+     Funktionen oder Klassen, ein eingebauter Name oder ein Schluesselwort von Python;
+   - ohne Klammer zusaetzlich: genau dieser Text als String-Literal im Quelltext eines dieser Module oder als Name
+     einer Eigenschaft in den Schema-Dateien (Dateinamen, JSON-Schluessel, Woerter wie ``allgemein``, Umgebungs-
+     variablen, die der Code liest), ``<modul>.py`` fuer ein Modul der Liste, oder ein Eintrag aus
+     ``_KEINE_CODENAMEN``.
+2. Eine Spanne ``name=wert``: ``name`` ist ein Parameter einer Funktion dieser Module, ``wert`` ein Literal.
+3. Mit Klammer: ganze Parameterliste und ``->`` sind Pflicht. Verglichen mit ``inspect.signature``: Name, Reihenfolge,
+   Art (vor/nach ``*``), ob es eine Vorgabe gibt, der Wert einer geschriebenen Vorgabe (``ast.literal_eval`` oder ein
+   Name im Modul; ``...`` heisst nur "hat eine Vorgabe"), und der Text nach ``->`` ohne Leerraum gleich der Annotation
+   (Text dank ``from __future__ import annotations``; sonst ``inspect.formatannotation``). Bei einer Klasse steht nach
+   ``->`` ihr Name.
+4. Jede Zeile ``python -m <modul> …`` in einem Codeblock: ``<modul>._parser()`` nimmt die Argumente an
+   (Platzhalter ``<…>`` werden zu ``x``). Es laeuft kein Befehl und kein Prozess.
+5. Eine Spanne ``--name`` steht in ``stilblatt.LESBARE_VARIABLEN`` oder passt auf ``stilblatt.EIGENE_VARIABLE``; ein
+   Pfad mit ``/`` zwischen zwei Teilen und ohne ``<…>`` liegt unter ``regie/`` oder im Repository.
 
-Vor dem Lesen wird Leerraum um Punkte und vor ``(`` entfernt, damit ein Zeilenumbruch im Pfad nicht an der Pruefung
-vorbeifuehrt. Nennungen mit Dateiendung (``stil.json``, ``freigabe.py``) oder mit ``/`` sind Dateien und zaehlen nicht.
-
-Steht eine Klammer da, muss die ganze Parameterliste dastehen. Verglichen wird mit ``inspect.signature``: Name,
-Reihenfolge, Art (vor oder nach ``*``, ``*args``, ``**kwargs``), ob es eine Vorgabe gibt und, wenn die README eine
-nennt, ihr Wert (``ast.literal_eval`` fuer Literale, ein Name wird im Modul der Funktion oder ueber ``_MODULE``
-aufgeloest; ``...`` heisst nur "hat eine Vorgabe"). Steht ``-> …`` da, muss es als Text der Annotation im Code gleichen,
-ohne jeden Leerraum verglichen (die Module nutzen ``from __future__ import annotations``, die Annotation ist also der
-Text aus dem Code; eine ausgewertete Annotation wird mit ``inspect.formatannotation`` zu Text). Fehlt ``->``, wird der
-Rueckgabetyp nicht verglichen. Kein Render, kein Kindprozess, nichts wird geschrieben.
+Nicht geprueft: Spannen, die sonst mehr als ein Name sind (JSON, Ordner wie ``skills/``, CSS wie ``opacity: 0``),
+Text ohne Backticks, die Ordnerbaeume in Codebloecken. Nichts wird geschrieben.
 """
 from __future__ import annotations
 
+import argparse
 import ast
+import builtins
+import contextlib
 import dataclasses
+import functools
 import importlib
 import inspect
+import io
+import json
+import keyword
+import pkgutil
 import re
 import sys
 from pathlib import Path
+from types import ModuleType
 
 README = Path(__file__).resolve().parents[1] / "regie" / "README.md"
 ZEILEN_MAX = 260
-_MODULE = {
-    **{name: f"spaces.video.regie.skills.{name}" for name in (
-        "ablage", "annahme", "auftrag", "bauplan", "bildpruefung", "freigabe", "freigabe_befehl", "grenzen", "huelle",
-        "probe", "selektoren", "skill", "stil", "stilblatt", "zuordnung")},
-    **{name: f"spaces.video.regie.katalog.{name}" for name in ("eintrag", "laura_client", "messen", "messwerte")},
-    "video_slides": "spaces.marketing.claw.video_slides",
+_PAKETE = ("spaces.video.regie.skills", "spaces.video.regie.katalog")
+SCHEMA_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "schema"
+
+# Woerter in Backticks, die bewusst keine Namen aus dem Code sind und sich nicht aus ihm ableiten lassen.
+# Je Eintrag die Art; eine CSS-Funktion darf mit Klammer stehen, ihr Inhalt wird nicht geprueft.
+_KEINE_CODENAMEN = {
+    "var": "CSS-Funktion im Stilblatt (var(--d))",
+    "vision": "Werkzeugsatz der Hermes-Profilvorlage (YAML, kein Python)",
 }
-_CSS_FUNKTIONEN = frozenset({"var", "translate", "scale", "calc", "url"})
-_DATEIENDUNGEN = frozenset({"json", "md", "css", "py", "png", "jpg", "mp4", "html", "yaml", "wav", "txt"})
+_CSS_FUNKTION = "CSS-Funktion"
+
+REPO = Path(__file__).resolve().parents[3]
+_CSS_VARIABLE = re.compile(r"--[a-z0-9-]+")
+_PFAD = re.compile(r"[\w.-]+(?:/[\w.-]+)+/?")
 _NENNUNG = re.compile(r"`(spaces\.video\.regie\.[\w.]+)\.(\w+)\(")
 _CODEBLOCK = re.compile(r"^```.*?^```", re.S | re.M)
 _SPANNE = re.compile(r"`([^`]+)`")
 _NAME = re.compile(r"(?P<pfad>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?P<rest>\(.*)?", re.S)
+_ZUWEISUNG = re.compile(r"(?P<name>[A-Za-z_]\w*)=(?P<wert>\S.*)", re.S)
 _ARTEN = {
     inspect.Parameter.POSITIONAL_ONLY: "nur-position",
     inspect.Parameter.POSITIONAL_OR_KEYWORD: "position-oder-name",
@@ -59,17 +82,67 @@ def _text() -> str:
     return README.read_text(encoding="utf-8")
 
 
-# --- Aufloesen ----------------------------------------------------------------------------------
+# --- Was der Code kennt -------------------------------------------------------------------------
 
 
+@functools.lru_cache(maxsize=1)
+def _module() -> dict[str, ModuleType]:
+    module: dict[str, ModuleType] = {}
+    for paket_name in _PAKETE:
+        paket = importlib.import_module(paket_name)
+        for info in pkgutil.iter_modules(paket.__path__):
+            module[info.name] = importlib.import_module(f"{paket_name}.{info.name}")
+    return module
+
+
+@functools.lru_cache(maxsize=1)
 def _klassen() -> dict[str, list[type]]:
     klassen: dict[str, list[type]] = {}
-    for modulname in _MODULE.values():
-        modul = importlib.import_module(modulname)
+    for modul in _module().values():
         for name, objekt in vars(modul).items():
-            if inspect.isclass(objekt) and objekt.__module__ == modulname and not name.startswith("_"):
+            if inspect.isclass(objekt) and objekt.__module__ == modul.__name__ and not name.startswith("_"):
                 klassen.setdefault(name, []).append(objekt)
     return klassen
+
+
+def _eigene(modul: ModuleType) -> list[object]:
+    return [o for o in vars(modul).values()
+            if (inspect.isfunction(o) or inspect.isclass(o)) and getattr(o, "__module__", None) == modul.__name__]
+
+
+@functools.lru_cache(maxsize=1)
+def _parameter_und_felder() -> frozenset[str]:
+    namen: set[str] = set()
+    for modul in _module().values():
+        for objekt in _eigene(modul):
+            if inspect.isclass(objekt) and dataclasses.is_dataclass(objekt):
+                namen |= {feld.name for feld in dataclasses.fields(objekt)}
+            with contextlib.suppress(TypeError, ValueError):
+                namen |= set(inspect.signature(objekt).parameters)
+    return frozenset(namen)
+
+
+@functools.lru_cache(maxsize=1)
+def _literale() -> frozenset[str]:
+    """Jedes String-Literal im Quelltext der Module und jeder Name einer Eigenschaft in den Schema-Dateien."""
+    werte: set[str] = set()
+    for modul in _module().values():
+        baum = ast.parse(Path(modul.__file__).read_text(encoding="utf-8"))
+        werte |= {k.value for k in ast.walk(baum) if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+
+    def eigenschaften(knoten: object) -> None:
+        if isinstance(knoten, dict):
+            if isinstance(knoten.get("properties"), dict):
+                werte.update(knoten["properties"])
+            for wert in knoten.values():
+                eigenschaften(wert)
+        elif isinstance(knoten, list):
+            for wert in knoten:
+                eigenschaften(wert)
+
+    for datei in sorted(SCHEMA_ORDNER.glob("*.json")):
+        eigenschaften(json.loads(datei.read_text(encoding="utf-8")))
+    return frozenset(werte)
 
 
 def _attribut(objekt: object, name: str) -> object:
@@ -78,12 +151,14 @@ def _attribut(objekt: object, name: str) -> object:
         return getattr(objekt, name)
     if inspect.isclass(objekt) and dataclasses.is_dataclass(objekt):
         if name in {feld.name for feld in dataclasses.fields(objekt)}:
-            return _FEHLT       # vorhanden, aber ohne Wert an der Klasse
+            return _FEHLT
     raise AttributeError(name)
 
 
-def _aufloesen(pfad: str, klassen: dict[str, list[type]]) -> object:
+def _streng(pfad: str) -> object:
+    """Ein Name mit Punkten, aufgeloest ueber Modul oder Klasse; ``LookupError``/``AttributeError`` sonst."""
     teile = pfad.split(".")
+    module = _module()
     if teile[0] == "spaces":
         for ende in range(len(teile), 0, -1):
             try:
@@ -94,12 +169,16 @@ def _aufloesen(pfad: str, klassen: dict[str, list[type]]) -> object:
             break
         else:
             raise LookupError(pfad)
-    elif teile[0] in _MODULE:
-        objekt, rest = importlib.import_module(_MODULE[teile[0]]), teile[1:]
-    elif len(klassen.get(teile[0], [])) == 1:
-        objekt, rest = klassen[teile[0]][0], teile[1:]
+    elif teile[0] in module:
+        objekt, rest = module[teile[0]], teile[1:]
+    elif len(_klassen().get(teile[0], [])) == 1:
+        objekt, rest = _klassen()[teile[0]][0], teile[1:]
     else:
-        raise LookupError(pfad)
+        importiert = {id(getattr(m, teile[0])): getattr(m, teile[0]) for m in module.values()
+                      if isinstance(getattr(m, teile[0], None), ModuleType)}
+        if len(importiert) != 1:
+            raise LookupError(pfad)
+        objekt, rest = next(iter(importiert.values())), teile[1:]
     for teil in rest:
         if objekt is _FEHLT:
             raise LookupError(pfad)
@@ -107,19 +186,25 @@ def _aufloesen(pfad: str, klassen: dict[str, list[type]]) -> object:
     return objekt
 
 
-def _einzeln(name: str) -> object:
-    treffer = [getattr(importlib.import_module(m), name) for m in _MODULE.values()
-               if hasattr(importlib.import_module(m), name)]
-    if len({id(t) for t in treffer}) != 1:
-        raise LookupError(name)
-    return treffer[0]
+def _ohne_punkt(name: str) -> list[object]:
+    """Die verschiedenen Objekte dieses Namens in den Modulen."""
+    treffer = {id(getattr(m, name)): getattr(m, name) for m in _module().values() if hasattr(m, name)}
+    return list(treffer.values())
+
+
+def _wort_bekannt(wort: str) -> bool:
+    """Ein Wort ohne Klammer, das kein Objekt sein muss: Literal, Schema, Parameter, Feld, Python, Modul-Datei."""
+    if wort in _literale() or wort in _parameter_und_felder() or wort in _KEINE_CODENAMEN:
+        return True
+    if keyword.iskeyword(wort) or hasattr(builtins, wort):
+        return True
+    return wort.endswith(".py") and wort[:-3] in _module()
 
 
 # --- Signaturen ---------------------------------------------------------------------------------
 
 
 def _aus_code(objekt: object) -> list[tuple[str, str, bool]]:
-    """(Name, Art, hat Vorgabe) je Parameter, wie der Code ihn hat."""
     return [(p.name, _ARTEN[p.kind], p.default is not inspect.Parameter.empty)
             for p in inspect.signature(objekt).parameters.values()]
 
@@ -142,7 +227,6 @@ def _klammer_ende(text: str) -> int:
 
 
 def _aus_readme(parameter: str) -> tuple[list[tuple[str, str, bool]], list[tuple[str, ast.expr | None]]]:
-    """(Name, Art, hat Vorgabe) je Parameter und (Name, Ausdruck der Vorgabe oder None) aus dem Text in den Klammern."""
     args = ast.parse(f"def f({parameter}):\n    pass\n").body[0].args
     position = [*args.posonlyargs, *args.args]
     vorgaben: list[ast.expr | None] = [None] * (len(position) - len(args.defaults)) + list(args.defaults)
@@ -170,7 +254,7 @@ def _vorgabe_gleich(ausdruck: ast.expr, echt: object, objekt: object) -> bool:
             wert = getattr(modul, pfad)
         else:
             try:
-                wert = _aufloesen(pfad, {})
+                wert = _streng(pfad)
             except (LookupError, AttributeError, ImportError):
                 return False
         return wert is echt or (type(wert) is type(echt) and wert == echt)
@@ -178,6 +262,8 @@ def _vorgabe_gleich(ausdruck: ast.expr, echt: object, objekt: object) -> bool:
 
 
 def _rueckgabe(objekt: object) -> str:
+    if inspect.isclass(objekt):
+        return objekt.__name__
     echt = inspect.signature(objekt).return_annotation
     if echt is inspect.Signature.empty:
         return ""
@@ -201,37 +287,92 @@ def _aufruf_pruefen(pfad: str, objekt: object, rest: str) -> list[str]:
         for name, ausdruck in werte:
             if ausdruck is not None and not _vorgabe_gleich(ausdruck, echte[name].default, objekt):
                 klagen.append(f"{pfad}: Vorgabe {name}={ast.unparse(ausdruck)}, im Code {echte[name].default!r}.")
-    if danach:
-        if not danach.startswith("->"):
-            klagen.append(f"{pfad}: nach der Parameterliste steht {danach!r}.")
-        elif re.sub(r"\s+", "", danach[2:]) != re.sub(r"\s+", "", _rueckgabe(objekt)):
-            klagen.append(f"{pfad}: Rueckgabe README {danach[2:].strip()!r}, Code {_rueckgabe(objekt)!r}.")
+    if not danach.startswith("->"):
+        klagen.append(f"{pfad}: nach der Parameterliste fehlt '-> {_rueckgabe(objekt)}'.")
+    elif re.sub(r"\s+", "", danach[2:]) != re.sub(r"\s+", "", _rueckgabe(objekt)):
+        klagen.append(f"{pfad}: Rueckgabe README {danach[2:].strip()!r}, Code {_rueckgabe(objekt)!r}.")
     return klagen
+
+
+# --- Pruefung -----------------------------------------------------------------------------------
+
+
+def _spanne_pruefen(roh: str) -> list[str]:
+    spanne = re.sub(r"(\w)\s+\(", r"\1(", re.sub(r"\s*\.\s*(?=[A-Za-z_])", ".", roh.strip()))
+    zuweisung = _ZUWEISUNG.fullmatch(spanne)
+    if zuweisung is not None:
+        name, wert = zuweisung["name"], zuweisung["wert"]
+        if name not in _parameter_und_felder():
+            return [f"{spanne}: {name} ist kein Parameter einer Funktion der Module."]
+        try:
+            ast.literal_eval(wert)
+        except (ValueError, SyntaxError):
+            return [f"{spanne}: {wert} ist kein Literal."]
+        return []
+    if _CSS_VARIABLE.fullmatch(spanne):
+        stilblatt = _module()["stilblatt"]
+        if spanne in stilblatt.LESBARE_VARIABLEN or stilblatt.EIGENE_VARIABLE.fullmatch(spanne):
+            return []
+        return [f"{spanne}: diese CSS-Variable kennt stilblatt nicht."]
+    if _PFAD.fullmatch(spanne) and "<" not in spanne:
+        if (README.parent / spanne).exists() or (REPO / spanne).exists():
+            return []
+        return [f"{spanne}: diesen Pfad gibt es weder unter regie/ noch im Repository."]
+    treffer = _NAME.fullmatch(spanne)
+    if treffer is None:
+        return []
+    pfad, rest = treffer["pfad"], treffer["rest"]
+    if not rest:
+        if "." in pfad:
+            try:
+                _streng(pfad)
+                return []
+            except (LookupError, AttributeError, ImportError):
+                pass
+            return [] if _wort_bekannt(pfad) else [f"{pfad}: gibt es im Code nicht."]
+        if _ohne_punkt(pfad) or pfad in _module() or _wort_bekannt(pfad):
+            return []
+        return [f"{pfad}: gibt es im Code nicht."]
+    if _KEINE_CODENAMEN.get(pfad, "").startswith(_CSS_FUNKTION):
+        return []
+    if "." in pfad:
+        try:
+            objekt = _streng(pfad)
+        except (LookupError, AttributeError, ImportError):
+            return [f"{pfad}: gibt es im Code nicht."]
+    else:
+        objekte = [o for o in _ohne_punkt(pfad) if callable(o)]
+        if len(objekte) != 1:
+            return [f"{pfad}: gibt es im Code nicht oder nicht eindeutig."]
+        objekt = objekte[0]
+    return _aufruf_pruefen(pfad, objekt, rest)
+
+
+def _befehl_pruefen(zeile: str) -> list[str]:
+    teile = zeile.split()
+    try:
+        modul = importlib.import_module(teile[2])
+        parser: argparse.ArgumentParser = modul._parser()
+    except (ImportError, AttributeError, IndexError):
+        return [f"{zeile}: kein Modul mit _parser()."]
+    argumente = ["x" if t.startswith("<") else t for t in teile[3:]]
+    try:
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            parser.parse_args(argumente)
+    except SystemExit:
+        return [f"{zeile}: der Parser von {teile[2]} nimmt das nicht an."]
+    return []
 
 
 def pruefen(text: str) -> list[str]:
     """Jede Klage zu einer Nennung in ``text``; leer heisst: jede Nennung stimmt mit dem Code."""
-    klassen = _klassen()
     klagen: list[str] = []
+    for block in _CODEBLOCK.findall(text):
+        for zeile in block.splitlines():
+            if zeile.startswith("python -m "):
+                klagen += _befehl_pruefen(zeile)
     for roh in _SPANNE.findall(_CODEBLOCK.sub("", text)):
-        spanne = re.sub(r"(\w)\s+\(", r"\1(", re.sub(r"\s*\.\s*(?=[A-Za-z_])", ".", roh.strip()))
-        treffer = _NAME.fullmatch(spanne)
-        if treffer is None:
-            continue
-        pfad, rest = treffer["pfad"], treffer["rest"]
-        if "." not in pfad and not rest:
-            continue
-        if not rest and pfad.rsplit(".", 1)[-1] in _DATEIENDUNGEN:
-            continue
-        if "." not in pfad and pfad in _CSS_FUNKTIONEN:
-            continue
-        try:
-            objekt = _aufloesen(pfad, klassen) if "." in pfad else _einzeln(pfad)
-        except (LookupError, AttributeError, ImportError):
-            klagen.append(f"{pfad}: gibt es im Code nicht.")
-            continue
-        if rest:
-            klagen += _aufruf_pruefen(pfad, objekt, rest)
+        klagen += _spanne_pruefen(roh)
     return klagen
 
 
@@ -262,11 +403,34 @@ def test_pruefung_findet_falsches_feld_falsche_vorgabe_falsche_rueckgabe():
     assert "Rueckgabe README 'list[str]'" in klagen[2]
 
 
-def test_pruefung_sieht_umbruch_im_pfad_kurzform_und_fehlende_parameter():
-    text = ("`spaces.video.regie.skills.\n  zuordnung.zuordnen (auftrag)` und `freigabe.uebersicht(wurzel=None) -> int`"
-            " und `ist_probe(zuordnung)` und `zuordnung.zuordnen(…)` und `grenzen.GIBT_ES_NICHT`.")
+def test_pruefung_findet_namen_ausnahme_pfeil_und_befehl():
+    text = ("Ordner: `skills_ordnr`. Fehler: `ZuordnungsFehler`. Ohne Pfeil:\n"
+            "`spaces.video.regie.skills.zuordnung.ist_probe(zuordnung, aussehen)`.\n"
+            "```text\npython -m spaces.video.regie.skills.freigabe_befehl freigeben <skill> --marke <marke>\n```\n"
+            "Richtig: `skills_ordner(wurzel) -> Path`, `ZuordnungFehler`, `KeinDownload`, `VIDEO_SKILL_ABLAGE`.\n"
+            "```text\npython -m spaces.video.regie.skills.freigabe_befehl liste\n```\n")
     klagen = pruefen(text)
-    assert len(klagen) == 5, klagen
+    assert len(klagen) == 4, klagen
+    assert any(k.startswith("skills_ordnr: gibt es") for k in klagen)
+    assert any(k.startswith("ZuordnungsFehler: gibt es") for k in klagen)
+    assert any("fehlt '-> bool'" in k for k in klagen)
+    assert any("--marke" in k and "nimmt das nicht an" in k for k in klagen)
+
+
+def test_pruefung_findet_css_variable_und_pfad():
+    text = ("`--akzent`, `--skill-rand`, `--farbe`; `skills/schema/stil.schema.json`, `skills/schema/alt.schema.json`, "
+            "`<Ablage>/skills/<name>/`, `var(--d, 0s)`.")
+    klagen = pruefen(text)
+    assert len(klagen) == 2, klagen
+    assert klagen[0].startswith("--farbe:") and klagen[1].startswith("skills/schema/alt.schema.json:")
+
+
+def test_pruefung_sieht_umbruch_im_pfad_kurzform_und_fehlende_parameter():
+    text = ("`spaces.video.regie.skills.\n  zuordnung.zuordnen (auftrag) -> Zuordnung` und "
+            "`freigabe.uebersicht(wurzel=None) -> int` und `ist_probe(zuordnung) -> bool` und "
+            "`zuordnung.zuordnen(…)` und `grenzen.GIBT_ES_NICHT` und `wurzell=None`.")
+    klagen = pruefen(text)
+    assert len(klagen) == 6, klagen
 
 
 def test_readme_nennt_die_schnittstelle():
