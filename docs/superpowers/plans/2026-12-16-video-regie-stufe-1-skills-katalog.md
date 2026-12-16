@@ -1251,6 +1251,16 @@ Diese Schritte brauchen echte Dienste. Kein Modell, kein ElevenLabs, kein Higgsf
   (e) Bildprüfung (Task 13): das Quadrat „lief“ ist in allen 18 Bildern grün (führt HyperFrames das Prüfskript aus?);
   Gegenproben mit drei absichtlich schlechten Stilblättern in einer Kopie (Text aus dem Bild geschoben, Text verdeckt,
   Rahmen verändert) fallen durch; Dauer und Speicher je Folie messen und der Koordination melden.
+  Pflicht-Gegenproben aus der dritten Prüfung der Textprüfung (16.12.; diese vier bestehen die Textprüfung und müssen
+  in der Bildprüfung durchfallen, sonst ist die Bildprüfung nicht abgenommen):
+  (B1, verdeckt die Zeile darüber) `.codezeilen li { box-shadow: 0 -12px 0 12px var(--grund) }`;
+  (B2, schiebt Text aus dem Bild und unter den Rahmen) `.codezeilen li { border-top: 12px solid var(--linie);
+  border-bottom: 12px solid var(--linie) }` und `.agenda li { border-width: 12px }`;
+  (B3, Agenda-Punkte bleiben blass) `@keyframes skill-auf { from { opacity: 0 } } .agenda li { animation: skill-auf
+  .4s ease-out both }`;
+  (B4, Schrift sprengt die Zeilenrechnung) `.punkte li { font-family: var(--schrift-anzeige); font-weight:
+  var(--gewicht-anzeige) }`. Fällt eine davon nicht durch, weil die Textprüfung sie inzwischen ablehnt, gilt sie als
+  erledigt; die Probe-Inhalte brauchen dafür eine Folie mit voller Code-Karte und eine mit voller Agenda.
   Einrichtung (Entscheidung der Koordination, 16.12.): `node_modules` der Werkbank einmal lesend aus dem
   Betriebs-Checkout in den eigenen Arbeitsbaum kopieren (`robocopy /E`, kein `/MIR`, kein `/MOVE`, keine Junction;
   danach gleiche Dateizahl, `git status` zeigt nichts Neues). Erst zur Abnahme kopieren, nicht vorher: Solange der
