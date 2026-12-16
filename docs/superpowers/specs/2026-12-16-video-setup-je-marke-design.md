@@ -390,10 +390,26 @@ Nennung am fertigen Video. Baut auf der Annahme in Abschnitt 3 und wartet auf da
 
 - Freigegeben heißt: für alle eingerichteten Marken. Heute gehören alle Marken demselben Betreiber. Kommen Marken
   fremder Kunden dazu, muss die Freigabe auf die Marken desselben Dachs begrenzt werden.
-- Dasselbe gilt für Ordner: Jeder, der eine Markenseite bedient, kann der Marke jeden gemeldeten Ordner zuteilen
-  (F11). Mit Marken fremder Kunden braucht das Zuteilen eine eigene Berechtigung.
+- Ordner (berichtigt 16.12., F11 gilt nicht mehr): Die Markenseite teilt keine Ordner zu, sie zeigt nur die
+  zugeteilten an. Zuteilen kann nur der Betreiber, siehe unten „Marken sehen einander nicht“.
 - Die Datenbank kann nicht prüfen, ob ein Ordner-Name am Rechner existiert. Das prüft nur der Arbeiter.
 - Stimmen haben keinen Besitzer. Eine geklonte Stimme einer Person kann jede Marke wählen.
+- **Bekannte Grenze, nicht gelöst (Nachtrag 16.12.):** Jede Marke sieht in der Auswahl die Namen aller Stimmen des
+  Kontos. So hat es der Betreiber verlangt („die ganzen Stimmen … auf der Markenseite auswählen“), und heute gehören
+  alle Marken ihm. Die Namen vergibt das Konto aber frei. Heißt eine Stimme nach einer Marke oder nach der Person
+  dahinter, erfährt eine andere Marke genau das, was „Marken sehen einander nicht“ ausschließt. Regel bis dahin:
+  Stimmen im Konto nie nach Marke oder Person benennen. Bevor eine Marke dazukommt, die nicht dem Betreiber gehört,
+  braucht die Auswahl ein Marken-Feld je Stimme mit derselben Sichtbarkeit wie bei den Skills.
+- **Marken sehen einander nicht (Vorgabe der Koordination, 16.12.):** Eine Marke erfährt über eine fremde Figur nur,
+  dass sie freigegeben ist (`eigen: false`), nie die Kennung der Besitzer-Marke. Skills sieht und setzt sie nur, wenn
+  sie der Marke gehören oder allgemein sind. Ordner sieht sie nur, wenn sie ihr zugeteilt sind; zuteilen und
+  abwählen kann nur der Betreiber an der Datenbank (`video_setup_ordner_zuteilen`), eine Seite dafür fehlt. Zwei
+  bekannte Grenzen bleiben stehen: Kennungen von Figuren sind über alle Marken eindeutig, eine Marke, die `eule_2`
+  bekommt, weiß also, dass es irgendwo `eule` gibt (ohne die Marke). Und wer eine Figur freigibt, sieht, von wie
+  vielen Marken sie gewählt ist, nicht von welchen; das ist gewollt.
+- **`allgemein` ist ein reservierter Name.** In der Meldung der Skills steht `allgemein` für „Skill für alle Marken“.
+  Eine Marke darf deshalb nie diese Kennung tragen: 117 sperrt sie an der Tabelle der Marken, und `verify_117` prüft
+  es.
 - Zwischen dem Ausliefern des Setups und dem Eintragen der Ordner hätte eine Marke keine Bildschirm- und Code-Folien.
   Der Übergang legt die Reihenfolge deshalb fest (Abschnitt 13).
 - Die Namen der Ordner und Stimmen hält die API nur im Speicher, wie heute die Stimmen. Nach einem Neustart der API
@@ -490,6 +506,26 @@ Dateien fasst der Bau nicht an. Er liefert alles, was daneben steht:
 
 Gesperrt bleibt: Ausrollen, Neustart, Migration an der echten Datenbank, Merge, jeder Aufruf von ElevenLabs oder
 Higgsfield.
+
+### Wo die Routen hängen (Nachtrag aus dem Bau, 16.12.)
+
+Die Routen des Video-Setups hängen nicht in `api/server.py`, sondern am Ende von `api/marke.py` an den zwei Routern,
+die `server.py` schon einbindet. Das ist Absicht und kein Versehen:
+
+- `api/server.py` und `api/video.py` gehören während dieses Baus einer anderen laufenden Arbeit (Claim
+  `cc-messbarkeit` in der Arbeitsliste). Ein vorhandener Wächter,
+  `tests/test_migration_112.py::test_kein_video_py_server_py`, hält das fest. Dieser Bau ändert beide Dateien nicht.
+- Folge für die Pfade: Die Routen der Markenseite liegen unter `/api/pult/video-setup/…`. Die Routen der Arbeiter
+  liegen unter `/api/marke/arbeiter/video-setup/…` (`konto-stimmen`, `ordner`, `foliensaetze`, `figur-vorschlag`,
+  `figuren/{kennung}/{bild}`, `marke/{mandant}`, `marke/{mandant}/skill`) und nicht, wie zuerst geplant, unter
+  `/api/werkbank/arbeiter/…`.
+- Das Präfix `/api/marke/arbeiter/` ist in `server.py` vom allgemeinen Schlüssel der API ausgenommen. Der Schlüssel
+  der Arbeiter, den jede Route selbst prüft, ist dort der einzige Schutz. Deshalb gibt es je Route einen Test (ohne
+  Schlüssel, falscher Schlüssel) und einen Test über alle Routen unter dem Präfix, der scheitert, wenn eine neue
+  Route ohne diese Prüfung dazukommt.
+- Wer die Routen später nach `server.py` umziehen will: erst wenn der fremde Claim zu ist, und dann mit dem Wächter
+  in `test_migration_112` zusammen. Aufrufer am PC rufen die Funktionen aus `claw/video_setup.py`, nicht die Pfade;
+  ein Umzug ändert deshalb nur dieses eine Modul.
 
 ### Noch offen für den Betreiber
 

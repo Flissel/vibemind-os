@@ -41,7 +41,7 @@
 | `spaces/marketing/db/117_video_setup.sql`, `db/verify_117.sql` | 1 | Tabellen, Funktionen, Figur `tux` |
 | `spaces/marketing/tests/test_migration_117.py` | 1 | statisch und gegen Wegwerf-Postgres |
 | `spaces/marketing/api/video_setup.py` | 2, 3 | Lesen, Speichern, Melden, Figuren, Hörprobe, Routen |
-| `spaces/marketing/api/server.py` | 2 | nur zwei `include_router`-Zeilen |
+| `spaces/marketing/api/marke.py` | 2, 3b | am Dateiende die zwei Router des Video-Setups einhängen; beim Löschen einer Marke die Figur-Ordner entfernen. **Nicht** `api/server.py`: die Datei gehört einer anderen laufenden Arbeit (Claim `cc-messbarkeit`, Wächter `tests/test_migration_112.py::test_kein_video_py_server_py`), siehe Entwurf, Abschnitt 16a „Wo die Routen hängen“ |
 | `spaces/marketing/tests/test_video_setup_api.py` | 2, 3 | API-Tests |
 | `spaces/marketing/api/oberflaeche/marke_video.py` | 4 | Abschnitt „Video“ |
 | `spaces/marketing/api/oberflaeche/marke.py`, `oberflaeche/__init__.py` | 4 | nur Einhängen |
@@ -101,7 +101,7 @@
 
 **Files:**
 - Create: `spaces/marketing/api/video_setup.py`
-- Modify: `spaces/marketing/api/server.py` (zwei Zeilen neben den anderen `include_router`)
+- Modify: `spaces/marketing/api/marke.py` (am Dateiende: Import von `video_setup` und zwei `include_router` an `pult_router` und `arbeiter_router`). **Berichtigt 16.12.:** zuerst stand hier `api/server.py`; die Datei gehört einer anderen laufenden Arbeit und bleibt auf dem Stand von master.
 - Test: `spaces/marketing/tests/test_video_setup_api.py` (Datenbank ersetzt wie in `test_video_api.py`)
 
 **Interfaces:**
@@ -111,7 +111,8 @@
   - `lesen(mandant: str) -> dict`: `{"setup": …, "figuren": …, "auswahl": {"stimmen": [...], "bild_ordner": [...], "code_ordner": [...], "foliensaetze": [...]}, "eingerichtet": bool}`. `eingerichtet` ist `False`, wenn 117 fehlt; dann sind die übrigen Felder leer.
   - `speichern(mandant: str, werte: dict, von: str) -> dict`: Sätze der Datenbank werden zu `HTTPException(422, satz)`.
   - `pult_router = APIRouter(prefix="/api/pult/video-setup")`: `GET /{mandant}`, `POST /{mandant}`.
-  - `arbeiter_router = APIRouter(prefix="/api/werkbank/arbeiter")`: `POST /konto-stimmen` (`{"stimmen": [{kennung, name, art, sprache, probe}]}`), `POST /ordner` (`{"bild": [...], "code": [...]}`), `POST /foliensaetze` (`{"saetze": [{name, format, fuehrt_zu}]}`), `GET /video-setup/{mandant}`, `POST /figur-vorschlag` (`{mandant, beschreibung, wozu, preis_hinweis}`), `POST /video-setup/{mandant}/skill` (`{format, skill}`).
+  - **Berichtigt 16.12. (Pfade):** Die Arbeiter-Routen liegen unter `/api/marke/arbeiter/video-setup/…`, weil sie an `marke.arbeiter_router` hängen: `konto-stimmen`, `ordner`, `foliensaetze`, `figur-vorschlag`, `figuren/{kennung}/{bild}`, `marke/{mandant}` (statt `GET /video-setup/{mandant}`), `marke/{mandant}/skill`. Die Pult-Routen bleiben unter `/api/pult/video-setup/…`. Wo dieser Plan weiter unten noch die alten Pfade nennt, gelten diese. Je Arbeiter-Route ein Test ohne und mit falschem Schlüssel, dazu ein Test über alle Routen unter `/api/marke/arbeiter/`.
+  - Ursprünglich: `arbeiter_router = APIRouter(prefix="/api/werkbank/arbeiter")`: `POST /konto-stimmen` (`{"stimmen": [{kennung, name, art, sprache, probe}]}`), `POST /ordner` (`{"bild": [...], "code": [...]}`), `POST /foliensaetze` (`{"saetze": [{name, format, fuehrt_zu}]}`), `GET /video-setup/{mandant}`, `POST /figur-vorschlag` (`{mandant, beschreibung, wozu, preis_hinweis}`), `POST /video-setup/{mandant}/skill` (`{format, skill}`).
 
 - [ ] **Step 1: Tests schreiben:** `test_arbeiter_ohne_schluessel_401`; `test_konto_stimmen_melden_ruft_gemeldet_setzen` (Angaben `art`, `sprache`, `probe` landen in `angaben`); `test_ordner_melden_filtert_nach_muster` (Name `Bilder A` fällt weg, `bilder_a` bleibt); `test_setup_ohne_werk` (`GET /video-setup/vibemind`); `test_speichern_422_mit_satz_der_datenbank`; `test_fuer_arbeit_none_ohne_117` (Datenbank wirft „function … does not exist“ → `None`); `test_lesen_nicht_eingerichtet`; `test_vorschlag_anlegen`; `test_skill_setzen`.
 - [ ] **Step 2: rot.** **Step 3: bauen.** **Step 4: grün**, dazu `python -m pytest spaces/marketing/tests/test_video_api.py -q` unverändert grün.
