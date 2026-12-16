@@ -219,12 +219,29 @@ def test_kennung_wird_maskiert() -> None:
     assert "/../" not in url
 
 
-@pytest.mark.parametrize("kennung", ["", ".", "..", 5, None])
-def test_leere_oder_punkt_kennung_abgelehnt(kennung: object) -> None:
+@pytest.mark.parametrize("methode", ["schnitte", "transkript", "asset", "import_stand", "auswertung",
+                                     "auswertung_starten", "bild", "importieren"])
+@pytest.mark.parametrize("kennung", ["\ud800", "", ".", "..", None, 7, "a\nb", "a\x00b", "a​b"])
+def test_unbrauchbare_kennung_nur_laura_fehler(tmp_path: Path, methode: str, kennung: object) -> None:
+    datei = tmp_path / "video.mp4"
+    datei.write_bytes(b"\x00")
     client, attrappe = _client()
-    with pytest.raises(LauraFehler):
-        client.schnitte(kennung)  # type: ignore[arg-type]
+    aufrufe = {
+        "bild": lambda: client.bild(kennung, 3),  # type: ignore[arg-type]
+        "importieren": lambda: client.importieren(kennung, datei, "anzeige"),  # type: ignore[arg-type]
+    }
+    with pytest.raises(LauraFehler) as fehler:
+        aufrufe.get(methode, lambda: getattr(client, methode)(kennung))()
+    assert type(fehler.value) is LauraFehler
     assert attrappe.aufrufe == []
+    if isinstance(kennung, str) and kennung not in ("", ".", ".."):
+        assert kennung not in str(fehler.value)
+
+
+@pytest.mark.parametrize("zeitlimit", [0, -1.0, float("nan"), float("inf"), 10 ** 400, True, "30"])
+def test_zeitlimit_geprueft(zeitlimit: object) -> None:
+    with pytest.raises(LauraFehler):
+        LauraClient(basis=BASIS, zeitlimit_s=zeitlimit, senden=Attrappe())  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("frame", [-1, 1.5, True, "3"])
@@ -254,6 +271,18 @@ def test_fehlertext_rumpf_gekuerzt() -> None:
     with pytest.raises(LauraFehler) as fehler:
         client.erreichbar()
     assert str(fehler.value).count("x") == 200
+
+
+def test_token_auch_kodiert_ersetzt() -> None:
+    token = 'to"k%1'  # das Anfuehrungszeichen aendern beide Kodierungen, das Prozentzeichen die URL-Kodierung
+    rumpf = b'roh to"k%1 url to%22k%251 json to\\"k%1'
+    client, _ = _client({("GET", "/assets/a1/shots"): (500, rumpf)}, token=token)
+    with pytest.raises(LauraFehler) as fehler:
+        client.schnitte("a1")
+    satz = str(fehler.value)
+    assert satz.endswith("roh <token> url <token> json <token>")
+    for form in (token, "to%22k%251", 'to\\"k%1'):
+        assert form not in _ganzer_text(fehler.value)
 
 
 def test_leeres_token_ersetzt_nichts() -> None:
@@ -335,9 +364,25 @@ def test_fremde_antworten_sind_laura_fehler(aufruf: str, schluessel: tuple[str, 
 
 
 def test_importieren_ohne_asset_id(tmp_path: Path) -> None:
+    datei = tmp_path / "video.mp4"
+    datei.write_bytes(b"\x00")
     client, _ = _client({("POST", "/projects/p1/assets/import"): (202, _json({"asset_id": 5}))})
     with pytest.raises(LauraFehler):
-        client.importieren("p1", tmp_path / "video.mp4", "erklaer-001 (Messung)")
+        client.importieren("p1", datei, "erklaer-001 (Messung)")
+
+
+@pytest.mark.parametrize("art", ["fehlt", "ordner", "none", "text"])
+def test_importieren_nur_vorhandene_datei(tmp_path: Path, art: str) -> None:
+    ordner = tmp_path / "geheimer-ordner"
+    ordner.mkdir()
+    vorhanden = ordner / "video.mp4"
+    vorhanden.write_bytes(b"\x00")
+    datei = {"fehlt": ordner / "fehlt.mp4", "ordner": ordner, "none": None, "text": str(vorhanden)}[art]
+    client, attrappe = _client({("POST", "/projects/p1/assets/import"): (202, _json({"asset_id": "a1"}))})
+    with pytest.raises(LauraFehler) as fehler:
+        client.importieren("p1", datei, "anzeige")  # type: ignore[arg-type]
+    assert attrappe.aufrufe == []
+    assert "geheimer-ordner" not in str(fehler.value)
 
 
 def test_projekt_anlegen_ohne_id() -> None:
@@ -455,6 +500,20 @@ def test_senden_urllib_http_fehler_als_code(monkeypatch: pytest.MonkeyPatch) -> 
     fehler = urllib.error.HTTPError(BASIS + "/healthz", 500, "Fehler", {}, rumpf)  # type: ignore[arg-type]
     monkeypatch.setattr(laura_client, "_oeffner", lambda: _Oeffner(fehler=fehler))
     assert senden_urllib("GET", BASIS + "/healthz", None, {}, 1.0) == (500, b"boom")
+
+
+class _SperrigerFehler(urllib.error.HTTPError):
+    def close(self) -> None:
+        raise KeyError("fp")
+
+
+@pytest.mark.parametrize("rumpf, erwartet", [(None, b""), (b"boom", b"boom")])
+def test_senden_urllib_schliessen_wirft_nie(monkeypatch: pytest.MonkeyPatch, rumpf: bytes | None,
+                                            erwartet: bytes) -> None:
+    fp = io.BytesIO(rumpf) if rumpf is not None else None
+    fehler = _SperrigerFehler(BASIS + "/healthz", 500, "Fehler", {}, fp)  # type: ignore[arg-type]
+    monkeypatch.setattr(laura_client, "_oeffner", lambda: _Oeffner(fehler=fehler))
+    assert senden_urllib("GET", BASIS + "/healthz", None, {}, 1.0) == (500, erwartet)
 
 
 def test_senden_urllib_verbindungsfehler_wirft(monkeypatch: pytest.MonkeyPatch) -> None:

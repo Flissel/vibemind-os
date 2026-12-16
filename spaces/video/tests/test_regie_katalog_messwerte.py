@@ -73,6 +73,63 @@ def test_dauer_ohne_frames_aus_letztem_schnitt() -> None:
     assert ergebnis["woerter_je_minute"] == 300.0
 
 
+def test_dauer_nie_kuerzer_als_die_schnitte() -> None:
+    ergebnis = messwerte(SCHNITTE, SEGMENTE, rate_num=30, rate_den=1, dauer_frames=100)
+    assert ergebnis["dauer_s"] == 20.0
+    assert ergebnis == messwerte(SCHNITTE, SEGMENTE, rate_num=30, rate_den=1, dauer_frames=600)
+    assert messwerte(SCHNITTE, SEGMENTE, rate_num=30, rate_den=1, dauer_frames=900)["dauer_s"] == 30.0
+
+
+GROSS = 10 ** 400
+
+
+def _eingaben(feld: str, wert: object) -> tuple[list[dict], dict[str, object]]:
+    schnitte = [dict(s) for s in SCHNITTE]
+    kwargs: dict[str, object] = {"rate_num": 30, "rate_den": 1, "dauer_frames": 600,
+                                 "abschnitte": [dict(a) for a in ABSCHNITTE]}
+    if feld in ("src_in_frame", "src_out_frame_exclusive"):
+        schnitte[1][feld] = wert
+    elif feld == "ab_s":
+        kwargs["abschnitte"][-1]["ab_s"] = wert  # type: ignore[index]
+    else:
+        kwargs[feld] = wert
+    return schnitte, kwargs
+
+
+FELDER = ("rate_num", "rate_den", "dauer_frames", "src_in_frame", "src_out_frame_exclusive", "ab_s")
+WERTE = {"riesig": GROSS, "riesig-negativ": -GROSS, "bool": True, "nan": float("nan"), "inf": float("inf"),
+         "text": "30", "none": None}
+
+
+# dauer_frames=None ist gueltig (die Dauer kommt dann aus den Schnitten) und fehlt deshalb hier.
+@pytest.mark.parametrize("feld, wert", [pytest.param(f, w, id=f"{f}-{name}") for f in FELDER
+                                        for name, w in WERTE.items() if not (f == "dauer_frames" and w is None)])
+def test_jede_ungueltige_zahl_ist_value_error(feld: str, wert: object) -> None:
+    schnitte, kwargs = _eingaben(feld, wert)
+    with pytest.raises(ValueError) as fehler:
+        messwerte(schnitte, SEGMENTE, **kwargs)  # type: ignore[arg-type]
+    assert type(fehler.value) is ValueError
+    assert 0 < len(str(fehler.value)) < 200
+
+
+@pytest.mark.parametrize("abschnitte", [
+    pytest.param([{"name": "a", "ab_s": GROSS}], id="erster-riesig"),
+    pytest.param([{"name": "a", "ab_s": 0}, {"name": "b", "ab_s": GROSS}], id="zweiter-riesig"),
+    pytest.param([{"name": "a", "ab_s": 0}, {"name": "b", "ab_s": 1e308}], id="zweiter-1e308"),
+])
+def test_riesige_startsekunde_ist_value_error(abschnitte: list[dict]) -> None:
+    with pytest.raises(ValueError) as fehler:
+        messwerte(SCHNITTE, SEGMENTE, rate_num=30, rate_den=1, abschnitte=abschnitte)
+    assert type(fehler.value) is ValueError
+
+
+def test_riesiger_schnitt_ist_value_error() -> None:
+    schnitte = [{"src_in_frame": GROSS, "src_out_frame_exclusive": GROSS + 30}]
+    with pytest.raises(ValueError) as fehler:
+        messwerte(schnitte, [], rate_num=30, rate_den=1)
+    assert type(fehler.value) is ValueError
+
+
 def test_ueberlappende_schnitte_zaehlen_einzeln() -> None:
     schnitte = [{"src_in_frame": 0, "src_out_frame_exclusive": 60}, {"src_in_frame": 30,
                                                                       "src_out_frame_exclusive": 90}]

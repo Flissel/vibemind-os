@@ -13,6 +13,7 @@ Grenzen, die hier gelten:
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import math
@@ -109,21 +110,40 @@ def senden_urllib(methode: str, url: str, daten: bytes | None, kopf: dict[str, s
         try:
             rumpf = _lesen(fehler, deckeln=False) if fehler.fp is not None else b""
         finally:
-            fehler.close()
+            with contextlib.suppress(Exception):  # Schliessen darf die Antwort nicht verdecken
+                fehler.close()
         return int(fehler.code), rumpf
 
 
 def _kennung(wert: object) -> str:
-    """Eine Kennung, die sicher in einen Pfad darf: maskiert, nicht leer, kein ``.`` oder ``..``."""
-    if not isinstance(wert, str) or wert in ("", ".", ".."):
+    """Eine Kennung, die sicher in einen Pfad darf: maskiert, nicht leer, kein ``.`` oder ``..``, nur druckbare
+    Zeichen. Sonst ``LauraFehler``; der Satz nennt die Kennung nicht."""
+    maskiert = None
+    if isinstance(wert, str) and wert not in ("", ".", "..") and wert.isprintable():
+        try:
+            maskiert = urllib.parse.quote(wert, safe="")
+        except ValueError:  # z. B. ein einzelnes Surrogat; der Satz entsteht unten
+            maskiert = None
+    if maskiert is None:
         raise LauraFehler("Eine Kennung fuer Laura fehlt oder ist unbrauchbar.")
-    return urllib.parse.quote(wert, safe="")
+    return maskiert
+
+
+def _token_formen(token: str) -> list[str]:
+    """Das Token roh, URL-kodiert und JSON-maskiert, laengste zuerst; leer ergibt keine Form."""
+    if not token:
+        return []
+    return sorted({token, urllib.parse.quote(token, safe=""), json.dumps(token)[1:-1]}, key=len, reverse=True)
+
+
+def _ohne_token(text: str, token: str) -> str:
+    for form in _token_formen(token):
+        text = text.replace(form, "<token>")
+    return text
 
 
 def _kurz(rumpf: bytes, token: str) -> str:
-    text = rumpf.decode("utf-8", "replace")
-    if token:
-        text = text.replace(token, "<token>")
+    text = _ohne_token(rumpf.decode("utf-8", "replace"), token)
     return " ".join(text.split())[:RUMPF_IM_SATZ]
 
 
@@ -141,13 +161,17 @@ class LauraClient:
         if not isinstance(self.token, str) or any(not 0x21 <= ord(z) <= 0x7E for z in self.token):
             raise LauraFehler("Das Laura-Token enthaelt unzulaessige Zeichen.")
         zeit = self.zeitlimit_s
-        if isinstance(zeit, bool) or not isinstance(zeit, (int, float)) or not math.isfinite(zeit) or zeit <= 0:
+        gueltig = False
+        if not isinstance(zeit, bool) and isinstance(zeit, (int, float)):
+            with contextlib.suppress(OverflowError):  # eine riesige ganze Zahl passt in keine Gleitkommazahl
+                gueltig = math.isfinite(float(zeit)) and zeit > 0
+        if not gueltig:
             raise LauraFehler("Das Zeitlimit fuer Laura muss eine positive Zahl sein.")
 
     # --- Bausteine ------------------------------------------------------------------------------------------------
 
     def _ohne_token(self, satz: str) -> str:
-        return satz.replace(self.token, "<token>") if self.token else satz
+        return _ohne_token(satz, self.token)
 
     def _fehler(self, satz: str) -> LauraFehler:
         return LauraFehler(self._ohne_token(satz))
@@ -234,9 +258,18 @@ class LauraClient:
         return self._text(angelegt, "id", "POST", "/projects")
 
     def importieren(self, projekt_id: str, datei: Path, anzeige: str) -> str:
-        """Laura liest die Datei von diesem Rechner ein; Rueckgabe ist die Kennung des neuen Assets."""
+        """Laura liest die Datei von diesem Rechner ein; Rueckgabe ist die Kennung des neuen Assets.
+
+        ``datei`` muss ein ``Path`` auf eine vorhandene gewoehnliche Datei sein, sonst ``LauraFehler`` ohne Pfad im
+        Satz und ohne Anfrage."""
         muster = "/projects/{id}/assets/import"
-        nutzlast = {"source_path": str(Path(datei).resolve()), "display_name": anzeige}
+        pfad = None
+        if isinstance(datei, Path):
+            with contextlib.suppress(OSError, ValueError):  # der Satz entsteht unten, ohne den Pfad
+                pfad = str(datei.resolve()) if datei.is_file() else None
+        if pfad is None:
+            raise LauraFehler("Die Videodatei fuer Laura fehlt oder ist keine gewoehnliche Datei.")
+        nutzlast = {"source_path": pfad, "display_name": anzeige}
         antwort = self._objekt("POST", f"/projects/{_kennung(projekt_id)}/assets/import", muster, 202, nutzlast)
         return self._text(antwort, "asset_id", "POST", muster)
 

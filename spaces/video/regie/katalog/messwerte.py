@@ -8,10 +8,14 @@ Entscheidungen:
   Reihenfolge der Eingaben ab.
 - Ein Schnitt braucht ganze Zahlen ``src_in_frame >= 0`` und ``src_out_frame_exclusive > src_in_frame``, sonst
   ``ValueError``. Ueberlappungen und Luecken zwischen Schnitten werden nicht korrigiert: jeder Schnitt zaehlt mit
-  seiner eigenen Laenge. Ein gegebenes ``dauer_frames`` gilt so, wie es ist, auch wenn ein Schnitt dahinter endet.
+  seiner eigenen Laenge.
+- Dauer: ``dauer_frames``, aber nie weniger als das groesste ``src_out_frame_exclusive`` der Schnitte. Ist
+  ``dauer_frames`` kleiner (oder fehlt es), gilt das groesste Schnittende; es wird nie weniger Zeit gezaehlt, als die
+  Schnitte abdecken.
 - Ein Segment ohne Text (fehlt, kein ``str``, kein Objekt) zaehlt null Woerter.
-- Das Ergebnis traegt nur endliche Zahlen. Was sich nicht als endliche Gleitkommazahl schreiben laesst, ist ein
-  ``ValueError``.
+- Jede ungueltige Zahl (``bool``, ``NaN``, unendlich, Text, ``None``, zu gross fuer eine Gleitkommazahl) ist ein
+  ``ValueError`` mit kurzem Satz; keine andere Ausnahme verlaesst ``messwerte``. Das Ergebnis traegt nur endliche
+  Zahlen.
 """
 
 from __future__ import annotations
@@ -67,10 +71,12 @@ def _woerter(segmente: object) -> int:
 
 
 def _anteile(abschnitte: object, dauer_s: Fraction) -> list[dict[str, Any]]:
-    if abschnitte is None or abschnitte == []:
+    if abschnitte is None:
         return []
     if not isinstance(abschnitte, list):
         raise ValueError("Die Abschnitte sind keine Liste.")
+    if not abschnitte:
+        return []
     marken: list[tuple[str, Fraction]] = []
     for abschnitt in abschnitte:
         if not isinstance(abschnitt, dict):
@@ -78,7 +84,10 @@ def _anteile(abschnitte: object, dauer_s: Fraction) -> list[dict[str, Any]]:
         name, ab = abschnitt.get("name"), abschnitt.get("ab_s")
         if not isinstance(name, str) or not name:
             raise ValueError("Ein Abschnitt hat keinen Namen.")
-        if isinstance(ab, bool) or not isinstance(ab, (int, float, Fraction)) or not math.isfinite(ab):
+        # Ganze Zahlen und Brueche sind exakt und immer endlich; nur eine Gleitkommazahl kann NaN oder unendlich sein.
+        # (math.isfinite auf einer riesigen ganzen Zahl wuerde OverflowError werfen.)
+        if (isinstance(ab, bool) or not isinstance(ab, (int, float, Fraction))
+                or (isinstance(ab, float) and not math.isfinite(ab))):
             raise ValueError("Ein Abschnitt hat keine endliche Startsekunde.")
         marken.append((name, Fraction(ab)))
     if marken[0][1] != 0:
@@ -99,10 +108,13 @@ def messwerte(schnitte: list[dict], segmente: list[dict], *, rate_num: int, rate
     if not _ganzzahl(rate_num) or not _ganzzahl(rate_den) or rate_num <= 0 or rate_den <= 0:
         raise ValueError("Die Bildrate braucht ganze Zahlen groesser 0.")
     gelesen = _schnitte_lesen(schnitte)
+    letztes_ende = max(ende for _, ende in gelesen)
     if dauer_frames is None:
-        dauer_frames = max(ende for _, ende in gelesen)
+        dauer_frames = letztes_ende
     elif not _ganzzahl(dauer_frames) or dauer_frames <= 0:
         raise ValueError("Die Dauer in Bildern muss eine ganze Zahl groesser 0 sein.")
+    else:
+        dauer_frames = max(dauer_frames, letztes_ende)  # nie weniger Zeit zaehlen, als die Schnitte abdecken
     sekunde_je_bild = Fraction(rate_den, rate_num)
     dauer_s = dauer_frames * sekunde_je_bild
     laengen = [(ende - anfang) * sekunde_je_bild for anfang, ende in gelesen]
