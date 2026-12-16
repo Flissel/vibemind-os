@@ -54,9 +54,12 @@ eine andere Firma, lehnt Sales ab. Die Freigabeliste `MARKETING_MANDANTEN_ERLAUB
 Rowboat-Aufträge aus der aktiven Marke der App setzt (Feld `konzept.marke`), nie für eine `firma` aus dem Konzept.
 Das Konzept schreibt das Sprachmodell; es kann darum keine Marke der Liste wählen.
 
-**Jeder Zwischenzustand zwischen Schritt 1 und Schritt 6 verhält sich wie vor Welle 1c.** Erst mit Schritt 6 schickt
-die App die aktive Marke mit. Einzige sichtbare Änderung vorher: Ab Schritt 3 nennt die Kopfzeile eines neuen Videos
-den Namen der Marke aus Marketing statt ihres Kurznamens (außer bei Werken mit Behelf-Eintrag, siehe Schritt 8).
+**Jeder Zwischenzustand zwischen Schritt 1 und Schritt 6 verhält sich wie vor Welle 1c, mit einer Ausnahme:
+Zwischen Schritt 2 und 4 kann das Modell die Marke des Ladens erzwingen, nie eine fremde.** Ein Konzept, das eine
+fremde Firma nennt, wird dann für die Marke des Ladens angelegt statt abgelehnt (Schritt 2, Absatz nach „Was“). Erst
+mit Schritt 6 schickt die App die aktive Marke mit. Sichtbar ändert sich vorher sonst nur: Ab Schritt 3 nennt die
+Kopfzeile eines neuen Videos den Namen der Marke aus Marketing statt ihres Kurznamens (außer bei Werken mit
+Behelf-Eintrag, siehe Schritt 8). Ab Schritt 5 gilt zusätzlich die Grenze „Zugriff über die Shell“.
 
 Das Repo ist öffentlich: Hier stehen keine echten Namen, Adressen, Kennungen oder Schlüssel. Platzhalter stehen in
 `<…>`. Schlüssel und Passwörter stehen nie auf einer Kommandozeile, nie in einer Ausgabe und in keinem Log. Die
@@ -78,6 +81,7 @@ nur die Kürzel aus der ersten Spalte.
 | `<S1>` | sales-claw | `cc/orga-1c` | `49a3baa` | 1 | Annahme und Nachholen nehmen die Marke aus dem Auftrag; Liste `MARKETING_MANDANTEN_ERLAUBT` |
 | `<S1b>` | sales-claw | `cc/orga-1c` | `b66f6bd` | Prüfung | Liste gilt nur für das Feld `konzept.marke`; ohne es die Regel von vor Welle 1c; Widerspruch zu `firma` wird abgelehnt |
 | `<S1c>` | sales-claw | `cc/orga-1c` | `8e07a61` | Prüfung | Doppelschutz hängt nicht am Weg der Marke: Schlüssel aus Konzept und Marke des Auftrags, alte Übergaben werden erkannt |
+| `<S1d>` | sales-claw | `cc/orga-1c` | `43cd83b` | Prüfung | Doppelschutz erkennt alte Übergaben vollständiger: jede laufende zählt, auch alte mit leerer `firma` oder mit `MARKETING_MANDANT` |
 | `<R2a>` | vibemind-os | `cc/orga-1c` | `761ba18f` | 2 | Rowboat-Aufträge: Argument `marke`, Antwort nennt die Marke |
 | `<R2b>` | vibemind-os | `cc/orga-1c` | `e9b2c54a` | 2 | README des Dienstes Rowboat-Aufträge |
 | `<R2c>` | vibemind-os | `cc/orga-1c` | `b4cc8b57` | Prüfung | Rowboat-Aufträge: aktive Marke zusätzlich als eigenes Feld `konzept.marke` im Rumpf |
@@ -106,7 +110,10 @@ Zusätzliche Platzhalter:
 - `<betriebs-voice>`: der Checkout von voice, aus dem die App am PC läuft. Ein eigenes Repo, nicht derselbe Git-Ordner
   wie die Arbeitsbäume.
 - `<koord-arbeitsbaum-voice>`: ein eigener Arbeitsbaum der Koordination von voice (Schritt 6).
-- `<Startskript>`: `spaces/marketing/claw/scripts/marketing-dienste-starten.ps1` im `<marketing-checkout-pc>`.
+- `<Startskript>`: `spaces/marketing/claw/scripts/marketing-dienste-starten.ps1` im `<marketing-checkout-pc>`, mit
+  vollem Pfad `<marketing-checkout-pc>\spaces\marketing\claw\scripts\marketing-dienste-starten.ps1`.
+- `<laden-schema>`: das Schema des Ladens in der Datenbank, in dem `video_uebergabe` liegt (je Laden eines).
+- `<laden-marke>`: der eingetragene Wert von `MARKETING_MANDANT` dieses Ladens, also die Marke des Ladens.
 - `<app-umgebung>`: die Datei mit Zeilen `NAME=WERT`, aus der die App ihre Umgebung liest.
 - `<aeussere-umgebung>`: die `.env` des äußeren Repos, aus der der Werkbank-Arbeiter `MARKETING_BILD_URL` liest.
 - `<firmenordner>`: die Ablage der Firmenordner (`<firmenordner>\<Firma>\Marke.md`).
@@ -179,7 +186,7 @@ zeigt `direkt` (ohne Groß- und Kleinschreibung). Jeder andere Wert oder keine Z
 **e) Die Köpfe der Zweige passen zur Tabelle.**
 
 - sales-claw, Rowboat-Fork und voice: `git -C <checkout> rev-parse --short cc/orga-1c` zeigt die letzte Zeile des
-  Repos in der Tabelle (`<S1c>`, `<F4c>`, `<V6b>`). Im Fork zusätzlich, dass der Kopf die übrigen Commits enthält:
+  Repos in der Tabelle (`<S1d>`, `<F4c>`, `<V6b>`). Im Fork zusätzlich, dass der Kopf die übrigen Commits enthält:
   `git -C <fork-arbeitsbaum> merge-base --is-ancestor <F3a> <F4c> && echo ok` und dasselbe für `<F3b>`, `<F4>` und
   `<F4b>`.
 - vibemind-os: Auf `cc/orga-1c` liegen über dem Code auch die Doku-Commits dieser Liste. Darum hier
@@ -219,8 +226,9 @@ Kurzname sein, und eine `firma` daneben muss genau gleich sein, sonst lehnt Sale
 ab. Ohne das Feld gilt für `firma` genau die Regel von vor Welle 1c (keine `firma` oder die des Ladens: Marke des
 Ladens; jede andere `firma`: Ablehnung). Bis Schritt 2 schickt niemand das Feld, also bleibt alles wie vorher. Neu
 ist nur: Die Antwort `angelegt` trägt `marke` (die Marke des Ladens), und der Doppelschutz rechnet seinen Schlüssel
-aus dem Konzept und der Marke des Auftrags, nicht mehr aus dem Feld, über das die Marke kam (`<S1c>`). Übergaben
-von vor dem Ausrollen erkennt er weiter (Ausnahme unter „Bekannte Grenzen“). Den Satz „Dieser Laden ist für die Marke …
+aus dem Konzept und der Marke des Auftrags, nicht mehr aus dem Feld, über das die Marke kam (`<S1c>`, `<S1d>`).
+Übergaben von vor dem Ausrollen erkennt er weiter (Ausnahme unter „Bekannte Grenzen“). Den Satz „Dieser Laden ist für
+die Marke …
 nicht freigegeben.“ bekommt erst ein Auftrag mit Feld `marke`, das ein Kurzname ist, aber nicht in der Liste steht.
 Das Nachholen im Auftrag-Boten bestimmt die Marke bei jeder Übergabe neu. Den Auftrag gibt nur ein Aufrufer, der
 sich mit dem Schlüssel der Herkunft `rowboat` ausweist, wie bisher.
@@ -229,9 +237,9 @@ sich mit dem Schlüssel der Herkunft `rowboat` ausweist, wie bisher.
 `docs/operations/2026-12-10-werkbank-selbstlauf-ausrollen.md`, 3d und 3e):
 
 1. Lesen: `git -C ~/sales-claw fetch origin`, dann `git -C ~/sales-claw log --oneline HEAD..origin/feat/stufe-1-fundament`
-   und `git -C ~/sales-claw merge-base --is-ancestor <S1c> origin/feat/stufe-1-fundament && echo ok` (`<S1c>`
-   enthält `<S1b>` und `<S1>`). Steht dort mehr als `<S1>`, `<S1b>`, `<S1c>` und ihr Merge: **anhalten und den
-   Betreiber fragen.**
+   und `git -C ~/sales-claw merge-base --is-ancestor <S1d> origin/feat/stufe-1-fundament && echo ok` (`<S1d>`
+   enthält `<S1c>`, `<S1b>` und `<S1>`). Steht dort mehr als `<S1>`, `<S1b>`, `<S1c>`, `<S1d>` und ihr Merge:
+   **anhalten und den Betreiber fragen.**
 2. `git -C ~/sales-claw merge --ff-only origin/feat/stufe-1-fundament` (auf dem Zweig bleiben, nie losgelöst). Die
    laufenden Container ändern sich dadurch nicht.
 3. Altes Abbild für den Rückweg markieren: `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vor-orga-1c`.
@@ -262,9 +270,10 @@ auch kein `MARKETING_OS`.
 - Die neue Compose-Datei wirkt, die Liste ist leer:
   `docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' <praefix>-mcp | grep '^MARKETING_MANDANTEN_ERLAUBT='`
   zeigt `MARKETING_MANDANTEN_ERLAUBT=` ohne Wert. Dasselbe für `<praefix>-ui` und `<praefix>-auftrag-bote`.
-- Der neue Stand ist da: `git -C ~/sales-claw merge-base --is-ancestor <S1c> HEAD && echo ok`, und in
-  `~/sales-claw/sales-mcp/video_uebergabe.py` zeigen `grep -c '"marke" not in konzept'` (Stand `<S1b>`) und
-  `grep -cF 'def schluessel('` (Stand `<S1c>`) je mindestens `1`.
+- Der neue Stand ist da: `git -C ~/sales-claw merge-base --is-ancestor <S1d> HEAD && echo ok`, und in
+  `~/sales-claw/sales-mcp/video_uebergabe.py` zeigen `grep -c '"marke" not in konzept'` (Stand `<S1b>`),
+  `grep -cF 'def schluessel('` (Stand `<S1c>`) und `grep -cF '{**inhalt, "firma": ""}'` (Stand `<S1d>`, bei `<S1c>`
+  `0`) je mindestens `1`.
 - Die nächste echte Übergabe entsteht wie bisher, und die Antwort von Sales nennt in `marke` die Marke des Ladens. Im
   Agenten sichtbar wird `marke` erst ab Schritt 2; der alte Dienst Rowboat-Aufträge reicht das Feld nicht durch. Eine
   eigens ausgelöste Probe legt einen echten Auftrag an und braucht ein eigenes Ja.
@@ -292,9 +301,12 @@ die Datei liest. Bei `angelegt` reicht er `marke` von Sales durch und ergänzt `
 Marke nennt. Ohne `marke` ist der Rumpf an Sales Byte für Byte wie vor Welle 1c; ein Schlüssel `marke` in der
 Konzeptdatei geht nie an Sales. Die Protokollzeile endet auf `marke=<kurzname>` oder `marke=-`.
 
-Ab hier kann das Werkzeug `marke` annehmen, und bis Schritt 4 setzt es der Kern nicht. Das ist hinnehmbar, weil die
-Liste in Sales leer ist: Ein Auftrag mit einer anderen Marke als der des Ladens wird abgelehnt (siehe
-Sicherheits-Reihenfolge).
+Ab hier kann das Werkzeug `marke` annehmen, und bis Schritt 4 setzt es der Kern nicht. Das Modell kann `marke` also
+selbst füllen. Das ist hinnehmbar, weil die Liste in Sales leer ist: Ein Auftrag mit einer anderen Marke als der des
+Ladens wird abgelehnt (siehe Sicherheits-Reihenfolge). Füllt das Modell die Marke des Ladens ein, setzt
+Rowboat-Aufträge auch `firma` auf sie; ein Konzept, das eine fremde Firma nennt, wird dann für die Marke des Ladens
+angelegt statt abgelehnt. Eine fremde Marke kann das Modell so nicht erzwingen. Ab Schritt 4 setzt der Kern die Marke
+selbst.
 
 **Befehl,** je mit eigenem Ja:
 
@@ -627,10 +639,13 @@ vollen Bau, im Checkout, aus dem gebaut würde (`<rowboat-checkout-pc>`):
 
 ```
 Select-String -LiteralPath <rowboat-checkout-pc>\spaces\rowboat\rowboat\apps\x\apps\server\src\server.ts -SimpleMatch 'x-vibemind-organisation'
+Select-String -LiteralPath <rowboat-checkout-pc>\spaces\rowboat\rowboat\apps\x\packages\core\src\mcp\mcp.ts -SimpleMatch 'argumenteMitMarke'
 ```
 
-Kein Treffer heißt: Die gepinnte Kopie kennt 1c nicht, **nicht bauen**. Erst mindestens ein Treffer erlaubt den vollen
-Bau, und auch dann nur mit eigenem Ja. Muss trotzdem gebaut werden: vorher Schritt 5 rückwärts.
+Die erste Suche prüft den Server, die zweite den Kern (`argumenteMitMarke` kam mit `<F3a>` bis `<F4c>` dazu und
+stand vorher nicht in `mcp.ts`). Ein halber Abgleich, der nur den Server bringt, fällt so auf. Kein Treffer in einer
+der beiden Suchen heißt: Die gepinnte Kopie kennt 1c nicht oder nur zum Teil, **nicht bauen**. Erst je mindestens ein
+Treffer in beiden erlaubt den vollen Bau, und auch dann nur mit eigenem Ja. Muss trotzdem gebaut werden: vorher Schritt 5 rückwärts.
 
 Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
@@ -643,7 +658,9 @@ Liste. **Stand vorher:** `grep -c '^MARKETING_MANDANTEN_ERLAUBT=' ~/sales-claw/.
 
 **Was:** Ab hier ist neu möglich: ein Auftrag für eine Marke der Liste, wenn Rowboat-Aufträge sie als Feld
 `konzept.marke` schickt. Das tut es nur, wenn der Kern die aktive Marke der App als Argument setzt, also erst, wenn die
-App sie mitschickt (Schritt 6). Bis dahin ändert sich durch die Liste nichts. Nicht möglich bleibt: Ein Konzept allein
+App sie mitschickt (Schritt 6). Bis dahin ändert sich durch die Liste nichts, mit einer Ausnahme: der Grenze „Zugriff
+über die Shell“ (unten, Bekannte Grenzen). Sie gilt ab diesem Schritt, also schon vor Schritt 6. Nicht möglich bleibt
+dagegen: Ein Konzept allein
 kann keine Marke der Liste wählen. Eine `firma` aus der Konzeptdatei ohne Feld `marke` wird wie vor Welle 1c behandelt
 (nur die Marke des Ladens, sonst Ablehnung), und eine `firma`, die dem Feld `marke` widerspricht, wird abgelehnt.
 
@@ -697,6 +714,18 @@ Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schrit
 gesetzt oder bewusst leer; mit leerer Liste bekommt jede andere Marke in Rowboat den Satz „nicht freigegeben“.
 **Stand vorher:** `git -C <betriebs-voice> rev-parse --short HEAD` als `<vorher>` notieren.
 
+**Alte Übergaben nachsehen** (liest nur, auf dem `<mini-pc>`), bevor die Koordination überträgt. Ab diesem Schritt
+kommen Konzepte mit aktiver Marke; das öffnet die Lücke aus „Bekannte Grenzen“ für Übergaben aus der Zeit vor dem
+Ausrollen. Die Abfrage aus dem Runbook von Sales, je Laden:
+
+```
+printf '%s\n' "BEGIN READ ONLY;" "SELECT u.id, u.status, u.erstellt_am, u.auftrag_id FROM <laden-schema>.video_uebergabe u WHERE u.konzept ? 'firma' AND NOT u.konzept ? 'marke' AND u.konzept->>'firma' NOT IN ('<laden-marke>', '') AND (u.status IN ('offen','wird_uebergeben') OR (u.status = 'abgelaufen' AND u.erstellt_am > now() - interval '14 days') OR (u.status = 'bestaetigt' AND EXISTS (SELECT 1 FROM auftrag.auftraege a WHERE a.id = u.auftrag_id AND a.stand IN ('offen','in_arbeit','werkbank','erzeugt','wartet_freigabe'))));" "ROLLBACK;" | <psql>
+```
+
+Leeres Ergebnis: keine Lücke offen. Jede Zeile kann ein solcher Fall sein. Dann mit der Übertragung warten, bis das
+Ergebnis leer ist, oder die Zeilen dem Betreiber nennen; er entscheidet. Die Abfrage listet auch Übergaben mit einer
+ganz anderen `firma`. Die hat Sales nie angenommen, sie gehören nicht zur Lücke.
+
 **Was:** Die App schickt die aktive Marke bei jeder RPC-Anfrage an den Rowboat-Server im Kopf
 `x-vibemind-organisation` mit. Nicht bei `/health`, nicht beim WebSocket-Aufbau, nicht über den Zugang
 `app://workspace`. Ein Wechsel der Marke wirkt ab der nächsten Anfrage, ohne Neuaufbau. Der Embed-Modus bleibt
@@ -715,11 +744,15 @@ ist.
 
    ```
    git -C <betriebs-voice> rev-parse HEAD
+   git -C <koord-arbeitsbaum-voice> fetch <Pfad von betriebs-voice> HEAD
+   git -C <koord-arbeitsbaum-voice> rev-parse FETCH_HEAD
    git -C <koord-arbeitsbaum-voice> switch -c cc/koord-orga-1c-app <vorher>
    git -C <koord-arbeitsbaum-voice> cherry-pick -x <V6a> <V6b>
    ```
 
-   `<vorher>` ist genau der Stand, den die erste Zeile zeigt. Kein Merge von `main`, kein Merge von `cc/orga-1c`.
+   `<vorher>` ist genau der Stand, den die erste Zeile zeigt. Der `fetch` holt ihn in das Repo des Arbeitsbaums, damit
+   es ihn dort gibt; die dritte Zeile zeigt denselben Stand, sonst anhalten. Kein Merge von `main`, kein Merge von
+   `cc/orga-1c`.
    Meldet `cherry-pick` einen Konflikt: **anhalten.** Prüfen, alles im `<koord-arbeitsbaum-voice>`:
 
    - **Herkunftsvermerk:** `git log --format=%B <vorher>..HEAD` enthält genau zwei Zeilen
@@ -736,6 +769,12 @@ ist.
      vorher schon gab. Steht dort etwas anderes: **anhalten.**
    - **Tests:** in `electron-app`
      `node --test rowboat-direkt-verbindung.test.js rowboat-direkt-client.test.js rowboat-modus.test.js` ist grün.
+     Sie brauchen `node_modules` im Arbeitsbaum. Die kommen nur über eine Verknüpfung auf die des
+     Betriebs-Checkouts, nie über `npm install` oder `npm ci`:
+     `New-Item -ItemType Junction -Path <koord-arbeitsbaum-voice>\electron-app\node_modules -Target <betriebs-voice>\electron-app\node_modules`.
+     Vor dem Entfernen des Arbeitsbaums wird die Verknüpfung gelöst, sonst folgt das Entfernen ihr in den
+     Betriebs-Checkout: `cmd /c rmdir <koord-arbeitsbaum-voice>\electron-app\node_modules` (löst nur die
+     Verknüpfung), danach zeigt `Test-Path <betriebs-voice>\electron-app\node_modules` weiter `True`.
 
    Dann im Betriebs-Checkout:
 
@@ -837,15 +876,35 @@ bei der Marke, unter der sie angelegt wurden.
    Bedingungen, sonst **anhalten**:
    - (a) nur im Startskript, nur die Zeile oder Zeilen, die `WERKBANK_ERKLAER_MARKEN` setzen, und ihre unmittelbar
      zugehörigen Kommentarzeilen;
-   - (b) `git -C <marketing-checkout-pc> diff` zeigt vor dem Commit ausschließlich gelöschte Zeilen in dieser einen
-     Datei, und keine davon enthält einen anderen Variablennamen;
+   - (b) Der Diff der einen Datei zeigt nur gelöschte Zeilen und höchstens eine hinzugefügte Zeile. Die hinzugefügte
+     Zeile besteht ausschließlich aus Leerraum und der einen schließenden Klammer `}`, die vorher am Ende der letzten
+     gelöschten Zeile stand. Keine hinzugefügte Zeile enthält einen Variablennamen, eine Zeichenkette oder einen
+     Kommentar. Unter den gelöschten Zeilen kommt kein anderer Variablenname als der des Behelf-Eintrags vor.
+
+     Prüfbar, ohne dass ein Wert ausgegeben wird (vor dem Commit, im `<marketing-checkout-pc>`, PowerShell):
+
+     ```
+     $d = git -C <marketing-checkout-pc> diff -U0 -- spaces/marketing/claw/scripts/marketing-dienste-starten.ps1
+     $plus = @($d | Where-Object { $_ -match '^\+' -and $_ -notmatch '^\+\+\+ ' })
+     $minus = @($d | Where-Object { $_ -match '^-' -and $_ -notmatch '^--- ' })
+     "hinzugefuegt: $($plus.Count), davon nicht nur Klammer: $(@($plus | Where-Object { $_.Substring(1) -notmatch '^\s*\}\s*$' }).Count), geloescht: $($minus.Count)"
+     $minus | ForEach-Object { [regex]::Matches($_, '\$(env:)?\w+|\b[A-Z][A-Z0-9_]{2,}(?=\s*=)') | ForEach-Object Value } | Sort-Object -Unique
+     git -C <marketing-checkout-pc> diff --name-only
+     ```
+
+     Erwartung: Die Zahl der hinzugefügten Zeilen ist 0 oder 1, und die hinzugefügte Zeile passt auf
+     `^\s*\}\s*$` (also „davon nicht nur Klammer: 0“). Die Liste der Variablennamen nennt nur
+     `WERKBANK_ERKLAER_MARKEN` (im Startskript ein Schlüssel der Umgebung des Arbeiters, `NAME = …`). Die letzte
+     Zeile nennt nur das Startskript. Die Ausgabe enthält nur Zahlen und Variablennamen, keinen Wert. Geht die
+     Klammer stattdessen an das Ende der vorhergehenden, unveränderten Zeile, ist das eine geänderte Zeile mit anderem
+     Inhalt und nicht erlaubt; dann **anhalten.**
    - (c) die Testdatei kommt weiter per Patch (nur ihr Teil aus `<B5>`); passt auch der nicht: anhalten;
-   - (d) der PowerShell-Parser meldet 0 Fehler
-     (`$f=$null; [System.Management.Automation.Language.Parser]::ParseFile('<Startskript>', [ref]$null, [ref]$f) | Out-Null; $f.Count`
-     zeigt `0`), und `test_dienst_waechter` ist grün.
+   - (d) der PowerShell-Parser meldet 0 Fehler, mit dem vollen Pfad des Startskripts:
+     `$f=$null; [System.Management.Automation.Language.Parser]::ParseFile('<marketing-checkout-pc>\spaces\marketing\claw\scripts\marketing-dienste-starten.ps1', [ref]$null, [ref]$f) | Out-Null; $f.Count`
+     zeigt `0`. Und `test_dienst_waechter` ist grün.
 
    Der Wert des Eintrags wird dabei nie ausgegeben, auch nicht in einem Diff, der in einen Chat geht: Er enthält
-   Markennamen. Nach außen gehen nur die Zahl der gelöschten Zeilen und die Variablennamen.
+   Markennamen. Nach außen gehen nur die Zahlen der gelöschten und hinzugefügten Zeilen und die Variablennamen.
    Prüfen: `show --stat --format= HEAD` nennt genau die zwei Dateien;
    `<python> -m pytest spaces/marketing/claw/tests/test_dienst_waechter.py -q -p no:cacheprovider --basetemp <temp-ordner>`
    ist grün.
@@ -880,10 +939,20 @@ Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schrit
 - **Doppelschutz je Marke:** Dasselbe Konzept wird für dieselbe Marke nur einmal angelegt, solange seine Übergabe
   offen ist oder sein Auftrag läuft, gleich ob es mit oder ohne aktive Marke eingereicht wird. Dasselbe Konzept für
   zwei verschiedene Marken sind zwei Aufträge.
-- **Lücke bei alten Übergaben:** Eine Übergabe aus der Zeit vor dem Ausrollen, deren Konzeptdatei als `firma` die
-  Marke des Ladens mit Leerzeichen am Rand nannte, erkennt Sales nicht wieder, wenn dasselbe Konzept mit aktiver Marke
-  kommt. Das gilt, solange die alte Übergabe offen ist (höchstens 24 Stunden, beim Nachholen abgelaufener bis
-  14 Tage) oder ihr Auftrag läuft. Danach ist die Lücke von selbst zu.
+- **Alte Übergaben, was erkannt wird:** Übergaben aus der Zeit vor dem Ausrollen erkennt Sales, wenn ihre `firma`
+  fehlte, leer war (`""`) oder genau die Marke des Ladens in der eingetragenen Schreibweise von `MARKETING_MANDANT`
+  war. Jede solche Übergabe zählt, deren Auftrag noch läuft, nicht nur die jüngste.
+- **Lücke bei alten Übergaben:** Nicht erkannt wird eine alte Übergabe, deren `firma` die Marke des Ladens mit
+  Leerzeichen oder BOM am Rand war oder nur aus Leerzeichen bestand, und das nur, wenn dasselbe Konzept jetzt **mit
+  aktiver Marke** kommt. Dann entsteht ein zweiter Auftrag. Ohne aktive Marke trägt dieselbe Konzeptdatei dieselbe
+  `firma`, und der Doppelschutz greift. Die Lücke besteht, bis keine solche Übergabe mehr offen ist (höchstens
+  24 Stunden; abgelaufene holt das Einmal-Skript des Nachholens bis 14 Tage zurück) und ihr Auftrag nicht mehr läuft
+  (Stand `offen`, `in_arbeit`, `werkbank`, `erzeugt` oder `wartet_freigabe`). Schritt 6 sieht vorher nach.
+- **`MARKETING_MANDANT` wird geändert:** Der Schlüssel der Marke des Ladens enthält keinen Markennamen. Ein offenes
+  oder laufendes Konzept der bisherigen Marke des Ladens blockiert danach dasselbe Konzept für die neue. Steht die
+  bisherige Marke danach in `MARKETING_MANDANTEN_ERLAUBT`, erkennt Sales ihre alten Übergaben nicht mehr, denn ihr
+  Schlüssel enthält jetzt den Namen. Darum `MARKETING_MANDANT` nur ändern, wenn keine Übergabe offen ist und kein
+  Auftrag aus ihr läuft (die Abfrage aus Schritt 6 ohne die Bedingungen zu `firma` und `marke`).
 - **Wissen nicht getrennt:** Das Wissen in Rowboat ist nicht nach Marken getrennt (Stufe 2).
 - **Zugriff über die Shell:** Ein Agent mit Shell-Zugriff kann den Dienst Rowboat-Aufträge direkt über seine lokale
   Adresse ansprechen, am Kern vorbei. Dann begrenzt nur die Liste in Sales, zwischen welchen Marken gewählt werden
