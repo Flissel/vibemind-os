@@ -3,15 +3,19 @@ GET /v2/voices und bringt jede Stimme in die feste Form {kennung, name, art, spr
 zur Auswahl zeigt (gemeldet ueber claw/video_setup.konto_stimmen_melden). Gesprochen wird eine solche Stimme als
 konto:<kennung> (claw/ton_dienst.elevenlabs_stimme).
 
-Der Schluessel geht nur in den Kopf `xi-api-key`, nie in Adresse, Log oder Fehlertext. Eine kaputte Stimme faellt
-weg oder bekommt leere Angaben; die Liste scheitert nur an Schluessel, HTTP, JSON oder einer fehlenden Stimmenliste.
-Art und Sprache werden auf die Grenze der Datenbank gekuerzt (Migration 117: 40), die Hoerprobe nur als https-Adresse
-ohne Leerzeichen bis 500 Zeichen durchgereicht - sonst kippte eine einzige Stimme die ganze Meldung."""
+Der Schluessel geht nur in den Kopf `xi-api-key` (nicht weitergeleitet), nie in Adresse, Log oder Fehlertext; einer
+mit Zeichen ausserhalb von 0x21 bis 0x7e wird gar nicht gesendet. Eine kaputte Stimme faellt weg oder bekommt leere
+Angaben; die Liste scheitert nur an Schluessel, HTTP, JSON oder einer fehlenden Stimmenliste. Name, Art und Sprache
+verlieren Steuer- und einzelne Ersatzzeichen, Art und Sprache werden auf die Grenze der Datenbank gekuerzt (Migration
+117: 40), die Hoerprobe nur als https-Adresse aus druckbarem ASCII bis 500 Zeichen durchgereicht - sonst kippte eine
+einzige Stimme die ganze Meldung."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -27,7 +31,8 @@ NAME_MAX = 60                  # wie api/video_setup.NAME_MAX
 ANGABE_MAX = 40                # art, sprache (Migration 117)
 PROBE_MAX = 500
 KENNUNG_MUSTER = re.compile(r"[A-Za-z0-9]{8,64}")     # wie ton_dienst.elevenlabs_stimme und Migration 117
-_PROBE_MUSTER = re.compile(r"https://\S+")
+_PROBE_MUSTER = re.compile(r"https://[!-~]+")          # nur druckbares ASCII, kein Leerzeichen
+_SCHLUESSEL_MUSTER = re.compile(r"[\x21-\x7e]+")       # was in einen HTTP-Kopf passt; sonst gar nicht senden
 
 
 class KontoFehler(Exception):
@@ -35,7 +40,10 @@ class KontoFehler(Exception):
 
 
 def _text(wert) -> str:
-    return wert.strip() if isinstance(wert, str) else ""
+    """Fremder Text ohne Steuerzeichen (Cc) und einzelne Ersatzzeichen (Cs), die die Meldung als UTF-8 kippten."""
+    if not isinstance(wert, str):
+        return ""
+    return "".join(z for z in wert if unicodedata.category(z) not in ("Cc", "Cs")).strip()
 
 
 def _sprache(roh: dict) -> str:
@@ -68,7 +76,8 @@ def _seite(oeffnen, schluessel: str, token: str) -> dict:
     if token:
         felder["next_page_token"] = token
     anfrage = urllib.request.Request(ADRESSE + "?" + urllib.parse.urlencode(felder), method="GET",
-                                     headers={"xi-api-key": schluessel, "Accept": "application/json"})
+                                     headers={"Accept": "application/json"})
+    anfrage.add_unredirected_header("xi-api-key", schluessel)     # geht bei einer Weiterleitung nicht mit
     try:
         with oeffnen(anfrage, timeout=ZEIT_S) as antwort:
             roh = antwort.read()
@@ -76,6 +85,9 @@ def _seite(oeffnen, schluessel: str, token: str) -> dict:
         raise KontoFehler(f"ElevenLabs HTTP {e.code}") from None
     except OSError as e:
         raise KontoFehler(f"ElevenLabs nicht erreichbar ({type(e).__name__})") from None
+    except (http.client.HTTPException, ValueError) as e:
+        # ihr Text kann Kopf oder Antwort wiedergeben: nur die Art, ohne Kette
+        raise KontoFehler(f"ElevenLabs-Antwort kaputt ({type(e).__name__})") from None
     try:
         daten = json.loads(roh)
     except ValueError:
@@ -94,6 +106,8 @@ def liste(oeffnen=None, schluessel: str | None = None) -> list[dict]:
         if not video_stimme._schluessel_laden():
             raise KontoFehler("Der ElevenLabs-Schluessel fehlt (ELEVENLABS_API_KEY).")
         schluessel = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if not _SCHLUESSEL_MUSTER.fullmatch(schluessel):
+        raise KontoFehler("Der ElevenLabs-Schluessel hat ungueltige Zeichen.")
     oeffnen = oeffnen or urllib.request.urlopen
     stimmen, gesehen, token = [], set(), ""
     for _ in range(SEITEN_MAX):

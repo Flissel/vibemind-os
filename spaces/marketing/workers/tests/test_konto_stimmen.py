@@ -1,11 +1,13 @@
 """Stimmen des ElevenLabs-Kontos: seitenweise lesen, feste Form, Fehler ohne Schluessel. Nie ein echter Aufruf: jeder
 Test uebergibt `oeffnen`; wer es vergisst, trifft die Sperre unten und wird rot."""
+import http.client
 import io
 import json
 import logging
 import os
 import urllib.error
 import urllib.parse
+import urllib.request
 
 import pytest
 
@@ -213,6 +215,86 @@ def test_kennungen():
                           {"kennung": "StimmeZwei002"}, {"name": "ohne"}, {"kennung": 5}, {"kennung": "kurz"},
                           "kaputt"])
     assert menge == frozenset({"StimmeEins001", "StimmeZwei002"}) and isinstance(menge, frozenset)
+
+
+@pytest.mark.parametrize("schluessel", ["geheim\n123", "geheim-123€", "geh eim", "geheim\x00", "äbc-123"])
+def test_schluessel_mit_falschen_zeichen_fehler(schluessel, caplog):
+    """Fix-Welle (c): der Schluessel wird vor der Anfrage gegen ^[\\x21-\\x7e]+$ geprueft; der Fehler nennt den Wert
+    nicht, auch nicht in __cause__ oder __context__, und es geht keine Anfrage hinaus."""
+    caplog.set_level(logging.DEBUG)
+    oeffnen, gesehen = seiten({"voices": [], "has_more": False})
+    with pytest.raises(ks.KontoFehler, match="Schluessel") as e:
+        ks.liste(oeffnen, schluessel=schluessel)
+    assert gesehen == []
+    teil = schluessel.strip()[:6]
+    assert teil not in str(e.value) and schluessel not in str(e.value) and teil not in caplog.text
+    assert e.value.__cause__ is None and e.value.__context__ is None
+
+
+def test_schluessel_aus_der_umgebung_mit_falschen_zeichen(monkeypatch):
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "geheim€123")
+    oeffnen, gesehen = seiten({"voices": [], "has_more": False})
+    with pytest.raises(ks.KontoFehler) as e:
+        ks.liste(oeffnen)
+    assert gesehen == [] and "geheim" not in str(e.value)
+
+
+def test_weiterleitung_traegt_den_schluessel_nicht():
+    """Der Schluessel steht nur im Kopf, der bei einer Weiterleitung nicht mitgeht (add_unredirected_header)."""
+    anfragen = []
+
+    def oeffnen(anfrage, timeout):
+        anfragen.append(anfrage)
+        return Antwort(json.dumps({"voices": [], "has_more": False}).encode())
+    ks.liste(oeffnen, schluessel="geheim-123")
+    anfrage = anfragen[0]
+    assert anfrage.unredirected_hdrs.get("Xi-api-key") == "geheim-123"
+    assert all(k.lower() != "xi-api-key" for k in anfrage.headers)
+    weiter = urllib.request.HTTPRedirectHandler().redirect_request(
+        anfrage, io.BytesIO(), 302, "Found", {}, "https://anders.example/v2/voices")
+    assert weiter is not None
+    assert all(k.lower() != "xi-api-key" for k, _ in weiter.header_items())
+    assert "geheim-123" not in repr(weiter.header_items())
+
+
+@pytest.mark.parametrize("fehler", [http.client.IncompleteRead(b"geheim-123"), http.client.BadStatusLine("geheim-123"),
+                                    ValueError("geheim-123"), UnicodeEncodeError("latin-1", "geheim-123", 0, 1, "x")])
+def test_fehler_beim_senden_wird_kontofehler(fehler, caplog):
+    """Fix-Welle (c): http.client.HTTPException und ValueError beim Senden werden KontoFehler, ohne den Text der
+    Ursache und ohne Kette."""
+    caplog.set_level(logging.DEBUG)
+    oeffnen, _ = seiten(fehler)
+    with pytest.raises(ks.KontoFehler) as e:
+        ks.liste(oeffnen, schluessel="geheim-123")
+    assert type(fehler).__name__ in str(e.value)
+    assert "geheim-123" not in str(e.value) and "geheim-123" not in caplog.text
+    assert e.value.__cause__ is None and e.value.__suppress_context__
+
+
+def test_fremde_texte_ohne_steuerzeichen():
+    """Fix-Welle (d): Steuerzeichen (Cc) und einzelne Ersatzzeichen (Cs) fallen aus Name, Art und Sprache; eine Stimme
+    mit NUL im Namen kippt die Meldung nicht mehr (die Liste laesst sich als UTF-8 senden)."""
+    oeffnen, _ = seiten({"voices": [
+        stimme("StimmeEins001", "An\x00na\u0007 \ud800Ost", category="pre\x1bmade\udfff",
+               labels={"language": "d\x7fe\ud83d"}),
+        stimme("StimmeZwei002", "Zwölf été", category="cloned", labels={"language": "fr"})],
+        "has_more": False})
+    ergebnis = ks.liste(oeffnen, schluessel="geheim-123")
+    assert ergebnis == [
+        {"kennung": "StimmeEins001", "name": "Anna Ost", "art": "premade", "sprache": "de", "probe": ""},
+        {"kennung": "StimmeZwei002", "name": "Zwölf été", "art": "cloned", "sprache": "fr", "probe": ""},
+    ]
+    json.dumps({"stimmen": ergebnis}, ensure_ascii=False).encode("utf-8")
+
+
+def test_probe_nur_druckbares_ascii():
+    oeffnen, _ = seiten({"voices": [stimme("StimmeEins001", preview_url="https://probe.example/ä.mp3"),
+                                    stimme("StimmeZwei002", preview_url="https://probe.example/a\x00b.mp3"),
+                                    stimme("StimmeDrei003", preview_url="https://probe.example/a\ud800.mp3"),
+                                    stimme("StimmeVier004", preview_url="https://probe.example/gut.mp3?x=1&y=%20")],
+                         "has_more": False})
+    assert [s["probe"] for s in ks.liste(oeffnen, schluessel="geheim-123")] == [
+        "", "", "", "https://probe.example/gut.mp3?x=1&y=%20"]
 
 
 def test_sperre_greift():
