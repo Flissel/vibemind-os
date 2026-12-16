@@ -406,7 +406,8 @@ def test_freigegebene_skills_mandant_aus_der_freigabe(tmp_path: Path) -> None:
     assert "mandant: firma-b" in (ordner / "SKILL.md").read_text(encoding="utf-8")
     assert skill_pruefen(ordner) == []
     bild_bestanden(ordner)            # SKILL.md ist eine andere Fassung: sie braucht ihre eigene Bildpruefung
-    assert [e["name"] for e in freigegebene_skills(tmp_path)] == ["haus"]     # und ihre eigene Freigabe
+    with pytest.raises(ZuordnungFehler, match="marke-a"):                     # und ihre eigene Freigabe
+        freigegebene_skills(tmp_path)
     freigabe_eintragen(tmp_path, "marke-a", "firma-a")
     liste = freigegebene_skills(tmp_path)
     assert [(e["name"], e["mandant"]) for e in liste] == [("haus", "allgemein"), ("marke-a", "firma-a")]
@@ -419,7 +420,8 @@ def test_freigegebene_skills_mandant_in_stil_json_wird_abgelehnt(tmp_path: Path)
     stil["mandant"] = "firma-b"
     (ordner / "stil.json").write_text(json.dumps(stil, ensure_ascii=False), encoding="utf-8")
     assert skill_pruefen(ordner), "stil.json mit Schluessel mandant muss die Pruefung nicht bestehen"
-    assert freigegebene_skills(tmp_path) == []
+    with pytest.raises(ZuordnungFehler, match="Skill marke-a besteht die Prüfung nicht: "):
+        freigegebene_skills(tmp_path)
 
 
 def test_freigegebene_skills_sortiert_und_ohne_ablage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -427,7 +429,8 @@ def test_freigegebene_skills_sortiert_und_ohne_ablage(tmp_path: Path, monkeypatc
         skill_kopieren(tmp_path, name, mandant="allgemein", stand=FREI)
     assert [e["name"] for e in freigegebene_skills(tmp_path)] == ["a-frei", "b-frei", "c-frei"]
     monkeypatch.delenv(ablage.ABLAGE_VAR, raising=False)
-    assert freigegebene_skills() == []
+    with pytest.raises(ZuordnungFehler, match="Ohne Ablage"):
+        freigegebene_skills()
 
 
 def test_freigegebene_skills_obergrenze(tmp_path: Path) -> None:
@@ -658,3 +661,184 @@ def test_gelber_ersatz_akzent_wird_nicht_zugeordnet(tmp_path: Path) -> None:
     aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="gelb"), Zuordnung(None, 6, "x"),
                                 wurzel=tmp_path, marke=marke)
     assert aussehen.skill is None and "Bildprüfung fehlt für Marke firma-a" in aussehen.hinweise[0], aussehen
+
+
+# --- Schlusspruefung: die Liste der freigegebenen Skills kommt aus dem Register -----------------
+
+
+def _zwei_freigegeben(wurzel: Path) -> None:
+    skill_kopieren(wurzel, "eins", mandant="allgemein", stand=FREI)
+    skill_kopieren(wurzel, "zwei", mandant="firma-a", stand=FREI)
+
+
+def test_freigegebene_skills_gueltiges_register_mit_zwei(tmp_path: Path) -> None:
+    _zwei_freigegeben(tmp_path)
+    assert [(e["name"], e["mandant"]) for e in freigegebene_skills(tmp_path)] == [("eins", "allgemein"),
+                                                                                   ("zwei", "firma-a")]
+
+
+def test_freigegebene_skills_leeres_register_ist_die_einzige_leere_liste(tmp_path: Path) -> None:
+    ablage.skills_ordner(tmp_path).mkdir()
+    assert freigegebene_skills(tmp_path) == []                                   # kein Register
+    ablage.freigaben_datei(tmp_path).write_text('{"version": 1, "freigaben": {}}', encoding="utf-8")
+    assert freigegebene_skills(tmp_path) == []                                   # Register ohne Eintrag
+    skill_kopieren(tmp_path, "roh", mandant="firma-a")                           # ein Entwurf zaehlt nicht
+    assert freigegebene_skills(tmp_path) == []
+
+
+def test_freigegebene_skills_ohne_ablage_wirft(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ablage.ABLAGE_VAR, raising=False)
+    with pytest.raises(ZuordnungFehler, match="Ablage"):
+        freigegebene_skills()
+
+
+def test_freigegebene_skills_falscher_ordner_als_ablage_wirft(tmp_path: Path) -> None:
+    leer = tmp_path / "leer"
+    leer.mkdir()
+    with pytest.raises(ZuordnungFehler, match="skills"):
+        freigegebene_skills(leer)
+
+
+def test_freigegebene_skills_ohne_skills_ordner_wirft(tmp_path: Path) -> None:
+    _zwei_freigegeben(tmp_path)
+    ablage.skills_ordner(tmp_path).rename(tmp_path / "skills_weg")
+    with pytest.raises(ZuordnungFehler, match="skills"):
+        freigegebene_skills(tmp_path)
+    ablage.skills_ordner(tmp_path).write_text("kein Ordner", encoding="utf-8")
+    with pytest.raises(ZuordnungFehler, match="skills"):
+        freigegebene_skills(tmp_path)
+
+
+def test_freigegebene_skills_ordner_eines_eintrags_fehlt_wirft(tmp_path: Path) -> None:
+    import shutil
+    _zwei_freigegeben(tmp_path)
+    shutil.rmtree(ablage.skills_ordner(tmp_path) / "zwei")
+    with pytest.raises(ZuordnungFehler) as fehler:
+        freigegebene_skills(tmp_path)
+    assert str(fehler.value) == "Skill zwei: freigegeben, aber der Ordner fehlt."
+    # mit Marken-Filter: ein Eintrag einer anderen Marke gehoert nicht dazu
+    assert [e["name"] for e in freigegebene_skills(tmp_path, mandant="firma-b")] == ["eins"]
+    with pytest.raises(ZuordnungFehler):
+        freigegebene_skills(tmp_path, mandant="firma-a")
+
+
+def test_freigegebene_skills_kaputtes_ergebnis_wirft(tmp_path: Path) -> None:
+    skill_kopieren(tmp_path, "drei", mandant="allgemein", stand=FREI, bild_fuer=("allgemein",))
+    assert [e["name"] for e in freigegebene_skills(tmp_path)] == ["drei"]
+    (ablage.bildpruefung_ordner(tmp_path) / "drei" / "allgemein" / "ergebnis.json").write_text("{kaputt",
+                                                                                             encoding="utf-8")
+    with pytest.raises(ZuordnungFehler, match="Skill drei: Die Freigabe gilt nicht mehr: "):
+        freigegebene_skills(tmp_path)
+
+
+def test_freigegebene_skills_geaenderter_skill_wirft_mit_satz_der_freigabe(tmp_path: Path) -> None:
+    _zwei_freigegeben(tmp_path)
+    with (ablage.skills_ordner(tmp_path) / "eins" / "stilblatt.css").open("a", encoding="utf-8") as strom:
+        strom.write(" ")
+    with pytest.raises(ZuordnungFehler) as fehler:
+        freigegebene_skills(tmp_path)
+    assert str(fehler.value) == "Skill eins: Die Freigabe gilt nicht mehr, der Skill wurde danach geändert."
+
+
+@pytest.mark.parametrize("falsch", ["Foo Bar", "../x", "a/../firma-a", "1marke", "x" * 42])
+def test_marke_nach_muster(tmp_path: Path, falsch: str) -> None:
+    skill_kopieren(tmp_path, "a-skill", mandant="firma-a", stand=FREI)
+    with pytest.raises(ZuordnungFehler, match="Muster"):
+        freigegebene_skills(tmp_path, mandant=falsch)
+    with pytest.raises(ZuordnungFehler, match="Muster"):
+        zuordnen(Auftrag(mandant=falsch, skill="a-skill"), wurzel=tmp_path, marke={})
+    with pytest.raises(ZuordnungFehler, match="Muster"):
+        nicht_nutzbar(skill_laden(ablage.skills_ordner(tmp_path) / "a-skill"), mandant=falsch,
+                      zielformat="erklaervideo", auch_entwurf=False, wurzel=tmp_path, marke={})
+    # allgemein und eine gueltige Marke mit Rand und gross gelten weiter
+    assert zuordnen(Auftrag(mandant=" Firma-A ", skill="a-skill"), wurzel=tmp_path, marke={}).skill.name == "a-skill"
+    assert [e["name"] for e in freigegebene_skills(tmp_path, mandant="allgemein")] == []
+
+
+def test_fuehrt_zu_gesaeubert(tmp_path: Path) -> None:
+    ordner = skill_kopieren(tmp_path, "vier", mandant="allgemein", bild=False)
+    stil = json.loads((ordner / "stil.json").read_text(encoding="utf-8-sig"))
+    stil["fuehrt_zu"]["satz"] = "Zeile\neins\u202e\x1b[31mrot"
+    (ordner / "stil.json").write_text(json.dumps(stil, ensure_ascii=False), encoding="utf-8")
+    assert skill_pruefen(ordner) == [], skill_pruefen(ordner)
+    bild_bestanden(ordner, tmp_path)
+    freigabe_eintragen(tmp_path, "vier", "allgemein")
+    eintrag = freigegebene_skills(tmp_path)[0]
+    assert eintrag["fuehrt_zu"] == "Zeile eins [31mrot", eintrag
+    stil["fuehrt_zu"]["satz"] = " " * 10
+    (ordner / "stil.json").write_text(json.dumps(stil, ensure_ascii=False), encoding="utf-8")
+    if skill_pruefen(ordner):
+        pytest.skip("stil.json nimmt einen leeren Satz nicht an; der Fall entsteht nicht")
+    bild_bestanden(ordner, tmp_path)
+    freigabe_eintragen(tmp_path, "vier", "allgemein")
+    eintrag = freigegebene_skills(tmp_path)[0]
+    assert set(eintrag) == {"name", "format", "mandant"}, eintrag
+
+
+# --- Schlusspruefung: Probelauf aus demselben Stand, Stufe 3 weicht nicht aus, Entwurf auf der Platte -----
+
+
+def test_probelauf_aus_demselben_stand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from spaces.video.regie.skills import zuordnung as zuordnung_modul
+    from spaces.video.regie.skills.freigabe import Freigabe
+    skill_kopieren(tmp_path, "entw", mandant="firma-a")
+    echt = zuordnung_modul.freigabe_stand
+    aufrufe = {"n": 0}
+
+    def wechselnd(skill: object, wurzel: object = None) -> tuple:
+        aufrufe["n"] += 1
+        if aufrufe["n"] == 1:
+            return echt(skill, wurzel)                                             # erste Lesung: Entwurf
+        return Freigabe(skill="entw", mandant="firma-b", pruefsumme="0" * 64, datum="2026-12-16"), None
+
+    monkeypatch.setattr(zuordnung_modul, "freigabe_stand", wechselnd)
+    z = zuordnen(Auftrag(mandant="firma-a", skill="entw"), wurzel=tmp_path, auch_entwurf=True, marke={})
+    assert (z.skill.name, z.probelauf) == ("entw", True)
+    aufrufe["n"] = 0
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="entw"), Zuordnung(None, 6, "x"),
+                                wurzel=tmp_path, auch_entwurf=True, marke={})
+    assert (aussehen.skill.name, aussehen.probelauf) == ("entw", True)
+    assert aussehen.hinweise == ["Probelauf: Skill entw ist nicht freigegeben."]
+
+
+def test_stufe_drei_weicht_nicht_still_aus(tmp_path: Path) -> None:
+    skill_kopieren(tmp_path, "marke-art", mandant="firma-a", stand=FREI, art="produkt", bild_fuer=("allgemein",))
+    skill_kopieren(tmp_path, "haus-art", mandant="allgemein", stand=FREI, art="produkt")
+    with pytest.raises(ZuordnungFehler) as fehler:
+        zuordnen(Auftrag(mandant="firma-a", konzept_art="produkt"), wurzel=tmp_path, marke={})
+    assert str(fehler.value).startswith("Skill marke-art der Marke firma-a passt zur Art produkt, ist für diese Marke "
+                                        "gesperrt: Skill marke-art: Bildprüfung"), str(fehler.value)
+    # mit bestandenem Ergebnis der Marke kommt der Skill der Marke
+    bild_bestanden(ablage.skills_ordner(tmp_path) / "marke-art", tmp_path)
+    z = zuordnen(Auftrag(mandant="firma-a", konzept_art="produkt"), wurzel=tmp_path, marke={})
+    assert (z.skill.name, z.stufe) == ("marke-art", 3)
+    # ohne Skill der Marke mit dieser Art: der Skill des Hauses wie bisher
+    z = zuordnen(Auftrag(mandant="firma-b", konzept_art="produkt"), wurzel=tmp_path, marke={})
+    assert (z.skill.name, z.stufe) == ("haus-art", 3)
+
+
+def test_stufe_drei_anderer_grund_bleibt_still(tmp_path: Path) -> None:
+    skill_kopieren(tmp_path, "marke-roh", mandant="firma-a", art="produkt")          # Entwurf, nicht freigegeben
+    skill_kopieren(tmp_path, "haus-art", mandant="allgemein", stand=FREI, art="produkt")
+    z = zuordnen(Auftrag(mandant="firma-a", konzept_art="produkt"), wurzel=tmp_path, marke={})
+    assert (z.skill.name, z.stufe) == ("haus-art", 3)
+
+
+def test_entwurf_im_speicher_wird_mit_der_platte_verglichen(tmp_path: Path) -> None:
+    s = skill_laden(skill_kopieren(tmp_path, "entw", mandant="firma-a"))
+    satz = "Skill entw: Der Entwurf im Speicher ist nicht der auf der Platte."
+    anders = dataclasses.replace(s, stilblatt=s.stilblatt + "\n.titel { text-decoration: underline; }")
+    assert nicht_nutzbar(anders, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=True, wurzel=tmp_path,
+                         marke={}) == satz
+    fremd = dataclasses.replace(s, herkunft={**s.herkunft, "mandant": "firma-b"})
+    assert nicht_nutzbar(fremd, mandant="firma-b", zielformat="erklaervideo", auch_entwurf=True, wurzel=tmp_path,
+                         marke={}) == satz
+    assert stand_hindernis(anders, auch_entwurf=True, wurzel=tmp_path) == satz
+    # der unveraenderte Entwurf geht wie bisher
+    assert nicht_nutzbar(s, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=True, wurzel=tmp_path,
+                         marke={}) is None
+    # ein Entwurf aus einem anderen Ordner gilt nicht als der in der Ablage
+    andere = tmp_path / "andere"
+    kopie = skill_laden(skill_kopieren(andere, "entw", mandant="firma-a"))
+    assert nicht_nutzbar(kopie, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=True, wurzel=tmp_path,
+                         marke={}) == satz

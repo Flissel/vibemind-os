@@ -113,7 +113,9 @@ def test_jede_aenderung_macht_die_freigabe_ungueltig(wurzel: Path, datei: str) -
     with pytest.raises(ZuordnungFehler) as fehler:
         zuordnen(Auftrag(mandant="firma-a", skill="s1"), wurzel=wurzel, marke={})
     assert satz in str(fehler.value)
-    assert freigegebene_skills() == []
+    with pytest.raises(ZuordnungFehler) as fehler:                  # die Liste wird nie still kuerzer
+        freigegebene_skills()
+    assert str(fehler.value) == satz
 
 
 def test_fremde_datei_im_ordner(wurzel: Path) -> None:
@@ -124,7 +126,8 @@ def test_fremde_datei_im_ordner(wurzel: Path) -> None:
     assert fremde_eintraege(ordner) == ["notiz.md"]
     s = skill_laden(ordner)
     assert freigabe_stand(s, wurzel) == (None, "Skill s1: Die Freigabe gilt nicht mehr, im Ordner liegt notiz.md.")
-    assert freigegebene_skills() == []
+    with pytest.raises(ZuordnungFehler, match="im Ordner liegt notiz.md"):
+        freigegebene_skills()
     alt = _datei(wurzel).read_bytes()
     with pytest.raises(FreigabeFehler) as fehler:
         freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
@@ -178,7 +181,8 @@ def test_bildpruefung_wird_ungueltig_freigabe_auch(wurzel: Path) -> None:
     shutil.rmtree(ablage.bildpruefung_ordner(wurzel) / "s1")
     assert freigabe_stand(skill_laden(ordner), wurzel) == (
         None, "Skill s1: Die Freigabe gilt nicht mehr: Skill s1: Bildprüfung fehlt.")
-    assert freigegebene_skills() == []
+    with pytest.raises(ZuordnungFehler, match="Bildprüfung fehlt"):
+        freigegebene_skills()
 
 
 @pytest.mark.parametrize("datei", ["stilblatt.css", "SKILL.md", "stil.json"])

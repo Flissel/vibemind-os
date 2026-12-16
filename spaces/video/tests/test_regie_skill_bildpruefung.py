@@ -1414,7 +1414,9 @@ def test_zuordnung_sperrt_ohne_bildpruefung(tmp_path: Path) -> None:
                                 wurzel=tmp_path)
     skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and len(hinweise) == 1 and "ohne-bild" in hinweise[0] and "Bildprüfung" in hinweise[0]
-    assert freigegebene_skills(tmp_path) == [] and freigegebene_skills(tmp_path, mandant="firma-a") == []
+    for filter_ in ({}, {"mandant": "firma-a"}):                     # die Liste wird nie still kuerzer
+        with pytest.raises(ZuordnungFehler, match="Bildprüfung fehlt"):
+            freigegebene_skills(tmp_path, **filter_)
 
     _bestehen(skill_kopieren(tmp_path, "ohne-bild", mandant="firma-a", stand=FREI, bild=False), "firma-a")
     auftrag = Auftrag(mandant="firma-a", skill="ohne-bild")
@@ -1431,10 +1433,13 @@ def test_zuordnen_liest_das_ergebnis_aus_derselben_ablage(tmp_path: Path) -> Non
     bild_bestanden(ordner, tmp_path / "ablage", mandanten=("firma-a",))
     with pytest.raises(ZuordnungFehler, match="Bildprüfung fehlt"):
         zuordnen(Auftrag(mandant="firma-a", skill="zwei-orte"), wurzel=a)
-    assert freigegebene_skills(a) == []
+    with pytest.raises(ZuordnungFehler, match="Bildprüfung fehlt"):
+        freigegebene_skills(a)
     s = skill_laden(ordner)
-    # Ablage der Umgebung: dort liegt das Ergebnis (die Freigabe liegt in A, darum nur im Probelauf)
-    assert stand_hindernis(s, auch_entwurf=True) is None
+    # Ablage der Umgebung: dort liegt das Ergebnis, aber nicht der Skill; auch im Probelauf gilt nur der Entwurf, der
+    # in der Ablage liegt, aus der gelesen wird
+    assert stand_hindernis(s, auch_entwurf=True) == ("Skill zwei-orte: Der Entwurf im Speicher ist nicht der auf der "
+                                                     "Platte.")
     assert stand_hindernis(s, auch_entwurf=True, wurzel=a) == "Skill zwei-orte: Bildprüfung fehlt."
     assert stand_hindernis(s, auch_entwurf=False, wurzel=a) == ("Skill zwei-orte: Die Freigabe gilt nicht mehr: "
                                                                 "Skill zwei-orte: Bildprüfung fehlt.")

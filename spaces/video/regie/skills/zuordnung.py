@@ -27,11 +27,19 @@ koennen verschieden sein (ein Entwurf als Aussehen zu einem freigegebenen Skill)
 Ablage, in keinem Auftrag und in keiner Umgebungsvariable.
 
 Die Bildpruefung (``bildpruefung.bild_freigabe``) gilt immer, auch mit ``auch_entwurf``, und je Marke: Fuer einen
-Auftrag ist ein Skill mit Stilblatt nur nutzbar mit einem bestandenen Ergebnis zu genau seinem Inhalt fuer genau die
-Marke des Auftrags. Ihr Ergebnis wird in derselben Ablage gelesen, aus der der Skill kommt
-(``<Ablage>/bildpruefung/<name>/<mandant>/``), nie im Skill-Ordner.
+Auftrag ist jeder Skill, der das Bild aendert (mit Stilblatt oder mit Ersatzwerten aus ``aussehen``, die wirken), nur
+nutzbar mit einem bestandenen Ergebnis zu genau seinem Inhalt fuer genau die Marke des Auftrags. Ihr Ergebnis wird in
+derselben Ablage gelesen, aus der der Skill kommt (``<Ablage>/bildpruefung/<name>/<mandant>/``), nie im Skill-Ordner.
+Scheitert ein Skill der Marke mit der Art des Konzepts (Stufe 3) allein an dieser Pruefung, ist das ein
+``ZuordnungFehler``, kein stilles Weiterfallen auf einen Skill fuer ``allgemein``.
 
-Mandanten werden ohne Gross- und Kleinschreibung und ohne Leerraum am Rand verglichen, und nur in ASCII. Dieses Modul
+Im Probelauf gilt ein Entwurf nur, wenn das Objekt der Entwurf auf der Platte ist (derselbe Ordner, gleiche
+Pruefsumme, ``stil``, ``stilblatt``, ``anleitung`` und ``herkunft``). Ob etwas nur wegen ``auch_entwurf`` gilt,
+kommt aus genau dem Stand, mit dem ueber die Nutzbarkeit entschieden wurde, nie aus einer zweiten Lesung des
+Registers.
+
+Mandanten werden ohne Gross- und Kleinschreibung und ohne Leerraum am Rand verglichen, nur in ASCII und nur, wenn sie
+dann ``allgemein`` sind oder ``grenzen.MANDANT`` erfuellen (sonst ``ZuordnungFehler``). Dieses Modul
 schreibt nichts; freigeben kann nur der Betreiber mit dem Befehl aus ``freigabe_befehl``.
 """
 
@@ -41,10 +49,12 @@ import fnmatch
 from dataclasses import dataclass
 from pathlib import Path
 
+from spaces.video.regie.katalog.messen import _sauber
+
 from .ablage import ablage, skills_ordner, zuordnung_datei
 from .auftrag import Auftrag
 from .bildpruefung import bild_freigabe
-from .freigabe import NICHT_LESBAR, FreigabeFehler, freigabe_stand, freigaben_lesen
+from .freigabe import FreigabeFehler, freigabe_stand, freigaben_lesen
 from .grenzen import ALLGEMEIN, FORMATE, GESPERRTE_NAMEN, MANDANT, NAME
 # _datei_lesen, _json_lesen und _zeigen sind privat in skill.py; zuordnung.json wird genauso sicher gelesen.
 from .skill import Skill, SkillFehler, _datei_lesen, _json_lesen, _zeigen, skill_laden, skills
@@ -84,13 +94,18 @@ class Aussehen:
 
 def _mandant(wert: object) -> str:
     """Vergleichsform eines Mandanten: ohne Rand, klein. Leer oder nicht ASCII ist ein ``ZuordnungFehler``, denn
-    ``casefold`` faltet sonst Doppelgaenger zusammen (Ligatur "ﬁ" zu "fi", Kelvin-Zeichen zu "k")."""
+    ``casefold`` faltet sonst Doppelgaenger zusammen (Ligatur "ﬁ" zu "fi", Kelvin-Zeichen zu "k"). Danach muss die
+    Vergleichsform ``allgemein`` sein oder ganz ``grenzen.MANDANT`` erfuellen, sonst ``ZuordnungFehler``."""
     if not isinstance(wert, str) or not wert.strip():
         raise ZuordnungFehler("Ohne Mandant gilt kein Skill.")
     rein = wert.strip()
     if not rein.isascii():
         raise ZuordnungFehler(f"Mandant {_zeigen(wert)} enthält Zeichen außerhalb von ASCII, dafür gilt kein Skill.")
-    return rein.lower()
+    rein = rein.lower()
+    if rein != ALLGEMEIN and not MANDANT.fullmatch(rein):
+        raise ZuordnungFehler(f"Mandant {_zeigen(wert)} erfüllt das Muster {MANDANT.pattern} nicht, dafür gilt kein "
+                              "Skill.")
+    return rein
 
 
 def _nennen(name: object) -> str:
@@ -134,15 +149,39 @@ def _herkunft_marke(skill: Skill) -> str | None:
     return wert if isinstance(wert, str) else None
 
 
+def _wie_auf_der_platte(skill: Skill, wurzel: Path | None) -> bool:
+    """Ist ``skill`` genau der Entwurf, der jetzt in ``<Ablage>/skills/<name>/`` liegt? Derselbe Ordner, und der frisch
+    geladene Skill hat dieselbe Pruefsumme und dieselben ``stil``, ``stilblatt``, ``anleitung`` und ``herkunft`` (wie
+    ``freigabe_stand`` es fuer einen freigegebenen Skill verlangt, dazu ``herkunft``, denn daraus kommt im Probelauf
+    die Marke). Was sich nicht pruefen laesst, ist nicht gleich. Wirft nie."""
+    try:
+        ort = ablage() if wurzel is None else Path(wurzel)
+        if ort is None:
+            return False
+        ordner = skills_ordner(ort) / skill.name
+        if Path(skill.ordner).resolve() != ordner.resolve():
+            return False
+        frisch = skill_laden(ordner)
+        return (frisch.pruefsumme == skill.pruefsumme and frisch.stil == skill.stil
+                and frisch.stilblatt == skill.stilblatt and frisch.anleitung == skill.anleitung
+                and frisch.herkunft == skill.herkunft)
+    except Exception:   # noqa: BLE001 - was sich nicht pruefen laesst, gilt nicht als der Entwurf auf der Platte
+        return False
+
+
 def _stand(skill: Skill, auch_entwurf: bool, wurzel: Path | None) -> _Stand:
     """Freigabe des Skills nach ``freigabe_stand`` (das Register in ``wurzel``, ohne ``wurzel`` in der Ablage aus der
     Umgebung). Ohne gueltige Freigabe gilt der Skill nur mit ``auch_entwurf``, dann als Probelauf in der Marke aus
-    ``herkunft.json`` (der Ordner ist gueltig geladen; die Bildpruefung prueft der Aufrufer)."""
+    ``herkunft.json``, und nur, wenn er der Entwurf auf der Platte ist (``_wie_auf_der_platte``; sonst der Satz
+    ``Skill <name>: Der Entwurf im Speicher ist nicht der auf der Platte.``). Die Bildpruefung prueft der Aufrufer."""
     freigabe, satz = freigabe_stand(skill, wurzel)
     if freigabe is not None:
         return _Stand(None, freigabe.mandant, False)
     if not auch_entwurf:
         return _Stand(satz, None, False)
+    if not _wie_auf_der_platte(skill, wurzel):
+        return _Stand(f"Skill {_nennen(skill.name)}: Der Entwurf im Speicher ist nicht der auf der Platte.", None,
+                      False)
     return _Stand(None, _herkunft_marke(skill), True)
 
 
@@ -169,8 +208,9 @@ def stand_hindernis(skill: Skill, *, auch_entwurf: bool, wurzel: Path | None = N
                     marke: dict | None = None) -> str | None:
     """Warum ``skill`` ohne Blick auf Mandant und Format des Skills nicht genutzt werden darf; ``None`` heisst: gueltig
     freigegeben (``freigabe.freigabe_stand`` mit dem Register in ``wurzel``) oder, ohne gueltige Freigabe, mit
-    ``auch_entwurf`` (Probelauf), und von der Bildpruefung erlaubt (``bild_freigabe`` mit dem Ergebnis in ``wurzel``,
-    ohne ``wurzel`` in der Ablage aus der Umgebung; gilt auch mit ``auch_entwurf``). Ohne gueltige Freigabe und ohne
+    ``auch_entwurf`` (Probelauf; nur der Entwurf, wie er auf der Platte liegt), und von der Bildpruefung erlaubt
+    (``bild_freigabe`` mit dem Ergebnis in ``wurzel``, ohne ``wurzel`` in der Ablage aus der Umgebung; gilt auch mit
+    ``auch_entwurf``). Ohne gueltige Freigabe und ohne
     ``auch_entwurf`` ist es der Satz aus ``freigabe_stand``. ``mandant`` und ``marke`` (die Werte der Marke, keine
     Pruefsumme) gehen an ``bild_freigabe``: mit ``mandant`` zaehlt nur das Ergebnis dieser Marke, gerendert mit genau
     diesen Werten (fuer eine Marke ausser ``allgemein`` ohne ``marke`` nie); ohne ``mandant`` das irgendeiner Marke.
@@ -189,22 +229,37 @@ def nicht_nutzbar(skill: Skill, *, mandant: str, zielformat: str, auch_entwurf: 
     ``stand_hindernis``), Mandant (die Marke der gueltigen Freigabe, im Probelauf die aus ``herkunft.json``), Format,
     dann die Bildpruefung mit der Marke des Auftrags (in Vergleichsform) und ``marke``; ``wurzel`` ist die Ablage, in
     der Freigabe-Register und Ergebnis der Bildpruefung gelesen werden."""
+    return _nutzbar(skill, mandant=mandant, zielformat=zielformat, auch_entwurf=auch_entwurf, wurzel=wurzel,
+                    marke=marke).satz
+
+
+@dataclass(frozen=True)
+class _Nutzbar:
+    """Ergebnis von ``_nutzbar``: ``satz`` wie ``nicht_nutzbar``, ``probelauf`` aus genau dem ``_Stand``, mit dem
+    entschieden wurde (nie aus einer zweiten Lesung des Registers), ``marke`` die Marke des Skills aus diesem Stand
+    und ``nur_bild``: der Skill scheitert allein an der Bildpruefung fuer die Marke des Auftrags."""
+
+    satz: str | None
+    probelauf: bool
+    marke: str | None
+    nur_bild: bool
+
+
+def _nutzbar(skill: Skill, *, mandant: str, zielformat: str, auch_entwurf: bool, wurzel: Path | None,
+             marke: dict | None) -> _Nutzbar:
+    """Die Regel von ``nicht_nutzbar`` mit dem Stand, aus dem sie entschied."""
     if not isinstance(zielformat, str) or not zielformat:
         raise ZuordnungFehler("Ohne Format gilt kein Skill.")
     gewollt = _mandant(mandant)
     stand = _stand(skill, auch_entwurf, wurzel)
     satz = stand.satz or _fremd(skill, stand.marke, gewollt)
-    if satz is not None:
-        return satz
-    if skill.format != zielformat:
+    if satz is None and skill.format != zielformat:
         format_text = zielformat if zielformat in FORMATE else _zeigen(zielformat)
-        return f"Skill {skill.name} ist für das Format {skill.format}, nicht für {format_text}."
-    return bild_freigabe(skill, wurzel, mandant=gewollt, marke=marke)
-
-
-def _probelauf(skill: Skill | None, wurzel: Path | None, auch_entwurf: bool) -> bool:
-    """Gilt ``skill`` nur wegen ``auch_entwurf`` (keine gueltige Freigabe)?"""
-    return skill is not None and _stand(skill, auch_entwurf, wurzel).probelauf
+        satz = f"Skill {skill.name} ist für das Format {skill.format}, nicht für {format_text}."
+    if satz is not None:
+        return _Nutzbar(satz, stand.probelauf, stand.marke, False)
+    satz = bild_freigabe(skill, wurzel, mandant=gewollt, marke=marke)
+    return _Nutzbar(satz, stand.probelauf, stand.marke, satz is not None)
 
 
 def _laden(name: object, wurzel: Path) -> tuple[Skill | None, str]:
@@ -223,24 +278,27 @@ def _laden(name: object, wurzel: Path) -> tuple[Skill | None, str]:
 
 
 def _nach_name(name: object, wurzel: Path, *, mandant: str, zielformat: str, auch_entwurf: bool,
-               marke: dict | None) -> tuple[Skill | None, str]:
-    """Den genannten Skill, wenn er nutzbar ist; sonst ``None`` und der Satz."""
+               marke: dict | None) -> tuple[Skill | None, str, bool]:
+    """Den genannten Skill, wenn er nutzbar ist, mit ``probelauf`` aus dem Stand dieser Entscheidung; sonst ``None``
+    und der Satz."""
     skill, satz = _laden(name, wurzel)
     if skill is None:
-        return None, satz
-    satz = nicht_nutzbar(skill, mandant=mandant, zielformat=zielformat, auch_entwurf=auch_entwurf, wurzel=wurzel,
-                         marke=marke)
-    return (None, satz) if satz else (skill, "")
+        return None, satz, False
+    ergebnis = _nutzbar(skill, mandant=mandant, zielformat=zielformat, auch_entwurf=auch_entwurf, wurzel=wurzel,
+                        marke=marke)
+    if ergebnis.satz:
+        return None, ergebnis.satz, False
+    return skill, "", ergebnis.probelauf
 
 
 def _genannt(name: object, wer: str, wurzel: Path, *, mandant: str, zielformat: str, auch_entwurf: bool,
-             marke: dict | None) -> Skill:
-    """Ein genannter Skill muss nutzbar sein; sonst ``ZuordnungFehler``."""
-    skill, satz = _nach_name(name, wurzel, mandant=mandant, zielformat=zielformat, auch_entwurf=auch_entwurf,
-                             marke=marke)
+             marke: dict | None) -> tuple[Skill, bool]:
+    """Ein genannter Skill muss nutzbar sein; sonst ``ZuordnungFehler``. Dazu ``probelauf``."""
+    skill, satz, probelauf = _nach_name(name, wurzel, mandant=mandant, zielformat=zielformat,
+                                        auch_entwurf=auch_entwurf, marke=marke)
     if skill is None:
         raise ZuordnungFehler(f"{wer} nennt Skill {_nennen(name)}, er ist nicht nutzbar: {satz}")
-    return skill
+    return skill, probelauf
 
 
 # --- zuordnung.json --------------------------------------------------------------------------
@@ -342,9 +400,12 @@ def zuordnen(auftrag: Auftrag, *, wurzel: Path | None = None, auch_entwurf: bool
     kein Ordner ist, ist ein ``ZuordnungFehler``. Nutzbar ist ein Skill nur mit bestandener Bildpruefung fuer die
     Marke des Auftrags (``auftrag.mandant``), gerendert mit genau den Werten ``marke`` (das dict der Marke, mit dem
     gerendert wird; ``None`` nur fuer ``allgemein``). Ein Auftrag einer Marke ohne ``marke`` findet nie ein passendes
-    Ergebnis: jeder Skill mit Stilblatt ist dann nicht nutzbar. Je Skill zaehlt seine eigene Pruefsumme der Marke
-    (``bildpruefung.marke_summe(marke, skill)``), denn fehlende Werte fuellt jeder Skill mit seinen Ersatzwerten.
-    Gilt der Skill nur wegen ``auch_entwurf`` (keine gueltige Freigabe), ist ``probelauf`` ``True``."""
+    Ergebnis: jeder Skill, der das Bild aendert, ist dann nicht nutzbar. Je Skill zaehlt seine eigene Pruefsumme der
+    Marke (``bildpruefung.marke_summe(marke, skill)``), denn fehlende Werte fuellt jeder Skill mit seinen Ersatzwerten.
+    In Stufe 3 ist ein Skill der Marke mit dieser Art, der allein an der Bildpruefung fuer die Marke scheitert, ein
+    ``ZuordnungFehler`` (``Skill <name> der Marke <marke> passt zur Art <art>, ist für diese Marke gesperrt: <Satz>``),
+    nie ein stilles Weiterfallen. Gilt der Skill nur wegen ``auch_entwurf`` (keine gueltige Freigabe), ist
+    ``probelauf`` ``True``; das kommt aus demselben Stand, mit dem ``nicht_nutzbar`` entschied."""
     wurzel = _wurzel(wurzel)
     if wurzel is None:
         return Zuordnung(None, 6, "keine Ablage")
@@ -352,39 +413,48 @@ def zuordnen(auftrag: Auftrag, *, wurzel: Path | None = None, auch_entwurf: bool
     pruef = {"mandant": mandant, "zielformat": auftrag.format, "auch_entwurf": auch_entwurf,
              "marke": marke}
 
-    def ergebnis(skill: Skill, stufe: int, grund: str) -> Zuordnung:
-        return Zuordnung(skill, stufe, grund, probelauf=_probelauf(skill, wurzel, auch_entwurf))
-
     for stufe, wer, name in ((1, "Der Auftrag", auftrag.skill), (2, "Das Konzept", auftrag.konzept_skill)):
         if name not in (None, ""):
-            return ergebnis(_genannt(name, wer, wurzel, **pruef), stufe, f"{wer} nennt Skill {name}.")
+            skill, probelauf = _genannt(name, wer, wurzel, **pruef)
+            return Zuordnung(skill, stufe, f"{wer} nennt Skill {name}.", probelauf=probelauf)
 
     art = auftrag.konzept_art
     if art not in (None, ""):
-        alle = [(s, _vergleichsform(_stand(s, auch_entwurf, wurzel).marke)) for s in skills(wurzel)
-                if s.art == art and nicht_nutzbar(s, **pruef, wurzel=wurzel) is None]
-        for gruppe, passend in (("des Mandanten", [s for s, m in alle if m == mandant]),
-                                (ALLGEMEIN, [s for s, m in alle if m == ALLGEMEIN])):
-            namen = sorted(s.name for s in passend)
-            if len(namen) > 1:
-                raise ZuordnungFehler(f"Zur Art {_zeigen(art)} passen mehrere Skills {gruppe}: {', '.join(namen)}.")
-            if namen:
-                return ergebnis(passend[0], 3, f"Das Konzept hat die Art {art}, dazu passt Skill {namen[0]}.")
+        geprueft = [(s, _nutzbar(s, **pruef, wurzel=wurzel)) for s in skills(wurzel) if s.art == art]
+        # ein Skill der Marke, der nur an ihrer Bildpruefung scheitert, faellt nicht still weg (Regel 3 der README)
+        gesperrt = sorted(((s, n) for s, n in geprueft if n.nur_bild and _vergleichsform(n.marke) == mandant),
+                          key=lambda paar: paar[0].name)
+        if gesperrt:
+            s, n = gesperrt[0]
+            raise ZuordnungFehler(f"Skill {s.name} der Marke {mandant} passt zur Art {art}, ist für diese Marke "
+                                  f"gesperrt: {n.satz}")
+        alle = [(s, n) for s, n in geprueft if n.satz is None]
+        for gruppe, gewollt in (("des Mandanten", mandant), (ALLGEMEIN, ALLGEMEIN)):
+            passend = sorted(((s, n) for s, n in alle if _vergleichsform(n.marke) == gewollt),
+                             key=lambda paar: paar[0].name)
+            if len(passend) > 1:
+                namen = ", ".join(s.name for s, _ in passend)
+                raise ZuordnungFehler(f"Zur Art {_zeigen(art)} passen mehrere Skills {gruppe}: {namen}.")
+            if passend:
+                s, n = passend[0]
+                return Zuordnung(s, 3, f"Das Konzept hat die Art {art}, dazu passt Skill {s.name}.",
+                                 probelauf=n.probelauf)
 
     daten = zuordnung_lesen(wurzel)
     konzept_name = (auftrag.konzept_name or "").casefold()
     for eintrag in daten["muster"]:
         if mandant in eintrag["mandanten"] and fnmatch.fnmatchcase(konzept_name, eintrag["muster"].casefold()):
             wer = f"Das Muster {_zeigen(eintrag['muster'])}"
-            return ergebnis(_genannt(eintrag["skill"], wer, wurzel, **pruef), 4,
-                            f"{wer} passt auf den Konzeptnamen, es nennt Skill {eintrag['skill']}.")
+            skill, probelauf = _genannt(eintrag["skill"], wer, wurzel, **pruef)
+            return Zuordnung(skill, 4, f"{wer} passt auf den Konzeptnamen, es nennt Skill {eintrag['skill']}.",
+                             probelauf=probelauf)
 
     name = daten["standard"].get(mandant, {}).get(auftrag.format)
     if name is not None:
-        skill, satz = _nach_name(name, wurzel, **pruef)
+        skill, satz, probelauf = _nach_name(name, wurzel, **pruef)
         if skill is None:
             return Zuordnung(None, 6, f"Standard-Skill {_nennen(name)} nicht nutzbar: {satz}")
-        return ergebnis(skill, 5, f"Standard der Marke für {auftrag.format}: Skill {name}.")
+        return Zuordnung(skill, 5, f"Standard der Marke für {auftrag.format}: Skill {name}.", probelauf=probelauf)
     return Zuordnung(None, 6, "kein Skill")
 
 
@@ -416,22 +486,22 @@ def aussehen_waehlen(auftrag: Auftrag, zuordnung: Zuordnung, *, foliensatz_marke
         if satz not in hinweise:      # gleiche Hinweise nur einmal, Reihenfolge bleibt
             hinweise.append(satz)
 
-    def gewaehlt(skill: Skill) -> Aussehen:
-        probelauf = _probelauf(skill, wurzel, auch_entwurf)
+    def gewaehlt(skill: Skill, probelauf: bool) -> Aussehen:
         if probelauf:
             hinweis(_probelauf_hinweis(skill))
         return Aussehen(skill, hinweise, probelauf)
 
     for name in namen:
-        skill, satz = (None, "keine Ablage.") if wurzel is None else _nach_name(name, wurzel, **pruef)
+        skill, satz, probelauf = (None, "keine Ablage.", False) if wurzel is None else _nach_name(name, wurzel,
+                                                                                                  **pruef)
         if skill is not None:
-            return gewaehlt(skill)
+            return gewaehlt(skill, probelauf)
         hinweis(f"Foliensatz {_nennen(name)} nicht vorgegeben: {satz}")
     if zuordnung.skill is not None:
-        satz = nicht_nutzbar(zuordnung.skill, **pruef, wurzel=wurzel)
-        if satz is None:
-            return gewaehlt(zuordnung.skill)
-        hinweis(f"Zugeordneter Skill {zuordnung.skill.name} gibt das Aussehen nicht vor: {satz}")
+        ergebnis = _nutzbar(zuordnung.skill, **pruef, wurzel=wurzel)
+        if ergebnis.satz is None:
+            return gewaehlt(zuordnung.skill, ergebnis.probelauf)
+        hinweis(f"Zugeordneter Skill {zuordnung.skill.name} gibt das Aussehen nicht vor: {ergebnis.satz}")
     return Aussehen(None, hinweise, False)
 
 
@@ -446,38 +516,76 @@ def ist_probe(zuordnung: Zuordnung, aussehen: Aussehen) -> bool:
 # --- Meldung ---------------------------------------------------------------------------------
 
 
+KEINE_ABLAGE_FUER_DIE_LISTE = "Ohne Ablage gibt es keine Liste der freigegebenen Skills."
+SKILLS_KEIN_ORDNER = "Der Ordner skills der Ablage fehlt oder ist kein echter Ordner."
+
+
+def _skills_ordner_pruefen(ort: Path) -> Path:
+    """``<Ablage>/skills`` als echter, lesbarer Ordner (keine Verknuepfung, genau an seiner Stelle); sonst
+    ``ZuordnungFehler``."""
+    ordner = skills_ordner(ort)
+    try:
+        if ordner.is_symlink() or not ordner.is_dir() or ordner.resolve() != ort.resolve() / ordner.name:
+            raise ZuordnungFehler(SKILLS_KEIN_ORDNER)
+        next(iter(ordner.iterdir()), None)
+    except OSError as ausnahme:
+        raise ZuordnungFehler(f"Der Ordner skills der Ablage ist nicht lesbar ({type(ausnahme).__name__}).") from None
+    return ordner
+
+
+def _gemeldet(ordner: Path, name: str, wurzel: Path) -> dict:
+    """Die Zeile fuer den freigegebenen Skill ``name``; gilt seine Freigabe nicht, ``ZuordnungFehler`` mit dem Satz
+    aus ``freigabe.freigabe_stand`` (fehlt der Ordner oder laedt er nicht, mit dem Satz von ``freigabe.uebersicht``).
+    ``fuehrt_zu`` wird gesaeubert wie fremder Text im Katalog (Steuer-, Bidi- und Formatzeichen zu Leerzeichen,
+    Leerraum zusammengefasst, ohne Rand, hoechstens ``FUEHRT_ZU_MAX`` Zeichen); bleibt nichts, entfaellt das Feld."""
+    if not (ordner / name).is_dir():
+        raise ZuordnungFehler(f"Skill {name}: freigegeben, aber der Ordner fehlt.")
+    try:
+        skill = skill_laden(ordner / name)
+    except SkillFehler as fehler:
+        raise ZuordnungFehler(f"Skill {name} besteht die Prüfung nicht: "
+                              f"{fehler.fehler[0] if fehler.fehler else fehler}") from None
+    freigabe, satz = freigabe_stand(skill, wurzel)
+    if freigabe is None:
+        raise ZuordnungFehler(satz or f"Skill {name}: Die Freigabe gilt nicht.")
+    zeile = {"name": skill.name, "format": skill.format, "mandant": freigabe.mandant}
+    fuehrt_zu = _sauber(skill.stil["fuehrt_zu"]["satz"], FUEHRT_ZU_MAX)
+    if fuehrt_zu:
+        zeile["fuehrt_zu"] = fuehrt_zu
+    return zeile
+
+
 def freigegebene_skills(wurzel: Path | None = None, *, mandant: str | None = None) -> list[dict]:
     """Die freigegebenen Skills fuer die Markenseite: je Skill genau ``name``, ``format``, ``fuehrt_zu`` (der Satz
-    aus ``stil["fuehrt_zu"]["satz"]``) und ``mandant``, nach Name sortiert, nie Inhalte. ``mandant`` ist ``allgemein``
-    oder die Kennung der Marke in Kleinschreibung und kommt nur aus der gueltigen Freigabe im Register (der Betreiber
-    schreibt sie mit seinem Befehl), nie aus ``herkunft.json``, ``SKILL.md``, ``stil.json`` oder ``stilblatt.css``.
-    Skill-Namen sind ueber alle Marken eindeutig, denn jeder Name ist genau ein Ordner der Ablage. Mit ``mandant`` nur
-    die Skills dieses Mandanten und ``allgemein`` (Regel von ``nicht_nutzbar``), ohne alle. Gemeldet wird nur, was
-    ``freigabe_stand`` gueltig nennt: freigegeben fuer genau diese Fassung und mit bestandener Bildpruefung fuer
-    mindestens eine Marke. Die Meldung sagt, welche Skills freigegeben sind, nicht fuer welche Marke sie geprueft
-    sind; das entscheidet ``nicht_nutzbar`` je Auftrag. Ohne Ablage ``[]``. Die Liste ist immer ganz (sie ersetzt beim
-    Empfaenger die ganze Liste): mehr als ``MELDE_MAX`` Eintraege oder ein nicht lesbares Register sind ein
-    ``ZuordnungFehler`` (``Die Freigaben sind nicht lesbar: …``), nie eine kuerzere oder leere Liste."""
-    gewollt = None if mandant is None else _mandant(mandant)   # leer, nicht ASCII: ZuordnungFehler, auch ohne Ablage
-    wurzel = _wurzel(wurzel)
-    if wurzel is None:
-        return []
+    aus ``stil["fuehrt_zu"]["satz"]``, gesaeubert; bleibt nichts, entfaellt das Feld) und ``mandant``, nach Name
+    sortiert, nie Inhalte. ``mandant`` ist ``allgemein`` oder die Kennung der Marke in Kleinschreibung und kommt nur
+    aus dem Register (der Betreiber schreibt sie mit seinem Befehl), nie aus ``herkunft.json``, ``SKILL.md``,
+    ``stil.json`` oder ``stilblatt.css``. Mit ``mandant`` (nach ``grenzen.MANDANT`` oder ``allgemein``, sonst
+    ``ZuordnungFehler``, auch ohne Ablage) nur die Eintraege dieses Mandanten und ``allgemein`` (Regel von
+    ``nicht_nutzbar``), ohne alle.
+
+    Die Liste wird aus dem Freigabe-Register gebaut, nie aus dem, was sich gerade laden laesst: Jeder Eintrag, der
+    nach dem Filter dazugehoert, steht in der Liste, oder es gibt einen ``ZuordnungFehler`` mit dem Satz, warum er
+    nicht gilt (``freigabe.freigabe_stand``: geaendert, Bildpruefung fehlt oder kaputt, fremde Datei; dazu ``Skill
+    <name>: freigegeben, aber der Ordner fehlt.`` und ``Skill <name> besteht die Prüfung nicht: …``). Ebenso ein
+    ``ZuordnungFehler``: keine Ablage, ein nicht lesbares Register (``Die Freigaben sind nicht lesbar: …``), ein
+    ``skills``, das fehlt, kein echter Ordner oder nicht lesbar ist, und mehr als ``MELDE_MAX`` Eintraege. Kuerzer
+    wird die Liste nur, wenn der Betreiber eine Freigabe zuruecknimmt; leer ist sie nur, wenn das Register keinen
+    Eintrag (fuer diesen Filter) hat. Der Empfaenger ersetzt mit ihr die ganze Liste.
+
+    Die Meldung sagt, welche Skills freigegeben sind, nicht fuer welche Marke sie geprueft sind; das entscheidet
+    ``nicht_nutzbar`` je Auftrag."""
+    gewollt = None if mandant is None else _mandant(mandant)   # ungueltig: ZuordnungFehler, auch ohne Ablage
+    ort = _wurzel(wurzel)
+    if ort is None:
+        raise ZuordnungFehler(KEINE_ABLAGE_FUER_DIE_LISTE)
     try:
-        freigaben_lesen(wurzel)
+        eintraege = freigaben_lesen(ort)
     except FreigabeFehler as fehler:
         raise ZuordnungFehler(fehler.fehler[0]) from fehler
-
-    liste: list[dict] = []
-    for s in skills(wurzel):
-        freigabe, satz = freigabe_stand(s, wurzel)
-        if freigabe is None:
-            if satz is not None and satz.startswith(NICHT_LESBAR):    # erst jetzt unlesbar: keine kuerzere Liste
-                raise ZuordnungFehler(satz)
-            continue
-        if gewollt is not None and _fremd(s, freigabe.mandant, gewollt) is not None:
-            continue
-        liste.append({"name": s.name, "format": s.format,
-                      "fuehrt_zu": str(s.stil["fuehrt_zu"]["satz"])[:FUEHRT_ZU_MAX], "mandant": freigabe.mandant})
-    if len(liste) > MELDE_MAX:
-        raise ZuordnungFehler(f"Es gibt {len(liste)} freigegebene Skills, gemeldet werden höchstens {MELDE_MAX}.")
-    return sorted(liste, key=lambda eintrag: eintrag["name"])
+    ordner = _skills_ordner_pruefen(ort)
+    namen = [name for name, freigabe in eintraege.items()
+             if gewollt is None or _vergleichsform(freigabe.mandant) in (gewollt, ALLGEMEIN)]
+    if len(namen) > MELDE_MAX:
+        raise ZuordnungFehler(f"Es gibt {len(namen)} freigegebene Skills, gemeldet werden höchstens {MELDE_MAX}.")
+    return [_gemeldet(ordner, name, ort) for name in sorted(namen)]
