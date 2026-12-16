@@ -1099,7 +1099,28 @@ def test_marke_steht_als_firma_im_rumpf(ort, sales, aufbau_fuer, weg):
         assert "1a2b3c4d" in text and "angelegt" in text
     rumpf = _gesendet(sales)
     assert rumpf["konzept"]["firma"] == "markeb"
-    assert "firma" not in rumpf
+    # Eigenes Feld: Sales liest die Freigabeliste nur fuer eine Marke, die dieser Dienst aus dem Argument gesetzt hat.
+    assert rumpf["konzept"]["marke"] == "markeb"
+    assert list(rumpf["konzept"])[-4:] == ["firma", "marke", "pfad", "name"]
+    assert "firma" not in rumpf and "marke" not in rumpf
+
+
+@pytest.mark.parametrize("wo", ["video", "oben"])
+@pytest.mark.parametrize("mit_firma", [False, True])
+def test_marke_aus_der_datei_kommt_nie_in_den_rumpf(ort, sales, aufbau_fuer, wo, mit_firma):
+    # Ohne Argument marke: ein Schluessel marke in der Konzeptdatei (vom Modell geschrieben) geht nie an Sales.
+    # "oben" faellt schon in konzept_lesen.lesen weg, "video" kommt bis rumpf_bauen und faellt dort weg.
+    v = video(auftrag="0badc0de", **({"firma": "acme"} if mit_firma else {}))
+    if wo == "video":
+        v["marke"] = "markeb"
+        roh = konzept_html(v)
+    else:
+        roh = konzept_html(v, marke="markeb")
+    pfad = ablegen(ort, "Konzepte/x.html", roh)
+    assert aufbau_fuer(sales.url).dienst.uebergeben(pfad) == VORBEREITET
+    rumpf = _gesendet(sales)
+    assert "marke" not in rumpf["konzept"] and "marke" not in rumpf
+    assert sales.anfragen[0]["rumpf"] == _rumpf_heute(mit_firma)
 
 
 def test_marke_geht_vor_konzept(ort, sales, aufbau_fuer):

@@ -9,7 +9,8 @@ dieselben Bytes gehen in die Pruefung und in den Rumpf.
 
 ``marke`` (Welle 1c) setzt der Rowboat-Kern selbst aus der aktiven Marke der App; was das Modell eintraegt, verwirft
 der Kern. Sie muss ein Kurzname sein (``^[a-z][a-z0-9]{1,30}$``, geprueft vor dem Lesen der Datei) und steht als
-``konzept.firma`` im Rumpf, egal was das Konzept nennt. Nennt das Konzept eine andere, nicht leere ``firma``, traegt
+``konzept.firma`` und als eigenes Feld ``konzept.marke`` im Rumpf, egal was das Konzept nennt (nur fuer dieses Feld
+liest Sales seine Freigabeliste). Nennt das Konzept eine andere, nicht leere ``firma``, traegt
 das Ergebnis bei "angelegt" einen ``hinweis``. Ohne ``marke`` ist der Rumpf byte-gleich zu vorher.
 
 Sales antwortet ``200 {"status": "angelegt", "auftrag": "<8 hex>", "marke"?: "<kurzname>", "link"?: "<URL>"}``
@@ -325,8 +326,8 @@ def marke_gueltig(marke: object) -> bool:
 def rumpf_bauen(video: dict, pfad: str, marke: str | None = None) -> dict:
     """Rumpf von ``POST /api/auftraege/video``: nur bekannte Felder. Getrimmt wird wie in der App
     (``konzept_lesen.js_trim`` = ``String.prototype.trim``): ``beschreibung`` = trim(kernaussage) + Leerzeile +
-    trim(abschluss). Mit ``marke`` (aktive Marke der App, schon geprueft) ist ``konzept.firma`` diese Marke, egal
-    was das Konzept nennt; ohne bleibt der Rumpf wie vor Welle 1c."""
+    trim(abschluss). Mit ``marke`` (aktive Marke der App, schon geprueft) sind ``konzept.firma`` und
+    ``konzept.marke`` diese Marke, egal was das Konzept nennt; ohne bleibt der Rumpf byte-gleich wie vor Welle 1c."""
     trim = konzept_lesen.js_trim
     datei = pfad.rsplit("/", 1)[-1]
     konzept: dict[str, Any] = {
@@ -340,6 +341,9 @@ def rumpf_bauen(video: dict, pfad: str, marke: str | None = None) -> dict:
     }
     if marke is not None:
         konzept["firma"] = marke
+        # Eigenes Feld: Sales liest seine Freigabeliste nur fuer eine Marke, die dieser Dienst gesetzt hat, nie fuer
+        # eine firma oder marke aus der Konzeptdatei (die schreibt das Modell). Ohne marke gibt es das Feld nie.
+        konzept["marke"] = marke
     elif "firma" in video:
         konzept["firma"] = video["firma"]
     konzept["pfad"] = pfad

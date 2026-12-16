@@ -286,8 +286,10 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
 - **Aktive Marke (Welle 1c):** `marke` setzt der Rowboat-Kern selbst aus der aktiven Marke der App (Kurzname
   `^[a-z][a-z0-9]{1,30}$`, z. B. `markeb`; ungültig -> „Die Marke ist ungültig. Es wurde nichts angelegt.", geprüft
   vor dem Lesen der Datei) und steht als `konzept.firma` im Auftrag, egal was das Konzept nennt; ohne `marke` bleibt
-  der Rumpf wie bisher. Bei `angelegt` reicht der Dienst `marke` aus der Antwort von Sales durch (z. B. `vibemind`;
-  fehlt bei einem älteren Sales) und ergänzt `hinweis`, wenn das Konzept eine andere Marke nennt („Das Konzept nennt
+  der Rumpf wie bisher. Dazu steht sie als eigenes Feld `konzept.marke` im Rumpf: Nur für dieses Feld liest Sales
+  seine Freigabeliste, nie für die `firma` aus der Konzeptdatei; ein Schlüssel `marke` in der Konzeptdatei geht nie
+  an Sales. Bei `angelegt` reicht der Dienst `marke` aus der Antwort von Sales durch (z. B. `vibemind`; fehlt bei
+  einem älteren Sales) und ergänzt `hinweis`, wenn das Konzept eine andere Marke nennt („Das Konzept nennt
   die Marke … Das Video geht an die aktive Marke markeb.").
 - **Was zum Modell zurückgeht, ist geprüft:** nur `status`, `auftrag` bzw. `vorgang` (genau 8 Kleinbuchstaben-Hex),
   `marke` und `hinweis` (s. o.) und `link` (http(s), höchstens 300 Zeichen, nur druckbares ASCII, ohne Zugangsdaten; bei `angelegt` und 409 muss
