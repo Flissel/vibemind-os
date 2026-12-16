@@ -16,6 +16,7 @@ feste Reihenfolge, keine Zeit, keine absoluten Pfade).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import subprocess
@@ -44,6 +45,8 @@ ERGEBNIS_DATEI = "ergebnis.json"
 TON_RATE = 48_000
 RENDER_ZEITLIMIT_S = 300.0
 FFMPEG_ZEITLIMIT_S = 120.0
+PAKET_ORDNER = Path(__file__).resolve().parent         # hier liegen Programm und Muster-Skill, nie Probe-Dateien
+GRUND_MAX = 200
 NICHT_EINGERICHTET = "HyperFrames ist nicht eingerichtet."
 UEBERLAUF = "Text läuft über."
 
@@ -152,40 +155,73 @@ def _ergebnis_schreiben(probe_ordner: Path, ergebnis: dict) -> None:
     (probe_ordner / ERGEBNIS_DATEI).write_text(text, encoding="utf-8", newline="\n")
 
 
+def _kurz(text: str) -> str:
+    """Ein fremder Fehlertext fuer einen Satz: hoechstens ``GRUND_MAX`` Zeichen."""
+    return text if len(text) <= GRUND_MAX else text[:GRUND_MAX - 1] + "…"
+
+
+def _im_programm(skill: Skill) -> bool:
+    """Liegt der Ordner des Skills in diesem Paket (etwa der Muster-Skill)? Verglichen auf aufgeloesten Pfaden."""
+    ordner = Path(skill.ordner).resolve()
+    return ordner == PAKET_ORDNER or PAKET_ORDNER in ordner.parents
+
+
 def probe_folien(skill: Skill, *, renderer: Renderer | None = None, marke: dict | None = None) -> dict:
     """Rendert je Vorlage der Werkbank eine Probe-Folie im Aussehen von ``skill`` und prueft sie auf Ueberlauf.
 
     Schreibt ``<skill.ordner>/probe/<vorlage>.png`` und ``probe/ergebnis.json``; gibt ``{"skill", "folien",
-    "fehler"}`` zurueck. Eine Folie, die nicht gebaut oder gerendert werden kann, ist ein Satz in ``fehler`` und
-    fehlt in ``folien``; die anderen laufen weiter. Ohne ``renderer`` wird ``WerkbankRenderer`` genommen, nur wenn
-    HyperFrames eingerichtet ist; sonst wird nichts gerendert und nichts geschrieben."""
+    "fehler"}`` zurueck. Eine Folie, die nicht gebaut, gerendert oder gespeichert werden kann (``RenderFehler``,
+    ``ValueError`` samt ``SkillFehler``, ``OSError``), ist ein Satz in ``fehler``, hat kein Bild und fehlt in
+    ``folien``; die anderen laufen weiter. Laesst sich ``ergebnis.json`` nicht schreiben, ist auch das ein Satz.
+
+    Nichts gerendert und nichts geschrieben wird fuer einen Skill im Programm-Ordner und, ohne ``renderer``, wenn
+    HyperFrames nicht eingerichtet ist (sonst wird ``WerkbankRenderer`` genommen)."""
+    if _im_programm(skill):
+        return {"skill": skill.name, "folien": {},
+                "fehler": [f"Skill {skill.name} liegt im Programm-Ordner; Probe-Folien gibt es nur für Skills in "
+                           "der Ablage."]}
     if renderer is None:
         if not video_rendern.eingerichtet():
             return {"skill": skill.name, "folien": {}, "fehler": [NICHT_EINGERICHTET]}
         renderer = WerkbankRenderer()
     probe_ordner = Path(skill.ordner) / PROBE_ORDNER
-    probe_ordner.mkdir(exist_ok=True)
+    try:
+        probe_ordner.mkdir(exist_ok=True)
+    except OSError as ausnahme:
+        return {"skill": skill.name, "folien": {},
+                "fehler": [f"Der Ordner probe ließ sich nicht anlegen ({type(ausnahme).__name__})."]}
     folien: dict[str, dict] = {}
     fehler: list[str] = []
     for vorlage in video_slides.VORLAGEN:
         bild = f"{PROBE_ORDNER}/{vorlage}.png"
         ziel_png = probe_ordner / f"{vorlage}.png"
-        ziel_png.unlink(missing_ok=True)                 # kein altes Bild bleibt neben einem neuen Fehler stehen
+        grund = ""
         try:
+            ziel_png.unlink(missing_ok=True)             # kein altes Bild bleibt neben einem neuen Fehler stehen
             rgb = folie_rendern(vorlage, skill, marke, renderer, ziel_png)
-        except SkillFehler as ausnahme:
-            fehler.append(f"Probe-Folie {vorlage}: {'; '.join(ausnahme.fehler) or ausnahme}")
-            continue
         except RenderFehler as ausnahme:
-            ziel_png.unlink(missing_ok=True)
-            fehler.append(f"Probe-Folie {vorlage}: {ausnahme.grund}")
+            grund = ausnahme.grund
+        except SkillFehler as ausnahme:
+            grund = "; ".join(ausnahme.fehler) or str(ausnahme)
+        except ValueError as ausnahme:
+            grund = str(ausnahme) or "Die Folie ließ sich nicht bauen."
+        except OSError as ausnahme:
+            grund = f"Eine Datei der Folie ließ sich nicht anlegen oder schreiben ({type(ausnahme).__name__})."
+        if grund:
+            with contextlib.suppress(OSError):
+                ziel_png.unlink(missing_ok=True)
+            fehler.append(f"Probe-Folie {vorlage}: {_kurz(grund)}")
             continue
         ueberlauf = marker_gesetzt(rgb)
         folien[vorlage] = {"bild": bild, "ueberlauf": ueberlauf}
         if ueberlauf:
             fehler.append(f"Probe-Folie {vorlage}: {UEBERLAUF}")
     ergebnis = {"skill": skill.name, "folien": folien, "fehler": fehler}
-    _ergebnis_schreiben(probe_ordner, ergebnis)
+    try:
+        _ergebnis_schreiben(probe_ordner, ergebnis)
+    except OSError as ausnahme:
+        ergebnis = {**ergebnis, "fehler": [*fehler, f"{ERGEBNIS_DATEI} ließ sich nicht schreiben "
+                                                    f"({type(ausnahme).__name__})."]}
     return ergebnis
 
 
@@ -211,14 +247,14 @@ def _ffmpeg(args: list[str], zeitlimit_s: float = FFMPEG_ZEITLIMIT_S) -> None:
     programm = shutil.which(args[0])
     if programm is None:
         raise RenderFehler(f"Programm {args[0]} nicht gefunden.")
-    with tempfile.TemporaryFile() as protokoll:
-        try:
+    try:
+        with tempfile.TemporaryFile() as protokoll:
             lauf = subprocess.run([programm, *args[1:]], stdin=subprocess.DEVNULL, stdout=protokoll,
                                   stderr=subprocess.STDOUT, timeout=zeitlimit_s, check=False)
-        except subprocess.TimeoutExpired:
-            raise RenderFehler("Zeitlimit bei ffmpeg überschritten.") from None
-        except OSError as ausnahme:
-            raise RenderFehler(f"ffmpeg ließ sich nicht starten ({type(ausnahme).__name__}).") from None
+    except subprocess.TimeoutExpired:
+        raise RenderFehler("Zeitlimit bei ffmpeg überschritten.") from None
+    except OSError as ausnahme:
+        raise RenderFehler(f"ffmpeg ließ sich nicht starten ({type(ausnahme).__name__}).") from None
     if lauf.returncode != 0:
         raise RenderFehler(f"ffmpeg endete mit Exit {lauf.returncode}.")
 
@@ -246,21 +282,31 @@ class WerkbankRenderer:
             video_rendern.rendern(spiegel / html_datei.name, roh, zeitlimit_s=self.zeitlimit_s)
             ziel_mp4.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(roh, ziel_mp4)
+        except OSError as ausnahme:
+            raise RenderFehler(f"Eine Datei des Renders ließ sich nicht anlegen oder kopieren "
+                               f"({type(ausnahme).__name__}).") from None
         finally:
             shutil.rmtree(spiegel, ignore_errors=True)
 
     def standbild(self, mp4: Path, sekunde: float, ziel_png: Path) -> None:
         ziel_png = Path(ziel_png)
-        ziel_png.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            ziel_png.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as ausnahme:
+            art = type(ausnahme).__name__
+            raise RenderFehler(f"Der Ordner des Standbilds ließ sich nicht anlegen ({art}).") from None
         _ffmpeg(standbild_argumente(Path(mp4), sekunde, ziel_png))
         if not ziel_png.is_file():
             raise RenderFehler("Das Standbild fehlt.")
 
     def pixel(self, mp4: Path, sekunde: float, x: int, y: int) -> tuple[int, int, int]:
-        with tempfile.TemporaryDirectory(prefix="probe-pixel-", ignore_cleanup_errors=True) as tmp:
-            ziel = Path(tmp) / "pixel.rgb"
-            _ffmpeg(pixel_argumente(Path(mp4), sekunde, x, y, ziel))
-            daten = ziel.read_bytes() if ziel.is_file() else b""
+        try:
+            with tempfile.TemporaryDirectory(prefix="probe-pixel-", ignore_cleanup_errors=True) as tmp:
+                ziel = Path(tmp) / "pixel.rgb"
+                _ffmpeg(pixel_argumente(Path(mp4), sekunde, x, y, ziel))
+                daten = ziel.read_bytes() if ziel.is_file() else b""
+        except OSError as ausnahme:
+            raise RenderFehler(f"Der Pixel ließ sich nicht lesen ({type(ausnahme).__name__}).") from None
         if len(daten) != 3:
             raise RenderFehler(f"Der Pixel hat {len(daten)} statt 3 Bytes.")
         return daten[0], daten[1], daten[2]

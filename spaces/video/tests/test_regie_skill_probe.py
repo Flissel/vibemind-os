@@ -45,12 +45,18 @@ m.className="probe-ueberlauf";m.style.cssText="position:absolute;left:0;top:0;wi
 class _Attrappe:
     """Renderer ohne Kindprozess: schreibt leere Dateien, liefert Pixel aus einer Tabelle je Vorlage."""
 
-    def __init__(self, pixel: dict[str, tuple[int, int, int]] | None = None, fehler_bei: str | None = None) -> None:
+    def __init__(self, pixel: dict[str, tuple[int, int, int]] | None = None, fehler_bei: str | None = None,
+                 ausnahme: tuple[str, str, BaseException] | None = None) -> None:
         self.pixel_tabelle = pixel or {}
         self.fehler_bei = fehler_bei
+        self.ausnahme = ausnahme            # (Methode, Vorlage, Ausnahme): wirft sie dort, nachdem die Datei steht
         self.aufrufe: list[tuple[Any, ...]] = []
         self.bauordner: dict[str, dict[str, Any]] = {}
         self._vorlage = ""
+
+    def _vielleicht_werfen(self, methode: str) -> None:
+        if self.ausnahme is not None and self.ausnahme[:2] == (methode, self._vorlage):
+            raise self.ausnahme[2]
 
     def rendern(self, html_datei: Path, ziel_mp4: Path) -> None:
         html = html_datei.read_text(encoding="utf-8")
@@ -67,11 +73,13 @@ class _Attrappe:
         if self._vorlage == self.fehler_bei:
             raise RenderFehler("x")
         ziel_mp4.write_bytes(b"")
+        self._vielleicht_werfen("rendern")
 
     def standbild(self, mp4: Path, sekunde: float, ziel_png: Path) -> None:
         assert mp4.is_file()
         self.aufrufe.append(("standbild", self._vorlage, sekunde))
         ziel_png.write_bytes(b"")
+        self._vielleicht_werfen("standbild")
 
     def pixel(self, mp4: Path, sekunde: float, x: int, y: int) -> tuple[int, int, int]:
         assert mp4.is_file()
@@ -325,6 +333,80 @@ def test_mit_renderer_zaehlt_hyperframes_nicht(tmp_path: Path, monkeypatch: pyte
     assert probe_folien(_kopie(tmp_path), renderer=_Attrappe())["fehler"] == []
 
 
+# --- jede Folie fuer sich: Datei- und Baufehler -----------------------------------------------
+
+
+def _nur_diese_ohne_bild(s: Skill, ergebnis: dict, vorlage: str) -> str:
+    """Genau ``vorlage`` hat einen Satz und kein Bild, die anderen acht haben Bilder; ergebnis.json nennt das."""
+    probe_ordner = s.ordner / "probe"
+    bilder = sorted(p.name for p in probe_ordner.glob("*.png"))
+    assert bilder == sorted(f"{v}.png" for v in video_slides.VORLAGEN if v != vorlage)
+    assert list(ergebnis["folien"]) == [v for v in video_slides.VORLAGEN if v != vorlage]
+    satz, = ergebnis["fehler"]
+    assert satz.startswith(f"Probe-Folie {vorlage}: ") and len(satz) <= len(f"Probe-Folie {vorlage}: ") + 200
+    gespeichert = json.loads((probe_ordner / "ergebnis.json").read_text(encoding="utf-8"))
+    assert gespeichert == ergebnis and vorlage not in gespeichert["folien"]
+    return satz
+
+
+def test_oserror_beim_rendern_nur_eine_folie(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    fehler = PermissionError(13, "Zugriff verweigert", str(tmp_path / "geheim" / "datei.mp4"))
+    ergebnis = probe_folien(s, renderer=_Attrappe(ausnahme=("rendern", "zitat", fehler)))
+    satz = _nur_diese_ohne_bild(s, ergebnis, "zitat")
+    assert "PermissionError" in satz and "geheim" not in satz and str(tmp_path) not in satz
+
+
+def test_oserror_beim_standbild_nur_eine_folie(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    ergebnis = probe_folien(s, renderer=_Attrappe(ausnahme=("standbild", "agenda", OSError(28, "voll"))))
+    _nur_diese_ohne_bild(s, ergebnis, "agenda")       # das halb geschriebene Bild ist wieder weg
+
+
+def test_valueerror_aus_probe_html_nur_eine_folie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _kopie(tmp_path)
+    echt = probe.probe_html
+
+    def probe_html_mit_fehler(vorlage: str, skill: Skill | None, marke: dict | None = None) -> str:
+        if vorlage == "zahl":
+            raise ValueError("HTML der Szene hat keine Zeile :root. " + "x" * 300)
+        return echt(vorlage, skill, marke)
+
+    monkeypatch.setattr(probe, "probe_html", probe_html_mit_fehler)
+    ergebnis = probe_folien(s, renderer=_Attrappe())
+    satz = _nur_diese_ohne_bild(s, ergebnis, "zahl")
+    assert satz.startswith("Probe-Folie zahl: HTML der Szene hat keine Zeile :root.") and satz.endswith("…")
+    assert len(satz) == len("Probe-Folie zahl: ") + 200
+
+
+def test_ergebnis_json_nicht_schreibbar(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    (s.ordner / "probe" / "ergebnis.json").mkdir(parents=True)      # ein Ordner an der Stelle der Datei
+    ergebnis = probe_folien(s, renderer=_Attrappe())
+    assert len(ergebnis["folien"]) == 9 and len(list((s.ordner / "probe").glob("*.png"))) == 9
+    satz, = ergebnis["fehler"]
+    assert satz.startswith("ergebnis.json ließ sich nicht schreiben (") and str(tmp_path) not in satz
+
+
+def test_programmfehler_bleiben_sichtbar(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    with pytest.raises(TypeError):
+        probe_folien(s, renderer=_Attrappe(ausnahme=("rendern", "titel", TypeError("Fehler im Programm"))))
+
+
+def test_muster_skill_im_programm_ordner_wird_abgewiesen() -> None:
+    muster = skill_laden(MUSTER_SKILL)
+    paket = Path(probe.__file__).resolve().parent
+    vorher = sorted(p.relative_to(paket) for p in paket.rglob("*") if "__pycache__" not in p.parts)
+    r = _Attrappe()
+    ergebnis = probe_folien(muster, renderer=r)
+    assert ergebnis == {"skill": "muster-erklaer", "folien": {}, "fehler": [
+        "Skill muster-erklaer liegt im Programm-Ordner; Probe-Folien gibt es nur für Skills in der Ablage."]}
+    assert r.aufrufe == [] and not (MUSTER_SKILL / "probe").exists()
+    nachher = sorted(p.relative_to(paket) for p in paket.rglob("*") if "__pycache__" not in p.parts)
+    assert not any(p.name in ("probe", "ergebnis.json") for p in nachher if p not in vorher)
+
+
 # --- WerkbankRenderer ohne Kindprozess --------------------------------------------------------
 
 
@@ -466,4 +548,61 @@ def test_werkbank_renderer_zeitlimit(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(probe.shutil, "which", lambda name: "/bin/ffmpeg")
     monkeypatch.setattr(probe.subprocess, "run", zu_lang)
     with pytest.raises(RenderFehler, match="Zeitlimit"):
+        WerkbankRenderer().standbild(tmp_path / "probe.mp4", 3.5, tmp_path / "titel.png")
+
+
+def test_werkbank_renderer_oserror_wird_renderfehler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     werkbank: Path) -> None:
+    bau = tmp_path / "bau"
+    bau.mkdir()
+    (bau / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900) -> None:
+        raise PermissionError(13, "Zugriff verweigert", str(komposition))
+
+    monkeypatch.setattr(video_rendern, "eingerichtet", lambda: True)
+    monkeypatch.setattr(video_rendern, "rendern", rendern)
+    with pytest.raises(RenderFehler) as info:
+        WerkbankRenderer().rendern(bau / "index.html", bau / "probe.mp4")
+    assert "PermissionError" in info.value.grund and str(werkbank) not in info.value.grund
+    assert "probe-" not in info.value.grund
+    assert list((werkbank / "renders").iterdir()) == []
+
+
+def test_werkbank_renderer_ziel_nicht_anlegbar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                               werkbank: Path) -> None:
+    bau = tmp_path / "bau"
+    bau.mkdir()
+    (bau / "index.html").write_text("<html></html>", encoding="utf-8")
+    (tmp_path / "datei").write_bytes(b"")
+
+    def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900) -> None:
+        ziel.write_bytes(b"mp4")
+
+    monkeypatch.setattr(video_rendern, "eingerichtet", lambda: True)
+    monkeypatch.setattr(video_rendern, "rendern", rendern)
+    with pytest.raises(RenderFehler) as info:
+        WerkbankRenderer().rendern(bau / "index.html", tmp_path / "datei" / "unter" / "probe.mp4")
+    assert str(tmp_path) not in info.value.grund
+    assert list((werkbank / "renders").iterdir()) == []
+
+
+def test_werkbank_renderer_standbild_ordner_nicht_anlegbar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = _ffmpeg_attrappe(monkeypatch, b"png")
+    (tmp_path / "datei").write_bytes(b"")
+    with pytest.raises(RenderFehler) as info:
+        WerkbankRenderer().standbild(tmp_path / "probe.mp4", 3.5, tmp_path / "datei" / "titel.png")
+    assert lauf.aufrufe == [] and str(tmp_path) not in info.value.grund
+
+
+def test_werkbank_renderer_protokoll_nicht_anlegbar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _ffmpeg_attrappe(monkeypatch, bytes(_MAGENTA))
+
+    def kein_protokoll(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "voll")
+
+    monkeypatch.setattr(probe.tempfile, "TemporaryFile", kein_protokoll)
+    with pytest.raises(RenderFehler):
+        WerkbankRenderer().pixel(tmp_path / "probe.mp4", 3.5, 12, 12)
+    with pytest.raises(RenderFehler):
         WerkbankRenderer().standbild(tmp_path / "probe.mp4", 3.5, tmp_path / "titel.png")
