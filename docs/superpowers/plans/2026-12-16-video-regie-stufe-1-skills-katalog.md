@@ -1072,6 +1072,18 @@ vor, wo sie abweichen):**
   `video_werkbank/vorlagen`, `claw/video_slides.py`, `skills/huelle.py`), und `bild_freigabe` erzwingt sie wie
   Messskript und Probe-Inhalte („veraltet“). Folge: Nach jeder Änderung an diesen Dateien läuft die Probe je Skill
   und Marke neu. `PRUEF_VERSION = 3`.
+- **K, Ausrichtung gestrichen (nach der dritten Nachprüfung).** Echte Seiten tragen Überlagerungen, die keine
+  Probe-Seite zeigt (Karte „Mehr dazu“, Logo ohne Erklär-Rahmen, Figur, Bilder). Eine Regel, die Text in Ruhe
+  verschiebt, kann ihn dort unter eine Überlagerung schieben, ungemessen. Darum kommen `text-align`,
+  `justify-content` und `align-items` aus der Erlaubnisliste der Textprüfung. Danach verschiebt kein erlaubtes
+  Stilblatt Text in Ruhe. Wieder erlauben erst, wenn die Probe die Überlagerungen zeigt oder das Messskript sie
+  als Hindernisse kennt.
+- **L, Zeiten auf den Takt der Werkbank gestrichen.** Die Messung sieht nur den Endzustand. Darum: Dauer einer
+  Einblendung höchstens 0,4 s, als Zahl; Verzögerung nur 0 oder genau `var(--d)` beziehungsweise
+  `var(--d, 0s)`, kein `calc`, keine eigene Variable. Das ersetzt die Regel „Dauer plus Verzögerung höchstens
+  2 s“.
+- **M, auch die Prüfer gehören zum Gemessenen.** Die Summe in `womit` umfasst zusätzlich `selektoren.py`,
+  `probe.py` und `stilblatt.py`. `PRUEF_VERSION = 4`.
 
 **Files:**
 - Create: `spaces/video/regie/skills/bildpruefung.py`

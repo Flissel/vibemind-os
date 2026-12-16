@@ -567,10 +567,13 @@ Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video.
    zählt nicht.
 7. **Bekannte Grenze der Probe (16.12.):** Folien mit Bild oder mit großer Figur haben einen schmaleren Inhalt
    und werden in der Probe nicht gerendert. Ein Stilblatt kann diese Zustände nicht gezielt ansprechen (die
-   Regel träfe keine Probe-Folie), aber seine übrigen Regeln wirken auch dort, ungemessen. Betroffen ist nur
-   die Lage von Text über die wenigen erlaubten Eigenschaften, die sie verschieben können (kein Rahmen,
-   Schrägschrift, Ausrichtung); Deckkraft und Farbe sind gemessen. Abhilfe wäre eine Probe mit Bild und Figur,
-   also mehr Clips und Probe-Dateien; das entscheidet die Koordination mit dem Betreiber.
+   Regel träfe keine Probe-Folie), aber seine übrigen Regeln wirken auch dort, ungemessen. Dasselbe gilt für
+   Überlagerungen, die nur echte Seiten tragen (Karte „Mehr dazu“, Logo ohne Erklär-Rahmen). Darum ist
+   gestrichen, was Text in Ruhe verschiebt (Ausrichtung) oder in der Zeit (eigene Dauer und Verzögerung):
+   Übrig bleiben Farbe, runde Ecken, kein Rahmen, Schrägschrift, Unterstreichung und die Art der Einblendung;
+   Deckkraft und Farbe sind gemessen. Ausrichtung und eigene Zeiten kommen erst zurück, wenn die Probe Bild,
+   Figur, Karte und Logo zeigt und das Messskript den Ablauf sieht; das sind mehr Clips und Probe-Dateien, und
+   das entscheidet die Koordination mit dem Betreiber.
 
 ### Freigabe per Befehl (Vorgabe der Koordination, 16.12.; ändert, was der Betreiber bisher kannte)
 
@@ -639,8 +642,13 @@ ohne bestandene Bildprüfung für genau diese Fassung.
 **Was ein Stilblatt nach dieser Runde noch kann:**
 - Ecken runden und Rahmen der Werkbank wegnehmen oder umfärben.
 - Die Farben der Marke anders verteilen: Text-, Flächen- und Linienfarbe je Element, solange der Kontrast hält.
-- Die Art der Einblendung bestimmen: von wo, wie weit, wie groß, wie schnell, mit welcher Zeitkurve.
-- Text und Inhalt ausrichten, kursiv setzen, unterstreichen.
+- Die Art der Einblendung bestimmen: von wo, wie weit, wie groß, mit welcher Zeitkurve. Die Zeiten gibt die
+  Werkbank vor: höchstens 0,4 s Dauer, und der Beginn folgt ihrem Takt.
+- Text kursiv setzen, unterstreichen.
+
+Nicht mehr dabei (16.12., nach der Prüfung der Bildprüfung): Text und Inhalt ausrichten und eigene Zeiten für
+Einblendungen. Beides hängt an Dingen, die die Probe nicht zeigt (Karte „Mehr dazu“, Logo, Figur, Bilder; der
+zeitliche Ablauf einer Szene), und ließe sich deshalb nicht messen.
 
 **Ehrliche Einordnung.** Das ist Feinschliff, kein eigenes Aussehen. Was ein Vorbild-Video erkennbar macht (Aufbau,
 Folienarten und ihre Reihenfolge, Länge und Tempo der Szenen), kommt aus dem Bauplan des Skills (`stil.json`); Farbe,
