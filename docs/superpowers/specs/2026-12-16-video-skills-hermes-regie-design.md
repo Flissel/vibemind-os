@@ -568,21 +568,46 @@ Bedingung vor der ersten Freigabe eines Skills.
 
 #### Was ein Skill derzeit nicht gestalten kann
 
-Für den Betreiber, zum Ansehen an den ersten Test-Videos. Jede Zeile ist eine bewusste Einschränkung der Textprüfung.
-Zurück kommt etwas nur über die Bildprüfung und nur auf das Wort des Betreibers.
+Für den Betreiber, zum Ansehen an den ersten Test-Videos. Stand nach der letzten Runde an der Textprüfung (16.12.).
+
+**Was die Textprüfung ist und was nicht.** Die Textprüfung hält fest, was nachlädt, was den Marken-Rahmen anfasst und
+was grob gegen die Regeln ist. Ob Text lesbar und im Bild bleibt, entscheidet allein die Bildprüfung. Drei Prüfrunden
+haben jedes Mal Stilblätter gefunden, die den Text bestanden und trotzdem Text verdeckten oder abschnitten; deshalb
+ist die Textprüfung ein Vorfilter und keine Sperre. Kein Skill mit Stilblatt ist nutzbar, auch nicht im Probelauf,
+ohne bestandene Bildprüfung für genau diese Fassung.
 
 | Das geht nicht | Warum gesperrt | Was stattdessen geht |
 | --- | --- | --- |
-| Frei platzierte Zierbalken, Punkte, Flächen | konnten Firmenname und Logo verdecken | Linie als Rahmen an einem Inhalts-Element, bis 12 Pixel |
-| Bewegungen mit Zwischenstationen oder einem anderen Endzustand | Text blieb verschoben, vergrößert oder unsichtbar stehen | Einblendung aus einem Startzustand in den normalen Zustand, zusammen höchstens 2 Sekunden |
+| Zierbalken, Punkte, Flächen als eigene Elemente | konnten Firmenname und Logo verdecken | die Farbe einer Linie, die die Werkbank schon zeichnet |
+| Rahmen hinzufügen, verbreitern oder in der Art ändern | sprengten die eingepasste Höhe; Text lief unter den Rahmen der Marke und aus dem Bild | Rahmenfarbe ändern, einen Rahmen ganz wegnehmen, Ecken runden |
+| Schatten jeder Art | ein Schatten in Grundfarbe löschte die Zeile darüber | nichts |
+| Schriftart oder Schriftgewicht wechseln | sprengt die Zeilenrechnung der Werkbank | kursiv; sonst die Schriften der Marke, wie die Werkbank sie setzt |
+| Bewegungen mit Zwischenstationen oder einem anderen Endzustand | Text blieb verschoben, vergrößert oder unsichtbar stehen | Einblendung aus einem Startzustand in den normalen Zustand, Dauer und Verzögerung zusammen höchstens 2 Sekunden |
 | Wiederholte, rückwärts laufende oder federnde Bewegungen | machten den Startzustand dauerhaft oder schossen über das Bild hinaus | eine Einblendung, einmal, mit einer der fünf festen Zeitkurven |
-| Drehen | Text lief aus dem Bild | Verschieben bis 120 Pixel und eine Vergrößerung im Startzustand |
-| Eigene Farben | die Marke gewinnt bei Farbe; der Kontrast muss berechenbar sein | die Farben der Marke über ihre Farbvariablen; Farben des Skills gelten nur, wo die Marke nichts vorgibt |
+| Drehen | Text lief aus dem Bild | im Startzustand verschieben bis 120 Pixel und einmal vergrößern oder verkleinern |
+| Eigene Farben | die Marke gewinnt bei Farbe; der Kontrast muss berechenbar sein | die Farben der Marke über ihre Farbvariablen |
 | Hintergründe fern der Grundfarbe, halb durchsichtige Flächen, Verläufe, Bilder | Text darauf wurde unlesbar oder der Kontrast war nicht bestimmbar | Hintergrund in einer Farbe der Marke, auf der alle Textfarben den Kontrast 4,5 halten |
 | Halbe Deckkraft an Elementen | summierte sich über verschachtelte Elemente bis zur Unsichtbarkeit | Deckkraft nur im Startzustand einer Einblendung |
-| Mehrlagige oder nach innen gerichtete Schatten, dicke Unterstreichungen | Text wurde zum Fleck oder überdeckt | ein Schatten in einer Farbe der Marke, bis 12 Pixel |
+| Größen, Abstände, Position, Anordnung der Elemente | alles, was die Fläche eines Elements ändert, kann Text aus dem Bild schieben | Ausrichtung (links, Mitte, rechts; oben, Mitte, unten) |
 | Die Elemente des Marken-Rahmens verändern (Schild, Stufen-Anzeige, Figur, Leuchtlinie, Fortschritt) | Rahmen und Marke gehören nicht dem Skill | Gestaltung der Inhalts-Elemente der neun Folienarten |
 | Eigene Schriften, Bilder oder Dateien laden | nichts wird nachgeladen | die Schriften aus dem festen Register |
+
+**Was ein Stilblatt nach dieser Runde noch kann:**
+- Ecken runden und Rahmen der Werkbank wegnehmen oder umfärben.
+- Die Farben der Marke anders verteilen: Text-, Flächen- und Linienfarbe je Element, solange der Kontrast hält.
+- Die Art der Einblendung bestimmen: von wo, wie weit, wie groß, wie schnell, mit welcher Zeitkurve.
+- Text und Inhalt ausrichten, kursiv setzen, unterstreichen.
+
+**Ehrliche Einordnung.** Das ist Feinschliff, kein eigenes Aussehen. Was ein Vorbild-Video erkennbar macht (Aufbau,
+Folienarten und ihre Reihenfolge, Länge und Tempo der Szenen), kommt aus dem Bauplan des Skills (`stil.json`); Farbe,
+Schrift, Logo und Stimme kommen von der Marke. Für die ersten Skills trägt das Stilblatt wenig bei. Mehr Freiheit
+(Schatten, Rahmen, Schriftwechsel, Zierelemente) kommt nur über die Bildprüfung zurück, wenn sie im echten Lauf
+bewiesen hat, dass sie Verdecken und Abschneiden fängt, und nur auf das Wort des Betreibers.
+
+Welche der vier zuletzt gefundenen Umgehungen welche Stufe fängt: Schatten über der Zeile darüber, dicke Rahmen und
+Schriftwechsel scheitern jetzt an der Textprüfung (Testfälle dort). Eine Skill-Einblendung auf Agenda-Punkten, die die
+blasse Grund-Deckkraft der Werkbank stehen lässt, besteht die Textprüfung weiter und ist Pflicht-Gegenprobe der
+Bildprüfung in der Abnahme.
 
 Dazu eine Regel, die kein Aussehen betrifft, aber auffallen wird: Ein freigegebener Skill lässt sich nicht nachbessern,
 ohne neu freigegeben zu werden. Jede Änderung an Anleitung, Aufbau oder Stilblatt macht ihn wieder zum Entwurf.

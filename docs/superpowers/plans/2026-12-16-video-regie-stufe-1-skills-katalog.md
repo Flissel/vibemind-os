@@ -1251,16 +1251,21 @@ Diese Schritte brauchen echte Dienste. Kein Modell, kein ElevenLabs, kein Higgsf
   (e) Bildprüfung (Task 13): das Quadrat „lief“ ist in allen 18 Bildern grün (führt HyperFrames das Prüfskript aus?);
   Gegenproben mit drei absichtlich schlechten Stilblättern in einer Kopie (Text aus dem Bild geschoben, Text verdeckt,
   Rahmen verändert) fallen durch; Dauer und Speicher je Folie messen und der Koordination melden.
-  Pflicht-Gegenproben aus der dritten Prüfung der Textprüfung (16.12.; diese vier bestehen die Textprüfung und müssen
-  in der Bildprüfung durchfallen, sonst ist die Bildprüfung nicht abgenommen):
-  (B1, verdeckt die Zeile darüber) `.codezeilen li { box-shadow: 0 -12px 0 12px var(--grund) }`;
+  Pflicht-Gegenproben aus der dritten Prüfung der Textprüfung (16.12.). Für jede steht fest, welche Stufe sie fängt:
+  (B1, verdeckt die Zeile darüber) `.codezeilen li { box-shadow: 0 -12px 0 12px var(--grund) }` — Textprüfung, seit
+  der Streich-Runde (Testfall dort);
   (B2, schiebt Text aus dem Bild und unter den Rahmen) `.codezeilen li { border-top: 12px solid var(--linie);
-  border-bottom: 12px solid var(--linie) }` und `.agenda li { border-width: 12px }`;
-  (B3, Agenda-Punkte bleiben blass) `@keyframes skill-auf { from { opacity: 0 } } .agenda li { animation: skill-auf
-  .4s ease-out both }`;
+  border-bottom: 12px solid var(--linie) }` und `.agenda li { border-width: 12px }` — Textprüfung (Testfall dort);
   (B4, Schrift sprengt die Zeilenrechnung) `.punkte li { font-family: var(--schrift-anzeige); font-weight:
-  var(--gewicht-anzeige) }`. Fällt eine davon nicht durch, weil die Textprüfung sie inzwischen ablehnt, gilt sie als
-  erledigt; die Probe-Inhalte brauchen dafür eine Folie mit voller Code-Karte und eine mit voller Agenda.
+  var(--gewicht-anzeige) }` — Textprüfung (Testfall dort);
+  (B3, Agenda-Punkte bleiben blass) `@keyframes skill-auf { from { opacity: 0 } } .agenda li { animation: skill-auf
+  .4s ease-out both }` — besteht die Textprüfung, muss in der Bildprüfung durchfallen (Kontrast am gerenderten Bild).
+  Die Bildprüfung ist erst abgenommen, wenn sie B3 fängt UND B1 und B2 fängt, wenn man sie an der Textprüfung vorbei
+  einsetzt (nur in der Abnahme, in einer Kopie unter einem Wegwerf-Ordner, mit einer Testhilfe, die das Stilblatt
+  ungeprüft in das HTML setzt; nie im Programm selbst): Sie soll für sich beweisen, dass sie Verdecken und Abschneiden
+  sieht, nicht nur, was die Textprüfung übrig lässt. Die Probe-Inhalte brauchen dafür eine Folie mit voller Code-Karte
+  und eine mit voller Agenda. Die Textprüfung ist Vorfilter (Entscheidung der Koordination, 16.12.): Ob Text lesbar
+  und im Bild bleibt, entscheidet allein die Bildprüfung.
   Einrichtung (Entscheidung der Koordination, 16.12.): `node_modules` der Werkbank einmal lesend aus dem
   Betriebs-Checkout in den eigenen Arbeitsbaum kopieren (`robocopy /E`, kein `/MIR`, kein `/MOVE`, keine Junction;
   danach gleiche Dateizahl, `git status` zeigt nichts Neues). Erst zur Abnahme kopieren, nicht vorher: Solange der
