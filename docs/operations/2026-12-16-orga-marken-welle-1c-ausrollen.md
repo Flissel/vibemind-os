@@ -4,11 +4,49 @@ Diese Liste ist nur Dokumentation. Nichts davon ist gelaufen. Jeder Schritt, der
 braucht sein eigenes Ja des Betreibers, auch jeder Rückweg. Ein Ja für einen Schritt gilt nicht für einen anderen.
 Ausrollen, Neustarts und Zusammenführen fragt nur die Koordination beim Betreiber an. Schritte, die nur lesen, sagen
 das ausdrücklich. Was mit einem Schlüssel zu tun hat, macht der Betreiber selbst; diese Schritte sagen das ebenfalls.
+Jeder Schritt, der einen laufenden Dienst umstellt, trägt die Zeile „Wartet auf das Absegnen des Betreibers.“ und
+hat einen eigenen Rückweg.
+
+## Vorbedingung vor allem anderen: Welle 0, 1a und 1b sind ausgerollt
+
+Welle 1c setzt auf den drei vorigen Wellen auf. Sie sind ausgerollt, und zwar in dieser Reihenfolge: Welle 0
+(`docs/operations/2026-12-14-orga-marken-welle-0-ausrollen.md`), dann Welle 1a
+(`docs/operations/2026-12-14-orga-marken-welle-1a-ausrollen.md`), dann Welle 1b
+(`docs/operations/2026-12-15-orga-marken-welle-1b-ausrollen.md`). Solange das nicht so ist, beginnt diese Liste
+nicht, und auf der Marketing-Seite läuft kein Aktualisieren: kein `deploy/marketing-aktualisieren.sh`, kein
+`deploy/update.sh` von Sales ohne die Sperre aus Schritt 1, kein Wechsel des Stands in `~/marketing-os` oder im
+`<marketing-checkout-pc>`.
+
+Woran man das erkennt (liest nur und ändert nichts):
+
+1. **Welle 0 und 1a:** die Prüfung aus Welle 1b, Schritt 1 a). Erwartung wie dort: genau eine Organisation mit Art
+   `ueber`, `vibemind` mit Art `marke`, und die Abrechnung hat ihre Einstellung aus 1a.
+2. **Welle 1b, Migration 114:** die Abfrage aus Welle 1b, Schritt 2 („Prüfen“):
+
+   ```
+   printf '%s\n' "SELECT to_regprocedure('marketing.pult_mandant_einrichten(text, text, text)') IS NULL AS ohne_drei, marketing._mandant_id_aus_name('Marke B') AS regel;" | <psql>
+   ```
+
+   Erwartung: `ohne_drei` ist `f`, `regel` ist `markeb`. Zeigt sie `t` und `marke_b`, ist 114 nicht eingespielt.
+3. **Welle 1b, letzter Schritt (Schritt 6, die App):** In Betriebs-voice nennt `MARKENFAEHIG` auch `marketing`:
+
+   ```
+   Select-String -LiteralPath <betriebs-voice>\electron-app\marken.js -Pattern '^const MARKENFAEHIG' | Select-String -SimpleMatch "'marketing'"
+   ```
+
+   findet eine Zeile. In der App zeigt der Marketing-Reiter keinen Umschalter der Firmen mehr und folgt dem Umschalter
+   der Marke (wie in Welle 1b, Schritt 6, „Prüfen“ 1 bis 3).
+
+Stimmt einer der drei Punkte nicht: **anhalten.**
 
 Welle 1c sorgt dafür, dass ein Video aus einem Rowboat-Konzept bei der Marke landet, die in der App gerade aktiv ist
 (Plan `docs/superpowers/plans/2026-12-16-orga-marken-welle-1c.md`). Beteiligt sind vier Repos: Sales (Annahme und
 Auftrag-Bote), vibemind-os (Dienst Rowboat-Aufträge, Marketing-API, Werkbank-Arbeiter, Startskript), der Rowboat-Fork
-(Kern und Server) und voice (die App). Keine Datenbank-Migration.
+(Kern und Server) und voice (die App).
+
+**Diese Welle ändert die Datenbank nicht:** keine Migration, kein Eingriff in Tabellen oder Funktionen. Alle Abfragen
+dieser Liste lesen nur. Neue Zeilen entstehen nur auf dem gewohnten Weg, wenn Sales einen Auftrag anlegt (etwa in
+Schritt 7).
 
 Ohne Marke verhält sich jeder Teil wie heute. Für den Betreiber ändert sich darum erst mit Schritt 6 etwas. Zwei kleine
 Ausnahmen vorher: Ab Schritt 1 zählt in Sales die Groß- und Kleinschreibung der `firma` nicht mehr, und ab Schritt 3
@@ -19,14 +57,16 @@ Das Repo ist öffentlich: Hier stehen keine echten Namen, Adressen, Kennungen od
 `<…>`. Schlüssel und Passwörter stehen nie auf einer Kommandozeile, nie in einer Ausgabe und in keinem Log. Die
 Platzhalter `<psql>`, `<db-container>`, `<db-name>`, `<vm>`, `<python>`, `<vorher>`, `<marke-b>` und
 `<marketing-checkout-pc>` bedeuten dasselbe wie in der Ausroll-Liste von Welle 1b
-(`docs/operations/2026-12-15-orga-marken-welle-1b-ausrollen.md`). `<vm>` ist der Rechner, auf dem die Datenbank,
-Sales (`~/sales-claw`), der Rowboat-Server samt Rowboat-Aufträgen (`~/rowboat-headless`) und die zweite
-`marketing-api` (`~/marketing-os`) laufen.
+(`docs/operations/2026-12-15-orga-marken-welle-1b-ausrollen.md`). `<vm>` ist wie in der Selbstlauf-Liste
+(`docs/operations/2026-12-10-werkbank-selbstlauf-ausrollen.md`) die VM auf dem Mini-PC: Dort laufen die Datenbank
+(`<psql>`), Sales (`~/sales-claw`), der Rowboat-Server samt Rowboat-Aufträgen (`~/rowboat-headless`) und die zweite
+`marketing-api` (`~/marketing-os`).
 
 ## Gebauter Stand
 
-Dies ist die einzige Stelle mit Commits. Die Schritte nennen nur die Kürzel aus der ersten Spalte. Die Commits können
-sich durch die Gesamtprüfung noch ändern; vor dem Ausrollen trägt die Koordination hier die endgültigen Stände ein.
+Die Tabelle zeigt den Stand am Ende des Baus. Vor dem Ausrollen prüft die Koordination die Köpfe der Zweige dagegen;
+weicht ein Kopf ab, wird die Tabelle erst nachgezogen. Dies ist die einzige Stelle mit Commits. Die Schritte nennen
+nur die Kürzel aus der ersten Spalte.
 
 | Kürzel | Repo | Zweig | Commit | Aufgabe | Inhalt |
 |---|---|---|---|---|---|
@@ -36,8 +76,10 @@ sich durch die Gesamtprüfung noch ändern; vor dem Ausrollen trägt die Koordin
 | `<K5>` | vibemind-os | `cc/orga-1c` | `36bb732d` | 5 | Kopfzeile: Marketing-API (`mandant_name`) und Werkbank-Arbeiter |
 | `<B5>` | vibemind-os | `cc/orga-1c` | `ecdfc146` | 5 | Startskript ohne den Behelf `WERKBANK_ERKLAER_MARKEN` |
 | `<F3a>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `9a4289cc2` | 3 | Kern: Marke am Lauf, Kern setzt das Argument |
-| `<F3b>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `3ad5402ca` | 3 | Kern: Regel zentral am aufgelösten MCP-Eintrag |
-| `<F4>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | **`<Commit Aufgabe 4>`** (noch offen, Aufgabe 4 im Bau) | 4 | Server liest den Kopf `x-vibemind-organisation` |
+| `<F3b>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `3ad5402ca` | 3 | Kern: die Markenregel sitzt zentral am aufgelösten MCP-Eintrag |
+| `<F4>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `2eaf976dc` | 4 | Server liest den Kopf `x-vibemind-organisation` |
+| `<F4b>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `fd0335c7d` | Prüfung | Kern: Nachricht steuert nur einen Lauf derselben Marke |
+| `<F4c>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `14d844762` | Prüfung | nur Test: Freigabe-Antwort bleibt beim Lauf und seiner Marke |
 | `<V6a>` | voice | `cc/orga-1c` | `39628dc` | 6 | App schickt die aktive Marke als Kopf |
 | `<V6b>` | voice | `cc/orga-1c` | `958de73` | 6 | Test: Direkt-Aufbau reicht die Marke durch |
 
@@ -49,7 +91,7 @@ Zusätzliche Platzhalter:
 - `<arbeitsbaum-os>`: ein Checkout von vibemind-os, der `<R2a>` bis `<B5>` enthält. Aus ihm entstehen die Patches.
 - `<rowboat-checkout-pc>`: der Betriebs-Checkout von vibemind-os am PC, aus dem `bauen.ps1` läuft und die Einbettung
   von Rowboat gebaut ist. Nicht derselbe wie `<marketing-checkout-pc>`.
-- `<fork-arbeitsbaum>`: ein Arbeitsbaum des Rowboat-Forks auf `<F4>`, mit installierten Paketen.
+- `<fork-arbeitsbaum>`: ein Arbeitsbaum des Rowboat-Forks auf `<F4c>` (Kopf des Zweigs), mit installierten Paketen.
 - `<betriebs-voice>`: der Checkout von voice, aus dem die App am PC läuft.
 - `<app-umgebung>`: die Datei mit Zeilen `NAME=WERT`, aus der die App ihre Umgebung liest.
 - `<aeussere-umgebung>`: die `.env` des äußeren Repos, aus der der Werkbank-Arbeiter `MARKETING_BILD_URL` liest.
@@ -90,10 +132,7 @@ andere Marke als die des Ladens ab, egal was die übrigen Teile tun.
 
 Dieser Abschnitt liest nur und ändert nichts. Stimmt ein Punkt nicht: **anhalten.**
 
-**a) Welle 1a und 1b sind ausgerollt, auch ihre App-Teile.** Auf der VM die erste Abfrage aus Welle 1b, Schritt 1 a)
-und die erste aus Welle 1b, Schritt 1 d). Erwartung: die Organisationen wie dort beschrieben, und `ohne_drei` ist `f`
-(Migration 114 ist eingespielt). In der App: Der Umschalter der Marke ist da, und der Marketing-Reiter folgt ihm (wie
-in Welle 1b, Schritt 6 geprüft).
+**a) Die Vorbedingung oben ist erfüllt:** Welle 0, 1a und 1b sind ausgerollt, mit den drei Prüfungen von dort.
 
 **b) Jede Marke, für die Videos entstehen sollen, ist in Marketing eingerichtet:**
 
@@ -122,8 +161,10 @@ Select-String -LiteralPath <app-umgebung> -Pattern '^VIBEMIND_ROWBOAT_MODUS='
 zeigt `direkt` (ohne Groß- und Kleinschreibung). Jeder andere Wert oder keine Zeile heißt Embed-Modus. Dann wirkt Welle
 1c in der App nicht, und Schritt 6 und 7 sind sinnlos.
 
-**e) Die Tabelle oben ist endgültig,** auch `<F4>`. `<F4>` enthält `<F3a>` und `<F3b>`:
-`git -C <fork-arbeitsbaum> merge-base --is-ancestor <F3b> <F4> && echo ok`.
+**e) Die Köpfe der Zweige stimmen mit der Tabelle überein.** Je Repo `git -C <checkout> rev-parse --short cc/orga-1c`
+gegen die letzte Zeile des Repos in der Tabelle. Im Fork zusätzlich, dass der Kopf die übrigen Commits enthält:
+`git -C <fork-arbeitsbaum> merge-base --is-ancestor <F3a> <F4c> && echo ok` und dasselbe für `<F3b>`, `<F4>` und
+`<F4b>`.
 
 ## Vor Schritt 1: Zusammenführen und Pushen
 
@@ -176,8 +217,14 @@ Firma). Das Nachholen im Auftrag-Boten prüft die Liste bei jeder Übergabe neu.
 **Nicht `deploy/update.sh`.** `<S1>` ändert `docker-compose.yml`. `update.sh` baut darum auch `openwa` neu, wartet
 bis zu 4 Minuten auf die WhatsApp-Sitzung, baut ohne `bau-gedeckelt.sh` und zieht am Ende die Marketing-Seite mit
 (`marketing-aktualisieren.sh`). Wer es trotzdem nimmt, überspringt die Marketing-Seite mit einem Ordner, den es nicht
-gibt: `MARKETING_OS=$HOME/marketing-os-uebersprungen bash deploy/update.sh`. **Ein leeres `MARKETING_OS=` reicht
-nicht:** `marketing-aktualisieren.sh` setzt mit `${MARKETING_OS:-…}` dann wieder `~/marketing-os`.
+gibt: `MARKETING_OS=<Ordner, den es nicht gibt> bash deploy/update.sh`, etwa
+`MARKETING_OS=$HOME/marketing-os-uebersprungen`. **Ein leerer Wert schützt nicht:** `marketing-aktualisieren.sh` setzt
+mit `${MARKETING_OS:-…}` dann den Vorgabe-Ordner `~/marketing-os` und aktualisiert die Marketing-Seite. Prüfung: Die
+Ausgabe von `update.sh` enthält die Zeile, die das Skript beim Überspringen schreibt,
+`Marketing-Seite: nicht eingerichtet (<Ordner, den es nicht gibt> fehlt) - uebersprungen.` Fehlt diese Zeile oder steht
+dort `Marketing-Seite: … neu gestartet.` oder `Marketing-Seite: aktuell (…)`, wurde die Marketing-Seite angefasst:
+anhalten und den Betreiber fragen. **Das Update nie über den Systemdienst starten:** Er gibt keine Umgebung mit, also
+auch kein `MARKETING_OS`.
 
 **Prüfen** (liest nur):
 
@@ -197,7 +244,7 @@ nicht:** `marketing-aktualisieren.sh` setzt mit `${MARKETING_OS:-…}` dann wied
 dieselben Dienste mit `$C up -d --no-deps --no-build …` und `sales-ui-neu.sh` neu erstellen, Gateway wie in 6,
 `deploy/smoke.sh`. Aufträge, die inzwischen angelegt sind, bleiben echt.
 
-Nur mit eigenem Ja des Betreibers.
+Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
 ## Schritt 2: Rowboat-Aufträge, neues Abbild
 
@@ -258,7 +305,7 @@ Liste in Sales leer ist (siehe Sicherheits-Reihenfolge).
 `git -C <rowboat-checkout-pc> revert --no-edit <Betriebs-Commit aus 2>`, `bauen.ps1 -NurAuftraege`, dann
 `docker compose --profile auftraege up -d --build rowboat-auftraege` (wie im Selbstlauf, 3c).
 
-Nur mit eigenem Ja des Betreibers.
+Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
 ## Schritt 3: Marketing-API und Werkbank-Arbeiter, nur die Kopfzeile (`<K5>`)
 
@@ -337,9 +384,9 @@ ohne neuen Fehler. `WERKBANK_ERKLAER_MARKEN` ist am Arbeiter weiter gesetzt (nur
 **Rückweg:** `git -C ~/marketing-os checkout --detach <vorher>`, `sudo -n systemctl restart marketing-api`,
 `git -C ~/marketing-os rev-parse HEAD > ~/marketing-os/.git/marketing-api-gestartet`.
 
-Nur mit eigenem Ja des Betreibers.
+Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
-## Schritt 4: Rowboat-Server, schmal (`<F4>`)
+## Schritt 4: Rowboat-Server, schmal (`<F3a>` bis `<F4c>`)
 
 **Stand vorher:** Am Rowboat-Server läuft seit dem 15.12. das Bündel aus Fork `d4d2eeb37`, mit Pfadgrenze (Rückweg-Liste,
 0a). Liest nur, auf der VM in `~/rowboat-headless`: `sha256sum app/rowboat-server.cjs` als `<vorher-sha>` notieren;
@@ -348,18 +395,24 @@ Pfade, nie einen Schlüssel).
 
 **Was:** Geändert ist der Kern (Pakete `shared` und `core`), nicht nur der Server. Der Kern trägt die Marke am Lauf.
 Beim Werkzeug `video_auftrag_aus_konzept` verwirft er ein `marke` des Modells und setzt die Marke des Laufs, oder
-entfernt `marke`, wenn keine aktiv ist. Der Server liest den Kopf `x-vibemind-organisation` nur beim vollen
-Besitzer-Schlüssel. Fehlt der Kopf, ist alles wie bisher. Ist er ungültig, leer oder mehrfach da, antwortet der
-Server mit 400 und `invalid_organisation`. Bei eingeschränkten Schlüsseln wird der Kopf nicht beachtet.
+entfernt `marke`, wenn keine aktiv ist. Eine neue Nachricht steuert einen laufenden Lauf nur, wenn sie dieselbe
+Marke trägt; sonst wartet sie (siehe Bekannte Grenzen, „Nachrichten während eines laufenden Laufs“).
+
+Der Server wertet den Kopf `x-vibemind-organisation` nur beim vollen Besitzer-Schlüssel aus, und dort bei jeder
+Anfrage, nicht nur bei `/rpc/`. Fehlt der Kopf, läuft alles wie bisher. Ist er ungültig, leer oder doppelt da,
+antwortet der Server mit 400 und `invalid_organisation`, und kein Handler läuft. Bei eingeschränkten Schlüsseln und
+beim herabgestuften Besitzer wird der Kopf nicht gelesen, auch nicht auf Gültigkeit. `/health` und der
+WebSocket-Aufbau sehen ihn nicht. Gültig ist ein Kurzname (Kleinbuchstabe vorn, dann Kleinbuchstaben und Ziffern, 2
+bis 31 Zeichen).
 
 **Schmal** heißt: Kern und Server an Ort übersetzen und am Rowboat-Server nur `rowboat-server.cjs` tauschen. Nicht
 `bauen.ps1` ohne Schalter: Das baut aus der gepinnten Kopie im `<rowboat-checkout-pc>`, die Welle 1c nicht enthält,
 und kopiert dazu Shim, Werkzeuge, Aufträge und Skills mit. So wurde der Server zuletzt am 15.12. getauscht.
 
 **a) Bau am PC, im `<fork-arbeitsbaum>`.** Nicht im `<rowboat-checkout-pc>`: Dort läuft die Einbettung. Lesen:
-`git -C <fork-arbeitsbaum> rev-parse --short HEAD` zeigt `<F4>`, `git -C <fork-arbeitsbaum> status --short` zeigt
-nichts Fremdes (eine `.snap`-Datei mit nur anderen Zeilenenden darf bleiben; nicht committen). Dann übersetzen, der Kern zuerst. Direkt mit `tsc`,
-nicht mit dem Paket-Build, der vorher `dist` löscht:
+`git -C <fork-arbeitsbaum> rev-parse --short HEAD` zeigt `<F4c>`, `git -C <fork-arbeitsbaum> status --short` zeigt
+nichts Fremdes (eine `.snap`-Datei mit nur anderen Zeilenenden darf bleiben; nicht committen). Dann übersetzen, der
+Kern zuerst. Direkt mit `tsc`, nicht mit dem Paket-Build, der vorher `dist` löscht:
 
 ```
 cd <fork-arbeitsbaum>\apps\x\packages\shared ; npx tsc -p tsconfig.build.json
@@ -375,9 +428,33 @@ weiter `limits the file channels` (Pfadgrenze), je mindestens einmal; prüfen mi
 `dist-headless\package.json` hat nur `node-pty` als Abhängigkeit. Prüfsumme notieren:
 `Get-FileHash -Algorithm SHA256 dist-headless\rowboat-server.cjs` als `<neu-sha>`.
 
-**b) Vorprüfung auf der VM** (liest nur):
+**b) Vorprüfung** (liest nur). Zuerst, unmittelbar vor dem Tausch in d) und e): **Kein Lauf arbeitet, und keine
+Nachricht wartet.** Die Warteschlange liegt nur im Speicher des Servers; ein Neustart verwirft wartende Nachrichten
+ohne Meldung. Ein Lauf, der gerade arbeitet, wird unterbrochen. Woran man das sieht:
 
-- Kein Lauf aktiv: `find ~/rowboat-data/storage/turns -name '*.jsonl' -mmin -3` ist leer.
+- In der App: Über dem Eingabefeld steht keine Nachricht als „Queued“. Das zeigt nur der gerade geöffnete Chat, nicht
+  alle.
+- Über den Server, für alle Sitzungen. **Diese Abfrage führt der Betreiber selbst aus,** weil sie den
+  Besitzer-Schlüssel braucht; der Schlüssel steht nur in der Pipe:
+
+  ```
+  curl -s -X POST 'http://127.0.0.1:3220/rpc/sessions:list' \
+    -H 'Host: 127.0.0.1:3220' -H 'Content-Type: application/json' \
+    -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/rowboat-data/server-key)") \
+    --data '{}' | grep -oE '"(sessionId|latestTurnStatus)":"[^"]*"'
+  ```
+
+  Die Ausgabe nennt je Sitzung ihre Kennung und darunter den Stand ihres letzten Laufs. Gesucht sind die Sitzungen mit
+  `idle` oder `suspended`: Ihr letzter Lauf ist nicht beendet. `latestTurnStatus` hat die Werte `completed`,
+  `failed`, `cancelled` (beendet), `suspended` (wartet auf eine Antwort, etwa eine Freigabefrage), `idle` (nicht
+  beendet und nichts Äußeres offen) und `none` (noch kein Lauf). Einen eigenen Wert „arbeitet“ gibt es im Kern nicht;
+  ob ein `idle`-Lauf gerade wirklich vorangeht, steht nur im flüchtigen Zustand des Servers. Für jede genannte Sitzung
+  dann `sessions:listQueued` mit `{"sessionId":"<id>"}` auf dieselbe Art: Erwartung `{"queue":[]}`. Hat keine Sitzung
+  `idle` oder `suspended`, arbeitet nichts und wartet nichts. Sonst: warten, bis der Lauf fertig ist, oder ihn in der App
+  abbrechen. Eine Sitzung, die dauerhaft `idle` bleibt, ohne dass jemand an ihr arbeitet, meldet die Koordination dem
+  Betreiber; er entscheidet, ob der Tausch trotzdem läuft.
+- Ergänzend wie bisher: `find ~/rowboat-data/storage/turns -name '*.jsonl' -mmin -3` ist leer (in den letzten drei
+  Minuten hat kein Lauf geschrieben).
 - `docker compose ps rowboat-server` zeigt `healthy`.
 - `app/package.json` am Server und `dist-headless\package.json` sind als JSON gleich. Am Rechner gibt es kein `jq`:
   die Datei per `ssh <vm> cat ~/rowboat-headless/app/package.json` holen und am PC in Python vergleichen. Weichen sie
@@ -436,15 +513,17 @@ docker compose up -d --no-deps rowboat-server
     --data '{"path":"<vorhandene Datei unter knowledge/>"}' | grep -c 'invalid_organisation.* 400$'
   ```
 
-  Erwartung: `1`. Die Erwartungen gelten so, wenn der Server den Kopf bei jeder RPC-Anfrage des Besitzers prüft (so
-  ist Aufgabe 4 beauftragt). Vor dem Ausrollen mit `<F4>` abgleichen.
+  Erwartung: `1`. So verhält sich der gebaute Stand `<F4>`: Der Server prüft den Kopf bei jeder Anfrage des vollen
+  Besitzers, nicht nur bei `/rpc/`, ein ungültiger Kopf ergibt also auch dort 400, wo die Anfrage sonst nichts mit
+  einer Marke zu tun hat. Ohne Kopf bleibt jede Anfrage wie bisher.
 - In der App: Die Rowboat-Fläche zeigt wieder Chats. Im Direkt-Modus prüft die App die Gesundheit des Servers alle
   30 Sekunden und verbindet sich neu. Die App ist hier noch alt und schickt keinen Kopf.
 
 **Rückweg:** **Erst Schritt 5 rückwärts, falls die Liste schon gesetzt ist.** Ohne den neuen Kern könnte das Modell
 `marke` wieder selbst füllen. Dann lesen: `grep -cF 'limits the file channels' ~/rowboat-headless/app.vor-orga-1c-<datum>/rowboat-server.cjs`
 zeigt mindestens `1`, die Sicherung hat also die Pfadgrenze. Zeigt es `0`, gilt vorher die Pflicht aus der
-Rückweg-Liste („PFLICHT vor jedem Zurückgehen auf ein Rowboat-Bündel OHNE Pfadgrenze“). Dann:
+Rückweg-Liste („PFLICHT vor jedem Zurückgehen auf ein Rowboat-Bündel OHNE Pfadgrenze“). Vor dem Neustart dieselbe
+Prüfung wie in b): Kein Lauf arbeitet, keine Nachricht wartet. Dann:
 `cp -a ~/rowboat-headless/app.vor-orga-1c-<datum>/rowboat-server.cjs ~/rowboat-headless/app/`, Prüfsumme gleich
 `<vorher-sha>`, `docker compose build rowboat-server`, `docker compose up -d --no-deps rowboat-server`, `/health`
 zeigt `200`. Eine neue App (Schritt 6) mit dem alten Server: Der alte Server kennt den Kopf nicht, die Marke kommt
@@ -453,7 +532,7 @@ nicht an, und es gilt die Marke des Ladens.
 **Aufräumen** (eigenes Ja): `~/rowboat-headless/app.vor-orga-1c-<datum>` bleibt, bis der Betreiber Welle 1c als
 bleibend erklärt.
 
-Nur mit eigenem Ja des Betreibers.
+Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
 ## Schritt 5: Sales, Liste setzen
 
@@ -498,7 +577,7 @@ Dienste neu erstellen, Gateway wie oben, dieselbe Prüfung zeigt dreimal `MARKET
 Danach lehnt Sales jede andere Marke als die des Ladens ab. Offene Übergaben anderer Marken verwirft das Nachholen;
 das ist gewollt. Schon angelegte Aufträge bleiben.
 
-Nur mit eigenem Ja des Betreibers.
+Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
 ## Schritt 6: App (`<V6a>`, `<V6b>`)
 
@@ -516,11 +595,12 @@ ist.
 
 1. voice: `cc/orga-1c` nach `main`. Dann pushen, nur auf `origin`, in dieser Reihenfolge: voice, dann vibemind-os mit
    dem Pin `voice` auf diesen Stand, zuletzt das äußere Repo mit dem Pin `vibemind-os` (wie Welle 1b, Schritt 6).
-2. Betriebs-voice auf einen Stand bringen, der die App-Teile von Welle 1a und 1b und dazu `<V6a>` und `<V6b>` enthält.
-   Im Betriebs-Checkout, nicht im Arbeitsbaum; vorher `git status`. Steht Betriebs-voice losgelöst auf einem eigenen
-   Stand (wie seit Welle 0), ist der Weg dorthin **von der Koordination festzulegen**; nicht einfach auf `main` setzen.
-3. Die App einmal neu starten, nach der Anleitung des PC-Betriebs. Der Neustart unterbricht laufende Sitzungen und
-   braucht den Moment, den der Betreiber nennt.
+2. Die Koordination überträgt den geprüften Commit, der Betreiber startet die App neu. Im Einzelnen: Die Koordination
+   bringt `<V6a>` und `<V6b>` in Betriebs-voice, so dass der Stand danach die App-Teile von Welle 0, 1a und 1b
+   behält. Im Betriebs-Checkout, nicht im Arbeitsbaum; vorher `git status`. **Der Betriebs-Checkout der App wird nicht
+   auf den Hauptzweig gesetzt.** Er steht losgelöst auf einem eigenen Stand; wie die Commits dorthin kommen, ist **von
+   der Koordination festzulegen**. Danach startet der Betreiber die App einmal neu, zu dem Moment, den er wählt. Der
+   Neustart unterbricht laufende Sitzungen.
 
 **Prüfen** (liest nur):
 
@@ -532,10 +612,11 @@ ist.
   `vibemind`: wie vorher.
 - Ob die Marke am Lauf ankommt, zeigt erst Schritt 7; dafür braucht es einen Rowboat-Lauf.
 
-**Rückweg:** Betriebs-voice auf `<vorher>`, die App neu starten. Die gepushten Stände bleiben; ein Revert ist eine
-eigene Entscheidung (nie Force-Push). Server und Sales dürfen bleiben: Ohne Kopf gilt die Marke des Ladens.
+**Rückweg:** Die Koordination bringt Betriebs-voice zurück auf `<vorher>`, der Betreiber startet die App neu. Die
+gepushten Stände bleiben; ein Revert ist eine eigene Entscheidung (nie Force-Push). Server und Sales dürfen bleiben:
+Ohne Kopf gilt die Marke des Ladens.
 
-Nur mit eigenem Ja des Betreibers.
+Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
 ## Schritt 7: Probe mit einer zweiten Marke
 
@@ -622,7 +703,7 @@ Fehler. Am Prozess nur die Namen ansehen, nie Werte:
 **Rückweg:** `git -C <marketing-checkout-pc> revert --no-edit <Betriebs-Commit aus 2>`, den Arbeiter neu starten. Neue
 Videos der Reihe bekommen wieder das Aussehen des Behelfs.
 
-Nur mit eigenem Ja des Betreibers.
+Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
 ## Bekannte Grenzen
 
@@ -634,8 +715,6 @@ Nur mit eigenem Ja des Betreibers.
 - **Wo keine aktive Marke ankommt:** im Embed-Modus von Rowboat, bei direkten Werkzeugaufrufen ohne Lauf und bei
   Hintergrund-Läufen. Hintergrund-Läufe von Rowboat rufen das Werkzeug weiter ohne Rückfrage auf; der Auftrag geht dann
   an die Marke des Ladens.
-- **Wechsel während eines Laufs:** Eine Nachricht in einen laufenden Lauf ändert dessen Marke nicht. Der Wechsel der
-  Marke wirkt ab dem nächsten Lauf.
 - **Zwei Marken, ein Konzept:** Dasselbe Konzept kann nacheinander für zwei Marken übergeben werden. Der Doppelschutz
   gilt je Marke.
 - **Wissen nicht getrennt:** Das Wissen in Rowboat ist nicht nach Marken getrennt (Stufe 2).
@@ -651,18 +730,41 @@ Nur mit eigenem Ja des Betreibers.
   abweichender Schreibweise im Marketing-Chat nicht zu sehen, bis der Bote sie nachholt. Und der Doppelschutz greift
   nicht zwischen zwei Schreibweisen. Über Rowboat kommt immer der Kurzname; dort tritt das nicht auf.
 
+### Bekannte Grenzen: Nachrichten während eines laufenden Laufs
+
+Ein Lauf behält die Marke, mit der er begonnen hat. Eine neue Nachricht wird nur dann in einen laufenden Lauf
+eingespeist, wenn sie dieselbe Marke trägt. Mit einer anderen Marke, auch ohne Marke gegen mit Marke, wartet sie und
+läuft danach als eigener Lauf mit ihrer eigenen Marke.
+
+1. **Warten nach einem Markenwechsel:** Nach einem Wechsel der Marke wartet eine neue Nachricht, bis der laufende Lauf
+   fertig, gescheitert oder abgebrochen ist. Solange steht sie als „Queued“ über dem Eingabefeld, ohne Angabe, worauf
+   sie wartet.
+2. **Kein Zeitlimit:** Es gibt kein Zeitlimit für einen Lauf oder eine offene Freigabefrage. Hängt der laufende Lauf an
+   einer Freigabefrage, wartet die Nachricht, bis die Frage beantwortet oder der Lauf abgebrochen ist. Die Antwort auf
+   eine Freigabefrage geht immer direkt an den Lauf, der gefragt hat, gleich welche Marke gerade gewählt ist. Es
+   entsteht keine Sackgasse.
+3. **Abbruch:** Wird der Lauf abgebrochen, kommen die wartenden Nachrichten in das Eingabefeld zurück.
+4. **Neustart des Servers:** Die Warteschlange liegt nur im Speicher. Ein Neustart des Rowboat-Servers verwirft
+   wartende Nachrichten ohne Meldung. Das galt schon vor dieser Welle. Darum prüft Schritt 4 b) vor dem Tausch, dass
+   kein Lauf arbeitet und nichts wartet; dasselbe gilt für seinen Rückweg.
+
+Die Anzeige, worauf eine wartende Nachricht wartet und welche Marke sie trägt, ist ein späterer Punkt und gehört nicht
+zu dieser Welle.
+
 ## Von der Koordination festzulegen
 
 1. **`marketing-api` auf der VM** (Schritt 3 b), solange `~/marketing-os` losgelöst auf einem festen Stand steht:
    Basis und Bau des Ausroll-Zweigs.
-2. **Betriebs-voice** (Schritt 6): der Weg auf einen Stand mit Welle 1a, 1b und `<V6a>`, `<V6b>`.
+2. **Betriebs-voice** (Schritt 6): wie `<V6a>` und `<V6b>` in den losgelösten Betriebs-Checkout kommen, ohne ihn auf
+   den Hauptzweig zu setzen.
 3. **Behelf-Eintrag im Betriebs-Startskript** (Schritt 8), falls der Patch nicht passt.
-4. **Gepinnte Rowboat-Kopie in vibemind-os:** `spaces/rowboat/rowboat` und `UPSTREAM.md` kennen `<F3a>` bis `<F4>`
+4. **Gepinnte Rowboat-Kopie in vibemind-os:** `spaces/rowboat/rowboat` und `UPSTREAM.md` kennen `<F3a>` bis `<F4c>`
    nicht. Der Abgleich mit `spaces/rowboat/scripts/sync_desktop.py` gehört in einen eigenen Arbeitsbaum auf dem
    Betriebsstand, nicht in den `<rowboat-checkout-pc>`. **Bis er steht, kein volles `bauen.ps1`:** Es baute den Server
    aus der gepinnten Kopie ohne Welle 1c. Liefe die Liste in Sales danach weiter, bestimmte wieder das Modell die
    Marke mit. Vorher Schritt 5 rückwärts.
-5. **Neustart der App** (Schritt 6): Eine Anleitung dafür steht in keiner Liste im Repo, auch nicht in Welle 1b.
+
+Den Neustart der App (Schritt 6) macht der Betreiber selbst; diese Liste nennt dafür keinen Befehl.
 
 ## Nicht in dieser Liste
 
