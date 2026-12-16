@@ -418,6 +418,12 @@ Video macht. Diese Arbeit baut darauf, sobald es das gibt:
   tauscht nur das Aussehen. F6 gilt weiter: Farbe, Schrift und Logo der Marke gewinnen auch gegen einen gewählten
   Foliensatz. Damit die Markenseite Foliensätze anbieten kann, meldet der PC der API die Namen der freigegebenen
   Skills mit Format und `fuehrt_zu`, so wie heute die Stimmen. Nie Inhalte.
+- Abgestimmt mit der Arbeit am Setup (16.12.): `foliensatz` trägt entweder einen Wert des Hauses (`standard`,
+  `erklaer`) oder den Namen eines freigegebenen Skills. Ein Wert des Hauses heißt für diesen Weg „die Marke gibt kein
+  Stilblatt vor“. `standard` und `erklaer` sind deshalb als Skill-Namen gesperrt. Skill-Namen: Kleinbuchstaben,
+  Ziffern, Bindestrich, Unterstrich, höchstens 40 Zeichen, erstes Zeichen Buchstabe oder Ziffer. Das Melden der
+  freigegebenen Skills übernimmt diese Arbeit. Zeigt `foliensatz` oder `skills` auf einen Skill, den es nicht mehr
+  gibt oder der nicht freigegeben ist, gilt das als „nicht vorgegeben“ und steht im Bericht des Laufs.
 - **Stimme:** Reihenfolge wie im Setup-Entwurf (Szene, Video, Setup, Markenprofil, `standard`). Ein Skill nennt keine
   Stimme.
 - **Avatar über den Agenten:** Die Regie bekommt ein Werkzeug `figur_vorschlagen`. Es legt einen Vorschlag für eine
