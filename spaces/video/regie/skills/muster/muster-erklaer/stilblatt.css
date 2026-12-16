@@ -1,17 +1,16 @@
 /* Muster-Stilblatt des Skills muster-erklaer (erfunden, neutral). Aussehen: ruhige Flächen mit leicht gerundeten
-   Ecken, keine Rahmen, weich von unten einblenden, ein Element nach dem anderen. Es setzt keine Farbe, keine Schrift
-   und keine Größe selbst, sondern verweist nur auf Variablen der Marke. */
+   Ecken ohne Rahmen, Trennlinien in den Farben der Marke, Text weich von unten einblenden. Es setzt keine Farbe,
+   keine Schrift und keine Größe selbst, sondern verweist nur auf Variablen der Marke. */
 
 /* Einblendung 0,4 s von unten; das Ende ist der normale Zustand. --d setzt die Werkbank je Element */
 @keyframes skill-auf {
   from { opacity: 0; transform: translateY(16px); }
 }
-.rein, .agenda li, .codezeilen li { animation: skill-auf .4s ease-out both; animation-delay: var(--d, 0s); }
+.rein, .codezeilen li { animation: skill-auf .4s ease-out both; animation-delay: var(--d, 0s); }
 
-/* Flächen ohne Rahmen, Ecken leicht gerundet; der Akzent bleibt nur am Wichtigsten */
+/* Flächen ohne Rahmen, Ecken gerundet; Trennlinien leise, der Akzent nur an der rechten Spalte */
 .codekarte, .ausgang { border-radius: 24px; border-style: none; }
 .v1 .deko { border-style: none; }
 .spalte { border-top-color: var(--linie); }
 .spalte.rechts { border-top-color: var(--akzent); }
 .punkte .marke { border-radius: 4px; }
-.kopf { border-bottom: 4px solid var(--akzent); }

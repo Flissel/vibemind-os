@@ -13,14 +13,15 @@ Regeln 1-7 des Bauplans, dazu engere Erlaubnisse aus Selbstpruefung und Review:
 - Selektoren: jeder Teil hat ein Element oder eine Klasse, ``img`` nur mit Klasse; Verbinder nur Leerraum und ``>``;
   Pseudoklassen nur ``:first-child`` und ``:last-child``, keine Pseudo-Elemente. ``_MARKEN_RAHMEN`` steht nirgends,
   ``NUR_ALS_UMGEBUNG`` nur vor dem letzten Teil; ein letzter Teil ohne Klasse braucht davor eine Klasse des Inhalts.
-- Farben nur als genau ``var(--x)`` ohne Ersatzwert: Text und Gruende (``background``, Schatten) aus ``_HEX_FARBEN``,
-  Linien aus ``_FARBVARIABLEN``; ``color`` nur an einem letzten Teil mit Klasse; ``--skill-…`` zeigt auf eine Farbe.
-- Masse: px hoechstens ``_LAENGE_MAX_PX`` (Linien und Schatten ``_LINIE_MAX_PX``), Prozent nur in ``border-radius``;
-  Schatten genau eine Ebene mit genau einer Farbe; ``text-decoration`` ohne Laengen; nie ein Komma auf oberster Ebene.
+- Farben nur als genau ``var(--x)`` ohne Ersatzwert: Text und Gruende (``background``) aus ``_HEX_FARBEN``,
+  Rahmenfarben und Unterstreichung aus ``_FARBVARIABLEN``; ``color`` nur an einem letzten Teil mit Klasse;
+  ``--skill-…`` zeigt auf eine Farbe. Keine Schatten, keine Rahmenbreite (``border-style`` nur ``none``), keine Schrift.
+- Masse: px hoechstens ``_LAENGE_MAX_PX``, Prozent nur in ``border-radius``; ``text-decoration`` ohne Laengen; nie
+  ein Komma auf oberster Ebene.
 - Bewegung: ``@keyframes skill-…`` mit genau einem Schritt ``from`` (oder ``0%``), darin nur ``opacity`` und ein
   ``transform`` aus hoechstens einem translate und einem scale; das Ende ist immer der normale Zustand. Einmal,
   vorwaerts, benannte Kurven; laengste Dauer plus laengste Verzoegerung im ganzen Blatt hoechstens ``_ZEIT_MAX_S``.
-- Kontrast: alle Farben einer Regel gegen alle ihre Gruende, Schatten zaehlen als Grund; setzt eine Regel einen
+- Kontrast: alle Farben einer Regel gegen alle ihre Gruende; setzt eine Regel einen
   Grund, muessen auch die Textfarben der Werkbank darauf lesbar sein; ``_AKZENT_FLAECHEN`` stehen auf ``--akzent``
   und tragen Text in ``--auf-akzent``. Eine Farbe, die nicht sicher ``#RRGGBB`` ist, gilt als durchgefallen.
 
@@ -67,16 +68,13 @@ _LEER = " \t\n\r\f"                       # Leerraum, wie CSS ihn liest (nicht s
 _ELEMENTE = frozenset("h1 h2 h3 p ul ol li span b i img figure figcaption blockquote section div".split())
 _PSEUDO_KLASSEN = frozenset({":first-child", ":last-child"})
 _SEITEN = ("top", "right", "bottom", "left")
-_RAHMEN = frozenset({"border", *(f"border-{s}" for s in _SEITEN)})
-_SCHATTEN = frozenset({"box-shadow", "text-shadow"})
-_LINIEN = frozenset({*_RAHMEN, *_SCHATTEN, "border-width", *(f"border-{s}-width" for s in _SEITEN)})
-_GRUENDE = frozenset({"background", "background-color", *_SCHATTEN})
+_GRUENDE = frozenset({"background", "background-color"})
 _FARBE_GENAU = frozenset({"color", "background", "background-color", "border-color", "text-decoration-color",
                           *(f"border-{s}-color" for s in _SEITEN)})
-_FARB_EIGENSCHAFTEN = _FARBE_GENAU | _RAHMEN | _SCHATTEN | {"text-decoration"}
+_FARB_EIGENSCHAFTEN = _FARBE_GENAU | {"text-decoration"}
 _EIGENSCHAFTEN = frozenset({
     "border-style", "border-radius", "font-style", "text-align", "justify-content", "align-items", "animation",
-    "font-family", "font-weight", *_LINIEN, *_FARB_EIGENSCHAFTEN,
+    *_FARB_EIGENSCHAFTEN,
     *(f"animation-{t}" for t in ("name", "duration", "delay", "timing-function", "fill-mode")),
 })
 _FUNKTIONEN = frozenset("var calc translate translatex translatey scale scalex scaley".split())
@@ -87,18 +85,9 @@ _WOERTER = frozenset("""
     space-between stretch underline ease ease-in ease-out ease-in-out linear both forwards backwards
 """.split())
 # Woerter je Eigenschaft, wo die allgemeine Liste zu weit waere
-_WOERTER_JE = {
-    **{n: frozenset({"solid", "dashed", "dotted", "double"}) for n in _RAHMEN},
-    **{n: frozenset() for n in _SCHATTEN},
-    "text-decoration": frozenset({"underline", "none", "solid", "dashed", "dotted", "double"}),
-}
+_WOERTER_JE = {"border-style": frozenset({"none"}),
+               "text-decoration": frozenset({"underline", "none", "solid", "dashed", "dotted", "double"})}
 _EIGENER_NAME = re.compile(r"skill-[a-z0-9-]{1,30}")
-_GENAU = {
-    "font-family": re.compile(r"var\([ \t\n\r\f]*--schrift-(anzeige|text)[ \t\n\r\f]*\)"),
-    "font-weight": re.compile(r"var\([ \t\n\r\f]*--gewicht-(anzeige|text)[ \t\n\r\f]*\)"),
-}
-_GENAU_SATZ = {"font-family": "var(--schrift-anzeige) oder var(--schrift-text)",
-               "font-weight": "var(--gewicht-anzeige) oder var(--gewicht-text)"}
 
 _MARKEN_RAHMEN = frozenset({"kopfzeile", "firma", "blende", "ein", "aus"})
 _FARBVARIABLEN = MARKEN_VARIABLEN[:8]
@@ -107,7 +96,6 @@ _WERKBANK_TEXTFARBEN = ("--text", "--leise", "--akzent-text")   # Farben, die di
 _AKZENT_FLAECHEN = frozenset({"deko", "nummer"})                # v2: Grund --akzent, Text --auf-akzent
 _SKALA_MIN, _SKALA_MAX = 0.5, 1.5
 _LAENGE_MAX_PX = 120.0
-_LINIE_MAX_PX = 12.0
 _ZEIT_MAX_S = 2.0
 _KURZ = 40
 
@@ -457,8 +445,7 @@ def _zahl_pruefen(name: str, stueck: str, ort: str, stapel: list[str], befund: _
         return [] if name == "border-radius" else [f"{ort}: {stueck} in {name}: Prozent nur in border-radius."]
     if einheit == "px":
         befund.laengen += 1
-        grenze = _LINIE_MAX_PX if name in _LINIEN else _LAENGE_MAX_PX
-        return [f"{ort}: {stueck} in {name} ist mehr als {grenze:g}px."] if wert > grenze else []
+        return [f"{ort}: {stueck} in {name} ist mehr als {_LAENGE_MAX_PX:g}px."] if wert > _LAENGE_MAX_PX else []
     if einheit in ("s", "ms"):
         befund.sekunden.append(wert / 1000 if einheit == "ms" else wert)
         return []
@@ -499,10 +486,6 @@ def _angabe_pruefen(regel: _Regel, angabe: _Angabe, eigene: dict[str, list[str]]
         return []
     if name not in _EIGENSCHAFTEN:
         return [f"{ort}: Eigenschaft {_kurz(name)} ist nicht erlaubt."]
-    if name in _GENAU:
-        if _GENAU[name].fullmatch(wert):
-            return []
-        return [f"{ort}: {name} darf nur {_GENAU_SATZ[name]} sein, nicht „{_kurz(wert)}“."]
 
     fehler, befund = _wert_pruefen(name, wert, ort)
     if fehler:
@@ -531,9 +514,7 @@ def _farben_pruefen(regel: _Regel, name: str, wert: str, befund: _Befund, eigene
     if name in _FARBE_GENAU and not _NUR_VARIABLE.fullmatch(wert):
         return [f"{ort}: {name} darf nur genau var(<Farbe der Marke>) sein, nicht „{_kurz(wert)}“."]
     fehler: list[str] = []
-    if name in _SCHATTEN and len(befund.variablen) != 1:
-        fehler.append(f"{ort}: {name} nennt genau eine Farbe var(<Farbe der Marke>).")
-    elif len(befund.variablen) > 1:
+    if len(befund.variablen) > 1:
         fehler.append(f"{ort}: {name} nennt höchstens eine Farbe.")
     if name == "color" and not all(_letzter_teil_mit_klasse(s) for s in regel.selektoren):
         fehler.append(f"{ort}: color nur in einer Regel, deren letzter Teil eine Klasse trägt.")

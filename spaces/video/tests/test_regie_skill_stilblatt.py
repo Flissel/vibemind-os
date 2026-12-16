@@ -147,9 +147,10 @@ def test_versteckte_adresse_wird_abgelehnt(css: str) -> None:
 
 
 # Die erlaubten Formen des Bauplans, nach den Entscheidungen R-A (keine Pseudo-Elemente) und R-B (Keyframes nur mit
-# dem Schritt from): die Linie ist ein Rahmen am Inhalt, die Einblendung endet im normalen Zustand.
+# dem Schritt from) und Runde 3 (keine Rahmenbreite): eine Linie faerbt nur eine Linie der Werkbank um, die
+# Einblendung endet im normalen Zustand.
 @pytest.mark.parametrize("css", [
-    ".kopf { border-bottom: 4px solid var(--akzent) }",
+    ".spalte { border-top-color: var(--akzent) }",
     "@keyframes skill-auf { from { opacity: 0; transform: translateY(20px) } }"
     " .punkte li { animation: skill-auf .5s ease-out both }",
     ".kopf { --skill-flaeche: var(--akzent); }",
@@ -231,12 +232,10 @@ def test_stilblatt_pruefen_wirft_nie() -> None:
     (".kopf { --skill-a: 120px }", "--skill-a"),
     (".kopf { background: var(--skill-x, var(--text)) }", "Ersatzwert"),
     (".kopf { color: var(--text, #000000) }", "#"),
-    # Flaechen und Schatten, die Text zudecken
-    (".kopf { box-shadow: 0 0 0 3000px var(--grund) }", "3000px"),
-    (".kopf { box-shadow: 0 0 0 calc(16px * 100) var(--grund) }", "calc("),
-    (".kopf { box-shadow: 0 0 0 var(--code-px) var(--grund) }", "--code-px"),
-    (".kopf { border-top: 2000px solid var(--grund) }", "2000px"),
-    (".kopf { border-width: 2em }", "em"),
+    # Masse, die Text zudecken oder abschneiden
+    (".kopf { border-radius: 3000px }", "3000px"),
+    (".kopf { border-radius: calc(16px * 100) }", "calc("),
+    (".kopf { border-radius: var(--code-px) }", "var("),
     (".kopf { border-radius: 50vw }", "50vw"),
     # Zeichen, die CSS anders liest als dieser Zerleger
     (".kopf\u00a0{ border-radius: 4px }", "Zeichen"),
@@ -266,10 +265,10 @@ def test_umgehung_abgelehnt(css: str, satzteil: str) -> None:
     "@keyframes skill-a { from { opacity: 0 } } .kopf { animation: skill-a 1.5s .5s both }",
     ".zoom .inhalt { color: var(--text) }",
     ".kopf { --skill-farbe: var(--akzent-text); color: var(--skill-farbe) }",
-    ".codekarte { border-radius: 24px / 12px; box-shadow: 0 8px 12px var(--grund); border-style: none }",
+    ".codekarte { border-radius: 24px / 12px; border-style: none }",
     ".spalte.rechts > .punkte li:first-child { text-decoration: underline; text-decoration-color: var(--akzent) }",
-    ".kopf { animation-delay: calc(var(--d, 0s) + .2s); border-bottom: 2px solid var(--linie) }",
-    ".unter { text-shadow: 0 2px 4px var(--grund) }",
+    ".kopf { animation-delay: calc(var(--d, 0s) + .2s); border-bottom-color: var(--linie) }",
+    ".unter { font-style: italic }",
 ])
 def test_erlaubte_formen_bleiben_erlaubt(css: str) -> None:
     assert stilblatt.stilblatt_pruefen(css) == []
@@ -323,13 +322,13 @@ _HOCH = "@keyframes skill-h { from { transform: translateY(-70px) } }"
     (".kopf { color: currentcolor }", "currentcolor"),
     (".kopf { color: inherit }", "inherit"),
     (".kopf { border-color: initial }", "initial"),
-    (".kopf { box-shadow: 0 0 0 2px unset }", "unset"),
+    (".kopf { border-top-color: unset }", "unset"),
     (".kopf { text-decoration-color: currentcolor }", "currentcolor"),
     (".mehr { background: transparent }", "transparent"),
     (".schild { background: unset }", "unset"),
     (".v2 .deko { background: none }", "background"),
     (".kopf { background: var(--text) var(--grund) }", "background"),
-    (".kopf { border-top: 2px solid transparent }", "transparent"),
+    (".kopf { border-top-color: transparent }", "transparent"),
     (".kopf { --skill-a: transparent }", "--skill-a"),
     (".schritt b { color: var(--akzent-text) }", "color nur"),
     (".clip span { color: var(--akzent-text) }", "color nur"),
@@ -339,11 +338,11 @@ _HOCH = "@keyframes skill-h { from { transform: translateY(-70px) } }"
      "opacity"),
     ("@keyframes skill-x { from { opacity: 0 } 50% { opacity: .5 } to { opacity: 1 } }", "genau ein Schritt"),
     ("@keyframes skill-x { 0%, 50% { opacity: 0 } }", "genau ein Schritt"),
-    # 8 Schatten eine Ebene, text-decoration ohne Laengen
+    # 8 Schatten (seit Runde 3 gar nicht), text-decoration ohne Laengen
     (".kopf { text-shadow: " + ", ".join(["12px 12px 12px var(--text)", "-12px -12px 12px var(--text)"] * 4
-                                         + ["12px -12px 12px var(--text)"]) + " }", "ohne Komma"),
-    (".kopf { box-shadow: 0 0 2px var(--text), inset 0 0 2px var(--text) }", "ohne Komma"),
-    (".kopf { text-shadow: inset 0 0 2px var(--text) }", "inset"),
+                                         + ["12px -12px 12px var(--text)"]) + " }", "text-shadow"),
+    (".kopf { box-shadow: 0 0 2px var(--text), inset 0 0 2px var(--text) }", "box-shadow"),
+    (".kopf { animation: skill-a .4s both, skill-b .4s both }", "ohne Komma"),
     (".punkte li { text-decoration: underline 120px var(--text) }", "Längen"),
     (".kopf { text-decoration: underline var(--text) var(--grund) }", "eine Farbe"),
 ])
@@ -375,17 +374,16 @@ def test_review_runde_1_abgelehnt(css: str, satzteil: str) -> None:
     ("@keyframes skill-g { 0%, 100% { opacity: 0 } } .kopf { animation: skill-g .4s both }", "genau ein Schritt"),
     ("@keyframes skill-g { from { opacity: 0 } from { opacity: 0 } }", "genau ein Schritt"),
     ("@keyframes skill-g { 100% { opacity: 0 } }", "genau ein Schritt"),
-    # R-C Schatten genau eine Farbe, kein inset
-    (".codezeilen .text { box-shadow: inset 0 -12px 12px 12px }", "inset"),
-    (".datei { box-shadow: inset 0 -12px 12px 12px }", "inset"),
-    (".nummer { box-shadow: 0 -12px 12px 12px }", "genau eine Farbe"),
-    (".kopf { text-shadow: 12px 12px 0 }", "genau eine Farbe"),
-    (".kopf { box-shadow: inset 0 0 0 2px var(--grund) }", "inset"),
+    # R-C Schatten (seit Runde 3 gar nicht)
+    (".codezeilen .text { box-shadow: inset 0 -12px 12px 12px }", "box-shadow"),
+    (".datei { box-shadow: inset 0 -12px 12px 12px }", "box-shadow"),
+    (".nummer { box-shadow: 0 -12px 12px 12px }", "box-shadow"),
+    (".kopf { text-shadow: 12px 12px 0 }", "text-shadow"),
     # R-D Gruende nur aus Farben, die sicher #RRGGBB sind
     (".v2 .deko { background: var(--linie) }", "--linie"),
     (".v2 .deko { background: var(--skill-nie) }", "--skill-nie"),
     (".kopf { --skill-x: var(--linie-stark); background-color: var(--skill-x) }", "--skill-x"),
-    (".kopf { box-shadow: 0 0 2px var(--linie) }", "--linie"),
+    (".kopf { border-color: var(--skill-nie) }", "--skill-nie"),
     # R-E Zeit ueber das ganze Blatt
     ("@keyframes skill-a { from { opacity: 0 } } .kopf { animation: skill-a 2s ease-in both; animation-delay: 2s }",
      "längste Dauer 2 s und längste Verzögerung 2 s"),
@@ -400,6 +398,45 @@ def test_review_runde_1_abgelehnt(css: str, satzteil: str) -> None:
 def test_review_runde_2_abgelehnt(css: str, satzteil: str) -> None:
     fehler = stilblatt.stilblatt_pruefen(css)
     assert any(satzteil in satz for satz in fehler), fehler
+
+
+# Review zu Aufgabe 2, Runde 3: nur noch Streichungen. Schatten, Rahmenbreite und Rahmenart, Schriftart und
+# Schriftgewicht gibt es nicht mehr; jeder Satz nennt die Eigenschaft.
+@pytest.mark.parametrize("css, eigenschaften", [
+    (".codezeilen li { box-shadow: 0 -12px 0 12px var(--grund) }", ["box-shadow"]),
+    (".kopf { text-shadow: 0 -12px 0 var(--grund) }", ["text-shadow"]),
+    (".codezeilen li { border-top: 12px solid var(--linie); border-bottom: 12px solid var(--linie) }",
+     ["border-top", "border-bottom"]),
+    (".agenda li { border-width: 12px }", ["border-width"]),
+    (".codezeilen li { border-style: solid }", ["border-style"]),
+    (".punkte li { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige) }",
+     ["font-family", "font-weight"]),
+    (".codezeilen li { font-family: var(--schrift-anzeige) }", ["font-family"]),
+    (".kopf { border: 2px solid var(--linie) }", ["border"]),
+    (".kopf { border-left-width: 2px }", ["border-left-width"]),
+])
+def test_review_runde_3_abgelehnt(css: str, eigenschaften: list[str]) -> None:
+    fehler = stilblatt.stilblatt_pruefen(css)
+    for name in eigenschaften:
+        assert any(f" {name} " in satz for satz in fehler), (name, fehler)
+
+
+def test_besteht_den_text_und_gehoert_der_bildpruefung() -> None:
+    # Die Bildpruefung muss das fangen: die Einblendung ersetzt die der Werkbank, die gedimmte Agenda bleibt gedimmt.
+    css = "@keyframes skill-auf { from { opacity: 0 } } .agenda li { animation: skill-auf .4s ease-out both }"
+    assert stilblatt.stilblatt_pruefen(css) == []
+    assert stilblatt.kontrast_pruefen(css, _AUSSEHEN) == []
+
+
+@pytest.mark.parametrize("css", [
+    ".spalte { border-top-color: var(--linie) }",
+    ".codekarte { border-style: none }",
+    ".codekarte { border-radius: 24px }",
+    ".zitat { font-style: italic }",
+])
+def test_nach_runde_3_bleibt_erlaubt(css: str) -> None:
+    assert stilblatt.stilblatt_pruefen(css) == []
+    assert stilblatt.kontrast_pruefen(css, _AUSSEHEN) == []
 
 
 def test_nur_als_umgebung() -> None:
@@ -456,8 +493,6 @@ def test_kontrast_eigene_variable_eine_stufe() -> None:
 
 
 @pytest.mark.parametrize("css", [
-    ".kopf { box-shadow: 0 0 0 12px var(--text) }",                        # ein Schatten zaehlt als Grund
-    ".kopf { text-shadow: 2px 2px 0 var(--text) }",                        # Schatten in der Textfarbe
     ".inhalt { background: var(--leise); color: var(--grund) }",           # .unter (Werkbank, --leise) auf --leise
     ".kopf { background: var(--grund); background-color: var(--text) }",   # der spaetere Grund gilt
     ".kopf { color: var(--text); color: var(--grund) }",                    # die spaetere Farbe gilt
@@ -474,15 +509,10 @@ def test_kontrast_umgehung_abgelehnt(css: str) -> None:
     ".v2 .deko { background: var(--linie) }",
     ".v2 .deko { background: var(--skill-nie) }",
     ".codekarte { --skill-x: var(--linie); background: var(--skill-x) }",
-    ".kopf { box-shadow: 0 0 2px var(--linie-stark) }",
 ])
 def test_kontrast_unbestimmbarer_grund_faellt_durch(css: str) -> None:
     fehler = stilblatt.kontrast_pruefen(css, _AUSSEHEN)
     assert any("nicht sicher" in satz for satz in fehler), fehler
-
-
-def test_kontrast_schatten_im_grund_besteht() -> None:
-    assert stilblatt.kontrast_pruefen(".unter { text-shadow: 0 2px 4px var(--grund) }", _AUSSEHEN) == []
 
 
 def test_kontrast_pruefen_wirft_nie() -> None:
