@@ -473,11 +473,13 @@ def szenen_liste(gliederung: dict) -> list[dict]:
     return flach
 
 
-def _bildregeln(verlinkung: bool = False) -> str:
+def _bildregeln(verlinkung: bool = False, bild_ordner: frozenset[str] | None = None,
+                code_ordner: frozenset[str] | None = None) -> str:
     """Die Vorlagen fuer das Modell. `verlinkung` (nur bei Auftraegen mit Konzept) nennt zusaetzlich die Folie
-    mit drei Ausgaengen und die Karte "Mehr dazu im Video"; ohne sie bleibt der Text wie bisher."""
+    mit drei Ausgaengen und die Karte "Mehr dazu im Video"; ohne sie bleibt der Text wie bisher. `bild_ordner` und
+    `code_ordner` schraenken die angebotenen Ordner ein (None = alle wie bisher)."""
     z, p = video_slides.ZEILE_MAX, video_slides.PUNKT_MAX
-    bildschirm = _bildregel_bildschirm(z, p)
+    bildschirm = _bildregel_bildschirm(z, p, bild_ordner)
     # Mit bildschirm (ueberschrift freiwillig) sagt der Satz nicht mehr "Alle Felder"; ohne bleibt er wie bisher
     pflicht = ("Felder mit „freiwillig“ oder „optional“ dürfen fehlen, alle anderen sind Pflicht und nicht leer. "
                "Beispiel: " if bildschirm else "Alle anderen Felder sind Pflicht und nicht leer. Beispiel: "
@@ -494,7 +496,7 @@ def _bildregeln(verlinkung: bool = False) -> str:
         f"- zitat: zitat (höchstens {p}), von (höchstens {z})\n"
         f"- vergleich: links und rechts, je {{\"titel\": höchstens {z} Zeichen, \"punkte\": 1 bis 4 Texte, je höchstens {p}}}\n"
         f"- agenda: punkte (genau 3 Texte, je höchstens {p}), aktiv (1, 2 oder 3: welcher Punkt gerade dran ist)\n"
-        + _coderegel(z) + bildschirm + (_linkregel(z) if verlinkung else "") + pflicht +
+        + _coderegel(z, code_ordner) + bildschirm + (_linkregel(z) if verlinkung else "") + pflicht +
         "{\"vorlage\": \"zahl\", \"ab_satz\": 2, \"zahl\": \"40\", \"einheit\": \"%\", \"erklaerung\": \"…\"}")
 
 
@@ -507,12 +509,13 @@ def _linkregel(z: int) -> str:
             "keine Videotitel und keine Zeitmarken.\n")
 
 
-def _coderegel(z: int) -> str:
-    """Die Vorlage `code` nur, wenn am PC Code-Ordner erlaubt sind (WERKBANK_CODE_WURZELN)."""
+def _coderegel(z: int, code_ordner: frozenset[str] | None = None) -> str:
+    """Die Vorlage `code` nur, wenn am PC Code-Ordner erlaubt sind (WERKBANK_CODE_WURZELN, mit `code_ordner` nur
+    diese Namen)."""
     from spaces.marketing.claw import video_code     # erst hier: video_code importiert video_slides
-    if not video_code.erlaubt():
+    if not video_code.erlaubt(code_ordner):
         return ""
-    ordner = ", ".join(sorted(video_code.wurzeln()))
+    ordner = ", ".join(sorted(video_code.wurzeln(code_ordner)))
     return (f"- code: ueberschrift (höchstens {z}), quelle {{\"datei\": Pfad in einem Code-Ordner, \"von\": Zeile, "
             f"\"bis\": Zeile}} ({video_slides.CODE_ZEILEN_MIN} bis {video_slides.CODE_ZEILEN_MAX} Zeilen), optional "
             f"markiert (Liste von Positionen ab 0). Nur wenn die Notiz aus dem Konzept eine Code-Stelle mit Datei und "
@@ -520,11 +523,11 @@ def _coderegel(z: int) -> str:
             f"Code-Ordner: {ordner}.\n")
 
 
-def _bildregel_bildschirm(z: int, p: int) -> str:
-    """Die Vorlage `bildschirm` nur, wenn am PC Bildordner freigegeben sind (WERKBANK_BILD_WURZELN) und darin Bilder
-    liegen; ohne sie bleibt der Prompt Zeichen fuer Zeichen wie bisher."""
+def _bildregel_bildschirm(z: int, p: int, bild_ordner: frozenset[str] | None = None) -> str:
+    """Die Vorlage `bildschirm` nur, wenn am PC Bildordner freigegeben sind (WERKBANK_BILD_WURZELN, mit `bild_ordner`
+    nur diese Namen) und darin Bilder liegen; ohne sie bleibt der Prompt Zeichen fuer Zeichen wie bisher."""
     from spaces.marketing.claw import video_bild
-    bilder = video_bild.liste() if video_bild.erlaubt() else []
+    bilder = video_bild.liste(bild_ordner) if video_bild.erlaubt(bild_ordner) else []
     if not bilder:
         return ""
     return (f"- bildschirm: datei (genau ein Eintrag aus der Liste unten), unterschrift (höchstens {p}: was man auf "
@@ -588,10 +591,12 @@ SZENEN_FORM = """{"szenen": [{"nr": 1, "sprechtext": "2 bis 8 Sätze, 35 bis 110
 
 
 def szenen_prompt(eingabe: dict, gliederung: dict, szenen: list[dict], kontext: Kontext,
-                  brief: str, ziel: int | None = None) -> tuple[str, str]:
+                  brief: str, ziel: int | None = None, *, bild_ordner: frozenset[str] | None = None,
+                  code_ordner: frozenset[str] | None = None) -> tuple[str, str]:
     """(system, nutzer) fuer bis zu BLOCK Szenen. Zurueckgegebene Szenen tragen `wunsch`, `rueckgabe_von` und
     den alten Text (`sprechtext`, `bild`). `ziel` (aus `ziel_woerter`) setzt nach den Bildregeln eine Zeile mit
-    dem Laengenziel je Szene; ohne `ziel` bleibt der Prompt Zeichen fuer Zeichen wie bisher."""
+    dem Laengenziel je Szene; ohne `ziel` bleibt der Prompt Zeichen fuer Zeichen wie bisher. `bild_ordner` und
+    `code_ordner` gehen an die Bildregeln (None = alle Ordner wie bisher)."""
     block = szenen[:BLOCK]
     konzept = _konzept(eingabe)
     k = bool(konzept)                 # bei einem Konzept-Auftrag jeder Wert einzeilig und abgegrenzt (_fd)
@@ -635,7 +640,8 @@ def szenen_prompt(eingabe: dict, gliederung: dict, szenen: list[dict], kontext: 
         "- Zahlen in einer Folie der Vorlage `zahl` kommen aus den Belegen derselben Szene.\n"
         "- `aendert_text` ist true, wenn der Sprechtext neu oder geändert ist; bei einer zurückgegebenen Szene, "
         "deren Wunsch nur das Bild betrifft, bleibt der Sprechtext Wort für Wort gleich und `aendert_text` ist false.\n"
-        f"- `uebergang` ist {' oder '.join(UEBERGAENGE)}.\n- " + _bildregeln(bool(konzept)) + "\n- " + ABWECHSLUNG
+        f"- `uebergang` ist {' oder '.join(UEBERGAENGE)}.\n- "
+        + _bildregeln(bool(konzept), bild_ordner, code_ordner) + "\n- " + ABWECHSLUNG
         + ("\n- " + _laengenregel(eingabe, ziel) if ziel else "")
         + (f"\n- Für diesen Auftrag ist `{KONZEPT}` eine weitere erlaubte `quelle`: für Aussagen, die im Konzept des "
            "Auftraggebers stehen (Kernaussage, Abschluss, Notizen der Szenen)." if konzept else ""),

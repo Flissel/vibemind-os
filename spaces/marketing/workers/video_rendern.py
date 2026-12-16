@@ -146,6 +146,17 @@ def pruefen(pfad: Path) -> dict:
 DAUER_TOLERANZ_S = 0.5
 
 
+def _bild_ordner(szene: dict) -> frozenset[str] | None:
+    """Erlaubte Bildordner aus szene["bild_ordner"]: fehlt es oder ist None, alle (None); eine Menge oder Liste von
+    Namen, nur diese; alles andere keinen (fail-closed)."""
+    roh = szene.get("bild_ordner")
+    if roh is None:
+        return None
+    if isinstance(roh, (set, frozenset, list, tuple)):
+        return frozenset(n for n in roh if isinstance(n, str))
+    return frozenset()
+
+
 def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path) -> float:
     """Eine gesprochene Szene -> ein Clip im Einheitsformat von `normal_argumente` (H.264 yuv420p, 30 fps,
     1920x1080, AAC 48 kHz Stereo, faststart), damit sich Clips spaeter ohne Neukodierung verbinden lassen.
@@ -179,11 +190,13 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
         if bilder:
             mund_css = video_mund.keyframes(video_mund.wechsel(gesprochen.wav), gesprochen.dauer_s)
     # Bildschirm-Folien: das Bild aus dem freigegebenen Ordner liegt als bild<i><endung> neben der HTML-Datei
-    # (gesetzt wird `bild_name` nur im Zeitplan, die Szene selbst bleibt unveraendert)
+    # (gesetzt wird `bild_name` nur im Zeitplan, die Szene selbst bleibt unveraendert). szene["bild_ordner"] (vom
+    # Arbeiter gesetzt wie `erklaer`) schraenkt die Ordner ein; fehlt es, gelten alle wie bisher
+    bild_ordner = _bild_ordner(szene)
     for i, p in enumerate(plan, 1):
         if p.vorlage != "bildschirm":
             continue
-        quelle = video_bild.finden(p.felder.get("datei"))
+        quelle = video_bild.finden(p.felder.get("datei"), bild_ordner)
         if quelle is None:
             raise RenderFehler(f"Das Bild nennt eine Bilddatei, die es nicht gibt (Schritt {i}).")
         name = f"bild{i}{quelle.suffix.lower()}"
