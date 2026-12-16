@@ -379,8 +379,50 @@ Betreiber kann jede dieser Entscheidungen umwerfen. Wo dieser Nachtrag dem Text 
   neuen Weg geht vorher über die Koordination. Higgsfield im neuen Weg wie oben: Vorschlag und Preis ja, Bestellung
   nur nach Klick des Betreibers je Clip, in seiner Abwesenheit keine Bestellung und kein Bild-Upload. Der Vergleich
   Vorbild gegen Skill läuft stumm. Test-Skills bleiben im Stand `entwurf`; `freigegeben` setzt nur er.
-- K9. Es gelten die Deckel des Betreibers (Entscheidung 9). Vor jedem echten Lauf wird der Abo-Stand geprüft
-  (Anmeldung vorhanden, heute mindestens eine gelungene Buchung, genug freier Speicher).
+- K9. Vor jedem echten Lauf wird der Abo-Stand geprüft (Anmeldung vorhanden, heute mindestens eine gelungene
+  Buchung, genug freier Speicher).
+
+Am 16.12. nachmittags hat der Betreiber der Koordination weitere Punkte gesagt. Sie sind hier so eingetragen, wie die
+Koordination sie weitergegeben hat; wo ein Satz ausgelegt wurde, steht das dabei.
+
+- K10. **Deckel:** 100 Aufrufe je Tag für jeden neuen Video-Agenten (Skill-Macher, Regie, Prüfer). Das ersetzt die
+  Werte aus Entscheidung 9 als Tagesgrenze. Die Grenze je Lauf bleibt eine eigene, kleinere Zahl im Werkzeug
+  (Auslegung dieser Arbeit: Regie 16 plus 10 je Szene, Prüfer 4 plus 2 je Szene, Skill-Macher 40), damit ein
+  einzelner Lauf den Tag nicht aufbraucht.
+- K11. **Higgsfield** ist an und wird sparsam genutzt, wie in F2: einzelne Stellen, Vorschlag mit Preis, Bestellung
+  nach Klick je Clip.
+- K12. **Stimme und Foliensatz wählt der Betreiber auf der Markenseite**, mit Hörprobe für die Stimme. Für diese
+  Arbeit heißt das: Stimme und Foliensatz kommen aus dem Setup der Marke, die Werkzeuge holen sie dort ab.
+  „Foliensatz“ ist hier ausgelegt als das Stilblatt eines Skills (Auslegung der Koordination und dieser Arbeit).
+- K13. **Avatar je Marke**, anlegbar auf der Markenseite und über den Agenten. Bis dahin gilt die heutige Figur für
+  alle Marken.
+- K14. Das MCP-Paket für Hermes soll dauerhaft in die Hermes-Einrichtung, „aber auch als Paket“, damit man es später
+  anders lösen kann. Ausgelegt als: zusätzlich festhalten, welche Pakete in welcher Version dazukommen.
+
+### Was die Marke vorgibt, und wo es abgeholt wird
+
+Der Entwurf „Video-Setup je Marke“ (eigene Arbeit, Zweig `cc/video-setup-marke`) macht Rahmen, Figur, Stimme, Bild- und
+Code-Ordner und den Standard-Skill je Format zu Einstellungen der Marke und sieht dafür eine Stelle zum Abholen vor:
+eine Route der API, die das Setup einer Marke ohne Werk liefert, und ein Modul am PC, das daraus alle Werte für ein
+Video macht. Diese Arbeit baut darauf, sobald es das gibt:
+
+- Das Werkzeug `auftrag_lesen` ruft dieses Modul. Die Marke setzt das Werkzeug aus dem Lauf, nie aus dem Text des
+  Modells.
+- Bis das Setup gebaut ist, liest dieselbe Stelle im Werkzeug die heutigen Quellen (Markenprofil, Vorgaben des
+  Rechners, `zuordnung.json`). Der Wechsel ist eine Änderung an einer Stelle.
+- Die letzte Stufe der Zuordnung („Standard-Skill der Marke für das Format“) liest dann das Feld `skills` des Setups
+  statt `zuordnung.json`.
+- **Foliensatz:** Diese Arbeit braucht dafür ein Feld mehr im Setup, `foliensatz` (Name eines freigegebenen Skills,
+  dessen Stilblatt gilt). Reihenfolge für das Stilblatt: Auftrag, dann `foliensatz` der Marke, dann das Stilblatt des
+  zugeordneten Skills, dann das heutige Aussehen. Die Form (Bauplan) kommt immer vom zugeordneten Skill; die Marke
+  tauscht nur das Aussehen. F6 gilt weiter: Farbe, Schrift und Logo der Marke gewinnen auch gegen einen gewählten
+  Foliensatz. Damit die Markenseite Foliensätze anbieten kann, meldet der PC der API die Namen der freigegebenen
+  Skills mit Format und `fuehrt_zu`, so wie heute die Stimmen. Nie Inhalte.
+- **Stimme:** Reihenfolge wie im Setup-Entwurf (Szene, Video, Setup, Markenprofil, `standard`). Ein Skill nennt keine
+  Stimme.
+- **Avatar über den Agenten:** Die Regie bekommt ein Werkzeug `figur_vorschlagen`. Es legt einen Vorschlag für eine
+  Figur der Marke ab (Beschreibung, wozu, geschätzter Preis) und bestellt nichts. Erzeugt oder hochgeladen wird eine
+  Figur erst nach Klick des Betreibers, über den Weg des Setup-Entwurfs. Das Werkzeug gehört zu Stufe 3.
 
 ### Was sich am Skill ändert
 
