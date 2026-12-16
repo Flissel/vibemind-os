@@ -169,15 +169,25 @@ def test_pfade_mit_leerzeichen_und_backslash_bleiben_gueltiges_yaml(tmp_path): .
     Prozessbaum beenden. Rückgabe `{"sekunden", "ausgabe", "code", "haengt"}`.
   - `fall_cli(zugang_url: str, frage: str, *, senden=None, zeitlimit_s: float = 300) -> dict` — ein
     `POST /v1/chat/completions` ohne `tools`, Modell `claude-code-opus`. Rückgabe `{"sekunden", "ausgabe", "status"}`.
+  - `farbbild(ziel: Path, farbe: str) -> Path` — schreibt ein einfarbiges PNG (64x64) nur mit der Standardbibliothek
+    (`zlib`, `struct`). `FARBEN = {"rot": (220, 30, 30), "gruen": (30, 160, 60), "blau": (30, 60, 220),
+    "gelb": (240, 210, 30), "schwarz": (0, 0, 0), "weiss": (255, 255, 255)}`.
+  - `fall_bild(heim: Path, bild: Path, *, zeitlimit_s: float = 300, starten=subprocess.Popen) -> dict` — wie
+    `fall_hermes`, aber mit `--image <bild>` und der Frage
+    `Welche Farbe hat das Bild? Antworte mit genau einem Wort aus: rot, gruen, blau, gelb, schwarz, weiss.`
+    Zweck: prüfen, ob ein Bild über den Abo-Zugang beim Modell ankommt (der Skill-Macher in Stufe 1 muss Standbilder
+    sehen). Rückgabe wie `fall_hermes`. Im Bericht: `{"farbe_erwartet", "farbe_genannt": bool}`. Der Fall ist ein
+    Hinweis, kein Beweis (Ratewahrscheinlichkeit ein Sechstel); `main` wählt die Farbe zufällig.
   - `protokoll_lesen(pfad: Path) -> list[dict]`
-  - `buchungen(agent: str, stand: dict) -> int` — liest die Zahl von heute für `agent` aus dem Ergebnis von
-    `claude_budget.tagesstand()` (Form dort nachlesen: `C:\Users\User\Desktop\Vibemind_V1\scripts\claude_budget.py`).
+  - `buchungen(agent: str, stand: dict) -> int` — `stand` ist das Ergebnis von `claude_budget.tagesstand()`:
+    `stand["agenten"]` ist eine Liste von Einträgen mit `agent` (Name) und `heute` (Zahl). Fehlt der Agent: 0.
   - `auswerten(*, kennung: str, ausgabe: str, protokoll: list[dict], vorher: int, nachher: int) -> dict` mit
     `{"werkzeug_gelaufen": bool, "kennung_in_antwort": bool, "gebucht": int, "gruen": bool}`;
     `gruen` nur, wenn alle drei Belege stimmen (`gebucht >= 1`).
   - `main(argv) -> int` — Argumente `--zugang`, `--zugang-cli`, `--agent`, `--bericht`, `--budget-skript`,
-    `--nur {hermes,cli}`. Schreibt den Bericht als JSON (keine Schlüssel, keine vollen Antworten: Ausgabe auf 400
-    Zeichen gekürzt). Rückgabe 0, wenn Fall „hermes“ grün ist, sonst 1.
+    `--nur {hermes,cli,bild}` (ohne `--nur`: erst „hermes“, dann „cli“, dann „bild“; scheitert „hermes“ mit einem
+    Budget- oder Anmeldefehler, laufen die anderen nicht). Schreibt den Bericht als JSON (keine Schlüssel, keine
+    vollen Antworten: Ausgabe auf 400 Zeichen gekürzt). Rückgabe 0, wenn Fall „hermes“ grün ist, sonst 1.
 - Frage an das Modell (beide Fälle, wörtlich):
   `Rufe das Werkzeug probe_echo mit dem Text "hallo" auf. Nenne mir danach nur die Kennung aus dem Ergebnis.`
 
@@ -199,12 +209,18 @@ def test_fall_cli_gibt_budget_ablehnung_als_text_zurueck(): ...
     # Attrappe antwortet 500 mit "budget: abgelehnt (grenze)" -> status 500, Ausgabe enthält den Grund
 def test_bericht_enthaelt_keinen_schluessel_und_kuerzt_ausgabe(tmp_path): ...
 def test_main_gibt_1_zurueck_wenn_hermes_rot(tmp_path): ...
+def test_farbbild_ist_gueltiges_png_in_der_farbe(tmp_path): ...
+    # Datei beginnt mit b"\x89PNG\r\n\x1a\n"; IHDR 64x64; entpackte erste Bildzeile enthält das RGB-Tripel von "blau"
+def test_fall_bild_haengt_image_und_farbfrage_an(tmp_path): ...
+    # args enthalten "--image", str(bild) und die Farbfrage wörtlich
+def test_main_bricht_nach_budgetfehler_im_fall_hermes_ab(tmp_path): ...
+    # Ausgabe des Falls "hermes" enthält "budget: abgelehnt" -> "cli" und "bild" werden nicht gestartet
 ```
 
 - [ ] **Step 2: Fehlschlag prüfen**, **Step 3: `lauf.py` schreiben**. Prozessbaum beenden wie
   `spaces/marketing/workers/video_rendern.py::_baum_beenden` (nur lesen, nicht importieren).
 
-- [ ] **Step 4: Tests grün.** Expected: 11 passed. Danach die drei Testdateien zusammen: 24 passed.
+- [ ] **Step 4: Tests grün.** Expected: 14 passed. Danach die drei Testdateien zusammen: 27 passed.
 
 - [ ] **Step 5: Commit** `feat(video): Probe-Programm fuer Hermes mit Werkzeug ueber den Abo-Zugang`
 

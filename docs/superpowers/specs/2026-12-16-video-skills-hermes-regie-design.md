@@ -372,10 +372,15 @@ Betreiber kann jede dieser Entscheidungen umwerfen. Wo dieser Nachtrag dem Text 
   bei Bedarf angepasst.
 - K6. **Deterministisch** heißt: Der Skill legt Zahl und Reihenfolge der Szenen, Folienart je Szene, Dauer, Tempo und
   Stilblatt fest. Programme prüfen das. Das Modell schreibt nur Text innerhalb dieser Form.
-- K7. **Aufteilung:** Diese Arbeit (Zweig `cc/video-skills`) liefert Stufe 0, Stufe 1 und den Katalog. Werkzeug-Server,
-  Regie, Prüfer, Bau-Sperre, Schub und Sammel-Abnahme baut eine zweite Sitzung nach dem Ergebnis von Stufe 0.
-- K8. In diesem Paket: kein ElevenLabs, kein Higgsfield. Der Vergleich Vorbild gegen Skill läuft stumm. Ganze Videos
-  über den neuen Weg warten auf den Betreiber. Test-Skills bleiben im Stand `entwurf`; `freigegeben` setzt nur er.
+- K7. **Aufteilung** (berichtigt nach dem Wort des Betreibers „Alles bis Bewegtbild“): Diese Arbeit (Zweig
+  `cc/video-skills`) liefert die Stufen 0 bis 3 und den Katalog, also auch Werkzeug-Server, Regie und Prüfer. Eine
+  zweite Sitzung baut die Anbindung (Stufe 4): Marketing-Agent, Aufträge, Pult, Rückweg, Schub und Sammel-Abnahme.
+- K8. Kein ElevenLabs für Test-Videos, bis der Betreiber die Stimme freigibt; der erste gesprochene Lauf über den
+  neuen Weg geht vorher über die Koordination. Higgsfield im neuen Weg wie oben: Vorschlag und Preis ja, Bestellung
+  nur nach Klick des Betreibers je Clip, in seiner Abwesenheit keine Bestellung und kein Bild-Upload. Der Vergleich
+  Vorbild gegen Skill läuft stumm. Test-Skills bleiben im Stand `entwurf`; `freigegeben` setzt nur er.
+- K9. Es gelten die Deckel des Betreibers (Entscheidung 9). Vor jedem echten Lauf wird der Abo-Stand geprüft
+  (Anmeldung vorhanden, heute mindestens eine gelungene Buchung, genug freier Speicher).
 
 ### Was sich am Skill ändert
 
@@ -449,5 +454,7 @@ dem Code.
 
 - Stufe 0, Probe: unverändert, in dieser Arbeit.
 - Stufe 1, Skills und Katalog: in dieser Arbeit, zuerst für das Erklärvideo.
-- Regie, Prüfer, Werkzeug-Server, Bau-Sperre, Schub, Sammel-Abnahme, Bewegtbild: zweite Sitzung.
+- Stufe 2, Werkzeug-Server, Regie und Prüfer (mit „neuer Weg wartet“): in dieser Arbeit.
+- Stufe 3, Bewegtbild als Vorschlag mit Freigabe je Clip: in dieser Arbeit.
+- Stufe 4, Anbindung mit Schub und Sammel-Abnahme: zweite Sitzung.
 - Reel und Podcast: nach dem Erklärvideo, Reihenfolge und Sitzung legt die Koordination fest.
