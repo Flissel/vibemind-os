@@ -1596,7 +1596,9 @@ def _logo_pruefen(roh: bytes) -> str:
         fmt, endung = "JPEG", "jpg"
     else:
         raise HTTPException(422, "Nur PNG oder JPEG")
-    from PIL import Image, UnidentifiedImageError
+    from PIL import Image
+    # jede Ausnahme aus Pillow ausser dem eigenen Satz ist ein kaputtes Logo (Pillow wirft auch SyntaxError, etwa bei
+    # falscher Pruefsumme eines Blocks, und struct.error), nie ein Serverfehler
     try:
         with Image.open(io.BytesIO(roh)) as bild:
             if bild.format != fmt:
@@ -1608,7 +1610,7 @@ def _logo_pruefen(roh: bytes) -> str:
             bild.load()   # ganz dekodieren: abgeschnittene Dateien bestehen verify()
     except HTTPException:
         raise
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+    except Exception:
         raise HTTPException(422, "Logo ist kaputt")
     return endung
 

@@ -540,6 +540,31 @@ def test_logo_abgelehnt(umg):
     assert f.sql == [] and list(ordner.iterdir()) == []
 
 
+def test_logo_verfaelschte_idat_pruefsumme_422(umg):
+    # Pillow wirft hier SyntaxError ("broken PNG file"), nicht OSError: auch das ist ein kaputtes Logo, kein 500
+    f, ordner, c = umg
+    roh = bytearray(_bild("PNG"))
+    i = roh.index(b"IDAT")
+    roh[i + 4 + int.from_bytes(roh[i - 4:i], "big")] ^= 0xFF      # erstes Byte der Pruefsumme
+    r = _logo(c, bytes(roh))
+    assert r.status_code == 422 and r.json()["detail"] == "Logo ist kaputt"
+    assert f.sql == [] and list(ordner.iterdir()) == []
+
+
+def test_logo_jede_ausnahme_von_pillow_ist_kaputt(umg, monkeypatch):
+    # andere Ausnahmen aus Pillow (struct.error, KeyError aus Aufnahmedaten) ebenso
+    import struct
+    from PIL import ImageFile
+    f, ordner, c = umg
+    for fehler in (SyntaxError("not a TIFF file"), struct.error("unpack"), KeyError(274)):
+        def laden(self, fehler=fehler):
+            raise fehler
+        monkeypatch.setattr(ImageFile.ImageFile, "load", laden)
+        r = _logo(c, _bild("PNG"))
+        assert r.status_code == 422 and r.json()["detail"] == "Logo ist kaputt"
+    assert f.sql == [] and list(ordner.iterdir()) == []
+
+
 def test_logo_nur_im_laufenden_chat_auftrag(umg):
     f, ordner, c = umg
     assert _logo(c, _bild()).status_code == 404                                  # Auftrag unbekannt
