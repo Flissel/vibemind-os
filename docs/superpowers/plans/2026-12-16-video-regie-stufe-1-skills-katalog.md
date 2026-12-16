@@ -996,7 +996,8 @@ Vorgabe der Koordination (16.12.): Die Textprüfung des Stilblatts ist nur die e
 entstehen (verschobener, verdeckter, kontrastarmer Text, veränderter Marken-Rahmen), misst ein Programm am gerenderten
 Bild. Ein Skill mit Stilblatt gilt nur als nutzbar, wenn ein bestandenes Ergebnis zu genau seinem Inhalt vorliegt.
 
-**Nachtrag 16.12., zwei Entscheidungen beim Bau (gehen dem Text darunter vor, wo er abweicht):**
+**Nachtrag 16.12., Entscheidungen beim Bau (gehen dem Text darunter vor, wo er abweicht; E, F, G gehen A bis D
+vor, wo sie abweichen):**
 - **A, Ort des Ergebnisses.** Ein Skill-Ordner ist fremde Eingabe (aus Modell-Ausgabe geschrieben oder von
   anderswo kopiert), und die Prüfsumme lässt sich aus den drei Dateien ausrechnen. Ein Ergebnis im Skill-Ordner
   könnte also mitgeliefert werden. Deshalb liegen `ergebnis.json` und die neun Bilder in der Wurzel der Ablage
@@ -1030,6 +1031,33 @@ Bild. Ein Skill mit Stilblatt gilt nur als nutzbar, wenn ein bestandenes Ergebni
   Ergebnis irgendeiner Marke. `bild_stand(skill, wurzel=None) -> dict[str, str | None]` nennt den Stand je Marke.
   `zuordnen` und `aussehen_waehlen` prüfen für die Marke des Auftrags und reichen ein freiwilliges `marke_summe`
   durch; `freigegebene_skills` urteilt ohne Marke. Die Freigabe (Task 14) bleibt je Skill und Fassung.
+- **E, alle drei Layouts (nach der Prüfung von Task 13).** Echte Videos wechseln je Szene zwischen den Layouts
+  v0, v1, v2 (`video_slides.layout_variante`), mit anderen Breiten und Schriftgrößen; eine Probe nur in v0 misst
+  Regeln nie, die nur `.v1` oder `.v2` treffen. (E1) Die Probe rendert jede der neun Vorlagen in v0, v1 und v2,
+  also 27 Folien, je mit und ohne Stilblatt (54 kurze Clips); `bestanden` verlangt alle 27; die Flächen des
+  Marken-Rahmens gelten je Layout und enthalten nichts, was ein Inhalts-Element malt (`.deko`, `.nummer`);
+  `PRUEF_VERSION = 2`. (E2) Jeder Selektor des Stilblatts muss in mindestens einer der 27 Probe-Seiten ein
+  Element treffen. Trifft einer nichts, scheitert die Probe vor dem ersten Render mit dem Selektor im Fehlertext
+  („nicht gemessen“). Abgleich in Python an der gebauten Seite (`html.parser`); was der Abgleich nicht versteht,
+  gilt als nicht getroffen. Folge: Klassen, die keine Probe-Seite zeigt (`mit-bild`, `mit-mehr`, `figur-gross`,
+  `popbild`, `geht` und was zu Figur und Bildern gehört), kann ein Stilblatt vorerst nicht nennen.
+  Bekannte Grenze: Zustände mit Bild oder großer Figur machen den Inhalt schmaler und werden nicht gerendert;
+  Regeln ohne Zustandsklasse wirken dort ungemessen. Betroffen ist nur die Lage (über `border-style: none`,
+  `font-style`, `text-align`, `justify-content`, `align-items`), nicht Deckkraft oder Farbe.
+- **F, Werte der Marke gehören zur Frage.** `probe_folien` verlangt `marke` (die Werte), sobald `mandant` nicht
+  `allgemein` ist, und lehnt `marke` bei `allgemein` ab. `bild_freigabe(skill, wurzel=None, *, mandant=None,
+  marke=None)` rechnet die Prüfsumme der Markenwerte je Skill selbst und erzwingt sie immer, wenn `mandant`
+  gegeben ist; den Parameter `marke_summe` gibt es nicht mehr. `stand_hindernis`, `zuordnen` und
+  `aussehen_waehlen` reichen die Werte der Marke durch. Ein Auftrag für eine Marke ohne ihre Werte findet nie
+  ein passendes Ergebnis.
+- **G, was die Bildprüfung nicht sieht.** Das Messskript misst Elemente (Lage, Deckkraft, Farbe, was am Punkt
+  oben liegt), nicht die Pixel des Inhalts. Was ein Element über seinen Kasten hinaus malt oder wie es das
+  Gemalte verändert, sieht es nicht (im Browser nachgemessen: Schlagschatten, Umriss, Textschatten und Filter
+  bleiben ohne Befund). Für diese Klasse ist die Erlaubnisliste der Textprüfung die Sperre. Ein Test hält
+  `stilblatt._EIGENSCHAFTEN` als genaue Menge fest; wer sie erweitert, muss zuerst der Bildprüfung beibringen,
+  die Wirkung zu sehen. Außerdem leitet `bild_freigabe` „bestanden“ selbst ab (keine Fehler, alle 27 Folien,
+  Skript lief überall, kein Befund, Rahmen gleich) und traut nicht dem Feld allein; ohne HyperFrames wird nie
+  ein Ergebnis geschrieben.
 
 **Files:**
 - Create: `spaces/video/regie/skills/bildpruefung.py`
@@ -1198,6 +1226,11 @@ Ein kopierter Ordner bringt keine Freigabe mit, und ein nach der Freigabe geänd
   Terminal aus.`), zeigen die `vorschau` und verlangen die getippte Zeile `ja` (alles andere: nichts geschrieben,
   Rückgabe 1). Es gibt keinen Schalter, der die Rückfrage überspringt. `liste` zeigt die `uebersicht` und braucht kein
   Terminal. Das Modul hat keinen Zustand und wird von keinem anderen Modul importiert.
+- Stand nach der Prüfung von Task 13 (Entscheidungen E, F, G dort): Die Probe hat 27 Folien (neun Vorlagen in drei
+  Layouts), die Bilder heißen nach Vorlage und Layout. `bild_freigabe(skill, wurzel=None, *, mandant=None,
+  marke=None)`; Freigabe, `freigabe_stand`, `vorschau` und `uebersicht` rufen sie ohne `mandant` (mindestens ein
+  bestandenes, heutiges Ergebnis irgendeiner Marke). Die genauen Namen stehen im Abschnitt „Fix round 2“ des
+  Berichts zu Task 13 und gehen diesem Text vor.
 - Zusatz der Koordination (16.12.): `freigeben` und `freigabe_stand` laden den Skill jedes Mal frisch von der Platte
   (`skill_laden`), die Prüfsumme wird also im Augenblick der Freigabe neu gerechnet und nie aus einem Ergebnis oder
   einem Zwischenstand übernommen. `bild_freigabe` verlangt seit Task 13 zusätzlich, dass das Ergebnis mit der heutigen

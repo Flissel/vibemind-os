@@ -520,8 +520,16 @@ Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video.
    Szenen-Hüllen darf ein Stilblatt nicht direkt ansprechen. Die Textprüfung ist damit geschlossen, als Vorfilter
    und nicht als Sperre: Jede der drei Prüfrunden fand wieder ein Stilblatt, das Text verdeckt oder abschneidet.
    Es gibt keine weitere Textrunde; neue Umgehungen sucht die Abnahme der Bildprüfung.
-2. **Bildprüfung** an den gerenderten Probe-Folien, ohne Modell und ohne Dienst: Jede der neun Folienarten wird mit
-   und ohne Stilblatt gerendert, im Endzustand der Einblendung. Ein Programm misst: der Marken-Rahmen ist gleich
+   Eine Ausnahme ist gemessen (16.12., Messskript im Browser an lokalen Probe-Seiten): Was ein Element über
+   seinen Kasten hinaus malt oder wie es das Gemalte verändert (Schlagschatten, Umriss, Textschatten, Filter,
+   Masken, Mischmodi, Pseudo-Elemente), sieht die Bildprüfung nicht. Für diese Klasse ist die Erlaubnisliste der
+   Eigenschaften die Sperre. Sie ist per Test als genaue Menge festgehalten; eine neue Eigenschaft kommt erst
+   hinein, wenn die Bildprüfung ihre Wirkung sieht.
+2. **Bildprüfung** an den gerenderten Probe-Folien, ohne Modell und ohne Dienst: Jede der neun Folienarten wird in
+   jedem der drei Layouts, zwischen denen echte Videos je Szene wechseln, mit und ohne Stilblatt gerendert
+   (27 Folien, 54 kurze Clips), im Endzustand der Einblendung. Jede Regel des Stilblatts muss dabei auf mindestens
+   einer Probe-Folie etwas treffen; eine Regel, die nur einen nicht gerenderten Zustand anspricht, ist nicht
+   gemessen und lässt die Probe scheitern. Ein Programm misst: der Marken-Rahmen ist gleich
    (Pixelvergleich mit kleiner Toleranz, dazu Lage und Aussehen jedes Rahmen-Elements); jeder Text liegt ganz im
    Bild und wird von nichts überdeckt; der Kontrast von Text zu seinem Hintergrund liegt über der Grenze, die
    Deckkraft eingerechnet. Verglichen wird jedes Element mit sich selbst, in derselben Seite einmal mit
@@ -544,12 +552,19 @@ Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video.
    bestandenes Ergebnis vorliegt und für welche nicht; die Freigabe verlangt mindestens eines.
 6. **Feste Regel für Stufe 2, kein Hinweis:** Die Regie verwendet einen Skill für eine Marke nur, wenn für genau
    diese Marke ein bestandenes, nicht veraltetes Ergebnis vorliegt (geprüft mit der Prüfsumme der heutigen Werte
-   der Marke). Fehlt es, rendert sie erst die Probe für diese Marke (je Marke und Skill einmal 18 kurze Clips ohne
+   der Marke; die Werte gehören immer zur Frage, ohne sie gibt es kein passendes Ergebnis). Fehlt es, rendert sie
+   erst die Probe für diese Marke (je Marke und Skill einmal 54 kurze Clips ohne
    Ton, ohne Modell, ohne bezahlten Aufruf). Fällt die Probe durch, wird der Skill für diese Marke nicht verwendet,
    und der Auftrag meldet den Grund mit Folie und Befund; die Regie weicht nicht still auf einen anderen Skill aus.
    Tests in Stufe 2: Ergebnis fehlt → Probe läuft, dann erst das Video; Probe fällt durch → Auftrag endet mit dem
    Satz der Folie, kein anderer Skill; Werte der Marke geändert → Probe läuft neu; Ergebnis einer anderen Marke
    zählt nicht.
+7. **Bekannte Grenze der Probe (16.12.):** Folien mit Bild oder mit großer Figur haben einen schmaleren Inhalt
+   und werden in der Probe nicht gerendert. Ein Stilblatt kann diese Zustände nicht gezielt ansprechen (die
+   Regel träfe keine Probe-Folie), aber seine übrigen Regeln wirken auch dort, ungemessen. Betroffen ist nur
+   die Lage von Text über die wenigen erlaubten Eigenschaften, die sie verschieben können (kein Rahmen,
+   Schrägschrift, Ausrichtung); Deckkraft und Farbe sind gemessen. Abhilfe wäre eine Probe mit Bild und Figur,
+   also mehr Clips und Probe-Dateien; das entscheidet die Koordination mit dem Betreiber.
 
 ### Freigabe per Befehl (Vorgabe der Koordination, 16.12.; ändert, was der Betreiber bisher kannte)
 
