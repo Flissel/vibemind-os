@@ -1,8 +1,8 @@
 # Video-Skills und Hermes-Regie — Entwurf (16.12.2026)
 
-Stand: Entwurf, mit dem Betreiber im Gespräch abgestimmt, von ihm noch nicht freigegeben. Kein Bau, kein Merge, kein
-Ausrollen vor seiner Freigabe. Was unten als „Festlegung des Entwurfs“ steht, ist ein Vorschlag und nicht seine
-Entscheidung.
+Stand: Entwurf, mit dem Betreiber im Gespräch abgestimmt. Am 16.12. hat er den Bau der Stufen 0 bis 3 beauftragt.
+Merge und Ausrollen fragt nur die Koordination bei ihm an. Was unten als „Festlegung des Entwurfs“ steht, ist ein
+Vorschlag und nicht seine Entscheidung.
 
 ## Warum
 
@@ -24,8 +24,18 @@ davon aus, dass die Werkbank schon so arbeitet. Sie tut es nicht (siehe „Stand
    Gedächtnis darüber, wer was wie gemacht hat. Ein einzelner Agent reicht ihm nicht. Ein Reasoning-Modell soll
    prüfen, ob das Ergebnis die Anforderungen aus dem Konzept trifft.
 6. **Die heutige Werkbank läuft daneben weiter**, bis sich der Hermes-Weg bewährt hat.
+7. **Higgsfield darf an**, im Hermes-Weg und in der Werkbank. Der Agent bekommt Higgsfield als Werkzeug, das den
+   vorhandenen Baustein der Werkbank nutzt. Das Wieder-Einschalten in der Werkbank selbst ist nicht Teil dieses Baus;
+   es ändert den Selbstlauf und läuft über die Koordination.
+8. **Gebaut wird in einem Zug bis einschließlich Bewegtbild** (Stufen 0 bis 3), mit Opus.
+9. **Deckel großzügig:** das Doppelte des ersten Vorschlags (Zahlen unter „Was ein Lauf kostet“).
+10. **Bau-Sperre:** Der Hermes-Weg wartet, solange die Werkbank einen Auftrag bearbeitet. Die Werkbank wird dafür nicht
+    geändert.
 
-## Festlegungen des Entwurfs (Vorschlag, vom Betreiber nicht bestätigt)
+Stand der Freigabe: Der Betreiber hat am 16.12. den Bau beauftragt („Implementieren tust du bitte mit Opus“) und den
+Festlegungen F1 bis F6 dabei nicht widersprochen. Ausdrücklich bestätigt hat er sie nicht.
+
+## Festlegungen des Entwurfs (Vorschlag, vom Betreiber nicht ausdrücklich bestätigt)
 
 - F1. Das Aussehen kommt als **Stilblatt je Skill** über die neun vorhandenen Folienarten. Eigene Folienarten je Skill
   sind eine spätere Stufe.
@@ -216,8 +226,9 @@ Was im Werkzeug sitzt und nicht beim Agenten:
   das hin, solange die Sperre für den Bau unten nicht entschieden ist.
 - Higgsfield: Vorschlag und Preis ja, Bestellung nur nach Klick je Clip, mit denselben Geldregeln wie heute.
 - Ein Bau gleichzeitig am PC. Innerhalb des Hermes-Wegs stellt das der Werkzeug-Server sicher. Gegenüber der Werkbank
-  gibt es heute keine Sperre, und ohne eine kleine Änderung an der Werkbank beachtet sie auch keine neue. Bis dahin
-  läuft der Hermes-Weg nur, wenn die Werkbank gerade nichts baut (siehe offene Entscheidung 9).
+  gibt es heute keine Sperre, und ohne eine Änderung an der Werkbank beachtet sie auch keine neue. Deshalb wartet der
+  Hermes-Weg: Er baut nur, wenn die Werkbank gerade keinen Auftrag bearbeitet (Entscheidung 10). Woran er das erkennt,
+  ohne die Werkbank zu ändern, legt der Bauende fest (Gesundheits-Adresse des Arbeiters oder offene Aufträge).
 - Pfade: Lesen nur aus Konzept-, Skill- und Arbeitsordner, Schreiben nur in den Arbeitsordner des Laufs.
 
 ### Ablauf eines Videos
@@ -270,8 +281,10 @@ Alle Zahlen zu Modellaufrufen sind Schätzungen. Stufe 0 und der erste Lauf jede
 | Video mit 12 Szenen, Hermes-Weg | geschätzt 40 bis 80 (Regie und Prüfer) | ElevenLabs: 12 Szenen wie heute; Higgsfield: je freigegebenem Clip Credits |
 | Dasselbe Video, heutige Werkbank | wenige (ein Aufruf je Block von 10 Szenen plus Nachfragen; Deckel 20) | ElevenLabs: 12 Szenen |
 
-Vorschlag für die Deckel, vom Betreiber festzulegen: Skill-Macher 20 Aufrufe je Lauf; Regie 8 plus 5 je Szene; Prüfer
-2 plus 1 je Szene. Jeder Lauf braucht das Ja des Betreibers, jeder Higgsfield-Clip sein eigenes.
+Deckel (Betreiber, 16.12., „großzügiger“): Probe in Stufe 0 bis 20 Aufrufe; Skill-Macher 40 je Lauf; Regie 16 plus
+10 je Szene; Prüfer 4 plus 2 je Szene. Ein Video mit 12 Szenen also höchstens 164 Aufrufe. Jeder echte Lauf mit
+ElevenLabs braucht das Ja des Betreibers. Ein Higgsfield-Clip wird erst nach seinem Klick je Clip bestellt; das bleibt
+so, bis er etwas anderes sagt.
 
 ## Stufen
 
@@ -320,14 +333,16 @@ Vorschlag für die Deckel, vom Betreiber festzulegen: Skill-Macher 20 Aufrufe je
 1. F1 bestätigen: Stilblatt je Skill, eigene Folienarten später?
 2. F2 bestätigen: Bewegtbild nur an einzelnen Stellen?
 3. F6 bestätigen: Bei Farbe, Schrift, Logo und Stimme gewinnt die Marke?
-4. Deckel und Tagesgrenzen der drei Profile (Vorschlag oben).
+4. Erledigt (Entscheidung 9): Deckel großzügig.
 5. Welche Vorbild-Videos, und mit welchen Rechten? Eigene Videos sind unkritisch. Bei fremden gilt: nur die Machart.
-6. Darf der Hermes-Weg Higgsfield-Clips vorschlagen, obwohl Higgsfield in der Werkbank fest aus ist?
-7. Wer gibt einen Skill frei und wo: am PC in einem Ordner, oder später auf einer Seite?
+   Wird vor der ersten Abnahme von Stufe 1 gebraucht.
+6. Erledigt (Entscheidung 7): Higgsfield darf an. Offen bleibt, ob der Agent Clips bis zu einer Grenze selbst
+   bestellen darf; bis dahin gilt der Klick je Clip.
+7. Wer gibt einen Skill frei und wo: am PC in einem Ordner, oder später auf einer Seite? Gebaut wird zuerst der Ordner.
 8. Der Umfang ist größer als der erste Auftrag (Skills) und berührt mit Stufe 4 Arbeit anderer Sitzungen. Reihenfolge
-   und Zeitpunkt legt die Koordination mit dem Betreiber fest.
-9. Bau-Sperre zwischen beiden Wegen: Darf die Werkbank dafür eine kleine Änderung bekommen (über die Koordination),
-   oder läuft der Hermes-Weg bis auf Weiteres nur, wenn die Werkbank ruht?
+   und Zeitpunkt legt die Koordination mit dem Betreiber fest. Dazu gehört jetzt auch das Wieder-Einschalten von
+   Higgsfield in der Werkbank.
+9. Erledigt (Entscheidung 10): Der Hermes-Weg wartet, die Werkbank bleibt unverändert.
 
 ## Dem Bauenden überlassen
 
