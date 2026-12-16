@@ -2,8 +2,9 @@
 
 Die Textpruefung (``stilblatt.py``) ist nur ein Vorfilter. Ob Text lesbar und im Bild bleibt, entscheidet allein
 diese Pruefung am gerenderten Bild (Entscheidung der Koordination, 16.12.): Ein Skill mit Stilblatt ist nur nutzbar,
-auch im Probelauf, wenn in der Ablage zu genau seinem Inhalt (``Skill.pruefsumme``) und zu genau dieser Pruefung
-(``womit``: Skript und Probe-Inhalt) ein bestandenes Ergebnis liegt (``bild_freigabe``).
+auch im Probelauf, wenn in der Ablage zu genau seinem Inhalt (``Skill.pruefsumme``), zu genau dieser Pruefung
+(``womit``: Skript und Probe-Inhalt) und zu genau der Werkbank, die die Folien baut (``womit.werkbank``), ein
+bestandenes Ergebnis liegt (``bild_freigabe``).
 
 Ein Ergebnis gilt je Skill und Marke, denn der Kontrast haengt an den Farben der Marke: Es liegt in
 ``<Ablage>/bildpruefung/<name>/<mandant>/`` (``ergebnis_ordner``); ``allgemein`` ist der Ordner fuer das Aussehen der
@@ -44,14 +45,18 @@ from .huelle import marke_mit_skill
 from .skill import Skill
 from .stilblatt import KONTRAST_MIN
 
-PRUEF_VERSION = 2              # 2: jede Vorlage in den drei Layouts (27 Folien); ein Ergebnis der Version 1 fehlt
+# 2: jede Vorlage in den drei Layouts (27 Folien). 3: womit.werkbank deckt alles, was die Seite baut (Vorlagen,
+# video_slides.py, huelle.py). Ein Ergebnis einer aelteren Version fehlt.
+PRUEF_VERSION = 3
 ERGEBNIS_DATEI = "ergebnis.json"
 ERGEBNIS_MAX_BYTES = 256 * 1024
 GRUND_MAX = 200
 PROBE_INHALT_DATEI = Path(__file__).resolve().parent / "probe_inhalt.json"     # die Mustertexte der Probe-Folien
-# Die Stil-Dateien der Werkbank, die jede Probe-Folie einbettet (video_slides.komposition), in fester Reihenfolge
+# Was die Seite einer Folie baut (womit.werkbank): jede Datei im Ordner vorlagen der Werkbank (rekursiv) und der
+# Code, der daraus die Seite setzt. Name im Ergebnis je Datei: "vorlagen/<relativer Pfad>" oder der Schluessel hier.
 WERKBANK_VORLAGEN = Path(video_slides.__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
-WERKBANK_STILDATEIEN = ("stil.css", "erklaer.css")
+WERKBANK_CODE = {"video_slides.py": Path(video_slides.__file__).resolve(),
+                 "huelle.py": Path(__file__).resolve().parent / "huelle.py"}
 WOMIT_SCHLUESSEL = ("skript", "inhalt", "werkbank", "marke")
 
 # Groesse der Folie: .wurzel { width: 1920px; height: 1080px } (video_werkbank/vorlagen/stil.css, Zeile 4)
@@ -179,16 +184,33 @@ def inhalt_summe() -> str:
 
 
 def pruefstand() -> dict[str, str]:
-    """Der heutige Stand der Pruefung selbst: ``{"skript": skript_summe(), "inhalt": inhalt_summe()}``. Ein Ergebnis
-    gilt nur, wenn es mit genau diesem Stand gemessen wurde."""
-    return {"skript": skript_summe(), "inhalt": inhalt_summe()}
+    """Der heutige Stand von Pruefung und Werkbank: ``{"skript": skript_summe(), "inhalt": inhalt_summe(),
+    "werkbank": werkbank_summe()}``. Ein Ergebnis gilt nur, wenn es mit genau diesem Stand gemessen wurde.
+    ``OSError``, wenn eine Datei nicht lesbar ist."""
+    return {"skript": skript_summe(), "inhalt": inhalt_summe(), "werkbank": werkbank_summe()}
+
+
+def werkbank_dateien() -> list[tuple[str, Path]]:
+    """(Name, Pfad) je Datei, die die Seite einer Folie baut: jede Datei unter ``WERKBANK_VORLAGEN`` (rekursiv, nach
+    Name sortiert, Name ``vorlagen/<relativer Pfad>`` mit ``/``), dann ``WERKBANK_CODE`` in dieser Reihenfolge.
+    ``OSError``, wenn der Ordner fehlt oder leer ist."""
+    ordner = Path(WERKBANK_VORLAGEN)
+    if not ordner.is_dir():
+        raise FileNotFoundError("Der Ordner vorlagen der Werkbank fehlt.")
+    vorlagen = sorted((f"vorlagen/{p.relative_to(ordner).as_posix()}", p) for p in ordner.rglob("*") if p.is_file())
+    if not vorlagen:
+        raise FileNotFoundError("Der Ordner vorlagen der Werkbank ist leer.")
+    return [*vorlagen, *((name, Path(pfad)) for name, pfad in WERKBANK_CODE.items())]
 
 
 def werkbank_summe() -> str:
-    """sha256 hex ueber ``<datei>\\n<Text>\\n`` je Stil-Datei der Werkbank (``WERKBANK_STILDATEIEN``), UTF-8."""
+    """sha256 hex ueber je Datei aus ``werkbank_dateien`` ``<name>\\n<laenge>\\n<bytes>\\n``. Die Bytes mit
+    ``\\r\\n`` als ``\\n`` (ein Arbeitsbaum mit autocrlf ergibt dieselbe Summe), die Laenge die der so
+    gelesenen Bytes. Keine absoluten Pfade. ``OSError``, wenn eine Datei nicht lesbar ist."""
     summe = hashlib.sha256()
-    for datei in WERKBANK_STILDATEIEN:
-        summe.update(f"{datei}\n{(WERKBANK_VORLAGEN / datei).read_text(encoding='utf-8')}\n".encode("utf-8"))
+    for name, pfad in werkbank_dateien():
+        daten = pfad.read_bytes().replace(b"\r\n", b"\n")
+        summe.update(f"{name}\n{len(daten)}\n".encode("utf-8") + daten + b"\n")
     return summe.hexdigest()
 
 
@@ -203,9 +225,9 @@ def marke_summe(marke: dict | None, skill: Skill) -> str:
 
 
 def womit_berechnen(marke: dict | None, skill: Skill) -> dict[str, str]:
-    """``womit`` eines Ergebnisses: Skript, Probe-Inhalt, Stil der Werkbank und ``marke_summe(marke, skill)``. Ohne
-    Namen, Pfade und Zeiten. ``OSError``, wenn eine Datei nicht lesbar ist."""
-    return {**pruefstand(), "werkbank": werkbank_summe(), "marke": marke_summe(marke, skill)}
+    """``womit`` eines Ergebnisses: Skript, Probe-Inhalt, Werkbank (``werkbank_summe``) und
+    ``marke_summe(marke, skill)``. Ohne Namen, Pfade und Zeiten. ``OSError``, wenn eine Datei nicht lesbar ist."""
+    return {**pruefstand(), "marke": marke_summe(marke, skill)}
 
 
 # --- Quadrate und Bereiche --------------------------------------------------------------------
@@ -969,6 +991,8 @@ def _urteil(skill: Skill, wurzel: Path, mandant: str, stand: dict[str, str], mar
         return f"{veraltet} (der Skill wurde seit der Probe geändert)."
     if womit["skript"] != stand["skript"] or womit["inhalt"] != stand["inhalt"]:
         return f"{veraltet} (die Prüfung selbst wurde seither geändert)."
+    if womit["werkbank"] != stand["werkbank"]:
+        return f"{veraltet} (die Werkbank, die die Folien baut, wurde seither geändert)."
     if marke is None:
         return f"{veraltet} (gefragt ohne passende Werte der Marke; ohne sie gilt keine Prüfung)."
     if marke is not _MARKE_NICHT_PRUEFEN and womit["marke"] != marke:
@@ -1025,15 +1049,16 @@ def bild_freigabe(skill: Skill, wurzel: Path | None = None, *, mandant: str | No
     ``mandant`` des Ergebnisses muss dem Ordner gleichen; ein Ergebnis einer anderen Marke zaehlt nie.
 
     ``None`` nur, wenn das Ergebnis lesbar ist mit ``skill`` gleich dem Namen, ``version == PRUEF_VERSION``,
-    ``pruefsumme == skill.pruefsumme`` (nicht leer), ``womit`` mit ``skript`` und ``inhalt`` gleich ``pruefstand()``,
-    ``womit.marke`` wie erwartet, und bestanden, wie die Sperre es selbst aus dem Ergebnis ableitet (``fehler`` leer,
-    alle ``PROBE_FOLIEN`` da, je ``skript_lief`` in beiden Renders, kein Befund mit Stilblatt, Rahmen gleich, und
-    ``bestanden is True``). Sonst: ``Skill <name>: Bildprüfung fehlt für Marke <mandant>.`` (auch: unlesbar,
-    Verknuepfung, falsche Form, ``womit`` fehlt, eine aeltere ``version``), ``… für Marke <mandant> ist veraltet (der
-    Skill wurde seit der Probe geändert).``, ``… (die Prüfung selbst wurde seither geändert).``, ``… (gefragt ohne
-    passende Werte der Marke; ohne sie gilt keine Prüfung).``, ``… (die Werte der Marke wurden seither geändert).``
-    oder ``… für Marke <mandant> nicht bestanden: <Grund>``. Ein ungueltiger ``mandant`` (``grenzen.MANDANT`` genau)
-    ist ``Skill <name>: Bildprüfung fehlt.``; aus ihm wird kein Pfad gebaut.
+    ``pruefsumme == skill.pruefsumme`` (nicht leer), ``womit`` mit ``skript``, ``inhalt`` und ``werkbank`` gleich
+    ``pruefstand()``, ``womit.marke`` wie erwartet, und bestanden, wie die Sperre es selbst aus dem Ergebnis ableitet
+    (``fehler`` leer, alle ``PROBE_FOLIEN`` da, je ``skript_lief`` in beiden Renders, kein Befund mit Stilblatt,
+    Rahmen gleich, und ``bestanden is True``). Sonst: ``Skill <name>: Bildprüfung fehlt für Marke <mandant>.`` (auch:
+    unlesbar, Verknuepfung, falsche Form, ``womit`` fehlt, eine aeltere ``version``, eine Datei der Werkbank nicht
+    lesbar), ``… für Marke <mandant> ist veraltet (der Skill wurde seit der Probe geändert).``, ``… (die Prüfung
+    selbst wurde seither geändert).``, ``… (die Werkbank, die die Folien baut, wurde seither geändert).``,
+    ``… (gefragt ohne passende Werte der Marke; ohne sie gilt keine Prüfung).``, ``… (die Werte der Marke wurden
+    seither geändert).`` oder ``… für Marke <mandant> nicht bestanden: <Grund>``. Ein ungueltiger ``mandant``
+    (``grenzen.MANDANT`` genau) ist ``Skill <name>: Bildprüfung fehlt.``; aus ihm wird kein Pfad gebaut.
 
     Ohne ``mandant``: ``None``, wenn mindestens eine Marke ein bestandenes, aktuelles Ergebnis hat (die Werte der
     Marke zaehlen hier nicht, ``marke`` wird nicht gelesen); sonst ``Skill <name>: Bildprüfung fehlt.``, wenn es

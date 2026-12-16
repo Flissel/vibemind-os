@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -109,12 +110,25 @@ def _summe(daten: bytes) -> str:
     return hashlib.sha256(daten).hexdigest()
 
 
+_WERKBANK_ORDNER = Path(video_slides.__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
+_HUELLE = Path(bildpruefung.__file__).resolve().parent / "huelle.py"
+
+
+def _werkbank(vorlagen: Path = _WERKBANK_ORDNER, slides: Path = Path(video_slides.__file__),
+              huelle: Path = _HUELLE) -> str:
+    """Die erwartete womit.werkbank, hier unabhaengig nachgerechnet: je Datei Name, Laenge und Bytes (CRLF als LF)."""
+    dateien = sorted((f"vorlagen/{p.relative_to(vorlagen).as_posix()}", p) for p in vorlagen.rglob("*") if p.is_file())
+    roh = b""
+    for name, pfad in [*dateien, ("video_slides.py", slides), ("huelle.py", huelle)]:
+        daten = pfad.read_bytes().replace(b"\r\n", b"\n")
+        roh += f"{name}\n{len(daten)}\n".encode("utf-8") + daten + b"\n"
+    return _summe(roh)
+
+
 def _womit(s: Skill, marke: dict | None = None) -> dict:
-    texte = b"".join(f"{d}\n{(probe.video_slides._ORDNER / d).read_text(encoding='utf-8')}\n".encode("utf-8")
-                     for d in ("stil.css", "erklaer.css"))
     wirksam = json.dumps(marke_mit_skill(marke or {}, s), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return {"skript": _summe(pruefskript().encode("utf-8")), "inhalt": _summe(probe.PROBE_INHALT.read_bytes()),
-            "werkbank": _summe(texte), "marke": _summe(wirksam.encode("utf-8"))}
+            "werkbank": _werkbank(), "marke": _summe(wirksam.encode("utf-8"))}
 
 
 def _skill_ordner_unberuehrt(s: Skill) -> None:
@@ -195,7 +209,7 @@ def test_pruefsumme_ohne_herkunft_und_fremde_dateien(tmp_path: Path) -> None:
 
 
 def test_konstanten() -> None:
-    assert PRUEF_VERSION == 2
+    assert PRUEF_VERSION == 3
     assert PROBE_LAYOUTS == (0, 1, 2) and len(FOLIEN) == 27 == len(set(FOLIEN))
     assert FOLIEN == [f for _, _, f in _PAARE] and bildpruefung.folie_schluessel("agenda", 1) == "agenda-v1"
     assert MARKER == {"ueberlauf": (12, 12), "ausserhalb": (36, 12), "verdeckt": (60, 12), "kontrast": (84, 12),
@@ -325,7 +339,10 @@ _NICHT_SICHTBAR = ("Die Bildpruefung sieht nicht, was ein Element ausserhalb sei
 def test_eigenschaften_der_textpruefung_sind_festgeschrieben() -> None:
     erwartet = {"border-style", "border-radius", "font-style", "text-align", "justify-content", "align-items",
                 "animation", "animation-name", "animation-duration", "animation-delay", "animation-timing-function",
-                "animation-fill-mode", "text-decoration", *stilblatt._FARB_EIGENSCHAFTEN}
+                "animation-fill-mode", "text-decoration",
+                # Farben, Name fuer Name (nicht aus dem Modul, damit eine neue Farb-Eigenschaft hier auffaellt)
+                "color", "background", "background-color", "border-color", "text-decoration-color",
+                "border-top-color", "border-right-color", "border-bottom-color", "border-left-color"}
     assert set(stilblatt._EIGENSCHAFTEN) == erwartet, _NICHT_SICHTBAR
     assert len(stilblatt._EIGENSCHAFTEN) == len(set(stilblatt._EIGENSCHAFTEN)), _NICHT_SICHTBAR
     for name in ("box-shadow", "outline", "text-shadow", "filter", "backdrop-filter", "clip-path", "mask",
@@ -341,8 +358,11 @@ def test_eigenschaften_der_textpruefung_sind_festgeschrieben() -> None:
 def test_pruefstand_und_summen(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     erwartet = _womit(s)
-    assert pruefstand() == {"skript": erwartet["skript"], "inhalt": erwartet["inhalt"]}
+    assert pruefstand() == {k: erwartet[k] for k in ("skript", "inhalt", "werkbank")}
     assert werkbank_summe() == erwartet["werkbank"]
+    namen = [n for n, _ in bildpruefung.werkbank_dateien()]
+    assert namen[-2:] == ["video_slides.py", "huelle.py"] and "vorlagen/rahmen.html" in namen
+    assert "vorlagen/stil.css" in namen and namen[:-2] == sorted(namen[:-2])
     assert marke_summe(None, s) == marke_summe({}, s) == erwartet["marke"]
     marke = {"akzent": "#123456", "logo": "ä"}
     kanonisch = json.dumps(marke_mit_skill(marke, s), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -1040,13 +1060,17 @@ def test_alter_probe_inhalt_gilt_nicht(tmp_path: Path, monkeypatch: pytest.Monke
     assert bild_freigabe(s) == "Skill bild-kopie: Bildprüfung fehlt."          # nicht lesbar: nie frei
 
 
-def test_womit_werkbank_und_marke_werden_nur_vermerkt(tmp_path: Path) -> None:
+def test_womit_marke_ohne_mandant_nur_vermerkt_werkbank_zaehlt(tmp_path: Path) -> None:
+    """Ohne mandant zaehlen die Werte der Marke nicht; die Werkbank zaehlt immer (Entscheidung J)."""
     s = _kopie(tmp_path)
     datei = _bestehen(s.ordner)
     daten = json.loads(datei.read_text(encoding="utf-8"))
-    daten["womit"] = {**daten["womit"], "werkbank": "1" * 64, "marke": "2" * 64}
+    daten["womit"] = {**daten["womit"], "marke": "2" * 64}
     datei.write_text(json.dumps(daten), encoding="utf-8")
     assert bild_freigabe(s) is None
+    daten["womit"] = {**daten["womit"], "werkbank": "1" * 64}
+    datei.write_text(json.dumps(daten), encoding="utf-8")
+    assert bild_freigabe(s) == _WERKBANK_GEAENDERT
 
 
 @pytest.mark.parametrize("stilblatt", ["", " ", "\n\t \n"])
@@ -1116,8 +1140,9 @@ _SELTSAM: dict[str, tuple[Any, str]] = {
     "version-text": ({"version": "1"}, _FEHLT),
     "version-wahr": ({"version": True}, _FEHLT),
     "version-1": ({"version": 1}, _FEHLT),                   # Pruefversion 1: neun Folien, nur Layout v0
-    "version-3": ({"version": 3}, _FEHLT),
-    "version-float": ({"version": 2.0}, _FEHLT),
+    "version-2": ({"version": 2}, _FEHLT),                   # Pruefversion 2: womit.werkbank nur die zwei Stile
+    "version-4": ({"version": 4}, _FEHLT),
+    "version-float": ({"version": 3.0}, _FEHLT),
     "pruefsumme-zahl": ({"pruefsumme": 123}, _FEHLT),
     "pruefsumme-leer": ({"pruefsumme": ""}, _FEHLT),
     "pruefsumme-fehlt": ({"pruefsumme": None}, _FEHLT),
@@ -1588,3 +1613,111 @@ def test_fremder_skill_nennt_den_mandanten_vor_der_bildpruefung(tmp_path: Path) 
     s = skill_laden(ordner)
     assert nicht_nutzbar(s, mandant="firma-b", zielformat="erklaervideo", auch_entwurf=False,
                          wurzel=tmp_path) == "Skill fremd gehört einem anderen Mandanten."
+
+
+# --- Entscheidung J: die Werkbank gehoert zu dem, womit gemessen wurde -----------------------------
+
+
+_WERKBANK_GEAENDERT = (f"Skill bild-kopie: Bildprüfung {_FM} ist veraltet (die Werkbank, die die Folien baut, wurde "
+                       "seither geändert).")
+
+
+@pytest.fixture()
+def werkbank_kopie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    """Die Sperre liest eine Kopie der Werkbank (Vorlagen, video_slides.py, huelle.py); die Folien baut weiter die
+    echte. Gleiche Bytes, gleiche Summe: die Namen im Ergebnis sind relativ."""
+    ziel = tmp_path / "werkbank-kopie"
+    shutil.copytree(_WERKBANK_ORDNER, ziel / "vorlagen")
+    (ziel / "code").mkdir()
+    slides = ziel / "code" / "video_slides.py"
+    huelle = ziel / "code" / "huelle.py"
+    shutil.copyfile(video_slides.__file__, slides)
+    shutil.copyfile(_HUELLE, huelle)
+    monkeypatch.setattr(bildpruefung, "WERKBANK_VORLAGEN", ziel / "vorlagen")
+    monkeypatch.setattr(bildpruefung, "WERKBANK_CODE", {"video_slides.py": slides, "huelle.py": huelle})
+    return {"vorlagen": ziel / "vorlagen", "video_slides.py": slides, "huelle.py": huelle}
+
+
+def _ein_byte(datei: Path) -> None:
+    daten = bytearray(datei.read_bytes())
+    daten[0] ^= 0x01
+    datei.write_bytes(bytes(daten))
+
+
+def test_werkbank_unveraendert_bleibt_nutzbar(tmp_path: Path, werkbank_kopie: dict[str, Path]) -> None:
+    s = _kopie(tmp_path)
+    assert probe_folien(s, renderer=RendererAttrappe())["womit"]["werkbank"] == _werkbank()
+    assert werkbank_summe() == _werkbank(werkbank_kopie["vorlagen"], werkbank_kopie["video_slides.py"],
+                                         werkbank_kopie["huelle.py"]) == _werkbank()
+    assert bild_freigabe(s) is None and bild_freigabe(s, mandant=ALLG) is None and bild_stand(s) == {ALLG: None}
+
+
+@pytest.mark.parametrize("datei", ["vorlagen/titel.html", "vorlagen/stil.css", "vorlagen/rahmen.html",
+                                   "video_slides.py", "huelle.py"])
+def test_ein_byte_der_werkbank_geaendert_ist_veraltet(tmp_path: Path, werkbank_kopie: dict[str, Path],
+                                                      datei: str) -> None:
+    s = _kopie(tmp_path)
+    probe_folien(s, renderer=RendererAttrappe())
+    pfad = (werkbank_kopie["vorlagen"] / datei.split("/", 1)[1]) if datei.startswith("vorlagen/") \
+        else werkbank_kopie[datei]
+    _ein_byte(pfad)
+    assert bild_freigabe(s, mandant=ALLG) == _WERKBANK_GEAENDERT
+    assert bild_freigabe(s) == _WERKBANK_GEAENDERT and bild_stand(s) == {ALLG: _WERKBANK_GEAENDERT}
+    _ein_byte(pfad)                                                     # zurueck: wieder dieselben Bytes
+    assert bild_freigabe(s) is None
+
+
+def test_werkbank_neue_oder_fehlende_vorlage_ist_veraltet(tmp_path: Path, werkbank_kopie: dict[str, Path]) -> None:
+    s = _kopie(tmp_path)
+    probe_folien(s, renderer=RendererAttrappe())
+    neu = werkbank_kopie["vorlagen"] / "unter" / "neu.html"
+    neu.parent.mkdir()
+    neu.write_bytes(b"<div></div>")
+    assert bild_freigabe(s) == _WERKBANK_GEAENDERT
+    neu.unlink()
+    assert bild_freigabe(s) is None
+    (werkbank_kopie["vorlagen"] / "zitat.html").unlink()
+    assert bild_freigabe(s) == _WERKBANK_GEAENDERT
+
+
+def test_werkbank_crlf_zaehlt_nicht(tmp_path: Path, werkbank_kopie: dict[str, Path]) -> None:
+    s = _kopie(tmp_path)
+    probe_folien(s, renderer=RendererAttrappe())
+    datei = werkbank_kopie["vorlagen"] / "agenda.html"
+    lf = datei.read_bytes().replace(b"\r\n", b"\n")
+    datei.write_bytes(lf.replace(b"\n", b"\r\n"))
+    assert bild_freigabe(s) is None
+    datei.write_bytes(lf)
+    assert bild_freigabe(s) is None
+
+
+@pytest.mark.parametrize("was", ["vorlagen-weg", "vorlagen-leer", "huelle-weg", "slides-ordner"])
+def test_werkbank_unlesbar_ist_nie_frei(tmp_path: Path, werkbank_kopie: dict[str, Path], was: str) -> None:
+    s = _kopie(tmp_path)
+    probe_folien(s, renderer=RendererAttrappe())
+    if was == "vorlagen-weg":
+        shutil.rmtree(werkbank_kopie["vorlagen"])
+    elif was == "vorlagen-leer":
+        shutil.rmtree(werkbank_kopie["vorlagen"])
+        werkbank_kopie["vorlagen"].mkdir()
+    elif was == "huelle-weg":
+        werkbank_kopie["huelle.py"].unlink()
+    else:
+        werkbank_kopie["video_slides.py"].unlink()
+        werkbank_kopie["video_slides.py"].mkdir()
+    assert bild_freigabe(s) == "Skill bild-kopie: Bildprüfung fehlt."
+    assert bild_freigabe(s, mandant=ALLG) == f"Skill bild-kopie: Bildprüfung fehlt {_FM}."
+    assert bild_stand(s) == {ALLG: f"Skill bild-kopie: Bildprüfung fehlt {_FM}."}
+    r = RendererAttrappe()
+    ergebnis = probe_folien(s, renderer=r)                              # die Probe schreibt dann auch nichts
+    assert r.aufrufe == [] and ergebnis["bestanden"] is False and "Stand der Prüfung" in ergebnis["fehler"][0]
+
+
+def test_neue_probe_nach_aenderung_der_werkbank_ist_wieder_frei(tmp_path: Path,
+                                                                 werkbank_kopie: dict[str, Path]) -> None:
+    s = _kopie(tmp_path)
+    probe_folien(s, renderer=RendererAttrappe())
+    _ein_byte(werkbank_kopie["huelle.py"])
+    assert bild_freigabe(s) == _WERKBANK_GEAENDERT
+    assert probe_folien(s, renderer=RendererAttrappe())["bestanden"] is True
+    assert bild_freigabe(s) is None
