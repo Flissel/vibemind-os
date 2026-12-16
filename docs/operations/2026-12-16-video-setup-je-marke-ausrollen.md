@@ -76,10 +76,10 @@ Tage vorher.
 git rev-parse <commit>:spaces/marketing/db/117_video_setup.sql <commit>:spaces/marketing/db/rueckweg/117_video_setup_zurueck.sql <commit>:spaces/marketing/db/verify_117.sql
 ```
 
-Erwartung: genau die drei Blobs aus der Tabelle oben (die ersten acht Zeichen). Das zeigt nur, dass auf master der Stand liegt, für den diese
-Liste geschrieben ist; geprobt ist er damit nicht. **Die Probe d) wird in jedem Fall gefahren**, und erst eine grüne
-Probe dieses Stands gibt Schritt 2 frei. Weicht ein Blob ab, liegt auf master ein anderer Stand als hier beschrieben:
-anhalten und die Liste mit der Bau-Sitzung abgleichen, bevor geprobt wird.
+Erwartung: genau die drei Blobs aus der Tabelle oben (die ersten acht Zeichen). Das zeigt nur, dass auf master der
+Stand liegt, für den diese Liste geschrieben ist; geprobt ist er damit nicht. **Die Probe d) wird in jedem Fall
+gefahren**, und erst eine grüne Probe dieses Stands gibt Schritt 2 frei. Weicht ein Blob ab, liegt auf master ein
+anderer Stand als hier beschrieben: anhalten und die Liste mit der Bau-Sitzung abgleichen, bevor geprobt wird.
 
 **b) Heutigen Stand der Datenbank lesen.** Dieser Schritt liest nur und ändert nichts. Auf dem Mini-PC:
 
@@ -528,7 +528,13 @@ hochgeladene Figuren erscheinen nicht im Video. Für den Bau des Anschlusses gil
   (`/api/marke/arbeiter/video-setup/marke/<marke>`) antwortet dann 503, und `claw/video_setup.holen` gibt bei jedem
   Fehler, auch wenn die API nicht erreichbar ist, dasselbe Zeichen. `claw/video_setup.werte` gibt damit keine Ordner,
   keine Figur und keine Stimme aus dem Setup und den Hinweis `setup_nicht_lesbar`. Steht dieser Hinweis da, muss der
-  Aufrufer das Werk warten lassen, nicht ohne Setup weiterbauen.
+  Aufrufer das Werk warten lassen, nicht ohne Setup weiterbauen. Ausnahme: Einen Status 404 wertet `holen` als „Route
+  fehlt“ und gibt `None`, also wie heute ohne Setup (alle Ordner des Rechners); siehe offene Entscheidung (d).
+- **Wartende Werke sichtbar machen:** Wartet ein Werk wegen `setup_nicht_lesbar`, macht der Anschluss das auf der Seite
+  sichtbar und holt das Setup nach einer Weile neu; sonst stehen Werke ohne erkennbaren Grund.
+- **Basisadresse vor dem ersten Holen prüfen:** Bis über (d) entschieden ist, prüft der Anschluss vor dem ersten
+  `holen` die Basisadresse der API (Lebenszeichen der richtigen `marketing-api`, nicht nur irgendeine Antwort), und er
+  geht erst an, wenn Schritt 3 ausgerollt ist.
 - **Reihenfolge beim Ausrollen:** Erst meldet der Arbeiter die Ordner, dann sind die Ordner der laufenden Reihen
   zugeteilt (Schritt 4 c), erst danach liefert `arbeit()` das Setup aus.
 - **Figur am Clip:** `marketing.video_clip_figur_setzen` direkt nach `video_szene_clip_setzen` (zwei Schritte, keine
@@ -538,8 +544,8 @@ hochgeladene Figuren erscheinen nicht im Video. Für den Bau des Anschlusses gil
   geprüft in `video_bild.erlaubte_namen`) als Menge, Liste, Tupel oder `frozenset` ganzer Namen. `None` heißt alle
   Ordner, wie heute ohne Setup. Jede andere Form gibt keinen Ordner.
 - **Figur nur, wenn erlaubt:** `tux` aus dem Auftrag und die Vorgabe des Rechners (`WERKBANK_FIGUR`) gelten nur, wenn
-  sie nicht in `figuren_gesperrt` des Setups stehen; mit dem Hinweis `figur_nicht_mehr_erlaubt` läuft das Video ohne
-  Figur (`claw/video_setup.werte`).
+  sie nicht in `figuren_gesperrt` des Setups stehen. Mit dem Hinweis `figur_nicht_mehr_erlaubt` läuft das Video ohne
+  Figur, außer der Auftrag nennt eine Figur, die die Marke nutzen darf (`claw/video_setup.werte`).
 - **Figuren aus der Ablage:** `video_setup.figur_ablage(w, holen)` (in `claw/video_setup.py`) gibt Ablage und Fassung
   zurück oder nichts. Der Aufrufer reicht Ablage UND Fassung an `video_slides.figur_dateien` nur weiter, wenn
   `figur_ablage` sie liefert: Die Figur des Setups kommt aus der Ablage, die Fassung genügt dem Muster, und der Satz
@@ -594,13 +600,18 @@ hochgeladene Figuren erscheinen nicht im Video. Für den Bau des Anschlusses gil
 
 ## Offene Entscheidungen der Koordination
 
-- **Ordner vor dem Anschluss zuteilen:** einmal von Hand melden (Schritt 4 c, Weg 1) oder auf die Meldung des
+- **(a) Ordner vor dem Anschluss zuteilen:** einmal von Hand melden (Schritt 4 c, Weg 1) oder auf die Meldung des
   Arbeiters nach dem Anschluss warten (Weg 2).
-- **Figuren-Ablage je API-Instanz:** Hochgeladene Bilder liegen nur in der Ablage der `marketing-api`, über die
+- **(b) Figuren-Ablage je API-Instanz:** Hochgeladene Bilder liegen nur in der Ablage der `marketing-api`, über die
   hochgeladen wurde (PC oder VM); ein Arbeiter, der über die andere API holt, baut ohne diese Figur. Ob eine
   gemeinsame Ablage nötig ist oder festgelegt wird, über welche API hochgeladen und geholt wird, ist offen.
-- **Hörprobe:** Zählt das Abspielen der Hörprobe (Abruf vom Speicher des Anbieters, ohne Schlüssel und ohne
+- **(c) Hörprobe:** Zählt das Abspielen der Hörprobe (Abruf vom Speicher des Anbieters, ohne Schlüssel und ohne
   Kontingent) als ElevenLabs-Aufruf im Sinne der Regel? Bis zur Entscheidung braucht es in jedem Fall ein eigenes Ja.
+- **(d) 404 beim Holen des Setups:** `holen` am PC wertet jeden Status 404 als „Route fehlt, also wie heute“ (alle
+  Ordner des Rechners). Auch ein fremder Dienst auf dem Port, ein Proxy oder eine falsche Basisadresse antworten mit
+  404. Vor dem Anschluss zu entscheiden: Soll 404 ebenfalls schließen (`setup_nicht_lesbar`)? Der Preis: Die API mit
+  der Route muss dann vor dem PC ausgerollt sein. Bis dahin gilt die Regel „Basisadresse vor dem ersten Holen prüfen“
+  (Abschnitt „Regeln für den Anschluss“).
 
 ## Bekannte Grenzen
 
@@ -642,13 +653,14 @@ Datenbank, ohne Aufruf von ElevenLabs, Higgsfield oder einem Sprachmodell:
 `tests/test_oberflaeche_marke_video.py` 32, `tests/test_marke_api.py` 255, `claw/tests/test_video_setup.py` 74,
 `claw/tests/test_video_figuren.py` 40, `workers/tests/test_konto_stimmen.py` 33, `claw/tests/test_ton_dienst.py` 112,
 `claw/tests/test_video_ordner_erlaubt.py` 11; dazu die Nachbarn `claw/tests/test_video_bild.py`, `test_video_code.py`
-und `test_video_texte.py` mit 169. Ein neuer Gesamtlauf über die drei Ordner auf dem Stand nach der Fix-Welle folgt:
+und `test_video_texte.py` mit 169. Ein neuer Gesamtlauf über die drei Testordner auf dem Code-Stand `84ca396d` läuft;
+Zahlen trägt die Steuerung ein:
 
-| Lauf (nach der Fix-Welle, Commit _(trägt die Steuerung ein)_) | bestanden | rot | übersprungen |
+| Lauf (Code-Stand `84ca396d`) | bestanden | rot | übersprungen |
 | --- | --- | --- | --- |
-| `spaces/marketing/tests` | _(trägt die Steuerung ein)_ | | |
-| `spaces/marketing/claw/tests` | _(trägt die Steuerung ein)_ | | |
-| `spaces/marketing/workers/tests` | _(trägt die Steuerung ein)_ | | |
+| `spaces/marketing/tests` | _(Zahlen trägt die Steuerung ein)_ | | |
+| `spaces/marketing/claw/tests` | _(Zahlen trägt die Steuerung ein)_ | | |
+| `spaces/marketing/workers/tests` | _(Zahlen trägt die Steuerung ein)_ | | |
 
 **Nicht geprüft:** die echte App, eine Datenbank mit 117 im Betrieb, das Aussehen der Markenseite, die echte Antwort
 des Stimmen-Anbieters. Die Ausschnitte in Schritt 4 c) und Schritt 6 (Abruf, Meldung, Leeren) sind nie gelaufen. Die
