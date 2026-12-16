@@ -184,3 +184,13 @@ def test_werkbank_api_selbst():
     with pytest.raises(ApiFehler) as e:
         api.selbst(AID_A)
     assert e.value.code == 404
+
+
+def test_werkbank_api_stimmen():
+    """Stimmwahl (Brief 9): POST /stimmen mit {namen: [...]} (nur Namen); 404 einer alten API kommt als ApiFehler."""
+    api = UploadApi([lambda m, p, k: (200, {"ok": True, "namen": 2})])
+    assert api.stimmen(["eigene-b", "standard"]) == 2
+    assert api.log[0][:2] == ("POST", "/stimmen") and json.loads(api.log[0][2]) == {"namen": ["eigene-b", "standard"]}
+    api = UploadApi([lambda m, p, k: (404, {"detail": "Not Found"})])
+    with pytest.raises(ApiFehler):
+        api.stimmen([])

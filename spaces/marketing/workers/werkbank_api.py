@@ -106,6 +106,10 @@ class WerkbankApi:
     def hinweis(self, aid: str, key: str, satz: str) -> bool:
         return bool(self._anfrage("POST", f"/{aid}/hinweis", {"key": key, "satz": satz}).get("ok"))
 
+    def stimmen(self, namen: list[str]) -> int:
+        """Stimmwahl (Brief 9): die Stimmnamen dieses Sprech-Rechners melden (nur Namen, nie IDs)."""
+        return int(self._anfrage("POST", "/stimmen", {"namen": list(namen)}).get("namen") or 0)
+
     def aufruf(self, aid: str) -> int:
         return int(self._anfrage("POST", f"/{aid}/aufruf").get("aufrufe") or 0)
 

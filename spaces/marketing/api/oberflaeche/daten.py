@@ -597,10 +597,33 @@ def werk_szene_nochmal(mandant: str, aid: str, nr: int) -> bool:
     return _ok(_rufen(werkbank.pult_nochmal, aid=aid, nr=nr, payload={"mandant": mandant, "von": VON}))
 
 
-def werk_szene_oeffnen(mandant: str, aid: str, nr: int, wunsch: str) -> bool:
+def werk_szene_oeffnen(mandant: str, aid: str, nr: int, wunsch: str | None = None) -> bool:
+    """Fertige Szene wieder oeffnen. Ohne Wunsch: Text und Fassung bleiben, nur Stimme und Clip entstehen neu
+    (video_szene_oeffnen mit NULL), das Layout wechselt dabei. Der Knopf "Nur Ton neu" nimmt werk_szene_ton_neu."""
     from spaces.marketing.api import werkbank
     return _ok(_rufen(werkbank.pult_oeffnen, aid=aid, nr=nr,
                       payload={"mandant": mandant, "von": VON, "wunsch": wunsch}))
+
+
+def werk_szene_ton_neu(mandant: str, aid: str, nr: int) -> bool:
+    """Nur Ton neu (Migration 115): wie werk_szene_oeffnen ohne Wunsch, aber die Szene behaelt ihr Layout
+    (video_szene_ton_neu: variante + 1 und layout_versatz - 1)."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_ton_neu, aid=aid, nr=nr, payload={"mandant": mandant, "von": VON}))
+
+
+def werk_stimme(mandant: str, aid: str, name: str | None) -> bool:
+    """Stimmwahl fuer das ganze Video (Brief 9, Migration 116): name None = wie Firma. Nur die Wahl aendert sich,
+    gesprochen wird erst beim naechsten Sprechen."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_werk_stimme, aid=aid, payload={"mandant": mandant, "von": VON, "name": name}))
+
+
+def werk_szene_stimme(mandant: str, aid: str, nr: int, name: str | None) -> bool:
+    """Stimmwahl fuer eine Szene (116): name None = wie das Video. Der Stand der Szene bleibt; nie Ton neu."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_szene_stimme, aid=aid, nr=nr,
+                      payload={"mandant": mandant, "von": VON, "name": name}))
 
 
 def werk_neu_schreiben(mandant: str, aid: str, nr: int | None, wunsch: str) -> bool:
@@ -621,6 +644,21 @@ def werk_text_selbst(mandant: str, aid: str, nr: int, text: str, fassung: int) -
     from spaces.marketing.api import werkbank
     return _ok(_rufen(werkbank.pult_text_selbst, aid=aid, nr=nr,
                       payload={"mandant": mandant, "von": VON, "text": text, "fassung": fassung}))
+
+
+def werk_aussprache_merken(mandant: str, aid: str, wort: str, sprechen: str) -> bool:
+    """Aussprache je Firma (Brief 6): "Wort -> so sprechen" fuer die Firma dieses Auftrags setzen oder ueberschreiben.
+    Die Pult-Route nimmt den Mandanten aus dem Auftrag und schreibt die Datei der Firma (keine Datenbank)."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_aussprache_setzen, aid=aid,
+                      payload={"mandant": mandant, "von": VON, "wort": wort, "sprechen": sprechen}))
+
+
+def werk_aussprache_entfernen(mandant: str, aid: str, wort: str) -> bool:
+    """Einen Eintrag der Firma nehmen; gibt es ihn nicht mehr, kommt eine Absage (DatenFehler abgelehnt)."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_aussprache_entfernen, aid=aid,
+                      payload={"mandant": mandant, "von": VON, "wort": wort}))
 
 
 # Selbstlauf (112): Antwort der Pult-Route als dict; Absagen (409, auch "Schon gesendet") kommen als DatenFehler.

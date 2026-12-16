@@ -545,6 +545,313 @@ def test_eingaben_ueberstehen_das_speichern_der_wuensche(lauf, seite):
     assert drei["stand"] == "geplant" and drei["wunsch"] == "kürzer und ruhiger" and fuenf["text_selbst_fassung"] == 2
 
 
+def test_nur_ton_neu_doppelt_gedrueckt_schickt_einmal(lauf, seite, monkeypatch):
+    """Nur Ton neu (15.12.): zwei schnelle Klicks schicken ein Formular; die Szene spricht neu, ihr Text bleibt."""
+    _oeffnen(seite, lauf["url"]["fertig"])
+    knopf = "#szene-2 button[form='wb-ton-2']"
+    assert seite.locator(knopf).count() == 1 and "bezahlter" in seite.inner_text("#szene-2 .ton-neu")
+    text = _probe_szene(lauf, probelauf.FERTIG, 2)["sprechtext"]
+    posts = []
+    seite.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    lesen = daten.werk
+
+    def langsam(*werte):
+        time.sleep(1.0)                                     # die Antwort kommt spaet: Zeit fuer den zweiten Klick
+        return lesen(*werte)
+    monkeypatch.setattr(daten, "werk", langsam)
+    seite.evaluate("(() => { const b = document.querySelector(\"" + knopf + "\"); b.click();"
+                   " setTimeout(() => b.click(), 300); })()")
+    seite.wait_for_timeout(4000)
+    seite.wait_for_load_state("load")
+    assert len(posts) == 1 and posts[0].endswith("/szene/2/ton-neu"), posts
+    assert "Die Szene wird neu gesprochen." in seite.content()
+    zwei = _probe_szene(lauf, probelauf.FERTIG, 2)
+    assert zwei["stand"] == "text_ok" and zwei["sprechtext"] == text and not zwei.get("wunsch")
+    assert seite.locator(knopf).count() == 0
+
+
+# --- Stimmwahl: Zuruecksetzen auch ohne gemeldete Namen (Brief 9, Nacharbeit N1) ------------------------------------
+# Ausgetragene Stimme oder API neu gestartet und Arbeiter aus: die Liste meldet hoechstens einen Namen, die Wahl steht
+# aber noch. Die Auswahl muss dann da sein, den gesetzten Namen als nicht eingetragen zeigen und Zuruecksetzen erlauben.
+
+def _stimmwahl(lauf, aid: str, namen: list[str], werk: str | None) -> None:
+    lauf["app"].state.probe.werke[aid]["stimmwahl"] = {"namen": namen, "werk": werk, "da": True}
+
+
+def _gewaehlt(page, auswahl: str) -> str:
+    return page.evaluate(f"(() => {{ const s = document.querySelector(\"{auswahl}\");"
+                         f" return s.options[s.selectedIndex].textContent; }})()")
+
+
+@pytest.mark.parametrize("namen", [[], ["standard"]])
+def test_stimme_ausgetragen_im_kopf_zuruecksetzen(lauf, seite, namen):
+    _stimmwahl(lauf, probelauf.FERTIG, namen, "eigene-x")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    auswahl = "#wb-stimme select[name='name']"
+    assert seite.is_visible(auswahl) and _gewaehlt(seite, auswahl) == "eigene-x (nicht eingetragen)"
+    assert _gewaehlt(seite, "select[form='wb-stimme-2']") == "wie das Video"
+    posts = []
+    seite.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    seite.select_option(auswahl, "")
+    with seite.expect_navigation():
+        seite.click("#wb-stimme button[type='submit']")
+    assert len(posts) == 1 and posts[0].endswith(f"/{probelauf.FERTIG}/stimme"), posts
+    assert "Stimme gespeichert." in seite.content()
+    assert lauf["app"].state.probe.werke[probelauf.FERTIG]["stimmwahl"]["werk"] is None
+    assert seite.locator("#wb-stimme").count() == 0                     # keine Wahl mehr, hoechstens ein Name
+
+
+def test_stimme_ausgetragen_an_der_szene_zuruecksetzen(lauf, seite):
+    """Szene 1: ihr Rumpf steht beim Laden im Kasten unter dem Video (Brief 8), die Auswahl ist sichtbar."""
+    _stimmwahl(lauf, probelauf.FERTIG, [], None)
+    _probe_szene(lauf, probelauf.FERTIG, 1)["stimme_wahl"] = "eigene-x"
+    _oeffnen(seite, lauf["url"]["fertig"])
+    auswahl = "select[form='wb-stimme-1']"
+    assert seite.is_visible(auswahl) and _gewaehlt(seite, auswahl) == "eigene-x (nicht eingetragen)"
+    assert _gewaehlt(seite, "#wb-stimme select[name='name']") == "wie Firma"
+    seite.select_option(auswahl, "")
+    with seite.expect_navigation():
+        seite.click("button[form='wb-stimme-1']")
+    assert "Stimme gespeichert." in seite.content()
+    eins = _probe_szene(lauf, probelauf.FERTIG, 1)
+    assert eins.get("stimme_wahl") is None and eins["stand"] == "fertig"        # nichts gesprochen
+    assert seite.locator("select[form='wb-stimme-1']").count() == 0
+
+
+def test_stimme_ausgetragen_nicht_neu_setzen(lauf, seite):
+    """Die gesetzte, nicht gemeldete Stimme laesst sich nicht erneut setzen; ein gemeldeter Name geht."""
+    _stimmwahl(lauf, probelauf.FERTIG, ["standard"], "eigene-x")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    with seite.expect_navigation():
+        seite.click("#wb-stimme button[type='submit']")             # unveraendert: eigene-x (nicht eingetragen)
+    assert "Stimme gespeichert." not in seite.content()
+    assert lauf["app"].state.probe.werke[probelauf.FERTIG]["stimmwahl"]["werk"] == "eigene-x"
+    seite.select_option("#wb-stimme select[name='name']", "standard")
+    with seite.expect_navigation():
+        seite.click("#wb-stimme button[type='submit']")
+    assert "Stimme gespeichert." in seite.content()
+    assert lauf["app"].state.probe.werke[probelauf.FERTIG]["stimmwahl"]["werk"] == "standard"
+
+# --- Kasten der laufenden Szene unter dem Video (Brief 8) ------------------------------------------------------
+# Probelauf fertig: vier Szenen, Beginn 0, 4, 9 und 15 s, Video 20 s, alle fertig und noch offen (Wunschfeld, Nur Ton
+# neu). Der Kasten zeigt den verschobenen Rumpf der Szene; die Liste rechts behaelt den Kopf zum Springen.
+
+_KASTEN = "(document.querySelector('#wb-kasten .kasten-rumpf') || {dataset: {}}).dataset.nr"   # Szene im Kasten
+
+
+def _kasten(page) -> str:
+    """Nummer der Szene, deren Rumpf gerade im Kasten steht ('' ohne)."""
+    return page.evaluate(f"{_KASTEN} || ''")
+
+
+def _kasten_kopf(page) -> str:
+    return page.text_content("#wb-kasten [data-kasten-kopf]") or ""
+
+
+def _abspielen_ab(page, sekunden: float) -> None:
+    page.evaluate(f"(() => {{ const v = document.getElementById('wb-player'); v.muted = true;"
+                  f" v.currentTime = {sekunden}; return v.play(); }})()")
+
+
+def test_kasten_zeigt_die_szene_zur_videozeit(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    assert seite.is_visible("#wb-kasten") and seite.is_visible("#wb-kasten h2")
+    assert _kasten(seite) == "1" and _kasten_kopf(seite) == "Szene 1 von 4 · 0:00–0:04"
+    assert seite.get_attribute("#wb-kasten [data-kasten-kopf]", "aria-live") == "polite"
+    _abspielen_ab(seite, 9.5)
+    _warte(seite, f"{_KASTEN} === '3'")
+    assert _kasten_kopf(seite) == "Szene 3 von 4 · 0:09–0:15" and _laeuft(seite) == "3"
+    kasten = seite.locator("#wb-kasten")
+    assert "Zwölf Stunden Ruhe" in kasten.inner_text()
+    assert kasten.locator("textarea[name='w-3']").is_visible()
+    assert kasten.locator("button[form='wb-ton-3']").is_visible() and "bezahlter" in kasten.inner_text()
+    # Die Liste rechts zeigt nur noch die Koepfe; der Rumpf von Szene 1 steht wieder in seinem li, verborgen
+    assert seite.locator("#szene-3 .kasten-rumpf").count() == 0 and seite.is_visible("#szene-3 button.sprung")
+    assert seite.locator("#szene-1 .kasten-rumpf").count() == 1 and seite.is_hidden("#szene-1 .kasten-rumpf")
+    # Verschobene Felder gehoeren weiter zum grossen Formular, die kleinen behalten ihr eigenes
+    assert seite.evaluate("document.querySelector(\"#wb-kasten textarea[name='w-3']\").form.id") == "wb-abgabe"
+    assert seite.evaluate("document.querySelector(\"#wb-kasten [name='v-3']\").form.id") == "wb-abgabe"
+    assert seite.evaluate("document.querySelector(\"#wb-kasten button[form='wb-ton-3']\").form.id") == "wb-ton-3"
+    assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_kasten_folgt_dem_klick_in_der_liste(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    seite.click("button.sprung[data-nr='4']")
+    _warte(seite, "Math.abs(document.getElementById('wb-player').currentTime - 15) < 0.5")
+    _warte(seite, f"{_KASTEN} === '4'")
+    assert _kasten_kopf(seite) == "Szene 4 von 4 · 0:15–0:20"
+    # Tastatur: Enter und Leertaste auf einem Eintrag der Liste
+    seite.focus("button.sprung[data-nr='2']")
+    seite.keyboard.press("Enter")
+    _warte(seite, f"{_KASTEN} === '2'")
+    assert abs(seite.evaluate("document.getElementById('wb-player').currentTime") - 4.0) < 0.6
+    seite.focus("button.sprung[data-nr='3']")
+    seite.keyboard.press("Space")
+    _warte(seite, f"{_KASTEN} === '3'")
+
+
+def test_kasten_bleibt_stehen_wenn_das_video_pausiert(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _abspielen_ab(seite, 4.5)
+    _warte(seite, f"{_KASTEN} === '2'")
+    seite.evaluate("document.getElementById('wb-player').pause()")
+    _warte(seite, "document.getElementById('wb-player').paused")
+    seite.evaluate("document.getElementById('wb-player').currentTime = 15.5")     # Szene 4, das Video steht
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '4'")  # die Liste zeigt, wo es steht
+    seite.wait_for_timeout(800)
+    assert _kasten(seite) == "2" and _kasten_kopf(seite).startswith("Szene 2 von 4")
+    seite.evaluate("(() => { const v = document.getElementById('wb-player'); v.muted = true; return v.play(); })()")
+    _warte(seite, f"{_KASTEN} === '4'")   # spielt: folgt wieder
+
+
+def test_kasten_wechselt_nicht_mit_fokus_im_formular(lauf, seite):
+    """Fokus und Tippen im Kasten: das Video laeuft weiter in eine andere Szene, der Kasten bleibt, nichts geht
+    verloren. Erst ohne Fokus folgt er; der Text bleibt im Feld (jetzt verborgen in seinem li) und im Speicher."""
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _abspielen_ab(seite, 4.5)
+    _warte(seite, f"{_KASTEN} === '2'")
+    feld = "#wb-kasten textarea[name='w-2']"
+    seite.focus(feld)
+    seite.keyboard.type("lieber ruhiger")
+    seite.evaluate("document.getElementById('wb-player').currentTime = 15.5")
+    _warte(seite, "document.querySelector('li.szene.laeuft').dataset.nr === '4'")
+    seite.wait_for_timeout(800)
+    assert not seite.evaluate("document.getElementById('wb-player').paused")
+    assert _kasten(seite) == "2" and seite.evaluate(f"document.activeElement === document.querySelector(\"{feld}\")")
+    assert seite.input_value(feld) == "lieber ruhiger"
+    seite.evaluate("document.activeElement.blur()")
+    _warte(seite, f"{_KASTEN} === '4'")
+    assert seite.input_value("#szene-2 textarea[name='w-2']") == "lieber ruhiger"
+    assert _gemerkt(seite, probelauf.FERTIG)["w-2"]["w"] == "lieber ruhiger"
+
+
+def test_kasten_eingabe_geht_mit_verbessern_hinaus(lauf, seite):
+    """Ein Wunsch, im Kasten getippt, zaehlt zum grossen Formular: Verbessern nimmt ihn mit."""
+    _oeffnen(seite, lauf["url"]["fertig"] + "#szene-3")
+    _warte(seite, f"{_KASTEN} === '3'")
+    seite.fill("#wb-kasten textarea[name='w-3']", "mit Nahaufnahme")
+    _verbessern(seite)
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    assert "1 Szene wird neu gebaut." in seite.content()
+    drei = _probe_szene(lauf, probelauf.FERTIG, 3)
+    assert drei["stand"] == "geplant" and drei["wunsch"] == "mit Nahaufnahme"
+
+
+# Marke "Wunsch notiert" (Brief 8b): eine noch nicht geschickte Eingabe ist im Kopf ihrer Szene zu sehen, auch wenn
+# der Kasten schon eine andere Szene zeigt.
+
+def _notiert(page, nr: str) -> bool:
+    return page.is_visible(f"#szene-{nr} .szene-kopf [data-notiert]")
+
+
+def test_notiert_wunsch_tippen_springen_leeren(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _warte(seite, f"{_KASTEN} === '1'")
+    assert not any(_notiert(seite, nr) for nr in ("1", "2", "3", "4"))
+    seite.focus("#wb-kasten textarea[name='w-1']")
+    seite.keyboard.type("heller")
+    assert _notiert(seite, "1") and not _notiert(seite, "2")
+    seite.click("button.sprung[data-nr='3']")                       # springen: Szene 1 steht nicht mehr im Kasten
+    _warte(seite, f"{_KASTEN} === '3'")
+    assert _notiert(seite, "1") and not _notiert(seite, "3")
+    assert seite.text_content("#szene-1 [data-notiert]") == "Wunsch notiert"   # Text, nicht nur Farbe
+    assert seite.input_value("#szene-1 textarea[name='w-1']") == "heller"
+    seite.click("button.sprung[data-nr='1']")
+    _warte(seite, f"{_KASTEN} === '1'")
+    seite.fill("#wb-kasten textarea[name='w-1']", "")               # leeren: wieder der Anfangswert
+    assert not _notiert(seite, "1")
+    assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_notiert_eigener_text_bis_er_wieder_gleicht(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"] + "#szene-2")
+    _warte(seite, f"{_KASTEN} === '2'")
+    feld = "#wb-kasten textarea[name='t-2']"
+    seite.click("#wb-kasten details.selbst summary")
+    alt = seite.input_value(feld)
+    seite.fill(feld, alt + " Und noch ein Satz.")
+    assert _notiert(seite, "2")
+    seite.fill(feld, alt + "  ")                                     # nur Leerraum am Rand: gleicht wieder
+    assert not _notiert(seite, "2")
+
+
+def test_notiert_steht_nach_dem_neuladen(lauf, seite):
+    _oeffnen(seite, lauf["url"]["fertig"] + "#szene-2")
+    _warte(seite, f"{_KASTEN} === '2'")
+    seite.fill("#wb-kasten textarea[name='w-2']", "lieber ruhiger")
+    seite.goto(lauf["url"]["fertig"])                                # neu laden, ohne Sprungziel: Kasten bei 1
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    _warte(seite, f"{_KASTEN} === '1'")
+    assert seite.input_value("#szene-2 textarea[name='w-2']") == "lieber ruhiger"
+    assert _notiert(seite, "2") and not _notiert(seite, "1")
+    _oeffnen(seite, lauf["url"]["fertig"] + "?m=verbessern&n=1")    # gelungenes Verbessern leert: Marke weg
+    assert not any(_notiert(seite, nr) for nr in ("1", "2", "3", "4"))
+
+
+def test_notiert_ohne_skript_nicht_zu_sehen(lauf):
+    lauf["app"].state.probe.zuruecksetzen()
+    kontext = lauf["browser"].new_context(viewport={"width": 1400, "height": 900}, java_script_enabled=False)
+    try:
+        page = kontext.new_page()
+        page.goto(lauf["url"]["fertig"])
+        assert page.locator("[data-notiert]").count() == 4
+        assert all(page.is_hidden(f"#szene-{nr} [data-notiert]") for nr in ("1", "2", "3", "4"))
+    finally:
+        kontext.close()
+
+
+def _gespeichert(page, nr: str) -> bool:
+    return page.is_visible(f"#szene-{nr} .szene-kopf [data-gespeichert]")
+
+
+def test_gespeichert_chip_beim_laden_und_nach_dem_sprung(lauf, seite):
+    """Ein gespeicherter Wunsch zeigt seinen Chip schon beim Laden, auch wenn der Kasten eine andere Szene zeigt und
+    nach einem Sprung. Aendert man ihn, steht auch "Wunsch notiert" da; beide sind unabhaengig."""
+    _entwurf_setzen(lauf, probelauf.FERTIG, 2, "heller")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _warte(seite, f"{_KASTEN} === '1'")
+    assert _gespeichert(seite, "2") and not _notiert(seite, "2")
+    assert seite.text_content("#szene-2 [data-gespeichert]") == "Wunsch gespeichert"
+    assert not any(_gespeichert(seite, nr) for nr in ("1", "3", "4"))
+    seite.click("button.sprung[data-nr='4']")
+    _warte(seite, f"{_KASTEN} === '4'")
+    assert _gespeichert(seite, "2")
+    seite.click("button.sprung[data-nr='2']")
+    _warte(seite, f"{_KASTEN} === '2'")
+    seite.fill("#wb-kasten textarea[name='w-2']", "heller und ruhiger")
+    assert _gespeichert(seite, "2") and _notiert(seite, "2")
+    assert not [m for m in seite.konsole if "pageerror" in m]
+
+
+def test_gespeichert_chip_ohne_skript_sichtbar(lauf):
+    lauf["app"].state.probe.zuruecksetzen()
+    _entwurf_setzen(lauf, probelauf.FERTIG, 3, "mit Nahaufnahme")
+    kontext = lauf["browser"].new_context(viewport={"width": 1400, "height": 900}, java_script_enabled=False)
+    try:
+        page = kontext.new_page()
+        page.goto(lauf["url"]["fertig"])
+        assert page.is_visible("#szene-3 .szene-kopf [data-gespeichert]")
+        assert page.locator("[data-gespeichert]").count() == 1
+    finally:
+        kontext.close()
+
+
+def test_ohne_skript_bleibt_die_liste_wie_heute(lauf):
+    """Ohne Skript: kein Kasten zu sehen, jede Szene zeigt ihren Text und ihre Felder in der Liste."""
+    lauf["app"].state.probe.zuruecksetzen()
+    kontext = lauf["browser"].new_context(viewport={"width": 1400, "height": 900}, java_script_enabled=False)
+    try:
+        page = kontext.new_page()
+        page.goto(lauf["url"]["fertig"])
+        assert page.is_hidden("#wb-kasten")
+        for nr in ("1", "2", "3", "4"):
+            assert page.is_visible(f"#szene-{nr} .lesetext") and page.is_visible(f"#szene-{nr} textarea[name='w-{nr}']")
+        assert page.locator("#wb-kasten .kasten-rumpf").count() == 0
+    finally:
+        kontext.close()
+
+
 # --- Ruhe ohne Player und Inhaltsrichtlinie -------------------------------------------------------------
 
 def test_ohne_player_bleibt_die_seite_ruhig(lauf, seite):

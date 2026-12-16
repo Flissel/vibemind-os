@@ -9,7 +9,7 @@ Vorbild: sales-claw ui_werkbank (Liste, Uebersicht, Szenenseite, fertiges Video)
 
 Seit dem Selbstlauf (10.12.) entscheidet der Arbeiter selbst; die Werkbank fragt den Kosten-Schalter nicht mehr
 (die Obergrenze je Fassung liegt beim Arbeiter). Die Wege der Pruefseite (Wuensche, Verbessern, Ganz neu, Fertig an
-Sales) stehen in werkbank_abgabe.py, Nochmal versuchen und Neu zusammenfuegen hier. Geprueft wird in der
+Sales) stehen in werkbank_abgabe.py, Nochmal versuchen, Nur Ton neu und Neu zusammenfuegen hier. Geprueft wird in der
 Marketing-API (werkbank.py, eine Wahrheit); die Seite schickt nur, was sie selbst anzeigen konnte. Clips und Video
 spielen ueber signierte Adressen (medien.py). Der Handy-Sprung (/v/{kennung}) bleibt vorerst in Sales. Die
 Uebergaben aus Rowboat stehen nicht mehr auf der Seite (der Marketing-Chat liest sie weiter ueber
@@ -451,6 +451,169 @@ async def szene_nochmal(request: Request) -> Response:
     if veraltet is not None:
         return veraltet
     return await _senden(s, seite_url(aid, nr), "versucht", daten.werk_szene_nochmal, firma, aid, nr)
+
+
+async def _ton_schon(s: str, firma: str, aid: str, nr: int, d: dict | None = None) -> Response:
+    """Nur Ton neu wurde nicht (noch einmal) ausgeloest. Spricht die Szene gerade schon neu (doppelt gedrueckt, zwei
+    Klicks zugleich), der ruhige Hinweis "laeuft schon"; sonst wie die anderen Wege "schon entschieden". d: der
+    frische Stand, falls schon gelesen; sonst hier lesen (ohne Erfolg: schon entschieden)."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    if d is None:
+        try:
+            d = await run_in_threadpool(daten.werk, firma, aid)
+        except daten.DatenFehler:
+            d = {}
+    werk = d.get("werk") if isinstance(d, dict) and isinstance(d.get("werk"), dict) else {}
+    szene = next((x for x in werkbank_pruefen._szenen(werk) if x["nr"] == nr), {})
+    if szene.get("stand") in werkbank_pruefen.TON_LAEUFT and not szene.get("fehler"):
+        return RedirectResponse(_mit_meldung(seite_url(aid, nr), "ton_laeuft"), status_code=303)
+    return _schon(s, seite_url(aid, nr))
+
+
+async def szene_ton_neu(request: Request) -> Response:
+    """Nur Ton neu (15.12.): die fertige Szene ohne Wunsch wieder oeffnen (daten.werk_szene_ton_neu ->
+    video_szene_ton_neu, Migration 115): Text, Fassung und Folien-Layout bleiben, Stimme und Clip entstehen neu, das
+    Video gilt als veraltet. Ohne Abo-Aufruf. Schutz wie bei Nochmal versuchen: Marke v gegen den frischen Stand, die
+    SQL-Sperre (nur aus fertig) gegen einen zweiten Auftrag."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    fehler, s, form, firma, aid = await _anfang(request)
+    if fehler is not None:
+        return fehler
+    try:
+        nr = _nr_aus(request.path_params.get("nr"), s)
+    except ValueError as f:
+        return huelle.abgelehnt(s, str(f))
+    try:
+        d = await run_in_threadpool(daten.werk, firma, aid)
+    except daten.DatenFehler as f:
+        return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid, nr))
+    d = d if isinstance(d, dict) else {}
+    if not werkbank_pruefen.marke_passt(form, d, nr):
+        return await _ton_schon(s, firma, aid, nr, d)
+    try:
+        ok = await run_in_threadpool(daten.werk_szene_ton_neu, firma, aid, nr)
+    except daten.DatenFehler as f:
+        if f.art != "abgelehnt":
+            return huelle.daten_fehlerseite(s, f)
+        ok = False
+    if ok is False:
+        return await _ton_schon(s, firma, aid, nr)
+    return RedirectResponse(_mit_meldung(seite_url(aid, nr), "ton_neu"), status_code=303)
+
+
+def _aussprache_feld_fehler(s: str, wort: str, sprechen: str | None) -> str | None:
+    """Klare Ablehnung in der Sprache der Seite (Grenzen aus ton_dienst, dieselben wie in der API)."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    from spaces.marketing.claw import ton_dienst
+    arten = [ton_dienst.aussprache_art(wort, ton_dienst.AUSSPRACHE_WORT_MAX)]
+    if sprechen is not None:
+        arten.append(ton_dienst.aussprache_art(sprechen, ton_dienst.AUSSPRACHE_LAUT_MAX))
+    for art in ("leer", "steuer", "lang"):
+        if art in arten:
+            return huelle._sprache.text(werkbank_pruefen.TEXTE, s, f"f_aus_{art}", w=ton_dienst.AUSSPRACHE_WORT_MAX,
+                                        l=ton_dienst.AUSSPRACHE_LAUT_MAX)
+    return None
+
+
+async def _aussprache(request: Request, entfernen: bool) -> Response:
+    """Aussprache je Firma (Brief 6): "Wort -> so sprechen" merken oder einen Eintrag entfernen. Gilt fuer alle Videos
+    der Firma dieses Auftrags (die API nimmt den Mandanten aus dem Auftrag). Schutz wie bei den anderen
+    Szenen-Formularen: CSRF (formular_mit_firma), Marke v gegen den frischen Stand, die Zeile nur an Szenen, an denen
+    die Seite sie zeigt. Kein Abo-Aufruf, keine Datenbank-Schreibung."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    from spaces.marketing.claw import ton_dienst
+    fehler, s, form, firma, aid = await _anfang(request)
+    if fehler is not None:
+        return fehler
+    try:
+        nr = _nr_aus(request.path_params.get("nr"), s)
+    except ValueError as f:
+        return huelle.abgelehnt(s, str(f))
+    wort = str(form.get("wort") or "").strip()
+    sprechen = None if entfernen else str(form.get("sprechen") or "").strip()
+    grund = _aussprache_feld_fehler(s, wort, sprechen)
+    if grund:
+        return huelle.abgelehnt(s, grund)
+    try:
+        d = await run_in_threadpool(daten.werk, firma, aid)
+    except daten.DatenFehler as f:
+        return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid, nr))
+    d = d if isinstance(d, dict) else {}
+    if (nr is None or not werkbank_pruefen.marke_passt(form, d, nr)
+            or not werkbank_pruefen.aussprache_szene_erlaubt(d, nr)):
+        return _schon(s, seite_url(aid, nr))
+    eintraege = werkbank_pruefen.aussprache_eintraege(d) or {}
+    if not entfernen and wort not in eintraege and len(eintraege) >= ton_dienst.AUSSPRACHE_MAX:
+        return huelle.abgelehnt(s, huelle._sprache.text(werkbank_pruefen.TEXTE, s, "f_aus_voll",
+                                                        n=ton_dienst.AUSSPRACHE_MAX))
+    try:
+        if entfernen:
+            ok = await run_in_threadpool(daten.werk_aussprache_entfernen, firma, aid, wort)
+        else:
+            ok = await run_in_threadpool(daten.werk_aussprache_merken, firma, aid, wort, sprechen)
+    except daten.DatenFehler as f:
+        if f.art != "abgelehnt":
+            return huelle.daten_fehlerseite(s, f)
+        ok = False
+    if ok is False:
+        return _schon(s, seite_url(aid, nr))
+    return RedirectResponse(_mit_meldung(seite_url(aid, nr), "aussprache_weg" if entfernen else "aussprache"),
+                            status_code=303)
+
+
+async def szene_aussprache(request: Request) -> Response:
+    return await _aussprache(request, entfernen=False)
+
+
+async def szene_aussprache_weg(request: Request) -> Response:
+    return await _aussprache(request, entfernen=True)
+
+
+async def _stimme(request: Request, szene: bool) -> Response:
+    """Stimmwahl (Brief 9, Migration 116): fuer das ganze Video oder eine Szene einen gemeldeten Stimmnamen setzen,
+    leer = wie Firma (NULL). Schutz wie die anderen kleinen Formulare: CSRF (formular_mit_firma), Marke v gegen den
+    frischen Stand, solange die Wahl offen ist (stimmwahl_offen); ein neuer Name nur aus den gemeldeten Namen,
+    Zuruecksetzen auch ohne sie (Nacharbeit N1). Spricht nichts: die neue Stimme gilt beim naechsten Sprechen."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    fehler, s, form, firma, aid = await _anfang(request)
+    if fehler is not None:
+        return fehler
+    nr = None
+    if szene:
+        try:
+            nr = _nr_aus(request.path_params.get("nr"), s)
+        except ValueError as f:
+            return huelle.abgelehnt(s, str(f))
+        if nr is None:
+            return huelle.abgelehnt(s, tx(s, "f_unbekannt"))
+    roh = form.get("name")
+    name = str(roh) if isinstance(roh, str) and roh else None
+    try:
+        d = await run_in_threadpool(daten.werk, firma, aid)
+    except daten.DatenFehler as f:
+        return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid, nr))
+    d = d if isinstance(d, dict) else {}
+    if not werkbank_pruefen.stimmwahl_offen(d):
+        return _schon(s, seite_url(aid, nr))
+    namen = werkbank_pruefen.stimmen_auswahl(d)          # Zuruecksetzen (leer) braucht keine Namen (N1)
+    if name is not None and (namen is None or name not in namen):
+        return _schon(s, seite_url(aid, nr))
+    if szene:
+        if not werkbank_pruefen.marke_passt(form, d, nr):
+            return _schon(s, seite_url(aid, nr))
+        return await _senden(s, seite_url(aid, nr), "stimme", daten.werk_szene_stimme, firma, aid, nr, name)
+    werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
+    if str(form.get("v") or "") != werkbank_pruefen.stimme_marke(werk, werkbank_pruefen.werk_wahl(d)):
+        return _schon(s, seite_url(aid))
+    return await _senden(s, seite_url(aid), "stimme", daten.werk_stimme, firma, aid, name)
+
+
+async def werk_stimme(request: Request) -> Response:
+    return await _stimme(request, szene=False)
+
+
+async def szene_stimme(request: Request) -> Response:
+    return await _stimme(request, szene=True)
 
 
 async def neu_bauen(request: Request) -> Response:

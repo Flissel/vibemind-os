@@ -63,6 +63,8 @@ class Attrappe:
         self.kein_kanal: str | None = None
         self.zaehler: dict = {}
         self.verbessert = 0
+        self.aussprache: dict | None = None      # Brief 6: {eintraege, eingerichtet} aus pult_werk, None = fehlt
+        self.stimmwahl: dict | None = None       # Brief 9: {namen, werk, da} aus pult_werk, None = fehlt (alte API)
 
     def einsetzen(self, monkeypatch):
         def mach(name, holen):
@@ -77,9 +79,12 @@ class Attrappe:
         mach("uebergaben", lambda m: self.uebergaben)
         mach("werk", lambda m, a: {"werk": self.werk, "gliederung_kennung": self.kennung,
                                    "kennungen": self.kennungen, "stand": self.stand, "werkbank": self.zaehler,
-                                   "gesendet": self.gesendet, "kein_kanal": self.kein_kanal})
-        for name in ("werk_wunsch", "werk_urteil", "werk_szene_nochmal", "werk_szene_oeffnen", "werk_neu_schreiben",
-                     "werk_neu_bauen", "werk_text_selbst"):
+                                   "gesendet": self.gesendet, "kein_kanal": self.kein_kanal,
+                                   **({"aussprache": self.aussprache} if self.aussprache is not None else {}),
+                                   **({"stimmwahl": self.stimmwahl} if self.stimmwahl is not None else {})})
+        for name in ("werk_wunsch", "werk_urteil", "werk_szene_nochmal", "werk_szene_oeffnen", "werk_szene_ton_neu",
+                     "werk_neu_schreiben", "werk_neu_bauen", "werk_text_selbst", "werk_aussprache_merken",
+                     "werk_aussprache_entfernen", "werk_stimme", "werk_szene_stimme"):
             mach(name, lambda *w: self.ok)
         for name in ("werk_wunsch_entwurf", "werk_ganz_neu", "werk_an_sales"):
             mach(name, lambda *w: {"ok": True})

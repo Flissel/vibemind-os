@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
+from spaces.marketing.claw.video_slides import layout_variante
 from spaces.marketing.workers import werkbank_arbeiter as wa
 from spaces.marketing.workers.bild_worker import ApiFehler
 from spaces.marketing.workers.werkbank_arbeiter import BudgetErschoepft, ein_durchlauf
@@ -214,7 +215,7 @@ def rendern_fake(szene, gesprochen, marke, ordner, ziel):
 @pytest.fixture
 def F(tmp_path):
     sprechen_fake.gerufen.clear()
-    return dict(kontext=lambda mandant, frage, konzept_pfad=None: KONTEXT, sprechen=sprechen_fake, rendern=rendern_fake,
+    return dict(kontext=lambda mandant, frage, konzept_pfad=None, stil_mandant=None: KONTEXT, sprechen=sprechen_fake, rendern=rendern_fake,
                 warte=lambda s: None, marke=lambda m: {}, ordner=lambda aid8, nr: tmp_path / aid8 / f"s{nr}",
                 brief=lambda: "Brief")
 
@@ -441,6 +442,61 @@ def test_clipname_traegt_die_variante(F):
     api = FakeApi([werk(szenen=[z], stand="text_ok")], nehmen={AID_A: z})
     ein_durchlauf(api, **F)
     assert api.rufe("hochladen")[0]["name"] == "wb-0123abcd-s12-f2.mp4" and api.rufe("szene_clip")[0]["variante"] == 2
+
+
+# --- Nur Ton neu behaelt das Layout (Migration 115) -------------------------------------------------------------
+
+def test_befund_neue_variante_schiebt_das_layout():
+    """Befund (15.12.): variante + 1 allein schiebt jede Szene ins naechste Layout (nur gelesen, video_slides)."""
+    for nr in range(1, 8):
+        for n in range(0, 5):
+            assert layout_variante({"nr": nr, "variante": n}) != layout_variante({"nr": nr, "variante": n + 1}), (nr, n)
+
+
+def _gerendert(F, z) -> tuple[dict, "FakeApi"]:
+    """Eine Szene einmal erzeugen; gibt das szene-dict zurueck, das an rendern ging, und die Fake-API."""
+    gesehen = []
+    F["rendern"] = lambda szene, *rest: gesehen.append(szene) or rendern_fake(szene, *rest)
+    api = FakeApi([werk(szenen=[z], stand="text_ok")], nehmen={AID_A: z})
+    assert ein_durchlauf(api, **F) == "clip"
+    assert len(gesehen) == 1
+    return gesehen[0], api
+
+
+@pytest.mark.parametrize("nr", [1, 2, 3, 5])
+def test_nur_ton_neu_behaelt_das_layout(F, nr):
+    """Nur Ton neu: variante + 1 und layout_versatz - 1 -> gleiches Layout, auch nach zwei Klicks in Folge.
+    Dateiname und Clip-Meldung tragen weiter die echte variante aus der Zeile."""
+    vorher, _ = _gerendert(F, zeile(nr, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, variante=2,
+                                    layout_versatz=0))
+    for klicks in (1, 2):
+        z = zeile(nr, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, variante=2 + klicks, layout_versatz=-klicks)
+        szene, api = _gerendert(F, z)
+        assert layout_variante(szene) == layout_variante(vorher), klicks
+        assert api.rufe("hochladen")[0]["name"] == f"wb-0123abcd-s{nr:02d}-f{2 + klicks}.mp4"
+        assert api.rufe("szene_clip")[0]["variante"] == 2 + klicks
+        assert z["variante"] == 2 + klicks              # die Zeile selbst bleibt unveraendert
+
+
+def test_clip_ablehnen_ohne_wunsch_wechselt_das_layout_wie_heute(F):
+    """Clip abgelehnt ohne Wunsch (112 video_entscheiden): variante + 1, layout_versatz bleibt -> neues Layout."""
+    vorher, _ = _gerendert(F, zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, variante=4,
+                                    layout_versatz=-1))
+    szene, api = _gerendert(F, zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, variante=5,
+                                     layout_versatz=-1))
+    assert layout_variante(szene) != layout_variante(vorher)
+    assert layout_variante(szene) == layout_variante({"nr": 3, "variante": 5 - 1})
+    assert api.rufe("szene_clip")[0]["variante"] == 5
+
+
+@pytest.mark.parametrize("ohne", [{}, {"layout_versatz": None}])
+def test_zeile_ohne_layout_versatz_wie_bisher(F, ohne):
+    """Alter Server ohne das Feld (oder ohne Wert): es gilt 0, das Layout folgt der variante wie bisher."""
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, variante=2, **ohne)
+    szene, api = _gerendert(F, z)
+    assert layout_variante(szene) == layout_variante({"nr": 3, "variante": 2})
+    assert szene["variante"] == 2 and api.rufe("szene_clip")[0]["variante"] == 2
+    assert api.rufe("hochladen")[0]["name"] == "wb-0123abcd-s03-f2.mp4"
 
 
 def test_renderfehler_meldet_szene_und_haelt_andere_nicht_auf(F, tmp_path):
@@ -1077,7 +1133,7 @@ def _konzept_werk(konzept, **kw):
 def test_konzept_auftrag_bekommt_gliederung_ohne_kontext_und_modell(F):
     api = FakeApi([_konzept_werk(_konzept())], naechster={"id": AID_A})
     f, ktx = Fragen(), []
-    F["kontext"] = lambda mandant, frage, konzept_pfad=None: ktx.append(1) or KONTEXT
+    F["kontext"] = lambda mandant, frage, konzept_pfad=None, stil_mandant=None: ktx.append(1) or KONTEXT
     assert ein_durchlauf(api, fragen=f, **F) == "gliederung"
     assert f.nachrichten == [] and ktx == [] and api.zaehlt("aufruf") == 0
     g = api.rufe("gliederung")[0]
@@ -1091,7 +1147,7 @@ def test_kontext_bekommt_konzept_pfad(F):
     pfad = "knowledge/Konzepte/Technologie 1 Chunking erklärt.html"
     gesehen = []
 
-    def kontext(mandant, frage, konzept_pfad=None):
+    def kontext(mandant, frage, konzept_pfad=None, stil_mandant=None):
         gesehen.append(konzept_pfad)
         return KONTEXT
     F["kontext"] = kontext
@@ -1394,6 +1450,59 @@ def test_figur_gross_bei_avatar_gross(monkeypatch):
     assert erklaer_rahmen(w, zeile(3, stufe="Die Lösung", bildart="slide"))["figur_gross"] is True
 
 
+def test_an_wortgrenze_kuerzt_nie_mitten_im_wort():
+    from spaces.marketing.workers.werkbank_arbeiter import an_wortgrenze
+    kurz = "Was ist Chunking"
+    assert an_wortgrenze(kurz) == kurz                                     # kuerzer: unveraendert
+    genau = "A" * 20 + " " + "B" * 20 + " " + "C" * 18                      # genau 60
+    assert len(genau) == 60 and an_wortgrenze(genau) == genau
+    # die Grenze faellt mitten in "Abschnitte" (Zeichen 56-65): es endet am Wort davor
+    mitte = "Warum gute Texte fuer die Suche in kleine und sinnvolle Abschnitte zerlegt werden"
+    assert len(mitte) > 60 and mitte[59] not in " "
+    assert an_wortgrenze(mitte) == "Warum gute Texte fuer die Suche in kleine und sinnvolle"
+    # ohne Satzzeichen oder Bindestrich am Ende
+    assert an_wortgrenze("Erst ein kurzer Teil, dann der lange Rest - Zusammenfassungen folgen") \
+        == "Erst ein kurzer Teil, dann der lange Rest"
+    assert an_wortgrenze("Ein Teil mit Komma am Ende vor der Grenze genau hier, Fortsetzung") \
+        == "Ein Teil mit Komma am Ende vor der Grenze genau hier"
+    # Wortende genau an der Grenze: das ganze Wort bleibt
+    an_der_grenze = "D" * 30 + " " + "E" * 29 + " weiter"
+    assert an_wortgrenze(an_der_grenze) == "D" * 30 + " " + "E" * 29
+    lang = "Donaudampfschifffahrtsgesellschaftskapitaensmuetzenabzeichenhalter"
+    assert len(lang) > 60 and an_wortgrenze(lang) == lang[:60]              # ein einzelnes langes Wort: hart
+    assert an_wortgrenze(lang + " und mehr") == lang[:60]
+    assert an_wortgrenze("") == "" and an_wortgrenze("x" * 61, 10) == "x" * 10
+
+
+def test_erklaer_rahmen_kuerzt_titel_und_firma_an_der_wortgrenze(monkeypatch):
+    from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
+    titel = "Warum gute Texte fuer die Suche in kleine und sinnvolle Abschnitte zerlegt werden"
+    firma = "Beispiel Beratung und Entwicklung fuer kleine und mittlere Unternehmen im Sueden"
+    w = _werk_erklaer(firma=firma)
+    w["gliederung"]["titel"] = titel
+    r = erklaer_rahmen(w, zeile(1, stufe="Das Problem"))
+    assert r["titel"] == "Warum gute Texte fuer die Suche in kleine und sinnvolle"
+    assert r["firma"] == "Beispiel Beratung und Entwicklung fuer kleine und mittlere"
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", f"Reihe *=probe|{firma}||vibemind")
+    w = _werk_reihe("Reihe 1")
+    assert erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["firma"] == r["firma"]
+
+
+def test_erklaer_rahmen_kuerzt_die_stufe_an_der_wortgrenze(monkeypatch):
+    """Brief 5b: auch "stufe" endet nie mitten im Wort; die Nummer der Stufe zaehlt weiter mit dem ganzen Namen."""
+    from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
+    lang = "Warum gute Texte fuer die Suche in kleine und sinnvolle Abschnitte zerlegt werden"
+    w = _werk_erklaer()
+    w["gliederung"]["stufen"] = [{"name": "Das Problem"}, {"name": lang}]
+    r = erklaer_rahmen(w, zeile(2, stufe=lang))
+    assert r["stufe"] == "Warum gute Texte fuer die Suche in kleine und sinnvolle" and r["stufe_nr"] == 2
+    assert erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["stufe"] == "Das Problem"
+
+
 def test_erklaer_rahmen_geht_an_den_render(F, monkeypatch):
     monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)
     gesehen = []
@@ -1420,22 +1529,25 @@ def test_erklaer_marke_nach_dem_namen_des_konzepts(monkeypatch):
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
     monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
     assert erklaer_marke(_werk_reihe("Technologie 1 Chunking erklärt")) is None
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", " technologie *=Pexon|Pexon Consulting GmbH ; Roast *=Pexon ;=Leer;kaputt")
-    assert erklaer_marke(_werk_reihe("Technologie 1 Chunking erklärt")) == ("Pexon", "Pexon Consulting GmbH", "")
-    assert erklaer_marke(_werk_reihe("ROAST 1 la_fungus_search")) == ("Pexon", "Pexon", "")
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", r"Technologie *=Pexon|Pexon GmbH| C:\logos\pexon weiss.png ;Roast *=Pexon||D:\r.png")
-    assert erklaer_marke(_werk_reihe("Technologie 9 x")) == ("Pexon", "Pexon GmbH", r"C:\logos\pexon weiss.png")
-    assert erklaer_marke(_werk_reihe("Roast 1")) == ("Pexon", "Pexon", r"D:\r.png")
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", " technologie *=Pexon|Pexon Consulting GmbH ; Roast *=Pexon ;=Leer;kaputt")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN",
+                       " technologie *=Probe|Probe Beratung GmbH||vibemind ; Roast *=Probe|||vibemind ;=Leer;kaputt")
+    assert erklaer_marke(_werk_reihe("Technologie 1 Chunking erklärt")) == ("Probe", "Probe Beratung GmbH", "")
+    assert erklaer_marke(_werk_reihe("ROAST 1 la_fungus_search")) == ("Probe", "Probe", "")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN",
+                       r"Technologie *=Probe|Probe GmbH| C:\logos\probe weiss.png |vibemind;Roast *=Probe||D:\r.png|vibemind")
+    assert erklaer_marke(_werk_reihe("Technologie 9 x")) == ("Probe", "Probe GmbH", r"C:\logos\probe weiss.png")
+    assert erklaer_marke(_werk_reihe("Roast 1")) == ("Probe", "Probe", r"D:\r.png")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN",
+                       " technologie *=Probe|Probe Beratung GmbH||vibemind ; Roast *=Probe|||vibemind ;=Leer;kaputt")
     assert erklaer_marke(_werk_reihe("Newsletter-Agent")) is None
     assert erklaer_marke(_werk_erklaer()) is None and erklaer_marke({}) is None       # Auftrag ohne Konzept
-    assert erklaer_rahmen(_werk_reihe("Technologie 2 Was sind Embeddings"), zeile(1, stufe="Das Problem"))["firma"] == "Pexon Consulting GmbH"
+    assert erklaer_rahmen(_werk_reihe("Technologie 2 Was sind Embeddings"), zeile(1, stufe="Das Problem"))["firma"] == "Probe Beratung GmbH"
     assert erklaer_rahmen(_werk_reihe("Newsletter-Agent"), zeile(1, stufe="Das Problem"))["firma"] == "VibeMind"
 
 
 def test_erklaer_marke_bestimmt_die_marke_im_render(F, monkeypatch):
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Pexon|Pexon Consulting GmbH")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe|Probe Beratung GmbH||vibemind")
     gefragt = []
 
     def marke(m):
@@ -1446,12 +1558,12 @@ def test_erklaer_marke_bestimmt_die_marke_im_render(F, monkeypatch):
         z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
         w["szenen"] = [z]
         assert ein_durchlauf(FakeApi([w], nehmen={AID_A: z}), fragen=Fragen(), **{**F, "marke": marke}) == "clip"
-    assert gefragt == ["Pexon", w["mandant"]]
+    assert gefragt == ["Probe", w["mandant"]]
 
 
 def test_ohne_rahmen_bleibt_die_marke_des_mandanten(F, monkeypatch):
     monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Pexon")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe|||vibemind")
     gefragt = []
     w = _werk_reihe("Technologie 1 Chunking erklärt")
     z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
@@ -1462,7 +1574,7 @@ def test_ohne_rahmen_bleibt_die_marke_des_mandanten(F, monkeypatch):
 
 
 def test_eigenes_logo_geht_vor_dem_logo_des_markenordners(F, monkeypatch, tmp_path):
-    logo = tmp_path / "pexon weiss.png"
+    logo = tmp_path / "probe weiss.png"
     logo.write_bytes(b"x")
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
     gesehen = []
@@ -1470,7 +1582,8 @@ def test_eigenes_logo_geht_vor_dem_logo_des_markenordners(F, monkeypatch, tmp_pa
     def rendern(szene, gesprochen, marke, ordner, ziel):
         gesehen.append(marke)
         return rendern_fake(szene, gesprochen, marke, ordner, ziel)
-    for wert in (f"Technologie *=Pexon|Pexon Consulting GmbH|{logo}", f"Technologie *=Pexon|Pexon Consulting GmbH|{tmp_path / 'fehlt.png'}"):
+    for wert in (f"Technologie *=Probe|Probe Beratung GmbH|{logo}|vibemind",
+                 f"Technologie *=Probe|Probe Beratung GmbH|{tmp_path / 'fehlt.png'}|vibemind"):
         monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", wert)
         w = _werk_reihe("Technologie 1 Chunking erklärt")
         z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
@@ -1618,7 +1731,7 @@ def test_deckel_haelt_texte_an_rendert_weiter(F):
              alle_fertig=True)
     api = FakeApi([w], nehmen={AID_A: z})
     f, gerufen, ktx = Fragen(), [], []
-    F["kontext"] = lambda mandant, frage, konzept_pfad=None: ktx.append(1) or KONTEXT
+    F["kontext"] = lambda mandant, frage, konzept_pfad=None, stil_mandant=None: ktx.append(1) or KONTEXT
     hook = lambda api, w: gerufen.append(w["auftrag"]) or "video"    # noqa: E731
     assert ein_durchlauf(api, fragen=f, fertigstellen=hook, **F) == "video"
     ein_durchlauf(api, fragen=f, fertigstellen=hook, **F)
@@ -1723,3 +1836,767 @@ def test_bewerten_meldet_bild_das_es_nicht_gibt(tmp_path, monkeypatch):
         return wa._bewerten({}, szene_dict(1, bild=bild), "Auftrag", KONTEXT)
     assert mit("app/start.png") == []
     assert "Das Bild nennt eine Bilddatei, die es nicht gibt: app/erfunden.png" in mit("app/erfunden.png")
+
+# --- Stilprofil: Ton und Hooks in der Schreibvorgabe (15.12.) ------------------------------------------------------
+
+def test_brief_mit_stil_haengt_abschnitt_an(monkeypatch):
+    gesehen = []
+    monkeypatch.setattr(wa.stil_werkbank, "schreibvorgabe", lambda m: gesehen.append(m) or "## Ton der Firma\nx")
+    c = SimpleNamespace(brief=lambda: "BRIEF")
+    assert wa._brief_mit_stil(c, {"mandant": "probe-marke"}) == "BRIEF\n\n## Ton der Firma\nx"
+    assert gesehen == ["probe-marke"]
+
+
+def test_brief_mit_stil_ohne_profil_unveraendert(monkeypatch):
+    monkeypatch.setattr(wa.stil_werkbank, "schreibvorgabe", lambda m: "")
+    assert wa._brief_mit_stil(SimpleNamespace(brief=lambda: "BRIEF"), {}) == "BRIEF"
+
+def test_erklaer_marke_bekommt_grund_aus_dem_stilprofil_des_werks(F, monkeypatch):
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe-Ordner|Probe GmbH||vibemind")
+    gefragt, gesehen = [], []
+    monkeypatch.setattr(wa.stil_werkbank, "grund_art", lambda m: gefragt.append(m) or "hell")
+
+    def rendern(szene, gesprochen, marke, ordner, ziel):
+        gesehen.append(marke)
+        return rendern_fake(szene, gesprochen, marke, ordner, ziel)
+    w = _werk_reihe("Technologie 1 Chunking erklärt")
+    z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
+    w["szenen"] = [z]
+    assert ein_durchlauf(FakeApi([w], nehmen={AID_A: z}), fragen=Fragen(),
+                         **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca"}}) == "clip"
+    assert gesehen[0] == {"akzent": "#3ddbca", "grund_art": "hell"}
+    assert gefragt == [w["mandant"]]
+
+# --- Stilprofil der Erklaer-Marke statt des Werk-Mandanten (15.12. Nachtrag) --------------------------------------
+
+from spaces.marketing.claw import stil_werkbank as _stil_werkbank, stilprofil as _stilprofil, video_kontext as _vk  # noqa: E402
+
+_PROBE_TON = "Ruhig und genau, kurze Sätze."
+_PROBE_TEIL = {"folien": {"grund_art": "hell"}, "ton": {"beschreibung": _PROBE_TON, "saetze": []}, "hooks": [],
+               "fakten": [{"aussage": "Die Firma hat 40 Leute.", "zitat": "40 Mitarbeitende"}]}
+
+
+def _profil_schreiben(wurzel, mandant: str, teil: dict):
+    (wurzel / mandant).mkdir(parents=True)
+    (wurzel / mandant / _stilprofil.DATEI).write_text(json.dumps({"fassung": 1, "teile": {"unt-a.pdf": teil}}),
+                                                      encoding="utf-8")
+
+
+def _stil_ablage(tmp_path, monkeypatch, mit_probe: bool, mandanten: str = "vibemind+fakten"):
+    wurzel = tmp_path / "stil-ablage"
+    if mit_probe:
+        _profil_schreiben(wurzel, "probe", _PROBE_TEIL)
+    else:
+        wurzel.mkdir(parents=True)
+    monkeypatch.setenv(_stilprofil.ENV, str(wurzel))
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", f"Technologie *=Probe|Probe GmbH||{mandanten}")
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")       # Erklaer-Rahmen an: nur dann gilt die Erklaer-Marke als Stil
+    return wurzel
+
+
+def _probe_werk(**kw):
+    eingabe = {"thema": "Thema", "beschreibung": "Text", "minuten": 4, "konzept": {"name": "Technologie 1 Chunking"}}
+    return werk(**{"mandant": "vibemind", "eingabe": eingabe, **kw})
+
+
+def test_stil_mandant_nimmt_die_erklaer_marke_nur_mit_profil(tmp_path, monkeypatch):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=False)
+    w = _probe_werk()
+    assert wa.stil_mandant(w) == "vibemind"                         # kein Profil unter "probe": Mandant des Werks
+    _stil_ablage(tmp_path / "zwei", monkeypatch, mit_probe=True)
+    assert wa.stil_mandant(w) == "probe"
+    assert wa.stil_mandant({**w, "eingabe": {"konzept": {"name": "Anderes"}}}) == "vibemind"   # keine Erklaer-Marke
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Pro be|Probe GmbH||vibemind")   # kein gueltiger Mandant
+    assert wa.stil_mandant(w) == "vibemind"
+    assert wa.stil_mandant({}) == "" and wa.stil_mandant({"eingabe": "kaputt", "mandant": "m"}) == "m"
+
+
+class _FragenMitSystem(Fragen):
+    def __init__(self):
+        super().__init__()
+        self.systeme = []
+
+    def __call__(self, system, nachricht):
+        self.systeme.append(system)
+        return super().__call__(system, nachricht)
+
+
+def _kontext_echt(gesehen):
+    def kontext(mandant, frage, konzept_pfad=None, stil_mandant=None):
+        gesehen.append((mandant, stil_mandant))
+        return _vk.holen(mandant, frage, quellen=lambda: {"ok": False}, dokumente=lambda *a: {},
+                         konzept_pfad=konzept_pfad, stil_mandant=stil_mandant)
+    return kontext
+
+
+@pytest.mark.parametrize("mit_probe", [True, False])
+def test_gliederung_schreibt_im_ton_und_mit_fakten_der_erklaer_marke(F, tmp_path, monkeypatch, mit_probe):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe)
+    gesehen = []
+    f = _FragenMitSystem()
+    api = FakeApi([_probe_werk()])
+    assert ein_durchlauf(api, fragen=f, **{**F, "kontext": _kontext_echt(gesehen)}) == "gliederung"
+    assert gesehen == [("vibemind", "probe" if mit_probe else "vibemind")]
+    im_prompt = "\n".join(f.systeme + f.nachrichten)
+    assert (_PROBE_TON in im_prompt) is mit_probe
+    assert (_stil_werkbank.FAKTEN_NAME in im_prompt) is mit_probe
+
+
+def test_szenentexte_geben_den_stil_mandanten_an_den_kontext(F, tmp_path, monkeypatch):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True)
+    gesehen = []
+    f = _FragenMitSystem()
+    api = FakeApi([_probe_werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)])])
+    ein_durchlauf(api, fragen=f, **{**F, "kontext": _kontext_echt(gesehen)})
+    assert gesehen == [("vibemind", "probe")] and api.zaehlt("szene_text") == 2
+    assert any(_PROBE_TON in s for s in f.systeme)
+
+
+@pytest.mark.parametrize("mit_probe,erklaer,grund", [(True, "1", True), (True, "", False), (False, "1", False)])
+def test_folien_grund_aus_dem_profil_der_erklaer_marke(F, tmp_path, monkeypatch, mit_probe, erklaer, grund):
+    """Ohne Erklaer-Rahmen gilt die Erklaer-Marke weder fuer das Aussehen noch fuer den Grund (Brief 3)."""
+    _stil_ablage(tmp_path, monkeypatch, mit_probe)
+    monkeypatch.setenv("WERKBANK_ERKLAER", erklaer)
+    gesehen = []
+
+    def rendern(szene, gesprochen, marke, ordner, ziel):
+        gesehen.append(marke)
+        return rendern_fake(szene, gesprochen, marke, ordner, ziel)
+    z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
+    w = _werk_reihe("Technologie 1 Chunking erklärt")
+    w.update(mandant="vibemind", szenen=[z])
+    assert ein_durchlauf(FakeApi([w], nehmen={AID_A: z}), fragen=Fragen(),
+                         **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca"}}) == "clip"
+    assert gesehen[0] == ({"akzent": "#3ddbca", "grund_art": "hell"} if grund else {"akzent": "#3ddbca"})
+
+
+def test_folien_grund_aus_dem_profil_des_mandanten_ohne_erklaer_marke(F, tmp_path, monkeypatch):
+    """Ohne Erklaer-Marke (kein Muster passt) gilt der Grund aus dem Profil des Werk-Mandanten, wenn die Marke
+    selbst keinen mitbringt."""
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True)
+    monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
+    monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)
+    gesehen = []
+
+    def rendern(szene, gesprochen, marke, ordner, ziel):
+        gesehen.append(marke)
+        return rendern_fake(szene, gesprochen, marke, ordner, ziel)
+    z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
+    w = werk(AID_A, "text_ok", mandant="probe", szenen=[z])
+    assert wa.erklaer_marke(w) is None
+    assert ein_durchlauf(FakeApi([w], nehmen={AID_A: z}), fragen=Fragen(),
+                         **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca"}}) == "clip"
+    assert gesehen[0] == {"akzent": "#3ddbca", "grund_art": "hell"}
+    # eine Marke mit eigenem Grund behaelt ihn
+    gesehen.clear()
+    z2 = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
+    w2 = werk(AID_A, "text_ok", mandant="probe", szenen=[z2])
+    ein_durchlauf(FakeApi([w2], nehmen={AID_A: z2}), fragen=Fragen(),
+                  **{**F, "rendern": rendern, "marke": lambda m: {"akzent": "#3ddbca", "grund_art": "dunkel"}})
+    assert gesehen[0] == {"akzent": "#3ddbca", "grund_art": "dunkel"}
+
+# --- Mandantengrenze der Erklaer-Marke (Brief 3, 15.12.) ------------------------------------------------------------
+
+@pytest.mark.parametrize("wert", ["Technologie *=Probe|Probe GmbH", "Technologie *=Probe|Probe GmbH|",
+                                  "Technologie *=Probe|Probe GmbH|| , ;"])
+def test_eintrag_ohne_mandantenliste_gilt_fuer_niemanden(tmp_path, monkeypatch, caplog, wert):
+    import logging
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True)
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", wert)
+    monkeypatch.setattr(wa, "_OHNE_LISTE_GEMELDET", set())
+    w = _probe_werk()
+    with caplog.at_level(logging.WARNING, logger="werkbank_arbeiter"):
+        assert wa.erklaer_marke(w) is None                       # auch das Aussehen nicht
+        assert wa.erklaer_marke(w) is None
+        assert wa.stil_mandant(w) == "vibemind"
+        assert wa.fakten_mandant(w) == "vibemind"
+    assert wa.erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["firma"] == "vibemind"
+    zeilen = [r.getMessage() for r in caplog.records if r.name == "werkbank_arbeiter"]
+    assert len(zeilen) == 1 and "1" in zeilen[0]                  # eine Zeile, nur der Index des Eintrags
+    assert not any(n in zeilen[0].casefold() for n in ("probe", "vibemind", "technologie", "chunking"))
+
+
+def test_eintrag_mit_liste_ohne_den_mandanten_gilt_nicht(tmp_path, monkeypatch):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True, mandanten="firma-a, firma-b+fakten")
+    w = _probe_werk()
+    assert wa.erklaer_marke(w) is None
+    assert wa.stil_mandant(w) == "vibemind" and wa.fakten_mandant(w) == "vibemind"
+    assert wa.erklaer_marke(_probe_werk(mandant="firma-a")) == ("Probe", "Probe GmbH", "")
+
+
+@pytest.mark.parametrize("mandanten", ["vibemind", " firma-a , VibeMind ", "VIBEMIND+fakten", " vibemind +fakten,firma-a"])
+def test_eintrag_mit_dem_mandanten_in_der_liste_gilt(tmp_path, monkeypatch, mandanten):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True, mandanten=mandanten)
+    w = _probe_werk(mandant=" VibeMind ")
+    assert wa.erklaer_marke(w) == ("Probe", "Probe GmbH", "")
+    assert wa.stil_mandant(w) == "probe"
+
+
+def test_leere_felder_vor_der_liste_und_spaeterer_eintrag(monkeypatch):
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Technologie *=Probe|||firma-a;Technologie *=Zweite|||vibemind")
+    assert wa.erklaer_marke(_probe_werk()) == ("Zweite", "Zweite", "")       # erster Eintrag fuer diesen Mandanten
+    assert wa.erklaer_marke(_probe_werk(mandant="firma-a")) == ("Probe", "Probe", "")
+    assert wa.erklaer_marke(_probe_werk(mandant="")) is None
+
+
+@pytest.mark.parametrize("fakten", [True, False])
+def test_fakten_der_erklaer_firma_nur_mit_plus_fakten(F, tmp_path, monkeypatch, fakten):
+    wurzel = _stil_ablage(tmp_path, monkeypatch, mit_probe=True, mandanten="vibemind+fakten" if fakten else "vibemind")
+    eigener_fakt = "Das Werk hat eigene Zahlen."
+    _profil_schreiben(wurzel, "vibemind", {"fakten": [{"aussage": eigener_fakt, "zitat": "eigene Zahlen"}]})
+    w = _probe_werk()
+    assert wa.fakten_mandant(w) == ("probe" if fakten else "vibemind")
+    gesehen = []
+    f = _FragenMitSystem()
+    assert ein_durchlauf(FakeApi([w]), fragen=f, **{**F, "kontext": _kontext_echt(gesehen)}) == "gliederung"
+    assert gesehen == [("vibemind", "probe" if fakten else "vibemind")]
+    im_prompt = "\n".join(f.systeme + f.nachrichten)
+    assert _PROBE_TON in im_prompt                                     # Ton weiter aus der Erklaer-Marke
+    assert ("Die Firma hat 40 Leute." in im_prompt) is fakten
+    assert (eigener_fakt in im_prompt) is not fakten
+
+
+def test_szenentexte_ohne_plus_fakten_nehmen_die_fakten_des_werks(F, tmp_path, monkeypatch):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True, mandanten="vibemind")
+    gesehen = []
+    f = _FragenMitSystem()
+    api = FakeApi([_probe_werk(stand="text_ok", gliederung=GLIEDERUNG, szenen=[zeile(1), zeile(2)])])
+    ein_durchlauf(api, fragen=f, **{**F, "kontext": _kontext_echt(gesehen)})
+    assert gesehen == [("vibemind", "vibemind")] and api.zaehlt("szene_text") == 2
+    assert any(_PROBE_TON in s for s in f.systeme)
+
+
+def test_ohne_erklaer_rahmen_gilt_der_stil_des_werks(tmp_path, monkeypatch):
+    _stil_ablage(tmp_path, monkeypatch, mit_probe=True)
+    monkeypatch.setenv("WERKBANK_ERKLAER", "")
+    w = _probe_werk()
+    assert wa.erklaer_an(w) is False
+    assert wa.stil_mandant(w) == "vibemind" and wa.fakten_mandant(w) == "vibemind"
+    monkeypatch.delenv("WERKBANK_ERKLAER")
+    assert wa.stil_mandant(w) == "vibemind"
+    w["eingabe"]["stil"] = "erklaer"                                   # je Auftrag eingeschaltet
+    assert wa.erklaer_an(w) is True
+    assert wa.stil_mandant(w) == "probe" and wa.fakten_mandant(w) == "probe"
+    assert wa.erklaer_an({}) is False and wa.erklaer_an({"eingabe": "kaputt"}) is False
+
+
+def test_fremder_mandant_bekommt_weder_aussehen_noch_fakten_der_erklaer_firma(F, tmp_path, monkeypatch):
+    """Liste nennt nur vibemind (mit +fakten): ein Werk von firma-a mit passendem Konzeptnamen bekommt weder das
+    Aussehen noch Ton oder Fakten der Erklaer-Firma; c.kontext sieht nur firma-a."""
+    wurzel = _stil_ablage(tmp_path, monkeypatch, mit_probe=True, mandanten="vibemind+fakten")
+    _profil_schreiben(wurzel, "firma-a", {"fakten": [{"aussage": "Fakt von firma-a.", "zitat": "firma-a"}]})
+    w = _probe_werk(mandant="firma-a")
+    assert wa.erklaer_marke(w) is None
+    assert wa.stil_mandant(w) == "firma-a" and wa.fakten_mandant(w) == "firma-a"
+    gesehen = []
+    f = _FragenMitSystem()
+    # Ausgang egal (firma-a hat kein Marke.md, die Testantwort verweist darauf): es zaehlt, was c.kontext bekommt
+    ein_durchlauf(FakeApi([w]), fragen=f, **{**F, "kontext": _kontext_echt(gesehen)})
+    assert gesehen == [("firma-a", "firma-a")] and f.systeme
+    assert wa.erklaer_marke(w) is None
+    im_prompt = "\n".join(f.systeme + f.nachrichten)
+    assert "Die Firma hat 40 Leute." not in im_prompt and _PROBE_TON not in im_prompt
+    assert "Fakt von firma-a." in im_prompt
+    # Aussehen im Render: die Marke von firma-a, nicht der Ordner der Erklaer-Firma
+    gefragt = []
+    z = zeile(1, stand="wird_erzeugt", stufe="Das Problem", sprechtext=SATZ, bild=BILD)
+    w2 = _probe_werk(mandant="firma-a", stand="text_ok", szenen=[z])
+    assert ein_durchlauf(FakeApi([w2], nehmen={AID_A: z}), fragen=Fragen(),
+                         **{**F, "marke": lambda m: gefragt.append(m) or {}}) == "clip"
+    assert gefragt == ["firma-a"]
+
+
+# --- Tagesgrenze fuer ElevenLabs (Brief 5, 15.12.) ----------------------------------------------------
+
+SATZ_TAG = "Tagesgrenze für ElevenLabs erreicht (40 Szenen heute). Die Szene wartet bis morgen."
+
+
+def _tag_zeilen(ordner: Path) -> list[dict]:
+    return [json.loads(r) for d in sorted(ordner.glob("*.jsonl"))
+            for r in d.read_text(encoding="utf-8").splitlines() if r.strip()]
+
+
+def _zaehler(ordner: Path, tag=None):
+    from datetime import date
+    from spaces.marketing.workers.video_stimme import Tageszaehler
+    return Tageszaehler(ordner=ordner, heute=(lambda: tag) if tag else date.today)
+
+
+def _voll(z, n=40, weg="direkt"):
+    for nr in range(n):
+        z.buchen("sprechen", "feedbeef", nr, weg, "begonnen")
+
+
+@pytest.fixture
+def direkt(monkeypatch):
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    monkeypatch.delenv("WERKBANK_ELEVENLABS_TAG", raising=False)
+
+
+def _szene_werk():
+    # wie am Server: arbeit() zeigt die Szene vor dem Nehmen in text_ok, szene_nehmen gibt sie in wird_erzeugt
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    vorher = {**z, "stand": "text_ok"}
+    return z, FakeApi([werk(szenen=[vorher], stand="text_ok")], nehmen={AID_A: z})
+
+
+SATZ_ZAEHLER = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
+
+
+def _werk_ohne_wartende_szene(aid=AID_A):
+    """Keine Szene, die szene_nehmen jetzt vergeben wuerde (wie video_szene_nehmen): Clip wartet, fertig, Fehler,
+    in Arbeit mit laufender Leihe, noch ohne Text."""
+    szenen = [zeile(1, aid, stand="clip_wartet"), zeile(2, aid, stand="fertig"),
+              zeile(3, aid, stand="text_ok", fehler="Die Szene ließ sich nicht sprechen (StimmeFehler)."),
+              zeile(4, aid, stand="wird_erzeugt", vergeben_bis="2999-01-01T00:00:00+00:00"),
+              zeile(5, aid, stand="text_wartet")]
+    return werk(aid, "text_ok", szenen=szenen, gliederung=GLIEDERUNG)
+
+
+def test_an_der_grenze_ohne_wartende_szene_kein_hinweis(F, tmp_path, direkt):
+    """Brief 5b: Hinweis und Ergebnis "tagesgrenze" nur, wenn das Werk eine Szene hat, die jetzt gesprochen wuerde."""
+    api = FakeApi([_werk_ohne_wartende_szene()])
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "wartet"
+    assert not api.rufe("hinweis") and not api.rufe("szene_nehmen") and not sprechen_fake.gerufen
+
+
+def test_an_der_grenze_hinweis_nur_am_werk_mit_wartender_szene(F, tmp_path, direkt):
+    _, api = _szene_werk()
+    api.werke.append(_werk_ohne_wartende_szene(AID_B))       # zuletzt: sein Ergebnis waere das des Durchlaufs
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "tagesgrenze"
+    assert [h["aid"] for h in api.rufe("hinweis")] == [AID_A]
+
+
+def test_an_der_grenze_zaehlt_eine_abgelaufene_leihe_als_wartend(F, tmp_path, direkt):
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, vergeben_bis="2000-01-01T00:00:00.123456+01:00")
+    api = FakeApi([werk(szenen=[z], stand="text_ok")], nehmen={AID_A: z})
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "tagesgrenze"
+    assert [h["satz"] for h in api.rufe("hinweis")] == [SATZ_TAG] and not api.rufe("szene_nehmen")
+
+
+def _kaputter_zaehler(tmp_path, kaputt):
+    from datetime import date
+    ordner = tmp_path / "el"
+    if kaputt == "nicht_lesbar":
+        (ordner / f"{date.today():%Y-%m-%d}.jsonl").mkdir(parents=True)
+    else:
+        ordner.write_text("kein Ordner", encoding="utf-8")
+    return _zaehler(ordner)
+
+
+@pytest.mark.parametrize("kaputt", ["nicht_lesbar", "nicht_schreibbar"])
+def test_zaehler_kaputt_hinweis_bei_wartender_szene(F, tmp_path, direkt, kaputt):
+    """Brief 5b: kaputter Zaehler und eine wartende Szene: ein eigener Hinweis am Werk, einmal je Werk und Tag,
+    ohne Pfad und ohne Fehlertext."""
+    from datetime import date
+    _, api = _szene_werk()
+    zaehler = _kaputter_zaehler(tmp_path, kaputt)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "wartet"
+    assert not api.rufe("szene_nehmen") and not sprechen_fake.gerufen and not api.rufe("szene_fehler")
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["aid"] == AID_A and h[0]["satz"] == SATZ_ZAEHLER
+    assert h[0]["key"] == f"elevenlabs_zaehler_{date.today():%Y_%m_%d}"
+    assert re.fullmatch(r"[a-z0-9_]{1,60}", h[0]["key"])
+    for teil in (str(tmp_path), "el", "jsonl", "Error", "Fehler", "\\", "/"):
+        assert teil not in h[0]["satz"], teil
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F)               # derselbe Tag: nur einmal melden
+    assert len(api.rufe("hinweis")) == 1
+
+
+@pytest.mark.parametrize("kaputt", ["nicht_lesbar", "nicht_schreibbar"])
+def test_zaehler_kaputt_ohne_wartende_szene_kein_hinweis(F, tmp_path, direkt, kaputt):
+    api = FakeApi([_werk_ohne_wartende_szene()])
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=_kaputter_zaehler(tmp_path, kaputt), **F)
+    assert not api.rufe("hinweis") and not api.rufe("szene_nehmen") and not sprechen_fake.gerufen
+
+
+def test_zaehler_kaputt_hinweis_gilt_je_tag(F, tmp_path, direkt):
+    """Der Hinweis zum Zaehler kommt einmal je Werk und Tag: am naechsten Tag mit neuem Schluessel wieder."""
+    from datetime import date
+    _, api = _szene_werk()
+    ordner = tmp_path / "el"
+    ordner.write_text("kein Ordner", encoding="utf-8")
+    tage = iter([date(2026, 12, 15), date(2026, 12, 15), date(2026, 12, 16)])
+    for _ in range(3):
+        tag = next(tage)
+        ein_durchlauf(api, fragen=Fragen(), tageszaehler=_zaehler(ordner, tag), heute=lambda t=tag: t, **F)
+    assert [h["key"] for h in api.rufe("hinweis")] == ["elevenlabs_zaehler_2026_12_15", "elevenlabs_zaehler_2026_12_16"]
+
+
+def test_unter_der_grenze_wird_gesprochen_und_gezaehlt(F, tmp_path, direkt):
+    z, api = _szene_werk()
+    zaehler = _zaehler(tmp_path / "el")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "anna")]
+    zeilen = _tag_zeilen(tmp_path / "el")
+    assert [(r["art"], r["auftrag"], r["szene"], r["weg"], r["ergebnis"]) for r in zeilen] == [
+        ("sprechen", "0123abcd", 3, "direkt", "begonnen"), ("ergebnis", "0123abcd", 3, "direkt", "ok")]
+    roh = "".join(d.read_text(encoding="utf-8") for d in (tmp_path / "el").glob("*.jsonl"))
+    assert "Satz" not in roh and "anna" not in roh and AID_A not in roh          # kein Text, keine Stimme
+    assert zaehler.stand()[0] == 1
+
+
+def test_an_der_grenze_wartet_die_szene_mit_hinweis(F, tmp_path, direkt):
+    z, api = _szene_werk()
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "tagesgrenze"
+    assert not api.rufe("szene_nehmen") and not sprechen_fake.gerufen
+    assert not api.rufe("szene_fehler") and not api.rufe("szene_clip")
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["satz"] == SATZ_TAG and re.fullmatch(r"[a-z0-9_]{1,60}", h[0]["key"])
+    assert h[0]["key"].startswith("elevenlabs_tag_") and h[0]["key"].endswith("_g40")
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F)              # derselbe Tag: nur einmal melden
+    assert len(api.rufe("hinweis")) == 1 and not api.rufe("szene_nehmen")
+    assert zaehler.stand()[0] == 40
+
+
+def test_grenze_aus_der_einstellung_und_ungueltig_vierzig(F, tmp_path, direkt, monkeypatch):
+    z, api = _szene_werk()
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler, 2)
+    monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", "2")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "tagesgrenze"
+    assert "(2 Szenen heute)" in api.rufe("hinweis")[0]["satz"]
+    monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", "viele")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "clip"   # ungueltig: 40 gilt
+
+
+def test_neuer_tag_gibt_die_szene_frei(F, tmp_path, direkt):
+    from datetime import date
+    gestern = _zaehler(tmp_path / "el", date(2026, 12, 14))
+    _voll(gestern)
+    z, api = _szene_werk()
+    heute = _zaehler(tmp_path / "el", date(2026, 12, 15))
+    assert heute.stand() == (0, False)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=heute, **F) == "clip"
+    assert heute.stand()[0] == 1 and gestern.stand()[0] == 40
+
+
+@pytest.mark.parametrize("kaputt", ["nicht_lesbar", "nicht_schreibbar"])
+def test_zaehler_kaputt_kein_sprechen(F, tmp_path, direkt, kaputt, caplog):
+    from datetime import date
+    ordner = tmp_path / "el"
+    if kaputt == "nicht_lesbar":
+        (ordner / f"{date.today():%Y-%m-%d}.jsonl").mkdir(parents=True)
+    else:
+        ordner.write_text("kein Ordner", encoding="utf-8")
+    z, api = _szene_werk()
+    caplog.set_level("WARNING")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=_zaehler(ordner), **F) == "wartet"
+    assert not api.rufe("szene_nehmen") and not sprechen_fake.gerufen and not api.rufe("szene_fehler")
+    warnungen = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("Zaehler" in w for w in warnungen) and not any(str(tmp_path) in w for w in warnungen)
+
+
+def test_buchen_scheitert_nach_dem_nehmen_kein_sprechen(F, tmp_path, direkt):
+    z, api = _szene_werk()
+    zaehler = _zaehler(tmp_path / "el")
+
+    def kaputt(*a, **k):
+        from spaces.marketing.workers.video_stimme import ZaehlerFehler
+        raise ZaehlerFehler("x")
+    zaehler.buchen = kaputt
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F)
+    assert api.rufe("szene_nehmen") and not sprechen_fake.gerufen and not api.rufe("szene_fehler")
+    assert [h["satz"] for h in api.rufe("hinweis")] == [SATZ_ZAEHLER]      # die genommene Szene wartet (5b)
+
+
+def test_direkt_sprechen_scheitert_wird_als_fehler_gebucht(F, tmp_path, direkt):
+    from spaces.marketing.workers.video_stimme import StimmeFehler
+    z, api = _szene_werk()
+    zaehler = _zaehler(tmp_path / "el")
+
+    def scheitert(text, stimme, ordner, **_):
+        raise StimmeFehler("ElevenLabs hat die Szene nicht gesprochen.", elevenlabs=True)
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **{**F, "sprechen": scheitert}) == "fehler"
+    assert [(r["art"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")] == [("sprechen", "begonnen"),
+                                                                                ("ergebnis", "fehler")]
+    assert zaehler.stand()[0] == 1
+
+
+def _lokal_sprechen(text, stimme, ordner, **_):
+    ordner.mkdir(parents=True, exist_ok=True)
+    wav = ordner / "stimme.wav"
+    wav.write_bytes(b"RIFF")
+    sprechen_fake.gerufen.append((text, stimme))
+    return SimpleNamespace(saetze=[1], engine="chatterbox", rueckfall=False, wav=wav, dauer_s=3.0)
+
+
+def test_lokale_stimme_zaehlt_nicht_und_wird_nicht_begrenzt(F, tmp_path, monkeypatch):
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)         # ueber den Sprech-Dienst
+    zaehler = _zaehler(tmp_path / "el")
+    _voll(zaehler, 45)                                            # heute schon voll (ueber den Direktweg)
+    for _ in range(2):
+        sprechen_fake.gerufen.clear()
+        z, api = _szene_werk()
+        assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **{**F, "sprechen": _lokal_sprechen}) == "clip"
+        assert sprechen_fake.gerufen and not api.rufe("hinweis")
+    assert zaehler.stand() == (45, False)                         # nichts dazugezaehlt
+
+
+def test_dienst_mit_elevenlabs_wird_gezaehlt_und_begrenzt(F, tmp_path, monkeypatch):
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+    monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", "1")
+    zaehler = _zaehler(tmp_path / "el")
+    z, api = _szene_werk()
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "clip"    # sprechen_fake: elevenlabs
+    assert [(r["art"], r["weg"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")] == [("sprechen", "dienst", "ok")]
+    sprechen_fake.gerufen.clear()
+    z, api = _szene_werk()
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **F) == "tagesgrenze"
+    assert not api.rufe("szene_nehmen") and not sprechen_fake.gerufen
+    assert api.rufe("hinweis")[0]["satz"] == SATZ_TAG.replace("40", "1")
+
+
+def test_dienst_ausfall_von_elevenlabs_wird_gezaehlt(F, tmp_path, monkeypatch):
+    from spaces.marketing.workers.video_stimme import StimmeFehler
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+    zaehler = _zaehler(tmp_path / "el")
+
+    def scheitert(text, stimme, ordner, **_):
+        raise StimmeFehler("ElevenLabs hat die Szene nicht gesprochen.", elevenlabs=True)
+    z, api = _szene_werk()
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, **{**F, "sprechen": scheitert}) == "fehler"
+    zeilen = [(r["art"], r["weg"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")]
+    assert zeilen == [("sprechen", "dienst", "fehler")]
+    assert len(api.rufe("szene_fehler")) == 1                  # Fehler der Szene, "Nochmal versuchen" holt sie neu
+
+
+def test_ohne_zaehler_und_mit_eingespritztem_sprechen_kein_zaehlen(F, tmp_path, direkt, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lad"))
+    z, api = _szene_werk()
+    assert ein_durchlauf(api, fragen=Fragen(), **F) == "clip"
+    assert not (tmp_path / "lad").exists()
+
+
+# --- Aussprache je Firma (Brief 6): die Liste kommt ueber /arbeit je Werk und gilt nur fuer dessen Mandanten ---------
+
+def _sprechen_mit_aussprache(gerufen: list):
+    def sprechen(text, stimme, ordner, aussprache=None, **_):
+        gerufen.append((text, aussprache))
+        return sprechen_fake(text, stimme, ordner)
+    return sprechen
+
+
+def test_aussprache_der_firma_wirkt_nur_bei_ihren_videos(F, monkeypatch):
+    """Pflichttest der Koordination: Firma A traegt ein, das wirkt bei A und nie bei Firma B."""
+    text_a, text_b = SATZ + " Abc fuer A.", SATZ + " Abc fuer B."
+    za = zeile(1, AID_A, stand="wird_erzeugt", sprechtext=text_a, bild=BILD)
+    zb = zeile(1, AID_B, stand="wird_erzeugt", sprechtext=text_b, bild=BILD)
+    api = FakeApi([werk(AID_A, stand="text_ok", szenen=[za], mandant="firma-a", aussprache={"Abc": "a-be-ze"}),
+                   werk(AID_B, stand="text_ok", szenen=[zb], mandant="firma-b", aussprache={})],
+                  nehmen={AID_A: za, AID_B: zb})
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+    gerufen = []
+    for _ in range(2):
+        ein_durchlauf(api, fragen=Fragen(), **{**F, "sprechen": _sprechen_mit_aussprache(gerufen)})
+    assert dict(gerufen) == {text_a: {"Abc": "a-be-ze"}, text_b: {}}
+
+
+def test_aussprache_nur_fuer_den_mandanten_des_werks(F, monkeypatch):
+    """Es gilt der Mandant des Werks, nicht die Erklaer-Marke; ein ungueltiger Mandant bekommt keine Liste, ungueltige
+    Eintraege fallen weg."""
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "*=andere-marke|Andere||firma-a")
+    assert wa.firmen_aussprache(werk(mandant="firma-a", aussprache={"Abc": "x", "": "y", "Zu": "z\n"})) == {"Abc": "x"}
+    for mandant in ("../x", "a/b", "Firma-A", "", None):
+        assert wa.firmen_aussprache(werk(mandant=mandant, aussprache={"Abc": "x"})) == {}, mandant
+    for unsinn in (None, [], "Abc=x", 5):
+        assert wa.firmen_aussprache(werk(mandant="firma-a", aussprache=unsinn)) == {}
+
+
+def test_aussprache_zaehlung_bleibt_unberuehrt(F, tmp_path, monkeypatch):
+    """Die Aussprache haengt sich an c.sprechen an: die Tagesgrenze zaehlt wie bisher (direkt: begonnen + ok)."""
+    from spaces.marketing.workers.video_stimme import Tageszaehler
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    monkeypatch.delenv("WERKBANK_ELEVENLABS_TAG", raising=False)
+    zaehler = Tageszaehler(ordner=tmp_path / "el")
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    api = FakeApi([werk(szenen=[{**z, "stand": "text_ok"}], stand="text_ok", mandant="firma-a",
+                        aussprache={"Abc": "x"})], nehmen={AID_A: z})
+    gerufen = []
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler,
+                         **{**F, "sprechen": _sprechen_mit_aussprache(gerufen)}) == "clip"
+    assert gerufen == [(SATZ, {"Abc": "x"})]
+    assert [(r["art"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")] == [("sprechen", "begonnen"),
+                                                                                  ("ergebnis", "ok")]
+
+
+# --- Stimmwahl je Auftrag und je Szene (Brief 9, Migration 116) ------------------------------------------------------
+# Die Stimme: Szene stimme_wahl, sonst Werk stimme_wahl, sonst Markenstimme (werk["stimme"]), sonst "standard". Ist ein
+# GEWAEHLTER Name am Sprech-Rechner nicht eingetragen, wartet die Szene vor dem Nehmen: nichts gesprochen, nichts
+# gezaehlt, ein Hinweis je Werk und Tag. Gemeldet wird die Stimme, die wirklich sprach.
+
+from spaces.marketing.workers.video_stimme import Stimmen  # noqa: E402
+
+SATZ_STIMME = "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
+
+
+class StimmenApi(FakeApi):
+    """Wie FakeApi, dazu die Meldung der bekannten Stimmnamen (neue API)."""
+
+    def stimmen(self, namen):
+        self._("stimmen", namen=list(namen))
+        return {"ok": True, "namen": len(namen)}
+
+
+def _wahl_api(szene_wahl=None, werk_wahl="fehlt", nehmen_wahl="wie_vorher", api_klasse=StimmenApi, stimme="anna"):
+    """Ein Werk mit Szene 3 in text_ok (arbeit) bzw. wird_erzeugt (szene_nehmen). werk_wahl "fehlt": kein Feld (alte
+    API); szene_wahl None: kein Feld an der Szene (alte Datenbank)."""
+    extra = {} if szene_wahl is None else {"stimme_wahl": szene_wahl}
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD, **extra)
+    vorher = {**z, "stand": "text_ok"}
+    if nehmen_wahl != "wie_vorher":
+        z["stimme_wahl"] = nehmen_wahl
+    w = werk(szenen=[vorher], stand="text_ok", stimme=stimme,
+             **({} if werk_wahl == "fehlt" else {"stimme_wahl": werk_wahl}))
+    return z, api_klasse([w], nehmen={AID_A: z})
+
+
+def _st(*namen, ersatz=True):
+    return lambda: Stimmen(frozenset(namen), ersatz)
+
+
+@pytest.mark.parametrize("szene_wahl, werk_wahl, erwartet", [
+    ("eigene-c", "eigene-b", "eigene-c"),        # Szene vor Werk
+    (None, "eigene-b", "eigene-b"),              # Werk vor Marke
+    (None, None, "anna"),                        # Marke (Werkwahl NULL)
+    (None, "fehlt", "anna"),                     # Marke (altes Feld fehlt)
+])
+def test_reihenfolge_szene_werk_marke(F, szene_wahl, werk_wahl, erwartet):
+    _, api = _wahl_api(szene_wahl, werk_wahl)
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "eigene-b", "eigene-c", "standard"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, erwartet)]
+    assert [x["stimme"] for x in api.rufe("szene_clip")] == [erwartet]      # gemeldet = gesprochen
+    assert not api.rufe("hinweis")
+
+
+def test_ohne_marke_standard(F):
+    _, api = _wahl_api(stimme=None)
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("standard"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "standard")] and api.rufe("szene_clip")[0]["stimme"] == "standard"
+
+
+def test_stimme_bestimmen_regel():
+    from spaces.marketing.workers.werkbank_arbeiter import stimme_bestimmen
+    bekannt = Stimmen(frozenset({"anna", "eigene-b", "standard"}), True)
+    assert stimme_bestimmen({"stimme": "anna"}, {}, bekannt) == ("anna", False)
+    assert stimme_bestimmen({"stimme": "anna", "stimme_wahl": "eigene-b"}, {"stimme_wahl": None}, bekannt) == (
+        "eigene-b", False)
+    assert stimme_bestimmen({"stimme": "anna"}, {"stimme_wahl": "eigene-x"}, bekannt) == ("eigene-x", True)
+    assert stimme_bestimmen({"stimme": "anna", "stimme_wahl": "eigene-x"}, {}, bekannt) == ("eigene-x", True)
+    assert stimme_bestimmen({"stimme": "anna"}, {"stimme_wahl": "Gross"}, bekannt)[1] is True        # nie sprechen
+    assert stimme_bestimmen({"stimme": "anna"}, {"stimme_wahl": ""}, bekannt) == ("anna", False)     # leer = keine
+    # Ausnahme (direkt): nichts gewaehlt, Markenstimme nicht eingetragen -> ehrlich "standard"
+    assert stimme_bestimmen({"stimme": "alt"}, {}, bekannt) == ("standard", False)
+    # Dienst-Weg: Markenstimme wie bisher (der Dienst lehnt eine fehlende Stimmprobe laut ab)
+    dienst = Stimmen(frozenset({"standard"}), False)
+    assert stimme_bestimmen({"stimme": "alt"}, {}, dienst) == ("alt", False)
+    # nicht feststellbar: Gewaehltes wartet, Markenstimme wie bisher
+    weiss_nicht = Stimmen(None, False)
+    assert stimme_bestimmen({"stimme": "anna"}, {"stimme_wahl": "eigene-b"}, weiss_nicht) == ("eigene-b", True)
+    assert stimme_bestimmen({"stimme": "anna"}, {}, weiss_nicht) == ("anna", False)
+    assert stimme_bestimmen({}, {}, weiss_nicht) == ("standard", False)
+
+
+@pytest.mark.parametrize("szene_wahl, werk_wahl", [("eigene-x", "eigene-b"), (None, "eigene-x")])
+def test_unbekannte_gewaehlte_stimme_wartet_ohne_sprechen_und_zaehlen(F, tmp_path, direkt, szene_wahl, werk_wahl):
+    from datetime import date
+    _, api = _wahl_api(szene_wahl, werk_wahl)
+    zaehler = _zaehler(tmp_path / "el")
+    st = _st("anna", "eigene-b", "standard")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=st, **F) == "stimme_fehlt"
+    assert not sprechen_fake.gerufen and not api.rufe("szene_nehmen") and not api.rufe("szene_clip")
+    assert not api.rufe("szene_fehler") and zaehler.stand()[0] == 0 and not (tmp_path / "el").exists()
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["aid"] == AID_A and h[0]["satz"] == SATZ_STIMME.format(name="eigene-x")
+    assert h[0]["key"] == f"stimme_{date.today():%Y_%m_%d}_eigene_x"
+    assert re.fullmatch(r"[a-z0-9_]{1,60}", h[0]["key"])
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=st, **F)       # derselbe Tag: einmal
+    assert len(api.rufe("hinweis")) == 1 and not sprechen_fake.gerufen
+
+
+def test_unbekannte_stimme_hinweis_je_tag(F):
+    from datetime import date
+    _, api = _wahl_api("eigene-x")
+    tage = iter([date(2026, 12, 15), date(2026, 12, 16)])
+    for _ in range(2):
+        tag = next(tage)
+        ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna"), heute=lambda t=tag: t, **F)
+    assert [h["key"] for h in api.rufe("hinweis")] == ["stimme_2026_12_15_eigene_x", "stimme_2026_12_16_eigene_x"]
+
+
+def test_wahl_nach_dem_nehmen_unbekannt_spricht_nicht(F, tmp_path, direkt):
+    """Zwischen arbeit() und szene_nehmen wurde die Stimme umgestellt: die genommene Zeile zaehlt. Nicht sprechen,
+    nicht buchen, Hinweis; die Leihe laeuft ab und die Szene wird neu vergeben."""
+    _, api = _wahl_api(None, nehmen_wahl="eigene-x")
+    zaehler = _zaehler(tmp_path / "el")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=_st("anna", "standard"),
+                         **F) == "stimme_fehlt"
+    assert api.rufe("szene_nehmen") and not sprechen_fake.gerufen and not api.rufe("szene_clip")
+    assert not api.rufe("szene_fehler") and zaehler.stand()[0] == 0
+    assert [h["satz"] for h in api.rufe("hinweis")] == [SATZ_STIMME.format(name="eigene-x")]
+
+
+def test_nach_dem_nehmen_gilt_die_frische_wahl(F):
+    _, api = _wahl_api("eigene-b", nehmen_wahl="eigene-c")
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "eigene-b", "eigene-c"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "eigene-c")] and api.rufe("szene_clip")[0]["stimme"] == "eigene-c"
+
+
+def test_markenstimme_nicht_eingetragen_spricht_ehrlich_standard(F):
+    """Begruendete Ausnahme (direkter Weg): nichts gewaehlt und die Markenstimme ist nicht eingetragen -> wie bisher
+    die Standardstimme, aber auch als "standard" gemeldet (frueher stand dort still der Markenname)."""
+    _, api = _wahl_api()
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("standard", "eigene-b"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "standard")] and api.rufe("szene_clip")[0]["stimme"] == "standard"
+    assert not api.rufe("hinweis")
+
+
+def test_ohne_feld_wie_heute(F):
+    """Alte API und alte Datenbank: kein stimme_wahl, keine Stimmenliste eingespritzt -> die Markenstimme spricht und
+    wird gemeldet, wie vor Brief 9; eine alte FakeApi ohne stimmen() stoert nicht."""
+    _, api = _wahl_api(api_klasse=FakeApi)
+    assert ein_durchlauf(api, fragen=Fragen(), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "anna")] and api.rufe("szene_clip")[0]["stimme"] == "anna"
+    assert not api.rufe("hinweis")
+
+
+def test_ohne_feststellbare_liste_wartet_eine_gewaehlte_stimme(F):
+    _, api = _wahl_api("eigene-b")
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=lambda: Stimmen(None, False), **F) == "stimme_fehlt"
+    assert not sprechen_fake.gerufen and api.rufe("stimmen") == [{"namen": []}]
+
+
+def test_arbeiter_meldet_nur_namen_hoechstens_zwanzig(F):
+    namen = [f"s{i:02d}" for i in range(25)]
+    api = StimmenApi([])
+    ein_durchlauf(api, fragen=Fragen(), stimmen=lambda: Stimmen(frozenset(namen), True), **F)
+    assert api.rufe("stimmen") == [{"namen": sorted(namen)[:20]}]
+
+
+def test_melden_scheitert_still(F):
+    class Kaputt(StimmenApi):
+        def stimmen(self, namen):
+            raise ApiFehler(404, "Not Found")
+    _, api = _wahl_api("eigene-b", api_klasse=Kaputt)
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "eigene-b"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, "eigene-b")]
+
+
+def test_liste_wirft_szene_mit_wahl_wartet(F):
+    def kaputt():
+        raise OSError("weg")
+    _, api = _wahl_api("eigene-b")
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=kaputt, **F) == "stimme_fehlt"
+    assert not sprechen_fake.gerufen
+    _, api = _wahl_api()                                         # ohne Wahl: Markenstimme wie bisher
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=kaputt, **F) == "clip"

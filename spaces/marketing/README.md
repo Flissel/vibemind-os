@@ -91,10 +91,41 @@ Zustandswechsel ist eine SQL-Funktion `marketing.video_*`.
   `TON_ELEVENLABS_STIMMEN` (`{"standard": "<voice_id>"}`), Tonformat aus `ELEVENLABS_FORMAT` (`pcm_44100` gibt es
   erst ab dem Pro-Tarif; `mp3_44100_192` geht im Creator-Tarif). Faellt ElevenLabs aus, scheitert die Szene mit
   einem klaren Satz; eine lokale Stimme gibt es in diesem Modus nicht.
-- Aussehen einer anderen Firma: `WERKBANK_ERKLAER_MARKEN = "Muster=Firmenordner|Anzeigename|Logo-Datei;..."` am Werkbank-Arbeiter.
+- Tagesgrenze fuer ElevenLabs (seit 15.12.2026): `WERKBANK_ELEVENLABS_TAG` am Werkbank-Arbeiter ist die Hoechstzahl
+  der Szenen am Tag ueber ElevenLabs (ganze Zahl ab 0, Standard 40; ungueltig gilt ebenfalls 40). Gezaehlt wird in
+  `%LOCALAPPDATA%\VibeMind\elevenlabs_tag\<JJJJ-MM-TT>.jsonl` (eine Datei je Tag, ohne Text und Schluessel). An der
+  Grenze wartet die Szene bis morgen, ohne Fehler, und das Werk bekommt einmal am Tag einen Hinweis. Fail-closed:
+  Ist der Zaehler nicht lesbar oder schreibbar, wird nicht gesprochen; die Szene wartet mit eigenem Hinweis. Eine
+  Ersatzstimme gibt es nicht, weder an der Grenze noch bei einem Ausfall. Hinweise kommen nur an Werke, die wirklich
+  eine Szene zum Sprechen haben. Randfall im Dienst-Modus (Sprech-Dienst :8138): Ob der Dienst ElevenLabs nimmt,
+  zeigt erst seine Antwort. Wechselt der Weg am selben Tag von direkt auf den Dienst, kann bei vollem Zaehler noch
+  genau eine Szene durchgehen. Am PC laeuft der Direktmodus.
+- Aussprache je Firma (seit 15.12.2026): An jeder Szene der Pruefseite traegt der Betreiber "Wort -> so sprechen" ein;
+  das gilt fuer alle Videos dieser Firma, nie fuer eine andere. Abgelegt in
+  `<MARKETING_FIRMEN_ABLAGE>/_aussprache/aussprache-<mandant>.json` (nur ueber die Pult-Routen, atomar; hoechstens 200
+  Eintraege, Wort bis 60, Lautung bis 80 Zeichen). Der Arbeiter verbindet sie je Sprechen mit der gemeinsamen Liste am
+  PC (`aussprache.json` des Sprech-Dienstes); die Firma geht vor. Die Lautung wird woertlich eingesetzt, die
+  Untertitel behalten den Originaltext. Achtung: Auch ohne Firmenliste laeuft die gemeinsame Liste jetzt durch diese
+  Verbindung. Eintraege der gemeinsamen Datei mit Wort oder Lautung ueber 200 Zeichen, und alles jenseits von 400
+  Eintraegen insgesamt, fallen dabei still weg.
+- Stimmwahl je Video und je Szene (seit 15.12.2026, Migration 116): Auf der Pruefseite waehlt der Betreiber im Kopf
+  eine Stimme fuers ganze Video und an jeder Szene eine eigene ("wie Firma" = keine Wahl). Es gilt: Szene, sonst
+  Video, sonst Markenstimme, sonst `standard`. Zur Auswahl stehen nur die SCHLUESSELNAMEN, die der Werkbank-Arbeiter
+  meldet (direkter Weg: die Schluessel aus `TON_ELEVENLABS_STIMMEN`; Weg ueber den Sprech-Dienst: die `<name>.wav` in
+  `TON_STIMMEN_ORDNER` plus `standard`), nie Stimmen-IDs; die API haelt hoechstens 20 Namen nur im Speicher (nach
+  einem Neustart bis zur naechsten Meldung leer, dann keine Auswahl). Mit hoechstens einem Namen gibt es keine
+  Auswahl. Eine Aenderung spricht nichts; die neue Stimme gilt beim naechsten Sprechen (z. B. mit "Nur Ton neu").
+  Ist eine gewaehlte Stimme am Sprech-Rechner nicht eingetragen, wartet die Szene vor dem Nehmen (nichts gesprochen,
+  nichts gezaehlt) mit einem Hinweis am Werk, einmal je Tag. Ausnahme auf dem direkten Weg: Ist nichts gewaehlt und
+  die Markenstimme nicht eingetragen, spricht wie bisher die Standardstimme, gemeldet jetzt ehrlich als `standard`.
+- Aussehen einer anderen Firma: `WERKBANK_ERKLAER_MARKEN = "Muster=Firmenordner|Anzeigename|Logo-Datei|Mandanten;..."` am Werkbank-Arbeiter.
   Das Muster (`*`, `?`, Gross-/Kleinschreibung egal) passt auf den Namen des Konzepts aus Rowboat
   (`eingabe.konzept.name`); Farbe, Schriften und Logo kommen dann aus `companys/<Firmenordner>/Marke.md`, der
   Anzeigename steht in der Kopfzeile; eine eigene Logo-Datei (ganzer Pfad, freiwillig) geht vor dem Logo des Ordners.
+  Das vierte Feld (15.12.2026) nennt kommagetrennt die Mandanten, fuer die der Eintrag gilt; ohne Liste gilt er fuer
+  keinen. Der Zusatz `+fakten` an einem Mandanten erlaubt auch die Fakten der Firma im Kontext, sonst nur Aussehen,
+  Ton (mit Beispielsaetzen aus den Unterlagen der Firma) und Grund. Ton, Grund und Fakten der Firma gelten nur mit Erklaer-Rahmen (`eingabe.stil = "erklaer"` oder
+  `WERKBANK_ERKLAER=1`).
   Der Mandant des Auftrags bleibt, wie er ist. Gilt nur im Rahmen des Erklaervideos.
 - Verlinkung der Videos (Vorlage `ausgaenge`, Zusatzfeld `mehr`): die letzte Folie zeigt drei Ausgaenge (`tiefer` =
   Beispiel, `seitlich` = naechster Baustein, `zurueck` = Hauptvideo, auf Wunsch `zurueck_bei` als Zeitmarke wie

@@ -5,10 +5,19 @@ Jeder Satz bekommt den vorigen und den naechsten als Kontext (Satzmelodie bei El
 werden mit PAUSE_S Stille zu EINER WAV zusammengefuegt; Start und Dauer jedes Satzes stammen aus den
 tatsaechlich geschriebenen Daten, nicht aus Kopfzeilen des Dienstes.
 
-Eine Szene hat nie zwei Stimmen: faellt ElevenLabs mitten in der Szene aus (Antwort 502 mit
-X-Ton-Engine-Fehler) - oder melden die Saetze verschiedene Engines -, werden ALLE Saetze der Szene neu mit
-engine="chatterbox" gesprochen und `rueckfall` ist True. Spaetere Schritte warnen damit vor Videos, die
-Szenen mit verschiedenen Stimmen mischen. Fehlertexte: kurze Saetze oder Typnamen, nie der Sprechtext.
+Eine Szene hat nie zwei Stimmen, und die Werkbank hat keine Ersatzstimme (Pruefer 15.12.2026): faellt
+ElevenLabs mitten in der Szene aus (Antwort 502 mit X-Ton-Engine-Fehler) - oder melden die Saetze
+verschiedene Engines -, endet die Szene mit StimmeFehler (`elevenlabs` = True) und wird ueber „Nochmal
+versuchen“ neu ausgeloest. Frueher sprach dann die ganze Szene lokal; damit bekam sie still eine andere Stimme
+als der Rest des Videos. Spricht der Dienst von Anfang an lokal, melden alle Saetze dieselbe lokale Engine und
+nichts davon greift. `rueckfall` bleibt im Ergebnis (immer False). Fehlertexte: kurze Saetze oder Typnamen,
+nie der Sprechtext.
+
+Tagesgrenze (Brief 5, 15.12.2026): `Tageszaehler` fuehrt am PC eine Zeile je mit ElevenLabs gesprochener Szene
+(%LOCALAPPDATA%\\VibeMind\\elevenlabs_tag\\<JJJJ-MM-TT>.jsonl, gleiche Machart wie die Abo-Tagesdatei:
+O_APPEND, ein write je Zeile, fuehrender Zeilenumbruch). Eine Zeile nennt nur Art, Zeit, Auftrags-Kurzkennung,
+Szenennummer, Weg und Ergebnis - nie Text, Schluessel oder Stimmen-ID. Die Grenze kommt aus
+WERKBANK_ELEVENLABS_TAG (`tagesgrenze`); geprueft und gebucht wird im Werkbank-Arbeiter.
 
 Ohne Sprech-Dienst (29.11.2026, Felix: "ElevenLabs einschalten, so dass der Ton-Dienst ausbleiben kann"):
 mit WERKBANK_STIMME=elevenlabs spricht die Werkbank jeden Satz direkt ueber die ElevenLabs-API (dieselbe
@@ -19,29 +28,125 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
+import re
 import subprocess
 import tempfile
 import urllib.error
 import urllib.request
 import wave
 from dataclasses import dataclass
+from datetime import date, datetime
 from pathlib import Path
 
 from spaces.marketing.claw.video_saetze import saetze as saetze_trennen
 
+LOG = logging.getLogger("video_stimme")
 DIENST = os.environ.get("TON_DIENST_URL", "http://127.0.0.1:8138")
 PAUSE_S = 0.15                 # Stille zwischen zwei Saetzen
 ZIEL_RATE = 48000              # gemeinsame Rate, wenn die Saetze verschieden ankommen
 SATZ_ZEITLIMIT_S = 300         # ein Satz; der erste laedt das Modell
+TAG_VORGABE = 40               # Szenen am Tag ueber ElevenLabs, wenn WERKBANK_ELEVENLABS_TAG fehlt oder ungueltig ist
+_TAG_WERT = re.compile(r"[0-9]{1,6}")
+_GRENZE_GEWARNT = False        # die Warnzeile zu einem ungueltigen Wert nur einmal je Prozess
 
 
 class StimmeFehler(Exception):
-    """Die Szene konnte nicht gesprochen werden. `grund` ist ein kurzer deutscher Satz oder Typname."""
+    """Die Szene konnte nicht gesprochen werden. `grund` ist ein kurzer deutscher Satz oder Typname.
+    `elevenlabs` = True: ElevenLabs sollte sprechen (und hat womoeglich schon Saetze gesprochen)."""
 
-    def __init__(self, grund: str):
+    def __init__(self, grund: str, elevenlabs: bool = False):
         super().__init__(grund)
         self.grund = grund
+        self.elevenlabs = elevenlabs
+
+
+class ZaehlerFehler(Exception):
+    """Der Tageszaehler liess sich nicht lesen oder schreiben (nur der Typname, nie ein Pfad)."""
+
+
+def tagesgrenze() -> int:
+    """Hoechstzahl der Szenen am Tag ueber ElevenLabs: WERKBANK_ELEVENLABS_TAG (ganze Zahl ab 0), sonst
+    TAG_VORGABE. Ein ungueltiger Wert gilt wie die Vorgabe; dazu eine Warnzeile ohne den Wert."""
+    global _GRENZE_GEWARNT
+    roh = os.environ.get("WERKBANK_ELEVENLABS_TAG", "").strip()
+    if not roh:
+        return TAG_VORGABE
+    if _TAG_WERT.fullmatch(roh):
+        return int(roh)
+    if not _GRENZE_GEWARNT:
+        _GRENZE_GEWARNT = True
+        LOG.warning("WERKBANK_ELEVENLABS_TAG ist keine ganze Zahl - es gilt die Vorgabe %d", TAG_VORGABE)
+    return TAG_VORGABE
+
+
+class Tageszaehler:
+    """Zaehldatei je Tag fuer das Sprechen ueber ElevenLabs. Zeilen mit art "sprechen" zaehlen (eine je Szene),
+    "ergebnis"-Zeilen nicht; eine unlesbare Zeile zaehlt vorsichtshalber mit. Ein Schreiber (der Arbeiter), also
+    keine Sperre. Jeder Lese- oder Schreibfehler wird ZaehlerFehler (fail-closed beim Aufrufer)."""
+
+    def __init__(self, ordner: Path | None = None, heute=date.today, jetzt=datetime.now):
+        self._ordner, self._heute, self._jetzt = ordner, heute, jetzt
+
+    def ordner(self) -> Path:
+        if self._ordner is not None:
+            return Path(self._ordner)
+        wurzel = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(wurzel) / "VibeMind" / "elevenlabs_tag"
+
+    def _datei(self) -> Path:
+        return self.ordner() / f"{self._heute():%Y-%m-%d}.jsonl"
+
+    def stand(self) -> tuple[int, bool]:
+        """(gezaehlte Szenen heute, hat heute der Sprech-Dienst ueber ElevenLabs gesprochen)."""
+        datei = self._datei()
+        try:
+            if not datei.exists():
+                return 0, False
+            roh = datei.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            raise ZaehlerFehler(type(e).__name__) from None
+        zahl, dienst = 0, False
+        for zeile in roh.splitlines():
+            if not zeile.strip():
+                continue
+            try:
+                z = json.loads(zeile)
+            except ValueError:
+                zahl += 1
+                continue
+            if not isinstance(z, dict):
+                zahl += 1
+                continue
+            if z.get("art") == "sprechen":
+                zahl += 1
+            dienst = dienst or z.get("weg") == "dienst"
+        return zahl, dienst
+
+    def schreibbar(self) -> None:
+        """Ordner und Tagesdatei zum Anhaengen oeffnen, ohne etwas zu schreiben."""
+        try:
+            datei = self._datei()
+            datei.parent.mkdir(parents=True, exist_ok=True)
+            os.close(os.open(datei, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644))
+        except OSError as e:
+            raise ZaehlerFehler(type(e).__name__) from None
+
+    def buchen(self, art: str, auftrag8: str, szene: int, weg: str, ergebnis: str) -> None:
+        zeile = {"art": art, "zeit": self._jetzt().isoformat(timespec="seconds"), "auftrag": str(auftrag8)[:8],
+                 "szene": int(szene), "weg": weg, "ergebnis": ergebnis}
+        daten = ("\n" + json.dumps(zeile, ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            datei = self._datei()
+            datei.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(datei, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
+            try:
+                os.write(fd, daten)
+            finally:
+                os.close(fd)
+        except OSError as e:
+            raise ZaehlerFehler(type(e).__name__) from None
 
 
 @dataclass
@@ -55,7 +160,7 @@ class Satz:
 class Gesprochen:
     saetze: list[Satz]
     engine: str            # 'elevenlabs' | 'chatterbox' - eine Engine fuer die ganze Szene
-    rueckfall: bool        # True: ElevenLabs sollte sprechen, die Szene kam komplett lokal
+    rueckfall: bool        # frueher: die Szene kam komplett lokal; seit 15.12. von szene_sprechen immer False
     wav: Path
     dauer_s: float
 
@@ -102,17 +207,56 @@ def _post_elevenlabs(nutzlast: dict) -> tuple[int, dict, bytes]:
     from spaces.marketing.claw import ton_dienst   # erst hier: nur dieser Modus braucht das Modul
     if nutzlast.get("engine") == "chatterbox" or not _schluessel_laden():
         return 503, {}, b""
+    extra = {"aussprache": nutzlast["aussprache"]} if isinstance(nutzlast.get("aussprache"), dict) else {}
     try:
         wav = ton_dienst.sprechen_elevenlabs(str(nutzlast.get("text") or ""), str(nutzlast.get("sprache") or "de"),
                                              str(nutzlast.get("stimme") or "standard"),
                                              vorher=str(nutzlast.get("vorher") or ""),
-                                             nachher=str(nutzlast.get("nachher") or ""))
+                                             nachher=str(nutzlast.get("nachher") or ""), **extra)
         wav = ton_dienst._stille_gekuerzt(wav)
     except ton_dienst.ElevenLabsFehler as e:
         return 502, {"X-Ton-Engine-Fehler": str(e)[:80]}, b""
     except (RuntimeError, OSError) as e:            # ffmpeg beim Kuerzen der Stille
         return 502, {"X-Ton-Engine-Fehler": type(e).__name__}, b""
     return 200, {"X-Ton-Engine": "elevenlabs"}, wav
+
+
+# --- Bekannte Stimmen (Brief 9, 15.12.2026) ------------------------------------------------------------------------
+# Welche Stimmnamen kennt dieser Sprech-Rechner? Nur die SCHLUESSELNAMEN, nie die Stimmen-IDs: der Arbeiter meldet
+# sie der API (fuer die Auswahl auf der Seite) und prueft damit eine gewaehlte Stimme vor dem Sprechen.
+STIMME_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")        # wie Migration 116
+_STIMME_ID = re.compile(r"[A-Za-z0-9]{8,64}")                 # wie ton_dienst.elevenlabs_stimme
+
+
+@dataclass(frozen=True)
+class Stimmen:
+    """namen: die eingetragenen Namen; None = hier nicht feststellbar. standard_ersatz: direkter Weg, eine nicht
+    eingetragene MARKENSTIMME spricht (wie bisher) mit der Standardstimme und wird ehrlich als "standard" gemeldet."""
+    namen: frozenset | None
+    standard_ersatz: bool
+
+
+def bekannte_stimmen() -> Stimmen:
+    """Direkter Weg (WERKBANK_STIMME=elevenlabs): die Schluessel aus TON_ELEVENLABS_STIMMEN, deren Wert eine
+    gueltige ID ist (die Werte bleiben hier). Weg ueber den Sprech-Dienst: die Stimmproben <name>.wav in
+    TON_STIMMEN_ORDNER plus "standard"; ohne lesbaren Ordner nicht feststellbar (None)."""
+    if direkt_elevenlabs():
+        try:
+            roh = json.loads(os.environ.get("TON_ELEVENLABS_STIMMEN", "") or "{}")
+        except ValueError:
+            roh = {}
+        if not isinstance(roh, dict):
+            roh = {}
+        return Stimmen(frozenset(k for k, v in roh.items() if isinstance(k, str) and STIMME_NAME.fullmatch(k)
+                                 and isinstance(v, str) and _STIMME_ID.fullmatch(v)), True)
+    ordner = os.environ.get("TON_STIMMEN_ORDNER", "").strip()
+    if not ordner or not Path(ordner).is_dir():
+        return Stimmen(None, False)
+    try:
+        namen = {p.stem for p in Path(ordner).glob("*.wav") if p.is_file() and STIMME_NAME.fullmatch(p.stem)}
+    except OSError:
+        return Stimmen(None, False)
+    return Stimmen(frozenset(namen | {"standard"}), False)
 
 
 def stimme_bereit(url: str | None = None) -> bool:
@@ -176,14 +320,19 @@ def _vereinheitlichen(wavs: list[bytes]) -> list[tuple[tuple[int, int, int], byt
     return neu
 
 
-def _durchlauf(teile: list[str], stimme: str, sprache: str, engine: str, senden) -> tuple[str, list[bytes]] | None:
-    """Alle Saetze mit einer Engine-Vorgabe sprechen. None = ElevenLabs fiel aus (nur bei engine='auto').
-    Ergebnis (engine, wavs); melden die Saetze verschiedene Engines, ist die Szene gemischt -> None."""
+def _durchlauf(teile: list[str], stimme: str, sprache: str, engine: str, senden,
+               aussprache: dict[str, str] | None = None) -> tuple[str, list[bytes]] | None:
+    """Alle Saetze mit einer Engine-Vorgabe sprechen. None = ElevenLabs fiel aus (502 mit X-Ton-Engine-Fehler,
+    nur bei engine='auto'; danach wird kein Satz mehr geschickt). Ergebnis (engine, wavs); melden die Saetze
+    verschiedene Engines, ist die Szene gemischt -> StimmeFehler. aussprache: die verbundene Liste, geht in jede
+    Nutzlast (nur wenn nicht leer)."""
     wavs, engines = [], set()
     for i, text in enumerate(teile):
         nutzlast = {"text": text, "vorher": teile[i - 1] if i > 0 else "",
                     "nachher": teile[i + 1] if i + 1 < len(teile) else "",
                     "sprache": sprache, "stimme": stimme, "engine": engine}
+        if aussprache:
+            nutzlast["aussprache"] = aussprache
         try:
             status, kopf, rumpf = senden(nutzlast)
         except (OSError, ValueError) as e:     # Dienst weg, Zeitlimit, kaputte Antwort
@@ -195,13 +344,19 @@ def _durchlauf(teile: list[str], stimme: str, sprache: str, engine: str, senden)
         engines.add(_kopf(kopf, "X-Ton-Engine") or "unbekannt")
         wavs.append(rumpf)
     if len(engines) != 1:
-        return None
+        raise StimmeFehler("Der Sprech-Dienst lieferte keine einheitliche Stimme; eine Ersatzstimme gibt es in "
+                           "der Werkbank nicht.", elevenlabs="elevenlabs" in engines)
     return engines.pop(), wavs
 
 
-def szene_sprechen(text: str, stimme: str, ordner: Path, senden=None, sprache: str = "de") -> Gesprochen:
+def szene_sprechen(text: str, stimme: str, ordner: Path, senden=None, sprache: str = "de",
+                   aussprache: dict | None = None) -> Gesprochen:
     """Szenentext -> eine WAV `ordner/stimme.wav` plus Start und Dauer je Satz. `stimme` nennt der Aufrufer
-    (Stimmprobe im Ordner des Dienstes); hier steht kein Stimmname fest."""
+    (Stimmprobe im Ordner des Dienstes); hier steht kein Stimmname fest.
+    aussprache (Brief 6): die Liste der Firma des Werks. Sie wird hier mit der gemeinsamen Liste dieses Rechners
+    verbunden (die Firma geht vor) und geht an beide Wege gleich: als Feld `aussprache` im /satz-Rumpf bzw. an
+    sprechen_elevenlabs. Ersetzt wird erst beim Sprechen; die Saetze (Untertitel) behalten den Originaltext. Ohne
+    Angabe (None) bleibt alles wie bisher."""
     direkt = senden is None and direkt_elevenlabs()
     if senden is None:
         senden = _post_elevenlabs if direkt else _post
@@ -210,14 +365,17 @@ def szene_sprechen(text: str, stimme: str, ordner: Path, senden=None, sprache: s
         raise StimmeFehler("Kein Text zum Sprechen.")
     if direkt and not _schluessel_laden():
         raise StimmeFehler("Der ElevenLabs-Schluessel fehlt (ELEVENLABS_API_KEY).")
-    ergebnis = _durchlauf(teile, stimme, sprache, "auto", senden)
-    rueckfall = ergebnis is None
-    if rueckfall and direkt:
-        raise StimmeFehler("ElevenLabs hat die Szene nicht gesprochen; eine lokale Stimme gibt es in diesem Modus nicht.")
-    if rueckfall:     # ElevenLabs fiel aus oder die Engines waren gemischt: alles lokal, nichts gemischt
-        ergebnis = _durchlauf(teile, stimme, sprache, "chatterbox", senden)
-        if ergebnis is None:
-            raise StimmeFehler("Der Sprech-Dienst lieferte keine einheitliche Stimme.")
+    verzeichnis = None
+    if aussprache is not None:
+        from spaces.marketing.claw import ton_dienst
+        verzeichnis = ton_dienst.aussprache_verbinden(aussprache)
+    ergebnis = _durchlauf(teile, stimme, sprache, "auto", senden, verzeichnis)
+    if ergebnis is None and direkt:
+        raise StimmeFehler("ElevenLabs hat die Szene nicht gesprochen; eine lokale Stimme gibt es in diesem Modus "
+                           "nicht.", elevenlabs=True)
+    if ergebnis is None:     # kein Rueckfall auf eine lokale Stimme (Pruefer 15.12.): die Szene scheitert
+        raise StimmeFehler("ElevenLabs hat die Szene nicht gesprochen; eine Ersatzstimme gibt es in der Werkbank "
+                           "nicht.", elevenlabs=True)
     engine, wavs = ergebnis
 
     gelesen = _vereinheitlichen(wavs)
@@ -239,4 +397,4 @@ def szene_sprechen(text: str, stimme: str, ordner: Path, senden=None, sprache: s
             liste.append(Satz(satz_text, gesamt / rate, frames / rate))
             w.writeframes(daten)
             gesamt += frames
-    return Gesprochen(saetze=liste, engine=engine, rueckfall=rueckfall, wav=ziel, dauer_s=gesamt / rate)
+    return Gesprochen(saetze=liste, engine=engine, rueckfall=False, wav=ziel, dauer_s=gesamt / rate)

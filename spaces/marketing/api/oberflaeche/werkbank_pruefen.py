@@ -18,6 +18,7 @@ import hashlib
 import re
 import unicodedata
 import uuid
+from datetime import date
 from pathlib import Path
 
 from fastapi import Request
@@ -27,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 from spaces.marketing.api.oberflaeche import daten, huelle, medien, werkbank
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 from spaces.marketing.api.oberflaeche.werkbank import MIT_CLIP, SEITE, WUNSCH_MAX, _CLIP, _ganz, _kurz, _liste
+from spaces.marketing.claw import ton_dienst
 
 SKRIPT = f"{SEITE}/pruefen.js"
 SKRIPT_DATEI = Path(__file__).resolve().parent / "werkbank_pruefen.js"
@@ -39,6 +41,11 @@ SELBST_STAENDE = ("text_wartet", "text_ok", "clip_wartet", "fertig")
 AN_SALES_STAND = "werkbank"
 BEI_SALES = ("erzeugt", "wartet_freigabe")
 BEENDET = ("fertig", "abgebrochen", "fehler", "abgelaufen")     # Auftrag zu Ende: die Seite ist nur noch zum Lesen
+# Nur Ton neu (15.12.): wie video_szene_oeffnen (099) nur in diesen Auftragsstaenden und nur aus einer fertigen Szene
+TON_STAENDE = (AN_SALES_STAND, *BEI_SALES)
+TON_LAEUFT = ("text_ok", "wird_erzeugt")      # die Szene wird gerade neu gesprochen
+# Aussprache je Firma (Brief 6): die Zeile steht an Szenen in diesen Staenden, solange das Video offen ist
+AUSSPRACHE_STAENDE = ("fertig", "text_ok")
 
 TEXTE = {
     "de": {
@@ -82,6 +89,8 @@ TEXTE = {
                     "Auftrag.",
         "deckel": "Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter geht es mit „Verbessern“ oder „Ganz "
                   "neu ab Gliederung“.",
+        "tagesgrenze": "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die Szene wartet bis morgen.",
+        "zaehler_kaputt": "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet.",
         "p_gliederung_wunsch": "Die Gliederung kam nicht durch. Mit „Ganz neu ab Gliederung“ und deinem Wunsch geht es "
                                "weiter.",
         "p_wunsch": "Eine Szene kam nicht durch. Schreib deinen Wunsch dazu und drück „Verbessern“.",
@@ -106,6 +115,33 @@ TEXTE = {
         "e_nicht_gesendet": "Nicht sicher angekommen: Die Verbindung ist abgebrochen.",
         "e_nicht_uebernommen": "Nicht übernommen: Ein eigener Text zählt erst mit „Verbessern“.",
         "e_wunsch": "Dein Wunsch", "e_text": "Dein Text",
+        # Nur Ton neu (15.12.)
+        "ton_neu": "Nur Ton neu",
+        "ton_neu_satz": "Spricht den Text dieser Szene neu, ohne ihn zu ändern. Das ist ein bezahlter "
+                        "ElevenLabs-Aufruf.",
+        "m_ton_neu": "Die Szene wird neu gesprochen.",
+        "m_ton_laeuft": "Läuft schon: Diese Szene wird gerade neu gesprochen.",
+        # Aussprache je Firma (Brief 6)
+        "aus_titel": "Aussprache:", "aus_wort": "Wort", "aus_sprechen": "so sprechen",
+        "aus_merken": "Merken", "aus_entfernen": "Entfernen",
+        "aus_satz": "Gilt für alle Videos dieser Firma. Danach \u201aNur Ton neu\u2018 drücken.",
+        "m_aussprache": "Aussprache gemerkt.", "m_aussprache_weg": "Aussprache entfernt.",
+        # Stimmwahl (Brief 9)
+        "stimme": "Stimme", "stimme_wie_firma": "wie Firma", "stimme_wie_video": "wie das Video",
+        "stimme_uebernehmen": "Übernehmen", "stimme_nicht_eingetragen": "nicht eingetragen",
+        "stimme_satz": "Die neue Stimme gilt beim nächsten Sprechen, z. B. mit \u201aNur Ton neu\u2018.",
+        "stimme_fehlt": "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet.",
+        "stimmen_gemischt": "In diesem Video sprechen {n} Stimmen.",
+        "m_stimme": "Stimme gespeichert. Sie gilt beim nächsten Sprechen.",
+        "f_aus_leer": "Aussprache: Wort und „so sprechen“ dürfen nicht leer sein.",
+        "f_aus_lang": "Aussprache: Wort höchstens {w} Zeichen, „so sprechen“ höchstens {l} Zeichen.",
+        "f_aus_steuer": "Aussprache: bitte ohne Zeilenumbrüche oder Steuerzeichen.",
+        "f_aus_voll": "Aussprache: höchstens {n} Einträge je Firma. Bitte zuerst einen entfernen.",
+        # Kasten der laufenden Szene (Brief 8)
+        "kasten_titel": "Laufende Szene",
+        "kasten_kopf": "Szene {nr} von {n} · {von}–{bis}", "kasten_kopf_ab": "Szene {nr} von {n} · ab {von}",
+        # Marke einer noch nicht geschickten Eingabe im Kopf der Szene (Brief 8b)
+        "notiert": "Wunsch notiert", "gespeichert": "Wunsch gespeichert",
     },
     "en": {
         "hinweis": "Watch the video, read the texts and write down a wish per scene. “Improve” rebuilds the scenes "
@@ -146,6 +182,8 @@ TEXTE = {
         "gesendet": "Already sent. This video can no longer be changed; a new version would be a new order.",
         "deckel": "All model calls for this version are used up. Carry on with “Improve” or “Start again from the "
                   "outline”.",
+        "tagesgrenze": "Daily limit for ElevenLabs reached ({n} scenes today). The scene waits until tomorrow.",
+        "zaehler_kaputt": "The counter for ElevenLabs is not usable right now. The scene waits.",
         "p_gliederung_wunsch": "The outline did not get through. Carry on with “Start again from the outline” and your "
                                "wish.",
         "p_wunsch": "A scene did not get through. Write your wish for it and press “Improve”.",
@@ -169,6 +207,28 @@ TEXTE = {
         "e_nicht_gesendet": "May not have arrived: the connection was interrupted.",
         "e_nicht_uebernommen": "Not taken over: your own text only counts with “Improve”.",
         "e_wunsch": "Your wish", "e_text": "Your text",
+        "ton_neu": "Voice only, again",
+        "ton_neu_satz": "Speaks the text of this scene again without changing it. This is a paid ElevenLabs call.",
+        "m_ton_neu": "The scene is being voiced again.",
+        "m_ton_laeuft": "Already running: this scene is being voiced again right now.",
+        "aus_titel": "Pronunciation:", "aus_wort": "Word", "aus_sprechen": "say it like",
+        "aus_merken": "Save", "aus_entfernen": "Remove",
+        "aus_satz": "Applies to all videos of this company. Then press \u201cVoice only, again\u201d.",
+        "m_aussprache": "Pronunciation saved.", "m_aussprache_weg": "Pronunciation removed.",
+        "stimme": "Voice", "stimme_wie_firma": "like the company", "stimme_wie_video": "like the video",
+        "stimme_uebernehmen": "Apply", "stimme_nicht_eingetragen": "not set up",
+        "stimme_satz": "The new voice applies the next time the scene is voiced, e.g. with \u201cVoice only, "
+                       "again\u201d.",
+        "stimme_fehlt": "The voice \u201c{name}\u201d is not set up on the speech computer. The scene waits.",
+        "stimmen_gemischt": "{n} voices speak in this video.",
+        "m_stimme": "Voice saved. It applies the next time the scene is voiced.",
+        "f_aus_leer": "Pronunciation: word and “say it like” must not be empty.",
+        "f_aus_lang": "Pronunciation: word at most {w} characters, “say it like” at most {l} characters.",
+        "f_aus_steuer": "Pronunciation: please no line breaks or control characters.",
+        "f_aus_voll": "Pronunciation: at most {n} entries per company. Please remove one first.",
+        "kasten_titel": "Current scene",
+        "kasten_kopf": "Scene {nr} of {n} · {von}–{bis}", "kasten_kopf_ab": "Scene {nr} of {n} · from {von}",
+        "notiert": "Wish noted", "gespeichert": "Wish saved",
     },
 }
 
@@ -183,6 +243,14 @@ def _sek(wert, null_ok: bool = False) -> str:
     if isinstance(wert, bool) or not isinstance(wert, (int, float)) or wert < 0 or (wert == 0 and not null_ok):
         return ""
     return str(round(float(wert), 3))
+
+
+def uhr(sekunden) -> str:
+    """Zeitpunkt im Video als m:ss (abgerundet wie die Anzeige des Players, 0 gilt); leer, wenn unbekannt."""
+    if isinstance(sekunden, bool) or not isinstance(sekunden, (int, float)) or sekunden < 0:
+        return ""
+    s = int(sekunden)
+    return f"{s // 60}:{s % 60:02d}"
 
 
 def _szenen(werk: dict) -> list[dict]:
@@ -264,6 +332,39 @@ def text_norm(text) -> str:
 def text_marke(text) -> str:
     """Der Text, den die Seite im Feld zeigte (h-{nr}): nur was davon abweicht, ist ein eigener Text."""
     return _marke("text", text_norm(text))
+
+
+def ton_neu_erlaubt(szene: dict, auftrag_stand, offen: bool) -> bool:
+    """Nur Ton neu: eine fertige Szene ohne Fehler (mit Fehler gilt Nochmal versuchen), solange das Video offen ist
+    und der Auftrag in TON_STAENDE steht. Waehrend die Szene neu gesprochen wird, ist sie nicht fertig: kein Knopf."""
+    return offen and auftrag_stand in TON_STAENDE and szene.get("stand") == "fertig" and not szene.get("fehler")
+
+
+def aussprache_eintraege(d: dict) -> dict[str, str] | None:
+    """Die Liste der Firma aus dem frischen Stand (pult_werk, Feld aussprache); None, wenn die Ablage nicht
+    eingerichtet ist oder die Daten das Feld nicht haben: dann gibt es keine Zeile."""
+    roh = d.get("aussprache") if isinstance(d, dict) else None
+    if not isinstance(roh, dict) or roh.get("eingerichtet") is not True:
+        return None
+    eintraege = roh.get("eintraege")
+    if not isinstance(eintraege, dict):
+        return {}
+    return {wort: laut for wort, laut in eintraege.items() if isinstance(wort, str) and isinstance(laut, str)}
+
+
+def aussprache_erlaubt(szene: dict, offen: bool) -> bool:
+    """Aussprache-Zeile: an Szenen in fertig und text_ok, solange das Video offen ist (nicht gesendet, nicht
+    beendet)."""
+    return offen and szene.get("stand") in AUSSPRACHE_STAENDE
+
+
+def aussprache_szene_erlaubt(d: dict, nr: int) -> bool:
+    """Fuer die Wege der Zeile: dieselbe Regel wie auf der Seite, gegen den frischen Stand."""
+    werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
+    szene = next((s for s in _szenen(werk) if s["nr"] == nr), None)
+    gesendet = d.get("gesendet") is True or werk.get("gesendet") is True
+    offen = not gesendet and d.get("stand") not in BEENDET
+    return szene is not None and aussprache_eintraege(d) is not None and aussprache_erlaubt(szene, offen)
 
 
 def _selbst_geaendert(szene: dict) -> bool:
@@ -360,9 +461,32 @@ def player_html(k: Kontext, werk: dict, szenen: list[dict], m: str, video: str, 
         f'<span{"" if m == "video" or (m == "clips" and clips.get(s["nr"])) else ohne} data-nr="{s["nr"]}" '
         f'data-dauer="{_sek(s.get("dauer_s"))}">{s["nr"]}</span>' for s in szenen)
     spur = f'<div class="spur" aria-hidden="true">{abschnitte}</div>' if szenen else ""
+    kasten = kasten_html(k) if m == "video" and quelle and szenen else ""
     return (f'<section class="buehne"><div class="spieler">{buehne}{spur}'
             f'<p class="lauf" data-lauf hidden data-vorlage="{e(k.t(TEXTE, "lauf"))}"></p>'
-            f'<p class="fehler" data-abspielfehler hidden>{e(k.t(TEXTE, "abspielfehler"))}</p></div></section>')
+            f'<p class="fehler" data-abspielfehler hidden>{e(k.t(TEXTE, "abspielfehler"))}</p></div>{kasten}</section>')
+
+
+def kasten_html(k: Kontext) -> str:
+    """Kasten der laufenden Szene (Brief 8), nur mit fertigem Video: eine leere Huelle mit Ueberschrift, verborgen.
+    Erst das Skript zeigt sie und verschiebt den Rumpf (.kasten-rumpf) der laufenden Szene hinein; ohne Skript bleibt
+    die Seite wie vorher. Die Kopfzeile sagt einen Szenenwechsel hoeflich an; das Skript schreibt sie nur beim
+    Wechsel."""
+    return (f'<section class="kasten" id="wb-kasten" hidden aria-labelledby="wb-kasten-titel">'
+            f'<h2 id="wb-kasten-titel">{e(k.t(TEXTE, "kasten_titel"))}</h2>'
+            f'<p class="kasten-kopf" aria-live="polite" data-kasten-kopf></p>'
+            f'<div class="kasten-inhalt" data-kasten-inhalt></div></section>')
+
+
+def kasten_kopf(k: Kontext, nr: int, n: int, start, dauer) -> str:
+    """Kopfzeile im Kasten: "Szene x von n · Beginn–Ende" im Video; ohne Laenge nur der Beginn, ohne Beginn leer."""
+    von = uhr(start)
+    if not von:
+        return ""
+    gueltig = isinstance(dauer, (int, float)) and not isinstance(dauer, bool) and dauer > 0
+    bis = uhr(float(start) + float(dauer)) if gueltig else ""
+    return (k.t(TEXTE, "kasten_kopf", nr=nr, n=n, von=von, bis=bis) if bis
+            else k.t(TEXTE, "kasten_kopf_ab", nr=nr, n=n, von=von))
 
 
 def _mehr_html(k: Kontext, s: dict) -> str:
@@ -385,7 +509,12 @@ def _mehr_html(k: Kontext, s: dict) -> str:
     return f'<details class="mehr"><summary>{e(k.t(TEXTE, "mehr"))}</summary>{"".join(teile)}</details>'
 
 
-def _szene_kopf(k: Kontext, s: dict) -> str:
+def _szene_kopf(k: Kontext, s: dict, beginn: str = "", notiert: bool = False) -> str:
+    """beginn: m:ss der Szene im fertigen Video (nur mit Kasten), rechts im Kopf. notiert: die Marke "Wunsch
+    notiert" (Brief 8b) verborgen in den Chips neben dem Knopf; das Skript zeigt sie, solange ein Feld der Szene vom
+    Anfangswert abweicht. Nur mit Kasten und offenen Feldern: dort steht die Eingabe oft ausser Sicht. Unter
+    derselben Bedingung, unabhaengig davon und ohne Skript sichtbar: "Wunsch gespeichert", wenn der gespeicherte
+    Entwurf (wunsch_entwurf) nicht leer ist; er geht mit Verbessern ebenfalls hinaus."""
     nr, stand = s["nr"], str(s.get("stand") or "")
     kurz = _kurz(s.get("kurz"), 160)
     kopf = k.t(TEXTE, "szene_kurz", nr=nr, kurz=kurz) if kurz else _wt(k, "szene", nr=nr)
@@ -394,9 +523,14 @@ def _szene_kopf(k: Kontext, s: dict) -> str:
         chips += f' <span class="chip schlecht">{e(_wt(k, "braucht_wunsch"))}</span>'
     if _selbst_geaendert(s):
         chips += f' <span class="chip warn">{e(k.t(TEXTE, "selbst_chip"))}</span>'
+    if notiert and str(s.get("wunsch_entwurf") or "").strip():
+        chips += f' <span class="chip akzent" data-gespeichert>{e(k.t(TEXTE, "gespeichert"))}</span>'
+    if notiert:
+        chips += f' <span class="chip warn kasten-notiert" data-notiert hidden>{e(k.t(TEXTE, "notiert"))}</span>'
     stufe = f'<span class="meta">{e(_kurz(s.get("stufe"), 120))}</span>' if _kurz(s.get("stufe")) else ""
+    zeit = f'<span class="meta kasten-start">{e(beginn)}</span>' if beginn else ""
     return (f'<div class="szene-kopf"><button type="button" class="sprung" data-nr="{nr}">{e(kopf)}</button>'
-            f'<span class="chips">{chips}</span>{stufe}</div>')
+            f'<span class="chips">{chips}</span>{stufe}{zeit}</div>')
 
 
 def _clip_zeile(k: Kontext, s: dict, quelle: str, m: str) -> str:
@@ -419,6 +553,154 @@ def _selbst_html(k: Kontext, s: dict) -> str:
             f'<p class="meta">{e(k.t(TEXTE, "selbst_wunsch"))}</p></details>')
 
 
+def _ton_html(k: Kontext, s: dict) -> str:
+    """Knopf Nur Ton neu mit dem Kostensatz direkt daneben; er gehoert zum kleinen Formular wb-ton-{nr}."""
+    return (f'<div class="ton-neu"><button type="submit" form="wb-ton-{s["nr"]}" class="leise">'
+            f'{e(k.t(TEXTE, "ton_neu"))}</button><p class="meta">{e(k.t(TEXTE, "ton_neu_satz"))}</p></div>')
+
+
+def _aussprache_html(k: Kontext, s: dict, eintraege: dict[str, str]) -> str:
+    """Zeile "Aussprache: [Wort] -> [so sprechen] [Merken]" und darunter die Eintraege der Firma, die im Text dieser
+    Szene vorkommen, je mit Entfernen. Die Felder gehoeren zu den kleinen Formularen wb-aus-{nr} und wb-aus-weg-{nr}
+    nach dem grossen (form=): Enter in einem Feld schickt nur Merken, nie Verbessern."""
+    nr = s["nr"]
+    wort, laut = e(k.t(TEXTE, "aus_wort")), e(k.t(TEXTE, "aus_sprechen"))
+    zeile = (f'<p class="aussprache-zeile">{e(k.t(TEXTE, "aus_titel"))} '
+             f'<input type="text" name="wort" form="wb-aus-{nr}" maxlength="{ton_dienst.AUSSPRACHE_WORT_MAX}" '
+             f'required autocomplete="off" aria-label="{wort}" placeholder="{wort}"> &rarr; '
+             f'<input type="text" name="sprechen" form="wb-aus-{nr}" maxlength="{ton_dienst.AUSSPRACHE_LAUT_MAX}" '
+             f'required autocomplete="off" aria-label="{laut}" placeholder="{laut}"> '
+             f'<button type="submit" form="wb-aus-{nr}" class="leise">{e(k.t(TEXTE, "aus_merken"))}</button></p>')
+    treffer = ton_dienst.aussprache_treffer(str(s.get("sprechtext") or ""), eintraege)
+    liste = "".join(
+        f'<li><span class="wort">{e(w)}</span> &rarr; <span class="laut">{e(eintraege[w])}</span> '
+        f'<button type="submit" form="wb-aus-weg-{nr}" name="wort" value="{e(w)}" class="leise">'
+        f'{e(k.t(TEXTE, "aus_entfernen"))}</button></li>' for w in treffer)
+    eintraege_html = f'<ul class="aussprache-liste">{liste}</ul>' if liste else ""
+    return f'<div class="aussprache">{zeile}{eintraege_html}<p class="meta">{e(k.t(TEXTE, "aus_satz"))}</p></div>'
+
+
+# --- Stimmwahl (Brief 9, Migration 116) ---------------------------------------------------------------------
+# Auswahl "Stimme" im Kopf (ganzes Video) und an jeder Szene, mit mindestens zwei gemeldeten Namen oder, wenn am Werk
+# oder an einer Szene eine Wahl gesetzt ist, auch mit weniger (Nacharbeit N1: sonst liesse sich eine ausgetragene
+# Stimme nicht mehr zuruecksetzen), solange das Video offen ist und der Auftrag in TON_STAENDE steht (wie die
+# SQL-Funktionen). Leer = NULL (wie Firma bzw. wie das Video). Ein gesetzter, nicht gemeldeter Name steht als
+# "nicht eingetragen" in der Auswahl. Eine Aenderung spricht nichts.
+
+STIMME_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")          # wie Migration 116
+
+
+def stimmwahl_offen(d: dict) -> bool:
+    """Darf die Wahl ueberhaupt geaendert werden: API mit Feld stimmwahl, Datenbank mit 116 (da), Video nicht
+    gesendet oder beendet, Auftragsstand in TON_STAENDE. Zuruecksetzen braucht nur das, keine gemeldeten Namen."""
+    roh = d.get("stimmwahl") if isinstance(d, dict) else None
+    if not isinstance(roh, dict) or roh.get("da") is not True:
+        return False
+    werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
+    gesendet = d.get("gesendet") is True or werk.get("gesendet") is True
+    return not gesendet and d.get("stand") not in BEENDET and d.get("stand") in TON_STAENDE
+
+
+def _gemeldete_namen(d: dict) -> list[str]:
+    roh = d.get("stimmwahl")
+    liste = roh.get("namen") if isinstance(roh, dict) else None
+    if not isinstance(liste, list):
+        return []
+    return list(dict.fromkeys(n for n in liste if isinstance(n, str) and STIMME_NAME.fullmatch(n)))
+
+
+def _wahl_gesetzt(d: dict) -> bool:
+    """Steht am Werk oder an einer Szene eine Wahl (gemeldet oder nicht)?"""
+    werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
+    return werk_wahl(d) is not None or any(
+        isinstance(s.get("stimme_wahl"), str) and STIMME_NAME.fullmatch(s["stimme_wahl"]) for s in _szenen(werk))
+
+
+def stimmen_auswahl(d: dict) -> list[str] | None:
+    """Die gemeldeten Namen fuer die Auswahl (aus pult_werk, Feld stimmwahl), wenn die Seite sie zeigt; sonst None:
+    alte API ohne Feld, Datenbank ohne 116 (da false), Video gesendet oder beendet, anderer Auftragsstand, oder
+    hoechstens ein Name und nirgends eine Wahl. Mit gesetzter Wahl auch eine kurze oder leere Liste (N1)."""
+    if not isinstance(d, dict) or not stimmwahl_offen(d):
+        return None
+    namen = _gemeldete_namen(d)
+    if len(namen) < 2 and not _wahl_gesetzt(d):
+        return None
+    return namen
+
+
+def werk_wahl(d: dict) -> str | None:
+    roh = d.get("stimmwahl") if isinstance(d, dict) else None
+    wahl = roh.get("werk") if isinstance(roh, dict) else None
+    return wahl if isinstance(wahl, str) and STIMME_NAME.fullmatch(wahl) else None
+
+
+def stimme_marke(werk: dict, wahl) -> str:
+    """Fuer die Auswahl im Kopf: die Wahl des Werks, die die Seite zeigte."""
+    return _marke("stimme", werk.get("auftrag"), wahl)
+
+
+def _stimme_optionen(namen: list[str], gewaehlt, leer: str, fremd: str) -> str:
+    """Leer, die gemeldeten Namen und, falls gesetzt, aber nicht gemeldet, die Wahl mit dem Zusatz fremd (N1)."""
+    gewaehlt = gewaehlt if isinstance(gewaehlt, str) and STIMME_NAME.fullmatch(gewaehlt) else None
+    teile = [f'<option value=""{" selected" if gewaehlt is None else ""}>{e(leer)}</option>']
+    for n in namen:
+        teile.append(f'<option value="{e(n)}"{" selected" if n == gewaehlt else ""}>{e(n)}</option>')
+    if gewaehlt is not None and gewaehlt not in namen:
+        teile.append(f'<option value="{e(gewaehlt)}" selected>{e(gewaehlt)} ({e(fremd)})</option>')
+    return "".join(teile)
+
+
+def stimme_kopf_html(k: Kontext, aid: str, werk: dict, namen: list[str], wahl: str | None) -> str:
+    """Eigenes Formular im Kopf der Seite (vor dem grossen Formular)."""
+    return (f'<form id="wb-stimme" class="stimme-wahl" method="post" action="{SEITE}/{aid}/stimme">'
+            f'{werkbank._csrf()}<input type="hidden" name="v" value="{e(stimme_marke(werk, wahl))}">'
+            f'<label>{e(k.t(TEXTE, "stimme"))} <select name="name">'
+            f'{_stimme_optionen(namen, wahl, k.t(TEXTE, "stimme_wie_firma"), k.t(TEXTE, "stimme_nicht_eingetragen"))}'
+            f'</select></label> '
+            f'<button type="submit" class="leise">{e(k.t(TEXTE, "stimme_uebernehmen"))}</button></form>')
+
+
+def _stimme_szene_html(k: Kontext, s: dict, namen: list[str], werk_gewaehlt: bool) -> str:
+    """Auswahl an der Szene; gehoert zum kleinen Formular wb-stimme-{nr} nach dem grossen (form=). Darunter der Satz,
+    dass die neue Stimme erst beim naechsten Sprechen gilt."""
+    nr = s["nr"]
+    leer = k.t(TEXTE, "stimme_wie_video" if werk_gewaehlt else "stimme_wie_firma")
+    return (f'<div class="stimme-szene"><label>{e(k.t(TEXTE, "stimme"))} '
+            f'<select name="name" form="wb-stimme-{nr}">'
+            f'{_stimme_optionen(namen, s.get("stimme_wahl"), leer, k.t(TEXTE, "stimme_nicht_eingetragen"))}'
+            f'</select></label> <button type="submit" form="wb-stimme-{nr}" class="leise">'
+            f'{e(k.t(TEXTE, "stimme_uebernehmen"))}</button><p class="meta">{e(k.t(TEXTE, "stimme_satz"))}</p></div>')
+
+
+def stimmen_gemischt(werk: dict) -> int:
+    """Wie viele verschiedene Stimmen haben die fertigen Szenen gesprochen (Feld stimme, gemeldet vom Arbeiter)."""
+    return len({s.get("stimme") for s in _szenen(werk)
+                if s.get("stand") == "fertig" and isinstance(s.get("stimme"), str) and s.get("stimme")})
+
+
+_STIMME_FEHLT = re.compile(r"stimme_(\d{4})_(\d{2})_(\d{2})_([a-z0-9_]{1,32})")
+_STIMME_FEHLT_SATZ = re.compile("Die Stimme \u201a([a-z0-9][a-z0-9_-]{0,31})\u2018 ist am Sprech-Rechner nicht "
+                                "eingetragen\\. Die Szene wartet\\.")
+
+
+def stimmen_fehlen_heute(d: dict) -> list[str]:
+    """Der Arbeiter meldet eine gewaehlte, am Sprech-Rechner nicht eingetragene Stimme als Hinweis
+    stimme_<JJJJ_MM_TT>_<name mit _> mit dem Satz aus SATZ_STIMME. Gilt nur am selben Tag. Der Name kommt aus dem Satz,
+    nur wenn er dem Muster folgt und zum Schluessel passt; gezeigt wird der eigene Satz der Seite."""
+    zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
+    heute, namen = _heute(), []
+    for h in _liste(zaehler.get("hinweise")):
+        if not isinstance(h, dict):
+            continue
+        treffer = _STIMME_FEHLT.fullmatch(str(h.get("key") or ""))
+        satz = _STIMME_FEHLT_SATZ.fullmatch(str(h.get("satz") or ""))
+        if (treffer and satz and (int(treffer[1]), int(treffer[2]), int(treffer[3])) == (heute.year, heute.month,
+                                                                                         heute.day)
+                and satz[1].replace("-", "_") == treffer[4] and satz[1] not in namen):
+            namen.append(satz[1])
+    return namen
+
+
 def _wunsch_html(k: Kontext, s: dict) -> str:
     """Wunschfeld der Szene, vorbelegt mit dem gespeicherten Entwurf (wunsch_entwurf, Migration 112)."""
     return (f'<label class="wunsch">{e(k.t(TEXTE, "wunsch_feld", n=WUNSCH_MAX))} <textarea name="w-{s["nr"]}" '
@@ -426,13 +708,21 @@ def _wunsch_html(k: Kontext, s: dict) -> str:
 
 
 def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, offen: bool,
-               meldung: str = "", quelle: str = "") -> str:
+               meldung: str = "", quelle: str = "", ton: bool = False,
+               aussprache: dict[str, str] | None = None, kasten: str = "",
+               stimme: tuple[list[str], bool] | None = None) -> str:
     """meldung: Rueckmeldung eines Einzel-Formulars dieser Szene (?s=nr), oben in der Szene statt oben auf der Seite.
     quelle: signierte Adresse des Clips (quellen), leer ohne Clip. offen: das Video laesst sich noch aendern (nicht
-    gesendet); sonst nur lesen, ohne Felder und Knoepfe."""
+    gesendet); sonst nur lesen, ohne Felder und Knoepfe. ton: der Knopf Nur Ton neu (ton_neu_erlaubt).
+    aussprache: die Liste der Firma; mit ihr die Aussprache-Zeile (aussprache_erlaubt), None = keine Zeile.
+    stimme: (Namen, Werk hat eine Wahl) fuer die Auswahl an der Szene (Brief 9), None = keine Auswahl.
+    kasten: Kopfzeile fuer den Kasten (kasten_kopf), nur mit fertigem Video. Dann steht alles nach dem Kopf in einem
+    Rumpf (.kasten-rumpf, letztes Kind des li), den das Skript in den Kasten verschiebt; ohne bleibt das li wie
+    vorher."""
     nr = s["nr"]
-    teile = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
-    teile.append(_szene_kopf(k, s))
+    kopf = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
+    kopf.append(_szene_kopf(k, s, uhr(start) if kasten else "", bool(kasten) and offen))
+    teile = []
     if _selbst_geaendert(s):
         teile.append(f'<p class="meta vermerk">{e(k.t(TEXTE, "selbst_satz"))}</p>')
     if s.get("fehler"):
@@ -444,7 +734,14 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
         teile.append(f'<p class="fehler">{e(_kurz(s.get("aufgegeben")))}</p>')
     sprech = str(s.get("sprechtext") or "").strip()
     teile.append(f'<p class="lesetext">{e(sprech)}</p>' if sprech else f'<p class="meta">{e(_wt(k, "kein_text"))}</p>')
-    teile += [_clip_zeile(k, s, quelle, m), _mehr_html(k, s)]
+    teile.append(_clip_zeile(k, s, quelle, m))
+    if ton:
+        teile.append(_ton_html(k, s))
+    if stimme is not None and offen:            # direkt neben Nur Ton neu: die neue Stimme gilt beim naechsten Sprechen
+        teile.append(_stimme_szene_html(k, s, stimme[0], stimme[1]))
+    if aussprache is not None and aussprache_erlaubt(s, offen):
+        teile.append(_aussprache_html(k, s, aussprache))
+    teile.append(_mehr_html(k, s))
     if offen:
         teile.append(_wunsch_html(k, s))
         if selbst_erlaubt(s):
@@ -453,8 +750,12 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
         teile.append(f'<input type="hidden" name="f-{nr}" value="{"" if fassung is None else fassung}">'
                      f'<input type="hidden" name="v-{nr}" value="{e(szene_marke(s, kennung))}">'
                      f'<input type="hidden" name="ws-{nr}" value="{e(text_marke(s.get("wunsch_entwurf")))}">')
+    rumpf = "".join(teile)
+    if kasten:
+        rumpf = f'<div class="kasten-rumpf" data-nr="{nr}">{rumpf}</div>'
+    zusatz = f' data-kasten="{e(kasten)}"' if kasten else ""
     return (f'<li class="szene" id="szene-{nr}" data-nr="{nr}" data-start="{_sek(start, True)}" '
-            f'data-dauer="{_sek(s.get("dauer_s"))}" data-src="{e(quelle)}">{"".join(teile)}</li>')
+            f'data-dauer="{_sek(s.get("dauer_s"))}" data-src="{e(quelle)}"{zusatz}>{"".join(kopf)}{rumpf}</li>')
 
 
 def gliederung_abschnitt(k: Kontext, werk: dict) -> str:
@@ -514,14 +815,27 @@ def _fertig_html(k: Kontext, werk: dict, zeile: dict | None, offen: bool) -> str
     return f'<section class="fertig-video">{inhalt}</section>' if inhalt else ""
 
 
-def _kleine_formulare(aid: str, szenen: list[dict], werk: dict, kennungen: dict, fertig: int | None) -> str:
-    """Nochmal versuchen, Neu zusammenfuegen und Fertig an Sales: eigene Formulare NACH dem grossen (keine
-    verschachtelten). Die ersten beiden tragen die Marke dessen, was die Seite zeigte (v); der Weg prueft sie gegen
-    den frischen Stand. Fertig an Sales traegt die Fassung des gezeigten Rohvideos (die API prueft sie)."""
+def _kleine_formulare(aid: str, szenen: list[dict], werk: dict, kennungen: dict, fertig: int | None,
+                      ton: set[int] | frozenset[int] = frozenset(),
+                      aus: set[int] | frozenset[int] = frozenset(),
+                      stimme: set[int] | frozenset[int] = frozenset()) -> str:
+    """Nochmal versuchen, Nur Ton neu, Aussprache, Neu zusammenfuegen und Fertig an Sales: eigene Formulare NACH dem
+    grossen (keine verschachtelten). Die Szenen-Formulare tragen die Marke dessen, was die Seite zeigte (v); der Weg
+    prueft sie gegen den frischen Stand. Fertig an Sales traegt die Fassung des gezeigten Rohvideos (die API prueft
+    sie). ton: die Szenen mit Knopf Nur Ton neu; aus: die Szenen mit Aussprache-Zeile; stimme: die Szenen mit
+    Stimmwahl (Brief 9)."""
     marke = werkbank._csrf()
-    teile = [f'<form id="wb-nochmal-{s["nr"]}" method="post" action="{SEITE}/{aid}/szene/{s["nr"]}/nochmal">'
-             f'{marke}<input type="hidden" name="v" value="{e(szene_marke(s, kennungen.get(str(s["nr"]))))}">'
-             f'</form>' for s in szenen if s.get("fehler")]
+
+    def klein(s: dict, weg: str, art: str) -> str:
+        return (f'<form id="wb-{art}-{s["nr"]}" method="post" action="{SEITE}/{aid}/szene/{s["nr"]}/{weg}">'
+                f'{marke}<input type="hidden" name="v" value="{e(szene_marke(s, kennungen.get(str(s["nr"]))))}">'
+                f'</form>')
+    teile = [klein(s, "nochmal", "nochmal") for s in szenen if s.get("fehler")]
+    teile += [klein(s, "ton-neu", "ton") for s in szenen if s["nr"] in ton]
+    for s in szenen:
+        if s["nr"] in aus:
+            teile += [klein(s, "aussprache", "aus"), klein(s, "aussprache-weg", "aus-weg")]
+    teile += [klein(s, "stimme", "stimme") for s in szenen if s["nr"] in stimme]
     if _kurz(werk.get("video_fehler")) and werk.get("alle_fertig") is True:
         teile.append(f'<form id="wb-neu-bauen" method="post" action="{SEITE}/{aid}/neu-bauen">{marke}'
                      f'<input type="hidden" name="v" value="{e(video_marke(werk))}"></form>')
@@ -557,9 +871,45 @@ def deckel_erreicht(d: dict, werk: dict) -> bool:
     return any(isinstance(h, dict) and h.get("key") == schluessel for h in _liste(zaehler.get("hinweise")))
 
 
+_TAGESGRENZE = re.compile(r"elevenlabs_tag_(\d{4})_(\d{2})_(\d{2})_g(\d{1,6})")
+
+
+def _heute() -> date:
+    return date.today()
+
+
+def tagesgrenze_heute(d: dict) -> int | None:
+    """Der Arbeiter meldet die Tagesgrenze fuers Sprechen als Hinweis elevenlabs_tag_<JJJJ_MM_TT>_g<Grenze>
+    (Brief 5). Gilt nur am selben Tag; Rueckgabe die Grenze aus dem Schluessel, sonst None. Der gespeicherte Satz
+    wird nie gezeigt."""
+    zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
+    heute = _heute()
+    for h in _liste(zaehler.get("hinweise")):
+        treffer = _TAGESGRENZE.fullmatch(str(h.get("key") or "")) if isinstance(h, dict) else None
+        if treffer and (int(treffer[1]), int(treffer[2]), int(treffer[3])) == (heute.year, heute.month, heute.day):
+            return int(treffer[4])
+    return None
+
+
+_ZAEHLER_KAPUTT = re.compile(r"elevenlabs_zaehler_(\d{4})_(\d{2})_(\d{2})")
+
+
+def zaehler_kaputt_heute(d: dict) -> bool:
+    """Der Arbeiter meldet einen Zaehler fuers Sprechen, der nicht lesbar oder schreibbar ist, als Hinweis
+    elevenlabs_zaehler_<JJJJ_MM_TT> (Brief 5b), nur wenn eine Szene wartet. Gilt wie die Tagesgrenze nur am selben
+    Tag; der gespeicherte Satz wird nie gezeigt."""
+    zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
+    heute = _heute()
+    for h in _liste(zaehler.get("hinweise")):
+        treffer = _ZAEHLER_KAPUTT.fullmatch(str(h.get("key") or "")) if isinstance(h, dict) else None
+        if treffer and (int(treffer[1]), int(treffer[2]), int(treffer[3])) == (heute.year, heute.month, heute.day):
+            return True
+    return False
+
+
 # --- Seite und Umleitung -----------------------------------------------------------------------------
 
-MELDUNGEN = ("wuensche", "ganz_neu", "an_sales")
+MELDUNGEN = ("wuensche", "ganz_neu", "an_sales", "ton_neu", "ton_laeuft", "aussprache", "aussprache_weg", "stimme")
 
 
 def meldung_schluessel(m: str, n: int) -> str:
@@ -615,6 +965,16 @@ def _hinweise(k: Kontext, d: dict, werk: dict, gesendet: bool, meldung_m: str) -
         teile.append(f'<p class="hinweis">{e(kein_kanal.strip())}</p>')
     if deckel_erreicht(d, werk):
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "deckel"))}</p>')
+    grenze = tagesgrenze_heute(d)
+    if grenze is not None:
+        teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "tagesgrenze", n=grenze))}</p>')
+    if zaehler_kaputt_heute(d):
+        teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "zaehler_kaputt"))}</p>')
+    for name in stimmen_fehlen_heute(d):                 # Brief 9: gewaehlte Stimme am Sprech-Rechner nicht eingetragen
+        teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "stimme_fehlt", name=name))}</p>')
+    gemischt = stimmen_gemischt(werk)
+    if gemischt >= 2:
+        teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "stimmen_gemischt", n=gemischt))}</p>')
     zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
     hf = _ganz(zaehler.get("hf_wartet"))
     if hf and hf > 0:
@@ -654,9 +1014,22 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
             f'<p class="zurueck"><a href="{SEITE}">{e(_wt(k, "alle"))}</a></p>',
             leiste_html(k, schritte(werk, szenen, m))]
     kopf += _hinweise(k, d, werk, gesendet, k.request.query_params.get("m", "") if meldung else "")
+    namen = stimmen_auswahl(d) if offen else None          # Stimmwahl (Brief 9): ab zwei Namen oder mit Wahl (N1)
+    wahl = werk_wahl(d)
+    if namen is not None:
+        kopf.append(stimme_kopf_html(k, aid, werk, namen, wahl))
+    stimme = {s["nr"] for s in szenen} if namen is not None else set()
     gliederung = gliederung_abschnitt(k, werk)
+    ton = {s["nr"] for s in szenen if ton_neu_erlaubt(s, d.get("stand"), offen)}
+    eintraege = aussprache_eintraege(d)
+    aus = {s["nr"] for s in szenen if eintraege is not None and aussprache_erlaubt(s, offen)}
+    # Kasten (Brief 8): nur mit fertigem Video (gezeigter Modus video, dann gibt es auch die Startzeiten)
+    kaesten = ({s["nr"]: kasten_kopf(k, s["nr"], len(szenen), starts.get(s["nr"]), s.get("dauer_s")) for s in szenen}
+               if m == "video" else {})
     liste = [szene_html(k, s, kennungen.get(str(s["nr"])), m, starts.get(s["nr"]), offen,
-                        meldung if s["nr"] == bei else "", clips.get(s["nr"], "")) for s in szenen]
+                        meldung if s["nr"] == bei else "", clips.get(s["nr"], ""), s["nr"] in ton,
+                        eintraege if s["nr"] in aus else None, kaesten.get(s["nr"], ""),
+                        (namen, wahl is not None) if s["nr"] in stimme else None) for s in szenen]
     leer = "" if gliederung or liste else f'<p class="leer">{e(_wt(k, "noch_kein_werk"))}</p>'
     inhalt = f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>'
     if offen:
@@ -667,7 +1040,7 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     spieler = player_html(k, werk, szenen, m, video, clips, nicht_zeigbar=roh != "leer" and m == "leer")
     flaeche = f'<div class="flaeche">{spieler}{formular}</div>'
     unten = (_fertig_html(k, werk, zeile, offen) + (ganz_neu_html(k, aid) if offen else "")
-             + (_kleine_formulare(aid, szenen, werk, kennungen, fertig) if offen else ""))
+             + (_kleine_formulare(aid, szenen, werk, kennungen, fertig, ton, aus, stimme) if offen else ""))
     rumpf = (f'<div class="werkbank pruefen" data-modus="{m}" data-aid="{aid}">{"".join(kopf)}{flaeche}'
              f'{unten}<script src="{SKRIPT}" defer></script></div>')
     k.skript_still = True

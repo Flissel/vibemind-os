@@ -784,6 +784,49 @@ def test_deckel_hinweis_nur_fuer_die_laufende_fassung(c, a):
         assert satz not in _seite(c), zaehler
 
 
+def test_tagesgrenze_hinweis_nur_fuer_heute(c, a, monkeypatch):
+    """Brief 5: der Arbeiter meldet die Tagesgrenze fuer das Sprechen als Hinweis elevenlabs_tag_<JJJJ_MM_TT>_g<n>;
+    die Seite zeigt den Satz nur am selben Tag, mit der Grenze aus dem Schluessel (nie den gespeicherten Satz)."""
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    satz = "Tagesgrenze für ElevenLabs erreicht (40 Szenen heute). Die Szene wartet bis morgen."
+    a.zaehler = {"hinweise": [{"key": "elevenlabs_tag_2026_12_15_g40", "satz": "<b>egal</b>"}]}
+    t = _seite(c)
+    assert satz in t and "egal" not in t
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert "Daily limit for ElevenLabs reached (40 scenes today). The scene waits until tomorrow." in en
+    a.zaehler = {"hinweise": [{"key": "elevenlabs_tag_2026_12_15_g7"}]}
+    assert "(7 Szenen heute)" in _seite(c)
+    for zaehler in ({"hinweise": [{"key": "elevenlabs_tag_2026_12_14_g40"}]},
+                    {"hinweise": [{"key": "elevenlabs_tag_2026_12_15"}]},
+                    {"hinweise": [{"key": "elevenlabs_tag_2026_12_15_g40x"}]},
+                    {"hinweise": [{"key": "budget_2026_12_15"}]}, {"hinweise": "kaputt"}, {}):
+        a.zaehler = zaehler
+        assert "Tagesgrenze für ElevenLabs" not in _seite(c), zaehler
+
+
+def test_zaehler_hinweis_nur_fuer_heute(c, a, monkeypatch):
+    """Brief 5b: der Arbeiter meldet einen kaputten Zaehler fuers Sprechen als Hinweis elevenlabs_zaehler_<JJJJ_MM_TT>;
+    die Seite zeigt ihren eigenen Satz nur am selben Tag (nie den gespeicherten)."""
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    satz = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
+    a.zaehler = {"hinweise": [{"key": "elevenlabs_zaehler_2026_12_15", "satz": "<b>egal</b>"}]}
+    t = _seite(c)
+    assert satz in t and "egal" not in t and "Tagesgrenze für ElevenLabs" not in t
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert "The counter for ElevenLabs is not usable right now. The scene waits." in en
+    a.zaehler = {"hinweise": [{"key": "elevenlabs_zaehler_2026_12_15"}, {"key": "elevenlabs_tag_2026_12_15_g40"}]}
+    t = _seite(c)
+    assert satz in t and "Tagesgrenze für ElevenLabs erreicht (40 Szenen heute)" in t
+    for zaehler in ({"hinweise": [{"key": "elevenlabs_zaehler_2026_12_14"}]},
+                    {"hinweise": [{"key": "elevenlabs_zaehler_2026_12_15x"}]},
+                    {"hinweise": [{"key": "elevenlabs_zaehler"}]},
+                    {"hinweise": [{"key": "elevenlabs_tag_2026_12_15_g40"}]}, {"hinweise": "kaputt"}, {}):
+        a.zaehler = zaehler
+        assert "Der Zähler für ElevenLabs" not in _seite(c), zaehler
+
+
 def test_skript_ohne_radio_zaehlung():
     skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
     assert "input[type=radio]" not in skript and "fetch" not in skript
@@ -1052,3 +1095,925 @@ def test_schon_ohne_wunschzweig():
     import inspect
     assert list(inspect.signature(werkbank._schon).parameters) == ["s", "ziel"]
     assert "wunsch" not in inspect.signature(werkbank._senden).parameters
+
+
+# --- Nur Ton neu je Szene (15.12.): der Text bleibt, nur die Stimme wird neu gesprochen -----------------------------
+
+TON_NEU = f"/oberflaeche/werkbank/{AID}/szene/3/ton-neu"
+TON_SATZ = "Spricht den Text dieser Szene neu, ohne ihn zu ändern. Das ist ein bezahlter ElevenLabs-Aufruf."
+TON_KNOPF = '<button type="submit" form="wb-ton-3" class="leise">Nur Ton neu</button>'
+
+
+def _ton_seite(a, stand: str = "werkbank", gesendet: bool = False):
+    """Vier Szenen (Szene 3 fertig), Auftrag im gegebenen Stand."""
+    _vier(a)
+    a.stand, a.gesendet = stand, gesendet
+
+
+def _neu_gesprochen(a, nr: int = 3) -> None:
+    """Was video_szene_ton_neu (115) aus der Szene macht: text_ok, neue Variante, Layout-Versatz - 1, Clip leer."""
+    s = next(s for s in a.werk["szenen"] if s["nr"] == nr)
+    s.update({"stand": "text_ok", "variante": (s.get("variante") or 1) + 1,
+              "layout_versatz": (s.get("layout_versatz") or 0) - 1, "clip_datei": None, "dauer_s": None})
+
+
+@pytest.mark.parametrize("stand", ["werkbank", "erzeugt", "wartet_freigabe"])
+def test_ton_neu_knopf_bei_fertig_und_erlaubtem_auftrag(c, a, stand):
+    _ton_seite(a, stand)
+    t = _seite(c)
+    drei = _li(t, 3)
+    assert TON_KNOPF in drei and TON_SATZ in drei
+    for nr in (1, 2, 4):
+        assert "wb-ton-" not in _li(t, nr) and "Nur Ton neu" not in _li(t, nr), nr
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    form = (f'<form id="wb-ton-3" method="post" action="/oberflaeche/werkbank/{AID}/szene/3/ton-neu">'
+            f'<input type="hidden" name="csrf" value="{huelle.csrf_marke()}">'
+            f'<input type="hidden" name="v" value="{v3}"></form>')
+    assert form in t
+    abgabe = t[t.index('<form id="wb-abgabe"'):]
+    abgabe = abgabe[:abgabe.index("</form>")]
+    assert "<form" not in abgabe[1:] and t.index('id="wb-ton-3"') > t.index('id="wb-abgabe"') + len(abgabe)
+    assert t.count('id="wb-ton-') == 1
+
+
+@pytest.mark.parametrize("stand", ["offen", "in_arbeit", "fertig", "abgebrochen", "fehler", "abgelaufen"])
+def test_ton_neu_fehlt_bei_anderem_auftragsstand(c, a, stand):
+    _ton_seite(a, stand)
+    t = _seite(c)
+    assert "wb-ton-" not in t and "Nur Ton neu" not in t and TON_SATZ not in t
+
+
+def test_ton_neu_fehlt_nach_dem_senden_und_waehrend_es_laeuft(c, a):
+    _ton_seite(a, "wartet_freigabe", gesendet=True)
+    t = _seite(c)
+    assert "wb-ton-" not in t and "Nur Ton neu" not in t and TON_SATZ not in t
+    for stand in ("text_ok", "wird_erzeugt", "clip_wartet", "text_wartet", "geplant"):
+        _ton_seite(a)
+        a.werk["szenen"][2]["stand"] = stand                 # wird gerade neu gesprochen oder noch nicht fertig
+        t = _seite(c)
+        assert "wb-ton-" not in t and "Nur Ton neu" not in t, stand
+    _ton_seite(a)
+    a.werk["szenen"][2]["fehler"] = "Ton fehlt"              # mit Fehler gilt "Nochmal versuchen"
+    t = _seite(c)
+    assert "wb-ton-" not in t and 'form="wb-nochmal-3"' in _li(t, 3)
+
+
+def test_ton_neu_kostensatz_wortlaut_am_knopf(c, a):
+    assert werkbank_pruefen.TEXTE["de"]["ton_neu_satz"] == TON_SATZ
+    _ton_seite(a)
+    drei = _li(_seite(c), 3)
+    assert f'<div class="ton-neu">{TON_KNOPF}<p class="meta">{TON_SATZ}</p></div>' in drei
+    en = _li(c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text, 3)
+    assert 'form="wb-ton-3"' in en and werkbank_pruefen.TEXTE["en"]["ton_neu_satz"] in en
+    block = drei[drei.index('<div class="ton-neu">'):]
+    block = block[:block.index("</div>")]
+    for verboten in (KENNUNG, "stimme", "Stimmen-ID", "voice_id", "Schlüssel", "key"):
+        assert verboten not in block, verboten
+
+
+def test_ton_neu_ruft_ton_neu_nicht_oeffnen(c, a):
+    _ton_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, TON_NEU, {"v": v3, "wunsch": "anders", "w-3": "anders", "t-3": "Neuer Text."})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=ton_neu&s=3#szene-3"
+    assert a.von("werk_szene_ton_neu") == [("alpha", AID, 3)]          # ohne Wunsch: kein Text, keine Fassung
+    assert a.von("werk_szene_oeffnen") == []                            # oeffnen schoebe das Layout weiter (115)
+    assert a.schreibend() == {"werk_szene_ton_neu"}
+    _neu_gesprochen(a)
+    t = _get(c, r.headers["location"].split("#", 1)[0]).text
+    li = _li(t, 3)
+    assert li.split(">", 1)[1].startswith('<p class="meldung">Die Szene wird neu gesprochen.</p>')
+    assert "Alt drei." in li and "Nur Ton neu" not in li
+
+
+def test_daten_werk_szene_oeffnen_ohne_wunsch_bis_zur_funktion(monkeypatch):
+    monkeypatch.setenv(daten.PULT_ENV, "pult")
+    sid = "cccccccc-3333-4333-8333-333333333333"
+    sql = []
+    monkeypatch.setattr(werkbank_api, "_pult_werk", lambda a_, m: {"mandant": m})
+    monkeypatch.setattr(werkbank_api, "_szene_id", lambda a_, nr: sid)
+    monkeypatch.setattr(werkbank_api, "_gesendet", lambda a_: False)
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: sql.append(f()) or {"ok": True})
+    assert daten.werk_szene_oeffnen("alpha", AID, 3) is True
+    assert sql == [f"SELECT marketing.video_szene_oeffnen('{sid}'::uuid, NULL) AS ok"]
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: {"ok": False})
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_szene_oeffnen("alpha", AID, 3)
+    assert f.value.art == "abgelehnt"
+
+
+def test_daten_werk_szene_ton_neu_bis_zur_funktion(monkeypatch):
+    """Nur Ton neu (115): eigene Pult-Route und eigene SQL-Funktion, die das Layout behaelt; nie video_szene_oeffnen.
+    Schutz wie dort: Mandant, nicht nach dem Senden, false -> abgelehnt."""
+    monkeypatch.setenv(daten.PULT_ENV, "pult")
+    sid = "cccccccc-3333-4333-8333-333333333333"
+    sql, gepruefte = [], []
+    monkeypatch.setattr(werkbank_api, "_pult_werk", lambda a_, m: gepruefte.append(("mandant", a_, m)) or {"mandant": m})
+    monkeypatch.setattr(werkbank_api, "_szene_id", lambda a_, nr: sid)
+    monkeypatch.setattr(werkbank_api, "_gesendet", lambda a_: gepruefte.append(("gesendet", a_)) or False)
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: sql.append(f()) or {"ok": True})
+    assert daten.werk_szene_ton_neu("alpha", AID, 3) is True
+    assert sql == [f"SELECT marketing.video_szene_ton_neu('{sid}'::uuid) AS ok"]
+    assert gepruefte == [("mandant", AID, "alpha"), ("gesendet", AID)]
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: {"ok": False})
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_szene_ton_neu("alpha", AID, 3)
+    assert f.value.art == "abgelehnt"
+    monkeypatch.setattr(werkbank_api, "_gesendet", lambda a_: True)
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: sql.append(f()) or {"ok": True})
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_szene_ton_neu("alpha", AID, 3)
+    assert f.value.art == "abgelehnt" and len(sql) == 1
+
+
+def test_ton_neu_doppelt_abgeschickt_ruhiger_hinweis(c, a):
+    """Zweites Absenden derselben Seite: die Szene spricht schon neu (text_ok), die Marke passt nicht mehr. Kein
+    zweiter Aufruf, statt eines Fehlers der ruhige Hinweis "laeuft schon" in der Szene."""
+    _ton_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    assert _post(c, TON_NEU, {"v": v3}).status_code == 303
+    _neu_gesprochen(a)
+    for stand in ("text_ok", "wird_erzeugt"):
+        a.werk["szenen"][2]["stand"] = stand
+        r = _post(c, TON_NEU, {"v": v3})
+        assert r.status_code == 303, stand
+        assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=ton_laeuft&s=3#szene-3", stand
+    assert a.von("werk_szene_ton_neu") == [("alpha", AID, 3)] and a.von("werk_szene_oeffnen") == []
+    t = _get(c, f"/oberflaeche/werkbank/{AID}?m=ton_laeuft&s=3").text
+    li = _li(t, 3)
+    laeuft = "Läuft schon: Diese Szene wird gerade neu gesprochen."
+    assert li.split(">", 1)[1].startswith(f'<p class="meldung">{laeuft}</p>')
+    assert 'class="fehler"' not in li
+
+
+def test_ton_neu_409_ruhiger_hinweis(c, a, monkeypatch):
+    """Zwei Klicks kommen gleichzeitig durch die Marke: die SQL-Sperre lehnt den zweiten ab (409/false). Ist die Szene
+    dann schon beim Neusprechen, steht "laeuft schon" da; sonst wie bei den anderen Wegen "schon entschieden"."""
+    _ton_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    gerufen = []
+
+    def anderer_klick_war_schneller(*werte):
+        gerufen.append(werte)
+        _neu_gesprochen(a)
+        raise daten.DatenFehler("abgelehnt", "Die Szene kann gerade nicht neu gesprochen werden")
+    monkeypatch.setattr(daten, "werk_szene_ton_neu", anderer_klick_war_schneller)
+    r = _post(c, TON_NEU, {"v": v3})
+    assert r.status_code == 303 and "m=ton_laeuft&s=3" in r.headers["location"] and len(gerufen) == 1
+
+    _ton_seite(a)
+    monkeypatch.setattr(daten, "werk_szene_ton_neu", lambda *w: gerufen.append(w) or (_neu_gesprochen(a) or False))
+    r = _post(c, TON_NEU, {"v": werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)})
+    assert r.status_code == 303 and "m=ton_laeuft&s=3" in r.headers["location"] and len(gerufen) == 2
+
+    _ton_seite(a)                                              # abgelehnt, Szene unveraendert fertig (Auftragsstand)
+    monkeypatch.setattr(daten, "werk_szene_ton_neu", lambda *w: gerufen.append(w) or False)
+    r = _post(c, TON_NEU, {"v": werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden&s=3#szene-3"
+
+    def weg(*w):
+        raise daten.DatenFehler("nicht_erreichbar")
+    monkeypatch.setattr(daten, "werk_szene_ton_neu", weg)
+    r = _post(c, TON_NEU, {"v": werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)})
+    assert r.status_code == 503
+
+
+def test_ton_neu_veraltete_marke_abgewiesen(c, a):
+    _ton_seite(a)
+    v1 = werkbank_pruefen.szene_marke(a.werk["szenen"][0], None)
+    for werte in ({"v": "0" * 16}, {}, {"v": v1}):
+        r = _post(c, TON_NEU, werte)
+        assert r.status_code == 303, werte
+        assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=entschieden&s=3#szene-3", werte
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    a.werk["szenen"][2]["variante"] = 7                       # inzwischen ein neuer Clip: alte Seite
+    r = _post(c, TON_NEU, {"v": v3})
+    assert r.status_code == 303 and "m=entschieden" in r.headers["location"]
+    assert not a.schreibend()
+    a.fehler["werk"] = daten.DatenFehler("nicht_erreichbar")  # frisch lesen nicht moeglich: nichts geschickt
+    assert _post(c, TON_NEU, {"v": v3}).status_code == 503 and not a.schreibend()
+    del a.fehler["werk"]
+    r = _post(c, TON_NEU, {"v": v3}, csrf=False)
+    assert r.status_code == 403 and not a.schreibend()
+    for nr in ("0", "abc", "1000"):
+        assert _post(c, f"/oberflaeche/werkbank/{AID}/szene/{nr}/ton-neu", {"v": v3}).status_code in (404, 422), nr
+    assert not a.schreibend()
+
+
+def test_ton_neu_skript_schickt_einmal():
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    teil = skript[skript.index("function einmalSenden"):]
+    assert "form[id^='wb-ton-']" in teil[:teil.index("forEach")]
+
+
+# --- Aussprache je Firma (Brief 6): Zeile an jeder Szene bei fertig und text_ok, gilt fuer alle Videos der Firma ------
+
+AUS_MERKEN = f"/oberflaeche/werkbank/{AID}/szene/3/aussprache"
+AUS_WEG = f"/oberflaeche/werkbank/{AID}/szene/3/aussprache-weg"
+AUS_SATZ = "Gilt für alle Videos dieser Firma. Danach ‚Nur Ton neu‘ drücken."
+
+
+def _aus_seite(a, eintraege: dict | None = None, eingerichtet: bool = True):
+    _vier(a)
+    a.werk["szenen"][1]["sprechtext"] = "Mit Abc im Text."        # Szene 2: text_ok
+    a.werk["szenen"][2]["sprechtext"] = "Abc und Xyz-Pro, dazu Abcde."  # Szene 3: fertig
+    a.aussprache = {"eintraege": {"Abc": "a-be-ze", "Xyz-Pro": "iks-pro", "Fremd": "nicht hier"}
+                    if eintraege is None else eintraege, "eingerichtet": eingerichtet}
+
+
+def test_aussprache_zeile_bei_fertig_und_text_ok(c, a):
+    _aus_seite(a)
+    t = _seite(c)
+    for nr in (2, 3):
+        li = _li(t, nr)
+        assert f'form="wb-aus-{nr}"' in li and 'name="wort"' in li and 'name="sprechen"' in li, nr
+        assert "Aussprache:" in li and "Merken" in li and AUS_SATZ in li, nr
+    for nr in (1, 4):                                              # clip_wartet, geplant
+        assert "wb-aus-" not in _li(t, nr) and AUS_SATZ not in _li(t, nr), nr
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    for art, weg in (("aus", "aussprache"), ("aus-weg", "aussprache-weg")):
+        form = (f'<form id="wb-{art}-3" method="post" action="/oberflaeche/werkbank/{AID}/szene/3/{weg}">'
+                f'<input type="hidden" name="csrf" value="{huelle.csrf_marke()}">'
+                f'<input type="hidden" name="v" value="{v3}"></form>')
+        assert form in t, art
+    abgabe = t[t.index('<form id="wb-abgabe"'):]
+    abgabe = abgabe[:abgabe.index("</form>")]
+    assert "<form" not in abgabe[1:]                               # keine verschachtelten Formulare
+
+
+def test_aussprache_zeigt_nur_eintraege_aus_dem_szenentext(c, a):
+    _aus_seite(a)
+    t = _seite(c)
+    drei, zwei = _li(t, 3), _li(t, 2)
+    assert "a-be-ze" in drei and "iks-pro" in drei and "nicht hier" not in drei
+    assert drei.count('form="wb-aus-weg-3"') == 2
+    assert 'name="wort" value="Abc"' in drei and 'name="wort" value="Xyz-Pro"' in drei
+    assert "a-be-ze" in zwei and "iks-pro" not in zwei and "nicht hier" not in zwei
+
+
+def test_aussprache_fehlt_ohne_ablage_nach_dem_senden_und_beendet(c, a):
+    _aus_seite(a, eingerichtet=False)
+    assert "wb-aus-" not in _seite(c)
+    _aus_seite(a)
+    a.aussprache = None                                            # alte API ohne Feld
+    assert "wb-aus-" not in _seite(c)
+    _aus_seite(a)
+    a.gesendet = True
+    assert "wb-aus-" not in _seite(c)
+    _aus_seite(a)
+    a.stand = "fertig"
+    assert "wb-aus-" not in _seite(c)
+
+
+def test_aussprache_alles_maskiert(c, a):
+    _aus_seite(a, {"Abc": '<b>"x"</b>'})
+    a.werk["szenen"][2]["sprechtext"] = "Abc ist da."
+    t = _li(_seite(c), 3)
+    assert "<b>" not in t and "&lt;b&gt;" in t
+
+
+def test_aussprache_merken_ruft_daten_mit_firma_und_werk(c, a):
+    _aus_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, AUS_MERKEN, {"v": v3, "wort": " Abc ", "sprechen": " a-be-ze "})
+    assert r.status_code == 303
+    assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=aussprache&s=3#szene-3"
+    assert a.von("werk_aussprache_merken") == [("alpha", AID, "Abc", "a-be-ze")]
+    assert a.schreibend() == {"werk_aussprache_merken"}
+    li = _li(_get(c, r.headers["location"].split("#", 1)[0]).text, 3)
+    assert li.split(">", 1)[1].startswith('<p class="meldung">')
+
+
+def test_aussprache_entfernen(c, a):
+    _aus_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, AUS_WEG, {"v": v3, "wort": "Abc"})
+    assert r.status_code == 303 and "m=aussprache_weg&s=3" in r.headers["location"]
+    assert a.von("werk_aussprache_entfernen") == [("alpha", AID, "Abc")]
+    assert a.schreibend() == {"werk_aussprache_entfernen"}
+
+
+@pytest.mark.parametrize("wort, sprechen", [
+    ("", "x"), ("Abc", ""), ("x" * 61, "y"), ("Abc", "y" * 81), ("zwei\nzeilen", "x"), ("Abc", "tab\there")])
+def test_aussprache_grenzen_klare_ablehnung_ohne_aufruf(c, a, wort, sprechen):
+    _aus_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, AUS_MERKEN, {"v": v3, "wort": wort, "sprechen": sprechen})
+    assert r.status_code == 422 and not a.schreibend()
+
+
+def test_aussprache_voll_klare_ablehnung(c, a):
+    _aus_seite(a, {f"w{i}": "x" for i in range(200)})
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, AUS_MERKEN, {"v": v3, "wort": "Neu", "sprechen": "x"})
+    assert r.status_code == 422 and "200" in r.text and not a.schreibend()
+    assert _post(c, AUS_MERKEN, {"v": v3, "wort": "w3", "sprechen": "y"}).status_code == 303     # ueberschreiben geht
+
+
+def test_aussprache_gleicher_schutz_wie_die_anderen_szenenformulare(c, a):
+    _aus_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    for ziel, werte in ((AUS_MERKEN, {"wort": "Abc", "sprechen": "x"}), (AUS_WEG, {"wort": "Abc"})):
+        r = _post(c, ziel, {**werte, "v": "0" * 16})              # veraltete Seite: nichts geschickt
+        assert r.status_code == 303 and "m=entschieden" in r.headers["location"]
+        assert _post(c, ziel, {**werte, "v": v3}, csrf=False).status_code == 403
+        assert c.post(ziel, data={"csrf": huelle.csrf_marke(), "v": v3, **werte},
+                      follow_redirects=False).status_code == 401
+    v1 = werkbank_pruefen.szene_marke(a.werk["szenen"][0], None)    # Szene 1 (clip_wartet) hat keine Zeile
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/szene/1/aussprache", {"v": v1, "wort": "Abc", "sprechen": "x"})
+    assert r.status_code == 303 and "m=entschieden" in r.headers["location"]
+    a.gesendet = True
+    r = _post(c, AUS_MERKEN, {"v": v3, "wort": "Abc", "sprechen": "x"})
+    assert r.status_code == 303 and "m=entschieden" in r.headers["location"]
+    assert not a.schreibend()
+
+
+def test_aussprache_texte_und_skript():
+    de, en = werkbank_pruefen.TEXTE["de"], werkbank_pruefen.TEXTE["en"]
+    assert de["aus_satz"] == AUS_SATZ and en["aus_satz"]
+    assert de["aus_merken"] == "Merken" and de["aus_entfernen"] == "Entfernen"
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    teil = skript[skript.index("function einmalSenden"):]
+    assert "form[id^='wb-aus-']" in teil[:teil.index("forEach")]
+
+
+# --- Kasten der laufenden Szene unter dem Video (Brief 8): nur mit fertigem Video und Skript -----------------------
+
+KASTEN = ('<section class="kasten" id="wb-kasten" hidden aria-labelledby="wb-kasten-titel">'
+          '<h2 id="wb-kasten-titel">Laufende Szene</h2>'
+          '<p class="kasten-kopf" aria-live="polite" data-kasten-kopf></p>'
+          '<div class="kasten-inhalt" data-kasten-inhalt></div></section>')
+_STEUER = re.compile(r"<(?:input|textarea|button)\b[^>]*>")
+
+
+def _kasten_video(a):
+    """Fertiges Video aus drei Szenen (30 s, Uebergang 2 s, 20,5 s, 9 s), Szene 2 mit Fehler, Aussprache
+    eingerichtet, Auftrag in der Werkbank: Modus video, alle Szenen-Formulare von heute sind dabei."""
+    a.werk.update({"alle_fertig": True, "video_fassung": 2, "video_veraltet": False, "gliederung_stand": "text_ok",
+                   "hf_uebergaenge": [{"nach_nr": 2, "dauer_s": 2.0}], "szenen": [
+                       {"nr": 1, "kurz": "Der Teig ruht", "stand": "fertig", "fassung": 1, "sprechtext": "Abc ruht.",
+                        "clip_datei": CLIP, "dauer_s": 30, "wunsch_entwurf": "ruhiger"},
+                       {"nr": 2, "kurz": "Im Ofen", "stand": "fertig", "fassung": 2, "sprechtext": "Heiß backen.",
+                        "clip_datei": "wb-aaaaaaaa-s02-f1.mp4", "dauer_s": 20.5, "fehler": "Ton fehlt"},
+                       {"nr": 3, "kurz": "Anschnitt", "stand": "fertig", "fassung": 1, "sprechtext": "Schneiden.",
+                        "clip_datei": CLIP3, "dauer_s": 9}]})
+    for s in a.werk["szenen"]:
+        s["text_selbst_fassung"] = None
+    a.liste[0].update({"datei": VIDEO, "dauer_s": 62})
+    a.kennungen, a.kennung = {}, None
+    a.aussprache = {"eintraege": {"Abc": "a-be-ze"}, "eingerichtet": True}
+
+
+def _rumpf(li: str) -> str:
+    """Der Rumpf einer Szene (alles nach dem Kopf bis zum Ende des li), den das Skript in den Kasten verschiebt; er
+    ist das letzte Kind des li."""
+    teil = li[li.index('<div class="kasten-rumpf"'):]
+    teil = teil[:teil.rindex("</li>")]                  # das Ende des Szenen-li (die Aussprache-Liste hat eigene)
+    assert teil.endswith("</div>"), teil[-40:]
+    return teil
+
+
+def test_kasten_huelle_mit_video_und_liste(c, a):
+    _kasten_video(a)
+    t = _seite(c)
+    assert 'data-modus="video"' in t and 'id="wb-player"' in t and '<ol class="szenen">' in t
+    assert t.count(KASTEN) == 1 and t.count('id="wb-kasten"') == 1
+    buehne = t[t.index('<section class="buehne">'):t.index('<form id="wb-abgabe"')]
+    assert KASTEN in buehne and buehne.index(KASTEN) > buehne.index('id="wb-player"')   # unter dem Video
+    assert t.index(KASTEN) < t.index('<form id="wb-abgabe"')                            # vor der Liste rechts
+    for nr, kopf, start in ((1, "Szene 1 von 3 · 0:00–0:30", "0:00"), (2, "Szene 2 von 3 · 0:32–0:52", "0:32"),
+                            (3, "Szene 3 von 3 · 0:52–1:01", "0:52")):
+        li = _li(t, nr)
+        assert f'data-kasten="{kopf}"' in li, nr
+        rumpf = f'<div class="kasten-rumpf" data-nr="{nr}">'
+        assert f'<span class="meta kasten-start">{start}</span></div>{rumpf}' in li, nr
+        kopf_teil = li[:li.index('<div class="kasten-rumpf"')]
+        assert 'class="sprung"' in kopf_teil and "lesetext" not in kopf_teil and "<textarea" not in kopf_teil, nr
+    assert "Abc ruht." in _rumpf(_li(t, 1)) and 'name="w-1"' in _rumpf(_li(t, 1))
+
+
+def test_kasten_englisch(c, a):
+    _kasten_video(a)
+    t = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert '<h2 id="wb-kasten-titel">Current scene</h2>' in t
+    assert 'data-kasten="Scene 2 of 3 · 0:32–0:52"' in t
+    assert werkbank_pruefen.TEXTE["de"].keys() == werkbank_pruefen.TEXTE["en"].keys()
+
+
+def test_kasten_kopf_ohne_laenge_nur_mit_beginn(c, a):
+    _kasten_video(a)
+    a.werk["szenen"][2]["dauer_s"] = None
+    li = _li(_seite(c), 3)
+    assert 'data-kasten="Szene 3 von 3 · ab 0:52"' in li
+    assert werkbank_pruefen.uhr(0) == "0:00" and werkbank_pruefen.uhr(69.9) == "1:09"
+    assert werkbank_pruefen.uhr(600) == "10:00" and werkbank_pruefen.uhr(None) == "" and werkbank_pruefen.uhr(-1) == ""
+    assert werkbank_pruefen.uhr(True) == ""
+
+
+@pytest.mark.parametrize("anders", [{"video_veraltet": True}, {"alle_fertig": False}, "ohne_datei", "leer"])
+def test_ohne_fertiges_video_keine_kasten_huelle(c, a, anders):
+    """Clips, Platzhalter oder ein Video ohne Adresse: keine Kasten-Huelle, kein Rumpf, keine Startzeit im Kopf."""
+    _kasten_video(a)
+    if anders == "ohne_datei":
+        a.liste[0]["datei"] = None
+    elif anders == "leer":
+        for s in a.werk["szenen"]:
+            s.update({"stand": "text_wartet", "clip_datei": None})
+        a.werk["alle_fertig"] = False
+    else:
+        a.werk.update(anders)
+    t = _seite(c)
+    assert 'data-modus="video"' not in t
+    assert "kasten" not in t and "data-kasten" not in t and "wb-kasten" not in t
+
+
+def test_ohne_video_ist_die_szene_wie_heute(c, a):
+    """Der Standardfall der Attrappe (Clips) liefert dieselbe Szene wie vor dem Kasten: der Kopf ohne Startzeit, der
+    Rumpf ohne Huelle direkt im li."""
+    _vier(a)
+    t = _seite(c)
+    li = _li(t, 3)
+    assert li.startswith('<li class="szene" id="szene-3" data-nr="3" data-start="" data-dauer="" data-src="">'
+                         '<div class="szene-kopf">')
+    assert '</span></div><p class="lesetext">Alt drei.</p>' in li and "kasten" not in t
+
+
+def test_kasten_formulare_bleiben_unveraendert_erreichbar(c, a):
+    """Mit Video stehen in jeder Szene genau dieselben Felder und Knoepfe wie ohne (Clips), alle im Rumpf, der im
+    grossen Formular steht; die kleinen Formulare danach sind dieselben. Die Kasten-Huelle selbst hat kein Feld."""
+    _kasten_video(a)
+    a.stand = "erzeugt"                       # bei Sales: kein Fertig, an Sales, das nur mit aktuellem Video kaeme
+    mit = _seite(c)
+    a.werk["video_veraltet"] = True
+    ohne = _seite(c)
+    assert 'data-modus="video"' in mit and 'data-modus="clips"' in ohne
+    for nr in (1, 2, 3):
+        steuer_mit, steuer_ohne = _STEUER.findall(_li(mit, nr)), _STEUER.findall(_li(ohne, nr))
+        assert steuer_mit == steuer_ohne, nr
+        sprung = [x for x in steuer_mit if 'class="sprung"' in x]
+        assert len(sprung) == 1 and _STEUER.findall(_rumpf(_li(mit, nr))) == [x for x in steuer_mit if x not in sprung]
+    zwei = _rumpf(_li(mit, 2))
+    for teil in ('name="w-2"', 'name="t-2"', 'name="f-2"', 'name="v-2"', 'name="ws-2"', 'name="h-2"',
+                 'form="wb-nochmal-2"', 'form="wb-aus-2"'):
+        assert teil in zwei, teil
+    eins = _rumpf(_li(mit, 1))
+    assert 'form="wb-ton-1"' in eins and "bezahlter ElevenLabs-Aufruf" in eins and 'form="wb-aus-weg-1"' in eins
+    klein = re.compile(r'<form id="wb-(?!abgabe)[^"]+"[^>]*>.*?</form>')
+    assert klein.findall(mit) == klein.findall(ohne) and klein.findall(mit)
+    abgabe = mit[mit.index('<form id="wb-abgabe"'):]
+    abgabe = abgabe[:abgabe.index("</form>")]
+    assert "<form" not in abgabe[1:] and all(f'name="v-{nr}"' in abgabe for nr in (1, 2, 3))
+    assert "name=" not in KASTEN and "<input" not in KASTEN
+
+
+def test_kasten_nur_lesen_nach_dem_senden(c, a):
+    """Gesendet: der Kasten zeigt die Szene trotzdem (nur lesen), ohne Felder und ohne grosses Formular."""
+    _kasten_video(a)
+    a.stand, a.gesendet = "erzeugt", True
+    t = _seite(c)
+    assert KASTEN in t and '<form id="wb-abgabe"' not in t and '<div class="nur-lesen">' in t
+    rumpf = _rumpf(t[t.index('<li class="szene" id="szene-1"'):t.index('<li class="szene" id="szene-2"')])
+    assert "Abc ruht." in rumpf and "<textarea" not in rumpf and "<input" not in rumpf
+
+
+def test_kasten_alles_maskiert(c, a):
+    _kasten_video(a)
+    a.werk["szenen"][0]["sprechtext"] = '<b>"x"</b>'
+    t = _seite(c)
+    assert "<b>" not in _li(t, 1) and "&lt;b&gt;&quot;x&quot;&lt;/b&gt;" in _rumpf(_li(t, 1))
+
+
+def test_kasten_skript_verschiebt_statt_nachzubauen():
+    """Seitenvertrag des Skripts: es verschiebt den Rumpf (appendChild) in den Kasten und zurueck, haengt verschobene
+    Felder per form= an das grosse Formular, merkt Eingaben ueber form.elements (auch im Kasten) und baut kein HTML."""
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    assert "wb-kasten" in skript and ".kasten-rumpf" in skript and "kasten-an" in skript
+    assert "appendChild(" in skript and 'setAttribute("form"' in skript
+    assert "innerHTML" not in skript and "insertAdjacentHTML" not in skript and "createElement(" not in skript
+    assert "form.elements" in skript and 'alle(form, "textarea")' not in skript
+    teil = skript[skript.index("function kastenAnschliessen"):]
+    assert "paused" in skript and "activeElement" in teil
+    assert "fetch" not in skript and "XMLHttpRequest" not in skript
+
+
+def test_kasten_stil_mit_eigenem_praefix():
+    """Die neuen Regeln der Huelle nennen nur Klassen mit dem Praefix kasten (Brief 8)."""
+    regeln = [z for z in huelle.STIL.splitlines() if "kasten" in z]
+    assert regeln and all(re.search(r"\.kasten[\w-]*", z) for z in regeln)
+    assert ".pruefen.kasten-an ol.szenen .kasten-rumpf { display: none; }" in huelle.STIL
+
+
+# --- Marke "Wunsch notiert" (Brief 8b) ------------------------------------------------------------------
+
+NOTIERT = '<span class="chip warn kasten-notiert" data-notiert hidden>Wunsch notiert</span>'
+
+
+def test_notiert_marke_verborgen_im_kopf_jeder_offenen_szene(c, a):
+    """Mit Kasten steht im Kopf jeder Szene (in den Chips neben dem Knopf, als Text) die Marke, verborgen: erst das
+    Skript zeigt sie bei einer noch nicht geschickten Eingabe. Im Rumpf, der in den Kasten wandert, steht sie nie."""
+    _kasten_video(a)
+    t = _seite(c)
+    for nr in (1, 2, 3):
+        li = _li(t, nr)
+        kopf = li[li.index('<div class="szene-kopf">'):li.index('<div class="kasten-rumpf"')]
+        assert kopf.count(NOTIERT) == 1, nr
+        chips = kopf[kopf.index('<span class="chips">'):]
+        assert chips.index(NOTIERT) < chips.index('<span class="meta kasten-start">'), nr
+        assert kopf.index('class="sprung"') < kopf.index(NOTIERT), nr
+        assert "data-notiert" not in _rumpf(li), nr
+    assert t.count("data-notiert") == 3 and "data-notiert" not in KASTEN
+
+
+def test_notiert_marke_englisch(c, a):
+    _kasten_video(a)
+    t = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert t.count('<span class="chip warn kasten-notiert" data-notiert hidden>Wish noted</span>') == 3
+    assert werkbank_pruefen.TEXTE["de"]["notiert"] == "Wunsch notiert"
+
+
+def test_notiert_marke_nicht_nach_dem_senden(c, a):
+    """Gesendet: keine Felder, also auch keine Marke."""
+    _kasten_video(a)
+    a.stand, a.gesendet = "erzeugt", True
+    t = _seite(c)
+    assert KASTEN in t and "data-notiert" not in t and "Wunsch notiert" not in t
+
+
+@pytest.mark.parametrize("anders", [{"video_veraltet": True}, "leer"])
+def test_notiert_marke_ohne_video_nicht_da(c, a, anders):
+    """Ohne fertiges Video bleibt die Seite wie heute (die Felder stehen dort sichtbar in der Liste)."""
+    _kasten_video(a)
+    if anders == "leer":
+        for s in a.werk["szenen"]:
+            s.update({"stand": "text_wartet", "clip_datei": None})
+        a.werk["alle_fertig"] = False
+    else:
+        a.werk.update(anders)
+    t = _seite(c)
+    assert "data-notiert" not in t and "Wunsch notiert" not in t
+
+
+def test_notiert_stil_verbirgt_den_chip():
+    """.chip setzt display: inline-block und schlaegt damit [hidden]; die eigene Regel (Praefix kasten) verbirgt
+    die Marke wieder."""
+    assert ".pruefen .kasten-notiert[hidden] { display: none; }" in huelle.STIL
+
+
+def test_notiert_skript_folgt_den_feldern():
+    """Seitenvertrag: das Skript schaltet nur hidden der Marke (kein HTML), nach dem Wiederherstellen und bei jeder
+    Eingabe, und vergleicht wie beim Wiederherstellen mit dem Anfangswert (textGleich, defaultValue)."""
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    teil = skript[skript.index("function notiertZeigen"):]
+    teil = teil[:teil.index("\n  }\n") + 4]
+    assert "[data-notiert]" in teil and ".hidden =" in teil and "textGleich(" in teil and "defaultValue" in teil
+    form = skript[skript.index("function formularAnschliessen"):skript.index("function einmalSenden")]
+    assert form.count("notiertZeigen(") >= 2
+
+
+GESPEICHERT = '<span class="chip akzent" data-gespeichert>Wunsch gespeichert</span>'
+
+
+def test_gespeichert_chip_bei_nicht_leerem_entwurf(c, a):
+    """Mit Kasten und offenen Feldern: im Kopf der Szene ein sichtbarer Text-Chip, wenn ihr Wunsch-Entwurf nicht leer
+    ist (geht mit Verbessern hinaus). Ohne Entwurf, leer oder nur Leerraum: kein Chip. Unabhaengig von der Marke
+    "Wunsch notiert", die daneben verborgen steht."""
+    _kasten_video(a)
+    a.werk["szenen"][2]["wunsch_entwurf"] = "  "
+    t = _seite(c)
+    eins = _li(t, 1)
+    kopf = eins[eins.index('<div class="szene-kopf">'):eins.index('<div class="kasten-rumpf"')]
+    assert kopf.count(GESPEICHERT) == 1 and NOTIERT in kopf
+    assert kopf.index('class="sprung"') < kopf.index(GESPEICHERT) < kopf.index('<span class="meta kasten-start">')
+    assert "data-gespeichert" not in _rumpf(eins)
+    assert "data-gespeichert" not in _li(t, 2) and "data-gespeichert" not in _li(t, 3)
+    assert t.count("data-gespeichert") == 1
+
+
+def test_gespeichert_chip_englisch(c, a):
+    _kasten_video(a)
+    t = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert t.count('<span class="chip akzent" data-gespeichert>Wish saved</span>') == 1
+    assert werkbank_pruefen.TEXTE["de"]["gespeichert"] == "Wunsch gespeichert"
+
+
+def test_gespeichert_chip_nicht_nach_dem_senden(c, a):
+    _kasten_video(a)
+    a.stand, a.gesendet = "erzeugt", True
+    t = _seite(c)
+    assert KASTEN in t and "data-gespeichert" not in t and "Wunsch gespeichert" not in t
+
+
+@pytest.mark.parametrize("anders", [{"video_veraltet": True}, "ohne_datei"])
+def test_gespeichert_chip_ohne_video_nicht_da(c, a, anders):
+    _kasten_video(a)
+    if anders == "ohne_datei":
+        a.liste[0]["datei"] = None
+    else:
+        a.werk.update(anders)
+    t = _seite(c)
+    assert 'name="w-1"' in t and "data-gespeichert" not in t and "Wunsch gespeichert" not in t
+
+
+def test_gespeichert_chip_braucht_kein_skript():
+    """Der Chip kommt nur vom Server: das Skript kennt ihn nicht."""
+    assert "data-gespeichert" not in werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+
+
+def test_daten_aussprache_bis_zur_datei(monkeypatch, tmp_path):
+    """daten -> Pult-Route -> Datei unter tmp_path; der Mandant kommt aus dem Auftrag, nie eine echte Datei."""
+    import json
+    monkeypatch.setenv(daten.PULT_ENV, "pult")
+    wurzel = tmp_path / "firmen"
+    wurzel.mkdir()
+    monkeypatch.setenv("MARKETING_FIRMEN_ABLAGE", str(wurzel))
+    monkeypatch.delenv("MARKETING_MEDIEN_ORDNER", raising=False)
+    monkeypatch.delenv("MARKETING_BILD_ORDNER", raising=False)
+    monkeypatch.setattr(werkbank_api, "_pult_werk", lambda a_, m: {"mandant": m})
+    assert daten.werk_aussprache_merken("alpha", AID, "Abc", "a-be-ze") is True
+    datei = wurzel / werkbank_api.AUSSPRACHE_ORDNER / "aussprache-alpha.json"
+    assert json.loads(datei.read_text(encoding="utf-8")) == {"Abc": "a-be-ze"}
+    assert daten.werk_aussprache_entfernen("alpha", AID, "Abc") is True
+    assert json.loads(datei.read_text(encoding="utf-8")) == {}
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_aussprache_entfernen("alpha", AID, "Abc")
+    assert f.value.art == "abgelehnt"
+
+
+# --- Stimmwahl je Auftrag und je Szene (Brief 9, Migration 116) ------------------------------------------------------
+# Auswahl "Stimme" im Kopf der Seite (ganzes Video) und an jeder Szene; "wie Firma" = NULL. Die Namen kommen aus der
+# API (gemeldet vom Sprech-Rechner, nie IDs). Mit hoechstens einem Namen keine Auswahl. Eine Aenderung spricht nichts.
+
+STIMME_SATZ = "Die neue Stimme gilt beim nächsten Sprechen, z. B. mit \u201aNur Ton neu\u2018."
+STIMME_WERK = f"/oberflaeche/werkbank/{AID}/stimme"
+STIMME_SZENE = f"/oberflaeche/werkbank/{AID}/szene/3/stimme"
+
+
+def _stimm_seite(a, namen=("eigene-b", "standard"), werk=None, da=True, stand="werkbank"):
+    _vier(a)
+    a.stand = stand
+    a.stimmwahl = {"namen": list(namen), "werk": werk, "da": da}
+
+
+def test_stimme_keine_auswahl_mit_hoechstens_einem_namen(c, a):
+    for namen in ((), ("standard",)):
+        _stimm_seite(a, namen)
+        t = _seite(c)
+        assert "wb-stimme" not in t and 'name="name"' not in t and "wie Firma" not in t, namen
+        assert STIMME_SATZ not in t
+    _stimm_seite(a)
+    a.stimmwahl = None                                          # alte API ohne Feld
+    assert "wb-stimme" not in _seite(c)
+    _stimm_seite(a, da=False)                                   # API ohne Migration 116
+    assert "wb-stimme" not in _seite(c)
+
+
+
+# Nacharbeit N1: ist am Werk oder an einer Szene eine Wahl gesetzt, steht die Auswahl immer da (auch mit keinem oder
+# einem gemeldeten Namen), damit der Betreiber zuruecksetzen kann. Ein gesetzter, nicht gemeldeter Name steht sichtbar
+# darin, als nicht eingetragen markiert. Neu setzen geht weiter nur mit gemeldeten Namen.
+
+def _kopf_form(t: str) -> str:
+    kopf = t[t.index('<form id="wb-stimme"'):]
+    return kopf[:kopf.index("</form>")]
+
+
+def test_stimme_auswahl_bei_werkwahl_auch_mit_wenigen_namen(c, a):
+    for namen in ((), ("standard",)):
+        _stimm_seite(a, namen, werk="eigene-x")
+        t = _seite(c)
+        kopf = _kopf_form(t)
+        assert '<option value="">wie Firma</option>' in kopf, namen
+        assert '<option value="eigene-x" selected>eigene-x (nicht eingetragen)</option>' in kopf, namen
+        assert ('<option value="standard">standard</option>' in kopf) == bool(namen)
+        for nr in (1, 2, 3, 4):
+            li = _li(t, nr)
+            assert f'<select name="name" form="wb-stimme-{nr}"' in li, (namen, nr)
+            assert '<option value="" selected>wie das Video</option>' in li, (namen, nr)
+            assert "nicht eingetragen" not in li, (namen, nr)
+            assert f'<form id="wb-stimme-{nr}" method="post"' in t
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert '<option value="eigene-x" selected>eigene-x (not set up)</option>' in en
+
+
+def test_stimme_auswahl_bei_szenenwahl_auch_mit_wenigen_namen(c, a):
+    for namen in ((), ("standard",)):
+        _stimm_seite(a, namen)
+        a.werk["szenen"][2]["stimme_wahl"] = "eigene-x"
+        t = _seite(c)
+        kopf = _kopf_form(t)
+        assert '<option value="" selected>wie Firma</option>' in kopf and "nicht eingetragen" not in kopf, namen
+        drei = _li(t, 3)
+        assert '<option value="eigene-x" selected>eigene-x (nicht eingetragen)</option>' in drei, namen
+        assert '<option value="" selected>' not in drei
+        eins = _li(t, 1)
+        assert '<option value="" selected>wie Firma</option>' in eins and "eigene-x" not in eins, namen
+
+
+def test_stimme_gemeldeter_name_ohne_markierung(c, a):
+    _stimm_seite(a, ("eigene-b",), werk="eigene-b")
+    kopf = _kopf_form(_seite(c))
+    assert '<option value="eigene-b" selected>eigene-b</option>' in kopf and "nicht eingetragen" not in kopf
+
+
+def test_stimme_ohne_wahl_und_ein_name_bleibt_ohne_auswahl(c, a):
+    """Gegenprobe zu N1: eine Szene ohne Wahl und ein Werk ohne Wahl zeigen mit hoechstens einem Namen nichts."""
+    _stimm_seite(a, ("standard",))
+    for s in a.werk["szenen"]:
+        s["stimme_wahl"] = None
+    assert "wb-stimme" not in _seite(c)
+
+
+def test_stimme_zuruecksetzen_ohne_namensliste(c, a):
+    for namen in ((), ("standard",), None):
+        _stimm_seite(a, namen or (), werk="eigene-x")
+        if namen is None:                                       # Feld namen fehlt ganz
+            a.stimmwahl = {"werk": "eigene-x", "da": True}
+        v = werkbank_pruefen.stimme_marke(a.werk, "eigene-x")
+        r = _post(c, STIMME_WERK, {"v": v, "name": ""})
+        assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=stimme", namen
+    assert a.von("werk_stimme") == [("alpha", AID, None)] * 3
+    _stimm_seite(a, ())
+    a.werk["szenen"][2]["stimme_wahl"] = "eigene-x"
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, STIMME_SZENE, {"v": v3, "name": ""})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=stimme&s=3#szene-3"
+    assert a.von("werk_szene_stimme") == [("alpha", AID, 3, None)]
+    assert a.schreibend() == {"werk_stimme", "werk_szene_stimme"}
+
+
+def test_stimme_neu_setzen_nur_aus_gemeldeten_namen(c, a):
+    _stimm_seite(a, ("standard",), werk="eigene-x")
+    v = werkbank_pruefen.stimme_marke(a.werk, "eigene-x")
+    for name in ("eigene-x", "eigene-y", "Gross"):              # die gesetzte, nicht gemeldete auch nicht erneut
+        r = _post(c, STIMME_WERK, {"v": v, "name": name})
+        assert r.status_code == 303 and "m=entschieden" in r.headers["location"], name
+    assert not a.schreibend()
+    r = _post(c, STIMME_WERK, {"v": v, "name": "standard"})
+    assert r.status_code == 303 and "m=stimme" in r.headers["location"]
+    assert a.von("werk_stimme") == [("alpha", AID, "standard")]
+
+
+def test_stimme_zuruecksetzen_nicht_nach_dem_senden_oder_ohne_116(c, a):
+    v = None
+    for art in ("fertig", "gesendet", "ohne_116", "veraltet"):
+        _stimm_seite(a, (), werk="eigene-x", stand="fertig" if art == "fertig" else "werkbank", da=art != "ohne_116")
+        a.gesendet = art == "gesendet"
+        v = "0" * 16 if art == "veraltet" else werkbank_pruefen.stimme_marke(a.werk, "eigene-x")
+        r = _post(c, STIMME_WERK, {"v": v, "name": ""})
+        assert r.status_code == 303 and "m=stimme" not in r.headers["location"], art
+        assert "wb-stimme" not in _seite(c) or art == "veraltet", art
+    assert not a.schreibend()
+
+def test_stimme_auswahl_ab_zwei_namen_kopf_und_szenen(c, a):
+    _stimm_seite(a, werk="eigene-b")
+    a.werk["szenen"][2]["stimme_wahl"] = "standard"
+    t = _seite(c)
+    kopf = t[t.index('<form id="wb-stimme"'):]
+    kopf = kopf[:kopf.index("</form>")]
+    assert f'action="/oberflaeche/werkbank/{AID}/stimme"' in kopf and f'value="{huelle.csrf_marke()}"' in kopf
+    assert "Stimme" in kopf and '<option value="">wie Firma</option>' in kopf
+    assert '<option value="eigene-b" selected>eigene-b</option>' in kopf and '<option value="standard">' in kopf
+    assert t.index('id="wb-stimme"') < t.index('id="wb-abgabe"')                   # nicht im grossen Formular
+    for nr in (1, 2, 3, 4):
+        li = _li(t, nr)
+        assert f'<select name="name" form="wb-stimme-{nr}"' in li and f'form="wb-stimme-{nr}"' in li, nr
+        assert f'<form id="wb-stimme-{nr}" method="post" action="/oberflaeche/werkbank/{AID}/szene/{nr}/stimme">' in t
+    drei = _li(t, 3)
+    assert '<option value="standard" selected>standard</option>' in drei
+    assert '<option value="" selected>' not in drei
+    eins = _li(t, 1)
+    assert '<option value="" selected>' in eins
+    abgabe = t[t.index('<form id="wb-abgabe"'):]
+    assert "<form" not in abgabe[1:abgabe.index("</form>")]                        # keine verschachtelten Formulare
+
+
+def test_stimme_satz_neben_nur_ton_neu(c, a):
+    _stimm_seite(a)
+    drei = _li(_seite(c), 3)
+    ton = f'<div class="ton-neu">{TON_KNOPF}<p class="meta">{TON_SATZ}</p></div>'
+    assert ton in drei
+    danach = drei[drei.index(ton) + len(ton):]
+    assert danach.startswith('<div class="stimme-szene">') and STIMME_SATZ in danach[:danach.index("</div>")]
+    assert werkbank_pruefen.TEXTE["de"]["stimme_satz"] == STIMME_SATZ
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert werkbank_pruefen.TEXTE["en"]["stimme_satz"] in en and "like the company" in en
+
+
+@pytest.mark.parametrize("stand", ["offen", "in_arbeit", "fertig", "abgebrochen", "fehler", "abgelaufen"])
+def test_stimme_fehlt_bei_anderem_auftragsstand(c, a, stand):
+    _stimm_seite(a, stand=stand)
+    assert "wb-stimme" not in _seite(c)
+
+
+def test_stimme_fehlt_nach_dem_senden(c, a):
+    _stimm_seite(a, stand="wartet_freigabe")
+    a.gesendet = True
+    assert "wb-stimme" not in _seite(c)
+
+
+def test_stimme_werk_setzen_und_wie_firma(c, a):
+    _stimm_seite(a, werk="eigene-b")
+    v = werkbank_pruefen.stimme_marke(a.werk, "eigene-b")
+    r = _post(c, STIMME_WERK, {"v": v, "name": "standard"})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=stimme"
+    r = _post(c, STIMME_WERK, {"v": v, "name": ""})
+    assert r.status_code == 303 and "m=stimme" in r.headers["location"]
+    assert a.von("werk_stimme") == [("alpha", AID, "standard"), ("alpha", AID, None)]
+    assert a.schreibend() == {"werk_stimme"}                                    # kein Ton neu, nichts gesprochen
+    assert "Stimme gespeichert." in _get(c, r.headers["location"]).text
+
+
+def test_stimme_szene_setzen_spricht_nichts(c, a):
+    _stimm_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    r = _post(c, STIMME_SZENE, {"v": v3, "name": "eigene-b"})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=stimme&s=3#szene-3"
+    r = _post(c, STIMME_SZENE, {"v": v3, "name": ""})
+    assert a.von("werk_szene_stimme") == [("alpha", AID, 3, "eigene-b"), ("alpha", AID, 3, None)]
+    assert a.schreibend() == {"werk_szene_stimme"}
+    assert a.von("werk_szene_ton_neu") == [] and a.von("werk_szene_oeffnen") == []
+
+
+def test_stimme_abgelehnt_ohne_aufruf(c, a):
+    _stimm_seite(a)
+    v3 = werkbank_pruefen.szene_marke(a.werk["szenen"][2], None)
+    vw = werkbank_pruefen.stimme_marke(a.werk, None)
+    for pfad, v in ((STIMME_SZENE, v3), (STIMME_WERK, vw)):
+        for name in ("unbekannt", "Gross", "a b", "x" * 40):              # nicht gemeldet oder kein Name
+            r = _post(c, pfad, {"v": v, "name": name})
+            assert r.status_code == 303 and "m=entschieden" in r.headers["location"], (pfad, name)
+        assert _post(c, pfad, {"v": "0" * 16, "name": "standard"}).status_code == 303       # veraltete Seite
+        assert _post(c, pfad, {"v": v, "name": "standard"}, csrf=False).status_code == 403
+    _stimm_seite(a, namen=("standard",))                                       # eine Stimme: keine Auswahl
+    assert _post(c, STIMME_SZENE, {"v": v3, "name": "standard"}).status_code == 303
+    _stimm_seite(a, stand="fertig")
+    assert _post(c, STIMME_WERK, {"v": vw, "name": "standard"}).status_code == 303
+    assert not a.schreibend()
+
+
+def test_stimmen_gemischt_hinweis(c, a):
+    _vier(a)
+    a.werk["szenen"][0].update({"stand": "fertig", "stimme": "eigene-b"})
+    a.werk["szenen"][2]["stimme"] = "standard"
+    t = _seite(c)
+    assert "In diesem Video sprechen 2 Stimmen." in t
+    assert "2 voices speak in this video." in c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    a.werk["szenen"][0]["stimme"] = "standard"
+    assert "Stimmen." not in _seite(c)
+    a.werk["szenen"][0].update({"stand": "clip_wartet", "stimme": "eigene-b"})    # nur fertige Szenen zaehlen
+    assert "sprechen 2 Stimmen" not in _seite(c)
+
+
+def test_stimme_fehlt_hinweis_nur_fuer_heute(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    satz = "Die Stimme \u201aeigene-x\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
+    a.zaehler = {"hinweise": [{"key": "stimme_2026_12_15_eigene_x", "satz": satz}]}
+    t = _seite(c)
+    assert satz in t
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert "The voice \u201ceigene-x\u201d is not set up on the speech computer. The scene waits." in en
+    for zaehler in ({"hinweise": [{"key": "stimme_2026_12_14_eigene_x", "satz": satz}]},
+                    {"hinweise": [{"key": "stimme_2026_12_15_eigene_y", "satz": satz}]},       # Name passt nicht
+                    {"hinweise": [{"key": "stimme_2026_12_15_eigene_x", "satz": "<b>x</b>"}]},
+                    {"hinweise": [{"key": "stimme_2026_12_15_eigene_x"}]},
+                    {"hinweise": [{"key": "stimme_2026_12_15_x", "satz": satz.replace("eigene-x", "<b>")}]},
+                    {"hinweise": "kaputt"}, {}):
+        a.zaehler = zaehler
+        assert "am Sprech-Rechner nicht eingetragen" not in _seite(c), zaehler
+    a.zaehler = {"hinweise": [{"key": "stimme_2026_12_15_eigene_x", "satz": satz},
+                              {"key": "stimme_2026_12_15_eigene_x", "satz": satz}]}
+    assert _seite(c).count("am Sprech-Rechner nicht eingetragen") == 1
+
+
+def test_stimme_skript_schickt_einmal():
+    skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+    teil = skript[skript.index("function einmalSenden"):]
+    assert "form[id^='wb-stimme']" in teil[:teil.index("forEach")]
+
+
+def test_daten_stimme_bis_zur_funktion(monkeypatch):
+    """Werk und Szene: eigene Pult-Routen, eigene SQL-Funktionen (116); Mandant, nicht nach dem Senden, nur gemeldete
+    Namen; false -> abgelehnt. Nie video_szene_ton_neu."""
+    monkeypatch.setenv(daten.PULT_ENV, "pult")
+    monkeypatch.setattr(werkbank_api, "_stimmen", {"namen": ("eigene-b", "standard")})
+    sid = "cccccccc-3333-4333-8333-333333333333"
+    sql, gepruefte = [], []
+    monkeypatch.setattr(werkbank_api, "_pult_werk", lambda a_, m: gepruefte.append(("mandant", a_, m)) or {"mandant": m})
+    monkeypatch.setattr(werkbank_api, "_szene_id", lambda a_, nr: sid)
+    monkeypatch.setattr(werkbank_api, "_gesendet", lambda a_: gepruefte.append(("gesendet", a_)) or False)
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: sql.append(f()) or {"ok": True})
+    assert daten.werk_stimme("alpha", AID, "eigene-b") is True
+    assert daten.werk_stimme("alpha", AID, None) is True
+    assert daten.werk_szene_stimme("alpha", AID, 3, "standard") is True
+    assert sql == [f"SELECT marketing.video_werk_stimme_setzen('{AID}'::uuid, 'eigene-b') AS ok",
+                   f"SELECT marketing.video_werk_stimme_setzen('{AID}'::uuid, NULL) AS ok",
+                   f"SELECT marketing.video_szene_stimme_setzen('{sid}'::uuid, 'standard') AS ok"]
+    assert gepruefte[:2] == [("mandant", AID, "alpha"), ("gesendet", AID)]
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_stimme("alpha", AID, "unbekannt")
+    assert f.value.art == "abgelehnt" and len(sql) == 3
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: {"ok": False})
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_szene_stimme("alpha", AID, 3, "standard")
+    assert f.value.art == "abgelehnt"

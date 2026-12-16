@@ -38,9 +38,10 @@ Agent Notes/, ...) wird still uebersprungen, ohne Hinweis. Aus companys/ nur der
 (real aufgeloest, wie beim Markenwissen ueber `markenwissen.ordner_finden`); ein fremder Mandant oder kein
 Mandantenordner: still uebersprungen. Sie zaehlen gegen das Budget.
 
-Material fuer Videos kommt damit aus genau fuenf Stellen: Marke.md/Markenhandbuch.md/Newsletter/ der Firma,
+Material fuer Videos kommt damit aus genau sechs Stellen (15.12.: dazu die Fakten aus dem Stilprofil der Marke): Marke.md/Markenhandbuch.md/Newsletter/ der Firma,
 `Video-Material/` im Firmenordner, die in WERKBANK_ROWBOAT_QUELLEN freigegebenen Rowboat-Quellen, die
-Konzeptdatei des Auftrags unter knowledge/Konzepte/ und deren Bezuege unter knowledge/.
+Konzeptdatei des Auftrags unter knowledge/Konzepte/, deren Bezuege unter knowledge/ und das Dokument
+"Unterlagen der Firma (Auszug)" aus `stil_werkbank.fakten_dokument` (PC-Ablage MARKETING_STIL_ABLAGE).
 Kundennamen darf ein Video nur nennen, wenn sie im Auftrag stehen.
 
 `holen` wirft nie. Rowboat ist fail-soft: ist es nicht erreichbar, steht das in `hinweise`.
@@ -93,7 +94,7 @@ _LISTEN = ("quellen", "sources", "items", "dokumente", "documents", "daten")
 class Dokument:
     name: str
     text: str
-    herkunft: str      # "marke" | "rowboat" | "rowboat-konzept" | "rowboat-bezug"
+    herkunft: str      # "marke" | "rowboat" | "rowboat-konzept" | "rowboat-bezug" | "stil"
     pfad: str = field(default="", repr=False, compare=False)   # realer Dateipfad, nur zum Erkennen von Doppeln
 
 
@@ -509,9 +510,21 @@ def _datei_schluessel(d: Dokument) -> str:
         return ""
 
 
+def _stil_fakten(mandant: str, einzig: list[Dokument]) -> list[Dokument]:
+    """Das Fakten-Dokument aus dem Stilprofil (stil_werkbank) oder []; ein gleichnamiges anderes Dokument geht vor,
+    gekappt wie andere Dokumente. Wirft nie."""
+    try:
+        from spaces.marketing.claw import stil_werkbank
+        d = stil_werkbank.fakten_dokument(mandant)
+    except Exception:  # noqa: BLE001 - ohne Stilprofil geht es weiter
+        return []
+    if d is None or any(e.name == d.name for e in einzig):
+        return []
+    return [Dokument(d.name, _kappen(d.text, DOKUMENT_MAX), d.herkunft)]
+
 def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
           quellen=werkzeuge.wissensquellen, dokumente=werkzeuge.dokumente,
-          konzept_pfad: str | None = None) -> Kontext:
+          konzept_pfad: str | None = None, stil_mandant: str | None = None) -> Kontext:
     """Kontext zur Frage: die Konzeptdatei des Auftrags (falls `konzept_pfad`) vorn, Marke.md immer, dann die
     Bezuege der Konzeptdatei, solange sie ins Budget passen, alles andere nach Bezug zur Frage bis `budget` Zeichen;
     Konzeptdatei und Bezuege zaehlen gegen das Budget. Wirft nie."""
@@ -555,6 +568,9 @@ def holen(mandant: str, frage: str, budget: int = BUDGET_VORGABE,
             einzig.append(d)
 
     marke = [d for d in einzig if d.herkunft == "marke" and d.name.casefold() == "marke.md"]
+    # Fakten aus den Unterlagen der Firma: fest hinter Marke.md. stil_mandant = Mandant, dessen Fakten gelten duerfen;
+    # der Arbeiter gibt hier nur mit "+fakten" in der Liste der Erklaer-Marke einen anderen als `mandant` (Brief 3)
+    marke += _stil_fakten(stil_mandant or mandant, einzig)
     platz = budget - sum(len(d.text) for d in vorn + marke)
     # Bezuege: Marke.md ist immer da und kommt nicht doppelt; die anderen der Reihe nach, solange sie passen
     marke_pfade = {_datei_schluessel(d) for d in marke} - {""}

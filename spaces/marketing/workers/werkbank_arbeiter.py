@@ -25,16 +25,18 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import date
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from spaces.marketing.claw import video_bild, video_code, video_kontext, video_slides, video_texte
+from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_slides,
+                                   video_texte)
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
 from spaces.marketing.workers.video_rendern import szene_rendern
+from spaces.marketing.workers.video_stimme import (STIMME_NAME, Stimmen, Tageszaehler, ZaehlerFehler,
+                                                   bekannte_stimmen, direkt_elevenlabs, szene_sprechen, tagesgrenze)
 from spaces.marketing.workers.video_stimme import stimme_bereit as dienst_stimme_bereit
-from spaces.marketing.workers.video_stimme import szene_sprechen
 from spaces.marketing.workers.video_zusammen import fertigstellen as video_fertigstellen
 from spaces.marketing.workers.werkbank_api import WerkbankApi
 
@@ -55,6 +57,10 @@ SATZ_GLIEDERUNG = "Die Gliederung ließ sich nicht schreiben."
 GRUND_GLIEDERUNG = "Die Gliederung ließ sich nicht schreiben – bitte Wunsch ergänzen."
 SATZ_DECKEL = ("Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter geht es mit „Verbessern“ oder "
                "„Ganz neu ab Gliederung“.")
+SATZ_TAGESGRENZE = "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die Szene wartet bis morgen."
+SATZ_ZAEHLER = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
+SATZ_STIMME = "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
+STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
 
 
 class BudgetErschoepft(Exception):
@@ -111,12 +117,89 @@ def _brief() -> str:
     return (Path(video_texte.__file__).parent / "video_brief.md").read_text(encoding="utf-8")
 
 
+_STIL_MANDANT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")      # wie Mandanten in stilprofil
+
+
+def _werk_mandant(werk: dict) -> str:
+    try:
+        return str(werk.get("mandant") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _stil_eintrag(werk: dict) -> tuple[str, bool] | None:
+    """(Mandant des Stilprofils der Erklaer-Marke, Fakten erlaubt) oder None (= Stil des Werk-Mandanten)."""
+    if not erklaer_an(werk):                 # nur mit Erklaer-Rahmen (Brief 3)
+        return None
+    eintrag = _erklaer_eintrag(werk)
+    kandidat = eintrag[0].strip().casefold() if eintrag else ""
+    if kandidat and _STIL_MANDANT.fullmatch(kandidat) and stil_werkbank.hat_profil(kandidat):
+        return kandidat, eintrag[3]
+    return None
+
+
+def firmen_aussprache(werk: dict) -> dict[str, str]:
+    """Aussprache der Firma des Werks (Brief 6): das Feld `aussprache`, das /arbeit je Werk mitliefert. Es gilt der
+    Mandant des Werks (`werk["mandant"]`), nie die Erklaer-Marke; ein Mandant ausserhalb des Musters bekommt keine
+    Liste. Ungueltige Eintraege fallen weg (ton_dienst.aussprache_firma). Wirft nie."""
+    try:
+        if not _STIL_MANDANT.fullmatch(_werk_mandant(werk)):
+            return {}
+        return ton_dienst.aussprache_firma(werk.get("aussprache"))
+    except Exception:  # noqa: BLE001 - ohne Liste spricht die Szene wie bisher
+        return {}
+
+
+def stil_mandant(werk: dict) -> str:
+    """Mandant, dessen Stilprofil (Ton, Grund) fuer dieses Werk gilt (15.12.): bei eingeschaltetem Erklaer-Rahmen
+    (`erklaer_an`) der Ordner der Erklaer-Marke (`erklaer_marke`, also nur fuer Mandanten in deren Liste)
+    kleingeschrieben, wenn er ein gueltiger Mandant ist und die Ablage fuer ihn ein Stilprofil hat; sonst der
+    Mandant des Werks. So schreibt ein Video im Aussehen einer anderen Firma auch in deren Ton. Wirft nie."""
+    try:
+        stil = _stil_eintrag(werk)
+        if stil:
+            return stil[0]
+    except Exception:  # noqa: BLE001 - dann gilt der Mandant des Werks
+        pass
+    return _werk_mandant(werk)
+
+
+def fakten_mandant(werk: dict) -> str:
+    """Mandant, dessen Fakten (Unterlagen aus dem Stilprofil) in den Kontext duerfen: der von `stil_mandant` nur,
+    wenn der Mandant des Werks in der Liste der Erklaer-Marke den Zusatz "+fakten" hat; sonst der Mandant des
+    Werks. So fliessen Fakten einer Firma nie ungewollt in das Video eines anderen Mandanten. Wirft nie."""
+    try:
+        stil = _stil_eintrag(werk)
+        if stil and stil[1]:
+            return stil[0]
+    except Exception:  # noqa: BLE001 - dann gilt der Mandant des Werks
+        pass
+    return _werk_mandant(werk)
+
+
+def _brief_mit_stil(c, werk: dict) -> str:
+    """Schreibvorgabe plus Ton und Hooks aus dem Stilprofil der Marke (leer ohne Profil: wie vorher)."""
+    zusatz = stil_werkbank.schreibvorgabe(stil_mandant(werk))
+    return c.brief() + ("\n\n" + zusatz if zusatz else "")
+
+
 class _Lauf:
     """Alles, was ein Durchlauf braucht (die einspritzbaren Teile und das Gedaechtnis des Arbeiters)."""
 
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-                 stimme_bereit=None):
+                 stimme_bereit=None, tageszaehler=None, stimmen=None):
         self.stimme_bereit = stimme_bereit
+        # Stimmwahl (Brief 9): im Betrieb (echtes szene_sprechen) die Namen dieses Sprech-Rechners; mit eingespritztem
+        # `sprechen` ohne eingespritzte Liste (Tests) nicht feststellbar und nichts gemeldet.
+        if stimmen is None and sprechen is szene_sprechen:
+            stimmen = bekannte_stimmen
+        self.stimmen_quelle = stimmen
+        self.stimmen = Stimmen(None, False)
+        # Tagesgrenze fuers Sprechen ueber ElevenLabs (Brief 5): im Betrieb (echtes szene_sprechen) immer mit dem
+        # Zaehler am PC; mit eingespritztem `sprechen` ohne eingespritzten Zaehler (Tests) wird nicht gezaehlt.
+        if tageszaehler is None and sprechen is szene_sprechen:
+            tageszaehler = Tageszaehler()
+        self.tageszaehler = tageszaehler
         self.api, self.fragen, self.kontext, self.sprechen, self.rendern = api, fragen, kontext, sprechen, rendern
         self.fertigstellen, self.warte, self.marke, self.ordner = fertigstellen, warte, marke, ordner
         self.brief, self.jetzt, self.heute = brief, jetzt, heute
@@ -228,7 +311,8 @@ def _gedaechtnis(api) -> dict:
     g = getattr(api, "_werkbank_gedaechtnis", None)
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
-             "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set()}
+             "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
+             "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -377,9 +461,10 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
     c.lease(aid)
     try:
         auftrag = video_texte.auftragstext(eingabe)
-        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag, konzept_pfad=_konzept_pfad(eingabe))
+        ktx = c.kontext(str(werk.get("mandant") or ""), auftrag, konzept_pfad=_konzept_pfad(eingabe),
+                        stil_mandant=fakten_mandant(werk))
         vorige = werk.get("gliederung") if wunsch and isinstance(werk.get("gliederung"), dict) and werk["gliederung"] else None
-        system, nachricht = video_texte.gliederung_prompt(eingabe, ktx, c.brief(), wunsch, vorige,
+        system, nachricht = video_texte.gliederung_prompt(eingabe, ktx, _brief_mit_stil(c, werk), wunsch, vorige,
                                                       _eingebaute_wuensche(werk))
         geholt = {d.name for d in ktx.dokumente}
         konzept = video_texte.konzepttext(eingabe)
@@ -447,7 +532,7 @@ def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: 
     Laengenziel je Szene (Woerter) oder None; mit einer zurueckgegebenen Szene im Stapel faellt es weg."""
     ziel = _ziel_fuer(zeilen, ziel)
     system, nachricht = video_texte.szenen_prompt(werk.get("eingabe") or {}, werk.get("gliederung") or {},
-                                                  zeilen, ktx, c.brief(), ziel=ziel)
+                                                  zeilen, ktx, _brief_mit_stil(c, werk), ziel=ziel)
     if fehler_je_nr:
         zeilen_text = "\n".join(f"Szene {nr}: " + " ".join(f) for nr, f in sorted(fehler_je_nr.items()))
         nachricht += ("\n\n# Deine letzte Antwort war bei diesen Szenen nicht brauchbar\n" + zeilen_text
@@ -572,7 +657,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
     ersatz: dict[str, dict] = {}
     try:
         ktx = c.kontext(str(werk.get("mandant") or ""), auftrag,
-                        konzept_pfad=_konzept_pfad(werk.get("eingabe") or {}))
+                        konzept_pfad=_konzept_pfad(werk.get("eingabe") or {}), stil_mandant=fakten_mandant(werk))
         neu = [s for s in zeilen if not s.get("rueckgabe_von")]
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
@@ -683,49 +768,309 @@ def _stimme_bereit(c: _Lauf) -> bool:
     return bereit
 
 
+_ENDE_WEG = " \t\r\n.,;:!?…-–—/\\(|&+„‚«»\"'"     # am Ende einer gekuerzten Zeile nicht stehen lassen
+
+
+def an_wortgrenze(text: str, n: int = 60) -> str:
+    """`text` auf hoechstens `n` Zeichen, an der letzten Wortgrenze (Leerraum) innerhalb der Grenze gekuerzt, ohne
+    Satzzeichen oder Bindestrich am Ende. Passt der Text, bleibt er unveraendert; ein einzelnes Wort ueber der
+    Grenze wird hart gekuerzt."""
+    if len(text) <= n:
+        return text
+    kopf = text[:n]
+    if not text[n].isspace():
+        luecke = max((i for i, z in enumerate(kopf) if z.isspace()), default=-1)
+        if luecke < 0:
+            return kopf
+        kopf = kopf[:luecke]
+    return kopf.rstrip(_ENDE_WEG) or text[:n]
+
+
+# --- Tagesgrenze fuers Sprechen ueber ElevenLabs (Brief 5, 15.12.2026) ------------------------------------
+# Weg "direkt" (WERKBANK_STIMME=elevenlabs): jede Szene spricht ueber ElevenLabs, also vor dem Nehmen pruefen und
+# vor dem Sprechen eine Zeile buchen. Weg "dienst": ob der Sprech-Dienst ElevenLabs nimmt, zeigt erst die Antwort
+# (X-Ton-Engine). Gezaehlt wird dann nach dem Sprechen; begrenzt wird, sobald der Dienst heute ueber ElevenLabs
+# gesprochen hat. Eine lokale Stimme zaehlt nie und wird nie begrenzt.
+
+def _sprech_weg(c: _Lauf) -> str | None:
+    """"direkt", "dienst" oder None (ohne Zaehler: nicht zaehlen, nicht begrenzen)."""
+    if c.tageszaehler is None:
+        return None
+    return "direkt" if direkt_elevenlabs() else "dienst"
+
+
+def _zaehler_kaputt(c: _Lauf, e: Exception) -> None:
+    """Warnzeile ohne Inhalt (nur der Typname), einmal je Wechsel in den kaputten Zustand."""
+    if not c.gedaechtnis["zaehler_kaputt"]:
+        c.gedaechtnis["zaehler_kaputt"] = True
+        LOG.warning("Zaehler fuer die Tagesgrenze nicht lesbar oder schreibbar (%s) - Szenen warten",
+                    type(e).__name__)
+
+
+def _leihe_abgelaufen(bis, jetzt: datetime) -> bool:
+    """vergeben_bis (ISO-Zeit vom Server) liegt vor `jetzt`. Fehlt der Wert oder ist er nicht lesbar: nein (wie
+    `vergeben_bis < now()` mit NULL am Server)."""
+    try:
+        zeit = datetime.fromisoformat(str(bis))
+    except (TypeError, ValueError):
+        return False
+    if zeit.tzinfo is None:
+        zeit = zeit.replace(tzinfo=timezone.utc)
+    return zeit < jetzt
+
+
+def _szene_wartet(c: _Lauf, werk: dict) -> bool:
+    """Hat das Werk eine Szene, die `szene_nehmen` jetzt vergeben und der Arbeiter sprechen wuerde? Wie
+    video_szene_nehmen (099): text_ok ohne Fehler oder wird_erzeugt mit abgelaufener Leihe. Eine Szene mit einem
+    Fehler, den der Server noch nicht kennt (fehler_offen), wird nicht gesprochen."""
+    jetzt, offen = datetime.now(timezone.utc), c.gedaechtnis["fehler_offen"]
+    for s in werk.get("szenen") or []:
+        if not isinstance(s, dict) or str(s.get("id")) in offen:
+            continue
+        if s.get("stand") == "text_ok" and s.get("fehler") is None:
+            return True
+        if s.get("stand") == "wird_erzeugt" and _leihe_abgelaufen(s.get("vergeben_bis"), jetzt):
+            return True
+    return False
+
+
+def _tag_hinweis(c: _Lauf, aid: str, schluessel: str, satz: str) -> None:
+    """Hinweis zum Sprechen einmal je Werk und Schluessel (der Schluessel traegt den Tag)."""
+    if (aid, schluessel) not in c.gedaechtnis["tag_gemeldet"]:
+        c.hinweis(aid, schluessel, satz)
+        c.gedaechtnis["tag_gemeldet"].add((aid, schluessel))
+
+
+def _zaehler_hinweis(c: _Lauf, aid: str) -> None:
+    """Zaehler nicht nutzbar und eine Szene wartet: eigener Hinweis, einmal je Werk und Tag, ohne Pfad und
+    Fehlertext."""
+    _tag_hinweis(c, aid, f"elevenlabs_zaehler_{c.heute():%Y_%m_%d}", SATZ_ZAEHLER)
+
+
+def _tagesgrenze_frei(c: _Lauf, werk: dict, weg: str | None) -> bool | None:
+    """Vor `szene_nehmen`: True = sprechen erlaubt, False = Tagesgrenze erreicht, None = Zaehler kaputt (fail-closed:
+    die Szene wartet, kein Fehler, keine Leihe verbraucht). Hinweis (einmal je Werk und Tag) und False gibt es nur,
+    wenn das Werk eine Szene hat, die jetzt gesprochen wuerde; sonst None ohne Hinweis (Brief 5b)."""
+    if weg is None:
+        return True
+    z, tag = c.tageszaehler, c.heute().isoformat()
+    try:
+        gezaehlt, dienst = z.stand()
+        dienst = dienst or c.gedaechtnis["tag_dienst"] == tag
+        if weg == "direkt" or dienst:
+            z.schreibbar()
+    except ZaehlerFehler as e:
+        _zaehler_kaputt(c, e)
+        if _szene_wartet(c, werk):
+            _zaehler_hinweis(c, str(werk["auftrag"]))
+        return None
+    c.gedaechtnis["zaehler_kaputt"] = False
+    grenze = tagesgrenze()
+    if gezaehlt < grenze or (weg == "dienst" and not dienst):
+        return True
+    if not _szene_wartet(c, werk):
+        return None
+    _tag_hinweis(c, str(werk["auftrag"]), f"elevenlabs_tag_{tag.replace('-', '_')}_g{grenze}",
+                 SATZ_TAGESGRENZE.format(n=grenze))
+    return False
+
+
+# --- Stimmwahl je Auftrag und je Szene (Brief 9, Migration 116) ----------------------------------------------------
+# Die Stimme einer Szene: Szene stimme_wahl, sonst Werk stimme_wahl, sonst die Markenstimme (werk["stimme"] aus der
+# API), sonst "standard". Ein GEWAEHLTER Name, den dieser Sprech-Rechner nicht kennt, spricht nie still mit einer
+# anderen Stimme: die Szene wartet vor dem Nehmen (nichts gesprochen, nichts gezaehlt) und das Werk bekommt einen
+# Hinweis, einmal je Werk und Tag. Ohne Feld stimme_wahl (alte API oder Datenbank ohne 116) bleibt alles wie bisher.
+
+def stimme_bestimmen(werk: dict, szene: dict, stimmen: Stimmen) -> tuple[str, bool]:
+    """(Name, wartet). wartet = True: gewaehlt, aber hier nicht eingetragen (oder nicht feststellbar oder kein
+    gueltiger Name). Ausnahme: nichts gewaehlt und die Markenstimme ist auf dem direkten Weg nicht eingetragen ->
+    "standard" (so sprach es schon bisher; jetzt wird es auch so gemeldet)."""
+    for wahl in (szene.get("stimme_wahl"), werk.get("stimme_wahl")):
+        if isinstance(wahl, str) and wahl:
+            bekannt = (STIMME_NAME.fullmatch(wahl) is not None and stimmen.namen is not None
+                       and wahl in stimmen.namen)
+            return wahl, not bekannt
+    marke = str(werk.get("stimme") or "standard")
+    if stimmen.standard_ersatz and stimmen.namen is not None and marke not in stimmen.namen:
+        return "standard", False
+    return marke, False
+
+
+def _stimmen_feststellen(c: _Lauf) -> None:
+    """Einmal je Durchlauf: die Namen dieses Sprech-Rechners lesen und der API melden (nur Namen, hoechstens
+    STIMMEN_MELDEN_MAX). Eine alte API ohne die Route oder ein Fehler kostet den Durchlauf nicht (eine Logzeile je
+    Wechsel); eine unlesbare Liste heisst: nicht feststellbar."""
+    if c.stimmen_quelle is None:
+        return
+    try:
+        c.stimmen = c.stimmen_quelle()
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Stimmenliste nicht lesbar: %s", type(e).__name__)
+        c.stimmen = Stimmen(None, False)
+    namen = sorted(c.stimmen.namen or ())[:STIMMEN_MELDEN_MAX]
+    try:
+        c.api.stimmen(namen)
+        fehler = None
+    except Exception as e:  # noqa: BLE001
+        fehler = type(e).__name__
+    if fehler != c.gedaechtnis["stimmen_fehler"]:
+        c.gedaechtnis["stimmen_fehler"] = fehler
+        if fehler:
+            LOG.warning("Stimmen melden scheiterte: %s", fehler)
+
+
+def _naechste_szene(c: _Lauf, werk: dict) -> dict | None:
+    """Die Szene, die szene_nehmen jetzt vergeben wuerde (kleinste nr, wie video_szene_nehmen), oder None."""
+    jetzt, offen = datetime.now(timezone.utc), c.gedaechtnis["fehler_offen"]
+    kandidaten = []
+    for s in werk.get("szenen") or []:
+        if not isinstance(s, dict) or str(s.get("id")) in offen or not isinstance(s.get("nr"), int):
+            continue
+        if (s.get("stand") == "text_ok" and s.get("fehler") is None) or (
+                s.get("stand") == "wird_erzeugt" and _leihe_abgelaufen(s.get("vergeben_bis"), jetzt)):
+            kandidaten.append(s)
+    return min(kandidaten, key=lambda s: s["nr"]) if kandidaten else None
+
+
+def _stimme_fehlt(c: _Lauf, aid: str, name: str) -> str:
+    """Hinweis zur nicht eingetragenen Stimme (einmal je Werk, Name und Tag); nur mit gueltigem Namen."""
+    if STIMME_NAME.fullmatch(name):
+        _tag_hinweis(c, aid, f"stimme_{c.heute():%Y_%m_%d}_{name.replace('-', '_')}", SATZ_STIMME.format(name=name))
+    else:
+        LOG.warning("Gewaehlte Stimme ist kein gueltiger Name - die Szene wartet")
+    return "stimme_fehlt"
+
+
+def _buchen(c: _Lauf, art: str, aid8: str, nr: int, weg: str, ergebnis: str) -> bool:
+    try:
+        c.tageszaehler.buchen(art, aid8, nr, weg, ergebnis)
+        return True
+    except ZaehlerFehler as e:
+        LOG.warning("Zaehler buchen scheiterte (%s)", type(e).__name__)
+        return False
+
+
+def _sprechen_gezaehlt(c: _Lauf, weg: str | None, aid8: str, nr: int, text: str, stimme: str, ordner: Path,
+                       aussprache: dict[str, str] | None = None):
+    """`c.sprechen` mit Buchung nach dem Sprechen: direkt die Ergebniszeile (die gezaehlte Zeile steht schon),
+    ueber den Dienst eine gezaehlte Zeile nur, wenn ElevenLabs sprach oder sprechen sollte. aussprache: die Liste
+    der Firma (Brief 6), geht unveraendert an `c.sprechen`; an der Zaehlung aendert sie nichts."""
+    try:
+        gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {})
+    except Exception as e:
+        if weg == "direkt":
+            _buchen(c, "ergebnis", aid8, nr, weg, "fehler")
+        elif weg == "dienst" and getattr(e, "elevenlabs", False) is True:
+            _dienst_buchen(c, aid8, nr, "fehler")
+        raise
+    if weg == "direkt":
+        _buchen(c, "ergebnis", aid8, nr, weg, "ok")
+    elif weg == "dienst" and str(getattr(gesprochen, "engine", "")) == "elevenlabs":
+        _dienst_buchen(c, aid8, nr, "ok")
+    return gesprochen
+
+
+def _dienst_buchen(c: _Lauf, aid8: str, nr: int, ergebnis: str) -> None:
+    """Der Dienst sprach heute ueber ElevenLabs: ab jetzt gilt die Grenze auch fuer ihn (auch wenn die Zeile
+    nicht geschrieben werden konnte - dann wartet die naechste Szene, weil der Zaehler nicht schreibbar ist)."""
+    c.gedaechtnis["tag_dienst"] = c.heute().isoformat()
+    _buchen(c, "sprechen", aid8, nr, "dienst", ergebnis)
+
+
+_FAKTEN_ZUSATZ = "+fakten"
+_OHNE_LISTE_GEMELDET: set[int] = set()     # Eintraege ohne Mandantenliste: eine Warnzeile je Eintrag und Prozess
+
+
+def _erklaer_eintrag(werk: dict) -> tuple[str, str, str, bool] | None:
+    """(Ordner, Anzeigename, Logo-Datei, Fakten erlaubt) des ersten Eintrags, dessen Muster auf den Konzeptnamen passt
+    UND dessen Mandantenliste den Mandanten des Werks nennt; sonst None. Ohne Liste gilt ein Eintrag fuer niemanden."""
+    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
+    konzept = eingabe.get("konzept") if isinstance(eingabe.get("konzept"), dict) else {}
+    name = str(konzept.get("name") or "").strip().casefold()
+    mandant = str(werk.get("mandant") or "").strip().casefold()
+    if not name or not mandant:
+        return None
+    for index, teil in enumerate(os.environ.get("WERKBANK_ERKLAER_MARKEN", "").split(";"), start=1):
+        muster, _, ziel = teil.partition("=")
+        ordner, anzeige, logo, liste = ([x.strip() for x in ziel.split("|", 3)] + ["", "", ""])[:4]
+        muster = muster.strip().casefold()
+        if not (muster and ordner):
+            continue
+        erlaubt: dict[str, bool] = {}            # Mandant -> Fakten der Erklaer-Firma erlaubt
+        for eintrag in liste.split(","):
+            eintrag = eintrag.strip().casefold()
+            fakten = eintrag.endswith(_FAKTEN_ZUSATZ)
+            eintrag = eintrag[:-len(_FAKTEN_ZUSATZ)].strip() if fakten else eintrag
+            if eintrag:
+                erlaubt[eintrag] = erlaubt.get(eintrag, False) or fakten
+        if not erlaubt:
+            if index not in _OHNE_LISTE_GEMELDET:    # nie Mandant, Ordner oder Konzeptname im Log
+                _OHNE_LISTE_GEMELDET.add(index)
+                LOG.warning("WERKBANK_ERKLAER_MARKEN: Eintrag %d ohne Mandantenliste gilt fuer niemanden", index)
+            continue
+        if mandant in erlaubt and fnmatch.fnmatchcase(name, muster):
+            return ordner, an_wortgrenze(anzeige or ordner), logo, erlaubt[mandant]
+    return None
+
+
 def erklaer_marke(werk: dict) -> tuple[str, str, str] | None:
     """(Firmenordner, Anzeigename, Logo-Datei oder "") fuer das Erklaervideo dieses Auftrags, oder None (= Marke des
     Mandanten).
 
-    WERKBANK_ERKLAER_MARKEN = "Muster=Ordner|Anzeigename|Logo-Datei;Muster2=Ordner2": das Muster (wie bei Dateinamen, * und ?,
-    ohne Gross-/Kleinschreibung) passt auf den Namen des Konzepts (eingabe.konzept.name), der erste Treffer gilt.
+    WERKBANK_ERKLAER_MARKEN = "Muster=Ordner|Anzeigename|Logo-Datei|mandant1,mandant2;Muster2=Ordner2|||mandant3":
+    das Muster (wie bei Dateinamen, * und ?, ohne Gross-/Kleinschreibung) passt auf den Namen des Konzepts
+    (eingabe.konzept.name); es gilt der erste passende Eintrag, dessen Mandantenliste (viertes Feld, kommagetrennt,
+    ohne Gross-/Kleinschreibung) den Mandanten des Werks nennt. Fail-closed (Brief 3, 15.12.): ein Eintrag ohne
+    Liste gilt fuer keinen Mandanten. Der Zusatz "+fakten" an einem Mandanten (z. B. "firma-a+fakten") erlaubt
+    zusaetzlich die Fakten der Erklaer-Firma im Kontext (`fakten_mandant`). Leere Felder dazwischen sind erlaubt.
     Der Ordner ist ein Firmenordner im Markenwissen (companys/<Ordner>/Marke.md); ohne Anzeigename steht der Ordner
     in der Kopfzeile. Die Logo-Datei (ganzer Pfad, .png oder .jpg) ist freiwillig und geht vor dem Logo des Ordners.
     So laeuft eine Videoreihe im Aussehen einer anderen Firma, ohne dass der Mandant wechselt."""
-    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
-    konzept = eingabe.get("konzept") if isinstance(eingabe.get("konzept"), dict) else {}
-    name = str(konzept.get("name") or "").strip().casefold()
-    if not name:
-        return None
-    for teil in os.environ.get("WERKBANK_ERKLAER_MARKEN", "").split(";"):
-        muster, _, ziel = teil.partition("=")
-        ordner, anzeige, logo = ([x.strip() for x in ziel.split("|", 2)] + ["", ""])[:3]
-        muster = muster.strip().casefold()
-        if muster and ordner and fnmatch.fnmatchcase(name, muster):
-            return ordner, (anzeige or ordner)[:60], logo
-    return None
+    eintrag = _erklaer_eintrag(werk)
+    return eintrag[:3] if eintrag else None
+
+
+def erklaer_an(werk: dict) -> bool:
+    """Ist der Erklaer-Rahmen fuer dieses Werk an? Je Auftrag mit eingabe.stil = "erklaer" oder fuer alle mit
+    WERKBANK_ERKLAER=1 (Vorgabe: aus). Gilt fuer den Rahmen und fuer den Stil der Erklaer-Marke (`stil_mandant`)."""
+    try:
+        eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
+        return eingabe.get("stil") == "erklaer" or os.environ.get("WERKBANK_ERKLAER", "").strip() == "1"
+    except Exception:  # noqa: BLE001 - kaputtes Werk: Rahmen aus
+        return False
 
 
 def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
     """Rahmen des Erklaervideos fuer eine Szene ({firma, titel, stufe, stufe_nr, stufen, figur, ...}) oder None.
-    Eingeschaltet je Auftrag mit eingabe.stil = "erklaer" oder fuer alle mit WERKBANK_ERKLAER=1 (Vorgabe: aus).
+    Eingeschaltet wie in `erklaer_an`.
     Die Figur kommt aus eingabe.figur, sonst WERKBANK_FIGUR, sonst "tux"; in der ersten und letzten Szene
     und in Szenen mit der Bildart "avatar_gross" ist sie gross."""
-    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
-    if eingabe.get("stil") != "erklaer" and os.environ.get("WERKBANK_ERKLAER", "").strip() != "1":
+    if not erklaer_an(werk):
         return None
+    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
     gliederung = werk.get("gliederung") if isinstance(werk.get("gliederung"), dict) else {}
     namen = [str(st.get("name") or st.get("titel") or "") for st in gliederung.get("stufen") or [] if isinstance(st, dict)]
     stufe = str(zeile.get("stufe") or "")
     nummern = sorted(int(s["nr"]) for s in werk.get("szenen") or [] if isinstance(s, dict) and isinstance(s.get("nr"), int))
     figur = str(eingabe.get("figur") or os.environ.get("WERKBANK_FIGUR", "") or "tux").strip().lower()
     marke = erklaer_marke(werk)
-    return {"firma": marke[1] if marke else str(eingabe.get("firma") or werk.get("mandant") or "")[:60],
-            "titel": str(gliederung.get("titel") or eingabe.get("thema") or "")[:60],
-            "stufe": stufe[:60], "stufe_nr": namen.index(stufe) + 1 if stufe in namen else None, "stufen": len(namen),
+    return {"firma": marke[1] if marke else an_wortgrenze(str(eingabe.get("firma") or werk.get("mandant") or "")),
+            "titel": an_wortgrenze(str(gliederung.get("titel") or eingabe.get("thema") or "")),
+            "stufe": an_wortgrenze(stufe), "stufe_nr": namen.index(stufe) + 1 if stufe in namen else None,
+            "stufen": len(namen),
             "figur": figur, "figur_name": figur.capitalize(),
             "figur_gross": (bool(nummern) and zeile.get("nr") in (nummern[0], nummern[-1]))
                            or zeile.get("bildart") == "avatar_gross"}
+
+
+def _layout_variante(zeile: dict, variante: int) -> int:
+    """Variante, mit der die Szene gerendert wird (Folien-Layout): variante + layout_versatz (Migration 115). "Nur Ton
+    neu" zaehlt variante hoch und layout_versatz herunter, das Layout bleibt also. Fehlt das Feld (alter Server) oder
+    ist es keine ganze Zahl, gilt 0. Dateiname und Clip-Schutz nehmen weiter die echte variante."""
+    versatz = zeile.get("layout_versatz")
+    if not isinstance(versatz, int) or isinstance(versatz, bool):
+        versatz = 0
+    return variante + versatz
 
 
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
@@ -733,30 +1078,54 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     _fehler_nachmelden(c, werk)
     if not _stimme_bereit(c):       # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
         return None
+    naechste = _naechste_szene(c, werk)
+    if naechste is not None:        # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
+        name, wartet = stimme_bestimmen(werk, naechste, c.stimmen)
+        if wartet:
+            return _stimme_fehlt(c, aid, name)
+    weg = _sprech_weg(c)
+    frei = _tagesgrenze_frei(c, werk, weg)     # vor dem Nehmen: ueber der Grenze wird keine Leihe verbraucht
+    if frei is not True:
+        return None if frei is None else "tagesgrenze"
     zeile = c.api.szene_nehmen(aid)
     if not zeile:
         return None
     sid, nr = str(zeile["id"]), int(zeile["nr"])
     if sid in c.gedaechtnis["fehler_offen"]:        # der Server kennt ihren Fehler noch nicht: nicht noch einmal rendern
         return "fehler"
+    stimme, wartet = stimme_bestimmen(werk, zeile, c.stimmen)     # die frisch genommene Zeile zaehlt
+    if wartet:
+        # inzwischen umgestellt: nicht sprechen, nicht buchen; die Leihe laeuft ab und die Szene wird neu vergeben
+        return _stimme_fehlt(c, aid, stimme)
     variante = int(zeile.get("variante") or 0)
     aid8 = aid.replace("-", "")[:8]
     name = f"wb-{aid8}-s{nr:02d}-f{variante}.mp4"
     ordner = Path(c.ordner(aid8, nr))
     shutil.rmtree(ordner, ignore_errors=True)       # hoechstens der letzte Versuch je Szene bleibt liegen
-    stimme = str(werk.get("stimme") or "standard")
+    if weg == "direkt" and not _buchen(c, "sprechen", aid8, nr, weg, "begonnen"):
+        # fail-closed: ohne gebuchte Zeile kein Sprechen. Die Szene wartet; ihre Leihe laeuft ab und sie wird neu
+        # vergeben (kein Fehler, den erst "Nochmal versuchen" loest).
+        _zaehler_kaputt(c, ZaehlerFehler())
+        _zaehler_hinweis(c, aid)
+        return None
     phase = "sprechen"
     try:
         ordner.mkdir(parents=True, exist_ok=True)
-        gesprochen = c.sprechen(str(zeile.get("sprechtext") or ""), stimme, ordner)
+        gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner,
+                                        firmen_aussprache(werk))
         phase = "rendern"
         ziel = ordner / name
         rahmen = erklaer_rahmen(werk, zeile)
-        szene = {**zeile, "erklaer": rahmen} if rahmen is not None else zeile
+        szene = {**zeile, "variante": _layout_variante(zeile, variante)}     # nur fuers Layout (115)
+        if rahmen is not None:
+            szene["erklaer"] = rahmen
         eigene = erklaer_marke(werk) if rahmen is not None else None      # Aussehen einer anderen Firma
         marke = c.marke(eigene[0] if eigene else str(werk.get("mandant") or ""))
         if eigene and eigene[2] and os.path.isfile(eigene[2]):
             marke = {**(marke if isinstance(marke, dict) else {}), "logo": eigene[2]}
+        if isinstance(marke, dict) and not marke.get("grund_art"):   # Grund aus dem Stilprofil (stil_mandant)
+            grund = stil_werkbank.grund_art(stil_mandant(werk))
+            marke = {**marke, "grund_art": grund} if grund else marke
         dauer = c.rendern(szene, gesprochen, marke, ordner, ziel)
         if not isinstance(dauer, (int, float)) or isinstance(dauer, bool):
             dauer = gesprochen.dauer_s
@@ -836,13 +1205,18 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
 
 def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen=szene_sprechen, rendern=szene_rendern,
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
-                  brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None) -> str:
+                  brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
+                  stimmen=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, hoechstens eine Szene erzeugen, fertigstellen. Rueckgabe: das letzte Ergebnis - leer, gliederung,
-    texte, clip, video, wartet, deckel, budget oder fehler (budget gewinnt, wenn die Tagesgrenze im Durchlauf
-    getroffen wurde). Am Deckel haelt nur das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen."""
+    texte, clip, video, wartet, deckel, tagesgrenze, stimme_fehlt, budget oder fehler (budget gewinnt, wenn die
+    Tagesgrenze der Modell-Aufrufe im Durchlauf getroffen wurde; tagesgrenze = die Szene wartet auf den naechsten Tag
+    fuers Sprechen; stimme_fehlt = die gewaehlte Stimme ist am Sprech-Rechner nicht eingetragen). Am Deckel haelt nur
+    das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen. `stimmen`: liefert die bekannten
+    Stimmnamen (Brief 9; im Betrieb bekannte_stimmen)."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-              stimme_bereit)
+              stimme_bereit, tageszaehler, stimmen)
+    _stimmen_feststellen(c)
     _meldungen_nachholen(c)          # N1: vor dem Lesen, damit arbeit() den gemeldeten Grund schon zeigt
     werke = api.arbeit()
     # Selbstlauf (112): Vorschlaege, die ein Absturz offen liess, vor dem ersten Modellaufruf entscheiden

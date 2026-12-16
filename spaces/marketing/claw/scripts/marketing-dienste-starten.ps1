@@ -255,19 +255,25 @@ $Dienste = @(
         # Stimme (Felix 29.11.2026): die Werkbank spricht direkt ueber ElevenLabs, der Sprech-Dienst :8138 bleibt aus.
         # WERKBANK_STIMME = '' stellt auf den Sprech-Dienst zurueck. Schluessel: ELEVENLABS_API_KEY in Vibemind_V1\.env.
         # Stimme "standard" = Daniel. Tonformat MP3, weil pcm_44100 erst ab dem Pro-Tarif geliefert wird.
+        # WERKBANK_ELEVENLABS_TAG: Szenen am Tag ueber ElevenLabs (Zaehler %LOCALAPPDATA%\VibeMind\elevenlabs_tag);
+        # der Wert wird beim Ausrollen von Felix festgelegt, bis dahin gilt die Vorgabe im Code (40).
         Env  = @{ TON_STIMMEN_ORDNER = 'E:\marketing-stimmen'; WERKBANK_ROWBOAT_QUELLEN = ''; WERKBANK_ERKLAER = '1';
                   WERKBANK_STIMME = 'elevenlabs'; ELEVENLABS_FORMAT = 'mp3_44100_192'
                   TON_ELEVENLABS_STIMMEN = '{"standard": "onwK4e9ZLuTAKqWW03F9"}'
                   WERKBANK_FIGUR = 'tux'
+                  # Stilprofil der Marke (15.12.2026): dieselbe Ablage wie der Marken-Assistent; leer = ohne Unterlagen-Stil
+                  MARKETING_STIL_ABLAGE = 'E:\marketing-stil'
                   WERKBANK_CODE_WURZELN = 'la_fungus_search=C:\Users\User\ClaudeWork\wt-fungus-gate1'
                   # Bildordner fuer Bildschirm-Folien, gleiches Format (leer oder leerer Ordner = keine Bildschirm-Folien).
                   # Eingeschaltet 08.12.2026 (Felix 'Ja, ausrollen'): eigener Ordner, nur was dort liegt, darf ins Video.
                   WERKBANK_BILD_WURZELN = 'vibemind=C:\Users\User\AppData\Local\VibeMind\werkbank\bilder'
                   # Aussehen einer anderen Firma je Konzeptname (Felix 27.11.2026: die Reihe laeuft im Pexon-Aussehen):
-                  # 'Muster=Firmenordner|Anzeigename|Logo-Datei;...', Muster passt auf den Namen des Konzepts aus Rowboat.
+                  # 'Muster=Firmenordner|Anzeigename|Logo-Datei|Mandanten;...', Muster passt auf den Namen des Konzepts aus Rowboat.
+                  # Mandanten (15.12.2026): kommagetrennt, nur fuer diese Mandanten gilt der Eintrag; ohne Liste fuer keinen.
+                  # Zusatz '+fakten' am Mandanten erlaubt auch die Fakten der Erklaer-Firma im Kontext, sonst nur Aussehen und Ton.
                   # Eigene Logo-Datei, weil companys\Pexon\logo.png am 27.11.2026 ein fremdes Logo war.
-                  WERKBANK_ERKLAER_MARKEN = ('Technologie *=Pexon|Pexon Consulting GmbH|C:\Users\User\AppData\Local\VibeMind\werkbank\pexon-logo-weiss.png;' +
-                                             'Roast *=Pexon|Pexon Consulting GmbH|C:\Users\User\AppData\Local\VibeMind\werkbank\pexon-logo-weiss.png') }
+                  WERKBANK_ERKLAER_MARKEN = ('Technologie *=Pexon|Pexon Consulting GmbH|C:\Users\User\AppData\Local\VibeMind\werkbank\pexon-logo-weiss.png|vibemind+fakten;' +
+                                             'Roast *=Pexon|Pexon Consulting GmbH|C:\Users\User\AppData\Local\VibeMind\werkbank\pexon-logo-weiss.png|vibemind+fakten') }
         Was  = 'Werkbank-Arbeiter (Video-Auftraege: schreibt, spricht, rendert, laedt Clips hoch; fragt ueber :8154)'
     },
     # Higgsfield-Uebergaenge der Werkbank (24.11.2026, Migration 102): schlaegt je Stelle einen Uebergang vor
