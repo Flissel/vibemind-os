@@ -77,6 +77,7 @@ nur die Kürzel aus der ersten Spalte.
 |---|---|---|---|---|---|
 | `<S1>` | sales-claw | `cc/orga-1c` | `49a3baa` | 1 | Annahme und Nachholen nehmen die Marke aus dem Auftrag; Liste `MARKETING_MANDANTEN_ERLAUBT` |
 | `<S1b>` | sales-claw | `cc/orga-1c` | `b66f6bd` | Prüfung | Liste gilt nur für das Feld `konzept.marke`; ohne es die Regel von vor Welle 1c; Widerspruch zu `firma` wird abgelehnt |
+| `<S1c>` | sales-claw | `cc/orga-1c` | `8e07a61` | Prüfung | Doppelschutz hängt nicht am Weg der Marke: Schlüssel aus Konzept und Marke des Auftrags, alte Übergaben werden erkannt |
 | `<R2a>` | vibemind-os | `cc/orga-1c` | `761ba18f` | 2 | Rowboat-Aufträge: Argument `marke`, Antwort nennt die Marke |
 | `<R2b>` | vibemind-os | `cc/orga-1c` | `e9b2c54a` | 2 | README des Dienstes Rowboat-Aufträge |
 | `<R2c>` | vibemind-os | `cc/orga-1c` | `b4cc8b57` | Prüfung | Rowboat-Aufträge: aktive Marke zusätzlich als eigenes Feld `konzept.marke` im Rumpf |
@@ -178,7 +179,7 @@ zeigt `direkt` (ohne Groß- und Kleinschreibung). Jeder andere Wert oder keine Z
 **e) Die Köpfe der Zweige passen zur Tabelle.**
 
 - sales-claw, Rowboat-Fork und voice: `git -C <checkout> rev-parse --short cc/orga-1c` zeigt die letzte Zeile des
-  Repos in der Tabelle (`<S1b>`, `<F4c>`, `<V6b>`). Im Fork zusätzlich, dass der Kopf die übrigen Commits enthält:
+  Repos in der Tabelle (`<S1c>`, `<F4c>`, `<V6b>`). Im Fork zusätzlich, dass der Kopf die übrigen Commits enthält:
   `git -C <fork-arbeitsbaum> merge-base --is-ancestor <F3a> <F4c> && echo ok` und dasselbe für `<F3b>`, `<F4>` und
   `<F4b>`.
 - vibemind-os: Auf `cc/orga-1c` liegen über dem Code auch die Doku-Commits dieser Liste. Darum hier
@@ -217,7 +218,9 @@ Nur mit eigenem Ja des Betreibers.
 Kurzname sein, und eine `firma` daneben muss genau gleich sein, sonst lehnt Sales mit dem bisherigen Satz zur Firma
 ab. Ohne das Feld gilt für `firma` genau die Regel von vor Welle 1c (keine `firma` oder die des Ladens: Marke des
 Ladens; jede andere `firma`: Ablehnung). Bis Schritt 2 schickt niemand das Feld, also bleibt alles wie vorher. Neu
-ist nur: Die Antwort `angelegt` trägt `marke` (die Marke des Ladens). Den Satz „Dieser Laden ist für die Marke …
+ist nur: Die Antwort `angelegt` trägt `marke` (die Marke des Ladens), und der Doppelschutz rechnet seinen Schlüssel
+aus dem Konzept und der Marke des Auftrags, nicht mehr aus dem Feld, über das die Marke kam (`<S1c>`). Übergaben
+von vor dem Ausrollen erkennt er weiter (Ausnahme unter „Bekannte Grenzen“). Den Satz „Dieser Laden ist für die Marke …
 nicht freigegeben.“ bekommt erst ein Auftrag mit Feld `marke`, das ein Kurzname ist, aber nicht in der Liste steht.
 Das Nachholen im Auftrag-Boten bestimmt die Marke bei jeder Übergabe neu. Den Auftrag gibt nur ein Aufrufer, der
 sich mit dem Schlüssel der Herkunft `rowboat` ausweist, wie bisher.
@@ -226,8 +229,9 @@ sich mit dem Schlüssel der Herkunft `rowboat` ausweist, wie bisher.
 `docs/operations/2026-12-10-werkbank-selbstlauf-ausrollen.md`, 3d und 3e):
 
 1. Lesen: `git -C ~/sales-claw fetch origin`, dann `git -C ~/sales-claw log --oneline HEAD..origin/feat/stufe-1-fundament`
-   und `git -C ~/sales-claw merge-base --is-ancestor <S1b> origin/feat/stufe-1-fundament && echo ok` (`<S1b>`
-   enthält `<S1>`). Steht dort mehr als `<S1>`, `<S1b>` und ihr Merge: **anhalten und den Betreiber fragen.**
+   und `git -C ~/sales-claw merge-base --is-ancestor <S1c> origin/feat/stufe-1-fundament && echo ok` (`<S1c>`
+   enthält `<S1b>` und `<S1>`). Steht dort mehr als `<S1>`, `<S1b>`, `<S1c>` und ihr Merge: **anhalten und den
+   Betreiber fragen.**
 2. `git -C ~/sales-claw merge --ff-only origin/feat/stufe-1-fundament` (auf dem Zweig bleiben, nie losgelöst). Die
    laufenden Container ändern sich dadurch nicht.
 3. Altes Abbild für den Rückweg markieren: `docker tag sales-claw-sales-mcp:local sales-claw-sales-mcp:vor-orga-1c`.
@@ -258,8 +262,9 @@ auch kein `MARKETING_OS`.
 - Die neue Compose-Datei wirkt, die Liste ist leer:
   `docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' <praefix>-mcp | grep '^MARKETING_MANDANTEN_ERLAUBT='`
   zeigt `MARKETING_MANDANTEN_ERLAUBT=` ohne Wert. Dasselbe für `<praefix>-ui` und `<praefix>-auftrag-bote`.
-- Der neue Stand ist da: `git -C ~/sales-claw merge-base --is-ancestor <S1b> HEAD && echo ok`, und
-  `grep -c '"marke" not in konzept' ~/sales-claw/sales-mcp/video_uebergabe.py` zeigt mindestens `1`.
+- Der neue Stand ist da: `git -C ~/sales-claw merge-base --is-ancestor <S1c> HEAD && echo ok`, und in
+  `~/sales-claw/sales-mcp/video_uebergabe.py` zeigen `grep -c '"marke" not in konzept'` (Stand `<S1b>`) und
+  `grep -cF 'def schluessel('` (Stand `<S1c>`) je mindestens `1`.
 - Die nächste echte Übergabe entsteht wie bisher, und die Antwort von Sales nennt in `marke` die Marke des Ladens. Im
   Agenten sichtbar wird `marke` erst ab Schritt 2; der alte Dienst Rowboat-Aufträge reicht das Feld nicht durch. Eine
   eigens ausgelöste Probe legt einen echten Auftrag an und braucht ein eigenes Ja.
@@ -442,13 +447,21 @@ nur: `git -C ~/marketing-os status | head -1`, und `git -C ~/marketing-os rev-pa
 
 **Rückweg,** je nach Fall:
 
-- **Der Checkout folgte `master`:** Ein `checkout --detach <vorher>` hält nicht, denn das nächste
-  `marketing-aktualisieren.sh` spult auch einen losgelösten Checkout wieder auf `origin/master` vor. Schnell:
-  `git -C ~/marketing-os checkout --detach <vorher>`, `sudo -n systemctl restart marketing-api`,
-  `git -C ~/marketing-os rev-parse HEAD > ~/marketing-os/.git/marketing-api-gestartet`, und bis zum dauerhaften
-  Rückweg jedes Sales-Update nur mit `MARKETING_OS=<Ordner, den es nicht gibt>`. Dauerhaft: `<K5>` auf `master`
-  zurücknehmen (Revert, eigenes Ja, Push), dann `git -C ~/marketing-os checkout master` und
+- **Der Checkout folgte `master`:** Dauerhaft zurück führt nur ein Revert von `<K5>` auf `master`, mit eigenem Ja
+  des Betreibers (Push nur auf `origin`), danach `git -C ~/marketing-os checkout master` und
   `marketing-aktualisieren.sh` wie oben. Danach folgt der Checkout wieder `master`.
+
+  **Schneller Zwischenschritt ohne `master`,** bis der Revert steht:
+
+  ```
+  git -C ~/marketing-os checkout --detach <vorher>
+  sudo -n systemctl restart marketing-api
+  git -C ~/marketing-os rev-parse HEAD > ~/marketing-os/.git/marketing-api-gestartet
+  ```
+
+  Er hält nur bis zum nächsten Nachziehen: `marketing-aktualisieren.sh` spult auch einen losgelösten Checkout wieder
+  auf `origin/master` vor. **Darum läuft bis zum Revert auf der VM kein Sales-Update und kein
+  `marketing-aktualisieren.sh`.** Auch dieser Zwischenschritt wartet auf das Wort des Betreibers.
 - **Der Checkout stand losgelöst:** `git -C ~/marketing-os checkout --detach <vorher>`,
   `sudo -n systemctl restart marketing-api`,
   `git -C ~/marketing-os rev-parse HEAD > ~/marketing-os/.git/marketing-api-gestartet`. Er steht danach losgelöst wie
@@ -702,16 +715,29 @@ ist.
 
    ```
    git -C <betriebs-voice> rev-parse HEAD
-   git -C <koord-arbeitsbaum-voice> switch -c cc/koord-orga-1c-app <dieser Stand>
+   git -C <koord-arbeitsbaum-voice> switch -c cc/koord-orga-1c-app <vorher>
    git -C <koord-arbeitsbaum-voice> cherry-pick -x <V6a> <V6b>
    ```
 
-   Kein Merge von `main`, kein Merge von `cc/orga-1c`. Meldet `cherry-pick` einen Konflikt: **anhalten.** Prüfen:
-   `git -C <koord-arbeitsbaum-voice> diff --stat <dieser Stand> HEAD` nennt nur die Dateien, die `<V6a>` und `<V6b>`
-   selbst ändern (unter `electron-app/`: `main.js`, `rowboat-direkt-client.js`, `rowboat-direkt-verbindung.js`,
-   `rowboat-modus.js` und ihre Tests), und in `electron-app`
-   `node --test rowboat-direkt-verbindung.test.js rowboat-direkt-client.test.js rowboat-modus.test.js` ist grün. Dann
-   im Betriebs-Checkout:
+   `<vorher>` ist genau der Stand, den die erste Zeile zeigt. Kein Merge von `main`, kein Merge von `cc/orga-1c`.
+   Meldet `cherry-pick` einen Konflikt: **anhalten.** Prüfen, alles im `<koord-arbeitsbaum-voice>`:
+
+   - **Herkunftsvermerk:** `git log --format=%B <vorher>..HEAD` enthält genau zwei Zeilen
+     „cherry picked from commit“, mit den vollen Kennungen von `<V6a>` und `<V6b>`.
+   - **Dateien:** `git diff --stat <vorher> HEAD` nennt genau die sieben Dateien von `<V6a>` und `<V6b>`, alle unter
+     `electron-app/`: `main.js`, `rowboat-direkt-client.js`, `rowboat-direkt-client.test.js`,
+     `rowboat-direkt-verbindung.js`, `rowboat-direkt-verbindung.test.js`, `rowboat-modus.js`,
+     `rowboat-modus.test.js`.
+   - **Inhalt:** Ein Vermerk allein beweist nicht, was im Commit steckt. Darum die Änderung selbst vergleichen:
+     `git diff <vorher> HEAD | git patch-id --stable` und `git diff <V6a>^ <V6b> | git patch-id --stable` zeigen
+     dieselbe erste Spalte. Weicht sie ab, weil der Betriebsstand in diesen Dateien schon eigene Zeilen hat:
+     `git diff <V6b> HEAD -- <die sieben Dateien>` zeigen. Jeder Abschnitt dort muss auch in
+     `git diff <V6a>^ <vorher> -- <die sieben Dateien>` stehen, also eine Abweichung des Betriebsstands sein, die es
+     vorher schon gab. Steht dort etwas anderes: **anhalten.**
+   - **Tests:** in `electron-app`
+     `node --test rowboat-direkt-verbindung.test.js rowboat-direkt-client.test.js rowboat-modus.test.js` ist grün.
+
+   Dann im Betriebs-Checkout:
 
    ```
    git -C <betriebs-voice> status --short
@@ -727,7 +753,8 @@ ist.
 
 - `git -C <betriebs-voice> log --format=%B <vorher>..HEAD | Select-String -SimpleMatch 'cherry picked from commit'`
   zeigt genau zwei Zeilen, mit den vollen Kennungen von `<V6a>` und `<V6b>`. (Ein Vorfahr-Test mit `<V6b>` greift
-  hier nicht, weil `cherry-pick` neue Commits anlegt.) Dazu
+  hier nicht, weil `cherry-pick` neue Commits anlegt.) `git -C <betriebs-voice> rev-parse HEAD` ist gleich dem Kopf
+  von `cc/koord-orga-1c-app`, also dem Stand, dessen Inhalt oben verglichen wurde. Dazu
   `Select-String -LiteralPath <betriebs-voice>\electron-app\rowboat-direkt-verbindung.js -SimpleMatch 'x-vibemind-organisation'`
   findet mindestens eine Zeile.
 - In `vibemind`: Die Rowboat-Fläche zeigt Chats und öffnet einen. Wechsel auf `<marke-b>` ohne Neustart: Die Fläche
@@ -850,8 +877,13 @@ Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schrit
   Aufrufen ohne Lauf. Dort verhält sich alles wie vor Welle 1c: Ein Auftrag entsteht nur für die Marke des Ladens;
   nennt das Konzept eine andere Firma, lehnt Sales ab. Die Freigabeliste wirkt dort nicht. Hintergrund-Läufe von
   Rowboat rufen das Werkzeug weiter ohne Rückfrage auf, wie vor Welle 1c.
-- **Zwei Marken, ein Konzept:** Dasselbe Konzept kann nacheinander für zwei Marken übergeben werden. Der Doppelschutz
-  gilt je Marke.
+- **Doppelschutz je Marke:** Dasselbe Konzept wird für dieselbe Marke nur einmal angelegt, solange seine Übergabe
+  offen ist oder sein Auftrag läuft, gleich ob es mit oder ohne aktive Marke eingereicht wird. Dasselbe Konzept für
+  zwei verschiedene Marken sind zwei Aufträge.
+- **Lücke bei alten Übergaben:** Eine Übergabe aus der Zeit vor dem Ausrollen, deren Konzeptdatei als `firma` die
+  Marke des Ladens mit Leerzeichen am Rand nannte, erkennt Sales nicht wieder, wenn dasselbe Konzept mit aktiver Marke
+  kommt. Das gilt, solange die alte Übergabe offen ist (höchstens 24 Stunden, beim Nachholen abgelaufener bis
+  14 Tage) oder ihr Auftrag läuft. Danach ist die Lücke von selbst zu.
 - **Wissen nicht getrennt:** Das Wissen in Rowboat ist nicht nach Marken getrennt (Stufe 2).
 - **Zugriff über die Shell:** Ein Agent mit Shell-Zugriff kann den Dienst Rowboat-Aufträge direkt über seine lokale
   Adresse ansprechen, am Kern vorbei. Dann begrenzt nur die Liste in Sales, zwischen welchen Marken gewählt werden
@@ -885,10 +917,13 @@ zu dieser Welle.
 1. **`marketing-api` auf der VM** (Schritt 3 b): Erwartet ist, dass der Checkout wieder `master` folgt. Steht er am Tag
    losgelöst, baut die Koordination den Zweig `cc/betrieb-vm-orga-1c-kopfzeile` aus genau dem Stand `<vorher>` mit dem
    Patch aus 3 a) und rollt ihn losgelöst aus; bei einem Konflikt wird angehalten, nichts von Hand aufgelöst. Während
-   des Schritts läuft kein Sales-Update.
+   des Schritts läuft kein Sales-Update. Folgte der Checkout `master`, führt der Rückweg dauerhaft nur über einen
+   Revert auf `master` (eigenes Ja); bis dahin gibt es den schnellen Zwischenschritt aus 3 b), ebenfalls nur auf das
+   Wort des Betreibers.
 2. **Betriebs-voice** (Schritt 6): Die Koordination baut `cc/koord-orga-1c-app` aus dem Stand von Betriebs-voice am Tag
    mit `cherry-pick -x` von `<V6a>` und `<V6b>`, holt ihn per `fetch` in den Betriebs-Checkout und setzt ihn
-   losgelöst; der Zweig bleibt lokal. Bei einem Konflikt wird angehalten. Den Neustart der App macht der Betreiber.
+   losgelöst; der Zweig bleibt lokal. Geprüft wird am Herkunftsvermerk und zusätzlich am Inhalt der Änderung. Bei
+   einem Konflikt oder einer unerklärten Abweichung wird angehalten. Den Neustart der App macht der Betreiber.
 3. **Behelf-Eintrag im Betriebs-Startskript** (Schritt 8): Passt der Patch nicht, entfernt die Koordination den
    Eintrag von Hand unter den vier Bedingungen dort; sonst wird angehalten. Der Wert wird nie ausgegeben.
 4. **Gepinnte Rowboat-Kopie in vibemind-os:** `spaces/rowboat/rowboat` und `UPSTREAM.md` kennen `<F3a>` bis `<F4c>`
