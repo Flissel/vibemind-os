@@ -104,7 +104,8 @@ wo der Nachtrag dem Text davor widerspricht, gilt der Nachtrag).
   `HERKUENFTE = ("gemessen", "gesehen", "geschlossen")`, `STAENDE = ("entwurf", "freigegeben")`,
   `ALLGEMEIN = "allgemein"`, `GESPERRTE_NAMEN = ("standard", "erklaer")` (Werte des Hauses für `foliensatz`, Nachtrag
   „Was die Marke vorgibt“), Muster `NAME = r"[a-z0-9][a-z0-9_-]{0,39}"`, `ROLLE = r"[a-z][a-z0-9-]{1,29}"`,
-  `KUERZEL = r"[0-9]{3}-(erklaervideo|reel|podcast)"`, `MANDANT = r"[a-z0-9][a-z0-9_-]{0,39}"` (als kompilierte
+  `KUERZEL = r"(erklaer|reel|podcast)-[0-9]{3}"`, `KUERZEL_VORSATZ = {"erklaervideo": "erklaer", "reel": "reel",
+  "podcast": "podcast"}`, `MANDANT = r"[a-z0-9][a-z0-9_-]{0,39}"` (als kompilierte
   `re.Pattern`, Prüfung mit `fullmatch`); `runden(x: float) -> int` (= `math.floor(x + 0.5)`);
   `woerter_fuer(dauer_s: int) -> int` (= `runden(dauer_s * WOERTER_JE_MINUTE / 60)`).
 - Produces (`stil.py`): `stil_schema() -> dict`; `stil_pruefen(stil: object) -> list[str]` (Schema, dann
@@ -459,8 +460,11 @@ def test_szene_passt(): ...
   `aussehen_waehlen(auftrag: Auftrag, zuordnung: Zuordnung, *, foliensatz_marke: str | None = None,
   wurzel: Path | None = None, auch_entwurf: bool = False) -> tuple[Skill | None, list[str]]` (Skill, dessen Stilblatt
   und Aussehen gilt, und Hinweise für den Bericht);
-  `freigegebene_skills(wurzel: Path | None = None) -> list[dict]` (`[{"name", "format", "fuehrt_zu": {"art",
-  "satz"}}]`, nur Stand `freigegeben`, nach Name sortiert, nie Inhalte; das Melden an die API baut die Anbindung).
+  `MELDE_MAX = 100`; `freigegebene_skills(wurzel: Path | None = None) -> list[dict]` (`[{"name", "format",
+  "fuehrt_zu": <Text>}]`, `fuehrt_zu` ist der Satz `stil["fuehrt_zu"]["satz"]` als Text, höchstens 200 Zeichen; nur
+  Stand `freigegeben`, nach Name sortiert, nie Inhalte; mehr als `MELDE_MAX` Einträge → `ZuordnungFehler`. Genau diese
+  Form nimmt `spaces.marketing.claw.video_setup.foliensaetze_melden` der Arbeit am Setup; der Aufruf dorthin kommt in
+  Stufe 2).
 
 `zuordnung.json` (fehlt die Datei: leer; nicht lesbar oder falsche Form: `ZuordnungFehler`):
 
@@ -516,7 +520,9 @@ def test_aussehen_hauswert_und_unbekannt(tmp_path): ...
     # foliensatz_marke "standard" -> zugeordneter Skill, keine Hinweise; "fehlt-x" -> zugeordneter Skill,
     # Hinweis beginnt mit "Foliensatz fehlt-x nicht vorgegeben"
 def test_freigegebene_skills_ohne_inhalte(tmp_path): ...
-    # ein freigegebener, ein Entwurf -> genau ein Eintrag, Schlüssel == {"name", "format", "fuehrt_zu"}
+    # ein freigegebener, ein Entwurf -> genau ein Eintrag, Schlüssel == {"name", "format", "fuehrt_zu"},
+    # eintrag["fuehrt_zu"] == stil["fuehrt_zu"]["satz"] (str)
+def test_freigegebene_skills_obergrenze(tmp_path): ...    # 101 freigegebene -> ZuordnungFehler mit "100"
 ```
 
 - [ ] **Step 2: Fehlschlag prüfen.** Expected: FAIL
@@ -651,7 +657,7 @@ def test_ffmpeg_argumente(): ...                          # pixel_argumente enth
 - Test: `spaces/video/tests/test_regie_katalog_eintrag.py`
 
 **Interfaces:**
-- Consumes: `ablage`, `katalog_ordner`, `KUERZEL`, `FORMATE` (Task 1).
+- Consumes: `ablage`, `katalog_ordner`, `KUERZEL`, `KUERZEL_VORSATZ`, `FORMATE` (Task 1).
 - Produces: `ENDUNGEN = (".mp4", ".mov", ".mkv", ".webm", ".m4v")`; `class KatalogFehler(ValueError)`;
   `class HolenAbgelehnt(KatalogFehler)`; `class Holer(Protocol): def holen(self, adresse: str, ziel_ordner: Path) ->
   Path`; `class KeinDownload` (wirft immer `HolenAbgelehnt(ABLEHNUNG)`); `ABLEHNUNG = "Holen aus einer Adresse ist
@@ -660,22 +666,37 @@ def test_ffmpeg_argumente(): ...                          # pixel_argumente enth
   format: str = "erklaervideo", wurzel: Path | None = None, heute: date | None = None) -> Path`;
   `aus_adresse(adresse: str, *, rechte: str, format: str = "erklaervideo", holer: Holer | None = None,
   wurzel: Path | None = None, heute: date | None = None) -> Path`; `eintrag_lesen(ordner: Path) -> dict`;
-  `quelle_schreiben(ordner: Path, quelle: dict) -> None`; `video_datei(ordner: Path) -> Path`.
+  `quelle_schreiben(ordner: Path, quelle: dict) -> None`; `video_datei(ordner: Path) -> Path`;
+  `eintraege(wurzel: Path | None = None) -> list[dict]`; `hingelegt_annehmen(kuerzel: str, *, rechte: str,
+  wurzel: Path | None = None, heute: date | None = None) -> Path`.
 
-Kürzel: höchste laufende Nummer aller Einträge (jedes Format) + 1, dreistellig, `-<format>`. `aus_datei` kopiert
+Kürzel: `<vorsatz>-<NNN>` mit `KUERZEL_VORSATZ[format]`; höchste Nummer aller Ordner mit diesem Vorsatz + 1,
+dreistellig (auch leere Ordner zählen; über 999 → `KatalogFehler`). `aus_datei` kopiert
 (Entscheidung: kopieren, das Original im Eingang bleibt; der Betreiber räumt auf) nach `<kuerzel>/video<endung>` und legt
 `bilder/` an. `quelle.json`: `{"kuerzel", "format", "herkunft": {"art": "datei", "name": <Dateiname>} | {"art":
 "adresse", "adresse": <adresse>}, "geholt_am": "JJJJ-MM-TT", "rechte": <Text, Pflicht>, "auswertung": "offen"}`; später
 kommen `laura` und `fehler` dazu. Dateiname und Adresse stehen nur hier (Ablage am PC). `aus_adresse` ruft den Holer in
 einem `TemporaryDirectory` im Katalog; wirft er, bleibt keine Spur. Ohne Ablage `KatalogFehler("keine Ablage")`.
 
+Hingelegte Dateien (Vorgabe der Koordination, 16.12.: Der Betreiber legt Vorbilder selbst in schon angelegte Ordner
+`<kuerzel>/`, eine `quelle.json` fehlt dann): `video_datei` liefert `video<endung>`, sonst die eine Datei mit erlaubter
+Endung direkt im Ordner; keine → `KatalogFehler("kein Video")`, mehrere → `KatalogFehler` mit „mehr als ein Video“.
+Nichts wird umbenannt oder verschoben. `eintraege` listet alle Ordner im Katalog, deren Name `KUERZEL` ist, nach Name
+sortiert, und wirft nie wegen eines einzelnen Ordners: `[{"kuerzel", "stand", "video": bool}]` mit `stand` = `leer`
+(kein Video), `ohne quelle` (Video da, keine `quelle.json`), `kaputt` (`quelle.json` nicht lesbar oder falsche Form),
+sonst der Wert von `auswertung`. `hingelegt_annehmen` schreibt für einen Ordner mit Video und ohne `quelle.json` die
+`quelle.json` (`herkunft` = `{"art": "hingelegt", "name": <Dateiname>}`, `format` aus dem Vorsatz, `rechte` Pflicht,
+`auswertung` `offen`) und legt `bilder/` an; Ordner fehlt, ist leer oder hat schon eine `quelle.json` →
+`KatalogFehler`. `eintrag_lesen` ohne `quelle.json` → `KatalogFehler` mit „hingelegt_annehmen“ im Satz.
+
 - [ ] **Step 1: Tests schreiben**
 
 ```python
-def test_kuerzel_laufende_nummer(tmp_path): ...           # leer -> "001-erklaervideo"; mit 001-erklaervideo, 002-reel, "notiz" -> "003-erklaervideo"
+def test_kuerzel_laufende_nummer(tmp_path): ...
+    # leer -> "erklaer-001"; mit erklaer-001, erklaer-004 (leer), reel-002, "notiz" -> "erklaer-005" und "reel-003"
 def test_aus_datei_legt_eintrag_an(tmp_path): ...
-    # eingang/"Mein Titel.mp4" -> katalog/001-erklaervideo/video.mp4 (gleiche Bytes), bilder/ da, Original noch da;
-    # quelle == {"kuerzel": "001-erklaervideo", "format": "erklaervideo", "herkunft": {"art": "datei", "name": "Mein Titel.mp4"},
+    # eingang/"Mein Titel.mp4" -> katalog/erklaer-001/video.mp4 (gleiche Bytes), bilder/ da, Original noch da;
+    # quelle == {"kuerzel": "erklaer-001", "format": "erklaervideo", "herkunft": {"art": "datei", "name": "Mein Titel.mp4"},
     #            "geholt_am": "2026-12-16", "rechte": "eigenes Video", "auswertung": "offen"}
 def test_unbekannte_endung(tmp_path): ...                 # ".txt" -> KatalogFehler mit "Endung"
 def test_ohne_rechte(tmp_path): ...                       # rechte "  " -> KatalogFehler mit "Rechte"
@@ -683,6 +704,14 @@ def test_aus_adresse_lehnt_ab_ohne_spuren(tmp_path): ...  # HolenAbgelehnt, Text
 def test_holer_ist_austauschbar(tmp_path): ...            # Attrappe legt Datei an -> Eintrag mit herkunft {"art": "adresse", ...}
 def test_eintrag_lesen_prueft_quelle(tmp_path): ...       # kaputte quelle.json -> KatalogFehler
 def test_ohne_ablage(monkeypatch, tmp_path): ...          # KatalogFehler("keine Ablage")
+def test_eintraege_vertraegt_fehlende_quelle(tmp_path): ...
+    # erklaer-001 leer, erklaer-002 mit "clip.mp4" ohne quelle.json, erklaer-003 per aus_datei, erklaer-004 mit "{" als
+    # quelle.json, Ordner "notiz" -> stand leer / ohne quelle / offen / kaputt; "notiz" fehlt; kein Fehler
+def test_hingelegt_annehmen(tmp_path): ...
+    # erklaer-002/"clip.mp4" -> quelle herkunft {"art": "hingelegt", "name": "clip.mp4"}, format "erklaervideo",
+    # auswertung "offen"; video_datei == .../clip.mp4 (nicht umbenannt); bilder/ da; zweiter Aufruf -> KatalogFehler
+def test_hingelegt_leer_oder_mehrere_abgelehnt(tmp_path): ...  # leerer Ordner; zwei Videos -> KatalogFehler
+def test_eintrag_lesen_ohne_quelle_nennt_den_weg(tmp_path): ...  # Satz enthält "hingelegt_annehmen"
 ```
 
 - [ ] **Step 2: Fehlschlag prüfen.** Expected: FAIL
@@ -739,7 +768,7 @@ def test_fremder_host_abgelehnt(): ...                    # "http://localhost:87
 def test_token_kopf_nur_wenn_gesetzt(): ...
 def test_importieren_sendet_pfad_und_anzeige(tmp_path): ...
     # POST .../projects/p1/assets/import, json.loads(daten) == {"source_path": str(datei.resolve()),
-    # "display_name": "001-erklaervideo (Messung)"}; Antwort 202 {"asset_id": "a1", "job_id": "j1"} -> "a1"
+    # "display_name": "erklaer-001 (Messung)"}; Antwort 202 {"asset_id": "a1", "job_id": "j1"} -> "a1"
 def test_kein_source_url_im_modul(): ...                  # "source_url" kommt im Quelltext von laura_client nicht vor
 def test_projekt_sichern_nutzt_vorhandenes(): ...         # GET liefert [{"id": "p1", "name": n, ...}] -> "p1", kein POST
 def test_projekt_sichern_legt_an(): ...                   # GET [] -> POST {"name": n}, 201 {"id": "p2", ...} -> "p2"
@@ -816,7 +845,7 @@ def test_messen_schreibt_messung_bilder_und_quelle(tmp_path): ...
     # {"scene": {"status": "ok"}, "asr": {"status": "ok"}}}; asset rate 30/1, 600 Frames; SCHNITTE aus Task 9
     # -> messung ⊇ Messwerte aus Task 9; 12 Bilder; Frames Szene 1: 22, 45, 67; bilder/szene-001-1.jpg da;
     #    transkript.json da; quelle["auswertung"] == "gemessen", quelle["laura"]["asset_id"] == "a1"
-def test_anzeige_ist_kuerzel(tmp_path): ...              # importieren(…, anzeige="001-erklaervideo (Messung)"), Projekt PROJEKT_NAME
+def test_anzeige_ist_kuerzel(tmp_path): ...              # importieren(…, anzeige="erklaer-001 (Messung)"), Projekt PROJEKT_NAME
 def test_bilder_obergrenze(): ...                         # 4 Schnitte, hoechstens 6 -> 4 Bilder; 10 Schnitte, hoechstens 6 -> 6 Bilder
 def test_laura_nicht_erreichbar_bricht_vor_allem_ab(tmp_path): ...  # kein importieren-Aufruf; quelle auswertung "fehler"
 def test_ohne_transkript_bricht_ab(tmp_path): ...         # Review Focus 2: asr {"status": "skipped"} und asr ok mit [] -> "kein Transkript"

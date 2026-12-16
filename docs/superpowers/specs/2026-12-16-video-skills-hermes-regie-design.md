@@ -143,7 +143,7 @@ Programm lesen kann.
 Gemessene Werte (Szenenlängen, Schnitte, Wörter je Minute) rechnet ein Programm aus Lauras Daten. Das Modell rechnet
 sie nicht und schätzt sie nicht.
 
-Die Skill-Ablage liegt am PC außerhalb des Repositorys (`MARKETING_SKILL_ABLAGE`, neben der Stil-Ablage). Im
+Die Skill-Ablage liegt am PC außerhalb des Repositorys (`VIDEO_SKILL_ABLAGE`, neben der Stil-Ablage). Im
 Repository liegen nur das Schema, die Prüfregeln und ein selbst gemachter Muster-Skill ohne fremde Bilder.
 
 ## Zuordnung
@@ -398,6 +398,15 @@ Koordination sie weitergegeben hat; wo ein Satz ausgelegt wurde, steht das dabei
   alle Marken.
 - K14. Das MCP-Paket für Hermes soll dauerhaft in die Hermes-Einrichtung, „aber auch als Paket“, damit man es später
   anders lösen kann. Ausgelegt als: zusätzlich festhalten, welche Pakete in welcher Version dazukommen.
+  **Stand 16.12.:** Die Koordination hat es auf das Wort des Betreibers eingerichtet, in ihrer Sitzung. Dazugekommen
+  sind neun Pakete: mcp 1.26.0, httpx-sse 0.4.3, jsonschema 4.26.0, jsonschema-specifications 2025.9.1,
+  pydantic-settings 2.16.4, pywin32 312, referencing 0.37.0, rpds-py 2026.9.1, sse-starlette 4.0.1. Kein vorhandenes
+  Paket wurde geändert; bewusst nicht die Zusatzoption `mcp` von Hermes, weil sie starlette zurückgestuft hätte.
+  Bekannter Punkt: Die Pakete stehen nicht im Beleg von `uv tool`; ein späteres `uv tool upgrade` oder
+  `uv tool install` kann sie wieder entfernen. Dann meldet der Vorab-Schritt der Probe „mcp-paket fehlt“, und die neun
+  Pakete sind neu einzurichten. Rückweg: genau diese neun Namen wieder entfernen.
+  Nachgeprüft ohne Modell: Hermes lädt im Wegwerf-Ordner den Probe-Server und nennt das Werkzeug `probe_echo`
+  (verbunden in 0,1 s).
 
 ### Was die Marke vorgibt, und wo es abgeholt wird
 
@@ -417,7 +426,9 @@ Video macht. Diese Arbeit baut darauf, sobald es das gibt:
   zugeordneten Skills, dann das heutige Aussehen. Die Form (Bauplan) kommt immer vom zugeordneten Skill; die Marke
   tauscht nur das Aussehen. F6 gilt weiter: Farbe, Schrift und Logo der Marke gewinnen auch gegen einen gewählten
   Foliensatz. Damit die Markenseite Foliensätze anbieten kann, meldet der PC der API die Namen der freigegebenen
-  Skills mit Format und `fuehrt_zu`, so wie heute die Stimmen. Nie Inhalte.
+  Skills mit Format und `fuehrt_zu`, so wie heute die Stimmen. Nie Inhalte. Form der Meldung (abgestimmt): je Skill
+  genau `name`, `format` und `fuehrt_zu` als ein Text (der Satz, höchstens 200 Zeichen); eine Meldung ersetzt die
+  ganze Liste, ein ungültiger Eintrag lehnt die ganze Meldung ab, höchstens 100 Skills.
 - Abgestimmt mit der Arbeit am Setup (16.12.): `foliensatz` trägt entweder einen Wert des Hauses (`standard`,
   `erklaer`) oder den Namen eines freigegebenen Skills. Ein Wert des Hauses heißt für diesen Weg „die Marke gibt kein
   Stilblatt vor“. `standard` und `erklaer` sind deshalb als Skill-Namen gesperrt. Skill-Namen: Kleinbuchstaben,
@@ -429,6 +440,13 @@ Video macht. Diese Arbeit baut darauf, sobald es das gibt:
 - **Avatar über den Agenten:** Die Regie bekommt ein Werkzeug `figur_vorschlagen`. Es legt einen Vorschlag für eine
   Figur der Marke ab (Beschreibung, wozu, geschätzter Preis) und bestellt nichts. Erzeugt oder hochgeladen wird eine
   Figur erst nach Klick des Betreibers, über den Weg des Setup-Entwurfs. Das Werkzeug gehört zu Stufe 3.
+- **Namen auf der Seite des Setups** (von der Arbeit am Setup so geplant, am 16.12. noch nicht gebaut; gilt erst mit
+  ihrem Commit): Modul `spaces.marketing.claw.video_setup` mit `holen(api, schluessel, mandant)` (Setup einer Marke
+  ohne Werk, `None` bei jedem Fehler), `werte(werk)` (liefert `foliensatz`, `foliensatz_art` `vorgabe`, `haus` oder
+  `skill`, `figur`, `stimme`, `bild_ordner`, `code_ordner`, `skills` je Format, `hinweise`),
+  `foliensaetze_melden(api, schluessel, saetze)` und `figur_vorschlagen(api, schluessel, mandant, beschreibung, wozu,
+  preis_hinweis)`. Ob es einen als Foliensatz gewählten Skill noch gibt, weiß nur diese Arbeit: Fehlt er, gilt „nicht
+  vorgegeben“. `rahmen` gilt nur für die Werkbank.
 
 ### Was sich am Skill ändert
 
@@ -437,7 +455,7 @@ Video macht. Diese Arbeit baut darauf, sobald es das gibt:
 | Feld | Inhalt |
 | --- | --- |
 | `format` | `erklaervideo`, `reel` oder `podcast` |
-| `fuehrt_zu` | `art` (kurzer fester Name der Videoart, z. B. `produkt-erklaerung`) und ein Satz, was dabei herauskommt |
+| `fuehrt_zu` | `art` (kurzer fester Name der Videoart, z. B. `produkt-erklaerung`, für die Zuordnung) und `satz`, was dabei herauskommt (10 bis 200 Zeichen; nur er geht an die Markenseite) |
 | `bauplan` | die feste Form: Liste der Szenen in Reihenfolge, je Szene Rolle im Aufbau, Folienart, Dauer in Sekunden, Wortzahl (Spanne), Übergang, Bewegtbild-Stelle ja oder nein |
 
 `aufbau`, `tempo` und `bildfolge` bleiben als Messwerte des Vorbilds stehen (mit Herkunft). Verbindlich ist der
@@ -482,8 +500,12 @@ Gibt es bei 3 mehr als einen Treffer, ist das ein Fehler mit klarem Satz und kei
   bilder/         Standbilder je Szene, nur lokal
 ```
 
-- Das Kürzel ist neutral (laufende Nummer und Format). Namen, Titel und Kanäle der Vorbilder stehen nur in
-  `quelle.json` am PC und nie in einem Repository.
+- Das Kürzel ist neutral: Vorsatz des Formats und laufende Nummer, `erklaer-001`, `reel-001`, `podcast-001`. Namen,
+  Titel und Kanäle der Vorbilder stehen nur in `quelle.json` am PC und nie in einem Repository.
+- Hingelegte Dateien: Der Betreiber kann ein Vorbild selbst in einen schon angelegten Ordner `<kuerzel>/` legen. Fehlt
+  dann die `quelle.json`, listet der Katalog den Ordner als „ohne quelle“; ein eigener Schritt schreibt sie mit dem
+  Rechte-Vermerk des Betreibers. Nichts wird umbenannt. (Stand 16.12.: Die Ordner `erklaer-001` bis `erklaer-004`
+  sind angelegt und leer; das Laden der vier Vorbilder aus dem Netz ist gescheitert und wird nicht umgangen.)
 - Übernommen wird die Machart, nie der Inhalt (Anti-Ziel oben).
 - Das Holen aus einer Adresse ist ein eigener, austauschbarer Schritt. Jeder Download braucht das Ja des Betreibers,
   ebenso ein Werkzeug, das dafür erst eingerichtet werden müsste. Ohne beides arbeitet der Katalog mit hingelegten
