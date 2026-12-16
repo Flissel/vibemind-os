@@ -629,13 +629,13 @@ ohne bestandene Bildprüfung für genau diese Fassung.
 | Rahmen hinzufügen, verbreitern oder in der Art ändern | sprengten die eingepasste Höhe; Text lief unter den Rahmen der Marke und aus dem Bild | Rahmenfarbe ändern, einen Rahmen ganz wegnehmen, Ecken runden |
 | Schatten jeder Art | ein Schatten in Grundfarbe löschte die Zeile darüber | nichts |
 | Schriftart oder Schriftgewicht wechseln | sprengt die Zeilenrechnung der Werkbank | kursiv; sonst die Schriften der Marke, wie die Werkbank sie setzt |
-| Bewegungen mit Zwischenstationen oder einem anderen Endzustand | Text blieb verschoben, vergrößert oder unsichtbar stehen | Einblendung aus einem Startzustand in den normalen Zustand, Dauer und Verzögerung zusammen höchstens 2 Sekunden |
+| Bewegungen mit Zwischenstationen oder einem anderen Endzustand | Text blieb verschoben, vergrößert oder unsichtbar stehen | Einblendung aus einem unsichtbaren Startzustand in den normalen Zustand, höchstens 0,4 Sekunden, im Takt der Werkbank; der Anfang wird gehalten, bis der Takt kommt |
 | Wiederholte, rückwärts laufende oder federnde Bewegungen | machten den Startzustand dauerhaft oder schossen über das Bild hinaus | eine Einblendung, einmal, mit einer der fünf festen Zeitkurven |
 | Drehen | Text lief aus dem Bild | im Startzustand verschieben bis 120 Pixel und einmal vergrößern oder verkleinern |
 | Eigene Farben | die Marke gewinnt bei Farbe; der Kontrast muss berechenbar sein | die Farben der Marke über ihre Farbvariablen |
 | Hintergründe fern der Grundfarbe, halb durchsichtige Flächen, Verläufe, Bilder | Text darauf wurde unlesbar oder der Kontrast war nicht bestimmbar | Hintergrund in einer Farbe der Marke, auf der alle Textfarben den Kontrast 4,5 halten |
 | Halbe Deckkraft an Elementen | summierte sich über verschachtelte Elemente bis zur Unsichtbarkeit | Deckkraft nur im Startzustand einer Einblendung |
-| Größen, Abstände, Position, Anordnung der Elemente | alles, was die Fläche eines Elements ändert, kann Text aus dem Bild schieben | Ausrichtung (links, Mitte, rechts; oben, Mitte, unten) |
+| Größen, Abstände, Position, Anordnung der Elemente | alles, was die Fläche eines Elements ändert, kann Text aus dem Bild schieben | nichts (die Ausrichtung ist seit dem 16.12. ebenfalls gestrichen, siehe unten) |
 | Die Elemente des Marken-Rahmens verändern (Schild, Stufen-Anzeige, Figur, Leuchtlinie, Fortschritt) | Rahmen und Marke gehören nicht dem Skill | Gestaltung der Inhalts-Elemente der neun Folienarten |
 | Eigene Schriften, Bilder oder Dateien laden | nichts wird nachgeladen | die Schriften aus dem festen Register |
 
@@ -644,7 +644,8 @@ ohne bestandene Bildprüfung für genau diese Fassung.
 - Die Farben der Marke anders verteilen: Text-, Flächen- und Linienfarbe je Element, solange der Kontrast hält.
 - Die Art der Einblendung bestimmen: von wo, wie weit, wie groß, mit welcher Zeitkurve. Die Zeiten gibt die
   Werkbank vor: höchstens 0,4 s Dauer, und der Beginn folgt ihrem Takt. Jede Einblendung beginnt unsichtbar,
-  denn ein Element, das auf seinen Takt wartet, zeigt so lange ihren Anfang.
+  denn ein Element, das auf seinen Takt wartet, zeigt so lange ihren Anfang. Und sie hält diesen Anfang, bis
+  der Takt kommt (Fülle nur `both` oder `backwards`), sonst wäre das Element vorher kurz sichtbar.
 - Text kursiv setzen, unterstreichen.
 
 Nicht mehr dabei (16.12., nach der Prüfung der Bildprüfung): Text und Inhalt ausrichten und eigene Zeiten für

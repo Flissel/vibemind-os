@@ -49,7 +49,8 @@ wo der Nachtrag dem Text davor widerspricht, gilt der Nachtrag).
   Eintrags zum Ordner passt und die Bildprüfung für genau diese Prüfsumme bestanden ist. `herkunft.json` ist Auskunft,
   woher der Entwurf kam, und entscheidet nichts; ein `stand: freigegeben` dort gilt nicht. Kein Modul außer
   `freigabe.py` schreibt die Datei, kein Agent und kein Dienst ruft den Befehl; nur Testhilfen schreiben einen Eintrag,
-  und nur in Ablagen unter `tmp_path`. Bis Task 14 gebaut ist, gilt übergangsweise der Stand im Herkunftsblatt.
+  und nur in Ablagen unter `tmp_path`. (Die Übergangsregel bis Task 14 ist erledigt: Task 14 ist gebaut,
+  der Stand im Herkunftsblatt entscheidet nichts mehr.)
 
 ## Review Focus
 
@@ -1089,6 +1090,12 @@ vor, wo sie abweichen):**
   eines Stilblatts in `from` genau ein `opacity` mit dem Wert 0. Die Regel liegt an zwei Stellen: in der
   Textprüfung (scheitert beim Laden) und als zweite Sperre in der Bildprüfung („nicht gemessen“, vor dem
   Rendern).
+- **O, die Einblendung hält ihren Anfang.** Mit der Fülle `none` oder `forwards` wäre ein wartendes Element
+  sichtbar, verschwände beim Takt und erschiene dann noch einmal. Darum erlaubt die Textprüfung als Fülle nur
+  `both` oder `backwards`: `animation-fill-mode` nennt genau eines davon; die Kurzform `animation` nennt
+  eines davon, außer sie lautet genau `none`; eine Regel, die mit `animation-name` eine Einblendung nennt,
+  setzt die Fülle in derselben Regel. Eigener Commit nach Aufgabe 13, keine Fix-Runde; der Muster-Skill
+  besteht unverändert.
 
 **Files:**
 - Create: `spaces/video/regie/skills/bildpruefung.py`
