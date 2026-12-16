@@ -5,9 +5,10 @@ diese Pruefung am gerenderten Bild (Entscheidung der Koordination, 16.12.): Ein 
 auch im Probelauf, wenn in der Ablage zu genau seinem Inhalt (``Skill.pruefsumme``) und zu genau dieser Pruefung
 (``womit``: Skript und Probe-Inhalt) ein bestandenes Ergebnis liegt (``bild_freigabe``).
 
-Das Ergebnis liegt nie im Skill-Ordner, sondern in ``<Ablage>/bildpruefung/<name>/`` (``ergebnis_ordner``). Ein
-Skill-Ordner ist fremde Eingabe; was in ihm liegt (etwa ein selbst geschriebenes ``probe/ergebnis.json``), wird nie
-gelesen.
+Ein Ergebnis gilt je Skill und Marke, denn der Kontrast haengt an den Farben der Marke: Es liegt in
+``<Ablage>/bildpruefung/<name>/<mandant>/`` (``ergebnis_ordner``); ``allgemein`` ist der Ordner fuer das Aussehen der
+Werkbank ohne Marke. Nie liegt es im Skill-Ordner: Ein Skill-Ordner ist fremde Eingabe; was in ihm liegt (etwa ein
+selbst geschriebenes ``probe/ergebnis.json``), wird nie gelesen.
 
 Zwei Teile:
 
@@ -31,7 +32,8 @@ from pathlib import Path
 from spaces.marketing.claw import video_slides
 
 from .ablage import ablage, bildpruefung_ordner
-from .grenzen import NAME
+from .grenzen import MANDANT, NAME
+from .huelle import marke_mit_skill
 from .skill import Skill
 from .stilblatt import KONTRAST_MIN
 
@@ -97,12 +99,24 @@ _FARBEN = {"magenta": ((200, 255), (0, 90), (200, 255)), "gruen": ((0, 90), (200
 # --- Ort des Ergebnisses ----------------------------------------------------------------------
 
 
-def ergebnis_ordner(wurzel: Path, name: str) -> Path:
-    """``<wurzel>/bildpruefung/<name>``: Ergebnis und Standbilder der Bildpruefung des Skills ``name``. Der Name muss
-    ``grenzen.NAME`` erfuellen (ein sicherer Teil eines Pfades), sonst ``ValueError``."""
-    if not isinstance(name, str) or NAME.fullmatch(name) is None:
+def _name_gueltig(name: object) -> bool:
+    return isinstance(name, str) and NAME.fullmatch(name) is not None
+
+
+def _mandant_gueltig(mandant: object) -> bool:
+    return isinstance(mandant, str) and MANDANT.fullmatch(mandant) is not None
+
+
+def ergebnis_ordner(wurzel: Path, name: str, mandant: str) -> Path:
+    """``<wurzel>/bildpruefung/<name>/<mandant>``: Ergebnis und Standbilder der Bildpruefung des Skills ``name`` fuer
+    die Marke ``mandant`` (``allgemein``: ohne Marke). Name und Marke muessen ``grenzen.NAME`` und ``grenzen.MANDANT``
+    genau erfuellen (je ein sicherer Teil eines Pfades), sonst ``ValueError``; aus einem ungueltigen Wert wird kein
+    Pfad gebaut."""
+    if not _name_gueltig(name):
         raise ValueError("Skill-Name erfüllt die Namensregel nicht, kein Ort für die Bildprüfung.")
-    return bildpruefung_ordner(Path(wurzel)) / name
+    if not _mandant_gueltig(mandant):
+        raise ValueError("Marke erfüllt die Namensregel nicht, kein Ort für die Bildprüfung.")
+    return bildpruefung_ordner(Path(wurzel)) / name / mandant
 
 
 # --- womit: woran ein Ergebnis gemessen wurde -------------------------------------------------
@@ -136,17 +150,20 @@ def werkbank_summe() -> str:
     return summe.hexdigest()
 
 
-def marke_summe(marke: dict) -> str:
-    """sha256 hex der kanonischen JSON-Form der Marke, mit der die Folien gerendert wurden (sortierte Schluessel,
-    ``ensure_ascii=False``, ohne Leerraum)."""
-    text = json.dumps(marke, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+def marke_summe(marke: dict | None, skill: Skill) -> str:
+    """sha256 hex der Werte, mit denen die Probe-Folien des Skills wirklich gerendert werden:
+    ``huelle.marke_mit_skill(marke, skill)`` (die Marke, wo ihre Werte gueltig sind, sonst die Ersatzwerte des
+    Skills) in kanonischer JSON-Form (sortierte Schluessel, ``ensure_ascii=False``, ohne Leerraum). Das steht in
+    ``womit.marke``; ``bild_freigabe(..., marke_summe=...)`` vergleicht damit."""
+    wirksam = marke_mit_skill(marke if isinstance(marke, dict) else {}, skill)
+    text = json.dumps(wirksam, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     return _summe(text.encode("utf-8"))
 
 
-def womit_berechnen(marke_wirksam: dict) -> dict[str, str]:
-    """``womit`` eines Ergebnisses: Skript, Probe-Inhalt, Stil der Werkbank und die wirksame Marke (nach
-    ``huelle.marke_mit_skill``). Ohne Namen, Pfade und Zeiten. ``OSError``, wenn eine Datei nicht lesbar ist."""
-    return {**pruefstand(), "werkbank": werkbank_summe(), "marke": marke_summe(marke_wirksam)}
+def womit_berechnen(marke: dict | None, skill: Skill) -> dict[str, str]:
+    """``womit`` eines Ergebnisses: Skript, Probe-Inhalt, Stil der Werkbank und ``marke_summe(marke, skill)``. Ohne
+    Namen, Pfade und Zeiten. ``OSError``, wenn eine Datei nicht lesbar ist."""
+    return {**pruefstand(), "werkbank": werkbank_summe(), "marke": marke_summe(marke, skill)}
 
 
 # --- Quadrate und Bereiche --------------------------------------------------------------------
@@ -788,15 +805,16 @@ def _echter_ordner(eintrag: Path, soll: Path) -> bool:
     return not eintrag.is_symlink() and eintrag.is_dir() and eintrag.resolve() == soll
 
 
-def _ergebnis_lesen(wurzel: Path, name: str) -> object:
-    """``<wurzel>/bildpruefung/<name>/ergebnis.json`` als JSON-Wert, gelesen wie in ``skill.py``: nur echte Eintraege
-    (``bildpruefung``, ``<name>`` und die Datei keine Verknuepfung, auch keine Junction, und aufgeloest genau dort),
-    hoechstens ``ERGEBNIS_MAX_BYTES``, ``utf-8-sig``, JSON ohne ``NaN`` und ``Infinity``. ``None``, wenn es fehlt
-    oder ein Eintrag nicht echt ist; jeder andere Fehler als Ausnahme."""
-    ordner = ergebnis_ordner(wurzel, name)
-    soll = ergebnis_ordner(Path(wurzel).resolve(), name)
-    if not (_echter_ordner(ordner.parent, soll.parent) and _echter_ordner(ordner, soll)):
-        return None
+def _ergebnis_lesen(wurzel: Path, name: str, mandant: str) -> object:
+    """``<wurzel>/bildpruefung/<name>/<mandant>/ergebnis.json`` als JSON-Wert, gelesen wie in ``skill.py``: nur echte
+    Eintraege (``bildpruefung``, ``<name>``, ``<mandant>`` und die Datei keine Verknuepfung, auch keine Junction, und
+    aufgeloest genau dort), hoechstens ``ERGEBNIS_MAX_BYTES``, ``utf-8-sig``, JSON ohne ``NaN`` und ``Infinity``.
+    ``None``, wenn es fehlt oder ein Eintrag nicht echt ist; jeder andere Fehler als Ausnahme."""
+    ordner = ergebnis_ordner(wurzel, name, mandant)
+    soll = ergebnis_ordner(Path(wurzel).resolve(), name, mandant)
+    for stufe in (2, 1, 0):
+        if not _echter_ordner(ordner.parents[stufe] if stufe else ordner, soll.parents[stufe] if stufe else soll):
+            return None
     datei = ordner / ERGEBNIS_DATEI
     if datei.is_symlink() or not datei.is_file() or datei.resolve() != soll / ERGEBNIS_DATEI:
         return None
@@ -805,6 +823,17 @@ def _ergebnis_lesen(wurzel: Path, name: str) -> object:
     if len(roh) > ERGEBNIS_MAX_BYTES:
         return None
     return json.loads(roh.decode("utf-8-sig"), parse_constant=_keine_konstante)
+
+
+def _marken(wurzel: Path, name: str) -> list[str]:
+    """Die Marken mit einem Ordner unter ``<wurzel>/bildpruefung/<name>/``, sortiert: nur echte Ordner mit gueltigem
+    Namen (``grenzen.MANDANT``); Verknuepfungen, Dateien und andere Namen werden uebergangen. ``[]``, wenn
+    ``bildpruefung`` oder ``<name>`` kein echter Ordner ist."""
+    ordner = bildpruefung_ordner(Path(wurzel)) / name
+    soll = bildpruefung_ordner(Path(wurzel).resolve()) / name
+    if not (_echter_ordner(ordner.parent, soll.parent) and _echter_ordner(ordner, soll)):
+        return []
+    return sorted(e.name for e in ordner.iterdir() if _mandant_gueltig(e.name) and _echter_ordner(e, soll / e.name))
 
 
 def _erster_fehler(fehler: object) -> str:
@@ -820,39 +849,17 @@ def _womit_gueltig(womit: object) -> bool:
     return isinstance(womit, dict) and all(isinstance(womit.get(k), str) and womit[k] for k in WOMIT_SCHLUESSEL)
 
 
-def bild_freigabe(skill: Skill, wurzel: Path | None = None) -> str | None:
-    """Sperre: ``None`` heisst, die Bildpruefung erlaubt den Skill; sonst genau ein Satz, warum nicht. Wirft nie.
-
-    Gelesen wird nur ``<wurzel>/bildpruefung/<name>/ergebnis.json`` (ohne ``wurzel`` die Ablage aus der Umgebung),
-    nie etwas im Skill-Ordner. ``None`` nur, wenn das Stilblatt leer ist (nur Leerraum), oder wenn das Ergebnis
-    lesbar ist mit ``skill`` gleich dem Namen, ``version == PRUEF_VERSION``, ``pruefsumme == skill.pruefsumme``
-    (nicht leer), ``womit`` mit ``skript`` und ``inhalt`` gleich ``pruefstand()`` und ``bestanden is True``.
-    ``werkbank`` und ``marke`` in ``womit`` sind nur vermerkt. Sonst:
-    ``Skill <name>: Bildprüfung fehlt.`` (auch: keine Ablage, nicht lesbar, Verknuepfung, kein Objekt, anderer Name,
-    andere Version, keine Pruefsumme, ``womit`` fehlt oder hat die falsche Form, ungueltiger Name),
-    ``… ist veraltet (der Skill wurde seit der Probe geändert).``, ``… ist veraltet (die Prüfung selbst wurde
-    seither geändert).`` oder ``… nicht bestanden: <erster Fehler>`` (alles, was nicht genau ``true`` ist)."""
-    name = getattr(skill, "name", None)
-    gueltig = isinstance(name, str) and NAME.fullmatch(name) is not None
-    fehlt = f"Skill {name if gueltig else '?'}: Bildprüfung fehlt."
+def _urteil(skill: Skill, wurzel: Path, mandant: str, stand: dict[str, str], marke: str | None) -> str | None:
+    """Das Ergebnis der Marke ``mandant`` (Name und Marke schon gueltig): ``None`` oder der Satz. Wirft nie; was
+    sich nicht lesen laesst, fehlt fuer diese Marke und nur fuer sie."""
+    name = skill.name
+    fehlt = f"Skill {name}: Bildprüfung fehlt für Marke {mandant}."
+    veraltet = f"Skill {name}: Bildprüfung für Marke {mandant} ist veraltet"
     try:
-        stilblatt = skill.stilblatt
-        if not gueltig or not isinstance(stilblatt, str):
-            return fehlt
-        if stilblatt.strip() == "":
-            return None
-        summe = skill.pruefsumme
-        if not isinstance(summe, str) or not summe:
-            return fehlt
-        if wurzel is None:
-            wurzel = ablage()
-        if wurzel is None:
-            return fehlt
-        daten = _ergebnis_lesen(Path(wurzel), name)
-        stand = pruefstand()
-    except Exception:   # noqa: BLE001 - die Sperre meldet, statt zu werfen; alles Unlesbare heisst: fehlt
+        daten = _ergebnis_lesen(wurzel, name, mandant)
+    except Exception:   # noqa: BLE001 - unlesbar heisst: fehlt
         return fehlt
-    if not isinstance(daten, dict) or daten.get("skill") != name:
+    if not isinstance(daten, dict) or daten.get("skill") != name or daten.get("mandant") != mandant:
         return fehlt
     version = daten.get("version")
     if type(version) is not int or version != PRUEF_VERSION:
@@ -861,10 +868,97 @@ def bild_freigabe(skill: Skill, wurzel: Path | None = None) -> str | None:
     womit = daten.get("womit")
     if not isinstance(gespeichert, str) or not gespeichert or not _womit_gueltig(womit):
         return fehlt
-    if gespeichert != summe:
-        return f"Skill {name}: Bildprüfung ist veraltet (der Skill wurde seit der Probe geändert)."
+    if gespeichert != skill.pruefsumme:
+        return f"{veraltet} (der Skill wurde seit der Probe geändert)."
     if womit["skript"] != stand["skript"] or womit["inhalt"] != stand["inhalt"]:
-        return f"Skill {name}: Bildprüfung ist veraltet (die Prüfung selbst wurde seither geändert)."
+        return f"{veraltet} (die Prüfung selbst wurde seither geändert)."
+    if marke is not None and womit["marke"] != marke:
+        return f"{veraltet} (die Werte der Marke wurden seither geändert)."
     if daten.get("bestanden") is True:
         return None
-    return f"Skill {name}: Bildprüfung nicht bestanden: {_erster_fehler(daten.get('fehler'))}"
+    return f"Skill {name}: Bildprüfung für Marke {mandant} nicht bestanden: {_erster_fehler(daten.get('fehler'))}"
+
+
+def _vorab(skill: Skill, wurzel: Path | None) -> tuple[str | None, Path | None, bool]:
+    """Gemeinsamer Anfang von ``bild_freigabe`` und ``bild_stand``: (gueltiger Name oder ``None``, Ablage oder
+    ``None``, Stilblatt leer). Wirft bei seltsamen Werten; die Aufrufer fangen das."""
+    name = getattr(skill, "name", None)
+    if not _name_gueltig(name):
+        return None, None, False
+    stilblatt = skill.stilblatt
+    if not isinstance(stilblatt, str):
+        return name, None, False
+    if stilblatt.strip() == "":
+        return name, None, True
+    summe = skill.pruefsumme
+    if not isinstance(summe, str) or not summe:
+        return name, None, False
+    if wurzel is None:
+        wurzel = ablage()
+    return name, (None if wurzel is None else Path(wurzel)), False
+
+
+def bild_freigabe(skill: Skill, wurzel: Path | None = None, *, mandant: str | None = None,
+                  marke_summe: str | None = None) -> str | None:
+    """Sperre: ``None`` heisst, die Bildpruefung erlaubt den Skill; sonst genau ein Satz, warum nicht. Wirft nie.
+
+    Gelesen wird nur ``<wurzel>/bildpruefung/<name>/<mandant>/ergebnis.json`` (ohne ``wurzel`` die Ablage aus der
+    Umgebung), nie etwas im Skill-Ordner. Ein leeres Stilblatt (nur Leerraum) braucht keine Pruefung: ``None``.
+
+    Mit ``mandant`` zaehlt nur das Ergebnis genau dieser Marke; sein Feld ``mandant`` muss dem Ordner gleichen, ein
+    Ergebnis einer anderen Marke zaehlt nie. ``None`` nur, wenn es lesbar ist mit ``skill`` gleich dem Namen,
+    ``version == PRUEF_VERSION``, ``pruefsumme == skill.pruefsumme`` (nicht leer), ``womit`` mit ``skript`` und
+    ``inhalt`` gleich ``pruefstand()``, ``womit.marke`` gleich ``marke_summe`` (nur wenn angegeben) und
+    ``bestanden is True``. Sonst: ``Skill <name>: Bildprüfung fehlt für Marke <mandant>.`` (auch: unlesbar,
+    Verknuepfung, falsche Form, ``womit`` fehlt), ``… für Marke <mandant> ist veraltet (der Skill wurde seit der
+    Probe geändert).``, ``… (die Prüfung selbst wurde seither geändert).``, ``… (die Werte der Marke wurden seither
+    geändert).`` oder ``… für Marke <mandant> nicht bestanden: <erster Fehler>``. Ein ungueltiger ``mandant``
+    (``grenzen.MANDANT`` genau) ist ``Skill <name>: Bildprüfung fehlt.``; aus ihm wird kein Pfad gebaut.
+
+    Ohne ``mandant``: ``None``, wenn mindestens eine Marke ein bestandenes, aktuelles Ergebnis hat (``marke_summe``
+    gilt hier nicht); sonst ``Skill <name>: Bildprüfung fehlt.``, wenn es keinen Ordner einer Marke gibt, und sonst
+    der Satz der ersten Marke in sortierter Reihenfolge."""
+    kurz = _kurzname(skill)
+    fehlt = f"Skill {kurz}: Bildprüfung fehlt."
+    marke_gueltig = mandant is not None and _mandant_gueltig(mandant)
+    try:
+        name, ort, leer = _vorab(skill, wurzel)
+        if leer:
+            return None
+        if name is None or ort is None:
+            return fehlt
+        if mandant is not None and not marke_gueltig:
+            return fehlt
+        stand = pruefstand()
+        marken = [mandant] if mandant is not None else _marken(ort, name)
+    except Exception:   # noqa: BLE001 - die Sperre meldet, statt zu werfen; alles Unlesbare heisst: fehlt
+        return f"Skill {kurz}: Bildprüfung fehlt für Marke {mandant}." if marke_gueltig else fehlt
+    if mandant is not None:
+        return _urteil(skill, ort, mandant, stand, marke_summe if isinstance(marke_summe, str) else None)
+    saetze = [_urteil(skill, ort, m, stand, None) for m in marken]
+    if not saetze:
+        return fehlt
+    return None if None in saetze else saetze[0]
+
+
+def _kurzname(skill: object) -> str:
+    name = getattr(skill, "name", None)
+    return name if _name_gueltig(name) else "?"
+
+
+def bild_stand(skill: Skill, wurzel: Path | None = None) -> dict[str, str | None]:
+    """Je Marke mit einem Ordner unter ``<wurzel>/bildpruefung/<name>/``, sortiert, ``None`` oder der Satz, beurteilt
+    wie ``bild_freigabe(skill, wurzel, mandant=<Marke>)`` ohne ``marke_summe``. Eintraege, die keine gueltigen Marken
+    sind, Verknuepfungen oder Dateien, fehlen. Wirft nie; ``{}``, wenn nichts lesbar ist. Zeigt dem Betreiber vor
+    einer Freigabe, fuer welche Marken der Skill geprueft ist."""
+    try:
+        name = getattr(skill, "name", None)
+        if not _name_gueltig(name):
+            return {}
+        ort = ablage() if wurzel is None else Path(wurzel)
+        if ort is None:
+            return {}
+        marken = _marken(ort, name)
+    except Exception:   # noqa: BLE001 - nur Anzeige: was nicht lesbar ist, fehlt
+        return {}
+    return {m: bild_freigabe(skill, ort, mandant=m) for m in marken}

@@ -71,9 +71,9 @@ def _kopie(tmp_path: Path) -> Skill:
     return skill_laden(skill_kopieren(tmp_path / "ablage", "probe-kopie", bild=False))
 
 
-def _ziel(s: Skill) -> Path:
-    """Ort der Probe in der Ablage: ``<Ablage>/bildpruefung/<name>``."""
-    return Path(s.ordner).parent.parent / "bildpruefung" / s.name
+def _ziel(s: Skill, mandant: str = "allgemein") -> Path:
+    """Ort der Probe in der Ablage: ``<Ablage>/bildpruefung/<name>/<mandant>``."""
+    return Path(s.ordner).parent.parent / "bildpruefung" / s.name / mandant
 
 
 def _gut(v: str, **abweichung: object) -> dict:
@@ -82,8 +82,8 @@ def _gut(v: str, **abweichung: object) -> dict:
 
 
 def _abgewiesen(s: Skill, satz: str) -> dict:
-    return {"skill": s.name, "version": PRUEF_VERSION, "pruefsumme": s.pruefsumme, "womit": None, "bestanden": False,
-            "folien": {}, "fehler": [satz], "hinweise": [], "vorbestehend": []}
+    return {"skill": s.name, "mandant": "allgemein", "version": PRUEF_VERSION, "pruefsumme": s.pruefsumme,
+            "womit": None, "bestanden": False, "folien": {}, "fehler": [satz], "hinweise": [], "vorbestehend": []}
 
 
 def _klassen(html: str) -> set[str]:
@@ -199,8 +199,9 @@ def test_probe_baut_neun_folien(tmp_path: Path) -> None:
     assert [a for a in r.aufrufe if a[0] == "pixel"] == []
     for v in vorlagen:
         assert (_ziel(s) / f"{v}.png").is_file()
-    womit = bildpruefung.womit_berechnen(marke_mit_skill({}, s))
-    assert ergebnis == {"skill": "probe-kopie", "version": PRUEF_VERSION, "pruefsumme": s.pruefsumme, "womit": womit,
+    womit = bildpruefung.womit_berechnen(None, s)
+    assert ergebnis == {"skill": "probe-kopie", "mandant": "allgemein", "version": PRUEF_VERSION,
+                        "pruefsumme": s.pruefsumme, "womit": womit,
                         "bestanden": True, "folien": {v: _gut(v) for v in vorlagen}, "fehler": [], "hinweise": [],
                         "vorbestehend": []}
     assert list(ergebnis["folien"]) == vorlagen
@@ -244,8 +245,8 @@ def test_ergebnis_json_reproduzierbar(tmp_path: Path) -> None:
     assert roh == (json.dumps(ergebnis, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     assert b"\r" not in roh and "läuft".encode("utf-8") in roh
     assert str(tmp_path).encode("utf-8") not in roh and str(tmp_path.as_posix()).encode("utf-8") not in roh
-    assert list(json.loads(roh)) == ["skill", "version", "pruefsumme", "womit", "bestanden", "folien", "fehler",
-                                     "hinweise", "vorbestehend"]
+    assert list(json.loads(roh)) == ["skill", "mandant", "version", "pruefsumme", "womit", "bestanden", "folien",
+                                     "fehler", "hinweise", "vorbestehend"]
     probe_folien(s, renderer=_Attrappe({"zitat": _MAGENTA}))
     assert datei.read_bytes() == roh
 
@@ -390,7 +391,7 @@ def test_muster_skill_wird_in_der_ablage_geprueft(tmp_path: Path) -> None:
     vorher = sorted(p.relative_to(paket) for p in paket.rglob("*") if "__pycache__" not in p.parts)
     ergebnis = probe_folien(muster, renderer=_Attrappe())
     assert ergebnis["bestanden"] is True and ergebnis["fehler"] == []
-    ziel = tmp_path / "ablage" / "bildpruefung" / "muster-erklaer"
+    ziel = tmp_path / "ablage" / "bildpruefung" / "muster-erklaer" / "allgemein"
     assert sorted(p.name for p in ziel.iterdir()) == sorted([f"{v}.png" for v in video_slides.VORLAGEN]
                                                             + ["ergebnis.json"])
     nachher = sorted(p.relative_to(paket) for p in paket.rglob("*") if "__pycache__" not in p.parts)
@@ -500,12 +501,12 @@ def test_ergebnis_json_kodieren_scheitert(tmp_path: Path, monkeypatch: pytest.Mo
 
 def test_probe_als_datei_wird_abgewiesen(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
-    _ziel(s).parent.mkdir()
+    _ziel(s).parent.mkdir(parents=True)
     _ziel(s).write_bytes(b"keine Probe")
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
-    assert ergebnis == _abgewiesen(s, "Der Eintrag bildpruefung/probe-kopie der Ablage ist eine Verknüpfung oder kein "
-                                      "Ordner; Probe-Folien werden nicht geschrieben.")
+    assert ergebnis == _abgewiesen(s, "Der Eintrag bildpruefung/probe-kopie/allgemein der Ablage ist eine Verknüpfung "
+                                      "oder kein Ordner; Probe-Folien werden nicht geschrieben.")
     assert r.aufrufe == [] and (_ziel(s)).read_bytes() == b"keine Probe"
 
 
@@ -531,14 +532,15 @@ def test_probe_als_verknuepfung_wird_abgewiesen(tmp_path: Path) -> None:
     anderswo = tmp_path / "anderswo"
     anderswo.mkdir()
     link = _ziel(s)
-    link.parent.mkdir()
+    link.parent.mkdir(parents=True)
     if not _verknuepfen(link, anderswo):
         pytest.skip("Die Plattform erlaubt hier weder Link noch Junction.")
     try:
         r = _Attrappe()
         ergebnis = probe_folien(s, renderer=r)
         assert ergebnis["folien"] == {} and len(ergebnis["fehler"]) == 1
-        assert ergebnis["fehler"][0].startswith("Der Eintrag bildpruefung/probe-kopie der Ablage ist eine Verknüpfung")
+        assert ergebnis["fehler"][0].startswith("Der Eintrag bildpruefung/probe-kopie/allgemein der Ablage ist eine "
+                                                "Verknüpfung")
         assert r.aufrufe == [] and list(anderswo.iterdir()) == []
     finally:                                    # nur die Verknuepfung entfernen, nie ihr Ziel
         if os.name == "nt":

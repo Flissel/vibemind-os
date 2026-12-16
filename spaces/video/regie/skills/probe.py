@@ -18,8 +18,9 @@ einem ``Renderer`` gerendert. ``WerkbankRenderer`` ist die echte Umsetzung ueber
 sie startet nur, was die Werkbank schon startet (``npx --no-install``, nie ein Download) und ffmpeg. Beim Import
 startet dieses Modul nichts und legt nichts an.
 
-Geschrieben wird nur in die Ablage, nie in einen Skill-Ordner: ``<Ablage>/bildpruefung/<name>/`` haelt
-``<vorlage>.png`` je Folie (nur vom Render mit Skill) und ``ergebnis.json`` (reproduzierbar: feste Reihenfolge,
+Geschrieben wird nur in die Ablage, nie in einen Skill-Ordner: ``<Ablage>/bildpruefung/<name>/<mandant>/`` (je
+Skill und Marke; ``allgemein`` ohne Marke) haelt ``<vorlage>.png`` je Folie (nur vom Render mit Skill) und
+``ergebnis.json`` (reproduzierbar: feste Reihenfolge,
 keine Zeit, keine absoluten Pfade). ``ergebnis.json`` traegt ``pruefsumme`` des Skills und ``womit`` (Skript,
 Probe-Inhalt, Werkbank, Marke); ``bildpruefung.bild_freigabe`` erkennt daran, ob es zu genau diesem Inhalt und dieser
 Pruefung gehoert.
@@ -48,7 +49,7 @@ from .ablage import ablage
 from .bildpruefung import (ABSOLUTE_BEFUNDE, BEFUNDE, BILD_BREITE, BILD_HOEHE, ERGEBNIS_DATEI, MARKER, MARKER_STREIFEN,
                            PROBE_INHALT_DATEI, PRUEF_VERSION, RAHMEN_BEREICHE, SKILL_STIL_ID, STILBLATT_ATTRIBUT,
                            bereich_gleich, ergebnis_ordner, ist_gesetzt, pruefskript, womit_berechnen)
-from .grenzen import NAME
+from .grenzen import ALLGEMEIN, MANDANT, NAME
 from .huelle import marke_mit_skill, szene_html
 from .skill import Skill, SkillFehler
 from .stilblatt import KONTRAST_MIN
@@ -301,28 +302,28 @@ def _grund(ausnahme: Exception) -> str:
     return _kurz(text.strip() or FOLIE_UNBEKANNT)
 
 
-def _ziel_vorbereiten(wurzel: Path, name: str) -> Path | str:
-    """``<wurzel>/bildpruefung/<name>`` als echter Ordner (angelegt, wenn er fehlt), oder der Satz, warum nicht:
-    ``bildpruefung`` oder ``<name>`` ist eine Verknuepfung (auch Junction), eine Datei oder liegt aufgeloest woanders.
-    Ein solcher Eintrag wird nie beschrieben."""
-    ziel = ergebnis_ordner(wurzel, name)
+def _ziel_vorbereiten(wurzel: Path, name: str, mandant: str) -> Path | str:
+    """``<wurzel>/bildpruefung/<name>/<mandant>`` als echter Ordner (angelegt, wenn er fehlt), oder der Satz, warum
+    nicht: ``bildpruefung``, ``<name>`` oder ``<mandant>`` ist eine Verknuepfung (auch Junction), eine Datei oder liegt
+    aufgeloest woanders. Ein solcher Eintrag wird nie beschrieben."""
+    ziel = ergebnis_ordner(wurzel, name, mandant)
     try:
-        soll = ergebnis_ordner(Path(wurzel).resolve(), name)
-        for eintrag, erwartet in ((ziel.parent, soll.parent), (ziel, soll)):
+        soll = ergebnis_ordner(Path(wurzel).resolve(), name, mandant)
+        for eintrag, erwartet in ((ziel.parents[1], soll.parents[1]), (ziel.parent, soll.parent), (ziel, soll)):
             if os.path.lexists(eintrag) and (eintrag.is_symlink() or not eintrag.is_dir()
                                              or eintrag.resolve() != erwartet):
-                return (f"Der Eintrag bildpruefung/{name} der Ablage ist eine Verknüpfung oder kein Ordner; "
-                        "Probe-Folien werden nicht geschrieben.")
+                return (f"Der Eintrag bildpruefung/{name}/{mandant} der Ablage ist eine Verknüpfung oder kein "
+                        "Ordner; Probe-Folien werden nicht geschrieben.")
             eintrag.mkdir(exist_ok=True)
     except OSError as ausnahme:
-        return f"Der Ordner bildpruefung/{name} ließ sich nicht anlegen ({type(ausnahme).__name__})."
+        return f"Der Ordner bildpruefung/{name}/{mandant} ließ sich nicht anlegen ({type(ausnahme).__name__})."
     return ziel
 
 
-def _abgewiesen(name: str | None, skill: Skill, satz: str) -> dict:
+def _abgewiesen(name: str | None, mandant: str | None, skill: Skill, satz: str) -> dict:
     """Ergebnis ohne Render (nichts geschrieben): nie bestanden, ``womit`` leer."""
-    return {"skill": name, "version": PRUEF_VERSION, "pruefsumme": skill.pruefsumme, "womit": None,
-            "bestanden": False, "folien": {}, "fehler": [satz], "hinweise": [], "vorbestehend": []}
+    return {"skill": name, "mandant": mandant, "version": PRUEF_VERSION, "pruefsumme": skill.pruefsumme,
+            "womit": None, "bestanden": False, "folien": {}, "fehler": [satz], "hinweise": [], "vorbestehend": []}
 
 
 def _bild_entfernen(ziel_png: Path) -> None:
@@ -333,18 +334,21 @@ def _bild_entfernen(ziel_png: Path) -> None:
 _FOLIEN_FEHLER = (RenderFehler, ValueError, OSError, wave.Error)   # ValueError umfasst SkillFehler
 
 
-def probe_folien(skill: Skill, *, renderer: Renderer | None = None, marke: dict | None = None,
-                 wurzel: Path | None = None) -> dict:
+def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None = None,
+                 renderer: Renderer | None = None, wurzel: Path | None = None) -> dict:
     """Rendert je Vorlage der Werkbank eine Probe-Folie im Aussehen von ``skill`` und prueft sie im Bild.
 
     Je Vorlage zwei Renders: mit dem Skill (Standbild nach ``<vorlage>.png``) und der Vergleichsrender ohne sein
     Stilblatt (``skill=None`` mit derselben Marke ``marke_mit_skill(marke, skill)``; kein Bild). Ein Skill, dessen
     Stilblatt leer ist, wird nur einmal gerendert. Auswertung je Vorlage: ``_bewerten``.
 
-    Ort ist ``<wurzel>/bildpruefung/<name>/`` (ohne ``wurzel`` die Ablage aus der Umgebung), nie der Skill-Ordner;
+    Ein Ergebnis gilt je Skill und Marke: ``mandant`` ist die Kennung der Marke, deren Werte ``marke`` traegt
+    (``grenzen.MANDANT`` genau; ``allgemein`` fuer das Aussehen der Werkbank ohne Marke). Ort ist
+    ``<wurzel>/bildpruefung/<name>/<mandant>/`` (ohne ``wurzel`` die Ablage aus der Umgebung), nie der Skill-Ordner;
     auch der Muster-Skill im Programm-Ordner wird so geprueft. Schreibt dort ``ergebnis.json`` (``{"skill",
-    "version", "pruefsumme", "womit", "bestanden", "folien", "fehler", "hinweise", "vorbestehend"}``) und gibt es
-    zurueck. ``bestanden`` nur, wenn alle Vorlagen in allen noetigen Renders gemessen sind, ueberall ``skript_lief``
+    "mandant", "version", "pruefsumme", "womit", "bestanden", "folien", "fehler", "hinweise", "vorbestehend"}``) und
+    gibt es zurueck. ``bestanden`` nur, wenn alle Vorlagen in allen noetigen Renders gemessen sind, ueberall
+    ``skript_lief``
     gilt und ``fehler`` leer ist; ``vorbestehend`` aendert daran nichts. Eine Vorlage, die in einem ihrer Renders
     nicht gebaut, gerendert, gelesen oder gespeichert werden kann (``RenderFehler``, ``ValueError`` samt
     ``SkillFehler``, ``OSError``, ``wave.Error``), ist ein nie leerer Satz in ``fehler``, hat kein Bild und fehlt in
@@ -352,29 +356,34 @@ def probe_folien(skill: Skill, *, renderer: Renderer | None = None, marke: dict 
     ein altes ``ergebnis.json`` wird, wenn moeglich, entfernt.
 
     Nichts gerendert und nichts geschrieben (auch kein ``ergebnis.json``; ein altes bleibt, es gilt nur fuer seine
-    Pruefsumme und seinen Pruefstand) wird, wenn der Name die Namensregel nicht erfuellt, es keine Ablage gibt,
+    Pruefsumme und seinen Pruefstand) wird, wenn Name oder Marke die Namensregel nicht erfuellen, es keine Ablage gibt,
     ohne ``renderer`` HyperFrames nicht eingerichtet ist (sonst wird ``WerkbankRenderer`` genommen), ``womit`` nicht
-    lesbar ist oder ``bildpruefung`` oder ``<name>`` in der Ablage eine Verknuepfung oder kein Ordner ist."""
+    lesbar ist oder ``bildpruefung``, ``<name>`` oder ``<mandant>`` in der Ablage eine Verknuepfung oder kein Ordner
+    ist."""
     name = skill.name if isinstance(skill.name, str) and NAME.fullmatch(skill.name) else None
     if name is None:
-        return _abgewiesen(None, skill, "Der Skill-Name erfüllt die Namensregel nicht; Probe-Folien werden nicht "
-                                        "geschrieben.")
+        return _abgewiesen(None, None, skill, "Der Skill-Name erfüllt die Namensregel nicht; Probe-Folien werden "
+                                              "nicht geschrieben.")
+    if not isinstance(mandant, str) or MANDANT.fullmatch(mandant) is None:
+        return _abgewiesen(name, None, skill, "Die Kennung der Marke erfüllt die Namensregel nicht; Probe-Folien "
+                                              "werden nicht geschrieben.")
     if wurzel is None:
         wurzel = ablage()
     if wurzel is None or not Path(wurzel).is_dir():
-        return _abgewiesen(name, skill, KEINE_ABLAGE)
+        return _abgewiesen(name, mandant, skill, KEINE_ABLAGE)
     if renderer is None:
         if not video_rendern.eingerichtet():
-            return _abgewiesen(name, skill, NICHT_EINGERICHTET)
+            return _abgewiesen(name, mandant, skill, NICHT_EINGERICHTET)
         renderer = WerkbankRenderer()
     marke_ohne = marke_mit_skill(marke or {}, skill)        # dasselbe Aussehen, nur ohne das Stilblatt
     try:
-        womit = womit_berechnen(marke_ohne)
+        womit = womit_berechnen(marke, skill)
     except (OSError, ValueError) as ausnahme:
-        return _abgewiesen(name, skill, f"Der Stand der Prüfung ließ sich nicht lesen ({type(ausnahme).__name__}).")
-    ziel = _ziel_vorbereiten(Path(wurzel), name)
+        return _abgewiesen(name, mandant, skill,
+                           f"Der Stand der Prüfung ließ sich nicht lesen ({type(ausnahme).__name__}).")
+    ziel = _ziel_vorbereiten(Path(wurzel), name, mandant)
     if isinstance(ziel, str):
-        return _abgewiesen(name, skill, ziel)
+        return _abgewiesen(name, mandant, skill, ziel)
     mit_stilblatt = skill.stilblatt.strip() != ""
     folien: dict[str, dict] = {}
     fehler: list[str] = []
@@ -404,7 +413,8 @@ def probe_folien(skill: Skill, *, renderer: Renderer | None = None, marke: dict 
         vorbestehend += vorher
     vollstaendig = (list(folien) == list(video_slides.VORLAGEN)
                     and all(eintrag["skript_lief"] is True for eintrag in folien.values()))
-    ergebnis = {"skill": name, "version": PRUEF_VERSION, "pruefsumme": skill.pruefsumme, "womit": womit,
+    ergebnis = {"skill": name, "mandant": mandant, "version": PRUEF_VERSION, "pruefsumme": skill.pruefsumme,
+                "womit": womit,
                 "bestanden": vollstaendig and not fehler, "folien": folien, "fehler": fehler, "hinweise": hinweise,
                 "vorbestehend": vorbestehend}
     try:

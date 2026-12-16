@@ -16,7 +16,8 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills.ablage import bildpruefung_ordner, skills_ordner
 from spaces.video.regie.skills.bildpruefung import (MARKER, MARKER_STREIFEN, PRUEF_VERSION, marke_summe,
                                                     pruefstand, werkbank_summe)
-from spaces.video.regie.skills.skill import GEPRUEFTE_DATEIEN, MUSTER_SKILL, pruefsumme_berechnen
+from spaces.video.regie.skills.skill import (GEPRUEFTE_DATEIEN, MUSTER_SKILL, SkillFehler, pruefsumme_berechnen,
+                                             skill_laden)
 
 
 def _json_lesen(pfad: Path) -> dict:
@@ -37,30 +38,44 @@ def pruefsumme_der_dateien(ordner: Path) -> str:
     return pruefsumme_berechnen(texte)
 
 
-def bild_bestanden(ordner: Path, wurzel: Path | None = None) -> Path:
-    """Schreibt ``<wurzel>/bildpruefung/<name>/ergebnis.json`` fuer den Skill in ``ordner``: bestanden, mit der
-    Pruefsumme des jetzigen Inhalts. Ohne ``wurzel`` ist es die Ablage, in der ``ordner`` liegt
-    (``<wurzel>/skills/<name>``). In den Skill-Ordner wird nichts geschrieben."""
+# Die Marken, fuer die Tests der Tasks 5 bis 7 Skills zuordnen; fuer sie schreibt ``skill_kopieren`` ohne weitere
+# Angabe ein bestandenes Ergebnis. Ein Test, der die Sperre je Marke prueft, nennt seine Marken selbst.
+PRUEF_MARKEN = ("allgemein", "firma-a", "firma-b", "firma-c", "musterfirma")
+
+
+def bild_bestanden(ordner: Path, wurzel: Path | None = None, *, mandanten: tuple[str, ...] = PRUEF_MARKEN) -> Path:
+    """Schreibt je Marke in ``mandanten`` ``<wurzel>/bildpruefung/<name>/<mandant>/ergebnis.json`` fuer den Skill in
+    ``ordner``: bestanden, mit der Pruefsumme des jetzigen Inhalts, dem heutigen Pruefstand und ``womit.marke`` wie
+    eine Probe ohne Werte der Marke (``marke_summe(None, skill)``). Ohne ``wurzel`` ist es die Ablage, in der
+    ``ordner`` liegt (``<wurzel>/skills/<name>``). In den Skill-Ordner wird nichts geschrieben. Gibt die Datei der
+    ersten Marke zurueck."""
     ordner = Path(ordner)
     wurzel = ordner.parent.parent if wurzel is None else Path(wurzel)
-    ziel = bildpruefung_ordner(wurzel) / ordner.name
-    ziel.mkdir(parents=True, exist_ok=True)
-    datei = ziel / "ergebnis.json"
-    womit = {**pruefstand(), "werkbank": werkbank_summe(), "marke": marke_summe({})}
-    _json_schreiben(datei, {"skill": ordner.name, "version": PRUEF_VERSION,
-                            "pruefsumme": pruefsumme_der_dateien(ordner), "womit": womit,
-                            "bestanden": True, "folien": {}, "fehler": [], "hinweise": [], "vorbestehend": []})
-    return datei
+    try:
+        marke = marke_summe(None, skill_laden(ordner))
+    except SkillFehler:
+        marke = "0" * 64                    # ein Skill, der nicht laedt, wird ohnehin nie zugeordnet
+    womit = {**pruefstand(), "werkbank": werkbank_summe(), "marke": marke}
+    dateien = []
+    for mandant in mandanten:
+        ziel = bildpruefung_ordner(wurzel) / ordner.name / mandant
+        ziel.mkdir(parents=True, exist_ok=True)
+        datei = ziel / "ergebnis.json"
+        _json_schreiben(datei, {"skill": ordner.name, "mandant": mandant, "version": PRUEF_VERSION,
+                                "pruefsumme": pruefsumme_der_dateien(ordner), "womit": womit,
+                                "bestanden": True, "folien": {}, "fehler": [], "hinweise": [], "vorbestehend": []})
+        dateien.append(datei)
+    return dateien[0]
 
 
 def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand: str = "entwurf",
                    art: str | None = None, akzent: str | None = None, grund: str | None = None,
-                   bild: bool = True) -> Path:
+                   bild: bool = True, bild_fuer: tuple[str, ...] = PRUEF_MARKEN) -> Path:
     """Kopiert die vier Dateien von ``MUSTER_SKILL`` nach ``<ablage>/skills/<name>/`` und passt an: ``name`` im Kopf
     von ``SKILL.md``; ``mandant`` und ``stand`` in ``herkunft.json``; ``art`` (``fuehrt_zu.art``), ``akzent`` und
     ``grund`` (``aussehen.akzent`` und ``aussehen.grund``) in ``stil.json``, wenn angegeben. Mit ``bild`` zuletzt ein
-    bestandenes Ergebnis der Bildpruefung mit der Pruefsumme der Kopie in ``<ablage>/bildpruefung/<name>/``
-    (``bild_bestanden``). Gibt den Ordner des Skills zurueck."""
+    bestandenes Ergebnis der Bildpruefung mit der Pruefsumme der Kopie je Marke in ``bild_fuer`` unter
+    ``<ablage>/bildpruefung/<name>/<mandant>/`` (``bild_bestanden``). Gibt den Ordner des Skills zurueck."""
     ziel = skills_ordner(Path(ablage)) / name
     ziel.mkdir(parents=True, exist_ok=True)
 
@@ -87,7 +102,7 @@ def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand
     stilblatt = (MUSTER_SKILL / "stilblatt.css").read_text(encoding="utf-8-sig")
     (ziel / "stilblatt.css").write_text(stilblatt, encoding="utf-8", newline="\n")
     if bild:
-        bild_bestanden(ziel, Path(ablage))
+        bild_bestanden(ziel, Path(ablage), mandanten=bild_fuer)
     return ziel
 
 
