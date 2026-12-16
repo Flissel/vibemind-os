@@ -1440,6 +1440,40 @@ def test_erklaer_rahmen_nur_wenn_eingeschaltet(monkeypatch):
     assert erklaer_rahmen(_werk_erklaer(), zeile(3, stufe="Unbekannt"))["stufe_nr"] is None
 
 
+def test_rahmen_firma_ist_name_der_marke(monkeypatch):
+    """Welle 1c: die Kopfzeile nennt den Namen der Marke (mandant_name aus /arbeit), nicht den Kurznamen."""
+    from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
+    w = {**_werk_erklaer(), "mandant": "markeb", "mandant_name": "Marke B GmbH"}
+    assert erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["firma"] == "Marke B GmbH"
+    lang = "Marke B Beratung und Entwicklung fuer kleine und mittlere Unternehmen im Sueden"
+    w = {**_werk_erklaer(), "mandant": "markeb", "mandant_name": lang}
+    assert erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["firma"] == "Marke B Beratung und Entwicklung fuer kleine und mittlere"
+
+
+def test_rahmen_firma_ohne_name(monkeypatch):
+    """Ohne mandant_name (alter Server), leer oder nur Leerraum: der Kurzname wie bisher."""
+    from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
+    for extra in ({}, {"mandant_name": ""}, {"mandant_name": "   "}, {"mandant_name": None}):
+        w = {**_werk_erklaer(), "mandant": "markeb", **extra}
+        assert erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["firma"] == "markeb", extra
+
+
+def test_rahmen_eingabe_firma_geht_vor(monkeypatch):
+    """eingabe.firma gewinnt weiter vor dem Namen der Marke; der Behelf WERKBANK_ERKLAER_MARKEN vor beiden."""
+    from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.delenv("WERKBANK_ERKLAER_MARKEN", raising=False)
+    w = {**_werk_erklaer(firma="Acme Probe AG"), "mandant": "markeb", "mandant_name": "Marke B GmbH"}
+    assert erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["firma"] == "Acme Probe AG"
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Reihe *=probe|Probe Beratung GmbH||markeb")
+    w = {**_werk_reihe("Reihe 1"), "mandant": "markeb", "mandant_name": "Marke B GmbH"}
+    assert erklaer_rahmen(w, zeile(1, stufe="Das Problem"))["firma"] == "Probe Beratung GmbH"
+
+
 def test_figur_gross_bei_avatar_gross(monkeypatch):
     from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
