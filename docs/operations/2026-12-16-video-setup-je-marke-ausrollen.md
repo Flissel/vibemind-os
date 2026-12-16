@@ -277,9 +277,9 @@ Anschluss rufen die Arbeiter sie wie bisher; jede geänderte Funktion verhält s
 Standardstimme. Heute schickt niemand eine solche Stimme.
 
 **Vor dem PC-Stand mit Anschluss** (Entscheidung der Koordination vom 16.12.2026, (d)): Dieser Schritt, die API mit
-der Route, ist auf der API ausgerollt, die der Arbeiter nutzt, bevor ein PC-Stand angeht, der `holen` ruft. `holen`
-schließt seit Commit `d219db7f` auch bei Status 404; ein Arbeiter vor einer API ohne die Route ließe jedes Werk
-warten.
+der Route, muss auf der API ausgerollt sein, die der Arbeiter nutzt, bevor ein PC-Stand angeht, der `holen` ruft.
+`holen` schließt seit Commit `d219db7f` auch bei Status 404; ein Arbeiter vor einer API ohne die Route ließe jedes
+Werk warten.
 
 **a) PC,** je mit eigenem Ja, nach dem Vorgehen von Welle 1b, Schritt 4 a):
 
@@ -423,9 +423,11 @@ Anschluss fehlt. In der App: Marketing, eine aktive Marke, Reiter „Diese Marke
    ```
 
    Der Ausschnitt zeigt nur Rechner und Port, keinen Pfad und keinen Schlüssel (`umgebung_laden` liest wie die
-   Arbeiter aus `Vibemind_V1/.env`, nur wenn nicht schon gesetzt). Daneben die Instanz, über die die App die
-   Markenseite gerade lädt (Schritt 3: die App kann auf PC oder VM zeigen). Stimmen Rechner und Port nicht überein oder
-   ist eine der beiden Seiten nicht sicher abzulesen: **nicht hochladen** und die Koordination fragen.
+   Arbeiter aus `Vibemind_V1/.env`, nur wenn nicht schon gesetzt). Steht dort „nicht gesetzt“ oder bricht der
+   Ausschnitt ab (etwa bei einer Adresse ohne `http://` oder mit ungültigem Port): **nicht hochladen**. Die andere
+   Seite liest der Ausschnitt nicht: die Instanz, über die die App die Markenseite gerade lädt (Schritt 3: die App
+   kann auf PC oder VM zeigen); einen festen Leseweg dafür gibt es noch nicht. Stimmen Rechner und Port nicht überein
+   oder ist eine der beiden Seiten nicht sicher abzulesen: **nicht hochladen** und die Koordination fragen.
 3. **Eigene Figur hochladen.** Ein Bild oder drei (Mund zu, halb offen, offen), PNG oder JPG, quadratisch, bis 4 MB
    je Bild. Danach steht sie unter „Figuren dieser Marke“, noch nicht freigegeben, und ist in der Auswahl der Figur
    als „(eigene)“ wählbar. Hochladen geht nur, wenn an dieser `marketing-api` die Ablage eingerichtet ist
