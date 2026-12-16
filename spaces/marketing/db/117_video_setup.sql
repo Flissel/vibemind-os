@@ -20,7 +20,8 @@
 --      video_clip_figur_setzen. Keine vorhandene Funktion wird ersetzt.
 --   6) Lesen und Speichern: video_setup_lesen, video_setup_speichern, video_setup_skill_setzen. Eine gewaehlte Figur,
 --      die die Marke nicht mehr nutzen darf, liest sich als null mit Hinweis figur_nicht_mehr_erlaubt; die Wahl bleibt
---      stehen und gilt wieder, sobald die Figur wieder freigegeben ist.
+--      stehen und gilt wieder, sobald die Figur wieder freigegeben ist. Wurde die gewaehlte Figur geloescht, steht
+--      ihre Kennung in figur_verloren und derselbe Hinweis bleibt, bis die Marke neu speichert (das leert ihn).
 --   7) Melden: video_gemeldet_setzen. Hoechstens 500 Stimmen, 50 je Ordner-Art, 100 Foliensaetze; ein ungueltiger
 --      Eintrag lehnt die ganze Meldung ab.
 --   8) Figuren: video_figuren_fuer, video_figur_anlegen (Quelle ablage, hoechstens 20 je Marke),
@@ -28,8 +29,9 @@
 --      Zahl der anderen Marken, die sie gewaehlt hatten), video_figur_besitzer_setzen (nur haus, fuer die
 --      Ausroll-Liste), video_figur_vorschlag_anlegen (hoechstens 20 offene je Marke), video_figur_vorschlag_stand.
 --   9) pult_mandant_loeschen: Rumpf aus 110 woertlich plus Setup, Vorschlaege und Ablage-Figuren der Marke direkt vor
---      der Firma; ihre Haus-Figuren werden frei (ohne Besitzer, freigegeben). Ohne eigenen Zaehler: die Antwort
---      behaelt genau die Schluessel aus 108 (verify_108 prueft sie).
+--      der Firma; wer bei anderen Marken eine dieser Figuren gewaehlt hatte, bekommt figur_verloren (Hinweis beim
+--      Lesen wie bei video_figur_loeschen); ihre Haus-Figuren werden frei (ohne Besitzer, freigegeben). Ohne eigenen
+--      Zaehler: die Antwort behaelt genau die Schluessel aus 108 (verify_108 prueft sie).
 -- Sperrreihenfolge wie 110: wer schreibt, haelt zuerst die Marke (FOR NO KEY UPDATE); die Grenzen zaehlen darum ohne
 --   Wettlauf. video_gemeldet_setzen haelt je Art eine Advisory-Sperre (zwei Meldungen derselben Art nacheinander).
 -- Ablehnungen: RAISE EXCEPTION ohne eigenen ERRCODE (P0001) wie 110, ganze Saetze fuer die Markenseite; die Klasse steht
@@ -72,6 +74,9 @@ CREATE TABLE IF NOT EXISTS marketing.video_setup (
     foliensatz    text CONSTRAINT video_setup_foliensatz_chk CHECK (foliensatz ~ '^[a-z0-9][a-z0-9_-]{0,39}$'),
     figur         text REFERENCES marketing.video_figuren(kennung) ON DELETE SET NULL,
     ohne_figur    boolean NOT NULL DEFAULT false,
+    -- Kennung einer gewaehlten Figur, die geloescht wurde (Figur oder ihre Marke); NULL im Normalfall. Damit sieht
+    -- die Marke den Hinweis figur_nicht_mehr_erlaubt, bis sie neu speichert.
+    figur_verloren text,
     stimme        text CONSTRAINT video_setup_stimme_chk
                   CHECK (stimme ~ '^[a-z0-9][a-z0-9_-]{0,31}$' OR stimme ~ '^konto:[A-Za-z0-9]{8,64}$'),
     bild_ordner   text[] NOT NULL DEFAULT '{}',
@@ -154,6 +159,9 @@ BEGIN
             -- die Wahl bleibt stehen; das Video laeuft ohne Figur, bis sie wieder erlaubt oder eine andere gewaehlt ist
             v_hinweise := '["figur_nicht_mehr_erlaubt"]'::jsonb;
         END IF;
+    ELSIF v_s.figur_verloren IS NOT NULL THEN
+        -- die gewaehlte Figur wurde geloescht; der Satz steht, bis die Marke neu speichert
+        v_hinweise := '["figur_nicht_mehr_erlaubt"]'::jsonb;
     END IF;
     RETURN jsonb_build_object('foliensatz', v_s.foliensatz, 'figur', v_figur, 'ohne_figur', v_s.ohne_figur,
                               'stimme', v_s.stimme, 'bild_ordner', to_jsonb(v_s.bild_ordner),
@@ -194,13 +202,15 @@ BEGIN
     v_code := ARRAY(SELECT DISTINCT o FROM unnest(coalesce(p_code_ordner, '{}')) o ORDER BY o);
     IF cardinality(v_bild) > 20 OR cardinality(v_code) > 20 THEN
         RAISE EXCEPTION 'Video-Setup: Höchstens 20 Ordner je Art.'; END IF;
-    INSERT INTO marketing.video_setup (mandant, foliensatz, figur, ohne_figur, stimme, bild_ordner, code_ordner,
-                                       geaendert_am, geaendert_von)
-    VALUES (p_mandant, p_foliensatz, p_figur, coalesce(p_ohne_figur, false), p_stimme, v_bild, v_code, now(), v_von)
+    -- figur_verloren immer leer: wer speichert, hat den Hinweis gesehen
+    INSERT INTO marketing.video_setup (mandant, foliensatz, figur, ohne_figur, figur_verloren, stimme, bild_ordner,
+                                       code_ordner, geaendert_am, geaendert_von)
+    VALUES (p_mandant, p_foliensatz, p_figur, coalesce(p_ohne_figur, false), NULL, p_stimme, v_bild, v_code, now(),
+            v_von)
     ON CONFLICT (mandant) DO UPDATE
        SET foliensatz = EXCLUDED.foliensatz, figur = EXCLUDED.figur, ohne_figur = EXCLUDED.ohne_figur,
-           stimme = EXCLUDED.stimme, bild_ordner = EXCLUDED.bild_ordner, code_ordner = EXCLUDED.code_ordner,
-           geaendert_am = now(), geaendert_von = EXCLUDED.geaendert_von;
+           figur_verloren = NULL, stimme = EXCLUDED.stimme, bild_ordner = EXCLUDED.bild_ordner,
+           code_ordner = EXCLUDED.code_ordner, geaendert_am = now(), geaendert_von = EXCLUDED.geaendert_von;
     RETURN marketing.video_setup_lesen(p_mandant);
 END $$;
 
@@ -361,7 +371,8 @@ BEGIN
     RETURN (SELECT count(*) FROM marketing.video_setup WHERE figur = p_kennung AND mandant <> p_besitzer);
 END $$;
 
--- Eigene Figur loeschen (nur der Besitzer, nur Quelle ablage). Jede Wahl dieser Figur wird leer (ON DELETE SET NULL).
+-- Eigene Figur loeschen (nur der Besitzer, nur Quelle ablage). Jede Wahl dieser Figur wird leer (ON DELETE SET NULL);
+-- bei anderen Marken steht die Kennung vorher in figur_verloren (Hinweis beim Lesen).
 -- Rueckgabe: Zahl der anderen Marken, die sie gewaehlt hatten.
 CREATE OR REPLACE FUNCTION marketing.video_figur_loeschen(p_kennung text, p_besitzer text, p_von text) RETURNS integer
 LANGUAGE plpgsql AS $$
@@ -375,7 +386,9 @@ BEGIN
     SELECT * INTO v_f FROM marketing.video_figuren WHERE kennung = p_kennung AND besitzer = p_besitzer FOR UPDATE;
     IF v_f.kennung IS NULL THEN RAISE EXCEPTION 'Figuren: Unbekannte Figur oder nicht die eigene.'; END IF;
     IF v_f.quelle <> 'ablage' THEN RAISE EXCEPTION 'Figuren: Eine Figur des Hauses lässt sich nicht löschen.'; END IF;
-    v_n := (SELECT count(*) FROM marketing.video_setup WHERE figur = p_kennung AND mandant <> p_besitzer);
+    -- die Figurzeile ist gesperrt: eine Wahl, die jetzt noch gespeichert wird, wartet und scheitert am Fremdschluessel
+    UPDATE marketing.video_setup SET figur_verloren = p_kennung WHERE figur = p_kennung AND mandant <> p_besitzer;
+    GET DIAGNOSTICS v_n = ROW_COUNT;
     DELETE FROM marketing.video_figuren WHERE kennung = p_kennung;
     RETURN v_n;
 END $$;
@@ -596,11 +609,12 @@ BEGIN
 
   DELETE FROM marketing.chat_merkzettel WHERE mandant = p_mandant;
   -- 117: Video-Setup, Figuren-Vorschlaege und Figuren der Marke. Im replica-Modus greift ON DELETE SET NULL
-  -- nicht: eine Wahl anderer Marken, die auf eine geloeschte Figur zeigt, wird hier selbst geleert.
+  -- nicht: eine Wahl anderer Marken, die auf eine geloeschte Figur zeigt, wird hier selbst geleert und als
+  -- verloren vermerkt (nach dem Loeschen, damit auch eine Wahl erfasst ist, die nebenher gespeichert wurde).
   DELETE FROM marketing.video_setup WHERE mandant = p_mandant;
   DELETE FROM marketing.video_figur_vorschlaege WHERE mandant = p_mandant;
   DELETE FROM marketing.video_figuren WHERE besitzer = p_mandant AND quelle = 'ablage';
-  UPDATE marketing.video_setup s SET figur = NULL
+  UPDATE marketing.video_setup s SET figur_verloren = s.figur, figur = NULL
    WHERE s.figur IS NOT NULL AND NOT EXISTS (SELECT 1 FROM marketing.video_figuren f WHERE f.kennung = s.figur);
   UPDATE marketing.video_figuren SET besitzer = NULL, freigegeben = true
    WHERE besitzer = p_mandant AND quelle = 'haus';

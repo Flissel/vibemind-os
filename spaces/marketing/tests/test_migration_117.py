@@ -44,11 +44,12 @@ LOESCHEN = "pult_mandant_loeschen"
 # der Firma. Ohne eigenen Zaehler: die Schluessel der Antwort bleiben die aus 108 (verify_108 prueft sie genau).
 LOESCH_ZUSATZ = (
     "  -- 117: Video-Setup, Figuren-Vorschlaege und Figuren der Marke. Im replica-Modus greift ON DELETE SET NULL\n"
-    "  -- nicht: eine Wahl anderer Marken, die auf eine geloeschte Figur zeigt, wird hier selbst geleert.\n"
+    "  -- nicht: eine Wahl anderer Marken, die auf eine geloeschte Figur zeigt, wird hier selbst geleert und als\n"
+    "  -- verloren vermerkt (nach dem Loeschen, damit auch eine Wahl erfasst ist, die nebenher gespeichert wurde).\n"
     "  DELETE FROM marketing.video_setup WHERE mandant = p_mandant;\n"
     "  DELETE FROM marketing.video_figur_vorschlaege WHERE mandant = p_mandant;\n"
     "  DELETE FROM marketing.video_figuren WHERE besitzer = p_mandant AND quelle = 'ablage';\n"
-    "  UPDATE marketing.video_setup s SET figur = NULL\n"
+    "  UPDATE marketing.video_setup s SET figur_verloren = s.figur, figur = NULL\n"
     "   WHERE s.figur IS NOT NULL AND NOT EXISTS (SELECT 1 FROM marketing.video_figuren f WHERE f.kennung = s.figur);\n"
     "  UPDATE marketing.video_figuren SET besitzer = NULL, freigegeben = true\n"
     "   WHERE besitzer = p_mandant AND quelle = 'haus';\n"
@@ -182,6 +183,9 @@ def test_wiederholbar():
     for t in TABELLEN:
         assert f"CREATE TABLE IF NOT EXISTS marketing.{t} (" in code, t
     assert code.count("ALTER TABLE marketing.video_szenen ADD COLUMN IF NOT EXISTS figur text;") == 1
+    # figur_verloren steht gleich in CREATE TABLE (117 ist noch nirgends eingespielt)
+    setup = code[code.index("CREATE TABLE IF NOT EXISTS marketing.video_setup ("):]
+    assert re.search(r"^\s+figur_verloren\s+text,$", setup.split(");", 1)[0], flags=re.MULTILINE)
     assert len(re.findall(r"\bALTER\s+TABLE\b", code)) == 1
     # der Startwert ueberschreibt beim zweiten Lauf nichts (ein eingetragener Besitzer bleibt); ausserhalb der
     # Funktionen schreibt 117 nur diese eine Zeile
@@ -289,6 +293,8 @@ def test_verify_117_prueft_tabellen_funktionen_rechte_und_wirkung():
     for t in TABELLEN:
         assert f"'{t}'" in v, t
     assert "table_name = 'video_szenen' AND column_name = 'figur'" in v
+    assert "table_name = 'video_setup' AND column_name = 'figur_verloren'" in v
+    assert v.count("'[\"figur_nicht_mehr_erlaubt\"]'::jsonb") >= 3                 # Freigabe, Loeschen, Marke weg
     for name, sig in NEU.items():
         assert f"('{sig}', '" in v, name                                       # Liste fuer to_regprocedure
         assert v.count(f"marketing.{name}(") >= 2, name                         # Dasein und Wirkung
@@ -500,7 +506,19 @@ def test_figur_loeschen_leert_wahl(pg):
           + _pruefe("marketing.video_figur_loeschen('fig_b', 'markeb', 'Betreiber') = 1", "Rueckgabe nicht 1")
           + _pruefe("NOT EXISTS (SELECT 1 FROM marketing.video_figuren WHERE kennung = 'fig_b')", "Figur noch da")
           + _pruefe("NOT EXISTS (SELECT 1 FROM marketing.video_setup WHERE figur IS NOT NULL)", "Wahl nicht leer")
-          + _pruefe(f"{_lesen('vibemind')}->'figur' = 'null'::jsonb", "lesen nicht leer")
+          # die andere Marke sieht den Satz, der Besitzer nicht (er hat selbst geloescht)
+          + _pruefe(f"{_lesen('vibemind')}->'figur' = 'null'::jsonb "
+                    f"AND {_lesen('vibemind')}->'hinweise' = '[\"figur_nicht_mehr_erlaubt\"]'::jsonb", "kein Hinweis")
+          + _pruefe(f"{_lesen('markeb')}->'figur' = 'null'::jsonb AND {_lesen('markeb')}->'hinweise' = '[]'::jsonb",
+                    "Hinweis beim Besitzer")
+          + _pruefe("(SELECT figur_verloren FROM marketing.video_setup WHERE mandant = 'vibemind') = 'fig_b' "
+                    "AND (SELECT figur_verloren FROM marketing.video_setup WHERE mandant = 'markeb') IS NULL",
+                    "figur_verloren falsch")
+          # wer neu speichert, hat den Satz gesehen
+          + "SELECT " + _speichern("vibemind", foliensatz="'erklaer'") + ";\n"
+          + _pruefe(f"{_lesen('vibemind')}->'hinweise' = '[]'::jsonb", "Hinweis nach Speichern")
+          + _pruefe("(SELECT figur_verloren FROM marketing.video_setup WHERE mandant = 'vibemind') IS NULL",
+                    "figur_verloren nach Speichern")
           + _wirft("marketing.video_figur_loeschen('fig_b', 'markeb', 'Betreiber')", FIG_UNBEKANNT), "loeschen")
 
 
@@ -746,6 +764,10 @@ def test_marke_loeschen_raeumt_auf(pg):
                     "AND EXISTS (SELECT 1 FROM marketing.video_figuren WHERE kennung = 'fig_v')", "Ablage-Figuren")
           + _pruefe("(SELECT figur FROM marketing.video_setup WHERE mandant = 'vibemind') IS NULL",
                     "Wahl zeigt auf geloeschte Figur")
+          + _pruefe(f"{_lesen('vibemind')}->'figur' = 'null'::jsonb "
+                    f"AND {_lesen('vibemind')}->'hinweise' = '[\"figur_nicht_mehr_erlaubt\"]'::jsonb", "kein Hinweis")
+          + "SELECT " + _speichern("vibemind") + ";\n"
+          + _pruefe(f"{_lesen('vibemind')}->'hinweise' = '[]'::jsonb", "Hinweis nach Speichern")
           + _pruefe("(SELECT besitzer IS NULL AND freigegeben FROM marketing.video_figuren WHERE kennung = 'tux')",
                     "tux nicht frei")
           + _pruefe("NOT EXISTS (SELECT 1 FROM marketing.video_figuren WHERE besitzer = 'markeb')", "Besitzer bleibt")

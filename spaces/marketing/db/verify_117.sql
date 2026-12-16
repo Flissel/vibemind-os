@@ -24,6 +24,10 @@ BEGIN
                   WHERE table_schema = 'marketing' AND table_name = 'video_szenen' AND column_name = 'figur'
                     AND data_type = 'text' AND is_nullable = 'YES' AND column_default IS NULL) THEN
     RAISE EXCEPTION 'verify_117: (1) video_szenen.figur fehlt oder falsch'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'marketing' AND table_name = 'video_setup' AND column_name = 'figur_verloren'
+                    AND data_type = 'text' AND is_nullable = 'YES' AND column_default IS NULL) THEN
+    RAISE EXCEPTION 'verify_117: (1) video_setup.figur_verloren fehlt oder falsch'; END IF;
 END $$;
 
 -- 117.2: Funktionen da, Rueckgabetyp, nur fuer den Besitzer (wie 116); Tabellen ebenso zu
@@ -147,9 +151,17 @@ BEGIN
   IF marketing.video_figur_besitzer_setzen('p117_fig', 'p117b', true, 'verify_117') THEN
     RAISE EXCEPTION 'verify_117: (4) Besitzer einer Ablage-Figur umgeschrieben'; END IF;
   k := marketing.video_figur_anlegen('p117_fig2', 'Probe 2', 'p117b', 1::smallint, repeat('b', 64), '', 'verify_117');
+  -- p117a waehlt sie; nach dem Loeschen sieht p117a den Hinweis, bis sie neu speichert
+  PERFORM marketing.video_figur_freigabe_setzen('p117_fig2', 'p117b', true, 'verify_117');
+  PERFORM marketing.video_setup_speichern('p117a', NULL, 'p117_fig2', false, NULL, '{}', '{}', 'verify_117');
   n := marketing.video_figur_loeschen('p117_fig2', 'p117b', 'verify_117');
-  IF n <> 0 OR EXISTS (SELECT 1 FROM marketing.video_figuren WHERE kennung = 'p117_fig2') THEN
+  IF n <> 1 OR EXISTS (SELECT 1 FROM marketing.video_figuren WHERE kennung = 'p117_fig2') THEN
     RAISE EXCEPTION 'verify_117: (4) loeschen'; END IF;
+  r := marketing.video_setup_lesen('p117a');
+  IF r->'figur' <> 'null'::jsonb OR r->'hinweise' <> '["figur_nicht_mehr_erlaubt"]'::jsonb THEN
+    RAISE EXCEPTION 'verify_117: (4) Hinweis nach Loeschen fehlt %', r; END IF;
+  r := marketing.video_setup_speichern('p117a', NULL, NULL, false, NULL, '{}', '{}', 'verify_117');
+  IF r->'hinweise' <> '[]'::jsonb THEN RAISE EXCEPTION 'verify_117: (4) Hinweis nach Speichern %', r; END IF;
   -- Figur je Clip: unbekannte Szene und falscher Name aendern nichts
   IF marketing.video_clip_figur_setzen(md5('verify_117/unbekannt')::uuid, 0, 'tux')
      OR marketing.video_clip_figur_setzen(md5('verify_117/unbekannt')::uuid, 0, 'Gross') THEN
@@ -162,7 +174,8 @@ BEGIN
   PERFORM marketing.video_figur_vorschlag_anlegen('p117a', 'Probe-Figur 2', '', '', 'verify_117');
 END $$;
 
--- 117.5: Marke loeschen raeumt Setup, Vorschlaege und Ablage-Figuren; die Wahl anderer Marken wird leer, tux wird frei
+-- 117.5: Marke loeschen raeumt Setup, Vorschlaege und Ablage-Figuren; die Wahl anderer Marken wird leer und als
+-- verloren vermerkt (Hinweis beim Lesen), tux wird frei
 DO $$
 DECLARE r jsonb;
 BEGIN
@@ -175,6 +188,11 @@ BEGIN
     RAISE EXCEPTION 'verify_117: (5) Zeilen der Marke bleiben'; END IF;
   IF (SELECT figur FROM marketing.video_setup WHERE mandant = 'p117b') IS NOT NULL THEN
     RAISE EXCEPTION 'verify_117: (5) Wahl zeigt auf geloeschte Figur'; END IF;
+  IF (SELECT figur_verloren FROM marketing.video_setup WHERE mandant = 'p117b') IS DISTINCT FROM 'p117_fig' THEN
+    RAISE EXCEPTION 'verify_117: (5) figur_verloren nicht gesetzt'; END IF;
+  r := marketing.video_setup_lesen('p117b');
+  IF r->'figur' <> 'null'::jsonb OR r->'hinweise' <> '["figur_nicht_mehr_erlaubt"]'::jsonb THEN
+    RAISE EXCEPTION 'verify_117: (5) Hinweis fehlt %', r; END IF;
   IF NOT EXISTS (SELECT 1 FROM marketing.video_figuren WHERE kennung = 'tux' AND besitzer IS NULL AND freigegeben) THEN
     RAISE EXCEPTION 'verify_117: (5) tux nicht frei'; END IF;
   IF current_setting('session_replication_role') <> 'origin' THEN
