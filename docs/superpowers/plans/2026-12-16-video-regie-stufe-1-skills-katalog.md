@@ -1164,7 +1164,7 @@ Ein kopierter Ordner bringt keine Freigabe mit, und ein nach der Freigabe geänd
   muss auch im Probelauf zur Marke im Herkunftsblatt passen, oder der Entwurf ist `allgemein`; ein kopierter Entwurf
   einer anderen Marke läuft nicht für eine fremde Marke. (2) `Zuordnung` bekommt das Feld `probelauf: bool = False`;
   es ist `True`, sobald der zugeordnete Skill keine gültige Freigabe hat und nur wegen `auch_entwurf` gilt.
-  `aussehen_waehlen` liefert als dritten Hinweis-Satz `Probelauf: Skill <name> ist nicht freigegeben.`, wenn der Skill,
+  `aussehen_waehlen` liefert zusätzlich den Hinweis-Satz `Probelauf: Skill <name> ist nicht freigegeben.`, wenn der Skill,
   dessen Aussehen gilt, nur wegen `auch_entwurf` gilt. (3) `auch_entwurf` ist ein Schlüsselwort der
   Programm-Schnittstelle und steht in keiner Datei der Ablage, in keinem Auftrag und in keiner Umgebungsvariable, die
   dieses Paket liest. Ein genannter Skill mit ungültig gewordener Freigabe ist ein `ZuordnungFehler` mit dem
