@@ -1019,7 +1019,8 @@ setzt je Befund ein Quadrat in Magenta `#FF00FF`. Die Quadrate sind `position:ab
   etwas anderes als das Element selbst oder einen Nachfahren.
 - `kontrast`: Kontrast (WCAG) der berechneten `color` gegen den ersten nicht durchsichtigen `background-color` der
   Vorfahren (halbdurchsichtige Flächen über die nächste gemischt) < `KONTRAST_MIN`. Liegt auf dem Weg ein
-  `background-image`, zählt das Element nicht (nicht messbar).
+  `background-image` (das Haus-Aussehen hat keines, Stand 16.12.), ist der Kontrast nicht sicher bestimmbar: Das gilt
+  als durchgefallen, `kontrast` wird gesetzt (Vorgabe der Koordination).
 Die Zahl `KONTRAST_MIN` wird beim Bauen des Skripts aus Task 2 eingesetzt, nie doppelt geschrieben.
 
 Auswertung in `probe_folien`, je Vorlage, Standbild bei `STANDBILD_BEI_S` aus beiden Clips:
@@ -1099,7 +1100,13 @@ Diese Schritte brauchen echte Dienste. Kein Modell, kein ElevenLabs, kein Higgsf
   bleibt (12, 12) Grund; (c) stille `ton.wav` stört nicht; (d) die neun Standbilder sehen nach dem Muster aus.
   (e) Bildprüfung (Task 13): das Quadrat „lief“ ist in allen 18 Bildern grün (führt HyperFrames das Prüfskript aus?);
   Gegenproben mit drei absichtlich schlechten Stilblättern in einer Kopie (Text aus dem Bild geschoben, Text verdeckt,
-  Rahmen verändert) fallen durch; die Dauer je Folie messen und festhalten. Zum Rendern dient ein eingerichtetes
-  HyperFrames-Verzeichnis; welches, entscheidet die Koordination (kein `npm ci` ohne Ja des Betreibers).
+  Rahmen verändert) fallen durch; Dauer und Speicher je Folie messen und der Koordination melden.
+  Einrichtung (Entscheidung der Koordination, 16.12.): `node_modules` der Werkbank einmal lesend aus dem
+  Betriebs-Checkout in den eigenen Arbeitsbaum kopieren (`robocopy /E`, kein `/MIR`, kein `/MOVE`, keine Junction;
+  danach gleiche Dateizahl, `git status` zeigt nichts Neues). Erst zur Abnahme kopieren, nicht vorher: Solange der
+  Ordner fehlt, kann kein Test versehentlich echt rendern. Der Lauf schreibt nur im eigenen Arbeitsbaum oder in einem
+  Wegwerf-Ordner, nie im Betriebs-Checkout. `npx --no-install` bleibt; will etwas nachladen (auch einen Browser):
+  anhalten und melden. Vor jedem echten Lauf: die Werkbank meldet auf ihrem Zustandsweg „wartet“, mindestens 3 GB
+  frei; 18 Clips nacheinander.
 - [ ] **A4 Ergebnis eintragen.** Im Entwurf einen Abschnitt „Ergebnis Stufe 1 (ohne Modell)“ mit den Befunden aus A2 und
   A3 ergänzen und committen. Der Muster-Skill bleibt `entwurf`; `freigegeben` setzt nur der Betreiber.
