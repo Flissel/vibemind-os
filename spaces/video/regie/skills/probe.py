@@ -1,17 +1,21 @@
 """Probe-Folien eines Skills: je Vorlage der Werkbank eine Folie mit Mustertext im Aussehen des Skills.
 
-Zwei Zwecke: Der Betreiber sieht die Standbilder an, bevor er einen Skill freigibt, und ein Programm prueft sie. Die
-Pruefung hier ist nur "Text laeuft ueber", ohne Modell: Ein Pruefskript in der Folie misst nach dem Laden der
-Schriften mit abgeschalteten Animationen und setzt bei Ueberlauf ein magentafarbenes Quadrat oben links
-(``pruefskript``); gelesen wird es als ein Pixel bei ``MARKER_PUNKT`` aus dem gerenderten Video (``marker_gesetzt``).
+Zwei Zwecke: Der Betreiber sieht die Standbilder an, bevor er einen Skill freigibt, und ein Programm prueft sie, ohne
+Modell (Bildpruefung, ``bildpruefung.py``): Ein Pruefskript in der Folie misst nach dem Laden der Schriften den
+Endzustand aller Animationen und setzt oben links fuenf Quadrate (``MARKER``); gelesen werden sie als ein Bereich
+(``MARKER_STREIFEN``) aus dem gerenderten Video. Jede Vorlage wird zweimal gerendert: mit dem Skill und ohne sein
+Stilblatt (dieselbe Marke mit den Ersatzwerten des Skills, ``marke_mit_skill``, aber ``skill=None``). Ein Befund
+zaehlt nur, wenn ihn das Stilblatt bringt; dazu werden die Flaechen des Marken-Rahmens (``RAHMEN_BEREICHE``)
+verglichen. Ein Skill ohne Stilblatt wird nur einmal gerendert.
 
 Jede Folie wird in einem eigenen Temp-Ordner gebaut (``index.html``, stille ``ton.wav``, ``schriften/``) und von
 einem ``Renderer`` gerendert. ``WerkbankRenderer`` ist die echte Umsetzung ueber HyperFrames der Werkbank und ffmpeg;
 sie startet nur, was die Werkbank schon startet (``npx --no-install``, nie ein Download) und ffmpeg. Beim Import
 startet dieses Modul nichts und legt nichts an.
 
-Geschrieben wird nur in ``<skill.ordner>/probe/``: ``<vorlage>.png`` je Folie und ``ergebnis.json`` (reproduzierbar:
-feste Reihenfolge, keine Zeit, keine absoluten Pfade).
+Geschrieben wird nur in ``<skill.ordner>/probe/``: ``<vorlage>.png`` je Folie (nur vom Render mit Skill) und
+``ergebnis.json`` (reproduzierbar: feste Reihenfolge, keine Zeit, keine absoluten Pfade). ``ergebnis.json`` traegt
+``pruefsumme`` des Skills; ``bildpruefung.bild_freigabe`` erkennt daran, ob es zu genau diesem Inhalt gehoert.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import subprocess
 import tempfile
 import uuid
 import wave
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -32,8 +37,11 @@ from spaces.marketing.claw.video_slides import Schritt
 from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
 
+from .bildpruefung import (BEFUNDE, BILD_BREITE, BILD_HOEHE, ERGEBNIS_DATEI, MARKER, MARKER_STREIFEN, PROBE_ORDNER,
+                           PRUEF_VERSION, RAHMEN_BEREICHE, bereich_gleich, ist_gesetzt, pruefskript)
 from .huelle import marke_mit_skill, szene_html
 from .skill import Skill, SkillFehler
+from .stilblatt import KONTRAST_MIN
 
 PROBE_DAUER_S = 4.0
 STANDBILD_BEI_S = 3.5
@@ -41,8 +49,6 @@ MARKER_PUNKT = (12, 12)
 PROBE_ERKLAER = {"firma": "Musterfirma", "titel": "Probe", "stufe": "Probe", "stufe_nr": 1, "stufen": 3}
 PROBE_SZENE = {"nr": 1, "uebergang": "schnitt"}          # Layout v0, keine Blende
 PROBE_INHALT = Path(__file__).resolve().parent / "probe_inhalt.json"
-PROBE_ORDNER = "probe"
-ERGEBNIS_DATEI = "ergebnis.json"
 TON_RATE = 48_000
 RENDER_ZEITLIMIT_S = 300.0
 FFMPEG_ZEITLIMIT_S = 120.0
@@ -51,20 +57,17 @@ GRUND_MAX = 200
 NICHT_EINGERICHTET = "HyperFrames ist nicht eingerichtet."
 FOLIE_UNBEKANNT = "Die Folie ließ sich nicht rendern."     # wenn ein Fehler keinen eigenen Text hat
 UEBERLAUF = "Text läuft über."
-
-# Das Pruefskript des Plans, wortgleich. Die Klassen, die es misst, kommen in den neun Vorlagen der Werkbank vor.
-_PRUEFSKRIPT = """<script>document.fonts.ready.then(function(){var a=document.createElement("style");
-a.textContent=".wurzel *{animation:none!important;transform:none!important}";document.head.appendChild(a);
-var u=false;document.querySelectorAll(".schritt,.bewegung,.inhalt,.kopf,.unter,.zahlzeile,.zitat,.von,.punkte li,"+
-".spalte,.agenda li,.codekarte,.ausgang,.bildschirm").forEach(function(e){if(e.scrollHeight>e.clientHeight+2||
-e.scrollWidth>e.clientWidth+2){u=true;}});a.remove();if(u){var m=document.createElement("div");
-m.className="probe-ueberlauf";m.style.cssText="position:absolute;left:0;top:0;width:24px;height:24px;"+
-"background:#FF00FF;z-index:99";document.getElementById("szene").appendChild(m);}});</script>"""
+SKRIPT_LIEF_NICHT = "Das Prüfskript lief nicht."
+OHNE_STILBLATT = "Vergleich ohne Stilblatt: "        # vor dem Grund, wenn der Render ohne Stilblatt scheitert
+BEFUND_SAETZE = {"ausserhalb": "Das Stilblatt schiebt Text aus dem Bild.",
+                 "verdeckt": "Das Stilblatt verdeckt Text.",
+                 "kontrast": f"Das Stilblatt senkt den Kontrast unter {KONTRAST_MIN:g}."}
+RAHMEN_VERAENDERT = "Das Stilblatt verändert den Marken-Rahmen."
 _BODY_ENDE = "</body>"
 
 
 class Renderer(Protocol):
-    """Rendert eine Folie und liest aus dem Video ein Standbild und einen Pixel."""
+    """Rendert eine Folie und liest aus dem Video ein Standbild, einen Pixel und einen Bereich (rgb24)."""
 
     def rendern(self, html_datei: Path, ziel_mp4: Path) -> None: ...
 
@@ -72,19 +75,48 @@ class Renderer(Protocol):
 
     def pixel(self, mp4: Path, sekunde: float, x: int, y: int) -> tuple[int, int, int]: ...
 
+    def bereich(self, mp4: Path, sekunde: float, x: int, y: int, breite: int, hoehe: int) -> bytes: ...
 
-# --- Pruefskript und Marker -------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class FolienMessung:
+    """Was ein Render einer Probe-Folie ergibt: das Standbild (nur beim Render mit Skill), der Zustand der fuenf
+    Quadrate (``MARKER``) und die Bytes der ``RAHMEN_BEREICHE`` in dieser Reihenfolge."""
+
+    bild: Path | None
+    marker: dict[str, bool]
+    rahmen: tuple[bytes, ...]
 
 
-def pruefskript() -> str:
-    """Das ``<script>``, das vor ``</body>`` jeder Probe-Folie steht."""
-    return _PRUEFSKRIPT
+# --- Marker -----------------------------------------------------------------------------------
 
 
 def marker_gesetzt(rgb: tuple[int, int, int]) -> bool:
-    """Ist der Pixel bei ``MARKER_PUNKT`` der Ueberlauf-Marker (Magenta, nach der Kodierung des Videos)?"""
-    r, g, b = rgb
-    return r >= 200 and g <= 90 and b >= 200
+    """Ist der Pixel ein gesetzter Befund-Marker (Magenta, nach der Kodierung des Videos)?"""
+    return ist_gesetzt(rgb, "magenta")
+
+
+def _bytes_pruefen(daten: object, breite: int, hoehe: int, was: str) -> bytes:
+    """Was ein ``Renderer`` als Bereich liefert, muss genau ``breite * hoehe * 3`` Bytes sein (``bytes`` oder
+    ``bytearray``); sonst ``RenderFehler``."""
+    erwartet = breite * hoehe * 3
+    if not isinstance(daten, (bytes, bytearray)):
+        raise RenderFehler(f"{was}: der Renderer lieferte keine Bytes ({type(daten).__name__}).")
+    if len(daten) != erwartet:
+        raise RenderFehler(f"{was}: {len(daten)} statt {erwartet} Bytes.")
+    return bytes(daten)
+
+
+def _marker_lesen(streifen: bytes) -> dict[str, bool]:
+    """Die fuenf Quadrate aus dem Bereich ``MARKER_STREIFEN``: je Mitte ein Pixel; ``lief`` ist gruen, die Befunde
+    Magenta."""
+    x0, y0, breite, _ = MARKER_STREIFEN
+    zustand: dict[str, bool] = {}
+    for name, (x, y) in MARKER.items():
+        i = ((y - y0) * breite + (x - x0)) * 3
+        rgb = (streifen[i], streifen[i + 1], streifen[i + 2])
+        zustand[name] = ist_gesetzt(rgb, "gruen" if name == "lief" else "magenta")
+    return zustand
 
 
 # --- HTML einer Probe-Folie -------------------------------------------------------------------
@@ -97,7 +129,7 @@ def probe_inhalt() -> dict[str, dict]:
 
 def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None) -> str:
     """HTML der Probe-Folie ``vorlage``: ein Schritt ueber ``PROBE_DAUER_S``, Erklaer-Rahmen ohne Figur, ohne Bild,
-    mit dem Aussehen von ``skill`` (ohne Skill: die Werkbank) und dem Pruefskript vor ``</body>``.
+    mit dem Aussehen von ``skill`` (ohne Skill: die Werkbank) und dem Pruefskript der Bildpruefung vor ``</body>``.
 
     ``SkillFehler``, wenn das Stilblatt des Skills eine Pruefung nicht besteht."""
     plan = [Schritt(vorlage, probe_inhalt()[vorlage], 0.0, PROBE_DAUER_S, [])]
@@ -132,20 +164,53 @@ def _bauordner_fuellen(ordner: Path, html: str, marke: dict) -> Path:
     return html_datei
 
 
-def folie_rendern(vorlage: str, skill: Skill | None, marke: dict | None, renderer: Renderer,
-                  ziel_png: Path) -> tuple[int, int, int]:
-    """Baut die Probe-Folie ``vorlage`` (mit ``skill`` oder ohne) in einem Temp-Ordner, rendert sie, legt das
-    Standbild bei ``STANDBILD_BEI_S`` nach ``ziel_png`` und gibt den Pixel bei ``MARKER_PUNKT`` zurueck.
+def folie_messen(vorlage: str, skill: Skill | None, marke: dict | None, renderer: Renderer,
+                 ziel_png: Path | None) -> FolienMessung:
+    """Baut die Probe-Folie ``vorlage`` (mit ``skill`` oder ohne) in einem Temp-Ordner, rendert sie und liest bei
+    ``STANDBILD_BEI_S`` die Quadrate (ein Bereich ``MARKER_STREIFEN``) und die ``RAHMEN_BEREICHE``. Nur mit
+    ``ziel_png`` (der Render mit Skill) wird das Standbild dorthin gelegt; der Render ohne Skill laesst kein Bild.
 
-    ``SkillFehler`` aus der Huelle, ``RenderFehler`` aus dem Renderer; der Temp-Ordner verschwindet in jedem Fall."""
+    ``SkillFehler`` aus der Huelle, ``RenderFehler`` aus dem Renderer, auch wenn er keinen Bereich der erwarteten
+    Laenge liefert; der Temp-Ordner verschwindet in jedem Fall."""
     html = probe_html(vorlage, skill, marke)
     with tempfile.TemporaryDirectory(prefix="probe-", ignore_cleanup_errors=True) as tmp:
         ordner = Path(tmp)
         html_datei = _bauordner_fuellen(ordner, html, marke_mit_skill(marke or {}, skill))
         mp4 = ordner / "probe.mp4"
         renderer.rendern(html_datei, mp4)
-        renderer.standbild(mp4, STANDBILD_BEI_S, ziel_png)
-        return renderer.pixel(mp4, STANDBILD_BEI_S, *MARKER_PUNKT)
+        if ziel_png is not None:
+            renderer.standbild(mp4, STANDBILD_BEI_S, ziel_png)
+        x, y, breite, hoehe = MARKER_STREIFEN
+        streifen = _bytes_pruefen(renderer.bereich(mp4, STANDBILD_BEI_S, x, y, breite, hoehe), breite, hoehe,
+                                  "Die Markerleiste")
+        rahmen = tuple(_bytes_pruefen(renderer.bereich(mp4, STANDBILD_BEI_S, *flaeche), flaeche[2], flaeche[3],
+                                      "Ein Bereich des Rahmens") for flaeche in RAHMEN_BEREICHE)
+    return FolienMessung(bild=ziel_png, marker=_marker_lesen(streifen), rahmen=rahmen)
+
+
+def _bewerten(vorlage: str, mit: FolienMessung, ohne: FolienMessung | None) -> tuple[dict, list[str], list[str]]:
+    """Eintrag fuer ``folien``, Fehler und Hinweise einer Vorlage aus dem Render mit Skill und (bei einem Stilblatt)
+    dem Render ohne. Fehlt ``lief`` in einem der beiden, gibt es nur diesen einen Satz und keine weitere Aussage."""
+    eintrag: dict = {"bild": f"{PROBE_ORDNER}/{vorlage}.png"}
+    if not (mit.marker["lief"] and (ohne is None or ohne.marker["lief"])):
+        eintrag.update({name: None for name in BEFUNDE}, rahmen_gleich=None, skript_lief=False)
+        return eintrag, [f"Probe-Folie {vorlage}: {SKRIPT_LIEF_NICHT}"], []
+    rahmen_gleich = (None if ohne is None
+                     else all(bereich_gleich(a, b) for a, b in zip(mit.rahmen, ohne.rahmen, strict=True)))
+    eintrag.update({name: mit.marker[name] for name in BEFUNDE}, rahmen_gleich=rahmen_gleich, skript_lief=True)
+    fehler: list[str] = []
+    hinweise: list[str] = []
+    if mit.marker["ueberlauf"]:
+        fehler.append(f"Probe-Folie {vorlage}: {UEBERLAUF}")
+    if ohne is not None:
+        for name, satz in BEFUND_SAETZE.items():
+            if mit.marker[name] and not ohne.marker[name]:
+                fehler.append(f"Probe-Folie {vorlage}: {satz}")
+            elif mit.marker[name]:
+                hinweise.append(f"Probe-Folie {vorlage}: {name} auch ohne Stilblatt.")
+        if not rahmen_gleich:
+            fehler.append(f"Probe-Folie {vorlage}: {RAHMEN_VERAENDERT}")
+    return eintrag, fehler, hinweise
 
 
 # --- alle Probe-Folien eines Skills -----------------------------------------------------------
@@ -219,57 +284,90 @@ def _probe_eintrag_fremd(skill: Skill) -> bool:
         return True
 
 
+def _abgewiesen(skill: Skill, satz: str) -> dict:
+    """Ergebnis ohne Render (nichts geschrieben): nie bestanden."""
+    return {"skill": skill.name, "version": PRUEF_VERSION, "pruefsumme": skill.pruefsumme, "bestanden": False,
+            "folien": {}, "fehler": [satz], "hinweise": []}
+
+
+def _bild_entfernen(ziel_png: Path) -> None:
+    with contextlib.suppress(OSError):
+        ziel_png.unlink(missing_ok=True)
+
+
+_FOLIEN_FEHLER = (RenderFehler, ValueError, OSError, wave.Error)   # ValueError umfasst SkillFehler
+
+
 def probe_folien(skill: Skill, *, renderer: Renderer | None = None, marke: dict | None = None) -> dict:
-    """Rendert je Vorlage der Werkbank eine Probe-Folie im Aussehen von ``skill`` und prueft sie auf Ueberlauf.
+    """Rendert je Vorlage der Werkbank eine Probe-Folie im Aussehen von ``skill`` und prueft sie im Bild.
 
-    Schreibt ``<skill.ordner>/probe/<vorlage>.png`` und ``probe/ergebnis.json``; gibt ``{"skill", "folien",
-    "fehler"}`` zurueck. Eine Folie, die nicht gebaut, gerendert oder gespeichert werden kann (``RenderFehler``,
-    ``ValueError`` samt ``SkillFehler``, ``OSError``, ``wave.Error``), ist ein nie leerer Satz in ``fehler``, hat
-    kein Bild und fehlt in ``folien``; die anderen laufen weiter. Laesst sich ``ergebnis.json`` nicht schreiben, ist
-    auch das ein Satz, und ein altes ``ergebnis.json`` wird, wenn moeglich, entfernt.
+    Je Vorlage zwei Renders: mit dem Skill (Standbild nach ``probe/<vorlage>.png``) und ohne sein Stilblatt
+    (``skill=None`` mit derselben Marke ``marke_mit_skill(marke, skill)``; kein Bild). Ein Skill, dessen Stilblatt
+    leer ist, wird nur einmal gerendert. Auswertung je Vorlage (``_bewerten``): ``lief`` fehlt -> nur der Satz
+    ``Das Prüfskript lief nicht.``; ``ueberlauf`` mit Skill -> Fehler; ``ausserhalb``, ``verdeckt``, ``kontrast`` mit
+    Skill und nicht ohne -> Fehler, in beiden -> Hinweis; ein Bereich des Rahmens ungleich -> Fehler.
 
-    Nichts gerendert und nichts geschrieben wird fuer einen Skill im Programm-Ordner, wenn ``<skill>/probe`` eine
-    Verknuepfung oder kein Ordner ist, und, ohne ``renderer``, wenn HyperFrames nicht eingerichtet ist (sonst wird
-    ``WerkbankRenderer`` genommen)."""
+    Schreibt ``probe/ergebnis.json`` (``{"skill", "version", "pruefsumme", "bestanden", "folien", "fehler",
+    "hinweise"}``) und gibt es zurueck. ``bestanden`` nur, wenn alle Vorlagen in allen noetigen Renders gemessen
+    sind, ueberall ``skript_lief`` gilt und ``fehler`` leer ist. Eine Vorlage, die in einem ihrer Renders nicht
+    gebaut, gerendert, gelesen oder gespeichert werden kann (``RenderFehler``, ``ValueError`` samt ``SkillFehler``,
+    ``OSError``, ``wave.Error``), ist ein nie leerer Satz in ``fehler``, hat kein Bild und fehlt in ``folien``; die
+    anderen laufen weiter. Laesst sich ``ergebnis.json`` nicht schreiben, ist auch das ein Satz, und ein altes
+    ``ergebnis.json`` wird, wenn moeglich, entfernt.
+
+    Nichts gerendert und nichts geschrieben (auch kein ``ergebnis.json``; ein altes bleibt, es gilt nur fuer seine
+    Pruefsumme) wird fuer einen Skill im Programm-Ordner, wenn ``<skill>/probe`` eine Verknuepfung oder kein Ordner
+    ist, und, ohne ``renderer``, wenn HyperFrames nicht eingerichtet ist (sonst wird ``WerkbankRenderer`` genommen)."""
     if _im_programm(skill):
-        return {"skill": skill.name, "folien": {},
-                "fehler": [f"Skill {skill.name} liegt im Programm-Ordner; Probe-Folien gibt es nur für Skills in "
-                           "der Ablage."]}
+        return _abgewiesen(skill, f"Skill {skill.name} liegt im Programm-Ordner; Probe-Folien gibt es nur für "
+                                  "Skills in der Ablage.")
     if renderer is None:
         if not video_rendern.eingerichtet():
-            return {"skill": skill.name, "folien": {}, "fehler": [NICHT_EINGERICHTET]}
+            return _abgewiesen(skill, NICHT_EINGERICHTET)
         renderer = WerkbankRenderer()
     probe_ordner = Path(skill.ordner) / PROBE_ORDNER
     if _probe_eintrag_fremd(skill):
-        return {"skill": skill.name, "folien": {},
-                "fehler": [f"Der Eintrag {PROBE_ORDNER} im Skill {skill.name} ist eine Verknüpfung oder kein "
-                           "Ordner; Probe-Folien werden nicht geschrieben."]}
+        return _abgewiesen(skill, f"Der Eintrag {PROBE_ORDNER} im Skill {skill.name} ist eine Verknüpfung oder kein "
+                                  "Ordner; Probe-Folien werden nicht geschrieben.")
     try:
         probe_ordner.mkdir(exist_ok=True)
     except OSError as ausnahme:
-        return {"skill": skill.name, "folien": {},
-                "fehler": [f"Der Ordner probe ließ sich nicht anlegen ({type(ausnahme).__name__})."]}
+        return _abgewiesen(skill, f"Der Ordner probe ließ sich nicht anlegen ({type(ausnahme).__name__}).")
+    mit_stilblatt = skill.stilblatt.strip() != ""
+    marke_ohne = marke_mit_skill(marke or {}, skill)        # dasselbe Aussehen, nur ohne das Stilblatt
     folien: dict[str, dict] = {}
     fehler: list[str] = []
+    hinweise: list[str] = []
     for vorlage in video_slides.VORLAGEN:
         ziel_png = probe_ordner / f"{vorlage}.png"
         try:
             ziel_png.unlink(missing_ok=True)             # kein altes Bild bleibt neben einem neuen Fehler stehen
-            rgb = folie_rendern(vorlage, skill, marke, renderer, ziel_png)
-        except (RenderFehler, ValueError, OSError, wave.Error) as ausnahme:
-            with contextlib.suppress(OSError):
-                ziel_png.unlink(missing_ok=True)
+            mit = folie_messen(vorlage, skill, marke, renderer, ziel_png)
+        except _FOLIEN_FEHLER as ausnahme:
+            _bild_entfernen(ziel_png)
             fehler.append(f"Probe-Folie {vorlage}: {_grund(ausnahme)}")
             continue
-        ueberlauf = marker_gesetzt(rgb)
-        folien[vorlage] = {"bild": f"{PROBE_ORDNER}/{vorlage}.png", "ueberlauf": ueberlauf}
-        if ueberlauf:
-            fehler.append(f"Probe-Folie {vorlage}: {UEBERLAUF}")
-    ergebnis = {"skill": skill.name, "folien": folien, "fehler": fehler}
+        ohne: FolienMessung | None = None
+        if mit_stilblatt:
+            try:
+                ohne = folie_messen(vorlage, None, marke_ohne, renderer, None)
+            except _FOLIEN_FEHLER as ausnahme:
+                _bild_entfernen(ziel_png)
+                fehler.append(f"Probe-Folie {vorlage}: {OHNE_STILBLATT}{_grund(ausnahme)}")
+                continue
+        eintrag, saetze, notizen = _bewerten(vorlage, mit, ohne)
+        folien[vorlage] = eintrag
+        fehler += saetze
+        hinweise += notizen
+    vollstaendig = (list(folien) == list(video_slides.VORLAGEN)
+                    and all(eintrag["skript_lief"] is True for eintrag in folien.values()))
+    ergebnis = {"skill": skill.name, "version": PRUEF_VERSION, "pruefsumme": skill.pruefsumme,
+                "bestanden": vollstaendig and not fehler, "folien": folien, "fehler": fehler, "hinweise": hinweise}
     try:
         _ergebnis_schreiben(probe_ordner, ergebnis)
     except (OSError, ValueError) as ausnahme:
-        ergebnis = {**ergebnis, "fehler": [*fehler, _ergebnis_fehlgeschlagen(probe_ordner, ausnahme)]}
+        ergebnis = {**ergebnis, "bestanden": False,
+                    "fehler": [*fehler, _ergebnis_fehlgeschlagen(probe_ordner, ausnahme)]}
     return ergebnis
 
 
@@ -280,6 +378,14 @@ def standbild_argumente(mp4: Path, sekunde: float, ziel: Path) -> list[str]:
     """ffmpeg: ein Bild bei ``sekunde`` als PNG."""
     return ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{sekunde:.3f}", "-i", str(mp4),
             "-frames:v", "1", str(ziel)]
+
+
+def bereich_argumente(mp4: Path, sekunde: float, x: int, y: int, breite: int, hoehe: int, ziel: Path) -> list[str]:
+    """ffmpeg: ein Bereich bei ``sekunde`` als rohe Bytes RGB (rgb24, zeilenweise). Wie bei ``pixel_argumente`` wird
+    vor dem Zuschnitt nach RGB gewandelt, damit der Zuschnitt nicht an der Farbunterabtastung (yuv420p) rundet."""
+    return ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{sekunde:.3f}", "-i", str(mp4),
+            "-frames:v", "1", "-vf", f"format=rgb24,crop={breite}:{hoehe}:{x}:{y}", "-f", "rawvideo",
+            "-pix_fmt", "rgb24", str(ziel)]
 
 
 def pixel_argumente(mp4: Path, sekunde: float, x: int, y: int, ziel: Path) -> list[str]:
@@ -310,7 +416,7 @@ def _ffmpeg(args: list[str], zeitlimit_s: float = FFMPEG_ZEITLIMIT_S) -> None:
 
 
 class WerkbankRenderer:
-    """Rendert mit HyperFrames der Werkbank (``video_rendern.rendern``) und liest Bild und Pixel mit ffmpeg.
+    """Rendert mit HyperFrames der Werkbank (``video_rendern.rendern``) und liest Bild, Pixel und Bereiche mit ffmpeg.
 
     HyperFrames nimmt nur Kompositionen im Projektordner an: Der Bauordner wird wie in
     ``video_rendern.szene_rendern`` nach ``WERKBANK/renders/probe-<8 hex>`` gespiegelt und danach entfernt."""
@@ -362,3 +468,20 @@ class WerkbankRenderer:
         if len(daten) != 3:
             raise RenderFehler(f"Der Pixel hat {len(daten)} statt 3 Bytes.")
         return daten[0], daten[1], daten[2]
+
+    def bereich(self, mp4: Path, sekunde: float, x: int, y: int, breite: int, hoehe: int) -> bytes:
+        werte = (x, y, breite, hoehe)
+        if (not all(isinstance(z, int) and not isinstance(z, bool) for z in werte) or breite <= 0 or hoehe <= 0
+                or x < 0 or y < 0 or x + breite > BILD_BREITE or y + hoehe > BILD_HOEHE):
+            raise RenderFehler("Der Bereich liegt nicht ganz im Bild.")
+        erwartet = breite * hoehe * 3
+        try:
+            with tempfile.TemporaryDirectory(prefix="probe-bereich-", ignore_cleanup_errors=True) as tmp:
+                ziel = Path(tmp) / "bereich.rgb"
+                _ffmpeg(bereich_argumente(Path(mp4), sekunde, x, y, breite, hoehe, ziel))
+                daten = ziel.read_bytes() if ziel.is_file() else b""
+        except OSError as ausnahme:
+            raise RenderFehler(f"Der Bereich ließ sich nicht lesen ({type(ausnahme).__name__}).") from None
+        if len(daten) != erwartet:
+            raise RenderFehler(f"Der Bereich hat {len(daten)} statt {erwartet} Bytes.")
+        return daten

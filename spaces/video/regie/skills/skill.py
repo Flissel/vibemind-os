@@ -9,6 +9,10 @@ und nur bis ``DATEI_MAX_BYTES``. Text wird mit ``utf-8-sig`` gelesen und ``\\r\\
 
 Den Stand ``freigegeben`` in ``herkunft.json`` setzt nur der Betreiber von Hand; dieses Modul schreibt nichts.
 
+``Skill.pruefsumme`` bindet das Ergebnis der Bildpruefung (``bildpruefung.bild_freigabe``) an genau den Inhalt, der
+das Ergebnis bestimmt: ``GEPRUEFTE_DATEIEN`` (Anleitung an das Modell, Bauplan, Aussehen), so wie sie gelesen und
+geprueft wurden. ``herkunft.json`` und ``probe/`` gehoeren nicht dazu.
+
 Jeder Fehler ist ein Satz. Er beginnt mit ``Ordnername``, ``Ordner <name>:``, dem Dateinamen (``SKILL.md:``,
 ``stilblatt.css fehlt.``) oder kommt aus der Pruefung der Datei (``stil.json …``, ``Regel …``, ``herkunft.json …``).
 """
@@ -16,8 +20,10 @@ Jeder Fehler ist ein Satz. Er beginnt mit ``Ordnername``, ``Ordner <name>:``, de
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -35,6 +41,7 @@ from .stilblatt import kontrast_pruefen, stilblatt_pruefen
 MUSTER_SKILL = Path(__file__).resolve().parent / "muster" / "muster-erklaer"
 HERKUNFT_SCHEMA = Path(__file__).resolve().parent / "schema" / "herkunft.schema.json"
 PFLICHT_DATEIEN = ("SKILL.md", "stil.json", "stilblatt.css", "herkunft.json")
+GEPRUEFTE_DATEIEN = ("SKILL.md", "stil.json", "stilblatt.css")      # deckt die Pruefsumme, in dieser Reihenfolge
 SKILL_MD_MAX = 20_000
 BESCHREIBUNG_MAX = 1024
 DATEI_MAX_BYTES = 256 * 1024
@@ -53,7 +60,8 @@ class SkillFehler(ValueError):
 
 @dataclass(frozen=True)
 class Skill:
-    """Ein geprueft geladener Skill. ``anleitung`` ist ``SKILL.md`` ohne Kopf."""
+    """Ein geprueft geladener Skill. ``anleitung`` ist ``SKILL.md`` ohne Kopf; ``pruefsumme`` (sha256 hex) deckt die
+    ``GEPRUEFTE_DATEIEN`` so, wie ``skill_laden`` sie gelesen und geprueft hat (``pruefsumme_berechnen``)."""
 
     name: str
     ordner: Path
@@ -61,6 +69,7 @@ class Skill:
     stil: dict
     stilblatt: str
     herkunft: dict
+    pruefsumme: str
 
     @property
     def stand(self) -> str:
@@ -87,6 +96,16 @@ def _zeigen(wert: object) -> str:
 
 def _text(text: str) -> str:
     return text.removeprefix("﻿").replace("\r\n", "\n")
+
+
+def pruefsumme_berechnen(texte: Mapping[str, str]) -> str:
+    """sha256 hex ueber, je Datei aus ``GEPRUEFTE_DATEIEN`` in dieser Reihenfolge, ``<dateiname>\\n<Text>\\n`` in UTF-8.
+    Die Texte sind ohne BOM und mit ``\\n`` (wie ``skill_laden`` sie liest); eine fehlende Datei zaehlt als leerer
+    Text. Ein Zeichen mehr in einer der drei Dateien ist eine andere Fassung."""
+    summe = hashlib.sha256()
+    for datei in GEPRUEFTE_DATEIEN:
+        summe.update(f"{datei}\n{_text(texte.get(datei, ''))}\n".encode("utf-8"))
+    return summe.hexdigest()
 
 
 # --- SKILL.md -------------------------------------------------------------------------------
@@ -300,7 +319,8 @@ def _ordner_lesen(ordner: Path) -> tuple[list[str], Skill | None]:
 
     if fehler or not (isinstance(stil, dict) and isinstance(herkunft, dict) and css is not None):
         return fehler or [f"Ordner {_zeigen(name)}: nicht vollständig gelesen."], None
-    return [], Skill(name=name, ordner=ordner, anleitung=anleitung, stil=stil, stilblatt=css, herkunft=herkunft)
+    return [], Skill(name=name, ordner=ordner, anleitung=anleitung, stil=stil, stilblatt=css, herkunft=herkunft,
+                     pruefsumme=pruefsumme_berechnen(texte))
 
 
 def skill_pruefen(ordner: Path) -> list[str]:

@@ -23,7 +23,7 @@ from spaces.video.regie.skills.zuordnung import (
     zuordnen,
     zuordnung_lesen,
 )
-from spaces.video.tests.regie_skill_hilfe import skill_kopieren
+from spaces.video.tests.regie_skill_hilfe import bild_bestanden, skill_kopieren
 
 FREI = "freigegeben"
 
@@ -391,6 +391,7 @@ def test_freigegebene_skills_mandant_aus_herkunft(tmp_path: Path) -> None:
     (ordner / "SKILL.md").write_text(skill_md.replace("\nname: ", "\nmandant: firma-b\nname: ", 1), encoding="utf-8")
     assert "mandant: firma-b" in (ordner / "SKILL.md").read_text(encoding="utf-8")
     assert skill_pruefen(ordner) == []
+    bild_bestanden(ordner)            # SKILL.md ist eine andere Fassung: sie braucht ihre eigene Bildpruefung
     liste = freigegebene_skills(tmp_path)
     assert [(e["name"], e["mandant"]) for e in liste] == [("haus", "allgemein"), ("marke-a", "firma-a")]
     assert [e["name"] for e in freigegebene_skills(tmp_path, mandant="firma-b")] == ["haus"]

@@ -11,8 +11,9 @@ Ein genannter Skill (Stufen 1, 2 und 4), der fehlt, eine Pruefung nicht besteht,
 Entwurf ist oder ein anderes Format hat, ist ein ``ZuordnungFehler``, nie ein stilles Weiterfallen. Nur der
 Standard-Skill der Marke (Stufe 5) gilt dann als "nicht vorgegeben". Ob ein Skill genutzt werden darf, entscheidet an
 genau einer Stelle ``nicht_nutzbar``; jeder Weg (Stufen 1 bis 5, Foliensatz, Meldung je Mandant) geht dort durch. Was
-am Skill selbst gilt (Stand, kuenftig weitere Bedingungen), steht nur in ``stand_hindernis``, das ``nicht_nutzbar``
-zuerst ruft und das allein die Meldung ohne Mandanten nutzt.
+am Skill selbst gilt (Stand und Bildpruefung), steht nur in ``stand_hindernis``, das ``nicht_nutzbar`` zuerst ruft und
+das allein die Meldung ohne Mandanten nutzt. Die Bildpruefung (``bildpruefung.bild_freigabe``) gilt immer, auch mit
+``auch_entwurf``: Ein Skill mit Stilblatt ohne bestandene Probe zu genau seinem Inhalt ist nie nutzbar.
 
 Mandanten werden ohne Gross- und Kleinschreibung und ohne Leerraum am Rand verglichen, und nur in ASCII. Den Stand
 ``freigegeben`` setzt nur der Betreiber von Hand; dieses Modul schreibt nichts.
@@ -26,6 +27,7 @@ from pathlib import Path
 
 from .ablage import ablage, skills_ordner, zuordnung_datei
 from .auftrag import Auftrag
+from .bildpruefung import bild_freigabe
 from .grenzen import ALLGEMEIN, FORMATE, GESPERRTE_NAMEN, MANDANT, NAME
 # _datei_lesen, _json_lesen und _zeigen sind privat in skill.py; zuordnung.json wird genauso sicher gelesen.
 from .skill import Skill, SkillFehler, _datei_lesen, _json_lesen, _zeigen, skill_laden, skills
@@ -85,12 +87,12 @@ def _mandant_pruefen(auftrag: Auftrag) -> str:
 
 
 def stand_hindernis(skill: Skill, *, auch_entwurf: bool) -> str | None:
-    """Warum ``skill`` ohne Blick auf Mandant und Format nicht genutzt werden darf; ``None`` heisst: gueltig geladen
-    und freigegeben (oder Entwurf mit ``auch_entwurf``). Die eine Stelle fuer weitere Bedingungen am Skill selbst;
-    ``nicht_nutzbar`` ruft sie zuerst."""
+    """Warum ``skill`` ohne Blick auf Mandant und Format nicht genutzt werden darf; ``None`` heisst: gueltig geladen,
+    freigegeben (oder Entwurf mit ``auch_entwurf``) und von der Bildpruefung erlaubt (``bild_freigabe``, gilt auch
+    mit ``auch_entwurf``). Die eine Stelle fuer Bedingungen am Skill selbst; ``nicht_nutzbar`` ruft sie zuerst."""
     if skill.stand != FREIGEGEBEN and not auch_entwurf:
         return f"Skill {skill.name} ist ein Entwurf, nicht freigegeben."
-    return None
+    return bild_freigabe(skill)
 
 
 def nicht_nutzbar(skill: Skill, *, mandant: str, zielformat: str, auch_entwurf: bool) -> str | None:
@@ -324,7 +326,8 @@ def freigegebene_skills(wurzel: Path | None = None, *, mandant: str | None = Non
     der Aufnahme, der Betreiber gibt dort von Hand frei), nie aus ``SKILL.md``, ``stil.json`` oder ``stilblatt.css``,
     die ein Modell schreibt. Skill-Namen sind ueber alle Marken eindeutig, denn jeder Name ist genau ein Ordner der
     Ablage. Mit ``mandant`` nur die Skills dieses Mandanten und ``allgemein`` (Regel von ``nicht_nutzbar``), ohne
-    alle. Ohne Ablage ``[]``; mehr als ``MELDE_MAX`` Eintraege: ``ZuordnungFehler``."""
+    alle. Gemeldet wird nur, was ``stand_hindernis`` erlaubt, also auch nur mit bestandener Bildpruefung. Ohne Ablage
+    ``[]``; mehr als ``MELDE_MAX`` Eintraege: ``ZuordnungFehler``."""
     if mandant is not None:
         _mandant(mandant)                 # leer oder nicht ASCII: ZuordnungFehler, auch ohne Ablage
     wurzel = _wurzel(wurzel)
