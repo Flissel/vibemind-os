@@ -490,6 +490,30 @@ Gibt es bei 3 mehr als einen Treffer, ist das ein Fehler mit klarem Satz und kei
   Abweichung heißt Ablehnung, nicht Anpassung des Plans.
 - Nicht deterministisch bleibt der Wortlaut. Das ist gewollt und steht so im Bericht eines Laufs.
 
+### Stilblatt: zwei Stufen der Prüfung (Vorgabe der Koordination, 16.12.)
+
+Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video. Es ist fremde Eingabe.
+
+1. **Textprüfung** (Erlaubnislisten für Eigenschaften, Funktionen, Wörter, Elemente, Klassen, dazu eine
+   Kontrast-Rechnung auf den Farbvariablen). Grundsatz: lieber enger erlauben als genauer rechnen. Zeitkurven nur aus
+   einer festen Liste benannter Kurven ohne Überschwingen; je Regel höchstens eine Verschiebung und eine Vergrößerung;
+   keine Farbwörter, die die Kontrast-Rechnung nicht auflösen kann; Keyframe-Schritte nur `from`, `to` und ganze
+   Prozentzahlen. Sie wird nicht zu einem Wettlauf gegen Umgehungen ausgebaut.
+2. **Bildprüfung** an den gerenderten Probe-Folien, ohne Modell und ohne Dienst: Jede der neun Folienarten wird mit
+   und ohne Stilblatt gerendert, im Endzustand der Einblendung. Ein Programm misst: der Marken-Rahmen ist gleich
+   (Pixelvergleich mit kleiner Toleranz); jeder Text liegt ganz im Bild und wird von nichts überdeckt; der Kontrast von
+   Text zu seinem Hintergrund liegt über der Grenze. Was schon ohne Stilblatt auffällt, ist ein Hinweis und kein
+   Fehler des Skills.
+3. **Sperre:** Das Ergebnis der Bildprüfung liegt mit einer Prüfsumme über `stil.json` und `stilblatt.css` im
+   Skill-Ordner. Ein Skill mit Stilblatt ist nur nutzbar, wenn ein bestandenes Ergebnis zu genau dieser Prüfsumme
+   vorliegt, gleich was die Textprüfung sagt. Wird das Stilblatt geändert, gilt das Ergebnis nicht mehr.
+4. Danach erst kommt die Freigabe des Betreibers je Skill. Sie ist nicht die einzige Sperre gegen ein unlesbares oder
+   verdecktes Bild.
+
+Offen bis zum ersten echten Lauf: ob der Renderer das Prüfskript in der Seite ausführt, und wie lange eine Folie
+braucht. Trägt das Skript nicht, bleibt der Pixelvergleich des Rahmens; die beiden anderen Messungen sind dann eine
+Bedingung vor der ersten Freigabe eines Skills.
+
 ### Katalog
 
 ```

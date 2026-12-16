@@ -964,7 +964,7 @@ def test_readme_nennt_nur_vorhandene_funktionen(): ...
     # jede Fundstelle r"`(spaces\.video\.regie\.[\w.]+)\.(\w+)\(" -> importlib.import_module(modul) hat das Attribut
 def test_readme_nennt_die_schnittstelle(): ...
     # enthält "VIDEO_SKILL_ABLAGE", "zuordnung.json", "stil.schema.json", "bauplan_fuer", "szene_html", "zuordnen",
-    # "aussehen_waehlen", "freigegebene_skills", "skill_laden", "foliensatz"
+    # "aussehen_waehlen", "freigegebene_skills", "skill_laden", "foliensatz", "bild_freigabe", "probe_folien"
 ```
 
 - [ ] **Step 2: Fehlschlag prüfen**, **Step 3: README schreiben** (höchstens 200 Zeilen, Deutsch, keine Namen).
@@ -972,6 +972,112 @@ def test_readme_nennt_die_schnittstelle(): ...
   `test_regie_readme.py`), je einzeln mit dem Befehl aus Task 1. Expected: jede Datei grün. Danach
   `git status --short`: nur eigene Dateien geändert, nichts unter `spaces/marketing` oder `spaces/video/laura`.
 - [ ] **Step 5: Commit** `docs(video): README der Regie-Pakete als Schnittstelle fuer die Anbindung`
+
+### Task 13: Bildprüfung der Probe-Folien und Sperre (Reihenfolge: nach Task 7, vor Task 8)
+
+Vorgabe der Koordination (16.12.): Die Textprüfung des Stilblatts ist nur die erste Stufe. Wirkungen, die erst im Bild
+entstehen (verschobener, verdeckter, kontrastarmer Text, veränderter Marken-Rahmen), misst ein Programm am gerenderten
+Bild. Ein Skill mit Stilblatt gilt nur als nutzbar, wenn ein bestandenes Ergebnis zu genau seinem Inhalt vorliegt.
+
+**Files:**
+- Create: `spaces/video/regie/skills/bildpruefung.py`
+- Modify: `spaces/video/regie/skills/probe.py` (Task 7), `spaces/video/regie/skills/zuordnung.py` (Task 5),
+  `spaces/video/tests/regie_skill_hilfe.py` (Task 3)
+- Test: `spaces/video/tests/test_regie_skill_bildpruefung.py`; angepasst `test_regie_skill_probe.py`,
+  `test_regie_skill_zuordnung.py`
+
+**Interfaces:**
+- Consumes: `Skill`, `skill_laden` (Task 3), `KONTRAST_MIN` (Task 2), `probe_html`, `probe_folien`, `Renderer`,
+  `WerkbankRenderer`, `MARKER_PUNKT`, `STANDBILD_BEI_S` (Task 7), `zuordnen`, `aussehen_waehlen`,
+  `freigegebene_skills` (Task 5).
+- Produces (`bildpruefung.py`): `PRUEF_VERSION = 1`; `pruefsumme(skill: Skill) -> str` (sha256 hex über
+  `json.dumps(skill.stil, sort_keys=True, ensure_ascii=False, separators=(",", ":"))`, `"\n"`, `skill.stilblatt` mit
+  `\r\n` → `\n`, `"\nv<PRUEF_VERSION>"`, UTF-8); `MARKER = {"ueberlauf": (12, 12), "ausserhalb": (36, 12),
+  "verdeckt": (60, 12), "kontrast": (84, 12), "lief": (108, 12)}` (Mitte von fünf Quadraten 24 × 24 oben links);
+  `MARKER_STREIFEN = (0, 0, 120, 24)`; `RAHMEN_BEREICHE: tuple[tuple[int, int, int, int], ...]` (x, y, breite, höhe der
+  Flächen des Marken-Rahmens bei 1920 × 1080: Kopfzeile mit Logo und Firma, und jede weitere feste Fläche des Rahmens;
+  die Maße aus `video_slides` lesen und im Kommentar nennen, woher); `RAHMEN_KANAL_TOLERANZ = 8`,
+  `RAHMEN_ANTEIL_MAX = 0.001`; `ist_gesetzt(rgb: tuple[int, int, int], farbe: str) -> bool` (`"magenta"`: r ≥ 200,
+  g ≤ 90, b ≥ 200; `"gruen"`: r ≤ 90, g ≥ 200, b ≤ 90); `bereich_gleich(a: bytes, b: bytes) -> bool` (rgb24; ungleiche
+  Länge → `False`; Anteil der Pixel mit einem Kanalabstand > `RAHMEN_KANAL_TOLERANZ` ≤ `RAHMEN_ANTEIL_MAX`);
+  `pruefskript() -> str` (das `<script>…</script>` für `probe_html`);
+  `bild_freigabe(skill: Skill) -> str | None` (Sperre: `None` heißt nutzbar).
+- Geändert (`probe.py`): `Renderer` bekommt `bereich(self, mp4: Path, sekunde: float, x: int, y: int, breite: int,
+  hoehe: int) -> bytes` (rgb24, ffmpeg `crop=<b>:<h>:<x>:<y>`); `probe_html` nutzt `pruefskript()` statt des Skripts aus
+  Task 7; `probe_folien` rendert jede Vorlage zweimal (mit Skill und mit `skill=None`) und schreibt das erweiterte
+  Ergebnis.
+
+Prüfskript (ersetzt das aus Task 7; läuft nach `document.fonts.ready`, schaltet Animationen und Übergänge ab wie dort,
+dazu `pointer-events:auto!important` für die Dauer der Messung): setzt immer das Quadrat `lief` in Grün `#00FF00`;
+setzt je Befund ein Quadrat in Magenta `#FF00FF`. Die Quadrate sind `position:absolute`, `z-index:2147483647`, Klasse
+`probe-marker` (nicht in `ERLAUBTE_KLASSEN`, ein Stilblatt kann sie nicht ansprechen). Befunde:
+- `ueberlauf`: wie in Task 7.
+- `ausserhalb`: Ein Textelement (sichtbares Element unter `.wurzel` mit eigenem, nicht leerem Textknoten) hat ein
+  Rechteck, das nicht ganz in 0…1920 × 0…1080 liegt (± 1), oder Breite oder Höhe 0, oder berechnete `opacity` (Produkt
+  über alle Vorfahren) < 0,6, oder `visibility` nicht `visible`.
+- `verdeckt`: An der Mitte und an vier um 4 px eingerückten Ecken des Rechtecks liefert `document.elementFromPoint`
+  etwas anderes als das Element selbst oder einen Nachfahren.
+- `kontrast`: Kontrast (WCAG) der berechneten `color` gegen den ersten nicht durchsichtigen `background-color` der
+  Vorfahren (halbdurchsichtige Flächen über die nächste gemischt) < `KONTRAST_MIN`. Liegt auf dem Weg ein
+  `background-image`, zählt das Element nicht (nicht messbar).
+Die Zahl `KONTRAST_MIN` wird beim Bauen des Skripts aus Task 2 eingesetzt, nie doppelt geschrieben.
+
+Auswertung in `probe_folien`, je Vorlage, Standbild bei `STANDBILD_BEI_S` aus beiden Clips:
+1. `lief` fehlt in einem der beiden Bilder → Satz `Probe-Folie <v>: Das Prüfskript lief nicht.` (dann keine weitere
+   Aussage zu dieser Folie).
+2. `ueberlauf` mit Skill gesetzt → Fehler wie in Task 7.
+3. `ausserhalb`, `verdeckt`, `kontrast`: mit Skill gesetzt und ohne Skill nicht → Fehler `Probe-Folie <v>: Das
+   Stilblatt schiebt Text aus dem Bild.` / `… verdeckt Text.` / `… senkt den Kontrast unter <KONTRAST_MIN:g>.`; in
+   beiden gesetzt → Hinweis `Probe-Folie <v>: <befund> auch ohne Stilblatt.` (kein Fehler).
+4. Rahmen: für jeden Bereich aus `RAHMEN_BEREICHE` (ohne die Fläche `MARKER_STREIFEN`) `bereich_gleich(mit, ohne)`;
+   ungleich → Fehler `Probe-Folie <v>: Das Stilblatt verändert den Marken-Rahmen.`
+`probe/ergebnis.json`: `{"skill", "version": PRUEF_VERSION, "pruefsumme", "bestanden": bool, "folien": {v: {"bild",
+"ueberlauf", "ausserhalb", "verdeckt", "kontrast", "rahmen_gleich", "skript_lief"}}, "fehler", "hinweise"}`;
+`bestanden` nur, wenn alle neun Vorlagen gerendert sind und `fehler == []`. Ein Skill ohne Stilblatt (leerer Text) wird
+nur einmal gerendert; Regeln 3 und 4 entfallen.
+
+Sperre: `bild_freigabe(skill)` → `None`, wenn `skill.stilblatt.strip() == ""`, oder wenn
+`<skill.ordner>/probe/ergebnis.json` lesbar ist mit `version == PRUEF_VERSION`, `pruefsumme == pruefsumme(skill)` und
+`bestanden is True`. Sonst genau ein Satz: `Skill <name>: Bildprüfung fehlt.` / `Skill <name>: Bildprüfung ist veraltet
+(Stilblatt oder stil.json geändert).` / `Skill <name>: Bildprüfung nicht bestanden: <erster Fehler ≤ 200>`. Wirft nie.
+`zuordnung.py`: „nutzbar“ verlangt zusätzlich `bild_freigabe(skill) is None`, auch mit `auch_entwurf`; ein genannter
+Skill, der daran scheitert, ist ein `ZuordnungFehler` mit diesem Satz, ein Standard-Skill gilt als „nicht vorgegeben“,
+ein Foliensatz ergibt den Hinweis. `freigegebene_skills` meldet nur Skills mit `bild_freigabe(...) is None`.
+`skill_laden` und `skills` bleiben ohne Sperre (die Probe muss einen Skill laden können, bevor es ein Ergebnis gibt).
+Testhilfe: `skill_kopieren(..., bild: bool = True)` schreibt bei `True` ein bestandenes `probe/ergebnis.json` mit der
+richtigen Prüfsumme (nach allen Änderungen an der Kopie); damit bleiben die Tests aus Task 5 bis 7 unverändert gültig.
+
+- [ ] **Step 1: Tests schreiben** (Renderer-Attrappe liefert Pixel und Bereiche aus Tabellen)
+
+```python
+def test_pruefsumme_haengt_an_stil_und_stilblatt(tmp_path): ...
+    # gleicher Skill zweimal -> gleich; ein Zeichen im Stilblatt oder ein Wert in stil.json geändert -> anders;
+    # \r\n statt \n im Stilblatt -> gleich
+def test_bereich_gleich_toleranz(): ...
+    # identisch -> True; alle Kanäle +8 -> True; 0,1 % der Pixel +9 -> True; 0,2 % der Pixel +9 -> False; Länge ungleich -> False
+def test_ist_gesetzt(): ...                               # (255,0,255) magenta True; (250,80,210) True; (255,255,255) False; (0,255,0) gruen True
+def test_pruefskript_setzt_grenze_aus_task_2(): ...       # str(KONTRAST_MIN) im Skript; "probe-marker"; "2147483647"; kein "http"
+def test_probe_rendert_mit_und_ohne(tmp_path): ...        # 18 x rendern; ergebnis bestanden True, pruefsumme == pruefsumme(skill)
+def test_skript_lief_nicht(tmp_path): ...                 # "lief" fehlt bei "zitat" -> Satz "Prüfskript lief nicht", bestanden False
+def test_befund_nur_mit_stilblatt_ist_fehler(tmp_path): ...
+    # "verdeckt" mit Skill gesetzt, ohne nicht -> Fehler "verdeckt Text"; in beiden gesetzt -> kein Fehler, ein Hinweis
+def test_rahmen_veraendert(tmp_path): ...                 # Bereich weicht ab -> Fehler "Marken-Rahmen", bestanden False
+def test_marker_streifen_zaehlt_nicht_zum_rahmen(): ...   # kein Bereich, der an bereich() geht, schneidet MARKER_STREIFEN
+def test_freigabe_fehlt_veraltet_nicht_bestanden(tmp_path): ...
+    # ohne ergebnis.json -> "fehlt"; Stilblatt nach der Probe geändert -> "veraltet"; bestanden False -> "nicht bestanden";
+    # kaputte Datei -> "fehlt"; leeres Stilblatt -> None
+def test_zuordnung_sperrt_ohne_bildpruefung(tmp_path): ...
+    # skill_kopieren(..., bild=False), freigegeben: genannt -> ZuordnungFehler mit "Bildprüfung"; als Standard -> stufe 6,
+    # grund nennt ihn; als Foliensatz -> Hinweis; freigegebene_skills() == []
+def test_ergebnis_laesst_sich_nicht_mitliefern(tmp_path): ...
+    # ergebnis.json mit bestanden True, aber falscher Prüfsumme -> bild_freigabe nennt "veraltet"
+```
+
+- [ ] **Step 2: Fehlschlag prüfen.** Expected: FAIL
+- [ ] **Step 3: `bildpruefung.py` schreiben, `probe.py`, `zuordnung.py` und die Testhilfe anpassen.**
+- [ ] **Step 4: Tests grün**, nacheinander: `test_regie_skill_bildpruefung.py`, `test_regie_skill_probe.py`,
+  `test_regie_skill_zuordnung.py`, `test_regie_skill_huelle.py`. Expected: alle passed
+- [ ] **Step 5: Commit** `feat(video): Bildpruefung der Probe-Folien als zweite Stufe und Sperre beim Zuordnen`
 
 ### Abnahme (nur der Leitende, nach Task 12)
 
@@ -991,5 +1097,9 @@ Diese Schritte brauchen echte Dienste. Kein Modell, kein ElevenLabs, kein Higgsf
   PC-Betriebs-Checkout umzustellen), entscheidet der Leitende. Prüfen: (a) HyperFrames führt das Prüfskript aus
   (Gegenprobe: eine Folie mit absichtlich überlangem Text zeigt das Quadrat, Pixel gilt als Überlauf); (b) ohne Überlauf
   bleibt (12, 12) Grund; (c) stille `ton.wav` stört nicht; (d) die neun Standbilder sehen nach dem Muster aus.
+  (e) Bildprüfung (Task 13): das Quadrat „lief“ ist in allen 18 Bildern grün (führt HyperFrames das Prüfskript aus?);
+  Gegenproben mit drei absichtlich schlechten Stilblättern in einer Kopie (Text aus dem Bild geschoben, Text verdeckt,
+  Rahmen verändert) fallen durch; die Dauer je Folie messen und festhalten. Zum Rendern dient ein eingerichtetes
+  HyperFrames-Verzeichnis; welches, entscheidet die Koordination (kein `npm ci` ohne Ja des Betreibers).
 - [ ] **A4 Ergebnis eintragen.** Im Entwurf einen Abschnitt „Ergebnis Stufe 1 (ohne Modell)“ mit den Befunden aus A2 und
   A3 ergänzen und committen. Der Muster-Skill bleibt `entwurf`; `freigegeben` setzt nur der Betreiber.
