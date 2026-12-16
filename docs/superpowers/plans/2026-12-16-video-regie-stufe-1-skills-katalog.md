@@ -1113,6 +1113,24 @@ vor, wo sie abweichen):**
   Muster-Skill besteht unverändert; seine Ersatzwerte sind die Hauswerte der Werkbank. Einmalige sechste
   Runde an Aufgabe 13.
 
+**Nachtrag nach der Schlussprüfung** (Entscheidungen des Leitenden; gehen dem Text darüber vor, wo er abweicht):
+- **C1:** `freigegebene_skills` baut die Liste aus dem Freigabe-Register und ist nie kürzer: Gilt ein Eintrag nicht,
+  ohne Ablage, ohne lesbares `skills/` oder Register wirft sie `ZuordnungFehler`; leer nur bei leerem Register.
+- **B1:** `zuordnen` und `aussehen_waehlen` nehmen `probelauf` aus demselben Stand wie die Prüfung (`_nutzbar`); das
+  zweite Lesen (`_probelauf`) entfällt.
+- **B2:** Stufe 3 wirft `ZuordnungFehler`, wenn ein Skill der Marke zur Art passt und nur an der Bildprüfung dieser
+  Marke scheitert, statt still auf einen Haus-Skill oder Stufe 6 zu fallen.
+- **B3:** `entwurf_annehmen` hat kein `transkript` und keine `messung` mehr; mit `vorbild` liest es beide aus
+  `katalog/<vorbild>/` (`messen.gemessen_lesen`, nur gemessen, Transkript nicht leer), ohne `vorbild` gibt es keine.
+- **B4:** Im Probelauf wird ein Entwurf aus dem Speicher mit `skills/<name>/` auf der Platte verglichen (Prüfsumme,
+  `stil`, `stilblatt`, `anleitung`, `herkunft`, Ordner); weicht er ab, ist er nicht nutzbar.
+- **A1:** Der Kopf von `SKILL.md` ist dreifach begrenzt, bevor YAML ihn zusammensetzt: Länge (`SKILL_MD_MAX`), keine
+  Anker oder Verweise, höchstens `KOPF_TIEFE_MAX` Ebenen; `_zeigen` reprt nur Text und kürzt vorher.
+- **A2:** `probe_folien` lädt den Skill-Ordner frisch und probt nur, wenn Prüfsumme, `stil`, `stilblatt` und
+  `anleitung` dem Objekt gleichen; sonst Ablehnung ohne Render und ohne Ergebnis.
+- **A3 (Regel Q):** Eine Regel, die eine Einblendung `skill-…` nennt, setzt in derselben Regel ihre Dauer
+  (`animation-duration` bis 0,4 s oder die Kurzform); sonst ein Satz der Textprüfung. `PRUEF_VERSION` bleibt.
+
 **Files:**
 - Create: `spaces/video/regie/skills/bildpruefung.py`
 - Modify: `spaces/video/regie/skills/probe.py` (Task 7), `spaces/video/regie/skills/zuordnung.py` (Task 5),

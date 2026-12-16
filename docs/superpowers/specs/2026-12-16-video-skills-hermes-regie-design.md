@@ -440,9 +440,11 @@ Video macht. Diese Arbeit baut darauf, sobald es das gibt:
   ab, höchstens 100 Skills. Skill-Namen sind über alle Marken eindeutig (ein Ordner je Name).
 - **Wer was sieht (Vorgabe der Koordination, 16.12.):** Eine Marke sieht und setzt nur eigene Skills und Haus-Skills;
   gefiltert und geprüft wird in der Datenbank der Arbeit am Setup. Ein Skill ohne Marke (`allgemein`) ist der einzige
-  Weg zu „für alle“. Die Marke in der Meldung kommt aus dem Herkunftsblatt `herkunft.json`: Das schreibt das Programm
-  bei der Annahme eines Entwurfs aus dem Auftrag des Betreibers, und der Betreiber setzt dort von Hand die Freigabe.
-  Sie kommt nie aus `SKILL.md`, `stil.json` oder `stilblatt.css`, die ein Modell schreibt. Die Markengrenze der
+  Weg zu „für alle“. Die Marke in der Meldung kommt aus dem Freigabe-Register `freigaben.json` der Ablage: Es ist
+  die Marke (oder `allgemein`), für die der Betreiber den Skill mit seinem Befehl im Terminal freigibt
+  (`freigabe_befehl freigeben <skill> --mandant <marke>`, gespeichert klein geschrieben). Sie kommt nicht aus
+  `herkunft.json` (nur Auskunft, für welche Marke der Entwurf entstand), wird nicht von Hand gesetzt und kommt nie
+  aus `SKILL.md`, `stil.json` oder `stilblatt.css`, die ein Modell schreibt. Die Markengrenze der
   Zuordnung (Skill einer Marke ist für keine andere erreichbar) bleibt davon unabhängig bestehen; die Meldung ist nur
   die Anzeige.
 - Abgestimmt mit der Arbeit am Setup (16.12.): `foliensatz` trägt entweder einen Wert des Hauses (`standard`,
