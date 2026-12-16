@@ -410,6 +410,13 @@ Nennung am fertigen Video. Baut auf der Annahme in Abschnitt 3 und wartet auf da
 - **`allgemein` ist ein reservierter Name.** In der Meldung der Skills steht `allgemein` für „Skill für alle Marken“.
   Eine Marke darf deshalb nie diese Kennung tragen: 117 sperrt sie an der Tabelle der Marken, und `verify_117` prüft
   es.
+- **Bekannte Grenze, Folgepunkt:** Richtet jemand nach 117 eine Marke mit der Kennung `allgemein` ein (oder mit einem
+  Namen, aus dem diese Kennung entsteht), läuft die vorhandene Einrichtung in die Sperre. Der Betreiber sieht dann
+  eine Ablehnung (422) mit der ersten Zeile des Datenbank-Fehlers statt eines deutschen Satzes; sichtbar ist das nur
+  mit dem Schlüssel der Markenseite. Ein eigener Satz dafür gehört in `api/pult.py` und ist nicht Teil dieser Arbeit.
+- **Bekannte Grenze, Folgepunkt (besteht schon vor dieser Arbeit):** Ein Logo wird so abgelegt, wie es hochgeladen
+  wurde. Aufnahmedaten eines Fotos, auch ein Ort, bleiben in der Datei. Figuren schreibt diese Arbeit dagegen neu,
+  ohne Aufnahmedaten. Bis das für Logos nachgezogen ist: als Logo nur Grafiken hochladen, keine Fotos.
 - Zwischen dem Ausliefern des Setups und dem Eintragen der Ordner hätte eine Marke keine Bildschirm- und Code-Folien.
   Der Übergang legt die Reihenfolge deshalb fest (Abschnitt 13).
 - Die Namen der Ordner und Stimmen hält die API nur im Speicher, wie heute die Stimmen. Nach einem Neustart der API
