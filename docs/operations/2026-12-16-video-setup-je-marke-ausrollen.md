@@ -541,7 +541,14 @@ Nur mit eigenem Ja des Betreibers.
 ## Regeln für den Anschluss (Aufgabe 9, erst nach Welle 1c; in diesem Zweig nicht gebaut)
 
 Solange der Anschluss fehlt: Niemand meldet Stimmen, Ordner und Foliensätze, kein Video ändert sich, und
-hochgeladene Figuren erscheinen nicht im Video. Für den Bau des Anschlusses gilt:
+hochgeladene Figuren erscheinen nicht im Video.
+
+**Auflage für den Anschluss** (Koordination, 16.12.2026; kein Ja des Betreibers): Der Anschluss geht erst in Betrieb,
+wenn beide Fälle (Figurbild fehlt; Marke ohne zugeteilte Ordner) das Werk mit Hinweis warten lassen und je ein Test
+das belegt. Bis dahin liefert die Arbeit kein Setup aus. Beide Fälle stehen unten als Regel („Reihenfolge der
+Ordner“, „Fehlt ein Bild der Figur“); in diesem Zweig sind Warten und Hinweis nicht gebaut.
+
+Für den Bau des Anschlusses gilt:
 
 - **Setup am Werk:** Die Antwort für den Arbeiter trägt das Setup der Marke. Dafür muss `arbeit()` in
   `api/werkbank.py` für jedes Werk `video_setup.fuer_arbeit(mandant)` (in `api/video_setup.py`) rufen; heute ruft es
