@@ -1,0 +1,58 @@
+# Hermes-Profil "video-skill-macher" (Video-Regie Stufe 1): nur eine Vorlage, kein Lauf. Das Modell schreibt aus
+# Messwerten, Transkript und Standbildern eines Vorbild-Videos den Entwurf eines Video-Skills (SKILL.md, stil.json,
+# stilblatt.css) als Antwort. Was es liefert, prueft und legt allein spaces/video/regie/skills/annahme.py ab.
+# Vorbilder: spaces/desktop/hermes/config.yaml und spaces/video/regie/probe/vorlagen/config.yaml.tmpl.
+#
+# Keine Werkzeuge: kein Terminal, keine Dateien, kein Web, kein Browser, kein Code, keine Delegation, kein
+# Gedaechtnis, keine Skill-Pflege, keine MCP-Server. platform_toolsets mit leeren Listen und mcp_servers leer sind
+# der erste Riegel, agent.disabled_toolsets (dieselbe Liste wie in der Vorlage der Stufe 0) der zweite.
+model:
+  default: claude-code-opus
+  provider: custom
+  base_url: null           # der eigene Abo-Zugang mit Budget-Zeile wird bei der Einrichtung gesetzt, nur 127.0.0.1
+platform_toolsets:
+  cli: []
+  api_server: []
+mcp_servers: {}
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+  nudge_interval: 0
+  flush_min_turns: 0
+skills:
+  creation_nudge_interval: 0
+  external_dirs: []
+plugins:
+  enabled: []
+auxiliary:
+  title_generation:
+    enabled: false         # sonst ein zweiter Modellaufruf nur fuer einen Titel
+agent:
+  max_turns: 1             # genau ein Modellaufruf je Entwurf
+  api_max_retries: 1       # ein Versuch: sonst bucht ein gescheiterter Aufruf mehrfach
+  verify_on_stop: false
+  # Wie die Standbilder beim Modell ankommen, entscheidet der Fall "bild" der Stufe 0; bis dahin bleibt auch vision
+  # gesperrt.
+  disabled_toolsets:
+    - terminal
+    - file
+    - web
+    - browser
+    - code_execution
+    - delegation
+    - memory
+    - skills
+    - session_search
+    - cronjob
+    - computer_use
+    - vision
+    - video
+    - image_gen
+    - video_gen
+    - tts
+    - x_search
+    - homeassistant
+    - spotify
+    - todo
+    - clarify
+    - kanban               # holt Hermes sonst bei leerer Plattformliste als "nicht konfigurierbar" zurueck
