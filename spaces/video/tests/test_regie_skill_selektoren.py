@@ -113,7 +113,7 @@ def test_selektoren_je_glied_ohne_keyframes() -> None:
 
 def test_ungemessen_reihenfolge_und_einmal() -> None:
     seiten = [_SEITE, '<div class="kopf">x</div>']
-    blatt = ".kopf, .x { text-align: left; }\n.agenda li, .x, .y { text-align: left; }\n"
+    blatt = ".kopf, .x { font-style: italic; }\n.agenda li, .x, .y { font-style: italic; }\n"
     assert ungemessen(blatt, seiten) == [".x", ".y"]
     assert ungemessen(blatt, []) == [".kopf", ".x", ".agenda li", ".y"]
 
@@ -128,7 +128,7 @@ def test_zustands_klassen() -> None:
     assert zustands_klasse(None) is None                                          # type: ignore[arg-type]
 
 
-_STAND = "{ text-align: left; }"
+_STAND = "{ font-style: italic; }"
 
 
 @pytest.mark.parametrize("blatt, betroffen", [
@@ -142,7 +142,7 @@ _STAND = "{ text-align: left; }"
     (f"/* eins */\n/* zwei */\n\t.kopf {_STAND}", []),
     (f".kopf {_STAND} /* nach der Regel */ .zitat {_STAND}", []),
     (f"/* vor keyframes */\n@keyframes skill-a {{ /* x */ from {{ opacity: 0; }} }}\n.kopf {_STAND}", []),
-    (f".kopf {{ text-align: /* im Rumpf */ left; }}", []),
+    (".kopf { font-style: /* im Rumpf */ italic; }", []),
     ("", []),
 ])
 def test_kommentar_im_selektor(blatt: str, betroffen: list[str]) -> None:
@@ -289,7 +289,7 @@ def test_echte_szenen_zeigen_keine_nennbare_klasse_mehr_als_die_probe() -> None:
 def test_zoom_regel_trifft_echte_szene_aber_gilt_als_ungemessen() -> None:
     """Der Befund: .zoom .rein trifft in einer langen echten Szene auf titel, gemessen wuerde es nur auf bildschirm."""
     muster = skill_laden(MUSTER_SKILL)
-    blatt = ".zoom .rein { text-align: right; }"
+    blatt = ".zoom .rein { font-style: italic; }"
     assert stilblatt_pruefen(blatt) == []
     lang = szene_html(probe_szene(0), [Schritt("titel", probe_inhalt()["titel"], 0.0, _LANG_S, [])], {}, "ton.wav",
                       _LANG_S, muster, erklaer=dict(PROBE_ERKLAER))

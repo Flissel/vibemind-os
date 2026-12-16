@@ -152,7 +152,7 @@ def test_versteckte_adresse_wird_abgelehnt(css: str) -> None:
 @pytest.mark.parametrize("css", [
     ".spalte { border-top-color: var(--akzent) }",
     "@keyframes skill-auf { from { opacity: 0; transform: translateY(20px) } }"
-    " .punkte li { animation: skill-auf .5s ease-out both }",
+    " .punkte li { animation: skill-auf .4s ease-out both }",
     ".kopf { --skill-flaeche: var(--akzent); }",
 ])
 def test_erlaubte_formen(css: str) -> None:
@@ -205,7 +205,7 @@ def test_stilblatt_pruefen_wirft_nie() -> None:
     (".kopfzeile { border-radius: 4px }", "Rahmen"),
     (".erklaer { border-radius: 4px }", "Rahmen"),
     (".blende { animation: none }", "Rahmen"),
-    (".blende.aus { animation-duration: 2s }", "Rahmen"),
+    (".blende.aus { animation-duration: .4s }", "Rahmen"),
     # Text ausblenden
     (".kopf { opacity: 0 }", "opacity"),
     ("@keyframes skill-weg { to { opacity: 0 } } .kopf { animation: skill-weg .4s both }", "genau ein Schritt"),
@@ -216,10 +216,10 @@ def test_stilblatt_pruefen_wirft_nie() -> None:
     ("@keyframes skill-auf { from { opacity: 0 } } .kopf { animation: skill-auf .4s 1000 }", "1000"),
     ("@keyframes skill-a { from { opacity: var(--skill-o) } }", "var("),
     ("@keyframes skill-a { from { opacity: 2 } }", "0 bis 1"),
-    (".kopf { animation-delay: 30s }", "Verzögerung 30 s"),
-    (".kopf { animation-delay: calc(var(--d) + 1s + 1s + 1s) }", "Verzögerung 3 s"),
+    (".kopf { animation-delay: 30s }", "Verzögerung „30s“"),
+    (".kopf { animation-delay: calc(var(--d) + 1s + 1s + 1s) }", "calc("),
     (".kopf { animation-delay: var(--zoom-dauer) }", "var(--d)"),
-    (".kopf { animation-delay: calc(var(--d) + var(--d)) }", "var(--d)"),
+    (".kopf { animation-delay: calc(var(--d) + var(--d)) }", "calc("),
     (".kopf { animation-delay: calc(var(--d) * 9) }", "*"),
     (".kopf { animation: var(--skill-a) }", "var("),
     (".kopf { animation: skill-a .4s both, skill-b .4s both }", "ohne Komma"),
@@ -260,14 +260,14 @@ def test_umgehung_abgelehnt(css: str, satzteil: str) -> None:
 @pytest.mark.parametrize("css", [
     "@keyframes skill-auf { from { opacity: 0 } }"
     " .rein { animation: skill-auf .4s ease-out both; animation-delay: var(--d, 0s) }",
-    "@keyframes skill-puls { 0% { transform: scale(1.1) } } .punkte .marke { animation: skill-puls .6s ease-in-out 1 }",
+    "@keyframes skill-puls { 0% { transform: scale(1.1) } } .punkte .marke { animation: skill-puls .4s ease-in-out 1 }",
     "@keyframes skill-weg { from { opacity: 0; transform: translate(-120px, 120px) scale(.5) } }",
-    "@keyframes skill-a { from { opacity: 0 } } .kopf { animation: skill-a 1.5s .5s both }",
+    "@keyframes skill-a { from { opacity: 0 } } .kopf { animation: skill-a .4s 0s both }",
     ".zoom .inhalt { color: var(--text) }",
     ".kopf { --skill-farbe: var(--akzent-text); color: var(--skill-farbe) }",
     ".codekarte { border-radius: 24px / 12px; border-style: none }",
     ".spalte.rechts > .punkte li:first-child { text-decoration: underline; text-decoration-color: var(--akzent) }",
-    ".kopf { animation-delay: calc(var(--d, 0s) + .2s); border-bottom-color: var(--linie) }",
+    ".kopf { animation-delay: var(--d, 0s); border-bottom-color: var(--linie) }",
     ".unter { font-style: italic }",
 ])
 def test_erlaubte_formen_bleiben_erlaubt(css: str) -> None:
@@ -303,7 +303,7 @@ _HOCH = "@keyframes skill-h { from { transform: translateY(-70px) } }"
     (_HOCH + " .kopf { animation: skill-h .4s 2 both }", "Wiederholungszahl 2"),
     (_HOCH + " .kopf { animation: skill-h .4s alternate-reverse both }", "alternate-reverse"),
     ("@keyframes skill-h { 0%, 99% { transform: translateY(-70px) } to { transform: translateY(0) } }"
-     " .schild { animation: skill-h 2s linear infinite }", "infinite"),
+     " .schild { animation: skill-h .4s linear infinite }", "infinite"),
     (".kopf { animation-iteration-count: 1 }", "animation-iteration-count"),
     (".kopf { animation-direction: normal }", "animation-direction"),
     ("@keyframes skill-s { from { transform: scale(.1) } }", "scale"),
@@ -384,13 +384,13 @@ def test_review_runde_1_abgelehnt(css: str, satzteil: str) -> None:
     (".v2 .deko { background: var(--skill-nie) }", "--skill-nie"),
     (".kopf { --skill-x: var(--linie-stark); background-color: var(--skill-x) }", "--skill-x"),
     (".kopf { border-color: var(--skill-nie) }", "--skill-nie"),
-    # R-E Zeit ueber das ganze Blatt
+    # R-E Zeit (seit Fix-Runde 4 der Bildpruefung: Dauer hoechstens 0,4 s, Verzoegerung nur 0 oder var(--d))
     ("@keyframes skill-a { from { opacity: 0 } } .kopf { animation: skill-a 2s ease-in both; animation-delay: 2s }",
-     "längste Dauer 2 s und längste Verzögerung 2 s"),
+     "Verzögerung „2s“"),
     ("@keyframes skill-a { from { opacity: 0 } } .kopf { animation: skill-a 2s ease-in both }"
-     " .mittel { animation-delay: calc(var(--d, 0s) + 2s) }", "längste Dauer 2 s und längste Verzögerung 2 s"),
-    (".kopf { animation: skill-a 1.5s .6s both }", "zusammen 2.1 s"),
-    (".kopf { animation-duration: 1.5s } .unter { animation: skill-a .1s 600ms both }", "zusammen 2.1 s"),
+     " .mittel { animation-delay: calc(var(--d, 0s) + 2s) }", "Dauer „2s“"),
+    (".kopf { animation: skill-a 1.5s .6s both }", "Verzögerung „.6s“"),
+    (".kopf { animation-duration: 1.5s } .unter { animation: skill-a .1s 600ms both }", "Verzögerung „600ms“"),
     # R-F keine Geschwister-Verbinder
     (".deko ~ div b { color: var(--text) }", "~"),
     (".kopf + .unter { border-radius: 4px }", "+"),
@@ -445,6 +445,149 @@ def test_nur_als_umgebung() -> None:
     assert ebenen | {"schritt", "clip", "bewegung", "wurzel", "erklaer"} <= set(stilblatt.NUR_ALS_UMGEBUNG)
     assert stilblatt.stilblatt_pruefen(".mehr .kopf { border-radius: 4px }") == []
     assert stilblatt.stilblatt_pruefen(".schritt .inhalt b { border-radius: 4px }") == []
+
+
+# --- Fix-Runde 4 der Bildpruefung: gestrichen, was die Probe nicht zeigt (Entscheidungen K und L) ----------------
+#
+# K: Ausrichtung verschiebt Text in Ruhe; ob er dann unter der Karte "Mehr dazu" oder dem Logo liegt, zeigt keine
+# Probe-Folie. L: Zeiten sieht das Messskript nicht (es setzt Dauer und Verzoegerung auf 0); erlaubt bleibt nur der
+# Takt der Werkbank.
+
+_AUSRICHTUNG = ("text-align", "justify-content", "align-items")
+_NUR_FUER_AUSRICHTUNG = ("left", "right", "center", "start", "end", "flex-start", "flex-end", "space-between",
+                         "stretch")
+_AUF = "@keyframes skill-auf { from { opacity: 0 } } "
+_DAUER_SATZ = ("Regel .rein: animation-duration hat die Dauer „{wert}“; erlaubt ist nur eine Zahl in s oder ms bis "
+               "0.4 s (die Einblendung .rein der Werkbank), ohne var( und calc(.")
+_VERZOEGERUNG_SATZ = ("Regel .rein: animation-delay hat die Verzögerung „{wert}“; erlaubt sind nur 0s und 0ms, in "
+                      "animation-delay auch genau var(--d) oder var(--d, 0s) (der Takt der Werkbank).")
+
+
+@pytest.mark.parametrize("name, wert", [("text-align", "right"), ("justify-content", "flex-start"),
+                                        ("align-items", "flex-end")])
+def test_ausrichtung_ist_gestrichen(name: str, wert: str) -> None:
+    assert name not in stilblatt._EIGENSCHAFTEN
+    assert stilblatt.stilblatt_pruefen(f".inhalt {{ {name}: {wert} }}") == [
+        f"Regel .inhalt: Eigenschaft {name} ist nicht erlaubt."]
+
+
+def test_ausrichtung_aus_dem_review_ergibt_drei_fehler() -> None:
+    css = ".inhalt { justify-content: flex-start; align-items: flex-end; text-align: right; }"
+    assert stilblatt.stilblatt_pruefen(css) == [f"Regel .inhalt: Eigenschaft {name} ist nicht erlaubt."
+                                                for name in ("justify-content", "align-items", "text-align")]
+
+
+@pytest.mark.parametrize("wort", _NUR_FUER_AUSRICHTUNG)
+def test_woerter_nur_fuer_die_ausrichtung_sind_gestrichen(wort: str) -> None:
+    assert wort not in stilblatt._WOERTER
+    assert stilblatt.stilblatt_pruefen(f"{_AUF}.rein {{ animation: skill-auf .4s {wort} both }}") == [
+        f"Regel .rein: Wort {wort} ist in animation nicht erlaubt."]
+
+
+def test_zeitgrenze_ueber_das_ganze_blatt_ist_ersetzt() -> None:
+    assert not hasattr(stilblatt, "_ZEIT_MAX_S") and not hasattr(stilblatt, "_zeiten_pruefen")
+    assert stilblatt._DAUER_MAX_S == 0.4
+    assert "calc" not in stilblatt._FUNKTIONEN
+
+
+@pytest.mark.parametrize("wert", [".4s", "400ms", ".1s", "0s", "0.4s", "400.0ms"])
+def test_dauer_bis_zum_takt_der_werkbank(wert: str) -> None:
+    assert stilblatt.stilblatt_pruefen(f".rein {{ animation-duration: {wert} }}") == []
+    assert stilblatt.stilblatt_pruefen(f"{_AUF}.rein {{ animation: skill-auf {wert} ease-out both }}") == []
+
+
+@pytest.mark.parametrize("wert", [".41s", ".5s", "2s", "400.5ms", "401ms", "4S", ".4S", "400MS", "var(--skill-dauer)",
+                                  "var(--d)", "var(--zoom-dauer)", ".4s .4s", "-1s", "+.4s"])
+def test_dauer_darueber_oder_nicht_einfach_abgelehnt(wert: str) -> None:
+    assert stilblatt.stilblatt_pruefen(f".rein {{ animation-duration: {wert} }}") == [_DAUER_SATZ.format(wert=wert)]
+
+
+@pytest.mark.parametrize("wert", [".41s", ".5s", "2s", "400.5ms", "4S", ".4S"])
+def test_dauer_in_der_kurzform_abgelehnt(wert: str) -> None:
+    fehler = stilblatt.stilblatt_pruefen(f"{_AUF}.rein {{ animation: skill-auf {wert} ease-out both }}")
+    assert fehler == [_DAUER_SATZ.format(wert=wert).replace("animation-duration", "animation")]
+
+
+@pytest.mark.parametrize("css, satzteil", [
+    (".rein { animation-duration: 1e0s }", "Zahl 1e0s"),
+    (".rein { animation-duration: calc(.4s) }", "Funktion calc( ist nicht erlaubt"),
+    (".rein { animation-duration: .4s, .4s }", "ohne Komma"),
+    (_AUF + ".rein { animation: skill-auf calc(.4s) both }", "Funktion calc( ist nicht erlaubt"),
+    (_AUF + ".rein { animation: skill-auf 1e0s both }", "Zahl 1e0s"),
+])
+def test_dauer_andere_tueren_zu(css: str, satzteil: str) -> None:
+    fehler = stilblatt.stilblatt_pruefen(css)
+    assert fehler and any(satzteil in satz for satz in fehler), fehler
+
+
+@pytest.mark.parametrize("wert", ["var(--d)", "var(--d, 0s)", "var( --d , 0s )", "var(--d,0s)", "0s", "0ms",
+                                  "var(\n\t--d\n)"])
+def test_verzoegerung_nur_null_oder_var_d(wert: str) -> None:
+    assert stilblatt.stilblatt_pruefen(f"{_AUF}.rein {{ animation: skill-auf .4s both; animation-delay: {wert} }}") \
+        == []
+    assert stilblatt.stilblatt_pruefen(_muster_css()) == []
+
+
+@pytest.mark.parametrize("wert", ["var(--d, 2s)", "var(--k)", "var(--skill-warten)", "var(--d) 1s", "1.9s", ".5s",
+                                  "var(--d, 0ms)", "var(--d, var(--d))", "-1s", "0S", "0.0s", "VAR(--d)",
+                                  "var(--zoom-dauer)", "var(--d) var(--d)"])
+def test_verzoegerung_sonst_abgelehnt(wert: str) -> None:
+    assert stilblatt.stilblatt_pruefen(f".rein {{ animation-delay: {wert} }}") == [
+        _VERZOEGERUNG_SATZ.format(wert=wert)]
+
+
+@pytest.mark.parametrize("css, satzteil", [
+    (".rein { animation-delay: calc(var(--d) + 1.5s); }", "Funktion calc( ist nicht erlaubt"),
+    (".rein { animation-delay: calc(var(--d)) }", "Funktion calc( ist nicht erlaubt"),
+    (".rein { animation-delay: var(--d), 0s }", "ohne Komma"),
+    (".rein { animation-delay: 1e0s }", "Zahl 1e0s"),
+    (".rein { animation-delay: var(--D) }", "Variable --D ist nicht erlaubt"),
+    (".rein { --skill-warten: 3s; animation-delay: var(--skill-warten) }", "--skill-warten darf nur genau var("),
+    (".rein { --skill-warten: 3s; animation-delay: var(--skill-warten) }", "Verzögerung „var(--skill-warten)“"),
+])
+def test_verzoegerung_andere_tueren_zu(css: str, satzteil: str) -> None:
+    fehler = stilblatt.stilblatt_pruefen(css)
+    assert any(satzteil in satz for satz in fehler), fehler
+
+
+def test_feste_verzoegerung_aus_dem_review_abgelehnt() -> None:
+    assert stilblatt.stilblatt_pruefen(".rein { animation-delay: 1.9s }") == [_VERZOEGERUNG_SATZ.format(wert="1.9s")]
+    assert stilblatt.stilblatt_pruefen(".rein { animation-delay: calc(var(--d) + 1.5s); }") == [
+        "Regel .rein: Funktion calc( ist nicht erlaubt."]
+
+
+@pytest.mark.parametrize("zeiten", ["0s", "0ms"])
+def test_kurzform_mit_null_als_verzoegerung(zeiten: str) -> None:
+    assert stilblatt.stilblatt_pruefen(f"{_AUF}.rein {{ animation: skill-auf .4s ease-out {zeiten} both }}") == []
+
+
+def test_kurzform_mit_verzoegerung_abgelehnt() -> None:
+    fehler = stilblatt.stilblatt_pruefen(f"{_AUF}.rein {{ animation: skill-auf .4s ease-out 1.5s both }}")
+    assert fehler == [_VERZOEGERUNG_SATZ.format(wert="1.5s").replace("animation-delay hat", "animation hat")]
+
+
+def test_kurzform_mit_var_ist_abgelehnt() -> None:
+    """Entschieden: in der Kurzform steht keine Variable, auch nicht var(--d). CSS setzt var() vor dem Zerlegen der
+    Kurzform ein; an welcher Stelle sie landet (Dauer, Verzoegerung, Name), sieht diese Pruefung nicht sicher."""
+    fehler = stilblatt.stilblatt_pruefen(f"{_AUF}.rein {{ animation: skill-auf .4s ease-out var(--d, 0s) both }}")
+    assert fehler == ["Regel .rein: ein Ersatzwert in var( ist in animation nicht erlaubt."]
+    for vorn in ("skill-auf .4s ease-out var(--d) both", "skill-auf var(--d) ease-out .4s both"):
+        assert stilblatt.stilblatt_pruefen(f"{_AUF}.rein {{ animation: {vorn} }}") == [
+            "Regel .rein: var( ist in animation nicht erlaubt."]
+
+
+def test_kurzform_hoechstens_zwei_zeiten() -> None:
+    fehler = stilblatt.stilblatt_pruefen(f"{_AUF}.rein {{ animation: skill-auf .4s 0s 0s both }}")
+    assert fehler == ["Regel .rein: animation nennt 3 Zeiten („.4s 0s 0s“), erlaubt sind höchstens zwei: die Dauer, "
+                      "dann die Verzögerung."]
+
+
+def test_listen_von_animationen_sind_gestrichen() -> None:
+    """Zwei Animationen an einem Element gibt es nicht: jede Animations-Eigenschaft hat genau einen Wert."""
+    for css in (f"{_AUF}.rein {{ animation: skill-auf .4s both, skill-auf .4s both }}",
+                ".rein { animation-name: skill-auf, skill-auf }", ".rein { animation-delay: 0s, var(--d) }",
+                ".rein { animation-duration: .4s, .1s }", ".rein { animation-fill-mode: both, both }"):
+        assert any("ohne Komma" in satz for satz in stilblatt.stilblatt_pruefen(css)), css
 
 
 # --- Kontrast -------------------------------------------------------------------------------

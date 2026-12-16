@@ -17,10 +17,15 @@ Regeln 1-7 des Bauplans, dazu engere Erlaubnisse aus Selbstpruefung und Review:
   Rahmenfarben und Unterstreichung aus ``_FARBVARIABLEN``; ``color`` nur an einem letzten Teil mit Klasse;
   ``--skill-…`` zeigt auf eine Farbe. Keine Schatten, keine Rahmenbreite (``border-style`` nur ``none``), keine Schrift.
 - Masse: px hoechstens ``_LAENGE_MAX_PX``, Prozent nur in ``border-radius``; ``text-decoration`` ohne Laengen; nie
-  ein Komma auf oberster Ebene.
+  ein Komma auf oberster Ebene (also auch keine Liste von Animationen); kein ``calc(``.
+- Keine Ausrichtung (``text-align``, ``justify-content``, ``align-items``): kein erlaubtes Stilblatt verschiebt Text
+  in Ruhe. Wohin er dann rueckte (unter die Karte "Mehr dazu", unter das Logo), zeigt keine Probe-Folie.
 - Bewegung: ``@keyframes skill-…`` mit genau einem Schritt ``from`` (oder ``0%``), darin nur ``opacity`` und ein
   ``transform`` aus hoechstens einem translate und einem scale; das Ende ist immer der normale Zustand. Einmal,
-  vorwaerts, benannte Kurven; laengste Dauer plus laengste Verzoegerung im ganzen Blatt hoechstens ``_ZEIT_MAX_S``.
+  vorwaerts, benannte Kurven. Zeiten nur im Takt der Werkbank, denn das Messskript sieht keine Zeit: Dauer eine
+  Zahl in ``s`` oder ``ms`` bis ``_DAUER_MAX_S`` (die Einblendung ``.rein``), ohne ``var(``; Verzoegerung ``0s``,
+  ``0ms`` oder, nur in ``animation-delay``, genau ``var(--d)`` oder ``var(--d, 0s)``. In der Kurzform
+  ``animation`` hoechstens zwei Zeiten (Dauer, dann Verzoegerung) und keine Variable.
 - Kontrast: alle Farben einer Regel gegen alle ihre Gruende; setzt eine Regel einen
   Grund, muessen auch die Textfarben der Werkbank darauf lesbar sein; ``_AKZENT_FLAECHEN`` stehen auf ``--akzent``
   und tragen Text in ``--auf-akzent``. Eine Farbe, die nicht sicher ``#RRGGBB`` ist, gilt als durchgefallen.
@@ -73,16 +78,16 @@ _FARBE_GENAU = frozenset({"color", "background", "background-color", "border-col
                           *(f"border-{s}-color" for s in _SEITEN)})
 _FARB_EIGENSCHAFTEN = _FARBE_GENAU | {"text-decoration"}
 _EIGENSCHAFTEN = frozenset({
-    "border-style", "border-radius", "font-style", "text-align", "justify-content", "align-items", "animation",
+    "border-style", "border-radius", "font-style", "animation",
     *_FARB_EIGENSCHAFTEN,
     *(f"animation-{t}" for t in ("name", "duration", "delay", "timing-function", "fill-mode")),
 })
-_FUNKTIONEN = frozenset("var calc translate translatex translatey scale scalex scaley".split())
+_FUNKTIONEN = frozenset("var translate translatex translatey scale scalex scaley".split())
 _VERSCHIEBEN = frozenset({"translate", "translatex", "translatey"})
 _SKALIEREN = frozenset({"scale", "scalex", "scaley"})
 _WOERTER = frozenset("""
-    none solid dashed dotted double normal italic left right center start end flex-start flex-end
-    space-between stretch underline ease ease-in ease-out ease-in-out linear both forwards backwards
+    none solid dashed dotted double normal italic underline ease ease-in ease-out ease-in-out linear both forwards
+    backwards
 """.split())
 # Woerter je Eigenschaft, wo die allgemeine Liste zu weit waere
 _WOERTER_JE = {"border-style": frozenset({"none"}),
@@ -96,7 +101,7 @@ _WERKBANK_TEXTFARBEN = ("--text", "--leise", "--akzent-text")   # Farben, die di
 _AKZENT_FLAECHEN = frozenset({"deko", "nummer"})                # v2: Grund --akzent, Text --auf-akzent
 _SKALA_MIN, _SKALA_MAX = 0.5, 1.5
 _LAENGE_MAX_PX = 120.0
-_ZEIT_MAX_S = 2.0
+_DAUER_MAX_S = 0.4                       # .rein der Werkbank: animation: rein .4s (vorlagen/stil.css, Zeile 13)
 _KURZ = 40
 
 _WERT_TEIL = re.compile(r"""
@@ -120,6 +125,10 @@ _KLASSE_IM_SELEKTOR = re.compile(r"\.([A-Za-z0-9_-]+)")
 _ERSTE_VARIABLE = re.compile(r"var\([ \t\n\r\f]*(--[A-Za-z0-9_-]+)", re.I)
 _NUR_VARIABLE = re.compile(r"var\([ \t\n\r\f]*(--[A-Za-z0-9_-]+)[ \t\n\r\f]*\)", re.I)
 _EINFACHE_ZAHL = re.compile(r"[0-9]+(?:\.[0-9]+)?|\.[0-9]+")
+_DAUER = re.compile(r"(?P<wert>[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?P<einheit>s|ms)")
+# Verzoegerung: null, oder genau der Takt, den die Werkbank je Element setzt (--d), hoechstens mit Ersatz 0s
+_VERZOEGERUNG = re.compile(r"0s|0ms")
+_VERZOEGERUNG_TAKT = re.compile(r"var\([ \t\n\r\f]*--d[ \t\n\r\f]*(?:,[ \t\n\r\f]*0s[ \t\n\r\f]*)?\)")
 _HEX = re.compile(r"#[0-9A-Fa-f]{6}")
 _WURZEL_ZEILE = re.compile(r"^:root \{ (.*) \}$", re.M)
 _WURZEL_VARIABLE = re.compile(r"(--[a-z-]+):[ ]*([^;]*);")
@@ -157,7 +166,7 @@ class _Befund:
     variablen: list[str] = field(default_factory=list)
     funktionen: list[str] = field(default_factory=list)
     woerter: list[str] = field(default_factory=list)
-    sekunden: list[float] = field(default_factory=list)
+    zeiten: list[str] = field(default_factory=list)           # Zahlen mit s oder ms, wie geschrieben
     laengen: int = 0
     oberste_zahlen: list[str] = field(default_factory=list)   # ohne Einheit, ausserhalb jeder Funktion
 
@@ -390,8 +399,6 @@ def _wert_pruefen(name: str, wert: str, ort: str) -> tuple[list[str], _Befund]:
             funktion = stueck[:-1].lower()
             if funktion not in _FUNKTIONEN:
                 fehler.append(f"{ort}: Funktion {_kurz(funktion)}( ist nicht erlaubt.")
-            elif funktion == "calc" and name != "animation-delay":
-                fehler.append(f"{ort}: calc( ist nur in animation-delay erlaubt, nicht in {name}.")
             stapel.append(funktion)
             befund.funktionen.append(funktion)
             erwarte_variable = funktion == "var"
@@ -447,7 +454,7 @@ def _zahl_pruefen(name: str, stueck: str, ort: str, stapel: list[str], befund: _
         befund.laengen += 1
         return [f"{ort}: {stueck} in {name} ist mehr als {_LAENGE_MAX_PX:g}px."] if wert > _LAENGE_MAX_PX else []
     if einheit in ("s", "ms"):
-        befund.sekunden.append(wert / 1000 if einheit == "ms" else wert)
+        befund.zeiten.append(stueck)
         return []
     if stapel and stapel[-1] in _SKALIEREN and not _SKALA_MIN <= wert <= _SKALA_MAX:
         return [f"{ort}: scale {stueck} liegt nicht zwischen {_SKALA_MIN:g} und {_SKALA_MAX:g}."]
@@ -490,9 +497,10 @@ def _angabe_pruefen(regel: _Regel, angabe: _Angabe, eigene: dict[str, list[str]]
     fehler, befund = _wert_pruefen(name, wert, ort)
     if fehler:
         return fehler
-    if name == "animation-delay":
-        if befund.variablen not in ([], ["--d"]):
-            fehler.append(f"{ort}: animation-delay darf als Variable nur einmal var(--d) nennen.")
+    if name == "animation-duration":
+        fehler += _dauer_pruefen(ort, name, wert)
+    elif name == "animation-delay":
+        fehler += _verzoegerung_pruefen(ort, name, wert)
     elif name in _FARB_EIGENSCHAFTEN:
         fehler += _farben_pruefen(regel, name, wert, befund, eigene)
     elif befund.variablen:
@@ -500,6 +508,7 @@ def _angabe_pruefen(regel: _Regel, angabe: _Angabe, eigene: dict[str, list[str]]
     if name == "animation":
         fehler += [f"{ort}: die Wiederholungszahl {z} ist nicht erlaubt, nur 1." for z in befund.oberste_zahlen
                    if z != "1"]
+        fehler += _kurzform_zeiten_pruefen(ort, befund.zeiten)
     elif name in _WOERTER_JE:
         fehler += [f"{ort}: Wort {w} ist in {name} nicht erlaubt." for w in dict.fromkeys(befund.woerter)
                    if w not in _WOERTER_JE[name]]
@@ -548,24 +557,32 @@ def _keyframes_pruefen(kf: _Keyframes) -> list[str]:
     return fehler
 
 
-def _zeiten_pruefen(blatt: _Blatt) -> list[str]:
-    """Laengste Dauer plus laengste Verzoegerung im ganzen Blatt (Kurzform, animation-delay, in calc)."""
-    dauer = verzoegerung = 0.0
-    for regel in blatt.regeln:
-        for angabe in regel.angaben:
-            if angabe.name not in ("animation", "animation-duration", "animation-delay"):
-                continue
-            sekunden = _wert_pruefen(angabe.name, angabe.wert, "")[1].sekunden
-            if angabe.name == "animation-delay":
-                verzoegerung = max(verzoegerung, sum(sekunden))
-            elif angabe.name == "animation-duration":
-                dauer = max(dauer, sum(sekunden))
-            elif sekunden:
-                dauer, verzoegerung = max(dauer, sekunden[0]), max(verzoegerung, sum(sekunden[1:]))
-    if dauer + verzoegerung > _ZEIT_MAX_S:
-        return [f"Stilblatt: längste Dauer {dauer:g} s und längste Verzögerung {verzoegerung:g} s ergeben zusammen "
-                f"{dauer + verzoegerung:g} s, erlaubt sind höchstens {_ZEIT_MAX_S:g} s."]
-    return []
+def _dauer_pruefen(ort: str, name: str, wert: str) -> list[str]:
+    """Dauer (animation-duration, erste Zeit der Kurzform): genau eine Zahl in s oder ms bis _DAUER_MAX_S."""
+    m = _DAUER.fullmatch(wert)
+    if m and float(m.group("wert")) / (1000 if m.group("einheit") == "ms" else 1) <= _DAUER_MAX_S:
+        return []
+    return [f"{ort}: {name} hat die Dauer „{_kurz(wert)}“; erlaubt ist nur eine Zahl in s oder ms bis "
+            f"{_DAUER_MAX_S:g} s (die Einblendung .rein der Werkbank), ohne var( und calc(."]
+
+
+def _verzoegerung_pruefen(ort: str, name: str, wert: str) -> list[str]:
+    """Verzoegerung: 0s oder 0ms; in animation-delay auch genau var(--d) oder var(--d, 0s)."""
+    if _VERZOEGERUNG.fullmatch(wert) or (name == "animation-delay" and _VERZOEGERUNG_TAKT.fullmatch(wert)):
+        return []
+    return [f"{ort}: {name} hat die Verzögerung „{_kurz(wert)}“; erlaubt sind nur 0s und 0ms, in animation-delay "
+            "auch genau var(--d) oder var(--d, 0s) (der Takt der Werkbank)."]
+
+
+def _kurzform_zeiten_pruefen(ort: str, zeiten: list[str]) -> list[str]:
+    """Zeiten der Kurzform animation: hoechstens zwei, die erste ist die Dauer, die zweite die Verzoegerung."""
+    if len(zeiten) > 2:
+        return [f"{ort}: animation nennt {len(zeiten)} Zeiten („{_kurz(' '.join(zeiten))}“), erlaubt sind "
+                "höchstens zwei: die Dauer, dann die Verzögerung."]
+    fehler = _dauer_pruefen(ort, "animation", zeiten[0]) if zeiten else []
+    if len(zeiten) == 2:
+        fehler += _verzoegerung_pruefen(ort, "animation", zeiten[1])
+    return fehler
 
 
 def stilblatt_pruefen(css: str) -> list[str]:
@@ -582,7 +599,6 @@ def stilblatt_pruefen(css: str) -> list[str]:
             fehler += _angabe_pruefen(regel, angabe, eigene)
     for kf in blatt.keyframes:
         fehler += _keyframes_pruefen(kf)
-    fehler += _zeiten_pruefen(blatt)
     return list(dict.fromkeys(fehler))
 
 

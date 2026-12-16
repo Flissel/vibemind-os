@@ -3,8 +3,9 @@
 Die Textpruefung (``stilblatt.py``) ist nur ein Vorfilter. Ob Text lesbar und im Bild bleibt, entscheidet allein
 diese Pruefung am gerenderten Bild (Entscheidung der Koordination, 16.12.): Ein Skill mit Stilblatt ist nur nutzbar,
 auch im Probelauf, wenn in der Ablage zu genau seinem Inhalt (``Skill.pruefsumme``), zu genau dieser Pruefung
-(``womit``: Skript und Probe-Inhalt) und zu genau der Werkbank, die die Folien baut (``womit.werkbank``), ein
-bestandenes Ergebnis liegt (``bild_freigabe``).
+(``womit.skript``: das Skript samt dem Code, der entscheidet, was gemessen wird, ``PRUEF_CODE``; ``womit.inhalt``:
+der Probe-Inhalt) und zu genau der Werkbank, die die Folien baut (``womit.werkbank``), ein bestandenes Ergebnis
+liegt (``bild_freigabe``).
 
 Ein Ergebnis gilt je Skill und Marke, denn der Kontrast haengt an den Farben der Marke: Es liegt in
 ``<Ablage>/bildpruefung/<name>/<mandant>/`` (``ergebnis_ordner``); ``allgemein`` ist der Ordner fuer das Aussehen der
@@ -25,7 +26,11 @@ Geprueft wird jede Vorlage in jedem der drei Layouts (``PROBE_LAYOUTS``, ``PROBE
 Was die Bildpruefung nicht sieht: was ein Element ausserhalb seines Kastens malt oder wie es Gemaltes veraendert
 (box-shadow, outline, text-shadow, filter, backdrop-filter, clip-path, mask, mix-blend-mode, -webkit-text-fill-color,
 -webkit-text-stroke, text-indent, Pseudo-Elemente). Darum laesst die Textpruefung (``stilblatt._EIGENSCHAFTEN``) keine
-dieser Eigenschaften zu; eine neue Eigenschaft braucht zuerst eine Bildpruefung, die ihre Wirkung sieht.
+dieser Eigenschaften zu; eine neue Eigenschaft braucht zuerst eine Bildpruefung, die ihre Wirkung sieht. Sie sieht
+auch nur die Probe-Folien im Endzustand: keine Zeit (das Skript setzt Dauer und Verzoegerung auf 0) und nichts, was
+nur echte Seiten tragen (die Karte "Mehr dazu", das Logo ohne Erklaer-Rahmen, die Figur, Bilder). Keine erlaubte
+Eigenschaft bewegt Text in Ruhe oder in der Zeit; eine, die das tut, braucht zuerst eine Probe, die die Ebenen
+echter Seiten zeigt (Karte, Logo, Figur, Bilder), und ein Messskript, das die Zeit sieht.
 
 Das Modul startet nichts und schreibt nichts; ``bild_freigabe`` liest nur ``<Ablage>/bildpruefung/<name>/``.
 """
@@ -46,8 +51,9 @@ from .skill import Skill
 from .stilblatt import KONTRAST_MIN
 
 # 2: jede Vorlage in den drei Layouts (27 Folien). 3: womit.werkbank deckt alles, was die Seite baut (Vorlagen,
-# video_slides.py, huelle.py). Ein Ergebnis einer aelteren Version fehlt.
-PRUEF_VERSION = 3
+# video_slides.py, huelle.py). 4: womit.skript deckt auch PRUEF_CODE; die Textpruefung streicht Ausrichtung und
+# Zeiten ueber den Takt der Werkbank. Ein Ergebnis einer aelteren Version fehlt.
+PRUEF_VERSION = 4
 ERGEBNIS_DATEI = "ergebnis.json"
 ERGEBNIS_MAX_BYTES = 256 * 1024
 GRUND_MAX = 200
@@ -57,6 +63,13 @@ PROBE_INHALT_DATEI = Path(__file__).resolve().parent / "probe_inhalt.json"     #
 WERKBANK_VORLAGEN = Path(video_slides.__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
 WERKBANK_CODE = {"video_slides.py": Path(video_slides.__file__).resolve(),
                  "huelle.py": Path(__file__).resolve().parent / "huelle.py"}
+# Was entscheidet, ob und wie eine Regel gemessen wird (womit.skript, neben dem Text des Pruefskripts): die
+# Textpruefung, die vorab festlegt, was ein Stilblatt ueberhaupt darf, der Abgleich der Selektoren mit den
+# Probe-Folien (Zustandsklassen, Kommentare) und die Probe, die Folien baut, rendert und auswertet. Name im Ergebnis
+# je Datei: der Schluessel hier.
+PRUEF_CODE = {"stilblatt.py": Path(__file__).resolve().parent / "stilblatt.py",
+              "selektoren.py": Path(__file__).resolve().parent / "selektoren.py",
+              "probe.py": Path(__file__).resolve().parent / "probe.py"}
 WOMIT_SCHLUESSEL = ("skript", "inhalt", "werkbank", "marke")
 
 # Groesse der Folie: .wurzel { width: 1920px; height: 1080px } (video_werkbank/vorlagen/stil.css, Zeile 4)
@@ -173,9 +186,25 @@ def _summe(daten: bytes) -> str:
     return hashlib.sha256(daten).hexdigest()
 
 
+def _eintraege_summe(eintraege: list[tuple[str, bytes]]) -> str:
+    """sha256 hex ueber je Eintrag ``<name>\\n<laenge>\\n<bytes>\\n``."""
+    summe = hashlib.sha256()
+    for name, daten in eintraege:
+        summe.update(f"{name}\n{len(daten)}\n".encode("utf-8") + daten + b"\n")
+    return summe.hexdigest()
+
+
+def _datei_lesen(pfad: Path) -> bytes:
+    """Die Bytes einer Datei mit ``\\r\\n`` als ``\\n`` (ein Arbeitsbaum mit autocrlf ergibt dieselbe Summe)."""
+    return Path(pfad).read_bytes().replace(b"\r\n", b"\n")
+
+
 def skript_summe() -> str:
-    """sha256 hex des Textes, den ``pruefskript()`` liefert."""
-    return _summe(pruefskript().encode("utf-8"))
+    """sha256 hex ueber ``pruefskript`` (der Text, den ``pruefskript()`` liefert), dann je Datei aus ``PRUEF_CODE`` in
+    dieser Reihenfolge, je ``<name>\\n<laenge>\\n<bytes>\\n`` wie ``werkbank_summe`` (Bytes mit ``\\r\\n`` als
+    ``\\n``). Keine absoluten Pfade. ``OSError``, wenn eine Datei nicht lesbar ist."""
+    return _eintraege_summe([("pruefskript", pruefskript().encode("utf-8")),
+                             *((name, _datei_lesen(pfad)) for name, pfad in PRUEF_CODE.items())])
 
 
 def inhalt_summe() -> str:
@@ -185,7 +214,8 @@ def inhalt_summe() -> str:
 
 def pruefstand() -> dict[str, str]:
     """Der heutige Stand von Pruefung und Werkbank: ``{"skript": skript_summe(), "inhalt": inhalt_summe(),
-    "werkbank": werkbank_summe()}``. Ein Ergebnis gilt nur, wenn es mit genau diesem Stand gemessen wurde.
+    "werkbank": werkbank_summe()}`` (``skript`` deckt auch ``PRUEF_CODE``). Ein Ergebnis gilt nur, wenn es mit
+    genau diesem Stand gemessen wurde.
     ``OSError``, wenn eine Datei nicht lesbar ist."""
     return {"skript": skript_summe(), "inhalt": inhalt_summe(), "werkbank": werkbank_summe()}
 
@@ -207,11 +237,7 @@ def werkbank_summe() -> str:
     """sha256 hex ueber je Datei aus ``werkbank_dateien`` ``<name>\\n<laenge>\\n<bytes>\\n``. Die Bytes mit
     ``\\r\\n`` als ``\\n`` (ein Arbeitsbaum mit autocrlf ergibt dieselbe Summe), die Laenge die der so
     gelesenen Bytes. Keine absoluten Pfade. ``OSError``, wenn eine Datei nicht lesbar ist."""
-    summe = hashlib.sha256()
-    for name, pfad in werkbank_dateien():
-        daten = pfad.read_bytes().replace(b"\r\n", b"\n")
-        summe.update(f"{name}\n{len(daten)}\n".encode("utf-8") + daten + b"\n")
-    return summe.hexdigest()
+    return _eintraege_summe([(name, _datei_lesen(pfad)) for name, pfad in werkbank_dateien()])
 
 
 def marke_summe(marke: dict | None, skill: Skill) -> str:
@@ -1053,9 +1079,10 @@ def bild_freigabe(skill: Skill, wurzel: Path | None = None, *, mandant: str | No
     ``pruefstand()``, ``womit.marke`` wie erwartet, und bestanden, wie die Sperre es selbst aus dem Ergebnis ableitet
     (``fehler`` leer, alle ``PROBE_FOLIEN`` da, je ``skript_lief`` in beiden Renders, kein Befund mit Stilblatt,
     Rahmen gleich, und ``bestanden is True``). Sonst: ``Skill <name>: Bildprüfung fehlt für Marke <mandant>.`` (auch:
-    unlesbar, Verknuepfung, falsche Form, ``womit`` fehlt, eine aeltere ``version``, eine Datei der Werkbank nicht
-    lesbar), ``… für Marke <mandant> ist veraltet (der Skill wurde seit der Probe geändert).``, ``… (die Prüfung
-    selbst wurde seither geändert).``, ``… (die Werkbank, die die Folien baut, wurde seither geändert).``,
+    unlesbar, Verknuepfung, falsche Form, ``womit`` fehlt, eine aeltere ``version``, eine Datei der Werkbank oder
+    aus ``PRUEF_CODE`` nicht lesbar), ``… für Marke <mandant> ist veraltet (der Skill wurde seit der Probe
+    geändert).``, ``… (die Prüfung selbst wurde seither geändert).`` (auch: eine Datei aus ``PRUEF_CODE``),
+    ``… (die Werkbank, die die Folien baut, wurde seither geändert).``,
     ``… (gefragt ohne passende Werte der Marke; ohne sie gilt keine Prüfung).``, ``… (die Werte der Marke wurden
     seither geändert).`` oder ``… für Marke <mandant> nicht bestanden: <Grund>``. Ein ungueltiger ``mandant``
     (``grenzen.MANDANT`` genau) ist ``Skill <name>: Bildprüfung fehlt.``; aus ihm wird kein Pfad gebaut.

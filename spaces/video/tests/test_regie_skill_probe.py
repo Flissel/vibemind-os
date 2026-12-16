@@ -495,8 +495,8 @@ def test_regel_nur_fuer_ein_layout_wird_gemessen(tmp_path: Path, stilblatt: str,
 
 def test_selektor_ohne_treffer_scheitert_vor_dem_render(tmp_path: Path) -> None:
     """.mit-bild zeigt keine Probe-Folie: die Regel wuerde nie gemessen, also rendert die Probe nicht."""
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=".kopf, .mit-bild .kopf { text-align: left; }\n"
-                                                         ".punkte li:first-child { text-align: left; }\n")
+    s = dataclasses.replace(_kopie(tmp_path), stilblatt=".kopf, .mit-bild .kopf { font-style: italic; }\n"
+                                                         ".punkte li:first-child { font-style: italic; }\n")
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
     assert r.aufrufe == [] and r.bauordner == {}
@@ -508,8 +508,8 @@ def test_selektor_ohne_treffer_scheitert_vor_dem_render(tmp_path: Path) -> None:
     assert gespeichert == ergebnis and sorted(p.name for p in _ziel(s).iterdir()) == ["ergebnis.json"]
 
 
-@pytest.mark.parametrize("blatt", [".zoom .rein { text-align: right; }\n",
-                                   ".zoom .inhalt { justify-content: flex-end; align-items: flex-end; }\n"])
+@pytest.mark.parametrize("blatt", [".zoom .rein { font-style: italic; }\n",
+                                   ".zoom .inhalt { border-radius: 4px; }\n"])
 def test_zustands_klasse_scheitert_vor_dem_render(tmp_path: Path, blatt: str) -> None:
     """.zoom tragen echte lange Szenen auf jeder Vorlage, die Probe nur auf bildschirm (Entscheidung H1)."""
     s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
@@ -524,9 +524,9 @@ def test_zustands_klasse_scheitert_vor_dem_render(tmp_path: Path, blatt: str) ->
 
 
 @pytest.mark.parametrize("blatt, selektor", [
-    (".agenda/**/li { text-align: left; }\n", ".agenda li"),
-    (".kopf/* x */.mittel { text-align: left; }\n", ".kopf .mittel"),
-    (".kopf /* vor der Klammer */ { text-align: left; }\n", ".kopf"),
+    (".agenda/**/li { font-style: italic; }\n", ".agenda li"),
+    (".kopf/* x */.mittel { font-style: italic; }\n", ".kopf .mittel"),
+    (".kopf /* vor der Klammer */ { font-style: italic; }\n", ".kopf"),
 ])
 def test_kommentar_im_selektor_scheitert_vor_dem_render(tmp_path: Path, blatt: str, selektor: str) -> None:
     """In CSS ist ein Kommentar kein Leerraum (.a/**/.b heisst .a.b); die Regel wuerde anders gemessen (I)."""
@@ -539,7 +539,7 @@ def test_kommentar_im_selektor_scheitert_vor_dem_render(tmp_path: Path, blatt: s
 
 
 def test_kommentar_vor_der_regel_ist_erlaubt(tmp_path: Path) -> None:
-    blatt = "/* vorn */\n.kopf { text-align: left; }\n/* zwischen */ .zitat { text-align: left; }\n"
+    blatt = "/* vorn */\n.kopf { font-style: italic; }\n/* zwischen */ .zitat { font-style: italic; }\n"
     s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
@@ -549,7 +549,7 @@ def test_kommentar_vor_der_regel_ist_erlaubt(tmp_path: Path) -> None:
 def test_selektor_ohne_treffer_entfernt_alte_bilder(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     probe_folien(s, renderer=_Attrappe())
-    neu = dataclasses.replace(s, stilblatt=".mit-bild .kopf { text-align: left; }\n")
+    neu = dataclasses.replace(s, stilblatt=".mit-bild .kopf { font-style: italic; }\n")
     probe_folien(neu, renderer=_Attrappe())
     assert sorted(p.name for p in _ziel(s).iterdir()) == ["ergebnis.json"]
 
