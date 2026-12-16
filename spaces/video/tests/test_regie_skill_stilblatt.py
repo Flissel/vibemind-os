@@ -613,8 +613,9 @@ _ANFANG_SATZ = ("@keyframes {name}: der Schritt from (oder 0%) braucht genau ein
 def test_anfang_aus_dem_review_abgelehnt() -> None:
     css = ("@keyframes skill-weit { from { transform: translate(120px, -120px) scale(1.5); } }"
            " .punkte li { animation-name: skill-weit; }")
-    # Regel O3: der Name ohne Fuelle in derselben Regel ist ein zweiter Verstoss, mit eigenem Satz.
+    # Regel O3 und Regel Q: der Name ohne Fuelle und ohne Dauer in derselben Regel sind zwei weitere Verstoesse.
     assert stilblatt.stilblatt_pruefen(css) == [_OHNE_FUELLE_SATZ.format(s=".punkte li"),
+                                                _OHNE_DAUER_SATZ.format(s=".punkte li"),
                                                 _ANFANG_SATZ.format(name="skill-weit")]
     assert stilblatt.stilblatt_pruefen(css.split(" .punkte")[0]) == [_ANFANG_SATZ.format(name="skill-weit")]
 
@@ -652,6 +653,7 @@ def test_jeder_block_zaehlt() -> None:
     css = ("@keyframes skill-gut { from { opacity: 0 } } @keyframes skill-b { from { opacity: 1 } }"
            " @keyframes skill-c { 0% { transform: scale(1.2) } } .rein { animation-name: skill-gut; }")
     assert stilblatt.stilblatt_pruefen(css) == [_OHNE_FUELLE_SATZ.format(s=".rein"),     # Regel O3
+                                                _OHNE_DAUER_SATZ.format(s=".rein"),      # Regel Q
                                                 _ANFANG_SATZ.format(name="skill-b"),
                                                 _ANFANG_SATZ.format(name="skill-c")]
 
@@ -717,7 +719,7 @@ def test_name_ohne_fuelle_in_derselben_regel_abgelehnt() -> None:
 
 @pytest.mark.parametrize("rumpf", [
     "animation-name: skill-a; animation-duration: .4s; animation-fill-mode: both",
-    "animation-fill-mode: backwards; animation-name: skill-a",
+    "animation-fill-mode: backwards; animation-name: skill-a; animation-duration: 400ms",
     "animation: skill-a .4s both; animation-name: skill-a",
     "animation-name: none",
     "animation: none",
@@ -727,8 +729,11 @@ def test_name_mit_fuelle_in_derselben_regel_erlaubt(rumpf: str) -> None:
 
 
 @pytest.mark.parametrize("css", [
-    _KF_A + ".punkte li { animation-name: skill-a } .punkte li { animation-fill-mode: both }",       # andere Regel, selber Selektor
-    _KF_A + ".punkte li { animation-fill-mode: both; animation: none; animation-name: skill-a }",    # none setzt zurueck
+    # andere Regel, selber Selektor
+    _KF_A + ".punkte li { animation-name: skill-a; animation-duration: .4s }"
+            " .punkte li { animation-fill-mode: both }",
+    # none setzt zurueck
+    _KF_A + ".punkte li { animation-fill-mode: both; animation: none; animation-name: skill-a }",
     _KF_A + ".punkte li { animation: skill-a .4s both; animation: none; animation-name: skill-a }",
 ])
 def test_name_ohne_wirksame_fuelle_abgelehnt(css: str) -> None:
@@ -736,9 +741,45 @@ def test_name_ohne_wirksame_fuelle_abgelehnt(css: str) -> None:
 
 
 def test_fuelle_fehler_je_regel_einmal() -> None:
-    css = _KF_A + ".punkte li, .rein { animation-name: skill-a; animation-fill-mode: forwards }"
+    css = _KF_A + (".punkte li, .rein { animation-name: skill-a; animation-duration: .4s;"
+                   " animation-fill-mode: forwards }")
     assert stilblatt.stilblatt_pruefen(css) == [
         _FUELLE_SATZ.format(s=".punkte li, .rein", name="animation-fill-mode", wert="forwards")]
+
+
+# Regel Q: Eine Regel, die eine Einblendung skill-… nennt, setzt ihre Dauer selbst. Sonst gaelte die Dauer einer
+# Regel der Werkbank fuer dasselbe Element (.marke: 0,7 s), und die Grenze von 0,4 s waere keine.
+
+_OHNE_DAUER_SATZ = ("Regel {s}: animation-name nennt eine Einblendung, aber die Regel setzt selbst keine Dauer "
+                    "(animation-duration bis 0.4 s oder die Kurzform animation). Ohne sie gälte die Dauer einer "
+                    "Regel der Werkbank, und die Einblendung dauerte länger als erlaubt.")
+
+
+def test_einblendung_ohne_eigene_dauer_abgelehnt() -> None:
+    css = _KF_A + ".erklaer .punkte .marke{animation-name:skill-a;animation-fill-mode:both}"
+    assert stilblatt.stilblatt_pruefen(css) == [_OHNE_DAUER_SATZ.format(s=".erklaer .punkte .marke")]
+
+
+def test_einblendung_mit_eigener_dauer() -> None:
+    css = _KF_A + ".erklaer .punkte .marke{animation-name:skill-a;animation-fill-mode:both;animation-duration: .4s}"
+    assert stilblatt.stilblatt_pruefen(css) == []
+    zu_lang = css.replace(".4s", ".5s")
+    assert stilblatt.stilblatt_pruefen(zu_lang) == [
+        "Regel .erklaer .punkte .marke: animation-duration hat die Dauer „.5s“; erlaubt ist nur eine Zahl in s oder ms "
+        "bis 0.4 s (die Einblendung .rein der Werkbank), ohne var( und calc(."]
+
+
+@pytest.mark.parametrize("rumpf, gut", [
+    ("animation-duration: .2s; animation-name: skill-a; animation-fill-mode: both", True),     # vorher zaehlt auch
+    ("animation: skill-a .4s both", True),
+    ("animation: skill-a both", True),                                  # die Kurzform setzt die Dauer auf 0s
+    ("animation: none; animation-name: skill-a; animation-fill-mode: both", True),
+    ("animation-name: skill-a; animation-fill-mode: both; animation-name: none", True),
+    ("animation-name: skill-a; animation-fill-mode: both; animation-delay: var(--d)", False),
+])
+def test_dauer_der_regel(rumpf: str, gut: bool) -> None:
+    erwartet = [] if gut else [_OHNE_DAUER_SATZ.format(s=".punkte li")]
+    assert stilblatt.stilblatt_pruefen(f"{_KF_A}.punkte li {{ {rumpf} }}") == erwartet
 
 
 def test_muster_haelt_den_anfang() -> None:

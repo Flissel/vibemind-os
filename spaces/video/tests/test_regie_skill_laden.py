@@ -298,3 +298,71 @@ def test_skill_kopieren_passt_an(tmp_path: Path) -> None:
     assert s.stil["aussehen"]["akzent"]["wert"] == "#22AA66"
     assert s.stil["aussehen"]["grund"]["wert"] == "hell"
     assert _json(MUSTER_SKILL / "herkunft.json")["stand"] == "entwurf"
+
+
+# --- Schlusspruefung: der Kopf von SKILL.md ist dreifach begrenzt ------------------------------------------------
+
+
+def _bombe(tiefe: int) -> str:
+    """Ein Kopf, dessen Verweise sich je Stufe verzehnfachen (``name: *a<tiefe>``)."""
+    zeilen = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"]
+    for i in range(1, tiefe + 1):
+        zeilen.append(f"a{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * 10) + "]")
+    zeilen += [f"name: *a{tiefe}", "description: x"]
+    return "---\n" + "\n".join(zeilen) + "\n---\nAnleitung\n"
+
+
+def test_kopf_mit_ankern_wird_schnell_abgelehnt() -> None:
+    import time
+    anfang = time.perf_counter()
+    fehler = skill_md_pruefen(_bombe(9), "x")
+    assert time.perf_counter() - anfang < 5
+    assert fehler == ["SKILL.md: der Kopf darf keine Anker oder Verweise enthalten."]
+    # auch ein einzelner Anker ohne Verweis und ein Verweis allein
+    assert skill_md_pruefen("---\nname: &n x\ndescription: Ein Satz.\n---\nText\n", "x") == [
+        "SKILL.md: der Kopf darf keine Anker oder Verweise enthalten."]
+    assert skill_md_pruefen("---\nname: *n\ndescription: Ein Satz.\n---\nText\n", "x")
+
+
+def test_kopf_zu_tief_verschachtelt() -> None:
+    satz = f"SKILL.md: der Kopf ist tiefer verschachtelt als {skill.KOPF_TIEFE_MAX} Ebenen."
+    flach = "---\nname: x\ndescription: Ein Satz.\nmetadata:\n  a: b\nallowed-tools: [eins, zwei]\n---\nText\n"
+    assert skill_md_pruefen(flach, "x") == []                       # zwei Ebenen braucht ein gueltiger Kopf
+    tief = "---\nname: x\ndescription: Ein Satz.\nmetadata:\n  a:\n    b: c\n---\nText\n"
+    assert skill_md_pruefen(tief, "x") == [satz]
+    assert skill_md_pruefen("---\nname: x\ndescription: Ein Satz.\nliste: [[x]]\n---\nText\n", "x") == [satz]
+
+
+def test_kopf_aus_zehntausend_klammern_ohne_rekursion() -> None:
+    import time
+    anfang = time.perf_counter()
+    fehler = skill_md_pruefen("---\nname: " + "[" * 10_000 + "\n---\nText\n", "x")
+    assert time.perf_counter() - anfang < 5
+    assert fehler == [f"SKILL.md: der Kopf ist tiefer verschachtelt als {skill.KOPF_TIEFE_MAX} Ebenen."]
+    fehler = skill_md_pruefen("---\n" + "- " * 5_000 + "x\n---\nText\n", "x")
+    assert fehler == [f"SKILL.md: der Kopf ist tiefer verschachtelt als {skill.KOPF_TIEFE_MAX} Ebenen."]
+
+
+def test_grosser_kopf_wird_vor_dem_yaml_abgelehnt(monkeypatch: pytest.MonkeyPatch) -> None:
+    def nie(*args: object, **kwargs: object) -> None:
+        raise AssertionError("YAML darf hier nicht gelesen werden")
+
+    monkeypatch.setattr(skill.yaml, "parse", nie)
+    monkeypatch.setattr(skill.yaml, "safe_load", nie)
+    gross = "---\nname: x\ndescription: " + "a" * skill.SKILL_MD_MAX + "\n---\nText\n"
+    assert skill_md_pruefen(gross, "x") == [
+        f"SKILL.md: hat {len(gross)} Zeichen, erlaubt sind höchstens {skill.SKILL_MD_MAX}."]
+
+
+def test_zeigen_reprt_nur_text_und_kuerzt_vorher() -> None:
+    assert skill._zeigen("abc") == "'abc'"
+    lang = skill._zeigen("x" * 10_000)
+    assert len(lang) <= 60 and lang.endswith("…")
+    assert skill._zeigen(["x"] * 10_000) == "<list>"
+    assert skill._zeigen(None) == "<NoneType>" and skill._zeigen(7) == "<int>"
+
+    class Teuer:
+        def __repr__(self) -> str:
+            raise AssertionError("repr darf nicht laufen")
+
+    assert skill._zeigen(Teuer()) == "<Teuer>"

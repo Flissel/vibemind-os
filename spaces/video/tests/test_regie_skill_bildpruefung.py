@@ -373,8 +373,10 @@ _NICHT_SICHTBAR = ("Die Bildpruefung sieht nicht, was ein Element ausserhalb sei
                    "zuerst eine Probe, die die Ebenen echter Seiten zeigt (Karte, Logo, Figur, Bilder), und ein "
                    "Messskript, das die Zeit sieht.")
 _BEWEGT_NICHT = ("Keine erlaubte Eigenschaft bewegt Text in Ruhe; in der Zeit erscheint Text hoechstens frueher als "
-                 "in der Werkbank, nie spaeter, bewegt sich hoechstens 0,4 s und wartet unsichtbar, denn jede "
-                 "Einblendung haelt bis zu ihrem Takt einen Anfang mit opacity 0. Eine Eigenschaft, die mehr tut, "
+                 "in der Werkbank, nie spaeter, bewegt sich hoechstens 0,4 s (jede Regel, die eine Einblendung "
+                 "skill-… nennt, setzt ihre Dauer selbst, Regel Q der Textpruefung; sonst gaelte die laengere einer "
+                 "Regel der Werkbank) und wartet unsichtbar, denn jede Einblendung haelt bis zu ihrem Takt einen "
+                 "Anfang mit opacity 0. Eine Eigenschaft, die mehr tut, "
                  "braucht zuerst eine Probe, die die Ebenen echter Seiten zeigt (Karte, Logo, Figur, Bilder), und ein "
                  "Messskript, das die Zeit sieht.")
 

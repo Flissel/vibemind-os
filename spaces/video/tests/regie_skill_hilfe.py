@@ -276,12 +276,6 @@ class RendererAttrappe:
                 return self.pixel_tabelle[name]
         return None
 
-    def pixel(self, mp4: Path, sekunde: float, x: int, y: int) -> tuple[int, int, int]:
-        assert mp4.is_file()
-        self.aufrufe.append(("pixel", self._folie, self._art, sekunde, (x, y)))
-        wert = self._pixel_wert()
-        return UNAUFFAELLIG if wert is None else wert
-
     def _streifen(self) -> bytes:
         x0, y0, breite, hoehe = MARKER_STREIFEN
         farben = {name: UNAUFFAELLIG for name in MARKER}

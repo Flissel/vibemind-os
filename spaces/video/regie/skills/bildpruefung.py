@@ -33,11 +33,13 @@ dieser Eigenschaften zu; eine neue Eigenschaft braucht zuerst eine Bildpruefung,
 auch nur die Probe-Folien im Endzustand: keine Zeit (das Skript setzt Dauer und Verzoegerung auf 0) und nichts, was
 nur echte Seiten tragen (die Karte "Mehr dazu", das Logo ohne Erklaer-Rahmen, die Figur, Bilder). Keine erlaubte
 Eigenschaft bewegt Text in Ruhe; in der Zeit erscheint Text hoechstens frueher als in der Werkbank, nie spaeter,
-bewegt sich hoechstens 0,4 s und wartet unsichtbar, denn jede Einblendung haelt bis zu ihrem Takt einen Anfang mit
-opacity 0. Eine Eigenschaft, die mehr tut, braucht zuerst eine Probe, die die Ebenen echter Seiten zeigt (Karte, Logo,
-Figur, Bilder), und ein Messskript, das die Zeit sieht. Unsichtbar wartet Text, weil der Schritt from jeder
-Einblendung genau ein opacity 0 traegt (Regel N; vor dem Render geprueft von ``selektoren.sichtbarer_anfang``) und die
-Fuelle both oder backwards diesen Schritt haelt, bis der Takt kommt (Regel O, in der Textpruefung).
+bewegt sich hoechstens 0,4 s (jede Regel, die eine Einblendung skill-… nennt, setzt ihre Dauer selbst, Regel Q der
+Textpruefung; sonst gaelte die laengere einer Regel der Werkbank) und wartet unsichtbar, denn jede Einblendung haelt
+bis zu ihrem Takt einen Anfang mit opacity 0. Eine Eigenschaft, die mehr tut, braucht zuerst eine Probe, die die
+Ebenen echter Seiten zeigt (Karte, Logo, Figur, Bilder), und ein Messskript, das die Zeit sieht. Unsichtbar wartet
+Text, weil der Schritt from jeder Einblendung genau ein opacity 0 traegt (Regel N; vor dem Render geprueft von
+``selektoren.sichtbarer_anfang``) und die Fuelle both oder backwards diesen Schritt haelt, bis der Takt kommt (Regel O,
+in der Textpruefung).
 
 Das Modul startet nichts und schreibt nichts; ``bild_freigabe`` liest nur ``<Ablage>/bildpruefung/<name>/``.
 """

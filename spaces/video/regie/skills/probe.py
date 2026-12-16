@@ -59,12 +59,11 @@ from .bildpruefung import (ABSOLUTE_BEFUNDE, BEFUNDE, BILD_BREITE, BILD_HOEHE, B
 from .grenzen import ALLGEMEIN, MANDANT, NAME
 from .huelle import marke_mit_skill, szene_html
 from .selektoren import KOMMENTAR, ZUSTAND, Ungemessen, kurz, sichtbarer_anfang, ungemessen_gruende
-from .skill import Skill, SkillFehler
+from .skill import Skill, SkillFehler, skill_laden
 from .stilblatt import KONTRAST_MIN
 
 PROBE_DAUER_S = 4.0
 STANDBILD_BEI_S = 3.5
-MARKER_PUNKT = (12, 12)
 PROBE_ERKLAER = {"firma": "Musterfirma", "titel": "Probe", "stufe": "Probe", "stufe_nr": 1, "stufen": 3}
 # Je Layout die Szene: Nummer 1, 2, 3 ergibt ueber video_slides.layout_variante v0, v1, v2; keine Blende
 PROBE_SZENEN = {layout: {"nr": layout + 1, "uebergang": "schnitt"} for layout in PROBE_LAYOUTS}
@@ -112,13 +111,11 @@ _SZENE_ANFANG = '<div id="szene" '
 
 
 class Renderer(Protocol):
-    """Rendert eine Folie und liest aus dem Video ein Standbild, einen Pixel und einen Bereich (rgb24)."""
+    """Rendert eine Folie und liest aus dem Video ein Standbild und einen Bereich (rgb24)."""
 
     def rendern(self, html_datei: Path, ziel_mp4: Path) -> None: ...
 
     def standbild(self, mp4: Path, sekunde: float, ziel_png: Path) -> None: ...
-
-    def pixel(self, mp4: Path, sekunde: float, x: int, y: int) -> tuple[int, int, int]: ...
 
     def bereich(self, mp4: Path, sekunde: float, x: int, y: int, breite: int, hoehe: int) -> bytes: ...
 
@@ -137,11 +134,6 @@ class FolienMessung:
 
 
 # --- Marker -----------------------------------------------------------------------------------
-
-
-def marker_gesetzt(rgb: tuple[int, int, int]) -> bool:
-    """Ist der Pixel ein gesetzter Befund-Marker (Magenta, nach der Kodierung des Videos)?"""
-    return ist_gesetzt(rgb, "magenta")
 
 
 def _bytes_pruefen(daten: object, breite: int, hoehe: int, was: str) -> bytes:
@@ -403,6 +395,24 @@ def _abgewiesen(name: str | None, mandant: str | None, skill: Skill, satz: str) 
             "womit": None, "bestanden": False, "folien": {}, "fehler": [satz], "hinweise": [], "vorbestehend": []}
 
 
+NICHT_LADBAR = "Der Skill-Ordner lässt sich nicht laden; Probe-Folien werden nicht geschrieben."
+NICHT_AUF_DER_PLATTE = "Der Skill im Speicher ist nicht der auf der Platte; Probe-Folien werden nicht geschrieben."
+
+
+def _wie_auf_der_platte(skill: Skill) -> str | None:
+    """``None``, wenn ``skill_laden(skill.ordner)`` jetzt genau diesen Skill liefert (Name, Pruefsumme, ``stil``,
+    ``stilblatt``, ``anleitung``); sonst der Satz. Die Pruefsumme allein reicht nicht: ein mit ``dataclasses.replace``
+    veraendertes Objekt behaelt sie, und die Probe wuerde ein Stilblatt bewerten, das nie im Ordner stand, und das
+    Ergebnis an die Pruefsumme des Ordners binden. Wirft nie."""
+    try:
+        frisch = skill_laden(Path(skill.ordner))
+    except Exception:   # noqa: BLE001 - jeder Fehler beim Laden heisst: nicht pruefen
+        return NICHT_LADBAR
+    gleich = (frisch.name == skill.name and frisch.pruefsumme == skill.pruefsumme and frisch.stil == skill.stil
+              and frisch.stilblatt == skill.stilblatt and frisch.anleitung == skill.anleitung)
+    return None if gleich else NICHT_AUF_DER_PLATTE
+
+
 def _bild_entfernen(ziel_png: Path) -> None:
     with contextlib.suppress(OSError):
         ziel_png.unlink(missing_ok=True)
@@ -486,7 +496,9 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
 
     Nichts gerendert und nichts geschrieben (auch kein ``ergebnis.json``; ein altes bleibt, es gilt nur fuer seine
     Pruefsumme und seinen Pruefstand) wird, wenn Name oder Marke die Namensregel nicht erfuellen, ``marke`` nicht zur
-    Kennung passt, es keine Ablage gibt, HyperFrames nicht eingerichtet ist und kein anderer Renderer als
+    Kennung passt, ``skill`` nicht genau der ist, den ``skill_laden(skill.ordner)`` jetzt liefert (gleiche
+    Pruefsumme, ``stil``, ``stilblatt`` und ``anleitung``; ``NICHT_AUF_DER_PLATTE``, ``NICHT_LADBAR``), es keine
+    Ablage gibt, HyperFrames nicht eingerichtet ist und kein anderer Renderer als
     ``WerkbankRenderer`` gegeben ist (ohne ``renderer`` wird ``WerkbankRenderer`` genommen), ``womit`` nicht lesbar
     ist oder ``bildpruefung``, ``<name>`` oder ``<mandant>`` in der Ablage eine Verknuepfung oder kein Ordner ist."""
     name = skill.name if isinstance(skill.name, str) and NAME.fullmatch(skill.name) else None
@@ -500,6 +512,9 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
         return _abgewiesen(name, mandant, skill, MARKE_ZU_VIEL)
     if mandant != ALLGEMEIN and not isinstance(marke, dict):
         return _abgewiesen(name, mandant, skill, MARKE_FEHLT.format(mandant=mandant))
+    anders = _wie_auf_der_platte(skill)
+    if anders is not None:
+        return _abgewiesen(name, mandant, skill, anders)
     if wurzel is None:
         wurzel = ablage()
     if wurzel is None or not Path(wurzel).is_dir():
@@ -581,19 +596,11 @@ def standbild_argumente(mp4: Path, sekunde: float, ziel: Path) -> list[str]:
 
 
 def bereich_argumente(mp4: Path, sekunde: float, x: int, y: int, breite: int, hoehe: int, ziel: Path) -> list[str]:
-    """ffmpeg: ein Bereich bei ``sekunde`` als rohe Bytes RGB (rgb24, zeilenweise). Wie bei ``pixel_argumente`` wird
-    vor dem Zuschnitt nach RGB gewandelt, damit der Zuschnitt nicht an der Farbunterabtastung (yuv420p) rundet."""
+    """ffmpeg: ein Bereich bei ``sekunde`` als rohe Bytes RGB (rgb24, zeilenweise). Vor dem Zuschnitt wird nach RGB
+    gewandelt, damit der Zuschnitt nicht an der Farbunterabtastung des Videos (yuv420p) rundet."""
     return ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{sekunde:.3f}", "-i", str(mp4),
             "-frames:v", "1", "-vf", f"format=rgb24,crop={breite}:{hoehe}:{x}:{y}", "-f", "rawvideo",
             "-pix_fmt", "rgb24", str(ziel)]
-
-
-def pixel_argumente(mp4: Path, sekunde: float, x: int, y: int, ziel: Path) -> list[str]:
-    """ffmpeg: ein Pixel bei ``sekunde`` an ``(x, y)`` als drei rohe Bytes RGB. Vor dem Zuschnitt wird nach RGB
-    gewandelt, damit 1x1 nicht an der Farbunterabtastung des Videos (yuv420p) gerundet wird."""
-    return ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{sekunde:.3f}", "-i", str(mp4),
-            "-frames:v", "1", "-vf", f"format=rgb24,crop=1:1:{x}:{y}", "-f", "rawvideo", "-pix_fmt", "rgb24",
-            str(ziel)]
 
 
 def _ffmpeg(args: list[str], zeitlimit_s: float = FFMPEG_ZEITLIMIT_S) -> None:
@@ -656,18 +663,6 @@ class WerkbankRenderer:
         _ffmpeg(standbild_argumente(Path(mp4), sekunde, ziel_png))
         if not ziel_png.is_file():
             raise RenderFehler("Das Standbild fehlt.")
-
-    def pixel(self, mp4: Path, sekunde: float, x: int, y: int) -> tuple[int, int, int]:
-        try:
-            with tempfile.TemporaryDirectory(prefix="probe-pixel-", ignore_cleanup_errors=True) as tmp:
-                ziel = Path(tmp) / "pixel.rgb"
-                _ffmpeg(pixel_argumente(Path(mp4), sekunde, x, y, ziel))
-                daten = ziel.read_bytes() if ziel.is_file() else b""
-        except OSError as ausnahme:
-            raise RenderFehler(f"Der Pixel ließ sich nicht lesen ({type(ausnahme).__name__}).") from None
-        if len(daten) != 3:
-            raise RenderFehler(f"Der Pixel hat {len(daten)} statt 3 Bytes.")
-        return daten[0], daten[1], daten[2]
 
     def bereich(self, mp4: Path, sekunde: float, x: int, y: int, breite: int, hoehe: int) -> bytes:
         werte = (x, y, breite, hoehe)

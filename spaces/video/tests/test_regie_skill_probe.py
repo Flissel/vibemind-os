@@ -24,12 +24,10 @@ from spaces.video.regie.skills import ablage, bildpruefung, probe
 from spaces.video.regie.skills.bildpruefung import (MARKER_STREIFEN, PROBE_FOLIEN, PROBE_LAYOUTS, PRUEF_VERSION,
                                                     RAHMEN_BEREICHE)
 from spaces.video.regie.skills.huelle import marke_mit_skill
-from spaces.video.regie.skills.probe import (MARKE_FEHLT, MARKE_ZU_VIEL, MARKER_PUNKT, PROBE_DAUER_S, PROBE_ERKLAER,
-                                             STANDBILD_BEI_S, UNGEMESSEN, UNGEMESSEN_ANFANG, UNGEMESSEN_KOMMENTAR,
-                                             UNGEMESSEN_KEYFRAMES, UNGEMESSEN_ZUSTAND,
-                                             WerkbankRenderer, bereich_argumente,
-                                             marker_gesetzt, pixel_argumente, probe_folien, probe_html, probe_inhalt,
-                                             probe_szene, pruefskript, standbild_argumente)
+from spaces.video.regie.skills.probe import (MARKE_FEHLT, MARKE_ZU_VIEL, PROBE_DAUER_S, PROBE_ERKLAER, STANDBILD_BEI_S,
+                                             UNGEMESSEN, UNGEMESSEN_ANFANG, UNGEMESSEN_KOMMENTAR, UNGEMESSEN_KEYFRAMES,
+                                             UNGEMESSEN_ZUSTAND, WerkbankRenderer, bereich_argumente, probe_folien,
+                                             probe_html, probe_inhalt, probe_szene, pruefskript, standbild_argumente)
 from spaces.video.regie.skills.selektoren import seite_lesen, trifft
 from spaces.video.regie.skills.skill import MUSTER_SKILL, Skill, skill_laden
 from spaces.video.regie.skills.stilblatt import ERLAUBTE_KLASSEN
@@ -76,6 +74,26 @@ def werkbank(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 def _kopie(tmp_path: Path) -> Skill:
     return skill_laden(skill_kopieren(tmp_path / "ablage", "probe-kopie", bild=False))
+
+
+_VORBEI: dict[int, Skill] = {}
+
+
+def _vorbei(skill: Skill, **felder: Any) -> Skill:
+    """``dataclasses.replace`` und an der Pruefung gegen die Platte vorbei (``probe._wie_auf_der_platte``): nur fuer
+    Tests, die die Auswertung der Probe mit einem Stilblatt pruefen, das ``skill_laden`` nie liefern wuerde. Dass ein
+    solches Objekt sonst abgewiesen wird, prueft ``test_skill_im_speicher_anders_als_auf_der_platte``."""
+    neu = dataclasses.replace(skill, **felder)
+    _VORBEI[id(neu)] = neu
+    return neu
+
+
+@pytest.fixture(autouse=True)
+def _platte(monkeypatch: pytest.MonkeyPatch) -> None:
+    echt = probe._wie_auf_der_platte
+    _VORBEI.clear()
+    monkeypatch.setattr(probe, "_wie_auf_der_platte",
+                        lambda skill: None if _VORBEI.get(id(skill)) is skill else echt(skill))
 
 
 def _ziel(s: Skill, mandant: str = "allgemein") -> Path:
@@ -210,14 +228,8 @@ def test_probe_html_mit_skill_und_marke() -> None:
 
 
 def test_konstanten() -> None:
-    assert (PROBE_DAUER_S, STANDBILD_BEI_S, MARKER_PUNKT) == (4.0, 3.5, (12, 12))
+    assert (PROBE_DAUER_S, STANDBILD_BEI_S) == (4.0, 3.5)
     assert PROBE_ERKLAER == {"firma": "Musterfirma", "titel": "Probe", "stufe": "Probe", "stufe_nr": 1, "stufen": 3}
-
-
-def test_marker_gesetzt() -> None:
-    assert marker_gesetzt((255, 0, 255)) and marker_gesetzt((200, 90, 200))
-    assert not marker_gesetzt((199, 0, 255)) and not marker_gesetzt((255, 91, 255))
-    assert not marker_gesetzt((255, 0, 199)) and not marker_gesetzt(_UNAUFFAELLIG)
 
 
 # --- Probe-Folien -----------------------------------------------------------------------------
@@ -344,7 +356,7 @@ def test_bilder_der_pruefversion_1_verschwinden(tmp_path: Path) -> None:
 
 
 def test_skillfehler_wird_ein_satz_je_folie(tmp_path: Path) -> None:
-    kaputt = dataclasses.replace(_kopie(tmp_path), stilblatt="@import 'a';")
+    kaputt = _vorbei(_kopie(tmp_path), stilblatt="@import 'a';")
     r = _Attrappe()
     ergebnis = probe_folien(kaputt, renderer=r)
     assert r.aufrufe == []
@@ -489,7 +501,7 @@ _NUR_LAYOUT_V1 = ".layout-v1 .agenda li { animation-name: none }\n"
 def test_regel_nur_fuer_ein_layout_wird_gemessen(tmp_path: Path, stilblatt: str, je_selektor: dict[str, int]) -> None:
     """Eine Regel nur fuer v1 oder v2 erreicht jetzt eine Probe-Folie: der Selektor trifft dort, die gebaute Seite
     traegt den Block, und die Probe rendert diese Folie mit dem Skill."""
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=stilblatt)
+    s = _vorbei(_kopie(tmp_path), stilblatt=stilblatt)
     for selektor, layout in je_selektor.items():
         html = probe_html("agenda", s, None, layout)
         assert f'<style id="probe-skill">\n/* skill: probe-kopie */\n{stilblatt}' in html
@@ -505,7 +517,7 @@ def test_regel_nur_fuer_ein_layout_wird_gemessen(tmp_path: Path, stilblatt: str,
 
 def test_selektor_ohne_treffer_scheitert_vor_dem_render(tmp_path: Path) -> None:
     """.mit-bild zeigt keine Probe-Folie: die Regel wuerde nie gemessen, also rendert die Probe nicht."""
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=".kopf, .mit-bild .kopf { font-style: italic; }\n"
+    s = _vorbei(_kopie(tmp_path), stilblatt=".kopf, .mit-bild .kopf { font-style: italic; }\n"
                                                          ".punkte li:first-child { font-style: italic; }\n")
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
@@ -522,7 +534,7 @@ def test_selektor_ohne_treffer_scheitert_vor_dem_render(tmp_path: Path) -> None:
                                    ".zoom .inhalt { border-radius: 4px; }\n"])
 def test_zustands_klasse_scheitert_vor_dem_render(tmp_path: Path, blatt: str) -> None:
     """.zoom tragen echte lange Szenen auf jeder Vorlage, die Probe nur auf bildschirm (Entscheidung H1)."""
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
+    s = _vorbei(_kopie(tmp_path), stilblatt=blatt)
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
     assert r.aufrufe == [] and r.bauordner == {}
@@ -540,7 +552,7 @@ def test_zustands_klasse_scheitert_vor_dem_render(tmp_path: Path, blatt: str) ->
 ])
 def test_kommentar_im_selektor_scheitert_vor_dem_render(tmp_path: Path, blatt: str, selektor: str) -> None:
     """In CSS ist ein Kommentar kein Leerraum (.a/**/.b heisst .a.b); die Regel wuerde anders gemessen (I)."""
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
+    s = _vorbei(_kopie(tmp_path), stilblatt=blatt)
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
     assert r.aufrufe == [] and ergebnis["folien"] == {} and ergebnis["bestanden"] is False
@@ -550,7 +562,7 @@ def test_kommentar_im_selektor_scheitert_vor_dem_render(tmp_path: Path, blatt: s
 
 def test_kommentar_vor_der_regel_ist_erlaubt(tmp_path: Path) -> None:
     blatt = "/* vorn */\n.kopf { font-style: italic; }\n/* zwischen */ .zitat { font-style: italic; }\n"
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
+    s = _vorbei(_kopie(tmp_path), stilblatt=blatt)
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
     assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True and len(r.aufrufe) > 0
@@ -559,7 +571,7 @@ def test_kommentar_vor_der_regel_ist_erlaubt(tmp_path: Path) -> None:
 def test_selektor_ohne_treffer_entfernt_alte_bilder(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     probe_folien(s, renderer=_Attrappe())
-    neu = dataclasses.replace(s, stilblatt=".mit-bild .kopf { font-style: italic; }\n")
+    neu = _vorbei(s, stilblatt=".mit-bild .kopf { font-style: italic; }\n")
     probe_folien(neu, renderer=_Attrappe())
     assert sorted(p.name for p in _ziel(s).iterdir()) == ["ergebnis.json"]
 
@@ -579,7 +591,7 @@ _WEIT = ("@keyframes skill-weit { from { transform: translate(120px, -120px) sca
 def test_sichtbarer_anfang_scheitert_vor_dem_render(tmp_path: Path) -> None:
     """Der Befund: ohne opacity 0 steht der letzte Punkt bis zu dauer - 0,6 s im Anfangszustand, 1,5-fach und
     verschoben, voll sichtbar; gemessen wird nur der Endzustand."""
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=_WEIT)        # an der Ladepruefung vorbei, wie ein Angreifer
+    s = _vorbei(_kopie(tmp_path), stilblatt=_WEIT)        # an der Ladepruefung vorbei, wie ein Angreifer
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
     assert r.aufrufe == [] and r.bauordner == {}
@@ -595,7 +607,7 @@ def test_sichtbarer_anfang_scheitert_vor_dem_render(tmp_path: Path) -> None:
 def test_ungenutzter_block_mit_sichtbarem_anfang_scheitert_auch(tmp_path: Path) -> None:
     blatt = ("@keyframes skill-auf { from { opacity: 0 } }\n@keyframes skill-nie { 0% { opacity: .5 } }\n"
              ".v1 .agenda li { animation: skill-auf .4s ease-out both }\n")
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
+    s = _vorbei(_kopie(tmp_path), stilblatt=blatt)
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
     assert r.aufrufe == [] and ergebnis["fehler"] == [UNGEMESSEN_ANFANG.format(name="skill-nie")]
@@ -603,8 +615,9 @@ def test_ungenutzter_block_mit_sichtbarem_anfang_scheitert_auch(tmp_path: Path) 
 
 def test_unsichtbarer_anfang_rendert(tmp_path: Path) -> None:
     blatt = ("@keyframes skill-weit { from { opacity: 0; transform: translate(120px, -120px) scale(1.5); } }\n"
-             ".punkte li { animation-name: skill-weit; animation-fill-mode: both; }\n")    # Fuelle: Regel O3
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
+             # Fuelle: Regel O3; eigene Dauer: Regel Q
+             ".punkte li { animation-name: skill-weit; animation-fill-mode: both; animation-duration: .4s; }\n")
+    s = _vorbei(_kopie(tmp_path), stilblatt=blatt)
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
     assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True and len(r.aufrufe) > 0
@@ -616,7 +629,7 @@ def test_sichtbarer_anfang_und_selektor_ohne_treffer_nennen_beide(tmp_path: Path
     Huelle ein Blatt mit sichtbarem Anfang nicht mehr (dann gibt es keine Seiten und keine Saetze der Selektoren);
     darum hier ein Blatt, das die Textpruefung besteht, und die Antwort der zweiten Sperre vorgegeben."""
     monkeypatch.setattr(probe, "sichtbarer_anfang", lambda stilblatt: ["skill-weit"])
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=".mit-bild .kopf { font-style: italic; }\n")
+    s = _vorbei(_kopie(tmp_path), stilblatt=".mit-bild .kopf { font-style: italic; }\n")
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
     assert r.aufrufe == [] and ergebnis["fehler"] == [UNGEMESSEN.format(selektor=".mit-bild .kopf"),
@@ -626,7 +639,7 @@ def test_sichtbarer_anfang_und_selektor_ohne_treffer_nennen_beide(tmp_path: Path
 def test_sichtbarer_anfang_ohne_baubare_seiten(tmp_path: Path) -> None:
     """Die Textpruefung weist das Blatt ab, die Huelle baut keine Seite: die zweite Sperre nennt den Block trotzdem,
     weil sie nicht an den gebauten Seiten haengt."""
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=_WEIT + ".mit-bild .kopf { font-style: italic; }\n")
+    s = _vorbei(_kopie(tmp_path), stilblatt=_WEIT + ".mit-bild .kopf { font-style: italic; }\n")
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
     assert r.aufrufe == [] and ergebnis["fehler"] == [UNGEMESSEN_ANFANG.format(name="skill-weit")]
@@ -827,17 +840,11 @@ def test_probe_als_verknuepfung_wird_abgewiesen(tmp_path: Path) -> None:
 
 
 def test_ffmpeg_argumente() -> None:
-    mp4, ziel = Path("a") / "probe.mp4", Path("b") / "pixel.rgb"
-    a = pixel_argumente(mp4, 3.5, 12, 12, ziel)
-    assert any("crop=1:1:12:12" in x for x in a)
-    assert a[a.index("-f") + 1] == "rawvideo" and a[a.index("-pix_fmt") + 1] == "rgb24"
-    assert a[0] == "ffmpeg" and a[-1] == str(ziel) and a[a.index("-i") + 1] == str(mp4)
-    assert a[a.index("-ss") + 1] == "3.500" and a[a.index("-frames:v") + 1] == "1"
+    mp4 = Path("a") / "probe.mp4"
     b = standbild_argumente(mp4, 3.5, Path("c") / "titel.png")
     assert b[0] == "ffmpeg" and b[-1] == str(Path("c") / "titel.png") and b[b.index("-i") + 1] == str(mp4)
     assert b[b.index("-ss") + 1] == "3.500" and b[b.index("-frames:v") + 1] == "1"
-    for argumente in (a, b):
-        assert "-y" in argumente and "npm" not in argumente and "-n" not in argumente
+    assert "-y" in b and "npm" not in b and "-n" not in b
 
 
 def test_werkbank_renderer_spiegelt_und_raeumt_auf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -921,23 +928,6 @@ def _art_des_aufrufs(kwargs: dict) -> None:
     assert 0 < kwargs["timeout"] <= 300
 
 
-def test_werkbank_renderer_pixel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    lauf = _ffmpeg_attrappe(monkeypatch, bytes(_MAGENTA))
-    mp4 = tmp_path / "probe.mp4"
-    assert WerkbankRenderer().pixel(mp4, 3.5, 12, 12) == _MAGENTA
-    (args, kwargs), = lauf.aufrufe
-    assert args[0] == "/bin/ffmpeg" and any("crop=1:1:12:12" in a for a in args)
-    assert args[1:-1] == pixel_argumente(mp4, 3.5, 12, 12, Path(args[-1]))[1:-1]
-    assert not Path(args[-1]).exists()                              # die Pixeldatei war nur voruebergehend
-    _art_des_aufrufs(kwargs)
-
-
-def test_werkbank_renderer_pixel_falsche_laenge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _ffmpeg_attrappe(monkeypatch, b"\x00\x01")
-    with pytest.raises(RenderFehler):
-        WerkbankRenderer().pixel(tmp_path / "probe.mp4", 3.5, 12, 12)
-
-
 def test_bereich_argumente() -> None:
     mp4, ziel = Path("a") / "probe.mp4", Path("b") / "bereich.rgb"
     a = bereich_argumente(mp4, 3.5, 4, 28, 1912, 68, ziel)
@@ -985,7 +975,7 @@ def test_werkbank_renderer_ffmpeg_fehler(tmp_path: Path, monkeypatch: pytest.Mon
         WerkbankRenderer().standbild(tmp_path / "probe.mp4", 3.5, tmp_path / "titel.png")
     monkeypatch.setattr(probe.shutil, "which", lambda name: None)
     with pytest.raises(RenderFehler, match="ffmpeg"):
-        WerkbankRenderer().pixel(tmp_path / "probe.mp4", 3.5, 12, 12)
+        WerkbankRenderer().bereich(tmp_path / "probe.mp4", 3.5, *MARKER_STREIFEN)
 
 
 def test_werkbank_renderer_zeitlimit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1050,7 +1040,7 @@ def test_werkbank_renderer_protokoll_nicht_anlegbar(tmp_path: Path, monkeypatch:
 
     monkeypatch.setattr(probe.tempfile, "TemporaryFile", kein_protokoll)
     with pytest.raises(RenderFehler):
-        WerkbankRenderer().pixel(tmp_path / "probe.mp4", 3.5, 12, 12)
+        WerkbankRenderer().bereich(tmp_path / "probe.mp4", 3.5, *MARKER_STREIFEN)
     with pytest.raises(RenderFehler):
         WerkbankRenderer().standbild(tmp_path / "probe.mp4", 3.5, tmp_path / "titel.png")
 
@@ -1065,7 +1055,7 @@ def test_werkbank_renderer_subprocess_fehler(tmp_path: Path, monkeypatch: pytest
     with pytest.raises(RenderFehler, match="SubprocessError"):
         WerkbankRenderer().standbild(tmp_path / "probe.mp4", 3.5, tmp_path / "titel.png")
     with pytest.raises(RenderFehler, match="SubprocessError"):
-        WerkbankRenderer().pixel(tmp_path / "probe.mp4", 3.5, 12, 12)
+        WerkbankRenderer().bereich(tmp_path / "probe.mp4", 3.5, *MARKER_STREIFEN)
 
     bau = tmp_path / "bau"
     bau.mkdir()
@@ -1230,3 +1220,32 @@ def test_fehler_im_render_der_marke(tmp_path: Path) -> None:
     assert ergebnis["fehler"] == ["Probe-Folie agenda-v1: Vergleich mit der Marke allein: Render kaputt"]
     assert "agenda-v1" not in ergebnis["folien"] and not (_ziel(s) / "agenda-v1.png").exists()
     assert ergebnis["bestanden"] is False
+
+
+# --- Schlusspruefung: die Probe gilt nur fuer die Fassung auf der Platte ------------------------------------
+
+
+def test_skill_im_speicher_anders_als_auf_der_platte(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    satz = "Der Skill im Speicher ist nicht der auf der Platte; Probe-Folien werden nicht geschrieben."
+    for anders in (dataclasses.replace(s, stilblatt=""),
+                   dataclasses.replace(s, stilblatt=s.stilblatt + "\n.kopf { font-style: italic; }\n"),
+                   dataclasses.replace(s, anleitung=s.anleitung + "x"),
+                   dataclasses.replace(s, stil={**s.stil, "format": "erklaervideo", "ton": {}})):
+        assert anders.pruefsumme == s.pruefsumme
+        r = RendererAttrappe()
+        assert probe_folien(anders, renderer=r) == _abgewiesen(s, satz)
+        assert r.aufrufe == [] and not (_ziel(s) / "ergebnis.json").exists()
+    # ein Ordner, der sich nicht mehr laden laesst
+    (Path(s.ordner) / "stil.json").write_text("{", encoding="utf-8")
+    r = RendererAttrappe()
+    assert probe_folien(s, renderer=r) == _abgewiesen(
+        s, "Der Skill-Ordner lässt sich nicht laden; Probe-Folien werden nicht geschrieben.")
+    assert r.aufrufe == [] and not (_ziel(s) / "ergebnis.json").exists()
+
+
+def test_unveraenderter_skill_probt_wie_bisher(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    ergebnis = probe_folien(s, renderer=RendererAttrappe())
+    assert ergebnis["bestanden"] is True, ergebnis["fehler"]
+    assert (_ziel(s) / "ergebnis.json").exists()

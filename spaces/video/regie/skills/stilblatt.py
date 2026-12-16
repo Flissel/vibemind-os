@@ -27,7 +27,9 @@ Regeln 1-7 des Bauplans, dazu engere Erlaubnisse aus Selbstpruefung und Review:
   ``backwards``: ``animation-fill-mode`` nur diese beiden, die Kurzform ``animation`` (ausser genau ``none``) nennt
   genau eines davon, und eine Regel, die ``animation-name`` auf ``skill-…`` setzt, setzt selbst die Fuelle (Regel O).
   Einmal, vorwaerts, benannte Kurven. Zeiten nur im Takt der Werkbank, denn das Messskript sieht keine Zeit: Dauer eine
-  Zahl in ``s`` oder ``ms`` bis ``_DAUER_MAX_S`` (die Einblendung ``.rein``), ohne ``var(``; Verzoegerung ``0s``,
+  Zahl in ``s`` oder ``ms`` bis ``_DAUER_MAX_S`` (die Einblendung ``.rein``), ohne ``var(``, und eine Regel, die
+  ``animation-name`` auf ``skill-…`` setzt, setzt selbst auch die Dauer (Regel Q; sonst gaelte die einer Regel der
+  Werkbank, ``.marke`` dauert laenger); Verzoegerung ``0s``,
   ``0ms`` oder, nur in ``animation-delay``, genau ``var(--d)`` oder ``var(--d, 0s)``. In der Kurzform
   ``animation`` hoechstens zwei Zeiten (Dauer, dann Verzoegerung) und keine Variable.
 - Kontrast: alle Farben einer Regel gegen alle ihre Gruende; setzt eine Regel einen
@@ -563,6 +565,30 @@ def _fuelle_der_regel_pruefen(regel: _Regel) -> list[str]:
             "unsichtbaren Anfang."]
 
 
+def _dauer_der_regel_pruefen(regel: _Regel) -> list[str]:
+    """Regel Q: nennt animation-name zuletzt eine Einblendung skill-…, setzt dieselbe Regel auch die Dauer.
+
+    Sonst gaelte die Dauer einer Regel der Werkbank fuer dasselbe Element (``.marke`` dauert 0,7 s), und die Grenze
+    ``_DAUER_MAX_S`` haelte nicht. Als gesetzt zaehlt ``animation-duration`` (vor oder nach dem Namen; ihren Wert
+    prueft ``_dauer_pruefen``) und jede Kurzform ``animation``, denn sie setzt die Dauer neu (ohne Zeit auf 0s). Eine
+    Dauer in einer anderen Regel desselben Selektors zaehlt nicht.
+    """
+    name_offen = False
+    dauer = False
+    for angabe in regel.angaben:
+        if angabe.name == "animation-name":
+            name_offen = bool(_EIGENER_NAME.fullmatch(angabe.wert.lower()))
+        elif angabe.name in ("animation-duration", "animation"):
+            dauer = True
+            if angabe.name == "animation":
+                name_offen = False
+    if not name_offen or dauer:
+        return []
+    return [f"Regel {regel.selektor}: animation-name nennt eine Einblendung, aber die Regel setzt selbst keine Dauer "
+            f"(animation-duration bis {_DAUER_MAX_S:g} s oder die Kurzform animation). Ohne sie gälte die Dauer "
+            "einer Regel der Werkbank, und die Einblendung dauerte länger als erlaubt."]
+
+
 def _farben_pruefen(regel: _Regel, name: str, wert: str, befund: _Befund, eigene: dict[str, list[str]]) -> list[str]:
     """Farben nur als var(): Text und Gruende aus _HEX_FARBEN, Linien aus _FARBVARIABLEN, --skill eine Stufe."""
     ort = f"Regel {regel.selektor}"
@@ -585,7 +611,9 @@ def _farben_pruefen(regel: _Regel, name: str, wert: str, befund: _Befund, eigene
 
 def _keyframes_pruefen(kf: _Keyframes) -> list[str]:
     """Regel 3 und Regel N: im Schritt from nur opacity und transform, ohne Variablen; opacity genau einmal und
-    mit dem Wert 0, denn ein Element, das auf seinen Takt wartet, zeigt diesen Anfang."""
+    mit dem Wert 0, denn ein Element, das auf seinen Takt wartet, zeigt diesen Anfang. Wie lange der Block laeuft,
+    steht nicht hier: die Dauer setzt die Regel, die ihn nennt (``_dauer_pruefen``, Regel Q in
+    ``_dauer_der_regel_pruefen``)."""
     ort = f"@keyframes {kf.name}"
     fehler: list[str] = []
     for angabe in kf.angaben:
@@ -649,6 +677,7 @@ def stilblatt_pruefen(css: str) -> list[str]:
         for angabe in regel.angaben:
             fehler += _angabe_pruefen(regel, angabe, eigene)
         fehler += _fuelle_der_regel_pruefen(regel)
+        fehler += _dauer_der_regel_pruefen(regel)
     for kf in blatt.keyframes:
         fehler += _keyframes_pruefen(kf)
     return list(dict.fromkeys(fehler))

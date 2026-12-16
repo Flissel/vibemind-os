@@ -6,7 +6,9 @@ und ``probe/`` sind nur in einem Entwurf erlaubt (hier nicht gelesen) und machen
 deshalb fremde Eingabe: Geladen wird nur, was jede Pruefung besteht. Gelesen werden nur die vier festen Dateinamen in
 genau dieser Schreibweise, nur als echte Dateien im Ordner selbst (der Ordner und keine Datei ist eine Verknuepfung)
 und nur bis ``DATEI_MAX_BYTES``. Text wird mit ``utf-8-sig`` gelesen und ``\\r\\n`` zu ``\\n``; JSON ohne ``NaN`` und
-``Infinity``.
+``Infinity``. Der YAML-Kopf von ``SKILL.md`` ist dreifach begrenzt, bevor YAML ihn zusammensetzt: ``SKILL.md`` hat
+hoechstens ``SKILL_MD_MAX`` Zeichen (vor jedem Lesen des Kopfs), keine Anker und Verweise und hoechstens
+``KOPF_TIEFE_MAX`` verschachtelte Ebenen. Fremde Werte zeigt ein Satz nur gekuerzt (``_zeigen``).
 
 Ob ein Skill freigegeben ist, entscheidet allein das Freigabe-Register der Ablage (``freigabe``), das nur der
 Betreiber per Befehl im Terminal schreibt; ``stand`` in ``herkunft.json`` ist nur Auskunft und gibt nichts frei.
@@ -53,6 +55,10 @@ MELDUNG_MAX = 200
 ENTWURF_MIT_GRUND = "Der Entwurf wurde mit Fehlern abgelegt und ist nicht nutzbar (herkunft.json nennt einen Grund)."
 _DATUM = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _ZEIGEN_MAX = 60
+# Der Kopf braucht flache Schluessel (name, description); eine Ebene darunter erlaubt etwa metadata: {a: b} oder
+# allowed-tools: [a, b] aus dem Format der Agent Skills. Tiefer ist nie noetig.
+KOPF_TIEFE_MAX = 2
+KOPF_ANKER = "SKILL.md: der Kopf darf keine Anker oder Verweise enthalten."
 
 
 class SkillFehler(ValueError):
@@ -97,8 +103,12 @@ class Skill:
 
 
 def _zeigen(wert: object) -> str:
-    """Fremder Wert fuer einen Satz: als repr, gekuerzt."""
-    text = repr(wert)
+    """Fremder Wert fuer einen Satz: ein Text als repr, vor dem repr auf ``_ZEIGEN_MAX`` Zeichen gekuerzt (so kostet
+    auch ein riesiger Text nichts); jeder andere Wert nur als ``<Typname>``, nie sein repr (ein verschachtelter Wert
+    aus fremdem YAML oder JSON koennte beim repr explodieren)."""
+    if not isinstance(wert, str):
+        return f"<{type(wert).__name__}>"
+    text = repr(str(wert[:_ZEIGEN_MAX + 1]))
     return text if len(text) <= _ZEIGEN_MAX else text[:_ZEIGEN_MAX - 1] + "…"
 
 
@@ -119,6 +129,27 @@ def pruefsumme_berechnen(texte: Mapping[str, str]) -> str:
 # --- SKILL.md -------------------------------------------------------------------------------
 
 
+def _kopf_vorpruefen(kopf: str) -> str | None:
+    """Liest den Kopf nur als Folge von YAML-Ereignissen (der Parser von PyYAML arbeitet ohne Rekursion) und bricht
+    beim ersten Anker oder Verweis und bei mehr als ``KOPF_TIEFE_MAX`` verschachtelten Ebenen ab, bevor etwas
+    zusammengesetzt wird. So kann kein Kopf ``yaml.safe_load`` (rekursiv) oder ``_zeigen`` mit einem riesigen Wert
+    belasten. Gibt den Satz oder ``None`` zurueck; ungueltiges YAML meldet erst ``yaml.safe_load``."""
+    tiefe = 0
+    try:
+        for ereignis in yaml.parse(kopf, Loader=yaml.SafeLoader):
+            if isinstance(ereignis, yaml.AliasEvent) or getattr(ereignis, "anchor", None) is not None:
+                return KOPF_ANKER
+            if isinstance(ereignis, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                tiefe += 1
+                if tiefe > KOPF_TIEFE_MAX:
+                    return f"SKILL.md: der Kopf ist tiefer verschachtelt als {KOPF_TIEFE_MAX} Ebenen."
+            elif isinstance(ereignis, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+                tiefe -= 1
+    except Exception:   # noqa: BLE001 - ungueltiges YAML meldet safe_load mit seinem Typ
+        return None
+    return None
+
+
 def _skill_md(text: object, name: str) -> tuple[list[str], str]:
     """Fehlersaetze und Anleitung (Rumpf unter dem Kopf)."""
     if not isinstance(text, str):
@@ -132,8 +163,12 @@ def _skill_md(text: object, name: str) -> tuple[list[str], str]:
     ende = next((i for i in range(1, len(zeilen)) if zeilen[i].rstrip(" \t") == "---"), None)
     if ende is None:
         return ["SKILL.md: der Kopf wird nicht mit einer Zeile --- geschlossen."], ""
+    kopf_text = "\n".join(zeilen[1:ende])
+    satz = _kopf_vorpruefen(kopf_text)
+    if satz is not None:
+        return [satz], ""
     try:
-        kopf = yaml.safe_load("\n".join(zeilen[1:ende]))
+        kopf = yaml.safe_load(kopf_text)
     except Exception as ausnahme:   # noqa: BLE001 - die Pruefung meldet, statt zu werfen
         return [f"SKILL.md: der Kopf ist kein gültiges YAML ({type(ausnahme).__name__})."], ""
     if not isinstance(kopf, dict):
