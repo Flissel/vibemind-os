@@ -20,6 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from spaces.marketing.claw import video_figuren
 from spaces.marketing.claw.schriften import REGISTER
 from spaces.marketing.claw.video_bild import DATEI_MAX as BILD_DATEI_MAX
 
@@ -701,13 +702,19 @@ def _als_titel(f: dict) -> dict:
     return {"zeile": "", "unterzeile": ""}
 
 
-def figur_dateien(figur: object) -> dict[str, Path]:
+def figur_dateien(figur: object, ablage: Path | None = None) -> dict[str, Path]:
     """{Dateiname neben der HTML-Datei: Quelle} der drei Mundbilder einer Figur; leer, wenn es die Figur nicht gibt
-    oder ein Bild fehlt (dann erscheint keine Figur)."""
+    oder ein Bild fehlt (dann erscheint keine Figur). Erst das Repository; mit `ablage` (Zwischenspeicher fuer
+    hochgeladene Figuren, video_figuren) danach die vorhandene Fassung unter <ablage>/<figur>/."""
     if not isinstance(figur, str) or not _FIGUR.fullmatch(figur):
         return {}
     quellen = {f"figur_{name}.png": FIGUREN_ORDNER / figur / f"{name}.png" for name in MUNDBILDER}
-    return quellen if all(q.is_file() for q in quellen.values()) else {}
+    if all(q.is_file() for q in quellen.values()):
+        return quellen
+    if ablage is None:
+        return {}
+    vorhanden = video_figuren.vorhandene(figur, ablage)
+    return {f"figur_{name}.png": vorhanden[name] for name in MUNDBILDER} if vorhanden else {}
 
 
 def thema_kurz(text: object, grenze: int = THEMA_MAX) -> str:
@@ -740,7 +747,10 @@ def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
                      f'<img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt=""></div></div>')
         name = erklaer.get("figur_name")
         if name:
-            teile.append(f'<div class="figurname{gross}">{_e(name)} · <b>KI-Figur</b></div>')
+            # Schild je Figur (117); ohne Feld die Vorgabe wie bisher, leer: kein Zusatz
+            schild = erklaer.get("schild", "KI-Figur")
+            zusatz = f" · <b>{_e(schild)}</b>" if schild else ""
+            teile.append(f'<div class="figurname{gross}">{_e(name)}{zusatz}</div>')
     return "\n".join(teile)
 
 
@@ -755,8 +765,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     """Komplettes HTML der Szene (siehe README der video_werkbank fuer das Schema). `ton_datei` steht relativ zur
     HTML-Datei; Schriften unter `schriften/` und das Logo (`logo_name`) liegen ebenfalls daneben.
 
-    Mit `erklaer` ({firma, titel, stufe, stufe_nr, stufen, figur, figur_name, figur_gross}) bekommt die Szene den
-    Rahmen des Erklaervideos; die Mundbilder der Figur (`figur_dateien`) liegen dann neben der HTML-Datei und
+    Mit `erklaer` ({firma, titel, stufe, stufe_nr, stufen, figur, figur_name, figur_gross, schild}) bekommt die
+    Szene den Rahmen des Erklaervideos; die Mundbilder der Figur (`figur_dateien`) liegen dann neben der HTML-Datei und
     `mund_css` (aus `video_mund.keyframes`) bewegt den Mund im Takt der Stimme. Ohne `erklaer` bleibt alles wie bisher.
 
     Nennt ein Schritt `bilder` (1 bis BILDER_MAX schlichte Dateinamen neben der HTML-Datei, nur auf BILDER_VORLAGEN),

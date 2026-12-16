@@ -1,0 +1,354 @@
+"""Werte einer Marke am PC (Video-Setup je Marke, Aufgabe 6): Setup zu festen Werten, Stimme, Aufrufe der API.
+Ohne Netz: jeder Aufruf geht ueber ein nachgebautes `oeffnen`."""
+import io
+import json
+import logging
+import urllib.error
+
+import pytest
+
+from spaces.marketing.claw import video_foliensatz, video_setup
+from spaces.marketing.claw.video_setup import Werte, stimme_fuer, werte
+
+API = "https://vm.beispiel.test:5510"
+SCHLUESSEL = "geheim-123"
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+class Antwort(io.BytesIO):
+    def __init__(self, roh: bytes, status: int = 200):
+        super().__init__(roh)
+        self.status = status
+        self.headers = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class Netz:
+    """Nachgebautes oeffnen: zeichnet Methode, Adresse, Kopf und Rumpf auf und antwortet mit `antwort`."""
+
+    def __init__(self, antwort=None, status: int = 200, fehler: Exception | None = None):
+        self.antwort, self.status, self.fehler = antwort, status, fehler
+        self.gesehen: list[dict] = []
+
+    def __call__(self, req, timeout):
+        self.gesehen.append({"methode": req.get_method(), "adresse": req.full_url,
+                             "schluessel": req.get_header("X-bild-key"), "typ": req.get_header("Content-type"),
+                             "rumpf": json.loads(req.data) if req.data else None, "zeit": timeout})
+        if self.fehler is not None:
+            raise self.fehler
+        roh = self.antwort if isinstance(self.antwort, bytes) else json.dumps(self.antwort).encode()
+        return Antwort(roh, self.status)
+
+
+def setup(**felder) -> dict:
+    """Setup wie video_setup_lesen (117) es liefert; ohne Angabe die Leerwerte einer Marke ohne Zeile."""
+    s = {"foliensatz": None, "figur": None, "ohne_figur": False, "stimme": None, "bild_ordner": [],
+         "code_ordner": [], "skills": {}, "hinweise": []}
+    s.update(felder)
+    return s
+
+
+def figur(kennung: str = "eule", **felder) -> dict:
+    f = {"kennung": kennung, "name": kennung.capitalize(), "schild": "KI-Figur", "nennung": "",
+         "quelle": "ablage", "fassung": "a" * 64, "bilder": 3}
+    f.update(felder)
+    return f
+
+
+# --- Foliensatz ---------------------------------------------------------------------------------------------------
+
+def test_foliensatz_erklaer_standard_skill_vorgabe():
+    assert video_foliensatz.HAUS == ("standard", "erklaer")
+    assert [video_foliensatz.art(n) for n in (None, "", "standard", "erklaer", "muster-erklaer")] == [
+        "vorgabe", "vorgabe", "haus", "haus", "skill"]
+    for vorgabe in (False, True):
+        assert video_foliensatz.rahmen_an("erklaer", vorgabe) is True
+        assert video_foliensatz.rahmen_an("standard", vorgabe) is False
+        assert video_foliensatz.rahmen_an(None, vorgabe) is vorgabe
+        assert video_foliensatz.rahmen_an("muster-erklaer", vorgabe) is vorgabe
+    # dasselbe ueber werte(): Foliensatz und Art im Ergebnis, Rahmen nach Foliensatz, sonst Vorgabe des Rechners
+    an = {"WERKBANK_ERKLAER": "1"}
+    w = werte({"setup": setup(foliensatz="erklaer")}, {})
+    assert (w.foliensatz, w.foliensatz_art, w.rahmen) == ("erklaer", "haus", True)
+    w = werte({"setup": setup(foliensatz="standard")}, an)
+    assert (w.foliensatz, w.foliensatz_art, w.rahmen) == ("standard", "haus", False)
+    w = werte({"setup": setup(foliensatz="muster-erklaer")}, an)
+    assert (w.foliensatz, w.foliensatz_art, w.rahmen) == ("muster-erklaer", "skill", True)
+    w = werte({"setup": setup()}, {})
+    assert (w.foliensatz, w.foliensatz_art, w.rahmen) == ("", "vorgabe", False)
+
+
+# --- Ohne Setup wie heute -----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("eingabe, umgebung, rahmen, figur", [
+    ({}, {}, False, "tux"),
+    ({"stil": "erklaer"}, {"WERKBANK_FIGUR": "Eule"}, True, "eule"),
+    ({"figur": " Fuchs "}, {"WERKBANK_ERKLAER": "1", "WERKBANK_FIGUR": "eule"}, True, "fuchs"),
+    ({"stil": "anders"}, {"WERKBANK_ERKLAER": " 1 ", "WERKBANK_FIGUR": ""}, True, "tux"),
+])
+def test_ohne_setup_wie_heute(eingabe, umgebung, rahmen, figur):
+    w = werte({"mandant": "acme", "eingabe": eingabe}, umgebung)
+    assert w == Werte(foliensatz="", foliensatz_art="vorgabe", rahmen=rahmen, figur=figur,
+                      figur_name=figur.capitalize(), schild="KI-Figur", nennung="", figur_fassung="",
+                      figur_quelle="haus", stimme=None, bild_ordner=None, code_ordner=None, skills={}, hinweise=())
+
+
+def test_ohne_setup_liest_die_umgebung_des_prozesses(monkeypatch):
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.setenv("WERKBANK_FIGUR", "eule")
+    w = werte({"eingabe": {}, "setup": None})
+    assert (w.rahmen, w.figur) == (True, "eule")
+
+
+# --- Mit Setup ----------------------------------------------------------------------------------------------------
+
+def test_auftrag_schaltet_rahmen_ein():
+    w = werte({"eingabe": {"stil": "erklaer"}, "setup": setup(foliensatz="standard")}, {})
+    assert w.rahmen is True
+    # nur einschalten: ein Auftrag ohne stil laesst den Rahmen des Foliensatzes
+    assert werte({"eingabe": {"stil": "standard"}, "setup": setup(foliensatz="erklaer")}, {}).rahmen is True
+
+
+def test_ohne_figur():
+    w = werte({"eingabe": {"figur": "tux"}, "setup": setup(ohne_figur=True)}, {"WERKBANK_FIGUR": "tux"})
+    assert (w.figur, w.figur_name, w.schild, w.nennung, w.figur_fassung, w.figur_quelle) == (None, "", "", "", "", "")
+
+
+def test_figur_des_setups():
+    f = figur("eule", name="Eule Ella", schild="Maskottchen", nennung="Gezeichnet im Haus")
+    w = werte({"eingabe": {}, "setup": setup(figur=f)}, {"WERKBANK_FIGUR": "tux"})
+    assert (w.figur, w.figur_name, w.schild, w.nennung, w.figur_fassung, w.figur_quelle) == (
+        "eule", "Eule Ella", "Maskottchen", "Gezeichnet im Haus", "a" * 64, "ablage")
+    # leeres Schild bleibt leer (kein Schild), nicht die Vorgabe
+    assert werte({"setup": setup(figur=figur(schild=""))}, {}).schild == ""
+    # keine Figur gewaehlt, kein Hinweis: die Vorgabe des Rechners
+    w = werte({"setup": setup()}, {"WERKBANK_FIGUR": "fuchs"})
+    assert (w.figur, w.figur_name, w.schild, w.figur_quelle) == ("fuchs", "Fuchs", "KI-Figur", "haus")
+    assert werte({"setup": setup()}, {}).figur == "tux"
+
+
+def test_auftrag_figur_nur_wenn_erlaubt():
+    eule = setup(figur=figur("eule"))
+    assert werte({"eingabe": {"figur": "fremd"}, "setup": eule}, {}).figur == "eule"
+    assert werte({"eingabe": {"figur": "Eule"}, "setup": eule}, {}).figur == "eule"
+    w = werte({"eingabe": {"figur": "tux"}, "setup": eule}, {})
+    assert (w.figur, w.figur_name, w.schild, w.figur_quelle, w.figur_fassung) == ("tux", "Tux", "KI-Figur", "haus", "")
+    # ohne gewaehlte Figur gilt eine fremde Figur des Auftrags ebenso nicht
+    assert werte({"eingabe": {"figur": "fremd"}, "setup": setup()}, {"WERKBANK_FIGUR": "tux"}).figur == "tux"
+
+
+def test_figur_null_mit_hinweis():
+    nicht_mehr = setup(hinweise=["figur_nicht_mehr_erlaubt"])
+    w = werte({"setup": nicht_mehr}, {})
+    assert w.figur == "tux" and w.hinweise == ("figur_nicht_mehr_erlaubt",)
+    assert werte({"setup": nicht_mehr}, {"WERKBANK_FIGUR": "tux"}).figur == "tux"
+    w = werte({"setup": nicht_mehr}, {"WERKBANK_FIGUR": "eule"})
+    assert (w.figur, w.figur_name, w.schild) == (None, "", "")
+
+
+def test_ordner_mengen():
+    w = werte({"setup": setup(bild_ordner=["doku", "bilder_a"], code_ordner=["src"])}, {})
+    assert w.bild_ordner == frozenset({"doku", "bilder_a"}) and w.code_ordner == frozenset({"src"})
+    w = werte({"setup": setup()}, {})
+    assert w.bild_ordner == frozenset() and w.code_ordner == frozenset()      # leer heisst keine, nicht alle
+    # falsche Form: keine Ordner (nie alle)
+    w = werte({"setup": setup(bild_ordner="doku", code_ordner=None)}, {})
+    assert w.bild_ordner == frozenset() and w.code_ordner == frozenset()
+
+
+def test_stimme_und_skills_aus_dem_setup():
+    w = werte({"setup": setup(stimme="konto:Abcd1234Efgh", skills={"erklaervideo": "muster-erklaer"})}, {})
+    assert w.stimme == "konto:Abcd1234Efgh" and w.skills == {"erklaervideo": "muster-erklaer"}
+
+
+def test_hinweis_foliensatz_nicht_gemeldet():
+    w = werte({"setup": setup(foliensatz=None, hinweise=["foliensatz_nicht_gemeldet"])}, {"WERKBANK_ERKLAER": "1"})
+    assert (w.foliensatz, w.foliensatz_art, w.rahmen) == ("", "vorgabe", True)
+    assert w.hinweise == ("foliensatz_nicht_gemeldet",)
+    assert w.figur == "tux"                       # der Hinweis betrifft die Figur nicht
+
+
+def test_hinweis_skill_nicht_gemeldet_und_unbekannte():
+    w = werte({"setup": setup(skills={}, hinweise=["skill_nicht_gemeldet", "neu_unbekannt",
+                                                    "figur_nicht_mehr_erlaubt"])}, {})
+    assert w.hinweise == ("skill_nicht_gemeldet", "neu_unbekannt", "figur_nicht_mehr_erlaubt")
+    assert w.skills == {}
+
+
+def test_werte_ist_eingefroren():
+    w = werte({"setup": setup()}, {})
+    with pytest.raises(AttributeError):
+        w.figur = "eule"
+
+
+# --- Stimme -------------------------------------------------------------------------------------------------------
+
+NAMEN = frozenset({"standard", "anna", "ben"})
+KONTO = frozenset({"Abcd1234Efgh"})
+
+
+def test_stimme_reihenfolge():
+    werk = {"stimme_wahl": "ben", "stimme": "anna", "setup": setup(stimme="konto:Abcd1234Efgh")}
+    assert stimme_fuer(werk, {"stimme_wahl": "anna"}, NAMEN, KONTO) == ("anna", False)            # Szene
+    assert stimme_fuer(werk, {}, NAMEN, KONTO) == ("ben", False)                                 # Werk
+    werk = {"stimme": "anna", "setup": setup(stimme="konto:Abcd1234Efgh")}
+    assert stimme_fuer(werk, {"stimme_wahl": ""}, NAMEN, KONTO) == ("konto:Abcd1234Efgh", False)  # Setup
+    werk = {"stimme": "anna", "setup": setup()}
+    assert stimme_fuer(werk, {}, NAMEN, KONTO) == ("anna", False)                                # Markenprofil
+    assert stimme_fuer({}, {}, NAMEN, KONTO) == ("standard", False)                              # standard
+
+
+def test_stimme_gewaehlt_unbekannt_wartet_wie_heute():
+    assert stimme_fuer({"setup": setup(stimme="cara")}, {}, NAMEN, KONTO) == ("cara", True)
+    assert stimme_fuer({"stimme_wahl": "cara"}, {}, NAMEN, KONTO) == ("cara", True)
+    assert stimme_fuer({"setup": setup(stimme="anna")}, {}, None, KONTO) == ("anna", True)     # nicht feststellbar
+    assert stimme_fuer({}, {"stimme_wahl": "Ungueltig!"}, NAMEN, KONTO) == ("Ungueltig!", True)
+    # Markenstimme: wartet nie; auf dem direkten Weg spricht eine nicht eingetragene als standard
+    assert stimme_fuer({"stimme": "cara"}, {}, NAMEN, KONTO) == ("cara", False)
+    assert stimme_fuer({"stimme": "cara"}, {}, NAMEN, KONTO, standard_ersatz=True) == ("standard", False)
+    assert stimme_fuer({"stimme": "cara"}, {}, None, KONTO, standard_ersatz=True) == ("cara", False)
+
+
+def test_konto_stimme_unbekannt_wartet():
+    assert stimme_fuer({"setup": setup(stimme="konto:Zzzz9999Yyyy")}, {}, NAMEN, KONTO) == ("konto:Zzzz9999Yyyy", True)
+    assert stimme_fuer({"setup": setup(stimme="konto:kurz")}, {}, NAMEN, frozenset({"kurz"})) == ("konto:kurz", True)
+    assert stimme_fuer({}, {"stimme_wahl": "konto:Abcd1234Efgh"}, NAMEN, KONTO) == ("konto:Abcd1234Efgh", False)
+
+
+def test_konto_nicht_feststellbar_wartet():
+    assert stimme_fuer({"setup": setup(stimme="konto:Abcd1234Efgh")}, {}, NAMEN, None) == ("konto:Abcd1234Efgh", True)
+
+
+# --- Aufrufe der API ----------------------------------------------------------------------------------------------
+
+BASIS = API + "/api/marke/arbeiter/video-setup"
+
+
+def test_holen_gibt_den_inhalt_von_setup():
+    netz = Netz({"setup": setup(stimme="anna")})
+    assert video_setup.holen(API + "/", f" {SCHLUESSEL}\r\n", "acme", oeffnen=netz) == setup(stimme="anna")
+    g = netz.gesehen[0]
+    assert (g["methode"], g["adresse"], g["schluessel"], g["rumpf"]) == ("GET", BASIS + "/marke/acme", SCHLUESSEL, None)
+    assert g["zeit"] == video_setup.ZEIT_S
+
+
+@pytest.mark.parametrize("netz", [
+    Netz({"setup": None}),                                       # 117 fehlt oder Marke unbekannt
+    Netz({"detail": "Unbekannter Mandant"}, status=422),
+    Netz({"setup": "kein Objekt"}),
+    Netz(b"kein json"),
+    Netz(b"[]"),
+    Netz(fehler=urllib.error.HTTPError(BASIS, 401, "nein", {}, None)),
+    Netz(fehler=urllib.error.URLError("weg")),
+    Netz(fehler=TimeoutError()),
+    Netz(fehler=RuntimeError("irgendwas")),
+])
+def test_holen_fehler_none(netz):
+    assert video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=netz) is None
+
+
+def test_holen_mandant_geht_nur_nach_dem_muster_in_die_adresse():
+    netz = Netz({"setup": setup()})
+    for mandant in ("../pult", "ACME", "", None, "acme/x", "a" * 42):
+        assert video_setup.holen(API, SCHLUESSEL, mandant, oeffnen=netz) is None
+    assert netz.gesehen == []
+
+
+def test_foliensaetze_melden():
+    saetze = [{"name": "muster-erklaer", "format": "erklaervideo", "fuehrt_zu": "Ein kurzes Erklaervideo.",
+               "mandant": "allgemein"},
+              {"name": "acme-reel", "format": "reel", "fuehrt_zu": "", "mandant": "acme"}]
+    netz = Netz({"ok": True, "anzahl": 2})
+    assert video_setup.foliensaetze_melden(API, SCHLUESSEL, saetze, oeffnen=netz) is True
+    g = netz.gesehen[0]
+    assert (g["methode"], g["adresse"], g["schluessel"], g["typ"]) == (
+        "POST", BASIS + "/foliensaetze", SCHLUESSEL, "application/json")
+    assert g["rumpf"] == {"saetze": saetze}
+
+
+def test_foliensaetze_ohne_mandant_wie_gekommen_und_false():
+    saetze = [{"name": "muster-erklaer", "format": "erklaervideo", "fuehrt_zu": "x"}]
+    netz = Netz({"detail": "Meldung: Ungültiger Eintrag."}, status=422)
+    assert video_setup.foliensaetze_melden(API, SCHLUESSEL, saetze, oeffnen=netz) is False
+    assert netz.gesehen[0]["rumpf"] == {"saetze": saetze}                 # kein Feld erfunden
+
+
+def test_ordner_melden():
+    netz = Netz({"ok": True, "bild": 2, "code": 1})
+    assert video_setup.ordner_melden(API, SCHLUESSEL, ["doku", "bilder_a"], ["src"], oeffnen=netz) is True
+    g = netz.gesehen[0]
+    assert (g["methode"], g["adresse"], g["schluessel"]) == ("POST", BASIS + "/ordner", SCHLUESSEL)
+    assert g["rumpf"] == {"bild": ["doku", "bilder_a"], "code": ["src"]}
+
+
+def test_konto_stimmen_melden():
+    stimmen = [{"kennung": "Abcd1234Efgh", "name": "Anna", "art": "premade", "sprache": "de",
+                "probe": "https://storage.googleapis.com/probe/anna.mp3"}]
+    netz = Netz({"ok": True, "anzahl": 1})
+    assert video_setup.konto_stimmen_melden(API, SCHLUESSEL, stimmen, oeffnen=netz) is True
+    g = netz.gesehen[0]
+    assert (g["methode"], g["adresse"], g["schluessel"]) == ("POST", BASIS + "/konto-stimmen", SCHLUESSEL)
+    assert g["rumpf"] == {"stimmen": stimmen}
+
+
+def test_figur_vorschlagen():
+    netz = Netz({"id": "0b7f4c2e-1111-4222-8333-944455556666"})
+    assert video_setup.figur_vorschlagen(API, SCHLUESSEL, "acme", "Eine freundliche Eule mit Brille",
+                                         "Erklaervideos", "etwa 2 Euro", oeffnen=netz) is True
+    g = netz.gesehen[0]
+    assert (g["methode"], g["adresse"], g["schluessel"]) == ("POST", BASIS + "/figur-vorschlag", SCHLUESSEL)
+    assert g["rumpf"] == {"mandant": "acme", "beschreibung": "Eine freundliche Eule mit Brille",
+                          "wozu": "Erklaervideos", "preis_hinweis": "etwa 2 Euro"}
+    assert video_setup.figur_vorschlagen(API, SCHLUESSEL, "acme", "x", "", "", oeffnen=Netz({"id": ""})) is False
+
+
+@pytest.mark.parametrize("name, aufruf", [
+    ("foliensaetze", lambda o: video_setup.foliensaetze_melden(API, SCHLUESSEL, [], oeffnen=o)),
+    ("ordner", lambda o: video_setup.ordner_melden(API, SCHLUESSEL, [], [], oeffnen=o)),
+    ("stimmen", lambda o: video_setup.konto_stimmen_melden(API, SCHLUESSEL, [], oeffnen=o)),
+    ("vorschlag", lambda o: video_setup.figur_vorschlagen(API, SCHLUESSEL, "acme", "x", "", "", oeffnen=o)),
+])
+def test_melden_fehler_false(name, aufruf):
+    assert aufruf(Netz({"detail": "x"}, status=503)) is False
+    assert aufruf(Netz({"ok": False})) is False
+    assert aufruf(Netz(fehler=urllib.error.HTTPError(BASIS, 500, "kaputt", {}, None))) is False
+    assert aufruf(Netz(fehler=OSError("weg"))) is False
+    assert aufruf(Netz(b"<html>")) is False
+
+
+def test_figur_bild_holen():
+    netz = Netz(PNG)
+    assert video_setup.figur_bild_holen(API, SCHLUESSEL, "eule", "halb", oeffnen=netz) == PNG
+    g = netz.gesehen[0]
+    assert (g["methode"], g["adresse"], g["schluessel"]) == ("GET", BASIS + "/figuren/eule/halb", SCHLUESSEL)
+
+
+def test_figur_bild_holen_fehler_none():
+    netz = Netz(PNG)
+    for kennung, bild in (("../eule", "zu"), ("Eule", "zu"), ("eule", "ganz"), ("eule", "../zu"), (None, "zu")):
+        assert video_setup.figur_bild_holen(API, SCHLUESSEL, kennung, bild, oeffnen=netz) is None
+    assert netz.gesehen == []                                  # nichts ging in eine Adresse
+    assert video_setup.figur_bild_holen(API, SCHLUESSEL, "eule", "zu", oeffnen=Netz(PNG, status=404)) is None
+    gross = Netz(PNG + b"\x00" * (4 * 1024 * 1024))
+    assert video_setup.figur_bild_holen(API, SCHLUESSEL, "eule", "zu", oeffnen=gross) is None
+    assert video_setup.figur_bild_holen(API, SCHLUESSEL, "eule", "zu", oeffnen=Netz(b"")) is None
+    assert video_setup.figur_bild_holen(API, SCHLUESSEL, "eule", "zu",
+                                        oeffnen=Netz(fehler=urllib.error.URLError("weg"))) is None
+
+
+def test_schluessel_nie_im_log(caplog):
+    caplog.set_level(logging.DEBUG)
+    fehler = [Netz(fehler=urllib.error.HTTPError(f"{BASIS}?k={SCHLUESSEL}", 401, SCHLUESSEL, {}, None)),
+              Netz(fehler=urllib.error.URLError(SCHLUESSEL)), Netz(fehler=RuntimeError(SCHLUESSEL)),
+              Netz({"detail": SCHLUESSEL}, status=422)]
+    for netz in fehler:
+        assert video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=netz) is None
+        assert video_setup.ordner_melden(API, SCHLUESSEL, [], [], oeffnen=netz) is False
+        assert video_setup.figur_bild_holen(API, SCHLUESSEL, "eule", "zu", oeffnen=netz) is None
+    assert caplog.records, "Fehler sollen eine Logzeile hinterlassen"
+    assert SCHLUESSEL not in caplog.text
