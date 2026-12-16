@@ -353,3 +353,101 @@ so, bis er etwas anderes sagt.
   frisches Gespräch ohne den Verlauf der Regie, eigene Buchung im Budget, feste Form des Befunds.
 - Ob die mitgelieferten Hermes-Skills (`hyperframes`, `kanban-video-orchestrator`) als Vorlage dienen. Übernommen wird
   höchstens Text mit Lizenzvermerk, nichts wird ungeprüft eingeschaltet.
+
+## Nachtrag 16.12.: Vorgaben der Koordination
+
+Der Betreiber hat der Koordination am 16.12. das Ziel gegeben, die beteiligten Sitzungen so zu führen, dass am Ende
+ein Multi-Agent-System mit den Fähigkeiten der Werkbank Konzepte aus Rowboat je aktiver Marke in Videos übersetzt, über
+Skills, „deterministisch“ und im Schub mit gemeinsamer Abnahme. Die Koordination hat daraus Folgendes entschieden. Der
+Betreiber kann jede dieser Entscheidungen umwerfen. Wo dieser Nachtrag dem Text oben widerspricht, gilt der Nachtrag.
+
+### Entscheidungen
+
+- K1. F1, F2 und F6 sind angenommen.
+- K2. Drei Formate, in dieser Reihenfolge: Erklärvideo, Reel, Podcast.
+- K3. Ein **Katalog** hält die Vorbilder. Er nimmt hingelegte Dateien und Adressen an.
+- K4. Jeder Skill sagt, **wozu er führt** (welche Art von Video). Ein Konzept kann einen Skill oder eine Art von Video
+  nennen.
+- K5. **Schub und Sammel-Abnahme sind Pflicht:** mehrere Videos werden zusammen erzeugt, zusammen angesehen und
+  bei Bedarf angepasst.
+- K6. **Deterministisch** heißt: Der Skill legt Zahl und Reihenfolge der Szenen, Folienart je Szene, Dauer, Tempo und
+  Stilblatt fest. Programme prüfen das. Das Modell schreibt nur Text innerhalb dieser Form.
+- K7. **Aufteilung:** Diese Arbeit (Zweig `cc/video-skills`) liefert Stufe 0, Stufe 1 und den Katalog. Werkzeug-Server,
+  Regie, Prüfer, Bau-Sperre, Schub und Sammel-Abnahme baut eine zweite Sitzung nach dem Ergebnis von Stufe 0.
+- K8. In diesem Paket: kein ElevenLabs, kein Higgsfield. Der Vergleich Vorbild gegen Skill läuft stumm. Ganze Videos
+  über den neuen Weg warten auf den Betreiber. Test-Skills bleiben im Stand `entwurf`; `freigegeben` setzt nur er.
+
+### Was sich am Skill ändert
+
+`stil.json` bekommt drei Dinge dazu, und zwei Abschnitte werden vom Beschreiben zum Vorschreiben:
+
+| Feld | Inhalt |
+| --- | --- |
+| `format` | `erklaervideo`, `reel` oder `podcast` |
+| `fuehrt_zu` | `art` (kurzer fester Name der Videoart, z. B. `produkt-erklaerung`) und ein Satz, was dabei herauskommt |
+| `bauplan` | die feste Form: Liste der Szenen in Reihenfolge, je Szene Rolle im Aufbau, Folienart, Dauer in Sekunden, Wortzahl (Spanne), Übergang, Bewegtbild-Stelle ja oder nein |
+
+`aufbau`, `tempo` und `bildfolge` bleiben als Messwerte des Vorbilds stehen (mit Herkunft). Verbindlich ist der
+`bauplan`. Er wird aus den Messwerten abgeleitet und auf das gebracht, was die Bausteine können (neun Folienarten,
+Szenen zwischen den Längengrenzen der Schreibvorgabe).
+
+Länge des Videos: Der `bauplan` gilt für eine Ziel-Länge. Weicht der Auftrag davon ab, skaliert ein Programm die
+Szenenzahl nach einer festen Regel im Skill (welche Rollen sich wiederholen dürfen). Das Modell entscheidet das nicht.
+
+Für `reel` und `podcast` gilt dieselbe Ordner-Form mit eigener Art von `bauplan`. Sie wird beim jeweiligen Format aus
+dem vorhandenen Weg abgeleitet (Reels und Podcast im Marketing-Space). Diese Wege sind für diesen Entwurf noch nicht
+gelesen.
+
+### Zuordnung (ersetzt die Reihenfolge oben)
+
+1. Der Auftrag nennt einen Skill.
+2. Das Konzept nennt einen Skill.
+3. Das Konzept nennt eine Art von Video: Es gilt der freigegebene Skill der Marke mit dieser `fuehrt_zu.art`, sonst der
+   allgemeine mit dieser Art.
+4. Ein Muster auf dem Konzeptnamen.
+5. Der Standard-Skill der Marke für das Format.
+6. Keiner.
+
+Gibt es bei 3 mehr als einen Treffer, ist das ein Fehler mit klarem Satz und keine stille Wahl.
+
+### Deterministisch: wie es gemessen wird
+
+- `bauplan_fuer(auftrag, skill)` ist ein reines Programm ohne Modell, ohne Zeit, ohne Zufall.
+- Test: derselbe Auftrag mit demselben Skill ergibt zweimal denselben Bauplan (Szenenzahl, Reihenfolge, Folienart,
+  Dauer, Übergänge), Byte für Byte.
+- Jede vom Modell geschriebene Szene wird gegen ihren Platz im Bauplan geprüft (Folienart, Wortzahl in der Spanne).
+  Abweichung heißt Ablehnung, nicht Anpassung des Plans.
+- Nicht deterministisch bleibt der Wortlaut. Das ist gewollt und steht so im Bericht eines Laufs.
+
+### Katalog
+
+```
+<Skill-Ablage>/katalog/<kuerzel>/
+  quelle.json     Herkunft (Datei oder Adresse), Format, geholt am, Rechte-Vermerk, Stand der Auswertung
+  video.<endung>  das Vorbild, nur lokal
+  messung.json    Messwerte aus Lauras Daten (Szenenlängen, Schnitte, Wörter je Minute)
+  bilder/         Standbilder je Szene, nur lokal
+```
+
+- Das Kürzel ist neutral (laufende Nummer und Format). Namen, Titel und Kanäle der Vorbilder stehen nur in
+  `quelle.json` am PC und nie in einem Repository.
+- Übernommen wird die Machart, nie der Inhalt (Anti-Ziel oben).
+- Das Holen aus einer Adresse ist ein eigener, austauschbarer Schritt. Jeder Download braucht das Ja des Betreibers,
+  ebenso ein Werkzeug, das dafür erst eingerichtet werden müsste. Ohne beides arbeitet der Katalog mit hingelegten
+  Dateien.
+- Vergleich Vorbild gegen Skill, stumm: Messwerte des Vorbilds neben dem Bauplan, Standbilder neben den Probe-Folien.
+
+### Schnittstelle für die zweite Sitzung
+
+Fest sind nach Stufe 1: der Skill-Ordner mit `SKILL.md`, `stil.json` (mit Schema-Datei im Repository),
+`stilblatt.css`, `herkunft.json` (Feld `stand`: `entwurf` oder `freigegeben`), dazu `zuordnung.json` in der
+Skill-Ablage. Als Programm-Schnittstelle: Skill laden und prüfen, zuordnen, `bauplan_fuer`, Stilblatt in das HTML
+einer Szene setzen. Die genauen Namen und Signaturen stehen im Bauplan von Stufe 1 und danach in einer README neben
+dem Code.
+
+### Stufen (ersetzt die Liste oben für diese Arbeit)
+
+- Stufe 0, Probe: unverändert, in dieser Arbeit.
+- Stufe 1, Skills und Katalog: in dieser Arbeit, zuerst für das Erklärvideo.
+- Regie, Prüfer, Werkzeug-Server, Bau-Sperre, Schub, Sammel-Abnahme, Bewegtbild: zweite Sitzung.
+- Reel und Podcast: nach dem Erklärvideo, Reihenfolge und Sitzung legt die Koordination fest.
