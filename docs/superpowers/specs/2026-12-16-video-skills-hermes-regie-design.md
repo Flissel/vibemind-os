@@ -545,9 +545,18 @@ Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video.
    Wurzel der Ablage unter `bildpruefung/<skill-name>/`, nicht im Skill-Ordner. Ändert sich eines davon, ist das
    Ergebnis veraltet und die Probe läuft neu. Die
    Prüfsumme lässt sich aus den drei Dateien ausrechnen, ein Ergebnis im Skill-Ordner könnte also jemand von Hand
-   schreiben und mitliefern. Was im Skill-Ordner liegt, liest die Sperre nie. Ein Skill mit Stilblatt ist nur nutzbar, wenn ein bestandenes Ergebnis zu genau
-   dieser Prüfsumme vorliegt, gleich was die Textprüfung sagt. Wird eine der drei Dateien geändert, gilt das Ergebnis
-   nicht mehr.
+   schreiben und mitliefern. Was im Skill-Ordner liegt, liest die Sperre nie. Ein Skill ist nur nutzbar, wenn
+   ein bestandenes Ergebnis zu genau dieser Prüfsumme vorliegt, gleich was die Textprüfung sagt. Wird eine der
+   drei Dateien geändert, gilt das Ergebnis nicht mehr.
+   **Nichts, was das Bild verändert, ohne bestandene Bildprüfung** (Entscheidung der Koordination, 16.12.): Das
+   gilt auch für einen Skill ohne Stilblatt. Wo der Marke ein gültiger Wert fehlt, und ohne Marke immer, setzt
+   der Skill über seine Ersatzwerte Akzentfarbe, beide Schriften und hell oder dunkel; das verändert das Bild.
+   Ausgenommen ist nur ein Skill, der für genau diese Marke nichts ändert: kein Stilblatt und kein greifender
+   Ersatzwert. Die Sperre rechnet das mit denselben Werten aus, mit denen gerendert wird, nicht aus einer
+   Angabe im Skill. Die Wirkung der Ersatzwerte zählt als Wirkung des Skills: Die Probe rendert dann je Folie
+   zusätzlich die Marke ohne den Skill, und „vorbestehend“ ist nur, was dieser Render schon zeigt und was das
+   Bild nicht verändert. Was sich nicht messen lässt (ein Befund derselben Art auf einer Folie, die sich
+   verändert hat), ist ein Fehler.
 4. Danach erst kommt die Freigabe des Betreibers je Skill. Sie ist nicht die einzige Sperre gegen ein unlesbares oder
    verdecktes Bild, und sie geht nur, wenn die Bildprüfung für genau diese Fassung bestanden ist.
 5. **Je Marke** (Entscheidung der Koordination, 16.12.; der Betreiber kann sie umdrehen): Der Kontrast hängt an den
@@ -620,8 +629,9 @@ Für den Betreiber, zum Ansehen an den ersten Test-Videos. Stand nach der letzte
 **Was die Textprüfung ist und was nicht.** Die Textprüfung hält fest, was nachlädt, was den Marken-Rahmen anfasst und
 was grob gegen die Regeln ist. Ob Text lesbar und im Bild bleibt, entscheidet allein die Bildprüfung. Drei Prüfrunden
 haben jedes Mal Stilblätter gefunden, die den Text bestanden und trotzdem Text verdeckten oder abschnitten; deshalb
-ist die Textprüfung ein Vorfilter und keine Sperre. Kein Skill mit Stilblatt ist nutzbar, auch nicht im Probelauf,
-ohne bestandene Bildprüfung für genau diese Fassung.
+ist die Textprüfung ein Vorfilter und keine Sperre. Kein Skill, der das Bild verändert (mit Stilblatt oder über
+seine Ersatzwerte), ist nutzbar, auch nicht im Probelauf, ohne bestandene Bildprüfung für genau diese Fassung
+und Marke.
 
 | Das geht nicht | Warum gesperrt | Was stattdessen geht |
 | --- | --- | --- |

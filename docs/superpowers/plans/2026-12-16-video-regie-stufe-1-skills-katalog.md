@@ -1096,6 +1096,22 @@ vor, wo sie abweichen):**
   eines davon, außer sie lautet genau `none`; eine Regel, die mit `animation-name` eine Einblendung nennt,
   setzt die Fülle in derselben Regel. Eigener Commit nach Aufgabe 13, keine Fix-Runde; der Muster-Skill
   besteht unverändert.
+- **P, nichts, was das Bild verändert, ohne bestandene Bildprüfung** (Entscheidung der Koordination, 16.12.;
+  ersetzt jede Stelle darunter, die einen Skill ohne Stilblatt ohne Ergebnis durchlässt). Ein Skill ändert das
+  Bild auch ohne Stilblatt: Wo der Marke ein gültiger Wert fehlt, und bei `allgemein` immer, kommen Akzent,
+  beide Schriften und hell/dunkel aus `aussehen` in `stil.json`. (P1) Die Sperre verlangt darum für jeden Skill
+  ein bestandenes, aktuelles Ergebnis. Ausgenommen ist nur ein Skill, der für genau diese Marke nichts ändert:
+  kein Stilblatt und kein greifender Ersatzwert. Das rechnet die Sperre mit derselben Funktion und denselben
+  Werten aus, mit denen gerendert wird (`ersatzwerte_wirken` über `huelle.marke_mit_skill`), nie aus einer
+  Angabe im Skill. Für `allgemein` und für die Frage der Freigabe (ohne Marke) gibt es keine Ausnahme. (P2) Die
+  Wirkung der Ersatzwerte zählt als Wirkung des Skills. Greift einer, rendert die Probe je Folie zusätzlich
+  die Marke, wie sie ist, ohne den Skill. Zeigt das Bild mit den Ersatzwerten einen Befund, den dieser
+  Grundrender nicht zeigt, ist das ein Fehler. Zeigen ihn beide, ist er nur dann vorbestehend, wenn beide
+  Bilder gleich sind; sonst ist er ein Fehler, weil die Messung je Folie und Art nur ja oder nein kennt und
+  ein vorhandener Befund sonst einen neuen derselben Art verdeckte. Die Prüfung des Stilblatts bleibt, wie sie
+  war. Je Probe 27, 54 oder 81 Renders. (P3) `PRUEF_VERSION = 6`; ältere Ergebnisse gelten als fehlend. Der
+  Muster-Skill besteht unverändert; seine Ersatzwerte sind die Hauswerte der Werkbank. Einmalige sechste
+  Runde an Aufgabe 13.
 
 **Files:**
 - Create: `spaces/video/regie/skills/bildpruefung.py`
