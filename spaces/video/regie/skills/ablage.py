@@ -4,7 +4,11 @@ Der Ort kommt nur aus der Umgebungsvariable ``VIDEO_SKILL_ABLAGE``; es gibt kein
 leer oder zeigt sie auf keinen Ordner, liefert ``ablage()`` ``None`` und Aufrufer arbeiten wie ohne Skills.
 
 Layout: ``<Ablage>/skills/<name>/``, ``<Ablage>/katalog/<kuerzel>/``, ``<Ablage>/eingang/``,
-``<Ablage>/zuordnung.json``.
+``<Ablage>/zuordnung.json``, ``<Ablage>/bildpruefung/<name>/``.
+
+``bildpruefung/`` gehoert dem Programm und dem Betreiber, nicht dem Skill: Dort liegen Ergebnis und Standbilder der
+Bildpruefung je Skill. Ein Skill-Ordner ist fremde Eingabe (aus Modellausgabe geschrieben oder hereinkopiert); was in
+ihm liegt, entscheidet nie ueber seine Freigabe.
 """
 
 from __future__ import annotations
@@ -41,3 +45,7 @@ def eingang_ordner(wurzel: Path) -> Path:
 
 def zuordnung_datei(wurzel: Path) -> Path:
     return wurzel / "zuordnung.json"
+
+
+def bildpruefung_ordner(wurzel: Path) -> Path:
+    return wurzel / "bildpruefung"

@@ -13,7 +13,8 @@ Standard-Skill der Marke (Stufe 5) gilt dann als "nicht vorgegeben". Ob ein Skil
 genau einer Stelle ``nicht_nutzbar``; jeder Weg (Stufen 1 bis 5, Foliensatz, Meldung je Mandant) geht dort durch. Was
 am Skill selbst gilt (Stand und Bildpruefung), steht nur in ``stand_hindernis``, das ``nicht_nutzbar`` zuerst ruft und
 das allein die Meldung ohne Mandanten nutzt. Die Bildpruefung (``bildpruefung.bild_freigabe``) gilt immer, auch mit
-``auch_entwurf``: Ein Skill mit Stilblatt ohne bestandene Probe zu genau seinem Inhalt ist nie nutzbar.
+``auch_entwurf``: Ein Skill mit Stilblatt ohne bestandene Probe zu genau seinem Inhalt ist nie nutzbar. Ihr Ergebnis
+wird in derselben Ablage gelesen, aus der der Skill kommt (``<Ablage>/bildpruefung/<name>/``), nie im Skill-Ordner.
 
 Mandanten werden ohne Gross- und Kleinschreibung und ohne Leerraum am Rand verglichen, und nur in ASCII. Den Stand
 ``freigegeben`` setzt nur der Betreiber von Hand; dieses Modul schreibt nichts.
@@ -86,23 +87,26 @@ def _mandant_pruefen(auftrag: Auftrag) -> str:
 # --- nutzbar ---------------------------------------------------------------------------------
 
 
-def stand_hindernis(skill: Skill, *, auch_entwurf: bool) -> str | None:
+def stand_hindernis(skill: Skill, *, auch_entwurf: bool, wurzel: Path | None = None) -> str | None:
     """Warum ``skill`` ohne Blick auf Mandant und Format nicht genutzt werden darf; ``None`` heisst: gueltig geladen,
-    freigegeben (oder Entwurf mit ``auch_entwurf``) und von der Bildpruefung erlaubt (``bild_freigabe``, gilt auch
-    mit ``auch_entwurf``). Die eine Stelle fuer Bedingungen am Skill selbst; ``nicht_nutzbar`` ruft sie zuerst."""
+    freigegeben (oder Entwurf mit ``auch_entwurf``) und von der Bildpruefung erlaubt (``bild_freigabe`` mit dem
+    Ergebnis in ``wurzel``, ohne ``wurzel`` in der Ablage aus der Umgebung; gilt auch mit ``auch_entwurf``). Die eine
+    Stelle fuer Bedingungen am Skill selbst; ``nicht_nutzbar`` ruft sie zuerst."""
     if skill.stand != FREIGEGEBEN and not auch_entwurf:
         return f"Skill {skill.name} ist ein Entwurf, nicht freigegeben."
-    return bild_freigabe(skill)
+    return bild_freigabe(skill, wurzel)
 
 
-def nicht_nutzbar(skill: Skill, *, mandant: str, zielformat: str, auch_entwurf: bool) -> str | None:
+def nicht_nutzbar(skill: Skill, *, mandant: str, zielformat: str, auch_entwurf: bool,
+                  wurzel: Path | None = None) -> str | None:
     """Warum ``skill`` fuer diesen Mandanten und dieses Format nicht genutzt werden darf, als Satz; ``None`` heisst
     nutzbar. Die einzige Stelle dieser Regel; jeder Weg fuer einen Auftrag geht hier durch. Mandant und Format sind
-    Pflicht (leer: ``ZuordnungFehler``). Den fremden Mandanten nennt der Satz nicht."""
+    Pflicht (leer: ``ZuordnungFehler``). Den fremden Mandanten nennt der Satz nicht. ``wurzel`` ist die Ablage, in der
+    das Ergebnis der Bildpruefung gelesen wird (``stand_hindernis``)."""
     if not isinstance(zielformat, str) or not zielformat:
         raise ZuordnungFehler("Ohne Format gilt kein Skill.")
     gewollt = _mandant(mandant)
-    satz = stand_hindernis(skill, auch_entwurf=auch_entwurf)
+    satz = stand_hindernis(skill, auch_entwurf=auch_entwurf, wurzel=wurzel)
     if satz is not None:
         return satz
     if _mandant(skill.mandant) not in (gewollt, ALLGEMEIN):
@@ -134,7 +138,7 @@ def _nach_name(name: object, wurzel: Path, *, mandant: str, zielformat: str,
     skill, satz = _laden(name, wurzel)
     if skill is None:
         return None, satz
-    satz = nicht_nutzbar(skill, mandant=mandant, zielformat=zielformat, auch_entwurf=auch_entwurf)
+    satz = nicht_nutzbar(skill, mandant=mandant, zielformat=zielformat, auch_entwurf=auch_entwurf, wurzel=wurzel)
     return (None, satz) if satz else (skill, "")
 
 
@@ -254,7 +258,7 @@ def zuordnen(auftrag: Auftrag, *, wurzel: Path | None = None, auch_entwurf: bool
 
     art = auftrag.konzept_art
     if art not in (None, ""):
-        alle = [s for s in skills(wurzel) if s.art == art and nicht_nutzbar(s, **pruef) is None]
+        alle = [s for s in skills(wurzel) if s.art == art and nicht_nutzbar(s, **pruef, wurzel=wurzel) is None]
         for gruppe, passend in (("des Mandanten", [s for s in alle if _mandant(s.mandant) == mandant]),
                                 (ALLGEMEIN, [s for s in alle if s.mandant == ALLGEMEIN])):
             namen = sorted(s.name for s in passend)
@@ -309,7 +313,7 @@ def aussehen_waehlen(auftrag: Auftrag, zuordnung: Zuordnung, *, foliensatz_marke
             return skill, hinweise
         hinweis(f"Foliensatz {_nennen(name)} nicht vorgegeben: {satz}")
     if zuordnung.skill is not None:
-        satz = nicht_nutzbar(zuordnung.skill, **pruef)
+        satz = nicht_nutzbar(zuordnung.skill, **pruef, wurzel=wurzel)
         if satz is None:
             return zuordnung.skill, hinweise
         hinweis(f"Zugeordneter Skill {zuordnung.skill.name} gibt das Aussehen nicht vor: {satz}")
@@ -336,8 +340,8 @@ def freigegebene_skills(wurzel: Path | None = None, *, mandant: str | None = Non
 
     def frei(s: Skill) -> bool:
         if mandant is None:
-            return stand_hindernis(s, auch_entwurf=False) is None
-        return nicht_nutzbar(s, mandant=mandant, zielformat=s.format, auch_entwurf=False) is None
+            return stand_hindernis(s, auch_entwurf=False, wurzel=wurzel) is None
+        return nicht_nutzbar(s, mandant=mandant, zielformat=s.format, auch_entwurf=False, wurzel=wurzel) is None
 
     liste = [{"name": s.name, "format": s.format, "fuehrt_zu": str(s.stil["fuehrt_zu"]["satz"])[:FUEHRT_ZU_MAX],
               "mandant": s.herkunft["mandant"]}

@@ -42,6 +42,7 @@ def test_ablage_unterordner(tmp_path: Path) -> None:
     assert ablage.katalog_ordner(tmp_path) == tmp_path / "katalog"
     assert ablage.eingang_ordner(tmp_path) == tmp_path / "eingang"
     assert ablage.zuordnung_datei(tmp_path) == tmp_path / "zuordnung.json"
+    assert ablage.bildpruefung_ordner(tmp_path) == tmp_path / "bildpruefung"
 
 
 def test_grenzen_folgen_der_werkbank() -> None:

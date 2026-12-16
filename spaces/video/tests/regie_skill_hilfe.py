@@ -1,8 +1,8 @@
 """Testhilfe (kein Test): Kopien des Muster-Skills in einer Ablage unter ``tmp_path`` und ein Renderer ohne Kindprozess.
 
 Nur fuer Tests; kein Produktmodul importiert diese Datei. Sie darf den Stand ``freigegeben`` und ein bestandenes
-``probe/ergebnis.json`` schreiben, weil Tests nutzbare Skills brauchen, aber nur in Kopien, die ein Test in
-``tmp_path`` anlegt.
+Ergebnis der Bildpruefung (``<Ablage>/bildpruefung/<name>/ergebnis.json``) schreiben, weil Tests nutzbare Skills
+brauchen, aber nur in Ablagen, die ein Test in ``tmp_path`` anlegt.
 """
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from spaces.marketing.workers.video_rendern import RenderFehler
-from spaces.video.regie.skills.ablage import skills_ordner
-from spaces.video.regie.skills.bildpruefung import MARKER, MARKER_STREIFEN, PRUEF_VERSION
+from spaces.video.regie.skills.ablage import bildpruefung_ordner, skills_ordner
+from spaces.video.regie.skills.bildpruefung import (MARKER, MARKER_STREIFEN, PRUEF_VERSION, marke_summe,
+                                                    pruefstand, werkbank_summe)
 from spaces.video.regie.skills.skill import GEPRUEFTE_DATEIEN, MUSTER_SKILL, pruefsumme_berechnen
 
 
@@ -36,14 +37,19 @@ def pruefsumme_der_dateien(ordner: Path) -> str:
     return pruefsumme_berechnen(texte)
 
 
-def bild_bestanden(ordner: Path) -> Path:
-    """Schreibt ``<ordner>/probe/ergebnis.json``: bestanden, mit der Pruefsumme des jetzigen Inhalts."""
+def bild_bestanden(ordner: Path, wurzel: Path | None = None) -> Path:
+    """Schreibt ``<wurzel>/bildpruefung/<name>/ergebnis.json`` fuer den Skill in ``ordner``: bestanden, mit der
+    Pruefsumme des jetzigen Inhalts. Ohne ``wurzel`` ist es die Ablage, in der ``ordner`` liegt
+    (``<wurzel>/skills/<name>``). In den Skill-Ordner wird nichts geschrieben."""
     ordner = Path(ordner)
-    (ordner / "probe").mkdir(exist_ok=True)
-    datei = ordner / "probe" / "ergebnis.json"
+    wurzel = ordner.parent.parent if wurzel is None else Path(wurzel)
+    ziel = bildpruefung_ordner(wurzel) / ordner.name
+    ziel.mkdir(parents=True, exist_ok=True)
+    datei = ziel / "ergebnis.json"
+    womit = {**pruefstand(), "werkbank": werkbank_summe(), "marke": marke_summe({})}
     _json_schreiben(datei, {"skill": ordner.name, "version": PRUEF_VERSION,
-                            "pruefsumme": pruefsumme_der_dateien(ordner),
-                            "bestanden": True, "folien": {}, "fehler": [], "hinweise": []})
+                            "pruefsumme": pruefsumme_der_dateien(ordner), "womit": womit,
+                            "bestanden": True, "folien": {}, "fehler": [], "hinweise": [], "vorbestehend": []})
     return datei
 
 
@@ -53,7 +59,8 @@ def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand
     """Kopiert die vier Dateien von ``MUSTER_SKILL`` nach ``<ablage>/skills/<name>/`` und passt an: ``name`` im Kopf
     von ``SKILL.md``; ``mandant`` und ``stand`` in ``herkunft.json``; ``art`` (``fuehrt_zu.art``), ``akzent`` und
     ``grund`` (``aussehen.akzent`` und ``aussehen.grund``) in ``stil.json``, wenn angegeben. Mit ``bild`` zuletzt ein
-    bestandenes ``probe/ergebnis.json`` mit der Pruefsumme der Kopie (``bild_bestanden``). Gibt den Ordner zurueck."""
+    bestandenes Ergebnis der Bildpruefung mit der Pruefsumme der Kopie in ``<ablage>/bildpruefung/<name>/``
+    (``bild_bestanden``). Gibt den Ordner des Skills zurueck."""
     ziel = skills_ordner(Path(ablage)) / name
     ziel.mkdir(parents=True, exist_ok=True)
 
@@ -80,7 +87,7 @@ def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand
     stilblatt = (MUSTER_SKILL / "stilblatt.css").read_text(encoding="utf-8-sig")
     (ziel / "stilblatt.css").write_text(stilblatt, encoding="utf-8", newline="\n")
     if bild:
-        bild_bestanden(ziel)
+        bild_bestanden(ziel, Path(ablage))
     return ziel
 
 
@@ -96,7 +103,8 @@ _SKILL_IM_HTML = "/* skill: "
 
 class RendererAttrappe:
     """Renderer fuer Probe-Tests: schreibt leere Dateien, startet nichts und liefert die Markerleiste und die Bereiche
-    des Rahmens aus Tabellen. Jeder Render ist ``mit`` (das HTML traegt das Stilblatt eines Skills) oder ``ohne``.
+    des Rahmens aus Tabellen. Jeder Render ist ``mit`` (das HTML traegt den Block eines Skills, auch einen leeren) oder
+    ``ohne`` (der Vergleichsrender ohne Skill).
 
     - ``pixel``: Farbe des Quadrats ``ueberlauf`` je Vorlage im Render ``mit`` (wie in Task 7).
     - ``befunde``: je ``(vorlage, art)`` die Namen der Quadrate, die Magenta sind.

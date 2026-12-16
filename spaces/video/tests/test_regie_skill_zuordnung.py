@@ -428,10 +428,12 @@ def test_freigegebene_skills_obergrenze(tmp_path: Path) -> None:
 
 def test_nicht_nutzbar_eine_stelle(tmp_path: Path) -> None:
     s = skill_laden(skill_kopieren(tmp_path, "pruef", mandant="firma-a"))
-    assert "Entwurf" in nicht_nutzbar(s, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=False)
-    assert nicht_nutzbar(s, mandant=" FIRMA-A", zielformat="erklaervideo", auch_entwurf=True) is None
-    assert "Mandant" in nicht_nutzbar(s, mandant="firma-b", zielformat="erklaervideo", auch_entwurf=True)
-    assert "Format" in nicht_nutzbar(s, mandant="firma-a", zielformat="reel", auch_entwurf=True)
+    assert "Entwurf" in nicht_nutzbar(s, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=False,
+                                      wurzel=tmp_path)
+    assert nicht_nutzbar(s, mandant=" FIRMA-A", zielformat="erklaervideo", auch_entwurf=True, wurzel=tmp_path) is None
+    assert "Mandant" in nicht_nutzbar(s, mandant="firma-b", zielformat="erklaervideo", auch_entwurf=True,
+                                      wurzel=tmp_path)
+    assert "Format" in nicht_nutzbar(s, mandant="firma-a", zielformat="reel", auch_entwurf=True, wurzel=tmp_path)
 
 
 @pytest.mark.parametrize("mandant, zielformat", [(None, "erklaervideo"), ("", "erklaervideo"), ("  ", "erklaervideo"),
@@ -444,11 +446,11 @@ def test_nicht_nutzbar_verlangt_mandant_und_format(tmp_path: Path, mandant: obje
 
 def test_stand_hindernis_wird_zuerst_gefragt(tmp_path: Path) -> None:
     roh = skill_laden(skill_kopieren(tmp_path, "roh-b", mandant="firma-b"))
-    assert "Entwurf" in stand_hindernis(roh, auch_entwurf=False)
-    assert stand_hindernis(roh, auch_entwurf=True) is None
+    assert "Entwurf" in stand_hindernis(roh, auch_entwurf=False, wurzel=tmp_path)
+    assert stand_hindernis(roh, auch_entwurf=True, wurzel=tmp_path) is None
     # nicht_nutzbar nutzt dieselbe Stelle zuerst: ein fremder Entwurf scheitert schon am Stand
-    assert nicht_nutzbar(roh, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=False) == \
-        stand_hindernis(roh, auch_entwurf=False)
+    assert nicht_nutzbar(roh, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=False, wurzel=tmp_path) == \
+        stand_hindernis(roh, auch_entwurf=False, wurzel=tmp_path)
 
 
 # --- Fix-Runde 1: Doppelgaenger, Meldung je Mandant, uebergebene Ablage, Hinweise ------------

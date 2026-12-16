@@ -2,43 +2,74 @@
 
 Die Textpruefung (``stilblatt.py``) ist nur ein Vorfilter. Ob Text lesbar und im Bild bleibt, entscheidet allein
 diese Pruefung am gerenderten Bild (Entscheidung der Koordination, 16.12.): Ein Skill mit Stilblatt ist nur nutzbar,
-auch im Probelauf, wenn zu genau seinem Inhalt (``Skill.pruefsumme``) ein bestandenes ``probe/ergebnis.json`` vorliegt
-(``bild_freigabe``).
+auch im Probelauf, wenn in der Ablage zu genau seinem Inhalt (``Skill.pruefsumme``) und zu genau dieser Pruefung
+(``womit``: Skript und Probe-Inhalt) ein bestandenes Ergebnis liegt (``bild_freigabe``).
+
+Das Ergebnis liegt nie im Skill-Ordner, sondern in ``<Ablage>/bildpruefung/<name>/`` (``ergebnis_ordner``). Ein
+Skill-Ordner ist fremde Eingabe; was in ihm liegt (etwa ein selbst geschriebenes ``probe/ergebnis.json``), wird nie
+gelesen.
 
 Zwei Teile:
 
 - ``pruefskript``: das Skript, das ``probe.probe_html`` in jede Probe-Folie setzt. Es misst im Browser den Endzustand
-  aller Animationen (vier Befunde, siehe dort) und setzt oben links fuenf Quadrate (``MARKER``): je Befund Magenta,
-  zuletzt ``lief`` in Gruen. Jede Ausnahme laesst ``lief`` weg; dann gilt die Folie als nicht geprueft.
-- Werkzeuge fuer ``probe.probe_folien``, das jede Vorlage mit und ohne Stilblatt rendert und vergleicht:
-  ``ist_gesetzt`` liest ein Quadrat, ``bereich_gleich`` vergleicht einen Bereich des Marken-Rahmens.
+  aller Animationen. Ist die Folie mit dem Block eines Skills gerendert, vergleicht es jedes Element mit sich selbst
+  ohne diesen Block; sonst misst es einmal, absolut. Es setzt oben links sechs Quadrate (``MARKER``): je Befund
+  Magenta, zuletzt ``lief`` in Gruen. Jede Ausnahme laesst ``lief`` weg; dann gilt die Folie als nicht geprueft.
+- Werkzeuge fuer ``probe.probe_folien``: ``ist_gesetzt`` liest ein Quadrat, ``bereich_gleich`` vergleicht einen
+  Bereich des Marken-Rahmens, ``womit_berechnen`` haelt fest, womit gemessen wurde.
 
-Das Modul startet nichts und schreibt nichts; ``bild_freigabe`` liest nur ``<skill>/probe/ergebnis.json``.
+Das Modul startet nichts und schreibt nichts; ``bild_freigabe`` liest nur ``<Ablage>/bildpruefung/<name>/``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
 
+from spaces.marketing.claw import video_slides
+
+from .ablage import ablage, bildpruefung_ordner
+from .grenzen import NAME
 from .skill import Skill
 from .stilblatt import KONTRAST_MIN
 
 PRUEF_VERSION = 1
-PROBE_ORDNER = "probe"
 ERGEBNIS_DATEI = "ergebnis.json"
 ERGEBNIS_MAX_BYTES = 256 * 1024
 GRUND_MAX = 200
+PROBE_INHALT_DATEI = Path(__file__).resolve().parent / "probe_inhalt.json"     # die Mustertexte der Probe-Folien
+# Die Stil-Dateien der Werkbank, die jede Probe-Folie einbettet (video_slides.komposition), in fester Reihenfolge
+WERKBANK_VORLAGEN = Path(video_slides.__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
+WERKBANK_STILDATEIEN = ("stil.css", "erklaer.css")
+WOMIT_SCHLUESSEL = ("skript", "inhalt", "werkbank", "marke")
 
 # Groesse der Folie: .wurzel { width: 1920px; height: 1080px } (video_werkbank/vorlagen/stil.css, Zeile 4)
 BILD_BREITE, BILD_HOEHE = 1920, 1080
 
-# Mitte von fuenf Quadraten 24 x 24 oben links; das Skript setzt jedes bei left = x - 12, top = 0.
-MARKER = {"ueberlauf": (12, 12), "ausserhalb": (36, 12), "verdeckt": (60, 12), "kontrast": (84, 12), "lief": (108, 12)}
-MARKER_STREIFEN = (0, 0, 120, 24)                      # x, y, breite, hoehe: die fuenf Quadrate zusammen
-BEFUNDE = ("ueberlauf", "ausserhalb", "verdeckt", "kontrast")
+# Mitte von sechs Quadraten 24 x 24 oben links; das Skript setzt jedes bei left = x - 12, top = 0.
+MARKER = {"ueberlauf": (12, 12), "ausserhalb": (36, 12), "verdeckt": (60, 12), "kontrast": (84, 12),
+          "rahmen": (108, 12), "lief": (132, 12)}
+MARKER_STREIFEN = (0, 0, 144, 24)                      # x, y, breite, hoehe: die sechs Quadrate zusammen
+BEFUNDE = ("ueberlauf", "ausserhalb", "verdeckt", "kontrast", "rahmen")
+ABSOLUTE_BEFUNDE = BEFUNDE[:4]                         # was eine Folie ohne Block des Skills melden kann
 MARKER_KLASSE = "probe-marker"                         # nicht in stilblatt.ERLAUBTE_KLASSEN
+
+# Vergleich je Element (Folie mit dem Block eines Skills)
+UEBERLAUF_SPIEL_PX = 2          # Ueberlauf zaehlt ab mehr als 2 px, und mit Skill um mehr als 2 px weiter als ohne
+KONTRAST_SPIEL = 0.05           # mit Skill unter KONTRAST_MIN und um mehr als 0.05 niedriger als ohne
+RAHMEN_SPIEL_PX = 0.5           # ein Element des Rahmens verschiebt oder vergroessert sich um mehr als 0.5 px
+SKILL_STIL_ID = "probe-skill"                  # <style id=...> mit dem Block des Skills (probe.probe_html)
+STILBLATT_ATTRIBUT = "data-probe-stilblatt"    # an #szene: "ja" mit Block des Skills, sonst "nein"
+# Rahmen der Werkbank: Kopfzeile, Schild, Stufen, Leuchtlinie, Fortschritt, Figur, Blende
+RAHMEN_AUSWAHL = (".kopfzeile", ".schild", ".stufen", ".leuchtlinie", ".fortschritt", ".figur", ".figurname",
+                  ".blende")
+RAHMEN_EIGENSCHAFTEN = (
+    "display", "visibility", "opacity", "color", "backgroundColor", "backgroundImage",
+    *(f"border{seite}{art}" for seite in ("Top", "Right", "Bottom", "Left") for art in ("Color", "Width", "Style")),
+    "borderRadius", "fontFamily", "fontSize", "fontWeight", "transform", "boxShadow", "filter",
+)
 
 # Flaechen des Marken-Rahmens (x, y, breite, hoehe) bei 1920 x 1080, so wie die Probe-Folien ihn zeigen: Erklaer-Rahmen
 # ohne Figur und ohne Bild, Layout v0 (probe.PROBE_ERKLAER, probe.PROBE_SZENE). Jede Flaeche liegt einige Pixel
@@ -61,6 +92,61 @@ RAHMEN_KANAL_TOLERANZ = 8
 RAHMEN_ANTEIL_MAX = 0.001
 
 _FARBEN = {"magenta": ((200, 255), (0, 90), (200, 255)), "gruen": ((0, 90), (200, 255), (0, 90))}
+
+
+# --- Ort des Ergebnisses ----------------------------------------------------------------------
+
+
+def ergebnis_ordner(wurzel: Path, name: str) -> Path:
+    """``<wurzel>/bildpruefung/<name>``: Ergebnis und Standbilder der Bildpruefung des Skills ``name``. Der Name muss
+    ``grenzen.NAME`` erfuellen (ein sicherer Teil eines Pfades), sonst ``ValueError``."""
+    if not isinstance(name, str) or NAME.fullmatch(name) is None:
+        raise ValueError("Skill-Name erfüllt die Namensregel nicht, kein Ort für die Bildprüfung.")
+    return bildpruefung_ordner(Path(wurzel)) / name
+
+
+# --- womit: woran ein Ergebnis gemessen wurde -------------------------------------------------
+
+
+def _summe(daten: bytes) -> str:
+    return hashlib.sha256(daten).hexdigest()
+
+
+def skript_summe() -> str:
+    """sha256 hex des Textes, den ``pruefskript()`` liefert."""
+    return _summe(pruefskript().encode("utf-8"))
+
+
+def inhalt_summe() -> str:
+    """sha256 hex der Bytes der Mustertexte (``probe_inhalt.json``), so wie sie gelesen werden."""
+    return _summe(PROBE_INHALT_DATEI.read_bytes())
+
+
+def pruefstand() -> dict[str, str]:
+    """Der heutige Stand der Pruefung selbst: ``{"skript": skript_summe(), "inhalt": inhalt_summe()}``. Ein Ergebnis
+    gilt nur, wenn es mit genau diesem Stand gemessen wurde."""
+    return {"skript": skript_summe(), "inhalt": inhalt_summe()}
+
+
+def werkbank_summe() -> str:
+    """sha256 hex ueber ``<datei>\\n<Text>\\n`` je Stil-Datei der Werkbank (``WERKBANK_STILDATEIEN``), UTF-8."""
+    summe = hashlib.sha256()
+    for datei in WERKBANK_STILDATEIEN:
+        summe.update(f"{datei}\n{(WERKBANK_VORLAGEN / datei).read_text(encoding='utf-8')}\n".encode("utf-8"))
+    return summe.hexdigest()
+
+
+def marke_summe(marke: dict) -> str:
+    """sha256 hex der kanonischen JSON-Form der Marke, mit der die Folien gerendert wurden (sortierte Schluessel,
+    ``ensure_ascii=False``, ohne Leerraum)."""
+    text = json.dumps(marke, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return _summe(text.encode("utf-8"))
+
+
+def womit_berechnen(marke_wirksam: dict) -> dict[str, str]:
+    """``womit`` eines Ergebnisses: Skript, Probe-Inhalt, Stil der Werkbank und die wirksame Marke (nach
+    ``huelle.marke_mit_skill``). Ohne Namen, Pfade und Zeiten. ``OSError``, wenn eine Datei nicht lesbar ist."""
+    return {**pruefstand(), "werkbank": werkbank_summe(), "marke": marke_summe(marke_wirksam)}
 
 
 # --- Quadrate und Bereiche --------------------------------------------------------------------
@@ -102,44 +188,75 @@ _SKRIPT_QUELLE = r"""
 
    Laeuft, wenn die Schriften geladen sind. Misst den Endzustand aller Animationen: jede Animation steht sofort an
    ihrem Ende, ihr fill bleibt (so zeigt ein Stilblatt, das eine Einblendung der Werkbank ersetzt und dabei auf der
-   blassen Grundstufe endet, blassen Text). Danach setzt es in #szene oben links fuenf Quadrate 24 x 24: je Befund
+   blassen Grundstufe endet, blassen Text). Danach setzt es in #szene oben links sechs Quadrate 24 x 24: je Befund
    Magenta, zuletzt "lief" in Gruen. Jede Ausnahme laesst alle Quadrate weg; ohne "lief" gilt die Folie als nicht
    geprueft. Gelesen werden die Quadrate aus dem gerenderten Video (bildpruefung.py, probe.py).
 
-   Befunde:
-   - ueberlauf: ein Kasten der Vorlagen ist innen hoeher oder breiter als aussen (wie in Task 7).
-   - ausserhalb: ein Textelement liegt nicht ganz im Bild (1 px Spiel), hat Breite oder Hoehe 0, ist blass
+   Welche Art Folie es ist, steht im HTML: das Attribut STILBLATT_ATTRIBUT an #szene, gesetzt von probe.py.
+
+   "nein" (Vergleichsrender ohne Skill, oder ein Skill ohne Stilblatt): einmal messen, absolut.
+   - ueberlauf: ein Kasten der Vorlagen ist innen um mehr als UEBERLAUF_SPIEL px hoeher oder breiter als aussen.
+   - ausserhalb: ein Textelement liegt nicht ganz im Bild (RAND px Spiel), hat Breite oder Hoehe 0, ist blass
      (Produkt der opacity bis zur Wurzel des Dokuments unter OPAZITAET_MIN) oder nicht sichtbar (visibility).
    - verdeckt: an der Mitte oder an einer der vier um EINZUG eingerueckten Ecken liegt zuoberst eine Ebene, die
      malt und weder das Element noch ein Nachfahre noch ein Vorfahre ist.
    - kontrast: Kontrast (WCAG) der sichtbaren Schrift gegen den sichtbaren Grund unter KONTRAST_MIN; Schrift und
      Grund werden Schicht fuer Schicht wie im Browser gemischt (Alpha der Farben, opacity jedes Elements). Liegt
-     auf dem Weg ein background-image, ist der Kontrast nicht sicher bestimmbar: das gilt als durchgefallen.
+     auf dem Weg ein background-image, ist der Kontrast nicht bestimmbar: das gilt als durchgefallen.
+   - rahmen: bleibt aus (es gibt nichts zu vergleichen).
+
+   "ja": das Stilblatt des Skills steht im eigenen <style id=SKILL_STIL_ID> direkt nach dem Stil der Werkbank. Jedes
+   Element wird zweimal in derselben Seite gemessen: erst mit abgeschaltetem Block (disabled), dann wieder mit ihm.
+   Ein Befund ist nur gesetzt, wenn der Skill ein Element schlechter macht, als es ohne ihn ist. Schlechter heisst
+   auch Lage und Sichtbarkeit, nicht nur Kontrast:
+   - ueberlauf: ein Kasten laeuft mit Skill um mehr als UEBERLAUF_SPIEL px ueber und um mehr als UEBERLAUF_SPIEL px
+     weiter als ohne (je Achse).
+   - ausserhalb: Text liegt mit Skill ausserhalb des Bildes oder ist blass, ohne Skill nicht (aus dem Bild geschoben,
+     blass gemacht). Ebenso Text, der ohne Skill vergleichbar ist und mit Skill verschwindet: kein Kasten, display
+     none, nicht sichtbar oder Produkt der opacity unter MALT_AB (unsichtbar gemacht). Beides auch bei gleichem
+     Kontrast.
+   - verdeckt: mit Skill verdeckt, ohne nicht (verdeckt gemacht), auch bei gleichem Kontrast.
+   - kontrast: mit Skill unter KONTRAST_MIN, und ohne nicht darunter oder mit Skill um mehr als KONTRAST_SPIEL
+     niedriger. Nicht bestimmbar mit Skill ist ein Befund, ausser alle Eingaben (Schriftfarbe, Gruende, opacity)
+     sind in beiden Zustaenden gleich.
+   - Kein Vergleichswert: ist ein Element ohne Skill kein vergleichbares Textelement (kein Kasten, display none,
+     nicht sichtbar, Produkt der opacity unter MALT_AB oder kein eigener Text), mit Skill aber eines, wird es fuer
+     alle Befunde absolut gemessen wie in einer Folie "nein". Ebenso ein Kasten, den es ohne Skill nicht gibt.
+   - rahmen: ein Element im Rahmen der Werkbank (RAHMEN) aendert mit Skill sein Rechteck um mehr als RAHMEN_SPIEL px
+     oder eine der RAHMEN_EIGENSCHAFTEN.
+   Die Menge der Elemente ist dieselbe in beiden Zustaenden (eine feste Liste, Text in einem der beiden zaehlt).
 
    Ein Textelement ist ein Element unter .wurzel mit eigenem, nicht leerem Textknoten, mit mindestens einem
-   Rechteck, nicht selbst ganz durchsichtig, kein Marker und nicht im Rahmen der Werkbank (RAHMEN): den erreicht
-   kein Stilblatt, ihn prueft der Bildvergleich der Rahmen-Bereiche. */
+   Rechteck, nicht selbst ganz durchsichtig und kein Marker; der Rahmen der Werkbank zaehlt mit. Gemessen werden
+   Elemente, nie ::before oder ::after: Text aus Pseudo-Elementen haelt allein die Textpruefung fern.
+   Findet das Skript kein Textelement, oder fehlt der Block, obwohl die Folie mit ihm gerendert wurde, wirft es:
+   dann fehlt "lief". */
 (function () {
   "use strict";
 
-  var KONTRAST_MIN = __KONTRAST_MIN__;        // aus stilblatt.py
-  var MARKER = __MARKER__;                    // Name -> Mitte x des Quadrats (Mitte y ist 12), aus bildpruefung.py
-  var BEFUNDE = __BEFUNDE__;                  // die vier Befunde in fester Reihenfolge
-  var MARKER_KLASSE = "__MARKER_KLASSE__";    // kein Stilblatt kann diese Klasse ansprechen
+  var KONTRAST_MIN = __KONTRAST_MIN__;          // aus stilblatt.py
+  var UEBERLAUF_SPIEL = __UEBERLAUF_SPIEL__;    // px
+  var KONTRAST_SPIEL = __KONTRAST_SPIEL__;
+  var RAHMEN_SPIEL = __RAHMEN_SPIEL__;          // px
+  var MARKER = __MARKER__;                      // Name -> Mitte x des Quadrats (Mitte y ist 12), aus bildpruefung.py
+  var BEFUNDE = __BEFUNDE__;                    // die fuenf Befunde in fester Reihenfolge
+  var MARKER_KLASSE = "__MARKER_KLASSE__";      // kein Stilblatt kann diese Klasse ansprechen
+  var SKILL_STIL_ID = "__SKILL_STIL_ID__";
+  var STILBLATT_ATTRIBUT = "__STILBLATT_ATTRIBUT__";
   var BREITE = __BREITE__;
   var HOEHE = __HOEHE__;
+  var RAHMEN = __RAHMEN__;
+  var RAHMEN_EIGENSCHAFTEN = __RAHMEN_EIGENSCHAFTEN__;
   var MAGENTA = "#FF00FF";
   var GRUEN = "#00FF00";
   var RAND = 1;                               // ausserhalb: so viele px Spiel am Bildrand
   var OPAZITAET_MIN = 0.6;                    // ausserhalb: blasser ist Text nicht mehr sicher lesbar
-  var MALT_AB = 0.05;                         // verdeckt: blasser malt eine Ebene nicht
+  var MALT_AB = 0.05;                         // blasser malt eine Ebene nicht, und Text gilt als verschwunden
   var EINZUG = 4;                             // verdeckt: Ecken so viele px nach innen
 
   // Ueberlauf: dieselben Kaesten wie in Task 7
   var UEBERLAUF = ".schritt,.bewegung,.inhalt,.kopf,.unter,.zahlzeile,.zitat,.von,.punkte li,.spalte," +
     ".agenda li,.codekarte,.ausgang,.bildschirm";
-  // Rahmen der Werkbank (Kopfzeile, Schild, Stufen, Leuchtlinie, Fortschritt, Figur, Blende)
-  var RAHMEN = ".kopfzeile,.schild,.stufen,.leuchtlinie,.fortschritt,.figur,.figurname,.blende";
 
   // Endzustand fuer die Dauer der Messung: jede Animation sofort am Ende, fill bleibt; keine Uebergaenge; jedes
   // Element zaehlt beim Punkttest. Ausnahme: der Zoom der Werkbank (.bewegung.zoom) ist eine Kamerafahrt ueber die
@@ -206,42 +323,16 @@ _SKRIPT_QUELLE = r"""
     return p;
   }
 
-  function textElemente(wurzel) {
-    var liste = [];
-    var alle = wurzel.querySelectorAll("*");
-    for (var i = 0; i < alle.length; i++) {
-      var e = alle[i];
-      if (istMarker(e) || e.closest(RAHMEN) !== null) {
-        continue;
-      }
-      if (!eigenerText(e) || e.getClientRects().length === 0) {
-        continue;
-      }
-      if (zahl(stil(e).opacity) === 0) {      // selbst ganz durchsichtig: in beiden Renders kein Text
-        continue;
-      }
-      liste.push(e);
-    }
-    return liste;
+  // Ein Textelement: eigener Text, mindestens ein Rechteck, nicht selbst ganz durchsichtig, kein Marker. Der Rahmen
+  // zaehlt mit; dieselbe Regel in beiden Zustaenden.
+  function istTextElement(e, s, rechtecke) {
+    return !istMarker(e) && eigenerText(e) && rechtecke > 0 && zahl(s.opacity) !== 0;
   }
 
-  // --- ueberlauf ---------------------------------------------------------------------------------
+  // --- ausserhalb ---------------------------------------------------------------------------------
 
-  function ueberlauf() {
-    var alle = document.querySelectorAll(UEBERLAUF);
-    for (var i = 0; i < alle.length; i++) {
-      var e = alle[i];
-      if (e.scrollHeight > e.clientHeight + 2 || e.scrollWidth > e.clientWidth + 2) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // --- ausserhalb --------------------------------------------------------------------------------
-
-  // r: Rechteck von e, w: Rechteck der Wurzel (das Bild)
-  function ausserhalb(e, r, w) {
+  // r: Rechteck des Elements, w: Rechteck der Wurzel (das Bild), s: sein Stil, produkt: Produkt der opacity
+  function ausserhalb(r, w, s, produkt) {
     if (r.width <= 0 || r.height <= 0) {
       return true;
     }
@@ -250,13 +341,13 @@ _SKRIPT_QUELLE = r"""
     if (x < -RAND || y < -RAND || x + r.width > BREITE + RAND || y + r.height > HOEHE + RAND) {
       return true;
     }
-    if (opazitaet(e) < OPAZITAET_MIN) {
+    if (produkt < OPAZITAET_MIN) {
       return true;
     }
-    return stil(e).visibility !== "visible";
+    return s.visibility !== "visible";
   }
 
-  // --- verdeckt ----------------------------------------------------------------------------------
+  // --- verdeckt -----------------------------------------------------------------------------------
 
   // Malt k an seiner Stelle etwas? Unsichtbare Ebenen (etwa die Blende mit opacity 0) malen nicht.
   function malt(k) {
@@ -309,7 +400,7 @@ _SKRIPT_QUELLE = r"""
     return false;
   }
 
-  // --- kontrast ----------------------------------------------------------------------------------
+  // --- kontrast -----------------------------------------------------------------------------------
 
   // Farben als [r, g, b, a], vormultipliziert: r, g, b schon mit a malgenommen
   function vormultipliziert(c) {
@@ -362,44 +453,201 @@ _SKRIPT_QUELLE = r"""
     return summe;
   }
 
-  function kontrastZuGering(e) {
+  // Kontrast der sichtbaren Schrift gegen den sichtbaren Grund; null, wenn nicht bestimmbar
+  function kontrastWert(e) {
     var schrift = farbe(stil(e).color);
     if (schrift === null) {
-      return true;
+      return null;
     }
     var text = sichtbar(e, schrift);
     var grund = sichtbar(e, null);
     if (text === null || grund === null) {
-      return true;                            // nicht sicher bestimmbar: gilt als durchgefallen
+      return null;
     }
     var a = leuchtdichte(text);
     var b = leuchtdichte(grund);
-    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < KONTRAST_MIN;
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   }
 
-  // --- Messung und Marker ------------------------------------------------------------------------
-
-  function messen(wurzel) {
-    var befund = {"ueberlauf": ueberlauf(), "ausserhalb": false, "verdeckt": false, "kontrast": false};
-    var w = wurzel.getBoundingClientRect();
-    var texte = textElemente(wurzel);
-    if (texte.length === 0) {
-      throw new Error("kein Text auf der Folie");   // dann ist nichts Messbares ausgelegt
+  // Alles, woraus kontrastWert rechnet: Schriftfarbe, je Ebene Grund, Bild und opacity
+  function kontrastEingaben(e) {
+    var teile = [stil(e).color];
+    for (var k = e; k !== null; k = k.parentElement) {
+      var s = stil(k);
+      teile.push(s.backgroundColor + "|" + s.backgroundImage + "|" + s.opacity);
     }
-    for (var i = 0; i < texte.length; i++) {
-      var e = texte[i];
+    return teile.join(";");
+  }
+
+  // --- rahmen -------------------------------------------------------------------------------------
+
+  function rahmenWerte(e, s) {
+    var r = e.getBoundingClientRect();
+    var werte = {"rechteck": [r.left, r.top, r.width, r.height]};
+    for (var i = 0; i < RAHMEN_EIGENSCHAFTEN.length; i++) {
+      werte[RAHMEN_EIGENSCHAFTEN[i]] = String(s[RAHMEN_EIGENSCHAFTEN[i]]);
+    }
+    return werte;
+  }
+
+  function rahmenAnders(a, m) {
+    for (var i = 0; i < 4; i++) {
+      if (Math.abs(a.rechteck[i] - m.rechteck[i]) > RAHMEN_SPIEL) {
+        return true;
+      }
+    }
+    for (var j = 0; j < RAHMEN_EIGENSCHAFTEN.length; j++) {
+      if (a[RAHMEN_EIGENSCHAFTEN[j]] !== m[RAHMEN_EIGENSCHAFTEN[j]]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // --- ein Zustand der Seite ----------------------------------------------------------------------
+
+  // Je Element (in beiden Zustaenden dieselbe Liste in derselben Reihenfolge), was die Befunde brauchen.
+  function zustand(alle, wurzel) {
+    var w = wurzel.getBoundingClientRect();
+    var liste = [];
+    for (var i = 0; i < alle.length; i++) {
+      var e = alle[i];
+      var s = stil(e);
+      var rechtecke = e.getClientRects().length;
       var r = e.getBoundingClientRect();
-      if (ausserhalb(e, r, w)) {
-        befund["ausserhalb"] = true;
+      var produkt = opazitaet(e);
+      var eintrag = {
+        "kasten": null, "text": false, "aus": false, "verdeckt": false, "kontrast": null, "eingaben": "",
+        "weg": rechtecke === 0 || s.display === "none" || s.visibility !== "visible" || produkt < MALT_AB,
+        "rahmen": null
+      };
+      if (e.matches(UEBERLAUF)) {
+        eintrag.kasten = [Math.max(0, e.scrollWidth - e.clientWidth), Math.max(0, e.scrollHeight - e.clientHeight)];
       }
-      if (verdeckt(e, r)) {
-        befund["verdeckt"] = true;
+      if (istTextElement(e, s, rechtecke)) {
+        eintrag.text = true;
+        eintrag.aus = ausserhalb(r, w, s, produkt);
+        eintrag.verdeckt = verdeckt(e, r);
+        eintrag.kontrast = kontrastWert(e);
+        eintrag.eingaben = kontrastEingaben(e);
       }
-      if (kontrastZuGering(e)) {
-        befund["kontrast"] = true;
+      if (e.closest(RAHMEN) !== null) {
+        eintrag.rahmen = rahmenWerte(e, s);
       }
+      liste.push(eintrag);
+    }
+    return liste;
+  }
+
+  // --- Befunde ------------------------------------------------------------------------------------
+
+  function leererBefund() {
+    return {"ueberlauf": false, "ausserhalb": false, "verdeckt": false, "kontrast": false, "rahmen": false};
+  }
+
+  // Ein Kasten absolut: laeuft er ueber?
+  function kastenAbsolut(m, befund) {
+    if (m.kasten !== null && (m.kasten[0] > UEBERLAUF_SPIEL || m.kasten[1] > UEBERLAUF_SPIEL)) {
+      befund.ueberlauf = true;
+    }
+  }
+
+  // Ein Textelement absolut, gegen die Grenzen
+  function textAbsolut(m, befund) {
+    if (m.aus) {
+      befund.ausserhalb = true;
+    }
+    if (m.verdeckt) {
+      befund.verdeckt = true;
+    }
+    if (m.kontrast === null || m.kontrast < KONTRAST_MIN) {
+      befund.kontrast = true;
+    }
+  }
+
+  // Folie "nein": einmal, absolut
+  function absolutBewerten(liste) {
+    var befund = leererBefund();
+    var texte = 0;
+    for (var i = 0; i < liste.length; i++) {
+      var m = liste[i];
+      kastenAbsolut(m, befund);
+      if (m.text) {
+        texte += 1;
+        textAbsolut(m, befund);
+      }
+    }
+    if (texte === 0) {
+      throw new Error("kein Text auf der Folie");
     }
     return befund;
+  }
+
+  // Folie "ja": jedes Element mit sich selbst ohne den Block des Skills verglichen; a ohne, m mit Skill
+  function vergleichen(ohne, mit) {
+    var befund = leererBefund();
+    var texte = 0;
+    for (var i = 0; i < mit.length; i++) {
+      var a = ohne[i];
+      var m = mit[i];
+      if (m.kasten !== null) {
+        if (a.kasten === null || a.weg) {
+          kastenAbsolut(m, befund);           // den Kasten gibt es ohne Skill nicht: kein Vergleichswert
+        } else {
+          for (var achse = 0; achse < 2; achse++) {
+            if (m.kasten[achse] > UEBERLAUF_SPIEL && m.kasten[achse] - a.kasten[achse] > UEBERLAUF_SPIEL) {
+              befund.ueberlauf = true;
+            }
+          }
+        }
+      }
+      if (a.rahmen !== null && m.rahmen !== null && rahmenAnders(a.rahmen, m.rahmen)) {
+        befund.rahmen = true;
+      }
+      if (!a.text && !m.text) {
+        continue;
+      }
+      texte += 1;
+      var vergleichbar = a.text && !a.weg;
+      // unsichtbar gemacht: ohne Skill zu sehen, mit Skill kein Kasten, display none, unsichtbar oder fast durchsichtig
+      if (vergleichbar && m.weg) {
+        befund.ausserhalb = true;
+      }
+      if (!m.text) {
+        continue;
+      }
+      if (!vergleichbar) {
+        textAbsolut(m, befund);               // kein Vergleichswert: absolut wie in einer Folie "nein"
+        continue;
+      }
+      if (m.aus && !a.aus) {
+        befund.ausserhalb = true;             // aus dem Bild geschoben oder blass gemacht
+      }
+      if (m.verdeckt && !a.verdeckt) {
+        befund.verdeckt = true;               // verdeckt gemacht
+      }
+      if (m.kontrast === null) {
+        if (a.kontrast !== null || a.eingaben !== m.eingaben) {
+          befund.kontrast = true;             // nicht bestimmbar, und nicht schon ohne Skill aus denselben Eingaben
+        }
+      } else if (m.kontrast < KONTRAST_MIN) {
+        if (a.kontrast === null || a.kontrast >= KONTRAST_MIN || m.kontrast < a.kontrast - KONTRAST_SPIEL) {
+          befund.kontrast = true;
+        }
+      }
+    }
+    if (texte === 0) {
+      throw new Error("kein Text auf der Folie");
+    }
+    return befund;
+  }
+
+  // --- Messung und Marker -------------------------------------------------------------------------
+
+  // Stil neu berechnen lassen, bevor gemessen wird
+  function neuBerechnen(wurzel) {
+    zahl(stil(wurzel).opacity);
+    wurzel.getBoundingClientRect();
   }
 
   function setzen(szene, name, inhalt) {
@@ -414,18 +662,48 @@ _SKRIPT_QUELLE = r"""
   function pruefen() {
     var befund = null;
     var vorlaeufig = null;
+    var block = null;
     try {
+      var szene = document.getElementById("szene");
+      var art = szene.getAttribute(STILBLATT_ATTRIBUT);
+      var gefunden = document.getElementById(SKILL_STIL_ID);
+      if (art === "ja") {
+        // mit dem Block gerendert: fehlt er, ist es nicht die Folie, die geprueft werden soll
+        if (gefunden === null || gefunden.tagName.toLowerCase() !== "style") {
+          throw new Error("Block des Skills fehlt");
+        }
+        block = gefunden;
+      } else if (art === "nein") {
+        if (gefunden !== null) {
+          throw new Error("unerwarteter Block eines Skills");
+        }
+      } else {
+        throw new Error("Art der Probe-Folie fehlt");
+      }
       vorlaeufig = document.createElement("style");
       vorlaeufig.textContent = ENDZUSTAND;
       document.head.appendChild(vorlaeufig);
       var wurzel = document.querySelector(".wurzel");
-      zahl(stil(wurzel).opacity);             // Stil neu berechnen lassen, bevor gemessen wird
-      wurzel.getBoundingClientRect();
-      befund = messen(wurzel);
+      var alle = wurzel.querySelectorAll("*");     // feste Liste: dieselben Elemente in beiden Zustaenden
+      if (block === null) {
+        neuBerechnen(wurzel);
+        befund = absolutBewerten(zustand(alle, wurzel));
+      } else {
+        block.disabled = true;
+        neuBerechnen(wurzel);
+        var ohne = zustand(alle, wurzel);
+        block.disabled = false;
+        neuBerechnen(wurzel);
+        var mit = zustand(alle, wurzel);
+        befund = vergleichen(ohne, mit);
+      }
     } catch (fehler) {
       befund = null;
     } finally {
       try {
+        if (block !== null) {
+          block.disabled = false;
+        }
         if (vorlaeufig !== null && vorlaeufig.parentNode !== null) {
           vorlaeufig.remove();
         }
@@ -437,13 +715,13 @@ _SKRIPT_QUELLE = r"""
       return;                                 // kein "lief": die Folie gilt als nicht geprueft
     }
     try {
-      var szene = document.getElementById("szene");
+      var ziel = document.getElementById("szene");
       BEFUNDE.forEach(function (name) {
         if (befund[name] === true) {
-          setzen(szene, name, MAGENTA);
+          setzen(ziel, name, MAGENTA);
         }
       });
-      setzen(szene, "lief", GRUEN);           // zuletzt: alle Befunde stehen fest
+      setzen(ziel, "lief", GRUEN);            // zuletzt: alle Befunde stehen fest
     } catch (fehler) {
       return;                                 // dann fehlt das gruene Quadrat
     }
@@ -454,21 +732,39 @@ _SKRIPT_QUELLE = r"""
 """
 
 
+def _js_text(wert: str) -> str:
+    """Ein fester ASCII-Text als JS-Literal in doppelten Anfuehrungszeichen (ohne Zeichen, die maskiert werden
+    muessten)."""
+    if not wert.isascii() or any(z in wert for z in '"\\\n\r<'):
+        raise ValueError("Wert für das Prüfskript ist kein einfacher Text.")
+    return f'"{wert}"'
+
+
 def pruefskript() -> str:
-    """Das ``<script>``, das ``probe.probe_html`` vor ``</body>`` jeder Probe-Folie setzt; die Grenzen und Marker
+    """Das ``<script>``, das ``probe.probe_html`` vor ``</body>`` jeder Probe-Folie setzt; Grenzen, Marker und Namen
     kommen aus diesem Modul und aus ``stilblatt.KONTRAST_MIN``."""
-    if not (isinstance(KONTRAST_MIN, (int, float)) and math.isfinite(KONTRAST_MIN)):
-        raise ValueError("KONTRAST_MIN ist keine endliche Zahl.")
+    for zahlwert in (KONTRAST_MIN, KONTRAST_SPIEL, RAHMEN_SPIEL_PX, UEBERLAUF_SPIEL_PX):
+        if not (isinstance(zahlwert, (int, float)) and math.isfinite(zahlwert)):
+            raise ValueError("Eine Grenze des Prüfskripts ist keine endliche Zahl.")
     if any(y != 12 for _, y in MARKER.values()):
         raise ValueError("Jedes Quadrat der Marker hat seine Mitte bei y 12.")
     werte = {
         "__KONTRAST_MIN__": str(KONTRAST_MIN),
+        "__UEBERLAUF_SPIEL__": str(UEBERLAUF_SPIEL_PX),
+        "__KONTRAST_SPIEL__": str(KONTRAST_SPIEL),
+        "__RAHMEN_SPIEL__": str(RAHMEN_SPIEL_PX),
         # Namen sind feste ASCII-Woerter; als JS-Literal ohne json, damit das Skript nur von diesen Werten abhaengt
-        "__MARKER__": "{" + ", ".join(f'"{name}": {x}' for name, (x, _) in MARKER.items()) + "}",
-        "__BEFUNDE__": "[" + ", ".join(f'"{name}"' for name in BEFUNDE) + "]",
+        "__MARKER__": "{" + ", ".join(f"{_js_text(name)}: {x}" for name, (x, _) in MARKER.items()) + "}",
+        "__BEFUNDE__": "[" + ", ".join(_js_text(name) for name in BEFUNDE) + "]",
         "__MARKER_KLASSE__": MARKER_KLASSE,
+        "__SKILL_STIL_ID__": SKILL_STIL_ID,
+        "__STILBLATT_ATTRIBUT__": STILBLATT_ATTRIBUT,
         "__BREITE__": str(BILD_BREITE),
         "__HOEHE__": str(BILD_HOEHE),
+        "__RAHMEN__": _js_text(",".join(RAHMEN_AUSWAHL)),
+        "__RAHMEN_EIGENSCHAFTEN__": "[\n    " + ",\n    ".join(
+            ", ".join(_js_text(n) for n in RAHMEN_EIGENSCHAFTEN[i:i + 6])
+            for i in range(0, len(RAHMEN_EIGENSCHAFTEN), 6)) + "\n  ]",
     }
     text = _SKRIPT_QUELLE.strip("\n")
     for platzhalter, wert in werte.items():
@@ -487,16 +783,22 @@ def _keine_konstante(konstante: str) -> float:
     raise ValueError(f"{konstante} ist in JSON nicht erlaubt")
 
 
-def _ergebnis_lesen(ordner: Path) -> object:
-    """``<ordner>/probe/ergebnis.json`` als JSON-Wert, gelesen wie in ``skill.py``: nur echte Eintraege im Ordner
-    selbst (keine Verknuepfung, auch keine Junction), hoechstens ``ERGEBNIS_MAX_BYTES``, ``utf-8-sig``, JSON ohne
-    ``NaN`` und ``Infinity``. ``None``, wenn es fehlt; jeder andere Fehler als Ausnahme."""
-    echt = ordner.resolve()
-    probe = ordner / PROBE_ORDNER
-    datei = probe / ERGEBNIS_DATEI
-    if probe.is_symlink() or not probe.is_dir() or probe.resolve() != echt / PROBE_ORDNER:
+def _echter_ordner(eintrag: Path, soll: Path) -> bool:
+    """Ist ``eintrag`` ein echter Ordner genau an ``soll`` (keine Verknuepfung, auch keine Junction)?"""
+    return not eintrag.is_symlink() and eintrag.is_dir() and eintrag.resolve() == soll
+
+
+def _ergebnis_lesen(wurzel: Path, name: str) -> object:
+    """``<wurzel>/bildpruefung/<name>/ergebnis.json`` als JSON-Wert, gelesen wie in ``skill.py``: nur echte Eintraege
+    (``bildpruefung``, ``<name>`` und die Datei keine Verknuepfung, auch keine Junction, und aufgeloest genau dort),
+    hoechstens ``ERGEBNIS_MAX_BYTES``, ``utf-8-sig``, JSON ohne ``NaN`` und ``Infinity``. ``None``, wenn es fehlt
+    oder ein Eintrag nicht echt ist; jeder andere Fehler als Ausnahme."""
+    ordner = ergebnis_ordner(wurzel, name)
+    soll = ergebnis_ordner(Path(wurzel).resolve(), name)
+    if not (_echter_ordner(ordner.parent, soll.parent) and _echter_ordner(ordner, soll)):
         return None
-    if datei.is_symlink() or not datei.is_file() or datei.resolve() != echt / PROBE_ORDNER / ERGEBNIS_DATEI:
+    datei = ordner / ERGEBNIS_DATEI
+    if datei.is_symlink() or not datei.is_file() or datei.resolve() != soll / ERGEBNIS_DATEI:
         return None
     with datei.open("rb") as strom:
         roh = strom.read(ERGEBNIS_MAX_BYTES + 1)
@@ -514,39 +816,55 @@ def _erster_fehler(fehler: object) -> str:
     return text if len(text) <= GRUND_MAX else text[:GRUND_MAX - 1] + "…"
 
 
-def bild_freigabe(skill: Skill) -> str | None:
+def _womit_gueltig(womit: object) -> bool:
+    return isinstance(womit, dict) and all(isinstance(womit.get(k), str) and womit[k] for k in WOMIT_SCHLUESSEL)
+
+
+def bild_freigabe(skill: Skill, wurzel: Path | None = None) -> str | None:
     """Sperre: ``None`` heisst, die Bildpruefung erlaubt den Skill; sonst genau ein Satz, warum nicht. Wirft nie.
 
-    ``None`` nur, wenn das Stilblatt leer ist (nur Leerraum), oder wenn ``<skill.ordner>/probe/ergebnis.json`` lesbar
-    ist mit ``version == PRUEF_VERSION``, ``pruefsumme == skill.pruefsumme`` (nicht leer) und ``bestanden is True``.
-    Sonst: ``Skill <name>: Bildprüfung fehlt.`` (auch: nicht lesbar, Verknuepfung, kein Objekt, andere Version,
-    keine Pruefsumme), ``… ist veraltet (der Skill wurde seit der Probe geändert).`` oder ``… nicht bestanden:
-    <erster Fehler>`` (alles, was nicht genau ``true`` ist)."""
+    Gelesen wird nur ``<wurzel>/bildpruefung/<name>/ergebnis.json`` (ohne ``wurzel`` die Ablage aus der Umgebung),
+    nie etwas im Skill-Ordner. ``None`` nur, wenn das Stilblatt leer ist (nur Leerraum), oder wenn das Ergebnis
+    lesbar ist mit ``skill`` gleich dem Namen, ``version == PRUEF_VERSION``, ``pruefsumme == skill.pruefsumme``
+    (nicht leer), ``womit`` mit ``skript`` und ``inhalt`` gleich ``pruefstand()`` und ``bestanden is True``.
+    ``werkbank`` und ``marke`` in ``womit`` sind nur vermerkt. Sonst:
+    ``Skill <name>: Bildprüfung fehlt.`` (auch: keine Ablage, nicht lesbar, Verknuepfung, kein Objekt, anderer Name,
+    andere Version, keine Pruefsumme, ``womit`` fehlt oder hat die falsche Form, ungueltiger Name),
+    ``… ist veraltet (der Skill wurde seit der Probe geändert).``, ``… ist veraltet (die Prüfung selbst wurde
+    seither geändert).`` oder ``… nicht bestanden: <erster Fehler>`` (alles, was nicht genau ``true`` ist)."""
     name = getattr(skill, "name", None)
-    name = name if isinstance(name, str) else "?"
-    fehlt = f"Skill {name}: Bildprüfung fehlt."
+    gueltig = isinstance(name, str) and NAME.fullmatch(name) is not None
+    fehlt = f"Skill {name if gueltig else '?'}: Bildprüfung fehlt."
     try:
         stilblatt = skill.stilblatt
-        if not isinstance(stilblatt, str):
+        if not gueltig or not isinstance(stilblatt, str):
             return fehlt
         if stilblatt.strip() == "":
             return None
         summe = skill.pruefsumme
         if not isinstance(summe, str) or not summe:
             return fehlt
-        daten = _ergebnis_lesen(Path(skill.ordner))
+        if wurzel is None:
+            wurzel = ablage()
+        if wurzel is None:
+            return fehlt
+        daten = _ergebnis_lesen(Path(wurzel), name)
+        stand = pruefstand()
     except Exception:   # noqa: BLE001 - die Sperre meldet, statt zu werfen; alles Unlesbare heisst: fehlt
         return fehlt
-    if not isinstance(daten, dict):
+    if not isinstance(daten, dict) or daten.get("skill") != name:
         return fehlt
     version = daten.get("version")
     if type(version) is not int or version != PRUEF_VERSION:
         return fehlt
     gespeichert = daten.get("pruefsumme")
-    if not isinstance(gespeichert, str) or not gespeichert:
+    womit = daten.get("womit")
+    if not isinstance(gespeichert, str) or not gespeichert or not _womit_gueltig(womit):
         return fehlt
     if gespeichert != summe:
         return f"Skill {name}: Bildprüfung ist veraltet (der Skill wurde seit der Probe geändert)."
+    if womit["skript"] != stand["skript"] or womit["inhalt"] != stand["inhalt"]:
+        return f"Skill {name}: Bildprüfung ist veraltet (die Prüfung selbst wurde seither geändert)."
     if daten.get("bestanden") is True:
         return None
     return f"Skill {name}: Bildprüfung nicht bestanden: {_erster_fehler(daten.get('fehler'))}"

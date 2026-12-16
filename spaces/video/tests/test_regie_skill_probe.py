@@ -20,7 +20,7 @@ import pytest
 from spaces.marketing.claw import video_slides
 from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
-from spaces.video.regie.skills import bildpruefung, probe
+from spaces.video.regie.skills import ablage, bildpruefung, probe
 from spaces.video.regie.skills.bildpruefung import MARKER_STREIFEN, PRUEF_VERSION, RAHMEN_BEREICHE
 from spaces.video.regie.skills.huelle import marke_mit_skill
 from spaces.video.regie.skills.probe import (MARKER_PUNKT, PROBE_DAUER_S, PROBE_ERKLAER, STANDBILD_BEI_S,
@@ -49,6 +49,15 @@ def _kein_kindprozess(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subprocess, "run", verboten)
 
 
+@pytest.fixture(autouse=True)
+def _ablage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Die Ablage aus der Umgebung ist ``tmp_path/ablage``; dort entstehen die Ergebnisse, nie im Skill-Ordner."""
+    wurzel = tmp_path / "ablage"
+    wurzel.mkdir(exist_ok=True)
+    monkeypatch.setenv(ablage.ABLAGE_VAR, str(wurzel))
+    return wurzel
+
+
 @pytest.fixture()
 def werkbank(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Eine leere Werkbank unter tmp_path; die echte wird nie beruehrt."""
@@ -62,14 +71,19 @@ def _kopie(tmp_path: Path) -> Skill:
     return skill_laden(skill_kopieren(tmp_path / "ablage", "probe-kopie", bild=False))
 
 
+def _ziel(s: Skill) -> Path:
+    """Ort der Probe in der Ablage: ``<Ablage>/bildpruefung/<name>``."""
+    return Path(s.ordner).parent.parent / "bildpruefung" / s.name
+
+
 def _gut(v: str, **abweichung: object) -> dict:
-    return {"bild": f"probe/{v}.png", "ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False,
-            "rahmen_gleich": True, "skript_lief": True, **abweichung}
+    return {"bild": f"{v}.png", "ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False,
+            "rahmen": False, "rahmen_gleich": True, "skript_lief": True, **abweichung}
 
 
 def _abgewiesen(s: Skill, satz: str) -> dict:
-    return {"skill": s.name, "version": PRUEF_VERSION, "pruefsumme": s.pruefsumme, "bestanden": False, "folien": {},
-            "fehler": [satz], "hinweise": []}
+    return {"skill": s.name, "version": PRUEF_VERSION, "pruefsumme": s.pruefsumme, "womit": None, "bestanden": False,
+            "folien": {}, "fehler": [satz], "hinweise": [], "vorbestehend": []}
 
 
 def _klassen(html: str) -> set[str]:
@@ -144,6 +158,7 @@ def test_probe_html_ohne_skill_ist_die_werkbank() -> None:
     plan = [video_slides.Schritt("zahl", felder, 0.0, PROBE_DAUER_S, [])]
     erwartet = video_slides.komposition({"nr": 1, "uebergang": "schnitt"}, plan, {"akzent": "#123456"}, "ton.wav",
                                         PROBE_DAUER_S, erklaer=PROBE_ERKLAER)
+    erwartet = erwartet.replace('<div id="szene" ', '<div id="szene" data-probe-stilblatt="nein" ', 1)
     assert probe_html("zahl", None, {"akzent": "#123456"}) == erwartet.replace("</body>", pruefskript() + "\n</body>")
 
 
@@ -177,15 +192,17 @@ def test_probe_baut_neun_folien(tmp_path: Path) -> None:
     assert [a for a in r.aufrufe if a[0] == "rendern"] == [("rendern", v, art) for v in vorlagen
                                                            for art in ("mit", "ohne")]
     assert [a for a in r.aufrufe if a[0] == "standbild"] == [
-        ("standbild", v, "mit", STANDBILD_BEI_S, s.ordner / "probe" / f"{v}.png") for v in vorlagen]
+        ("standbild", v, "mit", STANDBILD_BEI_S, _ziel(s) / f"{v}.png") for v in vorlagen]
     assert [a for a in r.aufrufe if a[0] == "bereich"] == [
         ("bereich", v, art, STANDBILD_BEI_S, b) for v in vorlagen for art in ("mit", "ohne")
         for b in (MARKER_STREIFEN, *RAHMEN_BEREICHE)]
     assert [a for a in r.aufrufe if a[0] == "pixel"] == []
     for v in vorlagen:
-        assert (s.ordner / "probe" / f"{v}.png").is_file()
-    assert ergebnis == {"skill": "probe-kopie", "version": PRUEF_VERSION, "pruefsumme": s.pruefsumme,
-                        "bestanden": True, "folien": {v: _gut(v) for v in vorlagen}, "fehler": [], "hinweise": []}
+        assert (_ziel(s) / f"{v}.png").is_file()
+    womit = bildpruefung.womit_berechnen(marke_mit_skill({}, s))
+    assert ergebnis == {"skill": "probe-kopie", "version": PRUEF_VERSION, "pruefsumme": s.pruefsumme, "womit": womit,
+                        "bestanden": True, "folien": {v: _gut(v) for v in vorlagen}, "fehler": [], "hinweise": [],
+                        "vorbestehend": []}
     assert list(ergebnis["folien"]) == vorlagen
 
 
@@ -203,7 +220,7 @@ def test_bauordner_je_folie(tmp_path: Path) -> None:
         assert bau["schriften"] == schriften
         assert not bau["ordner"].exists()                           # der Temp-Ordner ist wieder weg
         assert s.ordner not in bau["ordner"].parents
-    assert sorted(p.name for p in (s.ordner / "probe").iterdir()) == sorted(
+    assert sorted(p.name for p in (_ziel(s)).iterdir()) == sorted(
         [f"{v}.png" for v in video_slides.VORLAGEN] + ["ergebnis.json"])
 
 
@@ -222,12 +239,13 @@ def test_bauordner_mit_marke(tmp_path: Path) -> None:
 def test_ergebnis_json_reproduzierbar(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     ergebnis = probe_folien(s, renderer=_Attrappe({"zitat": _MAGENTA}))
-    datei = s.ordner / "probe" / "ergebnis.json"
+    datei = _ziel(s) / "ergebnis.json"
     roh = datei.read_bytes()
     assert roh == (json.dumps(ergebnis, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     assert b"\r" not in roh and "läuft".encode("utf-8") in roh
     assert str(tmp_path).encode("utf-8") not in roh and str(tmp_path.as_posix()).encode("utf-8") not in roh
-    assert list(json.loads(roh)) == ["skill", "version", "pruefsumme", "bestanden", "folien", "fehler", "hinweise"]
+    assert list(json.loads(roh)) == ["skill", "version", "pruefsumme", "womit", "bestanden", "folien", "fehler",
+                                     "hinweise", "vorbestehend"]
     probe_folien(s, renderer=_Attrappe({"zitat": _MAGENTA}))
     assert datei.read_bytes() == roh
 
@@ -238,7 +256,7 @@ def test_ueberlauf_wird_gemeldet(tmp_path: Path) -> None:
     assert ergebnis["fehler"] == ["Probe-Folie vergleich: Text läuft über."]
     assert ergebnis["folien"]["vergleich"] == _gut("vergleich", ueberlauf=True) and ergebnis["bestanden"] is False
     assert not any(f["ueberlauf"] for v, f in ergebnis["folien"].items() if v != "vergleich")
-    assert (s.ordner / "probe" / "vergleich.png").is_file()
+    assert (_ziel(s) / "vergleich.png").is_file()
 
 
 def test_renderfehler_bricht_nicht_ab(tmp_path: Path) -> None:
@@ -246,7 +264,7 @@ def test_renderfehler_bricht_nicht_ab(tmp_path: Path) -> None:
     r = _Attrappe(fehler_bei="code")
     ergebnis = probe_folien(s, renderer=r)
     assert ergebnis["fehler"] == ["Probe-Folie code: x"]
-    bilder = sorted(p.name for p in (s.ordner / "probe").glob("*.png"))
+    bilder = sorted(p.name for p in (_ziel(s)).glob("*.png"))
     assert len(bilder) == 8 and "code.png" not in bilder
     assert "code" not in ergebnis["folien"] and len(ergebnis["folien"]) == 8
     assert ("rendern", "ausgaenge", "mit") in r.aufrufe and ("rendern", "bildschirm", "ohne") in r.aufrufe
@@ -256,9 +274,9 @@ def test_renderfehler_bricht_nicht_ab(tmp_path: Path) -> None:
 def test_altes_bild_einer_gescheiterten_folie_verschwindet(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     probe_folien(s, renderer=_Attrappe())
-    assert (s.ordner / "probe" / "code.png").is_file()
+    assert (_ziel(s) / "code.png").is_file()
     probe_folien(s, renderer=_Attrappe(fehler_bei="code"))
-    assert not (s.ordner / "probe" / "code.png").exists()
+    assert not (_ziel(s) / "code.png").exists()
 
 
 def test_skillfehler_wird_ein_satz_je_folie(tmp_path: Path) -> None:
@@ -269,7 +287,7 @@ def test_skillfehler_wird_ein_satz_je_folie(tmp_path: Path) -> None:
     assert len(ergebnis["fehler"]) == 9 and ergebnis["folien"] == {}
     for v, satz in zip(video_slides.VORLAGEN, ergebnis["fehler"]):
         assert satz.startswith(f"Probe-Folie {v}: ") and len(satz) > len(f"Probe-Folie {v}: ")
-    assert json.loads((kaputt.ordner / "probe" / "ergebnis.json").read_text(encoding="utf-8")) == ergebnis
+    assert json.loads((_ziel(kaputt) / "ergebnis.json").read_text(encoding="utf-8")) == ergebnis
 
 
 def test_skillfehler_nur_bei_einer_folie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -293,7 +311,7 @@ def test_ohne_hyperframes_wird_nichts_gerendert(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setattr(video_rendern, "eingerichtet", lambda: False)
     ergebnis = probe_folien(s)
     assert ergebnis == _abgewiesen(s, "HyperFrames ist nicht eingerichtet.")
-    assert not (s.ordner / "probe").exists()
+    assert not (_ziel(s)).exists()
     assert not (werkbank / "renders").exists()
 
 
@@ -308,7 +326,7 @@ def test_mit_renderer_zaehlt_hyperframes_nicht(tmp_path: Path, monkeypatch: pyte
 
 def _nur_diese_ohne_bild(s: Skill, ergebnis: dict, vorlage: str) -> str:
     """Genau ``vorlage`` hat einen Satz und kein Bild, die anderen acht haben Bilder; ergebnis.json nennt das."""
-    probe_ordner = s.ordner / "probe"
+    probe_ordner = _ziel(s)
     bilder = sorted(p.name for p in probe_ordner.glob("*.png"))
     assert bilder == sorted(f"{v}.png" for v in video_slides.VORLAGEN if v != vorlage)
     assert list(ergebnis["folien"]) == [v for v in video_slides.VORLAGEN if v != vorlage]
@@ -351,9 +369,9 @@ def test_valueerror_aus_probe_html_nur_eine_folie(tmp_path: Path, monkeypatch: p
 
 def test_ergebnis_json_nicht_schreibbar(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
-    (s.ordner / "probe" / "ergebnis.json").mkdir(parents=True)      # ein Ordner an der Stelle der Datei
+    (_ziel(s) / "ergebnis.json").mkdir(parents=True)      # ein Ordner an der Stelle der Datei
     ergebnis = probe_folien(s, renderer=_Attrappe())
-    assert len(ergebnis["folien"]) == 9 and len(list((s.ordner / "probe").glob("*.png"))) == 9
+    assert len(ergebnis["folien"]) == 9 and len(list((_ziel(s)).glob("*.png"))) == 9
     satz, = ergebnis["fehler"]
     assert satz.startswith("ergebnis.json ließ sich nicht schreiben (") and str(tmp_path) not in satz
 
@@ -364,17 +382,21 @@ def test_programmfehler_bleiben_sichtbar(tmp_path: Path) -> None:
         probe_folien(s, renderer=_Attrappe(ausnahme=("rendern", "titel", TypeError("Fehler im Programm"))))
 
 
-def test_muster_skill_im_programm_ordner_wird_abgewiesen() -> None:
+def test_muster_skill_wird_in_der_ablage_geprueft(tmp_path: Path) -> None:
+    """Der Muster-Skill im Programm-Ordner wird geprueft; sein Ergebnis liegt in der Ablage, der Programm-Ordner
+    bleibt unveraendert."""
     muster = skill_laden(MUSTER_SKILL)
     paket = Path(probe.__file__).resolve().parent
     vorher = sorted(p.relative_to(paket) for p in paket.rglob("*") if "__pycache__" not in p.parts)
-    r = _Attrappe()
-    ergebnis = probe_folien(muster, renderer=r)
-    assert ergebnis == _abgewiesen(muster, "Skill muster-erklaer liegt im Programm-Ordner; Probe-Folien gibt es "
-                                            "nur für Skills in der Ablage.")
-    assert r.aufrufe == [] and not (MUSTER_SKILL / "probe").exists()
+    ergebnis = probe_folien(muster, renderer=_Attrappe())
+    assert ergebnis["bestanden"] is True and ergebnis["fehler"] == []
+    ziel = tmp_path / "ablage" / "bildpruefung" / "muster-erklaer"
+    assert sorted(p.name for p in ziel.iterdir()) == sorted([f"{v}.png" for v in video_slides.VORLAGEN]
+                                                            + ["ergebnis.json"])
     nachher = sorted(p.relative_to(paket) for p in paket.rglob("*") if "__pycache__" not in p.parts)
-    assert not any(p.name in ("probe", "ergebnis.json") for p in nachher if p not in vorher)
+    assert nachher == vorher
+    assert sorted(p.name for p in MUSTER_SKILL.iterdir()) == ["SKILL.md", "herkunft.json", "stil.json",
+                                                             "stilblatt.css"]
 
 
 # --- Erfolg und Fehler je Folie nach Kontrollfluss, nie nach einem Text -----------------------
@@ -400,7 +422,7 @@ def test_fehler_ohne_text_nach_einem_ueberlauf(tmp_path: Path, ausnahme: Excepti
     erster, zweiter = ergebnis["fehler"]
     assert erster == "Probe-Folie zitat: Text läuft über."
     assert zweiter.startswith("Probe-Folie vergleich: ") and len(zweiter) > len("Probe-Folie vergleich: ") + 5
-    assert "vergleich" not in ergebnis["folien"] and not (s.ordner / "probe" / "vergleich.png").exists()
+    assert "vergleich" not in ergebnis["folien"] and not (_ziel(s) / "vergleich.png").exists()
     assert ergebnis["folien"]["zitat"]["ueberlauf"] is True
     andere = [v for v in video_slides.VORLAGEN if v not in ("zitat", "vergleich")]
     assert all(ergebnis["folien"][v] == _gut(v) for v in andere)
@@ -444,7 +466,7 @@ def test_wave_fehler_im_render_ohne_skill(tmp_path: Path, monkeypatch: pytest.Mo
 def test_ergebnis_json_ersetzen_scheitert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     s = _kopie(tmp_path)
     probe_folien(s, renderer=_Attrappe())
-    datei = s.ordner / "probe" / "ergebnis.json"
+    datei = _ziel(s) / "ergebnis.json"
     assert datei.is_file()
 
     def ersetzen(*args: object, **kwargs: object) -> None:
@@ -456,7 +478,7 @@ def test_ergebnis_json_ersetzen_scheitert(tmp_path: Path, monkeypatch: pytest.Mo
     assert folien_saetze == ["Probe-Folie code: Text läuft über."]
     assert satz == "ergebnis.json ließ sich nicht schreiben (PermissionError). Das alte ergebnis.json wurde entfernt."
     assert not datei.exists()
-    assert sorted(p.name for p in (s.ordner / "probe").iterdir()) == sorted(f"{v}.png" for v in video_slides.VORLAGEN)
+    assert sorted(p.name for p in (_ziel(s)).iterdir()) == sorted(f"{v}.png" for v in video_slides.VORLAGEN)
 
 
 def test_ergebnis_json_kodieren_scheitert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -464,25 +486,27 @@ def test_ergebnis_json_kodieren_scheitert(tmp_path: Path, monkeypatch: pytest.Mo
     echt = json.dumps
 
     def dumps(*args: Any, **kwargs: Any) -> str:
-        return echt(*args, **kwargs) + "\ud800"                  # einsamer Surrogat: UnicodeEncodeError beim Schreiben
+        text = echt(*args, **kwargs)                             # nur das eingerueckte ergebnis.json wird kaputt
+        return text + "\ud800" if kwargs.get("indent") else text   # einsamer Surrogat: UnicodeEncodeError
 
     monkeypatch.setattr(probe.json, "dumps", dumps)
     ergebnis = probe_folien(s, renderer=_Attrappe())
     assert ergebnis["fehler"] == ["ergebnis.json ließ sich nicht schreiben (UnicodeEncodeError)."]
-    assert sorted(p.name for p in (s.ordner / "probe").iterdir()) == sorted(f"{v}.png" for v in video_slides.VORLAGEN)
+    assert sorted(p.name for p in (_ziel(s)).iterdir()) == sorted(f"{v}.png" for v in video_slides.VORLAGEN)
 
 
-# --- der Eintrag probe im Skill ---------------------------------------------------------------
+# --- der Eintrag bildpruefung/<name> in der Ablage --------------------------------------------
 
 
 def test_probe_als_datei_wird_abgewiesen(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
-    (s.ordner / "probe").write_bytes(b"keine Probe")
+    _ziel(s).parent.mkdir()
+    _ziel(s).write_bytes(b"keine Probe")
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
-    assert ergebnis == _abgewiesen(s, "Der Eintrag probe im Skill probe-kopie ist eine Verknüpfung oder kein Ordner; "
-                                      "Probe-Folien werden nicht geschrieben.")
-    assert r.aufrufe == [] and (s.ordner / "probe").read_bytes() == b"keine Probe"
+    assert ergebnis == _abgewiesen(s, "Der Eintrag bildpruefung/probe-kopie der Ablage ist eine Verknüpfung oder kein "
+                                      "Ordner; Probe-Folien werden nicht geschrieben.")
+    assert r.aufrufe == [] and (_ziel(s)).read_bytes() == b"keine Probe"
 
 
 def _verknuepfen(link: Path, ziel: Path) -> bool:
@@ -506,14 +530,15 @@ def test_probe_als_verknuepfung_wird_abgewiesen(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     anderswo = tmp_path / "anderswo"
     anderswo.mkdir()
-    link = s.ordner / "probe"
+    link = _ziel(s)
+    link.parent.mkdir()
     if not _verknuepfen(link, anderswo):
         pytest.skip("Die Plattform erlaubt hier weder Link noch Junction.")
     try:
         r = _Attrappe()
         ergebnis = probe_folien(s, renderer=r)
         assert ergebnis["folien"] == {} and len(ergebnis["fehler"]) == 1
-        assert ergebnis["fehler"][0].startswith("Der Eintrag probe im Skill probe-kopie ist eine Verknüpfung")
+        assert ergebnis["fehler"][0].startswith("Der Eintrag bildpruefung/probe-kopie der Ablage ist eine Verknüpfung")
         assert r.aufrufe == [] and list(anderswo.iterdir()) == []
     finally:                                    # nur die Verknuepfung entfernen, nie ihr Ziel
         if os.name == "nt":
@@ -648,7 +673,7 @@ def test_bereich_argumente() -> None:
 
 
 def test_werkbank_renderer_bereich(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    daten = bytes(range(256)) * 33 + bytes(range(192))                 # 120 x 24 x 3 = 8640 Bytes
+    daten = bytes(range(256)) * 40 + bytes(range(128))                 # 144 x 24 x 3 = 10368 Bytes
     lauf = _ffmpeg_attrappe(monkeypatch, daten)
     mp4 = tmp_path / "probe.mp4"
     assert WerkbankRenderer().bereich(mp4, 3.5, *MARKER_STREIFEN) == daten
