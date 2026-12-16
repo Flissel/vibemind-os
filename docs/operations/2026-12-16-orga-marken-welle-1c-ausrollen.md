@@ -121,7 +121,7 @@ Zusätzliche Platzhalter:
 - `<laden-schema>`: das Schema des Ladens in der Datenbank, in dem `video_uebergabe` liegt (je Laden eines).
 - `<laden-marke>`: der eingetragene Wert von `MARKETING_MANDANT` dieses Ladens, also die Marke des Ladens.
 - `<kurzname-hauptmarke>`: der Kurzname der Hauptmarke, wie die App ihn führt (`zugang.organisation.kurzname`). Nach
-  Voraussetzung f) ist er genau gleich `<laden-marke>`.
+  Voraussetzung f) ist er genau gleich `<laden-marke>` des Ladens, auf den Rowboat-Aufträge zeigt.
 - `<app-umgebung>`: die Datei mit Zeilen `NAME=WERT`, aus der die App ihre Umgebung liest.
 - `<aeussere-umgebung>`: die `.env` des äußeren Repos, aus der der Werkbank-Arbeiter `MARKETING_BILD_URL` liest.
 - `<firmenordner>`: die Ablage der Firmenordner (`<firmenordner>\<Firma>\Marke.md`).
@@ -221,7 +221,13 @@ der liest ihn aus `zugang.organisation`, Spalte `kurzname`. Die Kurznamen zeigt 
 printf '%s\n' "BEGIN READ ONLY;" "SELECT count(*) FROM zugang.organisation WHERE art = 'marke' AND kurzname = '<kurzname-hauptmarke>';" "ROLLBACK;" | <psql>
 ```
 
-Erwartung `1`. Auf der `<vm>`, für jeden laufenden Sales-Container, der die Marke liest, und für die `.env`:
+Erwartung `1`.
+
+**f) gilt nur für den Laden, auf den der Dienst Rowboat-Aufträge zeigt.** Nur dort kommen Übergaben aus Rowboat an
+(siehe Schritt 5, „Weitere Läden“). Für andere Läden wird nichts verglichen und nichts geändert: Ein Laden mit eigener
+Marke hat zu Recht ein anderes `MARKETING_MANDANT` (siehe Grenze „`MARKETING_MANDANT` wird geändert“). Auf der
+`<vm>`, für die drei Sales-Dienste dieses Ladens, die die Marke lesen, und für seine `.env` (im Basis-Laden
+`~/sales-claw/.env`):
 
 ```
 for c in <praefix>-mcp <praefix>-ui <praefix>-auftrag-bote; do
@@ -230,10 +236,10 @@ done
 grep -cxF 'MARKETING_MANDANT=<kurzname-hauptmarke>' ~/sales-claw/.env
 ```
 
-Erwartung: jede Zeile `1` (ein Container, der nicht läuft, fehlt in der Ausgabe von `docker inspect` und zählt nicht).
-Eine Zeile der `.env` mit Wagenrücklauf am Ende zählt als ungleich. **Bei Abweichung anhalten.** Der Betreiber
-entscheidet, welcher Wert gilt. Kein Schritt dieser Liste und kein Code gleicht die Schreibweise an. Weitere Läden:
-dieselbe Prüfung mit `deploy/laeden/<laden>.env` und ihren Containern.
+Erwartung: jede Zeile `1`. Eine `0` heißt anhalten und nachsehen: Der Dienst fehlt, er läuft nicht mit diesem Wert,
+oder der Wert weicht ab. `docker inspect` liest auch einen gestoppten Container; für einen fehlenden gibt die Schleife
+`<name> 0` aus. Eine Zeile der `.env` mit Wagenrücklauf am Ende zählt als ungleich. **Bei Abweichung anhalten.** Der
+Betreiber entscheidet, welcher Wert gilt. Kein Schritt dieser Liste und kein Code gleicht die Schreibweise an.
 
 ## Vor Schritt 1: Zusammenführen und Pushen
 
@@ -700,7 +706,8 @@ Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schrit
 **Vorher prüfen** (liest nur): Schritt 4 ist durch und geprüft, auch die Kopf-Probe und „Prozess jünger als Bündel“.
 Sonst nicht weiter. In die Liste kommen nur Marken aus Voraussetzung b) und c), und nur solche, für die die Grenze
 „Zugriff über die Shell“ (unten, Bekannte Grenzen) hinnehmbar ist. Die Marke des Ladens selbst muss nicht in die
-Liste, wenn Voraussetzung f) stimmt (`MARKETING_MANDANT` ist genau der Kurzname der Hauptmarke). **Stand vorher:**
+Liste, wenn Voraussetzung f) stimmt (`MARKETING_MANDANT` des Ladens, auf den Rowboat-Aufträge zeigt, ist genau der
+Kurzname der Hauptmarke). **Stand vorher:**
 `grep -c '^MARKETING_MANDANTEN_ERLAUBT=' ~/sales-claw/.env` notieren.
 
 **Was:** Ab hier ist neu möglich: ein Auftrag für eine Marke der Liste, wenn Rowboat-Aufträge sie als Feld
@@ -759,8 +766,9 @@ Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schrit
 
 **Vorher prüfen** (liest nur): Schritt 1 bis 5 sind durch. Voraussetzung d) stimmt (Direkt-Modus). Die Liste ist
 gesetzt oder bewusst leer; mit leerer Liste bekommt jede andere Marke in Rowboat den Satz „nicht freigegeben“.
-Voraussetzung f) noch einmal, mit den Containern aus Schritt 1 und 5: Ab diesem Schritt hängt jede Übergabe der
-Hauptmarke daran. Bei Abweichung anhalten.
+Voraussetzung f) noch einmal, mit den Containern aus Schritt 1 und 5, nur für den Laden, auf den Rowboat-Aufträge
+zeigt (andere Läden werden nicht verglichen): Ab diesem Schritt hängt jede Übergabe der Hauptmarke daran. Bei
+Abweichung anhalten.
 **Stand vorher:** `git -C <betriebs-voice> rev-parse --short HEAD` als `<vorher>` notieren.
 
 **Alte Übergaben nachsehen** (liest nur, auf dem `<mini-pc>`), bevor die Koordination überträgt. Ab diesem Schritt
@@ -865,7 +873,8 @@ Sales und Plätze der Tagesgrenze für gesprochene Szenen. Die Tagesgrenze gilt 
 ### Probe A: der Hauptweg
 
 Die nächste Übergabe unter der Hauptmarke. Nach Schritt 6 trägt sie ein `marke`, und Sales nimmt es nur über
-`MARKETING_MANDANT` an (Voraussetzung f). Probe A läuft vor Probe B.
+`MARKETING_MANDANT` des Ladens an, auf den Rowboat-Aufträge zeigt (Voraussetzung f). Andere Läden berührt die Probe
+nicht. Probe A läuft vor Probe B.
 
 **Ablauf:** In der App die Hauptmarke aktiv setzen, in Rowboat einen neuen Chat öffnen und ein Konzept als Video
 übergeben lassen.
@@ -876,7 +885,7 @@ Die nächste Übergabe unter der Hauptmarke. Nach Schritt 6 trägt sie ein `mark
 2. Auf der `<vm>`: `tail -n 1 ~/rowboat-headless/auftraege-log/auftraege.log` endet auf
    `marke=<kurzname-hauptmarke>`.
 3. Im Auftragsbuch auf dem `<mini-pc>` dieselbe Abfrage wie unten in Probe B, Punkt 4: dieselben 8 Zeichen wie die
-   Antwort, und der Mandant ist die Marke des Ladens (`<laden-marke>`, nach Voraussetzung f) gleich
+   Antwort, und der Mandant ist die Marke dieses Ladens (`<laden-marke>`, nach Voraussetzung f) gleich
    `<kurzname-hauptmarke>`).
 
 Bei „nicht freigegeben“ oder einer anderen Abweichung: anhalten, Schritt 6 rückwärts (die App schickt dann keine Marke
@@ -1055,8 +1064,10 @@ läuft danach als eigener Lauf mit ihrer eigenen Marke.
    eine Freigabefrage geht immer direkt an den Lauf, der gefragt hat, gleich welche Marke gerade gewählt ist. Es
    entsteht keine Sackgasse.
 3. **Abbruch:** Wird der Lauf abgebrochen, kommen die wartenden Nachrichten in das Eingabefeld zurück.
-4. **Gescheiterter Lauf:** Scheitert der laufende Lauf, auch an einem Fehler der Infrastruktur, läuft die wartende
-   Nachricht danach als eigener Lauf mit ihrer eigenen Marke (`<F4e>`). Sie bleibt nicht mehr stehen.
+4. **Gescheiterter Lauf:** Scheitert der laufende Lauf, auch an einem Fehler der Infrastruktur, wird die wartende
+   Nachricht danach befördert und läuft als eigener Lauf mit ihrer eigenen Marke (`<F4e>`). Scheitert dabei auch
+   das Schließen des gescheiterten Laufs, bleibt sie sichtbar wartend; es gibt genau einen Versuch. Der Betreiber
+   nimmt sie dann heraus oder schickt sie neu.
 5. **Neustart des Servers:** Die Warteschlange liegt nur im Speicher. Ein Neustart des Rowboat-Servers verwirft
    wartende Nachrichten ohne Meldung. Das galt schon vor dieser Welle. Darum prüft Schritt 4 b) vor dem Tausch, dass
    kein Lauf arbeitet und nichts wartet; dasselbe gilt für seinen Rückweg.
