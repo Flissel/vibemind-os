@@ -33,7 +33,7 @@
 2. **Jede Marke bekommt später ein eigenes Video-Setup** (Rahmen, Figur, Folien, Stimme, Avatare zum Auswählen). Das ist ein eigener Plan nach 1c.
 3. **Bis dahin nutzen alle Marken die heutige Figur** und den heutigen Rahmen.
 
-## Meine Festlegungen (beim Lesen bitte bestätigen oder streichen)
+## Meine Festlegungen (vom Betreiber am 16.12. mit dem Plan bestätigt)
 
 1. Die Marke kommt über den Aufruf an (Ansatz B im Nachtrag), nicht über das Modell.
 2. Ohne aktive Marke bleibt alles wie heute: Es gilt `firma` aus dem Konzept, sonst die Marke des Ladens. Das betrifft Rowboat im Embed-Modus, Hintergrund-Läufe und eine ältere App.
