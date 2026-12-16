@@ -1,0 +1,194 @@
+"""Rueckweg zu Migration 117 (db/rueckweg/117_video_setup_zurueck.sql).
+
+Statisch: laeuft immer, ohne Datenbank. Die Namen dessen, was zurueckzunehmen ist, liest der Test aus 117 selbst.
+Live: nur wenn MARKETING_TEST_PG_BIN auf einen Postgres-bin-Ordner zeigt. Dann wird ein Wegwerf-Postgres im
+tmp-Ordner angelegt (nur 127.0.0.1, freier Port): Unterbau und Kette wie test_migration_117 bis 116, dazu die
+Loesch-Funktion aus 110 (Stand vor 117 im Betrieb), 117 selbst nicht. Proben mit Daten laufen in einer Transaktion
+mit ROLLBACK; die Proben mit den echten Dateien (eigene Transaktion, COMMIT) enden wieder auf dem Stand vor 117. Nie
+gegen eine echte Datenbank.
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+import pytest
+
+from spaces.marketing.scripts.migration_probe import zusammensetzen
+from spaces.marketing.tests.hilfen.wegwerf_pg import BIN_NAME, wegwerf_postgres
+from spaces.marketing.tests.test_migration_117 import (
+    DB, LOESCHEN, M096, M098, M099, M100, M101, M102, M106, M110, M112, M115, M116, M117, UNTERBAU_112, UNTERBAU_117,
+    VERIFY, WERK_SQL, _anlegen, _code_zeilen, _definition, _lauf, _ohne_kommentare, _ohne_rumpfe, _pruefe, _speichern,
+)
+
+RUECKWEG = DB / "rueckweg" / "117_video_setup_zurueck.sql"
+KOPF = "-- Rueckweg zu 117_video_setup.sql: "
+
+
+def _rueckweg() -> str:
+    return RUECKWEG.read_text(encoding="utf-8")
+
+
+def _was_117_anlegt() -> tuple[list[str], list[tuple[str, str]], dict[str, str]]:
+    """Tabellen, Spalten (Tabelle, Spalte) und neue Funktionen (Name -> Signatur mit Typen) aus 117."""
+    code = _ohne_kommentare(M117.read_text(encoding="utf-8"))
+    tabellen = re.findall(r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+marketing\.(\w+)\s*\(", code)
+    spalten = re.findall(r"ALTER\s+TABLE\s+marketing\.(\w+)\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+(\w+)", code)
+    funktionen = {}
+    for name, parameter in re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+marketing\.(\w+)\(([^)]*)\)", code):
+        if name != LOESCHEN:
+            typen = ", ".join(" ".join(p.split()[1:]) for p in parameter.split(","))
+            funktionen[name] = f"marketing.{name}({typen})"
+    return tabellen, spalten, funktionen
+
+
+# --- statisch --------------------------------------------------------------------------------------------------------
+
+def test_rueckweg_kopf_und_eine_transaktion():
+    r = _rueckweg()
+    assert r.startswith(KOPF)
+    zeilen = _code_zeilen(r)
+    assert zeilen[:2] == ["BEGIN;", "SET LOCAL lock_timeout = '5s';"]
+    assert zeilen[-1] == "COMMIT;"
+    assert zeilen.count("BEGIN;") == 1 and zeilen.count("COMMIT;") == 1
+
+
+def test_rueckweg_nennt_alles_aus_117():
+    tabellen, spalten, funktionen = _was_117_anlegt()
+    assert tabellen and spalten and funktionen
+    oben = _ohne_rumpfe(_rueckweg())
+    # genau das, was 117 anlegt, und nichts sonst
+    drops = re.findall(r"^DROP\s+(TABLE|FUNCTION)\s+IF\s+EXISTS\s+([^;]+);$", oben, flags=re.MULTILINE)
+    assert sorted(drops) == sorted([("TABLE", f"marketing.{t}") for t in tabellen]
+                                   + [("FUNCTION", sig) for sig in funktionen.values()])
+    assert len(re.findall(r"\bDROP\b", oben)) == len(drops) + len(spalten)
+    for tabelle, spalte in spalten:
+        assert f"ALTER TABLE marketing.{tabelle} DROP COLUMN IF EXISTS {spalte};" in oben, spalte
+    assert len(re.findall(r"\bALTER\s+TABLE\b", oben)) == len(spalten)
+    assert re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+marketing\.(\w+)\(", oben) == [LOESCHEN]
+    for muster in (r"\bCASCADE\b", r"\bCREATE\s+(TABLE|INDEX|VIEW)\b", r"\bTRUNCATE\b", r"\bRENAME\b", r"\bGRANT\b",
+                   r"\bREVOKE\b", r"\b(INSERT|UPDATE|DELETE)\b"):
+        assert not re.search(muster, oben, flags=re.IGNORECASE), muster
+
+
+def test_rueckweg_loeschfunktion_ist_110():
+    r = _rueckweg()
+    assert _definition(r, LOESCHEN) == _definition(M110.read_text(encoding="utf-8"), LOESCHEN)
+    assert r.count(f"CREATE OR REPLACE FUNCTION marketing.{LOESCHEN}(") == 1
+
+
+# --- Wegwerf-Postgres ------------------------------------------------------------------------------------------------
+
+_OHNE_PG = pytest.mark.skipif(not os.environ.get(BIN_NAME),
+                              reason="MARKETING_TEST_PG_BIN nennt keinen Postgres-bin-Ordner")
+
+# Je Zeile ein Eintrag: Spalten, Tabellen und Indizes (mit Rechten), Regeln, Funktionen (mit Rechten) und der
+# Quelltext der Loesch-Funktion, in den Schemas, die die Kette anlegt.
+SCHEMAS = "('marketing'::regnamespace, 'auftrag'::regnamespace)"
+STAND = f"""
+SELECT 'spalte ' || table_schema || '.' || table_name || '.' || column_name || ' ' || data_type AS x
+  FROM information_schema.columns WHERE table_schema IN ('marketing', 'auftrag')
+UNION ALL
+SELECT 'objekt ' || c.oid::regclass::text || ' ' || c.relkind::text || ' ' || coalesce(c.relacl::text, '-')
+  FROM pg_class c WHERE c.relnamespace IN {SCHEMAS}
+UNION ALL
+SELECT 'regel ' || k.conrelid::regclass::text || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid)
+  FROM pg_constraint k WHERE k.connamespace IN {SCHEMAS}
+UNION ALL
+SELECT 'funktion ' || p.oid::regprocedure::text || ' ' || coalesce(p.proacl::text, '-')
+  FROM pg_proc p WHERE p.pronamespace IN {SCHEMAS}
+UNION ALL
+SELECT 'loeschen ' || md5(pg_get_functiondef('marketing.{LOESCHEN}(text, text, text)'::regprocedure))
+"""
+
+
+def _ohne_klammer(p: Path) -> str:
+    return zusammensetzen([str(p)]).removeprefix("BEGIN;\n").removesuffix("\nROLLBACK;\n")
+
+
+def _stand(pg) -> str:
+    return pg.ausfuehren(f"SELECT x FROM ({STAND}) s ORDER BY x;")
+
+
+def _stand_gleich(vorher: str) -> str:
+    """DO-Block: der Stand gleicht der Tabelle vorher (pg_temp); sonst Abbruch mit den Unterschieden."""
+    return (f"DO $$ DECLARE d text; BEGIN\n"
+            f"  SELECT string_agg(u, '; ' ORDER BY u) INTO d FROM (\n"
+            f"    SELECT 'fehlt: ' || x AS u FROM (SELECT x FROM {vorher} EXCEPT ALL SELECT x FROM ({STAND}) a) f\n"
+            f"    UNION ALL\n"
+            f"    SELECT 'neu: ' || x FROM (SELECT x FROM ({STAND}) b EXCEPT ALL SELECT x FROM {vorher}) g) z;\n"
+            f"  IF d IS NOT NULL THEN RAISE EXCEPTION 'Stand ungleich: %', d; END IF;\nEND $$;\n")
+
+
+@pytest.fixture(scope="module")
+def pg(tmp_path_factory):
+    if not os.environ.get(BIN_NAME):
+        pytest.skip("MARKETING_TEST_PG_BIN nennt keinen Postgres-bin-Ordner")
+    ordner = tmp_path_factory.mktemp("pg117r") / "pg"
+    with wegwerf_postgres(Path(os.environ[BIN_NAME]), ordner) as p:
+        for datei in (UNTERBAU_112, UNTERBAU_117, M096, M098, M099, M100, M101, M102, M106, M112, M115, M116):
+            p.ausfuehren(datei.read_text(encoding="utf-8"))
+        # die Loesch-Funktion, wie sie vor 117 im Betrieb steht
+        p.ausfuehren(_definition(M110.read_text(encoding="utf-8"), LOESCHEN) + "\n")
+        yield p
+    assert not (ordner / "postmaster.pid").exists()
+
+
+@pytest.fixture(scope="module")
+def stand116(pg):
+    return _stand(pg)
+
+
+@_OHNE_PG
+def test_rueckweg_stellt_stand_vor_117_her(pg, stand116):
+    """117 mit Daten in allen vier Tabellen und der Spalte, dann Rueckweg: Stand wie vorher, Marken und Clips bleiben,
+    die Loesch-Funktion aus 110 laeuft ohne die Tabellen aus 117."""
+    assert _stand(pg) == stand116
+    meldung = "'[{\"kennung\": \"AbCdEfGh1234\", \"name\": \"Probe\"}]'::jsonb"
+    _lauf(pg, f"CREATE TEMP TABLE stand_vor AS {STAND};\n"
+          + WERK_SQL + "CREATE TEMP TABLE s117r AS SELECT pg_temp.werk117('p117r') AS s;\n"
+          + _ohne_klammer(M117)
+          + _pruefe("to_regclass('marketing.video_setup') IS NOT NULL", "117 nicht eingespielt")
+          + f"SELECT {_anlegen('fig_b', 'markeb')};\n"
+          + "SELECT marketing.video_figur_freigabe_setzen('fig_b', 'markeb', true, 'Betreiber');\n"
+          + "SELECT " + _speichern("vibemind", figur="'fig_b'") + ";\n"
+          + f"SELECT marketing.video_gemeldet_setzen('stimme', {meldung});\n"
+          + "SELECT marketing.video_figur_vorschlag_anlegen('vibemind', 'x', '', '', 'Agent');\n"
+          + _pruefe("marketing.video_clip_figur_setzen((SELECT s FROM s117r), (SELECT variante FROM "
+                    "marketing.video_szenen WHERE id = (SELECT s FROM s117r)), 'fig_b')", "Clip-Figur")
+          + _ohne_klammer(RUECKWEG)
+          + _stand_gleich("stand_vor")
+          + _pruefe("(SELECT count(*) FROM marketing.mandanten) = 3", "Marken angefasst")
+          + _pruefe("(SELECT clip_datei FROM marketing.video_szenen WHERE id = (SELECT s FROM s117r)) = 'probe.mp4'",
+                    "Clip angefasst")
+          + _pruefe(f"marketing.{LOESCHEN}('markeb', 'markeb', 'Betreiber')->>'mandant' = 'markeb'",
+                    "Loeschen scheitert")
+          + _pruefe("NOT EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'markeb')", "Marke nicht geloescht"),
+          "rueckweg")
+    assert _stand(pg) == stand116
+
+
+@_OHNE_PG
+def test_rueckweg_zweimal(pg, stand116):
+    """Die echten Dateien, jede in ihrer eigenen Transaktion: 117, dann der Rueckweg zweimal."""
+    assert _stand(pg) == stand116
+    pg.ausfuehren(M117.read_text(encoding="utf-8"))
+    assert _stand(pg) != stand116
+    pg.ausfuehren(_rueckweg())
+    assert _stand(pg) == stand116
+    pg.ausfuehren(_rueckweg())
+    assert _stand(pg) == stand116
+
+
+@_OHNE_PG
+def test_117_nach_rueckweg_wieder_einspielbar(pg, stand116):
+    assert "verify_117 ok" in pg.ausfuehren(zusammensetzen([str(M117), str(RUECKWEG), str(M117), str(VERIFY)]))
+    assert _stand(pg) == stand116
+
+
+@_OHNE_PG
+def test_rueckweg_ohne_117(pg, stand116):
+    assert _stand(pg) == stand116
+    pg.ausfuehren(_rueckweg())
+    assert _stand(pg) == stand116
