@@ -13,8 +13,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from jsonschema import Draft202012Validator
 
-from spaces.video.regie.skills import ablage
+from spaces.video.regie.skills import ablage, annahme as annahme_modul
 from spaces.video.regie.skills.annahme import (
     WOERTLICH_MAX,
     Annahme,
@@ -25,8 +26,20 @@ from spaces.video.regie.skills.annahme import (
     messwerte_abgleichen,
     woertliche_stellen,
 )
-from spaces.video.regie.skills.skill import DATEI_MAX_BYTES, MUSTER_SKILL, herkunft_pruefen, skill_pruefen, skills
-from spaces.video.tests.regie_skill_hilfe import freigabe_eintragen
+from spaces.video.regie.skills.auftrag import Auftrag
+from spaces.video.regie.skills.freigabe import FreigabeFehler, vorschau
+from spaces.video.regie.skills.skill import (
+    DATEI_MAX_BYTES,
+    ENTWURF_MIT_GRUND,
+    HERKUNFT_SCHEMA,
+    MUSTER_SKILL,
+    herkunft_pruefen,
+    skill_laden,
+    skill_pruefen,
+    skills,
+)
+from spaces.video.regie.skills.zuordnung import ZuordnungFehler, zuordnen
+from spaces.video.tests.regie_skill_hilfe import bild_bestanden, freigabe_eintragen
 
 PROFIL = Path(__file__).resolve().parents[1] / "regie" / "profile" / "video-skill-macher"
 HEUTE = date(2026, 12, 16)
@@ -90,6 +103,16 @@ def _tempo_gemessen(stil: dict) -> dict:
 def _kein_transkript_in(saetze: list[str], transkript: str) -> None:
     for satz in saetze:
         assert woertliche_stellen(satz, transkript) == [], satz
+
+
+def _baum(wurzel: Path) -> dict[str, bytes | None]:
+    """Der ganze Baum der Ablage: relativer Pfad -> Bytes (Ordner: None)."""
+    return {p.relative_to(wurzel).as_posix(): (p.read_bytes() if p.is_file() else None)
+            for p in sorted(wurzel.rglob("*"))}
+
+
+def _schema_gueltig(herkunft: dict) -> bool:
+    return Draft202012Validator(_json(HERKUNFT_SCHEMA)).is_valid(herkunft)
 
 
 # --- Profilvorlage ------------------------------------------------------------------------------
@@ -218,7 +241,7 @@ def test_transkript_in_skill_md_abgelehnt(tmp_path: Path) -> None:
         f"SKILL.md übernimmt 1 Stellen mit 8 oder mehr Wörtern wörtlich aus dem Transkript (erste ab Wort "
         f"{woerter_davor})."]
     _kein_transkript_in(annahme.fehler, NEUTRAL)
-    assert not ablage.skills_ordner(wurzel).exists() or not any(ablage.skills_ordner(wurzel).iterdir())
+    assert _baum(wurzel) == {}
     # sieben Woerter sind erlaubt
     erlaubt = Entwurf(skill_md=m.skill_md + "\n" + SIEBEN + "\n", stil_json=m.stil_json, stilblatt=m.stilblatt)
     assert entwurf_pruefen(erlaubt, name=NAME, transkript=NEUTRAL, messung=None) == []
@@ -233,6 +256,12 @@ def test_transkript_in_stil_json_abgelehnt(tmp_path: Path) -> None:
     assert [s for s in annahme.fehler if "wörtlich" in s] == [
         "stil.json übernimmt 1 Stellen mit 8 oder mehr Wörtern wörtlich aus dem Transkript (erste ab Wort 1)."]
     _kein_transkript_in(annahme.fehler, NEUTRAL)
+    assert _baum(wurzel) == {}
+    # auch ueber einem vorhandenen Entwurf bleibt die Ablage, wie sie war
+    assert _annehmen(wurzel, _muster()).angenommen
+    vorher = _baum(wurzel)
+    assert not _annehmen(wurzel, _mit_stil(stil)).angenommen
+    assert _baum(wurzel) == vorher
     # zwei Texte zusammen ergeben keine Stelle: jeder Text in stil.json zaehlt einzeln
     stil = _stil()
     stil["ton"]["sprechweise"]["wert"] = "Ruhig: wie man im Frühling"
@@ -312,7 +341,7 @@ def test_letzter_versuch_legt_entwurf_mit_grund_ab(tmp_path: Path) -> None:
     assert annahme.angenommen is False and annahme.fehler
     assert annahme.ordner == ablage.skills_ordner(wurzel) / NAME and annahme.ordner.is_dir()
     herkunft = _json(annahme.ordner / "herkunft.json")
-    assert herkunft_pruefen(herkunft, None) == []
+    assert _schema_gueltig(herkunft) and herkunft_pruefen(herkunft, None) == [ENTWURF_MIT_GRUND]
     assert herkunft["stand"] == "entwurf" and "@import" in herkunft["grund"]
     assert herkunft["grund"] == "; ".join(annahme.fehler)[:1000]
     assert (annahme.ordner / "stilblatt.css").read_text(encoding="utf-8") == "@import 'a';"
@@ -361,10 +390,14 @@ def test_freigegebener_wird_nicht_ueberschrieben(tmp_path: Path) -> None:
     stil["ton"]["anrede"]["wert"] = "du"
 
     freigabe_eintragen(wurzel, NAME, "allgemein")
+    baum = _baum(wurzel)
     assert _annehmen(wurzel, _mit_stil(stil)) == Annahme(False, [satz], None)
+    assert _baum(wurzel) == baum
     # auch ein Eintrag, der nicht mehr gilt (andere Pruefsumme), und auch im letzten Versuch
     freigabe_eintragen(wurzel, NAME, "allgemein", pruefsumme="0" * 64)
+    baum = _baum(wurzel)
     assert _annehmen(wurzel, _mit_stil(stil), letzter_versuch=True) == Annahme(False, [satz], None)
+    assert _baum(wurzel) == baum
     assert {p.name: p.read_bytes() for p in ordner.iterdir()} == vorher
     # ein anderer Name ist frei
     anderer = _muster().skill_md.replace(f"name: {NAME}", "name: anderer", 1)
@@ -378,12 +411,13 @@ def test_unlesbares_register_sperrt(tmp_path: Path, register: str) -> None:
         (wurzel / "freigaben.json").write_text("{kaputt", encoding="utf-8")
     else:
         (wurzel / register).write_text('{"version": 1, "freigaben": {}}', encoding="utf-8")
+    baum = _baum(wurzel)
     annahme = _annehmen(wurzel, _muster(), letzter_versuch=True)
     assert (annahme.angenommen, annahme.ordner) == (False, None)
     assert annahme.fehler[0] == (f"Skill {NAME} ist freigegeben und wird nicht überschrieben; erst die Freigabe "
                                  "zurücknehmen.")
     assert annahme.fehler[1].startswith("Die Freigaben sind nicht lesbar: ")
-    assert not ablage.skills_ordner(wurzel).exists()
+    assert _baum(wurzel) == baum and not ablage.skills_ordner(wurzel).exists()
 
 
 def test_ohne_ablage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -451,3 +485,175 @@ def test_verknuepfter_skill_ordner_wird_nicht_beschrieben(tmp_path: Path) -> Non
     annahme = _annehmen(wurzel, _muster(), letzter_versuch=True)
     assert (annahme.angenommen, annahme.ordner) == (False, None)
     assert sorted(p.name for p in draussen.iterdir()) == ["bleibt.txt"]
+
+
+# --- Fix-Runde 1: abgelegte Entwuerfe mit Fehlern sind nie nutzbar -------------------------------
+
+
+def _mit_fehlern(fall: str) -> tuple[Entwurf, dict, str]:
+    """Ein Entwurf, dessen einziger Fehler einer ist, den ``skill_laden`` selbst nicht sieht; dazu die Angaben und ein
+    Stueck des erwarteten Satzes."""
+    m = _muster()
+    if fall == "transkript":
+        stil = _stil()
+        stil["ton"]["sprechweise"]["wert"] = "Ruhig, " + ACHT + "."
+        return _mit_stil(stil), {}, "wörtlich"
+    if fall == "messung":
+        stil = _tempo_gemessen(_stil())
+        stil["tempo"]["woerter_je_minute"]["wert"] = 140
+        return _mit_stil(stil), {"vorbild": "erklaer-001", "messung": _messung()}, "weicht von der Messung"
+    if fall == "leere_messung":
+        return _mit_stil(_tempo_gemessen(_stil())), {"vorbild": "erklaer-001", "messung": {}}, "keinen gültigen Wert"
+    assert fall == "stilblatt_zu_gross"
+    return Entwurf(m.skill_md, m.stil_json, "/*" + "x" * DATEI_MAX_BYTES + "*/"), {}, "größer als"
+
+
+@pytest.mark.parametrize("fall", ["transkript", "messung", "leere_messung", "stilblatt_zu_gross"])
+def test_abgelegter_entwurf_mit_fehlern_ist_nicht_nutzbar(tmp_path: Path, fall: str) -> None:
+    wurzel = _ablage(tmp_path)
+    entwurf, angaben, satzteil = _mit_fehlern(fall)
+    annahme = _annehmen(wurzel, entwurf, letzter_versuch=True, **angaben)
+    assert annahme.angenommen is False and any(satzteil in s for s in annahme.fehler), annahme.fehler
+    assert annahme.ordner == ablage.skills_ordner(wurzel) / NAME
+    herkunft = _json(annahme.ordner / "herkunft.json")
+    assert _schema_gueltig(herkunft) and herkunft["grund"] and herkunft["stand"] == "entwurf"
+    assert skill_pruefen(annahme.ordner) == [ENTWURF_MIT_GRUND]
+    assert skills(wurzel) == []
+    with pytest.raises(Exception, match="nicht nutzbar"):
+        skill_laden(annahme.ordner)
+    # Gegenprobe: ohne grund waere der Ordner ladbar, es sperrt allein die Regel des Laders
+    ohne = {k: v for k, v in herkunft.items() if k != "grund"}
+    assert herkunft_pruefen(ohne, _json(annahme.ordner / "stil.json")) == []
+    if fall == "stilblatt_zu_gross":
+        assert (annahme.ordner / "stilblatt.css").read_bytes() == b""        # nichts vom Inhalt abgelegt
+
+
+def _abgelegt_mit_bild(wurzel: Path, entwurf: Entwurf, **angaben: object) -> Path:
+    annahme = _annehmen(wurzel, entwurf, **angaben)
+    bild_bestanden(annahme.ordner, wurzel)          # die Bildpruefung waere bestanden
+    return annahme.ordner
+
+
+def test_zuordnung_gibt_abgelegten_entwurf_nicht_heraus(tmp_path: Path) -> None:
+    wurzel = _ablage(tmp_path)
+    entwurf, _, _ = _mit_fehlern("transkript")
+    _abgelegt_mit_bild(wurzel, entwurf, letzter_versuch=True)
+    with pytest.raises(ZuordnungFehler, match=re.escape(ENTWURF_MIT_GRUND)):
+        zuordnen(Auftrag(mandant="allgemein", skill=NAME), wurzel=wurzel, auch_entwurf=True)
+    nach_art = zuordnen(Auftrag(mandant="allgemein", konzept_art="produkt-erklaerung"), wurzel=wurzel,
+                        auch_entwurf=True)
+    assert nach_art.skill is None
+    # Gegenprobe: ein sauberer Entwurf an derselben Stelle gilt im Probelauf
+    _abgelegt_mit_bild(wurzel, _muster())
+    z = zuordnen(Auftrag(mandant="allgemein", skill=NAME), wurzel=wurzel, auch_entwurf=True)
+    assert (z.skill.name, z.probelauf) == (NAME, True)
+
+
+def test_vorschau_und_freigabe_verweigern_abgelegten_entwurf(tmp_path: Path) -> None:
+    from spaces.video.regie.skills import freigabe
+    wurzel = _ablage(tmp_path)
+    entwurf, _, _ = _mit_fehlern("transkript")
+    ordner = _abgelegt_mit_bild(wurzel, entwurf, letzter_versuch=True)
+    with pytest.raises(FreigabeFehler) as fehler:
+        vorschau(NAME, "allgemein", wurzel)
+    assert f"Skill {NAME}: {ENTWURF_MIT_GRUND}" in fehler.value.fehler
+    summe = "0" * 64
+    with pytest.raises(FreigabeFehler) as fehler:
+        getattr(freigabe, "freigeben")(NAME, "allgemein", heute=HEUTE, erwartet=summe, wurzel=wurzel)
+    assert f"Skill {NAME}: {ENTWURF_MIT_GRUND}" in fehler.value.fehler
+    assert sorted(p.name for p in wurzel.iterdir()) == ["bildpruefung", "skills"]       # kein Register geschrieben
+    assert ordner.is_dir()
+    # Gegenprobe: der saubere Entwurf kommt in die Vorschau
+    _abgelegt_mit_bild(wurzel, _muster())
+    assert vorschau(NAME, "allgemein", wurzel)[0] == f"Skill: {NAME}"
+
+
+def test_sauberer_entwurf_ersetzt_abgelegten_mit_fehlern(tmp_path: Path) -> None:
+    wurzel = _ablage(tmp_path)
+    entwurf, _, _ = _mit_fehlern("transkript")
+    ordner = _annehmen(wurzel, entwurf, letzter_versuch=True).ordner
+    assert "grund" in _json(ordner / "herkunft.json") and skills(wurzel) == []
+    annahme = _annehmen(wurzel, _muster())
+    assert annahme == Annahme(True, [], ordner)
+    assert "grund" not in _json(ordner / "herkunft.json")
+    assert skill_pruefen(ordner) == [] and [s.name for s in skills(wurzel)] == [NAME]
+
+
+def test_ungueltiges_utf8_im_ordner(tmp_path: Path) -> None:
+    quelle = tmp_path / "quelle"
+    quelle.mkdir()
+    m = _muster()
+    (quelle / "SKILL.md").write_bytes(m.skill_md.encode("utf-8") + b"\xff\xfe")
+    (quelle / "stil.json").write_text(m.stil_json, encoding="utf-8")
+    (quelle / "stilblatt.css").write_text(m.stilblatt, encoding="utf-8")
+    entwurf = entwurf_aus_ordner(quelle)
+    assert entwurf_pruefen(entwurf, name=NAME, transkript=NEUTRAL, messung=None) == [
+        "SKILL.md: ist kein gültiges UTF-8."]
+    wurzel = _ablage(tmp_path)
+    annahme = _annehmen(wurzel, entwurf, letzter_versuch=True)
+    assert annahme.angenommen is False and annahme.ordner is not None
+    assert (annahme.ordner / "SKILL.md").read_bytes() == b""
+    assert "UTF-8" in _json(annahme.ordner / "herkunft.json")["grund"]
+    assert ENTWURF_MIT_GRUND in skill_pruefen(annahme.ordner)
+    # ein Transkript mit Ersatzzeichen wirft auch nicht
+    assert _annehmen(wurzel, _muster(), transkript="\udcff " + NEUTRAL).angenommen
+
+
+def test_zu_grosse_datei_mit_angeschnittenem_zeichen(tmp_path: Path) -> None:
+    (tmp_path / "stilblatt.css").write_text("ä" * (DATEI_MAX_BYTES // 2 + 1), encoding="utf-8")
+    entwurf = entwurf_aus_ordner(tmp_path)
+    fehler = entwurf_pruefen(entwurf, name=NAME, transkript=NEUTRAL, messung=None)
+    assert f"stilblatt.css: ist größer als {DATEI_MAX_BYTES} Bytes." in fehler
+
+
+@pytest.mark.parametrize("vorher_da", [False, True])
+def test_spaete_sperre_laesst_die_ablage_wie_sie_war(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     vorher_da: bool) -> None:
+    from spaces.video.regie.skills.freigabe import Freigabe
+    wurzel = _ablage(tmp_path)
+    if vorher_da:
+        assert _annehmen(wurzel, _muster()).angenommen
+    baum = _baum(wurzel)
+    antworten = [{}, {NAME: Freigabe(skill=NAME, mandant="allgemein", pruefsumme="0" * 64, datum="2026-12-16")}]
+    monkeypatch.setattr(annahme_modul, "freigaben_lesen", lambda _ort: antworten.pop(0))
+    annahme = _annehmen(wurzel, _muster(), letzter_versuch=True)
+    assert annahme == Annahme(False, [f"Skill {NAME} ist freigegeben und wird nicht überschrieben; erst die "
+                                      "Freigabe zurücknehmen."], None)
+    assert antworten == [] and _baum(wurzel) == baum
+
+
+@pytest.mark.parametrize("fehlschlaege", [(1,), (2,), (2, 3)])
+def test_umsetzen_scheitert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fehlschlaege: tuple[int, ...]) -> None:
+    wurzel = _ablage(tmp_path)
+    skills_ordner = ablage.skills_ordner(wurzel)
+    alt = _annehmen(wurzel, _muster()).ordner
+    alt_inhalt = {p.name: p.read_bytes() for p in alt.iterdir()}
+    echt = annahme_modul.os.replace
+    aufrufe: list[int] = []
+
+    def ersetzen(quelle: object, ziel: object) -> None:
+        aufrufe.append(len(aufrufe) + 1)
+        if aufrufe[-1] in fehlschlaege:
+            raise PermissionError("gesperrt")
+        echt(quelle, ziel)
+
+    stil = _stil()
+    stil["ton"]["anrede"]["wert"] = "du"
+    monkeypatch.setattr(annahme_modul.os, "replace", ersetzen)
+    annahme = _annehmen(wurzel, _mit_stil(stil))
+    monkeypatch.undo()
+    assert (annahme.angenommen, annahme.ordner) == (False, None)
+    assert str(tmp_path) not in " ".join(annahme.fehler)
+    if fehlschlaege == (2, 3):
+        versteckt = [p for p in skills_ordner.iterdir() if p.name.startswith(f".{NAME}.alt-")]
+        assert len(versteckt) == 1 and not alt.exists()
+        assert annahme.fehler == [f"Ordner {NAME}: nicht geschrieben (PermissionError); der bisherige Entwurf liegt "
+                                  f"jetzt in skills/{versteckt[0].name}."]
+        assert {p.name: p.read_bytes() for p in versteckt[0].iterdir()} == alt_inhalt
+        assert sorted(p.name for p in skills_ordner.iterdir()) == [versteckt[0].name]
+        assert skills(wurzel) == []
+    else:
+        assert annahme.fehler == [f"Ordner {NAME}: nicht geschrieben (PermissionError)."]
+        assert {p.name: p.read_bytes() for p in alt.iterdir()} == alt_inhalt and skill_pruefen(alt) == []
+        assert sorted(p.name for p in skills_ordner.iterdir()) == [NAME]
+        assert [s.name for s in skills(wurzel)] == [NAME]

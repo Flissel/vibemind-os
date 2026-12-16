@@ -9,6 +9,7 @@ und nur bis ``DATEI_MAX_BYTES``. Text wird mit ``utf-8-sig`` gelesen und ``\\r\\
 
 Ob ein Skill freigegeben ist, entscheidet allein das Freigabe-Register der Ablage (``freigabe``), das nur der
 Betreiber per Befehl im Terminal schreibt; ``stand`` in ``herkunft.json`` ist nur Auskunft und gibt nichts frei.
+Nennt ``herkunft.json`` einen ``grund`` (ein mit Fehlern abgelegter Entwurf, ``annahme``), ist der Ordner nie ladbar.
 Dieses Modul schreibt nichts.
 
 ``Skill.pruefsumme`` bindet das Ergebnis der Bildpruefung (``bildpruefung.bild_freigabe``) an genau den Inhalt, der
@@ -48,6 +49,7 @@ SKILL_MD_MAX = 20_000
 BESCHREIBUNG_MAX = 1024
 DATEI_MAX_BYTES = 256 * 1024
 MELDUNG_MAX = 200
+ENTWURF_MIT_GRUND = "Der Entwurf wurde mit Fehlern abgelegt und ist nicht nutzbar (herkunft.json nennt einen Grund)."
 _DATUM = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _ZEIGEN_MAX = 60
 
@@ -201,6 +203,8 @@ def herkunft_pruefen(herkunft: object, stil: dict | None) -> list[str]:
         return fehler
     if not isinstance(herkunft, dict):   # das Schema verlangt ein Objekt; nur zur Sicherheit
         return ["herkunft.json: ist kein Objekt."]
+    if "grund" in herkunft:              # von annahme mit Fehlern abgelegt: nie nutzbar, der grund wird nicht gezeigt
+        fehler.append(ENTWURF_MIT_GRUND)
     vorbild, datum, mandant = herkunft["vorbild"], herkunft["datum"], herkunft["mandant"]
     # Das Schema prueft pattern mit re.search; dort passt $ auch vor einem Zeilenumbruch am Ende.
     if vorbild is not None and not KUERZEL.fullmatch(vorbild):

@@ -151,6 +151,26 @@ def test_herkunft_felder(tmp_path: Path, feld: str, wert: str) -> None:
     assert len(fehler[0]) <= 300, fehler
 
 
+@pytest.mark.parametrize("grund", ["", "x", "Stilblatt: „@import“ ist nicht erlaubt.", 5, None])
+def test_herkunft_mit_grund_ist_nicht_nutzbar(tmp_path: Path, grund: object) -> None:
+    ordner = skill_kopieren(tmp_path, "abgelegt")
+    assert [s.name for s in skills(tmp_path)] == ["abgelegt"]
+    herkunft = _json(ordner / "herkunft.json")
+    herkunft["grund"] = grund
+    _json_schreiben(ordner / "herkunft.json", herkunft)
+    fehler = skill_pruefen(ordner)
+    if isinstance(grund, str):                      # wohlgeformt: genau der feste Satz, der grund wird nicht gezeigt
+        assert fehler == [skill.ENTWURF_MIT_GRUND]
+        assert skill.ENTWURF_MIT_GRUND == ("Der Entwurf wurde mit Fehlern abgelegt und ist nicht nutzbar "
+                                           "(herkunft.json nennt einen Grund).")
+        assert not grund or grund not in " ".join(fehler)
+    else:                                           # kein Text: der Satz des Schemas bleibt
+        assert len(fehler) == 1 and fehler[0].startswith("herkunft.json $.grund"), fehler
+    with pytest.raises(SkillFehler):
+        skill_laden(ordner)
+    assert skills(tmp_path) == []
+
+
 def test_herkunft_pruefen_wirft_nie() -> None:
     assert skill.herkunft_pruefen(None, None)
     assert skill.herkunft_pruefen([], {"x": [1]})

@@ -30,13 +30,21 @@ Entscheidungen:
   gerueckt (``.<name>.alt-…``), der neue an seine Stelle gesetzt, der alte dann geloescht: Alte Zusatzdateien
   ueberleben nicht. Ausserhalb von ``<Ablage>/skills/`` wird nichts geschrieben; ist ``skills`` oder
   ``skills/<name>`` eine Verknuepfung oder keine Ordner, wird abgelehnt. Unmittelbar vor dem Umsetzen wird das
-  Register noch einmal gelesen.
+  Register noch einmal gelesen. ``skills/`` entsteht erst beim Schreiben; nach jeder Ablehnung ist die Ablage, wie
+  sie war. Scheitert das Umsetzen und kommt der alte Ordner nicht zurueck, nennt der Satz den Nachbarordner, in dem
+  er liegt (relativ zu ``skills/``).
+- Letzter Versuch: Ein Entwurf mit Fehlern wird mit ``grund`` abgelegt und ist damit nie ladbar
+  (``skill.ENTWURF_MIT_GRUND``), auch wenn sein Inhalt jede Pruefung von ``skill_laden`` bestuende. Eine Datei, die
+  an Groesse oder Kodierung scheiterte, wird leer abgelegt; von ihrem Inhalt wird nichts geschrieben.
+- Ungueltiges UTF-8 in einer Datei des Ordners bleibt beim Lesen als Surrogat stehen (``surrogateescape``) und wird
+  mit ``<datei>: ist kein gültiges UTF-8.`` abgelehnt; kein spaeterer Schritt wirft daran.
 - Angaben des Aufrufers (Name, Vorbild, Mandant, Datum) werden vor jedem Pfad geprueft. Sind sie falsch, wird auch im
   letzten Versuch nichts geschrieben, und kein Satz wiederholt sie.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -96,9 +104,9 @@ class Annahme:
 
 def _roh_lesen(ordner: Path, datei: str, vorhanden: set[str]) -> str:
     """Eine Datei des Entwurfs als Text, nur als echte Datei in genau dieser Schreibweise, sonst ``""``. Gelesen
-    werden hoechstens ``DATEI_MAX_BYTES + 1`` Bytes, dekodiert als UTF-8 mit Ersatzzeichen und ohne BOM zu entfernen:
-    Ein Text aus einer zu grossen Datei hat so wieder mehr als ``DATEI_MAX_BYTES`` Bytes und wird abgelehnt, nie
-    gekuerzt angenommen."""
+    werden hoechstens ``DATEI_MAX_BYTES + 1`` Bytes, dekodiert als UTF-8 mit ``surrogateescape`` und ohne BOM zu
+    entfernen: Ungueltige Bytes bleiben als Ersatz-Surrogate stehen und ``_form`` lehnt sie ab; ein Text aus einer zu
+    grossen Datei hat wieder mehr als ``DATEI_MAX_BYTES`` Bytes und wird abgelehnt, nie gekuerzt angenommen."""
     if datei not in vorhanden:
         return ""
     pfad = ordner / datei
@@ -109,7 +117,7 @@ def _roh_lesen(ordner: Path, datei: str, vorhanden: set[str]) -> str:
             daten = strom.read(DATEI_MAX_BYTES + 1)
     except OSError:
         return ""
-    return daten.decode("utf-8", errors="replace")
+    return daten.decode("utf-8", errors="surrogateescape")
 
 
 def entwurf_aus_ordner(ordner: Path) -> Entwurf:
@@ -321,13 +329,15 @@ def _form(entwurf: Entwurf) -> tuple[list[str], dict[str, str]]:
         if not isinstance(text, str):
             fehler.append(f"{datei}: ist kein Text.")
             continue
+        # Groesse zuerst: surrogatepass zaehlt jedes Surrogat mit 3 Bytes, nie weniger als die gelesenen Bytes; so
+        # bleibt eine angeschnittene zu grosse Datei "zu gross" statt "kein UTF-8"
+        if len(text.encode("utf-8", errors="surrogatepass")) > DATEI_MAX_BYTES:
+            fehler.append(f"{datei}: ist größer als {DATEI_MAX_BYTES} Bytes.")
+            continue
         try:
-            groesse = len(text.encode("utf-8"))
+            text.encode("utf-8")
         except UnicodeEncodeError:
             fehler.append(f"{datei}: ist kein gültiges UTF-8.")
-            continue
-        if groesse > DATEI_MAX_BYTES:
-            fehler.append(f"{datei}: ist größer als {DATEI_MAX_BYTES} Bytes.")
             continue
         texte[datei] = _text(text)
     return fehler, texte
@@ -435,7 +445,8 @@ def _sperre(ort: Path, name: str) -> list[str]:
 
 
 def _grund(fehler: list[str]) -> str:
-    text = "; ".join(fehler)
+    """Die Saetze fuer ``grund``: mit ``"; "`` verbunden, hoechstens ``GRUND_MAX`` Zeichen, nie ein Surrogat."""
+    text = "; ".join(fehler).encode("utf-8", errors="backslashreplace").decode("utf-8")
     return text if len(text) <= GRUND_MAX else text[:GRUND_MAX - 1] + "…"
 
 
@@ -449,11 +460,17 @@ def _wegraeumen(pfad: Path | None) -> None:
         shutil.rmtree(pfad, ignore_errors=True)
 
 
-def _ablegen(ort: Path, name: str, dateien: dict[str, str]) -> Path:
-    """Schreibt ``dateien`` als ``<ort>/skills/<name>/``, ganz oder gar nicht (siehe Moduldoku). ``_Abgelehnt`` mit
-    Saetzen, ``OSError`` beim Schreiben."""
-    skills = skills_ordner(ort)
-    skills.mkdir(exist_ok=True)
+class _AltBeiseite(Exception):
+    """Das Umsetzen scheiterte und der alte Ordner kam nicht zurueck: er liegt noch unter ``alt``."""
+
+    def __init__(self, ursache: BaseException, alt: Path) -> None:
+        super().__init__(type(ursache).__name__)
+        self.ursache = ursache
+        self.alt = alt
+
+
+def _umsetzen(ort: Path, skills: Path, name: str, dateien: dict[str, str]) -> Path:
+    """Die vier Dateien in einen Nachbarordner schreiben und an die Stelle ``skills/<name>`` setzen."""
     echt = ort.resolve() / skills.name
     if not _ist_echt(skills, echt):
         raise _Abgelehnt(["Der Ordner skills der Ablage ist eine Verknüpfung oder kein Ordner; nichts geschrieben."])
@@ -478,9 +495,12 @@ def _ablegen(ort: Path, name: str, dateien: dict[str, str]) -> Path:
             os.replace(ziel, alt)
         try:
             os.replace(neu, ziel)
-        except OSError:
+        except OSError as ausnahme:
             if alt is not None:
-                os.replace(alt, ziel)                                 # der alte Ordner kehrt zurueck
+                try:
+                    os.replace(alt, ziel)                             # der alte Ordner kehrt zurueck
+                except OSError:
+                    raise _AltBeiseite(ausnahme, alt) from ausnahme
                 alt = None
             raise
         umgesetzt = True
@@ -489,6 +509,22 @@ def _ablegen(ort: Path, name: str, dateien: dict[str, str]) -> Path:
             _wegraeumen(neu)
     _wegraeumen(alt)
     return ziel
+
+
+def _ablegen(ort: Path, name: str, dateien: dict[str, str]) -> Path:
+    """Schreibt ``dateien`` als ``<ort>/skills/<name>/``, ganz oder gar nicht (siehe Moduldoku). ``skills/`` entsteht
+    nur fuer dieses Schreiben: Scheitert es, ist ein eben angelegter ``skills/`` wieder weg. ``_Abgelehnt`` mit
+    Saetzen, ``_AltBeiseite``, ``OSError`` oder ``ValueError`` beim Schreiben."""
+    skills = skills_ordner(ort)
+    angelegt = not os.path.lexists(skills)
+    try:
+        skills.mkdir(exist_ok=True)
+        return _umsetzen(ort, skills, name, dateien)
+    except BaseException:
+        if angelegt:
+            with contextlib.suppress(OSError):
+                skills.rmdir()                                        # nur, wenn er leer ist
+        raise
 
 
 def entwurf_annehmen(entwurf: Entwurf, *, name: str, mandant: str, vorbild: str | None, transkript: str,
@@ -535,6 +571,9 @@ def entwurf_annehmen(entwurf: Entwurf, *, name: str, mandant: str, vorbild: str 
         ordner = _ablegen(ort, name, dateien)
     except _Abgelehnt as abgelehnt:
         return Annahme(False, abgelehnt.saetze, None)
-    except OSError as ausnahme:
+    except _AltBeiseite as beiseite:
+        return Annahme(False, [*fehler, f"Ordner {name}: nicht geschrieben ({type(beiseite.ursache).__name__}); der "
+                                        f"bisherige Entwurf liegt jetzt in skills/{beiseite.alt.name}."], None)
+    except (OSError, ValueError) as ausnahme:
         return Annahme(False, [*fehler, f"Ordner {name}: nicht geschrieben ({type(ausnahme).__name__})."], None)
     return Annahme(not fehler, fehler, ordner)
