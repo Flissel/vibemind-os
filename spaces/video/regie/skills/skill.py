@@ -61,7 +61,8 @@ class SkillFehler(ValueError):
 @dataclass(frozen=True)
 class Skill:
     """Ein geprueft geladener Skill. ``anleitung`` ist ``SKILL.md`` ohne Kopf; ``pruefsumme`` (sha256 hex) deckt die
-    ``GEPRUEFTE_DATEIEN`` so, wie ``skill_laden`` sie gelesen und geprueft hat (``pruefsumme_berechnen``)."""
+    ``GEPRUEFTE_DATEIEN`` so, wie ``skill_laden`` sie gelesen und geprueft hat (``pruefsumme_berechnen``). Ein von Hand
+    gebauter Skill hat die leere Pruefsumme; die Bildpruefung gibt ihn dann nie frei."""
 
     name: str
     ordner: Path
@@ -69,7 +70,7 @@ class Skill:
     stil: dict
     stilblatt: str
     herkunft: dict
-    pruefsumme: str
+    pruefsumme: str = ""
 
     @property
     def stand(self) -> str:
