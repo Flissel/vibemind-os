@@ -601,9 +601,20 @@ Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
 3. **Schlüssel widerrufen** (wirkt sofort):
    `docker exec rowboat-headless-rowboat-server-1 node rowboat-server.cjs scoped-key remove werkbank-notiz`,
    dann `rm <Ordner>/rowboat-notiz-schluessel`.
-4. Geschriebene Notizen und Kästen bleiben stehen, in allen Konzepten, die der Bote angefasst hat (beim Erstlauf 7).
-   Wer sie nicht will, löscht sie in Rowboat von Hand: die Notiz `<Name> – Video.md`, im Konzept den Kasten
-   `rowboat-video-rueckweg` und den Eintrag `[[Konzepte/<Name> – Video]]` in `bezuege`.
+4. Geschriebene Notizen und Kästen bleiben stehen, in allen Konzepten, die der Bote angefasst hat (beim Erstlauf
+   am 15.12.: 5, die 2 fehlenden Konzepte bekamen nichts). Wer sie nicht will, löscht sie in Rowboat von Hand: die
+   Notiz `<Name> – Video.md`, im Konzept den Kasten `rowboat-video-rueckweg` und den Eintrag
+   `[[Konzepte/<Name> – Video]]` in `bezuege`. **Sicherung:** Die fünf Konzepte von vor der Änderung liegen am
+   Mini-PC unter `~/rueckweg-vorher-20261215` (Rechte 700, Zuordnung Datei → Konzept in `zuordnung.txt`, angelegt
+   von der Koordination vor Schritt 3). Zurückspielen nur mit eigenem Ja des Betreibers und nur, wenn das Konzept
+   seither nicht anders geändert wurde.
+
+**Ausgerollt am 15.12.** (gemessen von der Koordination): 20:34 `~/marketing-os` losgelöst auf `47bae112`, 20:34:23
+nur der Bote neu gestartet. Erster Takt 5 Notizen und 5 Verweise, zweiter Takt 2 × `Konzept fehlt, ausgelassen`
+(die 2 fehlenden lagen nicht unter den 5 jüngsten). Merker 7 Einträge, keine Fehler- oder Warnzeile. Im Bild
+geprüft am 15.12. um 23:15: Kasten, Notiz und Graph sind in der Rowboat-Oberfläche da. Der Knopf „Notiz zum Video
+öffnen“ tat in der App zunächst nichts; die Reparatur liegt auf voice main `94551b8`, die App am PC läuft auf `871e8e1`.
+Seit 16.12. 09:38 ist der Ausroll-Zweig auf master gemergt (`3a138565`).
 5. Der Merker (`~/.local/state/werkbank-rueckweg.json` oder der Pfad aus `WERKBANK_RUECKWEG_STAND`) darf liegen
    bleiben. Er enthält nur Notizpfade, Auftrags-IDs, Fassungen, den Anlage-Zeitpunkt der Aufträge, Versuche und
    Ja/Nein-Merkmale (`konzept`, `notiz`, `fehlt`). Kein Fehlertext von Rowboat.
@@ -650,9 +661,13 @@ Jeder Punkt auf dem Mini-PC wird wie oben geclaimt und danach freigegeben.
 
 ## Was nicht geprüft ist
 
-- **Echtes Rowboat:** Alle Tests laufen gegen Attrappen. Weder `workspace:readFile` noch `workspace:writeFile` lief
-  gegen einen echten Server.
-- **Erkennung „Konzept fehlt“:** Nur gegen den Quelltext des Forks (`d4d2eeb37`) geprüft, nicht live. Dort wirft
+- **Echtes Rowboat:** Alle Tests laufen gegen Attrappen. `workspace:readFile` mit dem Schlüssel `werkbank-notiz` hat
+  die Koordination am 15.12. um 20:10 lesend geprobt (siehe nächster Punkt). Seit dem Ausrollen um 20:34 liest und
+  schreibt der Bote gegen den echten Server (Erstlauf: 5 Notizen und 5 Verweise, siehe oben).
+- **Erkennung „Konzept fehlt“:** Live belegt am 15.12. um 20:10 (Koordination, nur lesend, mit dem Schlüssel
+  `werkbank-notiz`): eine fehlende Datei im Konzepte-Ordner gibt HTTP 500 mit `ENOENT` im Rumpf und `code: internal`,
+  eine vorhandene Datei HTTP 200 ohne `ENOENT` mit `data`, `encoding`, `etag`, `path`, `stat`. Im Quelltext des Forks
+  (`d4d2eeb37`) wirft
   `workspace:readFile` bei einer fehlenden Datei `ENOENT` aus `fs.lstat`, und die RPC-Antwort ist HTTP 500 mit
   `ENOENT` im Rumpf. `_rpc` liest bei HTTP 500 höchstens 64 KiB des Rumpfs, sucht nur nach `ENOENT` und vergisst ihn
   dann (er enthält einen absoluten Pfad und kommt nie ins Log). Ändert Rowboat diesen Text, gilt eine fehlende Datei
