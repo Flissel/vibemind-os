@@ -1,0 +1,484 @@
+"""Marketing-Oberflaeche, Marke: Abschnitt "Video" (Plan 2026-12-16-video-setup-je-marke, Aufgabe 4) mit Foliensatz,
+Figur, Stimme samt Hoerprobe, zugeteilten Ordnern (nur Anzeige), Figuren dieser Marke, Hochladen und Vorschlaegen.
+Ohne Datenbank, ohne Platte und ohne Netz: die Funktionen von api/video_setup.py sind Attrappen, die Hoerprobe ersetzt
+stimmprobe_holen als Ganzes (nie der Abruf nach aussen). Marken (vibemind, markeb), Figuren und Stimmen-Kennungen
+sind erfunden.
+
+WELCHE KAPUTTE FASSUNG FAENGT DAS?
+-------------------------------------------------------------------------
+Ein Abschnitt, der die gewaehlten Werte nicht vorbelegt (Speichern setzte still alles auf die Vorgabe); eine Stimme
+des Kontos ohne "konto:"; eine Hoerprobe von fremder Adresse oder mit Skript; mehr als 12 Stimmen ohne Aufklappen;
+ein Formular, obwohl 117 fehlt; ein Lesefehler, der die Markenseite umwirft; Kaestchen fuer Ordner oder Ordner-Felder
+im Formular; der Besitzer einer fremden Figur oder irgendetwas einer anderen Marke im HTML; Speichern ohne CSRF oder in
+eine andere Marke als die des Einlasses; ein Hochladen, das ein Bild verliert, oder ein Satz der API, der zum
+Serverfehler wird; Loeschen ohne Bestaetigung; eine Hoerprobe-Route ohne Signatur oder mit eigenem oeffnen; deutsche
+Reste auf der englischen Seite.
+"""
+from __future__ import annotations
+
+import copy
+import re
+import urllib.parse
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from spaces.marketing.api import oberflaeche, video_setup
+from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_video
+from spaces.marketing.tests.test_oberflaeche_marke import anmeldung, stufe
+from spaces.marketing.tests.test_oberflaeche_marke_unterlagen import _mehrteilig
+
+ECHT_LESEN = marke_video.setup_lesen      # vor der Attrappe aus conftest gemerkt
+KEY = "test-ui-schluessel-video"
+H = {"Authorization": f"Bearer {KEY}"}
+SEITE = "/oberflaeche/marke"
+WEG = f"{SEITE}/video"
+FIRMEN = [{"id": "vibemind", "name": "VibeMind", "aktiv": True, "einrichtung": None},
+          {"id": "markeb", "name": "Marke B", "aktiv": True, "einrichtung": None}]
+S1, S2 = "Ton0001abcde", "Ton0002abcde"
+VID = "44444444-aaaa-4bbb-8ccc-000000000004"
+PNG = b"\x89PNG\r\n\x1a\nerfunden"
+
+
+def stimme(nr: int, probe: bool = True) -> dict:
+    return {"kennung": f"Ton{nr:04d}abcde", "name": f"Probe {nr}", "art": "premade", "sprache": "de",
+            "hoerprobe": probe}
+
+
+def stand() -> dict:
+    return {
+        "eingerichtet": True,
+        "setup": {"foliensatz": "erklaer", "ohne_figur": False, "stimme": f"konto:{S1}",
+                  "figur": {"kennung": "eule", "name": "Eule", "schild": "KI-Figur", "nennung": "",
+                            "quelle": "ablage", "fassung": "a" * 64, "bilder": 3},
+                  "bild_ordner": ["fotos"], "code_ordner": [], "skills": {}, "hinweise": []},
+        "figuren": {
+            "eigene": [{"kennung": "eule", "name": "Eule", "schild": "KI-Figur", "nennung": "", "quelle": "ablage",
+                        "fassung": "a" * 64, "bilder": 3, "eigen": True, "freigegeben": True, "gewaehlt_von": 2}],
+            "waehlbar": [{"kennung": "tux", "name": "Tux", "schild": "KI-Figur", "nennung": "", "quelle": "haus",
+                          "fassung": "", "bilder": 3, "eigen": False}],
+            "vorschlaege": [{"id": VID, "beschreibung": "Ein freundlicher Leuchtturm", "wozu": "Erklärvideos",
+                             "preis_hinweis": "etwa 2 Euro", "angelegt_am": "2026-12-16T10:00:00+00:00",
+                             "von": "Agent"}]},
+        "auswahl": {"stimmen": [{"kennung": S1, "name": "Ruhig", "art": "premade", "sprache": "de", "hoerprobe": True},
+                                {"kennung": S2, "name": "Hell", "art": "cloned", "sprache": "en", "hoerprobe": False}],
+                    "foliensaetze": [{"name": "kurz_erklaert", "format": "erklaervideo",
+                                      "fuehrt_zu": "Ein Erklärvideo in drei Minuten"}]},
+    }
+
+
+@pytest.fixture(autouse=True)
+def _einlass_zuruecksetzen():
+    yield
+    huelle.einlass_setzen(None)
+
+
+@pytest.fixture
+def v(monkeypatch):
+    monkeypatch.setenv(huelle.SCHLUESSEL_ENV, KEY)
+    monkeypatch.setattr(daten, "firmen", lambda: FIRMEN)
+    monkeypatch.setattr(daten, "marke", lambda m: {"name": "VibeMind"})
+    monkeypatch.setattr(daten, "einrichtungen", lambda: [])
+    monkeypatch.setattr(marke_video, "setup_lesen", ECHT_LESEN)
+    g = {"stand": stand(), "je_marke": {}, "gelesen": [], "lese_fehler": None, "gespeichert": [], "angelegt": [],
+         "freigabe": [], "geloescht": [], "stand_gesetzt": [], "proben": [], "fehler": None, "n": 2,
+         "offen": True, "probe_fehler": None}
+
+    def _lesen(m):
+        g["gelesen"].append(m)
+        if g["lese_fehler"] is not None:
+            raise g["lese_fehler"]
+        return copy.deepcopy(g["je_marke"].get(m, g["stand"]))
+
+    def _schreibend(name, antwort):
+        def f(*werte, **benannt):
+            g[name].append(werte + tuple(benannt.items()))
+            if g["fehler"] is not None:
+                raise g["fehler"]
+            return antwort()
+        return f
+
+    monkeypatch.setattr(video_setup, "lesen", _lesen)
+    monkeypatch.setattr(video_setup, "speichern", _schreibend("gespeichert", lambda: g["stand"]["setup"]))
+    monkeypatch.setattr(video_setup, "figur_anlegen", _schreibend("angelegt", lambda: {"kennung": "eule_2"}))
+    monkeypatch.setattr(video_setup, "figur_freigabe", _schreibend("freigabe", lambda: g["n"]))
+    monkeypatch.setattr(video_setup, "figur_loeschen", _schreibend("geloescht", lambda: g["n"]))
+    monkeypatch.setattr(video_setup, "vorschlag_stand", _schreibend("stand_gesetzt", lambda: g["offen"]))
+
+    def _probe(*werte, **benannt):
+        g["proben"].append((werte, benannt))
+        if g["probe_fehler"] is not None:
+            raise g["probe_fehler"]
+        return b"ID3erfundener-ton", "audio/mpeg"
+
+    monkeypatch.setattr(video_setup, "stimmprobe_holen", _probe)
+    return g
+
+
+@pytest.fixture
+def c():
+    app = FastAPI()
+    app.include_router(oberflaeche.router)
+    return TestClient(app)
+
+
+def _abschnitt(text: str) -> str:
+    return text.split('id="video"', 1)[1].split("</section>", 1)[0]
+
+
+def _post(c, pfad, felder, csrf=True, firma="vibemind", kopf=None):
+    if firma is not None:
+        felder = {"firma": firma, **felder}
+    if csrf:
+        felder = {**felder, "csrf": huelle.csrf_marke()}
+    return c.post(pfad, headers=kopf or H, data=felder, follow_redirects=False)
+
+
+def _hochladen(c, dateien, felder=None, firma="vibemind"):
+    f = {"firma": firma, "csrf": huelle.csrf_marke(), **(felder or {})}
+    body, ct = _mehrteilig(f, dateien)
+    return c.post(f"{WEG}/figur", headers={**H, "content-type": ct}, content=body, follow_redirects=False)
+
+
+def _ziel(code: str) -> str:
+    return f"{SEITE}?video={code}#video"
+
+
+# --- Anzeige ----------------------------------------------------------------------------------------------------
+
+def test_abschnitt_zeigt_gewaehlte_werte(c, v):
+    r = c.get(SEITE, headers=H)
+    assert r.status_code == 200 and v["gelesen"] == ["vibemind"]
+    assert r.text.index('id="unterlagen"') < r.text.index('id="video"')      # unter "Unterlagen"
+    a = _abschnitt(r.text)
+    assert "<h2>Video</h2>" in a
+    # Foliensatz: Vorgabe, die beiden des Hauses, dann die gemeldeten Skills mit Format und Ziel; gewaehlt: erklaer
+    wahl = a.split('<select name="foliensatz">', 1)[1].split("</select>", 1)[0]
+    assert re.findall(r'<option value="([^"]*)"', wahl) == ["", "standard", "erklaer", "kurz_erklaert"]
+    assert '<option value="erklaer" selected>Erklär-Rahmen mit Figur</option>' in wahl
+    assert ">wie der Rechner es vorgibt</option>" in wahl and ">Schlicht</option>" in wahl
+    assert ">kurz_erklaert · Erklärvideo · Ein Erklärvideo in drei Minuten</option>" in wahl
+    assert "Ist ein Skill gewählt, nimmt die Werkbank die Vorgabe des Rechners." in a
+    # Figur: Vorgabe, keine, eigene, waehlbare mit "freigegeben"; gewaehlt: eule
+    wahl = a.split('<select name="figur">', 1)[1].split("</select>", 1)[0]
+    assert re.findall(r'<option value="([^"]*)"', wahl) == ["", "-", "eule", "tux"]
+    assert '<option value="eule" selected>Eule (eigene)</option>' in wahl
+    assert '<option value="tux">Tux – freigegeben</option>' in wahl
+    assert ">Vorgabe des Rechners</option>" in wahl and ">keine Figur</option>" in wahl
+    # Stimme: "wie im Markenprofil" und jede gemeldete Stimme als konto:<kennung>; gewaehlt: S1
+    assert '<input type="radio" name="stimme" value="">' in a and "wie im Markenprofil" in a
+    assert f'<input type="radio" name="stimme" value="konto:{S1}" checked>' in a
+    assert f'<input type="radio" name="stimme" value="konto:{S2}">' in a
+    assert "Ruhig · premade · de" in a and "Hell · cloned · en" in a
+    # Figuren dieser Marke: Name, Schild, Freigabe-Schalter mit Zahl, Loeschen mit Kaestchen; Vorschlag mit Verwerfen
+    assert "<h3>Figuren dieser Marke</h3>" in a
+    assert 'name="freigegeben" value="an" checked' in a and "von 2 anderen Marken gewählt" in a
+    assert f'action="{WEG}/figur/loeschen"' in a and 'name="bestaetigt" value="an" required' in a
+    assert "Ein freundlicher Leuchtturm" in a and "Erklärvideos" in a and "etwa 2 Euro" in a
+    assert f'action="{WEG}/vorschlag"' in a and f'name="id" value="{VID}"' in a and ">Verwerfen</button>" in a
+    # Neue Figur hochladen: mehrteilig, Name und die drei Bilder
+    assert f'action="{WEG}/figur" enctype="multipart/form-data"' in a
+    for feld in ("zu", "halb", "offen"):
+        assert f'<input type="file" name="{feld}" accept="image/png,image/jpeg"' in a
+    assert 'name="name"' in a
+    # jedes Formular mit CSRF und der Marke der Seite
+    formulare = a.count("<form")
+    assert formulare == 5
+    assert a.count('name="csrf"') == formulare
+    assert a.count('<input type="hidden" name="firma" value="vibemind">') == formulare
+
+
+def test_stimme_mit_hoerprobe_und_ohne(c, v):
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    audios = re.findall(r"<audio [^>]*>", a)
+    assert len(audios) == 1
+    assert 'controls preload="none"' in audios[0]
+    assert f'src="{WEG}/stimmprobe/{S1}?' in audios[0]
+    assert S2 + "?" not in a                      # ohne Probe keine Adresse
+    hell = a.split("Hell · cloned · en", 1)[1].split("</li>", 1)[0]
+    assert "keine Hörprobe" in hell and "<audio" not in hell
+    assert a.count("keine Hörprobe") == 1
+
+
+def test_viele_stimmen_in_details(c, v):
+    v["stand"]["auswahl"]["stimmen"] = [stimme(n) for n in range(1, 14)]
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert a.count("<details") == 1
+    innen = a.split("<details", 1)[1].split("</details>", 1)[0]
+    assert innen.count('name="stimme" value="konto:') == 13 and "13" in innen
+    assert " open" in a.split("<details", 1)[1].split(">", 1)[0]        # die gewaehlte S1 steht darin
+    assert '<input type="radio" name="stimme" value="">' not in innen  # die Vorgabe bleibt draussen
+    v["stand"]["auswahl"]["stimmen"] = [stimme(n) for n in range(1, 13)]
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "<details" not in a and a.count('name="stimme" value="konto:') == 12
+
+
+def test_nicht_eingerichtet_ohne_formular(c, v):
+    v["stand"] = video_setup._leer()
+    r = c.get(SEITE, headers=H)
+    a = _abschnitt(r.text)
+    assert r.status_code == 200 and "<form" not in a
+    assert "Das Video-Setup ist auf diesem Stand noch nicht eingerichtet." in a
+
+
+def test_nicht_lesbar_seite_bleibt(c, v):
+    v["lese_fehler"] = HTTPException(503, "Marketing-Datenbank nicht erreichbar")
+    r = c.get(SEITE, headers=H)
+    assert r.status_code == 200 and 'class="markenblatt"' in r.text and 'id="unterlagen"' in r.text
+    a = _abschnitt(r.text)
+    assert "Das Video-Setup ist gerade nicht lesbar." in a and "<form" not in a
+    assert "Marketing-Datenbank" not in a
+
+
+def test_nichts_gemeldet_saetze(c, v):
+    v["stand"]["auswahl"] = {"stimmen": [], "foliensaetze": []}
+    v["stand"]["setup"].update(bild_ordner=[], code_ordner=[])
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "Der Rechner hat noch keine Stimmen gemeldet." in a
+    assert "Dieser Marke ist noch kein Ordner zugeteilt." in a
+    assert "Der Rechner hat noch keine Ordner gemeldet." not in a
+    assert "wie im Markenprofil" in a and '<input type="radio" name="stimme" value="" checked>' not in a
+    assert "Ist ein Skill gewählt" not in a      # ohne Skill kein Satz dazu
+
+
+def test_ordner_nur_anzeige(c, v):
+    v["stand"]["setup"].update(bild_ordner=["fotos", "logos"], code_ordner=["seite"])
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "Ordner teilt der Betreiber zu." in a
+    assert "Bilder aus: fotos, logos" in a and "Code aus: seite" in a
+    assert 'name="bild_ordner"' not in a and 'name="code_ordner"' not in a and 'type="checkbox" name="ordner' not in a
+    v["stand"]["setup"].update(code_ordner=[])
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "Code aus: keiner" in a and "Dieser Marke ist noch kein Ordner zugeteilt." not in a
+
+
+def test_hinweis_figur_nicht_mehr_erlaubt(c, v):
+    v["stand"]["setup"].update(figur=None, hinweise=["figur_nicht_mehr_erlaubt"])
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert ("Die gewählte Figur ist nicht mehr freigegeben. Videos laufen ohne Figur, bis eine andere gewählt "
+            "ist.") in a
+    wahl = a.split('<select name="figur">', 1)[1].split("</select>", 1)[0]
+    assert '<option value="" selected>' in wahl and " selected" not in wahl.split('value=""', 1)[1].split(
+        "</option>", 1)[1]
+
+
+def test_hinweis_foliensatz_und_skill_nicht_gemeldet(c, v):
+    v["stand"]["setup"].update(foliensatz=None, hinweise=["foliensatz_nicht_gemeldet", "skill_nicht_gemeldet"])
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert ("Der gewählte Foliensatz wird vom Rechner nicht mehr gemeldet. Videos nehmen die Vorgabe des Rechners, "
+            "bis er wieder gemeldet oder ein anderer gewählt ist.") in a
+    assert "Ein Standard-Skill dieser Marke wird vom Rechner nicht mehr gemeldet." in a
+    assert '<option value="" selected>wie der Rechner es vorgibt</option>' in a
+
+
+def test_keine_fremde_marke_im_abschnitt(c, v):
+    """Marke vibemind waehlt eine Figur von markeb; markeb hat einen Ordner und einen Skill. Im HTML fuer vibemind
+    steht nichts von markeb, auch wenn die Antwort (falsch) einen Besitzer naennte."""
+    fremd = {"kennung": "leuchtturm", "name": "Leuchtturm", "schild": "KI-Figur", "nennung": "", "quelle": "ablage",
+             "fassung": "b" * 64, "bilder": 1, "eigen": False, "besitzer": "markeb"}
+    v["stand"]["figuren"]["waehlbar"].append(fremd)
+    v["stand"]["setup"]["figur"] = {k: w for k, w in fremd.items() if k not in ("eigen", "besitzer")}
+    b = stand()
+    b["setup"].update(bild_ordner=["markeb_bilder"], code_ordner=["markeb_code"])
+    b["auswahl"]["foliensaetze"] = [{"name": "markeb_reel", "format": "reel", "fuehrt_zu": "Reel von Marke B"}]
+    v["je_marke"]["markeb"] = b
+    r = c.get(SEITE, headers=H)
+    a = _abschnitt(r.text)
+    assert v["gelesen"] == ["vibemind"]
+    assert '<option value="leuchtturm" selected>Leuchtturm – freigegeben</option>' in a
+    for fremdes in ("markeb", "Marke B", "markeb_bilder", "markeb_code", "markeb_reel"):
+        assert fremdes not in a
+
+
+def test_nicht_auf_einrichtung_und_liste(c, v, monkeypatch):
+    monkeypatch.setattr(daten, "einrichtungen", lambda: [{"id": "acme", "name": "Acme"}])
+    r = c.get(f"{SEITE}?ansicht=alle", headers=H)
+    assert r.status_code == 200 and 'id="video"' not in r.text
+    r = c.get(f"{SEITE}?einrichtung=acme", headers=H)
+    assert r.status_code == 200 and 'id="video"' not in r.text
+    assert v["gelesen"] == []
+
+
+def test_meldung_nach_weiterleitung(c, v):
+    a = _abschnitt(c.get(f"{SEITE}?video=gespeichert", headers=H).text)
+    assert '<p class="erfolg">Das Video-Setup ist gespeichert.</p>' in a
+    a = _abschnitt(c.get(f"{SEITE}?video=<b>x</b>", headers=H).text)
+    assert 'class="erfolg"' not in a and "<b>x</b>" not in a
+
+
+# --- Speichern --------------------------------------------------------------------------------------------------
+
+def test_speichern_ohne_csrf_abgelehnt(c, v):
+    r = _post(c, WEG, {"foliensatz": "standard", "figur": "", "stimme": ""}, csrf=False)
+    assert r.status_code == 403 and v["gespeichert"] == []
+
+
+def test_speichern_ruft_speichern_mit_marke_des_einlasses(c, v):
+    stufe("melden", {"vibemind", "markeb"})
+    felder = {"foliensatz": "standard", "figur": "-", "stimme": f"konto:{S2}", "bild_ordner": "fremd"}
+    # Formular nennt markeb, der Einlass legt vibemind fest: nichts gespeichert
+    r = _post(c, WEG, felder, firma="markeb", kopf=anmeldung("vibemind"))
+    assert r.status_code == 404 and v["gespeichert"] == []
+    r = _post(c, WEG, felder, firma="vibemind", kopf=anmeldung("vibemind"))
+    assert r.status_code == 303 and r.headers["location"] == _ziel("gespeichert")
+    # Ordner gehen nie mit (die teilt der Betreiber zu); "-" heisst ausdruecklich ohne Figur
+    assert v["gespeichert"] == [("vibemind", {"foliensatz": "standard", "figur": None, "ohne_figur": True,
+                                              "stimme": f"konto:{S2}"}, marke.VON)]
+
+
+def test_speichern_vorgaben_und_andere_marke_im_cookie(c, v):
+    r = _post(c, WEG, {"foliensatz": "", "figur": "tux", "stimme": ""})
+    assert r.status_code == 303
+    assert v["gespeichert"][-1] == ("vibemind", {"foliensatz": None, "figur": "tux", "ohne_figur": False,
+                                                  "stimme": None}, marke.VON)
+    # die Seite wurde fuer markeb gebaut, das Cookie waehlt vibemind: nichts gespeichert
+    r = _post(c, WEG, {"foliensatz": "", "figur": "", "stimme": ""}, firma="markeb")
+    assert r.status_code == 422 and len(v["gespeichert"]) == 1
+
+
+def test_speichern_satz_der_api(c, v):
+    v["fehler"] = HTTPException(422, video_setup.FIGUR_NICHT_WAEHLBAR)
+    r = _post(c, WEG, {"foliensatz": "", "figur": "leuchtturm", "stimme": ""})
+    assert r.status_code == 422 and video_setup.FIGUR_NICHT_WAEHLBAR in r.text
+    assert f'href="{SEITE}#video"' in r.text
+    v["fehler"] = HTTPException(503, "Marketing-Datenbank nicht erreichbar")
+    r = _post(c, WEG, {"foliensatz": "", "figur": "", "stimme": ""})
+    assert r.status_code == 503
+
+
+# --- Figuren ----------------------------------------------------------------------------------------------------
+
+def test_upload_drei_dateien(c, v):
+    r = _hochladen(c, [("zu", "zu.png", PNG + b"1"), ("halb", "halb.png", PNG + b"2"), ("offen", "o.png", PNG + b"3")],
+                   {"name": "Eule"})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("figur_neu")
+    assert v["angelegt"] == [("vibemind", "Eule", [PNG + b"1", PNG + b"2", PNG + b"3"], marke.VON)]
+    # nur "zu" gefuellt (die leeren Felder schickt der Browser trotzdem mit): ein Bild
+    r = _hochladen(c, [("zu", "zu.png", PNG + b"1"), ("halb", "", b""), ("offen", "", b"")], {"name": "Eule"})
+    assert r.status_code == 303 and v["angelegt"][-1] == ("vibemind", "Eule", [PNG + b"1"], marke.VON)
+    # zwei von drei: die API entscheidet (leeres Bild), nichts geht verloren
+    _hochladen(c, [("zu", "zu.png", PNG + b"1"), ("offen", "o.png", PNG + b"3")], {"name": "Eule"})
+    assert v["angelegt"][-1] == ("vibemind", "Eule", [PNG + b"1", b"", PNG + b"3"], marke.VON)
+
+
+def test_upload_ohne_csrf_oder_fremde_marke(c, v):
+    body, ct = _mehrteilig({"firma": "vibemind", "name": "Eule"}, [("zu", "zu.png", PNG)])
+    r = c.post(f"{WEG}/figur", headers={**H, "content-type": ct}, content=body, follow_redirects=False)
+    assert r.status_code == 403
+    r = _hochladen(c, [("zu", "zu.png", PNG)], {"name": "Eule"}, firma="markeb")
+    assert r.status_code == 422 and v["angelegt"] == []
+
+
+def test_upload_satz_der_api_auf_der_seite(c, v):
+    v["fehler"] = HTTPException(422, video_setup.FIGUR_NICHT_QUADRATISCH)
+    r = _hochladen(c, [("zu", "zu.png", PNG)], {"name": "Eule"})
+    assert r.status_code == 422 and video_setup.FIGUR_NICHT_QUADRATISCH in r.text
+    assert f'href="{SEITE}#video"' in r.text and len(v["angelegt"]) == 1
+    # ohne "zu" sagt es die Seite mit dem Satz der API, ohne die API zu fragen
+    v["fehler"] = None
+    r = _hochladen(c, [("halb", "halb.png", PNG)], {"name": "Eule"})
+    assert r.status_code == 422 and video_setup.FIGUR_ANZAHL in r.text and len(v["angelegt"]) == 1
+
+
+def test_freigabe_zeigt_zahl(c, v):
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "von 2 anderen Marken gewählt" in a
+    v["stand"]["figuren"]["eigene"][0]["gewaehlt_von"] = 1
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "von 1 anderen Marke gewählt" in a
+    v["stand"]["figuren"]["eigene"][0].update(freigegeben=False, gewaehlt_von=0)
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "anderen Marke" not in a and 'name="freigegeben" value="an">' in a
+    # Schalter: angehakt gibt frei, sonst zurueck
+    r = _post(c, f"{WEG}/figur/freigabe", {"kennung": "eule", "freigegeben": "an"})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("freigegeben")
+    r = _post(c, f"{WEG}/figur/freigabe", {"kennung": "eule"})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("zurueckgenommen")
+    assert v["freigabe"] == [("vibemind", "eule", True, marke.VON), ("vibemind", "eule", False, marke.VON)]
+
+
+def test_loeschen_braucht_bestaetigung(c, v):
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "eule"})
+    assert r.status_code == 422 and v["geloescht"] == []
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "eule", "bestaetigt": "an"})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("geloescht")
+    assert v["geloescht"] == [("vibemind", "eule", marke.VON)]
+
+
+def test_loeschen_nur_bei_hochgeladenen(c, v):
+    v["stand"]["figuren"]["eigene"][0]["quelle"] = "haus"
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert f'action="{WEG}/figur/loeschen"' not in a and f'action="{WEG}/figur/freigabe"' in a
+
+
+def test_vorschlag_verwerfen(c, v):
+    r = _post(c, f"{WEG}/vorschlag", {"id": VID})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("verworfen")
+    assert v["stand_gesetzt"] == [("vibemind", VID, "verworfen", marke.VON)]
+    v["offen"] = False
+    r = _post(c, f"{WEG}/vorschlag", {"id": VID})
+    assert r.status_code == 422 and "Diesen Vorschlag gibt es nicht mehr offen." in r.text
+
+
+# --- Hoerprobe --------------------------------------------------------------------------------------------------
+
+def _probe_adresse(c) -> str:
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    return re.search(r'<audio [^>]*src="([^"]+)"', a).group(1).replace("&amp;", "&")
+
+
+def test_stimmprobe_route_reicht_durch(c, v):
+    adresse = _probe_adresse(c)
+    # ohne Anmeldung (das <audio> traegt keinen Bearer): die Signatur ist die Berechtigung
+    r = c.get(adresse)
+    assert r.status_code == 200 and r.content == b"ID3erfundener-ton"
+    assert r.headers["content-type"] == "audio/mpeg"
+    assert r.headers["cache-control"] == "private, max-age=86400"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    # genau ein Aufruf mit der Kennung, ohne eigenes oeffnen
+    assert v["proben"] == [((S1,), {})]
+    # falsche Signatur, andere Kennung mit derselben Signatur, ungueltige Kennung: nichts geholt
+    weg, _, frage = adresse.partition("?")
+    q = dict(urllib.parse.parse_qsl(frage))
+    assert c.get(weg + "?" + urllib.parse.urlencode({**q, "sig": "0" * 64})).status_code == 403
+    assert c.get(f"{WEG}/stimmprobe/{S2}?{frage}").status_code == 403
+    assert c.get(f"{WEG}/stimmprobe/kurz?{frage}").status_code == 404
+    assert len(v["proben"]) == 1
+    # keine Hoerprobe (404 der API) und Datenbank weg (503) bleiben ohne Text
+    v["probe_fehler"] = HTTPException(404, "Keine Hörprobe")
+    r = c.get(adresse)
+    assert r.status_code == 404 and r.content == b""
+    v["probe_fehler"] = HTTPException(503, "Marketing-Datenbank nicht erreichbar")
+    assert c.get(adresse).status_code == 503
+
+
+def test_kein_skript_und_keine_fremde_adresse(c, v):
+    r = c.get(SEITE, headers=H)
+    a = _abschnitt(r.text)
+    assert "<script" not in a and "storage.googleapis.com" not in a and "http" not in a
+    assert re.findall(r'(?:src|href|action)="(?!/oberflaeche/)', a) == []
+    assert "media-src 'self'" in r.headers["content-security-policy"]
+
+
+def test_englisch(c, v):
+    c.cookies.set("sprache", "en")
+    v["stand"]["setup"]["hinweise"] = ["figur_nicht_mehr_erlaubt", "foliensatz_nicht_gemeldet",
+                                       "skill_nicht_gemeldet"]
+    v["stand"]["setup"]["code_ordner"] = []
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    for satz in ("Slide set", "as the computer sets it", "Plain", "Explainer frame with figure",
+                 "computer default", "no figure", "– shared", "as in the brand profile", "no voice sample",
+                 "Figures of this brand", "chosen by 2 other brands", "Upload a new figure", "Discard",
+                 "Folders are assigned by the operator.", "Images from: fotos", "Code from: none",
+                 "The chosen figure is no longer shared."):
+        assert satz in a, satz
+    sichtbar = re.sub(r"<[^>]+>", " ", a)        # Feldnamen (freigegeben, stimme) sind kein Text der Seite
+    for wort in ("Foliensatz", "Stimme", "Figuren", "freigegeben", "Hörprobe", "Rechner", "Ordner", "Speichern",
+                 "Verwerfen", "Löschen", "gewählt"):
+        assert wort not in sichtbar, wort
+    # ein Satz der API kommt in der Sprache der Seite
+    v["fehler"] = HTTPException(422, video_setup.FIGUR_NICHT_QUADRATISCH)
+    r = _hochladen(c, [("zu", "zu.png", PNG)], {"name": "Eule"})
+    assert r.status_code == 422 and "Figures: The images must be square." in r.text
+    assert video_setup.FIGUR_NICHT_QUADRATISCH not in r.text

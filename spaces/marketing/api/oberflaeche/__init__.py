@@ -23,6 +23,7 @@ from spaces.marketing.api.oberflaeche import kampagne
 from spaces.marketing.api.oberflaeche import marke_ansicht                              # Marke (08.12.)
 from spaces.marketing.api.oberflaeche import marken_liste                               # Alle Marken (09.12.)
 from spaces.marketing.api.oberflaeche import marke_unterlagen                           # Unterlagen (09.12.)
+from spaces.marketing.api.oberflaeche import marke_video                                # Video-Setup (117, 16.12.)
 from spaces.marketing.api.oberflaeche import werkbank_abgabe
 from spaces.marketing.api.oberflaeche import merkzettel                                 # Merkzettel (Stufe 2)
 from spaces.marketing.api.oberflaeche import daten
@@ -36,6 +37,7 @@ SEITEN = (("/newsletter", newsletter), ("/entwuerfe", entwuerfe), ("/editor", ed
 MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen, kampagne, werkbank_pruefen) + tuple(m for _, m in SEITEN)
 MODULE_MIT_TEXTEN += (marke_ansicht, marken_liste, marke_unterlagen)                    # Marke (08./09.12.)
 MODULE_MIT_TEXTEN += (merkzettel,)                                                      # Merkzettel (Stufe 2)
+MODULE_MIT_TEXTEN += (marke_video,)                                                     # Video-Setup (117)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 
@@ -99,6 +101,13 @@ router.add_api_route("/marke/unterlagen/lesen", marke_unterlagen.lesen, methods=
 router.add_api_route("/marke/unterlagen/zwecke", marke_unterlagen.zwecke, methods=["POST"])    # Kaestchen (10.12.)
 router.add_api_route("/marke/unterlagen/stil_aktiv", marke_unterlagen.stil_aktiv, methods=["POST"])
 router.add_api_route("/marke/unterlagen/stil_neu", marke_unterlagen.stil_neu, methods=["POST"])
+# Video-Setup je Marke (117, 16.12.): Foliensatz, Figur, Stimme; eigene Figuren; Hoerprobe ueber signierte Adresse
+router.add_api_route("/marke/video", marke_video.speichern, methods=["POST"])
+router.add_api_route("/marke/video/figur", marke_video.figur_hochladen, methods=["POST"])
+router.add_api_route("/marke/video/figur/freigabe", marke_video.figur_freigabe, methods=["POST"])
+router.add_api_route("/marke/video/figur/loeschen", marke_video.figur_loeschen, methods=["POST"])
+router.add_api_route("/marke/video/vorschlag", marke_video.vorschlag, methods=["POST"])
+router.add_api_route("/marke/video/stimmprobe/{kennung}", marke_video.stimmprobe, methods=["GET"])
 # Stufe B, Tag 4: Reels und Folgen abspielen (signierte Adressen, ohne Bearer, Range fuers Spulen)
 router.add_api_route("/medien/{name}", medien.abrufen, methods=["GET"])
 # Stufe B, Tag 5: Bilder der Firma im Editor (signierte Adressen wie bei den Medien)
@@ -168,7 +177,8 @@ router.add_api_route("/chat/{faden}", assistent.leiste_senden, methods=["POST"])
 # oder zugang_pruefen): das Stylesheet, die Weiterleitung und die signierten Adressen (die Signatur ist dort die
 # Berechtigung). Fuer sie fragt zugang_vorab den Zugangsdienst nicht.
 OHNE_PRUEFUNG = frozenset({huelle.stil, _start, medien.abrufen, medien.bild_abrufen, vorlagen.vorschau_vorlage,
-                           vorlagen.vorschau_entwurf, editor.vorschau_bild, editor.vorschau_bild_marke})
+                           vorlagen.vorschau_entwurf, editor.vorschau_bild, editor.vorschau_bild_marke,
+                           marke_video.stimmprobe})
 huelle.vorab_auslassen(OHNE_PRUEFUNG)
 
 
