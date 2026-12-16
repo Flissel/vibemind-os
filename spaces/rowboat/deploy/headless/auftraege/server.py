@@ -1,13 +1,19 @@
 """MCP-Dienst ``rowboat-auftraege`` (Container ``rowboat-auftraege`` auf dem Mini-PC).
 
-Genau ein Werkzeug, ``video_auftrag_aus_konzept(pfad)``: liest ein fertiges Videokonzept
+Genau ein Werkzeug, ``video_auftrag_aus_konzept(pfad, marke=None)``: liest ein fertiges Videokonzept
 (``knowledge/Konzepte/**/*.html``, hoechstens 1 MB) selbst aus dem nur lesend eingehaengten Wissensordner, prueft den
 Datenblock wie die Rowboat-App (``konzept_lesen``, Nachbau von ``readKonzept``/``checkVideoKonzept``) und uebergibt
 es an Sales (``POST /api/auftraege/video``). Seit dem Selbstlauf (Werkbank-Spec 2026-12-10, 5.1) legt Sales den
 Auftrag sofort an, die Werkbank in Marketing baut ein erstes Video. Die Datei wird genau einmal geoeffnet und gelesen;
 dieselben Bytes gehen in die Pruefung und in den Rumpf.
 
-Sales antwortet ``200 {"status": "angelegt", "auftrag": "<8 hex>", "link"?: "<URL>"}`` (Link auf die Werkbank-Seite
+``marke`` (Welle 1c) setzt der Rowboat-Kern selbst aus der aktiven Marke der App; was das Modell eintraegt, verwirft
+der Kern. Sie muss ein Kurzname sein (``^[a-z][a-z0-9]{1,30}$``, geprueft vor dem Lesen der Datei) und steht als
+``konzept.firma`` im Rumpf, egal was das Konzept nennt. Nennt das Konzept eine andere, nicht leere ``firma``, traegt
+das Ergebnis bei "angelegt" einen ``hinweis``. Ohne ``marke`` ist der Rumpf byte-gleich zu vorher.
+
+Sales antwortet ``200 {"status": "angelegt", "auftrag": "<8 hex>", "marke"?: "<kurzname>", "link"?: "<URL>"}``
+(``marke`` fehlt bei einem aelteren Sales und dann auch im Ergebnis; Link auf die Werkbank-Seite
 in Marketing, geprueft gegen ``MARKETING_ANZEIGE_URL``; ein ungueltiger Link faellt weg) oder ``{"fehler": "<Satz>"}``
 mit 400/401/409/413/429 (409 beim Doppelschutz mit ``link`` auf den laufenden Auftrag, 429 an der Tagesgrenze: die
 Uebergabe bleibt in Sales vorgemerkt und wird spaeter von selbst zum Auftrag), oder 503 mit ``{"fehler": ...}``
@@ -22,7 +28,8 @@ Bindet nur ``127.0.0.1`` (Host-Netz), Pfad ``/mcp``, dazu ``GET /health`` ohne A
 der Datei in ``SALES_SCHLUESSEL_DATEI``. Beide Dateien werden beim START gelesen (neuer Schluessel = Neustart);
 fehlt eine oder ist sie leer, startet der Dienst nicht. Kein Schluessel steht je im Log, im ``repr`` oder in einer
 Antwort. Protokoll ``AUFTRAEGE_LOG``: je Aufruf eine Zeile mit Zeit, Pfad, Ergebnis (``angelegt <auftrag>``,
-``vorbereitet <vorgang>`` oder Fehlerart), nie Konzeptinhalt, nie ein Link. Kein Wiederholen: "unklar" heisst es
+``vorbereitet <vorgang>`` oder Fehlerart) und zuletzt ``marke=<kurzname>`` bzw. ``marke=-`` (ohne oder ungueltige
+Marke), nie Konzeptinhalt, nie ein Link. Kein Wiederholen: "unklar" heisst es
 nur, wenn die Anfrage moeglicherweise gesendet wurde (Zeitlimit oder Abbruch danach; das Zeitlimit gilt fuer
 Verbinden, Kopf und Koerper zusammen); jeder Fehler davor sagt, dass nichts vorbereitet wurde.
 """
@@ -69,7 +76,9 @@ SATZ_VON_SALES_MAX = 300
 LINK_MAX = 300
 WERKZEUG = "video_auftrag_aus_konzept"
 BESCHREIBUNG = ("Übergibt das Konzept an die Video-Werkbank des Ladens {laden}. "
-                "Der Auftrag entsteht sofort, die Werkbank baut ein erstes Video.")
+                "Der Auftrag entsteht sofort, die Werkbank baut ein erstes Video. "
+                "Die Antwort nennt die Marke, an die das Video geht.")
+BESCHREIBUNG_MARKE = "Setzt Rowboat selbst aus der aktiven Marke der App. Nicht ausfüllen."
 # Was der Agent bei "angelegt" sagt; steht wortgleich in der Rowboat-Faehigkeit konzept (skill.ts, Schritt 5).
 SATZ_ANGELEGT = "Auftrag angelegt. Die Werkbank baut ein erstes Video. Ansehen und verbessern in Marketing."
 
@@ -98,8 +107,12 @@ SATZ_TAGESGRENZE = ("Heute ist das Tageslimit erreicht. Das Konzept bleibt vorge
                     "zum Auftrag.")
 SATZ_INTERN_UNKLAR = ("Im Dienst ist ein Fehler aufgetreten. Ob der Auftrag angelegt wurde, ist unklar – bitte "
                       "in Marketing → Lange Videos nachsehen, bevor du es noch einmal versuchst.")
+SATZ_MARKE_UNGUELTIG = "Die Marke ist ungültig. Es wurde nichts angelegt."
+SATZ_MARKE_GEWECHSELT = "Das Konzept nennt die Marke {alt}. Das Video geht an die aktive Marke {neu}."
+MARKE_IM_HINWEIS_MAX = 40        # so viele Zeichen der Konzept-Marke nennt der Hinweis hoechstens
 
 _VORGANG = re.compile(r"[0-9a-f]{8}")
+_MARKE = re.compile(r"[a-z][a-z0-9]{1,30}")      # Kurzname einer Marke, mit fullmatch
 _SALES_ABLEHNUNG = (400, 409, 413, 429)          # Sales hat nichts angelegt und sagt warum
 # Saetze der Tagesgrenze, wie Sales sie bildet (sales-mcp video_uebergabe.SAETZE_TAGESGRENZE). Nur bei diesen bleibt
 # die Uebergabe in Sales offen und wird spaeter von selbst zum Auftrag; jeder andere 429-Satz geht unveraendert durch.
@@ -304,10 +317,16 @@ def _hat_nul(wert: object) -> bool:
 
 # --- Rumpf fuer Sales ----------------------------------------------------------------------------------------
 
-def rumpf_bauen(video: dict, pfad: str) -> dict:
+def marke_gueltig(marke: object) -> bool:
+    """Kurzname einer Marke (``^[a-z][a-z0-9]{1,30}$``)?"""
+    return isinstance(marke, str) and _MARKE.fullmatch(marke) is not None
+
+
+def rumpf_bauen(video: dict, pfad: str, marke: str | None = None) -> dict:
     """Rumpf von ``POST /api/auftraege/video``: nur bekannte Felder. Getrimmt wird wie in der App
     (``konzept_lesen.js_trim`` = ``String.prototype.trim``): ``beschreibung`` = trim(kernaussage) + Leerzeile +
-    trim(abschluss)."""
+    trim(abschluss). Mit ``marke`` (aktive Marke der App, schon geprueft) ist ``konzept.firma`` diese Marke, egal
+    was das Konzept nennt; ohne bleibt der Rumpf wie vor Welle 1c."""
     trim = konzept_lesen.js_trim
     datei = pfad.rsplit("/", 1)[-1]
     konzept: dict[str, Any] = {
@@ -319,7 +338,9 @@ def rumpf_bauen(video: dict, pfad: str) -> dict:
                    for s in video["stufen"]],
         "abschluss": video["abschluss"], "auftrag": video["auftrag"],
     }
-    if "firma" in video:
+    if marke is not None:
+        konzept["firma"] = marke
+    elif "firma" in video:
         konzept["firma"] = video["firma"]
     konzept["pfad"] = pfad
     konzept["name"] = datei[: -len(".html")]
@@ -421,6 +442,21 @@ def link_gueltig(link: object, anzeige: Ursprung | None) -> bool:
     return anzeige is None or ursprung == anzeige
 
 
+def hinweis_bilden(firma: object, marke: str) -> str | None:
+    """Satz fuer den Agenten, wenn das Konzept eine andere, nicht leere Marke nennt als die aktive ``marke``.
+    Gleich heisst: ``firma`` getrimmt wie in der App und ohne Gross- und Kleinschreibung gleich ``marke``. Die
+    Konzept-Marke ist freier Text: gesaeubert wie ein Satz von Sales und auf MARKE_IM_HINWEIS_MAX Zeichen gekuerzt."""
+    if not isinstance(firma, str):
+        return None
+    getrimmt = konzept_lesen.js_trim(firma)
+    if not getrimmt or getrimmt.lower() == marke:
+        return None
+    alt = satz_saeubern(getrimmt)
+    if alt is None:
+        return None
+    return SATZ_MARKE_GEWECHSELT.format(alt=alt[:MARKE_IM_HINWEIS_MAX].rstrip(), neu=marke)
+
+
 def antwort_deuten(status: int, daten: bytes, anzeige: Ursprung | None = None,
                    marketing: Ursprung | None = None) -> tuple[dict, str]:
     """-> (Ergebnis fuer den Agenten, Ergebnis fuers Protokoll). ``anzeige``: Ursprung der Sales-Oberflaeche (nur fuer
@@ -436,6 +472,8 @@ def antwort_deuten(status: int, daten: bytes, anzeige: Ursprung | None = None,
         if (isinstance(j, dict) and j.get("status") == "angelegt"
                 and isinstance(j.get("auftrag"), str) and _VORGANG.fullmatch(j["auftrag"])):
             ergebnis = {"status": "angelegt", "auftrag": j["auftrag"]}
+            if marke_gueltig(j.get("marke")):           # ein aelteres Sales schickt keine Marke
+                ergebnis["marke"] = j["marke"]
             if link_gueltig(j.get("link"), marketing):
                 ergebnis["link"] = j["link"]
             return ergebnis, f"angelegt {j['auftrag']}"
@@ -483,20 +521,24 @@ class Dienst:
             h.close()
             self.protokoll.removeHandler(h)
 
-    def uebergeben(self, pfad: str) -> dict:
+    def uebergeben(self, pfad: str, marke: str | None = None) -> dict:
         lauf = {"gesendet": False}
         try:
-            ergebnis, art = self._uebergeben(pfad, lauf)
+            ergebnis, art = self._uebergeben(pfad, marke, lauf)
         except Exception as fehler:  # noqa: BLE001 - nie eine Ausnahme (mit Text) an den Agenten
             if lauf["gesendet"]:
                 ergebnis, art = {"fehler": SATZ_INTERN_UNKLAR}, f"fehler intern unklar {type(fehler).__name__}"
             else:
                 ergebnis, art = {"fehler": SATZ_INTERN}, f"fehler intern {type(fehler).__name__}"
         zeigen = pfad[:300] if isinstance(pfad, str) else type(pfad).__name__
-        self.protokoll.info("pfad=%s ergebnis=%s", json.dumps(zeigen), art)    # json.dumps: eine Zeile, ASCII
+        # json.dumps: eine Zeile, ASCII. Die Marke nur als gueltiger Kurzname, sonst "-".
+        self.protokoll.info("pfad=%s ergebnis=%s marke=%s", json.dumps(zeigen), art,
+                            marke if marke_gueltig(marke) else "-")
         return ergebnis
 
-    def _uebergeben(self, pfad: str, lauf: dict) -> tuple[dict, str]:
+    def _uebergeben(self, pfad: str, marke: str | None, lauf: dict) -> tuple[dict, str]:
+        if marke is not None and not marke_gueltig(marke):        # vor dem Lesen der Datei
+            return {"fehler": SATZ_MARKE_UNGUELTIG}, "fehler marke"
         teile, satz = pfad_pruefen(pfad)
         if satz:
             return {"fehler": satz}, "fehler pfad"
@@ -511,7 +553,7 @@ class Dienst:
         if _hat_nul(daten):
             return {"fehler": SATZ_NUL}, "fehler zeichen"
         try:
-            rumpf = json.dumps(rumpf_bauen(daten["video"], pfad), ensure_ascii=False).encode("utf-8")
+            rumpf = json.dumps(rumpf_bauen(daten["video"], pfad, marke), ensure_ascii=False).encode("utf-8")
         except UnicodeEncodeError:
             return {"fehler": SATZ_ZEICHEN}, "fehler zeichen"
         if len(rumpf) > RUMPF_MAX:
@@ -525,7 +567,12 @@ class Dienst:
             return {"fehler": SATZ_NICHT_ERREICHBAR}, "fehler nicht_erreichbar"
         except Unklar:
             return {"fehler": SATZ_UNKLAR_ZEIT}, "fehler unklar"
-        return antwort_deuten(status, antwort, self.e.sales_anzeige, self.e.marketing_anzeige)
+        ergebnis, art = antwort_deuten(status, antwort, self.e.sales_anzeige, self.e.marketing_anzeige)
+        if marke is not None and ergebnis.get("status") == "angelegt":
+            hinweis = hinweis_bilden(daten["video"].get("firma"), marke)
+            if hinweis:
+                ergebnis["hinweis"] = hinweis
+        return ergebnis, art
 
 
 # --- Zugang am MCP-Endpunkt ------------------------------------------------------------------------------------
@@ -588,8 +635,9 @@ def bauen(umgebung: Mapping[str, str] = os.environ, *, senden: HttpSenden = http
     def video_auftrag_aus_konzept(
         pfad: Annotated[str, Field(description="Pfad der Konzeptdatei im Arbeitsordner, z. B. "
                                                "knowledge/Konzepte/Name.html")],
+        marke: Annotated[str | None, Field(description=BESCHREIBUNG_MARKE)] = None,
     ) -> dict:
-        return dienst.uebergeben(pfad)
+        return dienst.uebergeben(pfad, marke)
 
     mcp = FastMCP("rowboat-auftraege", host=HOST, port=e.port, log_level="WARNING",
                   stateless_http=True, json_response=True, streamable_http_path="/mcp")

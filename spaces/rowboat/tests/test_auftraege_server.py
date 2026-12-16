@@ -253,9 +253,13 @@ def test_genau_ein_werkzeug_mit_beschreibung_des_ladens(aufbau_fuer):
     assert [t.name for t in werkzeuge] == [WERKZEUG]
     t = werkzeuge[0]
     assert t.description == (f"Übergibt das Konzept an die Video-Werkbank des Ladens {LADEN}. "
-                             "Der Auftrag entsteht sofort, die Werkbank baut ein erstes Video.")
-    assert set(t.inputSchema["properties"]) == {"pfad"}
+                             "Der Auftrag entsteht sofort, die Werkbank baut ein erstes Video. "
+                             "Die Antwort nennt die Marke, an die das Video geht.")
+    assert set(t.inputSchema["properties"]) == {"pfad", "marke"}
     assert t.inputSchema["required"] == ["pfad"]
+    marke = t.inputSchema["properties"]["marke"]
+    assert marke["description"] == "Setzt Rowboat selbst aus der aktiven Marke der App. Nicht ausfüllen."
+    assert marke.get("default") is None
 
 
 def test_bindet_nur_loopback_auf_8156(aufbau_fuer):
@@ -870,7 +874,8 @@ def test_protokoll_ohne_schluessel_und_inhalt(ort, sales, aufbau_fuer):
     dienst.uebergeben("knowledge/Kanal/x.html\nGEFAELSCHT")
     zeilen = protokoll(ort).splitlines()
     assert len(zeilen) == 3
-    assert "knowledge/Konzepte/KI im Alltag.html" in zeilen[0] and zeilen[0].endswith("ergebnis=vorbereitet 1a2b3c4d")
+    assert "knowledge/Konzepte/KI im Alltag.html" in zeilen[0]
+    assert zeilen[0].endswith("ergebnis=vorbereitet 1a2b3c4d marke=-")
     assert "fehler konzept" in zeilen[1]
     assert "fehler pfad" in zeilen[2] and "GEFAELSCHT" in zeilen[2]          # eine Zeile, Umbruch maskiert
     text = protokoll(ort)
@@ -982,7 +987,7 @@ def test_angelegt_ohne_link_nur_satz(ort, sales, aufbau_fuer, link):
     pfad = ablegen(ort, "Konzepte/x.html", konzept_html())
     assert aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).dienst.uebergeben(pfad) == \
         {"status": "angelegt", "auftrag": "1a2b3c4d"}
-    assert protokoll(ort).rstrip().endswith("ergebnis=angelegt 1a2b3c4d")
+    assert protokoll(ort).rstrip().endswith("ergebnis=angelegt 1a2b3c4d marke=-")
 
 
 @pytest.mark.parametrize("auftrag", [None, "1A2B3C4D", "1a2b3c4", "1a2b3c4d5", "1a2b3c4d\n", 12345678, AUFTRAG_ID])
@@ -1000,7 +1005,7 @@ def test_vorbereitet_weiter_verstanden(ort, sales, aufbau_fuer):
     dienst = aufbau_fuer(sales.url, SALES_UI_ANZEIGE_URL="https://sales.example",
                          MARKETING_ANZEIGE_URL=MARKETING).dienst
     assert dienst.uebergeben(pfad) == VORBEREITET
-    assert protokoll(ort).rstrip().endswith("ergebnis=vorbereitet 1a2b3c4d")
+    assert protokoll(ort).rstrip().endswith("ergebnis=vorbereitet 1a2b3c4d marke=-")
 
 
 def test_doppelt_409_reicht_link_durch(ort, sales, aufbau_fuer):
@@ -1056,7 +1061,8 @@ def test_protokoll_angelegt_ohne_inhalt(ort, sales, aufbau_fuer):
     aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).dienst.uebergeben(pfad)
     zeilen = protokoll(ort).splitlines()
     assert len(zeilen) == 1
-    assert "knowledge/Konzepte/KI im Alltag.html" in zeilen[0] and zeilen[0].endswith("ergebnis=angelegt 1a2b3c4d")
+    assert "knowledge/Konzepte/KI im Alltag.html" in zeilen[0]
+    assert zeilen[0].endswith("ergebnis=angelegt 1a2b3c4d marke=-")
     for geheim in (ZUGANG, SALES_KEY, KERN, "Probier es aus", "Szene 3", MARKETING_LINK, AUFTRAG_ID):
         assert geheim not in zeilen[0], geheim
 
@@ -1067,3 +1073,156 @@ def test_satz_angelegt_steht_in_der_faehigkeit():
     text = FAEHIGKEIT.read_text(encoding="utf-8")
     assert f'(German: "{SATZ_ANGELEGT}")' in text
     assert "PREPARED" not in text and "confirm it on the Sales page" not in text
+
+
+# --- Aktive Marke (Welle 1c): Rowboat setzt das Argument marke, es steht als firma im Auftrag -----------------
+
+MARKE_UNGUELTIG = "Die Marke ist ungültig. Es wurde nichts angelegt."
+
+
+def _gesendet(sales) -> dict:
+    assert len(sales.anfragen) == 1
+    return json.loads(sales.anfragen[0]["rumpf"].decode("utf-8"))
+
+
+@pytest.mark.parametrize("weg", ["dienst", "werkzeug"])
+def test_marke_steht_als_firma_im_rumpf(ort, sales, aufbau_fuer, weg):
+    sales.antwort = dict(ANGELEGT)
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html())
+    aufbau = aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING)
+    if weg == "dienst":
+        ergebnis = aufbau.dienst.uebergeben(pfad, marke="markeb")
+        assert ergebnis == ANGELEGT                          # Sales alt: kein marke in der Antwort, also auch hier nicht
+    else:
+        text = json.dumps(anyio.run(lambda: aufbau.mcp.call_tool(WERKZEUG, {"pfad": pfad, "marke": "markeb"})),
+                          default=str)
+        assert "1a2b3c4d" in text and "angelegt" in text
+    rumpf = _gesendet(sales)
+    assert rumpf["konzept"]["firma"] == "markeb"
+    assert "firma" not in rumpf
+
+
+def test_marke_geht_vor_konzept(ort, sales, aufbau_fuer):
+    sales.antwort = {**ANGELEGT, "marke": "markeb"}
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html(video(firma="Acme")))
+    ergebnis = aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).dienst.uebergeben(pfad, marke="markeb")
+    assert _gesendet(sales)["konzept"]["firma"] == "markeb"
+    assert ergebnis == {**ANGELEGT, "marke": "markeb",
+                        "hinweis": "Das Konzept nennt die Marke Acme. Das Video geht an die aktive Marke markeb."}
+    assert "Acme" not in protokoll(ort)
+
+
+@pytest.mark.parametrize("firma", [" MarkeB ", "markeb", "　MARKEB﻿", "", "   ", "\xa0"])
+def test_gleiche_marke_ohne_hinweis(ort, sales, aufbau_fuer, firma):
+    sales.antwort = dict(ANGELEGT)
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html(video(firma=firma)))
+    ergebnis = aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).dienst.uebergeben(pfad, marke="markeb")
+    assert ergebnis == ANGELEGT and "hinweis" not in ergebnis
+    assert _gesendet(sales)["konzept"]["firma"] == "markeb"
+
+
+@pytest.mark.parametrize("status, antwort", [(409, {"fehler": LAEUFT}), (200, dict(VORBEREITET)),
+                                             (429, {"fehler": "Satz von Sales."})])
+def test_hinweis_nur_bei_angelegt(ort, sales, aufbau_fuer, status, antwort):
+    sales.status, sales.antwort = status, antwort
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html(video(firma="Acme")))
+    ergebnis = aufbau_fuer(sales.url).dienst.uebergeben(pfad, marke="markeb")
+    assert "hinweis" not in ergebnis and "marke" not in ergebnis
+
+
+def test_hinweis_ohne_marke_nie(ort, sales, aufbau_fuer):
+    sales.antwort = {**ANGELEGT, "marke": "acme"}
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html(video(firma="acme")))
+    ergebnis = aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).dienst.uebergeben(pfad)
+    assert ergebnis == {**ANGELEGT, "marke": "acme"}
+    assert _gesendet(sales)["konzept"]["firma"] == "acme"
+
+
+def test_hinweis_gesaeubert(ort, sales, aufbau_fuer):
+    sales.antwort = dict(ANGELEGT)
+    firma = "Ac\nme‮  " + "x" * 500
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html(video(firma=firma)))
+    hinweis = aufbau_fuer(sales.url).dienst.uebergeben(pfad, marke="markeb")["hinweis"]
+    vorn, hinten = "Das Konzept nennt die Marke ", ". Das Video geht an die aktive Marke markeb."
+    assert hinweis.startswith(vorn) and hinweis.endswith(hinten)
+    alt = hinweis[len(vorn):-len(hinten)]
+    assert alt == "Ac me " + "x" * 34 and len(alt) <= 40
+    assert hinweis == " ".join(hinweis.split())                       # eine Zeile, kein Steuer- oder Trennzeichen
+    assert "‮" not in hinweis
+
+
+def _rumpf_heute(mit_firma: bool) -> bytes:
+    """Der Rumpf, wie ihn der Dienst vor Welle 1c sendet (Schluesselreihenfolge und Kodierung eingeschlossen)."""
+    konzept = {"thema": "  KI im Alltag  ", "zielgruppe": " Handwerker ", "minuten": 4, "hook": "Was wäre, wenn?",
+               "kernaussage": f"  {KERN}  ",
+               "stufen": [{"name": "Einstieg",
+                           "szenen": [{"kurz": f"Szene {i}", "bildart": "slide"} for i in range(7)]
+                           + [{"kurz": "Schluss", "bildart": "clip", "notiz": "laut"}]}],
+               "abschluss": " Probier es aus. ", "auftrag": "0badc0de"}
+    if mit_firma:
+        konzept["firma"] = "acme"
+    konzept["pfad"] = "knowledge/Konzepte/x.html"
+    konzept["name"] = "x"
+    rumpf = {"thema": "KI im Alltag", "minuten": 4, "zielgruppe": "Handwerker",
+             "beschreibung": f"{KERN}\n\nProbier es aus.", "konzept": konzept}
+    return json.dumps(rumpf, ensure_ascii=False).encode("utf-8")
+
+
+@pytest.mark.parametrize("aufruf", ["ohne_argument", "marke_none"])
+@pytest.mark.parametrize("mit_firma", [False, True])
+def test_ohne_marke_wie_bisher(ort, sales, aufbau_fuer, aufruf, mit_firma):
+    v = video(auftrag="0badc0de", **({"firma": "acme"} if mit_firma else {}))
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html(v))
+    dienst = aufbau_fuer(sales.url).dienst
+    ergebnis = dienst.uebergeben(pfad) if aufruf == "ohne_argument" else dienst.uebergeben(pfad, marke=None)
+    assert ergebnis == VORBEREITET
+    assert len(sales.anfragen) == 1
+    assert sales.anfragen[0]["rumpf"] == _rumpf_heute(mit_firma)
+    assert server.rumpf_bauen(v, pfad) == server.rumpf_bauen(v, pfad, None)
+
+
+@pytest.mark.parametrize("marke", ["Marke B", "a", "", 7, "markeb\n", "MarkeB", "1markeb", "marke-b", "a" * 32,
+                                   ["markeb"]])
+def test_marke_ungueltig(ort, sales, aufbau_fuer, marke):
+    # Geprueft wird vor dem Lesen der Datei: auch fuer eine fehlende Datei kommt der Satz zur Marke.
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html())
+    dienst = aufbau_fuer(sales.url).dienst
+    for p in (pfad, "knowledge/Konzepte/fehlt.html"):
+        assert dienst.uebergeben(p, marke=marke) == {"fehler": MARKE_UNGUELTIG}
+    assert sales.anfragen == []
+    zeilen = protokoll(ort).splitlines()
+    assert len(zeilen) == 2 and all(z.endswith("ergebnis=fehler marke marke=-") for z in zeilen)
+    assert "Marke B" not in protokoll(ort) and "marke-b" not in protokoll(ort)
+
+
+def test_marke_mit_31_zeichen_geht(ort, sales, aufbau_fuer):
+    sales.antwort = dict(ANGELEGT)
+    marke = "m" + "a" * 30
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html())
+    assert aufbau_fuer(sales.url).dienst.uebergeben(pfad, marke=marke)["status"] == "angelegt"
+    assert _gesendet(sales)["konzept"]["firma"] == marke
+
+
+@pytest.mark.parametrize("marke, gilt", [("markeb", True), ("vibemind", True), ("x y", False), ("MarkeB", False),
+                                         ("a", False), ("markeb\n", False), (7, False), (None, False), ("", False)])
+def test_antwort_reicht_marke_durch(ort, sales, aufbau_fuer, marke, gilt):
+    sales.antwort = {**ANGELEGT, "marke": marke}
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html())
+    ergebnis = aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).dienst.uebergeben(pfad)
+    assert ergebnis == ({**ANGELEGT, "marke": marke} if gilt else ANGELEGT)
+
+
+def test_protokoll_nennt_marke(ort, sales, aufbau_fuer):
+    sales.antwort = {**ANGELEGT, "marke": "markeb"}
+    pfad = ablegen(ort, "Konzepte/x.html", konzept_html(video(firma="Acme")))
+    dienst = aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).dienst
+    dienst.uebergeben(pfad, marke="markeb")
+    dienst.uebergeben(pfad)
+    dienst.uebergeben("knowledge/Kanal/x.html", marke="markeb")
+    zeilen = protokoll(ort).splitlines()
+    assert len(zeilen) == 3
+    assert zeilen[0].endswith("ergebnis=angelegt 1a2b3c4d marke=markeb")
+    assert zeilen[1].endswith("ergebnis=angelegt 1a2b3c4d marke=-")
+    assert zeilen[2].endswith("ergebnis=fehler pfad marke=markeb")
+    for geheim in ("Acme", "hinweis", MARKETING_LINK, KERN):
+        assert geheim not in protokoll(ort), geheim
