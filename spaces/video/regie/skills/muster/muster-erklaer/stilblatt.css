@@ -10,8 +10,8 @@
 .rein, .agenda li, .codezeilen li { animation: skill-auf .4s ease-out both; animation-delay: var(--d, 0s); }
 
 /* Flächen ohne Rahmen, Ecken leicht gerundet; der Akzent bleibt nur am Wichtigsten */
-.codekarte, .ausgang { border-radius: 24px; border-color: transparent; }
-.v1 .deko { border-color: transparent; }
+.codekarte, .ausgang { border-radius: 24px; border-style: none; }
+.v1 .deko { border-style: none; }
 .spalte { border-top-color: var(--linie); }
 .spalte.rechts { border-top-color: var(--akzent); }
 .punkte .marke { border-radius: 4px; }
