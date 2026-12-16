@@ -128,7 +128,7 @@ Programm lesen kann.
 ```
 
 Die Musterfolien mit diesem Stilblatt und das Ergebnis der Bildprüfung liegen nicht im Skill-Ordner, sondern in
-der Wurzel der Ablage unter `bildpruefung/<skill-name>/` (zum Ansehen bei der Freigabe). Grund: Ein Skill-Ordner
+der Wurzel der Ablage unter `bildpruefung/<skill-name>/<marke>/` (zum Ansehen bei der Freigabe). Grund: Ein Skill-Ordner
 ist fremde Eingabe, ein Prüfergebnis darin ließe sich mitliefern.
 
 `stil.json` (Felder; jeder Wert trägt eine Herkunft: `gemessen`, `gesehen` oder `geschlossen`):
@@ -536,6 +536,20 @@ Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video.
    nicht mehr.
 4. Danach erst kommt die Freigabe des Betreibers je Skill. Sie ist nicht die einzige Sperre gegen ein unlesbares oder
    verdecktes Bild, und sie geht nur, wenn die Bildprüfung für genau diese Fassung bestanden ist.
+5. **Je Marke** (Entscheidung der Koordination, 16.12.; der Betreiber kann sie umdrehen): Der Kontrast hängt an den
+   Farben der Marke. Die Freigabe bleibt je Skill und Fassung, der Betreiber gibt die Machart einmal frei. Das
+   Ergebnis der Bildprüfung gilt dagegen je Marke: Es liegt unter `bildpruefung/<skill-name>/<marke>/`, gilt nur
+   für die Marke, mit der gerendert wurde, und nur solange die Prüfsumme der Werte dieser Marke stimmt. Ändert
+   jemand die Farben der Marke, ist es veraltet. Vor der Freigabe sieht der Betreiber, für welche Marken ein
+   bestandenes Ergebnis vorliegt und für welche nicht; die Freigabe verlangt mindestens eines.
+6. **Feste Regel für Stufe 2, kein Hinweis:** Die Regie verwendet einen Skill für eine Marke nur, wenn für genau
+   diese Marke ein bestandenes, nicht veraltetes Ergebnis vorliegt (geprüft mit der Prüfsumme der heutigen Werte
+   der Marke). Fehlt es, rendert sie erst die Probe für diese Marke (je Marke und Skill einmal 18 kurze Clips ohne
+   Ton, ohne Modell, ohne bezahlten Aufruf). Fällt die Probe durch, wird der Skill für diese Marke nicht verwendet,
+   und der Auftrag meldet den Grund mit Folie und Befund; die Regie weicht nicht still auf einen anderen Skill aus.
+   Tests in Stufe 2: Ergebnis fehlt → Probe läuft, dann erst das Video; Probe fällt durch → Auftrag endet mit dem
+   Satz der Folie, kein anderer Skill; Werte der Marke geändert → Probe läuft neu; Ergebnis einer anderen Marke
+   zählt nicht.
 
 ### Freigabe per Befehl (Vorgabe der Koordination, 16.12.; ändert, was der Betreiber bisher kannte)
 
