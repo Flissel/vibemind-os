@@ -1180,6 +1180,13 @@ Ein kopierter Ordner bringt keine Freigabe mit, und ein nach der Freigabe geänd
   Terminal aus.`), zeigen die `vorschau` und verlangen die getippte Zeile `ja` (alles andere: nichts geschrieben,
   Rückgabe 1). Es gibt keinen Schalter, der die Rückfrage überspringt. `liste` zeigt die `uebersicht` und braucht kein
   Terminal. Das Modul hat keinen Zustand und wird von keinem anderen Modul importiert.
+- Zusatz der Koordination (16.12.): `freigeben` und `freigabe_stand` laden den Skill jedes Mal frisch von der Platte
+  (`skill_laden`), die Prüfsumme wird also im Augenblick der Freigabe neu gerechnet und nie aus einem Ergebnis oder
+  einem Zwischenstand übernommen. `bild_freigabe` verlangt seit Task 13 zusätzlich, dass das Ergebnis mit der heutigen
+  Fassung des Messskripts und der Probe-Inhalte entstand (`womit.skript`, `womit.inhalt`). Die `vorschau` zeigt aus
+  `womit`, womit gerendert wurde: Kurzform (erste 12 Zeichen) von `skript`, `inhalt`, `werkbank` und `marke`, dazu
+  eine Zeile, ob die Marke der Probe die Marke ist, für die freigegeben wird (`marke`-Summe der Probe gegen die
+  Summe der Werte dieser Marke; ist kein Vergleich möglich, sagt die Zeile das).
 - Geändert (`zuordnung.py`): `stand_hindernis` (Signatur wie nach Task 13, mit `wurzel`) entscheidet über
   `freigabe_stand` statt über `skill.stand`; mit `auch_entwurf` genügt weiter ein gültiger Ordner samt
   `bild_freigabe(skill, wurzel) is None`. Die Marke
@@ -1217,6 +1224,15 @@ def test_kopierter_ordner_bringt_keine_freigabe_mit(tmp_path): ...
 def test_freigeben_nur_mit_bestandener_bildpruefung(tmp_path): ...
     # skill_kopieren(..., bild=False) -> FreigabeFehler mit "Bildprüfung", keine Datei geschrieben
 def test_bildpruefung_wird_ungueltig_freigabe_auch(tmp_path): ...  # bildpruefung/<name>/ergebnis.json gelöscht -> (None, "… Bildprüfung fehlt.")
+def test_freigeben_rechnet_die_pruefsumme_neu(tmp_path): ...
+    # Bildprüfung bestanden, danach ein Zeichen in stilblatt.css (dann SKILL.md, dann stil.json) geändert
+    # -> freigeben wirft FreigabeFehler mit "veraltet", freigaben.json nicht angelegt
+def test_ergebnis_einer_alten_messung_gilt_nicht(tmp_path): ...
+    # womit.skript im Ergebnis weicht von der heutigen Fassung des Messskripts ab -> freigeben verweigert ("veraltet");
+    # eine schon eingetragene Freigabe gilt nicht mehr
+def test_probe_ordner_im_skill_aendert_nichts(tmp_path): ...
+    # Skill-Ordner mit probe/ergebnis.json (bestanden true, richtige Prüfsumme), nichts unter bildpruefung/
+    # -> freigeben verweigert (Sätze nennen "Bildprüfung fehlt" und "probe"), freigaben.json nicht angelegt
 def test_marke_kommt_aus_der_freigabe(tmp_path): ...
     # herkunft mandant "firma-b", freigegeben für "firma-a": Auftrag firma-a bekommt ihn, firma-b nicht;
     # freigegebene_skills()[0]["mandant"] == "firma-a"; freigegeben für "allgemein": beide bekommen ihn
