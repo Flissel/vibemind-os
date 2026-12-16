@@ -329,7 +329,9 @@ Eine Marke aus dem Text eines Sprachmodells darf dort nie ankommen; im Hermes-We
 Nachtrag aus der Fix-Welle (16.12.), Verhalten am PC und Hinweise:
 
 - Ein Setup, das sich nicht lesen lässt, schließt, es öffnet nicht. „Kein Setup, wie heute“ gilt nur, wenn 117 in der
-  Datenbank fehlt oder die Route fehlt. Jeder andere Fehler ergibt das Zeichen `nicht_lesbar`; der PC nimmt dann keine
+  Datenbank fehlt (Status 200 mit `{"setup": null}`); auch ein 404 schließt (Nachtrag 16.12.: ein fremder Dienst, ein
+  Proxy oder eine falsche Basisadresse antworten ebenso, die API mit der Route wird deshalb vor dem PC ausgerollt).
+  Jeder andere Fehler ergibt das Zeichen `nicht_lesbar`; der PC nimmt dann keine
   Ordner, keine Figur und keine Stimme aus dem Setup und setzt den Hinweis `setup_nicht_lesbar`. Das Werk wartet.
 - Die Vorgabe-Figur des Rechners und eine Figur aus dem Auftrag gelten nur, wenn die Marke sie nutzen darf. Dafür
   liefert das Setup das Feld `figuren_gesperrt`: die Figuren des Hauses, die diese Marke nicht nutzen darf, nach

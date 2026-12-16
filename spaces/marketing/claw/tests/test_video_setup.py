@@ -403,14 +403,23 @@ def test_holen_gibt_den_inhalt_von_setup():
     assert g["zeit"] == video_setup.ZEIT_S
 
 
+def test_holen_ohne_117_none():
+    """None (wie heute, ohne Setup) gibt es nur noch bei Status 200 mit {"setup": null} (117 fehlt)."""
+    assert video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=Netz({"setup": None})) is None
+
+
 @pytest.mark.parametrize("netz", [
-    Netz({"setup": None}),                                       # 117 fehlt
-    Netz({"detail": "Not Found"}, status=404),                   # die Route gibt es nicht (aeltere API)
+    Netz({"detail": "Not Found"}, status=404),                   # fremder Dienst, Proxy, falsche Basisadresse, alte API
     Netz(fehler=urllib.error.HTTPError(BASIS, 404, "Not Found", {}, None)),
 ])
-def test_holen_ohne_117_oder_route_none(netz):
-    """Fix-Welle W1: None (wie heute, ohne Setup) nur ohne 117 oder ohne Route."""
-    assert video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=netz) is None
+def test_holen_404_schliesst(netz):
+    """Nachtrag 16.12.: 404 ist nicht mehr "kein Setup", sondern das Zeichen nicht_lesbar (eine Kopie je Aufruf);
+    `werte` mit dem Ergebnis schliesst: keine Ordner, keine Figur, Hinweis setup_nicht_lesbar."""
+    setup_404 = video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=netz)
+    assert setup_404 == NICHT_LESBAR and setup_404 is not video_setup.NICHT_LESBAR
+    w = werte({"setup": setup_404}, {})
+    assert w.bild_ordner == frozenset() and w.code_ordner == frozenset()
+    assert w.figur is None and w.hinweise == ("setup_nicht_lesbar",)
 
 
 @pytest.mark.parametrize("netz", [

@@ -2,8 +2,8 @@
 
 Die Marketing-API liefert je Marke ein Setup (video_setup_lesen aus 117: foliensatz, figur, ohne_figur, stimme,
 bild_ordner, code_ordner, skills, hinweise, figuren_gesperrt); am Werk steht es unter werk["setup"], ohne Werk holt
-es `holen`. `werte` macht daraus feste Werte fuer ein Video, `stimme_fuer` die Stimme einer Szene. Ohne Setup (alte
-API, 117 fehlt) gilt genau das Verhalten von heute: Rahmen und Figur aus Auftrag und Umgebung des Startskripts, alle
+es `holen`. `werte` macht daraus feste Werte fuer ein Video, `stimme_fuer` die Stimme einer Szene. Ohne Setup (117
+fehlt in der Datenbank, die API liefert {"setup": null}) gilt genau das Verhalten von heute: Rahmen und Figur aus Auftrag und Umgebung des Startskripts, alle
 Ordner.
 
 Ein Setup, das sich nicht lesen liess, ist das Zeichen {"nicht_lesbar": True} (api/video_setup.fuer_arbeit, `holen`).
@@ -32,6 +32,7 @@ Fuer den Anschluss:
 - Stimmen des Kontos (konto:<kennung>) nur auf dem direkten Weg (siehe `stimme_fuer`); der direkte Weg ruft
   `stimme_fuer` mit standard_ersatz=True.
 - setup_nicht_lesbar in `hinweise` heisst: das Werk wartet.
+- Die API mit der Route wird vor dem PC ausgerollt: `holen` schliesst auch bei Status 404, ein 404 heisst warten.
 
 Aufrufe der API: Arbeiter-Routen unter /api/marke/arbeiter/video-setup, Kopf X-Bild-Key wie werkbank_api. Kein Aufruf
 wirft; ein Fehler gibt False, None oder (bei `holen`) das Zeichen nicht_lesbar und eine Logzeile ohne Schluessel und
@@ -324,16 +325,14 @@ def _gemeldet(api: str, schluessel: str, pfad: str, daten: dict, oeffnen) -> boo
 
 def holen(api: str, schluessel: str, mandant: str, oeffnen=None) -> dict | None:
     """Setup einer Marke ohne Werk (Hermes-Weg): der Inhalt von {"setup": ...}. None (kein Setup, wie heute) nur bei
-    {"setup": null} (117 fehlt) und Status 404 (die Route gibt es nicht). Jeder andere Fehler (anderer Status, Netz,
-    kaputte Antwort) und eine Kennung, die nicht dem Muster der Marken genuegt, geben das Zeichen
-    {"nicht_lesbar": True}: `werte` schliesst damit, das Werk wartet."""
+    Status 200 mit {"setup": null} (117 fehlt). Jeder andere Fall gibt das Zeichen {"nicht_lesbar": True}, auch Status
+    404 (ein fremder Dienst, ein Proxy oder eine falsche Basisadresse antworten ebenso), anderer Status, Netz,
+    kaputte Antwort und eine Kennung, die nicht dem Muster der Marken genuegt: `werte` schliesst damit, das Werk
+    wartet."""
     if not isinstance(mandant, str) or not MANDANT_MUSTER.fullmatch(mandant):
         log.warning("Video-Setup: ungueltige Kennung einer Marke, nichts geholt")
         return dict(NICHT_LESBAR)
-    status, roh = _antwort(api, schluessel, "GET", PFAD_MARKE.format(mandant=mandant), None, oeffnen)
-    if status == 404:
-        return None
-    antwort = _json(roh)
+    antwort = _json(_anfrage(api, schluessel, "GET", PFAD_MARKE.format(mandant=mandant), None, oeffnen))
     if antwort is not None and "setup" in antwort:
         setup = antwort["setup"]
         if setup is None:
