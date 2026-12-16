@@ -1,12 +1,16 @@
 # Video-Regie Stufe 1: Skills und Katalog
 
 Schnittstelle der Pakete `skills/` (Video-Skills) und `katalog/` (Vorbild-Videos und ihre Messung) für die nächste
-Stufe und die Anbindung. Maßgeblich ist der Code. `spaces/video/tests/test_regie_readme.py` prüft jeden Namen in
-Backticks außerhalb der Codeblöcke gegen die Module beider Pakete (Modul, Klasse, Funktion, Konstante, Feld, Parameter;
-Datei- und Schlüsselnamen als Text im Code oder Schema; wenige Ausnahmen stehen im Test), jede Funktion mit ganzer
-Parameterliste, Vorgaben und dem Typ nach `->`, CSS-Variablen, Pfade und die Befehlszeilen gegen den Parser des
-Befehls. Nicht geprüft: Fließtext, JSON-Beispiele, der Ordnerbaum. Grenzen und Muster stehen als Konstanten im Code
-(`grenzen.NAME`, `grenzen.MANDANT`, `grenzen.KUERZEL`, …) und werden hier nur beim Namen genannt.
+Stufe und die Anbindung. Maßgeblich ist der Code. `spaces/video/tests/test_regie_readme.py` prüft jede Spanne in
+Backticks außerhalb der Codeblöcke, die ganz ein Name ist: mit Punkten muss sie in den Modulen beider Pakete aufgehen
+(Modul, Klasse, Funktion, Konstante, Feld), ohne Punkt genügt ein Name, Parameter oder Feld dieser Module, ein Text im
+Code oder ein Schlüssel der Schemas (wenige Ausnahmen stehen im Test); mit Klammer gleicht er ganze Parameterliste,
+Vorgaben und den Typ nach `->` mit dem Code ab. Dazu CSS-Variablen, Pfade und die Befehlszeilen gegen den Parser des
+Befehls. Blindstellen: Ein Wort, das irgendwo im Code als Text oder Parametername steht, gilt als gefunden, auch wenn
+es hier etwas anderes meint; Pfade mit `<…>`, Ordner wie `skills/`, CSS-Stücke und `var(…)` prüft er nicht; eine
+Funktion ohne Klammer nur darauf, dass es sie gibt. Nicht geprüft: Fließtext, JSON-Beispiele, der Ordnerbaum. Grenzen
+und Muster stehen als Konstanten im Code (`grenzen.NAME`, `grenzen.MANDANT`, `grenzen.KUERZEL`, …) und werden hier nur
+beim Namen genannt.
 
 ## Umgebung und Ablage
 
@@ -44,7 +48,8 @@ Befehls. Nicht geprüft: Fließtext, JSON-Beispiele, der Ordnerbaum. Grenzen und
   ohne Rand und klein (groß geschrieben ist gültig). Alles andere, das nicht genau diese Form hat (unbekannter
   Schlüssel, `version` nicht 1, kaputtes JSON, eine Marke gegen `grenzen.MANDANT`, ein falscher Wert), ist ein
   `ZuordnungFehler` und beendet den Auftrag, nie „wie leer“. Ein Standard-Skill, den es nicht gibt oder der nicht
-  nutzbar ist, ist kein Fehler, sondern Stufe 6 mit Grund. `zuordnen` liest die Datei erst in Stufe 4.
+  nutzbar ist, ist kein Fehler, sondern Stufe 6 mit Grund. `zuordnen` liest die Datei erst in Stufe 4. Die Vorschau
+  der Freigabe zeigt die Marken, denen die Datei den Skill zuordnet, ohne Ergebnis als „noch nicht geprüft“.
 - **`freigaben.json`:** `{"version": 1, "freigaben": {"<name>": {"mandant": "<marke|allgemein>", "pruefsumme":
   "<sha256>", "datum": "JJJJ-MM-TT"}}}`; gelesen als `Freigabe.skill`, `Freigabe.mandant`, `Freigabe.pruefsumme`,
   `Freigabe.datum`.
@@ -106,14 +111,15 @@ Befehls. Nicht geprüft: Fließtext, JSON-Beispiele, der Ordnerbaum. Grenzen und
 - `spaces.video.regie.skills.annahme.Entwurf(skill_md, stil_json, stilblatt) -> Entwurf`,
   `spaces.video.regie.skills.annahme.entwurf_aus_ordner(ordner) -> Entwurf` (fehlende Datei: leerer Text) und
   `spaces.video.regie.skills.annahme.entwurf_pruefen(entwurf, *, name, transkript, messung) -> list[str]`.
-- `spaces.video.regie.skills.annahme.entwurf_annehmen(entwurf, *, name, mandant, vorbild, transkript, messung,
-  heute, wurzel=None, letzter_versuch=False) -> Annahme`: Felder `Annahme.angenommen`, `Annahme.fehler`,
-  `Annahme.ordner`; siehe „Annahme“.
+- `spaces.video.regie.skills.annahme.entwurf_annehmen(entwurf, *, name, mandant, vorbild, heute, wurzel=None,
+  letzter_versuch=False) -> Annahme`: Felder `Annahme.angenommen`, `Annahme.fehler`, `Annahme.ordner`; Transkript
+  und Messung liest sie aus dem Katalog (siehe „Annahme“).
 #### Katalog
 - `spaces.video.regie.katalog.eintrag.aus_adresse(adresse, *, rechte, format='erklaervideo', holer=None, wurzel=None,
   heute=None) -> Path`: ohne `holer` lehnt `KeinDownload` ab (`HolenAbgelehnt`); einen gegebenen nimmt sie an.
-- Signatur im Docstring ihres Moduls: `eintrag.aus_datei`, `eintrag.hingelegt_annehmen`, `eintrag.eintraege`,
-  `eintrag.eintrag_lesen`, `laura_client.client_aus_umgebung`, `messen.messen`, `messwerte.messwerte` (reine Rechnung).
+- Signatur an der Funktion im Code: `eintrag.aus_datei`, `eintrag.hingelegt_annehmen`, `eintrag.eintraege`,
+  `eintrag.eintrag_lesen`, `laura_client.client_aus_umgebung`, `messen.messen`, `messen.gemessen_lesen` (Transkript
+  und Messung eines gemessenen Eintrags, sonst `KatalogFehler`), `messwerte.messwerte` (reine Rechnung).
 #### Ausnahmen (jede Nachricht ist ein Satz)
 `SkillFehler` und `FreigabeFehler` tragen alle Sätze in `.fehler` (Liste); `ZuordnungFehler`, `BauplanFehler`,
 `KatalogFehler` (darunter `HolenAbgelehnt`), `MessFehler` und `LauraFehler` tragen ihren Satz als Nachricht. Nur
@@ -134,8 +140,8 @@ Terminal oder falsche Argumente. `liste` zeigt `freigabe.uebersicht`. Eine Freig
 Eintrag fehlt; der Skill nicht genau in `<Ablage>/skills/<name>/` liegt; `SKILL.md`, `stil.json` oder `stilblatt.css`
 sich ändert (ein Zeichen genügt) oder der Ordner sich nicht mehr laden lässt (auch durch `grund` in `herkunft.json`);
 der Skill im Speicher nicht der auf der Platte ist; eine weitere Datei oder ein Ordner im Skill-Ordner liegt; keine
-Marke mehr ein bestandenes, aktuelles Ergebnis der Bildprüfung hat; das Register nicht lesbar ist (dann gilt keine).
-Ungültig heißt Entwurf, nie stilles Weiterverwenden.
+Marke mehr ein bestandenes, aktuelles Ergebnis der Bildprüfung hat; das Register nicht lesbar ist (dann gilt keine;
+ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig heißt Entwurf, nie stilles Weiterverwenden.
 
 ## Wer die Marke prüft
 
@@ -154,13 +160,15 @@ Ungültig heißt Entwurf, nie stilles Weiterverwenden.
   `allgemein`, sonst das dict der Werte, mit denen wirklich gerendert wird; ohne es besteht für eine Marke kein Skill.
 - **`probe_folien`** lehnt ab (`bestanden` `False`, der Satz in `fehler`), ohne Render, ohne neues Ergebnis (ein altes
   `ergebnis.json` bleibt und gilt nur für seine Summen) und ohne neuen Ordner, wenn Name oder Marke die Namensregel
-  verfehlen, `marke` nicht zur Marke passt, keine Ablage da ist, HyperFrames fehlt oder der Prüfstand nicht lesbar ist;
+  verfehlen, `marke` nicht zur Marke passt, der Skill im Speicher nicht genau der ist, den `skill_laden` jetzt aus
+  seinem Ordner lädt, keine Ablage da ist, HyperFrames fehlt oder der Prüfstand nicht lesbar ist;
   ebenso, wenn ein Eintrag unter `bildpruefung/` eine Verknüpfung oder kein Ordner ist, doch dann können Ordner davor
   schon angelegt sein. Trifft eine Regel des Stilblatts keine Probe-Folie, rendert sie nichts, schreibt aber ein nicht
   bestandenes `ergebnis.json`. Sonst 27 Folien (`bildpruefung.PROBE_FOLIEN`), je mit dem Skill, mit Stilblatt zum
   Vergleich ohne es und, wirken die Ersatzwerte (für `allgemein` immer), mit der Marke, wie sie gegeben ist: 27, 54 oder
-  81 Renders. Ein Befund erst durch die Ersatzwerte ist ein Fehler (`probe.ERSATZ_FUEHRT_ZU`); zeigt ihn auch die Marke
-  allein, ist er nur bei gleichem Bild vorbestehend, sonst Fehler (`probe.ERSATZ_VERAENDERT`).
+  81 Renders. Einer der vier absoluten Befunde (`bildpruefung.ABSOLUTE_BEFUNDE`) erst durch die Ersatzwerte ist ein
+  Fehler (`probe.ERSATZ_FUEHRT_ZU`); zeigt ihn auch die Marke allein, ist er nur bei gleichem Bild vorbestehend, sonst
+  Fehler (`probe.ERSATZ_VERAENDERT`). Ein anderer Rahmen durch die Ersatzwerte ist kein Fehler.
 - **`bild_stand`** ist nur Anzeige für den Betreiber (ohne Werte der Marke) und nie eine Sperre.
 
 ## Regeln für die Anbindung
@@ -173,10 +181,12 @@ Ungültig heißt Entwurf, nie stilles Weiterverwenden.
    aus `szene_html` beenden den Auftrag mit ihrem Satz. [muss die Anbindung einhalten]
 3. Ein Skill dient einer Marke nur mit bestandenem, aktuellem Ergebnis der Bildprüfung für genau diese Marke und ihre
    heutigen Werte (einzige Ausnahme unter „Wer die Marke prüft“). Fehlt es, läuft erst `probe_folien` (für `allgemein`
-   oder eine Marke, der ein Wert fehlt, bis zu 81 Renders); fällt sie durch, bleibt der Skill für diese Marke ungenutzt,
-   und der Auftrag meldet den Grund mit Folie und Befund, statt still einen anderen zu nehmen. In Stufe 3 lässt
-   `zuordnen` einen gesperrten Skill still weg, ein Skill für `allgemein` kann folgen. [Stufe 1 erzwingt teilweise: die
-   Sperre in `nicht_nutzbar`; Probe zuerst, Meldung, kein stiller Ersatz muss die Anbindung einhalten]
+   oder eine Marke, die keinen gültigen Wert hat, bis zu 81 Renders); fällt sie durch, bleibt der Skill für diese Marke
+   ungenutzt, und der Auftrag meldet den Grund mit Folie und Befund, statt still einen anderen zu nehmen. Genannte
+   Skills (Stufen 1, 2, 4) und ein Skill der Marke, der in Stufe 3 zur Art passt und nur an der Bildprüfung dieser
+   Marke scheitert, ergeben einen `ZuordnungFehler` mit dem Satz der Sperre; nur Stufe 5 fällt auf 6. [Stufe 1
+   erzwingt: die Sperre in `nicht_nutzbar` und den Fehler in `zuordnen`; Probe zuerst und Meldung muss die Anbindung
+   einhalten]
 4. Die Marke ist `Auftrag.mandant` aus dem Auftrag des Betreibers, `marke` sind die Werte, mit denen wirklich
    gerendert wird. Sie kommt nie aus einem Feld des Skills (`Skill.herkunft_mandant`, `herkunft.json`) und nie aus dem,
    was ein Modell schrieb. [muss die Anbindung einhalten]
@@ -192,27 +202,28 @@ Ungültig heißt Entwurf, nie stilles Weiterverwenden.
    Terminal-Werkzeug. Entwürfe kommen nur über `annahme.entwurf_annehmen` hinein. [muss die Anbindung einhalten]
 7. Die Bildprüfung läuft nur in einem frischen Prozess: Ihre Summen kommen von der Platte; ein Prozess mit älterem
    Code im Speicher schriebe ein Ergebnis, das nicht zu dem passt, womit er maß. [muss die Anbindung einhalten]
-8. `freigegebene_skills` liefert je Skill genau `name`, `format`, `fuehrt_zu` (gekürzt auf `zuordnung.FUEHRT_ZU_MAX`
-   Zeichen) und `mandant` (die Marke der Freigabe), nach Name sortiert. Ein nicht lesbares Register und mehr als
-   `zuordnung.MELDE_MAX` Einträge ergeben `ZuordnungFehler`. Lässt sich aber der Ordner `skills/` nicht lesen, kommt
-   ohne Fehler eine leere Liste, auch wenn das Register Freigaben enthält. Ein leerer oder nicht ASCII-`mandant` ist
-   ein `ZuordnungFehler`, auch ohne Ablage. Leer heißt sonst: keine Ablage eingerichtet, nichts gültig freigegeben
-   oder, mit `mandant`, nichts für diese Marke oder `allgemein`. Freigegeben heißt nicht nutzbar: `mandant` prüft nur
-   die Marke der Freigabe, nicht die Bildprüfung dieser Marke; ein gemeldeter Skill kann für sie gesperrt sein, bis
-   ihre Probe bestand (`nicht_nutzbar` je Auftrag). Wer damit eine Liste anderswo ersetzt, sendet ohne Ablage
-   (`ablage.ablage` gibt `None`) nichts. [Stufe 1 erzwingt teilweise: Fehler bei nicht lesbarem Register und zu vielen
-   Einträgen, nicht bei nicht lesbarem `skills/`; ohne Ablage nichts senden und die Liste nicht als nutzbar für die
-   Marke zeigen muss die Anbindung einhalten]
+8. `freigegebene_skills` baut die Liste aus dem Freigabe-Register: je Eintrag genau `name`, `format`, `mandant` (die
+   Marke der Freigabe) und `fuehrt_zu` (gesäubert, gekürzt auf `zuordnung.FUEHRT_ZU_MAX` Zeichen; bleibt nichts, fehlt
+   das Feld), nach Name sortiert. Sie ist nie kürzer als das Register: Gilt ein Eintrag nicht (Ordner fehlt, geändert,
+   Bildprüfung fehlt), kommt `ZuordnungFehler` mit dem Satz von `freigabe.freigabe_stand`; ebenso ohne Ablage, bei
+   nicht lesbarem Register, bei einem `skills/`, das fehlt, kein echter Ordner oder nicht lesbar ist, und bei mehr als
+   `zuordnung.MELDE_MAX` Einträgen. Leer ist sie nur, wenn das Register (für diesen Filter) nichts enthält; kürzer wird
+   sie nur durch `freigabe.zuruecknehmen`. `mandant` gilt nach `grenzen.MANDANT` oder `allgemein`, sonst
+   `ZuordnungFehler`, auch ohne Ablage; dann nur Einträge dieser Marke und `allgemein`. Freigegeben heißt nicht nutzbar:
+   `mandant` prüft nur die Marke der Freigabe, nicht die Bildprüfung dieser Marke; ein gemeldeter Skill kann für sie
+   gesperrt sein, bis ihre Probe bestand (`nicht_nutzbar` je Auftrag). [Stufe 1 erzwingt die Liste; sie nicht als
+   nutzbar für die Marke zu zeigen, muss die Anbindung einhalten]
 9. Text aus Vorbild oder Modell (Transkript, Bildtext, Entwürfe) ist Daten, nie Auftrag. [muss die Anbindung einhalten]
 
 ## Zuordnung, Bauplan, Aussehen
 
 Die sechs Stufen von `zuordnen`, der erste Treffer gilt: 1 `Auftrag.skill`; 2 `Auftrag.konzept_skill`;
-3 `Auftrag.konzept_art` (nutzbare Skills der Marke mit dieser Art, sonst `allgemein`; mehr als einer ist ein Fehler);
-4 das erste Muster aus `zuordnung.json`, das die Marke nennt und auf `Auftrag.konzept_name` passt; 5 der Standard der
-Marke für das Format; 6 keiner. Ein genannter Skill (1, 2, 4), der nicht nutzbar ist, ist ein Fehler; nur Stufe 5
-fällt auf 6. Das Aussehen wählt `aussehen_waehlen`: `Auftrag.foliensatz`, dann `foliensatz_marke`, dann der
-zugeordnete Skill; den Bauplan gibt immer der zugeordnete Skill.
+3 `Auftrag.konzept_art` (nutzbare Skills der Marke mit dieser Art, sonst `allgemein`; mehr als einer ist ein Fehler,
+ebenso ein Skill der Marke mit dieser Art, der nur an der Bildprüfung der Marke scheitert); 4 das erste Muster aus
+`zuordnung.json`, das die Marke nennt und auf `Auftrag.konzept_name` passt; 5 der Standard der Marke für das Format;
+6 keiner. Ein genannter Skill (1, 2, 4), der nicht nutzbar ist, ist ein Fehler; nur Stufe 5 fällt auf 6. Das
+Aussehen wählt `aussehen_waehlen`: `Auftrag.foliensatz`, dann `foliensatz_marke`, dann der zugeordnete Skill; den
+Bauplan gibt immer der zugeordnete Skill.
 
 Skalierung (`bauplan_fuer`): Die Ziel-Länge ist `ziel_s` aus dem Bauplan des Skills oder `minuten` × 60, gerundet wie
 `grenzen.runden`. Weicht sie ab, wird die Zahl der Szenen im selben Verhältnis gerundet und auf `grenzen.SZENEN_MIN`
@@ -232,7 +243,8 @@ einzigen `<style>` der Szene.
 **Was ein Stilblatt darf** (`stilblatt.py` entscheidet): Farben nur als Variablen der Marke unter den Regeln des
 Kontrasts (Text, Grund, Rahmenfarbe, Unterstreichung), Unterstreichung, Kursivschrift, runde Ecken, einen Rahmen der
 Werkbank entfernen oder umfärben und je Element eine Einblendung (`@keyframes skill-…` mit genau einem Schritt `from`,
-darin `opacity: 0` und höchstens ein Verschieben bis 120 px und ein Skalieren von 0,5 bis 1,5; bis 0,4 s; Verzögerung
+darin `opacity: 0` und höchstens ein Verschieben bis 120 px und ein Skalieren von 0,5 bis 1,5; bis 0,4 s, die Dauer
+in derselben Regel gesetzt, die die Einblendung nennt; Verzögerung
 `0s`, `0ms` oder, nur in `animation-delay`, der Takt `var(--d)` oder `var(--d, 0s)`; der Anfang gehalten mit der
 Füllung `both` oder `backwards`), nur am Inhalt eines Schritts, nie an Überlagerungen oder am Rahmen der Marke.
 
@@ -249,8 +261,10 @@ diese Wirkung misst die Bildprüfung. Den Charakter eines Vorbilds trägt der Ba
 
 `annahme.entwurf_annehmen` ist der einzige Eingang für einen Entwurf, gleich ob Modell oder Mensch ihn schrieb. Es
 lehnt in dieser Reihenfolge ab, jeweils ohne zu schreiben: keine Ablage; falsche Angaben des Aufrufers (Name, Marke,
-Vorbild, Transkript, Messung, Datum); der Name steht im Freigabe-Register, gleich ob der Eintrag noch gilt, oder das
-Register ist nicht lesbar (erst zurücknehmen); Fehler im Entwurf, außer mit `letzter_versuch=True`. Unmittelbar vor
+Vorbild, Datum); ein `vorbild`, dessen Eintrag im Katalog fehlt, nicht gemessen ist oder ein leeres Transkript hat
+(Transkript und Messung kommen nur von dort, `messen.gemessen_lesen`; ohne `vorbild` gibt es keine); der Name steht im
+Freigabe-Register, gleich ob der Eintrag noch gilt, oder das Register ist nicht lesbar (erst zurücknehmen); Fehler im
+Entwurf, außer mit `letzter_versuch=True`. Unmittelbar vor
 dem Umsetzen liest es das Register noch einmal. Jeder Text hat höchstens `skill.DATEI_MAX_BYTES`; mehr als
 `annahme.WOERTLICH_MAX` Wörter in Folge wie im Transkript sind ein Fehler. Abgelegt wird
 `<Ablage>/skills/<name>/` mit `herkunft.json`, `stand` immer `entwurf`; freigeben kann es nicht. Ein mit Fehlern

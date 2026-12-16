@@ -7,7 +7,8 @@ Was geprueft wird (``pruefen``):
    entfernt, damit ein Zeilenumbruch nicht an der Pruefung vorbeifuehrt. Ein solcher Name muss aufgehen:
    - mit Punkten streng: voller Pfad ``spaces.…`` (Import), sonst erster Teil ein Modul aus ``_module()`` (alle Module
      von ``spaces.video.regie.skills`` und ``.katalog``), ein Modul, das eines davon importiert (``video_slides``),
-     oder eine oeffentliche Klasse daraus; dann Attribut fuer Attribut (Felder einer dataclass ueber ``fields``);
+     oder eine oeffentliche Klasse daraus; dann Attribut fuer Attribut (Felder einer dataclass ueber ``fields``); ein
+     Attribut, das ein Modul ausserhalb von ``_module()`` ist (``freigabe.json`` waere das Modul json), zaehlt nicht;
    - ohne Punkt: ein Name in einem dieser Module, ein Feld einer ihrer dataclasses, ein Parameter einer ihrer
      Funktionen oder Klassen, ein eingebauter Name oder ein Schluesselwort von Python;
    - ohne Klammer zusaetzlich: genau dieser Text als String-Literal im Quelltext eines dieser Module oder als Name
@@ -48,9 +49,10 @@ from pathlib import Path
 from types import ModuleType
 
 README = Path(__file__).resolve().parents[1] / "regie" / "README.md"
-# Obergrenze der README. 266 statt 260: die Bildpruefung fuer jeden Skill (Ersatzwerte, Render der Marke allein,
-# die Ausnahme fuer ein leeres Stilblatt) und "freigegeben heisst nicht nutzbar" brauchen eigene Saetze.
-ZEILEN_MAX = 266
+# Obergrenze der README. Sie traegt nur, was die Anbindung wissen muss; eigene Saetze brauchen die Bildpruefung fuer
+# jeden Skill (Ersatzwerte, Render der Marke allein, die Ausnahme fuer ein leeres Stilblatt), "freigegeben heisst
+# nicht nutzbar", die Liste aus dem Register, der Fehler in Stufe 3 und Transkript und Messung aus dem Katalog.
+ZEILEN_MAX = 280
 _PAKETE = ("spaces.video.regie.skills", "spaces.video.regie.katalog")
 SCHEMA_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "schema"
 
@@ -181,10 +183,15 @@ def _streng(pfad: str) -> object:
         if len(importiert) != 1:
             raise LookupError(pfad)
         objekt, rest = next(iter(importiert.values())), teile[1:]
+    eigene = {id(m) for m in module.values()}
     for teil in rest:
         if objekt is _FEHLT:
             raise LookupError(pfad)
         objekt = _attribut(objekt, teil)
+        # ein Modul, das ein Modul der Pakete nur importiert (json, re, …), ist kein Treffer: sonst ginge
+        # ``freigabe.json`` als das Modul json auf
+        if isinstance(objekt, ModuleType) and (id(objekt) not in eigene or not objekt.__name__.startswith("spaces.")):
+            raise LookupError(pfad)
     return objekt
 
 
@@ -446,3 +453,16 @@ def test_readme_nennt_die_schnittstelle():
 
 def test_readme_hat_hoechstens_zeilen_max_zeilen():
     assert len(_text().splitlines()) <= ZEILEN_MAX
+
+
+def test_pruefung_nimmt_kein_fremdes_modul_als_attribut():
+    """``freigabe.json`` loeste sonst gegen das Modul json auf, das ``freigabe`` importiert."""
+    assert _streng("freigabe.freigaben_lesen") is _module()["freigabe"].freigaben_lesen
+    for pfad in ("freigabe.json", "stilblatt.re", "freigabe.json.loads"):
+        try:
+            _streng(pfad)
+        except (LookupError, AttributeError):
+            continue
+        raise AssertionError(f"{pfad} darf nicht aufgehen")
+    klagen = pruefen("Datei: `freigabe.json`. Richtig: `stil.json`, `freigaben.json`.")
+    assert klagen == ["freigabe.json: gibt es im Code nicht."], klagen
