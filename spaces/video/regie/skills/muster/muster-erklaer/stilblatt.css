@@ -1,0 +1,18 @@
+/* Muster-Stilblatt des Skills muster-erklaer (erfunden, neutral). Aussehen: ruhige Flächen mit leicht gerundeten
+   Ecken, keine Rahmen, weich von unten einblenden, ein Element nach dem anderen. Es setzt keine Farbe, keine Schrift
+   und keine Größe selbst, sondern verweist nur auf Variablen der Marke. */
+
+/* Einblendung 0,4 s von unten; --d setzt die Werkbank je Element, so erscheint eins nach dem anderen */
+@keyframes skill-auf {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.rein, .agenda li, .codezeilen li { animation: skill-auf .4s ease-out both; animation-delay: var(--d, 0s); }
+
+/* Flächen ohne Rahmen, Ecken leicht gerundet; der Akzent bleibt nur am Wichtigsten */
+.codekarte, .ausgang { border-radius: 24px; border-color: transparent; }
+.v1 .deko { border-color: transparent; }
+.spalte { border-top-color: var(--linie); }
+.spalte.rechts { border-top-color: var(--akzent); }
+.punkte .marke { border-radius: 4px; }
+.v1 .inhalt::before { border-radius: 4px; }

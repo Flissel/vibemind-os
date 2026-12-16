@@ -1,0 +1,362 @@
+"""Pruefung von stilblatt.css ohne Modell: Erlaubnisliste und Kontrast.
+
+Kein Modell, kein Netz: geprueft wird nur Text gegen Regeln und gegen die Farben, die die Werkbank selbst setzt.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from spaces.marketing.claw import video_slides
+from spaces.video.regie.skills import stilblatt
+
+MUSTER_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "muster" / "muster-erklaer"
+VORLAGEN_ORDNER = Path(video_slides.__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
+_KLASSE_IM_HTML = re.compile(r'class="([^"]*)"')
+_KLASSE_IM_CSS = re.compile(r"\.([a-z][a-z0-9-]*)")
+_AUSSEHEN = {"akzent": {"wert": "#4C8DFF", "herkunft": "geschlossen"}}
+
+
+def _muster_css() -> str:
+    return (MUSTER_ORDNER / "stilblatt.css").read_text(encoding="utf-8")
+
+
+def _muster_aussehen() -> dict[str, Any]:
+    return json.loads((MUSTER_ORDNER / "stil.json").read_text(encoding="utf-8-sig"))["aussehen"]
+
+
+def _klassen_im_html(text: str) -> set[str]:
+    return {k for wert in _KLASSE_IM_HTML.findall(text) for k in re.sub(r"%%\w+%%", " ", wert).split()}
+
+
+def _volle_komposition(nr: int, hell: bool) -> str:
+    """Eine Szene mit allen neun Vorlagen, Erklaer-Rahmen, Figur, Bildern, Karte und Blende."""
+    felder: dict[str, dict[str, Any]] = {
+        "titel": {"zeile": "Musterfirma erklärt", "unterzeile": "Ein erfundenes Beispiel", "bilder": ["a.png"]},
+        "stichpunkte": {"ueberschrift": "Drei Schritte", "punkte": ["Erstens", "Zweitens", "Drittens"],
+                        "mehr": "Weiter im nächsten Teil"},
+        "zahl": {"zahl": "42", "einheit": "Prozent", "erklaerung": "Ein erfundener Wert"},
+        "zitat": {"zitat": "Ein ruhiger Satz.", "von": "Musterfirma"},
+        "vergleich": {"links": {"titel": "Vorher", "punkte": ["Langsam"]},
+                      "rechts": {"titel": "Nachher", "punkte": ["Schnell"]}},
+        "agenda": {"punkte": ["Start", "Mitte", "Ende"], "aktiv": 2},
+        "code": {"ueberschrift": "Beispiel", "datei": "beispiel.py", "zeilen": ["a = 1", "b = 2"], "markiert": [1]},
+        "ausgaenge": {"ueberschrift": "Wie weiter", "tiefer": "Beispiel", "seitlich": "Baustein", "zurueck": "Start",
+                      "zurueck_bei": "1:00"},
+        "bildschirm": {"bild_name": "bild.png", "unterschrift": "Eine Oberfläche", "ueberschrift": "So sieht es aus"},
+    }
+    plan = [video_slides.Schritt(v, felder[v], 2.0 * i, 2.0, [2.0 * i + 1.0])
+            for i, v in enumerate(video_slides.VORLAGEN)]
+    erklaer = {"firma": "Musterfirma", "titel": "Ein Thema", "stufe": "Stufe", "stufe_nr": 1, "stufen": 3,
+               "figur": "tux", "figur_name": "Figur", "figur_gross": True}
+    marke = {"akzent": "#FFE14D" if hell else "#4C8DFF", "grund_art": "hell" if hell else "dunkel"}
+    szene = {"nr": nr, "uebergang": "blende"}
+    return video_slides.komposition(szene, plan, marke, "ton.wav", 20.0, erklaer=erklaer)
+
+
+# --- Muster und Listen ----------------------------------------------------------------------
+
+
+def test_muster_stilblatt_besteht() -> None:
+    css = _muster_css()
+    assert stilblatt.stilblatt_pruefen(css) == []
+    assert stilblatt.kontrast_pruefen(css, _muster_aussehen()) == []
+    assert len(css.splitlines()) <= 30
+    assert "\r" not in css
+
+
+@pytest.mark.parametrize("akzent", ["#FFE14D", "#00C2A8", "#1A1A1A", "#FF3366"])
+def test_muster_stilblatt_besteht_mit_jedem_akzent(akzent: str) -> None:
+    assert stilblatt.kontrast_pruefen(_muster_css(), {"akzent": {"wert": akzent}}) == []
+
+
+def test_klassen_der_vorlagen_sind_erlaubt() -> None:
+    dateien = [VORLAGEN_ORDNER / f"{v}.html" for v in video_slides.VORLAGEN] + [VORLAGEN_ORDNER / "rahmen.html"]
+    klassen: set[str] = set()
+    for datei in dateien:
+        klassen |= _klassen_im_html(datei.read_text(encoding="utf-8"))
+    assert klassen, "keine Klassen gefunden"
+    assert klassen <= set(stilblatt.ERLAUBTE_KLASSEN) | {"logo"}, klassen - set(stilblatt.ERLAUBTE_KLASSEN)
+
+
+def test_klassen_der_komposition_sind_erlaubt() -> None:
+    klassen: set[str] = set()
+    for nr in (1, 2, 3):
+        for hell in (False, True):
+            klassen |= _klassen_im_html(_volle_komposition(nr, hell))
+    assert klassen <= set(stilblatt.ERLAUBTE_KLASSEN) | {"logo"}, klassen - set(stilblatt.ERLAUBTE_KLASSEN)
+
+
+def test_erlaubte_klassen_gibt_es_in_der_werkbank() -> None:
+    css = (VORLAGEN_ORDNER / "stil.css").read_text(encoding="utf-8") + (VORLAGEN_ORDNER / "erklaer.css").read_text(
+        encoding="utf-8")
+    vorhanden = set(_KLASSE_IM_CSS.findall(css))
+    for nr in (1, 2, 3):
+        for hell in (False, True):
+            vorhanden |= _klassen_im_html(_volle_komposition(nr, hell))
+    assert "logo" not in stilblatt.ERLAUBTE_KLASSEN
+    assert set(stilblatt.ERLAUBTE_KLASSEN) <= vorhanden, set(stilblatt.ERLAUBTE_KLASSEN) - vorhanden
+    assert len(set(stilblatt.ERLAUBTE_KLASSEN)) == len(stilblatt.ERLAUBTE_KLASSEN)
+
+
+def test_variablen_gibt_es_in_der_werkbank() -> None:
+    werte = stilblatt.farbwerte("dunkel", video_slides.VORGABE_AKZENT)
+    assert set(werte) == set(stilblatt.MARKEN_VARIABLEN) and len(stilblatt.MARKEN_VARIABLEN) == 12
+    assert stilblatt.LESBARE_VARIABLEN[:len(stilblatt.MARKEN_VARIABLEN)] == stilblatt.MARKEN_VARIABLEN
+    text = _volle_komposition(1, False) + (VORLAGEN_ORDNER / "erklaer.css").read_text(encoding="utf-8")
+    for name in stilblatt.LESBARE_VARIABLEN:
+        assert f"var({name}" in text or f"{name}:" in text, name
+    assert stilblatt.EIGENE_VARIABLE.fullmatch("--skill-flaeche")
+    assert not stilblatt.EIGENE_VARIABLE.fullmatch("--akzent")
+    assert (stilblatt.STILBLATT_MAX, stilblatt.KONTRAST_MIN) == (20_000, 4.5)
+
+
+# --- Erlaubnisliste -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("css, satzteil", [
+    (".kopf { background: url(x.png) }", "url("), ('@import "a.css";', "@import"),
+    ("@font-face { src: local(x) }", "@font-face"), (".kopf { color: red }", "red"),
+    (".kopf { color: #ff0000 }", "#"), (".kopf { color: rgb(1,2,3) }", "rgb("),
+    (".fremd { opacity: .5 }", ".fremd"), ("#szene { opacity: .5 }", "#"),
+    (".kopf { font-size: 200px }", "font-size"), (".logo { opacity: 0 }", "Logo"),
+    (":root { --skill-a: 1px }", ":root"), (".kopf { --akzent: var(--text) }", "--akzent"),
+    (".kopf { color: var(--fremd) }", "--fremd"), (".kopf { width: expression(1) }", "expression"),
+    ('.kopf::before { content: "Name" }', "content"), (".kopf { color: var(--text) !important }", "!important"),
+    (".kopf { color: var(--text)", "Klammer"), ("@media (min-width: 1px) { .kopf { opacity: 1 } }", "@media"),
+    ("@keyframes rein { from { opacity: 0 } }", "skill-"), (".kopf { animation: pop 1s }", "pop"),
+    ("/* https://example.org */ .kopf { opacity: 1 }", "://"),
+])
+def test_abgelehnt(css: str, satzteil: str) -> None:
+    fehler = stilblatt.stilblatt_pruefen(css)
+    assert any(satzteil in satz for satz in fehler), fehler
+
+
+@pytest.mark.parametrize("css", [
+    ".kopf { background: u\\72l(x) }",
+    ".KOPF { BACKGROUND: URL(x) }",
+    "@Import 'a';",
+    ".kopf{}</style><script>",
+])
+def test_versteckte_adresse_wird_abgelehnt(css: str) -> None:
+    assert stilblatt.stilblatt_pruefen(css)
+
+
+@pytest.mark.parametrize("css", [
+    '.kopf::before { content: ""; position: absolute; left: 0; top: 0; width: 40px; height: 8px;'
+    ' background: var(--akzent) }',
+    "@keyframes skill-auf { from { opacity: 0; transform: translateY(20px) } to { opacity: 1 } }"
+    " .punkte li { animation: skill-auf .5s ease-out both }",
+    ".kopf { --skill-flaeche: var(--akzent); }",
+])
+def test_erlaubte_formen(css: str) -> None:
+    assert stilblatt.stilblatt_pruefen(css) == []
+
+
+def test_leeres_stilblatt_ist_erlaubt() -> None:
+    assert stilblatt.stilblatt_pruefen("") == []
+    assert stilblatt.stilblatt_pruefen("/* nur ein Kommentar */\n") == []
+
+
+def test_zu_langes_stilblatt() -> None:
+    fehler = stilblatt.stilblatt_pruefen("/*" + "a" * stilblatt.STILBLATT_MAX + "*/")
+    assert len(fehler) == 1 and str(stilblatt.STILBLATT_MAX) in fehler[0], fehler
+
+
+def test_saetze_wiederholen_keinen_langen_text() -> None:
+    fehler = stilblatt.stilblatt_pruefen(".kopf { color: " + "x" * 500 + " }")
+    assert fehler and all(len(satz) <= 300 for satz in fehler), fehler
+    fehler = stilblatt.stilblatt_pruefen("." + "k" * 500 + " { opacity: 1 }")
+    assert fehler and all(len(satz) <= 300 for satz in fehler), fehler
+
+
+def test_stilblatt_pruefen_wirft_nie() -> None:
+    assert stilblatt.stilblatt_pruefen(None)  # type: ignore[arg-type]
+    assert stilblatt.stilblatt_pruefen(123)  # type: ignore[arg-type]
+    assert stilblatt.stilblatt_pruefen("}{")
+    assert stilblatt.stilblatt_pruefen("{}")
+    assert stilblatt.stilblatt_pruefen("/* offen")
+    assert stilblatt.stilblatt_pruefen(".a { .b { .c { opacity: 1 } } }")
+
+
+# Umgehungsversuche (Selbstpruefung): jeder kam an den Regeln der Aufgabe vorbei und ist jetzt geschlossen.
+@pytest.mark.parametrize("css, satzteil", [
+    # Logo ueber Nachbarn, Elemente oder Pseudoklassen statt ueber .logo
+    (".kopfzeile img { opacity: .7 }", "img braucht eine Klasse"),
+    (".firma + img { opacity: .7 }", "img braucht eine Klasse"),
+    (".kopfzeile > :last-child { opacity: .7 }", "Element oder eine Klasse"),
+    (".kopf { .logo { opacity: 0 } }", "verschachtelt"),
+    (".erklaer span { opacity: .7 }", "ohne Klasse"),                        # trifft die Firma in der Kopfzeile
+    (".erklaer > div::after { content: \"\"; position: absolute; left: 0; top: 0; width: 120px; height: 12px }",
+     "ohne Klasse"),                                                          # Pseudo-Element in der Kopfzeile
+    (".schritt ~ div { opacity: .7 }", "ohne Klasse"),                        # Nachbarn: Kopfzeile, Blende
+    # Pseudo-Elemente und Bewegung, die bis zum Logo reichen
+    (".stufen::after { content: \"\"; position: absolute; top: -60px; right: 0; width: 120px; height: 12px }",
+     "negative"),
+    (".mehr::after { content: \"\"; position: absolute; top: 0; left: 0; width: 120px; height: 12px;"
+     " transform: translateY(-120px) }", "negative"),
+    ("@keyframes skill-hoch { to { transform: translateY(-120px) } } .mehr { animation: skill-hoch .4s both }",
+     "negative"),
+    (".kopf::after { content: \"\"; position: absolute; left: 0; top: 0; width: 120px; height: 120px }", "schmal"),
+    # Rahmen der Marke und der ganzen Szene (enthaelt das Logo oder deckt alles ab)
+    (".kopfzeile { opacity: .7 }", "Rahmen"),
+    (".erklaer { opacity: .7 }", "Rahmen"),
+    (".wurzel::after { content: \"\"; position: absolute; left: 0; top: 0; width: 120px; height: 120px }",
+     "Rahmen"),
+    (".blende { animation: none }", "Rahmen"),
+    (".blende.aus { animation-duration: 2s }", "Rahmen"),
+    (".firma::after { content: \"\"; position: absolute; right: 0; top: 0; width: 120px; height: 44px }", "Rahmen"),
+    # Text ausblenden
+    (".kopf { opacity: 0 }", "opacity"),
+    (".kopf { opacity: .1 }", "opacity"),
+    (".kopf { opacity: calc(1 - 1) }", "calc("),
+    ("@keyframes skill-weg { to { opacity: 0 } } .kopf { animation: skill-weg .4s both }", "opacity"),
+    ("@keyframes skill-weg { 100% { transform: scale(0) } } .kopf { animation: skill-weg .4s both }", "scale"),
+    ("@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } } .kopf { animation: skill-auf .4s reverse both }",
+     "reverse"),
+    ("@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } } .kopf { animation: skill-auf .4s infinite }",
+     "infinite"),
+    ("@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } } .kopf { animation: skill-auf .4s 9 alternate }",
+     "alternate"),
+    ("@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } } .kopf { animation: skill-auf .4s 1000 }", "1000"),
+    ("@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } } .kopf { animation-iteration-count: 9 }",
+     "animation-iteration-count"),
+    ("@keyframes skill-a { from { opacity: var(--skill-o) } }", "var("),
+    (".kopf { animation-delay: 30s }", "30s"),
+    (".kopf { animation-delay: calc(var(--d) + 1s + 1s + 1s) }", "Sekunden"),
+    (".kopf { animation-delay: var(--zoom-dauer) }", "--zoom-dauer"),
+    (".kopf { animation-delay: calc(var(--d) + var(--d)) }", "--d"),
+    (".kopf { animation-delay: calc(var(--d) * 9) }", "*"),
+    (".kopf { animation: var(--skill-a) }", "var("),
+    # Text umfaerben, ohne dass die Kontrastpruefung es sieht
+    (".kopf { color: transparent }", "color"),
+    (".kopf { color: var(--linie) }", "--linie"),
+    (".kopf { --skill-x: var(--linie); color: var(--skill-x) }", "--skill-x"),
+    (".kopf { color: var(--skill-fehlt) }", "--skill-fehlt"),
+    (".kopf { --skill-a: var(--skill-b) }", "--skill-a"),
+    (".kopf { --skill-a: 120px }", "--skill-a"),
+    (".kopf { background: var(--skill-x, var(--text)) }", "var("),
+    # Flaechen, Schatten und Pseudo-Elemente, die Text zudecken
+    (".fortschritt { box-shadow: 0 0 0 3000px var(--grund) }", "3000px"),
+    (".fortschritt { box-shadow: 0 0 0 calc(16px * 100) var(--grund) }", "calc("),
+    (".schild { box-shadow: 0 0 0 var(--code-px) var(--grund) }", "--code-px"),
+    (".fortschritt { border-top: 2000px solid var(--grund) }", "2000px"),
+    (".kopf { border-width: 2em }", "em"),
+    (".schritt::after { content: \"\"; position: absolute; inset: 0; background: var(--grund) }", "width"),
+    (".schritt::after { content: \"\"; position: absolute; left: 0; top: 0; width: 100%; height: 100%;"
+     " background: var(--grund) }", "%"),
+    (".kopf::after { content: \"\"; position: absolute; left: 0; top: 0; width: 9000px; height: 8px }", "9000px"),
+    (".kopf::after { content: \"\"; position: absolute; left: 0; top: 0; width: 40px; height: 8px;"
+     " transform: scale(90) }", "scale"),
+    (".kopf, .kopf::before { content: \"\"; position: absolute; width: 40px; height: 8px }", "position"),
+    # Zeichen, die CSS anders liest als dieser Zerleger
+    (".kopf { opacity: 1 }", "Zeichen"),
+    (".kopf { opacity: 1 }", "Zeichen"),
+    ("@im/**/port 'a';", "@im"),
+    (".kopf { opacity: 1e0 }", "1e0"),
+    ("@-webkit-keyframes skill-a { to { opacity: 1 } }", "@-webkit-keyframes"),
+    # Weitere Eigenschaften und Werte
+    ("@keyframes skill-a { to { color: var(--text) } }", "color"),
+    (".kopf::before { content: attr(title) }", "content"),
+    (".kopf { font-family: var(--schrift-text), serif }", "font-family"),
+    (".kopf { font-weight: 900 }", "font-weight"),
+    (".kopf::before { content: \"\"; position: fixed; width: 40px; height: 8px }", "position"),
+    (".kopf:hover { opacity: 1 }", ":hover"),
+    ("html .kopf { opacity: 1 }", "html"),
+    (".kopf { opacity: 1 } stray", "stray"),
+    ("@keyframes skill-a { 120% { opacity: 1 } }", "120%"),
+])
+def test_umgehung_abgelehnt(css: str, satzteil: str) -> None:
+    fehler = stilblatt.stilblatt_pruefen(css)
+    assert any(satzteil in satz for satz in fehler), fehler
+
+
+@pytest.mark.parametrize("css", [
+    "@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } }"
+    " .rein { animation: skill-auf .4s ease-out both; animation-delay: var(--d, 0s) }",
+    "@keyframes skill-puls { from { transform: scale(1) } to { transform: scale(1.1) } }"
+    " .punkte .marke { animation: skill-puls .6s ease-in-out infinite alternate }",
+    ".kopf { --skill-farbe: var(--akzent-text); color: var(--skill-farbe) }",
+    ".v1 .inhalt::before { border-radius: 4px; transform: rotate(-3deg) }",
+    ".codekarte { border-radius: 24px / 12px; box-shadow: 0 8px 12px var(--linie), inset 0 0 0 1px var(--linie) }",
+    ".spalte.rechts > .punkte li:first-child { text-decoration: underline; text-decoration-color: var(--akzent) }",
+    ".kopf { animation-delay: calc(var(--d, 0s) + .2s) }",
+])
+def test_erlaubte_formen_bleiben_erlaubt(css: str) -> None:
+    assert stilblatt.stilblatt_pruefen(css) == []
+
+
+# --- Kontrast -------------------------------------------------------------------------------
+
+
+def test_farbwerte_aus_komposition() -> None:
+    assert stilblatt.farbwerte("hell", "#4C8DFF")["--grund"] == "#F7F5F0"
+    assert stilblatt.farbwerte("dunkel", "#4C8DFF")["--text"] == "#F3F5F8"
+    assert stilblatt.farbwerte("dunkel", "#FFE14D")["--akzent"] == "#FFE14D"
+
+
+def test_kontrast_nach_wcag() -> None:
+    assert stilblatt.kontrast("#FFFFFF", "#000000") == pytest.approx(21.0)
+    assert stilblatt.kontrast("#000000", "#FFFFFF") == pytest.approx(21.0)
+    assert stilblatt.kontrast("#777777", "#777777") == pytest.approx(1.0)
+    with pytest.raises(ValueError):
+        stilblatt.kontrast("rot", "#000000")
+
+
+def test_kontrast_text_wie_grund() -> None:
+    fehler = stilblatt.kontrast_pruefen(".punkte li { color: var(--grund) }", _AUSSEHEN)
+    assert fehler and all("Kontrast" in satz for satz in fehler), fehler
+    assert fehler[0].startswith("Regel .punkte li: Kontrast 1.0 auf "), fehler
+    assert fehler[0].endswith(", mindestens 4.5."), fehler
+
+
+def test_kontrast_prueft_beide_gruende() -> None:
+    fehler = stilblatt.kontrast_pruefen(".kopf { color: var(--auf-akzent) }", _AUSSEHEN)
+    assert len(fehler) == 1, fehler
+    assert "hell" in fehler[0] and "dunkl" not in fehler[0] and "#4C8DFF" in fehler[0], fehler
+
+
+def test_kontrast_prueft_auch_den_vorgabe_akzent() -> None:
+    fehler = stilblatt.kontrast_pruefen(".kopf { color: var(--akzent) }", {"akzent": {"wert": "#FFE14D"}})
+    assert any("#FFE14D" in satz for satz in fehler) and any(video_slides.VORGABE_AKZENT in satz for satz in fehler)
+
+
+def test_kontrast_nur_hintergrund_misst_gegen_text() -> None:
+    fehler = stilblatt.kontrast_pruefen(".codekarte { background: var(--akzent) }", _AUSSEHEN)
+    assert any("dunklem" in satz for satz in fehler), fehler
+
+
+def test_kontrast_eigene_variable_eine_stufe() -> None:
+    css = ".kopf { --skill-flaeche: var(--text); background: var(--skill-flaeche) }"
+    assert stilblatt.kontrast_pruefen(css, _AUSSEHEN)
+
+
+@pytest.mark.parametrize("css", [
+    ".kopf { box-shadow: inset 0 0 0 12px var(--text) }",                  # innerer Schatten deckt wie ein Grund
+    ".inhalt { background: var(--leise); color: var(--grund) }",           # .unter (Werkbank, --leise) auf --leise
+    ".kopf { background: var(--grund); background-color: var(--text) }",   # der spaetere Grund gilt
+    ".kopf { color: var(--text); color: var(--grund) }",                    # die spaetere Farbe gilt
+    ".schild { background: var(--grund) }",            # Text des Schilds ist --auf-akzent (hell: weiss auf hell)
+    ".schild { color: var(--text) }",                  # das Schild steht auf --akzent, nicht auf --grund
+    ".mehr b { color: var(--akzent-text) }",           # Karte "Mehr dazu" steht auf --akzent
+])
+def test_kontrast_umgehung_abgelehnt(css: str) -> None:
+    assert stilblatt.stilblatt_pruefen(css) == []
+    fehler = stilblatt.kontrast_pruefen(css, _AUSSEHEN)
+    assert fehler and all("Kontrast" in satz for satz in fehler), fehler
+
+
+def test_kontrast_uebergeht_pseudo_elemente_und_durchsichtiges() -> None:
+    css = ('.kopf::before { content: ""; position: absolute; left: 0; top: 0; width: 40px; height: 8px;'
+           " background: var(--akzent) }\n.codekarte { background: var(--linie) }")
+    assert stilblatt.kontrast_pruefen(css, _AUSSEHEN) == []
+
+
+def test_kontrast_pruefen_wirft_nie() -> None:
+    assert stilblatt.kontrast_pruefen(".kopf { color: var(--text)", _AUSSEHEN) == []
+    assert stilblatt.kontrast_pruefen(None, None) == []  # type: ignore[arg-type]
+    assert stilblatt.kontrast_pruefen(".kopf { color: var(--text) }", {"akzent": "kaputt"}) == []
