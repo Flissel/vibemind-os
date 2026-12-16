@@ -432,7 +432,8 @@ def test_ohne_ablage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 @pytest.mark.parametrize(("feld", "wert"), [
     ("name", "../ausbruch"), ("name", "a/b"), ("name", "C:\\x"), ("name", "Gross"), ("name", "standard"),
     ("name", "erklaer"), ("name", ""), ("vorbild", "kein-kuerzel"), ("vorbild", "erklaer-001\n"),
-    ("mandant", ""), ("mandant", "\ufb01rma"), ("mandant", "zu viel"), ("heute", "2026-12-16"),
+    ("mandant", ""), ("mandant", "\ufb01rma"), ("mandant", "zu viel"), ("mandant", "1marke"), ("mandant", "x" * 42),
+    ("heute", "2026-12-16"),
 ])
 def test_falsche_angaben_schreiben_nichts(tmp_path: Path, feld: str, wert: object) -> None:
     wurzel = _ablage(tmp_path)

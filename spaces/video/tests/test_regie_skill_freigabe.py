@@ -243,7 +243,8 @@ def test_marke_kommt_aus_der_freigabe(wurzel: Path) -> None:
     assert len(_register(wurzel)["freigaben"]) == 1                 # ersetzt, nicht verdoppelt
 
 
-@pytest.mark.parametrize("falsch", ["ﬁrma-a", "", "   ", "Firma A!", "firma/a", "../x", "x" * 41, None, 7], ids=repr)
+@pytest.mark.parametrize("falsch", ["ﬁrma-a", "", "   ", "Firma A!", "firma/a", "../x", "x" * 42, "1marke", None, 7],
+                         ids=repr)
 def test_marke_nur_ascii_und_form(wurzel: Path, falsch: object) -> None:
     skill_kopieren(wurzel, "s1", mandant="firma-a")
     with pytest.raises(FreigabeFehler) as fehler:
@@ -251,6 +252,14 @@ def test_marke_nur_ascii_und_form(wurzel: Path, falsch: object) -> None:
     assert any("Marke" in satz for satz in fehler.value.fehler), fehler.value.fehler
     assert not _datei(wurzel).exists()
     assert freigeben("s1", " Firma-A ", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel).mandant == "firma-a"
+
+
+def test_marke_mit_41_zeichen(wurzel: Path) -> None:
+    marke = "m" + "x" * 40                                           # die laengste Marke nach grenzen.MANDANT
+    ordner = skill_kopieren(wurzel, "s1", mandant=marke, bild_fuer=(marke,))
+    eintrag = freigeben("s1", marke, erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
+    assert eintrag.mandant == marke and freigabe_stand(skill_laden(ordner), wurzel) == (eintrag, None)
+    assert freigegebene_skills(mandant=marke)[0]["mandant"] == marke
 
 
 @pytest.mark.parametrize("name", ["S1", " s1", "../s1", "s1/..", "", "standard", None], ids=repr)
@@ -846,6 +855,21 @@ def test_befehl_zeigt_keine_steuerzeichen(wurzel: Path, monkeypatch: pytest.Monk
     assert ordner.is_dir()
 
 
+def test_fehler_der_argumente_ohne_steuerzeichen(monkeypatch: pytest.MonkeyPatch,
+                                                 capsys: pytest.CaptureFixture) -> None:
+    _terminal(monkeypatch, False)
+    for aufruf in (["liste", "x\x1b[8m"], ["zuruecknehmen", "s1", "y‮z"], ["freigeben", "s1"],
+                   ["un\x07bekannt"], []):
+        assert freigabe_befehl.main(aufruf) == 2, aufruf
+        fehler = capsys.readouterr().err
+        _ohne_steuer(fehler)
+        assert "usage:" in fehler and "Fehler:" in fehler, fehler
+    freigabe_befehl.main(["liste", "x\x1b[8m"])
+    fehler = capsys.readouterr().err
+    zeilen = [z for z in fehler.splitlines() if "Fehler:" in z]
+    assert len(zeilen) == 1 and "xU+001B[8m" in zeilen[0], fehler                   # der Fehler ist eine Zeile
+
+
 def test_befehl_hat_genau_eine_ausgabe() -> None:
     baum = ast.parse((SKILLS_CODE / "freigabe_befehl.py").read_text(encoding="utf-8"))
     aufrufe = [k for k in ast.walk(baum) if isinstance(k, ast.Call) and isinstance(k.func, ast.Name)
@@ -853,6 +877,9 @@ def test_befehl_hat_genau_eine_ausgabe() -> None:
     assert len(aufrufe) == 1, [ast.unparse(k) for k in aufrufe]
     assert "anzeige" in ast.unparse(aufrufe[0])
     assert not {"unicodedata", "write", "writelines"} & (_importiert(baum) | _aufgerufen(baum))
+    # die Hilfe sagt, dass genau die gezeigte Fassung freigegeben wird
+    text = (SKILLS_CODE / "freigabe_befehl.py").read_text(encoding="utf-8")
+    assert "jetzt in der Ablage liegt" not in text and "gezeigt" in (freigabe_befehl.__doc__ or "")
     for funktion in ("vorschau_mit_summe", "uebersicht"):                      # liefern schon gefilterte Zeilen
         assert "anzeige" in _aufgerufen(ast.parse(inspect.getsource(getattr(freigabe, funktion)))), funktion
 
@@ -940,17 +967,20 @@ def test_probelauf_ist_gekennzeichnet_und_bleibt_in_der_marke(wurzel: Path) -> N
     z = zuordnen(auftrag, wurzel=wurzel, marke={}, auch_entwurf=True)
     assert (z.skill.name, z.probelauf) == ("s1", True)
     hinweis = "Probelauf: Skill s1 ist nicht freigegeben."
-    skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=wurzel, marke={}, auch_entwurf=True)
-    assert skill.name == "s1" and hinweise == [hinweis]
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="s1"), Zuordnung(None, 6, "x"),
-                                       wurzel=wurzel, marke={}, auch_entwurf=True)
-    assert skill.name == "s1" and hinweise == [hinweis]
+    aussehen = aussehen_waehlen(auftrag, z, wurzel=wurzel, marke={}, auch_entwurf=True)
+    skill, hinweise = aussehen.skill, aussehen.hinweise
+    assert skill.name == "s1" and hinweise == [hinweis] and aussehen.probelauf is True
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="s1"), Zuordnung(None, 6, "x"),
+                                wurzel=wurzel, marke={}, auch_entwurf=True)
+    skill, hinweise = aussehen.skill, aussehen.hinweise
+    assert skill.name == "s1" and hinweise == [hinweis] and aussehen.probelauf is True
     # derselbe Skill freigegeben: kein Probelauf
     freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     z = zuordnen(auftrag, wurzel=wurzel, marke={}, auch_entwurf=True)
     assert (z.skill.name, z.probelauf) == ("s1", False)
     assert zuordnen(auftrag, wurzel=wurzel, marke={}).probelauf is False
-    assert aussehen_waehlen(auftrag, z, wurzel=wurzel, marke={}, auch_entwurf=True)[1] == []
+    aussehen = aussehen_waehlen(auftrag, z, wurzel=wurzel, marke={}, auch_entwurf=True)
+    assert (aussehen.hinweise, aussehen.probelauf) == ([], False)
     zuruecknehmen("s1", wurzel=wurzel)
     # im Probelauf bleibt die Marke aus dem Herkunftsblatt die Grenze
     with pytest.raises(ZuordnungFehler, match="Mandant"):

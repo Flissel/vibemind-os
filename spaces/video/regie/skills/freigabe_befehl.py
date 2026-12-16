@@ -5,15 +5,17 @@
     python -m spaces.video.regie.skills.freigabe_befehl liste
 
 Die Ablage kommt aus ``VIDEO_SKILL_ABLAGE``. ``freigeben`` und ``zuruecknehmen`` laufen nur an einem Terminal
-(Eingabe und Ausgabe sind ein Terminal), zeigen, was gilt (``freigabe.vorschau`` oder den heutigen Eintrag), und
-schreiben erst nach der getippten Zeile ``ja``; alles andere schreibt nichts. Es gibt keinen Schalter, kein Argument
-und keine Umgebungsvariable, die die Rueckfrage ueberspringt; ein Agent oder ein Dienst ruft diesen Befehl nie.
+(Eingabe und Ausgabe sind ein Terminal), zeigen, was gilt (``freigabe.vorschau_mit_summe`` oder den heutigen
+Eintrag), und schreiben erst nach der getippten Zeile ``ja``; alles andere schreibt nichts. Freigegeben wird genau die
+Fassung, die die Vorschau gezeigt hat, nicht die, die beim Schreiben in der Ablage liegt. Es gibt keinen Schalter,
+kein Argument und keine Umgebungsvariable, die die Rueckfrage ueberspringt; ein Agent oder ein Dienst ruft diesen
+Befehl nie.
 ``liste`` zeigt ``freigabe.uebersicht`` und braucht kein Terminal.
 
 ``freigeben`` gibt ``freigabe.freigeben`` die volle Pruefsumme der Vorschau, die es gezeigt hat (``erwartet``); liegt
 inzwischen eine andere Fassung in der Ablage, wird nichts geschrieben. Jede Zeile, die der Befehl ausgibt, geht durch
-``_ausgeben`` und damit durch ``freigabe.anzeige``: Steuerzeichen erscheinen als ``U+XXXX``, kein Wert bricht eine
-Zeile.
+``_ausgeben`` und damit durch ``freigabe.anzeige``, auch die Fehlermeldung zu falschen Argumenten: Steuerzeichen
+erscheinen als ``U+XXXX``, kein Wert bricht eine Zeile.
 
 Rueckgabe: 0 erledigt, 1 nichts geschrieben (abgelehnt, nicht moeglich, nichts zu tun), 2 kein Terminal oder falsche
 Argumente. Das Modul hat keinen Zustand und wird von keinem anderen Modul importiert.
@@ -24,6 +26,7 @@ from __future__ import annotations
 import argparse
 import sys
 from datetime import date
+from typing import NoReturn
 
 from .ablage import ABLAGE_VAR, ablage
 from .freigabe import (FreigabeFehler, anzeige, freigaben_lesen, freigeben, uebersicht, vorschau_mit_summe,
@@ -35,12 +38,21 @@ FRAGE = "Zum Bestätigen ja tippen (alles andere bricht ab): "
 NICHTS = "Nichts geschrieben."
 
 
+class _Parser(argparse.ArgumentParser):
+    """``argparse`` mit der Fehlermeldung ueber ``_ausgeben``: ein falsches Argument kommt von aussen und kann
+    Steuerzeichen tragen. Auch die Unterbefehle nutzen diese Klasse (``add_subparsers`` erbt sie)."""
+
+    def error(self, message: str) -> NoReturn:
+        _ausgeben([*self.format_usage().splitlines(), f"{self.prog}: Fehler: {message}"], fehler=True)
+        raise SystemExit(2)
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m spaces.video.regie.skills.freigabe_befehl", allow_abbrev=False,
-                                     description="Freigabe von Video-Skills durch den Betreiber.")
+    parser = _Parser(prog="python -m spaces.video.regie.skills.freigabe_befehl", allow_abbrev=False,
+                     description="Freigabe von Video-Skills durch den Betreiber.")
     befehle = parser.add_subparsers(dest="befehl", required=True)
     frei = befehle.add_parser("freigeben", allow_abbrev=False,
-                              help="einen Skill in der Fassung freigeben, die jetzt in der Ablage liegt")
+                              help="einen Skill in genau der Fassung freigeben, die die Vorschau gezeigt hat")
     frei.add_argument("skill")
     frei.add_argument("--mandant", required=True, help="Kennung der Marke oder allgemein")
     zurueck = befehle.add_parser("zuruecknehmen", allow_abbrev=False, help="eine Freigabe zuruecknehmen")

@@ -4,6 +4,7 @@ Kein Modell, kein Netz: die Ablage liegt in ``tmp_path``, Skills kommen per ``sk
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -14,10 +15,12 @@ from spaces.video.regie.skills.auftrag import Auftrag
 from spaces.video.regie.skills.skill import skill_laden, skill_pruefen
 from spaces.video.regie.skills.zuordnung import (
     MELDE_MAX,
+    Aussehen,
     Zuordnung,
     ZuordnungFehler,
     aussehen_waehlen,
     freigegebene_skills,
+    ist_probe,
     nicht_nutzbar,
     stand_hindernis,
     zuordnen,
@@ -146,7 +149,8 @@ def test_mandantengrenze_foliensatz(tmp_path: Path) -> None:
     z = Zuordnung(a, 1, "Auftrag")
     for auftrag, marke in ((Auftrag(mandant="firma-a", foliensatz="b-skill"), None),
                            (Auftrag(mandant=" FIRMA-A "), "b-skill")):
-        skill, hinweise = aussehen_waehlen(auftrag, z, foliensatz_marke=marke, wurzel=tmp_path, marke={})
+        aussehen = aussehen_waehlen(auftrag, z, foliensatz_marke=marke, wurzel=tmp_path, marke={})
+        skill, hinweise = aussehen.skill, aussehen.hinweise
         assert skill is not None and skill.name == "a-skill"
         assert len(hinweise) == 1 and hinweise[0].startswith("Foliensatz b-skill nicht vorgegeben: "), hinweise
         assert "firma-b" not in hinweise[0]
@@ -326,8 +330,9 @@ def test_aussehen_reihenfolge(tmp_path: Path) -> None:
     z = Zuordnung(zugeordnet, 1, "Auftrag")
 
     def wahl(foliensatz: str | None, marke: str | None, zuordnung: Zuordnung) -> tuple[str | None, list[str]]:
-        skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz=foliensatz), zuordnung,
-                                           foliensatz_marke=marke, wurzel=tmp_path, marke={})
+        aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz=foliensatz), zuordnung,
+                                    foliensatz_marke=marke, wurzel=tmp_path, marke={})
+        skill, hinweise = aussehen.skill, aussehen.hinweise
         return (skill.name if skill else None), hinweise
 
     assert wahl("auftrag-blatt", "marken-blatt", z) == ("auftrag-blatt", [])
@@ -340,33 +345,39 @@ def test_aussehen_hauswert_und_unbekannt(tmp_path: Path) -> None:
     zugeordnet = skill_laden(skill_kopieren(tmp_path, "zugeordnet", mandant="firma-a", stand=FREI))
     z = Zuordnung(zugeordnet, 5, "Standard")
     for hauswert in ("standard", "erklaer"):
-        skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz=hauswert), z,
-                                           foliensatz_marke=hauswert, wurzel=tmp_path, marke={})
+        aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz=hauswert), z,
+                                    foliensatz_marke=hauswert, wurzel=tmp_path, marke={})
+        skill, hinweise = aussehen.skill, aussehen.hinweise
         assert (skill.name, hinweise) == ("zugeordnet", [])
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a"), z, foliensatz_marke="fehlt-x", wurzel=tmp_path,
-                                       marke={})
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a"), z, foliensatz_marke="fehlt-x", wurzel=tmp_path,
+                                marke={})
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill.name == "zugeordnet"
     assert len(hinweise) == 1 and hinweise[0].startswith("Foliensatz fehlt-x nicht vorgegeben"), hinweise
 
 
 def test_aussehen_entwurf_und_format(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "blatt-roh", mandant="firma-a")
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="blatt-roh"), Zuordnung(None, 6, "x"),
-                                       wurzel=tmp_path, marke={})
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="blatt-roh"), Zuordnung(None, 6, "x"),
+                                wurzel=tmp_path, marke={})
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and len(hinweise) == 1 and "Entwurf" in hinweise[0]
-    skill, _ = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="blatt-roh"), Zuordnung(None, 6, "x"),
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="blatt-roh"), Zuordnung(None, 6, "x"),
                                 wurzel=tmp_path, marke={}, auch_entwurf=True)
+    skill = aussehen.skill
     assert skill.name == "blatt-roh"
     skill_kopieren(tmp_path, "blatt-frei", mandant="firma-a", stand=FREI)
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", format="reel", foliensatz="blatt-frei"),
-                                       Zuordnung(None, 6, "x"), wurzel=tmp_path, marke={})
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", format="reel", foliensatz="blatt-frei"),
+                                Zuordnung(None, 6, "x"), wurzel=tmp_path, marke={})
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and len(hinweise) == 1 and "Format" in hinweise[0]
 
 
 def test_aussehen_ohne_ablage(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ablage.ABLAGE_VAR, raising=False)
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="irgendein"),
-                                       Zuordnung(None, 6, "keine Ablage"))
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="irgendein"),
+                                Zuordnung(None, 6, "keine Ablage"))
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and len(hinweise) == 1 and hinweise[0].startswith("Foliensatz irgendein nicht vorgegeben")
 
 
@@ -488,6 +499,18 @@ def test_mandant_nur_ascii_in_zuordnungsdatei(tmp_path: Path, daten: dict) -> No
         zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path, marke={})
 
 
+@pytest.mark.parametrize("marke", ["1marke", "0", "x" * 42])
+def test_marke_in_zuordnungsdatei_nach_muster(tmp_path: Path, marke: str) -> None:
+    for daten in ({"version": 1, "muster": [{"muster": "*", "skill": "a-skill", "mandanten": [marke]}]},
+                  {"version": 1, "standard": {marke: {"erklaervideo": "a-skill"}}}):
+        _zuordnung_schreiben(tmp_path, daten)
+        with pytest.raises(ZuordnungFehler, match="erfüllt das Muster"):
+            zuordnung_lesen(tmp_path)
+    lang = "m" + "x" * 40
+    _zuordnung_schreiben(tmp_path, {"version": 1, "standard": {lang: {"erklaervideo": "a-skill"}}})
+    assert list(zuordnung_lesen(tmp_path)["standard"]) == [lang]
+
+
 def test_freigegebene_skills_je_mandant(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "a-skill", mandant="firma-a", stand=FREI)
     skill_kopieren(tmp_path, "a-roh", mandant="firma-a")
@@ -519,16 +542,72 @@ def test_aussehen_zugeordneter_entwurf(tmp_path: Path) -> None:
     auftrag = Auftrag(mandant="firma-a", skill="roh")
     z = zuordnen(auftrag, wurzel=tmp_path, marke={}, auch_entwurf=True)
     assert z.skill.name == "roh" and z.probelauf is True
-    skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=tmp_path, marke={}, auch_entwurf=True)
+    aussehen = aussehen_waehlen(auftrag, z, wurzel=tmp_path, marke={}, auch_entwurf=True)
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert (skill.name, hinweise) == ("roh", ["Probelauf: Skill roh ist nicht freigegeben."])
-    skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=tmp_path, marke={})
+    aussehen = aussehen_waehlen(auftrag, z, wurzel=tmp_path, marke={})
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and len(hinweise) == 1, hinweise
     assert hinweise[0].startswith("Zugeordneter Skill roh gibt das Aussehen nicht vor: ") and "Entwurf" in hinweise[0]
 
 
+# --- Probe-Kennzeichen am Aussehen ------------------------------------------------------------
+
+
+def test_entwurf_als_aussehen_zu_freigegebenem_skill_ist_probe(tmp_path: Path) -> None:
+    frei = skill_laden(skill_kopieren(tmp_path, "frei", mandant="firma-a", stand=FREI))
+    skill_kopieren(tmp_path, "roh", mandant="firma-a")                # Entwurf der Marke, Bildpruefung bestanden
+    auftrag = Auftrag(mandant="firma-a", skill="frei", foliensatz="roh")
+    z = zuordnen(auftrag, wurzel=tmp_path, marke={}, auch_entwurf=True)
+    assert (z.skill.name, z.probelauf) == ("frei", False)              # die Zuordnung allein sieht nichts
+    aussehen = aussehen_waehlen(auftrag, z, wurzel=tmp_path, marke={}, auch_entwurf=True)
+    assert isinstance(aussehen, Aussehen)
+    assert (aussehen.skill.name, aussehen.probelauf) == ("roh", True)
+    assert aussehen.hinweise == ["Probelauf: Skill roh ist nicht freigegeben."]
+    assert ist_probe(z, aussehen) is True
+    # ueber foliensatz_marke genauso
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", skill="frei"), z, foliensatz_marke="roh", wurzel=tmp_path,
+                                marke={}, auch_entwurf=True)
+    assert (aussehen.skill.name, aussehen.probelauf, ist_probe(z, aussehen)) == ("roh", True, True)
+    # ohne auch_entwurf: der Entwurf wird mit Hinweis uebersprungen, es gilt der freigegebene Skill
+    z = zuordnen(auftrag, wurzel=tmp_path, marke={})
+    aussehen = aussehen_waehlen(auftrag, z, wurzel=tmp_path, marke={})
+    assert (aussehen.skill.name, aussehen.probelauf, ist_probe(z, aussehen)) == ("frei", False, False)
+    assert len(aussehen.hinweise) == 1 and aussehen.hinweise[0].startswith("Foliensatz roh nicht vorgegeben: ")
+    assert "Entwurf" in aussehen.hinweise[0]
+    # freigegebenes Aussehen zu freigegebener Zuordnung, auch mit auch_entwurf
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="frei"), Zuordnung(frei, 1, "x"),
+                                wurzel=tmp_path, marke={}, auch_entwurf=True)
+    assert (aussehen.skill.name, aussehen.hinweise, aussehen.probelauf) == ("frei", [], False)
+    assert ist_probe(Zuordnung(frei, 1, "x"), aussehen) is False
+    # kein Skill
+    leer = Zuordnung(None, 6, "kein Skill")
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a"), leer, wurzel=tmp_path, marke={}, auch_entwurf=True)
+    assert aussehen == Aussehen(skill=None, hinweise=[], probelauf=False)
+    assert ist_probe(leer, aussehen) is False
+    # eine Zuordnung im Probelauf ist Probe, auch wenn das Aussehen freigegeben ist
+    assert ist_probe(Zuordnung(frei, 1, "x", probelauf=True), aussehen) is True
+
+
+def test_aussehen_ist_nicht_auszupacken(tmp_path: Path) -> None:
+    skill_kopieren(tmp_path, "frei", mandant="firma-a", stand=FREI)
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="frei"), Zuordnung(None, 6, "x"),
+                                wurzel=tmp_path, marke={})
+    assert [f.name for f in dataclasses.fields(Aussehen)] == ["skill", "hinweise", "probelauf"]
+    assert isinstance(aussehen.hinweise, list)
+    with pytest.raises(TypeError):
+        skill, hinweise = aussehen                                     # type: ignore[misc]
+    with pytest.raises(TypeError):
+        aussehen[1]                                                    # type: ignore[index]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        aussehen.probelauf = True                                      # type: ignore[misc]
+    assert "Veröffentlichung" in (ist_probe.__doc__ or "")                # die eine Frage vor der Annahme
+
+
 def test_aussehen_gleiche_hinweise_einmal(tmp_path: Path) -> None:
     zugeordnet = skill_laden(skill_kopieren(tmp_path, "zugeordnet", mandant="firma-a", stand=FREI))
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="fehlt-x"), Zuordnung(zugeordnet, 5, "x"),
-                                       foliensatz_marke="fehlt-x", wurzel=tmp_path, marke={})
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="fehlt-x"), Zuordnung(zugeordnet, 5, "x"),
+                                foliensatz_marke="fehlt-x", wurzel=tmp_path, marke={})
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill.name == "zugeordnet"
     assert len(hinweise) == 1 and hinweise[0].startswith("Foliensatz fehlt-x nicht vorgegeben"), hinweise

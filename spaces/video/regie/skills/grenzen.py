@@ -47,7 +47,9 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
 ROLLE = re.compile(r"[a-z][a-z0-9-]{1,29}")
 KUERZEL = re.compile(r"(erklaer|reel|podcast)-[0-9]{3}")      # Katalog-Kuerzel, z. B. erklaer-001
 KUERZEL_VORSATZ: dict[str, str] = {"erklaervideo": "erklaer", "reel": "reel", "podcast": "podcast"}  # format -> Vorsatz
-MANDANT = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+# Kennung einer Marke: genau das Muster, mit dem die Annahme der Meldung eine Marke annimmt (ein Buchstabe vorn,
+# hoechstens 41 Zeichen, nie Punkt oder Trenner); eine Marke, die dort nicht passt, verwirft die ganze Meldung.
+MANDANT = re.compile(r"[a-z][a-z0-9_-]{0,40}")
 
 
 def runden(x: float) -> int:

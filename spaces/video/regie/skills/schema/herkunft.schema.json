@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "herkunft.json eines Video-Skills",
-  "description": "Den Stand freigegeben setzt nur der Betreiber von Hand. mandant ist allgemein oder ein Mandant.",
+  "description": "Auskunft, woher der Entwurf kommt. Der Stand in dieser Datei entscheidet nichts; freigegeben wird ein Skill nur über das Freigabe-Register der Ablage. mandant ist allgemein oder die Kennung einer Marke.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -25,7 +25,7 @@
     },
     "mandant": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"
+      "pattern": "^[a-z][a-z0-9_-]{0,40}$"
     },
     "auswertung": {
       "enum": [

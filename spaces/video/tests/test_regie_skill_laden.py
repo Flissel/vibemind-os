@@ -38,7 +38,8 @@ def test_muster_besteht_alle_pruefungen() -> None:
     s = skill_laden(MUSTER_SKILL)
     assert isinstance(s, Skill)
     assert s.name == "muster-erklaer"
-    assert (s.stand, s.mandant, s.format, s.art) == ("entwurf", "allgemein", "erklaervideo", "produkt-erklaerung")
+    assert (s.stand, s.herkunft_mandant, s.format, s.art) == ("entwurf", "allgemein", "erklaervideo",
+                                                               "produkt-erklaerung")
     assert s.herkunft == {"vorbild": None, "datum": "2026-12-16", "mandant": "allgemein", "auswertung": "keine",
                           "stand": "entwurf"}
     assert s.anleitung.strip() and not s.anleitung.startswith("---")
@@ -56,6 +57,22 @@ def test_muster_skill_md_form() -> None:
     assert "bauplan" in text
 
 
+def test_skill_hat_keine_marke_nur_eine_herkunft() -> None:
+    s = skill_laden(MUSTER_SKILL)
+    assert not hasattr(s, "mandant") and not hasattr(Skill, "mandant")
+    assert s.herkunft_mandant == s.herkunft["mandant"]
+    doku = Skill.herkunft_mandant.__doc__ or ""
+    for teil in ("herkunft.json", "Auftrag.mandant", "Freigabe.mandant", "nie"):
+        assert teil in doku, (teil, doku)
+
+
+def test_doku_der_freigabe() -> None:
+    # belege/ und probe/ sind nur im Entwurf erlaubt; der Stand in herkunft.json entscheidet nichts
+    assert "freiwillig" not in (skill.__doc__ or "") and "belege/" in (skill.__doc__ or "")
+    beschreibung = _json(skill.HERKUNFT_SCHEMA)["description"]
+    assert "von Hand" not in beschreibung and "Freigabe-Register" in beschreibung, beschreibung
+
+
 def test_herkunft_schema_wie_grenzen() -> None:
     schema = _json(skill.HERKUNFT_SCHEMA)
     eigenschaften = schema["properties"]
@@ -64,6 +81,16 @@ def test_herkunft_schema_wie_grenzen() -> None:
     assert grenzen.MANDANT.fullmatch(grenzen.ALLGEMEIN)
     assert eigenschaften["stand"]["enum"] == list(grenzen.STAENDE)
     assert set(schema["required"]) == {"vorbild", "datum", "mandant", "auswertung", "stand"}
+
+
+def test_marken_muster_wie_die_annahme_der_meldung() -> None:
+    # Muss genau dem Muster entsprechen, mit dem die Annahme der Meldung eine Marke annimmt; eine einzige Marke, die
+    # dort nicht passt, verwirft die ganze Liste der freigegebenen Skills.
+    assert grenzen.MANDANT.pattern == "[a-z][a-z0-9_-]{0,40}"
+    for gut in ("a", grenzen.ALLGEMEIN, "firma-a", "m_1", "a" + "x" * 40):
+        assert grenzen.MANDANT.fullmatch(gut), gut
+    for falsch in ("1marke", "0", "_a", "-a", "a" * 42, "", "Firma", "a.b", "..", "a/b", "a\\b", "märke", " a"):
+        assert not grenzen.MANDANT.fullmatch(falsch), falsch
 
 
 def test_name_muss_zum_ordner_passen(tmp_path: Path) -> None:
@@ -264,7 +291,7 @@ def test_skill_kopieren_passt_an(tmp_path: Path) -> None:
     assert ordner == ablage.skills_ordner(tmp_path) / "angepasst"
     s = skill_laden(ordner)
     # freigegeben heisst seit Task 14: ein Eintrag im Freigabe-Register der Ablage; herkunft.json bleibt Entwurf
-    assert (s.name, s.mandant, s.stand, s.art) == ("angepasst", "firma-a", "entwurf", "anleitung")
+    assert (s.name, s.herkunft_mandant, s.stand, s.art) == ("angepasst", "firma-a", "entwurf", "anleitung")
     register = json.loads(ablage.freigaben_datei(tmp_path).read_text(encoding="utf-8"))
     assert register["freigaben"]["angepasst"]["mandant"] == "firma-a"
     assert register["freigaben"]["angepasst"]["pruefsumme"] == s.pruefsumme

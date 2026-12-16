@@ -20,9 +20,11 @@ Freigegeben ist ein Skill nur durch einen gueltigen Eintrag im Freigabe-Register
 Markengrenze und fuer ``freigegebene_skills`` die Marke der gueltigen Freigabe. Nur fuer einen Skill ohne gueltige
 Freigabe unter ``auch_entwurf`` (Probelauf des Betreibers) gilt ersatzweise die Marke aus ``herkunft.json``; auch im
 Probelauf laeuft ein Entwurf nur fuer diese Marke (oder fuer alle, wenn er ``allgemein`` ist). Was nur wegen
-``auch_entwurf`` gilt, ist gekennzeichnet: ``Zuordnung.probelauf`` und in ``aussehen_waehlen`` der Hinweis
-``Probelauf: Skill <name> ist nicht freigegeben.``. ``auch_entwurf`` ist ein Schluesselwort dieser Schnittstelle und
-steht in keiner Datei der Ablage, in keinem Auftrag und in keiner Umgebungsvariable.
+``auch_entwurf`` gilt, ist gekennzeichnet: ``Zuordnung.probelauf`` fuer den zugeordneten Skill, ``Aussehen.probelauf``
+fuer den Skill, dessen Aussehen gilt (dazu der Hinweis ``Probelauf: Skill <name> ist nicht freigegeben.``). Beide
+koennen verschieden sein (ein Entwurf als Aussehen zu einem freigegebenen Skill); ob etwas Probe ist, fragt
+``ist_probe`` mit beiden. ``auch_entwurf`` ist ein Schluesselwort dieser Schnittstelle und steht in keiner Datei der
+Ablage, in keinem Auftrag und in keiner Umgebungsvariable.
 
 Die Bildpruefung (``bildpruefung.bild_freigabe``) gilt immer, auch mit ``auch_entwurf``, und je Marke: Fuer einen
 Auftrag ist ein Skill mit Stilblatt nur nutzbar mit einem bestandenen Ergebnis zu genau seinem Inhalt fuer genau die
@@ -66,6 +68,18 @@ class Zuordnung:
     stufe: int
     grund: str
     probelauf: bool = False
+
+
+@dataclass(frozen=True)
+class Aussehen:
+    """Ergebnis von ``aussehen_waehlen``: der Skill, dessen Stilblatt und Aussehen gilt (oder ``None``), die Hinweise
+    fuer den Bericht und ob dieser Skill nur im Probelauf gilt (``probelauf``: ohne gueltige Freigabe, nur wegen
+    ``auch_entwurf``). Absichtlich nicht auspackbar: Wer zwei Werte erwartet, scheitert laut, statt das Kennzeichen
+    still zu verlieren."""
+
+    skill: Skill | None
+    hinweise: list[str]
+    probelauf: bool
 
 
 def _mandant(wert: object) -> str:
@@ -378,21 +392,22 @@ def zuordnen(auftrag: Auftrag, *, wurzel: Path | None = None, auch_entwurf: bool
 
 
 def aussehen_waehlen(auftrag: Auftrag, zuordnung: Zuordnung, *, foliensatz_marke: str | None = None,
-                     wurzel: Path | None = None, auch_entwurf: bool = False,
-                     marke: dict | None = None) -> tuple[Skill | None, list[str]]:
-    """Der Skill, dessen Stilblatt und Aussehen gilt, und Hinweise fuer den Bericht.
+                     wurzel: Path | None = None, auch_entwurf: bool = False, marke: dict | None = None) -> Aussehen:
+    """Der Skill, dessen Stilblatt und Aussehen gilt, Hinweise fuer den Bericht und das Kennzeichen des Probelaufs.
 
     Reihenfolge: ``auftrag.foliensatz``, ``foliensatz_marke``, ``zuordnung.skill``, sonst ``None`` (heutiges
     Aussehen). Ein Wert des Hauses (``GESPERRTE_NAMEN``) heisst "kein Stilblatt vorgegeben" und wird ohne Hinweis
     uebersprungen; ein nicht nutzbarer Name wird mit Hinweis uebersprungen. Der Bauplan kommt immer vom zugeordneten
     Skill; hier wird nur das Aussehen gewaehlt. Die Bildpruefung gilt fuer die Marke des Auftrags und genau
-    die Werte ``marke`` (wie in ``zuordnen``). Gilt der Skill, dessen Aussehen gilt, nur wegen ``auch_entwurf``,
-    kommt zuletzt der Hinweis ``Probelauf: Skill <name> ist nicht freigegeben.`` dazu.
+    die Werte ``marke`` (wie in ``zuordnen``). Gilt der Skill, dessen Aussehen gilt, nur wegen ``auch_entwurf``, ist
+    ``Aussehen.probelauf`` ``True`` und zuletzt kommt der Hinweis ``Probelauf: Skill <name> ist nicht freigegeben.``
+    dazu. Das kann auch bei einer Zuordnung ohne Probelauf geschehen (``auftrag.foliensatz`` oder ``foliensatz_marke``
+    nennt einen Entwurf); darum entscheidet ``ist_probe`` mit beiden.
     """
     namen = [n for n in (auftrag.foliensatz, foliensatz_marke) if n not in (None, "") and n not in GESPERRTE_NAMEN]
     wurzel = _wurzel(wurzel)
     if wurzel is None and zuordnung.skill is None:
-        return None, [f"Foliensatz {_nennen(n)} nicht vorgegeben: keine Ablage." for n in namen]
+        return Aussehen(None, [f"Foliensatz {_nennen(n)} nicht vorgegeben: keine Ablage." for n in namen], False)
     pruef = {"mandant": _mandant_pruefen(auftrag), "zielformat": auftrag.format, "auch_entwurf": auch_entwurf,
              "marke": marke}
     hinweise: list[str] = []
@@ -401,10 +416,11 @@ def aussehen_waehlen(auftrag: Auftrag, zuordnung: Zuordnung, *, foliensatz_marke
         if satz not in hinweise:      # gleiche Hinweise nur einmal, Reihenfolge bleibt
             hinweise.append(satz)
 
-    def gewaehlt(skill: Skill) -> tuple[Skill, list[str]]:
-        if _probelauf(skill, wurzel, auch_entwurf):
+    def gewaehlt(skill: Skill) -> Aussehen:
+        probelauf = _probelauf(skill, wurzel, auch_entwurf)
+        if probelauf:
             hinweis(_probelauf_hinweis(skill))
-        return skill, hinweise
+        return Aussehen(skill, hinweise, probelauf)
 
     for name in namen:
         skill, satz = (None, "keine Ablage.") if wurzel is None else _nach_name(name, wurzel, **pruef)
@@ -416,7 +432,15 @@ def aussehen_waehlen(auftrag: Auftrag, zuordnung: Zuordnung, *, foliensatz_marke
         if satz is None:
             return gewaehlt(zuordnung.skill)
         hinweis(f"Zugeordneter Skill {zuordnung.skill.name} gibt das Aussehen nicht vor: {satz}")
-    return None, hinweise
+    return Aussehen(None, hinweise, False)
+
+
+def ist_probe(zuordnung: Zuordnung, aussehen: Aussehen) -> bool:
+    """Ist das Ergebnis eines Auftrags Probe? ``True``, wenn der zugeordnete Skill (``Zuordnung.probelauf``) oder der
+    Skill, dessen Aussehen gilt (``Aussehen.probelauf``), nur wegen ``auch_entwurf`` gilt. Das ist die eine Frage, die
+    die naechste Stufe stellt, bevor irgendetwas in die Annahme zur Veröffentlichung geht: Probe geht nie dorthin.
+    Ein Hinweistext ist dafuer nie das Kennzeichen."""
+    return bool(zuordnung.probelauf or aussehen.probelauf)
 
 
 # --- Meldung ---------------------------------------------------------------------------------

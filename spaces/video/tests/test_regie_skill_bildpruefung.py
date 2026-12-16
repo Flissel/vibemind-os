@@ -243,7 +243,7 @@ def test_konstanten() -> None:
         *(f"border{s}{a}" for s in ("Top", "Right", "Bottom", "Left") for a in ("Color", "Width", "Style"))}
 
 
-_FALSCHE_NAMEN = ("..", "../x", "a/b", "a\\b", "", "Gross", "x" * 41, "märke", "firma-а", " firma-a", None, 3)
+_FALSCHE_NAMEN = ("..", "../x", "a/b", "a\\b", "", "Gross", "x" * 42, "märke", "firma-а", " firma-a", None, 3)
 
 
 def test_ergebnis_ordner_nur_fuer_gueltige_namen(tmp_path: Path) -> None:
@@ -254,6 +254,14 @@ def test_ergebnis_ordner_nur_fuer_gueltige_namen(tmp_path: Path) -> None:
             ergebnis_ordner(tmp_path, falsch, ALLG)                            # type: ignore[arg-type]
         with pytest.raises(ValueError):
             ergebnis_ordner(tmp_path, "bild-kopie", falsch)                    # type: ignore[arg-type]
+    for falsch in ("1marke", "0", "_a", "-a"):                    # eine Marke beginnt mit einem Buchstaben
+        with pytest.raises(ValueError):
+            ergebnis_ordner(tmp_path, "bild-kopie", falsch)
+    # die laengste Marke (41 Zeichen) ist genau ein Ordner unter bildpruefung/<name>/, ohne Punkt und Trenner
+    lang = "m" + "x" * 40
+    ziel = ergebnis_ordner(tmp_path, "bild-kopie", lang)
+    assert ziel == tmp_path / "bildpruefung" / "bild-kopie" / lang and ziel.parent.parent.parent == tmp_path
+    assert not {".", "/", "\\", ":"} & set(lang)
 
 
 def test_ist_gesetzt() -> None:
@@ -1342,8 +1350,9 @@ def test_zuordnung_sperrt_ohne_bildpruefung(tmp_path: Path) -> None:
     z = zuordnen(Auftrag(mandant="firma-a"), wurzel=tmp_path)
     assert z.skill is None and z.stufe == 6 and "ohne-bild" in z.grund and "Bildprüfung fehlt" in z.grund
 
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="ohne-bild"), Zuordnung(None, 6, "x"),
-                                       wurzel=tmp_path)
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="ohne-bild"), Zuordnung(None, 6, "x"),
+                                wurzel=tmp_path)
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and len(hinweise) == 1 and "ohne-bild" in hinweise[0] and "Bildprüfung" in hinweise[0]
     assert freigegebene_skills(tmp_path) == [] and freigegebene_skills(tmp_path, mandant="firma-a") == []
 
@@ -1396,8 +1405,9 @@ def test_sperre_gilt_auch_fuer_entwuerfe(tmp_path: Path) -> None:
                          wurzel=tmp_path) is not None
     with pytest.raises(ZuordnungFehler, match="Bildprüfung fehlt"):
         zuordnen(Auftrag(mandant="firma-a", skill="entwurf-ohne-bild"), wurzel=tmp_path, auch_entwurf=True)
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="entwurf-ohne-bild"),
-                                       Zuordnung(None, 6, "x"), wurzel=tmp_path, auch_entwurf=True)
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="entwurf-ohne-bild"),
+                                Zuordnung(None, 6, "x"), wurzel=tmp_path, auch_entwurf=True)
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and "Bildprüfung" in hinweise[0]
     _bestehen(ordner, "firma-a")
     assert stand_hindernis(skill_laden(ordner), auch_entwurf=True, wurzel=tmp_path) is None
@@ -1420,7 +1430,8 @@ def test_zugeordneter_skill_ohne_bild_gibt_kein_aussehen(tmp_path: Path) -> None
     skill_kopieren(tmp_path, "spaeter-ohne", mandant="firma-a", stand=FREI, bild_fuer=("firma-a",))
     z = zuordnen(Auftrag(mandant="firma-a", skill="spaeter-ohne"), wurzel=tmp_path, marke={})
     (tmp_path / "bildpruefung" / "spaeter-ohne" / "firma-a" / "ergebnis.json").unlink()
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a"), z, wurzel=tmp_path, marke={})
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a"), z, wurzel=tmp_path, marke={})
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and hinweise == ["Zugeordneter Skill spaeter-ohne gibt das Aussehen nicht vor: Skill "
                                           "spaeter-ohne: Die Freigabe gilt nicht mehr: Skill spaeter-ohne: "
                                           "Bildprüfung fehlt für Marke firma-a."]
@@ -1432,7 +1443,8 @@ def test_zugeordneter_skill_gueltig_freigegeben_ohne_bild_der_marke(tmp_path: Pa
     z = zuordnen(Auftrag(mandant="firma-a", skill="spaeter-ohne"), wurzel=tmp_path, marke={})
     (tmp_path / "bildpruefung" / "spaeter-ohne" / "firma-a" / "ergebnis.json").unlink()
     assert freigabe_stand(skill_laden(ordner), tmp_path)[1] is None
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a"), z, wurzel=tmp_path, marke={})
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a"), z, wurzel=tmp_path, marke={})
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and hinweise == ["Zugeordneter Skill spaeter-ohne gibt das Aussehen nicht vor: Skill "
                                           "spaeter-ohne: Bildprüfung fehlt für Marke firma-a."]
 
@@ -1530,8 +1542,9 @@ def test_zwei_skills_je_mit_eigener_summe(tmp_path: Path) -> None:
         assert bild_freigabe(s, tmp_path, mandant="firma-a", marke=teil) is None
         assert zuordnen(Auftrag(mandant="firma-a", skill=s.name), wurzel=tmp_path, marke=teil).skill.name == s.name
     z = zuordnen(Auftrag(mandant="firma-a", skill="eins"), wurzel=tmp_path, marke=teil)
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="zwei"), z, wurzel=tmp_path,
-                                       marke=teil)
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="zwei"), z, wurzel=tmp_path,
+                                marke=teil)
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is not None and skill.name == "zwei" and hinweise == []
     # das Ergebnis von eins traegt die Summe, die zu zwei passt: fuer eins gilt es nicht
     _ergebnis_aendern(tmp_path / "bildpruefung" / "eins" / "firma-a" / "ergebnis.json",
@@ -1540,8 +1553,9 @@ def test_zwei_skills_je_mit_eigener_summe(tmp_path: Path) -> None:
         "Skill eins: Bildprüfung für Marke firma-a ist veraltet (die Werte der Marke wurden seither geändert).")
     with pytest.raises(ZuordnungFehler, match="Werte der Marke"):
         zuordnen(Auftrag(mandant="firma-a", skill="eins"), wurzel=tmp_path, marke=teil)
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="eins"), z, wurzel=tmp_path,
-                                       marke=teil)
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="eins"), z, wurzel=tmp_path,
+                                marke=teil)
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and "Werte der Marke" in hinweise[0]
     assert bild_freigabe(zwei, tmp_path, mandant="firma-a", marke=teil) is None
 
@@ -1570,7 +1584,7 @@ def test_feld_mandant_muss_dem_ordner_gleichen(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("falsch", ["../x", "", "Firma-A", "FIRMA-A", "märke", "firma-а", " firma-a", "a/b", "..",
-                                    "x" * 41, 7], ids=repr)
+                                    "x" * 42, "1marke", 7], ids=repr)
 def test_ungueltige_marke_baut_keinen_pfad(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, falsch: object) -> None:
     s = _kopie(tmp_path)
     _bestehen(s.ordner, "firma-a")
@@ -1626,11 +1640,13 @@ def test_skill_gilt_nur_fuer_die_marke_mit_bestandener_pruefung(tmp_path: Path) 
         zuordnen(Auftrag(mandant="firma-b", skill="zwei-marken"), wurzel=tmp_path, marke={})
     with pytest.raises(ZuordnungFehler, match="fehlt für Marke firma-c"):
         zuordnen(Auftrag(mandant="firma-c", skill="zwei-marken"), wurzel=tmp_path, marke={})
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-b", foliensatz="zwei-marken"), Zuordnung(None, 6, "x"),
-                                       wurzel=tmp_path, marke={})
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-b", foliensatz="zwei-marken"), Zuordnung(None, 6, "x"),
+                                wurzel=tmp_path, marke={})
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and "für Marke firma-b nicht bestanden" in hinweise[0]
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="zwei-marken"), Zuordnung(None, 6, "x"),
-                                       wurzel=tmp_path, marke={})
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="zwei-marken"), Zuordnung(None, 6, "x"),
+                                wurzel=tmp_path, marke={})
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is not None and hinweise == []
     # die Meldung sagt nur, ob ein Skill freigegeben ist, nicht fuer welche Marke er geprueft ist
     assert [e["name"] for e in freigegebene_skills(tmp_path)] == ["zwei-marken"]
@@ -1655,8 +1671,9 @@ def test_marke_summe_beim_zuordnen(tmp_path: Path) -> None:
     assert zuordnen(auftrag, wurzel=tmp_path, marke=gleich).skill is not None
     with pytest.raises(ZuordnungFehler, match="Werte der Marke"):
         zuordnen(auftrag, wurzel=tmp_path, marke=anders)
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="mit-summe"), Zuordnung(None, 6, "x"),
-                                       wurzel=tmp_path, marke=anders)
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="mit-summe"), Zuordnung(None, 6, "x"),
+                                wurzel=tmp_path, marke=anders)
+    skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill is None and "Werte der Marke" in hinweise[0]
     assert stand_hindernis(s, auch_entwurf=False, wurzel=tmp_path, mandant="firma-a", marke=gleich) is None
     assert stand_hindernis(s, auch_entwurf=False, wurzel=tmp_path, mandant="firma-a") is not None

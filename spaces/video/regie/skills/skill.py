@@ -1,7 +1,8 @@
 """Skill-Ordner pruefen, laden und auflisten.
 
 Ein Skill-Ordner ``<name>/`` haelt ``SKILL.md``, ``stil.json``, ``stilblatt.css`` und ``herkunft.json``; ``belege/``
-und ``probe/`` sind freiwillig und werden hier nicht gelesen. Ein Skill entsteht aus einem fremden Video und ist
+und ``probe/`` sind nur in einem Entwurf erlaubt (hier nicht gelesen) und machen eine Freigabe ungueltig
+(``freigabe.fremde_eintraege``). Ein Skill entsteht aus einem fremden Video und ist
 deshalb fremde Eingabe: Geladen wird nur, was jede Pruefung besteht. Gelesen werden nur die vier festen Dateinamen in
 genau dieser Schreibweise, nur als echte Dateien im Ordner selbst (der Ordner und keine Datei ist eine Verknuepfung)
 und nur bis ``DATEI_MAX_BYTES``. Text wird mit ``utf-8-sig`` gelesen und ``\\r\\n`` zu ``\\n``; JSON ohne ``NaN`` und
@@ -81,7 +82,9 @@ class Skill:
         return self.herkunft["stand"]
 
     @property
-    def mandant(self) -> str:
+    def herkunft_mandant(self) -> str:
+        """Die Marke aus ``herkunft.json``: nur Auskunft, fuer welche Marke der Entwurf entstand. Sie ist nie die
+        Marke eines Auftrags (``Auftrag.mandant``) und nie die einer Freigabe (``Freigabe.mandant``)."""
         return self.herkunft["mandant"]
 
     @property
