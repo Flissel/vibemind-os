@@ -52,7 +52,7 @@ from .bildpruefung import (ABSOLUTE_BEFUNDE, BEFUNDE, BILD_BREITE, BILD_HOEHE, E
                            ist_gesetzt, pruefskript, womit_berechnen)
 from .grenzen import ALLGEMEIN, MANDANT, NAME
 from .huelle import marke_mit_skill, szene_html
-from .selektoren import kurz, ungemessen
+from .selektoren import KOMMENTAR, ZUSTAND, Ungemessen, kurz, ungemessen_gruende
 from .skill import Skill, SkillFehler
 from .stilblatt import KONTRAST_MIN
 
@@ -82,6 +82,10 @@ BEFUND_SAETZE = {"ueberlauf": UEBERLAUF,
 VORBESTEHEND = "{befund} vorbestehend (auch ohne Stilblatt)."
 UNGEMESSEN = ("Selektor {selektor} trifft auf keiner Probe-Folie ein Element; seine Regel würde nicht gemessen. "
               "Die Probe rendert nicht.")
+UNGEMESSEN_ZUSTAND = ("Selektor {selektor} nennt die Klasse .{klasse}, die echte Szenen auch auf Folien tragen, deren "
+                      "Probe-Folie sie nicht zeigt; seine Regel würde nicht gemessen. Die Probe rendert nicht.")
+UNGEMESSEN_KOMMENTAR = ("Selektor {selektor}: ein Kommentar innerhalb eines Selektors ist nicht erlaubt; seine Regel "
+                        "würde nicht gemessen. Die Probe rendert nicht.")
 MARKE_FEHLT = "Für Marke {mandant} fehlen ihre Werte (marke, ein dict); Probe-Folien werden nicht geschrieben."
 MARKE_ZU_VIEL = ("Für allgemein gibt es keine Werte einer Marke (marke muss None sein); Probe-Folien werden nicht "
                  "geschrieben.")
@@ -365,16 +369,25 @@ def _alte_bilder_entfernen(ziel: Path) -> None:
 _FOLIEN_FEHLER = (RenderFehler, ValueError, OSError, wave.Error)   # ValueError umfasst SkillFehler
 
 
-def _ungemessen(skill: Skill, marke: dict | None) -> list[str]:
-    """Die Selektoren des Stilblatts, die auf keiner der 27 Probe-Folien mit dem Skill ein Element treffen
-    (``selektoren.ungemessen``). ``[]``, wenn sich eine Folie nicht bauen laesst: dann scheitert sie in der Schleife
+def _ungemessen(skill: Skill, marke: dict | None) -> list[Ungemessen]:
+    """Die Selektoren des Stilblatts, deren Regel die Probe nicht messen wuerde (``selektoren.ungemessen_gruende``):
+    ein Kommentar im Selektor, eine Klasse aus ``selektoren.ZUSTANDS_KLASSEN``, oder kein Treffer auf den 27
+    Probe-Folien mit dem Skill. ``[]``, wenn sich eine Folie nicht bauen laesst: dann scheitert sie in der Schleife
     der Probe ohnehin, mit ihrem eigenen Satz."""
     try:
         seiten = [probe_html(vorlage, skill, marke, layout)
                   for vorlage in video_slides.VORLAGEN for layout in PROBE_LAYOUTS]
     except _FOLIEN_FEHLER:
         return []
-    return ungemessen(skill.stilblatt, seiten)
+    return ungemessen_gruende(skill.stilblatt, seiten)
+
+
+def _ungemessen_satz(u: Ungemessen) -> str:
+    if u.grund == KOMMENTAR:
+        return UNGEMESSEN_KOMMENTAR.format(selektor=kurz(u.selektor))
+    if u.grund == ZUSTAND:
+        return UNGEMESSEN_ZUSTAND.format(selektor=kurz(u.selektor), klasse=u.klasse)
+    return UNGEMESSEN.format(selektor=kurz(u.selektor))
 
 
 def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None = None,
@@ -387,9 +400,11 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
     Stilblatt leer ist, wird je Folie nur einmal gerendert. Auswertung je Folie: ``_bewerten``.
 
     Vor dem ersten Render: Jeder Selektor jeder Regel des Stilblatts (jedes Glied einer Liste fuer sich) muss auf
-    mindestens einer der 27 Probe-Folien mit dem Skill ein Element treffen (``selektoren.ungemessen``). Trifft einer
-    nichts, wird nichts gerendert; das Ergebnis nennt je solchen Selektor einen Satz (``UNGEMESSEN``), hat keine
-    Folien, ist nicht bestanden und wird geschrieben wie jedes andere.
+    mindestens einer der 27 Probe-Folien mit dem Skill ein Element treffen, darf keine Klasse aus
+    ``selektoren.ZUSTANDS_KLASSEN`` nennen, und im Selektor-Teil seiner Regel darf nach dem ersten Zeichen kein
+    Kommentar stehen (``selektoren.ungemessen_gruende``). Sonst wird nichts gerendert; das Ergebnis nennt je solchen
+    Selektor einen Satz (``UNGEMESSEN``, ``UNGEMESSEN_ZUSTAND``, ``UNGEMESSEN_KOMMENTAR``), hat keine Folien, ist
+    nicht bestanden und wird geschrieben wie jedes andere.
 
     Ein Ergebnis gilt je Skill und Marke: ``mandant`` ist die Kennung der Marke (``grenzen.MANDANT`` genau), ``marke``
     ihre Werte. Fuer ``allgemein`` (das Aussehen der Werkbank ohne Marke) muss ``marke`` ``None`` sein, fuer jede
@@ -440,7 +455,7 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
     _alte_bilder_entfernen(ziel)
     mit_stilblatt = skill.stilblatt.strip() != ""
     folien: dict[str, dict] = {}
-    fehler: list[str] = [UNGEMESSEN.format(selektor=kurz(s)) for s in _ungemessen(skill, marke)]
+    fehler: list[str] = [_ungemessen_satz(u) for u in _ungemessen(skill, marke)]
     hinweise: list[str] = []
     vorbestehend: list[dict] = []
     for vorlage in video_slides.VORLAGEN if not fehler else ():

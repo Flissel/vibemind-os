@@ -1,4 +1,4 @@
-"""Trifft jeder Selektor eines Stilblatts ein Element der Probe-Folien? (selektoren.py, Entscheidung E2)
+"""Trifft jeder Selektor eines Stilblatts ein Element der Probe-Folien? (selektoren.py, Entscheidungen E2, H, I)
 
 Kein Render, kein Kindprozess: verglichen wird auf dem gebauten HTML mit html.parser der Standardbibliothek.
 """
@@ -7,11 +7,15 @@ from __future__ import annotations
 import pytest
 
 from spaces.marketing.claw import video_slides
+from spaces.marketing.claw.video_slides import Schritt
 from spaces.video.regie.skills.bildpruefung import PROBE_LAYOUTS
-from spaces.video.regie.skills.probe import probe_html
-from spaces.video.regie.skills.selektoren import SELEKTOR_KURZ, kurz, seite_lesen, selektoren, trifft, ungemessen
+from spaces.video.regie.skills.huelle import szene_html
+from spaces.video.regie.skills.probe import PROBE_DAUER_S, PROBE_ERKLAER, probe_html, probe_inhalt, probe_szene
+from spaces.video.regie.skills.selektoren import (KEIN_TREFFER, KOMMENTAR, SELEKTOR_KURZ, ZUSTAND, ZUSTANDS_KLASSEN,
+                                                  Ungemessen, kurz, mit_kommentar, seite_lesen, selektoren, trifft,
+                                                  ungemessen, ungemessen_gruende, zustands_klasse)
 from spaces.video.regie.skills.skill import MUSTER_SKILL, skill_laden
-from spaces.video.regie.skills.stilblatt import ERLAUBTE_KLASSEN
+from spaces.video.regie.skills.stilblatt import ERLAUBTE_KLASSEN, stilblatt_pruefen
 
 _SEITE = """<html><head><style>.a { color: red }</style></head><body>
 <div id="szene" class="wurzel erklaer layout-v1">
@@ -70,9 +74,33 @@ def test_leere_elemente_haben_keine_kinder() -> None:
     assert trifft(".d:last-child", seite)
 
 
-def test_ungeschlossene_und_fremde_endtags() -> None:
-    seite = seite_lesen('<div class="a"><p class="b">eins<p class="c">zwei</div></span><b class="d"></b>')
-    assert trifft(".a .c", seite) and trifft(".a .b", seite) and not trifft(".a .d", seite)
+@pytest.mark.parametrize("html", [
+    '<div class="a"><p class="b">eins<p class="c">zwei</p></p></div>',          # <p> schliesst <p> von selbst
+    '<div class="a"><p class="b">eins<div class="c">zwei</div></p></div>',      # <div> schliesst <p>
+    '<ul class="a"><li class="b">eins<li class="c">zwei</li></li></ul>',         # <li> schliesst <li>
+    '<div class="a"><span class="c">x</div></span>',                             # Ende-Tag passt nicht
+    '<div class="a"><span class="c">x</span></div></span>',                      # Ende-Tag ohne offenes Element
+    '<div class="a"><span class="c">x</span>',                                    # bleibt offen
+    '<div class="a"><span class="c" class="d">x</span></div>',                  # zweimal class
+    '<div class="a"><div class="c"/></div>',                                      # <div/> ist offen
+    '<div class="a"><a class="c"><a class="d">x</a></a></div>',                  # <a> in <a>
+], ids=["p-p", "p-div", "li-li", "falsches-ende", "fremdes-ende", "offen", "zwei-class", "div-leer", "a-a"])
+def test_unlesbare_seite_trifft_nichts(html: str) -> None:
+    """Was ein Browser von selbst schliessen oder anders lesen wuerde, baut der Leser nicht nach: kein Treffer."""
+    assert seite_lesen(html) == []
+    assert not trifft(".a", seite_lesen(html)) and not trifft(".c", seite_lesen(html))
+
+
+def test_lesbare_verschachtelung() -> None:
+    seite = seite_lesen('<ul class="a"><li class="b"><ol><li class="c">x</li></ol></li></ul><p class="d">y</p>')
+    assert trifft(".a > .b .c", seite) and trifft(".b > ol > .c", seite) and trifft(".d", seite)
+    assert seite_lesen("") == [] and seite_lesen(3) == []                       # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("vorlage", video_slides.VORLAGEN)
+@pytest.mark.parametrize("layout", PROBE_LAYOUTS)
+def test_probe_folien_sind_lesbar(vorlage: str, layout: int) -> None:
+    assert seite_lesen(probe_html(vorlage, skill_laden(MUSTER_SKILL), None, layout)) != []
 
 
 def test_selektoren_je_glied_ohne_keyframes() -> None:
@@ -88,6 +116,62 @@ def test_ungemessen_reihenfolge_und_einmal() -> None:
     blatt = ".kopf, .x { text-align: left; }\n.agenda li, .x, .y { text-align: left; }\n"
     assert ungemessen(blatt, seiten) == [".x", ".y"]
     assert ungemessen(blatt, []) == [".kopf", ".x", ".agenda li", ".y"]
+
+
+def test_zustands_klassen() -> None:
+    assert ZUSTANDS_KLASSEN == ("zoom",)
+    assert all(k in ERLAUBTE_KLASSEN for k in ZUSTANDS_KLASSEN)
+    assert zustands_klasse(".zoom .rein") == "zoom" and zustands_klasse(".bewegung.zoom > .inhalt") == "zoom"
+    assert zustands_klasse("div.zoom .kopf:first-child") == "zoom"
+    assert zustands_klasse(".zoomer .rein") is None and zustands_klasse(".rein") is None
+    assert zustands_klasse("zoom .rein") is None and zustands_klasse(".zoom ~ .rein") is None   # unverstanden
+    assert zustands_klasse(None) is None                                          # type: ignore[arg-type]
+
+
+_STAND = "{ text-align: left; }"
+
+
+@pytest.mark.parametrize("blatt, betroffen", [
+    (f".agenda/**/li {_STAND}", [".agenda li"]),
+    (f".kopf/* x */.mittel {_STAND}", [".kopf .mittel"]),
+    (f".kopf /* x */ {_STAND}", [".kopf"]),
+    (f".kopf/**/{_STAND}", [".kopf"]),
+    (f".kopf, /* x */ .mittel {_STAND}", [".kopf", ".mittel"]),
+    (f".a {_STAND}\n.kopf/**/.mittel, .zitat {_STAND}\n.b {_STAND}", [".kopf .mittel", ".zitat"]),
+    (f"/* vorn */ .kopf {_STAND}", []),
+    (f"/* eins */\n/* zwei */\n\t.kopf {_STAND}", []),
+    (f".kopf {_STAND} /* nach der Regel */ .zitat {_STAND}", []),
+    (f"/* vor keyframes */\n@keyframes skill-a {{ /* x */ from {{ opacity: 0; }} }}\n.kopf {_STAND}", []),
+    (f".kopf {{ text-align: /* im Rumpf */ left; }}", []),
+    ("", []),
+])
+def test_kommentar_im_selektor(blatt: str, betroffen: list[str]) -> None:
+    assert mit_kommentar(blatt) == betroffen
+    if betroffen:
+        gruende = ungemessen_gruende(blatt, [_SEITE])
+        assert [u.selektor for u in gruende if u.grund == KOMMENTAR] == betroffen
+
+
+def test_kommentar_unsicher_heisst_alles() -> None:
+    assert mit_kommentar("\x00.kopf {}") is None and mit_kommentar(3) is None          # type: ignore[arg-type]
+    blatt = f"\x00.agenda {_STAND}"
+    assert [u.grund for u in ungemessen_gruende(blatt, [_SEITE])] == [KOMMENTAR]
+
+
+def test_muster_stilblatt_hat_keinen_kommentar_im_selektor() -> None:
+    muster = skill_laden(MUSTER_SKILL)
+    assert "/*" in muster.stilblatt and mit_kommentar(muster.stilblatt) == []
+
+
+def test_gruende_in_reihenfolge() -> None:
+    blatt = (f".agenda/**/li, .zoom .agenda, .agenda, .x {_STAND}\n.zoom/**/.agenda {_STAND}\n"
+             f".zoom .agenda {_STAND}")
+    assert ungemessen_gruende(blatt, [_SEITE]) == [
+        Ungemessen(".agenda li", KOMMENTAR), Ungemessen(".zoom .agenda", KOMMENTAR),
+        Ungemessen(".agenda", KOMMENTAR), Ungemessen(".x", KOMMENTAR)]      # die anderen .zoom .agenda: schon da
+    assert ungemessen_gruende(f".zoom .agenda, .agenda, .x {_STAND}", [_SEITE]) == [
+        Ungemessen(".zoom .agenda", ZUSTAND, "zoom"), Ungemessen(".x", KEIN_TREFFER)]
+    assert ungemessen(f".zoom .agenda, .agenda, .x {_STAND}", [_SEITE]) == [".zoom .agenda", ".x"]
 
 
 def test_kurz() -> None:
@@ -117,3 +201,98 @@ def test_erlaubte_klassen_ohne_probe_folie() -> None:
     assert fehlend == ["bildschirm-bild", "mit-bild", "mit-mehr", "mehr", "popbild", "geht", "figur-gross",
                        "zahl-marker", "blende", "ein", "aus", "figur", "gross", "wippe", "m0", "m1", "m2",
                        "figurname"]
+
+
+# --- Entscheidung H2: echte Szenen tragen keine nennbare Klasse, die ihre Probe-Folie nicht traegt ----------------
+
+_LANG_S = 30.0                       # steht laenger als video_slides.STILL_MAX_S still: komposition setzt .zoom
+_REICH = {
+    "titel": {"zeile": "Ein deutlich längerer Titel für die Musterfirma mit vielen Wörtern",
+              "unterzeile": "Und eine Unterzeile, die ebenfalls bis an ihre Grenze reicht",
+              "mehr": "Ein weiteres Beispiel"},
+    "stichpunkte": {"ueberschrift": "Fünf Punkte im Beispiel der Musterfirma",
+                    "punkte": ["Eins im Beispiel", "Zwei im Beispiel mit etwas mehr Text als der erste Punkt",
+                               "Drei", "Vier im Beispiel", "Fünf im Beispiel und damit der letzte erlaubte Punkt"],
+                    "mehr": "Ein weiteres Beispiel"},
+    "zahl": {"zahl": "42", "einheit": "Prozent", "erklaerung": "Eine kurze Erklärung der Zahl",
+             "mehr": "Ein weiteres Beispiel"},
+    "zitat": {"zitat": "Kurz.", "von": "Jemand im Beispiel", "mehr": "Ein weiteres Beispiel"},
+    "vergleich": {"links": {"titel": "Links", "punkte": ["a", "b", "c", "d"]},
+                  "rechts": {"titel": "Rechts mit einem längeren Titel", "punkte": ["nur einer"]},
+                  "mehr": "Ein weiteres Beispiel"},
+    "agenda": {"punkte": ["Erstens", "Zweitens", "Drittens"], "aktiv": 3, "mehr": "Ein weiteres Beispiel"},
+    "code": {"ueberschrift": "Längerer Code", "datei": "beispiel/lang.py",
+             "zeilen": ["def f(x):", "", *[f"    y{i} = x + {i}" for i in range(11)], "    return y0"],
+             "ab_zeile": 120, "markiert": [], "mehr": "Ein weiteres Beispiel"},
+    "ausgaenge": {"ueberschrift": "Weiter", "tiefer": "Tiefer hinein", "seitlich": "Daneben weiter",
+                  "zurueck": "Zurück zum Anfang"},
+    "bildschirm": {"datei": "beispiel/b.png", "unterschrift": "Nur eine Unterschrift, keine Überschrift",
+                   "mehr": "Ein weiteres Beispiel"},
+}
+_REICH_ERKLAER = {"firma": "Musterfirma", "titel": "Ein Thema, das länger ist als die Anzeige der Stufen erlaubt",
+                  "stufe": "Stufe drei", "stufe_nr": 3, "stufen": 5}
+_MARKEN = ({}, {"akzent": "#F2E94E", "grund_art": "hell"})      # dunkel; hell mit hellem Akzent (zahl-marker)
+
+
+def _klassen(html: str) -> set[str]:
+    seite = seite_lesen(html)
+    assert seite, "Seite nicht lesbar"
+    return {k for e in seite for k in e.klassen}
+
+
+def test_reiche_inhalte_sind_gueltig() -> None:
+    assert set(_REICH) == set(video_slides.VORLAGEN)
+    for vorlage, felder in {**_REICH, **probe_inhalt()}.items():
+        assert video_slides._felder_fehler(vorlage, felder) == [], vorlage
+
+
+def test_echte_szenen_zeigen_keine_nennbare_klasse_mehr_als_die_probe() -> None:
+    """Raster echter Szenen, gebaut wie die Huelle sie baut (``huelle.szene_html`` ueber ``video_slides.komposition``,
+    mit dem Muster-Skill): neun Vorlagen x drei Layouts x kurz (``PROBE_DAUER_S``) und lang (30 s, laenger als
+    ``STILL_MAX_S``: ``_steht_still``) x Probe-Inhalt und ein reicherer Inhalt je Vorlage (mehr oder weniger Punkte,
+    laengere Texte, andere aktive und erledigte Punkte, keine oder viele markierte Zeilen, Karte "Mehr dazu", keine
+    Ueberschrift, Einblendungen, Blende, andere Stufe) x zwei Marken.
+
+    Jede Klasse einer echten Seite steht auf der Probe-Folie derselben Vorlage im selben Layout (mit derselben Marke)
+    oder ist von einem Stilblatt nicht nennbar: auf keiner Probe-Folie (ein Selektor mit ihr faellt nach E2 durch),
+    in ``ZUSTANDS_KLASSEN`` (faellt nach H1 durch) oder nicht in ``stilblatt.ERLAUBTE_KLASSEN``. Bilder und Figur
+    bleiben ausserhalb des Rasters: ihre Klassen (``mit-bild``, ``popbild``, ``figur`` …) stehen auf keiner
+    Probe-Folie und sind darum nicht nennbar. Die Klassen, die nur dank ``ZUSTANDS_KLASSEN`` durchgehen, sind genau
+    ``ZUSTANDS_KLASSEN``: das Tupel ist noetig und nicht zu weit."""
+    muster = skill_laden(MUSTER_SKILL)
+    inhalt = probe_inhalt()
+    gefunden: dict[str, set[str]] = {}
+    seiten = 0
+    for marke in _MARKEN:
+        probe = {(v, n): _klassen(probe_html(v, muster, marke, n)) for v in video_slides.VORLAGEN
+                 for n in PROBE_LAYOUTS}
+        alle_probe = set().union(*probe.values())
+        for (v, n), auf_probe in probe.items():
+            for dauer in (PROBE_DAUER_S, _LANG_S):
+                for reich in (False, True):
+                    szene = {**probe_szene(n), "uebergang": "blende" if reich else "schnitt"}
+                    felder = _REICH[v] if reich else inhalt[v]
+                    einblendungen = [1.0, 2.0] if reich and v in video_slides.EINBLENDEN else []
+                    plan = [Schritt(v, felder, 0.0, dauer, einblendungen)]
+                    html = szene_html(szene, plan, marke, "ton.wav", dauer, muster,
+                                      erklaer=dict(_REICH_ERKLAER if reich else PROBE_ERKLAER))
+                    seiten += 1
+                    for k in _klassen(html) - auf_probe:
+                        if k in ERLAUBTE_KLASSEN and k in alle_probe:
+                            gefunden.setdefault(k, set()).add(f"{v}-v{n}")
+    assert seiten == 2 * 9 * 3 * 2 * 2
+    assert set(gefunden) == set(ZUSTANDS_KLASSEN), gefunden
+    assert gefunden["zoom"] == {f"{v}-v{n}" for v in video_slides.VORLAGEN if v != "bildschirm"
+                                for n in PROBE_LAYOUTS}
+
+
+def test_zoom_regel_trifft_echte_szene_aber_gilt_als_ungemessen() -> None:
+    """Der Befund: .zoom .rein trifft in einer langen echten Szene auf titel, gemessen wuerde es nur auf bildschirm."""
+    muster = skill_laden(MUSTER_SKILL)
+    blatt = ".zoom .rein { text-align: right; }"
+    assert stilblatt_pruefen(blatt) == []
+    lang = szene_html(probe_szene(0), [Schritt("titel", probe_inhalt()["titel"], 0.0, _LANG_S, [])], {}, "ton.wav",
+                      _LANG_S, muster, erklaer=dict(PROBE_ERKLAER))
+    assert trifft(".zoom .rein", seite_lesen(lang))
+    assert not trifft(".zoom .rein", seite_lesen(probe_html("titel", muster, None, 0)))
+    assert ungemessen_gruende(blatt, _probe_seiten(muster)) == [Ungemessen(".zoom .rein", ZUSTAND, "zoom")]

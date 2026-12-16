@@ -25,7 +25,8 @@ from spaces.video.regie.skills.bildpruefung import (MARKER_STREIFEN, PROBE_FOLIE
                                                     RAHMEN_BEREICHE)
 from spaces.video.regie.skills.huelle import marke_mit_skill
 from spaces.video.regie.skills.probe import (MARKE_FEHLT, MARKE_ZU_VIEL, MARKER_PUNKT, PROBE_DAUER_S, PROBE_ERKLAER,
-                                             STANDBILD_BEI_S, UNGEMESSEN, WerkbankRenderer, bereich_argumente,
+                                             STANDBILD_BEI_S, UNGEMESSEN, UNGEMESSEN_KOMMENTAR, UNGEMESSEN_ZUSTAND,
+                                             WerkbankRenderer, bereich_argumente,
                                              marker_gesetzt, pixel_argumente, probe_folien, probe_html, probe_inhalt,
                                              probe_szene, pruefskript, standbild_argumente)
 from spaces.video.regie.skills.selektoren import seite_lesen, trifft
@@ -505,6 +506,44 @@ def test_selektor_ohne_treffer_scheitert_vor_dem_render(tmp_path: Path) -> None:
     assert ergebnis["womit"] == bildpruefung.womit_berechnen(None, s)
     gespeichert = json.loads((_ziel(s) / "ergebnis.json").read_text(encoding="utf-8"))
     assert gespeichert == ergebnis and sorted(p.name for p in _ziel(s).iterdir()) == ["ergebnis.json"]
+
+
+@pytest.mark.parametrize("blatt", [".zoom .rein { text-align: right; }\n",
+                                   ".zoom .inhalt { justify-content: flex-end; align-items: flex-end; }\n"])
+def test_zustands_klasse_scheitert_vor_dem_render(tmp_path: Path, blatt: str) -> None:
+    """.zoom tragen echte lange Szenen auf jeder Vorlage, die Probe nur auf bildschirm (Entscheidung H1)."""
+    s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert r.aufrufe == [] and r.bauordner == {}
+    selektor = blatt.split("{")[0].strip()
+    satz = UNGEMESSEN_ZUSTAND.format(selektor=selektor, klasse="zoom")
+    assert ergebnis["fehler"] == [satz] and ".zoom" in satz and "nicht gemessen" in satz
+    assert ergebnis["folien"] == {} and ergebnis["bestanden"] is False
+    assert json.loads((_ziel(s) / "ergebnis.json").read_text(encoding="utf-8")) == ergebnis
+
+
+@pytest.mark.parametrize("blatt, selektor", [
+    (".agenda/**/li { text-align: left; }\n", ".agenda li"),
+    (".kopf/* x */.mittel { text-align: left; }\n", ".kopf .mittel"),
+    (".kopf /* vor der Klammer */ { text-align: left; }\n", ".kopf"),
+])
+def test_kommentar_im_selektor_scheitert_vor_dem_render(tmp_path: Path, blatt: str, selektor: str) -> None:
+    """In CSS ist ein Kommentar kein Leerraum (.a/**/.b heisst .a.b); die Regel wuerde anders gemessen (I)."""
+    s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert r.aufrufe == [] and ergebnis["folien"] == {} and ergebnis["bestanden"] is False
+    satz = UNGEMESSEN_KOMMENTAR.format(selektor=selektor)
+    assert ergebnis["fehler"] == [satz] and "Kommentar innerhalb eines Selektors ist nicht erlaubt" in satz
+
+
+def test_kommentar_vor_der_regel_ist_erlaubt(tmp_path: Path) -> None:
+    blatt = "/* vorn */\n.kopf { text-align: left; }\n/* zwischen */ .zitat { text-align: left; }\n"
+    s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True and len(r.aufrufe) > 0
 
 
 def test_selektor_ohne_treffer_entfernt_alte_bilder(tmp_path: Path) -> None:
