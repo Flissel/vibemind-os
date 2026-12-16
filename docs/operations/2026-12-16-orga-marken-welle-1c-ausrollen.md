@@ -52,7 +52,9 @@ Schritt 7).
 Rowboat, Hintergrund-Läufe und Aufrufe ohne Lauf: Ein Auftrag entsteht nur für die Marke des Ladens; nennt das Konzept
 eine andere Firma, lehnt Sales ab. Die Freigabeliste `MARKETING_MANDANTEN_ERLAUBT` wirkt nur für die Marke, die
 Rowboat-Aufträge aus der aktiven Marke der App setzt (Feld `konzept.marke`), nie für eine `firma` aus dem Konzept.
-Das Konzept schreibt das Sprachmodell; es kann darum keine Marke der Liste wählen.
+Das Konzept schreibt das Sprachmodell; es kann darum keine Marke der Liste wählen. Im Direkt-Modus mit angemeldetem
+Betreiber gibt es diesen Fall nach Schritt 6 praktisch nicht mehr, weil auch die Hauptmarke als aktive Marke geschickt
+wird (darum Voraussetzung f).
 
 **Jeder Zwischenzustand zwischen Schritt 1 und Schritt 6 verhält sich wie vor Welle 1c, mit einer Ausnahme:
 Zwischen Schritt 2 und 4 kann das Modell die Marke des Ladens erzwingen, nie eine fremde.** Ein Konzept, das eine
@@ -82,6 +84,7 @@ nur die Kürzel aus der ersten Spalte.
 | `<S1b>` | sales-claw | `cc/orga-1c` | `b66f6bd` | Prüfung | Liste gilt nur für das Feld `konzept.marke`; ohne es die Regel von vor Welle 1c; Widerspruch zu `firma` wird abgelehnt |
 | `<S1c>` | sales-claw | `cc/orga-1c` | `8e07a61` | Prüfung | Doppelschutz hängt nicht am Weg der Marke: Schlüssel aus Konzept und Marke des Auftrags, alte Übergaben werden erkannt |
 | `<S1d>` | sales-claw | `cc/orga-1c` | `43cd83b` | Prüfung | Doppelschutz erkennt alte Übergaben vollständiger: jede laufende zählt, auch alte mit leerer `firma` oder mit `MARKETING_MANDANT` |
+| `<S1e>` | sales-claw | `cc/orga-1c` | `4b7afae` | Gesamtprüfung | nur Tests: neutrale Marken- und Laden-Werte |
 | `<R2a>` | vibemind-os | `cc/orga-1c` | `761ba18f` | 2 | Rowboat-Aufträge: Argument `marke`, Antwort nennt die Marke |
 | `<R2b>` | vibemind-os | `cc/orga-1c` | `e9b2c54a` | 2 | README des Dienstes Rowboat-Aufträge |
 | `<R2c>` | vibemind-os | `cc/orga-1c` | `b4cc8b57` | Prüfung | Rowboat-Aufträge: aktive Marke zusätzlich als eigenes Feld `konzept.marke` im Rumpf |
@@ -92,6 +95,9 @@ nur die Kürzel aus der ersten Spalte.
 | `<F4>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `2eaf976dc` | 4 | Server liest den Kopf `x-vibemind-organisation` |
 | `<F4b>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `fd0335c7d` | Prüfung | Kern: Nachricht steuert nur einen Lauf derselben Marke |
 | `<F4c>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `14d844762` | Prüfung | nur Test: Freigabe-Antwort bleibt beim Lauf und seiner Marke |
+| `<F4d>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `0e4681b14` | Gesamtprüfung | Kern: Kind-Lauf (Unteragent) erbt die Marke des Eltern-Laufs |
+| `<F4e>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `cd66271e6` | Gesamtprüfung | Kern: wartende Nachricht läuft auch nach einem gescheiterten Lauf |
+| `<F4f>` | Rowboat-Fork, nur lokal | `cc/orga-1c` | `ab527aef3` | Gesamtprüfung | Testadresse und Kommentar neutral gefasst |
 | `<V6a>` | voice | `cc/orga-1c` | `39628dc` | 6 | App schickt die aktive Marke als Kopf |
 | `<V6b>` | voice | `cc/orga-1c` | `958de73` | 6 | Test: Direkt-Aufbau reicht die Marke durch |
 
@@ -104,7 +110,7 @@ Zusätzliche Platzhalter:
   mindestens `<R2c>`). Aus ihm entstehen die Patches.
 - `<rowboat-checkout-pc>`: der Betriebs-Checkout von vibemind-os am PC, aus dem `bauen.ps1` läuft und die Einbettung
   von Rowboat gebaut ist. Nicht derselbe wie `<marketing-checkout-pc>`.
-- `<fork-arbeitsbaum>`: ein Arbeitsbaum des Rowboat-Forks auf `<F4c>` (Kopf des Zweigs), mit installierten Paketen.
+- `<fork-arbeitsbaum>`: ein Arbeitsbaum des Rowboat-Forks auf `<F4f>` (Kopf des Zweigs), mit installierten Paketen.
 - `<eigener-arbeitsbaum-os>`: ein eigener Arbeitsbaum der Koordination von vibemind-os, kein Betriebs-Checkout
   (Schritt 3 b).
 - `<betriebs-voice>`: der Checkout von voice, aus dem die App am PC läuft. Ein eigenes Repo, nicht derselbe Git-Ordner
@@ -114,6 +120,8 @@ Zusätzliche Platzhalter:
   vollem Pfad `<marketing-checkout-pc>\spaces\marketing\claw\scripts\marketing-dienste-starten.ps1`.
 - `<laden-schema>`: das Schema des Ladens in der Datenbank, in dem `video_uebergabe` liegt (je Laden eines).
 - `<laden-marke>`: der eingetragene Wert von `MARKETING_MANDANT` dieses Ladens, also die Marke des Ladens.
+- `<kurzname-hauptmarke>`: der Kurzname der Hauptmarke, wie die App ihn führt (`zugang.organisation.kurzname`). Nach
+  Voraussetzung f) ist er genau gleich `<laden-marke>`.
 - `<app-umgebung>`: die Datei mit Zeilen `NAME=WERT`, aus der die App ihre Umgebung liest.
 - `<aeussere-umgebung>`: die `.env` des äußeren Repos, aus der der Werkbank-Arbeiter `MARKETING_BILD_URL` liest.
 - `<firmenordner>`: die Ablage der Firmenordner (`<firmenordner>\<Firma>\Marke.md`).
@@ -186,9 +194,9 @@ zeigt `direkt` (ohne Groß- und Kleinschreibung). Jeder andere Wert oder keine Z
 **e) Die Köpfe der Zweige passen zur Tabelle.**
 
 - sales-claw, Rowboat-Fork und voice: `git -C <checkout> rev-parse --short cc/orga-1c` zeigt die letzte Zeile des
-  Repos in der Tabelle (`<S1d>`, `<F4c>`, `<V6b>`). Im Fork zusätzlich, dass der Kopf die übrigen Commits enthält:
-  `git -C <fork-arbeitsbaum> merge-base --is-ancestor <F3a> <F4c> && echo ok` und dasselbe für `<F3b>`, `<F4>` und
-  `<F4b>`.
+  Repos in der Tabelle (`<S1e>`, `<F4f>`, `<V6b>`). Im Fork zusätzlich, dass der Kopf die übrigen Commits enthält:
+  `git -C <fork-arbeitsbaum> merge-base --is-ancestor <F3a> <F4f> && echo ok` und dasselbe für `<F3b>`, `<F4>`,
+  `<F4b>`, `<F4c>`, `<F4d>` und `<F4e>`. In Sales ebenso für `<S1>`, `<S1b>`, `<S1c>` und `<S1d>` gegen `<S1e>`.
 - vibemind-os: Auf `cc/orga-1c` liegen über dem Code auch die Doku-Commits dieser Liste. Darum hier
   `git -C <arbeitsbaum-os> merge-base --is-ancestor <R2c> cc/orga-1c && echo ok` (der letzte Code-Commit der Tabelle;
   ebenso für `<R2a>`, `<R2b>`, `<K5>` und `<B5>`), dann
@@ -196,6 +204,36 @@ zeigt `direkt` (ohne Groß- und Kleinschreibung). Jeder andere Wert oder keine Z
   `git -C <arbeitsbaum-os> diff --stat <R2c> cc/orga-1c`. Der `diff --stat` nennt höchstens die Datei
   `docs/operations/2026-12-16-orga-marken-welle-1c-ausrollen.md`. Nennt er eine andere Datei, ist nach dem Bau Code
   dazugekommen: anhalten, die Tabelle wird erst nachgezogen.
+
+**f) Die Marke des Ladens ist genau der Kurzname der Hauptmarke.** Nach Schritt 6 schickt die App den Kurznamen jeder
+aktiven Marke mit, auch den der Hauptmarke. Im Direkt-Modus trägt dann praktisch jede Übergabe ein `marke`. Sales
+nimmt es nur an, wenn es gleich `MARKETING_MANDANT` ist oder in der Liste steht. Weichen `MARKETING_MANDANT` und der
+Kurzname der Hauptmarke ab, bekommt nach Schritt 6 jede Übergabe der Hauptmarke „nicht freigegeben“. Darum gilt hier
+die strenge Regel: genau gleich, auch in der Großschreibung (Sales selbst vergleicht ohne Großschreibung; das reicht
+für diese Liste nicht).
+
+Woher der Kurzname kommt: Die App übernimmt den Kurznamen jeder Marke unverändert vom Zugangsdienst (Feld `slug`), und
+der liest ihn aus `zugang.organisation`, Spalte `kurzname`. Die Kurznamen zeigt die Abfrage der Vorbedingung, Punkt 1
+(wie Welle 1b, Schritt 1 a)). Welcher davon die Hauptmarke ist, nennt der Betreiber; er wird hier
+`<kurzname-hauptmarke>`. Die Prüfungen zählen nur und geben den Wert von `MARKETING_MANDANT` nie aus. Auf dem `<mini-pc>`:
+
+```
+printf '%s\n' "BEGIN READ ONLY;" "SELECT count(*) FROM zugang.organisation WHERE art = 'marke' AND kurzname = '<kurzname-hauptmarke>';" "ROLLBACK;" | <psql>
+```
+
+Erwartung `1`. Auf der `<vm>`, für jeden laufenden Sales-Container, der die Marke liest, und für die `.env`:
+
+```
+for c in <praefix>-mcp <praefix>-ui <praefix>-auftrag-bote; do
+  printf '%s ' "$c"; docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" | grep -cxF 'MARKETING_MANDANT=<kurzname-hauptmarke>'
+done
+grep -cxF 'MARKETING_MANDANT=<kurzname-hauptmarke>' ~/sales-claw/.env
+```
+
+Erwartung: jede Zeile `1` (ein Container, der nicht läuft, fehlt in der Ausgabe von `docker inspect` und zählt nicht).
+Eine Zeile der `.env` mit Wagenrücklauf am Ende zählt als ungleich. **Bei Abweichung anhalten.** Der Betreiber
+entscheidet, welcher Wert gilt. Kein Schritt dieser Liste und kein Code gleicht die Schreibweise an. Weitere Läden:
+dieselbe Prüfung mit `deploy/laeden/<laden>.env` und ihren Containern.
 
 ## Vor Schritt 1: Zusammenführen und Pushen
 
@@ -237,8 +275,8 @@ sich mit dem Schlüssel der Herkunft `rowboat` ausweist, wie bisher.
 `docs/operations/2026-12-10-werkbank-selbstlauf-ausrollen.md`, 3d und 3e):
 
 1. Lesen: `git -C ~/sales-claw fetch origin`, dann `git -C ~/sales-claw log --oneline HEAD..origin/feat/stufe-1-fundament`
-   und `git -C ~/sales-claw merge-base --is-ancestor <S1d> origin/feat/stufe-1-fundament && echo ok` (`<S1d>`
-   enthält `<S1c>`, `<S1b>` und `<S1>`). Steht dort mehr als `<S1>`, `<S1b>`, `<S1c>`, `<S1d>` und ihr Merge:
+   und `git -C ~/sales-claw merge-base --is-ancestor <S1e> origin/feat/stufe-1-fundament && echo ok` (`<S1e>`
+   enthält `<S1d>` bis `<S1>`). Steht dort mehr als `<S1>`, `<S1b>`, `<S1c>`, `<S1d>`, `<S1e>` und ihr Merge:
    **anhalten und den Betreiber fragen.**
 2. `git -C ~/sales-claw merge --ff-only origin/feat/stufe-1-fundament` (auf dem Zweig bleiben, nie losgelöst). Die
    laufenden Container ändern sich dadurch nicht.
@@ -270,9 +308,10 @@ auch kein `MARKETING_OS`.
 - Die neue Compose-Datei wirkt, die Liste ist leer:
   `docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' <praefix>-mcp | grep '^MARKETING_MANDANTEN_ERLAUBT='`
   zeigt `MARKETING_MANDANTEN_ERLAUBT=` ohne Wert. Dasselbe für `<praefix>-ui` und `<praefix>-auftrag-bote`.
-- Der neue Stand ist da: `git -C ~/sales-claw merge-base --is-ancestor <S1d> HEAD && echo ok`, und in
+- Der neue Stand ist da: `git -C ~/sales-claw merge-base --is-ancestor <S1e> HEAD && echo ok` (`<S1e>` ändert nur
+  Tests; der Code ist der von `<S1d>`), und in
   `~/sales-claw/sales-mcp/video_uebergabe.py` zeigen `grep -c '"marke" not in konzept'` (Stand `<S1b>`),
-  `grep -cF 'def schluessel('` (Stand `<S1c>`) und `grep -cF '{**inhalt, "firma": ""}'` (Stand `<S1d>`, bei `<S1c>`
+  `grep -cF 'def schluessel('` (Stand `<S1c>`) und `grep -cF '{**inhalt, "firma": ""}'` (ab Stand `<S1d>`, bei `<S1c>`
   `0`) je mindestens `1`.
 - Die nächste echte Übergabe entsteht wie bisher, und die Antwort von Sales nennt in `marke` die Marke des Ladens. Im
   Agenten sichtbar wird `marke` erst ab Schritt 2; der alte Dienst Rowboat-Aufträge reicht das Feld nicht durch. Eine
@@ -481,7 +520,7 @@ nur: `git -C ~/marketing-os status | head -1`, und `git -C ~/marketing-os rev-pa
 
 Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
-## Schritt 4: Rowboat-Server, schmal (`<F3a>` bis `<F4c>`)
+## Schritt 4: Rowboat-Server, schmal (`<F3a>` bis `<F4f>`)
 
 **Stand vorher:** Am Rowboat-Server läuft seit dem 15.12. das Bündel aus Fork `d4d2eeb37`, mit Pfadgrenze (Rückweg-Liste,
 0a). Liest nur, auf der VM in `~/rowboat-headless`: `sha256sum app/rowboat-server.cjs` als `<vorher-sha>` notieren;
@@ -491,7 +530,9 @@ Pfade, nie einen Schlüssel).
 **Was:** Geändert ist der Kern (Pakete `shared` und `core`), nicht nur der Server. Der Kern trägt die Marke am Lauf.
 Beim Werkzeug `video_auftrag_aus_konzept` verwirft er ein `marke` des Modells und setzt die Marke des Laufs, oder
 entfernt `marke`, wenn keine aktiv ist. Eine neue Nachricht steuert einen laufenden Lauf nur, wenn sie dieselbe
-Marke trägt; sonst wartet sie (siehe Bekannte Grenzen, „Nachrichten während eines laufenden Laufs“).
+Marke trägt; sonst wartet sie (siehe Bekannte Grenzen, „Nachrichten während eines laufenden Laufs“). Scheitert der
+laufende Lauf, läuft eine wartende Nachricht danach als eigener Lauf (`<F4e>`). Ein Unteragent, den ein Lauf mit
+Marke startet, trägt die Marke dieses Laufs (`<F4d>`).
 
 Der Server wertet den Kopf `x-vibemind-organisation` nur beim vollen Besitzer-Schlüssel aus, und dort bei jeder
 Anfrage, nicht nur bei `/rpc/`. Fehlt der Kopf, läuft alles wie bisher. Ist er ungültig, leer oder doppelt da,
@@ -505,7 +546,7 @@ bis 31 Zeichen).
 und kopiert dazu Shim, Werkzeuge, Aufträge und Skills mit. So wurde der Server zuletzt am 15.12. getauscht.
 
 **a) Bau am PC, im `<fork-arbeitsbaum>`.** Nicht im `<rowboat-checkout-pc>`: Dort läuft die Einbettung. Lesen:
-`git -C <fork-arbeitsbaum> rev-parse --short HEAD` zeigt `<F4c>`, `git -C <fork-arbeitsbaum> status --short` zeigt
+`git -C <fork-arbeitsbaum> rev-parse --short HEAD` zeigt `<F4f>`, `git -C <fork-arbeitsbaum> status --short` zeigt
 nichts Fremdes (eine `.snap`-Datei mit nur anderen Zeilenenden darf bleiben; nicht committen). Dann übersetzen, der
 Kern zuerst. Direkt mit `tsc`, nicht mit dem Paket-Build, der vorher `dist` löscht:
 
@@ -518,8 +559,9 @@ cd <fork-arbeitsbaum>\apps\x\apps\server     ; node scripts/build-headless.mjs
 ```
 
 Erfolg: kein neuer Fehler von `tsc` (beim Kern höchstens die bekannten alten). `dist-headless\rowboat-server.cjs`
-existiert. Darin stehen `invalid_organisation` (Server), `into the arguments yourself` (Kern, Fähigkeit `konzept`) und
-weiter `limits the file channels` (Pfadgrenze), je mindestens einmal; prüfen mit `Select-String -SimpleMatch`.
+existiert. Darin stehen `invalid_organisation` (Server), `into the arguments yourself` (Kern, Fähigkeit `konzept`),
+`closeStranded` (Kern, erst ab `<F4e>`; ein Bündel aus `<F4c>` hat es nicht) und weiter `limits the file channels`
+(Pfadgrenze), je mindestens einmal; prüfen mit `Select-String -SimpleMatch`.
 `dist-headless\package.json` hat nur `node-pty` als Abhängigkeit. Prüfsumme notieren:
 `Get-FileHash -Algorithm SHA256 dist-headless\rowboat-server.cjs` als `<neu-sha>`.
 
@@ -588,7 +630,8 @@ docker compose up -d --no-deps rowboat-server
   [ "$start" -gt "$buendel" ] && echo "ok: Prozess nach dem Buendel gestartet" || echo "ANHALTEN: Prozess aelter als Buendel"
   ```
 
-- `docker compose exec -T rowboat-server grep -cF 'invalid_organisation' rowboat-server.cjs` und
+- `docker compose exec -T rowboat-server grep -cF 'invalid_organisation' rowboat-server.cjs`,
+  `docker compose exec -T rowboat-server grep -cF 'closeStranded' rowboat-server.cjs` (Stand `<F4f>`) und
   `docker compose exec -T rowboat-server grep -cF 'limits the file channels' rowboat-server.cjs` zeigen je mindestens
   `1`. `scoped-key list` zeigt dasselbe wie vorher, Einträge mit `paths=` weiter mit `paths=`.
 - **Kopf-Probe. Diese Probe führt der Betreiber selbst aus,** weil sie den Besitzer-Schlüssel braucht. Der Schlüssel
@@ -640,12 +683,15 @@ vollen Bau, im Checkout, aus dem gebaut würde (`<rowboat-checkout-pc>`):
 ```
 Select-String -LiteralPath <rowboat-checkout-pc>\spaces\rowboat\rowboat\apps\x\apps\server\src\server.ts -SimpleMatch 'x-vibemind-organisation'
 Select-String -LiteralPath <rowboat-checkout-pc>\spaces\rowboat\rowboat\apps\x\packages\core\src\mcp\mcp.ts -SimpleMatch 'argumenteMitMarke'
+Select-String -LiteralPath <rowboat-checkout-pc>\spaces\rowboat\rowboat\apps\x\packages\core\src\runtime\sessions\sessions.ts -SimpleMatch 'closeStranded'
 ```
 
-Die erste Suche prüft den Server, die zweite den Kern (`argumenteMitMarke` kam mit `<F3a>` bis `<F4c>` dazu und
-stand vorher nicht in `mcp.ts`). Ein halber Abgleich, der nur den Server bringt, fällt so auf. Kein Treffer in einer
-der beiden Suchen heißt: Die gepinnte Kopie kennt 1c nicht oder nur zum Teil, **nicht bauen**. Erst je mindestens ein
-Treffer in beiden erlaubt den vollen Bau, und auch dann nur mit eigenem Ja. Muss trotzdem gebaut werden: vorher Schritt 5 rückwärts.
+Die erste Suche prüft den Server, die zweite den Kern (`argumenteMitMarke` kam mit der Welle dazu und stand vorher
+nicht in `mcp.ts`), die dritte den Kopf des Forks (`closeStranded` gibt es erst ab `<F4e>`). Ein halber Abgleich, der
+nur den Server bringt oder auf einem älteren Stand des Forks endet, fällt so auf. Kein Treffer in einer der drei
+Suchen heißt: Die gepinnte Kopie kennt 1c nicht oder nur zum Teil, **nicht bauen**. Erst je mindestens ein Treffer in
+allen drei erlaubt den vollen Bau, und auch dann nur mit eigenem Ja. Muss trotzdem gebaut werden: vorher Schritt 5
+rückwärts.
 
 Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
@@ -654,7 +700,8 @@ Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schrit
 **Vorher prüfen** (liest nur): Schritt 4 ist durch und geprüft, auch die Kopf-Probe und „Prozess jünger als Bündel“.
 Sonst nicht weiter. In die Liste kommen nur Marken aus Voraussetzung b) und c), und nur solche, für die die Grenze
 „Zugriff über die Shell“ (unten, Bekannte Grenzen) hinnehmbar ist. Die Marke des Ladens selbst muss nicht in die
-Liste. **Stand vorher:** `grep -c '^MARKETING_MANDANTEN_ERLAUBT=' ~/sales-claw/.env` notieren.
+Liste, wenn Voraussetzung f) stimmt (`MARKETING_MANDANT` ist genau der Kurzname der Hauptmarke). **Stand vorher:**
+`grep -c '^MARKETING_MANDANTEN_ERLAUBT=' ~/sales-claw/.env` notieren.
 
 **Was:** Ab hier ist neu möglich: ein Auftrag für eine Marke der Liste, wenn Rowboat-Aufträge sie als Feld
 `konzept.marke` schickt. Das tut es nur, wenn der Kern die aktive Marke der App als Argument setzt, also erst, wenn die
@@ -712,6 +759,8 @@ Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schrit
 
 **Vorher prüfen** (liest nur): Schritt 1 bis 5 sind durch. Voraussetzung d) stimmt (Direkt-Modus). Die Liste ist
 gesetzt oder bewusst leer; mit leerer Liste bekommt jede andere Marke in Rowboat den Satz „nicht freigegeben“.
+Voraussetzung f) noch einmal, mit den Containern aus Schritt 1 und 5: Ab diesem Schritt hängt jede Übergabe der
+Hauptmarke daran. Bei Abweichung anhalten.
 **Stand vorher:** `git -C <betriebs-voice> rev-parse --short HEAD` als `<vorher>` notieren.
 
 **Alte Übergaben nachsehen** (liest nur, auf dem `<mini-pc>`), bevor die Koordination überträgt. Ab diesem Schritt
@@ -807,10 +856,33 @@ Force-Push). Server und Sales dürfen bleiben: Ohne Kopf verhält sich alles wie
 
 Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schritt.
 
-## Schritt 7: Probe mit einer zweiten Marke
+## Schritt 7: Proben mit der Hauptmarke und mit einer zweiten Marke
 
-**Braucht ein eigenes Ja,** weil dabei das Sprachmodell (Abo) und ElevenLabs laufen. Die Probe verbraucht einen
-Platz der Tagesgrenze für Videos in Sales und Plätze der Tagesgrenze für gesprochene Szenen.
+**Jede der beiden Proben braucht ein eigenes Ja,** weil dabei ein Rowboat-Lauf, das Sprachmodell (Abo) und
+ElevenLabs laufen und ein echter Auftrag entsteht. Jede Probe verbraucht einen Platz der Tagesgrenze für Videos in
+Sales und Plätze der Tagesgrenze für gesprochene Szenen. Die Tagesgrenze gilt für alle Marken zusammen.
+
+### Probe A: der Hauptweg
+
+Die nächste Übergabe unter der Hauptmarke. Nach Schritt 6 trägt sie ein `marke`, und Sales nimmt es nur über
+`MARKETING_MANDANT` an (Voraussetzung f). Probe A läuft vor Probe B.
+
+**Ablauf:** In der App die Hauptmarke aktiv setzen, in Rowboat einen neuen Chat öffnen und ein Konzept als Video
+übergeben lassen.
+
+**Erwartung:**
+
+1. Rowboat sagt „Auftrag angelegt“ und nennt `<kurzname-hauptmarke>`. Kein Satz „nicht freigegeben“.
+2. Auf der `<vm>`: `tail -n 1 ~/rowboat-headless/auftraege-log/auftraege.log` endet auf
+   `marke=<kurzname-hauptmarke>`.
+3. Im Auftragsbuch auf dem `<mini-pc>` dieselbe Abfrage wie unten in Probe B, Punkt 4: dieselben 8 Zeichen wie die
+   Antwort, und der Mandant ist die Marke des Ladens (`<laden-marke>`, nach Voraussetzung f) gleich
+   `<kurzname-hauptmarke>`).
+
+Bei „nicht freigegeben“ oder einer anderen Abweichung: anhalten, Schritt 6 rückwärts (die App schickt dann keine Marke
+mehr, und alles verhält sich wie vor Welle 1c), dann den Befund der Koordination geben.
+
+### Probe B: eine zweite Marke
 
 **Vorher prüfen** (liest nur): `<marke-b>` steht in der Liste (Schritt 5) und ist eingerichtet (Voraussetzung b und
 c). Für `<marke-b>` gibt es keinen Behelf-Eintrag; sonst zeigt das Video bis Schritt 8 das Aussehen des Behelfs. Aus
@@ -888,13 +960,15 @@ bei der Marke, unter der sie angelegt wurden.
      $plus = @($d | Where-Object { $_ -match '^\+' -and $_ -notmatch '^\+\+\+ ' })
      $minus = @($d | Where-Object { $_ -match '^-' -and $_ -notmatch '^--- ' })
      "hinzugefuegt: $($plus.Count), davon nicht nur Klammer: $(@($plus | Where-Object { $_.Substring(1) -notmatch '^\s*\}\s*$' }).Count), geloescht: $($minus.Count)"
-     $minus | ForEach-Object { [regex]::Matches($_, '\$(env:)?\w+|\b[A-Z][A-Z0-9_]{2,}(?=\s*=)') | ForEach-Object Value } | Sort-Object -Unique
+     $minus | ForEach-Object { if ($_ -match '^-\s*(\$env:\w+|[A-Z][A-Z0-9_]{2,})\s*=') { $Matches[1] } } | Sort-Object -Unique
      git -C <marketing-checkout-pc> diff --name-only
      ```
 
      Erwartung: Die Zahl der hinzugefügten Zeilen ist 0 oder 1, und die hinzugefügte Zeile passt auf
      `^\s*\}\s*$` (also „davon nicht nur Klammer: 0“). Die Liste der Variablennamen nennt nur
-     `WERKBANK_ERKLAER_MARKEN` (im Startskript ein Schlüssel der Umgebung des Arbeiters, `NAME = …`). Die letzte
+     `WERKBANK_ERKLAER_MARKEN` (im Startskript ein Schlüssel der Umgebung des Arbeiters, `NAME = …`). Das Muster
+     greift nur am Anfang einer gelöschten Zeile, so gibt es nie ein großgeschriebenes Wort aus dem Wert aus (an der
+     Änderung von `<B5>` geprüft: sieben gelöschte Zeilen, ein Name). Die letzte
      Zeile nennt nur das Startskript. Die Ausgabe enthält nur Zahlen und Variablennamen, keinen Wert. Geht die
      Klammer stattdessen an das Ende der vorhergehenden, unveränderten Zeile, ist das eine geänderte Zeile mit anderem
      Inhalt und nicht erlaubt; dann **anhalten.**
@@ -935,7 +1009,10 @@ Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schrit
 - **Wo keine aktive Marke ankommt:** bei der alten App, im Embed-Modus von Rowboat, bei Hintergrund-Läufen und bei
   Aufrufen ohne Lauf. Dort verhält sich alles wie vor Welle 1c: Ein Auftrag entsteht nur für die Marke des Ladens;
   nennt das Konzept eine andere Firma, lehnt Sales ab. Die Freigabeliste wirkt dort nicht. Hintergrund-Läufe von
-  Rowboat rufen das Werkzeug weiter ohne Rückfrage auf, wie vor Welle 1c.
+  Rowboat rufen das Werkzeug weiter ohne Rückfrage auf, wie vor Welle 1c, und bleiben ohne Marke. Ein Unteragent, den
+  ein Lauf mit aktiver Marke startet, trägt dagegen die Marke dieses Laufs (`<F4d>`); was das Modell ihm als Marke
+  mitgibt, wirkt nicht. Ein Unteragent startet keine weiteren Unteragenten (Tiefe 1); die Marke gilt deshalb genau für
+  Lauf und Kind.
 - **Doppelschutz je Marke:** Dasselbe Konzept wird für dieselbe Marke nur einmal angelegt, solange seine Übergabe
   offen ist oder sein Auftrag läuft, gleich ob es mit oder ohne aktive Marke eingereicht wird. Dasselbe Konzept für
   zwei verschiedene Marken sind zwei Aufträge.
@@ -954,8 +1031,12 @@ Wartet auf das Absegnen des Betreibers. Der Rückweg steht oben in diesem Schrit
   Schlüssel enthält jetzt den Namen. Darum `MARKETING_MANDANT` nur ändern, wenn keine Übergabe offen ist und kein
   Auftrag aus ihr läuft (die Abfrage aus Schritt 6 ohne die Bedingungen zu `firma` und `marke`).
 - **Wissen nicht getrennt:** Das Wissen in Rowboat ist nicht nach Marken getrennt (Stufe 2).
-- **Zugriff über die Shell:** Ein Agent mit Shell-Zugriff kann den Dienst Rowboat-Aufträge direkt über seine lokale
-  Adresse ansprechen, am Kern vorbei. Dann begrenzt nur die Liste in Sales, zwischen welchen Marken gewählt werden
+- **Tagesgrenzen für alle Marken zusammen:** Die Tagesgrenzen gelten für alle Marken zusammen, denn gezählt wird je
+  Absender und Laden, nicht je Marke.
+- **Lauf-Protokoll von Rowboat:** Es zeigt die Eingabe des Modells, nicht die vom Kern gesetzte Marke; maßgeblich ist
+  das Protokoll des Auftragsdienstes (`marke=…`).
+- **Zugriff über die Shell:** Ein Agent mit Shell-Zugriff kann den Dienst Rowboat-Aufträge direkt ansprechen, am Kern
+  vorbei. Dann begrenzt nur die Liste in Sales, zwischen welchen Marken gewählt werden
   kann. In die Liste gehören deshalb nur Marken, für die das hinnehmbar ist.
 - **Eintrag des Auftragsdienstes:** Betriebsregel: Der Eintrag des Dienstes Rowboat-Aufträge wird ausschließlich mit
   lokaler Adresse geführt, wie in `mcp-eintrag.json`. Nur so erkennt der Kern den Dienst und setzt die Marke.
@@ -974,7 +1055,9 @@ läuft danach als eigener Lauf mit ihrer eigenen Marke.
    eine Freigabefrage geht immer direkt an den Lauf, der gefragt hat, gleich welche Marke gerade gewählt ist. Es
    entsteht keine Sackgasse.
 3. **Abbruch:** Wird der Lauf abgebrochen, kommen die wartenden Nachrichten in das Eingabefeld zurück.
-4. **Neustart des Servers:** Die Warteschlange liegt nur im Speicher. Ein Neustart des Rowboat-Servers verwirft
+4. **Gescheiterter Lauf:** Scheitert der laufende Lauf, auch an einem Fehler der Infrastruktur, läuft die wartende
+   Nachricht danach als eigener Lauf mit ihrer eigenen Marke (`<F4e>`). Sie bleibt nicht mehr stehen.
+5. **Neustart des Servers:** Die Warteschlange liegt nur im Speicher. Ein Neustart des Rowboat-Servers verwirft
    wartende Nachrichten ohne Meldung. Das galt schon vor dieser Welle. Darum prüft Schritt 4 b) vor dem Tausch, dass
    kein Lauf arbeitet und nichts wartet; dasselbe gilt für seinen Rückweg.
 
@@ -995,7 +1078,7 @@ zu dieser Welle.
    einem Konflikt oder einer unerklärten Abweichung wird angehalten. Den Neustart der App macht der Betreiber.
 3. **Behelf-Eintrag im Betriebs-Startskript** (Schritt 8): Passt der Patch nicht, entfernt die Koordination den
    Eintrag von Hand unter den vier Bedingungen dort; sonst wird angehalten. Der Wert wird nie ausgegeben.
-4. **Gepinnte Rowboat-Kopie in vibemind-os:** `spaces/rowboat/rowboat` und `UPSTREAM.md` kennen `<F3a>` bis `<F4c>`
+4. **Gepinnte Rowboat-Kopie in vibemind-os:** `spaces/rowboat/rowboat` und `UPSTREAM.md` kennen `<F3a>` bis `<F4f>`
    nicht. Der Abgleich (mit `spaces/rowboat/scripts/sync_desktop.py`) ist nicht Teil von 1c. Er wird eine eigene
    Aufgabe der Koordination nach Schritt 7, in einem eigenen Arbeitsbaum auf dem Betriebsstand, mit eigenem Ja des
    Betreibers für `master`. Bis er steht, gilt die Sperre aus Schritt 4 („kein volles `bauen.ps1`“), die die
