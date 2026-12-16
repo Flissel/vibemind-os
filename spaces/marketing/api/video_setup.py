@@ -418,10 +418,14 @@ def _figur_bild(roh) -> tuple[bytes, tuple[int, int]]:
         fmt = "JPEG"
     else:
         raise HTTPException(422, FIGUR_KEIN_BILD)
-    from PIL import Image, ImageOps, UnidentifiedImageError
+    # Ein JPEG mit MPF-Kopf (Mehrbild, etwa vom Handy) oeffnet Pillow als MPO; es gilt als JPEG (erstes Bild)
+    formate = ("PNG",) if fmt == "PNG" else ("JPEG", "MPO")
+    from PIL import Image, ImageOps
+    # Der ganze Pillow-Block: jede Ausnahme ausser dem eigenen Satz ist ein beschaedigtes Bild (Pillow wirft auch
+    # SyntaxError, etwa bei falscher Pruefsumme eines Blocks oder kaputten Aufnahmedaten, und struct.error)
     try:
         with Image.open(io.BytesIO(roh)) as bild:
-            if bild.format != fmt:
+            if bild.format not in formate:
                 raise HTTPException(422, FIGUR_KAPUTT)
             breite, hoehe = bild.size
             if max(breite, hoehe) > FIGUR_KANTE_MAX:
@@ -434,14 +438,15 @@ def _figur_bild(roh) -> tuple[bytes, tuple[int, int]]:
             gedreht = ImageOps.exif_transpose(bild)   # so, wie das Bild aufgenommen wurde
             groesse = gedreht.size
             klein = gedreht.convert("RGBA").resize((FIGUR_KANTE, FIGUR_KANTE), Image.Resampling.LANCZOS)
+        # neu aus den Bildpunkten gebaut: keine Aufnahmedaten (EXIF), kein Text, kein Farbprofil im Ergebnis
+        sauber = Image.frombytes("RGBA", klein.size, klein.tobytes())
+        aus = io.BytesIO()
+        sauber.save(aus, "PNG", optimize=True)
     except HTTPException:
         raise
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+    except Exception as f:
+        log.info("Figuren: Bild abgewiesen (%s)", type(f).__name__)
         raise HTTPException(422, FIGUR_KAPUTT)
-    # neu aus den Bildpunkten gebaut: keine Aufnahmedaten (EXIF), kein Text, kein Farbprofil im Ergebnis
-    sauber = Image.frombytes("RGBA", klein.size, klein.tobytes())
-    aus = io.BytesIO()
-    sauber.save(aus, "PNG", optimize=True)
     return aus.getvalue(), groesse
 
 
@@ -482,7 +487,7 @@ def _ordner_belegen(figuren: str, kandidaten: list[str]) -> tuple[str, str]:
         for kennung in kandidaten:
             if kennung in belegt:
                 continue
-            ordner = os.path.join(figuren, kennung)
+            ordner = os.path.join(figuren, _figur_kennung(kennung))   # nur nach dem Muster in einen Pfad
             try:
                 os.mkdir(ordner, 0o755)
             except FileExistsError:
@@ -517,6 +522,7 @@ def figur_anlegen(mandant: str, name: str, bilder: list[bytes], von: str) -> dic
     dateien = [png for png, _ in geprueft] * (3 if len(geprueft) == 1 else 1)
     fassung = hashlib.sha256(b"".join(dateien)).hexdigest()
     kennung, ordner = _ordner_belegen(_figuren_wurzel(), _figur_kandidaten(name))
+    db_gerufen = False
     try:
         try:
             for teil, png in zip(FIGUR_BILDER, dateien):
@@ -525,12 +531,18 @@ def figur_anlegen(mandant: str, name: str, bilder: list[bytes], von: str) -> dic
         except OSError as f:
             log.warning("Figuren: Bilder nicht abgelegt (%s)", type(f).__name__)
             raise HTTPException(503, FIGUR_ABLAGE)
+        db_gerufen = True
         zeile = _schreiben_117(lambda:
             f"SELECT marketing.video_figur_anlegen({lit(kennung)}, {lit(name)}, {lit(m)}, {len(bilder)}::smallint, "
             f"{lit(fassung)}, NULL, {lit(v)}) AS k")
         if zeile.get("k") != kennung:
             raise HTTPException(503, _NICHT_ERREICHBAR)
-    except BaseException:
+    except BaseException as f:
+        # Eine 503 der Datenbank ist mehrdeutig: das Anlegen kann trotzdem committet sein. Die Dateien gehen dennoch
+        # (kein Nachlesen); dann bleibt eine Figur ohne Bilder stehen, bis der Betreiber sie loescht.
+        if db_gerufen and isinstance(f, HTTPException) and f.status_code == 503:
+            log.warning("Figuren: Anlegen mit unklarem Ausgang, Bilder entfernt; eine Figur ohne Bilder kann stehen "
+                        "bleiben")
         shutil.rmtree(ordner, ignore_errors=True)    # der Ordner ist eben hier angelegt worden, also der eigene
         raise
     return {"kennung": kennung, "name": name, "fassung": fassung, "bilder": len(bilder)}

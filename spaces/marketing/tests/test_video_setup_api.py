@@ -7,7 +7,12 @@ import json
 import logging
 import os
 import re
+import struct
 import urllib.error
+import urllib.request
+import urllib.response
+import zlib
+from email.message import Message
 
 import pytest
 from fastapi import HTTPException
@@ -595,6 +600,85 @@ def test_figur_db_fehler_raeumt_dateien(db, ablage, fehler, status):
     assert list((ablage / "_figuren").iterdir()) == []
 
 
+def test_figur_db_mehrdeutig_logzeile(db, ablage, caplog):
+    # 503 nach moeglichem Commit: die Dateien gehen trotzdem, eine Logzeile ohne Inhalte der Marke sagt es
+    db.fehler = [None, RuntimeError("psql failed: connection reset")]
+    with caplog.at_level(logging.WARNING), pytest.raises(HTTPException):
+        video_setup.figur_anlegen("vibemind", "Eule", [_png()], "Betreiber")
+    assert "ohne Bilder" in caplog.text
+    assert "vibemind" not in caplog.text and "eule" not in caplog.text.lower()
+    caplog.clear()
+    # eine klare Ablehnung der Datenbank ist nicht mehrdeutig: keine solche Zeile
+    db.fehler = [None, RuntimeError("psql failed: ERROR:  Figuren: Höchstens 20 eigene Figuren je Marke.")]
+    with caplog.at_level(logging.WARNING), pytest.raises(HTTPException):
+        video_setup.figur_anlegen("vibemind", "Eule", [_png()], "Betreiber")
+    assert "ohne Bilder" not in caplog.text
+
+
+def test_figur_kennung_vor_dem_pfad_geprueft(db, ablage, monkeypatch):
+    # nur Kennungen nach dem Muster gehen in einen Pfad, auch wenn die Ableitung aus dem Namen einmal irrt
+    monkeypatch.setattr(video_setup, "_figur_kandidaten", lambda name: ["../aussen", "eule"])
+    db.antworten = [[]]
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_anlegen("vibemind", "Eule", [_png()], "Betreiber")
+    assert e.value.status_code == 422 and e.value.detail == video_setup.FIGUR_KENNUNG
+    assert not (ablage / "aussen").exists() and list((ablage / "_figuren").iterdir()) == []
+    assert len(db.sql) == 1                                  # kein Anlegen in der Datenbank
+
+
+def _chunk(art: bytes, daten: bytes) -> bytes:
+    return len(daten).to_bytes(4, "big") + art + daten + zlib.crc32(art + daten).to_bytes(4, "big")
+
+
+def test_figur_verfaelschte_idat_pruefsumme_422(db):
+    roh = bytearray(_png())
+    i = roh.index(b"IDAT")
+    laenge = int.from_bytes(roh[i - 4:i], "big")
+    roh[i + 4 + laenge] ^= 0xFF                              # erstes Byte der Pruefsumme
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_bild_pruefen(bytes(roh))
+    assert e.value.status_code == 422 and e.value.detail == video_setup.FIGUR_KAPUTT
+
+
+def test_figur_kaputtes_exif_422(db):
+    # PNG mit kaputtem eXIf-Block: Pillow wirft beim Drehen nach den Aufnahmedaten SyntaxError ("not a TIFF file")
+    png = _png()
+    i = png.index(b"IDAT") - 4
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_bild_pruefen(png[:i] + _chunk(b"eXIf", b"kein TIFF, nur Unsinn") + png[i:])
+    assert e.value.status_code == 422 and e.value.detail == video_setup.FIGUR_KAPUTT
+
+
+def test_figur_jpeg_mit_kaputtem_exif_nie_500(db, monkeypatch):
+    # Ein JPEG mit kaputtem Exif nimmt Pillow (11.3) hin: das Bild kommt sauber heraus, der Unsinn nicht
+    jpg = io.BytesIO()
+    Image.new("RGB", (700, 700), (10, 120, 200)).save(jpg, "JPEG")
+    app1 = b"Exif\x00\x00kein TIFF, nur Unsinn"
+    roh = jpg.getvalue()[:2] + b"\xff\xe1" + (len(app1) + 2).to_bytes(2, "big") + app1 + jpg.getvalue()[2:]
+    neu = video_setup.figur_bild_pruefen(roh)
+    assert _bild(neu).size == (640, 640) and b"Unsinn" not in neu
+    # wirft Pillow an dieser Stelle doch (andere Fassung, anderes Exif): ein beschaedigtes Bild, nie eine rohe Ausnahme
+    from PIL import ImageOps
+    for fehler in (SyntaxError("not a TIFF file"), struct.error("unpack requires a buffer"), KeyError(274)):
+        def drehen(bild, fehler=fehler):
+            raise fehler
+        monkeypatch.setattr(ImageOps, "exif_transpose", drehen)
+        with pytest.raises(HTTPException) as e:
+            video_setup.figur_bild_pruefen(roh)
+        assert e.value.status_code == 422 and e.value.detail == video_setup.FIGUR_KAPUTT
+
+
+def test_figur_mehrbild_jpeg_gilt_als_jpeg(db):
+    # ein JPEG mit MPF-Kopf (Mehrbild, etwa von Handys) oeffnet Pillow als MPO; genommen wird das erste Bild
+    buf = io.BytesIO()
+    erstes, zweites = Image.new("RGB", (700, 700), (200, 10, 10)), Image.new("RGB", (700, 700), (10, 200, 10))
+    erstes.save(buf, "MPO", save_all=True, append_images=[zweites])
+    roh = buf.getvalue()
+    assert roh.startswith(b"\xff\xd8\xff") and _bild(roh).format == "MPO"
+    neu = _bild(video_setup.figur_bild_pruefen(roh))
+    assert neu.size == (640, 640) and neu.getpixel((320, 320))[0] > 150      # rot: das erste Bild
+
+
 def test_figur_ohne_ablage_503(db, monkeypatch):
     monkeypatch.delenv(medienablage.ENV, raising=False)
     with pytest.raises(HTTPException) as e:
@@ -893,6 +977,45 @@ def test_probe_umleitung_404(db):
         assert [a[0] for a in oeffnen.aufrufe] == [adresse]
     # die Vorgabe folgt keiner Umleitung
     assert video_setup._KeineUmleitung().redirect_request(None, None, 302, "Found", {}, "https://x") is None
+
+
+def _netz_nachbauen(monkeypatch) -> list[str]:
+    """https_open des echten Oeffners liefert ohne Netz: erst eine 302 auf einen fremden Rechner, danach Ton.
+    Gibt die Liste der wirklich angefragten Adressen zurueck."""
+    angefragt: list[str] = []
+
+    def https_open(self, req):
+        angefragt.append(req.full_url)
+        kopf = Message()
+        if len(angefragt) == 1:
+            kopf["Location"] = "https://fremd.example.org/umgeleitet.mp3"
+            antwort = urllib.response.addinfourl(io.BytesIO(b""), kopf, req.full_url, code=302)
+            antwort.msg = "Found"
+        else:
+            kopf["Content-Type"] = "audio/mpeg"
+            antwort = urllib.response.addinfourl(io.BytesIO(b"ID3-ton"), kopf, req.full_url, code=200)
+            antwort.msg = "OK"
+        return antwort
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", https_open)
+    for name in ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    return angefragt
+
+
+def test_probe_vorgabe_folgt_keiner_umleitung_ohne_netz(db, monkeypatch):
+    monkeypatch.delenv("MARKETING_STIMMPROBE_HOSTS", raising=False)
+    adresse = "https://storage.googleapis.com/probe/eins.mp3"
+    # Gegenprobe: ein gewoehnlicher Oeffner folgt der Umleitung (der Nachbau greift also wirklich)
+    angefragt = _netz_nachbauen(monkeypatch)
+    with urllib.request.build_opener().open(adresse, timeout=1) as r:
+        assert r.read() == b"ID3-ton"
+    assert angefragt == [adresse, "https://fremd.example.org/umgeleitet.mp3"]
+    # der wirkliche Oeffner des Moduls (oeffnen=None): eine Anfrage, keine Folgeanfrage, 404
+    angefragt.clear()
+    db.antworten = [[{"probe": adresse}]]
+    with pytest.raises(HTTPException) as e:
+        video_setup.stimmprobe_holen("AbCdEfGh1234")
+    assert e.value.status_code == 404 and angefragt == [adresse]
 
 
 @pytest.mark.parametrize("antwort", [FalscheAntwort(typ="text/html"), FalscheAntwort(typ=None),
