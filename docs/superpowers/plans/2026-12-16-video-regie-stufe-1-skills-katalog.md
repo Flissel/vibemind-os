@@ -1160,7 +1160,14 @@ Ein kopierter Ordner bringt keine Freigabe mit, und ein nach der Freigabe geänd
   `skill.stand`; mit `auch_entwurf` genügt weiter ein gültiger Ordner samt `bild_freigabe(skill) is None`. Die Marke
   eines Skills ist für die Markengrenze und für `freigegebene_skills` die Marke der gültigen Freigabe; nur für einen
   Entwurf unter `auch_entwurf` gilt ersatzweise `herkunft.json` (Entscheidung: `auch_entwurf` gibt es nur für
-  Probeläufe des Betreibers). Ein genannter Skill mit ungültig gewordener Freigabe ist ein `ZuordnungFehler` mit dem
+  Probeläufe des Betreibers). Grenzen des Probelaufs (Vorgabe der Koordination, 16.12.): (1) Die Marke des Auftrags
+  muss auch im Probelauf zur Marke im Herkunftsblatt passen, oder der Entwurf ist `allgemein`; ein kopierter Entwurf
+  einer anderen Marke läuft nicht für eine fremde Marke. (2) `Zuordnung` bekommt das Feld `probelauf: bool = False`;
+  es ist `True`, sobald der zugeordnete Skill keine gültige Freigabe hat und nur wegen `auch_entwurf` gilt.
+  `aussehen_waehlen` liefert als dritten Hinweis-Satz `Probelauf: Skill <name> ist nicht freigegeben.`, wenn der Skill,
+  dessen Aussehen gilt, nur wegen `auch_entwurf` gilt. (3) `auch_entwurf` ist ein Schlüsselwort der
+  Programm-Schnittstelle und steht in keiner Datei der Ablage, in keinem Auftrag und in keiner Umgebungsvariable, die
+  dieses Paket liest. Ein genannter Skill mit ungültig gewordener Freigabe ist ein `ZuordnungFehler` mit dem
   Satz aus `freigabe_stand`; als Standard-Skill gilt er als „nicht vorgegeben“ mit diesem Satz als Grund; als
   Foliensatz ergibt er den Hinweis. `zuordnung.py` liest nirgends mehr `skill.stand` oder `skill.mandant` direkt.
 - Geändert (Testhilfe): `skill_kopieren(..., stand="freigegeben")` schreibt nach allen Änderungen an der Kopie den
@@ -1201,6 +1208,10 @@ def test_nur_freigabe_schreibt_die_datei(): ...
     # Quelltext aller Module unter spaces/video/regie (ast): die Namen "freigeben" und "zuruecknehmen" kommen nur in
     # freigabe.py und freigabe_befehl.py vor; "freigaben.json" nur in ablage.py; "freigaben_datei" wird nur in
     # freigabe.py aufgerufen; kein Modul außer freigabe_befehl.py importiert freigabe_befehl
+def test_probelauf_ist_gekennzeichnet_und_bleibt_in_der_marke(tmp_path): ...
+    # Entwurf firma-a mit bestandener Bildprüfung: zuordnen(auftrag firma-a, auch_entwurf=True).probelauf is True;
+    # derselbe Skill freigegeben -> probelauf False; Auftrag firma-b mit auch_entwurf=True und genanntem Skill ->
+    # ZuordnungFehler; ohne auch_entwurf -> ZuordnungFehler mit "Entwurf"
 def test_zuordnung_liest_stand_und_marke_nicht_mehr_direkt(): ...  # ast: kein Attributzugriff .stand/.mandant auf einen Skill in zuordnung.py
 ```
 
@@ -1211,7 +1222,11 @@ def test_zuordnung_liest_stand_und_marke_nicht_mehr_direkt(): ...  # ast: kein A
   `test_regie_skill_huelle.py`. Expected: alle passed
 - [ ] **Step 5: Commit** `feat(video): Freigabe per Befehl des Betreibers, gilt fuer genau eine Fassung und eine Marke`
 
-Für Stufe 2 festgehalten (nicht in diesem Plan): Der Werkzeug-Server der Regie bekommt keinen Schreibweg in die Wurzel
+Für Stufe 2 festgehalten (nicht in diesem Plan): Kein Regie-Werkzeug hat den Schalter `auch_entwurf`, und kein Wert,
+den ein Agent oder ein Modell mitgibt, schaltet ihn ein; einschalten kann ihn nur der Betreiber beim Start eines
+Probelaufs. Was ein Probelauf erzeugt, trägt „probe“ im Dateinamen und in der Auskunft zum Video und geht nicht in
+die Abnahme für eine Veröffentlichung (Test in Stufe 2: ein Lauf mit `Zuordnung.probelauf` kann nicht zur Abnahme
+gemeldet werden). Der Werkzeug-Server der Regie bekommt keinen Schreibweg in die Wurzel
 der Ablage; der Skill-Macher schreibt nur über `entwurf_annehmen` nach `skills/<name>/`. Der Test dafür gehört in den
 Plan der Stufe 2 (kein Werkzeug schreibt `freigaben.json`, auch nicht über einen Pfad mit `..` oder einen Link).
 

@@ -552,7 +552,11 @@ ist die eine Sperre, die der Betreiber selbst hält; sie soll genau das decken, 
 - „Für alle Marken“ gibt es nur als Freigabe für `allgemein`. Die Marke kommt aus der Freigabe, nie aus einer Datei,
   die ein Modell schreibt.
 - Für Probeläufe des Betreibers mit einem Entwurf (ausdrücklich eingeschaltet) gilt ersatzweise die Marke aus dem
-  Herkunftsblatt; die Bildprüfung muss auch dann bestanden sein.
+  Herkunftsblatt; die Bildprüfung muss auch dann bestanden sein. Drei Grenzen, damit das keine Hintertür wird
+  (Vorgabe der Koordination, 16.12.): Einschalten kann den Probelauf nur der Betreiber, kein Agent, kein Modell und
+  kein Werkzeug der Regie. Die Marke des Auftrags muss zur Marke im Herkunftsblatt passen, oder der Entwurf ist
+  `allgemein`. Was ein Probelauf erzeugt, ist als Probe gekennzeichnet (Dateiname und Auskunft zum Video) und geht
+  nicht in die Abnahme für eine Veröffentlichung.
 
 Die Datei heißt `freigaben.json` und liegt neben `zuordnung.json`, nicht als Abschnitt darin: `zuordnung.json` pflegt
 der Betreiber von Hand, `freigaben.json` schreibt nur der Befehl. So überschreibt der Befehl nie etwas von Hand
