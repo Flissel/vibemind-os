@@ -6,6 +6,7 @@ Python-Kindprozess, der schlaeft und vom Programm samt Baum beendet wird.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import struct
@@ -54,14 +55,26 @@ class FalscherProzess:
         return self.returncode
 
 
-class Aufzeichner:
-    """Merkt sich jeden Start und antwortet mit einer Funktion der Argumente."""
+MCP_GRUEN = "Testing 'probe'...\n  Connected\n  Tools discovered: 1\n    probe_echo  Harmless probe\n"
+MCP_FEHLT = "  Connection failed: MCP server 'probe' requires the 'mcp' Python SDK, but it is not installed.\n"
 
-    def __init__(self, antwort: Any = None) -> None:
+
+class Aufzeichner:
+    """Merkt sich jeden Start und antwortet mit einer Funktion der Argumente.
+
+    ``hermes mcp test probe`` landet getrennt in ``mcp_aufrufe`` und antwortet mit ``mcp`` (Standard: gruen).
+    """
+
+    def __init__(self, antwort: Any = None, *, mcp: str = MCP_GRUEN, mcp_code: int = 0) -> None:
         self.aufrufe: list[tuple[list[str], dict[str, Any]]] = []
+        self.mcp_aufrufe: list[tuple[list[str], dict[str, Any]]] = []
         self.antwort = antwort or (lambda args, kwargs: "")
+        self.mcp, self.mcp_code = mcp, mcp_code
 
     def __call__(self, args: list[str], **kwargs: Any) -> FalscherProzess:
+        if args[1:4] == ["mcp", "test", "probe"]:
+            self.mcp_aufrufe.append((list(args), kwargs))
+            return FalscherProzess(self.mcp, self.mcp_code, **kwargs)
         self.aufrufe.append((list(args), kwargs))
         return FalscherProzess(self.antwort(args, kwargs), **kwargs)
 
@@ -275,6 +288,50 @@ def test_fall_cli_gibt_budget_ablehnung_als_text_zurueck() -> None:
     assert "budget: abgelehnt (grenze)" in ergebnis["ausgabe"]
 
 
+def test_fall_cli_meldet_kaputten_http_austausch() -> None:
+    def senden(url: str, nutzlast: dict[str, Any], zeitlimit_s: float) -> tuple[int, str]:
+        raise http.client.IncompleteRead(b"")
+
+    ergebnis = lauf.fall_cli(ZUGANG_CLI, lauf.FRAGE, senden=senden)
+    assert ergebnis["status"] == 0
+    assert "IncompleteRead" in ergebnis["ausgabe"]
+
+
+# -- mcp_bereit --------------------------------------------------------------------------------------------------
+
+
+def test_mcp_bereit_gruen(tmp_path: Path) -> None:
+    heim = tmp_path / "heim"
+    heim.mkdir()
+    starten = Aufzeichner()
+    ergebnis = lauf.mcp_bereit(heim, hermes="hermes.exe", starten=starten)
+    (args, kwargs), = starten.mcp_aufrufe
+    assert args == ["hermes.exe", "mcp", "test", "probe"]
+    assert kwargs["env"]["HERMES_HOME"] == str(heim)
+    assert Path(kwargs["cwd"]) == heim
+    assert kwargs["stdin"] == subprocess.DEVNULL
+    assert ergebnis["ok"] is True and ergebnis["grund"] == ""
+    assert "probe_echo" in ergebnis["ausgabe"]
+    assert isinstance(ergebnis["dauer_s"], float)
+
+
+def test_mcp_bereit_meldet_fehlendes_paket(tmp_path: Path) -> None:
+    heim = tmp_path / "heim"
+    heim.mkdir()
+    ergebnis = lauf.mcp_bereit(heim, hermes="hermes.exe", starten=Aufzeichner(mcp=MCP_FEHLT, mcp_code=0))
+    assert ergebnis["ok"] is False
+    assert ergebnis["grund"] == "mcp-paket fehlt"
+
+
+def test_mcp_bereit_ohne_probe_echo_ist_nicht_bereit(tmp_path: Path) -> None:
+    heim = tmp_path / "heim"
+    heim.mkdir()
+    ergebnis = lauf.mcp_bereit(heim, hermes="hermes.exe", starten=Aufzeichner(mcp="Connected\n", mcp_code=0))
+    assert ergebnis == {**ergebnis, "ok": False, "grund": "unbekannt"}
+    gruen_aber_code = lauf.mcp_bereit(heim, hermes="hermes.exe", starten=Aufzeichner(mcp=MCP_GRUEN, mcp_code=1))
+    assert gruen_aber_code["ok"] is False
+
+
 # -- main --------------------------------------------------------------------------------------------------------
 
 
@@ -336,8 +393,10 @@ def test_main_gibt_0_zurueck_wenn_hermes_gruen(tmp_path: Path) -> None:
     assert bericht["faelle"]["cli"]["gruen"] is True and bericht["faelle"]["cli"]["gebucht"] == 1
     bild = bericht["faelle"]["bild"]
     assert bild["farbe_erwartet"] in lauf.FARBEN and bild["farbe_genannt"] is True and bild["gebucht"] == 1
-    assert bericht["abgebrochen"] is None
+    assert bericht["abgebrochen"] is None and bericht["abbruch"] is None
     assert len(starten.aufrufe) == 2
+    assert len(starten.mcp_aufrufe) == 1
+    assert bericht["mcp_bereit"]["ok"] is True
 
 
 def test_main_bricht_nach_budgetfehler_im_fall_hermes_ab(tmp_path: Path) -> None:
@@ -370,10 +429,12 @@ def test_main_schreibt_mcp_datei_fuer_den_fall_cli(tmp_path: Path) -> None:
     starten = Aufzeichner()
     assert lauf.main(_argumente(tmp_path, "--nur", "cli"), starten=starten, senden=senden,
                      abrufen=_antwortet_200) == 1
-    assert starten.aufrufe == []
+    assert starten.aufrufe == [] and starten.mcp_aufrufe == []  # cli braucht Hermes nicht
     bericht = _bericht(tmp_path)
+    assert "mcp_bereit" not in bericht
     inhalt = json.loads((tmp_path / "mcp" / "mcp.json").read_text(encoding="utf-8"))
-    assert list(inhalt) == ["mcpServers"] and list(inhalt["mcpServers"]) == ["probe"]
+    assert list(inhalt) == ["mcpServers", "allowedTools"] and list(inhalt["mcpServers"]) == ["probe"]
+    assert inhalt["allowedTools"] == ["mcp__probe__probe_echo"]
     probe = inhalt["mcpServers"]["probe"]
     assert probe["command"] == "py.exe"
     assert probe["args"] == [str(lauf.SERVER)]
@@ -381,3 +442,84 @@ def test_main_schreibt_mcp_datei_fuer_den_fall_cli(tmp_path: Path) -> None:
     assert set(probe["env"]) == {KENNUNG_VAR, PROTOKOLL_VAR}
     assert probe["env"][KENNUNG_VAR] == bericht["kennung"]
     assert os.path.isabs(probe["env"][PROTOKOLL_VAR])
+
+
+def _cli_antwort(url: str, nutzlast: dict[str, Any], zeitlimit_s: float) -> tuple[int, str]:
+    return 200, json.dumps({"choices": [{"message": {"content": "nichts"}}]})
+
+
+def test_paket_ordner_setzt_pythonpath_nur_fuer_hermes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", "alt")
+    pakete = tmp_path / "pakete"
+    pythonpath_beim_senden: list[str | None] = []
+
+    def senden(url: str, nutzlast: dict[str, Any], zeitlimit_s: float) -> tuple[int, str]:
+        pythonpath_beim_senden.append(os.environ.get("PYTHONPATH"))
+        return _cli_antwort(url, nutzlast, zeitlimit_s)
+
+    starten = Aufzeichner(lambda args, kwargs: "rot")
+    lauf.main(_argumente(tmp_path, "--paket-ordner", str(pakete)), starten=starten, senden=senden,
+              abrufen=_antwortet_200)
+    hermes_starts = starten.mcp_aufrufe + starten.aufrufe
+    assert len(hermes_starts) == 3  # mcp test, hermes, bild
+    for _, kwargs in hermes_starts:
+        assert kwargs["env"]["PYTHONPATH"] == str(pakete) + os.pathsep + "alt"
+    assert pythonpath_beim_senden == ["alt"]  # der eigene Prozess bleibt unberuehrt
+    mcp_env = json.loads((tmp_path / "mcp" / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["probe"]["env"]
+    assert "PYTHONPATH" not in mcp_env
+
+
+def test_main_ueberspringt_hermes_und_bild_wenn_mcp_nicht_bereit(tmp_path: Path) -> None:
+    gesendet: list[str] = []
+
+    def senden(url: str, nutzlast: dict[str, Any], zeitlimit_s: float) -> tuple[int, str]:
+        gesendet.append(url)
+        return _cli_antwort(url, nutzlast, zeitlimit_s)
+
+    starten = Aufzeichner(lambda args, kwargs: "darf nicht laufen", mcp=MCP_FEHLT, mcp_code=1)
+    assert lauf.main(_argumente(tmp_path), starten=starten, senden=senden, abrufen=_antwortet_200) == 1
+    assert starten.aufrufe == []  # kein bezahlter Hermes-Lauf
+    assert len(starten.mcp_aufrufe) == 1
+    assert gesendet == ["http://127.0.0.1:8157/v1/chat/completions"]  # cli braucht das Paket nicht
+    bericht = _bericht(tmp_path)
+    assert bericht["mcp_bereit"]["ok"] is False and bericht["mcp_bereit"]["grund"] == "mcp-paket fehlt"
+    assert bericht["faelle"]["hermes"] == {"uebersprungen": "mcp nicht bereit: mcp-paket fehlt"}
+    assert bericht["faelle"]["bild"] == {"uebersprungen": "mcp nicht bereit: mcp-paket fehlt"}
+    assert "status" in bericht["faelle"]["cli"]
+
+
+def test_bericht_bleibt_bei_abbruch_erhalten(tmp_path: Path) -> None:
+    argumente = _argumente(tmp_path)
+    skript = tmp_path / "budget_kippt.py"
+    skript.write_text(
+        "aufrufe = 0\n\n"
+        "def tagesstand():\n"
+        "    global aufrufe\n"
+        "    aufrufe += 1\n"
+        "    if aufrufe == 3:\n"
+        "        raise RuntimeError('zaehldatei gesperrt, api_key=sk-geheimgeheim123')\n"
+        f"    return {{'agenten': [{{'agent': '{AGENT}', 'heute': 0}}]}}\n",
+        encoding="utf-8",
+    )
+    argumente[argumente.index("--budget-skript") + 1] = str(skript)
+    starten = Aufzeichner(lambda args, kwargs: "antwort")
+    assert lauf.main(argumente, starten=starten, senden=_cli_antwort, abrufen=_antwortet_200) == 1
+    text = (tmp_path / "bericht.json").read_text(encoding="utf-8")
+    assert "geheimgeheim" not in text
+    bericht = json.loads(text)
+    assert list(bericht["faelle"]) == ["hermes"]  # erster Fall fertig, Abbruch vor "cli"
+    assert bericht["abbruch"].startswith("RuntimeError: zaehldatei gesperrt")
+    assert len(bericht["abbruch"]) <= 200
+
+
+def test_budget_skript_ohne_tagesstand_ist_hindernis(tmp_path: Path) -> None:
+    argumente = _argumente(tmp_path)
+    skript = tmp_path / "budget_leer.py"
+    skript.write_text("tagesstand = 3\n", encoding="utf-8")
+    argumente[argumente.index("--budget-skript") + 1] = str(skript)
+    starten = Aufzeichner()
+    assert lauf.main(argumente, starten=starten, senden=_kein_senden, abrufen=_antwortet_200) == 1
+    assert starten.aufrufe == [] and starten.mcp_aufrufe == []
+    bericht = _bericht(tmp_path)
+    assert bericht["faelle"] == {}
+    assert any("budget-skript" in h and "tagesstand" in h for h in bericht["vorab"])
