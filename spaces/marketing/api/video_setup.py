@@ -36,6 +36,7 @@ STIMMEN_MAX, FOLIENSAETZE_MAX = 500, 100
 ORDNER_EINGANG_MAX = 200                # Eingang je Ordner-Art vor dem Filtern; die Datenbank nimmt 50
 NAME_MAX, FUEHRT_ZU_MAX = 60, 200
 STIMME_ANGABEN = ("art", "sprache", "probe")
+SPEICHERN_FELDER = ("foliensatz", "figur", "ohne_figur", "stimme", "bild_ordner", "code_ordner")
 VORSCHLAG_VON = "Agent"
 SKILL_VON = "Arbeiter am PC"
 SATZ_ANFAENGE = ("Video-Setup: ", "Meldung: ", "Figuren: ", "Unbekannte oder inaktive Marke",
@@ -176,11 +177,14 @@ def lesen(mandant: str) -> dict:
 
 def speichern(mandant: str, werte: dict, von: str) -> dict:
     """Setup der Marke speichern (video_setup_speichern) -> Setup wie video_setup_lesen. werte: foliensatz, figur,
-    stimme (Text, leer = Vorgabe), ohne_figur (bool), bild_ordner, code_ordner (Namen). Saetze der Datenbank 422."""
+    stimme (Text, leer = Vorgabe), ohne_figur (bool), bild_ordner, code_ordner (Namen); jeder andere Schluessel 422
+    (ein Tippfehler setzte sonst still einen Wert auf die Vorgabe zurueck). Saetze der Datenbank 422."""
     m = _marke_kennung(mandant)
     v = _von({"von": von})
     if not isinstance(werte, dict):
         raise HTTPException(422, "werte muss ein Objekt sein")
+    if not set(werte) <= set(SPEICHERN_FELDER):
+        raise HTTPException(422, f"werte kennt nur {', '.join(SPEICHERN_FELDER)}")
     foliensatz = _text_oder_none(werte.get("foliensatz"), "foliensatz")
     figur = _text_oder_none(werte.get("figur"), "figur")
     stimme = _text_oder_none(werte.get("stimme"), "stimme")
@@ -206,7 +210,8 @@ def pult_lesen(mandant: str, x_pult_key: str | None = Header(None)):
 def pult_speichern(mandant: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
     """Body: die Felder aus speichern() und von. -> {setup}"""
     _schluessel(x_pult_key)
-    return {"setup": speichern(mandant, payload, payload.get("von"))}
+    werte = {k: w for k, w in payload.items() if k != "von"}
+    return {"setup": speichern(mandant, werte, payload.get("von"))}
 
 
 # ─── Arbeiter: was es beim Rechner gibt ──────────────────────────────────
@@ -260,10 +265,8 @@ def konto_stimmen_melden(payload: dict = Body(...), x_bild_key: str | None = Hea
 
 def _ordner_namen(payload: dict, feld: str) -> list[str]:
     """Namen nach dem Ordner-Muster, ohne doppelte; die anderen fallen still heraus (nie geloggt: es koennte ein Pfad
-    darunter sein). Fehlt die Art, ist sie leer."""
+    darunter sein). Die Art muss als Liste da sein (leer erlaubt): eine falsch geformte Meldung aendert nichts."""
     roh = payload.get(feld)
-    if roh is None:
-        return []
     if not isinstance(roh, list) or len(roh) > ORDNER_EINGANG_MAX:
         raise HTTPException(422, f"{feld} muss eine Liste mit höchstens {ORDNER_EINGANG_MAX} Einträgen sein")
     gut = sorted({n for n in roh if isinstance(n, str) and ORDNER_MUSTER.fullmatch(n)})
@@ -274,8 +277,8 @@ def _ordner_namen(payload: dict, feld: str) -> list[str]:
 
 @arbeiter_router.post("/ordner")
 def ordner_melden(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
-    """{bild: [...], code: [...]}: die Ordner-Namen des Rechners. Beide Arten in EINER Anweisung (eine Transaktion):
-    die Meldung ersetzt beide Listen oder keine. -> {ok, bild, code}"""
+    """{bild: [...], code: [...]}: die Ordner-Namen des Rechners, beide Schluessel Pflicht. Beide Arten in EINER
+    Anweisung (eine Transaktion): die Meldung ersetzt beide Listen oder keine. -> {ok, bild, code}"""
     _bild_schluessel(x_bild_key)
     bild = [{"kennung": n} for n in _ordner_namen(payload, "bild")]
     code = [{"kennung": n} for n in _ordner_namen(payload, "code")]

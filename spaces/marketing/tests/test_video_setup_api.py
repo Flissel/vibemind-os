@@ -137,11 +137,24 @@ def test_ordner_melden_filtert_nach_muster(db, c, caplog):
     assert "Bilder A" not in caplog.text and "../x" not in caplog.text
 
 
-def test_ordner_fehlende_art_ist_leer(db, c):
-    db.antworten = [[{"bild": 0, "code": 1}]]
-    r = c.post("/api/werkbank/arbeiter/ordner", headers=B, json={"code": ["code_a"]})
-    assert r.status_code == 200
-    assert _eintraege(db.sql[0], "bild_ordner") == []
+@pytest.mark.parametrize("body", [
+    {"code": ["code_a"]},
+    {"bild": ["bilder_a"]},
+    {"bild": None, "code": ["code_a"]},
+    {"bild": ["bilder_a"], "code": "code_a"},
+    {},
+])
+def test_ordner_beide_arten_pflicht(db, c, body):
+    # eine falsch geformte Meldung leerte frueher still beide Listen; jetzt aendert sie nichts
+    r = c.post("/api/werkbank/arbeiter/ordner", headers=B, json=body)
+    assert r.status_code == 422 and not db.sql
+
+
+def test_ordner_leere_listen_erlaubt(db, c):
+    db.antworten = [[{"bild": 0, "code": 0}]]
+    r = c.post("/api/werkbank/arbeiter/ordner", headers=B, json={"bild": [], "code": []})
+    assert r.status_code == 200 and r.json() == {"ok": True, "bild": 0, "code": 0}
+    assert _eintraege(db.sql[0], "bild_ordner") == [] and _eintraege(db.sql[0], "code_ordner") == []
 
 
 def test_foliensaetze_melden(db, c):
@@ -284,6 +297,23 @@ def test_speichern_roher_fehler_nie_nach_aussen(db, c):
 ])
 def test_speichern_form_422_ohne_sql(db, c, body):
     r = c.post("/api/pult/video-setup/vibemind", headers=P, json=body)
+    assert r.status_code == 422 and not db.sql
+
+
+@pytest.mark.parametrize("werte", [
+    {"foliensatz": "erklaer", "figurr": "tux"},
+    {"Stimme": "standard"},
+    {"von": "Betreiber"},
+])
+def test_speichern_unbekannter_schluessel_422_ohne_sql(db, werte):
+    # ein Tippfehler der Markenseite setzte sonst still einen Wert auf die Vorgabe zurueck
+    with pytest.raises(HTTPException) as e:
+        video_setup.speichern("vibemind", werte, "Betreiber")
+    assert e.value.status_code == 422 and not db.sql
+
+
+def test_speichern_route_unbekannter_schluessel_422_ohne_sql(db, c):
+    r = c.post("/api/pult/video-setup/vibemind", headers=P, json={"von": "Betreiber", "bildordner": ["bilder_a"]})
     assert r.status_code == 422 and not db.sql
 
 
