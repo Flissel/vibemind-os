@@ -1,0 +1,78 @@
+{
+  "titel": {
+    "zeile": "Musterfirma erklärt ein Beispiel in drei ruhigen Schritten",
+    "unterzeile": "Ein erfundenes Beispiel für die Probe aller neun Folien"
+  },
+  "stichpunkte": {
+    "ueberschrift": "Vier Schritte, die das Beispiel der Musterfirma zeigt",
+    "punkte": [
+      "Erstens sammelt die Musterfirma alle Angaben an einer einzigen festen Stelle",
+      "Zweitens prüft ein Beispiel-Ablauf jede Angabe, bevor sie weitergegeben wird",
+      "Drittens entsteht daraus ein kurzer Bericht mit den wichtigsten Kennzahlen",
+      "Viertens bespricht das Team den Bericht und legt die nächsten Aufgaben fest"
+    ]
+  },
+  "zahl": {
+    "zahl": "1.234.567,89",
+    "einheit": "Beispiel-Einheiten im erfundenen Jahresvergleich",
+    "erklaerung": "So viele Beispiel-Einheiten hat die Musterfirma in einem erfundenen Jahr bewegt"
+  },
+  "zitat": {
+    "zitat": "Ein gutes Beispiel erklärt mehr als jede lange Rede, wenn es ruhig erzählt wird.",
+    "von": "Eine erfundene Stimme aus dem Beispiel-Team der Musterfirma"
+  },
+  "vergleich": {
+    "links": {
+      "titel": "Vorher bei der Musterfirma im Beispiel",
+      "punkte": [
+        "Angaben liegen verstreut in vielen Listen und werden mehrfach abgetippt",
+        "Jede Prüfung dauert lange und hängt an einer einzigen Person im Beispiel",
+        "Berichte kommen spät und zeigen oft schon veraltete Beispiel-Zahlen an"
+      ]
+    },
+    "rechts": {
+      "titel": "Nachher bei der Musterfirma im Beispiel",
+      "punkte": [
+        "Alle Angaben stehen an einer Stelle und werden nur ein einziges Mal erfasst",
+        "Die Prüfung läuft im Beispiel nebenher und meldet nur echte Abweichungen",
+        "Der Bericht ist am Morgen fertig und zeigt die Beispiel-Zahlen vom Vortag"
+      ]
+    }
+  },
+  "agenda": {
+    "punkte": [
+      "Worum es im Beispiel der Musterfirma geht und warum es für alle wichtig ist",
+      "Wie der Ablauf im Beispiel Schritt für Schritt funktioniert und was er braucht",
+      "Was im Beispiel noch fehlt und welche Fragen das Team als Nächstes klären will"
+    ],
+    "aktiv": 2
+  },
+  "code": {
+    "ueberschrift": "So sieht der Beispiel-Ablauf der Musterfirma im Code aus",
+    "datei": "beispiel/musterfirma_bericht.py",
+    "zeilen": [
+      "def bericht_erstellen(angaben: list[dict], schwelle: float = 0.5) -> dict[str, float]:",
+      "    \"\"\"Fasst die Angaben des Beispiels zu einem kurzen Bericht mit Kennzahlen zusammen.\"\"\"",
+      "    gueltig = [eintrag for eintrag in angaben if eintrag.get(\"wert\", 0.0) >= schwelle]",
+      "    summe = sum(eintrag[\"wert\"] for eintrag in gueltig)",
+      "    mittel = summe / len(gueltig) if gueltig else 0.0",
+      "    abweichungen = [e for e in gueltig if abs(e[\"wert\"] - mittel) > schwelle * mittel]",
+      "    return {\"anzahl\": float(len(gueltig)), \"summe\": summe, \"mittel\": mittel,",
+      "            \"abweichungen\": float(len(abweichungen))}"
+    ],
+    "ab_zeile": 1,
+    "markiert": [2, 3]
+  },
+  "ausgaenge": {
+    "ueberschrift": "Wie es mit dem Beispiel der Musterfirma weitergeht",
+    "tiefer": "Ein ausführliches Beispiel mit allen Zwischenschritten",
+    "seitlich": "Der nächste Baustein im erfundenen Ablauf der Musterfirma",
+    "zurueck": "Zurück zum Überblick über das ganze Beispiel der Firma",
+    "zurueck_bei": "4:10"
+  },
+  "bildschirm": {
+    "datei": "beispiel/musterfirma_oberflaeche.png",
+    "unterschrift": "Die erfundene Oberfläche der Musterfirma zeigt den Bericht mit allen Kennzahlen",
+    "ueberschrift": "So sieht der Bericht im Beispiel auf dem Bildschirm aus"
+  }
+}
