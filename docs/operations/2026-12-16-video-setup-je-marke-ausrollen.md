@@ -1,7 +1,8 @@
 # Video-Setup je Marke: Ausroll-Liste
 
-Diese Liste ist nur Dokumentation. Nichts davon ist gelaufen. Jeder Schritt, der etwas ändert, startet oder stoppt,
-braucht sein eigenes Ja des Betreibers, auch jeder Rückweg. Ein Ja für einen Schritt gilt nicht für einen anderen.
+Diese Liste ist nur Dokumentation. Nichts davon ist gelaufen außer der Probe von 117 durch die Koordination
+(Schritt 1). Jeder Schritt, der etwas ändert, startet oder stoppt, braucht sein eigenes Ja des Betreibers, auch
+jeder Rückweg. Ein Ja für einen Schritt gilt nicht für einen anderen.
 Schritte, die nur lesen, sagen das ausdrücklich. Was mit einem Schlüssel zu tun hat, macht der Betreiber selbst; diese
 Schritte sagen das ebenfalls ausdrücklich.
 
@@ -41,9 +42,11 @@ Vorab: Claim in `002_Koordination_Live.md` (Mini-PC: Datenbank, Schema `marketin
 **Reihenfolge beim Zusammenführen** (Entscheidung der Koordination): erst Welle 1c, dann dieser Zweig, dann
 Video-Skills. Erst danach gibt es `<commit>`.
 
-**Reihenfolge in einem Satz:** erst Probe von 117 mit `ROLLBACK`, dann 117 einspielen, dann die `marketing-api` auf PC
-und VM, dann Besitzer der Figur und Ordner der laufenden Reihen, dann die Prüfung im Bild; der erste Abruf der
-Stimmenliste ist ein eigener Prüfschritt (Schritt 6).
+**Reihenfolge in einem Satz:** erst Probe von 117 mit `ROLLBACK` (am 16.12.2026 für den heutigen Stand gelaufen, siehe
+Schritt 1), dann 117 einspielen, dann die `marketing-api` auf PC und VM, dann der Besitzer der Figur, dann die Prüfung
+im Bild; der erste Abruf der Stimmenliste ist ein eigener Prüfschritt (Schritt 6). Die Ordner der laufenden Reihen
+werden erst beim Ausrollen des Anschlusses zugeteilt, zwischen seiner Meldung und dem ersten ausgelieferten Setup
+(Schritt 4 c).
 
 **Zurück geht es in umgekehrter Reihenfolge:** erst die Rückwege von Schritt 6, 5 und 4, dann 3, zuletzt 2. Schritt 1
 und 5 hinterlassen in der Datenbank nichts, außer was in Schritt 5 ausdrücklich gespeichert oder hochgeladen wird.
@@ -55,9 +58,10 @@ scheitern deren Aufrufe.
 
 ## Schritt 1: Voraussetzungen und Probe auf der echten Datenbank
 
-**Stand der Proben.** Der Stand 4ea7f22d wurde am 16.12. geprobt (grün, Datenbank vorher und nachher gleich). Die drei
-Dateien haben sich danach geändert, zuletzt in der Fix-Welle nach der Schlussprüfung. **Der Stand unten ist
-ungeprobt.** Eine Probe gilt nur für genau den geprobten Stand der drei Dateien. Letzter Commit und Blob je Datei:
+**Stand der Proben.** Ein früherer Stand (4ea7f22d) wurde am 16.12. geprobt; die drei Dateien haben sich danach in
+der Fix-Welle nach der Schlussprüfung geändert. **Der Stand unten ist geprobt am 16.12.2026 für genau diese drei
+Blobs.** Eine Probe gilt nur für genau den geprobten Stand der drei Dateien; ändert sich einer der Blobs, wird neu
+geprobt. Letzter Commit und Blob je Datei:
 
 | Datei | letzter Commit | Blob |
 | --- | --- | --- |
@@ -65,10 +69,20 @@ ungeprobt.** Eine Probe gilt nur für genau den geprobten Stand der drei Dateien
 | `spaces/marketing/db/rueckweg/117_video_setup_zurueck.sql` | `eb629c9d` (in der Fix-Welle unverändert) | `9db97828` |
 | `spaces/marketing/db/verify_117.sql` | `46383006` | `38aff20d` |
 
-Geprobter Stand: _(trägt die Koordination nach einer grünen Probe d) ein: Datum, Commit, die drei Blobs)_
+**Geprobter Stand.** Die Koordination hat am 16.12.2026 um 17:57 auf der echten Datenbank geprobt, in einer
+Transaktion, die am Ende zurückgerollt wurde (`ROLLBACK`). Geprobt wurden `117_video_setup.sql` (Blob `50080fc9`) und
+`verify_117.sql` (Blob `38aff20d`), beide aus Commit `46383006`, und der Rückweg (Blob `9db97828`, Commit `eb629c9d`).
 
-**Die Probe fährt nur die Koordination.** Sie ist die Vorstufe direkt vor dem Einspielen (Schritt 2), nicht ein Lauf
-Tage vorher.
+- Vorher gelesen: keine Marke mit der Kennung `allgemein`, keine fremde Sperre auf `marketing.video_szenen` und
+  `marketing.mandanten`.
+- Ablauf in der einen Transaktion: 117, `verify_117`, 117, `verify_117`, Rückweg, Rückweg, 117, `verify_117`,
+  Rückweg. Damit liefen auch der zweite Lauf von 117 und der zweite Lauf des Rückwegs.
+- Ergebnis: Alle drei `verify_117` bestanden, kein Fehler, kein `COMMIT`. Der Katalog des Schemas war nach dem
+  Rückweg gleich dem vorher.
+- Laufzeit: 117 beim ersten Lauf 46 ms, beim zweiten 23 ms, der Rückweg 13 ms, die ganze Probe-Transaktion 471 ms.
+  Gemessen bei 3 Marken, 92 Szenen und 10 Werken.
+
+**Die Probe fährt nur die Koordination,** mit eigenem Ja des Betreibers.
 
 **a) Stand auf master.** Dieser Schritt liest nur und ändert nichts. Am PC in einem Checkout von vibemind-os:
 
@@ -76,10 +90,11 @@ Tage vorher.
 git rev-parse <commit>:spaces/marketing/db/117_video_setup.sql <commit>:spaces/marketing/db/rueckweg/117_video_setup_zurueck.sql <commit>:spaces/marketing/db/verify_117.sql
 ```
 
-Erwartung: genau die drei Blobs aus der Tabelle oben (die ersten acht Zeichen). Das zeigt nur, dass auf master der
-Stand liegt, für den diese Liste geschrieben ist; geprobt ist er damit nicht. **Die Probe d) wird in jedem Fall
-gefahren**, und erst eine grüne Probe dieses Stands gibt Schritt 2 frei. Weicht ein Blob ab, liegt auf master ein
-anderer Stand als hier beschrieben: anhalten und die Liste mit der Bau-Sitzung abgleichen, bevor geprobt wird.
+Erwartung: genau die drei Blobs aus der Tabelle oben (die ersten acht Zeichen). **Vor Schritt 2 die Blobs
+vergleichen:** Stimmen alle drei mit dem geprobten Stand und ist die Datenbank dieselbe wie bei der Probe, gilt die
+Probe vom 16.12.2026, und d) muss nicht noch einmal laufen. Weicht ein Blob ab oder ist es eine andere Datenbank,
+wird neu geprobt (d), mit eigenem Ja); bei einem abweichenden Blob vorher anhalten und die Liste mit der Bau-Sitzung
+abgleichen, denn dann liegt auf master ein anderer Stand als hier beschrieben.
 
 **b) Heutigen Stand der Datenbank lesen.** Dieser Schritt liest nur und ändert nichts. Auf dem Mini-PC:
 
@@ -121,10 +136,11 @@ Verglichen wird der Rumpf (der Text zwischen den beiden Dollar-Marken) in `vor-1
 `spaces/marketing/db/110_chat_merkzettel.sql`). Kopfzeile und Dollar-Marke schreibt `pg_get_functiondef` anders als
 die Datei; das ist keine Abweichung.
 
-**d) Probe mit `ROLLBACK`.** Nur die Koordination, eigenes Ja des Betreibers. 117, `verify_117` und der Rückweg laufen
-einmal auf der echten Datenbank, in **einer** Transaktion, die immer zurückgerollt wird (dasselbe wie
-`spaces/marketing/scripts/migration_probe.py`, nur über `<psql>`). So ist jede der drei Dateien im geprobten Stand
-einmal gegen die echte Datenbank gelaufen:
+**d) Probe mit `ROLLBACK`** (nur nötig, wenn nach a) ein Blob abweicht oder die Datenbank eine andere ist). Nur die
+Koordination, eigenes Ja des Betreibers. 117, `verify_117` und der Rückweg laufen einmal auf der echten Datenbank, in
+**einer** Transaktion, die immer zurückgerollt wird (dasselbe wie `spaces/marketing/scripts/migration_probe.py`, nur
+über `<psql>`). So ist jede der drei Dateien im geprobten Stand einmal gegen die echte Datenbank gelaufen. Die Probe
+vom 16.12.2026 lief dieselbe Kette länger (Ablauf oben, mit zweitem Lauf von 117 und Rückweg):
 
 ```
 ( printf 'BEGIN;\n'; grep -v -x -e 'BEGIN;' -e 'COMMIT;' spaces/marketing/db/117_video_setup.sql; \
@@ -154,7 +170,8 @@ nimmt dazu seine eigenen (Schritt 2, „Sperren des Rückwegs“). Sie dauert da
 Probe-Marken `p117a` und `p117b` an, ersetzt die gemeldeten Stimmen, Ordner und Foliensätze und schreibt den Besitzer
 von `tux` kurz um, alles nur innerhalb der zurückgerollten Transaktion.
 
-Gemessene Laufzeit der ganzen Transaktion bei der Probe: _(trägt die Koordination nach ihrer Probe ein)_
+Gemessene Laufzeit bei der Probe vom 16.12.2026: die ganze Probe-Transaktion 471 ms; 117 allein 46 ms, gemessen bei
+3 Marken, 92 Szenen, 10 Werken.
 
 **Rückweg:** In der Datenbank hinterlässt der Lauf nichts. Auf dem Mini-PC bleibt `~/marketing-117` mit den drei
 SQL-Dateien und der Sicherung `vor-117.sql`; er bleibt stehen, solange der Rückweg von Schritt 2 gebraucht werden kann,
@@ -190,6 +207,7 @@ sind für alle außer dem Besitzer zu (`REVOKE … FROM PUBLIC`, die Tabellen au
   nichts bleibt halb, und 117 lässt sich wiederholen.
 - Das Zeitfenster zum Einspielen für die ganze Migration wählen: Bis `COMMIT` warten Arbeiter, die `video_szenen`
   schreiben oder lesen, am Ende auch jedes Lesen der Marken.
+- Laufzeit aus der Probe: 117 allein 46 ms, gemessen bei 3 Marken, 92 Szenen, 10 Werken.
 
 **Befehl,** auf dem Mini-PC in `~/marketing-117` (eine Transaktion, wiederholbar):
 
@@ -258,6 +276,11 @@ Anschluss rufen die Arbeiter sie wie bisher; jede geänderte Funktion verhält s
 `konto:<kennung>` in `claw/ton_dienst.elevenlabs_stimme`: Eine ungültige Kennung ist jetzt ein Fehler statt still die
 Standardstimme. Heute schickt niemand eine solche Stimme.
 
+**Vor dem PC-Stand mit Anschluss** (Entscheidung der Koordination vom 16.12.2026, (d)): Dieser Schritt, die API mit
+der Route, ist auf der API ausgerollt, die der Arbeiter nutzt, bevor ein PC-Stand angeht, der `holen` ruft. `holen`
+schließt seit Commit `d219db7f` auch bei Status 404; ein Arbeiter vor einer API ohne die Route ließe jedes Werk
+warten.
+
 **a) PC,** je mit eigenem Ja, nach dem Vorgehen von Welle 1b, Schritt 4 a):
 
 1. Im `<marketing-checkout-pc>` zuerst `git status`: Vorbestehende Arbeit dort gehört nicht dieser Liste und wird
@@ -291,14 +314,15 @@ Nur mit eigenem Ja des Betreibers.
 
 ## Schritt 4: Besitzer der heutigen Figur, Ordner der laufenden Reihen
 
-**Was:** Seit Welle 1c entstehen Videos unter der aktiven Marke. Damit laufende Videoreihen nach dem Anschluss ihre
-Bildschirm- und Code-Folien behalten, bekommen die Marken, die der Betreiber nennt, die heutigen Ordner-Namen
-zugeteilt; im selben Schritt bekommt die heutige Figur ihren Besitzer. Welche Marken das sind, prüft dieser Schritt an
-den Werken der letzten Wochen, nicht aus dem Gedächtnis.
+**Was:** Seit Welle 1c entstehen Videos unter der aktiven Marke. Die heutige Figur bekommt ihren Besitzer (b), sobald
+Schritt 3 durch ist. Damit laufende Videoreihen nach dem Anschluss ihre Bildschirm- und Code-Folien behalten,
+bekommen die Marken, die der Betreiber nennt, ihre Ordner-Namen zugeteilt (c); das geht erst beim Ausrollen des
+Anschlusses, weil erst er die Ordner meldet. Welche Marken das sind, prüft dieser Schritt an den Werken der letzten
+Wochen, nicht aus dem Gedächtnis.
 
-Warum vor dem Anschluss: Liefert die API das Setup an den Arbeiter, gelten für Ordner nur noch die zugeteilten Namen,
-und leer heißt keine (`claw/video_setup.werte`). Ohne Zuteilung hätte eine Marke dann keine Bildschirm- und
-Code-Folien. Bis zum Anschluss ändert eine Zuteilung an keinem Video etwas.
+Warum vor dem ersten ausgelieferten Setup: Liefert die API das Setup an den Arbeiter, gelten für Ordner nur noch die
+zugeteilten Namen, und leer heißt keine (`claw/video_setup.werte`). Ohne Zuteilung hätte eine Marke dann keine
+Bildschirm- und Code-Folien. Bis die API das Setup ausliefert, ändert eine Zuteilung an keinem Video etwas.
 
 **a) Welche Marken.** Dieser Schritt liest nur und ändert nichts. Auf dem Mini-PC:
 
@@ -335,47 +359,23 @@ stellt den Startwert aus 117 wieder her (ohne Besitzer, freigegeben).
 p_von)` in der Datenbank. Eine Route oder Seite dafür gibt es nicht; die Markenseite zeigt die zugeteilten Ordner nur
 an.
 
-**Voraussetzung: Die Namen sind gemeldet.** Die Funktion nimmt nur Namen, die der Rechner für ihre Art gemeldet hat
-(`marketing.video_gemeldet`, Art `bild_ordner` bzw. `code_ordner`), sonst bricht sie mit „Video-Setup: Ungültiger
-Ordner-Name.“ ab. **Heute meldet sie niemand:** Melden ist Teil des Anschlusses (Aufgabe 9). Lesen, was gemeldet ist
-(liest nur):
+**Voraussetzung: Reihenfolge beim Ausrollen des Anschlusses** (Entscheidung der Koordination vom 16.12.2026, (a);
+kein Ja des Betreibers): Erst meldet der Anschluss die Ordner, dann teilt der Betreiber zu, erst danach liefert die
+Arbeit das Setup aus. Gemeldet wird nicht von Hand. Die Funktion nimmt nur Namen, die der Rechner für ihre Art
+gemeldet hat (`marketing.video_gemeldet`, Art `bild_ordner` bzw. `code_ordner`), sonst bricht sie mit „Video-Setup:
+Ungültiger Ordner-Name.“ ab. **Heute meldet sie niemand:** Melden ist Teil des Anschlusses (Aufgabe 9). Ein Name, der
+nicht auf `^[a-z0-9_]{1,30}$` passt, wird nie gemeldet (`video_bild.namen`, `video_code.namen`); ein Umbenennen im
+Startskript ist eine eigene Entscheidung. Lesen, was gemeldet ist (liest nur):
 
 ```
 printf '%s\n' "SELECT art, kennung, gemeldet_am FROM marketing.video_gemeldet WHERE art IN ('bild_ordner', 'code_ordner') ORDER BY art, kennung;" | <psql>
 ```
 
-Ist die Liste leer, gibt es zwei Wege; welchen, entscheidet die Koordination mit dem Betreiber (Abschnitt „Offene
-Entscheidungen der Koordination“):
-
-1. **Einmal von Hand melden.** Mit Schlüssel, darum **führt der Betreiber das selbst aus**, eigenes Ja. Am PC im
-   `<marketing-checkout-pc>`, in einer Shell, in der `WERKBANK_BILD_WURZELN` und `WERKBANK_CODE_WURZELN` so gesetzt
-   sind wie beim Werkbank-Arbeiter (Startskript); `MARKETING_BILD_URL` und `MARKETING_BILD_KEY` liest der Ausschnitt
-   wie die Arbeiter aus `Vibemind_V1/.env`, ohne sie zu zeigen. Den Ausschnitt mit `| <python> -` übergeben (in
-   PowerShell 7 zwischen `@'` und `'@`, das schließende `'@` ganz am Anfang seiner Zeile):
-
-   ```
-   import os, sys
-   from spaces.marketing.claw import video_bild, video_code, video_setup
-   from spaces.marketing.workers.bild_worker import umgebung_laden
-   umgebung_laden()
-   bild, code = video_bild.namen(), video_code.namen()
-   print('Bildordner:', bild, 'von', len(video_bild.wurzeln()))
-   print('Code-Ordner:', code, 'von', len(video_code.wurzeln()))
-   if not bild and not code:
-       sys.exit('keine Ordner gefunden, nichts gemeldet')
-   print('gemeldet:', video_setup.ordner_melden(os.environ['MARKETING_BILD_URL'], os.environ['MARKETING_BILD_KEY'], bild, code))
-   ```
-
-   Er zeigt nur Namen, nie Pfade. Die Zahl hinter „von“ zählt nur Ordner, die es am Rechner gibt: Ein Eintrag im
-   Startskript, dessen Ordner fehlt, steht weder in der Liste noch in dieser Zahl. Ist die Zahl der Namen kleiner als
-   die Zahl hinter „von“, passt ein Name nicht auf `^[a-z0-9_]{1,30}$` und wird nie gemeldet (`video_bild.namen`,
-   `video_code.namen`); ein Umbenennen im Startskript ist eine eigene Entscheidung. Erwartung: `gemeldet: True`. Die
-   Meldung ersetzt beide Listen.
-   **Rückweg** (eigenes Ja): derselbe Ausschnitt mit `[]` statt `bild` und `code` im letzten Aufruf leert beide Listen.
-   Schon zugeteilte Ordner bleiben zugeteilt (die Funktion prüft die Namen nur beim Zuteilen).
-2. **Warten, bis der Arbeiter nach dem Anschluss meldet.** Dann muss der Anschluss so ausgerollt werden, dass der
-   Arbeiter meldet und die Ordner zugeteilt sind, bevor `arbeit()` das Setup ausliefert (Abschnitt „Regeln für den
-   Anschluss“).
+Ist die Liste leer, hat der Anschluss noch nicht gemeldet: nicht zuteilen, sondern warten, bis der Arbeiter mit dem
+Anschluss gemeldet hat. Bis zur Zuteilung bleibt die Marke geschlossen, und das Werk soll mit Hinweis warten
+(Entscheidung (a)). Das Warten mit Hinweis ist nicht gebaut und von keinem Test belegt; der Anschluss baut es. Heute
+gibt `claw/video_setup.werte` bei leerer Zuteilung nur keine Ordner (das Video liefe ohne Bildschirm- und
+Code-Folien). Darum liefert die Arbeit das Setup erst nach der Zuteilung aus.
 
 **Zuteilen,** eigenes Ja, je Marke aus a), auf dem Mini-PC:
 
@@ -407,24 +407,43 @@ Anschluss fehlt. In der App: Marketing, eine aktive Marke, Reiter „Diese Marke
    (etwa nach dem Rückweg von Schritt 6), zeigt die Seite „Die gewählte Stimme gibt es im Konto nicht mehr. Videos
    warten, bis eine andere gewählt ist.“ (Hinweis `stimme_nicht_gemeldet`). Dieselbe gespeicherte Stimme erneut zu
    speichern geht; eine andere nicht gemeldete nicht.
-2. **Eigene Figur hochladen.** Ein Bild oder drei (Mund zu, halb offen, offen), PNG oder JPG, quadratisch, bis 4 MB
+2. **Vor dem Hochladen: dieselbe Instanz wie der Arbeiter** (Entscheidung der Koordination vom 16.12.2026, (b)).
+   Figuren werden nur über die `marketing-api` hochgeladen, von der der Werkbank-Arbeiter holt (seine
+   `MARKETING_BILD_URL`). Eine gemeinsame Ablage ist ein Folgepunkt, nicht Teil dieses Zweigs. Prüfen, liest nur und
+   zeigt keinen Schlüssel: am PC im `<marketing-checkout-pc>`, in einer Shell mit derselben Umgebung wie der
+   Werkbank-Arbeiter, Übergabe wie in Schritt 6:
+
+   ```
+   import os
+   from urllib.parse import urlsplit
+   from spaces.marketing.workers.bild_worker import umgebung_laden
+   umgebung_laden()
+   u = urlsplit(os.environ.get('MARKETING_BILD_URL', ''))
+   print('Arbeiter holt von:', (u.hostname or 'nicht gesetzt'), u.port or '')
+   ```
+
+   Der Ausschnitt zeigt nur Rechner und Port, keinen Pfad und keinen Schlüssel (`umgebung_laden` liest wie die
+   Arbeiter aus `Vibemind_V1/.env`, nur wenn nicht schon gesetzt). Daneben die Instanz, über die die App die
+   Markenseite gerade lädt (Schritt 3: die App kann auf PC oder VM zeigen). Stimmen Rechner und Port nicht überein oder
+   ist eine der beiden Seiten nicht sicher abzulesen: **nicht hochladen** und die Koordination fragen.
+3. **Eigene Figur hochladen.** Ein Bild oder drei (Mund zu, halb offen, offen), PNG oder JPG, quadratisch, bis 4 MB
    je Bild. Danach steht sie unter „Figuren dieser Marke“, noch nicht freigegeben, und ist in der Auswahl der Figur
    als „(eigene)“ wählbar. Hochladen geht nur, wenn an dieser `marketing-api` die Ablage eingerichtet ist
    (`MARKETING_FIRMEN_ABLAGE`), sonst kommt „Figuren: Die Ablage für Figuren ist nicht bereit.“. Die Bilder liegen
    dann nur in der Ablage der API, über die hochgeladen wurde.
-3. **Hörprobe** (erst nach Schritt 6 mit Meldung): **Das Abspielen ist ein Abruf nach außen.** Beim Abspielen holt
+4. **Hörprobe** (erst nach Schritt 6 mit Meldung): **Das Abspielen ist ein Abruf nach außen.** Beim Abspielen holt
    die `marketing-api` die Vorschau über `stimmprobe_holen` vom Speicher des Stimmen-Anbieters, ohne Schlüssel und
    ohne Kontingent, nur von den erlaubten Rechnern (`MARKETING_STIMMPROBE_HOSTS`, Vorgabe der Speicher, auf dem
    ElevenLabs die Vorschauen ablegt). Darum braucht das Abspielen ein eigenes Ja. Ob es als ElevenLabs-Aufruf im Sinne
-   der Regel zählt, ist offen (Abschnitt „Offene Entscheidungen der Koordination“).
+   der Regel zählt, entscheidet der Betreiber (Abschnitt „Bleibt beim Betreiber“, (c)).
    Spielt sie in der echten App? Die Route nimmt eine signierte Adresse statt der Anmeldung, weil ein Audio-Element
    kein Anmelde-Token mitschickt; die Adresse gilt höchstens gut zwei Stunden, je Stimme. Deutung: „keine Hörprobe“
    steht bei einer Stimme ohne Vorschau, und bei allen Stimmen, wenn an dieser `marketing-api` der
    Signaturschlüssel (`MARKETING_UI_KEY`) fehlt. Liegt die Vorschau außerhalb der erlaubten Rechner, steht das
    Abspiel-Element da und bleibt stumm.
-4. **Aussehen:** Die Klassen `stimmen` und `figur` haben im Stylesheet der Oberfläche keine Regeln; diese Teile
+5. **Aussehen:** Die Klassen `stimmen` und `figur` haben im Stylesheet der Oberfläche keine Regeln; diese Teile
    erscheinen ungestaltet. Das ist ein Folgepunkt, kein Fehler.
-5. Auf der englischen Seite dieselben Teile in Englisch.
+6. Auf der englischen Seite dieselben Teile in Englisch.
 
 Bei Abweichung: anhalten, den Befund der Bau-Sitzung geben; bei einem Fehler im Betrieb den Rückweg von Schritt 3.
 
@@ -442,7 +461,8 @@ Nur mit eigenem Ja des Betreibers, soweit dabei etwas gespeichert, hochgeladen o
 Dokumentation von `GET /v2/voices` gebaut und gegen einen nachgebauten Dienst getestet; die echte Antwort hat noch
 niemand gesehen. **Der Abruf ist ein ElevenLabs-Aufruf und braucht ein eigenes Ja des Betreibers.** Er liest nur die
 Liste (kein Sprechen, keine Hörprobe erzeugt) und bis zu 10 Seiten zu je 100 Stimmen. Mit Schlüssel, darum **führt
-der Betreiber das selbst aus.** Am PC im `<marketing-checkout-pc>`, Übergabe wie in Schritt 4 c):
+der Betreiber das selbst aus.** Am PC im `<marketing-checkout-pc>`; den Ausschnitt mit `| <python> -` übergeben (in
+PowerShell 7 zwischen `@'` und `'@`, das schließende `'@` ganz am Anfang seiner Zeile):
 
 ```
 from spaces.marketing.workers import konto_stimmen
@@ -476,7 +496,9 @@ Ist `name` oder `probe` überall `0`, obwohl das Konto Namen und Vorschauen zeig
 Schritt 5), eigenes Ja, Betreiber. **Nur wenn der Rechner direkt spricht** (`WERKBANK_STIMME=elevenlabs` beim
 Werkbank-Arbeiter): Stimmen des Kontos spricht nur der direkte Weg. Über den Sprech-Dienst gilt eine gewählte Stimme
 `konto:<kennung>` nach dem Anschluss als unbekannt, und die Szene wartet. Diese Zeilen an den Ausschnitt oben
-anhängen, dann laufen Abruf und Meldung in einem Lauf (beide Ja vorher):
+anhängen, dann laufen Abruf und Meldung in einem Lauf (beide Ja vorher). `MARKETING_BILD_URL` und
+`MARKETING_BILD_KEY` liest der Ausschnitt wie die Arbeiter aus `Vibemind_V1/.env` (`umgebung_laden`, nur wenn nicht
+schon gesetzt), ohne sie zu zeigen:
 
 ```
 import os
@@ -491,7 +513,7 @@ Meldung ab. Danach zeigt die Markenseite jeder Marke alle gemeldeten Stimmen. **
 prüfen:** Keine Stimme im Konto darf nach einer Marke oder einer Person heißen.
 
 **Rückweg:** Der Abruf hinterlässt nichts. Eine Meldung (eigenes Ja, Betreiber, wegen des Schlüssels der API) leert
-dieser eigene Ausschnitt, Übergabe wie in Schritt 4 c). Er **ruft ElevenLabs nicht** (kein `konto_stimmen`, keine
+dieser eigene Ausschnitt, Übergabe wie beim Abruf oben. Er **ruft ElevenLabs nicht** (kein `konto_stimmen`, keine
 Liste):
 
 ```
@@ -522,22 +544,27 @@ hochgeladene Figuren erscheinen nicht im Video. Für den Bau des Anschlusses gil
 - **Setup am Werk:** Die Antwort für den Arbeiter trägt das Setup der Marke. Dafür muss `arbeit()` in
   `api/werkbank.py` für jedes Werk `video_setup.fuer_arbeit(mandant)` (in `api/video_setup.py`) rufen; heute ruft es
   niemand. `fuer_arbeit` wirft nie und gibt `None` nur, wenn 117 fehlt. Der Arbeiter erkennt am Feld `setup`, ob die
-  API das Setup kennt; fehlt es oder ist es `None`, arbeitet er wie heute. API und Arbeiter lassen sich darum
-  nacheinander ausrollen.
+  API das Setup kennt; fehlt es oder ist es `None`, arbeitet er wie heute. Auf diesem Weg (Setup am Werk) lassen sich
+  API und Arbeiter darum nacheinander ausrollen; für `holen` (Setup ohne Werk) gilt „API vor dem PC“ unten.
 - **Ein nicht lesbares Setup schließt:** Jeder andere Fehler beim Lesen (Datenbank weg, kaputte Antwort, ungültige
   Kennung) gibt das Zeichen `{"nicht_lesbar": true}`, kein leeres Setup. Die Route ohne Werk
   (`/api/marke/arbeiter/video-setup/marke/<marke>`) antwortet dann 503, und `claw/video_setup.holen` gibt bei jedem
   Fehler, auch wenn die API nicht erreichbar ist, dasselbe Zeichen. `claw/video_setup.werte` gibt damit keine Ordner,
   keine Figur und keine Stimme aus dem Setup und den Hinweis `setup_nicht_lesbar`. Steht dieser Hinweis da, muss der
-  Aufrufer das Werk warten lassen, nicht ohne Setup weiterbauen. Ausnahme: Einen Status 404 wertet `holen` als „Route
-  fehlt“ und gibt `None`, also wie heute ohne Setup (alle Ordner des Rechners); siehe offene Entscheidung (d).
+  Aufrufer das Werk warten lassen, nicht ohne Setup weiterbauen. Auch ein Status 404 schließt (seit Commit
+  `d219db7f`, Entscheidung (d)): `holen` gibt `None` nur noch bei Status 200 mit `{"setup": null}` (117 fehlt); ein
+  fremder Dienst, ein Proxy oder eine falsche Basisadresse antworten ebenfalls mit 404, und dann wartet das Werk.
+- **API vor dem PC** (Entscheidung (d)): Die API mit der Route (Schritt 3) ist ausgerollt, bevor ein PC-Stand angeht,
+  der `holen` ruft.
 - **Wartende Werke sichtbar machen:** Wartet ein Werk wegen `setup_nicht_lesbar`, macht der Anschluss das auf der Seite
   sichtbar und holt das Setup nach einer Weile neu; sonst stehen Werke ohne erkennbaren Grund.
-- **Basisadresse vor dem ersten Holen prüfen:** Bis über (d) entschieden ist, prüft der Anschluss vor dem ersten
-  `holen` die Basisadresse der API (Lebenszeichen der richtigen `marketing-api`, nicht nur irgendeine Antwort), und er
-  geht erst an, wenn Schritt 3 ausgerollt ist.
-- **Reihenfolge beim Ausrollen:** Erst meldet der Arbeiter die Ordner, dann sind die Ordner der laufenden Reihen
-  zugeteilt (Schritt 4 c), erst danach liefert `arbeit()` das Setup aus.
+- **Basisadresse vor dem ersten Holen prüfen:** Der Anschluss prüft vor dem ersten `holen` die Basisadresse der API
+  (Lebenszeichen der richtigen `marketing-api`, nicht nur irgendeine Antwort); sonst ließe ein fremder Dienst Werke
+  ohne erkennbaren Grund warten.
+- **Reihenfolge der Ordner** (Entscheidung (a)): Erst meldet der Anschluss die Ordner, dann teilt der Betreiber zu
+  (Schritt 4 c), erst danach liefert die Arbeit das Setup aus. Kein Melden von Hand. Bis zur Zuteilung bleibt die
+  Marke geschlossen, und das Werk wartet mit Hinweis; das baut der Anschluss (heute gibt `werte` bei leerer Zuteilung
+  nur keine Ordner).
 - **Figur am Clip:** `marketing.video_clip_figur_setzen` direkt nach `video_szene_clip_setzen` (zwei Schritte, keine
   Lücke), auch mit `NULL`, wenn ohne Figur gebaut wurde. Dafür gibt es noch keine API-Funktion und keine Route; der
   Anschluss baut sie.
@@ -557,9 +584,15 @@ hochgeladene Figuren erscheinen nicht im Video. Für den Bau des Anschlusses gil
 - **Die vier Stellen,** die heute `figur_dateien` ohne Ablage und Fassung rufen und beim Anschluss beides
   durchreichen: in `claw/video_slides.py` die Funktion `_erklaer_rahmen` und die Funktion `komposition` zweimal (große
   Figur, Bewegung), in `workers/video_rendern.py` die Funktion `szene_rendern`.
-- **Ablage und Arbeiter:** Die Bilder einer hochgeladenen Figur liegen nur in der Ablage der `marketing-api`, über die
-  hochgeladen wurde; die Route `/api/marke/arbeiter/video-setup/figuren/{kennung}/{bild}` liefert sie aus genau dieser
-  Ablage. Holt der Arbeiter über eine andere API, findet er sie nicht und baut ohne diese Figur.
+- **Ablage und Arbeiter** (Entscheidung (b)): Die Bilder einer hochgeladenen Figur liegen nur in der Ablage der
+  `marketing-api`, über die hochgeladen wurde; die Route `/api/marke/arbeiter/video-setup/figuren/{kennung}/{bild}`
+  liefert sie aus genau dieser Ablage. Darum wird nur über die Instanz hochgeladen, von der der Arbeiter holt (seine
+  `MARKETING_BILD_URL`, Prüfung in Schritt 5 Punkt 2). Eine gemeinsame Ablage ist ein Folgepunkt.
+- **Fehlt ein Bild der Figur:** Gibt `figur_ablage` nichts zurück, obwohl die Figur des Setups aus der Ablage kommt,
+  soll das Werk mit Hinweis warten und keine andere Figur nehmen. Am Code gilt heute nur die zweite Hälfte:
+  `figur_dateien` wird dann ohne Ablage und Fassung gerufen und nimmt allein das Repository, nie eine andere Fassung;
+  für eine hochgeladene Figur, die es dort nicht gibt, liefert es nichts, und das Video liefe ohne Figur weiter. Das
+  Warten und der Hinweis sind nicht gebaut und von keinem Test belegt; der Anschluss baut beides.
 - **Stimme:** Der direkte Weg ruft `video_setup.stimme_fuer(..., standard_ersatz=True)`. Stimmen des Kontos
   (`konto:<kennung>`) spricht nur der direkte Weg. Auf dem Weg über den Sprech-Dienst übergibt der Aufrufer eine leere
   Menge für `konto`; dann gilt eine gewählte Stimme des Kontos als unbekannt, und die Szene wartet. Der Sprech-Dienst
@@ -599,20 +632,36 @@ hochgeladene Figuren erscheinen nicht im Video. Für den Bau des Anschlusses gil
 - **Figur des Hauses ohne Freigabe:** Wer einer Figur des Hauses einen Besitzer gibt und sie nicht für alle freigibt,
   nimmt sie allen anderen Marken; deren Videos laufen dann ohne Figur (Schritt 4 b).
 
-## Offene Entscheidungen der Koordination
+## Entschieden (Koordination, 16.12.2026)
 
-- **(a) Ordner vor dem Anschluss zuteilen:** einmal von Hand melden (Schritt 4 c, Weg 1) oder auf die Meldung des
-  Arbeiters nach dem Anschluss warten (Weg 2).
-- **(b) Figuren-Ablage je API-Instanz:** Hochgeladene Bilder liegen nur in der Ablage der `marketing-api`, über die
-  hochgeladen wurde (PC oder VM); ein Arbeiter, der über die andere API holt, baut ohne diese Figur. Ob eine
-  gemeinsame Ablage nötig ist oder festgelegt wird, über welche API hochgeladen und geholt wird, ist offen.
+Entscheidungen der Koordination vom 16.12.2026. Keine davon ist ein Ja des Betreibers; jeder Schritt, der etwas
+ändert, braucht weiter sein eigenes Ja.
+
+- **(a) Ordner:** Reihenfolge statt Handgriff. Erst meldet der Anschluss die Ordner, dann teilt der Betreiber zu,
+  erst danach liefert die Arbeit das Setup aus. Bis zur Zuteilung bleibt die Marke geschlossen, und das Werk wartet
+  mit Hinweis (vom Anschluss zu bauen). Kein Melden von Hand (Schritt 4 c, Regel „Reihenfolge der Ordner“).
+- **(b) Figuren-Ablage:** Figuren werden nur über die Instanz hochgeladen, von der der Arbeiter holt (seine
+  `MARKETING_BILD_URL`), mit lesender Prüfung vor dem Hochladen (Schritt 5 Punkt 2). Eine gemeinsame Ablage ist ein
+  Folgepunkt, nicht Teil dieses Zweigs. Fehlt dem Arbeiter ein Bild, soll das Werk mit Hinweis warten; das ist nicht
+  gebaut (Regel „Fehlt ein Bild der Figur“).
+- **(d) 404 schließt:** Am Code umgesetzt (Commit `d219db7f`): `holen` gibt `None` nur bei Status 200 mit
+  `{"setup": null}` (117 fehlt); 404 gibt wie jeder Fehler das Zeichen `nicht_lesbar`, das Werk wartet. Preis: Die API
+  mit der Route (Schritt 3) wird vor dem PC ausgerollt; ein PC-Stand, der `holen` ruft, geht erst danach an. Die Regel
+  „Basisadresse vor dem ersten Holen prüfen“ bleibt.
+
+## Bleibt beim Betreiber
+
+Die Koordination legt ihm diese Punkte vor; sie entscheidet sie nicht.
+
 - **(c) Hörprobe:** Zählt das Abspielen der Hörprobe (Abruf vom Speicher des Anbieters, ohne Schlüssel und ohne
-  Kontingent) als ElevenLabs-Aufruf im Sinne der Regel? Bis zur Entscheidung braucht es in jedem Fall ein eigenes Ja.
-- **(d) 404 beim Holen des Setups:** `holen` am PC wertet jeden Status 404 als „Route fehlt, also wie heute“ (alle
-  Ordner des Rechners). Auch ein fremder Dienst auf dem Port, ein Proxy oder eine falsche Basisadresse antworten mit
-  404. Vor dem Anschluss zu entscheiden: Soll 404 ebenfalls schließen (`setup_nicht_lesbar`)? Der Preis: Die API mit
-  der Route muss dann vor dem PC ausgerollt sein. Bis dahin gilt die Regel „Basisadresse vor dem ersten Holen prüfen“
-  (Abschnitt „Regeln für den Anschluss“).
+  Kontingent) als ElevenLabs-Aufruf im Sinne seiner Regel? Bis dahin braucht das Abspielen in jedem Fall ein eigenes
+  Ja (Schritt 5 Punkt 4).
+- **Hörprobe ohne Anmeldung:** Sie läuft über eine signierte Adresse statt über die Anmeldung, samt dem zusätzlichen
+  Eintrag `marke_video.stimmprobe` in `OHNE_PRUEFUNG` (`api/oberflaeche/__init__.py`): Der Einlass-Wächter fragt für
+  diese Route den Zugangsdienst nicht, die Signatur ist die Berechtigung.
+- **Erlaubter fremder Rechner** für die Vorschau-Datei: `MARKETING_STIMMPROBE_HOSTS`, Vorgabe der Speicher, auf dem
+  ElevenLabs die Vorschauen ablegt.
+- **Aussehen der Markenseite:** ungeprüft; die neuen Teile erscheinen ungestaltet (Schritt 5 Punkt 5).
 
 ## Bekannte Grenzen
 
@@ -655,7 +704,8 @@ Datenbank, ohne Aufruf von ElevenLabs, Higgsfield oder einem Sprachmodell:
 `claw/tests/test_video_figuren.py` 40, `workers/tests/test_konto_stimmen.py` 33, `claw/tests/test_ton_dienst.py` 112,
 `claw/tests/test_video_ordner_erlaubt.py` 11; dazu die Nachbarn `claw/tests/test_video_bild.py`, `test_video_code.py`
 und `test_video_texte.py` mit 169. Danach der neue Gesamtlauf über die drei Testordner auf dem Code-Stand `84ca396d`
-(16.12.2026, drei Läufe nacheinander, Bedingungen wie oben; die Commits danach ändern nur diese Liste):
+(16.12.2026, drei Läufe nacheinander, Bedingungen wie oben; die Commits danach bis `8889dc2d` ändern nur diese
+Liste):
 
 | Lauf (Code-Stand `84ca396d`) | bestanden | rot | übersprungen |
 | --- | --- | --- | --- |
@@ -663,7 +713,15 @@ und `test_video_texte.py` mit 169. Danach der neue Gesamtlauf über die drei Tes
 | `spaces/marketing/claw/tests` | 2573 | 3 (dieselben drei ohne `SALES_CLAW_DIR`) | 3 (`chmod` wie oben) |
 | `spaces/marketing/workers/tests` | 853 | 0 | 3 (HyperFrames nicht installiert) |
 
+**Danach kam der Nachtrag „404 schließt“** (Commit `d219db7f`, nur `claw/video_setup.holen`, sein Test und der
+Entwurf). Seine Läufe, alle grün: `claw/tests/test_video_setup.py` 74, `claw/tests/test_video_figuren.py` 40,
+`claw/tests/test_video_ordner_erlaubt.py` 11. Die Zahlen des Gesamtlaufs oben gelten für den Stand davor
+(`84ca396d`).
+
 **Nicht geprüft:** die echte App, eine Datenbank mit 117 im Betrieb, das Aussehen der Markenseite, die echte Antwort
-des Stimmen-Anbieters. Die Ausschnitte in Schritt 4 c) und Schritt 6 (Abruf, Meldung, Leeren) sind nie gelaufen. Die
-Probe-Kette „117 + `verify_117` + Rückweg in einer Transaktion“ aus Schritt 1 d) ist in dieser Form nie gelaufen. Die
-Hörprobe in der App ist ungeprüft.
+des Stimmen-Anbieters. Die Ausschnitte in Schritt 5 Punkt 2 (Prüfung der Instanz) und Schritt 6 (Abruf, Meldung,
+Leeren) sind nie gelaufen. Die Probe-Kette „117 + `verify_117` + Rückweg in einer Transaktion“ lief an der echten
+Datenbank in der Probe vom 16.12.2026 (117, `verify_117`, 117, `verify_117`, Rückweg, Rückweg, 117, `verify_117`,
+Rückweg; Schritt 1), in den Tests aber nicht in dieser Form. Die Hörprobe in der App ist ungeprüft. Dass ein Werk
+wartet, wenn dem Arbeiter ein Bild der Figur fehlt oder einer Marke noch keine Ordner zugeteilt sind, ist nicht
+gebaut und von keinem Test belegt (Folgepunkt für den Anschluss).
