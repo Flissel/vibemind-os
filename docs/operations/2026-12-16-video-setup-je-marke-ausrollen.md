@@ -322,8 +322,9 @@ steht `tux` danach unter den eigenen Figuren, mit dem Schalter „Für andere Ma
 nicht für alle freigibt (dritter Wert `false`, oder später den Schalter aus), sperrt sie für jede andere Marke: Sie
 steht dann in deren `figuren_gesperrt` (Feld von `video_setup_lesen`: die Figuren des Hauses, die die Marke nicht
 nutzen darf). Nach dem Anschluss gelten für diese Marken weder `tux` aus dem Auftrag noch die Vorgabe des Rechners;
-ihre Videos laufen ohne Figur. Wer die Figur gewählt hatte, sieht an seiner Wahl „Die gewählte Figur ist nicht mehr
-freigegeben. Videos laufen ohne Figur, bis eine andere gewählt ist.“ Darum hier `true`.
+Marken ohne eigene Figurwahl laufen dann ohne Figur, eine eigene gewählte Figur bleibt. Wer die gesperrte Figur
+gewählt hatte, sieht an seiner Wahl „Die gewählte Figur ist nicht mehr freigegeben. Videos laufen ohne Figur, bis eine
+andere gewählt ist.“ Darum hier `true`.
 
 **Prüfen** (liest nur): die Abfrage der Figuren aus Schritt 2 zeigt `tux | haus | f | t`.
 
@@ -545,7 +546,7 @@ hochgeladene Figuren erscheinen nicht im Video. Für den Bau des Anschlusses gil
   Ordner, wie heute ohne Setup. Jede andere Form gibt keinen Ordner.
 - **Figur nur, wenn erlaubt:** `tux` aus dem Auftrag und die Vorgabe des Rechners (`WERKBANK_FIGUR`) gelten nur, wenn
   sie nicht in `figuren_gesperrt` des Setups stehen. Mit dem Hinweis `figur_nicht_mehr_erlaubt` läuft das Video ohne
-  Figur, außer der Auftrag nennt eine Figur, die die Marke nutzen darf (`claw/video_setup.werte`).
+  Figur, außer der Auftrag nennt `tux` und `tux` steht nicht in `figuren_gesperrt` (`claw/video_setup.werte`).
 - **Figuren aus der Ablage:** `video_setup.figur_ablage(w, holen)` (in `claw/video_setup.py`) gibt Ablage und Fassung
   zurück oder nichts. Der Aufrufer reicht Ablage UND Fassung an `video_slides.figur_dateien` nur weiter, wenn
   `figur_ablage` sie liefert: Die Figur des Setups kommt aus der Ablage, die Fassung genügt dem Muster, und der Satz
@@ -653,14 +654,14 @@ Datenbank, ohne Aufruf von ElevenLabs, Higgsfield oder einem Sprachmodell:
 `tests/test_oberflaeche_marke_video.py` 32, `tests/test_marke_api.py` 255, `claw/tests/test_video_setup.py` 74,
 `claw/tests/test_video_figuren.py` 40, `workers/tests/test_konto_stimmen.py` 33, `claw/tests/test_ton_dienst.py` 112,
 `claw/tests/test_video_ordner_erlaubt.py` 11; dazu die Nachbarn `claw/tests/test_video_bild.py`, `test_video_code.py`
-und `test_video_texte.py` mit 169. Ein neuer Gesamtlauf über die drei Testordner auf dem Code-Stand `84ca396d` läuft;
-Zahlen trägt die Steuerung ein:
+und `test_video_texte.py` mit 169. Danach der neue Gesamtlauf über die drei Testordner auf dem Code-Stand `84ca396d`
+(16.12.2026, drei Läufe nacheinander, Bedingungen wie oben; die Commits danach ändern nur diese Liste):
 
 | Lauf (Code-Stand `84ca396d`) | bestanden | rot | übersprungen |
 | --- | --- | --- | --- |
-| `spaces/marketing/tests` | _(Zahlen trägt die Steuerung ein)_ | | |
-| `spaces/marketing/claw/tests` | _(Zahlen trägt die Steuerung ein)_ | | |
-| `spaces/marketing/workers/tests` | _(Zahlen trägt die Steuerung ein)_ | | |
+| `spaces/marketing/tests` | 5641 | 1 (`test_cockpit_contract`, nicht mitgezählt) | 0 |
+| `spaces/marketing/claw/tests` | 2573 | 3 (dieselben drei ohne `SALES_CLAW_DIR`) | 3 (`chmod` wie oben) |
+| `spaces/marketing/workers/tests` | 853 | 0 | 3 (HyperFrames nicht installiert) |
 
 **Nicht geprüft:** die echte App, eine Datenbank mit 117 im Betrieb, das Aussehen der Markenseite, die echte Antwort
 des Stimmen-Anbieters. Die Ausschnitte in Schritt 4 c) und Schritt 6 (Abruf, Meldung, Leeren) sind nie gelaufen. Die
