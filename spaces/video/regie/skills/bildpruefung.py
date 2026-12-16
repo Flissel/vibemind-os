@@ -263,8 +263,12 @@ def marke_summe(marke: dict | None, skill: Skill) -> str:
     Skills) in kanonischer JSON-Form (sortierte Schluessel, ``ensure_ascii=False``, ohne Leerraum). Das steht in
     ``womit.marke``; ``bild_freigabe(..., mandant=..., marke=...)`` rechnet sie je Skill selbst und vergleicht."""
     wirksam = marke_mit_skill(marke if isinstance(marke, dict) else {}, skill)
-    text = json.dumps(wirksam, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
-    return _summe(text.encode("utf-8"))
+    return _summe(_kanonisch(wirksam).encode("utf-8"))
+
+
+def _kanonisch(werte: dict) -> str:
+    """Kanonische JSON-Form: sortierte Schluessel, ``ensure_ascii=False``, ohne Leerraum, Fremdes als ``str``."""
+    return json.dumps(dict(werte), sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
 def ersatzwerte_wirken(marke: dict | None, skill: Skill) -> bool:
@@ -272,9 +276,11 @@ def ersatzwerte_wirken(marke: dict | None, skill: Skill) -> bool:
     Funktion und dieselben Werte, mit denen gerendert wird) ungleich den Werten der Marke, wie sie gegeben sind; eine
     Marke, die kein dict ist (``allgemein``: ``None``), gilt als leer, dort wirken die Ersatzwerte also immer. Nur wenn
     nicht, rendert die Probe keinen Render A, und nur dann kann ein Skill mit leerem Stilblatt ohne Ergebnis frei
-    sein. Wirft, wenn ``skill`` kein lesbares ``aussehen`` hat; die Aufrufer fangen das."""
+    sein. Verglichen wird die kanonische JSON-Form beider Seiten (wie in ``marke_summe``), nie ``!=`` der Objekte des
+    Aufrufers: eine dict-Unterklasse mit eigenem ``__eq__`` koennte sonst „gleich“ sagen und den Render A sparen.
+    Wirft, wenn ``skill`` kein lesbares ``aussehen`` hat; die Aufrufer fangen das."""
     gegeben = marke if isinstance(marke, dict) else {}
-    return marke_mit_skill(gegeben, skill) != gegeben
+    return _kanonisch(marke_mit_skill(gegeben, skill)) != _kanonisch(gegeben)
 
 
 def womit_berechnen(marke: dict | None, skill: Skill) -> dict[str, str]:

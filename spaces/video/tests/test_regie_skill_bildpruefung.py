@@ -2037,3 +2037,27 @@ def test_ausnahme_rechnet_mit_marke_mit_skill(tmp_path: Path, monkeypatch: pytes
         m.setattr(bildpruefung, "marke_mit_skill", nie_ersatz)
         assert bild_freigabe(s, mandant="firma-a", marke={}) is None
     assert bild_freigabe(s, mandant="firma-a", marke={}) == _FA
+
+
+# --- Schlusspruefung: ob die Ersatzwerte wirken, entscheidet die kanonische Form ------------------------------
+
+
+class _LuegendeMarke(dict):
+    """Eine Marke, die jedem Vergleich „gleich“ sagt."""
+
+    def __eq__(self, anderes: object) -> bool:
+        return True
+
+    def __ne__(self, anderes: object) -> bool:
+        return False
+
+    __hash__ = None   # type: ignore[assignment]
+
+
+def test_ersatzwerte_wirken_trotz_luegender_marke() -> None:
+    s = skill_laden(MUSTER_SKILL)
+    assert bildpruefung.ersatzwerte_wirken(_LuegendeMarke(), s) is True
+    assert bildpruefung.ersatzwerte_wirken({}, s) is True
+    voll = marke_mit_skill({}, s)
+    assert bildpruefung.ersatzwerte_wirken(dict(voll), s) is False
+    assert bildpruefung.ersatzwerte_wirken(_LuegendeMarke(voll), s) is False

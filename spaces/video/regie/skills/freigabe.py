@@ -235,6 +235,13 @@ def _eintrag(name: str, wert: object) -> Freigabe:
 
 
 def _form(daten: object) -> dict[str, Freigabe]:
+    freigaben = _rahmen(daten)
+    return {name: _eintrag(name, freigaben[name]) for name in sorted(freigaben)}
+
+
+def _rahmen(daten: object) -> dict:
+    """Die Huelle des Registers (Objekt mit genau ``version`` 1 und dem Objekt ``freigaben``); gibt ``freigaben``
+    ungeprueft zurueck, sonst ``FreigabeFehler``."""
     if not isinstance(daten, dict):
         raise _nicht_lesbar("ist kein Objekt.")
     if set(daten) != {"version", "freigaben"}:
@@ -245,7 +252,7 @@ def _form(daten: object) -> dict[str, Freigabe]:
     freigaben = daten["freigaben"]
     if not isinstance(freigaben, dict):
         raise _nicht_lesbar("freigaben muss ein Objekt sein.")
-    return {name: _eintrag(name, freigaben[name]) for name in sorted(freigaben)}
+    return freigaben
 
 
 def freigaben_lesen(wurzel: Path | None = None) -> dict[str, Freigabe]:
@@ -451,15 +458,22 @@ def freigeben(name: str, mandant: str, *, heute: date, erwartet: str, wurzel: Pa
 
 def zuruecknehmen(name: str, *, wurzel: Path | None = None) -> bool:
     """Den Eintrag ``name`` aus dem Register entfernen; ``False``, wenn es keinen gibt. Geschrieben wird wie bei
-    ``freigeben``; ein nicht lesbares Register bleibt unberuehrt (``FreigabeFehler``). Ruft nur der Befehl des
-    Betreibers."""
+    ``freigeben``. Der genannte Eintrag selbst darf ungueltig sein (etwa eine Marke, die das Muster nicht mehr
+    erfuellt): so kommt der Betreiber aus einem Register heraus, das nur dieser eine Eintrag unlesbar macht. Alles
+    andere muss lesbar sein wie bei ``freigaben_lesen`` (Datei, JSON, Huelle, jeder andere Eintrag); sonst bleibt das
+    Register unberuehrt (``FreigabeFehler``). Ruft nur der Befehl des Betreibers."""
     ort = _ort(wurzel)
     if ort is None or not ort.is_dir():
         raise FreigabeFehler([_keine_ablage(ort)])
-    roh, eintraege = _lesen(ort)
-    if not isinstance(name, str) or name not in eintraege:
+    roh = _roh(ort)
+    if roh is None:
         return False
-    _schreiben(ort, {n: f for n, f in eintraege.items() if n != name}, roh)
+    freigaben = _rahmen(_json(roh))
+    genannt = isinstance(name, str) and name in freigaben
+    rest = {n: _eintrag(n, freigaben[n]) for n in sorted(freigaben) if not (genannt and n == name)}
+    if not genannt:
+        return False
+    _schreiben(ort, rest, roh)
     return True
 
 

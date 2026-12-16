@@ -168,10 +168,11 @@ def _keine_konstante(konstante: str) -> float:
 
 
 def naechstes_kuerzel(katalog: Path, format: str) -> str:
-    """Hoechste Nummer aller Kuerzel mit dem Vorsatz des Formats plus eins; auch leere Ordner zaehlen."""
+    """Hoechste Nummer aller Kuerzel mit dem Vorsatz des Formats plus eins; auch leere Ordner zaehlen, und Namen
+    zaehlen ohne Gross und Klein (``ERKLAER-003`` belegt auf Windows auch ``erklaer-003``)."""
     vorsatz = _vorsatz(format)
     try:
-        namen = [eintrag.name for eintrag in katalog.iterdir()] if katalog.is_dir() else []
+        namen = [eintrag.name.lower() for eintrag in katalog.iterdir()] if katalog.is_dir() else []
     except OSError as ausnahme:
         raise KatalogFehler(f"Katalog nicht lesbar ({type(ausnahme).__name__}).") from None
     hoechste = max((int(name[-3:]) for name in namen

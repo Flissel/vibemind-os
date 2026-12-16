@@ -109,6 +109,19 @@ def test_kuerzel_grenzen(tmp_path: Path) -> None:
         naechstes_kuerzel(katalog, "erklaervideo")
 
 
+def test_kuerzel_ohne_gross_und_klein(tmp_path: Path) -> None:
+    """Ein Ordner ERKLAER-003 belegt auf Windows auch erklaer-003; er zaehlt mit, sonst stiesse jedes neue Kuerzel
+    an ihn und das Anlegen scheiterte mit einem falschen Satz."""
+    katalog = _katalog(tmp_path)
+    katalog.mkdir(parents=True)
+    (katalog / "ERKLAER-003").mkdir()
+    (katalog / "Reel-001").mkdir()
+    assert naechstes_kuerzel(katalog, "erklaervideo") == "erklaer-004"
+    assert naechstes_kuerzel(katalog, "reel") == "reel-002"
+    ordner = aus_datei(_eingang_datei(tmp_path), rechte="eigenes Video", wurzel=tmp_path, heute=HEUTE)
+    assert ordner.name == "erklaer-004"
+
+
 def test_kuerzel_bei_zusammenstoss_die_naechste_nummer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     datei = _eingang_datei(tmp_path)
     katalog = _katalog(tmp_path)

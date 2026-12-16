@@ -337,6 +337,12 @@ def test_kaputte_datei_gilt_nichts_und_bleibt(wurzel: Path, inhalt: str) -> None
         freigaben_lesen(wurzel)
     with pytest.raises(FreigabeFehler, match="nicht lesbar"):
         freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
+    assert _datei(wurzel).read_bytes() == alt
+    # zuruecknehmen nimmt genau den genannten Eintrag heraus, auch wenn nur er ungueltig ist; sonst bleibt alles
+    if inhalt.startswith('{"version": 1, "freigaben": {"s1": {') and inhalt.count('"s1"') == 1:
+        assert zuruecknehmen("s1", wurzel=wurzel) is True
+        assert _register(wurzel) == {"version": 1, "freigaben": {}}
+        return
     with pytest.raises(FreigabeFehler, match="nicht lesbar"):
         zuruecknehmen("s1", wurzel=wurzel)
     assert _datei(wurzel).read_bytes() == alt
@@ -1031,3 +1037,41 @@ def test_gelber_ersatz_akzent_wird_nicht_freigegeben(wurzel: Path) -> None:
     with pytest.raises(FreigabeFehler, match="Bildprüfung"):
         vorschau("gelb", "firma-a", wurzel)
     assert not _datei(wurzel).exists() and not ablage.bildpruefung_ordner(wurzel).exists()
+
+
+# --- Schlusspruefung: zuruecknehmen nimmt einen ungueltigen Eintrag heraus -------------------------------------
+
+
+def test_zuruecknehmen_entfernt_einen_ungueltigen_eintrag(wurzel: Path) -> None:
+    skill_kopieren(wurzel, "s1", mandant="firma-a")
+    gut = freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
+    daten = _register(wurzel)
+    daten["freigaben"]["alt"] = {"mandant": "9alt", "pruefsumme": "0" * 64, "datum": "2026-12-01"}
+    _datei(wurzel).write_text(json.dumps(daten), encoding="utf-8")
+    with pytest.raises(FreigabeFehler, match="nicht lesbar"):
+        freigaben_lesen(wurzel)
+    vorher = _datei(wurzel).read_bytes()
+    # ein anderer Eintrag laesst sich nicht entfernen, solange "alt" ungueltig ist; die Datei bleibt
+    with pytest.raises(FreigabeFehler, match="Eintrag alt: Marke '9alt' ist ungültig"):
+        zuruecknehmen("s1", wurzel=wurzel)
+    with pytest.raises(FreigabeFehler, match="nicht lesbar"):
+        zuruecknehmen("gibt-es-nicht", wurzel=wurzel)
+    assert _datei(wurzel).read_bytes() == vorher
+    # der ungueltige selbst schon
+    assert zuruecknehmen("alt", wurzel=wurzel) is True
+    assert freigaben_lesen(wurzel) == {"s1": gut}
+
+
+@pytest.mark.parametrize("inhalt", ['{"version": 1, "freigaben": {"alt": 7}}',
+                                    '{"version": 1, "freigaben": {"alt": {"mandant": "x"}}, "mehr": 1}',
+                                    '{"version": 2, "freigaben": {"alt": {}}}',
+                                    '{"version": 1, "freigaben": {"alt": {}, "alt": {}}}', "{"])
+def test_zuruecknehmen_nur_aus_wohlgeformtem_register(wurzel: Path, inhalt: str) -> None:
+    _datei(wurzel).write_text(inhalt, encoding="utf-8")
+    if inhalt == '{"version": 1, "freigaben": {"alt": 7}}':
+        assert zuruecknehmen("alt", wurzel=wurzel) is True          # der Eintrag selbst darf kaputt sein
+        assert _register(wurzel) == {"version": 1, "freigaben": {}}
+        return
+    with pytest.raises(FreigabeFehler, match="nicht lesbar"):
+        zuruecknehmen("alt", wurzel=wurzel)
+    assert _datei(wurzel).read_text(encoding="utf-8") == inhalt
