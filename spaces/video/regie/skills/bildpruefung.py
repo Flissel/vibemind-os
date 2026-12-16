@@ -1,11 +1,14 @@
 """Bildpruefung der Probe-Folien eines Skills: die zweite Stufe nach der Textpruefung des Stilblatts, und die Sperre.
 
 Die Textpruefung (``stilblatt.py``) ist nur ein Vorfilter. Ob Text lesbar und im Bild bleibt, entscheidet allein
-diese Pruefung am gerenderten Bild (Entscheidung der Koordination, 16.12.): Ein Skill mit Stilblatt ist nur nutzbar,
-auch im Probelauf, wenn in der Ablage zu genau seinem Inhalt (``Skill.pruefsumme``), zu genau dieser Pruefung
+diese Pruefung am gerenderten Bild (Entscheidung der Koordination, 16.12.): Ein Skill ist nur nutzbar, auch im
+Probelauf, wenn in der Ablage zu genau seinem Inhalt (``Skill.pruefsumme``), zu genau dieser Pruefung
 (``womit.skript``: das Skript samt dem Code, der entscheidet, was gemessen wird, ``PRUEF_CODE``; ``womit.inhalt``:
 der Probe-Inhalt) und zu genau der Werkbank, die die Folien baut (``womit.werkbank``), ein bestandenes Ergebnis
-liegt (``bild_freigabe``).
+liegt (``bild_freigabe``). Das gilt fuer jeden Skill, auch einen mit leerem Stilblatt: seine Ersatzwerte (Akzent,
+Schriften, Grund aus ``stil.json``) aendern das Bild, wo die Marke keinen gueltigen Wert nennt (Fix-Runde 6, P1).
+Ohne Ergebnis frei ist nur ein Skill, der fuer genau diese Marke nachweislich nichts aendert: leeres Stilblatt und
+``huelle.marke_mit_skill(marke, skill)`` gleich den Werten der Marke, wie sie gegeben sind (``ersatzwerte_wirken``).
 
 Ein Ergebnis gilt je Skill und Marke, denn der Kontrast haengt an den Farben der Marke: Es liegt in
 ``<Ablage>/bildpruefung/<name>/<mandant>/`` (``ergebnis_ordner``); ``allgemein`` ist der Ordner fuer das Aussehen der
@@ -57,8 +60,9 @@ from .stilblatt import KONTRAST_MIN
 # 2: jede Vorlage in den drei Layouts (27 Folien). 3: womit.werkbank deckt alles, was die Seite baut (Vorlagen,
 # video_slides.py, huelle.py). 4: womit.skript deckt auch PRUEF_CODE; die Textpruefung streicht Ausrichtung und
 # Zeiten ueber den Takt der Werkbank. 5: PRUEF_CODE mit bildpruefung.py; jede Einblendung beginnt unsichtbar
-# (Regel N). Ein Ergebnis einer aelteren Version fehlt.
-PRUEF_VERSION = 5
+# (Regel N). 6: die Wirkung der Ersatzwerte des Skills wird gemessen (Render A der Marke allein), jeder Skill, der das
+# Bild aendert, braucht ein Ergebnis. Ein Ergebnis einer aelteren Version fehlt.
+PRUEF_VERSION = 6
 ERGEBNIS_DATEI = "ergebnis.json"
 ERGEBNIS_MAX_BYTES = 256 * 1024
 GRUND_MAX = 200
@@ -88,6 +92,10 @@ MARKER = {"ueberlauf": (12, 12), "ausserhalb": (36, 12), "verdeckt": (60, 12), "
 MARKER_STREIFEN = (0, 0, 144, 24)                      # x, y, breite, hoehe: die sechs Quadrate zusammen
 BEFUNDE = ("ueberlauf", "ausserhalb", "verdeckt", "kontrast", "rahmen")
 ABSOLUTE_BEFUNDE = BEFUNDE[:4]                         # was eine Folie ohne Block des Skills melden kann
+# Das ganze Bild ohne die Markerleiste (die Leiste liegt oben links), als zwei Bereiche: rechts neben der Leiste und
+# alles darunter. Damit vergleicht die Probe Render B (mit den Ersatzwerten) und Render A (die Marke allein).
+BILD_OHNE_STREIFEN = ((MARKER_STREIFEN[2], 0, BILD_BREITE - MARKER_STREIFEN[2], MARKER_STREIFEN[3]),
+                      (0, MARKER_STREIFEN[3], BILD_BREITE, BILD_HOEHE - MARKER_STREIFEN[3]))
 MARKER_KLASSE = "probe-marker"                         # nicht in stilblatt.ERLAUBTE_KLASSEN
 
 # Vergleich je Element (Folie mit dem Block eines Skills)
@@ -257,6 +265,16 @@ def marke_summe(marke: dict | None, skill: Skill) -> str:
     return _summe(text.encode("utf-8"))
 
 
+def ersatzwerte_wirken(marke: dict | None, skill: Skill) -> bool:
+    """Aendern die Ersatzwerte des Skills die Werte der Marke? ``huelle.marke_mit_skill(marke, skill)`` (dieselbe
+    Funktion und dieselben Werte, mit denen gerendert wird) ungleich den Werten der Marke, wie sie gegeben sind; eine
+    Marke, die kein dict ist (``allgemein``: ``None``), gilt als leer, dort wirken die Ersatzwerte also immer. Nur wenn
+    nicht, rendert die Probe keinen Render A, und nur dann kann ein Skill mit leerem Stilblatt ohne Ergebnis frei
+    sein. Wirft, wenn ``skill`` kein lesbares ``aussehen`` hat; die Aufrufer fangen das."""
+    gegeben = marke if isinstance(marke, dict) else {}
+    return marke_mit_skill(gegeben, skill) != gegeben
+
+
 def womit_berechnen(marke: dict | None, skill: Skill) -> dict[str, str]:
     """``womit`` eines Ergebnisses: Skript, Probe-Inhalt, Werkbank (``werkbank_summe``) und
     ``marke_summe(marke, skill)``. Ohne Namen, Pfade und Zeiten. ``OSError``, wenn eine Datei nicht lesbar ist."""
@@ -284,13 +302,15 @@ def bereich_gleich(a: bytes, b: bytes) -> bool:
         return False
     if a == b:
         return True
-    pixel = len(a) // 3
+    grenze = len(a) // 3 * RAHMEN_ANTEIL_MAX + 1e-9
     abweichend = 0
     for i in range(0, len(a), 3):
         if (abs(a[i] - b[i]) > RAHMEN_KANAL_TOLERANZ or abs(a[i + 1] - b[i + 1]) > RAHMEN_KANAL_TOLERANZ
                 or abs(a[i + 2] - b[i + 2]) > RAHMEN_KANAL_TOLERANZ):
             abweichend += 1
-    return abweichend <= pixel * RAHMEN_ANTEIL_MAX + 1e-9
+            if abweichend > grenze:                 # dasselbe Urteil, nur frueher (das ganze Bild ist gross)
+                return False
+    return True
 
 
 # --- das Pruefskript --------------------------------------------------------------------------
@@ -950,32 +970,77 @@ class _Form(Exception):
     """Ein gelesenes Ergebnis hat nicht die Form, die ``probe.probe_folien`` schreibt."""
 
 
-def _folie_offen(schluessel: str, eintrag: object) -> str | None:
-    """Warum die Folie ``schluessel`` nicht bestanden ist, oder ``None``. ``_Form``, wenn der Eintrag nicht die
+_LIEF = ("mit", "ohne", "nur_marke")
+_ERSATZ_TEILE = ("mit_ersatz", "nur_marke", "bild_gleich")
+
+
+def _ersatz_offen(schluessel: str, ersatz: object) -> str | None:
+    """Das Urteil ueber die Ersatzwerte einer Folie aus ``ersatzwerte`` (``mit_ersatz``: Render B, ``nur_marke``:
+    Render A, je Befund aus ``ABSOLUTE_BEFUNDE`` ein bool; ``bild_gleich``: B gleich A ohne die Markerleiste, oder
+    ``None``, wenn nicht verglichen): ein Befund in B, nicht in A, ist ein Fehler; in beiden nur mit gleichem Bild
+    vorbestehend. ``_Form``, wenn es nicht die geschriebene Form hat."""
+    if not isinstance(ersatz, dict) or set(ersatz) != set(_ERSATZ_TEILE) or ersatz["bild_gleich"] not in (True, False,
+                                                                                                         None):
+        raise _Form
+    b, a = ersatz["mit_ersatz"], ersatz["nur_marke"]
+    for teil in (b, a):
+        if (not isinstance(teil, dict) or set(teil) != set(ABSOLUTE_BEFUNDE)
+                or any(w not in (True, False) for w in teil.values())):
+            raise _Form
+    for befund in ABSOLUTE_BEFUNDE:
+        if b[befund] and not a[befund]:
+            return f"Probe-Folie {schluessel}: Befund {befund} durch die Ersatzwerte des Skills."
+        if b[befund] and ersatz["bild_gleich"] is not True:
+            return (f"Probe-Folie {schluessel}: Befund {befund} auch ohne den Skill, aber das Bild mit den "
+                    "Ersatzwerten ist ein anderes.")
+    return None
+
+
+def _folie_offen(schluessel: str, eintrag: object, mit_stilblatt: bool, ersatz: bool | None) -> str | None:
+    """Warum die Folie ``schluessel`` nicht bestanden ist, oder ``None``. ``mit_stilblatt``: hat der Skill ein
+    Stilblatt (dann war der Vergleichsrender ohne Block faellig); ``ersatz``: wirken die Ersatzwerte (dann war Render A
+    der Marke allein faellig), ``None``, wenn die Sperre die Werte der Marke nicht kennt (dann gilt, was das Ergebnis
+    nennt). Jeder faellige Render muss gelaufen sein, keiner darf zu viel sein. ``_Form``, wenn der Eintrag nicht die
     geschriebene Form hat."""
     if not isinstance(eintrag, dict):
         raise _Form
     lief = eintrag.get("skript_lief")
     befunde = [eintrag.get(b) for b in BEFUNDE]
-    if (not isinstance(lief, dict) or set(lief) != {"mit", "ohne"}
+    if (not isinstance(lief, dict) or set(lief) != set(_LIEF)
             or any(w not in (True, False, None) for w in [*lief.values(), *befunde, eintrag.get("rahmen_gleich")])):
         raise _Form
-    if lief["mit"] is not True or lief["ohne"] is not True:
-        return f"Probe-Folie {schluessel}: das Prüfskript lief nicht in beiden Renders."
-    gesetzt = [b for b, w in zip(BEFUNDE, befunde, strict=True) if w is not False]
-    if gesetzt:
-        return f"Probe-Folie {schluessel}: Befund {gesetzt[0]} mit Stilblatt."
-    if eintrag.get("rahmen_gleich") is not True:
-        return f"Probe-Folie {schluessel}: der Marken-Rahmen ist nicht als gleich gemessen."
-    return None
+    ersatz_faellig = lief["nur_marke"] is not None if ersatz is None else ersatz
+    faellig = {"mit": True, "ohne": mit_stilblatt, "nur_marke": ersatz_faellig}
+    if any((lief[k] is None) == faellig[k] for k in _LIEF):
+        return f"Probe-Folie {schluessel}: die Renders im Ergebnis passen nicht zu Skill und Marke."
+    if any(lief[k] is not True for k in _LIEF if faellig[k]):
+        return f"Probe-Folie {schluessel}: das Prüfskript lief nicht in jedem fälligen Render."
+    if mit_stilblatt:
+        gesetzt = [b for b, w in zip(BEFUNDE, befunde, strict=True) if w is not False]
+        if gesetzt:
+            return f"Probe-Folie {schluessel}: Befund {gesetzt[0]} mit Stilblatt."
+        if eintrag.get("rahmen_gleich") is not True:
+            return f"Probe-Folie {schluessel}: der Marken-Rahmen ist nicht als gleich gemessen."
+    elif not ersatz_faellig and eintrag.get("ueberlauf") is not False:
+        return f"Probe-Folie {schluessel}: Befund ueberlauf ohne Stilblatt."
+    if not ersatz_faellig:
+        if eintrag.get("ersatzwerte") is not None:
+            raise _Form
+        return None
+    ersatz_eintrag = eintrag.get("ersatzwerte")
+    if (not mit_stilblatt and isinstance(ersatz_eintrag, dict) and isinstance(ersatz_eintrag.get("mit_ersatz"), dict)
+            and ersatz_eintrag["mit_ersatz"] != {b: eintrag.get(b) for b in ABSOLUTE_BEFUNDE}):
+        raise _Form                         # ohne Stilblatt ist der Render mit Skill selbst Render B
+    return _ersatz_offen(schluessel, ersatz_eintrag)
 
 
-def _nicht_bestanden(daten: dict) -> str | None:
+def _nicht_bestanden(daten: dict, mit_stilblatt: bool, ersatz: bool | None) -> str | None:
     """Das Urteil selbst, nicht aus dem Feld ``bestanden`` uebernommen: ``None`` nur, wenn ``fehler`` eine leere
-    Liste ist, ``folien`` genau die ``PROBE_FOLIEN`` haelt, jede mit ``skript_lief`` in beiden Renders, ohne Befund
-    mit Stilblatt und mit gleichem Marken-Rahmen, und ``bestanden is True``. Sonst der Grund (der erste Fehlersatz,
-    wenn es einen gibt). ``_Form``, wenn ``fehler`` keine Liste oder ``folien`` kein Objekt ist oder ein Eintrag nicht
-    die geschriebene Form hat."""
+    Liste ist, ``folien`` genau die ``PROBE_FOLIEN`` haelt, jede bestanden nach ``_folie_offen`` (jeder faellige
+    Render gelaufen; mit Stilblatt kein Befund und gleicher Marken-Rahmen; ohne Stilblatt und ohne Ersatzwerte kein
+    Ueberlauf; mit Ersatzwerten kein Befund, den erst sie bringen, und ein vorbestehender nur bei gleichem Bild), und
+    ``bestanden is True``. Sonst der Grund (der erste Fehlersatz, wenn es einen gibt). ``_Form``, wenn ``fehler``
+    keine Liste oder ``folien`` kein Objekt ist oder ein Eintrag nicht die geschriebene Form hat."""
     fehler = daten.get("fehler")
     folien = daten.get("folien")
     if not isinstance(fehler, list) or not isinstance(folien, dict):
@@ -988,7 +1053,7 @@ def _nicht_bestanden(daten: dict) -> str | None:
     for schluessel in PROBE_FOLIEN:
         if schluessel not in folien:
             return f"Probe-Folie {schluessel} fehlt im Ergebnis."
-        grund = _folie_offen(schluessel, folien[schluessel])
+        grund = _folie_offen(schluessel, folien[schluessel], mit_stilblatt, ersatz)
         if grund is not None:
             return grund
     if daten.get("bestanden") is not True:
@@ -999,11 +1064,13 @@ def _nicht_bestanden(daten: dict) -> str | None:
 _MARKE_NICHT_PRUEFEN = object()       # bild_freigabe ohne mandant: die Werte der Marke zaehlen nicht
 
 
-def _urteil(skill: Skill, wurzel: Path, mandant: str, stand: dict[str, str], marke: object) -> str | None:
+def _urteil(skill: Skill, wurzel: Path, mandant: str, stand: dict[str, str], marke: object,
+            ersatz: bool | None) -> str | None:
     """Das Ergebnis der Marke ``mandant`` (Name und Marke schon gueltig): ``None`` oder der Satz. ``marke`` ist die
     erwartete ``womit.marke`` (ein Text), ``None`` (keine passt: Werte fehlen oder passen nicht zur Marke) oder
-    ``_MARKE_NICHT_PRUEFEN``. Wirft nie; was sich nicht lesen laesst oder nicht die geschriebene Form hat, fehlt fuer
-    diese Marke und nur fuer sie."""
+    ``_MARKE_NICHT_PRUEFEN``; ``ersatz``, ob die Ersatzwerte fuer diese Marke wirken (``ersatzwerte_wirken``), oder
+    ``None``, wenn die Werte der Marke hier nicht bekannt sind. Wirft nie; was sich nicht lesen laesst oder nicht die
+    geschriebene Form hat, fehlt fuer diese Marke und nur fuer sie."""
     name = skill.name
     fehlt = f"Skill {name}: Bildprüfung fehlt für Marke {mandant}."
     veraltet = f"Skill {name}: Bildprüfung für Marke {mandant} ist veraltet"
@@ -1031,7 +1098,7 @@ def _urteil(skill: Skill, wurzel: Path, mandant: str, stand: dict[str, str], mar
     if marke is not _MARKE_NICHT_PRUEFEN and womit["marke"] != marke:
         return f"{veraltet} (die Werte der Marke wurden seither geändert)."
     try:
-        grund = _nicht_bestanden(daten)
+        grund = _nicht_bestanden(daten, skill.stilblatt.strip() != "", ersatz)
     except _Form:
         return fehlt
     if grund is None:
@@ -1051,21 +1118,30 @@ def _erwartete_marke(skill: Skill, mandant: str, marke: object) -> str | None:
 
 def _vorab(skill: Skill, wurzel: Path | None) -> tuple[str | None, Path | None, bool]:
     """Gemeinsamer Anfang von ``bild_freigabe`` und ``bild_stand``: (gueltiger Name oder ``None``, Ablage oder
-    ``None``, Stilblatt leer). Wirft bei seltsamen Werten; die Aufrufer fangen das."""
+    ``None``, Stilblatt leer). Ein leeres Stilblatt ist kein Freibrief: es braucht ein Ergebnis wie jedes andere,
+    ausser in dem einen Fall, den ``bild_freigabe`` mit den Werten der Marke prueft. Wirft bei seltsamen Werten; die
+    Aufrufer fangen das."""
     name = getattr(skill, "name", None)
     if not _name_gueltig(name):
         return None, None, False
     stilblatt = skill.stilblatt
     if not isinstance(stilblatt, str):
         return name, None, False
-    if stilblatt.strip() == "":
-        return name, None, True
+    leer = stilblatt.strip() == ""
     summe = skill.pruefsumme
     if not isinstance(summe, str) or not summe:
-        return name, None, False
+        return name, None, leer
     if wurzel is None:
         wurzel = ablage()
-    return name, (None if wurzel is None else Path(wurzel)), False
+    return name, (None if wurzel is None else Path(wurzel)), leer
+
+
+def _aendert_nichts(skill: Skill, mandant: str, marke: object) -> bool:
+    """Die eine Ausnahme der Sperre: fuer genau die Marke ``mandant`` mit genau den Werten ``marke`` aendert der Skill
+    nachweislich nichts. Das Stilblatt ist leer (geprueft vom Aufrufer), ``marke`` passt zur Kennung (eine Marke ausser
+    ``allgemein``, ihre Werte ein dict) und die Ersatzwerte wirken nicht (``ersatzwerte_wirken``: dieselbe Funktion
+    ``huelle.marke_mit_skill``, mit der gerendert wird). Fuer ``allgemein`` wirken sie immer."""
+    return mandant != ALLGEMEIN and isinstance(marke, dict) and not ersatzwerte_wirken(marke, skill)
 
 
 def bild_freigabe(skill: Skill, wurzel: Path | None = None, *, mandant: str | None = None,
@@ -1073,7 +1149,11 @@ def bild_freigabe(skill: Skill, wurzel: Path | None = None, *, mandant: str | No
     """Sperre: ``None`` heisst, die Bildpruefung erlaubt den Skill; sonst genau ein Satz, warum nicht. Wirft nie.
 
     Gelesen wird nur ``<wurzel>/bildpruefung/<name>/<mandant>/ergebnis.json`` (ohne ``wurzel`` die Ablage aus der
-    Umgebung), nie etwas im Skill-Ordner. Ein leeres Stilblatt (nur Leerraum) braucht keine Pruefung: ``None``.
+    Umgebung), nie etwas im Skill-Ordner. Jeder Skill braucht ein Ergebnis, auch einer mit leerem Stilblatt (nur
+    Leerraum): seine Ersatzwerte aendern das Bild. Die eine Ausnahme (``_aendert_nichts``): leeres Stilblatt, ein
+    gueltiger ``mandant`` ausser ``allgemein`` mit seinen Werten ``marke`` (ein dict), und
+    ``huelle.marke_mit_skill(marke, skill)`` gleicht ``marke``; dann ``None`` ohne Ergebnis. Ohne ``mandant`` (die
+    Frage der Freigabe) und fuer ``allgemein`` gibt es keine Ausnahme.
 
     Mit ``mandant`` zaehlt nur das Ergebnis genau dieser Marke, gerendert mit genau den Werten ``marke`` (die Werte
     der Marke, mit denen gerendert wird; fuer ``allgemein`` ``None``, fuer jede andere Marke ein dict). Die erwartete
@@ -1084,8 +1164,11 @@ def bild_freigabe(skill: Skill, wurzel: Path | None = None, *, mandant: str | No
     ``None`` nur, wenn das Ergebnis lesbar ist mit ``skill`` gleich dem Namen, ``version == PRUEF_VERSION``,
     ``pruefsumme == skill.pruefsumme`` (nicht leer), ``womit`` mit ``skript``, ``inhalt`` und ``werkbank`` gleich
     ``pruefstand()``, ``womit.marke`` wie erwartet, und bestanden, wie die Sperre es selbst aus dem Ergebnis ableitet
-    (``fehler`` leer, alle ``PROBE_FOLIEN`` da, je ``skript_lief`` in beiden Renders, kein Befund mit Stilblatt,
-    Rahmen gleich, und ``bestanden is True``). Sonst: ``Skill <name>: Bildprüfung fehlt für Marke <mandant>.`` (auch:
+    (``_nicht_bestanden``: ``fehler`` leer, alle ``PROBE_FOLIEN`` da, je Folie jeder faellige Render gelaufen, mit
+    Stilblatt kein Befund und Rahmen gleich, mit Ersatzwerten kein Befund, den erst sie bringen, und
+    ``bestanden is True``). Welche Renders faellig sind, rechnet die Sperre aus dem Skill (Stilblatt) und, mit
+    ``mandant`` und ``marke``, aus ``ersatzwerte_wirken``; ohne die Werte der Marke gilt fuer Render A, was das
+    Ergebnis nennt. Sonst: ``Skill <name>: Bildprüfung fehlt für Marke <mandant>.`` (auch:
     unlesbar, Verknuepfung, falsche Form, ``womit`` fehlt, eine aeltere ``version``, eine Datei der Werkbank oder
     aus ``PRUEF_CODE`` nicht lesbar), ``… für Marke <mandant> ist veraltet (der Skill wurde seit der Probe
     geändert).``, ``… (die Prüfung selbst wurde seither geändert).`` (auch: eine Datei aus ``PRUEF_CODE``),
@@ -1102,25 +1185,34 @@ def bild_freigabe(skill: Skill, wurzel: Path | None = None, *, mandant: str | No
     marke_gueltig = mandant is not None and _mandant_gueltig(mandant)
     try:
         name, ort, leer = _vorab(skill, wurzel)
-        if leer:
-            return None
-        if name is None or ort is None:
+        if name is None:
             return fehlt
         if mandant is not None and not marke_gueltig:
+            return fehlt
+        if mandant is not None and leer and _aendert_nichts(skill, mandant, marke):
+            return None
+        if ort is None:
             return fehlt
         stand = pruefstand()
         if mandant is not None:
             erwartet = _erwartete_marke(skill, mandant, marke)
+            ersatz = ersatzwerte_wirken(marke, skill) if erwartet is not None else None
         else:
-            marken = _marken(ort, name)
+            marken = [(m, _ersatz_ohne_werte(skill, m)) for m in _marken(ort, name)]
     except Exception:   # noqa: BLE001 - die Sperre meldet, statt zu werfen; alles Unlesbare heisst: fehlt
         return f"Skill {kurz}: Bildprüfung fehlt für Marke {mandant}." if marke_gueltig else fehlt
     if mandant is not None:
-        return _urteil(skill, ort, mandant, stand, erwartet)
-    saetze = [_urteil(skill, ort, m, stand, _MARKE_NICHT_PRUEFEN) for m in marken]
+        return _urteil(skill, ort, mandant, stand, erwartet, ersatz)
+    saetze = [_urteil(skill, ort, m, stand, _MARKE_NICHT_PRUEFEN, ersatz) for m, ersatz in marken]
     if not saetze:
         return fehlt
     return None if None in saetze else saetze[0]
+
+
+def _ersatz_ohne_werte(skill: Skill, mandant: str) -> bool | None:
+    """Wirken die Ersatzwerte fuer ``mandant``, ohne die Werte der Marke zu kennen? Fuer ``allgemein`` ja (es gibt
+    keine Werte, ``ersatzwerte_wirken(None, skill)``); fuer jede andere Marke unbekannt: ``None``."""
+    return ersatzwerte_wirken(None, skill) if mandant == ALLGEMEIN else None
 
 
 def _kurzname(skill: object) -> str:
@@ -1132,9 +1224,10 @@ def bild_stand(skill: Skill, wurzel: Path | None = None) -> dict[str, str | None
     """Je Marke mit einem Ordner unter ``<wurzel>/bildpruefung/<name>/``, sortiert, ``None`` oder der Satz, beurteilt
     wie ``bild_freigabe`` fuer diese Marke, aber ohne die Werte der Marke (die kennt diese Anzeige nicht): ``None``
     heisst, das Ergebnis ist aktuell und bestanden fuer die Werte, mit denen zuletzt geprobt wurde; ob sie den
-    heutigen Werten der Marke gleichen, prueft erst ``bild_freigabe`` mit ``marke``. Eintraege, die keine gueltigen
-    Marken sind, Verknuepfungen oder Dateien, fehlen. Wirft nie; ``{}``, wenn nichts lesbar ist. Zeigt dem Betreiber
-    vor einer Freigabe, fuer welche Marken der Skill geprueft ist."""
+    heutigen Werten der Marke gleichen, prueft erst ``bild_freigabe`` mit ``marke``. Nur Anzeige: ohne die Werte gibt
+    es auch die Ausnahme fuer ein leeres Stilblatt nicht, jede Marke zeigt ihr Ergebnis wie bei jedem anderen Skill.
+    Eintraege, die keine gueltigen Marken sind, Verknuepfungen oder Dateien, fehlen. Wirft nie; ``{}``, wenn nichts
+    lesbar ist. Zeigt dem Betreiber vor einer Freigabe, fuer welche Marken der Skill geprueft ist."""
     try:
         name = getattr(skill, "name", None)
         if not _name_gueltig(name):
@@ -1152,12 +1245,11 @@ def _stand_einer_marke(skill: Skill, ort: Path, mandant: str) -> str | None:
     """``bild_freigabe`` fuer ``mandant`` ohne den Vergleich der Werte der Marke; wirft nie."""
     kurz = _kurzname(skill)
     try:
-        name, wurzel, leer = _vorab(skill, ort)
-        if leer:
-            return None
+        name, wurzel, _ = _vorab(skill, ort)
         if name is None or wurzel is None:
             return f"Skill {kurz}: Bildprüfung fehlt."
         stand = pruefstand()
+        ersatz = _ersatz_ohne_werte(skill, mandant)
     except Exception:   # noqa: BLE001 - nur Anzeige: was nicht lesbar ist, fehlt
         return f"Skill {kurz}: Bildprüfung fehlt für Marke {mandant}."
-    return _urteil(skill, wurzel, mandant, stand, _MARKE_NICHT_PRUEFEN)
+    return _urteil(skill, wurzel, mandant, stand, _MARKE_NICHT_PRUEFEN, ersatz)

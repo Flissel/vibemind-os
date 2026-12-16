@@ -1000,3 +1000,30 @@ def test_probelauf_ist_gekennzeichnet_und_bleibt_in_der_marke(wurzel: Path) -> N
     assert (z.skill.name, z.probelauf) == ("s-alt", True)
     with pytest.raises(ZuordnungFehler, match="danach geändert"):
         zuordnen(Auftrag(mandant="firma-b", skill="s-alt"), wurzel=wurzel, marke={})
+
+
+# --- Fix-Runde 6: auch ein Skill mit leerem Stilblatt braucht fuer die Freigabe ein Ergebnis -------------------
+
+
+def test_leeres_stilblatt_ohne_ergebnis_wird_nicht_freigegeben(wurzel: Path) -> None:
+    ordner = skill_kopieren(wurzel, "leer", mandant="firma-a", bild=False)
+    (ordner / "stilblatt.css").write_text("", encoding="utf-8")
+    with pytest.raises(FreigabeFehler) as fehler:
+        freigeben("leer", "firma-a", erwartet=_summe(wurzel, "leer"), heute=HEUTE, wurzel=wurzel)
+    assert "Skill leer: Bildprüfung fehlt." in fehler.value.fehler, fehler.value.fehler
+    assert not _datei(wurzel).exists()
+    bild_bestanden(ordner, wurzel, mandanten=("firma-a",), marke={"akzent": "#123456"})
+    assert freigeben("leer", "firma-a", erwartet=_summe(wurzel, "leer"), heute=HEUTE, wurzel=wurzel).mandant == \
+        "firma-a"
+
+
+def test_gelber_ersatz_akzent_wird_nicht_freigegeben(wurzel: Path) -> None:
+    """Der Fall aus dem Review: Gelb auf hellem Grund als Ersatz-Akzent, kein Ordner bildpruefung."""
+    ordner = skill_kopieren(wurzel, "gelb", mandant="firma-a", bild=False, akzent="#FFFF00", grund="hell")
+    (ordner / "stilblatt.css").write_text("", encoding="utf-8")
+    with pytest.raises(FreigabeFehler) as fehler:
+        freigeben("gelb", "firma-a", erwartet=_summe(wurzel, "gelb"), heute=HEUTE, wurzel=wurzel)
+    assert "Skill gelb: Bildprüfung fehlt." in fehler.value.fehler, fehler.value.fehler
+    with pytest.raises(FreigabeFehler, match="Bildprüfung"):
+        vorschau("gelb", "firma-a", wurzel)
+    assert not _datei(wurzel).exists() and not ablage.bildpruefung_ordner(wurzel).exists()

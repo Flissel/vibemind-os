@@ -83,9 +83,16 @@ def _ziel(s: Skill, mandant: str = "allgemein") -> Path:
     return Path(s.ordner).parent.parent / "bildpruefung" / s.name / mandant
 
 
+_KEINER = {"ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False}
+
+
 def _gut(f: str, **abweichung: object) -> dict:
+    """Eine bestandene Folie des Musters fuer ``allgemein`` (Form der Version 6): drei Renders, die Ersatzwerte
+    wirken, B und A ohne Befund."""
     return {"bild": f"{f}.png", "ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False,
-            "rahmen": False, "rahmen_gleich": True, "skript_lief": {"mit": True, "ohne": True}, **abweichung}
+            "rahmen": False, "rahmen_gleich": True, "skript_lief": {"mit": True, "ohne": True, "nur_marke": True},
+            "ersatzwerte": {"mit_ersatz": dict(_KEINER), "nur_marke": dict(_KEINER), "bild_gleich": None},
+            **abweichung}
 
 
 def _abgewiesen(s: Skill, satz: str, mandant: str = "allgemein") -> dict:
@@ -221,16 +228,17 @@ def test_probe_baut_27_folien(tmp_path: Path) -> None:
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
 
-    # je Vorlage und Layout zwei Renders (mit dem Stilblatt des Skills und ohne), ein Standbild nur vom Render mit
-    # Skill, die Bereiche des Rahmens je Layout
+    # je Vorlage und Layout drei Renders (mit dem Stilblatt des Skills, ohne, und fuer allgemein die Marke allein,
+    # weil die Ersatzwerte dort immer wirken), ein Standbild nur vom Render mit Skill, die Bereiche des Rahmens je
+    # Layout, in B und A dazu das ganze Bild ohne die Markerleiste
     assert len(PROBE_FOLIEN) == 27 and PROBE_FOLIEN == tuple(f for _, _, f in _PAARE)
     assert [a for a in r.aufrufe if a[0] == "rendern"] == [("rendern", f, art) for _, _, f in _PAARE
-                                                           for art in ("mit", "ohne")]
+                                                           for art in ("mit", "ohne", "marke")]
     assert [a for a in r.aufrufe if a[0] == "standbild"] == [
         ("standbild", f, "mit", STANDBILD_BEI_S, _ziel(s) / f"{f}.png") for _, _, f in _PAARE]
     assert [a for a in r.aufrufe if a[0] == "bereich"] == [
-        ("bereich", f, art, STANDBILD_BEI_S, b) for _, n, f in _PAARE for art in ("mit", "ohne")
-        for b in (MARKER_STREIFEN, *RAHMEN_BEREICHE[n])]
+        ("bereich", f, art, STANDBILD_BEI_S, b) for _, n, f in _PAARE for art in ("mit", "ohne", "marke")
+        for b in (MARKER_STREIFEN, *RAHMEN_BEREICHE[n], *(() if art == "mit" else bildpruefung.BILD_OHNE_STREIFEN))]
     assert [a for a in r.aufrufe if a[0] == "pixel"] == []
     assert sorted(p.name for p in _ziel(s).glob("*.png")) == _PNGS
     womit = bildpruefung.womit_berechnen(None, s)
@@ -247,14 +255,15 @@ def test_bauordner_je_folie(tmp_path: Path) -> None:
     probe_folien(s, renderer=r)
     schriften = sorted(video_slides.schrift_dateien(marke_mit_skill({}, s)))
     ordner = [b["ordner"] for b in r.bauordner.values()]
-    assert len(r.bauordner) == 54 and len(set(ordner)) == 54
+    assert len(r.bauordner) == 81 and len(set(ordner)) == 81
     for (f, art), bau in r.bauordner.items():
         v, n = f.rsplit("-v", 1)
         assert bau["html_name"] == "index.html" and bau["ziel_im_ordner"]
-        assert bau["html"] == (probe_html(v, s, None, int(n)) if art == "mit"
-                               else probe_html(v, None, marke_mit_skill({}, s), int(n)))
+        assert bau["html"] == {"mit": probe_html(v, s, None, int(n)),
+                               "ohne": probe_html(v, None, marke_mit_skill({}, s), int(n)),
+                               "marke": probe_html(v, None, None, int(n))}[art]
         assert bau["ton"] == (1, 2, 48_000, 4 * 48_000)
-        assert bau["schriften"] == schriften
+        assert bau["schriften"] == (schriften if art != "marke" else sorted(video_slides.schrift_dateien({})))
         assert not bau["ordner"].exists()                           # der Temp-Ordner ist wieder weg
         assert s.ordner not in bau["ordner"].parents
     assert sorted(p.name for p in (_ziel(s)).iterdir()) == sorted([*_PNGS, "ergebnis.json"])
@@ -701,7 +710,7 @@ def test_wave_fehler_wird_ein_satz(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     def stille(pfad: Path, dauer_s: float) -> None:
         aufrufe.append(1)
-        if len(aufrufe) == 13:                      # zahl-v0, Render mit Skill (je Folie zwei, sechs je Vorlage)
+        if len(aufrufe) == 19:                      # zahl-v0, Render mit Skill (je Folie drei, neun je Vorlage)
             raise wave.Error("unbekannte Art")
         echt(pfad, dauer_s)
 
@@ -717,7 +726,7 @@ def test_wave_fehler_im_render_ohne_skill(tmp_path: Path, monkeypatch: pytest.Mo
 
     def stille(pfad: Path, dauer_s: float) -> None:
         aufrufe.append(1)
-        if len(aufrufe) == 14:                      # zahl-v0, Render ohne Skill
+        if len(aufrufe) == 20:                      # zahl-v0, Render ohne Skill
             raise wave.Error("unbekannte Art")
         echt(pfad, dauer_s)
 
@@ -1070,3 +1079,154 @@ def test_werkbank_renderer_subprocess_fehler(tmp_path: Path, monkeypatch: pytest
     with pytest.raises(RenderFehler, match="TimeoutExpired"):
         WerkbankRenderer().rendern(bau / "index.html", bau / "probe.mp4")
     assert list((werkbank / "renders").iterdir()) == []
+
+
+# --- Fix-Runde 6, P2: die Wirkung der Ersatzwerte gehoert zur Wirkung des Skills ---------------------------
+#
+# Gelten Ersatzwerte (huelle.marke_mit_skill aendert die Werte der Marke), bekommt jede Folie einen Render A: die
+# Marke, wie sie gegeben ist, skill=None, ohne Block. Vorbestehend ist nur, was A zeigt. Die Attrappe nennt diesen
+# Render "marke"; B ist "ohne" (mit Stilblatt) oder "mit" (ohne Stilblatt).
+
+_VOLL = {"akzent": "#123456", "schrift_anzeige": "playfair", "schrift_text": "dm-sans", "grund_art": "hell"}
+_GANZ = bildpruefung.BILD_OHNE_STREIFEN
+
+
+def _leer(tmp_path: Path, name: str = "leer", **anpassung: Any) -> Skill:
+    ordner = skill_kopieren(tmp_path / "ablage", name, bild=False, **anpassung)
+    (ordner / "stilblatt.css").write_text("", encoding="utf-8")
+    return skill_laden(ordner)
+
+
+def _anders(art: str, folien: tuple[str, ...] = tuple(PROBE_FOLIEN)) -> dict:
+    """Das ganze Bild (ohne Markerleiste) im Render ``art`` anders als in den anderen Renders (je Bereich ein Objekt
+    fuer alle Folien, damit der Speicher klein bleibt)."""
+    bytes_je_bereich = {b: bytes([77]) * (b[2] * b[3] * 3) for b in _GANZ}
+    return {(f, art, b): bytes_je_bereich[b] for f in folien for b in _GANZ}
+
+
+def test_ganzes_bild_ohne_markerleiste() -> None:
+    x, y, breite, hoehe = MARKER_STREIFEN
+    assert (x, y) == (0, 0)
+    assert _GANZ == ((breite, 0, bildpruefung.BILD_BREITE - breite, hoehe),
+                     (0, hoehe, bildpruefung.BILD_BREITE, bildpruefung.BILD_HOEHE - hoehe))
+
+
+def test_ersatzwerte_geben_einen_dritten_render(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)                     # allgemein: die Ersatzwerte gelten immer
+    assert [a for a in r.aufrufe if a[0] == "rendern"] == [("rendern", f, art) for _, _, f in _PAARE
+                                                           for art in ("mit", "ohne", "marke")]
+    for v, n, f in _PAARE:
+        assert r.bauordner[(f, "marke")]["html"] == probe_html(v, None, None, n)
+        assert r.bauordner[(f, "marke")]["schriften"] == sorted(video_slides.schrift_dateien({}))
+        for art, erwartet in (("mit", (MARKER_STREIFEN, *RAHMEN_BEREICHE[n])),
+                              ("ohne", (MARKER_STREIFEN, *RAHMEN_BEREICHE[n], *_GANZ)),
+                              ("marke", (MARKER_STREIFEN, *RAHMEN_BEREICHE[n], *_GANZ))):
+            assert [a[4] for a in r.aufrufe if a[0] == "bereich" and a[1] == f and a[2] == art] == list(erwartet)
+    assert ergebnis["bestanden"] is True and ergebnis["fehler"] == []
+    assert ergebnis["folien"]["titel-v0"]["skript_lief"] == {"mit": True, "ohne": True, "nur_marke": True}
+    assert ergebnis["folien"]["titel-v0"]["ersatzwerte"] == {
+        "mit_ersatz": {"ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False},
+        "nur_marke": {"ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False},
+        "bild_gleich": None}
+
+
+def test_ersatzwerte_ohne_stilblatt_zwei_renders(tmp_path: Path) -> None:
+    s = _leer(tmp_path)
+    marke = {"akzent": "#123456"}
+    r = _Attrappe()
+    ergebnis = probe_folien(s, mandant="firma-a", marke=marke, renderer=r)
+    assert [a for a in r.aufrufe if a[0] == "rendern"] == [("rendern", f, art) for _, _, f in _PAARE
+                                                           for art in ("mit", "marke")]
+    for v, n, f in _PAARE:
+        assert r.bauordner[(f, "marke")]["html"] == probe_html(v, None, marke, n)
+    assert ergebnis["bestanden"] is True
+    assert ergebnis["folien"]["zahl-v1"]["skript_lief"] == {"mit": True, "ohne": None, "nur_marke": True}
+
+
+def test_ohne_ersatzwerte_renders_wie_bisher(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    r = _Attrappe()
+    ergebnis = probe_folien(s, mandant="firma-a", marke=_VOLL, renderer=r)
+    assert [a for a in r.aufrufe if a[0] == "rendern"] == [("rendern", f, art) for _, _, f in _PAARE
+                                                           for art in ("mit", "ohne")]
+    assert [a for a in r.aufrufe if a[0] == "bereich"] == [
+        ("bereich", f, art, STANDBILD_BEI_S, b) for _, n, f in _PAARE for art in ("mit", "ohne")
+        for b in (MARKER_STREIFEN, *RAHMEN_BEREICHE[n])]
+    assert ergebnis["bestanden"] is True
+    assert all(e["skript_lief"]["nur_marke"] is None and e["ersatzwerte"] is None
+               for e in ergebnis["folien"].values())
+    leer = probe_folien(_leer(tmp_path), mandant="firma-a", marke=_VOLL, renderer=(r2 := _Attrappe()))
+    assert [a for a in r2.aufrufe if a[0] == "rendern"] == [("rendern", f, "mit") for _, _, f in _PAARE]
+    assert leer["bestanden"] is True
+
+
+def test_befund_nur_mit_ersatzwerten_ist_fehler(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    ergebnis = probe_folien(s, renderer=_Attrappe(befunde={("code-v1", "ohne"): {"ueberlauf"}}))
+    assert ergebnis["fehler"] == ["Probe-Folie code-v1: Die Ersatzwerte des Skills führen zu: Überlauf."]
+    assert ergebnis["hinweise"] == [] and ergebnis["vorbestehend"] == [] and ergebnis["bestanden"] is False
+    assert ergebnis["folien"]["code-v1"]["ersatzwerte"]["mit_ersatz"]["ueberlauf"] is True
+
+
+def test_befund_auch_ohne_skill_und_gleiches_bild_ist_vorbestehend(tmp_path: Path) -> None:
+    befunde = {("agenda-v2", "ohne"): {"kontrast"}, ("agenda-v2", "marke"): {"kontrast"}}
+    ergebnis = probe_folien(_kopie(tmp_path), renderer=_Attrappe(befunde=befunde))
+    assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True
+    assert ergebnis["hinweise"] == ["Probe-Folie agenda-v2: kontrast vorbestehend (auch ohne Stilblatt)."]
+    assert ergebnis["vorbestehend"] == [{"folie": "agenda-v2", "befund": "kontrast"}]
+    assert ergebnis["folien"]["agenda-v2"]["ersatzwerte"]["bild_gleich"] is True
+
+
+def test_gelber_akzent_hinter_vorbestehendem_kontrast_ist_fehler(tmp_path: Path) -> None:
+    """Der nachgestellte Fall aus dem Review: Gelb auf hellem Grund als Ersatz-Akzent fuer firma-a (ohne Akzent),
+    hinter einem Kontrast-Befund, den jede Folie auch ohne den Skill zeigt. Die Marker sind je Art und Folie ein Bit;
+    dass das Bild ein anderes ist, verraet die Wirkung."""
+    s = _leer(tmp_path, akzent="#FFFF00", grund="hell")
+    marke = {"schrift_anzeige": "playfair", "schrift_text": "dm-sans", "grund_art": "hell"}
+    assert marke_mit_skill(marke, s)["akzent"] == "#FFFF00"
+    befunde = {(f, art): {"kontrast"} for f in PROBE_FOLIEN for art in ("mit", "marke")}
+    ergebnis = probe_folien(s, mandant="firma-a", marke=marke,
+                            renderer=_Attrappe(befunde=befunde, bereich_ersatz=_anders("mit")))
+    assert ergebnis["bestanden"] is False and ergebnis["vorbestehend"] == [] and ergebnis["hinweise"] == []
+    assert ergebnis["fehler"] == [f"Probe-Folie {f}: Die Ersatzwerte des Skills verändern eine Folie, die schon ohne "
+                                  "den Skill Kontrast unter 4.5 zeigt; ob es schlimmer wurde, ist nicht messbar."
+                                  for f in PROBE_FOLIEN]
+    assert ergebnis["folien"]["titel-v0"]["ersatzwerte"]["bild_gleich"] is False
+    assert bildpruefung.bild_freigabe(s, mandant="firma-a", marke=marke).startswith(
+        "Skill leer: Bildprüfung für Marke firma-a nicht bestanden: Probe-Folie titel-v0: Die Ersatzwerte")
+    gleich = probe_folien(s, mandant="firma-a", marke=marke, renderer=_Attrappe(befunde=befunde))
+    assert gleich["bestanden"] is True and len(gleich["vorbestehend"]) == len(PROBE_FOLIEN)
+
+
+def test_render_der_marke_ohne_lauf_ist_nicht_gemessen(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    ergebnis = probe_folien(s, renderer=_Attrappe(ohne_lauf={("zitat-v2", "marke")}))
+    assert ergebnis["fehler"] == ["Probe-Folie zitat-v2: Das Prüfskript lief nicht."]
+    assert ergebnis["folien"]["zitat-v2"]["skript_lief"] == {"mit": True, "ohne": True, "nur_marke": False}
+    assert ergebnis["bestanden"] is False
+
+
+def test_rahmen_der_marke_anders_ist_allein_kein_fehler(tmp_path: Path) -> None:
+    """Ein Ersatz-Akzent faerbt den Rahmen einer Marke ohne Akzent zu Recht um; ohne Befund kein Fehler."""
+    bereiche = {(f, "marke", b): bytes([90]) * (b[2] * b[3] * 3) for _, n, f in _PAARE for b in RAHMEN_BEREICHE[n]}
+    ergebnis = probe_folien(_kopie(tmp_path), renderer=_Attrappe(bereich_ersatz={**bereiche, **_anders("marke")}))
+    assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True
+
+
+def test_stilblatt_mit_ersatzwerten_weiter_gegen_b(tmp_path: Path) -> None:
+    befunde = {("zahl-v0", "mit"): {"verdeckt"}, ("zahl-v0", "marke"): {"verdeckt"}}
+    ergebnis = probe_folien(_kopie(tmp_path), renderer=_Attrappe(befunde=befunde, rahmen_anders={"titel-v1"}))
+    assert ergebnis["fehler"] == ["Probe-Folie titel-v1: Das Stilblatt verändert den Marken-Rahmen.",
+                                  "Probe-Folie zahl-v0: Das Stilblatt verdeckt Text."]
+    assert ergebnis["vorbestehend"] == [] and ergebnis["bestanden"] is False
+
+
+def test_fehler_im_render_der_marke(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    r = _Attrappe(ausnahme=("rendern", "agenda-v1", RenderFehler("Render kaputt"), "marke"))
+    ergebnis = probe_folien(s, renderer=r)
+    assert ergebnis["fehler"] == ["Probe-Folie agenda-v1: Vergleich mit der Marke allein: Render kaputt"]
+    assert "agenda-v1" not in ergebnis["folien"] and not (_ziel(s) / "agenda-v1.png").exists()
+    assert ergebnis["bestanden"] is False

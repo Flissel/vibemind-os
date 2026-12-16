@@ -611,3 +611,50 @@ def test_aussehen_gleiche_hinweise_einmal(tmp_path: Path) -> None:
     skill, hinweise = aussehen.skill, aussehen.hinweise
     assert skill.name == "zugeordnet"
     assert len(hinweise) == 1 and hinweise[0].startswith("Foliensatz fehlt-x nicht vorgegeben"), hinweise
+
+
+# --- Fix-Runde 6: ein Skill mit leerem Stilblatt aendert das Bild ueber seine Ersatzwerte --------------------
+
+_VOLL = {"akzent": "#123456", "schrift_anzeige": "playfair", "schrift_text": "dm-sans", "grund_art": "hell"}
+
+
+def _leer_freigegeben(wurzel: Path, name: str, **anpassung: object) -> Path:
+    """Ein freigegebener Skill der Marke firma-a mit leerem Stilblatt, ohne Ergebnis der Bildpruefung."""
+    ordner = skill_kopieren(wurzel, name, mandant="firma-a", bild=False, **anpassung)
+    (ordner / "stilblatt.css").write_text("", encoding="utf-8")
+    freigabe_eintragen(wurzel, name, "firma-a")
+    return ordner
+
+
+def test_leeres_stilblatt_nur_mit_ergebnis_fuer_eine_marke_ohne_wert(tmp_path: Path) -> None:
+    """Ohne jedes Ergebnis gilt die Freigabe nicht (die Frage der Freigabe kennt keine Ausnahme). Mit einem Ergebnis
+    fuer eine andere Marke: frei fuer eine Marke mit allen vier gueltigen Werten (der Skill aendert dort nichts),
+    nicht fuer eine Marke, der ein Wert fehlt, bis es ein Ergebnis fuer genau ihre Werte gibt."""
+    ordner = _leer_freigegeben(tmp_path, "leer")
+    auftrag = Auftrag(mandant="firma-a", skill="leer")
+    teil = {k: v for k, v in _VOLL.items() if k != "schrift_text"}
+    with pytest.raises(ZuordnungFehler, match="Die Freigabe gilt nicht mehr: Skill leer: Bildprüfung fehlt"):
+        zuordnen(auftrag, wurzel=tmp_path, marke=_VOLL)
+    bild_bestanden(ordner, tmp_path, mandanten=("firma-b",), marke=_VOLL)
+    assert zuordnen(auftrag, wurzel=tmp_path, marke=_VOLL).skill.name == "leer"      # aendert nichts: frei
+    with pytest.raises(ZuordnungFehler, match="Bildprüfung fehlt für Marke firma-a"):
+        zuordnen(auftrag, wurzel=tmp_path, marke=teil)
+    bild_bestanden(ordner, tmp_path, mandanten=("firma-a",), marke=teil)
+    assert zuordnen(auftrag, wurzel=tmp_path, marke=teil).skill.name == "leer"
+
+
+def test_gelber_ersatz_akzent_wird_nicht_zugeordnet(tmp_path: Path) -> None:
+    """Der Fall aus dem Review: Gelb auf hellem Grund, firma-a nennt keinen Akzent. Ohne Ordner bildpruefung nicht
+    nutzbar; mit einem Ergebnis nur fuer eine andere Marke auch nicht fuer firma-a."""
+    ordner = _leer_freigegeben(tmp_path, "gelb", akzent="#FFFF00", grund="hell")
+    marke = {"schrift_anzeige": "playfair", "schrift_text": "dm-sans", "grund_art": "hell"}
+    auftrag = Auftrag(mandant="firma-a", skill="gelb")
+    with pytest.raises(ZuordnungFehler, match="Skill gelb: Bildprüfung fehlt"):
+        zuordnen(auftrag, wurzel=tmp_path, marke=marke)
+    assert not (tmp_path / "bildpruefung").exists()
+    bild_bestanden(ordner, tmp_path, mandanten=("firma-b",), marke=_VOLL)
+    with pytest.raises(ZuordnungFehler, match="Bildprüfung fehlt für Marke firma-a"):
+        zuordnen(auftrag, wurzel=tmp_path, marke=marke)
+    aussehen = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="gelb"), Zuordnung(None, 6, "x"),
+                                wurzel=tmp_path, marke=marke)
+    assert aussehen.skill is None and "Bildprüfung fehlt für Marke firma-a" in aussehen.hinweise[0], aussehen

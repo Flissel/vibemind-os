@@ -6,13 +6,19 @@ Modell (Bildpruefung, ``bildpruefung.py``): Ein Pruefskript in der Folie misst n
 Endzustand aller Animationen und setzt oben links sechs Quadrate (``MARKER``); gelesen werden sie als ein Bereich
 (``MARKER_STREIFEN``) aus dem gerenderten Video.
 
-Jede Folie wird zweimal gerendert. Im Render mit dem Skill steht sein Stilblatt in einem eigenen
-``<style id="probe-skill">`` direkt nach dem Stil der Werkbank, und ``#szene`` traegt ``data-probe-stilblatt="ja"``:
-Das Skript misst jedes Element ohne und mit diesem Block in derselben Seite und meldet nur, was der Skill
-verschlechtert. Der Vergleichsrender (``skill=None``, dieselbe Marke mit den Ersatzwerten des Skills,
-``marke_mit_skill``; ``data-probe-stilblatt="nein"``) misst einmal, absolut; was er zeigt, ist vorbestehend und nie
-ein Fehler. Dazu werden die Flaechen des Marken-Rahmens (``RAHMEN_BEREICHE``) zwischen beiden Renders verglichen. Ein
-Skill ohne Stilblatt wird nur einmal gerendert, absolut.
+Je Folie bis zu drei Renders. C, mit dem Skill: sein Stilblatt steht in einem eigenen ``<style id="probe-skill">``
+direkt nach dem Stil der Werkbank, und ``#szene`` traegt ``data-probe-stilblatt="ja"``; das Skript misst jedes Element
+ohne und mit diesem Block in derselben Seite und meldet nur, was das Stilblatt verschlechtert. B, der Vergleichsrender
+(``skill=None``, dieselbe Marke mit den Ersatzwerten des Skills, ``marke_mit_skill``; ``data-probe-stilblatt="nein"``)
+misst einmal, absolut; dazu werden die Flaechen des Marken-Rahmens (``RAHMEN_BEREICHE``) zwischen C und B verglichen.
+Ein Skill ohne Stilblatt hat kein C; sein Render mit dem Skill ist B selbst.
+
+A, die Marke allein (Fix-Runde 6, P2): wirken die Ersatzwerte (``bildpruefung.ersatzwerte_wirken``), wird jede Folie
+auch mit den Werten der Marke gerendert, wie sie gegeben sind, ``skill=None``, ohne Block. Die Wirkung der Ersatzwerte
+ist eine Wirkung des Skills: ein Befund in B, den A nicht zeigt, ist ein Fehler; zeigen beide ihn, ist er nur
+vorbestehend, wenn das ganze Bild ohne die Markerleiste (``BILD_OHNE_STREIFEN``) in B und A gleich ist, sonst ein
+Fehler (ein Marker ist ein Bit je Art und Folie; ein neuer Befund derselben Art verschwaende hinter dem alten).
+Vorbestehend ist nur, was A zeigt. Wirken keine Ersatzwerte, ist A per Bau gleich B und wird nicht gerendert.
 
 Jede Folie wird in einem eigenen Temp-Ordner gebaut (``index.html``, stille ``ton.wav``, ``schriften/``) und von
 einem ``Renderer`` gerendert. ``WerkbankRenderer`` ist die echte Umsetzung ueber HyperFrames der Werkbank und ffmpeg;
@@ -46,10 +52,10 @@ from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
 
 from .ablage import ablage
-from .bildpruefung import (ABSOLUTE_BEFUNDE, BEFUNDE, BILD_BREITE, BILD_HOEHE, ERGEBNIS_DATEI, MARKER, MARKER_STREIFEN,
-                           PROBE_FOLIEN, PROBE_INHALT_DATEI, PROBE_LAYOUTS, PRUEF_VERSION, RAHMEN_BEREICHE,
-                           SKILL_STIL_ID, STILBLATT_ATTRIBUT, bereich_gleich, ergebnis_ordner, folie_schluessel,
-                           ist_gesetzt, pruefskript, womit_berechnen)
+from .bildpruefung import (ABSOLUTE_BEFUNDE, BEFUNDE, BILD_BREITE, BILD_HOEHE, BILD_OHNE_STREIFEN, ERGEBNIS_DATEI,
+                           MARKER, MARKER_STREIFEN, PROBE_FOLIEN, PROBE_INHALT_DATEI, PROBE_LAYOUTS, PRUEF_VERSION,
+                           RAHMEN_BEREICHE, SKILL_STIL_ID, STILBLATT_ATTRIBUT, bereich_gleich, ergebnis_ordner,
+                           ersatzwerte_wirken, folie_schluessel, ist_gesetzt, pruefskript, womit_berechnen)
 from .grenzen import ALLGEMEIN, MANDANT, NAME
 from .huelle import marke_mit_skill, szene_html
 from .selektoren import KOMMENTAR, ZUSTAND, Ungemessen, kurz, sichtbarer_anfang, ungemessen_gruende
@@ -73,6 +79,7 @@ FOLIE_UNBEKANNT = "Die Folie ließ sich nicht rendern."     # wenn ein Fehler ke
 UEBERLAUF = "Text läuft über."
 SKRIPT_LIEF_NICHT = "Das Prüfskript lief nicht."
 OHNE_STILBLATT = "Vergleich ohne Stilblatt: "        # vor dem Grund, wenn der Render ohne Stilblatt scheitert
+NUR_MARKE = "Vergleich mit der Marke allein: "       # vor dem Grund, wenn Render A (die Marke allein) scheitert
 RAHMEN_VERAENDERT = "Das Stilblatt verändert den Marken-Rahmen."
 BEFUND_SAETZE = {"ueberlauf": UEBERLAUF,
                  "ausserhalb": "Das Stilblatt schiebt Text aus dem Bild.",
@@ -80,6 +87,11 @@ BEFUND_SAETZE = {"ueberlauf": UEBERLAUF,
                  "kontrast": f"Das Stilblatt senkt den Kontrast unter {KONTRAST_MIN:g}.",
                  "rahmen": RAHMEN_VERAENDERT}
 VORBESTEHEND = "{befund} vorbestehend (auch ohne Stilblatt)."
+ERSATZ_BEFUNDE = {"ueberlauf": "Überlauf", "ausserhalb": "Text außerhalb des Bildes, blass oder unsichtbar",
+                  "verdeckt": "verdeckter Text", "kontrast": f"Kontrast unter {KONTRAST_MIN:g}"}
+ERSATZ_FUEHRT_ZU = "Die Ersatzwerte des Skills führen zu: {befund}."
+ERSATZ_VERAENDERT = ("Die Ersatzwerte des Skills verändern eine Folie, die schon ohne den Skill {befund} zeigt; ob es "
+                     "schlimmer wurde, ist nicht messbar.")
 UNGEMESSEN = ("Selektor {selektor} trifft auf keiner Probe-Folie ein Element; seine Regel würde nicht gemessen. "
               "Die Probe rendert nicht.")
 UNGEMESSEN_ZUSTAND = ("Selektor {selektor} nennt die Klasse .{klasse}, die echte Szenen auch auf Folien tragen, deren "
@@ -87,10 +99,10 @@ UNGEMESSEN_ZUSTAND = ("Selektor {selektor} nennt die Klasse .{klasse}, die echte
 UNGEMESSEN_KOMMENTAR = ("Selektor {selektor}: ein Kommentar innerhalb eines Selektors ist nicht erlaubt; seine Regel "
                         "würde nicht gemessen. Die Probe rendert nicht.")
 UNGEMESSEN_ANFANG = ("@keyframes {name}: der Schritt from (oder 0%) trägt nicht genau ein opacity mit dem Wert 0. "
-                     "Solange ein Element auf seinen Takt wartet, zeigt es diesen Anfangszustand; die Messung sieht nur "
-                     "den Endzustand, darum muss der Anfang unsichtbar sein. Die Probe rendert nicht.")
-UNGEMESSEN_KEYFRAMES = ("Die @keyframes des Stilblatts ließen sich nicht sicher lesen; ob ihr Anfangszustand unsichtbar "
-                        "ist, bleibt offen, sie würden nicht gemessen. Die Probe rendert nicht.")
+                     "Solange ein Element auf seinen Takt wartet, zeigt es diesen Anfangszustand; die Messung sieht "
+                     "nur den Endzustand, darum muss der Anfang unsichtbar sein. Die Probe rendert nicht.")
+UNGEMESSEN_KEYFRAMES = ("Die @keyframes des Stilblatts ließen sich nicht sicher lesen; ob ihr Anfangszustand "
+                        "unsichtbar ist, bleibt offen, sie würden nicht gemessen. Die Probe rendert nicht.")
 MARKE_FEHLT = "Für Marke {mandant} fehlen ihre Werte (marke, ein dict); Probe-Folien werden nicht geschrieben."
 MARKE_ZU_VIEL = ("Für allgemein gibt es keine Werte einer Marke (marke muss None sein); Probe-Folien werden nicht "
                  "geschrieben.")
@@ -114,11 +126,14 @@ class Renderer(Protocol):
 @dataclass(frozen=True)
 class FolienMessung:
     """Was ein Render einer Probe-Folie ergibt: das Standbild (nur beim Render mit Skill), der Zustand der sechs
-    Quadrate (``MARKER``) und die Bytes der ``RAHMEN_BEREICHE`` in dieser Reihenfolge."""
+    Quadrate (``MARKER``), die Bytes der ``RAHMEN_BEREICHE`` in dieser Reihenfolge und, nur wenn verlangt (Renders B
+    und A, wenn Ersatzwerte wirken), die Bytes des ganzen Bildes ohne die Markerleiste (``BILD_OHNE_STREIFEN``
+    hintereinander)."""
 
     bild: Path | None
     marker: dict[str, bool]
     rahmen: tuple[bytes, ...]
+    ganz: bytes | None = None
 
 
 # --- Marker -----------------------------------------------------------------------------------
@@ -230,11 +245,11 @@ def _bauordner_fuellen(ordner: Path, html: str, marke: dict) -> Path:
 
 
 def folie_messen(vorlage: str, skill: Skill | None, marke: dict | None, renderer: Renderer,
-                 ziel_png: Path | None, layout: int = 0) -> FolienMessung:
+                 ziel_png: Path | None, layout: int = 0, *, ganz: bool = False) -> FolienMessung:
     """Baut die Probe-Folie ``vorlage`` im Layout ``layout`` (mit ``skill`` oder ohne) in einem Temp-Ordner, rendert
     sie und liest bei ``STANDBILD_BEI_S`` die Quadrate (ein Bereich ``MARKER_STREIFEN``) und die
-    ``RAHMEN_BEREICHE`` dieses Layouts. Nur mit ``ziel_png`` (der Render mit Skill) wird das Standbild dorthin gelegt;
-    der Render ohne Skill laesst kein Bild.
+    ``RAHMEN_BEREICHE`` dieses Layouts, mit ``ganz`` danach die ``BILD_OHNE_STREIFEN``. Nur mit ``ziel_png`` (der
+    Render mit Skill) wird das Standbild dorthin gelegt; der Render ohne Skill laesst kein Bild.
 
     ``SkillFehler`` aus der Huelle, ``RenderFehler`` aus dem Renderer, auch wenn er keinen Bereich der erwarteten
     Laenge liefert; der Temp-Ordner verschwindet in jedem Fall."""
@@ -251,34 +266,63 @@ def folie_messen(vorlage: str, skill: Skill | None, marke: dict | None, renderer
                                   "Die Markerleiste")
         rahmen = tuple(_bytes_pruefen(renderer.bereich(mp4, STANDBILD_BEI_S, *flaeche), flaeche[2], flaeche[3],
                                       "Ein Bereich des Rahmens") for flaeche in RAHMEN_BEREICHE[layout])
-    return FolienMessung(bild=ziel_png, marker=_marker_lesen(streifen), rahmen=rahmen)
+        bild = (b"".join(_bytes_pruefen(renderer.bereich(mp4, STANDBILD_BEI_S, *flaeche), flaeche[2], flaeche[3],
+                                        "Ein Bereich des Bildes") for flaeche in BILD_OHNE_STREIFEN)
+                if ganz else None)
+    return FolienMessung(bild=ziel_png, marker=_marker_lesen(streifen), rahmen=rahmen, ganz=bild)
 
 
-def _bewerten(folie: str, mit: FolienMessung,
-              ohne: FolienMessung | None) -> tuple[dict, list[str], list[str], list[dict]]:
+def _bewerten(folie: str, mit: FolienMessung, ohne: FolienMessung | None,
+              nur_marke: FolienMessung | None = None) -> tuple[dict, list[str], list[str], list[dict]]:
     """Eintrag fuer ``folien``, Fehler, Hinweise und vorbestehende Befunde einer Probe-Folie (``folie`` ist ihr
-    Schluessel ``<vorlage>-v<layout>``).
+    Schluessel ``<vorlage>-v<layout>``). ``mit`` ist der Render mit dem Skill (C, oder ohne Stilblatt B), ``ohne`` der
+    Vergleichsrender B ohne Block (nur mit Stilblatt), ``nur_marke`` Render A, die Marke allein (nur, wenn
+    Ersatzwerte wirken).
 
-    ``skript_lief`` haelt je Render, ob das Skript lief: ``{"mit": bool, "ohne": bool}`` (``"ohne": None``, wenn es
-    keinen Vergleichsrender gibt). Fehlt ``lief`` in einem der Renders, gibt es nur diesen einen Satz und keine
-    weitere Aussage. Mit Stilblatt (``ohne`` vorhanden) ist jeder Befund im Render mit Skill ein Fehler (das Skript
-    hat dort schon jedes Element mit sich selbst ohne den Block verglichen), dazu ein ungleicher Bereich des Rahmens
-    (der Satz zum Rahmen nur einmal); was der Vergleichsrender absolut zeigt, ist vorbestehend: ein Hinweis und ein
-    Eintrag, nie ein Fehler. Ohne Stilblatt zaehlt wie bisher nur der Ueberlauf."""
+    ``skript_lief`` haelt je Render, ob das Skript lief: ``{"mit": bool, "ohne": bool, "nur_marke": bool}``, ``None``
+    fuer einen Render, der nicht faellig war. Fehlt ``lief`` in einem der Renders, gibt es nur diesen einen Satz und
+    keine weitere Aussage. Mit Stilblatt ist jeder Befund in C ein Fehler (das Skript hat dort schon jedes Element mit
+    sich selbst ohne den Block verglichen), dazu ein ungleicher Bereich des Rahmens zwischen C und B (der Satz zum
+    Rahmen nur einmal). Ohne Stilblatt und ohne Ersatzwerte zaehlt wie bisher nur der Ueberlauf.
+
+    Ohne Ersatzwerte ist, was B absolut zeigt, vorbestehend (B ist dann per Bau die Marke allein). Mit Ersatzwerten
+    entscheidet je Befund aus ``ABSOLUTE_BEFUNDE`` der Vergleich von B mit A (``ersatzwerte``: die Marker von B und A
+    und ``bild_gleich``, B gleich A ohne die Markerleiste, verglichen nur, wenn beide einen Befund zeigen): nur in B ist
+    ein Fehler (``ERSATZ_FUEHRT_ZU``), in beiden mit gleichem Bild vorbestehend, in beiden mit anderem Bild ein Fehler
+    (``ERSATZ_VERAENDERT``), nur in A nichts. Ein anderer Rahmen zwischen B und A allein ist kein Fehler: ein
+    Ersatz-Akzent faerbt den Rahmen einer Marke ohne Akzent zu Recht um."""
     eintrag: dict = {"bild": f"{folie}.png"}
-    lief = {"mit": mit.marker["lief"], "ohne": None if ohne is None else ohne.marker["lief"]}
-    if not (lief["mit"] and lief["ohne"] is not False):
-        eintrag.update({name: None for name in BEFUNDE}, rahmen_gleich=None, skript_lief=lief)
+    lief = {"mit": mit.marker["lief"], "ohne": None if ohne is None else ohne.marker["lief"],
+            "nur_marke": None if nur_marke is None else nur_marke.marker["lief"]}
+    if not (lief["mit"] and lief["ohne"] is not False and lief["nur_marke"] is not False):
+        eintrag.update({name: None for name in BEFUNDE}, rahmen_gleich=None, skript_lief=lief, ersatzwerte=None)
         return eintrag, [f"Probe-Folie {folie}: {SKRIPT_LIEF_NICHT}"], [], []
     rahmen_gleich = (None if ohne is None
                      else all(bereich_gleich(a, b) for a, b in zip(mit.rahmen, ohne.rahmen, strict=True)))
     eintrag.update({name: mit.marker[name] for name in BEFUNDE}, rahmen_gleich=rahmen_gleich, skript_lief=lief)
-    if ohne is None:
+    if ohne is not None:
+        gesetzt = [name for name in BEFUNDE if mit.marker[name] or (name == "rahmen" and not rahmen_gleich)]
+        fehler = [f"Probe-Folie {folie}: {BEFUND_SAETZE[name]}" for name in gesetzt]
+    elif nur_marke is None:
         fehler = [f"Probe-Folie {folie}: {UEBERLAUF}"] if mit.marker["ueberlauf"] else []
-        return eintrag, fehler, [], []
-    gesetzt = [name for name in BEFUNDE if mit.marker[name] or (name == "rahmen" and not rahmen_gleich)]
-    fehler = [f"Probe-Folie {folie}: {BEFUND_SAETZE[name]}" for name in gesetzt]
-    vorher = [name for name in ABSOLUTE_BEFUNDE if ohne.marker[name]]
+    else:
+        fehler = []
+    if nur_marke is None:
+        eintrag["ersatzwerte"] = None
+        vorher = [name for name in ABSOLUTE_BEFUNDE if ohne is not None and ohne.marker[name]]
+    else:
+        b = mit if ohne is None else ohne
+        beide = [name for name in ABSOLUTE_BEFUNDE if b.marker[name] and nur_marke.marker[name]]
+        bild_gleich = None if not beide else bereich_gleich(b.ganz or b"", nur_marke.ganz or b"")
+        eintrag["ersatzwerte"] = {"mit_ersatz": {name: b.marker[name] for name in ABSOLUTE_BEFUNDE},
+                                  "nur_marke": {name: nur_marke.marker[name] for name in ABSOLUTE_BEFUNDE},
+                                  "bild_gleich": bild_gleich}
+        vorher = beide if bild_gleich else []
+        for name in ABSOLUTE_BEFUNDE:
+            if b.marker[name] and not nur_marke.marker[name]:
+                fehler.append(f"Probe-Folie {folie}: {ERSATZ_FUEHRT_ZU.format(befund=ERSATZ_BEFUNDE[name])}")
+            elif name in beide and not bild_gleich:
+                fehler.append(f"Probe-Folie {folie}: {ERSATZ_VERAENDERT.format(befund=ERSATZ_BEFUNDE[name])}")
     hinweise = [f"Probe-Folie {folie}: {VORBESTEHEND.format(befund=name)}" for name in vorher]
     return eintrag, fehler, hinweise, [{"folie": folie, "befund": name} for name in vorher]
 
@@ -410,9 +454,11 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
     """Rendert jede Vorlage der Werkbank in jedem der drei Layouts als Probe-Folie im Aussehen von ``skill`` und
     prueft sie im Bild: 27 Folien (``bildpruefung.PROBE_FOLIEN``, Schluessel ``<vorlage>-v<layout>``).
 
-    Je Folie zwei Renders: mit dem Skill (Standbild nach ``<vorlage>-v<layout>.png``) und der Vergleichsrender ohne
-    sein Stilblatt (``skill=None`` mit derselben Marke ``marke_mit_skill(marke, skill)``; kein Bild). Ein Skill, dessen
-    Stilblatt leer ist, wird je Folie nur einmal gerendert. Auswertung je Folie: ``_bewerten``.
+    Je Folie: der Render mit dem Skill (Standbild nach ``<vorlage>-v<layout>.png``), mit Stilblatt der
+    Vergleichsrender ohne sein Stilblatt (``skill=None`` mit derselben Marke ``marke_mit_skill(marke, skill)``; kein
+    Bild) und, wenn die Ersatzwerte wirken (``bildpruefung.ersatzwerte_wirken(marke, skill)``, fuer ``allgemein``
+    immer), Render A mit der Marke, wie sie gegeben ist (``skill=None``, kein Bild). Ein Skill, dessen Stilblatt leer
+    ist, hat keinen Vergleichsrender ohne Stilblatt. Auswertung je Folie: ``_bewerten``.
 
     Vor dem ersten Render: Jeder Selektor jeder Regel des Stilblatts (jedes Glied einer Liste fuer sich) muss auf
     mindestens einer der 27 Probe-Folien mit dem Skill ein Element treffen, darf keine Klasse aus
@@ -430,8 +476,9 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
     Ort ist ``<wurzel>/bildpruefung/<name>/<mandant>/`` (ohne ``wurzel`` die Ablage aus der Umgebung), nie der
     Skill-Ordner; auch der Muster-Skill im Programm-Ordner wird so geprueft. Schreibt dort ``ergebnis.json``
     (``{"skill", "mandant", "version", "pruefsumme", "womit", "bestanden", "folien", "fehler", "hinweise",
-    "vorbestehend"}``) und gibt es zurueck. ``bestanden`` nur, wenn alle 27 Folien in allen noetigen Renders gemessen
-    sind, ueberall ``skript_lief`` gilt und ``fehler`` leer ist; ``vorbestehend`` aendert daran nichts. Eine Folie,
+    "vorbestehend"}``) und gibt es zurueck. ``bestanden`` nur, wenn alle 27 Folien in allen faelligen Renders
+    gemessen sind, ueberall ``skript_lief`` gilt (auch in Render A) und ``fehler`` leer ist; ``vorbestehend`` aendert
+    daran nichts. Eine Folie,
     die in einem ihrer Renders nicht gebaut, gerendert, gelesen oder gespeichert werden kann (``RenderFehler``,
     ``ValueError`` samt ``SkillFehler``, ``OSError``, ``wave.Error``), ist ein nie leerer Satz in ``fehler``, hat
     kein Bild und fehlt in ``folien``; die anderen laufen weiter. Laesst sich ``ergebnis.json`` nicht schreiben, ist
@@ -472,6 +519,7 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
         return _abgewiesen(name, mandant, skill, ziel)
     _alte_bilder_entfernen(ziel)
     mit_stilblatt = skill.stilblatt.strip() != ""
+    ersatz = ersatzwerte_wirken(marke, skill)              # dieselbe Funktion wie die Sperre: marke_mit_skill
     folien: dict[str, dict] = {}
     fehler: list[str] = [*(_ungemessen_satz(u) for u in _ungemessen(skill, marke)), *_anfang_saetze(skill)]
     hinweise: list[str] = []
@@ -482,7 +530,8 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
             ziel_png = ziel / f"{folie}.png"
             try:
                 ziel_png.unlink(missing_ok=True)         # kein altes Bild bleibt neben einem neuen Fehler stehen
-                mit = folie_messen(vorlage, skill, marke, renderer, ziel_png, layout)
+                mit = folie_messen(vorlage, skill, marke, renderer, ziel_png, layout,
+                                   ganz=ersatz and not mit_stilblatt)
             except _FOLIEN_FEHLER as ausnahme:
                 _bild_entfernen(ziel_png)
                 fehler.append(f"Probe-Folie {folie}: {_grund(ausnahme)}")
@@ -490,19 +539,27 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
             ohne: FolienMessung | None = None
             if mit_stilblatt:
                 try:
-                    ohne = folie_messen(vorlage, None, marke_ohne, renderer, None, layout)
+                    ohne = folie_messen(vorlage, None, marke_ohne, renderer, None, layout, ganz=ersatz)
                 except _FOLIEN_FEHLER as ausnahme:
                     _bild_entfernen(ziel_png)
                     fehler.append(f"Probe-Folie {folie}: {OHNE_STILBLATT}{_grund(ausnahme)}")
                     continue
-            eintrag, saetze, notizen, vorher = _bewerten(folie, mit, ohne)
+            nur_marke: FolienMessung | None = None
+            if ersatz:
+                try:
+                    nur_marke = folie_messen(vorlage, None, marke, renderer, None, layout, ganz=True)
+                except _FOLIEN_FEHLER as ausnahme:
+                    _bild_entfernen(ziel_png)
+                    fehler.append(f"Probe-Folie {folie}: {NUR_MARKE}{_grund(ausnahme)}")
+                    continue
+            eintrag, saetze, notizen, vorher = _bewerten(folie, mit, ohne, nur_marke)
             folien[folie] = eintrag
             fehler += saetze
             hinweise += notizen
             vorbestehend += vorher
     vollstaendig = (list(folien) == list(PROBE_FOLIEN)
                     and all(e["skript_lief"]["mit"] is True and e["skript_lief"]["ohne"] is not False
-                            for e in folien.values()))
+                            and e["skript_lief"]["nur_marke"] is not False for e in folien.values()))
     ergebnis = {"skill": name, "mandant": mandant, "version": PRUEF_VERSION, "pruefsumme": skill.pruefsumme,
                 "womit": womit,
                 "bestanden": vollstaendig and not fehler, "folien": folien, "fehler": fehler, "hinweise": hinweise,

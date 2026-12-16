@@ -16,7 +16,8 @@ from typing import Any
 
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills.ablage import bildpruefung_ordner, freigaben_datei, skills_ordner
-from spaces.video.regie.skills.bildpruefung import (MARKER, MARKER_STREIFEN, PROBE_FOLIEN, PRUEF_VERSION,
+from spaces.video.regie.skills.bildpruefung import (ABSOLUTE_BEFUNDE, MARKER, MARKER_STREIFEN, PROBE_FOLIEN,
+                                                    PRUEF_VERSION, STILBLATT_ATTRIBUT, ersatzwerte_wirken,
                                                     marke_summe, pruefstand, werkbank_summe)
 from spaces.video.regie.skills.skill import (GEPRUEFTE_DATEIEN, MUSTER_SKILL, SkillFehler, pruefsumme_berechnen,
                                              skill_laden)
@@ -45,16 +46,24 @@ def pruefsumme_der_dateien(ordner: Path) -> str:
 PRUEF_MARKEN = ("allgemein", "firma-a", "firma-b", "firma-c", "musterfirma")
 
 
-def bestandene_folie(schluessel: str) -> dict:
-    """Ein Eintrag in ``folien`` wie von einer bestandenen Probe: Skript in beiden Renders gelaufen, kein Befund,
-    Rahmen gleich."""
-    return {"bild": f"{schluessel}.png", "ueberlauf": False, "ausserhalb": False, "verdeckt": False,
-            "kontrast": False, "rahmen": False, "rahmen_gleich": True, "skript_lief": {"mit": True, "ohne": True}}
+def bestandene_folie(schluessel: str, *, mit_stilblatt: bool = True, ersatz: bool = True) -> dict:
+    """Ein Eintrag in ``folien`` wie von einer bestandenen Probe (Form der ``PRUEF_VERSION`` 6): Skript in jedem
+    faelligen Render gelaufen, kein Befund. ``mit_stilblatt``: der Skill hat ein Stilblatt (dann lief auch der
+    Vergleich ohne Block, und der Rahmen ist gleich; sonst ``None`` fuer beides); ``ersatz``: die Ersatzwerte wirken
+    (dann lief auch Render A der Marke allein, und ``ersatzwerte`` nennt in B und A keinen Befund; sonst ``None``).
+    Ohne Angabe wie fuer ``allgemein`` mit dem Muster: Stilblatt und Ersatzwerte."""
+    keiner = {name: False for name in ABSOLUTE_BEFUNDE}
+    return {"bild": f"{schluessel}.png", **keiner, "rahmen": False, "rahmen_gleich": True if mit_stilblatt else None,
+            "skript_lief": {"mit": True, "ohne": True if mit_stilblatt else None,
+                            "nur_marke": True if ersatz else None},
+            "ersatzwerte": ({"mit_ersatz": dict(keiner), "nur_marke": dict(keiner), "bild_gleich": None}
+                            if ersatz else None)}
 
 
-def bestandene_folien() -> dict[str, dict]:
-    """Alle 27 Probe-Folien (``PROBE_FOLIEN``) bestanden."""
-    return {schluessel: bestandene_folie(schluessel) for schluessel in PROBE_FOLIEN}
+def bestandene_folien(*, mit_stilblatt: bool = True, ersatz: bool = True) -> dict[str, dict]:
+    """Alle 27 Probe-Folien (``PROBE_FOLIEN``) bestanden (``bestandene_folie``)."""
+    return {schluessel: bestandene_folie(schluessel, mit_stilblatt=mit_stilblatt, ersatz=ersatz)
+            for schluessel in PROBE_FOLIEN}
 
 
 def bild_bestanden(ordner: Path, wurzel: Path | None = None, *, mandanten: tuple[str, ...] = PRUEF_MARKEN,
@@ -63,9 +72,10 @@ def bild_bestanden(ordner: Path, wurzel: Path | None = None, *, mandanten: tuple
     ``ordner``: ein volles bestandenes Ergebnis (alle 27 Folien, ``bestandene_folien``) mit der Pruefsumme des
     jetzigen Inhalts, dem heutigen Pruefstand und ``womit.marke`` wie eine Probe mit den Werten der Marke: fuer
     ``allgemein`` ohne Werte (``marke_summe(None, skill)``), fuer jede andere Marke mit ``marke`` (ohne Angabe ``{}``,
-    also die Ersatzwerte des Skills). Ohne ``wurzel`` ist es die Ablage, in der ``ordner`` liegt
-    (``<wurzel>/skills/<name>``). In den Skill-Ordner wird nichts geschrieben. Gibt die Datei der ersten Marke
-    zurueck."""
+    also die Ersatzwerte des Skills). Welche Renders faellig waren, rechnet sie wie die Probe: der Vergleich ohne
+    Stilblatt, wenn der Skill eines hat, Render A, wenn ``ersatzwerte_wirken(werte, skill)``. Ohne ``wurzel`` ist es
+    die Ablage, in der ``ordner`` liegt (``<wurzel>/skills/<name>``). In den Skill-Ordner wird nichts geschrieben.
+    Gibt die Datei der ersten Marke zurueck."""
     ordner = Path(ordner)
     wurzel = ordner.parent.parent if wurzel is None else Path(wurzel)
     try:
@@ -76,13 +86,17 @@ def bild_bestanden(ordner: Path, wurzel: Path | None = None, *, mandanten: tuple
     for mandant in mandanten:
         werte = None if mandant == "allgemein" else (marke if marke is not None else {})
         summe = "0" * 64 if skill is None else marke_summe(werte, skill)
+        mit_stilblatt = skill is None or skill.stilblatt.strip() != ""
+        ersatz = skill is None or ersatzwerte_wirken(werte, skill)
         womit = {**pruefstand(), "werkbank": werkbank_summe(), "marke": summe}
         ziel = bildpruefung_ordner(wurzel) / ordner.name / mandant
         ziel.mkdir(parents=True, exist_ok=True)
         datei = ziel / "ergebnis.json"
         _json_schreiben(datei, {"skill": ordner.name, "mandant": mandant, "version": PRUEF_VERSION,
                                 "pruefsumme": pruefsumme_der_dateien(ordner), "womit": womit,
-                                "bestanden": True, "folien": bestandene_folien(), "fehler": [], "hinweise": [],
+                                "bestanden": True,
+                                "folien": bestandene_folien(mit_stilblatt=mit_stilblatt, ersatz=ersatz),
+                                "fehler": [], "hinweise": [],
                                 "vorbestehend": []})
         dateien.append(datei)
     return dateien[0]
@@ -172,9 +186,11 @@ _SKILL_IM_HTML = "/* skill: "
 
 class RendererAttrappe:
     """Renderer fuer Probe-Tests: schreibt leere Dateien, startet nichts und liefert die Markerleiste und die Bereiche
-    des Rahmens aus Tabellen. Jeder Render ist ``mit`` (das HTML traegt den Block eines Skills, auch einen leeren) oder
-    ``ohne`` (der Vergleichsrender ohne Skill). Er kennt die Folie am HTML: ``<vorlage>-v<layout>`` aus der Klasse
-    des Schritts.
+    des Rahmens aus Tabellen. Jeder Render ist ``mit`` (das HTML traegt den Block eines Skills, auch einen leeren),
+    ``ohne`` (der Vergleichsrender ohne Skill, B) oder ``marke`` (Render A, die Marke allein). Ohne Skill ist ein
+    Render ``ohne``, wenn der letzte Render ``mit`` derselben Folie ein Stilblatt trug und danach noch kein ``ohne``
+    kam, oder wenn die Folie noch keinen Render ``mit`` hatte (ein Test, der ``folie_messen`` selbst ruft); sonst
+    ``marke``. Er kennt die Folie am HTML: ``<vorlage>-v<layout>`` aus der Klasse des Schritts.
 
     Jede Tabelle nimmt als Folie entweder den Schluessel ``<vorlage>-v<layout>`` (nur diese Folie) oder den Namen der
     Vorlage (alle drei Layouts):
@@ -207,6 +223,8 @@ class RendererAttrappe:
         self._vorlage = ""
         self._folie = ""
         self._art = ""
+        self._mit_block: dict[str, bool] = {}
+        self._ohne_da: set[str] = set()
 
     def _namen(self) -> tuple[str, str]:
         return self._folie, self._vorlage
@@ -223,7 +241,15 @@ class RendererAttrappe:
         treffer = _FOLIE_IM_HTML.search(html)
         self._vorlage = treffer.group(2)
         self._folie = f"{treffer.group(2)}-v{treffer.group(1)}"
-        self._art = "mit" if _SKILL_IM_HTML in html else "ohne"
+        if _SKILL_IM_HTML in html:
+            self._art = "mit"
+            self._mit_block[self._folie] = f'{STILBLATT_ATTRIBUT}="ja"' in html
+            self._ohne_da.discard(self._folie)
+        elif self._mit_block.get(self._folie, True) and self._folie not in self._ohne_da:
+            self._art = "ohne"
+            self._ohne_da.add(self._folie)
+        else:
+            self._art = "marke"
         ordner = html_datei.parent
         with wave.open(str(ordner / "ton.wav"), "rb") as ton:
             ton_werte = (ton.getnchannels(), ton.getsampwidth(), ton.getframerate(), ton.getnframes())
