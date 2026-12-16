@@ -1,0 +1,69 @@
+# Hermes-Heim der Regie-Probe (Stufe 0): Vorlage fuer hermes_heim.heim_bauen. Die Felder mit null setzt
+# der Code (Modell, Zugang, Python, Server, Kennung, Protokoll, Runden); das Ergebnis schreibt yaml.safe_dump.
+# Vorbild und Gruende: spaces/desktop/hermes/config.yaml.
+#
+# Der Agent bekommt KEINE eigenen Werkzeuge (kein Terminal, keine Dateien, kein Web, kein Browser, kein Code,
+# keine Delegation, kein Gedaechtnis, keine Skill-Pflege), nur das MCP-Werkzeug probe_echo:
+# - platform_toolsets: leere Liste je Plattform = keine eingebauten Toolsets. MCP-Server nimmt Hermes trotzdem
+#   auf jeder Plattform mit, solange die Liste kein "no_mcp" enthaelt (Hermes-Quelle hermes_cli/tools_config.py,
+#   _get_platform_tools; Doku reference/toolsets-reference.md "MCP server toolsets").
+# - agent.disabled_toolsets: zweiter Riegel, wirkt nach allen Plattformlisten (Doku user-guide/configuration.md
+#   "Global Toolset Disable").
+# - mcp_servers.probe.tools: nur probe_echo, keine Hilfswerkzeuge fuer Ressourcen und Prompts (Doku
+#   user-guide/features/mcp.md "Per-server filtering"); sampling aus, damit der Server nie selbst das Modell fragt
+#   (ebenda "MCP Sampling Support").
+model:
+  default: null            # MODELL
+  provider: custom
+  base_url: null           # zugang_url, nur 127.0.0.1
+platform_toolsets:
+  cli: []
+  api_server: []
+mcp_servers:
+  probe:
+    command: null          # python
+    args: []               # [server]
+    env: {}                # Kennung und Protokollpfad fuer werkzeug_server.py
+    tools:
+      include: [probe_echo]
+      resources: false
+      prompts: false
+    sampling:
+      enabled: false
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+skills:
+  creation_nudge_interval: 0
+plugins:
+  enabled: []
+auxiliary:
+  title_generation:
+    enabled: false         # sonst ein zweiter Modellaufruf nur fuer einen Titel
+agent:
+  max_turns: null          # MAX_RUNDEN
+  api_max_retries: 1       # ein Versuch je Runde
+  verify_on_stop: false
+  disabled_toolsets:
+    - terminal
+    - file
+    - web
+    - browser
+    - code_execution
+    - delegation
+    - memory
+    - skills
+    - session_search
+    - cronjob
+    - computer_use
+    - vision
+    - video
+    - image_gen
+    - video_gen
+    - tts
+    - x_search
+    - homeassistant
+    - spotify
+    - todo
+    - clarify
+    - kanban               # holt Hermes sonst bei leerer Plattformliste als "nicht konfigurierbar" zurueck
