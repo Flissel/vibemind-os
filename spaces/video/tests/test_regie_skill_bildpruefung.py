@@ -32,6 +32,7 @@ from spaces.video.regie.skills.bildpruefung import (BEFUNDE, KONTRAST_SPIEL, MAR
                                                     bereich_gleich, bild_freigabe, bild_stand, ergebnis_ordner,
                                                     ist_gesetzt, marke_summe, pruefskript, pruefstand,
                                                     werkbank_summe)
+from spaces.video.regie.skills.freigabe import freigabe_stand
 from spaces.video.regie.skills.huelle import marke_mit_skill, szene_html
 from spaces.video.regie.skills.probe import (PROBE_DAUER_S, PROBE_ERKLAER, STANDBILD_BEI_S, probe_folien, probe_html,
                                              probe_inhalt, probe_szene)
@@ -1423,6 +1424,17 @@ def test_zugeordneter_skill_ohne_bild_gibt_kein_aussehen(tmp_path: Path) -> None
     assert skill is None and hinweise == ["Zugeordneter Skill spaeter-ohne gibt das Aussehen nicht vor: Skill "
                                           "spaeter-ohne: Die Freigabe gilt nicht mehr: Skill spaeter-ohne: "
                                           "Bildprüfung fehlt für Marke firma-a."]
+
+
+def test_zugeordneter_skill_gueltig_freigegeben_ohne_bild_der_marke(tmp_path: Path) -> None:
+    # die Freigabe bleibt gueltig (firma-b hat ein bestandenes Ergebnis); fuer firma-a fehlt nur deren Ergebnis
+    ordner = skill_kopieren(tmp_path, "spaeter-ohne", mandant="firma-a", stand=FREI, bild_fuer=("firma-a", "firma-b"))
+    z = zuordnen(Auftrag(mandant="firma-a", skill="spaeter-ohne"), wurzel=tmp_path, marke={})
+    (tmp_path / "bildpruefung" / "spaeter-ohne" / "firma-a" / "ergebnis.json").unlink()
+    assert freigabe_stand(skill_laden(ordner), tmp_path)[1] is None
+    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a"), z, wurzel=tmp_path, marke={})
+    assert skill is None and hinweise == ["Zugeordneter Skill spaeter-ohne gibt das Aussehen nicht vor: Skill "
+                                          "spaeter-ohne: Bildprüfung fehlt für Marke firma-a."]
 
 
 # --- je Marke ---------------------------------------------------------------------------------

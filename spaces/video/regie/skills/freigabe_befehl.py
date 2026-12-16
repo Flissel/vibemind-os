@@ -10,6 +10,11 @@ schreiben erst nach der getippten Zeile ``ja``; alles andere schreibt nichts. Es
 und keine Umgebungsvariable, die die Rueckfrage ueberspringt; ein Agent oder ein Dienst ruft diesen Befehl nie.
 ``liste`` zeigt ``freigabe.uebersicht`` und braucht kein Terminal.
 
+``freigeben`` gibt ``freigabe.freigeben`` die volle Pruefsumme der Vorschau, die es gezeigt hat (``erwartet``); liegt
+inzwischen eine andere Fassung in der Ablage, wird nichts geschrieben. Jede Zeile, die der Befehl ausgibt, geht durch
+``_ausgeben`` und damit durch ``freigabe.anzeige``: Steuerzeichen erscheinen als ``U+XXXX``, kein Wert bricht eine
+Zeile.
+
 Rueckgabe: 0 erledigt, 1 nichts geschrieben (abgelehnt, nicht moeglich, nichts zu tun), 2 kein Terminal oder falsche
 Argumente. Das Modul hat keinen Zustand und wird von keinem anderen Modul importiert.
 """
@@ -21,7 +26,8 @@ import sys
 from datetime import date
 
 from .ablage import ABLAGE_VAR, ablage
-from .freigabe import FreigabeFehler, freigaben_lesen, freigeben, uebersicht, vorschau, zuruecknehmen
+from .freigabe import (FreigabeFehler, anzeige, freigaben_lesen, freigeben, uebersicht, vorschau_mit_summe,
+                       zuruecknehmen)
 from .grenzen import NAME
 
 NUR_TERMINAL = "Diesen Befehl führt der Betreiber selbst im Terminal aus."
@@ -50,9 +56,14 @@ def _am_terminal() -> bool:
         return False
 
 
+def _ausgeben(zeilen: list[str], *, fehler: bool = False) -> None:
+    """Die einzige Ausgabe des Befehls: jede Zeile durch ``anzeige``, auf stdout oder (``fehler``) stderr."""
+    for zeile in zeilen:
+        print(anzeige(zeile), file=sys.stderr if fehler else sys.stdout)
+
+
 def _melden(saetze: list[str]) -> None:
-    for satz in saetze:
-        print(satz, file=sys.stderr)
+    _ausgeben(saetze, fehler=True)
 
 
 def _bestaetigt() -> bool:
@@ -60,7 +71,7 @@ def _bestaetigt() -> bool:
     try:
         return input(FRAGE).strip() == "ja"
     except (EOFError, KeyboardInterrupt):
-        print()
+        _ausgeben([""])
         return False
 
 
@@ -70,26 +81,26 @@ def _name(skill: str) -> str:
 
 def _freigeben(skill: str, mandant: str) -> int:
     try:
-        gezeigt = vorschau(skill, mandant)
+        gezeigt = vorschau_mit_summe(skill, mandant)
     except FreigabeFehler as fehler:
         _melden([f"Skill {_name(skill)} kann nicht freigegeben werden:", *fehler.fehler])
         return 1
-    for zeile in gezeigt:
-        print(zeile)
+    _ausgeben(list(gezeigt.zeilen))
     if not _bestaetigt():
-        print(NICHTS)
+        _ausgeben([NICHTS])
         return 1
     try:
-        # erst schreiben, wenn noch genau das gilt, was gezeigt wurde
-        if vorschau(skill, mandant) != gezeigt:
+        # erst schreiben, wenn noch genau das gilt, was gezeigt wurde: die Zeilen (auch die Bildpruefung der anderen
+        # Marken) und, bis zuletzt, die Pruefsumme der gezeigten Fassung
+        if vorschau_mit_summe(skill, mandant) != gezeigt:
             _melden(["Der Skill oder seine Bildprüfung hat sich seit der Vorschau geändert.", NICHTS])
             return 1
-        eintrag = freigeben(skill, mandant, heute=date.today())
+        eintrag = freigeben(skill, mandant, heute=date.today(), erwartet=gezeigt.pruefsumme)
     except FreigabeFehler as fehler:
         _melden([*fehler.fehler, NICHTS])
         return 1
-    print(f"Freigegeben: Skill {eintrag.skill} für {eintrag.mandant}, Prüfsumme {eintrag.pruefsumme[:12]}, "
-          f"{eintrag.datum}.")
+    _ausgeben([f"Freigegeben: Skill {eintrag.skill} für {eintrag.mandant}, Prüfsumme {eintrag.pruefsumme[:12]}, "
+               f"{eintrag.datum}."])
     return 0
 
 
@@ -106,13 +117,13 @@ def _zuruecknehmen(skill: str) -> int:
     if eintrag is None:
         _melden([f"Skill {_name(skill)} hat keinen Eintrag im Freigabe-Register, nichts zu tun."])
         return 1
-    print(f"Skill: {eintrag.skill}")
-    print(f"Freigegeben für: {eintrag.mandant}, am {eintrag.datum}, Prüfsumme {eintrag.pruefsumme[:12]}")
+    zeilen = [f"Skill: {eintrag.skill}",
+              f"Freigegeben für: {eintrag.mandant}, am {eintrag.datum}, Prüfsumme {eintrag.pruefsumme[:12]}"]
     if stand is not None:
-        print(f"Stand heute: {stand['stand']}" + (f" ({stand['satz']})" if stand["satz"] else ""))
-    print("Nach dem Zurücknehmen ist der Skill ein Entwurf.")
+        zeilen.append(f"Stand heute: {stand['stand']}" + (f" ({stand['satz']})" if stand["satz"] else ""))
+    _ausgeben([*zeilen, "Nach dem Zurücknehmen ist der Skill ein Entwurf."])
     if not _bestaetigt():
-        print(NICHTS)
+        _ausgeben([NICHTS])
         return 1
     try:
         entfernt = zuruecknehmen(skill)
@@ -122,7 +133,7 @@ def _zuruecknehmen(skill: str) -> int:
     if not entfernt:
         _melden([f"Skill {_name(skill)} hat keinen Eintrag mehr, nichts zu tun."])
         return 1
-    print(f"Zurückgenommen: Skill {eintrag.skill}.")
+    _ausgeben([f"Zurückgenommen: Skill {eintrag.skill}."])
     return 0
 
 
@@ -133,12 +144,12 @@ def _liste() -> int:
         _melden(fehler.fehler)
         return 1
     if not zeilen:
-        print("Keine Skills und keine Freigaben in der Ablage.")
+        _ausgeben(["Keine Skills und keine Freigaben in der Ablage."])
     for zeile in zeilen:
         teile = [str(zeile["name"]), str(zeile["stand"])]
         if zeile["mandant"]:
             teile.append(f"Marke {zeile['mandant']}")
-        print(" | ".join(teile) + (f" | {zeile['satz']}" if zeile["satz"] else ""))
+        _ausgeben([" | ".join(teile) + (f" | {zeile['satz']}" if zeile["satz"] else "")])
     return 0
 
 

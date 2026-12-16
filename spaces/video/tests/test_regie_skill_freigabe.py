@@ -6,7 +6,9 @@ der Befehl laeuft ueber ``main`` mit nachgebildetem Terminal.
 from __future__ import annotations
 
 import ast
+import copy
 import dataclasses
+import inspect
 import io
 import json
 import os
@@ -66,12 +68,21 @@ def _ein_zeichen_mehr(ordner: Path, datei: str) -> None:
             strom.write(" " if datei == "stilblatt.css" else "x")
 
 
+def _summe(wurzel: Path, name: object) -> str:
+    """Die Pruefsumme, die die Vorschau des Betreibers fuer ``name`` jetzt zeigen wuerde; ``0`` * 64, wenn der Skill
+    nicht laedt (dann scheitert ``freigeben`` ohnehin vorher)."""
+    try:
+        return skill_laden(ablage.skills_ordner(wurzel) / str(name)).pruefsumme
+    except Exception:   # noqa: BLE001 - nur fuer Tests, die an etwas anderem scheitern
+        return "0" * 64
+
+
 # --- freigeben und freigabe_stand ------------------------------------------------------------
 
 
 def test_freigeben_schreibt_eintrag_und_gilt(wurzel: Path) -> None:
     ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
-    eintrag = freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+    eintrag = freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     summe = skill_laden(ordner).pruefsumme
     assert eintrag == Freigabe(skill="s1", mandant="firma-a", pruefsumme=summe, datum="2026-12-16")
     assert _register(wurzel) == {"version": 1, "freigaben": {
@@ -82,7 +93,7 @@ def test_freigeben_schreibt_eintrag_und_gilt(wurzel: Path) -> None:
     assert freigabe_stand(skill_laden(ordner)) == (eintrag, None)                  # Ablage aus der Umgebung
     # ein zweiter Skill dazu: beide Eintraege, der erste unveraendert
     skill_kopieren(wurzel, "s2", mandant="allgemein")
-    zweiter = freigeben("s2", "allgemein", heute=date(2026, 12, 17), wurzel=wurzel)
+    zweiter = freigeben("s2", "allgemein", erwartet=_summe(wurzel, "s2"), heute=date(2026, 12, 17), wurzel=wurzel)
     gelesen = freigaben_lesen(wurzel)
     assert gelesen == {"s1": eintrag, "s2": zweiter} and list(gelesen) == ["s1", "s2"]
     assert freigabe_stand(skill_laden(ordner), wurzel) == (eintrag, None)
@@ -94,7 +105,7 @@ def test_freigeben_schreibt_eintrag_und_gilt(wurzel: Path) -> None:
 @pytest.mark.parametrize("datei", GEPRUEFTE_DATEIEN)
 def test_jede_aenderung_macht_die_freigabe_ungueltig(wurzel: Path, datei: str) -> None:
     ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
-    freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     _ein_zeichen_mehr(ordner, datei)
     s = skill_laden(ordner)                                   # der Skill selbst bleibt gueltig
     satz = "Skill s1: Die Freigabe gilt nicht mehr, der Skill wurde danach geändert."
@@ -108,7 +119,7 @@ def test_jede_aenderung_macht_die_freigabe_ungueltig(wurzel: Path, datei: str) -
 def test_fremde_datei_im_ordner(wurzel: Path) -> None:
     ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
     assert fremde_eintraege(ordner) == []
-    freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     (ordner / "notiz.md").write_text("notiz", encoding="utf-8")
     assert fremde_eintraege(ordner) == ["notiz.md"]
     s = skill_laden(ordner)
@@ -116,7 +127,7 @@ def test_fremde_datei_im_ordner(wurzel: Path) -> None:
     assert freigegebene_skills() == []
     alt = _datei(wurzel).read_bytes()
     with pytest.raises(FreigabeFehler) as fehler:
-        freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+        freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     assert any("notiz.md" in satz for satz in fehler.value.fehler), fehler.value.fehler
     assert _datei(wurzel).read_bytes() == alt
     # auch probe und belege sind fremd, sortiert
@@ -127,7 +138,7 @@ def test_fremde_datei_im_ordner(wurzel: Path) -> None:
 
 def test_kopierter_ordner_bringt_keine_freigabe_mit(wurzel: Path, tmp_path: Path) -> None:
     ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
-    freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     zweite = tmp_path / "zweite"
     shutil.copytree(ordner, ablage.skills_ordner(zweite) / "s1")
     shutil.copytree(ablage.bildpruefung_ordner(wurzel), ablage.bildpruefung_ordner(zweite))   # Bildpruefung mit
@@ -147,7 +158,7 @@ def test_kopierter_ordner_bringt_keine_freigabe_mit(wurzel: Path, tmp_path: Path
 def test_freigeben_nur_mit_bestandener_bildpruefung(wurzel: Path) -> None:
     skill_kopieren(wurzel, "s1", mandant="firma-a", bild=False)
     with pytest.raises(FreigabeFehler) as fehler:
-        freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+        freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     assert any("Bildprüfung" in satz for satz in fehler.value.fehler), fehler.value.fehler
     assert not _datei(wurzel).exists()
     with pytest.raises(FreigabeFehler, match="Bildprüfung"):
@@ -156,7 +167,7 @@ def test_freigeben_nur_mit_bestandener_bildpruefung(wurzel: Path) -> None:
 
 def test_bildpruefung_wird_ungueltig_freigabe_auch(wurzel: Path) -> None:
     ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
-    freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     # das Ergebnis jeder Marke geloescht
     for datei in (ablage.bildpruefung_ordner(wurzel) / "s1").glob("*/ergebnis.json"):
         datei.unlink()
@@ -176,7 +187,7 @@ def test_freigeben_rechnet_die_pruefsumme_neu(wurzel: Path, datei: str) -> None:
     _ein_zeichen_mehr(ordner, datei)
     skill_laden(ordner)
     with pytest.raises(FreigabeFehler) as fehler:
-        freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+        freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     assert any("veraltet" in satz for satz in fehler.value.fehler), fehler.value.fehler
     assert not _datei(wurzel).exists()
 
@@ -188,12 +199,12 @@ def test_ergebnis_einer_alten_messung_gilt_nicht(wurzel: Path, monkeypatch: pyte
         daten["womit"]["skript"] = "0" * 64
         datei.write_text(json.dumps(daten), encoding="utf-8")
     with pytest.raises(FreigabeFehler) as fehler:
-        freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+        freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     assert any("veraltet" in satz for satz in fehler.value.fehler), fehler.value.fehler
     assert not _datei(wurzel).exists()
     # eine schon eingetragene Freigabe gilt nicht mehr, sobald sich das Messskript aendert
     bild_bestanden(ordner)
-    freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     assert freigabe_stand(skill_laden(ordner), wurzel)[1] is None
     monkeypatch.setattr(bildpruefung, "skript_summe", lambda: "1" * 64)
     satz = freigabe_stand(skill_laden(ordner), wurzel)[1]
@@ -209,7 +220,7 @@ def test_probe_ordner_im_skill_aendert_nichts(wurzel: Path) -> None:
         "womit": {}, "bestanden": True, "folien": {}, "fehler": []}), encoding="utf-8")
     assert not ablage.bildpruefung_ordner(wurzel).exists()
     with pytest.raises(FreigabeFehler) as fehler:
-        freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+        freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     assert any("Bildprüfung fehlt" in satz for satz in fehler.value.fehler), fehler.value.fehler
     assert any("probe" in satz for satz in fehler.value.fehler), fehler.value.fehler
     assert not _datei(wurzel).exists()
@@ -217,7 +228,7 @@ def test_probe_ordner_im_skill_aendert_nichts(wurzel: Path) -> None:
 
 def test_marke_kommt_aus_der_freigabe(wurzel: Path) -> None:
     skill_kopieren(wurzel, "s1", mandant="firma-b")             # Herkunft firma-b
-    freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)       # freigegeben fuer firma-a
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)    # fuer firma-a
     assert zuordnen(Auftrag(mandant="firma-a", skill="s1"), wurzel=wurzel, marke={}).skill.name == "s1"
     with pytest.raises(ZuordnungFehler, match="Mandant"):
         zuordnen(Auftrag(mandant="firma-b", skill="s1"), wurzel=wurzel, marke={})
@@ -225,7 +236,7 @@ def test_marke_kommt_aus_der_freigabe(wurzel: Path) -> None:
         zuordnen(Auftrag(mandant="firma-b", skill="s1"), wurzel=wurzel, marke={}, auch_entwurf=True)
     assert freigegebene_skills()[0]["mandant"] == "firma-a"
     assert freigegebene_skills(mandant="firma-b") == []
-    freigeben("s1", "allgemein", heute=HEUTE, wurzel=wurzel)
+    freigeben("s1", "allgemein", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     for mandant in ("firma-a", "firma-b"):
         assert zuordnen(Auftrag(mandant=mandant, skill="s1"), wurzel=wurzel, marke={}).skill.name == "s1"
     assert freigegebene_skills()[0]["mandant"] == "allgemein"
@@ -236,27 +247,28 @@ def test_marke_kommt_aus_der_freigabe(wurzel: Path) -> None:
 def test_marke_nur_ascii_und_form(wurzel: Path, falsch: object) -> None:
     skill_kopieren(wurzel, "s1", mandant="firma-a")
     with pytest.raises(FreigabeFehler) as fehler:
-        freigeben("s1", falsch, heute=HEUTE, wurzel=wurzel)             # type: ignore[arg-type]
+        freigeben("s1", falsch, erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)  # type: ignore[arg-type]
     assert any("Marke" in satz for satz in fehler.value.fehler), fehler.value.fehler
     assert not _datei(wurzel).exists()
-    assert freigeben("s1", " Firma-A ", heute=HEUTE, wurzel=wurzel).mandant == "firma-a"
+    assert freigeben("s1", " Firma-A ", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel).mandant == "firma-a"
 
 
 @pytest.mark.parametrize("name", ["S1", " s1", "../s1", "s1/..", "", "standard", None], ids=repr)
 def test_name_nur_nach_muster(wurzel: Path, name: object) -> None:
     skill_kopieren(wurzel, "s1", mandant="firma-a")
     with pytest.raises(FreigabeFehler):
-        freigeben(name, "firma-a", heute=HEUTE, wurzel=wurzel)          # type: ignore[arg-type]
+        freigeben(name, "firma-a", erwartet=_summe(wurzel, name), heute=HEUTE, wurzel=wurzel)  # type: ignore[arg-type]
     assert not _datei(wurzel).exists()
 
 
 def test_freigeben_ohne_ablage_und_ohne_datum(wurzel: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     skill_kopieren(wurzel, "s1", mandant="firma-a")
     with pytest.raises(FreigabeFehler):
-        freigeben("s1", "firma-a", heute="2026-12-16", wurzel=wurzel)    # type: ignore[arg-type]
+        freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute="2026-12-16",  # type: ignore[arg-type]
+                  wurzel=wurzel)
     monkeypatch.delenv(ablage.ABLAGE_VAR)
     with pytest.raises(FreigabeFehler, match="Ablage"):
-        freigeben("s1", "firma-a", heute=HEUTE)
+        freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE)
     assert not _datei(wurzel).exists()
     assert freigaben_lesen() == {}
 
@@ -264,8 +276,8 @@ def test_freigeben_ohne_ablage_und_ohne_datum(wurzel: Path, monkeypatch: pytest.
 def test_zuruecknehmen(wurzel: Path) -> None:
     a = skill_kopieren(wurzel, "s1", mandant="firma-a")
     skill_kopieren(wurzel, "s2", mandant="firma-a")
-    freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
-    zweiter = freigeben("s2", "firma-a", heute=HEUTE, wurzel=wurzel)
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
+    zweiter = freigeben("s2", "firma-a", erwartet=_summe(wurzel, "s2"), heute=HEUTE, wurzel=wurzel)
     assert zuruecknehmen("s1", wurzel=wurzel) is True
     assert freigabe_stand(skill_laden(a), wurzel) == (None, "Skill s1 ist ein Entwurf, nicht freigegeben.")
     assert zuruecknehmen("s1", wurzel=wurzel) is False
@@ -311,7 +323,7 @@ def test_kaputte_datei_gilt_nichts_und_bleibt(wurzel: Path, inhalt: str) -> None
     with pytest.raises(FreigabeFehler, match="nicht lesbar"):
         freigaben_lesen(wurzel)
     with pytest.raises(FreigabeFehler, match="nicht lesbar"):
-        freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+        freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     with pytest.raises(FreigabeFehler, match="nicht lesbar"):
         zuruecknehmen("s1", wurzel=wurzel)
     assert _datei(wurzel).read_bytes() == alt
@@ -361,7 +373,7 @@ def test_unlesbare_freigaben_sind_nicht_keine_skills(wurzel: Path) -> None:
 def test_schreiben_ist_ganz_oder_gar_nicht(wurzel: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     skill_kopieren(wurzel, "s1", mandant="firma-a")
     skill_kopieren(wurzel, "s2", mandant="firma-a")
-    freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     alt = _datei(wurzel).read_bytes()
     vorher = sorted(p.name for p in wurzel.iterdir())
 
@@ -370,19 +382,181 @@ def test_schreiben_ist_ganz_oder_gar_nicht(wurzel: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(freigabe.os, "replace", ersetzen)
     with pytest.raises(FreigabeFehler, match="geschrieben"):
-        freigeben("s2", "firma-a", heute=HEUTE, wurzel=wurzel)
+        freigeben("s2", "firma-a", erwartet=_summe(wurzel, "s2"), heute=HEUTE, wurzel=wurzel)
     with pytest.raises(FreigabeFehler, match="geschrieben"):
         zuruecknehmen("s1", wurzel=wurzel)
     assert _datei(wurzel).read_bytes() == alt
     assert sorted(p.name for p in wurzel.iterdir()) == vorher
 
 
+# --- Fix-Runde 1: Freigabe nur fuer die gezeigte Fassung ------------------------------------
+
+
+GEAENDERT_SEIT_VORSCHAU = "Skill s1 wurde seit der Vorschau geändert, nichts geschrieben."
+ERWARTET_FORM = "Die erwartete Prüfsumme muss aus 64 kleinen Hex-Zeichen bestehen, nichts geschrieben."
+ANDERE_SEITE = ("Die Freigaben wurden inzwischen von anderer Seite geändert; nichts geschrieben, bitte noch einmal "
+                "versuchen.")
+
+
+def test_vorschau_nennt_die_ganze_pruefsumme(wurzel: Path) -> None:
+    ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
+    gezeigt = freigabe.vorschau_mit_summe("s1", "firma-a", wurzel)
+    summe = skill_laden(ordner).pruefsumme
+    assert gezeigt.pruefsumme == summe
+    assert list(gezeigt.zeilen) == vorschau("s1", "firma-a", wurzel)
+    text = "\n".join(gezeigt.zeilen)
+    assert f"Prüfsumme: {summe[:12]}" in text and summe not in text            # gezeigt werden nur 12 Zeichen
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        gezeigt.pruefsumme = "0" * 64                                            # type: ignore[misc]
+    assert not _datei(wurzel).exists()
+
+
+def test_freigabe_nur_fuer_die_gezeigte_fassung(wurzel: Path) -> None:
+    ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
+    gezeigt = freigabe.vorschau_mit_summe("s1", "firma-a", wurzel)
+    # nach der Vorschau, vor dem Freigeben: Fassung B mit eigenem bestandenem Ergebnis
+    _ein_zeichen_mehr(ordner, "SKILL.md")
+    bild_bestanden(ordner)
+    assert skill_laden(ordner).pruefsumme != gezeigt.pruefsumme
+    with pytest.raises(FreigabeFehler) as fehler:
+        freigeben("s1", "firma-a", erwartet=gezeigt.pruefsumme, heute=HEUTE, wurzel=wurzel)
+    assert fehler.value.fehler == [GEAENDERT_SEIT_VORSCHAU]
+    assert not _datei(wurzel).exists()                                          # nicht angelegt
+    # ein vorhandenes Register bleibt Byte fuer Byte
+    skill_kopieren(wurzel, "s2", mandant="firma-a")
+    freigeben("s2", "firma-a", erwartet=_summe(wurzel, "s2"), heute=HEUTE, wurzel=wurzel)
+    alt = _datei(wurzel).read_bytes()
+    with pytest.raises(FreigabeFehler) as fehler:
+        freigeben("s1", "firma-a", erwartet=gezeigt.pruefsumme, heute=HEUTE, wurzel=wurzel)
+    assert fehler.value.fehler == [GEAENDERT_SEIT_VORSCHAU]
+    assert _datei(wurzel).read_bytes() == alt
+    # Fassung B selbst, nachdem sie gezeigt wurde
+    b = freigabe.vorschau_mit_summe("s1", "firma-a", wurzel)
+    assert freigeben("s1", "firma-a", erwartet=b.pruefsumme, heute=HEUTE, wurzel=wurzel).pruefsumme == b.pruefsumme
+
+
+_FALSCH_ERWARTET = {
+    "63 Zeichen": lambda s: s[:63],
+    "65 Zeichen": lambda s: s + "0",
+    "gross": lambda s: s.upper(),
+    "mit Rand": lambda s: s + "\n",
+    "leer": lambda s: "",
+    "None": lambda s: None,
+    "Zahl": lambda s: 7,
+    "andere": lambda s: ("b" if s.startswith("a") else "a") * 64,
+}
+
+
+@pytest.mark.parametrize("art", list(_FALSCH_ERWARTET))
+def test_falsche_erwartete_pruefsumme_wird_abgelehnt(wurzel: Path, art: str) -> None:
+    ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
+    erwartet = _FALSCH_ERWARTET[art](skill_laden(ordner).pruefsumme)
+    with pytest.raises(FreigabeFehler) as fehler:
+        freigeben("s1", "firma-a", erwartet=erwartet, heute=HEUTE, wurzel=wurzel)
+    assert fehler.value.fehler == [GEAENDERT_SEIT_VORSCHAU if art == "andere" else ERWARTET_FORM]
+    assert not _datei(wurzel).exists()
+
+
+def test_freigeben_ohne_erwartet_ist_ein_typfehler(wurzel: Path) -> None:
+    skill_kopieren(wurzel, "s1", mandant="firma-a")
+    with pytest.raises(TypeError):
+        freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)                 # type: ignore[call-arg]
+    parameter = inspect.signature(freigeben).parameters["erwartet"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY and parameter.default is inspect.Parameter.empty
+    assert not _datei(wurzel).exists()
+
+
+def test_skill_im_speicher_anders_als_auf_der_platte(wurzel: Path) -> None:
+    ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
+    s = skill_laden(ordner)
+    assert freigabe_stand(s, wurzel)[1] is None
+    stil = copy.deepcopy(s.stil)
+    stil["fuehrt_zu"]["satz"] += "!"
+    satz = "Skill s1: Die Freigabe gilt nicht mehr, der Skill wurde danach geändert."
+    for anders in (dataclasses.replace(s, stil=stil), dataclasses.replace(s, stilblatt=s.stilblatt + " "),
+                   dataclasses.replace(s, anleitung=s.anleitung + "x")):
+        assert anders.pruefsumme == s.pruefsumme                    # die Pruefsumme allein verraet es nicht
+        assert freigabe_stand(anders, wurzel) == (None, satz)
+
+
+# --- Fix-Runde 1: das Register aendert sich zwischen Lesen und Ersetzen ----------------------
+
+
+def _zwischendurch(monkeypatch: pytest.MonkeyPatch, tun: object) -> None:
+    """Fuehrt ``tun`` aus, nachdem das Register gelesen und bevor es ersetzt wird (beim Anlegen der Nachbardatei)."""
+    echt = freigabe.tempfile.mkstemp
+
+    def mkstemp(*args: object, **kwargs: object) -> tuple[int, str]:
+        tun()                                                              # type: ignore[operator]
+        return echt(*args, **kwargs)                                       # type: ignore[arg-type]
+
+    monkeypatch.setattr(freigabe.tempfile, "mkstemp", mkstemp)
+
+
+def test_register_aendert_sich_zwischendurch(wurzel: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    skill_kopieren(wurzel, "s1", mandant="firma-a")
+    skill_kopieren(wurzel, "s2", mandant="firma-a")
+    leer = b'{"version": 1, "freigaben": {}}\n'
+    # angelegt: vorher fehlte das Register
+    with monkeypatch.context() as m:
+        _zwischendurch(m, lambda: _datei(wurzel).write_bytes(leer))
+        with pytest.raises(FreigabeFehler) as fehler:
+            freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
+    assert fehler.value.fehler == [ANDERE_SEITE]
+    assert _datei(wurzel).read_bytes() == leer
+    # andere Bytes
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
+    alt = _datei(wurzel).read_bytes()
+    with monkeypatch.context() as m:
+        _zwischendurch(m, lambda: _datei(wurzel).write_bytes(alt + b" "))
+        with pytest.raises(FreigabeFehler) as fehler:
+            freigeben("s2", "firma-a", erwartet=_summe(wurzel, "s2"), heute=HEUTE, wurzel=wurzel)
+    assert fehler.value.fehler == [ANDERE_SEITE]
+    assert _datei(wurzel).read_bytes() == alt + b" "
+    # verschwunden, beim Zuruecknehmen
+    with monkeypatch.context() as m:
+        _zwischendurch(m, lambda: _datei(wurzel).unlink())
+        with pytest.raises(FreigabeFehler) as fehler:
+            zuruecknehmen("s1", wurzel=wurzel)
+    assert fehler.value.fehler == [ANDERE_SEITE]
+    assert not _datei(wurzel).exists()
+    assert sorted(p.name for p in wurzel.iterdir()) == ["bildpruefung", "skills"]     # keine Nachbardatei blieb
+
+
+# --- Fix-Runde 1: eine andere Schreibweise des Registers -------------------------------------
+
+
+def test_register_in_anderer_schreibweise_ist_nicht_lesbar(wurzel: Path) -> None:
+    ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
+    anders = wurzel / "Freigaben.json"
+    anders.write_text(json.dumps({"version": 1, "freigaben": {"s1": {
+        "mandant": "firma-a", "pruefsumme": skill_laden(ordner).pruefsumme, "datum": "2026-12-16"}}}),
+        encoding="utf-8")
+    alt = anders.read_bytes()
+    satz = "Die Freigaben sind nicht lesbar: Freigaben.json hat nicht genau die Schreibweise freigaben.json."
+    with pytest.raises(FreigabeFehler) as fehler:
+        freigaben_lesen(wurzel)
+    assert fehler.value.fehler == [satz]
+    assert freigabe_stand(skill_laden(ordner), wurzel) == (None, satz)
+    with pytest.raises(FreigabeFehler) as fehler:
+        freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
+    assert satz in fehler.value.fehler
+    with pytest.raises(FreigabeFehler) as fehler:
+        zuruecknehmen("s1", wurzel=wurzel)
+    assert fehler.value.fehler == [satz]
+    with pytest.raises(ZuordnungFehler, match="Freigaben.json"):
+        freigegebene_skills()
+    assert anders.read_bytes() == alt
+    assert "freigaben.json" not in [p.name for p in wurzel.iterdir()]
+
+
 def test_uebersicht(wurzel: Path) -> None:
     skill_kopieren(wurzel, "s-frei", mandant="firma-a")
-    freigeben("s-frei", "firma-a", heute=HEUTE, wurzel=wurzel)
+    freigeben("s-frei", "firma-a", erwartet=_summe(wurzel, "s-frei"), heute=HEUTE, wurzel=wurzel)
     skill_kopieren(wurzel, "s-roh", mandant="firma-b")
     alt = skill_kopieren(wurzel, "s-alt", mandant="firma-a")
-    freigeben("s-alt", "allgemein", heute=HEUTE, wurzel=wurzel)
+    freigeben("s-alt", "allgemein", erwartet=_summe(wurzel, "s-alt"), heute=HEUTE, wurzel=wurzel)
     _ein_zeichen_mehr(alt, "SKILL.md")
     kaputt = skill_kopieren(wurzel, "s-kaputt", mandant="firma-a")
     (kaputt / "stil.json").write_text("{", encoding="utf-8")
@@ -507,7 +681,7 @@ def test_befehl_zuruecknehmen_und_liste(wurzel: Path, monkeypatch: pytest.Monkey
                                         capsys: pytest.CaptureFixture) -> None:
     skill_kopieren(wurzel, "s1", mandant="firma-a")
     skill_kopieren(wurzel, "s2", mandant="firma-a")
-    freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     _terminal(monkeypatch, False)
     assert freigabe_befehl.main(["zuruecknehmen", "s1"]) == 2
     assert "Terminal" in capsys.readouterr().err
@@ -534,6 +708,153 @@ def test_befehl_zuruecknehmen_und_liste(wurzel: Path, monkeypatch: pytest.Monkey
     aus, _ = _terminal(monkeypatch, False)
     assert freigabe_befehl.main(["liste"]) == 1
     assert "Ablage" in capsys.readouterr().err
+
+
+def test_befehl_schreibt_nur_die_gezeigte_fassung(wurzel: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  capsys: pytest.CaptureFixture) -> None:
+    ordner = skill_kopieren(wurzel, "s1", mandant="firma-a")
+    aufruf = ["freigeben", "s1", "--mandant", "firma-a"]
+    # waehrend der Rueckfrage wird Fassung B mit eigenem bestandenem Ergebnis eingelegt
+    aus, fragen = _terminal(monkeypatch, True)
+
+    def tauschen(frage: str = "") -> str:
+        fragen.append(frage)
+        _ein_zeichen_mehr(ordner, "SKILL.md")
+        bild_bestanden(ordner)
+        return "ja"
+
+    monkeypatch.setattr("builtins.input", tauschen)
+    assert freigabe_befehl.main(aufruf) == 1 and len(fragen) == 1
+    assert not _datei(wurzel).exists()
+    assert "Nichts geschrieben." in capsys.readouterr().err
+    # auch wenn die zweite Vorschau den Tausch nicht saehe: freigeben bekommt die gezeigte Pruefsumme
+    vorschauen: list = []
+    echte_vorschau = freigabe_befehl.vorschau_mit_summe
+
+    def immer_die_erste(*args: object, **kwargs: object) -> object:
+        if not vorschauen:
+            vorschauen.append(echte_vorschau(*args, **kwargs))             # type: ignore[arg-type]
+        return vorschauen[0]
+
+    monkeypatch.setattr(freigabe_befehl, "vorschau_mit_summe", immer_die_erste)
+    monkeypatch.setattr("builtins.input", tauschen)
+    assert freigabe_befehl.main(aufruf) == 1
+    assert GEAENDERT_SEIT_VORSCHAU in capsys.readouterr().err
+    assert not _datei(wurzel).exists()
+    # ohne Tausch: der Eintrag traegt genau die Pruefsumme, deren Anfang gezeigt wurde
+    monkeypatch.setattr(freigabe_befehl, "vorschau_mit_summe", echte_vorschau)
+    gesehen: dict = {}
+    echt_freigeben = freigabe_befehl.freigeben
+
+    def merken(*args: object, **kwargs: object) -> Freigabe:
+        gesehen.update(kwargs)
+        return echt_freigeben(*args, **kwargs)                             # type: ignore[arg-type]
+
+    monkeypatch.setattr(freigabe_befehl, "freigeben", merken)
+    aus, fragen = _terminal(monkeypatch, True, "ja")
+    assert freigabe_befehl.main(aufruf) == 0
+    summe = skill_laden(ordner).pruefsumme
+    assert gesehen["erwartet"] == summe and f"Prüfsumme: {summe[:12]}" in aus.getvalue()
+    assert freigaben_lesen(wurzel)["s1"].pruefsumme == summe
+
+
+# --- Fix-Runde 1: Anzeige ohne Steuerzeichen -------------------------------------------------
+
+
+_STEUER = ("\x1b", "‮", "​", "\x08", "\x07", "\r")
+_ERSATZ = ("U+001B", "U+202E", "U+200B", "U+0008", "U+0007", "U+000D")
+
+
+def _ohne_steuer(text: str) -> None:
+    for zeichen in _STEUER:
+        assert zeichen not in text, (zeichen, text)
+
+
+def test_anzeige_ersetzt_steuerzeichen() -> None:
+    assert freigabe.ANZEIGE_KATEGORIEN == ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
+    assert freigabe.anzeige("a\x1b[8mb") == "aU+001B[8mb"
+    assert freigabe.anzeige("a\nb\rc\td") == "aU+000AbU+000DcU+0009d"            # nie eine zweite Zeile
+    assert freigabe.anzeige("  \U000f0000\ud800͸‮​­") == (
+        "U+2028U+2029U+E000U+F0000U+D800U+0378U+202EU+200BU+00AD")
+    for harmlos in ("Prüfung – bestanden, „gut“ é ß", "a b c", "", "U+001B"):
+        assert freigabe.anzeige(harmlos) == harmlos
+    text = "x\x07‮y"
+    assert freigabe.anzeige(freigabe.anzeige(text)) == freigabe.anzeige(text)
+
+
+def _steuer_im_skill(wurzel: Path) -> Path:
+    """``s1`` mit Steuerzeichen in ``fuehrt_zu.satz``; firma-a besteht, firma-b nicht, mit ESC im ersten Fehler."""
+    ordner = skill_kopieren(wurzel, "s1", mandant="firma-b", bild=False)
+    stil = json.loads((ordner / "stil.json").read_text(encoding="utf-8"))
+    stil["fuehrt_zu"]["satz"] = "Weiter\x1b[8m zum‮ Termin​ jetzt\x08 und\x07 hier\r fertig."
+    (ordner / "stil.json").write_text(json.dumps(stil, ensure_ascii=False), encoding="utf-8")
+    bild_bestanden(ordner, mandanten=("firma-a", "firma-b"))
+    datei = ergebnis_ordner(wurzel, "s1", "firma-b") / "ergebnis.json"
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    datei.write_text(json.dumps({**daten, "bestanden": False, "fehler": ["Probe-Folie zitat-v0:\x1b[2J verdeckt."]}),
+                     encoding="utf-8")
+    return ordner
+
+
+def test_vorschau_zeigt_keine_steuerzeichen(wurzel: Path) -> None:
+    ordner = _steuer_im_skill(wurzel)
+    assert "\x1b" in skill_laden(ordner).stil["fuehrt_zu"]["satz"]                # gespeichert wird nichts ersetzt
+    zeilen = vorschau("s1", "firma-a", wurzel)
+    for zeile in zeilen:
+        _ohne_steuer(zeile)
+        assert "\n" not in zeile
+    text = "\n".join(zeilen)
+    for ersatz in _ERSATZ:
+        assert ersatz in text, (ersatz, text)
+    for teil in ("firma-a: bestanden", "firma-b: nicht bestanden", "zitat-v0:U+001B[2J verdeckt", "Regie"):
+        assert teil in text, (teil, text)
+
+
+def test_befehl_zeigt_keine_steuerzeichen(wurzel: Path, monkeypatch: pytest.MonkeyPatch,
+                                          capsys: pytest.CaptureFixture) -> None:
+    ordner = _steuer_im_skill(wurzel)
+    # freigeben: Vorschau auf stdout
+    aus, fragen = _terminal(monkeypatch, True, "nein")
+    assert freigabe_befehl.main(["freigeben", "s1", "--mandant", "firma-a"]) == 1 and len(fragen) == 1
+    ausgabe = aus.getvalue() + capsys.readouterr().err
+    _ohne_steuer(ausgabe)
+    for teil in (*_ERSATZ, "firma-b: nicht bestanden", "Nichts geschrieben."):
+        assert teil in ausgabe, (teil, ausgabe)
+    # freigeben, was nicht geht (auch firma-a nicht bestanden): die Saetze des FreigabeFehler auf stderr
+    fremd = (ergebnis_ordner(wurzel, "s1", "firma-b") / "ergebnis.json").read_bytes()
+    (ergebnis_ordner(wurzel, "s1", "firma-a") / "ergebnis.json").write_bytes(fremd.replace(b"firma-b", b"firma-a"))
+    aus, fragen = _terminal(monkeypatch, True, "ja")
+    assert freigabe_befehl.main(["freigeben", "s1", "--mandant", "firma-a"]) == 1 and fragen == []
+    ausgabe = aus.getvalue() + capsys.readouterr().err
+    _ohne_steuer(ausgabe)
+    assert "zitat-v0:U+001B[2J verdeckt" in ausgabe, ausgabe
+    # zuruecknehmen: der Stand heute nennt den Satz der Bildpruefung
+    freigabe_eintragen(wurzel, "s1", "firma-a")
+    aus, fragen = _terminal(monkeypatch, True, "nein")
+    assert freigabe_befehl.main(["zuruecknehmen", "s1"]) == 1 and len(fragen) == 1
+    ausgabe = aus.getvalue() + capsys.readouterr().err
+    _ohne_steuer(ausgabe)
+    assert "U+001B" in ausgabe and "Nach dem Zurücknehmen" in ausgabe, ausgabe
+    # liste: ein Skill-Ordner mit Steuerzeichen im Namen und der Satz der Bildpruefung
+    (ablage.skills_ordner(wurzel) / "a‮b").mkdir()
+    aus, _ = _terminal(monkeypatch, False)
+    assert freigabe_befehl.main(["liste"]) == 0
+    ausgabe = aus.getvalue() + capsys.readouterr().err
+    _ohne_steuer(ausgabe)
+    assert "aU+202Eb" in ausgabe and "U+001B" in ausgabe and "s1 | ungueltig" in ausgabe, ausgabe
+    assert len(ausgabe.splitlines()) == 2, ausgabe                     # je Skill genau eine Zeile
+    assert ordner.is_dir()
+
+
+def test_befehl_hat_genau_eine_ausgabe() -> None:
+    baum = ast.parse((SKILLS_CODE / "freigabe_befehl.py").read_text(encoding="utf-8"))
+    aufrufe = [k for k in ast.walk(baum) if isinstance(k, ast.Call) and isinstance(k.func, ast.Name)
+               and k.func.id == "print"]
+    assert len(aufrufe) == 1, [ast.unparse(k) for k in aufrufe]
+    assert "anzeige" in ast.unparse(aufrufe[0])
+    assert not {"unicodedata", "write", "writelines"} & (_importiert(baum) | _aufgerufen(baum))
+    for funktion in ("vorschau_mit_summe", "uebersicht"):                      # liefern schon gefilterte Zeilen
+        assert "anzeige" in _aufgerufen(ast.parse(inspect.getsource(getattr(freigabe, funktion)))), funktion
 
 
 # --- Quelltext -------------------------------------------------------------------------------
@@ -625,7 +946,7 @@ def test_probelauf_ist_gekennzeichnet_und_bleibt_in_der_marke(wurzel: Path) -> N
                                        wurzel=wurzel, marke={}, auch_entwurf=True)
     assert skill.name == "s1" and hinweise == [hinweis]
     # derselbe Skill freigegeben: kein Probelauf
-    freigeben("s1", "firma-a", heute=HEUTE, wurzel=wurzel)
+    freigeben("s1", "firma-a", erwartet=_summe(wurzel, "s1"), heute=HEUTE, wurzel=wurzel)
     z = zuordnen(auftrag, wurzel=wurzel, marke={}, auch_entwurf=True)
     assert (z.skill.name, z.probelauf) == ("s1", False)
     assert zuordnen(auftrag, wurzel=wurzel, marke={}).probelauf is False
@@ -642,7 +963,7 @@ def test_probelauf_ist_gekennzeichnet_und_bleibt_in_der_marke(wurzel: Path) -> N
     assert (z.skill.name, z.probelauf) == ("s-alle", True)
     # eine Freigabe, die nicht mehr gilt, ist im Probelauf ein Entwurf der Herkunftsmarke
     ordner = skill_kopieren(wurzel, "s-alt", mandant="firma-a")
-    freigeben("s-alt", "firma-b", heute=HEUTE, wurzel=wurzel)
+    freigeben("s-alt", "firma-b", erwartet=_summe(wurzel, "s-alt"), heute=HEUTE, wurzel=wurzel)
     _ein_zeichen_mehr(ordner, "SKILL.md")
     bild_bestanden(ordner)
     z = zuordnen(Auftrag(mandant="firma-a", skill="s-alt"), wurzel=wurzel, marke={}, auch_entwurf=True)

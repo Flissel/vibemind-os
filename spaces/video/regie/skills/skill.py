@@ -7,7 +7,9 @@ genau dieser Schreibweise, nur als echte Dateien im Ordner selbst (der Ordner un
 und nur bis ``DATEI_MAX_BYTES``. Text wird mit ``utf-8-sig`` gelesen und ``\\r\\n`` zu ``\\n``; JSON ohne ``NaN`` und
 ``Infinity``.
 
-Den Stand ``freigegeben`` in ``herkunft.json`` setzt nur der Betreiber von Hand; dieses Modul schreibt nichts.
+Ob ein Skill freigegeben ist, entscheidet allein das Freigabe-Register der Ablage (``freigabe``), das nur der
+Betreiber per Befehl im Terminal schreibt; ``stand`` in ``herkunft.json`` ist nur Auskunft und gibt nichts frei.
+Dieses Modul schreibt nichts.
 
 ``Skill.pruefsumme`` bindet das Ergebnis der Bildpruefung (``bildpruefung.bild_freigabe``) an genau den Inhalt, der
 das Ergebnis bestimmt: ``GEPRUEFTE_DATEIEN`` (Anleitung an das Modell, Bauplan, Aussehen), so wie sie gelesen und

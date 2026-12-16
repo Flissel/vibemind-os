@@ -20,8 +20,15 @@ ist ein ``FreigabeFehler`` mit dem Satz ``Die Freigaben sind nicht lesbar: <grun
 und die Datei wird nie ueberschrieben.
 
 Geschrieben wird das Register nur hier (``freigeben``, ``zuruecknehmen``), ganz oder gar nicht: in eine Nachbardatei,
-die dann mit ``os.replace`` an die Stelle tritt. ``freigeben`` laedt den Skill frisch von der Platte; die Pruefsumme
-wird im Augenblick der Freigabe neu gerechnet und nie aus einem Ergebnis oder einem Zwischenstand uebernommen.
+die dann mit ``os.replace`` an die Stelle tritt. Unmittelbar davor wird das Register noch einmal gelesen; sind seine
+Bytes nicht mehr die gelesenen (geaendert, angelegt, verschwunden), wird nichts geschrieben. Ein Schloss gibt es nicht:
+das kleine Fenster zwischen diesem Lesen und ``os.replace`` bleibt. ``freigeben`` laedt den Skill frisch von der
+Platte; die Pruefsumme wird im Augenblick der Freigabe neu gerechnet und muss genau die sein, die der Betreiber in der
+Vorschau gesehen hat (``vorschau_mit_summe``, ``erwartet``).
+
+Alles, was ein Mensch zu sehen bekommt (``vorschau``, ``uebersicht``, die Ausgabe des Befehls), geht durch
+``anzeige``: Steuer- und Formatzeichen werden als ``U+XXXX`` sichtbar, kein Wert bricht eine Zeile. Gespeichert und
+verglichen wird ungefiltert.
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -54,6 +62,9 @@ _HEX_KURZ = re.compile(r"[0-9a-f]{1,%d}" % KURZ)
 _SICHER = re.compile(r"[A-Za-z0-9._-]{1,60}")      # ein Name, der so wie er ist in einem Satz stehen darf
 _ZEIGEN_MAX = 60
 _STRICH = "–"
+# Unicode-Kategorien, die nie roh angezeigt werden: dieselben wie katalog.messen._STEUERZEICHEN, dazu Co und Cn;
+# eigene Liste, damit die Skills nicht vom Katalog abhaengen. Sichtbar als U+XXXX wie in den Saetzen des Stilblatts.
+ANZEIGE_KATEGORIEN = ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
 
 
 class FreigabeFehler(ValueError):
@@ -62,6 +73,16 @@ class FreigabeFehler(ValueError):
     def __init__(self, fehler: list[str]) -> None:
         self.fehler = list(fehler)
         super().__init__("; ".join(self.fehler) or "Freigabe nicht möglich.")
+
+
+@dataclass(frozen=True)
+class Vorschau:
+    """Was der Betreiber vor einer Freigabe sieht: die Zeilen (schon durch ``anzeige``) und die volle Pruefsumme
+    (64 Zeichen) des Skills, den die Vorschau geladen hat. Gezeigt werden nur ``KURZ`` Zeichen davon; die volle
+    Summe geht als ``erwartet`` an ``freigeben``."""
+
+    zeilen: tuple[str, ...]
+    pruefsumme: str
 
 
 @dataclass(frozen=True)
@@ -76,6 +97,14 @@ class Freigabe:
 
 
 # --- Saetze -----------------------------------------------------------------------------------
+
+
+def anzeige(text: str) -> str:
+    """``text`` fuer die Anzeige: jedes Zeichen der ``ANZEIGE_KATEGORIEN`` (Steuerzeichen samt ``\\n`` und ``\\r``,
+    Formatzeichen wie Richtungswechsel und Zero-Width, Surrogate, private und nicht vergebene Zeichen, Zeilen- und
+    Absatztrenner) wird ``U+XXXX``. Damit bricht kein Wert eine Zeile und keiner steuert das Terminal. Alles andere
+    bleibt; zweimal angewandt aendert nichts mehr. Nur fuer die Anzeige: gespeichert und verglichen wird ungefiltert."""
+    return "".join(f"U+{ord(z):04X}" if unicodedata.category(z) in ANZEIGE_KATEGORIEN else z for z in str(text))
 
 
 def _zeigen(wert: object) -> str:
@@ -119,12 +148,19 @@ def _ort(wurzel: Path | None) -> Path | None:
 
 def _roh(ort: Path) -> bytes | None:
     """Die Bytes des Registers oder ``None``, wenn es fehlt. Gelesen wird nur die echte Datei in genau dieser
-    Schreibweise; alles andere ist ``FreigabeFehler``."""
+    Schreibweise; alles andere ist ``FreigabeFehler``. Liegt in der Ablage eine Datei, deren Name sich nur in Gross-
+    und Kleinschreibung unterscheidet (``Freigaben.json``), ist das Register nicht lesbar: Auf einer Platte ohne
+    Unterschied der Schreibweise waere sie dieselbe Datei, und ueberschrieben wird sie nie. Verglichen wird mit dem
+    Verzeichnis, nicht mit ``exists``."""
     datei = freigaben_datei(ort)
     try:
         if not ort.is_dir():
             return None
-        if datei.name not in {eintrag.name for eintrag in ort.iterdir()}:
+        namen = [eintrag.name for eintrag in ort.iterdir()]
+        anders = sorted(n for n in namen if n != datei.name and n.casefold() == datei.name.casefold())
+        if anders:
+            raise _nicht_lesbar(f"{_nennen(anders[0])} hat nicht genau die Schreibweise {datei.name}.")
+        if datei.name not in namen:
             return None
         if datei.is_symlink() or datei.resolve() != ort.resolve() / datei.name:
             raise _nicht_lesbar(f"{datei.name} ist eine Verknüpfung, gelesen wird nur eine echte Datei.")
@@ -220,10 +256,14 @@ def freigaben_lesen(wurzel: Path | None = None) -> dict[str, Freigabe]:
     ort = _ort(wurzel)
     if ort is None:
         return {}
+    return _lesen(ort)[1]
+
+
+def _lesen(ort: Path) -> tuple[bytes | None, dict[str, Freigabe]]:
+    """Die gelesenen Bytes (``None``: das Register fehlt) und die Eintraege; ``FreigabeFehler`` wie
+    ``freigaben_lesen``. Die Bytes braucht ``_schreiben``, um vor dem Ersetzen zu sehen, ob jemand dazwischen kam."""
     roh = _roh(ort)
-    if roh is None:
-        return {}
-    return _form(_json(roh))
+    return roh, ({} if roh is None else _form(_json(roh)))
 
 
 # --- Stand eines Skills -----------------------------------------------------------------------
@@ -241,7 +281,8 @@ def freigabe_stand(skill: Skill, wurzel: Path | None = None) -> tuple[Freigabe |
 
     Gueltig nur, wenn alles zutrifft: ein Eintrag unter ``skill.name`` im Register der Ablage ``wurzel`` (ohne: die
     Ablage aus der Umgebung); ``skill`` liegt genau in ``<wurzel>/skills/<name>/``; ``eintrag.pruefsumme`` gleicht
-    ``skill.pruefsumme`` und der Pruefsumme des frisch geladenen Ordners; ``fremde_eintraege`` ist leer;
+    ``skill.pruefsumme`` und der Pruefsumme des frisch geladenen Ordners; ``stil``, ``stilblatt`` und ``anleitung``
+    von ``skill`` gleichen denen des frisch geladenen Skills; ``fremde_eintraege`` ist leer;
     ``bild_freigabe(skill, wurzel) is None``. Saetze: ``Skill <name> ist ein Entwurf, nicht freigegeben.`` (auch: ein
     Ordner an einem anderen Ort), ``Skill <name>: Die Freigabe gilt nicht mehr, der Skill wurde danach geändert.``
     (auch: der Ordner laesst sich nicht mehr laden), ``Skill <name>: Die Freigabe gilt nicht mehr, im Ordner liegt
@@ -270,6 +311,9 @@ def freigabe_stand(skill: Skill, wurzel: Path | None = None) -> tuple[Freigabe |
             return None, geaendert
         if frisch.pruefsumme != eintrag.pruefsumme:
             return None, geaendert
+        # ein Skill im Speicher, der nicht mehr der auf der Platte ist (dieselbe Pruefsumme, andere Werte)
+        if skill.stil != frisch.stil or skill.stilblatt != frisch.stilblatt or skill.anleitung != frisch.anleitung:
+            return None, geaendert
         fremd = fremde_eintraege(ordner)
         if fremd:
             return None, f"Skill {name}: Die Freigabe gilt nicht mehr, im Ordner liegt {_nennen(fremd[0])}."
@@ -296,9 +340,10 @@ def _marke(mandant: object) -> str | None:
     return rein if _marke_gueltig(rein) else None
 
 
-def _pruefen(name: object, mandant: object, wurzel: Path | None) -> tuple[Path, Skill, str, dict[str, Freigabe]]:
+def _pruefen(name: object, mandant: object,
+             wurzel: Path | None) -> tuple[Path, Skill, str, bytes | None, dict[str, Freigabe]]:
     """Alles, was vor einer Freigabe gelten muss; sonst ``FreigabeFehler`` mit allen Saetzen. Gibt Ablage, frisch
-    geladenen Skill, Marke und die heutigen Eintraege zurueck."""
+    geladenen Skill, Marke, die gelesenen Bytes des Registers und die heutigen Eintraege zurueck."""
     fehler: list[str] = []
     name_gut = isinstance(name, str) and NAME.fullmatch(name) is not None
     if not name_gut:
@@ -310,9 +355,10 @@ def _pruefen(name: object, mandant: object, wurzel: Path | None) -> tuple[Path, 
     ort = _ort(wurzel)
     if ort is None or not ort.is_dir():
         raise FreigabeFehler([*fehler, _keine_ablage(ort)])
+    roh: bytes | None = None
     eintraege: dict[str, Freigabe] = {}
     try:
-        eintraege = freigaben_lesen(ort)
+        roh, eintraege = _lesen(ort)
     except FreigabeFehler as unlesbar:
         fehler += unlesbar.fehler
     if not name_gut:
@@ -334,13 +380,27 @@ def _pruefen(name: object, mandant: object, wurzel: Path | None) -> tuple[Path, 
         fehler.append(satz)
     if fehler or marke is None:
         raise FreigabeFehler(fehler)
-    return ort, skill, marke, eintraege
+    return ort, skill, marke, roh, eintraege
 
 
-def _schreiben(ort: Path, eintraege: dict[str, Freigabe]) -> None:
+ANDERE_SEITE = ("Die Freigaben wurden inzwischen von anderer Seite geändert; nichts geschrieben, bitte noch einmal "
+                "versuchen.")
+
+
+def _noch_gelesen(ort: Path, vorher: bytes | None) -> bool:
+    """Sind die Bytes des Registers noch genau ``vorher`` (``None``: es fehlte und fehlt noch)?"""
+    try:
+        return _roh(ort) == vorher
+    except FreigabeFehler:
+        return False
+
+
+def _schreiben(ort: Path, eintraege: dict[str, Freigabe], vorher: bytes | None) -> None:
     """Das ganze Register in eine Nachbardatei schreiben und sie mit ``os.replace`` an die Stelle setzen: Schluessel
-    sortiert, ``ensure_ascii=False``, Einzug 2, ``\\n`` am Ende. Scheitert etwas, bleibt die alte Datei, wie sie war,
-    und die Nachbardatei wird entfernt (``FreigabeFehler``)."""
+    sortiert, ``ensure_ascii=False``, Einzug 2, ``\\n`` am Ende. Unmittelbar vor ``os.replace`` wird das Register noch
+    einmal gelesen; sind seine Bytes nicht mehr ``vorher`` (die beim Pruefen gelesenen, ``None``: es fehlte), wird
+    nichts ersetzt (``FreigabeFehler`` mit ``ANDERE_SEITE``). Scheitert etwas, bleibt die alte Datei, wie sie war, und
+    die Nachbardatei wird entfernt (``FreigabeFehler``)."""
     datei = freigaben_datei(ort)
     daten = {"version": VERSION, "freigaben": {
         name: {"mandant": f.mandant, "pruefsumme": f.pruefsumme, "datum": f.datum} for name, f in eintraege.items()}}
@@ -352,6 +412,8 @@ def _schreiben(ort: Path, eintraege: dict[str, Freigabe]) -> None:
             strom.write(text)
             strom.flush()
             os.fsync(strom.fileno())
+        if not _noch_gelesen(ort, vorher):
+            raise FreigabeFehler([ANDERE_SEITE])
         os.replace(neu, datei)
         neu = None
     except OSError as ausnahme:
@@ -363,9 +425,12 @@ def _schreiben(ort: Path, eintraege: dict[str, Freigabe]) -> None:
                 os.unlink(neu)
 
 
-def freigeben(name: str, mandant: str, *, heute: date, wurzel: Path | None = None) -> Freigabe:
-    """Den Skill ``name`` fuer die Marke ``mandant`` (oder ``allgemein``) freigeben, genau in der Fassung, die jetzt
-    auf der Platte liegt. Verlangt: ``name`` ganz nach ``grenzen.NAME``; Marke nach ``strip`` und klein
+def freigeben(name: str, mandant: str, *, heute: date, erwartet: str, wurzel: Path | None = None) -> Freigabe:
+    """Den Skill ``name`` fuer die Marke ``mandant`` (oder ``allgemein``) freigeben, genau in der Fassung, die der
+    Betreiber gesehen hat: ``erwartet`` ist die volle Pruefsumme aus ``vorschau_mit_summe`` (Pflicht, ohne Vorgabe).
+    Ist ``erwartet`` nicht genau 64 kleine Hex-Zeichen, oder ist die Pruefsumme des frisch geladenen Skills eine
+    andere, ``FreigabeFehler`` und nichts wird geschrieben. Verlangt ausserdem: ``name`` ganz nach ``grenzen.NAME``;
+    Marke nach ``strip`` und klein
     ``allgemein`` oder ganz nach ``grenzen.MANDANT``, nur ASCII; ``skill_laden`` ohne Fehler; keine
     ``fremde_eintraege``; ``bild_freigabe(skill, wurzel) is None`` (mindestens ein bestandenes, aktuelles Ergebnis
     irgendeiner Marke; die Freigabe wird nicht an die Marke einer Probe gebunden); ein lesbares Register. Sonst
@@ -373,10 +438,14 @@ def freigeben(name: str, mandant: str, *, heute: date, wurzel: Path | None = Non
     Namens und laesst alle anderen unveraendert. Ruft nur der Befehl des Betreibers."""
     if not isinstance(heute, date):
         raise FreigabeFehler(["Das Datum der Freigabe fehlt: heute muss ein Datum sein."])
-    ort, skill, marke, eintraege = _pruefen(name, mandant, wurzel)
+    if not (isinstance(erwartet, str) and _PRUEFSUMME.fullmatch(erwartet)):
+        raise FreigabeFehler(["Die erwartete Prüfsumme muss aus 64 kleinen Hex-Zeichen bestehen, nichts geschrieben."])
+    ort, skill, marke, roh, eintraege = _pruefen(name, mandant, wurzel)
+    if skill.pruefsumme != erwartet:
+        raise FreigabeFehler([f"Skill {skill.name} wurde seit der Vorschau geändert, nichts geschrieben."])
     eintrag = Freigabe(skill=skill.name, mandant=marke, pruefsumme=skill.pruefsumme,
                        datum=date(heute.year, heute.month, heute.day).isoformat())
-    _schreiben(ort, {**eintraege, skill.name: eintrag})
+    _schreiben(ort, {**eintraege, skill.name: eintrag}, roh)
     return eintrag
 
 
@@ -387,10 +456,10 @@ def zuruecknehmen(name: str, *, wurzel: Path | None = None) -> bool:
     ort = _ort(wurzel)
     if ort is None or not ort.is_dir():
         raise FreigabeFehler([_keine_ablage(ort)])
-    eintraege = freigaben_lesen(ort)
+    roh, eintraege = _lesen(ort)
     if not isinstance(name, str) or name not in eintraege:
         return False
-    _schreiben(ort, {n: f for n, f in eintraege.items() if n != name})
+    _schreiben(ort, {n: f for n, f in eintraege.items() if n != name}, roh)
     return True
 
 
@@ -439,20 +508,26 @@ def _zugeordnete_marken(ort: Path, name: str) -> tuple[set[str], str | None]:
 
 
 def vorschau(name: str, mandant: str, wurzel: Path | None = None) -> list[str]:
-    """Zeilen fuer den Betreiber vor einer Freigabe: Name, Format, ``fuehrt_zu`` (Art und Satz), die Marke der
-    Freigabe oder alle Marken, die Marke, fuer die der Entwurf entstand, Zahl der Plaetze und Ziel-Laenge, die ersten
-    ``KURZ`` Zeichen der Pruefsumme, je Marke das Ergebnis der Bildpruefung (``bild_stand``: bestanden oder nicht, mit
-    Satz), womit es gerendert wurde (Kurzform von ``skript``, ``inhalt``, ``werkbank``, ``marke``) und der Ordner der
-    Probe-Bilder, dazu jede Marke, der die Zuordnung diesen Skill zuordnet und fuer die kein Ergebnis vorliegt, als
-    "noch nicht geprüft". Prueft wie ``freigeben`` und wirft ``FreigabeFehler``, wenn nicht freigegeben werden kann;
-    schreibt nichts."""
-    ort, skill, marke, _ = _pruefen(name, mandant, wurzel)
+    """Die Zeilen von ``vorschau_mit_summe`` als Liste."""
+    return list(vorschau_mit_summe(name, mandant, wurzel).zeilen)
+
+
+def vorschau_mit_summe(name: str, mandant: str, wurzel: Path | None = None) -> Vorschau:
+    """Zeilen fuer den Betreiber vor einer Freigabe, jede durch ``anzeige``, dazu die volle Pruefsumme des Skills,
+    den die Vorschau geladen hat (fuer ``freigeben(..., erwartet=...)``). Die Zeilen: Name, Format, ``fuehrt_zu``
+    (Art und Satz), die Marke der Freigabe oder alle Marken, die Marke, fuer die der Entwurf entstand, Zahl der Plaetze
+    und Ziel-Laenge, die ersten ``KURZ`` Zeichen der Pruefsumme, je Marke das Ergebnis der Bildpruefung
+    (``bild_stand``: bestanden oder nicht, mit Satz), womit es gerendert wurde (Kurzform von ``skript``, ``inhalt``,
+    ``werkbank``, ``marke``) und der Ordner der Probe-Bilder, dazu jede Marke, der die Zuordnung diesen Skill zuordnet
+    und fuer die kein Ergebnis vorliegt, als "noch nicht geprüft". Prueft wie ``freigeben`` und wirft
+    ``FreigabeFehler``, wenn nicht freigegeben werden kann; schreibt nichts."""
+    ort, skill, marke, _, _ = _pruefen(name, mandant, wurzel)
     fuehrt_zu = skill.stil["fuehrt_zu"]
     bauplan = skill.stil["bauplan"]
     zeilen = [
         f"Skill: {skill.name}",
         f"Format: {skill.format}",
-        f"Führt zu: {_kurz(fuehrt_zu['art'], GRUND_MAX)} – {_kurz(fuehrt_zu['satz'], GRUND_MAX)}",
+        f"Führt zu: {_kurz(anzeige(fuehrt_zu['art']), GRUND_MAX)} – {_kurz(anzeige(fuehrt_zu['satz']), GRUND_MAX)}",
         "Freigabe für: alle Marken (allgemein)" if marke == ALLGEMEIN else f"Freigabe für: Marke {marke}",
         f"Entwurf entstand für: {_nennen(skill.herkunft.get('mandant'))}",
         f"Plätze: {len(bauplan['szenen'])}, Ziel-Länge: {bauplan['ziel_s']} s",
@@ -461,7 +536,8 @@ def vorschau(name: str, mandant: str, wurzel: Path | None = None) -> list[str]:
     ]
     stand = bild_stand(skill, ort)
     for m, satz in stand.items():
-        zeilen.append(f"  {m}: bestanden" if satz is None else f"  {m}: nicht bestanden: {_kurz(satz, 2 * GRUND_MAX)}")
+        zeilen.append(f"  {m}: bestanden" if satz is None
+                      else f"  {m}: nicht bestanden: {_kurz(anzeige(satz), 2 * GRUND_MAX)}")
         womit = _womit_kurz(ort, skill.name, m)
         zeilen.append("    gerendert mit: " + ", ".join(f"{k} {womit[k]}" for k in WOMIT_SCHLUESSEL))
         zeilen.append(f"    Probe-Bilder: {ergebnis_ordner(ort, skill.name, m)}")
@@ -471,11 +547,12 @@ def vorschau(name: str, mandant: str, wurzel: Path | None = None) -> list[str]:
         zeilen.append(f"  {satz}")
     zeilen.append("Ob die Werte einer Marke seit der Probe geändert wurden, weiß diese Vorschau nicht; das prüft die "
                   "Regie bei jeder Verwendung.")
-    return zeilen
+    return Vorschau(zeilen=tuple(anzeige(zeile) for zeile in zeilen), pruefsumme=skill.pruefsumme)
 
 
 def uebersicht(wurzel: Path | None = None) -> list[dict]:
     """Je Skill-Ordner der Ablage und je Eintrag ohne Ordner, nach Name: ``{"name", "stand", "mandant", "satz"}``.
+    ``name`` und ``satz`` gehen durch ``anzeige`` (ein Ordnername kann alles enthalten).
     ``stand`` ist ``freigegeben`` (``mandant`` die Marke der Freigabe, ``satz`` ``None``), ``entwurf`` (kein Eintrag;
     ``mandant`` ``None``) oder ``ungueltig``: ein Eintrag, der nicht mehr gilt (``satz`` aus ``freigabe_stand``), ein
     Ordner, der die Pruefung nicht besteht, oder ein Eintrag ohne Ordner (``Skill <name>: freigegeben, aber der
@@ -510,4 +587,5 @@ def uebersicht(wurzel: Path | None = None) -> list[dict]:
         if name not in zeilen:
             zeilen[name] = {"name": name, "stand": "ungueltig", "mandant": eintrag.mandant,
                             "satz": f"Skill {name}: freigegeben, aber der Ordner fehlt."}
-    return [zeilen[name] for name in sorted(zeilen)]
+    return [{**zeile, "name": anzeige(zeile["name"]), "satz": None if zeile["satz"] is None else anzeige(zeile["satz"])}
+            for zeile in (zeilen[name] for name in sorted(zeilen))]

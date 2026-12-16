@@ -39,7 +39,7 @@ ZIEL_MAX_S = 900
 ZIEL_TOLERANZ = 0.10          # Summe der Szenendauern darf so weit von ziel_s abweichen
 
 HERKUENFTE = ("gemessen", "gesehen", "geschlossen")
-STAENDE = ("entwurf", "freigegeben")     # "freigegeben" setzt nur der Betreiber von Hand
+STAENDE = ("entwurf", "freigegeben")     # nur Auskunft in herkunft.json; frei gibt allein das Freigabe-Register
 ALLGEMEIN = "allgemein"
 GESPERRTE_NAMEN = ("standard", "erklaer")   # Werte des Hauses fuer foliensatz
 
