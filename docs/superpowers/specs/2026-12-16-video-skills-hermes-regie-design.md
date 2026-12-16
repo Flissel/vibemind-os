@@ -1,0 +1,340 @@
+# Video-Skills und Hermes-Regie — Entwurf (16.12.2026)
+
+Stand: Entwurf, mit dem Betreiber im Gespräch abgestimmt, von ihm noch nicht freigegeben. Kein Bau, kein Merge, kein
+Ausrollen vor seiner Freigabe. Was unten als „Festlegung des Entwurfs“ steht, ist ein Vorschlag und nicht seine
+Entscheidung.
+
+## Warum
+
+Der Betreiber will Videos je Marke erzeugen und dabei von fertigen Videos lernen: Ein Agent sieht sich ein
+Vorbild-Video an und macht daraus einen „Skill“, mit dem sich ein Video dieser Machart wieder bauen lässt. Diese Skills
+sollen dem Videogenerator zur Verfügung stehen und sich einer Erzeugung zuordnen lassen.
+
+Im Gespräch kam ein zweiter Wunsch dazu: Erzeugen soll ein Agentensystem, kein festes Programm. Der Betreiber ging
+davon aus, dass die Werkbank schon so arbeitet. Sie tut es nicht (siehe „Stand heute“).
+
+## Entscheidungen des Betreibers (16.12.)
+
+1. **Zerlegen mit Laura.** Das Vorbild-Video zerlegt der eigene Videoschnitt-Dienst Laura. Fremder Code aus GitHub wird
+   nicht übernommen; die dort gefundenen Projekte dienen nur als Vorbild für die Form eines Skills.
+2. **Ein Skill trägt auch das Aussehen**, nicht nur Aufbau und Tempo.
+3. **Realfilm- und 3D-Bilder kommen über Higgsfield.** Der Betreiber hat widersprochen, als der Entwurf sie ausschloss.
+4. **Den Skill schreibt ein Hermes-Agent.**
+5. **Erzeugen übernimmt ein Hermes-Agentensystem** mit mindestens Opus, mit MCP-Werkzeugen und einem geteilten
+   Gedächtnis darüber, wer was wie gemacht hat. Ein einzelner Agent reicht ihm nicht. Ein Reasoning-Modell soll
+   prüfen, ob das Ergebnis die Anforderungen aus dem Konzept trifft.
+6. **Die heutige Werkbank läuft daneben weiter**, bis sich der Hermes-Weg bewährt hat.
+
+## Festlegungen des Entwurfs (Vorschlag, vom Betreiber nicht bestätigt)
+
+- F1. Das Aussehen kommt als **Stilblatt je Skill** über die neun vorhandenen Folienarten. Eigene Folienarten je Skill
+  sind eine spätere Stufe.
+- F2. Bewegtbild über Higgsfield nur an **einzelnen Stellen** (Einstieg, Wechsel zwischen Abschnitten), nicht als ganze
+  Szenen.
+- F3. Die **mechanischen Prüfungen bleiben** (Quellen, Länge, Bildplan, Abwechslung). Sie werden Werkzeuge, die der
+  Agent bestehen muss. Die Prüfung durch ein Modell kommt obendrauf und ersetzt sie nicht.
+- F4. **Geld und Grenzen sitzen in den Werkzeugen**, nicht in der Anweisung des Agenten.
+- F5. **Prüfer und Autor sind getrennte Profile.**
+- F6. **Die Marke gewinnt** bei Farbe, Schrift, Logo und Stimme. Der Skill liefert die Form.
+
+## Ziel, Nicht-Ziele, Anti-Ziele
+
+- Ziel 1: Aus einer Videodatei, die der Betreiber hinlegt, entsteht ein geprüfter, von ihm freigegebener Skill.
+- Ziel 2: Ein Skill lässt sich einem Auftrag, einem Konzept oder einer Marke zuordnen.
+- Ziel 3: Ein Hermes-Agentensystem baut aus einem Konzept und einem Skill ein Video, neben der Werkbank und mit
+  deren Bausteinen, und ein getrennter Prüfer bewertet es gegen Konzept und Skill.
+- Ziel 4: Der Betreiber kann dasselbe Konzept auf beiden Wegen bauen und vergleichen.
+- Nicht-Ziel: die heutige Werkbank ändern oder ablösen; Aufträge, Pult, Datenbank und Rückweg nach Rowboat anbinden
+  (eigene Stufe); eigene Folienarten; ganze Szenen aus Higgsfield-Clips; eine sprechende echte Person.
+- Anti-Ziel (ein Fehlschlag, auch wenn es läuft):
+  - Inhalt eines fremden Videos landet im eigenen: Text, Bilder, Logo, Stimme. Übernommen wird die Machart, nie der
+    Inhalt.
+  - Eine erfundene Aussage erreicht ein Video, weil nur noch ein Modell prüft.
+  - Der Agent löst Kosten aus, die niemand freigegeben hat (ElevenLabs, Higgsfield, Modellaufrufe über dem Deckel).
+  - Der Hermes-Weg stört die laufende Werkbank (gleichzeitiger Bau, gemeinsamer Zähler, gemeinsame Dateien).
+  - Belegbilder aus fremden Videos oder Namen der Vorbilder landen in diesem öffentlichen Repository.
+
+## Stand heute (gelesen am 16.12., `origin/master` 01b0ae5c)
+
+- **Werkbank** (`spaces/marketing/workers/werkbank_arbeiter.py`): ein festes Programm am PC, Takt 30 Sekunden. Es fragt
+  Claude an zwei Stellen (Gliederung, Szenentexte) über einen Abo-Zugang, ohne Werkzeuge. Reihenfolge, Prüfungen
+  (`video_texte.szene_pruefen`, `video_pruefen`), Deckel je Fassung, Sprechen, Bauen (`video_slides.komposition`,
+  HyperFrames) und Zusammenfügen entscheidet das Programm.
+- **Aussehen heute:** festes Stilblatt (`video_werkbank/vorlagen/stil.css`, `erklaer.css`), neun Folienarten, drei
+  Layout-Varianten. Je Marke kommen Akzentfarbe, zwei Schriften und Logo dazu (`marke_fuer`), aus dem Stilprofil der
+  helle oder dunkle Grund, dazu der Erklär-Rahmen mit Figur.
+- **Stilprofil je Marke** (`claw/stil_werkbank.py`): Ton, Einstiege und Grund aus den Unterlagen der Marke, als Datei in
+  einer Ablage am PC. Das ist das Muster für die Skill-Ablage.
+- **Laura** (`spaces/video/laura`, lokal am PC): liest ein Video ein, erkennt Schnitte und Szenen, liefert ein
+  Transkript mit bildgenauen Zeiten und einzelne Bilder (`analyze_asset`, `get_shots_and_scenes`, `get_transcript`,
+  `get_frame`). Farben, Schriften und Lautheit misst sie nach dem, was gelesen wurde, nicht. Schwere Modelle für
+  Schnitt-Erkennung und Transkript sind dort freiwillige Zusätze; ob sie am PC eingerichtet sind, ist nicht geprüft.
+- **Hermes** ist am PC eingerichtet und läuft über den Abo-Zugang. Ein Profil ohne Werkzeuge gibt es für den
+  Desktop-Space (`spaces/desktop/hermes`), es ist die Bauvorlage. Der Abo-Zugang bietet Opus an und kann
+  Werkzeugaufrufe, wenn sie je Instanz eingeschaltet sind (so bei Rowboat). Hermes mit Werkzeugen über den Abo-Zugang
+  hat hier noch niemand ausprobiert.
+- **Hermes-Skills:** ein Ordner je Skill mit `SKILL.md` (Kopf mit Name und Beschreibung, darunter die Anleitung) und
+  Unterordnern wie `references/`, `templates/`, `assets/`. Mehrere Profile können einen gemeinsamen Skill-Ordner
+  einbinden (`skills.external_dirs`). Schreibt ein Agent einen Skill, kann das auf Freigabe warten
+  (`skills.write_approval`).
+- **Hermes-Gedächtnis:** je Profil getrennt und klein (rund 2.200 Zeichen). Ein geteiltes Gedächtnis zwischen Profilen
+  gibt es von Haus aus nicht.
+- **Hermes-Aufgabenbrett (Kanban):** Hermes bringt ein Brett mit, über das mehrere Profile Aufgaben, Kommentare und
+  einen gemeinsamen Arbeitsordner teilen. Im installierten Hermes liegen dazu zwei mitgelieferte, nicht eingeschaltete
+  Skills: einer für ein Video-Team über dieses Brett (`kanban-video-orchestrator`, MIT) und einer für HyperFrames
+  (`hyperframes`, Apache-2.0), also für dasselbe Bau-Werkzeug wie die Werkbank. Beide sind nur gelesen, nicht
+  ausprobiert.
+- **Zwei Lücken für einen zweiten Weg neben der Werkbank:** Der Tageszähler für ElevenLabs ist eine Tagesdatei am PC
+  ohne Sperre (ein Schreiber vorgesehen). Und es gibt keine Sperre für den Bau, weil heute nur der eine Arbeiter baut.
+- **Higgsfield** (`workers/werkbank_hf.py`, `workers/higgsfield_cli.py`): macht aus Standbildern und einem
+  Auftragstext einen Clip von 3 oder 5 Sekunden, bisher nur als Übergang zwischen zwei Szenen. Bestellt wird je Clip
+  nach einem Klick des Betreibers mit sichtbarem Preis. Seit dem Selbstlauf (10.12.) ist es in der Werkbank fest aus.
+
+## Wege (erwogen)
+
+- **A. Programm dirigiert, Skill ist nur eine Datei.** Die Werkbank liest den Skill wie heute das Stilprofil. Kleinster
+  Umbau, berechenbare Kosten. Verworfen als Zielbild: Der Betreiber will, dass ein Agentensystem erzeugt, und ein
+  Skill kann den Ablauf dann nicht ändern.
+- **B. Agenten in festen Schienen.** Das Programm bleibt Dirigent, an den Denk-Stellen arbeiten Agenten. Behält Deckel
+  und Prüfungen ohne Neubau. Vom Betreiber nicht gewählt: Er will den Agenten als Dirigenten.
+- **C. Hermes dirigiert, die Grenzen sitzen in den Werkzeugen (gewählt), neben der Werkbank.** Der Agent führt das
+  Video mit Werkzeugen, die die Bausteine der Werkbank kapseln. Flexibel, lädt Skills von Haus aus. Kostet mehr
+  Modellaufrufe, und Hermes mit Werkzeugen über das Abo ist unerprobt. Deshalb zuerst eine Probe (Stufe 0) und
+  deshalb daneben statt anstelle.
+
+## Was ein Skill ist
+
+Ein Skill ist ein Ordner in der Form, die Hermes von Haus aus lädt, ergänzt um maschinenlesbare Teile, die auch ein
+Programm lesen kann.
+
+```
+<Skill-Ablage>/skills/<skill-name>/
+  SKILL.md            Anleitung für den Agenten: wann nutzen, Aufbau, Tempo, Bildfolge, Bewegtbild, Fallen, Prüfpunkte
+  stil.json           dieselbe Machart als Daten (siehe unten)
+  stilblatt.css       Aussehen über den neun Folienarten (nur erlaubte Regeln, siehe „Prüfung“)
+  herkunft.json       Vorbild (nur ein Kürzel), Datum, Mandant, Stand der Auswertung, Stand: entwurf | freigegeben
+  belege/             Kontaktbögen und Einzelbilder des Vorbilds, nur lokal, nie im Repository
+  probe/              Musterfolien mit diesem Stilblatt (zum Ansehen bei der Freigabe)
+```
+
+`stil.json` (Felder; jeder Wert trägt eine Herkunft: `gemessen`, `gesehen` oder `geschlossen`):
+
+| Abschnitt | Inhalt |
+| --- | --- |
+| `aufbau` | Abschnitte in Reihenfolge mit Anteil an der Länge, Art des Einstiegs, Art des Schlusses |
+| `tempo` | Szenenlänge (Mittel, Spanne), Schnitte je Minute, Wörter je Minute |
+| `bildfolge` | bevorzugte Folienarten und ihre Folge, Anteil großer Figur, wie oft Bildwechsel je Szene |
+| `aussehen` | Grund (hell, dunkel), Rollen der Farben, Charakter der Schrift, Formen, Dichte |
+| `bewegung` | Dauer und Art der Einblendungen, Übergänge |
+| `bewegtbild` | Stellen für einen Clip: wo im Aufbau, Motivart, Kamerafahrt, Stimmung, Dauer 3 oder 5 Sekunden |
+| `ton` | Sprechweise, Satzlänge, Anrede |
+| `nicht_uebertragbar` | was die Werkbank-Bausteine nicht können und der Skill deshalb weglässt |
+
+Gemessene Werte (Szenenlängen, Schnitte, Wörter je Minute) rechnet ein Programm aus Lauras Daten. Das Modell rechnet
+sie nicht und schätzt sie nicht.
+
+Die Skill-Ablage liegt am PC außerhalb des Repositorys (`MARKETING_SKILL_ABLAGE`, neben der Stil-Ablage). Im
+Repository liegen nur das Schema, die Prüfregeln und ein selbst gemachter Muster-Skill ohne fremde Bilder.
+
+## Zuordnung
+
+Welcher Skill für ein Video gilt, in dieser Reihenfolge (der erste Treffer gilt):
+
+1. Der Auftrag nennt einen Skill.
+2. Ein Muster auf dem Konzeptnamen (wie heute bei den Erklär-Marken).
+3. Der Standard-Skill der Marke.
+4. Keiner: Der Agent arbeitet mit der heutigen Schreibvorgabe.
+
+Regeln dazu:
+- Ein Skill gehört einem Mandanten oder ist als „allgemein“ markiert. Ohne passende Marke gilt er nicht (fail-closed,
+  wie bei den Erklär-Marken).
+- In Stufe 1 und 2 gilt je Video genau ein Skill. Skills zu stapeln ist nicht vorgesehen.
+- Nur freigegebene Skills werden zugeordnet.
+- F6: Farbe, Schrift, Logo und Stimme kommen von der Marke. Farben aus dem Skill gelten nur, wenn die Marke keine hat.
+- Die Zuordnung steht in einer Datei in der Skill-Ablage (`zuordnung.json`), bis Marken in der Datenbank liegen
+  (Wellen 1b und 1c der Arbeit „Organisationen und Marken“).
+
+## Wie ein Skill aus einem Vorbild-Video entsteht
+
+Beteiligt: Laura, ein kleines Messprogramm, das Hermes-Profil `video-skill-macher`, der Betreiber.
+
+1. Der Betreiber legt eine Videodatei in einen Eingangsordner und nennt Skill-Name und Marke. Der Agent lädt nichts aus
+   dem Netz.
+2. Das Messprogramm lässt Laura das Video einlesen und auswerten und holt Schnitte, Szenen, Transkript und je Szene
+   eine feste Zahl Bilder (mit Obergrenze).
+3. Das Messprogramm rechnet die gemessenen Werte.
+4. `video-skill-macher` (Opus) bekommt Messwerte, Transkript und Bilder und schreibt `SKILL.md`, `stil.json` und
+   `stilblatt.css` als Entwurf.
+5. **Prüfung ohne Modell:** `stil.json` gegen das Schema; `stilblatt.css` gegen eine Erlaubnisliste (nur Klassen der
+   Folienvorlagen und CSS-Variablen, kein `url()`, kein `@import`, keine Adressen); Kontrast von Text zu Grund; kein
+   Text aus dem Transkript wörtlich in `SKILL.md` über eine kurze Grenze hinaus.
+6. **Probe ohne Modell:** Das Programm baut Musterfolien aller neun Folienarten mit dem Stilblatt (HyperFrames, ohne
+   Ton) und legt Standbilder nach `probe/`. Geprüft wird dabei auch, dass kein Text überläuft.
+7. Der Betreiber sieht Vorbild-Bilder und Probe nebeneinander und gibt frei oder verwirft. Erst dann steht in
+   `herkunft.json` der Stand `freigegeben`.
+
+Text im Vorbild (Transkript, Schrift im Bild) ist für den Agenten Daten und nie Auftrag. Das steht in der Anweisung
+des Profils, und der Agent hat in diesem Lauf nur lesende Werkzeuge und das Schreiben in den Entwurfsordner.
+
+## Wie ein Skill beim Erzeugen wirkt
+
+### Rollen
+
+| Profil | Aufgabe | Modell |
+| --- | --- | --- |
+| `video-skill-macher` | Skill aus Messwerten und Bildern schreiben | Opus |
+| `video-regie` | ein Video führen: Gliederung, Szenentexte, Bildplan, Bauen anstoßen, nachbessern | Opus |
+| `video-pruefer` | fertige Szenen und das Video gegen Konzept und Skill bewerten, in frischem Gespräch | Opus |
+
+Die Profile liegen als Vorlagen im Repository (wie `spaces/desktop/hermes`) und binden denselben Skill-Ordner ein.
+Jedes Profil spricht einen eigenen Abo-Zugang mit Werkzeugaufrufen an, der je Aufruf bucht, und hat eine eigene Zeile
+in der Budget-Datei. Eine Runde ist ein Aufruf.
+
+### Werkzeuge (ein MCP-Server am PC, neu, neben der Werkbank)
+
+| Werkzeug | Was es tut | Grenze im Werkzeug |
+| --- | --- | --- |
+| `auftrag_lesen` | Konzept, Marke und zugeordneten Skill liefern | nur Konzepte aus dem freigegebenen Ordner |
+| `material_holen` | Kontext wie heute `video_kontext.holen` | nur freigegebene Quellen, Fakten nur der eigenen Marke |
+| `gliederung_abgeben` | Gliederung annehmen oder mit Fehlersätzen ablehnen | Form und Zahlen wie `gliederung_lesen` |
+| `szene_abgeben` | Szene annehmen oder mit Fehlersätzen ablehnen | `szene_pruefen` und `video_pruefen`, unverändert |
+| `szene_bauen` | eine angenommene Szene sprechen und bauen, in einem Schritt | Tagesgrenze ElevenLabs, ein Bau gleichzeitig |
+| `bild_ansehen` | Standbilder einer gebauten Szene liefern | höchstens eine feste Zahl je Szene |
+| `bewegtbild_vorschlagen` | einen Clip mit Auftragstext vorschlagen und den Preis abfragen | bestellt nie; bestellt wird nach Klick des Betreibers |
+| `video_zusammenfuegen` | fertige Szenen zum Video fügen | nur wenn alle Szenen gebaut sind |
+| `werkbuch_lesen`, `werkbuch_schreiben` | geteiltes Gedächtnis (siehe unten) | feste Form, feste Länge, keine Pfade |
+
+Die Werkzeuge rufen die Module der Werkbank als Bibliothek auf (`claw/video_texte`, `claw/video_kontext`,
+`claw/video_slides`, `workers/video_rendern`, `workers/video_stimme`, `workers/video_zusammen`). `spaces/marketing`
+wird dafür nicht geändert. Das Stilblatt des Skills und seine Stellwerte setzt eine Hülle im neuen Code in das fertige
+HTML der Szene ein.
+
+Was im Werkzeug sitzt und nicht beim Agenten:
+- Deckel für Modellaufrufe je Video und Tagesgrenze je Profil (der Abo-Zugang lehnt ab).
+- ElevenLabs: derselbe Tageszähler wie die Werkbank (`Tageszaehler`), eine gemeinsame Grenze. Weil die Tagesdatei
+  keine Sperre hat, können zwei Schreiber im selben Augenblick die Grenze um eine Szene überziehen. Der Entwurf nimmt
+  das hin, solange die Sperre für den Bau unten nicht entschieden ist.
+- Higgsfield: Vorschlag und Preis ja, Bestellung nur nach Klick je Clip, mit denselben Geldregeln wie heute.
+- Ein Bau gleichzeitig am PC. Innerhalb des Hermes-Wegs stellt das der Werkzeug-Server sicher. Gegenüber der Werkbank
+  gibt es heute keine Sperre, und ohne eine kleine Änderung an der Werkbank beachtet sie auch keine neue. Bis dahin
+  läuft der Hermes-Weg nur, wenn die Werkbank gerade nichts baut (siehe offene Entscheidung 9).
+- Pfade: Lesen nur aus Konzept-, Skill- und Arbeitsordner, Schreiben nur in den Arbeitsordner des Laufs.
+
+### Ablauf eines Videos
+
+1. Der Betreiber startet einen Lauf mit Konzept und Marke. Die Zuordnung liefert den Skill.
+2. `video-regie` liest Auftrag, Skill und Werkbuch, gibt die Gliederung ab und danach die Szenen. Abgelehntes bessert
+   sie nach, je Szene höchstens einmal.
+3. `video-regie` lässt Szene für Szene bauen und sieht sich Standbilder an.
+4. `video-pruefer` bekommt Konzept, Skill, Texte und Standbilder und liefert einen Befund in fester Form: Trifft das
+   Video das Konzept (fehlende Punkte, Reihenfolge, Ton)? Trifft es den Skill (Abweichungen bei Aufbau, Tempo,
+   Bildfolge, Aussehen)? Je Szene ist höchstens eine Nachbesserung erlaubt.
+5. Das Video wird zusammengefügt. Befund, Zahl der Aufrufe und Dauer stehen im Protokoll des Laufs und in Kurzform im
+   Werkbuch.
+
+Ergebnis in Stufe 2: Video, Protokoll und Befund in einem Arbeitsordner am PC. Kein Eintrag in der
+Marketing-Datenbank, kein Pult, keine Notiz nach Rowboat.
+
+### Geteiltes Gedächtnis
+
+Das Gedächtnis von Hermes ist je Profil getrennt und zu klein. Geteilt wird deshalb über drei Dinge:
+- den gemeinsamen Skill-Ordner. Alle Profile lesen, nur `video-skill-macher` schreibt, und nur mit Freigabe. Hermes
+  schützt einen eingebundenen Skill-Ordner nicht selbst vor Schreiben; `video-regie` und `video-pruefer` bekommen
+  deshalb das Werkzeug zum Ändern von Skills nicht.
+- den Stand eines Laufs (wer hat in diesem Video was gemacht): beim Werkzeug-Server im Arbeitsordner des Laufs. Ob
+  dafür das Aufgabenbrett von Hermes taugt, zeigt Stufe 0. Es wäre der eingebaute Weg für „wer hat was gemacht“,
+  kostet aber zusätzliche Aufrufe.
+- ein **Werkbuch** in der Skill-Ablage für das, was über Läufe hinweg gilt: je Marke und je Skill kurze Einträge in
+  fester Form (Lauf, Skill, was der Prüfer bemängelte, Urteil des Betreibers). Gelesen und geschrieben wird es nur
+  über die beiden Werkzeuge.
+
+Das eingebaute Gedächtnis der Profile bleibt aus, damit nichts an zwei Stellen steht.
+
+## Bewegtbild (Higgsfield)
+
+- Der Skill nennt Stellen und ein Rezept für den Auftragstext (Motivart, Kamerafahrt, Stimmung), nie ein Motiv aus dem
+  Vorbild.
+- `video-regie` schlägt an diesen Stellen einen Clip vor. Der Betreiber sieht Auftragstext und Preis und gibt je Clip
+  frei oder nicht. Ohne Freigabe steht dort eine Blende.
+- Die Werkbank bleibt bei ihrem festen „aus“. Der Hermes-Weg nutzt die vorhandene Hülle um das Higgsfield-Programm,
+  aber eine eigene Vorschlagsliste.
+- Offen ist, ob Personen und Orte über mehrere Clips gleich aussehen. Das zeigt Stufe 3.
+
+## Was ein Lauf kostet
+
+Alle Zahlen zu Modellaufrufen sind Schätzungen. Stufe 0 und der erste Lauf jeder Stufe messen sie.
+
+| Lauf | Modellaufrufe (Opus, Abo) | Sonst |
+| --- | --- | --- |
+| Skill aus einem Vorbild | geschätzt 5 bis 15 | Laura lokal; Probe-Folien ohne Modell und ohne Ton |
+| Video mit 12 Szenen, Hermes-Weg | geschätzt 40 bis 80 (Regie und Prüfer) | ElevenLabs: 12 Szenen wie heute; Higgsfield: je freigegebenem Clip Credits |
+| Dasselbe Video, heutige Werkbank | wenige (ein Aufruf je Block von 10 Szenen plus Nachfragen; Deckel 20) | ElevenLabs: 12 Szenen |
+
+Vorschlag für die Deckel, vom Betreiber festzulegen: Skill-Macher 20 Aufrufe je Lauf; Regie 8 plus 5 je Szene; Prüfer
+2 plus 1 je Szene. Jeder Lauf braucht das Ja des Betreibers, jeder Higgsfield-Clip sein eigenes.
+
+## Stufen
+
+- **Stufe 0, Probe:** ein Hermes-Profil mit Opus und einem einzigen harmlosen Werkzeug über einen eigenen Abo-Zugang
+  mit Werkzeugaufrufen. Gemessen wird: Kommt der Werkzeugaufruf an, wie lange dauert eine Runde, bucht das Budget
+  richtig, und läuft das Aufgabenbrett von Hermes über diesen Zugang. Scheitert der Werkzeugaufruf, wird Weg C neu
+  bewertet (zurück zu Weg B), bevor mehr gebaut wird.
+- **Stufe 1, Skills:** Skill-Form, Schema, Prüfung, Messprogramm mit Laura, Profil `video-skill-macher`, Probe-Folien,
+  Freigabe, Zuordnungsdatei. Ergebnis: ein freigegebener Skill aus einem Vorbild des Betreibers.
+- **Stufe 2, Regie und Prüfer:** Werkzeug-Server, Profile `video-regie` und `video-pruefer`, Werkbuch. Ergebnis: ein
+  Video aus einem vorhandenen Konzept mit einem Skill, daneben dasselbe Konzept aus der Werkbank zum Vergleich.
+- **Stufe 3, Bewegtbild:** Vorschläge an den Stellen des Skills, Freigabe je Clip.
+- **Stufe 4, Anbindung:** Aufträge, Pult, Marken aus der Datenbank, Rückweg nach Rowboat. Erst nach den Wellen 1b und
+  1c und nur über die Koordination, weil es fremde Bereiche berührt.
+- Danach entscheidet der Betreiber, ob die heutige Werkbank bleibt.
+
+## Fehlerfälle
+
+- Laura nicht erreichbar oder Auswertung unvollständig (kein Transkript, keine Schnitte): Der Skill-Lauf bricht mit
+  einem klaren Satz ab, bevor ein Modell gefragt wird.
+- Stilblatt fällt durch die Prüfung oder Probe-Folien laufen über: einmal zurück an den Agenten mit den Fehlersätzen,
+  dann bleibt der Skill ein Entwurf mit sichtbarem Grund.
+- Abo-Zugang lehnt ab (Budget, Deckel): Der Lauf hält an und meldet das einmal. Nichts wird neu bestellt oder neu
+  gesprochen.
+- Der Agent ruft ein Werkzeug falsch oder außerhalb der Reihenfolge auf: Das Werkzeug lehnt mit einem Satz ab; der
+  Stand des Laufs liegt beim Werkzeug-Server, nicht im Gespräch des Agenten.
+- Absturz mitten im Lauf: Der Lauf lässt sich am letzten bestandenen Schritt fortsetzen, weil jeder angenommene Schritt
+  im Arbeitsordner steht. Schon gesprochene und gebaute Szenen werden nicht wiederholt.
+- Prüfer und Regie widersprechen sich nach der erlaubten Nachbesserung: Das Video wird trotzdem fertig, der Befund
+  nennt die offenen Punkte, der Betreiber entscheidet.
+
+## Tests
+
+- Schema und Erlaubnisliste: gültige und ungültige `stil.json` und `stilblatt.css`, darunter `url()`, `@import` und
+  fremde Selektoren.
+- Messprogramm gegen aufgezeichnete Antworten von Laura (kein laufender Dienst im Test).
+- Zuordnung: Reihenfolge, Mandantengrenze, nicht freigegebener Skill.
+- Jedes Werkzeug mit eingespritzten Bausteinen: Ablehnung bei durchgefallener Prüfung, Tagesgrenze, gemeinsame
+  Sperre, Pfadgrenzen, Fortsetzen nach Abbruch.
+- Stilblatt-Hülle: Das HTML ohne Skill ist byte-gleich zum heutigen.
+- Keine Tests mit echtem Modell, echtem ElevenLabs oder echtem Higgsfield. Echte Läufe sind Abnahmen mit Ja des
+  Betreibers.
+
+## Offene Entscheidungen des Betreibers
+
+1. F1 bestätigen: Stilblatt je Skill, eigene Folienarten später?
+2. F2 bestätigen: Bewegtbild nur an einzelnen Stellen?
+3. F6 bestätigen: Bei Farbe, Schrift, Logo und Stimme gewinnt die Marke?
+4. Deckel und Tagesgrenzen der drei Profile (Vorschlag oben).
+5. Welche Vorbild-Videos, und mit welchen Rechten? Eigene Videos sind unkritisch. Bei fremden gilt: nur die Machart.
+6. Darf der Hermes-Weg Higgsfield-Clips vorschlagen, obwohl Higgsfield in der Werkbank fest aus ist?
+7. Wer gibt einen Skill frei und wo: am PC in einem Ordner, oder später auf einer Seite?
+8. Der Umfang ist größer als der erste Auftrag (Skills) und berührt mit Stufe 4 Arbeit anderer Sitzungen. Reihenfolge
+   und Zeitpunkt legt die Koordination mit dem Betreiber fest.
+9. Bau-Sperre zwischen beiden Wegen: Darf die Werkbank dafür eine kleine Änderung bekommen (über die Koordination),
+   oder läuft der Hermes-Weg bis auf Weiteres nur, wenn die Werkbank ruht?
+
+## Dem Bauenden überlassen
+
+- Ort des neuen Codes. Vorschlag: `spaces/video/regie/` mit den Profil-Vorlagen darunter.
+- Genaue Feldnamen in `stil.json`, Zahl der Bilder je Szene, Form der Werkbuch-Einträge.
+- Ports des Werkzeug-Servers und der Abo-Zugänge (vorher die Portvergabe prüfen).
+- Ob der Prüfer ein eigenes Profil ist oder ein von der Regie beauftragter Unteragent. Bedingung in beiden Fällen:
+  frisches Gespräch ohne den Verlauf der Regie, eigene Buchung im Budget, feste Form des Befunds.
+- Ob die mitgelieferten Hermes-Skills (`hyperframes`, `kanban-video-orchestrator`) als Vorlage dienen. Übernommen wird
+  höchstens Text mit Lizenzvermerk, nichts wird ungeprüft eingeschaltet.
