@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import re
 import subprocess
 import wave
@@ -407,6 +408,136 @@ def test_muster_skill_im_programm_ordner_wird_abgewiesen() -> None:
     assert not any(p.name in ("probe", "ergebnis.json") for p in nachher if p not in vorher)
 
 
+# --- Erfolg und Fehler je Folie nach Kontrollfluss, nie nach einem Text -----------------------
+
+
+@pytest.mark.parametrize("ausnahme", [RenderFehler(""), RenderFehler("   "), OSError(), ValueError()],
+                         ids=["renderfehler-leer", "renderfehler-leerraum", "oserror-leer", "valueerror-leer"])
+def test_fehler_ohne_text_auf_der_ersten_folie(tmp_path: Path, ausnahme: Exception) -> None:
+    s = _kopie(tmp_path)
+    ergebnis = probe_folien(s, renderer=_Attrappe(ausnahme=("rendern", "titel", ausnahme)))
+    satz = _nur_diese_ohne_bild(s, ergebnis, "titel")
+    assert satz.strip() != "Probe-Folie titel:" and len(satz) > len("Probe-Folie titel: ") + 5
+    if not isinstance(ausnahme, OSError):
+        assert satz == "Probe-Folie titel: Die Folie ließ sich nicht rendern."
+
+
+@pytest.mark.parametrize("ausnahme", [RenderFehler(""), OSError()], ids=["renderfehler-leer", "oserror-leer"])
+def test_fehler_ohne_text_nach_einem_ueberlauf(tmp_path: Path, ausnahme: Exception) -> None:
+    """Die Folie davor hat den Marker gesetzt: ihr Pixel darf nicht als Pixel der gescheiterten Folie gelten."""
+    s = _kopie(tmp_path)
+    r = _Attrappe({"zitat": _MAGENTA}, ausnahme=("rendern", "vergleich", ausnahme))
+    ergebnis = probe_folien(s, renderer=r)
+    erster, zweiter = ergebnis["fehler"]
+    assert erster == "Probe-Folie zitat: Text läuft über."
+    assert zweiter.startswith("Probe-Folie vergleich: ") and len(zweiter) > len("Probe-Folie vergleich: ") + 5
+    assert "vergleich" not in ergebnis["folien"] and not (s.ordner / "probe" / "vergleich.png").exists()
+    assert ergebnis["folien"]["zitat"]["ueberlauf"] is True
+    andere = [v for v in video_slides.VORLAGEN if v not in ("zitat", "vergleich")]
+    assert all(ergebnis["folien"][v] == {"bild": f"probe/{v}.png", "ueberlauf": False} for v in andere)
+
+
+def test_wave_fehler_wird_ein_satz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _kopie(tmp_path)
+    echt = probe._stille_schreiben
+    aufrufe: list[int] = []
+
+    def stille(pfad: Path, dauer_s: float) -> None:
+        aufrufe.append(1)
+        if len(aufrufe) == 3:                                   # dritte Vorlage: zahl
+            raise wave.Error("unbekannte Art")
+        echt(pfad, dauer_s)
+
+    monkeypatch.setattr(probe, "_stille_schreiben", stille)
+    satz = _nur_diese_ohne_bild(s, probe_folien(s, renderer=_Attrappe()), "zahl")
+    assert "(Error)" in satz
+
+
+# --- ergebnis.json atomar ---------------------------------------------------------------------
+
+
+def test_ergebnis_json_ersetzen_scheitert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _kopie(tmp_path)
+    probe_folien(s, renderer=_Attrappe())
+    datei = s.ordner / "probe" / "ergebnis.json"
+    assert datei.is_file()
+
+    def ersetzen(*args: object, **kwargs: object) -> None:
+        raise PermissionError(13, "Zugriff verweigert")
+
+    monkeypatch.setattr(probe.os, "replace", ersetzen)
+    ergebnis = probe_folien(s, renderer=_Attrappe({"code": _MAGENTA}))
+    *folien_saetze, satz = ergebnis["fehler"]
+    assert folien_saetze == ["Probe-Folie code: Text läuft über."]
+    assert satz == "ergebnis.json ließ sich nicht schreiben (PermissionError). Das alte ergebnis.json wurde entfernt."
+    assert not datei.exists()
+    assert sorted(p.name for p in (s.ordner / "probe").iterdir()) == sorted(f"{v}.png" for v in video_slides.VORLAGEN)
+
+
+def test_ergebnis_json_kodieren_scheitert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _kopie(tmp_path)
+    echt = json.dumps
+
+    def dumps(*args: Any, **kwargs: Any) -> str:
+        return echt(*args, **kwargs) + "\ud800"                  # einsamer Surrogat: UnicodeEncodeError beim Schreiben
+
+    monkeypatch.setattr(probe.json, "dumps", dumps)
+    ergebnis = probe_folien(s, renderer=_Attrappe())
+    assert ergebnis["fehler"] == ["ergebnis.json ließ sich nicht schreiben (UnicodeEncodeError)."]
+    assert sorted(p.name for p in (s.ordner / "probe").iterdir()) == sorted(f"{v}.png" for v in video_slides.VORLAGEN)
+
+
+# --- der Eintrag probe im Skill ---------------------------------------------------------------
+
+
+def test_probe_als_datei_wird_abgewiesen(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    (s.ordner / "probe").write_bytes(b"keine Probe")
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert ergebnis == {"skill": "probe-kopie", "folien": {}, "fehler": [
+        "Der Eintrag probe im Skill probe-kopie ist eine Verknüpfung oder kein Ordner; Probe-Folien werden nicht "
+        "geschrieben."]}
+    assert r.aufrufe == [] and (s.ordner / "probe").read_bytes() == b"keine Probe"
+
+
+def _verknuepfen(link: Path, ziel: Path) -> bool:
+    """Symbolischer Link, unter Windows sonst eine Junction; False, wenn die Plattform keins von beiden erlaubt."""
+    try:
+        os.symlink(ziel, link, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        pass
+    if os.name == "nt":
+        try:
+            import _winapi
+            _winapi.CreateJunction(str(ziel), str(link))
+            return True
+        except (ImportError, AttributeError, OSError):
+            return False
+    return False
+
+
+def test_probe_als_verknuepfung_wird_abgewiesen(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    anderswo = tmp_path / "anderswo"
+    anderswo.mkdir()
+    link = s.ordner / "probe"
+    if not _verknuepfen(link, anderswo):
+        pytest.skip("Die Plattform erlaubt hier weder Link noch Junction.")
+    try:
+        r = _Attrappe()
+        ergebnis = probe_folien(s, renderer=r)
+        assert ergebnis["folien"] == {} and len(ergebnis["fehler"]) == 1
+        assert ergebnis["fehler"][0].startswith("Der Eintrag probe im Skill probe-kopie ist eine Verknüpfung")
+        assert r.aufrufe == [] and list(anderswo.iterdir()) == []
+    finally:                                    # nur die Verknuepfung entfernen, nie ihr Ziel
+        if os.name == "nt":
+            os.rmdir(link)
+        else:
+            link.unlink()
+
+
 # --- WerkbankRenderer ohne Kindprozess --------------------------------------------------------
 
 
@@ -606,3 +737,29 @@ def test_werkbank_renderer_protokoll_nicht_anlegbar(tmp_path: Path, monkeypatch:
         WerkbankRenderer().pixel(tmp_path / "probe.mp4", 3.5, 12, 12)
     with pytest.raises(RenderFehler):
         WerkbankRenderer().standbild(tmp_path / "probe.mp4", 3.5, tmp_path / "titel.png")
+
+
+def test_werkbank_renderer_subprocess_fehler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                             werkbank: Path) -> None:
+    def kaputt(args: list[str], **kwargs: Any) -> None:
+        raise subprocess.SubprocessError("kaputt")
+
+    monkeypatch.setattr(probe.shutil, "which", lambda name: "/bin/ffmpeg")
+    monkeypatch.setattr(probe.subprocess, "run", kaputt)
+    with pytest.raises(RenderFehler, match="SubprocessError"):
+        WerkbankRenderer().standbild(tmp_path / "probe.mp4", 3.5, tmp_path / "titel.png")
+    with pytest.raises(RenderFehler, match="SubprocessError"):
+        WerkbankRenderer().pixel(tmp_path / "probe.mp4", 3.5, 12, 12)
+
+    bau = tmp_path / "bau"
+    bau.mkdir()
+    (bau / "index.html").write_text("<html></html>", encoding="utf-8")
+
+    def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900) -> None:
+        raise subprocess.TimeoutExpired(["npx"], zeitlimit_s)
+
+    monkeypatch.setattr(video_rendern, "eingerichtet", lambda: True)
+    monkeypatch.setattr(video_rendern, "rendern", rendern)
+    with pytest.raises(RenderFehler, match="TimeoutExpired"):
+        WerkbankRenderer().rendern(bau / "index.html", bau / "probe.mp4")
+    assert list((werkbank / "renders").iterdir()) == []

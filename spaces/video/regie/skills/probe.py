@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -48,6 +49,7 @@ FFMPEG_ZEITLIMIT_S = 120.0
 PAKET_ORDNER = Path(__file__).resolve().parent         # hier liegen Programm und Muster-Skill, nie Probe-Dateien
 GRUND_MAX = 200
 NICHT_EINGERICHTET = "HyperFrames ist nicht eingerichtet."
+FOLIE_UNBEKANNT = "Die Folie ließ sich nicht rendern."     # wenn ein Fehler keinen eigenen Text hat
 UEBERLAUF = "Text läuft über."
 
 # Das Pruefskript des Plans, wortgleich. Die Klassen, die es misst, kommen in den neun Vorlagen der Werkbank vor.
@@ -150,14 +152,52 @@ def folie_rendern(vorlage: str, skill: Skill | None, marke: dict | None, rendere
 
 
 def _ergebnis_schreiben(probe_ordner: Path, ergebnis: dict) -> None:
-    """Der einzige Ort, an dem ``probe/ergebnis.json`` entsteht: feste Reihenfolge, UTF-8, ``\\n``."""
+    """Der einzige Ort, an dem ``probe/ergebnis.json`` entsteht: feste Reihenfolge, UTF-8, ``\\n``. Atomar: erst eine
+    Temp-Datei in ``probe/``, dann ``os.replace``; misslingt das, bleibt keine Temp-Datei liegen."""
     text = json.dumps(ergebnis, ensure_ascii=False, indent=2) + "\n"
-    (probe_ordner / ERGEBNIS_DATEI).write_text(text, encoding="utf-8", newline="\n")
+    griff, temp = tempfile.mkstemp(prefix=".ergebnis-", suffix=".tmp", dir=probe_ordner)
+    fertig = False
+    try:
+        with os.fdopen(griff, "w", encoding="utf-8", newline="\n") as datei:
+            datei.write(text)
+        os.replace(temp, probe_ordner / ERGEBNIS_DATEI)
+        fertig = True
+    finally:
+        if not fertig:
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
+
+
+def _ergebnis_fehlgeschlagen(probe_ordner: Path, ausnahme: Exception) -> str:
+    """Satz, wenn ``ergebnis.json`` nicht geschrieben wurde; ein altes ``ergebnis.json`` wird, wenn moeglich,
+    entfernt, damit es nicht still neben neuen Bildern steht."""
+    satz = f"{ERGEBNIS_DATEI} ließ sich nicht schreiben ({type(ausnahme).__name__})."
+    alt = probe_ordner / ERGEBNIS_DATEI
+    try:
+        if not (alt.is_file() or alt.is_symlink()):
+            return satz
+        alt.unlink()
+    except OSError:
+        return satz + f" Das alte {ERGEBNIS_DATEI} ließ sich nicht entfernen und ist veraltet."
+    return satz + f" Das alte {ERGEBNIS_DATEI} wurde entfernt."
 
 
 def _kurz(text: str) -> str:
     """Ein fremder Fehlertext fuer einen Satz: hoechstens ``GRUND_MAX`` Zeichen."""
     return text if len(text) <= GRUND_MAX else text[:GRUND_MAX - 1] + "…"
+
+
+def _grund(ausnahme: Exception) -> str:
+    """Nie leerer Grund fuer den Satz einer gescheiterten Folie; ohne Pfad, hoechstens ``GRUND_MAX`` Zeichen."""
+    if isinstance(ausnahme, RenderFehler):
+        text = str(ausnahme.grund or "")
+    elif isinstance(ausnahme, SkillFehler):
+        text = "; ".join(ausnahme.fehler) or str(ausnahme)
+    elif isinstance(ausnahme, ValueError):
+        text = str(ausnahme)
+    else:                                   # OSError, wave.Error: nur die Art, nie ein Pfad
+        text = f"Eine Datei der Folie ließ sich nicht anlegen oder schreiben ({type(ausnahme).__name__})."
+    return _kurz(text.strip() or FOLIE_UNBEKANNT)
 
 
 def _im_programm(skill: Skill) -> bool:
@@ -166,16 +206,31 @@ def _im_programm(skill: Skill) -> bool:
     return ordner == PAKET_ORDNER or PAKET_ORDNER in ordner.parents
 
 
+def _probe_eintrag_fremd(skill: Skill) -> bool:
+    """Ist ``<skill>/probe`` vorhanden, aber eine Verknuepfung (auch Junction) oder kein Ordner?"""
+    ordner = Path(skill.ordner)
+    eintrag = ordner / PROBE_ORDNER
+    try:
+        if not os.path.lexists(eintrag):
+            return False
+        return (eintrag.is_symlink() or eintrag.resolve() != ordner.resolve() / PROBE_ORDNER
+                or not eintrag.is_dir())
+    except OSError:
+        return True
+
+
 def probe_folien(skill: Skill, *, renderer: Renderer | None = None, marke: dict | None = None) -> dict:
     """Rendert je Vorlage der Werkbank eine Probe-Folie im Aussehen von ``skill`` und prueft sie auf Ueberlauf.
 
     Schreibt ``<skill.ordner>/probe/<vorlage>.png`` und ``probe/ergebnis.json``; gibt ``{"skill", "folien",
     "fehler"}`` zurueck. Eine Folie, die nicht gebaut, gerendert oder gespeichert werden kann (``RenderFehler``,
-    ``ValueError`` samt ``SkillFehler``, ``OSError``), ist ein Satz in ``fehler``, hat kein Bild und fehlt in
-    ``folien``; die anderen laufen weiter. Laesst sich ``ergebnis.json`` nicht schreiben, ist auch das ein Satz.
+    ``ValueError`` samt ``SkillFehler``, ``OSError``, ``wave.Error``), ist ein nie leerer Satz in ``fehler``, hat
+    kein Bild und fehlt in ``folien``; die anderen laufen weiter. Laesst sich ``ergebnis.json`` nicht schreiben, ist
+    auch das ein Satz, und ein altes ``ergebnis.json`` wird, wenn moeglich, entfernt.
 
-    Nichts gerendert und nichts geschrieben wird fuer einen Skill im Programm-Ordner und, ohne ``renderer``, wenn
-    HyperFrames nicht eingerichtet ist (sonst wird ``WerkbankRenderer`` genommen)."""
+    Nichts gerendert und nichts geschrieben wird fuer einen Skill im Programm-Ordner, wenn ``<skill>/probe`` eine
+    Verknuepfung oder kein Ordner ist, und, ohne ``renderer``, wenn HyperFrames nicht eingerichtet ist (sonst wird
+    ``WerkbankRenderer`` genommen)."""
     if _im_programm(skill):
         return {"skill": skill.name, "folien": {},
                 "fehler": [f"Skill {skill.name} liegt im Programm-Ordner; Probe-Folien gibt es nur für Skills in "
@@ -185,6 +240,10 @@ def probe_folien(skill: Skill, *, renderer: Renderer | None = None, marke: dict 
             return {"skill": skill.name, "folien": {}, "fehler": [NICHT_EINGERICHTET]}
         renderer = WerkbankRenderer()
     probe_ordner = Path(skill.ordner) / PROBE_ORDNER
+    if _probe_eintrag_fremd(skill):
+        return {"skill": skill.name, "folien": {},
+                "fehler": [f"Der Eintrag {PROBE_ORDNER} im Skill {skill.name} ist eine Verknüpfung oder kein "
+                           "Ordner; Probe-Folien werden nicht geschrieben."]}
     try:
         probe_ordner.mkdir(exist_ok=True)
     except OSError as ausnahme:
@@ -193,35 +252,24 @@ def probe_folien(skill: Skill, *, renderer: Renderer | None = None, marke: dict 
     folien: dict[str, dict] = {}
     fehler: list[str] = []
     for vorlage in video_slides.VORLAGEN:
-        bild = f"{PROBE_ORDNER}/{vorlage}.png"
         ziel_png = probe_ordner / f"{vorlage}.png"
-        grund = ""
         try:
             ziel_png.unlink(missing_ok=True)             # kein altes Bild bleibt neben einem neuen Fehler stehen
             rgb = folie_rendern(vorlage, skill, marke, renderer, ziel_png)
-        except RenderFehler as ausnahme:
-            grund = ausnahme.grund
-        except SkillFehler as ausnahme:
-            grund = "; ".join(ausnahme.fehler) or str(ausnahme)
-        except ValueError as ausnahme:
-            grund = str(ausnahme) or "Die Folie ließ sich nicht bauen."
-        except OSError as ausnahme:
-            grund = f"Eine Datei der Folie ließ sich nicht anlegen oder schreiben ({type(ausnahme).__name__})."
-        if grund:
+        except (RenderFehler, ValueError, OSError, wave.Error) as ausnahme:
             with contextlib.suppress(OSError):
                 ziel_png.unlink(missing_ok=True)
-            fehler.append(f"Probe-Folie {vorlage}: {_kurz(grund)}")
+            fehler.append(f"Probe-Folie {vorlage}: {_grund(ausnahme)}")
             continue
         ueberlauf = marker_gesetzt(rgb)
-        folien[vorlage] = {"bild": bild, "ueberlauf": ueberlauf}
+        folien[vorlage] = {"bild": f"{PROBE_ORDNER}/{vorlage}.png", "ueberlauf": ueberlauf}
         if ueberlauf:
             fehler.append(f"Probe-Folie {vorlage}: {UEBERLAUF}")
     ergebnis = {"skill": skill.name, "folien": folien, "fehler": fehler}
     try:
         _ergebnis_schreiben(probe_ordner, ergebnis)
-    except OSError as ausnahme:
-        ergebnis = {**ergebnis, "fehler": [*fehler, f"{ERGEBNIS_DATEI} ließ sich nicht schreiben "
-                                                    f"({type(ausnahme).__name__})."]}
+    except (OSError, ValueError) as ausnahme:
+        ergebnis = {**ergebnis, "fehler": [*fehler, _ergebnis_fehlgeschlagen(probe_ordner, ausnahme)]}
     return ergebnis
 
 
@@ -253,6 +301,8 @@ def _ffmpeg(args: list[str], zeitlimit_s: float = FFMPEG_ZEITLIMIT_S) -> None:
                                   stderr=subprocess.STDOUT, timeout=zeitlimit_s, check=False)
     except subprocess.TimeoutExpired:
         raise RenderFehler("Zeitlimit bei ffmpeg überschritten.") from None
+    except subprocess.SubprocessError as ausnahme:
+        raise RenderFehler(f"ffmpeg ist fehlgeschlagen ({type(ausnahme).__name__}).") from None
     except OSError as ausnahme:
         raise RenderFehler(f"ffmpeg ließ sich nicht starten ({type(ausnahme).__name__}).") from None
     if lauf.returncode != 0:
@@ -285,6 +335,8 @@ class WerkbankRenderer:
         except OSError as ausnahme:
             raise RenderFehler(f"Eine Datei des Renders ließ sich nicht anlegen oder kopieren "
                                f"({type(ausnahme).__name__}).") from None
+        except subprocess.SubprocessError as ausnahme:     # video_rendern faengt das selbst; nur zur Sicherheit
+            raise RenderFehler(f"Der Render ist fehlgeschlagen ({type(ausnahme).__name__}).") from None
         finally:
             shutil.rmtree(spiegel, ignore_errors=True)
 
