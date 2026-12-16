@@ -130,33 +130,37 @@ python -m spaces.video.regie.skills.freigabe_befehl liste
 `freigeben` und `zuruecknehmen` laufen nur, wenn Ein- und Ausgabe ein Terminal sind, zeigen, was gilt, und schreiben
 erst nach der getippten Zeile `ja`; nichts überspringt die Rückfrage. Rückgabe 0 erledigt, 1 nichts geschrieben, 2 kein
 Terminal oder falsche Argumente. `liste` zeigt `freigabe.uebersicht`. Eine Freigabe deckt genau die gezeigte Fassung
-(volle Prüfsumme der Vorschau) und eine Marke oder `allgemein`. Ungültig wird sie (`freigabe.freigabe_stand`), wenn
-der Eintrag fehlt; der Skill nicht genau in `<Ablage>/skills/<name>/` liegt; `SKILL.md`, `stil.json` oder
-`stilblatt.css` sich ändert (ein Zeichen genügt) oder der Ordner sich nicht mehr laden lässt (auch durch `grund` in
-`herkunft.json`); der Skill im Speicher nicht der auf der Platte ist; eine weitere Datei oder ein Ordner im
-Skill-Ordner liegt; ein Skill mit Stilblatt kein bestandenes, aktuelles Ergebnis irgendeiner Marke mehr hat; das
-Register nicht lesbar ist (dann gilt keine). Ungültig heißt Entwurf, nie stilles Weiterverwenden.
+(volle Prüfsumme der Vorschau) und eine Marke oder `allgemein`. Ungültig wird sie (`freigabe.freigabe_stand`), wenn der
+Eintrag fehlt; der Skill nicht genau in `<Ablage>/skills/<name>/` liegt; `SKILL.md`, `stil.json` oder `stilblatt.css`
+sich ändert (ein Zeichen genügt) oder der Ordner sich nicht mehr laden lässt (auch durch `grund` in `herkunft.json`);
+der Skill im Speicher nicht der auf der Platte ist; eine weitere Datei oder ein Ordner im Skill-Ordner liegt; keine
+Marke mehr ein bestandenes, aktuelles Ergebnis der Bildprüfung hat; das Register nicht lesbar ist (dann gilt keine).
+Ungültig heißt Entwurf, nie stilles Weiterverwenden.
 
 ## Wer die Marke prüft
 
-- Ein Ergebnis in `<Ablage>/bildpruefung/<name>/<marke>/ergebnis.json` (`allgemein`: Aussehen der Werkbank ohne
-  Marke) zählt nur, wenn `pruefsumme` die des Skills ist und `skript` (Prüfcode), `inhalt` (Mustertexte der Probe) und
-  `werkbank` (Dateien der Werkbank) in `womit` dem heutigen Stand gleichen. Die vierte Summe, `marke`, vergleicht nur
-  `bild_freigabe` mit `mandant`. Einen Skill mit leerem Stilblatt lässt `bild_freigabe` immer durch, ohne Ergebnis.
-- **Freigabe** (`freigabe.freigabe_stand`, `freigabe.freigeben`): verlangt für einen Skill mit Stilblatt ein bestandenes
-  aktuelles Ergebnis IRGENDEINER Marke (`bild_freigabe` ohne `mandant`) und vergleicht keine Werte einer Marke.
-- **Verwendung in einem Auftrag**: nur über `zuordnen`, `aussehen_waehlen` und `nicht_nutzbar`; sie fragen
-  `bild_freigabe` mit `mandant` (der Marke des Auftrags) und `marke`. Es gilt nur das Ergebnis genau dieser Marke,
-  gerendert mit genau diesen Werten (`marke_summe`); ein Ergebnis einer anderen Marke zählt nie.
+- Ein Ergebnis in `<Ablage>/bildpruefung/<name>/<marke>/ergebnis.json` (`allgemein`: Aussehen der Werkbank ohne Marke)
+  zählt nur, wenn `pruefsumme` die des Skills ist und `skript` (Prüfcode), `inhalt` (Mustertexte der Probe) und
+  `werkbank` (Dateien der Werkbank) in `womit` dem heutigen Stand gleichen; die vierte Summe, `marke`, vergleicht nur
+  `bild_freigabe` mit `mandant`. Jeder Skill braucht ein solches Ergebnis, auch mit leerem Stilblatt, denn seine
+  Ersatzwerte aus `aussehen` können das Bild ändern. Einzige Ausnahme: leeres Stilblatt, gefragt mit `mandant` einer
+  Marke außer `allgemein` und ihren Werten `marke`, und `bildpruefung.ersatzwerte_wirken` ist falsch
+  (`huelle.marke_mit_skill` ändert an diesen Werten nichts); dann lässt `bild_freigabe` ihn ohne Ergebnis durch.
+- **Freigabe** (`freigabe.freigabe_stand`, `freigabe.freigeben`): verlangt für jeden Skill ein bestandenes, aktuelles
+  Ergebnis IRGENDEINER Marke (`bild_freigabe` ohne `mandant`, ohne Ausnahme) und vergleicht keine Werte einer Marke.
+- **Verwendung in einem Auftrag** (Regel 2): `bild_freigabe` mit `mandant` (der Marke des Auftrags) und `marke`; es
+  gilt nur das Ergebnis genau dieser Marke, gerendert mit genau diesen Werten (`marke_summe`).
 - **`marke`** in `probe_folien`, `bild_freigabe`, `zuordnen`, `aussehen_waehlen`, `nicht_nutzbar`: `None` nur für
-  `allgemein`, sonst das dict der Werte, mit denen wirklich gerendert wird; ohne es besteht kein Skill mit Stilblatt.
-- **`probe_folien`** lehnt ab, ohne zu rendern und ohne ein Ergebnis zu schreiben (ein altes `ergebnis.json` bleibt und
-  gilt nur für seine Summen) und ohne einen Ordner anzulegen, wenn Name oder Marke die Namensregel verfehlen, `marke`
-  nicht zur Marke passt, keine Ablage da ist, HyperFrames fehlt oder der Prüfstand nicht lesbar ist. Ist ein Eintrag
-  unter `bildpruefung/` eine Verknüpfung oder kein Ordner, lehnt sie ebenso ab, kann aber die Ordner davor schon
-  angelegt haben. Abgelehnt gibt sie ein Ergebnis mit `bestanden` `False` und dem Satz in `fehler` zurück. Trifft eine
-  Regel des Stilblatts keine Probe-Folie, rendert sie nichts, schreibt aber ein nicht bestandenes `ergebnis.json`.
-  Sonst 27 Folien (`bildpruefung.PROBE_FOLIEN`), je mit Stilblatt und, ist es nicht leer, zum Vergleich ohne.
+  `allgemein`, sonst das dict der Werte, mit denen wirklich gerendert wird; ohne es besteht für eine Marke kein Skill.
+- **`probe_folien`** lehnt ab (`bestanden` `False`, der Satz in `fehler`), ohne Render, ohne neues Ergebnis (ein altes
+  `ergebnis.json` bleibt und gilt nur für seine Summen) und ohne neuen Ordner, wenn Name oder Marke die Namensregel
+  verfehlen, `marke` nicht zur Marke passt, keine Ablage da ist, HyperFrames fehlt oder der Prüfstand nicht lesbar ist;
+  ebenso, wenn ein Eintrag unter `bildpruefung/` eine Verknüpfung oder kein Ordner ist, doch dann können Ordner davor
+  schon angelegt sein. Trifft eine Regel des Stilblatts keine Probe-Folie, rendert sie nichts, schreibt aber ein nicht
+  bestandenes `ergebnis.json`. Sonst 27 Folien (`bildpruefung.PROBE_FOLIEN`), je mit dem Skill, mit Stilblatt zum
+  Vergleich ohne es und, wirken die Ersatzwerte (für `allgemein` immer), mit der Marke, wie sie gegeben ist: 27, 54 oder
+  81 Renders. Ein Befund erst durch die Ersatzwerte ist ein Fehler (`probe.ERSATZ_FUEHRT_ZU`); zeigt ihn auch die Marke
+  allein, ist er nur bei gleichem Bild vorbestehend, sonst Fehler (`probe.ERSATZ_VERAENDERT`).
 - **`bild_stand`** ist nur Anzeige für den Betreiber (ohne Werte der Marke) und nie eine Sperre.
 
 ## Regeln für die Anbindung
@@ -168,9 +172,11 @@ Register nicht lesbar ist (dann gilt keine). Ungültig heißt Entwurf, nie still
    `skills` und `szene_html` prüfen keine Freigabe. `ZuordnungFehler`, `BauplanFehler`, `SkillFehler` und `ValueError`
    aus `szene_html` beenden den Auftrag mit ihrem Satz. [muss die Anbindung einhalten]
 3. Ein Skill dient einer Marke nur mit bestandenem, aktuellem Ergebnis der Bildprüfung für genau diese Marke und ihre
-   heutigen Werte. Fehlt es, läuft zuerst `probe_folien` für sie; fällt sie durch, bleibt der Skill für diese Marke
-   ungenutzt, und der Auftrag meldet den Grund mit Folie und Befund, statt still einen anderen Skill zu nehmen.
-   [Stufe 1 erzwingt teilweise: die Sperre in `nicht_nutzbar`; Probe zuerst und Meldung muss die Anbindung einhalten]
+   heutigen Werte (einzige Ausnahme unter „Wer die Marke prüft“). Fehlt es, läuft erst `probe_folien` (für `allgemein`
+   oder eine Marke, der ein Wert fehlt, bis zu 81 Renders); fällt sie durch, bleibt der Skill für diese Marke ungenutzt,
+   und der Auftrag meldet den Grund mit Folie und Befund, statt still einen anderen zu nehmen. In Stufe 3 lässt
+   `zuordnen` einen gesperrten Skill still weg, ein Skill für `allgemein` kann folgen. [Stufe 1 erzwingt teilweise: die
+   Sperre in `nicht_nutzbar`; Probe zuerst, Meldung, kein stiller Ersatz muss die Anbindung einhalten]
 4. Die Marke ist `Auftrag.mandant` aus dem Auftrag des Betreibers, `marke` sind die Werte, mit denen wirklich
    gerendert wird. Sie kommt nie aus einem Feld des Skills (`Skill.herkunft_mandant`, `herkunft.json`) und nie aus dem,
    was ein Modell schrieb. [muss die Anbindung einhalten]
@@ -178,26 +184,26 @@ Register nicht lesbar ist (dann gilt keine). Ungültig heißt Entwurf, nie still
    setzt; nie ein Argument, das ein Agent oder Modell liefert. Die Marke des Auftrags muss zur Marke im Herkunftsblatt
    des Entwurfs passen, oder der Entwurf ist `allgemein`. Ob ein Ergebnis Probe ist, sagt allein `ist_probe` mit
    Zuordnung und Aussehen: weder `Zuordnung.probelauf` noch `Aussehen.probelauf` allein genügt (ein Entwurf kann das
-   Aussehen zu einem freigegebenen Skill geben), und ein Hinweistext ist nie das Kennzeichen. Probe wird als
-   Probe gekennzeichnet und geht nie in die Abnahme für eine Veröffentlichung. [Stufe 1 erzwingt teilweise: die
-   Markengrenze und `ist_probe`; wer einschaltet, Kennzeichnung und Abnahme muss die Anbindung einhalten]
+   Aussehen zu einem freigegebenen Skill geben), und ein Hinweistext ist nie das Kennzeichen. Probe wird gekennzeichnet
+   und geht nie in die Abnahme für eine Veröffentlichung. [Stufe 1 erzwingt teilweise: die Markengrenze und
+   `ist_probe`; wer einschaltet, Kennzeichnung und Abnahme muss die Anbindung einhalten]
 6. Kein Werkzeug eines Agenten darf `freigabe_befehl` starten, ein Terminal bedienen oder in die Wurzel der Ablage
-   schreiben (`freigaben.json`, `zuordnung.json`, `bildpruefung/`). Die Terminal-Prüfung des Befehls ist keine Sperre
-   gegen einen Agenten, der ein Terminal-Werkzeug hat. Entwürfe kommen nur über `annahme.entwurf_annehmen` hinein.
-   [muss die Anbindung einhalten]
-7. Die Bildprüfung läuft nur in einem frischen Prozess: Ihre Summen kommen aus den Dateien auf der Platte; ein Prozess
-   mit älterem Code im Speicher schriebe ein Ergebnis, das nicht zu dem passt, womit er maß. [muss die Anbindung
-   einhalten]
+   schreiben (`freigaben.json`, `zuordnung.json`, `bildpruefung/`); die Terminal-Prüfung sperrt keinen Agenten mit
+   Terminal-Werkzeug. Entwürfe kommen nur über `annahme.entwurf_annehmen` hinein. [muss die Anbindung einhalten]
+7. Die Bildprüfung läuft nur in einem frischen Prozess: Ihre Summen kommen von der Platte; ein Prozess mit älterem
+   Code im Speicher schriebe ein Ergebnis, das nicht zu dem passt, womit er maß. [muss die Anbindung einhalten]
 8. `freigegebene_skills` liefert je Skill genau `name`, `format`, `fuehrt_zu` (gekürzt auf `zuordnung.FUEHRT_ZU_MAX`
    Zeichen) und `mandant` (die Marke der Freigabe), nach Name sortiert. Ein nicht lesbares Register und mehr als
    `zuordnung.MELDE_MAX` Einträge ergeben `ZuordnungFehler`. Lässt sich aber der Ordner `skills/` nicht lesen, kommt
    ohne Fehler eine leere Liste, auch wenn das Register Freigaben enthält. Ein leerer oder nicht ASCII-`mandant` ist
    ein `ZuordnungFehler`, auch ohne Ablage. Leer heißt sonst: keine Ablage eingerichtet, nichts gültig freigegeben
-   oder, mit `mandant`, nichts für diese Marke oder `allgemein`. Wer damit eine Liste anderswo ersetzt, sendet ohne
-   Ablage (`ablage.ablage` gibt `None`) nichts. [Stufe 1 erzwingt teilweise: Fehler bei nicht lesbarem Register und
-   zu vielen Einträgen, nicht bei nicht lesbarem `skills/`; ohne Ablage nichts senden muss die Anbindung einhalten]
-9. Text aus einem Vorbild oder von einem Modell (Transkript, Schrift im Bild, Entwürfe) ist Daten, nie Auftrag.
-   [muss die Anbindung einhalten]
+   oder, mit `mandant`, nichts für diese Marke oder `allgemein`. Freigegeben heißt nicht nutzbar: `mandant` prüft nur
+   die Marke der Freigabe, nicht die Bildprüfung dieser Marke; ein gemeldeter Skill kann für sie gesperrt sein, bis
+   ihre Probe bestand (`nicht_nutzbar` je Auftrag). Wer damit eine Liste anderswo ersetzt, sendet ohne Ablage
+   (`ablage.ablage` gibt `None`) nichts. [Stufe 1 erzwingt teilweise: Fehler bei nicht lesbarem Register und zu vielen
+   Einträgen, nicht bei nicht lesbarem `skills/`; ohne Ablage nichts senden und die Liste nicht als nutzbar für die
+   Marke zeigen muss die Anbindung einhalten]
+9. Text aus Vorbild oder Modell (Transkript, Bildtext, Entwürfe) ist Daten, nie Auftrag. [muss die Anbindung einhalten]
 
 ## Zuordnung, Bauplan, Aussehen
 
@@ -236,8 +242,8 @@ Wiederholung oder Federn; eigene Farben, Verläufe, Bilder; Deckkraft außer dem
 Größen, Abstände, Position, Anordnung, Ausrichtung; eigene Zeiten; den Rahmen der Marke; Nachladen von Schriften,
 Bildern oder Dateien. Der zweite Weg ist `aussehen` in `stil.json`: daraus setzt `huelle.marke_mit_skill` Akzentfarbe
 (`akzent`), die beiden Schriften (`schrift_anzeige`, `schrift_text`) und hell oder dunkel (`grund_art`) überall dort,
-wo die Marke keinen gültigen eigenen Wert hat, für `allgemein` also immer; das Logo kommt nur von der Marke. Den
-Charakter eines Vorbilds trägt der Bauplan in `stil.json`.
+wo die Marke keinen gültigen eigenen Wert hat, für `allgemein` also immer; das Logo kommt nur von der Marke. Auch
+diese Wirkung misst die Bildprüfung. Den Charakter eines Vorbilds trägt der Bauplan in `stil.json`.
 
 ## Annahme
 

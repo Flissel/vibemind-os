@@ -48,7 +48,9 @@ from pathlib import Path
 from types import ModuleType
 
 README = Path(__file__).resolve().parents[1] / "regie" / "README.md"
-ZEILEN_MAX = 260
+# Obergrenze der README. 266 statt 260: die Bildpruefung fuer jeden Skill (Ersatzwerte, Render der Marke allein,
+# die Ausnahme fuer ein leeres Stilblatt) und "freigegeben heisst nicht nutzbar" brauchen eigene Saetze.
+ZEILEN_MAX = 266
 _PAKETE = ("spaces.video.regie.skills", "spaces.video.regie.katalog")
 SCHEMA_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "schema"
 
@@ -437,9 +439,10 @@ def test_readme_nennt_die_schnittstelle():
     text = _text()
     for wort in ("VIDEO_SKILL_ABLAGE", "zuordnung.json", "stil.schema.json", "bauplan_fuer", "szene_html", "zuordnen",
                  "aussehen_waehlen", "freigegebene_skills", "skill_laden", "foliensatz", "bild_freigabe",
-                 "probe_folien", "freigaben.json", "freigabe_befehl", "freigabe_stand", "ist_probe"):
+                 "probe_folien", "freigaben.json", "freigabe_befehl", "freigabe_stand", "ist_probe",
+                 "ersatzwerte_wirken"):
         assert wort in text, wort
 
 
-def test_readme_hat_hoechstens_260_zeilen():
+def test_readme_hat_hoechstens_zeilen_max_zeilen():
     assert len(_text().splitlines()) <= ZEILEN_MAX
