@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import re
 import urllib.error
 
@@ -166,13 +167,27 @@ def test_ordner_leere_listen_erlaubt(db, c):
 def test_foliensaetze_melden(db, c):
     db.antworten = [[{"n": 2}]]
     r = c.post("/api/werkbank/arbeiter/foliensaetze", headers=B, json={"saetze": [
-        {"name": "erklaer_kurz", "format": "erklaervideo", "fuehrt_zu": "Ein Erklärvideo mit drei Teilen"},
-        {"name": "reel-hell", "format": "reel"}]})
+        {"name": "erklaer_kurz", "format": "erklaervideo", "fuehrt_zu": "Ein Erklärvideo mit drei Teilen",
+         "mandant": "allgemein"},
+        {"name": "reel-hell", "format": "reel", "mandant": "vibemind"}]})
     assert r.status_code == 200 and r.json() == {"ok": True, "anzahl": 2}
     assert _eintraege(db.sql[0], "foliensatz") == [
         {"kennung": "erklaer_kurz",
-         "angaben": {"format": "erklaervideo", "fuehrt_zu": "Ein Erklärvideo mit drei Teilen"}},
-        {"kennung": "reel-hell", "angaben": {"format": "reel"}}]
+         "angaben": {"format": "erklaervideo", "fuehrt_zu": "Ein Erklärvideo mit drei Teilen",
+                     "mandant": "allgemein"}},
+        {"kennung": "reel-hell", "angaben": {"format": "reel", "mandant": "vibemind"}}]
+
+
+@pytest.mark.parametrize("mandant", [None, "", "Marke B", "markeb\n", "-vorn", "m" * 42, 5, ["vibemind"]])
+def test_foliensatz_meldung_verlangt_mandant(db, c, mandant):
+    # mandant ist Pflicht: allgemein oder eine Kennung wie die einer Marke; sonst geht die ganze Meldung zurueck
+    satz = {"name": "satz_b", "format": "reel"}
+    if mandant is not None:
+        satz["mandant"] = mandant
+    r = c.post("/api/werkbank/arbeiter/foliensaetze", headers=B,
+               json={"saetze": [{"name": "gut", "format": "reel", "mandant": "allgemein"}, satz]})
+    assert r.status_code == 422 and r.json()["detail"] == "Meldung: Ungültiger Eintrag."
+    assert not db.sql
 
 
 @pytest.mark.parametrize("satz", [
@@ -189,8 +204,10 @@ def test_foliensaetze_melden(db, c):
     "erklaer_kurz",
 ])
 def test_foliensatz_ungueltig_lehnt_ganze_meldung_ab(db, c, satz):
+    if isinstance(satz, dict):
+        satz = {"mandant": "allgemein", **satz}          # abgelehnt aus dem Grund des Falls, nicht wegen mandant
     r = c.post("/api/werkbank/arbeiter/foliensaetze", headers=B,
-               json={"saetze": [{"name": "gut", "format": "reel"}, satz]})
+               json={"saetze": [{"name": "gut", "format": "reel", "mandant": "allgemein"}, satz]})
     assert r.status_code == 422 and r.json()["detail"] == "Meldung: Ungültiger Eintrag."
     assert not db.sql
 
@@ -259,11 +276,21 @@ def test_vorschlag_ohne_beschreibung_422_ohne_sql(db, c):
 def test_speichern_ruft_funktion(db, c):
     db.antworten = [[{"s": SETUP}]]
     r = c.post("/api/pult/video-setup/vibemind", headers=P, json={
-        "foliensatz": "erklaer", "figur": "tux", "ohne_figur": False, "stimme": "",
-        "bild_ordner": ["bilder_a"], "code_ordner": [], "von": "Betreiber"})
+        "foliensatz": "erklaer", "figur": "tux", "ohne_figur": False, "stimme": "", "von": "Betreiber"})
     assert r.status_code == 200 and r.json() == {"setup": SETUP}
-    assert ("marketing.video_setup_speichern('vibemind', 'erklaer', 'tux', FALSE, NULL, ARRAY['bilder_a']::text[], "
-            "ARRAY[]::text[], 'Betreiber')") in db.sql[0]
+    assert "marketing.video_setup_speichern('vibemind', 'erklaer', 'tux', FALSE, NULL, 'Betreiber') AS s" in db.sql[0]
+
+
+@pytest.mark.parametrize("werte", [{"bild_ordner": ["bilder_a"]}, {"code_ordner": []},
+                                   {"foliensatz": "erklaer", "bild_ordner": []}])
+def test_speichern_ordner_schluessel_422(db, c, werte):
+    # die Ordner teilt nur der Ausroll-Weg zu (video_setup_ordner_zuteilen); die Markenseite kann sie nicht setzen
+    with pytest.raises(HTTPException) as e:
+        video_setup.speichern("vibemind", werte, "Betreiber")
+    assert e.value.status_code == 422 and not db.sql
+    r = c.post("/api/pult/video-setup/vibemind", headers=P, json={**werte, "von": "Betreiber"})
+    assert r.status_code == 422 and not db.sql
+    assert not any("zuteilen" in getattr(route, "path", "") for route in server.app.routes)
 
 
 def test_speichern_422_mit_satz_der_datenbank(db, c):
@@ -334,8 +361,7 @@ def test_lesen_nicht_eingerichtet(db):
     db.antworten = [[{"da": False}]]
     assert video_setup.lesen("vibemind") == {
         "setup": None, "figuren": {"eigene": [], "waehlbar": [], "vorschlaege": []},
-        "auswahl": {"stimmen": [], "bild_ordner": [], "code_ordner": [], "foliensaetze": []},
-        "eingerichtet": False}
+        "auswahl": {"stimmen": [], "foliensaetze": []}, "eingerichtet": False}
     assert len(db.sql) == 1 and "to_regprocedure('marketing.video_setup_lesen(text)')" in db.sql[0]
 
 
@@ -345,7 +371,6 @@ def test_lesen_eingerichtet_ohne_adresse_der_hoerprobe(db, c):
                           "hoerprobe": True, "probe": "https://storage.googleapis.com/probe/eins.mp3"},
                          {"kennung": "ZyXwVu987654", "name": "Zwei", "art": None, "sprache": None,
                           "hoerprobe": False}],
-             "bild_ordner": ["bilder_a", 5], "code_ordner": [],
              "foliensaetze": [{"name": "erklaer_kurz", "format": "erklaervideo", "fuehrt_zu": "Erklärvideo"}]}
     db.antworten = [[{"da": True}], [zeile]]
     r = c.get("/api/pult/video-setup/vibemind", headers=P)
@@ -356,7 +381,6 @@ def test_lesen_eingerichtet_ohne_adresse_der_hoerprobe(db, c):
                                  "sprache": "de", "hoerprobe": True},
                                 {"kennung": "ZyXwVu987654", "name": "Zwei", "art": "", "sprache": "",
                                  "hoerprobe": False}],
-                    "bild_ordner": ["bilder_a"], "code_ordner": [],
                     "foliensaetze": [{"name": "erklaer_kurz", "format": "erklaervideo", "fuehrt_zu": "Erklärvideo"}]},
         "eingerichtet": True}
     # die Adresse der Hoerprobe verlaesst die API nie, auch nicht im SQL der Auswahl
@@ -364,6 +388,22 @@ def test_lesen_eingerichtet_ohne_adresse_der_hoerprobe(db, c):
     assert "marketing.video_setup_lesen('vibemind')" in db.sql[1]
     assert "marketing.video_figuren_fuer('vibemind')" in db.sql[1]
     assert "angaben->>'probe'" in db.sql[1] and "'probe', angaben" not in db.sql[1]
+    # die gemeldeten Ordner aller Marken verlassen die API nie; die zugeteilten stehen im Setup
+    assert "bild_ordner" not in db.sql[1] and "code_ordner" not in db.sql[1]
+
+
+def test_lesen_nennt_keine_fremde_marke(db):
+    # die Datenbank filtert die Auswahl schon (Bedingung in der Abfrage); was sie an Feldern mitgaebe, reicht die API
+    # nicht weiter
+    zeile = {"setup": SETUP, "figuren": {"eigene": [], "waehlbar": [{"kennung": "eule", "name": "Eule",
+                                                                      "eigen": False}], "vorschlaege": []},
+             "stimmen": [],
+             "foliensaetze": [{"name": "satz_alle", "format": "reel", "fuehrt_zu": "", "mandant": "markeb"}]}
+    db.antworten = [[{"da": True}], [zeile]]
+    antwort = video_setup.lesen("vibemind")
+    assert "markeb" not in json.dumps(antwort)
+    assert antwort["auswahl"]["foliensaetze"] == [{"name": "satz_alle", "format": "reel", "fuehrt_zu": ""}]
+    assert "marketing.video_foliensatz_sichtbar('vibemind', kennung)" in db.sql[1]
 
 
 def test_fuer_arbeit_none_ohne_117(db, caplog):
@@ -623,6 +663,84 @@ def test_vorschlag_stand(db):
     with pytest.raises(HTTPException) as e:
         video_setup.vorschlag_stand("vibemind", "keine-uuid", "verworfen", "Betreiber")
     assert e.value.status_code == 422 and len(db.sql) == 2
+
+
+# --- Figur-Ordner einer geloeschten Marke (Aufgabe 3b, D) --------------------------------------------------------------
+
+def _figur_ordner(ablage, *namen):
+    for name in namen:
+        (ablage / "_figuren" / name).mkdir(parents=True)
+        (ablage / "_figuren" / name / "zu.png").write_bytes(b"png")
+
+
+def test_figuren_der_marke(db, ablage):
+    _figur_ordner(ablage, "eule")
+    db.antworten = [[{"kennung": "eule"}, {"kennung": "fuchs"}, {"kennung": "../x"}, "kaputt"]]
+    assert video_setup.figuren_der_marke("markeb") == ["eule", "fuchs"]
+    assert ("besitzer = 'markeb'" in db.sql[0] and "quelle = 'ablage'" in db.sql[0]
+            and "marketing.video_figuren" in db.sql[0])
+
+
+def test_figuren_der_marke_ohne_ordner_ohne_abfrage(db, ablage, monkeypatch):
+    # ohne Ordner _figuren (oder ohne Ablage) gibt es nichts zu entfernen: keine Abfrage
+    assert video_setup.figuren_der_marke("markeb") == [] and not db.sql
+    monkeypatch.delenv(medienablage.ENV)
+    assert video_setup.figuren_der_marke("markeb") == [] and not db.sql
+
+
+def test_figuren_der_marke_fehler_leer(db, ablage, caplog):
+    _figur_ordner(ablage, "eule")
+    db.fehler = [RuntimeError("psql failed: connection refused")]
+    with caplog.at_level(logging.INFO):
+        assert video_setup.figuren_der_marke("markeb") == []
+        assert video_setup.figuren_der_marke("Marke B") == []
+    assert len(db.sql) == 1 and len(caplog.records) == 2 and "markeb" not in caplog.text
+
+
+def test_entfernen_nur_genannte(db, ablage):
+    _figur_ordner(ablage, "eule", "eule_2", "fuchs", "tux")
+    assert video_setup.figuren_ordner_entfernen(["eule", "eule_2", "gibt_es_nicht"]) == 2
+    rest = sorted(p.name for p in (ablage / "_figuren").iterdir())
+    assert rest == ["fuchs", "tux"] and (ablage / "_figuren" / "tux" / "zu.png").is_file()
+    assert video_setup.figuren_ordner_entfernen([]) == 0 and not db.sql
+
+
+def test_entfernen_ohne_ablage(db, monkeypatch):
+    monkeypatch.delenv(medienablage.ENV, raising=False)
+    assert video_setup.figuren_ordner_entfernen(["eule"]) == 0
+
+
+def test_entfernen_prueft_pfad(db, ablage, caplog):
+    _figur_ordner(ablage, "eule")
+    (ablage / "geheim").mkdir()
+    (ablage / "geheim" / "a.txt").write_bytes(b"x")
+    (ablage / "_figuren" / "a").mkdir()
+    (ablage / "_figuren" / "a" / "b").mkdir()
+    with caplog.at_level(logging.INFO):
+        assert video_setup.figuren_ordner_entfernen(
+            ["..", "../geheim", "a/b", "a\\b", "Eule", "EULE", "", ".", None, 5, "e" * 31]) == 0
+    assert (ablage / "_figuren" / "eule" / "zu.png").is_file() and (ablage / "geheim" / "a.txt").is_file()
+    assert (ablage / "_figuren" / "a" / "b").is_dir() and (ablage / "_figuren").is_dir()
+    assert caplog.records and "geheim" not in caplog.text
+
+
+def test_entfernen_ueberspringt_verknuepfung(db, ablage, tmp_path, caplog):
+    ziel = tmp_path / "fremd"
+    ziel.mkdir()
+    (ziel / "zu.png").write_bytes(b"fremd")
+    (ablage / "_figuren").mkdir()
+    link = ablage / "_figuren" / "eule"
+    try:
+        os.symlink(ziel, link, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            pytest.skip("Das Betriebssystem laesst im Test keine Verknuepfung anlegen")
+        import _winapi
+        _winapi.CreateJunction(str(ziel), str(link))     # Windows ohne Recht fuer Symlinks: eine Junction
+    with caplog.at_level(logging.INFO):
+        assert video_setup.figuren_ordner_entfernen(["eule"]) == 0
+    assert (ziel / "zu.png").read_bytes() == b"fremd" and os.path.lexists(link)
+    assert caplog.records
 
 
 # --- Arbeiter: Figurbild --------------------------------------------------------------------------------------------

@@ -18,8 +18,9 @@ import pytest
 from spaces.marketing.scripts.migration_probe import zusammensetzen
 from spaces.marketing.tests.hilfen.wegwerf_pg import BIN_NAME, wegwerf_postgres
 from spaces.marketing.tests.test_migration_117 import (
-    DB, LOESCHEN, M096, M098, M099, M100, M101, M102, M106, M110, M112, M115, M116, M117, UNTERBAU_112, UNTERBAU_117,
-    VERIFY, WERK_SQL, _anlegen, _code_zeilen, _definition, _lauf, _ohne_kommentare, _ohne_rumpfe, _pruefe, _speichern,
+    ALT_SPEICHERN, DB, LOESCHEN, M096, M098, M099, M100, M101, M102, M106, M110, M112, M115, M116, M117, UNTERBAU_112,
+    UNTERBAU_117, VERIFY, WERK_SQL, _anlegen, _code_zeilen, _definition, _lauf, _ohne_kommentare, _ohne_rumpfe,
+    _pruefe, _speichern,
 )
 
 RUECKWEG = DB / "rueckweg" / "117_video_setup_zurueck.sql"
@@ -60,8 +61,12 @@ def test_rueckweg_nennt_alles_aus_117():
     oben = _ohne_rumpfe(_rueckweg())
     # genau das, was 117 anlegt, und nichts sonst
     drops = re.findall(r"^DROP\s+(TABLE|FUNCTION)\s+IF\s+EXISTS\s+([^;]+);$", oben, flags=re.MULTILINE)
+    # einzige benannte Ausnahme: die Alt-Signatur von video_setup_speichern (acht Parameter, frueher Stand des
+    # Zweigs), die 117 selbst abraeumt; der Rueckweg nimmt sie ebenfalls mit
+    assert ALT_SPEICHERN not in funktionen.values()
     assert sorted(drops) == sorted([("TABLE", f"marketing.{t}") for t in tabellen]
-                                   + [("FUNCTION", sig) for sig in funktionen.values()])
+                                   + [("FUNCTION", sig) for sig in funktionen.values()]
+                                   + [("FUNCTION", ALT_SPEICHERN)])
     assert len(re.findall(r"\bDROP\b", oben)) == len(drops) + len(spalten)
     for tabelle, spalte in spalten:
         assert f"ALTER TABLE marketing.{tabelle} DROP COLUMN IF EXISTS {spalte};" in oben, spalte
@@ -184,6 +189,28 @@ def test_rueckweg_zweimal(pg, stand116):
 @_OHNE_PG
 def test_117_nach_rueckweg_wieder_einspielbar(pg, stand116):
     assert "verify_117 ok" in pg.ausfuehren(zusammensetzen([str(M117), str(RUECKWEG), str(M117), str(VERIFY)]))
+    assert _stand(pg) == stand116
+
+
+ALT_ANLEGEN = f"CREATE FUNCTION {ALT_SPEICHERN} RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL::jsonb $$;"
+SPEICHERN_DA = ("SELECT p.oid::regprocedure::text AS x FROM pg_proc p "
+                "WHERE p.pronamespace = 'marketing'::regnamespace AND p.proname = 'video_setup_speichern' ORDER BY 1;")
+
+
+@_OHNE_PG
+def test_117_raeumt_alte_signatur_ab(pg, stand116):
+    """Ein frueher Stand des Zweigs liess video_setup_speichern mit acht Parametern liegen: 117 nimmt sie weg, danach
+    gibt es genau eine, die mit sechs Parametern. Der Rueckweg nimmt beide."""
+    assert _stand(pg) == stand116
+    pg.ausfuehren(ALT_ANLEGEN)
+    pg.ausfuehren(M117.read_text(encoding="utf-8"))
+    da = pg.ausfuehren(SPEICHERN_DA)
+    assert [z.strip() for z in da.splitlines() if "video_setup_speichern" in z] == [
+        "marketing.video_setup_speichern(text,text,text,boolean,text,text)"]
+    # derselbe Fall fuer den Rueckweg: die Alt-Signatur liegt neben der neuen
+    pg.ausfuehren(ALT_ANLEGEN)
+    pg.ausfuehren(_rueckweg())
+    assert "video_setup_speichern" not in pg.ausfuehren(SPEICHERN_DA)
     assert _stand(pg) == stand116
 
 

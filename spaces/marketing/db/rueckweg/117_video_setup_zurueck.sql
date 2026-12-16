@@ -5,6 +5,11 @@
 -- Figur je Clip. Entfernt genau, was 117 anlegt: die vier Tabellen samt Indizes, Regeln, Rechten und Startwert tux, die
 -- Spalte figur an video_szenen und die neuen Funktionen; pult_mandant_loeschen steht danach woertlich wie in 110.
 -- Wiederholbar, auch ohne 117 davor. Danach ist 117 wieder einspielbar (mit verify_117 wie gewohnt).
+-- Der Rueckweg sperrt video_szenen und mandanten kurz exklusiv; laeuft die Sperrfrist ab, bricht alles ab und kann
+-- wiederholt werden.
+-- Nur direkt nach 117; liegt danach eine Migration, die pult_mandant_loeschen neu schreibt, zuerst deren Rueckweg.
+-- video_setup_speichern faellt in beiden Fassungen: der heutigen (sechs Parameter) und der eines frueheren Stands
+-- dieses Zweigs mit den Ordnern (acht Parameter), die in einer geprobten Datenbank liegen kann.
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -145,8 +150,11 @@ END $$;
 
 -- Funktionen aus 117, mit voller Parameterliste (nichts anderes gleichen Namens)
 DROP FUNCTION IF EXISTS marketing.video_figur_nutzbar(text, text);
+DROP FUNCTION IF EXISTS marketing.video_foliensatz_sichtbar(text, text);
 DROP FUNCTION IF EXISTS marketing.video_setup_lesen(text);
+DROP FUNCTION IF EXISTS marketing.video_setup_speichern(text, text, text, boolean, text, text);
 DROP FUNCTION IF EXISTS marketing.video_setup_speichern(text, text, text, boolean, text, text[], text[], text);
+DROP FUNCTION IF EXISTS marketing.video_setup_ordner_zuteilen(text, text[], text[], text);
 DROP FUNCTION IF EXISTS marketing.video_setup_skill_setzen(text, text, text, text);
 DROP FUNCTION IF EXISTS marketing.video_gemeldet_setzen(text, jsonb);
 DROP FUNCTION IF EXISTS marketing.video_figuren_fuer(text);

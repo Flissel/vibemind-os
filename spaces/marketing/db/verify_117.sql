@@ -2,8 +2,8 @@
 -- Ueber scripts/migration_probe (117 + verify_117) werden die Zeilen BEGIN; und ROLLBACK; herausgenommen, dann laeuft
 -- alles in der umschliessenden Transaktion mit ROLLBACK. Kein COMMIT, kein VACUUM.
 -- Zwei Probe-Marken p117a und p117b (aktiv, direkt eingefuegt). Fremde Zeilen beruehrt die Probe nur in der
--- Transaktion: video_gemeldet_setzen ersetzt die gemeldeten Stimmen und Foliensaetze, der Besitzer von tux wird kurz
--- umgeschrieben; das ROLLBACK stellt beides wieder her.
+-- Transaktion: video_gemeldet_setzen ersetzt die gemeldeten Stimmen, Ordner und Foliensaetze, der Besitzer von tux
+-- wird kurz umgeschrieben; das ROLLBACK stellt beides wieder her.
 -- 117.1 Tabellen und Spalte, 117.2 Funktionen und Rechte, 117.3 Startwert, 117.4 Wirkung (Setup, Figuren, Meldung,
 -- Skill, Vorschlag, Clip), 117.5 Marke loeschen.
 BEGIN;
@@ -28,6 +28,12 @@ BEGIN
                   WHERE table_schema = 'marketing' AND table_name = 'video_setup' AND column_name = 'figur_verloren'
                     AND data_type = 'text' AND is_nullable = 'YES' AND column_default IS NULL) THEN
     RAISE EXCEPTION 'verify_117: (1) video_setup.figur_verloren fehlt oder falsch'; END IF;
+  IF (SELECT count(*) FROM information_schema.columns
+       WHERE table_schema = 'marketing' AND table_name = 'video_setup' AND is_nullable = 'YES'
+         AND column_default IS NULL
+         AND ((column_name = 'ordner_von' AND data_type = 'text')
+              OR (column_name = 'ordner_am' AND data_type = 'timestamp with time zone'))) <> 2 THEN
+    RAISE EXCEPTION 'verify_117: (1) video_setup.ordner_von oder ordner_am fehlt oder falsch'; END IF;
 END $$;
 
 -- 117.2: Funktionen da, Rueckgabetyp, nur fuer den Besitzer (wie 116); Tabellen ebenso zu
@@ -36,8 +42,10 @@ DECLARE f record; t text; r text;
 BEGIN
   FOR f IN SELECT * FROM (VALUES
       ('marketing.video_figur_nutzbar(text, text)', 'boolean'),
+      ('marketing.video_foliensatz_sichtbar(text, text)', 'boolean'),
       ('marketing.video_setup_lesen(text)', 'jsonb'),
-      ('marketing.video_setup_speichern(text, text, text, boolean, text, text[], text[], text)', 'jsonb'),
+      ('marketing.video_setup_speichern(text, text, text, boolean, text, text)', 'jsonb'),
+      ('marketing.video_setup_ordner_zuteilen(text, text[], text[], text)', 'jsonb'),
       ('marketing.video_setup_skill_setzen(text, text, text, text)', 'jsonb'),
       ('marketing.video_gemeldet_setzen(text, jsonb)', 'integer'),
       ('marketing.video_figuren_fuer(text)', 'jsonb'),
@@ -57,6 +65,10 @@ BEGIN
         RAISE EXCEPTION 'verify_117: (2) % darf % ausfuehren', r, f.sig; END IF;
     END LOOP;
   END LOOP;
+  -- die Fassung eines frueheren Stands (acht Parameter, mit den Ordnern) ist weg
+  IF to_regprocedure('marketing.video_setup_speichern(text, text, text, boolean, text, text[], text[], text)')
+     IS NOT NULL THEN
+    RAISE EXCEPTION 'verify_117: (2) alte video_setup_speichern mit Ordnern liegt noch'; END IF;
   FOREACH t IN ARRAY ARRAY['video_figuren', 'video_setup', 'video_gemeldet', 'video_figur_vorschlaege'] LOOP
     FOREACH r IN ARRAY ARRAY['public', 'anon', 'authenticated', 'sales_app'] LOOP
       IF (r = 'public' OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r))
@@ -87,27 +99,46 @@ BEGIN
        'figur', NULL::jsonb, 'ohne_figur', false, 'stimme', NULL::text, 'bild_ordner', '[]'::jsonb,
        'code_ordner', '[]'::jsonb, 'skills', '{}'::jsonb, 'hinweise', '[]'::jsonb) THEN
     RAISE EXCEPTION 'verify_117: (4) leeres Setup falsch'; END IF;
+  -- Ordner teilt der Betreiber zu, nur gemeldete; Speichern laesst sie samt ordner_von und ordner_am stehen
+  PERFORM marketing.video_gemeldet_setzen('bild_ordner', '[{"kennung": "p117_bilder"}]');
+  r := marketing.video_setup_ordner_zuteilen('p117a', '{p117_bilder}', '{}', 'verify_117 Ausrollen');
+  IF r->'bild_ordner' IS DISTINCT FROM '["p117_bilder"]'::jsonb OR r->'code_ordner' <> '[]'::jsonb THEN
+    RAISE EXCEPTION 'verify_117: (4) zuteilen %', r; END IF;
+  BEGIN
+    PERFORM marketing.video_setup_ordner_zuteilen('p117a', '{p117_fremd}', '{}', 'verify_117');
+    RAISE EXCEPTION 'verify_117: (4) nicht gemeldeter Ordner angenommen';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM IS DISTINCT FROM 'Video-Setup: Ungültiger Ordner-Name.' THEN RAISE; END IF;
+  END;
   -- eigene Figur anlegen und speichern
   k := marketing.video_figur_anlegen('p117_fig', 'Probe', 'p117a', 3::smallint, repeat('a', 64), NULL, 'verify_117');
   IF k IS DISTINCT FROM 'p117_fig' OR NOT marketing.video_figur_nutzbar('p117_fig', 'p117a')
      OR marketing.video_figur_nutzbar('p117_fig', 'p117b') THEN
     RAISE EXCEPTION 'verify_117: (4) anlegen oder nutzbar falsch'; END IF;
-  r := marketing.video_setup_speichern('p117a', 'erklaer', 'p117_fig', false, 'standard', '{p117_bilder}', '{}',
-                                       'verify_117');
+  r := marketing.video_setup_speichern('p117a', 'erklaer', 'p117_fig', false, 'standard', 'verify_117');
   IF r IS DISTINCT FROM marketing.video_setup_lesen('p117a') OR r->>'foliensatz' IS DISTINCT FROM 'erklaer'
      OR r->'figur'->>'kennung' IS DISTINCT FROM 'p117_fig' OR r->>'stimme' IS DISTINCT FROM 'standard'
      OR r->'bild_ordner' IS DISTINCT FROM '["p117_bilder"]'::jsonb OR r->'hinweise' <> '[]'::jsonb THEN
     RAISE EXCEPTION 'verify_117: (4) speichern %', r; END IF;
+  IF NOT EXISTS (SELECT 1 FROM marketing.video_setup WHERE mandant = 'p117a' AND ordner_von = 'verify_117 Ausrollen'
+                    AND ordner_am IS NOT NULL AND geaendert_von = 'verify_117') THEN
+    RAISE EXCEPTION 'verify_117: (4) ordner_von nach Speichern falsch'; END IF;
   -- fremde Figur: erst nach Freigabe waehlbar; zuruecknehmen zeigt null mit Hinweis
   BEGIN
-    PERFORM marketing.video_setup_speichern('p117b', NULL, 'p117_fig', false, NULL, '{}', '{}', 'verify_117');
+    PERFORM marketing.video_setup_speichern('p117b', NULL, 'p117_fig', false, NULL, 'verify_117');
     RAISE EXCEPTION 'verify_117: (4) fremde Figur angenommen';
   EXCEPTION WHEN raise_exception THEN
     IF SQLERRM IS DISTINCT FROM 'Video-Setup: Diese Figur ist für die Marke nicht wählbar.' THEN RAISE; END IF;
   END;
   IF marketing.video_figur_freigabe_setzen('p117_fig', 'p117a', true, 'verify_117') <> 0 THEN
     RAISE EXCEPTION 'verify_117: (4) Freigabe zaehlt falsch'; END IF;
-  PERFORM marketing.video_setup_speichern('p117b', NULL, 'p117_fig', false, NULL, '{}', '{}', 'verify_117');
+  PERFORM marketing.video_setup_speichern('p117b', NULL, 'p117_fig', false, NULL, 'verify_117');
+  -- die andere Marke sieht die Figur mit eigen false, nie ihren Besitzer
+  r := marketing.video_figuren_fuer('p117b');
+  IF NOT r->'waehlbar' @> '[{"kennung": "p117_fig", "eigen": false}]'::jsonb OR strpos(r::text, 'p117a') > 0
+     OR strpos(marketing.video_setup_lesen('p117b')::text, 'p117a') > 0
+     OR NOT marketing.video_figuren_fuer('p117a')->'eigene' @> '[{"kennung": "p117_fig", "eigen": true}]'::jsonb THEN
+    RAISE EXCEPTION 'verify_117: (4) Figuren nennen den Besitzer %', r; END IF;
   IF marketing.video_figur_freigabe_setzen('p117_fig', 'p117a', false, 'verify_117') <> 1 THEN
     RAISE EXCEPTION 'verify_117: (4) Zuruecknehmen zaehlt falsch'; END IF;
   r := marketing.video_setup_lesen('p117b');
@@ -119,10 +150,27 @@ BEGIN
   n := marketing.video_gemeldet_setzen('stimme', '[{"kennung": "P117Probe0001", "name": "Probe",
          "angaben": {"art": "premade", "sprache": "de", "probe": ""}}]');
   IF n <> 1 THEN RAISE EXCEPTION 'verify_117: (4) Meldung Stimme'; END IF;
-  n := marketing.video_gemeldet_setzen('foliensatz', '[{"kennung": "p117_satz", "angaben": {"format": "reel"}}]');
-  IF n <> 1 THEN RAISE EXCEPTION 'verify_117: (4) Meldung Foliensatz'; END IF;
-  r := marketing.video_setup_speichern('p117a', 'p117_satz', NULL, true, 'konto:P117Probe0001', '{}', '{}',
-                                       'verify_117');
+  -- Foliensatz: allen (allgemein) oder einer Marke; fuer jede andere gilt er als nicht gemeldet
+  n := marketing.video_gemeldet_setzen('foliensatz', '[{"kennung": "p117_satz", "angaben": {"format": "reel",
+         "mandant": "allgemein"}}, {"kennung": "p117_satz_b", "angaben": {"format": "reel", "mandant": "p117b"}}]');
+  IF n <> 2 THEN RAISE EXCEPTION 'verify_117: (4) Meldung Foliensatz'; END IF;
+  IF NOT marketing.video_foliensatz_sichtbar('p117a', 'p117_satz')
+     OR marketing.video_foliensatz_sichtbar('p117a', 'p117_satz_b')
+     OR NOT marketing.video_foliensatz_sichtbar('p117b', 'p117_satz_b') THEN
+    RAISE EXCEPTION 'verify_117: (4) Foliensatz sichtbar falsch'; END IF;
+  BEGIN
+    PERFORM marketing.video_setup_speichern('p117a', 'p117_satz_b', NULL, false, NULL, 'verify_117');
+    RAISE EXCEPTION 'verify_117: (4) fremder Foliensatz angenommen';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM IS DISTINCT FROM 'Video-Setup: Unbekannter Foliensatz.' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM marketing.video_gemeldet_setzen('foliensatz', '[{"kennung": "p117_satz", "angaben": {"format": "reel"}}]');
+    RAISE EXCEPTION 'verify_117: (4) Foliensatz ohne mandant angenommen';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM IS DISTINCT FROM 'Meldung: Ungültiger Eintrag.' THEN RAISE; END IF;
+  END;
+  r := marketing.video_setup_speichern('p117a', 'p117_satz', NULL, true, 'konto:P117Probe0001', 'verify_117');
   IF r->>'stimme' IS DISTINCT FROM 'konto:P117Probe0001' OR r->>'foliensatz' IS DISTINCT FROM 'p117_satz'
      OR r->>'ohne_figur' IS DISTINCT FROM 'true' THEN
     RAISE EXCEPTION 'verify_117: (4) gemeldete Werte nicht gespeichert %', r; END IF;
@@ -134,12 +182,27 @@ BEGIN
   END;
   IF NOT EXISTS (SELECT 1 FROM marketing.video_gemeldet WHERE art = 'stimme' AND kennung = 'P117Probe0001') THEN
     RAISE EXCEPTION 'verify_117: (4) abgelehnte Meldung hat geschrieben'; END IF;
-  -- Skill je Format
-  r := marketing.video_setup_skill_setzen('p117a', 'erklaervideo', 'p117-skill', 'verify_117');
-  IF r->'skills' IS DISTINCT FROM '{"erklaervideo": "p117-skill"}'::jsonb THEN
+  -- Skill je Format: nur ein sichtbarer
+  r := marketing.video_setup_skill_setzen('p117a', 'erklaervideo', 'p117_satz', 'verify_117');
+  IF r->'skills' IS DISTINCT FROM '{"erklaervideo": "p117_satz"}'::jsonb THEN
     RAISE EXCEPTION 'verify_117: (4) Skill %', r; END IF;
+  BEGIN
+    PERFORM marketing.video_setup_skill_setzen('p117a', 'reel', 'p117_satz_b', 'verify_117');
+    RAISE EXCEPTION 'verify_117: (4) fremder Skill angenommen';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM IS DISTINCT FROM 'Video-Setup: Unbekannter Foliensatz.' THEN RAISE; END IF;
+  END;
+  -- der Skill gehoert jetzt der anderen Marke: Foliensatz null, Skill fehlt, Hinweise ohne Namen; die Wahl bleibt
+  PERFORM marketing.video_gemeldet_setzen('foliensatz', '[{"kennung": "p117_satz", "angaben": {"format": "reel",
+            "mandant": "p117b"}}]');
+  r := marketing.video_setup_lesen('p117a');
+  IF r->'foliensatz' <> 'null'::jsonb OR r->'skills' <> '{}'::jsonb
+     OR r->'hinweise' <> '["foliensatz_nicht_gemeldet", "skill_nicht_gemeldet"]'::jsonb OR strpos(r::text, 'p117b') > 0
+     OR (SELECT foliensatz FROM marketing.video_setup WHERE mandant = 'p117a') IS DISTINCT FROM 'p117_satz' THEN
+    RAISE EXCEPTION 'verify_117: (4) nicht sichtbarer Skill %', r; END IF;
   r := marketing.video_setup_skill_setzen('p117a', 'erklaervideo', NULL, 'verify_117');
-  IF r->'skills' <> '{}'::jsonb THEN RAISE EXCEPTION 'verify_117: (4) Skill nicht geloescht'; END IF;
+  IF r->'skills' <> '{}'::jsonb OR (SELECT skills FROM marketing.video_setup WHERE mandant = 'p117a') <> '{}'::jsonb THEN
+    RAISE EXCEPTION 'verify_117: (4) Skill nicht geloescht'; END IF;
   -- Vorschlag
   v := marketing.video_figur_vorschlag_anlegen('p117a', 'Probe-Figur', 'Probe', '', 'verify_117');
   IF NOT marketing.video_figuren_fuer('p117a')->'vorschlaege' @> jsonb_build_array(jsonb_build_object('id', v)) THEN
@@ -153,14 +216,14 @@ BEGIN
   k := marketing.video_figur_anlegen('p117_fig2', 'Probe 2', 'p117b', 1::smallint, repeat('b', 64), '', 'verify_117');
   -- p117a waehlt sie; nach dem Loeschen sieht p117a den Hinweis, bis sie neu speichert
   PERFORM marketing.video_figur_freigabe_setzen('p117_fig2', 'p117b', true, 'verify_117');
-  PERFORM marketing.video_setup_speichern('p117a', NULL, 'p117_fig2', false, NULL, '{}', '{}', 'verify_117');
+  PERFORM marketing.video_setup_speichern('p117a', NULL, 'p117_fig2', false, NULL, 'verify_117');
   n := marketing.video_figur_loeschen('p117_fig2', 'p117b', 'verify_117');
   IF n <> 1 OR EXISTS (SELECT 1 FROM marketing.video_figuren WHERE kennung = 'p117_fig2') THEN
     RAISE EXCEPTION 'verify_117: (4) loeschen'; END IF;
   r := marketing.video_setup_lesen('p117a');
   IF r->'figur' <> 'null'::jsonb OR r->'hinweise' <> '["figur_nicht_mehr_erlaubt"]'::jsonb THEN
     RAISE EXCEPTION 'verify_117: (4) Hinweis nach Loeschen fehlt %', r; END IF;
-  r := marketing.video_setup_speichern('p117a', NULL, NULL, false, NULL, '{}', '{}', 'verify_117');
+  r := marketing.video_setup_speichern('p117a', NULL, NULL, false, NULL, 'verify_117');
   IF r->'hinweise' <> '[]'::jsonb THEN RAISE EXCEPTION 'verify_117: (4) Hinweis nach Speichern %', r; END IF;
   -- Figur je Clip: unbekannte Szene und falscher Name aendern nichts
   IF marketing.video_clip_figur_setzen(md5('verify_117/unbekannt')::uuid, 0, 'tux')

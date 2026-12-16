@@ -9,22 +9,31 @@
 --      eingetragener Besitzer bleibt. Eine Marke darf eine Figur nutzen, wenn sie ihr gehoert, wenn sie freigegeben ist
 --      oder wenn sie keinen Besitzer hat (video_figur_nutzbar).
 --   2) marketing.video_setup: eine Zeile je Marke, geschrieben nur ueber die Funktionen. NULL heisst Vorgabe des
---      Rechners (Foliensatz, Figur) bzw. Stimme des Markenprofils; ohne_figur = ausdruecklich keine Figur; eine leere
---      Ordner-Liste heisst keine Ordner; skills = je Format der Standard-Skill der Marke. Eine Marke ohne Zeile hat ein
---      leeres Setup. Die Vorgaben des Rechners loest die Datenbank nicht auf.
+--      Rechners (Foliensatz, Figur) bzw. Stimme des Markenprofils; ohne_figur = ausdruecklich keine Figur;
+--      skills = je Format der Standard-Skill der Marke. Die Ordner sind die Zuteilung des Betreibers (leer: keine),
+--      dazu wer und wann zugeteilt hat (ordner_von, ordner_am); die Marke kann sie weder setzen noch ueberschreiben.
+--      Eine Marke ohne Zeile hat ein leeres Setup. Die Vorgaben des Rechners loest die Datenbank nicht auf.
 --   3) marketing.video_gemeldet: was der PC meldet (Stimmen des Kontos mit Art, Sprache und Adresse der Hoerprobe,
---      Ordner-Namen, Foliensaetze mit Format und Ziel), je Art in einem Zug ersetzt. Nur Kennungen und Namen, nie
---      Pfade, nie Schluessel.
+--      Ordner-Namen, Foliensaetze mit Format, Ziel und mandant), je Art in einem Zug ersetzt. Nur Kennungen und Namen,
+--      nie Pfade, nie Schluessel. Ein Foliensatz gehoert allen (mandant 'allgemein') oder einer Marke (ihre Kennung;
+--      sie muss nicht bestehen) und ist nur fuer diese sichtbar (video_foliensatz_sichtbar).
+--   Marken sehen einander nicht: keine Antwort, kein Hinweis und kein Satz der Funktionen nennt eine andere Marke,
+--      einen fremden Skill oder einen Ordner, der nur einer anderen Marke zugeteilt ist.
 --   4) marketing.video_figur_vorschlaege: Vorschlaege des Agenten fuer eine Figur. Sie bestellen nichts.
 --   5) video_szenen.figur: die Figur, mit der der Clip gebaut wurde (neben stimme und engine aus 099), gesetzt ueber
 --      video_clip_figur_setzen. Keine vorhandene Funktion wird ersetzt.
---   6) Lesen und Speichern: video_setup_lesen, video_setup_speichern, video_setup_skill_setzen. Eine gewaehlte Figur,
---      die die Marke nicht mehr nutzen darf, liest sich als null mit Hinweis figur_nicht_mehr_erlaubt; die Wahl bleibt
---      stehen und gilt wieder, sobald die Figur wieder freigegeben ist. Wurde die gewaehlte Figur geloescht, steht
---      ihre Kennung in figur_verloren und derselbe Hinweis bleibt, bis die Marke neu speichert (das leert ihn).
+--   6) Lesen und Speichern: video_setup_lesen, video_setup_speichern (ohne Ordner), video_setup_skill_setzen,
+--      video_setup_ordner_zuteilen (nur gemeldete Namen; ohne Route, beim Ausrollen von Hand), dazu
+--      video_foliensatz_sichtbar. Eine gewaehlte Figur, die die Marke nicht mehr nutzen darf, liest sich als null mit
+--      Hinweis figur_nicht_mehr_erlaubt; die Wahl bleibt stehen und gilt wieder, sobald die Figur wieder freigegeben
+--      ist. Wurde die gewaehlte Figur geloescht, steht ihre Kennung in figur_verloren und derselbe Hinweis bleibt, bis
+--      die Marke neu speichert (das leert ihn). Ebenso ein gewaehlter Foliensatz, der fuer die Marke nicht (mehr)
+--      gemeldet ist: null mit Hinweis foliensatz_nicht_gemeldet; ein solcher Skill je Format fehlt in skills, Hinweis
+--      skill_nicht_gemeldet (einmal, ohne Namen). Speichern und Skill setzen nehmen nur einen sichtbaren an.
 --   7) Melden: video_gemeldet_setzen. Hoechstens 500 Stimmen, 50 je Ordner-Art, 100 Foliensaetze; ein ungueltiger
 --      Eintrag lehnt die ganze Meldung ab.
---   8) Figuren: video_figuren_fuer, video_figur_anlegen (Quelle ablage, hoechstens 20 je Marke),
+--   8) Figuren: video_figuren_fuer (je Figur eigen, nie der Besitzer einer fremden), video_figur_anlegen (Quelle
+--      ablage, hoechstens 20 je Marke),
 --      video_figur_freigabe_setzen und video_figur_loeschen (nur der Besitzer, Loeschen nur bei ablage; Rueckgabe:
 --      Zahl der anderen Marken, die sie gewaehlt hatten), video_figur_besitzer_setzen (nur haus, fuer die
 --      Ausroll-Liste), video_figur_vorschlag_anlegen (hoechstens 20 offene je Marke), video_figur_vorschlag_stand.
@@ -79,8 +88,11 @@ CREATE TABLE IF NOT EXISTS marketing.video_setup (
     figur_verloren text,
     stimme        text CONSTRAINT video_setup_stimme_chk
                   CHECK (stimme ~ '^[a-z0-9][a-z0-9_-]{0,31}$' OR stimme ~ '^konto:[A-Za-z0-9]{8,64}$'),
+    -- Zuteilung des Betreibers (video_setup_ordner_zuteilen); NULL bei ordner_von/ordner_am: nie zugeteilt
     bild_ordner   text[] NOT NULL DEFAULT '{}',
     code_ordner   text[] NOT NULL DEFAULT '{}',
+    ordner_von    text,
+    ordner_am     timestamptz,
     skills        jsonb NOT NULL DEFAULT '{}'::jsonb
                   CONSTRAINT video_setup_skills_chk CHECK (jsonb_typeof(skills) = 'object'),
     geaendert_am  timestamptz NOT NULL DEFAULT now(),
@@ -134,13 +146,24 @@ LANGUAGE sql STABLE AS $$
                     WHERE kennung = p_kennung AND (besitzer IS NULL OR besitzer = p_mandant OR freigegeben));
 $$;
 
--- Setup einer Marke lesen. Ohne Zeile lauter Leerwerte; nur lesen, keine Sperre.
+-- Darf die Marke einen gemeldeten Foliensatz (Skill) waehlen? Er gehoert allen oder ihr. Die Foliensaetze des Hauses
+-- sind nie gemeldet und stehen hier nicht.
+CREATE OR REPLACE FUNCTION marketing.video_foliensatz_sichtbar(p_mandant text, p_name text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (SELECT 1 FROM marketing.video_gemeldet
+                    WHERE art = 'foliensatz' AND kennung = p_name AND angaben->>'mandant' IN ('allgemein', p_mandant));
+$$;
+
+-- Setup einer Marke lesen. Ohne Zeile lauter Leerwerte; nur lesen, keine Sperre. Was die Marke nicht (mehr) nutzen
+-- darf, fehlt in der Rueckgabe und steht als Hinweis da (ohne Namen); die gespeicherte Wahl bleibt.
 CREATE OR REPLACE FUNCTION marketing.video_setup_lesen(p_mandant text) RETURNS jsonb
 LANGUAGE plpgsql STABLE AS $$
 DECLARE
     v_s marketing.video_setup;
     v_f marketing.video_figuren;
     v_figur jsonb := 'null'::jsonb;
+    v_foliensatz text;
+    v_skills jsonb;
     v_hinweise jsonb := '[]'::jsonb;
 BEGIN
     SELECT * INTO v_s FROM marketing.video_setup WHERE mandant = p_mandant;
@@ -163,27 +186,44 @@ BEGIN
         -- die gewaehlte Figur wurde geloescht; der Satz steht, bis die Marke neu speichert
         v_hinweise := '["figur_nicht_mehr_erlaubt"]'::jsonb;
     END IF;
-    RETURN jsonb_build_object('foliensatz', v_s.foliensatz, 'figur', v_figur, 'ohne_figur', v_s.ohne_figur,
+    -- Foliensatz und Skills je Format: ein nicht (mehr) sichtbarer Skill wird nicht still weiter verwendet
+    v_foliensatz := v_s.foliensatz;
+    IF v_foliensatz IS NOT NULL AND v_foliensatz NOT IN ('standard', 'erklaer')
+       AND NOT marketing.video_foliensatz_sichtbar(p_mandant, v_foliensatz) THEN
+        v_foliensatz := NULL;
+        v_hinweise := v_hinweise || '["foliensatz_nicht_gemeldet"]'::jsonb;
+    END IF;
+    v_skills := coalesce((SELECT jsonb_object_agg(k.key, k.value) FROM jsonb_each(v_s.skills) k
+                           WHERE marketing.video_foliensatz_sichtbar(p_mandant, k.value #>> '{}')), '{}'::jsonb);
+    IF v_skills <> v_s.skills THEN
+        v_hinweise := v_hinweise || '["skill_nicht_gemeldet"]'::jsonb;
+    END IF;
+    RETURN jsonb_build_object('foliensatz', v_foliensatz, 'figur', v_figur, 'ohne_figur', v_s.ohne_figur,
                               'stimme', v_s.stimme, 'bild_ordner', to_jsonb(v_s.bild_ordner),
-                              'code_ordner', to_jsonb(v_s.code_ordner), 'skills', v_s.skills,
+                              'code_ordner', to_jsonb(v_s.code_ordner), 'skills', v_skills,
                               'hinweise', v_hinweise);
 END $$;
 
--- Setup speichern (Markenseite). Ueberschreibt alles ausser skills; Rueckgabe wie video_setup_lesen.
+-- Ein frueher Stand dieses Zweigs legte video_setup_speichern mit den Ordnern an (acht Parameter). CREATE OR REPLACE
+-- ersetzt nur dieselbe Signatur; ohne dieses DROP blieben in einer schon geprobten Datenbank zwei Fassungen stehen,
+-- und die alte setzte weiter Ordner.
+DROP FUNCTION IF EXISTS marketing.video_setup_speichern(text, text, text, boolean, text, text[], text[], text);
+
+-- Setup speichern (Markenseite). Ueberschreibt Foliensatz, Figur und Stimme; Skills und die zugeteilten Ordner
+-- (mit ordner_von, ordner_am) bleiben, beim ersten Speichern sind die Ordner leer. Rueckgabe wie video_setup_lesen.
 CREATE OR REPLACE FUNCTION marketing.video_setup_speichern(p_mandant text, p_foliensatz text, p_figur text, p_ohne_figur boolean, p_stimme text,
-    p_bild_ordner text[], p_code_ordner text[], p_von text) RETURNS jsonb
+    p_von text) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE
     v_von text := btrim(coalesce(p_von, ''));
-    v_bild text[];
-    v_code text[];
 BEGIN
     PERFORM 1 FROM marketing.mandanten WHERE id = p_mandant AND aktiv FOR NO KEY UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Unbekannte oder inaktive Marke'; END IF;
     IF v_von = '' THEN RAISE EXCEPTION 'Ohne Namen kein Speichern'; END IF;
-    -- Foliensatz: einer des Hauses oder ein gemeldeter Skill
+    -- Foliensatz: einer des Hauses oder ein fuer die Marke sichtbarer Skill; ein fremder bekommt denselben Satz wie
+    -- ein nie gemeldeter
     IF p_foliensatz IS NOT NULL AND p_foliensatz NOT IN ('standard', 'erklaer')
-       AND NOT EXISTS (SELECT 1 FROM marketing.video_gemeldet WHERE art = 'foliensatz' AND kennung = p_foliensatz) THEN
+       AND NOT marketing.video_foliensatz_sichtbar(p_mandant, p_foliensatz) THEN
         RAISE EXCEPTION 'Video-Setup: Unbekannter Foliensatz.'; END IF;
     IF p_figur IS NOT NULL AND coalesce(p_ohne_figur, false) THEN
         RAISE EXCEPTION 'Video-Setup: Entweder eine Figur oder ohne Figur.'; END IF;
@@ -194,27 +234,57 @@ BEGIN
        AND NOT (p_stimme ~ '^konto:' AND EXISTS (SELECT 1 FROM marketing.video_gemeldet
                                                   WHERE art = 'stimme' AND kennung = substr(p_stimme, 7))) THEN
         RAISE EXCEPTION 'Video-Setup: Unbekannte Stimme.'; END IF;
-    -- Ordner: nur Namen nach dem Muster; ob der Rechner sie kennt, entscheidet der Arbeiter
-    IF EXISTS (SELECT 1 FROM unnest(coalesce(p_bild_ordner, '{}') || coalesce(p_code_ordner, '{}')) o
-                WHERE o IS NULL OR o !~ '^[a-z0-9_]{1,30}$') THEN
+    -- figur_verloren immer leer: wer speichert, hat den Hinweis gesehen
+    INSERT INTO marketing.video_setup (mandant, foliensatz, figur, ohne_figur, figur_verloren, stimme, geaendert_am,
+                                       geaendert_von)
+    VALUES (p_mandant, p_foliensatz, p_figur, coalesce(p_ohne_figur, false), NULL, p_stimme, now(), v_von)
+    ON CONFLICT (mandant) DO UPDATE
+       SET foliensatz = EXCLUDED.foliensatz, figur = EXCLUDED.figur, ohne_figur = EXCLUDED.ohne_figur,
+           figur_verloren = NULL, stimme = EXCLUDED.stimme, geaendert_am = now(),
+           geaendert_von = EXCLUDED.geaendert_von;
+    RETURN marketing.video_setup_lesen(p_mandant);
+END $$;
+
+-- Ordner einer Marke zuteilen (Betreiber, beim Ausrollen von Hand; keine Route der API). Setzt beide Listen samt
+-- ordner_von und ordner_am, sonst nichts; ohne Setup entsteht die Zeile mit Leerwerten. Nur Namen, die der Rechner
+-- fuer ihre Art gemeldet hat. Rechte wie die Nachbarn: REVOKE ALL FROM PUBLIC, kein GRANT; damit ruft sie nur die
+-- Rolle, mit der der Betreiber beim Ausrollen an der Datenbank arbeitet und mit der die API verbindet (Besitzer).
+-- Rueckgabe wie video_setup_lesen.
+CREATE OR REPLACE FUNCTION marketing.video_setup_ordner_zuteilen(p_mandant text, p_bild_ordner text[], p_code_ordner text[],
+    p_von text) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_von text := btrim(coalesce(p_von, ''));
+    v_bild text[];
+    v_code text[];
+BEGIN
+    PERFORM 1 FROM marketing.mandanten WHERE id = p_mandant AND aktiv FOR NO KEY UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Unbekannte oder inaktive Marke'; END IF;
+    IF v_von = '' THEN RAISE EXCEPTION 'Ohne Namen kein Speichern'; END IF;
+    IF EXISTS (SELECT 1 FROM unnest(coalesce(p_bild_ordner, '{}')) o
+                WHERE o IS NULL OR o !~ '^[a-z0-9_]{1,30}$'
+                   OR NOT EXISTS (SELECT 1 FROM marketing.video_gemeldet WHERE art = 'bild_ordner' AND kennung = o))
+       OR EXISTS (SELECT 1 FROM unnest(coalesce(p_code_ordner, '{}')) o
+                   WHERE o IS NULL OR o !~ '^[a-z0-9_]{1,30}$'
+                      OR NOT EXISTS (SELECT 1 FROM marketing.video_gemeldet WHERE art = 'code_ordner' AND kennung = o))
+    THEN
         RAISE EXCEPTION 'Video-Setup: Ungültiger Ordner-Name.'; END IF;
     v_bild := ARRAY(SELECT DISTINCT o FROM unnest(coalesce(p_bild_ordner, '{}')) o ORDER BY o);
     v_code := ARRAY(SELECT DISTINCT o FROM unnest(coalesce(p_code_ordner, '{}')) o ORDER BY o);
     IF cardinality(v_bild) > 20 OR cardinality(v_code) > 20 THEN
         RAISE EXCEPTION 'Video-Setup: Höchstens 20 Ordner je Art.'; END IF;
-    -- figur_verloren immer leer: wer speichert, hat den Hinweis gesehen
-    INSERT INTO marketing.video_setup (mandant, foliensatz, figur, ohne_figur, figur_verloren, stimme, bild_ordner,
-                                       code_ordner, geaendert_am, geaendert_von)
-    VALUES (p_mandant, p_foliensatz, p_figur, coalesce(p_ohne_figur, false), NULL, p_stimme, v_bild, v_code, now(),
-            v_von)
+    -- geaendert_am/geaendert_von nur beim Anlegen der Zeile: sie gehoeren zum Speichern der Marke
+    INSERT INTO marketing.video_setup (mandant, bild_ordner, code_ordner, ordner_von, ordner_am, geaendert_am,
+                                       geaendert_von)
+    VALUES (p_mandant, v_bild, v_code, v_von, now(), now(), v_von)
     ON CONFLICT (mandant) DO UPDATE
-       SET foliensatz = EXCLUDED.foliensatz, figur = EXCLUDED.figur, ohne_figur = EXCLUDED.ohne_figur,
-           figur_verloren = NULL, stimme = EXCLUDED.stimme, bild_ordner = EXCLUDED.bild_ordner,
-           code_ordner = EXCLUDED.code_ordner, geaendert_am = now(), geaendert_von = EXCLUDED.geaendert_von;
+       SET bild_ordner = EXCLUDED.bild_ordner, code_ordner = EXCLUDED.code_ordner, ordner_von = EXCLUDED.ordner_von,
+           ordner_am = EXCLUDED.ordner_am;
     RETURN marketing.video_setup_lesen(p_mandant);
 END $$;
 
--- Standard-Skill der Marke fuer ein Format setzen (NULL loescht den Eintrag). Rueckgabe wie video_setup_lesen.
+-- Standard-Skill der Marke fuer ein Format setzen (NULL loescht den Eintrag); nur ein fuer die Marke sichtbarer
+-- Skill, sonst derselbe Satz wie fuer einen nicht gemeldeten Foliensatz. Rueckgabe wie video_setup_lesen.
 CREATE OR REPLACE FUNCTION marketing.video_setup_skill_setzen(p_mandant text, p_format text, p_skill text, p_von text) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -227,6 +297,8 @@ BEGIN
         RAISE EXCEPTION 'Video-Setup: Unbekanntes Format.'; END IF;
     IF p_skill IS NOT NULL AND (p_skill !~ '^[a-z0-9][a-z0-9_-]{0,39}$' OR p_skill IN ('standard', 'erklaer')) THEN
         RAISE EXCEPTION 'Video-Setup: Ungültiger Skill-Name.'; END IF;
+    IF p_skill IS NOT NULL AND NOT marketing.video_foliensatz_sichtbar(p_mandant, p_skill) THEN
+        RAISE EXCEPTION 'Video-Setup: Unbekannter Foliensatz.'; END IF;
     INSERT INTO marketing.video_setup AS s (mandant, skills, geaendert_am, geaendert_von)
     VALUES (p_mandant, CASE WHEN p_skill IS NULL THEN '{}'::jsonb ELSE jsonb_build_object(p_format, p_skill) END,
             now(), v_von)
@@ -257,7 +329,8 @@ BEGIN
         WHEN 'bild_ordner', 'code_ordner' THEN
             v_grenze := 50; v_muster := '^[a-z0-9_]{1,30}$'; v_felder := '{}';
         WHEN 'foliensatz' THEN
-            v_grenze := 100; v_muster := '^[a-z0-9][a-z0-9_-]{0,39}$'; v_felder := ARRAY['format', 'fuehrt_zu'];
+            v_grenze := 100; v_muster := '^[a-z0-9][a-z0-9_-]{0,39}$';
+            v_felder := ARRAY['format', 'fuehrt_zu', 'mandant'];
         ELSE
             RAISE EXCEPTION 'Meldung: Unbekannte Art.';
     END CASE;
@@ -282,7 +355,10 @@ BEGIN
            OR NOT (coalesce(v_angaben->>'probe', '') = ''
                    OR (char_length(v_angaben->>'probe') <= 500 AND v_angaben->>'probe' ~ '^https://\S+$'))
            OR (v_angaben ? 'format' AND v_angaben->>'format' NOT IN ('erklaervideo', 'reel', 'podcast'))
-           OR char_length(coalesce(v_angaben->>'fuehrt_zu', '')) > 200 THEN
+           OR char_length(coalesce(v_angaben->>'fuehrt_zu', '')) > 200
+           -- Foliensatz: wem er gehoert, Pflicht; 'allgemein' (alle) oder eine Kennung wie die einer Marke (Muster der
+           -- API fuer Marken; 'allgemein' passt hinein), die Marke muss nicht bestehen
+           OR (p_art = 'foliensatz' AND coalesce(v_angaben->>'mandant', '') !~ '^[a-z][a-z0-9_-]{0,40}$') THEN
             RAISE EXCEPTION 'Meldung: Ungültiger Eintrag.';
         END IF;
         v_neu := v_neu || jsonb_build_array(jsonb_build_object('kennung', v_kennung, 'name', v_name,
@@ -298,13 +374,14 @@ BEGIN
 END $$;
 
 -- 8) Figuren einer Marke: eigene (mit gewaehlt_von = Zahl anderer Marken, die sie gewaehlt haben), waehlbare fremde
---    und offene Vorschlaege. Nur lesen.
+--    und offene Vorschlaege. Je Figur eigen (true nur bei den eigenen); wem eine fremde gehoert, steht nie darin.
+--    Nur lesen.
 CREATE OR REPLACE FUNCTION marketing.video_figuren_fuer(p_mandant text) RETURNS jsonb
 LANGUAGE sql STABLE AS $$
     SELECT jsonb_build_object(
         'eigene', coalesce((SELECT jsonb_agg(jsonb_build_object(
                                 'kennung', f.kennung, 'name', f.name, 'schild', f.schild, 'nennung', f.nennung,
-                                'quelle', f.quelle, 'fassung', f.fassung, 'bilder', f.bilder,
+                                'quelle', f.quelle, 'fassung', f.fassung, 'bilder', f.bilder, 'eigen', true,
                                 'freigegeben', f.freigegeben,
                                 'gewaehlt_von', (SELECT count(*) FROM marketing.video_setup s
                                                   WHERE s.figur = f.kennung AND s.mandant <> p_mandant))
@@ -312,8 +389,7 @@ LANGUAGE sql STABLE AS $$
                               FROM marketing.video_figuren f WHERE f.besitzer = p_mandant), '[]'::jsonb),
         'waehlbar', coalesce((SELECT jsonb_agg(jsonb_build_object(
                                   'kennung', f.kennung, 'name', f.name, 'schild', f.schild, 'nennung', f.nennung,
-                                  'quelle', f.quelle, 'fassung', f.fassung, 'bilder', f.bilder,
-                                  'besitzer', f.besitzer)
+                                  'quelle', f.quelle, 'fassung', f.fassung, 'bilder', f.bilder, 'eigen', false)
                                   ORDER BY f.kennung)
                                 FROM marketing.video_figuren f
                                WHERE f.besitzer IS DISTINCT FROM p_mandant
@@ -462,8 +538,10 @@ END $$;
 
 -- Rechte: die neuen Funktionen und Tabellen bewusst zu fuer alle ausser dem Besitzer (die Marketing-API).
 REVOKE ALL ON FUNCTION marketing.video_figur_nutzbar(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.video_foliensatz_sichtbar(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_setup_lesen(text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION marketing.video_setup_speichern(text, text, text, boolean, text, text[], text[], text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.video_setup_speichern(text, text, text, boolean, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.video_setup_ordner_zuteilen(text, text[], text[], text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_setup_skill_setzen(text, text, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_gemeldet_setzen(text, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_figuren_fuer(text) FROM PUBLIC;

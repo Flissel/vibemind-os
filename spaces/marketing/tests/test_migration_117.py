@@ -60,7 +60,9 @@ LOESCH_ANKER = "  DELETE FROM marketing.mandanten WHERE id = p_mandant;\n"
 NEU = {
     "video_figur_nutzbar": "marketing.video_figur_nutzbar(text, text)",
     "video_setup_lesen": "marketing.video_setup_lesen(text)",
-    "video_setup_speichern": "marketing.video_setup_speichern(text, text, text, boolean, text, text[], text[], text)",
+    "video_foliensatz_sichtbar": "marketing.video_foliensatz_sichtbar(text, text)",
+    "video_setup_speichern": "marketing.video_setup_speichern(text, text, text, boolean, text, text)",
+    "video_setup_ordner_zuteilen": "marketing.video_setup_ordner_zuteilen(text, text[], text[], text)",
     "video_setup_skill_setzen": "marketing.video_setup_skill_setzen(text, text, text, text)",
     "video_gemeldet_setzen": "marketing.video_gemeldet_setzen(text, jsonb)",
     "video_figuren_fuer": "marketing.video_figuren_fuer(text)",
@@ -74,9 +76,12 @@ NEU = {
 }
 KOEPFE = {
     "video_figur_nutzbar": "(p_kennung text, p_mandant text) RETURNS boolean",
+    "video_foliensatz_sichtbar": "(p_mandant text, p_name text) RETURNS boolean",
     "video_setup_lesen": "(p_mandant text) RETURNS jsonb",
     "video_setup_speichern": ("(p_mandant text, p_foliensatz text, p_figur text, p_ohne_figur boolean, p_stimme text,\n"
-                              "    p_bild_ordner text[], p_code_ordner text[], p_von text) RETURNS jsonb"),
+                              "    p_von text) RETURNS jsonb"),
+    "video_setup_ordner_zuteilen": ("(p_mandant text, p_bild_ordner text[], p_code_ordner text[],\n"
+                                    "    p_von text) RETURNS jsonb"),
     "video_setup_skill_setzen": "(p_mandant text, p_format text, p_skill text, p_von text) RETURNS jsonb",
     "video_gemeldet_setzen": "(p_art text, p_eintraege jsonb) RETURNS integer",
     "video_figuren_fuer": "(p_mandant text) RETURNS jsonb",
@@ -94,6 +99,10 @@ KOEPFE = {
 }
 TABELLEN = ("video_figuren", "video_setup", "video_gemeldet", "video_figur_vorschlaege")
 ROLLEN = ("public", "anon", "authenticated", "sales_app")
+# Ein frueher Stand dieses Zweigs legte video_setup_speichern mit acht Parametern (mit den Ordnern) an; 117 raeumt
+# sie ab, bevor die neue entsteht. Das einzige DROP in 117.
+ALT_SPEICHERN = "marketing.video_setup_speichern(text, text, text, boolean, text, text[], text[], text)"
+ALT_DROP = f"DROP FUNCTION IF EXISTS {ALT_SPEICHERN};"
 
 # Fehlervertrag fuer die API (Task 2/3): ganze Saetze, alle P0001 wie 107/108/110.
 MARKE = "Unbekannte oder inaktive Marke"
@@ -179,13 +188,18 @@ def test_wiederholbar():
     assert not re.search(r"CREATE\s+(UNIQUE\s+)?INDEX\s+(?!IF\s+NOT\s+EXISTS)", code)
     assert not re.search(r"CREATE\s+FUNCTION", code)
     assert not re.search(r"ADD\s+COLUMN\s+(?!IF\s+NOT\s+EXISTS)", code)
-    assert not re.search(r"\b(DROP|TRUNCATE|RENAME)\b", code)
+    # einziges DROP: die Alt-Signatur, vor dem Anlegen der neuen
+    assert code.count(ALT_DROP) == 1
+    assert code.index(ALT_DROP) < code.index("CREATE OR REPLACE FUNCTION marketing.video_setup_speichern(")
+    assert not re.search(r"\b(DROP|TRUNCATE|RENAME)\b", code.replace(ALT_DROP, "", 1))
     for t in TABELLEN:
         assert f"CREATE TABLE IF NOT EXISTS marketing.{t} (" in code, t
     assert code.count("ALTER TABLE marketing.video_szenen ADD COLUMN IF NOT EXISTS figur text;") == 1
     # figur_verloren steht gleich in CREATE TABLE (117 ist noch nirgends eingespielt)
     setup = code[code.index("CREATE TABLE IF NOT EXISTS marketing.video_setup ("):]
     assert re.search(r"^\s+figur_verloren\s+text,$", setup.split(");", 1)[0], flags=re.MULTILINE)
+    assert re.search(r"^\s+ordner_von\s+text,$", setup.split(");", 1)[0], flags=re.MULTILINE)
+    assert re.search(r"^\s+ordner_am\s+timestamptz,$", setup.split(");", 1)[0], flags=re.MULTILINE)
     assert len(re.findall(r"\bALTER\s+TABLE\b", code)) == 1
     # der Startwert ueberschreibt beim zweiten Lauf nichts (ein eingetragener Besitzer bleibt); ausserhalb der
     # Funktionen schreibt 117 nur diese eine Zeile
@@ -246,6 +260,19 @@ def test_saetze_stehen_woertlich_in_der_migration():
         assert f"RAISE EXCEPTION '{satz}'" in code, satz
 
 
+def test_saetze_nennen_keine_marke():
+    """Eine Marke erfaehrt nie, welche anderen es gibt: jede Ablehnung der neuen Funktionen ist ein fester Satz ohne
+    Platzhalter (die Loesch-Funktion ist woertlich 110 und laeuft nur fuer den Betreiber)."""
+    s = _sql()
+    code = _ohne_kommentare(s.replace(_definition(s, LOESCHEN), ""))
+    raises = re.findall(r"RAISE EXCEPTION ([^;]*);", code)
+    assert raises and all(re.fullmatch(r"'[^'%]*'", r) for r in raises), raises
+    # Hinweise beim Lesen sind feste Woerter
+    lesen = _definition(s, "video_setup_lesen")
+    assert sorted(set(re.findall(r'\["(\w+)"\]', lesen))) == ["figur_nicht_mehr_erlaubt", "foliensatz_nicht_gemeldet",
+                                                               "skill_nicht_gemeldet"]
+
+
 def test_muster_der_festen_werte():
     code = _ohne_kommentare(_sql())
     for muster in ("'^[a-z0-9_]{1,30}$'", "'^[a-z0-9][a-z0-9_-]{0,31}$'", "'^[A-Za-z0-9]{8,64}$'",
@@ -294,7 +321,10 @@ def test_verify_117_prueft_tabellen_funktionen_rechte_und_wirkung():
         assert f"'{t}'" in v, t
     assert "table_name = 'video_szenen' AND column_name = 'figur'" in v
     assert "table_name = 'video_setup' AND column_name = 'figur_verloren'" in v
+    assert "'ordner_von'" in v and "'ordner_am'" in v
     assert v.count("'[\"figur_nicht_mehr_erlaubt\"]'::jsonb") >= 3                 # Freigabe, Loeschen, Marke weg
+    for hinweis in ("foliensatz_nicht_gemeldet", "skill_nicht_gemeldet"):
+        assert hinweis in v, hinweis
     for name, sig in NEU.items():
         assert f"('{sig}', '" in v, name                                       # Liste fuer to_regprocedure
         assert v.count(f"marketing.{name}(") >= 2, name                         # Dasein und Wirkung
@@ -376,10 +406,26 @@ def _pruefe(bedingung: str, meldung: str) -> str:
 
 
 def _speichern(mandant: str, foliensatz: str = "NULL", figur: str = "NULL", ohne: str = "false",
-               stimme: str = "NULL", bild: str = "'{}'", code: str = "'{}'", von: str = "'Betreiber'") -> str:
+               stimme: str = "NULL", von: str = "'Betreiber'") -> str:
     """Aufruf von video_setup_speichern; die Werte sind SQL (Zeichenketten mit Anfuehrungszeichen)."""
-    return (f"marketing.video_setup_speichern('{mandant}', {foliensatz}, {figur}, {ohne}, {stimme}, "
-            f"{bild}::text[], {code}::text[], {von})")
+    return f"marketing.video_setup_speichern('{mandant}', {foliensatz}, {figur}, {ohne}, {stimme}, {von})"
+
+
+def _zuteilen(mandant: str, bild: str = "'{}'", code: str = "'{}'", von: str = "'Betreiber'") -> str:
+    """Aufruf von video_setup_ordner_zuteilen (Ausroll-Weg); die Werte sind SQL."""
+    return f"marketing.video_setup_ordner_zuteilen('{mandant}', {bild}::text[], {code}::text[], {von})"
+
+
+def _ordner_melden(art: str, namen) -> str:
+    eintraege = ", ".join(f'{{"kennung": "{n}"}}' for n in namen)
+    return f"SELECT marketing.video_gemeldet_setzen('{art}', '[{eintraege}]'::jsonb);\n"
+
+
+def _saetze_melden(*saetze: tuple[str, str]) -> str:
+    """Meldung der Foliensaetze: je (Name, mandant), Format reel."""
+    eintraege = ", ".join(f'{{"kennung": "{n}", "angaben": {{"format": "reel", "mandant": "{m}"}}}}'
+                          for n, m in saetze)
+    return f"SELECT marketing.video_gemeldet_setzen('foliensatz', '[{eintraege}]'::jsonb);\n"
 
 
 def _anlegen(kennung: str, besitzer: str, bilder: int = 3, schild: str = "NULL", fassung: str = "repeat('a', 64)",
@@ -432,18 +478,17 @@ def test_leeres_setup(pg):
 @_OHNE_PG
 def test_speichern_und_lesen(pg):
     _lauf(pg, "CREATE TEMP TABLE r117 AS SELECT "
-          + _speichern("vibemind", "'erklaer'", "'tux'", "false", "'standard'", "'{bilder_a,bilder_a}'") + " AS r;\n"
+          + _speichern("vibemind", "'erklaer'", "'tux'", "false", "'standard'") + " AS r;\n"
           + _pruefe(f"(SELECT r FROM r117) = {_lesen('vibemind')}", "Rueckgabe ungleich lesen")
           + _pruefe(f"{_lesen('vibemind')} = jsonb_build_object('foliensatz', 'erklaer', 'figur', {TUX}, "
-                    "'ohne_figur', false, 'stimme', 'standard', 'bild_ordner', '[\"bilder_a\"]'::jsonb, "
+                    "'ohne_figur', false, 'stimme', 'standard', 'bild_ordner', '[]'::jsonb, "
                     "'code_ordner', '[]'::jsonb, 'skills', '{}'::jsonb, 'hinweise', '[]'::jsonb)", "gelesen falsch")
           + _pruefe(f"{_lesen('vibemind')}->'figur'->>'kennung' = 'tux'", "figur.kennung")
-          + _pruefe("(SELECT geaendert_von FROM marketing.video_setup WHERE mandant = 'vibemind') = 'Betreiber'",
-                    "geaendert_von")
-          # zweites Speichern ueberschreibt alles ausser skills; NULL heisst Vorgabe
-          + "SELECT " + _speichern("vibemind", ohne="true", code="'{code_b,code_a}'") + ";\n"
-          + _pruefe(f"{_lesen('vibemind')} = {LEER} || '{{\"ohne_figur\": true, \"code_ordner\": "
-                    "[\"code_a\", \"code_b\"]}'::jsonb", "zweites Speichern")
+          + _pruefe("(SELECT geaendert_von = 'Betreiber' AND ordner_von IS NULL AND ordner_am IS NULL "
+                    "FROM marketing.video_setup WHERE mandant = 'vibemind')", "geaendert_von oder ordner_von")
+          # zweites Speichern ueberschreibt alles ausser skills und Ordnern; NULL heisst Vorgabe
+          + "SELECT " + _speichern("vibemind", ohne="true") + ";\n"
+          + _pruefe(f"{_lesen('vibemind')} = {LEER} || '{{\"ohne_figur\": true}}'::jsonb", "zweites Speichern")
           + _pruefe(f"{_lesen('markeb')} = {LEER}", "andere Marke beruehrt")
           + _wirft(_speichern("vibemind", figur="'tux'", ohne="true"), FIGUR_UND_OHNE)
           + _wirft(_speichern("acme"), MARKE)
@@ -632,7 +677,7 @@ def test_gemeldet_ersetzt_und_begrenzt(pg):
 @_OHNE_PG
 def test_foliensatz_haus_oder_gemeldet(pg):
     satz = ("'[{\"kennung\": \"eigener_satz\", \"name\": \"Eigener Satz\", \"angaben\": {\"format\": "
-            "\"erklaervideo\", \"fuehrt_zu\": \"Folien im Stil der Marke\"}}]'::jsonb")
+            "\"erklaervideo\", \"fuehrt_zu\": \"Folien im Stil der Marke\", \"mandant\": \"allgemein\"}}]'::jsonb")
     _lauf(pg, "SELECT " + _speichern("vibemind", foliensatz="'standard'") + ";\n"
           + "SELECT " + _speichern("vibemind", foliensatz="'erklaer'") + ";\n"
           + _wirft(_speichern("vibemind", foliensatz="'eigener_satz'"), FOLIENSATZ)
@@ -648,22 +693,79 @@ def test_foliensatz_haus_oder_gemeldet(pg):
 def test_ordner_muster_und_grenze(pg):
     zwanzig = "(SELECT array_agg('o' || i) FROM generate_series(1, 20) i)"
     einundzwanzig = "(SELECT array_agg('o' || i) FROM generate_series(1, 21) i)"
-    _lauf(pg, "SELECT " + _speichern("vibemind", bild=zwanzig, code=zwanzig) + ";\n"
+    _lauf(pg, _ordner_melden("bild_ordner", [f"o{i}" for i in range(1, 22)])
+          + _ordner_melden("code_ordner", [f"o{i}" for i in range(1, 22)])
+          + "SELECT " + _zuteilen("vibemind", bild=zwanzig, code=zwanzig) + ";\n"
           + _pruefe(f"jsonb_array_length({_lesen('vibemind')}->'bild_ordner') = 20", "20")
-          + _wirft(_speichern("vibemind", bild=einundzwanzig), ORDNER_ZAHL)
-          + _wirft(_speichern("vibemind", code=einundzwanzig), ORDNER_ZAHL)
-          + _wirft(_speichern("vibemind", bild="'{\"Bilder A\"}'"), ORDNER_NAME)
-          + _wirft(_speichern("vibemind", code="'{\"\"}'"), ORDNER_NAME)
-          + _wirft(_speichern("vibemind", bild="ARRAY[NULL]"), ORDNER_NAME)
-          + _wirft(_speichern("vibemind", bild=f"'{{{'o' * 31}}}'"), ORDNER_NAME)
-          + "SELECT " + _speichern("vibemind", bild="NULL", code="NULL") + ";\n"
+          + _wirft(_zuteilen("vibemind", bild=einundzwanzig), ORDNER_ZAHL)
+          + _wirft(_zuteilen("vibemind", code=einundzwanzig), ORDNER_ZAHL)
+          + _wirft(_zuteilen("vibemind", bild="'{\"Bilder A\"}'"), ORDNER_NAME)
+          + _wirft(_zuteilen("vibemind", code="'{\"\"}'"), ORDNER_NAME)
+          + _wirft(_zuteilen("vibemind", bild="ARRAY[NULL]"), ORDNER_NAME)
+          + _wirft(_zuteilen("vibemind", bild=f"'{{{'o' * 31}}}'"), ORDNER_NAME)
+          + _wirft(_zuteilen("acme"), MARKE)
+          + _wirft(_zuteilen("vibemind", von="' '"), OHNE_NAMEN)
+          + _wirft(_zuteilen("vibemind", von="NULL"), OHNE_NAMEN)
+          + "SELECT " + _zuteilen("vibemind", bild="NULL", code="NULL") + ";\n"
           + _pruefe(f"{_lesen('vibemind')}->'bild_ordner' = '[]'::jsonb "
                     f"AND {_lesen('vibemind')}->'code_ordner' = '[]'::jsonb", "NULL nicht leer"), "ordner")
 
 
 @_OHNE_PG
+def test_ordner_zuteilen(pg):
+    """Zuteilen nur gemeldeter Namen (je Art); Foliensatz, Figur, Stimme und Skills der Marke bleiben."""
+    _lauf(pg, _ordner_melden("bild_ordner", ["bilder_a", "bilder_b"]) + _ordner_melden("code_ordner", ["code_a"])
+          + _saetze_melden(("satz_v", "vibemind"))
+          + "SELECT " + _speichern("vibemind", "'satz_v'", "'tux'", "false", "'standard'") + ";\n"
+          + "SELECT marketing.video_setup_skill_setzen('vibemind', 'reel', 'satz_v', 'Arbeiter');\n"
+          + "CREATE TEMP TABLE vor117 AS SELECT " + _lesen("vibemind") + " AS r, (SELECT to_jsonb(s) - 'bild_ordner' "
+            "- 'code_ordner' - 'ordner_von' - 'ordner_am' FROM marketing.video_setup s WHERE mandant = 'vibemind') "
+            "AS z;\n"
+          + "CREATE TEMP TABLE r117 AS SELECT "
+          + _zuteilen("vibemind", "'{bilder_b,bilder_a,bilder_a}'", "'{code_a}'", "'Ausrollen'") + " AS r;\n"
+          + _pruefe(f"(SELECT r FROM r117) = {_lesen('vibemind')}", "Rueckgabe ungleich lesen")
+          + _pruefe(f"{_lesen('vibemind')} = (SELECT r FROM vor117) || '{{\"bild_ordner\": [\"bilder_a\", "
+                    "\"bilder_b\"], \"code_ordner\": [\"code_a\"]}'::jsonb", "Setup beruehrt")
+          + _pruefe("(SELECT to_jsonb(s) - 'bild_ordner' - 'code_ordner' - 'ordner_von' - 'ordner_am' "
+                    "FROM marketing.video_setup s WHERE mandant = 'vibemind') = (SELECT z FROM vor117)",
+                    "andere Spalten geaendert")
+          + _pruefe("(SELECT ordner_von = 'Ausrollen' AND ordner_am IS NOT NULL FROM marketing.video_setup "
+                    "WHERE mandant = 'vibemind')", "ordner_von")
+          # nicht gemeldet, falsche Art: abgelehnt, nichts geschrieben
+          + _wirft(_zuteilen("vibemind", "'{bilder_c}'"), ORDNER_NAME)
+          + _wirft(_zuteilen("vibemind", "'{code_a}'"), ORDNER_NAME)
+          + _wirft(_zuteilen("vibemind", code="'{bilder_a}'"), ORDNER_NAME)
+          + _pruefe(f"{_lesen('vibemind')}->'bild_ordner' = '[\"bilder_a\", \"bilder_b\"]'::jsonb", "geschrieben")
+          # ohne Setup: die Zeile entsteht mit Leerwerten, nur die Ordner sind gesetzt
+          + "SELECT " + _zuteilen("markeb", "'{bilder_a}'") + ";\n"
+          + _pruefe(f"{_lesen('markeb')} = {LEER} || '{{\"bild_ordner\": [\"bilder_a\"]}}'::jsonb", "neue Zeile")
+          + _pruefe(f"{_lesen('vibemind')}->'bild_ordner' = '[\"bilder_a\", \"bilder_b\"]'::jsonb",
+                    "andere Marke beruehrt"), "zuteilen")
+
+
+@_OHNE_PG
+def test_speichern_laesst_ordner_unberuehrt(pg):
+    """Die Ordner sind die Zuteilung: Speichern der Marke aendert weder sie noch wer und wann zugeteilt hat."""
+    _lauf(pg, _ordner_melden("bild_ordner", ["bilder_a"]) + _ordner_melden("code_ordner", ["code_a"])
+          + "SELECT " + _zuteilen("vibemind", "'{bilder_a}'", "'{code_a}'", "'Ausrollen'") + ";\n"
+          + "CREATE TEMP TABLE o117 AS SELECT ordner_von, ordner_am FROM marketing.video_setup "
+            "WHERE mandant = 'vibemind';\n"
+          + "SELECT " + _speichern("vibemind", "'erklaer'", von="'Marke'") + ";\n"
+          + "SELECT " + _speichern("vibemind", ohne="true", von="'Marke'") + ";\n"
+          + _pruefe(f"{_lesen('vibemind')}->'bild_ordner' = '[\"bilder_a\"]'::jsonb "
+                    f"AND {_lesen('vibemind')}->'code_ordner' = '[\"code_a\"]'::jsonb", "Ordner geaendert")
+          + _pruefe("(SELECT s.ordner_von = o.ordner_von AND s.ordner_am = o.ordner_am AND s.geaendert_von = 'Marke' "
+                    "FROM marketing.video_setup s, o117 o WHERE s.mandant = 'vibemind')", "ordner_von ueberschrieben")
+          # erstes Speichern einer Marke ohne Zuteilung: leer
+          + "SELECT " + _speichern("markeb", "'erklaer'") + ";\n"
+          + _pruefe(f"{_lesen('markeb')}->'bild_ordner' = '[]'::jsonb", "Ordner beim ersten Speichern"),
+          "ordner-bleiben")
+
+
+@_OHNE_PG
 def test_skill_setzen(pg):
-    _lauf(pg, _pruefe("marketing.video_setup_skill_setzen('vibemind', 'erklaervideo', 'mein_skill', 'Arbeiter')"
+    _lauf(pg, _saetze_melden(("mein_skill", "allgemein"), ("kurz-1", "vibemind"))
+          + _pruefe("marketing.video_setup_skill_setzen('vibemind', 'erklaervideo', 'mein_skill', 'Arbeiter')"
                       "->'skills' = '{\"erklaervideo\": \"mein_skill\"}'::jsonb", "gueltig")
           + "SELECT marketing.video_setup_skill_setzen('vibemind', 'reel', 'kurz-1', 'Arbeiter');\n"
           + _wirft("marketing.video_setup_skill_setzen('vibemind', 'podcast', 'standard', 'Arbeiter')", SKILL)
@@ -714,14 +816,141 @@ def test_figuren_fuer(pg):
           + "SELECT marketing.video_figur_freigabe_setzen('fig_b', 'markeb', true, 'Betreiber');\n"
           + _pruefe("(SELECT array_agg(e->>'kennung' ORDER BY e->>'kennung') FROM jsonb_array_elements("
                     "marketing.video_figuren_fuer('vibemind')->'waehlbar') e) = ARRAY['fig_b', 'tux']", "waehlbar")
-          + _pruefe("(SELECT e->>'besitzer' FROM jsonb_array_elements(marketing.video_figuren_fuer('vibemind')"
-                    "->'waehlbar') e WHERE e->>'kennung' = 'fig_b') = 'markeb'", "besitzer fehlt")
+          + _pruefe("(SELECT bool_and(e->'eigen' = 'false'::jsonb AND NOT e ? 'besitzer') FROM jsonb_array_elements("
+                    "marketing.video_figuren_fuer('vibemind')->'waehlbar') e)", "eigen falsch oder besitzer da")
           + _pruefe("(SELECT array_agg(e->>'kennung') FROM jsonb_array_elements("
                     "marketing.video_figuren_fuer('vibemind')->'eigene') e) = ARRAY['fig_v']", "eigene")
           + _pruefe("marketing.video_figuren_fuer('vibemind')->'eigene'->0 ?& ARRAY['kennung', 'name', 'schild', "
-                    "'nennung', 'quelle', 'fassung', 'bilder', 'freigegeben', 'gewaehlt_von']", "Felder")
+                    "'nennung', 'quelle', 'fassung', 'bilder', 'freigegeben', 'gewaehlt_von', 'eigen'] "
+                    "AND marketing.video_figuren_fuer('vibemind')->'eigene'->0->'eigen' = 'true'::jsonb", "Felder")
           + _pruefe("jsonb_typeof(marketing.video_figuren_fuer('acme')->'eigene') = 'array' "
                     "AND marketing.video_figuren_fuer('acme')->'vorschlaege' = '[]'::jsonb", "leer"), "fuer")
+
+
+# --- Marken sehen einander nicht (Aufgabe 3b) ----------------------------------------------------------------------
+
+def _kommt_nicht_vor(wort: str, sql_jsonb: str, meldung: str) -> str:
+    return _pruefe(f"position('{wort}' in ({sql_jsonb})::text) = 0", meldung)
+
+
+@_OHNE_PG
+def test_fremde_figur_nennt_besitzer_nicht(pg):
+    _lauf(pg, f"SELECT {_anlegen('fig_b', 'markeb')};\n"
+          + "SELECT marketing.video_figur_freigabe_setzen('fig_b', 'markeb', true, 'Betreiber');\n"
+          + _kommt_nicht_vor("markeb", "marketing.video_figuren_fuer('vibemind')", "Besitzer genannt")
+          + _pruefe("marketing.video_figuren_fuer('vibemind')->'waehlbar' @> "
+                    "'[{\"kennung\": \"fig_b\", \"eigen\": false}, {\"kennung\": \"tux\", \"eigen\": false}]'",
+                    "fig_b oder tux fehlt")
+          # gewaehlt und gelesen: auch das Setup nennt den Besitzer nicht
+          + "SELECT " + _speichern("vibemind", figur="'fig_b'") + ";\n"
+          + _kommt_nicht_vor("markeb", _lesen("vibemind"), "Besitzer im Setup"), "fremd-besitzer")
+
+
+@_OHNE_PG
+def test_hausfigur_mit_besitzer_nennt_ihn_nicht(pg):
+    _lauf(pg, _pruefe("marketing.video_figur_besitzer_setzen('tux', 'markeb', true, 'Betreiber')", "Besitzer")
+          + _kommt_nicht_vor("markeb", "marketing.video_figuren_fuer('vibemind')", "Besitzer genannt")
+          + _pruefe("marketing.video_figuren_fuer('vibemind')->'waehlbar' @> "
+                    "'[{\"kennung\": \"tux\", \"eigen\": false}]'", "tux fehlt")
+          + _pruefe("marketing.video_figuren_fuer('markeb')->'eigene' @> '[{\"kennung\": \"tux\", \"eigen\": true}]'",
+                    "tux nicht eigen beim Besitzer"), "haus-besitzer")
+
+
+@_OHNE_PG
+def test_gemeldet_foliensatz_mandant(pg):
+    def satz(mandant: str | None) -> str:
+        angaben = '{"format": "reel"' + ("" if mandant is None else f', "mandant": {mandant}') + "}"
+        return ("marketing.video_gemeldet_setzen('foliensatz', '[{\"kennung\": \"satz_a\", \"angaben\": "
+                + angaben + "}]')")
+
+    _lauf(pg, _wirft(satz(None), MELDUNG_EINTRAG)
+          + _wirft(satz('"Marke B"'), MELDUNG_EINTRAG)
+          + _wirft(satz('""'), MELDUNG_EINTRAG)
+          + _wirft(satz("1"), MELDUNG_EINTRAG)
+          + _wirft("marketing.video_gemeldet_setzen('stimme', '[{\"kennung\": \"AbCdEfGh1234\", \"angaben\": "
+                   "{\"mandant\": \"allgemein\"}}]')", MELDUNG_EINTRAG)
+          + _pruefe(satz('"allgemein"') + " = 1", "allgemein")
+          + _pruefe(satz('"vibemind"') + " = 1", "vibemind")
+          # die Marke muss nicht bestehen
+          + _pruefe(satz('"spaeter"') + " = 1", "spaetere Marke")
+          + _pruefe("(SELECT angaben->>'mandant' FROM marketing.video_gemeldet WHERE art = 'foliensatz') = 'spaeter'",
+                    "nicht gespeichert"), "foliensatz-mandant")
+
+
+@_OHNE_PG
+def test_fremder_skill_nicht_waehlbar(pg):
+    _lauf(pg, _saetze_melden(("satz_b", "markeb"), ("satz_alle", "allgemein"))
+          + _pruefe("NOT marketing.video_foliensatz_sichtbar('vibemind', 'satz_b') "
+                    "AND marketing.video_foliensatz_sichtbar('markeb', 'satz_b') "
+                    "AND marketing.video_foliensatz_sichtbar('vibemind', 'satz_alle') "
+                    "AND NOT marketing.video_foliensatz_sichtbar('vibemind', 'gibt_es_nicht') "
+                    "AND NOT marketing.video_foliensatz_sichtbar('vibemind', 'standard')", "sichtbar falsch")
+          # derselbe Satz wie fuer einen nie gemeldeten: nichts verraet, dass es ihn bei einer anderen Marke gibt
+          + _wirft(_speichern("vibemind", foliensatz="'satz_b'"), FOLIENSATZ)
+          + _wirft(_speichern("vibemind", foliensatz="'gibt_es_nicht'"), FOLIENSATZ)
+          + _wirft("marketing.video_setup_skill_setzen('vibemind', 'reel', 'satz_b', 'Arbeiter')", FOLIENSATZ)
+          + _wirft("marketing.video_setup_skill_setzen('vibemind', 'reel', 'gibt_es_nicht', 'Arbeiter')", FOLIENSATZ)
+          + _pruefe("NOT EXISTS (SELECT 1 FROM marketing.video_setup WHERE mandant = 'vibemind')", "geschrieben")
+          # die Marke, der er gehoert, darf beides; allgemein darf jede
+          + "SELECT " + _speichern("markeb", foliensatz="'satz_b'") + ";\n"
+          + "SELECT marketing.video_setup_skill_setzen('markeb', 'reel', 'satz_b', 'Arbeiter');\n"
+          + _pruefe(f"{_lesen('markeb')}->>'foliensatz' = 'satz_b' "
+                    f"AND {_lesen('markeb')}->'skills' = '{{\"reel\": \"satz_b\"}}'::jsonb", "markeb nicht gespeichert")
+          + "SELECT " + _speichern("vibemind", foliensatz="'satz_alle'") + ";\n"
+          + "SELECT marketing.video_setup_skill_setzen('vibemind', 'reel', 'satz_alle', 'Arbeiter');\n"
+          + _pruefe(f"{_lesen('vibemind')}->'hinweise' = '[]'::jsonb", "Hinweis bei sichtbarem"),
+          "fremder-skill")
+
+
+@_OHNE_PG
+def test_hinweis_foliensatz_nicht_gemeldet(pg):
+    """Ein gewaehlter Skill, der nicht mehr gemeldet oder nicht mehr fuer die Marke ist, liest sich wie die verlorene
+    Figur: null mit Hinweis; die Tabelle traegt die Wahl weiter, nach erneuter Meldung gilt sie wieder."""
+    weg = (f"{_lesen('vibemind')}->'foliensatz' = 'null'::jsonb "
+           f"AND {_lesen('vibemind')}->'hinweise' = '[\"foliensatz_nicht_gemeldet\"]'::jsonb "
+           "AND (SELECT foliensatz FROM marketing.video_setup WHERE mandant = 'vibemind') = 'satz_v'")
+    da = (f"{_lesen('vibemind')}->>'foliensatz' = 'satz_v' AND {_lesen('vibemind')}->'hinweise' = '[]'::jsonb")
+    _lauf(pg, _saetze_melden(("satz_v", "vibemind"))
+          + "SELECT " + _speichern("vibemind", foliensatz="'satz_v'") + ";\n"
+          + _pruefe(da, "vorher")
+          # nicht mehr gemeldet
+          + _saetze_melden(("anderer", "allgemein"))
+          + _pruefe(weg, "nicht gemeldet")
+          + _saetze_melden(("satz_v", "vibemind"))
+          + _pruefe(da, "nach erneuter Meldung")
+          # wechselt zu einer anderen Marke
+          + _saetze_melden(("satz_v", "markeb"))
+          + _pruefe(weg, "fremd")
+          + _kommt_nicht_vor("markeb", _lesen("vibemind"), "fremde Marke genannt")
+          # Figur und Foliensatz zugleich: beide Hinweise
+          + f"SELECT {_anlegen('fig_b', 'markeb')};\n"
+          + "SELECT marketing.video_figur_freigabe_setzen('fig_b', 'markeb', true, 'Betreiber');\n"
+          + "UPDATE marketing.video_setup SET figur = 'fig_b' WHERE mandant = 'vibemind';\n"
+          + "SELECT marketing.video_figur_freigabe_setzen('fig_b', 'markeb', false, 'Betreiber');\n"
+          + _pruefe(f"{_lesen('vibemind')}->'hinweise' = "
+                    "'[\"figur_nicht_mehr_erlaubt\", \"foliensatz_nicht_gemeldet\"]'::jsonb", "zwei Hinweise"),
+          "hinweis-foliensatz")
+
+
+@_OHNE_PG
+def test_hinweis_skill_nicht_gemeldet(pg):
+    """Skills je Format: ein nicht sichtbarer Eintrag fehlt in der Rueckgabe, der Hinweis steht einmal, ohne Namen."""
+    _lauf(pg, _saetze_melden(("skill_v", "vibemind"), ("skill_w", "vibemind"), ("skill_a", "allgemein"))
+          + "SELECT marketing.video_setup_skill_setzen('vibemind', 'reel', 'skill_v', 'Arbeiter');\n"
+          + "SELECT marketing.video_setup_skill_setzen('vibemind', 'podcast', 'skill_w', 'Arbeiter');\n"
+          + "SELECT marketing.video_setup_skill_setzen('vibemind', 'erklaervideo', 'skill_a', 'Arbeiter');\n"
+          + _saetze_melden(("skill_v", "markeb"), ("skill_a", "allgemein"))
+          + _pruefe(f"{_lesen('vibemind')}->'skills' = '{{\"erklaervideo\": \"skill_a\"}}'::jsonb "
+                    f"AND {_lesen('vibemind')}->'hinweise' = '[\"skill_nicht_gemeldet\"]'::jsonb", "Rueckgabe")
+          + _kommt_nicht_vor("skill_v", _lesen("vibemind"), "Name des fremden Skills")
+          + _kommt_nicht_vor("markeb", _lesen("vibemind"), "fremde Marke")
+          + _pruefe("(SELECT skills FROM marketing.video_setup WHERE mandant = 'vibemind') = "
+                    "'{\"reel\": \"skill_v\", \"podcast\": \"skill_w\", \"erklaervideo\": \"skill_a\"}'::jsonb",
+                    "Tabelle geaendert")
+          + _saetze_melden(("skill_v", "vibemind"), ("skill_w", "allgemein"), ("skill_a", "allgemein"))
+          + _pruefe(f"{_lesen('vibemind')}->'skills' = (SELECT skills FROM marketing.video_setup "
+                    f"WHERE mandant = 'vibemind') AND {_lesen('vibemind')}->'hinweise' = '[]'::jsonb", "wieder da"),
+          "hinweis-skill")
 
 
 @_OHNE_PG

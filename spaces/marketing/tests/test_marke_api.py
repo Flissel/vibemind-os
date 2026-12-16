@@ -1694,6 +1694,42 @@ def test_marke_loeschen(umg):
     assert len(f.sql) == n
 
 
+def test_marke_loeschen_entfernt_ihre_figur_ordner(umg, monkeypatch):
+    """117 (Aufgabe 3b): vor dem Loeschen die Ablage-Figuren der Marke lesen, danach genau ihre Ordner entfernen.
+    Lehnt die DB ab, bleibt jeder Ordner; ein Fehler beim Entfernen aendert die Antwort nicht."""
+    f, tmp, c = umg
+    figuren = tmp / "ablage" / "_figuren"
+    for name in ("eule", "fuchs", "tux"):
+        (figuren / name).mkdir(parents=True)
+        (figuren / name / "zu.png").write_bytes(b"png")
+    monkeypatch.setenv("MARKETING_FIRMEN_ABLAGE", str(tmp / "ablage"))
+    body = {"mandant": "probe_gmbh", "von": "Anna", "bestaetigung": "probe_gmbh"}
+    # die DB lehnt ab: gelesen, aber nichts entfernt
+    f.antworten += [ANDERE_AKTIV, [{"kennung": "eule"}]]
+    f.fehler += [None, None, _db_fehler("Ein Auftrag dieser Marke laeuft gerade - danach erneut versuchen")]
+    assert c.post("/api/pult/marke/loeschen", headers=H, json=body).status_code == 422
+    assert (figuren / "eule" / "zu.png").is_file()
+    # Reihenfolge: pruefen, Figuren der Marke lesen, loeschen, dann genau deren Ordner entfernen
+    f.sql.clear()
+    f.antworten += [ANDERE_AKTIV, [{"kennung": "eule"}], GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=body)
+    assert r.status_code == 200 and r.json() == {"ok": True, "geloescht": GELOESCHT[0]["ergebnis"]}
+    assert len(f.sql) == 3
+    assert "marketing.video_figuren" in f.sql[1] and "besitzer = 'probe_gmbh'" in f.sql[1]
+    assert "marketing.pult_mandant_loeschen('probe_gmbh', 'probe_gmbh', 'Anna')" in f.sql[2]
+    assert sorted(p.name for p in figuren.iterdir()) == ["fuchs", "tux"]
+    # ein Fehler beim Entfernen: die Antwort bleibt dieselbe, der Ordner liegt noch
+    from spaces.marketing.api import video_setup
+
+    def kaputt(*args, **kwargs):
+        raise OSError("gesperrt")
+    monkeypatch.setattr(video_setup.shutil, "rmtree", kaputt)
+    f.antworten += [ANDERE_AKTIV, [{"kennung": "fuchs"}], GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=body)
+    assert r.status_code == 200 and r.json() == {"ok": True, "geloescht": GELOESCHT[0]["ergebnis"]}
+    assert (figuren / "fuchs" / "zu.png").is_file()
+
+
 def test_arbeiter_pflichtteil(umg):
     f, _, c = umg
     erg = {"pflichtteil": {"impressum": "Probe GmbH", "abmelde_hinweis": "", "vermittlerangaben": ""},

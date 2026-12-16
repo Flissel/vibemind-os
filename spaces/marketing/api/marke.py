@@ -626,15 +626,20 @@ def marke_loeschen(payload: dict = Body(...), x_pult_key: str | None = Header(No
     liefert die Zahl geloeschter Zeilen je Tabelle.
     Seit 09.12. (Task 6): die einzige aktive Marke loescht sie nicht (422). Ohne aktive Marke zeigt die
     Marketing-Oberflaeche nur "keine Firma" und kein Formular geht mehr, auch "Neue Marke" nicht. Eine unbekannte
-    Marke ist nicht aktiv; ueber sie entscheidet wie bisher die DB."""
+    Marke ist nicht aktiv; ueber sie entscheidet wie bisher die DB.
+    Seit 117: die Ordner ihrer Ablage-Figuren gehen mit; die Kennungen vorher gelesen, entfernt erst nach dem
+    Loeschen in der DB (best effort wie die Unterlagen)."""
+    from spaces.marketing.api import video_setup   # hier: video_setup importiert aus diesem Modul
     _schluessel(x_pult_key)
     m = _mandant_pflicht(payload.get("mandant"))
     von = _von(payload)
     bestaetigung = str(payload.get("bestaetigung") or "").strip()
     _nicht_die_einzige_aktive(m)
+    kennungen = video_setup.figuren_der_marke(m)
     zeile = _schreiben(lambda: f"SELECT marketing.pult_mandant_loeschen({lit(m)}, {lit(bestaetigung)}, "
                                f"{lit(von)}) AS ergebnis")
     unterlagen_ablage.alles_entfernen(m)     # Unterlagen der Marke (09.12.): best effort, aendert die Antwort nicht
+    video_setup.figuren_ordner_entfernen(kennungen)  # 117: ebenso best effort, wirft nie
     return {"ok": True, "geloescht": zeile["ergebnis"]}
 
 

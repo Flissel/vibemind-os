@@ -98,8 +98,14 @@ def _melden() -> None:
     assert vs.ordner_melden({"bild": ["bilder_a", "Bilder A", "bilder_b"], "code": ["code_a"]}, x_bild_key=BK) == \
         {"ok": True, "bild": 2, "code": 1}
     assert vs.foliensaetze_melden({"saetze": [
-        {"name": "erklaer_kurz", "format": "erklaervideo", "fuehrt_zu": "Erklärvideo, drei Teile"}]},
-        x_bild_key=BK) == {"ok": True, "anzahl": 1}
+        {"name": "erklaer_kurz", "format": "erklaervideo", "fuehrt_zu": "Erklärvideo, drei Teile",
+         "mandant": "allgemein"}]}, x_bild_key=BK) == {"ok": True, "anzahl": 1}
+
+
+def _zuteilen(mandant: str, bild: list[str], code: list[str]) -> None:
+    """Ordner zuteilen wie beim Ausrollen (von Hand, die API hat keinen Weg dafuer)."""
+    _db._run_psql(f"SELECT marketing.video_setup_ordner_zuteilen('{mandant}', ARRAY{bild}::text[], "
+                  f"ARRAY{code}::text[], 'Ausrollen');", None, streng=True)
 
 
 # --- ohne 117 ----------------------------------------------------------------------------------------------------------
@@ -118,16 +124,20 @@ def test_lesen_leer_dann_mit_meldungen(live):
     leer = vs.lesen("vibemind")
     assert leer["eingerichtet"] is True and leer["setup"]["foliensatz"] is None and leer["setup"]["hinweise"] == []
     assert [f["kennung"] for f in leer["figuren"]["waehlbar"]] == ["tux"]
-    assert leer["auswahl"] == {"stimmen": [], "bild_ordner": [], "code_ordner": [], "foliensaetze": []}
+    assert leer["auswahl"] == {"stimmen": [], "foliensaetze": []}
     _melden()
     a = vs.lesen("vibemind")["auswahl"]
     assert a["stimmen"] == [
         {"kennung": STIMME_EINS, "name": ("Eins " + "x" * 80)[:60], "art": "premade", "sprache": "de",
          "hoerprobe": True},
         {"kennung": STIMME_ZWEI, "name": "Zwei", "art": "", "sprache": "", "hoerprobe": False}]
-    assert a["bild_ordner"] == ["bilder_a", "bilder_b"] and a["code_ordner"] == ["code_a"]
     assert a["foliensaetze"] == [{"name": "erklaer_kurz", "format": "erklaervideo",
                                   "fuehrt_zu": "Erklärvideo, drei Teile"}]
+    # gemeldete Ordner stehen nicht in der Antwort; nur zugeteilte, und die im Setup
+    assert set(a) == {"stimmen", "foliensaetze"} and "bilder_a" not in json.dumps(vs.lesen("vibemind"))
+    _zuteilen("vibemind", ["bilder_b"], [])
+    assert vs.lesen("vibemind")["setup"]["bild_ordner"] == ["bilder_b"]
+    assert "bilder_a" not in json.dumps(vs.lesen("vibemind"))
     # die Adresse der Hoerprobe liegt in der Datenbank, aber nie in der Antwort
     assert _zeile(f"SELECT angaben->>'probe' AS p FROM marketing.video_gemeldet WHERE kennung = '{STIMME_EINS}'") \
         == {"p": PROBE}
@@ -136,9 +146,10 @@ def test_lesen_leer_dann_mit_meldungen(live):
 
 def test_meldungen_ersetzen_und_ablehnen(live):
     _melden()
+    gemeldet = ("SELECT coalesce(string_agg(art || ':' || kennung, ',' ORDER BY art, kennung), '') AS o "
+                "FROM marketing.video_gemeldet WHERE art IN ('bild_ordner', 'code_ordner')")
     assert vs.ordner_melden({"bild": [], "code": ["code_b"]}, x_bild_key=BK) == {"ok": True, "bild": 0, "code": 1}
-    a = vs.lesen("vibemind")["auswahl"]
-    assert a["bild_ordner"] == [] and a["code_ordner"] == ["code_b"]
+    assert _zeile(gemeldet) == {"o": "code_ordner:code_b"}
     # ein ungueltiger Eintrag lehnt die ganze Meldung ab, die alte Liste bleibt
     satz = _abgelehnt(lambda: vs.konto_stimmen_melden({"stimmen": [{"kennung": STIMME_EINS}, {"kennung": "kurz"}]},
                                                       x_bild_key=BK))
@@ -150,24 +161,25 @@ def test_meldungen_ersetzen_und_ablehnen(live):
     assert satz == "Meldung: Ungültiger Eintrag."
     # falsch geformte Ordner-Meldung aendert nichts
     _abgelehnt(lambda: vs.ordner_melden({"code": []}, x_bild_key=BK))
-    assert vs.lesen("vibemind")["auswahl"]["code_ordner"] == ["code_b"]
+    assert _zeile(gemeldet) == {"o": "code_ordner:code_b"}
 
 
 # --- Speichern ---------------------------------------------------------------------------------------------------------
 
 def test_speichern_gueltig(live):
     _melden()
-    s = vs.speichern("vibemind", {"foliensatz": "erklaer_kurz", "figur": "tux", "stimme": f"konto:{STIMME_EINS}",
-                                  "bild_ordner": ["bilder_b", "bilder_a"], "code_ordner": []}, "Betreiber")
+    _zuteilen("vibemind", ["bilder_b", "bilder_a"], [])
+    s = vs.speichern("vibemind", {"foliensatz": "erklaer_kurz", "figur": "tux", "stimme": f"konto:{STIMME_EINS}"},
+                     "Betreiber")
     assert s["foliensatz"] == "erklaer_kurz" and s["figur"]["kennung"] == "tux"
     assert s["stimme"] == f"konto:{STIMME_EINS}" and s["bild_ordner"] == ["bilder_a", "bilder_b"]
     assert vs.lesen("vibemind")["setup"] == s and vs.fuer_arbeit("vibemind") == s
     assert vs.setup_ohne_werk("vibemind", x_bild_key=BK) == {"setup": s}
-    # "" heisst Vorgabe, ohne_figur ohne Figur
+    # "" heisst Vorgabe, ohne_figur ohne Figur; die zugeteilten Ordner bleiben
     s = vs.speichern("vibemind", {"foliensatz": "", "figur": None, "ohne_figur": True, "stimme": "standard"},
                      "Betreiber")
     assert s["foliensatz"] is None and s["figur"] is None and s["ohne_figur"] is True and s["stimme"] == "standard"
-    assert s["bild_ordner"] == []
+    assert s["bild_ordner"] == ["bilder_a", "bilder_b"]
     assert _zeile("SELECT geaendert_von FROM marketing.video_setup WHERE mandant = 'vibemind'") == \
         {"geaendert_von": "Betreiber"}
 
@@ -177,8 +189,7 @@ def test_speichern_gueltig(live):
     ("vibemind", {"figur": "gibtsnicht"}, "Video-Setup: Diese Figur ist für die Marke nicht wählbar."),
     ("vibemind", {"figur": "tux", "ohne_figur": True}, "Video-Setup: Entweder eine Figur oder ohne Figur."),
     ("vibemind", {"stimme": "konto:Unbekannt1234"}, "Video-Setup: Unbekannte Stimme."),
-    ("vibemind", {"bild_ordner": ["Bilder A"]}, "Video-Setup: Ungültiger Ordner-Name."),
-    ("vibemind", {"code_ordner": [f"code_{i}" for i in range(21)]}, "Video-Setup: Höchstens 20 Ordner je Art."),
+    ("vibemind", {"bild_ordner": ["bilder_a"]}, "werte kennt nur foliensatz, figur, ohne_figur, stimme"),
     ("acme", {}, "Unbekannte oder inaktive Marke"),
 ])
 def test_speichern_ungueltig_mit_satz(live, mandant, werte, satz):
@@ -189,6 +200,8 @@ def test_speichern_ungueltig_mit_satz(live, mandant, werte, satz):
 # --- Skill, Vorschlag, Fremdschluessel ---------------------------------------------------------------------------------
 
 def test_skill_setzen_und_loeschen(live):
+    assert vs.foliensaetze_melden({"saetze": [{"name": "reel_kurz", "format": "reel", "mandant": "vibemind"}]},
+                                  x_bild_key=BK)["anzahl"] == 1
     r = vs.skill_setzen("vibemind", {"format": "reel", "skill": "reel_kurz"}, x_bild_key=BK)
     assert r["setup"]["skills"] == {"reel": "reel_kurz"}
     assert vs.skill_setzen("vibemind", {"format": "reel", "skill": None}, x_bild_key=BK)["setup"]["skills"] == {}
@@ -277,6 +290,66 @@ def test_figur_abgelehnt_raeumt_dateien(live, ablage):
         "Unbekannte oder inaktive Marke"
     assert list(ablage.iterdir()) == []
     assert _zeile("SELECT count(*)::int AS n FROM marketing.video_figuren WHERE quelle = 'ablage'") == {"n": 0}
+
+
+# --- Marken sehen einander nicht (Aufgabe 3b) ----------------------------------------------------------------------
+
+GEHEIM = "Folien nur fuer die andere Marke"
+
+
+def test_lesen_nennt_keine_fremde_marke(live, ablage):
+    # markeb hat eine freigegebene Figur, besitzt tux, hat einen eigenen Skill und Ordner
+    vs.figur_anlegen("markeb", "Eule", [_png()], "Betreiber")
+    vs.figur_freigabe("markeb", "eule", True, "Betreiber")
+    _db._run_psql("SELECT marketing.video_figur_besitzer_setzen('tux', 'markeb', true, 'Betreiber');", None,
+                  streng=True)
+    vs.foliensaetze_melden({"saetze": [{"name": "satz_geheim", "format": "reel", "fuehrt_zu": GEHEIM,
+                                        "mandant": "markeb"}]}, x_bild_key=BK)
+    vs.ordner_melden({"bild": ["nur_b"], "code": []}, x_bild_key=BK)
+    _zuteilen("markeb", ["nur_b"], [])
+    vs.speichern("vibemind", {"figur": "eule"}, "Betreiber")
+    antwort = vs.lesen("vibemind")
+    text = json.dumps(antwort, ensure_ascii=False)
+    assert "markeb" not in text and "satz_geheim" not in text and GEHEIM not in text and "nur_b" not in text
+    assert {f["kennung"]: f["eigen"] for f in antwort["figuren"]["waehlbar"]} == {"eule": False, "tux": False}
+    assert antwort["setup"]["figur"]["kennung"] == "eule"
+
+
+def test_auswahl_zeigt_nur_sichtbare_skills(live):
+    vs.foliensaetze_melden({"saetze": [
+        {"name": "satz_alle", "format": "reel", "mandant": "allgemein"},
+        {"name": "satz_vibe", "format": "erklaervideo", "mandant": "vibemind"},
+        {"name": "satz_geheim", "format": "podcast", "fuehrt_zu": GEHEIM, "mandant": "markeb"}]}, x_bild_key=BK)
+    antwort = vs.lesen("vibemind")
+    assert [s["name"] for s in antwort["auswahl"]["foliensaetze"]] == ["satz_alle", "satz_vibe"]
+    assert all(set(s) == {"name", "format", "fuehrt_zu"} for s in antwort["auswahl"]["foliensaetze"])
+    text = json.dumps(antwort, ensure_ascii=False)
+    assert "markeb" not in text and "satz_geheim" not in text and GEHEIM not in text
+    assert [s["name"] for s in vs.lesen("markeb")["auswahl"]["foliensaetze"]] == ["satz_alle", "satz_geheim"]
+    # waehlen: nur die sichtbaren, ein fremder mit dem Satz fuer einen nicht gemeldeten
+    assert vs.speichern("vibemind", {"foliensatz": "satz_vibe"}, "Betreiber")["foliensatz"] == "satz_vibe"
+    assert _abgelehnt(lambda: vs.speichern("vibemind", {"foliensatz": "satz_geheim"}, "Betreiber")) == \
+        "Video-Setup: Unbekannter Foliensatz."
+    assert _abgelehnt(lambda: vs.skill_setzen("vibemind", {"format": "podcast", "skill": "satz_geheim"},
+                                              x_bild_key=BK)) == "Video-Setup: Unbekannter Foliensatz."
+    # der Skill wechselt zur anderen Marke: fuer vibemind null mit Hinweis
+    vs.foliensaetze_melden({"saetze": [{"name": "satz_vibe", "format": "erklaervideo", "mandant": "markeb"}]},
+                           x_bild_key=BK)
+    s = vs.lesen("vibemind")["setup"]
+    assert s["foliensatz"] is None and s["hinweise"] == ["foliensatz_nicht_gemeldet"]
+
+
+def test_fremder_ordner_kommt_nicht_vor(live):
+    vs.ordner_melden({"bild": ["nur_b", "bilder_a"], "code": ["code_a"]}, x_bild_key=BK)
+    _zuteilen("markeb", ["nur_b"], [])
+    _zuteilen("vibemind", ["bilder_a"], ["code_a"])
+    antwort = vs.lesen("vibemind")
+    assert antwort["setup"]["bild_ordner"] == ["bilder_a"] and antwort["setup"]["code_ordner"] == ["code_a"]
+    assert "nur_b" not in json.dumps(antwort)
+    assert vs.lesen("markeb")["setup"]["bild_ordner"] == ["nur_b"]
+    # die Markenseite kann sie nicht setzen
+    assert _abgelehnt(lambda: vs.speichern("vibemind", {"bild_ordner": ["nur_b"]}, "Betreiber")).startswith(
+        "werte kennt nur")
 
 
 # --- Hoerprobe ----------------------------------------------------------------------------------------------------------

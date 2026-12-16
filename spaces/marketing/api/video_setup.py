@@ -15,6 +15,9 @@ Datenbank. Die Adresse einer Hoerprobe verlaesst die API nie; stimmprobe_holen i
 nimmt die Adresse nur aus der Datenbank. Bilder einer Figur liegen in der Firmen-Ablage unter _figuren/<kennung>/
 (nie im Repository). Der Arbeiter-Router teilt sein prefix mit werkbank.arbeiter_router (gewollt); werkbank.py bleibt
 unberuehrt.
+Marken sehen einander nicht (Aufgabe 3b): die Auswahl zeigt nur die fuer die Marke sichtbaren Foliensaetze, keine
+gemeldeten Ordner. Ordner teilt der Betreiber zu (video_setup_ordner_zuteilen, beim Ausrollen von Hand); dafuer gibt
+es keine Route, und speichern nimmt sie nicht an.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,7 +57,7 @@ STIMMEN_MAX, FOLIENSAETZE_MAX = 500, 100
 ORDNER_EINGANG_MAX = 200                # Eingang je Ordner-Art vor dem Filtern; die Datenbank nimmt 50
 NAME_MAX, FUEHRT_ZU_MAX = 60, 200
 STIMME_ANGABEN = ("art", "sprache", "probe")
-SPEICHERN_FELDER = ("foliensatz", "figur", "ohne_figur", "stimme", "bild_ordner", "code_ordner")
+SPEICHERN_FELDER = ("foliensatz", "figur", "ohne_figur", "stimme")
 VORSCHLAG_VON = "Agent"
 SKILL_VON = "Arbeiter am PC"
 SATZ_ANFAENGE = ("Video-Setup: ", "Meldung: ", "Figuren: ", "Unbekannte oder inaktive Marke",
@@ -148,14 +152,6 @@ def _text_oder_none(wert, feld: str) -> str | None:
     return wert
 
 
-def _namen(wert, feld: str) -> list[str]:
-    if wert is None:
-        return []
-    if not isinstance(wert, list) or not all(isinstance(x, str) for x in wert):
-        raise HTTPException(422, f"{feld} muss eine Liste von Namen sein")
-    return wert
-
-
 # ─── Lesen und Speichern ─────────────────────────────────────────────────
 
 
@@ -176,7 +172,7 @@ def fuer_arbeit(mandant: str) -> dict | None:
 
 def _leer() -> dict:
     return {"setup": None, "figuren": {"eigene": [], "waehlbar": [], "vorschlaege": []},
-            "auswahl": {"stimmen": [], "bild_ordner": [], "code_ordner": [], "foliensaetze": []},
+            "auswahl": {"stimmen": [], "foliensaetze": []},
             "eingerichtet": False}
 
 
@@ -188,30 +184,28 @@ def _wort(wert) -> str:
     return wert if isinstance(wert, str) else ""
 
 
-# Die Auswahl in EINER Lesung; von der Hoerprobe kommt nur, ob es eine gibt (die Adresse bleibt in der Datenbank)
-_AUSWAHL_SQL = (
-    "(SELECT coalesce(jsonb_agg(jsonb_build_object('kennung', kennung, 'name', name, 'art', angaben->>'art', "
-    "'sprache', angaben->>'sprache', 'hoerprobe', coalesce(angaben->>'probe', '') <> '') "
-    "ORDER BY lower(name), kennung), '[]'::jsonb) FROM marketing.video_gemeldet WHERE art = 'stimme') AS stimmen, "
-    "(SELECT coalesce(jsonb_agg(kennung ORDER BY kennung), '[]'::jsonb) FROM marketing.video_gemeldet "
-    "WHERE art = 'bild_ordner') AS bild_ordner, "
-    "(SELECT coalesce(jsonb_agg(kennung ORDER BY kennung), '[]'::jsonb) FROM marketing.video_gemeldet "
-    "WHERE art = 'code_ordner') AS code_ordner, "
-    "(SELECT coalesce(jsonb_agg(jsonb_build_object('name', kennung, 'format', angaben->>'format', "
-    "'fuehrt_zu', angaben->>'fuehrt_zu') ORDER BY kennung), '[]'::jsonb) FROM marketing.video_gemeldet "
-    "WHERE art = 'foliensatz') AS foliensaetze")
+def _auswahl_sql(m: str) -> str:
+    """Die Auswahl in EINER Lesung; von der Hoerprobe kommt nur, ob es eine gibt (die Adresse bleibt in der
+    Datenbank). Foliensaetze nur die fuer die Marke sichtbaren, gefiltert in der Datenbank, ohne mandant."""
+    return (
+        "(SELECT coalesce(jsonb_agg(jsonb_build_object('kennung', kennung, 'name', name, 'art', angaben->>'art', "
+        "'sprache', angaben->>'sprache', 'hoerprobe', coalesce(angaben->>'probe', '') <> '') "
+        "ORDER BY lower(name), kennung), '[]'::jsonb) FROM marketing.video_gemeldet WHERE art = 'stimme') AS stimmen, "
+        "(SELECT coalesce(jsonb_agg(jsonb_build_object('name', kennung, 'format', angaben->>'format', "
+        "'fuehrt_zu', angaben->>'fuehrt_zu') ORDER BY kennung), '[]'::jsonb) FROM marketing.video_gemeldet "
+        f"WHERE art = 'foliensatz' AND marketing.video_foliensatz_sichtbar({lit(m)}, kennung)) AS foliensaetze")
 
 
 def lesen(mandant: str) -> dict:
-    """Fuer die Markenseite: {setup, figuren, auswahl: {stimmen, bild_ordner, code_ordner, foliensaetze},
-    eingerichtet}. Fehlt 117, eingerichtet False und alles leer. Jede Stimme nur mit Kennung, Name, art, sprache und
-    hoerprobe (ob es eine gibt); jeder Foliensatz mit Name, format und fuehrt_zu. DB-Fehler 503."""
+    """Fuer die Markenseite: {setup, figuren, auswahl: {stimmen, foliensaetze}, eingerichtet}. Fehlt 117, eingerichtet
+    False und alles leer. Jede Stimme nur mit Kennung, Name, art, sprache und hoerprobe (ob es eine gibt); jeder
+    sichtbare Foliensatz mit Name, format und fuehrt_zu. Die zugeteilten Ordner stehen im Setup. DB-Fehler 503."""
     m = _marke_kennung(mandant)
     da = _lesen_einer(lambda: f"SELECT to_regprocedure({lit(LESEN_FUNKTION)}) IS NOT NULL AS da") or {}
     if da.get("da") is not True:
         return _leer()
     z = _lesen_einer(lambda: f"SELECT marketing.video_setup_lesen({lit(m)}) AS setup, "
-                             f"marketing.video_figuren_fuer({lit(m)}) AS figuren, {_AUSWAHL_SQL}")
+                             f"marketing.video_figuren_fuer({lit(m)}) AS figuren, {_auswahl_sql(m)}")
     if not z or not isinstance(z.get("setup"), dict) or not isinstance(z.get("figuren"), dict):
         raise HTTPException(503, _NICHT_ERREICHBAR)
     stimmen = [{"kennung": _wort(s.get("kennung")), "name": _wort(s.get("name")), "art": _wort(s.get("art")),
@@ -219,16 +213,14 @@ def lesen(mandant: str) -> dict:
                for s in _liste(z.get("stimmen"))]
     saetze = [{"name": _wort(f.get("name")), "format": _wort(f.get("format")), "fuehrt_zu": _wort(f.get("fuehrt_zu"))}
               for f in _liste(z.get("foliensaetze"))]
-    ordner = {art: [n for n in z[art] if isinstance(n, str)] if isinstance(z.get(art), list) else []
-              for art in ("bild_ordner", "code_ordner")}
     return {"setup": z["setup"], "figuren": z["figuren"],
-            "auswahl": {"stimmen": stimmen, **ordner, "foliensaetze": saetze}, "eingerichtet": True}
+            "auswahl": {"stimmen": stimmen, "foliensaetze": saetze}, "eingerichtet": True}
 
 
 def speichern(mandant: str, werte: dict, von: str) -> dict:
     """Setup der Marke speichern (video_setup_speichern) -> Setup wie video_setup_lesen. werte: foliensatz, figur,
-    stimme (Text, leer = Vorgabe), ohne_figur (bool), bild_ordner, code_ordner (Namen); jeder andere Schluessel 422
-    (ein Tippfehler setzte sonst still einen Wert auf die Vorgabe zurueck). Saetze der Datenbank 422."""
+    stimme (Text, leer = Vorgabe), ohne_figur (bool); jeder andere Schluessel 422 (ein Tippfehler setzte sonst still
+    einen Wert auf die Vorgabe zurueck), auch die Ordner: die teilt der Betreiber zu. Saetze der Datenbank 422."""
     m = _marke_kennung(mandant)
     v = _von({"von": von})
     if not isinstance(werte, dict):
@@ -241,10 +233,9 @@ def speichern(mandant: str, werte: dict, von: str) -> dict:
     ohne_figur = werte.get("ohne_figur", False)
     if not isinstance(ohne_figur, bool):
         raise HTTPException(422, "ohne_figur muss wahr oder falsch sein")
-    bild, code = _namen(werte.get("bild_ordner"), "bild_ordner"), _namen(werte.get("code_ordner"), "code_ordner")
     return _setup(_schreiben_117(lambda:
         f"SELECT marketing.video_setup_speichern({lit(m)}, {lit(foliensatz)}, {lit(figur)}, {lit(ohne_figur)}, "
-        f"{lit(stimme)}, {_text_array(bild)}, {_text_array(code)}, {lit(v)}) AS s"))
+        f"{lit(stimme)}, {lit(v)}) AS s"))
 
 
 # ─── Pult: Markenseite ───────────────────────────────────────────────────
@@ -339,24 +330,28 @@ def ordner_melden(payload: dict = Body(...), x_bild_key: str | None = Header(Non
 
 
 def _foliensatz(e) -> dict:
-    """{kennung: name, angaben: {format, fuehrt_zu?}}. Anders als bei den Ordnern lehnt ein ungueltiger Eintrag die
-    ganze Meldung ab: die meldende Seite soll es merken."""
+    """{kennung: name, angaben: {format, fuehrt_zu?, mandant}}. mandant Pflicht: 'allgemein' (alle Marken) oder die
+    Kennung einer Marke (Muster wie medienablage.firma_ok; die Marke muss nicht bestehen). Anders als bei den Ordnern
+    lehnt ein ungueltiger Eintrag die ganze Meldung ab: die meldende Seite soll es merken."""
     if not isinstance(e, dict):
         raise HTTPException(422, MELDUNG_UNGUELTIG)
-    name, fmt, fuehrt_zu = e.get("name"), e.get("format"), e.get("fuehrt_zu")
+    name, fmt, fuehrt_zu, mandant = e.get("name"), e.get("format"), e.get("fuehrt_zu"), e.get("mandant")
     if (not isinstance(name, str) or not SKILL_MUSTER.fullmatch(name) or name in HAUS_FOLIENSAETZE
             or fmt not in FORMATE
-            or (fuehrt_zu is not None and (not isinstance(fuehrt_zu, str) or len(fuehrt_zu) > FUEHRT_ZU_MAX))):
+            or (fuehrt_zu is not None and (not isinstance(fuehrt_zu, str) or len(fuehrt_zu) > FUEHRT_ZU_MAX))
+            or not medienablage.firma_ok(mandant)):
         raise HTTPException(422, MELDUNG_UNGUELTIG)
     angaben = {"format": fmt}
     if fuehrt_zu and fuehrt_zu.strip():
         angaben["fuehrt_zu"] = fuehrt_zu.strip()
+    angaben["mandant"] = mandant
     return {"kennung": name, "angaben": angaben}
 
 
 @arbeiter_router.post("/foliensaetze")
 def foliensaetze_melden(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
-    """{saetze: [{name, format, fuehrt_zu}]}: die freigegebenen Skills, die als Foliensatz taugen. -> {ok, anzahl}"""
+    """{saetze: [{name, format, fuehrt_zu, mandant}]}: die freigegebenen Skills, die als Foliensatz taugen, je mit der
+    Marke, fuer die sie gelten ('allgemein': alle). -> {ok, anzahl}"""
     _bild_schluessel(x_bild_key)
     saetze = [_foliensatz(e) for e in _eingang(payload, "saetze", FOLIENSAETZE_MAX)]
     return {"ok": True, "anzahl": _melden("foliensatz", saetze)}
@@ -567,6 +562,67 @@ def figur_loeschen(mandant: str, kennung: str, von: str) -> int:
         shutil.rmtree(ordner, ignore_errors=True)
         if os.path.exists(ordner):
             log.warning("Figuren: Ordner einer geloeschten Figur blieb liegen")
+    return n
+
+
+# ─── Figur-Ordner einer geloeschten Marke (marke.marke_loeschen) ─────────
+# Beide werfen nie: das Loeschen der Marke gelingt oder scheitert in der Datenbank, die Ordner sind best effort.
+# Logzeilen ohne Kennung und ohne Marke.
+
+
+def figuren_der_marke(mandant: str) -> list[str]:
+    """Kennungen der Ablage-Figuren der Marke, VOR dem Loeschen gelesen (danach stehen sie nicht mehr in der
+    Datenbank). Ohne Ablage oder ohne Ordner _figuren gibt es nichts zu entfernen: [] ohne Abfrage. Jeder Fehler []
+    mit einer Logzeile."""
+    try:
+        m = _marke_kennung(mandant)
+        wurzel = medienablage.wurzel()
+        if wurzel is None or not os.path.isdir(os.path.join(wurzel, FIGUREN_ORDNER)):
+            return []
+        zeilen = _lesen(lambda: f"SELECT kennung FROM marketing.video_figuren "
+                                f"WHERE besitzer = {lit(m)} AND quelle = 'ablage' ORDER BY kennung")
+        return [z["kennung"] for z in zeilen
+                if isinstance(z, dict) and isinstance(z.get("kennung"), str) and FIGUR_MUSTER.fullmatch(z["kennung"])]
+    except Exception as e:
+        log.warning("Figuren einer Marke nicht lesbar (%s %s)", type(e).__name__, getattr(e, "status_code", ""))
+        return []
+
+
+def _verknuepfung(pfad: str) -> bool:
+    """Symlink oder (Windows) Junction bzw. anderer Reparse-Punkt: nie hineinloeschen."""
+    if os.path.islink(pfad):
+        return True
+    attribute = getattr(os.lstat(pfad), "st_file_attributes", 0)
+    return bool(attribute & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def figuren_ordner_entfernen(kennungen: list[str]) -> int:
+    """Entfernt <Ablage>/_figuren/<kennung> fuer jede genannte Kennung. Vorher: Kennung nach dem Muster, aufgeloester
+    Pfad direkt unter dem aufgeloesten _figuren, keine Verknuepfung; sonst uebersprungen mit Logzeile. Fehler je
+    Ordner, der Rest laeuft weiter. -> Zahl der entfernten Ordner."""
+    n = 0
+    try:
+        wurzel = medienablage.wurzel()
+        if wurzel is None or not kennungen:
+            return 0
+        figuren = os.path.realpath(os.path.join(wurzel, FIGUREN_ORDNER))
+        for k in kennungen:
+            try:
+                if not isinstance(k, str) or not FIGUR_MUSTER.fullmatch(k):
+                    log.warning("Figuren: Kennung fuer einen Ordner ungueltig, uebersprungen")
+                    continue
+                ordner = os.path.join(figuren, k)
+                if not os.path.lexists(ordner):
+                    continue
+                if _verknuepfung(ordner) or os.path.dirname(os.path.realpath(ordner)) != figuren:
+                    log.warning("Figuren: Ordner ist eine Verknuepfung oder liegt woanders, uebersprungen")
+                    continue
+                shutil.rmtree(ordner)
+                n += 1
+            except Exception as e:
+                log.warning("Figuren: Ordner einer geloeschten Marke blieb liegen (%s)", type(e).__name__)
+    except Exception as e:
+        log.warning("Figuren: Ordner einer geloeschten Marke nicht entfernt (%s)", type(e).__name__)
     return n
 
 
