@@ -146,10 +146,11 @@ def test_versteckte_adresse_wird_abgelehnt(css: str) -> None:
     assert stilblatt.stilblatt_pruefen(css)
 
 
+# Die erlaubten Formen des Bauplans, nach den Entscheidungen R-A (keine Pseudo-Elemente) und R-B (Keyframes nur mit
+# dem Schritt from): die Linie ist ein Rahmen am Inhalt, die Einblendung endet im normalen Zustand.
 @pytest.mark.parametrize("css", [
-    '.kopf::before { content: ""; position: absolute; left: 0; top: 0; width: 40px; height: 8px;'
-    ' background: var(--akzent) }',
-    "@keyframes skill-auf { from { opacity: 0; transform: translateY(20px) } to { opacity: 1 } }"
+    ".kopf { border-bottom: 4px solid var(--akzent) }",
+    "@keyframes skill-auf { from { opacity: 0; transform: translateY(20px) } }"
     " .punkte li { animation: skill-auf .5s ease-out both }",
     ".kopf { --skill-flaeche: var(--akzent); }",
 ])
@@ -181,58 +182,46 @@ def test_stilblatt_pruefen_wirft_nie() -> None:
     assert stilblatt.stilblatt_pruefen("{}")
     assert stilblatt.stilblatt_pruefen("/* offen")
     assert stilblatt.stilblatt_pruefen(".a { .b { .c { opacity: 1 } } }")
+    assert stilblatt.stilblatt_pruefen("@keyframes skill-a { }")
+    assert stilblatt.stilblatt_pruefen("@keyframes skill-a { from { } } .kopf { animation: , }")
 
 
 # Umgehungsversuche (Selbstpruefung): jeder kam an den Regeln der Aufgabe vorbei und ist jetzt geschlossen.
 @pytest.mark.parametrize("css, satzteil", [
     # Logo ueber Nachbarn, Elemente oder Pseudoklassen statt ueber .logo
     (".kopfzeile img { opacity: .7 }", "img braucht eine Klasse"),
-    (".firma + img { opacity: .7 }", "img braucht eine Klasse"),
+    (".firma + img { opacity: .7 }", "+"),
     (".kopfzeile > :last-child { opacity: .7 }", "Element oder eine Klasse"),
     (".kopf { .logo { opacity: 0 } }", "verschachtelt"),
-    (".erklaer span { opacity: .7 }", "ohne Klasse"),                        # trifft die Firma in der Kopfzeile
-    (".erklaer > div::after { content: \"\"; position: absolute; left: 0; top: 0; width: 120px; height: 12px }",
-     "ohne Klasse"),                                                          # Pseudo-Element in der Kopfzeile
-    (".schritt ~ div { opacity: .7 }", "ohne Klasse"),                        # Nachbarn: Kopfzeile, Blende
-    # Pseudo-Elemente und Bewegung, die bis zum Logo reichen
+    (".erklaer span { border-radius: 4px }", "ohne Klasse"),                 # trifft die Firma in der Kopfzeile
+    (".schritt ~ div { border-radius: 4px }", "~"),                          # Nachbarn: Kopfzeile, Blende
+    # Ebenen und Huellen als letzter Teil
     (".stufen::after { content: \"\"; position: absolute; top: -60px; right: 0; width: 120px; height: 12px }",
      "Umgebung"),
-    (".mehr::after { content: \"\"; position: absolute; top: 0; left: 0; width: 120px; height: 12px;"
-     " transform: translateY(-120px) }", "Umgebung"),
-    ("@keyframes skill-hoch { to { transform: translateY(-120px) } } .mehr { animation: skill-hoch .4s both }",
+    ("@keyframes skill-hoch { from { transform: translateY(-120px) } } .mehr { animation: skill-hoch .4s both }",
      "Umgebung"),
-    (".kopf::after { content: \"\"; position: absolute; left: 0; top: 0; width: 120px; height: 120px }", "schmal"),
     # Rahmen der Marke und der ganzen Szene (enthaelt das Logo oder deckt alles ab)
-    (".kopfzeile { opacity: .7 }", "Rahmen"),
-    (".erklaer { opacity: .7 }", "Rahmen"),
-    (".wurzel::after { content: \"\"; position: absolute; left: 0; top: 0; width: 120px; height: 120px }",
-     "Rahmen"),
+    (".kopfzeile { border-radius: 4px }", "Rahmen"),
+    (".erklaer { border-radius: 4px }", "Rahmen"),
     (".blende { animation: none }", "Rahmen"),
     (".blende.aus { animation-duration: 2s }", "Rahmen"),
-    (".firma::after { content: \"\"; position: absolute; right: 0; top: 0; width: 120px; height: 44px }", "Rahmen"),
     # Text ausblenden
     (".kopf { opacity: 0 }", "opacity"),
-    (".kopf { opacity: .1 }", "opacity"),
-    (".kopf { opacity: calc(1 - 1) }", "opacity"),
-    (".kopf::before { opacity: calc(1 - 1) }", "calc("),
-    ("@keyframes skill-weg { to { opacity: 0 } } .kopf { animation: skill-weg .4s both }", "opacity"),
-    ("@keyframes skill-weg { 100% { transform: scale(0) } } .kopf { animation: skill-weg .4s both }", "scale"),
-    ("@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } } .kopf { animation: skill-auf .4s reverse both }",
-     "reverse"),
-    ("@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } } .kopf { animation: skill-auf .4s infinite }",
-     "infinite"),
-    ("@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } } .kopf { animation: skill-auf .4s 9 alternate }",
-     "alternate"),
-    ("@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } } .kopf { animation: skill-auf .4s 1000 }", "1000"),
-    ("@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } } .kopf { animation-iteration-count: 9 }",
-     "animation-iteration-count"),
+    ("@keyframes skill-weg { to { opacity: 0 } } .kopf { animation: skill-weg .4s both }", "genau ein Schritt"),
+    ("@keyframes skill-weg { from { transform: scale(0) } } .kopf { animation: skill-weg .4s both }", "scale"),
+    ("@keyframes skill-auf { from { opacity: 0 } } .kopf { animation: skill-auf .4s reverse both }", "reverse"),
+    ("@keyframes skill-auf { from { opacity: 0 } } .kopf { animation: skill-auf .4s infinite }", "infinite"),
+    ("@keyframes skill-auf { from { opacity: 0 } } .kopf { animation: skill-auf .4s 9 alternate }", "alternate"),
+    ("@keyframes skill-auf { from { opacity: 0 } } .kopf { animation: skill-auf .4s 1000 }", "1000"),
     ("@keyframes skill-a { from { opacity: var(--skill-o) } }", "var("),
-    (".kopf { animation-delay: 30s }", "30s"),
-    (".kopf { animation-delay: calc(var(--d) + 1s + 1s + 1s) }", "Sekunden"),
-    (".kopf { animation-delay: var(--zoom-dauer) }", "--zoom-dauer"),
-    (".kopf { animation-delay: calc(var(--d) + var(--d)) }", "--d"),
+    ("@keyframes skill-a { from { opacity: 2 } }", "0 bis 1"),
+    (".kopf { animation-delay: 30s }", "Verzögerung 30 s"),
+    (".kopf { animation-delay: calc(var(--d) + 1s + 1s + 1s) }", "Verzögerung 3 s"),
+    (".kopf { animation-delay: var(--zoom-dauer) }", "var(--d)"),
+    (".kopf { animation-delay: calc(var(--d) + var(--d)) }", "var(--d)"),
     (".kopf { animation-delay: calc(var(--d) * 9) }", "*"),
     (".kopf { animation: var(--skill-a) }", "var("),
+    (".kopf { animation: skill-a .4s both, skill-b .4s both }", "ohne Komma"),
     # Text umfaerben, ohne dass die Kontrastpruefung es sieht
     (".kopf { color: transparent }", "color"),
     (".kopf { color: var(--linie) }", "--linie"),
@@ -240,35 +229,28 @@ def test_stilblatt_pruefen_wirft_nie() -> None:
     (".kopf { color: var(--skill-fehlt) }", "--skill-fehlt"),
     (".kopf { --skill-a: var(--skill-b) }", "--skill-a"),
     (".kopf { --skill-a: 120px }", "--skill-a"),
-    (".kopf { background: var(--skill-x, var(--text)) }", "var("),
-    # Flaechen, Schatten und Pseudo-Elemente, die Text zudecken
+    (".kopf { background: var(--skill-x, var(--text)) }", "Ersatzwert"),
+    (".kopf { color: var(--text, #000000) }", "#"),
+    # Flaechen und Schatten, die Text zudecken
     (".kopf { box-shadow: 0 0 0 3000px var(--grund) }", "3000px"),
     (".kopf { box-shadow: 0 0 0 calc(16px * 100) var(--grund) }", "calc("),
     (".kopf { box-shadow: 0 0 0 var(--code-px) var(--grund) }", "--code-px"),
     (".kopf { border-top: 2000px solid var(--grund) }", "2000px"),
     (".kopf { border-width: 2em }", "em"),
-    (".inhalt::after { content: \"\"; position: absolute; inset: 0; background: var(--grund) }", "width"),
-    (".inhalt::after { content: \"\"; position: absolute; left: 0; top: 0; width: 100%; height: 100%;"
-     " background: var(--grund) }", "%"),
-    (".kopf::after { content: \"\"; position: absolute; left: 0; top: 0; width: 9000px; height: 8px }", "9000px"),
-    (".kopf::after { content: \"\"; position: absolute; left: 0; top: 0; width: 40px; height: 8px;"
-     " transform: scale(90) }", "scale"),
-    (".kopf, .kopf::before { content: \"\"; position: absolute; width: 40px; height: 8px }", "position"),
+    (".kopf { border-radius: 50vw }", "50vw"),
     # Zeichen, die CSS anders liest als dieser Zerleger
-    (".kopf\u00a0{ opacity: 1 }", "Zeichen"),
-    (".kopf::before { opacity:\u00a01 }", "Zeichen"),
+    (".kopf\u00a0{ border-radius: 4px }", "Zeichen"),
+    (".kopf { border-radius:\u00a04px }", "Zeichen"),
     ("@im/**/port 'a';", "@im"),
-    (".kopf::before { opacity: 1e0 }", "1e0"),
-    ("@-webkit-keyframes skill-a { to { opacity: 1 } }", "@-webkit-keyframes"),
+    (".kopf { border-radius: 1e0 }", "1e0"),
+    ("@-webkit-keyframes skill-a { from { opacity: 1 } }", "@-webkit-keyframes"),
     # Weitere Eigenschaften und Werte
-    ("@keyframes skill-a { to { color: var(--text) } }", "color"),
-    (".kopf::before { content: attr(title) }", "content"),
+    ("@keyframes skill-a { from { color: var(--text) } }", "color"),
     (".kopf { font-family: var(--schrift-text), serif }", "font-family"),
     (".kopf { font-weight: 900 }", "font-weight"),
-    (".kopf::before { content: \"\"; position: fixed; width: 40px; height: 8px }", "position"),
-    (".kopf:hover { opacity: 1 }", ":hover"),
-    ("html .kopf { opacity: 1 }", "html"),
-    (".kopf { opacity: 1 } stray", "stray"),
+    (".kopf:hover { border-radius: 4px }", ":hover"),
+    ("html .kopf { border-radius: 4px }", "html"),
+    (".kopf { border-radius: 4px } stray", "stray"),
     ("@keyframes skill-a { 120% { opacity: 1 } }", "120%"),
 ])
 def test_umgehung_abgelehnt(css: str, satzteil: str) -> None:
@@ -277,18 +259,17 @@ def test_umgehung_abgelehnt(css: str, satzteil: str) -> None:
 
 
 @pytest.mark.parametrize("css", [
-    "@keyframes skill-auf { from { opacity: 0 } to { opacity: 1 } }"
+    "@keyframes skill-auf { from { opacity: 0 } }"
     " .rein { animation: skill-auf .4s ease-out both; animation-delay: var(--d, 0s) }",
-    "@keyframes skill-puls { from { transform: scale(1) } to { transform: scale(1.1) } }"
-    " .punkte .marke { animation: skill-puls .6s ease-in-out 1 both }",
-    "@keyframes skill-weg { 0% { opacity: 0 } 50% { transform: translate(-120px, 120px) scale(.5) }"
-    " 100% { opacity: 1 } }",
+    "@keyframes skill-puls { 0% { transform: scale(1.1) } } .punkte .marke { animation: skill-puls .6s ease-in-out 1 }",
+    "@keyframes skill-weg { from { opacity: 0; transform: translate(-120px, 120px) scale(.5) } }",
+    "@keyframes skill-a { from { opacity: 0 } } .kopf { animation: skill-a 1.5s .5s both }",
     ".zoom .inhalt { color: var(--text) }",
     ".kopf { --skill-farbe: var(--akzent-text); color: var(--skill-farbe) }",
-    ".v1 .inhalt::before { border-radius: 4px; transform: translateX(-4px) scale(1.1); opacity: .5 }",
-    ".codekarte { border-radius: 24px / 12px; box-shadow: inset 0 0 0 1px var(--linie); border-style: none }",
+    ".codekarte { border-radius: 24px / 12px; box-shadow: 0 8px 12px var(--grund); border-style: none }",
     ".spalte.rechts > .punkte li:first-child { text-decoration: underline; text-decoration-color: var(--akzent) }",
-    ".kopf { animation-delay: calc(var(--d, 0s) + .2s) }",
+    ".kopf { animation-delay: calc(var(--d, 0s) + .2s); border-bottom: 2px solid var(--linie) }",
+    ".unter { text-shadow: 0 2px 4px var(--grund) }",
 ])
 def test_erlaubte_formen_bleiben_erlaubt(css: str) -> None:
     assert stilblatt.stilblatt_pruefen(css) == []
@@ -296,27 +277,27 @@ def test_erlaubte_formen_bleiben_erlaubt(css: str) -> None:
 
 _BALKEN = 'content: ""; position: absolute; bottom: 60px; {seite}: 0; width: 120px; height: 16px;' \
     " border: 12px solid var(--grund); box-shadow: 0 0 0 12px var(--grund)"
-_HOCH = "@keyframes skill-h { from { transform: translateY(-70px) } to { transform: translateY(0) } }"
+_HOCH = "@keyframes skill-h { from { transform: translateY(-70px) } }"
 
 
 # Review zu Aufgabe 2, Runde 1: jede Eingabe bestand beide Pruefungen und deckte Firma oder Logo zu, hielt Text auf
 # Dauer verborgen oder machte ihn unlesbar. Geschlossen durch Weglassen (Entscheidung: weniger erlauben).
 @pytest.mark.parametrize("css, satzteil", [
-    # 1 Schritte nur from, to, ganze Prozent
-    ("@keyframes skill-weg { 100.0% { opacity: 0 } } .kopf { animation: skill-weg .4s both }", "ganze Prozent"),
+    # 1 Schritte (seit Runde 2: genau ein Schritt from)
+    ("@keyframes skill-weg { 100.0% { opacity: 0 } } .kopf { animation: skill-weg .4s both }", "genau ein Schritt"),
     ("@keyframes skill-h { 100.0% { transform: translateY(-70px) } } .stufen { animation: skill-h .4s both }",
-     "ganze Prozent"),
-    ("@keyframes skill-a { 05% { opacity: 1 } }", "ganze Prozent"),
-    ("@keyframes skill-a { 101% { opacity: 1 } }", "ganze Prozent"),
+     "genau ein Schritt"),
+    ("@keyframes skill-a { 05% { opacity: 1 } }", "genau ein Schritt"),
+    ("@keyframes skill-a { 101% { opacity: 1 } }", "genau ein Schritt"),
     # 2 Ebenen und Huellen nur als Umgebung
     (".stufen::after { " + _BALKEN.format(seite="right") + " }", "Umgebung"),
     (".schild::before { " + _BALKEN.format(seite="left") + " }", "Umgebung"),
     (".m0 { animation: none }", "Umgebung"),
-    ("@keyframes skill-d { to { transform: scale(1.5) translate(120px, 120px) } } .bewegung { animation: skill-d"
+    ("@keyframes skill-d { from { transform: scale(1.5) translate(120px, 120px) } } .bewegung { animation: skill-d"
      " .4s both }", "Umgebung"),
-    ("@keyframes skill-d { to { transform: scale(1.5) } } .schritt { animation: skill-d .4s both }", "Umgebung"),
-    ("@keyframes skill-d { to { transform: scale(1.5) } } .clip { animation: skill-d .4s both }", "Umgebung"),
-    (".figur .gross { opacity: 1 }", "Umgebung"),
+    ("@keyframes skill-d { from { transform: scale(1.5) } } .schritt { animation: skill-d .4s both }", "Umgebung"),
+    ("@keyframes skill-d { from { transform: scale(1.5) } } .clip { animation: skill-d .4s both }", "Umgebung"),
+    (".figur .gross { border-radius: 4px }", "Umgebung"),
     # 3 keine Richtung, keine Wiederholung; gleiche Masse in jedem Schritt
     (_HOCH + " .stufen { animation: skill-h .4s reverse both }", "reverse"),
     (_HOCH + " .schild { animation: skill-h .4s 2 alternate both }", "alternate"),
@@ -326,19 +307,18 @@ _HOCH = "@keyframes skill-h { from { transform: translateY(-70px) } to { transfo
      " .schild { animation: skill-h 2s linear infinite }", "infinite"),
     (".kopf { animation-iteration-count: 1 }", "animation-iteration-count"),
     (".kopf { animation-direction: normal }", "animation-direction"),
-    ("@keyframes skill-s { from { transform: scale(.1) } to { transform: scale(1) } }", "scale"),
+    ("@keyframes skill-s { from { transform: scale(.1) } }", "scale"),
     ("@keyframes skill-s { from { transform: translateY(-200px) } }", "200px"),
-    ("@keyframes skill-s { to { transform: scale(-1) } }", "Vorzeichen"),
+    ("@keyframes skill-s { from { transform: scale(-1) } }", "Vorzeichen"),
     # 4 nur benannte Kurven
     (".kopf { animation-timing-function: cubic-bezier(0, 1000, 1, 1000) }", "cubic-bezier("),
     (".kopf { animation: skill-a .4s steps(2) both }", "steps("),
     # 5 ein translate, ein scale, kein rotate
-    ('.kopf::before { content: ""; transform: translateX(120px) translateX(120px) }', "ein translate"),
-    ('.kopf::before { content: ""; transform: scale(1.5) scaleX(1.5) }', "ein scale"),
-    ('.kopf::before { content: ""; transform: rotate(30deg) }', "rotate("),
-    ("@keyframes skill-r { to { transform: translate(120px) translateY(120px) } }", "ein translate"),
-    ("@keyframes skill-r { to { transform: scale(1.5) scale(1.5) } }", "ein scale"),
-    ('.kopf::before { content: ""; width: 2em }', "2em"),
+    ("@keyframes skill-r { from { transform: translateX(120px) translateX(120px) } }", "ein translate"),
+    ("@keyframes skill-r { from { transform: scale(1.5) scaleX(1.5) } }", "ein scale"),
+    ("@keyframes skill-r { from { transform: rotate(30deg) } }", "rotate("),
+    ("@keyframes skill-r { from { transform: translate(120px) translateY(120px) } }", "ein translate"),
+    (".kopf { border-radius: 2em }", "2em"),
     # 6 Farben nur als var(<Farbe>), Farbwoerter nirgends; color nur an einem letzten Teil mit Klasse
     (".kopf { color: currentcolor }", "currentcolor"),
     (".kopf { color: inherit }", "inherit"),
@@ -354,20 +334,70 @@ _HOCH = "@keyframes skill-h { from { transform: translateY(-70px) } to { transfo
     (".schritt b { color: var(--akzent-text) }", "color nur"),
     (".clip span { color: var(--akzent-text) }", "color nur"),
     (".punkte li { color: var(--text) }", "color nur"),
-    # 7 opacity nur in Pseudo-Elementen und im ersten Schritt
+    # 7 opacity nur im Schritt from
     (".schritt { opacity: .6 } .bewegung { opacity: .6 } .inhalt { opacity: .6 } .punkte li { opacity: .6 }",
-     "opacity ist nur"),
-    ("@keyframes skill-x { from { opacity: 0 } 50% { opacity: .5 } to { opacity: 1 } }", "ersten Schritt"),
-    ("@keyframes skill-x { 0%, 50% { opacity: 0 } }", "ersten Schritt"),
+     "opacity"),
+    ("@keyframes skill-x { from { opacity: 0 } 50% { opacity: .5 } to { opacity: 1 } }", "genau ein Schritt"),
+    ("@keyframes skill-x { 0%, 50% { opacity: 0 } }", "genau ein Schritt"),
     # 8 Schatten eine Ebene, text-decoration ohne Laengen
     (".kopf { text-shadow: " + ", ".join(["12px 12px 12px var(--text)", "-12px -12px 12px var(--text)"] * 4
-                                         + ["12px -12px 12px var(--text)"]) + " }", "eine Ebene"),
-    (".kopf { box-shadow: 0 0 2px var(--text), inset 0 0 2px var(--text) }", "eine Ebene"),
+                                         + ["12px -12px 12px var(--text)"]) + " }", "ohne Komma"),
+    (".kopf { box-shadow: 0 0 2px var(--text), inset 0 0 2px var(--text) }", "ohne Komma"),
     (".kopf { text-shadow: inset 0 0 2px var(--text) }", "inset"),
     (".punkte li { text-decoration: underline 120px var(--text) }", "Längen"),
     (".kopf { text-decoration: underline var(--text) var(--grund) }", "eine Farbe"),
 ])
 def test_review_runde_1_abgelehnt(css: str, satzteil: str) -> None:
+    fehler = stilblatt.stilblatt_pruefen(css)
+    assert any(satzteil in satz for satz in fehler), fehler
+
+
+# Review zu Aufgabe 2, Runde 2: wieder durch Weglassen geschlossen (Entscheidungen R-A bis R-F).
+@pytest.mark.parametrize("css, satzteil", [
+    # R-A keine Pseudo-Elemente
+    (".kopf::before { content: \"\"; position: absolute; top: -100px; left: 56px; width: 120px; height: 16px;"
+     " background: var(--text); border: 12px solid var(--text); box-shadow: 0 0 0 12px var(--text) }", "::before"),
+    (".kopf::after { content: \"\"; position: absolute; right: 120px; bottom: 80px; width: 120px; height: 16px;"
+     " background: var(--text) }", "::after"),
+    (".kopf:before { border-radius: 4px }", ":before"),
+    (".kopf:after { border-radius: 4px }", ":after"),
+    (".punkte li::marker { border-radius: 4px }", "::marker"),
+    (".kopf { position: absolute }", "position"),
+    (".kopf { width: 120px }", "width"),
+    (".kopf { transform: scale(1.5) }", "transform"),
+    (".kopf { opacity: .5 }", "opacity"),
+    # R-B Keyframes genau ein Schritt from
+    ("@keyframes skill-g { to { transform: translateX(-120px) scale(1.5) } } .inhalt { animation: skill-g .4s both }",
+     "genau ein Schritt"),
+    ("@keyframes skill-g { to { transform: scale(1.5) } } .kopf { animation: skill-g .4s both }", "genau ein Schritt"),
+    ("@keyframes skill-g { to { transform: translateY(-120px) } } .kopf { animation: skill-g .4s both }",
+     "genau ein Schritt"),
+    ("@keyframes skill-g { 0%, 100% { opacity: 0 } } .kopf { animation: skill-g .4s both }", "genau ein Schritt"),
+    ("@keyframes skill-g { from { opacity: 0 } from { opacity: 0 } }", "genau ein Schritt"),
+    ("@keyframes skill-g { 100% { opacity: 0 } }", "genau ein Schritt"),
+    # R-C Schatten genau eine Farbe, kein inset
+    (".codezeilen .text { box-shadow: inset 0 -12px 12px 12px }", "inset"),
+    (".datei { box-shadow: inset 0 -12px 12px 12px }", "inset"),
+    (".nummer { box-shadow: 0 -12px 12px 12px }", "genau eine Farbe"),
+    (".kopf { text-shadow: 12px 12px 0 }", "genau eine Farbe"),
+    (".kopf { box-shadow: inset 0 0 0 2px var(--grund) }", "inset"),
+    # R-D Gruende nur aus Farben, die sicher #RRGGBB sind
+    (".v2 .deko { background: var(--linie) }", "--linie"),
+    (".v2 .deko { background: var(--skill-nie) }", "--skill-nie"),
+    (".kopf { --skill-x: var(--linie-stark); background-color: var(--skill-x) }", "--skill-x"),
+    (".kopf { box-shadow: 0 0 2px var(--linie) }", "--linie"),
+    # R-E Zeit ueber das ganze Blatt
+    ("@keyframes skill-a { from { opacity: 0 } } .kopf { animation: skill-a 2s ease-in both; animation-delay: 2s }",
+     "längste Dauer 2 s und längste Verzögerung 2 s"),
+    ("@keyframes skill-a { from { opacity: 0 } } .kopf { animation: skill-a 2s ease-in both }"
+     " .mittel { animation-delay: calc(var(--d, 0s) + 2s) }", "längste Dauer 2 s und längste Verzögerung 2 s"),
+    (".kopf { animation: skill-a 1.5s .6s both }", "zusammen 2.1 s"),
+    (".kopf { animation-duration: 1.5s } .unter { animation: skill-a .1s 600ms both }", "zusammen 2.1 s"),
+    # R-F keine Geschwister-Verbinder
+    (".deko ~ div b { color: var(--text) }", "~"),
+    (".kopf + .unter { border-radius: 4px }", "+"),
+])
+def test_review_runde_2_abgelehnt(css: str, satzteil: str) -> None:
     fehler = stilblatt.stilblatt_pruefen(css)
     assert any(satzteil in satz for satz in fehler), fehler
 
@@ -398,9 +428,9 @@ def test_kontrast_nach_wcag() -> None:
 
 
 def test_kontrast_text_wie_grund() -> None:
-    fehler = stilblatt.kontrast_pruefen(".punkte li { color: var(--grund) }", _AUSSEHEN)
+    fehler = stilblatt.kontrast_pruefen(".punkte .marke { color: var(--grund) }", _AUSSEHEN)
     assert fehler and all("Kontrast" in satz for satz in fehler), fehler
-    assert fehler[0].startswith("Regel .punkte li: Kontrast 1.0 auf "), fehler
+    assert fehler[0].startswith("Regel .punkte .marke: Kontrast 1.0 auf "), fehler
     assert fehler[0].endswith(", mindestens 4.5."), fehler
 
 
@@ -426,7 +456,8 @@ def test_kontrast_eigene_variable_eine_stufe() -> None:
 
 
 @pytest.mark.parametrize("css", [
-    ".kopf { box-shadow: inset 0 0 0 12px var(--text) }",                  # innerer Schatten deckt wie ein Grund
+    ".kopf { box-shadow: 0 0 0 12px var(--text) }",                        # ein Schatten zaehlt als Grund
+    ".kopf { text-shadow: 2px 2px 0 var(--text) }",                        # Schatten in der Textfarbe
     ".inhalt { background: var(--leise); color: var(--grund) }",           # .unter (Werkbank, --leise) auf --leise
     ".kopf { background: var(--grund); background-color: var(--text) }",   # der spaetere Grund gilt
     ".kopf { color: var(--text); color: var(--grund) }",                    # die spaetere Farbe gilt
@@ -439,10 +470,19 @@ def test_kontrast_umgehung_abgelehnt(css: str) -> None:
     assert fehler and all("Kontrast" in satz for satz in fehler), fehler
 
 
-def test_kontrast_uebergeht_pseudo_elemente_und_durchsichtiges() -> None:
-    css = ('.kopf::before { content: ""; position: absolute; left: 0; top: 0; width: 40px; height: 8px;'
-           " background: var(--akzent) }\n.codekarte { background: var(--linie) }")
-    assert stilblatt.kontrast_pruefen(css, _AUSSEHEN) == []
+@pytest.mark.parametrize("css", [
+    ".v2 .deko { background: var(--linie) }",
+    ".v2 .deko { background: var(--skill-nie) }",
+    ".codekarte { --skill-x: var(--linie); background: var(--skill-x) }",
+    ".kopf { box-shadow: 0 0 2px var(--linie-stark) }",
+])
+def test_kontrast_unbestimmbarer_grund_faellt_durch(css: str) -> None:
+    fehler = stilblatt.kontrast_pruefen(css, _AUSSEHEN)
+    assert any("nicht sicher" in satz for satz in fehler), fehler
+
+
+def test_kontrast_schatten_im_grund_besteht() -> None:
+    assert stilblatt.kontrast_pruefen(".unter { text-shadow: 0 2px 4px var(--grund) }", _AUSSEHEN) == []
 
 
 def test_kontrast_pruefen_wirft_nie() -> None:

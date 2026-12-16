@@ -2,10 +2,9 @@
    Ecken, keine Rahmen, weich von unten einblenden, ein Element nach dem anderen. Es setzt keine Farbe, keine Schrift
    und keine Größe selbst, sondern verweist nur auf Variablen der Marke. */
 
-/* Einblendung 0,4 s von unten; --d setzt die Werkbank je Element, so erscheint eins nach dem anderen */
+/* Einblendung 0,4 s von unten; das Ende ist der normale Zustand. --d setzt die Werkbank je Element */
 @keyframes skill-auf {
   from { opacity: 0; transform: translateY(16px); }
-  to { opacity: 1; transform: translateY(0); }
 }
 .rein, .agenda li, .codezeilen li { animation: skill-auf .4s ease-out both; animation-delay: var(--d, 0s); }
 
@@ -15,4 +14,4 @@
 .spalte { border-top-color: var(--linie); }
 .spalte.rechts { border-top-color: var(--akzent); }
 .punkte .marke { border-radius: 4px; }
-.v1 .inhalt::before { border-radius: 4px; }
+.kopf { border-bottom: 4px solid var(--akzent); }

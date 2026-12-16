@@ -2,30 +2,27 @@
 
 Das Stilblatt schreibt spaeter ein Modell, nachdem es ein fremdes Video gesehen hat; es ist deshalb fremde Eingabe.
 Diese Pruefung ist das erste Tor: Es darf nie etwas laden, die Marke nicht umgestalten (Farbe, Schrift, Logo) und
-Text nicht unlesbar machen. Entscheidung F6: das Stilblatt setzt keine Farbe, keine Schrift und kein Logo selbst, es
-verweist nur auf Variablen; Groessen bleiben bei der Werkbank. Zerlegt wird mit einem eigenen kleinen Zerleger aus
-der Standardbibliothek; was er nicht sicher versteht, lehnt er ab. Wo eine Luecke durch Rechnen oder durch Weglassen
-zu schliessen war, ist das Mittel weggelassen (Entscheidung der Koordination); das gemessene zweite Tor sind die
-Probe-Folien.
+Text nicht verbergen oder unlesbar machen. Entscheidung F6: das Stilblatt setzt keine Farbe, keine Schrift und kein
+Logo selbst, es verweist nur auf Variablen; Groessen bleiben bei der Werkbank. Zerlegt wird mit einem eigenen kleinen
+Zerleger aus der Standardbibliothek; was er nicht sicher versteht, lehnt er ab. Wo eine Luecke durch Rechnen oder
+durch Weglassen zu schliessen war, ist das Mittel weggelassen (Entscheidung der Koordination); was nur das fertige
+Bild beurteilen kann, prueft das zweite Tor auf den Probe-Folien.
 
 Regeln 1-7 des Bauplans, dazu engere Erlaubnisse aus Selbstpruefung und Review:
 
-- Selektoren: jeder Teil hat ein Element oder eine Klasse, ``img`` nur mit Klasse. ``_MARKEN_RAHMEN`` (Kopfzeile mit
-  Firma und Logo, Blende) steht nirgends; ``NUR_ALS_UMGEBUNG`` (Ebenen ueber dem Inhalt, Huellen der Szene) nur vor
-  dem letzten Teil. Ein letzter Teil ohne Klasse braucht davor eine Klasse des Inhalts und keinen Verbinder ``+``/``~``.
-- Sichtbarkeit: ``opacity`` nur in Pseudo-Elementen und im ersten Keyframe-Schritt (``from``/``0%``); keine Richtung,
-  keine Wiederholung (``reverse``, ``alternate``, ``infinite``, Zahl ausser 1), keine Kurven ausser den benannten.
-- Farben: ``color`` ist genau ``var(<Textfarbe>)`` und nur an einem letzten Teil mit Klasse; Gruende, Rahmen- und
-  Dekorfarben genau ``var(<Farbe>)``; keine Farbwoerter; ``--skill-…`` zeigt genau auf eine Farbe der Marke.
-- Masse: px hoechstens ``_LAENGE_MAX_PX`` (Linien, Schatten ``_LINIE_MAX_PX``), Prozent nur in ``border-radius``, keine
-  em/rem/deg; je ``transform`` hoechstens ein translate und ein scale (``_SKALA_MIN`` bis ``_SKALA_MAX``), in jedem
-  Keyframe-Schritt; Schatten genau eine Ebene; ``text-decoration`` ohne Laengen; ``calc`` nur in ``animation-delay``.
-- Zeiten: je Angabe zusammen hoechstens ``_ZEIT_MAX_S``; Variable in Zeiten nur einmal ``var(--d)``.
-- Pseudo-Elemente mit ``position`` sind Balken oder Punkt (``width``/``height`` in px, schmal hoechstens
-  ``_PSEUDO_SCHMAL_PX``).
-- Kontrast: alle Farben einer Regel gegen alle ihre Gruende, innerer Schatten zaehlt als Grund, setzt eine Regel
-  einen Grund, muessen auch die Textfarben der Werkbank darauf lesbar sein; ``_AKZENT_FLAECHEN`` stehen auf
-  ``--akzent`` und tragen Text in ``--auf-akzent``.
+- Selektoren: jeder Teil hat ein Element oder eine Klasse, ``img`` nur mit Klasse; Verbinder nur Leerraum und ``>``;
+  Pseudoklassen nur ``:first-child`` und ``:last-child``, keine Pseudo-Elemente. ``_MARKEN_RAHMEN`` steht nirgends,
+  ``NUR_ALS_UMGEBUNG`` nur vor dem letzten Teil; ein letzter Teil ohne Klasse braucht davor eine Klasse des Inhalts.
+- Farben nur als genau ``var(--x)`` ohne Ersatzwert: Text und Gruende (``background``, Schatten) aus ``_HEX_FARBEN``,
+  Linien aus ``_FARBVARIABLEN``; ``color`` nur an einem letzten Teil mit Klasse; ``--skill-…`` zeigt auf eine Farbe.
+- Masse: px hoechstens ``_LAENGE_MAX_PX`` (Linien und Schatten ``_LINIE_MAX_PX``), Prozent nur in ``border-radius``;
+  Schatten genau eine Ebene mit genau einer Farbe; ``text-decoration`` ohne Laengen; nie ein Komma auf oberster Ebene.
+- Bewegung: ``@keyframes skill-…`` mit genau einem Schritt ``from`` (oder ``0%``), darin nur ``opacity`` und ein
+  ``transform`` aus hoechstens einem translate und einem scale; das Ende ist immer der normale Zustand. Einmal,
+  vorwaerts, benannte Kurven; laengste Dauer plus laengste Verzoegerung im ganzen Blatt hoechstens ``_ZEIT_MAX_S``.
+- Kontrast: alle Farben einer Regel gegen alle ihre Gruende, Schatten zaehlen als Grund; setzt eine Regel einen
+  Grund, muessen auch die Textfarben der Werkbank darauf lesbar sein; ``_AKZENT_FLAECHEN`` stehen auf ``--akzent``
+  und tragen Text in ``--auf-akzent``. Eine Farbe, die nicht sicher ``#RRGGBB`` ist, gilt als durchgefallen.
 
 Jeder Fehler ist ein Satz: ``Stilblatt:`` fuer das ganze Blatt, ``Selektor <s>:``, ``Regel <selektor>:`` oder
 ``@keyframes <name>:``. Saetze nennen das verletzende Stueck, gekuerzt.
@@ -69,53 +66,48 @@ _VERBOTEN = ("url(", "@import", "@font-face", "expression", "javascript:", "://"
 _LEER = " \t\n\r\f"                       # Leerraum, wie CSS ihn liest (nicht str.isspace)
 _ELEMENTE = frozenset("h1 h2 h3 p ul ol li span b i img figure figcaption blockquote section div".split())
 _PSEUDO_KLASSEN = frozenset({":first-child", ":last-child"})
-_PSEUDO_ELEMENTE = ("::before", "::after")
 _SEITEN = ("top", "right", "bottom", "left")
-_LINIEN = frozenset({"border", "border-width", "box-shadow", "text-shadow", *(f"border-{s}" for s in _SEITEN),
-                     *(f"border-{s}-width" for s in _SEITEN)})
-_NUR_FARBE = frozenset({"background", "background-color", "border-color", "text-decoration-color",
-                        *(f"border-{s}-color" for s in _SEITEN)})
+_RAHMEN = frozenset({"border", *(f"border-{s}" for s in _SEITEN)})
+_SCHATTEN = frozenset({"box-shadow", "text-shadow"})
+_LINIEN = frozenset({*_RAHMEN, *_SCHATTEN, "border-width", *(f"border-{s}-width" for s in _SEITEN)})
+_GRUENDE = frozenset({"background", "background-color", *_SCHATTEN})
+_FARBE_GENAU = frozenset({"color", "background", "background-color", "border-color", "text-decoration-color",
+                          *(f"border-{s}-color" for s in _SEITEN)})
+_FARB_EIGENSCHAFTEN = _FARBE_GENAU | _RAHMEN | _SCHATTEN | {"text-decoration"}
 _EIGENSCHAFTEN = frozenset({
-    "color", "border-style", "border-radius", "font-style", "text-align", "text-decoration", "justify-content",
-    "align-items", "animation", "font-family", "font-weight", *_LINIEN, *_NUR_FARBE,
+    "border-style", "border-radius", "font-style", "text-align", "justify-content", "align-items", "animation",
+    "font-family", "font-weight", *_LINIEN, *_FARB_EIGENSCHAFTEN,
     *(f"animation-{t}" for t in ("name", "duration", "delay", "timing-function", "fill-mode")),
 })
-_NUR_PSEUDO = frozenset({"content", "position", "top", "right", "bottom", "left", "inset", "width", "height",
-                         "transform", "opacity"})
-_KEYFRAME_EIGENSCHAFTEN = frozenset({"opacity", "transform"})
 _FUNKTIONEN = frozenset("var calc translate translatex translatey scale scalex scaley".split())
 _VERSCHIEBEN = frozenset({"translate", "translatex", "translatey"})
 _SKALIEREN = frozenset({"scale", "scalex", "scaley"})
 _WOERTER = frozenset("""
-    none solid dashed dotted double inset normal italic left right center start end flex-start flex-end
-    space-between stretch underline ease ease-in ease-out ease-in-out linear both forwards backwards absolute auto
+    none solid dashed dotted double normal italic left right center start end flex-start flex-end
+    space-between stretch underline ease ease-in ease-out ease-in-out linear both forwards backwards
 """.split())
-# Woerter je Eigenschaft, wo die allgemeine Liste zu weit waere (Farbe nur ueber var(), Schatten eine Ebene)
+# Woerter je Eigenschaft, wo die allgemeine Liste zu weit waere
 _WOERTER_JE = {
-    **{n: frozenset({"solid", "dashed", "dotted", "double"}) for n in ("border", *(f"border-{s}" for s in _SEITEN))},
-    "box-shadow": frozenset({"inset"}), "text-shadow": frozenset(),
+    **{n: frozenset({"solid", "dashed", "dotted", "double"}) for n in _RAHMEN},
+    **{n: frozenset() for n in _SCHATTEN},
     "text-decoration": frozenset({"underline", "none", "solid", "dashed", "dotted", "double"}),
 }
 _EIGENER_NAME = re.compile(r"skill-[a-z0-9-]{1,30}")
 _GENAU = {
     "font-family": re.compile(r"var\([ \t\n\r\f]*--schrift-(anzeige|text)[ \t\n\r\f]*\)"),
     "font-weight": re.compile(r"var\([ \t\n\r\f]*--gewicht-(anzeige|text)[ \t\n\r\f]*\)"),
-    "content": re.compile(r'""'),
-    "position": re.compile(r"absolute"),
 }
 _GENAU_SATZ = {"font-family": "var(--schrift-anzeige) oder var(--schrift-text)",
-               "font-weight": "var(--gewicht-anzeige) oder var(--gewicht-text)",
-               "content": '""', "position": "absolute"}
+               "font-weight": "var(--gewicht-anzeige) oder var(--gewicht-text)"}
 
 _MARKEN_RAHMEN = frozenset({"kopfzeile", "firma", "blende", "ein", "aus"})
 _FARBVARIABLEN = MARKEN_VARIABLEN[:8]
-_TEXTFARBEN = ("--grund", "--text", "--leise", "--akzent", "--akzent-text", "--auf-akzent")
+_HEX_FARBEN = MARKEN_VARIABLEN[:6]                              # die Farben, die die Werkbank als #RRGGBB setzt
 _WERKBANK_TEXTFARBEN = ("--text", "--leise", "--akzent-text")   # Farben, die die Werkbank selbst Text gibt
 _AKZENT_FLAECHEN = frozenset({"deko", "nummer"})                # v2: Grund --akzent, Text --auf-akzent
 _SKALA_MIN, _SKALA_MAX = 0.5, 1.5
 _LAENGE_MAX_PX = 120.0
 _LINIE_MAX_PX = 12.0
-_PSEUDO_SCHMAL_PX = 16.0
 _ZEIT_MAX_S = 2.0
 _KURZ = 40
 
@@ -125,25 +117,21 @@ _WERT_TEIL = re.compile(r"""
   | (?P<variable>--[A-Za-z0-9_-]*)
   | (?P<zahl>(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)[A-Za-z0-9%.]*)
   | (?P<wort>[A-Za-z][A-Za-z0-9-]*)
-  | (?P<kette>"[^"]*"?|'[^']*'?)
   | (?P<zeichen>[(),/*+-])
 """, re.X)
 _ZAHL = re.compile(r"(?P<wert>[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?P<einheit>px|%|s|ms)?")
 _SEL_TEIL = re.compile(r"""
-    (?P<verbinder>[ \t\n\r\f]*[>+~][ \t\n\r\f]*|[ \t\n\r\f]+)
+    (?P<verbinder>[ \t\n\r\f]*>[ \t\n\r\f]*|[ \t\n\r\f]+)
   | (?P<klasse>\.[A-Za-z0-9_-]+)
   | (?P<element>[A-Za-z][A-Za-z0-9]*)
   | (?P<pseudo>::?[A-Za-z-]+)
 """, re.X)
-_VERBINDER = re.compile(r"[ \t\n\r\f]*[>+~][ \t\n\r\f]*|[ \t\n\r\f]+")
-_SCHRITT_AUSWAHL = re.compile(r"from|to|100%|[1-9]?[0-9]%")
-_ERSTER_SCHRITT = frozenset({"from", "0%"})
+_VERBINDER = re.compile(r"[ \t\n\r\f]*>[ \t\n\r\f]*|[ \t\n\r\f]+")
+_ERSTER_SCHRITT = ("from", "0%")
 _KLASSE_IM_SELEKTOR = re.compile(r"\.([A-Za-z0-9_-]+)")
 _ERSTE_VARIABLE = re.compile(r"var\([ \t\n\r\f]*(--[A-Za-z0-9_-]+)", re.I)
 _NUR_VARIABLE = re.compile(r"var\([ \t\n\r\f]*(--[A-Za-z0-9_-]+)[ \t\n\r\f]*\)", re.I)
 _EINFACHE_ZAHL = re.compile(r"[0-9]+(?:\.[0-9]+)?|\.[0-9]+")
-_PX_ODER_NULL = re.compile(r"(?P<wert>[0-9]+(?:\.[0-9]+)?|\.[0-9]+)px|0")
-_INSET = re.compile(r"(?<![A-Za-z0-9-])inset(?![A-Za-z0-9-])", re.I)
 _HEX = re.compile(r"#[0-9A-Fa-f]{6}")
 _WURZEL_ZEILE = re.compile(r"^:root \{ (.*) \}$", re.M)
 _WURZEL_VARIABLE = re.compile(r"(--[a-z-]+):[ ]*([^;]*);")
@@ -160,19 +148,12 @@ class _Regel:
     selektor: str                     # fuer Saetze: Leerraum zusammengezogen, gekuerzt
     selektoren: list[str]
     angaben: list[_Angabe]
-    pseudo: bool                      # jeder Selektor endet auf ::before oder ::after
 
 
 @dataclass
-class _Schritt:                       # ein Schritt einer @keyframes
-    auswahl: list[str]
-    angaben: list[_Angabe]
-
-
-@dataclass
-class _Keyframes:
+class _Keyframes:                     # genau ein Schritt from (oder 0%)
     name: str
-    schritte: list[_Schritt]
+    angaben: list[_Angabe]
 
 
 @dataclass
@@ -188,11 +169,9 @@ class _Befund:
     variablen: list[str] = field(default_factory=list)
     funktionen: list[str] = field(default_factory=list)
     woerter: list[str] = field(default_factory=list)
-    sekunden: float = 0.0
-    zeiten: list[str] = field(default_factory=list)
+    sekunden: list[float] = field(default_factory=list)
     laengen: int = 0
     oberste_zahlen: list[str] = field(default_factory=list)   # ohne Einheit, ausserhalb jeder Funktion
-    oberste_kommas: int = 0
 
 
 def _kurz(text: str, grenze: int = _KURZ) -> str:
@@ -298,14 +277,12 @@ def _zerlegen(css: object) -> tuple[_Blatt | None, list[str]]:
             continue
         angaben, satz = _angaben(rumpf, f"Regel {selektor}")
         blatt.fehler += satz
-        selektoren = [s.strip(_LEER) for s in kopf.split(",")]
-        pseudo = all(s.endswith(_PSEUDO_ELEMENTE) for s in selektoren)
-        blatt.regeln.append(_Regel(selektor, selektoren, angaben, pseudo))
+        blatt.regeln.append(_Regel(selektor, [s.strip(_LEER) for s in kopf.split(",")], angaben))
     return blatt, []
 
 
 def _at_regel(kopf: str, rumpf: str, blatt: _Blatt) -> None:
-    """Regel 3: nur @keyframes skill-<name> mit Schritten from, to und ganzen Prozent."""
+    """Regel 3: nur @keyframes skill-<name> mit genau einem Schritt from (oder 0%)."""
     m = re.match(r"@[A-Za-z0-9_-]*", kopf)
     name = m.group() if m else "@"
     if name != "@keyframes":
@@ -320,17 +297,14 @@ def _at_regel(kopf: str, rumpf: str, blatt: _Blatt) -> None:
     bloecke, rest = _bloecke(rumpf)
     if not _leer(rest):
         blatt.fehler.append(f"{ort}: Text außerhalb eines Schritts: „{_kurz(rest.strip(_LEER))}“.")
-    schritte: list[_Schritt] = []
-    for auswahl_text, schritt_rumpf in bloecke:
-        auswahl = [a.strip(_LEER) for a in auswahl_text.split(",")]
-        for a in auswahl:
-            if not _SCHRITT_AUSWAHL.fullmatch(a):
-                blatt.fehler.append(f"{ort}: Schritt „{_kurz(a)}“ ist nicht erlaubt, nur from, to und ganze Prozent "
-                                    "von 0% bis 100% (ohne Komma und ohne führende Null).")
-        angaben, satz = _angaben(schritt_rumpf, ort)
-        blatt.fehler += satz
-        schritte.append(_Schritt(auswahl, angaben))
-    blatt.keyframes.append(_Keyframes(kf_name, schritte))
+    if len(bloecke) != 1 or bloecke[0][0] not in _ERSTER_SCHRITT:
+        schritte = ", ".join(k for k, _ in bloecke) or "keiner"
+        blatt.fehler.append(f"{ort}: erlaubt ist genau ein Schritt from (oder 0%), hier: „{_kurz(schritte)}“. "
+                            "Das Ende ist immer der normale Zustand.")
+        return
+    angaben, satz = _angaben(bloecke[0][1], ort)
+    blatt.fehler += satz
+    blatt.keyframes.append(_Keyframes(kf_name, angaben))
 
 
 # --- Selektoren -----------------------------------------------------------------------------
@@ -342,18 +316,16 @@ def _selektor_pruefen(selektor: str) -> list[str]:
     if not selektor:
         return [f"{ort}: ist leer."]
     teile: list[list[tuple[str, str]]] = [[]]
-    verbinder: list[str] = []
     i = 0
     while i < len(selektor):
         m = _SEL_TEIL.match(selektor, i)
         if m is None:
-            return [f"{ort}: Zeichen „{_kurz(selektor[i])}“ ist nicht erlaubt."]
+            return [f"{ort}: Zeichen „{_kurz(selektor[i])}“ ist nicht erlaubt (Verbinder nur Leerraum und >)."]
         art, stueck = m.lastgroup or "", m.group()
         if art == "verbinder":
             if not teile[-1]:
                 return [f"{ort}: ein Verbinder steht ohne Teil davor."]
             teile.append([])
-            verbinder.append(stueck.strip(_LEER) or " ")
         else:
             teile[-1].append((art, stueck))
         i = m.end()
@@ -385,18 +357,14 @@ def _selektor_pruefen(selektor: str) -> list[str]:
                                   "(Rahmen der Szene oder Ebene über dem Inhalt).")
                 elif not letzter and name not in NUR_ALS_UMGEBUNG:
                     inhalt_davor = True
-            elif stueck in _PSEUDO_ELEMENTE:
-                if not (letzter and pos == len(teil) - 1):
-                    fehler.append(f"{ort}: {stueck} darf nur ganz am Ende stehen.")
             elif stueck not in _PSEUDO_KLASSEN:
-                fehler.append(f"{ort}: {_kurz(stueck)} ist nicht erlaubt.")
+                fehler.append(f"{ort}: {_kurz(stueck)} ist nicht erlaubt (nur :first-child und :last-child).")
         if not klassen and not elemente:
             fehler.append(f"{ort}: jeder Teil braucht ein Element oder eine Klasse.")
         if "img" in elemente and not klassen:
             fehler.append(f"{ort}: img braucht eine Klasse.")
-        if letzter and not klassen and (not inhalt_davor or verbinder[-1:] in (["+"], ["~"])):
-            fehler.append(f"{ort}: ein letzter Teil ohne Klasse braucht davor eine Klasse des Inhalts und keinen "
-                          "Verbinder + oder ~.")
+        if letzter and not klassen and not inhalt_davor:
+            fehler.append(f"{ort}: ein letzter Teil ohne Klasse braucht davor eine Klasse des Inhalts.")
     if not any(a == "klasse" for teil in teile for a, _ in teil):
         fehler.append(f"{ort}: braucht mindestens eine Klasse.")
     return fehler
@@ -436,8 +404,6 @@ def _wert_pruefen(name: str, wert: str, ort: str) -> tuple[list[str], _Befund]:
                 fehler.append(f"{ort}: Funktion {_kurz(funktion)}( ist nicht erlaubt.")
             elif funktion == "calc" and name != "animation-delay":
                 fehler.append(f"{ort}: calc( ist nur in animation-delay erlaubt, nicht in {name}.")
-            if funktion == "var" and "var" in stapel:
-                fehler.append(f"{ort}: var( in der Ersatzangabe eines var( ist nicht erlaubt.")
             stapel.append(funktion)
             befund.funktionen.append(funktion)
             erwarte_variable = funktion == "var"
@@ -457,9 +423,6 @@ def _wert_pruefen(name: str, wert: str, ort: str) -> tuple[list[str], _Befund]:
                 fehler.append(f"{ort}: Wort {_kurz(stueck)} ist in {name} nicht erlaubt.")
             else:
                 befund.woerter.append(wort)
-        elif art == "kette":
-            if stueck != '""':
-                fehler.append(f"{ort}: Zeichenkette {_kurz(stueck)} ist nicht erlaubt, nur \"\".")
         elif stueck == "(":
             stapel.append("(")
         elif stueck == ")":
@@ -474,13 +437,11 @@ def _wert_pruefen(name: str, wert: str, ort: str) -> tuple[list[str], _Befund]:
         elif stueck in "+-" and stapel and stapel[-1] in _SKALIEREN:
             fehler.append(f"{ort}: ein Vorzeichen in scale ist nicht erlaubt.")
         elif stueck == "," and not stapel:
-            befund.oberste_kommas += 1
+            fehler.append(f"{ort}: {name} hat genau einen Wert, ohne Komma (keine Liste, keine zweite Ebene).")
+        elif stueck == "," and stapel[-1] == "var" and name != "animation-delay":
+            fehler.append(f"{ort}: ein Ersatzwert in var( ist in {name} nicht erlaubt.")
     if stapel or erwarte_variable:
         fehler.append(f"{ort}: in {name} sind Klammer ( und ) nicht paarig.")
-    if befund.sekunden > _ZEIT_MAX_S:
-        stuecke = _kurz(" + ".join(befund.zeiten))
-        fehler.append(f"{ort}: {name} nennt zusammen {befund.sekunden:g} Sekunden ({stuecke}), erlaubt sind "
-                      f"höchstens {_ZEIT_MAX_S:g} Sekunden.")
     for gruppe, wort in ((_VERSCHIEBEN, "translate"), (_SKALIEREN, "scale")):
         if sum(f in gruppe for f in befund.funktionen) > 1:
             fehler.append(f"{ort}: {name} darf höchstens ein {wort} enthalten.")
@@ -499,8 +460,7 @@ def _zahl_pruefen(name: str, stueck: str, ort: str, stapel: list[str], befund: _
         grenze = _LINIE_MAX_PX if name in _LINIEN else _LAENGE_MAX_PX
         return [f"{ort}: {stueck} in {name} ist mehr als {grenze:g}px."] if wert > grenze else []
     if einheit in ("s", "ms"):
-        befund.sekunden += wert / 1000 if einheit == "ms" else wert
-        befund.zeiten.append(stueck)
+        befund.sekunden.append(wert / 1000 if einheit == "ms" else wert)
         return []
     if stapel and stapel[-1] in _SKALIEREN and not _SKALA_MIN <= wert <= _SKALA_MAX:
         return [f"{ort}: scale {stueck} liegt nicht zwischen {_SKALA_MIN:g} und {_SKALA_MAX:g}."]
@@ -537,9 +497,7 @@ def _angabe_pruefen(regel: _Regel, angabe: _Angabe, eigene: dict[str, list[str]]
         if _farbe_der_eigenen(wert) is None:
             return [f"{ort}: {name} darf nur genau var(<Farbe der Marke>) sein ({', '.join(_FARBVARIABLEN)})."]
         return []
-    if name in _NUR_PSEUDO and not regel.pseudo:
-        return [f"{ort}: {name} ist nur in Regeln erlaubt, deren Selektoren alle auf ::before oder ::after enden."]
-    if name not in _EIGENSCHAFTEN and name not in _NUR_PSEUDO:
+    if name not in _EIGENSCHAFTEN:
         return [f"{ort}: Eigenschaft {_kurz(name)} ist nicht erlaubt."]
     if name in _GENAU:
         if _GENAU[name].fullmatch(wert):
@@ -549,104 +507,84 @@ def _angabe_pruefen(regel: _Regel, angabe: _Angabe, eigene: dict[str, list[str]]
     fehler, befund = _wert_pruefen(name, wert, ort)
     if fehler:
         return fehler
-    # Variablen: in animation-delay einmal --d, sonst nur Farben
     if name == "animation-delay":
-        fremd = [v for v in befund.variablen if v != "--d"]
-        if len(befund.variablen) > 1:
-            fehler.append(f"{ort}: animation-delay darf höchstens einmal var(--d) nennen.")
-    elif name.startswith("animation") or name == "opacity":
-        fremd = list(befund.variablen)
-    else:
-        fremd = [v for v in befund.variablen if v not in _FARBVARIABLEN and not EIGENE_VARIABLE.fullmatch(v)]
-    fehler += [f"{ort}: var({v}) ist in {name} nicht erlaubt." for v in dict.fromkeys(fremd)]
+        if befund.variablen not in ([], ["--d"]):
+            fehler.append(f"{ort}: animation-delay darf als Variable nur einmal var(--d) nennen.")
+    elif name in _FARB_EIGENSCHAFTEN:
+        fehler += _farben_pruefen(regel, name, wert, befund, eigene)
+    elif befund.variablen:
+        fehler.append(f"{ort}: var( ist in {name} nicht erlaubt.")
     if name == "animation":
         fehler += [f"{ort}: die Wiederholungszahl {z} ist nicht erlaubt, nur 1." for z in befund.oberste_zahlen
                    if z != "1"]
-    elif name == "opacity" and (not _EINFACHE_ZAHL.fullmatch(wert) or float(wert) > 1):
-        fehler.append(f"{ort}: opacity darf nur eine Zahl von 0 bis 1 sein, nicht „{_kurz(wert)}“.")
-    elif name == "color":
-        fehler += _textfarbe_pruefen(regel, wert, eigene)
-    elif name in _NUR_FARBE and not _NUR_VARIABLE.fullmatch(wert):
-        fehler.append(f"{ort}: {name} darf nur genau eine Farbe var(<Farbe der Marke>) sein, nicht „{_kurz(wert)}“.")
     elif name in _WOERTER_JE:
-        fehler += _form_pruefen(ort, name, befund)
+        fehler += [f"{ort}: Wort {w} ist in {name} nicht erlaubt." for w in dict.fromkeys(befund.woerter)
+                   if w not in _WOERTER_JE[name]]
+        if name == "text-decoration" and (befund.laengen or befund.oberste_zahlen):
+            fehler.append(f"{ort}: text-decoration ohne Längen und Zahlen.")
     return fehler
 
 
-def _form_pruefen(ort: str, name: str, befund: _Befund) -> list[str]:
-    """Rahmen, Schatten und text-decoration: eine Ebene, eine Farbe, nur die passenden Woerter."""
-    fehler = [f"{ort}: Wort {w} ist in {name} nicht erlaubt." for w in dict.fromkeys(befund.woerter)
-              if w not in _WOERTER_JE[name]]
-    if befund.oberste_kommas:
-        fehler.append(f"{ort}: {name} hat genau eine Ebene, ohne Komma.")
-    if len(befund.variablen) > 1:
-        fehler.append(f"{ort}: {name} nennt höchstens eine Farbe.")
-    if name == "text-decoration" and (befund.laengen or befund.oberste_zahlen):
-        fehler.append(f"{ort}: text-decoration ohne Längen und Zahlen.")
-    return fehler
-
-
-def _textfarbe_pruefen(regel: _Regel, wert: str, eigene: dict[str, list[str]]) -> list[str]:
+def _farben_pruefen(regel: _Regel, name: str, wert: str, befund: _Befund, eigene: dict[str, list[str]]) -> list[str]:
+    """Farben nur als var(): Text und Gruende aus _HEX_FARBEN, Linien aus _FARBVARIABLEN, --skill eine Stufe."""
     ort = f"Regel {regel.selektor}"
+    if name in _FARBE_GENAU and not _NUR_VARIABLE.fullmatch(wert):
+        return [f"{ort}: {name} darf nur genau var(<Farbe der Marke>) sein, nicht „{_kurz(wert)}“."]
     fehler: list[str] = []
-    if not all(_letzter_teil_mit_klasse(s) for s in regel.selektoren):
+    if name in _SCHATTEN and len(befund.variablen) != 1:
+        fehler.append(f"{ort}: {name} nennt genau eine Farbe var(<Farbe der Marke>).")
+    elif len(befund.variablen) > 1:
+        fehler.append(f"{ort}: {name} nennt höchstens eine Farbe.")
+    if name == "color" and not all(_letzter_teil_mit_klasse(s) for s in regel.selektoren):
         fehler.append(f"{ort}: color nur in einer Regel, deren letzter Teil eine Klasse trägt.")
-    m = _NUR_VARIABLE.fullmatch(wert)
-    variable = m.group(1) if m else ""
-    if EIGENE_VARIABLE.fullmatch(variable):
-        ziele = [_farbe_der_eigenen(w) for w in eigene.get(variable, [])]
+    erlaubt = _HEX_FARBEN if name in _GRUENDE or name == "color" else _FARBVARIABLEN
+    for v in befund.variablen:
+        ziele = [_farbe_der_eigenen(w) for w in eigene.get(v, [])] if EIGENE_VARIABLE.fullmatch(v) else [v]
         if not ziele:
-            fehler.append(f"{ort}: color nutzt {variable}, das nirgends gesetzt wird.")
-        elif any(z not in _TEXTFARBEN for z in ziele):
-            fehler.append(f"{ort}: color nutzt {variable}, das nicht überall auf eine Textfarbe der Marke zeigt "
-                          f"({', '.join(_TEXTFARBEN)}).")
-    elif variable not in _TEXTFARBEN:
-        fehler.append(f"{ort}: color darf nur genau var(<Textfarbe der Marke>) sein ({', '.join(_TEXTFARBEN)}), "
-                      f"nicht „{_kurz(wert)}“.")
+            fehler.append(f"{ort}: {name} nutzt {v}, das nirgends gesetzt wird.")
+        elif any(z not in erlaubt for z in ziele):
+            fehler.append(f"{ort}: {name} darf nur auf {', '.join(erlaubt)} zeigen, {v} tut das nicht überall.")
     return fehler
-
-
-def _pseudo_masse(regel: _Regel) -> list[str]:
-    """Ein Pseudo-Element mit position ist ein Balken oder Punkt mit festen Massen."""
-    werte = {a.name: a.wert for a in regel.angaben}
-    if "position" not in werte:
-        return []
-    ort = f"Regel {regel.selektor}"
-    if "width" not in werte or "height" not in werte:
-        return [f"{ort}: ein Pseudo-Element mit position braucht width und height."]
-    masse: list[float] = []
-    for name in ("width", "height"):
-        m = _PX_ODER_NULL.fullmatch(werte[name])
-        if m is None:
-            return [f"{ort}: {name} muss eine Länge in px sein."]
-        masse.append(float(m.group("wert") or 0))
-    if min(masse) > _PSEUDO_SCHMAL_PX:
-        return [f"{ort}: ein Pseudo-Element ist ein Balken oder Punkt, höchstens {_PSEUDO_SCHMAL_PX:g}px schmal "
-                f"(hier {masse[0]:g} mal {masse[1]:g}px)."]
-    return []
 
 
 def _keyframes_pruefen(kf: _Keyframes) -> list[str]:
-    """Regel 3 (Eigenschaften); gleiche Masse in jedem Schritt; opacity weicht nur im ersten Schritt von 1 ab."""
+    """Regel 3 (Eigenschaften): im Schritt from nur opacity (0 bis 1) und transform, ohne Variablen."""
     ort = f"@keyframes {kf.name}"
     fehler: list[str] = []
-    for schritt in kf.schritte:
-        erster = set(schritt.auswahl) <= _ERSTER_SCHRITT
-        for angabe in schritt.angaben:
-            if angabe.name not in _KEYFRAME_EIGENSCHAFTEN:
-                fehler.append(f"{ort}: Eigenschaft {_kurz(angabe.name)} ist in Keyframes nicht erlaubt, nur opacity "
-                              "und transform.")
-                continue
-            satz, befund = _wert_pruefen(angabe.name, angabe.wert, ort)
-            satz += [f"{ort}: var({v}) ist in Keyframes nicht erlaubt." for v in befund.variablen]
-            if angabe.name == "opacity" and not satz:
-                if not _EINFACHE_ZAHL.fullmatch(angabe.wert) or float(angabe.wert) > 1:
-                    satz.append(f"{ort}: opacity darf nur eine Zahl von 0 bis 1 sein.")
-                elif float(angabe.wert) != 1 and not erster:
-                    satz.append(f"{ort}: opacity darf nur im ersten Schritt (from oder 0%) von 1 abweichen, nicht in "
-                                f"{_kurz(', '.join(schritt.auswahl))}.")
-            fehler += satz
+    for angabe in kf.angaben:
+        if angabe.name not in ("opacity", "transform"):
+            fehler.append(f"{ort}: Eigenschaft {_kurz(angabe.name)} ist in Keyframes nicht erlaubt, nur opacity "
+                          "und transform.")
+            continue
+        satz, befund = _wert_pruefen(angabe.name, angabe.wert, ort)
+        satz += [f"{ort}: var({v}) ist in Keyframes nicht erlaubt." for v in befund.variablen]
+        if angabe.name == "opacity" and not satz and (not _EINFACHE_ZAHL.fullmatch(angabe.wert)
+                                                      or float(angabe.wert) > 1):
+            satz.append(f"{ort}: opacity darf nur eine Zahl von 0 bis 1 sein.")
+        elif angabe.name == "transform" and not satz and (befund.woerter or befund.oberste_zahlen):
+            satz.append(f"{ort}: transform enthält nur translate und scale.")
+        fehler += satz
     return fehler
+
+
+def _zeiten_pruefen(blatt: _Blatt) -> list[str]:
+    """Laengste Dauer plus laengste Verzoegerung im ganzen Blatt (Kurzform, animation-delay, in calc)."""
+    dauer = verzoegerung = 0.0
+    for regel in blatt.regeln:
+        for angabe in regel.angaben:
+            if angabe.name not in ("animation", "animation-duration", "animation-delay"):
+                continue
+            sekunden = _wert_pruefen(angabe.name, angabe.wert, "")[1].sekunden
+            if angabe.name == "animation-delay":
+                verzoegerung = max(verzoegerung, sum(sekunden))
+            elif angabe.name == "animation-duration":
+                dauer = max(dauer, sum(sekunden))
+            elif sekunden:
+                dauer, verzoegerung = max(dauer, sekunden[0]), max(verzoegerung, sum(sekunden[1:]))
+    if dauer + verzoegerung > _ZEIT_MAX_S:
+        return [f"Stilblatt: längste Dauer {dauer:g} s und längste Verzögerung {verzoegerung:g} s ergeben zusammen "
+                f"{dauer + verzoegerung:g} s, erlaubt sind höchstens {_ZEIT_MAX_S:g} s."]
+    return []
 
 
 def stilblatt_pruefen(css: str) -> list[str]:
@@ -661,10 +599,9 @@ def stilblatt_pruefen(css: str) -> list[str]:
             fehler += _selektor_pruefen(selektor)
         for angabe in regel.angaben:
             fehler += _angabe_pruefen(regel, angabe, eigene)
-        if regel.pseudo:
-            fehler += _pseudo_masse(regel)
     for kf in blatt.keyframes:
         fehler += _keyframes_pruefen(kf)
+    fehler += _zeiten_pruefen(blatt)
     return list(dict.fromkeys(fehler))
 
 
@@ -705,9 +642,7 @@ def kontrast(a: str, b: str) -> float:
 def _paare(regel: _Regel) -> tuple[list[str], list[str]]:
     """(Vordergruende, Gruende) einer Regel als Variablennamen."""
     vorder = [m.group(1) for a in regel.angaben if a.name == "color" for m in [_ERSTE_VARIABLE.search(a.wert)] if m]
-    gruende = [m.group(1) for a in regel.angaben
-               if a.name in ("background", "background-color") or (a.name == "box-shadow" and _INSET.search(a.wert))
-               for m in [_ERSTE_VARIABLE.search(a.wert)] if m]
+    gruende = [m.group(1) for a in regel.angaben if a.name in _GRUENDE for m in [_ERSTE_VARIABLE.search(a.wert)] if m]
     auf_akzent = any(k in _AKZENT_FLAECHEN for s in regel.selektoren for k in _KLASSE_IM_SELEKTOR.findall(s))
     if gruende:
         werkbank = list(_WERKBANK_TEXTFARBEN) + (["--auf-akzent"] if auf_akzent else [])
@@ -718,9 +653,9 @@ def _paare(regel: _Regel) -> tuple[list[str], list[str]]:
 def kontrast_pruefen(css: str, aussehen: dict) -> list[str]:
     """Kontrast je Regel auf hellem und dunklem Grund, mit dem Akzent des Skills und der Vorgabe der Werkbank.
 
-    Paare, deren Werte nicht beide ``#RRGGBB`` sind (etwa ``--linie``), entfallen; Pseudo-Elemente tragen keinen
-    Text (``content: ""``) und entfallen. Ein Blatt, das schon an Regel 1 oder 2 scheitert, ergibt ``[]``: das meldet
-    ``stilblatt_pruefen``. Wirft nie bei kaputter Eingabe."""
+    Eine Farbe oder ein Grund, der sich nicht sicher zu ``#RRGGBB`` aufloest (unbekannt, nicht gesetzt, mit
+    Durchsicht wie ``--linie``), ist ein Fehlersatz. Ein Blatt, das schon an Regel 1 oder 2 scheitert, ergibt ``[]``:
+    das meldet ``stilblatt_pruefen``. Wirft nie bei kaputter Eingabe."""
     blatt, _ = _zerlegen(css)
     if blatt is None:
         return []
@@ -728,28 +663,26 @@ def kontrast_pruefen(css: str, aussehen: dict) -> list[str]:
     akzent = akzent.get("wert") if isinstance(akzent, dict) else None
     akzente = [a for a in dict.fromkeys((akzent, video_slides.VORGABE_AKZENT))
                if isinstance(a, str) and _HEX.fullmatch(a)]
-    eigene = {name: [z for w in werte if (z := _farbe_der_eigenen(w))] for name, werte in _eigene_werte(blatt).items()}
-
-    def aufloesen(name: str) -> list[str]:          # --skill-x: var(--y) wird eine Stufe aufgeloest
-        return eigene.get(name, []) if EIGENE_VARIABLE.fullmatch(name) else [name]
+    eigene = {name: [z or "" for w in werte for z in [_farbe_der_eigenen(w)]]
+              for name, werte in _eigene_werte(blatt).items()}
 
     fehler: list[str] = []
     for regel in blatt.regeln:
-        if regel.pseudo:
-            continue
         vorder, gruende = _paare(regel)
         for grund_art in ("dunkel", "hell"):
             for akz in akzente:
                 werte = farbwerte(grund_art, akz)
-                kleinster: float | None = None
-                for v in (z for n in vorder for z in aufloesen(n)):
-                    for g in (z for n in gruende for z in aufloesen(n)):
-                        a, b = werte.get(v, ""), werte.get(g, "")
-                        if _HEX.fullmatch(a) and _HEX.fullmatch(b):
-                            k = kontrast(a, b)
-                            if k < KONTRAST_MIN and (kleinster is None or k < kleinster):
-                                kleinster = k
-                if kleinster is not None:
+                hex_je: dict[str, list[str]] = {}
+                for n in dict.fromkeys(vorder + gruende):
+                    ziele = eigene.get(n, []) if EIGENE_VARIABLE.fullmatch(n) else [n]
+                    hex_je[n] = [werte.get(z, "") for z in ziele]
+                    if not ziele or not all(_HEX.fullmatch(h) for h in hex_je[n]):
+                        fehler.append(f"Regel {regel.selektor}: Farbe var({n}) ist nicht sicher als #RRGGBB "
+                                      "bestimmbar, das zählt als zu wenig Kontrast.")
+                paare = [(a, b) for v in vorder for g in gruende for a in hex_je[v] for b in hex_je[g]
+                         if _HEX.fullmatch(a) and _HEX.fullmatch(b)]
+                kleinster = min((kontrast(a, b) for a, b in paare), default=KONTRAST_MIN)
+                if kleinster < KONTRAST_MIN:
                     wort = "hellem" if grund_art == "hell" else "dunklem"
                     fehler.append(f"Regel {regel.selektor}: Kontrast {kleinster:.1f} auf {wort} Grund mit Akzent "
                                   f"{akz}, mindestens {KONTRAST_MIN}.")
