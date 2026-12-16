@@ -114,7 +114,7 @@ _WERKBANK_ORDNER = Path(video_slides.__file__).resolve().parent.parent / "video_
 _HUELLE = Path(bildpruefung.__file__).resolve().parent / "huelle.py"
 _SKILLS = Path(bildpruefung.__file__).resolve().parent
 _PRUEF_CODE = {"stilblatt.py": _SKILLS / "stilblatt.py", "selektoren.py": _SKILLS / "selektoren.py",
-               "probe.py": _SKILLS / "probe.py"}
+               "probe.py": _SKILLS / "probe.py", "bildpruefung.py": _SKILLS / "bildpruefung.py"}
 
 
 def _werkbank(vorlagen: Path = _WERKBANK_ORDNER, slides: Path = Path(video_slides.__file__),
@@ -129,8 +129,9 @@ def _werkbank(vorlagen: Path = _WERKBANK_ORDNER, slides: Path = Path(video_slide
 
 
 def _skript(code: dict[str, Path] | None = None) -> str:
-    """Die erwartete womit.skript, hier unabhaengig nachgerechnet: das Pruefskript, dann stilblatt.py, selektoren.py
-    und probe.py, je Name, Laenge und Bytes (CRLF als LF), wie womit.werkbank (Entscheidung M)."""
+    """Die erwartete womit.skript, hier unabhaengig nachgerechnet: das Pruefskript, dann stilblatt.py, selektoren.py,
+    probe.py und bildpruefung.py, je Name, Laenge und Bytes (CRLF als LF), wie womit.werkbank (Entscheidungen M und
+    Runde 5)."""
     roh = b""
     for name, daten in [("pruefskript", pruefskript().encode("utf-8")),
                         *((n, p.read_bytes().replace(b"\r\n", b"\n")) for n, p in (code or _PRUEF_CODE).items())]:
@@ -222,7 +223,7 @@ def test_pruefsumme_ohne_herkunft_und_fremde_dateien(tmp_path: Path) -> None:
 
 
 def test_konstanten() -> None:
-    assert PRUEF_VERSION == 4
+    assert PRUEF_VERSION == 5
     assert PROBE_LAYOUTS == (0, 1, 2) and len(FOLIEN) == 27 == len(set(FOLIEN))
     assert FOLIEN == [f for _, _, f in _PAARE] and bildpruefung.folie_schluessel("agenda", 1) == "agenda-v1"
     assert MARKER == {"ueberlauf": (12, 12), "ausserhalb": (36, 12), "verdeckt": (60, 12), "kontrast": (84, 12),
@@ -347,12 +348,14 @@ _NICHT_SICHTBAR = ("Die Bildpruefung sieht nicht, was ein Element ausserhalb sei
                    "veraendert: box-shadow, outline, text-shadow, filter, backdrop-filter, clip-path, mask, "
                    "mix-blend-mode, -webkit-text-fill-color, -webkit-text-stroke, text-indent, Pseudo-Elemente. "
                    "Eine neue Eigenschaft braucht zuerst eine Bildpruefung, die ihre Wirkung sieht. Keine erlaubte "
-                   "Eigenschaft bewegt Text in Ruhe oder in der Zeit; eine, die das tut, braucht zuerst eine Probe, "
-                   "die die Ebenen echter Seiten zeigt (Karte, Logo, Figur, Bilder), und ein Messskript, das die "
-                   "Zeit sieht.")
-_BEWEGT_NICHT = ("Keine erlaubte Eigenschaft bewegt Text in Ruhe oder in der Zeit; eine, die das tut, braucht zuerst "
-                 "eine Probe, die die Ebenen echter Seiten zeigt (Karte, Logo, Figur, Bilder), und ein Messskript, "
-                 "das die Zeit sieht.")
+                   "Eigenschaft bewegt Text in Ruhe; in der Zeit erscheint Text hoechstens frueher als in der "
+                   "Werkbank, nie spaeter, bewegt sich hoechstens 0,4 s und wartet unsichtbar. Eine Eigenschaft, die "
+                   "mehr tut, braucht zuerst eine Probe, die die Ebenen echter Seiten zeigt (Karte, Logo, Figur, "
+                   "Bilder), und ein Messskript, das die Zeit sieht.")
+_BEWEGT_NICHT = ("Keine erlaubte Eigenschaft bewegt Text in Ruhe; in der Zeit erscheint Text hoechstens frueher als "
+                 "in der Werkbank, nie spaeter, bewegt sich hoechstens 0,4 s und wartet unsichtbar. Eine "
+                 "Eigenschaft, die mehr tut, braucht zuerst eine Probe, die die Ebenen echter Seiten zeigt (Karte, "
+                 "Logo, Figur, Bilder), und ein Messskript, das die Zeit sieht.")
 
 
 def test_eigenschaften_der_textpruefung_sind_festgeschrieben() -> None:
@@ -385,7 +388,7 @@ def test_pruefstand_und_summen(tmp_path: Path) -> None:
     namen = [n for n, _ in bildpruefung.werkbank_dateien()]
     assert namen[-2:] == ["video_slides.py", "huelle.py"] and "vorlagen/rahmen.html" in namen
     assert "vorlagen/stil.css" in namen and namen[:-2] == sorted(namen[:-2])
-    assert list(bildpruefung.PRUEF_CODE) == ["stilblatt.py", "selektoren.py", "probe.py"]
+    assert list(bildpruefung.PRUEF_CODE) == ["stilblatt.py", "selektoren.py", "probe.py", "bildpruefung.py"]
     assert {n: Path(p).resolve() for n, p in bildpruefung.PRUEF_CODE.items()} == _PRUEF_CODE
     assert bildpruefung.skript_summe() == erwartet["skript"] != _summe(pruefskript().encode("utf-8"))
     assert marke_summe(None, s) == marke_summe({}, s) == erwartet["marke"]
@@ -1167,8 +1170,9 @@ _SELTSAM: dict[str, tuple[Any, str]] = {
     "version-1": ({"version": 1}, _FEHLT),                   # Pruefversion 1: neun Folien, nur Layout v0
     "version-2": ({"version": 2}, _FEHLT),                   # Pruefversion 2: womit.werkbank nur die zwei Stile
     "version-3": ({"version": 3}, _FEHLT),                   # Pruefversion 3: womit.skript ohne den Code der Probe
-    "version-5": ({"version": 5}, _FEHLT),
-    "version-float": ({"version": 4.0}, _FEHLT),
+    "version-4": ({"version": 4}, _FEHLT),                   # Pruefversion 4: ohne bildpruefung.py, ohne Regel N
+    "version-6": ({"version": 6}, _FEHLT),
+    "version-float": ({"version": 5.0}, _FEHLT),
     "pruefsumme-zahl": ({"pruefsumme": 123}, _FEHLT),
     "pruefsumme-leer": ({"pruefsumme": ""}, _FEHLT),
     "pruefsumme-fehlt": ({"pruefsumme": None}, _FEHLT),
@@ -1754,8 +1758,8 @@ def test_neue_probe_nach_aenderung_der_werkbank_ist_wieder_frei(tmp_path: Path,
 
 @pytest.fixture()
 def pruef_kopie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
-    """Die Sperre liest eine Kopie von stilblatt.py, selektoren.py und probe.py; geprueft wird weiter mit dem echten
-    Code. Gleiche Bytes, gleiche Summe: die Namen im Ergebnis sind relativ."""
+    """Die Sperre liest eine Kopie von stilblatt.py, selektoren.py, probe.py und bildpruefung.py; geprueft wird weiter
+    mit dem echten Code. Gleiche Bytes, gleiche Summe: die Namen im Ergebnis sind relativ."""
     ziel = tmp_path / "pruef-kopie"
     ziel.mkdir()
     kopien = {}
@@ -1772,7 +1776,7 @@ def test_pruefcode_unveraendert_bleibt_nutzbar(tmp_path: Path, pruef_kopie: dict
     assert bild_freigabe(s) is None and bild_freigabe(s, mandant=ALLG) is None and bild_stand(s) == {ALLG: None}
 
 
-@pytest.mark.parametrize("datei", ["stilblatt.py", "selektoren.py", "probe.py"])
+@pytest.mark.parametrize("datei", ["stilblatt.py", "selektoren.py", "probe.py", "bildpruefung.py"])
 def test_ein_byte_im_pruefcode_geaendert_ist_veraltet(tmp_path: Path, pruef_kopie: dict[str, Path],
                                                        datei: str) -> None:
     s = _kopie(tmp_path)
@@ -1792,7 +1796,7 @@ def test_pruefcode_crlf_zaehlt_nicht(tmp_path: Path, pruef_kopie: dict[str, Path
     assert bild_freigabe(s) is None
 
 
-@pytest.mark.parametrize("was", ["stilblatt-weg", "probe-ordner", "selektoren-weg"])
+@pytest.mark.parametrize("was", ["stilblatt-weg", "probe-ordner", "selektoren-weg", "bildpruefung-weg"])
 def test_pruefcode_unlesbar_ist_nie_frei(tmp_path: Path, pruef_kopie: dict[str, Path], was: str) -> None:
     s = _kopie(tmp_path)
     probe_folien(s, renderer=RendererAttrappe())
@@ -1800,6 +1804,8 @@ def test_pruefcode_unlesbar_ist_nie_frei(tmp_path: Path, pruef_kopie: dict[str, 
         pruef_kopie["stilblatt.py"].unlink()
     elif was == "selektoren-weg":
         pruef_kopie["selektoren.py"].unlink()
+    elif was == "bildpruefung-weg":
+        pruef_kopie["bildpruefung.py"].unlink()
     else:
         pruef_kopie["probe.py"].unlink()
         pruef_kopie["probe.py"].mkdir()
@@ -1811,11 +1817,13 @@ def test_pruefcode_unlesbar_ist_nie_frei(tmp_path: Path, pruef_kopie: dict[str, 
     assert r.aufrufe == [] and ergebnis["bestanden"] is False and "Stand der Prüfung" in ergebnis["fehler"][0]
 
 
-def test_ergebnis_der_version_3_ist_nie_frei(tmp_path: Path) -> None:
-    """Ein Ergebnis der Pruefversion 3 wurde mit einem Pruefstand gemessen, der den Code der Probe nicht kannte."""
+@pytest.mark.parametrize("version", [3, 4])
+def test_ergebnis_einer_aelteren_version_ist_nie_frei(tmp_path: Path, version: int) -> None:
+    """Version 3 kannte den Code der Probe nicht, Version 4 weder bildpruefung.py noch die Regel N (unsichtbarer
+    Anfang); auch mit sonst gleichem Pruefstand zaehlt ein solches Ergebnis nie."""
     s = _kopie(tmp_path)
     _ziel(s).mkdir(parents=True)
-    _ergebnis_datei(s).write_text(json.dumps({**_gut_daten(s), "version": 3}), encoding="utf-8")
+    _ergebnis_datei(s).write_text(json.dumps({**_gut_daten(s), "version": version}), encoding="utf-8")
     assert bild_freigabe(s) == f"Skill bild-kopie: Bildprüfung fehlt {_FM}."
     assert bild_freigabe(s, mandant=ALLG) == f"Skill bild-kopie: Bildprüfung fehlt {_FM}."
     _ergebnis_datei(s).write_text(json.dumps(_gut_daten(s)), encoding="utf-8")

@@ -52,7 +52,7 @@ from .bildpruefung import (ABSOLUTE_BEFUNDE, BEFUNDE, BILD_BREITE, BILD_HOEHE, E
                            ist_gesetzt, pruefskript, womit_berechnen)
 from .grenzen import ALLGEMEIN, MANDANT, NAME
 from .huelle import marke_mit_skill, szene_html
-from .selektoren import KOMMENTAR, ZUSTAND, Ungemessen, kurz, ungemessen_gruende
+from .selektoren import KOMMENTAR, ZUSTAND, Ungemessen, kurz, sichtbarer_anfang, ungemessen_gruende
 from .skill import Skill, SkillFehler
 from .stilblatt import KONTRAST_MIN
 
@@ -86,6 +86,11 @@ UNGEMESSEN_ZUSTAND = ("Selektor {selektor} nennt die Klasse .{klasse}, die echte
                       "Probe-Folie sie nicht zeigt; seine Regel würde nicht gemessen. Die Probe rendert nicht.")
 UNGEMESSEN_KOMMENTAR = ("Selektor {selektor}: ein Kommentar innerhalb eines Selektors ist nicht erlaubt; seine Regel "
                         "würde nicht gemessen. Die Probe rendert nicht.")
+UNGEMESSEN_ANFANG = ("@keyframes {name}: der Schritt from (oder 0%) trägt nicht genau ein opacity mit dem Wert 0. "
+                     "Solange ein Element auf seinen Takt wartet, zeigt es diesen Anfangszustand; die Messung sieht nur "
+                     "den Endzustand, darum muss der Anfang unsichtbar sein. Die Probe rendert nicht.")
+UNGEMESSEN_KEYFRAMES = ("Die @keyframes des Stilblatts ließen sich nicht sicher lesen; ob ihr Anfangszustand unsichtbar "
+                        "ist, bleibt offen, sie würden nicht gemessen. Die Probe rendert nicht.")
 MARKE_FEHLT = "Für Marke {mandant} fehlen ihre Werte (marke, ein dict); Probe-Folien werden nicht geschrieben."
 MARKE_ZU_VIEL = ("Für allgemein gibt es keine Werte einer Marke (marke muss None sein); Probe-Folien werden nicht "
                  "geschrieben.")
@@ -390,6 +395,16 @@ def _ungemessen_satz(u: Ungemessen) -> str:
     return UNGEMESSEN.format(selektor=kurz(u.selektor))
 
 
+def _anfang_saetze(skill: Skill) -> list[str]:
+    """Je ``@keyframes``-Block mit sichtbarem Anfang ein Satz (``UNGEMESSEN_ANFANG``, Entscheidung N), oder
+    ``UNGEMESSEN_KEYFRAMES``, wenn sich das nicht sicher sagen laesst. Haengt nicht an den gebauten Folien: ein
+    Stilblatt, das die Huelle abweist, wird hier trotzdem beurteilt. Wirft nie."""
+    namen = sichtbarer_anfang(getattr(skill, "stilblatt", None))
+    if namen is None:
+        return [UNGEMESSEN_KEYFRAMES]
+    return [UNGEMESSEN_ANFANG.format(name=name) for name in namen]
+
+
 def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None = None,
                  renderer: Renderer | None = None, wurzel: Path | None = None) -> dict:
     """Rendert jede Vorlage der Werkbank in jedem der drei Layouts als Probe-Folie im Aussehen von ``skill`` und
@@ -402,9 +417,12 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
     Vor dem ersten Render: Jeder Selektor jeder Regel des Stilblatts (jedes Glied einer Liste fuer sich) muss auf
     mindestens einer der 27 Probe-Folien mit dem Skill ein Element treffen, darf keine Klasse aus
     ``selektoren.ZUSTANDS_KLASSEN`` nennen, und im Selektor-Teil seiner Regel darf nach dem ersten Zeichen kein
-    Kommentar stehen (``selektoren.ungemessen_gruende``). Sonst wird nichts gerendert; das Ergebnis nennt je solchen
-    Selektor einen Satz (``UNGEMESSEN``, ``UNGEMESSEN_ZUSTAND``, ``UNGEMESSEN_KOMMENTAR``), hat keine Folien, ist
-    nicht bestanden und wird geschrieben wie jedes andere.
+    Kommentar stehen (``selektoren.ungemessen_gruende``). Und jeder ``@keyframes``-Block muss in seinem Schritt
+    ``from`` (oder ``0%``) genau ein ``opacity`` mit dem Wert null tragen (``selektoren.sichtbarer_anfang``,
+    Entscheidung N): gemessen wird nur der Endzustand, ein wartendes Element zeigt den Anfang. Sonst wird nichts
+    gerendert; das Ergebnis nennt je solchen Selektor und je solchen Block einen Satz (``UNGEMESSEN``,
+    ``UNGEMESSEN_ZUSTAND``, ``UNGEMESSEN_KOMMENTAR``, dann ``UNGEMESSEN_ANFANG`` oder ``UNGEMESSEN_KEYFRAMES``), hat
+    keine Folien, ist nicht bestanden und wird geschrieben wie jedes andere.
 
     Ein Ergebnis gilt je Skill und Marke: ``mandant`` ist die Kennung der Marke (``grenzen.MANDANT`` genau), ``marke``
     ihre Werte. Fuer ``allgemein`` (das Aussehen der Werkbank ohne Marke) muss ``marke`` ``None`` sein, fuer jede
@@ -455,7 +473,7 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
     _alte_bilder_entfernen(ziel)
     mit_stilblatt = skill.stilblatt.strip() != ""
     folien: dict[str, dict] = {}
-    fehler: list[str] = [_ungemessen_satz(u) for u in _ungemessen(skill, marke)]
+    fehler: list[str] = [*(_ungemessen_satz(u) for u in _ungemessen(skill, marke)), *_anfang_saetze(skill)]
     hinweise: list[str] = []
     vorbestehend: list[dict] = []
     for vorlage in video_slides.VORLAGEN if not fehler else ():

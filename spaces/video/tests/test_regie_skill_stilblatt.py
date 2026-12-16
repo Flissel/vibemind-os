@@ -508,16 +508,20 @@ def test_dauer_in_der_kurzform_abgelehnt(wert: str) -> None:
     assert fehler == [_DAUER_SATZ.format(wert=wert).replace("animation-duration", "animation")]
 
 
-@pytest.mark.parametrize("css, satzteil", [
-    (".rein { animation-duration: 1e0s }", "Zahl 1e0s"),
-    (".rein { animation-duration: calc(.4s) }", "Funktion calc( ist nicht erlaubt"),
-    (".rein { animation-duration: .4s, .4s }", "ohne Komma"),
-    (_AUF + ".rein { animation: skill-auf calc(.4s) both }", "Funktion calc( ist nicht erlaubt"),
-    (_AUF + ".rein { animation: skill-auf 1e0s both }", "Zahl 1e0s"),
+_ZAHL_1E0S = "Regel .rein: Zahl 1e0s ist nicht erlaubt (Einheiten px % s ms oder keine)."
+_CALC = "Regel .rein: Funktion calc( ist nicht erlaubt."
+_KOMMA = "Regel .rein: {name} hat genau einen Wert, ohne Komma (keine Liste, keine zweite Ebene)."
+
+
+@pytest.mark.parametrize("css, saetze", [
+    (".rein { animation-duration: 1e0s }", [_ZAHL_1E0S]),
+    (".rein { animation-duration: calc(.4s) }", [_CALC]),
+    (".rein { animation-duration: .4s, .4s }", [_KOMMA.format(name="animation-duration")]),
+    (_AUF + ".rein { animation: skill-auf calc(.4s) both }", [_CALC]),
+    (_AUF + ".rein { animation: skill-auf 1e0s both }", [_ZAHL_1E0S]),
 ])
-def test_dauer_andere_tueren_zu(css: str, satzteil: str) -> None:
-    fehler = stilblatt.stilblatt_pruefen(css)
-    assert fehler and any(satzteil in satz for satz in fehler), fehler
+def test_dauer_andere_tueren_zu(css: str, saetze: list[str]) -> None:
+    assert stilblatt.stilblatt_pruefen(css) == saetze
 
 
 @pytest.mark.parametrize("wert", ["var(--d)", "var(--d, 0s)", "var( --d , 0s )", "var(--d,0s)", "0s", "0ms",
@@ -536,18 +540,19 @@ def test_verzoegerung_sonst_abgelehnt(wert: str) -> None:
         _VERZOEGERUNG_SATZ.format(wert=wert)]
 
 
-@pytest.mark.parametrize("css, satzteil", [
-    (".rein { animation-delay: calc(var(--d) + 1.5s); }", "Funktion calc( ist nicht erlaubt"),
-    (".rein { animation-delay: calc(var(--d)) }", "Funktion calc( ist nicht erlaubt"),
-    (".rein { animation-delay: var(--d), 0s }", "ohne Komma"),
-    (".rein { animation-delay: 1e0s }", "Zahl 1e0s"),
-    (".rein { animation-delay: var(--D) }", "Variable --D ist nicht erlaubt"),
-    (".rein { --skill-warten: 3s; animation-delay: var(--skill-warten) }", "--skill-warten darf nur genau var("),
-    (".rein { --skill-warten: 3s; animation-delay: var(--skill-warten) }", "Verzögerung „var(--skill-warten)“"),
+@pytest.mark.parametrize("css, saetze", [
+    (".rein { animation-delay: calc(var(--d) + 1.5s); }", [_CALC]),
+    (".rein { animation-delay: calc(var(--d)) }", [_CALC]),
+    (".rein { animation-delay: var(--d), 0s }", [_KOMMA.format(name="animation-delay")]),
+    (".rein { animation-delay: 1e0s }", [_ZAHL_1E0S]),
+    (".rein { animation-delay: var(--D) }", ["Regel .rein: Variable --D ist nicht erlaubt."]),
+    (".rein { --skill-warten: 3s; animation-delay: var(--skill-warten) }",
+     ["Regel .rein: --skill-warten darf nur genau var(<Farbe der Marke>) sein (--grund, --text, --leise, --akzent, "
+      "--akzent-text, --auf-akzent, --linie, --linie-stark).",
+      _VERZOEGERUNG_SATZ.format(wert="var(--skill-warten)")]),
 ])
-def test_verzoegerung_andere_tueren_zu(css: str, satzteil: str) -> None:
-    fehler = stilblatt.stilblatt_pruefen(css)
-    assert any(satzteil in satz for satz in fehler), fehler
+def test_verzoegerung_andere_tueren_zu(css: str, saetze: list[str]) -> None:
+    assert stilblatt.stilblatt_pruefen(css) == saetze
 
 
 def test_feste_verzoegerung_aus_dem_review_abgelehnt() -> None:

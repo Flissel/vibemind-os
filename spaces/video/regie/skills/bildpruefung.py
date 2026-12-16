@@ -29,8 +29,11 @@ Was die Bildpruefung nicht sieht: was ein Element ausserhalb seines Kastens malt
 dieser Eigenschaften zu; eine neue Eigenschaft braucht zuerst eine Bildpruefung, die ihre Wirkung sieht. Sie sieht
 auch nur die Probe-Folien im Endzustand: keine Zeit (das Skript setzt Dauer und Verzoegerung auf 0) und nichts, was
 nur echte Seiten tragen (die Karte "Mehr dazu", das Logo ohne Erklaer-Rahmen, die Figur, Bilder). Keine erlaubte
-Eigenschaft bewegt Text in Ruhe oder in der Zeit; eine, die das tut, braucht zuerst eine Probe, die die Ebenen
-echter Seiten zeigt (Karte, Logo, Figur, Bilder), und ein Messskript, das die Zeit sieht.
+Eigenschaft bewegt Text in Ruhe; in der Zeit erscheint Text hoechstens frueher als in der Werkbank, nie spaeter,
+bewegt sich hoechstens 0,4 s und wartet unsichtbar. Eine Eigenschaft, die mehr tut, braucht zuerst eine Probe, die
+die Ebenen echter Seiten zeigt (Karte, Logo, Figur, Bilder), und ein Messskript, das die Zeit sieht. Unsichtbar
+wartet Text, weil der Schritt from jeder Einblendung genau ein opacity 0 traegt (Regel N; vor dem Render geprueft
+von ``selektoren.sichtbarer_anfang``).
 
 Das Modul startet nichts und schreibt nichts; ``bild_freigabe`` liest nur ``<Ablage>/bildpruefung/<name>/``.
 """
@@ -52,8 +55,9 @@ from .stilblatt import KONTRAST_MIN
 
 # 2: jede Vorlage in den drei Layouts (27 Folien). 3: womit.werkbank deckt alles, was die Seite baut (Vorlagen,
 # video_slides.py, huelle.py). 4: womit.skript deckt auch PRUEF_CODE; die Textpruefung streicht Ausrichtung und
-# Zeiten ueber den Takt der Werkbank. Ein Ergebnis einer aelteren Version fehlt.
-PRUEF_VERSION = 4
+# Zeiten ueber den Takt der Werkbank. 5: PRUEF_CODE mit bildpruefung.py; jede Einblendung beginnt unsichtbar
+# (Regel N). Ein Ergebnis einer aelteren Version fehlt.
+PRUEF_VERSION = 5
 ERGEBNIS_DATEI = "ergebnis.json"
 ERGEBNIS_MAX_BYTES = 256 * 1024
 GRUND_MAX = 200
@@ -65,11 +69,13 @@ WERKBANK_CODE = {"video_slides.py": Path(video_slides.__file__).resolve(),
                  "huelle.py": Path(__file__).resolve().parent / "huelle.py"}
 # Was entscheidet, ob und wie eine Regel gemessen wird (womit.skript, neben dem Text des Pruefskripts): die
 # Textpruefung, die vorab festlegt, was ein Stilblatt ueberhaupt darf, der Abgleich der Selektoren mit den
-# Probe-Folien (Zustandsklassen, Kommentare) und die Probe, die Folien baut, rendert und auswertet. Name im Ergebnis
-# je Datei: der Schluessel hier.
+# Probe-Folien (Zustandsklassen, Kommentare, unsichtbarer Anfang), die Probe, die Folien baut, rendert und
+# auswertet, und dieses Modul (Rahmen-Bereiche und Toleranzen, Lesen der Marker, die Sperre selbst). Name im
+# Ergebnis je Datei: der Schluessel hier.
 PRUEF_CODE = {"stilblatt.py": Path(__file__).resolve().parent / "stilblatt.py",
               "selektoren.py": Path(__file__).resolve().parent / "selektoren.py",
-              "probe.py": Path(__file__).resolve().parent / "probe.py"}
+              "probe.py": Path(__file__).resolve().parent / "probe.py",
+              "bildpruefung.py": Path(__file__).resolve()}
 WOMIT_SCHLUESSEL = ("skript", "inhalt", "werkbank", "marke")
 
 # Groesse der Folie: .wurzel { width: 1920px; height: 1080px } (video_werkbank/vorlagen/stil.css, Zeile 4)

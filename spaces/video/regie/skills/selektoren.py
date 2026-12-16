@@ -21,6 +21,12 @@ Zwei weitere Gruende, aus denen ein Selektor als nicht gemessen gilt, auch wenn 
   ist ein Kommentar kein Leerraum: ``.a/**/.b`` heisst ``.a.b``, die Textpruefung und dieser Vergleich lesen es als
   ``.a .b``. Geprueft wird der rohe Text des Stilblatts, so wie die Huelle ihn in die Seite setzt; Kommentare vor
   dem Selektor (vor einer Regel, vor ``@keyframes``) sind erlaubt.
+
+Und fuer das ganze Stilblatt (Entscheidung N, ``sichtbarer_anfang``): Jeder ``@keyframes``-Block muss in seinem
+Schritt ``from`` (oder ``0%``) genau ein ``opacity`` mit dem Wert null tragen. Waehrend ein Element auf seinen Takt
+(``--d``) wartet, zeigt es mit ``fill-mode`` ``both`` diesen Anfangszustand; die Messung sieht nur den Endzustand
+(Dauer und Verzoegerung 0). Ein sichtbarer Anfang (etwa ein Punkt, 1,5-fach vergroessert und verschoben, bis zu
+``dauer - 0,6`` s lang) wuerde nie gemessen. Gilt fuer jeden Block, ob ihn eine Regel nennt oder nicht.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import NamedTuple
 
-from .stilblatt import _zerlegen
+from .stilblatt import _EINFACHE_ZAHL, _zerlegen
 
 # Klassen, die echte Szenen auf einer Vorlage in einem Layout tragen koennen, deren Probe-Folie sie dort nicht traegt
 # (Entscheidung H1). Ein Selektor, der eine davon nennt, gilt als nicht gemessen, auch wenn er eine Probe-Folie trifft.
@@ -339,6 +345,35 @@ def ungemessen_gruende(stilblatt: str, seiten_html: Iterable[str]) -> list[Ungem
         elif not any(trifft(selektor, seite) for seite in seiten):
             ergebnis.append(Ungemessen(selektor, KEIN_TREFFER))
     return ergebnis
+
+
+def sichtbarer_anfang(stilblatt: str) -> list[str] | None:
+    """Die Namen der ``@keyframes``-Bloecke (in Reihenfolge, je einmal), deren Schritt ``from`` (oder ``0%``) nicht
+    genau eine Angabe ``opacity`` traegt, deren Wert eine einfache Zahl gleich null ist (``0``, ``0.0``, ``.0``;
+    nicht ``0%``, keine Variable). Mehr als eine Angabe ``opacity`` (in jeder Schreibung des Namens) zaehlt als nicht
+    unsichtbar, denn die letzte gaelte. Jeder Block zaehlt, ob ihn eine Regel nennt oder nicht.
+
+    Zerlegt mit der Zerlegung der Textpruefung (``stilblatt._zerlegen``), kein zweiter Zerleger. ``None``
+    (das Stilblatt gilt als nicht gemessen), wenn ``stilblatt`` kein Text ist oder die Pruefung selbst scheitert.
+    ``[]`` fuer einen Text, den die Zerlegung ganz ablehnt (zu lang, verbotene Stuecke, Klammern), und ohne Block fuer
+    einen ``@keyframes``-Block, den sie verwirft (Name, Zahl der Schritte): solche Stilblaetter weist die
+    Textpruefung ab, die Huelle rendert sie nie, die Probe misst also nichts und nichts besteht. Wirft nie."""
+    try:
+        if not isinstance(stilblatt, str):
+            return None
+        blatt, _ = _zerlegen(stilblatt)
+        if blatt is None:
+            return []
+        sichtbar: list[str] = []
+        for kf in blatt.keyframes:
+            werte = [a.wert for a in kf.angaben if a.name.lower() == "opacity"]
+            unsichtbar = (len(werte) == 1 and _EINFACHE_ZAHL.fullmatch(werte[0]) is not None
+                          and float(werte[0]) == 0)
+            if not unsichtbar:
+                sichtbar.append(kf.name)
+        return list(dict.fromkeys(sichtbar))
+    except Exception:   # noqa: BLE001 - im Zweifel: nicht gemessen
+        return None
 
 
 def ungemessen(stilblatt: str, seiten_html: Iterable[str]) -> list[str]:

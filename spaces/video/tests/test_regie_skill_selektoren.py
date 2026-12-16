@@ -12,8 +12,9 @@ from spaces.video.regie.skills.bildpruefung import PROBE_LAYOUTS
 from spaces.video.regie.skills.huelle import szene_html
 from spaces.video.regie.skills.probe import PROBE_DAUER_S, PROBE_ERKLAER, probe_html, probe_inhalt, probe_szene
 from spaces.video.regie.skills.selektoren import (KEIN_TREFFER, KOMMENTAR, SELEKTOR_KURZ, ZUSTAND, ZUSTANDS_KLASSEN,
-                                                  Ungemessen, kurz, mit_kommentar, seite_lesen, selektoren, trifft,
-                                                  ungemessen, ungemessen_gruende, zustands_klasse)
+                                                  Ungemessen, kurz, mit_kommentar, seite_lesen, selektoren,
+                                                  sichtbarer_anfang, trifft, ungemessen, ungemessen_gruende,
+                                                  zustands_klasse)
 from spaces.video.regie.skills.skill import MUSTER_SKILL, skill_laden
 from spaces.video.regie.skills.stilblatt import ERLAUBTE_KLASSEN, stilblatt_pruefen
 
@@ -296,3 +297,75 @@ def test_zoom_regel_trifft_echte_szene_aber_gilt_als_ungemessen() -> None:
     assert trifft(".zoom .rein", seite_lesen(lang))
     assert not trifft(".zoom .rein", seite_lesen(probe_html("titel", muster, None, 0)))
     assert ungemessen_gruende(blatt, _probe_seiten(muster)) == [Ungemessen(".zoom .rein", ZUSTAND, "zoom")]
+
+
+# --- Entscheidung N: der Anfangszustand jeder Einblendung ist unsichtbar ------------------------------------------
+#
+# Waehrend ein Element auf seinen Takt (--d) wartet, zeigt es mit fill-mode both den Schritt from. Gemessen wird nur
+# der Endzustand (Dauer und Verzoegerung 0); der Anfang muss darum unsichtbar sein: genau ein opacity, Wert null.
+
+_WEIT = "@keyframes skill-weit { from { transform: translate(120px, -120px) scale(1.5); } }\n"
+
+
+def _blatt(schritt: str) -> str:
+    return f"@keyframes skill-a {{ {schritt} }}\n.punkte li {{ animation-name: skill-a; }}\n"
+
+
+@pytest.mark.parametrize("schritt", [
+    "from { opacity: 0; transform: translateY(16px); }", "from { transform: scale(.5); opacity: 0 }",
+    "from { opacity: 0.0 }", "from { opacity: .0 }", "from { opacity: 0.00 }", "0% { opacity: 0 }",
+    "from { opacity: 0 /* unsichtbar */ }", "from { OPACITY: 0 }",          # CSS: Namen ohne Gross und Klein
+])
+def test_unsichtbarer_anfang_ist_gemessen(schritt: str) -> None:
+    assert sichtbarer_anfang(_blatt(schritt)) == []
+
+
+@pytest.mark.parametrize("schritt", [
+    "from { opacity: 0.01 }", "from { opacity: 1 }", "from { opacity: 0.5 }", "from { opacity: 0% }",
+    "from { transform: translate(120px, -120px) scale(1.5); }", "from { opacity: 0; opacity: 1 }",
+    "from { opacity: 1; opacity: 0 }", "from { opacity: 0; opacity: 0 }", "0% { transform: scale(1.5) }",
+    "0% { opacity: .5; transform: translateY(16px) }", "from { opacity: var(--skill-o) }", "from { }",
+    "from { opacity: 0; OPACITY: 1 }",
+])
+def test_sichtbarer_anfang_ist_nicht_gemessen(schritt: str) -> None:
+    assert sichtbarer_anfang(_blatt(schritt)) == ["skill-a"]
+
+
+def test_sichtbarer_anfang_aus_dem_review() -> None:
+    blatt = _WEIT + ".punkte li { animation-name: skill-weit; }\n"
+    assert sichtbarer_anfang(blatt) == ["skill-weit"]
+    assert ungemessen(blatt, _probe_seiten(skill_laden(MUSTER_SKILL))) == []      # die Selektoren treffen alle
+
+
+def test_sichtbarer_anfang_auch_ungenutzt_und_je_block_einmal() -> None:
+    blatt = ("@keyframes skill-gut { from { opacity: 0 } }\n" + _WEIT
+             + "@keyframes skill-b { 0% { opacity: 1 } }\n" + _WEIT + ".rein { animation-name: skill-gut; }\n")
+    assert sichtbarer_anfang(blatt) == ["skill-weit", "skill-b"]
+
+
+@pytest.mark.parametrize("blatt", ["", "  \n", "/* nur ein Kommentar */", ".kopf { font-style: italic; }",
+                                   ".rein { animation-name: none; }"])
+def test_ohne_keyframes_unberuehrt(blatt: str) -> None:
+    assert sichtbarer_anfang(blatt) == []
+
+
+def test_muster_hat_unsichtbaren_anfang() -> None:
+    muster = skill_laden(MUSTER_SKILL)
+    assert "@keyframes skill-auf" in muster.stilblatt and sichtbarer_anfang(muster.stilblatt) == []
+    assert sorted(p.name for p in MUSTER_SKILL.iterdir()) == ["SKILL.md", "herkunft.json", "stil.json",
+                                                             "stilblatt.css"]
+
+
+@pytest.mark.parametrize("eingabe", [None, b"@keyframes skill-a { from { opacity: 1 } }", 3, ["x"]])
+def test_sichtbarer_anfang_unlesbar_ist_nicht_gemessen(eingabe: object) -> None:
+    assert sichtbarer_anfang(eingabe) is None                                       # type: ignore[arg-type]
+
+
+def test_sichtbarer_anfang_wirft_nie() -> None:
+    viele = "@keyframes skill-a { from { opacity: 1 } }\n" * 10_000         # zu lang: die Textpruefung weist es ab
+    assert sichtbarer_anfang(viele) == []
+    erlaubt_lang = "@keyframes skill-a{from{opacity:1}}" * 500                 # unter der Grenze: 500 Bloecke
+    assert len(erlaubt_lang) <= 20_000 and sichtbarer_anfang(erlaubt_lang) == ["skill-a"]
+    for kaputt in ("}{", "{}", "/* offen", "@keyframes skill-a { }", "@keyframes { from { opacity: 0 } }",
+                   "@keyframes skill-a { from { opacity: 0 } to { opacity: 1 } }", "\x00", "@import 'a';"):
+        assert isinstance(sichtbarer_anfang(kaputt), list)

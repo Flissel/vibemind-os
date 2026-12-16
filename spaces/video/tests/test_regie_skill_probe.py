@@ -25,7 +25,8 @@ from spaces.video.regie.skills.bildpruefung import (MARKER_STREIFEN, PROBE_FOLIE
                                                     RAHMEN_BEREICHE)
 from spaces.video.regie.skills.huelle import marke_mit_skill
 from spaces.video.regie.skills.probe import (MARKE_FEHLT, MARKE_ZU_VIEL, MARKER_PUNKT, PROBE_DAUER_S, PROBE_ERKLAER,
-                                             STANDBILD_BEI_S, UNGEMESSEN, UNGEMESSEN_KOMMENTAR, UNGEMESSEN_ZUSTAND,
+                                             STANDBILD_BEI_S, UNGEMESSEN, UNGEMESSEN_ANFANG, UNGEMESSEN_KOMMENTAR,
+                                             UNGEMESSEN_KEYFRAMES, UNGEMESSEN_ZUSTAND,
                                              WerkbankRenderer, bereich_argumente,
                                              marker_gesetzt, pixel_argumente, probe_folien, probe_html, probe_inhalt,
                                              probe_szene, pruefskript, standbild_argumente)
@@ -558,6 +559,66 @@ def test_muster_skill_trifft_mit_jedem_selektor() -> None:
     muster = skill_laden(MUSTER_SKILL)
     assert probe._ungemessen(muster, None) == []
     assert probe._ungemessen(muster, {"akzent": "#123456"}) == []
+
+
+# --- Entscheidung N: der Anfangszustand jeder Einblendung ist unsichtbar ------------------------------------------
+
+_WEIT = ("@keyframes skill-weit { from { transform: translate(120px, -120px) scale(1.5); } }\n"
+         ".punkte li { animation-name: skill-weit; }\n")
+
+
+def test_sichtbarer_anfang_scheitert_vor_dem_render(tmp_path: Path) -> None:
+    """Der Befund: ohne opacity 0 steht der letzte Punkt bis zu dauer - 0,6 s im Anfangszustand, 1,5-fach und
+    verschoben, voll sichtbar; gemessen wird nur der Endzustand."""
+    s = dataclasses.replace(_kopie(tmp_path), stilblatt=_WEIT)        # an der Ladepruefung vorbei, wie ein Angreifer
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert r.aufrufe == [] and r.bauordner == {}
+    satz = UNGEMESSEN_ANFANG.format(name="skill-weit")
+    assert ergebnis["fehler"] == [satz] and "skill-weit" in satz and "unsichtbar" in satz
+    assert ergebnis["folien"] == {} and ergebnis["bestanden"] is False
+    assert ergebnis["womit"] == bildpruefung.womit_berechnen(None, s)
+    assert json.loads((_ziel(s) / "ergebnis.json").read_text(encoding="utf-8")) == ergebnis
+    assert bildpruefung.bild_freigabe(s).startswith("Skill probe-kopie: Bildprüfung für Marke allgemein "
+                                                    "nicht bestanden: @keyframes skill-weit")
+
+
+def test_ungenutzter_block_mit_sichtbarem_anfang_scheitert_auch(tmp_path: Path) -> None:
+    blatt = ("@keyframes skill-auf { from { opacity: 0 } }\n@keyframes skill-nie { 0% { opacity: .5 } }\n"
+             ".v1 .agenda li { animation: skill-auf .4s ease-out both }\n")
+    s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert r.aufrufe == [] and ergebnis["fehler"] == [UNGEMESSEN_ANFANG.format(name="skill-nie")]
+
+
+def test_unsichtbarer_anfang_rendert(tmp_path: Path) -> None:
+    blatt = ("@keyframes skill-weit { from { opacity: 0; transform: translate(120px, -120px) scale(1.5); } }\n"
+             ".punkte li { animation-name: skill-weit; }\n")
+    s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True and len(r.aufrufe) > 0
+
+
+def test_sichtbarer_anfang_und_selektor_ohne_treffer_nennen_beide(tmp_path: Path) -> None:
+    s = dataclasses.replace(_kopie(tmp_path), stilblatt=_WEIT + ".mit-bild .kopf { font-style: italic; }\n")
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert r.aufrufe == [] and ergebnis["fehler"] == [UNGEMESSEN.format(selektor=".mit-bild .kopf"),
+                                                      UNGEMESSEN_ANFANG.format(name="skill-weit")]
+
+
+def test_unlesbare_keyframes_scheitern_vor_dem_render(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(probe, "sichtbarer_anfang", lambda stilblatt: None)
+    s = _kopie(tmp_path)
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert r.aufrufe == [] and ergebnis["fehler"] == [UNGEMESSEN_KEYFRAMES] and ergebnis["bestanden"] is False
+
+
+def test_muster_hat_unsichtbaren_anfang() -> None:
+    assert probe._anfang_saetze(skill_laden(MUSTER_SKILL)) == []
 
 
 # --- Werte der Marke passen zur Kennung (F) ---------------------------------------------------
