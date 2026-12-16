@@ -12,6 +12,8 @@ Jeder Fehler ist ein Satz. Saetze des Schemas lauten ``stil.json <pfad>: <meldun
 from __future__ import annotations
 
 import json
+import re
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,8 @@ from .grenzen import FORMAT_STUFE_1, VIELFALT_VORLAGEN, ZIEL_TOLERANZ, woerter_f
 SCHEMA_DATEI = Path(__file__).resolve().parent / "schema" / "stil.schema.json"
 ANTEIL_TOLERANZ = 0.02
 MELDUNG_MAX = 200
+_GLEITKOMMA_SPIEL = 1e-9                                # 0.98 - 1 ist in Gleitkomma etwas mehr als 0.02
+_ZIEL_TOLERANZ_GENAU = Fraction(str(ZIEL_TOLERANZ))     # 1/10 ohne Rundungsfehler
 _ZAHLWORT = {2: "zwei", 3: "drei", 4: "vier", 5: "fünf", 6: "sechs"}
 
 
@@ -50,8 +54,23 @@ def _pfad_schluessel(fehler: ValidationError) -> tuple[tuple[bool, Any], ...]:
     return tuple((isinstance(teil, str), teil) for teil in fehler.absolute_path)
 
 
+_LAENGEN = {"minItems": ("minItems", "maxItems", "Einträge"), "maxItems": ("minItems", "maxItems", "Einträge"),
+            "minLength": ("minLength", "maxLength", "Zeichen"), "maxLength": ("minLength", "maxLength", "Zeichen")}
+
+
 def _meldung(fehler: ValidationError) -> str:
-    """Meldung des Schemas; zu lange (sie wiederholen den ganzen Wert) werden auf die verletzte Regel gekuerzt."""
+    """Meldung des Schemas. Laengenfehler nennen Laenge und erlaubte Spanne statt den Wert zu wiederholen; andere
+    zu lange Meldungen werden auf die verletzte Regel gekuerzt."""
+    laenge = _LAENGEN.get(str(fehler.validator))
+    if laenge is not None and isinstance(fehler.schema, dict) and hasattr(fehler.instance, "__len__"):
+        unten, oben = fehler.schema.get(laenge[0]), fehler.schema.get(laenge[1])
+        if unten is not None and oben is not None:
+            erlaubt = f"erlaubt sind {unten} bis {oben}"
+        elif unten is not None:
+            erlaubt = f"erlaubt sind mindestens {unten}"
+        else:
+            erlaubt = f"erlaubt sind höchstens {oben}"
+        return f"hat {len(fehler.instance)} {laenge[2]}, {erlaubt}."
     if len(fehler.message) <= MELDUNG_MAX:
         return fehler.message
     return f"verletzt {fehler.validator} {json.dumps(fehler.validator_value, ensure_ascii=False)[:MELDUNG_MAX]}"
@@ -74,8 +93,28 @@ def stil_pruefen(stil: object) -> list[str]:
     return _stil_regeln(stil) + bauplan_pruefen(stil["bauplan"])
 
 
-def _stil_regeln(stil: dict) -> list[str]:
+def _muster_fehler(knoten: dict, wert: object, pfad: str, schema: dict) -> list[str]:
+    """Das Schema prueft ``pattern`` mit ``re.search``; dort passt ``$`` auch vor einem Zeilenumbruch am Ende.
+    Hier muss jeder Text mit Muster es ganz erfuellen (``fullmatch``), weil Dateinamen und CSS daraus entstehen."""
+    while "$ref" in knoten:
+        knoten = schema["$defs"][knoten["$ref"].rsplit("/", 1)[-1]]
     fehler: list[str] = []
+    muster = knoten.get("pattern")
+    if isinstance(wert, str) and isinstance(muster, str) and not re.fullmatch(muster, wert):
+        fehler.append(f"stil.json: {pfad} {wert!r} erfüllt das Muster {muster} nicht ganz (Zeichen am Ende?).")
+    if isinstance(wert, dict):
+        for schluessel, unter in knoten.get("properties", {}).items():
+            if schluessel in wert:
+                fehler += _muster_fehler(unter, wert[schluessel], f"{pfad}.{schluessel}", schema)
+    elif isinstance(wert, list) and isinstance(knoten.get("items"), dict):
+        for i, eintrag in enumerate(wert):
+            fehler += _muster_fehler(knoten["items"], eintrag, f"{pfad}[{i}]", schema)
+    return fehler
+
+
+def _stil_regeln(stil: dict) -> list[str]:
+    schema = _pruefer().schema
+    fehler: list[str] = _muster_fehler(schema, stil, "$", schema)
     if stil["format"] != FORMAT_STUFE_1:                                                     # R1
         fehler.append(f"stil.json: format {stil['format']} ist in Stufe 1 noch nicht gebaut.")
     for schluessel in ("schrift_anzeige", "schrift_text"):                                   # R2
@@ -90,7 +129,7 @@ def _stil_regeln(stil: dict) -> list[str]:
     abschnitte = stil["aufbau"]["abschnitte"]["wert"]                                         # R4
     if abschnitte:
         summe = sum(a["anteil"] for a in abschnitte)
-        if abs(summe - 1) > ANTEIL_TOLERANZ:
+        if abs(summe - 1) > ANTEIL_TOLERANZ + _GLEITKOMMA_SPIEL:     # genau auf der Grenze ist erlaubt
             fehler.append(f"stil.json: die Anteile in aufbau.abschnitte ergeben {summe:.2f} statt 1.")
     rollen = {platz["rolle"] for platz in stil["bauplan"]["szenen"]}
     for stelle in stil["bewegtbild"]["stellen"]["wert"]:
@@ -129,7 +168,7 @@ def bauplan_pruefen(bauplan: dict) -> list[str]:
         fehler.append(f"Bauplan: über alle Szenen nur {len(verschiedene)} Folien ({', '.join(sorted(verschiedene))});"
                       f" verlangt sind mindestens {wort} verschiedene.")
     ziel, summe = bauplan["ziel_s"], sum(platz["dauer_s"] for platz in szenen)                  # B6
-    if abs(summe - ziel) > ZIEL_TOLERANZ * ziel:
+    if abs(Fraction(summe) - Fraction(ziel)) > _ZIEL_TOLERANZ_GENAU * Fraction(ziel):   # exakt, Grenze erlaubt
         fehler.append(f"Bauplan: die Szenen dauern zusammen {summe} s, die Ziel-Länge ist {ziel} s "
                       f"(erlaubt ± {ZIEL_TOLERANZ:.0%}).")
     rollen = {platz["rolle"] for platz in szenen}                                             # B9

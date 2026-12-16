@@ -235,6 +235,79 @@ def test_bauplan_pruefen_ignoriert_zusatzschluessel() -> None:
     assert stil.bauplan_pruefen(bauplan) == []
 
 
+def test_falsche_szenenzahl_nennt_zahl_und_spanne() -> None:
+    muster = _muster()
+    _sieben_plaetze(muster)
+    fehler = stil.stil_pruefen(muster)
+    satz = next(s for s in fehler if s.startswith("stil.json $.bauplan.szenen:"))
+    assert "7" in satz and "8" in satz and "15" in satz, satz
+    assert "einstieg" not in satz and "avatar_gross" not in satz and "{" not in satz, satz
+
+
+def test_zu_langer_text_nennt_laenge_und_grenze() -> None:
+    muster = _muster()
+    muster["fuehrt_zu"]["satz"] = "Musterfirma " * 25          # 300 Zeichen
+    fehler = stil.stil_pruefen(muster)
+    assert len(fehler) == 1, fehler
+    assert fehler[0].startswith("stil.json $.fuehrt_zu.satz:")
+    assert "300" in fehler[0] and "200" in fehler[0] and "Musterfirma" not in fehler[0], fehler[0]
+
+
+def test_zu_langer_eintrag_nennt_laenge_und_grenze() -> None:
+    muster = _muster()
+    muster["nicht_uebertragbar"] = ["x" * 201]
+    fehler = stil.stil_pruefen(muster)
+    assert len(fehler) == 1 and "201" in fehler[0] and "200" in fehler[0] and "xxx" not in fehler[0], fehler
+
+
+def _rolle_mit_umbruch(m: dict[str, Any]) -> None:
+    _szenen(m)[3]["rolle"] = "stufe\n"
+
+
+def _wiederholbar_mit_umbruch(m: dict[str, Any]) -> None:
+    m["bauplan"]["wiederholbar"] = ["stufe\n"]
+
+
+def _art_mit_umbruch(m: dict[str, Any]) -> None:
+    m["fuehrt_zu"]["art"] = "produkt-erklaerung\n"
+
+
+def _akzent_mit_umbruch(m: dict[str, Any]) -> None:
+    m["aussehen"]["akzent"]["wert"] = "#4C8DFF\n"
+
+
+@pytest.mark.parametrize("aenderung, pfad", [
+    (_rolle_mit_umbruch, "$.bauplan.szenen[3].rolle"),
+    (_wiederholbar_mit_umbruch, "$.bauplan.wiederholbar[0]"),
+    (_art_mit_umbruch, "$.fuehrt_zu.art"),
+    (_akzent_mit_umbruch, "$.aussehen.akzent.wert"),
+])
+def test_muster_gilt_fuer_den_ganzen_text(aenderung: Callable[[dict[str, Any]], None], pfad: str) -> None:
+    muster = _muster()
+    aenderung(muster)
+    fehler = stil.stil_pruefen(muster)
+    assert any(satz.startswith(f"stil.json: {pfad} ") for satz in fehler), fehler
+
+
+@pytest.mark.parametrize("anteil, gut", [(0.48, True), (0.52, True), (0.47, False), (0.53, False)])
+def test_anteile_an_der_grenze(anteil: float, gut: bool) -> None:
+    muster = _muster()                      # Summe 0.5 + anteil: 0.98 und 1.02 liegen genau auf der Grenze
+    muster["aufbau"]["abschnitte"]["wert"] = [{"name": "stufe", "anteil": 0.5}, {"name": "schluss", "anteil": anteil}]
+    assert (stil.stil_pruefen(muster) == []) is gut
+
+
+@pytest.mark.parametrize("dauer, gut", [(32, True), (33, False)])
+def test_ziel_laenge_an_der_grenze(dauer: int, gut: bool) -> None:
+    muster = _muster()
+    muster["bauplan"]["ziel_s"] = 280                       # erlaubt 252 bis 308
+    _szenen(muster)[0]["dauer_s"] = dauer                   # Summe 300 - 24 + dauer
+    _szenen(muster)[0]["woerter"] = {"min": 70, "max": 90}
+    fehler = stil.stil_pruefen(muster)
+    assert (fehler == []) is gut, fehler
+    if not gut:
+        assert any("Ziel-Länge" in satz for satz in fehler), fehler
+
+
 def test_stil_pruefen_wirft_nie() -> None:
     assert stil.stil_pruefen([])
     assert stil.stil_pruefen(None)
