@@ -17,7 +17,8 @@ Form des Registers, nichts sonst: ``{"version": 1, "freigaben": {"<skill>": {"ma
 Gelesen wird es wie die Dateien eines Skills: nur die echte Datei in genau dieser Schreibweise, hoechstens
 ``REGISTER_MAX_BYTES``, ``utf-8-sig``, JSON ohne ``NaN`` und ohne doppelte Schluessel. Was sich nicht lesen laesst,
 ist ein ``FreigabeFehler`` mit dem Satz ``Die Freigaben sind nicht lesbar: <grund>``; solange gilt keine Freigabe,
-und die Datei wird nie ueberschrieben.
+und die Datei wird nicht ueberschrieben. Einzige Ausnahme: Ist nur ein Eintrag ungueltig, nimmt ``zuruecknehmen``
+genau diesen auf Befehl des Betreibers heraus.
 
 Geschrieben wird das Register nur hier (``freigeben``, ``zuruecknehmen``), ganz oder gar nicht: in eine Nachbardatei,
 die dann mit ``os.replace`` an die Stelle tritt. Unmittelbar davor wird das Register noch einmal gelesen; sind seine
