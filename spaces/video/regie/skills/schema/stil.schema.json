@@ -1,0 +1,772 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "stil.json eines Video-Skills",
+  "$defs": {
+    "herkunft": {
+      "enum": [
+        "gemessen",
+        "gesehen",
+        "geschlossen"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "rolle": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,29}$"
+    },
+    "platz": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rolle",
+        "bildart",
+        "folien",
+        "dauer_s",
+        "woerter",
+        "uebergang",
+        "bewegtbild"
+      ],
+      "properties": {
+        "rolle": {
+          "$ref": "#/$defs/rolle"
+        },
+        "bildart": {
+          "enum": [
+            "slide",
+            "avatar_gross",
+            "avatar_slide",
+            "clip"
+          ]
+        },
+        "folien": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 5,
+          "items": {
+            "enum": [
+              "titel",
+              "stichpunkte",
+              "zahl",
+              "zitat",
+              "vergleich",
+              "agenda",
+              "code",
+              "ausgaenge",
+              "bildschirm"
+            ]
+          }
+        },
+        "dauer_s": {
+          "type": "integer",
+          "minimum": 14,
+          "maximum": 44
+        },
+        "woerter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "min",
+            "max"
+          ],
+          "properties": {
+            "min": {
+              "type": "integer",
+              "minimum": 35,
+              "maximum": 110
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 35,
+              "maximum": 110
+            }
+          }
+        },
+        "uebergang": {
+          "enum": [
+            "schnitt",
+            "blende"
+          ]
+        },
+        "bewegtbild": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "format",
+    "fuehrt_zu",
+    "aufbau",
+    "tempo",
+    "bildfolge",
+    "aussehen",
+    "bewegung",
+    "bewegtbild",
+    "ton",
+    "nicht_uebertragbar",
+    "bauplan"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "format": {
+      "enum": [
+        "erklaervideo",
+        "reel",
+        "podcast"
+      ]
+    },
+    "fuehrt_zu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "art",
+        "satz"
+      ],
+      "properties": {
+        "art": {
+          "$ref": "#/$defs/rolle"
+        },
+        "satz": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 200
+        }
+      }
+    },
+    "aufbau": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "abschnitte",
+        "einstieg",
+        "schluss"
+      ],
+      "properties": {
+        "abschnitte": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "anteil"
+                ],
+                "properties": {
+                  "name": {
+                    "$ref": "#/$defs/rolle"
+                  },
+                  "anteil": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                }
+              }
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "einstieg": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "schluss": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        }
+      }
+    },
+    "tempo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "szene_s",
+        "schnitte_je_minute",
+        "woerter_je_minute"
+      ],
+      "properties": {
+        "szene_s": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mittel",
+            "min",
+            "max"
+          ],
+          "properties": {
+            "mittel": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "wert",
+                "herkunft"
+              ],
+              "properties": {
+                "wert": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "herkunft": {
+                  "$ref": "#/$defs/herkunft"
+                }
+              }
+            },
+            "min": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "wert",
+                "herkunft"
+              ],
+              "properties": {
+                "wert": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "herkunft": {
+                  "$ref": "#/$defs/herkunft"
+                }
+              }
+            },
+            "max": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "wert",
+                "herkunft"
+              ],
+              "properties": {
+                "wert": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "herkunft": {
+                  "$ref": "#/$defs/herkunft"
+                }
+              }
+            }
+          }
+        },
+        "schnitte_je_minute": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "type": "number"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "woerter_je_minute": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "type": "number"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        }
+      }
+    },
+    "bildfolge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "folienarten",
+        "anteil_grosse_figur",
+        "bildwechsel_je_szene"
+      ],
+      "properties": {
+        "folienarten": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "titel",
+                  "stichpunkte",
+                  "zahl",
+                  "zitat",
+                  "vergleich",
+                  "agenda",
+                  "code",
+                  "ausgaenge",
+                  "bildschirm"
+                ]
+              }
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "anteil_grosse_figur": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "bildwechsel_je_szene": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "type": "number"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        }
+      }
+    },
+    "aussehen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "grund",
+        "akzent",
+        "schrift_anzeige",
+        "schrift_text",
+        "farbrollen",
+        "schrift_charakter",
+        "formen",
+        "dichte"
+      ],
+      "properties": {
+        "grund": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "enum": [
+                "hell",
+                "dunkel"
+              ]
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "akzent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "type": "string",
+              "pattern": "^#[0-9A-Fa-f]{6}$"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "schrift_anzeige": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "schrift_text": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "farbrollen": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "schrift_charakter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "formen": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "dichte": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        }
+      }
+    },
+    "bewegung": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "einblendung_s",
+        "einblendung_art",
+        "uebergaenge"
+      ],
+      "properties": {
+        "einblendung_s": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "type": "number"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "einblendung_art": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "uebergaenge": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "schnitt",
+                  "blende"
+                ]
+              }
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        }
+      }
+    },
+    "bewegtbild": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stellen"
+      ],
+      "properties": {
+        "stellen": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "rolle",
+                  "motivart",
+                  "kamerafahrt",
+                  "stimmung",
+                  "dauer_s"
+                ],
+                "properties": {
+                  "rolle": {
+                    "$ref": "#/$defs/rolle"
+                  },
+                  "motivart": {
+                    "$ref": "#/$defs/text"
+                  },
+                  "kamerafahrt": {
+                    "$ref": "#/$defs/text"
+                  },
+                  "stimmung": {
+                    "$ref": "#/$defs/text"
+                  },
+                  "dauer_s": {
+                    "enum": [
+                      3,
+                      5
+                    ]
+                  }
+                }
+              }
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        }
+      }
+    },
+    "ton": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sprechweise",
+        "satzlaenge",
+        "anrede"
+      ],
+      "properties": {
+        "sprechweise": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "satzlaenge": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "$ref": "#/$defs/text"
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        },
+        "anrede": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "wert",
+            "herkunft"
+          ],
+          "properties": {
+            "wert": {
+              "enum": [
+                "du",
+                "Sie"
+              ]
+            },
+            "herkunft": {
+              "$ref": "#/$defs/herkunft"
+            }
+          }
+        }
+      }
+    },
+    "nicht_uebertragbar": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "bauplan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ziel_s",
+        "wiederholbar",
+        "szenen"
+      ],
+      "properties": {
+        "ziel_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 900
+        },
+        "wiederholbar": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rolle"
+          }
+        },
+        "szenen": {
+          "type": "array",
+          "minItems": 8,
+          "maxItems": 15,
+          "items": {
+            "$ref": "#/$defs/platz"
+          }
+        }
+      }
+    }
+  }
+}

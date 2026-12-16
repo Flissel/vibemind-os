@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "format": "erklaervideo",
+  "fuehrt_zu": {
+    "art": "produkt-erklaerung",
+    "satz": "Wer das Video gesehen hat, weiß, wie das Produkt der Musterfirma Schritt für Schritt funktioniert."
+  },
+  "aufbau": {
+    "abschnitte": {
+      "wert": [
+        {"name": "einstieg", "anteil": 0.08},
+        {"name": "einwand", "anteil": 0.08},
+        {"name": "agenda", "anteil": 0.07},
+        {"name": "stufe", "anteil": 0.6},
+        {"name": "grenzen", "anteil": 0.09},
+        {"name": "schluss", "anteil": 0.08}
+      ],
+      "herkunft": "geschlossen"
+    },
+    "einstieg": {
+      "wert": "Eine Zahl oder ein Satz aus dem Alltag der Zuschauer, dann die Frage, die das Video beantwortet.",
+      "herkunft": "geschlossen"
+    },
+    "schluss": {
+      "wert": "Ein Satz, der den Kern wiederholt, und ein ruhiger Hinweis, wie es weitergeht.",
+      "herkunft": "geschlossen"
+    }
+  },
+  "tempo": {
+    "szene_s": {
+      "mittel": {"wert": 30, "herkunft": "geschlossen"},
+      "min": {"wert": 20, "herkunft": "geschlossen"},
+      "max": {"wert": 36, "herkunft": "geschlossen"}
+    },
+    "schnitte_je_minute": {"wert": 4, "herkunft": "geschlossen"},
+    "woerter_je_minute": {"wert": 150, "herkunft": "geschlossen"}
+  },
+  "bildfolge": {
+    "folienarten": {
+      "wert": ["titel", "zahl", "zitat", "stichpunkte", "agenda", "vergleich"],
+      "herkunft": "geschlossen"
+    },
+    "anteil_grosse_figur": {"wert": 0.4, "herkunft": "geschlossen"},
+    "bildwechsel_je_szene": {"wert": 2, "herkunft": "geschlossen"}
+  },
+  "aussehen": {
+    "grund": {"wert": "dunkel", "herkunft": "geschlossen"},
+    "akzent": {"wert": "#4C8DFF", "herkunft": "geschlossen"},
+    "schrift_anzeige": {"wert": "manrope", "herkunft": "geschlossen"},
+    "schrift_text": {"wert": "manrope", "herkunft": "geschlossen"},
+    "farbrollen": {
+      "wert": "Dunkler Grund, helle Schrift, ein Akzent nur für die wichtigste Zahl oder das Schlüsselwort.",
+      "herkunft": "geschlossen"
+    },
+    "schrift_charakter": {"wert": "Sachlich, klar, ohne Verzierung.", "herkunft": "geschlossen"},
+    "formen": {"wert": "Ruhige Flächen mit leicht gerundeten Ecken, keine Rahmen.", "herkunft": "geschlossen"},
+    "dichte": {"wert": "Wenig Text je Folie, viel freie Fläche.", "herkunft": "geschlossen"}
+  },
+  "bewegung": {
+    "einblendung_s": {"wert": 0.4, "herkunft": "geschlossen"},
+    "einblendung_art": {"wert": "Weich von unten einblenden, ein Element nach dem anderen.", "herkunft": "geschlossen"},
+    "uebergaenge": {"wert": ["schnitt", "blende"], "herkunft": "geschlossen"}
+  },
+  "bewegtbild": {
+    "stellen": {
+      "wert": [
+        {
+          "rolle": "einstieg",
+          "motivart": "Arbeitsplatz im Büro, Hände an Tastatur und Bildschirm",
+          "kamerafahrt": "langsame Fahrt nach vorn",
+          "stimmung": "ruhig und aufgeräumt",
+          "dauer_s": 3
+        },
+        {
+          "rolle": "stufe",
+          "motivart": "Nahaufnahme eines Bildschirms mit einer schematischen Oberfläche",
+          "kamerafahrt": "leichter Schwenk von links nach rechts",
+          "stimmung": "konzentriert",
+          "dauer_s": 3
+        }
+      ],
+      "herkunft": "geschlossen"
+    }
+  },
+  "ton": {
+    "sprechweise": {"wert": "Ruhig und erklärend, wie im Gespräch mit einer Kollegin.", "herkunft": "geschlossen"},
+    "satzlaenge": {"wert": "Kurze Sätze, höchstens ein Nebensatz.", "herkunft": "geschlossen"},
+    "anrede": {"wert": "Sie", "herkunft": "geschlossen"}
+  },
+  "nicht_uebertragbar": [],
+  "bauplan": {
+    "ziel_s": 300,
+    "wiederholbar": ["stufe"],
+    "szenen": [
+      {"rolle": "einstieg", "bildart": "avatar_gross", "folien": ["titel", "zahl"], "dauer_s": 24,
+       "woerter": {"min": 50, "max": 70}, "uebergang": "schnitt", "bewegtbild": true},
+      {"rolle": "einwand", "bildart": "avatar_gross", "folien": ["zitat", "stichpunkte"], "dauer_s": 24,
+       "woerter": {"min": 50, "max": 70}, "uebergang": "schnitt", "bewegtbild": false},
+      {"rolle": "agenda", "bildart": "slide", "folien": ["agenda", "titel"], "dauer_s": 20,
+       "woerter": {"min": 40, "max": 60}, "uebergang": "schnitt", "bewegtbild": false},
+      {"rolle": "stufe", "bildart": "avatar_slide", "folien": ["titel", "stichpunkte"], "dauer_s": 36,
+       "woerter": {"min": 80, "max": 100}, "uebergang": "blende", "bewegtbild": true},
+      {"rolle": "stufe", "bildart": "slide", "folien": ["stichpunkte", "zahl"], "dauer_s": 36,
+       "woerter": {"min": 80, "max": 100}, "uebergang": "schnitt", "bewegtbild": false},
+      {"rolle": "stufe", "bildart": "avatar_slide", "folien": ["vergleich", "stichpunkte"], "dauer_s": 36,
+       "woerter": {"min": 80, "max": 100}, "uebergang": "schnitt", "bewegtbild": false},
+      {"rolle": "stufe", "bildart": "slide", "folien": ["zahl", "vergleich"], "dauer_s": 36,
+       "woerter": {"min": 80, "max": 100}, "uebergang": "schnitt", "bewegtbild": false},
+      {"rolle": "stufe", "bildart": "avatar_slide", "folien": ["stichpunkte", "zitat"], "dauer_s": 36,
+       "woerter": {"min": 80, "max": 100}, "uebergang": "schnitt", "bewegtbild": false},
+      {"rolle": "grenzen", "bildart": "avatar_gross", "folien": ["stichpunkte", "vergleich"], "dauer_s": 28,
+       "woerter": {"min": 60, "max": 80}, "uebergang": "blende", "bewegtbild": false},
+      {"rolle": "schluss", "bildart": "avatar_gross", "folien": ["zitat", "titel"], "dauer_s": 24,
+       "woerter": {"min": 50, "max": 70}, "uebergang": "schnitt", "bewegtbild": false}
+    ]
+  }
+}
