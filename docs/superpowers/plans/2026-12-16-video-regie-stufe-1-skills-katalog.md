@@ -1058,6 +1058,20 @@ vor, wo sie abweichen):**
   die Wirkung zu sehen. Außerdem leitet `bild_freigabe` „bestanden“ selbst ab (keine Fehler, alle 27 Folien,
   Skript lief überall, kein Befund, Rahmen gleich) und traut nicht dem Feld allein; ohne HyperFrames wird nie
   ein Ergebnis geschrieben.
+- **H, Zustandsklassen (nach der Nachprüfung).** Echte Szenen tragen je nach Standzeit `zoom` auf jeder Vorlage,
+  die Probe zeigt es nur auf der Bildschirm-Folie; `.zoom .rein { … }` träfe eine Probe-Seite und wirkte auf den
+  anderen Vorlagen ungemessen. Allgemein: Ein Selektor, der eine Klasse nennt, die echte Szenen auf einer Vorlage
+  und einem Layout tragen können, auf dem die Probe-Seite sie nicht trägt, gilt als nicht gemessen (feste Liste
+  neben dem Abgleich, mindestens `zoom`). Ein Test ohne Render baut echte Szenen-Seiten über ein Raster (neun
+  Vorlagen, drei Layouts, kurze und lange Dauer, reichere Inhalte) und verlangt: Jede Klasse einer echten Seite
+  steht auf der Probe-Seite derselben Vorlage und desselben Layouts, oder ein Stilblatt kann sie nicht nennen.
+- **I, Kommentar im Selektor.** `.a/**/.b` ist im Browser `.a.b`, die Textprüfung liest `.a .b`. Steht in einem
+  Selektor ein Kommentar nach dem ersten Selektor-Zeichen, gelten die Selektoren dieser Regel als nicht gemessen.
+  Der Abgleich prüft das am rohen Text; `stilblatt.py` bleibt unverändert. Kommentare vor einer Regel sind erlaubt.
+- **J, die Werkbank gehört zum Gemessenen.** `womit.werkbank` umfasst alles, was die Seite baut (der ganze Ordner
+  `video_werkbank/vorlagen`, `claw/video_slides.py`, `skills/huelle.py`), und `bild_freigabe` erzwingt sie wie
+  Messskript und Probe-Inhalte („veraltet“). Folge: Nach jeder Änderung an diesen Dateien läuft die Probe je Skill
+  und Marke neu. `PRUEF_VERSION = 3`.
 
 **Files:**
 - Create: `spaces/video/regie/skills/bildpruefung.py`

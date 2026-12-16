@@ -529,7 +529,10 @@ Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video.
    jedem der drei Layouts, zwischen denen echte Videos je Szene wechseln, mit und ohne Stilblatt gerendert
    (27 Folien, 54 kurze Clips), im Endzustand der Einblendung. Jede Regel des Stilblatts muss dabei auf mindestens
    einer Probe-Folie etwas treffen; eine Regel, die nur einen nicht gerenderten Zustand anspricht, ist nicht
-   gemessen und lässt die Probe scheitern. Ein Programm misst: der Marken-Rahmen ist gleich
+   gemessen und lässt die Probe scheitern. Dasselbe gilt für eine Regel, die einen Zustand nennt, den echte
+   Szenen auch auf anderen Folienarten tragen als die Probe (heute: die langsame Kamerafahrt bei langer
+   Standzeit), und für eine Regel mit einem Kommentar mitten im Selektor (der Browser liest sie anders als die
+   Textprüfung). Ein Test ohne Render vergleicht dafür die Klassen echter Szenen-Seiten mit denen der Probe. Ein Programm misst: der Marken-Rahmen ist gleich
    (Pixelvergleich mit kleiner Toleranz, dazu Lage und Aussehen jedes Rahmen-Elements); jeder Text liegt ganz im
    Bild und wird von nichts überdeckt; der Kontrast von Text zu seinem Hintergrund liegt über der Grenze, die
    Deckkraft eingerechnet. Verglichen wird jedes Element mit sich selbst, in derselben Seite einmal mit
@@ -537,7 +540,10 @@ Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video.
    macht. So verdeckt etwas, das schon ohne Stilblatt auffällt (ein Hinweis, kein Fehler des Skills), keinen Befund
    des Skills.
 3. **Sperre:** Das Ergebnis der Bildprüfung liegt mit einer Prüfsumme über `SKILL.md`, `stil.json` und
-   `stilblatt.css` in der Wurzel der Ablage unter `bildpruefung/<skill-name>/`, nicht im Skill-Ordner: Die
+   `stilblatt.css` und mit Prüfsummen dessen, womit gemessen wurde (Messskript, Probe-Inhalte, alles, was die
+   Seite baut: Vorlagen und Stildateien der Werkbank, ihr Seitenbau, die Hülle; dazu die Werte der Marke), in der
+   Wurzel der Ablage unter `bildpruefung/<skill-name>/`, nicht im Skill-Ordner. Ändert sich eines davon, ist das
+   Ergebnis veraltet und die Probe läuft neu. Die
    Prüfsumme lässt sich aus den drei Dateien ausrechnen, ein Ergebnis im Skill-Ordner könnte also jemand von Hand
    schreiben und mitliefern. Was im Skill-Ordner liegt, liest die Sperre nie. Ein Skill mit Stilblatt ist nur nutzbar, wenn ein bestandenes Ergebnis zu genau
    dieser Prüfsumme vorliegt, gleich was die Textprüfung sagt. Wird eine der drei Dateien geändert, gilt das Ergebnis
