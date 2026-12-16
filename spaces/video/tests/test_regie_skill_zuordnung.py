@@ -19,6 +19,7 @@ from spaces.video.regie.skills.zuordnung import (
     aussehen_waehlen,
     freigegebene_skills,
     nicht_nutzbar,
+    stand_hindernis,
     zuordnen,
     zuordnung_lesen,
 )
@@ -375,10 +376,33 @@ def test_freigegebene_skills_ohne_inhalte(tmp_path: Path) -> None:
     liste = freigegebene_skills(tmp_path)
     assert len(liste) == 1
     eintrag = liste[0]
-    assert set(eintrag) == {"name", "format", "fuehrt_zu"}
+    assert set(eintrag) == {"name", "format", "fuehrt_zu", "mandant"}
     stil = json.loads((ordner / "stil.json").read_text(encoding="utf-8-sig"))
-    assert eintrag == {"name": "frei-a", "format": "erklaervideo", "fuehrt_zu": stil["fuehrt_zu"]["satz"]}
+    assert eintrag == {"name": "frei-a", "format": "erklaervideo", "fuehrt_zu": stil["fuehrt_zu"]["satz"],
+                       "mandant": "firma-a"}
     assert isinstance(eintrag["fuehrt_zu"], str) and len(eintrag["fuehrt_zu"]) <= 200
+
+
+def test_freigegebene_skills_mandant_aus_herkunft(tmp_path: Path) -> None:
+    skill_kopieren(tmp_path, "haus", mandant="allgemein", stand=FREI)
+    ordner = skill_kopieren(tmp_path, "marke-a", mandant="firma-a", stand=FREI)
+    # ein Modell schreibt SKILL.md: eine zusaetzliche Zeile mandant im Kopf aendert die Marke nicht
+    skill_md = (ordner / "SKILL.md").read_text(encoding="utf-8")
+    (ordner / "SKILL.md").write_text(skill_md.replace("\nname: ", "\nmandant: firma-b\nname: ", 1), encoding="utf-8")
+    assert "mandant: firma-b" in (ordner / "SKILL.md").read_text(encoding="utf-8")
+    assert skill_pruefen(ordner) == []
+    liste = freigegebene_skills(tmp_path)
+    assert [(e["name"], e["mandant"]) for e in liste] == [("haus", "allgemein"), ("marke-a", "firma-a")]
+    assert [e["name"] for e in freigegebene_skills(tmp_path, mandant="firma-b")] == ["haus"]
+
+
+def test_freigegebene_skills_mandant_in_stil_json_wird_abgelehnt(tmp_path: Path) -> None:
+    ordner = skill_kopieren(tmp_path, "marke-a", mandant="firma-a", stand=FREI)
+    stil = json.loads((ordner / "stil.json").read_text(encoding="utf-8-sig"))
+    stil["mandant"] = "firma-b"
+    (ordner / "stil.json").write_text(json.dumps(stil, ensure_ascii=False), encoding="utf-8")
+    assert skill_pruefen(ordner), "stil.json mit Schluessel mandant muss die Pruefung nicht bestehen"
+    assert freigegebene_skills(tmp_path) == []
 
 
 def test_freigegebene_skills_sortiert_und_ohne_ablage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -407,4 +431,93 @@ def test_nicht_nutzbar_eine_stelle(tmp_path: Path) -> None:
     assert nicht_nutzbar(s, mandant=" FIRMA-A", zielformat="erklaervideo", auch_entwurf=True) is None
     assert "Mandant" in nicht_nutzbar(s, mandant="firma-b", zielformat="erklaervideo", auch_entwurf=True)
     assert "Format" in nicht_nutzbar(s, mandant="firma-a", zielformat="reel", auch_entwurf=True)
-    assert nicht_nutzbar(s, mandant=None, zielformat=None, auch_entwurf=True) is None
+
+
+@pytest.mark.parametrize("mandant, zielformat", [(None, "erklaervideo"), ("", "erklaervideo"), ("  ", "erklaervideo"),
+                                                 ("firma-a", None), ("firma-a", ""), ("ﬁrma-a", "erklaervideo")])
+def test_nicht_nutzbar_verlangt_mandant_und_format(tmp_path: Path, mandant: object, zielformat: object) -> None:
+    s = skill_laden(skill_kopieren(tmp_path, "pruef", mandant="firma-a", stand=FREI))
+    with pytest.raises(ZuordnungFehler):
+        nicht_nutzbar(s, mandant=mandant, zielformat=zielformat, auch_entwurf=True)  # type: ignore[arg-type]
+
+
+def test_stand_hindernis_wird_zuerst_gefragt(tmp_path: Path) -> None:
+    roh = skill_laden(skill_kopieren(tmp_path, "roh-b", mandant="firma-b"))
+    assert "Entwurf" in stand_hindernis(roh, auch_entwurf=False)
+    assert stand_hindernis(roh, auch_entwurf=True) is None
+    # nicht_nutzbar nutzt dieselbe Stelle zuerst: ein fremder Entwurf scheitert schon am Stand
+    assert nicht_nutzbar(roh, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=False) == \
+        stand_hindernis(roh, auch_entwurf=False)
+
+
+# --- Fix-Runde 1: Doppelgaenger, Meldung je Mandant, uebergebene Ablage, Hinweise ------------
+
+
+@pytest.mark.parametrize("mandant", ["ﬁrma-a", "FIRMA-A​", "firma-а"])
+def test_mandant_nur_ascii_im_auftrag(tmp_path: Path, mandant: str) -> None:
+    skill_kopieren(tmp_path, "a-skill", mandant="firma-a", stand=FREI)
+    for auftrag in (Auftrag(mandant=mandant, skill="a-skill"), Auftrag(mandant=mandant)):
+        with pytest.raises(ZuordnungFehler, match="ASCII"):
+            zuordnen(auftrag, wurzel=tmp_path)
+    with pytest.raises(ZuordnungFehler, match="ASCII"):
+        aussehen_waehlen(Auftrag(mandant=mandant, foliensatz="a-skill"), Zuordnung(None, 6, "x"), wurzel=tmp_path)
+
+
+@pytest.mark.parametrize("daten", [
+    {"version": 1, "muster": [{"muster": "*", "skill": "a-skill", "mandanten": ["ﬁrma-a"]}]},
+    {"version": 1, "standard": {"ﬁrma-a": {"erklaervideo": "a-skill"}}},
+])
+def test_mandant_nur_ascii_in_zuordnungsdatei(tmp_path: Path, daten: dict) -> None:
+    skill_kopieren(tmp_path, "a-skill", mandant="firma-a", stand=FREI)
+    _zuordnung_schreiben(tmp_path, daten)
+    with pytest.raises(ZuordnungFehler) as fehler:
+        zuordnung_lesen(tmp_path)
+    assert str(fehler.value).startswith("zuordnung.json") and "ASCII" in str(fehler.value)
+    with pytest.raises(ZuordnungFehler):
+        zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path)
+
+
+def test_freigegebene_skills_je_mandant(tmp_path: Path) -> None:
+    skill_kopieren(tmp_path, "a-skill", mandant="firma-a", stand=FREI)
+    skill_kopieren(tmp_path, "a-roh", mandant="firma-a")
+    skill_kopieren(tmp_path, "b-skill", mandant="firma-b", stand=FREI)
+    skill_kopieren(tmp_path, "g-skill", mandant="allgemein", stand=FREI)
+    assert [e["name"] for e in freigegebene_skills(tmp_path, mandant=" Firma-A ")] == ["a-skill", "g-skill"]
+    assert [e["name"] for e in freigegebene_skills(tmp_path, mandant="firma-b")] == ["b-skill", "g-skill"]
+    assert [e["name"] for e in freigegebene_skills(tmp_path)] == ["a-skill", "b-skill", "g-skill"]
+    assert [(e["name"], e["mandant"]) for e in freigegebene_skills(tmp_path, mandant="firma-a")] == \
+        [("a-skill", "firma-a"), ("g-skill", "allgemein")]
+    assert all(set(e) == {"name", "format", "fuehrt_zu", "mandant"} for e in freigegebene_skills(tmp_path))
+    for falsch in ("ﬁrma-a", "", "  "):
+        with pytest.raises(ZuordnungFehler):
+            freigegebene_skills(tmp_path, mandant=falsch)
+
+
+def test_uebergebene_ablage_muss_ordner_sein(tmp_path: Path) -> None:
+    falsch = tmp_path / "vertippt"
+    with pytest.raises(ZuordnungFehler, match="Ablage"):
+        zuordnen(Auftrag(mandant="firma-a", skill="a-skill"), wurzel=falsch)
+    with pytest.raises(ZuordnungFehler, match="Ablage"):
+        aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="a-skill"), Zuordnung(None, 6, "x"), wurzel=falsch)
+    with pytest.raises(ZuordnungFehler, match="Ablage"):
+        freigegebene_skills(falsch)
+
+
+def test_aussehen_zugeordneter_entwurf(tmp_path: Path) -> None:
+    skill_kopieren(tmp_path, "roh", mandant="firma-a")
+    auftrag = Auftrag(mandant="firma-a", skill="roh")
+    z = zuordnen(auftrag, wurzel=tmp_path, auch_entwurf=True)
+    assert z.skill.name == "roh"
+    skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=tmp_path, auch_entwurf=True)
+    assert (skill.name, hinweise) == ("roh", [])
+    skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=tmp_path)
+    assert skill is None and len(hinweise) == 1, hinweise
+    assert hinweise[0].startswith("Zugeordneter Skill roh gibt das Aussehen nicht vor: ") and "Entwurf" in hinweise[0]
+
+
+def test_aussehen_gleiche_hinweise_einmal(tmp_path: Path) -> None:
+    zugeordnet = skill_laden(skill_kopieren(tmp_path, "zugeordnet", mandant="firma-a", stand=FREI))
+    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="fehlt-x"), Zuordnung(zugeordnet, 5, "x"),
+                                       foliensatz_marke="fehlt-x", wurzel=tmp_path)
+    assert skill.name == "zugeordnet"
+    assert len(hinweise) == 1 and hinweise[0].startswith("Foliensatz fehlt-x nicht vorgegeben"), hinweise

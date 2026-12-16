@@ -10,10 +10,12 @@ Reihenfolge der Zuordnung, erster Treffer gilt (``Zuordnung.stufe`` ist die Numm
 Ein genannter Skill (Stufen 1, 2 und 4), der fehlt, eine Pruefung nicht besteht, einem anderen Mandanten gehoert, ein
 Entwurf ist oder ein anderes Format hat, ist ein ``ZuordnungFehler``, nie ein stilles Weiterfallen. Nur der
 Standard-Skill der Marke (Stufe 5) gilt dann als "nicht vorgegeben". Ob ein Skill genutzt werden darf, entscheidet an
-genau einer Stelle ``nicht_nutzbar``; jeder Weg (Stufen 1 bis 5, Foliensatz, Meldung) geht dort durch.
+genau einer Stelle ``nicht_nutzbar``; jeder Weg (Stufen 1 bis 5, Foliensatz, Meldung je Mandant) geht dort durch. Was
+am Skill selbst gilt (Stand, kuenftig weitere Bedingungen), steht nur in ``stand_hindernis``, das ``nicht_nutzbar``
+zuerst ruft und das allein die Meldung ohne Mandanten nutzt.
 
-Mandanten werden ohne Gross- und Kleinschreibung und ohne Leerraum am Rand verglichen. Den Stand ``freigegeben`` setzt
-nur der Betreiber von Hand; dieses Modul schreibt nichts.
+Mandanten werden ohne Gross- und Kleinschreibung und ohne Leerraum am Rand verglichen, und nur in ASCII. Den Stand
+``freigegeben`` setzt nur der Betreiber von Hand; dieses Modul schreibt nichts.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from pathlib import Path
 from .ablage import ablage, skills_ordner, zuordnung_datei
 from .auftrag import Auftrag
 from .grenzen import ALLGEMEIN, FORMATE, GESPERRTE_NAMEN, MANDANT, NAME
+# _datei_lesen, _json_lesen und _zeigen sind privat in skill.py; zuordnung.json wird genauso sicher gelesen.
 from .skill import Skill, SkillFehler, _datei_lesen, _json_lesen, _zeigen, skill_laden, skills
 
 MELDE_MAX = 100
@@ -47,8 +50,15 @@ class Zuordnung:
     grund: str
 
 
-def _mandant(wert: str) -> str:
-    return wert.strip().casefold()
+def _mandant(wert: object) -> str:
+    """Vergleichsform eines Mandanten: ohne Rand, klein. Leer oder nicht ASCII ist ein ``ZuordnungFehler``, denn
+    ``casefold`` faltet sonst Doppelgaenger zusammen (Ligatur "ﬁ" zu "fi", Kelvin-Zeichen zu "k")."""
+    if not isinstance(wert, str) or not wert.strip():
+        raise ZuordnungFehler("Ohne Mandant gilt kein Skill.")
+    rein = wert.strip()
+    if not rein.isascii():
+        raise ZuordnungFehler(f"Mandant {_zeigen(wert)} enthält Zeichen außerhalb von ASCII, dafür gilt kein Skill.")
+    return rein.lower()
 
 
 def _nennen(name: object) -> str:
@@ -57,34 +67,47 @@ def _nennen(name: object) -> str:
 
 
 def _wurzel(wurzel: Path | None) -> Path | None:
+    """Die Ablage: die uebergebene (sie muss ein Ordner sein, sonst ``ZuordnungFehler``) oder die aus der Umgebung
+    (fehlt sie, ``None``)."""
     if wurzel is None:
         return ablage()
     pfad = Path(wurzel)
-    return pfad if pfad.is_dir() else None
+    if not pfad.is_dir():
+        raise ZuordnungFehler("Die übergebene Ablage ist kein Ordner.")
+    return pfad
 
 
 def _mandant_pruefen(auftrag: Auftrag) -> str:
-    if not isinstance(auftrag.mandant, str) or not auftrag.mandant.strip():
-        raise ZuordnungFehler("Ohne Mandant gilt kein Skill.")
     return _mandant(auftrag.mandant)
 
 
 # --- nutzbar ---------------------------------------------------------------------------------
 
 
-def nicht_nutzbar(skill: Skill, *, mandant: str | None, zielformat: str | None, auch_entwurf: bool) -> str | None:
-    """Warum ``skill`` nicht genutzt werden darf, als Satz; ``None`` heisst nutzbar. Die einzige Stelle dieser Regel.
-
-    ``mandant`` ``None`` und ``zielformat`` ``None`` pruefen Mandant und Format nicht; das braucht nur die Meldung
-    der freigegebenen Skills, jeder Weg fuer einen Auftrag gibt beides an. Den fremden Mandanten nennt der Satz nicht.
-    """
-    if mandant is not None and _mandant(skill.mandant) not in (_mandant(mandant), ALLGEMEIN):
-        return f"Skill {skill.name} gehört einem anderen Mandanten."
-    if zielformat is not None and skill.format != zielformat:
-        gewollt = zielformat if zielformat in FORMATE else _zeigen(zielformat)
-        return f"Skill {skill.name} ist für das Format {skill.format}, nicht für {gewollt}."
+def stand_hindernis(skill: Skill, *, auch_entwurf: bool) -> str | None:
+    """Warum ``skill`` ohne Blick auf Mandant und Format nicht genutzt werden darf; ``None`` heisst: gueltig geladen
+    und freigegeben (oder Entwurf mit ``auch_entwurf``). Die eine Stelle fuer weitere Bedingungen am Skill selbst;
+    ``nicht_nutzbar`` ruft sie zuerst."""
     if skill.stand != FREIGEGEBEN and not auch_entwurf:
         return f"Skill {skill.name} ist ein Entwurf, nicht freigegeben."
+    return None
+
+
+def nicht_nutzbar(skill: Skill, *, mandant: str, zielformat: str, auch_entwurf: bool) -> str | None:
+    """Warum ``skill`` fuer diesen Mandanten und dieses Format nicht genutzt werden darf, als Satz; ``None`` heisst
+    nutzbar. Die einzige Stelle dieser Regel; jeder Weg fuer einen Auftrag geht hier durch. Mandant und Format sind
+    Pflicht (leer: ``ZuordnungFehler``). Den fremden Mandanten nennt der Satz nicht."""
+    if not isinstance(zielformat, str) or not zielformat:
+        raise ZuordnungFehler("Ohne Format gilt kein Skill.")
+    gewollt = _mandant(mandant)
+    satz = stand_hindernis(skill, auch_entwurf=auch_entwurf)
+    if satz is not None:
+        return satz
+    if _mandant(skill.mandant) not in (gewollt, ALLGEMEIN):
+        return f"Skill {skill.name} gehört einem anderen Mandanten."
+    if skill.format != zielformat:
+        format_text = zielformat if zielformat in FORMATE else _zeigen(zielformat)
+        return f"Skill {skill.name} ist für das Format {skill.format}, nicht für {format_text}."
     return None
 
 
@@ -129,8 +152,8 @@ def _falsch(satz: str) -> ZuordnungFehler:
 
 
 def _mandant_eintrag(wert: object, wo: str) -> str:
-    if not isinstance(wert, str) or not MANDANT.fullmatch(_mandant(wert)):
-        raise _falsch(f"{wo}: Mandant {_zeigen(wert)} erfüllt das Muster {MANDANT.pattern} nicht.")
+    if not (isinstance(wert, str) and wert.strip().isascii() and MANDANT.fullmatch(wert.strip().lower())):
+        raise _falsch(f"{wo}: Mandant {_zeigen(wert)} erfüllt das Muster {MANDANT.pattern} nicht (nur ASCII).")
     return _mandant(wert)
 
 
@@ -214,8 +237,9 @@ def zuordnung_lesen(wurzel: Path) -> dict:
 
 
 def zuordnen(auftrag: Auftrag, *, wurzel: Path | None = None, auch_entwurf: bool = False) -> Zuordnung:
-    """Den Skill fuer ``auftrag`` nach den sechs Stufen. ``wurzel`` ist sonst die Ablage; ohne Ablage
-    ``Zuordnung(None, 6, "keine Ablage")``, auch wenn ein Skill genannt ist."""
+    """Den Skill fuer ``auftrag`` nach den sechs Stufen. Ohne ``wurzel`` gilt die Ablage aus der Umgebung; gibt es
+    keine, ``Zuordnung(None, 6, "keine Ablage")``, auch wenn ein Skill genannt ist. Eine uebergebene ``wurzel``, die
+    kein Ordner ist, ist ein ``ZuordnungFehler``."""
     wurzel = _wurzel(wurzel)
     if wurzel is None:
         return Zuordnung(None, 6, "keine Ablage")
@@ -272,31 +296,49 @@ def aussehen_waehlen(auftrag: Auftrag, zuordnung: Zuordnung, *, foliensatz_marke
         return None, [f"Foliensatz {_nennen(n)} nicht vorgegeben: keine Ablage." for n in namen]
     pruef = {"mandant": _mandant_pruefen(auftrag), "zielformat": auftrag.format, "auch_entwurf": auch_entwurf}
     hinweise: list[str] = []
+
+    def hinweis(satz: str) -> None:
+        if satz not in hinweise:      # gleiche Hinweise nur einmal, Reihenfolge bleibt
+            hinweise.append(satz)
+
     for name in namen:
         skill, satz = (None, "keine Ablage.") if wurzel is None else _nach_name(name, wurzel, **pruef)
         if skill is not None:
             return skill, hinweise
-        hinweise.append(f"Foliensatz {_nennen(name)} nicht vorgegeben: {satz}")
+        hinweis(f"Foliensatz {_nennen(name)} nicht vorgegeben: {satz}")
     if zuordnung.skill is not None:
         satz = nicht_nutzbar(zuordnung.skill, **pruef)
         if satz is None:
             return zuordnung.skill, hinweise
-        hinweise.append(f"Foliensatz {zuordnung.skill.name} nicht vorgegeben: {satz}")
+        hinweis(f"Zugeordneter Skill {zuordnung.skill.name} gibt das Aussehen nicht vor: {satz}")
     return None, hinweise
 
 
 # --- Meldung ---------------------------------------------------------------------------------
 
 
-def freigegebene_skills(wurzel: Path | None = None) -> list[dict]:
-    """Die freigegebenen Skills fuer die Markenseite: je Skill genau ``name``, ``format`` und ``fuehrt_zu`` (der Satz
-    aus ``stil["fuehrt_zu"]["satz"]``), nach Name sortiert, nie Inhalte. Ohne Ablage ``[]``; mehr als ``MELDE_MAX``
-    Eintraege: ``ZuordnungFehler``."""
+def freigegebene_skills(wurzel: Path | None = None, *, mandant: str | None = None) -> list[dict]:
+    """Die freigegebenen Skills fuer die Markenseite: je Skill genau ``name``, ``format``, ``fuehrt_zu`` (der Satz
+    aus ``stil["fuehrt_zu"]["satz"]``) und ``mandant``, nach Name sortiert, nie Inhalte. ``mandant`` ist ``allgemein``
+    oder die Kennung der Marke in Kleinschreibung und kommt nur aus ``herkunft.json`` (das Programm schreibt sie bei
+    der Aufnahme, der Betreiber gibt dort von Hand frei), nie aus ``SKILL.md``, ``stil.json`` oder ``stilblatt.css``,
+    die ein Modell schreibt. Skill-Namen sind ueber alle Marken eindeutig, denn jeder Name ist genau ein Ordner der
+    Ablage. Mit ``mandant`` nur die Skills dieses Mandanten und ``allgemein`` (Regel von ``nicht_nutzbar``), ohne
+    alle. Ohne Ablage ``[]``; mehr als ``MELDE_MAX`` Eintraege: ``ZuordnungFehler``."""
+    if mandant is not None:
+        _mandant(mandant)                 # leer oder nicht ASCII: ZuordnungFehler, auch ohne Ablage
     wurzel = _wurzel(wurzel)
     if wurzel is None:
         return []
-    liste = [{"name": s.name, "format": s.format, "fuehrt_zu": str(s.stil["fuehrt_zu"]["satz"])[:FUEHRT_ZU_MAX]}
-             for s in skills(wurzel) if nicht_nutzbar(s, mandant=None, zielformat=None, auch_entwurf=False) is None]
+
+    def frei(s: Skill) -> bool:
+        if mandant is None:
+            return stand_hindernis(s, auch_entwurf=False) is None
+        return nicht_nutzbar(s, mandant=mandant, zielformat=s.format, auch_entwurf=False) is None
+
+    liste = [{"name": s.name, "format": s.format, "fuehrt_zu": str(s.stil["fuehrt_zu"]["satz"])[:FUEHRT_ZU_MAX],
+              "mandant": s.herkunft["mandant"]}
+             for s in skills(wurzel) if frei(s)]
     if len(liste) > MELDE_MAX:
         raise ZuordnungFehler(f"Es gibt {len(liste)} freigegebene Skills, gemeldet werden höchstens {MELDE_MAX}.")
     return sorted(liste, key=lambda eintrag: eintrag["name"])
