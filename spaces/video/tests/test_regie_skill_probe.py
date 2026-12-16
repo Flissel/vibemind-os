@@ -601,12 +601,26 @@ def test_unsichtbarer_anfang_rendert(tmp_path: Path) -> None:
     assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True and len(r.aufrufe) > 0
 
 
-def test_sichtbarer_anfang_und_selektor_ohne_treffer_nennen_beide(tmp_path: Path) -> None:
-    s = dataclasses.replace(_kopie(tmp_path), stilblatt=_WEIT + ".mit-bild .kopf { font-style: italic; }\n")
+def test_sichtbarer_anfang_und_selektor_ohne_treffer_nennen_beide(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """Erst die Saetze der Selektoren, dann die der Bloecke. Seit Regel N auch in der Textpruefung steht, baut die
+    Huelle ein Blatt mit sichtbarem Anfang nicht mehr (dann gibt es keine Seiten und keine Saetze der Selektoren);
+    darum hier ein Blatt, das die Textpruefung besteht, und die Antwort der zweiten Sperre vorgegeben."""
+    monkeypatch.setattr(probe, "sichtbarer_anfang", lambda stilblatt: ["skill-weit"])
+    s = dataclasses.replace(_kopie(tmp_path), stilblatt=".mit-bild .kopf { font-style: italic; }\n")
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
     assert r.aufrufe == [] and ergebnis["fehler"] == [UNGEMESSEN.format(selektor=".mit-bild .kopf"),
                                                       UNGEMESSEN_ANFANG.format(name="skill-weit")]
+
+
+def test_sichtbarer_anfang_ohne_baubare_seiten(tmp_path: Path) -> None:
+    """Die Textpruefung weist das Blatt ab, die Huelle baut keine Seite: die zweite Sperre nennt den Block trotzdem,
+    weil sie nicht an den gebauten Seiten haengt."""
+    s = dataclasses.replace(_kopie(tmp_path), stilblatt=_WEIT + ".mit-bild .kopf { font-style: italic; }\n")
+    r = _Attrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert r.aufrufe == [] and ergebnis["fehler"] == [UNGEMESSEN_ANFANG.format(name="skill-weit")]
 
 
 def test_unlesbare_keyframes_scheitern_vor_dem_render(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

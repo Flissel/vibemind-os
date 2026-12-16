@@ -21,7 +21,9 @@ Regeln 1-7 des Bauplans, dazu engere Erlaubnisse aus Selbstpruefung und Review:
 - Keine Ausrichtung (``text-align``, ``justify-content``, ``align-items``): kein erlaubtes Stilblatt verschiebt Text
   in Ruhe. Wohin er dann rueckte (unter die Karte "Mehr dazu", unter das Logo), zeigt keine Probe-Folie.
 - Bewegung: ``@keyframes skill-…`` mit genau einem Schritt ``from`` (oder ``0%``), darin nur ``opacity`` und ein
-  ``transform`` aus hoechstens einem translate und einem scale; das Ende ist immer der normale Zustand. Einmal,
+  ``transform`` aus hoechstens einem translate und einem scale; das Ende ist immer der normale Zustand. Der Anfang
+  ist unsichtbar: jeder Block traegt in ``from`` genau ein ``opacity`` mit dem Wert 0, denn ein Element, das auf
+  seinen Takt wartet, zeigt den Anfang (Regel N). Einmal,
   vorwaerts, benannte Kurven. Zeiten nur im Takt der Werkbank, denn das Messskript sieht keine Zeit: Dauer eine
   Zahl in ``s`` oder ``ms`` bis ``_DAUER_MAX_S`` (die Einblendung ``.rein``), ohne ``var(``; Verzoegerung ``0s``,
   ``0ms`` oder, nur in ``animation-delay``, genau ``var(--d)`` oder ``var(--d, 0s)``. In der Kurzform
@@ -554,6 +556,10 @@ def _keyframes_pruefen(kf: _Keyframes) -> list[str]:
         elif angabe.name == "transform" and not satz and (befund.woerter or befund.oberste_zahlen):
             satz.append(f"{ort}: transform enthält nur translate und scale.")
         fehler += satz
+    deckkraft = [a.wert for a in kf.angaben if a.name.lower() == "opacity"]
+    if len(deckkraft) != 1 or not _EINFACHE_ZAHL.fullmatch(deckkraft[0]) or float(deckkraft[0]) != 0:
+        fehler.append(f"{ort}: der Schritt from (oder 0%) braucht genau ein opacity mit dem Wert 0. Solange ein "
+                      "Element auf seinen Takt wartet, zeigt es diesen Anfangszustand; er muss unsichtbar sein.")
     return fehler
 
 
