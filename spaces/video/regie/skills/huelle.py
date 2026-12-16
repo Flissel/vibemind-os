@@ -17,6 +17,7 @@ from spaces.marketing.claw import video_slides
 from spaces.marketing.claw.schriften import REGISTER
 from spaces.marketing.claw.video_slides import Schritt, komposition
 
+from .grenzen import NAME
 from .skill import Skill, SkillFehler
 from .stilblatt import kontrast_pruefen, stilblatt_pruefen
 
@@ -32,6 +33,7 @@ def _akzent_gueltig(wert: object) -> bool:
 
 
 def _schrift_gueltig(wert: object) -> bool:
+    # gueltig = Schluessel im Register; die Werkbank braucht dazu lokale Dateien, die heute jeder Eintrag hat
     return isinstance(wert, str) and wert in REGISTER
 
 
@@ -44,8 +46,9 @@ def marke_mit_skill(marke: dict, skill: Skill | None) -> dict:
 
     Je Feld gilt die Marke, wenn ihr Wert gueltig ist, sonst ``aussehen`` des Skills: ``akzent`` (``#RRGGBB``),
     ``schrift_anzeige`` und ``schrift_text`` (Schluessel im Register der Schriften), ``grund_art`` (``hell`` oder
-    ``dunkel``). ``logo`` und alle anderen Schluessel kommen nur von der Marke. Ohne Skill: eine Kopie der Marke."""
-    ergebnis = dict(marke)
+    ``dunkel``). ``logo`` und alle anderen Schluessel kommen nur von der Marke. Ohne Skill: eine Kopie der Marke.
+    Eine Marke, die kein dict ist (etwa ``None``), gilt wie in ``komposition`` als leer."""
+    ergebnis = dict(marke) if isinstance(marke, dict) else {}
     if skill is None:
         return ergebnis
     aussehen = skill.stil["aussehen"]
@@ -77,9 +80,17 @@ def stilblatt_einsetzen(html: str, skill: Skill | None) -> str:
 
     Vorher wird das Stilblatt erneut geprueft (``stilblatt_pruefen`` und ``kontrast_pruefen`` mit Akzent und Grund
     aus ``:root`` der Szene); jeder Satz ist ein ``SkillFehler``. Nicht genau ein ``</style>`` oder keine lesbare
-    ``:root``-Zeile ist ein ``ValueError``."""
+    ``:root``-Zeile ist ein ``ValueError``. Unabhaengig von der Pruefung des Stilblatts gilt hier selbst: der Name
+    erfuellt ``grenzen.NAME`` (er steht in einem CSS-Kommentar) und das Stilblatt enthaelt kein ``<``."""
     if skill is None:
         return html
+    fehler: list[str] = []
+    if not isinstance(skill.name, str) or not NAME.fullmatch(skill.name):
+        fehler.append(f"Skill-Name erfüllt das Muster {NAME.pattern} nicht, Stilblatt wird nicht eingesetzt.")
+    if not isinstance(skill.stilblatt, str) or "<" in skill.stilblatt:
+        fehler.append("Stilblatt ist kein Text oder enthält <, wird nicht eingesetzt.")
+    if fehler:
+        raise SkillFehler(fehler)
     fehler = stilblatt_pruefen(skill.stilblatt)
     if fehler:
         raise SkillFehler(fehler)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import re
 from pathlib import Path
 from typing import Any
 
@@ -191,6 +192,46 @@ def test_zwei_style_enden() -> None:
         stilblatt_einsetzen(html.replace("</style>", "</style><style></style>"), s)
     with pytest.raises(ValueError):
         stilblatt_einsetzen(html.replace("</style>", ""), s)
+
+
+def test_marke_none_ohne_skill_byte_gleich() -> None:
+    erwartet = video_slides.komposition({"nr": 1}, _plan(["titel"]), None, "ton.wav", 3.0)   # type: ignore[arg-type]
+    assert szene_html({"nr": 1}, _plan(["titel"]), None, "ton.wav", 3.0, None) == erwartet   # type: ignore[arg-type]
+    assert marke_mit_skill(None, None) == {}                                                  # type: ignore[arg-type]
+
+
+def test_marke_none_mit_skill_gibt_ersatzwerte(tmp_path: Path) -> None:
+    s = _kopie(tmp_path, akzent="#22AA66", grund="hell")
+    assert marke_mit_skill(None, s) == {"akzent": "#22AA66", "schrift_anzeige": "manrope",   # type: ignore[arg-type]
+                                        "schrift_text": "manrope", "grund_art": "hell"}
+    wurzel = _wurzel(_html(None, s))                                                          # type: ignore[arg-type]
+    assert "--akzent: #22AA66;" in wurzel and "--grund: #F7F5F0;" in wurzel
+
+
+@pytest.mark.parametrize("name", ["Muster", "a */ b", "", "-vorne"])
+def test_name_ausserhalb_des_musters_wird_nicht_eingesetzt(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(huelle, "stilblatt_pruefen", lambda css: [])
+    html = video_slides.komposition({"nr": 1}, _plan(["titel"]), {}, "ton.wav", 3.0)
+    with pytest.raises(SkillFehler, match="Skill-Name"):
+        stilblatt_einsetzen(html, dataclasses.replace(_muster(), name=name))
+
+
+def test_spitze_klammer_wird_nie_eingesetzt(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(huelle, "stilblatt_pruefen", lambda css: [])      # auch wenn die Pruefung sie durchliesse
+    monkeypatch.setattr(huelle, "kontrast_pruefen", lambda css, aussehen: [])
+    s = dataclasses.replace(_muster(), stilblatt=".rein { opacity: 1; } </style><script></script>")
+    html = video_slides.komposition({"nr": 1}, _plan(["titel"]), {}, "ton.wav", 3.0)
+    with pytest.raises(SkillFehler, match="enthält <"):
+        stilblatt_einsetzen(html, s)
+
+
+@pytest.mark.parametrize("ersatz", ["", ":root { --grund: #0D1117; }", ":root { --akzent: blau; --grund: #0D1117; }"])
+def test_ohne_lesbare_wurzel_kein_einsetzen(ersatz: str) -> None:
+    html = video_slides.komposition({"nr": 1}, _plan(["titel"]), {}, "ton.wav", 3.0)
+    kaputt = re.sub(r"^:root \{ .* \}$", ersatz, html, count=1, flags=re.M)
+    assert kaputt != html
+    with pytest.raises(ValueError, match=":root"):
+        stilblatt_einsetzen(kaputt, _muster())
 
 
 def test_kontrast_mit_den_wirksamen_farben(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
