@@ -130,6 +130,25 @@ def test_arbeit_mit_markenstimme(db, c, monkeypatch):
     assert "marketing.video_arbeit()" in db.sql[0]
 
 
+def test_werk_traegt_mandant_name(db, c, monkeypatch):
+    """Welle 1c: /arbeit legt den Namen der Marke (marketing.mandanten.name) als mandant_name ins Werk, gelesen in
+    derselben Abfrage. Ohne Zeile in mandanten ist er der leere Text (coalesce im SQL, None hier ebenso)."""
+    monkeypatch.setattr(video, "stimmen_liste", lambda: [])
+    db.antworten = [[{"w": {"auftrag": AID, "mandant": "markeb"}, "mandant_name": "Marke B GmbH"},
+                     {"w": {"auftrag": VID2, "mandant": "acme"}, "mandant_name": ""},
+                     {"w": {"auftrag": AID, "mandant": "vibemind"}, "mandant_name": None},
+                     {"w": {"auftrag": VID2, "mandant": "vibemind"}}],
+                    [], [], [], [], [], []]
+    werke = c.get(f"{A}/arbeit", headers=B).json()["werke"]
+    assert [w["mandant_name"] for w in werke] == ["Marke B GmbH", "", "", ""]
+    sql = db.sql[0]
+    assert "marketing.video_arbeit()" in sql and "marketing.mandanten" in sql
+    assert re.search(r"coalesce\(\(SELECT m\.name FROM marketing\.mandanten m WHERE m\.id = [^)]*'mandant'\), ''\)",
+                     sql)
+    assert len([s for s in db.sql if "marketing.mandanten" in s]) == 1           # keine eigene Abfrage je Werk
+    assert not re.search(r"\b(INSERT|UPDATE|DELETE|WITH)\b", sql)
+
+
 
 # ─── Gliederung, Text, Bild ──────────────────────────────────────────────
 
