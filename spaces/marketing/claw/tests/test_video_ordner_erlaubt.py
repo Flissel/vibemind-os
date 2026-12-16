@@ -169,3 +169,9 @@ def test_rendern_findet_kein_bild_aus_fremdem_ordner(ordner, monkeypatch, tmp_pa
     with pytest.raises(video_rendern.RenderFehler, match="Bilddatei"):
         video_rendern.szene_rendern(_render_szene("app/start.png", bild_ordner=frozenset()), _sprache(tmp_path), {},
                                     tmp_path / "o4", tmp_path / "z4.mp4")
+
+
+def test_rendern_feld_bild_ordner_lesen():
+    assert video_rendern._bild_ordner({}) is None and video_rendern._bild_ordner({"bild_ordner": None}) is None
+    assert video_rendern._bild_ordner({"bild_ordner": ["app", 5]}) == frozenset({"app"})
+    assert video_rendern._bild_ordner({"bild_ordner": "app"}) == frozenset()          # anderes: keiner (fail-closed)
