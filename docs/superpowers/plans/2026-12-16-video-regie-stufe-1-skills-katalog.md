@@ -1083,7 +1083,12 @@ vor, wo sie abweichen):**
   `var(--d, 0s)`, kein `calc`, keine eigene Variable. Das ersetzt die Regel „Dauer plus Verzögerung höchstens
   2 s“.
 - **M, auch die Prüfer gehören zum Gemessenen.** Die Summe in `womit` umfasst zusätzlich `selektoren.py`,
-  `probe.py` und `stilblatt.py`. `PRUEF_VERSION = 4`.
+  `probe.py`, `stilblatt.py` und `bildpruefung.py` selbst. `PRUEF_VERSION = 5`.
+- **N, der Anfang einer Einblendung ist unsichtbar.** Ein Element, das auf seinen Takt wartet, zeigt den
+  Anfangszustand seiner Einblendung, bei langen Schritten mehrere Sekunden. Darum trägt jeder `@keyframes`-Block
+  eines Stilblatts in `from` genau ein `opacity` mit dem Wert 0. Die Regel liegt an zwei Stellen: in der
+  Textprüfung (scheitert beim Laden) und als zweite Sperre in der Bildprüfung („nicht gemessen“, vor dem
+  Rendern).
 
 **Files:**
 - Create: `spaces/video/regie/skills/bildpruefung.py`

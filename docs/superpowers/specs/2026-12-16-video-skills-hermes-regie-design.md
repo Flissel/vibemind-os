@@ -643,7 +643,8 @@ ohne bestandene Bildprüfung für genau diese Fassung.
 - Ecken runden und Rahmen der Werkbank wegnehmen oder umfärben.
 - Die Farben der Marke anders verteilen: Text-, Flächen- und Linienfarbe je Element, solange der Kontrast hält.
 - Die Art der Einblendung bestimmen: von wo, wie weit, wie groß, mit welcher Zeitkurve. Die Zeiten gibt die
-  Werkbank vor: höchstens 0,4 s Dauer, und der Beginn folgt ihrem Takt.
+  Werkbank vor: höchstens 0,4 s Dauer, und der Beginn folgt ihrem Takt. Jede Einblendung beginnt unsichtbar,
+  denn ein Element, das auf seinen Takt wartet, zeigt so lange ihren Anfang.
 - Text kursiv setzen, unterstreichen.
 
 Nicht mehr dabei (16.12., nach der Prüfung der Bildprüfung): Text und Inhalt ausrichten und eigene Zeiten für
