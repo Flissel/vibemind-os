@@ -1,5 +1,7 @@
 """Werte einer Marke am PC (Video-Setup je Marke, Aufgabe 6): Setup zu festen Werten, Stimme, Aufrufe der API.
 Ohne Netz: jeder Aufruf geht ueber ein nachgebautes `oeffnen`."""
+import dataclasses
+import hashlib
 import io
 import json
 import logging
@@ -7,7 +9,7 @@ import urllib.error
 
 import pytest
 
-from spaces.marketing.claw import video_foliensatz, video_setup
+from spaces.marketing.claw import video_foliensatz, video_setup, video_slides
 from spaces.marketing.claw.video_setup import Werte, stimme_fuer, werte
 
 API = "https://vm.beispiel.test:5510"
@@ -103,6 +105,72 @@ def test_ohne_setup_liest_die_umgebung_des_prozesses(monkeypatch):
     monkeypatch.setenv("WERKBANK_FIGUR", "eule")
     w = werte({"eingabe": {}, "setup": None})
     assert (w.rahmen, w.figur) == (True, "eule")
+
+
+@pytest.mark.parametrize("kaputt", [None, "x", [], ["setup"], 5])
+def test_werk_kein_objekt_wie_leeres_werk(kaputt):
+    umgebung = {"WERKBANK_ERKLAER": "1", "WERKBANK_FIGUR": "eule"}
+    assert werte(kaputt, umgebung) == werte({}, umgebung)
+    assert werte(kaputt, {}) == werte({}, {})
+
+
+# --- Figur aus der Ablage: wann Ablage und Fassung an figur_dateien gehen ------------------------------------------
+
+class Bilder:
+    """Nachgebautes holen fuer figur_ablage: liefert einen Satz, dessen Pruefsumme `fassung` ist."""
+
+    def __init__(self, fehlt: str | None = None):
+        self.satz = {t: PNG + t.encode() * 4 for t in ("zu", "halb", "offen")}
+        self.fassung = hashlib.sha256(b"".join(self.satz[t] for t in ("zu", "halb", "offen"))).hexdigest()
+        self.fehlt, self.aufrufe = fehlt, []
+
+    def __call__(self, kennung, teil):
+        self.aufrufe.append((kennung, teil))
+        return None if teil == self.fehlt else self.satz[teil]
+
+
+@pytest.fixture
+def figuren_ablage(tmp_path, monkeypatch):
+    ort = tmp_path / "figuren"
+    monkeypatch.setenv("WERKBANK_FIGUREN_ABLAGE", str(ort))
+    return ort
+
+
+def ablage_werte(fassung: str, **anders) -> Werte:
+    return dataclasses.replace(werte({"setup": setup(figur=figur("eule", fassung=fassung))}, {}), **anders)
+
+
+def test_figur_ablage_geholt_und_geprueft(figuren_ablage):
+    holen = Bilder()
+    w = ablage_werte(holen.fassung)
+    assert (w.figur, w.figur_quelle, w.figur_fassung) == ("eule", "ablage", holen.fassung)
+    assert video_setup.figur_ablage(w, holen) == (figuren_ablage, holen.fassung)
+    assert len(holen.aufrufe) == 3
+    assert set(video_slides.figur_dateien("eule", figuren_ablage, holen.fassung).values()) == {
+        figuren_ablage / "eule" / holen.fassung / f"{t}.png" for t in ("zu", "halb", "offen")}
+
+
+def test_figur_ablage_quelle_nicht_ablage(figuren_ablage):
+    holen = Bilder()
+    for quelle in ("haus", "", "repo"):
+        assert video_setup.figur_ablage(ablage_werte(holen.fassung, figur_quelle=quelle), holen) is None
+    assert video_setup.figur_ablage(ablage_werte(holen.fassung, figur=None), holen) is None
+    assert holen.aufrufe == []
+
+
+@pytest.mark.parametrize("fassung", ["", "kurz", "A" * 64, "../" + "a" * 61])
+def test_figur_ablage_fassung_ohne_muster(figuren_ablage, fassung):
+    holen = Bilder()
+    assert video_setup.figur_ablage(ablage_werte(fassung), holen) is None
+    assert holen.aufrufe == []
+
+
+def test_figur_ablage_satz_nicht_vollstaendig(figuren_ablage):
+    holen = Bilder(fehlt="offen")
+    assert video_setup.figur_ablage(ablage_werte(holen.fassung), holen) is None
+    falsch = Bilder()                       # vollstaendig, aber ein anderer Satz als die Fassung
+    assert video_setup.figur_ablage(ablage_werte("c" * 64), falsch) is None
+    assert not (figuren_ablage / "eule" / ("c" * 64)).exists()
 
 
 # --- Mit Setup ----------------------------------------------------------------------------------------------------

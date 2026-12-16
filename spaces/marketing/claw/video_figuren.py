@@ -5,16 +5,21 @@ Hochgeladene Figuren (Quelle ablage) liegen in der Firmen-Ablage der API; der Ar
 
     <ablage>/<kennung>/<fassung>/<zu|halb|offen>.png
 
-Die Fassung ist die Pruefsumme der Bilder (SHA-256, 64 Hex-Zeichen); aendert sie sich, holt `dateien` neu und raeumt
-die alten Fassungen derselben Kennung. Figuren des Hauses (tux) liegen im Repository und kommen nie hierher.
+Die Fassung ist die Pruefsumme der Bilder, gerechnet wie api/video_setup.figur_anlegen: SHA-256 ueber zu, halb und
+offen in dieser Reihenfolge (eine Figur aus einem Bild hat drei gleiche Dateien), 64 Hex-Zeichen. Die Fassung bindet:
+gelesen wird nur genau <ablage>/<kennung>/<fassung>/, nie eine andere Fassung derselben Kennung (eine Kennung kann nach
+dem Loeschen an eine andere Marke gehen). Aendert sie sich, holt `dateien` neu und raeumt erst nach einem vollstaendig
+abgelegten Satz die alten Fassungen. Figuren des Hauses (tux) liegen im Repository und kommen nie hierher.
 
 Die Bilder sind fremde Daten: Kennung und Fassung gehen erst nach der Musterpruefung in einen Pfad, jeder aufgeloeste
 Pfad liegt direkt unter seinem Eltern-Ordner der Ablage, keiner Verknuepfung (Symlink, Junction) wird gefolgt, jedes
-Bild wird atomar abgelegt (temporaere Datei, dann ersetzen) und nur nach PNG-Signatur und Groesse angenommen.
-Entfernt werden nur Fassungs-Ordner unter <ablage>/<kennung>/ und darin nur echte Dateien. Logzeilen nennen weder
-Kennung noch Pfad."""
+Bild wird nur nach PNG-Signatur, Groesse und der Pruefsumme des ganzen Satzes angenommen und atomar abgelegt
+(temporaere Datei, dann ersetzen). Entfernt werden nur Fassungs-Ordner unter <ablage>/<kennung>/ und darin nur echte
+Dateien. Logzeilen nennen weder Kennung noch Pfad. Wann ein Aufrufer die Ablage an video_slides.figur_dateien gibt,
+entscheidet video_setup.figur_ablage."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -121,66 +126,72 @@ def _entfernen(ordner: Path, eltern: Path) -> bool:
         return False
 
 
-def vorhandene(kennung: str, wurzel: Path) -> dict[str, Path]:
-    """{zu, halb, offen: Pfad} der vorhandenen Fassung von <wurzel>/<kennung>/ (nur vollstaendige Ordner mit dem
-    Namen einer Fassung; liegen mehrere da, weil das Raeumen scheiterte, die juengste). Sonst {}. Liest nur."""
-    if not isinstance(kennung, str) or not KENNUNG_MUSTER.fullmatch(kennung):
+def _gueltig(kennung, fassung) -> bool:
+    return (isinstance(kennung, str) and KENNUNG_MUSTER.fullmatch(kennung) is not None
+            and isinstance(fassung, str) and FASSUNG_MUSTER.fullmatch(fassung) is not None)
+
+
+def pruefsumme(roh: dict[str, bytes]) -> str:
+    """Fassung eines Satzes wie api/video_setup.figur_anlegen: SHA-256 ueber zu, halb, offen in dieser Reihenfolge."""
+    return hashlib.sha256(b"".join(roh[teil] for teil in BILDER)).hexdigest()
+
+
+def vorhandene(kennung: str, fassung: str, wurzel: Path) -> dict[str, Path]:
+    """{zu, halb, offen: Pfad} genau aus <wurzel>/<kennung>/<fassung>/, wenn dort alle drei als echte Dateien liegen;
+    sonst {} (nie eine andere Fassung). Liest nur; die Pruefsumme hat `dateien` beim Ablegen geprueft."""
+    if not _gueltig(kennung, fassung):
         return {}
     wurzel = Path(wurzel)
-    figur = wurzel / kennung
+    figur, ordner = wurzel / kennung, wurzel / kennung / fassung
     try:
-        if not _ordner_ok(figur, wurzel):
+        if not _ordner_ok(figur, wurzel) or not _ordner_ok(ordner, figur):
             return {}
-        kandidaten = []
-        for e in os.scandir(figur):
-            ordner = figur / e.name
-            if FASSUNG_MUSTER.fullmatch(e.name) and _ordner_ok(ordner, figur):
-                bilder = _bilder_in(ordner)
-                if bilder:
-                    kandidaten.append((os.lstat(ordner).st_mtime, e.name, bilder))
+        return _bilder_in(ordner)
     except OSError as f:
         log.warning("Figuren: Ablage nicht lesbar (%s)", type(f).__name__)
         return {}
-    return max(kandidaten, key=lambda k: (k[0], k[1]))[2] if kandidaten else {}
 
 
 def dateien(kennung: str, fassung: str, holen) -> dict[str, Path]:
-    """{zu, halb, offen: Pfad} der Figur in dieser Fassung. Liegt <ablage>/<kennung>/<fassung>/ mit drei PNG vor,
-    diese; sonst je Bild holen(kennung, bild) -> bytes (PNG-Signatur, hoechstens 4 MB), atomar ablegen und danach
-    die aelteren Fassungen derselben Kennung entfernen. Fehlt ein Bild: {} (und der neue Ordner geht wieder; die
-    alten Fassungen bleiben). Wirft nie."""
-    if (not isinstance(kennung, str) or not KENNUNG_MUSTER.fullmatch(kennung)
-            or not isinstance(fassung, str) or not FASSUNG_MUSTER.fullmatch(fassung)):
+    """{zu, halb, offen: Pfad} der Figur genau in dieser Fassung. Liegt <ablage>/<kennung>/<fassung>/ vollstaendig vor
+    und passt die Pruefsumme, diese ohne Holen. Sonst je Bild holen(kennung, bild) -> bytes, erst im Speicher
+    pruefen (PNG-Signatur, hoechstens 4 MB, Pruefsumme des Satzes gleich `fassung`), dann atomar ablegen und erst
+    danach die aelteren Fassungen derselben Kennung entfernen. Scheitert etwas: {}; nichts wird entfernt ausser den
+    eigenen temporaeren Dateien (ein halber Ordner gilt nie als vollstaendig). Wirft nie."""
+    if not _gueltig(kennung, fassung):
         log.warning("Figuren: ungueltige Kennung oder Fassung, nichts geholt")
         return {}
     try:
         wurzel = ablage()
+        figur, ordner = wurzel / kennung, wurzel / kennung / fassung
+        vorhanden = vorhandene(kennung, fassung, wurzel)
+        if vorhanden and pruefsumme({t: p.read_bytes() for t, p in vorhanden.items()}) == fassung:
+            return vorhanden
+        roh: dict[str, bytes] = {}
+        for teil in BILDER:
+            wert = _holen(holen, kennung, teil)
+            if not _png_ok(wert):
+                log.warning("Figuren: Bild fehlt, ist kein PNG oder groesser als 4 MB")
+                return {}
+            roh[teil] = wert
+        if pruefsumme(roh) != fassung:
+            log.warning("Figuren: Bilder passen nicht zur Fassung, nichts abgelegt")
+            return {}
         wurzel.mkdir(parents=True, exist_ok=True)
-        figur = wurzel / kennung
         if not verknuepfung(figur):
             figur.mkdir(exist_ok=True)
         if not _ordner_ok(figur, wurzel):
             log.warning("Figuren: Ordner der Figur ist eine Verknuepfung oder liegt woanders")
             return {}
-        ordner = figur / fassung
         if not verknuepfung(ordner):
             ordner.mkdir(exist_ok=True)
         if not _ordner_ok(ordner, figur):
             log.warning("Figuren: Ordner der Fassung ist eine Verknuepfung oder liegt woanders")
             return {}
-        vorhanden = _bilder_in(ordner)
-        if vorhanden:
-            return vorhanden
         for teil in BILDER:
-            roh = _holen(holen, kennung, teil)
-            if not _png_ok(roh):
-                log.warning("Figuren: Bild fehlt, ist kein PNG oder groesser als 4 MB")
-                _entfernen(ordner, figur)
-                return {}
-            _atomar(ordner / f"{teil}.png", roh)
+            _atomar(ordner / f"{teil}.png", roh[teil])
         bilder = _bilder_in(ordner)
         if not bilder:
-            _entfernen(ordner, figur)
             return {}
         for e in os.scandir(figur):
             if e.name != fassung and FASSUNG_MUSTER.fullmatch(e.name):

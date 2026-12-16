@@ -702,19 +702,19 @@ def _als_titel(f: dict) -> dict:
     return {"zeile": "", "unterzeile": ""}
 
 
-def figur_dateien(figur: object, ablage: Path | None = None) -> dict[str, Path]:
+def figur_dateien(figur: object, ablage: Path | None = None, fassung: str | None = None) -> dict[str, Path]:
     """{Dateiname neben der HTML-Datei: Quelle} der drei Mundbilder einer Figur; leer, wenn es die Figur nicht gibt
-    oder ein Bild fehlt (dann erscheint keine Figur). Erst das Repository; mit `ablage` (Zwischenspeicher fuer
-    hochgeladene Figuren, video_figuren) danach die vorhandene Fassung unter <ablage>/<figur>/."""
+    oder ein Bild fehlt (dann erscheint keine Figur). Nur mit `ablage` UND einer `fassung` nach dem Muster (beides
+    aus video_setup.figur_ablage) kommen die Bilder allein aus <ablage>/<figur>/<fassung>/ (Zwischenspeicher fuer
+    hochgeladene Figuren, video_figuren): nie eine andere Fassung, kein Ersatz aus dem Repository. Sonst wie bisher
+    allein das Repository."""
     if not isinstance(figur, str) or not _FIGUR.fullmatch(figur):
         return {}
+    if ablage is not None and isinstance(fassung, str) and video_figuren.FASSUNG_MUSTER.fullmatch(fassung):
+        vorhanden = video_figuren.vorhandene(figur, fassung, ablage)
+        return {f"figur_{name}.png": vorhanden[name] for name in MUNDBILDER} if vorhanden else {}
     quellen = {f"figur_{name}.png": FIGUREN_ORDNER / figur / f"{name}.png" for name in MUNDBILDER}
-    if all(q.is_file() for q in quellen.values()):
-        return quellen
-    if ablage is None:
-        return {}
-    vorhanden = video_figuren.vorhandene(figur, ablage)
-    return {f"figur_{name}.png": vorhanden[name] for name in MUNDBILDER} if vorhanden else {}
+    return quellen if all(q.is_file() for q in quellen.values()) else {}
 
 
 def thema_kurz(text: object, grenze: int = THEMA_MAX) -> str:
@@ -747,9 +747,9 @@ def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
                      f'<img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt=""></div></div>')
         name = erklaer.get("figur_name")
         if name:
-            # Schild je Figur (117); ohne Feld die Vorgabe wie bisher, leer: kein Zusatz
+            # Schild je Figur (117); ohne Feld die Vorgabe wie bisher, leer oder nur Leerraum: kein Zusatz
             schild = erklaer.get("schild", "KI-Figur")
-            zusatz = f" · <b>{_e(schild)}</b>" if schild else ""
+            zusatz = f" · <b>{_e(schild)}</b>" if str(schild or "").strip() else ""
             teile.append(f'<div class="figurname{gross}">{_e(name)}{zusatz}</div>')
     return "\n".join(teile)
 

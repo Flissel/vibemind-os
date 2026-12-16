@@ -10,6 +10,14 @@ sonst tux). Ein Auftrag schaltet den Rahmen nur ein. Eine Figur aus dem Auftrag 
 Setups ist oder tux und das Setup keine Figur ausschliesst. Die Datenbank prueft Besitz und Freigabe; was die Marke
 nicht mehr nutzen darf, kommt als null mit Hinweis. Ordner: nur die zugeteilten Namen, leer heisst keine.
 
+Figur aus der Ablage (hochgeladen, Zwischenspeicher video_figuren): Ablage und Fassung gehen nur an
+video_slides.figur_dateien, wenn `figur_ablage` sie liefert (Quelle ablage, Fassung nach dem Muster, in diesem Lauf
+vollstaendig geholter und geprueft abgelegter Satz genau dieser Fassung). Sonst wird figur_dateien ohne beides gerufen
+und liefert allein das Repository, nie eine andere Fassung derselben Kennung (eine Kennung kann nach dem Loeschen einer
+anderen Marke gehoeren). Der Anschluss reicht beides an vier Stellen durch, die heute figur_dateien ohne beides
+rufen: video_slides.py:744 (_erklaer_rahmen), :804 und :842 (komposition: grosse Figur, Bewegung) und
+workers/video_rendern.py:187.
+
 Aufrufe der API: Arbeiter-Routen unter /api/marke/arbeiter/video-setup, Kopf X-Bild-Key wie werkbank_api. Kein Aufruf
 wirft; ein Fehler gibt None oder False und eine Logzeile ohne Schluessel und ohne Inhalte. Das Oeffnen ist
 austauschbar (`oeffnen`), damit kein Test eine Verbindung oeffnet."""
@@ -25,7 +33,9 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from spaces.marketing.claw import video_foliensatz
+from pathlib import Path
+
+from spaces.marketing.claw import video_figuren, video_foliensatz
 
 log = logging.getLogger("video_setup")
 
@@ -113,6 +123,7 @@ def werte(werk: dict, umgebung: Mapping[str, str] | None = None) -> Werte:
     """Werte des Werks. umgebung: die Umgebung des Rechners (None = os.environ); gelesen werden WERKBANK_ERKLAER und
     WERKBANK_FIGUR. Ohne werk["setup"] (kein Objekt) wie heute, siehe Modulkopf."""
     env = os.environ if umgebung is None else umgebung
+    werk = werk if isinstance(werk, dict) else {}          # kaputtes Werk: wie ein leeres
     eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
     stil = eingabe.get("stil") == "erklaer"
     vorgabe_rahmen = str(env.get("WERKBANK_ERKLAER", "")).strip() == "1"
@@ -170,8 +181,11 @@ def stimme_fuer(werk: dict, szene: dict, namen: frozenset[str] | None, konto: fr
     (werk["stimme"]), "standard". Die ersten drei sind ausdrueckliche Wahlen: hier nicht eingetragen, nicht
     feststellbar (namen bzw. konto None) oder ungueltig -> sie wartet und spricht nie still mit einer anderen.
     konto:<kennung> ist bekannt, wenn die Kennung in `konto` steht. Die Markenstimme wartet nie; mit standard_ersatz
-    (direkter Weg, video_stimme.Stimmen.standard_ersatz) wird eine hier nicht eingetragene als "standard" gemeldet.
-    Dieselben Regeln wie werkbank_arbeiter.stimme_bestimmen, dazu die Stufe des Setups."""
+    wird eine hier nicht eingetragene als "standard" gemeldet.
+    Dieselben Regeln wie werkbank_arbeiter.stimme_bestimmen, dazu die Stufe des Setups, mit zwei Unterschieden fuer
+    den Aufrufer: Der direkte Weg (video_stimme.Stimmen.standard_ersatz) MUSS standard_ersatz=True uebergeben, sonst
+    weicht die Markenstimme vom heutigen Verhalten ab. Eine Wahl konto:<kennung> wird bei bekannter Kennung genommen,
+    wo stimme_bestimmen sie heute warten laesst (kein Stimmname)."""
     setup = werk.get("setup") if isinstance(werk.get("setup"), dict) else {}
     for wahl in (szene.get("stimme_wahl"), werk.get("stimme_wahl"), setup.get("stimme")):
         if isinstance(wahl, str) and wahl:
@@ -180,6 +194,24 @@ def stimme_fuer(werk: dict, szene: dict, namen: frozenset[str] | None, konto: fr
     if standard_ersatz and namen is not None and marke not in namen:
         return "standard", False
     return marke, False
+
+
+# --- Figur aus der Ablage -----------------------------------------------------------------------------------------
+
+def figur_ablage(w: Werte, holen) -> tuple[Path, str] | None:
+    """(Ablage, Fassung) fuer video_slides.figur_dateien(w.figur, ablage, fassung), oder None: dann figur_dateien
+    ohne beides rufen (allein das Repository). Nur wenn die Figur aus der Ablage kommt (figur_quelle "ablage"), die
+    Fassung dem Muster genuegt und video_figuren.dateien in DIESEM Aufruf einen vollstaendigen, gegen die Fassung
+    geprueften Satz geliefert hat. holen(kennung, bild) -> bytes, etwa
+    lambda k, b: figur_bild_holen(api, schluessel, k, b). Wirft nie."""
+    if (w.figur is None or w.figur_quelle != "ablage"
+            or not video_figuren.FASSUNG_MUSTER.fullmatch(w.figur_fassung or "")):
+        return None
+    bilder = video_figuren.dateien(w.figur, w.figur_fassung, holen)
+    if set(bilder) != set(video_figuren.BILDER):
+        return None
+    # die Ablage, in der dateien den Satz eben abgelegt hat: <ablage>/<kennung>/<fassung>/<bild>.png
+    return bilder["zu"].parent.parent.parent, w.figur_fassung
 
 
 # --- Aufrufe der API ----------------------------------------------------------------------------------------------
