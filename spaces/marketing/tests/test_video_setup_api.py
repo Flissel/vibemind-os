@@ -25,6 +25,7 @@ from spaces.marketing.sync import _db
 from spaces.marketing.tests.test_pult_api import FalscheDB
 
 BK, PK = "bild-k", "pult-k"
+ARB = "/api/marke/arbeiter/video-setup"           # Arbeiter-Wege, eingehaengt ueber marke.arbeiter_router
 B, P = {"X-Bild-Key": BK}, {"X-Pult-Key": PK}
 VID = "0123abcd-4444-4444-4444-444444444444"
 SETUP = {"foliensatz": "erklaer", "figur": {"kennung": "tux", "name": "Tux", "schild": "KI-Figur", "nennung": "",
@@ -59,16 +60,27 @@ def _eintraege(sql: str, art: str) -> list:
 
 # --- Schluessel -------------------------------------------------------------------------------------------
 
-def test_arbeiter_ohne_schluessel_401(db, c):
-    for kopf in ({}, P, {"X-Bild-Key": "falsch"}):
-        assert c.post("/api/werkbank/arbeiter/konto-stimmen", headers=kopf, json={"stimmen": []}).status_code == 401
-        assert c.post("/api/werkbank/arbeiter/ordner", headers=kopf, json={"bild": [], "code": []}).status_code == 401
-        assert c.post("/api/werkbank/arbeiter/foliensaetze", headers=kopf, json={"saetze": []}).status_code == 401
-        assert c.get("/api/werkbank/arbeiter/video-setup/vibemind", headers=kopf).status_code == 401
-        assert c.post("/api/werkbank/arbeiter/figur-vorschlag", headers=kopf,
-                      json={"mandant": "vibemind", "beschreibung": "x"}).status_code == 401
-        assert c.post("/api/werkbank/arbeiter/video-setup/vibemind/skill", headers=kopf,
-                      json={"format": "reel", "skill": "kurz"}).status_code == 401
+# Jede Arbeiter-Route des Video-Setups. /api/marke/arbeiter/ ist in server.py vom X-API-Key ausgenommen, der eigene
+# Schluessel der Route ist der einzige Schutz. test_marke_api.test_arbeiter_praefix_vollstaendig verlangt, dass jede
+# Route unter diesem Praefix in dieser Tabelle oder in test_marke_api.ARBEITER_ROUTEN steht.
+ARBEITER_ROUTEN = [
+    ("post", f"{ARB}/konto-stimmen"),
+    ("post", f"{ARB}/ordner"),
+    ("post", f"{ARB}/foliensaetze"),
+    ("get", f"{ARB}/marke/vibemind"),
+    ("post", f"{ARB}/marke/vibemind/skill"),
+    ("post", f"{ARB}/figur-vorschlag"),
+    ("get", f"{ARB}/figuren/eule/zu"),
+]
+
+
+@pytest.mark.parametrize("methode, pfad", ARBEITER_ROUTEN)
+def test_arbeiter_routen_ohne_schluessel_401(db, c, monkeypatch, methode, pfad):
+    monkeypatch.setattr(server, "API_KEY", "api-k")         # die Ausnahme vom X-API-Key gilt wirklich
+    anfrage = c.get if methode == "get" else (lambda p, **kw: c.post(p, json={}, **kw))
+    assert anfrage(pfad).status_code == 401                  # Middleware laesst durch, eigener Schluessel greift
+    assert anfrage(pfad, headers={"X-Bild-Key": "falsch"}).status_code == 401
+    assert anfrage(pfad, headers=P).status_code == 401       # Pult-Schluessel ist kein Bild-Schluessel
     assert not db.sql
 
 
@@ -80,25 +92,48 @@ def test_pult_ohne_schluessel_401(db, c):
 
 
 @pytest.mark.parametrize("methode, pfad", [
-    ("POST", "/api/werkbank/arbeiter/konto-stimmen"), ("POST", "/api/werkbank/arbeiter/ordner"),
-    ("POST", "/api/werkbank/arbeiter/foliensaetze"), ("GET", "/api/werkbank/arbeiter/video-setup/vibemind"),
-    ("POST", "/api/werkbank/arbeiter/figur-vorschlag"),
-    ("POST", "/api/werkbank/arbeiter/video-setup/vibemind/skill"),
+    ("POST", f"{ARB}/konto-stimmen"), ("POST", f"{ARB}/ordner"),
+    ("POST", f"{ARB}/foliensaetze"), ("GET", f"{ARB}/marke/vibemind"),
+    ("POST", f"{ARB}/figur-vorschlag"),
+    ("POST", f"{ARB}/marke/vibemind/skill"),
     ("GET", "/api/pult/video-setup/vibemind"), ("POST", "/api/pult/video-setup/vibemind"),
-    ("GET", "/api/werkbank/arbeiter/figuren/eule/zu"),
+    ("GET", f"{ARB}/figuren/eule/zu"),
 ])
 def test_jeder_weg_trifft_dieses_modul(methode, pfad):
-    # gleiches prefix wie werkbank.arbeiter_router: der erste volle Treffer in der echten App muss hier liegen
-    scope = {"type": "http", "method": methode, "path": pfad, "root_path": "", "query_string": b"", "headers": []}
-    route = next((r for r in server.app.routes if r.matches(scope)[0] == Match.FULL), None)
+    # eingehaengt ueber die Router von marke.py (dort /{aid}/...-Muster): der erste volle Treffer in der echten App
+    # muss hier liegen
+    route = _erster_treffer(methode, pfad)
     assert route is not None and route.endpoint.__module__ == video_setup.__name__, (pfad, route)
+
+
+def _erster_treffer(methode: str, pfad: str):
+    scope = {"type": "http", "method": methode, "path": pfad, "root_path": "", "query_string": b"", "headers": []}
+    return next((r for r in server.app.routes if r.matches(scope)[0] == Match.FULL), None)
+
+
+def test_marke_und_video_setup_verdecken_einander_nicht():
+    # jede Route aus marke.py und aus diesem Modul, mit Beispielwerten fuer die Parameter, trifft sich selbst zuerst
+    from spaces.marketing.api import marke
+    geprueft = 0
+    for route in server.app.routes:
+        if getattr(route, "endpoint", None) is None or route.endpoint.__module__ not in (marke.__name__,
+                                                                                        video_setup.__name__):
+            continue
+        pfad = re.sub(r"\{[^}]+\}", "probe1", route.path)
+        for methode in route.methods:
+            treffer = _erster_treffer(methode, pfad)
+            assert treffer is route, (methode, route.path, getattr(treffer, "path", None))
+            geprueft += 1
+    assert geprueft > 40
+    assert server.app.url_path_for("figur_bild", kennung="eule", bild="zu") == f"{ARB}/figuren/eule/zu"
+    assert server.app.url_path_for("setup_ohne_werk", mandant="vibemind") == f"{ARB}/marke/vibemind"
 
 
 # --- Melden -----------------------------------------------------------------------------------------------
 
 def test_konto_stimmen_melden_ruft_gemeldet_setzen(db, c):
     db.antworten = [[{"n": 2}]]
-    r = c.post("/api/werkbank/arbeiter/konto-stimmen", headers=B, json={"stimmen": [
+    r = c.post(f"{ARB}/konto-stimmen", headers=B, json={"stimmen": [
         {"kennung": "AbCdEfGh1234", "name": "Sprecherin Eins", "art": "premade", "sprache": "de",
          "probe": "https://storage.googleapis.com/probe/eins.mp3"},
         {"kennung": "ZyXwVu987654", "name": "n" * 80, "art": "", "sprache": None}]})
@@ -114,7 +149,7 @@ def test_konto_stimmen_melden_ruft_gemeldet_setzen(db, c):
 
 def test_konto_stimmen_ohne_namen_gilt_die_kennung(db, c):
     db.antworten = [[{"n": 1}]]
-    r = c.post("/api/werkbank/arbeiter/konto-stimmen", headers=B,
+    r = c.post(f"{ARB}/konto-stimmen", headers=B,
                json={"stimmen": [{"kennung": "AbCdEfGh1234", "name": "   "}]})
     assert r.status_code == 200
     assert _eintraege(db.sql[0], "stimme") == [{"kennung": "AbCdEfGh1234", "angaben": {}}]
@@ -132,14 +167,14 @@ def test_konto_stimmen_ohne_namen_gilt_die_kennung(db, c):
     ("foliensaetze", {"saetze": [{"name": f"satz_{i}", "format": "reel"} for i in range(101)]}),
 ])
 def test_meldung_form_422_ohne_sql(db, c, pfad, body):
-    r = c.post(f"/api/werkbank/arbeiter/{pfad}", headers=B, json=body)
+    r = c.post(f"{ARB}/{pfad}", headers=B, json=body)
     assert r.status_code == 422 and not db.sql
 
 
 def test_ordner_melden_filtert_nach_muster(db, c, caplog):
     db.antworten = [[{"bild": 1, "code": 1}]]
     with caplog.at_level(logging.INFO):
-        r = c.post("/api/werkbank/arbeiter/ordner", headers=B,
+        r = c.post(f"{ARB}/ordner", headers=B,
                    json={"bild": ["bilder_a", "Bilder A", "../x", 5, "bilder_a"], "code": ["code_a"]})
     assert r.status_code == 200 and r.json() == {"ok": True, "bild": 1, "code": 1}
     # beide Arten in EINER Anweisung: eine Meldung ersetzt beide Listen oder keine
@@ -158,20 +193,20 @@ def test_ordner_melden_filtert_nach_muster(db, c, caplog):
 ])
 def test_ordner_beide_arten_pflicht(db, c, body):
     # eine falsch geformte Meldung leerte frueher still beide Listen; jetzt aendert sie nichts
-    r = c.post("/api/werkbank/arbeiter/ordner", headers=B, json=body)
+    r = c.post(f"{ARB}/ordner", headers=B, json=body)
     assert r.status_code == 422 and not db.sql
 
 
 def test_ordner_leere_listen_erlaubt(db, c):
     db.antworten = [[{"bild": 0, "code": 0}]]
-    r = c.post("/api/werkbank/arbeiter/ordner", headers=B, json={"bild": [], "code": []})
+    r = c.post(f"{ARB}/ordner", headers=B, json={"bild": [], "code": []})
     assert r.status_code == 200 and r.json() == {"ok": True, "bild": 0, "code": 0}
     assert _eintraege(db.sql[0], "bild_ordner") == [] and _eintraege(db.sql[0], "code_ordner") == []
 
 
 def test_foliensaetze_melden(db, c):
     db.antworten = [[{"n": 2}]]
-    r = c.post("/api/werkbank/arbeiter/foliensaetze", headers=B, json={"saetze": [
+    r = c.post(f"{ARB}/foliensaetze", headers=B, json={"saetze": [
         {"name": "erklaer_kurz", "format": "erklaervideo", "fuehrt_zu": "Ein Erklärvideo mit drei Teilen",
          "mandant": "allgemein"},
         {"name": "reel-hell", "format": "reel", "mandant": "vibemind"}]})
@@ -189,7 +224,7 @@ def test_foliensatz_meldung_verlangt_mandant(db, c, mandant):
     satz = {"name": "satz_b", "format": "reel"}
     if mandant is not None:
         satz["mandant"] = mandant
-    r = c.post("/api/werkbank/arbeiter/foliensaetze", headers=B,
+    r = c.post(f"{ARB}/foliensaetze", headers=B,
                json={"saetze": [{"name": "gut", "format": "reel", "mandant": "allgemein"}, satz]})
     assert r.status_code == 422 and r.json()["detail"] == "Meldung: Ungültiger Eintrag."
     assert not db.sql
@@ -211,7 +246,7 @@ def test_foliensatz_meldung_verlangt_mandant(db, c, mandant):
 def test_foliensatz_ungueltig_lehnt_ganze_meldung_ab(db, c, satz):
     if isinstance(satz, dict):
         satz = {"mandant": "allgemein", **satz}          # abgelehnt aus dem Grund des Falls, nicht wegen mandant
-    r = c.post("/api/werkbank/arbeiter/foliensaetze", headers=B,
+    r = c.post(f"{ARB}/foliensaetze", headers=B,
                json={"saetze": [{"name": "gut", "format": "reel", "mandant": "allgemein"}, satz]})
     assert r.status_code == 422 and r.json()["detail"] == "Meldung: Ungültiger Eintrag."
     assert not db.sql
@@ -219,7 +254,7 @@ def test_foliensatz_ungueltig_lehnt_ganze_meldung_ab(db, c, satz):
 
 def test_meldung_satz_der_datenbank_422(db, c):
     db.fehler = [RuntimeError("psql failed: ERROR:  Meldung: Ungültiger Eintrag.\nCONTEXT:  PL/pgSQL function x")]
-    r = c.post("/api/werkbank/arbeiter/konto-stimmen", headers=B, json={"stimmen": [{"kennung": "kurz"}]})
+    r = c.post(f"{ARB}/konto-stimmen", headers=B, json={"stimmen": [{"kennung": "kurz"}]})
     assert r.status_code == 422 and r.json()["detail"] == "Meldung: Ungültiger Eintrag."
 
 
@@ -227,43 +262,43 @@ def test_meldung_satz_der_datenbank_422(db, c):
 
 def test_setup_ohne_werk(db, c):
     db.antworten = [[{"s": SETUP}]]
-    r = c.get("/api/werkbank/arbeiter/video-setup/vibemind", headers=B)
+    r = c.get(f"{ARB}/marke/vibemind", headers=B)
     assert r.status_code == 200 and r.json() == {"setup": SETUP}
     assert "marketing.video_setup_lesen('vibemind')" in db.sql[0]
 
 
 def test_setup_ohne_werk_ohne_117(db, c):
     db.fehler = [RuntimeError("psql failed: ERROR:  function marketing.video_setup_lesen(unknown) does not exist")]
-    r = c.get("/api/werkbank/arbeiter/video-setup/vibemind", headers=B)
+    r = c.get(f"{ARB}/marke/vibemind", headers=B)
     assert r.status_code == 200 and r.json() == {"setup": None}
 
 
 def test_setup_ohne_werk_ungueltige_marke_422(db, c):
-    r = c.get("/api/werkbank/arbeiter/video-setup/Vibe Mind", headers=B)
+    r = c.get(f"{ARB}/marke/Vibe Mind", headers=B)
     assert r.status_code == 422 and not db.sql
 
 
 def test_skill_setzen(db, c):
     db.antworten = [[{"s": {**SETUP, "skills": {"reel": "reel_kurz"}}}], [{"s": SETUP}]]
-    r = c.post("/api/werkbank/arbeiter/video-setup/vibemind/skill", headers=B,
+    r = c.post(f"{ARB}/marke/vibemind/skill", headers=B,
                json={"format": "reel", "skill": "reel_kurz"})
     assert r.status_code == 200 and r.json()["setup"]["skills"] == {"reel": "reel_kurz"}
     assert "marketing.video_setup_skill_setzen('vibemind', 'reel', 'reel_kurz', " in db.sql[0]
     # ohne Skill: der Eintrag des Formats wird geloescht
-    r = c.post("/api/werkbank/arbeiter/video-setup/vibemind/skill", headers=B, json={"format": "reel", "skill": None})
+    r = c.post(f"{ARB}/marke/vibemind/skill", headers=B, json={"format": "reel", "skill": None})
     assert r.status_code == 200 and "video_setup_skill_setzen('vibemind', 'reel', NULL, " in db.sql[1]
 
 
 def test_skill_satz_der_datenbank_422(db, c):
     db.fehler = [RuntimeError("psql failed: ERROR:  Video-Setup: Ungültiger Skill-Name.")]
-    r = c.post("/api/werkbank/arbeiter/video-setup/vibemind/skill", headers=B,
+    r = c.post(f"{ARB}/marke/vibemind/skill", headers=B,
                json={"format": "reel", "skill": "standard"})
     assert r.status_code == 422 and r.json()["detail"] == "Video-Setup: Ungültiger Skill-Name."
 
 
 def test_vorschlag_anlegen(db, c):
     db.antworten = [[{"id": VID}]]
-    r = c.post("/api/werkbank/arbeiter/figur-vorschlag", headers=B, json={
+    r = c.post(f"{ARB}/figur-vorschlag", headers=B, json={
         "mandant": "vibemind", "beschreibung": "Eine freundliche Eule als Sprecherin",
         "wozu": "für Erklärvideos", "preis_hinweis": "etwa 20 Credits"})
     assert r.status_code == 200 and r.json() == {"id": VID}
@@ -272,7 +307,7 @@ def test_vorschlag_anlegen(db, c):
 
 
 def test_vorschlag_ohne_beschreibung_422_ohne_sql(db, c):
-    r = c.post("/api/werkbank/arbeiter/figur-vorschlag", headers=B, json={"mandant": "vibemind"})
+    r = c.post(f"{ARB}/figur-vorschlag", headers=B, json={"mandant": "vibemind"})
     assert r.status_code == 422 and not db.sql
 
 
@@ -834,21 +869,21 @@ def test_figur_bild_route_nur_ablage(db, c, ablage):
     ordner.mkdir(parents=True)
     (ordner / "halb.png").write_bytes(_png(640))
     db.antworten = [[{"quelle": "ablage"}]]
-    r = c.get("/api/werkbank/arbeiter/figuren/eule/halb", headers=B)
+    r = c.get(f"{ARB}/figuren/eule/halb", headers=B)
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
     assert r.content == (ordner / "halb.png").read_bytes()
     assert "marketing.video_figuren" in db.sql[0] and "'eule'" in db.sql[0]
     # eine Figur des Hauses kommt aus dem Repository, nie ueber diese Route
     db.antworten = [[{"quelle": "haus"}]]
-    assert c.get("/api/werkbank/arbeiter/figuren/tux/zu", headers=B).status_code == 404
+    assert c.get(f"{ARB}/figuren/tux/zu", headers=B).status_code == 404
     # unbekannte Figur, fehlende Datei
     db.antworten = [[], [{"quelle": "ablage"}]]
-    assert c.get("/api/werkbank/arbeiter/figuren/gibtsnicht/zu", headers=B).status_code == 404
-    assert c.get("/api/werkbank/arbeiter/figuren/eule/zu", headers=B).status_code == 404
+    assert c.get(f"{ARB}/figuren/gibtsnicht/zu", headers=B).status_code == 404
+    assert c.get(f"{ARB}/figuren/eule/zu", headers=B).status_code == 404
     gefragt = len(db.sql)
     # ungueltige Kennung oder Bildname: 404 ohne SQL
     for pfad in ("..%2Fx/zu", "Eule/zu", "eule/mund", "eule/zu.png", "eule/..%2Fzu", "eule/ZU"):
-        assert c.get(f"/api/werkbank/arbeiter/figuren/{pfad}", headers=B).status_code == 404, pfad
+        assert c.get(f"{ARB}/figuren/{pfad}", headers=B).status_code == 404, pfad
     for kennung, bild in (("../x", "zu"), ("eule", "../zu"), ("", "zu")):
         with pytest.raises(HTTPException) as e:
             video_setup.figur_bild(kennung, bild, x_bild_key=BK)
@@ -858,7 +893,7 @@ def test_figur_bild_route_nur_ablage(db, c, ablage):
 
 def test_figur_bild_route_ohne_schluessel_401(db, c, ablage):
     for kopf in ({}, P, {"X-Bild-Key": "falsch"}):
-        assert c.get("/api/werkbank/arbeiter/figuren/eule/zu", headers=kopf).status_code == 401
+        assert c.get(f"{ARB}/figuren/eule/zu", headers=kopf).status_code == 401
     assert not db.sql
 
 

@@ -102,6 +102,8 @@ ARBEITER_ROUTEN = [
     ("post", "/api/marke/arbeiter/hinweise"),
     ("post", "/api/marke/arbeiter/profil"),
     ("post", f"/api/marke/arbeiter/{AID}/pflichtteil"),
+    ("post", "/api/marke/arbeiter/stil"),
+    ("get", "/api/marke/arbeiter/unterlagen_namen?mandant=radhaus"),
 ]
 
 
@@ -129,6 +131,30 @@ def test_arbeiter_routen_ohne_schluessel_401(umg, methode, pfad):
     assert anfrage(pfad, headers={"X-Bild-Key": "falsch"}).status_code == 401
     assert anfrage(pfad, headers=H).status_code == 401   # Pult-Schluessel ist kein Bild-Schluessel
     assert f.sql == []
+
+
+def _arbeiter_tabellen():
+    from spaces.marketing.tests.test_video_setup_api import ARBEITER_ROUTEN as VIDEO_SETUP_ARBEITER_ROUTEN
+    return ARBEITER_ROUTEN + VIDEO_SETUP_ARBEITER_ROUTEN
+
+
+def test_arbeiter_praefix_vollstaendig():
+    """/api/marke/arbeiter/ ist vom X-API-Key ausgenommen: jede Route darunter in der wirklichen App muss in einer der
+    beiden Tabellen stehen (ARBEITER_ROUTEN hier fuer marke.py, ARBEITER_ROUTEN in test_video_setup_api fuer das
+    Video-Setup) und damit im 401-Test; umgekehrt zeigt keine Tabellenzeile ins Leere."""
+    from starlette.routing import Match
+    praefix = "/api/marke/arbeiter/"
+    in_der_app = {(m.lower(), r.path) for r in server.app.routes if getattr(r, "path", "").startswith(praefix)
+                  for m in (getattr(r, "methods", None) or ())}
+    getroffen = set()
+    for methode, pfad in _arbeiter_tabellen():
+        scope = {"type": "http", "method": methode.upper(), "path": pfad.split("?")[0], "root_path": "",
+                 "query_string": b"", "headers": []}
+        route = next((r for r in server.app.routes if r.matches(scope)[0] == Match.FULL), None)
+        assert route is not None and route.path.startswith(praefix), (methode, pfad, "zeigt ins Leere")
+        getroffen.add((methode, route.path))
+    assert in_der_app - getroffen == set(), "Route unter /api/marke/arbeiter/ ohne Zeile im 401-Test"
+    assert len(in_der_app) >= 24
 
 
 # ─── Pult: Stand ────────────────────────────────────────────────────────

@@ -3526,9 +3526,6 @@ app.include_router(_reel_bilder.router)       # Bild-Arbeiter (X-Bild-Key, /api/
 app.include_router(_reel_bilder.pult_router)
 from spaces.marketing.api import auftrag as _auftrag  # noqa: E402
 app.include_router(_auftrag.router)           # Auftrags-Arbeiter (X-Bild-Key, /api/auftrag/arbeiter/ ohne X-API-Key)
-from spaces.marketing.api import video_setup as _video_setup  # noqa: E402
-app.include_router(_video_setup.arbeiter_router)  # Video-Setup je Marke (X-Bild-Key); vor werkbank, gleiches prefix
-app.include_router(_video_setup.pult_router)      # Markenseite, Abschnitt Video (X-Pult-Key)
 from spaces.marketing.api import werkbank as _werkbank  # noqa: E402
 app.include_router(_werkbank.arbeiter_router) # Werkbank-Arbeiter (X-Bild-Key, /api/werkbank/arbeiter/ ohne X-API-Key)
 app.include_router(_werkbank.pult_router)     # Szenenseite der Sales-UI (X-Pult-Key, /api/pult/ ohne X-API-Key)

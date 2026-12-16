@@ -2,10 +2,12 @@
 hochladen, Hoerprobe durchreichen.
 
   /api/pult/video-setup/{mandant}            Markenseite (X-Pult-Key, pult._schluessel): Setup lesen und speichern
-  /api/werkbank/arbeiter/...                 Arbeiter am PC (X-Bild-Key, bilder._bild_schluessel): was es beim Rechner
+  /api/marke/arbeiter/video-setup/...        Arbeiter am PC (X-Bild-Key, bilder._bild_schluessel): was es beim Rechner
                                              gibt (Stimmen des Kontos, Ordner, Foliensaetze), Setup einer Marke ohne
                                              Werk, Standard-Skill je Format, Vorschlag fuer eine Figur, Bilder einer
                                              hochgeladenen Figur
+Eingehaengt ueber die Router von marke.py (server.py bindet sie schon ein und bleibt unberuehrt): marke.py importiert
+dieses Modul an seinem Ende, dieses Modul haengt seine Router an seinem Ende an die von marke.py.
 Die Markenseite ruft die Figuren-Funktionen und stimmprobe_holen direkt (Aufgabe 4), ohne eigene Route hier.
 Die Regeln (Muster, Grenzen, Besitz und Freigabe der Figur) stehen in den Funktionen aus 117; hier nur Form und
 Weitergabe. Geschrieben wird ausschliesslich ueber diese Funktionen. Fehlervertrag aus 117: jede Ablehnung ist P0001
@@ -13,8 +15,7 @@ mit einem ganzen Satz, die Klasse vorn ("Video-Setup: ...", "Meldung: ...", "Fig
 inaktive Marke" und "Ohne Namen kein Speichern"); nur diese Saetze gehen als 422 nach aussen, nie ein roher Fehler der
 Datenbank. Die Adresse einer Hoerprobe verlaesst die API nie; stimmprobe_holen ist der einzige Abruf nach aussen und
 nimmt die Adresse nur aus der Datenbank. Bilder einer Figur liegen in der Firmen-Ablage unter _figuren/<kennung>/
-(nie im Repository). Der Arbeiter-Router teilt sein prefix mit werkbank.arbeiter_router (gewollt); werkbank.py bleibt
-unberuehrt.
+(nie im Repository).
 Marken sehen einander nicht (Aufgabe 3b): die Auswahl zeigt nur die fuer die Marke sichtbaren Foliensaetze, keine
 gemeldeten Ordner. Ordner teilt der Betreiber zu (video_setup_ordner_zuteilen, beim Ausrollen von Hand); dafuer gibt
 es keine Route, und speichern nimmt sie nicht an.
@@ -41,12 +42,16 @@ from fastapi.responses import FileResponse
 from spaces.marketing.api import medienablage
 from spaces.marketing.api.bilder import _bild_schluessel
 from spaces.marketing.api.marke import _JPEG, _PNG, _marke_kennung, _von
+from spaces.marketing.api.marke import arbeiter_router as _marke_arbeiter_router
+from spaces.marketing.api.marke import pult_router as _marke_pult_router
 from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _UNGUELTIGE_EINGABE, _lesen, _lesen_einer, _schluessel,
                                        _schreiben, lit)
 
 log = logging.getLogger(__name__)
-pult_router = APIRouter(prefix="/api/pult/video-setup")
-arbeiter_router = APIRouter(prefix="/api/werkbank/arbeiter")
+# Unter den prefixen von marke.py: pult_router -> /api/pult/video-setup,
+# arbeiter_router -> /api/marke/arbeiter/video-setup
+pult_router = APIRouter(prefix="/video-setup")
+arbeiter_router = APIRouter(prefix="/video-setup")
 
 FORMATE = ("erklaervideo", "reel", "podcast")
 HAUS_FOLIENSAETZE = ("standard", "erklaer")
@@ -361,14 +366,14 @@ def foliensaetze_melden(payload: dict = Body(...), x_bild_key: str | None = Head
 # Die Marke kommt hier als Angabe des Aufrufers: hinter dem Schluessel stehen nur eigene Programme am PC.
 
 
-@arbeiter_router.get("/video-setup/{mandant}")
+@arbeiter_router.get("/marke/{mandant}")
 def setup_ohne_werk(mandant: str, x_bild_key: str | None = Header(None)):
     """Setup einer Marke ohne Werk (Hermes-Weg); dieselbe Funktion wie am Werk. -> {setup} (None ohne 117)"""
     _bild_schluessel(x_bild_key)
     return {"setup": fuer_arbeit(_marke_kennung(mandant))}
 
 
-@arbeiter_router.post("/video-setup/{mandant}/skill")
+@arbeiter_router.post("/marke/{mandant}/skill")
 def skill_setzen(mandant: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
     """{format, skill}: Standard-Skill der Marke fuer ein Format; skill leer loescht den Eintrag. -> {setup}"""
     _bild_schluessel(x_bild_key)
@@ -733,3 +738,11 @@ def stimmprobe_holen(kennung: str, oeffnen=None) -> tuple[bytes, str]:
     if not isinstance(roh, bytes) or not roh or len(roh) > STIMMPROBE_MAX:
         raise HTTPException(404, "Keine Hörprobe")
     return roh, typ
+
+
+# ─── Einhaengen ──────────────────────────────────────────────────────────
+# Hier am Ende, nach allen Routen dieses Moduls: include_router kopiert die Routen, die es in dem Augenblick gibt.
+# marke.py importiert dieses Modul an seinem eigenen Ende; so gelingt es in beiden Reihenfolgen (wird dieses Modul
+# zuerst importiert, laeuft marke.py ganz durch, bevor diese Zeilen kommen).
+_marke_pult_router.include_router(pult_router)
+_marke_arbeiter_router.include_router(arbeiter_router)

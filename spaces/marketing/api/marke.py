@@ -2,6 +2,7 @@
   /api/pult/marke...                    Sales-Oberflaeche (X-Pult-Key, pult._schluessel)
   /api/pult/inhalte/{iid}/marke_hinweis_aus
   /api/marke/arbeiter/*                 Marken-Arbeiter am PC (X-Bild-Key, bilder._bild_schluessel)
+  /api/pult/video-setup/*, /api/marke/arbeiter/video-setup/*   aus video_setup.py, hier eingehaengt (Ende der Datei)
 Die Regeln (ein laufender Auftrag je Firma, Vorschlag offen/ersetzt, Spiegel ins Standard-Layout)
 stehen in den DB-Funktionen aus 064; hier nur Formen, Bildpruefung (Pillow), Dateiablage und
 Weitergabe. Schreiben laeuft ueber die DB-Funktionen (nie eigene Tabellen-Updates)."""
@@ -629,7 +630,6 @@ def marke_loeschen(payload: dict = Body(...), x_pult_key: str | None = Header(No
     Marke ist nicht aktiv; ueber sie entscheidet wie bisher die DB.
     Seit 117: die Ordner ihrer Ablage-Figuren gehen mit; die Kennungen vorher gelesen, entfernt erst nach dem
     Loeschen in der DB (best effort wie die Unterlagen)."""
-    from spaces.marketing.api import video_setup   # hier: video_setup importiert aus diesem Modul
     _schluessel(x_pult_key)
     m = _mandant_pflicht(payload.get("mandant"))
     von = _von(payload)
@@ -1764,3 +1764,9 @@ def arbeiter_unterlagen_namen(mandant: str | None = None, x_bild_key: str | None
         f"SELECT dateiname FROM marketing.marken_unterlagen WHERE mandant = {lit(m)} ORDER BY dateiname")
     return {"namen": [z["dateiname"] for z in zeilen
                       if isinstance(z, dict) and unterlagen_ablage._name_ok(z.get("dateiname"))]}
+
+
+# Video-Setup je Marke (117): video_setup importiert aus diesem Modul, deshalb steht der Import hier unten, nach allen
+# Routen. video_setup haengt dabei seine Router an pult_router und arbeiter_router an (/api/pult/video-setup,
+# /api/marke/arbeiter/video-setup); server.py bindet nur diese beiden ein. marke_loeschen nutzt den Namen auch.
+from spaces.marketing.api import video_setup  # noqa: E402
