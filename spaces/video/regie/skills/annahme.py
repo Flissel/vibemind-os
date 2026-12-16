@@ -13,11 +13,12 @@ Entscheidungen:
   ``skill.DATEI_MAX_BYTES`` Bytes, gemessen so, wie er geliefert wurde (mit BOM und ``\\r\\n``). Sonst gibt es nur
   diese Saetze; nichts wird gelesen. Danach werden die Texte wie in ``skill`` normalisiert (BOM weg, ``\\r\\n`` zu
   ``\\n``), geprueft und genau so geschrieben: ``skill_laden`` liest dieselben Texte, die hier geprueft wurden.
-- Woertlich: Woerter sind ``re.findall(r"\\w+", text.casefold())``. Verboten ist jede Folge von ``WOERTLICH_MAX + 1``
-  Woertern, die genau so im Transkript steht. Eine Stelle ist ein zusammenhaengendes Stueck aus sich ueberlappenden
-  solchen Folgen und zaehlt einmal, mit dem Index ihres ersten Worts. Geprueft werden ``SKILL.md``, jeder Text in
-  ``stil.json`` einzeln (Schluessel und Werte; ist das JSON kaputt, der ganze Text) und ``stilblatt.css``. Die
-  Folgen des Transkripts werden je Pruefung einmal in eine Menge gelegt.
+- Woertlich: Woerter sind ``re.findall(r"\\w+", …)`` ueber dem gefalteten Text (NFKC, ohne Formatzeichen der
+  Kategorie Cf, ``casefold``, ä/ö/ü zu ae/oe/ue; ``_woerter``), auf beiden Seiten gleich. Verboten ist jede Folge von
+  ``WOERTLICH_MAX + 1`` Woertern, die genau so im Transkript steht. Eine Stelle ist ein zusammenhaengendes Stueck
+  aus sich ueberlappenden solchen Folgen und zaehlt einmal, mit dem Index ihres ersten Worts. Geprueft werden
+  ``SKILL.md``, jeder Text in ``stil.json`` einzeln (Schluessel und Werte; ist das JSON kaputt, der ganze Text) und
+  ``stilblatt.css``. Die Folgen des Transkripts werden je Pruefung einmal in eine Menge gelegt.
 - Kein Satz wiederholt Text aus dem Transkript: Ein Satz einer Pruefung, der selbst eine verbotene Folge traegt (die
   Pruefungen zeigen gekuerzte Stuecke des Entwurfs), wird durch einen Satz ohne dieses Stueck ersetzt. Eigene Saetze
   nennen nur Dateien, Zahlen und Pfade aus festen Namen.
@@ -40,6 +41,9 @@ Entscheidungen:
   mit ``<datei>: ist kein gültiges UTF-8.`` abgelehnt; kein spaeterer Schritt wirft daran.
 - Angaben des Aufrufers (Name, Vorbild, Mandant, Datum) werden vor jedem Pfad geprueft. Sind sie falsch, wird auch im
   letzten Versuch nichts geschrieben, und kein Satz wiederholt sie.
+- Transkript und Messung reicht kein Aufrufer herein: ``entwurf_annehmen`` liest sie zum genannten Vorbild aus dem
+  Katalog der Ablage (``katalog.messen.gemessen_lesen``). Ein Vorbild, das nicht gemessen ist oder kein Transkript
+  hat, laesst nichts schreiben; so kann niemand die Woertlich-Pruefung mit einem leeren Transkript umgehen.
 """
 
 from __future__ import annotations
@@ -51,11 +55,15 @@ import os
 import re
 import shutil
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from .ablage import ablage, skills_ordner
+from spaces.video.regie.katalog.eintrag import KatalogFehler
+from spaces.video.regie.katalog.messen import gemessen_lesen
+
+from .ablage import ablage, katalog_ordner, skills_ordner
 from .freigabe import FreigabeFehler, freigaben_lesen
 from .grenzen import ALLGEMEIN, GESPERRTE_NAMEN, KUERZEL, MANDANT, NAME
 from .skill import DATEI_MAX_BYTES, _gemessene_stellen, _json_lesen, _text, herkunft_pruefen, skill_md_pruefen
@@ -136,8 +144,15 @@ def entwurf_aus_ordner(ordner: Path) -> Entwurf:
 # --- woertlich ----------------------------------------------------------------------------------
 
 
+_FALTEN = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
+
+
 def _woerter(text: str) -> list[str]:
-    return _WORT.findall(text.casefold())
+    """Woerter fuer den Vergleich, auf beiden Seiten gleich gefaltet: NFKC, Formatzeichen (Kategorie Cf: Nullbreite,
+    weiches Trennzeichen) entfernt, ``casefold`` (ß zu ss), ä/ö/ü zu ae/oe/ue."""
+    text = unicodedata.normalize("NFKC", text)
+    text = "".join(z for z in text if unicodedata.category(z) != "Cf")
+    return _WORT.findall(text.casefold().translate(_FALTEN))
 
 
 def _laenge(grenze: int) -> int:
@@ -408,8 +423,7 @@ def _marke(mandant: object) -> str | None:
     return rein if rein == ALLGEMEIN or MANDANT.fullmatch(rein) else None
 
 
-def _angaben_pruefen(name: object, mandant: object, vorbild: object, transkript: object, messung: object,
-                     heute: object) -> list[str]:
+def _angaben_pruefen(name: object, mandant: object, vorbild: object, heute: object) -> list[str]:
     """Saetze zu den Angaben des Aufrufers; keiner wiederholt eine Angabe."""
     fehler: list[str] = []
     if not (isinstance(name, str) and NAME.fullmatch(name)):
@@ -422,10 +436,6 @@ def _angaben_pruefen(name: object, mandant: object, vorbild: object, transkript:
                       "bestehen.")
     if not (vorbild is None or (isinstance(vorbild, str) and KUERZEL.fullmatch(vorbild))):
         fehler.append(f"vorbild muss None oder ein Katalog-Kürzel nach dem Muster {KUERZEL.pattern} sein.")
-    if not isinstance(transkript, str):
-        fehler.append("Das Transkript ist kein Text.")
-    if not (messung is None or isinstance(messung, dict)):
-        fehler.append("Die Messung ist kein Objekt.")
     if not isinstance(heute, date):
         fehler.append("heute ist kein Datum.")
     return fehler
@@ -527,19 +537,35 @@ def _ablegen(ort: Path, name: str, dateien: dict[str, str]) -> Path:
         raise
 
 
-def entwurf_annehmen(entwurf: Entwurf, *, name: str, mandant: str, vorbild: str | None, transkript: str,
-                     messung: dict | None, heute: date, wurzel: Path | None = None,
-                     letzter_versuch: bool = False) -> Annahme:
+def _vorbild_lesen(ort: Path, vorbild: str | None) -> tuple[str, dict | None]:
+    """Transkript und Messung des Vorbilds aus dem Katalog der Ablage (``katalog.messen.gemessen_lesen``), ohne
+    Vorbild ``("", None)``. Fehlt der Eintrag, ist er nicht gemessen, fehlt eine Datei oder ist das Transkript leer:
+    ``_Abgelehnt`` mit dem Satz des Katalogs."""
+    if vorbild is None:
+        return "", None
+    try:
+        return gemessen_lesen(katalog_ordner(ort) / vorbild)
+    except KatalogFehler as fehler:
+        raise _Abgelehnt([f"Vorbild aus dem Katalog nicht lesbar: {fehler}"]) from None
+
+
+def entwurf_annehmen(entwurf: Entwurf, *, name: str, mandant: str, vorbild: str | None, heute: date,
+                     wurzel: Path | None = None, letzter_versuch: bool = False) -> Annahme:
     """Prueft den Entwurf und legt ihn als ``<Ablage>/skills/<name>/`` ab (``wurzel``, sonst die Ablage aus der
     Umgebung).
 
     Ohne Ablage ``Annahme(False, ["keine Ablage"], None)``. Falscher Name (nicht ``NAME`` oder gesperrt), Mandant,
-    Vorbild (weder ``None`` noch ``KUERZEL``), Transkript, Messung oder Datum: Saetze, nichts geschrieben. Steht
+    Vorbild (weder ``None`` noch ``KUERZEL``) oder Datum: Saetze, nichts geschrieben. Transkript und Messung nennt
+    kein Aufrufer: Mit ``vorbild`` kommen sie aus ``<Ablage>/katalog/<vorbild>/`` (``transkript.json`` und
+    ``messung.json``, die ``katalog.messen`` schreibt); fehlt der Eintrag, sagt ``quelle.json`` nicht ``auswertung``
+    ``gemessen``, fehlt eine der Dateien oder ist das Transkript leer: ``Vorbild aus dem Katalog nicht lesbar: <Satz
+    des Katalogs>``, nichts geschrieben, auch im letzten Versuch. Ohne ``vorbild`` gibt es weder Transkript noch
+    Messung (dann darf kein Wert ``gemessen`` sein). Steht
     ``name`` im Freigabe-Register (gleich ob der Eintrag noch gilt) oder ist das Register nicht lesbar:
     ``Skill <name> ist freigegeben und wird nicht überschrieben; erst die Freigabe zurücknehmen.`` (beim nicht
     lesbaren Register dazu dessen Satz), nichts geschrieben. Hat der Entwurf Fehler (``entwurf_pruefen`` und die
     Pruefung von ``herkunft.json``) und ist es nicht ``letzter_versuch``: nichts geschrieben. Sonst die drei Dateien
-    und ``herkunft.json`` (``stand`` ``entwurf``, ``auswertung`` ``gemessen`` mit Messung sonst ``keine``, ``datum``
+    und ``herkunft.json`` (``stand`` ``entwurf``, ``auswertung`` ``gemessen`` mit Vorbild sonst ``keine``, ``datum``
     = ``heute``, bei Fehlern ``grund`` = die Saetze mit ``"; "``, hoechstens ``GRUND_MAX`` Zeichen). Eine Datei, die
     an Groesse oder Kodierung scheiterte, wird leer abgelegt."""
     ort = ablage() if wurzel is None else Path(wurzel)
@@ -548,9 +574,13 @@ def entwurf_annehmen(entwurf: Entwurf, *, name: str, mandant: str, vorbild: str 
             return Annahme(False, ["keine Ablage"], None)
     except OSError:
         return Annahme(False, ["keine Ablage"], None)
-    fehler = _angaben_pruefen(name, mandant, vorbild, transkript, messung, heute)
+    fehler = _angaben_pruefen(name, mandant, vorbild, heute)
     if fehler:
         return Annahme(False, fehler, None)
+    try:
+        transkript, messung = _vorbild_lesen(ort, vorbild)
+    except _Abgelehnt as abgelehnt:
+        return Annahme(False, abgelehnt.saetze, None)
     sperre = _sperre(ort, name)
     if sperre:
         return Annahme(False, sperre, None)

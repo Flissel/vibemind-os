@@ -74,10 +74,30 @@ def _mit_stil(stil: dict) -> Entwurf:
 
 
 def _annehmen(wurzel: Path, entwurf: Entwurf, **mehr: object) -> Annahme:
-    werte: dict = {"name": NAME, "mandant": "allgemein", "vorbild": None, "transkript": NEUTRAL, "messung": None,
-                   "heute": HEUTE, "wurzel": wurzel}
+    werte: dict = {"name": NAME, "mandant": "allgemein", "vorbild": None, "heute": HEUTE, "wurzel": wurzel}
     werte.update(mehr)
     return entwurf_annehmen(entwurf, **werte)
+
+
+def _katalog(wurzel: Path, kuerzel: str = "erklaer-001", *, transkript: str = NEUTRAL, messung: object = None,
+             auswertung: str = "gemessen") -> str:
+    """Ein Katalog-Eintrag ``<wurzel>/katalog/<kuerzel>/``, wie ``katalog.messen`` ihn nach einem gelungenen Lauf
+    hinterlaesst (``quelle.json``, ``transkript.json``, ``messung.json``); gibt das Kuerzel zurueck."""
+    ordner = ablage.katalog_ordner(wurzel) / kuerzel
+    ordner.mkdir(parents=True)
+    quelle = {"kuerzel": kuerzel, "format": "erklaervideo", "herkunft": {"art": "datei", "name": "vorbild.mp4"},
+              "geholt_am": "2026-12-01", "rechte": "eigene Aufnahme", "auswertung": auswertung}
+    (ordner / "quelle.json").write_text(json.dumps(quelle), encoding="utf-8")
+    zeilen = [{"ab_s": 0.0, "bis_s": 5.0, "text": transkript}]
+    (ordner / "transkript.json").write_text(json.dumps(zeilen), encoding="utf-8")       # ASCII, auch Surrogate
+    (ordner / "messung.json").write_text(json.dumps(_messung() if messung is None else messung), encoding="utf-8")
+    return kuerzel
+
+
+def _gemessen_entwurf(entwurf: Entwurf) -> Entwurf:
+    """``entwurf`` mit den fuenf Tempo-Werten als gemessen (sie gleichen ``_messung()``)."""
+    stil = _tempo_gemessen(json.loads(entwurf.stil_json))
+    return Entwurf(entwurf.skill_md, json.dumps(stil, ensure_ascii=False, indent=2), entwurf.stilblatt)
 
 
 def _ablage(tmp_path: Path) -> Path:
@@ -221,8 +241,7 @@ def test_muster_entwurf_wird_angenommen(tmp_path: Path) -> None:
 
 def test_gemessener_entwurf_mit_vorbild(tmp_path: Path) -> None:
     wurzel = _ablage(tmp_path)
-    annahme = _annehmen(wurzel, _mit_stil(_tempo_gemessen(_stil())), vorbild="erklaer-001", messung=_messung(),
-                        mandant=" Firma-A ")
+    annahme = _annehmen(wurzel, _mit_stil(_tempo_gemessen(_stil())), vorbild=_katalog(wurzel), mandant=" Firma-A ")
     assert annahme.angenommen and annahme.fehler == []
     assert skill_pruefen(annahme.ordner) == []
     herkunft = _json(annahme.ordner / "herkunft.json")
@@ -233,15 +252,19 @@ def test_gemessener_entwurf_mit_vorbild(tmp_path: Path) -> None:
 def test_transkript_in_skill_md_abgelehnt(tmp_path: Path) -> None:
     wurzel = _ablage(tmp_path)
     m = _muster()
-    entwurf = Entwurf(skill_md=m.skill_md + "\n" + ACHT + "\n", stil_json=m.stil_json, stilblatt=m.stilblatt)
-    annahme = _annehmen(wurzel, entwurf)
+    entwurf = _gemessen_entwurf(Entwurf(skill_md=m.skill_md + "\n" + ACHT + "\n", stil_json=m.stil_json,
+                                        stilblatt=m.stilblatt))
+    annahme = _annehmen(wurzel, entwurf, vorbild=_katalog(wurzel))
     assert (annahme.angenommen, annahme.ordner) == (False, None)
     woerter_davor = len(re.findall(r"\w+", m.skill_md.casefold()))
     assert [s for s in annahme.fehler if "wörtlich" in s] == [
         f"SKILL.md übernimmt 1 Stellen mit 8 oder mehr Wörtern wörtlich aus dem Transkript (erste ab Wort "
         f"{woerter_davor})."]
     _kein_transkript_in(annahme.fehler, NEUTRAL)
-    assert _baum(wurzel) == {}
+    assert sorted(_baum(wurzel)) == ["katalog", "katalog/erklaer-001", "katalog/erklaer-001/messung.json",
+                                      "katalog/erklaer-001/quelle.json", "katalog/erklaer-001/transkript.json"]
+    # ohne Vorbild gibt es kein Transkript: derselbe Entwurf geht durch
+    assert _annehmen(wurzel, Entwurf(m.skill_md + "\n" + ACHT + "\n", m.stil_json, m.stilblatt)).angenommen
     # sieben Woerter sind erlaubt
     erlaubt = Entwurf(skill_md=m.skill_md + "\n" + SIEBEN + "\n", stil_json=m.stil_json, stilblatt=m.stilblatt)
     assert entwurf_pruefen(erlaubt, name=NAME, transkript=NEUTRAL, messung=None) == []
@@ -249,18 +272,20 @@ def test_transkript_in_skill_md_abgelehnt(tmp_path: Path) -> None:
 
 def test_transkript_in_stil_json_abgelehnt(tmp_path: Path) -> None:
     wurzel = _ablage(tmp_path)
-    stil = _stil()
+    vorbild = _katalog(wurzel)
+    leer = _baum(wurzel)
+    stil = _tempo_gemessen(_stil())
     stil["ton"]["sprechweise"]["wert"] = "Ruhig, " + ACHT.upper() + "."
-    annahme = _annehmen(wurzel, _mit_stil(stil))
+    annahme = _annehmen(wurzel, _mit_stil(stil), vorbild=vorbild)
     assert not annahme.angenommen and annahme.ordner is None
     assert [s for s in annahme.fehler if "wörtlich" in s] == [
         "stil.json übernimmt 1 Stellen mit 8 oder mehr Wörtern wörtlich aus dem Transkript (erste ab Wort 1)."]
     _kein_transkript_in(annahme.fehler, NEUTRAL)
-    assert _baum(wurzel) == {}
+    assert _baum(wurzel) == leer
     # auch ueber einem vorhandenen Entwurf bleibt die Ablage, wie sie war
     assert _annehmen(wurzel, _muster()).angenommen
     vorher = _baum(wurzel)
-    assert not _annehmen(wurzel, _mit_stil(stil)).angenommen
+    assert not _annehmen(wurzel, _mit_stil(stil), vorbild=vorbild).angenommen
     assert _baum(wurzel) == vorher
     # zwei Texte zusammen ergeben keine Stelle: jeder Text in stil.json zaehlt einzeln
     stil = _stil()
@@ -491,20 +516,20 @@ def test_verknuepfter_skill_ordner_wird_nicht_beschrieben(tmp_path: Path) -> Non
 # --- Fix-Runde 1: abgelegte Entwuerfe mit Fehlern sind nie nutzbar -------------------------------
 
 
-def _mit_fehlern(fall: str) -> tuple[Entwurf, dict, str]:
-    """Ein Entwurf, dessen einziger Fehler einer ist, den ``skill_laden`` selbst nicht sieht; dazu die Angaben und ein
-    Stueck des erwarteten Satzes."""
+def _mit_fehlern(fall: str, wurzel: Path) -> tuple[Entwurf, dict, str]:
+    """Ein Entwurf, dessen einziger Fehler einer ist, den ``skill_laden`` selbst nicht sieht; dazu die Angaben (ein
+    Vorbild liegt dann im Katalog von ``wurzel``) und ein Stueck des erwarteten Satzes."""
     m = _muster()
     if fall == "transkript":
-        stil = _stil()
+        stil = _tempo_gemessen(_stil())
         stil["ton"]["sprechweise"]["wert"] = "Ruhig, " + ACHT + "."
-        return _mit_stil(stil), {}, "wörtlich"
+        return _mit_stil(stil), {"vorbild": _katalog(wurzel)}, "wörtlich"
     if fall == "messung":
         stil = _tempo_gemessen(_stil())
         stil["tempo"]["woerter_je_minute"]["wert"] = 140
-        return _mit_stil(stil), {"vorbild": "erklaer-001", "messung": _messung()}, "weicht von der Messung"
+        return _mit_stil(stil), {"vorbild": _katalog(wurzel)}, "weicht von der Messung"
     if fall == "leere_messung":
-        return _mit_stil(_tempo_gemessen(_stil())), {"vorbild": "erklaer-001", "messung": {}}, "keinen gültigen Wert"
+        return _mit_stil(_tempo_gemessen(_stil())), {"vorbild": _katalog(wurzel, messung={})}, "keinen gültigen Wert"
     assert fall == "stilblatt_zu_gross"
     return Entwurf(m.skill_md, m.stil_json, "/*" + "x" * DATEI_MAX_BYTES + "*/"), {}, "größer als"
 
@@ -512,7 +537,7 @@ def _mit_fehlern(fall: str) -> tuple[Entwurf, dict, str]:
 @pytest.mark.parametrize("fall", ["transkript", "messung", "leere_messung", "stilblatt_zu_gross"])
 def test_abgelegter_entwurf_mit_fehlern_ist_nicht_nutzbar(tmp_path: Path, fall: str) -> None:
     wurzel = _ablage(tmp_path)
-    entwurf, angaben, satzteil = _mit_fehlern(fall)
+    entwurf, angaben, satzteil = _mit_fehlern(fall, wurzel)
     annahme = _annehmen(wurzel, entwurf, letzter_versuch=True, **angaben)
     assert annahme.angenommen is False and any(satzteil in s for s in annahme.fehler), annahme.fehler
     assert annahme.ordner == ablage.skills_ordner(wurzel) / NAME
@@ -537,8 +562,8 @@ def _abgelegt_mit_bild(wurzel: Path, entwurf: Entwurf, **angaben: object) -> Pat
 
 def test_zuordnung_gibt_abgelegten_entwurf_nicht_heraus(tmp_path: Path) -> None:
     wurzel = _ablage(tmp_path)
-    entwurf, _, _ = _mit_fehlern("transkript")
-    _abgelegt_mit_bild(wurzel, entwurf, letzter_versuch=True)
+    entwurf, angaben, _ = _mit_fehlern("transkript", wurzel)
+    _abgelegt_mit_bild(wurzel, entwurf, letzter_versuch=True, **angaben)
     with pytest.raises(ZuordnungFehler, match=re.escape(ENTWURF_MIT_GRUND)):
         zuordnen(Auftrag(mandant="allgemein", skill=NAME), wurzel=wurzel, auch_entwurf=True)
     nach_art = zuordnen(Auftrag(mandant="allgemein", konzept_art="produkt-erklaerung"), wurzel=wurzel,
@@ -553,8 +578,8 @@ def test_zuordnung_gibt_abgelegten_entwurf_nicht_heraus(tmp_path: Path) -> None:
 def test_vorschau_und_freigabe_verweigern_abgelegten_entwurf(tmp_path: Path) -> None:
     from spaces.video.regie.skills import freigabe
     wurzel = _ablage(tmp_path)
-    entwurf, _, _ = _mit_fehlern("transkript")
-    ordner = _abgelegt_mit_bild(wurzel, entwurf, letzter_versuch=True)
+    entwurf, angaben, _ = _mit_fehlern("transkript", wurzel)
+    ordner = _abgelegt_mit_bild(wurzel, entwurf, letzter_versuch=True, **angaben)
     with pytest.raises(FreigabeFehler) as fehler:
         vorschau(NAME, "allgemein", wurzel)
     assert f"Skill {NAME}: {ENTWURF_MIT_GRUND}" in fehler.value.fehler
@@ -562,7 +587,7 @@ def test_vorschau_und_freigabe_verweigern_abgelegten_entwurf(tmp_path: Path) -> 
     with pytest.raises(FreigabeFehler) as fehler:
         getattr(freigabe, "freigeben")(NAME, "allgemein", heute=HEUTE, erwartet=summe, wurzel=wurzel)
     assert f"Skill {NAME}: {ENTWURF_MIT_GRUND}" in fehler.value.fehler
-    assert sorted(p.name for p in wurzel.iterdir()) == ["bildpruefung", "skills"]       # kein Register geschrieben
+    assert sorted(p.name for p in wurzel.iterdir()) == ["bildpruefung", "katalog", "skills"]  # kein Register
     assert ordner.is_dir()
     # Gegenprobe: der saubere Entwurf kommt in die Vorschau
     _abgelegt_mit_bild(wurzel, _muster())
@@ -571,8 +596,8 @@ def test_vorschau_und_freigabe_verweigern_abgelegten_entwurf(tmp_path: Path) -> 
 
 def test_sauberer_entwurf_ersetzt_abgelegten_mit_fehlern(tmp_path: Path) -> None:
     wurzel = _ablage(tmp_path)
-    entwurf, _, _ = _mit_fehlern("transkript")
-    ordner = _annehmen(wurzel, entwurf, letzter_versuch=True).ordner
+    entwurf, angaben, _ = _mit_fehlern("transkript", wurzel)
+    ordner = _annehmen(wurzel, entwurf, letzter_versuch=True, **angaben).ordner
     assert "grund" in _json(ordner / "herkunft.json") and skills(wurzel) == []
     annahme = _annehmen(wurzel, _muster())
     assert annahme == Annahme(True, [], ordner)
@@ -596,8 +621,9 @@ def test_ungueltiges_utf8_im_ordner(tmp_path: Path) -> None:
     assert (annahme.ordner / "SKILL.md").read_bytes() == b""
     assert "UTF-8" in _json(annahme.ordner / "herkunft.json")["grund"]
     assert ENTWURF_MIT_GRUND in skill_pruefen(annahme.ordner)
-    # ein Transkript mit Ersatzzeichen wirft auch nicht
-    assert _annehmen(wurzel, _muster(), transkript="\udcff " + NEUTRAL).angenommen
+    # ein Transkript mit Ersatzzeichen im Katalog wirft auch nicht
+    vorbild = _katalog(wurzel, transkript="\udcff " + NEUTRAL)
+    assert _annehmen(wurzel, _gemessen_entwurf(_muster()), vorbild=vorbild).angenommen
 
 
 def test_zu_grosse_datei_mit_angeschnittenem_zeichen(tmp_path: Path) -> None:
@@ -658,3 +684,90 @@ def test_umsetzen_scheitert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, feh
         assert {p.name: p.read_bytes() for p in alt.iterdir()} == alt_inhalt and skill_pruefen(alt) == []
         assert sorted(p.name for p in skills_ordner.iterdir()) == [NAME]
         assert [s.name for s in skills(wurzel)] == [NAME]
+
+
+# --- Schlusspruefung: Transkript und Messung kommen aus dem Katalog --------------------------------
+
+
+def test_entwurf_annehmen_hat_kein_transkript_und_keine_messung() -> None:
+    import inspect
+    assert not {"transkript", "messung"} & set(inspect.signature(entwurf_annehmen).parameters)
+
+
+def test_vorbild_ohne_katalog(tmp_path: Path) -> None:
+    wurzel = _ablage(tmp_path)
+    annahme = _annehmen(wurzel, _gemessen_entwurf(_muster()), vorbild="erklaer-042", letzter_versuch=True)
+    assert (annahme.angenommen, annahme.ordner) == (False, None)
+    assert annahme.fehler == ["Vorbild aus dem Katalog nicht lesbar: erklaer-042: fehlt, ist kein Ordner oder eine "
+                              "Verknüpfung."]
+    assert _baum(wurzel) == {}
+
+
+def test_vorbild_nicht_gemessen(tmp_path: Path) -> None:
+    wurzel = _ablage(tmp_path)
+    vorbild = _katalog(wurzel, auswertung="offen")
+    baum = _baum(wurzel)
+    annahme = _annehmen(wurzel, _gemessen_entwurf(_muster()), vorbild=vorbild, letzter_versuch=True)
+    assert (annahme.angenommen, annahme.ordner) == (False, None)
+    assert annahme.fehler == ["Vorbild aus dem Katalog nicht lesbar: erklaer-001: ist nicht gemessen (auswertung ist "
+                              "nicht gemessen)."]
+    assert _baum(wurzel) == baum
+
+
+@pytest.mark.parametrize("transkript", ["", "   ", "\u200b\n"])
+def test_vorbild_mit_leerem_transkript(tmp_path: Path, transkript: str) -> None:
+    wurzel = _ablage(tmp_path)
+    vorbild = _katalog(wurzel, transkript=transkript)
+    baum = _baum(wurzel)
+    annahme = _annehmen(wurzel, _gemessen_entwurf(_muster()), vorbild=vorbild, letzter_versuch=True)
+    assert annahme == Annahme(False, ["Vorbild aus dem Katalog nicht lesbar: erklaer-001: das Transkript ist leer."],
+                              None)
+    assert _baum(wurzel) == baum
+
+
+def test_vorbild_ohne_messung_oder_transkript_datei(tmp_path: Path) -> None:
+    wurzel = _ablage(tmp_path)
+    vorbild = _katalog(wurzel)
+    (ablage.katalog_ordner(wurzel) / vorbild / "messung.json").unlink()
+    annahme = _annehmen(wurzel, _gemessen_entwurf(_muster()), vorbild=vorbild)
+    assert annahme.fehler == ["Vorbild aus dem Katalog nicht lesbar: erklaer-001: messung.json fehlt; der Eintrag ist "
+                              "nicht fertig gemessen."]
+    (ablage.katalog_ordner(wurzel) / vorbild / "transkript.json").write_bytes(b" " * (2 * 1024 * 1024 + 1))
+    annahme = _annehmen(wurzel, _gemessen_entwurf(_muster()), vorbild=vorbild)
+    assert annahme.fehler == [f"Vorbild aus dem Katalog nicht lesbar: erklaer-001: transkript.json ist größer als "
+                              f"{2 * 1024 * 1024} Bytes."]
+
+
+def test_woertlich_gegen_das_transkript_des_katalogs(tmp_path: Path) -> None:
+    wurzel = _ablage(tmp_path)
+    vorbild = _katalog(wurzel)
+    m = _muster()
+    acht = _gemessen_entwurf(Entwurf(m.skill_md + "\n" + ACHT + "\n", m.stil_json, m.stilblatt))
+    annahme = _annehmen(wurzel, acht, vorbild=vorbild)
+    assert (annahme.angenommen, annahme.ordner) == (False, None)
+    assert [s for s in annahme.fehler if "wörtlich" in s] and len(annahme.fehler) == 1, annahme.fehler
+    sieben = _gemessen_entwurf(Entwurf(m.skill_md + "\n" + SIEBEN + "\n", m.stil_json, m.stilblatt))
+    annahme = _annehmen(wurzel, sieben, vorbild=vorbild)
+    assert annahme.angenommen, annahme.fehler
+    herkunft = _json(annahme.ordner / "herkunft.json")
+    assert (herkunft["vorbild"], herkunft["auswertung"]) == ("erklaer-001", "gemessen")
+
+
+@pytest.mark.parametrize("text", [
+    "eins zwei drei vier fünf sechs sieben acht",
+    "eins zwei\u200b drei vier fünf sechs sieben acht",          # Nullbreite in einem Wort
+    "ein\u200bs zwei drei vier fünf sechs sieben acht",
+    "eins zwei drei vier fün\u00adf sechs sieben acht",          # weiches Trennzeichen
+    "EINS ZWEI DREI VIER FUENF SECHS SIEBEN ACHT",
+    "ｅｉｎｓ zwei drei vier fünf sechs sieben acht",              # Vollbreite (NFKC)
+])
+def test_woertlich_gefaltet(text: str) -> None:
+    assert woertliche_stellen(text, "Eins zwei drei vier fünf sechs sieben acht neun") == [0]
+
+
+def test_woertlich_umlaute_beidseitig_gefaltet() -> None:
+    transkript = "Viele Grüße an alle, die heute mit uns den Garten anlegen"
+    assert woertliche_stellen("viele Gruesse an alle, die heute mit uns", transkript) == [0]
+    assert woertliche_stellen("Viele Grüße an alle, die heute mit uns", transkript.replace("Grüße", "Gruesse")) == [0]
+    assert woertliche_stellen("Viele Gru\u0308ße an alle, die heute mit uns", transkript) == [0]    # zerlegtes ü
+    assert woertliche_stellen("Viele Grüße an alle, die morgen mit uns", transkript) == []

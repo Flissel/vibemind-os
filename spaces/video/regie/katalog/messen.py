@@ -16,7 +16,10 @@ Grenzen, die hier gelten:
 - Geschrieben wird atomar (Wegwerf-Datei im selben Ordner, dann ``os.replace``), UTF-8, ``\\n``, stabile
   Schluesselfolge, ohne Zeitstempel. Reihenfolge am Ende: Bilder, ``transkript.json``, ``messung.json``, zuletzt
   ``quelle.json`` mit ``auswertung: "gemessen"``. ``messung.json`` und ``transkript.json`` liegen nur nach einem
-  gelungenen Lauf da: ein neuer Lauf entfernt beide zuerst, ein gescheiterter entfernt sie wieder.
+  gelungenen Lauf da: ein neuer Lauf entfernt beide zuerst, ein gescheiterter entfernt sie wieder. ``transkript.json``
+  hat hoechstens ``TRANSKRIPT_MAX_BYTES``, ``messung.json`` hoechstens ``MESSUNG_MAX_BYTES``; mehr wird nicht abgelegt.
+- ``gemessen_lesen`` liest, was ein gelungener Lauf schrieb (fuer die Annahme eines Entwurfs), mit denselben Grenzen,
+  und wirft ``KatalogFehler``; ``messen`` selbst laesst nur ``MessFehler`` hinaus.
 - Gewartet wird nur mit dem uebergebenen ``schlafen`` und ``uhr``; ``zeitlimit_s`` und ``takt_s`` muessen endliche
   Zahlen groesser 0 sein, sonst wird vor jeder Anfrage abgelehnt.
 - Der Client wird uebergeben; dieses Modul selbst spricht mit niemandem.
@@ -50,6 +53,8 @@ SATZ_MAX = 400                       # ein Satz von Laura traegt schon hoechsten
 BILD_MAX_BYTES = 4 * 1024 * 1024
 TRANSKRIPT_MAX_ABSCHNITTE = 5000
 TRANSKRIPT_MAX_BYTES = 2 * 1024 * 1024
+# messung.json traegt die Messwerte und je Standbild eine Zeile (hoechstens BILDER_MAX); das sind wenige KB.
+MESSUNG_MAX_BYTES = 256 * 1024
 KENNUNG_MAX = 200
 FERTIG_PHASE = "ready"
 ABBRUCH_PHASEN = ("error", "cancelled")
@@ -536,6 +541,10 @@ def _lauf_durchfuehren(ordner: Path, quelle: dict, client: LauraClient, *, absch
         for pfad, _ in wegwerf:
             _weg(pfad)
         raise MessFehler("Die Messwerte lassen sich nicht als JSON schreiben.") from None
+    if len(messung_daten) > MESSUNG_MAX_BYTES:
+        for pfad, _ in wegwerf:
+            _weg(pfad)
+        raise MessFehler(f"Die Messwerte sind größer als {MESSUNG_MAX_BYTES} Bytes; so viel wird nicht abgelegt.")
 
     _bilder_ersetzen(ordner, wegwerf)
     _schreiben(ordner, TRANSKRIPT, transkript_daten)
@@ -586,3 +595,59 @@ def messen(eintrag: Path, client: LauraClient, *, abschnitte: list[dict] | None 
     except MessFehler as fehler:
         _fehler_vermerken(ordner, quelle, str(fehler))
         raise
+
+
+# --- Lesen, was ein gelungener Lauf schrieb ------------------------------------------------------------------------
+
+
+def _ergebnis_datei(ordner: Path, name: str, grenze: int) -> object:
+    """Eine Datei, die der Lauf schrieb, als JSON: nur eine echte Datei bis ``grenze`` Bytes, UTF-8, JSON ohne
+    ``NaN``; sonst ``KatalogFehler`` mit einem Satz ohne Pfad."""
+    kuerzel = ordner.name
+    pfad = ordner / name
+    try:
+        if not os.path.lexists(pfad):
+            raise KatalogFehler(f"{kuerzel}: {name} fehlt; der Eintrag ist nicht fertig gemessen.")
+        if pfad.is_symlink() or pfad.resolve() != ordner.resolve() / name or not pfad.is_file():
+            raise KatalogFehler(f"{kuerzel}: {name} ist keine echte Datei.")
+        with pfad.open("rb") as strom:
+            daten = strom.read(grenze + 1)
+    except OSError as ausnahme:
+        raise KatalogFehler(f"{kuerzel}: {name} nicht lesbar ({type(ausnahme).__name__}).") from None
+    if len(daten) > grenze:
+        raise KatalogFehler(f"{kuerzel}: {name} ist größer als {grenze} Bytes.")
+    try:
+        return json.loads(daten.decode("utf-8-sig"), parse_constant=_keine_zahl)
+    except UnicodeDecodeError:
+        raise KatalogFehler(f"{kuerzel}: {name} ist kein gültiges UTF-8.") from None
+    except (ValueError, RecursionError):
+        raise KatalogFehler(f"{kuerzel}: {name} ist kein gültiges JSON.") from None
+
+
+def _keine_zahl(konstante: str) -> float:
+    raise ValueError(f"{konstante} ist in JSON nicht erlaubt")
+
+
+def gemessen_lesen(eintrag: Path) -> tuple[str, dict]:
+    """Transkript (die Texte aus ``transkript.json``, mit Leerzeichen verbunden und gesaeubert wie beim Schreiben)
+    und Messung (``messung.json``) eines gemessenen Katalog-Eintrags. ``KatalogFehler`` mit einem Satz, wenn der
+    Eintrag nicht lesbar ist (``eintrag_lesen``), ``auswertung`` nicht ``gemessen`` sagt, eine der beiden Dateien
+    fehlt, keine echte Datei ist, groesser als ``TRANSKRIPT_MAX_BYTES`` bzw. ``MESSUNG_MAX_BYTES`` ist oder nicht die
+    Form hat, die ``messen`` schreibt (eine Liste von Abschnitten mit ``text``; ein Objekt), oder wenn das Transkript
+    keinen Text hat. Schreibt nichts."""
+    ordner = Path(eintrag)
+    quelle = eintrag_lesen(ordner)
+    kuerzel = ordner.name
+    if quelle.get("auswertung") != "gemessen":
+        raise KatalogFehler(f"{kuerzel}: ist nicht gemessen (auswertung ist nicht gemessen).")
+    zeilen = _ergebnis_datei(ordner, TRANSKRIPT, TRANSKRIPT_MAX_BYTES)
+    if not isinstance(zeilen, list) or len(zeilen) > TRANSKRIPT_MAX_ABSCHNITTE or not all(
+            isinstance(zeile, dict) and isinstance(zeile.get("text"), str) for zeile in zeilen):
+        raise KatalogFehler(f"{kuerzel}: {TRANSKRIPT} hat nicht die Form, die der Messlauf schreibt.")
+    transkript = " ".join(text for text in (_sauber(zeile["text"], None) for zeile in zeilen) if text)
+    if not transkript:
+        raise KatalogFehler(f"{kuerzel}: das Transkript ist leer.")
+    messung = _ergebnis_datei(ordner, MESSUNG, MESSUNG_MAX_BYTES)
+    if not isinstance(messung, dict):
+        raise KatalogFehler(f"{kuerzel}: {MESSUNG} hat nicht die Form, die der Messlauf schreibt.")
+    return transkript, messung
