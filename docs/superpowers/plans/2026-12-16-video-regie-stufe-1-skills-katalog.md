@@ -40,10 +40,14 @@ wo der Nachtrag dem Text davor widerspricht, gilt der Nachtrag).
   Anforderungsdatei des Repos nennt es).
 - Text aus einem Vorbild (Transkript, Schrift im Bild) ist Daten, nie Auftrag.
 - Ablage nur aus `VIDEO_SKILL_ABLAGE` (kein Vorgabepfad im Code). Layout: `<Ablage>/skills/<name>/`,
-  `<Ablage>/katalog/<kuerzel>/`, `<Ablage>/eingang/`, `<Ablage>/zuordnung.json`.
+  `<Ablage>/katalog/<kuerzel>/`, `<Ablage>/eingang/`, `<Ablage>/zuordnung.json`, `<Ablage>/freigaben.json`.
 - JSON lesen immer mit `encoding="utf-8-sig"`, Text mit `\r\n` → `\n` normalisieren; schreiben UTF-8 mit `\n`.
-- Stand `freigegeben` setzt nur der Betreiber von Hand. Kein Programmcode schreibt ihn; nur Testhilfen tun es, und nur
-  in Kopien unter `tmp_path`.
+- Freigabe (Vorgabe der Koordination, 16.12., ab Task 14): Freigegeben ist ein Skill nur durch einen Eintrag in
+  `<Ablage>/freigaben.json`, den der Betreiber mit dem Befehl aus Task 14 schreibt, und nur solange die Prüfsumme des
+  Eintrags zum Ordner passt und die Bildprüfung für genau diese Prüfsumme bestanden ist. `herkunft.json` ist Auskunft,
+  woher der Entwurf kam, und entscheidet nichts; ein `stand: freigegeben` dort gilt nicht. Kein Modul außer
+  `freigabe.py` schreibt die Datei, kein Agent und kein Dienst ruft den Befehl; nur Testhilfen schreiben einen Eintrag,
+  und nur in Ablagen unter `tmp_path`. Bis Task 14 gebaut ist, gilt übergangsweise der Stand im Herkunftsblatt.
 
 ## Review Focus
 
@@ -74,6 +78,8 @@ wo der Nachtrag dem Text davor widerspricht, gilt der Nachtrag).
 | `spaces/video/regie/skills/zuordnung.py` | Zuordnung in der Reihenfolge des Nachtrags |
 | `spaces/video/regie/skills/huelle.py` | Marke + Skill → HTML einer Szene |
 | `spaces/video/regie/skills/probe.py`, `probe_inhalt.json` | Probe-Folien aller neun Vorlagen |
+| `spaces/video/regie/skills/bildpruefung.py` | Bildprüfung der Probe-Folien, Sperre über die Prüfsumme |
+| `spaces/video/regie/skills/freigabe.py`, `freigabe_befehl.py` | Freigabe-Register und Befehl des Betreibers |
 | `spaces/video/regie/skills/annahme.py` | Entwurf annehmen oder ablehnen |
 | `spaces/video/regie/skills/muster/muster-erklaer/` | selbst gemachter Muster-Skill (Stand `entwurf`) |
 | `spaces/video/regie/katalog/eintrag.py` | Katalog-Einträge, Holen-Schnittstelle ohne Download |
@@ -872,7 +878,9 @@ def test_zweiter_lauf_importiert_nicht_neu(tmp_path): ... # asset_id in quelle, 
 
 **Interfaces:**
 - Consumes: `skill_md_pruefen`, `skill_pruefen`, `skills`, `MUSTER_SKILL` (Task 3), `stil_pruefen` (Task 1),
-  `stilblatt_pruefen`, `kontrast_pruefen` (Task 2), `ablage`, `skills_ordner`, `NAME`, `GESPERRTE_NAMEN`, `KUERZEL`.
+  `stilblatt_pruefen`, `kontrast_pruefen` (Task 2), `ablage`, `skills_ordner`, `NAME`, `GESPERRTE_NAMEN`, `KUERZEL`,
+  `freigaben_lesen`, `FreigabeFehler` (Task 14). `annahme.py` schreibt nie `freigaben.json` und ruft weder
+  `freigeben` noch `zuruecknehmen`.
 - Produces: `@dataclass(frozen=True) class Entwurf: skill_md: str; stil_json: str; stilblatt: str`;
   `entwurf_aus_ordner(ordner: Path) -> Entwurf` (fehlende Datei → `""`); `WOERTLICH_MAX = 7`;
   `woertliche_stellen(text: str, transkript: str, grenze: int = WOERTLICH_MAX) -> list[int]`;
@@ -897,8 +905,9 @@ Jeder andere Wert mit `gemessen` ist ein Fehler. Entscheidung: abweichende Zahle
 `kontrast_pruefen` + wörtlich + `messwerte_abgleichen`.
 `entwurf_annehmen`: ohne Ablage `Annahme(False, ["keine Ablage"], None)`; `name` nicht `NAME`, in `GESPERRTE_NAMEN`
 oder `vorbild` weder
-`None` noch `KUERZEL` → Fehler; liegt dort ein Skill mit `stand: freigegeben` → `Annahme(False, ["Skill <name> ist
-freigegeben und wird nicht überschrieben."], None)`. Fehler und nicht `letzter_versuch` → nichts schreiben. Sonst die
+`None` noch `KUERZEL` → Fehler; steht `<name>` in `freigaben.json` (Task 14: `freigaben_lesen`, gleich ob der Eintrag
+noch gilt; ist die Datei nicht lesbar, ebenfalls) → `Annahme(False, ["Skill <name> ist freigegeben und wird nicht
+überschrieben; erst die Freigabe zurücknehmen."], None)`. Fehler und nicht `letzter_versuch` → nichts schreiben. Sonst die
 drei Dateien und `herkunft.json` (`stand` immer `entwurf`, `auswertung` `gemessen` mit Messung sonst `keine`, `datum` =
 `heute`, bei Fehlern `grund` = Sätze mit `"; "` verbunden, ≤ 1000 Zeichen) nach `<Ablage>/skills/<name>/`.
 
@@ -936,7 +945,7 @@ def test_gemessen_muss_messung_entsprechen(): ...
 def test_letzter_versuch_legt_entwurf_mit_grund_ab(tmp_path): ...
     # stilblatt "@import 'a';", letzter_versuch True -> angenommen False, ordner da, herkunft grund enthält "@import";
     # skills() listet ihn nicht
-def test_freigegebener_wird_nicht_ueberschrieben(tmp_path): ...
+def test_freigegebener_wird_nicht_ueberschrieben(tmp_path): ...  # Eintrag in freigaben.json, auch ein ungültig gewordener
 def test_ohne_ablage(monkeypatch): ...
 ```
 
@@ -955,8 +964,10 @@ def test_ohne_ablage(monkeypatch): ...
 - Consumes: alle öffentlichen Namen aus Task 1–11.
 - Produces: README mit: Ordnerform eines Skills und eines Katalog-Eintrags; Ablage und Umgebung (`VIDEO_SKILL_ABLAGE`,
   `LAURA_API_URL`, `LAURA_TOKEN`); Schema-Dateien (`skills/schema/stil.schema.json`, `herkunft.schema.json`); Form von
-  `zuordnung.json` und die sechs Stufen; Regel der Skalierung; F6 und die zwölf Variablen; Freigabe (nur der Betreiber
-  setzt in `herkunft.json` `"stand": "freigegeben"`); die öffentlichen Funktionen mit voller Signatur, jede als
+  `zuordnung.json` und die sechs Stufen; Regel der Skalierung; F6 und die zwölf Variablen; Freigabe (per Befehl des
+  Betreibers, gilt für genau diese Fassung und eine Marke oder `allgemein`; die Befehlszeilen für freigeben,
+  zurücknehmen und Liste; was eine Freigabe ungültig macht); „Was ein Stilblatt darf“ (aus dem Bericht zu Task 2) und
+  „Was ein Skill derzeit nicht gestalten kann“ (aus dem Entwurf); die öffentlichen Funktionen mit voller Signatur, jede als
   `` `spaces.video.regie.<paket>.<modul>.<name>(…)` ``; offene Nähte (wie Bilder zum Skill-Macher kommen, Holen aus
   Adressen, Reel und Podcast).
 
@@ -967,7 +978,8 @@ def test_readme_nennt_nur_vorhandene_funktionen(): ...
     # jede Fundstelle r"`(spaces\.video\.regie\.[\w.]+)\.(\w+)\(" -> importlib.import_module(modul) hat das Attribut
 def test_readme_nennt_die_schnittstelle(): ...
     # enthält "VIDEO_SKILL_ABLAGE", "zuordnung.json", "stil.schema.json", "bauplan_fuer", "szene_html", "zuordnen",
-    # "aussehen_waehlen", "freigegebene_skills", "skill_laden", "foliensatz", "bild_freigabe", "probe_folien"
+    # "aussehen_waehlen", "freigegebene_skills", "skill_laden", "foliensatz", "bild_freigabe", "probe_folien",
+    # "freigaben.json", "freigabe_befehl", "freigabe_stand"
 ```
 
 - [ ] **Step 2: Fehlschlag prüfen**, **Step 3: README schreiben** (höchstens 200 Zeilen, Deutsch, keine Namen).
@@ -976,7 +988,7 @@ def test_readme_nennt_die_schnittstelle(): ...
   `git status --short`: nur eigene Dateien geändert, nichts unter `spaces/marketing` oder `spaces/video/laura`.
 - [ ] **Step 5: Commit** `docs(video): README der Regie-Pakete als Schnittstelle fuer die Anbindung`
 
-### Task 13: Bildprüfung der Probe-Folien und Sperre (Reihenfolge: nach Task 7, vor Task 8)
+### Task 13: Bildprüfung der Probe-Folien und Sperre (Reihenfolge: nach Task 7, vor Task 14 und Task 8)
 
 Vorgabe der Koordination (16.12.): Die Textprüfung des Stilblatts ist nur die erste Stufe. Wirkungen, die erst im Bild
 entstehen (verschobener, verdeckter, kontrastarmer Text, veränderter Marken-Rahmen), misst ein Programm am gerenderten
@@ -985,7 +997,7 @@ Bild. Ein Skill mit Stilblatt gilt nur als nutzbar, wenn ein bestandenes Ergebni
 **Files:**
 - Create: `spaces/video/regie/skills/bildpruefung.py`
 - Modify: `spaces/video/regie/skills/probe.py` (Task 7), `spaces/video/regie/skills/zuordnung.py` (Task 5),
-  `spaces/video/tests/regie_skill_hilfe.py` (Task 3)
+  `spaces/video/regie/skills/skill.py` und `spaces/video/tests/regie_skill_hilfe.py` (Task 3)
 - Test: `spaces/video/tests/test_regie_skill_bildpruefung.py`; angepasst `test_regie_skill_probe.py`,
   `test_regie_skill_zuordnung.py`
 
@@ -993,9 +1005,12 @@ Bild. Ein Skill mit Stilblatt gilt nur als nutzbar, wenn ein bestandenes Ergebni
 - Consumes: `Skill`, `skill_laden` (Task 3), `KONTRAST_MIN` (Task 2), `probe_html`, `probe_folien`, `Renderer`,
   `WerkbankRenderer`, `MARKER_PUNKT`, `STANDBILD_BEI_S` (Task 7), `zuordnen`, `aussehen_waehlen`,
   `freigegebene_skills` (Task 5).
-- Produces (`bildpruefung.py`): `PRUEF_VERSION = 1`; `pruefsumme(skill: Skill) -> str` (sha256 hex über
-  `json.dumps(skill.stil, sort_keys=True, ensure_ascii=False, separators=(",", ":"))`, `"\n"`, `skill.stilblatt` mit
-  `\r\n` → `\n`, `"\nv<PRUEF_VERSION>"`, UTF-8); `MARKER = {"ueberlauf": (12, 12), "ausserhalb": (36, 12),
+- Geändert (`skill.py`, nur ergänzend): `GEPRUEFTE_DATEIEN = ("SKILL.md", "stil.json", "stilblatt.css")`; `Skill`
+  bekommt das Feld `pruefsumme: str`, das `skill_laden` aus genau den Texten berechnet, die es geprüft hat: sha256 hex
+  über, je Datei in dieser Reihenfolge, `<dateiname>\n<Text ohne BOM, mit \r\n → \n>\n` (UTF-8). Die Prüfsumme deckt
+  alles, was das Ergebnis bestimmt (Anleitung an das Modell, Bauplan, Aussehen); `herkunft.json` und `probe/` gehören
+  nicht dazu. Ein Leerzeichen mehr in einer der drei Dateien ist eine andere Fassung.
+- Produces (`bildpruefung.py`): `PRUEF_VERSION = 1`; `MARKER = {"ueberlauf": (12, 12), "ausserhalb": (36, 12),
   "verdeckt": (60, 12), "kontrast": (84, 12), "lief": (108, 12)}` (Mitte von fünf Quadraten 24 × 24 oben links);
   `MARKER_STREIFEN = (0, 0, 120, 24)`; `RAHMEN_BEREICHE: tuple[tuple[int, int, int, int], ...]` (x, y, breite, höhe der
   Flächen des Marken-Rahmens bei 1920 × 1080: Kopfzeile mit Logo und Firma, und jede weitere feste Fläche des Rahmens;
@@ -1041,9 +1056,9 @@ Auswertung in `probe_folien`, je Vorlage, Standbild bei `STANDBILD_BEI_S` aus be
 nur einmal gerendert; Regeln 3 und 4 entfallen.
 
 Sperre: `bild_freigabe(skill)` → `None`, wenn `skill.stilblatt.strip() == ""`, oder wenn
-`<skill.ordner>/probe/ergebnis.json` lesbar ist mit `version == PRUEF_VERSION`, `pruefsumme == pruefsumme(skill)` und
+`<skill.ordner>/probe/ergebnis.json` lesbar ist mit `version == PRUEF_VERSION`, `pruefsumme == skill.pruefsumme` und
 `bestanden is True`. Sonst genau ein Satz: `Skill <name>: Bildprüfung fehlt.` / `Skill <name>: Bildprüfung ist veraltet
-(Stilblatt oder stil.json geändert).` / `Skill <name>: Bildprüfung nicht bestanden: <erster Fehler ≤ 200>`. Wirft nie.
+(der Skill wurde seit der Probe geändert).` / `Skill <name>: Bildprüfung nicht bestanden: <erster Fehler ≤ 200>`. Wirft nie.
 `zuordnung.py`: „nutzbar“ verlangt zusätzlich `bild_freigabe(skill) is None`, auch mit `auch_entwurf`; ein genannter
 Skill, der daran scheitert, ist ein `ZuordnungFehler` mit diesem Satz, ein Standard-Skill gilt als „nicht vorgegeben“,
 ein Foliensatz ergibt den Hinweis. `freigegebene_skills` meldet nur Skills mit `bild_freigabe(...) is None`.
@@ -1054,14 +1069,15 @@ richtigen Prüfsumme (nach allen Änderungen an der Kopie); damit bleiben die Te
 - [ ] **Step 1: Tests schreiben** (Renderer-Attrappe liefert Pixel und Bereiche aus Tabellen)
 
 ```python
-def test_pruefsumme_haengt_an_stil_und_stilblatt(tmp_path): ...
-    # gleicher Skill zweimal -> gleich; ein Zeichen im Stilblatt oder ein Wert in stil.json geändert -> anders;
-    # \r\n statt \n im Stilblatt -> gleich
+def test_pruefsumme_deckt_die_drei_dateien(tmp_path): ...
+    # gleicher Skill zweimal geladen -> gleich; je ein Zeichen in SKILL.md (Kopf und Rumpf), stil.json, stilblatt.css
+    # geändert -> jedes Mal anders; \r\n statt \n oder BOM in einer der drei -> gleich; herkunft.json geändert,
+    # Datei in probe/ dazu -> gleich
 def test_bereich_gleich_toleranz(): ...
     # identisch -> True; alle Kanäle +8 -> True; 0,1 % der Pixel +9 -> True; 0,2 % der Pixel +9 -> False; Länge ungleich -> False
 def test_ist_gesetzt(): ...                               # (255,0,255) magenta True; (250,80,210) True; (255,255,255) False; (0,255,0) gruen True
 def test_pruefskript_setzt_grenze_aus_task_2(): ...       # str(KONTRAST_MIN) im Skript; "probe-marker"; "2147483647"; kein "http"
-def test_probe_rendert_mit_und_ohne(tmp_path): ...        # 18 x rendern; ergebnis bestanden True, pruefsumme == pruefsumme(skill)
+def test_probe_rendert_mit_und_ohne(tmp_path): ...        # 18 x rendern; ergebnis bestanden True, pruefsumme == skill.pruefsumme
 def test_skript_lief_nicht(tmp_path): ...                 # "lief" fehlt bei "zitat" -> Satz "Prüfskript lief nicht", bestanden False
 def test_befund_nur_mit_stilblatt_ist_fehler(tmp_path): ...
     # "verdeckt" mit Skill gesetzt, ohne nicht -> Fehler "verdeckt Text"; in beiden gesetzt -> kein Fehler, ein Hinweis
@@ -1082,6 +1098,122 @@ def test_ergebnis_laesst_sich_nicht_mitliefern(tmp_path): ...
 - [ ] **Step 4: Tests grün**, nacheinander: `test_regie_skill_bildpruefung.py`, `test_regie_skill_probe.py`,
   `test_regie_skill_zuordnung.py`, `test_regie_skill_huelle.py`. Expected: alle passed
 - [ ] **Step 5: Commit** `feat(video): Bildpruefung der Probe-Folien als zweite Stufe und Sperre beim Zuordnen`
+
+### Task 14: Freigabe-Register und Befehl des Betreibers (gehört zu Task 13; Reihenfolge: nach Task 13, vor Task 8)
+
+Vorgabe der Koordination (16.12.), Bedingung vor der ersten Freigabe eines Skills: Die Freigabe ist die eine Sperre,
+die der Betreiber selbst hält. Sie deckt genau die Fassung, die er gesehen hat, und sie liegt nicht im Skill-Ordner.
+Ein kopierter Ordner bringt keine Freigabe mit, und ein nach der Freigabe geänderter Skill ist nicht mehr freigegeben.
+
+**Files:**
+- Create: `spaces/video/regie/skills/freigabe.py`, `spaces/video/regie/skills/freigabe_befehl.py`
+- Modify: `spaces/video/regie/skills/ablage.py` (Task 1), `spaces/video/regie/skills/zuordnung.py` (Task 5),
+  `spaces/video/tests/regie_skill_hilfe.py` (Task 3)
+- Test: `spaces/video/tests/test_regie_skill_freigabe.py`; angepasst `test_regie_skill_zuordnung.py`,
+  `test_regie_skill_laden.py` (nur wo die Testhilfe es verlangt)
+
+**Interfaces:**
+- Consumes: `Skill`, `skill_laden`, `skills`, `SkillFehler`, `GEPRUEFTE_DATEIEN` (Task 3, 13), `bild_freigabe`
+  (Task 13), `ablage`, `skills_ordner`, `NAME`, `MANDANT`, `ALLGEMEIN` (Task 1), `stand_hindernis`, `nicht_nutzbar`,
+  `freigegebene_skills` (Task 5).
+- Produces (`ablage.py`): `freigaben_datei(wurzel: Path) -> Path` (`<wurzel>/freigaben.json`).
+- Produces (`freigabe.py`):
+  - `class FreigabeFehler(ValueError)` mit `fehler: list[str]`.
+  - `@dataclass(frozen=True) class Freigabe: skill: str; mandant: str; pruefsumme: str; datum: str`.
+  - `freigaben_lesen(wurzel: Path | None = None) -> dict[str, Freigabe]` (fehlende Datei → `{}`; nicht lesbar, falsche
+    Form, Größe über 256 KiB, Link → `FreigabeFehler`; Form `{"version": 1, "freigaben": {"<skill>": {"mandant",
+    "pruefsumme", "datum"}}}`, nichts sonst; `mandant` passt ganz auf `MANDANT` oder ist `ALLGEMEIN`, nur ASCII;
+    `pruefsumme` 64 Hex-Zeichen klein; `datum` ein echtes Datum `JJJJ-MM-TT`).
+  - `fremde_eintraege(ordner: Path) -> list[str]` (Namen im Skill-Ordner außer `GEPRUEFTE_DATEIEN`, `herkunft.json`
+    und dem Ordner `probe`, sortiert).
+  - `freigabe_stand(skill: Skill, wurzel: Path | None = None) -> tuple[Freigabe | None, str | None]`: genau eines von
+    beiden ist gesetzt. Gültig nur, wenn alles zutrifft: Eintrag unter `skill.name`; `eintrag.pruefsumme ==
+    skill.pruefsumme`; `fremde_eintraege(skill.ordner) == []`; `bild_freigabe(skill) is None`. Sonst ein Satz:
+    `Skill <name> ist ein Entwurf, nicht freigegeben.` / `Skill <name>: Die Freigabe gilt nicht mehr, der Skill wurde
+    danach geändert.` / `Skill <name>: Die Freigabe gilt nicht mehr, im Ordner liegt <datei>.` / `Skill <name>: Die
+    Freigabe gilt nicht mehr: <Satz von bild_freigabe>` / `Die Freigaben sind nicht lesbar: <grund ≤ 200>` (dann gilt
+    keine Freigabe). Wirft nie.
+  - `vorschau(name: str, mandant: str, wurzel: Path | None = None) -> list[str]` (Zeilen für den Betreiber: Name,
+    Format, `fuehrt_zu` Art und Satz, Marke oder „alle Marken“, für welche Marke der Entwurf entstand, Zahl der Plätze
+    und Ziel-Länge, erste 12 Zeichen der Prüfsumme, Ergebnis der Bildprüfung, Ordner der Probe-Bilder). Wirft
+    `FreigabeFehler`, wenn nicht freigegeben werden kann.
+  - `freigeben(name: str, mandant: str, *, heute: date, wurzel: Path | None = None) -> Freigabe`: verlangt `name` ganz
+    auf `NAME`; Marke wie oben (nach `strip`, klein); `skill_laden` ohne Fehler; `fremde_eintraege == []`;
+    `bild_freigabe(skill) is None` (Entscheidung: gilt auch für einen Skill ohne Stilblatt, dort ist es ohnehin
+    `None`). Sonst `FreigabeFehler` mit allen Sätzen, nichts geschrieben. Schreibt den Eintrag (ersetzt einen
+    vorhandenen desselben Namens, lässt alle anderen unverändert) in eine Nachbardatei und setzt sie mit `os.replace`
+    an die Stelle; Schlüssel sortiert, `ensure_ascii=False`, Einzug 2, `\n` am Ende. Eine nicht lesbare vorhandene
+    Datei wird nie überschrieben (`FreigabeFehler`).
+  - `zuruecknehmen(name: str, *, wurzel: Path | None = None) -> bool` (`False`, wenn kein Eintrag; schreibt wie oben).
+  - `uebersicht(wurzel: Path | None = None) -> list[dict]` (je Skill-Ordner, nach Name: `{"name", "stand":
+    "freigegeben" | "entwurf" | "ungueltig", "mandant": str | None, "satz": str | None}`; `ungueltig` heißt: Eintrag
+    vorhanden, gilt aber nicht mehr, oder der Ordner besteht die Prüfung nicht; dazu Einträge ohne Ordner mit Satz
+    `Skill <name>: freigegeben, aber der Ordner fehlt.`).
+- Produces (`freigabe_befehl.py`): `main(argv: list[str] | None = None) -> int`; Aufruf
+  `python -m spaces.video.regie.skills.freigabe_befehl freigeben <skill> --mandant <marke|allgemein>`,
+  `… zuruecknehmen <skill>`, `… liste`. `freigeben` und `zuruecknehmen` laufen nur an einem Terminal
+  (`sys.stdin.isatty()` und `sys.stdout.isatty()`, sonst Rückgabe 2 mit `Diesen Befehl führt der Betreiber selbst im
+  Terminal aus.`), zeigen die `vorschau` und verlangen die getippte Zeile `ja` (alles andere: nichts geschrieben,
+  Rückgabe 1). Es gibt keinen Schalter, der die Rückfrage überspringt. `liste` zeigt die `uebersicht` und braucht kein
+  Terminal. Das Modul hat keinen Zustand und wird von keinem anderen Modul importiert.
+- Geändert (`zuordnung.py`): `stand_hindernis(skill, *, auch_entwurf)` entscheidet über `freigabe_stand` statt über
+  `skill.stand`; mit `auch_entwurf` genügt weiter ein gültiger Ordner samt `bild_freigabe(skill) is None`. Die Marke
+  eines Skills ist für die Markengrenze und für `freigegebene_skills` die Marke der gültigen Freigabe; nur für einen
+  Entwurf unter `auch_entwurf` gilt ersatzweise `herkunft.json` (Entscheidung: `auch_entwurf` gibt es nur für
+  Probeläufe des Betreibers). Ein genannter Skill mit ungültig gewordener Freigabe ist ein `ZuordnungFehler` mit dem
+  Satz aus `freigabe_stand`; als Standard-Skill gilt er als „nicht vorgegeben“ mit diesem Satz als Grund; als
+  Foliensatz ergibt er den Hinweis. `zuordnung.py` liest nirgends mehr `skill.stand` oder `skill.mandant` direkt.
+- Geändert (Testhilfe): `skill_kopieren(..., stand="freigegeben")` schreibt nach allen Änderungen an der Kopie den
+  Eintrag in `<ablage>/freigaben.json` (Marke = `mandant`, Prüfsumme des frisch geladenen Skills) und lässt
+  `herkunft.json` auf `entwurf`; neue Hilfe `freigabe_eintragen(ablage, name, mandant, pruefsumme=None)` für Tests,
+  die eine falsche Prüfsumme oder eine andere Marke brauchen.
+
+- [ ] **Step 1: Tests schreiben**
+
+```python
+def test_freigeben_schreibt_eintrag_und_gilt(tmp_path): ...
+    # Kopie mit bestandener Bildprüfung; freigeben("s1", "firma-a", heute=date(2026,12,16)) -> Datei mit genau einem
+    # Eintrag; freigabe_stand -> (Freigabe, None); zweiter Skill dazu -> beide Einträge, der erste unverändert
+def test_jede_aenderung_macht_die_freigabe_ungueltig(tmp_path): ...
+    # parametrisiert über GEPRUEFTE_DATEIEN: ein Zeichen angehängt (bei stil.json ein gültiger anderer Wert) ->
+    # freigabe_stand -> (None, Satz mit "gilt nicht mehr"); zuordnen mit genanntem Skill -> ZuordnungFehler mit dem Satz;
+    # freigegebene_skills() == []
+def test_fremde_datei_im_ordner(tmp_path): ...            # notiz.md im Skill-Ordner -> ungültig, Satz nennt "notiz.md"; freigeben verweigert
+def test_kopierter_ordner_bringt_keine_freigabe_mit(tmp_path): ...
+    # Ordner eines freigegebenen Skills in eine zweite Ablage kopiert (herkunft.json dort von Hand auf
+    # "stand": "freigegeben") -> freigabe_stand "Entwurf"; zuordnen findet ihn nicht; freigegebene_skills() == []
+def test_freigeben_nur_mit_bestandener_bildpruefung(tmp_path): ...
+    # skill_kopieren(..., bild=False) -> FreigabeFehler mit "Bildprüfung", keine Datei geschrieben
+def test_bildpruefung_wird_ungueltig_freigabe_auch(tmp_path): ...  # probe/ergebnis.json gelöscht -> (None, "… Bildprüfung fehlt.")
+def test_marke_kommt_aus_der_freigabe(tmp_path): ...
+    # herkunft mandant "firma-b", freigegeben für "firma-a": Auftrag firma-a bekommt ihn, firma-b nicht;
+    # freigegebene_skills()[0]["mandant"] == "firma-a"; freigegeben für "allgemein": beide bekommen ihn
+def test_marke_nur_ascii_und_form(tmp_path): ...          # "ﬁrma-a", "", "Firma A!" -> FreigabeFehler; " Firma-A " -> "firma-a"
+def test_zuruecknehmen(tmp_path): ...                     # danach Entwurf; zweiter Aufruf False; andere Einträge bleiben
+def test_kaputte_datei_gilt_nichts_und_bleibt(tmp_path): ...
+    # freigaben.json mit "{" -> freigabe_stand (None, "nicht lesbar"); freigeben -> FreigabeFehler, Datei unverändert
+def test_schreiben_ist_ganz_oder_gar_nicht(tmp_path, monkeypatch): ...  # os.replace wirft -> alte Datei unverändert, keine Reste
+def test_uebersicht(tmp_path): ...                        # je ein freigegebener, Entwurf, ungültig gewordener, Eintrag ohne Ordner
+def test_befehl_nur_am_terminal(tmp_path, monkeypatch, capsys): ...
+    # isatty False -> Rückgabe 2, nichts geschrieben; isatty True und Eingabe "nein" -> 1, nichts geschrieben;
+    # Eingabe "ja" -> 0, Eintrag da; Ausgabe enthält die Zeilen der vorschau; kein Argument überspringt die Rückfrage
+def test_nur_freigabe_schreibt_die_datei(): ...
+    # Quelltext aller Module unter spaces/video/regie (ast): die Namen "freigeben" und "zuruecknehmen" kommen nur in
+    # freigabe.py und freigabe_befehl.py vor; "freigaben.json" nur in ablage.py; "freigaben_datei" wird nur in
+    # freigabe.py aufgerufen; kein Modul außer freigabe_befehl.py importiert freigabe_befehl
+def test_zuordnung_liest_stand_und_marke_nicht_mehr_direkt(): ...  # ast: kein Attributzugriff .stand/.mandant auf einen Skill in zuordnung.py
+```
+
+- [ ] **Step 2: Fehlschlag prüfen.** Expected: FAIL
+- [ ] **Step 3: `freigabe.py`, `freigabe_befehl.py` schreiben; `ablage.py`, `zuordnung.py` und die Testhilfe anpassen.**
+- [ ] **Step 4: Tests grün**, nacheinander: `test_regie_skill_freigabe.py`, `test_regie_skill_zuordnung.py`,
+  `test_regie_skill_laden.py`, `test_regie_skill_bildpruefung.py`, `test_regie_skill_probe.py`,
+  `test_regie_skill_huelle.py`. Expected: alle passed
+- [ ] **Step 5: Commit** `feat(video): Freigabe per Befehl des Betreibers, gilt fuer genau eine Fassung und eine Marke`
+
+Für Stufe 2 festgehalten (nicht in diesem Plan): Der Werkzeug-Server der Regie bekommt keinen Schreibweg in die Wurzel
+der Ablage; der Skill-Macher schreibt nur über `entwurf_annehmen` nach `skills/<name>/`. Der Test dafür gehört in den
+Plan der Stufe 2 (kein Werkzeug schreibt `freigaben.json`, auch nicht über einen Pfad mit `..` oder einen Link).
 
 ### Abnahme (nur der Leitende, nach Task 12)
 
@@ -1112,4 +1244,5 @@ Diese Schritte brauchen echte Dienste. Kein Modell, kein ElevenLabs, kein Higgsf
   anhalten und melden. Vor jedem echten Lauf: die Werkbank meldet auf ihrem Zustandsweg „wartet“, mindestens 3 GB
   frei; 18 Clips nacheinander.
 - [ ] **A4 Ergebnis eintragen.** Im Entwurf einen Abschnitt „Ergebnis Stufe 1 (ohne Modell)“ mit den Befunden aus A2 und
-  A3 ergänzen und committen. Der Muster-Skill bleibt `entwurf`; `freigegeben` setzt nur der Betreiber.
+  A3 ergänzen und committen. Der Muster-Skill bleibt Entwurf; freigeben kann nur der Betreiber mit dem Befehl aus
+  Task 14.

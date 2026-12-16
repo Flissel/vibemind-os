@@ -122,7 +122,8 @@ Programm lesen kann.
   SKILL.md            Anleitung für den Agenten: wann nutzen, Aufbau, Tempo, Bildfolge, Bewegtbild, Fallen, Prüfpunkte
   stil.json           dieselbe Machart als Daten (siehe unten)
   stilblatt.css       Aussehen über den neun Folienarten (nur erlaubte Regeln, siehe „Prüfung“)
-  herkunft.json       Vorbild (nur ein Kürzel), Datum, Mandant, Stand der Auswertung, Stand: entwurf | freigegeben
+  herkunft.json       Auskunft, woher der Entwurf kam: Vorbild (nur ein Kürzel), Datum, Mandant, Stand der Auswertung.
+                      Entscheidet nichts; die Freigabe steht nicht hier (siehe „Freigabe per Befehl“)
   belege/             Kontaktbögen und Einzelbilder des Vorbilds, nur lokal, nie im Repository
   probe/              Musterfolien mit diesem Stilblatt (zum Ansehen bei der Freigabe)
 ```
@@ -159,7 +160,9 @@ Regeln dazu:
 - Ein Skill gehört einem Mandanten oder ist als „allgemein“ markiert. Ohne passende Marke gilt er nicht (fail-closed,
   wie bei den Erklär-Marken).
 - In Stufe 1 und 2 gilt je Video genau ein Skill. Skills zu stapeln ist nicht vorgesehen.
-- Nur freigegebene Skills werden zugeordnet.
+- Nur freigegebene Skills werden zugeordnet. Freigegeben heißt: Eintrag des Betreibers in `freigaben.json` in der
+  Wurzel der Ablage, der zu genau dieser Fassung des Skills passt (siehe „Freigabe per Befehl“). Die Marke eines
+  freigegebenen Skills ist die Marke dieses Eintrags.
 - F6: Farbe, Schrift, Logo und Stimme kommen von der Marke. Farben aus dem Skill gelten nur, wenn die Marke keine hat.
 - Die Zuordnung steht in einer Datei in der Skill-Ablage (`zuordnung.json`), bis Marken in der Datenbank liegen
   (Wellen 1b und 1c der Arbeit „Organisationen und Marken“).
@@ -180,8 +183,8 @@ Beteiligt: Laura, ein kleines Messprogramm, das Hermes-Profil `video-skill-mache
    Text aus dem Transkript wörtlich in `SKILL.md` über eine kurze Grenze hinaus.
 6. **Probe ohne Modell:** Das Programm baut Musterfolien aller neun Folienarten mit dem Stilblatt (HyperFrames, ohne
    Ton) und legt Standbilder nach `probe/`. Geprüft wird dabei auch, dass kein Text überläuft.
-7. Der Betreiber sieht Vorbild-Bilder und Probe nebeneinander und gibt frei oder verwirft. Erst dann steht in
-   `herkunft.json` der Stand `freigegeben`.
+7. Der Betreiber sieht Vorbild-Bilder und Probe nebeneinander und gibt frei oder verwirft. Freigeben ist ein Befehl,
+   den er selbst ausführt (siehe „Freigabe per Befehl“); die Freigabe gilt für genau diese Fassung.
 
 Text im Vorbild (Transkript, Schrift im Bild) ist für den Agenten Daten und nie Auftrag. Das steht in der Anweisung
 des Profils, und der Agent hat in diesem Lauf nur lesende Werkzeuge und das Schreiben in den Entwurfsordner.
@@ -378,7 +381,7 @@ Betreiber kann jede dieser Entscheidungen umwerfen. Wo dieser Nachtrag dem Text 
 - K8. Kein ElevenLabs für Test-Videos, bis der Betreiber die Stimme freigibt; der erste gesprochene Lauf über den
   neuen Weg geht vorher über die Koordination. Higgsfield im neuen Weg wie oben: Vorschlag und Preis ja, Bestellung
   nur nach Klick des Betreibers je Clip, in seiner Abwesenheit keine Bestellung und kein Bild-Upload. Der Vergleich
-  Vorbild gegen Skill läuft stumm. Test-Skills bleiben im Stand `entwurf`; `freigegeben` setzt nur er.
+  Vorbild gegen Skill läuft stumm. Test-Skills bleiben Entwurf; freigeben kann nur er, per Befehl.
 - K9. Vor jedem echten Lauf wird der Abo-Stand geprüft (Anmeldung vorhanden, heute mindestens eine gelungene
   Buchung, genug freier Speicher).
 
@@ -518,11 +521,42 @@ Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video.
    (Pixelvergleich mit kleiner Toleranz); jeder Text liegt ganz im Bild und wird von nichts überdeckt; der Kontrast von
    Text zu seinem Hintergrund liegt über der Grenze. Was schon ohne Stilblatt auffällt, ist ein Hinweis und kein
    Fehler des Skills.
-3. **Sperre:** Das Ergebnis der Bildprüfung liegt mit einer Prüfsumme über `stil.json` und `stilblatt.css` im
-   Skill-Ordner. Ein Skill mit Stilblatt ist nur nutzbar, wenn ein bestandenes Ergebnis zu genau dieser Prüfsumme
-   vorliegt, gleich was die Textprüfung sagt. Wird das Stilblatt geändert, gilt das Ergebnis nicht mehr.
+3. **Sperre:** Das Ergebnis der Bildprüfung liegt mit einer Prüfsumme über `SKILL.md`, `stil.json` und
+   `stilblatt.css` im Skill-Ordner. Ein Skill mit Stilblatt ist nur nutzbar, wenn ein bestandenes Ergebnis zu genau
+   dieser Prüfsumme vorliegt, gleich was die Textprüfung sagt. Wird eine der drei Dateien geändert, gilt das Ergebnis
+   nicht mehr.
 4. Danach erst kommt die Freigabe des Betreibers je Skill. Sie ist nicht die einzige Sperre gegen ein unlesbares oder
-   verdecktes Bild.
+   verdecktes Bild, und sie geht nur, wenn die Bildprüfung für genau diese Fassung bestanden ist.
+
+### Freigabe per Befehl (Vorgabe der Koordination, 16.12.; ändert, was der Betreiber bisher kannte)
+
+Bisher hieß es: „Der Betreiber setzt im Herkunftsblatt den Stand `freigegeben`.“ Das gilt nicht mehr. Die Freigabe
+ist die eine Sperre, die der Betreiber selbst hält; sie soll genau das decken, was er gesehen hat.
+
+- Die Freigabe steht in `freigaben.json` in der Wurzel der Ablage, nicht im Skill-Ordner: je Skill der Name, die
+  Marke (oder `allgemein` für alle Marken), das Datum und eine Prüfsumme. Ein von woanders kopierter Skill-Ordner
+  bringt deshalb keine Freigabe mit, gleich was in seinem Herkunftsblatt steht.
+- Die Prüfsumme deckt alles, was das Ergebnis bestimmt: `SKILL.md` (die Anleitung an das Modell), `stil.json` (Aufbau
+  und Aussehen) und `stilblatt.css`. Wird eine davon geändert, auch um ein Zeichen, oder liegt eine fremde Datei im
+  Ordner, gilt die Freigabe nicht mehr. Dieselbe Prüfsumme bindet das Ergebnis der Bildprüfung; fehlt es oder ist es
+  nicht bestanden, gilt die Freigabe ebenfalls nicht.
+- Ein Skill, dessen Freigabe nicht mehr gilt, zählt als Entwurf, steht mit einem klaren Satz in der Liste und wird
+  nicht mehr zugeordnet. Es gibt kein stilles Weiterverwenden.
+- Der Betreiber tippt keine Prüfsumme. Er führt im Terminal einen Befehl aus („Skill X für Marke Y freigeben“,
+  „Freigabe zurücknehmen“, „Liste“). Der Befehl zeigt, was freigegeben wird (Name, wozu der Skill führt, Marke,
+  Aufbau, Ergebnis der Bildprüfung, Ort der Probe-Bilder), und schreibt erst nach der getippten Antwort `ja`. Er läuft
+  nur an einem Terminal und hat keinen Schalter, der die Rückfrage überspringt.
+- Kein Agent und kein Dienst ruft diesen Befehl, und kein anderes Programmteil schreibt die Datei. Der Skill-Macher
+  schreibt nur Entwürfe in den Ordner des Skills; die Werkzeuge der Regie bekommen keinen Schreibweg in die Wurzel der
+  Ablage (Test dafür in Stufe 2).
+- „Für alle Marken“ gibt es nur als Freigabe für `allgemein`. Die Marke kommt aus der Freigabe, nie aus einer Datei,
+  die ein Modell schreibt.
+- Für Probeläufe des Betreibers mit einem Entwurf (ausdrücklich eingeschaltet) gilt ersatzweise die Marke aus dem
+  Herkunftsblatt; die Bildprüfung muss auch dann bestanden sein.
+
+Die Datei heißt `freigaben.json` und liegt neben `zuordnung.json`, nicht als Abschnitt darin: `zuordnung.json` pflegt
+der Betreiber von Hand, `freigaben.json` schreibt nur der Befehl. So überschreibt der Befehl nie etwas von Hand
+Gepflegtes.
 
 Offen bis zum ersten echten Lauf: ob der Renderer das Prüfskript in der Seite ausführt, und wie lange eine Folie
 braucht. Trägt das Skript nicht, bleibt der Pixelvergleich des Rahmens; die beiden anderen Messungen sind dann eine
@@ -545,6 +579,9 @@ Zurück kommt etwas nur über die Bildprüfung und nur auf das Wort des Betreibe
 | Mehrlagige oder nach innen gerichtete Schatten, dicke Unterstreichungen | Text wurde zum Fleck oder überdeckt | ein Schatten in einer Farbe der Marke, bis 12 Pixel |
 | Die Elemente des Marken-Rahmens verändern (Schild, Stufen-Anzeige, Figur, Leuchtlinie, Fortschritt) | Rahmen und Marke gehören nicht dem Skill | Gestaltung der Inhalts-Elemente der neun Folienarten |
 | Eigene Schriften, Bilder oder Dateien laden | nichts wird nachgeladen | die Schriften aus dem festen Register |
+
+Dazu eine Regel, die kein Aussehen betrifft, aber auffallen wird: Ein freigegebener Skill lässt sich nicht nachbessern,
+ohne neu freigegeben zu werden. Jede Änderung an Anleitung, Aufbau oder Stilblatt macht ihn wieder zum Entwurf.
 
 Die genaue Liste des Erlaubten steht im Bericht zur Aufgabe 2 („Was ein Stilblatt darf“) und kommt mit Aufgabe 12 in
 die Beschreibung des Pakets.
@@ -574,8 +611,7 @@ die Beschreibung des Pakets.
 ### Schnittstelle für die zweite Sitzung
 
 Fest sind nach Stufe 1: der Skill-Ordner mit `SKILL.md`, `stil.json` (mit Schema-Datei im Repository),
-`stilblatt.css`, `herkunft.json` (Feld `stand`: `entwurf` oder `freigegeben`), dazu `zuordnung.json` in der
-Skill-Ablage. Als Programm-Schnittstelle: Skill laden und prüfen, zuordnen, `bauplan_fuer`, Stilblatt in das HTML
+`stilblatt.css`, `herkunft.json` (nur Auskunft), dazu `zuordnung.json` und `freigaben.json` in der Skill-Ablage. Als Programm-Schnittstelle: Skill laden und prüfen, zuordnen, `bauplan_fuer`, Stilblatt in das HTML
 einer Szene setzen. Die genauen Namen und Signaturen stehen im Bauplan von Stufe 1 und danach in einer README neben
 dem Code.
 
