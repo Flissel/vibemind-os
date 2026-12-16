@@ -125,8 +125,11 @@ Programm lesen kann.
   herkunft.json       Auskunft, woher der Entwurf kam: Vorbild (nur ein Kürzel), Datum, Mandant, Stand der Auswertung.
                       Entscheidet nichts; die Freigabe steht nicht hier (siehe „Freigabe per Befehl“)
   belege/             Kontaktbögen und Einzelbilder des Vorbilds, nur lokal, nie im Repository
-  probe/              Musterfolien mit diesem Stilblatt (zum Ansehen bei der Freigabe)
 ```
+
+Die Musterfolien mit diesem Stilblatt und das Ergebnis der Bildprüfung liegen nicht im Skill-Ordner, sondern in
+der Wurzel der Ablage unter `bildpruefung/<skill-name>/` (zum Ansehen bei der Freigabe). Grund: Ein Skill-Ordner
+ist fremde Eingabe, ein Prüfergebnis darin ließe sich mitliefern.
 
 `stil.json` (Felder; jeder Wert trägt eine Herkunft: `gemessen`, `gesehen` oder `geschlossen`):
 
@@ -182,7 +185,8 @@ Beteiligt: Laura, ein kleines Messprogramm, das Hermes-Profil `video-skill-mache
    Folienvorlagen und CSS-Variablen, kein `url()`, kein `@import`, keine Adressen); Kontrast von Text zu Grund; kein
    Text aus dem Transkript wörtlich in `SKILL.md` über eine kurze Grenze hinaus.
 6. **Probe ohne Modell:** Das Programm baut Musterfolien aller neun Folienarten mit dem Stilblatt (HyperFrames, ohne
-   Ton) und legt Standbilder nach `probe/`. Geprüft wird dabei auch, dass kein Text überläuft.
+   Ton) und legt Standbilder nach `bildpruefung/<skill-name>/` in der Wurzel der Ablage. Geprüft wird dabei, was im
+   Bild entsteht (siehe „Stilblatt: zwei Stufen der Prüfung“).
 7. Der Betreiber sieht Vorbild-Bilder und Probe nebeneinander und gibt frei oder verwirft. Freigeben ist ein Befehl,
    den er selbst ausführt (siehe „Freigabe per Befehl“); die Freigabe gilt für genau diese Fassung.
 
@@ -508,21 +512,26 @@ Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video.
 
 1. **Textprüfung** (Erlaubnislisten für Eigenschaften, Funktionen, Wörter, Elemente, Klassen, dazu eine
    Kontrast-Rechnung auf den Farbvariablen). Grundsatz: lieber enger erlauben als genauer rechnen, und wo das nicht
-   reicht, die Funktion streichen statt begrenzen. Stand nach zwei Prüfrunden (16.12.): Zeitkurven nur aus einer
-   festen Liste benannter Kurven; Einblendungen laufen einmal vorwärts und haben nur einen Startzustand (ein Schritt
-   `from`), Deckkraft und Verschiebung gibt es nur dort; keine Pseudo-Elemente, kein Drehen, keine
-   Geschwister-Selektoren; Farben nur über die Farbvariablen der Marke; ein Hintergrund oder Schatten, dessen Farbe
-   sich nicht sicher bestimmen lässt, fällt durch; die Elemente des Marken-Rahmens und die Szenen-Hüllen darf ein
-   Stilblatt nicht direkt ansprechen. Sie wird nicht zu einem Wettlauf gegen Umgehungen ausgebaut: Findet eine
-   weitere Prüfrunde wieder ein Stilblatt, das Firmenname oder Logo verdeckt oder Text abschneidet, gibt es keine
-   weitere Textrunde, sondern die Bildprüfung wird vorgezogen.
+   reicht, die Funktion streichen statt begrenzen. Stand nach drei Prüfrunden und einer Streich-Runde (16.12.):
+   Zeitkurven nur aus einer festen Liste benannter Kurven; Einblendungen laufen einmal vorwärts und haben nur einen
+   Startzustand (ein Schritt `from`), Deckkraft und Verschiebung gibt es nur dort; keine Pseudo-Elemente, kein
+   Drehen, keine Geschwister-Selektoren; Farben nur über die Farbvariablen der Marke; keine Schatten, keine
+   Rahmenbreite oder Rahmenart außer „kein Rahmen“, kein Schriftwechsel; die Elemente des Marken-Rahmens und die
+   Szenen-Hüllen darf ein Stilblatt nicht direkt ansprechen. Die Textprüfung ist damit geschlossen, als Vorfilter
+   und nicht als Sperre: Jede der drei Prüfrunden fand wieder ein Stilblatt, das Text verdeckt oder abschneidet.
+   Es gibt keine weitere Textrunde; neue Umgehungen sucht die Abnahme der Bildprüfung.
 2. **Bildprüfung** an den gerenderten Probe-Folien, ohne Modell und ohne Dienst: Jede der neun Folienarten wird mit
    und ohne Stilblatt gerendert, im Endzustand der Einblendung. Ein Programm misst: der Marken-Rahmen ist gleich
-   (Pixelvergleich mit kleiner Toleranz); jeder Text liegt ganz im Bild und wird von nichts überdeckt; der Kontrast von
-   Text zu seinem Hintergrund liegt über der Grenze. Was schon ohne Stilblatt auffällt, ist ein Hinweis und kein
-   Fehler des Skills.
+   (Pixelvergleich mit kleiner Toleranz, dazu Lage und Aussehen jedes Rahmen-Elements); jeder Text liegt ganz im
+   Bild und wird von nichts überdeckt; der Kontrast von Text zu seinem Hintergrund liegt über der Grenze, die
+   Deckkraft eingerechnet. Verglichen wird jedes Element mit sich selbst, in derselben Seite einmal mit
+   abgeschaltetem und einmal mit eingeschaltetem Stilblatt: Ein Befund zählt, wenn der Skill ein Element schlechter
+   macht. So verdeckt etwas, das schon ohne Stilblatt auffällt (ein Hinweis, kein Fehler des Skills), keinen Befund
+   des Skills.
 3. **Sperre:** Das Ergebnis der Bildprüfung liegt mit einer Prüfsumme über `SKILL.md`, `stil.json` und
-   `stilblatt.css` im Skill-Ordner. Ein Skill mit Stilblatt ist nur nutzbar, wenn ein bestandenes Ergebnis zu genau
+   `stilblatt.css` in der Wurzel der Ablage unter `bildpruefung/<skill-name>/`, nicht im Skill-Ordner: Die
+   Prüfsumme lässt sich aus den drei Dateien ausrechnen, ein Ergebnis im Skill-Ordner könnte also jemand von Hand
+   schreiben und mitliefern. Was im Skill-Ordner liegt, liest die Sperre nie. Ein Skill mit Stilblatt ist nur nutzbar, wenn ein bestandenes Ergebnis zu genau
    dieser Prüfsumme vorliegt, gleich was die Textprüfung sagt. Wird eine der drei Dateien geändert, gilt das Ergebnis
    nicht mehr.
 4. Danach erst kommt die Freigabe des Betreibers je Skill. Sie ist nicht die einzige Sperre gegen ein unlesbares oder
@@ -640,7 +649,8 @@ die Beschreibung des Pakets.
 ### Schnittstelle für die zweite Sitzung
 
 Fest sind nach Stufe 1: der Skill-Ordner mit `SKILL.md`, `stil.json` (mit Schema-Datei im Repository),
-`stilblatt.css`, `herkunft.json` (nur Auskunft), dazu `zuordnung.json` und `freigaben.json` in der Skill-Ablage. Als Programm-Schnittstelle: Skill laden und prüfen, zuordnen, `bauplan_fuer`, Stilblatt in das HTML
+`stilblatt.css`, `herkunft.json` (nur Auskunft), dazu `zuordnung.json`, `freigaben.json` und der Ordner
+`bildpruefung/` in der Skill-Ablage. Als Programm-Schnittstelle: Skill laden und prüfen, zuordnen, `bauplan_fuer`, Stilblatt in das HTML
 einer Szene setzen. Die genauen Namen und Signaturen stehen im Bauplan von Stufe 1 und danach in einer README neben
 dem Code.
 
