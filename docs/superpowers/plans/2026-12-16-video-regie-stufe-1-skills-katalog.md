@@ -460,8 +460,11 @@ def test_szene_passt(): ...
   `aussehen_waehlen(auftrag: Auftrag, zuordnung: Zuordnung, *, foliensatz_marke: str | None = None,
   wurzel: Path | None = None, auch_entwurf: bool = False) -> tuple[Skill | None, list[str]]` (Skill, dessen Stilblatt
   und Aussehen gilt, und Hinweise für den Bericht);
-  `MELDE_MAX = 100`; `freigegebene_skills(wurzel: Path | None = None) -> list[dict]` (`[{"name", "format",
-  "fuehrt_zu": <Text>}]`, `fuehrt_zu` ist der Satz `stil["fuehrt_zu"]["satz"]` als Text, höchstens 200 Zeichen; nur
+  `MELDE_MAX = 100`; `freigegebene_skills(wurzel: Path | None = None, *, mandant: str | None = None) -> list[dict]`
+  (`[{"name", "format", "fuehrt_zu": <Text>, "mandant"}]`, `fuehrt_zu` ist der Satz `stil["fuehrt_zu"]["satz"]` als
+  Text, höchstens 200 Zeichen; `mandant` ist `allgemein` oder die Kennung der Marke aus `herkunft.json`, nie aus
+  `SKILL.md`, `stil.json` oder `stilblatt.css`; mit Schlüsselwort `mandant` nur die Skills dieser Marke und
+  `allgemein`; Skill-Namen sind über alle Marken eindeutig; nur
   Stand `freigegeben`, nach Name sortiert, nie Inhalte; mehr als `MELDE_MAX` Einträge → `ZuordnungFehler`. Genau diese
   Form nimmt `spaces.marketing.claw.video_setup.foliensaetze_melden` der Arbeit am Setup; der Aufruf dorthin kommt in
   Stufe 2).
@@ -520,8 +523,8 @@ def test_aussehen_hauswert_und_unbekannt(tmp_path): ...
     # foliensatz_marke "standard" -> zugeordneter Skill, keine Hinweise; "fehlt-x" -> zugeordneter Skill,
     # Hinweis beginnt mit "Foliensatz fehlt-x nicht vorgegeben"
 def test_freigegebene_skills_ohne_inhalte(tmp_path): ...
-    # ein freigegebener, ein Entwurf -> genau ein Eintrag, Schlüssel == {"name", "format", "fuehrt_zu"},
-    # eintrag["fuehrt_zu"] == stil["fuehrt_zu"]["satz"] (str)
+    # ein freigegebener, ein Entwurf -> genau ein Eintrag, Schlüssel == {"name", "format", "fuehrt_zu", "mandant"},
+    # eintrag["fuehrt_zu"] == stil["fuehrt_zu"]["satz"] (str); eintrag["mandant"] kommt aus herkunft.json
 def test_freigegebene_skills_obergrenze(tmp_path): ...    # 101 freigegebene -> ZuordnungFehler mit "100"
 ```
 

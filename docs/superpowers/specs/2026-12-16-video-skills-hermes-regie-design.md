@@ -426,9 +426,18 @@ Video macht. Diese Arbeit baut darauf, sobald es das gibt:
   zugeordneten Skills, dann das heutige Aussehen. Die Form (Bauplan) kommt immer vom zugeordneten Skill; die Marke
   tauscht nur das Aussehen. F6 gilt weiter: Farbe, Schrift und Logo der Marke gewinnen auch gegen einen gewählten
   Foliensatz. Damit die Markenseite Foliensätze anbieten kann, meldet der PC der API die Namen der freigegebenen
-  Skills mit Format und `fuehrt_zu`, so wie heute die Stimmen. Nie Inhalte. Form der Meldung (abgestimmt): je Skill
-  genau `name`, `format` und `fuehrt_zu` als ein Text (der Satz, höchstens 200 Zeichen); eine Meldung ersetzt die
-  ganze Liste, ein ungültiger Eintrag lehnt die ganze Meldung ab, höchstens 100 Skills.
+  Skills mit Format und `fuehrt_zu`, so wie heute die Stimmen. Nie Inhalte. Form der Meldung (abgestimmt, 16.12.
+  um die Marke erweitert): je Skill genau `name`, `format`, `fuehrt_zu` als ein Text (der Satz, höchstens 200
+  Zeichen) und `mandant` (`allgemein` für einen Haus-Skill oder die Kennung der Marke, klein geschrieben, nur ASCII;
+  Pflichtfeld). Eine Meldung für alle Marken ersetzt die ganze Liste, ein ungültiger Eintrag lehnt die ganze Meldung
+  ab, höchstens 100 Skills. Skill-Namen sind über alle Marken eindeutig (ein Ordner je Name).
+- **Wer was sieht (Vorgabe der Koordination, 16.12.):** Eine Marke sieht und setzt nur eigene Skills und Haus-Skills;
+  gefiltert und geprüft wird in der Datenbank der Arbeit am Setup. Ein Skill ohne Marke (`allgemein`) ist der einzige
+  Weg zu „für alle“. Die Marke in der Meldung kommt aus dem Herkunftsblatt `herkunft.json`: Das schreibt das Programm
+  bei der Annahme eines Entwurfs aus dem Auftrag des Betreibers, und der Betreiber setzt dort von Hand die Freigabe.
+  Sie kommt nie aus `SKILL.md`, `stil.json` oder `stilblatt.css`, die ein Modell schreibt. Die Markengrenze der
+  Zuordnung (Skill einer Marke ist für keine andere erreichbar) bleibt davon unabhängig bestehen; die Meldung ist nur
+  die Anzeige.
 - Abgestimmt mit der Arbeit am Setup (16.12.): `foliensatz` trägt entweder einen Wert des Hauses (`standard`,
   `erklaer`) oder den Namen eines freigegebenen Skills. Ein Wert des Hauses heißt für diesen Weg „die Marke gibt kein
   Stilblatt vor“. `standard` und `erklaer` sind deshalb als Skill-Namen gesperrt. Skill-Namen: Kleinbuchstaben,
@@ -495,10 +504,15 @@ Gibt es bei 3 mehr als einen Treffer, ist das ein Fehler mit klarem Satz und kei
 Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video. Es ist fremde Eingabe.
 
 1. **Textprüfung** (Erlaubnislisten für Eigenschaften, Funktionen, Wörter, Elemente, Klassen, dazu eine
-   Kontrast-Rechnung auf den Farbvariablen). Grundsatz: lieber enger erlauben als genauer rechnen. Zeitkurven nur aus
-   einer festen Liste benannter Kurven ohne Überschwingen; je Regel höchstens eine Verschiebung und eine Vergrößerung;
-   keine Farbwörter, die die Kontrast-Rechnung nicht auflösen kann; Keyframe-Schritte nur `from`, `to` und ganze
-   Prozentzahlen. Sie wird nicht zu einem Wettlauf gegen Umgehungen ausgebaut.
+   Kontrast-Rechnung auf den Farbvariablen). Grundsatz: lieber enger erlauben als genauer rechnen, und wo das nicht
+   reicht, die Funktion streichen statt begrenzen. Stand nach zwei Prüfrunden (16.12.): Zeitkurven nur aus einer
+   festen Liste benannter Kurven; Einblendungen laufen einmal vorwärts und haben nur einen Startzustand (ein Schritt
+   `from`), Deckkraft und Verschiebung gibt es nur dort; keine Pseudo-Elemente, kein Drehen, keine
+   Geschwister-Selektoren; Farben nur über die Farbvariablen der Marke; ein Hintergrund oder Schatten, dessen Farbe
+   sich nicht sicher bestimmen lässt, fällt durch; die Elemente des Marken-Rahmens und die Szenen-Hüllen darf ein
+   Stilblatt nicht direkt ansprechen. Sie wird nicht zu einem Wettlauf gegen Umgehungen ausgebaut: Findet eine
+   weitere Prüfrunde wieder ein Stilblatt, das Firmenname oder Logo verdeckt oder Text abschneidet, gibt es keine
+   weitere Textrunde, sondern die Bildprüfung wird vorgezogen.
 2. **Bildprüfung** an den gerenderten Probe-Folien, ohne Modell und ohne Dienst: Jede der neun Folienarten wird mit
    und ohne Stilblatt gerendert, im Endzustand der Einblendung. Ein Programm misst: der Marken-Rahmen ist gleich
    (Pixelvergleich mit kleiner Toleranz); jeder Text liegt ganz im Bild und wird von nichts überdeckt; der Kontrast von
@@ -513,6 +527,27 @@ Das Stilblatt eines Skills schreibt später ein Modell nach einem fremden Video.
 Offen bis zum ersten echten Lauf: ob der Renderer das Prüfskript in der Seite ausführt, und wie lange eine Folie
 braucht. Trägt das Skript nicht, bleibt der Pixelvergleich des Rahmens; die beiden anderen Messungen sind dann eine
 Bedingung vor der ersten Freigabe eines Skills.
+
+#### Was ein Skill derzeit nicht gestalten kann
+
+Für den Betreiber, zum Ansehen an den ersten Test-Videos. Jede Zeile ist eine bewusste Einschränkung der Textprüfung.
+Zurück kommt etwas nur über die Bildprüfung und nur auf das Wort des Betreibers.
+
+| Das geht nicht | Warum gesperrt | Was stattdessen geht |
+| --- | --- | --- |
+| Frei platzierte Zierbalken, Punkte, Flächen | konnten Firmenname und Logo verdecken | Linie als Rahmen an einem Inhalts-Element, bis 12 Pixel |
+| Bewegungen mit Zwischenstationen oder einem anderen Endzustand | Text blieb verschoben, vergrößert oder unsichtbar stehen | Einblendung aus einem Startzustand in den normalen Zustand, zusammen höchstens 2 Sekunden |
+| Wiederholte, rückwärts laufende oder federnde Bewegungen | machten den Startzustand dauerhaft oder schossen über das Bild hinaus | eine Einblendung, einmal, mit einer der fünf festen Zeitkurven |
+| Drehen | Text lief aus dem Bild | Verschieben bis 120 Pixel und eine Vergrößerung im Startzustand |
+| Eigene Farben | die Marke gewinnt bei Farbe; der Kontrast muss berechenbar sein | die Farben der Marke über ihre Farbvariablen; Farben des Skills gelten nur, wo die Marke nichts vorgibt |
+| Hintergründe fern der Grundfarbe, halb durchsichtige Flächen, Verläufe, Bilder | Text darauf wurde unlesbar oder der Kontrast war nicht bestimmbar | Hintergrund in einer Farbe der Marke, auf der alle Textfarben den Kontrast 4,5 halten |
+| Halbe Deckkraft an Elementen | summierte sich über verschachtelte Elemente bis zur Unsichtbarkeit | Deckkraft nur im Startzustand einer Einblendung |
+| Mehrlagige oder nach innen gerichtete Schatten, dicke Unterstreichungen | Text wurde zum Fleck oder überdeckt | ein Schatten in einer Farbe der Marke, bis 12 Pixel |
+| Die Elemente des Marken-Rahmens verändern (Schild, Stufen-Anzeige, Figur, Leuchtlinie, Fortschritt) | Rahmen und Marke gehören nicht dem Skill | Gestaltung der Inhalts-Elemente der neun Folienarten |
+| Eigene Schriften, Bilder oder Dateien laden | nichts wird nachgeladen | die Schriften aus dem festen Register |
+
+Die genaue Liste des Erlaubten steht im Bericht zur Aufgabe 2 („Was ein Stilblatt darf“) und kommt mit Aufgabe 12 in
+die Beschreibung des Pakets.
 
 ### Katalog
 
