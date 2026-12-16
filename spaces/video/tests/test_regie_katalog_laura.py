@@ -187,7 +187,22 @@ def test_auswertung_liefert_status_und_diagnose() -> None:
     diagnose = {"scene": {"status": "ok"}, "asr": {"status": "ok"}}
     client, _ = _client({("GET", "/assets/a1/analysis/latest"): (200, _json({
         "id": "r1", "asset_id": "a1", "status": "succeeded", "diagnostics": diagnose}))})
-    assert client.auswertung("a1") == {"status": "succeeded", "diagnostics": diagnose}
+    assert client.auswertung("a1") == {"id": "r1", "status": "succeeded", "diagnostics": diagnose}
+
+
+@pytest.mark.parametrize("antwort", [
+    pytest.param({"status": "running"}, id="fehlt"),
+    pytest.param({"id": None, "status": "running"}, id="null"),
+    pytest.param({"id": 7, "status": "running"}, id="zahl"),
+    pytest.param({"id": ["r1"], "status": "running"}, id="liste"),
+    pytest.param({"id": "", "status": "running"}, id="leer"),
+    pytest.param({"id": "..", "status": "running"}, id="punkte"),
+    pytest.param({"id": "r\n1", "status": "running"}, id="zeilenumbruch"),
+    pytest.param({"id": "r\x001", "status": "running"}, id="steuerzeichen"),
+])
+def test_auswertung_unbrauchbare_kennung_ist_none(antwort: dict) -> None:
+    client, _ = _client({("GET", "/assets/a1/analysis/latest"): (200, _json(antwort))})
+    assert client.auswertung("a1") == {"id": None, "status": "running", "diagnostics": {}}
 
 
 def test_lesende_methoden() -> None:

@@ -350,21 +350,37 @@ def _warten_auf_import(client: LauraClient, asset_id: str, zeitlimit_s: float, t
 
 def _warten_auf_auswertung(client: LauraClient, asset_id: str, zeitlimit_s: float, takt_s: float,
                            schlafen: Callable[[float], None], uhr: Callable[[], float]) -> dict:
+    """Ein letzter Lauf ``succeeded`` gilt sofort. Gibt es keinen oder ist der letzte ``failed``, wird genau einer
+    gestartet; jeder andere Stand (``queued``, ``running``, ...) wird abgewartet, nie ein zweiter gestartet.
+
+    Laura nennt eine Weile einen aelteren Lauf "letzten", bis der neue von einem Arbeiter aufgenommen ist. Deshalb
+    zaehlt beim Warten nur ein Lauf mit der Kennung des gestarteten (oder des schon laufenden) Laufs; jeder andere,
+    auch einer ohne Kennung, heisst weiter warten bis zum Zeitlimit.
+    """
     lauf = _lauf(_laura(client.auswertung, asset_id))
     if lauf is not None and lauf["status"] == FERTIG_STATUS:
         return lauf
-    if _kennung(_laura(client.auswertung_starten, asset_id)) is None:
-        raise MessFehler("Laura liefert für die Auswertung keine brauchbare Kennung.")
+    if lauf is None or lauf["status"] == ABBRUCH_STATUS:
+        gesucht = _kennung(_laura(client.auswertung_starten, asset_id))
+        if gesucht is None:
+            raise MessFehler("Laura liefert für die gestartete Auswertung keine brauchbare Kennung.")
+        lauf = None
+    else:
+        gesucht = _kennung(lauf.get("id"))
+        if gesucht is None:
+            raise MessFehler("Laura meldet eine laufende Auswertung ohne brauchbare Kennung; abgewartet wird nur ein "
+                             "Lauf, der sich erkennen lässt.")
     beginn = uhr()
     while True:
-        lauf = _lauf(_laura(client.auswertung, asset_id))
-        if lauf is not None and lauf["status"] == FERTIG_STATUS:
-            return lauf
-        if lauf is not None and lauf["status"] == ABBRUCH_STATUS:
-            raise MessFehler(f"Laura konnte das Video nicht auswerten ({_fehlertext(lauf.get('diagnostics'))}).")
+        if lauf is not None and _kennung(lauf.get("id")) == gesucht:
+            if lauf["status"] == FERTIG_STATUS:
+                return lauf
+            if lauf["status"] == ABBRUCH_STATUS:
+                raise MessFehler(f"Laura konnte das Video nicht auswerten ({_fehlertext(lauf.get('diagnostics'))}).")
         if uhr() - beginn >= zeitlimit_s:
             raise MessFehler(f"Laura hat die Auswertung nicht in {zeitlimit_s:g} Sekunden abgeschlossen.")
         schlafen(takt_s)
+        lauf = _lauf(_laura(client.auswertung, asset_id))
 
 
 def _ergebnisse_weg(ordner: Path) -> None:

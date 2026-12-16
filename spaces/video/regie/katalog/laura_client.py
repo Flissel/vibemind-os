@@ -299,7 +299,11 @@ class LauraClient:
         return self._text(antwort, "analysis_run_id", "POST", muster)
 
     def auswertung(self, asset_id: str) -> dict[str, Any] | None:
-        """``{"status", "diagnostics"}`` des letzten Laufs, ``None`` wenn es keinen gibt (404)."""
+        """``{"id", "status", "diagnostics"}`` des letzten Laufs, ``None`` wenn es keinen gibt (404).
+
+        ``id`` ist die Kennung des Laufs (dieselbe, die ``auswertung_starten`` liefert), wenn sie als Kennung taugt
+        (nicht leerer, druckbarer Text, nicht ``.`` oder ``..``); sonst ``None``. Eine fehlende oder unbrauchbare
+        ``id`` ist kein Fehler: der Aufrufer entscheidet."""
         muster = "/assets/{id}/analysis/latest"
         code, rumpf = self._anfrage("GET", f"/assets/{_kennung(asset_id)}/analysis/latest", muster)
         if code == 404:
@@ -311,7 +315,10 @@ class LauraClient:
         diagnose = antwort.get("diagnostics", {})
         if not isinstance(diagnose, dict):
             raise self._form("GET", muster)
-        return {"status": status, "diagnostics": diagnose}
+        kennung = antwort.get("id")
+        if not (isinstance(kennung, str) and kennung not in ("", ".", "..") and kennung.isprintable()):
+            kennung = None
+        return {"id": kennung, "status": status, "diagnostics": diagnose}
 
     def schnitte(self, asset_id: str) -> list[dict[str, Any]]:
         """Lauras Schnitte (shots) mit ``src_in_frame``, ``src_out_frame_exclusive``, ``method``; ungeprueft."""

@@ -38,7 +38,10 @@ SEGMENTE = [
     {"start_frame": 0, "end_frame": 280, "text": " ".join(["wort"] * 20)},
     {"start_frame": 280, "end_frame": 600, "text": "  ".join(["satz"] * 30) + "\n"},
 ]
-OK = {"status": "succeeded", "diagnostics": {"scene": {"status": "ok"}, "asr": {"status": "ok"}}}
+LAUF = "lauf-1"                                   # die Kennung, die FakeClient.auswertung_starten liefert
+DIAGNOSE_OK = {"scene": {"status": "ok"}, "asr": {"status": "ok"}}
+OK = {"id": LAUF, "status": "succeeded", "diagnostics": DIAGNOSE_OK}
+LAEUFT = {"id": LAUF, "status": "running", "diagnostics": {}}
 ASSET = {"rate_num": 30, "rate_den": 1, "duration_frames": 600}
 
 
@@ -50,7 +53,7 @@ class FakeClient:
                  transkript: object = None, asset: object = None, bilder: dict[int, object] | None = None,
                  fehler: dict[str, Exception] | None = None) -> None:
         self.phasen = list(phasen if phasen is not None else ["queued", "ready"])
-        self.laeufe = list(laeufe if laeufe is not None else [None, {"status": "running"}, OK])
+        self.laeufe = list(laeufe if laeufe is not None else [None, LAEUFT, OK])
         self.schnitte_wert = SCHNITTE if schnitte is None else schnitte
         self.transkript_wert = SEGMENTE if transkript is None else transkript
         self.asset_wert = dict(ASSET) if asset is None else asset
@@ -95,7 +98,7 @@ class FakeClient:
 
     def auswertung_starten(self, asset_id: str) -> str:
         self._ruf("auswertung_starten", asset_id)
-        return "lauf-1"
+        return LAUF
 
     def auswertung(self, asset_id: str) -> object:
         self._ruf("auswertung", asset_id)
@@ -278,7 +281,8 @@ def test_bild_frames_ordnet_nach_anfang_und_uebergeht_kaputte() -> None:
 def test_bekannte_phasen_und_zustaende_warten(tmp_path: Path) -> None:
     ordner = _eintrag(tmp_path)
     client = FakeClient(phasen=["queued", "verifying", "probing", "ready"],
-                        laeufe=[None, None, {"status": "queued"}, {"status": "irgendwas"}, OK])
+                        laeufe=[None, None, {"id": LAUF, "status": "queued"}, {"id": LAUF, "status": "irgendwas"},
+                                OK])
     _messen(ordner, client)
     assert client.namen().count("import_stand") == 4
     assert _quelle(ordner)["auswertung"] == "gemessen"
@@ -388,8 +392,9 @@ def test_laura_satz_wird_gesaeubert(tmp_path: Path) -> None:
 
 def test_auswertung_failed(tmp_path: Path) -> None:
     ordner = _eintrag(tmp_path)
-    gescheitert = {"status": "failed", "diagnostics": {"asr": {"status": "failed"}, "scene": {"status": "ok"}}}
-    satz = _scheitert(ordner, FakeClient(laeufe=[None, {"status": "running"}, gescheitert]))
+    gescheitert = {"id": LAUF, "status": "failed",
+                   "diagnostics": {"asr": {"status": "failed"}, "scene": {"status": "ok"}}}
+    satz = _scheitert(ordner, FakeClient(laeufe=[None, LAEUFT, gescheitert]))
     assert satz.startswith("Laura konnte das Video nicht auswerten (") and satz.endswith(").")
     assert "asr: failed" in satz
     assert _quelle(ordner)["auswertung"] == "fehler"
@@ -408,8 +413,93 @@ def test_zeitlimit(tmp_path: Path) -> None:
 
 def test_zeitlimit_der_auswertung(tmp_path: Path) -> None:
     ordner = _eintrag(tmp_path)
-    satz = _scheitert(ordner, FakeClient(laeufe=[None, {"status": "running"}]), zeitlimit_s=12.5)
+    satz = _scheitert(ordner, FakeClient(laeufe=[None, LAEUFT]), zeitlimit_s=12.5)
     assert satz.startswith("Laura hat ") and "nicht in 12.5 Sekunden" in satz
+
+
+# --- Welcher Lauf zaehlt -------------------------------------------------------------------------------------------
+# "Letzter Lauf" kann bei Laura eine Weile ein aelterer sein: ein neuer Lauf hat bis zum Start keine Startzeit. Nach
+# einem Start zaehlt deshalb nur ein Lauf mit der gelieferten Kennung; ein laufender Lauf wird abgewartet, nie ein
+# zweiter gestartet.
+
+
+def _lauf(kennung: object, status: str, diagnose: dict | None = None) -> dict:
+    return {"id": kennung, "status": status, "diagnostics": DIAGNOSE_OK if diagnose is None else diagnose}
+
+
+def test_alter_gescheiterter_lauf_nach_dem_start_zaehlt_nicht(tmp_path: Path) -> None:
+    ordner = _eintrag(tmp_path)
+    alt = _lauf("lauf-alt", "failed", {"asr": {"status": "failed"}})
+    client = FakeClient(laeufe=[alt, alt, alt, LAEUFT, OK])
+    _messen(ordner, client)
+    assert client.namen().count("auswertung_starten") == 1
+    assert client.namen().count("auswertung") == 5
+    assert _quelle(ordner)["auswertung"] == "gemessen"
+
+
+def test_laufender_lauf_wird_abgewartet_nicht_neu_gestartet(tmp_path: Path) -> None:
+    ordner = _eintrag(tmp_path)
+    laeuft = _lauf("lauf-da", "running", {})
+    client = FakeClient(laeufe=[laeuft, laeuft, _lauf("lauf-da", "succeeded")])
+    _messen(ordner, client)
+    assert "auswertung_starten" not in client.namen()
+    assert _quelle(ordner)["auswertung"] == "gemessen"
+
+
+@pytest.mark.parametrize("status", ["queued", "irgendwas"])
+def test_wartender_lauf_wird_ebenso_abgewartet(tmp_path: Path, status: str) -> None:
+    ordner = _eintrag(tmp_path)
+    client = FakeClient(laeufe=[_lauf("lauf-da", status, {}), _lauf("lauf-da", "succeeded")])
+    _messen(ordner, client)
+    assert "auswertung_starten" not in client.namen()
+
+
+def test_gescheiterter_letzter_lauf_startet_genau_einmal(tmp_path: Path) -> None:
+    ordner = _eintrag(tmp_path)
+    client = FakeClient(laeufe=[_lauf("lauf-alt", "failed", {}), LAEUFT, OK])
+    _messen(ordner, client)
+    assert client.namen().count("auswertung_starten") == 1
+    assert _quelle(ordner)["auswertung"] == "gemessen"
+
+
+@pytest.mark.parametrize("kennung", [None, 7, "lauf-fremd"])
+def test_nach_dem_start_zaehlt_nur_die_eigene_kennung(tmp_path: Path, kennung: object) -> None:
+    ordner = _eintrag(tmp_path)
+    client = FakeClient(laeufe=[None, _lauf(kennung, "succeeded")])
+    satz = _scheitert(ordner, client, zeitlimit_s=20)
+    assert satz == "Laura hat die Auswertung nicht in 20 Sekunden abgeschlossen."
+    assert client.namen().count("auswertung_starten") == 1
+    assert "transkript" not in client.namen()
+    assert _quelle(ordner)["auswertung"] == "fehler"
+    assert not (ordner / "messung.json").exists()
+
+
+def test_fremder_gescheiterter_lauf_nach_dem_start_ist_kein_fehlschlag(tmp_path: Path) -> None:
+    ordner = _eintrag(tmp_path)
+    satz = _scheitert(ordner, FakeClient(laeufe=[None, _lauf("lauf-fremd", "failed", {})]), zeitlimit_s=20)
+    assert "nicht in 20 Sekunden" in satz and "nicht auswerten" not in satz
+
+
+def test_laufender_lauf_ohne_kennung_wird_nicht_geraten(tmp_path: Path) -> None:
+    ordner = _eintrag(tmp_path)
+    client = FakeClient(laeufe=[_lauf(None, "running", {}), _lauf(None, "succeeded")])
+    satz = _scheitert(ordner, client)
+    assert "Kennung" in satz
+    assert "auswertung_starten" not in client.namen()
+    assert client.namen().count("auswertung") == 1
+    assert _quelle(ordner)["auswertung"] == "fehler"
+
+
+def test_laufender_lauf_wird_von_einem_anderen_verdeckt(tmp_path: Path) -> None:
+    ordner = _eintrag(tmp_path)
+    da = _lauf("lauf-da", "running", {})
+    anderer = _lauf("lauf-anderer", "succeeded")
+    client = FakeClient(laeufe=[da, anderer, anderer, _lauf("lauf-da", "succeeded")])
+    _messen(ordner, client)
+    assert "auswertung_starten" not in client.namen()
+    assert client.namen().count("auswertung") == 4
+    assert _quelle(ordner)["auswertung"] == "gemessen"
+    _scheitert(ordner, FakeClient(phasen=["ready"], laeufe=[da, anderer]), zeitlimit_s=20)
 
 
 # --- Zweiter Lauf -------------------------------------------------------------------------------------------------
