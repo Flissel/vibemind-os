@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "herkunft.json eines Video-Skills",
+  "description": "Den Stand freigegeben setzt nur der Betreiber von Hand. mandant ist allgemein oder ein Mandant.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "vorbild",
+    "datum",
+    "mandant",
+    "auswertung",
+    "stand"
+  ],
+  "properties": {
+    "vorbild": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^(erklaer|reel|podcast)-[0-9]{3}$"
+    },
+    "datum": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "mandant": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"
+    },
+    "auswertung": {
+      "enum": [
+        "keine",
+        "gemessen",
+        "fehler"
+      ]
+    },
+    "stand": {
+      "enum": [
+        "entwurf",
+        "freigegeben"
+      ]
+    },
+    "grund": {
+      "type": "string",
+      "maxLength": 1000
+    }
+  }
+}
