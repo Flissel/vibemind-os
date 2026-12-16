@@ -1,15 +1,20 @@
-"""Video-Setup je Marke (Plan 2026-12-16-video-setup-je-marke, Aufgabe 2): Lesen, Speichern, Melden, ohne echte DB -
-FalscheDB wie test_video_api."""
+"""Video-Setup je Marke (Plan 2026-12-16-video-setup-je-marke, Aufgaben 2 und 3): Lesen, Speichern, Melden, Figuren
+hochladen, Hoerprobe durchreichen, ohne echte DB - FalscheDB wie test_video_api. Nie ein echter Abruf: die Hoerprobe
+bekommt ein nachgebautes oeffnen."""
+import hashlib
+import io
 import json
 import logging
 import re
+import urllib.error
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from PIL import Image
 from starlette.routing import Match
 
-from spaces.marketing.api import server, video_setup
+from spaces.marketing.api import medienablage, server, video_setup
 from spaces.marketing.sync import _db
 from spaces.marketing.tests.test_pult_api import FalscheDB
 
@@ -74,6 +79,7 @@ def test_pult_ohne_schluessel_401(db, c):
     ("POST", "/api/werkbank/arbeiter/figur-vorschlag"),
     ("POST", "/api/werkbank/arbeiter/video-setup/vibemind/skill"),
     ("GET", "/api/pult/video-setup/vibemind"), ("POST", "/api/pult/video-setup/vibemind"),
+    ("GET", "/api/werkbank/arbeiter/figuren/eule/zu"),
 ])
 def test_jeder_weg_trifft_dieses_modul(methode, pfad):
     # gleiches prefix wie werkbank.arbeiter_router: der erste volle Treffer in der echten App muss hier liegen
@@ -383,3 +389,425 @@ def test_fuer_arbeit_liest_setup(db):
 def test_fuer_arbeit_wirft_nie(db, mandant, antwort):
     db.antworten = antwort
     assert video_setup.fuer_arbeit(mandant) is None
+
+
+# --- Figuren hochladen (Aufgabe 3) -------------------------------------------------------------------------------------
+
+FASSUNG = re.compile(r"[0-9a-f]{64}")
+
+
+def _png(kante: int = 800, hoehe: int | None = None, farbe=(200, 30, 30, 255)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGBA", (kante, hoehe or kante), farbe).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _jpg_mit_exif() -> bytes:
+    exif = Image.Exif()
+    exif[0x010F] = "Probekamera"                 # Hersteller
+    exif[0x0110] = "Modell Ortungsfoto"          # Modell
+    buf = io.BytesIO()
+    Image.new("RGB", (700, 700), (10, 120, 200)).save(buf, "JPEG", exif=exif.tobytes())
+    return buf.getvalue()
+
+
+def _bild(roh: bytes) -> Image.Image:
+    bild = Image.open(io.BytesIO(roh))
+    bild.load()
+    return bild
+
+
+@pytest.fixture
+def ablage(tmp_path, monkeypatch):
+    wurzel = tmp_path / "ablage"
+    wurzel.mkdir()
+    monkeypatch.setenv(medienablage.ENV, str(wurzel))
+    for name in medienablage.FLACHE_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    return wurzel
+
+
+def _anlegen_sql(sql: str) -> list[str]:
+    treffer = re.search(r"marketing\.video_figur_anlegen\((.*)\) AS k", sql)
+    assert treffer, sql
+    return [t.strip() for t in treffer.group(1).split(", ")]
+
+
+def test_figur_drei_bilder(db, ablage):
+    roh = [_png(farbe=(i * 80, 10, 10, 255)) for i in range(3)]
+    db.antworten = [[], [{"k": "eule"}]]
+    f = video_setup.figur_anlegen("vibemind", "Eule", roh, "Betreiber")
+    assert f["kennung"] == "eule" and f["bilder"] == 3 and FASSUNG.fullmatch(f["fassung"])
+    ordner = ablage / "_figuren" / "eule"
+    dateien = [(ordner / f"{teil}.png").read_bytes() for teil in ("zu", "halb", "offen")]
+    for datei in dateien:
+        bild = _bild(datei)
+        assert bild.format == "PNG" and bild.size == (640, 640)
+    assert len(set(dateien)) == 3
+    # Fassung = SHA-256 ueber die drei Dateien in der Reihenfolge zu, halb, offen
+    assert f["fassung"] == hashlib.sha256(b"".join(dateien)).hexdigest()
+    assert sorted(p.name for p in ordner.iterdir()) == ["halb.png", "offen.png", "zu.png"]
+    assert _anlegen_sql(db.sql[1]) == ["'eule'", "'Eule'", "'vibemind'", "3::smallint", f"'{f['fassung']}'", "NULL",
+                                       "'Betreiber'"]
+    # die Belegung wurde vorher gelesen (Kennung und ihre Nachfolger)
+    assert "marketing.video_figuren" in db.sql[0] and "'eule'" in db.sql[0] and "'eule_2'" in db.sql[0]
+
+
+def test_figur_ein_bild_dreimal(db, ablage):
+    db.antworten = [[], [{"k": "eule"}]]
+    f = video_setup.figur_anlegen("vibemind", "Eule", [_png()], "Betreiber")
+    ordner = ablage / "_figuren" / "eule"
+    dateien = [(ordner / f"{teil}.png").read_bytes() for teil in ("zu", "halb", "offen")]
+    assert dateien[0] == dateien[1] == dateien[2] and f["bilder"] == 1
+    assert f["fassung"] == hashlib.sha256(dateien[0] * 3).hexdigest()
+    assert _anlegen_sql(db.sql[1])[3] == "1::smallint"
+
+
+@pytest.mark.parametrize("name, belegt, kennung", [
+    ("Eule Ärmel!", [], "eule_aermel"),
+    ("Eule", [{"kennung": "eule"}, {"kennung": "eule_2"}], "eule_3"),
+    ("Tux", [{"kennung": "tux"}], "tux_2"),
+    ("★ ★", [], "figur"),
+    ("E" * 60, [{"kennung": "e" * 30}], "e" * 28 + "_2"),
+])
+def test_figur_kennung_aus_dem_namen(db, ablage, name, belegt, kennung):
+    db.antworten = [belegt, [{"k": kennung}]]
+    assert video_setup.figur_anlegen("vibemind", name, [_png()], "Betreiber")["kennung"] == kennung
+    assert (ablage / "_figuren" / kennung / "zu.png").is_file()
+
+
+def test_figur_vorhandener_ordner_wird_nie_ueberschrieben(db, ablage):
+    # ein Ordner ohne Zeile (etwa von einem abgebrochenen Lauf) gilt als belegt; seine Dateien bleiben
+    alt = ablage / "_figuren" / "eule"
+    alt.mkdir(parents=True)
+    (alt / "zu.png").write_bytes(b"alt")
+    db.antworten = [[], [{"k": "eule_2"}]]
+    assert video_setup.figur_anlegen("vibemind", "Eule", [_png()], "Betreiber")["kennung"] == "eule_2"
+    assert (alt / "zu.png").read_bytes() == b"alt"
+
+
+@pytest.mark.parametrize("bilder", [[], [b""], [_png(), _png()], [_png()] * 4, "kein Bild", [_png(), b"", _png()]])
+def test_figur_leer_422(db, ablage, bilder):
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_anlegen("vibemind", "Eule", bilder, "Betreiber")
+    assert e.value.status_code == 422 and e.value.detail.startswith("Figuren: ")
+    assert not db.sql and not (ablage / "_figuren").exists()
+
+
+def test_figur_kein_bild_422(db, ablage):
+    # Text, der sich als PNG ausgibt (Name endet auf .png): erkannt wird am Inhalt
+    text_png = "zu.png: das ist nur Text".encode()
+    for roh in (text_png, b"\x89PNG\r\n\x1a\n" + b"kaputt" * 20, _png()[:200], b"GIF89a" + b"\x00" * 50):
+        with pytest.raises(HTTPException) as e:
+            video_setup.figur_bild_pruefen(roh)
+        assert e.value.status_code == 422
+    with pytest.raises(HTTPException):
+        video_setup.figur_anlegen("vibemind", "Eule", [text_png], "Betreiber")
+    assert not db.sql and not (ablage / "_figuren").exists()
+
+
+def test_figur_nicht_quadratisch_422(db, ablage):
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_bild_pruefen(_png(1000, 970))
+    assert e.value.status_code == 422
+    # bis 2 % Abweichung gilt als quadratisch
+    assert _bild(video_setup.figur_bild_pruefen(_png(1000, 985))).size == (640, 640)
+    # drei Bilder muessen gleich gross sein
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_anlegen("vibemind", "Eule", [_png(800), _png(800), _png(900)], "Betreiber")
+    assert e.value.status_code == 422 and not db.sql
+
+
+def test_figur_zu_gross_422(db, ablage):
+    assert video_setup.FIGUR_BYTES_MAX == 4 * 1024 * 1024 and video_setup.FIGUR_KANTE_MAX == 4096
+    assert video_setup.FIGUR_KANTE == 640
+    for roh in (_png()[:-12] + b"\x00" * video_setup.FIGUR_BYTES_MAX, _png(4097)):
+        with pytest.raises(HTTPException) as e:
+            video_setup.figur_bild_pruefen(roh)
+        assert e.value.status_code == 422
+    assert _bild(video_setup.figur_bild_pruefen(_png(4096))).size == (640, 640)
+
+
+def test_figur_ohne_aufnahmedaten(db, ablage):
+    roh = _jpg_mit_exif()
+    assert b"Probekamera" in roh and _bild(roh).getexif()
+    neu = video_setup.figur_bild_pruefen(roh)
+    bild = _bild(neu)
+    assert bild.format == "PNG" and bild.size == (640, 640)
+    assert not bild.getexif() and "exif" not in bild.info
+    assert b"Probekamera" not in neu and b"Ortungsfoto" not in neu and b"eXIf" not in neu
+    # nur der Bildinhalt, keine Text-Bloecke
+    assert set(bild.info) <= {"dpi"}
+
+
+@pytest.mark.parametrize("fehler, status", [
+    (RuntimeError("psql failed: ERROR:  Figuren: Höchstens 20 eigene Figuren je Marke."), 422),
+    (RuntimeError("psql failed: ERROR:  relation marketing.video_figuren does not exist"), 503),
+    (RuntimeError("psql failed: connection refused"), 503),
+])
+def test_figur_db_fehler_raeumt_dateien(db, ablage, fehler, status):
+    db.fehler = [None, fehler]
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_anlegen("vibemind", "Eule", [_png()] * 3, "Betreiber")
+    assert e.value.status_code == status
+    if status == 422:
+        assert e.value.detail == "Figuren: Höchstens 20 eigene Figuren je Marke."
+    assert list((ablage / "_figuren").iterdir()) == []
+
+
+def test_figur_ohne_ablage_503(db, monkeypatch):
+    monkeypatch.delenv(medienablage.ENV, raising=False)
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_anlegen("vibemind", "Eule", [_png()], "Betreiber")
+    assert e.value.status_code == 503 and not db.sql
+
+
+@pytest.mark.parametrize("mandant, name, von", [
+    ("Vibe Mind", "Eule", "Betreiber"), ("vibemind", "", "Betreiber"), ("vibemind", "   ", "Betreiber"),
+    ("vibemind", "x" * 61, "Betreiber"), ("vibemind", 5, "Betreiber"), ("vibemind", "Eule", ""),
+])
+def test_figur_angaben_422_ohne_sql(db, ablage, mandant, name, von):
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_anlegen(mandant, name, [_png()], von)
+    assert e.value.status_code == 422 and not db.sql and not (ablage / "_figuren").exists()
+
+
+def test_figur_freigabe(db):
+    db.antworten = [[{"n": 2}]]
+    assert video_setup.figur_freigabe("vibemind", "eule", False, "Betreiber") == 2
+    assert "marketing.video_figur_freigabe_setzen('eule', 'vibemind', FALSE, 'Betreiber') AS n" in db.sql[0]
+    for kennung, freigegeben in (("../x", True), ("Eule", True), ("eule", "ja"), ("eule", None)):
+        with pytest.raises(HTTPException) as e:
+            video_setup.figur_freigabe("vibemind", kennung, freigegeben, "Betreiber")
+        assert e.value.status_code == 422
+    assert len(db.sql) == 1
+
+
+def test_figur_freigabe_satz_der_datenbank(db):
+    db.fehler = [RuntimeError("psql failed: ERROR:  Figuren: Unbekannte Figur oder nicht die eigene.")]
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_freigabe("markeb", "eule", True, "Betreiber")
+    assert e.value.status_code == 422 and e.value.detail == "Figuren: Unbekannte Figur oder nicht die eigene."
+
+
+def test_figur_loeschen_entfernt_ordner_nach_der_datenbank(db, ablage):
+    ordner = ablage / "_figuren" / "eule"
+    ordner.mkdir(parents=True)
+    (ordner / "zu.png").write_bytes(_png())
+    # die Datenbank lehnt ab: der Ordner bleibt
+    db.fehler = [RuntimeError("psql failed: ERROR:  Figuren: Unbekannte Figur oder nicht die eigene.")]
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_loeschen("markeb", "eule", "Betreiber")
+    assert e.value.status_code == 422 and ordner.is_dir()
+    db.antworten = [[{"n": 1}]]
+    assert video_setup.figur_loeschen("vibemind", "eule", "Betreiber") == 1
+    assert "marketing.video_figur_loeschen('eule', 'vibemind', 'Betreiber') AS n" in db.sql[1]
+    assert not ordner.exists() and (ablage / "_figuren").is_dir()
+
+
+@pytest.mark.parametrize("kennung", ["../eule", "..", "", "Eule", "eule/zu", "e" * 31, None])
+def test_figur_loeschen_ungueltige_kennung_ohne_sql(db, ablage, kennung):
+    nachbar = ablage / "_figuren" / "eule"
+    nachbar.mkdir(parents=True)
+    with pytest.raises(HTTPException) as e:
+        video_setup.figur_loeschen("vibemind", kennung, "Betreiber")
+    assert e.value.status_code == 422 and not db.sql and nachbar.is_dir()
+
+
+def test_vorschlag_stand(db):
+    db.antworten = [[{"ok": True}], [{"ok": False}]]
+    assert video_setup.vorschlag_stand("vibemind", VID, "verworfen", "Betreiber") is True
+    assert (f"marketing.video_figur_vorschlag_stand('{VID}'::uuid, 'vibemind', 'verworfen', 'Betreiber') AS ok"
+            in db.sql[0])
+    assert video_setup.vorschlag_stand("vibemind", VID, "verworfen", "Betreiber") is False
+    with pytest.raises(HTTPException) as e:
+        video_setup.vorschlag_stand("vibemind", "keine-uuid", "verworfen", "Betreiber")
+    assert e.value.status_code == 422 and len(db.sql) == 2
+
+
+# --- Arbeiter: Figurbild --------------------------------------------------------------------------------------------
+
+def test_figur_bild_route_nur_ablage(db, c, ablage):
+    ordner = ablage / "_figuren" / "eule"
+    ordner.mkdir(parents=True)
+    (ordner / "halb.png").write_bytes(_png(640))
+    db.antworten = [[{"quelle": "ablage"}]]
+    r = c.get("/api/werkbank/arbeiter/figuren/eule/halb", headers=B)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    assert r.content == (ordner / "halb.png").read_bytes()
+    assert "marketing.video_figuren" in db.sql[0] and "'eule'" in db.sql[0]
+    # eine Figur des Hauses kommt aus dem Repository, nie ueber diese Route
+    db.antworten = [[{"quelle": "haus"}]]
+    assert c.get("/api/werkbank/arbeiter/figuren/tux/zu", headers=B).status_code == 404
+    # unbekannte Figur, fehlende Datei
+    db.antworten = [[], [{"quelle": "ablage"}]]
+    assert c.get("/api/werkbank/arbeiter/figuren/gibtsnicht/zu", headers=B).status_code == 404
+    assert c.get("/api/werkbank/arbeiter/figuren/eule/zu", headers=B).status_code == 404
+    gefragt = len(db.sql)
+    # ungueltige Kennung oder Bildname: 404 ohne SQL
+    for pfad in ("..%2Fx/zu", "Eule/zu", "eule/mund", "eule/zu.png", "eule/..%2Fzu", "eule/ZU"):
+        assert c.get(f"/api/werkbank/arbeiter/figuren/{pfad}", headers=B).status_code == 404, pfad
+    for kennung, bild in (("../x", "zu"), ("eule", "../zu"), ("", "zu")):
+        with pytest.raises(HTTPException) as e:
+            video_setup.figur_bild(kennung, bild, x_bild_key=BK)
+        assert e.value.status_code == 404
+    assert len(db.sql) == gefragt
+
+
+def test_figur_bild_route_ohne_schluessel_401(db, c, ablage):
+    for kopf in ({}, P, {"X-Bild-Key": "falsch"}):
+        assert c.get("/api/werkbank/arbeiter/figuren/eule/zu", headers=kopf).status_code == 401
+    assert not db.sql
+
+
+# --- Hoerprobe ----------------------------------------------------------------------------------------------------
+
+STIMME = "AbCdEfGh1234"
+
+
+class FalscheAntwort:
+    def __init__(self, roh: bytes = b"ID3-ton", typ: str | None = "audio/mpeg", status: int = 200):
+        self.roh, self.status = roh, status
+        self.headers = {"Content-Type": typ} if typ is not None else {}
+        self.gelesen = None
+
+    def read(self, n: int = -1) -> bytes:
+        self.gelesen = n
+        return self.roh if n < 0 else self.roh[:n]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+class FalschesOeffnen:
+    """Nachgebautes oeffnen: merkt sich jeden Aufruf, ruft nie das Netz."""
+    def __init__(self, antwort=None, fehler: Exception | None = None):
+        self.antwort, self.fehler, self.aufrufe = antwort or FalscheAntwort(), fehler, []
+
+    def __call__(self, req, timeout=None):
+        self.aufrufe.append((req.full_url, req.get_method(), timeout))
+        if self.fehler is not None:
+            raise self.fehler
+        return self.antwort
+
+
+def _probe(db, adresse: str | None, oeffnen: FalschesOeffnen, kennung: str = STIMME):
+    db.antworten = [[{"probe": adresse}]] if adresse is not None else [[]]
+    return video_setup.stimmprobe_holen(kennung, oeffnen=oeffnen)
+
+
+def _probe_404(db, adresse, oeffnen, kennung: str = STIMME) -> None:
+    with pytest.raises(HTTPException) as e:
+        _probe(db, adresse, oeffnen, kennung)
+    assert e.value.status_code == 404
+
+
+def test_stimmprobe_hosts(monkeypatch):
+    monkeypatch.delenv("MARKETING_STIMMPROBE_HOSTS", raising=False)
+    assert video_setup.stimmprobe_hosts() == frozenset({"storage.googleapis.com"})
+    monkeypatch.setenv("MARKETING_STIMMPROBE_HOSTS", " Probe.Example.org , ,cdn.example.org")
+    assert video_setup.stimmprobe_hosts() == frozenset({"probe.example.org", "cdn.example.org"})
+    assert video_setup.STIMMPROBE_MAX == 2 * 1024 * 1024
+
+
+def test_probe_durchgereicht(db, monkeypatch):
+    monkeypatch.delenv("MARKETING_STIMMPROBE_HOSTS", raising=False)
+    oeffnen = FalschesOeffnen(FalscheAntwort(b"ID3-ton", "audio/mpeg; charset=binary"))
+    assert _probe(db, "https://storage.googleapis.com/probe/eins.mp3", oeffnen) == (b"ID3-ton", "audio/mpeg")
+    assert oeffnen.aufrufe == [("https://storage.googleapis.com/probe/eins.mp3", "GET", 10)]
+    assert f"'{STIMME}'" in db.sql[0] and "art = 'stimme'" in db.sql[0] and "angaben->>'probe'" in db.sql[0]
+    assert oeffnen.antwort.gelesen == video_setup.STIMMPROBE_MAX + 1
+
+
+def test_probe_eingestellter_rechner(db, monkeypatch):
+    monkeypatch.setenv("MARKETING_STIMMPROBE_HOSTS", "cdn.example.org")
+    oeffnen = FalschesOeffnen()
+    assert _probe(db, "https://cdn.example.org/eins.mp3", oeffnen)[1] == "audio/mpeg"
+    _probe_404(db, "https://storage.googleapis.com/probe/eins.mp3", oeffnen)
+    assert len(oeffnen.aufrufe) == 1
+
+
+@pytest.mark.parametrize("adresse", [
+    "https://example.org/eins.mp3",
+    "https://storage.googleapis.com.example.org/eins.mp3",
+    "https://example.org/storage.googleapis.com/eins.mp3",
+    "https://example.org/?storage.googleapis.com",
+    "https://storage.googleapis.com@example.org/eins.mp3",
+    "https://nutzer:geheim@storage.googleapis.com/eins.mp3",
+    "https://nutzer@storage.googleapis.com/eins.mp3",
+    "https://storage.googleapis.com:443/eins.mp3",
+    "https://storage.googleapis.com:8443/eins.mp3",
+    "https://storage.googleapis.com:/eins.mp3",
+    "https://storage.googleapis.com:x/eins.mp3",
+    "https://STORAGE.googleapis.com./eins.mp3",
+    "https://127.0.0.1/eins.mp3",
+    "https:///eins.mp3",
+    "//storage.googleapis.com/eins.mp3",
+    "storage.googleapis.com/eins.mp3",
+    "https://storage.googleapis.com/eins mp3",
+    "https://storage.googleapis.com\\@example.org/eins.mp3",
+])
+def test_probe_fremder_rechner_404(db, monkeypatch, adresse):
+    monkeypatch.delenv("MARKETING_STIMMPROBE_HOSTS", raising=False)
+    oeffnen = FalschesOeffnen()
+    _probe_404(db, adresse, oeffnen)
+    assert oeffnen.aufrufe == []
+
+
+@pytest.mark.parametrize("adresse", ["http://storage.googleapis.com/eins.mp3", "ftp://storage.googleapis.com/eins.mp3",
+                                     "file:///etc/passwd", "javascript:alert(1)"])
+def test_probe_http_404(db, adresse):
+    oeffnen = FalschesOeffnen()
+    _probe_404(db, adresse, oeffnen)
+    assert oeffnen.aufrufe == []
+
+
+def test_probe_umleitung_404(db):
+    # der Abruf liefert eine Umleitung (als Antwort oder als Fehler): 404, ihr Ziel wird nie gerufen
+    adresse = "https://storage.googleapis.com/probe/eins.mp3"
+    for oeffnen in (FalschesOeffnen(FalscheAntwort(status=302)),
+                    FalschesOeffnen(fehler=urllib.error.HTTPError(adresse, 302, "Found", {"Location": "https://x"},
+                                                                  None))):
+        _probe_404(db, adresse, oeffnen)
+        assert [a[0] for a in oeffnen.aufrufe] == [adresse]
+    # die Vorgabe folgt keiner Umleitung
+    assert video_setup._KeineUmleitung().redirect_request(None, None, 302, "Found", {}, "https://x") is None
+
+
+@pytest.mark.parametrize("antwort", [FalscheAntwort(typ="text/html"), FalscheAntwort(typ=None),
+                                     FalscheAntwort(typ="audio"), FalscheAntwort(typ="application/audio/mpeg"),
+                                     FalscheAntwort(typ="audio/mpeg\r\nX-Mehr: 1"), FalscheAntwort(status=500)])
+def test_probe_kein_ton_404(db, antwort):
+    oeffnen = FalschesOeffnen(antwort)
+    _probe_404(db, "https://storage.googleapis.com/probe/eins.mp3", oeffnen)
+    assert len(oeffnen.aufrufe) == 1
+
+
+def test_probe_zu_gross_404(db):
+    oeffnen = FalschesOeffnen(FalscheAntwort(b"x" * (video_setup.STIMMPROBE_MAX + 1)))
+    _probe_404(db, "https://storage.googleapis.com/probe/eins.mp3", oeffnen)
+    assert len(oeffnen.aufrufe) == 1
+    genau = FalschesOeffnen(FalscheAntwort(b"x" * video_setup.STIMMPROBE_MAX))
+    assert len(_probe(db, "https://storage.googleapis.com/probe/eins.mp3", genau)[0]) == video_setup.STIMMPROBE_MAX
+
+
+@pytest.mark.parametrize("fehler", [urllib.error.URLError("weg"), TimeoutError(), ConnectionResetError()])
+def test_probe_netzfehler_404(db, fehler):
+    oeffnen = FalschesOeffnen(fehler=fehler)
+    _probe_404(db, "https://storage.googleapis.com/probe/eins.mp3", oeffnen)
+    assert len(oeffnen.aufrufe) == 1
+
+
+def test_probe_unbekannte_kennung_404(db):
+    oeffnen = FalschesOeffnen()
+    _probe_404(db, None, oeffnen)                         # keine gemeldete Stimme mit dieser Kennung
+    _probe_404(db, "", oeffnen)                           # Stimme ohne Hoerprobe
+    assert len(db.sql) == 2
+    for kennung in ("kurz", "../AbCdEfGh1234", "AbCdEfGh1234/x", "konto:AbCdEfGh1234", "", None):
+        with pytest.raises(HTTPException) as e:
+            video_setup.stimmprobe_holen(kennung, oeffnen=oeffnen)
+        assert e.value.status_code == 404
+    assert len(db.sql) == 2 and oeffnen.aufrufe == []

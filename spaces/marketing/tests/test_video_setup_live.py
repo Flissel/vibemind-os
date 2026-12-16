@@ -1,4 +1,5 @@
-"""Video-Setup je Marke: die SQL-Aufrufe von api/video_setup.py gegen 117 am Wegwerf-Postgres.
+"""Video-Setup je Marke: die SQL-Aufrufe von api/video_setup.py gegen 117 am Wegwerf-Postgres (auch Figuren und die
+Adresse der Hoerprobe; der Abruf selbst laeuft ueber ein nachgebautes oeffnen, nie ins Netz).
 
 Die anderen Tests ersetzen die Datenbank (FalscheDB) und fangen einen falsch geformten Aufruf nicht. Hier laufen die
 echten Funktionen des Moduls; nur _db._run_psql zeigt auf einen Wegwerf-Postgres im tmp-Ordner (nur 127.0.0.1, freier
@@ -8,6 +9,7 @@ frische Datenbank als Kopie einer Vorlage. Uebersprungen ohne MARKETING_TEST_PG_
 """
 from __future__ import annotations
 
+import io
 import itertools
 import json
 import os
@@ -16,7 +18,9 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
+from PIL import Image
 
+from spaces.marketing.api import medienablage
 from spaces.marketing.api import video_setup as vs
 from spaces.marketing.sync import _db
 from spaces.marketing.tests import test_migration_117 as t117
@@ -202,6 +206,108 @@ def test_vorschlag_anlegen(live):
         [(vid, "Eine Eule", "Erklärvideos", "", "Agent")]
     assert _abgelehnt(lambda: vs.figur_vorschlag({"mandant": "vibemind", "beschreibung": "  "}, x_bild_key=BK)) == \
         "Figuren: Ungültiger Vorschlag."
+
+
+def test_vorschlag_verwerfen(live):
+    vid = vs.figur_vorschlag({"mandant": "vibemind", "beschreibung": "Eine Eule"}, x_bild_key=BK)["id"]
+    # nur die eigene Marke, nur ein offener Vorschlag
+    assert vs.vorschlag_stand("markeb", vid, "verworfen", "Betreiber") is False
+    assert _abgelehnt(lambda: vs.vorschlag_stand("vibemind", vid, "weg", "Betreiber")) == "Figuren: Unbekannter Stand."
+    assert vs.vorschlag_stand("vibemind", vid, "verworfen", "Betreiber") is True
+    assert vs.vorschlag_stand("vibemind", vid, "erledigt", "Betreiber") is False
+    assert vs.lesen("vibemind")["figuren"]["vorschlaege"] == []
+    assert _zeile(f"SELECT stand FROM marketing.video_figur_vorschlaege WHERE id = '{vid}'") == {"stand": "verworfen"}
+
+
+# --- Figuren -----------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def ablage(tmp_path, monkeypatch):
+    wurzel = tmp_path / "ablage"
+    wurzel.mkdir()
+    monkeypatch.setenv(medienablage.ENV, str(wurzel))
+    for name in medienablage.FLACHE_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    return wurzel / vs.FIGUREN_ORDNER
+
+
+def _png(farbe=(200, 30, 30, 255)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGBA", (700, 700), farbe).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_figur_anlegen_freigeben_loeschen(live, ablage):
+    eule = vs.figur_anlegen("vibemind", "Eule", [_png((i * 80, 0, 0, 255)) for i in range(3)], "Betreiber")
+    assert eule["kennung"] == "eule" and eule["bilder"] == 3
+    eigene = vs.lesen("vibemind")["figuren"]["eigene"]
+    assert [(f["kennung"], f["name"], f["quelle"], f["fassung"], f["bilder"], f["freigegeben"], f["schild"])
+            for f in eigene] == [("eule", "Eule", "ablage", eule["fassung"], 3, False, "KI-Figur")]
+    assert _zeile("SELECT besitzer, angelegt_von FROM marketing.video_figuren WHERE kennung = 'eule'") == \
+        {"besitzer": "vibemind", "angelegt_von": "Betreiber"}
+    # belegte Kennungen: eine zweite Eule und Tux (Figur des Hauses) bekommen _2
+    assert vs.figur_anlegen("markeb", "Eule", [_png()], "Betreiber")["kennung"] == "eule_2"
+    assert vs.figur_anlegen("vibemind", "Tux", [_png()], "Betreiber")["kennung"] == "tux_2"
+    # die Bilder fuer den Arbeiter: nur Quelle ablage
+    antwort = vs.figur_bild("eule", "halb", x_bild_key=BK)
+    assert Path(antwort.path) == ablage / "eule" / "halb.png"
+    assert _abgelehnt(lambda: vs.figur_bild("tux", "zu", x_bild_key=BK), 404)
+    # nicht freigegeben: eine andere Marke kann sie nicht waehlen
+    assert _abgelehnt(lambda: vs.speichern("markeb", {"figur": "eule"}, "Betreiber")) == vs.FIGUR_NICHT_WAEHLBAR
+    assert vs.figur_freigabe("vibemind", "eule", True, "Betreiber") == 0
+    assert vs.speichern("markeb", {"figur": "eule"}, "Betreiber")["figur"]["kennung"] == "eule"
+    assert vs.figur_freigabe("vibemind", "eule", True, "Betreiber") == 1          # markeb hat sie gewaehlt
+    assert _abgelehnt(lambda: vs.figur_freigabe("markeb", "eule", False, "Betreiber")) == \
+        "Figuren: Unbekannte Figur oder nicht die eigene."
+    # loeschen: nur der Besitzer; vorher bleibt der Ordner
+    assert _abgelehnt(lambda: vs.figur_loeschen("markeb", "eule", "Betreiber")) == \
+        "Figuren: Unbekannte Figur oder nicht die eigene."
+    assert (ablage / "eule" / "zu.png").is_file()
+    assert _abgelehnt(lambda: vs.figur_loeschen("vibemind", "tux", "Betreiber")) == \
+        "Figuren: Unbekannte Figur oder nicht die eigene."
+    assert vs.figur_loeschen("vibemind", "eule", "Betreiber") == 1
+    assert not (ablage / "eule").exists() and (ablage / "eule_2").is_dir() and (ablage / "tux_2").is_dir()
+    assert vs.lesen("markeb")["setup"]["hinweise"] == ["figur_nicht_mehr_erlaubt"]
+    assert _abgelehnt(lambda: vs.figur_bild("eule", "zu", x_bild_key=BK), 404)
+
+
+def test_figur_abgelehnt_raeumt_dateien(live, ablage):
+    # die Datenbank lehnt ab (inaktive Marke): keine Datei bleibt liegen
+    assert _abgelehnt(lambda: vs.figur_anlegen("acme", "Eule", [_png()], "Betreiber")) == \
+        "Unbekannte oder inaktive Marke"
+    assert list(ablage.iterdir()) == []
+    assert _zeile("SELECT count(*)::int AS n FROM marketing.video_figuren WHERE quelle = 'ablage'") == {"n": 0}
+
+
+# --- Hoerprobe ----------------------------------------------------------------------------------------------------------
+
+class _Antwort:
+    status, headers = 200, {"Content-Type": "audio/mpeg"}
+
+    def read(self, n: int = -1) -> bytes:
+        return b"ID3-ton"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+def test_stimmprobe_adresse_aus_der_datenbank(live, monkeypatch):
+    monkeypatch.delenv(vs.STIMMPROBE_ENV, raising=False)
+    _melden()
+    gerufen = []
+
+    def oeffnen(req, timeout=None):
+        gerufen.append(req.full_url)
+        return _Antwort()
+    assert vs.stimmprobe_holen(STIMME_EINS, oeffnen=oeffnen) == (b"ID3-ton", "audio/mpeg")
+    assert gerufen == [PROBE]
+    # ohne Probe, unbekannte Stimme: 404, kein Abruf
+    assert _abgelehnt(lambda: vs.stimmprobe_holen(STIMME_ZWEI, oeffnen=oeffnen), 404)
+    assert _abgelehnt(lambda: vs.stimmprobe_holen("Unbekannt1234", oeffnen=oeffnen), 404)
+    assert gerufen == [PROBE]
 
 
 def test_fremdschluessel_der_figur_wird_satz(live):

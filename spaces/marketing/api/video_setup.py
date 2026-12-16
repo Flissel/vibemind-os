@@ -1,27 +1,44 @@
-"""Video-Setup je Marke (Plan 2026-12-16-video-setup-je-marke, Migration 117): Lesen, Speichern, Melden.
+"""Video-Setup je Marke (Plan 2026-12-16-video-setup-je-marke, Migration 117): Lesen, Speichern, Melden, Figuren
+hochladen, Hoerprobe durchreichen.
 
   /api/pult/video-setup/{mandant}            Markenseite (X-Pult-Key, pult._schluessel): Setup lesen und speichern
   /api/werkbank/arbeiter/...                 Arbeiter am PC (X-Bild-Key, bilder._bild_schluessel): was es beim Rechner
                                              gibt (Stimmen des Kontos, Ordner, Foliensaetze), Setup einer Marke ohne
-                                             Werk, Standard-Skill je Format, Vorschlag fuer eine Figur
+                                             Werk, Standard-Skill je Format, Vorschlag fuer eine Figur, Bilder einer
+                                             hochgeladenen Figur
+Die Markenseite ruft die Figuren-Funktionen und stimmprobe_holen direkt (Aufgabe 4), ohne eigene Route hier.
 Die Regeln (Muster, Grenzen, Besitz und Freigabe der Figur) stehen in den Funktionen aus 117; hier nur Form und
 Weitergabe. Geschrieben wird ausschliesslich ueber diese Funktionen. Fehlervertrag aus 117: jede Ablehnung ist P0001
 mit einem ganzen Satz, die Klasse vorn ("Video-Setup: ...", "Meldung: ...", "Figuren: ...", dazu "Unbekannte oder
 inaktive Marke" und "Ohne Namen kein Speichern"); nur diese Saetze gehen als 422 nach aussen, nie ein roher Fehler der
-Datenbank. Die Adresse einer Hoerprobe verlaesst die API nie. Der Arbeiter-Router teilt sein prefix mit
-werkbank.arbeiter_router (gewollt); werkbank.py bleibt unberuehrt.
+Datenbank. Die Adresse einer Hoerprobe verlaesst die API nie; stimmprobe_holen ist der einzige Abruf nach aussen und
+nimmt die Adresse nur aus der Datenbank. Bilder einer Figur liegen in der Firmen-Ablage unter _figuren/<kennung>/
+(nie im Repository). Der Arbeiter-Router teilt sein prefix mit werkbank.arbeiter_router (gewollt); werkbank.py bleibt
+unberuehrt.
 """
 from __future__ import annotations
 
+import hashlib
+import http.client
+import io
 import json
 import logging
+import os
 import re
+import shutil
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 
 from fastapi import APIRouter, Body, Header, HTTPException
+from fastapi.responses import FileResponse
 
+from spaces.marketing.api import medienablage
 from spaces.marketing.api.bilder import _bild_schluessel
-from spaces.marketing.api.marke import _marke_kennung, _von
-from spaces.marketing.api.pult import _NICHT_ERREICHBAR, _UNGUELTIGE_EINGABE, _lesen_einer, _schluessel, _schreiben, lit
+from spaces.marketing.api.marke import _JPEG, _PNG, _marke_kennung, _von
+from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _UNGUELTIGE_EINGABE, _lesen, _lesen_einer, _schluessel,
+                                       _schreiben, lit)
 
 log = logging.getLogger(__name__)
 pult_router = APIRouter(prefix="/api/pult/video-setup")
@@ -47,6 +64,39 @@ FIGUR_NICHT_WAEHLBAR = "Video-Setup: Diese Figur ist für die Marke nicht wählb
 # psql zeigt kein SQLSTATE; 23503 der Figur erkennt man am Namen des Fremdschluessels (gleich in jeder Sprache)
 FIGUR_FREMDSCHLUESSEL = "video_setup_figur_fkey"
 LESEN_FUNKTION = "marketing.video_setup_lesen(text)"
+
+# Figuren (117: Kennung wie ein Ordner-Name, hoechstens 20 eigene je Marke)
+FIGUR_MUSTER = re.compile(r"[a-z0-9_]{1,30}")
+FIGUR_BYTES_MAX = 4 * 1024 * 1024
+FIGUR_KANTE_MAX = 4096
+FIGUR_KANTE = 640
+FIGUR_ABWEICHUNG = 0.02                 # so viel duerfen Breite und Hoehe auseinander liegen
+FIGUR_BILDER = ("zu", "halb", "offen")
+FIGUREN_ORDNER = "_figuren"             # in der Firmen-Ablage; kein Name einer Firma (medienablage.firma_ok)
+FIGUR_VERSUCHE = 50                     # Kennung, dann _2 bis _50
+FIGUR_LEER = "Figuren: Ein Bild ist leer."
+FIGUR_ANZAHL = "Figuren: Ein Bild oder drei Bilder (zu, halb, offen)."
+FIGUR_NAME = "Figuren: Der Name braucht 1 bis 60 Zeichen."
+FIGUR_KEIN_BILD = "Figuren: Nur PNG oder JPG."
+FIGUR_KAPUTT = "Figuren: Ein Bild ist beschädigt."
+FIGUR_ZU_GROSS = "Figuren: Ein Bild ist größer als 4 MB."
+FIGUR_ZU_BREIT = "Figuren: Ein Bild ist breiter oder höher als 4096 Pixel."
+FIGUR_NICHT_QUADRATISCH = "Figuren: Die Bilder müssen quadratisch sein."
+FIGUR_UNGLEICH = "Figuren: Die drei Bilder müssen gleich groß sein."
+FIGUR_KENNUNG = "Figuren: Ungültige Kennung."
+FIGUR_VERGEBEN = "Figuren: Diese Kennung ist schon vergeben."
+FIGUR_ANGABEN = "Figuren: Ungültige Angaben."
+FIGUR_ABLAGE = "Figuren: Die Ablage für Figuren ist nicht bereit."
+VORSCHLAG_UNBEKANNT = "Figuren: Unbekannter Vorschlag."
+_UMLAUTE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+
+# Hoerprobe: die fertige Vorschau des Sprachdienstes, durchgereicht (die Markenseite laedt nur von der eigenen Adresse)
+STIMME_MUSTER = re.compile(r"[A-Za-z0-9]{8,64}")
+STIMMPROBE_MAX = 2 * 1024 * 1024
+STIMMPROBE_ENV = "MARKETING_STIMMPROBE_HOSTS"
+STIMMPROBE_VORGABE = frozenset({"storage.googleapis.com"})
+STIMMPROBE_ZEIT_S = 10
+_TON_TYP = re.compile(r"audio/[a-z0-9.+-]{1,60}")
 
 
 # ─── Gemeinsames ─────────────────────────────────────────────────────────
@@ -354,3 +404,264 @@ def figur_vorschlag(payload: dict = Body(...), x_bild_key: str | None = Header(N
     if not isinstance(vid, str) or not vid:
         raise HTTPException(503, _NICHT_ERREICHBAR)
     return {"id": vid}
+
+
+# ─── Figuren: hochladen, freigeben, loeschen ─────────────────────────────
+# Die Bilder liegen in der Firmen-Ablage unter _figuren/<kennung>/<zu|halb|offen>.png. Eine Kennung geht erst in einen
+# Pfad, wenn sie dem Muster entspricht; ein vorhandener Ordner wird nie ueberschrieben (os.mkdir belegt ihn).
+
+
+def _figur_bild(roh) -> tuple[bytes, tuple[int, int]]:
+    """figur_bild_pruefen und dazu die Groesse vor dem Verkleinern (fuer den Vergleich der drei Bilder)."""
+    if not isinstance(roh, bytes) or not roh:
+        raise HTTPException(422, FIGUR_LEER)
+    if len(roh) > FIGUR_BYTES_MAX:
+        raise HTTPException(422, FIGUR_ZU_GROSS)
+    if roh.startswith(_PNG):
+        fmt = "PNG"
+    elif roh.startswith(_JPEG):
+        fmt = "JPEG"
+    else:
+        raise HTTPException(422, FIGUR_KEIN_BILD)
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    try:
+        with Image.open(io.BytesIO(roh)) as bild:
+            if bild.format != fmt:
+                raise HTTPException(422, FIGUR_KAPUTT)
+            breite, hoehe = bild.size
+            if max(breite, hoehe) > FIGUR_KANTE_MAX:
+                raise HTTPException(422, FIGUR_ZU_BREIT)
+            if abs(breite - hoehe) > FIGUR_ABWEICHUNG * max(breite, hoehe):
+                raise HTTPException(422, FIGUR_NICHT_QUADRATISCH)
+            bild.verify()
+        with Image.open(io.BytesIO(roh)) as bild:
+            bild.load()   # ganz dekodieren: abgeschnittene Dateien bestehen verify()
+            gedreht = ImageOps.exif_transpose(bild)   # so, wie das Bild aufgenommen wurde
+            groesse = gedreht.size
+            klein = gedreht.convert("RGBA").resize((FIGUR_KANTE, FIGUR_KANTE), Image.Resampling.LANCZOS)
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(422, FIGUR_KAPUTT)
+    # neu aus den Bildpunkten gebaut: keine Aufnahmedaten (EXIF), kein Text, kein Farbprofil im Ergebnis
+    sauber = Image.frombytes("RGBA", klein.size, klein.tobytes())
+    aus = io.BytesIO()
+    sauber.save(aus, "PNG", optimize=True)
+    return aus.getvalue(), groesse
+
+
+def figur_bild_pruefen(roh: bytes) -> bytes:
+    """PNG oder JPG nach Inhalt (Pillow, ganz dekodiert), hoechstens FIGUR_BYTES_MAX, quadratisch (bis 2 %
+    Abweichung), Kante hoechstens FIGUR_KANTE_MAX -> neu geschriebenes PNG FIGUR_KANTE x FIGUR_KANTE ohne
+    Aufnahmedaten. Sonst 422 mit Satz."""
+    return _figur_bild(roh)[0]
+
+
+def _figur_kennung(kennung) -> str:
+    if not isinstance(kennung, str) or not FIGUR_MUSTER.fullmatch(kennung):
+        raise HTTPException(422, FIGUR_KENNUNG)
+    return kennung
+
+
+def _figur_kandidaten(name: str) -> list[str]:
+    """Kennung aus dem Namen (klein, Umlaute ausgeschrieben, sonst nur a-z, 0-9 und _), danach _2, _3, ..."""
+    basis = re.sub(r"[^a-z0-9]+", "_", name.lower().translate(_UMLAUTE)).strip("_")[:30].strip("_") or "figur"
+    return [basis] + [f"{basis[:30 - len(str(i)) - 1].rstrip('_')}_{i}" for i in range(2, FIGUR_VERSUCHE + 1)]
+
+
+def _figuren_wurzel() -> str:
+    wurzel = medienablage.wurzel()
+    if wurzel is None:
+        raise HTTPException(503, FIGUR_ABLAGE)
+    return os.path.join(wurzel, FIGUREN_ORDNER)
+
+
+def _ordner_belegen(figuren: str, kandidaten: list[str]) -> tuple[str, str]:
+    """Erste Kennung, die weder in der Datenbank steht noch als Ordner da ist; ihr Ordner wird angelegt (os.mkdir
+    scheitert an einem vorhandenen: so schreibt nie jemand in einen fremden)."""
+    belegt = {z.get("kennung") for z in _lesen(lambda:
+              f"SELECT kennung FROM marketing.video_figuren WHERE kennung = ANY({_text_array(kandidaten)})")
+              if isinstance(z, dict)}
+    try:
+        os.makedirs(figuren, mode=0o755, exist_ok=True)
+        for kennung in kandidaten:
+            if kennung in belegt:
+                continue
+            ordner = os.path.join(figuren, kennung)
+            try:
+                os.mkdir(ordner, 0o755)
+            except FileExistsError:
+                continue
+            return kennung, ordner
+    except OSError as f:
+        log.warning("Figuren: Ablage nicht beschreibbar (%s)", type(f).__name__)
+        raise HTTPException(503, FIGUR_ABLAGE)
+    raise HTTPException(422, FIGUR_VERGEBEN)
+
+
+def _datei_schreiben(pfad: str, roh: bytes) -> None:
+    with open(pfad, "wb") as f:
+        f.write(roh)
+
+
+def figur_anlegen(mandant: str, name: str, bilder: list[bytes], von: str) -> dict:
+    """Eigene Figur der Marke (video_figur_anlegen, Quelle ablage, nicht freigegeben). bilder: 1 oder 3 in der
+    Reihenfolge zu, halb, offen; bei einem Bild sind alle drei Dateien gleich. fassung = SHA-256 ueber die drei
+    Dateien in dieser Reihenfolge. Erst die Dateien (atomar), dann die Datenbank; scheitert sie, sind die Dateien
+    wieder weg. -> {kennung, name, fassung, bilder}"""
+    m = _marke_kennung(mandant)
+    v = _von({"von": von})
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= NAME_MAX:
+        raise HTTPException(422, FIGUR_NAME)
+    name = name.strip()
+    if not isinstance(bilder, list) or len(bilder) not in (1, 3):
+        raise HTTPException(422, FIGUR_ANZAHL)
+    geprueft = [_figur_bild(roh) for roh in bilder]
+    if len({groesse for _, groesse in geprueft}) != 1:
+        raise HTTPException(422, FIGUR_UNGLEICH)
+    dateien = [png for png, _ in geprueft] * (3 if len(geprueft) == 1 else 1)
+    fassung = hashlib.sha256(b"".join(dateien)).hexdigest()
+    kennung, ordner = _ordner_belegen(_figuren_wurzel(), _figur_kandidaten(name))
+    try:
+        try:
+            for teil, png in zip(FIGUR_BILDER, dateien):
+                medienablage._atomar(os.path.join(ordner, f"{teil}.png"),
+                                     lambda pfad, png=png: _datei_schreiben(pfad, png))
+        except OSError as f:
+            log.warning("Figuren: Bilder nicht abgelegt (%s)", type(f).__name__)
+            raise HTTPException(503, FIGUR_ABLAGE)
+        zeile = _schreiben_117(lambda:
+            f"SELECT marketing.video_figur_anlegen({lit(kennung)}, {lit(name)}, {lit(m)}, {len(bilder)}::smallint, "
+            f"{lit(fassung)}, NULL, {lit(v)}) AS k")
+        if zeile.get("k") != kennung:
+            raise HTTPException(503, _NICHT_ERREICHBAR)
+    except BaseException:
+        shutil.rmtree(ordner, ignore_errors=True)    # der Ordner ist eben hier angelegt worden, also der eigene
+        raise
+    return {"kennung": kennung, "name": name, "fassung": fassung, "bilder": len(bilder)}
+
+
+def figur_freigabe(mandant: str, kennung: str, freigegeben: bool, von: str) -> int:
+    """Eigene Figur fuer andere Marken waehlbar machen oder zuruecknehmen (nur der Besitzer). -> Zahl der anderen
+    Marken, die sie gerade gewaehlt haben."""
+    m = _marke_kennung(mandant)
+    v = _von({"von": von})
+    k = _figur_kennung(kennung)
+    if not isinstance(freigegeben, bool):
+        raise HTTPException(422, FIGUR_ANGABEN)
+    return _anzahl(_schreiben_117(lambda:
+        f"SELECT marketing.video_figur_freigabe_setzen({lit(k)}, {lit(m)}, {lit(freigegeben)}, {lit(v)}) AS n"), "n")
+
+
+def figur_loeschen(mandant: str, kennung: str, von: str) -> int:
+    """Eigene Figur loeschen (nur der Besitzer, nur Quelle ablage). Der Ordner geht erst, wenn die Datenbank geloescht
+    hat. -> Zahl der anderen Marken, die sie gewaehlt hatten."""
+    m = _marke_kennung(mandant)
+    v = _von({"von": von})
+    k = _figur_kennung(kennung)
+    n = _anzahl(_schreiben_117(lambda:
+        f"SELECT marketing.video_figur_loeschen({lit(k)}, {lit(m)}, {lit(v)}) AS n"), "n")
+    wurzel = medienablage.wurzel()
+    ordner = os.path.join(wurzel, FIGUREN_ORDNER, k) if wurzel is not None else None
+    if ordner is not None and os.path.isdir(ordner) and not os.path.islink(ordner):
+        shutil.rmtree(ordner, ignore_errors=True)
+        if os.path.exists(ordner):
+            log.warning("Figuren: Ordner einer geloeschten Figur blieb liegen")
+    return n
+
+
+def vorschlag_stand(mandant: str, vid: str, stand: str, von: str) -> bool:
+    """Offenen Vorschlag der Marke verwerfen oder erledigen (video_figur_vorschlag_stand). -> False, wenn es keinen
+    offenen Vorschlag dieser Marke mit der Kennung gibt; ein unbekannter Stand ist ein Satz der Datenbank (422)."""
+    m = _marke_kennung(mandant)
+    v = _von({"von": von})
+    try:
+        vid = str(uuid.UUID(vid))
+    except (TypeError, ValueError, AttributeError):
+        raise HTTPException(422, VORSCHLAG_UNBEKANNT)
+    if not isinstance(stand, str):
+        raise HTTPException(422, "stand muss Text sein")
+    ok = _schreiben_117(lambda:
+        f"SELECT marketing.video_figur_vorschlag_stand({lit(vid)}::uuid, {lit(m)}, {lit(stand)}, {lit(v)}) AS ok"
+    ).get("ok")
+    if not isinstance(ok, bool):
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    return ok
+
+
+@arbeiter_router.get("/figuren/{kennung}/{bild}")
+def figur_bild(kennung: str, bild: str, x_bild_key: str | None = Header(None)):
+    """Ein Bild (zu, halb, offen) einer hochgeladenen Figur fuer den Zwischenspeicher am PC. Figuren des Hauses liegen
+    im Repository und kommen nie hierueber. Alles andere 404."""
+    _bild_schluessel(x_bild_key)
+    if not isinstance(kennung, str) or not FIGUR_MUSTER.fullmatch(kennung) or bild not in FIGUR_BILDER:
+        raise HTTPException(404, "Unbekannte Figur")
+    zeile = _lesen_einer(lambda: f"SELECT quelle FROM marketing.video_figuren WHERE kennung = {lit(kennung)}")
+    wurzel = medienablage.wurzel()
+    pfad = None
+    if zeile and zeile.get("quelle") == "ablage" and wurzel is not None:
+        pfad = medienablage._datei(os.path.join(wurzel, FIGUREN_ORDNER, kennung), f"{bild}.png")
+    if pfad is None:
+        raise HTTPException(404, "Unbekannte Figur")
+    return FileResponse(pfad, media_type="image/png")
+
+
+# ─── Hoerprobe ───────────────────────────────────────────────────────────
+# Der einzige Abruf nach aussen. Die Adresse kommt nur aus video_gemeldet, nie aus der Anfrage; geprueft wird an der
+# fertig zerlegten Adresse. Jede Abweichung ist 404 (die Seite zeigt dann keinen Ton).
+
+
+class _KeineUmleitung(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # noqa: D102
+        return None
+
+
+def _ohne_umleitung(req, timeout):
+    return urllib.request.build_opener(_KeineUmleitung).open(req, timeout=timeout)
+
+
+def stimmprobe_hosts() -> frozenset[str]:
+    """Erlaubte Rechner aus MARKETING_STIMMPROBE_HOSTS (Komma-Liste); leer oder nicht gesetzt: die Vorgabe."""
+    hosts = frozenset(h.strip().lower() for h in os.environ.get(STIMMPROBE_ENV, "").split(",") if h.strip())
+    return hosts or STIMMPROBE_VORGABE
+
+
+def _probe_adresse_ok(adresse) -> bool:
+    if not isinstance(adresse, str) or any(z.isspace() or ord(z) < 32 or z == "\\" for z in adresse):
+        return False
+    try:
+        teile = urllib.parse.urlsplit(adresse)
+        port = teile.port
+    except ValueError:
+        return False
+    return (teile.scheme == "https" and port is None and teile.username is None and teile.password is None
+            and bool(teile.hostname) and teile.netloc.lower() == teile.hostname
+            and teile.hostname in stimmprobe_hosts())
+
+
+def stimmprobe_holen(kennung: str, oeffnen=None) -> tuple[bytes, str]:
+    """Hoerprobe einer gemeldeten Stimme des Kontos -> (Ton, Inhaltstyp). Nur https, nur erlaubte Rechner, ohne
+    Zugangsdaten und Port, keiner Umleitung folgen, 10 s, Inhaltstyp audio/..., hoechstens STIMMPROBE_MAX. Jede
+    Abweichung 404; eine ausgefallene Datenbank 503."""
+    if not isinstance(kennung, str) or not STIMME_MUSTER.fullmatch(kennung):
+        raise HTTPException(404, "Keine Hörprobe")
+    zeile = _lesen_einer(lambda: "SELECT angaben->>'probe' AS probe FROM marketing.video_gemeldet "
+                                 f"WHERE art = 'stimme' AND kennung = {lit(kennung)}")
+    adresse = (zeile or {}).get("probe")
+    if not _probe_adresse_ok(adresse):
+        raise HTTPException(404, "Keine Hörprobe")
+    anfrage = urllib.request.Request(adresse, method="GET", headers={"Accept": "audio/*"})
+    try:
+        with (oeffnen or _ohne_umleitung)(anfrage, timeout=STIMMPROBE_ZEIT_S) as antwort:
+            typ = str((antwort.headers or {}).get("Content-Type") or "").split(";")[0].strip().lower()
+            if getattr(antwort, "status", None) != 200 or not _TON_TYP.fullmatch(typ):
+                raise HTTPException(404, "Keine Hörprobe")
+            roh = antwort.read(STIMMPROBE_MAX + 1)
+    except HTTPException:
+        raise
+    except (OSError, ValueError, http.client.HTTPException) as f:   # HTTPError (auch 3xx), URLError, Zeitlimit
+        log.info("Hoerprobe nicht geholt (%s)", type(f).__name__)
+        raise HTTPException(404, "Keine Hörprobe")
+    if not isinstance(roh, bytes) or not roh or len(roh) > STIMMPROBE_MAX:
+        raise HTTPException(404, "Keine Hörprobe")
+    return roh, typ
