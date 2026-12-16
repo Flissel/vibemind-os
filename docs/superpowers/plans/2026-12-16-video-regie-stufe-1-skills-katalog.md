@@ -1202,9 +1202,10 @@ Ein kopierter Ordner bringt keine Freigabe mit, und ein nach der Freigabe geänd
   (`skill_laden`), die Prüfsumme wird also im Augenblick der Freigabe neu gerechnet und nie aus einem Ergebnis oder
   einem Zwischenstand übernommen. `bild_freigabe` verlangt seit Task 13 zusätzlich, dass das Ergebnis mit der heutigen
   Fassung des Messskripts und der Probe-Inhalte entstand (`womit.skript`, `womit.inhalt`). Die `vorschau` zeigt aus
-  `womit`, womit gerendert wurde: Kurzform (erste 12 Zeichen) von `skript`, `inhalt`, `werkbank` und `marke`, dazu
-  eine Zeile, ob die Marke der Probe die Marke ist, für die freigegeben wird (`marke`-Summe der Probe gegen die
-  Summe der Werte dieser Marke; ist kein Vergleich möglich, sagt die Zeile das).
+  `womit`, womit gerendert wurde, je Marke mit einem Ergebnis: Kurzform (erste 12 Zeichen) von `skript`, `inhalt`,
+  `werkbank` und `marke`. Ob die Werte einer Marke seit der Probe geändert wurden, kann die Vorschau nicht wissen
+  (Stufe 1 kennt die Werte der Marken nicht); das prüft die Regie in Stufe 2 bei jeder Verwendung. Die Vorschau
+  sagt das in einer Zeile.
 - Geändert (`zuordnung.py`): `stand_hindernis` (Signatur wie nach Task 13, mit `wurzel`) entscheidet über
   `freigabe_stand` statt über `skill.stand`; mit `auch_entwurf` genügt weiter ein gültiger Ordner samt
   `bild_freigabe(skill, wurzel) is None`. Die Marke
