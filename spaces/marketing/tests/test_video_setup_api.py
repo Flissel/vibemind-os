@@ -325,8 +325,8 @@ def test_skill_fremd_oder_nicht_gemeldet_422(db, c):
     r = c.post(f"{ARB}/marke/vibemind/skill", headers=B, json={"format": "reel", "skill": "satz_b"})
     assert r.status_code == 422 and r.json()["detail"] == "Video-Setup: Unbekannter Foliensatz."
     doku = " ".join(video_setup.skill_setzen.__doc__.split())
-    assert ("vorher gemeldet und für die Marke sichtbar sein (eigen oder allgemein), sonst 422 mit "
-            "„Unbekannter Foliensatz.“") in doku
+    assert ("vorher gemeldet und fuer die Marke sichtbar sein (eigen oder allgemein), sonst 422 "
+            '("Unbekannter Foliensatz.")') in doku
 
 
 def test_vorschlag_anlegen(db, c):

@@ -43,6 +43,8 @@
 --      der Firma; wer bei anderen Marken eine dieser Figuren gewaehlt hatte, bekommt figur_verloren (Hinweis beim
 --      Lesen wie bei video_figur_loeschen); ihre Haus-Figuren werden frei (ohne Besitzer, freigegeben). Ohne eigenen
 --      Zaehler: die Antwort behaelt genau die Schluessel aus 108 (verify_108 prueft sie).
+--  10) Regel mandanten_id_nicht_allgemein an den Marken (die Kennung allgemein ist fuer Skills aller Marken
+--      reserviert), zuletzt vor COMMIT; ob es schon eine solche Marke gibt, prueft 0) ganz vorn.
 -- Sperrreihenfolge wie 110: wer schreibt, haelt zuerst die Marke (FOR NO KEY UPDATE); die Grenzen zaehlen darum ohne
 --   Wettlauf. video_gemeldet_setzen haelt je Art eine Advisory-Sperre (zwei Meldungen derselben Art nacheinander).
 -- Ablehnungen: RAISE EXCEPTION ohne eigenen ERRCODE (P0001) wie 110, ganze Saetze fuer die Markenseite; die Klasse steht
@@ -52,22 +54,24 @@
 --   Besitzer (supabase_admin); jede neue Funktion ist mit REVOKE ... FROM PUBLIC fuer alle anderen zu, kein GRANT, kein
 --   SECURITY DEFINER. Die vier neuen Tabellen wie video_hf_clips (102): REVOKE ALL FROM PUBLIC, anon, authenticated,
 --   sales_app. Die Loesch-Funktion behaelt ihre Rechte wie in 110 (kein REVOKE, kein GRANT).
--- Sperrfrist: lock_timeout 5 s wie 116 (Fremdschluessel und ADD COLUMN sperren Tabellen kurz); laeuft sie ab, bricht
---   117 ganz ab und kann wiederholt werden.
+-- Sperren an vorhandenen Tabellen; jede gilt vom Befehl bis COMMIT, also bis zum Ende von 117:
+--   ACCESS EXCLUSIVE (auch Lesen wartet): marketing.video_szenen ab ADD COLUMN figur (auch beim zweiten Lauf, wenn
+--   die Spalte schon da ist), marketing.mandanten erst ab der Regel mandanten_id_nicht_allgemein, den letzten
+--   Anweisungen vor COMMIT. SHARE ROW EXCLUSIVE (Schreiben wartet, Lesen nicht): marketing.mandanten durch die
+--   Fremdschluessel von video_figuren, video_setup und video_figur_vorschlaege, nur beim ersten Lauf (danach legt
+--   CREATE TABLE IF NOT EXISTS nichts an). Die Pruefung 0) liest mandanten nur.
+-- Sperrfrist: lock_timeout 5 s wie 116; laeuft sie bei einem Befehl ab, bricht 117 als Ganzes ab und kann
+--   wiederholt werden. Das Zeitfenster zum Einspielen nach der ganzen Migration waehlen: bis COMMIT warten Arbeiter,
+--   die video_szenen schreiben oder lesen, am Ende auch jedes Lesen der Marken.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
--- 0) Kennung allgemein: zuerst geprueft, damit 117 mit einem klaren Satz abbricht statt am CHECK unten
+-- 0) Kennung allgemein: zuerst geprueft, damit 117 mit einem klaren Satz abbricht statt am CHECK am Ende
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'allgemein') THEN
     RAISE EXCEPTION 'Eine Marke trägt die Kennung allgemein. Dieser Name ist für Skills aller Marken reserviert. 117 wird nicht eingespielt.';
   END IF;
 END $$;
--- In der Meldung der Skills heisst mandant 'allgemein' "fuer alle Marken", eine Marke dieses Namens saehe darum die
--- Skills aller Marken. Der CHECK haelt jede Marke mit dieser Kennung fern, beim Anlegen wie beim Umbenennen.
-ALTER TABLE marketing.mandanten DROP CONSTRAINT IF EXISTS mandanten_id_nicht_allgemein;
-ALTER TABLE marketing.mandanten ADD CONSTRAINT mandanten_id_nicht_allgemein
-  CHECK (id <> 'allgemein');
 
 -- 1) Figuren
 CREATE TABLE IF NOT EXISTS marketing.video_figuren (
@@ -714,5 +718,13 @@ BEGIN
   PERFORM set_config('session_replication_role', 'origin', true);
   RETURN n || jsonb_build_object('mandant', p_mandant, 'von', p_von);
 END $$;
+
+-- 10) Regel an den Marken. In der Meldung der Skills heisst mandant 'allgemein' "fuer alle Marken", eine Marke dieses
+-- Namens saehe darum die Skills aller Marken; der CHECK haelt jede Marke mit dieser Kennung fern, beim Anlegen wie beim
+-- Umbenennen. Er steht am Ende, weil DROP/ADD CONSTRAINT die Marken mit ACCESS EXCLUSIVE sperren und die Sperre bis
+-- COMMIT gilt: so wartet das Lesen der Marken nur waehrend dieser letzten Anweisungen.
+ALTER TABLE marketing.mandanten DROP CONSTRAINT IF EXISTS mandanten_id_nicht_allgemein;
+ALTER TABLE marketing.mandanten ADD CONSTRAINT mandanten_id_nicht_allgemein
+  CHECK (id <> 'allgemein');
 
 COMMIT;

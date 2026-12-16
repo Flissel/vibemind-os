@@ -6,8 +6,12 @@
 -- Spalte figur an video_szenen, die Sperre mandanten_id_nicht_allgemein an den Marken und die neuen Funktionen;
 -- pult_mandant_loeschen steht danach woertlich wie in 110.
 -- Wiederholbar, auch ohne 117 davor. Danach ist 117 wieder einspielbar (mit verify_117 wie gewohnt).
--- Der Rueckweg sperrt video_szenen und mandanten kurz exklusiv; laeuft die Sperrfrist ab, bricht alles ab und kann
--- wiederholt werden.
+-- Sperren an vorhandenen Tabellen, jede vom Befehl bis COMMIT: ACCESS EXCLUSIVE (auch Lesen wartet) an
+--   marketing.video_szenen ab DROP COLUMN figur und an marketing.mandanten ab dem ersten DROP TABLE einer Tabelle,
+--   die auf die Marken zeigt (Postgres nimmt dabei deren Fremdschluessel-Trigger an mandanten weg); liegt 117 nicht
+--   vor, erst ab dem Wegnehmen der Regel mandanten_id_nicht_allgemein, der letzten Anweisung vor COMMIT. Laeuft die
+--   Sperrfrist (lock_timeout 5 s) ab, bricht alles ab und kann wiederholt werden; das Zeitfenster fuer den ganzen
+--   Rueckweg waehlen.
 -- Nur direkt nach 117; liegt danach eine Migration, die pult_mandant_loeschen neu schreibt, zuerst deren Rueckweg.
 -- video_setup_speichern faellt in beiden Fassungen: der heutigen (sechs Parameter) und der eines frueheren Stands
 -- dieses Zweigs mit den Ordnern (acht Parameter), die in einer geprobten Datenbank liegen kann.
@@ -170,13 +174,14 @@ DROP FUNCTION IF EXISTS marketing.video_clip_figur_setzen(uuid, integer, text);
 -- Figur je Clip
 ALTER TABLE marketing.video_szenen DROP COLUMN IF EXISTS figur;
 
--- Sperre der Kennung allgemein an den Marken (danach liesse sich eine Marke dieses Namens wieder anlegen)
-ALTER TABLE marketing.mandanten DROP CONSTRAINT IF EXISTS mandanten_id_nicht_allgemein;
-
 -- Tabellen, Kinder vor Eltern (video_setup zeigt auf video_figuren); kein CASCADE
 DROP TABLE IF EXISTS marketing.video_setup;
 DROP TABLE IF EXISTS marketing.video_figur_vorschlaege;
 DROP TABLE IF EXISTS marketing.video_gemeldet;
 DROP TABLE IF EXISTS marketing.video_figuren;
+
+-- Regel an den Marken (danach liesse sich eine Marke allgemein wieder anlegen); zuletzt wie in 117, nichts haengt
+-- davon ab, und ohne 117 davor beginnt die ACCESS EXCLUSIVE-Sperre an den Marken erst hier
+ALTER TABLE marketing.mandanten DROP CONSTRAINT IF EXISTS mandanten_id_nicht_allgemein;
 
 COMMIT;

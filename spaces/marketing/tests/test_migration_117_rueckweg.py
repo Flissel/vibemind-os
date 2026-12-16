@@ -18,9 +18,9 @@ import pytest
 from spaces.marketing.scripts.migration_probe import zusammensetzen
 from spaces.marketing.tests.hilfen.wegwerf_pg import BIN_NAME, wegwerf_postgres
 from spaces.marketing.tests.test_migration_117 import (
-    ALLGEMEIN_DA, ALT_SPEICHERN, DB, LOESCHEN, SPERRE, M096, M098, M099, M100, M101, M102, M106, M110, M112, M115, M116, M117, UNTERBAU_112,
-    UNTERBAU_117, VERIFY, WERK_SQL, _anlegen, _code_zeilen, _definition, _lauf, _ohne_kommentare, _ohne_rumpfe,
-    _pruefe, _speichern,
+    ALLGEMEIN_DA, ALT_SPEICHERN, DB, LOESCHEN, M096, M098, M099, M100, M101, M102, M106, M110, M112, M115, M116, M117,
+    SPERRE, SPERREN_ERSTER_LAUF, UNTERBAU_112, UNTERBAU_117, VERIFY, WERK_SQL, _anlegen, _code_zeilen, _definition,
+    _lauf, _ohne_kommentare, _ohne_rumpfe, _pruefe, _speichern, _sperren,
 )
 
 RUECKWEG = DB / "rueckweg" / "117_video_setup_zurueck.sql"
@@ -80,6 +80,24 @@ def test_rueckweg_nennt_alles_aus_117():
     for muster in (r"\bCASCADE\b", r"\bCREATE\s+(TABLE|INDEX|VIEW)\b", r"\bTRUNCATE\b", r"\bRENAME\b", r"\bGRANT\b",
                    r"\bREVOKE\b", r"\b(INSERT|UPDATE|DELETE)\b"):
         assert not re.search(muster, oben, flags=re.IGNORECASE), muster
+
+
+KOPF_SPERREN_RUECKWEG = (
+    "-- Sperren an vorhandenen Tabellen, jede vom Befehl bis COMMIT: ACCESS EXCLUSIVE (auch Lesen wartet) an\n"
+    "--   marketing.video_szenen ab DROP COLUMN figur und an marketing.mandanten ab dem ersten DROP TABLE einer Tabelle,\n"
+    "--   die auf die Marken zeigt (Postgres nimmt dabei deren Fremdschluessel-Trigger an mandanten weg); liegt 117 nicht\n"
+    "--   vor, erst ab dem Wegnehmen der Regel mandanten_id_nicht_allgemein, der letzten Anweisung vor COMMIT. Laeuft die\n"
+    "--   Sperrfrist (lock_timeout 5 s) ab, bricht alles ab und kann wiederholt werden; das Zeitfenster fuer den ganzen\n"
+    "--   Rueckweg waehlen.")
+
+
+def test_rueckweg_regel_zuletzt_und_kopf_nennt_sperren():
+    """Das Wegnehmen der Regel an den Marken ist die letzte Anweisung vor COMMIT (Fix-Runde 1, gleiche Ordnung wie
+    117); der Kopf nennt die Sperren an vorhandenen Tabellen."""
+    r = _rueckweg()
+    assert _code_zeilen(r)[-2:] == [f"ALTER TABLE marketing.mandanten DROP CONSTRAINT IF EXISTS {SPERRE};", "COMMIT;"]
+    kopf = r[:r.index("\nBEGIN;\n")]
+    assert kopf.count(KOPF_SPERREN_RUECKWEG) == 1 and "kurz exklusiv" not in kopf
 
 
 def test_rueckweg_loeschfunktion_ist_110():
@@ -255,6 +273,22 @@ def test_rueckweg_nimmt_sperre_allgemein(pg, stand116):
     assert "sperre 0" in pg.ausfuehren(SPERRE_DA)
     _lauf(pg, ALLGEMEIN_ANLEGEN + _pruefe("EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'allgemein')",
                                           "allgemein nicht angelegt"), "allgemein nach rueckweg")
+    assert _stand(pg) == stand116
+
+
+@_OHNE_PG
+def test_sperren_wie_in_den_koepfen(pg, stand116):
+    """Gemessen in pg_locks vor COMMIT: 117 beim ersten Lauf (dazu die Fremdschluessel), der Rueckweg nach 117 und
+    ohne 117 davor. Nur Tabellen, die es vor 117 gab."""
+    assert _stand(pg) == stand116
+    assert _sperren(pg, M117) == SPERREN_ERSTER_LAUF
+    beide = ["marketing.mandanten AccessExclusiveLock", "marketing.video_szenen AccessExclusiveLock"]
+    assert _sperren(pg, RUECKWEG) == beide                                 # ohne 117 davor
+    pg.ausfuehren(M117.read_text(encoding="utf-8"))
+    try:
+        assert _sperren(pg, RUECKWEG) == beide                             # nach 117
+    finally:
+        pg.ausfuehren(_rueckweg())
     assert _stand(pg) == stand116
 
 

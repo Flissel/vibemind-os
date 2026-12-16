@@ -109,6 +109,37 @@ SPERRE_DROP = f"ALTER TABLE marketing.mandanten DROP CONSTRAINT IF EXISTS {SPERR
 SPERRE_ADD = f"ALTER TABLE marketing.mandanten ADD CONSTRAINT {SPERRE}\n  CHECK (id <> 'allgemein');"
 ALLGEMEIN_DA = ("Eine Marke trägt die Kennung allgemein. Dieser Name ist für Skills aller Marken reserviert. "
                 "117 wird nicht eingespielt.")   # ohne Semikolon: die Saetze werden bis zum ; gelesen
+# Kopf: welche vorhandenen Tabellen 117 wie sperrt (gemessen: test_sperren_wie_im_kopf_*)
+KOPF_SPERREN = (
+    "-- Sperren an vorhandenen Tabellen; jede gilt vom Befehl bis COMMIT, also bis zum Ende von 117:\n"
+    "--   ACCESS EXCLUSIVE (auch Lesen wartet): marketing.video_szenen ab ADD COLUMN figur (auch beim zweiten Lauf, wenn\n"
+    "--   die Spalte schon da ist), marketing.mandanten erst ab der Regel mandanten_id_nicht_allgemein, den letzten\n"
+    "--   Anweisungen vor COMMIT. SHARE ROW EXCLUSIVE (Schreiben wartet, Lesen nicht): marketing.mandanten durch die\n"
+    "--   Fremdschluessel von video_figuren, video_setup und video_figur_vorschlaege, nur beim ersten Lauf (danach legt\n"
+    "--   CREATE TABLE IF NOT EXISTS nichts an). Die Pruefung 0) liest mandanten nur.\n"
+    "-- Sperrfrist: lock_timeout 5 s wie 116; laeuft sie bei einem Befehl ab, bricht 117 als Ganzes ab und kann\n"
+    "--   wiederholt werden. Das Zeitfenster zum Einspielen nach der ganzen Migration waehlen: bis COMMIT warten Arbeiter,\n"
+    "--   die video_szenen schreiben oder lesen, am Ende auch jedes Lesen der Marken.")
+# gemessen in pg_locks der eigenen Sitzung, vor COMMIT, nur Tabellen, die es vor 117 gab
+SPERREN_ERSTER_LAUF = ["marketing.mandanten AccessExclusiveLock", "marketing.mandanten AccessShareLock",
+                       "marketing.mandanten ShareRowExclusiveLock", "marketing.video_szenen AccessExclusiveLock"]
+SPERREN_ZWEITER_LAUF = ["marketing.mandanten AccessExclusiveLock", "marketing.mandanten AccessShareLock",
+                        "marketing.video_szenen AccessExclusiveLock"]
+SPERREN_SQL = (
+    "SELECT 'SPERRE ' || c.oid::regclass::text || ' ' || l.mode AS x FROM pg_locks l "
+    "JOIN pg_class c ON c.oid = l.relation WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation' "
+    "AND c.relnamespace IN ('marketing'::regnamespace, 'auftrag'::regnamespace) AND c.relkind IN ('r', 'p') "
+    "AND c.relname NOT IN ('video_figuren', 'video_setup', 'video_gemeldet', 'video_figur_vorschlaege') ORDER BY 1;")
+
+
+def _sperren(pg, datei: Path) -> list[str]:
+    """Rumpf der Datei (ohne BEGIN/COMMIT) in einer Transaktion, dann die eigenen Sperren an vorhandenen Tabellen;
+    ROLLBACK. -> ["<tabelle> <modus>", ...]"""
+    rumpf = "\n".join(z for z in datei.read_text(encoding="utf-8").splitlines() if z.strip() not in ("BEGIN;", "COMMIT;"))
+    aus = pg.ausfuehren("BEGIN;\n" + rumpf + "\n" + SPERREN_SQL + "\nROLLBACK;\n")
+    return [z.strip().removeprefix("SPERRE ") for z in aus.splitlines() if "SPERRE " in z and "||" not in z]
+
+
 KOPF_FRUEHER = ("-- Lief eine fruehere Fassung von 117 schon festgeschrieben in dieser Datenbank, zuerst den Rueckweg "
                 "einspielen:\n--   sonst fehlen an video_setup die Spalten ordner_von und ordner_am (die Tabelle "
                 "entsteht mit IF NOT EXISTS).")
@@ -221,9 +252,11 @@ def test_wiederholbar():
     assert len(re.findall(r"\bINSERT\b", oben)) == 1
 
 
-def test_sperre_allgemein_zuerst_geprueft():
+def test_sperre_allgemein_pruefung_vorn_regel_am_ende():
     """Gibt es schon eine Marke 'allgemein', bricht 117 mit einem festen Satz ab, bevor irgendetwas angelegt wird
-    (sonst scheiterte 117 erst am CHECK mit dessen rohem Text). Die Kennung einer Marke aendert 117 nirgends."""
+    (sonst scheiterte 117 erst am CHECK mit dessen rohem Text). Die Regel selbst kommt zuletzt, direkt vor COMMIT:
+    ihre ACCESS EXCLUSIVE-Sperre an den Marken gilt bis COMMIT und soll so kurz wie moeglich sein (Fix-Runde 1).
+    Die Kennung einer Marke aendert 117 nirgends."""
     s = _sql()
     code = _ohne_kommentare(s)
     pruefung = ("DO $$ BEGIN\n  IF EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'allgemein') THEN\n"
@@ -231,14 +264,29 @@ def test_sperre_allgemein_zuerst_geprueft():
     assert code.count(pruefung) == 1
     zeilen = _code_zeilen(s)
     assert zeilen[2:7] == [z.strip() for z in pruefung.splitlines()]        # direkt nach BEGIN und lock_timeout
-    assert code.index(pruefung) < code.index(SPERRE_DROP) < code.index("CREATE TABLE")
+    oben = _ohne_rumpfe(s)
+    ddl = [m.start() for m in re.finditer(r"^(CREATE|ALTER|DROP|INSERT|REVOKE)\b", oben, flags=re.MULTILINE)]
+    regel_drop, regel_add = oben.index(SPERRE_DROP), oben.index(SPERRE_ADD)
+    assert oben.index("DO $$ $$;") < min(ddl)                              # die Pruefung vor allem DDL
+    assert regel_drop < regel_add
+    assert [p for p in ddl if p > regel_drop] == [regel_add]              # nach der letzten anderen Anweisung
+    assert _code_zeilen(s.split(SPERRE_ADD, 1)[1]) == ["COMMIT;"]           # direkt vor COMMIT
     assert not re.search(r"\bSET\s+id\b", code, flags=re.IGNORECASE)
-    # der Kommentar direkt ueber der Sperre sagt in zwei Saetzen, warum
+    # der Kommentar direkt ueber der Regel sagt, warum (allgemein) und warum am Ende (Sperre bis COMMIT)
     davor = s[:s.index(SPERRE_DROP)].rstrip("\n").splitlines()
     kommentar = []
     while davor and davor[-1].startswith("--"):
         kommentar.insert(0, davor.pop()[2:].strip())
-    assert "allgemein" in " ".join(kommentar) and " ".join(kommentar).count(". ") + 1 == 2
+    text = " ".join(kommentar)
+    assert "allgemein" in text and "am Ende" in text and "COMMIT" in text, text
+
+
+def test_kopf_nennt_die_sperren():
+    s = _sql()
+    kopf = s[:s.index("\nBEGIN;\n")]
+    assert kopf.count(KOPF_SPERREN) == 1
+    assert "kurz" not in KOPF_SPERREN and "sperren Tabellen kurz" not in kopf
+    assert kopf.endswith(KOPF_SPERREN)                                    # letzter Absatz des Kopfs, wie vorher
 
 
 def test_kopf_nennt_rueckweg_vor_frueherer_fassung():
@@ -334,7 +382,9 @@ def test_117_ist_110_plus_setup_und_figuren():
 
 def test_loesch_funktion_ist_die_letzte_und_110_die_vorige():
     s = _sql()
-    assert _code_zeilen(s.split(_definition(s, LOESCHEN), 1)[1]) == ["COMMIT;"]
+    # nach der Loesch-Funktion nur noch die Regel an den Marken (am Ende, s. test_sperre_allgemein_...) und COMMIT
+    assert _code_zeilen(s.split(_definition(s, LOESCHEN), 1)[1]) == [
+        SPERRE_DROP, *[z.strip() for z in SPERRE_ADD.splitlines()], "COMMIT;"]
     hoechste = [p.name[:3] for p in sorted(DB.glob("[0-9][0-9][0-9]_*.sql"))
                 if re.search(rf"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+marketing\.{LOESCHEN}\(",
                              _ohne_kommentare(p.read_text(encoding="utf-8")))]
@@ -515,6 +565,13 @@ def test_marke_allgemein_gesperrt(pg):
     zahl = pg.ausfuehren("SELECT count(*) FROM pg_constraint "
                          f"WHERE conrelid = 'marketing.mandanten'::regclass AND conname = '{SPERRE}';")
     assert re.findall(r"^\s*(\d+)\s*$", zahl, flags=re.MULTILINE) == ["1"]
+
+
+@_OHNE_PG
+def test_sperren_wie_im_kopf_zweiter_lauf(pg):
+    """117 ist hier schon eingespielt: ein weiterer Lauf nimmt keine Sperre der Fremdschluessel mehr, aber weiter
+    ACCESS EXCLUSIVE an video_szenen (ADD COLUMN IF NOT EXISTS) und an den Marken (Regel am Ende)."""
+    assert _sperren(pg, M117) == SPERREN_ZWEITER_LAUF
 
 
 @_OHNE_PG
