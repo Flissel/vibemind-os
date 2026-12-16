@@ -243,7 +243,11 @@ def test_skill_kopieren_passt_an(tmp_path: Path) -> None:
                             akzent="#22AA66", grund="hell")
     assert ordner == ablage.skills_ordner(tmp_path) / "angepasst"
     s = skill_laden(ordner)
-    assert (s.name, s.mandant, s.stand, s.art) == ("angepasst", "firma-a", "freigegeben", "anleitung")
+    # freigegeben heisst seit Task 14: ein Eintrag im Freigabe-Register der Ablage; herkunft.json bleibt Entwurf
+    assert (s.name, s.mandant, s.stand, s.art) == ("angepasst", "firma-a", "entwurf", "anleitung")
+    register = json.loads(ablage.freigaben_datei(tmp_path).read_text(encoding="utf-8"))
+    assert register["freigaben"]["angepasst"]["mandant"] == "firma-a"
+    assert register["freigaben"]["angepasst"]["pruefsumme"] == s.pruefsumme
     assert s.stil["aussehen"]["akzent"]["wert"] == "#22AA66"
     assert s.stil["aussehen"]["grund"]["wert"] == "hell"
     assert _json(MUSTER_SKILL / "herkunft.json")["stand"] == "entwurf"

@@ -40,7 +40,7 @@ from spaces.video.regie.skills.stilblatt import ERLAUBTE_KLASSEN, KONTRAST_MIN
 from spaces.video.regie.skills.zuordnung import (Zuordnung, ZuordnungFehler, aussehen_waehlen, freigegebene_skills,
                                                  nicht_nutzbar, stand_hindernis, zuordnen)
 from spaces.video.tests.regie_skill_hilfe import (MAGENTA, RendererAttrappe, bestandene_folien, bild_bestanden,
-                                                  skill_kopieren)
+                                                  freigabe_eintragen, skill_kopieren)
 
 FREI = "freigegeben"
 VORLAGEN = list(video_slides.VORLAGEN)
@@ -1361,8 +1361,11 @@ def test_zuordnen_liest_das_ergebnis_aus_derselben_ablage(tmp_path: Path) -> Non
         zuordnen(Auftrag(mandant="firma-a", skill="zwei-orte"), wurzel=a)
     assert freigegebene_skills(a) == []
     s = skill_laden(ordner)
-    assert stand_hindernis(s, auch_entwurf=False) is None                         # Ablage der Umgebung
-    assert stand_hindernis(s, auch_entwurf=False, wurzel=a) == "Skill zwei-orte: Bildprüfung fehlt."
+    # Ablage der Umgebung: dort liegt das Ergebnis (die Freigabe liegt in A, darum nur im Probelauf)
+    assert stand_hindernis(s, auch_entwurf=True) is None
+    assert stand_hindernis(s, auch_entwurf=True, wurzel=a) == "Skill zwei-orte: Bildprüfung fehlt."
+    assert stand_hindernis(s, auch_entwurf=False, wurzel=a) == ("Skill zwei-orte: Die Freigabe gilt nicht mehr: "
+                                                                "Skill zwei-orte: Bildprüfung fehlt.")
     assert nicht_nutzbar(s, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=False, wurzel=a) is not None
     _bestehen(ordner, "firma-a")
     assert zuordnen(Auftrag(mandant="firma-a", skill="zwei-orte"), wurzel=a, marke={}).skill.name == "zwei-orte"
@@ -1373,8 +1376,11 @@ def test_gefaelschter_skill_ordner_wird_nicht_zugeordnet(tmp_path: Path) -> None
     s = skill_laden(ordner)
     (ordner / "probe").mkdir()
     (ordner / "probe" / "ergebnis.json").write_text(json.dumps(_gut_daten(s)), encoding="utf-8")
-    with pytest.raises(ZuordnungFehler, match="Bildprüfung fehlt"):
+    # seit Task 14 haelt ein freigegebener Ordner nur die vier Dateien: probe/ beendet die Freigabe schon vorher
+    with pytest.raises(ZuordnungFehler, match="im Ordner liegt probe"):
         zuordnen(Auftrag(mandant="firma-a", skill="faelschung"), wurzel=tmp_path)
+    with pytest.raises(ZuordnungFehler, match="Bildprüfung fehlt"):
+        zuordnen(Auftrag(mandant="firma-a", skill="faelschung"), wurzel=tmp_path, auch_entwurf=True)
 
 
 def test_sperre_gilt_auch_fuer_entwuerfe(tmp_path: Path) -> None:
@@ -1400,6 +1406,9 @@ def test_sperre_veraltet_beim_zuordnen(tmp_path: Path) -> None:
     ordner = skill_kopieren(tmp_path, "geaendert", mandant="firma-a", stand=FREI, bild_fuer=("firma-a",))
     assert zuordnen(Auftrag(mandant="firma-a", skill="geaendert"), wurzel=tmp_path, marke={}).skill is not None
     _aendern(ordner / "stilblatt.css", "/* Einblendung", "/*  Einblendung")
+    with pytest.raises(ZuordnungFehler, match="danach geändert"):          # die Freigabe deckt die alte Fassung
+        zuordnen(Auftrag(mandant="firma-a", skill="geaendert"), wurzel=tmp_path, marke={})
+    freigabe_eintragen(tmp_path, "geaendert", "firma-a")                    # auch die neue freigegeben: die Probe fehlt
     with pytest.raises(ZuordnungFehler, match="seit der Probe geändert"):
         zuordnen(Auftrag(mandant="firma-a", skill="geaendert"), wurzel=tmp_path, marke={})
 
@@ -1410,7 +1419,8 @@ def test_zugeordneter_skill_ohne_bild_gibt_kein_aussehen(tmp_path: Path) -> None
     (tmp_path / "bildpruefung" / "spaeter-ohne" / "firma-a" / "ergebnis.json").unlink()
     skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a"), z, wurzel=tmp_path, marke={})
     assert skill is None and hinweise == ["Zugeordneter Skill spaeter-ohne gibt das Aussehen nicht vor: Skill "
-                                          "spaeter-ohne: Bildprüfung fehlt für Marke firma-a."]
+                                          "spaeter-ohne: Die Freigabe gilt nicht mehr: Skill spaeter-ohne: "
+                                          "Bildprüfung fehlt für Marke firma-a."]
 
 
 # --- je Marke ---------------------------------------------------------------------------------

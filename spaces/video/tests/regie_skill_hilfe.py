@@ -1,8 +1,10 @@
 """Testhilfe (kein Test): Kopien des Muster-Skills in einer Ablage unter ``tmp_path`` und ein Renderer ohne Kindprozess.
 
-Nur fuer Tests; kein Produktmodul importiert diese Datei. Sie darf den Stand ``freigegeben`` und ein bestandenes
-Ergebnis der Bildpruefung (``<Ablage>/bildpruefung/<name>/ergebnis.json``) schreiben, weil Tests nutzbare Skills
-brauchen, aber nur in Ablagen, die ein Test in ``tmp_path`` anlegt.
+Nur fuer Tests; kein Produktmodul importiert diese Datei. Sie darf einen Eintrag im Freigabe-Register
+(``<Ablage>/freigaben.json``, ``freigabe_eintragen``) und ein bestandenes Ergebnis der Bildpruefung
+(``<Ablage>/bildpruefung/<name>/<marke>/ergebnis.json``) schreiben, weil Tests nutzbare Skills brauchen, aber nur in
+Ablagen, die ein Test in ``tmp_path`` anlegt. Im Programm schreibt das Register nur ``freigabe.py`` auf den Befehl
+des Betreibers.
 """
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from spaces.marketing.workers.video_rendern import RenderFehler
-from spaces.video.regie.skills.ablage import bildpruefung_ordner, skills_ordner
+from spaces.video.regie.skills.ablage import bildpruefung_ordner, freigaben_datei, skills_ordner
 from spaces.video.regie.skills.bildpruefung import (MARKER, MARKER_STREIFEN, PROBE_FOLIEN, PRUEF_VERSION,
                                                     marke_summe, pruefstand, werkbank_summe)
 from spaces.video.regie.skills.skill import (GEPRUEFTE_DATEIEN, MUSTER_SKILL, SkillFehler, pruefsumme_berechnen,
@@ -86,15 +88,46 @@ def bild_bestanden(ordner: Path, wurzel: Path | None = None, *, mandanten: tuple
     return dateien[0]
 
 
+FREIGABE_DATUM = "2026-12-16"
+
+
+def freigabe_eintragen(ablage: Path, name: str, mandant: str, pruefsumme: str | None = None) -> Path:
+    """Schreibt (oder ersetzt) den Eintrag ``name`` im Freigabe-Register ``<ablage>/freigaben.json``: Marke
+    ``mandant``, Pruefsumme ``pruefsumme`` oder, ohne Angabe, die des frisch geladenen Skills
+    ``<ablage>/skills/<name>`` (laedt er nicht: die Pruefsumme seiner Dateien). Alle anderen Eintraege bleiben; ein
+    Register, das sich nicht als JSON lesen laesst, wird ersetzt. Nur fuer Tests, die eine falsche Pruefsumme oder
+    eine andere Marke brauchen, und fuer ``skill_kopieren``. Gibt die Datei zurueck."""
+    ablage = Path(ablage)
+    if pruefsumme is None:
+        ordner = skills_ordner(ablage) / name
+        try:
+            pruefsumme = skill_laden(ordner).pruefsumme
+        except SkillFehler:
+            pruefsumme = pruefsumme_der_dateien(ordner)
+    datei = freigaben_datei(ablage)
+    try:
+        daten = _json_lesen(datei)
+        freigaben = dict(daten["freigaben"])
+    except (OSError, ValueError, KeyError, TypeError):
+        freigaben = {}
+    freigaben[name] = {"mandant": mandant, "pruefsumme": pruefsumme, "datum": FREIGABE_DATUM}
+    datei.write_text(json.dumps({"version": 1, "freigaben": freigaben}, ensure_ascii=False, indent=2, sort_keys=True)
+                     + "\n", encoding="utf-8", newline="\n")
+    return datei
+
+
 def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand: str = "entwurf",
                    art: str | None = None, akzent: str | None = None, grund: str | None = None,
                    bild: bool = True, bild_fuer: tuple[str, ...] = PRUEF_MARKEN, marke: dict | None = None) -> Path:
     """Kopiert die vier Dateien von ``MUSTER_SKILL`` nach ``<ablage>/skills/<name>/`` und passt an: ``name`` im Kopf
     von ``SKILL.md``; ``mandant`` und ``stand`` in ``herkunft.json``; ``art`` (``fuehrt_zu.art``), ``akzent`` und
-    ``grund`` (``aussehen.akzent`` und ``aussehen.grund``) in ``stil.json``, wenn angegeben. Mit ``bild`` zuletzt ein
+    ``grund`` (``aussehen.akzent`` und ``aussehen.grund``) in ``stil.json``, wenn angegeben. Mit ``bild`` ein
     bestandenes Ergebnis der Bildpruefung mit der Pruefsumme der Kopie je Marke in ``bild_fuer`` unter
     ``<ablage>/bildpruefung/<name>/<mandant>/`` (``bild_bestanden``, mit den Werten ``marke`` fuer jede Marke ausser
-    ``allgemein``). Gibt den Ordner des Skills zurueck."""
+    ``allgemein``). ``stand="freigegeben"`` heisst seit Task 14: ``herkunft.json`` bleibt ``entwurf`` und zuletzt,
+    nach allen Aenderungen an der Kopie, steht ein Eintrag im Freigabe-Register (Marke ``mandant``, Pruefsumme des
+    frisch geladenen Skills, ``freigabe_eintragen``); jeder andere ``stand`` landet wie gegeben in ``herkunft.json``.
+    Gibt den Ordner des Skills zurueck."""
     ziel = skills_ordner(Path(ablage)) / name
     ziel.mkdir(parents=True, exist_ok=True)
 
@@ -115,13 +148,15 @@ def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand
 
     herkunft = _json_lesen(MUSTER_SKILL / "herkunft.json")
     herkunft["mandant"] = mandant
-    herkunft["stand"] = stand
+    herkunft["stand"] = "entwurf" if stand == "freigegeben" else stand
     _json_schreiben(ziel / "herkunft.json", herkunft)
 
     stilblatt = (MUSTER_SKILL / "stilblatt.css").read_text(encoding="utf-8-sig")
     (ziel / "stilblatt.css").write_text(stilblatt, encoding="utf-8", newline="\n")
     if bild:
         bild_bestanden(ziel, Path(ablage), mandanten=bild_fuer, marke=marke)
+    if stand == "freigegeben":
+        freigabe_eintragen(Path(ablage), name, mandant)
     return ziel
 
 

@@ -23,7 +23,7 @@ from spaces.video.regie.skills.zuordnung import (
     zuordnen,
     zuordnung_lesen,
 )
-from spaces.video.tests.regie_skill_hilfe import bild_bestanden, skill_kopieren
+from spaces.video.tests.regie_skill_hilfe import bild_bestanden, freigabe_eintragen, skill_kopieren
 
 FREI = "freigegeben"
 
@@ -386,7 +386,7 @@ def test_freigegebene_skills_ohne_inhalte(tmp_path: Path) -> None:
     assert isinstance(eintrag["fuehrt_zu"], str) and len(eintrag["fuehrt_zu"]) <= 200
 
 
-def test_freigegebene_skills_mandant_aus_herkunft(tmp_path: Path) -> None:
+def test_freigegebene_skills_mandant_aus_der_freigabe(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "haus", mandant="allgemein", stand=FREI)
     ordner = skill_kopieren(tmp_path, "marke-a", mandant="firma-a", stand=FREI)
     # ein Modell schreibt SKILL.md: eine zusaetzliche Zeile mandant im Kopf aendert die Marke nicht
@@ -395,6 +395,8 @@ def test_freigegebene_skills_mandant_aus_herkunft(tmp_path: Path) -> None:
     assert "mandant: firma-b" in (ordner / "SKILL.md").read_text(encoding="utf-8")
     assert skill_pruefen(ordner) == []
     bild_bestanden(ordner)            # SKILL.md ist eine andere Fassung: sie braucht ihre eigene Bildpruefung
+    assert [e["name"] for e in freigegebene_skills(tmp_path)] == ["haus"]     # und ihre eigene Freigabe
+    freigabe_eintragen(tmp_path, "marke-a", "firma-a")
     liste = freigegebene_skills(tmp_path)
     assert [(e["name"], e["mandant"]) for e in liste] == [("haus", "allgemein"), ("marke-a", "firma-a")]
     assert [e["name"] for e in freigegebene_skills(tmp_path, mandant="firma-b")] == ["haus"]
@@ -516,9 +518,9 @@ def test_aussehen_zugeordneter_entwurf(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "roh", mandant="firma-a")
     auftrag = Auftrag(mandant="firma-a", skill="roh")
     z = zuordnen(auftrag, wurzel=tmp_path, marke={}, auch_entwurf=True)
-    assert z.skill.name == "roh"
+    assert z.skill.name == "roh" and z.probelauf is True
     skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=tmp_path, marke={}, auch_entwurf=True)
-    assert (skill.name, hinweise) == ("roh", [])
+    assert (skill.name, hinweise) == ("roh", ["Probelauf: Skill roh ist nicht freigegeben."])
     skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=tmp_path, marke={})
     assert skill is None and len(hinweise) == 1, hinweise
     assert hinweise[0].startswith("Zugeordneter Skill roh gibt das Aussehen nicht vor: ") and "Entwurf" in hinweise[0]
