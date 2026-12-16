@@ -1,7 +1,8 @@
 # Video-Setup je Marke — Entwurf (16.12.2026)
 
-Stand: Entwurf, vom Betreiber nicht gelesen und nicht freigegeben. Kein Bau, kein Merge, kein Ausrollen vor seiner
-Freigabe. Der Betreiber war beim Schreiben abwesend. Der Entwurf trennt deshalb drei Dinge:
+Stand: Entwurf, vom Betreiber nicht gelesen. Er hat am 16.12. um 14:08 über die Koordination gesagt, es solle „so weit
+wie es geht“ gebaut und geprüft werden (Abschnitt 16a, der dem Text davor vorgeht). Gebaut wird im eigenen Zweig; kein
+Merge und kein Ausrollen ohne ihn. Der Betreiber war beim Schreiben abwesend. Der Entwurf trennt deshalb drei Dinge:
 
 - **Entscheidungen des Betreibers** (Abschnitt 2): sein Wort, mit Datum.
 - **Annahme der Koordination** (Abschnitt 3): von der Koordination festgelegt, vom Betreiber nicht bestätigt. Er kann
@@ -410,6 +411,92 @@ Nennung am fertigen Video. Baut auf der Annahme in Abschnitt 3 und wartet auf da
 5. Soll das Kästchen „Avatar“ an den Unterlagen bleiben, obwohl Figuren nur aus der Sammlung kommen (F9)?
 6. Welche Marke besitzt die heutige Figur, und welche Marken bekommen beim Ausrollen die heutigen Bild- und
    Code-Ordner (F12)? Die Antwort steht nur in der Ausroll-Liste, nicht im Repository.
+
+## 16a. Nachtrag 16.12., 14:08: Worte des Betreibers und was sie ändern
+
+Der Betreiber hat über die Koordination geantwortet und ist danach wieder weg. Wo dieser Nachtrag dem Text oben
+widerspricht, gilt der Nachtrag.
+
+### Seine Worte
+
+- N1. „Für die Testvideos, ich will die ganzen Stimmen von ElevenLabs, die zur Verfügung stehen, auf der Markenseite
+  auswählen können. Ich möchte den Foliensatz auswählen können, der verwendet wird. Ich möchte die Stimme auswählen
+  können, die verwendet wird. Und ich möchte eine kleine Hörprobe, damit ich weiß, wie sie klingt.“ (sinngemäß
+  geglättet: er sagte „11 Labs“ und „Examen“)
+- N2. „Avatar je Marke erstellbar. Auch an der Marke drin. Und über den Agent natürlich. Und am Anfang nehmen wir jetzt
+  aber für alle mal Tux.“
+- N3. „Ich bin jetzt weg und kann dann erst später wieder entscheiden. Das heißt, so weit wie es geht, aufbauen,
+  durchprüfen und mich mit den Ergebnissen dann überraschen.“
+
+Damit sind die Fragen 2 und 3 aus Abschnitt 16 beantwortet: Es wird gebaut, und Tux gilt am Anfang für alle. Frage 1
+ist halb beantwortet: Eigene Figuren je Marke sind gewollt und werden gebaut. Dass eine Figur aus drei Mundbildern
+besteht, bleibt die Annahme der Koordination.
+
+### Stimme: alle Stimmen des Kontos, mit Hörprobe
+
+- Die Liste holt der Dienst, der den Schlüssel schon hat: der Arbeiter am PC. Er fragt die Stimmenliste des Kontos ab
+  (`GET /v2/voices`, seitenweise, höchstens 500 Stimmen) und meldet der API je Stimme: Kennung, Name, Art, Sprache und
+  die Adresse der fertigen Vorschau. Der Schlüssel verlässt den PC nicht.
+- **Hörprobe:** Die Stimmenliste von ElevenLabs liefert je Stimme eine fertige Vorschau (`preview_url`, geprüft in der
+  Dokumentation am 16.12.). Die wird gespielt, das kostet nichts. Eine eigens erzeugte Hörprobe wäre ein bezahlter
+  Aufruf; sie wird nicht gebaut.
+- Die Markenseite lädt nichts von fremden Adressen (ihre Regel `media-src 'self'` bleibt). Die API holt die Vorschau
+  und reicht sie durch. Sie nimmt die Adresse nur aus der gemeldeten Liste, nie aus der Anfrage, nur `https` und nur
+  von erlaubten Rechnern (Vorgabe: der Speicher, auf dem ElevenLabs die Vorschauen ablegt; einstellbar). Hat eine
+  Stimme keine Vorschau oder liegt sie woanders, steht an der Stimme „keine Hörprobe“.
+- Im Setup steht die Stimme als Kennung des Kontos. Namen aus dem Startskript (`standard` und eingetragene) gelten
+  weiter wie heute. F6 bleibt: Kennt der Sprech-Rechner die gewählte Stimme nicht mehr, wartet die Szene.
+- F16 (mein Vorschlag). Heute gehen nur Namen an die API, nie Stimmen-Kennungen. Für Stimmen des Kontos gehen die
+  Kennungen an die API und in die eigene Datenbank, weil die Seite sie sonst nicht anbieten kann. Sie sind kein
+  Geheimnis (sie stehen in der öffentlichen Vorschau-Adresse), aber sie kommen nie ins Repository.
+- F17 (mein Vorschlag). Gemeldete Stimmen, Ordner-Namen und Foliensätze liegen in der Datenbank, nicht mehr nur im
+  Speicher der API. So bleibt die Auswahl nach einem Neustart da, und die Datenbank kann eine Wahl prüfen.
+
+### Foliensatz
+
+- Das Feld `rahmen` aus Abschnitt 8 wird zu `foliensatz`. Zur Wahl stehen die beiden Foliensätze des Hauses,
+  `standard` (schlicht) und `erklaer` (Erklär-Rahmen mit Figur), und jeder freigegebene Skill, den der PC meldet (Name,
+  Format, wozu er führt). Ohne Wahl gilt die Vorgabe des Rechners.
+- Die Werkbank kann heute nur die beiden Foliensätze des Hauses. Ist ein Skill gewählt, baut sie mit der Vorgabe des
+  Rechners weiter; die Markenseite sagt das an der Auswahl.
+- Für den Hermes-Weg gilt die Reihenfolge aus dem Skill-Entwurf (Auftrag, Foliensatz der Marke, Stilblatt des
+  zugeordneten Skills, heutiges Aussehen). Ein Foliensatz des Hauses heißt dort: Die Marke gibt kein Stilblatt vor.
+  `standard` und `erklaer` sind als Skill-Namen gesperrt.
+- F7 gilt weiter: Farbe, Schrift und Logo der Marke gewinnen auch gegen einen gewählten Foliensatz.
+
+### Avatar
+
+- Eigene Figuren je Marke (Stufe 2) werden jetzt mitgebaut: Hochladen auf der Markenseite, Ablage außerhalb des
+  Repositorys, Freigeben, Zurücknehmen, Löschen, Weg der Bilder zum Arbeiter.
+- **Über den Agenten:** Die Regie des Hermes-Wegs bekommt laut Skill-Entwurf ein Werkzeug `figur_vorschlagen`. Es legt
+  einen Vorschlag ab (Beschreibung, wozu, geschätzter Preis) und bestellt nichts. Diese Arbeit liefert dafür die Route
+  und die Anzeige: Vorschläge stehen auf der Markenseite unter „Figuren dieser Marke“. Der Betreiber lädt dazu Bilder
+  hoch oder verwirft den Vorschlag. Das Zeichnen durch ein Bildmodell bleibt ungebaut (Kosten, eigenes Ja).
+- Am Anfang gilt Tux für alle Marken (N2). Das deckt sich mit F4.
+
+### Zuschnitt des Baus
+
+Welle 1c ändert gerade `api/werkbank.py`, `workers/werkbank_arbeiter.py`, das Startskript und deren Tests. Diese
+Dateien fasst der Bau nicht an. Er liefert alles, was daneben steht:
+
+- **Paket A:** Migration 117 mit Tests gegen eine Wegwerf-Datenbank.
+- **Paket B:** Routen der API in einer neuen Datei (Pult, Arbeiter, Durchreichen der Hörprobe).
+- **Paket C:** Abschnitt „Video“ der Markenseite.
+- **Paket D:** Module am PC (Werte einer Marke, Figuren-Zwischenspeicher, Stimmenliste des Kontos gegen ein
+  nachgebautes ElevenLabs) und die Übergabe der erlaubten Ordner in den Lesestellen.
+- **Anschluss, später:** wenige Zeilen in den drei Dateien von Welle 1c (Feld `setup` in `arbeit()`, Aufrufe des
+  Moduls im Arbeiter, nichts am Startskript außer einem Kommentar). Erst wenn Welle 1c auf master liegt. Bis dahin
+  ändert sich an keinem laufenden Video etwas, auch nicht nach einem Ausrollen der Pakete A bis D.
+
+Gesperrt bleibt: Ausrollen, Neustart, Migration an der echten Datenbank, Merge, jeder Aufruf von ElevenLabs oder
+Higgsfield.
+
+### Noch offen für den Betreiber
+
+- Fragen 4, 5 und 6 aus Abschnitt 16.
+- Ist ein Feld „Foliensatz“ richtig, das den Erklär-Rahmen einschließt, oder will er Rahmen und Foliensatz getrennt
+  wählen?
+- Dürfen Stimmen-Kennungen des Kontos in der eigenen Datenbank liegen (F16)?
 
 ## 17. Was dem Bauenden bleibt
 
