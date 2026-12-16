@@ -25,7 +25,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import oberflaeche, video_setup
-from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_video
+from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_video, medien
 from spaces.marketing.tests.test_oberflaeche_marke import anmeldung, stufe
 from spaces.marketing.tests.test_oberflaeche_marke_unterlagen import _mehrteilig
 
@@ -52,7 +52,8 @@ def stand() -> dict:
         "setup": {"foliensatz": "erklaer", "ohne_figur": False, "stimme": f"konto:{S1}",
                   "figur": {"kennung": "eule", "name": "Eule", "schild": "KI-Figur", "nennung": "",
                             "quelle": "ablage", "fassung": "a" * 64, "bilder": 3},
-                  "bild_ordner": ["fotos"], "code_ordner": [], "skills": {}, "hinweise": []},
+                  "bild_ordner": ["fotos"], "code_ordner": [], "skills": {}, "hinweise": [],
+                  "figuren_gesperrt": []},
         "figuren": {
             "eigene": [{"kennung": "eule", "name": "Eule", "schild": "KI-Figur", "nennung": "", "quelle": "ablage",
                         "fassung": "a" * 64, "bilder": 3, "eigen": True, "freigegeben": True, "gewaehlt_von": 2}],
@@ -272,6 +273,23 @@ def test_hinweis_foliensatz_und_skill_nicht_gemeldet(c, v):
     assert '<option value="" selected>wie der Rechner es vorgibt</option>' in a
 
 
+def test_hinweis_stimme_nicht_gemeldet(c, v):
+    """Fix-Welle G2: die gewaehlte Stimme des Kontos meldet der Rechner nicht mehr. Der Satz steht da, die Stimme
+    bleibt gewaehlt (eigene Zeile, damit Speichern sie unveraendert mitschickt)."""
+    v["stand"]["setup"].update(stimme="konto:Weg0001abcde", hinweise=["stimme_nicht_gemeldet"])
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "Die gewählte Stimme gibt es im Konto nicht mehr. Videos warten, bis eine andere gewählt ist." in a
+    assert 'value="konto:Weg0001abcde" checked' in a
+    v["stand"]["setup"]["hinweise"] = []
+    assert "Die gewählte Stimme gibt es im Konto nicht mehr." not in _abschnitt(c.get(SEITE, headers=H).text)
+
+
+def test_gesperrte_figuren_stehen_nicht_auf_der_seite(c, v):
+    """Fix-Welle W2: figuren_gesperrt braucht die Seite nicht; die Kennungen stehen nirgends im Abschnitt."""
+    v["stand"]["setup"]["figuren_gesperrt"] = ["anker_haus"]
+    assert "anker_haus" not in _abschnitt(c.get(SEITE, headers=H).text)
+
+
 def test_keine_fremde_marke_im_abschnitt(c, v):
     """Marke vibemind waehlt eine Figur von markeb; markeb hat einen Ordner und einen Skill. Im HTML fuer vibemind
     steht nichts von markeb, auch wenn die Antwort (falsch) einen Besitzer naennte."""
@@ -357,9 +375,20 @@ def test_upload_drei_dateien(c, v):
     # nur "zu" gefuellt (die leeren Felder schickt der Browser trotzdem mit): ein Bild
     r = _hochladen(c, [("zu", "zu.png", PNG + b"1"), ("halb", "", b""), ("offen", "", b"")], {"name": "Eule"})
     assert r.status_code == 303 and v["angelegt"][-1] == ("vibemind", "Eule", [PNG + b"1"], marke.VON)
-    # zwei von drei: die API entscheidet (leeres Bild), nichts geht verloren
-    _hochladen(c, [("zu", "zu.png", PNG + b"1"), ("offen", "o.png", PNG + b"3")], {"name": "Eule"})
-    assert v["angelegt"][-1] == ("vibemind", "Eule", [PNG + b"1", b"", PNG + b"3"], marke.VON)
+    assert len(v["angelegt"]) == 2
+
+
+@pytest.mark.parametrize("dateien", [
+    [("zu", "zu.png", PNG + b"1"), ("offen", "o.png", PNG + b"3")],
+    [("zu", "zu.png", PNG + b"1"), ("halb", "halb.png", PNG + b"2"), ("offen", "", b"")],
+    [("halb", "halb.png", PNG + b"2"), ("offen", "o.png", PNG + b"3")],
+])
+def test_upload_zwei_von_drei_satz_der_anzahl(c, v, dateien):
+    """Fix-Welle: zwei von drei Bildern sind weder eins noch drei. Die Seite sagt es mit dem Satz FIGUR_ANZAHL, bevor
+    sie die API fragt (nicht "Ein Bild ist leer")."""
+    r = _hochladen(c, dateien, {"name": "Eule"})
+    assert r.status_code == 422 and video_setup.FIGUR_ANZAHL in r.text and video_setup.FIGUR_LEER not in r.text
+    assert v["angelegt"] == []
 
 
 def test_upload_ohne_csrf_oder_fremde_marke(c, v):
@@ -453,6 +482,26 @@ def test_stimmprobe_route_reicht_durch(c, v):
     assert c.get(adresse).status_code == 503
 
 
+def test_probe_adresse_bleibt_im_zeitfenster_gleich(c, v):
+    """Fix-Welle: bis ist auf ein festes Zeitfenster abgerundet; die Adresse bleibt ueber Seitenaufrufe gleich (der
+    Browser nimmt die Hoerprobe aus dem Cache). Die Obergrenze (2 h und die Toleranz) bleibt."""
+    fenster = marke_video.PROBE_FENSTER_S
+    start = 1_800_000_000 - 1_800_000_000 % fenster            # Anfang eines Fensters (gerechnet ab nun + 2 h)
+    start -= medien.GUELTIG_S % fenster
+    eins = marke_video.probe_adresse("vibemind", S1, jetzt=start)
+    assert eins == marke_video.probe_adresse("vibemind", S1, jetzt=start + 1)
+    assert eins == marke_video.probe_adresse("vibemind", S1, jetzt=start + fenster - 1)
+    assert eins != marke_video.probe_adresse("vibemind", S1, jetzt=start + fenster)
+    for jetzt in (start, start + 1, start + fenster - 1, start + 12345):
+        bis = int(dict(urllib.parse.parse_qsl(marke_video.probe_adresse("vibemind", S1, jetzt=jetzt)
+                                              .partition("?")[2]))["bis"])
+        assert jetzt + medien.GUELTIG_S - fenster < bis <= jetzt + medien.GUELTIG_S and bis % fenster == 0
+    assert 0 < fenster <= 30 * 60
+    # zwei Aufrufe der Seite: dieselbe Adresse, und die Route nimmt sie an
+    assert _probe_adresse(c) == _probe_adresse(c)
+    assert c.get(_probe_adresse(c)).status_code == 200
+
+
 def test_kein_skript_und_keine_fremde_adresse(c, v):
     r = c.get(SEITE, headers=H)
     a = _abschnitt(r.text)
@@ -464,14 +513,15 @@ def test_kein_skript_und_keine_fremde_adresse(c, v):
 def test_englisch(c, v):
     c.cookies.set("sprache", "en")
     v["stand"]["setup"]["hinweise"] = ["figur_nicht_mehr_erlaubt", "foliensatz_nicht_gemeldet",
-                                       "skill_nicht_gemeldet"]
+                                       "skill_nicht_gemeldet", "stimme_nicht_gemeldet"]
     v["stand"]["setup"]["code_ordner"] = []
     a = _abschnitt(c.get(SEITE, headers=H).text)
     for satz in ("Slide set", "as the computer sets it", "Plain", "Explainer frame with figure",
                  "computer default", "no figure", "– shared", "as in the brand profile", "no voice sample",
                  "Figures of this brand", "chosen by 2 other brands", "Upload a new figure", "Discard",
                  "Folders are assigned by the operator.", "Images from: fotos", "Code from: none",
-                 "The chosen figure is no longer shared."):
+                 "The chosen figure is no longer shared.",
+                 "The chosen voice is no longer in the account. Videos wait until another one is chosen."):
         assert satz in a, satz
     sichtbar = re.sub(r"<[^>]+>", " ", a)        # Feldnamen (freigegeben, stimme) sind kein Text der Seite
     for wort in ("Foliensatz", "Stimme", "Figuren", "freigegeben", "Hörprobe", "Rechner", "Ordner", "Speichern",

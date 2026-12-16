@@ -118,6 +118,35 @@ def test_ohne_117(ohne_117):
     assert _abgelehnt(lambda: vs.speichern("vibemind", {}, "Betreiber"), 503) == vs._NICHT_ERREICHBAR
 
 
+def test_fuer_arbeit_marke_ohne_zuteilung_leere_ordner(live):
+    """Fix-Welle W1: eine Marke ohne Zeile und ohne Zuteilung liest sich lesbar mit leeren Ordnern (keine), nicht als
+    nicht lesbar und nicht als None."""
+    s = vs.fuer_arbeit("markeb")
+    assert isinstance(s, dict) and "nicht_lesbar" not in s
+    assert s["bild_ordner"] == [] and s["code_ordner"] == [] and s["hinweise"] == [] and s["figuren_gesperrt"] == []
+    assert vs.setup_ohne_werk("markeb", x_bild_key=BK) == {"setup": s}
+
+
+def test_fuer_arbeit_lesefehler_nicht_lesbar(live):
+    """Fix-Welle W1: 117 ist da, das Lesen scheitert (nachgestellt: die Funktion teilt durch null). fuer_arbeit gibt
+    das Zeichen nicht_lesbar, die Route 503 ohne den Text der Datenbank."""
+    _db._run_psql("CREATE OR REPLACE FUNCTION marketing.video_setup_lesen(p_mandant text) RETURNS jsonb "
+                  "LANGUAGE sql AS $$ SELECT to_jsonb(1 / 0) $$", None, streng=True)
+    assert vs.fuer_arbeit("vibemind") == {"nicht_lesbar": True}
+    assert _abgelehnt(lambda: vs.setup_ohne_werk("vibemind", x_bild_key=BK), 503) == vs._NICHT_ERREICHBAR
+
+
+def test_lesen_gesperrte_figur_des_hauses(live):
+    """Fix-Welle W2: tux gehoert markeb und ist nicht freigegeben: vibemind sieht die Kennung in figuren_gesperrt,
+    markeb nicht; der Besitzer steht nie in der Antwort."""
+    _db._run_psql("SELECT marketing.video_figur_besitzer_setzen('tux', 'markeb', false, 'Betreiber');", None,
+                  streng=True)
+    s = vs.fuer_arbeit("vibemind")
+    assert s["figuren_gesperrt"] == ["tux"] and "markeb" not in json.dumps(s)
+    assert vs.fuer_arbeit("markeb")["figuren_gesperrt"] == []
+    assert vs.lesen("vibemind")["setup"]["figuren_gesperrt"] == ["tux"]
+
+
 # --- Lesen und Melden ----------------------------------------------------------------------------------------------------
 
 def test_lesen_leer_dann_mit_meldungen(live):

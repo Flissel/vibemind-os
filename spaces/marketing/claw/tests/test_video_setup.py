@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import logging
+import re
 import urllib.error
 
 import pytest
@@ -50,7 +51,7 @@ class Netz:
 def setup(**felder) -> dict:
     """Setup wie video_setup_lesen (117) es liefert; ohne Angabe die Leerwerte einer Marke ohne Zeile."""
     s = {"foliensatz": None, "figur": None, "ohne_figur": False, "stimme": None, "bild_ordner": [],
-         "code_ordner": [], "skills": {}, "hinweise": []}
+         "code_ordner": [], "skills": {}, "hinweise": [], "figuren_gesperrt": []}
     s.update(felder)
     return s
 
@@ -211,12 +212,94 @@ def test_auftrag_figur_nur_wenn_erlaubt():
 
 
 def test_figur_null_mit_hinweis():
+    """Fix-Welle W2: die gewaehlte Figur darf die Marke nicht mehr nutzen -> das Video laeuft ohne Figur (wie Seite und
+    117 es sagen), auch wenn die Vorgabe des Rechners tux ist."""
     nicht_mehr = setup(hinweise=["figur_nicht_mehr_erlaubt"])
     w = werte({"setup": nicht_mehr}, {})
-    assert w.figur == "tux" and w.hinweise == ("figur_nicht_mehr_erlaubt",)
-    assert werte({"setup": nicht_mehr}, {"WERKBANK_FIGUR": "tux"}).figur == "tux"
+    assert (w.figur, w.figur_name, w.schild) == (None, "", "") and w.hinweise == ("figur_nicht_mehr_erlaubt",)
+    assert werte({"setup": nicht_mehr}, {"WERKBANK_FIGUR": "tux"}).figur is None
     w = werte({"setup": nicht_mehr}, {"WERKBANK_FIGUR": "eule"})
     assert (w.figur, w.figur_name, w.schild) == (None, "", "")
+    # ein Auftrag mit tux, die die Marke nutzen darf, gilt weiter (wie heute); gesperrt nicht
+    assert werte({"eingabe": {"figur": "tux"}, "setup": nicht_mehr}, {}).figur == "tux"
+    gesperrt = setup(hinweise=["figur_nicht_mehr_erlaubt"], figuren_gesperrt=["tux"])
+    assert werte({"eingabe": {"figur": "tux"}, "setup": gesperrt}, {}).figur is None
+
+
+def test_vorgabe_figur_nur_wenn_erlaubt():
+    """Fix-Welle W2: die Vorgabe des Rechners gilt nur, wenn sie nicht in figuren_gesperrt steht. Eine Figur, die die
+    Datenbank nicht kennt (nur im Repository), steht dort nie und gilt wie heute."""
+    tux_zu = setup(figuren_gesperrt=["tux"])
+    w = werte({"setup": tux_zu}, {})
+    assert (w.figur, w.figur_name, w.schild, w.figur_quelle) == (None, "", "", "")
+    assert werte({"setup": tux_zu}, {"WERKBANK_FIGUR": "Tux"}).figur is None
+    assert werte({"setup": tux_zu}, {"WERKBANK_FIGUR": "fuchs"}).figur == "fuchs"         # der Datenbank unbekannt
+    assert werte({"setup": setup(figuren_gesperrt=["anker"])}, {}).figur == "tux"
+    # die gewaehlte Figur liefert die Datenbank nur, wenn die Marke sie nutzen darf: sie gilt
+    assert werte({"setup": setup(figur=figur("eule"), figuren_gesperrt=["tux"])}, {}).figur == "eule"
+
+
+def test_auftrag_figur_gesperrt():
+    """Fix-Welle W2: eine Figur aus dem Auftrag, die die Marke nicht nutzen darf, gilt nicht: dann die Figur der
+    Marke, sonst die Vorgabe, wenn erlaubt, sonst keine."""
+    tux_zu = setup(figuren_gesperrt=["tux"])
+    assert werte({"eingabe": {"figur": "tux"}, "setup": tux_zu}, {}).figur is None
+    assert werte({"eingabe": {"figur": "TUX"}, "setup": tux_zu}, {"WERKBANK_FIGUR": "tux"}).figur is None
+    assert werte({"eingabe": {"figur": "tux"}, "setup": setup(figur=figur("eule"), figuren_gesperrt=["tux"])},
+                 {}).figur == "eule"
+    assert werte({"eingabe": {"figur": "tux"}, "setup": tux_zu}, {"WERKBANK_FIGUR": "fuchs"}).figur == "fuchs"
+    # die gewaehlte Figur im Auftrag gilt, auch wenn sie (falsch) in der Liste stuende
+    eule = setup(figur=figur("eule"), figuren_gesperrt=["eule"])
+    assert werte({"eingabe": {"figur": "eule"}, "setup": eule}, {}).figur == "eule"
+
+
+@pytest.mark.parametrize("kaputt", ["fehlt", "tux", None, {"tux": True}, 5])
+def test_gesperrte_figuren_falsche_form_schliesst(kaputt):
+    """Ohne figuren_gesperrt (aelteres 117) oder in falscher Form ist unbekannt, was die Marke nutzen darf: keine
+    Vorgabe und keine Figur aus dem Auftrag (ausser der gewaehlten); die gewaehlte Figur gilt."""
+    s = setup()
+    if kaputt == "fehlt":
+        del s["figuren_gesperrt"]
+    else:
+        s["figuren_gesperrt"] = kaputt
+    assert werte({"setup": s}, {}).figur is None
+    assert werte({"eingabe": {"figur": "tux"}, "setup": s}, {"WERKBANK_FIGUR": "fuchs"}).figur is None
+    assert werte({"setup": {**s, "figur": figur("eule")}}, {}).figur == "eule"
+    # Eintraege, die keine Zeichenkette sind, zaehlen nicht; die gueltigen schon
+    assert werte({"setup": setup(figuren_gesperrt=[None, 3, "tux"])}, {}).figur is None
+
+
+# --- Setup nicht lesbar (Fix-Welle W1) ------------------------------------------------------------------------------
+
+NICHT_LESBAR = {"nicht_lesbar": True}
+
+
+def test_nicht_lesbar_schliesst():
+    """Ein Setup, das sich nicht lesen liess: keine Ordner (nie alle), keine Figur, keine Stimme aus dem Setup, Hinweis
+    setup_nicht_lesbar (der Aufrufer laesst das Werk warten); sonst wie ein leeres Setup."""
+    assert video_setup.SETUP_NICHT_LESBAR == "setup_nicht_lesbar"
+    umgebung = {"WERKBANK_FIGUR": "tux", "WERKBANK_ERKLAER": "1"}
+    w = werte({"eingabe": {"figur": "tux", "stil": "erklaer"}, "setup": dict(NICHT_LESBAR), "stimme": "anna"},
+              umgebung)
+    assert w == Werte(foliensatz="", foliensatz_art="vorgabe", rahmen=True, figur=None, figur_name="", schild="",
+                      nennung="", figur_fassung="", figur_quelle="", stimme=None, bild_ordner=frozenset(),
+                      code_ordner=frozenset(), skills={}, hinweise=("setup_nicht_lesbar",))
+    assert werte({"setup": dict(NICHT_LESBAR)}, {}).rahmen is False
+    # was sonst noch im Zeichen stuende, gilt nicht
+    mehr = {**NICHT_LESBAR, **setup(bild_ordner=["doku"], figur=figur("eule"), stimme="anna", foliensatz="erklaer")}
+    assert werte({"setup": mehr}, {}) == werte({"setup": dict(NICHT_LESBAR)}, {})
+    assert stimme_fuer({"setup": mehr, "stimme": "ben"}, {}, NAMEN, KONTO) == ("ben", False)
+    # ein Setup mit nicht_lesbar anders als True ist ein normales Setup
+    assert werte({"setup": {**setup(), "nicht_lesbar": False}}, {}).hinweise == ()
+
+
+def test_modulkopf_liste_fuer_den_anschluss():
+    """G1 und W1: der Kopf nennt die Punkte fuer den Anschluss, ohne Zeilennummern."""
+    kopf = video_setup.__doc__
+    assert not re.search(r"\.py:\d+|:\d{2,}\b", kopf), kopf
+    for teil in ("figur_ablage", "video_rendern", "video_clip_figur_setzen", "video_szene_clip_setzen",
+                 "standard_ersatz=True", "setup_nicht_lesbar", "direkten Weg"):
+        assert teil in kopf, teil
 
 
 def test_ordner_mengen():
@@ -292,6 +375,21 @@ def test_konto_nicht_feststellbar_wartet():
     assert stimme_fuer({"setup": setup(stimme="konto:Abcd1234Efgh")}, {}, NAMEN, None) == ("konto:Abcd1234Efgh", True)
 
 
+def test_konto_ueber_den_sprech_dienst_wartet():
+    """W3: auf dem Weg ueber den Sprech-Dienst uebergibt der Aufrufer eine leere Menge fuer konto; eine Wahl
+    konto:<kennung> gilt dann als unbekannt und die Szene wartet. Mit der Kennung in der Menge wird sie genommen."""
+    for werk, szene in (({"setup": setup(stimme="konto:Abcd1234Efgh")}, {}),
+                        ({"stimme_wahl": "konto:Abcd1234Efgh"}, {}), ({}, {"stimme_wahl": "konto:Abcd1234Efgh"})):
+        assert stimme_fuer(werk, szene, NAMEN, frozenset()) == ("konto:Abcd1234Efgh", True)
+        assert stimme_fuer(werk, szene, NAMEN, KONTO) == ("konto:Abcd1234Efgh", False)
+    assert "leere Menge" in stimme_fuer.__doc__ and "Sprech-Dienst" in stimme_fuer.__doc__
+
+
+def test_stimme_nicht_gemeldet_wird_durchgereicht():
+    w = werte({"setup": setup(stimme="konto:Zzzz9999Yyyy", hinweise=["stimme_nicht_gemeldet"])}, {})
+    assert w.stimme == "konto:Zzzz9999Yyyy" and w.hinweise == ("stimme_nicht_gemeldet",)
+
+
 # --- Aufrufe der API ----------------------------------------------------------------------------------------------
 
 BASIS = API + "/api/marke/arbeiter/video-setup"
@@ -306,24 +404,48 @@ def test_holen_gibt_den_inhalt_von_setup():
 
 
 @pytest.mark.parametrize("netz", [
-    Netz({"setup": None}),                                       # 117 fehlt oder Marke unbekannt
+    Netz({"setup": None}),                                       # 117 fehlt
+    Netz({"detail": "Not Found"}, status=404),                   # die Route gibt es nicht (aeltere API)
+    Netz(fehler=urllib.error.HTTPError(BASIS, 404, "Not Found", {}, None)),
+])
+def test_holen_ohne_117_oder_route_none(netz):
+    """Fix-Welle W1: None (wie heute, ohne Setup) nur ohne 117 oder ohne Route."""
+    assert video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=netz) is None
+
+
+@pytest.mark.parametrize("netz", [
+    Netz({"detail": "Marketing-Datenbank nicht erreichbar"}, status=503),
     Netz({"detail": "Unbekannter Mandant"}, status=422),
+    Netz({"setup": setup()}, status=201),
     Netz({"setup": "kein Objekt"}),
+    Netz({"anders": 1}),
     Netz(b"kein json"),
     Netz(b"[]"),
+    Netz(b"x" * (video_setup.ANTWORT_MAX + 1)),
     Netz(fehler=urllib.error.HTTPError(BASIS, 401, "nein", {}, None)),
+    Netz(fehler=urllib.error.HTTPError(BASIS, 503, "weg", {}, None)),
     Netz(fehler=urllib.error.URLError("weg")),
     Netz(fehler=TimeoutError()),
     Netz(fehler=RuntimeError("irgendwas")),
 ])
-def test_holen_fehler_none(netz):
-    assert video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=netz) is None
+def test_holen_fehler_nicht_lesbar(netz):
+    """Fix-Welle W1: jeder andere Fehler wird das Zeichen nicht_lesbar (nie None: das hiesse alle Ordner)."""
+    assert video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=netz) == NICHT_LESBAR
+    w = werte({"setup": video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=netz)}, {})
+    assert w.bild_ordner == frozenset() and w.hinweise == ("setup_nicht_lesbar",)
+
+
+def test_holen_gibt_jedesmal_ein_neues_zeichen():
+    erstes = video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=Netz(b"kaputt"))
+    erstes["nicht_lesbar"] = False
+    assert video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=Netz(b"kaputt")) == NICHT_LESBAR
 
 
 def test_holen_mandant_geht_nur_nach_dem_muster_in_die_adresse():
+    """Eine Kennung gegen das Muster geht nie in die Adresse; das Ergebnis schliesst (nicht_lesbar, nie None)."""
     netz = Netz({"setup": setup()})
     for mandant in ("../pult", "ACME", "", None, "acme/x", "a" * 42):
-        assert video_setup.holen(API, SCHLUESSEL, mandant, oeffnen=netz) is None
+        assert video_setup.holen(API, SCHLUESSEL, mandant, oeffnen=netz) == NICHT_LESBAR
     assert netz.gesehen == []
 
 
@@ -415,7 +537,7 @@ def test_schluessel_nie_im_log(caplog):
               Netz(fehler=urllib.error.URLError(SCHLUESSEL)), Netz(fehler=RuntimeError(SCHLUESSEL)),
               Netz({"detail": SCHLUESSEL}, status=422)]
     for netz in fehler:
-        assert video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=netz) is None
+        assert video_setup.holen(API, SCHLUESSEL, "acme", oeffnen=netz) == NICHT_LESBAR
         assert video_setup.ordner_melden(API, SCHLUESSEL, [], [], oeffnen=netz) is False
         assert video_setup.figur_bild_holen(API, SCHLUESSEL, "eule", "zu", oeffnen=netz) is None
     assert caplog.records, "Fehler sollen eine Logzeile hinterlassen"

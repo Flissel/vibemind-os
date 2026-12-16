@@ -31,8 +31,9 @@ VID = "0123abcd-4444-4444-4444-444444444444"
 SETUP = {"foliensatz": "erklaer", "figur": {"kennung": "tux", "name": "Tux", "schild": "KI-Figur", "nennung": "",
                                             "quelle": "haus", "fassung": "", "bilder": 3},
          "ohne_figur": False, "stimme": None, "bild_ordner": ["bilder_a"], "code_ordner": [], "skills": {},
-         "hinweise": []}
-FIGUREN = {"eigene": [], "waehlbar": [{"kennung": "tux", "name": "Tux"}], "vorschlaege": []}
+         "hinweise": [], "figuren_gesperrt": []}
+NICHT_LESBAR = {"nicht_lesbar": True}
+FIGUREN ={"eigene": [], "waehlbar": [{"kennung": "tux", "name": "Tux"}], "vorschlaege": []}
 FIGUR_SATZ = "Video-Setup: Diese Figur ist für die Marke nicht wählbar."
 
 
@@ -290,10 +291,35 @@ def test_setup_ohne_werk(db, c):
     assert "marketing.video_setup_lesen('vibemind')" in db.sql[0]
 
 
+def test_setup_ohne_werk_reicht_gesperrte_figuren_durch(db, c):
+    setup = {**SETUP, "figur": None, "figuren_gesperrt": ["anker", "tux"], "hinweise": ["stimme_nicht_gemeldet"]}
+    db.antworten = [[{"s": setup}]]
+    r = c.get(f"{ARB}/marke/vibemind", headers=B)
+    assert r.status_code == 200 and r.json() == {"setup": setup}
+
+
 def test_setup_ohne_werk_ohne_117(db, c):
+    """117 fehlt (dieselbe Probe wie lesen): {"setup": null} wie heute."""
     db.fehler = [RuntimeError("psql failed: ERROR:  function marketing.video_setup_lesen(unknown) does not exist")]
+    db.antworten = [[{"da": False}]]
     r = c.get(f"{ARB}/marke/vibemind", headers=B)
     assert r.status_code == 200 and r.json() == {"setup": None}
+    assert "to_regprocedure('marketing.video_setup_lesen(text)')" in db.sql[1]
+
+
+@pytest.mark.parametrize("fehler, antworten", [
+    ([RuntimeError("psql failed: could not connect to server")], [[{"da": True}]]),     # 117 da, Lesen scheitert
+    ([RuntimeError("psql failed: x"), RuntimeError("psql failed: y")], []),           # auch die Probe scheitert
+    ([], [[{"s": "kein Objekt"}], [{"da": True}]]),                                    # kaputte Antwort
+    ([], [[], [{"da": True}]]),                                                        # keine Zeile
+])
+def test_setup_ohne_werk_nicht_lesbar_503(db, c, fehler, antworten):
+    """Fix-Welle W1: ein Setup, das sich nicht lesen laesst, ist kein leeres Setup. Die Route antwortet 503 statt
+    {"setup": null}; der PC laesst das Werk warten."""
+    db.fehler, db.antworten = fehler, antworten
+    r = c.get(f"{ARB}/marke/vibemind", headers=B)
+    assert r.status_code == 503 and r.json() == {"detail": video_setup._NICHT_ERREICHBAR}
+    assert "psql" not in r.text and "vibemind" not in r.text
 
 
 def test_setup_ohne_werk_ungueltige_marke_422(db, c):
@@ -482,26 +508,54 @@ def test_lesen_nennt_keine_fremde_marke(db):
 def test_fuer_arbeit_none_ohne_117(db, caplog):
     db.fehler = [RuntimeError("psql failed: ERROR:  function marketing.video_setup_lesen(unknown) does not exist\n"
                               "LINE 1: SELECT marketing.video_setup_lesen('vibemind') AS s")]
+    db.antworten = [[{"da": False}]]
     with caplog.at_level(logging.INFO):
         assert video_setup.fuer_arbeit("vibemind") is None
     assert caplog.records and "vibemind" not in caplog.text
+    assert "to_regprocedure('marketing.video_setup_lesen(text)')" in db.sql[1]
 
 
 def test_fuer_arbeit_liest_setup(db):
     db.antworten = [[{"s": SETUP}]]
     assert video_setup.fuer_arbeit("vibemind") == SETUP
+    assert len(db.sql) == 1                                    # gelesen: keine Probe
 
 
-@pytest.mark.parametrize("mandant, antwort", [
-    ("vibemind", [[{"s": "kein Objekt"}]]),
-    ("vibemind", []),
-    ("Vibe Mind", []),
-    (None, []),
-    ("vi\x00be", []),
+def test_fuer_arbeit_reicht_gesperrte_figuren_durch(db):
+    setup = {**SETUP, "figuren_gesperrt": ["tux"]}
+    db.antworten = [[{"s": setup}]]
+    assert video_setup.fuer_arbeit("vibemind") == setup
+
+
+@pytest.mark.parametrize("mandant, fehler, antwort", [
+    ("vibemind", [], [[{"s": "kein Objekt"}]]),
+    ("vibemind", [], []),
+    ("vibemind", [RuntimeError("psql failed: could not connect")], [[{"da": True}]]),
+    ("vibemind", [RuntimeError("psql failed: x"), RuntimeError("psql failed: y")], []),
+    ("vibemind", [HTTPException(503, "x")], [[{"da": "ja"}]]),
+    ("Vibe Mind", [], []),
+    (None, [], []),
+    ("vi\x00be", [], []),
 ])
-def test_fuer_arbeit_wirft_nie(db, mandant, antwort):
-    db.antworten = antwort
-    assert video_setup.fuer_arbeit(mandant) is None
+def test_fuer_arbeit_nicht_lesbar(db, caplog, mandant, fehler, antwort):
+    """Fix-Welle W1: jeder Fehler ausser einer fehlenden 117 wird die Marke {"nicht_lesbar": True} (nie None, nie
+    ein leeres Setup); wirft nie, die Logzeile nennt keine Marke."""
+    db.fehler, db.antworten = fehler, antwort
+    with caplog.at_level(logging.INFO):
+        assert video_setup.fuer_arbeit(mandant) == NICHT_LESBAR
+    assert "vibemind" not in caplog.text and "psql failed" not in caplog.text
+
+
+def test_fuer_arbeit_marke_ungueltig_ohne_117_none(db):
+    db.antworten = [[{"da": False}]]
+    assert video_setup.fuer_arbeit("Vibe Mind") is None
+    assert len(db.sql) == 1 and "to_regprocedure" in db.sql[0]   # nur die Probe, nie die Kennung im SQL
+
+
+def test_fuer_arbeit_gibt_jedesmal_ein_neues_zeichen(db):
+    erstes = video_setup.fuer_arbeit("Vibe Mind")
+    erstes["nicht_lesbar"] = False                             # ein Aufrufer, der es veraendert, aendert nichts weiter
+    assert video_setup.fuer_arbeit("Vibe Mind") == NICHT_LESBAR
 
 
 # --- Figuren hochladen (Aufgabe 3) -------------------------------------------------------------------------------------

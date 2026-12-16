@@ -1,26 +1,41 @@
 """Werte einer Marke am PC (Video-Setup je Marke, Plan 2026-12-16, Aufgabe 6).
 
 Die Marketing-API liefert je Marke ein Setup (video_setup_lesen aus 117: foliensatz, figur, ohne_figur, stimme,
-bild_ordner, code_ordner, skills, hinweise); am Werk steht es unter werk["setup"], ohne Werk holt es `holen`.
-`werte` macht daraus feste Werte fuer ein Video, `stimme_fuer` die Stimme einer Szene. Ohne Setup (alte API, 117
-fehlt) gilt genau das Verhalten von heute: Rahmen und Figur aus Auftrag und Umgebung des Startskripts, alle Ordner.
+bild_ordner, code_ordner, skills, hinweise, figuren_gesperrt); am Werk steht es unter werk["setup"], ohne Werk holt
+es `holen`. `werte` macht daraus feste Werte fuer ein Video, `stimme_fuer` die Stimme einer Szene. Ohne Setup (alte
+API, 117 fehlt) gilt genau das Verhalten von heute: Rahmen und Figur aus Auftrag und Umgebung des Startskripts, alle
+Ordner.
+
+Ein Setup, das sich nicht lesen liess, ist das Zeichen {"nicht_lesbar": True} (api/video_setup.fuer_arbeit, `holen`).
+`werte` schliesst dann: keine Ordner, keine Figur, keine Stimme aus dem Setup, Hinweis setup_nicht_lesbar. Traegt
+`hinweise` setup_nicht_lesbar, laesst der Aufrufer das Werk warten.
 
 Reihenfolge fuer Rahmen und Figur: Auftrag vor Marke vor Vorgabe des Rechners (WERKBANK_ERKLAER, WERKBANK_FIGUR,
 sonst tux). Ein Auftrag schaltet den Rahmen nur ein. Eine Figur aus dem Auftrag gilt nur, wenn sie die Figur des
 Setups ist oder tux und das Setup keine Figur ausschliesst. Die Datenbank prueft Besitz und Freigabe; was die Marke
-nicht mehr nutzen darf, kommt als null mit Hinweis. Ordner: nur die zugeteilten Namen, leer heisst keine.
+nicht mehr nutzen darf, kommt als null mit Hinweis (dann ohne Figur). tux aus dem Auftrag und die Vorgabe des Rechners
+gelten nur, wenn sie nicht in figuren_gesperrt stehen (Figuren des Hauses, die die Marke nicht nutzen darf); eine
+Figur, die die Datenbank nicht kennt, steht dort nie. Fehlt das Feld oder hat es eine falsche Form, gelten beide
+nicht. Ordner: nur die zugeteilten Namen, leer heisst keine.
 
 Figur aus der Ablage (hochgeladen, Zwischenspeicher video_figuren): Ablage und Fassung gehen nur an
 video_slides.figur_dateien, wenn `figur_ablage` sie liefert (Quelle ablage, Fassung nach dem Muster, in diesem Lauf
 vollstaendig geholter und geprueft abgelegter Satz genau dieser Fassung). Sonst wird figur_dateien ohne beides gerufen
 und liefert allein das Repository, nie eine andere Fassung derselben Kennung (eine Kennung kann nach dem Loeschen einer
-anderen Marke gehoeren). Der Anschluss reicht beides an vier Stellen durch, die heute figur_dateien ohne beides
-rufen: video_slides.py:744 (_erklaer_rahmen), :804 und :842 (komposition: grosse Figur, Bewegung) und
-workers/video_rendern.py:187.
+anderen Marke gehoeren).
+
+Fuer den Anschluss:
+- Die vier Aufrufer von video_slides.figur_dateien (drei in claw/video_slides.py: Erklaer-Rahmen, grosse Figur,
+  Bewegung; einer in workers/video_rendern.py) reichen das Ergebnis von `figur_ablage` weiter, je Werk einmal geholt.
+- Figur am Clip: marketing.video_clip_figur_setzen direkt nach video_szene_clip_setzen; dafuer gibt es noch keine
+  API-Funktion und keine Route, der Anschluss baut sie.
+- Stimmen des Kontos (konto:<kennung>) nur auf dem direkten Weg (siehe `stimme_fuer`); der direkte Weg ruft
+  `stimme_fuer` mit standard_ersatz=True.
+- setup_nicht_lesbar in `hinweise` heisst: das Werk wartet.
 
 Aufrufe der API: Arbeiter-Routen unter /api/marke/arbeiter/video-setup, Kopf X-Bild-Key wie werkbank_api. Kein Aufruf
-wirft; ein Fehler gibt None oder False und eine Logzeile ohne Schluessel und ohne Inhalte. Das Oeffnen ist
-austauschbar (`oeffnen`), damit kein Test eine Verbindung oeffnet."""
+wirft; ein Fehler gibt False, None oder (bei `holen`) das Zeichen nicht_lesbar und eine Logzeile ohne Schluessel und
+ohne Inhalte. Das Oeffnen ist austauschbar (`oeffnen`), damit kein Test eine Verbindung oeffnet."""
 from __future__ import annotations
 
 import json
@@ -55,6 +70,8 @@ FIGUR_BILDER = ("zu", "halb", "offen")
 SCHILD_VORGABE = "KI-Figur"
 FIGUR_VORGABE = "tux"
 FIGUR_NICHT_MEHR_ERLAUBT = "figur_nicht_mehr_erlaubt"
+SETUP_NICHT_LESBAR = "setup_nicht_lesbar"
+NICHT_LESBAR = {"nicht_lesbar": True}    # Zeichen wie api/video_setup.NICHT_LESBAR; `holen` gibt eine Kopie
 
 # Muster wie 117 und api/video_setup: Kennung einer Figur und Name eines Ordners, Skill, Marke (medienablage.firma_ok),
 # Stimme (video_stimme.STIMME_NAME, Migration 116), Stimme des Kontos konto:<kennung>
@@ -119,9 +136,18 @@ def _figur_werte(figur: str | None, eintrag: dict | None) -> dict:
             "figur_quelle": "haus"}
 
 
+def _gesperrt(setup: dict) -> frozenset[str] | None:
+    """figuren_gesperrt als Menge; None = unbekannt (Feld fehlt oder falsche Form), dann gilt keine davon als frei."""
+    roh = setup.get("figuren_gesperrt")
+    if not isinstance(roh, list):
+        return None
+    return frozenset(k.strip().lower() for k in roh if isinstance(k, str))
+
+
 def werte(werk: dict, umgebung: Mapping[str, str] | None = None) -> Werte:
     """Werte des Werks. umgebung: die Umgebung des Rechners (None = os.environ); gelesen werden WERKBANK_ERKLAER und
-    WERKBANK_FIGUR. Ohne werk["setup"] (kein Objekt) wie heute, siehe Modulkopf."""
+    WERKBANK_FIGUR. Ohne werk["setup"] (kein Objekt) wie heute; ein nicht lesbares Setup schliesst (Hinweis
+    setup_nicht_lesbar), siehe Modulkopf."""
     env = os.environ if umgebung is None else umgebung
     werk = werk if isinstance(werk, dict) else {}          # kaputtes Werk: wie ein leeres
     eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
@@ -134,6 +160,12 @@ def werte(werk: dict, umgebung: Mapping[str, str] | None = None) -> Werte:
         return Werte(foliensatz="", foliensatz_art="vorgabe", rahmen=stil or vorgabe_rahmen, figur=figur,
                      **_figur_werte(figur, None), stimme=None, bild_ordner=None, code_ordner=None, skills={},
                      hinweise=())
+    if setup.get("nicht_lesbar") is True:
+        # nicht lesbar ist kein leeres Setup: nichts oeffnen, das Werk wartet
+        return Werte(foliensatz="", foliensatz_art=video_foliensatz.art(None),
+                     rahmen=stil or video_foliensatz.rahmen_an(None, vorgabe_rahmen), figur=None,
+                     **_figur_werte(None, None), stimme=None, bild_ordner=frozenset(), code_ordner=frozenset(),
+                     skills={}, hinweise=(SETUP_NICHT_LESBAR,))
 
     roh_hinweise = setup.get("hinweise") if isinstance(setup.get("hinweise"), list) else []
     hinweise = tuple(h for h in roh_hinweise if isinstance(h, str))        # auch unbekannte, unveraendert
@@ -144,18 +176,23 @@ def werte(werk: dict, umgebung: Mapping[str, str] | None = None) -> Werte:
         eintrag, gewaehlt = None, ""
     auftrag = str(eingabe.get("figur") or "").strip().lower()
     vorgabe_figur = str(env.get("WERKBANK_FIGUR", "") or FIGUR_VORGABE).strip().lower() or None
+    gesperrt = _gesperrt(setup)
+
+    def frei(kennung: str) -> bool:
+        return gesperrt is not None and kennung not in gesperrt
+
     figur: str | None
     if setup.get("ohne_figur") is True:
         figur = None
-    elif auftrag and auftrag in (gewaehlt, FIGUR_VORGABE):
+    elif auftrag and (auftrag == gewaehlt or (auftrag == FIGUR_VORGABE and frei(auftrag))):
         figur = auftrag
     elif gewaehlt:
         figur = gewaehlt
     elif FIGUR_NICHT_MEHR_ERLAUBT in hinweise:
-        # die gewaehlte Figur darf die Marke nicht mehr nutzen: ohne Figur, ausser die Vorgabe ist tux
-        figur = vorgabe_figur if vorgabe_figur == FIGUR_VORGABE else None
+        # die gewaehlte Figur darf die Marke nicht mehr nutzen: das Video laeuft ohne Figur (wie Seite und 117)
+        figur = None
     else:
-        figur = vorgabe_figur
+        figur = vorgabe_figur if vorgabe_figur and frei(vorgabe_figur) else None
     skills = setup.get("skills") if isinstance(setup.get("skills"), dict) else {}
     stimme = setup.get("stimme")
     return Werte(foliensatz=foliensatz, foliensatz_art=video_foliensatz.art(foliensatz or None),
@@ -185,8 +222,13 @@ def stimme_fuer(werk: dict, szene: dict, namen: frozenset[str] | None, konto: fr
     Dieselben Regeln wie werkbank_arbeiter.stimme_bestimmen, dazu die Stufe des Setups, mit zwei Unterschieden fuer
     den Aufrufer: Der direkte Weg (video_stimme.Stimmen.standard_ersatz) MUSS standard_ersatz=True uebergeben, sonst
     weicht die Markenstimme vom heutigen Verhalten ab. Eine Wahl konto:<kennung> wird bei bekannter Kennung genommen,
-    wo stimme_bestimmen sie heute warten laesst (kein Stimmname)."""
+    wo stimme_bestimmen sie heute warten laesst (kein Stimmname).
+    Stimmen des Kontos spricht nur der direkte Weg. Auf dem Weg ueber den Sprech-Dienst (/satz, kennt nur Stimmnamen)
+    uebergibt der Aufrufer eine leere Menge fuer `konto`; dann gilt eine Wahl konto:<kennung> als unbekannt und die
+    Szene wartet."""
     setup = werk.get("setup") if isinstance(werk.get("setup"), dict) else {}
+    if setup.get("nicht_lesbar") is True:
+        setup = {}                          # keine Stimme aus einem Setup, das sich nicht lesen liess
     for wahl in (szene.get("stimme_wahl"), werk.get("stimme_wahl"), setup.get("stimme")):
         if isinstance(wahl, str) and wahl:
             return wahl, not _bekannt(wahl, namen, konto)
@@ -229,10 +271,11 @@ def _urlopen(req, timeout):
     return urllib.request.urlopen(req, timeout=timeout, context=_tls())
 
 
-def _anfrage(api: str, schluessel: str, methode: str, pfad: str, daten: dict | None, oeffnen,
-             grenze: int = ANTWORT_MAX) -> bytes | None:
-    """Rumpf der Antwort mit Status 200 (hoechstens `grenze` Bytes), sonst None. Wirft nie; die Logzeile nennt nur
-    Pfad-Art und Fehlerklasse bzw. Status (nie Schluessel, Adresse oder Inhalte)."""
+def _antwort(api: str, schluessel: str, methode: str, pfad: str, daten: dict | None, oeffnen,
+             grenze: int = ANTWORT_MAX) -> tuple[int | None, bytes | None]:
+    """(Status, Rumpf): der Rumpf nur bei Status 200 (hoechstens `grenze` Bytes), sonst None; Status None ohne
+    Antwort (Netz, Zeitlimit). Wirft nie; die Logzeile nennt nur Pfad-Art und Fehlerklasse bzw. Status (nie
+    Schluessel, Adresse oder Inhalte)."""
     was = pfad[len(PRAEFIX) + 1:].split("/")[0]       # marke, ordner, figuren ...: nie Marke oder Kennung
     try:
         koerper = json.dumps(daten, ensure_ascii=False).encode("utf-8") if daten is not None else None
@@ -243,18 +286,24 @@ def _anfrage(api: str, schluessel: str, methode: str, pfad: str, daten: dict | N
             status = getattr(antwort, "status", None)
             if status != 200:
                 log.warning("Video-Setup: %s abgelehnt (Status %s)", was, status)
-                return None
+                return (status if isinstance(status, int) else None), None
             roh = antwort.read(grenze + 1)
     except urllib.error.HTTPError as e:
         log.warning("Video-Setup: %s abgelehnt (Status %s)", was, e.code)
-        return None
+        return (e.code if isinstance(e.code, int) else None), None
     except Exception as e:  # noqa: BLE001 - kein Aufruf wirft (Netz, Zeitlimit, kaputte Antwort, fremdes oeffnen)
         log.warning("Video-Setup: %s gescheitert (%s)", was, type(e).__name__)
-        return None
+        return None, None
     if not isinstance(roh, bytes) or len(roh) > grenze:
         log.warning("Video-Setup: %s mit zu grosser oder falscher Antwort", was)
-        return None
-    return roh
+        return 200, None
+    return 200, roh
+
+
+def _anfrage(api: str, schluessel: str, methode: str, pfad: str, daten: dict | None, oeffnen,
+             grenze: int = ANTWORT_MAX) -> bytes | None:
+    """Rumpf der Antwort mit Status 200 (hoechstens `grenze` Bytes), sonst None. Wirft nie (siehe _antwort)."""
+    return _antwort(api, schluessel, methode, pfad, daten, oeffnen, grenze)[1]
 
 
 def _json(roh: bytes | None) -> dict | None:
@@ -274,14 +323,25 @@ def _gemeldet(api: str, schluessel: str, pfad: str, daten: dict, oeffnen) -> boo
 
 
 def holen(api: str, schluessel: str, mandant: str, oeffnen=None) -> dict | None:
-    """Setup einer Marke ohne Werk (Hermes-Weg): der Inhalt von {"setup": ...}. None bei {"setup": null} (117 fehlt,
-    Marke unbekannt), bei jedem Fehler und bei einer Kennung, die nicht dem Muster der Marken genuegt."""
+    """Setup einer Marke ohne Werk (Hermes-Weg): der Inhalt von {"setup": ...}. None (kein Setup, wie heute) nur bei
+    {"setup": null} (117 fehlt) und Status 404 (die Route gibt es nicht). Jeder andere Fehler (anderer Status, Netz,
+    kaputte Antwort) und eine Kennung, die nicht dem Muster der Marken genuegt, geben das Zeichen
+    {"nicht_lesbar": True}: `werte` schliesst damit, das Werk wartet."""
     if not isinstance(mandant, str) or not MANDANT_MUSTER.fullmatch(mandant):
         log.warning("Video-Setup: ungueltige Kennung einer Marke, nichts geholt")
+        return dict(NICHT_LESBAR)
+    status, roh = _antwort(api, schluessel, "GET", PFAD_MARKE.format(mandant=mandant), None, oeffnen)
+    if status == 404:
         return None
-    antwort = _json(_anfrage(api, schluessel, "GET", PFAD_MARKE.format(mandant=mandant), None, oeffnen))
-    setup = antwort.get("setup") if antwort is not None else None
-    return setup if isinstance(setup, dict) else None
+    antwort = _json(roh)
+    if antwort is not None and "setup" in antwort:
+        setup = antwort["setup"]
+        if setup is None:
+            return None
+        if isinstance(setup, dict):
+            return setup
+    log.warning("Video-Setup: Setup nicht lesbar, das Werk wartet")
+    return dict(NICHT_LESBAR)
 
 
 def foliensaetze_melden(api: str, schluessel: str, saetze: list[dict], oeffnen=None) -> bool:

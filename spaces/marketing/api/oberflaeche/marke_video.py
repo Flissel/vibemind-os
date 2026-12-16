@@ -39,11 +39,14 @@ WEG = f"{marke.SEITE}/video"
 OHNE = "-"                          # Wert "keine Figur" in der Auswahl; keine Kennung einer Figur sieht so aus
 STIMMEN_OFFEN_MAX = 12              # mehr Stimmen stehen in einem <details>
 MELDUNGEN = ("gespeichert", "figur_neu", "freigegeben", "zurueckgenommen", "geloescht", "verworfen")
-HINWEISE = ("figur_nicht_mehr_erlaubt", "foliensatz_nicht_gemeldet", "skill_nicht_gemeldet")
+HINWEISE = ("figur_nicht_mehr_erlaubt", "foliensatz_nicht_gemeldet", "skill_nicht_gemeldet", "stimme_nicht_gemeldet")
 FIGUR_ANNEHMEN = "image/png,image/jpeg"
 # Drei Bilder zu FIGUR_BYTES_MAX und Platz fuer Kopfzeilen und Felder; was darueber geht, wird nicht gelesen
 FIGUR_KOERPER_MAX = len(video_setup.FIGUR_BILDER) * video_setup.FIGUR_BYTES_MAX + 64 * 1024
 PROBE_CACHE = "private, max-age=86400"
+# bis der Hoerprobe abgerundet auf dieses Fenster: dieselbe Adresse ueber Seitenaufrufe (Cache des Browsers), gueltig
+# noch mindestens GUELTIG_S minus das Fenster, nie laenger als GUELTIG_S
+PROBE_FENSTER_S = 15 * 60
 _PROBE_ZWECK = b"marketing-oberflaeche/stimmprobe/v1"
 
 TEXTE = {
@@ -84,6 +87,8 @@ TEXTE = {
                                        "die Vorgabe des Rechners, bis er wieder gemeldet oder ein anderer gewählt ist.",
         "h_skill_nicht_gemeldet": "Ein Standard-Skill dieser Marke wird vom Rechner nicht mehr gemeldet. Videos dieses "
                                   "Formats nehmen die Vorgabe, bis er wieder gemeldet ist.",
+        "h_stimme_nicht_gemeldet": "Die gewählte Stimme gibt es im Konto nicht mehr. Videos warten, bis eine andere "
+                                   "gewählt ist.",
         "figuren_titel": "Figuren dieser Marke",
         "figuren_leer": "Diese Marke hat noch keine eigenen Figuren.",
         "schild": "Schild: {schild}",
@@ -181,6 +186,8 @@ TEXTE = {
                                        "default until it is reported again or another one is chosen.",
         "h_skill_nicht_gemeldet": "The computer no longer reports one of this brand's default skills. Videos of that "
                                   "format use the default until it is reported again.",
+        "h_stimme_nicht_gemeldet": "The chosen voice is no longer in the account. Videos wait until another one is "
+                                   "chosen.",
         "figuren_titel": "Figures of this brand",
         "figuren_leer": "This brand has no figures of its own yet.",
         "schild": "Label: {schild}",
@@ -301,10 +308,11 @@ def _absage(s: str, f: HTTPException) -> Response:
 
 def probe_adresse(firma: str, kennung: str, jetzt: float | None = None) -> str | None:
     """Signierte Adresse der Hoerprobe einer Stimme des Kontos (wie medien.adresse, eigener Zweck); None bei
-    ungueltiger Kennung oder ohne Schluessel."""
+    ungueltiger Kennung oder ohne Schluessel. bis ist auf PROBE_FENSTER_S abgerundet."""
     if not medienablage.firma_ok(firma) or not video_setup.STIMME_MUSTER.fullmatch(kennung):
         return None
-    bis = str(int(jetzt if jetzt is not None else time.time()) + medien.GUELTIG_S)
+    ende = int(jetzt if jetzt is not None else time.time()) + medien.GUELTIG_S
+    bis = str(ende - ende % PROBE_FENSTER_S)
     sig = medien._signatur(firma, kennung, bis, _PROBE_ZWECK)
     if not sig:
         return None
@@ -581,8 +589,9 @@ async def speichern(request: Request) -> Response:
 
 async def figur_hochladen(request: Request) -> Response:
     """POST /oberflaeche/marke/video/figur (mehrteilig): Feld name, Dateien zu, halb, offen. Nur "zu" gefuellt heisst
-    ein Bild; sonst gehen alle drei in dieser Reihenfolge an die API (ein leeres lehnt sie mit ihrem Satz ab). Gelesen
-    wie das Hochladen der Unterlagen (marke_unterlagen.mehrteilig_lesen: Groesse vor dem Lesen, harte Grenze, CSRF)."""
+    ein Bild, alle drei gefuellt drei in dieser Reihenfolge; jede andere Zahl (auch zwei von drei) sagt die Seite mit
+    dem Satz FIGUR_ANZAHL, ohne die API zu fragen. Gelesen wie das Hochladen der Unterlagen
+    (marke_unterlagen.mehrteilig_lesen: Groesse vor dem Lesen, harte Grenze, CSRF)."""
     fehler, s, stuecke, felder = await marke_unterlagen.mehrteilig_lesen(request, FIGUR_KOERPER_MAX)
     if isinstance(fehler, Response):
         return fehler
@@ -599,9 +608,9 @@ async def figur_hochladen(request: Request) -> Response:
     for t in stuecke:                       # ein leeres Dateifeld schickt der Browser trotzdem mit
         if t.name in video_setup.FIGUR_BILDER and t.dateiname is not None and not (t.dateiname == "" and not t.inhalt):
             bilder.setdefault(t.name, t.inhalt)
-    if "zu" not in bilder:
+    if "zu" not in bilder or len(bilder) not in (1, len(video_setup.FIGUR_BILDER)):
         return _abgelehnt(s, grund(s, video_setup.FIGUR_ANZAHL))
-    liste = [bilder["zu"]] if len(bilder) == 1 else [bilder.get(teil, b"") for teil in video_setup.FIGUR_BILDER]
+    liste = [bilder["zu"]] if len(bilder) == 1 else [bilder[teil] for teil in video_setup.FIGUR_BILDER]
     try:
         await run_in_threadpool(video_setup.figur_anlegen, str(firma), felder.get("name", ""), liste, marke.VON)
     except HTTPException as f:

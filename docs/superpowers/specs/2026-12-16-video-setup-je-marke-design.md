@@ -326,6 +326,22 @@ Der Einlass für die Arbeiter-Route ist der vorhandene Schlüssel der Arbeiter. 
 Aufrufers. Das ist vertretbar, weil hinter dem Schlüssel nur eigene Programme am PC stehen und die Route nur liest.
 Eine Marke aus dem Text eines Sprachmodells darf dort nie ankommen; im Hermes-Weg setzt das Werkzeug sie aus dem Lauf.
 
+Nachtrag aus der Fix-Welle (16.12.), Verhalten am PC und Hinweise:
+
+- Ein Setup, das sich nicht lesen lässt, schließt, es öffnet nicht. „Kein Setup, wie heute“ gilt nur, wenn 117 in der
+  Datenbank fehlt oder die Route fehlt. Jeder andere Fehler ergibt das Zeichen `nicht_lesbar`; der PC nimmt dann keine
+  Ordner, keine Figur und keine Stimme aus dem Setup und setzt den Hinweis `setup_nicht_lesbar`. Das Werk wartet.
+- Die Vorgabe-Figur des Rechners und eine Figur aus dem Auftrag gelten nur, wenn die Marke sie nutzen darf. Dafür
+  liefert das Setup das Feld `figuren_gesperrt`: die Figuren des Hauses, die diese Marke nicht nutzen darf, nach
+  derselben Regel wie beim Speichern, nie eine hochgeladene Figur und nie ein Besitzer. Eine Figur, die die Datenbank
+  nicht kennt, bleibt nutzbar wie heute. Darf die Marke ihre gewählte Figur nicht mehr nutzen, läuft das Video ohne
+  Figur.
+- Ist die gewählte Stimme eine Stimme des Kontos, die der PC nicht mehr meldet, trägt das Setup den Hinweis
+  `stimme_nicht_gemeldet`; die Seite nennt ihn, das Video wartet, bis eine andere gewählt ist. Speichern nimmt die
+  unveränderte Stimme weiter an, eine neue Wahl muss gemeldet sein.
+- Stimmen des Kontos spricht nur der direkte Weg. Über den Sprech-Dienst gilt eine solche Wahl als unbekannt, und die
+  Szene wartet.
+
 ## 11. Die offene Annahme zum Avatar, und was die Alternativen ändern
 
 Stufe 2 baut auf der Annahme, dass eine Figur aus drei Mundbildern besteht. Der Betreiber hat das nicht bestätigt.

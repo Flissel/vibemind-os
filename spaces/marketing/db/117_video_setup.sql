@@ -32,6 +32,11 @@
 --      die Marke neu speichert (das leert ihn). Ebenso ein gewaehlter Foliensatz, der fuer die Marke nicht (mehr)
 --      gemeldet ist: null mit Hinweis foliensatz_nicht_gemeldet; ein solcher Skill je Format fehlt in skills, Hinweis
 --      skill_nicht_gemeldet (einmal, ohne Namen). Speichern und Skill setzen nehmen nur einen sichtbaren an.
+--      Eine gewaehlte Stimme des Kontos, die der PC nicht (mehr) meldet, bleibt stehen, Hinweis stimme_nicht_gemeldet
+--      (das Video wartet); Speichern nimmt sie unveraendert wieder an, eine neue Wahl muss gemeldet sein.
+--      figuren_gesperrt: die Kennungen der Figuren des Hauses, die die Marke nicht nutzen darf (Regel wie
+--      video_figur_nutzbar), sortiert; nie eine hochgeladene Figur, nie ein Besitzer. Der PC nimmt seine Vorgabe-Figur
+--      nur, wenn sie dort nicht steht.
 --   7) Melden: video_gemeldet_setzen. Hoechstens 500 Stimmen, 50 je Ordner-Art, 100 Foliensaetze; ein ungueltiger
 --      Eintrag lehnt die ganze Meldung ab.
 --   8) Figuren: video_figuren_fuer (je Figur eigen, nie der Besitzer einer fremden), video_figur_anlegen (Quelle
@@ -63,6 +68,9 @@
 -- Sperrfrist: lock_timeout 5 s wie 116; laeuft sie bei einem Befehl ab, bricht 117 als Ganzes ab und kann
 --   wiederholt werden. Das Zeitfenster zum Einspielen nach der ganzen Migration waehlen: bis COMMIT warten Arbeiter,
 --   die video_szenen schreiben oder lesen, am Ende auch jedes Lesen der Marken.
+-- Verklemmung: 117 haelt video_szenen exklusiv und verlangt zuletzt die exklusive Sperre an den Marken; haelt eine
+--   andere Transaktion eine Marke und wartet auf video_szenen, bricht die Datenbank eine der beiden ab (Deadlock),
+--   nichts bleibt halb, und 117 laesst sich wiederholen.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
@@ -183,12 +191,17 @@ DECLARE
     v_foliensatz text;
     v_skills jsonb;
     v_hinweise jsonb := '[]'::jsonb;
+    v_gesperrt jsonb;
 BEGIN
+    -- Figuren des Hauses, die die Marke nicht nutzen darf: nur Kennungen, fuer die Vorgabe-Figur des PCs
+    v_gesperrt := coalesce((SELECT jsonb_agg(kennung ORDER BY kennung) FROM marketing.video_figuren
+                             WHERE quelle = 'haus' AND NOT marketing.video_figur_nutzbar(kennung, p_mandant)),
+                           '[]'::jsonb);
     SELECT * INTO v_s FROM marketing.video_setup WHERE mandant = p_mandant;
     IF v_s.mandant IS NULL THEN
         RETURN jsonb_build_object('foliensatz', NULL::text, 'figur', NULL::jsonb, 'ohne_figur', false,
                                   'stimme', NULL::text, 'bild_ordner', '[]'::jsonb, 'code_ordner', '[]'::jsonb,
-                                  'skills', '{}'::jsonb, 'hinweise', '[]'::jsonb);
+                                  'skills', '{}'::jsonb, 'hinweise', '[]'::jsonb, 'figuren_gesperrt', v_gesperrt);
     END IF;
     IF v_s.figur IS NOT NULL THEN
         IF marketing.video_figur_nutzbar(v_s.figur, p_mandant) THEN
@@ -216,10 +229,15 @@ BEGIN
     IF v_skills <> v_s.skills THEN
         v_hinweise := v_hinweise || '["skill_nicht_gemeldet"]'::jsonb;
     END IF;
+    -- Stimme des Kontos, die der PC nicht (mehr) meldet: sie bleibt stehen, das Video wartet
+    IF v_s.stimme ~ '^konto:' AND NOT EXISTS (SELECT 1 FROM marketing.video_gemeldet
+                                               WHERE art = 'stimme' AND kennung = substr(v_s.stimme, 7)) THEN
+        v_hinweise := v_hinweise || '["stimme_nicht_gemeldet"]'::jsonb;
+    END IF;
     RETURN jsonb_build_object('foliensatz', v_foliensatz, 'figur', v_figur, 'ohne_figur', v_s.ohne_figur,
                               'stimme', v_s.stimme, 'bild_ordner', to_jsonb(v_s.bild_ordner),
                               'code_ordner', to_jsonb(v_s.code_ordner), 'skills', v_skills,
-                              'hinweise', v_hinweise);
+                              'hinweise', v_hinweise, 'figuren_gesperrt', v_gesperrt);
 END $$;
 
 -- Ein frueher Stand dieses Zweigs legte video_setup_speichern mit den Ordnern an (acht Parameter). CREATE OR REPLACE
@@ -247,10 +265,12 @@ BEGIN
         RAISE EXCEPTION 'Video-Setup: Entweder eine Figur oder ohne Figur.'; END IF;
     IF p_figur IS NOT NULL AND NOT marketing.video_figur_nutzbar(p_figur, p_mandant) THEN
         RAISE EXCEPTION 'Video-Setup: Diese Figur ist für die Marke nicht wählbar.'; END IF;
-    -- Stimme: ein Name wie im Startskript oder eine gemeldete Stimme des Kontos
+    -- Stimme: ein Name wie im Startskript oder eine gemeldete Stimme des Kontos; die gespeicherte Stimme der Marke
+    -- unveraendert auch dann, wenn der PC sie nicht mehr meldet (Hinweis stimme_nicht_gemeldet beim Lesen)
     IF p_stimme IS NOT NULL AND p_stimme !~ '^[a-z0-9][a-z0-9_-]{0,31}$'
        AND NOT (p_stimme ~ '^konto:' AND EXISTS (SELECT 1 FROM marketing.video_gemeldet
-                                                  WHERE art = 'stimme' AND kennung = substr(p_stimme, 7))) THEN
+                                                  WHERE art = 'stimme' AND kennung = substr(p_stimme, 7)))
+       AND p_stimme IS DISTINCT FROM (SELECT stimme FROM marketing.video_setup WHERE mandant = p_mandant) THEN
         RAISE EXCEPTION 'Video-Setup: Unbekannte Stimme.'; END IF;
     -- figur_verloren immer leer: wer speichert, hat den Hinweis gesehen
     INSERT INTO marketing.video_setup (mandant, foliensatz, figur, ohne_figur, figur_verloren, stimme, geaendert_am,

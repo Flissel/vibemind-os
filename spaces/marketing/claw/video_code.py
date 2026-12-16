@@ -8,7 +8,8 @@ dann gibt es keine Code-Folien). `datei` ist relativ zu einem der Ordner, wahlwe
 (.env, .git), nur Textdateien bis 400 KB. Fehler sind kurze deutsche Saetze fuer die Nachfrage beim Modell.
 
 `erlaubt` (Video-Setup je Marke, 16.12.2026) schraenkt die Ordner auf diese Namen ein: None = alle wie bisher, eine
-leere Menge = keiner. Ein Name, den der Rechner nicht kennt, zaehlt nicht."""
+leere Menge = keiner. Ein Name, den der Rechner nicht kennt, zaehlt nicht. Verglichen werden ganze Namen; jede andere
+Form als set, frozenset, list oder tuple (auch eine Zeichenkette) heisst keiner (video_bild.erlaubte_namen)."""
 from __future__ import annotations
 
 import logging
@@ -16,7 +17,7 @@ import os
 from pathlib import Path
 
 from spaces.marketing.claw import video_slides
-from spaces.marketing.claw.video_bild import ORDNER_MUSTER
+from spaces.marketing.claw.video_bild import ORDNER_MUSTER, erlaubte_namen
 
 LOG = logging.getLogger("video_code")
 
@@ -26,12 +27,14 @@ _gewarnt: set[str] = set()      # Namen gegen das Muster, schon einmal im Protok
 
 
 def wurzeln(erlaubt: frozenset[str] | None = None) -> dict[str, Path]:
-    """{Name: Ordner} aus WERKBANK_CODE_WURZELN; nur vorhandene Ordner, mit `erlaubt` nur diese Namen."""
+    """{Name: Ordner} aus WERKBANK_CODE_WURZELN; nur vorhandene Ordner, mit `erlaubt` nur diese Namen (ganze
+    Namen, siehe video_bild.erlaubte_namen)."""
+    menge = erlaubte_namen(erlaubt)
     aus: dict[str, Path] = {}
     for teil in os.environ.get("WERKBANK_CODE_WURZELN", "").split(";"):
         name, _, pfad = teil.partition("=")
         name, pfad = name.strip(), pfad.strip()
-        if name and pfad and (erlaubt is None or name in erlaubt) and Path(pfad).is_dir():
+        if name and pfad and (menge is None or name in menge) and Path(pfad).is_dir():
             aus[name] = Path(pfad).resolve()
     return aus
 

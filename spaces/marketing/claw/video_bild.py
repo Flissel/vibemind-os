@@ -8,7 +8,8 @@ Verweise nach oben, keine versteckten Dateien oder Ordner, nur Bilder (ENDUNGEN)
 importiert nichts Schweres und liest keine Bildinhalte.
 
 `erlaubt` (Video-Setup je Marke, 16.12.2026) schraenkt die Ordner auf diese Namen ein: None = alle wie bisher, eine
-leere Menge = keiner. Ein Name, den der Rechner nicht kennt, zaehlt nicht."""
+leere Menge = keiner. Ein Name, den der Rechner nicht kennt, zaehlt nicht. Verglichen werden ganze Namen; jede andere
+Form als set, frozenset, list oder tuple (auch eine Zeichenkette) heisst keiner (erlaubte_namen)."""
 from __future__ import annotations
 
 import logging
@@ -27,13 +28,25 @@ ORDNER_MUSTER = re.compile(r"[a-z0-9_]{1,30}")   # Name eines Ordners, der gemel
 _gewarnt: set[str] = set()                       # Namen gegen das Muster, schon einmal im Protokoll
 
 
+def erlaubte_namen(erlaubt) -> frozenset[str] | None:
+    """`erlaubt` als Menge ganzer Namen: None = alle; set, frozenset, list oder tuple = diese Zeichenketten; jede
+    andere Form (auch eine Zeichenkette, sonst traefe `in` Teilstuecke) = keiner."""
+    if erlaubt is None:
+        return None
+    if isinstance(erlaubt, (set, frozenset, list, tuple)):
+        return frozenset(n for n in erlaubt if isinstance(n, str))
+    return frozenset()
+
+
 def wurzeln(erlaubt: frozenset[str] | None = None) -> dict[str, Path]:
-    """{Name: Ordner} aus WERKBANK_BILD_WURZELN; nur vorhandene Ordner, mit `erlaubt` nur diese Namen."""
+    """{Name: Ordner} aus WERKBANK_BILD_WURZELN; nur vorhandene Ordner, mit `erlaubt` nur diese Namen (ganze
+    Namen, siehe erlaubte_namen)."""
+    menge = erlaubte_namen(erlaubt)
     aus: dict[str, Path] = {}
     for teil in os.environ.get("WERKBANK_BILD_WURZELN", "").split(";"):
         name, _, pfad = teil.partition("=")
         name, pfad = name.strip(), pfad.strip()
-        if name and pfad and (erlaubt is None or name in erlaubt) and Path(pfad).is_dir():
+        if name and pfad and (menge is None or name in menge) and Path(pfad).is_dir():
             aus[name] = Path(pfad).resolve()
     return aus
 

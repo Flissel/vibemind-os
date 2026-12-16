@@ -90,6 +90,29 @@ def test_unbekannter_name_zaehlt_nicht(ordner):
     assert set(video_code.wurzeln(frozenset({"app_code", "gibtsnicht"}))) == {"app_code"}
 
 
+def test_zeichenkette_ist_kein_ordner(ordner):
+    """Z1: eine Zeichenkette statt einer Menge, die einen Ordnernamen als Teil enthaelt, gibt keinen Ordner frei
+    (kein Teilstring-Vergleich); ebenso jede andere Form. Liste und Tupel wirken wie die Menge."""
+    for falsch in ("app_und_andere", "app", "andere_code_app_code", 5, {"app": True, "app_code": True}, b"app",
+                   object()):
+        assert video_bild.wurzeln(falsch) == {} and video_bild.erlaubt(falsch) is False, falsch
+        assert video_bild.liste(falsch) == [] and video_bild.finden("app/start.png", falsch) is None
+        assert video_bild.aufloesen(_bild_szene("app/start.png"), falsch) != []
+        assert video_code.wurzeln(falsch) == {} and video_code.erlaubt(falsch) is False, falsch
+        assert isinstance(video_code.zeilen_lesen("src/eigen.py", 1, 3, falsch), str)
+        assert len(video_code.aufloesen(_code_szene("src/eigen.py"), falsch)) == 1
+    regeln = video_texte._bildregeln(bild_ordner="app_und_andere", code_ordner="app_code_und_andere_code")
+    assert "app/start.png" not in regeln and "app_code" not in regeln and "- code:" not in regeln
+    for form in (["app", "app_code"], ("app", "app_code"), {"app", "app_code"}, frozenset({"app", "app_code"})):
+        assert set(video_bild.wurzeln(form)) == {"app"} and video_bild.liste(form) == ["app/start.png"]
+        assert set(video_code.wurzeln(form)) == {"app_code"}
+        assert video_code.aufloesen(_code_szene("src/eigen.py"), form) == []
+    # nur ganze Namen, keine Teile; andere Eintraege in der Liste zaehlen nicht
+    assert video_bild.wurzeln(["ap", "pp", 5, None]) == {} and video_code.wurzeln(("app_cod", b"app_code")) == {}
+    assert set(video_bild.wurzeln(None)) == {"app", "andere"} and set(video_code.wurzeln(None)) == {"app_code",
+                                                                                                     "andere_code"}
+
+
 def test_pfad_mit_punktpunkt_nichts(ordner):
     nur_app = frozenset({"app"})
     for datei in ("app/../andere/fremd.png", "app/../../bilder/andere/fremd.png", "app/./start.png"):

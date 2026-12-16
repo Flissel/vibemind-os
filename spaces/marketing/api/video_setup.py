@@ -73,6 +73,8 @@ FIGUR_NICHT_WAEHLBAR = "Video-Setup: Diese Figur ist für die Marke nicht wählb
 # psql zeigt kein SQLSTATE; 23503 der Figur erkennt man am Namen des Fremdschluessels (gleich in jeder Sprache)
 FIGUR_FREMDSCHLUESSEL = "video_setup_figur_fkey"
 LESEN_FUNKTION = "marketing.video_setup_lesen(text)"
+# Setup einer Marke, das sich nicht lesen liess (fuer_arbeit); der PC laesst das Werk warten
+NICHT_LESBAR = {"nicht_lesbar": True}
 
 # Figuren (117: Kennung wie ein Ordner-Name, hoechstens 20 eigene je Marke)
 FIGUR_MUSTER = re.compile(r"[a-z0-9_]{1,30}")
@@ -161,8 +163,11 @@ def _text_oder_none(wert, feld: str) -> str | None:
 
 
 def fuer_arbeit(mandant: str) -> dict | None:
-    """Setup der Marke fuer ein Werk (video_setup_lesen). Jeder Fehler, auch eine fehlende 117, wird None, mit einer
-    Logzeile ohne Inhalte der Marke. Wirft nie: arbeit() in werkbank.py ruft es fuer jedes Werk."""
+    """Setup der Marke fuer ein Werk (video_setup_lesen). None nur, wenn 117 fehlt (dieselbe Probe wie lesen): dann
+    wie heute ohne Setup. Jeder andere Fehler (Datenbank, kaputte Antwort, ungueltige Kennung, auch eine gescheiterte
+    Probe) wird {"nicht_lesbar": True}: ein nicht lesbares Setup ist kein leeres, das Werk wartet (claw/video_setup,
+    Hinweis setup_nicht_lesbar). Logzeile ohne Inhalte der Marke. Wirft nie: arbeit() in werkbank.py ruft es fuer
+    jedes Werk."""
     try:
         m = _marke_kennung(mandant)
         s = (_lesen_einer(lambda: f"SELECT marketing.video_setup_lesen({lit(m)}) AS s") or {}).get("s")
@@ -172,7 +177,13 @@ def fuer_arbeit(mandant: str) -> dict | None:
     except Exception as e:
         log.warning("Video-Setup fuer ein Werk nicht lesbar (%s %s)", type(e).__name__,
                     getattr(e, "status_code", ""))
-    return None
+    try:
+        probe = _lesen_einer(lambda: f"SELECT to_regprocedure({lit(LESEN_FUNKTION)}) IS NOT NULL AS da")
+        da = (probe or {}).get("da")
+    except Exception as e:
+        log.warning("Video-Setup: Probe auf 117 gescheitert (%s)", type(e).__name__)
+        da = None
+    return None if da is False else dict(NICHT_LESBAR)
 
 
 def _leer() -> dict:
@@ -368,9 +379,13 @@ def foliensaetze_melden(payload: dict = Body(...), x_bild_key: str | None = Head
 
 @arbeiter_router.get("/marke/{mandant}")
 def setup_ohne_werk(mandant: str, x_bild_key: str | None = Header(None)):
-    """Setup einer Marke ohne Werk (Hermes-Weg); dieselbe Funktion wie am Werk. -> {setup} (None ohne 117)"""
+    """Setup einer Marke ohne Werk (Hermes-Weg); dieselbe Funktion wie am Werk. -> {setup} (None ohne 117); nicht
+    lesbar 503 (nie {"setup": null}, das hiesse ohne 117)"""
     _bild_schluessel(x_bild_key)
-    return {"setup": fuer_arbeit(_marke_kennung(mandant))}
+    setup = fuer_arbeit(_marke_kennung(mandant))
+    if setup is not None and setup.get("nicht_lesbar") is True:
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    return {"setup": setup}
 
 
 @arbeiter_router.post("/marke/{mandant}/skill")

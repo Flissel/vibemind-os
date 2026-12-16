@@ -119,7 +119,12 @@ KOPF_SPERREN = (
     "--   CREATE TABLE IF NOT EXISTS nichts an). Die Pruefung 0) liest mandanten nur.\n"
     "-- Sperrfrist: lock_timeout 5 s wie 116; laeuft sie bei einem Befehl ab, bricht 117 als Ganzes ab und kann\n"
     "--   wiederholt werden. Das Zeitfenster zum Einspielen nach der ganzen Migration waehlen: bis COMMIT warten Arbeiter,\n"
-    "--   die video_szenen schreiben oder lesen, am Ende auch jedes Lesen der Marken.")
+    "--   die video_szenen schreiben oder lesen, am Ende auch jedes Lesen der Marken.\n"
+    "-- Verklemmung: 117 haelt video_szenen exklusiv und verlangt zuletzt die exklusive Sperre an den Marken; "
+    "haelt eine\n"
+    "--   andere Transaktion eine Marke und wartet auf video_szenen, bricht die Datenbank eine der beiden ab "
+    "(Deadlock),\n"
+    "--   nichts bleibt halb, und 117 laesst sich wiederholen.")
 # gemessen in pg_locks der eigenen Sitzung, vor COMMIT, nur Tabellen, die es vor 117 gab
 SPERREN_ERSTER_LAUF = ["marketing.mandanten AccessExclusiveLock", "marketing.mandanten AccessShareLock",
                        "marketing.mandanten ShareRowExclusiveLock", "marketing.video_szenen AccessExclusiveLock"]
@@ -357,7 +362,10 @@ def test_saetze_nennen_keine_marke():
     # Hinweise beim Lesen sind feste Woerter
     lesen = _definition(s, "video_setup_lesen")
     assert sorted(set(re.findall(r'\["(\w+)"\]', lesen))) == ["figur_nicht_mehr_erlaubt", "foliensatz_nicht_gemeldet",
-                                                               "skill_nicht_gemeldet"]
+                                                               "skill_nicht_gemeldet", "stimme_nicht_gemeldet"]
+    # gesperrte Figuren: nur Kennungen von Figuren des Hauses, nie ein Besitzer, nach derselben Regel wie nutzbar
+    assert "'figuren_gesperrt', v_gesperrt" in lesen and lesen.count("'figuren_gesperrt'") == 2
+    assert "quelle = 'haus' AND NOT marketing.video_figur_nutzbar(kennung, p_mandant)" in lesen
 
 
 def test_muster_der_festen_werte():
@@ -412,8 +420,12 @@ def test_verify_117_prueft_tabellen_funktionen_rechte_und_wirkung():
     assert "table_name = 'video_setup' AND column_name = 'figur_verloren'" in v
     assert "'ordner_von'" in v and "'ordner_am'" in v
     assert v.count("'[\"figur_nicht_mehr_erlaubt\"]'::jsonb") >= 3                 # Freigabe, Loeschen, Marke weg
-    for hinweis in ("foliensatz_nicht_gemeldet", "skill_nicht_gemeldet"):
+    for hinweis in ("foliensatz_nicht_gemeldet", "skill_nicht_gemeldet", "stimme_nicht_gemeldet"):
         assert hinweis in v, hinweis
+    # Fix-Welle: gesperrte Figuren des Hauses (fuer die andere Marke da, beim Besitzer nicht, nie eine hochgeladene),
+    # eine nicht mehr gemeldete Stimme bleibt beim unveraenderten Speichern, eine neue nicht
+    assert "->'figuren_gesperrt'" in v and "'[\"tux\"]'::jsonb" in v and "? 'p117_fig'" in v
+    assert "'konto:P117Probe0003'" in v and "'stimme_nicht_gemeldet'" in v
     for name, sig in NEU.items():
         assert f"('{sig}', '" in v, name                                       # Liste fuer to_regprocedure
         assert v.count(f"marketing.{name}(") >= 2, name                         # Dasein und Wirkung
@@ -533,7 +545,7 @@ def _lesen(mandant: str) -> str:
 
 
 LEER = ('\'{"foliensatz": null, "figur": null, "ohne_figur": false, "stimme": null, "bild_ordner": [], '
-        '"code_ordner": [], "skills": {}, "hinweise": []}\'::jsonb')
+        '"code_ordner": [], "skills": {}, "hinweise": [], "figuren_gesperrt": []}\'::jsonb')
 TUX = ('\'{"kennung": "tux", "name": "Tux", "schild": "KI-Figur", "nennung": "Tux von Larry Ewing", '
        '"quelle": "haus", "fassung": "", "bilder": 3}\'::jsonb')
 
@@ -601,7 +613,8 @@ def test_speichern_und_lesen(pg):
           + _pruefe(f"(SELECT r FROM r117) = {_lesen('vibemind')}", "Rueckgabe ungleich lesen")
           + _pruefe(f"{_lesen('vibemind')} = jsonb_build_object('foliensatz', 'erklaer', 'figur', {TUX}, "
                     "'ohne_figur', false, 'stimme', 'standard', 'bild_ordner', '[]'::jsonb, "
-                    "'code_ordner', '[]'::jsonb, 'skills', '{}'::jsonb, 'hinweise', '[]'::jsonb)", "gelesen falsch")
+                    "'code_ordner', '[]'::jsonb, 'skills', '{}'::jsonb, 'hinweise', '[]'::jsonb, "
+                    "'figuren_gesperrt', '[]'::jsonb)", "gelesen falsch")
           + _pruefe(f"{_lesen('vibemind')}->'figur'->>'kennung' = 'tux'", "figur.kennung")
           + _pruefe("(SELECT geaendert_von = 'Betreiber' AND ordner_von IS NULL AND ordner_am IS NULL "
                     "FROM marketing.video_setup WHERE mandant = 'vibemind')", "geaendert_von oder ordner_von")
@@ -744,6 +757,110 @@ def test_konto_stimme_muss_gemeldet_sein(pg):
           + _wirft(_speichern("vibemind", stimme="'Gross'"), STIMME)
           + _wirft(_speichern("vibemind", stimme="''"), STIMME)
           + _pruefe(f"{_lesen('vibemind')}->>'stimme' = 'eigene-b'", "Ablehnung hat geschrieben"), "konto")
+
+
+def _stimme_melden(*kennungen: str) -> str:
+    eintraege = ", ".join(f'{{"kennung": "{k}", "name": "Probe"}}' for k in kennungen)
+    return f"SELECT marketing.video_gemeldet_setzen('stimme', '[{eintraege}]'::jsonb);\n"
+
+
+@_OHNE_PG
+def test_konto_stimme_nicht_mehr_gemeldet(pg):
+    """Fix-Welle G2: eine gewaehlte Stimme des Kontos, die der PC nicht mehr meldet, bleibt stehen und traegt den
+    Hinweis stimme_nicht_gemeldet. Unveraendert wieder speichern geht (die Marke aendert etwas anderes); eine neue
+    Wahl muss gemeldet sein, auch die Stimme einer anderen Marke."""
+    _lauf(pg, _stimme_melden("AbCdEfGh1234")
+          + "SELECT " + _speichern("vibemind", stimme="'konto:AbCdEfGh1234'") + ";\n"
+          + _pruefe(f"{_lesen('vibemind')}->'hinweise' = '[]'::jsonb", "Hinweis, obwohl gemeldet")
+          + _stimme_melden("ZyXwVu987654")
+          + _pruefe(f"{_lesen('vibemind')}->>'stimme' = 'konto:AbCdEfGh1234' "
+                    f"AND {_lesen('vibemind')}->'hinweise' = '[\"stimme_nicht_gemeldet\"]'::jsonb", "kein Hinweis")
+          + _pruefe(f"{_lesen('markeb')}->'hinweise' = '[]'::jsonb", "Hinweis bei anderer Marke")
+          # unveraendert: angenommen, der Hinweis bleibt, die andere Aenderung gilt
+          + "SELECT " + _speichern("vibemind", foliensatz="'erklaer'", stimme="'konto:AbCdEfGh1234'") + ";\n"
+          + _pruefe(f"{_lesen('vibemind')}->>'foliensatz' = 'erklaer' "
+                    f"AND {_lesen('vibemind')}->'hinweise' = '[\"stimme_nicht_gemeldet\"]'::jsonb", "unveraendert")
+          # neu und nicht gemeldet: abgelehnt, auch die gespeicherte Stimme einer anderen Marke
+          + _wirft(_speichern("vibemind", stimme="'konto:AbCdEfGh9999'"), STIMME)
+          + _wirft(_speichern("markeb", stimme="'konto:AbCdEfGh1234'"), STIMME)
+          # nach einem Wechsel ist die alte Stimme neu: abgelehnt
+          + "SELECT " + _speichern("vibemind", stimme="'standard'") + ";\n"
+          + _pruefe(f"{_lesen('vibemind')}->'hinweise' = '[]'::jsonb", "Hinweis nach Wechsel")
+          + _wirft(_speichern("vibemind", stimme="'konto:AbCdEfGh1234'"), STIMME)
+          # wieder gemeldet: kein Hinweis
+          + "SELECT " + _speichern("vibemind", stimme="'konto:ZyXwVu987654'") + ";\n"
+          + _pruefe(f"{_lesen('vibemind')}->'hinweise' = '[]'::jsonb", "Hinweis bei gemeldeter Stimme"),
+          "stimme_weg")
+
+
+@_OHNE_PG
+def test_konto_stimme_hinweis_nach_den_anderen(pg):
+    """Reihenfolge der Hinweise: Figur, Foliensatz, Skill, Stimme."""
+    _lauf(pg, _stimme_melden("AbCdEfGh1234") + _saetze_melden(("satz_v", "vibemind"))
+          + "SELECT " + _speichern("vibemind", foliensatz="'satz_v'", stimme="'konto:AbCdEfGh1234'") + ";\n"
+          + "SELECT marketing.video_setup_skill_setzen('vibemind', 'reel', 'satz_v', 'Betreiber');\n"
+          + _stimme_melden() + _saetze_melden()
+          + _pruefe(f"{_lesen('vibemind')}->'hinweise' = "
+                    "'[\"foliensatz_nicht_gemeldet\", \"skill_nicht_gemeldet\", \"stimme_nicht_gemeldet\"]'::jsonb",
+                    "Reihenfolge"), "stimme_reihe")
+
+
+@_OHNE_PG
+def test_figuren_gesperrt(pg):
+    """Fix-Welle W2: figuren_gesperrt nennt die Figuren des Hauses, die die Marke nicht nutzen darf (Regel wie
+    video_figur_nutzbar), mit und ohne Zeile. Nie eine hochgeladene Figur einer anderen Marke, nie ein Besitzer."""
+    haus = ("INSERT INTO marketing.video_figuren (kennung, name, besitzer, freigegeben, quelle, bilder, angelegt_von) "
+            "VALUES ('anker', 'Anker', 'markeb', false, 'haus', 3, 'Probe');\n")
+    _lauf(pg, f"SELECT {_anlegen('fig_b', 'markeb')};\n"
+          + _pruefe(f"{_lesen('vibemind')}->'figuren_gesperrt' = '[]'::jsonb", "ohne Besitzer gesperrt")
+          # tux gehoert markeb, freigegeben; dann zurueckgenommen
+          + "SELECT " + _speichern("vibemind", figur="'tux'") + ";\n"
+          + "SELECT marketing.video_figur_besitzer_setzen('tux', 'markeb', true, 'Betreiber');\n"
+          + _pruefe(f"{_lesen('vibemind')}->'figuren_gesperrt' = '[]'::jsonb", "freigegeben gesperrt")
+          + "SELECT marketing.video_figur_freigabe_setzen('tux', 'markeb', false, 'Betreiber');\n"
+          + _pruefe(f"{_lesen('vibemind')}->'figuren_gesperrt' = '[\"tux\"]'::jsonb "
+                    f"AND {_lesen('vibemind')}->'figur' = 'null'::jsonb", "tux nicht gesperrt")
+          + _pruefe(f"{_lesen('markeb')}->'figuren_gesperrt' = '[]'::jsonb", "beim Besitzer gesperrt")
+          + _pruefe(f"{_lesen('unbekannt')}->'figuren_gesperrt' = '[\"tux\"]'::jsonb", "ohne Zeile")
+          + haus
+          + _pruefe(f"{_lesen('vibemind')}->'figuren_gesperrt' = '[\"anker\", \"tux\"]'::jsonb", "sortiert")
+          + _pruefe(f"{_lesen('acme')}->'figuren_gesperrt' = '[\"anker\", \"tux\"]'::jsonb", "inaktive Marke")
+          # nie die hochgeladene Figur einer anderen Marke, nie ihr Besitzer
+          + _pruefe(f"strpos({_lesen('vibemind')}::text, 'fig_b') = 0 "
+                    f"AND strpos({_lesen('vibemind')}::text, 'markeb') = 0", "fremde Figur oder Besitzer"), "gesperrt")
+
+
+# verify_117 muss die Neuerungen der Fix-Welle fangen: je Fassung ersetzt ein Stellvertreter die echte Funktion
+# (umbenannt, in der Transaktion) und verhaelt sich wie vor der Fix-Welle.
+_LESEN_ALT = ("ALTER FUNCTION marketing.video_setup_lesen(text) RENAME TO video_setup_lesen_echt;\n"
+              "CREATE FUNCTION marketing.video_setup_lesen(p text) RETURNS jsonb LANGUAGE sql AS $f$ "
+              "SELECT {ersatz} FROM marketing.video_setup_lesen_echt(p) AS t(r) $f$;\n"
+              "REVOKE ALL ON FUNCTION marketing.video_setup_lesen(text) FROM PUBLIC;\n")
+_SPEICHERN_ALT = (
+    "ALTER FUNCTION marketing.video_setup_speichern(text, text, text, boolean, text, text) "
+    "RENAME TO video_setup_speichern_echt;\n"
+    "CREATE FUNCTION marketing.video_setup_speichern(a text, b text, c text, d boolean, e text, f text) RETURNS jsonb "
+    "LANGUAGE plpgsql AS $f$ BEGIN\n"
+    "  IF e ~ '^konto:' AND NOT EXISTS (SELECT 1 FROM marketing.video_gemeldet WHERE art = 'stimme' "
+    "AND kennung = substr(e, 7)) THEN RAISE EXCEPTION 'Video-Setup: Unbekannte Stimme.'; END IF;\n"
+    "  RETURN marketing.video_setup_speichern_echt(a, b, c, d, e, f);\nEND $f$;\n"
+    "REVOKE ALL ON FUNCTION marketing.video_setup_speichern(text, text, text, boolean, text, text) FROM PUBLIC;\n")
+
+
+@_OHNE_PG
+@pytest.mark.parametrize("alt", [
+    _LESEN_ALT.format(ersatz="r - 'figuren_gesperrt'"),
+    _LESEN_ALT.format(ersatz="jsonb_set(r, '{figuren_gesperrt}', '[]'::jsonb)"),
+    _LESEN_ALT.format(ersatz="jsonb_set(r, '{hinweise}', (r->'hinweise') - 'stimme_nicht_gemeldet')"),
+    _SPEICHERN_ALT,
+], ids=["ohne_feld", "feld_leer", "ohne_stimm_hinweis", "speichern_alt"])
+def test_verify_117_faengt_fehlende_neuerungen(pg, alt):
+    rumpf = "\n".join(z for z in _verify().splitlines() if z.strip() not in ("BEGIN;", "ROLLBACK;"))
+    with pytest.raises(RuntimeError, match=r"verify_117: \([45]\)"):
+        pg.ausfuehren("BEGIN;\n" + alt + rumpf + "\nROLLBACK;\n")
+    # Gegenprobe: derselbe Stellvertreter ohne Aenderung laesst verify_117 durch (es liegt an der Aenderung)
+    if alt.startswith("ALTER FUNCTION marketing.video_setup_lesen("):
+        assert "verify_117 ok" in pg.ausfuehren("BEGIN;\n" + _LESEN_ALT.format(ersatz="r") + rumpf + "\nROLLBACK;\n")
 
 
 @_OHNE_PG

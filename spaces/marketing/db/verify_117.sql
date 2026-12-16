@@ -5,7 +5,8 @@
 -- Transaktion: video_gemeldet_setzen ersetzt die gemeldeten Stimmen, Ordner und Foliensaetze, der Besitzer von tux
 -- wird kurz umgeschrieben; das ROLLBACK stellt beides wieder her.
 -- 117.1 Tabellen, Spalten und Sperre der Kennung allgemein, 117.2 Funktionen und Rechte, 117.3 Startwert,
--- 117.4 Wirkung (Setup, Figuren, Meldung, Skill, Vorschlag, Clip), 117.5 Marke loeschen.
+-- 117.4 Wirkung (Setup, Figuren, gesperrte Figuren des Hauses, Meldung, nicht mehr gemeldete Stimme, Skill, Vorschlag,
+-- Clip), 117.5 Marke loeschen.
 BEGIN;
 
 -- 117.1: Tabellen, Fremdschluessel der Wahl (ON DELETE SET NULL), Spalte figur je Clip
@@ -114,11 +115,16 @@ VALUES ('p117a', 'Probe 117 A', true, '{}', '{}', '{}'), ('p117b', 'Probe 117 B'
 DO $$
 DECLARE r jsonb; n int; v uuid; k text;
 BEGIN
-  -- leeres Setup, ohne Zeile
-  IF marketing.video_setup_lesen('p117a') IS DISTINCT FROM jsonb_build_object('foliensatz', NULL::text,
+  -- leeres Setup, ohne Zeile; figuren_gesperrt nach der Regel gezaehlt (tux kann nach der Ausroll-Liste einer Marke
+  -- gehoeren)
+  r := marketing.video_setup_lesen('p117a');
+  IF r - 'figuren_gesperrt' IS DISTINCT FROM jsonb_build_object('foliensatz', NULL::text,
        'figur', NULL::jsonb, 'ohne_figur', false, 'stimme', NULL::text, 'bild_ordner', '[]'::jsonb,
-       'code_ordner', '[]'::jsonb, 'skills', '{}'::jsonb, 'hinweise', '[]'::jsonb) THEN
-    RAISE EXCEPTION 'verify_117: (4) leeres Setup falsch'; END IF;
+       'code_ordner', '[]'::jsonb, 'skills', '{}'::jsonb, 'hinweise', '[]'::jsonb)
+     OR r->'figuren_gesperrt' IS DISTINCT FROM coalesce((SELECT jsonb_agg(kennung ORDER BY kennung)
+          FROM marketing.video_figuren WHERE quelle = 'haus' AND besitzer IS NOT NULL AND besitzer <> 'p117a'
+            AND NOT freigegeben), '[]'::jsonb) THEN
+    RAISE EXCEPTION 'verify_117: (4) leeres Setup falsch %', r; END IF;
   -- Ordner teilt der Betreiber zu, nur gemeldete; Speichern laesst sie samt ordner_von und ordner_am stehen
   PERFORM marketing.video_gemeldet_setzen('bild_ordner', '[{"kennung": "p117_bilder"}]');
   r := marketing.video_setup_ordner_zuteilen('p117a', '{p117_bilder}', '{}', 'verify_117 Ausrollen');
@@ -162,7 +168,8 @@ BEGIN
   IF marketing.video_figur_freigabe_setzen('p117_fig', 'p117a', false, 'verify_117') <> 1 THEN
     RAISE EXCEPTION 'verify_117: (4) Zuruecknehmen zaehlt falsch'; END IF;
   r := marketing.video_setup_lesen('p117b');
-  IF r->'figur' <> 'null'::jsonb OR r->'hinweise' <> '["figur_nicht_mehr_erlaubt"]'::jsonb THEN
+  IF r->'figur' <> 'null'::jsonb OR r->'hinweise' <> '["figur_nicht_mehr_erlaubt"]'::jsonb
+     OR r->'figuren_gesperrt' ? 'p117_fig' THEN
     RAISE EXCEPTION 'verify_117: (4) Hinweis fehlt %', r; END IF;
   IF (marketing.video_figuren_fuer('p117a')->'eigene'->0->>'gewaehlt_von')::int <> 1 THEN
     RAISE EXCEPTION 'verify_117: (4) gewaehlt_von falsch'; END IF;
@@ -202,6 +209,33 @@ BEGIN
   END;
   IF NOT EXISTS (SELECT 1 FROM marketing.video_gemeldet WHERE art = 'stimme' AND kennung = 'P117Probe0001') THEN
     RAISE EXCEPTION 'verify_117: (4) abgelehnte Meldung hat geschrieben'; END IF;
+  -- die gewaehlte Stimme des Kontos wird nicht mehr gemeldet: sie bleibt, mit Hinweis; unveraendert speichern geht,
+  -- eine neue nicht gemeldete Wahl nicht, auch nicht die gespeicherte Stimme einer anderen Marke
+  PERFORM marketing.video_gemeldet_setzen('stimme', '[{"kennung": "P117Probe0002", "name": "Probe 2"}]');
+  r := marketing.video_setup_lesen('p117a');
+  IF r->>'stimme' IS DISTINCT FROM 'konto:P117Probe0001'
+     OR r->'hinweise' IS DISTINCT FROM '["stimme_nicht_gemeldet"]'::jsonb THEN
+    RAISE EXCEPTION 'verify_117: (4) Stimme nicht mehr gemeldet %', r; END IF;
+  BEGIN
+    r := marketing.video_setup_speichern('p117a', 'p117_satz', NULL, true, 'konto:P117Probe0001', 'verify_117');
+  EXCEPTION WHEN raise_exception THEN
+    RAISE EXCEPTION 'verify_117: (4) unveraenderte Stimme abgelehnt (%)', SQLERRM;
+  END;
+  BEGIN
+    PERFORM marketing.video_setup_speichern('p117a', 'p117_satz', NULL, true, 'konto:P117Probe0003', 'verify_117');
+    RAISE EXCEPTION 'verify_117: (4) neue, nicht gemeldete Stimme angenommen';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM IS DISTINCT FROM 'Video-Setup: Unbekannte Stimme.' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM marketing.video_setup_speichern('p117b', NULL, NULL, false, 'konto:P117Probe0001', 'verify_117');
+    RAISE EXCEPTION 'verify_117: (4) Stimme einer anderen Marke angenommen';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM IS DISTINCT FROM 'Video-Setup: Unbekannte Stimme.' THEN RAISE; END IF;
+  END;
+  PERFORM marketing.video_gemeldet_setzen('stimme', '[{"kennung": "P117Probe0001", "name": "Probe"}]');
+  IF marketing.video_setup_lesen('p117a')->'hinweise' ? 'stimme_nicht_gemeldet' THEN
+    RAISE EXCEPTION 'verify_117: (4) Hinweis nach erneuter Meldung'; END IF;
   -- Skill je Format: nur ein sichtbarer
   r := marketing.video_setup_skill_setzen('p117a', 'erklaervideo', 'p117_satz', 'verify_117');
   IF r->'skills' IS DISTINCT FROM '{"erklaervideo": "p117_satz"}'::jsonb THEN
@@ -252,6 +286,13 @@ BEGIN
   -- fuer 117.5: tux gehoert kurz p117a
   IF NOT marketing.video_figur_besitzer_setzen('tux', 'p117a', false, 'verify_117') THEN
     RAISE EXCEPTION 'verify_117: (4) Besitzer von tux'; END IF;
+  -- gesperrte Figuren des Hauses: p117b sieht tux (Besitzer p117a, nicht freigegeben), p117a nicht; die hochgeladene
+  -- p117_fig (gerade zurueckgenommen) und der Besitzer stehen nie dort
+  IF NOT marketing.video_setup_lesen('p117b')->'figuren_gesperrt' @> '["tux"]'::jsonb
+     OR marketing.video_setup_lesen('p117a')->'figuren_gesperrt' ? 'tux'
+     OR marketing.video_setup_lesen('p117b')->'figuren_gesperrt' ? 'p117_fig'
+     OR strpos(marketing.video_setup_lesen('p117b')::text, 'p117a') > 0 THEN
+    RAISE EXCEPTION 'verify_117: (4) figuren_gesperrt %', marketing.video_setup_lesen('p117b'); END IF;
   -- p117b waehlt wieder die (freigegebene) Ablage-Figur von p117a
   PERFORM marketing.video_figur_freigabe_setzen('p117_fig', 'p117a', true, 'verify_117');
   PERFORM marketing.video_figur_vorschlag_anlegen('p117a', 'Probe-Figur 2', '', '', 'verify_117');
@@ -274,8 +315,9 @@ BEGIN
   IF (SELECT figur_verloren FROM marketing.video_setup WHERE mandant = 'p117b') IS DISTINCT FROM 'p117_fig' THEN
     RAISE EXCEPTION 'verify_117: (5) figur_verloren nicht gesetzt'; END IF;
   r := marketing.video_setup_lesen('p117b');
-  IF r->'figur' <> 'null'::jsonb OR r->'hinweise' <> '["figur_nicht_mehr_erlaubt"]'::jsonb THEN
-    RAISE EXCEPTION 'verify_117: (5) Hinweis fehlt %', r; END IF;
+  IF r->'figur' <> 'null'::jsonb OR r->'hinweise' <> '["figur_nicht_mehr_erlaubt"]'::jsonb
+     OR r->'figuren_gesperrt' ? 'tux' THEN
+    RAISE EXCEPTION 'verify_117: (5) Hinweis fehlt oder tux gesperrt %', r; END IF;
   IF NOT EXISTS (SELECT 1 FROM marketing.video_figuren WHERE kennung = 'tux' AND besitzer IS NULL AND freigegeben) THEN
     RAISE EXCEPTION 'verify_117: (5) tux nicht frei'; END IF;
   IF current_setting('session_replication_role') <> 'origin' THEN
