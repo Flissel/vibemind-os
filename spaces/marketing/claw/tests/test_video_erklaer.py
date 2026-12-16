@@ -76,7 +76,7 @@ def test_rahmen_zeigt_firma_stufe_und_figur():
     html = video_slides.komposition({"bildart": "slide", "variante": 0}, video_slides.zeitplan(
         {"schritte": [S("titel", 0), S("zahl", 2)]}, __import__("spaces.marketing.claw.tests.slide_hilfen", fromlist=["x"]).SAETZE_1_2_3, 6.0),
         {}, "ton.wav", 6.0, erklaer=ERKLAER, mund_css="@keyframes mund0 { 0% { opacity: 1; } }")
-    assert 'class="wurzel erklaer"' in html
+    assert 'class="wurzel erklaer layout-v0"' in html
     assert "Pexon &lt;Consulting&gt;" in html and "<Consulting>" not in html
     assert '<div class="schild">Schnitt nach Struktur</div>' in html
     assert "Chunking erklärt · Stufe 2/4" in html and html.count('<i class="an"></i>') == 2 and html.count('<i class=""></i>') == 2
@@ -107,12 +107,12 @@ def test_grosse_figur_macht_platz_im_layout():
     def wurzel(erklaer, szene=None):
         html = video_slides.komposition(szene or {"variante": 0}, plan, {}, "ton.wav", 6.0, erklaer=erklaer)
         return re.search(r'<div id="szene" class="([^"]*)"', html).group(1)
-    assert wurzel({**ERKLAER, "figur_gross": True}) == "wurzel erklaer figur-gross"
-    assert wurzel({**ERKLAER, "figur_gross": False}) == "wurzel erklaer"
-    assert wurzel({**ERKLAER, "figur_gross": True, "figur": "gibtsnicht"}) == "wurzel erklaer"
+    assert wurzel({**ERKLAER, "figur_gross": True}) == "wurzel erklaer figur-gross layout-v0"
+    assert wurzel({**ERKLAER, "figur_gross": False}) == "wurzel erklaer layout-v0"
+    assert wurzel({**ERKLAER, "figur_gross": True, "figur": "gibtsnicht"}) == "wurzel erklaer layout-v0"
     ende = video_slides.zeitplan({"schritte": [S("titel", 0), S("ausgaenge", 2)]}, SAETZE_1_2_3, 6.0)
     html = video_slides.komposition({"variante": 0}, ende, {}, "ton.wav", 6.0, erklaer={**ERKLAER, "figur_gross": True})
-    assert 'class="wurzel erklaer"' in html
+    assert 'class="wurzel erklaer layout-v0"' in html
     css = (video_slides._ORDNER / "erklaer.css").read_text(encoding="utf-8")
     assert all(f".erklaer.figur-gross .v{v} .inhalt" in css for v in (0, 1, 2))
 

@@ -6,6 +6,9 @@ am Satz `ab_satz` der gesprochenen Szene und steht bis zum Beginn des naechsten 
 HTML-Bausteine unter video_werkbank/vorlagen/ (rahmen.html, <vorlage>.html, stil.css); Schriften kommen aus
 claw/schriftdateien (lokal, nie von einem CDN). Alle Texte laufen durch html.escape. Dieses Modul importiert nichts
 Schweres (kein Sprechmodell, kein Netz, kein HyperFrames-Aufruf).
+
+Freiwillige Felder eines Schritts neben denen der Vorlage: `mehr` (Karte "Mehr dazu im Video") und `bilder` (1 bis 3
+Bilddateien neben der HTML-Datei, die im Erklaervideo auf der Folie aufploppen; siehe BILDER_VORLAGEN, komposition).
 """
 from __future__ import annotations
 
@@ -47,6 +50,10 @@ AUSGAENGE = (("tiefer", "Tiefer", "\u2193"), ("seitlich", "Daneben", "\u2192"), 
 ZEITMARKE = re.compile(r"\d{1,2}:[0-5]\d(:[0-5]\d)?")
 BLENDE_S = 0.2
 VARIANTEN = 3
+# Themenzeile im Erklaer-Rahmen (15.12.2026): der Arbeiter liefert den Titel schon auf 60 Zeichen mitten im Wort
+# gekuerzt ("... HINTER EINEM ENDP"); `thema_kurz` schneidet ihn an der Wortgrenze auf hoechstens THEMA_MAX + "…"
+THEMA_MAX = 44
+_THEMA_TRENNER = ":;,.-–—·/ \t\r\n"
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
 FIGUREN_ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "figuren"
@@ -60,14 +67,35 @@ _LOGO_ENDUNG = (".png", ".jpg", ".jpeg")
 GRUND, TEXT, LEISE = "#0D1117", "#F3F5F8", "#A9B2BF"
 HELL_GRUND, HELL_TEXT, HELL_LEISE = "#F7F5F0", "#14181F", "#5A6472"     # heller Grund (Stilprofil grund_art "hell")
 PLAKETTE = "#14181F"
+# Grosse Zahl auf hellem Grund (15.12.2026): --akzent-text mischt den Akzent mit Schwarz; bei sehr hellen Akzenten
+# (Gelb, Tuerkis) wird die 300px-Zahl dadurch oliv. Ab dieser Helligkeit traegt die Wurzel zahl-marker: dunkle Zahl
+# mit flachem Leuchtmarker in Akzentfarbe (stil.css). --akzent-text selbst bleibt fuer alle anderen Stellen.
+ZAHL_MARKER_AB = 0.40
 # Nur bei hellem Grund angehaengt: jedes Logo (Folie und Kopfzeile des Erklaer-Rahmens) auf eine dunkle Plakette,
 # denn Logos fuer dunklen Grund (oft weiss) waeren auf hellem Grund unsichtbar; Karten bekommen dunkle statt helle Flaechen.
 HELL_CSS = (f".logo, .erklaer .kopfzeile .logo {{ background: {PLAKETTE}; padding: 10px 16px; border-radius: 12px; "
             "box-sizing: content-box; opacity: 1; }\n"
             ".codekarte, .ausgang, .erklaer .figurname { background: rgba(0,0,0,.05); }\n"
-            ".codezeilen li.markiert { background: rgba(0,0,0,.07); }")
+            ".codezeilen li.markiert { background: rgba(0,0,0,.07); }\n"
+            # aufploppende Bilder ebenso: Symbole aus Unterlagen sind oft weiss auf durchsichtigem Grund
+            f".erklaer .popbild {{ background: {PLAKETTE}; }}")
 _PUNKT_FELDER = {"punkte", "erklaerung", "zitat"}        # Obergrenze PUNKT_MAX; alle anderen Textfelder ZEILE_MAX
 _BILD_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.(png|jpg|jpeg|webp)")   # Bild der Bildschirm-Folie neben der HTML-Datei
+# Bilder, die aufploppen (15.12.2026): freiwilliges Feld `bilder` eines Schritts (nicht in FELDER, wie `mehr`), eine
+# Liste von 1 bis BILDER_MAX schlichten Dateinamen (_BILD_NAME), die neben der HTML-Datei liegen. Nur auf den
+# BILDER_VORLAGEN erlaubt und nur im Erklaervideo gezeigt; ohne Rahmen wird das Feld uebergangen.
+BILDER_MAX = 3
+BILDER_VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich")
+_BILD_DREHUNG = ("-3deg", "3deg", "-2deg")
+# Die Figur bewegt sich (15.12.2026, Betreiber-Wahl Variante A "Huepfen und Zeigen"): bei jedem neuen Inhalt (neue
+# Folie, neuer Punkt) duckt sie sich, huepft HUEPF_HOEHE_PX hoch, landet mit kleinem Quetschen und neigt sich zum
+# gerade erschienenen Punkt (obere Punkte staerker). Gespiegelt in erklaer.css, damit der Stock zum Text zeigt.
+NEIGUNG_OBEN, NEIGUNG_UNTEN = 14.0, 4.0      # Grad beim ersten und beim letzten Punkt einer Liste
+NEIGUNG_LINKS, NEIGUNG_RECHTS = 12.0, 6.0    # Vergleich: linke und rechte Seite
+NEIGUNG_FOLIE = 8.0                          # neue Folie, deren Inhalt nicht nach und nach erscheint
+HUEPF_ABSTAND_S = 0.6                        # ein Moment naeher am vorigen behaltenen entfaellt
+HUEPF_HOEHE_PX = 46
+MOMENTE_MAX = 40                             # Schutz vor riesigem CSS
 
 
 @dataclass
@@ -162,6 +190,14 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
             fehler.append(f"{vorlage}: mehr gibt es auf dieser Folie nicht")
         else:
             _text_fehler(vorlage, "mehr", f.get("mehr"), ZEILE_MAX, fehler)
+    if "bilder" in f:                    # freiwillig; steht es da, gelten die Regeln (auch eine leere Liste ist falsch)
+        if vorlage not in BILDER_VORLAGEN:
+            fehler.append(f"{vorlage}: bilder gibt es auf dieser Folie nicht")
+        else:
+            b = f.get("bilder")
+            if not (isinstance(b, list) and 1 <= len(b) <= BILDER_MAX
+                    and all(isinstance(n, str) and _BILD_NAME.fullmatch(n) for n in b)):
+                fehler.append(f"{vorlage}: bilder nennt 1 bis {BILDER_MAX} Bilddateien (png, jpg, jpeg, webp)")
     return fehler
 
 
@@ -471,6 +507,112 @@ def _punkt_zeiten(n: int, p: Schritt, erste: float = 0.45) -> list[float]:
     return [min(z, spaet) for z in zeiten]
 
 
+def _bilder(p: Schritt) -> list[str]:
+    """Schlichte Dateinamen aus `bilder` (hoechstens BILDER_MAX), nur auf den Vorlagen mit Bildern; sonst leer."""
+    roh = p.felder.get("bilder")
+    if p.vorlage not in BILDER_VORLAGEN or not isinstance(roh, list):
+        return []
+    return [n for n in roh if isinstance(n, str) and _BILD_NAME.fullmatch(n)][:BILDER_MAX]
+
+
+def _bild_zeiten(n: int, p: Schritt) -> list[float]:
+    """Erscheinen je Bild, relativ zum Schritt: bei Vorlagen, deren Inhalt einblendet, zusammen mit Punkt i; sonst
+    das erste nach 0,6 s und jedes weitere an der naechsten Einblendung (ohne sie 2,0 s nach dem vorigen)."""
+    if p.vorlage in EINBLENDEN:
+        return _punkt_zeiten(n, p)
+    zeiten = [0.6]
+    for k in range(1, n):
+        if k - 1 < len(p.einblendungen):
+            zeiten.append(max(zeiten[-1] + 0.1, p.einblendungen[k - 1] - p.start_s))
+        else:
+            zeiten.append(zeiten[-1] + 2.0)
+    spaet = max(0.0, p.dauer_s - 0.6)
+    return [min(z, spaet) for z in zeiten][:n]
+
+
+def _popbilder(namen: list[str], p: Schritt) -> str:
+    """<img class="popbild"> je Bild; jedes ausser dem letzten geht kurz bevor das naechste erscheint (--weg)."""
+    zeiten = _bild_zeiten(len(namen), p)
+    teile = []
+    for i, (name, z) in enumerate(zip(namen, zeiten)):
+        klasse, stil = "popbild", f"--d:{z:.2f}s; --r:{_BILD_DREHUNG[i % len(_BILD_DREHUNG)]}"
+        if i + 1 < len(namen):
+            klasse, stil = "popbild geht", f"{stil}; --weg:{max(0.0, zeiten[i + 1] - 0.05):.2f}s"
+        teile.append(f'<img class="{klasse}" src="{_e(name)}" alt="" style="{stil}">')
+    return "".join(teile)
+
+
+def _rechts_ab(p: Schritt) -> float:
+    """Vergleich: Erscheinen der rechten Seite relativ zum Schritt (erste Satzgrenze, sonst spaetestens nach 1,4 s)."""
+    return (p.einblendungen[0] - p.start_s) if p.einblendungen else min(1.4, max(0.0, p.dauer_s - 0.6))
+
+
+def _neigung(k: int, n: int) -> float:
+    """Neigung zum Punkt k (0-basiert) von n: oben NEIGUNG_OBEN, unten NEIGUNG_UNTEN, dazwischen gleichmaessig."""
+    return NEIGUNG_OBEN - (NEIGUNG_OBEN - NEIGUNG_UNTEN) * k / max(1, n - 1)
+
+
+def figur_momente(plan: list[Schritt]) -> list[tuple[float, float]]:
+    """(Szenenzeit in s, Neigung in Grad) je neuem Inhalt, aufsteigend: bei Vorlagen aus EINBLENDEN jede Einblendung
+    (wie in _inhalt), bei allen anderen ein Moment 0,3 s nach dem Start. Momente naeher als HUEPF_ABSTAND_S am vorigen
+    behaltenen entfallen; hoechstens MOMENTE_MAX."""
+    roh: list[tuple[float, float]] = []
+    for p in plan:
+        if p.vorlage == "stichpunkte":
+            n = len(list(p.felder.get("punkte") or []))
+            zeiten = _punkt_zeiten(n, p)[:n]
+            roh += [(p.start_s + z, _neigung(k, n)) for k, z in enumerate(zeiten)]
+            if zeiten:
+                continue
+        elif p.vorlage == "vergleich":
+            roh += [(p.start_s + 0.3, NEIGUNG_LINKS), (p.start_s + _rechts_ab(p), NEIGUNG_RECHTS)]
+            continue
+        elif p.vorlage == "ausgaenge":
+            n = len(AUSGAENGE)
+            roh += [(p.start_s + z, _neigung(k, n)) for k, z in enumerate(_punkt_zeiten(n, p))]
+            continue
+        roh.append((p.start_s + 0.3, NEIGUNG_FOLIE))      # auch Stichpunkte ohne Punkte
+    momente: list[tuple[float, float]] = []
+    for t, w in sorted(((round(t, 3), w) for t, w in roh), key=lambda m: m[0]):
+        if momente and t - momente[-1][0] < HUEPF_ABSTAND_S:
+            continue
+        momente.append((t, w))
+        if len(momente) == MOMENTE_MAX:
+            break
+    return momente
+
+
+def _pose(w: float, skala: str = "1,1", hoch: bool = False) -> str:
+    """transform einer Pose, immer translateY, rotate, scale (gleiche Reihenfolge, sonst interpoliert der Browser
+    ueber eine Matrix). Die Figur ist gespiegelt und neigt sich nach links zum Text, daher das Minus."""
+    grad = "0" if not w else f"{-w:.2f}".rstrip("0").rstrip(".")
+    return f"translateY({f'-{HUEPF_HOEHE_PX}px' if hoch else '0'}) rotate({grad}deg) scale({skala})"
+
+
+def figur_bewegung_css(momente: list[tuple[float, float]], dauer_s: float) -> str:
+    """@keyframes tux ueber die ganze Szene und die Regel an .figur; je Moment t: vorige Pose (t - 0,18), ducken
+    (t - 0,08), Sprung (t + 0,08), landen (t + 0,22), geneigt stehen (t + 0,34). Zeiten auf [0, dauer] geklemmt, die
+    Prozente steigen streng (ein Stopp, der nicht hinter dem vorigen liegt, rueckt um 0,001 % weiter). Ohne Momente ''."""
+    if not momente or not dauer_s or dauer_s <= 0:
+        return ""
+    stopps = [(0.0, _pose(0.0))]
+    vorige = 0.0
+    for t, w in momente:
+        stopps += [(t - 0.18, _pose(vorige)), (t - 0.08, _pose(vorige, "1.06,.9")), (t + 0.08, _pose(w, ".94,1.08", True)),
+                   (t + 0.22, _pose(w, "1.05,.94")), (t + 0.34, _pose(w))]
+        vorige = w
+    teile, letzter = [], -1
+    for t, form in stopps:
+        tausendstel = max(round(min(max(t, 0.0), dauer_s) / dauer_s * 100_000), letzter + 1)
+        if tausendstel >= 100_000:
+            break
+        teile.append(f"{tausendstel / 1000:.3f}% {{ transform: {form}; }}")
+        letzter = tausendstel
+    teile.append(f"100.000% {{ transform: {_pose(vorige)}; }}")
+    return (f"@keyframes tux {{ {' '.join(teile)} }}\n"
+            f".erklaer .figur {{ animation: tux {dauer_s:.3f}s linear both; transform-origin: 50% 90%; }}")
+
+
 def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
     f, v = p.felder, p.vorlage
     k = f"{_dichte(v, f, variante, modus):.2f}"
@@ -509,7 +651,7 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
     if v == "vergleich":
         seiten = {s: (f.get(s) if isinstance(f.get(s), dict) else {}) for s in ("links", "rechts")}
         links, rechts = (list(seiten[s].get("punkte") or []) for s in ("links", "rechts"))
-        rechts_ab = (p.einblendungen[0] - p.start_s) if p.einblendungen else min(1.4, max(0.0, p.dauer_s - 0.6))
+        rechts_ab = _rechts_ab(p)
         return _fuellen(_baustein("vergleich.html"), {
             "links_titel": _e(seiten["links"].get("titel")), "rechts_titel": _e(seiten["rechts"].get("titel")),
             "s_links": f"{_s_spalte(seiten['links'].get('titel')):.2f}",
@@ -568,6 +710,18 @@ def figur_dateien(figur: object) -> dict[str, Path]:
     return quellen if all(q.is_file() for q in quellen.values()) else {}
 
 
+def thema_kurz(text: object, grenze: int = THEMA_MAX) -> str:
+    """Thema fuer die Anzeige "Titel · Stufe n/m": kurzer Text bleibt (nur strip); langer endet am letzten
+    Leerraum bei oder vor `grenze`, ohne Satzzeichen davor, mit "…" (hoechstens grenze + 1 Zeichen). Nur ein
+    Riesenwort ohne Leerraum wird hart bei grenze - 1 geschnitten."""
+    s = str(text).strip() if text is not None else ""
+    if len(s) <= grenze:
+        return s
+    schnitt = max((i for i, z in enumerate(s[:grenze + 1]) if z.isspace()), default=-1)
+    kopf = s[:schnitt].rstrip(_THEMA_TRENNER) if schnitt > 0 else ""
+    return (kopf or s[:grenze - 1]) + "…"
+
+
 def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
     """Kopfzeile, Schild der Stufe, Stufenanzeige, Leuchtlinie und Figur des Erklaervideos (alles durch html.escape)."""
     teile = [f'<div class="kopfzeile"><span class="firma">{_e(erklaer.get("firma"))}</span>'
@@ -577,7 +731,8 @@ def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
     nr, anzahl = erklaer.get("stufe_nr"), erklaer.get("stufen")
     if all(isinstance(x, int) and not isinstance(x, bool) for x in (nr, anzahl)) and 1 <= nr <= anzahl <= 12:
         kaestchen = "".join(f'<i class="{"an" if i < nr else ""}"></i>' for i in range(anzahl))
-        teile.append(f'<div class="stufen"><span>{_e(erklaer.get("titel"))} · Stufe {nr}/{anzahl}</span>{kaestchen}</div>')
+        teile.append(f'<div class="stufen"><span>{_e(thema_kurz(erklaer.get("titel")))} · Stufe {nr}/{anzahl}</span>'
+                     f'{kaestchen}</div>')
     teile.append('<div class="leuchtlinie"></div>')
     if figur_dateien(erklaer.get("figur")):
         gross = " gross" if erklaer.get("figur_gross") else ""
@@ -602,7 +757,15 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
 
     Mit `erklaer` ({firma, titel, stufe, stufe_nr, stufen, figur, figur_name, figur_gross}) bekommt die Szene den
     Rahmen des Erklaervideos; die Mundbilder der Figur (`figur_dateien`) liegen dann neben der HTML-Datei und
-    `mund_css` (aus `video_mund.keyframes`) bewegt den Mund im Takt der Stimme. Ohne `erklaer` bleibt alles wie bisher."""
+    `mund_css` (aus `video_mund.keyframes`) bewegt den Mund im Takt der Stimme. Ohne `erklaer` bleibt alles wie bisher.
+
+    Nennt ein Schritt `bilder` (1 bis BILDER_MAX schlichte Dateinamen neben der HTML-Datei, nur auf BILDER_VORLAGEN),
+    ploppen sie im Erklaervideo oben rechts auf (bei einblendenden Vorlagen mit Punkt i, sonst ab 0,6 s nacheinander),
+    jedes bis auf das letzte geht, wenn das naechste kommt; der Schritt traegt dann mit-bild und nutzt fuer die Dichte
+    den Platz der grossen Figur. Ohne `erklaer` wird `bilder` uebergangen.
+
+    Auf hellem Grund mit sehr hellem Akzent (Helligkeit ueber ZAHL_MARKER_AB) traegt die Wurzel zahl-marker: die
+    grosse Zahl steht dunkel auf einem Leuchtmarker in Akzentfarbe. Das gilt mit und ohne `erklaer`."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
@@ -645,10 +808,13 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         mehr = p.felder.get("mehr") if p.vorlage != "ausgaenge" else None
         karte = (f'<div class="mehr"><span>Mehr dazu im Video</span><b>{_e(mehr)}</b></div>'
                  if isinstance(mehr, str) and mehr.strip() else "")
+        # Bilder ploppen nur im Erklaervideo auf; der Inhalt rueckt dann wie bei der grossen Figur nach links
+        bilder = _bilder(p) if erklaer is not None else []
+        mit_bild = (" mit-bild mit-mehr" if karte else " mit-bild") if bilder else ""   # Karte oben rechts: Bild darunter
         teile.append(
-            f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}" data-start="{p.start_s:.3f}" '
+            f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}" data-start="{p.start_s:.3f}" '
             f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
-            f'<div{zoom}>{_inhalt(p, variante, modus)}</div>{karte}</div>')
+            f'<div{zoom}>{_inhalt(p, variante, "gross" if bilder else modus)}</div>{_popbilder(bilder, p)}{karte}</div>')
 
     logo = logo_name(marke)
     klasse = ""
@@ -656,6 +822,14 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         teile.append(_erklaer_rahmen(erklaer, logo))
         logo = ""                 # das Logo steht in der Kopfzeile
         klasse = " erklaer figur-gross" if gross else " erklaer"
+        # Layout an der Wurzel (nur im Erklaervideo): das Schild der Stufe liegt ausserhalb der Schritte und rueckt
+        # in v2 aus der Akzentflaeche. Nie die Klasse v2 selbst, sonst greift etwa .v2 .logo auf die Wurzel.
+        klasse += f" layout-v{variante}"
+    if hell and _helligkeit(akzent) > ZAHL_MARKER_AB:
+        klasse += " zahl-marker"
+    # die Figur huepft und zeigt (Variante A), nur mit Erklaer-Rahmen und vorhandener Figur
+    bewegung = (figur_bewegung_css(figur_momente(plan), dauer_s)
+                if erklaer is not None and figur_dateien(erklaer.get("figur")) else "")
     blende = ""
     if szene.get("uebergang") == "blende":
         blende = (f'<div class="blende ein"></div>'
@@ -663,7 +837,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     return _fuellen(_baustein("rahmen.html"), {
         "schriften": schriften, "variablen": variablen, "klasse": klasse,
         "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css") + ("\n" + mund_css if erklaer is not None and mund_css else "")
-                + ("\n" + HELL_CSS if hell else ""),
+                + ("\n" + bewegung if bewegung else "") + ("\n" + HELL_CSS if hell else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),
         "fortschritt": f'<div class="fortschritt"><i style="animation-duration:{dauer_s:.3f}s"></i></div>',
         "logo": f'<img class="logo" src="{_e(logo)}" alt="">' if logo else "",

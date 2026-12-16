@@ -10,9 +10,13 @@
 .erklaer .schild { position: absolute; left: 160px; top: 104px; z-index: 6; padding: 6px 22px; border-radius: 999px;
   background: var(--akzent); color: var(--auf-akzent); font-family: var(--schrift-anzeige);
   font-weight: var(--gewicht-anzeige); font-size: 24px;
-  box-shadow: 0 0 0 4px var(--grund); }     /* dunkler Ring: in v2 hebt sich das Schild von der Akzentflaeche ab */
+  box-shadow: 0 0 0 4px var(--grund); }     /* Ring in Grundfarbe: hebt das Schild von Flaechen ab */
+/* v2 (15.12.2026): die Akzentflaeche (.v2 .deko, 320px) hat die Farbe des Schilds; das Schild beginnt deshalb
+   dort, wo der Inhalt in v2 beginnt (x 420), statt halb auf der Flaeche zu liegen. Die Wurzel traegt layout-v2. */
+.erklaer.layout-v2 .schild { left: 420px; }
 .erklaer .stufen { position: absolute; right: 160px; top: 108px; z-index: 6; display: flex; align-items: center; gap: 10px;
   font-size: 20px; letter-spacing: .1em; text-transform: uppercase; color: var(--leise); }
+.erklaer .stufen span { white-space: nowrap; }     /* das Thema kuerzt video_slides.thema_kurz an der Wortgrenze */
 .erklaer .stufen i { display: block; width: 14px; height: 14px; border: 2px solid var(--linie-stark); }
 .erklaer .stufen i.an { background: var(--akzent); border-color: var(--akzent); }
 .erklaer .leuchtlinie { position: absolute; left: 0; right: 0; bottom: 64px; height: 3px; z-index: 4;
@@ -31,9 +35,18 @@
 .erklaer .figur.gross { width: 380px; height: 380px; right: 120px; bottom: 170px; border-width: 5px; }
 .erklaer .figur .wippe { position: absolute; inset: 0; transform-origin: 50% 85%;
   animation: wippen .85s ease-in-out infinite alternate; }
-.erklaer .figur img { position: absolute; left: -22%; top: -6%; width: 144%; height: 144%; object-fit: cover; }
+/* Gespiegelt (15.12.2026, Variante A "Huepfen und Zeigen"): der Stock zeigt nach links oben zum Text. Der Ausschnitt
+   (-22 % bis 122 %) liegt mittig, die Spiegelung um die Bildmitte laesst ihn gleich. Huepfen und Neigen erzeugt
+   video_slides.figur_bewegung_css (Keyframes an .figur, nur mit Figur); das Wippen hier laeuft zusaetzlich. */
+.erklaer .figur img { position: absolute; left: -22%; top: -6%; width: 144%; height: 144%; object-fit: cover;
+  transform: scaleX(-1); }
 .erklaer .figur .m1, .erklaer .figur .m2 { opacity: 0; }
 @keyframes wippen { from { transform: rotate(-2.2deg) translateY(0); } to { transform: rotate(2.2deg) translateY(-5px); } }
+/* Blitz des gerade erscheinenden Punkts: der Akzentstrich wird kurz breit. --d steht am <li>, .marke erbt es.
+   Hoechstens 1,8-fach: Strich plus Abstand ist 2,0 (Stichpunkte 34+34) und 2,18 (Vergleich 22+26) Strichbreiten,
+   breiter liefe er ueber den Textanfang (im Render bei 2,4 gesehen). */
+.erklaer .punkte .marke { transform-origin: 0 50%; animation: blitz .7s ease-out both; animation-delay: calc(var(--d, 0s) + .2s); }
+@keyframes blitz { 0% { transform: scaleX(1); } 35% { transform: scaleX(1.8); } 100% { transform: scaleX(1); } }
 .erklaer .figurname { position: absolute; right: 88px; bottom: 104px; width: 238px; z-index: 6; text-align: center;
   font-size: 20px; color: var(--text); padding: 4px 0; border-radius: 999px; background: rgba(255,255,255,.08);
   border: 1px solid var(--linie); }
@@ -107,3 +120,23 @@
 .erklaer .bildschirm-bild { max-width: min(100%, 1300px); max-height: 620px; }
 .erklaer .t-bildschirm .kopf.mittel { font-size: calc(46px * var(--s, 1)); margin-bottom: 20px; }
 .erklaer .unterschrift { margin-top: 18px; font-size: 32px; }
+
+/* Bilder, die aufploppen (15.12.2026, Feld `bilder` eines Schritts): oben rechts ueber der kleinen Figur (ab y 700)
+   und ueber der grossen (ab y 530). top zaehlt ab dem Schritt, der im Erklaervideo bei y 120 beginnt: das Bild steht
+   also bei y 190 bis hoechstens 520. Jedes Bild bis auf das letzte geht (.geht, --weg), wenn das naechste kommt. */
+.erklaer .popbild { position: absolute; right: 150px; top: 70px; z-index: 6; max-width: 330px; max-height: 330px;
+  width: auto; height: auto; border-radius: 22px; box-shadow: 0 18px 40px rgba(0,0,0,.28); opacity: 0;
+  background: rgba(255,255,255,.06); border: 1px solid var(--linie-stark);   /* hell: Plakette aus HELL_CSS */
+  animation: pop .5s cubic-bezier(.3,1.4,.6,1) var(--d, 0s) both; }
+/* Mit der Karte "Mehr dazu im Video" (oben rechts, y 160 bis etwa 260) rueckt das Bild darunter und wird kleiner:
+   y 280 bis hoechstens 520, weiter ueber der grossen Figur. */
+.erklaer .mit-bild.mit-mehr .popbild { top: 160px; max-width: 240px; max-height: 240px; }
+.erklaer .popbild.geht { animation: pop .5s cubic-bezier(.3,1.4,.6,1) var(--d, 0s) both, weg .25s ease-in var(--weg) forwards; }
+@keyframes pop { 0% { opacity: 0; transform: scale(.2) rotate(-14deg); } 60% { opacity: 1; transform: scale(1.12) rotate(4deg); } 100% { opacity: 1; transform: scale(1) rotate(var(--r, -3deg)); } }
+@keyframes weg { from { opacity: 1; transform: scale(1) rotate(var(--r, -3deg)); } to { opacity: 0; transform: scale(.6) rotate(8deg); } }
+/* Mit Bild rueckt der Inhalt wie bei der grossen Figur nach links (video_slides._BREITE["gross"]); .mit-bild sitzt
+   am Schritt neben .v0/.v1/.v2 und schlaegt so .erklaer .v<n> .inhalt. */
+.erklaer .mit-bild.v0 .inhalt { width: 1220px; }                                        /* x 160-1380 */
+.erklaer .mit-bild.v1 .inhalt { width: 1220px; }                                        /* x 150-1370 */
+.erklaer .mit-bild.v1 .agenda { width: 100%; }
+.erklaer .mit-bild.v2 .inhalt { width: 1060px; }                                        /* Inhalt x 420-1340 */
