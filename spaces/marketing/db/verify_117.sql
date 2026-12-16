@@ -4,8 +4,8 @@
 -- Zwei Probe-Marken p117a und p117b (aktiv, direkt eingefuegt). Fremde Zeilen beruehrt die Probe nur in der
 -- Transaktion: video_gemeldet_setzen ersetzt die gemeldeten Stimmen, Ordner und Foliensaetze, der Besitzer von tux
 -- wird kurz umgeschrieben; das ROLLBACK stellt beides wieder her.
--- 117.1 Tabellen und Spalte, 117.2 Funktionen und Rechte, 117.3 Startwert, 117.4 Wirkung (Setup, Figuren, Meldung,
--- Skill, Vorschlag, Clip), 117.5 Marke loeschen.
+-- 117.1 Tabellen, Spalten und Sperre der Kennung allgemein, 117.2 Funktionen und Rechte, 117.3 Startwert,
+-- 117.4 Wirkung (Setup, Figuren, Meldung, Skill, Vorschlag, Clip), 117.5 Marke loeschen.
 BEGIN;
 
 -- 117.1: Tabellen, Fremdschluessel der Wahl (ON DELETE SET NULL), Spalte figur je Clip
@@ -34,6 +34,26 @@ BEGIN
          AND ((column_name = 'ordner_von' AND data_type = 'text')
               OR (column_name = 'ordner_am' AND data_type = 'timestamp with time zone'))) <> 2 THEN
     RAISE EXCEPTION 'verify_117: (1) video_setup.ordner_von oder ordner_am fehlt oder falsch'; END IF;
+END $$;
+
+-- 117.1: Kennung allgemein an den Marken gesperrt (sie heisst in der Meldung der Skills "fuer alle Marken")
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'allgemein') THEN
+    RAISE EXCEPTION 'verify_117: (1) eine Marke traegt die reservierte Kennung allgemein'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conrelid = 'marketing.mandanten'::regclass AND conname = 'mandanten_id_nicht_allgemein'
+                    AND contype = 'c' AND convalidated) THEN
+    RAISE EXCEPTION 'verify_117: (1) Sperre mandanten_id_nicht_allgemein fehlt'; END IF;
+END $$;
+DO $$
+DECLARE c text;
+BEGIN
+  INSERT INTO marketing.mandanten (id, name, aktiv, verteiler, pflichtteil, einrichtung_stand)
+  VALUES ('allgemein', 'Probe 117 allgemein', false, '{}', '{}', '{}');
+  RAISE EXCEPTION 'verify_117: (1) Marke allgemein angelegt';
+EXCEPTION WHEN check_violation THEN
+  GET STACKED DIAGNOSTICS c = CONSTRAINT_NAME;
+  IF c IS DISTINCT FROM 'mandanten_id_nicht_allgemein' THEN RAISE; END IF;
 END $$;
 
 -- 117.2: Funktionen da, Rueckgabetyp, nur fuer den Besitzer (wie 116); Tabellen ebenso zu

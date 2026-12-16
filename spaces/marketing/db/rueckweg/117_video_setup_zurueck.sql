@@ -3,7 +3,8 @@
 -- sonst scheitern deren Aufrufe danach. Die Daten des Video-Setups gehen dabei verloren: Setup jeder Marke, Figuren
 -- (auch hochgeladene; ihre Bilder in der Ablage der API bleiben liegen), Meldungen des PCs, Figuren-Vorschlaege und die
 -- Figur je Clip. Entfernt genau, was 117 anlegt: die vier Tabellen samt Indizes, Regeln, Rechten und Startwert tux, die
--- Spalte figur an video_szenen und die neuen Funktionen; pult_mandant_loeschen steht danach woertlich wie in 110.
+-- Spalte figur an video_szenen, die Sperre mandanten_id_nicht_allgemein an den Marken und die neuen Funktionen;
+-- pult_mandant_loeschen steht danach woertlich wie in 110.
 -- Wiederholbar, auch ohne 117 davor. Danach ist 117 wieder einspielbar (mit verify_117 wie gewohnt).
 -- Der Rueckweg sperrt video_szenen und mandanten kurz exklusiv; laeuft die Sperrfrist ab, bricht alles ab und kann
 -- wiederholt werden.
@@ -168,6 +169,9 @@ DROP FUNCTION IF EXISTS marketing.video_clip_figur_setzen(uuid, integer, text);
 
 -- Figur je Clip
 ALTER TABLE marketing.video_szenen DROP COLUMN IF EXISTS figur;
+
+-- Sperre der Kennung allgemein an den Marken (danach liesse sich eine Marke dieses Namens wieder anlegen)
+ALTER TABLE marketing.mandanten DROP CONSTRAINT IF EXISTS mandanten_id_nicht_allgemein;
 
 -- Tabellen, Kinder vor Eltern (video_setup zeigt auf video_figuren); kein CASCADE
 DROP TABLE IF EXISTS marketing.video_setup;

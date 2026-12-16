@@ -18,7 +18,7 @@ import pytest
 from spaces.marketing.scripts.migration_probe import zusammensetzen
 from spaces.marketing.tests.hilfen.wegwerf_pg import BIN_NAME, wegwerf_postgres
 from spaces.marketing.tests.test_migration_117 import (
-    ALT_SPEICHERN, DB, LOESCHEN, M096, M098, M099, M100, M101, M102, M106, M110, M112, M115, M116, M117, UNTERBAU_112,
+    ALLGEMEIN_DA, ALT_SPEICHERN, DB, LOESCHEN, SPERRE, M096, M098, M099, M100, M101, M102, M106, M110, M112, M115, M116, M117, UNTERBAU_112,
     UNTERBAU_117, VERIFY, WERK_SQL, _anlegen, _code_zeilen, _definition, _lauf, _ohne_kommentare, _ohne_rumpfe,
     _pruefe, _speichern,
 )
@@ -31,17 +31,19 @@ def _rueckweg() -> str:
     return RUECKWEG.read_text(encoding="utf-8")
 
 
-def _was_117_anlegt() -> tuple[list[str], list[tuple[str, str]], dict[str, str]]:
-    """Tabellen, Spalten (Tabelle, Spalte) und neue Funktionen (Name -> Signatur mit Typen) aus 117."""
+def _was_117_anlegt() -> tuple[list[str], list[tuple[str, str]], dict[str, str], list[tuple[str, str]]]:
+    """Tabellen, Spalten (Tabelle, Spalte), neue Funktionen (Name -> Signatur mit Typen) und Regeln an vorhandenen
+    Tabellen (Tabelle, Name) aus 117."""
     code = _ohne_kommentare(M117.read_text(encoding="utf-8"))
     tabellen = re.findall(r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+marketing\.(\w+)\s*\(", code)
     spalten = re.findall(r"ALTER\s+TABLE\s+marketing\.(\w+)\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+(\w+)", code)
+    regeln = re.findall(r"ALTER\s+TABLE\s+marketing\.(\w+)\s+ADD\s+CONSTRAINT\s+(\w+)", code)
     funktionen = {}
     for name, parameter in re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+marketing\.(\w+)\(([^)]*)\)", code):
         if name != LOESCHEN:
             typen = ", ".join(" ".join(p.split()[1:]) for p in parameter.split(","))
             funktionen[name] = f"marketing.{name}({typen})"
-    return tabellen, spalten, funktionen
+    return tabellen, spalten, funktionen, regeln
 
 
 # --- statisch --------------------------------------------------------------------------------------------------------
@@ -56,8 +58,9 @@ def test_rueckweg_kopf_und_eine_transaktion():
 
 
 def test_rueckweg_nennt_alles_aus_117():
-    tabellen, spalten, funktionen = _was_117_anlegt()
+    tabellen, spalten, funktionen, regeln = _was_117_anlegt()
     assert tabellen and spalten and funktionen
+    assert regeln == [("mandanten", SPERRE)]
     oben = _ohne_rumpfe(_rueckweg())
     # genau das, was 117 anlegt, und nichts sonst
     drops = re.findall(r"^DROP\s+(TABLE|FUNCTION)\s+IF\s+EXISTS\s+([^;]+);$", oben, flags=re.MULTILINE)
@@ -67,10 +70,12 @@ def test_rueckweg_nennt_alles_aus_117():
     assert sorted(drops) == sorted([("TABLE", f"marketing.{t}") for t in tabellen]
                                    + [("FUNCTION", sig) for sig in funktionen.values()]
                                    + [("FUNCTION", ALT_SPEICHERN)])
-    assert len(re.findall(r"\bDROP\b", oben)) == len(drops) + len(spalten)
+    assert len(re.findall(r"\bDROP\b", oben)) == len(drops) + len(spalten) + len(regeln)
     for tabelle, spalte in spalten:
         assert f"ALTER TABLE marketing.{tabelle} DROP COLUMN IF EXISTS {spalte};" in oben, spalte
-    assert len(re.findall(r"\bALTER\s+TABLE\b", oben)) == len(spalten)
+    for tabelle, regel in regeln:
+        assert oben.count(f"ALTER TABLE marketing.{tabelle} DROP CONSTRAINT IF EXISTS {regel};") == 1, regel
+    assert len(re.findall(r"\bALTER\s+TABLE\b", oben)) == len(spalten) + len(regeln)
     assert re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+marketing\.(\w+)\(", oben) == [LOESCHEN]
     for muster in (r"\bCASCADE\b", r"\bCREATE\s+(TABLE|INDEX|VIEW)\b", r"\bTRUNCATE\b", r"\bRENAME\b", r"\bGRANT\b",
                    r"\bREVOKE\b", r"\b(INSERT|UPDATE|DELETE)\b"):
@@ -211,6 +216,45 @@ def test_117_raeumt_alte_signatur_ab(pg, stand116):
     pg.ausfuehren(ALT_ANLEGEN)
     pg.ausfuehren(_rueckweg())
     assert "video_setup_speichern" not in pg.ausfuehren(SPEICHERN_DA)
+    assert _stand(pg) == stand116
+
+
+ALLGEMEIN_ANLEGEN = "INSERT INTO marketing.mandanten (id, name) VALUES ('allgemein', 'Probe');"
+SPERRE_DA = ("SELECT 'sperre ' || count(*) AS x FROM pg_constraint "
+             f"WHERE conrelid = 'marketing.mandanten'::regclass AND conname = '{SPERRE}';")
+
+
+@_OHNE_PG
+def test_117_bricht_ab_wenn_marke_allgemein_da(pg, stand116):
+    """Liegt vor 117 schon eine Marke 'allgemein', bricht 117 mit genau dem festen Satz ab; nichts bleibt halb
+    stehen (keine Tabelle video_setup, keine Sperre)."""
+    assert _stand(pg) == stand116
+    pg.ausfuehren(ALLGEMEIN_ANLEGEN)
+    try:
+        with pytest.raises(RuntimeError) as e:
+            pg.ausfuehren(M117.read_text(encoding="utf-8"))
+        assert f"ERROR:  {ALLGEMEIN_DA}" in str(e.value)
+        assert SPERRE not in str(e.value)
+        assert "f" in pg.ausfuehren("SELECT to_regclass('marketing.video_setup') IS NOT NULL AS da;").split()
+        assert "sperre 0" in pg.ausfuehren(SPERRE_DA)
+    finally:
+        pg.ausfuehren("DELETE FROM marketing.mandanten WHERE id = 'allgemein';")
+    assert _stand(pg) == stand116
+
+
+@_OHNE_PG
+def test_rueckweg_nimmt_sperre_allgemein(pg, stand116):
+    """Nach 117 scheitert eine Marke 'allgemein'; nach dem Rueckweg ist die Sperre weg und sie liesse sich anlegen."""
+    assert _stand(pg) == stand116
+    pg.ausfuehren(M117.read_text(encoding="utf-8"))
+    assert "sperre 1" in pg.ausfuehren(SPERRE_DA)
+    with pytest.raises(RuntimeError) as e:
+        pg.ausfuehren(ALLGEMEIN_ANLEGEN)
+    assert SPERRE in str(e.value)
+    pg.ausfuehren(_rueckweg())
+    assert "sperre 0" in pg.ausfuehren(SPERRE_DA)
+    _lauf(pg, ALLGEMEIN_ANLEGEN + _pruefe("EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'allgemein')",
+                                          "allgemein nicht angelegt"), "allgemein nach rueckweg")
     assert _stand(pg) == stand116
 
 

@@ -375,7 +375,9 @@ def setup_ohne_werk(mandant: str, x_bild_key: str | None = Header(None)):
 
 @arbeiter_router.post("/marke/{mandant}/skill")
 def skill_setzen(mandant: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
-    """{format, skill}: Standard-Skill der Marke fuer ein Format; skill leer loescht den Eintrag. -> {setup}"""
+    """{format, skill}: Standard-Skill der Marke fuer ein Format; skill leer loescht den Eintrag. -> {setup}
+    Der Skill muss vorher gemeldet und für die Marke sichtbar sein (eigen oder allgemein), sonst 422 mit
+    „Unbekannter Foliensatz.“"""
     _bild_schluessel(x_bild_key)
     m = _marke_kennung(mandant)
     fmt = payload.get("format")

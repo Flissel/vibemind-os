@@ -74,21 +74,44 @@ ARBEITER_ROUTEN = [
 ]
 
 
+MIDDLEWARE_401 = {"error": "invalid api key"}        # Antwort der Middleware in server.py ohne X-API-Key
+
+
 @pytest.mark.parametrize("methode, pfad", ARBEITER_ROUTEN)
 def test_arbeiter_routen_ohne_schluessel_401(db, c, monkeypatch, methode, pfad):
-    monkeypatch.setattr(server, "API_KEY", "api-k")         # die Ausnahme vom X-API-Key gilt wirklich
+    monkeypatch.setattr(server, "API_KEY", "api-k")
     anfrage = c.get if methode == "get" else (lambda p, **kw: c.post(p, json={}, **kw))
-    assert anfrage(pfad).status_code == 401                  # Middleware laesst durch, eigener Schluessel greift
-    assert anfrage(pfad, headers={"X-Bild-Key": "falsch"}).status_code == 401
-    assert anfrage(pfad, headers=P).status_code == 401       # Pult-Schluessel ist kein Bild-Schluessel
+    # 401 kaeme auch von der Middleware; der Koerper zeigt, dass der eigene Schluessel der Route abgelehnt hat
+    for kopf in ({}, {"X-Bild-Key": "falsch"}, P):          # P: der Pult-Schluessel ist kein Bild-Schluessel
+        r = anfrage(pfad, headers=kopf)
+        assert r.status_code == 401 and r.json() != MIDDLEWARE_401, kopf
     assert not db.sql
 
 
-def test_pult_ohne_schluessel_401(db, c):
+@pytest.mark.parametrize("methode, pfad", ARBEITER_ROUTEN)
+def test_arbeiter_routen_mit_schluessel_ohne_api_key(db, monkeypatch, methode, pfad):
+    """Die Ausnahme vom X-API-Key gilt wirklich: API_KEY gesetzt, richtiger X-Bild-Key, KEIN X-API-Key -> die Route
+    antwortet selbst (was sie mit dem leeren Koerper macht, ist hier gleich), nie die Middleware."""
+    monkeypatch.setattr(server, "API_KEY", "api-k")
+    c = TestClient(server.app, raise_server_exceptions=False)
+    r = c.get(pfad, headers=B) if methode == "get" else c.post(pfad, headers=B, json={})
+    assert r.status_code != 401 and MIDDLEWARE_401["error"] not in r.text
+
+
+def test_pult_ohne_schluessel_401(db, c, monkeypatch):
+    monkeypatch.setattr(server, "API_KEY", "api-k")
     for kopf in ({}, B, {"X-Pult-Key": "falsch"}):
-        assert c.get("/api/pult/video-setup/vibemind", headers=kopf).status_code == 401
-        assert c.post("/api/pult/video-setup/vibemind", headers=kopf, json={"von": "Betreiber"}).status_code == 401
+        for r in (c.get("/api/pult/video-setup/vibemind", headers=kopf),
+                  c.post("/api/pult/video-setup/vibemind", headers=kopf, json={"von": "Betreiber"})):
+            assert r.status_code == 401 and r.json() != MIDDLEWARE_401, kopf
     assert not db.sql
+
+
+def test_pult_mit_schluessel_ohne_api_key(db, c, monkeypatch):
+    """Dasselbe fuer die Markenseite: /api/pult/ ist ausgenommen, der X-Pult-Key genuegt."""
+    monkeypatch.setattr(server, "API_KEY", "api-k")
+    r = c.get("/api/pult/video-setup/vibemind", headers=P)
+    assert r.status_code != 401 and MIDDLEWARE_401["error"] not in r.text
 
 
 @pytest.mark.parametrize("methode, pfad", [
@@ -294,6 +317,16 @@ def test_skill_satz_der_datenbank_422(db, c):
     r = c.post(f"{ARB}/marke/vibemind/skill", headers=B,
                json={"format": "reel", "skill": "standard"})
     assert r.status_code == 422 and r.json()["detail"] == "Video-Setup: Ungültiger Skill-Name."
+
+
+def test_skill_fremd_oder_nicht_gemeldet_422(db, c):
+    """Der Skill muss vorher gemeldet und fuer die Marke sichtbar sein (eigen oder allgemein); der Docstring sagt es."""
+    db.fehler = [RuntimeError("psql failed: ERROR:  Video-Setup: Unbekannter Foliensatz.")]
+    r = c.post(f"{ARB}/marke/vibemind/skill", headers=B, json={"format": "reel", "skill": "satz_b"})
+    assert r.status_code == 422 and r.json()["detail"] == "Video-Setup: Unbekannter Foliensatz."
+    doku = " ".join(video_setup.skill_setzen.__doc__.split())
+    assert ("vorher gemeldet und für die Marke sichtbar sein (eigen oder allgemein), sonst 422 mit "
+            "„Unbekannter Foliensatz.“") in doku
 
 
 def test_vorschlag_anlegen(db, c):

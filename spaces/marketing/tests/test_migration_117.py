@@ -103,6 +103,15 @@ ROLLEN = ("public", "anon", "authenticated", "sales_app")
 # sie ab, bevor die neue entsteht. Das einzige DROP in 117.
 ALT_SPEICHERN = "marketing.video_setup_speichern(text, text, text, boolean, text, text[], text[], text)"
 ALT_DROP = f"DROP FUNCTION IF EXISTS {ALT_SPEICHERN};"
+# Aufgabe 3c: 'allgemein' heisst in der Meldung der Skills "fuer alle Marken"; keine Marke darf so heissen
+SPERRE = "mandanten_id_nicht_allgemein"
+SPERRE_DROP = f"ALTER TABLE marketing.mandanten DROP CONSTRAINT IF EXISTS {SPERRE};"
+SPERRE_ADD = f"ALTER TABLE marketing.mandanten ADD CONSTRAINT {SPERRE}\n  CHECK (id <> 'allgemein');"
+ALLGEMEIN_DA = ("Eine Marke trägt die Kennung allgemein. Dieser Name ist für Skills aller Marken reserviert. "
+                "117 wird nicht eingespielt.")   # ohne Semikolon: die Saetze werden bis zum ; gelesen
+KOPF_FRUEHER = ("-- Lief eine fruehere Fassung von 117 schon festgeschrieben in dieser Datenbank, zuerst den Rueckweg "
+                "einspielen:\n--   sonst fehlen an video_setup die Spalten ordner_von und ordner_am (die Tabelle "
+                "entsteht mit IF NOT EXISTS).")
 
 # Fehlervertrag fuer die API (Task 2/3): ganze Saetze, alle P0001 wie 107/108/110.
 MARKE = "Unbekannte oder inaktive Marke"
@@ -129,7 +138,7 @@ VORSCHLAG_ZAHL = "Figuren: Höchstens 20 offene Vorschläge je Marke."
 VORSCHLAG_STAND = "Figuren: Unbekannter Stand."
 SAETZE = (MARKE, OHNE_NAMEN, FOLIENSATZ, FIGUR_NICHT, FIGUR_UND_OHNE, STIMME, ORDNER_NAME, ORDNER_ZAHL, FORMAT, SKILL,
           MELDUNG_ART, MELDUNG_ZAHL, MELDUNG_EINTRAG, FIG_KENNUNG, FIG_ANGABEN, FIG_VERGEBEN, FIG_ZAHL, FIG_UNBEKANNT,
-          FIG_HAUS, VORSCHLAG_ANGABEN, VORSCHLAG_ZAHL, VORSCHLAG_STAND)
+          FIG_HAUS, VORSCHLAG_ANGABEN, VORSCHLAG_ZAHL, VORSCHLAG_STAND, ALLGEMEIN_DA)
 
 
 def _sql() -> str:
@@ -188,10 +197,12 @@ def test_wiederholbar():
     assert not re.search(r"CREATE\s+(UNIQUE\s+)?INDEX\s+(?!IF\s+NOT\s+EXISTS)", code)
     assert not re.search(r"CREATE\s+FUNCTION", code)
     assert not re.search(r"ADD\s+COLUMN\s+(?!IF\s+NOT\s+EXISTS)", code)
-    # einziges DROP: die Alt-Signatur, vor dem Anlegen der neuen
+    # DROP nur zweimal: die Alt-Signatur vor dem Anlegen der neuen, die Sperre vor ihrem erneuten Anlegen (wie 086)
     assert code.count(ALT_DROP) == 1
     assert code.index(ALT_DROP) < code.index("CREATE OR REPLACE FUNCTION marketing.video_setup_speichern(")
-    assert not re.search(r"\b(DROP|TRUNCATE|RENAME)\b", code.replace(ALT_DROP, "", 1))
+    assert code.count(SPERRE_DROP) == 1 and code.count(SPERRE_ADD) == 1
+    assert code.index(SPERRE_DROP) < code.index(SPERRE_ADD)
+    assert not re.search(r"\b(DROP|TRUNCATE|RENAME)\b", code.replace(ALT_DROP, "", 1).replace(SPERRE_DROP, "", 1))
     for t in TABELLEN:
         assert f"CREATE TABLE IF NOT EXISTS marketing.{t} (" in code, t
     assert code.count("ALTER TABLE marketing.video_szenen ADD COLUMN IF NOT EXISTS figur text;") == 1
@@ -200,7 +211,7 @@ def test_wiederholbar():
     assert re.search(r"^\s+figur_verloren\s+text,$", setup.split(");", 1)[0], flags=re.MULTILINE)
     assert re.search(r"^\s+ordner_von\s+text,$", setup.split(");", 1)[0], flags=re.MULTILINE)
     assert re.search(r"^\s+ordner_am\s+timestamptz,$", setup.split(");", 1)[0], flags=re.MULTILINE)
-    assert len(re.findall(r"\bALTER\s+TABLE\b", code)) == 1
+    assert len(re.findall(r"\bALTER\s+TABLE\b", code)) == 3                 # Spalte figur, Sperre weg und wieder an
     # der Startwert ueberschreibt beim zweiten Lauf nichts (ein eingetragener Besitzer bleibt); ausserhalb der
     # Funktionen schreibt 117 nur diese eine Zeile
     oben = _ohne_rumpfe(_sql())
@@ -208,6 +219,34 @@ def test_wiederholbar():
     assert len(einfuegen) == 1 and einfuegen[0].rstrip(";").rstrip().endswith("ON CONFLICT (kennung) DO NOTHING")
     assert not re.search(r"^\s*(UPDATE|DELETE)\b", oben, flags=re.MULTILINE)
     assert len(re.findall(r"\bINSERT\b", oben)) == 1
+
+
+def test_sperre_allgemein_zuerst_geprueft():
+    """Gibt es schon eine Marke 'allgemein', bricht 117 mit einem festen Satz ab, bevor irgendetwas angelegt wird
+    (sonst scheiterte 117 erst am CHECK mit dessen rohem Text). Die Kennung einer Marke aendert 117 nirgends."""
+    s = _sql()
+    code = _ohne_kommentare(s)
+    pruefung = ("DO $$ BEGIN\n  IF EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'allgemein') THEN\n"
+                f"    RAISE EXCEPTION '{ALLGEMEIN_DA}';\n  END IF;\nEND $$;")
+    assert code.count(pruefung) == 1
+    zeilen = _code_zeilen(s)
+    assert zeilen[2:7] == [z.strip() for z in pruefung.splitlines()]        # direkt nach BEGIN und lock_timeout
+    assert code.index(pruefung) < code.index(SPERRE_DROP) < code.index("CREATE TABLE")
+    assert not re.search(r"\bSET\s+id\b", code, flags=re.IGNORECASE)
+    # der Kommentar direkt ueber der Sperre sagt in zwei Saetzen, warum
+    davor = s[:s.index(SPERRE_DROP)].rstrip("\n").splitlines()
+    kommentar = []
+    while davor and davor[-1].startswith("--"):
+        kommentar.insert(0, davor.pop()[2:].strip())
+    assert "allgemein" in " ".join(kommentar) and " ".join(kommentar).count(". ") + 1 == 2
+
+
+def test_kopf_nennt_rueckweg_vor_frueherer_fassung():
+    s = _sql()
+    kopf = s[:s.index("\nBEGIN;\n")]
+    assert kopf.count(KOPF_FRUEHER) == 1
+    # bei den RUNBOOK-Zeilen: direkt nach der Regel zur Loesch-Funktion (Zeilen 2 bis 4)
+    assert kopf.splitlines()[4:6] == KOPF_FRUEHER.splitlines()
 
 
 def test_genau_die_neuen_funktionen_und_die_loesch_funktion():
@@ -332,6 +371,10 @@ def test_verify_117_prueft_tabellen_funktionen_rechte_und_wirkung():
         assert f"'{rolle}'" in v, rolle
     assert f"marketing.{LOESCHEN}(" in v
     assert "INSERT INTO marketing.mandanten (id, name, aktiv, verteiler, pflichtteil, einrichtung_stand)" in v
+    # Sperre der Kennung allgemein: da, wirkt (eigener Block mit EXCEPTION), und keine solche Marke
+    assert f"conname = '{SPERRE}'" in v
+    assert "VALUES ('allgemein'" in v and "EXCEPTION WHEN check_violation THEN" in v
+    assert "WHERE id = 'allgemein'" in v
 
 
 # --- Wegwerf-Postgres ------------------------------------------------------------------------------------------------
@@ -453,6 +496,25 @@ def test_117_laeuft_wiederholbar_und_verify_117(pg):
                          "SELECT count(*) FROM marketing.video_figur_vorschlaege; "
                          "SELECT count(*) FROM marketing.video_figuren; SELECT count(*) FROM marketing.mandanten;")
     assert re.findall(r"^\s*(\d+)\s*$", rest, flags=re.MULTILINE) == ["0", "0", "0", "1", "0"]
+
+
+@_OHNE_PG
+def test_marke_allgemein_gesperrt(pg):
+    """Nach 117 (hier zweimal eingespielt): eine Marke 'allgemein' scheitert am CHECK, eine andere Kennung geht;
+    genau eine Regel dieses Namens."""
+    anlegen = "INSERT INTO marketing.mandanten (id, name) VALUES ('{id}', 'Probe')"
+    _lauf(pg, "DO $$ DECLARE c text; BEGIN\n"
+              f"  {anlegen.format(id='allgemein')};\n"
+              "  RAISE EXCEPTION 'angenommen: allgemein';\n"
+              "EXCEPTION WHEN check_violation THEN\n"
+              "  GET STACKED DIAGNOSTICS c = CONSTRAINT_NAME;\n"
+              f"  IF c IS DISTINCT FROM '{SPERRE}' THEN RAISE; END IF;\nEND $$;\n"
+              + anlegen.format(id="allgemeiner") + ";\n"
+              + _pruefe("EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'allgemeiner')", "andere Kennung"),
+          "allgemein")
+    zahl = pg.ausfuehren("SELECT count(*) FROM pg_constraint "
+                         f"WHERE conrelid = 'marketing.mandanten'::regclass AND conname = '{SPERRE}';")
+    assert re.findall(r"^\s*(\d+)\s*$", zahl, flags=re.MULTILINE) == ["1"]
 
 
 @_OHNE_PG

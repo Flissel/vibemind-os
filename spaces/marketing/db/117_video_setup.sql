@@ -2,6 +2,8 @@
 -- 094, 095, 104, 107, 108 und 110 nie erneut einspielen ohne danach 117.
 --   (Sie schreiben pult_mandant_loeschen neu: ohne 117 danach blieben Setup, Figuren und Vorschlaege einer geloeschten
 --   Marke als Waisen stehen.)
+-- Lief eine fruehere Fassung von 117 schon festgeschrieben in dieser Datenbank, zuerst den Rueckweg einspielen:
+--   sonst fehlen an video_setup die Spalten ordner_von und ordner_am (die Tabelle entsteht mit IF NOT EXISTS).
 -- 117: Video-Setup je Marke (Plan 2026-12-16-video-setup-je-marke, Aufgabe 1; Entwurf Abschnitte 8, 9 und 16a).
 --   1) marketing.video_figuren: Sammlung der Figuren. kennung ^[a-z0-9_]{1,30}$, quelle 'haus' (Bilder im Repository)
 --      oder 'ablage' (hochgeladen, fassung = SHA-256 der Bilder, 64 Hex-Zeichen). besitzer ist leer nur bei 'haus'.
@@ -54,6 +56,18 @@
 --   117 ganz ab und kann wiederholt werden.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+
+-- 0) Kennung allgemein: zuerst geprueft, damit 117 mit einem klaren Satz abbricht statt am CHECK unten
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM marketing.mandanten WHERE id = 'allgemein') THEN
+    RAISE EXCEPTION 'Eine Marke trägt die Kennung allgemein. Dieser Name ist für Skills aller Marken reserviert. 117 wird nicht eingespielt.';
+  END IF;
+END $$;
+-- In der Meldung der Skills heisst mandant 'allgemein' "fuer alle Marken", eine Marke dieses Namens saehe darum die
+-- Skills aller Marken. Der CHECK haelt jede Marke mit dieser Kennung fern, beim Anlegen wie beim Umbenennen.
+ALTER TABLE marketing.mandanten DROP CONSTRAINT IF EXISTS mandanten_id_nicht_allgemein;
+ALTER TABLE marketing.mandanten ADD CONSTRAINT mandanten_id_nicht_allgemein
+  CHECK (id <> 'allgemein');
 
 -- 1) Figuren
 CREATE TABLE IF NOT EXISTS marketing.video_figuren (
