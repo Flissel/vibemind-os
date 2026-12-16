@@ -14,8 +14,8 @@ from typing import Any
 
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills.ablage import bildpruefung_ordner, skills_ordner
-from spaces.video.regie.skills.bildpruefung import (MARKER, MARKER_STREIFEN, PRUEF_VERSION, marke_summe,
-                                                    pruefstand, werkbank_summe)
+from spaces.video.regie.skills.bildpruefung import (MARKER, MARKER_STREIFEN, PROBE_FOLIEN, PRUEF_VERSION,
+                                                    marke_summe, pruefstand, werkbank_summe)
 from spaces.video.regie.skills.skill import (GEPRUEFTE_DATEIEN, MUSTER_SKILL, SkillFehler, pruefsumme_berechnen,
                                              skill_laden)
 
@@ -43,39 +43,58 @@ def pruefsumme_der_dateien(ordner: Path) -> str:
 PRUEF_MARKEN = ("allgemein", "firma-a", "firma-b", "firma-c", "musterfirma")
 
 
-def bild_bestanden(ordner: Path, wurzel: Path | None = None, *, mandanten: tuple[str, ...] = PRUEF_MARKEN) -> Path:
+def bestandene_folie(schluessel: str) -> dict:
+    """Ein Eintrag in ``folien`` wie von einer bestandenen Probe: Skript in beiden Renders gelaufen, kein Befund,
+    Rahmen gleich."""
+    return {"bild": f"{schluessel}.png", "ueberlauf": False, "ausserhalb": False, "verdeckt": False,
+            "kontrast": False, "rahmen": False, "rahmen_gleich": True, "skript_lief": {"mit": True, "ohne": True}}
+
+
+def bestandene_folien() -> dict[str, dict]:
+    """Alle 27 Probe-Folien (``PROBE_FOLIEN``) bestanden."""
+    return {schluessel: bestandene_folie(schluessel) for schluessel in PROBE_FOLIEN}
+
+
+def bild_bestanden(ordner: Path, wurzel: Path | None = None, *, mandanten: tuple[str, ...] = PRUEF_MARKEN,
+                   marke: dict | None = None) -> Path:
     """Schreibt je Marke in ``mandanten`` ``<wurzel>/bildpruefung/<name>/<mandant>/ergebnis.json`` fuer den Skill in
-    ``ordner``: bestanden, mit der Pruefsumme des jetzigen Inhalts, dem heutigen Pruefstand und ``womit.marke`` wie
-    eine Probe ohne Werte der Marke (``marke_summe(None, skill)``). Ohne ``wurzel`` ist es die Ablage, in der
-    ``ordner`` liegt (``<wurzel>/skills/<name>``). In den Skill-Ordner wird nichts geschrieben. Gibt die Datei der
-    ersten Marke zurueck."""
+    ``ordner``: ein volles bestandenes Ergebnis (alle 27 Folien, ``bestandene_folien``) mit der Pruefsumme des
+    jetzigen Inhalts, dem heutigen Pruefstand und ``womit.marke`` wie eine Probe mit den Werten der Marke: fuer
+    ``allgemein`` ohne Werte (``marke_summe(None, skill)``), fuer jede andere Marke mit ``marke`` (ohne Angabe ``{}``,
+    also die Ersatzwerte des Skills). Ohne ``wurzel`` ist es die Ablage, in der ``ordner`` liegt
+    (``<wurzel>/skills/<name>``). In den Skill-Ordner wird nichts geschrieben. Gibt die Datei der ersten Marke
+    zurueck."""
     ordner = Path(ordner)
     wurzel = ordner.parent.parent if wurzel is None else Path(wurzel)
     try:
-        marke = marke_summe(None, skill_laden(ordner))
+        skill = skill_laden(ordner)
     except SkillFehler:
-        marke = "0" * 64                    # ein Skill, der nicht laedt, wird ohnehin nie zugeordnet
-    womit = {**pruefstand(), "werkbank": werkbank_summe(), "marke": marke}
+        skill = None                        # ein Skill, der nicht laedt, wird ohnehin nie zugeordnet
     dateien = []
     for mandant in mandanten:
+        werte = None if mandant == "allgemein" else (marke if marke is not None else {})
+        summe = "0" * 64 if skill is None else marke_summe(werte, skill)
+        womit = {**pruefstand(), "werkbank": werkbank_summe(), "marke": summe}
         ziel = bildpruefung_ordner(wurzel) / ordner.name / mandant
         ziel.mkdir(parents=True, exist_ok=True)
         datei = ziel / "ergebnis.json"
         _json_schreiben(datei, {"skill": ordner.name, "mandant": mandant, "version": PRUEF_VERSION,
                                 "pruefsumme": pruefsumme_der_dateien(ordner), "womit": womit,
-                                "bestanden": True, "folien": {}, "fehler": [], "hinweise": [], "vorbestehend": []})
+                                "bestanden": True, "folien": bestandene_folien(), "fehler": [], "hinweise": [],
+                                "vorbestehend": []})
         dateien.append(datei)
     return dateien[0]
 
 
 def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand: str = "entwurf",
                    art: str | None = None, akzent: str | None = None, grund: str | None = None,
-                   bild: bool = True, bild_fuer: tuple[str, ...] = PRUEF_MARKEN) -> Path:
+                   bild: bool = True, bild_fuer: tuple[str, ...] = PRUEF_MARKEN, marke: dict | None = None) -> Path:
     """Kopiert die vier Dateien von ``MUSTER_SKILL`` nach ``<ablage>/skills/<name>/`` und passt an: ``name`` im Kopf
     von ``SKILL.md``; ``mandant`` und ``stand`` in ``herkunft.json``; ``art`` (``fuehrt_zu.art``), ``akzent`` und
     ``grund`` (``aussehen.akzent`` und ``aussehen.grund``) in ``stil.json``, wenn angegeben. Mit ``bild`` zuletzt ein
     bestandenes Ergebnis der Bildpruefung mit der Pruefsumme der Kopie je Marke in ``bild_fuer`` unter
-    ``<ablage>/bildpruefung/<name>/<mandant>/`` (``bild_bestanden``). Gibt den Ordner des Skills zurueck."""
+    ``<ablage>/bildpruefung/<name>/<mandant>/`` (``bild_bestanden``, mit den Werten ``marke`` fuer jede Marke ausser
+    ``allgemein``). Gibt den Ordner des Skills zurueck."""
     ziel = skills_ordner(Path(ablage)) / name
     ziel.mkdir(parents=True, exist_ok=True)
 
@@ -102,7 +121,7 @@ def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand
     stilblatt = (MUSTER_SKILL / "stilblatt.css").read_text(encoding="utf-8-sig")
     (ziel / "stilblatt.css").write_text(stilblatt, encoding="utf-8", newline="\n")
     if bild:
-        bild_bestanden(ziel, Path(ablage), mandanten=bild_fuer)
+        bild_bestanden(ziel, Path(ablage), mandanten=bild_fuer, marke=marke)
     return ziel
 
 
@@ -112,29 +131,35 @@ UNAUFFAELLIG = (13, 17, 23)
 MAGENTA = (255, 0, 255)
 GRUEN = (0, 255, 0)
 RAHMEN_WERT = 50              # jedes Byte eines Rahmen-Bereichs; "anders" ist RAHMEN_WERT + 10 (ueber der Toleranz)
-_VORLAGE_IM_HTML = re.compile(r'class="clip schritt v0 t-([a-z]+)"')
+_FOLIE_IM_HTML = re.compile(r'class="clip schritt v([0-2]) t-([a-z]+)"')
 _SKILL_IM_HTML = "/* skill: "
 
 
 class RendererAttrappe:
     """Renderer fuer Probe-Tests: schreibt leere Dateien, startet nichts und liefert die Markerleiste und die Bereiche
     des Rahmens aus Tabellen. Jeder Render ist ``mit`` (das HTML traegt den Block eines Skills, auch einen leeren) oder
-    ``ohne`` (der Vergleichsrender ohne Skill).
+    ``ohne`` (der Vergleichsrender ohne Skill). Er kennt die Folie am HTML: ``<vorlage>-v<layout>`` aus der Klasse
+    des Schritts.
 
-    - ``pixel``: Farbe des Quadrats ``ueberlauf`` je Vorlage im Render ``mit`` (wie in Task 7).
-    - ``befunde``: je ``(vorlage, art)`` die Namen der Quadrate, die Magenta sind.
-    - ``ohne_lauf``: ``(vorlage, art)``, in denen das Quadrat ``lief`` nicht gruen ist.
-    - ``rahmen_anders``: Vorlagen, deren Rahmen-Bereiche im Render ``mit`` abweichen.
-    - ``bereich_ersatz``: je ``(vorlage, art)`` oder ``(vorlage, art, (x, y, breite, hoehe))`` ein Wert, den
+    Jede Tabelle nimmt als Folie entweder den Schluessel ``<vorlage>-v<layout>`` (nur diese Folie) oder den Namen der
+    Vorlage (alle drei Layouts):
+
+    - ``pixel``: Farbe des Quadrats ``ueberlauf`` je Folie im Render ``mit`` (wie in Task 7).
+    - ``befunde``: je ``(folie, art)`` die Namen der Quadrate, die Magenta sind.
+    - ``ohne_lauf``: ``(folie, art)``, in denen das Quadrat ``lief`` nicht gruen ist.
+    - ``rahmen_anders``: Folien, deren Rahmen-Bereiche im Render ``mit`` abweichen.
+    - ``bereich_ersatz``: je ``(folie, art)`` oder ``(folie, art, (x, y, breite, hoehe))`` ein Wert, den
       ``bereich`` statt der Bytes zurueckgibt.
-    - ``fehler_bei``: Vorlage, deren Render ``RenderFehler("x")`` wirft.
-    - ``ausnahme``: ``(methode, vorlage, ausnahme[, art])``: wirft sie dort, nachdem die Datei steht."""
+    - ``fehler_bei``: Folie, deren Render ``RenderFehler("x")`` wirft.
+    - ``ausnahme``: ``(methode, folie, ausnahme[, art])``: wirft sie dort, nachdem die Datei steht.
+
+    ``aufrufe`` und ``bauordner`` nennen die Folie immer mit Layout."""
 
     def __init__(self, pixel: dict[str, tuple[int, int, int]] | None = None, fehler_bei: str | None = None,
                  ausnahme: tuple[Any, ...] | None = None, *,
                  befunde: dict[tuple[str, str], set[str]] | None = None,
                  ohne_lauf: set[tuple[str, str]] | None = None, rahmen_anders: set[str] | None = None,
-                 bereich_ersatz: dict[tuple[str, str], Any] | None = None) -> None:
+                 bereich_ersatz: dict[tuple[Any, ...], Any] | None = None) -> None:
         self.pixel_tabelle = pixel or {}
         self.fehler_bei = fehler_bei
         self.ausnahme = ausnahme
@@ -145,10 +170,14 @@ class RendererAttrappe:
         self.aufrufe: list[tuple[Any, ...]] = []
         self.bauordner: dict[tuple[str, str], dict[str, Any]] = {}
         self._vorlage = ""
+        self._folie = ""
         self._art = ""
 
+    def _namen(self) -> tuple[str, str]:
+        return self._folie, self._vorlage
+
     def _vielleicht_werfen(self, methode: str) -> None:
-        if self.ausnahme is None or tuple(self.ausnahme[:2]) != (methode, self._vorlage):
+        if self.ausnahme is None or self.ausnahme[0] != methode or self.ausnahme[1] not in self._namen():
             return
         if len(self.ausnahme) > 3 and self.ausnahme[3] != self._art:
             return
@@ -156,41 +185,53 @@ class RendererAttrappe:
 
     def rendern(self, html_datei: Path, ziel_mp4: Path) -> None:
         html = html_datei.read_text(encoding="utf-8")
-        self._vorlage = _VORLAGE_IM_HTML.search(html).group(1)
+        treffer = _FOLIE_IM_HTML.search(html)
+        self._vorlage = treffer.group(2)
+        self._folie = f"{treffer.group(2)}-v{treffer.group(1)}"
         self._art = "mit" if _SKILL_IM_HTML in html else "ohne"
         ordner = html_datei.parent
         with wave.open(str(ordner / "ton.wav"), "rb") as ton:
             ton_werte = (ton.getnchannels(), ton.getsampwidth(), ton.getframerate(), ton.getnframes())
-        self.bauordner[(self._vorlage, self._art)] = {
+        self.bauordner[(self._folie, self._art)] = {
             "ordner": ordner, "html_name": html_datei.name, "html": html, "ton": ton_werte,
             "schriften": sorted(p.name for p in (ordner / "schriften").iterdir()),
             "ziel_im_ordner": ziel_mp4.parent == ordner,
         }
-        self.aufrufe.append(("rendern", self._vorlage, self._art))
-        if self._vorlage == self.fehler_bei:
+        self.aufrufe.append(("rendern", self._folie, self._art))
+        if self.fehler_bei in self._namen():
             raise RenderFehler("x")
         ziel_mp4.write_bytes(b"")
         self._vielleicht_werfen("rendern")
 
     def standbild(self, mp4: Path, sekunde: float, ziel_png: Path) -> None:
         assert mp4.is_file()
-        self.aufrufe.append(("standbild", self._vorlage, self._art, sekunde, Path(ziel_png)))
+        self.aufrufe.append(("standbild", self._folie, self._art, sekunde, Path(ziel_png)))
         ziel_png.write_bytes(b"")
         self._vielleicht_werfen("standbild")
 
+    def _pixel_wert(self) -> tuple[int, int, int] | None:
+        for name in self._namen():
+            if name in self.pixel_tabelle:
+                return self.pixel_tabelle[name]
+        return None
+
     def pixel(self, mp4: Path, sekunde: float, x: int, y: int) -> tuple[int, int, int]:
         assert mp4.is_file()
-        self.aufrufe.append(("pixel", self._vorlage, self._art, sekunde, (x, y)))
-        return self.pixel_tabelle.get(self._vorlage, UNAUFFAELLIG)
+        self.aufrufe.append(("pixel", self._folie, self._art, sekunde, (x, y)))
+        wert = self._pixel_wert()
+        return UNAUFFAELLIG if wert is None else wert
 
     def _streifen(self) -> bytes:
         x0, y0, breite, hoehe = MARKER_STREIFEN
         farben = {name: UNAUFFAELLIG for name in MARKER}
-        farben["lief"] = UNAUFFAELLIG if (self._vorlage, self._art) in self.ohne_lauf else GRUEN
-        if self._art == "mit" and self._vorlage in self.pixel_tabelle:
-            farben["ueberlauf"] = self.pixel_tabelle[self._vorlage]
-        for name in self.befunde.get((self._vorlage, self._art), set()):
-            farben[name] = MAGENTA
+        lief_fehlt = any((name, self._art) in self.ohne_lauf for name in self._namen())
+        farben["lief"] = UNAUFFAELLIG if lief_fehlt else GRUEN
+        wert = self._pixel_wert()
+        if self._art == "mit" and wert is not None:
+            farben["ueberlauf"] = wert
+        for name in self._namen():
+            for befund in self.befunde.get((name, self._art), set()):
+                farben[befund] = MAGENTA
         daten = bytearray()
         for y in range(y0, y0 + hoehe):
             for x in range(x0, x0 + breite):
@@ -203,12 +244,14 @@ class RendererAttrappe:
 
     def bereich(self, mp4: Path, sekunde: float, x: int, y: int, breite: int, hoehe: int) -> bytes:
         assert mp4.is_file()
-        self.aufrufe.append(("bereich", self._vorlage, self._art, sekunde, (x, y, breite, hoehe)))
+        self.aufrufe.append(("bereich", self._folie, self._art, sekunde, (x, y, breite, hoehe)))
         self._vielleicht_werfen("bereich")
-        for schluessel in ((self._vorlage, self._art, (x, y, breite, hoehe)), (self._vorlage, self._art)):
-            if schluessel in self.bereich_ersatz:
-                return self.bereich_ersatz[schluessel]
+        for name in self._namen():
+            for schluessel in ((name, self._art, (x, y, breite, hoehe)), (name, self._art)):
+                if schluessel in self.bereich_ersatz:
+                    return self.bereich_ersatz[schluessel]
         if (x, y, breite, hoehe) == MARKER_STREIFEN:
             return self._streifen()
-        wert = RAHMEN_WERT + (10 if self._art == "mit" and self._vorlage in self.rahmen_anders else 0)
+        anders = self._art == "mit" and any(name in self.rahmen_anders for name in self._namen())
+        wert = RAHMEN_WERT + (10 if anders else 0)
         return bytes([wert]) * (breite * hoehe * 3)

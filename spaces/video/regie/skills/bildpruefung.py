@@ -19,6 +19,13 @@ Zwei Teile:
 - Werkzeuge fuer ``probe.probe_folien``: ``ist_gesetzt`` liest ein Quadrat, ``bereich_gleich`` vergleicht einen
   Bereich des Marken-Rahmens, ``womit_berechnen`` haelt fest, womit gemessen wurde.
 
+Geprueft wird jede Vorlage in jedem der drei Layouts (``PROBE_LAYOUTS``, ``PROBE_FOLIEN``): 27 Folien.
+
+Was die Bildpruefung nicht sieht: was ein Element ausserhalb seines Kastens malt oder wie es Gemaltes veraendert
+(box-shadow, outline, text-shadow, filter, backdrop-filter, clip-path, mask, mix-blend-mode, -webkit-text-fill-color,
+-webkit-text-stroke, text-indent, Pseudo-Elemente). Darum laesst die Textpruefung (``stilblatt._EIGENSCHAFTEN``) keine
+dieser Eigenschaften zu; eine neue Eigenschaft braucht zuerst eine Bildpruefung, die ihre Wirkung sieht.
+
 Das Modul startet nichts und schreibt nichts; ``bild_freigabe`` liest nur ``<Ablage>/bildpruefung/<name>/``.
 """
 
@@ -32,12 +39,12 @@ from pathlib import Path
 from spaces.marketing.claw import video_slides
 
 from .ablage import ablage, bildpruefung_ordner
-from .grenzen import MANDANT, NAME
+from .grenzen import ALLGEMEIN, MANDANT, NAME
 from .huelle import marke_mit_skill
 from .skill import Skill
 from .stilblatt import KONTRAST_MIN
 
-PRUEF_VERSION = 1
+PRUEF_VERSION = 2              # 2: jede Vorlage in den drei Layouts (27 Folien); ein Ergebnis der Version 1 fehlt
 ERGEBNIS_DATEI = "ergebnis.json"
 ERGEBNIS_MAX_BYTES = 256 * 1024
 GRUND_MAX = 200
@@ -73,23 +80,58 @@ RAHMEN_EIGENSCHAFTEN = (
     "borderRadius", "fontFamily", "fontSize", "fontWeight", "transform", "boxShadow", "filter",
 )
 
-# Flaechen des Marken-Rahmens (x, y, breite, hoehe) bei 1920 x 1080, so wie die Probe-Folien ihn zeigen: Erklaer-Rahmen
-# ohne Figur und ohne Bild, Layout v0 (probe.PROBE_ERKLAER, probe.PROBE_SZENE). Jede Flaeche liegt einige Pixel
-# innerhalb dessen, was nur der Rahmen zeichnet, damit die Kante benachbarten Inhalts nicht zaehlt.
-RAHMEN_BEREICHE: tuple[tuple[int, int, int, int], ...] = (
-    # Kopfzeile mit Firma und Logo: erklaer.css Zeile 4 (.erklaer .kopfzeile: left 56px, top 34px, right 56px,
-    # height 44px, also y 34-78) samt dem leeren Rand bis vor das Schild der Stufe (Zeile 10: top 104px, Ring
-    # box-shadow 4px, also ab y 100). Bereich y 28-96, x 4-1916: unter dem Markerstreifen (y < 24), ueber dem Inhalt
-    # (.erklaer .schritt top 120px, Zeile 27).
-    (4, 28, 1912, 68),
-    # Fuss mit Leuchtlinie: erklaer.css Zeile 22 (.erklaer .leuchtlinie: bottom 64px, height 3px, also y 1013-1016)
-    # zwischen dem Ende des Inhalts (.erklaer .schritt bottom 70px, Zeile 27: y 1010) und dem Fortschritt (y 1074).
-    # Bereich y 1014-1070.
-    (4, 1014, 1912, 56),
-    # Fortschrittsleiste: stil.css Zeile 77 (.fortschritt: bottom 0, height 6px, also y 1074-1080; erklaer.css Zeile 24
-    # hebt nur z-index). Bereich y 1075-1079. Ihr Ende wandert mit der Zeit, steht aber in beiden Renders gleich.
-    (4, 1075, 1912, 4),
-)
+# Die drei Layouts der Werkbank (video_slides.VARIANTEN): v0, v1, v2. Die Probe rendert jede Vorlage in jedem, ueber
+# die Szenennummer 1, 2, 3 (video_slides.layout_variante); der Schluessel einer Folie ist "<vorlage>-v<layout>".
+PROBE_LAYOUTS = (0, 1, 2)
+
+
+def folie_schluessel(vorlage: str, layout: int) -> str:
+    """Schluessel einer Probe-Folie in ``folien`` und Name ihres Bildes ohne ``.png``: ``<vorlage>-v<layout>``."""
+    return f"{vorlage}-v{layout}"
+
+
+PROBE_FOLIEN = tuple(folie_schluessel(v, n) for v in video_slides.VORLAGEN for n in PROBE_LAYOUTS)
+
+# Flaechen des Marken-Rahmens (x, y, breite, hoehe) bei 1920 x 1080 je Layout, so wie die Probe-Folien ihn zeigen:
+# Erklaer-Rahmen ohne Figur und ohne Bild (probe.PROBE_ERKLAER), Wurzel .erklaer.layout-v<n>. Jede Flaeche liegt
+# einige Pixel innerhalb dessen, was nur der Rahmen zeichnet, damit die Kante benachbarten Inhalts nicht zaehlt.
+# Pfade: video_werkbank/vorlagen/stil.css und erklaer.css.
+#
+# Nie in einer Flaeche: .deko und .nummer. Sie gehoeren zum Inhalt eines Schritts, ein Stilblatt darf sie gestalten
+# (etwa .v1 .deko { border-style: none }). Sie liegen in .schritt, im Erklaer-Rahmen y 120-1010 (erklaer.css Zeile 27:
+# .erklaer .schritt { top: 120px; bottom: 70px }), also nie in Kopf (y < 100) oder Fuss (y > 1013):
+# - v1: .deko absolut, inset 28px 56px (erklaer.css Zeile 29 ueber stil.css Zeile 92: inset 56px), Linie 2px: Kasten
+#   x 56-1864, y 148-982.
+# - v2: .deko absolut links, top 0, bottom 0, Breite 320px (erklaer.css Zeile 108 ueber stil.css Zeile 103: 440px),
+#   Grund --akzent: x 0-320, y 120-1010. .nummer darin (stil.css Zeilen 104-105: left 72px, font-size 200px,
+#   line-height 1; erklaer.css Zeile 30: bottom 60px): x ab 72, y 750-950.
+# Das Schild der Stufe (erklaer.css Zeilen 10-13: top 104px, padding 6px 22px, font-size 24px, Grund --akzent,
+# border-radius 999px, Ring box-shadow 4px in --grund, z-index 6 ueber dem Inhalt) steht in v0 und v1 bei left 160px,
+# in v2 bei left 420px (erklaer.css Zeile 16: .erklaer.layout-v2 .schild); in v1 beruehrt sein Ring (bis y ~149) die
+# Linie der .deko (ab y 148), darum liegt seine Flaeche nur im oberen, geraden Teil der Pille: x links + 22 bis
+# links + 46 (rechts vom Bogen, Radius ~20 px), y 108-130 (die Pille reicht von y 104 bis mindestens y 140).
+#
+# Das Pruefskript braucht kein Wissen ueber Layouts: es vergleicht Elemente des Rahmens (RAHMEN_AUSWAHL), nicht
+# Flaechen, und findet sie in jedem Layout ueber ihre Klassen.
+_KOPF = (4, 28, 1912, 68)
+# Kopfzeile mit Firma und Logo: erklaer.css Zeile 4 (.erklaer .kopfzeile: left 56px, top 34px, right 56px,
+# height 44px, also y 34-78) samt dem leeren Rand bis vor das Schild der Stufe (Zeile 10: top 104px, Ring
+# box-shadow 4px, also ab y 100). Bereich y 28-96, x 4-1916: unter dem Markerstreifen (y < 24), ueber dem Inhalt
+# (.erklaer .schritt top 120px, Zeile 27). Gleich in allen Layouts.
+_FUSS = (4, 1014, 1912, 56)
+# Fuss mit Leuchtlinie: erklaer.css Zeile 22 (.erklaer .leuchtlinie: bottom 64px, height 3px, also y 1013-1016)
+# zwischen dem Ende des Inhalts (.erklaer .schritt bottom 70px, Zeile 27: y 1010) und dem Fortschritt (y 1074).
+# Bereich y 1014-1070. Gleich in allen Layouts.
+_FORTSCHRITT = (4, 1075, 1912, 4)
+# Fortschrittsleiste: stil.css Zeile 77 (.fortschritt: bottom 0, height 6px, also y 1074-1080; erklaer.css Zeile 24
+# hebt nur z-index). Bereich y 1075-1079. Ihr Ende wandert mit der Zeit, steht aber in beiden Renders gleich.
+_SCHILD_LINKS = (182, 108, 24, 22)     # Schild bei left 160px (v0, v1): x 182-206
+_SCHILD_RECHTS = (442, 108, 24, 22)    # Schild bei left 420px (v2): x 442-466
+RAHMEN_BEREICHE: dict[int, tuple[tuple[int, int, int, int], ...]] = {
+    0: (_KOPF, _SCHILD_LINKS, _FUSS, _FORTSCHRITT),
+    1: (_KOPF, _SCHILD_LINKS, _FUSS, _FORTSCHRITT),
+    2: (_KOPF, _SCHILD_RECHTS, _FUSS, _FORTSCHRITT),
+}
 RAHMEN_KANAL_TOLERANZ = 8
 RAHMEN_ANTEIL_MAX = 0.001
 
@@ -154,7 +196,7 @@ def marke_summe(marke: dict | None, skill: Skill) -> str:
     """sha256 hex der Werte, mit denen die Probe-Folien des Skills wirklich gerendert werden:
     ``huelle.marke_mit_skill(marke, skill)`` (die Marke, wo ihre Werte gueltig sind, sonst die Ersatzwerte des
     Skills) in kanonischer JSON-Form (sortierte Schluessel, ``ensure_ascii=False``, ohne Leerraum). Das steht in
-    ``womit.marke``; ``bild_freigabe(..., marke_summe=...)`` vergleicht damit."""
+    ``womit.marke``; ``bild_freigabe(..., mandant=..., marke=...)`` rechnet sie je Skill selbst und vergleicht."""
     wirksam = marke_mit_skill(marke if isinstance(marke, dict) else {}, skill)
     text = json.dumps(wirksam, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     return _summe(text.encode("utf-8"))
@@ -849,9 +891,64 @@ def _womit_gueltig(womit: object) -> bool:
     return isinstance(womit, dict) and all(isinstance(womit.get(k), str) and womit[k] for k in WOMIT_SCHLUESSEL)
 
 
-def _urteil(skill: Skill, wurzel: Path, mandant: str, stand: dict[str, str], marke: str | None) -> str | None:
-    """Das Ergebnis der Marke ``mandant`` (Name und Marke schon gueltig): ``None`` oder der Satz. Wirft nie; was
-    sich nicht lesen laesst, fehlt fuer diese Marke und nur fuer sie."""
+class _Form(Exception):
+    """Ein gelesenes Ergebnis hat nicht die Form, die ``probe.probe_folien`` schreibt."""
+
+
+def _folie_offen(schluessel: str, eintrag: object) -> str | None:
+    """Warum die Folie ``schluessel`` nicht bestanden ist, oder ``None``. ``_Form``, wenn der Eintrag nicht die
+    geschriebene Form hat."""
+    if not isinstance(eintrag, dict):
+        raise _Form
+    lief = eintrag.get("skript_lief")
+    befunde = [eintrag.get(b) for b in BEFUNDE]
+    if (not isinstance(lief, dict) or set(lief) != {"mit", "ohne"}
+            or any(w not in (True, False, None) for w in [*lief.values(), *befunde, eintrag.get("rahmen_gleich")])):
+        raise _Form
+    if lief["mit"] is not True or lief["ohne"] is not True:
+        return f"Probe-Folie {schluessel}: das Prüfskript lief nicht in beiden Renders."
+    gesetzt = [b for b, w in zip(BEFUNDE, befunde, strict=True) if w is not False]
+    if gesetzt:
+        return f"Probe-Folie {schluessel}: Befund {gesetzt[0]} mit Stilblatt."
+    if eintrag.get("rahmen_gleich") is not True:
+        return f"Probe-Folie {schluessel}: der Marken-Rahmen ist nicht als gleich gemessen."
+    return None
+
+
+def _nicht_bestanden(daten: dict) -> str | None:
+    """Das Urteil selbst, nicht aus dem Feld ``bestanden`` uebernommen: ``None`` nur, wenn ``fehler`` eine leere
+    Liste ist, ``folien`` genau die ``PROBE_FOLIEN`` haelt, jede mit ``skript_lief`` in beiden Renders, ohne Befund
+    mit Stilblatt und mit gleichem Marken-Rahmen, und ``bestanden is True``. Sonst der Grund (der erste Fehlersatz,
+    wenn es einen gibt). ``_Form``, wenn ``fehler`` keine Liste oder ``folien`` kein Objekt ist oder ein Eintrag nicht
+    die geschriebene Form hat."""
+    fehler = daten.get("fehler")
+    folien = daten.get("folien")
+    if not isinstance(fehler, list) or not isinstance(folien, dict):
+        raise _Form
+    if fehler:
+        return _erster_fehler(fehler)
+    fremd = sorted(str(k) for k in folien if k not in PROBE_FOLIEN)
+    if fremd:
+        raise _Form
+    for schluessel in PROBE_FOLIEN:
+        if schluessel not in folien:
+            return f"Probe-Folie {schluessel} fehlt im Ergebnis."
+        grund = _folie_offen(schluessel, folien[schluessel])
+        if grund is not None:
+            return grund
+    if daten.get("bestanden") is not True:
+        return "das Ergebnis nennt sich nicht bestanden."
+    return None
+
+
+_MARKE_NICHT_PRUEFEN = object()       # bild_freigabe ohne mandant: die Werte der Marke zaehlen nicht
+
+
+def _urteil(skill: Skill, wurzel: Path, mandant: str, stand: dict[str, str], marke: object) -> str | None:
+    """Das Ergebnis der Marke ``mandant`` (Name und Marke schon gueltig): ``None`` oder der Satz. ``marke`` ist die
+    erwartete ``womit.marke`` (ein Text), ``None`` (keine passt: Werte fehlen oder passen nicht zur Marke) oder
+    ``_MARKE_NICHT_PRUEFEN``. Wirft nie; was sich nicht lesen laesst oder nicht die geschriebene Form hat, fehlt fuer
+    diese Marke und nur fuer sie."""
     name = skill.name
     fehlt = f"Skill {name}: Bildprüfung fehlt für Marke {mandant}."
     veraltet = f"Skill {name}: Bildprüfung für Marke {mandant} ist veraltet"
@@ -872,11 +969,27 @@ def _urteil(skill: Skill, wurzel: Path, mandant: str, stand: dict[str, str], mar
         return f"{veraltet} (der Skill wurde seit der Probe geändert)."
     if womit["skript"] != stand["skript"] or womit["inhalt"] != stand["inhalt"]:
         return f"{veraltet} (die Prüfung selbst wurde seither geändert)."
-    if marke is not None and womit["marke"] != marke:
+    if marke is None:
+        return f"{veraltet} (gefragt ohne passende Werte der Marke; ohne sie gilt keine Prüfung)."
+    if marke is not _MARKE_NICHT_PRUEFEN and womit["marke"] != marke:
         return f"{veraltet} (die Werte der Marke wurden seither geändert)."
-    if daten.get("bestanden") is True:
+    try:
+        grund = _nicht_bestanden(daten)
+    except _Form:
+        return fehlt
+    if grund is None:
         return None
-    return f"Skill {name}: Bildprüfung für Marke {mandant} nicht bestanden: {_erster_fehler(daten.get('fehler'))}"
+    return f"Skill {name}: Bildprüfung für Marke {mandant} nicht bestanden: {grund}"
+
+
+def _erwartete_marke(skill: Skill, mandant: str, marke: object) -> str | None:
+    """Die ``womit.marke``, die ein Ergebnis der Marke ``mandant`` haben muss: ``marke_summe(marke, skill)``, wenn
+    ``marke`` zur Kennung passt (``allgemein``: ``None``; jede andere Marke: ein dict); sonst ``None`` (keine passt)."""
+    if mandant == ALLGEMEIN and marke is None:
+        return marke_summe(None, skill)
+    if mandant != ALLGEMEIN and isinstance(marke, dict):
+        return marke_summe(marke, skill)
+    return None
 
 
 def _vorab(skill: Skill, wurzel: Path | None) -> tuple[str | None, Path | None, bool]:
@@ -899,25 +1012,32 @@ def _vorab(skill: Skill, wurzel: Path | None) -> tuple[str | None, Path | None, 
 
 
 def bild_freigabe(skill: Skill, wurzel: Path | None = None, *, mandant: str | None = None,
-                  marke_summe: str | None = None) -> str | None:
+                  marke: dict | None = None) -> str | None:
     """Sperre: ``None`` heisst, die Bildpruefung erlaubt den Skill; sonst genau ein Satz, warum nicht. Wirft nie.
 
     Gelesen wird nur ``<wurzel>/bildpruefung/<name>/<mandant>/ergebnis.json`` (ohne ``wurzel`` die Ablage aus der
     Umgebung), nie etwas im Skill-Ordner. Ein leeres Stilblatt (nur Leerraum) braucht keine Pruefung: ``None``.
 
-    Mit ``mandant`` zaehlt nur das Ergebnis genau dieser Marke; sein Feld ``mandant`` muss dem Ordner gleichen, ein
-    Ergebnis einer anderen Marke zaehlt nie. ``None`` nur, wenn es lesbar ist mit ``skill`` gleich dem Namen,
-    ``version == PRUEF_VERSION``, ``pruefsumme == skill.pruefsumme`` (nicht leer), ``womit`` mit ``skript`` und
-    ``inhalt`` gleich ``pruefstand()``, ``womit.marke`` gleich ``marke_summe`` (nur wenn angegeben) und
-    ``bestanden is True``. Sonst: ``Skill <name>: Bildprüfung fehlt für Marke <mandant>.`` (auch: unlesbar,
-    Verknuepfung, falsche Form, ``womit`` fehlt), ``… für Marke <mandant> ist veraltet (der Skill wurde seit der
-    Probe geändert).``, ``… (die Prüfung selbst wurde seither geändert).``, ``… (die Werte der Marke wurden seither
-    geändert).`` oder ``… für Marke <mandant> nicht bestanden: <erster Fehler>``. Ein ungueltiger ``mandant``
-    (``grenzen.MANDANT`` genau) ist ``Skill <name>: Bildprüfung fehlt.``; aus ihm wird kein Pfad gebaut.
+    Mit ``mandant`` zaehlt nur das Ergebnis genau dieser Marke, gerendert mit genau den Werten ``marke`` (die Werte
+    der Marke, mit denen gerendert wird; fuer ``allgemein`` ``None``, fuer jede andere Marke ein dict). Die erwartete
+    ``womit.marke`` rechnet die Sperre selbst: ``marke_summe(marke, skill)``, je Skill mit dessen Ersatzwerten. Passt
+    ``marke`` nicht zur Kennung (eine Marke ohne Werte, ``allgemein`` mit Werten), passt kein Ergebnis. Das Feld
+    ``mandant`` des Ergebnisses muss dem Ordner gleichen; ein Ergebnis einer anderen Marke zaehlt nie.
 
-    Ohne ``mandant``: ``None``, wenn mindestens eine Marke ein bestandenes, aktuelles Ergebnis hat (``marke_summe``
-    gilt hier nicht); sonst ``Skill <name>: Bildprüfung fehlt.``, wenn es keinen Ordner einer Marke gibt, und sonst
-    der Satz der ersten Marke in sortierter Reihenfolge."""
+    ``None`` nur, wenn das Ergebnis lesbar ist mit ``skill`` gleich dem Namen, ``version == PRUEF_VERSION``,
+    ``pruefsumme == skill.pruefsumme`` (nicht leer), ``womit`` mit ``skript`` und ``inhalt`` gleich ``pruefstand()``,
+    ``womit.marke`` wie erwartet, und bestanden, wie die Sperre es selbst aus dem Ergebnis ableitet (``fehler`` leer,
+    alle ``PROBE_FOLIEN`` da, je ``skript_lief`` in beiden Renders, kein Befund mit Stilblatt, Rahmen gleich, und
+    ``bestanden is True``). Sonst: ``Skill <name>: Bildprüfung fehlt für Marke <mandant>.`` (auch: unlesbar,
+    Verknuepfung, falsche Form, ``womit`` fehlt, eine aeltere ``version``), ``… für Marke <mandant> ist veraltet (der
+    Skill wurde seit der Probe geändert).``, ``… (die Prüfung selbst wurde seither geändert).``, ``… (gefragt ohne
+    passende Werte der Marke; ohne sie gilt keine Prüfung).``, ``… (die Werte der Marke wurden seither geändert).``
+    oder ``… für Marke <mandant> nicht bestanden: <Grund>``. Ein ungueltiger ``mandant`` (``grenzen.MANDANT`` genau)
+    ist ``Skill <name>: Bildprüfung fehlt.``; aus ihm wird kein Pfad gebaut.
+
+    Ohne ``mandant``: ``None``, wenn mindestens eine Marke ein bestandenes, aktuelles Ergebnis hat (die Werte der
+    Marke zaehlen hier nicht, ``marke`` wird nicht gelesen); sonst ``Skill <name>: Bildprüfung fehlt.``, wenn es
+    keinen Ordner einer Marke gibt, und sonst der Satz der ersten Marke in sortierter Reihenfolge."""
     kurz = _kurzname(skill)
     fehlt = f"Skill {kurz}: Bildprüfung fehlt."
     marke_gueltig = mandant is not None and _mandant_gueltig(mandant)
@@ -930,12 +1050,15 @@ def bild_freigabe(skill: Skill, wurzel: Path | None = None, *, mandant: str | No
         if mandant is not None and not marke_gueltig:
             return fehlt
         stand = pruefstand()
-        marken = [mandant] if mandant is not None else _marken(ort, name)
+        if mandant is not None:
+            erwartet = _erwartete_marke(skill, mandant, marke)
+        else:
+            marken = _marken(ort, name)
     except Exception:   # noqa: BLE001 - die Sperre meldet, statt zu werfen; alles Unlesbare heisst: fehlt
         return f"Skill {kurz}: Bildprüfung fehlt für Marke {mandant}." if marke_gueltig else fehlt
     if mandant is not None:
-        return _urteil(skill, ort, mandant, stand, marke_summe if isinstance(marke_summe, str) else None)
-    saetze = [_urteil(skill, ort, m, stand, None) for m in marken]
+        return _urteil(skill, ort, mandant, stand, erwartet)
+    saetze = [_urteil(skill, ort, m, stand, _MARKE_NICHT_PRUEFEN) for m in marken]
     if not saetze:
         return fehlt
     return None if None in saetze else saetze[0]
@@ -948,9 +1071,11 @@ def _kurzname(skill: object) -> str:
 
 def bild_stand(skill: Skill, wurzel: Path | None = None) -> dict[str, str | None]:
     """Je Marke mit einem Ordner unter ``<wurzel>/bildpruefung/<name>/``, sortiert, ``None`` oder der Satz, beurteilt
-    wie ``bild_freigabe(skill, wurzel, mandant=<Marke>)`` ohne ``marke_summe``. Eintraege, die keine gueltigen Marken
-    sind, Verknuepfungen oder Dateien, fehlen. Wirft nie; ``{}``, wenn nichts lesbar ist. Zeigt dem Betreiber vor
-    einer Freigabe, fuer welche Marken der Skill geprueft ist."""
+    wie ``bild_freigabe`` fuer diese Marke, aber ohne die Werte der Marke (die kennt diese Anzeige nicht): ``None``
+    heisst, das Ergebnis ist aktuell und bestanden fuer die Werte, mit denen zuletzt geprobt wurde; ob sie den
+    heutigen Werten der Marke gleichen, prueft erst ``bild_freigabe`` mit ``marke``. Eintraege, die keine gueltigen
+    Marken sind, Verknuepfungen oder Dateien, fehlen. Wirft nie; ``{}``, wenn nichts lesbar ist. Zeigt dem Betreiber
+    vor einer Freigabe, fuer welche Marken der Skill geprueft ist."""
     try:
         name = getattr(skill, "name", None)
         if not _name_gueltig(name):
@@ -961,4 +1086,19 @@ def bild_stand(skill: Skill, wurzel: Path | None = None) -> dict[str, str | None
         marken = _marken(ort, name)
     except Exception:   # noqa: BLE001 - nur Anzeige: was nicht lesbar ist, fehlt
         return {}
-    return {m: bild_freigabe(skill, ort, mandant=m) for m in marken}
+    return {m: _stand_einer_marke(skill, ort, m) for m in marken}
+
+
+def _stand_einer_marke(skill: Skill, ort: Path, mandant: str) -> str | None:
+    """``bild_freigabe`` fuer ``mandant`` ohne den Vergleich der Werte der Marke; wirft nie."""
+    kurz = _kurzname(skill)
+    try:
+        name, wurzel, leer = _vorab(skill, ort)
+        if leer:
+            return None
+        if name is None or wurzel is None:
+            return f"Skill {kurz}: Bildprüfung fehlt."
+        stand = pruefstand()
+    except Exception:   # noqa: BLE001 - nur Anzeige: was nicht lesbar ist, fehlt
+        return f"Skill {kurz}: Bildprüfung fehlt für Marke {mandant}."
+    return _urteil(skill, wurzel, mandant, stand, _MARKE_NICHT_PRUEFEN)

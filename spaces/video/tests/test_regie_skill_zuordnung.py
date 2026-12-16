@@ -50,7 +50,7 @@ def test_reihenfolge(tmp_path: Path) -> None:
     erwartet = [("skill", "s-eins", 1), ("konzept_skill", "s-zwei", 2), ("konzept_art", "s-drei", 3),
                 ("konzept_name", "s-vier", 4), (None, "s-fuenf", 5)]
     for feld, name, stufe in erwartet:
-        z = zuordnen(Auftrag(**voll), wurzel=tmp_path)
+        z = zuordnen(Auftrag(**voll), wurzel=tmp_path, marke={})
         assert isinstance(z, Zuordnung)
         assert (z.skill.name if z.skill else None, z.stufe) == (name, stufe), z
         assert z.grund
@@ -62,7 +62,7 @@ def test_reihenfolge(tmp_path: Path) -> None:
 
 def test_ohne_alles_keiner(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "da", mandant="firma-a", stand=FREI)
-    assert zuordnen(Auftrag(mandant="firma-a"), wurzel=tmp_path) == Zuordnung(None, 6, "kein Skill")
+    assert zuordnen(Auftrag(mandant="firma-a"), wurzel=tmp_path, marke={}) == Zuordnung(None, 6, "kein Skill")
 
 
 def test_ohne_ablage(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,14 +74,14 @@ def test_ohne_ablage(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_ablage_aus_der_umgebung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     skill_kopieren(tmp_path, "aus-umgebung", mandant="firma-a", stand=FREI)
     monkeypatch.setenv(ablage.ABLAGE_VAR, str(tmp_path))
-    z = zuordnen(Auftrag(mandant="firma-a", skill="aus-umgebung"))
+    z = zuordnen(Auftrag(mandant="firma-a", skill="aus-umgebung"), marke={})
     assert (z.skill.name, z.stufe) == ("aus-umgebung", 1)
 
 
 def test_leerer_mandant(tmp_path: Path) -> None:
     for mandant in ("", "   "):
         with pytest.raises(ZuordnungFehler, match="Ohne Mandant gilt kein Skill."):
-            zuordnen(Auftrag(mandant=mandant), wurzel=tmp_path)
+            zuordnen(Auftrag(mandant=mandant), wurzel=tmp_path, marke={})
 
 
 # --- Mandantengrenze -------------------------------------------------------------------------
@@ -93,23 +93,23 @@ def test_mandantengrenze_genannt(tmp_path: Path) -> None:
                     Auftrag(mandant=" Firma-A ", skill="b-skill"),
                     Auftrag(mandant="firma-a", konzept_skill="b-skill")):
         with pytest.raises(ZuordnungFehler) as fehler:
-            zuordnen(auftrag, wurzel=tmp_path)
+            zuordnen(auftrag, wurzel=tmp_path, marke={})
         assert "b-skill" in str(fehler.value) and "Mandant" in str(fehler.value)
         assert "firma-b" not in str(fehler.value)      # der fremde Mandant wird nicht genannt
     # die eigene Marke darf ihn nutzen
-    assert zuordnen(Auftrag(mandant="firma-b", skill="b-skill"), wurzel=tmp_path).skill.name == "b-skill"
+    assert zuordnen(Auftrag(mandant="firma-b", skill="b-skill"), wurzel=tmp_path, marke={}).skill.name == "b-skill"
 
 
 @pytest.mark.parametrize("name", ["B-Skill", " b-skill", "b-skill ", "../skills/b-skill", "skills/b-skill", "standard"])
 def test_genannter_name_ohne_tricks(tmp_path: Path, name: str) -> None:
     skill_kopieren(tmp_path, "b-skill", mandant="firma-b", stand=FREI)
     with pytest.raises(ZuordnungFehler):
-        zuordnen(Auftrag(mandant="firma-b", skill=name), wurzel=tmp_path)
+        zuordnen(Auftrag(mandant="firma-b", skill=name), wurzel=tmp_path, marke={})
 
 
 def test_mandantengrenze_art(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "b-skill", mandant="firma-b", stand=FREI, art="art-x")
-    z = zuordnen(Auftrag(mandant="firma-a", konzept_art="art-x"), wurzel=tmp_path)
+    z = zuordnen(Auftrag(mandant="firma-a", konzept_art="art-x"), wurzel=tmp_path, marke={})
     assert z == Zuordnung(None, 6, "kein Skill")
 
 
@@ -119,24 +119,25 @@ def test_mandantengrenze_muster(tmp_path: Path) -> None:
         _zuordnung_schreiben(tmp_path, {"version": 1,
                                         "muster": [{"muster": "*", "skill": "b-skill", "mandanten": mandanten}]})
         with pytest.raises(ZuordnungFehler) as fehler:
-            zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path)
+            zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path, marke={})
         assert "b-skill" in str(fehler.value) and "firma-b" not in str(fehler.value)
     # ein Muster nur fuer firma-b gilt fuer firma-a nicht
     _zuordnung_schreiben(tmp_path, {"version": 1,
                                     "muster": [{"muster": "*", "skill": "b-skill", "mandanten": ["firma-b"]}]})
-    assert zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path) == Zuordnung(None, 6, "kein Skill")
+    assert zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path,
+                    marke={}) == Zuordnung(None, 6, "kein Skill")
 
 
 def test_mandantengrenze_standard(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "b-skill", mandant="firma-b", stand=FREI)
     for schluessel in ("firma-a", " FIRMA-A"):
         _zuordnung_schreiben(tmp_path, {"version": 1, "standard": {schluessel: {"erklaervideo": "b-skill"}}})
-        z = zuordnen(Auftrag(mandant="Firma-a"), wurzel=tmp_path)
+        z = zuordnen(Auftrag(mandant="Firma-a"), wurzel=tmp_path, marke={})
         assert z.skill is None and z.stufe == 6
         assert z.grund.startswith("Standard-Skill b-skill nicht nutzbar: "), z.grund
         assert "firma-b" not in z.grund
     _zuordnung_schreiben(tmp_path, {"version": 1, "standard": {"firma-b": {"erklaervideo": "b-skill"}}})
-    assert zuordnen(Auftrag(mandant="firma-a"), wurzel=tmp_path) == Zuordnung(None, 6, "kein Skill")
+    assert zuordnen(Auftrag(mandant="firma-a"), wurzel=tmp_path, marke={}) == Zuordnung(None, 6, "kein Skill")
 
 
 def test_mandantengrenze_foliensatz(tmp_path: Path) -> None:
@@ -145,7 +146,7 @@ def test_mandantengrenze_foliensatz(tmp_path: Path) -> None:
     z = Zuordnung(a, 1, "Auftrag")
     for auftrag, marke in ((Auftrag(mandant="firma-a", foliensatz="b-skill"), None),
                            (Auftrag(mandant=" FIRMA-A "), "b-skill")):
-        skill, hinweise = aussehen_waehlen(auftrag, z, foliensatz_marke=marke, wurzel=tmp_path)
+        skill, hinweise = aussehen_waehlen(auftrag, z, foliensatz_marke=marke, wurzel=tmp_path, marke={})
         assert skill is not None and skill.name == "a-skill"
         assert len(hinweise) == 1 and hinweise[0].startswith("Foliensatz b-skill nicht vorgegeben: "), hinweise
         assert "firma-b" not in hinweise[0]
@@ -160,14 +161,15 @@ def test_zuordnung_mandant_doppelt_ist_fehler(tmp_path: Path) -> None:
 
 def test_mandant_ohne_gross_klein(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "a-skill", mandant="firma-a", stand=FREI)
-    z = zuordnen(Auftrag(mandant="Firma-A ", skill="a-skill"), wurzel=tmp_path)
+    z = zuordnen(Auftrag(mandant="Firma-A ", skill="a-skill"), wurzel=tmp_path, marke={})
     assert (z.skill.name, z.stufe) == ("a-skill", 1)
 
 
 def test_allgemein_gilt_fuer_alle(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "fuer-alle", mandant="allgemein", stand=FREI)
     for mandant in ("firma-a", "firma-b"):
-        assert zuordnen(Auftrag(mandant=mandant, skill="fuer-alle"), wurzel=tmp_path).skill.name == "fuer-alle"
+        z = zuordnen(Auftrag(mandant=mandant, skill="fuer-alle"), wurzel=tmp_path, marke={})
+        assert z.skill.name == "fuer-alle"
 
 
 # --- Stand, Art, Muster, Pruefung, Format ----------------------------------------------------
@@ -177,16 +179,16 @@ def test_entwurf_nur_mit_schalter(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "roh", mandant="firma-a")
     auftrag = Auftrag(mandant="firma-a", skill="roh")
     with pytest.raises(ZuordnungFehler, match="Entwurf"):
-        zuordnen(auftrag, wurzel=tmp_path)
-    assert zuordnen(auftrag, wurzel=tmp_path, auch_entwurf=True).skill.name == "roh"
+        zuordnen(auftrag, wurzel=tmp_path, marke={})
+    assert zuordnen(auftrag, wurzel=tmp_path, marke={}, auch_entwurf=True).skill.name == "roh"
 
 
 def test_art_eigener_mandant_vor_allgemein(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "a-allgemein", mandant="allgemein", stand=FREI, art="art-x")
     skill_kopieren(tmp_path, "z-eigen", mandant="firma-a", stand=FREI, art="art-x")
-    z = zuordnen(Auftrag(mandant="firma-a", konzept_art="art-x"), wurzel=tmp_path)
+    z = zuordnen(Auftrag(mandant="firma-a", konzept_art="art-x"), wurzel=tmp_path, marke={})
     assert (z.skill.name, z.stufe) == ("z-eigen", 3)
-    z = zuordnen(Auftrag(mandant="firma-c", konzept_art="art-x"), wurzel=tmp_path)
+    z = zuordnen(Auftrag(mandant="firma-c", konzept_art="art-x"), wurzel=tmp_path, marke={})
     assert (z.skill.name, z.stufe) == ("a-allgemein", 3)
 
 
@@ -194,7 +196,7 @@ def test_art_zwei_treffer_ist_fehler(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "zwei-b", mandant="firma-a", stand=FREI, art="art-x")
     skill_kopieren(tmp_path, "zwei-a", mandant="firma-a", stand=FREI, art="art-x")
     with pytest.raises(ZuordnungFehler) as fehler:
-        zuordnen(Auftrag(mandant="firma-a", konzept_art="art-x"), wurzel=tmp_path)
+        zuordnen(Auftrag(mandant="firma-a", konzept_art="art-x"), wurzel=tmp_path, marke={})
     satz = str(fehler.value)
     assert "zwei-a" in satz and "zwei-b" in satz and satz.index("zwei-a") < satz.index("zwei-b"), satz
 
@@ -202,7 +204,7 @@ def test_art_zwei_treffer_ist_fehler(tmp_path: Path) -> None:
 def test_art_entwurf_zaehlt_nicht(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "art-frei", mandant="firma-a", stand=FREI, art="art-x")
     skill_kopieren(tmp_path, "art-roh", mandant="firma-a", art="art-x")
-    z = zuordnen(Auftrag(mandant="firma-a", konzept_art="art-x"), wurzel=tmp_path)
+    z = zuordnen(Auftrag(mandant="firma-a", konzept_art="art-x"), wurzel=tmp_path, marke={})
     assert z.skill.name == "art-frei"
 
 
@@ -211,7 +213,7 @@ def test_art_ohne_treffer_faellt_weiter(tmp_path: Path) -> None:
     _zuordnung_schreiben(tmp_path, {"version": 1,
                                     "muster": [{"muster": "*produkt*", "skill": "muster-a", "mandanten": ["firma-a"]}]})
     z = zuordnen(Auftrag(mandant="firma-a", konzept_art="art-gibt-es-nicht", konzept_name="Das PRODUKT"),
-                 wurzel=tmp_path)
+                 wurzel=tmp_path, marke={})
     assert (z.skill.name, z.stufe) == ("muster-a", 4)
 
 
@@ -222,14 +224,14 @@ def test_muster_erstes_gilt(tmp_path: Path) -> None:
         {"muster": "*", "skill": "zuerst", "mandanten": ["firma-a"]},
         {"muster": "*", "skill": "danach", "mandanten": ["firma-a"]},
     ]})
-    assert zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path).skill.name == "zuerst"
+    assert zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path, marke={}).skill.name == "zuerst"
 
 
 def test_muster_ohne_mandanten_gilt_fuer_niemand(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "niemand", mandant="firma-a", stand=FREI)
     for eintrag in ({"muster": "*", "skill": "niemand"}, {"muster": "*", "skill": "niemand", "mandanten": []}):
         _zuordnung_schreiben(tmp_path, {"version": 1, "muster": [eintrag]})
-        z = zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path)
+        z = zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path, marke={})
         assert z == Zuordnung(None, 6, "kein Skill")
 
 
@@ -237,12 +239,12 @@ def test_muster_genannter_fehlt_ist_fehler(tmp_path: Path) -> None:
     eintrag = {"muster": "*", "skill": "weg", "mandanten": ["firma-a"]}
     _zuordnung_schreiben(tmp_path, {"version": 1, "muster": [eintrag]})
     with pytest.raises(ZuordnungFehler, match="weg"):
-        zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path)
+        zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path, marke={})
 
 
 def test_genannter_skill_fehlt(tmp_path: Path) -> None:
     with pytest.raises(ZuordnungFehler, match="weg"):
-        zuordnen(Auftrag(mandant="firma-a", skill="weg"), wurzel=tmp_path)
+        zuordnen(Auftrag(mandant="firma-a", skill="weg"), wurzel=tmp_path, marke={})
 
 
 def test_genannter_skill_faellt_durch_pruefung(tmp_path: Path) -> None:
@@ -250,25 +252,25 @@ def test_genannter_skill_faellt_durch_pruefung(tmp_path: Path) -> None:
     (ordner / "stilblatt.css").write_text("kein stilblatt {", encoding="utf-8")
     erster = skill_pruefen(ordner)[0]
     with pytest.raises(ZuordnungFehler) as fehler:
-        zuordnen(Auftrag(mandant="firma-a", skill="kaputt"), wurzel=tmp_path)
+        zuordnen(Auftrag(mandant="firma-a", skill="kaputt"), wurzel=tmp_path, marke={})
     assert "kaputt" in str(fehler.value) and erster in str(fehler.value), str(fehler.value)
 
 
 def test_anderes_format_ist_fehler(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "erklaer-a", mandant="firma-a", stand=FREI)
     with pytest.raises(ZuordnungFehler, match="Format"):
-        zuordnen(Auftrag(mandant="firma-a", format="reel", skill="erklaer-a"), wurzel=tmp_path)
+        zuordnen(Auftrag(mandant="firma-a", format="reel", skill="erklaer-a"), wurzel=tmp_path, marke={})
 
 
 def test_standard_nicht_nutzbar_ist_nicht_vorgegeben(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "std-roh", mandant="firma-a")
     _zuordnung_schreiben(tmp_path, {"version": 1, "standard": {"firma-a": {"erklaervideo": "std-roh"}}})
-    z = zuordnen(Auftrag(mandant="firma-a"), wurzel=tmp_path)
+    z = zuordnen(Auftrag(mandant="firma-a"), wurzel=tmp_path, marke={})
     assert z.skill is None and z.stufe == 6
     assert z.grund.startswith("Standard-Skill std-roh nicht nutzbar: ") and "Entwurf" in z.grund, z.grund
     # fehlt er ganz, gilt dasselbe
     _zuordnung_schreiben(tmp_path, {"version": 1, "standard": {"firma-a": {"erklaervideo": "weg"}}})
-    z = zuordnen(Auftrag(mandant="firma-a"), wurzel=tmp_path)
+    z = zuordnen(Auftrag(mandant="firma-a"), wurzel=tmp_path, marke={})
     assert z.skill is None and z.stufe == 6 and z.grund.startswith("Standard-Skill weg nicht nutzbar: ")
 
 
@@ -311,7 +313,7 @@ def test_kaputte_zuordnungsdatei(tmp_path: Path, inhalt: str) -> None:
         zuordnung_lesen(tmp_path)
     assert str(fehler.value).startswith("zuordnung.json"), str(fehler.value)
     with pytest.raises(ZuordnungFehler):
-        zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path)
+        zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path, marke={})
 
 
 # --- Aussehen --------------------------------------------------------------------------------
@@ -325,7 +327,7 @@ def test_aussehen_reihenfolge(tmp_path: Path) -> None:
 
     def wahl(foliensatz: str | None, marke: str | None, zuordnung: Zuordnung) -> tuple[str | None, list[str]]:
         skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz=foliensatz), zuordnung,
-                                           foliensatz_marke=marke, wurzel=tmp_path)
+                                           foliensatz_marke=marke, wurzel=tmp_path, marke={})
         return (skill.name if skill else None), hinweise
 
     assert wahl("auftrag-blatt", "marken-blatt", z) == ("auftrag-blatt", [])
@@ -339,9 +341,10 @@ def test_aussehen_hauswert_und_unbekannt(tmp_path: Path) -> None:
     z = Zuordnung(zugeordnet, 5, "Standard")
     for hauswert in ("standard", "erklaer"):
         skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz=hauswert), z,
-                                           foliensatz_marke=hauswert, wurzel=tmp_path)
+                                           foliensatz_marke=hauswert, wurzel=tmp_path, marke={})
         assert (skill.name, hinweise) == ("zugeordnet", [])
-    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a"), z, foliensatz_marke="fehlt-x", wurzel=tmp_path)
+    skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a"), z, foliensatz_marke="fehlt-x", wurzel=tmp_path,
+                                       marke={})
     assert skill.name == "zugeordnet"
     assert len(hinweise) == 1 and hinweise[0].startswith("Foliensatz fehlt-x nicht vorgegeben"), hinweise
 
@@ -349,14 +352,14 @@ def test_aussehen_hauswert_und_unbekannt(tmp_path: Path) -> None:
 def test_aussehen_entwurf_und_format(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "blatt-roh", mandant="firma-a")
     skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="blatt-roh"), Zuordnung(None, 6, "x"),
-                                       wurzel=tmp_path)
+                                       wurzel=tmp_path, marke={})
     assert skill is None and len(hinweise) == 1 and "Entwurf" in hinweise[0]
     skill, _ = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="blatt-roh"), Zuordnung(None, 6, "x"),
-                                wurzel=tmp_path, auch_entwurf=True)
+                                wurzel=tmp_path, marke={}, auch_entwurf=True)
     assert skill.name == "blatt-roh"
     skill_kopieren(tmp_path, "blatt-frei", mandant="firma-a", stand=FREI)
     skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", format="reel", foliensatz="blatt-frei"),
-                                       Zuordnung(None, 6, "x"), wurzel=tmp_path)
+                                       Zuordnung(None, 6, "x"), wurzel=tmp_path, marke={})
     assert skill is None and len(hinweise) == 1 and "Format" in hinweise[0]
 
 
@@ -429,11 +432,13 @@ def test_freigegebene_skills_obergrenze(tmp_path: Path) -> None:
 def test_nicht_nutzbar_eine_stelle(tmp_path: Path) -> None:
     s = skill_laden(skill_kopieren(tmp_path, "pruef", mandant="firma-a"))
     assert "Entwurf" in nicht_nutzbar(s, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=False,
-                                      wurzel=tmp_path)
-    assert nicht_nutzbar(s, mandant=" FIRMA-A", zielformat="erklaervideo", auch_entwurf=True, wurzel=tmp_path) is None
+                                      wurzel=tmp_path, marke={})
+    assert nicht_nutzbar(s, mandant=" FIRMA-A", zielformat="erklaervideo", auch_entwurf=True, wurzel=tmp_path,
+                         marke={}) is None
     assert "Mandant" in nicht_nutzbar(s, mandant="firma-b", zielformat="erklaervideo", auch_entwurf=True,
-                                      wurzel=tmp_path)
-    assert "Format" in nicht_nutzbar(s, mandant="firma-a", zielformat="reel", auch_entwurf=True, wurzel=tmp_path)
+                                      wurzel=tmp_path, marke={})
+    assert "Format" in nicht_nutzbar(s, mandant="firma-a", zielformat="reel", auch_entwurf=True, wurzel=tmp_path,
+                                     marke={})
 
 
 @pytest.mark.parametrize("mandant, zielformat", [(None, "erklaervideo"), ("", "erklaervideo"), ("  ", "erklaervideo"),
@@ -449,8 +454,8 @@ def test_stand_hindernis_wird_zuerst_gefragt(tmp_path: Path) -> None:
     assert "Entwurf" in stand_hindernis(roh, auch_entwurf=False, wurzel=tmp_path)
     assert stand_hindernis(roh, auch_entwurf=True, wurzel=tmp_path) is None
     # nicht_nutzbar nutzt dieselbe Stelle zuerst: ein fremder Entwurf scheitert schon am Stand
-    assert nicht_nutzbar(roh, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=False, wurzel=tmp_path) == \
-        stand_hindernis(roh, auch_entwurf=False, wurzel=tmp_path)
+    assert nicht_nutzbar(roh, mandant="firma-a", zielformat="erklaervideo", auch_entwurf=False, wurzel=tmp_path,
+                         marke={}) == stand_hindernis(roh, auch_entwurf=False, wurzel=tmp_path)
 
 
 # --- Fix-Runde 1: Doppelgaenger, Meldung je Mandant, uebergebene Ablage, Hinweise ------------
@@ -461,9 +466,10 @@ def test_mandant_nur_ascii_im_auftrag(tmp_path: Path, mandant: str) -> None:
     skill_kopieren(tmp_path, "a-skill", mandant="firma-a", stand=FREI)
     for auftrag in (Auftrag(mandant=mandant, skill="a-skill"), Auftrag(mandant=mandant)):
         with pytest.raises(ZuordnungFehler, match="ASCII"):
-            zuordnen(auftrag, wurzel=tmp_path)
+            zuordnen(auftrag, wurzel=tmp_path, marke={})
     with pytest.raises(ZuordnungFehler, match="ASCII"):
-        aussehen_waehlen(Auftrag(mandant=mandant, foliensatz="a-skill"), Zuordnung(None, 6, "x"), wurzel=tmp_path)
+        aussehen_waehlen(Auftrag(mandant=mandant, foliensatz="a-skill"), Zuordnung(None, 6, "x"), wurzel=tmp_path,
+                         marke={})
 
 
 @pytest.mark.parametrize("daten", [
@@ -477,7 +483,7 @@ def test_mandant_nur_ascii_in_zuordnungsdatei(tmp_path: Path, daten: dict) -> No
         zuordnung_lesen(tmp_path)
     assert str(fehler.value).startswith("zuordnung.json") and "ASCII" in str(fehler.value)
     with pytest.raises(ZuordnungFehler):
-        zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path)
+        zuordnen(Auftrag(mandant="firma-a", konzept_name="x"), wurzel=tmp_path, marke={})
 
 
 def test_freigegebene_skills_je_mandant(tmp_path: Path) -> None:
@@ -509,11 +515,11 @@ def test_uebergebene_ablage_muss_ordner_sein(tmp_path: Path) -> None:
 def test_aussehen_zugeordneter_entwurf(tmp_path: Path) -> None:
     skill_kopieren(tmp_path, "roh", mandant="firma-a")
     auftrag = Auftrag(mandant="firma-a", skill="roh")
-    z = zuordnen(auftrag, wurzel=tmp_path, auch_entwurf=True)
+    z = zuordnen(auftrag, wurzel=tmp_path, marke={}, auch_entwurf=True)
     assert z.skill.name == "roh"
-    skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=tmp_path, auch_entwurf=True)
+    skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=tmp_path, marke={}, auch_entwurf=True)
     assert (skill.name, hinweise) == ("roh", [])
-    skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=tmp_path)
+    skill, hinweise = aussehen_waehlen(auftrag, z, wurzel=tmp_path, marke={})
     assert skill is None and len(hinweise) == 1, hinweise
     assert hinweise[0].startswith("Zugeordneter Skill roh gibt das Aussehen nicht vor: ") and "Entwurf" in hinweise[0]
 
@@ -521,6 +527,6 @@ def test_aussehen_zugeordneter_entwurf(tmp_path: Path) -> None:
 def test_aussehen_gleiche_hinweise_einmal(tmp_path: Path) -> None:
     zugeordnet = skill_laden(skill_kopieren(tmp_path, "zugeordnet", mandant="firma-a", stand=FREI))
     skill, hinweise = aussehen_waehlen(Auftrag(mandant="firma-a", foliensatz="fehlt-x"), Zuordnung(zugeordnet, 5, "x"),
-                                       foliensatz_marke="fehlt-x", wurzel=tmp_path)
+                                       foliensatz_marke="fehlt-x", wurzel=tmp_path, marke={})
     assert skill.name == "zugeordnet"
     assert len(hinweise) == 1 and hinweise[0].startswith("Foliensatz fehlt-x nicht vorgegeben"), hinweise

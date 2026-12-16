@@ -1,11 +1,12 @@
-"""Probe-Folien eines Skills: je Vorlage der Werkbank eine Folie mit Mustertext im Aussehen des Skills.
+"""Probe-Folien eines Skills: je Vorlage der Werkbank und je Layout (v0, v1, v2) eine Folie mit Mustertext im
+Aussehen des Skills, 27 Folien.
 
 Zwei Zwecke: Der Betreiber sieht die Standbilder an, bevor er einen Skill freigibt, und ein Programm prueft sie, ohne
 Modell (Bildpruefung, ``bildpruefung.py``): Ein Pruefskript in der Folie misst nach dem Laden der Schriften den
 Endzustand aller Animationen und setzt oben links sechs Quadrate (``MARKER``); gelesen werden sie als ein Bereich
 (``MARKER_STREIFEN``) aus dem gerenderten Video.
 
-Jede Vorlage wird zweimal gerendert. Im Render mit dem Skill steht sein Stilblatt in einem eigenen
+Jede Folie wird zweimal gerendert. Im Render mit dem Skill steht sein Stilblatt in einem eigenen
 ``<style id="probe-skill">`` direkt nach dem Stil der Werkbank, und ``#szene`` traegt ``data-probe-stilblatt="ja"``:
 Das Skript misst jedes Element ohne und mit diesem Block in derselben Seite und meldet nur, was der Skill
 verschlechtert. Der Vergleichsrender (``skill=None``, dieselbe Marke mit den Ersatzwerten des Skills,
@@ -19,11 +20,10 @@ sie startet nur, was die Werkbank schon startet (``npx --no-install``, nie ein D
 startet dieses Modul nichts und legt nichts an.
 
 Geschrieben wird nur in die Ablage, nie in einen Skill-Ordner: ``<Ablage>/bildpruefung/<name>/<mandant>/`` (je
-Skill und Marke; ``allgemein`` ohne Marke) haelt ``<vorlage>.png`` je Folie (nur vom Render mit Skill) und
-``ergebnis.json`` (reproduzierbar: feste Reihenfolge,
-keine Zeit, keine absoluten Pfade). ``ergebnis.json`` traegt ``pruefsumme`` des Skills und ``womit`` (Skript,
-Probe-Inhalt, Werkbank, Marke); ``bildpruefung.bild_freigabe`` erkennt daran, ob es zu genau diesem Inhalt und dieser
-Pruefung gehoert.
+Skill und Marke; ``allgemein`` ohne Marke) haelt ``<vorlage>-v<layout>.png`` je Folie (nur vom Render mit
+Skill) und ``ergebnis.json`` (reproduzierbar: feste Reihenfolge, keine Zeit, keine absoluten Pfade).
+``ergebnis.json`` traegt ``pruefsumme`` des Skills und ``womit`` (Skript, Probe-Inhalt, Werkbank, Marke);
+``bildpruefung.bild_freigabe`` erkennt daran, ob es zu genau diesem Inhalt und dieser Pruefung gehoert.
 """
 
 from __future__ import annotations
@@ -47,10 +47,12 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 
 from .ablage import ablage
 from .bildpruefung import (ABSOLUTE_BEFUNDE, BEFUNDE, BILD_BREITE, BILD_HOEHE, ERGEBNIS_DATEI, MARKER, MARKER_STREIFEN,
-                           PROBE_INHALT_DATEI, PRUEF_VERSION, RAHMEN_BEREICHE, SKILL_STIL_ID, STILBLATT_ATTRIBUT,
-                           bereich_gleich, ergebnis_ordner, ist_gesetzt, pruefskript, womit_berechnen)
+                           PROBE_FOLIEN, PROBE_INHALT_DATEI, PROBE_LAYOUTS, PRUEF_VERSION, RAHMEN_BEREICHE,
+                           SKILL_STIL_ID, STILBLATT_ATTRIBUT, bereich_gleich, ergebnis_ordner, folie_schluessel,
+                           ist_gesetzt, pruefskript, womit_berechnen)
 from .grenzen import ALLGEMEIN, MANDANT, NAME
 from .huelle import marke_mit_skill, szene_html
+from .selektoren import kurz, ungemessen
 from .skill import Skill, SkillFehler
 from .stilblatt import KONTRAST_MIN
 
@@ -58,7 +60,8 @@ PROBE_DAUER_S = 4.0
 STANDBILD_BEI_S = 3.5
 MARKER_PUNKT = (12, 12)
 PROBE_ERKLAER = {"firma": "Musterfirma", "titel": "Probe", "stufe": "Probe", "stufe_nr": 1, "stufen": 3}
-PROBE_SZENE = {"nr": 1, "uebergang": "schnitt"}          # Layout v0, keine Blende
+# Je Layout die Szene: Nummer 1, 2, 3 ergibt ueber video_slides.layout_variante v0, v1, v2; keine Blende
+PROBE_SZENEN = {layout: {"nr": layout + 1, "uebergang": "schnitt"} for layout in PROBE_LAYOUTS}
 PROBE_INHALT = PROBE_INHALT_DATEI
 TON_RATE = 48_000
 RENDER_ZEITLIMIT_S = 300.0
@@ -77,6 +80,11 @@ BEFUND_SAETZE = {"ueberlauf": UEBERLAUF,
                  "kontrast": f"Das Stilblatt senkt den Kontrast unter {KONTRAST_MIN:g}.",
                  "rahmen": RAHMEN_VERAENDERT}
 VORBESTEHEND = "{befund} vorbestehend (auch ohne Stilblatt)."
+UNGEMESSEN = ("Selektor {selektor} trifft auf keiner Probe-Folie ein Element; seine Regel würde nicht gemessen. "
+              "Die Probe rendert nicht.")
+MARKE_FEHLT = "Für Marke {mandant} fehlen ihre Werte (marke, ein dict); Probe-Folien werden nicht geschrieben."
+MARKE_ZU_VIEL = ("Für allgemein gibt es keine Werte einer Marke (marke muss None sein); Probe-Folien werden nicht "
+                 "geschrieben.")
 _BODY_ENDE = "</body>"
 _STIL_ENDE = "</style>"
 _SZENE_ANFANG = '<div id="szene" '
@@ -153,16 +161,28 @@ def _block_trennen(html: str, skill: Skill) -> str:
     return html.replace(block + _STIL_ENDE, f'{_STIL_ENDE}<style id="{SKILL_STIL_ID}">{block}{_STIL_ENDE}')
 
 
-def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None) -> str:
-    """HTML der Probe-Folie ``vorlage``: ein Schritt ueber ``PROBE_DAUER_S``, Erklaer-Rahmen ohne Figur, ohne Bild,
-    mit dem Aussehen von ``skill`` (ohne Skill: die Werkbank) und dem Pruefskript der Bildpruefung vor ``</body>``.
+def probe_szene(layout: int) -> dict:
+    """Die Szene der Probe-Folien im Layout ``layout`` (0, 1, 2): Nummer 1, 2, 3, keine Blende. Das Layout setzt allein
+    ``video_slides.layout_variante``; passt es nicht, ``ValueError`` (nie Klassen von Hand)."""
+    if layout not in PROBE_SZENEN:
+        raise ValueError(f"Layout {layout!r} gibt es in der Probe nicht.")
+    szene = dict(PROBE_SZENEN[layout])
+    if video_slides.layout_variante(szene) != layout:
+        raise ValueError(f"Szene {szene['nr']} ergibt nicht das Layout v{layout}.")
+    return szene
+
+
+def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None, layout: int = 0) -> str:
+    """HTML der Probe-Folie ``vorlage`` im Layout ``layout``: ein Schritt ueber ``PROBE_DAUER_S``, Erklaer-Rahmen ohne
+    Figur, ohne Bild, mit dem Aussehen von ``skill`` (ohne Skill: die Werkbank) und dem Pruefskript der Bildpruefung
+    vor ``</body>``.
 
     Hat der Skill ein Stilblatt (nicht nur Leerraum), steht dessen Block in einem eigenen ``<style id="probe-skill">``
     direkt nach dem Stil der Werkbank, und ``#szene`` traegt ``data-probe-stilblatt="ja"``; sonst ``"nein"``.
     ``SkillFehler``, wenn das Stilblatt des Skills eine Pruefung nicht besteht; ``ValueError``, wenn das HTML nicht
-    die erwartete Form hat."""
+    die erwartete Form hat oder es das Layout nicht gibt."""
     plan = [Schritt(vorlage, probe_inhalt()[vorlage], 0.0, PROBE_DAUER_S, [])]
-    html = szene_html(dict(PROBE_SZENE), plan, marke or {}, "ton.wav", PROBE_DAUER_S, skill,
+    html = szene_html(probe_szene(layout), plan, marke or {}, "ton.wav", PROBE_DAUER_S, skill,
                       erklaer=dict(PROBE_ERKLAER))
     anzahl = html.count(_BODY_ENDE)
     if anzahl != 1:
@@ -201,14 +221,15 @@ def _bauordner_fuellen(ordner: Path, html: str, marke: dict) -> Path:
 
 
 def folie_messen(vorlage: str, skill: Skill | None, marke: dict | None, renderer: Renderer,
-                 ziel_png: Path | None) -> FolienMessung:
-    """Baut die Probe-Folie ``vorlage`` (mit ``skill`` oder ohne) in einem Temp-Ordner, rendert sie und liest bei
-    ``STANDBILD_BEI_S`` die Quadrate (ein Bereich ``MARKER_STREIFEN``) und die ``RAHMEN_BEREICHE``. Nur mit
-    ``ziel_png`` (der Render mit Skill) wird das Standbild dorthin gelegt; der Render ohne Skill laesst kein Bild.
+                 ziel_png: Path | None, layout: int = 0) -> FolienMessung:
+    """Baut die Probe-Folie ``vorlage`` im Layout ``layout`` (mit ``skill`` oder ohne) in einem Temp-Ordner, rendert
+    sie und liest bei ``STANDBILD_BEI_S`` die Quadrate (ein Bereich ``MARKER_STREIFEN``) und die
+    ``RAHMEN_BEREICHE`` dieses Layouts. Nur mit ``ziel_png`` (der Render mit Skill) wird das Standbild dorthin gelegt;
+    der Render ohne Skill laesst kein Bild.
 
     ``SkillFehler`` aus der Huelle, ``RenderFehler`` aus dem Renderer, auch wenn er keinen Bereich der erwarteten
     Laenge liefert; der Temp-Ordner verschwindet in jedem Fall."""
-    html = probe_html(vorlage, skill, marke)
+    html = probe_html(vorlage, skill, marke, layout)
     with tempfile.TemporaryDirectory(prefix="probe-", ignore_cleanup_errors=True) as tmp:
         ordner = Path(tmp)
         html_datei = _bauordner_fuellen(ordner, html, marke_mit_skill(marke or {}, skill))
@@ -220,34 +241,37 @@ def folie_messen(vorlage: str, skill: Skill | None, marke: dict | None, renderer
         streifen = _bytes_pruefen(renderer.bereich(mp4, STANDBILD_BEI_S, x, y, breite, hoehe), breite, hoehe,
                                   "Die Markerleiste")
         rahmen = tuple(_bytes_pruefen(renderer.bereich(mp4, STANDBILD_BEI_S, *flaeche), flaeche[2], flaeche[3],
-                                      "Ein Bereich des Rahmens") for flaeche in RAHMEN_BEREICHE)
+                                      "Ein Bereich des Rahmens") for flaeche in RAHMEN_BEREICHE[layout])
     return FolienMessung(bild=ziel_png, marker=_marker_lesen(streifen), rahmen=rahmen)
 
 
-def _bewerten(vorlage: str, mit: FolienMessung,
+def _bewerten(folie: str, mit: FolienMessung,
               ohne: FolienMessung | None) -> tuple[dict, list[str], list[str], list[dict]]:
-    """Eintrag fuer ``folien``, Fehler, Hinweise und vorbestehende Befunde einer Vorlage.
+    """Eintrag fuer ``folien``, Fehler, Hinweise und vorbestehende Befunde einer Probe-Folie (``folie`` ist ihr
+    Schluessel ``<vorlage>-v<layout>``).
 
-    Fehlt ``lief`` in einem der Renders, gibt es nur diesen einen Satz und keine weitere Aussage. Mit Stilblatt
-    (``ohne`` vorhanden) ist jeder Befund im Render mit Skill ein Fehler (das Skript hat dort schon jedes Element mit
-    sich selbst ohne den Block verglichen), dazu ein ungleicher Bereich des Rahmens (der Satz zum Rahmen nur einmal);
-    was der Vergleichsrender absolut zeigt, ist vorbestehend: ein Hinweis und ein Eintrag, nie ein Fehler. Ohne
-    Stilblatt zaehlt wie bisher nur der Ueberlauf."""
-    eintrag: dict = {"bild": f"{vorlage}.png"}
-    if not (mit.marker["lief"] and (ohne is None or ohne.marker["lief"])):
-        eintrag.update({name: None for name in BEFUNDE}, rahmen_gleich=None, skript_lief=False)
-        return eintrag, [f"Probe-Folie {vorlage}: {SKRIPT_LIEF_NICHT}"], [], []
+    ``skript_lief`` haelt je Render, ob das Skript lief: ``{"mit": bool, "ohne": bool}`` (``"ohne": None``, wenn es
+    keinen Vergleichsrender gibt). Fehlt ``lief`` in einem der Renders, gibt es nur diesen einen Satz und keine
+    weitere Aussage. Mit Stilblatt (``ohne`` vorhanden) ist jeder Befund im Render mit Skill ein Fehler (das Skript
+    hat dort schon jedes Element mit sich selbst ohne den Block verglichen), dazu ein ungleicher Bereich des Rahmens
+    (der Satz zum Rahmen nur einmal); was der Vergleichsrender absolut zeigt, ist vorbestehend: ein Hinweis und ein
+    Eintrag, nie ein Fehler. Ohne Stilblatt zaehlt wie bisher nur der Ueberlauf."""
+    eintrag: dict = {"bild": f"{folie}.png"}
+    lief = {"mit": mit.marker["lief"], "ohne": None if ohne is None else ohne.marker["lief"]}
+    if not (lief["mit"] and lief["ohne"] is not False):
+        eintrag.update({name: None for name in BEFUNDE}, rahmen_gleich=None, skript_lief=lief)
+        return eintrag, [f"Probe-Folie {folie}: {SKRIPT_LIEF_NICHT}"], [], []
     rahmen_gleich = (None if ohne is None
                      else all(bereich_gleich(a, b) for a, b in zip(mit.rahmen, ohne.rahmen, strict=True)))
-    eintrag.update({name: mit.marker[name] for name in BEFUNDE}, rahmen_gleich=rahmen_gleich, skript_lief=True)
+    eintrag.update({name: mit.marker[name] for name in BEFUNDE}, rahmen_gleich=rahmen_gleich, skript_lief=lief)
     if ohne is None:
-        fehler = [f"Probe-Folie {vorlage}: {UEBERLAUF}"] if mit.marker["ueberlauf"] else []
+        fehler = [f"Probe-Folie {folie}: {UEBERLAUF}"] if mit.marker["ueberlauf"] else []
         return eintrag, fehler, [], []
     gesetzt = [name for name in BEFUNDE if mit.marker[name] or (name == "rahmen" and not rahmen_gleich)]
-    fehler = [f"Probe-Folie {vorlage}: {BEFUND_SAETZE[name]}" for name in gesetzt]
+    fehler = [f"Probe-Folie {folie}: {BEFUND_SAETZE[name]}" for name in gesetzt]
     vorher = [name for name in ABSOLUTE_BEFUNDE if ohne.marker[name]]
-    hinweise = [f"Probe-Folie {vorlage}: {VORBESTEHEND.format(befund=name)}" for name in vorher]
-    return eintrag, fehler, hinweise, [{"folie": vorlage, "befund": name} for name in vorher]
+    hinweise = [f"Probe-Folie {folie}: {VORBESTEHEND.format(befund=name)}" for name in vorher]
+    return eintrag, fehler, hinweise, [{"folie": folie, "befund": name} for name in vorher]
 
 
 # --- alle Probe-Folien eines Skills -----------------------------------------------------------
@@ -331,35 +355,60 @@ def _bild_entfernen(ziel_png: Path) -> None:
         ziel_png.unlink(missing_ok=True)
 
 
+def _alte_bilder_entfernen(ziel: Path) -> None:
+    """Kein altes Standbild bleibt neben einem neuen Ergebnis: die Bilder aller ``PROBE_FOLIEN`` und die der
+    Pruefversion 1 (``<vorlage>.png``)."""
+    for stamm in (*PROBE_FOLIEN, *video_slides.VORLAGEN):
+        _bild_entfernen(ziel / f"{stamm}.png")
+
+
 _FOLIEN_FEHLER = (RenderFehler, ValueError, OSError, wave.Error)   # ValueError umfasst SkillFehler
+
+
+def _ungemessen(skill: Skill, marke: dict | None) -> list[str]:
+    """Die Selektoren des Stilblatts, die auf keiner der 27 Probe-Folien mit dem Skill ein Element treffen
+    (``selektoren.ungemessen``). ``[]``, wenn sich eine Folie nicht bauen laesst: dann scheitert sie in der Schleife
+    der Probe ohnehin, mit ihrem eigenen Satz."""
+    try:
+        seiten = [probe_html(vorlage, skill, marke, layout)
+                  for vorlage in video_slides.VORLAGEN for layout in PROBE_LAYOUTS]
+    except _FOLIEN_FEHLER:
+        return []
+    return ungemessen(skill.stilblatt, seiten)
 
 
 def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None = None,
                  renderer: Renderer | None = None, wurzel: Path | None = None) -> dict:
-    """Rendert je Vorlage der Werkbank eine Probe-Folie im Aussehen von ``skill`` und prueft sie im Bild.
+    """Rendert jede Vorlage der Werkbank in jedem der drei Layouts als Probe-Folie im Aussehen von ``skill`` und
+    prueft sie im Bild: 27 Folien (``bildpruefung.PROBE_FOLIEN``, Schluessel ``<vorlage>-v<layout>``).
 
-    Je Vorlage zwei Renders: mit dem Skill (Standbild nach ``<vorlage>.png``) und der Vergleichsrender ohne sein
-    Stilblatt (``skill=None`` mit derselben Marke ``marke_mit_skill(marke, skill)``; kein Bild). Ein Skill, dessen
-    Stilblatt leer ist, wird nur einmal gerendert. Auswertung je Vorlage: ``_bewerten``.
+    Je Folie zwei Renders: mit dem Skill (Standbild nach ``<vorlage>-v<layout>.png``) und der Vergleichsrender ohne
+    sein Stilblatt (``skill=None`` mit derselben Marke ``marke_mit_skill(marke, skill)``; kein Bild). Ein Skill, dessen
+    Stilblatt leer ist, wird je Folie nur einmal gerendert. Auswertung je Folie: ``_bewerten``.
 
-    Ein Ergebnis gilt je Skill und Marke: ``mandant`` ist die Kennung der Marke, deren Werte ``marke`` traegt
-    (``grenzen.MANDANT`` genau; ``allgemein`` fuer das Aussehen der Werkbank ohne Marke). Ort ist
-    ``<wurzel>/bildpruefung/<name>/<mandant>/`` (ohne ``wurzel`` die Ablage aus der Umgebung), nie der Skill-Ordner;
-    auch der Muster-Skill im Programm-Ordner wird so geprueft. Schreibt dort ``ergebnis.json`` (``{"skill",
-    "mandant", "version", "pruefsumme", "womit", "bestanden", "folien", "fehler", "hinweise", "vorbestehend"}``) und
-    gibt es zurueck. ``bestanden`` nur, wenn alle Vorlagen in allen noetigen Renders gemessen sind, ueberall
-    ``skript_lief``
-    gilt und ``fehler`` leer ist; ``vorbestehend`` aendert daran nichts. Eine Vorlage, die in einem ihrer Renders
-    nicht gebaut, gerendert, gelesen oder gespeichert werden kann (``RenderFehler``, ``ValueError`` samt
-    ``SkillFehler``, ``OSError``, ``wave.Error``), ist ein nie leerer Satz in ``fehler``, hat kein Bild und fehlt in
-    ``folien``; die anderen laufen weiter. Laesst sich ``ergebnis.json`` nicht schreiben, ist auch das ein Satz, und
-    ein altes ``ergebnis.json`` wird, wenn moeglich, entfernt.
+    Vor dem ersten Render: Jeder Selektor jeder Regel des Stilblatts (jedes Glied einer Liste fuer sich) muss auf
+    mindestens einer der 27 Probe-Folien mit dem Skill ein Element treffen (``selektoren.ungemessen``). Trifft einer
+    nichts, wird nichts gerendert; das Ergebnis nennt je solchen Selektor einen Satz (``UNGEMESSEN``), hat keine
+    Folien, ist nicht bestanden und wird geschrieben wie jedes andere.
+
+    Ein Ergebnis gilt je Skill und Marke: ``mandant`` ist die Kennung der Marke (``grenzen.MANDANT`` genau), ``marke``
+    ihre Werte. Fuer ``allgemein`` (das Aussehen der Werkbank ohne Marke) muss ``marke`` ``None`` sein, fuer jede
+    andere Marke ein dict; sonst wird nichts gerendert und nichts geschrieben (``MARKE_ZU_VIEL``, ``MARKE_FEHLT``).
+    Ort ist ``<wurzel>/bildpruefung/<name>/<mandant>/`` (ohne ``wurzel`` die Ablage aus der Umgebung), nie der
+    Skill-Ordner; auch der Muster-Skill im Programm-Ordner wird so geprueft. Schreibt dort ``ergebnis.json``
+    (``{"skill", "mandant", "version", "pruefsumme", "womit", "bestanden", "folien", "fehler", "hinweise",
+    "vorbestehend"}``) und gibt es zurueck. ``bestanden`` nur, wenn alle 27 Folien in allen noetigen Renders gemessen
+    sind, ueberall ``skript_lief`` gilt und ``fehler`` leer ist; ``vorbestehend`` aendert daran nichts. Eine Folie,
+    die in einem ihrer Renders nicht gebaut, gerendert, gelesen oder gespeichert werden kann (``RenderFehler``,
+    ``ValueError`` samt ``SkillFehler``, ``OSError``, ``wave.Error``), ist ein nie leerer Satz in ``fehler``, hat
+    kein Bild und fehlt in ``folien``; die anderen laufen weiter. Laesst sich ``ergebnis.json`` nicht schreiben, ist
+    auch das ein Satz, und ein altes ``ergebnis.json`` wird, wenn moeglich, entfernt.
 
     Nichts gerendert und nichts geschrieben (auch kein ``ergebnis.json``; ein altes bleibt, es gilt nur fuer seine
-    Pruefsumme und seinen Pruefstand) wird, wenn Name oder Marke die Namensregel nicht erfuellen, es keine Ablage gibt,
-    ohne ``renderer`` HyperFrames nicht eingerichtet ist (sonst wird ``WerkbankRenderer`` genommen), ``womit`` nicht
-    lesbar ist oder ``bildpruefung``, ``<name>`` oder ``<mandant>`` in der Ablage eine Verknuepfung oder kein Ordner
-    ist."""
+    Pruefsumme und seinen Pruefstand) wird, wenn Name oder Marke die Namensregel nicht erfuellen, ``marke`` nicht zur
+    Kennung passt, es keine Ablage gibt, HyperFrames nicht eingerichtet ist und kein anderer Renderer als
+    ``WerkbankRenderer`` gegeben ist (ohne ``renderer`` wird ``WerkbankRenderer`` genommen), ``womit`` nicht lesbar
+    ist oder ``bildpruefung``, ``<name>`` oder ``<mandant>`` in der Ablage eine Verknuepfung oder kein Ordner ist."""
     name = skill.name if isinstance(skill.name, str) and NAME.fullmatch(skill.name) else None
     if name is None:
         return _abgewiesen(None, None, skill, "Der Skill-Name erfüllt die Namensregel nicht; Probe-Folien werden "
@@ -367,14 +416,18 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
     if not isinstance(mandant, str) or MANDANT.fullmatch(mandant) is None:
         return _abgewiesen(name, None, skill, "Die Kennung der Marke erfüllt die Namensregel nicht; Probe-Folien "
                                               "werden nicht geschrieben.")
+    if mandant == ALLGEMEIN and marke is not None:
+        return _abgewiesen(name, mandant, skill, MARKE_ZU_VIEL)
+    if mandant != ALLGEMEIN and not isinstance(marke, dict):
+        return _abgewiesen(name, mandant, skill, MARKE_FEHLT.format(mandant=mandant))
     if wurzel is None:
         wurzel = ablage()
     if wurzel is None or not Path(wurzel).is_dir():
         return _abgewiesen(name, mandant, skill, KEINE_ABLAGE)
-    if renderer is None:
+    if renderer is None or isinstance(renderer, WerkbankRenderer):
         if not video_rendern.eingerichtet():
             return _abgewiesen(name, mandant, skill, NICHT_EINGERICHTET)
-        renderer = WerkbankRenderer()
+        renderer = renderer or WerkbankRenderer()
     marke_ohne = marke_mit_skill(marke or {}, skill)        # dasselbe Aussehen, nur ohne das Stilblatt
     try:
         womit = womit_berechnen(marke, skill)
@@ -384,35 +437,39 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
     ziel = _ziel_vorbereiten(Path(wurzel), name, mandant)
     if isinstance(ziel, str):
         return _abgewiesen(name, mandant, skill, ziel)
+    _alte_bilder_entfernen(ziel)
     mit_stilblatt = skill.stilblatt.strip() != ""
     folien: dict[str, dict] = {}
-    fehler: list[str] = []
+    fehler: list[str] = [UNGEMESSEN.format(selektor=kurz(s)) for s in _ungemessen(skill, marke)]
     hinweise: list[str] = []
     vorbestehend: list[dict] = []
-    for vorlage in video_slides.VORLAGEN:
-        ziel_png = ziel / f"{vorlage}.png"
-        try:
-            ziel_png.unlink(missing_ok=True)             # kein altes Bild bleibt neben einem neuen Fehler stehen
-            mit = folie_messen(vorlage, skill, marke, renderer, ziel_png)
-        except _FOLIEN_FEHLER as ausnahme:
-            _bild_entfernen(ziel_png)
-            fehler.append(f"Probe-Folie {vorlage}: {_grund(ausnahme)}")
-            continue
-        ohne: FolienMessung | None = None
-        if mit_stilblatt:
+    for vorlage in video_slides.VORLAGEN if not fehler else ():
+        for layout in PROBE_LAYOUTS:
+            folie = folie_schluessel(vorlage, layout)
+            ziel_png = ziel / f"{folie}.png"
             try:
-                ohne = folie_messen(vorlage, None, marke_ohne, renderer, None)
+                ziel_png.unlink(missing_ok=True)         # kein altes Bild bleibt neben einem neuen Fehler stehen
+                mit = folie_messen(vorlage, skill, marke, renderer, ziel_png, layout)
             except _FOLIEN_FEHLER as ausnahme:
                 _bild_entfernen(ziel_png)
-                fehler.append(f"Probe-Folie {vorlage}: {OHNE_STILBLATT}{_grund(ausnahme)}")
+                fehler.append(f"Probe-Folie {folie}: {_grund(ausnahme)}")
                 continue
-        eintrag, saetze, notizen, vorher = _bewerten(vorlage, mit, ohne)
-        folien[vorlage] = eintrag
-        fehler += saetze
-        hinweise += notizen
-        vorbestehend += vorher
-    vollstaendig = (list(folien) == list(video_slides.VORLAGEN)
-                    and all(eintrag["skript_lief"] is True for eintrag in folien.values()))
+            ohne: FolienMessung | None = None
+            if mit_stilblatt:
+                try:
+                    ohne = folie_messen(vorlage, None, marke_ohne, renderer, None, layout)
+                except _FOLIEN_FEHLER as ausnahme:
+                    _bild_entfernen(ziel_png)
+                    fehler.append(f"Probe-Folie {folie}: {OHNE_STILBLATT}{_grund(ausnahme)}")
+                    continue
+            eintrag, saetze, notizen, vorher = _bewerten(folie, mit, ohne)
+            folien[folie] = eintrag
+            fehler += saetze
+            hinweise += notizen
+            vorbestehend += vorher
+    vollstaendig = (list(folien) == list(PROBE_FOLIEN)
+                    and all(e["skript_lief"]["mit"] is True and e["skript_lief"]["ohne"] is not False
+                            for e in folien.values()))
     ergebnis = {"skill": name, "mandant": mandant, "version": PRUEF_VERSION, "pruefsumme": skill.pruefsumme,
                 "womit": womit,
                 "bestanden": vollstaendig and not fehler, "folien": folien, "fehler": fehler, "hinweise": hinweise,
