@@ -594,7 +594,7 @@ def test_ungenutzter_block_mit_sichtbarem_anfang_scheitert_auch(tmp_path: Path) 
 
 def test_unsichtbarer_anfang_rendert(tmp_path: Path) -> None:
     blatt = ("@keyframes skill-weit { from { opacity: 0; transform: translate(120px, -120px) scale(1.5); } }\n"
-             ".punkte li { animation-name: skill-weit; }\n")
+             ".punkte li { animation-name: skill-weit; animation-fill-mode: both; }\n")    # Fuelle: Regel O3
     s = dataclasses.replace(_kopie(tmp_path), stilblatt=blatt)
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)

@@ -23,8 +23,10 @@ Regeln 1-7 des Bauplans, dazu engere Erlaubnisse aus Selbstpruefung und Review:
 - Bewegung: ``@keyframes skill-…`` mit genau einem Schritt ``from`` (oder ``0%``), darin nur ``opacity`` und ein
   ``transform`` aus hoechstens einem translate und einem scale; das Ende ist immer der normale Zustand. Der Anfang
   ist unsichtbar: jeder Block traegt in ``from`` genau ein ``opacity`` mit dem Wert 0, denn ein Element, das auf
-  seinen Takt wartet, zeigt den Anfang (Regel N). Einmal,
-  vorwaerts, benannte Kurven. Zeiten nur im Takt der Werkbank, denn das Messskript sieht keine Zeit: Dauer eine
+  seinen Takt wartet, zeigt den Anfang (Regel N). Diesen Anfang haelt das Element nur mit der Fuelle ``both`` oder
+  ``backwards``: ``animation-fill-mode`` nur diese beiden, die Kurzform ``animation`` (ausser genau ``none``) nennt
+  genau eines davon, und eine Regel, die ``animation-name`` auf ``skill-…`` setzt, setzt selbst die Fuelle (Regel O).
+  Einmal, vorwaerts, benannte Kurven. Zeiten nur im Takt der Werkbank, denn das Messskript sieht keine Zeit: Dauer eine
   Zahl in ``s`` oder ``ms`` bis ``_DAUER_MAX_S`` (die Einblendung ``.rein``), ohne ``var(``; Verzoegerung ``0s``,
   ``0ms`` oder, nur in ``animation-delay``, genau ``var(--d)`` oder ``var(--d, 0s)``. In der Kurzform
   ``animation`` hoechstens zwei Zeiten (Dauer, dann Verzoegerung) und keine Variable.
@@ -95,6 +97,11 @@ _WOERTER = frozenset("""
 _WOERTER_JE = {"border-style": frozenset({"none"}),
                "text-decoration": frozenset({"underline", "none", "solid", "dashed", "dotted", "double"})}
 _EIGENER_NAME = re.compile(r"skill-[a-z0-9-]{1,30}")
+# Regel O: nur diese Fuellen halten den Schritt from, solange ein Element auf seinen Takt wartet
+_HALTENDE_FUELLE = frozenset({"both", "backwards"})
+_FUELLE_WOERTER = frozenset({"both", "backwards", "forwards", "none"})
+_FUELLE_GRUND = ("Ein Element, das auf seinen Takt wartet, muss den unsichtbaren Anfang halten; das tun nur both und "
+                 "backwards.")
 
 _MARKEN_RAHMEN = frozenset({"kopfzeile", "firma", "blende", "ein", "aus"})
 _FARBVARIABLEN = MARKEN_VARIABLEN[:8]
@@ -511,12 +518,49 @@ def _angabe_pruefen(regel: _Regel, angabe: _Angabe, eigene: dict[str, list[str]]
         fehler += [f"{ort}: die Wiederholungszahl {z} ist nicht erlaubt, nur 1." for z in befund.oberste_zahlen
                    if z != "1"]
         fehler += _kurzform_zeiten_pruefen(ort, befund.zeiten)
+        if wert.lower() != "none":
+            fuelle = [w for w in befund.woerter if w in _FUELLE_WOERTER]
+            if len(fuelle) != 1 or fuelle[0] not in _HALTENDE_FUELLE:
+                fehler.append(_fuelle_satz(ort, name, ", ".join(fuelle) or "keine"))
+    elif name == "animation-fill-mode" and wert.lower() not in _HALTENDE_FUELLE:
+        fehler.append(_fuelle_satz(ort, name, wert))
     elif name in _WOERTER_JE:
         fehler += [f"{ort}: Wort {w} ist in {name} nicht erlaubt." for w in dict.fromkeys(befund.woerter)
                    if w not in _WOERTER_JE[name]]
         if name == "text-decoration" and (befund.laengen or befund.oberste_zahlen):
             fehler.append(f"{ort}: text-decoration ohne Längen und Zahlen.")
     return fehler
+
+
+def _fuelle_satz(ort: str, name: str, gefunden: str) -> str:
+    """Regel O1 und O2: die Fuelle ist genau both oder backwards."""
+    return f"{ort}: {name} braucht als Fülle genau both oder backwards, hier: „{_kurz(gefunden)}“. {_FUELLE_GRUND}"
+
+
+def _fuelle_der_regel_pruefen(regel: _Regel) -> list[str]:
+    """Regel O3: nennt animation-name zuletzt eine Einblendung skill-…, setzt dieselbe Regel die Fuelle selbst.
+
+    Angaben gelten der Reihe nach wie im Browser: die Kurzform setzt Name und Fuelle neu (genau ``none`` beides auf
+    none). Eine falsche Fuelle meldet schon O1 oder O2; hier zaehlt nur, ob ueberhaupt eine gesetzt ist. Eine Fuelle
+    in einer anderen Regel desselben Selektors zaehlt nicht.
+    """
+    name_offen = False
+    fuelle: str | None = None
+    for angabe in regel.angaben:
+        wert = angabe.wert.lower()
+        if angabe.name == "animation-name":
+            name_offen = bool(_EIGENER_NAME.fullmatch(wert))
+        elif angabe.name == "animation-fill-mode":
+            fuelle = wert
+        elif angabe.name == "animation":
+            name_offen = False
+            fuelle = next((w for w in re.split(f"[{_LEER}]+", wert) if w in _HALTENDE_FUELLE | {"forwards"}), None)
+    if not name_offen or fuelle is not None:
+        return []
+    return [f"Regel {regel.selektor}: animation-name nennt eine Einblendung, aber die Regel setzt selbst keine Fülle "
+            "(animation-fill-mode both oder backwards, oder die Kurzform mit both oder backwards) nach dem letzten "
+            "animation: none. Ohne sie gälte none, und ein Element, das auf seinen Takt wartet, zeigte nicht den "
+            "unsichtbaren Anfang."]
 
 
 def _farben_pruefen(regel: _Regel, name: str, wert: str, befund: _Befund, eigene: dict[str, list[str]]) -> list[str]:
@@ -540,7 +584,8 @@ def _farben_pruefen(regel: _Regel, name: str, wert: str, befund: _Befund, eigene
 
 
 def _keyframes_pruefen(kf: _Keyframes) -> list[str]:
-    """Regel 3 (Eigenschaften): im Schritt from nur opacity (0 bis 1) und transform, ohne Variablen."""
+    """Regel 3 und Regel N: im Schritt from nur opacity und transform, ohne Variablen; opacity genau einmal und
+    mit dem Wert 0, denn ein Element, das auf seinen Takt wartet, zeigt diesen Anfang."""
     ort = f"@keyframes {kf.name}"
     fehler: list[str] = []
     for angabe in kf.angaben:
@@ -603,6 +648,7 @@ def stilblatt_pruefen(css: str) -> list[str]:
             fehler += _selektor_pruefen(selektor)
         for angabe in regel.angaben:
             fehler += _angabe_pruefen(regel, angabe, eigene)
+        fehler += _fuelle_der_regel_pruefen(regel)
     for kf in blatt.keyframes:
         fehler += _keyframes_pruefen(kf)
     return list(dict.fromkeys(fehler))

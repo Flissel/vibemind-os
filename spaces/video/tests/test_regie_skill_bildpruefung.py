@@ -349,13 +349,15 @@ _NICHT_SICHTBAR = ("Die Bildpruefung sieht nicht, was ein Element ausserhalb sei
                    "mix-blend-mode, -webkit-text-fill-color, -webkit-text-stroke, text-indent, Pseudo-Elemente. "
                    "Eine neue Eigenschaft braucht zuerst eine Bildpruefung, die ihre Wirkung sieht. Keine erlaubte "
                    "Eigenschaft bewegt Text in Ruhe; in der Zeit erscheint Text hoechstens frueher als in der "
-                   "Werkbank, nie spaeter, bewegt sich hoechstens 0,4 s und wartet unsichtbar. Eine Eigenschaft, die "
-                   "mehr tut, braucht zuerst eine Probe, die die Ebenen echter Seiten zeigt (Karte, Logo, Figur, "
-                   "Bilder), und ein Messskript, das die Zeit sieht.")
+                   "Werkbank, nie spaeter, bewegt sich hoechstens 0,4 s und wartet unsichtbar, denn jede Einblendung "
+                   "haelt bis zu ihrem Takt einen Anfang mit opacity 0. Eine Eigenschaft, die mehr tut, braucht "
+                   "zuerst eine Probe, die die Ebenen echter Seiten zeigt (Karte, Logo, Figur, Bilder), und ein "
+                   "Messskript, das die Zeit sieht.")
 _BEWEGT_NICHT = ("Keine erlaubte Eigenschaft bewegt Text in Ruhe; in der Zeit erscheint Text hoechstens frueher als "
-                 "in der Werkbank, nie spaeter, bewegt sich hoechstens 0,4 s und wartet unsichtbar. Eine "
-                 "Eigenschaft, die mehr tut, braucht zuerst eine Probe, die die Ebenen echter Seiten zeigt (Karte, "
-                 "Logo, Figur, Bilder), und ein Messskript, das die Zeit sieht.")
+                 "in der Werkbank, nie spaeter, bewegt sich hoechstens 0,4 s und wartet unsichtbar, denn jede "
+                 "Einblendung haelt bis zu ihrem Takt einen Anfang mit opacity 0. Eine Eigenschaft, die mehr tut, "
+                 "braucht zuerst eine Probe, die die Ebenen echter Seiten zeigt (Karte, Logo, Figur, Bilder), und ein "
+                 "Messskript, das die Zeit sieht.")
 
 
 def test_eigenschaften_der_textpruefung_sind_festgeschrieben() -> None:

@@ -263,7 +263,7 @@ def test_umgehung_abgelehnt(css: str, satzteil: str) -> None:
     "@keyframes skill-auf { from { opacity: 0 } }"
     " .rein { animation: skill-auf .4s ease-out both; animation-delay: var(--d, 0s) }",
     "@keyframes skill-puls { 0% { opacity: 0; transform: scale(1.1) } }"
-    " .punkte .marke { animation: skill-puls .4s ease-in-out 1 }",
+    " .punkte .marke { animation: skill-puls .4s ease-in-out 1 both }",
     "@keyframes skill-weg { from { opacity: 0; transform: translate(-120px, 120px) scale(.5) } }",
     "@keyframes skill-a { from { opacity: 0 } } .kopf { animation: skill-a .4s 0s both }",
     ".zoom .inhalt { color: var(--text) }",
@@ -613,7 +613,9 @@ _ANFANG_SATZ = ("@keyframes {name}: der Schritt from (oder 0%) braucht genau ein
 def test_anfang_aus_dem_review_abgelehnt() -> None:
     css = ("@keyframes skill-weit { from { transform: translate(120px, -120px) scale(1.5); } }"
            " .punkte li { animation-name: skill-weit; }")
-    assert stilblatt.stilblatt_pruefen(css) == [_ANFANG_SATZ.format(name="skill-weit")]
+    # Regel O3: der Name ohne Fuelle in derselben Regel ist ein zweiter Verstoss, mit eigenem Satz.
+    assert stilblatt.stilblatt_pruefen(css) == [_OHNE_FUELLE_SATZ.format(s=".punkte li"),
+                                                _ANFANG_SATZ.format(name="skill-weit")]
     assert stilblatt.stilblatt_pruefen(css.split(" .punkte")[0]) == [_ANFANG_SATZ.format(name="skill-weit")]
 
 
@@ -649,7 +651,8 @@ def test_sichtbarer_anfang_neben_anderen_saetzen(css: str, saetze: list[str]) ->
 def test_jeder_block_zaehlt() -> None:
     css = ("@keyframes skill-gut { from { opacity: 0 } } @keyframes skill-b { from { opacity: 1 } }"
            " @keyframes skill-c { 0% { transform: scale(1.2) } } .rein { animation-name: skill-gut; }")
-    assert stilblatt.stilblatt_pruefen(css) == [_ANFANG_SATZ.format(name="skill-b"),
+    assert stilblatt.stilblatt_pruefen(css) == [_OHNE_FUELLE_SATZ.format(s=".rein"),     # Regel O3
+                                                _ANFANG_SATZ.format(name="skill-b"),
                                                 _ANFANG_SATZ.format(name="skill-c")]
 
 
@@ -664,6 +667,87 @@ def test_muster_hat_unsichtbaren_anfang() -> None:
     assert sorted(p.name for p in MUSTER_ORDNER.iterdir()) == ["SKILL.md", "herkunft.json", "stil.json",
                                                               "stilblatt.css"]
 
+
+# --- Regel O: die Fuelle haelt den unsichtbaren Anfang ----------------------------------------------------------
+#
+# Waehrend ein Element auf seinen Takt wartet, gilt der Schritt from nur mit Fuelle both oder backwards; mit none
+# oder forwards zeigte es bis zu seinem Takt den normalen Zustand und blinkte dann aus, bevor es einblendet.
+
+_FUELLE_SATZ = ("Regel {s}: {name} braucht als Fülle genau both oder backwards, hier: „{wert}“. Ein Element, das auf "
+                "seinen Takt wartet, muss den unsichtbaren Anfang halten; das tun nur both und backwards.")
+_OHNE_FUELLE_SATZ = ("Regel {s}: animation-name nennt eine Einblendung, aber die Regel setzt selbst keine Fülle "
+                     "(animation-fill-mode both oder backwards, oder die Kurzform mit both oder backwards) nach dem "
+                     "letzten animation: none. Ohne sie gälte none, und ein Element, das auf seinen Takt wartet, "
+                     "zeigte nicht den unsichtbaren Anfang.")
+_KF_A = "@keyframes skill-a { from { opacity: 0 } } "
+
+
+@pytest.mark.parametrize("wert", ["none", "forwards", "both both", "NONE"])
+def test_fuelle_nur_both_oder_backwards(wert: str) -> None:
+    assert stilblatt.stilblatt_pruefen(f".punkte li {{ animation-fill-mode: {wert} }}") == [
+        _FUELLE_SATZ.format(s=".punkte li", name="animation-fill-mode", wert=wert)]
+
+
+@pytest.mark.parametrize("wert", ["both", "backwards"])
+def test_fuelle_both_und_backwards_erlaubt(wert: str) -> None:
+    assert stilblatt.stilblatt_pruefen(f".punkte li {{ animation-fill-mode: {wert} }}") == []
+
+
+@pytest.mark.parametrize("kurz, gefunden", [
+    ("skill-a .4s forwards", "forwards"), ("skill-a .4s ease-out", "keine"), ("skill-a .4s none", "none"),
+    ("skill-a .4s both backwards", "both, backwards"), ("skill-a .4s both both", "both, both"),
+    ("none .4s both", "none, both"), ("skill-a .4s none both", "none, both"), ("skill-a", "keine"),
+])
+def test_kurzform_ohne_haltende_fuelle_abgelehnt(kurz: str, gefunden: str) -> None:
+    assert stilblatt.stilblatt_pruefen(f"{_KF_A}.punkte li {{ animation: {kurz} }}") == [
+        _FUELLE_SATZ.format(s=".punkte li", name="animation", wert=gefunden)]
+
+
+@pytest.mark.parametrize("kurz", ["skill-a .4s ease-out both", "skill-a .4s ease-out backwards", "none",
+                                  "skill-a .4s 0s both", "skill-a both"])
+def test_kurzform_mit_haltender_fuelle_erlaubt(kurz: str) -> None:
+    assert stilblatt.stilblatt_pruefen(f"{_KF_A}.punkte li {{ animation: {kurz} }}") == []
+
+
+def test_name_ohne_fuelle_in_derselben_regel_abgelehnt() -> None:
+    # Der Auftrag nennt .x; .x ist keine erlaubte Klasse, also steht hier ein erlaubter Selektor.
+    css = _KF_A + ".punkte li { animation-name: skill-a; animation-duration: .4s }"
+    assert stilblatt.stilblatt_pruefen(css) == [_OHNE_FUELLE_SATZ.format(s=".punkte li")]
+
+
+@pytest.mark.parametrize("rumpf", [
+    "animation-name: skill-a; animation-duration: .4s; animation-fill-mode: both",
+    "animation-fill-mode: backwards; animation-name: skill-a",
+    "animation: skill-a .4s both; animation-name: skill-a",
+    "animation-name: none",
+    "animation: none",
+])
+def test_name_mit_fuelle_in_derselben_regel_erlaubt(rumpf: str) -> None:
+    assert stilblatt.stilblatt_pruefen(f"{_KF_A}.punkte li {{ {rumpf} }}") == []
+
+
+@pytest.mark.parametrize("css", [
+    _KF_A + ".punkte li { animation-name: skill-a } .punkte li { animation-fill-mode: both }",       # andere Regel, selber Selektor
+    _KF_A + ".punkte li { animation-fill-mode: both; animation: none; animation-name: skill-a }",    # none setzt zurueck
+    _KF_A + ".punkte li { animation: skill-a .4s both; animation: none; animation-name: skill-a }",
+])
+def test_name_ohne_wirksame_fuelle_abgelehnt(css: str) -> None:
+    assert stilblatt.stilblatt_pruefen(css) == [_OHNE_FUELLE_SATZ.format(s=".punkte li")]
+
+
+def test_fuelle_fehler_je_regel_einmal() -> None:
+    css = _KF_A + ".punkte li, .rein { animation-name: skill-a; animation-fill-mode: forwards }"
+    assert stilblatt.stilblatt_pruefen(css) == [
+        _FUELLE_SATZ.format(s=".punkte li, .rein", name="animation-fill-mode", wert="forwards")]
+
+
+def test_muster_haelt_den_anfang() -> None:
+    assert "both; animation-delay: var(--d, 0s);" in _muster_css() and stilblatt.stilblatt_pruefen(_muster_css()) == []
+
+
+def test_keyframes_doku_nennt_regel_n() -> None:
+    doku = " ".join((stilblatt._keyframes_pruefen.__doc__ or "").split())
+    assert "0 bis 1" not in doku and "opacity genau einmal und mit dem Wert 0" in doku
 
 # --- Kontrast -------------------------------------------------------------------------------
 
