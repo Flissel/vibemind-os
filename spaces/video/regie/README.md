@@ -77,7 +77,7 @@ beim Namen genannt.
 - `spaces.video.regie.skills.huelle.szene_html(szene, plan, marke, ton_datei, dauer_s, skill, *, erklaer=None,
   mund_css='') -> str`: HTML einer Szene; mit `skill=None` byte-gleich mit `video_slides.komposition`. Prüft das
   Stilblatt erneut, auch auf Kontrast mit den Farben, die in der Szene wirklich gelten (`SkillFehler`); ein HTML ohne
-  genau ein `</style>` oder ohne lesbare `:root`-Zeile ist ein `ValueError`.
+  genau ein `</style>`, `</body>` und `#szene` oder ohne lesbare `:root`-Zeile ist ein `ValueError`.
 - `spaces.video.regie.skills.huelle.marke_mit_skill(marke, skill) -> dict` und
   `spaces.video.regie.skills.huelle.stilblatt_einsetzen(html, skill) -> str`: die beiden Teile von `szene_html`.
 #### Zuordnung
@@ -237,8 +237,8 @@ nicht gültig nennt, das Logo nie. Das Stilblatt setzt selbst keine Farbe und ke
 `stilblatt.LESBARE_VARIABLEN` (darin die zwölf der Marke, `stilblatt.MARKEN_VARIABLEN`: `--grund`, `--text`,
 `--leise`, `--akzent`, `--akzent-text`, `--auf-akzent`, `--linie`, `--linie-stark`, `--schrift-anzeige`,
 `--schrift-text`, `--gewicht-anzeige`, `--gewicht-text`; dazu den Takt `--d` und weitere der Werkbank) und eigene
-Variablen nach `stilblatt.EIGENE_VARIABLE`, die nur auf eine Farbe der Marke zeigen. Es steht als letzter Block im
-einzigen `<style>` der Szene.
+Variablen nach `stilblatt.EIGENE_VARIABLE`, die nur auf eine Farbe der Marke zeigen. In der Szene steht es nur
+kodiert an `#szene`; ein festes Lade-Skript vor `</body>` hängt es zur Laufzeit hinter den Stil der Werkbank.
 
 **Was ein Stilblatt darf** (`stilblatt.py` entscheidet): Farben nur als Variablen der Marke unter den Regeln des
 Kontrasts (Text, Grund, Rahmenfarbe, Unterstreichung), Unterstreichung, Kursivschrift, runde Ecken, einen Rahmen der

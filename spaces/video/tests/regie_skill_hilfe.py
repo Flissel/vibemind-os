@@ -8,6 +8,7 @@ des Betreibers.
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
 import wave
@@ -17,7 +18,8 @@ from typing import Any
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills.ablage import bildpruefung_ordner, freigaben_datei, skills_ordner
 from spaces.video.regie.skills.bildpruefung import (ABSOLUTE_BEFUNDE, MARKER, MARKER_STREIFEN, PROBE_FOLIEN,
-                                                    PRUEF_VERSION, STILBLATT_ATTRIBUT, ersatzwerte_wirken,
+                                                    PRUEF_VERSION, SKILL_STIL_ATTRIBUT, STILBLATT_ATTRIBUT,
+                                                    ersatzwerte_wirken,
                                                     marke_summe, pruefstand, werkbank_summe)
 from spaces.video.regie.skills.skill import (GEPRUEFTE_DATEIEN, MUSTER_SKILL, SkillFehler, pruefsumme_berechnen,
                                              skill_laden)
@@ -47,7 +49,7 @@ PRUEF_MARKEN = ("allgemein", "firma-a", "firma-b", "firma-c", "musterfirma")
 
 
 def bestandene_folie(schluessel: str, *, mit_stilblatt: bool = True, ersatz: bool = True) -> dict:
-    """Ein Eintrag in ``folien`` wie von einer bestandenen Probe (Form der ``PRUEF_VERSION`` 6): Skript in jedem
+    """Ein Eintrag in ``folien`` wie von einer bestandenen Probe (Form seit ``PRUEF_VERSION`` 6): Skript in jedem
     faelligen Render gelaufen, kein Befund. ``mit_stilblatt``: der Skill hat ein Stilblatt (dann lief auch der
     Vergleich ohne Block, und der Rahmen ist gleich; sonst ``None`` fuer beides); ``ersatz``: die Ersatzwerte wirken
     (dann lief auch Render A der Marke allein, und ``ersatzwerte`` nennt in B und A keinen Befund; sonst ``None``).
@@ -181,15 +183,55 @@ MAGENTA = (255, 0, 255)
 GRUEN = (0, 255, 0)
 RAHMEN_WERT = 50              # jedes Byte eines Rahmen-Bereichs; "anders" ist RAHMEN_WERT + 10 (ueber der Toleranz)
 _FOLIE_IM_HTML = re.compile(r'class="clip schritt v([0-2]) t-([a-z]+)"')
-_SKILL_IM_HTML = "/* skill: "
+_SKILL_STIL_IM_HTML = re.compile(rf'<div id="szene" (?:{STILBLATT_ATTRIBUT}="(?:ja|nein)" )?'
+                                 rf'{SKILL_STIL_ATTRIBUT}="([^"]*)" ')
+
+
+def skill_stil(html: str) -> str | None:
+    """Der Stil des Skills, wie das Lade-Skript ihn einsetzt: das Datenattribut an #szene dekodiert (Base64, UTF-8);
+    ``None``, wenn die Seite keins traegt."""
+    treffer = _SKILL_STIL_IM_HTML.findall(html)
+    if not treffer:
+        return None
+    (wert,) = treffer
+    return base64.b64decode(wert, validate=True).decode("utf-8")
+
+
+# --- HyperFrames schreibt beim Rendern die <style>-Bloecke im Kopf um (Befund der Abnahme, Weg A) -------------------
+
+# Die vier Bloecke, die HyperFrames selbst einfuegt (Attribute wie im Befund; der Inhalt ist hier nur ein Platzhalter)
+HF_ATTRIBUTE = ("data-hyperframes-text-rendering", "data-hyperframes-deterministic-fonts",
+                "data-hf-hidden-clip-contents", "data-hf-first-paint")
+_HF_INHALT = {"data-hyperframes-text-rendering": "body { text-rendering: geometricPrecision; }",
+              "data-hyperframes-deterministic-fonts": "* { font-synthesis: none; }",
+              "data-hf-hidden-clip-contents": ".clip[hidden] * { visibility: hidden; }",
+              "data-hf-first-paint": "html { background: transparent; }"}
+_STIL_BLOCK = re.compile(r"<style([^>]*)>(.*?)</style>", re.S)
+_STIL_ANFANG = re.compile(r"<style\b[^>]*>")
+_ID_ATTRIBUT = re.compile(r"""\s+id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
+
+
+def wie_hyperframes(html: str) -> str:
+    """Stellt nach, was HyperFrames beim Rendern mit dem Kopf der Seite macht: jedes ``<style>`` verliert seine
+    ``id``, alle ``<style>`` im Kopf werden zu einem zusammengelegt, und die vier eigenen Bloecke (``HF_ATTRIBUTE``)
+    kommen dazu. Der Rest der Seite (``#szene``, Skripte) bleibt Byte fuer Byte."""
+    html = _STIL_ANFANG.sub(lambda m: _ID_ATTRIBUT.sub("", m.group(0)), html)
+    ende = html.index("</head>")
+    kopf, rest = html[:ende], html[ende:]
+    texte = [inhalt for _, inhalt in _STIL_BLOCK.findall(kopf)]
+    kopf = _STIL_BLOCK.sub("", kopf)
+    eigene = "".join(f"<style {name}>{_HF_INHALT[name]}</style>\n" for name in HF_ATTRIBUTE)
+    return kopf + "<style>" + "\n".join(texte) + "</style>\n" + eigene + rest
 
 
 class RendererAttrappe:
     """Renderer fuer Probe-Tests: schreibt leere Dateien, startet nichts und liefert die Markerleiste und die Bereiche
-    des Rahmens aus Tabellen. Jeder Render ist ``mit`` (das HTML traegt den Block eines Skills, auch einen leeren),
-    ``ohne`` (der Vergleichsrender ohne Skill, B) oder ``marke`` (Render A, die Marke allein). Ohne Skill ist ein
-    Render ``ohne``, wenn der letzte Render ``mit`` derselben Folie ein Stilblatt trug und danach noch kein ``ohne``
-    kam, oder wenn die Folie noch keinen Render ``mit`` hatte (ein Test, der ``folie_messen`` selbst ruft); sonst
+    des Rahmens aus Tabellen. Jeder Render ist ``mit`` (der Render mit dem Skill), ``ohne`` (der Vergleichsrender ohne
+    Skill, B) oder ``marke`` (Render A, die Marke allein). Die Probe rendert je Folie zuerst ``mit``, dann, wenn
+    faellig, ``ohne`` und ``marke``: Ein Render ist ``mit``, wenn sein HTML den Stil eines Skills traegt
+    (``STILBLATT_ATTRIBUT="ja"``) oder wenn er der erste einer Folie ist (der Render davor galt einer anderen Folie,
+    oder es ist der erste ueberhaupt; so auch bei einem Skill mit leerem Stilblatt, dessen Seite keinen Stil traegt).
+    Sonst ist er ``ohne``, wenn der Render ``mit`` dieser Folie einen Stil trug und noch kein ``ohne`` kam, und sonst
     ``marke``. Er kennt die Folie am HTML: ``<vorlage>-v<layout>`` aus der Klasse des Schritts.
 
     Jede Tabelle nimmt als Folie entweder den Schluessel ``<vorlage>-v<layout>`` (nur diese Folie) oder den Namen der
@@ -225,6 +267,7 @@ class RendererAttrappe:
         self._art = ""
         self._mit_block: dict[str, bool] = {}
         self._ohne_da: set[str] = set()
+        self._letzte_folie: str | None = None
 
     def _namen(self) -> tuple[str, str]:
         return self._folie, self._vorlage
@@ -241,11 +284,16 @@ class RendererAttrappe:
         treffer = _FOLIE_IM_HTML.search(html)
         self._vorlage = treffer.group(2)
         self._folie = f"{treffer.group(2)}-v{treffer.group(1)}"
-        if _SKILL_IM_HTML in html:
+        mit_stil = f'{STILBLATT_ATTRIBUT}="ja"' in html
+        if mit_stil != (skill_stil(html) is not None):
+            raise AssertionError("STILBLATT_ATTRIBUT passt nicht zum Stil des Skills im HTML")
+        erste = self._folie != self._letzte_folie
+        self._letzte_folie = self._folie
+        if mit_stil or erste:
             self._art = "mit"
-            self._mit_block[self._folie] = f'{STILBLATT_ATTRIBUT}="ja"' in html
+            self._mit_block[self._folie] = mit_stil
             self._ohne_da.discard(self._folie)
-        elif self._mit_block.get(self._folie, True) and self._folie not in self._ohne_da:
+        elif self._mit_block.get(self._folie, False) and self._folie not in self._ohne_da:
             self._art = "ohne"
             self._ohne_da.add(self._folie)
         else:

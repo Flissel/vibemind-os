@@ -1,9 +1,11 @@
-"""Stilblatt-Huelle um ``video_slides.komposition``: Marke gewinnt, Stilblatt am Ende des Stils, ohne Skill nichts.
+"""Stilblatt-Huelle um ``video_slides.komposition``: Marke gewinnt, Stilblatt kodiert an #szene und zur Laufzeit
+eingesetzt (Lade-Skript), ohne Skill nichts.
 
 Kein Modell, kein Netz, kein Rendern: ``komposition`` baut nur Text.
 """
 from __future__ import annotations
 
+import base64
 import copy
 import dataclasses
 import re
@@ -14,7 +16,8 @@ import pytest
 
 from spaces.marketing.claw import video_slides
 from spaces.video.regie.skills import huelle
-from spaces.video.regie.skills.huelle import marke_mit_skill, stilblatt_einsetzen, szene_html
+from spaces.video.regie.skills.bildpruefung import SKILL_STIL_ATTRIBUT, SKILL_STIL_ID
+from spaces.video.regie.skills.huelle import marke_mit_skill, stil_lader, stilblatt_einsetzen, szene_html
 from spaces.video.regie.skills.skill import MUSTER_SKILL, Skill, SkillFehler, skill_laden
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren
 
@@ -88,33 +91,106 @@ def test_ohne_skill_kopie_der_marke() -> None:
     assert ergebnis == marke and ergebnis is not marke
 
 
-# --- Stilblatt am Ende des Stils --------------------------------------------------------------
+# --- Stil des Skills kodiert an #szene, zur Laufzeit eingesetzt (Weg A, Pruef-Version 7) -------
+
+_SZENE = '<div id="szene" '
+_KODIERT = re.compile(rf'<div id="szene" {SKILL_STIL_ATTRIBUT}="([^"]*)" ')
+_BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
+_STIL = re.compile(r"<style([^>]*)>(.*?)</style>", re.S)
 
 
-def test_stilblatt_steht_einmal_am_ende_des_stils() -> None:
+def _kodiert(html: str) -> str:
+    (wert,) = _KODIERT.findall(html)
+    return wert
+
+
+def _mit_skill(html: str, s: Skill) -> str:
+    """Was die Huelle aus dem HTML der Werkbank macht: Datenattribut an #szene, Lade-Skript vor ``</body>``."""
+    kodiert = base64.b64encode(_block(s).encode("utf-8")).decode("ascii")
+    return (html.replace(_SZENE, f'{_SZENE}{SKILL_STIL_ATTRIBUT}="{kodiert}" ', 1)
+            .replace("</body>", stil_lader() + "\n</body>", 1))
+
+
+def test_stilblatt_steht_nur_kodiert_an_szene() -> None:
     s = _muster()
     html = _html({}, s)
-    marker = "/* skill: muster-erklaer */"
-    assert html.count(marker) == 1
-    assert html.count("</style>") == 1
-    assert html.index(".wurzel {") < html.index(marker) < html.index("</style>")
-    assert html.index(_block(s)) + len(_block(s)) == html.index("</style>")
+    wert = _kodiert(html)
+    assert _BASE64.fullmatch(wert) and len(wert) % 4 == 0
+    assert base64.b64decode(wert, validate=True).decode("utf-8") == _block(s)
+    assert html.count(f'{SKILL_STIL_ATTRIBUT}="') == 1 and html.count(_SZENE) == 1
+    assert "/* skill:" not in html and "skill-auf" not in html                      # nichts im Klartext
+    assert html.count("</style>") == 1 and html.count("<style") == 1                 # nur der Stil der Werkbank
+    assert f'id="{SKILL_STIL_ID}"' not in html
+
+
+def test_text_des_stils_der_werkbank_bleibt_ohne_skill_block() -> None:
+    s = _muster()
+    werkbank = video_slides.komposition({"nr": 1}, _plan(["titel", "stichpunkte"]), marke_mit_skill({}, s),
+                                        "ton.wav", 6.0)
+    assert _STIL.findall(_html({}, s)) == _STIL.findall(werkbank)
+
+
+def test_lade_skript_direkt_vor_body_ende() -> None:
+    html = _html({}, _muster())
+    lader = stil_lader()
+    assert html.count(lader) == 1 and html.count("</body>") == 1
+    assert html.index(lader) + len(lader) + 1 == html.index("</body>")
+    assert html.index(_SZENE) < html.index(lader)
+
+
+def test_lade_skript_ist_fester_text() -> None:
+    lader = stil_lader()
+    assert lader == stil_lader() and lader.startswith("<script>\n") and lader.endswith("\n</script>")
+    innen = lader[len("<script>"):-len("</script>")]
+    assert "<" not in innen and "__" not in innen
+    assert f'"{SKILL_STIL_ATTRIBUT}"' in innen and f'"{SKILL_STIL_ID}"' in innen
+    assert 'document.getElementById("szene")' in innen and "getAttribute(" in innen
+    assert "/^[A-Za-z0-9+\\/]*={0,2}$/" in innen and "atob(" in innen and "TextDecoder" in innen
+    assert 'createElement("style")' in innen and ".id = " in innen and "document.head.appendChild(" in innen
+    assert innen.count("throw new Error(") >= 1 and '"use strict"' in innen
+    for verboten in ("http", "://", "url(", "@import", "eval(", "innerHTML", "Function(", "insertBefore",
+                     "styleSheets", ".disabled"):
+        assert verboten not in innen, verboten
+
+
+def test_lade_skript_ohne_werte_aus_dem_skill(tmp_path: Path) -> None:
+    a, b = _muster(), _kopie(tmp_path, akzent="#22AA66")
+    b = dataclasses.replace(b, stilblatt=".rein { animation-name: none; }")
+    for s in (a, b):
+        html = _html({}, s)
+        assert html.count(stil_lader()) == 1                    # dasselbe Lade-Skript fuer jeden Skill
+        assert s.stilblatt not in html and s.name not in html   # Name und Stilblatt nur kodiert
+    assert _kodiert(_html({}, a)) != _kodiert(_html({}, b))
 
 
 @pytest.mark.parametrize("fall", ["dunkel_ohne_rahmen", "hell_mit_akzent", "erklaer_nr2_blende"])
-def test_mit_voller_marke_ist_das_stilblatt_der_einzige_unterschied(fall: str) -> None:
+def test_mit_voller_marke_sind_attribut_und_lade_skript_der_einzige_unterschied(fall: str) -> None:
     s = _muster()
     szene, vorlagen, _, erklaer, mund_css = _FAELLE[fall]
     ohne = video_slides.komposition(szene, _plan(vorlagen), _VOLLE_MARKE, "ton.wav", 6.0, erklaer=erklaer,
                                     mund_css=mund_css)
     mit = _html(_VOLLE_MARKE, s, fall)
-    assert mit == ohne.replace("</style>", _block(s) + "</style>")
+    assert mit == _mit_skill(ohne, s)
 
 
-def test_hell_steht_das_stilblatt_nach_der_hellen_regel() -> None:
+def test_hell_bleibt_die_helle_regel_im_stil_der_werkbank() -> None:
     s = _muster()
     html = _html({"grund_art": "hell"}, s)
-    assert html.index(video_slides.HELL_CSS) < html.index("/* skill: muster-erklaer */")
+    ((_, css),) = _STIL.findall(html)
+    assert video_slides.HELL_CSS in css and "/* skill:" not in css
+    assert base64.b64decode(_kodiert(html)).decode("utf-8") == _block(s)
+
+
+@pytest.mark.parametrize("leer", ["", " \n", "\n\t  \n"])
+@pytest.mark.parametrize("fall", ["dunkel_ohne_rahmen", "hell_mit_akzent", "erklaer_nr2_blende"])
+def test_stilblatt_nur_leerraum_byte_gleich(fall: str, leer: str) -> None:
+    s = dataclasses.replace(_muster(), stilblatt=leer)
+    szene, vorlagen, marke, erklaer, mund_css = _FAELLE[fall]
+    erwartet = video_slides.komposition(szene, _plan(vorlagen), marke_mit_skill(marke, s), "ton.wav", 6.0,
+                                        erklaer=erklaer, mund_css=mund_css)
+    html = _html(marke, s, fall)
+    assert html == erwartet
+    assert SKILL_STIL_ATTRIBUT not in html and stil_lader() not in html
 
 
 # --- die Marke gewinnt ------------------------------------------------------------------------
@@ -223,6 +299,30 @@ def test_spitze_klammer_wird_nie_eingesetzt(monkeypatch: pytest.MonkeyPatch) -> 
     html = video_slides.komposition({"nr": 1}, _plan(["titel"]), {}, "ton.wav", 3.0)
     with pytest.raises(SkillFehler, match="enthält <"):
         stilblatt_einsetzen(html, s)
+
+
+@pytest.mark.parametrize("stilblatt", [".rein { opacity: 1; } </script", ".rein { opacity: 1; } </style",
+                                       ".rein { opacity: 1; } </template", ".rein { opacity: 1; } <",
+                                       "</SCRIPT><script>", ".a::after { content: '<' }"])
+def test_kein_ausbruch_aus_dem_behaelter(stilblatt: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(huelle, "stilblatt_pruefen", lambda css: [])
+    monkeypatch.setattr(huelle, "kontrast_pruefen", lambda css, aussehen: [])
+    s = dataclasses.replace(_muster(), stilblatt=stilblatt)
+    html = video_slides.komposition({"nr": 1}, _plan(["titel"]), {}, "ton.wav", 3.0)
+    with pytest.raises(SkillFehler, match="enthält <"):
+        stilblatt_einsetzen(html, s)
+
+
+@pytest.mark.parametrize("kaputt", [
+    lambda h: h.replace("</body>", ""),
+    lambda h: h.replace("</body>", "</body></body>"),
+    lambda h: h.replace('<div id="szene" ', '<div id="buehne" '),
+    lambda h: h.replace('<div id="szene" ', '<div id="szene" ><div id="szene" ', 1),
+], ids=["ohne-body-ende", "zwei-body-enden", "ohne-szene", "zwei-szenen"])
+def test_body_ende_und_szene_genau_einmal(kaputt: Any) -> None:
+    html = kaputt(video_slides.komposition({"nr": 1}, _plan(["titel"]), {}, "ton.wav", 3.0))
+    with pytest.raises(ValueError):
+        stilblatt_einsetzen(html, _muster())
 
 
 @pytest.mark.parametrize("ersatz", ["", ":root { --grund: #0D1117; }", ":root { --akzent: blau; --grund: #0D1117; }"])

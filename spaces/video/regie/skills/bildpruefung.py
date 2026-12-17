@@ -63,8 +63,11 @@ from .stilblatt import KONTRAST_MIN
 # video_slides.py, huelle.py). 4: womit.skript deckt auch PRUEF_CODE; die Textpruefung streicht Ausrichtung und
 # Zeiten ueber den Takt der Werkbank. 5: PRUEF_CODE mit bildpruefung.py; jede Einblendung beginnt unsichtbar
 # (Regel N). 6: die Wirkung der Ersatzwerte des Skills wird gemessen (Render A der Marke allein), jeder Skill, der das
-# Bild aendert, braucht ein Ergebnis. Ein Ergebnis einer aelteren Version fehlt.
-PRUEF_VERSION = 6
+# Bild aendert, braucht ein Ergebnis. 7: der Stil des Skills steht kodiert an #szene (SKILL_STIL_ATTRIBUT) und wird
+# erst zur Laufzeit vom Lade-Skript der Huelle eingesetzt, in der Probe wie im echten Video (Befund der Abnahme:
+# HyperFrames schreibt beim Rendern die <style>-Bloecke im Kopf um, die id des Blocks ging verloren, "lief" fehlte).
+# Ein Ergebnis einer aelteren Version fehlt.
+PRUEF_VERSION = 7
 ERGEBNIS_DATEI = "ergebnis.json"
 ERGEBNIS_MAX_BYTES = 256 * 1024
 GRUND_MAX = 200
@@ -104,8 +107,14 @@ MARKER_KLASSE = "probe-marker"                         # nicht in stilblatt.ERLA
 UEBERLAUF_SPIEL_PX = 2          # Ueberlauf zaehlt ab mehr als 2 px, und mit Skill um mehr als 2 px weiter als ohne
 KONTRAST_SPIEL = 0.05           # mit Skill unter KONTRAST_MIN und um mehr als 0.05 niedriger als ohne
 RAHMEN_SPIEL_PX = 0.5           # ein Element des Rahmens verschiebt oder vergroessert sich um mehr als 0.5 px
-SKILL_STIL_ID = "probe-skill"                  # <style id=...> mit dem Block des Skills (probe.probe_html)
-STILBLATT_ATTRIBUT = "data-probe-stilblatt"    # an #szene: "ja" mit Block des Skills, sonst "nein"
+# Der Stil des Skills steht nie als Block in der Seite, sondern nur kodiert an #szene: Base64 (Standard-Alphabet, mit
+# "=") des UTF-8-Texts "\n/* skill: <name> */\n<stilblatt>\n" im Attribut SKILL_STIL_ATTRIBUT
+# (huelle.stilblatt_einsetzen).
+# Das Lade-Skript der Huelle (huelle.stil_lader) legt daraus zur Laufzeit das Stilelement mit der id SKILL_STIL_ID an,
+# am Ende des Kopfs; das Pruefskript sucht den Block nur ueber diese id.
+SKILL_STIL_ATTRIBUT = "data-skill-stil"
+SKILL_STIL_ID = "probe-skill"
+STILBLATT_ATTRIBUT = "data-probe-stilblatt"    # an #szene (probe.probe_html): "ja" mit Stil des Skills, sonst "nein"
 # Rahmen der Werkbank: Kopfzeile, Schild, Stufen, Leuchtlinie, Fortschritt, Figur, Blende
 RAHMEN_AUSWAHL = (".kopfzeile", ".schild", ".stufen", ".leuchtlinie", ".fortschritt", ".figur", ".figurname",
                   ".blende")
@@ -347,7 +356,10 @@ _SKRIPT_QUELLE = r"""
      auf dem Weg ein background-image, ist der Kontrast nicht bestimmbar: das gilt als durchgefallen.
    - rahmen: bleibt aus (es gibt nichts zu vergleichen).
 
-   "ja": das Stilblatt des Skills steht im eigenen <style id=SKILL_STIL_ID> direkt nach dem Stil der Werkbank. Jedes
+   "ja": das Stilblatt des Skills steht als eigenes Stilelement mit der id SKILL_STIL_ID am Ende des Kopfs, nach dem
+   Stil der Werkbank. In der Seite steht es nur kodiert an #szene; angelegt hat es das Lade-Skript der Huelle, das vor
+   diesem Skript laeuft (so uebersteht es, dass HyperFrames die Bloecke im Kopf umschreibt). Gesucht wird es nur ueber
+   diese id, nie ueber seinen Inhalt; kein anderer Block wird abgeschaltet. Jedes
    Element wird zweimal in derselben Seite gemessen: erst mit abgeschaltetem Block (disabled), dann wieder mit ihm.
    Ein Befund ist nur gesetzt, wenn der Skill ein Element schlechter macht, als es ohne ihn ist. Schlechter heisst
    auch Lage und Sichtbarkeit, nicht nur Kontrast:

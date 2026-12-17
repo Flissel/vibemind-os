@@ -28,20 +28,22 @@ from spaces.video.regie.skills.bildpruefung import (BEFUNDE, KONTRAST_SPIEL, MAR
                                                     PROBE_LAYOUTS, PRUEF_VERSION, RAHMEN_ANTEIL_MAX, RAHMEN_AUSWAHL,
                                                     RAHMEN_BEREICHE,
                                                     RAHMEN_EIGENSCHAFTEN, RAHMEN_KANAL_TOLERANZ, RAHMEN_SPIEL_PX,
-                                                    SKILL_STIL_ID, STILBLATT_ATTRIBUT, UEBERLAUF_SPIEL_PX,
+                                                    SKILL_STIL_ATTRIBUT, SKILL_STIL_ID, STILBLATT_ATTRIBUT,
+                                                    UEBERLAUF_SPIEL_PX,
                                                     bereich_gleich, bild_freigabe, bild_stand, ergebnis_ordner,
                                                     ist_gesetzt, marke_summe, pruefskript, pruefstand,
                                                     werkbank_summe)
 from spaces.video.regie.skills.freigabe import freigabe_stand
-from spaces.video.regie.skills.huelle import marke_mit_skill, szene_html
+from spaces.video.regie.skills.huelle import marke_mit_skill, stil_lader, szene_html
 from spaces.video.regie.skills.probe import (PROBE_DAUER_S, PROBE_ERKLAER, STANDBILD_BEI_S, probe_folien, probe_html,
                                              probe_inhalt, probe_szene)
 from spaces.video.regie.skills.skill import GEPRUEFTE_DATEIEN, MUSTER_SKILL, Skill, skill_laden
 from spaces.video.regie.skills.stilblatt import ERLAUBTE_KLASSEN, KONTRAST_MIN
 from spaces.video.regie.skills.zuordnung import (Zuordnung, ZuordnungFehler, aussehen_waehlen, freigegebene_skills,
                                                  nicht_nutzbar, stand_hindernis, zuordnen)
-from spaces.video.tests.regie_skill_hilfe import (MAGENTA, RendererAttrappe, bestandene_folien, bild_bestanden,
-                                                  freigabe_eintragen, skill_kopieren)
+from spaces.video.tests.regie_skill_hilfe import (HF_ATTRIBUTE, MAGENTA, RendererAttrappe, bestandene_folien,
+                                                  bild_bestanden, freigabe_eintragen, skill_kopieren, skill_stil,
+                                                  wie_hyperframes)
 
 FREI = "freigegeben"
 VORLAGEN = list(video_slides.VORLAGEN)
@@ -233,7 +235,7 @@ def test_pruefsumme_ohne_herkunft_und_fremde_dateien(tmp_path: Path) -> None:
 
 
 def test_konstanten() -> None:
-    assert PRUEF_VERSION == 6
+    assert PRUEF_VERSION == 7
     assert PROBE_LAYOUTS == (0, 1, 2) and len(FOLIEN) == 27 == len(set(FOLIEN))
     assert FOLIEN == [f for _, _, f in _PAARE] and bildpruefung.folie_schluessel("agenda", 1) == "agenda-v1"
     assert MARKER == {"ueberlauf": (12, 12), "ausserhalb": (36, 12), "verdeckt": (60, 12), "kontrast": (84, 12),
@@ -244,6 +246,7 @@ def test_konstanten() -> None:
     assert (RAHMEN_KANAL_TOLERANZ, RAHMEN_ANTEIL_MAX) == (8, 0.001)
     assert (UEBERLAUF_SPIEL_PX, KONTRAST_SPIEL, RAHMEN_SPIEL_PX) == (2, 0.05, 0.5)
     assert (SKILL_STIL_ID, STILBLATT_ATTRIBUT) == ("probe-skill", "data-probe-stilblatt")
+    assert SKILL_STIL_ATTRIBUT == "data-skill-stil"
     assert "probe-marker" not in ERLAUBTE_KLASSEN
     assert RAHMEN_AUSWAHL == (".kopfzeile", ".schild", ".stufen", ".leuchtlinie", ".fortschritt", ".figur",
                               ".figurname", ".blende")
@@ -573,20 +576,25 @@ def _einzeln(v: str, s: Skill | None, marke: dict) -> str:
     return szene_html(probe_szene(0), plan, marke, "ton.wav", PROBE_DAUER_S, s, erklaer=dict(PROBE_ERKLAER))
 
 
+_KODIERT = re.compile(rf' {SKILL_STIL_ATTRIBUT}="([^"]*)" ')
+
+
 @pytest.mark.parametrize("vorlage", VORLAGEN)
-def test_probe_html_eigener_block_fuer_das_stilblatt(vorlage: str) -> None:
+def test_probe_html_und_echtes_video_gehen_denselben_weg(vorlage: str) -> None:
+    """Probe und echtes Video (``szene_html``): dasselbe Datenattribut, dasselbe Lade-Skript; die Probe setzt nur
+    ``STILBLATT_ATTRIBUT`` und danach das Pruefskript."""
     s = skill_laden(MUSTER_SKILL)
     marke = {"akzent": "#123456"}
     html = probe_html(vorlage, s, marke)
     einzeln = _einzeln(vorlage, s, marke)
-    (attribute, css), = _STIL.findall(einzeln)
-    (attr_werkbank, css_werkbank), (attr_skill, css_skill) = _STIL.findall(html)
-    assert attr_werkbank == attribute and attr_skill == f' id="{SKILL_STIL_ID}"'
-    assert css_werkbank + css_skill == css and css_skill == f"\n/* skill: {s.name} */\n{s.stilblatt}\n"
-    assert '</style><style id="probe-skill">' in html                     # direkt nach dem Stil der Werkbank
-    assert html.count(f'<div id="szene" {STILBLATT_ATTRIBUT}="ja" ') == 1
-    zurueck = (html.replace('</style><style id="probe-skill">', "").replace(f' {STILBLATT_ATTRIBUT}="ja"', "")
-               .replace(pruefskript() + "\n", ""))
+    assert _KODIERT.findall(html) == _KODIERT.findall(einzeln) and len(_KODIERT.findall(html)) == 1
+    assert skill_stil(html) == skill_stil(einzeln) == f"\n/* skill: {s.name} */\n{s.stilblatt}\n"
+    assert html.count(stil_lader()) == 1 == einzeln.count(stil_lader())
+    assert html.index(stil_lader()) < html.index(pruefskript()) < html.index("</body>")   # Lade-Skript zuerst
+    assert _STIL.findall(html) == _STIL.findall(einzeln) and len(_STIL.findall(html)) == 1
+    assert "/* skill:" not in _STIL.findall(html)[0][1] and f'id="{SKILL_STIL_ID}"' not in html
+    assert html.count(f'<div id="szene" {STILBLATT_ATTRIBUT}="ja" {SKILL_STIL_ATTRIBUT}="') == 1
+    zurueck = html.replace(f' {STILBLATT_ATTRIBUT}="ja"', "").replace(pruefskript() + "\n", "")
     assert zurueck == einzeln
 
 
@@ -594,11 +602,63 @@ def test_probe_html_ohne_block() -> None:
     s = skill_laden(MUSTER_SKILL)
     ohne = probe_html("titel", None, marke_mit_skill({}, s))
     assert f'<div id="szene" {STILBLATT_ATTRIBUT}="nein" ' in ohne and f'id="{SKILL_STIL_ID}"' not in ohne
-    assert len(_STIL.findall(ohne)) == 1
+    assert len(_STIL.findall(ohne)) == 1 and SKILL_STIL_ATTRIBUT not in ohne and stil_lader() not in ohne
     leer = dataclasses.replace(s, stilblatt=" \n")                          # Skill ohne Stilblatt: einmal, absolut
     html = probe_html("titel", leer)
     assert f'{STILBLATT_ATTRIBUT}="nein"' in html and f'id="{SKILL_STIL_ID}"' not in html
-    assert len(_STIL.findall(html)) == 1
+    assert len(_STIL.findall(html)) == 1 and SKILL_STIL_ATTRIBUT not in html and stil_lader() not in html
+
+
+def test_ja_genau_dann_wenn_das_datenattribut_gesetzt_ist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``probe_html`` entscheidet "ja" am HTML, nicht am Skill: fehlt das Datenattribut, ist es "nein"."""
+    s = skill_laden(MUSTER_SKILL)
+    echt = probe.szene_html
+
+    def ohne_attribut(*args: Any, **kwargs: Any) -> str:
+        return _KODIERT.sub(" ", echt(*args, **kwargs))
+
+    assert f'{STILBLATT_ATTRIBUT}="ja"' in probe_html("titel", s)
+    monkeypatch.setattr(probe, "szene_html", ohne_attribut)
+    assert f'{STILBLATT_ATTRIBUT}="nein"' in probe_html("titel", s)
+
+
+# --- HyperFrames schreibt die <style>-Bloecke im Kopf um (Befund der Abnahme) -------------------------------------
+
+
+@pytest.mark.parametrize("layout", PROBE_LAYOUTS)
+@pytest.mark.parametrize("vorlage", VORLAGEN)
+def test_umschreiben_durch_hyperframes_laesst_attribut_und_skripte_stehen(vorlage: str, layout: int) -> None:
+    s = skill_laden(MUSTER_SKILL)
+    html = probe_html(vorlage, s, None, layout)
+    neu = wie_hyperframes(html)
+    kopf = neu[:neu.index("</head>")]
+    bloecke = _STIL.findall(kopf)
+    assert len(bloecke) == 1 + len(HF_ATTRIBUTE) and all(f"<style {a}>" in kopf for a in HF_ATTRIBUTE)
+    assert "id=" not in "".join(attr for attr, _ in bloecke)                 # keine id ueberlebt
+    assert neu != html
+    # Datenattribut, Lade-Skript und Pruefskript sind danach unveraendert da, in derselben Reihenfolge
+    assert _KODIERT.findall(neu) == _KODIERT.findall(html) and skill_stil(neu) == skill_stil(html)
+    assert neu.count(stil_lader()) == 1 and neu.count(pruefskript()) == 1
+    assert neu.index(stil_lader()) < neu.index(pruefskript()) < neu.index("</body>")
+    assert neu[neu.index("</head>"):] == html[html.index("</head>"):]
+    # Den Block mit der id gibt es in keiner der beiden Seiten als Text: er entsteht erst zur Laufzeit
+    assert f'id="{SKILL_STIL_ID}"' not in html and f'id="{SKILL_STIL_ID}"' not in neu
+
+
+def test_pruefskript_sucht_den_block_nur_ueber_die_id_des_lade_skripts() -> None:
+    innen = _innen()
+    lader = stil_lader()
+    # das Lade-Skript setzt genau diese id an das Stilelement, das es ans Ende des Kopfs haengt
+    assert f'var ID = "{SKILL_STIL_ID}";' in lader and "stil.id = ID;" in lader
+    assert "document.head.appendChild(stil);" in lader
+    # das Pruefskript sucht ihn nur ueber diese id: kein Suchen nach Inhalt oder Art, kein Abschalten anderer Bloecke
+    assert innen.count("getElementById(SKILL_STIL_ID)") == 1
+    for verboten in ("styleSheets", "getElementsByTagName", 'querySelectorAll("style', "querySelector(\"style",
+                     "/* skill:", "textContent.indexOf", "innerHTML", "SKILL_STIL_ATTRIBUT", "data-skill-stil"):
+        assert verboten not in innen, verboten
+    assert set(re.findall(r"(\w+)\.disabled", innen)) == {"block"}
+    assert re.findall(r"(\w+)\.textContent", innen) == ["vorlaeufig"]
+    assert "<style" not in innen
 
 
 # --- Probe mit und ohne Stilblatt -------------------------------------------------------------
@@ -1225,8 +1285,9 @@ _SELTSAM: dict[str, tuple[Any, str]] = {
     "version-3": ({"version": 3}, _FEHLT),                   # Pruefversion 3: womit.skript ohne den Code der Probe
     "version-4": ({"version": 4}, _FEHLT),                   # Pruefversion 4: ohne bildpruefung.py, ohne Regel N
     "version-5": ({"version": 5}, _FEHLT),                   # Pruefversion 5: ohne Render A der Marke allein
-    "version-7": ({"version": 7}, _FEHLT),
-    "version-float": ({"version": 6.0}, _FEHLT),
+    "version-6": ({"version": 6}, _FEHLT),                   # Pruefversion 6: Block des Skills als <style> im HTML
+    "version-8": ({"version": 8}, _FEHLT),
+    "version-float": ({"version": 7.0}, _FEHLT),
     "pruefsumme-zahl": ({"pruefsumme": 123}, _FEHLT),
     "pruefsumme-leer": ({"pruefsumme": ""}, _FEHLT),
     "pruefsumme-fehlt": ({"pruefsumme": None}, _FEHLT),
@@ -1931,11 +1992,12 @@ def test_pruefcode_unlesbar_ist_nie_frei(tmp_path: Path, pruef_kopie: dict[str, 
     assert r.aufrufe == [] and ergebnis["bestanden"] is False and "Stand der Prüfung" in ergebnis["fehler"][0]
 
 
-@pytest.mark.parametrize("version", [3, 4, 5])
+@pytest.mark.parametrize("version", [3, 4, 5, 6])
 def test_ergebnis_einer_aelteren_version_ist_nie_frei(tmp_path: Path, version: int) -> None:
     """Version 3 kannte den Code der Probe nicht, Version 4 weder bildpruefung.py noch die Regel N (unsichtbarer
-    Anfang), Version 5 nicht die Wirkung der Ersatzwerte (Render A); auch mit sonst gleichem Pruefstand zaehlt ein
-    solches Ergebnis nie."""
+    Anfang), Version 5 nicht die Wirkung der Ersatzwerte (Render A), Version 6 setzte den Block des Skills als
+    ``<style>`` ins HTML (HyperFrames nahm ihm die id); auch mit sonst gleichem Pruefstand zaehlt ein solches Ergebnis
+    nie."""
     s = _kopie(tmp_path)
     _ziel(s).mkdir(parents=True)
     _ergebnis_datei(s).write_text(json.dumps({**_gut_daten(s), "version": version}), encoding="utf-8")

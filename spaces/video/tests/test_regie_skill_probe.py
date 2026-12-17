@@ -31,7 +31,7 @@ from spaces.video.regie.skills.probe import (MARKE_FEHLT, MARKE_ZU_VIEL, PROBE_D
 from spaces.video.regie.skills.selektoren import seite_lesen, trifft
 from spaces.video.regie.skills.skill import MUSTER_SKILL, Skill, skill_laden
 from spaces.video.regie.skills.stilblatt import ERLAUBTE_KLASSEN
-from spaces.video.tests.regie_skill_hilfe import RendererAttrappe, skill_kopieren
+from spaces.video.tests.regie_skill_hilfe import RendererAttrappe, skill_kopieren, skill_stil
 
 _KLASSE_IM_HTML = re.compile(r'class="([^"]*)"')
 _UNAUFFAELLIG = (13, 17, 23)
@@ -169,7 +169,7 @@ def test_probe_html_nutzt_nur_erlaubte_klassen(vorlage: str, layout: int) -> Non
     html = probe_html(vorlage, skill_laden(MUSTER_SKILL), None, layout)
     assert _klassen(html) <= set(ERLAUBTE_KLASSEN) | {"logo"}, _klassen(html) - set(ERLAUBTE_KLASSEN)
     assert "probe-marker" not in ERLAUBTE_KLASSEN
-    assert "/* skill: muster-erklaer */" in html
+    assert (skill_stil(html) or "").startswith("\n/* skill: muster-erklaer */\n")
     assert f'class="clip schritt v{layout} t-{vorlage}"' in html
     assert f"layout-v{layout}" in _klassen(html)
     assert {f"v{n}" for n in PROBE_LAYOUTS} & _klassen(html) == {f"v{layout}"}
@@ -209,7 +209,7 @@ def test_probe_html_aufbau(vorlage: str) -> None:
     assert 'src="ton.wav"' in html
     assert "erklaer" in _klassen(html) and PROBE_ERKLAER["firma"] in html
     assert not _klassen(html) & {"blende", "figur", "figurname", "bildschirm-bild", "popbild", "mehr"}
-    assert "/* skill:" not in html
+    assert "/* skill:" not in html and skill_stil(html) is None
 
 
 def test_probe_html_ohne_skill_ist_die_werkbank() -> None:
@@ -224,7 +224,7 @@ def test_probe_html_ohne_skill_ist_die_werkbank() -> None:
 def test_probe_html_mit_skill_und_marke() -> None:
     s = skill_laden(MUSTER_SKILL)
     html = probe_html("titel", s, {"akzent": "#123456"})
-    assert "--akzent: #123456;" in html and "/* skill: muster-erklaer */" in html
+    assert "--akzent: #123456;" in html and skill_stil(html) == f"\n/* skill: muster-erklaer */\n{s.stilblatt}\n"
 
 
 def test_konstanten() -> None:
@@ -504,7 +504,7 @@ def test_regel_nur_fuer_ein_layout_wird_gemessen(tmp_path: Path, stilblatt: str,
     s = _vorbei(_kopie(tmp_path), stilblatt=stilblatt)
     for selektor, layout in je_selektor.items():
         html = probe_html("agenda", s, None, layout)
-        assert f'<style id="probe-skill">\n/* skill: probe-kopie */\n{stilblatt}' in html
+        assert skill_stil(html) == f"\n/* skill: probe-kopie */\n{stilblatt}\n"
         assert trifft(selektor, seite_lesen(html))
         assert not trifft(selektor, seite_lesen(probe_html("agenda", s, None, 0)))
     r = _Attrappe()
@@ -512,7 +512,7 @@ def test_regel_nur_fuer_ein_layout_wird_gemessen(tmp_path: Path, stilblatt: str,
     assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True
     for layout in set(je_selektor.values()):
         assert ("rendern", f"agenda-v{layout}", "mit") in r.aufrufe
-        assert stilblatt in r.bauordner[(f"agenda-v{layout}", "mit")]["html"]
+        assert stilblatt in (skill_stil(r.bauordner[(f"agenda-v{layout}", "mit")]["html"]) or "")
 
 
 def test_selektor_ohne_treffer_scheitert_vor_dem_render(tmp_path: Path) -> None:

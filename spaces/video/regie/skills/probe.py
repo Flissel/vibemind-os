@@ -6,9 +6,12 @@ Modell (Bildpruefung, ``bildpruefung.py``): Ein Pruefskript in der Folie misst n
 Endzustand aller Animationen und setzt oben links sechs Quadrate (``MARKER``); gelesen werden sie als ein Bereich
 (``MARKER_STREIFEN``) aus dem gerenderten Video.
 
-Je Folie bis zu drei Renders. C, mit dem Skill: sein Stilblatt steht in einem eigenen ``<style id="probe-skill">``
-direkt nach dem Stil der Werkbank, und ``#szene`` traegt ``data-probe-stilblatt="ja"``; das Skript misst jedes Element
-ohne und mit diesem Block in derselben Seite und meldet nur, was das Stilblatt verschlechtert. B, der Vergleichsrender
+Je Folie bis zu drei Renders. C, mit dem Skill: sein Stilblatt steht, wie im echten Video (``huelle.szene_html``),
+nur kodiert an ``#szene`` (``data-skill-stil``), und das Lade-Skript der Huelle legt daraus zur Laufzeit das
+Stilelement ``id="probe-skill"`` am Ende des Kopfs an, nach dem Stil der Werkbank (Pruef-Version 7: HyperFrames
+schreibt die Bloecke im Kopf beim Rendern um, eine id im HTML ueberlebte das nicht). ``#szene`` traegt
+``data-probe-stilblatt="ja"``; das Skript misst jedes Element ohne und mit diesem Block in derselben Seite und meldet
+nur, was das Stilblatt verschlechtert. B, der Vergleichsrender
 (``skill=None``, dieselbe Marke mit den Ersatzwerten des Skills, ``marke_mit_skill``; ``data-probe-stilblatt="nein"``)
 misst einmal, absolut; dazu werden die Flaechen des Marken-Rahmens (``RAHMEN_BEREICHE``) zwischen C und B verglichen.
 Ein Skill ohne Stilblatt hat kein C; sein Render mit dem Skill ist B selbst.
@@ -54,7 +57,7 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from .ablage import ablage
 from .bildpruefung import (ABSOLUTE_BEFUNDE, BEFUNDE, BILD_BREITE, BILD_HOEHE, BILD_OHNE_STREIFEN, ERGEBNIS_DATEI,
                            MARKER, MARKER_STREIFEN, PROBE_FOLIEN, PROBE_INHALT_DATEI, PROBE_LAYOUTS, PRUEF_VERSION,
-                           RAHMEN_BEREICHE, SKILL_STIL_ID, STILBLATT_ATTRIBUT, bereich_gleich, ergebnis_ordner,
+                           RAHMEN_BEREICHE, SKILL_STIL_ATTRIBUT, STILBLATT_ATTRIBUT, bereich_gleich, ergebnis_ordner,
                            ersatzwerte_wirken, folie_schluessel, ist_gesetzt, pruefskript, womit_berechnen)
 from .grenzen import ALLGEMEIN, MANDANT, NAME
 from .huelle import marke_mit_skill, szene_html
@@ -106,7 +109,6 @@ MARKE_FEHLT = "Für Marke {mandant} fehlen ihre Werte (marke, ein dict); Probe-F
 MARKE_ZU_VIEL = ("Für allgemein gibt es keine Werte einer Marke (marke muss None sein); Probe-Folien werden nicht "
                  "geschrieben.")
 _BODY_ENDE = "</body>"
-_STIL_ENDE = "</style>"
 _SZENE_ANFANG = '<div id="szene" '
 
 
@@ -167,16 +169,6 @@ def probe_inhalt() -> dict[str, dict]:
     return json.loads(PROBE_INHALT.read_text(encoding="utf-8-sig"))
 
 
-def _block_trennen(html: str, skill: Skill) -> str:
-    """Der Block des Skills, den ``huelle.stilblatt_einsetzen`` als letzten Teil des einzigen ``<style>`` schreibt,
-    kommt in ein eigenes ``<style id="probe-skill">`` direkt danach; die Kaskade bleibt gleich, und das Pruefskript
-    kann ihn abschalten. Der Text beider ``<style>`` hintereinander ist der Text des einen vorher."""
-    block = f"\n/* skill: {skill.name} */\n{skill.stilblatt}\n"
-    if html.count(_STIL_ENDE) != 1 or html.count(block + _STIL_ENDE) != 1:
-        raise ValueError("HTML der Probe-Folie hat nicht genau einen Block des Skills am Ende des einzigen <style>.")
-    return html.replace(block + _STIL_ENDE, f'{_STIL_ENDE}<style id="{SKILL_STIL_ID}">{block}{_STIL_ENDE}')
-
-
 def probe_szene(layout: int) -> dict:
     """Die Szene der Probe-Folien im Layout ``layout`` (0, 1, 2): Nummer 1, 2, 3, keine Blende. Das Layout setzt allein
     ``video_slides.layout_variante``; passt es nicht, ``ValueError`` (nie Klassen von Hand)."""
@@ -193,8 +185,11 @@ def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None, lay
     Figur, ohne Bild, mit dem Aussehen von ``skill`` (ohne Skill: die Werkbank) und dem Pruefskript der Bildpruefung
     vor ``</body>``.
 
-    Hat der Skill ein Stilblatt (nicht nur Leerraum), steht dessen Block in einem eigenen ``<style id="probe-skill">``
-    direkt nach dem Stil der Werkbank, und ``#szene`` traegt ``data-probe-stilblatt="ja"``; sonst ``"nein"``.
+    Den Stil des Skills setzt ``huelle.szene_html`` ein, genau wie im echten Video: kodiert im Datenattribut
+    ``SKILL_STIL_ATTRIBUT`` an ``#szene`` und mit dem Lade-Skript vor ``</body>``, das zur Laufzeit das Stilelement mit
+    der id ``SKILL_STIL_ID`` am Ende des Kopfs anlegt. Diese Funktion setzt nur ``STILBLATT_ATTRIBUT`` an ``#szene``,
+    ``"ja"`` genau dann, wenn das Datenattribut gesetzt ist (der Skill hat ein Stilblatt, nicht nur Leerraum), sonst
+    ``"nein"``, und das Pruefskript vor ``</body>``, also nach dem Lade-Skript.
     ``SkillFehler``, wenn das Stilblatt des Skills eine Pruefung nicht besteht; ``ValueError``, wenn das HTML nicht
     die erwartete Form hat oder es das Layout nicht gibt."""
     plan = [Schritt(vorlage, probe_inhalt()[vorlage], 0.0, PROBE_DAUER_S, [])]
@@ -205,9 +200,7 @@ def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None, lay
         raise ValueError(f"HTML der Probe-Folie hat {anzahl}-mal {_BODY_ENDE}, erwartet genau einmal.")
     if html.count(_SZENE_ANFANG) != 1:
         raise ValueError("HTML der Probe-Folie hat nicht genau ein Element #szene.")
-    mit_block = skill is not None and skill.stilblatt.strip() != ""
-    if mit_block:
-        html = _block_trennen(html, skill)
+    mit_block = f'{_SZENE_ANFANG}{SKILL_STIL_ATTRIBUT}="' in html
     art = "ja" if mit_block else "nein"
     html = html.replace(_SZENE_ANFANG, f'{_SZENE_ANFANG}{STILBLATT_ATTRIBUT}="{art}" ')
     return html.replace(_BODY_ENDE, pruefskript() + "\n" + _BODY_ENDE)
