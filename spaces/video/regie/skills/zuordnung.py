@@ -574,7 +574,11 @@ def freigegebene_skills(wurzel: Path | None = None, *, mandant: str | None = Non
     Eintrag (fuer diesen Filter) hat. Der Empfaenger ersetzt mit ihr die ganze Liste.
 
     Die Meldung sagt, welche Skills freigegeben sind, nicht fuer welche Marke sie geprueft sind; das entscheidet
-    ``nicht_nutzbar`` je Auftrag."""
+    ``nicht_nutzbar`` je Auftrag.
+
+    Fuer die Meldung an die Foliensaetze immer ohne ``mandant`` rufen: der Empfaenger ersetzt mit einer Meldung die
+    Liste aller Marken, eine Meldung je Marke wuerde die anderen loeschen. Bei ``ZuordnungFehler`` wird fuer keine
+    Marke gemeldet."""
     gewollt = None if mandant is None else _mandant(mandant)   # ungueltig: ZuordnungFehler, auch ohne Ablage
     ort = _wurzel(wurzel)
     if ort is None:
