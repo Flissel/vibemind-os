@@ -1441,3 +1441,34 @@ Diese Schritte brauchen echte Dienste. Kein Modell, kein ElevenLabs, kein Higgsf
 - [ ] **A4 Ergebnis eintragen.** Im Entwurf einen Abschnitt „Ergebnis Stufe 1 (ohne Modell)“ mit den Befunden aus A2 und
   A3 ergänzen und committen. Der Muster-Skill bleibt Entwurf; freigeben kann nur der Betreiber mit dem Befehl aus
   Task 14.
+
+**Nachtrag aus der Abnahme (17.12., Weg A, Prüf-Version 7)** (Entscheidung der Koordination; geht dem Text darüber
+vor, wo er abweicht):
+
+- Befund (echter Render mit HyperFrames, A3): Der Muster-Skill fiel für `allgemein` in allen 27 Probe-Folien durch,
+  nur im Render mit Skill: „Das Prüfskript lief nicht.“ HyperFrames schreibt beim Rendern die `<style>`-Blöcke im
+  Kopf um: `<style id="probe-skill">` stand danach ohne `id` da, der zweite Block war mit dem Stil der Werkbank
+  zusammengelegt, dazu kamen vier eigene Blöcke (`data-hyperframes-text-rendering`,
+  `data-hyperframes-deterministic-fonts`, `data-hf-hidden-clip-contents`, `data-hf-first-paint`). `pruefen()` fand
+  den Block über `getElementById` nicht. Die Testsuite sah das nie (Platzhalter-Renderer, Skript nur als Text).
+- Weg A: Der Stil des Skills steht nur kodiert in der Seite und wird zur Laufzeit eingesetzt. Ein Versuch mit einem
+  echten Render (Wegwerf-Kopie) hat gezeigt, dass das trägt („lief“ gesetzt, Einblendung im Bild wirksam).
+- Die vier Bedingungen:
+  1. Kein Ausbruch aus dem Behälter: Base64 (Standard-Alphabet, mit `=`) des UTF-8-Texts
+     `\n/* skill: <name> */\n<stilblatt>\n` im Attribut `bildpruefung.SKILL_STIL_ATTRIBUT` (`data-skill-stil`) an
+     `#szene`; die harte Abweisung in `huelle.stilblatt_einsetzen` (kein `<` im Stilblatt) bleibt.
+  2. Probe und echtes Video gehen denselben Weg: `huelle.stilblatt_einsetzen` (über `szene_html`) setzt das
+     Datenattribut und ein festes Lade-Skript (`huelle.stil_lader`, ohne Werte aus dem Skill) direkt vor `</body>`
+     (genau ein `</body>`, genau ein `#szene`, sonst `ValueError`). Das Lade-Skript legt `<style id="probe-skill">`
+     an und hängt es an das Ende von `document.head`, nach dem Stil der Werkbank; fehlt das Attribut oder ist es
+     ungültig, wirft es. Der Text des einzigen `<style>` der Werkbank bleibt ohne Block des Skills; ohne Skill oder
+     mit Stilblatt aus nur Leerraum bleibt `szene_html` byte-gleich mit `komposition`. `probe._block_trennen`
+     entfällt; `probe_html` setzt nur noch `data-probe-stilblatt` („ja“ genau dann, wenn das Datenattribut gesetzt
+     ist) und das Prüfskript nach dem Lade-Skript vor `</body>`.
+  3. Den Nachweis im echten Render führt der Leitende.
+  4. Ein Test stellt das Umschreiben durch HyperFrames in Python nach (ids weg, Köpfe zusammengelegt, vier eigene
+     Blöcke) und prüft, dass Datenattribut, Lade-Skript und Prüfskript unverändert bleiben und das Prüfskript den
+     Block nur über die id sucht, die das Lade-Skript setzt. Dazu ein Test im Headless-Browser, den HyperFrames schon
+     in seinem Cache hat (`puppeteer-core` aus der Werkbank, nur gelesen; übersprungen, wenn etwas fehlt).
+- `PRUEF_VERSION` ist 7: Ergebnisse älterer Versionen gelten als fehlend. Prüfregeln, Grenzen, Befunde, Schwellen und
+  Fehlersätze bleiben unverändert.
