@@ -611,6 +611,19 @@ Für den Bau des Anschlusses gilt:
   einem Rechner, der direkt spricht (`WERKBANK_STIMME=elevenlabs`);
   `ordner_melden` meldet die Ordner des Rechners (`video_bild.namen`, `video_code.namen`); die Foliensätze meldet die
   Arbeit Video-Skills über `foliensaetze_melden`.
+- **Foliensätze melden** (abgestimmt mit Video-Skills, 17.12.2026): In diesem Zweig ruft niemand
+  `foliensaetze_melden`; die meldende Stelle baut Video-Skills in seiner Stufe 2. Für sie gilt:
+  - Wirft `freigegebene_skills` `ZuordnungFehler`, wird nicht gemeldet, und der Satz des Fehlers wird gezeigt. Die alte
+    Liste bleibt.
+  - Ohne eingerichtete Ablage wird nicht gemeldet. Eine leere Liste meldet nur, wer die Ablage eingerichtet und das
+    Register gelesen hat und wirklich nichts freigegeben findet.
+  - Eine Meldung ersetzt die Foliensätze **aller** Marken auf einmal (117 löscht alle Einträge der Art und schreibt die
+    neue Liste). Darum nie je Marke melden, sondern einmal mit der Liste über alle Marken. Ein Fehler bei einer Marke
+    stoppt damit die Meldung für alle; alle behalten ihre alte Liste.
+  - Jeder Skill-Name kommt in einer Meldung nur einmal vor und gehört zu genau einem `mandant` (eine Marke oder
+    `allgemein`). Ein doppelter Name lehnt die ganze Meldung ab.
+  - `False` von `foliensaetze_melden` wird ausgewertet: Die Meldung ist nicht angekommen oder abgelehnt, die alte
+    Liste bleibt.
 
 ## Für den Betreiber: was auf sein Wort wartet oder er wissen soll
 
