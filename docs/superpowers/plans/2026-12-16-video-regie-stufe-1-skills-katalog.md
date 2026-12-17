@@ -1490,3 +1490,34 @@ vor, wo er abweicht):
   unverändert.
 - Spiegelordner, Bauordner und MP4s werden weiterhin entfernt, im Erfolgsfall wie beim Fehler. Prüfregeln, Grenzen,
   Toleranzen, Befunde und Fehlersätze bleiben unverändert.
+
+**Lauf 3: Sichtbarkeit, volle Folien, B5** (Entscheidung der Koordination, 17.12.; `PRUEF_VERSION` 8)
+
+- Befund (echte Renders, verlustfrei): B1 (`.codezeilen li { box-shadow: 0 -12px 0 12px var(--grund) }`) überdeckte
+  Code-Zeilen sichtbar, „verdeckt“ blieb aus: `elementsFromPoint` sieht keine gemalten Ebenen ohne Treffer (Schatten,
+  Umriss, Filter, Pseudo-Elemente). B2 (dickere Rahmen in Code und Agenda) blieb im Bild, weil die Probe-Inhalte nicht
+  voll waren. B4 (Schriftwechsel in `.punkte li`) gehört zur Textprüfung.
+- Sichtbarkeit je Textfeld am Bild (Kennfarben-Weg): Mit Stilblatt rendert jede Folie zwei Messbilder derselben Seite
+  mit dem Skill, erkannt am Attribut `bildpruefung.MESSBILD_ATTRIBUT` an `#szene`; das normale Bild trägt es nie und
+  bleibt Byte für Byte gleich. Im Kennbild (`kenn`) nimmt ein fester Stil des Prüfskripts alles weg, was nur malt
+  (Hintergründe, Rahmenfarben, Schatten, Umriss, Filter, Masken, Deckkraft, Pseudo-Elemente, Bilder), und färbt jedes
+  Textfeld in seiner Kennfarbe (`KENNFARBEN`) auf Schwarz; eine Kennleiste rechts der Marker nennt je Feld, ob es
+  messbar ist. Im Grundbild (`grund`) ist nur der Text der Felder durchsichtig. Sichtbar ist ein Kernpixel des Feldes,
+  wo das normale Bild vom Grundbild um mehr als `SICHT_DIFF` abweicht; der Anteil je Feld ist `sichtbarkeit`.
+  Auffällig ist ein Feld unter `SICHTBAR_MIN`; nur dann kommen dieselben zwei Messbilder ohne Stilblatt dazu (wie B).
+  Verdeckt ist es, wenn es mit Stilblatt um mehr als `SICHTBAR_SPIEL` weniger sichtbar ist als ohne: Befund
+  `verdeckt`, Satz `probe.VERDECKT_IM_BILD`; sonst vorbestehend (`sichtbarkeit`). Lässt sich das nicht messen
+  (Kennleiste unlesbar, kein Feld messbar, ein messbares Feld ohne Kernpixel, falsche Größe), hat die Folie kein
+  Ergebnis (`probe.SICHT_NICHT_MESSBAR`), fail-closed.
+- Dazu im Browser: Schatten, Umriss, Textschatten, Filter, `backdrop-filter`, `mix-blend-mode`, `clip-path`, Masken
+  und `::before`/`::after` mit Inhalt, deren Fläche ein Textfeld schneidet und die es nur mit dem Skill gibt, setzen
+  `verdeckt` (Farben zählen dabei nicht; in beiden Läufen gleich ist kein Befund).
+- Volle Folien: `code-voll-v1` und `agenda-voll-v1` (`bildpruefung.PROBE_VOLL`, Inhalt `probe.voller_inhalt`) mit den
+  Grenzen aus `video_slides` selbst (`CODE_ZEILEN_MAX` Zeilen zu `CODE_ZEILE_MAX` Zeichen, `CODE_DATEI_MAX`,
+  `ZEILE_MAX`; Agenda mit so vielen Punkten, wie `video_slides._felder_fehler` annimmt, zu `PUNKT_MAX` Zeichen).
+  29 Probe-Folien.
+- Renders je Probe mit Stilblatt: `allgemein` 145 statt 81, eine Marke ohne Ersatzwerte 116 statt 54, je auffälliger
+  Folie zwei mehr. Ein Skill ohne Stilblatt bekommt keine Messbilder (ein oder zwei Renders je Folie wie bisher).
+- Gegenproben im Browser-Test mit echten Pixeln: Muster und B5 bestehen, B1 fällt (Code-Zeilen verdeckt), B2 fällt an
+  den vollen Folien. B1, B2 und B4 weist `huelle.stilblatt_pruefen` wörtlich ab, B5 besteht sie.
+- Bestehende Prüfregeln, Toleranzen, Rahmenvergleich und Fehlersätze bleiben.
