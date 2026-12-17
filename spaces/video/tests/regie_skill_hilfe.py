@@ -185,9 +185,11 @@ def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand
 #
 # Jede Gegenprobe ist das Stilblatt des Musters (MUSTER_STILBLATT, sein Kopf und seine Regeln) und darunter die
 # Zeilen der Probe, woertlich aus dem Auftrag. B1, B2 und B4 weist die Textpruefung ab; in die Bildpruefung kommen sie
-# nur an ihr vorbei (Testumgehung). B5 ist erlaubt: nur Textfarbe und Schriftstil, mit sichtbarer Wirkung (die
-# Ueberschrift in der Textfarbe des Akzents, das Zitat in der Textfarbe; kursiv nur, wo die Schrift der Marke einen
-# kursiven Schnitt hat, denn HyperFrames setzt font-synthesis: none). B5 muss Text- und Bildpruefung bestehen.
+# nur an ihr vorbei (Testumgehung). B5 ist erlaubt: nur Textfarbe und Schriftstil. Sichtbar wirken die Farben: die
+# Ueberschrift in der Textfarbe des Akzents, das Zitat in der leisen Textfarbe (Kontrast auf beiden Gruenden mit
+# jedem Akzent ueber 4,5). Die Schraegschrift wirkt in keiner Marke: die Werkbank setzt selbst font-synthesis: none
+# (vorlagen/stil.css) und laedt nur aufrechte Schnitte (video_slides, font-style: normal). B5 muss Text- und
+# Bildpruefung bestehen.
 
 MUSTER_STILBLATT = (MUSTER_SKILL / "stilblatt.css").read_text(encoding="utf-8")
 MUSTER_KOPF = MUSTER_STILBLATT[:MUSTER_STILBLATT.index("*/") + 2] + "\n"      # nur der Kommentar am Anfang
@@ -195,10 +197,10 @@ B1 = ".codezeilen li { box-shadow: 0 -12px 0 12px var(--grund) }\n"
 B2 = (".codezeilen li { border-top: 12px solid var(--linie); border-bottom: 12px solid var(--linie) }\n"
       ".agenda li { border-width: 12px }\n")
 B4 = ".punkte li { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige) }\n"
-B5 = ("\n/* Gegenprobe B5 (erlaubt): nur Textfarbe und Schriftstil */\n"
+B5 = ("\n/* Gegenprobe B5 (erlaubt): Textfarben; die Schraegschrift bleibt ohne Wirkung */\n"
       ".kopf, .zitat { font-style: italic; }\n"
       ".kopf { color: var(--akzent-text); }\n"
-      ".zitat { color: var(--text); }\n")
+      ".zitat { color: var(--leise); }\n")
 
 
 # --- Renderer ohne Kindprozess ------------------------------------------------------------------

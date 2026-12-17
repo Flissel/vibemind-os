@@ -32,8 +32,8 @@ from spaces.video.regie.skills.bildpruefung import (BILD_BREITE, BILD_HOEHE, BIL
 from spaces.video.regie.skills.huelle import marke_mit_skill, stil_lader
 from spaces.video.regie.skills.probe import probe_html
 from spaces.video.regie.skills.skill import MUSTER_SKILL, Skill, skill_laden
-from spaces.video.tests.regie_skill_hilfe import (B1, B2, B5, MUSTER_STILBLATT, skill_kopieren, skill_stil,
-                                                 wie_hyperframes)
+from spaces.video.tests.regie_skill_hilfe import (B1, B2, B5, MUSTER_KOPF, MUSTER_STILBLATT, skill_kopieren,
+                                                 skill_stil, wie_hyperframes)
 
 _WERKBANK = Path(video_slides.__file__).resolve().parent.parent / "video_werkbank"
 _PUPPETEER = _WERKBANK / "node_modules" / "puppeteer-core"
@@ -412,8 +412,9 @@ def test_muster_und_b5_bestehen_mit_echten_pixeln(zusatz: str, tmp_path: Path) -
     assert huelle.stilblatt_pruefen(stilblatt) == []
     ergebnis, renderer = _probe(tmp_path, _skill_mit(tmp_path, "gegenprobe-b5", stilblatt))
     assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True, ergebnis["fehler"]
-    # Im Browser ohne HyperFrames zeigt die Werkbank selbst Ueberlauf (.kopf, Schriftmetrik) und Kontrast (schon auf
-    # BASE 40c122ee); das ist vorbestehend. Nichts davon kommt aus der Sichtbarkeit.
+    # Die Werkbank selbst zeigt Ueberlauf (im Browser .kopf und einige Kaesten um 3 bis 13 px, Schriftmetrik; auch
+    # im echten Render vorbestehend) und Kontrast (.schild, .nummer, Code-Zeilen), schon auf BASE 40c122ee. Nichts
+    # davon kommt aus der Sichtbarkeit.
     assert {v["befund"] for v in ergebnis["vorbestehend"]} <= {"ueberlauf", "kontrast"}, ergebnis["vorbestehend"]
     assert len(renderer.renders) == _RENDERS_ALLGEMEIN
     for folie, eintrag in ergebnis["folien"].items():
@@ -422,11 +423,13 @@ def test_muster_und_b5_bestehen_mit_echten_pixeln(zusatz: str, tmp_path: Path) -
 
 
 @pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
-def test_b1_faellt_mit_echten_pixeln(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("basis", [MUSTER_KOPF, MUSTER_STILBLATT], ids=["kopf", "ganzes-muster"])
+def test_b1_faellt_mit_echten_pixeln(basis: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """B1 (ein box-shadow in der Farbe des Grunds ueber den Code-Zeilen) faellt auf jeder Code-Folie, doppelt: das
-    Skript sieht den neuen Eingriff, und im Bild sind Zeilen verdeckt, die ohne Stilblatt ganz sichtbar sind."""
+    Skript sieht den neuen Eingriff, und im Bild sind Zeilen verdeckt, die ohne Stilblatt ganz sichtbar sind. Wie
+    in der Abnahme (nur der Kopf des Muster-Stilblatts und B1) und mit dem ganzen Muster."""
     _an_der_textpruefung_vorbei(monkeypatch)
-    ergebnis, renderer = _probe(tmp_path, _skill_mit(tmp_path, "gegenprobe-b1", MUSTER_STILBLATT + B1))
+    ergebnis, renderer = _probe(tmp_path, _skill_mit(tmp_path, "gegenprobe-b1", basis + B1))
     assert ergebnis["bestanden"] is False
     code = [f for f in PROBE_FOLIEN if f.startswith("code-")]
     assert len(code) == 4
@@ -440,6 +443,87 @@ def test_b1_faellt_mit_echten_pixeln(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert all(ergebnis["folien"][f]["sichtbarkeit"]["verdeckt"] == [] for f in andere)
     # die Messbilder ohne Stilblatt nur fuer die auffaelligen Folien: je Code-Folie zwei mehr
     assert len(renderer.renders) == _RENDERS_ALLGEMEIN + 2 * len(code)
+
+
+# Je Art eines Eingriffs ein Stilblatt, das Text der Folie code-v1 deckt oder veraendert (an der Textpruefung vorbei,
+# denn sie verbietet jede dieser Eigenschaften). Das Skript muss jede Art an einem Textfeld sehen.
+_VERDECKENDE = {
+    "outline": ".codezeilen li { outline: 4px solid var(--grund); outline-offset: 2px }\n",
+    "text-shadow": ".codezeilen .text { text-shadow: 0 -20px 0 var(--grund) }\n",
+    "filter": ".codezeilen li { filter: blur(3px) }\n",
+    "backdrop-filter": ".v1 .deko { backdrop-filter: blur(6px) }\n",
+    "mix-blend-mode": ".codezeilen li { mix-blend-mode: difference }\n",
+    "clip-path": ".codezeilen li { clip-path: inset(0 0 60% 0) }\n",
+    "mask": ".codezeilen li { mask-image: linear-gradient(transparent, transparent) }\n",
+    "webkit-mask": ".codezeilen li { -webkit-mask-image: linear-gradient(transparent, transparent) }\n",
+    "before-im-fluss": '.codezeilen li::before { content: "" }\n',
+    "after-absolut": '.codekarte::after { content: ""; position: absolute; inset: 0; background: var(--grund) }\n',
+}
+
+# Gestaltung mit Schatten, Umriss und Filter, die keinen Text decken: die Browser-Stufe darf sie nicht melden. Die
+# Karte haelt 36 px Abstand zur Ueberschrift, die Marke der Stichpunkte 24 px zum Text (gemessen im Browser).
+_SCHATTEN_AN_DER_KARTE = ".codekarte { box-shadow: 0 8px 20px rgba(0, 0, 0, .35) }\n"
+_SCHATTEN_IN_DER_KARTE = ".codekarte { box-shadow: inset 0 0 24px rgba(0, 0, 0, .3) }\n"
+_UMRISS_UM_DIE_KARTE = ".codekarte { outline: 2px solid var(--akzent); outline-offset: 6px }\n"
+_FILTER_AN_DER_MARKE = ".punkte .marke { filter: blur(2px) }\n"
+_FREIE = {
+    "border-style-und-farben": ("code", ".codekarte, .codezeilen li { border-style: none }\n"
+                                        ".kopf { color: var(--akzent-text) }\n"
+                                        ".codezeilen .text { color: var(--text) }\n"),
+    "schatten-an-der-karte": ("code", _SCHATTEN_AN_DER_KARTE),
+    "schatten-in-der-karte": ("code", _SCHATTEN_IN_DER_KARTE),
+    "umriss-um-die-karte": ("code", _UMRISS_UM_DIE_KARTE),
+    "filter-an-der-marke": ("stichpunkte", _FILTER_AN_DER_MARKE),
+}
+
+
+def _eine_folie(tmp_path: Path, vorlage: str, stilblatt: str) -> dict[str, bool]:
+    """Die Marker einer Probe-Folie (Layout 1, allgemein) mit dem Muster und ``stilblatt``, im Browser."""
+    skill = _skill_mit(tmp_path, "eingriff", MUSTER_STILBLATT + stilblatt)
+    with BrowserRenderer(tmp_path) as renderer:
+        messung = probe.folie_messen(vorlage, skill, None, renderer, None, 1)
+    assert renderer.seitenfehler == [], renderer.seitenfehler
+    assert messung.marker["lief"] is True
+    return messung.marker
+
+
+@pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
+@pytest.mark.parametrize("art", list(_VERDECKENDE))
+def test_jede_art_eines_eingriffs_ueber_text_faellt(art: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Jede Art, die ueber oder an Text malt (Umriss, Textschatten, Filter, Hintergrundfilter, Mischmodus, Beschnitt,
+    Maske, Pseudo-Element im Fluss und absolut), setzt auf code-v1 den Befund verdeckt."""
+    _an_der_textpruefung_vorbei(monkeypatch)
+    marker = _eine_folie(tmp_path, "code", _VERDECKENDE[art])
+    assert marker["verdeckt"] is True, marker
+
+
+@pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
+@pytest.mark.parametrize("fall", list(_FREIE))
+def test_gestaltung_ohne_text_darunter_bleibt_ohne_befund(fall: str, tmp_path: Path,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """Erlaubtes (border-style: none, Farben) und Schatten, Umriss oder Filter, deren gemalte Flaeche kein fremdes
+    Textfeld schneidet (der Schatten einer Karte liegt unter ihrem eigenen Text), ergeben keinen Befund."""
+    vorlage, stilblatt = _FREIE[fall]
+    if fall == "border-style-und-farben":
+        assert huelle.stilblatt_pruefen(MUSTER_STILBLATT + stilblatt) == []
+    else:
+        _an_der_textpruefung_vorbei(monkeypatch)
+    marker = _eine_folie(tmp_path, vorlage, stilblatt)
+    assert not any(marker[name] for name in ("ueberlauf", "ausserhalb", "verdeckt", "kontrast", "rahmen")), marker
+
+
+@pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
+def test_schatten_umriss_und_filter_ohne_text_darunter_bestehen_die_probe(tmp_path: Path,
+                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ein Skill mit Schatten und Umriss an der Code-Karte und einem Filter an der Marke der Stichpunkte besteht die
+    ganze Probe mit echten Pixeln (an der Textpruefung vorbei): kein Befund, jedes Textfeld ganz sichtbar."""
+    _an_der_textpruefung_vorbei(monkeypatch)
+    zusatz = _SCHATTEN_AN_DER_KARTE + _UMRISS_UM_DIE_KARTE + _FILTER_AN_DER_MARKE
+    ergebnis, renderer = _probe(tmp_path, _skill_mit(tmp_path, "gestaltung", MUSTER_STILBLATT + zusatz))
+    assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True, ergebnis["fehler"]
+    assert len(renderer.renders) == _RENDERS_ALLGEMEIN
+    for folie, eintrag in ergebnis["folien"].items():
+        assert eintrag["sichtbarkeit"]["auffaellig"] == [], (folie, eintrag["sichtbarkeit"])
 
 
 @pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
@@ -458,8 +542,9 @@ def test_b2_faellt_an_den_vollen_folien(tmp_path: Path, monkeypatch: pytest.Monk
 @pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
 def test_volle_folien_bleiben_ohne_stilblatt_im_bild(tmp_path: Path) -> None:
     """Ohne Stilblatt (die Werkbank selbst) bleiben die vollen Folien im Bild: nichts ausserhalb, nichts verdeckt,
-    und kein Kasten der Vorlage laeuft ueber. Ausgenommen nur die Ueberschrift (.kopf): im Browser ohne HyperFrames
-    ragt sie auf jeder Folie um einige Pixel ueber ihren Kasten (Schriftmetrik; schon auf BASE 40c122ee so)."""
+    und kein Kasten der Vorlage laeuft ueber. Ausgenommen nur die Ueberschrift (.kopf): sie ragt um einige Pixel
+    ueber ihren Kasten (Schriftmetrik; schon auf BASE 40c122ee so, im Browser wie im echten Render vorbestehend).
+    Keine Code-Zeile und kein Agenda-Punkt laeuft ueber."""
     with BrowserRenderer(tmp_path) as renderer:
         for vorlage, layout in (("code", 1), ("agenda", 1)):
             messung = probe.folie_messen(vorlage, None, None, renderer, None, layout, voll=True)

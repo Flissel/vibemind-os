@@ -1510,8 +1510,12 @@ vor, wo er abweicht):
   (Kennleiste unlesbar, kein Feld messbar, ein messbares Feld ohne Kernpixel, falsche Größe), hat die Folie kein
   Ergebnis (`probe.SICHT_NICHT_MESSBAR`), fail-closed.
 - Dazu im Browser: Schatten, Umriss, Textschatten, Filter, `backdrop-filter`, `mix-blend-mode`, `clip-path`, Masken
-  und `::before`/`::after` mit Inhalt, deren Fläche ein Textfeld schneidet und die es nur mit dem Skill gibt, setzen
-  `verdeckt` (Farben zählen dabei nicht; in beiden Läufen gleich ist kein Befund).
+  und `::before`/`::after` mit Inhalt, deren gemalte Fläche ein Textfeld schneidet und die es nur mit dem Skill gibt,
+  setzen `verdeckt` (Farben zählen dabei nicht; in beiden Läufen gleich ist kein Befund). Die Fläche gilt je Art
+  (Fix-Runde 1): Ein Schatten zählt nur fremden Text (nicht das eigene Element und seine Nachfahren, ein äußerer nur
+  außerhalb des eigenen Kastens), ein Umriss jeden Text in seinem Ring. Filter, Mischmodus, Beschnitt, Maske und
+  Pseudo-Element zählen den eigenen Inhalt immer und fremden Text im Kasten, der Hintergrundfilter nur fremden Text
+  im Kasten. Eine Karte mit Schatten oder Umriss, deren Text frei bleibt, besteht.
 - Volle Folien: `code-voll-v1` und `agenda-voll-v1` (`bildpruefung.PROBE_VOLL`, Inhalt `probe.voller_inhalt`) mit den
   Grenzen aus `video_slides` selbst (`CODE_ZEILEN_MAX` Zeilen zu `CODE_ZEILE_MAX` Zeichen, `CODE_DATEI_MAX`,
   `ZEILE_MAX`; Agenda mit so vielen Punkten, wie `video_slides._felder_fehler` annimmt, zu `PUNKT_MAX` Zeichen).
@@ -1519,5 +1523,7 @@ vor, wo er abweicht):
 - Renders je Probe mit Stilblatt: `allgemein` 145 statt 81, eine Marke ohne Ersatzwerte 116 statt 54, je auffälliger
   Folie zwei mehr. Ein Skill ohne Stilblatt bekommt keine Messbilder (ein oder zwei Renders je Folie wie bisher).
 - Gegenproben im Browser-Test mit echten Pixeln: Muster und B5 bestehen, B1 fällt (Code-Zeilen verdeckt), B2 fällt an
-  den vollen Folien. B1, B2 und B4 weist `huelle.stilblatt_pruefen` wörtlich ab, B5 besteht sie.
+  den vollen Folien. B1, B2 und B4 weist `huelle.stilblatt_pruefen` wörtlich ab, B5 besteht sie. B5 wirkt sichtbar nur
+  über die Farben (`.kopf` in `--akzent-text`, `.zitat` in `--leise`); die Schrägschrift bleibt in jeder Marke ohne
+  Wirkung, denn die Werkbank setzt `font-synthesis: none` und lädt nur aufrechte Schnitte.
 - Bestehende Prüfregeln, Toleranzen, Rahmenvergleich und Fehlersätze bleiben.

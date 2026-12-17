@@ -1450,6 +1450,15 @@ _SELTSAM: dict[str, tuple[Any, str]] = {
         **f["zahl-v1"], "sichtbarkeit": {**_SICHT, "kleinster_mit": 0.5, "auffaellig": [1]}}}}, _NICHT),
     "ohne-stilblatt-gemessen-ohne-auffaellig": ({"folien": lambda f: {**f, "zahl-v1": {
         **f["zahl-v1"], "sichtbarkeit": {**_SICHT, "kleinster_ohne": 1.0}}}}, _FEHLT),
+    # in sich: unter SICHTBAR_MIN heisst auffaellig, und auffaellig heisst hoechstens SICHTBAR_MIN
+    "unter-der-grenze-ohne-auffaellig": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "sichtbarkeit": {**_SICHT, "kleinster_mit": 0.5}}}}, _FEHLT),
+    "auffaellig-ueber-der-grenze": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "skript_lief": {**f["zahl-v1"]["skript_lief"], "kenn_ohne": True, "grund_ohne": True},
+        "sichtbarkeit": {**_SICHT, "kleinster_mit": 1.0, "kleinster_ohne": 1.0, "auffaellig": [1]}}}}, _FEHLT),
+    "auffaellig-ohne-wert": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "skript_lief": {**f["zahl-v1"]["skript_lief"], "kenn_ohne": True, "grund_ohne": True},
+        "sichtbarkeit": {**_SICHT, "kleinster_mit": None, "kleinster_ohne": 1.0, "auffaellig": [1]}}}}, _FEHLT),
 }
 _WOMIT_FAELLE = {"ohne-skript": lambda w: {k: v for k, v in w.items() if k != "skript"},
                  "skript-zahl": lambda w: {**w, "skript": 1},

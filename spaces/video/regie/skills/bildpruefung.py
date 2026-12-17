@@ -563,9 +563,13 @@ _SKRIPT_QUELLE = r"""
    - verdeckt: mit Skill verdeckt, ohne nicht (verdeckt gemacht), auch bei gleichem Kontrast. Ebenso, wenn auf ein
      Textelement mit Skill ein Eingriff wirkt, den es ohne Skill nicht gibt: eine Ebene, die malt, ohne dass
      elementsFromPoint sie sieht (box-shadow, outline, text-shadow, filter, backdrop-filter, mix-blend-mode,
-     clip-path, mask, ::before und ::after mit Inhalt), und deren Wirkflaeche das Textelement schneidet (oder die
-     auf es selbst wirkt). Verglichen werden die Eingriffe je Textelement als Kennungen (Element, Art, Wert): ein
-     Eingriff der Werkbank steht in beiden Zustaenden und zaehlt nicht.
+     clip-path, mask, ::before und ::after mit Inhalt), und deren gemalte Flaeche das Textelement schneidet, je
+     Art (eingriffQuellen): ein Schatten nur fremden Text (nicht das eigene Element, nicht seine Nachfahren; ein
+     aeusserer nur ausserhalb des eigenen Kastens), ein Umriss jeden Text in seinem Ring, ein Textschatten jeden Text
+     um den eigenen, Filter, Mischmodus, Beschnitt, Maske und Pseudo-Element den eigenen Inhalt immer und fremden
+     Text im Kasten (der Filter um seine Unschaerfe weiter, ein absolutes Pseudo-Element im ganzen Bild), der
+     Hintergrundfilter nur fremden Text im Kasten. Verglichen werden die Eingriffe je Textelement als Kennungen
+     (Element, Art, Wert): ein Eingriff der Werkbank steht in beiden Zustaenden und zaehlt nicht.
    - kontrast: mit Skill unter KONTRAST_MIN, und ohne nicht darunter oder mit Skill um mehr als KONTRAST_SPIEL
      niedriger. Nicht bestimmbar mit Skill ist ein Befund, ausser alle Eingaben (Schriftfarbe, Gruende, opacity)
      sind in beiden Zustaenden gleich.
@@ -773,13 +777,23 @@ _SKRIPT_QUELLE = r"""
   // Summe der Betraege aller px-Werte eines berechneten Werts: Versatz, Unschaerfe und Ausdehnung zusammen
   function pxSumme(text) {
     var summe = 0;
+    var werte = pxWerte(text);
+    for (var i = 0; i < werte.length; i++) {
+      summe += Math.abs(werte[i]);
+    }
+    return summe;
+  }
+
+  // Die px-Werte eines berechneten Werts in ihrer Reihenfolge
+  function pxWerte(text) {
+    var werte = [];
     var muster = /(-?[0-9.]+(?:e-?[0-9]+)?)px/g;
     var m = muster.exec(String(text));
     while (m !== null) {
-      summe += Math.abs(zahl(m[1]));
+      werte.push(zahl(m[1]));
       m = muster.exec(String(text));
     }
-    return summe;
+    return werte;
   }
 
   function erweitert(r, d) {
@@ -790,19 +804,69 @@ _SKRIPT_QUELLE = r"""
     return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
   }
 
+  // Liegt b ganz in a?
+  function enthalten(a, b) {
+    return a.left <= b.left && b.right <= a.right && a.top <= b.top && b.bottom <= a.bottom;
+  }
+
+  function vereint(a, b) {
+    if (a === null) {
+      return b;
+    }
+    return {"left": Math.min(a.left, b.left), "top": Math.min(a.top, b.top), "right": Math.max(a.right, b.right),
+            "bottom": Math.max(a.bottom, b.bottom)};
+  }
+
   // Kennung ohne Farben: eine andere Farbe (Marke, Ersatzwerte, color des Skills ueber currentColor) ist kein neuer
   // Eingriff; ob Farbe Text verdeckt, misst die Sichtbarkeit am Bild.
   function ohneFarbe(wert) {
-    return String(wert).replace(/(?:rgba?|hsla?|color|oklch|oklab|lab|lch)\([^\x29]*\)/g, "f");   // \x29: die schliessende Klammer
+    // \x29: die schliessende Klammer
+    return String(wert).replace(/(?:rgba?|hsla?|color|oklch|oklab|lab|lch)\([^\x29]*\)/g, "f");
   }
 
-  // Je Element jede Ebene, die ueber oder um Text malen kann: {nr, kennung, flaeche, innen}. innen: wirkt auch auf
-  // das Element selbst und seine Nachfahren (Filter, Mischmodus, Beschnitt, Maske), sonst nur ueber die Flaeche.
+  // Die Flaeche, die die Schatten eines berechneten box-shadow oder text-shadow malen: je Lage das Rechteck r um den
+  // Versatz verschoben und um Unschaerfe und Ausdehnung (nur box-shadow) erweitert, alle Lagen vereint; ein Schatten
+  // nach innen (inset) malt im Kasten r. {flaeche: null, wenn keine Lage etwas malt; innen: eine Lage nach innen}
+  function schattenFlaeche(r, wert, mitAusdehnung) {
+    var lagen = ohneFarbe(wert).split(",");
+    var flaeche = null;
+    var innen = false;
+    for (var i = 0; i < lagen.length; i++) {
+      var z = pxWerte(lagen[i]);
+      if (/\binset\b/.test(lagen[i])) {
+        innen = true;
+        flaeche = vereint(flaeche, r);
+        continue;
+      }
+      var x = z.length > 0 ? z[0] : 0;
+      var y = z.length > 1 ? z[1] : 0;
+      var d = Math.abs(z.length > 2 ? z[2] : 0) + (mitAusdehnung && z.length > 3 ? z[3] : 0);
+      var lage = {"left": r.left + x - d, "top": r.top + y - d, "right": r.right + x + d, "bottom": r.bottom + y + d};
+      if (lage.left < lage.right && lage.top < lage.bottom) {
+        flaeche = vereint(flaeche, lage);
+      }
+    }
+    return {"flaeche": flaeche, "innen": innen};
+  }
+
+  // Der Kasten r ohne die abgerundeten Ecken: dort malt ein aeusserer Schatten nicht
+  function ohneEcken(r, s) {
+    var rund = Math.max(zahl(s.borderTopLeftRadius), zahl(s.borderTopRightRadius), zahl(s.borderBottomLeftRadius),
+                        zahl(s.borderBottomRightRadius));
+    var k = erweitert(r, -rund);
+    return k.left < k.right && k.top < k.bottom ? k : null;
+  }
+
+  // Je Element jede Ebene, die ueber oder um Text malen kann: {nr, kennung, flaeche, loch, selbst}. Ein Textfeld
+  // zaehlt zu einer Ebene, wenn ihre gemalte Flaeche es schneidet und es nicht ganz im Loch liegt (dort malt sie
+  // nicht); selbst sagt, wie das Element der Ebene und seine Nachfahren zaehlen: "frei" nie (die Ebene liegt unter
+  // ihnen), "immer" (die Ebene veraendert sie selbst), "flaeche" wie jedes andere Feld. Die Malreihenfolge wertet
+  // die Pruefung nicht aus: auch was ueber der Ebene liegt, zaehlt, wenn es in ihrer Flaeche liegt.
   function eingriffQuellen(alle, w) {
     var quellen = [];
-    function dazu(nr, art, wert, flaeche, innen) {
-      quellen.push({"nr": nr, "kennung": nr + "|" + art + "|" + ohneFarbe(wert), "flaeche": flaeche,
-                    "innen": innen});
+    function dazu(nr, art, wert, flaeche, loch, selbst) {
+      quellen.push({"nr": nr, "kennung": nr + "|" + art + "|" + ohneFarbe(wert), "flaeche": flaeche, "loch": loch,
+                    "selbst": selbst});
     }
     for (var i = 0; i < alle.length; i++) {
       var e = alle[i];
@@ -812,21 +876,34 @@ _SKRIPT_QUELLE = r"""
       var s = stil(e);
       var r = e.getBoundingClientRect();
       if (gesetzt(s.boxShadow)) {
-        dazu(i, "box-shadow", s.boxShadow, erweitert(r, pxSumme(s.boxShadow)), false);
+        // aussen: nur ausserhalb des Kastens, unter Hintergrund und Inhalt des Elements; nach innen: im Kasten ueber
+        // dem Hintergrund, unter dem Inhalt. Beides deckt nur, was vor dem Element gemalt wurde, nie seinen Inhalt.
+        var schatten = schattenFlaeche(r, s.boxShadow, true);
+        dazu(i, "box-shadow", s.boxShadow, schatten.flaeche, schatten.innen ? null : ohneEcken(r, s), "frei");
       }
       if (gesetzt(s.outlineStyle) && zahl(s.outlineWidth) > 0) {
+        // ein Ring zwischen Versatz und Versatz plus Breite, ueber allem im Stapel, auch ueber dem eigenen Inhalt
+        var versatz = zahl(s.outlineOffset);
+        var innenRand = erweitert(r, versatz);
         var umriss = s.outlineStyle + " " + s.outlineWidth + " " + s.outlineOffset + " " + s.outlineColor;
-        dazu(i, "outline", umriss, erweitert(r, zahl(s.outlineWidth) + Math.abs(zahl(s.outlineOffset))), false);
+        dazu(i, "outline", umriss, erweitert(r, versatz + zahl(s.outlineWidth)),
+             innenRand.left < innenRand.right && innenRand.top < innenRand.bottom ? innenRand : null, "flaeche");
       }
-      if (gesetzt(s.textShadow)) {
-        dazu(i, "text-shadow", s.textShadow, erweitert(r, pxSumme(s.textShadow)), true);
+      if (gesetzt(s.textShadow) && eigenerText(e)) {
+        // malt nur um eigenen Text (Nachfahren haben ihren eigenen Wert); je Zeile vor ihrem Text, also auch ueber
+        // eine fruehere Zeile desselben Elements
+        dazu(i, "text-shadow", s.textShadow, schattenFlaeche(r, s.textShadow, false).flaeche, null, "flaeche");
       }
-      var flaechig = [["filter", s.filter], ["backdrop-filter", s.backdropFilter],
-                      ["mix-blend-mode", s.mixBlendMode], ["clip-path", s.clipPath],
-                      ["mask", s.maskImage], ["webkit-mask", s.webkitMaskImage]];
+      // Filter, Mischmodus, Beschnitt und Maske veraendern das Element samt Inhalt; der Filter malt um seine
+      // Unschaerfe weiter. Der Hintergrundfilter wirkt nur auf das, was hinter dem Kasten liegt. Alle machen das
+      // Element zu einem eigenen Stapel, der damit ueber Text in seinem Kasten rutschen kann.
+      var flaechig = [["filter", s.filter, 3, "immer"], ["backdrop-filter", s.backdropFilter, 0, "frei"],
+                      ["mix-blend-mode", s.mixBlendMode, 0, "immer"], ["clip-path", s.clipPath, 0, "immer"],
+                      ["mask", s.maskImage, 0, "immer"], ["webkit-mask", s.webkitMaskImage, 0, "immer"]];
       for (var j = 0; j < flaechig.length; j++) {
         if (gesetzt(flaechig[j][1])) {
-          dazu(i, flaechig[j][0], flaechig[j][1], erweitert(r, 3 * pxSumme(flaechig[j][1])), true);
+          dazu(i, flaechig[j][0], flaechig[j][1], erweitert(r, flaechig[j][2] * pxSumme(flaechig[j][1])), null,
+               flaechig[j][3]);
         }
       }
       var pseudo = ["::before", "::after"];
@@ -834,26 +911,33 @@ _SKRIPT_QUELLE = r"""
         var p = window.getComputedStyle(e, pseudo[k]);
         if (gesetzt(p.content) && p.display !== "none" && p.visibility === "visible") {
           // Kennung nur aus Inhalt und Art der Lage, ohne px-Werte: verschiebt der Skill das Layout (border-style
-          // none), aendern sich die berechneten Lagen der Werkbank-Striche, ohne dass etwas Neues malt.
+          // none), aendern sich die berechneten Lagen der Werkbank-Striche, ohne dass etwas Neues malt. Die Lage
+          // eines absolut gesetzten Pseudo-Elements gibt der Browser nicht heraus: dann gilt das ganze Bild.
           var frei = p.position === "absolute" || p.position === "fixed";
           var lage = [p.content, p.display, p.position, p.zIndex].join(";");
           dazu(i, pseudo[k], lage, frei ? {"left": w.left, "top": w.top, "right": w.left + BREITE,
-                                           "bottom": w.top + HOEHE} : erweitert(r, 0), false);
+                                           "bottom": w.top + HOEHE} : erweitert(r, 0), null, "immer");
         }
       }
     }
     return quellen;
   }
 
+  // Wirkt die Ebene q (am Element quelle) auf das Textelement e mit dem Rechteck r?
+  function wirkt(q, quelle, e, r) {
+    var eigen = quelle === e || quelle.contains(e);
+    if (eigen && q.selbst !== "flaeche") {
+      return q.selbst === "immer";
+    }
+    return q.flaeche !== null && schneidet(q.flaeche, r) && (q.loch === null || !enthalten(q.loch, r));
+  }
+
   // Die Kennungen der Eingriffe, die auf das Textelement e (Rechteck r) wirken, sortiert
   function eingriffe(e, r, quellen, alle) {
     var liste = [];
     for (var i = 0; i < quellen.length; i++) {
-      var q = quellen[i];
-      var quelle = alle[q.nr];
-      var drin = quelle === e || quelle.contains(e);
-      if ((q.innen && drin) || schneidet(q.flaeche, r)) {
-        liste.push(q.kennung);
+      if (wirkt(quellen[i], alle[quellen[i].nr], e, r)) {
+        liste.push(quellen[i].kennung);
       }
     }
     return liste.sort();
@@ -1462,6 +1546,11 @@ def _sicht_offen(eintrag: dict) -> bool:
     if not set(verdeckt) <= set(auffaellig) or (verdeckt and eintrag.get("verdeckt") is not True):
         raise _Form
     if not auffaellig and sicht["kleinster_ohne"] is not None:      # ohne Stilblatt gemessen nur, wenn auffaellig
+        raise _Form
+    # in sich: ein Feld unter SICHTBAR_MIN ist auffaellig, und ein auffaelliges liegt hoechstens dort (gerundet)
+    kleinster = sicht["kleinster_mit"]
+    unter = kleinster is not None and kleinster < SICHTBAR_MIN
+    if (unter and not auffaellig) or (auffaellig and (kleinster is None or kleinster > SICHTBAR_MIN)):
         raise _Form
     return bool(auffaellig)
 
