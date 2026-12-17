@@ -1,5 +1,6 @@
 """Probe-Folien eines Skills: je Vorlage der Werkbank und je Layout (v0, v1, v2) eine Folie mit Mustertext im
-Aussehen des Skills, 27 Folien.
+Aussehen des Skills, 27 Folien, dazu je eine volle Code- und Agenda-Folie an den Grenzen der Werkbank
+(``voller_inhalt``, Pruef-Version 8): 29 Folien.
 
 Zwei Zwecke: Der Betreiber sieht die Standbilder an, bevor er einen Skill freigibt, und ein Programm prueft sie, ohne
 Modell (Bildpruefung, ``bildpruefung.py``): Ein Pruefskript in der Folie misst nach dem Laden der Schriften den
@@ -22,6 +23,13 @@ ist eine Wirkung des Skills: ein Befund in B, den A nicht zeigt, ist ein Fehler;
 vorbestehend, wenn das ganze Bild ohne die Markerleiste (``BILD_OHNE_STREIFEN``) in B und A gleich ist, sonst ein
 Fehler (ein Marker ist ein Bit je Art und Folie; ein neuer Befund derselben Art verschwaende hinter dem alten).
 Vorbestehend ist nur, was A zeigt. Wirken keine Ersatzwerte, ist A per Bau gleich B und wird nicht gerendert.
+
+Sichtbarkeit je Textfeld (Pruef-Version 8): mit Stilblatt dazu zwei Messbilder derselben Seite mit dem Skill
+(``MESSBILD_ATTRIBUT``): das Kennbild faerbt jedes Textfeld in seiner eigenen Kennfarbe auf schwarzem Grund, das
+Grundbild laesst den Text der Felder weg. Wo das normale Bild C sich vom Grundbild unterscheidet, ist Text zu sehen
+(``bildpruefung.sichtbarkeit``). Ist ein Feld kaum sichtbar, kommen dieselben zwei Messbilder ohne Stilblatt dazu
+(wie B); verdeckt ist es, wenn es ohne Stilblatt deutlich sichtbarer war. Laesst sich das nicht messen, hat die Folie
+kein Ergebnis (fail-closed).
 
 Jede Folie wird in einem eigenen Temp-Ordner gebaut (``index.html``, stille ``ton.wav``, ``schriften/``) und von
 einem ``Renderer`` gerendert. ``WerkbankRenderer`` ist die echte Umsetzung ueber HyperFrames der Werkbank und ffmpeg;
@@ -58,9 +66,11 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 
 from .ablage import ablage
 from .bildpruefung import (ABSOLUTE_BEFUNDE, BEFUNDE, BILD_BREITE, BILD_HOEHE, BILD_OHNE_STREIFEN, ERGEBNIS_DATEI,
-                           MARKER, MARKER_STREIFEN, PROBE_FOLIEN, PROBE_INHALT_DATEI, PROBE_LAYOUTS, PRUEF_VERSION,
-                           RAHMEN_BEREICHE, SKILL_STIL_ATTRIBUT, STILBLATT_ATTRIBUT, bereich_gleich, ergebnis_ordner,
-                           ersatzwerte_wirken, folie_schluessel, ist_gesetzt, pruefskript, womit_berechnen)
+                           FOLIE_ATTRIBUT, MARKER, MARKER_STREIFEN, MESSBILD_ATTRIBUT, MESSBILDER, PROBE_FOLIEN,
+                           PROBE_FOLIEN_ART, PROBE_INHALT_DATEI, PROBE_LAYOUTS, PRUEF_VERSION, RAHMEN_BEREICHE,
+                           SKILL_STIL_ATTRIBUT, STILBLATT_ATTRIBUT, auffaellige_felder, bereich_gleich,
+                           ergebnis_ordner, ersatzwerte_wirken, folie_schluessel, ist_gesetzt, kleinster_anteil,
+                           pruefskript, sichtbarkeit, verdeckte_felder, womit_berechnen)
 from .grenzen import ALLGEMEIN, MANDANT, NAME
 from .huelle import marke_mit_skill, szene_html
 from .selektoren import KOMMENTAR, ZUSTAND, Ungemessen, kurz, sichtbarer_anfang, ungemessen_gruende
@@ -98,6 +108,13 @@ BEFUND_SAETZE = {"ueberlauf": UEBERLAUF,
                  "kontrast": f"Das Stilblatt senkt den Kontrast unter {KONTRAST_MIN:g}.",
                  "rahmen": RAHMEN_VERAENDERT}
 VORBESTEHEND = "{befund} vorbestehend (auch ohne Stilblatt)."
+# Sichtbarkeit je Textfeld (Pruef-Version 8): verdeckt im Bild, ohne dass das Skript einen Befund "verdeckt" setzte
+VERDECKT_IM_BILD = ("Das Stilblatt verdeckt Text im Bild: von {felder} Textfeld(ern) ist das am meisten verdeckte nur "
+                    "zu {prozent} % sichtbar.")
+SICHT_NICHT_MESSBAR = "Die Sichtbarkeit des Textes ließ sich nicht messen: "     # vor dem Grund (SichtFehler)
+SICHTBARKEIT = "sichtbarkeit"         # Name des Befunds in vorbestehend und hinweise
+# Fuellung der vollen Folien (voller_inhalt): Woerter, mit denen ein Text bis an seine Grenze verlaengert wird
+_FUELLUNG = " und so weiter im Beispiel der Musterfirma, Schritt fuer Schritt erklaert"
 ERSATZ_BEFUNDE = {"ueberlauf": "Überlauf", "ausserhalb": "Text außerhalb des Bildes, blass oder unsichtbar",
                   "verdeckt": "verdeckter Text", "kontrast": f"Kontrast unter {KONTRAST_MIN:g}"}
 ERSATZ_FUEHRT_ZU = "Die Ersatzwerte des Skills führen zu: {befund}."
@@ -189,10 +206,65 @@ def probe_szene(layout: int) -> dict:
     return szene
 
 
-def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None, layout: int = 0) -> str:
+def _auffuellen(text: str, grenze: int) -> str:
+    """``text`` genau ``grenze`` Zeichen lang: mit ``_FUELLUNG`` (wiederholt) verlaengert oder abgeschnitten; das
+    letzte Zeichen ist nie ein Leerzeichen (die Werkbank zaehlt es mit, die Seite zeigt es nicht)."""
+    while len(text) < grenze:
+        text += _FUELLUNG
+    text = text[:grenze]
+    return text[:-1] + "." if text.endswith(" ") else text
+
+
+def groesste_anzahl(vorlage: str, name: str) -> int:
+    """Wie viele Punkte die Werkbank im Listenfeld ``name`` der Vorlage ``vorlage`` hoechstens annimmt, gefragt bei
+    ihrer eigenen Pruefung (``video_slides._felder_fehler``, nie abgeschrieben): die groesste Zahl bis 50, fuer die
+    sie keinen Satz zu ``name`` meldet, sonst ``ValueError``."""
+    groesste = 0
+    for anzahl in range(1, 51):
+        felder = {**probe_inhalt()[vorlage], name: ["Punkt"] * anzahl}
+        if not any(f"{vorlage}: {name} " in satz for satz in video_slides._felder_fehler(vorlage, felder)):
+            groesste = anzahl
+    if groesste == 0:
+        raise ValueError(f"Die Werkbank nimmt im Feld {name} der Vorlage {vorlage} keine Punkte an.")
+    return groesste
+
+
+def voller_inhalt(vorlage: str) -> dict:
+    """Die Felder der vollen Probe-Folie ``vorlage`` (``bildpruefung.PROBE_VOLL``): so voll, wie die Grenzen der
+    Werkbank es zulassen, und nicht mehr. Die Grenzen kommen aus ``video_slides`` selbst: Code mit
+    ``CODE_ZEILEN_MAX`` Zeilen zu je ``CODE_ZEILE_MAX`` Zeichen, ``datei`` mit ``CODE_DATEI_MAX``, ``ueberschrift``
+    mit ``ZEILE_MAX`` Zeichen; die Agenda mit so vielen Punkten, wie ihre Pruefung annimmt (``groesste_anzahl``), je
+    ``PUNKT_MAX`` Zeichen. Die Texte sind die Mustertexte aus ``probe_inhalt.json``, verlaengert (``_auffuellen``),
+    Code-Zeilen der Reihe nach wiederholt; Zeilennummern, markierte Zeilen und der aktive Punkt wie dort. Freiwillige
+    Felder (``mehr``, ``bilder``) setzt sie nicht: die normalen Probe-Folien tragen sie auch nicht. ``ValueError``,
+    wenn die Werkbank die Felder nicht annimmt oder es keine volle Folie der Vorlage gibt."""
+    basis = probe_inhalt()[vorlage]
+    if vorlage == "code":
+        zeilen = basis["zeilen"]
+        felder = {**basis, "ueberschrift": _auffuellen(basis["ueberschrift"], video_slides.ZEILE_MAX),
+                  "datei": _auffuellen(basis["datei"], video_slides.CODE_DATEI_MAX),
+                  "zeilen": [_auffuellen(zeilen[i % len(zeilen)] + "  #", video_slides.CODE_ZEILE_MAX)
+                             for i in range(video_slides.CODE_ZEILEN_MAX)]}
+    elif vorlage == "agenda":
+        punkte = basis["punkte"]
+        felder = {**basis, "punkte": [_auffuellen(punkte[i % len(punkte)], video_slides.PUNKT_MAX)
+                                      for i in range(groesste_anzahl("agenda", "punkte"))]}
+    else:
+        raise ValueError(f"Eine volle Probe-Folie der Vorlage {vorlage!r} gibt es nicht.")
+    fehler = video_slides._felder_fehler(vorlage, felder)
+    if fehler:
+        raise ValueError(f"Die volle Probe-Folie {vorlage} nimmt die Werkbank nicht an: {fehler[0]}")
+    return felder
+
+
+def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None, layout: int = 0, *, voll: bool = False,
+               messbild: str | None = None) -> str:
     """HTML der Probe-Folie ``vorlage`` im Layout ``layout``: ein Schritt ueber ``PROBE_DAUER_S``, Erklaer-Rahmen ohne
     Figur, ohne Bild, mit dem Aussehen von ``skill`` (ohne Skill: die Werkbank) und dem Pruefskript der Bildpruefung
-    vor ``</body>``.
+    vor ``</body>``. Mit ``voll`` die volle Folie (``voller_inhalt``), sonst die Mustertexte. ``#szene`` traegt
+    ``FOLIE_ATTRIBUT`` (der Schluessel der Folie) und, nur fuer ein Messbild der Sichtbarkeit, ``MESSBILD_ATTRIBUT``
+    mit ``messbild`` (``"kenn"`` oder ``"grund"``, ``bildpruefung.MESSBILDER``); ohne ``messbild`` ist es das normale
+    Bild.
 
     Den Stil des Skills setzt ``huelle.szene_html`` ein, genau wie im echten Video: kodiert im Datenattribut
     ``SKILL_STIL_ATTRIBUT`` an ``#szene`` und mit dem Lade-Skript vor ``</body>``, das zur Laufzeit das Stilelement mit
@@ -202,7 +274,10 @@ def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None, lay
     nicht zusammen (eins da, das andere nicht), ist das ein ``ValueError``.
     ``SkillFehler``, wenn das Stilblatt des Skills eine Pruefung nicht besteht; ``ValueError``, wenn das HTML nicht
     die erwartete Form hat oder es das Layout nicht gibt."""
-    plan = [Schritt(vorlage, probe_inhalt()[vorlage], 0.0, PROBE_DAUER_S, [])]
+    if messbild is not None and messbild not in MESSBILDER:
+        raise ValueError(f"Ein Messbild {messbild!r} gibt es nicht.")
+    felder = voller_inhalt(vorlage) if voll else probe_inhalt()[vorlage]
+    plan = [Schritt(vorlage, felder, 0.0, PROBE_DAUER_S, [])]
     html = szene_html(probe_szene(layout), plan, marke or {}, "ton.wav", PROBE_DAUER_S, skill,
                       erklaer=dict(PROBE_ERKLAER))
     anzahl = html.count(_BODY_ENDE)
@@ -216,7 +291,10 @@ def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None, lay
         raise ValueError("HTML der Probe-Folie: Datenattribut des Skill-Stils passt nicht zum Stilblatt des Skills "
                          f"({'gesetzt' if mit_block else 'fehlt'}, Stilblatt {'da' if mit_stilblatt else 'leer'}).")
     art = "ja" if mit_block else "nein"
-    html = html.replace(_SZENE_ANFANG, f'{_SZENE_ANFANG}{STILBLATT_ATTRIBUT}="{art}" ')
+    kennung = f'{FOLIE_ATTRIBUT}="{folie_schluessel(vorlage, layout, voll)}" '
+    if messbild is not None:
+        kennung += f'{MESSBILD_ATTRIBUT}="{messbild}" '
+    html = html.replace(_SZENE_ANFANG, f'{_SZENE_ANFANG}{kennung}{STILBLATT_ATTRIBUT}="{art}" ')
     return html.replace(_BODY_ENDE, pruefskript() + "\n" + _BODY_ENDE)
 
 
@@ -244,15 +322,19 @@ def _bauordner_fuellen(ordner: Path, html: str, marke: dict) -> Path:
 
 
 def folie_messen(vorlage: str, skill: Skill | None, marke: dict | None, renderer: Renderer,
-                 ziel_png: Path | None, layout: int = 0, *, ganz: bool = False) -> FolienMessung:
-    """Baut die Probe-Folie ``vorlage`` im Layout ``layout`` (mit ``skill`` oder ohne) in einem Temp-Ordner, rendert
-    sie und liest bei ``STANDBILD_BEI_S`` die Quadrate (ein Bereich ``MARKER_STREIFEN``) und die
-    ``RAHMEN_BEREICHE`` dieses Layouts, mit ``ganz`` danach die ``BILD_OHNE_STREIFEN``. Nur mit ``ziel_png`` (der
-    Render mit Skill) wird das Standbild dorthin gelegt; der Render ohne Skill laesst kein Bild.
+                 ziel_png: Path | None, layout: int = 0, *, ganz: bool = False, voll: bool = False,
+                 messbild: str | None = None) -> FolienMessung:
+    """Baut die Probe-Folie ``vorlage`` im Layout ``layout`` (mit ``skill`` oder ohne; mit ``voll`` die volle) in
+    einem Temp-Ordner, rendert sie und liest bei ``STANDBILD_BEI_S`` die Quadrate (ein Bereich ``MARKER_STREIFEN``)
+    und die ``RAHMEN_BEREICHE`` dieses Layouts, mit ``ganz`` danach die ``BILD_OHNE_STREIFEN``. Nur mit ``ziel_png``
+    (der Render mit Skill) wird das Standbild dorthin gelegt; der Render ohne Skill laesst kein Bild. Ein Messbild
+    (``messbild``, ``probe_html``) liest nur die Quadrate und das ganze Bild, keinen Rahmen, und legt nie ein Bild.
 
     ``SkillFehler`` aus der Huelle, ``RenderFehler`` aus dem Renderer, auch wenn er keinen Bereich der erwarteten
     Laenge liefert; der Temp-Ordner verschwindet in jedem Fall."""
-    html = probe_html(vorlage, skill, marke, layout)
+    html = probe_html(vorlage, skill, marke, layout, voll=voll, messbild=messbild)
+    if messbild is not None:
+        ziel_png, ganz = None, True
     with tempfile.TemporaryDirectory(prefix="probe-", ignore_cleanup_errors=True) as tmp:
         ordner = Path(tmp)
         html_datei = _bauordner_fuellen(ordner, html, marke_mit_skill(marke or {}, skill))
@@ -264,15 +346,60 @@ def folie_messen(vorlage: str, skill: Skill | None, marke: dict | None, renderer
         streifen = _bytes_pruefen(renderer.bereich(mp4, STANDBILD_BEI_S, x, y, breite, hoehe), breite, hoehe,
                                   "Die Markerleiste")
         rahmen = tuple(_bytes_pruefen(renderer.bereich(mp4, STANDBILD_BEI_S, *flaeche), flaeche[2], flaeche[3],
-                                      "Ein Bereich des Rahmens") for flaeche in RAHMEN_BEREICHE[layout])
+                                      "Ein Bereich des Rahmens")
+                       for flaeche in (RAHMEN_BEREICHE[layout] if messbild is None else ()))
         bild = (b"".join(_bytes_pruefen(renderer.bereich(mp4, STANDBILD_BEI_S, *flaeche), flaeche[2], flaeche[3],
                                         "Ein Bereich des Bildes") for flaeche in BILD_OHNE_STREIFEN)
                 if ganz else None)
     return FolienMessung(bild=ziel_png, marker=_marker_lesen(streifen), rahmen=rahmen, ganz=bild)
 
 
+_SICHT_LIEF = ("kenn", "grund", "kenn_ohne", "grund_ohne")
+
+
+@dataclass(frozen=True)
+class Sicht:
+    """Die Sichtbarkeit je Textfeld einer Folie mit Stilblatt (``_sicht_messen``): ob das Skript in den Messbildern
+    lief (``kenn``, ``grund`` mit Skill; ``kenn_ohne``, ``grund_ohne`` ohne Stilblatt, ``None``, wenn nicht faellig),
+    die Werte mit und ohne Skill (``bildpruefung.sichtbarkeit``) und die Nummern (ab 0) der auffaelligen und der
+    verdeckten Felder."""
+
+    lief: dict[str, bool | None]
+    mit: list | None = None
+    ohne: list | None = None
+    auffaellig: tuple[int, ...] = ()
+    verdeckt: tuple[int, ...] = ()
+
+
+def _sicht_messen(vorlage: str, layout: int, voll: bool, skill: Skill, marke: dict | None, marke_ohne: dict,
+                  renderer: Renderer, mit: FolienMessung, ohne: FolienMessung) -> Sicht:
+    """Kennbild und Grundbild der Folie mit dem Skill, mit dem normalen Bild ``mit`` (C) die Sichtbarkeit je Feld;
+    ist ein Feld auffaellig (``bildpruefung.auffaellige_felder``), dieselben zwei Messbilder ohne Stilblatt (wie B:
+    ``skill=None``, ``marke_ohne``) mit dem normalen Bild ``ohne`` (B), und daraus die verdeckten Felder. Lief das
+    Skript in einem der Bilder nicht, endet die Messung dort (``_bewerten`` meldet es). ``SichtFehler``, wenn sich
+    die Bilder nicht auswerten lassen; Fehler der Renders wie ``folie_messen``."""
+    kenn = folie_messen(vorlage, skill, marke, renderer, None, layout, voll=voll, messbild="kenn")
+    grund = folie_messen(vorlage, skill, marke, renderer, None, layout, voll=voll, messbild="grund")
+    lief: dict[str, bool | None] = {"kenn": kenn.marker["lief"], "grund": grund.marker["lief"], "kenn_ohne": None,
+                                    "grund_ohne": None}
+    if not (kenn.marker["lief"] and grund.marker["lief"] and mit.marker["lief"]):
+        return Sicht(lief)
+    werte_mit = sichtbarkeit(kenn.ganz or b"", mit.ganz or b"", grund.ganz or b"")
+    auffaellig = tuple(auffaellige_felder(werte_mit))
+    if not auffaellig:
+        return Sicht(lief, werte_mit)
+    kenn_ohne = folie_messen(vorlage, None, marke_ohne, renderer, None, layout, voll=voll, messbild="kenn")
+    grund_ohne = folie_messen(vorlage, None, marke_ohne, renderer, None, layout, voll=voll, messbild="grund")
+    lief.update(kenn_ohne=kenn_ohne.marker["lief"], grund_ohne=grund_ohne.marker["lief"])
+    if not (kenn_ohne.marker["lief"] and grund_ohne.marker["lief"] and ohne.marker["lief"]):
+        return Sicht(lief, werte_mit, None, auffaellig)
+    werte_ohne = sichtbarkeit(kenn_ohne.ganz or b"", ohne.ganz or b"", grund_ohne.ganz or b"")
+    return Sicht(lief, werte_mit, werte_ohne, auffaellig, tuple(verdeckte_felder(werte_mit, werte_ohne)))
+
+
 def _bewerten(folie: str, mit: FolienMessung, ohne: FolienMessung | None,
-              nur_marke: FolienMessung | None = None) -> tuple[dict, list[str], list[str], list[dict]]:
+              nur_marke: FolienMessung | None = None,
+              sicht: Sicht | None = None) -> tuple[dict, list[str], list[str], list[dict]]:
     """Eintrag fuer ``folien``, Fehler, Hinweise und vorbestehende Befunde einer Probe-Folie (``folie`` ist ihr
     Schluessel ``<vorlage>-v<layout>``). ``mit`` ist der Render mit dem Skill (C, oder ohne Stilblatt B), ``ohne`` der
     Vergleichsrender B ohne Block (nur mit Stilblatt), ``nur_marke`` Render A, die Marke allein (nur, wenn
@@ -289,19 +416,41 @@ def _bewerten(folie: str, mit: FolienMessung, ohne: FolienMessung | None,
     und ``bild_gleich``, B gleich A ohne die Markerleiste, verglichen nur, wenn beide einen Befund zeigen): nur in B ist
     ein Fehler (``ERSATZ_FUEHRT_ZU``), in beiden mit gleichem Bild vorbestehend, in beiden mit anderem Bild ein Fehler
     (``ERSATZ_VERAENDERT``), nur in A nichts. Ein anderer Rahmen zwischen B und A allein ist kein Fehler: ein
-    Ersatz-Akzent faerbt den Rahmen einer Marke ohne Akzent zu Recht um."""
+    Ersatz-Akzent faerbt den Rahmen einer Marke ohne Akzent zu Recht um.
+
+    Mit Stilblatt kommt ``sicht`` dazu (``_sicht_messen``; ``skript_lief`` nennt auch ``kenn``, ``grund``,
+    ``kenn_ohne`` und ``grund_ohne``, ohne Stilblatt ``None``): ``sichtbarkeit`` haelt die Zahl der Textfelder, den
+    kleinsten sichtbaren Anteil mit und ohne Skill und die Nummern (ab 1) der auffaelligen und der verdeckten Felder.
+    Ein verdecktes Feld setzt den Befund ``verdeckt`` (Satz ``VERDECKT_IM_BILD``, wenn das Skript ihn nicht schon
+    gesetzt hatte); ein auffaelliges Feld, das ohne Skill ebenso wenig sichtbar ist, ist vorbestehend
+    (``SICHTBARKEIT``). Ohne ``sicht`` bei einer Folie mit Stilblatt ist das ein ``ValueError``."""
+    if (sicht is None) != (ohne is None):
+        raise ValueError("Die Sichtbarkeit gehoert genau zu den Folien mit Stilblatt.")
     eintrag: dict = {"bild": f"{folie}.png"}
     lief = {"mit": mit.marker["lief"], "ohne": None if ohne is None else ohne.marker["lief"],
-            "nur_marke": None if nur_marke is None else nur_marke.marker["lief"]}
-    if not (lief["mit"] and lief["ohne"] is not False and lief["nur_marke"] is not False):
-        eintrag.update({name: None for name in BEFUNDE}, rahmen_gleich=None, skript_lief=lief, ersatzwerte=None)
+            "nur_marke": None if nur_marke is None else nur_marke.marker["lief"],
+            **{k: None if sicht is None else sicht.lief[k] for k in _SICHT_LIEF}}
+    gemessen = sicht is None or (sicht.mit is not None and (not sicht.auffaellig or sicht.ohne is not None))
+    if not (lief["mit"] and all(w is not False for w in lief.values()) and gemessen):
+        eintrag.update({name: None for name in BEFUNDE}, rahmen_gleich=None, skript_lief=lief, ersatzwerte=None,
+                       sichtbarkeit=None)
         return eintrag, [f"Probe-Folie {folie}: {SKRIPT_LIEF_NICHT}"], [], []
     rahmen_gleich = (None if ohne is None
                      else all(bereich_gleich(a, b) for a, b in zip(mit.rahmen, ohne.rahmen, strict=True)))
     eintrag.update({name: mit.marker[name] for name in BEFUNDE}, rahmen_gleich=rahmen_gleich, skript_lief=lief)
+    eintrag["sichtbarkeit"] = None if sicht is None else {
+        "felder": len(sicht.mit or []), "kleinster_mit": kleinster_anteil(sicht.mit or []),
+        "kleinster_ohne": None if sicht.ohne is None else kleinster_anteil(sicht.ohne),
+        "auffaellig": [nr + 1 for nr in sicht.auffaellig], "verdeckt": [nr + 1 for nr in sicht.verdeckt]}
     if ohne is not None:
         gesetzt = [name for name in BEFUNDE if mit.marker[name] or (name == "rahmen" and not rahmen_gleich)]
         fehler = [f"Probe-Folie {folie}: {BEFUND_SAETZE[name]}" for name in gesetzt]
+        if sicht is not None and sicht.verdeckt:
+            eintrag["verdeckt"] = True
+            if "verdeckt" not in gesetzt:
+                fehler.append(f"Probe-Folie {folie}: " + VERDECKT_IM_BILD.format(
+                    felder=len(sicht.mit or []), prozent=round(100 * min(
+                        (sicht.mit or [])[nr][1] / (sicht.mit or [])[nr][0] for nr in sicht.verdeckt))))
     elif nur_marke is None:
         fehler = [f"Probe-Folie {folie}: {UEBERLAUF}"] if mit.marker["ueberlauf"] else []
     else:
@@ -322,6 +471,8 @@ def _bewerten(folie: str, mit: FolienMessung, ohne: FolienMessung | None,
                 fehler.append(f"Probe-Folie {folie}: {ERSATZ_FUEHRT_ZU.format(befund=ERSATZ_BEFUNDE[name])}")
             elif name in beide and not bild_gleich:
                 fehler.append(f"Probe-Folie {folie}: {ERSATZ_VERAENDERT.format(befund=ERSATZ_BEFUNDE[name])}")
+    if sicht is not None and set(sicht.auffaellig) - set(sicht.verdeckt):
+        vorher = [*vorher, SICHTBARKEIT]
     hinweise = [f"Probe-Folie {folie}: {VORBESTEHEND.format(befund=name)}" for name in vorher]
     return eintrag, fehler, hinweise, [{"folie": folie, "befund": name} for name in vorher]
 
@@ -437,12 +588,12 @@ _FOLIEN_FEHLER = (RenderFehler, ValueError, OSError, wave.Error)   # ValueError 
 
 def _ungemessen(skill: Skill, marke: dict | None) -> list[Ungemessen]:
     """Die Selektoren des Stilblatts, deren Regel die Probe nicht messen wuerde (``selektoren.ungemessen_gruende``):
-    ein Kommentar im Selektor, eine Klasse aus ``selektoren.ZUSTANDS_KLASSEN``, oder kein Treffer auf den 27
+    ein Kommentar im Selektor, eine Klasse aus ``selektoren.ZUSTANDS_KLASSEN``, oder kein Treffer auf den 29
     Probe-Folien mit dem Skill. ``[]``, wenn sich eine Folie nicht bauen laesst: dann scheitert sie in der Schleife
     der Probe ohnehin, mit ihrem eigenen Satz."""
     try:
-        seiten = [probe_html(vorlage, skill, marke, layout)
-                  for vorlage in video_slides.VORLAGEN for layout in PROBE_LAYOUTS]
+        seiten = [probe_html(vorlage, skill, marke, layout, voll=voll)
+                  for vorlage, layout, voll in PROBE_FOLIEN_ART.values()]
     except _FOLIEN_FEHLER:
         return []
     return ungemessen_gruende(skill.stilblatt, seiten)
@@ -469,16 +620,19 @@ def _anfang_saetze(skill: Skill) -> list[str]:
 def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None = None,
                  renderer: Renderer | None = None, wurzel: Path | None = None) -> dict:
     """Rendert jede Vorlage der Werkbank in jedem der drei Layouts als Probe-Folie im Aussehen von ``skill`` und
-    prueft sie im Bild: 27 Folien (``bildpruefung.PROBE_FOLIEN``, Schluessel ``<vorlage>-v<layout>``).
+    prueft sie im Bild: 29 Folien (``bildpruefung.PROBE_FOLIEN``, Schluessel ``<vorlage>-v<layout>``, die zwei
+    vollen ``<vorlage>-voll-v<layout>``).
 
     Je Folie: der Render mit dem Skill (Standbild nach ``<vorlage>-v<layout>.png``), mit Stilblatt der
     Vergleichsrender ohne sein Stilblatt (``skill=None`` mit derselben Marke ``marke_mit_skill(marke, skill)``; kein
     Bild) und, wenn die Ersatzwerte wirken (``bildpruefung.ersatzwerte_wirken(marke, skill)``, fuer ``allgemein``
     immer), Render A mit der Marke, wie sie gegeben ist (``skill=None``, kein Bild). Ein Skill, dessen Stilblatt leer
-    ist, hat keinen Vergleichsrender ohne Stilblatt. Auswertung je Folie: ``_bewerten``.
+    ist, hat keinen Vergleichsrender ohne Stilblatt. Mit Stilblatt danach Kennbild und Grundbild mit dem Skill, und
+    nur fuer eine auffaellige Folie dieselben zwei ohne Stilblatt (``_sicht_messen``). Auswertung je Folie:
+    ``_bewerten``.
 
     Vor dem ersten Render: Jeder Selektor jeder Regel des Stilblatts (jedes Glied einer Liste fuer sich) muss auf
-    mindestens einer der 27 Probe-Folien mit dem Skill ein Element treffen, darf keine Klasse aus
+    mindestens einer der 29 Probe-Folien mit dem Skill ein Element treffen, darf keine Klasse aus
     ``selektoren.ZUSTANDS_KLASSEN`` nennen, und im Selektor-Teil seiner Regel darf nach dem ersten Zeichen kein
     Kommentar stehen (``selektoren.ungemessen_gruende``). Und jeder ``@keyframes``-Block muss in seinem Schritt
     ``from`` (oder ``0%``) genau ein ``opacity`` mit dem Wert null tragen (``selektoren.sichtbarer_anfang``,
@@ -493,7 +647,7 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
     Ort ist ``<wurzel>/bildpruefung/<name>/<mandant>/`` (ohne ``wurzel`` die Ablage aus der Umgebung), nie der
     Skill-Ordner; auch der Muster-Skill im Programm-Ordner wird so geprueft. Schreibt dort ``ergebnis.json``
     (``{"skill", "mandant", "version", "pruefsumme", "womit", "bestanden", "folien", "fehler", "hinweise",
-    "vorbestehend"}``) und gibt es zurueck. ``bestanden`` nur, wenn alle 27 Folien in allen faelligen Renders
+    "vorbestehend"}``) und gibt es zurueck. ``bestanden`` nur, wenn alle 29 Folien in allen faelligen Renders
     gemessen sind, ueberall ``skript_lief`` gilt (auch in Render A) und ``fehler`` leer ist; ``vorbestehend`` aendert
     daran nichts. Eine Folie,
     die in einem ihrer Renders nicht gebaut, gerendert, gelesen oder gespeichert werden kann (``RenderFehler``,
@@ -546,42 +700,48 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
     fehler: list[str] = [*(_ungemessen_satz(u) for u in _ungemessen(skill, marke)), *_anfang_saetze(skill)]
     hinweise: list[str] = []
     vorbestehend: list[dict] = []
-    for vorlage in video_slides.VORLAGEN if not fehler else ():
-        for layout in PROBE_LAYOUTS:
-            folie = folie_schluessel(vorlage, layout)
-            ziel_png = ziel / f"{folie}.png"
+    for folie, (vorlage, layout, voll) in PROBE_FOLIEN_ART.items() if not fehler else ():
+        ziel_png = ziel / f"{folie}.png"
+        try:
+            ziel_png.unlink(missing_ok=True)         # kein altes Bild bleibt neben einem neuen Fehler stehen
+            mit = folie_messen(vorlage, skill, marke, renderer, ziel_png, layout, voll=voll,
+                               ganz=mit_stilblatt or ersatz)
+        except _FOLIEN_FEHLER as ausnahme:
+            _bild_entfernen(ziel_png)
+            fehler.append(f"Probe-Folie {folie}: {_grund(ausnahme)}")
+            continue
+        ohne: FolienMessung | None = None
+        if mit_stilblatt:
             try:
-                ziel_png.unlink(missing_ok=True)         # kein altes Bild bleibt neben einem neuen Fehler stehen
-                mit = folie_messen(vorlage, skill, marke, renderer, ziel_png, layout,
-                                   ganz=ersatz and not mit_stilblatt)
+                ohne = folie_messen(vorlage, None, marke_ohne, renderer, None, layout, voll=voll, ganz=True)
             except _FOLIEN_FEHLER as ausnahme:
                 _bild_entfernen(ziel_png)
-                fehler.append(f"Probe-Folie {folie}: {_grund(ausnahme)}")
+                fehler.append(f"Probe-Folie {folie}: {OHNE_STILBLATT}{_grund(ausnahme)}")
                 continue
-            ohne: FolienMessung | None = None
-            if mit_stilblatt:
-                try:
-                    ohne = folie_messen(vorlage, None, marke_ohne, renderer, None, layout, ganz=ersatz)
-                except _FOLIEN_FEHLER as ausnahme:
-                    _bild_entfernen(ziel_png)
-                    fehler.append(f"Probe-Folie {folie}: {OHNE_STILBLATT}{_grund(ausnahme)}")
-                    continue
-            nur_marke: FolienMessung | None = None
-            if ersatz:
-                try:
-                    nur_marke = folie_messen(vorlage, None, marke, renderer, None, layout, ganz=True)
-                except _FOLIEN_FEHLER as ausnahme:
-                    _bild_entfernen(ziel_png)
-                    fehler.append(f"Probe-Folie {folie}: {NUR_MARKE}{_grund(ausnahme)}")
-                    continue
-            eintrag, saetze, notizen, vorher = _bewerten(folie, mit, ohne, nur_marke)
-            folien[folie] = eintrag
-            fehler += saetze
-            hinweise += notizen
-            vorbestehend += vorher
+        nur_marke: FolienMessung | None = None
+        if ersatz:
+            try:
+                nur_marke = folie_messen(vorlage, None, marke, renderer, None, layout, voll=voll, ganz=True)
+            except _FOLIEN_FEHLER as ausnahme:
+                _bild_entfernen(ziel_png)
+                fehler.append(f"Probe-Folie {folie}: {NUR_MARKE}{_grund(ausnahme)}")
+                continue
+        sicht: Sicht | None = None
+        if ohne is not None:
+            try:
+                sicht = _sicht_messen(vorlage, layout, voll, skill, marke, marke_ohne, renderer, mit, ohne)
+            except _FOLIEN_FEHLER as ausnahme:      # SichtFehler ist ein ValueError: fail-closed wie ein Render
+                _bild_entfernen(ziel_png)
+                fehler.append(f"Probe-Folie {folie}: {SICHT_NICHT_MESSBAR}{_grund(ausnahme)}")
+                continue
+        eintrag, saetze, notizen, vorher = _bewerten(folie, mit, ohne, nur_marke, sicht)
+        folien[folie] = eintrag
+        fehler += saetze
+        hinweise += notizen
+        vorbestehend += vorher
     vollstaendig = (list(folien) == list(PROBE_FOLIEN)
-                    and all(e["skript_lief"]["mit"] is True and e["skript_lief"]["ohne"] is not False
-                            and e["skript_lief"]["nur_marke"] is not False for e in folien.values()))
+                    and all(e["skript_lief"]["mit"] is True and all(w is not False for w in e["skript_lief"].values())
+                            for e in folien.values()))
     ergebnis = {"skill": name, "mandant": mandant, "version": PRUEF_VERSION, "pruefsumme": skill.pruefsumme,
                 "womit": womit,
                 "bestanden": vollstaendig and not fehler, "folien": folien, "fehler": fehler, "hinweise": hinweise,

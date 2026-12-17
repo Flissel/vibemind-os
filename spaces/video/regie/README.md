@@ -164,11 +164,11 @@ ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig hei�
   seinem Ordner lädt, keine Ablage da ist, HyperFrames fehlt oder der Prüfstand nicht lesbar ist;
   ebenso, wenn ein Eintrag unter `bildpruefung/` eine Verknüpfung oder kein Ordner ist, doch dann können Ordner davor
   schon angelegt sein. Trifft eine Regel des Stilblatts keine Probe-Folie, rendert sie nichts, schreibt aber ein nicht
-  bestandenes `ergebnis.json`. Sonst 27 Folien (`bildpruefung.PROBE_FOLIEN`), je mit dem Skill, mit Stilblatt zum
-  Vergleich ohne es und, wirken die Ersatzwerte (für `allgemein` immer), mit der Marke, wie sie gegeben ist: 27, 54 oder
-  81 Renders. Einer der vier absoluten Befunde (`bildpruefung.ABSOLUTE_BEFUNDE`) erst durch die Ersatzwerte ist ein
-  Fehler (`probe.ERSATZ_FUEHRT_ZU`); zeigt ihn auch die Marke allein, ist er nur bei gleichem Bild vorbestehend, sonst
-  Fehler (`probe.ERSATZ_VERAENDERT`). Ein anderer Rahmen durch die Ersatzwerte ist kein Fehler.
+  bestandenes `ergebnis.json`. Sonst 29 Folien (`bildpruefung.PROBE_FOLIEN`), je mit dem Skill, mit Stilblatt ohne es
+  und als Kenn- und Grundbild, wirken Ersatzwerte (für `allgemein` immer) mit der Marke allein: 29, 58, 116 oder 145
+  Renders, je auffälliger Folie zwei mehr. Ein absoluter Befund (`bildpruefung.ABSOLUTE_BEFUNDE`) nur durch Ersatzwerte
+  ist Fehler (`probe.ERSATZ_FUEHRT_ZU`); zeigt ihn auch die Marke allein, ist er nur bei gleichem Bild vorbestehend,
+  sonst Fehler (`probe.ERSATZ_VERAENDERT`). Ein anderer Rahmen durch Ersatzwerte ist kein Fehler.
 - **`bild_stand`** ist nur Anzeige für den Betreiber (ohne Werte der Marke) und nie eine Sperre.
 
 ## Regeln für die Anbindung
@@ -181,7 +181,7 @@ ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig hei�
    aus `szene_html` beenden den Auftrag mit ihrem Satz. [muss die Anbindung einhalten]
 3. Ein Skill dient einer Marke nur mit bestandenem, aktuellem Ergebnis der Bildprüfung für genau diese Marke und ihre
    heutigen Werte (einzige Ausnahme unter „Wer die Marke prüft“). Fehlt es, läuft erst `probe_folien` (für `allgemein`
-   oder eine Marke, die keinen gültigen Wert hat, bis zu 81 Renders); fällt sie durch, bleibt der Skill für diese Marke
+   oder eine Marke ohne gültigen Wert bis 145 Renders, +2 je auffällige Folie); fällt sie durch, bleibt er für die Marke
    ungenutzt, und der Auftrag meldet den Grund mit Folie und Befund, statt still einen anderen zu nehmen. Genannte
    Skills (Stufen 1, 2, 4) und ein Skill der Marke, der in Stufe 3 zur Art passt und nur an der Bildprüfung dieser
    Marke scheitert, ergeben einen `ZuordnungFehler` mit dem Satz der Sperre; nur Stufe 5 fällt auf 6. [Stufe 1

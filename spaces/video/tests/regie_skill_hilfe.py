@@ -17,10 +17,11 @@ from typing import Any
 
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills.ablage import bildpruefung_ordner, freigaben_datei, skills_ordner
-from spaces.video.regie.skills.bildpruefung import (ABSOLUTE_BEFUNDE, MARKER, MARKER_STREIFEN, PROBE_FOLIEN,
-                                                    PRUEF_VERSION, SKILL_STIL_ATTRIBUT, STILBLATT_ATTRIBUT,
-                                                    ersatzwerte_wirken,
-                                                    marke_summe, pruefstand, werkbank_summe)
+from spaces.video.regie.skills.bildpruefung import (ABSOLUTE_BEFUNDE, BILD_OHNE_STREIFEN, FOLIE_ATTRIBUT,
+                                                    KENNFARBEN, LEGENDE_LEER, MARKER, MARKER_STREIFEN,
+                                                    MESSBILD_ATTRIBUT, PROBE_FOLIEN, PROBE_FOLIEN_ART, PRUEF_VERSION,
+                                                    SICHT_PIXEL_MIN, SKILL_STIL_ATTRIBUT, STILBLATT_ATTRIBUT,
+                                                    ersatzwerte_wirken, marke_summe, pruefstand, werkbank_summe)
 from spaces.video.regie.skills.skill import (GEPRUEFTE_DATEIEN, MUSTER_SKILL, SkillFehler, pruefsumme_berechnen,
                                              skill_laden)
 
@@ -49,21 +50,25 @@ PRUEF_MARKEN = ("allgemein", "firma-a", "firma-b", "firma-c", "musterfirma")
 
 
 def bestandene_folie(schluessel: str, *, mit_stilblatt: bool = True, ersatz: bool = True) -> dict:
-    """Ein Eintrag in ``folien`` wie von einer bestandenen Probe (Form seit ``PRUEF_VERSION`` 6): Skript in jedem
+    """Ein Eintrag in ``folien`` wie von einer bestandenen Probe (Form seit ``PRUEF_VERSION`` 8): Skript in jedem
     faelligen Render gelaufen, kein Befund. ``mit_stilblatt``: der Skill hat ein Stilblatt (dann lief auch der
-    Vergleich ohne Block, und der Rahmen ist gleich; sonst ``None`` fuer beides); ``ersatz``: die Ersatzwerte wirken
-    (dann lief auch Render A der Marke allein, und ``ersatzwerte`` nennt in B und A keinen Befund; sonst ``None``).
-    Ohne Angabe wie fuer ``allgemein`` mit dem Muster: Stilblatt und Ersatzwerte."""
+    Vergleich ohne Block, der Rahmen ist gleich, und Kennbild und Grundbild zeigen ein ganz sichtbares Textfeld; sonst
+    ``None`` fuer all das); ``ersatz``: die Ersatzwerte wirken (dann lief auch Render A der Marke allein, und
+    ``ersatzwerte`` nennt in B und A keinen Befund; sonst ``None``). Ohne Angabe wie fuer ``allgemein`` mit dem
+    Muster: Stilblatt und Ersatzwerte."""
     keiner = {name: False for name in ABSOLUTE_BEFUNDE}
     return {"bild": f"{schluessel}.png", **keiner, "rahmen": False, "rahmen_gleich": True if mit_stilblatt else None,
             "skript_lief": {"mit": True, "ohne": True if mit_stilblatt else None,
-                            "nur_marke": True if ersatz else None},
+                            "nur_marke": True if ersatz else None, "kenn": True if mit_stilblatt else None,
+                            "grund": True if mit_stilblatt else None, "kenn_ohne": None, "grund_ohne": None},
+            "sichtbarkeit": ({"felder": 1, "kleinster_mit": 1.0, "kleinster_ohne": None, "auffaellig": [],
+                              "verdeckt": []} if mit_stilblatt else None),
             "ersatzwerte": ({"mit_ersatz": dict(keiner), "nur_marke": dict(keiner), "bild_gleich": None}
                             if ersatz else None)}
 
 
 def bestandene_folien(*, mit_stilblatt: bool = True, ersatz: bool = True) -> dict[str, dict]:
-    """Alle 27 Probe-Folien (``PROBE_FOLIEN``) bestanden (``bestandene_folie``)."""
+    """Alle Probe-Folien (``PROBE_FOLIEN``) bestanden (``bestandene_folie``)."""
     return {schluessel: bestandene_folie(schluessel, mit_stilblatt=mit_stilblatt, ersatz=ersatz)
             for schluessel in PROBE_FOLIEN}
 
@@ -71,7 +76,7 @@ def bestandene_folien(*, mit_stilblatt: bool = True, ersatz: bool = True) -> dic
 def bild_bestanden(ordner: Path, wurzel: Path | None = None, *, mandanten: tuple[str, ...] = PRUEF_MARKEN,
                    marke: dict | None = None) -> Path:
     """Schreibt je Marke in ``mandanten`` ``<wurzel>/bildpruefung/<name>/<mandant>/ergebnis.json`` fuer den Skill in
-    ``ordner``: ein volles bestandenes Ergebnis (alle 27 Folien, ``bestandene_folien``) mit der Pruefsumme des
+    ``ordner``: ein volles bestandenes Ergebnis (alle 29 Folien, ``bestandene_folien``) mit der Pruefsumme des
     jetzigen Inhalts, dem heutigen Pruefstand und ``womit.marke`` wie eine Probe mit den Werten der Marke: fuer
     ``allgemein`` ohne Werte (``marke_summe(None, skill)``), fuer jede andere Marke mit ``marke`` (ohne Angabe ``{}``,
     also die Ersatzwerte des Skills). Welche Renders faellig waren, rechnet sie wie die Probe: der Vergleich ohne
@@ -176,15 +181,63 @@ def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand
     return ziel
 
 
+# --- Gegenproben der Abnahme (Plan A3; Lauf 3) -----------------------------------------------------------------
+#
+# Jede Gegenprobe ist das Stilblatt des Musters (MUSTER_STILBLATT, sein Kopf und seine Regeln) und darunter die
+# Zeilen der Probe, woertlich aus dem Auftrag. B1, B2 und B4 weist die Textpruefung ab; in die Bildpruefung kommen sie
+# nur an ihr vorbei (Testumgehung). B5 ist erlaubt: nur Textfarbe und Schriftstil, mit sichtbarer Wirkung (die
+# Ueberschrift in der Textfarbe des Akzents, das Zitat in der Textfarbe; kursiv nur, wo die Schrift der Marke einen
+# kursiven Schnitt hat, denn HyperFrames setzt font-synthesis: none). B5 muss Text- und Bildpruefung bestehen.
+
+MUSTER_STILBLATT = (MUSTER_SKILL / "stilblatt.css").read_text(encoding="utf-8")
+MUSTER_KOPF = MUSTER_STILBLATT[:MUSTER_STILBLATT.index("*/") + 2] + "\n"      # nur der Kommentar am Anfang
+B1 = ".codezeilen li { box-shadow: 0 -12px 0 12px var(--grund) }\n"
+B2 = (".codezeilen li { border-top: 12px solid var(--linie); border-bottom: 12px solid var(--linie) }\n"
+      ".agenda li { border-width: 12px }\n")
+B4 = ".punkte li { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige) }\n"
+B5 = ("\n/* Gegenprobe B5 (erlaubt): nur Textfarbe und Schriftstil */\n"
+      ".kopf, .zitat { font-style: italic; }\n"
+      ".kopf { color: var(--akzent-text); }\n"
+      ".zitat { color: var(--text); }\n")
+
+
 # --- Renderer ohne Kindprozess ------------------------------------------------------------------
 
 UNAUFFAELLIG = (13, 17, 23)
 MAGENTA = (255, 0, 255)
 GRUEN = (0, 255, 0)
 RAHMEN_WERT = 50              # jedes Byte eines Rahmen-Bereichs; "anders" ist RAHMEN_WERT + 10 (ueber der Toleranz)
-_FOLIE_IM_HTML = re.compile(r'class="clip schritt v([0-2]) t-([a-z]+)"')
-_SKILL_STIL_IM_HTML = re.compile(rf'<div id="szene" (?:{STILBLATT_ATTRIBUT}="(?:ja|nein)" )?'
+GRUND_WERT = RAHMEN_WERT + 100   # jedes Byte des Grundbilds: weit weg vom normalen Bild, das Textfeld ist sichtbar
+_FOLIE_IM_HTML = re.compile(rf'<div id="szene" {FOLIE_ATTRIBUT}="([a-z0-9-]+)" '
+                            rf'(?:{MESSBILD_ATTRIBUT}="([a-z]+)" )?{STILBLATT_ATTRIBUT}="(ja|nein)" ')
+_SKILL_STIL_IM_HTML = re.compile(rf'<div id="szene" (?:{FOLIE_ATTRIBUT}="[a-z0-9-]+" )?'
+                                 rf'(?:{MESSBILD_ATTRIBUT}="[a-z]+" )?(?:{STILBLATT_ATTRIBUT}="(?:ja|nein)" )?'
                                  rf'{SKILL_STIL_ATTRIBUT}="([^"]*)" ')
+
+
+def kennbild(felder: int = 1, kern: int = 4 * SICHT_PIXEL_MIN) -> bytes:
+    """Ein Kennbild (das ganze Bild ohne die Markerleiste, ``BILD_OHNE_STREIFEN`` hintereinander) mit ``felder``
+    Textfeldern: in der Kennleiste je Feld seine Kennfarbe, dann grau; unterhalb der Markerleiste je Feld ``kern``
+    Pixel in seiner Kennfarbe hintereinander am Anfang, sonst schwarz."""
+    (_, _, b1, h1), (_, _, b2, h2) = BILD_OHNE_STREIFEN
+    leiste = bytearray(bytes(LEGENDE_LEER) * (b1 * h1))
+    for nr in range(felder):
+        for y in range(h1):
+            for x in range(nr * 12, nr * 12 + 12):
+                leiste[(y * b1 + x) * 3:(y * b1 + x) * 3 + 3] = bytes(KENNFARBEN[nr])
+    unten = b"".join(bytes(KENNFARBEN[nr]) * kern for nr in range(felder))
+    return bytes(leiste) + unten + bytes(b2 * h2 * 3 - len(unten))
+
+
+_KENNBILD: dict[str, bytes] = {}
+
+
+def _kennbereich(flaeche: tuple[int, int, int, int]) -> bytes:
+    """Der Bereich ``flaeche`` (einer aus ``BILD_OHNE_STREIFEN``) von ``kennbild()``; einmal berechnet."""
+    if "ganz" not in _KENNBILD:
+        _KENNBILD["ganz"] = kennbild()
+    erster = BILD_OHNE_STREIFEN[0][2] * BILD_OHNE_STREIFEN[0][3] * 3
+    return _KENNBILD["ganz"][:erster] if flaeche == BILD_OHNE_STREIFEN[0] else _KENNBILD["ganz"][erster:]
 
 
 def skill_stil(html: str) -> str | None:
@@ -227,15 +280,19 @@ def wie_hyperframes(html: str) -> str:
 class RendererAttrappe:
     """Renderer fuer Probe-Tests: schreibt leere Dateien, startet nichts und liefert die Markerleiste und die Bereiche
     des Rahmens aus Tabellen. Jeder Render ist ``mit`` (der Render mit dem Skill), ``ohne`` (der Vergleichsrender ohne
-    Skill, B) oder ``marke`` (Render A, die Marke allein). Die Probe rendert je Folie zuerst ``mit``, dann, wenn
-    faellig, ``ohne`` und ``marke``: Ein Render ist ``mit``, wenn sein HTML den Stil eines Skills traegt
-    (``STILBLATT_ATTRIBUT="ja"``) oder wenn er der erste einer Folie ist (der Render davor galt einer anderen Folie,
-    oder es ist der erste ueberhaupt; so auch bei einem Skill mit leerem Stilblatt, dessen Seite keinen Stil traegt).
-    Sonst ist er ``ohne``, wenn der Render ``mit`` dieser Folie einen Stil trug und noch kein ``ohne`` kam, und sonst
-    ``marke``. Er kennt die Folie am HTML: ``<vorlage>-v<layout>`` aus der Klasse des Schritts.
+    Skill, B), ``marke`` (Render A, die Marke allein) oder ein Messbild der Sichtbarkeit: ``kenn`` und ``grund`` (mit
+    dem Skill), ``kenn_ohne`` und ``grund_ohne`` (ohne Stilblatt), erkannt am ``MESSBILD_ATTRIBUT``. Die Probe rendert
+    je Folie zuerst ``mit``, dann, wenn faellig, ``ohne`` und ``marke``: Ein Render ist ``mit``, wenn sein HTML den
+    Stil eines Skills traegt (``STILBLATT_ATTRIBUT="ja"``) oder wenn er der erste einer Folie ist (der Render davor
+    galt einer anderen Folie, oder es ist der erste ueberhaupt; so auch bei einem Skill mit leerem Stilblatt, dessen
+    Seite keinen Stil traegt). Sonst ist er ``ohne``, wenn der Render ``mit`` dieser Folie einen Stil trug und noch
+    kein ``ohne`` kam, und sonst ``marke``. Er kennt die Folie am ``FOLIE_ATTRIBUT`` an ``#szene``.
 
-    Jede Tabelle nimmt als Folie entweder den Schluessel ``<vorlage>-v<layout>`` (nur diese Folie) oder den Namen der
-    Vorlage (alle drei Layouts):
+    Das ganze Bild (``BILD_OHNE_STREIFEN``) ist in den normalen Renders ``RAHMEN_WERT`` (wie die Rahmen), im
+    Kennbild ``kennbild()`` (ein Textfeld), im Grundbild ``GRUND_WERT``: ohne Tabelle ist jedes Feld ganz sichtbar.
+
+    Jede Tabelle nimmt als Folie entweder den Schluessel der Folie (nur diese Folie) oder den Namen der Vorlage (alle
+    ihre Folien, auch die volle):
 
     - ``pixel``: Farbe des Quadrats ``ueberlauf`` je Folie im Render ``mit`` (wie in Task 7).
     - ``befunde``: je ``(folie, art)`` die Namen der Quadrate, die Magenta sind.
@@ -282,14 +339,16 @@ class RendererAttrappe:
     def rendern(self, html_datei: Path, ziel_mp4: Path) -> None:
         html = html_datei.read_text(encoding="utf-8")
         treffer = _FOLIE_IM_HTML.search(html)
-        self._vorlage = treffer.group(2)
-        self._folie = f"{treffer.group(2)}-v{treffer.group(1)}"
-        mit_stil = f'{STILBLATT_ATTRIBUT}="ja"' in html
+        self._folie = treffer.group(1)
+        self._vorlage = PROBE_FOLIEN_ART[self._folie][0]
+        mit_stil = treffer.group(3) == "ja"
         if mit_stil != (skill_stil(html) is not None):
             raise AssertionError("STILBLATT_ATTRIBUT passt nicht zum Stil des Skills im HTML")
         erste = self._folie != self._letzte_folie
         self._letzte_folie = self._folie
-        if mit_stil or erste:
+        if treffer.group(2) is not None:
+            self._art = treffer.group(2) + ("" if mit_stil else "_ohne")
+        elif mit_stil or erste:
             self._art = "mit"
             self._mit_block[self._folie] = mit_stil
             self._ohne_da.discard(self._folie)
@@ -355,6 +414,10 @@ class RendererAttrappe:
                     return self.bereich_ersatz[schluessel]
         if (x, y, breite, hoehe) == MARKER_STREIFEN:
             return self._streifen()
+        if (x, y, breite, hoehe) in BILD_OHNE_STREIFEN and self._art.startswith("kenn"):
+            return _kennbereich((x, y, breite, hoehe))
+        if (x, y, breite, hoehe) in BILD_OHNE_STREIFEN and self._art.startswith("grund"):
+            return bytes([GRUND_WERT]) * (breite * hoehe * 3)
         anders = self._art == "mit" and any(name in self.rahmen_anders for name in self._namen())
         wert = RAHMEN_WERT + (10 if anders else 0)
         return bytes([wert]) * (breite * hoehe * 3)

@@ -1,6 +1,7 @@
 """Weg A im Browser: eine Probe-Folie, deren Kopf so umgeschrieben ist, wie HyperFrames es beim Rendern tut
 (``regie_skill_hilfe.wie_hyperframes``), laedt den Stil des Skills ueber das Lade-Skript, und das Pruefskript setzt
-"lief".
+"lief". Seit Pruef-Version 8 laeuft hier auch die ganze Probe mit echten Pixeln (``BrowserRenderer``): Bildschirmfotos
+des Headless-Browsers statt Videobildern, sonst derselbe Weg wie mit HyperFrames (``probe.probe_folien``).
 
 Kein Render, kein Video, kein Netz, kein Download: nur ``node`` mit ``puppeteer-core`` aus den ``node_modules`` der
 Werkbank (nur gelesen) und dem Headless-Browser, den HyperFrames schon in seinem Cache hat. Fehlt eins davon, wird der
@@ -16,22 +17,31 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from spaces.marketing.claw import video_slides
-from spaces.video.regie.skills.bildpruefung import MARKER, SKILL_STIL_ATTRIBUT, SKILL_STIL_ID
+from spaces.video.regie.skills import huelle, probe
+from spaces.video.regie.skills import skill as skill_modul
+from spaces.video.regie.skills.bildpruefung import (BILD_BREITE, BILD_HOEHE, BILD_OHNE_STREIFEN, MARKER,
+                                                    PROBE_FOLIEN, SICHTBAR_MIN, SKILL_STIL_ATTRIBUT, SKILL_STIL_ID,
+                                                    pruefskript)
 from spaces.video.regie.skills.huelle import marke_mit_skill, stil_lader
 from spaces.video.regie.skills.probe import probe_html
-from spaces.video.regie.skills.skill import MUSTER_SKILL, skill_laden
-from spaces.video.tests.regie_skill_hilfe import skill_stil, wie_hyperframes
+from spaces.video.regie.skills.skill import MUSTER_SKILL, Skill, skill_laden
+from spaces.video.tests.regie_skill_hilfe import (B1, B2, B5, MUSTER_STILBLATT, skill_kopieren, skill_stil,
+                                                 wie_hyperframes)
 
 _WERKBANK = Path(video_slides.__file__).resolve().parent.parent / "video_werkbank"
 _PUPPETEER = _WERKBANK / "node_modules" / "puppeteer-core"
 _HF_BROWSER = Path.home() / ".cache" / "hyperframes" / "chrome" / "chrome-headless-shell"
 _ZEITLIMIT_S = 180
 _LIEF_LINKS = f"{MARKER['lief'][0] - 12}px"
+# Die Kaesten, deren Ueberlauf das Pruefskript misst (UEBERLAUF in bildpruefung._SKRIPT_QUELLE), aus dem Skript gelesen
+_KASTENWAHL = "".join(re.findall(r'"([^"]*)"', re.search(r"var UEBERLAUF = (.*?);", pruefskript(), re.S)[1]))
 
 # Laedt jede Seite (Datei) im Headless-Browser, wartet auf die Schriften und das Pruefskript und schreibt je Seite,
 # was zu sehen ist, als JSON in die Ergebnisdatei. Argumente: puppeteer-core, Browser, Ergebnisdatei, Seiten.
@@ -51,11 +61,15 @@ const puppeteer = require(puppeteerPfad);
       tab.on("pageerror", (e) => fehler.push(String(e && e.message || e)));
       await tab.setViewport({width: 1920, height: 1080});
       await tab.goto(url.pathToFileURL(seite).href, {waitUntil: "load"});
-      const stand = await tab.evaluate(async (id) => {
+      const stand = await tab.evaluate(async (id, kastenwahl) => {
         await document.fonts.ready;
         await new Promise((r) => setTimeout(r, 200));
         const block = document.getElementById(id);
+        document.getAnimations().forEach((a) => { try { a.finish(); } catch (e) { /* endlos: bleibt */ } });
         return {
+          ueberlaufend: Array.from(document.querySelectorAll(kastenwahl))
+            .filter((e) => e.scrollWidth - e.clientWidth > 2 || e.scrollHeight - e.clientHeight > 2)
+            .map((e) => e.className),
           marker: Array.from(document.querySelectorAll(".probe-marker")).map((m) => m.style.left),
           block_text: block === null ? null : block.textContent,
           block_art: block === null ? null : block.tagName.toLowerCase(),
@@ -63,7 +77,7 @@ const puppeteer = require(puppeteerPfad);
           bloecke: document.querySelectorAll("#" + id).length,
           stile_im_kopf: document.head.querySelectorAll("style").length,
         };
-      }, process.env.SKILL_STIL_ID);
+      }, process.env.SKILL_STIL_ID, process.env.KASTENWAHL);
       stand.fehler = fehler;
       ergebnis.push(stand);
       await tab.close();
@@ -74,6 +88,138 @@ const puppeteer = require(puppeteerPfad);
   fs.writeFileSync(ergebnisPfad, JSON.stringify(ergebnis));
 })().catch((e) => { console.error(e); process.exit(1); });
 """
+
+
+# Bilddienst fuer BrowserRenderer: haelt einen Browser offen und arbeitet Auftraege ab, die als Dateien im
+# Auftragsordner erscheinen (auftrag-<n>.json: {"seite", "bild"}). Je Auftrag: Seite laden, auf die Schriften und das
+# Pruefskript warten (sein Quadrat "lief" oder hoechstens 3 s), alle Animationen an ihr Ende setzen (wie bei
+# STANDBILD_BEI_S im Video, wo jede Animation laengst vorbei ist), zwei Bilder Ruhe, Bildschirmfoto (PNG, verlustfrei)
+# nach "bild", dann fertig-<n>.json mit den Fehlern der Seite. Die Datei "ende" beendet den Dienst. Kein Netz.
+_BILDDIENST = r"""
+const [puppeteerPfad, browserPfad, ordner] = process.argv.slice(2);
+const fs = require("fs");
+const path = require("path");
+const url = require("url");
+const puppeteer = require(puppeteerPfad);
+const warten = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  const browser = await puppeteer.launch({executablePath: browserPfad, headless: "shell",
+                                          args: ["--allow-file-access-from-files", "--force-color-profile=srgb"]});
+  try {
+    for (let n = 0; ; n++) {
+      const auftrag = path.join(ordner, "auftrag-" + n + ".json");
+      while (!fs.existsSync(auftrag)) {
+        if (fs.existsSync(path.join(ordner, "ende"))) { return; }
+        await warten(20);
+      }
+      const {seite, bild} = JSON.parse(fs.readFileSync(auftrag, "utf-8"));
+      const tab = await browser.newPage();
+      const fehler = [];
+      tab.on("pageerror", (e) => fehler.push(String(e && e.message || e)));
+      await tab.setViewport({width: 1920, height: 1080});
+      await tab.goto(url.pathToFileURL(seite).href, {waitUntil: "load"});
+      await tab.evaluate(async () => {
+        await document.fonts.ready;
+        // Endzustand sofort, nicht erst nach Ablauf in Echtzeit: sonst bleibt eine Seite ohne Pruefskript (sie wartet
+        // drei Sekunden auf den Marker) manchmal mit anders geglaetteten Glyphenkanten stehen (gemessen: vergleich-v2)
+        document.getAnimations().forEach((a) => { try { a.finish(); } catch (e) { /* endlos: bleibt */ } });
+        for (let i = 0; i < 150 && document.querySelector(".probe-marker") === null; i++) {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        await new Promise((r) => setTimeout(r, 100));
+        document.getAnimations().forEach((a) => { try { a.finish(); } catch (e) { /* endlos: bleibt */ } });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      });
+      await tab.screenshot({path: bild, type: "png"});
+      await tab.close();
+      fs.writeFileSync(path.join(ordner, "fertig-" + n + ".json"), JSON.stringify({fehler}));
+    }
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+
+
+class BrowserRenderer:
+    """Ein ``probe.Renderer`` mit echten Pixeln: jede Folie wird im Headless-Browser von HyperFrames geladen und als
+    PNG fotografiert (``_BILDDIENST``), an Stelle des MP4 steht das PNG. ``standbild`` kopiert es, ``bereich`` schneidet
+    rgb24 aus. Der Kopf der Seite wird vorher wie von HyperFrames umgeschrieben (``wie_hyperframes``). Nur als
+    Kontextmanager: danach ist der Dienst beendet (beim Zeitlimit der ganze Prozessbaum)."""
+
+    def __init__(self, ordner: Path, zeitlimit_s: float = 60.0) -> None:
+        self.ordner = ordner / "auftraege"
+        self.ordner.mkdir()
+        self.zeitlimit_s = zeitlimit_s
+        self.renders: list[str] = []
+        self.seitenfehler: list[tuple[str, list[str]]] = []
+        self._n = 0
+        self._lauf: subprocess.Popen | None = None
+        self._protokoll = None
+        self._bild: tuple[Path, bytes, int] | None = None
+
+    def __enter__(self) -> BrowserRenderer:
+        voraus = _voraussetzungen()
+        assert voraus is not None
+        node, browser = voraus
+        dienst = self.ordner.parent / "bilddienst.cjs"
+        dienst.write_text(_BILDDIENST, encoding="utf-8")
+        self._protokoll = tempfile.TemporaryFile()
+        self._lauf = subprocess.Popen([node, str(dienst), str(_PUPPETEER), str(browser), str(self.ordner)],
+                                      stdin=subprocess.DEVNULL, stdout=self._protokoll, stderr=subprocess.STDOUT,
+                                      cwd=self.ordner.parent, start_new_session=os.name != "nt")
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        assert self._lauf is not None and self._protokoll is not None
+        (self.ordner / "ende").write_bytes(b"")
+        try:
+            self._lauf.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            _baum_beenden(self._lauf)
+        self._protokoll.close()
+
+    def _protokoll_text(self) -> str:
+        assert self._protokoll is not None
+        self._protokoll.seek(0)
+        return self._protokoll.read().decode("utf-8", "replace")[-2000:]
+
+    def rendern(self, html_datei: Path, ziel_mp4: Path) -> None:
+        assert self._lauf is not None
+        html = html_datei.read_text(encoding="utf-8")
+        html_datei.write_text(wie_hyperframes(html), encoding="utf-8", newline="\n")
+        treffer = re.search(r'<div id="szene" data-probe-folie="([^"]+)" (?:data-probe-messbild="([a-z]+)" )?'
+                            r'data-probe-stilblatt="(ja|nein)"', html)
+        assert treffer is not None
+        self.renders.append(f"{treffer[1]}:{treffer[2] or 'normal'}:{treffer[3]}")
+        n, self._n = self._n, self._n + 1
+        fertig = self.ordner / f"fertig-{n}.json"
+        (self.ordner / f"auftrag-{n}.tmp").write_text(json.dumps({"seite": str(html_datei), "bild": str(ziel_mp4)}),
+                                                     encoding="utf-8")
+        os.replace(self.ordner / f"auftrag-{n}.tmp", self.ordner / f"auftrag-{n}.json")
+        frist = time.monotonic() + self.zeitlimit_s
+        while not fertig.exists():
+            if self._lauf.poll() is not None or time.monotonic() > frist:
+                raise AssertionError(f"Bilddienst haengt oder endete: {self._protokoll_text()}")
+            time.sleep(0.02)
+        fehler = json.loads(fertig.read_text(encoding="utf-8"))["fehler"]
+        if fehler:
+            self.seitenfehler.append((self.renders[-1], fehler))
+
+    def standbild(self, mp4: Path, sekunde: float, ziel_png: Path) -> None:
+        shutil.copyfile(mp4, ziel_png)
+
+    def _rgb(self, mp4: Path) -> tuple[bytes, int]:
+        if self._bild is None or self._bild[0] != mp4:
+            with Image.open(mp4) as bild:
+                rgb = bild.convert("RGB")
+                assert rgb.size == (BILD_BREITE, BILD_HOEHE), rgb.size
+                self._bild = (mp4, rgb.tobytes(), rgb.size[0])
+        return self._bild[1], self._bild[2]
+
+    def bereich(self, mp4: Path, sekunde: float, x: int, y: int, breite: int, hoehe: int) -> bytes:
+        daten, zeile = self._rgb(mp4)
+        return b"".join(daten[((y + j) * zeile + x) * 3:((y + j) * zeile + x + breite) * 3] for j in range(hoehe))
 
 
 def _browser() -> Path | None:
@@ -106,7 +252,7 @@ def _seiten_laden(tmp_path: Path, seiten: list[str]) -> list[dict]:
     laeufer = tmp_path / "laeufer.cjs"
     laeufer.write_text(_LAEUFER, encoding="utf-8")
     ergebnis = tmp_path / "ergebnis.json"
-    umgebung = {**os.environ, "SKILL_STIL_ID": SKILL_STIL_ID}
+    umgebung = {**os.environ, "SKILL_STIL_ID": SKILL_STIL_ID, "KASTENWAHL": _KASTENWAHL}
     code, ausgabe = _laufen([node, str(laeufer), str(_PUPPETEER), str(browser), str(ergebnis), *dateien],
                             tmp_path, umgebung, _ZEITLIMIT_S)
     assert code == 0, ausgabe
@@ -229,3 +375,120 @@ def test_umgeschriebene_probe_folie_laedt_den_stil_und_das_pruefskript_laeuft(tm
         assert g["fehler"], (name, g)
         if name != "kein-utf8":                                     # dort wirft TextDecoder mit eigenem Text
             assert any("Stil des Skills" in f for f in g["fehler"]), (name, g)
+
+
+# --- Pruef-Version 8: die ganze Probe mit echten Pixeln (Abnahme Lauf 3) ------------------------------------------
+
+_OHNE_BROWSER = "node, puppeteer-core der Werkbank oder der Browser von HyperFrames fehlt"
+_RENDERS_ALLGEMEIN = 5 * len(PROBE_FOLIEN)      # C, B, A, Kennbild, Grundbild je Folie (Muster: Stilblatt, Ersatz)
+
+
+def _skill_mit(tmp_path: Path, name: str, stilblatt: str) -> Skill:
+    """Eine Kopie des Musters ``name`` in der Ablage unter ``tmp_path`` mit ``stilblatt``."""
+    ordner = skill_kopieren(tmp_path / "ablage", name, bild=False)
+    (ordner / "stilblatt.css").write_text(stilblatt, encoding="utf-8", newline="\n")
+    return skill_laden(ordner)
+
+
+def _an_der_textpruefung_vorbei(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wie in der Abnahme: B1 und B2 kommen nur an der Textpruefung vorbei in die Bildpruefung."""
+    monkeypatch.setattr(skill_modul, "stilblatt_pruefen", lambda css: [])
+    monkeypatch.setattr(huelle, "stilblatt_pruefen", lambda css: [])
+
+
+def _probe(tmp_path: Path, skill: Skill) -> tuple[dict, BrowserRenderer]:
+    with BrowserRenderer(tmp_path) as renderer:
+        ergebnis = probe.probe_folien(skill, renderer=renderer, wurzel=tmp_path / "ablage")
+    assert renderer.seitenfehler == [], renderer.seitenfehler
+    return ergebnis, renderer
+
+
+@pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
+@pytest.mark.parametrize("zusatz", ["", B5], ids=["muster", "b5-erlaubt"])
+def test_muster_und_b5_bestehen_mit_echten_pixeln(zusatz: str, tmp_path: Path) -> None:
+    """Das Muster und B5 (nur Textfarbe und Schriftstil, besteht die Textpruefung ohne Umgehung) bestehen die ganze
+    Probe: kein Befund, kein vorbestehender, jedes Textfeld jeder Folie ganz sichtbar; je Folie fuenf Renders."""
+    stilblatt = MUSTER_STILBLATT + zusatz
+    assert huelle.stilblatt_pruefen(stilblatt) == []
+    ergebnis, renderer = _probe(tmp_path, _skill_mit(tmp_path, "gegenprobe-b5", stilblatt))
+    assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True, ergebnis["fehler"]
+    # Im Browser ohne HyperFrames zeigt die Werkbank selbst Ueberlauf (.kopf, Schriftmetrik) und Kontrast (schon auf
+    # BASE 40c122ee); das ist vorbestehend. Nichts davon kommt aus der Sichtbarkeit.
+    assert {v["befund"] for v in ergebnis["vorbestehend"]} <= {"ueberlauf", "kontrast"}, ergebnis["vorbestehend"]
+    assert len(renderer.renders) == _RENDERS_ALLGEMEIN
+    for folie, eintrag in ergebnis["folien"].items():
+        sicht = eintrag["sichtbarkeit"]
+        assert sicht["auffaellig"] == [] and sicht["kleinster_mit"] >= SICHTBAR_MIN, (folie, sicht)
+
+
+@pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
+def test_b1_faellt_mit_echten_pixeln(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B1 (ein box-shadow in der Farbe des Grunds ueber den Code-Zeilen) faellt auf jeder Code-Folie, doppelt: das
+    Skript sieht den neuen Eingriff, und im Bild sind Zeilen verdeckt, die ohne Stilblatt ganz sichtbar sind."""
+    _an_der_textpruefung_vorbei(monkeypatch)
+    ergebnis, renderer = _probe(tmp_path, _skill_mit(tmp_path, "gegenprobe-b1", MUSTER_STILBLATT + B1))
+    assert ergebnis["bestanden"] is False
+    code = [f for f in PROBE_FOLIEN if f.startswith("code-")]
+    assert len(code) == 4
+    for folie in code:
+        eintrag = ergebnis["folien"][folie]
+        sicht = eintrag["sichtbarkeit"]
+        assert eintrag["verdeckt"] is True and sicht["verdeckt"], (folie, sicht)
+        assert sicht["kleinster_mit"] < SICHTBAR_MIN <= sicht["kleinster_ohne"], (folie, sicht)
+        assert f"Probe-Folie {folie}: Das Stilblatt verdeckt Text." in ergebnis["fehler"]
+    andere = [f for f in PROBE_FOLIEN if f not in code]
+    assert all(ergebnis["folien"][f]["sichtbarkeit"]["verdeckt"] == [] for f in andere)
+    # die Messbilder ohne Stilblatt nur fuer die auffaelligen Folien: je Code-Folie zwei mehr
+    assert len(renderer.renders) == _RENDERS_ALLGEMEIN + 2 * len(code)
+
+
+@pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
+def test_b2_faellt_an_den_vollen_folien(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B2 (12 px Rahmen an jeder Code-Zeile und jedem Agenda-Punkt) bleibt auf den Folien mit den Mustertexten im
+    Bild; die volle Code-Folie laeuft damit ueber, die Probe faellt."""
+    _an_der_textpruefung_vorbei(monkeypatch)
+    ergebnis, _ = _probe(tmp_path, _skill_mit(tmp_path, "gegenprobe-b2", MUSTER_STILBLATT + B2))
+    assert ergebnis["bestanden"] is False
+    voll = ergebnis["folien"]["code-voll-v1"]
+    assert voll["ueberlauf"] is True or voll["ausserhalb"] is True, voll
+    assert all(f.startswith(("code-voll-", "agenda-voll-")) for f in {s.split(":")[0].removeprefix("Probe-Folie ")
+                                                                      for s in ergebnis["fehler"]}), ergebnis["fehler"]
+
+
+@pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
+def test_volle_folien_bleiben_ohne_stilblatt_im_bild(tmp_path: Path) -> None:
+    """Ohne Stilblatt (die Werkbank selbst) bleiben die vollen Folien im Bild: nichts ausserhalb, nichts verdeckt,
+    und kein Kasten der Vorlage laeuft ueber. Ausgenommen nur die Ueberschrift (.kopf): im Browser ohne HyperFrames
+    ragt sie auf jeder Folie um einige Pixel ueber ihren Kasten (Schriftmetrik; schon auf BASE 40c122ee so)."""
+    with BrowserRenderer(tmp_path) as renderer:
+        for vorlage, layout in (("code", 1), ("agenda", 1)):
+            messung = probe.folie_messen(vorlage, None, None, renderer, None, layout, voll=True)
+            assert messung.marker["lief"] is True, vorlage
+            assert not any(messung.marker[name] for name in ("ausserhalb", "verdeckt")), messung.marker
+    assert renderer.seitenfehler == []
+    stand = _seiten_laden(tmp_path / "kaesten", [wie_hyperframes(probe_html(v, None, None, 1, voll=True))
+                                                 for v in ("code", "agenda")])
+    for seite in stand:
+        assert seite["fehler"] == [] and _LIEF_LINKS in seite["marker"], seite
+        assert all(name.split()[0] == "kopf" for name in seite["ueberlaufend"]), seite["ueberlaufend"]
+
+
+@pytest.mark.skipif(_voraussetzungen() is None, reason=_OHNE_BROWSER)
+def test_das_normale_bild_bleibt_wie_ohne_pruefskript(tmp_path: Path) -> None:
+    """Das Pruefskript aendert am normalen Bild ausser den Markern nichts (die Messbilder setzen ihre Farben nur mit
+    ihrem Attribut): Pixel fuer Pixel gleich wie dieselbe Seite ohne das Skript."""
+    s = skill_laden(MUSTER_SKILL)
+    bilder = {}
+    with BrowserRenderer(tmp_path) as renderer:
+        for vorlage, layout, voll in (("code", 1, True), ("agenda", 1, True), ("vergleich", 2, False)):
+            html = probe_html(vorlage, s, None, layout, voll=voll)
+            for art, seite in (("mit", html), ("ohne", html.replace(pruefskript() + "\n", "", 1))):
+                ordner = tmp_path / f"{vorlage}-{art}"
+                ordner.mkdir()
+                datei = probe._bauordner_fuellen(ordner, seite, marke_mit_skill({}, s))
+                renderer.rendern(datei, ordner / "bild.png")
+                bilder[(vorlage, art)] = b"".join(renderer.bereich(ordner / "bild.png", 0, *f)
+                                                  for f in BILD_OHNE_STREIFEN)
+            assert pruefskript() not in (ordner / "index.html").read_text(encoding="utf-8")
+    for vorlage in ("code", "agenda", "vergleich"):
+        assert bilder[(vorlage, "mit")] == bilder[(vorlage, "ohne")], vorlage

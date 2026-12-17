@@ -194,7 +194,7 @@ def test_muster_skill_jeder_selektor_trifft() -> None:
 
 
 def test_erlaubte_klassen_ohne_probe_folie() -> None:
-    """Diese erlaubten Klassen zeigt keine der 27 Probe-Folien; ein Selektor, der eine von ihnen verlangt, laesst die
+    """Diese erlaubten Klassen zeigt keine der 29 Probe-Folien; ein Selektor, der eine von ihnen verlangt, laesst die
     Probe vor dem Render scheitern. Bild und Figur zeigt die Probe nicht (Bilder, Figur, Karte "Mehr dazu"), ebenso
     die Blende, den hellen Grund mit Leuchtmarker und den Ausschnitt eines Bildschirms."""
     gesehen = {k for html in _probe_seiten(skill_laden(MUSTER_SKILL)) for e in seite_lesen(html) for k in e.klassen}

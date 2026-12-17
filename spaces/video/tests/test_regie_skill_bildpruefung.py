@@ -48,16 +48,20 @@ from spaces.video.tests.regie_skill_hilfe import (HF_ATTRIBUTE, MAGENTA, Rendere
 FREI = "freigegeben"
 VORLAGEN = list(video_slides.VORLAGEN)
 FOLIEN = list(PROBE_FOLIEN)
-# (vorlage, layout, Schluessel) je Probe-Folie, in der Reihenfolge der Probe
-_PAARE = [(v, n, f"{v}-v{n}") for v in VORLAGEN for n in PROBE_LAYOUTS]
+# (vorlage, layout, Schluessel) je Probe-Folie, in der Reihenfolge der Probe (die vollen zuletzt)
+_PAARE = [(v, n, f) for f, (v, n, _) in bildpruefung.PROBE_FOLIEN_ART.items()]
 _PNGS = sorted(f"{f}.png" for f in FOLIEN)
 _SKRIPT_INNEN = slice(len("<script>"), -len("</script>"))
 _SCHLUESSEL = ["skill", "mandant", "version", "pruefsumme", "womit", "bestanden", "folien", "fehler", "hinweise",
                "vorbestehend"]
-# Version 6 (Fix-Runde 6) hat "ersatzwerte" angefuegt und in "skript_lief" den Render "nur_marke" (Render A)
+# Version 6 (Fix-Runde 6) hat "ersatzwerte" angefuegt und in "skript_lief" den Render "nur_marke" (Render A);
+# Version 8 "sichtbarkeit" und in "skript_lief" die Messbilder
 _FOLIE = ["bild", "ueberlauf", "ausserhalb", "verdeckt", "kontrast", "rahmen", "rahmen_gleich", "skript_lief",
-          "ersatzwerte"]
-_LIEF = ["mit", "ohne", "nur_marke"]
+          "sichtbarkeit", "ersatzwerte"]
+_LIEF = ["mit", "ohne", "nur_marke", "kenn", "grund", "kenn_ohne", "grund_ohne"]
+_MESS_JA = {"kenn": True, "grund": True, "kenn_ohne": None, "grund_ohne": None}      # mit Stilblatt, nichts auffaellig
+_MESS_NEIN = {"kenn": None, "grund": None, "kenn_ohne": None, "grund_ohne": None}    # ohne Stilblatt
+_SICHT = {"felder": 1, "kleinster_mit": 1.0, "kleinster_ohne": None, "auffaellig": [], "verdeckt": []}
 _ERSATZ = ["mit_ersatz", "nur_marke", "bild_gleich"]
 _KEINER = {"ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False}
 # Werte einer Marke, bei denen der Muster-Skill keine Ersatzwerte setzt (alle vier gueltig): kein Render A
@@ -112,9 +116,11 @@ def _bestehen(ordner: Path, *mandanten: str) -> Path:
 
 
 def _gut(f: str) -> dict:
-    """Eine bestandene Folie mit Stilblatt fuer allgemein (Version 6): drei Renders, B und A ohne Befund."""
+    """Eine bestandene Folie mit Stilblatt fuer allgemein (Version 8): fuenf Renders, B und A ohne Befund, das eine
+    Textfeld der Attrappe ganz sichtbar."""
     return {"bild": f"{f}.png", "ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False,
-            "rahmen": False, "rahmen_gleich": True, "skript_lief": {"mit": True, "ohne": True, "nur_marke": True},
+            "rahmen": False, "rahmen_gleich": True,
+            "skript_lief": {"mit": True, "ohne": True, "nur_marke": True, **_MESS_JA}, "sichtbarkeit": dict(_SICHT),
             "ersatzwerte": {"mit_ersatz": dict(_KEINER), "nur_marke": dict(_KEINER), "bild_gleich": None}}
 
 
@@ -236,9 +242,13 @@ def test_pruefsumme_ohne_herkunft_und_fremde_dateien(tmp_path: Path) -> None:
 
 
 def test_konstanten() -> None:
-    assert PRUEF_VERSION == 7
-    assert PROBE_LAYOUTS == (0, 1, 2) and len(FOLIEN) == 27 == len(set(FOLIEN))
+    assert PRUEF_VERSION == 8
+    assert PROBE_LAYOUTS == (0, 1, 2) and len(FOLIEN) == 29 == len(set(FOLIEN))
     assert FOLIEN == [f for _, _, f in _PAARE] and bildpruefung.folie_schluessel("agenda", 1) == "agenda-v1"
+    assert FOLIEN[:27] == [f"{v}-v{n}" for v in VORLAGEN for n in PROBE_LAYOUTS]
+    assert FOLIEN[27:] == ["code-voll-v1", "agenda-voll-v1"] and bildpruefung.PROBE_VOLL == (("code", 1), ("agenda", 1))
+    assert (bildpruefung.FOLIE_ATTRIBUT, bildpruefung.MESSBILD_ATTRIBUT) == ("data-probe-folie", "data-probe-messbild")
+    assert bildpruefung.MESSBILDER == ("kenn", "grund")
     assert MARKER == {"ueberlauf": (12, 12), "ausserhalb": (36, 12), "verdeckt": (60, 12), "kontrast": (84, 12),
                       "rahmen": (108, 12), "lief": (132, 12)}
     assert BEFUNDE == ("ueberlauf", "ausserhalb", "verdeckt", "kontrast", "rahmen")
@@ -594,15 +604,17 @@ def test_probe_html_und_echtes_video_gehen_denselben_weg(vorlage: str) -> None:
     assert html.index(stil_lader()) < html.index(pruefskript()) < html.index("</body>")   # Lade-Skript zuerst
     assert _STIL.findall(html) == _STIL.findall(einzeln) and len(_STIL.findall(html)) == 1
     assert "/* skill:" not in _STIL.findall(html)[0][1] and f'id="{SKILL_STIL_ID}"' not in html
-    assert html.count(f'<div id="szene" {STILBLATT_ATTRIBUT}="ja" {SKILL_STIL_ATTRIBUT}="') == 1
-    zurueck = html.replace(f' {STILBLATT_ATTRIBUT}="ja"', "").replace(pruefskript() + "\n", "")
+    kennung = f'{bildpruefung.FOLIE_ATTRIBUT}="{vorlage}-v0" '
+    assert html.count(f'<div id="szene" {kennung}{STILBLATT_ATTRIBUT}="ja" {SKILL_STIL_ATTRIBUT}="') == 1
+    zurueck = html.replace(f' {kennung}{STILBLATT_ATTRIBUT}="ja"', "").replace(pruefskript() + "\n", "")
     assert zurueck == einzeln
 
 
 def test_probe_html_ohne_block() -> None:
     s = skill_laden(MUSTER_SKILL)
     ohne = probe_html("titel", None, marke_mit_skill({}, s))
-    assert f'<div id="szene" {STILBLATT_ATTRIBUT}="nein" ' in ohne and f'id="{SKILL_STIL_ID}"' not in ohne
+    assert f'<div id="szene" {bildpruefung.FOLIE_ATTRIBUT}="titel-v0" {STILBLATT_ATTRIBUT}="nein" ' in ohne
+    assert f'id="{SKILL_STIL_ID}"' not in ohne and f'{bildpruefung.MESSBILD_ATTRIBUT}="' not in ohne
     assert len(_STIL.findall(ohne)) == 1 and SKILL_STIL_ATTRIBUT not in ohne and stil_lader() not in ohne
     leer = dataclasses.replace(s, stilblatt=" \n")                          # Skill ohne Stilblatt: einmal, absolut
     html = probe_html("titel", leer)
@@ -687,7 +699,8 @@ def test_pruefskript_sucht_den_block_nur_ueber_die_id_des_lade_skripts() -> None
                      "/* skill:", "textContent.indexOf", "innerHTML", "SKILL_STIL_ATTRIBUT", "data-skill-stil"):
         assert verboten not in innen, verboten
     assert set(re.findall(r"(\w+)\.disabled", innen)) == {"block"}
-    assert re.findall(r"(\w+)\.textContent", innen) == ["vorlaeufig"]
+    # zusatz: der Stil der Messbilder, den das Skript selbst anlegt (nur mit MESSBILD_ATTRIBUT), nie gelesen
+    assert re.findall(r"(\w+)\.textContent", innen) == ["zusatz", "vorlaeufig"]
     assert "<style" not in innen
 
 
@@ -709,22 +722,26 @@ def test_pruefskript_verlangt_genau_einen_block() -> None:
 
 def _erwartete_aufrufe(s: Skill, ohne: bool = True, marke: bool = True, mandant: str = ALLG) -> list[tuple]:
     """Die Aufrufe der Attrappe je Folie: der Render mit Skill, mit ``ohne`` der Vergleich ohne Stilblatt (B), mit
-    ``marke`` Render A (die Marke allein). Wirken Ersatzwerte (``marke``), lesen B und A auch das ganze Bild ohne die
-    Markerleiste; ohne Stilblatt ist der Render mit Skill selbst B."""
-    ganz = list(bildpruefung.BILD_OHNE_STREIFEN) if marke else []
+    ``marke`` Render A (die Marke allein), mit ``ohne`` zuletzt Kennbild und Grundbild (nur Markerleiste und ganzes
+    Bild; ohne Befund der Sichtbarkeit keine Messbilder ohne Stilblatt). Das ganze Bild ohne die Markerleiste lesen
+    mit Stilblatt alle normalen Renders, ohne Stilblatt nur, wenn Ersatzwerte wirken (``marke``); ohne Stilblatt ist der
+    Render mit Skill selbst B."""
+    ganz = list(bildpruefung.BILD_OHNE_STREIFEN)
 
-    def gelesen(f: str, art: str, n: int, mit_ganz: bool) -> list[tuple]:
-        return [("bereich", f, art, STANDBILD_BEI_S, b)
-                for b in (MARKER_STREIFEN, *RAHMEN_BEREICHE[n], *(ganz if mit_ganz else []))]
+    def gelesen(f: str, art: str, flaechen: list) -> list[tuple]:
+        return [("bereich", f, art, STANDBILD_BEI_S, b) for b in (MARKER_STREIFEN, *flaechen)]
 
     aufrufe: list[tuple] = []
     for _, n, f in _PAARE:
         aufrufe += [("rendern", f, "mit"), ("standbild", f, "mit", STANDBILD_BEI_S, _ziel(s, mandant) / f"{f}.png"),
-                    *gelesen(f, "mit", n, not ohne)]
+                    *gelesen(f, "mit", [*RAHMEN_BEREICHE[n], *(ganz if ohne or marke else [])])]
         if ohne:
-            aufrufe += [("rendern", f, "ohne"), *gelesen(f, "ohne", n, True)]
+            aufrufe += [("rendern", f, "ohne"), *gelesen(f, "ohne", [*RAHMEN_BEREICHE[n], *ganz])]
         if marke:
-            aufrufe += [("rendern", f, "marke"), *gelesen(f, "marke", n, True)]
+            aufrufe += [("rendern", f, "marke"), *gelesen(f, "marke", [*RAHMEN_BEREICHE[n], *ganz])]
+        if ohne:
+            for art in bildpruefung.MESSBILDER:
+                aufrufe += [("rendern", f, art), *gelesen(f, art, ganz)]
     return aufrufe
 
 
@@ -743,7 +760,8 @@ def test_probe_rendert_mit_und_ohne(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     r = RendererAttrappe()
     ergebnis = probe_folien(s, renderer=r)
-    assert len([a for a in r.aufrufe if a[0] == "rendern"]) == 81        # fuer allgemein wirken Ersatzwerte immer
+    # fuer allgemein wirken Ersatzwerte immer: C, B, A, Kennbild, Grundbild (vor Pruef-Version 8: 81 = 3 * 27)
+    assert len([a for a in r.aufrufe if a[0] == "rendern"]) == 5 * len(FOLIEN) == 145
     assert r.aufrufe == _erwartete_aufrufe(s)
     assert ergebnis == _bestanden(s)
     assert json.loads(_ergebnis_datei(s).read_text(encoding="utf-8")) == ergebnis
@@ -791,9 +809,13 @@ def test_render_ohne_ist_dieselbe_folie_ohne_stilblatt(tmp_path: Path) -> None:
     marke = {"akzent": "#123456"}
     probe_folien(s, renderer=r, mandant="firma-a", marke=marke)
     for v, n, f in _PAARE:
+        voll = bildpruefung.PROBE_FOLIEN_ART[f][2]
         mit, ohne = r.bauordner[(f, "mit")], r.bauordner[(f, "ohne")]
-        assert mit["html"] == probe_html(v, s, marke, n)
-        assert ohne["html"] == probe_html(v, None, marke_mit_skill(marke, s), n)
+        assert mit["html"] == probe_html(v, s, marke, n, voll=voll)
+        assert ohne["html"] == probe_html(v, None, marke_mit_skill(marke, s), n, voll=voll)
+        for art in bildpruefung.MESSBILDER:                     # die Messbilder: dieselbe Seite mit dem Skill
+            assert r.bauordner[(f, art)]["html"] == probe_html(v, s, marke, n, voll=voll, messbild=art)
+            assert r.bauordner[(f, art)]["schriften"] == mit["schriften"]
         assert f'{STILBLATT_ATTRIBUT}="ja"' in mit["html"] and f'{STILBLATT_ATTRIBUT}="nein"' in ohne["html"]
         assert ohne["schriften"] == mit["schriften"] and mit["ordner"] != ohne["ordner"]
         assert not mit["ordner"].exists() and not ohne["ordner"].exists()
@@ -830,15 +852,17 @@ def test_ohne_stilblatt_nur_einmal(tmp_path: Path) -> None:
     befunde = {("titel-v1", "mit"): {"ausserhalb", "verdeckt", "kontrast", "rahmen"}}
     r = RendererAttrappe(befunde=befunde, rahmen_anders={"zahl"})
     ergebnis = probe_folien(s, renderer=r, mandant="firma-a", marke=_VOLL)
-    assert len([a for a in r.aufrufe if a[0] == "rendern"]) == 27
+    assert len([a for a in r.aufrufe if a[0] == "rendern"]) == len(FOLIEN)
     assert r.aufrufe == _erwartete_aufrufe(s, ohne=False, marke=False, mandant="firma-a")
     assert ergebnis["fehler"] == [] and ergebnis["hinweise"] == [] and ergebnis["bestanden"] is True
     assert ergebnis["vorbestehend"] == []
     assert ergebnis["folien"]["titel-v1"] == {**_gut("titel-v1"), "ausserhalb": True, "verdeckt": True,
                                               "kontrast": True, "rahmen": True, "rahmen_gleich": None,
-                                              "skript_lief": {"mit": True, "ohne": None, "nur_marke": None},
-                                              "ersatzwerte": None}
-    assert all(f["rahmen_gleich"] is None and f["skript_lief"] == {"mit": True, "ohne": None, "nur_marke": None}
+                                              "skript_lief": {"mit": True, "ohne": None, "nur_marke": None,
+                                                              **_MESS_NEIN},
+                                              "sichtbarkeit": None, "ersatzwerte": None}
+    assert all(f["rahmen_gleich"] is None and f["sichtbarkeit"] is None
+               and f["skript_lief"] == {"mit": True, "ohne": None, "nur_marke": None, **_MESS_NEIN}
                for f in ergebnis["folien"].values())
 
 
@@ -856,7 +880,8 @@ def test_ohne_stilblatt_zaehlt_der_ueberlauf(tmp_path: Path) -> None:
 # --- das Pruefskript lief nicht ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("arten", [("mit",), ("ohne",), ("mit", "ohne")], ids=["mit", "ohne", "beide"])
+@pytest.mark.parametrize("arten", [("mit",), ("ohne",), ("mit", "ohne"), ("kenn",), ("grund",)],
+                         ids=["mit", "ohne", "beide", "kennbild", "grundbild"])
 def test_skript_lief_nicht(tmp_path: Path, arten: tuple[str, ...]) -> None:
     s = _kopie(tmp_path)
     befunde = {("zitat-v1", "mit"): {"ueberlauf", "verdeckt"}, ("zitat-v1", "ohne"): {"kontrast"}}
@@ -868,8 +893,10 @@ def test_skript_lief_nicht(tmp_path: Path, arten: tuple[str, ...]) -> None:
                                               "verdeckt": None, "kontrast": None, "rahmen": None,
                                               "rahmen_gleich": None,
                                               "skript_lief": {"mit": "mit" not in arten, "ohne": "ohne" not in arten,
-                                                              "nur_marke": True},
-                                              "ersatzwerte": None}
+                                                              "nur_marke": True, "kenn": "kenn" not in arten,
+                                                              "grund": "grund" not in arten, "kenn_ohne": None,
+                                                              "grund_ohne": None},
+                                              "sichtbarkeit": None, "ersatzwerte": None}
     assert all(ergebnis["folien"][f] == _gut(f) for f in FOLIEN if f != "zitat-v1")
     assert bild_freigabe(s) == _NB + "Probe-Folie zitat-v1: Das Prüfskript lief nicht."
 
@@ -880,7 +907,8 @@ def test_skript_lief_nicht_ohne_stilblatt(tmp_path: Path) -> None:
     ergebnis = probe_folien(skill_laden(ordner), renderer=RendererAttrappe(ohne_lauf={("code-v0", "mit")}))
     assert ergebnis["fehler"] == ["Probe-Folie code-v0: Das Prüfskript lief nicht."]
     assert ergebnis["bestanden"] is False
-    assert ergebnis["folien"]["code-v0"]["skript_lief"] == {"mit": False, "ohne": None, "nur_marke": True}
+    assert ergebnis["folien"]["code-v0"]["skript_lief"] == {"mit": False, "ohne": None, "nur_marke": True,
+                                                            **_MESS_NEIN}
 
 
 # --- Befunde: im Render mit Skill Fehler, im Vergleichsrender vorbestehend --------------------
@@ -995,10 +1023,10 @@ def test_jede_folie_liest_die_bereiche_ihres_layouts(tmp_path: Path) -> None:
     r = RendererAttrappe()
     probe_folien(_kopie(tmp_path), renderer=r)
     for _, n, f in _PAARE:
-        for art in ("mit", "ohne", "marke"):
+        for art in ("mit", "ohne", "marke", *bildpruefung.MESSBILDER):
             gelesen = [a[4] for a in r.aufrufe if a[0] == "bereich" and a[1] == f and a[2] == art]
-            ganz = [] if art == "mit" else list(bildpruefung.BILD_OHNE_STREIFEN)
-            assert gelesen == [MARKER_STREIFEN, *RAHMEN_BEREICHE[n], *ganz], (f, art)
+            rahmen = [] if art in bildpruefung.MESSBILDER else list(RAHMEN_BEREICHE[n])   # Messbilder: kein Rahmen
+            assert gelesen == [MARKER_STREIFEN, *rahmen, *bildpruefung.BILD_OHNE_STREIFEN], (f, art)
 
 
 def test_marker_streifen_zaehlt_nicht_zum_rahmen(tmp_path: Path) -> None:
@@ -1330,8 +1358,9 @@ _SELTSAM: dict[str, tuple[Any, str]] = {
     "version-4": ({"version": 4}, _FEHLT),                   # Pruefversion 4: ohne bildpruefung.py, ohne Regel N
     "version-5": ({"version": 5}, _FEHLT),                   # Pruefversion 5: ohne Render A der Marke allein
     "version-6": ({"version": 6}, _FEHLT),                   # Pruefversion 6: Block des Skills als <style> im HTML
-    "version-8": ({"version": 8}, _FEHLT),
-    "version-float": ({"version": 7.0}, _FEHLT),
+    "version-7": ({"version": 7}, _FEHLT),                   # Pruefversion 7: ohne Sichtbarkeit und volle Folien
+    "version-9": ({"version": 9}, _FEHLT),
+    "version-float": ({"version": 8.0}, _FEHLT),
     "pruefsumme-zahl": ({"pruefsumme": 123}, _FEHLT),
     "pruefsumme-leer": ({"pruefsumme": ""}, _FEHLT),
     "pruefsumme-fehlt": ({"pruefsumme": None}, _FEHLT),
@@ -1361,16 +1390,17 @@ _SELTSAM: dict[str, tuple[Any, str]] = {
     "eintrag-kein-objekt": ({"folien": lambda f: {**f, "zahl-v1": True}}, _FEHLT),
     "skript-lief-alt": ({"folien": lambda f: {**f, "zahl-v1": {**f["zahl-v1"], "skript_lief": True}}}, _FEHLT),
     "skript-lief-ohne-falsch": ({"folien": lambda f: {**f, "zahl-v1": {
-        **f["zahl-v1"], "skript_lief": {"mit": True, "ohne": False, "nur_marke": True}}}}, _NICHT),
+        **f["zahl-v1"], "skript_lief": {"mit": True, "ohne": False, "nur_marke": True, **_MESS_JA}}}}, _NICHT),
     "skript-lief-mit-fehlt": ({"folien": lambda f: {**f, "zahl-v1": {
-        **f["zahl-v1"], "skript_lief": {"mit": None, "ohne": True, "nur_marke": True}}}}, _NICHT),
+        **f["zahl-v1"], "skript_lief": {"mit": None, "ohne": True, "nur_marke": True, **_MESS_JA}}}}, _NICHT),
     # Fix-Runde 6: Render A und das Urteil ueber die Ersatzwerte
     "skript-lief-v5": ({"folien": lambda f: {**f, "zahl-v1": {
         **f["zahl-v1"], "skript_lief": {"mit": True, "ohne": True}}}}, _FEHLT),
     "skript-lief-marke-falsch": ({"folien": lambda f: {**f, "zahl-v1": {
-        **f["zahl-v1"], "skript_lief": {"mit": True, "ohne": True, "nur_marke": False}}}}, _NICHT),
+        **f["zahl-v1"], "skript_lief": {"mit": True, "ohne": True, "nur_marke": False, **_MESS_JA}}}}, _NICHT),
     "skript-lief-marke-fehlt": ({"folien": lambda f: {**f, "zahl-v1": {
-        **f["zahl-v1"], "skript_lief": {"mit": True, "ohne": True, "nur_marke": None}, "ersatzwerte": None}}}, _NICHT),
+        **f["zahl-v1"], "skript_lief": {"mit": True, "ohne": True, "nur_marke": None, **_MESS_JA},
+        "ersatzwerte": None}}}, _NICHT),
     "ersatzwerte-fehlen": ({"folien": lambda f: {**f, "zahl-v1": {**f["zahl-v1"], "ersatzwerte": None}}}, _FEHLT),
     "ersatzwerte-ohne-bild": ({"folien": lambda f: {**f, "zahl-v1": {
         **f["zahl-v1"], "ersatzwerte": {"mit_ersatz": _KEINER, "nur_marke": _KEINER}}}}, _FEHLT),
@@ -1390,6 +1420,36 @@ _SELTSAM: dict[str, tuple[Any, str]] = {
     "rahmen-ungleich": ({"folien": lambda f: {**f, "titel-v2": {**f["titel-v2"], "rahmen_gleich": False}}}, _NICHT),
     "rahmen-nicht-gemessen": ({"folien": lambda f: {**f, "titel-v2": {**f["titel-v2"], "rahmen_gleich": None}}},
                               _NICHT),
+    # Pruef-Version 8: Messbilder und Sichtbarkeit
+    "skript-lief-v7": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "skript_lief": {"mit": True, "ohne": True, "nur_marke": True}}}}, _FEHLT),
+    "kennbild-lief-nicht": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "skript_lief": {**f["zahl-v1"]["skript_lief"], "kenn": False}}}}, _NICHT),
+    "grundbild-fehlt": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "skript_lief": {**f["zahl-v1"]["skript_lief"], "grund": None}}}}, _NICHT),
+    "messbild-ohne-zu-viel": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "skript_lief": {**f["zahl-v1"]["skript_lief"], "kenn_ohne": True, "grund_ohne": True}}}},
+        _NICHT),
+    "sichtbarkeit-fehlt": ({"folien": lambda f: {**f, "zahl-v1": {**f["zahl-v1"], "sichtbarkeit": None}}}, _FEHLT),
+    "sichtbarkeit-unvollstaendig": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "sichtbarkeit": {"felder": 1, "auffaellig": [], "verdeckt": []}}}}, _FEHLT),
+    "sichtbarkeit-nummer-zu-gross": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "sichtbarkeit": {**_SICHT, "auffaellig": [2]}}}}, _FEHLT),
+    "sichtbarkeit-anteil-zu-gross": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "sichtbarkeit": {**_SICHT, "kleinster_mit": 1.5}}}}, _FEHLT),
+    "verdeckt-ohne-befund": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "skript_lief": {**f["zahl-v1"]["skript_lief"], "kenn_ohne": True, "grund_ohne": True},
+        "sichtbarkeit": {**_SICHT, "kleinster_mit": 0.2, "kleinster_ohne": 1.0, "auffaellig": [1],
+                         "verdeckt": [1]}}}}, _FEHLT),
+    "verdeckt-im-bild": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "verdeckt": True,
+        "skript_lief": {**f["zahl-v1"]["skript_lief"], "kenn_ohne": True, "grund_ohne": True},
+        "sichtbarkeit": {**_SICHT, "kleinster_mit": 0.2, "kleinster_ohne": 1.0, "auffaellig": [1],
+                         "verdeckt": [1]}}}}, _NICHT),
+    "auffaellig-ohne-messbilder-ohne": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "sichtbarkeit": {**_SICHT, "kleinster_mit": 0.5, "auffaellig": [1]}}}}, _NICHT),
+    "ohne-stilblatt-gemessen-ohne-auffaellig": ({"folien": lambda f: {**f, "zahl-v1": {
+        **f["zahl-v1"], "sichtbarkeit": {**_SICHT, "kleinster_ohne": 1.0}}}}, _FEHLT),
 }
 _WOMIT_FAELLE = {"ohne-skript": lambda w: {k: v for k, v in w.items() if k != "skript"},
                  "skript-zahl": lambda w: {**w, "skript": 1},
@@ -1429,6 +1489,21 @@ def test_gutes_ergebnis_ist_frei(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     _ziel(s).mkdir(parents=True)
     _ergebnis_datei(s).write_text(json.dumps(_gut_daten(s)), encoding="utf-8")
+    assert bild_freigabe(s) is None
+
+
+def test_vorbestehend_unsichtbares_feld_ist_frei(tmp_path: Path) -> None:
+    """Ein Feld, das mit Skill kaum sichtbar ist, ohne Stilblatt aber ebenso (gemessen in den Messbildern ohne
+    Stilblatt), ist vorbestehend: die Sperre laesst es durch."""
+    s = _kopie(tmp_path)
+    _ziel(s).mkdir(parents=True)
+    daten = _gut_daten(s)
+    daten["folien"]["zahl-v1"] = {**daten["folien"]["zahl-v1"],
+                                  "skript_lief": {**_gut("zahl-v1")["skript_lief"], "kenn_ohne": True,
+                                                  "grund_ohne": True},
+                                  "sichtbarkeit": {**_SICHT, "kleinster_mit": 0.4, "kleinster_ohne": 0.42,
+                                                   "auffaellig": [1]}}
+    _ergebnis_datei(s).write_text(json.dumps(daten), encoding="utf-8")
     assert bild_freigabe(s) is None
 
 
@@ -2119,7 +2194,8 @@ def test_skill_mit_stilblatt_und_voller_marke_wie_bisher(tmp_path: Path) -> None
     bild_bestanden(Path(s.ordner), mandanten=("firma-a",), marke=_VOLL)
     assert bild_freigabe(s, mandant="firma-a", marke=_VOLL) is None
     folie = json.loads(_ergebnis_datei(s, "firma-a").read_text(encoding="utf-8"))["folien"]["titel-v0"]
-    assert folie["skript_lief"] == {"mit": True, "ohne": True, "nur_marke": None} and folie["ersatzwerte"] is None
+    assert folie["skript_lief"] == {"mit": True, "ohne": True, "nur_marke": None, **_MESS_JA}
+    assert folie["ersatzwerte"] is None
 
 
 def test_ausnahme_rechnet_mit_marke_mit_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2167,3 +2243,123 @@ def test_ersatzwerte_wirken_trotz_luegender_marke() -> None:
     voll = marke_mit_skill({}, s)
     assert bildpruefung.ersatzwerte_wirken(dict(voll), s) is False
     assert bildpruefung.ersatzwerte_wirken(_LuegendeMarke(voll), s) is False
+
+
+# --- Pruef-Version 8: Sichtbarkeit je Textfeld am Bild (synthetische Bilder) ----------------------------------------
+
+_B1, _H1 = bildpruefung.BILD_OHNE_STREIFEN[0][2:]
+_B2, _H2 = bildpruefung.BILD_OHNE_STREIFEN[1][2:]
+_GANZ = (_B1 * _H1 + _B2 * _H2) * 3
+
+
+def _drei(felder: list[tuple[int, int] | None], *, zelle: list[tuple[int, int, int]] | None = None,
+          kenn_abweichung: int = 0) -> tuple[bytes, bytes, bytes]:
+    """Kennbild, normales Bild und Grundbild: je Feld ``(kern, sichtbar)`` ``kern`` Kernpixel in seiner Kennfarbe
+    (um ``kenn_abweichung`` Stufen verschoben, wie Rundung im Kodierer), davon die ersten ``sichtbar`` im normalen Bild
+    anders als im Grundbild (Text gemalt), die uebrigen gleich (verdeckt); ``None``: in der Kennleiste schwarz, nicht
+    messbar. ``zelle`` ersetzt die Farben der Kennleiste."""
+    kenn = bytearray(_GANZ)
+    normal = bytearray(b"\x28" * _GANZ)
+    grund = bytearray(b"\x28" * _GANZ)
+    farben = zelle or [bildpruefung.KENNFARBEN[nr] if w is not None else bildpruefung.LEGENDE_UNGEMESSEN
+                       for nr, w in enumerate(felder)]
+    farben = [*farben, *[bildpruefung.LEGENDE_LEER] * (len(bildpruefung.KENNFARBEN) - len(farben))]
+    for nr, farbe in enumerate(farben):
+        for y in range(_H1):
+            for x in range(nr * bildpruefung.LEGENDE_ZELLE, (nr + 1) * bildpruefung.LEGENDE_ZELLE):
+                kenn[(y * _B1 + x) * 3:(y * _B1 + x) * 3 + 3] = bytes(farbe)
+    p = _B1 * _H1 * 3 + 3 * _B2 * 100                     # ab Zeile 100 unter der Markerleiste
+    for nr, wert in enumerate(felder):
+        if wert is None:
+            continue
+        kern, sichtbar = wert
+        farbe = bytes(max(0, k - kenn_abweichung) for k in bildpruefung.KENNFARBEN[nr])
+        for i in range(kern):
+            kenn[p:p + 3] = farbe
+            if i < sichtbar:
+                normal[p:p + 3] = b"\xf0\xf0\xf0"
+            p += 3
+    return bytes(kenn), bytes(normal), bytes(grund)
+
+
+def test_kennfarben_sind_weit_auseinander_und_passen_in_die_leiste() -> None:
+    farben = bildpruefung.KENNFARBEN
+    assert len(farben) == len(set(farben)) == 61 and all(255 in f for f in farben)
+    assert min(max(abs(a - b) for a, b in zip(f, g, strict=True))
+               for i, f in enumerate(farben) for g in farben[i + 1:]) >= 63
+    assert bildpruefung.LEGENDE_X == MARKER_STREIFEN[2]
+    assert bildpruefung.LEGENDE_X + bildpruefung.LEGENDE_ZELLE * len(farben) <= bildpruefung.BILD_BREITE
+    assert (bildpruefung.KENN_TOLERANZ, bildpruefung.SICHT_DIFF, bildpruefung.SICHT_PIXEL_MIN,
+            bildpruefung.SICHTBAR_MIN, bildpruefung.SICHTBAR_SPIEL) == (10, 32, 12, 0.9, 0.05)
+
+
+def test_sichtbarkeit_zaehlt_kernpixel_und_sichtbare_je_feld() -> None:
+    kenn, normal, grund = _drei([(200, 200), None, (150, 0), (100, 60)])
+    assert bildpruefung.sichtbarkeit(kenn, normal, grund) == [(200, 200), None, (150, 0), (100, 60)]
+    assert bildpruefung.kennleiste_lesen(kenn) == [True, False, True, True]
+
+
+def test_sichtbarkeit_haelt_rundung_aus_aber_keine_kantenfarbe() -> None:
+    """Ein paar Stufen Rundung (RGB nach YUV und zurueck) aendern nichts; eine Kantenfarbe (Kennfarbe halb mit dem
+    schwarzen Grund gemischt) ist kein Kernpixel."""
+    kenn, normal, grund = _drei([(200, 200)], kenn_abweichung=bildpruefung.KENN_TOLERANZ)
+    assert bildpruefung.sichtbarkeit(kenn, normal, grund) == [(200, 200)]
+    with pytest.raises(bildpruefung.SichtFehler, match="nicht zu finden"):
+        bildpruefung.sichtbarkeit(*_drei([(200, 200)], kenn_abweichung=bildpruefung.KENN_TOLERANZ + 1))
+
+
+@pytest.mark.parametrize("abstand, sichtbar", [(bildpruefung.SICHT_DIFF, 0), (bildpruefung.SICHT_DIFF + 1, 50)])
+def test_sichtbar_erst_ueber_sicht_diff(abstand: int, sichtbar: int) -> None:
+    kenn, _, grund = _drei([(50, 0)])
+    normal = bytearray(grund)
+    start = _B1 * _H1 * 3 + 3 * _B2 * 100
+    normal[start:start + 150] = bytes([0x28 + abstand]) * 150
+    assert bildpruefung.sichtbarkeit(kenn, bytes(normal), grund) == [(50, sichtbar)]
+
+
+@pytest.mark.parametrize("fall", ["laenge", "fremde-farbe", "nach-dem-ende", "keins-messbar", "kein-kern"])
+def test_sichtbarkeit_ist_fail_closed(fall: str) -> None:
+    kenn, normal, grund = _drei([(50, 50), (50, 50)])
+    if fall == "laenge":
+        normal = normal[:-3]
+    elif fall == "fremde-farbe":
+        kenn, normal, grund = _drei([(50, 50)], zelle=[(10, 200, 90)])
+    elif fall == "nach-dem-ende":
+        kenn, normal, grund = _drei([(50, 50)], zelle=[bildpruefung.KENNFARBEN[0], bildpruefung.LEGENDE_LEER,
+                                                        bildpruefung.KENNFARBEN[2]])
+    elif fall == "keins-messbar":
+        kenn, normal, grund = _drei([None, None])
+    else:
+        kenn, normal, grund = _drei([(50, 50), (0, 0)])
+    with pytest.raises(bildpruefung.SichtFehler):
+        bildpruefung.sichtbarkeit(kenn, normal, grund)
+
+
+def test_auffaellig_und_verdeckt_nach_den_schwellen() -> None:
+    mit = [(100, 100), (100, 89), (100, 90), (11, 0), None, (100, 10), (100, 50)]
+    assert bildpruefung.auffaellige_felder(mit) == [1, 5, 6]           # 0,89 < 0,9; zu wenig Kernpixel zaehlt nicht
+    ohne = [(100, 100), (100, 93), (100, 100), (11, 11), None, (100, 12), None]
+    # 1: 0,89 gegen 0,93 (nicht mehr als SICHTBAR_SPIEL weniger) vorbestehend; 5: ohne ebenso verdeckt; 6: ohne nicht
+    # messbar, also verdeckt
+    assert bildpruefung.verdeckte_felder(mit, ohne) == [6]
+    assert bildpruefung.verdeckte_felder(mit, [(100, 100), (100, 95), *ohne[2:]]) == [1, 6]
+    assert bildpruefung.verdeckte_felder(mit, None) == [1, 5, 6]
+    assert bildpruefung.kleinster_anteil(mit) == 0.1 and bildpruefung.kleinster_anteil([None, (5, 0)]) is None
+    with pytest.raises(bildpruefung.SichtFehler):
+        bildpruefung.verdeckte_felder(mit, ohne[:-1])
+
+
+def test_pruefskript_traegt_die_messbilder() -> None:
+    """Die Messbilder sind fest im Skript (nie aus Skill oder Umgebung): Attribut, Kennfarben, Leiste; ohne Attribut
+    keine Farbe und kein Zusatzstil."""
+    skript = pruefskript()
+    assert PRUEF_VERSION == 8 and "</" not in skript[_SKRIPT_INNEN]
+    assert f'var MESSBILD_ATTRIBUT = "{bildpruefung.MESSBILD_ATTRIBUT}";' in skript
+    assert all(f'"#{"".join(f"{k:02X}" for k in f)}"' in skript for f in bildpruefung.KENNFARBEN)
+    assert "if (mess !== null) {" in skript and "messbildSetzen(mess, felder, gemessen);" in skript
+    for wort in ("box-shadow: none !important", "text-shadow: none !important", "filter: none !important",
+                 "-webkit-text-fill-color", "visibility: hidden !important"):
+        assert wort in skript, wort
+    for art in ("box-shadow", "outline", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path",
+                "mask", "::before", "::after"):
+        assert f'"{art}"' in skript, art

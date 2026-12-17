@@ -22,7 +22,8 @@ from spaces.marketing.claw import video_slides
 from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills import ablage, bildpruefung, probe
-from spaces.video.regie.skills.bildpruefung import (MARKER_STREIFEN, PROBE_FOLIEN, PROBE_LAYOUTS, PRUEF_VERSION,
+from spaces.video.regie.skills.bildpruefung import (FOLIE_ATTRIBUT, MARKER_STREIFEN, MESSBILD_ATTRIBUT, MESSBILDER,
+                                                    PROBE_FOLIEN, PROBE_FOLIEN_ART, PROBE_LAYOUTS, PRUEF_VERSION,
                                                     RAHMEN_BEREICHE)
 from spaces.video.regie.skills.huelle import marke_mit_skill
 from spaces.video.regie.skills.probe import (MARKE_FEHLT, MARKE_ZU_VIEL, PROBE_DAUER_S, PROBE_ERKLAER, STANDBILD_BEI_S,
@@ -40,8 +41,9 @@ _MAGENTA = (255, 0, 255)
 _LEER_SKILL = {"version": PRUEF_VERSION, "bestanden": False, "folien": {}, "hinweise": []}
 
 _Attrappe = RendererAttrappe
-# (vorlage, layout, Schluessel) je Probe-Folie, in der Reihenfolge der Probe
-_PAARE = [(v, n, f"{v}-v{n}") for v in video_slides.VORLAGEN for n in PROBE_LAYOUTS]
+# (vorlage, layout, Schluessel) je Probe-Folie, in der Reihenfolge der Probe: 27 normale, dann die zwei vollen
+_PAARE = [(v, n, f) for f, (v, n, _) in PROBE_FOLIEN_ART.items()]
+_VOLL_FOLIEN = {f for f, (_, _, voll) in PROBE_FOLIEN_ART.items() if voll}
 _PNGS = sorted(f"{f}.png" for f in PROBE_FOLIEN)
 
 
@@ -105,11 +107,17 @@ def _ziel(s: Skill, mandant: str = "allgemein") -> Path:
 _KEINER = {"ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False}
 
 
+_MESS_JA = {"kenn": True, "grund": True, "kenn_ohne": None, "grund_ohne": None}
+_MESS_NEIN = {"kenn": None, "grund": None, "kenn_ohne": None, "grund_ohne": None}
+_SICHT = {"felder": 1, "kleinster_mit": 1.0, "kleinster_ohne": None, "auffaellig": [], "verdeckt": []}
+
+
 def _gut(f: str, **abweichung: object) -> dict:
-    """Eine bestandene Folie des Musters fuer ``allgemein`` (Form der Version 6): drei Renders, die Ersatzwerte
-    wirken, B und A ohne Befund."""
+    """Eine bestandene Folie des Musters fuer ``allgemein`` (Form der Version 8): fuenf Renders (C, B, A, Kennbild,
+    Grundbild), die Ersatzwerte wirken, B und A ohne Befund, das eine Textfeld der Attrappe ganz sichtbar."""
     return {"bild": f"{f}.png", "ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False,
-            "rahmen": False, "rahmen_gleich": True, "skript_lief": {"mit": True, "ohne": True, "nur_marke": True},
+            "rahmen": False, "rahmen_gleich": True,
+            "skript_lief": {"mit": True, "ohne": True, "nur_marke": True, **_MESS_JA}, "sichtbarkeit": dict(_SICHT),
             "ersatzwerte": {"mit_ersatz": dict(_KEINER), "nur_marke": dict(_KEINER), "bild_gleich": None},
             **abweichung}
 
@@ -194,7 +202,8 @@ def test_probe_html_je_layout_ist_die_werkbank() -> None:
     for layout in PROBE_LAYOUTS:
         erwartet = video_slides.komposition({"nr": layout + 1, "uebergang": "schnitt"}, plan, {}, "ton.wav",
                                             PROBE_DAUER_S, erklaer=PROBE_ERKLAER)
-        erwartet = erwartet.replace('<div id="szene" ', '<div id="szene" data-probe-stilblatt="nein" ', 1)
+        erwartet = erwartet.replace('<div id="szene" ', f'<div id="szene" {FOLIE_ATTRIBUT}="agenda-v{layout}" '
+                                    'data-probe-stilblatt="nein" ', 1)
         assert probe_html("agenda", None, None, layout) == erwartet.replace("</body>", pruefskript() + "\n</body>")
     assert 'class="deko"' in probe_html("titel", None, None, 1)
     assert 'class="nummer"' in probe_html("titel", None, None, 2)
@@ -218,7 +227,8 @@ def test_probe_html_ohne_skill_ist_die_werkbank() -> None:
     plan = [video_slides.Schritt("zahl", felder, 0.0, PROBE_DAUER_S, [])]
     erwartet = video_slides.komposition({"nr": 1, "uebergang": "schnitt"}, plan, {"akzent": "#123456"}, "ton.wav",
                                         PROBE_DAUER_S, erklaer=PROBE_ERKLAER)
-    erwartet = erwartet.replace('<div id="szene" ', '<div id="szene" data-probe-stilblatt="nein" ', 1)
+    erwartet = erwartet.replace('<div id="szene" ', f'<div id="szene" {FOLIE_ATTRIBUT}="zahl-v0" '
+                                'data-probe-stilblatt="nein" ', 1)
     assert probe_html("zahl", None, {"akzent": "#123456"}) == erwartet.replace("</body>", pruefskript() + "\n</body>")
 
 
@@ -236,22 +246,26 @@ def test_konstanten() -> None:
 # --- Probe-Folien -----------------------------------------------------------------------------
 
 
-def test_probe_baut_27_folien(tmp_path: Path) -> None:
+def test_probe_baut_29_folien(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)
 
-    # je Vorlage und Layout drei Renders (mit dem Stilblatt des Skills, ohne, und fuer allgemein die Marke allein,
-    # weil die Ersatzwerte dort immer wirken), ein Standbild nur vom Render mit Skill, die Bereiche des Rahmens je
-    # Layout, in B und A dazu das ganze Bild ohne die Markerleiste
-    assert len(PROBE_FOLIEN) == 27 and PROBE_FOLIEN == tuple(f for _, _, f in _PAARE)
+    # je Vorlage und Layout (dazu die volle Code- und die volle Agenda-Folie) fuenf Renders: mit dem Stilblatt des
+    # Skills, ohne, fuer allgemein die Marke allein (die Ersatzwerte wirken dort immer), dann Kennbild und Grundbild
+    # mit dem Skill; ein Standbild nur vom Render mit Skill, die Bereiche des Rahmens je Layout und das ganze Bild ohne
+    # die Markerleiste in den drei normalen Renders, in den Messbildern nur Markerleiste und ganzes Bild
+    assert len(PROBE_FOLIEN) == 29 and PROBE_FOLIEN == tuple(f for _, _, f in _PAARE)
+    assert _VOLL_FOLIEN == {"code-voll-v1", "agenda-voll-v1"} and PROBE_FOLIEN[27:] == ("code-voll-v1",
+                                                                                        "agenda-voll-v1")
     assert [a for a in r.aufrufe if a[0] == "rendern"] == [("rendern", f, art) for _, _, f in _PAARE
-                                                           for art in ("mit", "ohne", "marke")]
+                                                           for art in ("mit", "ohne", "marke", *MESSBILDER)]
     assert [a for a in r.aufrufe if a[0] == "standbild"] == [
         ("standbild", f, "mit", STANDBILD_BEI_S, _ziel(s) / f"{f}.png") for _, _, f in _PAARE]
     assert [a for a in r.aufrufe if a[0] == "bereich"] == [
-        ("bereich", f, art, STANDBILD_BEI_S, b) for _, n, f in _PAARE for art in ("mit", "ohne", "marke")
-        for b in (MARKER_STREIFEN, *RAHMEN_BEREICHE[n], *(() if art == "mit" else bildpruefung.BILD_OHNE_STREIFEN))]
+        ("bereich", f, art, STANDBILD_BEI_S, b) for _, n, f in _PAARE for art in ("mit", "ohne", "marke", *MESSBILDER)
+        for b in (MARKER_STREIFEN, *(() if art in MESSBILDER else RAHMEN_BEREICHE[n]),
+                  *bildpruefung.BILD_OHNE_STREIFEN)]
     assert [a for a in r.aufrufe if a[0] == "pixel"] == []
     assert sorted(p.name for p in _ziel(s).glob("*.png")) == _PNGS
     womit = {**bildpruefung.womit_berechnen(None, s), "kodierung": "crf0-444"}
@@ -268,13 +282,15 @@ def test_bauordner_je_folie(tmp_path: Path) -> None:
     probe_folien(s, renderer=r)
     schriften = sorted(video_slides.schrift_dateien(marke_mit_skill({}, s)))
     ordner = [b["ordner"] for b in r.bauordner.values()]
-    assert len(r.bauordner) == 81 and len(set(ordner)) == 81
+    assert len(r.bauordner) == 5 * 29 == 145 and len(set(ordner)) == 145
     for (f, art), bau in r.bauordner.items():
-        v, n = f.rsplit("-v", 1)
+        v, n, voll = PROBE_FOLIEN_ART[f]
         assert bau["html_name"] == "index.html" and bau["ziel_im_ordner"]
-        assert bau["html"] == {"mit": probe_html(v, s, None, int(n)),
-                               "ohne": probe_html(v, None, marke_mit_skill({}, s), int(n)),
-                               "marke": probe_html(v, None, None, int(n))}[art]
+        assert bau["html"] == {"mit": probe_html(v, s, None, n, voll=voll),
+                               "ohne": probe_html(v, None, marke_mit_skill({}, s), n, voll=voll),
+                               "marke": probe_html(v, None, None, n, voll=voll),
+                               "kenn": probe_html(v, s, None, n, voll=voll, messbild="kenn"),
+                               "grund": probe_html(v, s, None, n, voll=voll, messbild="grund")}[art]
         assert bau["ton"] == (1, 2, 48_000, 4 * 48_000)
         assert bau["schriften"] == (schriften if art != "marke" else sorted(video_slides.schrift_dateien({})))
         assert not bau["ordner"].exists()                           # der Temp-Ordner ist wieder weg
@@ -333,8 +349,8 @@ def test_renderfehler_bricht_nicht_ab(tmp_path: Path) -> None:
     ergebnis = probe_folien(s, renderer=r)
     assert ergebnis["fehler"] == ["Probe-Folie code-v1: x"] and ergebnis["bestanden"] is False
     bilder = sorted(p.name for p in (_ziel(s)).glob("*.png"))
-    assert len(bilder) == 26 and "code-v1.png" not in bilder
-    assert "code-v1" not in ergebnis["folien"] and len(ergebnis["folien"]) == 26
+    assert len(bilder) == 28 and "code-v1.png" not in bilder
+    assert "code-v1" not in ergebnis["folien"] and len(ergebnis["folien"]) == 28
     assert ("rendern", "code-v2", "mit") in r.aufrufe and ("rendern", "bildschirm-v2", "ohne") in r.aufrufe
     assert ("rendern", "code-v1", "ohne") not in r.aufrufe          # nach dem Fehler mit Skill kein zweiter Render
 
@@ -361,7 +377,7 @@ def test_skillfehler_wird_ein_satz_je_folie(tmp_path: Path) -> None:
     r = _Attrappe()
     ergebnis = probe_folien(kaputt, renderer=r)
     assert r.aufrufe == []
-    assert len(ergebnis["fehler"]) == 27 and ergebnis["folien"] == {}
+    assert len(ergebnis["fehler"]) == 29 and ergebnis["folien"] == {}
     for f, satz in zip(PROBE_FOLIEN, ergebnis["fehler"], strict=True):
         assert satz.startswith(f"Probe-Folie {f}: ") and len(satz) > len(f"Probe-Folie {f}: ")
     assert json.loads((_ziel(kaputt) / "ergebnis.json").read_text(encoding="utf-8")) == ergebnis
@@ -378,9 +394,9 @@ def test_skillfehler_nur_bei_einer_folie(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(probe, "szene_html", szene_html)
     ergebnis = probe_folien(s, renderer=_Attrappe())
-    assert ergebnis["fehler"] == [f"Probe-Folie agenda-v{n}: Regel .agenda: Kontrast 2.0.; zweiter Grund"
-                                  for n in PROBE_LAYOUTS]
-    assert len(ergebnis["folien"]) == 24
+    assert ergebnis["fehler"] == [f"Probe-Folie {f}: Regel .agenda: Kontrast 2.0.; zweiter Grund"
+                                  for f in ("agenda-v0", "agenda-v1", "agenda-v2", "agenda-voll-v1")]
+    assert len(ergebnis["folien"]) == 25
 
 
 def test_ohne_hyperframes_wird_nichts_gerendert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -414,7 +430,7 @@ def test_mit_renderer_zaehlt_hyperframes_nicht(tmp_path: Path, monkeypatch: pyte
 
 
 def _nur_diese_ohne_bild(s: Skill, ergebnis: dict, folie: str) -> str:
-    """Genau ``folie`` hat einen Satz und kein Bild, die anderen 26 haben Bilder; ergebnis.json nennt das."""
+    """Genau ``folie`` hat einen Satz und kein Bild, die anderen 28 haben Bilder; ergebnis.json nennt das."""
     probe_ordner = _ziel(s)
     bilder = sorted(p.name for p in probe_ordner.glob("*.png"))
     assert bilder == sorted(f"{f}.png" for f in PROBE_FOLIEN if f != folie)
@@ -444,10 +460,11 @@ def test_valueerror_aus_probe_html_nur_eine_folie(tmp_path: Path, monkeypatch: p
     s = _kopie(tmp_path)
     echt = probe.probe_html
 
-    def probe_html_mit_fehler(vorlage: str, skill: Skill | None, marke: dict | None = None, layout: int = 0) -> str:
+    def probe_html_mit_fehler(vorlage: str, skill: Skill | None, marke: dict | None = None, layout: int = 0,
+                              **art: Any) -> str:
         if (vorlage, layout) == ("zahl", 1):
             raise ValueError("HTML der Szene hat keine Zeile :root. " + "x" * 300)
-        return echt(vorlage, skill, marke, layout)
+        return echt(vorlage, skill, marke, layout, **art)
 
     monkeypatch.setattr(probe, "probe_html", probe_html_mit_fehler)
     ergebnis = probe_folien(s, renderer=_Attrappe())
@@ -460,7 +477,7 @@ def test_ergebnis_json_nicht_schreibbar(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     (_ziel(s) / "ergebnis.json").mkdir(parents=True)      # ein Ordner an der Stelle der Datei
     ergebnis = probe_folien(s, renderer=_Attrappe())
-    assert len(ergebnis["folien"]) == 27 and len(list((_ziel(s)).glob("*.png"))) == 27
+    assert len(ergebnis["folien"]) == 29 and len(list((_ziel(s)).glob("*.png"))) == 29
     satz, = ergebnis["fehler"]
     assert satz.startswith("ergebnis.json ließ sich nicht schreiben (") and str(tmp_path) not in satz
 
@@ -724,7 +741,7 @@ def test_wave_fehler_wird_ein_satz(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     def stille(pfad: Path, dauer_s: float) -> None:
         aufrufe.append(1)
-        if len(aufrufe) == 19:                      # zahl-v0, Render mit Skill (je Folie drei, neun je Vorlage)
+        if len(aufrufe) == 31:                      # zahl-v0, Render mit Skill (je Folie fuenf, 15 je Vorlage)
             raise wave.Error("unbekannte Art")
         echt(pfad, dauer_s)
 
@@ -740,7 +757,7 @@ def test_wave_fehler_im_render_ohne_skill(tmp_path: Path, monkeypatch: pytest.Mo
 
     def stille(pfad: Path, dauer_s: float) -> None:
         aufrufe.append(1)
-        if len(aufrufe) == 20:                      # zahl-v0, Render ohne Skill
+        if len(aufrufe) == 32:                      # zahl-v0, Render ohne Skill
             raise wave.Error("unbekannte Art")
         echt(pfad, dauer_s)
 
@@ -1179,7 +1196,7 @@ def _temp_im_testordner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
 
 def test_ganze_probe_ueber_den_werkbank_renderer_laesst_nichts_liegen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                                        werkbank: Path) -> None:
-    """Erfolgsfall durch den echten Renderer (nur ``_lauf`` und ffmpeg sind Attrappen): jeder der 81 Renders ist
+    """Erfolgsfall durch den echten Renderer (nur ``_lauf`` und ffmpeg sind Attrappen): jeder der 145 Renders ist
     verlustfrei, danach liegt weder ein Bauordner noch ein MP4 noch ein Spiegel unter ``renders`` herum."""
     temp = _temp_im_testordner(tmp_path, monkeypatch)
     lauf = _lauf_attrappe(monkeypatch)
@@ -1188,7 +1205,8 @@ def test_ganze_probe_ueber_den_werkbank_renderer_laesst_nichts_liegen(tmp_path: 
     monkeypatch.setattr(probe.subprocess, "run", ffmpeg)
     s = _kopie(tmp_path)
     ergebnis = probe_folien(s)
-    assert len(lauf.aufrufe) == 3 * len(PROBE_FOLIEN) and ffmpeg.aufrufe > len(lauf.aufrufe)
+    # schwarze Bilder: kein Marker "lief", also auch ohne Messbilder ohne Stilblatt
+    assert len(lauf.aufrufe) == 5 * len(PROBE_FOLIEN) and ffmpeg.aufrufe > len(lauf.aufrufe)
     assert all(a["args"][-4:] == list(probe.PROBE_KODIERUNG) for a in lauf.aufrufe)
     assert list(ergebnis["folien"]) == list(PROBE_FOLIEN) and ergebnis["womit"]["kodierung"] == "crf0-444"
     assert list(temp.iterdir()) == [] and list((werkbank / "renders").iterdir()) == []
@@ -1231,7 +1249,7 @@ def test_womit_nennt_die_kodierung_und_die_pruefsumme_deckt_sie(tmp_path: Path,
     kopie.write_text(text.replace('"--crf", "0"', '"--crf", "18"', 1), encoding="utf-8")
     monkeypatch.setitem(bildpruefung.PRUEF_CODE, "probe.py", kopie)
     assert bildpruefung.skript_summe() != vorher
-    assert PRUEF_VERSION == 7
+    assert PRUEF_VERSION == 8
 
 
 # --- Fix-Runde 6, P2: die Wirkung der Ersatzwerte gehoert zur Wirkung des Skills ---------------------------
@@ -1269,16 +1287,17 @@ def test_ersatzwerte_geben_einen_dritten_render(tmp_path: Path) -> None:
     r = _Attrappe()
     ergebnis = probe_folien(s, renderer=r)                     # allgemein: die Ersatzwerte gelten immer
     assert [a for a in r.aufrufe if a[0] == "rendern"] == [("rendern", f, art) for _, _, f in _PAARE
-                                                           for art in ("mit", "ohne", "marke")]
+                                                           for art in ("mit", "ohne", "marke", *MESSBILDER)]
     for v, n, f in _PAARE:
-        assert r.bauordner[(f, "marke")]["html"] == probe_html(v, None, None, n)
+        assert r.bauordner[(f, "marke")]["html"] == probe_html(v, None, None, n, voll=f in _VOLL_FOLIEN)
         assert r.bauordner[(f, "marke")]["schriften"] == sorted(video_slides.schrift_dateien({}))
-        for art, erwartet in (("mit", (MARKER_STREIFEN, *RAHMEN_BEREICHE[n])),
+        for art, erwartet in (("mit", (MARKER_STREIFEN, *RAHMEN_BEREICHE[n], *_GANZ)),
                               ("ohne", (MARKER_STREIFEN, *RAHMEN_BEREICHE[n], *_GANZ)),
                               ("marke", (MARKER_STREIFEN, *RAHMEN_BEREICHE[n], *_GANZ))):
             assert [a[4] for a in r.aufrufe if a[0] == "bereich" and a[1] == f and a[2] == art] == list(erwartet)
     assert ergebnis["bestanden"] is True and ergebnis["fehler"] == []
-    assert ergebnis["folien"]["titel-v0"]["skript_lief"] == {"mit": True, "ohne": True, "nur_marke": True}
+    assert ergebnis["folien"]["titel-v0"]["skript_lief"] == {"mit": True, "ohne": True, "nur_marke": True,
+                                                             **_MESS_JA}
     assert ergebnis["folien"]["titel-v0"]["ersatzwerte"] == {
         "mit_ersatz": {"ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False},
         "nur_marke": {"ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False},
@@ -1293,20 +1312,24 @@ def test_ersatzwerte_ohne_stilblatt_zwei_renders(tmp_path: Path) -> None:
     assert [a for a in r.aufrufe if a[0] == "rendern"] == [("rendern", f, art) for _, _, f in _PAARE
                                                            for art in ("mit", "marke")]
     for v, n, f in _PAARE:
-        assert r.bauordner[(f, "marke")]["html"] == probe_html(v, None, marke, n)
-    assert ergebnis["bestanden"] is True
-    assert ergebnis["folien"]["zahl-v1"]["skript_lief"] == {"mit": True, "ohne": None, "nur_marke": True}
+        assert r.bauordner[(f, "marke")]["html"] == probe_html(v, None, marke, n, voll=f in _VOLL_FOLIEN)
+    assert ergebnis["bestanden"] is True                        # ohne Stilblatt keine Messbilder
+    assert ergebnis["folien"]["zahl-v1"]["skript_lief"] == {"mit": True, "ohne": None, "nur_marke": True,
+                                                            **_MESS_NEIN}
+    assert ergebnis["folien"]["zahl-v1"]["sichtbarkeit"] is None
 
 
 def test_ohne_ersatzwerte_renders_wie_bisher(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     r = _Attrappe()
     ergebnis = probe_folien(s, mandant="firma-a", marke=_VOLL, renderer=r)
+    # Marke mit allen vier Werten: C, B, Kennbild, Grundbild (vor Pruef-Version 8: 2 * 27 = 54)
     assert [a for a in r.aufrufe if a[0] == "rendern"] == [("rendern", f, art) for _, _, f in _PAARE
-                                                           for art in ("mit", "ohne")]
+                                                           for art in ("mit", "ohne", *MESSBILDER)]
+    assert len([a for a in r.aufrufe if a[0] == "rendern"]) == 4 * 29 == 116
     assert [a for a in r.aufrufe if a[0] == "bereich"] == [
-        ("bereich", f, art, STANDBILD_BEI_S, b) for _, n, f in _PAARE for art in ("mit", "ohne")
-        for b in (MARKER_STREIFEN, *RAHMEN_BEREICHE[n])]
+        ("bereich", f, art, STANDBILD_BEI_S, b) for _, n, f in _PAARE for art in ("mit", "ohne", *MESSBILDER)
+        for b in (MARKER_STREIFEN, *(() if art in MESSBILDER else RAHMEN_BEREICHE[n]), *_GANZ)]
     assert ergebnis["bestanden"] is True
     assert all(e["skript_lief"]["nur_marke"] is None and e["ersatzwerte"] is None
                for e in ergebnis["folien"].values())
@@ -1357,7 +1380,8 @@ def test_render_der_marke_ohne_lauf_ist_nicht_gemessen(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     ergebnis = probe_folien(s, renderer=_Attrappe(ohne_lauf={("zitat-v2", "marke")}))
     assert ergebnis["fehler"] == ["Probe-Folie zitat-v2: Das Prüfskript lief nicht."]
-    assert ergebnis["folien"]["zitat-v2"]["skript_lief"] == {"mit": True, "ohne": True, "nur_marke": False}
+    assert ergebnis["folien"]["zitat-v2"]["skript_lief"] == {"mit": True, "ohne": True, "nur_marke": False,
+                                                             **_MESS_JA}
     assert ergebnis["bestanden"] is False
 
 
@@ -1412,3 +1436,175 @@ def test_unveraenderter_skill_probt_wie_bisher(tmp_path: Path) -> None:
     ergebnis = probe_folien(s, renderer=RendererAttrappe())
     assert ergebnis["bestanden"] is True, ergebnis["fehler"]
     assert (_ziel(s) / "ergebnis.json").exists()
+
+
+# --- Pruef-Version 8: volle Folien -------------------------------------------------------------------------------
+
+
+def test_volle_folien_haben_die_grenzen_der_werkbank() -> None:
+    code, agenda = probe.voller_inhalt("code"), probe.voller_inhalt("agenda")
+    assert len(code["zeilen"]) == video_slides.CODE_ZEILEN_MAX == 14
+    assert all(len(z) == video_slides.CODE_ZEILE_MAX == 92 for z in code["zeilen"])
+    assert len(code["datei"]) == video_slides.CODE_DATEI_MAX == 80
+    assert len(code["ueberschrift"]) == video_slides.ZEILE_MAX == 60
+    assert (code["ab_zeile"], code["markiert"]) == (probe_inhalt()["code"]["ab_zeile"],
+                                                    probe_inhalt()["code"]["markiert"])
+    assert len(agenda["punkte"]) == probe.groesste_anzahl("agenda", "punkte") == 3
+    assert all(len(p) == video_slides.PUNKT_MAX == 80 for p in agenda["punkte"])
+    assert agenda["aktiv"] == probe_inhalt()["agenda"]["aktiv"]
+    for vorlage, felder in (("code", code), ("agenda", agenda)):
+        assert video_slides._felder_fehler(vorlage, felder) == []
+        assert "mehr" not in felder and "bilder" not in felder and "bild_name" not in felder
+        texte = [*(t for t in felder.values() if isinstance(t, str)), *felder.get("zeilen", []),
+                 *felder.get("punkte", [])]
+        assert texte and not any(t.endswith(" ") for t in texte)       # die Werkbank zaehlt es, die Seite zeigt es nicht
+    # ein Zeichen oder eine Zeile mehr nimmt die Werkbank nicht an: die volle Folie liegt genau an der Grenze
+    assert video_slides._felder_fehler("code", {**code, "zeilen": [*code["zeilen"], "x"]}) != []
+    assert video_slides._felder_fehler("code", {**code, "zeilen": [code["zeilen"][0] + "x", *code["zeilen"][1:]]})
+    assert video_slides._felder_fehler("agenda", {**agenda, "punkte": [*agenda["punkte"], "x"]}) != []
+    assert video_slides._felder_fehler("agenda", {**agenda, "punkte": [agenda["punkte"][0] + "x",
+                                                                         *agenda["punkte"][1:]]}) != []
+    with pytest.raises(ValueError, match="volle Probe-Folie"):
+        probe.voller_inhalt("zitat")
+
+
+def test_volle_folien_folgen_den_grenzen_der_werkbank(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Die Grenzen kommen aus ``video_slides`` selbst (importiert, nicht abgeschrieben): aendert die Werkbank sie,
+    aendert sich die volle Folie mit."""
+    monkeypatch.setattr(video_slides, "CODE_ZEILEN_MAX", 5)
+    monkeypatch.setattr(video_slides, "CODE_ZEILE_MAX", 40)
+    monkeypatch.setattr(video_slides, "PUNKT_MAX", 50)
+    code, agenda = probe.voller_inhalt("code"), probe.voller_inhalt("agenda")
+    assert len(code["zeilen"]) == 5 and all(len(z) == 40 for z in code["zeilen"])
+    assert all(len(p) == 50 for p in agenda["punkte"])
+    html = probe_html("code", None, None, 1, voll=True)
+    assert code["zeilen"][0].replace("<", "&lt;").replace(">", "&gt;").split("  #")[0][:20] in html
+    monkeypatch.setattr(video_slides, "_felder_fehler", lambda vorlage, f: ["kaputt"])
+    with pytest.raises(ValueError, match="nimmt die Werkbank nicht an: kaputt"):
+        probe.voller_inhalt("code")
+    monkeypatch.setattr(video_slides, "_felder_fehler", lambda vorlage, f: [f"{vorlage}: punkte braucht mehr"])
+    with pytest.raises(ValueError, match="keine Punkte"):
+        probe.groesste_anzahl("agenda", "punkte")
+
+
+def test_volle_folie_im_html() -> None:
+    s = skill_laden(MUSTER_SKILL)
+    html = probe_html("code", s, None, 1, voll=True)
+    assert f'<div id="szene" {FOLIE_ATTRIBUT}="code-voll-v1" data-probe-stilblatt="ja" ' in html
+    assert MESSBILD_ATTRIBUT not in html.split("<script>")[0]
+    assert html.count('<li') >= 14 and probe.voller_inhalt("code")["datei"] in html
+    agenda = probe_html("agenda", None, None, 1, voll=True)
+    assert f'{FOLIE_ATTRIBUT}="agenda-voll-v1" data-probe-stilblatt="nein" ' in agenda
+    assert probe.voller_inhalt("agenda")["punkte"][2] in agenda
+
+
+@pytest.mark.parametrize("messbild", MESSBILDER)
+def test_messbild_traegt_nur_ein_attribut_mehr(messbild: str) -> None:
+    """Ein Messbild ist dieselbe Seite wie das normale Bild, nur mit ``MESSBILD_ATTRIBUT``: den Rest macht das
+    Pruefskript im Browser."""
+    s = skill_laden(MUSTER_SKILL)
+    normal = probe_html("vergleich", s, None, 2)
+    mess = probe_html("vergleich", s, None, 2, messbild=messbild)
+    assert mess == normal.replace(f'{FOLIE_ATTRIBUT}="vergleich-v2" ',
+                                  f'{FOLIE_ATTRIBUT}="vergleich-v2" {MESSBILD_ATTRIBUT}="{messbild}" ', 1)
+    with pytest.raises(ValueError, match="Messbild"):
+        probe_html("vergleich", s, None, 2, messbild="anders")
+
+
+# --- Pruef-Version 8: Sichtbarkeit je Textfeld (Attrappe) -------------------------------------------------------
+
+_NORMAL = bytes([50])        # RAHMEN_WERT der Attrappe: so sieht jedes normale Bild aus
+
+
+def _unsichtbar(folie: str, art: str) -> dict:
+    """``bereich_ersatz``: das Grundbild ``art`` gleicht dem normalen Bild, das Textfeld ist dort nicht sichtbar."""
+    return {(folie, art, b): _NORMAL * (b[2] * b[3] * 3) for b in _GANZ}
+
+
+def test_verdecktes_textfeld_ist_ein_fehler(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    r = _Attrappe(bereich_ersatz=_unsichtbar("code-voll-v1", "grund"))
+    ergebnis = probe_folien(s, renderer=r)
+    assert ergebnis["fehler"] == ["Probe-Folie code-voll-v1: " + probe.VERDECKT_IM_BILD.format(felder=1, prozent=0)]
+    assert ergebnis["bestanden"] is False and ergebnis["vorbestehend"] == []
+    eintrag = ergebnis["folien"]["code-voll-v1"]
+    assert eintrag["verdeckt"] is True
+    assert eintrag["skript_lief"] == {"mit": True, "ohne": True, "nur_marke": True, "kenn": True, "grund": True,
+                                      "kenn_ohne": True, "grund_ohne": True}
+    assert eintrag["sichtbarkeit"] == {"felder": 1, "kleinster_mit": 0.0, "kleinster_ohne": 1.0, "auffaellig": [1],
+                                       "verdeckt": [1]}
+    # nur die auffaellige Folie bekommt die Messbilder ohne Stilblatt: 145 + 2 Renders
+    renders = [a for a in r.aufrufe if a[0] == "rendern"]
+    assert len(renders) == 147 and [a for a in renders if a[2].endswith("_ohne")] == [
+        ("rendern", "code-voll-v1", "kenn_ohne"), ("rendern", "code-voll-v1", "grund_ohne")]
+    assert r.bauordner[("code-voll-v1", "kenn_ohne")]["html"] == probe_html(
+        "code", None, marke_mit_skill({}, s), 1, voll=True, messbild="kenn")
+    assert bildpruefung.bild_freigabe(s) == ("Skill probe-kopie: Bildprüfung für Marke allgemein nicht bestanden: "
+                                             "Probe-Folie code-voll-v1: "
+                                             + probe.VERDECKT_IM_BILD.format(felder=1, prozent=0))
+
+
+def test_verdeckt_aus_dem_skript_gibt_nur_einen_satz(tmp_path: Path) -> None:
+    """Hat das Skript den Eingriff schon gesehen (Marker ``verdeckt``), bleibt es bei dessen Satz."""
+    s = _kopie(tmp_path)
+    r = _Attrappe(befunde={("code-v0", "mit"): {"verdeckt"}}, bereich_ersatz=_unsichtbar("code-v0", "grund"))
+    ergebnis = probe_folien(s, renderer=r)
+    assert ergebnis["fehler"] == ["Probe-Folie code-v0: Das Stilblatt verdeckt Text."]
+    assert ergebnis["folien"]["code-v0"]["sichtbarkeit"]["verdeckt"] == [1]
+
+
+def test_textfeld_auch_ohne_skill_unsichtbar_ist_vorbestehend(tmp_path: Path) -> None:
+    s = _kopie(tmp_path)
+    ersatz = {**_unsichtbar("zitat-v1", "grund"), **_unsichtbar("zitat-v1", "grund_ohne")}
+    ergebnis = probe_folien(s, renderer=_Attrappe(bereich_ersatz=ersatz))
+    assert ergebnis["fehler"] == [] and ergebnis["bestanden"] is True
+    assert ergebnis["vorbestehend"] == [{"folie": "zitat-v1", "befund": probe.SICHTBARKEIT}]
+    assert ergebnis["hinweise"] == ["Probe-Folie zitat-v1: sichtbarkeit vorbestehend (auch ohne Stilblatt)."]
+    assert ergebnis["folien"]["zitat-v1"]["sichtbarkeit"] == {"felder": 1, "kleinster_mit": 0.0, "kleinster_ohne": 0.0,
+                                                              "auffaellig": [1], "verdeckt": []}
+    assert bildpruefung.bild_freigabe(s) is None
+
+
+@pytest.mark.parametrize("art", ["kenn", "grund", "kenn_ohne", "grund_ohne"])
+def test_messbild_ohne_lauf_ist_nicht_gemessen(tmp_path: Path, art: str) -> None:
+    s = _kopie(tmp_path)
+    r = _Attrappe(ohne_lauf={("titel-v2", art)}, bereich_ersatz=_unsichtbar("titel-v2", "grund"))
+    ergebnis = probe_folien(s, renderer=r)
+    assert ergebnis["fehler"] == ["Probe-Folie titel-v2: Das Prüfskript lief nicht."]
+    eintrag = ergebnis["folien"]["titel-v2"]
+    assert eintrag["skript_lief"][art] is False and eintrag["sichtbarkeit"] is None
+    assert ergebnis["bestanden"] is False
+
+
+@pytest.mark.parametrize("kaputt", ["kennleiste", "kein-kern", "falsche-laenge"])
+def test_nicht_messbare_sichtbarkeit_ist_fail_closed(tmp_path: Path, kaputt: str) -> None:
+    """Laesst sich das Kennbild nicht lesen (Kennleiste fehlt, ein messbares Feld ohne Kernpixel, falsche Groesse),
+    hat die Folie kein Ergebnis und die Probe besteht nicht; die anderen Folien laufen weiter."""
+    s = _kopie(tmp_path)
+    (b1, b2) = _GANZ
+    if kaputt == "kennleiste":
+        ersatz = {("agenda-v0", "kenn", b1): bytes(b1[2] * b1[3] * 3)}
+    elif kaputt == "kein-kern":
+        ersatz = {("agenda-v0", "kenn", b2): bytes(b2[2] * b2[3] * 3)}
+    else:
+        ersatz = {("agenda-v0", "kenn", b2): bytes(9)}
+    ergebnis = probe_folien(s, renderer=_Attrappe(bereich_ersatz=ersatz))
+    satz, = ergebnis["fehler"]
+    if kaputt == "falsche-laenge":
+        assert satz.startswith("Probe-Folie agenda-v0: ")          # der Renderer lieferte zu wenige Bytes
+    else:
+        assert satz.startswith(f"Probe-Folie agenda-v0: {probe.SICHT_NICHT_MESSBAR}")
+    assert "agenda-v0" not in ergebnis["folien"] and not (_ziel(s) / "agenda-v0.png").exists()
+    assert len(ergebnis["folien"]) == 28 and ergebnis["bestanden"] is False
+
+
+def test_bewerten_verlangt_die_sichtbarkeit_genau_mit_stilblatt() -> None:
+    from spaces.video.regie.skills.probe import FolienMessung, Sicht, _bewerten
+    lief = {"ueberlauf": False, "ausserhalb": False, "verdeckt": False, "kontrast": False, "rahmen": False,
+            "lief": True}
+    messung = FolienMessung(None, lief, ())
+    with pytest.raises(ValueError, match="Sichtbarkeit"):
+        _bewerten("titel-v0", messung, messung)
+    with pytest.raises(ValueError, match="Sichtbarkeit"):
+        _bewerten("titel-v0", messung, None, sicht=Sicht({"kenn": True, "grund": True, "kenn_ohne": None,
+                                                           "grund_ohne": None}))

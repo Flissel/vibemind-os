@@ -24,7 +24,9 @@ Zwei Teile:
 - Werkzeuge fuer ``probe.probe_folien``: ``ist_gesetzt`` liest ein Quadrat, ``bereich_gleich`` vergleicht einen
   Bereich des Marken-Rahmens, ``womit_berechnen`` haelt fest, womit gemessen wurde.
 
-Geprueft wird jede Vorlage in jedem der drei Layouts (``PROBE_LAYOUTS``, ``PROBE_FOLIEN``): 27 Folien.
+Geprueft wird jede Vorlage in jedem der drei Layouts (``PROBE_LAYOUTS``) und dazu je eine volle Code- und
+Agenda-Folie (``PROBE_VOLL``): 29 Folien (``PROBE_FOLIEN``). Seit Pruef-Version 8 misst die Probe ausserdem je
+Textfeld, wie viel seines Textes im Bild zu sehen ist (``sichtbarkeit``, aus Kennbild, normalem Bild und Grundbild).
 
 Was die Bildpruefung nicht sieht: was ein Element ausserhalb seines Kastens malt oder wie es Gemaltes veraendert
 (box-shadow, outline, text-shadow, filter, backdrop-filter, clip-path, mask, mix-blend-mode, -webkit-text-fill-color,
@@ -66,8 +68,11 @@ from .stilblatt import KONTRAST_MIN
 # Bild aendert, braucht ein Ergebnis. 7: der Stil des Skills steht kodiert an #szene (SKILL_STIL_ATTRIBUT) und wird
 # erst zur Laufzeit vom Lade-Skript der Huelle eingesetzt, in der Probe wie im echten Video (Befund der Abnahme:
 # HyperFrames schreibt beim Rendern die <style>-Bloecke im Kopf um, die id des Blocks ging verloren, "lief" fehlte).
+# 8: Sichtbarkeit je Textfeld am Bild (Kennbild und Grundbild je Folie mit Stilblatt, ``sichtbarkeit``), Eingriffe
+# (Schatten, Umriss, Filter, Pseudo-Elemente ...) im Vergleich ohne/mit Skill, volle Code- und Agenda-Folie
+# (``PROBE_VOLL``; Befund der Abnahme Lauf 3: ein box-shadow verdeckte Code-Zeilen, "verdeckt" blieb aus).
 # Ein Ergebnis einer aelteren Version fehlt.
-PRUEF_VERSION = 7
+PRUEF_VERSION = 8
 ERGEBNIS_DATEI = "ergebnis.json"
 ERGEBNIS_MAX_BYTES = 256 * 1024
 GRUND_MAX = 200
@@ -115,6 +120,18 @@ RAHMEN_SPIEL_PX = 0.5           # ein Element des Rahmens verschiebt oder vergro
 SKILL_STIL_ATTRIBUT = "data-skill-stil"
 SKILL_STIL_ID = "probe-skill"
 STILBLATT_ATTRIBUT = "data-probe-stilblatt"    # an #szene (probe.probe_html): "ja" mit Stil des Skills, sonst "nein"
+FOLIE_ATTRIBUT = "data-probe-folie"            # an #szene (probe.probe_html): Schluessel der Probe-Folie, nur Name
+# Messbilder (Pruef-Version 8): zwei zusaetzliche Renders je Folie mit Stilblatt, nie das normale Bild. Das Attribut
+# steht nur in ihrem HTML; ohne es aendert das Pruefskript am Bild nichts ausser den Markern.
+# - "kenn" (Kennbild): jedes Textfeld in seiner Kennfarbe (KENNFARBEN, nach der Reihenfolge der Felder), alles, was
+#   das Layout nicht aendert und ueber oder um Text malen kann, weg (Gruende, Rahmenfarben, Schatten, Umriss, Filter,
+#   Mischmodus, Beschnitt, Maske, Pseudo-Elemente, Bilder), opacity ueberall 1, Grund schwarz. Es zeigt, wo die
+#   Glyphen jedes Felds liegen, und rechts neben den Markern die Kennleiste (je Feld eine Zelle).
+# - "grund" (Grundbild): alles wie im normalen Bild, nur die Fuellung der Glyphen jedes Textfelds durchsichtig
+#   (-webkit-text-fill-color, nicht color: was mit currentColor malt, bleibt). Es zeigt, was unter dem Text liegt.
+# Sichtbar ist ein Glyphen-Pixel, wenn das normale Bild dort vom Grundbild abweicht (``sichtbarkeit``).
+MESSBILD_ATTRIBUT = "data-probe-messbild"
+MESSBILDER = ("kenn", "grund")
 # Rahmen der Werkbank: Kopfzeile, Schild, Stufen, Leuchtlinie, Fortschritt, Figur, Blende
 RAHMEN_AUSWAHL = (".kopfzeile", ".schild", ".stufen", ".leuchtlinie", ".fortschritt", ".figur", ".figurname",
                   ".blende")
@@ -129,12 +146,25 @@ RAHMEN_EIGENSCHAFTEN = (
 PROBE_LAYOUTS = (0, 1, 2)
 
 
-def folie_schluessel(vorlage: str, layout: int) -> str:
-    """Schluessel einer Probe-Folie in ``folien`` und Name ihres Bildes ohne ``.png``: ``<vorlage>-v<layout>``."""
-    return f"{vorlage}-v{layout}"
+# Volle Folien (Pruef-Version 8, Abnahme Lauf 3): je eine Code- und eine Agenda-Folie, so voll, wie die Grenzen der
+# Werkbank es zulassen (probe.voller_inhalt). Layout v1, denn dort ist der Platz fuer beide am kleinsten
+# (video_slides._HOEHE: 750 px statt 780 px im Erklaer-Rahmen, dazu der Akzentstrich ueber dem Block; die Agenda ist
+# in v1 nur 1240 px breit und bricht am oeftesten um).
+PROBE_VOLL = (("code", 1), ("agenda", 1))
 
 
-PROBE_FOLIEN = tuple(folie_schluessel(v, n) for v in video_slides.VORLAGEN for n in PROBE_LAYOUTS)
+def folie_schluessel(vorlage: str, layout: int, voll: bool = False) -> str:
+    """Schluessel einer Probe-Folie in ``folien`` und Name ihres Bildes ohne ``.png``: ``<vorlage>-v<layout>``, die
+    volle Folie ``<vorlage>-voll-v<layout>``."""
+    return f"{vorlage}-voll-v{layout}" if voll else f"{vorlage}-v{layout}"
+
+
+# Schluessel -> (Vorlage, Layout, voll), in der Reihenfolge der Probe: jede Vorlage in jedem Layout, dann die vollen
+PROBE_FOLIEN_ART: dict[str, tuple[str, int, bool]] = {
+    **{folie_schluessel(v, n): (v, n, False) for v in video_slides.VORLAGEN for n in PROBE_LAYOUTS},
+    **{folie_schluessel(v, n, True): (v, n, True) for v, n in PROBE_VOLL},
+}
+PROBE_FOLIEN = tuple(PROBE_FOLIEN_ART)
 
 # Flaechen des Marken-Rahmens (x, y, breite, hoehe) bei 1920 x 1080 je Layout, so wie die Probe-Folien ihn zeigen:
 # Erklaer-Rahmen ohne Figur und ohne Bild (probe.PROBE_ERKLAER), Wurzel .erklaer.layout-v<n>. Jede Flaeche liegt
@@ -180,6 +210,43 @@ RAHMEN_KANAL_TOLERANZ = 8
 RAHMEN_ANTEIL_MAX = 0.001
 
 _FARBEN = {"magenta": ((200, 255), (0, 90), (200, 255)), "gruen": ((0, 90), (200, 255), (0, 90))}
+
+# --- Sichtbarkeit je Textfeld (Pruef-Version 8) -----------------------------------------------------------------
+#
+# Kennfarben: jede Farbe aus den Stufen 0, 64, 128, 192, 255 mit mindestens einem Kanal 255 (61 Farben). Zwei Farben
+# liegen in mindestens einem Kanal 63 Stufen auseinander; eine Kantenfarbe (Kennfarbe gemischt mit dem schwarzen
+# Grund, also dunkler) trifft keinen Kanal 255 mehr. Das Kennbild ist ein Render wie jeder andere (mit
+# --chroma-subsampling 444 nimmt HyperFrames PNG-Bilder statt JPEG, probe.PROBE_KODIERUNG); RGB -> YUV -> RGB rundet um
+# wenige Stufen, darum KENN_TOLERANZ. Ein Pixel gehoert zum Feld i, wenn jeder Kanal hoechstens KENN_TOLERANZ von der
+# Kennfarbe i abweicht: das sind die Kernpixel der Glyphen (volle Deckung). Mehr Felder als Farben: das Skript
+# wirft (kein "lief").
+_KENN_STUFEN = (0, 64, 128, 192, 255)
+KENNFARBEN = tuple((r, g, b) for r in _KENN_STUFEN for g in _KENN_STUFEN for b in _KENN_STUFEN if 255 in (r, g, b))
+KENN_TOLERANZ = 10
+# Kennleiste im Kennbild: rechts neben den Markern, je Feld (in der Reihenfolge der Felder) eine Zelle LEGENDE_ZELLE
+# breit und 24 hoch; gelesen wird ihre Mitte bei y 12. Kennfarbe: das Feld wird gemessen; schwarz: das Feld gibt es,
+# es ist aber nicht messbar (verschwunden, blass unter MALT_AB oder ausserhalb des Bildes; das melden andere Befunde);
+# grau: kein Feld mehr. Nur im Kennbild; das normale Bild hat keine Leiste.
+LEGENDE_X = MARKER_STREIFEN[2]
+LEGENDE_ZELLE = 12
+LEGENDE_UNGEMESSEN = (0, 0, 0)
+LEGENDE_LEER = (128, 128, 128)
+# Sichtbar ist ein Kernpixel, wenn das normale Bild dort in einem Kanal um mehr als SICHT_DIFF vom Grundbild abweicht
+# (der Text aendert den Pixel; ein deckender Schatten, gleich welcher Farbe, laesst beide Bilder gleich). 32 liegt
+# weit ueber dem Rauschen des verlustfreien Renders (0 bis 3 Stufen) und unter dem Abstand des blassesten Texts der
+# Werkbank zu seinem Grund (.agenda li.erledigt, opacity .4: rund 60 Stufen).
+SICHT_DIFF = 32
+# Felder mit weniger Kernpixeln werden nicht beurteilt (ein Punkt, ein Pfeil); ein messbares Feld ohne ein einziges
+# Kernpixel ist ein Fehler der Messung (nicht zuzuordnen).
+SICHT_PIXEL_MIN = 12
+# Auffaellig ist ein Feld, von dessen Kernpixeln mit Skill weniger als SICHTBAR_MIN sichtbar sind. Unverdeckter Text
+# liegt bei 1,0 (jedes Kernpixel weicht ab); SICHTBAR_MIN laesst Platz fuer Kanten, an denen Kennbild und normales Bild
+# einen Pixel verschieden runden, und meldet ein Feld, sobald mehr als ein Zehntel seiner Glyphen verdeckt ist. Nur
+# dann misst die Probe dieselbe Folie ohne Stilblatt (Kennbild und Grundbild ohne Skill); verdeckt ist das Feld, wenn
+# es ohne Skill nicht messbar war oder mit Skill um mehr als SICHTBAR_SPIEL weniger sichtbar ist als ohne. Sonst ist
+# es vorbestehend.
+SICHTBAR_MIN = 0.9
+SICHTBAR_SPIEL = 0.05
 
 
 # --- Ort des Ergebnisses ----------------------------------------------------------------------
@@ -330,6 +397,129 @@ def bereich_gleich(a: bytes, b: bytes) -> bool:
     return True
 
 
+# --- Sichtbarkeit je Textfeld -----------------------------------------------------------------
+
+
+class SichtFehler(ValueError):
+    """Die Sichtbarkeit laesst sich aus den drei Bildern nicht bestimmen (Kennleiste unlesbar, ein Feld nicht
+    zuzuordnen, falsche Laenge). Fail-closed: die Folie gilt als nicht geprueft."""
+
+
+# Je Kanalwert die Stufe der Kennfarben (1 bis 5), 0 ausserhalb jeder Toleranz
+_STUFE = bytes(next((n + 1 for n, s in enumerate(_KENN_STUFEN) if abs(v - s) <= KENN_TOLERANZ), 0) for v in range(256))
+_KENN_NR = {tuple(_KENN_STUFEN.index(k) + 1 for k in farbe): i for i, farbe in enumerate(KENNFARBEN)}
+_VOLL_STUFE = bytes([len(_KENN_STUFEN)])     # Stufe von 255; jede Kennfarbe hat sie in mindestens einem Kanal
+
+
+def _ganz_laenge() -> int:
+    return sum(b * h * 3 for _, _, b, h in BILD_OHNE_STREIFEN)
+
+
+def _nah(rgb: tuple[int, int, int], farbe: tuple[int, int, int]) -> bool:
+    return all(abs(a - b) <= KENN_TOLERANZ for a, b in zip(rgb, farbe, strict=True))
+
+
+def kennleiste_lesen(kenn: bytes) -> list[bool]:
+    """Die Felder aus der Kennleiste des Kennbilds (``kenn``: das ganze Bild ohne die Markerleiste wie
+    ``BILD_OHNE_STREIFEN``): je Feld ``True`` (gemessen, Zelle in seiner Kennfarbe) oder ``False`` (nicht messbar,
+    schwarz), bis zur ersten grauen Zelle; danach nur noch grau. Jede andere Farbe: ``SichtFehler``."""
+    x0, y0, breite, hoehe = BILD_OHNE_STREIFEN[0]
+    if len(kenn) != _ganz_laenge():
+        raise SichtFehler("Das Kennbild hat nicht die Groesse des Bildes.")
+    felder: list[bool] = []
+    ende = False
+    for nr, farbe in enumerate(KENNFARBEN):
+        x = LEGENDE_X + nr * LEGENDE_ZELLE + LEGENDE_ZELLE // 2 - x0
+        j = ((12 - y0) * breite + x) * 3
+        rgb = (kenn[j], kenn[j + 1], kenn[j + 2])
+        if _nah(rgb, LEGENDE_LEER):
+            ende = True
+        elif ende:
+            raise SichtFehler(f"Kennleiste: Zelle {nr + 1} steht nach dem Ende.")
+        elif _nah(rgb, farbe):
+            felder.append(True)
+        elif _nah(rgb, LEGENDE_UNGEMESSEN):
+            felder.append(False)
+        else:
+            raise SichtFehler(f"Kennleiste: Zelle {nr + 1} hat keine erwartete Farbe.")
+    return felder
+
+
+def sichtbarkeit(kenn: bytes, normal: bytes, grund: bytes) -> list[tuple[int, int] | None]:
+    """Je Textfeld (Reihenfolge der Kennleiste) ``(kernpixel, sichtbar)`` oder ``None`` (nicht messbar).
+
+    Alle drei Bilder sind das ganze Bild ohne die Markerleiste (``BILD_OHNE_STREIFEN``) aus Renders derselben Seite:
+    ``kenn`` das Kennbild, ``normal`` das normale Bild, ``grund`` das Grundbild. Gezaehlt wird unterhalb der
+    Markerleiste (der zweite Bereich; im ersten steht die Kennleiste): Kernpixel des Felds i sind die Pixel des
+    Kennbilds in Kennfarbe i (``KENN_TOLERANZ``), sichtbar ist ein Kernpixel, wenn ``normal`` dort in einem Kanal um
+    mehr als ``SICHT_DIFF`` von ``grund`` abweicht. ``SichtFehler``, wenn ein Bild nicht die Groesse hat, die
+    Kennleiste unlesbar ist, kein Feld messbar ist oder ein messbares Feld kein Kernpixel hat."""
+    if not all(isinstance(b, (bytes, bytearray)) and len(b) == _ganz_laenge() for b in (kenn, normal, grund)):
+        raise SichtFehler("Ein Bild der Sichtbarkeit hat nicht die Groesse des Bildes.")
+    felder = kennleiste_lesen(kenn)
+    if not any(felder):
+        raise SichtFehler("Kein Textfeld ist messbar.")
+    start = BILD_OHNE_STREIFEN[0][2] * BILD_OHNE_STREIFEN[0][3] * 3
+    k, c, g = bytes(kenn[start:]), bytes(normal[start:]), bytes(grund[start:])
+    ebenen = [k[i::3].translate(_STUFE) for i in range(3)]
+    kandidaten: set[int] = set()
+    for ebene in ebenen:                     # jede Kennfarbe hat in einem Kanal die Stufe 255
+        p = ebene.find(_VOLL_STUFE)
+        while p != -1:
+            kandidaten.add(p)
+            p = ebene.find(_VOLL_STUFE, p + 1)
+    kern = [0] * len(felder)
+    sicht = [0] * len(felder)
+    for p in kandidaten:
+        nr = _KENN_NR.get((ebenen[0][p], ebenen[1][p], ebenen[2][p]))
+        if nr is None or nr >= len(felder) or not felder[nr]:
+            continue
+        kern[nr] += 1
+        j = 3 * p
+        if (abs(c[j] - g[j]) > SICHT_DIFF or abs(c[j + 1] - g[j + 1]) > SICHT_DIFF
+                or abs(c[j + 2] - g[j + 2]) > SICHT_DIFF):
+            sicht[nr] += 1
+    werte: list[tuple[int, int] | None] = []
+    for nr, gemessen in enumerate(felder):
+        if gemessen and kern[nr] == 0:
+            raise SichtFehler(f"Textfeld {nr + 1} ist im Kennbild nicht zu finden.")
+        werte.append((kern[nr], sicht[nr]) if gemessen else None)
+    return werte
+
+
+def _anteil(wert: tuple[int, int] | None) -> float | None:
+    """Sichtbarer Anteil eines Felds, ``None``, wenn es nicht messbar ist oder zu wenige Kernpixel hat."""
+    if wert is None or wert[0] < SICHT_PIXEL_MIN:
+        return None
+    return wert[1] / wert[0]
+
+
+def auffaellige_felder(mit: list[tuple[int, int] | None]) -> list[int]:
+    """Nummern (ab 0) der Felder, von denen mit Skill weniger als ``SICHTBAR_MIN`` sichtbar ist."""
+    return [nr for nr, wert in enumerate(mit) if (a := _anteil(wert)) is not None and a < SICHTBAR_MIN]
+
+
+def verdeckte_felder(mit: list[tuple[int, int] | None], ohne: list[tuple[int, int] | None] | None) -> list[int]:
+    """Nummern (ab 0) der auffaelligen Felder (``auffaellige_felder``), die der Skill verdeckt: ohne Skill nicht
+    messbar (oder nicht gemessen) oder ohne Skill um mehr als ``SICHTBAR_SPIEL`` sichtbarer. ``SichtFehler``, wenn
+    ``ohne`` eine andere Zahl Felder nennt (dann ist es nicht dieselbe Seite)."""
+    if ohne is not None and len(ohne) != len(mit):
+        raise SichtFehler("Mit und ohne Stilblatt hat die Folie verschieden viele Textfelder.")
+    verdeckt = []
+    for nr in auffaellige_felder(mit):
+        a_mit = _anteil(mit[nr])
+        a_ohne = None if ohne is None else _anteil(ohne[nr])
+        if a_ohne is None or (a_mit is not None and a_mit < a_ohne - SICHTBAR_SPIEL):
+            verdeckt.append(nr)
+    return verdeckt
+
+
+def kleinster_anteil(werte: list[tuple[int, int] | None]) -> float | None:
+    """Der kleinste sichtbare Anteil der beurteilten Felder, auf drei Stellen; ``None``, wenn keins beurteilt ist."""
+    anteile = [a for w in werte if (a := _anteil(w)) is not None]
+    return round(min(anteile), 3) if anteile else None
+
+
 # --- das Pruefskript --------------------------------------------------------------------------
 
 # Lesbare Quelle des Skripts. Die Werte in __GROSS__ setzt ``pruefskript`` aus Python ein (nie doppelt geschrieben).
@@ -370,7 +560,12 @@ _SKRIPT_QUELLE = r"""
      blass gemacht). Ebenso Text, der ohne Skill vergleichbar ist und mit Skill verschwindet: kein Kasten, display
      none, nicht sichtbar oder Produkt der opacity unter MALT_AB (unsichtbar gemacht). Beides auch bei gleichem
      Kontrast.
-   - verdeckt: mit Skill verdeckt, ohne nicht (verdeckt gemacht), auch bei gleichem Kontrast.
+   - verdeckt: mit Skill verdeckt, ohne nicht (verdeckt gemacht), auch bei gleichem Kontrast. Ebenso, wenn auf ein
+     Textelement mit Skill ein Eingriff wirkt, den es ohne Skill nicht gibt: eine Ebene, die malt, ohne dass
+     elementsFromPoint sie sieht (box-shadow, outline, text-shadow, filter, backdrop-filter, mix-blend-mode,
+     clip-path, mask, ::before und ::after mit Inhalt), und deren Wirkflaeche das Textelement schneidet (oder die
+     auf es selbst wirkt). Verglichen werden die Eingriffe je Textelement als Kennungen (Element, Art, Wert): ein
+     Eingriff der Werkbank steht in beiden Zustaenden und zaehlt nicht.
    - kontrast: mit Skill unter KONTRAST_MIN, und ohne nicht darunter oder mit Skill um mehr als KONTRAST_SPIEL
      niedriger. Nicht bestimmbar mit Skill ist ein Befund, ausser alle Eingaben (Schriftfarbe, Gruende, opacity)
      sind in beiden Zustaenden gleich.
@@ -385,7 +580,15 @@ _SKRIPT_QUELLE = r"""
    Rechteck, nicht selbst ganz durchsichtig und kein Marker; der Rahmen der Werkbank zaehlt mit. Gemessen werden
    Elemente, nie ::before oder ::after: Text aus Pseudo-Elementen haelt allein die Textpruefung fern.
    Findet das Skript kein Textelement, oder fehlt der Block, obwohl die Folie mit ihm gerendert wurde, wirft es:
-   dann fehlt "lief". */
+   dann fehlt "lief".
+
+   Messbilder (Attribut MESSBILD_ATTRIBUT an #szene, nur in den zusaetzlichen Renders der Sichtbarkeit; ohne das
+   Attribut aendert dieser Teil nichts): keine Befunde, nur "lief". Textfelder sind alle Elemente unter .wurzel mit
+   eigenem Text (kein Marker), in fester Reihenfolge; messbar ist ein Feld, das im Endzustand ein Textelement ist,
+   nicht verschwunden (MALT_AB) und ganz im Bild. "kenn": jedes messbare Feld in seiner Kennfarbe, jedes andere
+   durchsichtig, und KENN_STIL nimmt alles weg, was ueber oder um Text malen kann, ohne das Layout zu aendern; dazu
+   die Kennleiste. "grund": die Fuellung der Glyphen jedes Felds durchsichtig, sonst alles wie im normalen Bild.
+   Beide bleiben bis zum Ende der Seite gesetzt. */
 (function () {
   "use strict";
 
@@ -402,6 +605,12 @@ _SKRIPT_QUELLE = r"""
   var HOEHE = __HOEHE__;
   var RAHMEN = __RAHMEN__;
   var RAHMEN_EIGENSCHAFTEN = __RAHMEN_EIGENSCHAFTEN__;
+  var MESSBILD_ATTRIBUT = "__MESSBILD_ATTRIBUT__";
+  var KENNFARBEN = __KENNFARBEN__;              // je Textfeld eine Farbe, aus bildpruefung.py
+  var LEGENDE_X = __LEGENDE_X__;                // px: Kennleiste rechts neben den Markern
+  var LEGENDE_ZELLE = __LEGENDE_ZELLE__;        // px je Feld
+  var LEGENDE_UNGEMESSEN = "__LEGENDE_UNGEMESSEN__";
+  var LEGENDE_LEER = "__LEGENDE_LEER__";
   var MAGENTA = "#FF00FF";
   var GRUEN = "#00FF00";
   var RAND = 1;                               // ausserhalb: so viele px Spiel am Bildrand
@@ -555,6 +764,111 @@ _SKRIPT_QUELLE = r"""
     return false;
   }
 
+  // --- Eingriffe: was malt, ohne dass elementsFromPoint es sieht ------------------------------------
+
+  function gesetzt(wert) {
+    return wert !== undefined && wert !== null && wert !== "" && wert !== "none" && wert !== "normal";
+  }
+
+  // Summe der Betraege aller px-Werte eines berechneten Werts: Versatz, Unschaerfe und Ausdehnung zusammen
+  function pxSumme(text) {
+    var summe = 0;
+    var muster = /(-?[0-9.]+(?:e-?[0-9]+)?)px/g;
+    var m = muster.exec(String(text));
+    while (m !== null) {
+      summe += Math.abs(zahl(m[1]));
+      m = muster.exec(String(text));
+    }
+    return summe;
+  }
+
+  function erweitert(r, d) {
+    return {"left": r.left - d, "top": r.top - d, "right": r.right + d, "bottom": r.bottom + d};
+  }
+
+  function schneidet(a, b) {
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  }
+
+  // Kennung ohne Farben: eine andere Farbe (Marke, Ersatzwerte, color des Skills ueber currentColor) ist kein neuer
+  // Eingriff; ob Farbe Text verdeckt, misst die Sichtbarkeit am Bild.
+  function ohneFarbe(wert) {
+    return String(wert).replace(/(?:rgba?|hsla?|color|oklch|oklab|lab|lch)\([^\x29]*\)/g, "f");   // \x29: die schliessende Klammer
+  }
+
+  // Je Element jede Ebene, die ueber oder um Text malen kann: {nr, kennung, flaeche, innen}. innen: wirkt auch auf
+  // das Element selbst und seine Nachfahren (Filter, Mischmodus, Beschnitt, Maske), sonst nur ueber die Flaeche.
+  function eingriffQuellen(alle, w) {
+    var quellen = [];
+    function dazu(nr, art, wert, flaeche, innen) {
+      quellen.push({"nr": nr, "kennung": nr + "|" + art + "|" + ohneFarbe(wert), "flaeche": flaeche,
+                    "innen": innen});
+    }
+    for (var i = 0; i < alle.length; i++) {
+      var e = alle[i];
+      if (istMarker(e)) {
+        continue;
+      }
+      var s = stil(e);
+      var r = e.getBoundingClientRect();
+      if (gesetzt(s.boxShadow)) {
+        dazu(i, "box-shadow", s.boxShadow, erweitert(r, pxSumme(s.boxShadow)), false);
+      }
+      if (gesetzt(s.outlineStyle) && zahl(s.outlineWidth) > 0) {
+        var umriss = s.outlineStyle + " " + s.outlineWidth + " " + s.outlineOffset + " " + s.outlineColor;
+        dazu(i, "outline", umriss, erweitert(r, zahl(s.outlineWidth) + Math.abs(zahl(s.outlineOffset))), false);
+      }
+      if (gesetzt(s.textShadow)) {
+        dazu(i, "text-shadow", s.textShadow, erweitert(r, pxSumme(s.textShadow)), true);
+      }
+      var flaechig = [["filter", s.filter], ["backdrop-filter", s.backdropFilter],
+                      ["mix-blend-mode", s.mixBlendMode], ["clip-path", s.clipPath],
+                      ["mask", s.maskImage], ["webkit-mask", s.webkitMaskImage]];
+      for (var j = 0; j < flaechig.length; j++) {
+        if (gesetzt(flaechig[j][1])) {
+          dazu(i, flaechig[j][0], flaechig[j][1], erweitert(r, 3 * pxSumme(flaechig[j][1])), true);
+        }
+      }
+      var pseudo = ["::before", "::after"];
+      for (var k = 0; k < pseudo.length; k++) {
+        var p = window.getComputedStyle(e, pseudo[k]);
+        if (gesetzt(p.content) && p.display !== "none" && p.visibility === "visible") {
+          // Kennung nur aus Inhalt und Art der Lage, ohne px-Werte: verschiebt der Skill das Layout (border-style
+          // none), aendern sich die berechneten Lagen der Werkbank-Striche, ohne dass etwas Neues malt.
+          var frei = p.position === "absolute" || p.position === "fixed";
+          var lage = [p.content, p.display, p.position, p.zIndex].join(";");
+          dazu(i, pseudo[k], lage, frei ? {"left": w.left, "top": w.top, "right": w.left + BREITE,
+                                           "bottom": w.top + HOEHE} : erweitert(r, 0), false);
+        }
+      }
+    }
+    return quellen;
+  }
+
+  // Die Kennungen der Eingriffe, die auf das Textelement e (Rechteck r) wirken, sortiert
+  function eingriffe(e, r, quellen, alle) {
+    var liste = [];
+    for (var i = 0; i < quellen.length; i++) {
+      var q = quellen[i];
+      var quelle = alle[q.nr];
+      var drin = quelle === e || quelle.contains(e);
+      if ((q.innen && drin) || schneidet(q.flaeche, r)) {
+        liste.push(q.kennung);
+      }
+    }
+    return liste.sort();
+  }
+
+  // Gibt es mit Skill einen Eingriff, den es ohne nicht gibt?
+  function neuerEingriff(ohne, mit) {
+    for (var i = 0; i < mit.length; i++) {
+      if (ohne.indexOf(mit[i]) === -1) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // --- kontrast -----------------------------------------------------------------------------------
 
   // Farben als [r, g, b, a], vormultipliziert: r, g, b schon mit a malgenommen
@@ -664,6 +978,7 @@ _SKRIPT_QUELLE = r"""
   // Je Element (in beiden Zustaenden dieselbe Liste in derselben Reihenfolge), was die Befunde brauchen.
   function zustand(alle, wurzel) {
     var w = wurzel.getBoundingClientRect();
+    var quellen = eingriffQuellen(alle, w);
     var liste = [];
     for (var i = 0; i < alle.length; i++) {
       var e = alle[i];
@@ -673,6 +988,7 @@ _SKRIPT_QUELLE = r"""
       var produkt = opazitaet(e);
       var eintrag = {
         "kasten": null, "text": false, "aus": false, "verdeckt": false, "kontrast": null, "eingaben": "",
+        "eingriffe": [],
         "weg": rechtecke === 0 || s.display === "none" || s.visibility !== "visible" || produkt < MALT_AB,
         "rahmen": null
       };
@@ -683,6 +999,7 @@ _SKRIPT_QUELLE = r"""
         eintrag.text = true;
         eintrag.aus = ausserhalb(r, w, s, produkt);
         eintrag.verdeckt = verdeckt(e, r);
+        eintrag.eingriffe = eingriffe(e, r, quellen, alle);
         eintrag.kontrast = kontrastWert(e);
         eintrag.eingaben = kontrastEingaben(e);
       }
@@ -781,6 +1098,9 @@ _SKRIPT_QUELLE = r"""
       if (m.verdeckt && !a.verdeckt) {
         befund.verdeckt = true;               // verdeckt gemacht
       }
+      if (neuerEingriff(a.eingriffe, m.eingriffe)) {
+        befund.verdeckt = true;               // ein Schatten, Umriss, Filter ... wirkt erst mit Skill auf den Text
+      }
       if (m.kontrast === null) {
         if (a.kontrast !== null || a.eingaben !== m.eingaben) {
           befund.kontrast = true;             // nicht bestimmbar, und nicht schon ohne Skill aus denselben Eingaben
@@ -797,6 +1117,83 @@ _SKRIPT_QUELLE = r"""
     return befund;
   }
 
+  // --- Messbilder: Sichtbarkeit je Textfeld (bildpruefung.sichtbarkeit) -----------------------------
+
+  var OHNE_MARKER = ":not(." + MARKER_KLASSE + ")";
+  // Kennbild: alles weg, was ueber oder um Text malen kann und das Layout nicht aendert; opacity ueberall 1, Grund
+  // schwarz. Farben und Fuellung der Felder setzt messbildSetzen je Feld.
+  var KENN_STIL =
+    "html, body { background: #000 !important; }" +
+    " .wurzel, .wurzel *" + OHNE_MARKER + " { background-color: transparent !important;" +
+    " background-image: none !important; border-color: transparent !important; border-image: none !important;" +
+    " box-shadow: none !important; outline-color: transparent !important; text-shadow: none !important;" +
+    " text-decoration-color: transparent !important; filter: none !important; backdrop-filter: none !important;" +
+    " mix-blend-mode: normal !important; clip-path: none !important; mask: none !important;" +
+    " -webkit-mask: none !important; opacity: 1 !important; -webkit-text-stroke-width: 0 !important; }" +
+    " .wurzel { background-color: #000 !important; }" +
+    " .wurzel::before, .wurzel::after, .wurzel *::before, .wurzel *::after { visibility: hidden !important; }" +
+    " .wurzel img, .wurzel svg, .wurzel canvas, .wurzel video { visibility: hidden !important; }";
+  // Grundbild: Pseudo-Elemente erben die durchsichtige Fuellung ihres Felds nicht, sie malen wie im normalen Bild
+  var GRUND_STIL =
+    ".wurzel::before, .wurzel::after, .wurzel *::before, .wurzel *::after" +
+    " { -webkit-text-fill-color: currentcolor !important; }";
+
+  // Alle Elemente unter .wurzel mit eigenem Text, kein Marker: dieselbe Liste mit und ohne Skill
+  function felderListe(alle) {
+    var liste = [];
+    for (var i = 0; i < alle.length; i++) {
+      if (!istMarker(alle[i]) && eigenerText(alle[i])) {
+        liste.push(alle[i]);
+      }
+    }
+    return liste;
+  }
+
+  // Messbar: ein Textelement, nicht verschwunden, ganz im Bild (sonst melden es andere Befunde)
+  function messbar(e, w) {
+    var s = stil(e);
+    var rechtecke = e.getClientRects().length;
+    if (!istTextElement(e, s, rechtecke) || s.display === "none" || s.visibility !== "visible" ||
+        opazitaet(e) < MALT_AB) {
+      return false;
+    }
+    var r = e.getBoundingClientRect();
+    var x = r.left - w.left;
+    var y = r.top - w.top;
+    return r.width > 0 && r.height > 0 && x >= -RAND && y >= -RAND && x + r.width <= BREITE + RAND &&
+      y + r.height <= HOEHE + RAND;
+  }
+
+  function messbildSetzen(art, felder, gemessen) {
+    var zusatz = document.createElement("style");
+    zusatz.textContent = art === "kenn" ? KENN_STIL : GRUND_STIL;
+    document.head.appendChild(zusatz);
+    for (var i = 0; i < felder.length; i++) {
+      var farbe = art === "kenn" && gemessen[i] ? KENNFARBEN[i] : "transparent";
+      if (art === "kenn") {
+        felder[i].style.setProperty("color", farbe, "important");
+      }
+      felder[i].style.setProperty("-webkit-text-fill-color", farbe, "important");
+      felder[i].style.setProperty("-webkit-text-stroke-color", "transparent", "important");
+    }
+  }
+
+  function flaeche(szene, links, breite, inhalt) {
+    var m = document.createElement("div");
+    m.className = MARKER_KLASSE;
+    m.style.cssText = "position:absolute;left:" + links + "px;top:0;width:" + breite + "px;height:24px;" +
+      "margin:0;padding:0;border:0;opacity:1;visibility:visible;background:" + inhalt +
+      ";z-index:2147483647;pointer-events:none";
+    szene.appendChild(m);
+  }
+
+  function kennleisteSetzen(szene, felder, gemessen) {
+    for (var i = 0; i < KENNFARBEN.length; i++) {
+      var farbe = i >= felder.length ? LEGENDE_LEER : (gemessen[i] ? KENNFARBEN[i] : LEGENDE_UNGEMESSEN);
+      flaeche(szene, LEGENDE_X + i * LEGENDE_ZELLE, LEGENDE_ZELLE, farbe);
+    }
+  }
+
   // --- Messung und Marker -------------------------------------------------------------------------
 
   // Stil neu berechnen lassen, bevor gemessen wird
@@ -806,21 +1203,23 @@ _SKRIPT_QUELLE = r"""
   }
 
   function setzen(szene, name, inhalt) {
-    var m = document.createElement("div");
-    m.className = MARKER_KLASSE;
-    m.style.cssText = "position:absolute;left:" + (MARKER[name] - 12) + "px;top:0;width:24px;height:24px;" +
-      "margin:0;padding:0;border:0;opacity:1;visibility:visible;background:" + inhalt +
-      ";z-index:2147483647;pointer-events:none";
-    szene.appendChild(m);
+    flaeche(szene, MARKER[name] - 12, 24, inhalt);
   }
 
   function pruefen() {
     var befund = null;
     var vorlaeufig = null;
     var block = null;
+    var mess = null;
+    var felder = null;
+    var gemessen = null;
     try {
       var szene = document.getElementById("szene");
       var art = szene.getAttribute(STILBLATT_ATTRIBUT);
+      mess = szene.getAttribute(MESSBILD_ATTRIBUT);
+      if (mess !== null && mess !== "kenn" && mess !== "grund") {
+        throw new Error("Art des Messbilds unbekannt");
+      }
       var gefunden = document.getElementById(SKILL_STIL_ID);
       if (art === "ja") {
         // mit dem Block gerendert: fehlt er, ist es nicht die Folie, die geprueft werden soll
@@ -844,7 +1243,20 @@ _SKRIPT_QUELLE = r"""
       document.head.appendChild(vorlaeufig);
       var wurzel = document.querySelector(".wurzel");
       var alle = wurzel.querySelectorAll("*");     // feste Liste: dieselben Elemente in beiden Zustaenden
-      if (block === null) {
+      if (mess !== null) {
+        // Messbild: nur messen, welche Felder messbar sind (im Endzustand, mit dem Block, wenn es ihn gibt)
+        neuBerechnen(wurzel);
+        felder = felderListe(alle);
+        if (felder.length === 0 || felder.length > KENNFARBEN.length) {
+          throw new Error("Zahl der Textfelder passt nicht zu den Kennfarben");
+        }
+        var w = wurzel.getBoundingClientRect();
+        gemessen = [];
+        for (var f = 0; f < felder.length; f++) {
+          gemessen.push(messbar(felder[f], w));
+        }
+        befund = leererBefund();
+      } else if (block === null) {
         neuBerechnen(wurzel);
         befund = absolutBewerten(zustand(alle, wurzel));
       } else {
@@ -875,6 +1287,12 @@ _SKRIPT_QUELLE = r"""
     }
     try {
       var ziel = document.getElementById("szene");
+      if (mess !== null) {
+        messbildSetzen(mess, felder, gemessen);
+        if (mess === "kenn") {
+          kennleisteSetzen(ziel, felder, gemessen);
+        }
+      }
       BEFUNDE.forEach(function (name) {
         if (befund[name] === true) {
           setzen(ziel, name, MAGENTA);
@@ -897,6 +1315,11 @@ def _js_text(wert: str) -> str:
     if not wert.isascii() or any(z in wert for z in '"\\\n\r<'):
         raise ValueError("Wert für das Prüfskript ist kein einfacher Text.")
     return f'"{wert}"'
+
+
+def _hex(farbe: tuple[int, int, int]) -> str:
+    """``(r, g, b)`` als ``#RRGGBB``."""
+    return "#" + "".join(f"{k:02X}" for k in farbe)
 
 
 def pruefskript() -> str:
@@ -924,7 +1347,16 @@ def pruefskript() -> str:
         "__RAHMEN_EIGENSCHAFTEN__": "[\n    " + ",\n    ".join(
             ", ".join(_js_text(n) for n in RAHMEN_EIGENSCHAFTEN[i:i + 6])
             for i in range(0, len(RAHMEN_EIGENSCHAFTEN), 6)) + "\n  ]",
+        "__MESSBILD_ATTRIBUT__": MESSBILD_ATTRIBUT,
+        "__KENNFARBEN__": "[\n    " + ",\n    ".join(
+            ", ".join(_js_text(_hex(f)) for f in KENNFARBEN[i:i + 8]) for i in range(0, len(KENNFARBEN), 8)) + "\n  ]",
+        "__LEGENDE_X__": str(LEGENDE_X),
+        "__LEGENDE_ZELLE__": str(LEGENDE_ZELLE),
+        "__LEGENDE_UNGEMESSEN__": _hex(LEGENDE_UNGEMESSEN),
+        "__LEGENDE_LEER__": _hex(LEGENDE_LEER),
     }
+    if LEGENDE_X + LEGENDE_ZELLE * len(KENNFARBEN) > BILD_BREITE or LEGENDE_X < MARKER_STREIFEN[2]:
+        raise ValueError("Die Kennleiste passt nicht neben die Marker.")
     text = _SKRIPT_QUELLE.strip("\n")
     for platzhalter, wert in werte.items():
         if text.count(platzhalter) != 1:
@@ -995,8 +1427,43 @@ class _Form(Exception):
     """Ein gelesenes Ergebnis hat nicht die Form, die ``probe.probe_folien`` schreibt."""
 
 
-_LIEF = ("mit", "ohne", "nur_marke")
+_LIEF = ("mit", "ohne", "nur_marke", "kenn", "grund", "kenn_ohne", "grund_ohne")
 _ERSATZ_TEILE = ("mit_ersatz", "nur_marke", "bild_gleich")
+_SICHT_TEILE = ("felder", "kleinster_mit", "kleinster_ohne", "auffaellig", "verdeckt")
+
+
+def _nummern(wert: object, felder: int) -> list[int]:
+    """Eine Liste von Feldnummern (1 bis ``felder``, aufsteigend, ohne Doppel), sonst ``_Form``."""
+    if (not isinstance(wert, list) or any(isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= felder
+                                          for n in wert) or wert != sorted(set(wert))):
+        raise _Form
+    return wert
+
+
+def _anteil_form(wert: object) -> None:
+    if wert is not None and (isinstance(wert, bool) or not isinstance(wert, (int, float)) or not 0 <= wert <= 1):
+        raise _Form
+
+
+def _sicht_offen(eintrag: dict) -> bool:
+    """Die Sichtbarkeit einer Folie mit Stilblatt (``probe._bewerten``) in der geschriebenen Form pruefen; ``True``,
+    wenn ein auffaelliges Feld da ist (dann waren die Messbilder ohne Stilblatt faellig). Ein verdecktes Feld muss den
+    Befund ``verdeckt`` gesetzt haben. ``_Form`` sonst."""
+    sicht = eintrag.get("sichtbarkeit")
+    if not isinstance(sicht, dict) or set(sicht) != set(_SICHT_TEILE):
+        raise _Form
+    felder = sicht["felder"]
+    if isinstance(felder, bool) or not isinstance(felder, int) or felder < 1:
+        raise _Form
+    _anteil_form(sicht["kleinster_mit"])
+    _anteil_form(sicht["kleinster_ohne"])
+    auffaellig = _nummern(sicht["auffaellig"], felder)
+    verdeckt = _nummern(sicht["verdeckt"], felder)
+    if not set(verdeckt) <= set(auffaellig) or (verdeckt and eintrag.get("verdeckt") is not True):
+        raise _Form
+    if not auffaellig and sicht["kleinster_ohne"] is not None:      # ohne Stilblatt gemessen nur, wenn auffaellig
+        raise _Form
+    return bool(auffaellig)
 
 
 def _ersatz_offen(schluessel: str, ersatz: object) -> str | None:
@@ -1035,9 +1502,13 @@ def _folie_offen(schluessel: str, eintrag: object, mit_stilblatt: bool, ersatz: 
             or any(w not in (True, False, None) for w in [*lief.values(), *befunde, eintrag.get("rahmen_gleich")])):
         raise _Form
     ersatz_faellig = lief["nur_marke"] is not None if ersatz is None else ersatz
-    faellig = {"mit": True, "ohne": mit_stilblatt, "nur_marke": ersatz_faellig}
+    auffaellig = _sicht_offen(eintrag) if mit_stilblatt else False
+    faellig = {"mit": True, "ohne": mit_stilblatt, "nur_marke": ersatz_faellig, "kenn": mit_stilblatt,
+               "grund": mit_stilblatt, "kenn_ohne": auffaellig, "grund_ohne": auffaellig}
     if any((lief[k] is None) == faellig[k] for k in _LIEF):
         return f"Probe-Folie {schluessel}: die Renders im Ergebnis passen nicht zu Skill und Marke."
+    if not mit_stilblatt and eintrag.get("sichtbarkeit") is not None:
+        raise _Form                         # ohne Stilblatt gibt es keine Messbilder
     if any(lief[k] is not True for k in _LIEF if faellig[k]):
         return f"Probe-Folie {schluessel}: das Prüfskript lief nicht in jedem fälligen Render."
     if mit_stilblatt:

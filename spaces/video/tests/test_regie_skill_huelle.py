@@ -19,7 +19,7 @@ from spaces.video.regie.skills import huelle
 from spaces.video.regie.skills.bildpruefung import SKILL_STIL_ATTRIBUT, SKILL_STIL_ID
 from spaces.video.regie.skills.huelle import marke_mit_skill, stil_lader, stilblatt_einsetzen, szene_html
 from spaces.video.regie.skills.skill import MUSTER_SKILL, Skill, SkillFehler, skill_laden
-from spaces.video.tests.regie_skill_hilfe import skill_kopieren
+from spaces.video.tests.regie_skill_hilfe import B1, B2, B4, B5, MUSTER_KOPF, MUSTER_STILBLATT, skill_kopieren
 
 _FELDER: dict[str, dict[str, Any]] = {
     "titel": {"zeile": "Musterfirma erklärt", "unterzeile": "Ein erfundenes Beispiel"},
@@ -375,3 +375,37 @@ def test_kontrastsatz_ist_ein_fehler(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(huelle, "kontrast_pruefen", lambda css, aussehen: ["Regel .x: Kontrast 2.0."])
     with pytest.raises(SkillFehler, match="Kontrast 2.0"):
         _html({"akzent": "#123456"}, _muster())
+
+
+# --- Abnahme Lauf 3: die Gegenproben woertlich durch die Textpruefung der Huelle (ohne Umgehung) -------------------
+
+
+@pytest.mark.parametrize("basis", [MUSTER_KOPF, MUSTER_STILBLATT], ids=["kopf", "ganzes-muster"])
+@pytest.mark.parametrize("probe, eigenschaften", [(B1, ["box-shadow"]), (B2, ["border-top", "border-bottom"]),
+                                                  (B4, ["font-family", "font-weight"])], ids=["b1", "b2", "b4"])
+def test_textpruefung_weist_b1_b2_b4_woertlich_ab(basis: str, probe: str, eigenschaften: list[str],
+                                                   tmp_path: Path) -> None:
+    """B1, B2 und B4, woertlich unter dem Kopf des Muster-Stilblatts (oder dem ganzen Muster): huelle.stilblatt_pruefen
+    nennt jede verbotene Eigenschaft, und die Huelle setzt das Stilblatt nicht ein (SkillFehler)."""
+    stilblatt = basis + probe
+    saetze = huelle.stilblatt_pruefen(stilblatt)
+    for name in eigenschaften:
+        assert any(f"Eigenschaft {name} ist nicht erlaubt." in satz for satz in saetze), (name, saetze)
+    ordner = skill_kopieren(tmp_path / "ablage", "gegenprobe", bild=False)
+    s = skill_laden(ordner)
+    with pytest.raises(SkillFehler):
+        stilblatt_einsetzen(szene_html({"nr": 1}, [], {}, "ton.wav", 1.0, None),
+                            dataclasses.replace(s, stilblatt=stilblatt))
+
+
+def test_b5_besteht_die_textpruefung_ohne_umgehung(tmp_path: Path) -> None:
+    """B5 (nur Textfarbe und Schriftstil) besteht huelle.stilblatt_pruefen und den Kontrast, laedt als Skill und wird
+    eingesetzt."""
+    stilblatt = MUSTER_STILBLATT + B5
+    assert huelle.stilblatt_pruefen(stilblatt) == []
+    ordner = skill_kopieren(tmp_path / "ablage", "gegenprobe", bild=False)
+    (ordner / "stilblatt.css").write_text(stilblatt, encoding="utf-8", newline="\n")
+    s = skill_laden(ordner)
+    assert huelle.kontrast_pruefen(stilblatt, s.stil["aussehen"]) == []
+    html = stilblatt_einsetzen(szene_html({"nr": 1}, [], {}, "ton.wav", 1.0, None), s)
+    assert SKILL_STIL_ATTRIBUT in html
