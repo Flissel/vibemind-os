@@ -25,13 +25,15 @@ Vorbestehend ist nur, was A zeigt. Wirken keine Ersatzwerte, ist A per Bau gleic
 
 Jede Folie wird in einem eigenen Temp-Ordner gebaut (``index.html``, stille ``ton.wav``, ``schriften/``) und von
 einem ``Renderer`` gerendert. ``WerkbankRenderer`` ist die echte Umsetzung ueber HyperFrames der Werkbank und ffmpeg;
-sie startet nur, was die Werkbank schon startet (``npx --no-install``, nie ein Download) und ffmpeg. Beim Import
+sie startet nur, was die Werkbank schon startet (``npx --no-install``, nie ein Download) und ffmpeg. Anders als die
+Werkbank rendert sie verlustfrei (``PROBE_KODIERUNG``: ``--crf 0 --chroma-subsampling 444``, fest im Code), damit das
+Rauschen des Kodierers den Pixelvergleich der Rahmen nicht stoert; ``womit.kodierung`` nennt das. Beim Import
 startet dieses Modul nichts und legt nichts an.
 
 Geschrieben wird nur in die Ablage, nie in einen Skill-Ordner: ``<Ablage>/bildpruefung/<name>/<mandant>/`` (je
 Skill und Marke; ``allgemein`` ohne Marke) haelt ``<vorlage>-v<layout>.png`` je Folie (nur vom Render mit
 Skill) und ``ergebnis.json`` (reproduzierbar: feste Reihenfolge, keine Zeit, keine absoluten Pfade).
-``ergebnis.json`` traegt ``pruefsumme`` des Skills und ``womit`` (Skript, Probe-Inhalt, Werkbank, Marke);
+``ergebnis.json`` traegt ``pruefsumme`` des Skills und ``womit`` (Skript, Probe-Inhalt, Werkbank, Marke, Kodierung);
 ``bildpruefung.bild_freigabe`` erkennt daran, ob es zu genau diesem Inhalt und dieser Pruefung gehoert.
 """
 
@@ -74,6 +76,13 @@ PROBE_INHALT = PROBE_INHALT_DATEI
 TON_RATE = 48_000
 RENDER_ZEITLIMIT_S = 300.0
 FFMPEG_ZEITLIMIT_S = 120.0
+# Die Probe rendert verlustfrei (Abnahme Lauf 2): mit H.264 in 4:2:0 wichen mit gegen ohne Stilblatt einzelne Pixel der
+# Rahmen-Bereiche in einem Block des Kodierers um bis zu 10 Stufen ab (Rauschen des Kodierers, kein Eingriff des
+# Skills); verlustfrei gerendert waren es 0. Fest im Code: weder der Skill noch die Umgebung noch ein Aufrufer aendern
+# diese Werte. Nur die Probe rendert so; Werkbank und echtes Video rendern weiter wie bisher. Steht als KODIERUNG in
+# womit.kodierung des Ergebnisses; eine Aenderung hier aendert auch womit.skript (probe.py gehoert zu PRUEF_CODE).
+PROBE_KODIERUNG = ("--crf", "0", "--chroma-subsampling", "444")
+KODIERUNG = f"crf{PROBE_KODIERUNG[1]}-{PROBE_KODIERUNG[3]}"
 GRUND_MAX = 200
 NICHT_EINGERICHTET = "HyperFrames ist nicht eingerichtet."
 KEINE_ABLAGE = "Keine Ablage; das Ergebnis der Bildprüfung hat keinen Ort."
@@ -523,7 +532,7 @@ def probe_folien(skill: Skill, *, mandant: str = ALLGEMEIN, marke: dict | None =
         renderer = renderer or WerkbankRenderer()
     marke_ohne = marke_mit_skill(marke or {}, skill)        # dasselbe Aussehen, nur ohne das Stilblatt
     try:
-        womit = womit_berechnen(marke, skill)
+        womit = {**womit_berechnen(marke, skill), "kodierung": KODIERUNG}
     except (OSError, ValueError) as ausnahme:
         return _abgewiesen(name, mandant, skill,
                            f"Der Stand der Prüfung ließ sich nicht lesen ({type(ausnahme).__name__}).")
@@ -620,11 +629,22 @@ def _ffmpeg(args: list[str], zeitlimit_s: float = FFMPEG_ZEITLIMIT_S) -> None:
         raise RenderFehler(f"ffmpeg endete mit Exit {lauf.returncode}.")
 
 
-class WerkbankRenderer:
-    """Rendert mit HyperFrames der Werkbank (``video_rendern.rendern``) und liest Bild, Pixel und Bereiche mit ffmpeg.
+def probe_render_argumente(komposition: Path, ziel: Path) -> list[str]:
+    """HyperFrames fuer eine Probe-Folie: die Argumente der Werkbank aus derselben Quelle
+    (``video_rendern.render_argumente``, zur Laufzeit geholt, nie abgeschrieben) und dahinter nur
+    ``PROBE_KODIERUNG`` (verlustfrei)."""
+    return [*video_rendern.render_argumente(komposition, ziel), *PROBE_KODIERUNG]
 
-    HyperFrames nimmt nur Kompositionen im Projektordner an: Der Bauordner wird wie in
-    ``video_rendern.szene_rendern`` nach ``WERKBANK/renders/probe-<8 hex>`` gespiegelt und danach entfernt."""
+
+class WerkbankRenderer:
+    """Rendert mit HyperFrames der Werkbank verlustfrei (``probe_render_argumente``: die Argumente der Werkbank plus
+    ``PROBE_KODIERUNG``) und liest Bild, Pixel und Bereiche mit ffmpeg.
+
+    Gestartet wird wie in ``video_rendern.rendern``: ueber ``video_rendern._lauf`` (ohne Shell, Ausgabe in eine
+    Temp-Datei, beim Zeitlimit der ganze Prozessbaum beendet), im Arbeitsordner ``video_rendern.WERKBANK`` und mit
+    ``DO_NOT_TRACK=1``. HyperFrames nimmt nur Kompositionen im Projektordner an: Der Bauordner wird wie in
+    ``video_rendern.szene_rendern`` nach ``WERKBANK/renders/probe-<8 hex>`` gespiegelt und danach entfernt, auch wenn
+    der Render scheitert. Die Kodierung ist kein Parameter: sie steht fest in ``PROBE_KODIERUNG``."""
 
     def __init__(self, zeitlimit_s: float = RENDER_ZEITLIMIT_S) -> None:
         self.zeitlimit_s = zeitlimit_s
@@ -639,8 +659,12 @@ class WerkbankRenderer:
                 shutil.copytree(html_datei.parent, spiegel)
             except OSError as ausnahme:
                 raise RenderFehler(f"Der Bauordner ließ sich nicht spiegeln ({type(ausnahme).__name__}).") from None
-            roh = spiegel / "roh.mp4"
-            video_rendern.rendern(spiegel / html_datei.name, roh, zeitlimit_s=self.zeitlimit_s)
+            komposition, roh = (spiegel / html_datei.name).resolve(), (spiegel / "roh.mp4").resolve()
+            umgebung = {**os.environ, "DO_NOT_TRACK": "1"}          # wie video_rendern.rendern
+            code = video_rendern._lauf(probe_render_argumente(komposition, roh), self.zeitlimit_s,
+                                       video_rendern.WERKBANK, umgebung)
+            if code != 0 or not roh.is_file():
+                raise RenderFehler("HyperFrames-Render ist fehlgeschlagen.")
             ziel_mp4.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(roh, ziel_mp4)
         except OSError as ausnahme:

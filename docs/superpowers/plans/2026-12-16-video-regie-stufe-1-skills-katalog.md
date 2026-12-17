@@ -1472,3 +1472,21 @@ vor, wo er abweicht):
      in seinem Cache hat (`puppeteer-core` aus der Werkbank, nur gelesen; übersprungen, wenn etwas fehlt).
 - `PRUEF_VERSION` ist 7: Ergebnisse älterer Versionen gelten als fehlend. Prüfregeln, Grenzen, Befunde, Schwellen und
   Fehlersätze bleiben unverändert.
+
+**Lauf 2: verlustfreie Probe** (Entscheidung der Koordination, 17.12.)
+
+- Befund: Weg A trägt, „lief“ in allen 81 echten Renders. Der Muster-Skill fiel für `allgemein` auf 6 Folien am
+  Pixelvergleich der Rahmen-Bereiche durch: mit gegen ohne Stilblatt wichen 12 Pixel der Fortschrittsleiste in genau
+  einem 16×16-Block des H.264-Kodierers (4:2:0) um bis zu 10 Stufen ab. Das ist Rauschen des Kodierers und kein
+  Eingriff des Skills. Verlustfrei gerendert waren es 0 abweichende Pixel.
+- Nur der Renderer der Probe (`probe.WerkbankRenderer`) rendert jetzt verlustfrei. Seine Argumente sind
+  `video_rendern.render_argumente(...)` aus derselben Quelle wie die Werkbank (zur Laufzeit geholt, nie abgeschrieben),
+  dahinter nur `probe.PROBE_KODIERUNG = ("--crf", "0", "--chroma-subsampling", "444")`. Diese Werte stehen fest im
+  Code: kein Parameter am Renderer, nicht aus dem Skill, nicht aus der Umgebung. Gestartet wird wie in
+  `video_rendern.rendern`: über `video_rendern._lauf`, im Arbeitsordner `video_rendern.WERKBANK` und mit
+  `DO_NOT_TRACK=1`. Werkbank und echtes Video rendern wie bisher; `spaces/marketing` bleibt unverändert.
+- Das Ergebnis trägt `womit.kodierung` (`"crf0-444"`). Geändert wird sie nur in `probe.py`, und diese Datei deckt
+  `womit.skript` schon ab. `PRUEF_VERSION` bleibt 7, und `WOMIT_SCHLUESSEL` (was die Sperre prüft) bleibt
+  unverändert.
+- Spiegelordner, Bauordner und MP4s werden weiterhin entfernt, im Erfolgsfall wie beim Fehler. Prüfregeln, Grenzen,
+  Toleranzen, Befunde und Fehlersätze bleiben unverändert.

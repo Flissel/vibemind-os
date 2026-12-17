@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import wave
 from pathlib import Path
 from typing import Any
@@ -253,7 +254,7 @@ def test_probe_baut_27_folien(tmp_path: Path) -> None:
         for b in (MARKER_STREIFEN, *RAHMEN_BEREICHE[n], *(() if art == "mit" else bildpruefung.BILD_OHNE_STREIFEN))]
     assert [a for a in r.aufrufe if a[0] == "pixel"] == []
     assert sorted(p.name for p in _ziel(s).glob("*.png")) == _PNGS
-    womit = bildpruefung.womit_berechnen(None, s)
+    womit = {**bildpruefung.womit_berechnen(None, s), "kodierung": "crf0-444"}
     assert ergebnis == {"skill": "probe-kopie", "mandant": "allgemein", "version": PRUEF_VERSION,
                         "pruefsumme": s.pruefsumme, "womit": womit,
                         "bestanden": True, "folien": {f: _gut(f) for f in PROBE_FOLIEN}, "fehler": [],
@@ -525,7 +526,7 @@ def test_selektor_ohne_treffer_scheitert_vor_dem_render(tmp_path: Path) -> None:
     satz = UNGEMESSEN.format(selektor=".mit-bild .kopf")
     assert ergebnis["fehler"] == [satz] and "mit-bild" in satz and "nicht gemessen" in satz
     assert ergebnis["folien"] == {} and ergebnis["bestanden"] is False
-    assert ergebnis["womit"] == bildpruefung.womit_berechnen(None, s)
+    assert ergebnis["womit"] == {**bildpruefung.womit_berechnen(None, s), "kodierung": "crf0-444"}
     gespeichert = json.loads((_ziel(s) / "ergebnis.json").read_text(encoding="utf-8"))
     assert gespeichert == ergebnis and sorted(p.name for p in _ziel(s).iterdir()) == ["ergebnis.json"]
 
@@ -598,7 +599,7 @@ def test_sichtbarer_anfang_scheitert_vor_dem_render(tmp_path: Path) -> None:
     satz = UNGEMESSEN_ANFANG.format(name="skill-weit")
     assert ergebnis["fehler"] == [satz] and "skill-weit" in satz and "unsichtbar" in satz
     assert ergebnis["folien"] == {} and ergebnis["bestanden"] is False
-    assert ergebnis["womit"] == bildpruefung.womit_berechnen(None, s)
+    assert ergebnis["womit"] == {**bildpruefung.womit_berechnen(None, s), "kodierung": "crf0-444"}
     assert json.loads((_ziel(s) / "ergebnis.json").read_text(encoding="utf-8")) == ergebnis
     assert bildpruefung.bild_freigabe(s).startswith("Skill probe-kopie: Bildprüfung für Marke allgemein "
                                                     "nicht bestanden: @keyframes skill-weit")
@@ -847,44 +848,141 @@ def test_ffmpeg_argumente() -> None:
     assert "-y" in b and "npm" not in b and "-n" not in b
 
 
-def test_werkbank_renderer_spiegelt_und_raeumt_auf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                   werkbank: Path) -> None:
-    bau = tmp_path / "bau"
-    (bau / "schriften").mkdir(parents=True)
-    (bau / "index.html").write_text("<html></html>", encoding="utf-8")
-    (bau / "schriften" / "a.woff2").write_bytes(b"a")
-    gesehen: list[tuple[Path, Path, dict]] = []
+class _LaufAttrappe:
+    """Steht fuer ``video_rendern._lauf``: startet nichts, merkt sich den Aufruf und schreibt (wenn ``schreiben``)
+    die Datei hinter ``--output``; mit ``ausnahme`` wirft sie, sonst liefert sie ``code``."""
 
-    def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900) -> None:
-        gesehen.append((komposition, ziel, {"ton": ton, "zeitlimit_s": zeitlimit_s,
-                                            "schrift": (komposition.parent / "schriften" / "a.woff2").is_file()}))
-        ziel.write_bytes(b"mp4")
+    def __init__(self, code: int = 0, schreiben: bool = True, ausnahme: BaseException | None = None) -> None:
+        self.code, self.schreiben, self.ausnahme = code, schreiben, ausnahme
+        self.aufrufe: list[dict[str, Any]] = []
+
+    def __call__(self, args: list[str], zeitlimit_s: float, cwd: Path | None, env: dict[str, str],
+                 protokoll: Path | None = None) -> int:
+        komposition = Path(args[args.index("--composition") + 1])
+        self.aufrufe.append({"args": list(args), "zeitlimit_s": zeitlimit_s, "cwd": cwd, "env": dict(env),
+                             "protokoll": protokoll, "html": komposition.read_text(encoding="utf-8"),
+                             "schrift": (komposition.parent / "schriften" / "a.woff2").is_file()})
+        if self.ausnahme is not None:
+            raise self.ausnahme
+        if self.schreiben:
+            Path(args[args.index("--output") + 1]).write_bytes(b"mp4")
+        return self.code
+
+
+def _lauf_attrappe(monkeypatch: pytest.MonkeyPatch, **art: Any) -> _LaufAttrappe:
+    """HyperFrames gilt als eingerichtet; ``video_rendern._lauf`` ist die Attrappe. ``video_rendern.rendern`` (der Weg
+    des echten Videos) darf die Probe nicht mehr nehmen."""
+    lauf = _LaufAttrappe(**art)
+
+    def kein_rendern(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Die Probe rendert nicht ueber video_rendern.rendern")
 
     monkeypatch.setattr(video_rendern, "eingerichtet", lambda: True)
-    monkeypatch.setattr(video_rendern, "rendern", rendern)
+    monkeypatch.setattr(video_rendern, "_lauf", lauf)
+    monkeypatch.setattr(video_rendern, "rendern", kein_rendern)
+    return lauf
+
+
+def _bau(tmp_path: Path, html: str = "<html></html>", name: str = "bau") -> Path:
+    bau = tmp_path / name
+    (bau / "schriften").mkdir(parents=True)
+    (bau / "index.html").write_text(html, encoding="utf-8")
+    (bau / "schriften" / "a.woff2").write_bytes(b"a")
+    return bau
+
+
+def _pfade(args: list[str]) -> tuple[Path, Path]:
+    return Path(args[args.index("--composition") + 1]), Path(args[args.index("--output") + 1])
+
+
+def test_werkbank_renderer_spiegelt_und_raeumt_auf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   werkbank: Path) -> None:
+    lauf = _lauf_attrappe(monkeypatch)
+    bau = _bau(tmp_path)
     WerkbankRenderer().rendern(bau / "index.html", bau / "probe.mp4")
 
-    (komposition, ziel, rest), = gesehen
+    aufruf, = lauf.aufrufe
+    komposition, ziel = _pfade(aufruf["args"])
     assert re.fullmatch(r"probe-[0-9a-f]{8}", komposition.parent.name)
-    assert komposition.parent.parent == werkbank / "renders" and komposition.name == "index.html"
-    assert ziel.parent == komposition.parent
-    assert rest["ton"] is None and rest["schrift"] and 0 < rest["zeitlimit_s"] <= 900
+    assert komposition.parent.parent == (werkbank / "renders").resolve() and komposition.name == "index.html"
+    assert komposition.is_absolute() and ziel.is_absolute() and ziel.parent == komposition.parent
+    assert aufruf["schrift"] and aufruf["html"] == "<html></html>"
+    # wie video_rendern.rendern: Arbeitsordner der Werkbank, DO_NOT_TRACK, Zeitlimit des Renderers, kein Protokoll
+    assert aufruf["cwd"] == video_rendern.WERKBANK and aufruf["env"]["DO_NOT_TRACK"] == "1"
+    assert aufruf["zeitlimit_s"] == probe.RENDER_ZEITLIMIT_S and aufruf["protokoll"] is None
+    assert WerkbankRenderer(12.5).rendern(bau / "index.html", bau / "zwei.mp4") is None
+    assert lauf.aufrufe[1]["zeitlimit_s"] == 12.5
     assert (bau / "probe.mp4").read_bytes() == b"mp4"
     assert list((werkbank / "renders").iterdir()) == []
 
 
-def test_werkbank_renderer_raeumt_bei_fehler_auf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+def test_probe_rendert_mit_den_argumenten_der_werkbank_und_verlustfrei(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                     werkbank: Path) -> None:
+    """Bedingung 2 und 3: genau ``video_rendern.render_argumente(...)`` (die echte Funktion, keine Kopie) und dahinter
+    nur die vier Eintraege der verlustfreien Kodierung."""
+    assert probe.PROBE_KODIERUNG == ("--crf", "0", "--chroma-subsampling", "444")
+    assert probe.KODIERUNG == "crf0-444"
+    lauf = _lauf_attrappe(monkeypatch)
+    bau = _bau(tmp_path)
+    WerkbankRenderer().rendern(bau / "index.html", bau / "probe.mp4")
+    args = lauf.aufrufe[0]["args"]
+    komposition, ziel = _pfade(args)
+    assert args == [*video_rendern.render_argumente(komposition, ziel), "--crf", "0", "--chroma-subsampling", "444"]
+    assert args == probe.probe_render_argumente(komposition, ziel)
+
+
+def test_probe_argumente_folgen_der_quelle_der_werkbank(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                        werkbank: Path) -> None:
+    """Aendert die Werkbank ihre Argumente, aendern sich die der Probe mit: sie werden zur Laufzeit dort geholt."""
+    echt = video_rendern.render_argumente
+
+    def anders(komposition: Path, ziel: Path) -> list[str]:
+        return [*echt(komposition, ziel)[:-1], "60", "--quality", "high"]
+
+    monkeypatch.setattr(video_rendern, "render_argumente", anders)
+    lauf = _lauf_attrappe(monkeypatch)
+    bau = _bau(tmp_path)
+    WerkbankRenderer().rendern(bau / "index.html", bau / "probe.mp4")
+    args = lauf.aufrufe[0]["args"]
+    assert args == [*anders(*_pfade(args)), *probe.PROBE_KODIERUNG]
+
+
+_FREMDE_WERTE = {"PROBE_KODIERUNG": "--crf 23", "KODIERUNG": "crf23-420", "CRF": "23", "PROBE_CRF": "23",
+                 "HYPERFRAMES_CRF": "23", "HYPERFRAMES_CHROMA_SUBSAMPLING": "420", "CHROMA_SUBSAMPLING": "420"}
+
+
+def test_kodierung_fest_umgebung_skill_und_aufrufer_aendern_nichts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                   werkbank: Path) -> None:
+    """Bedingung 3: die Werte kommen weder aus der Umgebung noch aus dem Skill noch aus einem Aufrufparameter."""
+    import inspect
+
+    for name, wert in _FREMDE_WERTE.items():
+        monkeypatch.setenv(name, wert)
+    s = skill_laden(MUSTER_SKILL)
+    seiten = [probe_html("titel", s, None, 0), probe_html("titel", None, marke_mit_skill({}, s), 0),
+              probe_html("code", None, None, 2)]
+    lauf = _lauf_attrappe(monkeypatch)
+    for i, html in enumerate(seiten):
+        bau = _bau(tmp_path, html, f"bau-{i}")
+        WerkbankRenderer().rendern(bau / "index.html", bau / "probe.mp4")
+    assert len(lauf.aufrufe) == len(seiten)
+    for aufruf in lauf.aufrufe:
+        args = aufruf["args"]
+        assert args == [*video_rendern.render_argumente(*_pfade(args)), *probe.PROBE_KODIERUNG]
+        assert args.count("--crf") == 1 and args.count("--chroma-subsampling") == 1
+    assert list(inspect.signature(WerkbankRenderer).parameters) == ["zeitlimit_s"]
+    assert list(inspect.signature(WerkbankRenderer.rendern).parameters) == ["self", "html_datei", "ziel_mp4"]
+    assert list(inspect.signature(probe.probe_render_argumente).parameters) == ["komposition", "ziel"]
+
+
+@pytest.mark.parametrize("art", [{"code": 1}, {"schreiben": False},
+                                 {"ausnahme": RenderFehler("Zeitlimit beim Rendern ueberschritten.")}],
+                         ids=["exit-1", "keine-datei", "zeitlimit"])
+def test_werkbank_renderer_raeumt_bei_fehler_auf(art: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                  werkbank: Path) -> None:
-    bau = tmp_path / "bau"
-    bau.mkdir()
-    (bau / "index.html").write_text("<html></html>", encoding="utf-8")
-
-    def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900) -> None:
-        raise RenderFehler("HyperFrames-Render ist fehlgeschlagen.")
-
-    monkeypatch.setattr(video_rendern, "eingerichtet", lambda: True)
-    monkeypatch.setattr(video_rendern, "rendern", rendern)
-    with pytest.raises(RenderFehler, match="fehlgeschlagen"):
+    _lauf_attrappe(monkeypatch, **art)
+    bau = _bau(tmp_path)
+    with pytest.raises(RenderFehler, match="fehlgeschlagen|Zeitlimit"):
         WerkbankRenderer().rendern(bau / "index.html", bau / "probe.mp4")
     assert list((werkbank / "renders").iterdir()) == []
     assert not (bau / "probe.mp4").exists()
@@ -990,15 +1088,8 @@ def test_werkbank_renderer_zeitlimit(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 def test_werkbank_renderer_oserror_wird_renderfehler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                      werkbank: Path) -> None:
-    bau = tmp_path / "bau"
-    bau.mkdir()
-    (bau / "index.html").write_text("<html></html>", encoding="utf-8")
-
-    def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900) -> None:
-        raise PermissionError(13, "Zugriff verweigert", str(komposition))
-
-    monkeypatch.setattr(video_rendern, "eingerichtet", lambda: True)
-    monkeypatch.setattr(video_rendern, "rendern", rendern)
+    bau = _bau(tmp_path)
+    _lauf_attrappe(monkeypatch, ausnahme=PermissionError(13, "Zugriff verweigert", str(werkbank / "renders")))
     with pytest.raises(RenderFehler) as info:
         WerkbankRenderer().rendern(bau / "index.html", bau / "probe.mp4")
     assert "PermissionError" in info.value.grund and str(werkbank) not in info.value.grund
@@ -1008,16 +1099,9 @@ def test_werkbank_renderer_oserror_wird_renderfehler(tmp_path: Path, monkeypatch
 
 def test_werkbank_renderer_ziel_nicht_anlegbar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                werkbank: Path) -> None:
-    bau = tmp_path / "bau"
-    bau.mkdir()
-    (bau / "index.html").write_text("<html></html>", encoding="utf-8")
+    bau = _bau(tmp_path)
     (tmp_path / "datei").write_bytes(b"")
-
-    def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900) -> None:
-        ziel.write_bytes(b"mp4")
-
-    monkeypatch.setattr(video_rendern, "eingerichtet", lambda: True)
-    monkeypatch.setattr(video_rendern, "rendern", rendern)
+    _lauf_attrappe(monkeypatch)
     with pytest.raises(RenderFehler) as info:
         WerkbankRenderer().rendern(bau / "index.html", tmp_path / "datei" / "unter" / "probe.mp4")
     assert str(tmp_path) not in info.value.grund
@@ -1057,18 +1141,97 @@ def test_werkbank_renderer_subprocess_fehler(tmp_path: Path, monkeypatch: pytest
     with pytest.raises(RenderFehler, match="SubprocessError"):
         WerkbankRenderer().bereich(tmp_path / "probe.mp4", 3.5, *MARKER_STREIFEN)
 
-    bau = tmp_path / "bau"
-    bau.mkdir()
-    (bau / "index.html").write_text("<html></html>", encoding="utf-8")
-
-    def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900) -> None:
-        raise subprocess.TimeoutExpired(["npx"], zeitlimit_s)
-
-    monkeypatch.setattr(video_rendern, "eingerichtet", lambda: True)
-    monkeypatch.setattr(video_rendern, "rendern", rendern)
+    bau = _bau(tmp_path)
+    _lauf_attrappe(monkeypatch, ausnahme=subprocess.TimeoutExpired(["npx"], 1.0))
     with pytest.raises(RenderFehler, match="TimeoutExpired"):
         WerkbankRenderer().rendern(bau / "index.html", bau / "probe.mp4")
     assert list((werkbank / "renders").iterdir()) == []
+
+
+# --- verlustfreie Probe (Abnahme Lauf 2): Platte bleibt sauber, womit nennt die Kodierung --------------------
+
+
+class _FfmpegSchwarz:
+    """Steht fuer subprocess.run bei ffmpeg: ein Bereich (``crop=b:h:x:y``) wird ``b*h*3`` schwarze Bytes, ein
+    Standbild ``png``. Prueft, dass das gelesene Video noch da ist."""
+
+    def __init__(self) -> None:
+        self.aufrufe = 0
+
+    def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+        self.aufrufe += 1
+        assert Path(args[args.index("-i") + 1]).is_file()
+        if "-vf" in args:
+            zuschnitt = re.search(r"crop=(\d+):(\d+):", args[args.index("-vf") + 1])
+            assert zuschnitt is not None
+            Path(args[-1]).write_bytes(bytes(int(zuschnitt[1]) * int(zuschnitt[2]) * 3))
+        else:
+            Path(args[-1]).write_bytes(b"png")
+        return subprocess.CompletedProcess(args, 0)
+
+
+def _temp_im_testordner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    return temp
+
+
+def test_ganze_probe_ueber_den_werkbank_renderer_laesst_nichts_liegen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                       werkbank: Path) -> None:
+    """Erfolgsfall durch den echten Renderer (nur ``_lauf`` und ffmpeg sind Attrappen): jeder der 81 Renders ist
+    verlustfrei, danach liegt weder ein Bauordner noch ein MP4 noch ein Spiegel unter ``renders`` herum."""
+    temp = _temp_im_testordner(tmp_path, monkeypatch)
+    lauf = _lauf_attrappe(monkeypatch)
+    ffmpeg = _FfmpegSchwarz()
+    monkeypatch.setattr(probe.shutil, "which", lambda name: f"/bin/{name}" if name == "ffmpeg" else None)
+    monkeypatch.setattr(probe.subprocess, "run", ffmpeg)
+    s = _kopie(tmp_path)
+    ergebnis = probe_folien(s)
+    assert len(lauf.aufrufe) == 3 * len(PROBE_FOLIEN) and ffmpeg.aufrufe > len(lauf.aufrufe)
+    assert all(a["args"][-4:] == list(probe.PROBE_KODIERUNG) for a in lauf.aufrufe)
+    assert list(ergebnis["folien"]) == list(PROBE_FOLIEN) and ergebnis["womit"]["kodierung"] == "crf0-444"
+    assert list(temp.iterdir()) == [] and list((werkbank / "renders").iterdir()) == []
+    assert sorted(p.name for p in _ziel(s).iterdir()) == sorted([*_PNGS, "ergebnis.json"])
+
+
+@pytest.mark.parametrize("art", [{"ausnahme": RenderFehler("Zeitlimit beim Rendern ueberschritten.")}, {"code": 1},
+                                 {"ausnahme": PermissionError(13, "Zugriff verweigert")}],
+                         ids=["zeitlimit", "exit-1", "oserror"])
+def test_ganze_probe_raeumt_auf_wenn_der_render_wirft(art: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     werkbank: Path) -> None:
+    temp = _temp_im_testordner(tmp_path, monkeypatch)
+    lauf = _lauf_attrappe(monkeypatch, **art)
+    s = _kopie(tmp_path)
+    ergebnis = probe_folien(s, renderer=WerkbankRenderer())
+    assert len(lauf.aufrufe) == len(PROBE_FOLIEN) and ergebnis["folien"] == {} and ergebnis["bestanden"] is False
+    assert len(ergebnis["fehler"]) == len(PROBE_FOLIEN)
+    assert list(temp.iterdir()) == [] and list((werkbank / "renders").iterdir()) == []
+    assert sorted(p.name for p in _ziel(s).iterdir()) == ["ergebnis.json"]
+
+
+@pytest.mark.parametrize("fehler_bei", [None, "titel"], ids=["erfolg", "render-wirft"])
+def test_bauordner_verschwinden_auch_mit_dem_platzhalter(fehler_bei: str | None, tmp_path: Path,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    temp = _temp_im_testordner(tmp_path, monkeypatch)
+    r = _Attrappe(fehler_bei=fehler_bei)
+    probe_folien(_kopie(tmp_path), renderer=r)
+    assert r.bauordner and all(not b["ordner"].exists() for b in r.bauordner.values())
+    assert list(temp.iterdir()) == []
+
+
+def test_womit_nennt_die_kodierung_und_die_pruefsumme_deckt_sie(tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """``womit.kodierung`` steht im Ergebnis; geaendert wird sie nur in ``probe.py``, und das deckt ``womit.skript``."""
+    assert bildpruefung.PRUEF_CODE["probe.py"] == Path(probe.__file__).resolve()
+    text = Path(probe.__file__).read_text(encoding="utf-8")
+    assert 'PROBE_KODIERUNG = ("--crf", "0", "--chroma-subsampling", "444")' in text
+    vorher = bildpruefung.skript_summe()
+    kopie = tmp_path / "probe.py"
+    kopie.write_text(text.replace('"--crf", "0"', '"--crf", "18"', 1), encoding="utf-8")
+    monkeypatch.setitem(bildpruefung.PRUEF_CODE, "probe.py", kopie)
+    assert bildpruefung.skript_summe() != vorher
+    assert PRUEF_VERSION == 7
 
 
 # --- Fix-Runde 6, P2: die Wirkung der Ersatzwerte gehoert zur Wirkung des Skills ---------------------------

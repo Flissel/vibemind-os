@@ -154,7 +154,8 @@ def _skript(code: dict[str, Path] | None = None) -> str:
 def _womit(s: Skill, marke: dict | None = None) -> dict:
     wirksam = json.dumps(marke_mit_skill(marke or {}, s), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return {"skript": _skript(), "inhalt": _summe(probe.PROBE_INHALT.read_bytes()),
-            "werkbank": _werkbank(), "marke": _summe(wirksam.encode("utf-8"))}
+            "werkbank": _werkbank(), "marke": _summe(wirksam.encode("utf-8")),
+            "kodierung": "crf0-444"}       # die Probe rendert verlustfrei (probe.PROBE_KODIERUNG, Abnahme Lauf 2)
 
 
 def _skill_ordner_unberuehrt(s: Skill) -> None:
@@ -430,7 +431,7 @@ def test_womit_im_ergebnis(tmp_path: Path) -> None:
     ergebnis = probe_folien(s, renderer=RendererAttrappe(), mandant="firma-a", marke=marke)
     assert list(ergebnis) == _SCHLUESSEL
     assert ergebnis["womit"] == _womit(s, marke) and list(ergebnis["womit"]) == ["skript", "inhalt", "werkbank",
-                                                                                 "marke"]
+                                                                                 "marke", "kodierung"]
     assert probe_folien(s, renderer=RendererAttrappe())["womit"] == _womit(s)
     assert _womit(s) != _womit(s, marke)
 
@@ -805,7 +806,8 @@ def test_ergebnis_json_form(tmp_path: Path) -> None:
     roh = _ergebnis_datei(s).read_bytes()
     assert roh == (json.dumps(ergebnis, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     daten = json.loads(roh)
-    assert list(daten) == _SCHLUESSEL and list(daten["womit"]) == ["skript", "inhalt", "werkbank", "marke"]
+    assert list(daten) == _SCHLUESSEL and list(daten["womit"]) == ["skript", "inhalt", "werkbank", "marke",
+                                                                              "kodierung"]
     assert list(daten["folien"]) == FOLIEN
     assert all(list(f) == _FOLIE for f in daten["folien"].values())
     assert all(list(f["skript_lief"]) == _LIEF for f in daten["folien"].values())
