@@ -609,17 +609,46 @@ def test_probe_html_ohne_block() -> None:
     assert len(_STIL.findall(html)) == 1 and SKILL_STIL_ATTRIBUT not in html and stil_lader() not in html
 
 
-def test_ja_genau_dann_wenn_das_datenattribut_gesetzt_ist(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``probe_html`` entscheidet "ja" am HTML, nicht am Skill: fehlt das Datenattribut, ist es "nein"."""
-    s = skill_laden(MUSTER_SKILL)
-    echt = probe.szene_html
-
+def _attribut_weg(echt: Any) -> Any:
     def ohne_attribut(*args: Any, **kwargs: Any) -> str:
         return _KODIERT.sub(" ", echt(*args, **kwargs))
+    return ohne_attribut
 
+
+def _attribut_dazu(echt: Any) -> Any:
+    def mit_attribut(*args: Any, **kwargs: Any) -> str:
+        return echt(*args, **kwargs).replace('<div id="szene" ', f'<div id="szene" {SKILL_STIL_ATTRIBUT}="QQ==" ', 1)
+    return mit_attribut
+
+
+def test_ja_genau_dann_wenn_datenattribut_und_stilblatt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """M3: "ja" steht genau dann in der Seite, wenn das Datenattribut gesetzt ist UND der Skill ein Stilblatt hat
+    (nicht nur Leerraum). Passt beides nicht zusammen, ist es ein ValueError, nie still "nein" oder "ja"."""
+    s = skill_laden(MUSTER_SKILL)
+    leer = dataclasses.replace(s, stilblatt=" \n")
     assert f'{STILBLATT_ATTRIBUT}="ja"' in probe_html("titel", s)
-    monkeypatch.setattr(probe, "szene_html", ohne_attribut)
-    assert f'{STILBLATT_ATTRIBUT}="nein"' in probe_html("titel", s)
+    assert f'{STILBLATT_ATTRIBUT}="nein"' in probe_html("titel", leer)
+    assert f'{STILBLATT_ATTRIBUT}="nein"' in probe_html("titel", None)
+    echt = probe.szene_html
+    monkeypatch.setattr(probe, "szene_html", _attribut_weg(echt))       # Skill mit Stilblatt, Seite ohne Attribut
+    with pytest.raises(ValueError, match="Datenattribut"):
+        probe_html("titel", s)
+    monkeypatch.setattr(probe, "szene_html", _attribut_dazu(echt))      # Seite mit Attribut, Skill ohne Stilblatt
+    for skill in (None, leer):
+        with pytest.raises(ValueError, match="Datenattribut"):
+            probe_html("titel", skill)
+
+
+def test_probe_ohne_datenattribut_besteht_nie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M3, ganze Probe: fehlt bei einem Skill mit Stilblatt das Datenattribut, rendert keine Folie mit dem Skill und
+    die Probe ist nicht bestanden (die Attrappe allein haette die Folge der Renders nur verschoben)."""
+    s = _kopie(tmp_path)
+    monkeypatch.setattr(probe, "szene_html", _attribut_weg(probe.szene_html))
+    r = RendererAttrappe()
+    ergebnis = probe_folien(s, renderer=r)
+    assert ergebnis["bestanden"] is False and ergebnis["folien"] == {}
+    assert len(ergebnis["fehler"]) == len(FOLIEN) and all("Datenattribut" in f for f in ergebnis["fehler"])
+    assert r.aufrufe == []
 
 
 # --- HyperFrames schreibt die <style>-Bloecke im Kopf um (Befund der Abnahme) -------------------------------------
@@ -659,6 +688,19 @@ def test_pruefskript_sucht_den_block_nur_ueber_die_id_des_lade_skripts() -> None
     assert set(re.findall(r"(\w+)\.disabled", innen)) == {"block"}
     assert re.findall(r"(\w+)\.textContent", innen) == ["vorlaeufig"]
     assert "<style" not in innen
+
+
+def test_pruefskript_verlangt_genau_einen_block() -> None:
+    """I1 (c): im Fall "ja" genau ein Element mit der id des Lade-Skripts (gezaehlt ueber die id, nie ueber den
+    Inhalt); zwei Bloecke werfen, dann fehlt "lief" (ein zweiter Block bliebe beim Abschalten aktiv)."""
+    innen = _innen()
+    ja = innen[innen.index('if (art === "ja") {'):innen.index('} else if (art === "nein") {')]
+    zaehlen = 'document.querySelectorAll("#" + SKILL_STIL_ID).length !== 1'
+    assert zaehlen in ja
+    stelle = ja.index(zaehlen)
+    assert "throw new Error(" in ja[stelle:stelle + 160]
+    assert ja.index(zaehlen) < ja.index("block = gefunden;")
+    assert innen.count("querySelectorAll(") == 2                     # dazu nur die feste Liste unter .wurzel
 
 
 # --- Probe mit und ohne Stilblatt -------------------------------------------------------------

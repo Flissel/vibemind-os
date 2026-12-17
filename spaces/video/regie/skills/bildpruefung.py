@@ -359,7 +359,8 @@ _SKRIPT_QUELLE = r"""
    "ja": das Stilblatt des Skills steht als eigenes Stilelement mit der id SKILL_STIL_ID am Ende des Kopfs, nach dem
    Stil der Werkbank. In der Seite steht es nur kodiert an #szene; angelegt hat es das Lade-Skript der Huelle, das vor
    diesem Skript laeuft (so uebersteht es, dass HyperFrames die Bloecke im Kopf umschreibt). Gesucht wird es nur ueber
-   diese id, nie ueber seinen Inhalt; kein anderer Block wird abgeschaltet. Jedes
+   diese id, nie ueber seinen Inhalt; kein anderer Block wird abgeschaltet. Es muss genau ein Element mit dieser id
+   geben, sonst wirft das Skript (ein zweiter Block bliebe beim Abschalten aktiv). Jedes
    Element wird zweimal in derselben Seite gemessen: erst mit abgeschaltetem Block (disabled), dann wieder mit ihm.
    Ein Befund ist nur gesetzt, wenn der Skill ein Element schlechter macht, als es ohne ihn ist. Schlechter heisst
    auch Lage und Sichtbarkeit, nicht nur Kontrast:
@@ -825,6 +826,10 @@ _SKRIPT_QUELLE = r"""
         // mit dem Block gerendert: fehlt er, ist es nicht die Folie, die geprueft werden soll
         if (gefunden === null || gefunden.tagName.toLowerCase() !== "style") {
           throw new Error("Block des Skills fehlt");
+        }
+        // genau ein Block mit dieser id: ein zweiter bliebe beim Abschalten aktiv, "ohne" waere dann "mit"
+        if (document.querySelectorAll("#" + SKILL_STIL_ID).length !== 1) {
+          throw new Error("Block des Skills nicht genau einmal");
         }
         block = gefunden;
       } else if (art === "nein") {

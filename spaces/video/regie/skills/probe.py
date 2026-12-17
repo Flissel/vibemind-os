@@ -188,8 +188,9 @@ def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None, lay
     Den Stil des Skills setzt ``huelle.szene_html`` ein, genau wie im echten Video: kodiert im Datenattribut
     ``SKILL_STIL_ATTRIBUT`` an ``#szene`` und mit dem Lade-Skript vor ``</body>``, das zur Laufzeit das Stilelement mit
     der id ``SKILL_STIL_ID`` am Ende des Kopfs anlegt. Diese Funktion setzt nur ``STILBLATT_ATTRIBUT`` an ``#szene``,
-    ``"ja"`` genau dann, wenn das Datenattribut gesetzt ist (der Skill hat ein Stilblatt, nicht nur Leerraum), sonst
-    ``"nein"``, und das Pruefskript vor ``</body>``, also nach dem Lade-Skript.
+    ``"ja"`` genau dann, wenn das Datenattribut gesetzt ist und der Skill ein Stilblatt hat (nicht nur Leerraum), sonst
+    ``"nein"``, und das Pruefskript vor ``</body>``, also nach dem Lade-Skript. Passen Datenattribut und Stilblatt
+    nicht zusammen (eins da, das andere nicht), ist das ein ``ValueError``.
     ``SkillFehler``, wenn das Stilblatt des Skills eine Pruefung nicht besteht; ``ValueError``, wenn das HTML nicht
     die erwartete Form hat oder es das Layout nicht gibt."""
     plan = [Schritt(vorlage, probe_inhalt()[vorlage], 0.0, PROBE_DAUER_S, [])]
@@ -201,6 +202,10 @@ def probe_html(vorlage: str, skill: Skill | None, marke: dict | None = None, lay
     if html.count(_SZENE_ANFANG) != 1:
         raise ValueError("HTML der Probe-Folie hat nicht genau ein Element #szene.")
     mit_block = f'{_SZENE_ANFANG}{SKILL_STIL_ATTRIBUT}="' in html
+    mit_stilblatt = skill is not None and skill.stilblatt.strip() != ""
+    if mit_block != mit_stilblatt:
+        raise ValueError("HTML der Probe-Folie: Datenattribut des Skill-Stils passt nicht zum Stilblatt des Skills "
+                         f"({'gesetzt' if mit_block else 'fehlt'}, Stilblatt {'da' if mit_stilblatt else 'leer'}).")
     art = "ja" if mit_block else "nein"
     html = html.replace(_SZENE_ANFANG, f'{_SZENE_ANFANG}{STILBLATT_ATTRIBUT}="{art}" ')
     return html.replace(_BODY_ENDE, pruefskript() + "\n" + _BODY_ENDE)

@@ -95,8 +95,8 @@ _LADER_QUELLE = r"""
    Base64 (Standard-Alphabet, mit "=") des UTF-8-Texts. So uebersteht er, dass HyperFrames beim Rendern die Bloecke
    im Kopf umschreibt (ids fallen weg, Bloecke werden zusammengelegt). Dieses Skript liest ihn, legt ein Stilelement
    mit der id ID an und haengt es an das Ende des Kopfs, nach dem Stil der Werkbank; im echten Video wie in der Probe.
-   Fehlt das Attribut oder ist es kein gueltiges Base64 aus UTF-8, wirft es: dann fehlt der Stil, und in der Probe
-   fehlt "lief". */
+   Fehlt das Attribut, ist es leer oder kein gueltiges Base64 aus UTF-8, wirft es: dann fehlt der Stil, und in der
+   Probe fehlt "lief". Steht schon ein Element mit der id ID in der Seite, wirft es ebenfalls, vor dem Anlegen. */
 (function () {
   "use strict";
 
@@ -104,8 +104,13 @@ _LADER_QUELLE = r"""
   var ID = "__SKILL_STIL_ID__";
   var szene = document.getElementById("szene");
   var wert = szene === null ? null : szene.getAttribute(ATTRIBUT);
-  if (wert === null || wert.length % 4 !== 0 || !/^[A-Za-z0-9+\/]*={0,2}$/.test(wert)) {
-    throw new Error("Stil des Skills fehlt oder ist kein Base64");
+  if (wert === null || wert.length === 0 || wert.length % 4 !== 0 || !/^[A-Za-z0-9+\/]*={0,2}$/.test(wert)) {
+    throw new Error("Stil des Skills fehlt, ist leer oder ist kein Base64");
+  }
+  // Gibt es den Block schon (die Seite laeuft ein zweites Mal), wirft dieser Lauf, bevor er etwas anlegt: der erste
+  // Block bleibt der einzige, das Pruefskript verlangt genau einen.
+  if (document.getElementById(ID) !== null) {
+    throw new Error("Stil des Skills steht schon in der Seite");
   }
   var roh = atob(wert);
   var bytes = new Uint8Array(roh.length);
@@ -151,7 +156,8 @@ def stilblatt_einsetzen(html: str, skill: Skill | None) -> str:
 
     Vorher wird das Stilblatt erneut geprueft (``stilblatt_pruefen`` und ``kontrast_pruefen`` mit Akzent und Grund
     aus ``:root`` der Szene); jeder Satz ist ein ``SkillFehler``. Nicht genau ein ``</style>``, nicht genau ein
-    ``</body>``, nicht genau ein ``#szene`` oder keine lesbare ``:root``-Zeile ist ein ``ValueError``. Unabhaengig von
+    ``</body>``, nicht genau ein ``#szene``, schon ein Datenattribut oder Lade-Skript in der Seite (sonst gaebe es zwei
+    Bloecke) oder keine lesbare ``:root``-Zeile ist ein ``ValueError``. Unabhaengig von
     der Pruefung des Stilblatts gilt hier selbst: der Name erfuellt ``grenzen.NAME`` (er steht in einem
     CSS-Kommentar) und das Stilblatt enthaelt kein ``<`` (kein Ausbruch aus dem Behaelter)."""
     if skill is None:
@@ -170,13 +176,16 @@ def stilblatt_einsetzen(html: str, skill: Skill | None) -> str:
         anzahl = html.count(teil)
         if anzahl != 1:
             raise ValueError(f"HTML der Szene hat {anzahl}-mal {was}, erwartet genau einmal.")
+    from .bildpruefung import SKILL_STIL_ATTRIBUT   # hier, nicht oben: bildpruefung importiert huelle
+
+    if SKILL_STIL_ATTRIBUT in html or stil_lader() in html:
+        raise ValueError("HTML der Szene traegt schon den Stil eines Skills (Datenattribut oder Lade-Skript); "
+                         "zweimal eingesetzt gaebe es zwei Bloecke.")
     fehler = kontrast_pruefen(skill.stilblatt, _wirksames_aussehen(html, skill))
     if fehler:
         raise SkillFehler(fehler)
     if skill.stilblatt.strip() == "":
         return html
-    from .bildpruefung import SKILL_STIL_ATTRIBUT   # hier, nicht oben: bildpruefung importiert huelle
-
     html = html.replace(_SZENE_ANFANG, f'{_SZENE_ANFANG}{SKILL_STIL_ATTRIBUT}="{stil_kodieren(skill)}" ')
     return html.replace(_BODY_ENDE, stil_lader() + "\n" + _BODY_ENDE)
 

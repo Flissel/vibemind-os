@@ -147,7 +147,11 @@ def test_lade_skript_ist_fester_text() -> None:
     assert 'document.getElementById("szene")' in innen and "getAttribute(" in innen
     assert "/^[A-Za-z0-9+\\/]*={0,2}$/" in innen and "atob(" in innen and "TextDecoder" in innen
     assert 'createElement("style")' in innen and ".id = " in innen and "document.head.appendChild(" in innen
-    assert innen.count("throw new Error(") >= 1 and '"use strict"' in innen
+    assert innen.count("throw new Error(") == 2 and '"use strict"' in innen     # Attribut ungueltig; schon da
+    # fail-closed: leeres Attribut (M1) und ein schon vorhandener Block (I1 b) werfen, vor dem Anlegen
+    assert "wert.length === 0" in innen
+    doppelt = innen.index("document.getElementById(ID) !== null")
+    assert doppelt < innen.index('createElement("style")') and "throw new Error(" in innen[doppelt:doppelt + 120]
     for verboten in ("http", "://", "url(", "@import", "eval(", "innerHTML", "Function(", "insertBefore",
                      "styleSheets", ".disabled"):
         assert verboten not in innen, verboten
@@ -323,6 +327,22 @@ def test_body_ende_und_szene_genau_einmal(kaputt: Any) -> None:
     html = kaputt(video_slides.komposition({"nr": 1}, _plan(["titel"]), {}, "ton.wav", 3.0))
     with pytest.raises(ValueError):
         stilblatt_einsetzen(html, _muster())
+
+
+@pytest.mark.parametrize("stilblatt", [None, " \n"], ids=["muster", "nur-leerraum"])
+@pytest.mark.parametrize("vorher", ["eingesetzt", "nur-attribut", "nur-lade-skript", "attributname"])
+def test_doppelter_stil_wird_nie_eingesetzt(vorher: str, stilblatt: str | None) -> None:
+    """I1 (a): traegt die Seite schon das Datenattribut oder das Lade-Skript, ist das ein ValueError (fail-closed);
+    sonst entstuenden zwei Bloecke mit derselben id."""
+    s = _muster()
+    html = video_slides.komposition({"nr": 1}, _plan(["titel"]), {}, "ton.wav", 3.0)
+    seite = {"eingesetzt": stilblatt_einsetzen(html, s),
+             "nur-attribut": html.replace(_SZENE, f'{_SZENE}{SKILL_STIL_ATTRIBUT}="QQ==" ', 1),
+             "nur-lade-skript": html.replace("</body>", stil_lader() + "\n</body>", 1),
+             "attributname": html.replace("</body>", f"<!-- {SKILL_STIL_ATTRIBUT} -->\n</body>", 1)}[vorher]
+    zweiter = s if stilblatt is None else dataclasses.replace(s, stilblatt=stilblatt)
+    with pytest.raises(ValueError, match="schon"):
+        stilblatt_einsetzen(seite, zweiter)
 
 
 @pytest.mark.parametrize("ersatz", ["", ":root { --grund: #0D1117; }", ":root { --akzent: blau; --grund: #0D1117; }"])
