@@ -19,8 +19,8 @@ aendern, Aenderungen nur ueber den Fork und `spaces/rowboat/scripts/sync_desktop
 Das Skript kopiert `dist-headless/` nach `~/rowboat-headless/app/` und `Dockerfile`, `.dockerignore`,
 `compose.yml`, `start.sh`, `rowboat-firewall.nft` nach `~/rowboat-headless/`. Es legt
 `~/rowboat-data` (0700) an, falls er fehlt, und loescht nichts auf der VM.
-Dazu die drei Disk-Skills `skills/wissen-suchen/`, `skills/zentrale-werkzeuge/` und `skills/kurzvideo-konzept/`,
-von jedem nur `SKILL.md`, nach `~/rowboat-data/skills/<name>/`; andere Skills dort bleiben unberuehrt. Die
+Dazu die vier Disk-Skills `skills/wissen-suchen/`, `skills/zentrale-werkzeuge/`, `skills/kurzvideo-konzept/` und
+`skills/vorbilder/`, von jedem nur `SKILL.md`, nach `~/rowboat-data/skills/<name>/`; andere Skills dort bleiben unberuehrt. Die
 Muster-Bauanleitungen in `skills/kurzvideo-konzept/Bauanleitungen/` kopiert das Skript nicht: Der Betreiber legt sie
 selbst als Notiz unter `knowledge/Bauanleitungen/` ab (`docs/operations/2026-12-22-kurzvideo-stufe-1-ausrollen.md`).
 
@@ -62,7 +62,7 @@ Probe:
 
 ```sh
 cd ~/rowboat-headless
-docker compose up -d --build     # starten (baut node-pty im Image; rowboat-auftraege nur mit --profile auftraege)
+docker compose up -d --build     # starten (baut node-pty im Image; rowboat-auftraege und rowboat-vorbilder nur mit ihrem --profile)
 docker compose stop              # stoppen
 docker compose logs -f --tail 200
 curl -s http://100.67.177.45:3220/health
@@ -429,3 +429,150 @@ rowboat-auftraege`, den Eintrag `rowboat-auftraege` aus `~/rowboat-data/config/m
 verwerfen). Bestehende Aufträge und Konzepte bleiben unberührt; `auftraege-zugang`, `sales-schluessel` und das
 Protokoll bleiben liegen, bis der Betreiber sie löscht. Ein späteres `docker compose up -d` ohne Profil ist davon
 nicht betroffen.
+
+## Vorbilder `rowboat-vorbilder` (127.0.0.1:8161)
+
+Zweck: zweimal am Tag viel gesehene Kurzvideos (YouTube Shorts) zu den Themen jeder Marke finden. Der Dienst sucht und
+filtert, eine Hintergrund-Aufgabe der Zentrale beurteilt die Kandidaten, der Dienst schreibt je Marke eine Seite
+`knowledge/Vorbilder/<kurzname>.md`. Der Betreiber wählt im Chat aus („Nimm Nummer 12 als Vorbild“, Skill
+`skills/vorbilder/`). **Der Dienst lädt nie ein Video herunter, und eine Auswahl ist kein Ja dazu.** Entwurf:
+`docs/superpowers/specs/2026-12-22-vorbilder-suche-design.md`.
+
+MCP-Server `rowboat-vorbilder` (Streamable HTTP, `http://127.0.0.1:8161/mcp`, nur Loopback). Außer `GET /health` braucht jede
+Anfrage `Authorization: Bearer <Dienstschlüssel>`, sonst 401. Fünf Werkzeuge: `vorbilder_suchen` und `vorbilder_eintragen`
+für die Aufgabe, `vorbilder_liste`, `vorbild_waehlen` und `vorbild_abwaehlen` für den Chat. Keines davon gehört in eine
+Kanal-Freigabeliste (`readOnlyMcpTools`) oder zu den vertrauten Werkzeugen; `tests/test_zentrale_skill.py` prüft die
+Vorgaben.
+
+Gesucht wird für jede Marke, die in ihrem `knowledge/companys/<Firmenordner>/Marke.md` einen Abschnitt `## Themen` hat: je
+Zeile ein Suchsatz, höchstens sechs, mit `en:` am Anfang auf Englisch.
+
+### Dateien und Ordner am Mini-PC
+
+Alles gehört dem Nutzer mit der uid 1000 (`debian`), denn so läuft der Container. Fehlt eine der Einhängungen, legt compose
+den Container nicht an.
+
+| Ort | Rechte | Inhalt |
+|---|---|---|
+| `~/rowboat-headless/vorbilder-zugang` | 0600 | Dienstschlüssel (Bearer am MCP-Endpunkt), auf dem Mini-PC erzeugt |
+| `~/rowboat-headless/youtube-schluessel` | 0600 | nur der Wert des YouTube-Schlüssels, eine Zeile; darf anfangs leer sein |
+| `~/rowboat-headless/vorbilder.env` | 0600 | `VORBILDER_MARKEN`, kein Geheimnis, aber nicht für dieses öffentliche Repo |
+| `~/rowboat-headless/vorbilder-daten/` | 0700 | Datenablage `zustand.json` |
+| `~/rowboat-data/knowledge/Vorbilder/` | 0755 | Seiten je Marke und der Ordner `Auswahl/`, beides schreibt der Dienst |
+| `~/rowboat-data/knowledge/companys/` | vorhanden | Markenprofile, für den Dienst nur lesend |
+
+### Einrichten
+
+Jeder Schritt nur mit Ja des Betreibers, in dieser Reihenfolge.
+
+**1. Versionierung ausnehmen, bevor der Ordner entsteht.** In `~/rowboat-data/knowledge/.gitignore` die Zeile `Vorbilder/`
+eintragen, **außerhalb** des Blocks „rowboat-geschaeftsdaten: Anfang … Ende“, denn den schreibt ein Programm neu. Ohne die
+Zeile blieben Angaben von YouTube in alten Fassungen liegen, obwohl der Dienst sie nach 28 Tagen löscht.
+
+**2. Ordner und Dateien anlegen.** Kein Befehl zeigt einen Schlüssel an. Vorhandene Schlüsseldateien bleiben, wie sie sind.
+
+```sh
+mkdir -p ~/rowboat-headless/vorbilder ~/rowboat-data/knowledge/Vorbilder
+mkdir -p -m 0700 ~/rowboat-headless/vorbilder-daten
+cd ~/rowboat-headless
+[ -s vorbilder-zugang ] || ( umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > vorbilder-zugang )
+[ -e youtube-schluessel ] || ( umask 077; : > youtube-schluessel )
+# Kurzname=Firmenordner unter knowledge/companys, mit ";" getrennt. Kurzname: a-z und 0-9, 2 bis 31 Zeichen
+( umask 077; printf '%s\n' "VORBILDER_MARKEN='radhaus=Radhaus;kaffeeeck=Kaffee Eck'" > vorbilder.env )
+ls -ldn vorbilder-daten vorbilder-zugang youtube-schluessel vorbilder.env ~/rowboat-data/knowledge/Vorbilder   # uid 1000
+```
+
+Den YouTube-Schlüssel gibt der Betreiber selbst ein, verdeckt, dann Enter:
+
+```sh
+cd ~/rowboat-headless && rm -f youtube-schluessel.neu
+( umask 077; trap 'stty echo' EXIT; trap 'exit 1' INT TERM; stty -echo; IFS= read -r k; stty echo; echo
+  [ -n "$k" ] && printf '%s\n' "$k" > youtube-schluessel.neu && mv -f youtube-schluessel.neu youtube-schluessel )
+```
+
+**3. Übertragen, starten, prüfen.** Port 8161 muss frei sein. Vor dem Bauen freien Speicher ansehen.
+
+```sh
+pwsh -File spaces/rowboat/deploy/headless/bauen.ps1 -NurVorbilder            # am PC: Kontext, Skill, compose.yml
+ss -ltn | grep ':8161 '                                                      # Mini-PC: keine Ausgabe = frei
+cd ~/rowboat-headless
+docker compose --profile vorbilder up -d --build rowboat-vorbilder
+curl -s http://127.0.0.1:8161/health                                         # {"status":"ok"}
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8161/mcp   # 401 ohne Schlüssel
+docker compose --profile vorbilder logs --tail 20 rowboat-vorbilder
+```
+
+Ohne `--profile vorbilder` startet compose den Dienst nicht. Er liest Schlüssel und Marken nur beim Start: nach einem neuen
+Schlüssel `docker compose --profile vorbilder restart rowboat-vorbilder`, nach einer Änderung an `vorbilder.env`
+`docker compose --profile vorbilder up -d rowboat-vorbilder`. Fehlt `vorbilder.env`, läuft der Dienst ohne Marken und meldet
+„Keine Themen gepflegt.“
+
+**4. Eintrag in Rowboats `config/mcp.json`** (Vorlage `mcp-eintrag.json`). Erst damit gibt es die Werkzeuge im Chat. Das
+Skript setzt den Dienstschlüssel aus der Datei ein und zeigt ihn nicht an:
+
+```sh
+python3 - <<'PY'
+import json, os, pathlib
+h = pathlib.Path.home()
+eintrag = json.loads((h / "rowboat-headless/mcp-eintrag.json").read_text())["rowboat-vorbilder"]
+eintrag["headers"]["Authorization"] = "Bearer " + (h / "rowboat-headless/vorbilder-zugang").read_text().strip()
+ziel = h / "rowboat-data/config/mcp.json"
+cfg = json.loads(ziel.read_text()) if ziel.exists() else {}
+cfg.setdefault("mcpServers", {})["rowboat-vorbilder"] = eintrag
+neu = ziel.with_name(".mcp.json.neu")
+neu.unlink(missing_ok=True)
+with os.fdopen(os.open(neu, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+    json.dump(cfg, f, indent=2)
+os.replace(neu, ziel)
+print("rowboat-vorbilder in mcp.json eingetragen")
+PY
+```
+
+**5. Hintergrund-Aufgabe, zuerst abgeschaltet.** Aus der Vorlage `vorbilder/aufgabe.yaml` wird
+`~/rowboat-data/bg-tasks/vorbilder-suche/task.yaml`; `bauen.ps1` kopiert sie nicht. Eine eingeschaltete Aufgabe könnte sofort
+loslaufen, deshalb steht dort `active: false`. Am PC, in Git Bash:
+
+```sh
+ssh offload-vm 'd=~/rowboat-data/bg-tasks/vorbilder-suche; mkdir "$d" && cat > "$d/task.yaml"' < spaces/rowboat/deploy/headless/vorbilder/aufgabe.yaml
+```
+
+Meldet `mkdir`, dass es den Ordner schon gibt, wird nichts überschrieben. Dann in der App die Aufgabe „Vorbilder-Suche“ einmal
+**von Hand** laufen lassen und nachsehen: Schlusssatz des Laufs, Seiten unter `knowledge/Vorbilder/`, Zahl der Buchungen im
+Konto des Shims (`~/rowboat-headless/budget/`). Erst wenn das passt, schaltet der Betreiber die Aufgabe in der App ein. Sie
+läuft dann um 06:00 und um 16:00 UTC, jeweils mit 20 Minuten Spielraum.
+
+### Wenn etwas nicht stimmt
+
+- **„Die YouTube-Suche ist noch nicht eingerichtet.“** `youtube-schluessel` ist leer oder der Dienst seit dem Eintragen nicht
+  neu gestartet.
+- **„Gerade läuft eine Suche. …“** Von der Suche bis 30 Minuten nach ihrem Ende nimmt der Dienst keine Auswahl an, damit die
+  Aufgabe, die fremde Titel liest, nicht selbst auswählen kann.
+- **„Achtung: seit … keine Suche abgeschlossen“** auf der Seite: Seit mehr als 15 Stunden ist kein Lauf zu Ende gegangen. Den
+  letzten Lauf der Aufgabe in der App ansehen.
+- **„Die Datenablage ist beschädigt und wurde beiseitegelegt.“** Der Dienst konnte `zustand.json` nicht lesen und hat sie in
+  `vorbilder-daten/zustand.json.beschaedigt-<Zeitpunkt>` umbenannt. Bis jemand entscheidet, lehnt er jeden Aufruf ab, auch
+  nach einem Neustart. Es gibt zwei Wege, beide bei gestopptem Dienst
+  (`docker compose --profile vorbilder stop rowboat-vorbilder`, danach `start` statt `stop`):
+  - **Zurücklegen:** die Datei reparieren oder eine heile Kopie nehmen und als `vorbilder-daten/zustand.json` ablegen
+    (uid 1000, 0600). Nummern und Auswahl bleiben.
+  - **Wegräumen und neu anfangen:** Alle Funde sind weg, und **die Nummern beginnen wieder bei 1**. Deshalb muss auch der
+    Ordner `Auswahl` geleert werden, sonst gälte eine alte Auswahl für einen neuen Fund mit derselben Nummer. Offene
+    Auswahlen vorher notieren. Die Befehle verschieben nur, sie löschen nichts:
+
+```sh
+cd ~/rowboat-headless
+alt=vorbilder-daten/alt-$(date -u +%Y%m%d-%H%M%S)
+mkdir "$alt" && mv vorbilder-daten/zustand.json.beschaedigt-* "$alt"/
+[ ! -d ~/rowboat-data/knowledge/Vorbilder/Auswahl ] || mv ~/rowboat-data/knowledge/Vorbilder/Auswahl "$alt"/
+```
+
+### Rückweg
+
+1. Die Aufgabe „Vorbilder-Suche“ in der App abschalten.
+2. Den Eintrag `rowboat-vorbilder` aus `~/rowboat-data/config/mcp.json` nehmen und den Ordner
+   `~/rowboat-data/skills/vorbilder/` entfernen.
+3. `docker compose --profile vorbilder stop rowboat-vorbilder && docker compose --profile vorbilder rm -f rowboat-vorbilder`
+
+Seiten, Auswahl, Datenablage und Schlüsseldateien bleiben liegen, bis der Betreiber sie löscht. Ohne den Dienst räumt niemand
+mehr auf: Angaben von YouTube dürfen höchstens 30 Tage alt werden. Bleibt der Dienst aus, bis dahin `knowledge/Vorbilder/` und
+`vorbilder-daten/` leeren. Die anderen Dienste sind vom Rückweg nicht betroffen.

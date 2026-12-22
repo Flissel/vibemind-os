@@ -53,6 +53,27 @@ def test_auftraege_werkzeug_in_keiner_kanal_freigabeliste():
             assert "video_auftrag_aus_konzept" not in inhalt, datei
 
 
+VORBILDER_WERKZEUGE = ("vorbilder_suchen", "vorbilder_eintragen", "vorbilder_liste", "vorbild_waehlen",
+                       "vorbild_abwaehlen")
+
+
+def test_vorbilder_werkzeuge_in_keiner_freigabeliste():
+    """Die Vorbilder-Suche ist aus Telegram/WhatsApp gesperrt, und keiner ihrer Aufrufe laeuft ohne Pruefung durch."""
+    quelle = (HEADLESS / "vorbilder" / "server.py").read_text(encoding="utf-8")
+    text = KANAL_VORGABE.read_text(encoding="utf-8")
+    vorgabe = text.split("DEFAULT_CHANNEL_READ_ONLY_MCP_TOOLS", 1)[1].split("];", 1)[0]
+    vertraut = KANAL_VORGABE.with_name("vertraute-mcp-werkzeuge.ts").read_text(encoding="utf-8")
+    assert '"vibemind-werkzeuge:github_repos"' in vorgabe and "video_auftrag_aus_konzept" in vertraut
+    for name in VORBILDER_WERKZEUGE:
+        assert f"def {name}(" in quelle, name                      # die Namen stimmen noch
+    for name in ("rowboat-vorbilder", *VORBILDER_WERKZEUGE):
+        assert name not in vorgabe and name not in vertraut, name
+    for datei in HEADLESS.parent.rglob("*.json"):
+        inhalt = datei.read_text(encoding="utf-8")
+        if "readOnlyMcpTools" in inhalt or datei.name.startswith("channels"):
+            assert "vorbild" not in inhalt, datei
+
+
 def test_frontmatter_und_tools():
     fm = _frontmatter()
     assert fm["name"] == "zentrale-werkzeuge"

@@ -12,8 +12,8 @@ GEHEIM = re.compile(r"(key|token|secret|passw|geheim)", re.IGNORECASE)
 
 def dienst(name: str = "rowboat-server") -> dict:
     compose = yaml.safe_load((HEADLESS / "compose.yml").read_text(encoding="utf-8"))
-    assert sorted(compose["services"]) == ["rowboat-auftraege", "rowboat-server", "rowboat-shim", "rowboat-werkzeuge",
-                                        "rowboat-wissen"]
+    assert sorted(compose["services"]) == ["rowboat-auftraege", "rowboat-server", "rowboat-shim", "rowboat-vorbilder",
+                                        "rowboat-werkzeuge", "rowboat-wissen"]
     return compose["services"][name]
 
 
@@ -65,7 +65,8 @@ def _env_dateien(svc: dict) -> list[str]:
 
 
 def test_compose_ohne_geheimnis():
-    for dienstname in ("rowboat-server", "rowboat-shim", "rowboat-wissen", "rowboat-werkzeuge", "rowboat-auftraege"):
+    for dienstname in ("rowboat-server", "rowboat-shim", "rowboat-wissen", "rowboat-werkzeuge", "rowboat-auftraege",
+                       "rowboat-vorbilder"):
         svc = dienst(dienstname)
         for name, wert in umgebung(svc).items():
             assert not GEHEIM.search(name), f"Geheimnis-artiger Name in environment: {name}"
@@ -78,6 +79,7 @@ def test_compose_ohne_geheimnis():
     assert _env_dateien(dienst("rowboat-shim")) == ["./claude-token"]
     assert _env_dateien(dienst("rowboat-werkzeuge")) == ["./werkzeuge.env"]
     assert _env_dateien(dienst("rowboat-auftraege")) == ["./auftraege.env"]
+    assert _env_dateien(dienst("rowboat-vorbilder")) == ["./vorbilder.env"]
 
 
 def test_dockerfile_node22():
@@ -352,11 +354,13 @@ def test_mcp_eintrag_ohne_geheimnis():
     e = json.loads((HEADLESS / "mcp-eintrag.json").read_text(encoding="utf-8"))
     # OHNE Schraegstrich: mcp 1.27 bedient /mcp und leitet /mcp/ per 307 um (rowboat-wissen mit
     # mcp 1.9.4 ist umgekehrt und braucht /mcp/, Teil C 231107b6) - am 26.10. mit TestClient geprueft.
-    # rowboat-auftraege: der Bearer-Kopf ist nur ein Platzhalter; den Wert traegt der Betreiber auf der VM aus der
-    # Datei auftraege-zugang ein (README "Auftraege").
+    # rowboat-auftraege und rowboat-vorbilder: der Bearer-Kopf ist nur ein Platzhalter; den Wert traegt der Betreiber
+    # auf der VM aus der genannten Datei ein (README "Auftraege" und "Vorbilder").
     assert e == {"vibemind-werkzeuge": {"type": "http", "url": "http://127.0.0.1:8150/mcp"},
                  "rowboat-auftraege": {"type": "http", "url": "http://127.0.0.1:8156/mcp",
-                                       "headers": {"Authorization": "Bearer <AUS-DATEI auftraege-zugang>"}}}
+                                       "headers": {"Authorization": "Bearer <AUS-DATEI auftraege-zugang>"}},
+                 "rowboat-vorbilder": {"type": "http", "url": "http://127.0.0.1:8161/mcp",
+                                       "headers": {"Authorization": "Bearer <AUS-DATEI vorbilder-zugang>"}}}
 
 
 def test_dockerignore_haelt_werkzeuge_env_fern():
@@ -443,11 +447,11 @@ def test_auftraege_nur_im_eigenen_profil():
     # I1: ein "docker compose up -d" fuer den ganzen Stapel darf nicht an fehlenden Schluesseldateien scheitern.
     compose = yaml.safe_load((HEADLESS / "compose.yml").read_text(encoding="utf-8"))
     for name, svc in compose["services"].items():
+        assert "rowboat-auftraege" not in (svc.get("depends_on") or []), name
         if name == "rowboat-auftraege":
             assert svc["profiles"] == ["auftraege"]
-        else:
+        elif name != "rowboat-vorbilder":                    # hat sein eigenes Profil, siehe unten
             assert "profiles" not in svc, name
-            assert "rowboat-auftraege" not in (svc.get("depends_on") or []), name
 
 
 def test_auftraege_container_gehaertet():
@@ -570,3 +574,159 @@ def test_auftraege_readme_nennt_reihenfolge_und_einheitliche_dateinamen():
     assert "auftraege-zugang" in eintrag
     assert "auftraege-sales-schluessel" not in compose + eintrag
     assert "auftraege-sales-schluessel" not in abschnitt.replace("(`auftraege-sales-schluessel`)", "")
+
+
+# --- Vorbilder-Suche: Container rowboat-vorbilder --------------------------------------------------------
+
+VORBILDER = HEADLESS / "vorbilder"
+VORBILDER_MODULE = ["server.py", "vorbilder_ablage.py", "vorbilder_seite.py", "vorbilder_themen.py",
+                    "vorbilder_youtube.py"]
+VORBILDER_NUR_AM_ZIEL = ("vorbilder-zugang", "youtube-schluessel", "vorbilder.env")
+
+
+def _einhaengung(quelle: str, ziel: str, nur_lesend: bool) -> dict:
+    return {"type": "bind", "source": quelle, "target": ziel, **({"read_only": True} if nur_lesend else {}),
+            "bind": {"create_host_path": False}}
+
+
+def _vorbilder_server():
+    import importlib.util
+    import sys
+    sys.path.insert(0, str(VORBILDER))
+    spec = importlib.util.spec_from_file_location("vorbilder_server_deploy", VORBILDER / "server.py")
+    modul = importlib.util.module_from_spec(spec)
+    sys.modules["vorbilder_server_deploy"] = modul          # dataclass loest Annotationen ueber sys.modules auf
+    spec.loader.exec_module(modul)
+    return modul
+
+
+def test_vorbilder_dienst_vertrag():
+    svc = dienst("rowboat-vorbilder")
+    assert svc["build"] == "./vorbilder"
+    assert svc["image"] == "rowboat-vorbilder:local"
+    assert svc["network_mode"] == "host"             # der Dienst bindet nur 127.0.0.1 (server.HOST)
+    assert "ports" not in svc
+    assert svc["restart"] == "unless-stopped"
+    assert svc["mem_limit"] == "256m"
+    assert svc["cpus"] == "0.5"
+    assert svc["env_file"] == [{"path": "./vorbilder.env", "required": False}]
+    probe = " ".join(svc["healthcheck"]["test"])
+    assert "http://127.0.0.1:8161/health" in probe and "python3" in probe
+
+
+def test_vorbilder_nur_im_eigenen_profil():
+    compose = yaml.safe_load((HEADLESS / "compose.yml").read_text(encoding="utf-8"))
+    assert compose["services"]["rowboat-vorbilder"]["profiles"] == ["vorbilder"]
+    assert "depends_on" not in compose["services"]["rowboat-vorbilder"]
+    for name, svc in compose["services"].items():
+        assert "rowboat-vorbilder" not in (svc.get("depends_on") or []), name
+
+
+def test_vorbilder_container_gehaertet():
+    svc = dienst("rowboat-vorbilder")
+    assert svc["user"] == "1000:1000"
+    assert svc["read_only"] is True
+    assert svc["cap_drop"] == ["ALL"]
+    assert "cap_add" not in svc and "privileged" not in svc
+    assert svc["security_opt"] == ["no-new-privileges:true"]
+    assert svc["pids_limit"] == 64
+
+
+def test_vorbilder_einhaengungen():
+    # Vom Wissensordner sieht der Dienst nur die Firmenprofile (lesend) und seinen eigenen Ordner.
+    wissen = "/home/debian/rowboat-data/knowledge"
+    assert dienst("rowboat-vorbilder")["volumes"] == [
+        _einhaengung(f"{wissen}/companys", "/firmen", nur_lesend=True),
+        _einhaengung(f"{wissen}/Vorbilder", "/seiten", nur_lesend=False),
+        _einhaengung("./vorbilder-daten", "/ablage", nur_lesend=False),
+        _einhaengung("./vorbilder-zugang", "/schluessel/vorbilder-zugang", nur_lesend=True),
+        _einhaengung("./youtube-schluessel", "/schluessel/youtube-schluessel", nur_lesend=True),
+    ]
+
+
+def test_vorbilder_umgebung_passt_zum_dienst(tmp_path):
+    """Die Umgebung aus compose.yml, mit den Einhaengungen auf Wegwerf-Ordner umgelegt, versteht der Dienst so."""
+    svc, server = dienst("rowboat-vorbilder"), _vorbilder_server()
+    env = umgebung(svc)
+    ziele = {v["target"]: tmp_path / v["target"].strip("/") for v in svc["volumes"]}
+    for ziel, ort in ziele.items():
+        if ziel.startswith("/schluessel/"):
+            ort.parent.mkdir(exist_ok=True)
+            ort.write_text(f"wert-{ort.name}\n", encoding="utf-8")
+        else:
+            ort.mkdir()
+    e = server.einstellungen_aus({n: str(ziele.get(w, w)) for n, w in env.items()}
+                                 | {"VORBILDER_MARKEN": "radhaus=Radhaus"})
+    assert (e.firmen, e.seiten, e.ablage) == (ziele["/firmen"], ziele["/seiten"], ziele["/ablage"])
+    assert (e.zugang, e.youtube_schluessel) == ("wert-vorbilder-zugang", "wert-youtube-schluessel")
+    assert env["VORBILDER_PORT"] == "8161" and e.port == server.PORT_VORGABE == 8161
+    assert server.HOST == "127.0.0.1"
+    # Die Marken stehen nur am Mini-PC: Dieses Repository ist oeffentlich.
+    assert "VORBILDER_MARKEN" not in env
+
+
+def test_vorbilder_dockerfile():
+    text = (VORBILDER / "Dockerfile").read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "FROM python:3.12-slim"
+    # tzdata: Dem schlanken Image fehlen Zeitzonendaten, ZoneInfo("Europe/Berlin") scheiterte schon beim Import.
+    assert re.search(r"^RUN pip install --no-cache-dir mcp==1\.27\.0 tzdata==\d{4}\.\d+$", text, re.M)
+    kopiert = re.findall(r"^COPY (.+) /opt/vorbilder/$", text, re.M)
+    assert [k.split() for k in kopiert] == [VORBILDER_MODULE]
+    assert sorted(p.name for p in VORBILDER.glob("*.py")) == VORBILDER_MODULE
+    assert "USER 1000:1000" in text
+    assert 'CMD ["python3", "/opt/vorbilder/server.py"]' in text
+    befehle = "\n".join(z for z in text.splitlines() if not z.lstrip().startswith("#"))
+    assert not re.search(r"(?i)torch|onnx|transformers|llama|ollama|vllm|anthropic|openai", befehle)
+    assert not re.search(r"(?i)zugang|schluessel|\.env|token\s*=", befehle)
+
+
+def test_dockerignore_haelt_vorbilder_schluessel_fern():
+    zeilen = (HEADLESS / ".dockerignore").read_text(encoding="utf-8").split()
+    for muster in ("vorbilder/", "vorbilder.env", "vorbilder-zugang", "youtube-schluessel", "vorbilder-daten/"):
+        assert muster in zeilen, muster
+
+
+def test_bauen_kopiert_vorbilder_kontext_und_skill():
+    skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
+    assert "[switch]$NurVorbilder" in skript
+    liste = re.search(r"^\$vorbilderDateien = @\((.+)\)$", skript, re.M).group(1)
+    assert [d.strip(" '") for d in liste.split(",")] == ["Dockerfile", *VORBILDER_MODULE]
+    assert skript.index("if ($NurVorbilder)") < skript.index("Invoke-Schritt $Quelle @('npm', 'run', 'deps')")
+    code = re.sub(r"<#.*?#>", "", skript, flags=re.DOTALL)
+    zeilen = [z.strip() for z in code.splitlines() if not z.lstrip().startswith("#")]
+    # Beide Wege (nur Vorbilder, ganzer Server) uebertragen dieselben Dateien und den Skill.
+    kontext = "Invoke-Schritt $vorbilderOrdner (@('scp', '-q') + $vorbilderDateien + @(\"${vmHost}:$basis/vorbilder/\"))"
+    skill = "Invoke-Schritt $vorbilderSkillOrdner @('scp', '-q', 'SKILL.md', \"${vmHost}:$vorbilderSkillZiel/\")"
+    assert zeilen.count(kontext) == 2 and zeilen.count(skill) == 2
+    assert "$vorbilderSkillOrdner = Join-Path $PSScriptRoot 'skills/vorbilder'" in zeilen
+    assert "$vorbilderSkillZiel = '~/rowboat-data/skills/vorbilder'" in zeilen
+    anlegen = [z for z in zeilen if "'ssh'" in z and "$basis/vorbilder" in z]
+    assert len(anlegen) == 2
+    for zeile in anlegen:
+        assert "mkdir -p -m 0700 $basis/vorbilder-daten" in zeile and "$vorbilderSkillZiel" in zeile
+    # Schluessel, Einstellungen und die Aufgabe legt nur der Betreiber am Mini-PC an.
+    for name in (*VORBILDER_NUR_AM_ZIEL, "aufgabe.yaml"):
+        assert not any(name in z for z in zeilen), name
+    for zeile in skript.splitlines():
+        if "up -d" in zeile and "rowboat-vorbilder" in zeile:
+            assert "--profile vorbilder" in zeile, zeile
+
+
+def test_readme_vorbilder():
+    readme = (HEADLESS / "README.md").read_text(encoding="utf-8")
+    teil = readme.split("## Vorbilder `rowboat-vorbilder` (127.0.0.1:8161)", 1)[1].split("\n## ", 1)[0]
+    for wort in ("127.0.0.1:8161/mcp", "knowledge/Vorbilder", "vorbilder-daten", "vorbilder-zugang",
+                 "youtube-schluessel", "vorbilder.env", "VORBILDER_MARKEN", "--profile vorbilder", ".gitignore",
+                 "`Vorbilder/`", "außerhalb", "umask 077", "/health", "401", "ss -ltn | grep ':8161 '", "O_EXCL",
+                 "bg-tasks/vorbilder-suche/task.yaml", "active: false", "Rückweg", "zustand.json.beschaedigt-",
+                 "readOnlyMcpTools", *(f"`{w}`" for w in ("vorbilder_suchen", "vorbilder_eintragen", "vorbilder_liste",
+                                                          "vorbild_waehlen", "vorbild_abwaehlen"))):
+        assert wort in teil, wort
+    # Der Ordner darf erst entstehen, wenn die Versionierung ihn auslaesst; eingeschaltet wird zuletzt.
+    assert teil.index("`Vorbilder/`") < teil.index("mkdir -p") < teil.index("up -d") < teil.index("task.yaml")
+    for zeile in teil.splitlines():
+        if re.search(r"docker compose.*\b(up|stop|rm)\b", zeile) and "rowboat-vorbilder" in zeile:
+            assert "--profile vorbilder" in zeile, zeile
+        if "vorbilder-zugang" in zeile or "youtube-schluessel" in zeile:
+            assert not re.search(r"\bcat\b(?! >)", zeile), zeile
+            assert not re.search(r"\b(echo|printf)\b", zeile) or ">" in zeile, zeile
