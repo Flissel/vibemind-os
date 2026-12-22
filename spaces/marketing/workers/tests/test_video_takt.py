@@ -1,4 +1,6 @@
 """Video-Takt: Zuschnitt eines gesprochenen Satzes an der Lautstaerke, mit festen Raendern und weichen Kanten."""
+from array import array
+
 import pytest
 
 from spaces.marketing.workers import video_takt as vt
@@ -31,9 +33,18 @@ def test_leises_ausklingen_bleibt_drin():
 
 
 def test_kanten_sind_geblendet():
-    z = vt.zuschneiden(stille(0.30) + ton(1.00) + stille(0.30), R)
-    p = vt.pegel(z.daten, R)
-    assert p[0] < 0.012 * z.laut and p[-1] < 0.012 * z.laut
+    # Aufnahme ohne Rand: Die Kanten des Tonstuecks liegen mitten im Ton, nur die Blende macht sie leise.
+    roh = array("h", ton(1.00))
+    s = array("h", vt.zuschneiden(ton(1.00), R).daten)
+    vor, m = round(vt.RAND_VOR_S * R), round(vt.TONBLENDE_S * R)   # 960 Samples Stille davor, 288 Samples Blende
+    stueck = s[vor:vor + len(roh)]
+    assert not any(s[:vor]) and not any(s[vor + len(roh):])
+    # linear ansteigend am Anfang, linear abfallend am Ende, dazwischen unveraendert
+    assert list(stueck[:m]) == [round(roh[k] * k / m) for k in range(m)]
+    assert list(stueck[-m:]) == [round(roh[len(roh) - m + j] * (m - 1 - j) / m) for j in range(m)]
+    assert stueck[m:-m] == roh[m:-m]
+    # ohne Blende laege an beiden Kanten voller Ton an (Probe, dass der Fall die Blende wirklich braucht)
+    assert max(abs(x) for x in roh[:m]) > 4000 and max(abs(x) for x in roh[-m:]) > 4000
 
 
 # eigene Namen: aus den Bytes gebaute Test-Namen sprengen unter Windows die Laenge einer Umgebungsvariable

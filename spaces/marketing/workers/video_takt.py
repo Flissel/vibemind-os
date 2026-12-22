@@ -88,7 +88,8 @@ def laut(p: list[float]) -> float:
 
 
 def _blenden(s: array, rate: int) -> None:
-    # linear an beiden Kanten; ist das Stueck kuerzer als zwei Blenden, teilen sie es sich
+    # linear an beiden Kanten des aus der Aufnahme geschnittenen Stuecks, vor dem Auffuellen mit Stille (an
+    # angefuegter Stille waere sie wirkungslos); ist das Stueck kuerzer als zwei Blenden, teilen sie es sich
     m = min(round(TONBLENDE_S * rate), len(s) // 2)
     for k in range(m):
         s[k] = round(s[k] * k / m)
@@ -96,7 +97,8 @@ def _blenden(s: array, rate: int) -> None:
 
 
 def zuschneiden(daten: bytes, rate: int) -> Zuschnitt:
-    """Schneidet einen Satz an der Lautstaerke zu (Regeln im Modul-Docstring). TaktFehler ohne Sprache."""
+    """Schneidet einen Satz an der Lautstaerke zu (Regeln im Modul-Docstring). TaktFehler ohne Sprache.
+    Die Blende liegt auf dem aus der Aufnahme geschnittenen Stueck, bevor fehlender Rand als Stille angefuegt wird."""
     p = pegel(daten, rate)
     wert = laut(p)
     if wert < LAUT_MIN:
