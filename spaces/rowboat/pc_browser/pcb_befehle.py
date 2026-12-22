@@ -187,6 +187,26 @@ def _goto_pruefen(text: str) -> tuple[str, str]:
     return ziel, f"goto {neu}"
 
 
+# Wörter, die in einem Lese-Befehl nach dem ersten Wort nie stehen dürfen: alles, was klickt, tippt oder gesperrt ist.
+_NICHT_IM_LESEN = frozenset(w for w, k in KLASSEN.items() if k in ("handeln", "gesperrt"))
+_MAX_SCHALTER_ZEICHEN = 20
+
+
+def _lesen_pruefen(text: str) -> None:
+    """Lehnt in einem Befehl der Klasse ``lesen`` jedes weitere Wort ab, das handelt, gesperrt ist oder ein Schalter ist.
+
+    Vorläufig streng, bis die Befehlssprache am Programm geprüft ist (Schritt 2): ``find``, ``get`` und ``snapshot``
+    könnten dort Unterbefehle oder Schalter annehmen, die klicken oder tippen. Die Meldung nennt nur ein Wort aus der
+    festen Liste oder einen Schalter, gekürzt auf höchstens ``_MAX_SCHALTER_ZEICHEN`` Zeichen.
+    """
+    for teil in text.split()[1:]:
+        klein = teil.lower()
+        if klein in _NICHT_IM_LESEN:
+            raise Abgelehnt(f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {klein}.")
+        if teil.startswith("-"):
+            raise Abgelehnt(f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {teil[:_MAX_SCHALTER_ZEICHEN]}.")
+
+
 def einordnen(befehle: object, zweck: object) -> tuple[list[Befehl], str]:
     """Prüft Befehle und Zweck; gibt die eingeordneten Befehle und den bereinigten Zweck zurück."""
     if not isinstance(befehle, list) or not befehle:
@@ -223,6 +243,8 @@ def einordnen(befehle: object, zweck: object) -> tuple[list[Befehl], str]:
         ziel = None
         if klasse == "oeffnen":
             ziel, text = _goto_pruefen(text)
+        elif klasse == "lesen":
+            _lesen_pruefen(text)
         ergebnis.append(Befehl(text=text, wort=wort, klasse=klasse, ziel=ziel))
     return ergebnis, zweck_text
 

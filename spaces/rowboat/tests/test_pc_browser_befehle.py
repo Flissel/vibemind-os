@@ -30,6 +30,33 @@ def test_gesperrt_und_unbekannt(wort):
     assert e.value.meldung == f"Dieser Befehl ist über die Brücke nicht erlaubt: {wort.split()[0]}."
 
 
+# --- Schlusswelle B: Lese-Befehle dürfen nichts auslösen ----------------------------------------------------------
+
+@pytest.mark.parametrize("befehl, wort", [
+    ("find Anmelden click", "click"), ("get text --all", "--all"), ("snapshot -i", "-i"), ("FIND x CLICK", "click"),
+    ("find a eval", "eval"), ("get title Tab", "tab"), ("find x Fill", "fill"),
+    ("find x -" + "y" * 40, "-" + "y" * 19),
+])
+def test_lese_befehl_mit_handeln_gesperrt_oder_schalter_abgelehnt(befehl, wort):
+    with pytest.raises(Abgelehnt) as e:
+        einordnen([befehl], "z")
+    assert e.value.meldung == f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {wort}."
+    assert len(wort) <= 20
+
+
+@pytest.mark.parametrize("befehl", ["find role button", "find Preis", "get title", "snapshot", "find a-b",
+                                    "find Klick-Zähler"])
+def test_lese_befehl_ohne_solche_woerter_erlaubt(befehl):
+    assert einordnen([befehl], "z")[0][0].klasse == "lesen"
+
+
+def test_handeln_und_goto_bleiben_wie_bisher():
+    assert einordnen(["click 3 --force"], "z")[0][0].klasse == "handeln"
+    with pytest.raises(Abgelehnt) as e:
+        einordnen(["goto https://example.org --flag"], "z")
+    assert e.value.meldung == "goto erlaubt genau eine Adresse ohne Leerraum."
+
+
 @pytest.mark.parametrize("befehle", [None, "snapshot", [], ["snapshot"] * 11, [1], [""], ["   "],
                                      ["x" * 2001], ["snapshot\neval 1"], ["snapshot\r"], ["get\ttitle\x00"]])
 def test_form_abgelehnt(befehle):
