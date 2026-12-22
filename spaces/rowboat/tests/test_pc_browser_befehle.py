@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pc_browser"))
 
-from pcb_befehle import MAX_ROH_ZEICHEN, Abgelehnt, ausblenden, einordnen, kuerzen  # noqa: E402
+from pcb_befehle import MAX_ROH_ZEICHEN, Abgelehnt, ausblenden, einordnen, ip_ist_lokal, kuerzen  # noqa: E402
 
 WERT = "A1b2C3d4E5f6G7h8I9j0K1l2M3"
 
@@ -103,6 +103,36 @@ def test_goto_oeffentliche_ziele_erlaubt(adresse, ziel):
     assert einordnen([f"goto {adresse}"], "z")[0][0].ziel == ziel
 
 
+@pytest.mark.parametrize("adresse", [
+    "http://drucker.local/", "http://nas.lan/", "http://dienst.internal/", "http://fritz.box/", "http://x.fritz.box/",
+    "http://geraet.ts.net/", "http://router.home.arpa/", "http://a.localdomain/", "http://wiki.intranet/",
+    "http://pc.home/", "http://srv.corp/", "http://[2002:a00:1::1]/",
+])
+def test_goto_interne_namen_abgelehnt(adresse):
+    with pytest.raises(Abgelehnt) as e:
+        einordnen([f"goto {adresse}"], "z")
+    assert e.value.meldung == "Diese Adresse ist über die Brücke nicht erlaubt."
+
+
+@pytest.mark.parametrize("adresse", [
+    "https://localnews.example.org/", "https://example.land/", "https://homepage.example.org/",
+    "https://corporate.example.org/", "https://box.example.org/",
+])
+def test_goto_aehnliche_namen_erlaubt(adresse):
+    assert einordnen([f"goto {adresse}"], "z")[0][0].klasse == "oeffnen"
+
+
+@pytest.mark.parametrize("adresse, lokal", [
+    ("93.184.216.34", False), ("2606:2800:220:1:248:1893:25c8:1946", False), ("10.0.0.1", True),
+    ("127.0.0.1", True), ("::1", True), ("::ffff:10.0.0.1", True), ("2002:0a00:0001::1", True),
+    ("2002:5db8:d822::1", False), ("64:ff9b::a00:1", True), ("64:ff9b::5db8:d822", False),
+    ("2001:0:4136:e378:8000:63bf:f5ff:fffe", True), ("100.64.0.1", True), ("kein-ip", True), ("", True),
+    ("[::1]", True), ("010.0.0.1", True),
+])
+def test_ip_ist_lokal(adresse, lokal):
+    assert ip_ist_lokal(adresse) is lokal
+
+
 @pytest.mark.parametrize("zeichen", ["\u202e", "\u200b", "\u2028", "\u2029", "\n", "\x85", "\ufeff"])
 def test_unsichtbare_zeichen_abgelehnt(zeichen):
     with pytest.raises(Abgelehnt):
@@ -165,6 +195,26 @@ def test_ausblenden_url_zugang_jede_laenge(laenge):
     assert ausblenden("https://example.org:8080/x") == "https://example.org:8080/x"
 
 
+@pytest.mark.parametrize("trenner", [",", "/a?next=", ";", "|"])
+def test_ausblenden_url_zugang_nach_url_mit_port(trenner):
+    wort = "p1" * 6
+    roh = f"https://example.org:8080{trenner}https://nutzer:{wort}@example.org/"
+    assert ausblenden(roh) == f"https://example.org:8080{trenner}https://[ausgeblendet]@example.org/"
+
+
+@pytest.mark.parametrize("laenge", [600, 5000])
+def test_ausblenden_jwt_mit_langem_kopf(laenge):
+    jwt = "ey" + "J" + ("a1" * laenge)[:laenge] + ".eyJzdWIiOiIxIn0.abc_DEF-123"
+    assert ausblenden(f"x {jwt} y") == "x [ausgeblendet] y"
+    assert ausblenden(f"x_{jwt}.weiter y") == "x_[ausgeblendet].weiter y"
+
+
+@pytest.mark.parametrize("text", ["www.example.org", "Version 1.2.3", "a.b.c", "keyJar.bb.cc", "eyJ.a.b",
+                                  "datei_eyJx.tar.gz"])
+def test_ausblenden_punkte_ohne_jwt_bleiben(text):
+    assert ausblenden(text) == text
+
+
 FEINDLICH = {
     "a": lambda: "a" * 2_000_000,
     "schema": lambda: "a://" * 500_000,
@@ -174,6 +224,9 @@ FEINDLICH = {
     "jwt": lambda: "eyJ" * 700_000,
     "jwt_unterstrich": lambda: "_eyJ" * 500_000,
     "jwt_nutzlast": lambda: "_eyJaa" * 100 + "." + "a" * 2_000_000,
+    "jwt_viele_teile": lambda: "eyJaa." * 400_000,
+    "punkte": lambda: "a." * 1_000_000,
+    "zugang_viele_ports": lambda: "https://example.org:8080|" * 100_000,
     "gh_unterstrich": lambda: "_ghp_" * 400_000,
     "zugang": lambda: "nutzer:" * 300_000 + "@",
     "zugang_nutzer_lang": lambda: "a://" + "u" * 2_000_000,

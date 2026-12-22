@@ -74,17 +74,47 @@ _ZAHL_TEIL = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)")
 
 _NICHT_ERLAUBT = "Diese Adresse ist über die Brücke nicht erlaubt."
 _GETEILTER_BEREICH = ipaddress.IPv4Network("100.64.0.0/10")
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+# Namen, die üblicherweise ins eigene oder ein privates Netz zeigen (gleich oder mit Punkt davor).
+_INTERNE_ENDUNGEN = ("localhost", "local", "localdomain", "internal", "intranet", "lan", "home", "home.arpa", "corp",
+                     "fritz.box", "ts.net")
+
+
+def _eingebettete_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """IPv4 in IPv6 (mapped, 6to4, Teredo-Client, NAT64); sonst ``None``."""
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    if ip.teredo is not None:
+        return ip.teredo[1]
+    if ip in _NAT64:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFF_FFFF)
+    return None
 
 
 def _ip_ist_lokal(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Stufe 1: nur öffentliche Ziele. Lokal, privat, link-lokal, unbestimmt, Multicast, reserviert, 100.64/10."""
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        return _ip_ist_lokal(ip.ipv4_mapped)
+    if isinstance(ip, ipaddress.IPv6Address):
+        v4 = _eingebettete_ipv4(ip)
+        if v4 is not None:
+            return _ip_ist_lokal(v4)
     if isinstance(ip, ipaddress.IPv4Address) and ip in _GETEILTER_BEREICH:
         return True
     return (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_unspecified or ip.is_multicast
             or ip.is_reserved or not ip.is_global
             or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local))
+
+
+def ip_ist_lokal(adresse: str) -> bool:
+    """True, wenn ``adresse`` keine öffentliche IP-Adresse ist; auch, wenn es gar keine gültige IP-Adresse ist."""
+    if not isinstance(adresse, str):
+        return True
+    try:
+        ip = ipaddress.ip_address(adresse)
+    except ValueError:
+        return True
+    return _ip_ist_lokal(ip)
 
 
 def _rechner_pruefen(rechner: str) -> tuple[str, str]:
@@ -115,7 +145,7 @@ def _rechner_pruefen(rechner: str) -> tuple[str, str]:
     if not all(_LDH_TEIL.fullmatch(teil) for teil in teile):
         raise Abgelehnt("goto: Der Rechnername ist ungültig.")
     # Namen ohne Punkt lösen nur im eigenen Netz auf; ``localhost`` zeigt immer auf den PC selbst.
-    if len(teile) < 2 or rechner == "localhost" or rechner.endswith(".localhost"):
+    if len(teile) < 2 or any(rechner == e or rechner.endswith("." + e) for e in _INTERNE_ENDUNGEN):
         raise Abgelehnt(_NICHT_ERLAUBT)
     return rechner, rechner
 
@@ -222,18 +252,22 @@ _BEKANNTE_FORMEN = [
     re.compile(_VORN + r"xox[A-Za-z]-[A-Za-z0-9\-]{10,}"),
     re.compile(_VORN + r"AKIA[0-9A-Z]{16}(?![0-9A-Z])"),
     re.compile(_VORN + r"AIza[0-9A-Za-z_\-]{30,}"),
-    # JWT: drei base64url-Teile mit Punkten, der Kopf beginnt mit ``eyJ``. Der Kopf ist auf 512 Zeichen begrenzt,
-    # weil ``_eyJ_eyJ…`` sonst bei jedem Ansatz bis ans Ende des Laufs liefe.
-    re.compile(_VORN + r"eyJ[A-Za-z0-9_\-]{2,512}\.[A-Za-z0-9_\-]{2,}\.[A-Za-z0-9_\-]*"),
 ]
+# JWT: ein ganzer Lauf aus base64url-Zeichen und Punkten, der ``eyJ`` enthält, wird einmal gelesen (der Rückblick
+# schließt alle Lauf-Zeichen aus, also kein zweiter Ansatz im selben Lauf); ``_jwt_ersetzen`` sucht darin
+# ``eyJ…`` Punkt Teil Punkt Teil. So gibt es keine Längengrenze für den Kopf und trotzdem lineare Laufzeit.
+_JWT_LAUF = re.compile(r"(?<![A-Za-z0-9_.\-])[A-Za-z0-9_.\-]*?eyJ[A-Za-z0-9_.\-]*")
+_JWT_KOPF = re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_\-]{2}")
 # ``Bearer <wert>`` mit beliebigem Leerraum dazwischen; „Bearer Bearer <wert>“ springt auf das zweite „Bearer“.
 # Länge und Ziffer prüft ``_bearer_ersetzen``, damit „Bearer authentication“ bleibt.
 _BEARER = re.compile(r"(?i)(\bbearer\s+)(?!bearer\b)([A-Za-z0-9_\-+/=.~]+)")
-# ``schema://nutzer:wort@``: das Wort bis 4096 Zeichen in Gruppe 3, ein längeres läuft in Gruppe 4 weiter und wird
-# dann auf jeden Fall ausgeblendet. Nutzer und Wort enden an ``:`` bzw. ``/``, ``@`` oder Leerraum, so dass sich
-# die Läufe zweier Ansätze nicht überlappen.
+# ``schema://nutzer:wort@``. Ohne ``@`` nach dem Wort trifft das Muster nur das Schema, die Suche geht direkt
+# dahinter weiter; so kann ``host:port,https://nutzer:wort@…`` den zweiten Zugang nicht verschlucken. Ein Wort über
+# 4096 Zeichen wird auch ohne ``@`` ausgeblendet. Nutzer und Wort enden an ``:`` bzw. ``/``, ``@`` oder Leerraum,
+# und jeder Ansatz braucht ``://``; die Läufe zweier Ansätze überlappen sich also nicht.
 _URL_ZUGANG = re.compile(
-    r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]{0,30}://)([^/\s@:]+):([^/\s@]{1,4096})([^/\s@]*)"
+    r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]{0,30}://)"
+    r"(?:([^/\s@:]+):(?:[^/\s@]{1,4096}(?=@)|[^/\s@]{4097}[^/\s@]*))?"
 )
 
 _WERT_ZEICHEN = r"A-Za-z0-9_\-+/=."
@@ -256,10 +290,24 @@ def _bearer_ersetzen(treffer: re.Match[str]) -> str:
 
 
 def _zugang_ersetzen(treffer: re.Match[str]) -> str:
-    folgt_at = treffer.string.startswith("@", treffer.end())
-    if folgt_at or treffer.group(4):
-        return treffer.group(1) + AUSGEBLENDET
-    return treffer.group(0)
+    if treffer.group(2) is None:
+        return treffer.group(0)
+    return treffer.group(1) + AUSGEBLENDET
+
+
+def _jwt_ersetzen(treffer: re.Match[str]) -> str:
+    teile = treffer.group(0).split(".")
+    aus: list[str] = []
+    i = 0
+    while i < len(teile):
+        kopf = _JWT_KOPF.search(teile[i])
+        if kopf is not None and i + 2 < len(teile) and len(teile[i + 1]) >= 2:
+            aus.append(teile[i][: kopf.start()] + AUSGEBLENDET)
+            i += 3
+        else:
+            aus.append(teile[i])
+            i += 1
+    return ".".join(aus)
 
 
 def _wert_ersetzen(treffer: re.Match[str]) -> str:
@@ -274,6 +322,7 @@ def ausblenden(text: str) -> str:
     text = text[:MAX_ROH_ZEICHEN]
     for form in _BEKANNTE_FORMEN:
         text = form.sub(AUSGEBLENDET, text)
+    text = _JWT_LAUF.sub(_jwt_ersetzen, text)
     text = _BEARER.sub(_bearer_ersetzen, text)
     text = _URL_ZUGANG.sub(_zugang_ersetzen, text)
 
