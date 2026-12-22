@@ -123,6 +123,8 @@ def test_fremder_text_beginnt_nie_eine_zeile():
     ("a\tb\r\n  c\u2028d", "a b c d"),
     ("a\u200b\u200e\u2066b\x07\x1b", "ab"),
     ("Familie \U0001f468\u200d\U0001f467", "Familie \U0001f468\u200d\U0001f467"),     # ZWJ haelt das Bildzeichen
+    ("a\ud800b\udfffc\ue000d", "abcd"),                # halbe Zeichen und solche ohne vereinbarte Bedeutung
+    ("neu \U0001fae8", "neu \U0001fae8"),              # Unicode 15, aelteren Python-Staenden unbekannt
     ("*a* _b_ `c` ~d~ #", r"\*a\* \_b\_ \`c\` \~d\~ \#"),
     ("a|b\\|c", r"a\|b\\\|c"),
     ("<b> &lt; &", r"&lt;b\> \&lt; \&"),
@@ -132,6 +134,18 @@ def test_fremder_text_beginnt_nie_eine_zeile():
 ])
 def test_titel_sicher(titel, sicher):
     assert titel_sicher(titel) == sicher
+
+
+@pytest.mark.parametrize("einbettbar", [True, False])
+def test_halbe_zeichen_verhindern_die_seite_nicht(einbettbar):
+    """Ein einzelnes Surrogat laesst sich nicht als UTF-8 schreiben; an jeder Stelle fremden Textes faellt es weg."""
+    halb = "a\ud800b"
+    stand = replace(STAND, saetze=[(halb, 1)], ausgelassen=[halb], grund=halb)
+    fremd = {"titel": halb, "kanal": halb, "thema": halb, "grund": halb, "id": halb, "einbettbar": einbettbar}
+    for funde in ([fund(**fremd)], []):
+        s = seite_bauen(funde, stand, JETZT)
+        assert s.encode("utf-8").decode("utf-8") == s
+    assert "## Nr. 1 · ab\n" in seite_bauen([fund(**fremd)], stand, JETZT)
 
 
 def test_ohne_titel_und_kanal():

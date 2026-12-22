@@ -26,6 +26,7 @@ FENSTER = timedelta(minutes=20)
 FENSTER_ENDEN = (time(6, 20, tzinfo=UTC), time(16, 20, tzinfo=UTC))
 
 _VERBINDER = "\u200c\u200d"          # halten Schriftzeichen und Bildzeichen zusammen, anders als die uebrigen aus Cf
+_WEG = ("Cc", "Cf", "Cs", "Co")      # nicht Cn: Darunter fallen Bildzeichen, die neuer sind als dieses Python
 _ENTWERTEN = re.compile(r"[\\`*_~#|>&()\[\]{}]")
 _ZEILENANFANG = re.compile(r"^(\d+(?=\.)|(?=[-+=]))")
 _DOPPELKLAMMER = re.compile(r"\\\[(?=\\\[)")
@@ -55,12 +56,14 @@ def seite_bauen(funde: list[Fund], stand: Stand, jetzt: datetime) -> str:
 def titel_sicher(titel: str) -> str:
     r"""Fremder Text als eine Zeile, die im Editor genau so zu lesen ist und nichts ausloest.
 
-    Steuer- und Richtungszeichen fallen weg, Leerraum wird ein Leerzeichen, Markdown-Zeichen bekommen ein ``\``.
+    Steuer- und Richtungszeichen fallen weg, ebenso halbe Zeichen (einzelne Surrogate), an denen das Schreiben der
+    Datei scheiterte, und solche ohne vereinbarte Bedeutung. Leerraum wird ein Leerzeichen, Markdown-Zeichen bekommen
+    ein ``\``.
     ``<`` wird ``&lt;``, weil der Editor HTML ausfuehrt. Zwischen zwei ``[`` kommt ein leerer Kommentar: Notizverweise
     ersetzt der Editor erst nach dem Aufloesen der ``\``, sonst wuerde aus ``[[Name]]`` trotzdem einer.
     """
     text = "".join(" " if z.isspace() else z for z in titel
-                   if z.isspace() or z in _VERBINDER or unicodedata.category(z) not in ("Cc", "Cf"))
+                   if z.isspace() or z in _VERBINDER or unicodedata.category(z) not in _WEG)
     text = _ENTWERTEN.sub(r"\\\g<0>", " ".join(text.split())).replace("<", "&lt;")
     return _DOPPELKLAMMER.sub(r"\\[<!---->", _ZEILENANFANG.sub(r"\1\\", text))
 
@@ -112,7 +115,7 @@ def _eintrag(fund: Fund) -> str:
 
 def _ansehen(v: Video) -> str:
     """Einbettungsblock nach ``EmbedBlockSchema`` (packages/shared/src/blocks.ts), sonst ein Verweis."""
-    adresse = f"https://www.youtube.com/watch?v={quote(v.id, safe='')}"
+    adresse = f"https://www.youtube.com/watch?v={quote(v.id, safe='', errors='replace')}"
     if not v.einbettbar:
         return f"[Video bei YouTube ansehen]({adresse})"
     return f"```embed\n{json.dumps({'provider': 'youtube', 'url': adresse})}\n```"
