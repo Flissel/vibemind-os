@@ -75,6 +75,14 @@ _THEMA_TRENNER = ":;,.-–—·/ \t\r\n"
 FORMATE = ("quer", "hoch")
 MASSE = {"quer": (1920, 1080), "hoch": (1080, 1920)}
 HOCH_VORLAGEN = ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar", "clipszene")
+# Stichpunkte hochkant neben der grossen Figur (Nachbesserung 22.12.2026): dort ist der Platz am engsten
+# (_HOEHE["hoch_gross"]); mit bis zu fuenf Punkten zu 80 Zeichen sanken die Punkte auf rund 31 px. Hochkant mit
+# grosser Figur verlangt bild_pruefen darum hoechstens HOCH_GROSS_PUNKTE_MAX Punkte zu je HOCH_GROSS_PUNKT_MAX
+# Zeichen (die Ueberschrift bleibt bei ZEILE_MAX). So bleibt die Dichte bei jedem erlaubten Text ab 0,72; als
+# Rueckhalt lehnt die Pruefung einen Text ab, der dort nur unter HOCH_GROSS_DICHTE_MIN passt (Punkte 64 px * --k,
+# also nie unter 44 px). Quer und hochkant ohne grosse Figur gelten die Grenzen wie bisher.
+HOCH_GROSS_PUNKTE_MAX, HOCH_GROSS_PUNKT_MAX = 3, 30
+HOCH_GROSS_DICHTE_MIN = 0.70
 # Schritte, die das ganze Bild fuellen (22.12.2026): sie tragen die Klasse vollschritt und liegen mit deckendem Grund
 # ueber Kopfzeile, Schild, Stufenanzeige und Figur des Rahmens (vollbild.css); ohne Deko des Layouts, das Logo der Marke
 # steht als ecklogo im Schritt. Das Schlagwort (Bildszene, Avatar-Szene, Clip-Szene) hat hoechstens SCHLAGWORT_MAX
@@ -258,10 +266,11 @@ def _felder(schritt: dict) -> dict:
     return {**basis, **nested} if isinstance(nested, dict) else basis
 
 
-def bild_pruefen(bild: dict, saetze: int, format: str = "quer") -> list[str]:
+def bild_pruefen(bild: dict, saetze: int, format: str = "quer", figur_gross: bool = False) -> list[str]:
     """Fehlersaetze zum Bildplan; leer = gut. Hochkant (format="hoch") ist jede Vorlage ausserhalb HOCH_VORLAGEN
     ein Fehler, ebenso die freiwilligen Felder `mehr` und `bilder` (Karte und aufploppende Bilder haben dort keinen
-    Platz und laegen ueber dem Inhalt)."""
+    Platz und laegen ueber dem Inhalt). Hochkant mit `figur_gross` (die Szene zeigt die grosse Figur) gelten fuer
+    Stichpunkte die engeren Grenzen aus _gross_hoch_fehler; quer zaehlt `figur_gross` nicht."""
     schritte = bild.get("schritte") if isinstance(bild, dict) else None
     if not isinstance(schritte, list) or not SCHRITTE_MIN <= len(schritte) <= SCHRITTE_MAX:
         return [f"Ein Bild braucht {SCHRITTE_MIN} bis {SCHRITTE_MAX} Schritte."]
@@ -287,7 +296,30 @@ def bild_pruefen(bild: dict, saetze: int, format: str = "quer") -> list[str]:
         if format == "hoch":
             fehler += [f"Schritt {i + 1}, {s['vorlage']}: {feld} gibt es im Hochformat nicht"
                        for feld in ("mehr", "bilder") if feld in _felder(s)]
-        fehler += [f"Schritt {i + 1}, {m}" for m in _felder_fehler(s["vorlage"], _felder(s))]
+        eigene = _felder_fehler(s["vorlage"], _felder(s))
+        if format == "hoch" and figur_gross and s["vorlage"] == "stichpunkte":
+            eigene += _gross_hoch_fehler(_felder(s), not eigene)
+        fehler += [f"Schritt {i + 1}, {m}" for m in eigene]
+    return fehler
+
+
+def _gross_hoch_fehler(f: dict, sonst_gut: bool) -> list[str]:
+    """Stichpunkte hochkant neben der grossen Figur: hoechstens HOCH_GROSS_PUNKTE_MAX Punkte zu je
+    HOCH_GROSS_PUNKT_MAX Zeichen; passt der Text danach (und ohne andere Fehler) nur mit einer Dichte unter
+    HOCH_GROSS_DICHTE_MIN, ist auch das ein Fehler. Die Saetze sagen dem Textmodell, was es kuerzen soll."""
+    punkte = f.get("punkte") if isinstance(f.get("punkte"), list) else []
+    grund = "neben der grossen Figur passt hochkant weniger Text"
+    fehler = []
+    if len(punkte) > HOCH_GROSS_PUNKTE_MAX:
+        fehler.append(f"stichpunkte: {grund}, hoechstens {HOCH_GROSS_PUNKTE_MAX} Punkte "
+                      f"(statt {len(punkte)}); fasse Punkte zusammen oder lass welche weg")
+    zu_lang = [p for p in punkte if isinstance(p, str) and len(p) > HOCH_GROSS_PUNKT_MAX]
+    if zu_lang:
+        fehler.append(f"stichpunkte: {grund}, jeder Punkt hat hoechstens {HOCH_GROSS_PUNKT_MAX} Zeichen "
+                      f"({len(max(zu_lang, key=len))} statt hoechstens {HOCH_GROSS_PUNKT_MAX} Zeichen); kuerze "
+                      f"{'die Punkte' if len(zu_lang) > 1 else 'den Punkt'}")
+    if not fehler and sonst_gut and _dichte("stichpunkte", f, 0, "hoch_gross") < HOCH_GROSS_DICHTE_MIN:
+        fehler.append(f"stichpunkte: {grund}, der Text wird hier zu klein; kuerze die Ueberschrift und die Punkte")
     return fehler
 
 
