@@ -793,6 +793,21 @@ Datenquelle an. Für Stufe 2 heißt das (Auslegung dieser Arbeit, wo nichts ande
 - R7. **Versuche.** Je Szene und Runde zwei Versuche (ein Nachbessern), für Konzept und Gliederung drei. Danach hält
   der Lauf an und nennt den Satz. Der Prüfer kann jede Szene genau einmal zurückgeben.
 - R8. **Neuer Weg wartet.** Gebaut wird nur, wenn der Werkbank-Arbeiter nicht antwortet, weil er aus ist, oder wenn
-  sein letzter Durchlauf höchstens 75 s alt ist und nichts zu tun hatte, und wenn mindestens 3 GB Speicher frei sind.
+  sein letzter Durchlauf höchstens 45 s alt ist und nichts zu tun hatte, und wenn mindestens 3 GB Speicher frei sind.
+  (Zuerst standen hier 75 s. Der Arbeiter meldet sich am Ende eines Durchlaufs und ruht dann 30 s; eine ältere Meldung
+  heißt also, dass er wohl schon wieder arbeitet.)
 - R9. **Der Rahmen** (Kopfzeile, Figur, Schild) ist im neuen Weg immer an, denn so misst ihn die Bildprüfung. Die Figur
   kommt aus dem Setup der Marke.
+
+Beim Bauen kamen am 22.12. dazu (Auslegung dieser Arbeit):
+
+- R10. **Mehr Aufrufe für einen Lauf.** Hält ein Lauf an seinem Deckel, gibt der Betreiber der betroffenen Rolle mit
+  `fortsetzen --deckel-plus` 1 bis 50 Aufrufe dazu. Sonst hinge bezahlte Arbeit fest. Die Tagesgrenze (K10) bleibt.
+- R11. **Ohne Zeile im Budget keine Sitzung.** Nennt das Budget einen der beiden Agenten nicht oder ist es nicht lesbar,
+  beginnt kein echter Lauf, denn seine Aufrufe zählte niemand.
+- R12. **Genannter Skill braucht die Ablage.** Nennt der Auftrag einen Skill und fehlt `VIDEO_SKILL_ABLAGE`, beginnt der
+  Lauf nicht, auch nicht trocken. Bei freier Wahl läuft er ohne Skill und sagt das vorher.
+- R13. **Vermerk für eine offene Sitzung.** Vor jeder Sitzung steht sie als `sitzung_offen` im Stand, danach mit PID.
+  Stirbt das Programm, startet der nächste Aufruf nichts, solange Hermes noch läuft, und zählt danach die Aufrufe nach.
+- R14. **Halt „nichts gebucht“.** Endet eine Sitzung normal, ohne dass das Budget für ihren Agenten etwas gebucht hat,
+  hält der Lauf. Sonst liefe ein falsch verbundener Zugang ungezählt weiter.
