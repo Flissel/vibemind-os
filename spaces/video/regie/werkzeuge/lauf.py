@@ -67,7 +67,10 @@ MINUTEN_MIN, MINUTEN_MAX = 3, 5
 
 WARTEN_S = 10.0         # so lange wartet eine Aenderung am Stand oder eine Protokollzeile auf die Sperre
 TAKT_S = 0.05
-ZUGRIFF_S = 2.0         # so lange gilt ein verweigerter Zugriff als kurze Ueberschneidung (nur Windows kennt sie)
+# So lange gilt ein verweigerter Zugriff als kurze Ueberschneidung (nur Windows kennt sie). Der Rechner ist oft
+# ausgelastet: 2 s reichten dann nicht immer, und ein Lauf darf nicht enden, weil ein anderer Prozess stand.json kurz
+# offen haelt.
+ZUGRIFF_S = 10.0
 
 BELEGT = "Dieser Lauf wird gerade bearbeitet."
 
