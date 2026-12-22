@@ -215,6 +215,12 @@ class Dienst:
         if kind is None:
             return _aus("nicht_eingerichtet", _NICHT_EINGERICHTET)
 
+        # Ist der Arbeits-Tab mit seinem Kindprozess seit dem letzten Aufruf verschwunden, erfährt das die
+        # Erlaubnis-Stelle VOR der Entscheidung: sonst gälte eine Freigabe für einen Ort, an dem kein Tab mehr steht.
+        if self._tab_offen and not (kind.laeuft() and kind.starts == self._tab_start):
+            self._tab_offen = False
+            self._tab_unbekannt()
+
         # Die Bestätigung wird nicht verkürzt (das Fenster hat seine eigene Frist); der Rest wird danach geprüft.
         entscheid = self._erlaubnis.entscheiden(liste, zweck_text)
         if not entscheid.erlaubt:
