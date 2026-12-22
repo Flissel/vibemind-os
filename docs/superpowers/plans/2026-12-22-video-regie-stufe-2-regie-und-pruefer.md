@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Neuer Code nur unter `spaces/video/regie/werkzeuge/`, `spaces/video/regie/profile/video-regie/`, `spaces/video/regie/profile/video-pruefer/`, Tests nur `spaces/video/tests/test_regie_werkzeug_*.py` und `spaces/video/tests/regie_werkzeug_hilfe.py`. Ausnahmen, die ein Task ausdrücklich nennt. `spaces/marketing/**`, `spaces/rowboat/**`, `spaces/video/laura/**` und `skills/muster/**` werden nie geändert.
-- Kein Test und kein Schritt ruft ein echtes Modell, Hermes, ElevenLabs, Higgsfield, den Sprech-Dienst oder die Marketing-API auf. Tests spritzen Bausteine ein und schreiben nur nach `tmp_path`; keiner liest `E:\video-skills`, `.env` oder echte Tageszähler.
+- Kein Test und kein Schritt ruft ein echtes Modell, Hermes, ElevenLabs, Higgsfield, den Sprech-Dienst oder die Marketing-API auf. Tests spritzen Bausteine ein und schreiben nur nach `tmp_path`; keiner liest die echte Skill-Ablage (`<ablage>`), `.env` oder echte Tageszähler.
 - Das Repository ist öffentlich: keine Namen von Personen, Kunden oder Marken, keine Adressen, keine Schlüssel in Code, Tests, Doku, Commits. „Betreiber“ statt Name. Neutrale Testmarken: `firma-a`, `firma-b`, `musterfirma`.
 - Die Marke kommt nur aus `lauf.json` (vom Betreiber geschrieben), nie aus einem Werkzeug-Argument, Skill oder Modelltext. `auch_entwurf`, `stimme` und `bildweg` stehen nur in `lauf.json` und sind nie ein Werkzeug-Argument.
 - Ein Skill kommt nur über `zuordnen` und `aussehen_waehlen` in den Lauf; `wurzel` wird nie übergeben (Tests setzen `VIDEO_SKILL_ABLAGE`). `ist_probe(zuordnung, aussehen)` ist das einzige Kennzeichen für Probe.
@@ -24,7 +24,7 @@
 - Fehlertexte sind kurze deutsche Sätze ohne Pfade, Schlüssel und Ausnahmetexte. Kommentare und Docstrings deutsch ohne Umlaut-Zwang wie im Paket (`ae/oe/ue`), Texte an Betreiber und Modell mit Umlauten.
 - Kein `print` außer in `main()` des Ablaufprogramms; sonst `logging`. stdout des Servers gehört allein dem JSON-RPC.
 - `from __future__ import annotations`, vollständige Typen, Zeilen bis 120 Zeichen, `ruff check` sauber. TDD. Conventional Commits, je Task mindestens ein Commit, Fuß `Co-Authored-By: Claude Code <noreply@anthropic.com>`. Nur eigene Pfade mit `git add -- <pfad>`; nie stash, reset, amend.
-- Tests laufen mit `C:/Users/User/Desktop/Vibemind_V1/.venv/Scripts/python.exe -m pytest -q --basetemp=C:/Users/User/AppData/Local/Temp/pt-regie <datei>` aus der Wurzel des Arbeitsbaums.
+- Tests laufen mit `<python> -m pytest -q --basetemp=<temp-ordner> <datei>` aus der Wurzel des Arbeitsbaums.
 
 ## Review Focus
 
