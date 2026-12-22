@@ -243,10 +243,98 @@ def test_setup_skill_ersetzt_den_standard_der_datei(tmp_path: Path, ablage: Path
     assert attrappe.proben() == [] and vorgaben(lauf)["skill"]["name"] == "aus-setup"
 
 
+OHNE_BILD = ("firma-b",)     # Bildpruefung nur fuer eine andere Marke: fuer firma-a fehlt sie
+
+
+def _geprobt(attrappe: Attrappe) -> list[str]:
+    return [aufruf[0] for aufruf in attrappe.proben()]
+
+
+def test_genannter_skill_laesst_nichts_anderes_pruefen(tmp_path: Path, ablage: Path,
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("genannt", "gleiche-art", "aus-setup", "aus-muster"):
+        skill_kopieren(ablage, name, mandant="firma-a", stand=FREI, art="art-a", bild_fuer=OHNE_BILD)
+    zuordnung_ablegen(ablage, muster=[{"muster": "*", "skill": "aus-muster", "mandanten": ["firma-a"]}])
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="genannt", art="art-a")
+    attrappe = Attrappe(ablage, setup=SETUP | {"skills": {"erklaervideo": "aus-setup"}})
+    vorbereiten(lauf, attrappe.bausteine())
+    assert _geprobt(attrappe) == ["genannt"] and vorgaben(lauf)["skill"]["name"] == "genannt"
+
+
+@pytest.mark.parametrize("bild_fuer", [("firma-a",), OHNE_BILD])
+def test_treffer_ueber_die_art_laesst_den_standard_ungeprueft(tmp_path: Path, ablage: Path,
+                                                              monkeypatch: pytest.MonkeyPatch,
+                                                              bild_fuer: tuple[str, ...]) -> None:
+    """Ein Skill der Marke geht bei der Art auch dem gleichen fuer alle vor."""
+    skill_kopieren(ablage, "passt", mandant="firma-a", stand=FREI, art="art-a", bild_fuer=bild_fuer, marke=MARKE)
+    skill_kopieren(ablage, "fuer-alle", stand=FREI, art="art-a", bild_fuer=OHNE_BILD)
+    skill_kopieren(ablage, "aus-setup", mandant="firma-a", stand=FREI, art="art-b", bild_fuer=OHNE_BILD)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, art="art-a")
+    attrappe = Attrappe(ablage, setup=SETUP | {"skills": {"erklaervideo": "aus-setup"}})
+    vorbereiten(lauf, attrappe.bausteine())
+    assert _geprobt(attrappe) == ([] if bild_fuer == ("firma-a",) else ["passt"])
+    assert (vorgaben(lauf)["skill"]["name"], vorgaben(lauf)["skill"]["stufe"]) == ("passt", 3)
+
+
+def test_unbrauchbarer_skill_der_art_sperrt_die_spaeteren_stufen_nicht(tmp_path: Path, ablage: Path,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    skill_kopieren(ablage, "fremd", mandant="firma-b", stand=FREI, art="art-a", bild_fuer=OHNE_BILD)
+    skill_kopieren(ablage, "entwurf", mandant="firma-a", art="art-a", bild_fuer=OHNE_BILD)
+    skill_kopieren(ablage, "aus-setup", mandant="firma-a", stand=FREI, art="art-b", bild_fuer=OHNE_BILD)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, art="art-a")
+    attrappe = Attrappe(ablage, setup=SETUP | {"skills": {"erklaervideo": "aus-setup"}})
+    vorbereiten(lauf, attrappe.bausteine())
+    assert _geprobt(attrappe) == ["aus-setup"] and vorgaben(lauf)["skill"]["stufe"] == 5
+
+
+def test_mehrere_skills_der_art_enden_ohne_pruefung(tmp_path: Path, ablage: Path,
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """Der Lauf endet so oder so, also ohne einen einzigen Render."""
+    for name in ("eins", "zwei"):
+        skill_kopieren(ablage, name, mandant="firma-a", stand=FREI, art="art-a", bild_fuer=OHNE_BILD)
+    attrappe = Attrappe(ablage)
+    with pytest.raises(LaufFehler, match="Zur Art art-a passen mehrere Skills: eins, zwei"):
+        vorbereiten(lauf_anlegen(tmp_path, monkeypatch, art="art-a"), attrappe.bausteine())
+    assert attrappe.proben() == []
+
+
+def test_nur_das_erste_passende_muster_wird_geprueft(tmp_path: Path, ablage: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("erstes", "zweites", "aus-setup"):
+        skill_kopieren(ablage, name, mandant="firma-a", stand=FREI, bild_fuer=OHNE_BILD)
+    zuordnung_ablegen(ablage, muster=[{"muster": "passt-nicht", "skill": "zweites", "mandanten": ["firma-a"]},
+                                      {"muster": "*übergabe*", "skill": "erstes", "mandanten": ["firma-a"]},
+                                      {"muster": "*", "skill": "zweites", "mandanten": ["firma-a"]}])
+    lauf = lauf_anlegen(tmp_path, monkeypatch)
+    attrappe = Attrappe(ablage, setup=SETUP | {"skills": {"erklaervideo": "aus-setup"}})
+    vorbereiten(lauf, attrappe.bausteine())
+    assert _geprobt(attrappe) == ["erstes"] and vorgaben(lauf)["skill"]["stufe"] == 4
+
+
+@pytest.mark.parametrize(("im_auftrag", "im_setup", "geprobt", "aussehen"), [
+    ("folien-a", "folien-b", ["folien-a"], "folien-a"),
+    ("erklaer", "folien-b", ["folien-b"], "folien-b"),        # Wert des Hauses
+    ("gibt-es-nicht", "folien-b", ["folien-b"], "folien-b"),
+    ("fremd", "folien-b", ["folien-b"], "folien-b"),          # nicht nutzbar: dann gilt der des Setups
+    (None, "standard", [], "erklaer-a"),
+])
+def test_nur_der_foliensatz_der_gilt_wird_geprueft(tmp_path: Path, ablage: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   im_auftrag: str | None, im_setup: str, geprobt: list[str],
+                                                   aussehen: str) -> None:
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, marke=MARKE)
+    for name, mandant in (("folien-a", "firma-a"), ("folien-b", "firma-a"), ("fremd", "firma-b")):
+        skill_kopieren(ablage, name, mandant=mandant, stand=FREI, bild_fuer=OHNE_BILD)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="erklaer-a", foliensatz=im_auftrag)
+    attrappe = Attrappe(ablage, setup=SETUP | {"foliensatz": im_setup})
+    vorbereiten(lauf, attrappe.bausteine())
+    assert _geprobt(attrappe) == geprobt and vorgaben(lauf)["aussehen"]["name"] == aussehen
+
+
 def test_fremder_skill_wird_nie_geprueft(tmp_path: Path, ablage: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Scheitert ein Skill schon an der Markengrenze, kostet er keine Bildpruefung."""
-    skill_kopieren(ablage, "fremd", mandant="firma-b", stand=FREI, bild_fuer=("firma-b",))
-    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="fremd")
+    """Scheitert ein genannter Skill an der Markengrenze, endet der Lauf, auch ohne Bildpruefung des Foliensatzes."""
+    skill_kopieren(ablage, "fremd", mandant="firma-b", stand=FREI, bild_fuer=OHNE_BILD)
+    skill_kopieren(ablage, "folien-a", mandant="firma-a", stand=FREI, bild_fuer=OHNE_BILD)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="fremd", foliensatz="folien-a")
     attrappe = Attrappe(ablage)
     with pytest.raises(LaufFehler, match="gehört einem anderen Mandanten"):
         vorbereiten(lauf, attrappe.bausteine())
@@ -554,6 +642,25 @@ def test_aenderung_nach_der_gliederung_haelt(tmp_path: Path, ablage: Path, monke
     assert GEAENDERT == "Skill oder Marke haben sich seit Beginn des Laufs geändert. Bitte einen neuen Lauf anlegen."
     assert (lauf.ordner / "vorgaben.json").read_bytes() == vorher
     assert attrappe.proben() == []                     # ein Lauf, der ohnehin haelt, kostet keine Bildpruefung
+
+
+def test_material_bleibt_nach_der_gliederung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch)
+    vorbereiten(lauf, Attrappe().bausteine())
+    neu = Kontext([Dokument("Marke.md", "Wir liefern 14 Schichten.", "marke")], [])
+    vorbereiten(lauf, Attrappe(kontext=neu).bausteine())
+    assert material(lauf).dokumente[0].text == "Wir liefern 14 Schichten."      # vorher gilt das neue
+
+    gliederung_annehmen(lauf)
+    datei = lauf.ordner / "material.json"
+    vorher = datei.read_bytes()
+    spaeter = Attrappe()
+    vorbereiten(lauf, spaeter.bausteine())
+    assert "kontext" not in spaeter.namen() and datei.read_bytes() == vorher
+
+    datei.unlink()                                      # fehlt es, wird es geholt
+    vorbereiten(lauf, spaeter.bausteine())
+    assert spaeter.namen().count("kontext") == 1 and material(lauf).dokumente[0].text == "Wir liefern 12 Schichten."
 
 
 def test_konzept_nach_der_gliederung_geaendert_haelt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

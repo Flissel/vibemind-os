@@ -6,12 +6,13 @@
 - ``material.json``: die Dokumente und Hinweise fuer ``video_texte``, siehe ``material``.
 - ``stand.json``: das Konzept, wenn der Betreiber eins mitgibt (``konzept_pfad``).
 
-Die Marke kommt nur aus dem Auftrag, nie aus dem Konzept oder einem Skill. Vor der Zuordnung laeuft fuer jeden Skill,
-der allein an der Bildpruefung fuer diese Marke scheitert, die Bildpruefung einmal; faellt sie durch, endet der Lauf
-mit ihrem Satz, nie mit einem anderen Skill.
+Die Marke kommt nur aus dem Auftrag, nie aus dem Konzept oder einem Skill. Fehlt dem Skill, der gelten wird, oder dem
+Foliensatz nur die Bildpruefung fuer diese Marke, laeuft sie vor der Zuordnung einmal; faellt sie durch, endet der
+Lauf mit ihrem Satz, nie mit einem anderen Skill.
 
-``vorbereiten`` darf noch einmal laufen und rechnet dann neu. Ist die Gliederung schon angenommen, haelt es, sobald
-Skill, Aussehen, Bauplan, Konzept oder die Werte der Marke nicht mehr dieselben sind.
+``vorbereiten`` darf noch einmal laufen und rechnet dann neu. Ist die Gliederung schon angenommen, bleibt das Material,
+wie es ist (die Szenen berufen sich darauf), und ``vorbereiten`` haelt, sobald Skill, Aussehen, Bauplan, Konzept oder
+die Werte der Marke nicht mehr dieselben sind.
 
 Alles, was nach aussen geht oder lange dauert, steckt in ``Bausteine``; Tests geben eigene hinein.
 """
@@ -36,13 +37,13 @@ from spaces.rowboat.deploy.headless.auftraege import konzept_lesen
 from spaces.video.regie.skills.ablage import ablage, skills_ordner
 from spaces.video.regie.skills.auftrag import Auftrag
 from spaces.video.regie.skills.bauplan import BauplanFehler, bauplan_fuer
-from spaces.video.regie.skills.bildpruefung import bild_freigabe
-from spaces.video.regie.skills.grenzen import ALLGEMEIN, FORMAT_STUFE_1, SZENEN_MAX, SZENEN_MIN
+from spaces.video.regie.skills.grenzen import ALLGEMEIN, FORMAT_STUFE_1, GESPERRTE_NAMEN, SZENEN_MAX, SZENEN_MIN
 from spaces.video.regie.skills.skill import Skill, SkillFehler, skill_laden, skills
 
-# _muster_passt ist privat in zuordnung.py; die Bildpruefung vorab muss dieselben Muster treffen wie Stufe 4.
-from spaces.video.regie.skills.zuordnung import (ZuordnungFehler, _muster_passt, aussehen_waehlen, ist_probe,
-                                                 nicht_nutzbar, zuordnen, zuordnung_lesen)
+# Die Namen mit _ sind privat in zuordnung.py; die Bildpruefung vorab muss genauso entscheiden wie ``zuordnen``.
+from spaces.video.regie.skills.zuordnung import (ZuordnungFehler, _muster_passt, _Nutzbar, _nutzbar,
+                                                 _vergleichsform, aussehen_waehlen, ist_probe, nicht_nutzbar,
+                                                 zuordnen, zuordnung_lesen)
 
 from . import probe_prozess
 
@@ -341,14 +342,17 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
     if begonnen:
         _ergebnis_vergleichen(lauf, neu)
 
-    kontext = bausteine.kontext(daten.mandant, _frage(eingaben), konzept_pfad=konzept_pfad)
+    unterlagen = lauf.lesen_json(MATERIAL_DATEI) if begonnen else None
+    if unterlagen is None:
+        kontext = bausteine.kontext(daten.mandant, _frage(eingaben), konzept_pfad=konzept_pfad)
+        unterlagen = {"dokumente": [{"name": d.name, "text": d.text} for d in kontext.dokumente],
+                      "hinweise": list(kontext.hinweise)}
+        lauf.schreiben_json(MATERIAL_DATEI, unterlagen)
     if konzept_pfad is not None:
         lauf.aendern(lambda jetzt: jetzt.update(konzept=konzept))
-    lauf.schreiben_json(MATERIAL_DATEI, {"dokumente": [{"name": d.name, "text": d.text} for d in kontext.dokumente],
-                                         "hinweise": list(kontext.hinweise)})
     lauf.schreiben_json(VORGABEN_DATEI, neu)
     lauf.protokoll("vorbereitet", skill=neu["skill"], aussehen=neu["aussehen"], probe=neu["probe"],
-                   dokumente=len(kontext.dokumente), hinweise=neu["hinweise"])
+                   dokumente=len(unterlagen["dokumente"]), hinweise=neu["hinweise"])
 
 
 def _kennzeichen(skill: Skill) -> dict:
@@ -381,41 +385,57 @@ def _szenenzahl_pruefen(anzahl: int) -> None:
                          "so kann die Regie keins dafür schreiben.")
 
 
-def _kandidaten(auftrag: Auftrag, wurzel: Path, *, foliensatz: str | None, standard: str | None) -> list[Skill]:
-    """Die ladbaren Skills, die fuer diesen Auftrag gelten koennten, jeder einmal. Was sich nicht laden laesst, fehlt
-    hier; ``zuordnen`` und ``aussehen_waehlen`` nennen dann den Grund."""
-    vorhanden = {skill.name: skill for skill in skills(wurzel)}
-    datei = zuordnung_lesen(wurzel)
-    muster = [e["skill"] for e in datei["muster"] if _muster_passt(e, auftrag.mandant, auftrag.konzept_name)]
-    namen = [auftrag.skill, auftrag.foliensatz, foliensatz, standard, *muster]
-    if not muster and standard is None:
-        namen.append(datei["standard"].get(auftrag.mandant, {}).get(auftrag.format))
-    if auftrag.konzept_art is not None:
-        namen += [skill.name for skill in vorhanden.values() if skill.art == auftrag.konzept_art]
-    return [vorhanden[name] for name in dict.fromkeys(namen) if name in vorhanden]
-
-
 def _bilder_pruefen(lauf: Lauf, bausteine: Bausteine, auftrag: Auftrag, marke: dict | None, *,
                     foliensatz: str | None, standard: str | None) -> None:
-    """Die Bildpruefung fuer jeden Kandidaten, dem nur sie fehlt. Danach entscheidet wieder die Ablage, nicht die
+    """Die Bildpruefung fuer die Skills, die ``zuordnen`` und ``aussehen_waehlen`` gleich nehmen, wenn ihnen nur sie
+    fehlt. Jede kostet bis 145 Renders, darum fuer keinen anderen. Danach entscheidet wieder die Ablage, nicht die
     Antwort des Bausteins."""
     wurzel = ablage()
     if wurzel is None:
         return
-    for skill in _kandidaten(auftrag, wurzel, foliensatz=foliensatz, standard=standard):
-        def hindernis(skill: Skill = skill) -> str | None:
-            return nicht_nutzbar(skill, mandant=auftrag.mandant, zielformat=auftrag.format,
-                                 auch_entwurf=lauf.daten.auch_entwurf, marke=marke)
 
-        satz = hindernis()
-        if satz is None or satz != bild_freigabe(skill, mandant=auftrag.mandant, marke=marke):
+    def nutzbar(skill: Skill) -> _Nutzbar:
+        return _nutzbar(skill, mandant=auftrag.mandant, zielformat=auftrag.format, wurzel=wurzel, marke=marke,
+                        auch_entwurf=lauf.daten.auch_entwurf)
+
+    # moeglich: nutzbar, oder es fehlt nur die Bildpruefung
+    moeglich = {skill.name: (skill, n) for skill in skills(wurzel) if skill.name not in GESPERRTE_NAMEN
+                for n in (nutzbar(skill),) if n.satz is None or n.nur_bild}
+    zugeordnet, genannt = _zuordnung_vorab(auftrag, moeglich, zuordnung_lesen(wurzel), standard)
+    if genannt and zugeordnet not in moeglich:
+        return                                      # ``zuordnen`` beendet den Lauf und nennt den Grund
+    aussehen = next((name for name in (auftrag.foliensatz, foliensatz) if name in moeglich), None)
+    for name in dict.fromkeys((zugeordnet, aussehen)):
+        if name not in moeglich or not moeglich[name][1].nur_bild:
             continue
+        skill = moeglich[name][0]
         satz = bausteine.probe(skill.name, auftrag.mandant, marke, lauf.ordner)
         if satz is None:
-            satz = hindernis()
+            satz = nutzbar(skill).satz
         lauf.protokoll("bildpruefung", skill=skill.name, bestanden=satz is None, satz=satz)
         if satz is not None:
             raise LaufFehler(satz)
+
+
+def _zuordnung_vorab(auftrag: Auftrag, moeglich: dict[str, tuple[Skill, _Nutzbar]], datei: dict,
+                     standard: str | None) -> tuple[str | None, bool]:
+    """Welchen Skill ``zuordnen`` nimmt, wenn die Bildpruefung besteht (dieselben Stufen), und ob er genannt ist:
+    Ein genannter, der nicht nutzbar ist, beendet den Lauf, ein Standard faellt nur weg."""
+    if auftrag.skill is not None:
+        return auftrag.skill, True
+    if auftrag.konzept_art is not None:
+        passend = {name: n.marke for name, (skill, n) in moeglich.items() if skill.art == auftrag.konzept_art}
+        namen = [name for name, marke in passend.items() if _vergleichsform(marke) != ALLGEMEIN] or list(passend)
+        if len(namen) > 1:      # auch mit bestandener Bildpruefung waere das ein Fehler, also gleich
+            raise LaufFehler(f"Zur Art {auftrag.konzept_art} passen mehrere Skills: {', '.join(namen)}.")
+        if namen:
+            return namen[0], False
+    for eintrag in datei["muster"]:
+        if _muster_passt(eintrag, auftrag.mandant, auftrag.konzept_name):
+            return eintrag["skill"], True
+    if standard is None:
+        standard = datei["standard"].get(auftrag.mandant, {}).get(auftrag.format)
+    return standard, False
 
 
 # --- Vergleich mit dem Beginn des Laufs ----------------------------------------------------------------------------
