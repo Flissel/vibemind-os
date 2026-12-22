@@ -127,7 +127,7 @@ authenticated, sales_app wie 102):
 
 ```sql
 TABLE video_szenen_fassungen (id uuid PK DEFAULT gen_random_uuid(),
-  auftrag uuid NOT NULL REFERENCES marketing.video_werke(auftrag) ON DELETE CASCADE,
+  auftrag uuid NOT NULL               -- ohne FK: der Trigger würde sonst das Werk sperren und verklemmen
   szene uuid NOT NULL,              -- ohne FK: „Ganz neu“ löscht Szenen, die Fassungen bleiben
   nr int NOT NULL, gliederung_fassung int, fassung int NOT NULL, variante int NOT NULL,
   sprechtext text, bildart text, bild jsonb, wunsch text,
@@ -142,7 +142,7 @@ video_ton_vormerken(p_auftrag uuid, p_nrs int[], p_an boolean) RETURNS jsonb
 video_vorgemerkt(p_auftrag uuid) RETURNS jsonb      -- NULL ohne Werk
   -- {marke, gesendet, szenen:[{nr, kurz, wunsch, ton}], alle:[{nr, wunsch}]}; szenen nur mit Wunsch oder Vermerk, nach nr
 video_vorgemerkt_anwenden(p_auftrag uuid, p_marke text) RETURNS jsonb
-  -- {ok:true, szenen:n} | {ok:false, grund:'zu'|'leer'|'geaendert'}
+  -- {ok:true, szenen:n} | {ok:false, grund:'zu'|'leer'|'geaendert'|'belegt'}; belegt: nach rund 5 s noch gesperrt
 video_fassungen(p_auftrag uuid) RETURNS jsonb       -- Liste nach nr, zeit; mit abgenommen_am
 video_abnahme_merken(p_auftrag uuid) RETURNS int    -- Zahl der Szenen, deren jüngste Fassung jetzt abgenommen ist
 ```
@@ -220,7 +220,7 @@ def test_rueckweg_stellt_117_wieder_her(pg): ...         # in test_migration_118
   - `ton_vormerken(aid: str, mandant: str, szenen: object, an: bool) -> dict`
   - `GET /{aid}/vorgemerkt` = `pult_vorgemerkt(aid, mandant, x_pult_key)`, gibt das JSON der Datenbank zurück
   - `POST /{aid}/vorgemerkt/anwenden` = `pult_vorgemerkt_anwenden(aid, payload, x_pult_key)`, Body
-    `{mandant, von, marke}`; `{ok: true, szenen}` oder `{ok: false, grund: "geaendert" | "leer"}`; `zu` ist 409
+    `{mandant, von, marke}`; `{ok: true, szenen}` oder `{ok: false, grund: "geaendert" | "leer" | "belegt"}`; `zu` ist 409
   - `pult_an_sales` ruft nach dem Erfolg `video_abnahme_merken` in einer eigenen Anweisung. Scheitert sie (auch weil
     118 fehlt), steht nur der Typ des Fehlers im Log; „An Sales“ bleibt gelungen.
 - Produces in `api/chat_werkbank.py` (Prefix `/api/agent/chat/werkbank`, `X-Agent-Key`, Query `firma`; Schlüssel, Firma
@@ -368,15 +368,15 @@ offen ist.“
   `entwuerfe` nennt jede Szene, auch ohne Wunsch; `marke` darin ist `text_marke(wunsch)`. Gesendet: `zeilen` leer.
   Hat eine Szene Wunsch und Vermerk, zeigt die Zeile den Wunsch (`ton: false`).
 - `POST /oberflaeche/werkbank/{aid}/karte/ja` (JSON `{"marke"}`, `X-CSRF`) → 200 `{"ziel":
-  "/oberflaeche/werkbank/<aid>?m=verbessern&n=<Zahl>"}`; 409 `{"grund"}` bei geändert, leer oder gesendet; 403, 422, 503.
-- `GET /oberflaeche/werkbank/karte.js` (Route vor `{aid}`).
+  "/oberflaeche/werkbank/<aid>?m=verbessern&n=<Zahl>"}`; 409 `{"grund"}` bei geändert, leer, belegt oder gesendet; 403, 422, 503.
 
 **Feste Texte (de / en):** Titel „Vorgemerkt“ / “Noted”; „Nur Ton neu“ / “New audio only”; Knopf „Ja, anwenden“ /
 “Yes, apply”; „1 Szene wird neu gesprochen, das kann Geld kosten.“, „{n} Szenen werden neu gesprochen, das kann Geld
 kosten.“ / “1 scene will be spoken again, this can cost money.”, “{n} scenes will be spoken again, this can cost money.”;
 „Die Tagesgrenze fürs Sprechen ist heute erreicht; die Szenen warten bis morgen.“ / “Today's speaking limit is reached;
 the scenes wait until tomorrow.”; „Inzwischen hat sich etwas geändert. Bitte sieh die Karte noch einmal an.“ /
-“Something has changed in the meantime. Please check the card again.”
+“Something has changed in the meantime. Please check the card again.”; belegt: „Gerade wird an diesem Video gearbeitet.
+Bitte versuch es gleich noch einmal.“ / “This video is being worked on right now. Please try again in a moment.”
 
 - [ ] **Step 1: Tests:** `test_karte_nur_auf_der_pruefseite_eines_offenen_videos`, `test_karte_json_zeilen_kosten_marken`,
   `test_einzahl_und_tagesgrenze`, `test_wunsch_und_vermerk_eine_zeile`, `test_ja_ohne_anmeldung_oder_csrf_ruft_nichts`,
@@ -394,6 +394,7 @@ the scenes wait until tomorrow.”; „Inzwischen hat sich etwas geändert. Bitt
 gespeichert“ immer im HTML, leer mit `hidden`), `tests/werkbank_probelauf.py`.
 
 **Interfaces (zwischen den drei Skripten):**
+- Route `GET /oberflaeche/werkbank/karte.js` (vor `{aid}`, in `werkbank_karte.py`) und das `<script>` auf der Prüfseite.
 - `werkbank_pruefen.js` setzt an `.werkbank.pruefen`: `data-szene` = laufende Nummer, erst nach Abspielen, Spulen oder
   Klick auf eine Szene; `data-ungespeichert` = `""`, `"w"` (Wunsch) oder `"t"` (eigener Text, geht vor), bei Änderung
   Ereignis `wb-ungespeichert` an `document`. Es hört auf `wb-entwuerfe` (`detail` = `entwuerfe` aus `karte.json`).
