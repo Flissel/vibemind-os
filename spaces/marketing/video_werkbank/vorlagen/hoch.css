@@ -44,12 +44,14 @@
 .hoch .fortschritt { left: 0; right: 0; bottom: 0; }
 
 /* Bildszene hochkant: der Vollschritt fuellt das ganze Bild (statt y 200-1010; vier Klassen schlagen
-   .hoch.erklaer .schritt). Der Text steht in der Spalte x 87-923 und endet bei y 1516: mit dem Zoom (1,04 um x 505,
-   y 960) bleibt er in x 70-940 und ueber y 1540. Der Schleier waechst nach oben mit, wenn der Text mehr als das
-   untere Drittel braucht. Schlagwort 84 px: 28 Zeichen passen in zwei Zeilen. Das Logo steht oben rechts in der
+   .hoch.erklaer .schritt). Der Text steht in der Spalte x 87-923 und endet bei y 1510 (Schattenkante 1514): mit dem
+   Zoom (1,04 um x 505, y 960) bleibt er in x 70-940 und ueber y 1540. Der Schleier waechst nach oben mit, wenn der
+   Text mehr als das untere Drittel braucht. Schlagwort 132 px, Unterzeile 52 px, Strich 140x14; die Skala --s
+   (video_slides._s_schlagwort) haelt 28 Zeichen in hoechstens zwei Zeilen. Das Logo steht oben rechts in der
    sicheren Zone (Platte ab y 200, rechter Rand x 940); es faehrt nicht mit heran. */
 .hoch.wurzel .schritt.vollschritt { top: 0; bottom: 0; }
-.hoch .t-bildszene .schleier { padding: 48px 157px 404px 87px; }
-.hoch .t-bildszene .schlagwort { font-size: calc(84px * var(--s, 1)); }
-.hoch .t-bildszene .unterzeile { margin-top: 18px; font-size: 34px; }
+.hoch .t-bildszene .schleier { padding: 48px 157px 410px 87px; }
+.hoch .t-bildszene .schleier::before { width: 140px; height: 14px; margin-bottom: 32px; }
+.hoch .t-bildszene .schlagwort { font-size: calc(132px * var(--s, 1)); }
+.hoch .t-bildszene .unterzeile { margin-top: 20px; font-size: 52px; }
 .hoch .vollschritt .ecklogo { top: 200px; right: 140px; max-height: 64px; }

@@ -36,6 +36,15 @@ def _regel(css: str, selektor: str) -> str:
     raise AssertionError(f"keine Regel fuer {selektor}")
 
 
+def _regeln(css: str, selektor: str) -> str:
+    """Ruempfe aller Regeln, deren Selektorliste genau `selektor` nennt, in der Reihenfolge der Datei."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    teile = [rumpf for kopf, rumpf in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+             if selektor in (k.strip() for k in kopf.split(","))]
+    assert teile, f"keine Regel fuer {selektor}"
+    return " ".join(teile)
+
+
 # --- Pruefung -------------------------------------------------------------------------------
 
 def test_vorlage_und_felder():
@@ -154,13 +163,48 @@ def test_stil_vollschritt_deckt_den_rahmen():
 
 
 def test_stil_schlagwort_gross_per_css_ohne_verlauf():
+    """Nach dem ersten echten Render (22.12.): weiss mit harter Schattenkante auf dem dunkleren Schleier, in jedem
+    Format und bei jeder Marke (hoch.css setzt keine eigene Farbe)."""
+    stil, hoch = video_slides._baustein("stil.css"), video_slides._baustein("hoch.css")
+    regel = _regeln(stil, ".t-bildszene .schlagwort")
+    assert "text-transform: uppercase" in regel and "color: #FFFFFF" in regel and "var(--akzent)" not in regel
+    assert "text-shadow: 0 4px 0 rgba(0,0,0,.6)" in regel                  # flache Kante: kein Weichzeichner
+    assert "text-transform: uppercase" in _regeln(stil, ".t-bildszene .unterzeile")
+    assert "#FFFFFF" in _regeln(stil, ".t-bildszene .unterzeile").upper()
+    assert "rgba(0,0,0,.72)" in _regeln(stil, ".t-bildszene .schleier").replace(" ", "")
+    assert "color" not in _regeln(hoch, ".hoch .t-bildszene .schlagwort")
+    assert "gradient" not in stil and "gradient" not in hoch
+
+
+def test_stil_akzentstrich_ueber_dem_text():
+    stil, hoch = video_slides._baustein("stil.css"), video_slides._baustein("hoch.css")
+    quer = _regeln(stil, ".t-bildszene .schleier::before")
+    assert 'content: ""' in quer and "background: var(--akzent)" in quer
+    assert "width: 120px" in quer and "height: 12px" in quer
+    hochkant = _regeln(hoch, ".hoch .t-bildszene .schleier::before")
+    assert "width: 140px" in hochkant and "height: 14px" in hochkant
+
+
+def test_stil_groessen_passen_zur_skala():
+    """Grundgroessen im CSS und in _SCHLAGWORT_PLATZ sind dieselben: quer 120, hoch 132 (Unterzeile 46 und 52)."""
+    stil, hoch = video_slides._baustein("stil.css"), video_slides._baustein("hoch.css")
+    assert video_slides._SCHLAGWORT_PLATZ["quer"] == (1480, 120)
+    assert video_slides._SCHLAGWORT_PLATZ["hoch"] == (836, 132)
+    assert "font-size: calc(120px * var(--s, 1))" in _regeln(stil, ".t-bildszene .schlagwort")
+    assert "font-size: calc(132px * var(--s, 1))" in _regeln(hoch, ".hoch .t-bildszene .schlagwort")
+    assert "font-size: 46px" in _regeln(stil, ".t-bildszene .unterzeile")
+    assert "font-size: 52px" in _regeln(hoch, ".hoch .t-bildszene .unterzeile")
+
+
+def test_schlagwort_im_schwersten_geladenen_gewicht():
+    """Die Anzeigeschrift steht im schwersten Gewicht, dessen Datei vorliegt; nie ein erfundenes (font-synthesis)."""
     stil = video_slides._baustein("stil.css")
-    regel = _regel(stil, ".t-bildszene .schlagwort")
-    assert "text-transform: uppercase" in regel and "var(--akzent)" in regel
-    assert "text-transform: uppercase" in _regel(stil, ".t-bildszene .unterzeile")
-    assert "#FFFFFF" in _regel(stil, ".t-bildszene .unterzeile").upper()
-    assert "rgba(0,0,0,.55)" in _regel(stil, ".t-bildszene .schleier").replace(" ", "")
-    assert "gradient" not in stil
+    assert "font-weight: var(--gewicht-anzeige)" in _regeln(stil, ".t-bildszene .schlagwort")
+    assert "font-synthesis: none" in _regel(stil, ".wurzel")
+    for sid in video_slides.REGISTER:
+        if video_slides._gewichte(sid):
+            variablen = video_slides._schriften_css({"schrift_anzeige": sid})[1]
+            assert f"--gewicht-anzeige: {max(video_slides._gewichte(sid))};" in variablen, sid
 
 
 def _s(html: str) -> float:
@@ -173,10 +217,20 @@ def test_schlagwort_skala(format):
     assert _s(_html(format=format, schlagwort="Mehr Zeit")) == 1.0
     breite, px = video_slides._SCHLAGWORT_PLATZ[format]
     s = _s(_html(format=format, schlagwort="x" * 28))                  # ein Wort aus 28 Zeichen: eine Zeile
-    assert s < 1.0 and 28 * video_slides.SCHLAGWORT_EM * px * s <= breite * 1.02    # (hochkant am Boden 0,5)
+    assert s < 1.0 and 28 * video_slides.SCHLAGWORT_EM * px * s <= breite
     for text in ("Schnell und einfach zum Ziel", "Wir bauen Ihnen den Prototyp", "Ab ins Netz mit einem Klick"):
         s = _s(_html(format=format, schlagwort=text))
         pro = int(breite / (px * s * video_slides.SCHLAGWORT_EM))
-        assert video_slides._zeilen(text, pro * px * s * video_slides._ZEICHEN_EM, px * s) <= 2, (format, text)
+        # + 0,5 Zeichen: sonst rundet int() in _zeilen genau an der Grenze (15 Zeichen) auf 14 ab
+        assert video_slides._zeilen(text, (pro + .5) * px * s * video_slides._ZEICHEN_EM, px * s) <= 2, (format, text)
     assert (_s(_html(format="hoch", schlagwort="Schnell und einfach zum Ziel"))
             < _s(_html(format="quer", schlagwort="Schnell und einfach zum Ziel")))
+
+
+def test_clip_szene_beginnt_mit_titel_aus_dem_schlagwort():
+    """Eine Bildszene als erster Schritt einer clip-Szene wird ein Titel mit dem Schlagwort, nicht ein leerer."""
+    plan = zeitplan({"schritte": [S("bildszene", 0, unterzeile="Und drunter"), S("zahl", 1)]}, SAETZE_1_2_3, 6.0)
+    teil = _schritt(komposition(szene(bildart="clip"), plan, {}, "ton.wav", 6.0), 1)
+    assert re.match(r'class="clip schritt v0 t-titel" ', teil)
+    assert ">Ein Schlagwort</h1>" in teil and ">Und drunter</p>" in teil
+    assert video_slides._als_titel({"schlagwort": "Kurz"}) == {"zeile": "Kurz", "unterzeile": ""}

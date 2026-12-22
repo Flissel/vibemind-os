@@ -43,11 +43,14 @@ erlaubt nur `video_slides.HOCH_VORLAGEN`. Inhalt, Kopfzeile und Figur bleiben in
 Vorlage `bildszene` mit den Feldern `datei` (wie bei `bildschirm`: `"<ordnername>/<relativer pfad>"` in einem
 freigegebenen Bildordner), `schlagwort` (Pflicht, hoechstens `video_slides.SCHLAGWORT_MAX = 28` Zeichen) und
 `unterzeile` (freiwillig, hoechstens `ZEILE_MAX`), quer und hochkant. Das Bild fuellt das ganze Bild (zugeschnitten,
-faehrt immer langsam heran); unten liegt ein flacher dunkler Schleier (`rgba(0,0,0,.55)`, mindestens das untere
-Drittel, hochkant waechst er mit dem Text nach oben), darauf das Schlagwort fett in Grossbuchstaben (per CSS) in der
-Akzentfarbe und die Unterzeile in Weiss. Die Skala des Schlagworts (`--s`) haelt es bei hoechstens zwei Zeilen, ohne
-ein Wort zu brechen. `video_bild.aufloesen` prueft die Datei und `video_rendern.szene_rendern` kopiert sie als
-`bild<i><endung>` neben die Komposition, beides wie bei der Bildschirm-Folie (`video_bild.VORLAGEN_MIT_BILD`).
+faehrt immer langsam heran); unten liegt ein flacher dunkler Schleier (`rgba(0,0,0,.72)`, mindestens das untere
+Drittel, hochkant waechst er mit dem Text nach oben), darauf ein kurzer Strich in der Akzentfarbe (quer 120x12,
+hochkant 140x14), das Schlagwort in Grossbuchstaben (per CSS) im schwersten geladenen Gewicht der Anzeigeschrift, weiss
+mit harter flacher Schattenkante (quer 120 px, hochkant 132 px), und die Unterzeile in Weiss (46 bzw. 52 px). Die
+Skala des Schlagworts (`--s`, `video_slides._s_schlagwort`) haelt es bei hoechstens zwei Zeilen, ohne ein Wort zu
+brechen. (Nach dem ersten echten Render am 22.12. groesser und weiss statt in der Akzentfarbe.)
+`video_bild.aufloesen` prueft die Datei und `video_rendern.szene_rendern` kopiert sie als `bild<i><endung>`
+neben die Komposition, beides wie bei der Bildschirm-Folie (`video_bild.VORLAGEN_MIT_BILD`).
 
 Schritte aus `video_slides.VOLLBILD_VORLAGEN` tragen die Klasse `vollschritt`: ganzes Bild, deckender Grund,
 `z-index: 7` ueber Kopfzeile, Schild, Stufenanzeige und Figur des Erklaer-Rahmens, keine Deko des Layouts. Hat die

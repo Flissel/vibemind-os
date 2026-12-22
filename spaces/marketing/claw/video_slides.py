@@ -487,21 +487,25 @@ def _zeilen(text: object, breite: float, px: float) -> int:
     return zeilen
 
 
-# Schlagwort der Bildszene: Zeilenbreite und volle Schriftgroesse je Format (stil.css 1480/104, hoch.css 836/84) und
-# die Breite eines Grossbuchstabens der fetten Anzeigeschrift je Schriftgroesse (gemessen 0,69 samt Abstand, Reserve).
-_SCHLAGWORT_PLATZ = {"quer": (1480, 104), "hoch": (836, 84)}
+# Schlagwort der Bildszene: Zeilenbreite und volle Schriftgroesse je Format (stil.css 1480/120, hoch.css 836/132; nach
+# dem ersten echten Render am 22.12. groesser als zuvor 104/84) und die Breite eines Grossbuchstabens der fetten
+# Anzeigeschrift je Schriftgroesse (gemessen 0,69 samt Abstand, Reserve). Ein Wort aus SCHLAGWORT_MAX Zeichen braucht
+# hochkant die Skala 0,30 (28 * 0,72 * 132 * 0,30 = 798 <= 836), darum reicht die Skala bis SCHLAGWORT_SKALA_MIN.
+_SCHLAGWORT_PLATZ = {"quer": (1480, 120), "hoch": (836, 132)}
 SCHLAGWORT_EM = 0.72
+SCHLAGWORT_SKALA_MIN = 0.3
 
 
-def _s_schlagwort(text: object, format: str) -> float:
-    """Groesste Skala in Schritten von 0,02 (bis 0,5), bei der das Schlagwort in hoechstens zwei Zeilen steht und das
-    laengste Wort in eine Zeile passt (28 Zeichen passen so immer in zwei Zeilen)."""
-    breite, px = _SCHLAGWORT_PLATZ[format]
+def _s_schlagwort(text: object, platz: str) -> float:
+    """Groesste Skala in Schritten von 0,02 (bis SCHLAGWORT_SKALA_MIN), bei der das Schlagwort im Platz `platz`
+    (_SCHLAGWORT_PLATZ) in hoechstens zwei Zeilen steht und das laengste Wort in eine Zeile passt (28 Zeichen passen
+    so immer in zwei Zeilen, ohne ein Wort zu brechen)."""
+    breite, px = _SCHLAGWORT_PLATZ[platz]
     wort = max((len(w) for w in str(text or "").split()), default=0)
     s = 1.0
     # _zeilen rechnet mit _ZEICHEN_EM; die Breite umgerechnet, damit es mit SCHLAGWORT_EM rechnet
-    while s > 0.5 and (_zeilen(text, breite * _ZEICHEN_EM / SCHLAGWORT_EM, px * s) > 2
-                       or wort * SCHLAGWORT_EM * px * s > breite):
+    while s > SCHLAGWORT_SKALA_MIN and (_zeilen(text, breite * _ZEICHEN_EM / SCHLAGWORT_EM, px * s) > 2
+                                        or wort * SCHLAGWORT_EM * px * s > breite):
         s = round(s - 0.02, 2)
     return s
 
@@ -767,8 +771,9 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
 
 
 def _als_titel(f: dict) -> dict:
-    """Erster Schritt einer `clip`-Szene muss ein Titel sein: den ersten brauchbaren Text uebernehmen."""
-    for k in ("zeile", "ueberschrift", "zitat", "zahl"):
+    """Erster Schritt einer `clip`-Szene muss ein Titel sein: den ersten brauchbaren Text uebernehmen (auch das
+    Schlagwort eines Schritts, der das ganze Bild fuellt)."""
+    for k in ("zeile", "ueberschrift", "zitat", "zahl", "schlagwort"):
         if f.get(k):
             return {"zeile": str(f[k]), "unterzeile": str(f.get("unterzeile") or f.get("einheit")
                                                           or f.get("erklaerung") or f.get("von") or "")}
