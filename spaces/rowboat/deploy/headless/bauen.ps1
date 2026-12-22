@@ -198,4 +198,4 @@ foreach ($teil in $wissenTeile) {
 Invoke-Schritt $skillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$skillZiel/")
 Invoke-Schritt $werkzeugSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$werkzeugSkillZiel/")
 Invoke-Schritt $kurzvideoSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$kurzvideoSkillZiel/")
-Write-Host "Uebertragen nach ${vmHost}:$basis - rowboat-werkzeuge erst nach werkzeuge-dienstschluessel.sh neu bauen (README 'Dienstschluessel einrichten'). Start: ssh $vmHost 'cd $basis && docker compose up -d --build' (rowboat-auftraege liegt im Profil auftraege und startet so NICHT mit; dafuer: docker compose --profile auftraege up -d --build rowboat-auftraege)"
+Write-Host "Uebertragen nach ${vmHost}:$basis - Beim ersten Ausrollen mit Dienstschluessel zuerst werkzeuge-dienstschluessel.sh laufen lassen, dann erst bauen (README 'Dienstschluessel einrichten'); der Befehl baut auch rowboat-werkzeuge. Start: ssh $vmHost 'cd $basis && docker compose up -d --build' (rowboat-auftraege liegt im Profil auftraege und startet so NICHT mit; dafuer: docker compose --profile auftraege up -d --build rowboat-auftraege)"

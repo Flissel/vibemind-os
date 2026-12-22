@@ -418,6 +418,10 @@ def test_readme_dienstschluessel_einrichten_in_der_reihenfolge_ohne_luecke():
     orte = [abschnitt.find(s) for s in schritte]
     assert -1 not in orte and orte == sorted(orte), dict(zip(schritte, orte))
     assert "Dazwischen scheitern Aufrufe mit 401, und zwar gleich nach dem Skript." in abschnitt
+    # Runde 2: der Tag gilt nur beim ersten Mal und steht in Schritt 2.
+    satz = ("Bei einem späteren Neubau den Tag nicht noch einmal setzen, sonst zeigt der Rückweg auf das schon neue "
+            "Abbild.")
+    assert orte[schritte.index("2. ")] < abschnitt.find(satz) < orte[schritte.index("3. ")]
     assert ("Zwei Läufe des Skripts gleichzeitig und Änderungen an den MCP-Servern über Rowboats Oberfläche während "
             "eines Laufs vermeiden (das Skript sperrt die Dateien nicht).") in abschnitt
     assert "Rechner der Zentrale" in abschnitt
@@ -447,6 +451,10 @@ def test_bauen_hinweis_dienstschluessel_vor_dem_start():
     for zeile in (werkzeuge[0], ende[0]):
         assert "werkzeuge-dienstschluessel.sh" in zeile and "Dienstschluessel einrichten" in zeile, zeile
         assert zeile.index("werkzeuge-dienstschluessel.sh") < zeile.index("Start:"), zeile
+    # Runde 2: der Befehl am Ende baut alle Dienste, also auch rowboat-werkzeuge.
+    hinweis = ("Beim ersten Ausrollen mit Dienstschluessel zuerst werkzeuge-dienstschluessel.sh laufen lassen, dann "
+               "erst bauen (README 'Dienstschluessel einrichten'); der Befehl baut auch rowboat-werkzeuge.")
+    assert hinweis in ende[0] and ende[0].index(hinweis) < ende[0].index("Start:"), ende[0]
 
 
 def test_readme_nennt_die_grenze_des_schluessels():

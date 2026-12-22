@@ -283,7 +283,8 @@ Reihenfolge ohne Lücke (jeder Neustart und jedes Neu-Erzeugen nur mit Ja des Be
    jedem Aufruf neu und sendet die Kopfzeile ab dem nächsten Aufruf.
 2. Das laufende Abbild für den Rückweg festhalten, dann den Dienst neu erzeugen:
    `docker tag rowboat-werkzeuge:local rowboat-werkzeuge:vor-dienstschluessel` und danach
-   `docker compose up -d --build --no-deps rowboat-werkzeuge`.
+   `docker compose up -d --build --no-deps rowboat-werkzeuge`. Der `docker tag`-Befehl gilt nur beim ersten Mal.
+   Bei einem späteren Neubau den Tag nicht noch einmal setzen, sonst zeigt der Rückweg auf das schon neue Abbild.
 3. Prüfen: `GET /health` nennt `"zugang": "gesetzt"`; ein Werkzeugaufruf aus dem Chat geht durch. Meldet er 401, den
    Rowboat-Server einmal neu starten (nur dann, und nur mit Ja des Betreibers).
 
