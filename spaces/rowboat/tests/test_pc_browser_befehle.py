@@ -73,12 +73,34 @@ def test_goto_rechner_streng(adresse):
 @pytest.mark.parametrize("befehl, text, ziel", [
     ("GOTO HTTPS://Example.ORG:8443/a?b=1#teil", "goto https://example.org:8443/a?b=1#teil", "example.org"),
     ("goto https://example.org/a?b=1", "goto https://example.org/a?b=1", "example.org"),
-    ("goto http://127.0.0.1:8080", "goto http://127.0.0.1:8080", "127.0.0.1"),
-    ("goto http://[0:0::1]/x", "goto http://[::1]/x", "::1"),
+    ("goto http://93.184.216.34:8080", "goto http://93.184.216.34:8080", "93.184.216.34"),
+    ("goto http://[2606:2800:0220:0001:0000:0000:0000:0001]/x", "goto http://[2606:2800:220:1::1]/x",
+     "2606:2800:220:1::1"),
 ])
 def test_goto_text_neu_gebaut(befehl, text, ziel):
     b = einordnen([befehl], "z")[0][0]
     assert (b.text, b.ziel, b.klasse) == (text, ziel, "oeffnen")
+
+
+@pytest.mark.parametrize("adresse", [
+    "http://localhost/", "http://LOCALHOST:8080/", "http://app.localhost/", "http://intranet/", "http://127.0.0.1/",
+    "http://10.0.0.5/", "http://172.16.0.1/", "http://192.168.1.1/", "http://169.254.1.1/", "http://100.100.1.1/",
+    "http://100.64.0.1/", "http://0.0.0.0/", "http://224.0.0.1/", "http://240.0.0.1/", "http://255.255.255.255/",
+    "http://[::1]/", "http://[::]/", "http://[fd00::1]/", "http://[fc00::1]/", "http://[fe80::1]/", "http://[ff02::1]/",
+    "http://[::ffff:127.0.0.1]/", "http://[::ffff:10.0.0.1]/", "http://[::ffff:100.64.0.1]/",
+])
+def test_goto_lokale_ziele_abgelehnt(adresse):
+    with pytest.raises(Abgelehnt) as e:
+        einordnen([f"goto {adresse}"], "z")
+    assert e.value.meldung == "Diese Adresse ist über die Brücke nicht erlaubt."
+
+
+@pytest.mark.parametrize("adresse, ziel", [
+    ("https://example.org", "example.org"), ("http://93.184.216.34/", "93.184.216.34"),
+    ("https://[2606:2800:220:1:248:1893:25c8:1946]/", "2606:2800:220:1:248:1893:25c8:1946"),
+])
+def test_goto_oeffentliche_ziele_erlaubt(adresse, ziel):
+    assert einordnen([f"goto {adresse}"], "z")[0][0].ziel == ziel
 
 
 @pytest.mark.parametrize("zeichen", ["\u202e", "\u200b", "\u2028", "\u2029", "\n", "\x85", "\ufeff"])
@@ -108,13 +130,39 @@ def test_ausblenden_jeder_wert_im_umfeld_der_beschriftung():
     assert ausblenden(f"Kennung {WERT}") == f"Kennung {WERT}"
 
 
-@pytest.mark.parametrize("wert", [
-    "sk_" + "live_" + "a1B2" * 6, "sk_" + "test_" + "a1B2" * 6, "rk_" + "live_" + "a1B2" * 6,
-    "rk_" + "test_" + "a1B2" * 6, "gh" + "o_" + "a1B2" * 9, "gh" + "u_" + "a1B2" * 9, "gh" + "s_" + "a1B2" * 9,
-    "gh" + "r_" + "a1B2" * 9, "gl" + "pat-" + "a1B2" * 5, "ey" + "JhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc_DEF-123",
-])
-def test_ausblenden_bekannte_formen(wert):
-    assert ausblenden(f"x {wert} y") == "x [ausgeblendet] y"
+BEKANNTE_FORMEN = [
+    "sk" + "-abcDEF1234567890xyz", "sk_" + "live_" + "a1B2" * 6, "sk_" + "test_" + "a1B2" * 6,
+    "rk_" + "live_" + "a1B2" * 6, "rk_" + "test_" + "a1B2" * 6, "gh" + "p_" + "a1B2" * 9, "gh" + "o_" + "a1B2" * 9,
+    "gh" + "u_" + "a1B2" * 9, "gh" + "s_" + "a1B2" * 9, "gh" + "r_" + "a1B2" * 9,
+    "github" + "_pat_" + "a1B2" * 6, "gl" + "pat-" + "a1B2" * 5, "xo" + "xb-" + "1234-a1B2c3", "xo" + "xp-" + "a1B2" * 4,
+    "AK" + "IA" + "ABCD1234EFGH5678", "AI" + "za" + "a1B2" * 9, "ey" + "JhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc_DEF-123",
+    "-----BEGIN " + "PRIVATE KEY-----\nMIIEv\n-----END " + "PRIVATE KEY-----",
+    "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEv\n-----END " + "RSA PRIVATE KEY-----",
+]
+
+
+@pytest.mark.parametrize("vorne", [" ", "_", "-"], ids=["leer", "unterstrich", "strich"])
+@pytest.mark.parametrize("wert", BEKANNTE_FORMEN)
+def test_ausblenden_bekannte_formen(vorne, wert):
+    assert ausblenden(f"x{vorne}{wert} y") == f"x{vorne}[ausgeblendet] y"
+
+
+@pytest.mark.parametrize("zwischen", ["\n", "\u00a0", " " * 200, "\t \t"], ids=["zeile", "nbsp", "viele", "tab"])
+def test_ausblenden_bearer_mit_beliebigem_leerraum(zwischen):
+    assert ausblenden(f"Bearer{zwischen}abc.def-ghi_123456") == f"Bearer{zwischen}[ausgeblendet]"
+    assert ausblenden(f"Bearer Bearer{zwischen}abc.def-ghi_123456") == f"Bearer Bearer{zwischen}[ausgeblendet]"
+
+
+def test_ausblenden_bearer_und_authorization_als_beschriftung():
+    assert ausblenden(f"Bearer:\n-\n{WERT}") == "Bearer:\n-\n[ausgeblendet]"
+    assert ausblenden(f"Authorization\n{WERT}") == "Authorization\n[ausgeblendet]"
+
+
+@pytest.mark.parametrize("laenge", [8, 300, 5000])
+def test_ausblenden_url_zugang_jede_laenge(laenge):
+    wort = ("p1" * laenge)[:laenge]
+    assert ausblenden(f"siehe https://nutzer:{wort}@example.org/x") == "siehe https://[ausgeblendet]@example.org/x"
+    assert ausblenden("https://example.org:8080/x") == "https://example.org:8080/x"
 
 
 FEINDLICH = {
@@ -122,8 +170,14 @@ FEINDLICH = {
     "schema": lambda: "a://" * 500_000,
     "beschriftung": lambda: "key " + "a1:" * 700_000,
     "bearer": lambda: "Bearer " * 300_000,
+    "bearer_leerraum": lambda: "Bearer" + " " * 2_000_000,
     "jwt": lambda: "eyJ" * 700_000,
+    "jwt_unterstrich": lambda: "_eyJ" * 500_000,
+    "jwt_nutzlast": lambda: "_eyJaa" * 100 + "." + "a" * 2_000_000,
+    "gh_unterstrich": lambda: "_ghp_" * 400_000,
     "zugang": lambda: "nutzer:" * 300_000 + "@",
+    "zugang_nutzer_lang": lambda: "a://" + "u" * 2_000_000,
+    "zugang_wort_lang": lambda: "a://u:" + "p" * 2_000_000,
 }
 
 

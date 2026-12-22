@@ -72,6 +72,21 @@ _LDH_TEIL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _ZAHL_TEIL = re.compile(r"(?:0x[0-9a-f]*|[0-9]+)")
 
 
+_NICHT_ERLAUBT = "Diese Adresse ist über die Brücke nicht erlaubt."
+_GETEILTER_BEREICH = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def _ip_ist_lokal(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Stufe 1: nur öffentliche Ziele. Lokal, privat, link-lokal, unbestimmt, Multicast, reserviert, 100.64/10."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _ip_ist_lokal(ip.ipv4_mapped)
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _GETEILTER_BEREICH:
+        return True
+    return (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_unspecified or ip.is_multicast
+            or ip.is_reserved or not ip.is_global
+            or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local))
+
+
 def _rechner_pruefen(rechner: str) -> tuple[str, str]:
     """Gibt (Rechner für ``ziel``, Rechner für die Adresse) zurück oder wirft ``Abgelehnt``."""
     rechner = rechner.lower()
@@ -79,22 +94,29 @@ def _rechner_pruefen(rechner: str) -> tuple[str, str]:
         if not rechner.endswith("]") or "%" in rechner:
             raise Abgelehnt("goto: Der Rechnername ist ungültig.")
         try:
-            v6 = str(ipaddress.IPv6Address(rechner[1:-1]))
+            v6 = ipaddress.IPv6Address(rechner[1:-1])
         except ValueError:
             raise Abgelehnt("goto: Der Rechnername ist ungültig.") from None
-        return v6, f"[{v6}]"
+        if _ip_ist_lokal(v6):
+            raise Abgelehnt(_NICHT_ERLAUBT)
+        return str(v6), f"[{v6}]"
     teile = rechner.split(".")
     if not rechner or len(rechner) > 253:
         raise Abgelehnt("goto: Der Rechnername ist ungültig.")
     # Endet der Name auf eine Zahl, lesen Browser ihn als IPv4 (auch 127.1 oder 0x7f.1): dann nur volle Schreibweise.
     if _ZAHL_TEIL.fullmatch(teile[-1]):
         try:
-            v4 = str(ipaddress.IPv4Address(rechner))
+            v4 = ipaddress.IPv4Address(rechner)
         except ValueError:
             raise Abgelehnt("goto: Der Rechnername ist ungültig.") from None
-        return v4, v4
+        if _ip_ist_lokal(v4):
+            raise Abgelehnt(_NICHT_ERLAUBT)
+        return str(v4), str(v4)
     if not all(_LDH_TEIL.fullmatch(teil) for teil in teile):
         raise Abgelehnt("goto: Der Rechnername ist ungültig.")
+    # Namen ohne Punkt lösen nur im eigenen Netz auf; ``localhost`` zeigt immer auf den PC selbst.
+    if len(teile) < 2 or rechner == "localhost" or rechner.endswith(".localhost"):
+        raise Abgelehnt(_NICHT_ERLAUBT)
     return rechner, rechner
 
 
@@ -183,34 +205,41 @@ def einordnen(befehle: object, zweck: object) -> tuple[list[Befehl], str]:
     return ergebnis, zweck_text
 
 
-# Alle Muster beginnen nur am Anfang eines Laufs (Rückblick) und haben begrenzte Wiederholungen vor jedem
-# Fehlschlag, damit beliebiger Seitentext in linearer Zeit durchläuft.
-_ANFANG = r"(?<![A-Za-z0-9_\-])"
+# Laufzeit: Jedes Muster darf nur dort neu ansetzen, wo ein Fehlschlag wenig kostet, damit beliebiger Seitentext
+# in linearer Zeit durchläuft. Formen mit festem Anfang scheitern spätestens am Ende ihres Laufs, der ``_`` und
+# ``-`` nicht enthält oder bei Erfolg ganz verbraucht wird; davor darf also auch ``_`` oder ``-`` stehen.
+_VORN = r"(?<![A-Za-z0-9])"
 
 # Bekannte Formen von Schlüsseln; der ganze Treffer wird ersetzt.
 _BEKANNTE_FORMEN = [
     re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|\Z)",
                re.DOTALL),
-    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"),
-    re.compile(_ANFANG + r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"),
-    re.compile(_ANFANG + r"github_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(_ANFANG + r"gh[pousr]_[A-Za-z0-9]{20,}"),
-    re.compile(_ANFANG + r"glpat-[A-Za-z0-9_\-]{20,}"),
-    re.compile(_ANFANG + r"xox[A-Za-z]-[A-Za-z0-9\-]{10,}"),
-    re.compile(_ANFANG + r"AKIA[0-9A-Z]{16}(?![0-9A-Z])"),
-    re.compile(_ANFANG + r"AIza[0-9A-Za-z_\-]{30,}"),
-    # JWT: drei base64url-Teile mit Punkten, der Kopf beginnt mit ``eyJ``.
-    re.compile(_ANFANG + r"eyJ[A-Za-z0-9_\-]{2,}\.[A-Za-z0-9_\-]{2,}\.[A-Za-z0-9_\-]*"),
+    re.compile(_VORN + r"sk-[A-Za-z0-9_\-]{16,}"),
+    re.compile(_VORN + r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"),
+    re.compile(_VORN + r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(_VORN + r"gh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(_VORN + r"glpat-[A-Za-z0-9_\-]{20,}"),
+    re.compile(_VORN + r"xox[A-Za-z]-[A-Za-z0-9\-]{10,}"),
+    re.compile(_VORN + r"AKIA[0-9A-Z]{16}(?![0-9A-Z])"),
+    re.compile(_VORN + r"AIza[0-9A-Za-z_\-]{30,}"),
+    # JWT: drei base64url-Teile mit Punkten, der Kopf beginnt mit ``eyJ``. Der Kopf ist auf 512 Zeichen begrenzt,
+    # weil ``_eyJ_eyJ…`` sonst bei jedem Ansatz bis ans Ende des Laufs liefe.
+    re.compile(_VORN + r"eyJ[A-Za-z0-9_\-]{2,512}\.[A-Za-z0-9_\-]{2,}\.[A-Za-z0-9_\-]*"),
 ]
-# ``Bearer <wert>``: Wert direkt nach „Bearer “; der Rückblick verbraucht „Bearer“ nicht, so bleibt
-# „Bearer Bearer <wert>“ kein Schlupfloch. Der Wert braucht eine Ziffer, damit „Bearer authentication“ bleibt.
-_BEARER = re.compile(r"(?i)(?<=\bbearer[ \t])([ \t]{0,15})([A-Za-z0-9_\-+/=.~]+)")
-_URL_ZUGANG = re.compile(r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]{0,30}://)[^/\s@:]{1,256}:[^/\s@]{1,256}@")
+# ``Bearer <wert>`` mit beliebigem Leerraum dazwischen; „Bearer Bearer <wert>“ springt auf das zweite „Bearer“.
+# Länge und Ziffer prüft ``_bearer_ersetzen``, damit „Bearer authentication“ bleibt.
+_BEARER = re.compile(r"(?i)(\bbearer\s+)(?!bearer\b)([A-Za-z0-9_\-+/=.~]+)")
+# ``schema://nutzer:wort@``: das Wort bis 4096 Zeichen in Gruppe 3, ein längeres läuft in Gruppe 4 weiter und wird
+# dann auf jeden Fall ausgeblendet. Nutzer und Wort enden an ``:`` bzw. ``/``, ``@`` oder Leerraum, so dass sich
+# die Läufe zweier Ansätze nicht überlappen.
+_URL_ZUGANG = re.compile(
+    r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]{0,30}://)([^/\s@:]+):([^/\s@]{1,4096})([^/\s@]*)"
+)
 
 _WERT_ZEICHEN = r"A-Za-z0-9_\-+/=."
 # Ein ganzer Lauf aus Wert-Zeichen, mindestens 24 lang.
 _WERT_LAUF = re.compile(rf"(?<![{_WERT_ZEICHEN}])[{_WERT_ZEICHEN}]{{24,}}")
-_BESCHRIFTUNG = re.compile(r"(?i)key|token|secret|passw|schlüssel|schluessel")
+_BESCHRIFTUNG = re.compile(r"(?i)key|token|secret|passw|schlüssel|schluessel|bearer|authorization")
 # Eine Beschriftung gilt für ihre Zeile und die zwei Zeilen danach.
 _BESCHRIFTUNG_REICHWEITE = 2
 
@@ -222,6 +251,13 @@ def _hat_buchstabe_und_ziffer(wert: str) -> bool:
 def _bearer_ersetzen(treffer: re.Match[str]) -> str:
     wert = treffer.group(2)
     if len(wert) >= 8 and any(z.isdigit() for z in wert):
+        return treffer.group(1) + AUSGEBLENDET
+    return treffer.group(0)
+
+
+def _zugang_ersetzen(treffer: re.Match[str]) -> str:
+    folgt_at = treffer.string.startswith("@", treffer.end())
+    if folgt_at or treffer.group(4):
         return treffer.group(1) + AUSGEBLENDET
     return treffer.group(0)
 
@@ -239,7 +275,7 @@ def ausblenden(text: str) -> str:
     for form in _BEKANNTE_FORMEN:
         text = form.sub(AUSGEBLENDET, text)
     text = _BEARER.sub(_bearer_ersetzen, text)
-    text = _URL_ZUGANG.sub(lambda t: t.group(1) + AUSGEBLENDET + "@", text)
+    text = _URL_ZUGANG.sub(_zugang_ersetzen, text)
 
     zeilen = text.split("\n")
     umfeld: set[int] = set()
