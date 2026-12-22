@@ -81,3 +81,15 @@ def test_aufloesen_meldet_fehlende_datei(ordner):
 def test_aufloesen_ohne_bildschirm_und_bei_muell(ordner):
     assert video_bild.aufloesen({"bild": {"schritte": [{"vorlage": "titel", "ab_satz": 0}]}}) == []
     assert video_bild.aufloesen({}) == [] and video_bild.aufloesen({"bild": "x"}) == [] and video_bild.aufloesen(None) == []
+
+
+def test_aufloesen_prueft_auch_die_bildszene(ordner):
+    """Die Bildszene nennt ihr Bild wie die Bildschirm-Folie (`datei`); aufloesen prueft es genauso."""
+    schritte = [{"vorlage": "titel", "ab_satz": 0, "zeile": "A", "unterzeile": "B"},
+                {"vorlage": "bildszene", "ab_satz": 1, "datei": "test/a.png", "schlagwort": "Eins"},
+                {"vorlage": "bildszene", "ab_satz": 2, "felder": {"datei": "test/erfunden.png", "schlagwort": "Zwei"}}]
+    s = {"bild": {"schritte": schritte}}
+    vorher = repr(s)
+    assert video_bild.aufloesen(s) == ["Das Bild nennt eine Bilddatei, die es nicht gibt: test/erfunden.png"]
+    assert repr(s) == vorher
+    assert video_bild.aufloesen({"bild": {"schritte": schritte[:2]}}) == []

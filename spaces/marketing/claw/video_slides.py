@@ -7,6 +7,9 @@ HTML-Bausteine unter video_werkbank/vorlagen/ (rahmen.html, <vorlage>.html, stil
 claw/schriftdateien (lokal, nie von einem CDN). Alle Texte laufen durch html.escape. Dieses Modul importiert nichts
 Schweres (kein Sprechmodell, kein Netz, kein HyperFrames-Aufruf).
 
+Bildszene (22.12.2026): ein Bild aus einem freigegebenen Ordner fuellt das ganze Bild, darauf Schlagwort und
+Unterzeile; der Schritt liegt ueber dem Rahmen (VOLLBILD_VORLAGEN) und zeigt das Logo der Marke in der Ecke.
+
 Freiwillige Felder eines Schritts neben denen der Vorlage: `mehr` (Karte "Mehr dazu im Video") und `bilder` (1 bis 3
 Bilddateien neben der HTML-Datei, die im Erklaervideo auf der Folie aufploppen; siehe BILDER_VORLAGEN, komposition).
 
@@ -30,7 +33,8 @@ from spaces.marketing.claw.video_bild import DATEI_MAX as BILD_DATEI_MAX
 if TYPE_CHECKING:  # nur fuer Typen; zur Laufzeit kein Import des Sprech-Moduls
     from spaces.marketing.workers.video_stimme import Satz
 
-VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm")
+VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm",
+            "bildszene")
 FELDER: dict[str, tuple[str, ...]] = {
     "titel": ("zeile", "unterzeile"),
     "stichpunkte": ("ueberschrift", "punkte"),
@@ -41,6 +45,7 @@ FELDER: dict[str, tuple[str, ...]] = {
     "code": ("ueberschrift", "datei", "zeilen", "ab_zeile", "markiert"),
     "ausgaenge": ("ueberschrift", "tiefer", "seitlich", "zurueck", "zurueck_bei"),
     "bildschirm": ("datei", "unterschrift", "ueberschrift"),     # ueberschrift freiwillig
+    "bildszene": ("datei", "schlagwort", "unterzeile"),           # unterzeile freiwillig
 }
 CODE_ZEILEN_MIN, CODE_ZEILEN_MAX, CODE_ZEILE_MAX, CODE_DATEI_MAX = 2, 14, 92, 80
 SCHRITTE_MIN, SCHRITTE_MAX = 2, 5
@@ -64,6 +69,11 @@ _THEMA_TRENNER = ":;,.-–—·/ \t\r\n"
 FORMATE = ("quer", "hoch")
 MASSE = {"quer": (1920, 1080), "hoch": (1080, 1920)}
 HOCH_VORLAGEN = ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar")
+# Schritte, die das ganze Bild fuellen (22.12.2026): sie tragen die Klasse vollschritt und liegen mit deckendem Grund
+# ueber Kopfzeile, Schild, Stufenanzeige und Figur des Rahmens (stil.css); ohne Deko des Layouts, das Logo der Marke
+# steht als ecklogo im Schritt. Das Schlagwort der Bildszene hat hoechstens SCHLAGWORT_MAX Zeichen.
+VOLLBILD_VORLAGEN = ("bildszene",)
+SCHLAGWORT_MAX = 28
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
 FIGUREN_ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "figuren"
@@ -193,6 +203,11 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
         _text_fehler(vorlage, "unterschrift", f.get("unterschrift"), PUNKT_MAX, fehler)
         if f.get("ueberschrift") not in (None, ""):         # freiwillig; steht sie da, ist sie eine kurze Zeile
             _text_fehler(vorlage, "ueberschrift", f.get("ueberschrift"), ZEILE_MAX, fehler)
+    elif vorlage == "bildszene":
+        _text_fehler(vorlage, "datei", f.get("datei"), BILD_DATEI_MAX, fehler)
+        _text_fehler(vorlage, "schlagwort", f.get("schlagwort"), SCHLAGWORT_MAX, fehler)
+        if f.get("unterzeile") not in (None, ""):           # freiwillig; steht sie da, ist sie eine kurze Zeile
+            _text_fehler(vorlage, "unterzeile", f.get("unterzeile"), ZEILE_MAX, fehler)
     elif vorlage == "agenda":
         _punkte_fehler(vorlage, "punkte", f.get("punkte"), 3, 3, fehler)
         aktiv = f.get("aktiv")
@@ -472,6 +487,25 @@ def _zeilen(text: object, breite: float, px: float) -> int:
     return zeilen
 
 
+# Schlagwort der Bildszene: Zeilenbreite und volle Schriftgroesse je Format (stil.css 1480/104, hoch.css 836/84) und
+# die Breite eines Grossbuchstabens der fetten Anzeigeschrift je Schriftgroesse (gemessen 0,69 samt Abstand, Reserve).
+_SCHLAGWORT_PLATZ = {"quer": (1480, 104), "hoch": (836, 84)}
+SCHLAGWORT_EM = 0.72
+
+
+def _s_schlagwort(text: object, format: str) -> float:
+    """Groesste Skala in Schritten von 0,02 (bis 0,5), bei der das Schlagwort in hoechstens zwei Zeilen steht und das
+    laengste Wort in eine Zeile passt (28 Zeichen passen so immer in zwei Zeilen)."""
+    breite, px = _SCHLAGWORT_PLATZ[format]
+    wort = max((len(w) for w in str(text or "").split()), default=0)
+    s = 1.0
+    # _zeilen rechnet mit _ZEICHEN_EM; die Breite umgerechnet, damit es mit SCHLAGWORT_EM rechnet
+    while s > 0.5 and (_zeilen(text, breite * _ZEICHEN_EM / SCHLAGWORT_EM, px * s) > 2
+                       or wort * SCHLAGWORT_EM * px * s > breite):
+        s = round(s - 0.02, 2)
+    return s
+
+
 def _liste(wert: object) -> list[str]:
     return [str(x) for x in wert] if isinstance(wert, list) else []
 
@@ -712,6 +746,18 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
                 if isinstance(ueber, str) and ueber.strip() else "")
         return _fuellen(_baustein("bildschirm.html"), {
             "kopf": kopf, "bild": bild, "unterschrift": _e(f.get("unterschrift"))})
+    if v == "bildszene":
+        # das Bild liegt wie bei `bildschirm` als `bild_name` neben der HTML-Datei; ohne schlichten Dateinamen kein
+        # <img>, dann bleibt der deckende Grund des Schritts. Grossbuchstaben setzt allein stil.css.
+        name = f.get("bild_name")
+        bild = (f'<img class="vollbild" src="{_e(name)}" alt="">'
+                if isinstance(name, str) and _BILD_NAME.fullmatch(name) else "")
+        unter = f.get("unterzeile")
+        zeile = (f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>'
+                 if isinstance(unter, str) and unter.strip() else "")
+        return _fuellen(_baustein("bildszene.html"), {
+            "bild": bild, "schlagwort": _e(f.get("schlagwort")), "unterzeile": zeile,
+            "s_schlagwort": f"{_s_schlagwort(f.get('schlagwort'), 'hoch' if modus == 'hoch' else 'quer'):.2f}"})
     pk = list(f.get("punkte") or [])
     aktiv = f.get("aktiv") if isinstance(f.get("aktiv"), int) else 1
     zeilen = "".join(
@@ -806,7 +852,10 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
 
     Im Hochformat (`format_von(szene) == "hoch"`) hat die Wurzel die Masse aus MASSE und die Klasse hoch, es gilt
     immer Layout 0, hoch.css steht nach erklaer.css, und die Dichte rechnet mit dem Platz "hoch" (auch mit Bildern).
-    Ohne `format` (oder mit einem anderen Wert) ist das HTML byte-gleich zu dem ohne Hochformat."""
+    Ohne `format` (oder mit einem anderen Wert) ist das HTML byte-gleich zu dem ohne Hochformat.
+
+    Schritte aus VOLLBILD_VORLAGEN tragen die Klasse vollschritt, haben keine Deko des Layouts und zeigen, wenn die
+    Marke ein Logo hat, es als ecklogo im Schritt (auch im Erklaervideo, denn sie decken die Kopfzeile ab)."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
@@ -837,17 +886,19 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     # Platz fuer die Dichte (_HOEHE); hochkant gibt es einen eigenen, mit und ohne Rahmen
     modus = "hoch" if hoch else "ohne" if erklaer is None else "gross" if gross else "erklaer"
 
+    eck = logo_name(marke)       # Logo in der Ecke der Schritte, die das ganze Bild fuellen
     teile = []
     for i, p in enumerate(plan):
-        deko = ""
-        if variante == 1:
+        voll = p.vorlage in VOLLBILD_VORLAGEN
+        deko = ""                 # ein Vollschritt bekommt keine Deko: das ganze Bild gehoert ihm
+        if variante == 1 and not voll:
             deko = '<div class="deko"></div>'
-        elif variante == 2:
+        elif variante == 2 and not voll:
             nummer = "" if p.vorlage == "agenda" else f'<div class="nummer">{i + 1:02d}</div>'   # Agenda hat eigene Nummern
             deko = f'<div class="deko">{nummer}</div>'
-        # ein Bildschirmbild faehrt immer langsam heran; andere Folien nur, wenn sie lange stillstehen
+        # Bildschirmbild und Bildszene fahren immer langsam heran; andere Folien nur, wenn sie lange stillstehen
         zoom = (f' class="bewegung zoom" style="--zoom-dauer:{p.dauer_s:.2f}s"'
-                if p.vorlage == "bildschirm" or _steht_still(p) else ' class="bewegung"')
+                if p.vorlage in ("bildschirm", "bildszene") or _steht_still(p) else ' class="bewegung"')
         mehr = p.felder.get("mehr") if p.vorlage != "ausgaenge" else None
         karte = (f'<div class="mehr"><span>Mehr dazu im Video</span><b>{_e(mehr)}</b></div>'
                  if isinstance(mehr, str) and mehr.strip() else "")
@@ -855,12 +906,14 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         bilder = _bilder(p) if erklaer is not None else []
         mit_bild = (" mit-bild mit-mehr" if karte else " mit-bild") if bilder else ""   # Karte oben rechts: Bild darunter
         platz = "gross" if bilder and not hoch else modus      # hochkant bleibt der eigene Platz, auch mit Bildern
+        ecke = f'<img class="ecklogo" src="{_e(eck)}" alt="">' if voll and eck else ""
         teile.append(
-            f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}" data-start="{p.start_s:.3f}" '
+            f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}'
+            f'{" vollschritt" if voll else ""}" data-start="{p.start_s:.3f}" '
             f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
-            f'<div{zoom}>{_inhalt(p, variante, platz)}</div>{_popbilder(bilder, p)}{karte}</div>')
+            f'<div{zoom}>{_inhalt(p, variante, platz)}</div>{_popbilder(bilder, p)}{karte}{ecke}</div>')
 
-    logo = logo_name(marke)
+    logo = eck
     klasse = ""
     if erklaer is not None:
         teile.append(_erklaer_rahmen(erklaer, logo))

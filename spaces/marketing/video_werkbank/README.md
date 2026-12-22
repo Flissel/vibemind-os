@@ -38,6 +38,23 @@ erlaubt nur `video_slides.HOCH_VORLAGEN`. Inhalt, Kopfzeile und Figur bleiben in
 380, links 70, rechts 140 px frei). `video_rendern` normalisiert den Clip auf die Masse des Formats; beim Verbinden
 (`video_zusammen.zusammenfuegen`) bestimmt der erste Clip das Format, alle weiteren muessen dieselben Masse haben.
 
+## Bildszene (Stand 22.12.2026)
+
+Vorlage `bildszene` mit den Feldern `datei` (wie bei `bildschirm`: `"<ordnername>/<relativer pfad>"` in einem
+freigegebenen Bildordner), `schlagwort` (Pflicht, hoechstens `video_slides.SCHLAGWORT_MAX = 28` Zeichen) und
+`unterzeile` (freiwillig, hoechstens `ZEILE_MAX`), quer und hochkant. Das Bild fuellt das ganze Bild (zugeschnitten,
+faehrt immer langsam heran); unten liegt ein flacher dunkler Schleier (`rgba(0,0,0,.55)`, mindestens das untere
+Drittel, hochkant waechst er mit dem Text nach oben), darauf das Schlagwort fett in Grossbuchstaben (per CSS) in der
+Akzentfarbe und die Unterzeile in Weiss. Die Skala des Schlagworts (`--s`) haelt es bei hoechstens zwei Zeilen, ohne
+ein Wort zu brechen. `video_bild.aufloesen` prueft die Datei und `video_rendern.szene_rendern` kopiert sie als
+`bild<i><endung>` neben die Komposition, beides wie bei der Bildschirm-Folie (`video_bild.VORLAGEN_MIT_BILD`).
+
+Schritte aus `video_slides.VOLLBILD_VORLAGEN` tragen die Klasse `vollschritt`: ganzes Bild, deckender Grund,
+`z-index: 7` ueber Kopfzeile, Schild, Stufenanzeige und Figur des Erklaer-Rahmens, keine Deko des Layouts. Hat die
+Marke ein Logo, steht es als `ecklogo` oben rechts im Schritt (quer an der Stelle der Kopfzeile, hochkant ab y 200
+bis x 940 in der sicheren Zone). Die Karte `mehr` rueckt quer unter das Logo; hochkant gibt es `mehr` und `bilder`
+nicht (`bild_pruefen` meldet sie).
+
 ## Probe nachspielen
 
 ```

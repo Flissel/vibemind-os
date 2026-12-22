@@ -19,6 +19,7 @@ def S(vorlage, ab, **felder):
                       "seitlich": "Embeddings erklärt", "zurueck": "Der Roast"},
         "bildschirm": {"datei": "test/a.png", "unterschrift": "Die Startseite nach dem Anmelden",
                        "ueberschrift": "So sieht es aus"},
+        "bildszene": {"datei": "test/a.png", "schlagwort": "Ein Schlagwort", "unterzeile": "Darunter"},
     }[vorlage]
     return {"vorlage": vorlage, "ab_satz": ab, **{**standard, **felder}}
 

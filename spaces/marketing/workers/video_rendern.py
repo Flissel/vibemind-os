@@ -198,12 +198,13 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             shutil.copyfile(quelle, ordner / name)
         if bilder:
             mund_css = video_mund.keyframes(video_mund.wechsel(gesprochen.wav), gesprochen.dauer_s)
-    # Bildschirm-Folien: das Bild aus dem freigegebenen Ordner liegt als bild<i><endung> neben der HTML-Datei
-    # (gesetzt wird `bild_name` nur im Zeitplan, die Szene selbst bleibt unveraendert). szene["bild_ordner"] (vom
-    # Arbeiter gesetzt wie `erklaer`) schraenkt die Ordner ein; fehlt es, gelten alle wie bisher
+    # Bildschirm-Folien und Bildszenen (video_bild.VORLAGEN_MIT_BILD): das Bild aus dem freigegebenen Ordner liegt
+    # als bild<i><endung> neben der HTML-Datei (gesetzt wird `bild_name` nur im Zeitplan, die Szene selbst bleibt
+    # unveraendert). szene["bild_ordner"] (vom Arbeiter gesetzt wie `erklaer`) schraenkt die Ordner ein; fehlt es,
+    # gelten alle wie bisher
     bild_ordner = _bild_ordner(szene)
     for i, p in enumerate(plan, 1):
-        if p.vorlage != "bildschirm":
+        if p.vorlage not in video_bild.VORLAGEN_MIT_BILD:
             continue
         quelle = video_bild.finden(p.felder.get("datei"), bild_ordner)
         if quelle is None:

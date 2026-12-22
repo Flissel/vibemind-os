@@ -114,14 +114,18 @@ def finden(datei: str, erlaubt: frozenset[str] | None = None) -> Path | None:
     return kandidat.resolve() if _ist_bild(kandidat, wurzel) else None
 
 
+VORLAGEN_MIT_BILD = ("bildschirm", "bildszene")   # Vorlagen, deren `datei` ein Bild aus einem freigegebenen Ordner ist
+
+
 def aufloesen(szene: dict, erlaubt: frozenset[str] | None = None) -> list[str]:
-    """Fehlersaetze zu den Bildschirm-Schritten der Szene (leer = gut): jede genannte Datei muss es in einem
-    freigegebenen Ordner geben. Aendert die Szene nicht; das Kopieren macht `video_rendern.szene_rendern`."""
+    """Fehlersaetze zu den Schritten mit Bild (VORLAGEN_MIT_BILD: Bildschirm-Folie und Bildszene) der Szene (leer =
+    gut): jede genannte Datei muss es in einem freigegebenen Ordner geben. Aendert die Szene nicht; das Kopieren macht
+    `video_rendern.szene_rendern`."""
     bild = szene.get("bild") if isinstance(szene, dict) else None
     schritte = bild.get("schritte") if isinstance(bild, dict) else None
     fehler: list[str] = []
     for st in schritte if isinstance(schritte, list) else []:
-        if not isinstance(st, dict) or st.get("vorlage") != "bildschirm":
+        if not isinstance(st, dict) or st.get("vorlage") not in VORLAGEN_MIT_BILD:
             continue
         felder = {**st, **st["felder"]} if isinstance(st.get("felder"), dict) else st   # wie video_slides._felder
         datei = felder.get("datei")

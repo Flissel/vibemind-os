@@ -249,3 +249,61 @@ def test_szene_im_hochformat_prueft_und_normalisiert_hochkant(monkeypatch, tmp_p
     with pytest.raises(video_rendern.RenderFehler, match="gibt es im Hochformat nicht"):
         video_rendern.szene_rendern({"bild": _bild("titel", "vergleich"), "format": "hoch"}, _sprache(tmp_path), {},
                                     tmp_path / "o2", tmp_path / "z2.mp4")
+
+
+# --- Bildszene (22.12.2026) -------------------------------------------------------------------
+
+def _ohne_renderer(monkeypatch):
+    monkeypatch.setattr(video_rendern, "rendern", lambda k, z, ton=None, zeitlimit_s=900: Path(z).write_bytes(b"x"))
+    monkeypatch.setattr(video_rendern, "_lauf", lambda args, *a, **k: (Path(args[-1]).write_bytes(b"x"), 0)[1])
+    monkeypatch.setattr(video_rendern, "pruefen", lambda p: {"dauer_s": 9.0})
+
+
+def _bildszene(datei, **extra):
+    bild = _bild("titel", "bildszene")
+    bild["schritte"][1]["datei"] = datei
+    return {"bild": bild, **extra}
+
+
+@pytest.mark.parametrize("format", ["quer", "hoch"])
+def test_szene_kopiert_das_bild_der_bildszene(monkeypatch, tmp_path, format):
+    """Wie bei der Bildschirm-Folie liegt das Bild als bild<i><endung> neben der HTML-Datei."""
+    (tmp_path / "bilder").mkdir()
+    (tmp_path / "bilder" / "Szene.JPG").write_bytes(b"\xff\xd8szene")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'bilder'}")
+    _ohne_renderer(monkeypatch)
+    szene = _bildszene("app/Szene.JPG", format=format)
+    with pytest.raises(video_rendern.RenderFehler, match="nicht so lang"):
+        video_rendern.szene_rendern(szene, _sprache(tmp_path), {}, tmp_path / "o", tmp_path / "z.mp4")
+    assert (tmp_path / "o" / "bild2.jpg").read_bytes() == b"\xff\xd8szene"
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert '<img class="vollbild" src="bild2.jpg" alt="">' in html and str(tmp_path / "bilder") not in html
+    assert "bild_name" not in szene["bild"]["schritte"][1]
+
+
+def test_bildszene_mit_bild_das_es_nicht_gibt_wirft_renderfehler(monkeypatch, tmp_path):
+    (tmp_path / "bilder").mkdir()
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'bilder'}")
+    _ohne_renderer(monkeypatch)
+    with pytest.raises(video_rendern.RenderFehler, match="Bilddatei, die es nicht gibt"):
+        video_rendern.szene_rendern(_bildszene("app/fehlt.png"), _sprache(tmp_path), {}, tmp_path / "o",
+                                    tmp_path / "z.mp4")
+    assert not (tmp_path / "o" / "index.html").exists()
+
+
+def test_bildszene_bild_ordner_schraenkt_ein(monkeypatch, tmp_path):
+    for name in ("app", "andere"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "a.png").write_bytes(b"\x89PNG-" + name.encode())
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'app'};andere={tmp_path / 'andere'}")
+    _ohne_renderer(monkeypatch)
+    with pytest.raises(video_rendern.RenderFehler, match="Bilddatei, die es nicht gibt"):
+        video_rendern.szene_rendern(_bildszene("andere/a.png", bild_ordner=frozenset({"app"})), _sprache(tmp_path),
+                                    {}, tmp_path / "o1", tmp_path / "z1.mp4")
+    with pytest.raises(video_rendern.RenderFehler, match="Bilddatei, die es nicht gibt"):
+        video_rendern.szene_rendern(_bildszene("app/a.png", bild_ordner=frozenset()), _sprache(tmp_path),
+                                    {}, tmp_path / "o2", tmp_path / "z2.mp4")
+    with pytest.raises(video_rendern.RenderFehler, match="nicht so lang"):
+        video_rendern.szene_rendern(_bildszene("app/a.png", bild_ordner=frozenset({"app"})), _sprache(tmp_path),
+                                    {}, tmp_path / "o3", tmp_path / "z3.mp4")
+    assert (tmp_path / "o3" / "bild2.png").read_bytes() == b"\x89PNG-app"
