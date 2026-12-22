@@ -1,11 +1,13 @@
 """szene_rendern im Takt (Hochformat): Bildplan mit Wortzahlen, Zeitplan im Takt, Komposition mit Untertiteln und die
 Datei ablauf.json, an der P3 misst. Gerendert wird nie: Renderer, ffmpeg und ffprobe sind ersetzt."""
 import json
+import re
 import wave
 from pathlib import Path
 
 import pytest
 
+from spaces.marketing.claw import video_slides, video_untertitel
 from spaces.marketing.workers import video_pruefgroessen, video_rendern
 from spaces.marketing.workers.video_stimme import Gesprochen, Satz
 from spaces.marketing.workers.video_worte import Wort
@@ -161,6 +163,27 @@ def test_alte_ablauf_datei_geht_auch_bei_ungueltigem_bildplan(request, tmp_path,
         video_rendern.szene_rendern({"format": "hoch", "bild": B(bs("a/1.png", ab_satz=1))},
                                     request.getfixturevalue(stimme), {}, tmp_path / "s", tmp_path / "s" / "c.mp4")
     assert not (tmp_path / "s" / "ablauf.json").exists()
+
+
+def test_ablauf_und_html_tragen_dieselbe_groesse_aus_der_schrift_der_marke(monkeypatch, tmp_path, gesprochen_takt,
+                                                                           bilder):
+    """Schlusswelle A1: die Bloecke, aus denen ablauf.json entsteht, rechnen mit derselben Anzeigeschrift wie die
+    Seite. ablauf.json selbst traegt keine Groesse (seine Form halten die Tests oben fest); verglichen werden darum
+    die Bloecke, die `ablauf` bekommt, mit der Groesse im HTML."""
+    gefangen = []
+    echt = video_rendern.ablauf
+    monkeypatch.setattr(video_rendern, "ablauf", lambda g, p, b, e: (gefangen.extend(b), echt(g, p, b, e))[1])
+    marke = {"schrift_anzeige": "young-serif"}
+    video_rendern.szene_rendern({"format": "hoch", "bild": BILD}, gesprochen_takt, marke, tmp_path / "s",
+                                tmp_path / "s" / "c.mp4")
+    html = (tmp_path / "s" / "index.html").read_text(encoding="utf-8")
+    groessen = [int(x) for x in re.findall(r'class="ut-block[^"]*" style="font-size:(\d+)px', html)]
+    assert gefangen and groessen == [b.groesse_px for b in gefangen]
+    vorgabe = video_untertitel.bloecke(gesprochen_takt.saetze,
+                                       video_slides.zeitplan(BILD, gesprochen_takt.saetze, DAUER_S, takt=True))
+    assert groessen != [b.groesse_px for b in vorgabe]
+    a = json.loads((tmp_path / "s" / "ablauf.json").read_text(encoding="utf-8"))
+    assert [x["text"] for x in a["bloecke"]] == [" ".join(b.zeilen) for b in gefangen]
 
 
 def test_alte_ablauf_datei_geht_auf_dem_weg_ohne_takt(tmp_path, gesprochen_alt, bilder):

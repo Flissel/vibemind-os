@@ -1409,8 +1409,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     if takt:
         # spaet importiert: video_untertitel importiert dieses Modul
         from spaces.marketing.claw import video_untertitel
-        ebene_html, ebene_css = video_untertitel.ebene(video_untertitel.bloecke(saetze, plan),
-                                                       video_untertitel.einblendungen(saetze, plan), dauer_s)
+        bloecke = video_untertitel.bloecke(saetze, plan, video_untertitel.familie_der_marke(marke))
+        ebene_html, ebene_css = video_untertitel.ebene(bloecke, video_untertitel.einblendungen(saetze, plan), dauer_s)
         # Fortschrittsbalken ueber allen Schritten, die Ebene darueber
         balken = f".hoch.wurzel > .fortschritt {{ z-index: {TAKT_Z_SCHRITT + len(plan)}; }}"
         teile.append(f'<div class="untertitel" style="z-index:{TAKT_Z_SCHRITT + len(plan) + 1}">{ebene_html}</div>')

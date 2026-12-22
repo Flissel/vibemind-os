@@ -28,7 +28,9 @@
 .ut-block { left: 80px; width: 850px; top: 940px; height: 600px; display: flex; align-items: center;
   justify-content: center; line-height: 1.02; }
 .ut-block.lage-figur { top: 1072px; }
-.ut-block p { margin: 0; }
+/* Eine Zeile bricht nie selbst um (etwa am Bindestrich): Zeilen trennt nur das <br> aus video_untertitel, die
+   Groesse rechnet video_untertitel._groesse so, dass die breiteste Zeile samt Kontur und Schatten passt. */
+.ut-block p { margin: 0; white-space: nowrap; }
 /* Einblendung des Schlagworts oben in der sicheren Zone: Spalte x 87-923 (Mitte 505), Oberkante y 232, Groesse wie
    das Schlagwort hochkant (132 px mal --s aus video_slides._s_schlagwort, hoechstens zwei Zeilen). Auf dem
    Figur-Schritt (auf-grund) in der Textfarbe ohne Kontur und Schatten, denn der Grund der Marke kann hell sein. */

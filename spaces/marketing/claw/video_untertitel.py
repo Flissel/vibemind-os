@@ -10,10 +10,12 @@ den VOLLBILD_VORLAGEN; auf Folien nicht. Dieses Modul importiert nichts aus `wor
 from __future__ import annotations
 
 import html
+import json
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
-from spaces.marketing.claw.video_slides import VOLLBILD_VORLAGEN, _s_schlagwort
+from spaces.marketing.claw.video_slides import SCHRIFTEN, VOLLBILD_VORLAGEN, VORGABE_SCHRIFT, _s_schlagwort, _schrift
 
 if TYPE_CHECKING:  # nur fuer Typen; zur Laufzeit kein Import aus workers
     from spaces.marketing.claw.video_slides import Schritt
@@ -23,8 +25,9 @@ if TYPE_CHECKING:  # nur fuer Typen; zur Laufzeit kein Import aus workers
 # Muster: abgenommenes Probe-Reel vom 22.12.2026. Ein Block hat hoechstens BLOCK_WORTE_MAX Woerter und
 # BLOCK_ZEICHEN_MAX Zeichen (samt Leerzeichen) und steht hoechstens BLOCK_NACHHALL_S ueber das Ende seines letzten
 # Wortes hinaus. Der letzte Block eines Satzes endet SATZENDE_NACH_S nach dem Ausklingen, spaetestens
-# NACH_BLENDENBEGINN_S nach Beginn der Blende in das Bild des naechsten Satzes; AUSBLENDEN_S und AUFPLOPPEN_S sind die
-# Bewegungen am Ende und am Anfang eines Blocks (fuer die Komposition).
+# NACH_BLENDENBEGINN_S nach Beginn der Blende in das Bild des naechsten Satzes; AUFPLOPPEN_S ist die Bewegung am Anfang
+# jedes Blocks, AUSBLENDEN_S die am Ende des letzten Blocks eines Satzes und jeder Einblendung (die anderen Bloecke
+# wechseln hart).
 BLOCK_WORTE_MAX = 3
 BLOCK_ZEICHEN_MAX = 15
 BLOCK_NACHHALL_S = 0.45
@@ -32,16 +35,24 @@ SATZENDE_NACH_S = 0.10
 NACH_BLENDENBEGINN_S = 0.08
 AUSBLENDEN_S = 0.11
 AUFPLOPPEN_S = 0.13
-# Aussehen nach demselben Muster: ueber ZWEI_ZEILEN_AB Zeichen zwei Zeilen; die Groesse folgt der laengsten Zeile
-# (BREITE_PX Platz, ein Zeichen rund ZEICHEN_EM der Schriftgroesse breit), hoechstens GROESSE_MAX_PX, auf dem
-# Figur-Schritt hoechstens GROESSE_FIGUR_MAX_PX (der Block steht dort unter der Figur). Mitte des Blocks in der sicheren
-# Zone des Hochformats; GELB ist die feste Farbe des gesprochenen Wortes, unabhaengig von der Marke.
+# Aussehen nach demselben Muster: ueber ZWEI_ZEILEN_AB Zeichen zwei Zeilen; die Groesse folgt der breitesten Zeile in
+# der Anzeigeschrift der Marke (`_groesse`), hoechstens GROESSE_MAX_PX, auf dem Figur-Schritt hoechstens
+# GROESSE_FIGUR_MAX_PX (der Block steht dort unter der Figur). Mitte des Blocks in der sicheren Zone des Hochformats;
+# GELB ist die feste Farbe des gesprochenen Wortes, unabhaengig von der Marke.
 ZWEI_ZEILEN_AB = 11
 GROESSE_MAX_PX = 172
 GROESSE_FIGUR_MAX_PX = 120
 BREITE_PX = 850
-ZEICHEN_EM = 0.52
 GELB = "#FFE600"
+# Breite des Blocks wie in takt.css: Kasten BREITE_PX; davon gehen die Kontur (KONTUR_PX aussen auf jeder Seite, der
+# Strich ist doppelt so breit und liegt hinter der Fuellung) und der Schatten (SCHATTEN_PX nach rechts) ab. Jedes
+# Zeichen traegt LAUFWEITE_EM (letter-spacing). Die Breite je Zeichen steht in BREITEN (gemessen mit
+# claw/scripts/schriftbreiten.py, schwerstes normales Gewicht, in Tausendstel der Schriftgroesse).
+KONTUR_PX = 8
+SCHATTEN_PX = 4
+RAND_PX = 2 * KONTUR_PX + SCHATTEN_PX
+LAUFWEITE_EM = 0.01
+BREITEN = SCHRIFTEN / "breiten.json"
 MITTE_X = 505
 MITTE_Y = 1240
 MITTE_Y_FIGUR = 1372
@@ -62,6 +73,7 @@ class Block:
     zeilen: list[str]
     groesse_px: int
     lage: str                  # "mitte" oder "figur" (auf dem Avatar-Schritt unter der Figur)
+    letzter: bool = True       # letzter Block seines Satzes: nur er blendet AUSBLENDEN_S aus, die anderen wechseln hart
 
 
 @dataclass
@@ -149,16 +161,42 @@ def _zeilen(worte: list[Wort]) -> list[str]:
     return [" ".join(teile[:k]), " ".join(teile[k:])]
 
 
-def _groesse(zeilen: list[str], figur: bool) -> int:
+@lru_cache(maxsize=None)
+def _breiten() -> dict:
+    """Tabelle der Zeichenbreiten je Familie (BREITEN)."""
+    return json.loads(BREITEN.read_text(encoding="utf-8"))
+
+
+def familie_der_marke(marke: object) -> str:
+    """Anzeigeschrift der Marke auf demselben Weg wie die Komposition (video_slides._schrift: nur eine Schrift des
+    Registers mit Dateien, sonst die Vorgabe). Komposition und ablauf.json rechnen damit dieselbe Groesse."""
+    return _schrift(marke.get("schrift_anzeige") if isinstance(marke, dict) else None)
+
+
+def _zeilen_em(zeile: str, eintrag: dict) -> float:
+    """Breite einer Zeile in Schriftgroessen: Zeichen aus der Tabelle (unbekannt: das breiteste der Familie) plus
+    LAUFWEITE_EM je Zeichen."""
+    zeichen, breitestes = eintrag["zeichen"], eintrag["breitestes"]
+    return sum(zeichen.get(z, breitestes) for z in zeile) / 1000 + LAUFWEITE_EM * len(zeile)
+
+
+def _groesse(zeilen: list[str], figur: bool, familie: str = VORGABE_SCHRIFT) -> int:
+    """Groesste ganze Groesse, bei der die breiteste Zeile in BREITE_PX abzueglich RAND_PX passt, hoechstens die
+    Obergrenze. Eine Familie ohne Eintrag rechnet mit der breitesten der Tabelle (lieber zu klein als abgeschnitten)."""
     obergrenze = GROESSE_FIGUR_MAX_PX if figur else GROESSE_MAX_PX
-    laengste = max(1, *(len(z) for z in zeilen))
-    return round(min(obergrenze, BREITE_PX / (ZEICHEN_EM * laengste)))
+    tabelle = _breiten()
+    eintrag = tabelle.get(familie) or max(tabelle.values(), key=lambda e: e["mittel"])
+    breiteste = max((_zeilen_em(z, eintrag) for z in zeilen), default=0.0)
+    if breiteste <= 0:
+        return obergrenze
+    return min(obergrenze, int((BREITE_PX - RAND_PX) // breiteste))
 
 
-def bloecke(saetze: list[Satz], plan: list[Schritt]) -> list[Block]:
+def bloecke(saetze: list[Satz], plan: list[Schritt], familie: str = VORGABE_SCHRIFT) -> list[Block]:
     """Untertitel-Bloecke in Zeitfolge. Ein Block steht vom Anfang seines ersten Wortes bis zum Anfang des naechsten
     Blocks, hoechstens BLOCK_NACHHALL_S nach dem Ende seines letzten Wortes; der letzte Block eines Satzes bis
-    `satz_grenze`. Gezeigt wird er nur, wenn der Schritt an seinem ersten Wort ein Vollbild-Schritt ist.
+    `satz_grenze`. Gezeigt wird er nur, wenn der Schritt an seinem ersten Wort ein Vollbild-Schritt ist. Die Groesse
+    rechnet mit der Anzeigeschrift `familie` (`familie_der_marke`; Vorgabe die Vorgabe-Schrift der Werkbank).
 
     Die Satzgrenze geht jeder anderen Regel vor (auch der Mindestdauer von 0,2 s aus dem Auftrag): Ein Block, der vor
     ihr nicht mehr zu sehen waere, entfaellt, statt ueber das Bild des naechsten Satzes zu reichen."""
@@ -168,7 +206,8 @@ def bloecke(saetze: list[Satz], plan: list[Schritt]) -> list[Block]:
     for i, (nr, worte) in enumerate(gruppen):
         anfang = worte[0].start_s
         naechster = gruppen[i + 1][1][0].start_s if i + 1 < len(gruppen) else float("inf")
-        if i + 1 < len(gruppen) and gruppen[i + 1][0] == nr:
+        letzter = not (i + 1 < len(gruppen) and gruppen[i + 1][0] == nr)
+        if not letzter:
             ende = min(naechster, worte[-1].ende_s + BLOCK_NACHHALL_S, grenzen[nr])
         else:
             ende = min(grenzen[nr], naechster)
@@ -177,7 +216,8 @@ def bloecke(saetze: list[Satz], plan: list[Schritt]) -> list[Block]:
             continue
         figur = plan[schritt].vorlage == "avatar"
         zeilen = _zeilen(worte)
-        ergebnis.append(Block(nr, worte, anfang, ende, zeilen, _groesse(zeilen, figur), "figur" if figur else "mitte"))
+        ergebnis.append(Block(nr, worte, anfang, ende, zeilen, _groesse(zeilen, figur, familie),
+                              "figur" if figur else "mitte", letzter))
     return ergebnis
 
 
@@ -221,9 +261,17 @@ def _keyframes(name: str, stufen: list[tuple[float, str]], dauer_s: float) -> st
     return f"@keyframes {name} {{ {' '.join(teile)} }}"
 
 
-def _auftritt(start: float, ende: float, dauer_s: float) -> list[tuple[float, str]]:
+def _auftritt(start: float, ende: float, dauer_s: float, ausblenden: bool = True) -> list[tuple[float, str]]:
     """Unsichtbar bis `start`, dort sofort sichtbar bei AUFPLOPPEN_SKALA, in AUFPLOPPEN_S auf volle Groesse, ab
-    AUSBLENDEN_S vor `ende` ausblenden, ab `ende` unsichtbar bis zum Schluss. Kurze Auftritte kuerzen das Aufploppen."""
+    AUSBLENDEN_S vor `ende` ausblenden, ab `ende` unsichtbar bis zum Schluss. Kurze Auftritte kuerzen das Aufploppen.
+    Ohne `ausblenden` (ein Block vor dem letzten seines Satzes) steht er voll bis `ende` und ist dort sofort weg: der
+    naechste Block ploppt an seiner Stelle auf, ohne dass der Untertitel dazwischen flackert."""
+    if not ausblenden:
+        voll = min(start + AUFPLOPPEN_S, ende)
+        klein = f"transform: scale({AUFPLOPPEN_SKALA:.2f})"
+        return [(0.0, f"opacity: 0; {klein}; {_HALTEN}"), (start, f"opacity: 1; {klein}"),
+                (voll, f"opacity: 1; transform: scale(1); {_HALTEN}"),
+                (ende, "opacity: 0; transform: scale(1)"), (dauer_s, "opacity: 0; transform: scale(1)")]
     aus = max(start, ende - AUSBLENDEN_S)
     voll = min(start + AUFPLOPPEN_S, aus)
     klein = f"transform: scale({AUFPLOPPEN_SKALA:.2f})"
@@ -242,7 +290,7 @@ def _block(nr: int, b: Block, dauer_s: float) -> tuple[str, list[str]]:
     teile = [w.text.strip().upper() for w in b.worte]
     umbruch = next((k for k in range(1, len(teile)) if " ".join(teile[:k]) == b.zeilen[0]), None) \
         if len(b.zeilen) > 1 else None
-    css = [_keyframes(f"ut-b{nr}", _auftritt(b.start_s, b.ende_s, dauer_s), dauer_s)]
+    css = [_keyframes(f"ut-b{nr}", _auftritt(b.start_s, b.ende_s, dauer_s, b.letzter), dauer_s)]
     spans = []
     for k, (wort, text) in enumerate(zip(b.worte, teile)):
         name = f"ut-b{nr}-w{k + 1}"

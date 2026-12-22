@@ -297,7 +297,9 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
                                                         erklaer=erklaer, mund_css=mund_css,
                                                         saetze=gesprochen.saetze), encoding="utf-8")
         # vor dem Rendern geschrieben: auch ein gescheiterter Render laesst den Ablauf fuer P3 und die Fehlersuche da
-        a = ablauf(gesprochen, plan, video_untertitel.bloecke(gesprochen.saetze, plan),
+        # dieselbe Anzeigeschrift wie die Komposition: Groesse und Zeilen der Bloecke stimmen mit der Seite ueberein
+        a = ablauf(gesprochen, plan,
+                   video_untertitel.bloecke(gesprochen.saetze, plan, video_untertitel.familie_der_marke(marke)),
                    video_untertitel.einblendungen(gesprochen.saetze, plan))
         (ordner / "ablauf.json").write_text(json.dumps(a, ensure_ascii=False, indent=1), encoding="utf-8")
     else:

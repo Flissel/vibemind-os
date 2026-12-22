@@ -142,13 +142,18 @@ def test_zwei_woerter_eines_blocks_sind_nie_zugleich_gelb_und_der_block_ist_dana
 
 def test_block_erscheint_mit_aufploppen_und_blendet_aus():
     b = vu.bloecke(S, vsl.zeitplan(BILD, S, 4.0, takt=True))
-    stufen = dict(_stufen(vu.ebene(b, [], 4.0)[1], "ut-b1"))
-    start, ende = (round(x / 4.0 * 100, 4) for x in (b[0].start_s, b[0].ende_s))
+    css = vu.ebene(b, [], 4.0)[1]
+    stufen = dict(_stufen(css, "ut-b1"))
+    start = round(b[0].start_s / 4.0 * 100, 4)
     voll = round((b[0].start_s + vu.AUFPLOPPEN_S) / 4.0 * 100, 4)
-    aus = round((b[0].ende_s - vu.AUSBLENDEN_S) / 4.0 * 100, 4)
     assert stufen[0.0]["opacity"] == "0" and stufen[0.0]["animation-timing-function"] == "step-end"
     assert stufen[start] == {"opacity": "1", "transform": f"scale({vu.AUFPLOPPEN_SKALA:.2f})"}
-    assert stufen[voll]["transform"] == "scale(1)" and stufen[aus]["opacity"] == "1" and stufen[ende]["opacity"] == "0"
+    assert stufen[voll]["transform"] == "scale(1)"
+    # Schlusswelle A2: ausgeblendet wird nur der letzte Block des Satzes (b[1]), b[0] wechselt hart
+    letzter = dict(_stufen(css, "ut-b2"))
+    aus = round((b[1].ende_s - vu.AUSBLENDEN_S) / 4.0 * 100, 4)
+    ende = round(b[1].ende_s / 4.0 * 100, 4)
+    assert letzter[aus]["opacity"] == "1" and letzter[ende]["opacity"] == "0"
 
 
 def test_takt_spaetere_schritte_liegen_oben_und_die_ebene_ueber_allen():
@@ -218,6 +223,57 @@ def test_takt_css_steht_mittig_um_die_konstanten():
     assert figur["top"] + block["height"] / 2 == vu.MITTE_Y_FIGUR
     assert einbl["left"] + einbl["width"] / 2 == vu.MITTE_X and einbl["top"] == 232
     assert einbl["width"] == vsl._SCHLAGWORT_PLATZ["hoch"][0]
+
+
+def _deckkraft_bei(stufen, pct):
+    """Deckkraft bei `pct`: eine Stufe mit step-end haelt ihren Wert bis zur naechsten, sonst linear dazwischen."""
+    vorher = [x for x in stufen if x[0] <= pct][-1]
+    nachher = [x for x in stufen if x[0] >= pct][0]
+    a, z = float(vorher[1]["opacity"]), float(nachher[1]["opacity"])
+    if nachher[0] == vorher[0] or vorher[1].get("animation-timing-function") == "step-end":
+        return a
+    return a + (z - a) * (pct - vorher[0]) / (nachher[0] - vorher[0])
+
+
+def test_nur_der_letzte_block_eines_satzes_blendet_aus():
+    """Schlusswelle A2: Bloecke vor dem letzten eines Satzes stehen voll bis zum naechsten und wechseln hart; nur der
+    letzte blendet AUSBLENDEN_S aus. Einblendungen blenden weiter aus."""
+    dauer = 4.0
+    b = vu.bloecke(S, vsl.zeitplan(BILD, S, dauer, takt=True))
+    assert [x.satz for x in b] == [0, 0, 1] and [x.letzter for x in b] == [False, True, True]
+    css = vu.ebene(b, [vu.Einblendung(0, "NULL", 0.34, 1.18, False)], dauer)[1]
+    erster = _stufen(css, "ut-b1")
+    start, ende = b[0].start_s / dauer * 100, b[0].ende_s / dauer * 100
+    for i in range(1, 200):
+        pct = start + (ende - start) * i / 200
+        assert _deckkraft_bei(erster, pct) == 1, pct
+    assert _deckkraft_bei(erster, round(ende, 4)) == 0
+    for n, block in ((2, b[1]), (3, b[2])):
+        stufen = _stufen(css, f"ut-b{n}")
+        aus, zu = (round(t / dauer * 100, 4) for t in (block.ende_s - vu.AUSBLENDEN_S, block.ende_s))
+        assert _deckkraft_bei(stufen, aus) == 1 and _deckkraft_bei(stufen, zu) == 0
+        assert 0 < _deckkraft_bei(stufen, (aus + zu) / 2) < 1
+    einbl = _stufen(css, "ut-e1")
+    aus, zu = (round(t / dauer * 100, 4) for t in (1.18 - vu.AUSBLENDEN_S, 1.18))
+    assert 0 < _deckkraft_bei(einbl, (aus + zu) / 2) < 1
+
+
+def test_zeile_eines_blocks_bricht_nie_selbst_um():
+    """Schlusswelle A1: Zeilen trennt nur das <br> aus video_untertitel, nie der Browser (etwa am Bindestrich)."""
+    css = (vsl._ORDNER / "takt.css").read_text(encoding="utf-8")
+    m = re.search(r"(?m)^\.ut-block p \{([^}]*)\}", css)
+    assert m and "white-space: nowrap" in m.group(1)
+
+
+def test_komposition_rechnet_die_groesse_mit_der_anzeigeschrift_der_marke():
+    plan = vsl.zeitplan(BILD, S, 4.0, takt=True)
+    for i, p in enumerate(plan, 1):
+        p.felder = {**p.felder, "bild_name": f"bild{i}.png"}
+    marke = {**MARKE, "schrift_anzeige": "young-serif"}
+    h = vsl.komposition({"format": "hoch"}, plan, marke, "ton.wav", 4.0, saetze=S)
+    groessen = [int(x) for x in re.findall(r'class="ut-block[^"]*" style="font-size:(\d+)px', h)]
+    assert groessen == [b.groesse_px for b in vu.bloecke(S, plan, "young-serif")]
+    assert groessen != [b.groesse_px for b in vu.bloecke(S, plan)]
 
 
 def test_ebene_rechnet_mit_der_auf_drei_stellen_gerundeten_dauer():

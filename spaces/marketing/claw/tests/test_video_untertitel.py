@@ -51,11 +51,12 @@ def test_block_steht_nie_ueber_dem_bild_des_naechsten_satzes():
 
 def test_zeilen_und_groesse():
     b = vu.bloecke(S, PLAN)
-    assert b[0].zeilen == ["NULL SERVER"] and b[0].groesse_px == round(850 / (0.52 * 11))
+    # Schlusswelle A1: statt 850 / (0,52 je Zeichen) die echte Breite der Vorgabe-Schrift (_erwartet)
+    assert b[0].zeilen == ["NULL SERVER"] and b[0].groesse_px == _erwartet("NULL SERVER")
     zwei = [_satz(0.3, ("Verfuegbarkeit", .34, 1.0), ("zaehlt.", 1.0, 1.5))]
     zwei_bild = B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=0, ab_wort=1))
     lang = vu.bloecke(zwei, vsl.zeitplan(zwei_bild, zwei, 2.0, takt=True))
-    assert lang[0].zeilen == ["VERFUEGBARKEIT"] and lang[0].groesse_px == round(850 / (0.52 * 14))
+    assert lang[0].zeilen == ["VERFUEGBARKEIT"] and lang[0].groesse_px == _erwartet("VERFUEGBARKEIT")
     kurz = [_satz(0.3, ("KI", .34, 1.0), ("hilft.", 1.0, 1.5))]
     gross = vu.bloecke(kurz, vsl.zeitplan(zwei_bild, kurz, 2.0, takt=True))
     assert gross[0].zeilen == ["KI"] and gross[0].groesse_px == 172           # Obergrenze
@@ -198,3 +199,75 @@ def test_langer_plan_zeigt_keine_bloecke_auf_der_folie():
     assert 2 not in {x.satz for x in b}                                         # Satz 3 liegt auf den Stichpunkten
     assert {x.lage for x in b if x.satz == 1 and x.worte[0].text == "Niemand"} == {"figur"}
     assert [x.text for x in vu.einblendungen(LANG, plan)] == ["AUSFALL", "NIEMAND", "MESSEN", "MELDEN", "JA"]
+
+
+# --- Schlusswelle A1: Groesse aus der echten Breite der Anzeigeschrift -----------------------------------------------
+
+NUTZBAR_PX = vu.BREITE_PX - vu.RAND_PX
+
+
+def _breite_px(zeile, familie, px):
+    """Breite einer Zeile in px, aus der Tabelle nachgerechnet: Zeichen (unbekannt: breitestes) plus Laufweite."""
+    eintrag = vu._breiten()[familie]
+    tausendstel = sum(eintrag["zeichen"].get(z, eintrag["breitestes"]) for z in zeile)
+    return px * (tausendstel / 1000 + vu.LAUFWEITE_EM * len(zeile))
+
+
+def _erwartet(zeile, familie=vsl.VORGABE_SCHRIFT, obergrenze=vu.GROESSE_MAX_PX):
+    return min(obergrenze, int(NUTZBAR_PX // _breite_px(zeile, familie, 1)))
+
+
+def test_rand_ist_kontur_und_schatten():
+    assert vu.RAND_PX == 2 * 8 + 4 and NUTZBAR_PX == 830 and not hasattr(vu, "ZEICHEN_EM")
+
+
+@pytest.mark.parametrize("familie", sorted(vu._breiten()))
+@pytest.mark.parametrize("zeile", ["KUNDENDATEN,", "W" * 15, "STANDARD-ABO"])
+@pytest.mark.parametrize("figur", [False, True])
+def test_jede_zeile_passt_in_die_nutzbare_breite(familie, zeile, figur):
+    px = vu._groesse([zeile], figur, familie)
+    assert 0 < px <= (vu.GROESSE_FIGUR_MAX_PX if figur else vu.GROESSE_MAX_PX)
+    assert _breite_px(zeile, familie, px) <= NUTZBAR_PX
+    assert _breite_px(zeile, familie, px + 1) > NUTZBAR_PX or px == (vu.GROESSE_FIGUR_MAX_PX if figur
+                                                                     else vu.GROESSE_MAX_PX)
+
+
+def test_jede_schriftdatei_hat_ihre_breiten_im_schwersten_gewicht():
+    schwerstes: dict[str, int] = {}
+    for datei in vsl.SCHRIFTEN.glob("*-normal.woff2"):
+        familie, gewicht = datei.name.removesuffix("-normal.woff2").rsplit("-", 1)
+        schwerstes[familie] = max(schwerstes.get(familie, 0), int(gewicht))
+    tabelle = vu._breiten()
+    assert schwerstes and set(schwerstes) <= set(tabelle)
+    for familie, gewicht in schwerstes.items():
+        assert tabelle[familie]["gewicht"] == gewicht, familie
+        assert all(z in tabelle[familie]["zeichen"] for z in "ABCDEFGHIJKLMNOPQRSTUVWXYZ ,.-"), familie
+
+
+def test_unbekannte_familie_rechnet_mit_der_breitesten():
+    breiteste = max(vu._breiten(), key=lambda f: vu._breiten()[f]["mittel"])
+    assert breiteste == "young-serif"
+    for zeile in ("KUNDENDATEN,", "NULL SERVER", "W" * 15):
+        assert vu._groesse([zeile], False, "gibt-es-nicht") == vu._groesse([zeile], False, breiteste)
+    assert vu._groesse(["KUNDENDATEN,"], False, "gibt-es-nicht") < vu._groesse(["KUNDENDATEN,"], False, "rajdhani")
+
+
+def test_unbekanntes_zeichen_zaehlt_als_breitestes():
+    eintrag = vu._breiten()["manrope"]
+    assert "\u0416" not in eintrag["zeichen"]
+    px = vu._groesse(["\u0416" * 10], False, "manrope")
+    assert px == min(vu.GROESSE_MAX_PX, int(NUTZBAR_PX // (10 * (eintrag["breitestes"] / 1000 + vu.LAUFWEITE_EM))))
+
+
+def test_bloecke_rechnen_mit_der_familie_und_der_vorgabe():
+    vorgabe, breit = vu.bloecke(S, PLAN), vu.bloecke(S, PLAN, "young-serif")
+    assert [x.groesse_px for x in vorgabe] == [vu._groesse(x.zeilen, False, vsl.VORGABE_SCHRIFT) for x in vorgabe]
+    assert [x.groesse_px for x in breit] == [vu._groesse(x.zeilen, False, "young-serif") for x in breit]
+    assert breit[0].groesse_px < vorgabe[0].groesse_px
+
+
+def test_familie_der_marke_auf_dem_weg_der_komposition():
+    assert vu.familie_der_marke({}) == vsl.VORGABE_SCHRIFT
+    assert vu.familie_der_marke(None) == vsl.VORGABE_SCHRIFT
+    assert vu.familie_der_marke({"schrift_anzeige": "young-serif"}) == "young-serif"
+    assert vu.familie_der_marke({"schrift_anzeige": "gibt-es-nicht"}) == vsl._schrift("gibt-es-nicht")
