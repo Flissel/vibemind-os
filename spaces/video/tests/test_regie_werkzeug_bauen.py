@@ -7,6 +7,7 @@ Zusammenfuegen und nur, wenn es da ist.
 """
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import random
@@ -26,6 +27,7 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.marketing.workers.video_stimme import StimmeFehler, Tageszaehler, ZaehlerFehler
 from spaces.video.regie.skills.skill import skill_laden
 from spaces.video.regie.werkzeuge import bauen
+from spaces.video.regie.werkzeuge import lauf as lauf_modul
 from spaces.video.regie.werkzeuge.bauen import (Angehalten, Bauteile, alle_bauen, standbilder, stille_sprechen,
                                                 szene_bauen, video_zusammenfuegen, warten, werkbank_frei)
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler, sperre
@@ -105,8 +107,8 @@ def antwort(alter_s: float = 10, ergebnis: object = "leer") -> dict:
       for ergebnis in ("leer", "wartet", "deckel", "tagesgrenze", "stimme_fehlt", "budget")),
     (None, True),
     ({}, False),
-    (antwort(75), True),
-    (antwort(76), False),
+    (antwort(45), True),
+    (antwort(46), False),
     (antwort(-60), False),
     (antwort(ergebnis="clip"), False),
     (antwort(ergebnis="video"), False),
@@ -181,6 +183,30 @@ def test_belegte_werkbank_bucht_und_baut_nichts(mit_stimme: Lauf, teile: Bauteil
     teile.werkbank = {}
     assert angehalten(mit_stimme, szene_bauen, mit_stimme, 1, teile.bauteile())["grund"] == "werkbank"
     assert gebucht(teile) == [] and teile.von("sprechen") == [] and zeile(mit_stimme, 1)["clip"] is None
+
+
+def test_nach_dem_warten_gilt_der_frische_stand(mit_stimme: Lauf, teile: BauteileAttrappe) -> None:
+    """Waehrend des Wartens haelt jemand den Lauf an, oder die Szene ist schon gebaut: nichts wird gesprochen."""
+    bauteile = teile.bauteile()
+    clip = {"datei": "szenen/s1-r0/fertig.mp4", "dauer_s": 7.5, "engine": "elevenlabs", "stimme": "standard"}
+
+    def von_hand_anhalten() -> None:
+        mit_stimme.halten("betreiber", "Bitte warten.")
+
+    bauteile.werkbank = von_hand_anhalten                       # liefert None: Die Werkbank ist frei
+    assert angehalten(mit_stimme, szene_bauen, mit_stimme, 1, bauteile)["grund"] == "betreiber"
+    mit_stimme.weiter()
+
+    def anderswo_gebaut() -> None:
+        datei = mit_stimme.ordner / clip["datei"]
+        datei.parent.mkdir(parents=True, exist_ok=True)
+        datei.write_bytes(b"clip")
+        szene_setzen(mit_stimme, 1, clip=clip)
+
+    bauteile.werkbank = anderswo_gebaut
+    assert szene_bauen(mit_stimme, 1, bauteile) == {"nr": 1, "dauer_s": 7.5, "engine": "elevenlabs"}
+    assert zeile(mit_stimme, 1)["clip"] == clip
+    assert teile.von("sprechen") == [] and teile.von("rendern") == [] and gebucht(teile) == []
 
 
 def test_nur_ein_lauf_baut(lauf: Lauf, teile: BauteileAttrappe, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -365,6 +391,68 @@ def test_neuer_text_wird_neu_gesprochen(mit_stimme: Lauf, teile: BauteileAttrapp
     assert [art for art, *_ in gebucht(teile)].count("sprechen") == 2
 
 
+def test_ton_ueberlebt_eine_fortsetzung_mit_falscher_umgebung(mit_stimme: Lauf, teile: BauteileAttrappe,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """Direkt gesprochen, dann ohne den Schalter und ohne Dienst fortgesetzt, dann wieder richtig: Der alte Ton bleibt,
+    bis ein neuer da ist, also wird nichts zweimal gesprochen und gebucht."""
+    teile.render_fehler = RenderFehler("HyperFrames-Render ist fehlgeschlagen.")
+    angehalten(mit_stimme, szene_bauen, mit_stimme, 1, teile.bauteile())
+    teile.render_fehler = None
+
+    mit_stimme.weiter()
+    monkeypatch.delenv("WERKBANK_STIMME")
+    teile.bereit = False
+    assert angehalten(mit_stimme, szene_bauen, mit_stimme, 1, teile.bauteile())["grund"] == "stimme"
+    mit_stimme.weiter()
+    teile.bereit, teile.sprech_fehler = True, StimmeFehler("Der Dienst antwortet nicht.")
+    assert angehalten(mit_stimme, szene_bauen, mit_stimme, 1, teile.bauteile())["grund"] == "bau"
+
+    mit_stimme.weiter()
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    teile.sprech_fehler = None
+    szene_bauen(mit_stimme, 1, teile.bauteile())
+    assert len(teile.von("sprechen")) == 2                      # der erste Ton und der gescheiterte Versuch
+    assert [(art, ergebnis) for art, _, _, ergebnis in gebucht(teile)] == [("sprechen", "begonnen"), ("ergebnis", "ok")]
+
+
+def test_gesperrte_angaben_zum_ton_halten(mit_stimme: Lauf, teile: BauteileAttrappe,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """Der Ton ist vermutlich da, nur gerade nicht lesbar: anhalten statt still noch einmal bezahlen."""
+    szene_bauen(mit_stimme, 1, teile.bauteile())
+    szene_setzen(mit_stimme, 1, clip=None)
+    echt = Path.read_bytes
+
+    def gesperrt(pfad: Path) -> bytes:
+        if pfad.name == "gesprochen.json":
+            raise PermissionError(13, "geheim", str(pfad))
+        return echt(pfad)
+
+    with monkeypatch.context() as gestellt:
+        gestellt.setattr(lauf_modul, "ZUGRIFF_S", 0.0)
+        gestellt.setattr(Path, "read_bytes", gesperrt)
+        halt = angehalten(mit_stimme, szene_bauen, mit_stimme, 1, teile.bauteile())
+    assert halt["grund"] == "bau" and "Ton von Szene 1" in halt["satz"] and "geheim" not in halt["satz"]
+    assert len(teile.von("sprechen")) == 1 and len(gebucht(teile)) == 2
+
+    mit_stimme.weiter()
+    szene_bauen(mit_stimme, 1, teile.bauteile())
+    assert len(teile.von("sprechen")) == 1
+
+
+@pytest.mark.parametrize("kaputt", [
+    lambda daten: "{", lambda daten: "[]", lambda daten: "{}", lambda daten: json.dumps(daten | {"saetze": [1]}),
+    lambda daten: json.dumps(daten | {"saetze": []}), lambda daten: json.dumps(daten | {"dauer_s": "lang"})],
+    ids=["kein_json", "liste", "leer", "satz_ist_zahl", "ohne_saetze", "dauer_ist_text"])
+def test_kaputte_angaben_zum_ton_stehen_im_protokoll(mit_stimme: Lauf, teile: BauteileAttrappe, kaputt: Any) -> None:
+    szene_bauen(mit_stimme, 1, teile.bauteile())
+    szene_setzen(mit_stimme, 1, clip=None)
+    datei = mit_stimme.ordner / "szenen" / "s1-r0" / "gesprochen.json"
+    datei.write_text(kaputt(json.loads(datei.read_text(encoding="utf-8"))), encoding="utf-8")
+    szene_bauen(mit_stimme, 1, teile.bauteile())
+    assert len(teile.von("sprechen")) == 2
+    assert [eintrag["nr"] for eintrag in protokoll(mit_stimme, "ton_unlesbar")] == [1]
+
+
 def test_anderer_sprechweg_wird_neu_gesprochen(mit_stimme: Lauf, teile: BauteileAttrappe,
                                                monkeypatch: pytest.MonkeyPatch) -> None:
     """Dieselbe Stimme klingt ueber den Sprech-Dienst anders als direkt."""
@@ -390,7 +478,11 @@ def test_ohne_buchung_kein_sprechen(mit_stimme: Lauf, teile: BauteileAttrappe) -
     assert teile.von("sprechen") == [] and teile.von("rendern") == [] and zeile(mit_stimme, 1)["clip"] is None
 
 
-def test_unbrauchbarer_zaehler_haelt(mit_stimme: Lauf, teile: BauteileAttrappe) -> None:
+@pytest.mark.parametrize("direkt", [True, False])
+def test_unbrauchbarer_zaehler_haelt(mit_stimme: Lauf, teile: BauteileAttrappe, monkeypatch: pytest.MonkeyPatch,
+                                     direkt: bool) -> None:
+    if not direkt:
+        monkeypatch.delenv("WERKBANK_STIMME")
     teile.ordner.write_text("kein Ordner", encoding="utf-8")
     assert angehalten(mit_stimme, szene_bauen, mit_stimme, 1, teile.bauteile())["grund"] == "zaehler"
     assert teile.von("sprechen") == []
@@ -610,6 +702,7 @@ def test_zusammenfuegen_nur_wenn_fertig(lauf: Lauf, teile: BauteileAttrappe) -> 
     assert ergebnis == lauf.lesen_json("video.json")
     assert (ergebnis["datei"], ergebnis["probe"], ergebnis["titel"]) == ("video.mp4", False, "Eine Übergabe, die hält")
     assert ergebnis["zeitmarken"] == [{"zeit": "0:00", "name": "Einstieg"}] and ergebnis["dauer_s"] > 0
+    assert ergebnis["hinweise"] == []
     assert lauf.stand()["video"] == {feld: ergebnis[feld] for feld in ("datei", "dauer_s", "probe")}
 
     with pytest.raises(LaufFehler):
@@ -669,6 +762,38 @@ def test_fehler_beim_zusammenfuegen(lauf: Lauf, teile: BauteileAttrappe, fehler:
     assert lauf.stand()["video"] is None and lauf.lesen_json("video.json") is None
 
 
+@pytest.mark.parametrize("probe", [False, True])
+@pytest.mark.parametrize("stelle", ["zusammenfuegen", "pruefen"])
+def test_kein_halbes_video(lauf: Lauf, teile: BauteileAttrappe, stelle: str, probe: bool) -> None:
+    """Scheitert das Verbinden mittendrin oder die Pruefung danach, bleibt kein Video liegen."""
+    lauf.schreiben_json("vorgaben.json", vorgaben(lauf) | {"probe": probe})
+    geprueft(lauf, teile)
+    vorher = {pfad for pfad in lauf.ordner.rglob("*") if pfad.is_file()}
+    bauteile = teile.bauteile()
+
+    def halb(clips: list[Path], ziel: Path, musik: Path | None, stumm: bool) -> None:
+        ziel.write_bytes(b"halb")
+        if stelle == "zusammenfuegen":
+            raise video_zusammen.ZusammenFehler("Das Verbinden der Clips ist gescheitert.")
+
+    def pruefen(pfad: Path) -> dict:
+        raise RenderFehler("Die Datei ist nicht lesbar.")
+
+    bauteile.zusammenfuegen, bauteile.pruefen = halb, pruefen
+    assert angehalten(lauf, video_zusammenfuegen, lauf, bauteile)["grund"] == "bau"
+    neu = {pfad.name for pfad in lauf.ordner.rglob("*") if pfad.is_file() and pfad not in vorher}
+    assert neu <= {"stand.sperre", "protokoll.sperre", "protokoll.jsonl"}
+
+
+def test_hinweis_bei_verschiedenen_stimmen(lauf: Lauf, teile: BauteileAttrappe) -> None:
+    alle_bauen(lauf, teile.bauteile())
+    for nr in range(1, 9):
+        szene_setzen(lauf, nr, clip=zeile(lauf, nr)["clip"] | {"engine": "chatterbox" if nr == 3 else "elevenlabs"})
+    ergebnis = video_zusammenfuegen(geprueft(lauf, teile), teile.bauteile())
+    assert ergebnis["hinweise"] == lauf.lesen_json("video.json")["hinweise"] == [
+        "Nicht alle Szenen haben dieselbe Stimme: 7 Szenen mit ElevenLabs, 1 Szene mit Chatterbox."]
+
+
 def test_zu_kurzes_video_bleibt_nicht_liegen(lauf: Lauf, teile: BauteileAttrappe) -> None:
     geprueft(lauf, teile)
     bauteile = teile.bauteile()
@@ -679,6 +804,12 @@ def test_zu_kurzes_video_bleibt_nicht_liegen(lauf: Lauf, teile: BauteileAttrappe
 
 
 # --- Echte Bauteile ------------------------------------------------------------------------------
+
+
+def test_kein_bauteil_hat_eine_vorgabe() -> None:
+    """Sonst fragte ein Test, der eines vergisst, still den echten Dienst."""
+    assert [feld.name for feld in dataclasses.fields(Bauteile) if feld.default is not dataclasses.MISSING
+            or feld.default_factory is not dataclasses.MISSING] == []
 
 
 def test_echte_bauteile_ohne_aufruf(monkeypatch: pytest.MonkeyPatch) -> None:
