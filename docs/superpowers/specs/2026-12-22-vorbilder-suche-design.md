@@ -154,9 +154,10 @@ sonst alle fünf Minuten neu beginnt.
    - ruft je Suchsatz einmal `search.list` (Reihenfolge nach Aufrufen, veröffentlicht in den letzten 21 Tagen, kurze
      Videos, Region Deutschland bzw. bei `en:` ohne Region, 50 Treffer, strenge Inhaltsfilterung),
    - holt für alle Treffer Länge, Maße, Aufrufe, Likes, Kommentare und die Abonnentenzahl des Kanals,
-   - behält nur Hochformat, 10 bis 180 Sekunden, mindestens 20.000 Aufrufe (Startwert, siehe Stufe 0), öffentlich, noch
+   - behält nur Hochformat, 10 bis 180 Sekunden, mindestens 20.000 Aufrufe (Startwert, nach der Probe je Sprache
+     verschieden, siehe „Ergebnis der Probe“), öffentlich, noch
      nicht in der Liste dieser Marke,
-   - gibt je Marke höchstens zehn Kandidaten zurück, die mit den meisten Aufrufen zuerst: Kennung, Suchsatz, Titel und
+   - gibt je Marke höchstens zehn Kandidaten zurück, reihum aus den Suchsätzen, je Satz die meistgesehenen zuerst: Kennung, Suchsatz, Titel und
      Beschreibung (gekürzt, ohne Steuerzeichen), Kanal, Länge, Zahlen; dazu je Marke „Zielgruppe“ und „Abgrenzung“ aus
      dem Profil,
    - frischt nebenbei die Zahlen der schon gelisteten Funde auf und entfernt Videos, die es nicht mehr gibt.
@@ -223,7 +224,7 @@ der Dienst löscht die Datei.
 
 **Wer auswählen kann.** Chat und Hintergrund-Agent erreichen denselben Dienst, und der Dienst kann sie nicht sicher
 unterscheiden. Deshalb zwei Vorkehrungen: Von Beginn einer Suche bis 30 Minuten nach dem Eintragen nimmt der Dienst keine
-Auswahl an. Und eine Auswahl allein löst nichts aus; die Regie fragt den Betreiber in jedem Fall, bevor sie etwas holt.
+Auswahl an (ohne Eintragen endet die Sperre 60 Minuten nach der Suche). Und eine Auswahl allein löst nichts aus; die Regie fragt den Betreiber in jedem Fall, bevor sie etwas holt.
 Eine falsche Auswahl kostet ihn damit einen Satz, mehr nicht. Eine harte Sperre hieße Umbau am Rowboat-Kern.
 
 **Übergabe an die Video-Regie.** Der Wissens-Spiegel bringt die Datei an den PC. Hat die Regie das Vorbild übernommen, setzt
@@ -320,7 +321,9 @@ Suchindex verschwunden sind.
    Modell, kein Herunterladen. Er sieht eine echte Liste und entscheidet, ob die Funde taugen. Danach stehen die Grenzen für
    Aufrufe und Alter fest. Taugt die Liste nicht, endet das Vorhaben hier.
 1. **Dienst** mit Tests, nur am PC.
-2. **Themen in der Markenverwaltung.** Bis dahin lässt sich der Abschnitt von Hand in `Marke.md` eintragen.
+2. **Themen in der Markenverwaltung.** Bis dahin lässt sich der Abschnitt von Hand in `Marke.md` eintragen: Der
+   Marken-Arbeiter behält unbekannte Abschnitte beim Speichern und meldet sie nicht an die Schnittstelle. Beim Ausrollen
+   kommt zuerst die Schnittstelle, dann der Arbeiter, weil die alte Schnittstelle „Themen“ ablehnt.
 3. **Ausrollen auf den Mini-PC**, einzeln nach Ja: Schlüssel, Dienst, Eintrag in `config/mcp.json`, `.gitignore`, Skill. Die
    Aufgabe entsteht abgeschaltet, weil eine neue Aufgabe je nach Zeitplan sofort loslaufen kann. Dann ein Lauf von Hand,
    Buchungen zählen, danach einschalten.
@@ -340,15 +343,36 @@ Suchsätze, 6 Suchaufrufe und 11 weitere Abfragen. Kein Modell, kein Herunterlad
 
 - Der Schlüssel im Anfragekopf funktioniert. Maße kamen für alle 267 Videos mit; ob die Erkennung des Hochformats immer
   stimmt, wurde nicht an den Videos selbst nachgesehen.
-- Enge deutsche Fachsätze bringen kaum gesehene Videos: Drei der vier hatten keinen Treffer ab 5.000 Aufrufen. Ob breitere
-  deutsche Suchsätze mehr bringen, ist offen.
+- Enge deutsche Fachsätze bringen kaum gesehene Videos: Drei der vier hatten keinen Treffer ab 5.000 Aufrufen.
 - Die Sprachangabe der Suche ist nur ein Hinweis. Unter den Treffern waren etliche in Hindi und anderen Sprachen, und oft
   fehlt die Angabe zur Tonspur.
 - Mehrere Kanäle kamen mehrfach vor.
 
-Vorschläge daraus, noch nicht bestätigt: Mindestaufrufe je Sprache (deutsch 5.000, englisch 20.000); höchstens ein Vorschlag
-je Kanal und Lauf; Videos mit anderer Tonspur als Deutsch oder Englisch fallen im Programm weg, bei fehlender Angabe
-urteilt der Agent; deutsche Suchsätze breit formulieren.
+**Zweite Suche** am selben Abend, vier Suchsätze der Koordination zum Thema eines abgenommenen Reels, 4 Suchaufrufe und 7
+weitere Abfragen:
+
+| Suchsatz | Treffer | Hochformat, 10–180 s | ab 5.000 Aufrufen | ab 20.000 |
+|---|---|---|---|---|
+| KI im kleinen Team | 3 | 3 | 0 | 0 |
+| KI Agenten im Arbeitsalltag | 50 | 49 | 5 | 2 |
+| Büroarbeit automatisieren mit KI | 50 | 46 | 3 | 1 |
+| AI for small teams (englisch) | 50 | 35 | 6 | 2 |
+
+- Der einzelne Suchsatz entscheidet fast alles. Allgemeiner formulieren hilft nicht verlässlich.
+- Ein unscharfer Satz bringt oben Fachfremdes: Bei „AI for small teams“ hatte ein Spielevideo 747.020 Aufrufe, das nächste
+  Video 23.096. Ordnet man alle Kandidaten einer Marke nur nach Aufrufen, verdrängt so ein Satz die guten.
+- Auch deutsche Suchsätze liefern überwiegend englische Videos.
+
+**Urteil:** Die Suche taugt, wenn die Suchsätze passen. Ohne das Urteil des Agenten taugt sie nicht.
+
+Änderungen am Entwurf daraus (Vorschlag, vom Betreiber noch nicht bestätigt; der Bauplan nimmt sie an):
+1. Mindestaufrufe je Sprache des Suchsatzes: deutsch 5.000, englisch 20.000.
+2. Die zehn Kandidaten einer Marke werden reihum aus den Suchsätzen genommen, je Satz die meistgesehenen zuerst.
+3. Höchstens ein Vorschlag je Kanal, Marke und Lauf.
+4. Videos mit angegebener anderer Tonspur als Deutsch oder Englisch fallen im Programm weg. Fehlt die Angabe, urteilt der
+   Agent.
+5. Die Seite zeigt unten je Suchsatz, wie viele Kandidaten er beim letzten Lauf gebracht hat. So sieht der Betreiber, welche
+   Sätze er tauschen sollte.
 
 ## Entschiedene Punkte
 
@@ -370,8 +394,7 @@ Am 22.12. alle mit „Ja, zu allem“ entschieden, jeweils wie empfohlen.
 
 ## Nicht geprüft
 
-- Ob die Treffer dem Betreiber taugen und ob breitere deutsche Suchsätze mehr bringen.
+- Ob die Treffer dem Betreiber taugen.
 - Buchungen je Lauf sind aus dem Code geschätzt. Ob das Prüfmodell die Aufrufe zulässt, zeigt erst der Lauf von Hand.
 - Ob die Zentrale einen neuen Eintrag in `config/mcp.json` ohne Neustart übernimmt (der Code spricht dafür).
 - Ob ein eingebettetes Video in der App auf dem Weg über die Zentrale wirklich abspielt. Sonst bleibt der Link.
-- Ob das Speichern des Profils aus dem Marken-Chat einen von Hand eingetragenen Abschnitt „Themen“ in jedem Fall erhält.
