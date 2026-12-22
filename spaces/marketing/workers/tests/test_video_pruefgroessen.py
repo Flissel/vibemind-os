@@ -1,0 +1,160 @@
+"""Pruefgroessen am Ton: Wortanfang am Ton (P1), Satzende ausgeklungen (P2), stille Luft zwischen Saetzen (P4)."""
+import wave
+
+import pytest
+
+from spaces.marketing.workers import video_pruefgroessen as vp
+from spaces.marketing.workers.tests.ton_helfer import als_wav, stille, ton
+
+R = 24000
+
+
+def test_p1_besteht_wenn_das_wort_am_ton_beginnt():
+    daten = ton(0.5) + stille(0.3) + ton(0.5)
+    assert vp.p1(daten, R, [0.0, 0.80])["bestanden"] is True
+
+
+def test_p1_faellt_durch_wenn_das_wort_in_der_pause_beginnt():
+    e = vp.p1(ton(0.5) + stille(0.3) + ton(0.5), R, [0.0, 0.55])
+    assert e["bestanden"] is False and round(e["schlechtester"], 2) == 0.25 and len(e["faelle"]) == 1
+
+
+def test_p2_besteht_am_ausgeklungenen_satz_und_faellt_am_abgeschnittenen():
+    aufnahme = stille(0.05) + ton(1.0) + stille(0.24)
+    assert vp.p2(aufnahme, R, (0.01, 1.11))["bestanden"] is True
+    assert vp.p2(aufnahme, R, (0.01, 0.90))["bestanden"] is False        # 0,15 s Sprache hinter dem Schnitt
+
+
+def test_p4_misst_die_stille_um_die_luecke():
+    daten = ton(1.0) + stille(0.40) + ton(1.0)
+    assert vp.p4(daten, R, [(1.0, 1.40)])["bestanden"] is True
+    zu_kurz = vp.p4(ton(1.0) + stille(0.20) + ton(1.0), R, [(1.0, 1.20)])
+    assert zu_kurz["bestanden"] is False and round(zu_kurz["schlechtester"], 2) == 0.20
+    assert vp.p4(ton(1.0) + stille(0.70) + ton(1.0), R, [(1.0, 1.70)])["bestanden"] is False
+
+
+def test_schwellen_haengen_an_der_lautstaerke_nicht_am_absoluten_pegel():
+    leise = ton(0.5, pegel=800) + stille(0.3) + ton(0.5, pegel=800)
+    assert vp.p1(leise, R, [0.0, 0.80])["bestanden"] is True and vp.p1(leise, R, [0.0, 0.55])["bestanden"] is False
+
+
+# --- Fall-Angaben und Grenzen ---
+
+def test_p1_nennt_nur_den_durchgefallenen_wortanfang_mit_zeit_und_messwert():
+    e = vp.p1(ton(0.5) + stille(0.3) + ton(0.5), R, [0.0, 0.55, 0.80])
+    assert [(f["zeit_s"], round(f["wert_s"], 2)) for f in e["faelle"]] == [(0.55, 0.25)]
+
+
+def test_p1_grenze_zaehlt_als_durchgefallen():
+    daten = ton(0.5) + stille(0.3) + ton(0.5)
+    assert vp.p1(daten, R, [0.70])["bestanden"] is False                 # genau 0,10 s bis zum Ton
+    assert vp.p1(daten, R, [0.71])["bestanden"] is True                  # 0,09 s
+
+
+def test_p2_nennt_die_sprache_hinter_dem_schnitt():
+    e = vp.p2(stille(0.05) + ton(1.0) + stille(0.24), R, (0.01, 0.90))
+    assert [(f["zeit_s"], round(f["wert_s"], 2)) for f in e["faelle"]] == [(0.90, 0.15)]
+    assert round(e["schlechtester"], 2) == 0.15
+
+
+def test_p2_faellt_durch_wenn_vor_dem_schnitt_am_anfang_sprache_liegt():
+    e = vp.p2(stille(0.05) + ton(1.0) + stille(0.24), R, (0.20, 1.11))
+    assert e["bestanden"] is False
+    assert [(f["zeit_s"], round(f["wert_s"], 2)) for f in e["faelle"]] == [(0.20, 0.15)]
+
+
+def test_p2_leises_ausklingen_unter_der_leisen_schwelle_besteht():
+    # 2 Prozent der lauten Sprache hinter dem Schnitt: unter der leisen Schwelle (5 Prozent)
+    aufnahme = ton(1.0) + ton(0.20, pegel=160) + stille(0.10)
+    assert vp.p2(aufnahme, R, (0.0, 1.0))["bestanden"] is True
+
+
+def test_p4_schlechtester_ist_die_luecke_am_weitesten_neben_der_spanne():
+    daten = ton(1.0) + stille(0.40) + ton(1.0) + stille(0.70) + ton(1.0)
+    e = vp.p4(daten, R, [(1.0, 1.40), (2.40, 3.10)])
+    assert e["bestanden"] is False and round(e["schlechtester"], 2) == 0.70
+    assert [(f["zeit_s"], round(f["wert_s"], 2)) for f in e["faelle"]] == [(2.40, 0.70)]
+
+
+def test_p4_ohne_stille_in_der_mitte_misst_null():
+    e = vp.p4(ton(2.0), R, [(1.0, 1.40)])
+    assert e["bestanden"] is False and e["schlechtester"] == 0.0
+
+
+@pytest.mark.parametrize("pruefung, liste", [(vp.p1, []), (vp.p4, [])])
+def test_leere_liste_besteht(pruefung, liste):
+    e = pruefung(ton(1.0), R, liste)
+    assert e == {"bestanden": True, "schlechtester": None, "faelle": []}
+
+
+def test_wortanfang_hinter_dem_ende_faellt_durch_ohne_absturz():
+    e = vp.p1(ton(0.5), R, [0.0, 2.0])
+    assert e["bestanden"] is False and len(e["faelle"]) == 1
+    f = e["faelle"][0]
+    assert f["zeit_s"] == 2.0 and f["wert_s"] is None and f["grund"]
+    assert e["schlechtester"] == 0.0                                    # gemessen wurde nur der erste Wortanfang
+
+
+def test_wortanfang_ohne_ton_danach_faellt_durch():
+    e = vp.p1(ton(0.5) + stille(0.5), R, [0.6])
+    assert e["bestanden"] is False and e["faelle"][0]["wert_s"] is None and e["schlechtester"] is None
+
+
+def test_luecke_hinter_dem_ende_faellt_durch_ohne_absturz():
+    e = vp.p4(ton(1.0), R, [(3.0, 3.4)])
+    assert e["bestanden"] is False and e["faelle"][0]["wert_s"] is None and e["faelle"][0]["grund"]
+
+
+def test_schnitt_hinter_dem_ende_der_aufnahme_faellt_durch():
+    e = vp.p2(ton(1.0), R, (0.0, 2.0))
+    assert e["bestanden"] is False and e["faelle"][0]["zeit_s"] == 2.0 and e["faelle"][0]["grund"]
+
+
+@pytest.mark.parametrize("aufruf", [
+    lambda d: vp.p1(d, R, [0.0]),
+    lambda d: vp.p2(d, R, (0.0, 0.5)),
+    lambda d: vp.p4(d, R, [(0.2, 0.6)]),
+    lambda d: vp.p1(d, R, []),
+])
+def test_ohne_laute_sprache_faellt_jede_pruefung_mit_grund_durch(aufruf):
+    for daten in (stille(1.0), b""):
+        e = aufruf(daten)
+        assert e["bestanden"] is False and e["schlechtester"] is None and e["faelle"] == [] and e["grund"]
+
+
+# --- WAV lesen ---
+
+def test_wav_lesen_liefert_rohe_daten_und_rate(tmp_path):
+    daten = ton(0.3) + stille(0.1)
+    pfad = tmp_path / "satz.wav"
+    pfad.write_bytes(als_wav(daten, 16000))
+    assert vp.wav_lesen(pfad) == (daten, 16000)
+
+
+def _wav(pfad, kanaele, breite):
+    with wave.open(str(pfad), "wb") as w:
+        w.setnchannels(kanaele)
+        w.setsampwidth(breite)
+        w.setframerate(R)
+        w.writeframes(bytes(kanaele * breite * 100))
+
+
+@pytest.mark.parametrize("kanaele, breite", [(2, 2), (1, 1), (1, 3)])
+def test_wav_lesen_lehnt_mehrkanal_und_andere_breite_ab(tmp_path, kanaele, breite):
+    pfad = tmp_path / "fremd.wav"
+    _wav(pfad, kanaele, breite)
+    with pytest.raises(ValueError):
+        vp.wav_lesen(pfad)
+
+
+def _als_gleitkomma(wav: bytes) -> bytes:
+    # Formatkennung im fmt-Block (Byte 20, little endian) auf 3 = Gleitkomma, wie sie manche Werkzeuge schreiben
+    return wav[:20] + (3).to_bytes(2, "little") + wav[22:]
+
+
+@pytest.mark.parametrize("inhalt", [_als_gleitkomma(als_wav(ton(0.1))), b"RIFF"])
+def test_wav_lesen_lehnt_fremdes_format_und_abgebrochene_datei_mit_valueerror_ab(tmp_path, inhalt):
+    pfad = tmp_path / "fremd.wav"
+    pfad.write_bytes(inhalt)
+    with pytest.raises(ValueError):
+        vp.wav_lesen(pfad)
