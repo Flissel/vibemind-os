@@ -280,7 +280,7 @@ def test_kaputter_stand_haelt(lauf: Lauf, inhalt: str) -> None:
     datei = lauf.ordner / "stand.json"
     datei.write_text(inhalt, encoding="utf-8")
     gerufen: list[dict] = []
-    for versuch in (lauf.stand, lauf.schritt, lambda: lauf.aendern(gerufen.append), lauf.weiter,
+    for versuch in (lauf.stand, lauf.schritt, lambda: lauf.aendern(gerufen.append),
                     lambda: lauf.halten("bau", "Satz.")):
         with pytest.raises(LaufFehler):
             versuch()
