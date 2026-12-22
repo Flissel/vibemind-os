@@ -78,6 +78,22 @@ Akzentfarbe, gleiche Groessen und Skala `_s_schlagwort`), nur in der Textfarbe d
 dem Grund der Marke steht. Ohne Figur (kein Erklaer-Rahmen oder Bilder fehlen) erscheint der Schritt als Titel mit dem
 Schlagwort; ohne Schlagwort bleibt er leer bis auf den Grund.
 
+## Clip-Szene (Stand 22.12.2026)
+
+Vorlage `clipszene` mit den Feldern `datei` (Pflicht, `"<ordnername>/<relativer pfad>.mp4"` in einem freigegebenen
+Ordner aus `WERKBANK_BILD_WURZELN`, eingeschraenkt durch `bild_ordner` der Szene, hoechstens `video_bild.DATEI_MAX`
+Zeichen), `ab_s` (freiwillig, Zahl von 0 bis 600, ab welcher Sekunde des Clips gespielt wird, Vorgabe 0),
+`schlagwort` (freiwillig, hoechstens `SCHLAGWORT_MAX`) und `unterzeile` (freiwillig, hoechstens `ZEILE_MAX`), quer
+und hochkant; `mehr` und `bilder` gibt es auf ihr nicht. Ein Schritt aus `VOLLBILD_VORLAGEN` wie die Bildszene
+(deckender Grund ueber dem Rahmen, `ecklogo`, keine Deko). `video_bild.finden_clip` sucht den Clip nach denselben
+Regeln wie die Bilder (nur `.mp4`, hoechstens `CLIP_MAX_BYTES`), `video_bild.aufloesen` meldet eine fehlende
+Clipdatei. `video_rendern.szene_rendern` bringt den Clip mit `clip_argumente` (ffmpeg: ab `ab_s`, fuellend skaliert
+und mittig zugeschnitten auf die Masse des Formats, 30 fps, ohne Ton, ist er kuerzer, bleibt das letzte Bild stehen)
+auf genau die Dauer des Schritts und legt ihn als `clip-<nr>.mp4` neben die Komposition; `komposition` zeigt ihn als
+stummes `<video class="vollclip">` mit Start und Dauer des Schritts, ohne Zoom. Der Ton der Szene bleibt die Stimme.
+Schlagwort und Unterzeile stehen wie bei der Bildszene auf dem dunklen Balken (dieselben Regeln in `vollbild.css`
+und `hoch.css`, Skala `_s_schlagwort`); ohne beide gibt es keinen Balken, nur das Video.
+
 ## Probe nachspielen
 
 ```

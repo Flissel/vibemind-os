@@ -1030,3 +1030,10 @@ def test_szene_mit_alten_vorlagen_hat_keinen_vollbild_fehler():
     f = szene_pruefen(SZENE(), AUFTRAG, KONTEXT)
     assert f == []
     assert not any("für das Textmodell" in x for x in f)
+
+
+def test_clipszene_vom_textmodell_faellt_durch():
+    """Die Clip-Szene (22.12.2026) steht in VOLLBILD_VORLAGEN und ist damit ebenso nur fuer den Betreiber."""
+    bild = {"schritte": [BILD["schritte"][0], {"vorlage": "clipszene", "ab_satz": 1, "datei": "test/a.mp4"}]}
+    f = szene_pruefen(SZENE(bild=bild), AUFTRAG, KONTEXT)
+    assert _VOLLBILD_SATZ.format(n=2, v="clipszene") in f

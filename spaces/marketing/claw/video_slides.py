@@ -11,6 +11,8 @@ Bildszene (22.12.2026): ein Bild aus einem freigegebenen Ordner fuellt das ganze
 Unterzeile; der Schritt liegt ueber dem Rahmen (VOLLBILD_VORLAGEN) und zeigt das Logo der Marke in der Ecke.
 Avatar-Szene (22.12.2026): die Figur des Erklaer-Rahmens steht gross im Schritt und spricht (dieselben Mundbilder,
 dieselbe Mundbewegung), mit freiwilligem Schlagwort im Look der Bildszene; ohne Figur ein Titel mit dem Schlagwort.
+Clip-Szene (22.12.2026): ein kurzes Video aus einem freigegebenen Ordner fuellt das ganze Bild, stumm, darueber wie bei
+der Bildszene Schlagwort und Unterzeile (beide freiwillig); video_rendern bringt den Clip vorher auf die Schrittdauer.
 
 Freiwillige Felder eines Schritts neben denen der Vorlage: `mehr` (Karte "Mehr dazu im Video") und `bilder` (1 bis 3
 Bilddateien neben der HTML-Datei, die im Erklaervideo auf der Folie aufploppen; siehe BILDER_VORLAGEN, komposition).
@@ -36,7 +38,7 @@ if TYPE_CHECKING:  # nur fuer Typen; zur Laufzeit kein Import des Sprech-Moduls
     from spaces.marketing.workers.video_stimme import Satz
 
 VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm",
-            "bildszene", "avatar")
+            "bildszene", "avatar", "clipszene")
 FELDER: dict[str, tuple[str, ...]] = {
     "titel": ("zeile", "unterzeile"),
     "stichpunkte": ("ueberschrift", "punkte"),
@@ -49,6 +51,7 @@ FELDER: dict[str, tuple[str, ...]] = {
     "bildschirm": ("datei", "unterschrift", "ueberschrift"),     # ueberschrift freiwillig
     "bildszene": ("datei", "schlagwort", "unterzeile"),           # unterzeile freiwillig
     "avatar": ("schlagwort", "unterzeile"),                        # beide freiwillig
+    "clipszene": ("datei", "ab_s", "schlagwort", "unterzeile"),     # alles ausser datei freiwillig
 }
 CODE_ZEILEN_MIN, CODE_ZEILEN_MAX, CODE_ZEILE_MAX, CODE_DATEI_MAX = 2, 14, 92, 80
 SCHRITTE_MIN, SCHRITTE_MAX = 2, 5
@@ -71,12 +74,16 @@ _THEMA_TRENNER = ":;,.-–—·/ \t\r\n"
 # rechts 140 px frei), siehe vorlagen/hoch.css.
 FORMATE = ("quer", "hoch")
 MASSE = {"quer": (1920, 1080), "hoch": (1080, 1920)}
-HOCH_VORLAGEN = ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar")
+HOCH_VORLAGEN = ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar", "clipszene")
 # Schritte, die das ganze Bild fuellen (22.12.2026): sie tragen die Klasse vollschritt und liegen mit deckendem Grund
 # ueber Kopfzeile, Schild, Stufenanzeige und Figur des Rahmens (vollbild.css); ohne Deko des Layouts, das Logo der Marke
-# steht als ecklogo im Schritt. Das Schlagwort (Bildszene, Avatar-Szene) hat hoechstens SCHLAGWORT_MAX Zeichen.
-VOLLBILD_VORLAGEN = ("bildszene", "avatar")
+# steht als ecklogo im Schritt. Das Schlagwort (Bildszene, Avatar-Szene, Clip-Szene) hat hoechstens SCHLAGWORT_MAX
+# Zeichen.
+VOLLBILD_VORLAGEN = ("bildszene", "avatar", "clipszene")
 SCHLAGWORT_MAX = 28
+# Clip-Szene: `ab_s` (Sekunde des Clips, ab der er laeuft) liegt in 0 bis AB_S_MAX; der Clip liegt als schlichter
+# Dateiname (_CLIP_NAME, von video_rendern gesetzt) neben der HTML-Datei.
+AB_S_MAX = 600
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
 FIGUREN_ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "figuren"
@@ -104,6 +111,7 @@ HELL_CSS = (f".logo, .erklaer .kopfzeile .logo {{ background: {PLAKETTE}; paddin
             f".erklaer .popbild {{ background: {PLAKETTE}; }}")
 _PUNKT_FELDER = {"punkte", "erklaerung", "zitat"}        # Obergrenze PUNKT_MAX; alle anderen Textfelder ZEILE_MAX
 _BILD_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.(png|jpg|jpeg|webp)")   # Bild der Bildschirm-Folie neben der HTML-Datei
+_CLIP_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.mp4")                   # Clip der Clip-Szene neben der HTML-Datei
 # Bilder, die aufploppen (15.12.2026): freiwilliges Feld `bilder` eines Schritts (nicht in FELDER, wie `mehr`), eine
 # Liste von 1 bis BILDER_MAX schlichten Dateinamen (_BILD_NAME), die neben der HTML-Datei liegen. Nur auf den
 # BILDER_VORLAGEN erlaubt und nur im Erklaervideo gezeigt; ohne Rahmen wird das Feld uebergangen.
@@ -211,7 +219,12 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
         _text_fehler(vorlage, "schlagwort", f.get("schlagwort"), SCHLAGWORT_MAX, fehler)
         if f.get("unterzeile") not in (None, ""):           # freiwillig; steht sie da, ist sie eine kurze Zeile
             _text_fehler(vorlage, "unterzeile", f.get("unterzeile"), ZEILE_MAX, fehler)
-    elif vorlage == "avatar":
+    elif vorlage in ("avatar", "clipszene"):
+        if vorlage == "clipszene":
+            _text_fehler(vorlage, "datei", f.get("datei"), BILD_DATEI_MAX, fehler)
+            ab = f.get("ab_s", 0)                           # freiwillig; Vorgabe 0 (Anfang des Clips)
+            if isinstance(ab, bool) or not isinstance(ab, (int, float)) or not 0 <= ab <= AB_S_MAX:
+                fehler.append(f"{vorlage}: ab_s ist eine Zahl von 0 bis {AB_S_MAX}")
         for name, grenze in (("schlagwort", SCHLAGWORT_MAX), ("unterzeile", ZEILE_MAX)):
             if f.get(name) not in (None, ""):               # freiwillig; steht es da, ist es eine kurze Zeile
                 _text_fehler(vorlage, name, f.get(name), grenze, fehler)
@@ -223,7 +236,7 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
         elif not 1 <= aktiv <= 3:
             fehler.append(f"{vorlage}: aktiv muss 1 bis 3 sein")
     if "mehr" in f:                      # freiwillig; steht es da, ist es ein kurzer Videotitel
-        if vorlage == "ausgaenge":
+        if vorlage in ("ausgaenge", "clipszene"):
             fehler.append(f"{vorlage}: mehr gibt es auf dieser Folie nicht")
         else:
             _text_fehler(vorlage, "mehr", f.get("mehr"), ZEILE_MAX, fehler)
@@ -813,6 +826,24 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
         return _fuellen(_baustein("bildszene.html"), {
             "bild": bild, "schlagwort": _e(f.get("schlagwort")), "unterzeile": zeile,
             "s_schlagwort": f"{_s_schlagwort(f.get('schlagwort'), 'hoch' if modus == 'hoch' else 'quer'):.2f}"})
+    if v == "clipszene":
+        # der Clip liegt als `clip_name` neben der HTML-Datei (video_rendern.szene_rendern, schon auf die Schrittdauer
+        # gebracht und stumm); er laeuft in Szenenzeit mit dem Schritt (eigene data-start/data-duration) und faehrt
+        # nicht heran. Ohne schlichten Dateinamen kein <video>, ohne Schlagwort und Unterzeile kein Balken.
+        name = f.get("clip_name")
+        clip = (f'<video class="vollclip" muted playsinline src="{_e(name)}" data-start="{p.start_s:.3f}" '
+                f'data-duration="{p.dauer_s:.3f}" data-track-index="3"></video>'
+                if isinstance(name, str) and _CLIP_NAME.fullmatch(name) else "")
+        wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
+        unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
+        balken = ""
+        if wort or unter:
+            platz = "hoch" if modus == "hoch" else "quer"
+            kopf = (f'<h2 class="schlagwort rein" style="--d:.2s; --s:{_s_schlagwort(wort, platz):.2f}">{_e(wort)}</h2>'
+                    if wort else "")
+            zeile = f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>' if unter else ""
+            balken = f'<div class="schleier">{kopf}{zeile}</div>'
+        return _fuellen(_baustein("clipszene.html"), {"clip": clip, "balken": balken})
     if v == "avatar":
         # mit Figur steht sie gross im Schritt (quer links der Mitte, das Schlagwort rechts daneben; hochkant mittig,
         # das Schlagwort darueber); ohne Figur ist der Schritt ein Titel mit dem Schlagwort und ohne Schlagwort leer
@@ -935,7 +966,9 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     Marke ein Logo hat, es als ecklogo im Schritt (auch im Erklaervideo, denn sie decken die Kopfzeile ab). Ihre
     Regeln stehen in vollbild.css, das nur mit mindestens einem solchen Schritt dazukommt (nach erklaer.css, vor
     hoch.css); ohne ihn ist das HTML einer Szene ohne `format` byte-gleich zu dem vor der Mischform. Ein
-    avatar-Schritt traegt die grosse Figur nur mit `erklaer` und vorhandener Figur (`figur_dateien`)."""
+    avatar-Schritt traegt die grosse Figur nur mit `erklaer` und vorhandener Figur (`figur_dateien`). Ein
+    clipszene-Schritt zeigt den Clip `clip_name` (schlichter Dateiname neben der HTML-Datei) als stummes <video> mit
+    Start und Dauer des Schritts in Szenenzeit, ohne Zoom."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
@@ -977,9 +1010,11 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         elif variante == 2 and not voll:
             nummer = "" if p.vorlage == "agenda" else f'<div class="nummer">{i + 1:02d}</div>'   # Agenda hat eigene Nummern
             deko = f'<div class="deko">{nummer}</div>'
-        # Bildschirmbild und Bildszene fahren immer langsam heran; andere Folien nur, wenn sie lange stillstehen
+        # Bildschirmbild und Bildszene fahren immer langsam heran; andere Folien nur, wenn sie lange stillstehen. Der
+        # Clip bewegt sich selbst und faehrt nie heran
         zoom = (f' class="bewegung zoom" style="--zoom-dauer:{p.dauer_s:.2f}s"'
-                if p.vorlage in ("bildschirm", "bildszene") or _steht_still(p) else ' class="bewegung"')
+                if p.vorlage != "clipszene" and (p.vorlage in ("bildschirm", "bildszene") or _steht_still(p))
+                else ' class="bewegung"')
         mehr = p.felder.get("mehr") if p.vorlage != "ausgaenge" else None
         karte = (f'<div class="mehr"><span>Mehr dazu im Video</span><b>{_e(mehr)}</b></div>'
                  if isinstance(mehr, str) and mehr.strip() else "")

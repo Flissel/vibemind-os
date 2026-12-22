@@ -48,13 +48,17 @@
    Zoom (1,04 um x 505, y 960) bleibt er in x 70-940 und ueber y 1540. Der Schleier waechst nach oben mit, wenn der
    Text mehr als das untere Drittel braucht. Schlagwort 132 px, Unterzeile 52 px, Strich 140x14; die Skala --s
    (video_slides._s_schlagwort) haelt 28 Zeichen in hoechstens zwei Zeilen. Das Logo steht oben rechts in der
-   sicheren Zone (Platte ab y 200, rechter Rand x 940); es faehrt nicht mit heran. */
+   sicheren Zone (Platte ab y 200, rechter Rand x 940); es faehrt nicht mit heran. Die Clip-Szene teilt Balken,
+   Strich, Schlagwort und Unterzeile mit der Bildszene (Selektorlisten), ihr Video fuellt das ganze Bild; Text und Logo
+   bleiben so in derselben sicheren Zone. Ohne Zoom steht der Text genau in x 87-923 und bis y 1510. */
 .hoch.wurzel .schritt.vollschritt { top: 0; bottom: 0; }
-.hoch .t-bildszene .schleier { padding: 48px 157px 410px 87px; }
-.hoch .t-bildszene .schleier::before, .hoch .t-avatar .avatartext::before { width: 140px; height: 14px;
-  margin-bottom: 32px; }
-.hoch .t-bildszene .schlagwort, .hoch .t-avatar .schlagwort { font-size: calc(132px * var(--s, 1)); }
-.hoch .t-bildszene .unterzeile, .hoch .t-avatar .unterzeile { margin-top: 20px; font-size: 52px; }
+.hoch .t-bildszene .schleier, .hoch .t-clipszene .schleier { padding: 48px 157px 410px 87px; }
+.hoch .t-bildszene .schleier::before, .hoch .t-avatar .avatartext::before, .hoch .t-clipszene .schleier::before {
+  width: 140px; height: 14px; margin-bottom: 32px; }
+.hoch .t-bildszene .schlagwort, .hoch .t-avatar .schlagwort, .hoch .t-clipszene .schlagwort {
+  font-size: calc(132px * var(--s, 1)); }
+.hoch .t-bildszene .unterzeile, .hoch .t-avatar .unterzeile, .hoch .t-clipszene .unterzeile { margin-top: 20px;
+  font-size: 52px; }
 .hoch .vollschritt .ecklogo { top: 200px; right: 140px; max-height: 64px; }
 
 /* Avatar-Szene hochkant: Text und Figur stehen untereinander in der Spalte x 87-923, zusammen senkrecht mittig in

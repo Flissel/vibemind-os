@@ -93,3 +93,73 @@ def test_aufloesen_prueft_auch_die_bildszene(ordner):
     assert video_bild.aufloesen(s) == ["Das Bild nennt eine Bilddatei, die es nicht gibt: test/erfunden.png"]
     assert repr(s) == vorher
     assert video_bild.aufloesen({"bild": {"schritte": schritte[:2]}}) == []
+
+
+# --- Clips (Vorlage clipszene, 22.12.2026): kurze Videos aus denselben freigegebenen Ordnern -------------
+
+MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+
+@pytest.fixture
+def clips(ordner, tmp_path):
+    (ordner / "kurz.mp4").write_bytes(MP4)
+    (ordner / "unter" / "Zwei.MP4").write_bytes(MP4)
+    (ordner / ".versteckt.mp4").write_bytes(MP4)
+    (ordner / ".geheim" / "e.mp4").write_bytes(MP4)
+    (ordner / "film.mov").write_bytes(MP4)
+    (tmp_path / "draussen.mp4").write_bytes(MP4)
+    return ordner
+
+
+def test_clip_werte_aus_dem_plan():
+    assert video_bild.CLIP_ENDUNGEN == (".mp4",)
+    assert video_bild.CLIP_MAX_BYTES == 200 * 1024 * 1024
+    assert video_bild.VORLAGEN_MIT_CLIP == ("clipszene",)
+
+
+def test_finden_clip_gibt_den_pfad_unter_der_wurzel(clips):
+    assert video_bild.finden_clip("test/kurz.mp4") == (clips / "kurz.mp4").resolve()
+    assert video_bild.finden_clip("test/unter/Zwei.MP4") == (clips / "unter" / "Zwei.MP4").resolve()
+    assert video_bild.finden_clip("test/kurz.mp4", frozenset({"test"})) == (clips / "kurz.mp4").resolve()
+
+
+@pytest.mark.parametrize("datei", [
+    "test/../draussen.mp4", "C:/draussen.mp4", "/draussen.mp4", "fremd/kurz.mp4", "test/.versteckt.mp4",
+    "test/.geheim/e.mp4", "test/film.mov", "test/a.png", "test/fehlt.mp4", "kurz.mp4", "test", "", None, 5])
+def test_finden_clip_lehnt_ausbruch_ab(clips, datei):
+    assert video_bild.finden_clip(datei) is None
+
+
+def test_finden_clip_mit_bild_ordner_der_den_namen_ausschliesst(clips):
+    assert video_bild.finden_clip("test/kurz.mp4", frozenset({"andere"})) is None
+    assert video_bild.finden_clip("test/kurz.mp4", frozenset()) is None
+
+
+def test_finden_clip_ueber_der_groessengrenze(clips, monkeypatch):
+    monkeypatch.setattr(video_bild, "CLIP_MAX_BYTES", len(MP4) - 1)
+    assert video_bild.finden_clip("test/kurz.mp4") is None
+    monkeypatch.setattr(video_bild, "CLIP_MAX_BYTES", len(MP4))
+    assert video_bild.finden_clip("test/kurz.mp4") == (clips / "kurz.mp4").resolve()
+
+
+def test_bild_und_clip_getrennt(clips):
+    """`finden` findet keinen Clip, `liste` nennt keinen; `finden_clip` findet kein Bild."""
+    assert video_bild.finden("test/kurz.mp4") is None
+    assert video_bild.liste() == ["test/a.png", "test/unter/c.jpg"]
+    assert video_bild.finden_clip("test/a.png") is None
+
+
+def test_aufloesen_meldet_fehlende_clipdatei(clips):
+    schritte = [{"vorlage": "titel", "ab_satz": 0, "zeile": "A", "unterzeile": "B"},
+                {"vorlage": "clipszene", "ab_satz": 1, "datei": "test/kurz.mp4"},
+                {"vorlage": "clipszene", "ab_satz": 2, "felder": {"datei": "test/erfunden.mp4" + "x" * 200}}]
+    s = {"bild": {"schritte": schritte}}
+    vorher = repr(s)
+    assert video_bild.aufloesen(s) == [
+        "Das Bild nennt eine Clipdatei, die es nicht gibt: " + ("test/erfunden.mp4" + "x" * 200)[:video_bild.DATEI_MAX]]
+    assert repr(s) == vorher
+    assert video_bild.aufloesen({"bild": {"schritte": schritte[:2]}}) == []
+    # ein Bild als Clip zaehlt nicht
+    falsch = [schritte[0], {"vorlage": "clipszene", "ab_satz": 1, "datei": "test/a.png"}]
+    assert video_bild.aufloesen({"bild": {"schritte": falsch}}) == [
+        "Das Bild nennt eine Clipdatei, die es nicht gibt: test/a.png"]

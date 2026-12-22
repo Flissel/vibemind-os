@@ -89,7 +89,8 @@ def test_hochformat_lehnt_fremde_vorlagen_ab():
         assert not any("Hochformat" in f for f in bild_pruefen(bild, 3)), v
     for v in EIGEN:
         assert bild_pruefen({"schritte": [S("titel", 0), S(v, 1)]}, 3, format="hoch") == [], v
-    assert video_slides.HOCH_VORLAGEN == ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar")
+    assert video_slides.HOCH_VORLAGEN == ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar",
+                                           "clipszene")
 
 
 @pytest.mark.parametrize("erklaer", [None, ERKLAER])

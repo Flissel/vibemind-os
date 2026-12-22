@@ -56,6 +56,18 @@ def normal_argumente(quelle: Path, ziel: Path, ton: Path | None = None, format: 
     return a
 
 
+def clip_argumente(quelle: Path, ziel: Path, ab_s: float, dauer_s: float, format: str = "quer") -> list[str]:
+    """Kurzes Video der Clip-Szene auf genau `dauer_s` ab Sekunde `ab_s`: fuellend skaliert und mittig zugeschnitten
+    auf die Masse aus video_slides.MASSE (nie verzerrt), 30 Bilder je Sekunde, ohne Ton, H.264 yuv420p. Ist der Clip
+    kuerzer, bleibt das letzte Bild stehen (tpad), danach begrenzt -t hart auf `dauer_s`."""
+    breite, hoehe = video_slides.MASSE["hoch" if format == "hoch" else "quer"]
+    return ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{ab_s:.3f}", "-i", str(quelle), "-map", "0:v:0", "-an",
+            "-vf", f"scale={breite}:{hoehe}:force_original_aspect_ratio=increase,crop={breite}:{hoehe},setsar=1,"
+                   f"fps={FPS},tpad=stop_mode=clone:stop_duration={dauer_s:.3f}",
+            "-t", f"{dauer_s:.3f}", "-r", str(FPS), "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", str(ziel)]
+
+
 def _lauf(args: list[str], zeitlimit_s: float, cwd: Path | None, env: dict[str, str],
           protokoll: Path | None = None) -> int:
     """Startet den Kindprozess mit Ausgabe in einer Temp-Datei; liefert den Exit-Code oder wirft RenderFehler.
@@ -169,10 +181,10 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     ohne Neukodierung verbinden lassen. Das Format liest `video_slides.format_von`; hochkant gibt es nur die
     Vorlagen aus `video_slides.HOCH_VORLAGEN`.
 
-    Schreibt Komposition, Ton, Schriften und Logo nach `ordner`, rendert mit HyperFrames und normalisiert den
-    Roh-Clip mit dem Ton aus `gesprochen.wav` (der eigene Ton des Renderers wird nicht verwendet: so haengt die
-    Tonspur nie vom Mischer des Renderers ab). Gibt die Dauer des Clips zurueck; `RenderFehler`, wenn sie mehr als
-    0,5 s von `gesprochen.dauer_s` abweicht.
+    Schreibt Komposition, Ton, Schriften, Logo, Bilder und Clips nach `ordner`, rendert mit HyperFrames und
+    normalisiert den Roh-Clip mit dem Ton aus `gesprochen.wav` (der eigene Ton des Renderers wird nicht verwendet: so
+    haengt die Tonspur nie vom Mischer des Renderers ab). Gibt die Dauer des Clips zurueck; `RenderFehler`, wenn sie
+    mehr als 0,5 s von `gesprochen.dauer_s` abweicht.
     """
     ordner, ziel = Path(ordner), Path(ziel)
     bild = szene.get("bild") if isinstance(szene, dict) else None
@@ -212,10 +224,26 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
         name = f"bild{i}{quelle.suffix.lower()}"
         shutil.copyfile(quelle, ordner / name)
         p.felder = {**p.felder, "bild_name": name}
+    # Clip-Szenen (video_bild.VORLAGEN_MIT_CLIP): der Clip aus dem freigegebenen Ordner liegt als clip-<i>.mp4 neben
+    # der HTML-Datei, schon stumm, im Format der Szene und auf die Dauer des Schritts gebracht (clip_argumente).
+    # `clip_name` setzt immer diese Stelle, ein Wert aus der Szene zaehlt nie
+    env = {**os.environ, "DO_NOT_TRACK": "1"}
+    for i, p in enumerate(plan, 1):
+        if p.vorlage not in video_bild.VORLAGEN_MIT_CLIP:
+            continue
+        quelle = video_bild.finden_clip(p.felder.get("datei"), bild_ordner)
+        if quelle is None:
+            raise RenderFehler(f"Das Bild nennt eine Clipdatei, die es nicht gibt (Schritt {i}).")
+        name = f"clip-{i}.mp4"
+        (ordner / name).unlink(missing_ok=True)          # kein alter Clip zaehlt als neuer
+        ab = p.felder.get("ab_s", 0)                     # von bild_pruefen geprueft: Zahl von 0 bis AB_S_MAX
+        if _lauf(clip_argumente(quelle, ordner / name, float(ab), p.dauer_s, format), 600, None, env) != 0 \
+                or not (ordner / name).exists():
+            raise RenderFehler(f"Der Clip liess sich nicht vorbereiten (Schritt {i}).")
+        p.felder = {**p.felder, "clip_name": name}
     komposition, roh = ordner / "index.html", ordner / "roh.mp4"
     komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
                                                     erklaer=erklaer, mund_css=mund_css), encoding="utf-8")
-    env = {**os.environ, "DO_NOT_TRACK": "1"}
     spiegel = None
     try:
         # HyperFrames nimmt nur Kompositionen innerhalb des Projektordners an: liegt `ordner` anderswo,

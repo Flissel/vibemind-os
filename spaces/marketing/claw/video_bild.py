@@ -9,7 +9,11 @@ importiert nichts Schweres und liest keine Bildinhalte.
 
 `erlaubt` (Video-Setup je Marke, 16.12.2026) schraenkt die Ordner auf diese Namen ein: None = alle wie bisher, eine
 leere Menge = keiner. Ein Name, den der Rechner nicht kennt, zaehlt nicht. Verglichen werden ganze Namen; jede andere
-Form als set, frozenset, list oder tuple (auch eine Zeichenkette) heisst keiner (erlaubte_namen)."""
+Form als set, frozenset, list oder tuple (auch eine Zeichenkette) heisst keiner (erlaubte_namen).
+
+Clips (22.12.2026, Vorlage `clipszene`): kurze Videos (CLIP_ENDUNGEN bis CLIP_MAX_BYTES) kommen aus denselben
+freigegebenen Ordnern und nach denselben Regeln (`finden_clip`). Bilder und Clips bleiben getrennt: `finden` und
+`liste` kennen nur Bilder, `finden_clip` nur Clips."""
 from __future__ import annotations
 
 import logging
@@ -21,6 +25,8 @@ LOG = logging.getLogger("video_bild")
 
 ENDUNGEN = (".png", ".jpg", ".jpeg", ".webp")
 BILD_MAX_BYTES = 8 * 1024 * 1024
+CLIP_ENDUNGEN = (".mp4",)
+CLIP_MAX_BYTES = 200 * 1024 * 1024
 LISTE_MAX = 40            # so viele Eintraege bekommt das Modell hoechstens zur Auswahl
 DATEI_MAX = 120           # Laenge von `datei` ("<name>/<rel>") auf der Folie
 _SUCHE_MAX = 5000         # so viele Dateien je Ordner werden beim Auflisten hoechstens angesehen
@@ -68,14 +74,19 @@ def erlaubt(erlaubt: frozenset[str] | None = None) -> bool:
     return bool(wurzeln(erlaubt))
 
 
-def _ist_bild(pfad: Path, wurzel: Path) -> bool:
-    """Liegt `pfad` (aufgeloest) unter `wurzel`, ist eine Datei mit erlaubter Endung und nicht zu gross?"""
+def _ist_datei(pfad: Path, wurzel: Path, endungen: tuple[str, ...], grenze: int) -> bool:
+    """Liegt `pfad` (aufgeloest) unter `wurzel`, ist eine Datei mit einer der `endungen` und hoechstens `grenze`
+    Bytes gross?"""
     try:
         echt = pfad.resolve()
-        return (wurzel in echt.parents and echt.is_file() and echt.suffix.lower() in ENDUNGEN
-                and echt.stat().st_size <= BILD_MAX_BYTES)
+        return (wurzel in echt.parents and echt.is_file() and echt.suffix.lower() in endungen
+                and echt.stat().st_size <= grenze)
     except OSError:
         return False
+
+
+def _ist_bild(pfad: Path, wurzel: Path) -> bool:
+    return _ist_datei(pfad, wurzel, ENDUNGEN, BILD_MAX_BYTES)
 
 
 def liste(erlaubt: frozenset[str] | None = None) -> list[str]:
@@ -100,35 +111,51 @@ def liste(erlaubt: frozenset[str] | None = None) -> list[str]:
     return sorted(gefunden)[:LISTE_MAX]
 
 
-def finden(datei: str, erlaubt: frozenset[str] | None = None) -> Path | None:
-    """Pfad des Bilds `datei` ("<name>/<rel>") in einem freigegebenen Ordner, sonst None."""
+def _finden(datei: str, erlaubt: frozenset[str] | None, endungen: tuple[str, ...], grenze: int) -> Path | None:
+    """Pfad von `datei` ("<name>/<rel>") in einem freigegebenen Ordner, wenn sie eine der `endungen` hat und
+    hoechstens `grenze` Bytes gross ist; kein Laufwerk, kein Pfad nach oben, nichts Verstecktes. Sonst None."""
     if not isinstance(datei, str) or ":" in datei or datei.startswith(("/", "\\")):
         return None
     teile = datei.replace("\\", "/").split("/")
     if len(teile) < 2 or any(not t or t in ("..", ".") or t.startswith(".") for t in teile):
         return None
     wurzel = wurzeln(erlaubt).get(teile[0])
-    if wurzel is None or Path(teile[-1]).suffix.lower() not in ENDUNGEN:
+    if wurzel is None or Path(teile[-1]).suffix.lower() not in endungen:
         return None
     kandidat = wurzel.joinpath(*teile[1:])
-    return kandidat.resolve() if _ist_bild(kandidat, wurzel) else None
+    return kandidat.resolve() if _ist_datei(kandidat, wurzel, endungen, grenze) else None
+
+
+def finden(datei: str, erlaubt: frozenset[str] | None = None) -> Path | None:
+    """Pfad des Bilds `datei` ("<name>/<rel>") in einem freigegebenen Ordner, sonst None."""
+    return _finden(datei, erlaubt, ENDUNGEN, BILD_MAX_BYTES)
+
+
+def finden_clip(datei: str, erlaubt: frozenset[str] | None = None) -> Path | None:
+    """Pfad des Clips `datei` ("<name>/<rel>.mp4") in einem freigegebenen Ordner, sonst None; dieselben Regeln wie
+    `finden`, nur mit CLIP_ENDUNGEN und CLIP_MAX_BYTES."""
+    return _finden(datei, erlaubt, CLIP_ENDUNGEN, CLIP_MAX_BYTES)
 
 
 VORLAGEN_MIT_BILD = ("bildschirm", "bildszene")   # Vorlagen, deren `datei` ein Bild aus einem freigegebenen Ordner ist
+VORLAGEN_MIT_CLIP = ("clipszene",)                # Vorlagen, deren `datei` ein Clip aus einem freigegebenen Ordner ist
 
 
 def aufloesen(szene: dict, erlaubt: frozenset[str] | None = None) -> list[str]:
-    """Fehlersaetze zu den Schritten mit Bild (VORLAGEN_MIT_BILD: Bildschirm-Folie und Bildszene) der Szene (leer =
-    gut): jede genannte Datei muss es in einem freigegebenen Ordner geben. Aendert die Szene nicht; das Kopieren macht
-    `video_rendern.szene_rendern`."""
+    """Fehlersaetze zu den Schritten mit Bild (VORLAGEN_MIT_BILD: Bildschirm-Folie und Bildszene) und mit Clip
+    (VORLAGEN_MIT_CLIP: Clip-Szene) der Szene (leer = gut): jede genannte Datei muss es in einem freigegebenen Ordner
+    geben. Aendert die Szene nicht; das Kopieren macht `video_rendern.szene_rendern`."""
     bild = szene.get("bild") if isinstance(szene, dict) else None
     schritte = bild.get("schritte") if isinstance(bild, dict) else None
     fehler: list[str] = []
     for st in schritte if isinstance(schritte, list) else []:
-        if not isinstance(st, dict) or st.get("vorlage") not in VORLAGEN_MIT_BILD:
+        if not isinstance(st, dict) or st.get("vorlage") not in VORLAGEN_MIT_BILD + VORLAGEN_MIT_CLIP:
             continue
         felder = {**st, **st["felder"]} if isinstance(st.get("felder"), dict) else st   # wie video_slides._felder
         datei = felder.get("datei")
-        if finden(datei, erlaubt) is None:
+        if st.get("vorlage") in VORLAGEN_MIT_CLIP:
+            if finden_clip(datei, erlaubt) is None:
+                fehler.append(f"Das Bild nennt eine Clipdatei, die es nicht gibt: {str(datei)[:DATEI_MAX]}")
+        elif finden(datei, erlaubt) is None:
             fehler.append(f"Das Bild nennt eine Bilddatei, die es nicht gibt: {str(datei)[:DATEI_MAX]}")
     return fehler

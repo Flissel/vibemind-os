@@ -1,6 +1,6 @@
 /* Vollbild-Schritte (Review 22.12.2026): alle Regeln fuer die Vorlagen aus video_slides.VOLLBILD_VORLAGEN
-   (bildszene, avatar; Klasse .vollschritt). video_slides.komposition haengt diese Datei nur an, wenn der Plan
-   mindestens einen solchen Schritt hat, nach erklaer.css und vor hoch.css; so bleibt das HTML jeder anderen
+   (bildszene, avatar, clipszene; Klasse .vollschritt). video_slides.komposition haengt diese Datei nur an, wenn
+   der Plan mindestens einen solchen Schritt hat, nach erklaer.css und vor hoch.css; so bleibt das HTML jeder anderen
    Szene byte-gleich wie vor der Mischform. Die Regeln standen vorher am Ende von stil.css (bis zur Avatar-Figur)
    und von erklaer.css (Avatar-Figur im Erklaervideo), in dieser Reihenfolge; gleiche Spezifitaet, spaeter gewinnt,
    wie dort. Keine Verlaeufe (flache Flaechen). */
@@ -15,20 +15,25 @@
    Figur (6) des Rahmens; der Fortschrittsbalken am unteren Rand darf sichtbar bleiben. Drei Klassen schlagen
    .erklaer .schritt. */
 .wurzel .schritt.vollschritt { inset: 0; z-index: 7; background: var(--grund); }
-.t-bildszene .bildszene { position: absolute; inset: 0; overflow: hidden; }
-.t-bildszene .vollbild { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
-.t-bildszene .schleier { position: absolute; left: 0; right: 0; bottom: 0; min-height: 33.4%; padding: 56px 160px 96px;
-  display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start;
-  background: rgba(0,0,0,.72); }
-.t-bildszene .schleier::before, .t-avatar .avatartext::before { content: ""; display: block; flex: none;
-  width: 120px; height: 12px; margin-bottom: 28px; background: var(--akzent); }
-.t-bildszene .schlagwort, .t-avatar .schlagwort { margin: 0; max-width: 1480px; font-family: var(--schrift-anzeige);
-  font-weight: var(--gewicht-anzeige); font-size: calc(120px * var(--s, 1)); line-height: 1.04; letter-spacing: .01em;
-  text-transform: uppercase; overflow-wrap: anywhere; }
-.t-bildszene .schlagwort { color: #FFFFFF; text-shadow: 0 4px 0 rgba(0,0,0,.6); }
-.t-bildszene .unterzeile, .t-avatar .unterzeile { margin: 22px 0 0; max-width: 1480px; font-size: 46px;
-  line-height: 1.3; letter-spacing: .06em; text-transform: uppercase; overflow-wrap: anywhere; }
-.t-bildszene .unterzeile { color: #FFFFFF; }
+.t-bildszene .bildszene, .t-clipszene .clipszene { position: absolute; inset: 0; overflow: hidden; }
+.t-bildszene .vollbild, .t-clipszene .vollclip { position: absolute; inset: 0; display: block; width: 100%;
+  height: 100%; object-fit: cover; }
+.t-bildszene .schleier, .t-clipszene .schleier { position: absolute; left: 0; right: 0; bottom: 0;
+  min-height: 33.4%; padding: 56px 160px 96px; display: flex; flex-direction: column; justify-content: flex-end;
+  align-items: flex-start; background: rgba(0,0,0,.72); }
+.t-bildszene .schleier::before, .t-avatar .avatartext::before, .t-clipszene .schleier::before { content: "";
+  display: block; flex: none; width: 120px; height: 12px; margin-bottom: 28px; background: var(--akzent); }
+.t-bildszene .schlagwort, .t-avatar .schlagwort, .t-clipszene .schlagwort { margin: 0; max-width: 1480px;
+  font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige); font-size: calc(120px * var(--s, 1));
+  line-height: 1.04; letter-spacing: .01em; text-transform: uppercase; overflow-wrap: anywhere; }
+.t-bildszene .schlagwort, .t-clipszene .schlagwort { color: #FFFFFF; text-shadow: 0 4px 0 rgba(0,0,0,.6); }
+.t-bildszene .unterzeile, .t-avatar .unterzeile, .t-clipszene .unterzeile { margin: 22px 0 0; max-width: 1480px;
+  font-size: 46px; line-height: 1.3; letter-spacing: .06em; text-transform: uppercase; overflow-wrap: anywhere; }
+.t-bildszene .unterzeile, .t-clipszene .unterzeile { color: #FFFFFF; }
+/* Clip-Szene (22.12.2026): das kurze Video (Klasse .vollclip, stumm, schon auf die Masse des Formats
+   zugeschnitten) fuellt das ganze Bild wie das Bild der Bildszene, faehrt aber nicht heran. Balken, Strich,
+   Schlagwort und Unterzeile teilen sich die Regeln der Bildszene (Selektorlisten oben); ohne Schlagwort und
+   Unterzeile gibt es keinen Balken (video_slides). */
 /* Logo der Marke in der Ecke, wo sonst die Kopfzeile es zeigt (oben rechts), auf einer dunklen Platte: das Bild
    darunter kann hell sein, und das Logo ist das fuer dunklen Grund. */
 .vollschritt .ecklogo { position: absolute; right: 56px; top: 28px; z-index: 1; max-height: 56px; max-width: 280px;

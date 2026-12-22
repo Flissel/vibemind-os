@@ -307,3 +307,118 @@ def test_bildszene_bild_ordner_schraenkt_ein(monkeypatch, tmp_path):
         video_rendern.szene_rendern(_bildszene("app/a.png", bild_ordner=frozenset({"app"})), _sprache(tmp_path),
                                     {}, tmp_path / "o3", tmp_path / "z3.mp4")
     assert (tmp_path / "o3" / "bild2.png").read_bytes() == b"\x89PNG-app"
+
+
+# --- Clip-Szene (22.12.2026) ------------------------------------------------------------------
+
+def _vf(args: list[str]) -> str:
+    return args[args.index("-vf") + 1]
+
+
+@pytest.mark.parametrize("format, breite, hoehe", [("quer", 1920, 1080), ("hoch", 1080, 1920), ("quadrat", 1920, 1080)])
+def test_clip_argumente(format, breite, hoehe):
+    a = video_rendern.clip_argumente(Path("q.mp4"), Path("z.mp4"), 1.5, 2.15, format)
+    assert a[0] == "ffmpeg" and a[-1] == "z.mp4" and "-an" in a and "-y" in a
+    assert a[a.index("-ss") + 1] == "1.500" and a.index("-ss") < a.index("-i") and a[a.index("-i") + 1] == "q.mp4"
+    assert a[a.index("-t") + 1] == "2.150" and a[a.index("-r") + 1] == "30"
+    vf = _vf(a)
+    # fuellend skalieren, mittig zuschneiden (nie verzerrt), 30 Bilder je Sekunde, letztes Bild stehen lassen
+    assert f"scale={breite}:{hoehe}:force_original_aspect_ratio=increase" in vf and f"crop={breite}:{hoehe}" in vf
+    assert "setsar=1" in vf and "fps=30" in vf and "tpad=stop_mode=clone:stop_duration=2.150" in vf
+    assert vf.index("scale=") < vf.index("crop=") < vf.index("tpad=")
+    assert a[a.index("-c:v") + 1] == "libx264" and a[a.index("-pix_fmt") + 1] == "yuv420p"
+    assert "-c:a" not in a
+
+
+def test_clip_argumente_ab_null():
+    a = video_rendern.clip_argumente(Path("q.mp4"), Path("z.mp4"), 0, 5)
+    assert a[a.index("-ss") + 1] == "0.000" and a[a.index("-t") + 1] == "5.000"
+
+
+def _clipszene(datei, **extra):
+    bild = _bild("titel", "clipszene")
+    bild["schritte"][1]["datei"] = datei
+    bild["schritte"][1].update({k: extra.pop(k) for k in ("ab_s", "clip_name") if k in extra})
+    return {"bild": bild, **extra}
+
+
+@pytest.mark.parametrize("format", ["quer", "hoch"])
+def test_szene_bereitet_den_clip_vor(monkeypatch, tmp_path, format):
+    """Der Clip liegt als clip-<nr>.mp4 neben der HTML-Datei, auf die Dauer des Schritts gebracht; ein fremder
+    clip_name der Szene zaehlt nicht."""
+    (tmp_path / "clips").mkdir()
+    (tmp_path / "clips" / "kurz.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'clips'}")
+    aufrufe = []
+    monkeypatch.setattr(video_rendern, "rendern", lambda k, z, ton=None, zeitlimit_s=900: Path(z).write_bytes(b"x"))
+    monkeypatch.setattr(video_rendern, "_lauf",
+                        lambda args, *a, **k: (aufrufe.append(args), Path(args[-1]).write_bytes(b"x"), 0)[2])
+    monkeypatch.setattr(video_rendern, "pruefen", lambda p: {"dauer_s": 9.0})
+    szene = _clipszene("app/kurz.mp4", ab_s=1.25, clip_name="../fremd.mp4", format=format)
+    sprache = _sprache(tmp_path)
+    with pytest.raises(video_rendern.RenderFehler, match="nicht so lang"):
+        video_rendern.szene_rendern(szene, sprache, {}, tmp_path / "o", tmp_path / "z.mp4")
+    dauer = video_rendern.video_slides.zeitplan(szene["bild"], sprache.saetze, sprache.dauer_s)[1].dauer_s
+    assert dauer > 2.0
+    assert aufrufe[0] == video_rendern.clip_argumente((tmp_path / "clips" / "kurz.mp4").resolve(),
+                                                      tmp_path / "o" / "clip-2.mp4", 1.25, dauer, format)
+    assert (tmp_path / "o" / "clip-2.mp4").is_file()
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert '<video class="vollclip" muted playsinline src="clip-2.mp4"' in html
+    assert "fremd" not in html and str(tmp_path / "clips") not in html
+    assert szene["bild"]["schritte"][1]["clip_name"] == "../fremd.mp4"            # die Szene selbst bleibt unberuehrt
+
+
+def test_clipszene_mit_datei_die_es_nicht_gibt_wirft_renderfehler(monkeypatch, tmp_path):
+    (tmp_path / "clips").mkdir()
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'clips'}")
+    _ohne_renderer(monkeypatch)
+    with pytest.raises(video_rendern.RenderFehler, match="Clipdatei, die es nicht gibt") as fehler:
+        video_rendern.szene_rendern(_clipszene("app/fehlt.mp4"), _sprache(tmp_path), {}, tmp_path / "o",
+                                    tmp_path / "z.mp4")
+    assert str(tmp_path) not in fehler.value.grund
+    assert not (tmp_path / "o" / "index.html").exists()
+
+
+def test_clipszene_bild_ordner_schraenkt_ein(monkeypatch, tmp_path):
+    (tmp_path / "clips").mkdir()
+    (tmp_path / "clips" / "kurz.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'clips'}")
+    _ohne_renderer(monkeypatch)
+    with pytest.raises(video_rendern.RenderFehler, match="Clipdatei, die es nicht gibt"):
+        video_rendern.szene_rendern(_clipszene("app/kurz.mp4", bild_ordner=frozenset({"andere"})), _sprache(tmp_path),
+                                    {}, tmp_path / "o", tmp_path / "z.mp4")
+
+
+def test_clipszene_ffmpeg_scheitert(monkeypatch, tmp_path):
+    (tmp_path / "clips").mkdir()
+    (tmp_path / "clips" / "kurz.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'clips'}")
+    _ohne_renderer(monkeypatch)
+    monkeypatch.setattr(video_rendern, "_lauf", lambda args, *a, **k: 1)
+    with pytest.raises(video_rendern.RenderFehler, match="Clip") as fehler:
+        video_rendern.szene_rendern(_clipszene("app/kurz.mp4"), _sprache(tmp_path), {}, tmp_path / "o",
+                                    tmp_path / "z.mp4")
+    assert str(tmp_path) not in fehler.value.grund and "Schritt 2" in fehler.value.grund
+    assert not (tmp_path / "o" / "index.html").exists()
+
+
+def test_clip_im_ersten_schritt_heisst_clip_1(monkeypatch, tmp_path):
+    (tmp_path / "clips").mkdir()
+    (tmp_path / "clips" / "kurz.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"app={tmp_path / 'clips'}")
+    aufrufe = []
+    monkeypatch.setattr(video_rendern, "rendern", lambda k, z, ton=None, zeitlimit_s=900: Path(z).write_bytes(b"x"))
+    monkeypatch.setattr(video_rendern, "_lauf",
+                        lambda args, *a, **k: (aufrufe.append(args), Path(args[-1]).write_bytes(b"x"), 0)[2])
+    monkeypatch.setattr(video_rendern, "pruefen", lambda p: {"dauer_s": 9.0})
+    bild = _bild("clipszene", "titel")
+    bild["schritte"][0]["datei"] = "app/kurz.mp4"
+    sprache = _sprache(tmp_path)
+    with pytest.raises(video_rendern.RenderFehler, match="nicht so lang"):
+        video_rendern.szene_rendern({"bild": bild}, sprache, {}, tmp_path / "o", tmp_path / "z.mp4")
+    dauer = video_rendern.video_slides.zeitplan(bild, sprache.saetze, sprache.dauer_s)[0].dauer_s
+    clip = aufrufe[0]
+    assert clip[-1] == str(tmp_path / "o" / "clip-1.mp4")
+    assert clip[clip.index("-t") + 1] == f"{dauer:.3f}" and clip[clip.index("-ss") + 1] == "0.000"
+    assert 'src="clip-1.mp4" data-start="0.000"' in (tmp_path / "o" / "index.html").read_text(encoding="utf-8")

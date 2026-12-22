@@ -21,6 +21,7 @@ def S(vorlage, ab, **felder):
                        "ueberschrift": "So sieht es aus"},
         "bildszene": {"datei": "test/a.png", "schlagwort": "Ein Schlagwort", "unterzeile": "Darunter"},
         "avatar": {"schlagwort": "Ein Schlagwort"},
+        "clipszene": {"datei": "test/a.mp4", "schlagwort": "Ein Schlagwort"},
     }[vorlage]
     return {"vorlage": vorlage, "ab_satz": ab, **{**standard, **felder}}
 
