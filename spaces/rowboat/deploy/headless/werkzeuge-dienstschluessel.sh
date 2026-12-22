@@ -180,8 +180,8 @@ if [ -z "$schluessel" ]; then
   fi
 fi
 
-# 3) Beide neuen Inhalte berechnen (Zwischendateien mit 0600), noch nichts ersetzen. HALB: eine Sicherung, die gerade
-#    entsteht; bricht cp ab, raeumt der trap sie weg.
+# 3) Beide neuen Inhalte berechnen (Zwischendateien mit 0600), noch nichts ersetzen. HALB: eine Sicherung, deren
+#    werkzeuge.env noch nicht ersetzt ist; bricht cp ab oder scheitert mv, raeumt der trap sie weg.
 HALB=""
 NEU_ENV="$(mktemp "$PROJEKT/.werkzeuge.env.neu.XXXXXX")"
 trap 'rm -f -- "$NEU_ENV" "$NEU_JSON" ${HALB:+"$HALB"}' EXIT
@@ -209,15 +209,17 @@ if [ "$env_anders" = 1 ]; then
     stempel="$(date +%Y%m%d-%H%M%S)"
     SICHERUNG="$ENV_DATEI.vor-dienstschluessel-$stempel"
     [ -e "$SICHERUNG" ] && SICHERUNG="$SICHERUNG-$$"
+    # HALB bleibt gesetzt, bis werkzeuge.env ersetzt ist: bricht cp ab oder scheitert mv, loescht der trap die
+    # Sicherung (sonst laege eine weitere Kopie der Schluessel herum, obwohl sich nichts geaendert hat).
     HALB="$SICHERUNG"
     cp "$ENV_DATEI" "$SICHERUNG"
     chmod 600 "$SICHERUNG"
-    HALB=""
   fi
   if ! mv -f "$NEU_ENV" "$ENV_DATEI"; then
     echo "werkzeuge.env ließ sich nicht ersetzen – abgebrochen, werkzeuge.env und mcp.json sind unverändert." >&2
     exit 1
   fi
+  HALB=""
   # Nur die juengste Sicherung behalten (jede alte Sicherung ist eine weitere Kopie der Schluessel).
   if [ -n "$SICHERUNG" ]; then
     for alt in "$ENV_DATEI".vor-*; do

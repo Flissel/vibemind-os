@@ -79,6 +79,26 @@ class Ort:
         env = {**os.environ, **self.umgebung()}
         return subprocess.run([BASH, SKRIPT.as_posix(), *args], capture_output=True, env=env, timeout=120)
 
+    def lauf_mit_huelle(self, programm: str, inhalt: str, *args: str) -> subprocess.CompletedProcess:
+        """Lauf mit einer Hülle für ``programm`` (cp, mv) vorn im PATH des Skripts. Der Starter von Git Bash
+        (Git\\bin\\bash.exe) setzt /usr/bin vor den PATH des Aufrufers; deshalb startet er hier eine innere
+        /usr/bin/bash, der der Ordner der Hülle erst danach vorangestellt wird."""
+        huellen = self.bin.parent / "huellen"
+        huellen.mkdir(exist_ok=True)
+        (huellen / programm).write_text("#!/bin/sh\n" + inhalt, encoding="utf-8", newline="\n")
+        os.chmod(huellen / programm, 0o755)
+        env = {**os.environ, **self.umgebung()}
+        if os.name == "nt":
+            befehl = [BASH, "-c", 'PATH="$(cygpath -u "$1"):$PATH"; export PATH; shift; exec /usr/bin/bash "$@"',
+                      "lauf", str(huellen), SKRIPT.as_posix(), *args]
+        else:
+            env["PATH"] = str(huellen) + os.pathsep + env["PATH"]
+            befehl = [BASH, SKRIPT.as_posix(), *args]
+        return subprocess.run(befehl, capture_output=True, env=env, timeout=120)
+
+    def sicherungen(self) -> list[str]:
+        return sorted(p.name for p in self.projekt.glob("werkzeuge.env.vor-*"))
+
     def schluessel(self) -> str:
         treffer = ZEILE.findall(self.env.read_bytes())
         assert len(treffer) == 1, self.env.read_bytes()
@@ -188,6 +208,36 @@ def test_nur_env_anders_ersetzt_nur_env(tmp_path):
     assert r.stdout.decode("utf-8") == DREI_ZEILEN
     assert ort.schluessel() == k
     assert ort.mcp.read_bytes() == mcp_vorher and _zeiten(ort.mcp) == zeit_mcp
+    # Die Env-Datei wurde ersetzt: genau eine Sicherung (die des zweiten Laufs) bleibt.
+    sicherungen = ort.sicherungen()
+    assert len(sicherungen) == 1 and sicherungen[0].startswith("werkzeuge.env.vor-dienstschluessel-"), sicherungen
+    assert [n for n in ort.reste() if ".neu" in n] == []
+
+
+@braucht_bash
+def test_abbruch_von_cp_hinterlaesst_keine_halbe_sicherung(tmp_path):
+    ort = Ort(tmp_path)
+    vorher = ort.stand()
+    # cp schreibt die Zieldatei halb und endet mit 1 (z. B. Platte voll).
+    r = ort.lauf_mit_huelle("cp", 'head -c 7 "$1" > "$2"\nexit 1\n')
+    assert r.returncode != 0
+    assert ort.sicherungen() == [] and ort.reste() == []
+    assert ort.stand() == vorher
+    # Der Schlüssel dieses Laufs ist nirgends gespeichert; deshalb: keine Hex-Folge ab 16 Zeichen in den Ausgaben.
+    assert not re.search(rb"[0-9a-f]{16}", r.stdout + r.stderr)
+
+
+@braucht_bash
+def test_scheitert_mv_der_env_datei_dann_keine_sicherung(tmp_path):
+    ort = Ort(tmp_path)
+    vorher = ort.stand()
+    r = ort.lauf_mit_huelle("mv", "exit 1\n")
+    assert r.returncode == 1
+    assert r.stderr.decode("utf-8").endswith(
+        "werkzeuge.env ließ sich nicht ersetzen – abgebrochen, werkzeuge.env und mcp.json sind unverändert.\n")
+    assert ort.sicherungen() == [] and ort.reste() == []
+    assert ort.stand() == vorher
+    assert r.stdout == b"" and not re.search(rb"[0-9a-f]{16}", r.stderr)
 
 
 @braucht_bash
@@ -307,6 +357,35 @@ def test_fremder_besitzer_nichts_geaendert(tmp_path, welche):
     pfad = (ort.mcp if welche == "mcp" else ort.env).as_posix()
     assert r.stderr.decode("utf-8") == f"{pfad} gehört einem anderen Benutzer – abgebrochen, nichts geändert.\n"
     assert ort.stand() == vorher and ort.reste() == []
+
+
+FREMDE_DATEI = Path("/etc/hosts")
+
+
+def _fremd_lesbar() -> bool:
+    if not hasattr(os, "geteuid") or not FREMDE_DATEI.is_file():
+        return False
+    return FREMDE_DATEI.stat().st_uid != os.geteuid() and os.access(FREMDE_DATEI, os.R_OK)
+
+
+@braucht_bash
+@pytest.mark.skipif(not _fremd_lesbar(), reason="keine lesbare Datei eines anderen Benutzers (os.geteuid fehlt, "
+                                                "/etc/hosts fehlt oder gehört dem Aufrufer)")
+def test_fremder_besitzer_ohne_root_geht_vor_dem_inhalt(tmp_path):
+    """Ohne root: mcp.json zeigt auf eine fremde, lesbare Datei, die kein JSON ist. Die Besitzer-Prüfung muss vor
+    der Bewertung des Inhalts greifen, sonst käme der Satz „kein gültiges JSON“."""
+    ort = Ort(tmp_path)
+    vorher = ort.env.read_bytes()
+    inhalt_ordner = sorted(p.name for p in ort.projekt.iterdir())
+    env = {**os.environ, **ort.umgebung(), "ROWBOAT_MCP_JSON": FREMDE_DATEI.as_posix()}
+    r = subprocess.run([BASH, SKRIPT.as_posix()], capture_output=True, env=env, timeout=120)
+    assert r.returncode == 1
+    assert r.stderr.decode("utf-8") == \
+        f"{FREMDE_DATEI.as_posix()} gehört einem anderen Benutzer – abgebrochen, nichts geändert.\n"
+    assert r.stdout == b""
+    assert ort.env.read_bytes() == vorher
+    assert sorted(p.name for p in ort.projekt.iterdir()) == inhalt_ordner
+    assert ort.reste() == []
 
 
 @braucht_bash
@@ -456,6 +535,8 @@ def test_skript_statisch():
     assert not re.search(r"-v\s+\w+=\"?\$\{?schluessel", t)
     # Runde 1: nur ersetzen, was sich ändert; Besitzer prüfen; JSON mit Zeichen statt \u; fsync; halbe Sicherung weg.
     assert "cmp -s" in t and '[ ! -O "$MCP_JSON" ]' in t and '[ ! -O "$ENV_DATEI" ]' in t
+    # Besitzer vor Inhalt (Verhalten ohne root: test_fremder_besitzer_ohne_root_geht_vor_dem_inhalt, nur unter Linux).
+    assert t.index('[ ! -O "$MCP_JSON" ]') < t.index('[ ! -O "$ENV_DATEI" ]') < t.index("MODUS=pruefen hilfe")
     assert "ensure_ascii=False" in t and t.count("os.fsync(") >= 2
     trap = re.search(r"^trap '([^']*)' EXIT$", t, re.M)
     assert trap and "HALB" in trap.group(1)
