@@ -1812,6 +1812,47 @@
    "fehler_enthaelt": "\"bauanleitung\""
   },
   {
+   "name": "bauanleitung_name_nur_leerraum",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/ "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_name_drei_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/   "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_name_mit_leerzeichen_gueltig",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/a "
+    ]
+   ],
+   "gueltig": true
+  },
+  {
    "name": "bauanleitung_kanal",
    "aenderung": [
     [

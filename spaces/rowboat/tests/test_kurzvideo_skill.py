@@ -527,6 +527,15 @@ def test_ausroll_schritt_3_zaehlt_nur_zeilen_nach_dem_kopieren():
     assert "nach dem Kopieren" in teil and "zählt nicht" in teil
 
 
+def test_ausroll_uhrzeit_aus_schritt_1_und_zeitstempel_in_schritt_3():
+    schritt_1 = " ".join(_ausroll_abschnitt("## Schritt 1: Skill kopieren").split())
+    assert "Uhrzeit" in schritt_1 and "notieren" in schritt_1
+    text = AUSROLLEN.read_text(encoding="utf-8")
+    assert "docker compose logs -t " in text
+    beispiele = _befehle(_ausroll_abschnitt("## Schritt 3: Neu geladen?"))
+    assert any(re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\S*Z \[disk-skills\] reloaded", b) for b in beispiele)
+
+
 def test_ausroll_bedingungen_vor_dem_befehl():
     for ueberschrift, bedingung in (("## Schritt 2: Muster-Bauanleitung ablegen", "Nur, wenn Schritt 0"),
                                     ("## Rücknahme", "Vor dem Löschen fragen")):

@@ -21,7 +21,8 @@ Das Repo ist öffentlich: Hier stehen keine echten Namen, Rechner, Adressen oder
 - `<commit>`: der Stand von vibemind-os mit dieser Stufe (Zweig `cc/kurzvideo`, nach dem Zusammenführen master).
 - `<python>`: ein Python ab 3.10 am PC.
 - `<protokoll>`: der Befehl, der auf `<host>` das Protokoll des Servers zeigt, etwa
-  `docker compose logs --since 15m rowboat-server` im Ordner der `compose.yml`.
+  `docker compose logs -t --since 15m rowboat-server` im Ordner der `compose.yml` (`-t` zeigt die Zeitstempel,
+  in UTC).
 
 Alle Befehle am PC laufen in Git Bash, in einem Checkout von vibemind-os auf `<commit>`, im Wurzelordner. Nicht in
 PowerShell: Dort gibt es kein `<` zum Umlenken einer Datei, und eine Pipe zwischen zwei Programmen verändert die
@@ -53,7 +54,8 @@ Erwartung: `skills` und `knowledge` gibt es. Die Liste unter `skills/` zeigt die
 
 Ja des Betreibers vorher. Nur `SKILL.md`, sonst nichts aus dem Skill-Ordner. Ordner und Datei entstehen in EINEM
 Aufruf: Der Server lädt die Skills 0,4 Sekunden nach der letzten Änderung neu und sieht so nie einen leeren
-Skill-Ordner.
+Skill-Ordner. Die Uhrzeit des Kopierens notieren, in UTC wie die Zeitstempel im Protokoll (etwa `date -u` direkt
+vor dem Aufruf); Schritt 3 braucht sie.
 
 ```
 ssh <host> 'mkdir -p <Arbeitsordner>/skills/kurzvideo-konzept && cat > <Arbeitsordner>/skills/kurzvideo-konzept/SKILL.md' < spaces/rowboat/deploy/headless/skills/kurzvideo-konzept/SKILL.md
@@ -84,8 +86,13 @@ Dieser Schritt liest nur. Ja des Betreibers vorher.
 ssh <host> '<protokoll> 2>&1 | grep -F "[disk-skills]"'
 ```
 
-Maßgeblich sind nur Zeilen nach dem Kopieren in Schritt 1 (Uhrzeit dort merken). Ein älteres
-`[disk-skills] Skipping 'kurzvideo-konzept': no readable SKILL.md` aus der Zeit davor zählt nicht.
+Maßgeblich sind nur Zeilen, deren Zeitstempel nach der in Schritt 1 notierten Uhrzeit liegt. Ein älteres
+`[disk-skills] Skipping 'kurzvideo-konzept': no readable SKILL.md` aus der Zeit davor zählt nicht. So sieht eine
+passende Zeile aus (Zeitstempel als Beispiel):
+
+```
+rowboat-server-1  | 2026-12-23T09:14:02.318512345Z [disk-skills] reloaded 3 skills after change
+```
 
 Erwartung: nach dem Kopieren eine Zeile mit `[disk-skills] reloaded` und keine Zeile
 `[disk-skills] Skipping 'kurzvideo-konzept'`. Fehlt `reloaded` oder steht dort `Skipping`, **anhalten**: Dann kennt der

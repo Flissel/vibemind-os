@@ -121,7 +121,7 @@ def _bauanleitung_ok(w) -> bool:
     if not _text(w, 1, BAUANLEITUNG_MAX) or not w.startswith(_BAUANLEITUNGEN):
         return False
     name = w[len(_BAUANLEITUNGEN):]
-    return (name != "" and _TEIL_VERBOTEN.search(name) is None and not name.startswith(".")
+    return (name.strip() != "" and _TEIL_VERBOTEN.search(name) is None and not name.startswith(".")
             and ".." not in name and not name.rstrip().lower().endswith(".md"))
 
 
