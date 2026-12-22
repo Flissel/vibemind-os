@@ -300,7 +300,8 @@ def _nummer(text: str) -> int | str | None:
         elif tiefe == 1 and zeichen == '"id"':
             wert = _NUMMER.match(text, treffer.end())
             if wert is not None:
-                return json.loads(wert.group(1))
+                with contextlib.suppress(ValueError):       # fuehrende Null, Steuerzeichen im Text
+                    return json.loads(wert.group(1))
     return None
 
 

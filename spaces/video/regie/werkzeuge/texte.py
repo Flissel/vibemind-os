@@ -452,6 +452,8 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
                 versuch(zeile, saetze)
             else:
                 zeile.update(text=szene, bisher=None, wunsch=None)
+                # ein Bild der alten Fassung sagt nichts ueber die neue
+                stand["bilder_pruefer"] = [gesehen for gesehen in stand["bilder_pruefer"] if gesehen != nr]
 
     if all(zeile["text"] is not None for zeile in zeilen.values()):
         # Schlusspruefung ueber alle; das Laengenziel hat jede Szene schon fuer sich erfuellt. Einen Befund, der mehrere

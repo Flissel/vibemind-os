@@ -475,6 +475,8 @@ TIEF, RIESIG = "[" * 100_000 + "]" * 100_000, "9" * 5000        # beides gueltig
     pytest.param('{"id": %s}' % RIESIG, None, id="selbst riesig"),
     pytest.param('{"id": 1.5, "c": %s}' % RIESIG, None, id="Bruch"),
     pytest.param('{"id": "%s", "c": %s}' % ("x" * 500, RIESIG), None, id="langer Text"),
+    pytest.param('{"id": 01, "c": 1}', None, id="fuehrende Null"),
+    pytest.param('{"id": "a\x01b", "c": 1}', None, id="Steuerzeichen"),
     pytest.param('{"id": {"id": 1}, "c": %s}' % RIESIG, None, id="Objekt"),
 ])
 def test_unlesbare_anfrage_behaelt_ihre_nummer(lauf: Lauf, zeile: str, nummer: int | str | None) -> None:

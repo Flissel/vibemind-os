@@ -63,10 +63,11 @@ def geprueft(lauf: Lauf, nachbessern: dict[int, str] | None = None, **felder: An
     return lauf
 
 
-def nachgebessert(lauf: Lauf, nr: int) -> None:
-    """Der erste Befund gibt ``nr`` zurueck, die Regie bessert nach, die Szene ist wieder gebaut."""
+def nachgebessert(lauf: Lauf, nr: int, **text: Any) -> None:
+    """Der erste Befund gibt ``nr`` zurueck, die Regie bessert nach (``text`` wie bei ``szene_text``), die Szene ist
+    wieder gebaut."""
     befund_abgeben(lauf, befund_text(lauf, {nr: "Zu lang."}))
-    assert szenen_abgeben(lauf, [szene_text(nr)])["angenommen"] == [nr]
+    assert szenen_abgeben(lauf, [szene_text(nr, **text)])["angenommen"] == [nr]
     clips_setzen(lauf)
     assert lauf.schritt() == "pruefung"
 
@@ -123,7 +124,7 @@ def test_guter_befund_beendet_die_pruefung(lauf: Lauf) -> None:
     abgabe = befund_text(lauf, offen=["Der Schluss ist knapp."], lehren=["Kurze Sätze tragen."])
     antwort = befund_abgeben(lauf, abgabe | {"szenen": abgabe["szenen"][::-1]})
     assert antwort["angenommen"] is True and antwort["zurueck"] == []
-    assert lauf.stand()["befunde"] == [abgabe | {"runde": 0, "bilder": []}]      # Szenen nach Nummer
+    assert lauf.stand()["befunde"] == [abgabe | {"runde": 0, "bilder": [], "fassungen": {}}]     # Szenen nach Nummer
     assert lauf.schritt() == "zusammenfuegen"
     assert protokoll(lauf, "befund")[0]["zurueck"] == []
 
@@ -173,12 +174,41 @@ def test_annahme_leert_die_gesehenen_bilder(lauf: Lauf) -> None:
 def test_zweite_runde_zaehlt_bilder_unveraenderter_szenen_mit(lauf: Lauf) -> None:
     """Szene 4 ging zurueck: Ihr Bild aus der ersten Runde zeigt eine Fassung, die es nicht mehr gibt."""
     gesehen(lauf, 1, 4)
-    nachgebessert(lauf, 4)
+    nachgebessert(lauf, 4, woerter=64)
     gesehen(lauf, 1, 2)
     befund_abgeben(lauf, befund_text(lauf, {3: "Zu lang."}, aussehen="passt", offen=["Der Schluss ist knapp."]))
     befund = lauf.stand()["befunde"][1]
     assert befund["bilder"] == [1, 2]
     assert befund["offen"] == ["Szene 3: Zu lang.", "Der Schluss ist knapp.", "Bilder geprüft: 2 von 8 Szenen."]
+
+
+def test_bild_einer_ersetzten_fassung_zaehlt_nicht(lauf: Lauf) -> None:
+    """Die neue Szene 4 hat dieselbe Folge wie Szene 5. Die Schlusspruefung oeffnet deshalb 5, ohne dass der Pruefer
+    sie zurueckgab: neuer Text, neuer Clip, ``runde`` bleibt 0, und das Bild aus der ersten Runde zeigt die alte."""
+    gesehen(lauf, *range(1, 9))
+    befund_abgeben(lauf, befund_text(lauf, {4: "Zu lang."}, aussehen="passt"))
+    assert szenen_abgeben(lauf, [szene_text(4, ["zahl", "vergleich"])])["offen"] == [5]
+    assert szenen_abgeben(lauf, [szene_text(5, ["agenda", "zitat"])])["angenommen"] == [5]
+    clips_setzen(lauf)
+    assert lauf.stand()["szenen"][4]["runde"] == 0
+    gesehen(lauf, 4)
+    befund_abgeben(lauf, befund_text(lauf, aussehen="passt"))
+    assert lauf.stand()["befunde"][1]["offen"] == ["Bilder geprüft: 7 von 8 Szenen."]
+
+
+def test_neuer_text_gilt_nicht_mehr_als_gesehen(lauf: Lauf) -> None:
+    befund_abgeben(lauf, befund_text(lauf, {4: "Zu lang."}))
+    lauf.aendern(lambda stand: stand.update(bilder_pruefer=[3, 4]))
+    szenen_abgeben(lauf, [szene_text(4)])
+    assert lauf.stand()["bilder_pruefer"] == [3]
+
+
+def test_pruefsummen_gehen_nicht_an_den_pruefer(lauf: Lauf) -> None:
+    gesehen(lauf, 1)
+    nachgebessert(lauf, 4)
+    (summe,) = lauf.stand()["befunde"][0]["fassungen"].values()
+    text = im_zaun(pruefstoff_lesen(lauf)["befunde"])
+    assert "Zu lang." in text and "fassungen" not in text and summe not in text
 
 
 def test_zweite_runde_nur_die_neue_szene_angesehen(lauf: Lauf) -> None:

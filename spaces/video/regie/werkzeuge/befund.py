@@ -11,6 +11,8 @@ kommen nur gesaeubert in den Stand, und was die Agenten geschrieben haben, geht 
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable
 
 from spaces.marketing.claw import video_slides, video_texte
@@ -91,6 +93,7 @@ def pruefstoff_lesen(lauf: Lauf) -> dict:
     _bereit(lauf, stand)
     skill, daten, bilder = skill_des_laufs(lauf), vorgaben(lauf), lauf.daten.bildweg == "mcp"
     soll = _soll_dauern(lauf, daten, len(stand["szenen"]))
+    befunde = [{feld: wert for feld, wert in befund.items() if feld != "fassungen"} for befund in stand["befunde"]]
     return {
         "konzept": _vorlage_text(stand["konzept"]),         # traegt seinen Zaun selbst
         "skill": None if skill is None else {"name": skill.name, "anleitung": skill.anleitung},
@@ -100,7 +103,7 @@ def pruefstoff_lesen(lauf: Lauf) -> dict:
                     "folien": im_zaun(_json_zeile([_folie(s) for s in zeile["text"]["bild"]["schritte"]], True)),
                     "soll_s": soll.get(zeile["nr"]), "ist_s": round(zeile["clip"]["dauer_s"], 1),
                     "woerter": len(zeile["text"]["sprechtext"].split())} for zeile in stand["szenen"]],
-        "befunde": im_zaun(_json_zeile(stand["befunde"], True)) if stand["befunde"] else None,
+        "befunde": im_zaun(_json_zeile(befunde, True)) if befunde else None,
         "bilder": STANDBILDER_MAX if bilder else KEINE_BILDER,
         "regeln": {"zaun": KONZEPT_ZAUN, "bilder": _bilder_regel(bilder), "umfang": UMFANG, "form": BEFUND_FORM},
         "naechstes": "Prüfe jede Szene und gib dann genau einen Befund mit befund_abgeben ab.",
@@ -180,11 +183,17 @@ def _gesaeubert(befund: dict) -> dict:
                for feld in ("offen", "lehren")}}
 
 
+def _fassung(text: dict) -> str:
+    """Pruefsumme des Szenentexts: Daran ist zu erkennen, ob ein gesehenes Bild noch die jetzige Szene zeigt."""
+    return hashlib.sha256(json.dumps(text, sort_keys=True).encode("ascii")).hexdigest()
+
+
 def _annehmen(stand: dict, befund: dict) -> None:
     """Traegt den Befund in den Stand ein und oeffnet, was die Regie noch einmal schreibt. In ``offen`` stehen die
     Gruende je Szene vorn: Das Werkbuch behaelt nur die ersten Saetze."""
     runde, gesehen = len(stand["befunde"]), sorted(set(stand["bilder_pruefer"]))
     neu, zeilen = _gesaeubert(befund), {zeile["nr"]: zeile for zeile in stand["szenen"]}
+    fassungen = {str(nr): _fassung(zeilen[nr]["text"]) for nr in gesehen}       # vor dem Oeffnen, das leert den Text
     gruende: list[str] = []
     for szene in neu["szenen"]:
         zeile = zeilen[szene["nr"]]
@@ -195,12 +204,14 @@ def _annehmen(stand: dict, befund: dict) -> None:
         else:
             gruende.append(f"Szene {szene['nr']}: {szene['grund']}")
     neu["offen"] = gruende + neu["offen"]
-    # Was die erste Runde gesehen hat, gilt noch, solange die Szene danach dieselbe blieb
-    noch = {nr for alt in stand["befunde"] for nr in alt["bilder"] if zeilen[nr]["runde"] == 0}
+    # Was die erste Runde gesehen hat, gilt nur fuer dieselbe Fassung. ``runde`` reicht dafuer nicht: Auch die
+    # Schlusspruefung in ``texte`` laesst Szenen neu schreiben.
+    noch = {nr for alt in stand["befunde"] for nr in alt["bilder"]
+            if alt["fassungen"][str(nr)] == _fassung(zeilen[nr]["text"])}
     geprueft = len(noch.union(gesehen))
     if neu["aussehen"] != NICHT_GEPRUEFT and geprueft < len(zeilen):
         neu["offen"].append(f"Bilder geprüft: {geprueft} von {len(zeilen)} Szenen.")
-    stand["befunde"].append(neu | {"runde": runde, "bilder": gesehen})
+    stand["befunde"].append(neu | {"runde": runde, "bilder": gesehen, "fassungen": fassungen})
     stand.update(befund_versuche=0, bilder_pruefer=[])
     for zeile in zeilen.values():
         zeile["bilder_gezeigt"] = 0
