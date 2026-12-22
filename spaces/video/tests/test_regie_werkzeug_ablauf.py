@@ -475,19 +475,29 @@ def test_bildpruefung_wartet_wie_ein_bau(tmp_path: Path, monkeypatch: pytest.Mon
             schlafen(sekunden)
 
     t.schlafen, teile.speicher = schlafen_ohne_sperre, 0
-    with pytest.raises(LaufFehler, match="Arbeitsspeicher"):
-        fahren(lauf, Rollen(), bausteine(probe), t)
+    assert fahren(lauf, Rollen(), bausteine(probe), t) == HALT
     assert lauf.stand()["halt"]["grund"] == "speicher" and geprueft == [] and teile.von("schlafen")
 
     ablauf._weiter(lauf)
     teile.speicher = 8 * 1024 ** 3
-    with sperre(bausperre), pytest.raises(LaufFehler, match="anderer Lauf"):
-        fahren(lauf, Rollen(), bausteine(probe), teile.bauteile())
+    with sperre(bausperre):
+        assert fahren(lauf, Rollen(), bausteine(probe), teile.bauteile()) == HALT
     assert lauf.stand()["halt"]["grund"] == "werkbank" and geprueft == []
 
     ablauf._weiter(lauf)
     assert fahren(lauf, trocken.sitzung, bausteine(probe), t, trockenlauf=True) == FERTIG
     assert geprueft == ["erklaer-a"]
+
+
+def test_halt_vor_der_bildpruefung_ist_ein_halt_wie_jeder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                          ablage: Path, teile: BauteileAttrappe,
+                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand="freigegeben", bild_fuer=("firma-b",))
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="erklaer-a", minuten=5)
+    teile.speicher = 0
+    assert befehl(teile, "starten", lauf.kennung, "--trocken") == 1
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        f"Angehalten: {lauf.stand()['halt']['satz']}", f"Weiter mit: fortsetzen {lauf.kennung}"]
 
 
 def test_kaputte_bausperre_ist_nicht_belegt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path,
@@ -724,6 +734,37 @@ def test_ungemeldetes_konzept_wird_nicht_freigegeben(tmp_path: Path, monkeypatch
     assert lauf.stand()["konzept_frei"] is True and len(hermes.chats) == 2
 
 
+@pytest.mark.parametrize("geaendert", [True, False])
+def test_material_kommt_zum_freigegebenen_konzept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, geaendert: bool,
+                                                  teile: BauteileAttrappe) -> None:
+    """Hat der Betreiber das Konzept geaendert, wird das Material dafuer noch einmal geholt, vor der Gliederung."""
+    lauf = lauf_anlegen(tmp_path, monkeypatch, halt_nach_konzept=True)
+    fragen: list[str] = []
+
+    def kontext(mandant: str, frage: str, **_: Any) -> Kontext:
+        assert lauf.stand()["gliederung"] is None
+        fragen.append(frage)
+        return Kontext([Dokument("Neu.md" if "Neuer Gedanke" in frage else "Marke.md", "12 Schichten.", "marke")], [])
+
+    teile_von_aussen = bausteine()
+    teile_von_aussen.kontext = kontext
+    assert fahren(lauf, Rollen(), teile_von_aussen, teile.bauteile()) == HALT_KONZEPT
+    if geaendert:
+        seite = lauf.stand()["konzept"]
+        seite["stufen"][0]["szenen"][0]["kurz"] = "Neuer Gedanke"
+        (lauf.ordner / "konzept.html").write_text(konzept_html(seite, "Neu"), encoding="utf-8")
+    fragen.clear()
+
+    def nichts(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+        return Sitzung(0, "", "Ende.")
+
+    assert fahren(lauf, nichts, teile_von_aussen, teile.bauteile(), freigeben=True) == HALT
+    assert lauf.stand()["gliederung"] is not None
+    assert ["Neuer Gedanke" in frage for frage in fragen] == ([False, True] if geaendert else [False])
+    unterlagen = lauf.lesen_json("material.json")
+    assert unterlagen is not None and unterlagen["dokumente"][0]["name"] == ("Neu.md" if geaendert else "Marke.md")
+
+
 # --- Zaehlung und Deckel ---------------------------------------------------------------------------------------------
 
 
@@ -832,6 +873,47 @@ def test_strg_c_beendet_bucht_und_haelt(lauf: Lauf, teile: BauteileAttrappe, tmp
     stand = lauf.stand()
     assert beendet == [hermes.pid] and stand["aufrufe"]["regie"] == 4 and "sitzung_offen" not in stand
     assert stand["halt"]["grund"] == "sitzung" and "Strg+C" in stand["halt"]["satz"]
+
+
+@pytest.mark.parametrize("stelle", ["bauen", "server"])
+def test_strg_c_ausserhalb_einer_sitzung(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path, stelle: str,
+                                         im_prozess: None, capsys: pytest.CaptureFixture[str],
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ein Satz und Rueckgabe 1, kein Stapel von Aufrufen; die Sperre ist danach frei und nichts angehalten."""
+    def abbrechen(*_: Any, **__: Any) -> Any:
+        raise KeyboardInterrupt
+
+    if stelle == "bauen":
+        kaputt = teile.bauteile()
+        kaputt.rendern = abbrechen
+        ergebnis = main(["starten", lauf.kennung, "--trocken"], bausteine=bausteine(), bauteile=kaputt)
+    else:
+        monkeypatch.setattr(sitzung, "mcp_bereit", abbrechen)
+        ergebnis = befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), abrufen=antwortet)
+    assert ergebnis == 1 and "Strg+C" in capsys.readouterr().out.splitlines()[-1]
+    with sperre(lauf.pfad("lauf.sperre")):
+        assert lauf.stand()["halt"] is None and "sitzung_offen" not in lauf.stand()
+
+
+@pytest.mark.parametrize(("ende_passt", "fehler", "laeuft"), [
+    (True, psutil.AccessDenied(77), True), (False, psutil.AccessDenied(77), False),
+    (True, psutil.NoSuchProcess(77), False), (True, None, False)])
+def test_hermes_mit_unlesbarer_umgebung(monkeypatch: pytest.MonkeyPatch, ende_passt: bool, fehler: Exception | None,
+                                        laeuft: bool) -> None:
+    """Laesst sich der Heimordner nicht lesen, zaehlen die Argumente: Nur genau unsere heissen, dass sie noch laeuft."""
+    offen = {"rolle": "regie", "max_turns": 9, "heim": "h", "pid": None, "gestartet": None}
+
+    class Prozess:
+        pid = 77
+        info = {"cmdline": ["hermes.exe", *(sitzung._argumente("regie", 9) if ende_passt else ["chat"])]}
+
+        def environ(self) -> dict[str, str]:
+            if fehler is not None:
+                raise fehler
+            return {"HERMES_HOME": "ein anderer"}
+
+    monkeypatch.setattr(sitzung.psutil, "process_iter", lambda _: iter([Prozess()]))
+    assert sitzung.laufende(offen) == (77 if laeuft else None)
 
 
 def test_ohne_vermerk_bleibt_kein_hermes_zurueck(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
@@ -1081,11 +1163,27 @@ def test_neu_legt_nur_an(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path, mo
     assert laut.daten.stimme == "setup" and "8 bis 15 Szenen" in ausgabe and "40 Szenen" in ausgabe
 
     monkeypatch.chdir(tmp_path)
+    (tmp_path / "plan.html").write_text("", encoding="utf-8")
     assert neuer("--konzept-pfad", "plan.html").daten.konzept_pfad == str(tmp_path / "plan.html")
     assert teile.aufrufe == [] and stumm.lesen_json("vorgaben.json") is None
     capsys.readouterr()
     assert neu(teile, "--mandant", "Firma A!", *AUFTRAG) == 1
     assert "Kennung" in capsys.readouterr().out
+
+
+def test_neu_lehnt_unpassendes_konzept_sofort_ab(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    plan = tmp_path / "plan.html"
+    vorher = set(lauf.ordner.parent.iterdir())
+    for argumente, wort in ((["--konzept-pfad", str(plan)], "Konzeptdatei"),
+                            (["--konzept-pfad", str(tmp_path)], "Konzeptdatei"),
+                            (["--konzept-pfad", str(plan), "--halt-nach-konzept"], "--halt-nach-konzept")):
+        if len(argumente) == 3:
+            plan.write_text("", encoding="utf-8")
+        assert neu(teile, "--mandant", "firma-a", *argumente) == 1
+        ausgabe = capsys.readouterr().out
+        assert wort in ausgabe and str(tmp_path) not in ausgabe
+    assert set(lauf.ordner.parent.iterdir()) == vorher
 
 
 def test_stand_ohne_texte_des_modells(lauf: Lauf, teile: BauteileAttrappe, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1127,6 +1225,36 @@ def test_genannter_skill_braucht_eine_ablage(tmp_path: Path, monkeypatch: pytest
         assert befehl(teile, "starten", lauf.kennung, *angaben, starten=hermes, abrufen=antwortet) == 1
         assert "VIDEO_SKILL_ABLAGE" in capsys.readouterr().out.splitlines()[-1]
     assert lauf.lesen_json("vorgaben.json") is None and hermes.tests == []
+
+
+def test_bildweg_mcp_geht_nur_trocken(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe,
+                                      capsys: pytest.CaptureFixture[str]) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, bildweg="mcp")
+    hermes = FalscherHermes(tmp_path, lambda rolle: "")
+    for name in ("starten", "fortsetzen"):
+        assert befehl(teile, name, lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=antwortet) == 1
+        assert "--bildweg" in capsys.readouterr().out
+    assert hermes.tests == [] and lauf.lesen_json("vorgaben.json") is None
+    lauf.halten("bau", "Pause.")                                # trocken kommt er bis zu seinem Halt
+    assert befehl(teile, "starten", lauf.kennung, "--trocken") == 1
+    assert "Pause." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("stimme", "weg", "genannt"), [
+    ("stumm", "", {"WERKBANK_ROWBOAT_QUELLEN"}),
+    ("setup", "", {"WERKBANK_ROWBOAT_QUELLEN", "MARKETING_VIDEO_MUSIK_ORDNER", "TON_STIMMEN_ORDNER"}),
+    ("setup", "elevenlabs", {"WERKBANK_ROWBOAT_QUELLEN", "MARKETING_VIDEO_MUSIK_ORDNER"})])
+def test_fehlende_variablen_werden_genannt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stimme: str, weg: str,
+                                           genannt: set[str]) -> None:
+    monkeypatch.delenv("MARKETING_VIDEO_MUSIK_ORDNER", raising=False)
+    monkeypatch.setenv("WERKBANK_STIMME", weg)
+    monkeypatch.setenv("MARKETING_STIL_ABLAGE", str(tmp_path / "geheimer-ordner"))
+    saetze: list[str] = []
+    ablauf._umgebung_nennen(lauf_anlegen(tmp_path, monkeypatch, stimme=stimme), saetze.append)
+    (satz,) = saetze
+    namen = set(satz.split(": ")[1].split(", "))
+    assert namen & {"WERKBANK_ROWBOAT_QUELLEN", "MARKETING_VIDEO_MUSIK_ORDNER", "TON_STIMMEN_ORDNER"} == genannt
+    assert "MARKETING_STIL_ABLAGE" not in namen and "geheim" not in satz
 
 
 def test_ohne_skill_wird_vor_der_ersten_sitzung_gesagt(lauf: Lauf, teile: BauteileAttrappe) -> None:

@@ -15,6 +15,7 @@ import pytest
 from spaces.marketing.claw.video_texte import KONZEPT_BEGINN, KONZEPT_ENDE, KONZEPT_ZAUN, vorlagen_folge
 from spaces.rowboat.deploy.headless.auftraege import konzept_lesen
 from spaces.video.regie.werkzeuge import texte
+from spaces.video.regie.werkzeuge.ablauf import _weiter
 from spaces.video.regie.werkzeuge.lauf import Abgelehnt, Lauf, LaufFehler
 from spaces.video.regie.werkzeuge.texte import (SZENEN_JE_ABGABE, UNLESBAR_MAX, VERSUCHE_FORM, VERSUCHE_SZENE,
                                                 auftrag_lesen, gliederung_ableiten, gliederung_abgeben,
@@ -625,7 +626,7 @@ def test_unlesbare_abgaben_in_folge_halten(lauf: Lauf) -> None:
         assert lauf.stand()["halt"] is None
         saetze(szenen_abgeben, lauf, "kein Objekt")
     assert lauf.stand()["halt"] == {"grund": "unlesbar", "satz": "Fünf Abgaben in Folge waren nicht lesbar."}
-    lauf.weiter()
+    _weiter(lauf)
     saetze(szenen_abgeben, lauf, "kein Objekt")             # nach dem Fortsetzen haelt nicht gleich die erste
     assert lauf.stand()["halt"] is None
 
@@ -767,10 +768,10 @@ def freigaben(lauf: Lauf) -> list[bool]:
 def test_freigabe_ohne_aenderung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lauf = beim_betreiber(tmp_path, monkeypatch)
     konzept = lauf.stand()["konzept"]
-    konzept_freigeben(lauf)
+    assert konzept_freigeben(lauf) is False
     stand = lauf.stand()
     assert stand["konzept"] == konzept and stand["konzept_frei"] is True
-    assert stand["gliederung"] is not None and lauf.schritt() == "szenen"
+    assert lauf.schritt() == "gliederung" and gliederung_ableiten(lauf) is True and lauf.schritt() == "szenen"
     assert freigaben(lauf) == [False]
 
 
@@ -780,7 +781,8 @@ def test_freigabe_uebernimmt_die_aenderungen_des_betreibers(tmp_path: Path, monk
     neu["stufen"][0]["szenen"][1]["kurz"] = "Es sind 77 Teams"       # eine Zahl des Betreibers wird nicht geprueft
     datei = neu | {"minuten": 5, "zielgruppe": "Andere", "firma": "Musterfirma", "auftrag": "0123abcd"}
     (lauf.ordner / "konzept.html").write_text(konzept_html(datei, "Neu"), encoding="utf-8-sig")
-    konzept_freigeben(lauf)
+    assert konzept_freigeben(lauf) is True
+    gliederung_ableiten(lauf)
     assert lauf.stand()["konzept"] == neu == lauf.lesen_json("konzept.json")
     assert zeile(lauf, 2)["kurz"] == "Es sind 77 Teams" and freigaben(lauf) == [True]
     # Auch geaendert bleibt es kein Beleg.
@@ -809,7 +811,7 @@ def test_unlesbare_konzeptseite_laesst_den_stand(tmp_path: Path, monkeypatch: py
     assert lauf.stand() == vorher and freigaben(lauf) == []
     seite.write_bytes(gut)                  # berichtigt: Der naechste Versuch gelingt
     konzept_freigeben(lauf)
-    assert lauf.schritt() == "szenen"
+    assert lauf.schritt() == "gliederung"
 
 
 def test_freigabe_prueft_form_und_bauplan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path) -> None:
@@ -831,6 +833,7 @@ def test_zweite_freigabe_zur_selben_zeit(tmp_path: Path, monkeypatch: pytest.Mon
 
     def andere_freigabe() -> None:
         konzept_freigeben(lauf)
+        gliederung_ableiten(lauf)
         szenen_abgeben(lauf, [szene_text(1)])
         vorher.append(lauf.stand())
 

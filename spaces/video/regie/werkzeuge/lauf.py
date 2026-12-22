@@ -5,13 +5,34 @@ ein Ordner direkt darunter, sein Name ist die Kennung (``JJJJMMTT-HHMM-<4 hex>``
 
 - ``lauf.json``: der Auftrag, genau die Felder von ``Auftragsdaten``. Schreibt der Betreiber (``Lauf.anlegen``), danach
   aendert ihn kein Programm. Die Marke, ``auch_entwurf``, ``stimme`` und ``bildweg`` stehen nur hier.
-- ``stand.json``: wie weit der Lauf ist. Gelesen mit ``stand()``, geaendert nur mit ``aendern(fn)``.
+- ``stand.json``: wie weit der Lauf ist (Felder siehe unten). Gelesen mit ``stand()``, geaendert nur mit
+  ``aendern(fn)``.
 - ``protokoll.jsonl``: eine Zeile je Ereignis, nur angehaengt.
 - ``*.sperre``: Sperrdateien. Gesperrt ist, was das Betriebssystem sperrt, nie das Dasein der Datei; stirbt ein
   Prozess, ist seine Sperre frei, und die leere Datei bleibt liegen.
 
 Geschrieben wird atomar (Nachbardatei ``*.teil``, dann ``os.replace``). Laesst sich eine Datei nicht lesen, ist das ein
 ``LaufFehler``, und sie bleibt, wie sie ist.
+
+Felder des Stands, von Anfang an da (``_leerer_stand``):
+
+- ``version``; ``halt``: ``None`` oder ``grund`` und ``satz``.
+- ``konzept``, ``konzept_versuche`` (Ablehnungen), ``konzept_frei`` (der Betreiber hat es freigegeben); ``gliederung``,
+  ``gliederung_versuche``.
+- ``szenen``: je Szene ``nr``, ``stufe``, ``kurz``, ``bildart``, ``runde`` (1 nach einer Rueckgabe), ``versuche``,
+  ``text``, ``bisher`` und ``wunsch`` (beim Nachbessern), ``clip``, ``bilder_gezeigt``.
+- ``befunde``: einer je Runde; ``bilder_pruefer``: Nummern der Szenen, deren Bilder der Pruefer in dieser Sitzung sah.
+- ``aufrufe``: verbrauchte Aufrufe je Rolle; ``video``: Datei, Dauer und ``probe`` des fertigen Videos.
+
+Felder, die erst im Lauf dazukommen:
+
+- ``trocken``: seit der ersten Sitzung, ob der Lauf mit Mustertexten faehrt.
+- ``unlesbar``: unlesbare Abgaben in Folge; ``befund_versuche``: abgelehnte Befunde.
+- ``konzept_gemeldet``: Der Betreiber hat gelesen, dass das Konzept wartet; erst dann gibt ``fortsetzen`` es frei.
+- ``sitzung_offen``: die laufende Sitzung mit ``rolle``, ``vorher`` und ``datum`` (Budgetstand vor dem Start),
+  ``max_turns``, ``heim``, ``pid`` und ``gestartet``. Steht es nach einem Absturz noch da, sind ihre Aufrufe noch nicht
+  gezaehlt.
+- ``deckel_bis``: je Rolle die Grenze der Aufrufe, die der Betreiber mit ``--deckel-plus`` gehoben hat.
 """
 
 from __future__ import annotations
@@ -59,6 +80,7 @@ FERTIG = "fertig"
 
 STIMMEN = ("stumm", "setup")
 BILDWEGE = ("kein", "mcp")
+DECKEL = {"regie": (16, 10), "pruefer": (4, 2)}     # Aufrufe je Lauf: fest und je Szene
 THEMA_MIN, THEMA_MAX = 3, 300
 ZIELGRUPPE_MAX = 300
 BESCHREIBUNG_MAX = 8000
@@ -92,6 +114,12 @@ class Abgelehnt(ValueError):
     def __init__(self, saetze: str | Iterable[str]) -> None:
         self.saetze: list[str] = [saetze] if isinstance(saetze, str) else list(saetze)
         super().__init__(" ".join(self.saetze))
+
+
+def deckel(rolle: str, szenen: int) -> int:
+    """So viele Aufrufe darf eine Rolle im ganzen Lauf verbrauchen."""
+    fest, je_szene = DECKEL[rolle]
+    return fest + je_szene * szenen
 
 
 def arbeit_wurzel() -> Path:
@@ -408,10 +436,6 @@ class Lauf:
 
         if self.aendern(setzen):
             self.protokoll("halt", grund=grund, satz=satz)
-
-    def weiter(self) -> None:
-        """Hebt den Halt auf; Zaehler und Versuche bleiben."""
-        self.aendern(lambda stand: stand.update(halt=None))
 
     def schritt(self) -> str:
         """Was als Naechstes dran ist; der erste Treffer gilt. Ein Halt aendert daran nichts, er steht im Stand."""

@@ -31,9 +31,9 @@ import psutil
 from spaces.video.regie.probe.lauf import (Abrufen, Starten, _abbruch_grund, _baum_beenden, _hermes_lauf, _kuerzen,
                                            buchungen, mcp_bereit, vorab)
 
-from .heim import SERVER_NAME, heim_bauen
+from .heim import heim_bauen
 from .lauf import Lauf
-from .server import ROLLEN
+from .server import ROLLEN, SERVER_NAME
 
 LOG = logging.getLogger(__name__)
 
@@ -130,8 +130,7 @@ def laufende(offen: dict[str, Any]) -> int | None:
     Prozess zu fragen dauert auf einem vollen Rechner eine halbe Minute). Beendet nie etwas."""
     if offen["pid"] is not None and offen["gestartet"] is not None and _startzeit(offen["pid"]) == offen["gestartet"]:
         return offen["pid"]
-    return next((prozess.pid for prozess in psutil.process_iter(["cmdline"])
-                 if _ist_hermes(prozess.info["cmdline"] or [], offen) and _in_heim(prozess, offen["heim"])), None)
+    return next((prozess.pid for prozess in psutil.process_iter(["cmdline"]) if _gehoert_dazu(prozess, offen)), None)
 
 
 def _nach_dem_beenden(offen: dict[str, Any]) -> int | None:
@@ -144,17 +143,20 @@ def _nach_dem_beenden(offen: dict[str, Any]) -> int | None:
     return pid
 
 
-def _ist_hermes(befehl: list[str], offen: dict[str, Any]) -> bool:
-    """Eine Startdatei von Hermes reicht ihre Argumente weiter. Der Werkzeug-Server darunter ist kein Hermes."""
-    ende = _argumente(offen["rolle"], offen["max_turns"])
-    return befehl[-len(ende):] == ende or any("hermes" in PurePath(teil).name.lower() for teil in befehl)
-
-
-def _in_heim(prozess: psutil.Process, heim: str) -> bool:
-    try:
-        return prozess.environ().get("HERMES_HOME") == heim
-    except (psutil.Error, OSError):
+def _gehoert_dazu(prozess: psutil.Process, offen: dict[str, Any]) -> bool:
+    """Ein Hermes mit dem Heimordner dieser Sitzung? Eine Startdatei von Hermes reicht ihre Argumente weiter; der
+    Werkzeug-Server darunter ist kein Hermes. Darf seine Umgebung niemand lesen, zaehlt er, wenn die Argumente genau
+    die dieser Sitzung sind: lieber einmal zu viel warten als zwei Sitzungen zugleich."""
+    befehl, ende = prozess.info["cmdline"] or [], _argumente(offen["rolle"], offen["max_turns"])
+    genau = befehl[-len(ende):] == ende
+    if not genau and not any("hermes" in PurePath(teil).name.lower() for teil in befehl):
         return False
+    try:
+        return prozess.environ().get("HERMES_HOME") == offen["heim"]
+    except psutil.NoSuchProcess:
+        return False
+    except (psutil.AccessDenied, OSError):
+        return genau
 
 
 def _argumente(rolle: str, max_turns: int) -> list[str]:

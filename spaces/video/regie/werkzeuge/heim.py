@@ -22,13 +22,12 @@ from spaces.video.regie.probe.hermes_heim import MODELL, zugang_pruefen
 from spaces.video.regie.skills.ablage import ABLAGE_VAR
 from spaces.video.regie.skills.grenzen import SZENEN_MAX
 
-from .lauf import ARBEIT_VAR, Lauf
-from .server import LAUF_VAR, ROLLE_VAR, ROLLEN, werkzeuge
+from .lauf import ARBEIT_VAR, DECKEL, Lauf, deckel
+from .server import LAUF_VAR, ROLLE_VAR, ROLLEN, SERVER_NAME, werkzeuge
 from .vorgaben import WURZEL
 
-SERVER_NAME = "regie"
 # So viele Runden stehen in den Vorlagen: der Deckel fuer den laengsten Lauf. ``heim_bauen`` setzt den der Sitzung.
-MAX_TURNS_VORLAGE = {"regie": 16 + 10 * SZENEN_MAX, "pruefer": 4 + 2 * SZENEN_MAX}
+MAX_TURNS_VORLAGE = {rolle: deckel(rolle, SZENEN_MAX) for rolle in DECKEL}
 
 # Was der Server beim Lesen, Annehmen und fuer Standbilder liest; Sprechen, Rendern und die Marketing-API macht er
 # nie. Nie einen Namen aufnehmen, dessen Wert auf eine Schluesseldatei zeigt: ``GEHEIM`` prueft nur Namen, und mit dem

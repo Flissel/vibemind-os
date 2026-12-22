@@ -29,6 +29,7 @@ from spaces.video.regie.skills.skill import skill_laden
 from spaces.video.regie.werkzeuge import bauen
 from spaces.video.regie.werkzeuge import bauteile as bauteile_modul
 from spaces.video.regie.werkzeuge import lauf as lauf_modul
+from spaces.video.regie.werkzeuge.ablauf import _weiter
 from spaces.video.regie.werkzeuge.bauen import (Angehalten, alle_bauen, standbilder, szene_bauen,
                                                 video_zusammenfuegen, warten, werkbank_frei)
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
@@ -176,7 +177,7 @@ def test_zu_wenig_speicher_haelt(lauf: Lauf, teile: BauteileAttrappe) -> None:
     assert len(teile.von("schlafen")) == 120                    # 30 Minuten
     assert teile.von("rendern") == [] and zeile(lauf, 1)["clip"] is None
 
-    lauf.weiter()
+    _weiter(lauf)
     teile.speicher += 1
     assert szene_bauen(lauf, 1, teile.bauteile())["nr"] == 1
 
@@ -197,7 +198,7 @@ def test_nach_dem_warten_gilt_der_frische_stand(mit_stimme: Lauf, teile: Bauteil
 
     bauteile.werkbank = von_hand_anhalten                       # liefert None: Die Werkbank ist frei
     assert angehalten(mit_stimme, szene_bauen, mit_stimme, 1, bauteile)["grund"] == "betreiber"
-    mit_stimme.weiter()
+    _weiter(mit_stimme)
 
     def anderswo_gebaut() -> None:
         datei = mit_stimme.ordner / clip["datei"]
@@ -217,7 +218,7 @@ def test_nur_ein_lauf_baut(lauf: Lauf, teile: BauteileAttrappe, monkeypatch: pyt
         halt = angehalten(lauf, szene_bauen, lauf, 1, teile.bauteile())
     assert halt["grund"] == "werkbank" and "anderer Lauf" in halt["satz"] and teile.aufrufe == []
 
-    lauf.weiter()
+    _weiter(lauf)
     szene_bauen(lauf, 1, teile.bauteile())                      # die Sperre ist wieder frei, auch fuer die naechste
     szene_bauen(lauf, 2, teile.bauteile())
 
@@ -376,7 +377,7 @@ def test_szene_gebaut(lauf: Lauf, teile: BauteileAttrappe) -> None:
 def test_ton_wird_nach_absturz_wiederverwendet(mit_stimme: Lauf, teile: BauteileAttrappe) -> None:
     teile.render_fehler = OSError("Absturz")
     angehalten(mit_stimme, szene_bauen, mit_stimme, 1, teile.bauteile())
-    mit_stimme.weiter()
+    _weiter(mit_stimme)
     teile.render_fehler = None
     assert szene_bauen(mit_stimme, 1, teile.bauteile())["engine"] == "elevenlabs"
     assert len(teile.von("sprechen")) == 1 and len(teile.von("rendern")) == 2
@@ -401,15 +402,15 @@ def test_ton_ueberlebt_eine_fortsetzung_mit_falscher_umgebung(mit_stimme: Lauf, 
     angehalten(mit_stimme, szene_bauen, mit_stimme, 1, teile.bauteile())
     teile.render_fehler = None
 
-    mit_stimme.weiter()
+    _weiter(mit_stimme)
     monkeypatch.delenv("WERKBANK_STIMME")
     teile.bereit = False
     assert angehalten(mit_stimme, szene_bauen, mit_stimme, 1, teile.bauteile())["grund"] == "stimme"
-    mit_stimme.weiter()
+    _weiter(mit_stimme)
     teile.bereit, teile.sprech_fehler = True, StimmeFehler("Der Dienst antwortet nicht.")
     assert angehalten(mit_stimme, szene_bauen, mit_stimme, 1, teile.bauteile())["grund"] == "bau"
 
-    mit_stimme.weiter()
+    _weiter(mit_stimme)
     monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
     teile.sprech_fehler = None
     szene_bauen(mit_stimme, 1, teile.bauteile())
@@ -436,7 +437,7 @@ def test_gesperrte_angaben_zum_ton_halten(mit_stimme: Lauf, teile: BauteileAttra
     assert halt["grund"] == "bau" and "Ton von Szene 1" in halt["satz"] and "geheim" not in halt["satz"]
     assert len(teile.von("sprechen")) == 1 and len(gebucht(teile)) == 2
 
-    mit_stimme.weiter()
+    _weiter(mit_stimme)
     szene_bauen(mit_stimme, 1, teile.bauteile())
     assert len(teile.von("sprechen")) == 1
 
@@ -525,7 +526,7 @@ def test_dienst_ohne_buchung_behaelt_den_ton(mit_stimme: Lauf, teile: BauteileAt
     bauteile = teile.bauteile()
     bauteile.zaehler = KaputterZaehler(teile.ordner)
     assert angehalten(mit_stimme, szene_bauen, mit_stimme, 1, bauteile)["grund"] == "zaehler"
-    mit_stimme.weiter()
+    _weiter(mit_stimme)
     szene_bauen(mit_stimme, 1, bauteile)
     assert len(teile.von("sprechen")) == 1
 
@@ -632,7 +633,7 @@ def test_bilder_und_code_gelten_beim_bauen(tmp_path: Path, monkeypatch: pytest.M
         satz = angehalten(lauf, szene_bauen, lauf, nr, teile.bauteile())["satz"]
         assert satz.startswith(f"Szene {nr}: ") and wort in satz
         assert not any(zeichen in satz for zeichen in PFADE) and len(teile.seiten) == 1
-        lauf.weiter()
+        _weiter(lauf)
 
 
 def test_clip_folie_wird_abgelehnt(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
@@ -744,7 +745,7 @@ def test_fehlender_clip_oeffnet_die_szene(lauf: Lauf, teile: BauteileAttrappe) -
     (lauf.ordner / "szenen" / "s3-r0" / "clip.mp4").unlink()
     halt = angehalten(lauf, video_zusammenfuegen, lauf, teile.bauteile())
     assert halt["grund"] == "bau" and "Szene 3" in halt["satz"] and lauf.schritt() == "bauen"
-    lauf.weiter()
+    _weiter(lauf)
     alle_bauen(lauf, teile.bauteile())
     assert lauf.schritt() == "zusammenfuegen"
 

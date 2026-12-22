@@ -30,10 +30,10 @@ from .heim import _umgebung  # privat dort: Der Server soll genau das sehen, was
 from .lauf import GLIEDERUNG, KONZEPT, SZENEN, Lauf, LaufFehler
 from .sitzung import Sitzung
 from .texte import SZENEN_JE_ABGABE
-from .vorgaben import WURZEL, eingabe, vorgaben
+from .vorgaben import WURZEL, eingabe, erlaubte_ordner, vorgaben
 
 ZEITLIMIT_S = 300.0
-PROTOKOLL_DATEI = "trocken-server.log"
+SERVER_LOG_DATEI = "trocken-server.log"
 DATEIEN_MAX = 2000                  # so viele Dateien sieht sich die Suche nach Code je Ordner hoechstens an
 
 NUR_STUMM = "Ein Trockenlauf ist immer stumm, dieser Lauf ist mit Stimme angelegt."
@@ -63,7 +63,7 @@ class _Server:
     """Der Werkzeug-Server einer Rolle als Kindprozess; ``rufen`` ist ein Werkzeugaufruf."""
 
     def __init__(self, lauf: Lauf, rolle: str) -> None:
-        self._fehler = lauf.pfad(PROTOKOLL_DATEI).open("ab")     # eine volle Pipe hielte den Server an
+        self._fehler = lauf.pfad(SERVER_LOG_DATEI).open("ab")     # eine volle Pipe hielte den Server an
         flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
         try:
             self._kind = subprocess.Popen([sys.executable, "-m", server.__name__], cwd=WURZEL,
@@ -161,18 +161,13 @@ def _felder(vorlage: str, bild_ordner: frozenset[str] | None, code_ordner: froze
     return copy.deepcopy(MUSTER[vorlage])
 
 
-def _menge(namen: list[str] | None) -> frozenset[str] | None:
-    """Erlaubte Ordner aus den Vorgaben: ``None`` sind alle, eine leere Menge keiner."""
-    return None if namen is None else frozenset(namen)
-
-
 def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten: dict[str, Any]) -> dict[str, Any]:
     """Eine Szene ohne Aussage und ohne Zahl; mit Bauplan passt sie auf ihren ``platz``, sonst hat sie ``ziel``
     Woerter."""
     folien = _FOLGEN[(nr - 1) % len(_FOLGEN)] if platz is None else platz["folien"]
     if platz is not None:
         ziel = (platz["woerter"]["min"] + platz["woerter"]["max"]) // 2
-    ordner = _menge(daten["bild_ordner"]), _menge(daten["code_ordner"])
+    ordner = erlaubte_ordner(daten["bild_ordner"]), erlaubte_ordner(daten["code_ordner"])
     return {"nr": nr, "sprechtext": _sprechtext(ziel, max(4, len(folien))), "bildart": bildart,
             "bild": {"schritte": [{"vorlage": folie, "ab_satz": i} | _felder(folie, *ordner)
                                   for i, folie in enumerate(folien)]},

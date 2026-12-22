@@ -13,7 +13,7 @@ Lauf mit ihrem Satz, nie mit einem anderen Skill.
 ``vorbereiten`` darf noch einmal laufen und rechnet dann neu. Ist die Gliederung schon angenommen, bleibt das Material,
 wie es ist (die Szenen berufen sich darauf), und ``vorbereiten`` haelt, sobald Skill, Aussehen, Bauplan, Konzept oder
 die Werte der Marke nicht mehr dieselben sind oder der Lauf erst jetzt zur Probe wuerde. Umgekehrt bleibt Probe, was
-als Probe begann.
+als Probe begann, von der ersten Vorbereitung an.
 
 Alles, was nach aussen geht oder lange dauert, steckt in ``Bausteine``; Tests geben eigene hinein.
 """
@@ -240,6 +240,11 @@ def material(lauf: Lauf) -> Kontext:
     return Kontext([Dokument(d["name"], d["text"], "") for d in daten["dokumente"]], daten["hinweise"])
 
 
+def erlaubte_ordner(namen: list[str] | None) -> frozenset[str] | None:
+    """``bild_ordner`` oder ``code_ordner`` aus den Vorgaben als Menge: ``None`` sind alle, eine leere Menge keiner."""
+    return None if namen is None else frozenset(namen)
+
+
 def skill_des_laufs(lauf: Lauf) -> Skill | None:
     """Der zugeordnete Skill, frisch geladen; ``LaufFehler``, wenn er nicht mehr derselbe oder nicht mehr nutzbar
     ist."""
@@ -290,6 +295,7 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
     daten = lauf.daten
     stand = lauf.stand()
     alt = vorgaben(lauf) if stand["gliederung"] is not None else None     # nur in einem begonnenen Lauf
+    war_probe = (lauf.lesen_json(VORGABEN_DATEI) or {}).get("probe") is True
 
     konzept, konzept_pfad = stand["konzept"], None
     if daten.konzept_pfad is not None:
@@ -339,7 +345,7 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
             "stufe": zuordnung.stufe, "grund": zuordnung.grund},
         "aussehen": None if aussehen.skill is None else _kennzeichen(aussehen.skill),
         # Was als Probe begann, bleibt Probe, auch wenn der Skill inzwischen freigegeben ist.
-        "probe": probe or (alt is not None and alt["probe"]),
+        "probe": probe or war_probe,
         "bauplan": bauplan,
         "bild_ordner": None if werte.bild_ordner is None else sorted(werte.bild_ordner),
         "code_ordner": None if werte.code_ordner is None else sorted(werte.code_ordner),
@@ -349,15 +355,27 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
 
     unterlagen = None if alt is None else lauf.lesen_json(MATERIAL_DATEI)
     if unterlagen is None:
-        kontext = bausteine.kontext(daten.mandant, _frage(eingaben), konzept_pfad=konzept_pfad)
-        unterlagen = {"dokumente": [{"name": d.name, "text": d.text} for d in kontext.dokumente],
-                      "hinweise": list(kontext.hinweise)}
-        lauf.schreiben_json(MATERIAL_DATEI, unterlagen)
+        unterlagen = _material_holen(lauf, bausteine, eingaben, konzept_pfad)
     if konzept_pfad is not None:
         lauf.aendern(lambda jetzt: jetzt.update(konzept=konzept))
     lauf.schreiben_json(VORGABEN_DATEI, neu)
     lauf.protokoll("vorbereitet", skill=neu["skill"], aussehen=neu["aussehen"], probe=neu["probe"],
                    dokumente=len(unterlagen["dokumente"]), hinweise=neu["hinweise"])
+
+
+def _material_holen(lauf: Lauf, bausteine: Bausteine, eingaben: dict, konzept_pfad: str | None) -> dict:
+    kontext = bausteine.kontext(lauf.daten.mandant, _frage(eingaben), konzept_pfad=konzept_pfad)
+    unterlagen = {"dokumente": [{"name": d.name, "text": d.text} for d in kontext.dokumente],
+                  "hinweise": list(kontext.hinweise)}
+    lauf.schreiben_json(MATERIAL_DATEI, unterlagen)
+    return unterlagen
+
+
+def material_erneuern(lauf: Lauf, bausteine: Bausteine) -> None:
+    """Das Material zu einem Konzept der Regie, das der Betreiber beim Freigeben geaendert hat. Nur vor der Gliederung:
+    Danach berufen sich die Szenen darauf. Bricht es ab, holt es das naechste ``vorbereiten``."""
+    unterlagen = _material_holen(lauf, bausteine, eingabe(lauf), None)
+    lauf.protokoll("material_erneuert", dokumente=len(unterlagen["dokumente"]))
 
 
 def _kennzeichen(skill: Skill) -> dict:

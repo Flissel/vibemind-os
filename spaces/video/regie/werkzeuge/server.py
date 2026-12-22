@@ -56,7 +56,7 @@ from .texte import SZENEN_JE_ABGABE, auftrag_lesen, gliederung_abgeben, konzept_
 
 LOG = logging.getLogger(__name__)
 
-SERVER_NAME = "video-regie"
+SERVER_NAME = "regie"               # unter diesem Namen steht er auch in den Profilen und in ``hermes mcp test``
 SERVER_VERSION = "0.1.0"
 PROTOCOL_VERSION = "2024-11-05"
 LAUF_VAR = "VIDEO_REGIE_LAUF"

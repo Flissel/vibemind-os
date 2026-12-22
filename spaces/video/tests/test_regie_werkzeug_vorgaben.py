@@ -738,6 +738,17 @@ def test_probe_bleibt_probe_nach_einer_freigabe(tmp_path: Path, ablage: Path,
     assert skill is not None and skill.name == "roh"
 
 
+def test_probe_bleibt_probe_schon_vor_der_gliederung(tmp_path: Path, ablage: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """Was die Regie als Probe geschrieben hat, wird durch eine Freigabe waehrend der Pause kein richtiges Video."""
+    skill_kopieren(ablage, "roh", mandant="firma-a", marke=MARKE)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="roh", auch_entwurf=True)
+    vorbereiten(lauf, Attrappe(ablage).bausteine())
+    freigabe_eintragen(ablage, "roh", "firma-a")
+    vorbereiten(lauf, Attrappe(ablage).bausteine())
+    assert lauf.stand()["gliederung"] is None and vorgaben(lauf)["probe"] is True
+
+
 def test_material_bleibt_nach_der_gliederung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lauf = lauf_anlegen(tmp_path, monkeypatch)
     vorbereiten(lauf, Attrappe().bausteine())

@@ -40,7 +40,7 @@ from spaces.video.regie.skills.huelle import marke_mit_skill, szene_html
 from spaces.video.regie.skills.skill import Skill, SkillFehler
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ZUSAMMENFUEGEN, Lauf, LaufFehler, arbeit_wurzel, sperre
-from spaces.video.regie.werkzeuge.vorgaben import aussehen_des_laufs, vorgaben
+from spaces.video.regie.werkzeuge.vorgaben import aussehen_des_laufs, erlaubte_ordner, vorgaben
 
 # Der Arbeiter meldet einen Durchlauf erst an dessen Ende und ruht dann 30 s. Eine aeltere Meldung heisst, dass er wohl
 # schon wieder arbeitet; bis 45 s bleibt ein kleines Fenster, in dem er unbemerkt angefangen hat.
@@ -320,11 +320,6 @@ def _rahmen(stand: dict, zeile: dict, daten: dict) -> dict:
 # --- Szenen --------------------------------------------------------------------------------------------------------
 
 
-def _ordner(namen: list[str] | None) -> frozenset[str] | None:
-    """Erlaubte Ordner aus den Vorgaben, wie in ``texte``: ``None`` sind alle, eine leere Menge keiner."""
-    return None if namen is None else frozenset(namen)
-
-
 def _zeile(stand: dict, nr: int) -> dict:
     zeile = next((szene for szene in stand["szenen"] if szene["nr"] == nr), None)
     if zeile is None:
@@ -354,9 +349,9 @@ def _szene_pruefen(szene: dict, daten: dict) -> None:
     schritte = szene["bild"]["schritte"]
     if any(schritt["vorlage"] in video_bild.VORLAGEN_MIT_CLIP for schritt in schritte):
         raise RenderFehler("Clip-Folien kann dieser Weg nicht bauen.")
-    if video_code.aufloesen(szene, _ordner(daten["code_ordner"])):
+    if video_code.aufloesen(szene, erlaubte_ordner(daten["code_ordner"])):
         raise RenderFehler("Der Code einer Folie ist nicht lesbar oder nicht erlaubt.")
-    if video_bild.aufloesen(szene, _ordner(daten["bild_ordner"])):
+    if video_bild.aufloesen(szene, erlaubte_ordner(daten["bild_ordner"])):
         raise RenderFehler("Ein Bild einer Folie fehlt oder ist nicht erlaubt.")
     fehler = video_slides.bild_pruefen(szene["bild"], len(saetze(szene["sprechtext"])))
     if fehler:
@@ -372,7 +367,7 @@ def _bauen(lauf: Lauf, stand: dict, zeile: dict, t: Bauteile) -> dict:
     ordner = _szenenordner(zeile)
     bau = lauf.pfad(ordner, "bau")
     dauer_s = _clip(szene, gesprochen, daten["marke"] or {}, bau, lauf.pfad(ordner, "clip.mp4"), t, aussehen=aussehen,
-                    erklaer=_rahmen(stand, zeile, daten), bild_ordner=_ordner(daten["bild_ordner"]))
+                    erklaer=_rahmen(stand, zeile, daten), bild_ordner=erlaubte_ordner(daten["bild_ordner"]))
     shutil.rmtree(bau, ignore_errors=True)
     return {"datei": f"{ordner}/clip.mp4", "dauer_s": dauer_s, "engine": gesprochen.engine, "stimme": daten["stimme"]}
 

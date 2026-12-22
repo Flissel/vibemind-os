@@ -516,7 +516,7 @@ def test_stdio_im_kindprozess(tmp_path: Path, lauf: Lauf) -> None:
     antworten = [json.loads(zeile) for zeile in lief.stdout.splitlines()]
     assert [antwort["id"] for antwort in antworten] == [1, None, None, None, None, 2, 3, 4]
     assert [antwort["error"]["code"] for antwort in antworten[1:5]] == [-32700] * 4
-    assert antworten[0]["result"]["serverInfo"]["name"] == "video-regie"
+    assert antworten[0]["result"]["serverInfo"]["name"] == "regie"
     assert antworten[0]["result"]["capabilities"] == {"tools": {}}
     assert antworten[5]["result"]["tools"] == werkzeuge("regie", "kein")
     assert angenommen(antworten[6]["result"])["angenommen"] is True

@@ -42,15 +42,13 @@ from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalt
                     warten, werkbank_frei)
 from .bauteile import Bauteile
 from .lauf import (ARBEIT_VAR, BAUEN, BILDWEGE, FERTIG, GLIEDERUNG, HALT_KONZEPT, PRUEFUNG, STIMMEN, ZUSAMMENFUEGEN,
-                   Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel, sperre)
+                   Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel, deckel, sperre)
 from .sitzung import SATZ_LAEUFT_NOCH, HermesSitzung, Sitzung, laufende, verbrauch
 from .texte import KONZEPT_SEITE, _seite_lesen, gliederung_ableiten, konzept_freigeben
-from .vorgaben import Bausteine, vorbereiten, vorgaben
+from .vorgaben import Bausteine, material_erneuern, vorbereiten, vorgaben
 
 HALT = "halt"                       # Rueckgabe von ``fahren``: Der Lauf haelt, der Satz steht im Stand
 SITZUNGEN_MAX = 6                   # je Start
-DECKEL = {"regie": (16, 10), "pruefer": (4, 2)}     # Aufrufe: fest und je Szene
-
 PLUS_MAX = 50                       # so viele Aufrufe mehr gibt ``--deckel-plus`` hoechstens
 
 SATZ_DECKEL = ("Der Deckel dieses Laufs ist erreicht. Mehr Aufrufe gibt es nur mit: fortsetzen {kennung} --deckel-plus "
@@ -58,23 +56,19 @@ SATZ_DECKEL = ("Der Deckel dieses Laufs ist erreicht. Mehr Aufrufe gibt es nur m
 SATZ_OHNE_FORTSCHRITT = "Die Sitzung endete ohne Fortschritt."
 SATZ_SITZUNGEN = f"Nach {SITZUNGEN_MAX} Sitzungen ist Schluss für diesen Start. Der Lauf lässt sich fortsetzen."
 
-# Ohne diese Angaben laeuft ein Video anders, als der Betreiber es kennt: ohne Video-Skill, ohne die Bilder und Codes der
-# Marke, mit einer anderen Stimme. Der Arbeiter der Werkbank bekommt sie von seinem Startskript, dieses Programm nicht
+# Ohne diese Angaben laeuft ein Video anders, als der Betreiber es kennt: ohne Video-Skill, ohne die Bilder, Codes und
+# Wissensquellen der Marke, ohne Musik oder mit einer anderen Stimme. Der Arbeiter der Werkbank bekommt sie von seinem
+# Startskript, dieses Programm nicht
 _ORDNER, _WURZELN = (ABLAGE_VAR, "MARKETING_STIL_ABLAGE"), ("WERKBANK_BILD_WURZELN", "WERKBANK_CODE_WURZELN")
-_UMGEBUNG = _ORDNER + _WURZELN
-_UMGEBUNG_STIMME = ("WERKBANK_STIMME", "TON_ELEVENLABS_STIMMEN")
+_UMGEBUNG = _ORDNER + _WURZELN + ("WERKBANK_ROWBOAT_QUELLEN",)
+_UMGEBUNG_STIMME = ("WERKBANK_STIMME", "TON_ELEVENLABS_STIMMEN", "MARKETING_VIDEO_MUSIK_ORDNER")
+_UMGEBUNG_DIENST = ("TON_STIMMEN_ORDNER",)      # nur, wenn der Sprech-Dienst spricht
 
 SitzungStarten = Callable[[Lauf, str, int], Sitzung]
 Melden = Callable[[str], None]
 
 
 # --- Fahren --------------------------------------------------------------------------------------------------------
-
-
-def deckel(rolle: str, szenen: int) -> int:
-    """So viele Aufrufe darf eine Rolle im ganzen Lauf verbrauchen."""
-    fest, je_szene = DECKEL[rolle]
-    return fest + je_szene * szenen
 
 
 def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: Bauteile, *, freigeben: bool = False,
@@ -85,9 +79,13 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
     if lauf.stand()["halt"] is not None:
         return HALT
     if lauf.schritt() != FERTIG:
-        vorbereiten(lauf, dataclasses.replace(bausteine, probe=_probe_im_bauplatz(lauf, bausteine.probe, bauteile)))
-        if freigeben and lauf.schritt() == HALT_KONZEPT:
-            konzept_freigeben(lauf)
+        probe = _probe_im_bauplatz(lauf, bausteine.probe, bauteile)
+        try:
+            vorbereiten(lauf, dataclasses.replace(bausteine, probe=probe))
+        except Angehalten:                              # beim Warten auf die Bildpruefung; der Halt steht im Stand
+            return HALT
+        if freigeben and lauf.schritt() == HALT_KONZEPT and konzept_freigeben(lauf):
+            material_erneuern(lauf, bausteine)
         if vorgaben(lauf)["skill"] is None:         # den Grund hat ``vorbereiten`` als Hinweis abgelegt
             grund = next((h for h in vorgaben(lauf)["hinweise"] if h.startswith("Ohne Video-Skill")), "")
             melden(f"Dieser Lauf läuft ohne Video-Skill. {grund}".rstrip())
@@ -239,7 +237,11 @@ def _weiter(lauf: Lauf, plus: int | None = None) -> None:
 def _neu(args: argparse.Namespace, melden: Melden) -> int:
     felder = {feld.name: getattr(args, feld.name) for feld in dataclasses.fields(Auftragsdaten)}
     if felder["konzept_pfad"]:
+        if felder["halt_nach_konzept"]:
+            raise LaufFehler("--halt-nach-konzept geht nicht mit --konzept-pfad, dieses Konzept steht schon fest.")
         felder["konzept_pfad"] = os.path.abspath(felder["konzept_pfad"])
+        if not os.path.isfile(felder["konzept_pfad"]):
+            raise LaufFehler("Die Konzeptdatei gibt es nicht.")
     lauf = Lauf.anlegen(Auftragsdaten(**felder))
     melden(f"Angelegt: {lauf.kennung}")
     melden(f"Ordner: {lauf.ordner}")
@@ -265,7 +267,9 @@ def _stimme_nennen(t: Bauteile, melden: Melden) -> None:
 
 def _umgebung_nennen(lauf: Lauf, melden: Melden) -> None:
     """Nennt nur Namen, nie Werte."""
-    namen = _UMGEBUNG + (_UMGEBUNG_STIMME if lauf.daten.stimme == "setup" else ())
+    namen = _UMGEBUNG
+    if lauf.daten.stimme == "setup":
+        namen += _UMGEBUNG_STIMME + (() if video_stimme.direkt_elevenlabs() else _UMGEBUNG_DIENST)
     fehlt = [name for name in namen if not os.environ.get(name, "").strip()]
     if fehlt:
         melden(f"In dieser Umgebung nicht gesetzt: {', '.join(fehlt)}")
@@ -322,6 +326,9 @@ def _darf_laufen(lauf: Lauf, args: argparse.Namespace) -> None:
         raise LaufFehler("Das ist ein Trockenlauf mit Mustertexten. Er geht nur mit --trocken weiter.")
     if stand.get("trocken") is False and args.trocken:
         raise LaufFehler("In diesem Lauf stecken schon echte Sitzungen. Er geht nicht als Trockenlauf weiter.")
+    if lauf.daten.bildweg == "mcp" and not args.trocken:
+        raise LaufFehler("Ob Bilder beim Modell ankommen, ist noch nicht belegt. Mit --bildweg mcp geht darum nur ein "
+                         "Trockenlauf; für einen echten Lauf bitte einen neuen ohne diese Angabe anlegen.")
     if lauf.daten.skill is not None and ablage() is None:
         raise LaufFehler(f"Der Auftrag nennt den Skill {lauf.daten.skill}, aber {ABLAGE_VAR} fehlt oder zeigt auf "
                          "keinen Ordner. Ohne die Ablage beginnt dieser Lauf nicht.")
@@ -502,6 +509,8 @@ def main(argv: list[str] | None = None, *, bausteine: Bausteine | None = None, b
         return _laufen(args, melden, bausteine, bauteile, starten, abrufen)
     except LaufFehler as fehler:
         melden(str(fehler))
+    except KeyboardInterrupt:       # in einer Sitzung haelt schon ``HermesSitzung`` den Lauf an
+        melden("Mit Strg+C abgebrochen, was fertig ist, bleibt erhalten.")
     except Exception as fehler:  # noqa: BLE001 - der Text einer fremden Ausnahme kann Pfade enthalten
         melden(f"Unerwarteter Fehler ({type(fehler).__name__}). Was fertig ist, bleibt erhalten.")
     return 1

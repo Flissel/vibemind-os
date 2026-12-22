@@ -332,7 +332,7 @@ def test_schritte_als_konstanten() -> None:
         "konzept", "halt_konzept", "gliederung", "szenen", "bauen", "pruefung", "zusammenfuegen", "fertig")
 
 
-def test_halten_und_weiter(lauf: Lauf) -> None:
+def test_halten(lauf: Lauf) -> None:
     lauf.halten("versuche", "Szene 4 wurde zweimal abgelehnt.")
     halt = {"grund": "versuche", "satz": "Szene 4 wurde zweimal abgelehnt."}
     assert lauf.stand() == LEERER_STAND | {"halt": halt}
@@ -340,8 +340,6 @@ def test_halten_und_weiter(lauf: Lauf) -> None:
     assert lauf.stand()["halt"] == halt
     zeilen = _zeilen(lauf)
     assert [{k: z[k] for k in ("art", "grund", "satz")} for z in zeilen] == [{"art": "halt"} | halt]
-    lauf.weiter()
-    assert lauf.stand() == LEERER_STAND
 
 
 # --- Sperre und Protokoll ----------------------------------------------------------------------

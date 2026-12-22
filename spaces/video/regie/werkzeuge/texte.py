@@ -38,7 +38,7 @@ from . import werkbuch
 
 # _bytes ist privat in lauf.py; konzept.html soll halbe Zeichenpaare genauso schreiben wie der Stand
 from .lauf import GLIEDERUNG, HALT_KONZEPT, KONZEPT, SZENEN, Abgelehnt, Lauf, LaufFehler, _bytes
-from .vorgaben import eigenes_konzept, eingabe, material, skill_des_laufs, vorgaben
+from .vorgaben import eigenes_konzept, eingabe, erlaubte_ordner, material, skill_des_laufs, vorgaben
 
 VERSUCHE_SZENE = 2
 VERSUCHE_FORM = 3
@@ -266,10 +266,11 @@ def konzept_abgeben(lauf: Lauf, konzept: dict) -> dict:
     return {"angenommen": True, "naechstes": _naechstes(lauf)}
 
 
-def konzept_freigeben(lauf: Lauf) -> None:
+def konzept_freigeben(lauf: Lauf) -> bool:
     """Der Betreiber gibt das Konzept der Regie frei, so wie ``konzept.html`` jetzt dasteht; das ruft nur sein Befehl
     zum Fortsetzen, nie ein Werkzeug des Agenten. Gilt die Seite nicht, bleibt der Stand, wie er ist, und
-    ``LaufFehler`` nennt den Grund; berichtigt laesst sie sich noch einmal freigeben.
+    ``LaufFehler`` nennt den Grund; berichtigt laesst sie sich noch einmal freigeben. ``True``, wenn er es geaendert
+    hat: Dann braucht es neues Material (``material_erneuern``), und erst danach entsteht die Gliederung.
 
     Geprueft werden Form und Bauplan wie bei ``konzept_abgeben``, Zahlen nicht: Was der Betreiber hineinschreibt,
     verantwortet er. Ein Beleg wird das Konzept dadurch nicht; Zahlen in Gliederung und Szenen brauchen weiter Auftrag
@@ -287,8 +288,9 @@ def konzept_freigeben(lauf: Lauf) -> None:
         stand.update(konzept=konzept, konzept_frei=True)
         return geaendert
 
-    lauf.protokoll("konzept_freigegeben", geaendert=lauf.aendern(freigeben))
-    gliederung_ableiten(lauf)
+    geaendert = lauf.aendern(freigeben)
+    lauf.protokoll("konzept_freigegeben", geaendert=geaendert)
+    return geaendert
 
 
 def _wartet_auf_freigabe(lauf: Lauf) -> None:
@@ -370,11 +372,6 @@ def gliederung_abgeben(lauf: Lauf, gliederung: dict) -> dict:
 # --- Szenen --------------------------------------------------------------------------------------------------------
 
 
-def _ordner(namen: list[str] | None) -> frozenset[str] | None:
-    """Erlaubte Ordner aus den Vorgaben: ``None`` sind alle, eine leere Menge keiner."""
-    return None if namen is None else frozenset(namen)
-
-
 def _schritt_fehler(szene: dict, verweise: bool, ausgaenge: bool) -> list[str]:
     """Was in den Bildschritten nicht stehen darf. Ein Unterobjekt ``felder`` ginge beim Bauen den Feldern daneben vor,
     also auch den Zeilen, die ``video_code`` aus der Datei gelesen hat. ``verweise`` und ``ausgaenge`` sagen, ob
@@ -407,8 +404,8 @@ def _szenen_pruefen(lauf: Lauf, szenen: list[dict]) -> dict[int, list[str]]:
         nr, platz = szene["nr"], plaetze.get(szene["nr"])
         saetze = _schritt_fehler(szene, verweise, verweise or (platz is not None and "ausgaenge" in platz["folien"]))
         # video_code vor szene_pruefen: es fuellt die Zeilen der Code-Folien, die dort angesehen werden
-        saetze += video_code.aufloesen(szene, _ordner(daten["code_ordner"]))
-        saetze += video_bild.aufloesen(szene, _ordner(daten["bild_ordner"]))
+        saetze += video_code.aufloesen(szene, erlaubte_ordner(daten["code_ordner"]))
+        saetze += video_bild.aufloesen(szene, erlaubte_ordner(daten["bild_ordner"]))
         saetze += video_texte.szene_pruefen(szene, auftrag, unterlagen, konzept)
         if platz is not None:
             saetze += szene_passt(szene, platz)
@@ -536,8 +533,8 @@ def _regeln(lauf: Lauf, daten: dict) -> dict:
     bauplan, eigen = daten["bauplan"], eigenes_konzept(lauf)
     folien = {folie for platz in (bauplan or {"szenen": []})["szenen"] for folie in platz["folien"]}
     # Verweise auf andere Videos gibt es nur, wo der Betreiber sie nennt oder der Bauplan die Folie verlangt.
-    bild = _bildregeln(not eigen or "ausgaenge" in folien, _ordner(daten["bild_ordner"]),
-                       _ordner(daten["code_ordner"]))
+    bild = _bildregeln(not eigen or "ausgaenge" in folien, erlaubte_ordner(daten["bild_ordner"]),
+                       erlaubte_ordner(daten["code_ordner"]))
     if eigen and "ausgaenge" in folien:     # die Regel zur Folie nennt auch mehr
         bild += "\nDas Zusatzfeld mehr gibt es in diesem Video nicht."
     umfang = (f"{SZENEN_MIN} bis {SZENEN_MAX} Szenen über alle Stufen. Eine Szene behält die Bildart aus der "

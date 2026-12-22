@@ -14,7 +14,7 @@ JSON-Beispiele, Ordner, Pfade mit `<…>`, CSS-Stücke. Ein Wort gilt als gefund
 
 1. **Vorbereiten:** Setup der Marke, Skill, Bauplan, Material; dazu die Bildprüfung, wenn sie für diese Marke fehlt.
 2. **Schreiben:** Konzept (entfällt mit `--konzept-pfad`), Gliederung (ohne Modell, wenn das Konzept schon passt),
-   Szenen. Wird Konzept, Gliederung oder Befund dreimal oder eine Szene zweimal abgelehnt, hält der Lauf.
+   Szenen. Der Lauf hält nach 3 Ablehnungen (Konzept, Gliederung, Befund), 2 je Szene, 5 unlesbaren Abgaben in Folge.
 3. **Bauen:** je Szene Ton oder Stille, dann der Clip. Gebaut wird nur, wenn 3 GB Speicher frei sind und die Werkbank
    aus ist oder ihre letzte Meldung höchstens 45 s alt ist und keine Arbeit nennt. Nach 30 Minuten Warten hält der Lauf.
 4. **Prüfen:** Im ersten Befund kann der Prüfer jede Szene einmal zurückgeben. Sie wird neu geschrieben und gebaut, dann
@@ -45,15 +45,18 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
 - **Skill:** Ohne `--skill` wählt die Zuordnung. Nennt der Auftrag einen Skill und fehlt `VIDEO_SKILL_ABLAGE`, beginnt
   der Lauf nicht, auch nicht trocken; bei freier Wahl läuft er dann ohne Skill und sagt es. Mit `--auch-entwurf` gilt
   auch ein Skill ohne Freigabe, das Video ist dann eine Probe.
-- **Halt nach dem Konzept:** Mit `--halt-nach-konzept` wartet der Lauf auf den Betreiber. `konzept.html` lässt sich
-  ändern (es zählt nur der Datenblock im Kopf, ohne Minuten und Zielgruppe); `fortsetzen` gibt es frei.
+- **Halt nach dem Konzept:** Mit `--halt-nach-konzept` (nicht mit `--konzept-pfad`) wartet der Lauf. `konzept.html`
+  lässt sich ändern (nur der Datenblock im Kopf, ohne Minuten und Zielgruppe); `fortsetzen` gibt es frei.
 - **Halt:** `stand` nennt den Grund, `fortsetzen` macht dort weiter, Fertiges bleibt. Haben sich Skill, Konzept oder
-  Marke seit der Gliederung geändert, braucht es einen neuen Lauf. Arbeitet Hermes aus einem früheren Start noch, nennt
-  das Programm die PID und startet nichts. Hat eine Sitzung im Budget nichts gebucht, hält der Lauf (falscher Zugang?).
-- **Deckel je Lauf** (`ablauf.DECKEL`): Regie 16 Aufrufe und 10 je Szene, Prüfer 4 und 2 je Szene. Ist er erreicht, gibt
+  Marke seit der Gliederung geändert, braucht es einen neuen Lauf. Hat eine Sitzung im Budget nichts gebucht, hält der
+  Lauf (falscher Zugang?). Arbeitet Hermes aus einem früheren Start noch, nennt das Programm die PID und startet
+  nichts; ein Hermes mit höheren Rechten, dessen Befehlszeile nicht lesbar ist, erkennt es nicht.
+- **Hart beendet beim Rendern:** Dann können ein Browser und ein Ordner `renders/szene-<…>` der Werkbank übrig bleiben.
+- **Deckel je Lauf** (`lauf.DECKEL`): Regie 16 Aufrufe und 10 je Szene, Prüfer 4 und 2 je Szene. Ist er erreicht, gibt
   `fortsetzen` mit `--deckel-plus 20` (1 bis 50) dieser Rolle mehr. Die Tagesgrenze des Budgets bleibt.
 - **Stimme:** Vorgabe ist stumm. Gesprochen wird nur mit `--stimme setup` bei `neu` und `--mit-kosten` bei jedem Start;
-  das kann ElevenLabs kosten und braucht das Ja des Betreibers. Fertiger Ton wird nicht noch einmal gesprochen.
+  das kann ElevenLabs kosten und braucht das Ja des Betreibers. Fertiger Ton bleibt; wechselt zwischen zwei Starts der
+  Sprechweg (`WERKBANK_STIMME`), werden Szenen mit Ton, aber ohne Clip noch einmal gesprochen.
 - **Rückgabe:** 0 getan (auch der Halt nach dem Konzept), 1 Halt oder Fehler, 2 falsche Angaben.
 
 | Variable (dazu die Ablage, siehe unten) | Wofür |
@@ -71,14 +74,11 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
 und `konzept.html`, dazu `lauf.json` (Auftrag), `stand.json`, `protokoll.jsonl` und `szenen/` mit Ton und Clips. Nichts
 davon geht von selbst nach Rowboat oder in die Marketing-Datenbank, veröffentlicht wird nichts.
 
-**Was der Prüfer kann:** Er liest Konzept, Skill, Sprech- und Folientexte und die Dauer jeder Szene. Ton und Bilder
-bekommt er nicht: `--bildweg` steht auf `kein`, und der Befund nennt das Aussehen „nicht geprüft“. Mit `--bildweg mcp`
-bekommt er `bild_ansehen`, doch der Abo-Zugang reicht nur Text weiter. Das Programm zählt die Bilder trotzdem als
-gesehen; darum bei `kein` bleiben, bis ein Versuch zeigt, dass sie ankommen. Das Aussehen prüft der Betreiber.
+**Was der Prüfer kann:** Er bekommt Konzept, Skill, Texte und Dauer jeder Szene, weder Ton noch Bilder; das Aussehen
+prüft der Betreiber. `--bildweg mcp` geht nur trocken, bis belegt ist, dass Bilder beim Modell ankommen.
 
-**Stand 22.12.2026:** nur mit Attrappen getestet. In diesem Programm nie echt gelaufen: Hermes, das Modell, die Stimme,
-HyperFrames, die Bildprüfung. Vor dem ersten echten Lauf fehlen je Agent (`video-regie`, `video-pruefer`) eine Zeile im
-Budget (vorgesehen: 100 am Tag) und ein eigener Abo-Zugang auf 127.0.0.1; fehlt eins davon, beginnt keine Sitzung.
+**Stand 22.12.2026:** nur mit Attrappen getestet, nie echt gelaufen (Hermes, Modell, Stimme, HyperFrames, Bildprüfung).
+Vor einem echten Lauf fehlen je Agent eine Zeile im Budget (100 am Tag) und ein Abo-Zugang, sonst beginnt nichts.
 
 ## Umgebung und Ablage
 
