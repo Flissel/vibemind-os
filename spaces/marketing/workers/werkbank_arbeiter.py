@@ -31,6 +31,7 @@ from pathlib import Path
 
 from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_slides,
                                    video_texte)
+from spaces.marketing.workers import video_takt
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
 from spaces.marketing.workers.video_rendern import szene_rendern
@@ -963,12 +964,14 @@ def _buchen(c: _Lauf, art: str, aid8: str, nr: int, weg: str, ergebnis: str) -> 
 
 
 def _sprechen_gezaehlt(c: _Lauf, weg: str | None, aid8: str, nr: int, text: str, stimme: str, ordner: Path,
-                       aussprache: dict[str, str] | None = None):
+                       aussprache: dict[str, str] | None = None, takt: dict | None = None):
     """`c.sprechen` mit Buchung nach dem Sprechen: direkt die Ergebniszeile (die gezaehlte Zeile steht schon),
     ueber den Dienst eine gezaehlte Zeile nur, wenn ElevenLabs sprach oder sprechen sollte. aussprache: die Liste
-    der Firma (Brief 6), geht unveraendert an `c.sprechen`; an der Zaehlung aendert sie nichts."""
+    der Firma (Brief 6), geht unveraendert an `c.sprechen`; an der Zaehlung aendert sie nichts. takt: Schluesselwoerter
+    fuers Sprechen im Takt (`_takt_fuer`); None laesst den Aufruf wie bisher, damit jedes `sprechen` ohne diese
+    Schluesselwoerter weiter passt."""
     try:
-        gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {})
+        gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {}, **(takt or {}))
     except Exception as e:
         if weg == "direkt":
             _buchen(c, "ergebnis", aid8, nr, weg, "fehler")
@@ -1086,6 +1089,17 @@ def _layout_variante(zeile: dict, variante: int) -> int:
     return variante + versatz
 
 
+def _takt_fuer(werk: dict, zeile: dict, nr: int) -> dict | None:
+    """Schluesselwoerter fuers Sprechen im Takt (22.12.2026): nur hochkant, im Format, mit dem die Szene gerendert
+    wird. Die letzte Szene des Werks (hoechste nr, gezaehlt wie in erklaer_rahmen) haelt am Ende ENDHALT_S, damit das
+    Video nicht mitten im Ausklang endet. Quer: None, der Aufruf bleibt wie bisher."""
+    if video_slides.format_von(zeile) != "hoch":
+        return None
+    nummern = [s["nr"] for s in werk.get("szenen") or [] if isinstance(s, dict) and isinstance(s.get("nr"), int)]
+    letzte = bool(nummern) and nr == max(nummern)
+    return {"takt": True, "endhalt_s": video_takt.ENDHALT_S if letzte else 0.0}
+
+
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     aid = str(werk["auftrag"])
     _fehler_nachmelden(c, werk)
@@ -1125,7 +1139,9 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     try:
         ordner.mkdir(parents=True, exist_ok=True)
         gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner,
-                                        firmen_aussprache(werk))
+                                        firmen_aussprache(werk), _takt_fuer(werk, zeile, nr))
+        if getattr(gesprochen, "worte_quelle", "") == "geschaetzt":     # Untertitel ungenauer; die Szene laeuft weiter
+            LOG.warning("Wort-Zeiten geschaetzt (Szene %d)", nr)
         phase = "rendern"
         ziel = ordner / name
         rahmen = erklaer_rahmen(werk, zeile)
