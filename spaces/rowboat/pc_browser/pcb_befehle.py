@@ -80,25 +80,17 @@ _INTERNE_ENDUNGEN = ("localhost", "local", "localdomain", "internal", "intranet"
                      "fritz.box", "ts.net")
 
 
-def _eingebettete_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
-    """IPv4 in IPv6 (mapped, 6to4, Teredo-Client, NAT64); sonst ``None``."""
-    if ip.ipv4_mapped is not None:
-        return ip.ipv4_mapped
-    if ip.sixtofour is not None:
-        return ip.sixtofour
-    if ip.teredo is not None:
-        return ip.teredo[1]
-    if ip in _NAT64:
-        return ipaddress.IPv4Address(int(ip) & 0xFFFF_FFFF)
-    return None
-
-
 def _ip_ist_lokal(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Stufe 1: nur öffentliche Ziele. Lokal, privat, link-lokal, unbestimmt, Multicast, reserviert, 100.64/10."""
+    """Stufe 1: nur öffentliche Ziele. Lokal, privat, link-lokal, unbestimmt, Multicast, reserviert, 100.64/10.
+
+    IPv6 mit eingebetteter IPv4 als Tunnel (6to4, Teredo, NAT64) ist immer gesperrt, egal welche IPv4 darin steckt.
+    Nur IPv4-mapped (``::ffff:a.b.c.d``) wird nach seiner IPv4 beurteilt, denn es ist genau diese Adresse.
+    """
     if isinstance(ip, ipaddress.IPv6Address):
-        v4 = _eingebettete_ipv4(ip)
-        if v4 is not None:
-            return _ip_ist_lokal(v4)
+        if ip.ipv4_mapped is not None:
+            return _ip_ist_lokal(ip.ipv4_mapped)
+        if ip.sixtofour is not None or ip.teredo is not None or ip in _NAT64:
+            return True
     if isinstance(ip, ipaddress.IPv4Address) and ip in _GETEILTER_BEREICH:
         return True
     return (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_unspecified or ip.is_multicast
@@ -261,13 +253,14 @@ _JWT_KOPF = re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_\-]{2}")
 # ``Bearer <wert>`` mit beliebigem Leerraum dazwischen; „Bearer Bearer <wert>“ springt auf das zweite „Bearer“.
 # Länge und Ziffer prüft ``_bearer_ersetzen``, damit „Bearer authentication“ bleibt.
 _BEARER = re.compile(r"(?i)(\bbearer\s+)(?!bearer\b)([A-Za-z0-9_\-+/=.~]+)")
-# ``schema://nutzer:wort@``. Ohne ``@`` nach dem Wort trifft das Muster nur das Schema, die Suche geht direkt
+# ``schema://nutzer:wort@`` (Nutzer darf leer sein: ``redis://:wort@``; Gruppe 2 ist dann ``""``, ohne Zugang
+# ``None``). Ohne ``@`` nach dem Wort trifft das Muster nur das Schema, die Suche geht direkt
 # dahinter weiter; so kann ``host:port,https://nutzer:wort@…`` den zweiten Zugang nicht verschlucken. Ein Wort über
 # 4096 Zeichen wird auch ohne ``@`` ausgeblendet. Nutzer und Wort enden an ``:`` bzw. ``/``, ``@`` oder Leerraum,
 # und jeder Ansatz braucht ``://``; die Läufe zweier Ansätze überlappen sich also nicht.
 _URL_ZUGANG = re.compile(
     r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]{0,30}://)"
-    r"(?:([^/\s@:]+):(?:[^/\s@]{1,4096}(?=@)|[^/\s@]{4097}[^/\s@]*))?"
+    r"(?:([^/\s@:]*):(?:[^/\s@]{1,4096}(?=@)|[^/\s@]{4097}[^/\s@]*))?"
 )
 
 _WERT_ZEICHEN = r"A-Za-z0-9_\-+/=."

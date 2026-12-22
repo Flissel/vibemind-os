@@ -1,6 +1,7 @@
 """Browser-Brücke am PC (spaces/rowboat/pc_browser/pcb_befehle.py): Befehle einordnen, Ergebnis säubern."""
 from __future__ import annotations
 
+import ipaddress
 import sys
 import time
 from pathlib import Path
@@ -107,6 +108,7 @@ def test_goto_oeffentliche_ziele_erlaubt(adresse, ziel):
     "http://drucker.local/", "http://nas.lan/", "http://dienst.internal/", "http://fritz.box/", "http://x.fritz.box/",
     "http://geraet.ts.net/", "http://router.home.arpa/", "http://a.localdomain/", "http://wiki.intranet/",
     "http://pc.home/", "http://srv.corp/", "http://[2002:a00:1::1]/",
+    "http://[2001:0:4136:e378:8000:63bf:a247:27dd]/", "http://[2002:5db8:d822::1]/", "http://[64:ff9b::5db8:d822]/",
 ])
 def test_goto_interne_namen_abgelehnt(adresse):
     with pytest.raises(Abgelehnt) as e:
@@ -125,12 +127,20 @@ def test_goto_aehnliche_namen_erlaubt(adresse):
 @pytest.mark.parametrize("adresse, lokal", [
     ("93.184.216.34", False), ("2606:2800:220:1:248:1893:25c8:1946", False), ("10.0.0.1", True),
     ("127.0.0.1", True), ("::1", True), ("::ffff:10.0.0.1", True), ("2002:0a00:0001::1", True),
-    ("2002:5db8:d822::1", False), ("64:ff9b::a00:1", True), ("64:ff9b::5db8:d822", False),
-    ("2001:0:4136:e378:8000:63bf:f5ff:fffe", True), ("100.64.0.1", True), ("kein-ip", True), ("", True),
+    ("2002:5db8:d822::1", True), ("64:ff9b::a00:1", True), ("64:ff9b::5db8:d822", True),
+    ("2001:0:4136:e378:8000:63bf:f5ff:fffe", True), ("2001:0:4136:e378:8000:63bf:a247:27dd", True),
+    ("::ffff:93.184.216.34", False), ("100.64.0.1", True), ("kein-ip", True), ("", True),
     ("[::1]", True), ("010.0.0.1", True),
 ])
 def test_ip_ist_lokal(adresse, lokal):
     assert ip_ist_lokal(adresse) is lokal
+
+
+def test_ip_ist_lokal_teredo_mit_oeffentlichem_client():
+    adresse = "2001:0:4136:e378:8000:63bf:a247:27dd"
+    teredo = ipaddress.IPv6Address(adresse).teredo
+    assert teredo is not None and teredo[1].is_global
+    assert ip_ist_lokal(adresse) is True
 
 
 @pytest.mark.parametrize("zeichen", ["\u202e", "\u200b", "\u2028", "\u2029", "\n", "\x85", "\ufeff"])
@@ -193,6 +203,13 @@ def test_ausblenden_url_zugang_jede_laenge(laenge):
     wort = ("p1" * laenge)[:laenge]
     assert ausblenden(f"siehe https://nutzer:{wort}@example.org/x") == "siehe https://[ausgeblendet]@example.org/x"
     assert ausblenden("https://example.org:8080/x") == "https://example.org:8080/x"
+
+
+def test_ausblenden_url_zugang_ohne_nutzer():
+    wort = "p1" * 6
+    assert ausblenden(f"redis://:{wort}@example.org:6379/0") == "redis://[ausgeblendet]@example.org:6379/0"
+    assert ausblenden("https://example.org:8080/x") == "https://example.org:8080/x"
+    assert ausblenden("http://[2606:2800:220:1::1]:8080/x") == "http://[2606:2800:220:1::1]:8080/x"
 
 
 @pytest.mark.parametrize("trenner", [",", "/a?next=", ";", "|"])
