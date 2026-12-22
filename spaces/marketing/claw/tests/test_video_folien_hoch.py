@@ -1,0 +1,225 @@
+"""Folien hochkant (Feinschliff 22.12.2026, Wunsch des Betreibers: groesser und mittig): ohne Rahmen steht der Block
+senkrecht mittig in der sicheren Zone und nutzt ihre Hoehe; im Erklaervideo nutzt er den Platz zwischen
+Stufenanzeige und Figur (kleine oder grosse Figur). Titel, Zahl und Zitat bekommen hochkant wie die Stichpunkte eine
+Dichte --k, damit auch der laengste erlaubte Text mit dem Zoom 1,04 im Platz bleibt. Die Rechnung in video_slides
+und die Masse in hoch.css sind dieselben; das Querformat bleibt unberuehrt."""
+import re
+
+import pytest
+
+from spaces.marketing.claw import video_slides
+from spaces.marketing.claw.tests.slide_hilfen import SAETZE_1_2_3, S, szene
+from spaces.marketing.claw.video_slides import DICHTE_MIN, PUNKT_MAX, ZEILE_MAX, bild_pruefen, komposition, zeitplan
+
+ERKLAER = {"firma": "Eine Firma", "titel": "Ein Thema", "stufe": "Der erste Schritt", "stufe_nr": 2, "stufen": 4,
+           "figur": "tux", "figur_name": "Figur"}
+RAHMEN = {"hoch": None, "hoch_erklaer": ERKLAER, "hoch_gross": {**ERKLAER, "figur_gross": True}}
+ZOOM = 1.04
+ZONE_X0, ZONE_Y0, ZONE_X1, ZONE_Y1 = 70, 200, 940, 1540         # sichere Zone hochkant (1080x1920)
+STUFEN_HOEHE = 52            # Stufenanzeige (20 px Schrift) in hoechstens zwei Zeilen, mit Reserve
+ABSTAND_FIGUR = 6            # Luft zwischen Block (mit Zoom) und der huepfenden Figur
+
+
+def _text(laenge: int, wort: str = "Wortlaut") -> str:
+    """Satz aus gewoehnlichen Woertern, genau `laenge` Zeichen lang."""
+    s = ""
+    while len(s) < laenge:
+        s += (" " if s else "") + wort
+    return s[:laenge].rstrip() + "x" * (laenge - len(s[:laenge].rstrip()))
+
+
+Z60, P80 = _text(ZEILE_MAX), _text(PUNKT_MAX)
+LAENGSTE = {
+    "titel": {"zeile": Z60, "unterzeile": Z60},
+    "zahl": {"zahl": "12.345.678 €", "einheit": Z60, "erklaerung": P80},
+    "zitat": {"zitat": P80, "von": Z60},
+    "stichpunkte": {"ueberschrift": Z60, "punkte": [P80] * 5},
+}
+# lange deutsche Woerter (18 und 22 Zeichen): sie duerfen nicht mitten im Wort brechen
+BREIT = {
+    "titel": {"zeile": "Geschäftsprozessoptimierung einfach", "unterzeile": "Darunter"},
+    "zitat": {"zitat": "Unsere Geschäftsführungsebene ist begeistert", "von": "Jemand"},
+}
+
+
+def _css() -> str:
+    return re.sub(r"/\*.*?\*/", "", video_slides._baustein("hoch.css"), flags=re.S)
+
+
+def _regel(selektor: str) -> str:
+    """Rumpf der Regeln, deren Selektorliste genau `selektor` nennt (zusammengefasst)."""
+    teile = [rumpf for kopf, rumpf in re.findall(r"([^{}]+)\{([^{}]*)\}", _css())
+             if selektor in [s.strip() for s in kopf.split(",")]]
+    assert teile, f"keine Regel fuer {selektor}"
+    return " ".join(teile)
+
+
+def _px(selektor: str, eigenschaft: str) -> float:
+    treffer = re.findall(rf"(?:^|[;\s{{]){eigenschaft}:\s*(-?\d+)px", _regel(selektor))
+    assert treffer, f"{selektor}: {eigenschaft} fehlt"
+    return float(treffer[-1])
+
+
+def _platz(modus: str) -> tuple[float, float]:
+    """(oben, unten) des Schritts im Bild, aus hoch.css."""
+    oben, unten = _px(".hoch .schritt", "top"), 1920 - _px(".hoch .schritt", "bottom")
+    if modus != "hoch":
+        oben, unten = _px(".hoch.erklaer .schritt", "top"), 1920 - _px(".hoch.erklaer .schritt", "bottom")
+    if modus == "hoch_gross":
+        unten = 1920 - _px(".hoch.erklaer.figur-gross .schritt", "bottom")
+    return oben, unten
+
+
+def _figur_oben(gross: bool) -> float:
+    sel = ".hoch .figur.gross" if gross else ".hoch .figur"
+    return 1920 - _px(sel, "bottom") - _px(sel, "height")
+
+
+def _schritt_html(html: str, nr: int = 1) -> str:
+    return html.split(f'id="schritt{nr}"', 1)[1].split('id="schritt', 1)[0]
+
+
+def _k(html: str, nr: int = 1) -> float | None:
+    treffer = re.search(r'<div class="inhalt" style="--k:([0-9.]+)"', _schritt_html(html, nr))
+    return float(treffer.group(1)) if treffer else None
+
+
+def _html(vorlage: str, felder: dict, modus: str = "hoch") -> str:
+    plan = zeitplan({"schritte": [S(vorlage, 0, **felder), S("titel", 1)]}, SAETZE_1_2_3, 6.0)
+    return komposition(szene(format="hoch"), plan, {}, "ton.wav", 6.0, erklaer=RAHMEN[modus])
+
+
+# --- Platz: mittig in der sicheren Zone, im Rahmen zwischen Stufenanzeige und Figur ----------------------------
+
+def test_ohne_rahmen_ist_der_platz_die_sichere_zone():
+    assert _platz("hoch") == (ZONE_Y0, ZONE_Y1)
+    # der Zoom waechst um die Mitte der Zone, waagrecht und senkrecht
+    assert "transform-origin: 505px 50%" in _regel(".hoch .bewegung.zoom")
+    assert (ZONE_X0 + ZONE_X1) / 2 == 505
+
+
+@pytest.mark.parametrize("modus", list(RAHMEN))
+def test_hoechster_block_bleibt_mit_zoom_im_platz(modus):
+    """Ein Block der Hoehe _HOEHE[modus] steht mittig im Schritt; mit dem Zoom 1,04 um die Mitte bleibt er ohne Rahmen
+    in der sicheren Zone und im Rahmen unter der Stufenanzeige (auch zweizeilig) und ueber der huepfenden Figur."""
+    oben, unten = _platz(modus)
+    mitte, h = (oben + unten) / 2, video_slides._HOEHE[modus][0]
+    assert video_slides._HOEHE[modus] == (h, h, h)           # hochkant immer Layout 0
+    von, bis = mitte - ZOOM * h / 2, mitte + ZOOM * h / 2
+    if modus == "hoch":
+        assert ZONE_Y0 + 40 <= von and bis <= ZONE_Y1 - 40, (von, bis)      # mit Luft zum Rand der Zone
+    else:
+        assert von >= _px(".hoch .stufen", "top") + STUFEN_HOEHE, (von, modus)
+        figur = _figur_oben(modus == "hoch_gross") - video_slides.HUEPF_HOEHE_PX
+        assert bis <= figur - ABSTAND_FIGUR, (bis, figur)
+
+
+def test_der_platz_nutzt_die_hoehe():
+    """Ohne Rahmen fast die ganze Zone, im Rahmen mit kleiner Figur mehr als mit grosser."""
+    h = {m: video_slides._HOEHE[m][0] for m in RAHMEN}
+    assert h["hoch"] >= 1100
+    assert h["hoch"] > h["hoch_erklaer"] > h["hoch_gross"] >= 600
+    for m in RAHMEN:
+        assert video_slides._BREITE[m] == (802, 802, 802)
+
+
+@pytest.mark.parametrize("modus", list(RAHMEN))
+def test_komposition_waehlt_den_platz_nach_rahmen_und_figur(modus):
+    lang = {"ueberschrift": Z60, "punkte": [P80] * 5}
+    k = _k(_html("stichpunkte", lang, modus))
+    assert k == video_slides._dichte("stichpunkte", S("stichpunkte", 0, **lang), 0, modus)
+
+
+# --- Dichte hochkant auch fuer Titel, Zahl und Zitat ---------------------------------------------------------
+
+@pytest.mark.parametrize("modus", list(RAHMEN))
+@pytest.mark.parametrize("vorlage", list(LAENGSTE))
+def test_laengster_erlaubter_text_passt(vorlage, modus):
+    felder = LAENGSTE[vorlage]
+    assert bild_pruefen({"schritte": [S(vorlage, 0, **felder), S("titel", 1)]}, 3, format="hoch") == []
+    k = _k(_html(vorlage, felder, modus))
+    assert k is not None and DICHTE_MIN <= k <= 1.0
+    f = {key: v for key, v in S(vorlage, 0, **felder).items() if key not in ("vorlage", "ab_satz")}
+    assert video_slides._hoehe(vorlage, f, 0, modus, k) <= video_slides._HOEHE[modus][0]
+
+
+@pytest.mark.parametrize("vorlage, felder", [
+    ("titel", {"zeile": "Mehr Zeit", "unterzeile": "Für das, was zählt"}),
+    ("titel", {"zeile": "So sparen Teams jede Woche Stunden", "unterzeile": "Drei Schritte, die sofort wirken"}),
+    ("zahl", {"zahl": "40 %", "einheit": "weniger", "erklaerung": "Aufwand"}),
+    ("zitat", {"zitat": "Seit der Umstellung finden wir jede Datei in Sekunden.", "von": "Leitung Vertrieb"}),
+    ("stichpunkte", {"ueberschrift": "So läuft es ab", "punkte": ["Anfrage kommt per Mail oder Formular",
+                                                                  "Die Werkbank sortiert sie vor",
+                                                                  "Das Team antwortet mit einem Klick"]}),
+])
+def test_gewoehnlicher_text_bleibt_in_voller_groesse(vorlage, felder):
+    """Ohne Rahmen und im Rahmen mit kleiner Figur wird gewoehnlicher Text nicht verkleinert."""
+    for modus in ("hoch", "hoch_erklaer"):
+        assert _k(_html(vorlage, felder, modus)) == 1.0, modus
+
+
+def test_querformat_bekommt_keine_dichte_fuer_titel_zahl_zitat():
+    for vorlage in ("titel", "zahl", "zitat"):
+        plan = zeitplan({"schritte": [S(vorlage, 0, **LAENGSTE[vorlage]), S("titel", 1)]}, SAETZE_1_2_3, 6.0)
+        for erklaer in (None, ERKLAER):
+            assert _k(komposition(szene(), plan, {}, "ton.wav", 6.0, erklaer=erklaer)) is None, vorlage
+        for modus in ("ohne", "erklaer", "gross"):
+            assert video_slides._dichte(vorlage, LAENGSTE[vorlage], 0, modus) == 1.0
+
+
+# --- Schriftgroessen: CSS und Rechnung sind dieselben --------------------------------------------------------
+
+def test_schriftgroessen_in_css_und_rechnung_gleich():
+    px = video_slides._HOCH_PX
+    erwartet = {
+        ".hoch .t-titel .kopf": f"calc({px['titel']}px * var(--s, 1) * var(--k, 1))",
+        ".hoch .t-titel .unter": f"calc({px['unter']}px * var(--k, 1))",
+        ".hoch .t-zahl .unter": f"calc({px['unter']}px * var(--k, 1))",
+        ".hoch .t-zahl .zahl": f"calc({px['zahl']}px * var(--s, 1) * var(--k, 1))",
+        ".hoch .t-zahl .einheit": f"calc({px['einheit']}px * var(--s, 1) * var(--k, 1))",
+        ".hoch .t-zitat .zitat": f"calc({px['zitat']}px * var(--s, 1) * var(--k, 1))",
+        ".hoch .t-zitat .von": f"calc({px['von']}px * var(--k, 1))",
+        ".hoch .t-stichpunkte .kopf.mittel": f"calc({px['ueberschrift']}px * var(--s, 1) * var(--k, 1))",
+    }
+    for selektor, groesse in erwartet.items():
+        assert f"font-size: {groesse}" in _regel(selektor), selektor
+    # die Stichpunkte selbst behalten die Groesse aus stil.css (64 px * --k), mit der die Rechnung arbeitet
+    assert px["punkt"] == 64 and "font-size: calc(64px * var(--k, 1))" in video_slides._baustein("stil.css")
+
+
+def test_hierarchie_ein_element_dominiert():
+    px = video_slides._HOCH_PX
+    assert px["titel"] >= 2 * px["unter"]
+    assert px["zahl"] >= 3 * px["einheit"] and px["einheit"] > px["unter"]
+    assert px["zitat"] > px["von"]
+    assert px["ueberschrift"] >= 1.4 * px["punkt"]
+    assert min(px.values()) >= 44                       # am Telefon auf Armlaenge lesbar
+
+
+@pytest.mark.parametrize("vorlage", list(BREIT))
+def test_langes_wort_passt_in_die_zeile(vorlage):
+    """Die Skala --s haelt das laengste Wort in der Spalte (breite Anzeigeschrift, Reserve), Titel in hoechstens
+    vier Zeilen."""
+    feld = {"titel": "zeile", "zitat": "zitat"}[vorlage]
+    text = BREIT[vorlage][feld]
+    teil = _schritt_html(_html(vorlage, BREIT[vorlage]))
+    s = float(re.search(r'--s:([0-9.]+)', teil).group(1))
+    k = _k(_html(vorlage, BREIT[vorlage]))
+    px = video_slides._HOCH_PX[vorlage] * s * k
+    wort = max(len(w) for w in text.split())
+    assert wort * video_slides.HOCH_WORT_EM * px <= 802
+    if vorlage == "titel":
+        assert video_slides._zeilen(text, 802 * video_slides._ZEICHEN_EM / video_slides.HOCH_WORT_EM, px) <= 4
+
+
+def test_kurzer_titel_steht_gross():
+    teil = _schritt_html(_html("titel", {"zeile": "Mehr Zeit", "unterzeile": "Für das, was zählt"}))
+    assert 'style="--s:1.00"' in teil and _k(_html("titel", {"zeile": "Mehr Zeit", "unterzeile": "x"})) == 1.0
+    assert video_slides._HOCH_PX["titel"] >= 120
+
+
+def test_regeln_bleiben_hochkant():
+    """Jede Regel in hoch.css beginnt mit .hoch (auch die neuen); kein Verlauf."""
+    selektoren = [s.strip() for block in re.findall(r"([^{}]+)\{[^{}]*\}", _css()) for s in block.split(",")]
+    assert all(s.startswith(".hoch") for s in selektoren), selektoren
+    assert "gradient" not in _css()
