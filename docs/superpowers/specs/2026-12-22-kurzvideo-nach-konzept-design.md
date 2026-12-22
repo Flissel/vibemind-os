@@ -39,6 +39,10 @@ Vor dem Bau soll sichtbar sein, was wann zu sehen ist und was der Agent dafür h
 - F6: Kein Rowboat-Bau in Stufe 1 bis 5. Das Kurzvideo-Konzept ist ein allgemeines Konzept (`"art": "konzept"`) mit dem
   zusätzlichen Schlüssel `kurzvideo`; die App duldet zusätzliche Schlüssel (`readKonzept` in `shared/src/konzept.ts`).
   Die eingebaute Fähigkeit `konzept` und ihre Videokonzept-Seite bleiben unberührt.
+- F8: Der Rowboat-Agent sieht die Bildordner der Werkbank nicht (sie liegen am PC des Arbeiters, Rowboat läuft
+  woanders). Er schreibt `datei` deshalb nur, wenn der Betreiber die Datei im Gespräch nennt; sonst schreibt er ein
+  `motiv`. Eine Liste der Ordner für den Agenten und ein Bildwechsel aus dem Ordner auf der Prüfseite sind nicht Teil
+  dieses Entwurfs.
 - F7: Bearbeiten nach dem ersten Bau läuft zuerst über die vorhandene Prüfseite. Schreibende Werkzeuge im Chat sind
   Stufe 6 mit eigenem Entwurf (der Marketing-Chat kann die Werkbank heute nur lesen).
 
@@ -140,7 +144,8 @@ Bauanleitung) und:
 Grenzen (ein Programm prüft sie, je Feld höchstens ein Satz):
 - `sekunden` ganze Zahl 20 bis 90; `hook`, `kernaussage`, `abschluss` zusammen höchstens 2.000 Zeichen; `auftrag` wie
   beim Videokonzept (`null` oder 8 Hex-Zeichen).
-- `abschnitte`: 6 bis 24. `sagt` 10 bis 200 Zeichen. `bild` ist `avatar`, `bild`, `clip` oder `folie`.
+- `abschnitte`: 6 bis 24, und passend zur Länge: mindestens `ceil(sekunden / 12)`, höchstens `floor(sekunden / 2,5)`
+  (ein Abschnitt dauert 2 bis 12 Sekunden). `sagt` 10 bis 200 Zeichen. `bild` ist `avatar`, `bild`, `clip` oder `folie`.
 - `avatar`: `schlagwort` (höchstens 28) und `unterzeile` (höchstens 60) freiwillig.
 - `bild`: `schlagwort` Pflicht, `unterzeile` freiwillig; genau eines von `datei` (Bild, höchstens 120 Zeichen, Form
   `<ordner>/<pfad>`) und `motiv` (10 bis 300 Zeichen).
@@ -188,26 +193,33 @@ Erkannt an `eingabe.kurzvideo`. Ein Auftrag ohne dieses Feld läuft wie bisher.
   Szenen, so gleich groß wie möglich, die vorderen bekommen den Rest; jede Szene hat 2 bis 4 Abschnitte. Dieselbe
   Eingabe ergibt dieselbe Gliederung, Byte für Byte.
 - Jede Szene trägt ihre Vorgabe (die Abschnitte samt Feldern) in der Datenbank mit; sie überlebt Rückgabe und neue
-  Fassung. Dafür braucht es eine Migration (Form des Werks, Vorgabe je Szene, Grenzen der Kurzform in den Prüfungen der
-  Datenbank und der API); Namen und Schnitt legt der Bauende fest.
+  Fassung. Dafür braucht es eine Migration: ein Kennzeichen der Form am Werk und die Vorgabe je Szene. Die Prüfungen der
+  langen Form (8 bis 15 Szenen, 35 bis 110 Wörter, 2 bis 8 Sätze; in Datenbank, API und `video_texte`) bleiben
+  unverändert und gelten weiter für jedes Werk ohne das Kennzeichen; die Kurzform bekommt daneben eigene Grenzen
+  (2 bis 6 Szenen) und verzweigt an diesem Kennzeichen. Nichts Bestehendes wird gelockert. Namen legt der Bauende fest.
 - Text: Das Modell schreibt je Abschnitt den Wortlaut (1 bis 2 Sätze, 5 bis 30 Wörter) und für `folie` die Felder der
   Vorlage. Schritte, Vorlagen, `ab_satz`, Schlagworte, Dateien setzt das Programm aus der Vorgabe: `avatar` →
   Vorlage `avatar`, `bild` → `bildszene`, `clip` → `clipszene`, `folie` → die genannte Folienart. Der Sprechtext der
   Szene ist die Folge der Wortlaute. Die Grenzen der langen Form je Szene (35 bis 110 Wörter, 2 bis 8 Sätze) gelten
   hier nicht; es gilt höchstens 110 Wörter je Szene. Belege und Zahlenregel wie heute, Quelle ist der Text des Konzepts.
-- Länge: Ziel `sekunden × 2,5` Wörter über alle Abschnitte, verteilt nach Anzahl; weicht das fertige Video um mehr als
+- Länge: Ziel `sekunden × 2,5` Wörter über alle Abschnitte, verteilt nach Anzahl (durch die Grenze der Abschnittszahl
+  liegt das Ziel je Abschnitt immer zwischen 6 und 30 Wörtern); für den Wortlaut des Modells gilt die Grenze je
+  Abschnitt, nicht die Summe. Weicht das fertige Video um mehr als
   ein Viertel von `sekunden` ab, steht das als Hinweis am Werk, ohne Neubau.
 - Format: jede Szene `format: "hoch"`. Übergänge zwischen Szenen: Schnitt.
-- Bilder aus Ordnern: `datei` wird gegen die freigegebenen Ordner des Auftrags geprüft, bevor Text geschrieben wird.
-  Fehlt eine Datei, bleibt der Auftrag mit einem Satz stehen („Abschnitt 4: Das Bild <datei> gibt es nicht.“).
-- Ersatzbild 1 (Motiv noch ohne Bild, bis Stufe 4 immer): Der Schritt erscheint als Folie `titel` mit dem Schlagwort.
+- Bilder und eigene Clips aus Ordnern: `datei` (Bild wie `.mp4`) wird gegen die freigegebenen Ordner geprüft, bevor
+  Text geschrieben wird. Freigegeben sind die Ordner, die der Arbeiter heute kennt (`WERKBANK_BILD_WURZELN`); sobald
+  die Zuteilung je Marke (`video_setup.bild_ordner`, heute nicht angeschlossen) wirkt, gilt sie auch hier. Fehlt die
+  Datei oder gibt es keinen freigegebenen Ordner, bleibt der Auftrag mit einem Satz stehen
+  („Abschnitt 4: Das Bild <datei> gibt es nicht.“). Ein `motiv` braucht keinen Ordner.
+- Ersatzbild 1 (Motiv noch ohne Bild, bis Stufe 3 immer): Der Schritt erscheint als Folie `titel` mit dem Schlagwort.
 - Ersatzbild 2 (Clip mit `bewegung`, noch nicht bestellt oder abgelehnt): Der Schritt erscheint als `bildszene` mit dem
   Startbild; gilt für das Startbild Ersatzbild 1, dann dieses.
 - Figur: Hat die Marke keine Figur, gilt das Verhalten der Mischform (Schritt als Titel mit Schlagwort).
 - Selbstlauf, Prüfseite, Wünsche je Szene, „Ganz neu“, Fassungen: wie heute. Ein Wunsch ändert Wortlaut und
   Folienfelder; die Vorgabe (Bildart, Schlagwort, Datei) ändert er nicht. Die Prüfseite zeigt je Szene die Vorgabe.
 
-### Bilder aus Motiven (Stufe 4)
+### Bilder aus Motiven (Stufe 3)
 
 Für jeden Abschnitt mit `motiv` entsteht ein Bildauftrag (eigene Tabelle oder eigene Art in der bestehenden Reihe des
 Bild-Arbeiters, legt der Bauende fest). Der Bild-Arbeiter erzeugt im Hochformat 9:16 (mindestens 864×1536) aus dem Motiv
@@ -219,7 +231,9 @@ Ein Wunsch „anderes Bild“ an einem Schritt erzeugt neu.
 ### Bewegtbild nach Ja (Stufe 5)
 
 Für jeden Abschnitt `clip` mit `bewegung` entsteht ein Vorschlag in der bestehenden Clip-Tabelle (Art `szene`), sobald
-sein Startbild da ist, mit Preis aus der kostenlosen Preisabfrage. Freigabe nur über den vorhandenen Weg
+sein Startbild da ist (eine `datei` sofort, ein `motiv` nach dem Erzeugen), mit Preis aus der kostenlosen Preisabfrage.
+Sagt der Betreiber Nein, bleibt der Schritt die Bildszene mit dem Startbild; ein neuer Vorschlag für dieselbe Stelle
+ist nicht Teil dieses Entwurfs. Freigabe nur über den vorhandenen Weg
 (`video_hf_entscheiden`: nur von der Seite, nur mit gesehenem Preis). Nach Ja: Bestellung im Hochformat 9:16, 5 Sekunden,
 Startbild und `bewegung`; nach Lieferung wird der Schritt zur `clipszene`, die Szene neu gerendert, das Video neu gefügt.
 Übergangsclips bleiben abgeschaltet. Vor dem ersten echten Lauf: Das Bestellprogramm gab am 22.12. bei gelungener
@@ -233,8 +247,13 @@ und es bleibt dabei, dass nie ein zweites Mal bestellt wird.
 2. Werkbank-Kurzform: Migration, Gliederung per Programm, Text nach Vorgabe, Hochformat, Bilder aus Ordnern, beide
    Ersatzbilder. Nachweis ohne Sales: Tests und ein Probelauf, der ein geprüftes `eingabe`-Objekt in eine
    Wegwerf-Datenbank legt und ein Video rendert.
-3. Übergabe: zweites Werkzeug, Eingang in Sales. Reihenfolge beim Ausrollen: erst Werkbank, dann Sales, dann Dienst.
-4. Bilder aus Motiven.
+3. Bilder aus Motiven (vor der Übergabe, weil Konzepte nach F8 fast nur Motive tragen und das erste echte Video sonst
+   ohne Bilder wäre).
+4. Übergabe: zweites Werkzeug im Dienst (dieses Repository) und Eingang in Sales. Sales ist ein eigenes, öffentliches
+   Repository; gebaut wird in einem eigenen Arbeitsbaum ab seiner Betriebslinie (`feat/stufe-1-fundament`, gelesen bei
+   0f18b14), Dateien unter `sales-mcp/` (`ui_auftraege_api.py`, `video_konzept.py`, `video_uebergabe.py`, die Kopie von
+   `konzept_lesen.py` mit ihrem Hash-Test als Muster für die neue Kopie). Reihenfolge beim Ausrollen: erst Werkbank,
+   dann Sales, dann Dienst.
 5. Bewegtbild nach Ja.
 6. Bearbeiten im Chat (eigener Entwurf).
 
@@ -264,6 +283,8 @@ und es bleibt dabei, dass nie ein zweites Mal bestellt wird.
 2. Die Arbeit „Video-Skills“ plant einen eigenen Regie-Agenten für dieselbe Aufgabe. Ob sie daneben weiterläuft,
    entscheidet der Betreiber.
 3. Marke: bis zu einem Rowboat-Bau nennt der Agent die Marke nur, wenn der Betreiber sie im Gespräch sagt.
+4. Eigene Bilder: nur, wenn der Betreiber die Datei nennt (F8). Will er, dass der Agent selbst aus seinen Ordnern
+   wählt, braucht es eine Bildliste für Rowboat als eigene Stufe.
 
 ## Dem Bauenden überlassen
 
