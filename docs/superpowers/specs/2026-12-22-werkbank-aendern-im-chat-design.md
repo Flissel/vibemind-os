@@ -78,6 +78,29 @@ Anti-Ziele:
   Fassung, „gesendet“ oder Frische-Stempel.
 - Es gibt keinen Verlauf der Sprechtexte und kein Zurücknehmen. `alte_szenen` entsteht nur bei „Ganz neu“.
 
+## Abgleich mit dem Code (22.12., vor dem Plan; berichtigt die Abschnitte darunter)
+
+- Die Wege des Chats liegen unter `/api/agent/chat/...`, nicht unter `/api/chat/...`.
+- Ein Wunsch-Entwurf geht auch, während das Video entsteht (`video_szene_wunsch_entwurf` nimmt jeden Stand der Szene
+  und den Auftrag in `in_arbeit`, `werkbank`, `erzeugt`, `wartet_freigabe`). Abgelehnt wird nur bei gesendetem oder
+  beendetem Video. Der Fehlerfall „gerade in Arbeit“ entfällt für Stufe 1.
+- Für ein gesendetes Video antwortet `pult_wunsch_entwurf` mit einem allgemeinen Satz (409), nicht mit
+  `GESENDET_SATZ`. Außerdem reicht der Werkzeug-Server nur Gründe zu 400 und 422 weiter; aus 409 wird „hat nicht
+  geantwortet“. Beides muss Stufe 1 lösen, sonst kennt der Chat den Grund nicht (F7).
+- Welche Werkzeuge frei sind, bestimmt auch die Modell-Tür (`claw/shim/marketing_shim.py` ruft `namen(bereich,
+  quelle)`), bisher ohne Bezug. F4 betrifft also auch diese Stelle, und beim Ausrollen muss die Tür mit neu starten,
+  nicht nur API und Chat-Arbeiter.
+- Der Knopf „ansehen“ unter einer Antwort führt für den Bereich `werkbank` immer auf die Übersicht, nicht auf das
+  Video. Für den Rückweg auf die Prüfseite muss `bereiche.adresse` das `werk` beachten.
+- Die offene Prüfseite merkt nichts von einem Eintrag des Chats. „Verbessern“ nimmt ihn trotzdem mit, auch wenn das
+  Feld auf der Seite noch leer ist. Lädt die Seite neu, verwirft ihr Skript einen getippten, nicht gespeicherten
+  Wunsch in genau dieser Szene, weil sich der gespeicherte Entwurf geändert hat. Ein selbsttätiges Neuladen
+  scheidet deshalb aus.
+- Der Seitenbezug steht fest, sobald die Seite gebaut ist: Der Chat weiß, welches Video offen ist, aber nicht, welche
+  Szene gerade läuft.
+- Ein Entwurf trägt keinen Urheber: Ob ihn der Betreiber getippt oder der Chat eingetragen hat, ist nicht zu sehen.
+- Ein Wunsch darf auch nur das Bild betreffen; dann bleibt der Sprechtext Wort für Wort (`claw/video_texte.py`).
+
 ## Wege (erwogen)
 
 - A: Der Chat trägt Wunsch-Entwürfe ein, das Ja bleibt der Knopf „Verbessern“ auf der Seite. Kleinster Schritt, keine
