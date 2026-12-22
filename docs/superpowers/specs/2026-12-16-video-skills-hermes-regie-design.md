@@ -696,7 +696,8 @@ die Beschreibung des Pakets.
 - Hingelegte Dateien: Der Betreiber kann ein Vorbild selbst in einen schon angelegten Ordner `<kuerzel>/` legen. Fehlt
   dann die `quelle.json`, listet der Katalog den Ordner als „ohne quelle“; ein eigener Schritt schreibt sie mit dem
   Rechte-Vermerk des Betreibers. Nichts wird umbenannt. (Stand 16.12.: Die Ordner `erklaer-001` bis `erklaer-004`
-  sind angelegt und leer; das Laden der vier Vorbilder aus dem Netz ist gescheitert und wird nicht umgangen.)
+  sind angelegt und leer; das Laden der vier Vorbilder aus dem Netz ist gescheitert und wird nicht umgangen.
+  Stand 22.12.: `erklaer-001` und `erklaer-002` sind mit Ja des Betreibers geladen und gemessen, siehe unten.)
 - Übernommen wird die Machart, nie der Inhalt (Anti-Ziel oben).
 - Das Holen aus einer Adresse ist ein eigener, austauschbarer Schritt. Jeder Download braucht das Ja des Betreibers,
   ebenso ein Werkzeug, das dafür erst eingerichtet werden müsste. Ohne beides arbeitet der Katalog mit hingelegten
@@ -719,3 +720,44 @@ dem Code.
 - Stufe 3, Bewegtbild als Vorschlag mit Freigabe je Clip: in dieser Arbeit.
 - Stufe 4, Anbindung mit Schub und Sammel-Abnahme: zweite Sitzung.
 - Reel und Podcast: nach dem Erklärvideo, Reihenfolge und Sitzung legt die Koordination fest.
+
+## Ergebnis Stufe 1 (ohne Modell), 22.12.
+
+### Bildprüfung (Abnahme A3, 17.12., Prüf-Version 8)
+
+Bestanden wie gefordert, echt gerendert: Der Muster-Skill besteht allgemein und mit Marke, erlaubte Textfarben und
+Gestaltung ebenso. Verdeckter Text, dicke Rahmen, blasse Agenda-Punkte und ein veränderter Rahmen fallen durch.
+Schrift, die die Zeilenrechnung sprengt, fängt schon die Textprüfung. Ein Skill kann die Schriftart nicht ändern, die
+Werkbank lädt nur normale Schnitte. Knappe Kästen und schwacher Kontrast auf den Grundfolien kommen aus der Werkbank
+selbst und werden nur als Hinweis gemeldet.
+
+### Messlauf (Abnahme A2, 22.12.)
+
+Zwei eigene Erklärvideos, 1080p, 30 Bilder je Sekunde, Laura am PC in einem eigenen Arbeitsordner, Spracherkennung auf
+dem Prozessor, ohne Abo-Aufruf.
+
+| Eintrag | Dauer | Abschnitte | Schnitte je Minute | Wörter je Minute | Standbilder | Messzeit |
+|---|---|---|---|---|---|---|
+| `erklaer-001` | 484,87 s | 17 | 1,98 | 135,5 | 51 | 244 s |
+| `erklaer-002` | 323,67 s | 43 | 7,79 | 123,46 | 43 | 140 s |
+
+- Laura liest den Dateipfad vom PC, das Einlesen wird fertig, Schnitt und Sprache melden „ok“.
+- Die Längen der Abschnitte ergeben zusammen die Dauer (Abweichung nur aus der Rundung des Mittelwerts).
+- Stichprobe jedes vierten Standbilds gegen das Bild aus dem Video: gleiche Stelle (mittlere Abweichung höchstens 4 von
+  255).
+- Der Text beginnt nach dem Vorspann und endet vor dem Abspann. Wort für Wort ist er nicht gegen den Ton geprüft.
+
+Zwei Einstellungen und eine Regel haben sich daraus geändert:
+
+- Schnitterkennung `histogram` statt Lauras Vorgabe `adaptive`: Die Vorgabe übersah weiche Folienwechsel, Kapiteltafeln
+  und Einblendungen (15 Abschnitte bei `erklaer-002`, einer davon 137 s lang).
+- Sprachmodell `small` statt `base`: bei deutschen Fachwörtern deutlich besser.
+- Ein fertiger Lauf in Laura gilt nur noch, wenn der Messlauf ihn selbst mit denselben Einstellungen gestartet hat.
+
+Grenzen, die Stufe 2 kennen muss:
+
+- Baut sich Schrift Wort für Wort auf, zählt eine Tafel manchmal doppelt; bei `erklaer-002` betrifft das etwa sechs der
+  43 Abschnitte. Das Tempo ist dort also etwas zu hoch gemessen.
+- Namen schreibt die Spracherkennung falsch, den Produktnamen „Claude“ fast immer als „Cloud“. Der Skill-Macher darf
+  Namen nicht aus dem Transkript übernehmen; auf den Standbildern stehen sie richtig.
+- Die Rolle eines Abschnitts (`anteile`) bleibt leer, bis ein Modell die Abschnitte benennt.
