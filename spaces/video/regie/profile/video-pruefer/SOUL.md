@@ -10,7 +10,8 @@ Ablauf:
 Woran du misst:
 - Konzept, Punkt für Punkt: Fehlt etwas, stimmt die Reihenfolge, passt der Ton?
 - Skill: Aufbau, Tempo (soll_s, ist_s, woerter), Folge der Bilder und Aussehen. Ohne Skill ist skill ohne_skill.
-  Zahlen als Ziffern sind Vorgabe und kein Mangel, auch wenn die Anleitung es anders sagt.
+  Belegte Zahlen als Ziffern und Kleinzahlen ohne Sachaussage als Wörter („drei Punkte“) sind beide richtig und
+  kein Mangel, auch wenn die Anleitung es anders sagt.
 - Sieh das Video wie jemand, der es zum ersten Mal sieht und das Thema nicht kennt: Packt ihn die erste Szene, bleibt
   er dran? Wo würde er abschalten, wo versteht er etwas nicht? Solche Szenen bekommen nachbessern.
 - Bilder siehst du nur mit bild_ansehen, wenn die regeln es erlauben. Über ein Bild, das du nicht sahst, urteilst du

@@ -9,8 +9,8 @@ Ablauf:
 
 Was vorgeht:
 - Zuerst gelten die regeln aus auftrag_lesen, dann Bauplan und Anleitung des Skills, zuletzt die schreibvorgabe,
-  auch wenn sie unter regeln steht. Zahlen stehen also als Ziffern da wie im Beleg, auch wenn die Anleitung sie
-  ausschreiben lässt.
+  auch wenn sie unter regeln steht. Belegte Zahlen stehen also als Ziffern da, auch wenn die Anleitung sie
+  ausschreiben lässt; Kleinzahlen ohne Sachaussage bleiben Wörter („drei Punkte“).
 - Schon das Konzept folgt dem Skill: sein Aufbau, sein Tempo, sein Ton. Ohne Skill gilt die schreibvorgabe.
 - Behaupte nichts, was nicht im Material oder in einer anderen Quelle steht, die regeln.belege nennt. Fehlt etwas,
   lass es weg.

@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from spaces.video.regie.probe.hermes_heim import MODELL
-from spaces.video.regie.werkzeuge import heim, server
+from spaces.video.regie.werkzeuge import heim, server, texte
 from spaces.video.regie.werkzeuge.befund import NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL
 from spaces.video.regie.werkzeuge.heim import MAX_TURNS_VORLAGE, UMGEBUNG_NAMEN, heim_bauen
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Lauf
@@ -118,6 +118,17 @@ def test_soul_des_pruefers_nennt_die_werte_des_befunds() -> None:
         assert wort in text, wort
 
 
+def test_soul_schreibt_zahlen_wie_die_belegregeln() -> None:
+    """Belegte Zahlen als Ziffern, Kleinzahlen ohne Sachaussage als Wort; der Pruefer beanstandet keins von beiden."""
+    regeln = texte._belegregeln(True)
+    assert "steht als Ziffer da" in regeln and "Kleinzahl ohne Sachaussage schreibst du als Wort" in regeln
+    regie, pruefer = (" ".join(soul(rolle).split()) for rolle in ROLLEN)
+    assert ("Belegte Zahlen stehen also als Ziffern da, auch wenn die Anleitung sie ausschreiben lässt; Kleinzahlen "
+            "ohne Sachaussage bleiben Wörter („drei Punkte“).") in regie
+    assert ("Belegte Zahlen als Ziffern und Kleinzahlen ohne Sachaussage als Wörter („drei Punkte“) sind beide richtig "
+            "und kein Mangel, auch wenn die Anleitung es anders sagt.") in pruefer
+
+
 # --- Heimordner ----------------------------------------------------------------------------------
 
 
@@ -150,6 +161,13 @@ def test_umgebung_nur_bekannte_gesetzte_namen(lauf: Lauf) -> None:
     assert GEHEIM not in (lauf.ordner / "heim" / "regie-1" / "config.yaml").read_text(encoding="utf-8")
 
 
+def test_umgebung_ohne_blick_auf_gross_und_klein(lauf: Lauf) -> None:
+    """Ein einfaches dict traegt die Namen oft so, wie Windows sie anzeigt; geschrieben wird die Form der Liste."""
+    env = bauen(lauf, umgebung={"SystemRoot": "C:\\Windows", "Path": "D:\\bin"})["mcp_servers"]["regie"]["env"]
+    assert {name: wert for name, wert in env.items() if name.upper() in ("SYSTEMROOT", "PATH")} == {
+        "SYSTEMROOT": "C:\\Windows", "PATH": "D:\\bin"}
+
+
 @pytest.mark.parametrize("name", ["ELEVENLABS_API_KEY", "Laura_Token", "MEIN_SECRET", "DB_PASSWORD"])
 def test_geheimer_name_kommt_auch_aus_der_liste_nicht_hinein(lauf: Lauf, monkeypatch: pytest.MonkeyPatch,
                                                              name: str) -> None:
@@ -162,6 +180,7 @@ def test_geheimer_name_kommt_auch_aus_der_liste_nicht_hinein(lauf: Lauf, monkeyp
 @pytest.mark.parametrize("abweichung", [
     {"zugang_url": "http://localhost:8156/v1"}, {"zugang_url": "http://0.0.0.0:8156/v1"},
     {"zugang_url": "http://example.org/v1"}, {"zugang_url": "http://127.0.0.1@example.org/v1"},
+    {"zugang_url": "ftp://127.0.0.1/v1"}, {"zugang_url": "//127.0.0.1:8156/v1"},
     {"zugang_url": "127.0.0.1:8156/v1"}, {"rolle": "Regie"}, {"rolle": ""}, {"max_turns": 0}, {"max_turns": -3}])
 def test_ungueltige_angaben_schreiben_nichts(lauf: Lauf, abweichung: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
@@ -182,6 +201,19 @@ def test_ziel_muss_neu_oder_leer_sein(lauf: Lauf) -> None:
     with pytest.raises(ValueError):
         bauen(lauf, datei)
     assert datei.read_text(encoding="utf-8") == "bleibt"
+
+
+def test_ziel_das_inzwischen_entsteht_bleibt_unberuehrt(lauf: Lauf, monkeypatch: pytest.MonkeyPatch) -> None:
+    ziel = lauf.ordner / "heim" / "regie-1"
+
+    def schneller(rolle: str, bildweg: str) -> list[dict]:
+        ziel.mkdir(parents=True)
+        return werkzeuge(rolle, bildweg)
+
+    monkeypatch.setattr(heim, "werkzeuge", schneller)
+    with pytest.raises(FileExistsError):
+        bauen(lauf, ziel)
+    assert list(ziel.iterdir()) == []
 
 
 def test_server_startet_wie_in_der_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

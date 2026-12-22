@@ -18,7 +18,7 @@ from typing import Any
 import yaml
 
 from spaces.marketing.claw.stilprofil import ENV as STIL_VAR
-from spaces.video.regie.probe.hermes_heim import MODELL, _zugang_pruefen    # privat dort; dieselbe Regel fuer den Host
+from spaces.video.regie.probe.hermes_heim import MODELL, zugang_pruefen
 from spaces.video.regie.skills.ablage import ABLAGE_VAR
 from spaces.video.regie.skills.grenzen import SZENEN_MAX
 
@@ -31,7 +31,8 @@ SERVER_NAME = "regie"
 MAX_TURNS_VORLAGE = {"regie": 16 + 10 * SZENEN_MAX, "pruefer": 4 + 2 * SZENEN_MAX}
 
 # Was der Server beim Lesen, Annehmen und fuer Standbilder liest; Sprechen, Rendern und die Marketing-API macht er
-# nie. SYSTEMROOT gross, wie ``os.environ`` unter Windows die Namen fuehrt.
+# nie. Nie einen Namen aufnehmen, dessen Wert auf eine Schluesseldatei zeigt: ``GEHEIM`` prueft nur Namen, und mit dem
+# Pfad kaeme der Server an das Geheimnis. Geschrieben wird genau diese Schreibweise, gross wie in ``os.environ``.
 UMGEBUNG_NAMEN: tuple[str, ...] = (
     ARBEIT_VAR, ABLAGE_VAR, STIL_VAR, "WERKBANK_BILD_WURZELN", "WERKBANK_CODE_WURZELN",
     "PATH", "SYSTEMROOT", "LOCALAPPDATA", "TEMP", "USERPROFILE")
@@ -42,7 +43,8 @@ _PROFILE = Path(__file__).resolve().parents[1] / "profile"
 
 def _umgebung(rolle: str, lauf: Lauf, umgebung: Mapping[str, str]) -> dict[str, str]:
     """Die Umgebung des Servers. ``PYTHONPATH`` kommt nie von aussen, sonst liefe womoeglich ein anderer Stand."""
-    werte = {name: umgebung[name] for name in UMGEBUNG_NAMEN if umgebung.get(name)}
+    gesetzt = {name.upper(): wert for name, wert in umgebung.items() if wert}     # wie Windows ohne Gross und klein
+    werte = {name: gesetzt[name.upper()] for name in UMGEBUNG_NAMEN if name.upper() in gesetzt}
     werte |= {"PYTHONPATH": str(WURZEL), "PYTHONUTF8": "1", LAUF_VAR: str(lauf.ordner), ROLLE_VAR: rolle}
     if any(wort in name.upper() for name in werte for wort in GEHEIM):
         raise ValueError("Ein Name in der Umgebung des Werkzeug-Servers steht für ein Geheimnis.")
@@ -54,15 +56,16 @@ def heim_bauen(ziel: Path, *, rolle: str, lauf: Lauf, zugang_url: str, python: s
     """Schreibt ``ziel/config.yaml`` und ``ziel/SOUL.md`` und gibt ``ziel`` zurueck.
 
     ``python`` startet den Werkzeug-Server; aus ``umgebung`` kommt nur, was in ``UMGEBUNG_NAMEN`` steht. ``ValueError``,
-    bevor etwas geschrieben ist: unbekannte Rolle, keine Runde, ein Zugang ausserhalb von ``127.0.0.1`` oder ein
-    ``ziel``, das schon etwas enthaelt.
+    bevor etwas geschrieben ist: unbekannte Rolle, keine Runde, ein Zugang, der nicht mit ``http`` auf
+    ``127.0.0.1`` zeigt, oder ein ``ziel``, das schon etwas enthaelt.
     """
     if rolle not in ROLLEN:
         raise ValueError(f"Die Rolle ist {' oder '.join(ROLLEN)}.")
     if max_turns < 1:
         raise ValueError("Eine Sitzung braucht mindestens eine Runde.")
-    _zugang_pruefen(zugang_url)
-    if ziel.exists() and (not ziel.is_dir() or any(ziel.iterdir())):
+    zugang_pruefen(zugang_url)
+    neu = not ziel.exists()
+    if not neu and (not ziel.is_dir() or any(ziel.iterdir())):
         raise ValueError("Der Heimordner ist nicht leer.")
     profil = _PROFILE / f"video-{rolle}"
     config: dict[str, Any] = yaml.safe_load((profil / "config.yaml").read_text(encoding="utf-8"))
@@ -71,7 +74,8 @@ def heim_bauen(ziel: Path, *, rolle: str, lauf: Lauf, zugang_url: str, python: s
     server = config["mcp_servers"][SERVER_NAME]
     server.update(command=python, env=_umgebung(rolle, lauf, umgebung))
     server["tools"]["include"] = [werkzeug["name"] for werkzeug in werkzeuge(rolle, lauf.daten.bildweg)]
-    ziel.mkdir(parents=True, exist_ok=True)
+    if neu:
+        ziel.mkdir(parents=True)      # ist er inzwischen da, gehoert er einer anderen Sitzung: FileExistsError
     text = yaml.safe_dump(config, sort_keys=False, allow_unicode=True, default_flow_style=False)
     (ziel / "config.yaml").write_text(text, encoding="utf-8")
     shutil.copyfile(profil / "SOUL.md", ziel / "SOUL.md")
