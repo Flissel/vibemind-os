@@ -46,6 +46,14 @@ def test_goto_abgelehnt(adresse):
         einordnen([f"goto {adresse}".strip()], "z")
 
 
+@pytest.mark.parametrize("befehl", ["goto https://example.org extra", "goto https://example.org --flag",
+                                    "goto https://example.org/a b", "goto  https://example.org  x",
+                                    "goto https://exa mple.org/"])
+def test_goto_nur_eine_adresse_ohne_leerraum(befehl):
+    with pytest.raises(Abgelehnt):
+        einordnen([befehl], "z")
+
+
 def test_ausblenden_nur_werte():
     t = "API-Schlüssel: sk-abcDEF1234567890xyz\nToken\nA1b2C3d4E5f6G7h8I9j0K1l2M3\nName: Beispiel GmbH"
     r = ausblenden(t)
@@ -53,6 +61,7 @@ def test_ausblenden_nur_werte():
     assert "API-Schlüssel:" in r and "Token" in r and "Name: Beispiel GmbH" in r and r.count("[ausgeblendet]") == 2
     assert ausblenden("Authorization: Bearer abc.def-ghi_123456") == "Authorization: Bearer [ausgeblendet]"
     assert ausblenden("Token-Verwaltung: hier neue Token anlegen") == "Token-Verwaltung: hier neue Token anlegen"
+    assert ausblenden("API-Schluessel: A1b2C3d4E5f6G7h8I9j0K1l2M3") == "API-Schluessel: [ausgeblendet]"
 
 
 def test_kuerzen():

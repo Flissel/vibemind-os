@@ -62,10 +62,13 @@ def _hat_steuerzeichen(text: str) -> bool:
 
 
 def _ziel_von_goto(text: str) -> str:
-    teile = text.split(maxsplit=1)
+    # Genau ein Wort nach ``goto``: sonst könnten weitere Wörter am Klassen-Check vorbei zum Browser gelangen.
+    teile = text.split()
     if len(teile) < 2:
         raise Abgelehnt("goto braucht eine Adresse.")
-    adresse = teile[1].strip()
+    if len(teile) > 2:
+        raise Abgelehnt("goto erlaubt genau eine Adresse ohne Leerraum.")
+    adresse = teile[1]
     try:
         url = urlsplit(adresse)
         rechner = url.hostname
@@ -132,10 +135,11 @@ _URL_ZUGANG = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://)[^/\s@:]+:[^/\s@]+@")
 
 _WERT_ZEICHEN = r"A-Za-z0-9_\-+/=."
 _WERT = re.compile(rf"[{_WERT_ZEICHEN}]{{24,}}")
-_BESCHRIFTUNG = re.compile(r"(?i)key|token|secret|passw|schlüssel")
+_BESCHRIFTUNGS_WOERTER = r"key|token|secret|passw|schlüssel|schluessel"
+_BESCHRIFTUNG = re.compile(rf"(?i){_BESCHRIFTUNGS_WOERTER}")
 # Beschriftung, dann bis zu 40 Zeichen ohne Trenner, dann ``:`` oder ``=``, dann der Wert.
 _BESCHRIFTET = re.compile(
-    rf"(?i)((?:key|token|secret|passw|schlüssel)[^:=\n]{{0,40}}[:=]\s*[\"']?)([{_WERT_ZEICHEN}]{{24,}})"
+    rf"(?i)((?:{_BESCHRIFTUNGS_WOERTER})[^:=\n]{{0,40}}[:=]\s*[\"']?)([{_WERT_ZEICHEN}]{{24,}})"
     rf"(?![{_WERT_ZEICHEN}])"
 )
 
