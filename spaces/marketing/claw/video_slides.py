@@ -225,7 +225,8 @@ def _felder(schritt: dict) -> dict:
 
 def bild_pruefen(bild: dict, saetze: int, format: str = "quer") -> list[str]:
     """Fehlersaetze zum Bildplan; leer = gut. Hochkant (format="hoch") ist jede Vorlage ausserhalb HOCH_VORLAGEN
-    ein Fehler."""
+    ein Fehler, ebenso die freiwilligen Felder `mehr` und `bilder` (Karte und aufploppende Bilder haben dort keinen
+    Platz und laegen ueber dem Inhalt)."""
     schritte = bild.get("schritte") if isinstance(bild, dict) else None
     if not isinstance(schritte, list) or not SCHRITTE_MIN <= len(schritte) <= SCHRITTE_MAX:
         return [f"Ein Bild braucht {SCHRITTE_MIN} bis {SCHRITTE_MAX} Schritte."]
@@ -248,6 +249,9 @@ def bild_pruefen(bild: dict, saetze: int, format: str = "quer") -> list[str]:
             letzter = max(letzter, ab)
         if format == "hoch" and s["vorlage"] not in HOCH_VORLAGEN:
             fehler.append(f"Schritt {i + 1}, {s['vorlage']}: gibt es im Hochformat nicht")
+        if format == "hoch":
+            fehler += [f"Schritt {i + 1}, {s['vorlage']}: {feld} gibt es im Hochformat nicht"
+                       for feld in ("mehr", "bilder") if feld in _felder(s)]
         fehler += [f"Schritt {i + 1}, {m}" for m in _felder_fehler(s["vorlage"], _felder(s))]
     return fehler
 

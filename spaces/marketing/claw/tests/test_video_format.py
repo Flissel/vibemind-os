@@ -121,3 +121,24 @@ def test_hochformat_mit_bildern_rechnet_die_dichte_hochkant():
                                     erklaer=ERKLAER))
     assert _dichte(komposition(szene(format="hoch"), _plan(S("titel", 0), mit_bild), {}, "ton.wav", 6.0,
                                erklaer=ERKLAER)) == ohne_bild
+
+
+@pytest.mark.parametrize("v", EIGEN)
+def test_hochformat_lehnt_mehr_ab(v):
+    """Die Karte "Mehr dazu im Video" hat hochkant keinen Platz; quer bleibt sie erlaubt."""
+    bild = {"schritte": [S("titel", 0), S(v, 1, mehr="Ein anderes Video")]}
+    assert f"Schritt 2, {v}: mehr gibt es im Hochformat nicht" in bild_pruefen(bild, 3, format="hoch")
+    assert bild_pruefen(bild, 3, format="quer") == [] and bild_pruefen(bild, 3) == []
+
+
+@pytest.mark.parametrize("v", EIGEN)
+def test_hochformat_lehnt_bilder_ab(v):
+    """Aufploppende Bilder haben hochkant keinen Platz; quer bleiben sie erlaubt."""
+    bild = {"schritte": [S("titel", 0), S(v, 1, bilder=["a.png"])]}
+    assert f"Schritt 2, {v}: bilder gibt es im Hochformat nicht" in bild_pruefen(bild, 3, format="hoch")
+    assert bild_pruefen(bild, 3, format="quer") == [] and bild_pruefen(bild, 3) == []
+
+
+def test_hochformat_ohne_mehr_und_bilder_bleibt_gueltig():
+    bild = {"schritte": [S("titel", 0), S("zahl", 1), S("zitat", 2)]}
+    assert bild_pruefen(bild, 3, format="hoch") == []
