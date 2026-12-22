@@ -235,6 +235,8 @@ Anti-Ziele:
 
 ### Offene Prüfseite
 
+- „Verbessern“ auf der Seite wendet nur Wünsche an, die die Seite gezeigt hat oder die gerade getippt wurden. Ist
+  inzwischen ein anderer gespeichert, etwa aus dem Chat, geschieht nichts, und die Antwort zeigt ihn.
 - Nach einem Eintrag füllt die Seite ihre Wunschfelder ohne Neuladen und zieht die Marke des Entwurfs (`ws-{nr}`) nach.
 - Ein Feld mit getipptem, nicht gespeichertem Text bleibt unangetastet; daneben steht ein Hinweis auf den neuen
   gespeicherten Wunsch. Solange es solchen Text gibt, ist das Ja der Karte gesperrt und sagt, dass zuerst gespeichert

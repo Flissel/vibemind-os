@@ -354,7 +354,8 @@ offen ist.“
 ### Task 5: Karte auf dem Server
 
 **Files:** Create `api/oberflaeche/werkbank_karte.py`, `tests/test_oberflaeche_werkbank_karte.py`; Modify
-`api/oberflaeche/daten.py`, `huelle.py`, `assistent.py`, `werkbank_pruefen.py`, `__init__.py`.
+`api/oberflaeche/daten.py`, `huelle.py`, `assistent.py`, `werkbank_pruefen.py`, `__init__.py`; für „Verbessern“ dazu
+`werkbank_abgabe.py`, `api/werkbank.py` und ihre Tests.
 
 **Interfaces**
 - Consumes: `werkbank.pult_vorgemerkt`, `pult_vorgemerkt_anwenden`; `werkbank_pruefen.text_marke`, `tagesgrenze_heute`;
@@ -370,6 +371,17 @@ offen ist.“
 - `POST /oberflaeche/werkbank/{aid}/karte/ja` (JSON `{"marke"}`, `X-CSRF`) → 200 `{"ziel":
   "/oberflaeche/werkbank/<aid>?m=verbessern&n=<Zahl>"}`; 409 `{"grund"}` bei geändert, leer, belegt oder gesendet; 403, 422, 503.
 
+**„Verbessern“ wendet nur Gesehenes an.** Heute nimmt der Knopf der Seite jeden gespeicherten Wunsch mit, auch einen, den
+der Chat eingetragen hat, nachdem die Seite geladen war. Neu:
+- Hat eine Szene einen gespeicherten Wunsch, den die Seite nicht zeigte (`ws-{nr}` passt nicht zu `text_marke` des
+  gespeicherten), und ersetzt das Formular ihn nicht durch einen eigenen, wird nichts gerufen. Die Antwortseite (409)
+  nennt die Szene und zeigt den neuen Wunsch; Getipptes steht dort zum Kopieren wie bisher.
+- `daten.werk_verbessern(mandant, aid, erwartet: dict[int, str] | None = None)` und `pult_verbessern` (Body `erwartet`,
+  darf fehlen) geben die Wünsche mit, die nach dem Speichern dastehen müssen. Dieselbe Anweisung vergleicht sie mit den
+  gespeicherten und ruft `video_verbessern` nur bei Gleichheit; sonst 409 mit demselben Satz.
+- Satz: „In Szene {nr} ist inzwischen ein anderer Wunsch gespeichert. Sieh ihn dir an und drück dann noch einmal
+  „Verbessern“.“ / “Scene {nr} now has a different saved wish. Have a look and then press “Improve” again.”
+
 **Feste Texte (de / en):** Titel „Vorgemerkt“ / “Noted”; „Nur Ton neu“ / “New audio only”; Knopf „Ja, anwenden“ /
 “Yes, apply”; „1 Szene wird neu gesprochen, das kann Geld kosten.“, „{n} Szenen werden neu gesprochen, das kann Geld
 kosten.“ / “1 scene will be spoken again, this can cost money.”, “{n} scenes will be spoken again, this can cost money.”;
@@ -381,10 +393,12 @@ Bitte versuch es gleich noch einmal.“ / “This video is being worked on right
 - [ ] **Step 1: Tests:** `test_karte_nur_auf_der_pruefseite_eines_offenen_videos`, `test_karte_json_zeilen_kosten_marken`,
   `test_einzahl_und_tagesgrenze`, `test_wunsch_und_vermerk_eine_zeile`, `test_ja_ohne_anmeldung_oder_csrf_ruft_nichts`,
   `test_ja_reicht_die_marke_durch_und_nennt_das_ziel`, `test_geaendert_409_mit_satz`, `test_fremde_firma_404`,
-  `test_ohne_118_ist_die_karte_503_und_die_seite_200`, `test_texte_de_und_en_vollstaendig`.
+  `test_ohne_118_ist_die_karte_503_und_die_seite_200`,
+  `test_verbessern_nimmt_keinen_ungesehenen_wunsch_mit`, `test_verbessern_ersetzt_ungesehenen_durch_getippten`,
+  `test_verbessern_vergleicht_beim_anwenden_noch_einmal`, `test_verbessern_wie_bisher_wenn_alles_gezeigt_war`, `test_texte_de_und_en_vollstaendig`.
 - [ ] **Step 2: rot.** **Step 3: bauen**, auch der Stil in `huelle.py`: Karte höchstens `40vh` hoch mit eigenem Rollen,
   eingeklappt weg; die feste Höhe von `.vm-chat` zieht die sichtbare Karte ab. **Step 4: grün**, dazu
-  `test_oberflaeche_chat_leiste.py`, `test_oberflaeche_werkbank.py`, `test_oberflaeche_werkbank_pruefen.py`.
+  `test_oberflaeche_chat_leiste.py`, `test_werkbank_api.py`, die Tests von `werkbank_abgabe`, `test_oberflaeche_werkbank.py`, `test_oberflaeche_werkbank_pruefen.py`.
 - [ ] **Step 5: Commit** `feat(marketing): Karte Vorgemerkt mit Ja auf der Pruefseite`
 
 ### Task 6: Browser: laufende Szene, Karte, Felder füllen
