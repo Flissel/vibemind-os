@@ -2,9 +2,10 @@
 
 ``Erlaubnis.entscheiden`` prüft einen Aufruf (eingeordnete Befehle samt Zweck). Klicken und Tippen (Klasse
 ``handeln``) laufen nur, wenn die Einstellung sie einschaltet, und immer erst nach Bestätigung am PC. Lesen und
-Öffnen brauchen ebenfalls eine Bestätigung; „15 Minuten erlauben“ gibt sie für diese Zeit frei, aber nie für
-``handeln``. Gefragt wird über ``fragen``; im Betrieb ist das ``fragen_im_prozess``, das ``pcb_fenster.py`` als
-eigenen Prozess startet. Alles, was keine klare Antwort ist, gilt als ``keine_antwort`` und erlaubt nichts.
+Öffnen brauchen ebenfalls eine Bestätigung; „15 Minuten erlauben“ gibt sie für diese Zeit frei, nur für die Rechner,
+die dabei gezeigt wurden, und nie für ``handeln``. Gefragt wird über ``fragen``; im Betrieb ist das
+``fragen_im_prozess``, das ``pcb_fenster.py`` als eigenen Prozess startet. Alles, was keine klare Antwort ist, gilt
+als ``keine_antwort`` und erlaubt nichts.
 """
 from __future__ import annotations
 
@@ -54,7 +55,7 @@ _NICHT_ERLAUBT = Entscheid(False, "nicht_erlaubt", "Klicken und Tippen ist über
 
 
 class Erlaubnis:
-    """Entscheidet je Aufruf; merkt sich nur, bis wann eine 15-Minuten-Freigabe läuft."""
+    """Entscheidet je Aufruf; merkt sich nur die laufende 15-Minuten-Freigabe: Frist und freigegebene Rechner."""
 
     def __init__(self, fragen: Callable[[Anfrage], str], *, handeln_an: Callable[[], bool],
                  uhr: Callable[[], float] = time.monotonic) -> None:
@@ -63,15 +64,21 @@ class Erlaubnis:
         self._uhr = uhr
         self._sperre = threading.Lock()
         self._freigabe_bis: float | None = None
+        self._freigabe_ziele: frozenset[str] = frozenset()
 
     def entscheiden(self, befehle: Sequence[Befehl], zweck: str) -> Entscheid:
         handeln = any(b.klasse == "handeln" for b in befehle)
         if handeln and not self._handeln_an():
             return _NICHT_ERLAUBT
-        if not handeln and self._freigabe_laeuft():
-            return _ERLAUBT
-        mit_dauer = not handeln
         ziele = tuple(dict.fromkeys(b.ziel for b in befehle if b.ziel))
+        # Regel 2: ohne ``handeln`` und nur Rechner, die beim Freigeben gezeigt wurden. Ein Aufruf ohne ``goto``
+        # bleibt im Arbeits-Tab, der nur über freigegebene ``goto`` dorthin kam. Grenze: Weiterleitungen der Seite
+        # selbst (Redirects, Links, Skripte) sieht diese Stelle nicht.
+        if not handeln:
+            laufend = self._laufende_ziele()
+            if laufend is not None and set(ziele) <= laufend:
+                return _ERLAUBT
+        mit_dauer = not handeln
         anfrage = Anfrage(zweck=zweck, befehle=tuple(b.text for b in befehle), ziele=ziele, mit_dauer=mit_dauer)
         try:
             antwort = self._fragen(anfrage)
@@ -82,17 +89,28 @@ class Erlaubnis:
         if antwort == "erlauben_15":
             if mit_dauer:
                 with self._sperre:
+                    laufend = self._laufende_ziele_gesperrt() or frozenset()
+                    self._freigabe_ziele = laufend | frozenset(ziele)
                     self._freigabe_bis = self._uhr() + FREIGABE_DAUER_S
             return _ERLAUBT
         if antwort == "ablehnen":
             with self._sperre:
-                self._freigabe_bis = None
+                self._freigabe_bis, self._freigabe_ziele = None, frozenset()
             return _ABGELEHNT
         return _KEINE_ANTWORT
 
-    def _freigabe_laeuft(self) -> bool:
+    def _laufende_ziele(self) -> frozenset[str] | None:
         with self._sperre:
-            return self._freigabe_bis is not None and self._uhr() < self._freigabe_bis
+            return self._laufende_ziele_gesperrt()
+
+    def _laufende_ziele_gesperrt(self) -> frozenset[str] | None:
+        """Freigegebene Rechner, wenn eine Freigabe läuft, sonst ``None``; bei Ablauf wird alles geleert."""
+        if self._freigabe_bis is None:
+            return None
+        if self._uhr() >= self._freigabe_bis:
+            self._freigabe_bis, self._freigabe_ziele = None, frozenset()
+            return None
+        return self._freigabe_ziele
 
 
 def einstellung_handeln(datei: Path) -> bool:

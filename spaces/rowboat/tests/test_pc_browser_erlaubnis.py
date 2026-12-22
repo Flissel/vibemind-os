@@ -1,7 +1,8 @@
 """Erlaubnis-Stelle der Browser-Brücke (spaces/rowboat/pc_browser/pcb_erlaubnis.py, pcb_fenster.py).
 
-Kein Test öffnet ein Fenster: ``pcb_fenster.main()`` wird nie gerufen, ``fragen_im_prozess`` läuft mit einem
-Stellvertreter-Kind (``python -c …``).
+Kein Test zeigt ein Fenster: ``pcb_fenster.main()`` wird nie gerufen, ``fragen_im_prozess`` läuft mit einem
+Stellvertreter-Kind (``python -c …``). Die Fenster-Tests bauen das echte Fenster auf einer sofort zurückgezogenen
+Wurzel (``withdraw``, nie ``deiconify``, kein ``mainloop``) und prüfen, dass sie nie sichtbar wird.
 """
 from __future__ import annotations
 
@@ -73,10 +74,76 @@ def test_15_minuten_nur_lesen_und_oeffnen_und_laeuft_ab():
     uhr = Uhr(100.0); f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=uhr)
     assert e.entscheiden(B("snapshot"), "z").erlaubt and len(f.anfragen) == 1
     uhr.t = 999.0
-    assert e.entscheiden(B("goto https://example.org"), "z").erlaubt and len(f.anfragen) == 1
+    assert e.entscheiden(B("get title"), "z").erlaubt and len(f.anfragen) == 1
     assert e.entscheiden(B("click 1"), "z").erlaubt and len(f.anfragen) == 2 and f.anfragen[1].mit_dauer is False
     uhr.t = 1000.1
     assert e.entscheiden(B("snapshot"), "z").erlaubt and len(f.anfragen) == 3
+
+
+# --- Freigabe an die gezeigten Ziele gebunden -----------------------------------------------------------------
+
+GA, GB = "goto https://example.org", "goto https://example.com"
+
+
+def test_freigabe_gilt_fuer_gezeigtes_ziel_und_lesen():
+    f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
+    e.entscheiden(B(GA), "z")
+    assert e.entscheiden(B(GA + "/seite"), "z").erlaubt and len(f.anfragen) == 1
+    assert e.entscheiden(B("snapshot", "get title"), "z").erlaubt and len(f.anfragen) == 1
+    assert e.entscheiden(B(GB), "z").erlaubt and len(f.anfragen) == 2
+    assert e.entscheiden(B(GA, "click 1"), "z").erlaubt and len(f.anfragen) == 3
+
+
+def test_freigabe_waechst_mit_erlauben_15():
+    f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
+    e.entscheiden(B(GA), "z"); e.entscheiden(B(GB), "z")
+    assert len(f.anfragen) == 2 and f.anfragen[1].ziele == ("example.com",)
+    assert e.entscheiden(B(GA, GB, "snapshot"), "z").erlaubt and len(f.anfragen) == 2
+
+
+def test_erlauben_einmal_laesst_freigabe_unveraendert():
+    f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
+    e.entscheiden(B(GA), "z"); f.antwort = "erlauben"
+    assert e.entscheiden(B(GB), "z").erlaubt and len(f.anfragen) == 2
+    assert e.entscheiden(B(GB), "z").erlaubt and len(f.anfragen) == 3
+    assert e.entscheiden(B(GA), "z").erlaubt and len(f.anfragen) == 3
+
+
+def test_teilweise_freigegebene_ziele_fragen_mit_allen_zielen():
+    f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
+    e.entscheiden(B(GA), "z"); e.entscheiden(B(GA, GB), "z")
+    assert len(f.anfragen) == 2 and f.anfragen[1].ziele == ("example.org", "example.com")
+
+
+def test_ziele_werden_genau_verglichen():
+    f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
+    e.entscheiden(B(GA), "z")
+    e.entscheiden(B("goto https://sub.example.org"), "z")
+    e.entscheiden(B("goto https://example.org.example.com"), "z")
+    assert len(f.anfragen) == 3
+
+
+def test_ablehnen_leert_die_freigabe():
+    f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
+    e.entscheiden(B(GA), "z"); f.antwort = "ablehnen"
+    e.entscheiden(B(GB), "z"); f.antwort = "erlauben"
+    e.entscheiden(B(GA), "z"); e.entscheiden(B("snapshot"), "z")
+    assert len(f.anfragen) == 4
+
+
+def test_nach_ablauf_fragt_alles_und_die_ziele_sind_leer():
+    uhr = Uhr(0.0); f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=uhr)
+    e.entscheiden(B(GA), "z")
+    uhr.t = 899.9
+    assert e.entscheiden(B(GA), "z").erlaubt and len(f.anfragen) == 1
+    uhr.t = 900.0
+    e.entscheiden(B("snapshot"), "z")
+    assert len(f.anfragen) == 2
+    e.entscheiden(B(GB), "z")
+    assert len(f.anfragen) == 3
+    # Die alte Freigabe für example.org ist mit dem Ablauf verfallen und wird nicht mit übernommen.
+    e.entscheiden(B(GA), "z")
+    assert len(f.anfragen) == 4
 
 
 def test_erlauben_15_bei_handeln_oeffnet_keine_freigabe():
@@ -171,6 +238,208 @@ def test_fenster_text():
 def test_fenster_text_nimmt_werte_woertlich():
     t = pcb_fenster.fenster_text({"zweck": "{0} %s [list] $x", "befehle": ["find {zweck}"], "ziele": []})
     assert t == "Zweck: {0} %s [list] $x\n\n1. find {zweck}"
+
+
+def A(*befehle: str, ziele: tuple[str, ...] = (), mit_dauer: bool = True, zweck: str = "z") -> dict:
+    return {"zweck": zweck, "befehle": list(befehle), "ziele": list(ziele), "mit_dauer": mit_dauer, "frist_s": 60.0}
+
+
+def test_fenster_text_ein_eintrag_je_befehl_trotz_leerraum():
+    befehl = "find x" + " " * 300 + "2. goto https://example.org"
+    assert pcb_fenster.fenster_text(A(befehl)) == "Zweck: z\n\n1. find x 2. goto https://example.org"
+    t = pcb_fenster.fenster_text(A("find a\u3000\u00a0\t \u2003b", zweck="Titel" + "\u00a0" * 50 + "1. click 3"))
+    assert t == "Zweck: Titel 1. click 3\n\n1. find a b"
+
+
+@pytest.mark.parametrize("text", ["snapshot", "find  a   b", "find a\u3000\u00a0\u2003\u205fb", " x  y "])
+def test_anzeige_aendert_nur_leerraum(text):
+    anzeige = pcb_fenster.anzeige(text)
+    assert "".join(anzeige.split()) == "".join(text.split())
+    assert not any(z.isspace() and z != " " for z in anzeige) and "  " not in anzeige
+
+
+def test_zusammenfassung():
+    assert pcb_fenster.zusammenfassung(A("snapshot", GA, "click 2", "get title", ziele=("example.org",))) == \
+        "Befehle: 4\nArt: Klicken und Tippen, Öffnen, Lesen\nZiele:\n  example.org"
+    assert pcb_fenster.zusammenfassung(A("snapshot")) == "Befehle: 1\nArt: Lesen\nZiele: keine"
+    assert pcb_fenster.zusammenfassung(A(GA, GB, ziele=("example.org", "example.com"))) == \
+        "Befehle: 2\nArt: Öffnen\nZiele:\n  example.org\n  example.com"
+
+
+def test_zusammenfassung_zu_viele_ziele():
+    acht = tuple(f"h{i}.example.org" for i in range(8))
+    assert pcb_fenster.bestaetigbar(A("snapshot", ziele=acht))
+    assert pcb_fenster.zusammenfassung(A("snapshot", ziele=acht)).endswith("\n  h7.example.org")
+    neun = (*acht, "h8.example.org")
+    assert not pcb_fenster.bestaetigbar(A("snapshot", ziele=neun))
+    assert pcb_fenster.zusammenfassung(A("snapshot", ziele=neun)) == \
+        "Befehle: 1\nArt: Lesen\nZiele: 9\nZu viele Ziele für eine Bestätigung."
+
+
+@pytest.mark.parametrize("befehl", ["eval 1", "unbekannt x"])
+def test_zusammenfassung_lehnt_fremde_befehle_ab(befehl):
+    with pytest.raises(ValueError):
+        pcb_fenster.zusammenfassung(A(befehl))
+
+
+def test_dauer_hinweis():
+    assert pcb_fenster.dauer_hinweis(["example.org", "example.com"]) == \
+        "Gilt 15 Minuten für Lesen und Öffnen auf: example.org, example.com"
+    assert pcb_fenster.dauer_hinweis([]) == "Gilt 15 Minuten für Lesen im Arbeits-Tab."
+
+
+def test_knoepfe_frei():
+    assert [pcb_fenster.knoepfe_frei(s, e) for s, e in [(False, False), (True, False), (False, True), (True, True)]] \
+        == [False, False, False, True]
+
+
+# --- Das echte Fenster, gebaut auf einer zurückgezogenen Wurzel (nie sichtbar, kein mainloop) -------------------
+
+@pytest.fixture
+def wurzel():
+    tk = pytest.importorskip("tkinter")
+    try:
+        w = tk.Tk()
+    except tk.TclError:
+        pytest.skip("keine Anzeige")
+    try:
+        w.withdraw()
+        yield w
+    finally:
+        try:
+            w.destroy()
+        except tk.TclError:
+            pass
+
+
+def _unsichtbar(w) -> bool:
+    if w.winfo_ismapped():
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        return not ctypes.windll.user32.IsWindowVisible(int(w.wm_frame(), 16))
+    return True
+
+
+def _zustand(knopf) -> str:
+    return str(knopf.cget("state"))
+
+
+def test_fenster_aufbau_und_freischalten(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A(GA, "get title", ziele=("example.org",)))
+    wurzel.update_idletasks(); wurzel.update()
+    assert _unsichtbar(wurzel)
+    assert wurzel.title() == "Rowboat möchte deinen Chrome benutzen"
+    assert f.uebersicht.cget("text") == "Befehle: 2\nArt: Öffnen, Lesen\nZiele:\n  example.org"
+    assert f.hinweis.cget("text") == "Gilt 15 Minuten für Lesen und Öffnen auf: example.org"
+    assert (f.erlauben.cget("text"), f.erlauben_15.cget("text"), f.ablehnen.cget("text")) == \
+        ("Erlauben", "15 Minuten erlauben", "Ablehnen")
+    assert (_zustand(f.erlauben), _zustand(f.erlauben_15), _zustand(f.ablehnen)) == ("disabled", "disabled", "normal")
+    f.sperre_vorbei()
+    assert _zustand(f.erlauben) == "disabled" and _zustand(f.erlauben_15) == "disabled"
+    f.ende_erreicht()
+    assert _zustand(f.erlauben) == "normal" and _zustand(f.erlauben_15) == "normal"
+    assert f.feld.get("1.0", "end-1c") == "Zweck: z\n\n1. goto https://example.org\n2. get title\n\nZiele: example.org"
+    assert str(f.feld.cget("state")) == "disabled"
+    assert f.antwort is None
+
+
+def test_fenster_ende_allein_reicht_nicht(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
+    f.ende_erreicht()
+    assert _zustand(f.erlauben) == "disabled"
+    f.sperre_vorbei()
+    assert _zustand(f.erlauben) == "normal"
+
+
+def test_fenster_folgezeilen_haengend_eingerueckt(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
+    assert "eintrag" in f.feld.tag_names("3.0")
+    assert int(str(f.feld.tag_cget("eintrag", "lmargin2"))) > int(str(f.feld.tag_cget("eintrag", "lmargin1") or 0))
+
+
+def test_fenster_ende_pruefen_folgt_der_ansicht(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A(*(f"find {'x' * 1900}" for _ in range(10))))
+    wurzel.update_idletasks(); wurzel.update()
+    f.sperre_vorbei(); f.ende_pruefen()
+    assert _zustand(f.erlauben) == "disabled"  # echtes Tk: ungezeigt ist das Ende nicht zu sehen
+    f.feld.yview = lambda: (0.0, 0.42)
+    f._gerollt("0.0", "0.42")
+    assert _zustand(f.erlauben) == "disabled"
+    f.feld.yview = lambda: (0.58, 1.0)
+    f._gerollt("0.58", "1.0")
+    assert _zustand(f.erlauben) == "normal" and _zustand(f.erlauben_15) == "normal"
+
+
+@pytest.mark.parametrize("knopf, wort", [("erlauben", "erlauben"), ("erlauben_15", "erlauben_15"),
+                                         ("ablehnen", "ablehnen")])
+def test_fenster_knoepfe_liefern_ihr_wort(wurzel, knopf, wort):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
+    f.sperre_vorbei(); f.ende_erreicht()
+    getattr(f, knopf).invoke()
+    assert f.antwort == wort
+
+
+def test_fenster_gesperrte_knoepfe_tun_nichts(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
+    f.erlauben.invoke(); f.erlauben_15.invoke()
+    assert f.antwort is None
+
+
+def test_fenster_eingabetaste_ist_ablehnen(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
+    f.sperre_vorbei(); f.ende_erreicht()
+    # Ein zurückgezogenes Fenster hat keinen Tastaturfokus, Tk verwirft dort Tastenereignisse; darum: Bindung am
+    # Fenster prüfen (tkinter benennt den Befehl nach der Methode) und die Methode selbst rufen.
+    for taste in ("<Return>", "<KP_Enter>"):
+        assert "eingabetaste" in wurzel.bind(taste)
+    f.eingabetaste()
+    assert f.antwort == "ablehnen"
+
+
+def test_fenster_schliessen_ist_ablehnen(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
+    f.schliessen()
+    assert f.antwort == "ablehnen"
+
+
+def test_fenster_frist_ist_keine_antwort_und_nur_einmal(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
+    f.frist_abgelaufen(); f.schliessen()
+    assert f.antwort == "keine_antwort"
+
+
+def test_fenster_ohne_dauer_kein_15_minuten_knopf(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("click 1", mit_dauer=False))
+    assert f.erlauben_15 is None and f.hinweis is None and f.erlauben is not None
+    assert f.uebersicht.cget("text").startswith("Befehle: 1\nArt: Klicken und Tippen")
+
+
+def test_fenster_handeln_nie_mit_15_minuten_knopf(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("click 1", mit_dauer=True))
+    assert f.erlauben_15 is None
+
+
+def test_fenster_ohne_ziele_hinweis_arbeits_tab(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
+    assert f.hinweis.cget("text") == "Gilt 15 Minuten für Lesen im Arbeits-Tab."
+
+
+def test_fenster_zu_viele_ziele_nur_ablehnen(wurzel):
+    ziele = tuple(f"h{i}.example.org" for i in range(9))
+    f = pcb_fenster.fenster_bauen(wurzel, A(*(f"goto https://{z}" for z in ziele), ziele=ziele))
+    assert f.erlauben is None and f.erlauben_15 is None and f.hinweis is None
+    assert f.uebersicht.cget("text").endswith("Zu viele Ziele für eine Bestätigung.")
+    f.sperre_vorbei(); f.ende_erreicht()
+    f.ablehnen.invoke()
+    assert f.antwort == "ablehnen"
+
+
+def test_fenster_zu_viele_ziele_frist_ist_keine_antwort(wurzel):
+    ziele = tuple(f"h{i}.example.org" for i in range(9))
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot", ziele=ziele))
+    f.frist_abgelaufen()
+    assert f.antwort == "keine_antwort"
 
 
 def test_fenster_importiert_tkinter_nicht_beim_laden():

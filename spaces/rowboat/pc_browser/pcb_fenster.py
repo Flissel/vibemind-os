@@ -4,9 +4,13 @@ Liest eine JSON-Zeile (``zweck``, ``befehle``, ``ziele``, ``mit_dauer``, ``frist
 Fenster im Vordergrund und schreibt genau ein Wort auf die Ausgabe: ``erlauben``, ``erlauben_15``, ``ablehnen``
 oder ``keine_antwort``; Exit 0. Bei jeder Ausnahme gibt es nichts aus und endet mit Exit 1.
 
-Zweck und Befehle kommen von außen: Sie werden nur als reiner Text in ein schreibgeschütztes Textfeld gesetzt,
-nie als Format oder Markup gelesen. Lange Werte bricht das Feld um, es lässt sich rollen. ``tkinter`` wird erst in
-``main()`` geladen, damit ``fenster_text`` ohne Oberfläche prüfbar bleibt.
+Aufbau: oben eine immer sichtbare Übersicht (Anzahl, Arten, alle Ziel-Rechner), darunter die Befehle in einem
+schreibgeschützten, rollbaren Textfeld, ein nummerierter Eintrag je Befehl mit hängendem Einzug für Folgezeilen.
+Die Knöpfe zum Erlauben werden erst frei, wenn die erste Sekunde vorbei ist und das Ende der Liste zu sehen war;
+„Ablehnen“ ist nie gesperrt. Mehr als ``MAX_ZIELE`` Ziele: nur „Ablehnen“.
+
+Zweck und Befehle kommen von außen: Sie werden nur als reiner Text gesetzt, nie als Format oder Markup gelesen.
+``tkinter`` wird erst beim Bau des Fensters geladen, damit die reinen Funktionen ohne Oberfläche prüfbar bleiben.
 """
 from __future__ import annotations
 
@@ -15,20 +19,91 @@ import math
 import sys
 from typing import Any
 
+from pcb_befehle import KLASSEN
+
 TITEL = "Rowboat möchte deinen Chrome benutzen"
 SPERRE_MS = 1000
+MAX_ZIELE = 8
 _MAX_EINGABE_BYTES = 1_000_000
 _FELD_BREITE = 80
 _FELD_HOEHE_MAX = 16
+_EINZUG_PX = 28
+_HINWEIS_BREITE_PX = 560
+# Riskanteste Art zuerst.
+_ARTEN = (("handeln", "Klicken und Tippen"), ("oeffnen", "Öffnen"), ("lesen", "Lesen"))
+
+
+def anzeige(text: str) -> str:
+    """Zeigt jeden Lauf aus Leerraum (``str.isspace``, auch geschützte und breite Leerzeichen) als ein Leerzeichen.
+
+    Mehr ändert diese Funktion nicht: Jedes andere Zeichen wird unverändert übernommen. Die Anzeige eines Befehls
+    unterscheidet sich vom echten Text also nur darin, dass Leerraum-Läufe zusammengefasst sind. Zeilenumbrüche
+    kann sie nicht erzeugen; sichtbar leere Zeichen, die kein Leerraum sind, rücken beim Umbruch hängend ein.
+    """
+    aus: list[str] = []
+    im_leerraum = False
+    for zeichen in text:
+        if zeichen.isspace():
+            if not im_leerraum:
+                aus.append(" ")
+            im_leerraum = True
+        else:
+            aus.append(zeichen)
+            im_leerraum = False
+    return "".join(aus)
 
 
 def fenster_text(anfrage: dict) -> str:
-    """Text des Fensters: ``Zweck: …``, die Befehle nummeriert, dann ``Ziele: a, b`` (entfällt ohne Ziele)."""
-    teile = ["Zweck: " + anfrage["zweck"],
-             "\n".join(str(nummer) + ". " + text for nummer, text in enumerate(anfrage["befehle"], 1))]
+    """Text des Fensters: ``Zweck: …``, die Befehle nummeriert (eine Zeile je Befehl), dann ``Ziele: a, b``."""
+    teile = ["Zweck: " + anzeige(anfrage["zweck"]),
+             "\n".join(str(nummer) + ". " + anzeige(text) for nummer, text in enumerate(anfrage["befehle"], 1))]
     if anfrage["ziele"]:
         teile.append("Ziele: " + ", ".join(anfrage["ziele"]))
     return "\n\n".join(teile)
+
+
+def _klassen(befehle: list[str]) -> set[str]:
+    """Klassen der Befehle wie in ``pcb_befehle.einordnen``; alles andere ist ein ``ValueError``."""
+    klassen: set[str] = set()
+    for befehl in befehle:
+        teile = befehl.split()
+        klasse = KLASSEN.get(teile[0].lower()) if teile else None
+        if klasse not in ("lesen", "oeffnen", "handeln"):
+            raise ValueError("befehl")
+        klassen.add(klasse)
+    return klassen
+
+
+def bestaetigbar(anfrage: dict) -> bool:
+    """Falsch bei mehr als ``MAX_ZIELE`` Zielen: dann gibt es nur „Ablehnen“."""
+    return len(anfrage["ziele"]) <= MAX_ZIELE
+
+
+def zusammenfassung(anfrage: dict) -> str:
+    """Übersicht über der Liste: Anzahl der Befehle, ihre Arten (riskanteste zuerst) und jedes Ziel in einer Zeile."""
+    klassen = _klassen(anfrage["befehle"])
+    ziele = anfrage["ziele"]
+    zeilen = ["Befehle: " + str(len(anfrage["befehle"])),
+              "Art: " + ", ".join(name for klasse, name in _ARTEN if klasse in klassen)]
+    if not bestaetigbar(anfrage):
+        zeilen += ["Ziele: " + str(len(ziele)), "Zu viele Ziele für eine Bestätigung."]
+    elif ziele:
+        zeilen += ["Ziele:", *("  " + ziel for ziel in ziele)]
+    else:
+        zeilen.append("Ziele: keine")
+    return "\n".join(zeilen)
+
+
+def dauer_hinweis(ziele: list[str]) -> str:
+    """Was „15 Minuten erlauben“ abdeckt."""
+    if ziele:
+        return "Gilt 15 Minuten für Lesen und Öffnen auf: " + ", ".join(ziele)
+    return "Gilt 15 Minuten für Lesen im Arbeits-Tab."
+
+
+def knoepfe_frei(sperre_vorbei: bool, ende_gesehen: bool) -> bool:
+    """Die Knöpfe zum Erlauben werden erst frei, wenn die Sperrzeit vorbei ist UND das Listenende zu sehen war."""
+    return sperre_vorbei and ende_gesehen
 
 
 def _anfrage_lesen(roh: bytes) -> dict[str, Any]:
@@ -40,11 +115,13 @@ def _anfrage_lesen(roh: bytes) -> dict[str, Any]:
     mit_dauer, frist_s = anfrage.get("mit_dauer"), anfrage.get("frist_s")
     if (not isinstance(zweck, str)
             or not isinstance(befehle, list) or not befehle or not all(isinstance(b, str) for b in befehle)
-            or not isinstance(ziele, list) or not all(isinstance(z, str) for z in ziele)
+            or not isinstance(ziele, list)
+            or not all(isinstance(z, str) and z and not any(c.isspace() for c in z) for z in ziele)
             or not isinstance(mit_dauer, bool)
             or isinstance(frist_s, bool) or not isinstance(frist_s, (int, float))
             or not math.isfinite(frist_s) or frist_s <= 0):
         raise ValueError("anfrage")
+    zusammenfassung(anfrage)  # unbekannte Befehle scheitern hier, noch bevor ein Fenster entsteht
     return anfrage
 
 
@@ -53,63 +130,145 @@ def _feld_hoehe(text: str) -> int:
     return max(3, min(_FELD_HOEHE_MAX, zeilen))
 
 
+class Fenster:
+    """Die Bausteine des Fensters auf einer gegebenen Wurzel; ``antwort`` ist gesetzt, sobald es entschieden ist."""
+
+    def __init__(self, wurzel: Any, anfrage: dict[str, Any]) -> None:
+        import tkinter as tk
+
+        uebersicht = zusammenfassung(anfrage)
+        frei = bestaetigbar(anfrage)
+        dauer = frei and anfrage["mit_dauer"] and "handeln" not in _klassen(anfrage["befehle"])
+        text = fenster_text(anfrage)
+
+        self.wurzel = wurzel
+        self.antwort: str | None = None
+        self._sperre_vorbei = False
+        self._ende_gesehen = False
+        self._prueft = False
+
+        wurzel.title(TITEL)
+        wurzel.protocol("WM_DELETE_WINDOW", self.schliessen)
+
+        oben = tk.Frame(wurzel, padx=12)
+        oben.pack(fill="x", pady=(12, 8))
+        self.uebersicht = tk.Label(oben, text=uebersicht, justify="left", anchor="w")
+        self.uebersicht.pack(fill="x")
+
+        rahmen = tk.Frame(wurzel, padx=12)
+        rahmen.pack(fill="both", expand=True)
+        self.feld = tk.Text(rahmen, wrap="word", width=_FELD_BREITE, height=_feld_hoehe(text), relief="flat",
+                            takefocus=False)
+        # Hängender Einzug: Folgezeilen eines umbrochenen Eintrags rücken ein und gehen nicht als neuer Eintrag durch.
+        self.feld.tag_configure("eintrag", lmargin1=0, lmargin2=_EINZUG_PX)
+        self.feld.insert("1.0", text, ("eintrag",))
+        self.feld.configure(state="disabled")
+        self._rolle = tk.Scrollbar(rahmen, command=self.feld.yview)
+        self.feld.configure(yscrollcommand=self._gerollt)
+        self.feld.bind("<Configure>", lambda _e: self.ende_pruefen(), add="+")
+        self._rolle.pack(side="right", fill="y")
+        self.feld.pack(side="left", fill="both", expand=True)
+
+        leiste = tk.Frame(wurzel, padx=12)
+        leiste.pack(fill="x", pady=(12, 4))
+        self.erlauben: Any = None
+        self.erlauben_15: Any = None
+        self.hinweis: Any = None
+        if frei:
+            self.erlauben = tk.Button(leiste, text="Erlauben", state="disabled",
+                                      command=lambda: self._fertig("erlauben"))
+            self.erlauben.pack(side="left", padx=(0, 8))
+            if dauer:
+                self.erlauben_15 = tk.Button(leiste, text="15 Minuten erlauben", state="disabled",
+                                             command=lambda: self._fertig("erlauben_15"))
+                self.erlauben_15.pack(side="left", padx=(0, 8))
+        self.ablehnen = tk.Button(leiste, text="Ablehnen", default="active", command=lambda: self._fertig("ablehnen"))
+        self.ablehnen.pack(side="left")
+        if dauer:
+            self.hinweis = tk.Label(wurzel, text=dauer_hinweis(anfrage["ziele"]), justify="left", anchor="w",
+                                    wraplength=_HINWEIS_BREITE_PX, padx=12)
+            self.hinweis.pack(fill="x", pady=(0, 12))
+        else:
+            tk.Frame(wurzel, height=8).pack()
+
+        # Die Eingabetaste löst immer „Ablehnen“ aus.
+        wurzel.bind("<Return>", self.eingabetaste)
+        wurzel.bind("<KP_Enter>", self.eingabetaste)
+        self.ablehnen.focus_set()
+
+    def eingabetaste(self, _ereignis: object = None) -> None:
+        self.ablehnen.invoke()
+
+    def sperre_vorbei(self) -> None:
+        self._sperre_vorbei = True
+        self._knoepfe_aktualisieren()
+
+    def ende_erreicht(self) -> None:
+        self._ende_gesehen = True
+        self._knoepfe_aktualisieren()
+
+    def ende_pruefen(self) -> None:
+        """Prüft, ob das Ende der Liste zu sehen ist (nach Rollen und Größenänderung)."""
+        if self._prueft or self.antwort is not None:
+            return
+        self._prueft = True
+        try:
+            # Zeilenhöhen erst genau berechnen lassen; sonst schätzt Tk und meldet das Ende womöglich zu früh.
+            self.feld.count("1.0", "end", "update", "ypixels")
+            if self.feld.yview()[1] >= 1.0:
+                self.ende_erreicht()
+        finally:
+            self._prueft = False
+
+    def schliessen(self) -> None:
+        self._fertig("ablehnen")
+
+    def frist_abgelaufen(self) -> None:
+        self._fertig("keine_antwort")
+
+    def _gerollt(self, erstes: str, letztes: str) -> None:
+        self._rolle.set(erstes, letztes)
+        self.ende_pruefen()
+
+    def _knoepfe_aktualisieren(self) -> None:
+        if self.antwort is not None or not knoepfe_frei(self._sperre_vorbei, self._ende_gesehen):
+            return
+        for knopf in (self.erlauben, self.erlauben_15):
+            if knopf is not None:
+                knopf.configure(state="normal")
+
+    def _fertig(self, antwort: str) -> None:
+        if self.antwort is not None:
+            return
+        self.antwort = antwort
+        self.wurzel.destroy()
+
+
+def fenster_bauen(wurzel: Any, anfrage: dict[str, Any]) -> Fenster:
+    """Baut das Fenster auf ``wurzel``, ohne es zu zeigen oder die Ereignisschleife zu starten."""
+    return Fenster(wurzel, anfrage)
+
+
 def _fragen(anfrage: dict[str, Any]) -> str:
     """Zeigt das Fenster und wartet auf die Antwort; Schließen heißt ``ablehnen``, Fristende ``keine_antwort``."""
     import tkinter as tk
 
-    ergebnis: list[str] = []
     wurzel = tk.Tk()
-
-    def fertig(antwort: str) -> None:
-        if ergebnis:
-            return
-        ergebnis.append(antwort)
+    try:
+        fenster = fenster_bauen(wurzel, anfrage)
+    except BaseException:
         wurzel.destroy()
-
-    wurzel.title(TITEL)
+        raise
     wurzel.attributes("-topmost", True)
-    wurzel.protocol("WM_DELETE_WINDOW", lambda: fertig("ablehnen"))
-
-    text = fenster_text(anfrage)
-    rahmen = tk.Frame(wurzel, padx=12, pady=12)
-    rahmen.pack(fill="both", expand=True)
-    feld = tk.Text(rahmen, wrap="word", width=_FELD_BREITE, height=_feld_hoehe(text), relief="flat",
-                   takefocus=False)
-    rolle = tk.Scrollbar(rahmen, command=feld.yview)
-    feld.configure(yscrollcommand=rolle.set)
-    feld.insert("1.0", text)
-    feld.configure(state="disabled")
-    rolle.pack(side="right", fill="y")
-    feld.pack(side="left", fill="both", expand=True)
-
-    leiste = tk.Frame(wurzel, padx=12)
-    leiste.pack(fill="x", pady=(0, 12))
-    knoepfe = [tk.Button(leiste, text="Erlauben", command=lambda: fertig("erlauben"))]
-    if anfrage["mit_dauer"]:
-        knoepfe.append(tk.Button(leiste, text="15 Minuten erlauben", command=lambda: fertig("erlauben_15")))
-    ablehnen = tk.Button(leiste, text="Ablehnen", default="active", command=lambda: fertig("ablehnen"))
-    knoepfe.append(ablehnen)
-    for knopf in knoepfe:
-        knopf.configure(state="disabled")
-        knopf.pack(side="left", padx=(0, 8))
-
-    def freischalten() -> None:
-        for knopf in knoepfe:
-            knopf.configure(state="normal")
-        ablehnen.focus_set()
-
-    # Die Eingabetaste löst immer „Ablehnen“ aus; in der ersten Sekunde tut sie nichts (Knopf gesperrt).
-    wurzel.bind("<Return>", lambda _e: ablehnen.invoke())
-    wurzel.bind("<KP_Enter>", lambda _e: ablehnen.invoke())
-    wurzel.after(SPERRE_MS, freischalten)
-    wurzel.after(max(1, int(anfrage["frist_s"] * 1000)), lambda: fertig("keine_antwort"))
+    wurzel.after(SPERRE_MS, fenster.sperre_vorbei)
+    wurzel.after(max(1, int(anfrage["frist_s"] * 1000)), fenster.frist_abgelaufen)
     wurzel.lift()
     wurzel.focus_force()
-    ablehnen.focus_set()
+    fenster.ablehnen.focus_set()
     wurzel.mainloop()
-    if not ergebnis:
+    if fenster.antwort is None:
         raise RuntimeError("fenster")
-    return ergebnis[0]
+    return fenster.antwort
 
 
 def main() -> int:
