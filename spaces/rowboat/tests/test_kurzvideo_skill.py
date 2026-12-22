@@ -413,6 +413,11 @@ def test_datei_nur_auf_nennung():
     assert "nur, wenn der Betreiber die Datei im Gespräch nennt" in _abschnitt("## Bildart wählen")
 
 
+def test_clip_obergrenze_auch_bei_bauanleitung():
+    teil = " ".join(_abschnitt("## Bildart wählen").split())
+    assert f"wie die Bauanleitung erlaubt, nie mehr als {kv.CLIPS_MAX}" in teil
+
+
 def test_keine_fremden_namen():
     if not WORKER.is_dir():
         pytest.skip("Marketing-Worker fehlen")

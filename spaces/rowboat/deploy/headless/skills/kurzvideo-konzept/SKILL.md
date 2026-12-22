@@ -112,10 +112,10 @@ Jeder Abschnitt hat `sagt` (ein Satz, was gesagt wird, 10 bis 200 Zeichen) und `
 - `bild` mit `datei` nur, wenn der Betreiber die Datei im Gespräch nennt; dann genau seinen Pfad. Sonst
   `motiv`: in Worten, was zu sehen ist, ohne Text im Bild, ohne erkennbare Personen des öffentlichen Lebens,
   ohne Markenzeichen.
-- `clip` sparsam: höchstens so viele mit `bewegung`, wie die Bauanleitung erlaubt. `bewegung`
-  sagt, was sich bewegt und was die Kamera tut. Jeder Clip wird erst nach dem Ja des Betreibers mit Preis
-  bestellt; bis dahin steht das Startbild. Ein eigener Clip (`datei` auf `.mp4`) nur, wenn der
-  Betreiber ihn nennt.
+- `clip` sparsam: höchstens so viele mit `bewegung`, wie die Bauanleitung erlaubt, nie mehr als 3.
+  `bewegung` sagt, was sich bewegt und was die Kamera tut. Jeder Clip wird erst nach dem Ja des Betreibers mit
+  Preis bestellt; bis dahin steht das Startbild. Ein eigener Clip (`datei` auf `.mp4`) nur, wenn der Betreiber
+  ihn nennt.
 - `folie` für eine Zahl (`zahl`), ein Zitat (`zitat`), eine Aufzählung (`stichpunkte`) oder einen Titel
   (`titel`); `zeigt` ist der Text der Folie. Zahlen und Zitate nur aus dem Wissen.
 
