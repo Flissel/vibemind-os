@@ -44,7 +44,7 @@ from vorbilder_ablage import (  # noqa: E402
     zeitpunkt)
 from vorbilder_seite import Stand, adresse, einzeilig, menge, seite_bauen, warnung  # noqa: E402
 from vorbilder_themen import Suchsatz, Themen, abschnitt, themen_lesen  # noqa: E402
-from vorbilder_youtube import GRUNDADRESSE, Holer, YouTube, YouTubeFehler, http_holen  # noqa: E402
+from vorbilder_youtube import GRUNDADRESSE, Holer, Video, YouTube, YouTubeFehler, http_holen  # noqa: E402
 
 log = logging.getLogger("vorbilder")
 
@@ -309,9 +309,23 @@ class Dienst:
         if paare and not treffer:                    # kein Lauf: Der naechste Aufruf darf sofort wieder suchen
             self._abschliessen(jetzt)
             raise Ablehnung(abbruch)
+        gefunden = [k for ids in treffer.values() for k in ids]
+        try:
+            videos = self._einzelheiten(gefunden)
+        except YouTubeFehler as fehler:
+            hinweise.append(fehler.satz)
+            for marke, _ in treffer:
+                self.ablage.suchstand(marke).grund = fehler.satz
+            if gefunden:                             # ohne ihre Einzelheiten ebenfalls kein Lauf
+                self.ablage.laeufe["durchsucht"] = 0
+                self._abschliessen(jetzt)
+                raise Ablehnung(fehler.satz) from None
+            videos = {}
+        else:
+            self.ablage.auffrischen(videos, jetzt)
         if treffer:
             self.ablage.lauf_beginnen(jetzt)
-        self._uebernehmen(profile, treffer, jetzt)
+        self._uebernehmen(profile, treffer, videos, jetzt)
 
     def _durchsuchen(self, paare: list[tuple[str, Suchsatz]], seit: datetime,
                      anfang: float) -> tuple[Treffer, str | None]:
@@ -342,17 +356,22 @@ class Dienst:
             for _ in range(self._youtube.suchanfragen - vorher - 1):
                 self.ablage.zaehle_suche(marke, satz, zeit)
 
-    def _uebernehmen(self, profile: dict[str, Profil], treffer: Treffer, jetzt: datetime) -> None:
-        """Holt Einzelheiten zu Treffern und bekannten Funden, frischt diese auf und legt die neuen Kandidaten an."""
-        bekannte = [k for funde in self.ablage.funde.values() for k, f in funde.items() if f.video]
-        try:
-            videos = self._youtube.einzelheiten([*bekannte, *(k for ids in treffer.values() for k in ids)])
-        except YouTubeFehler as fehler:
-            self.ablage.laeufe["hinweise"].append(fehler.satz)
-            for marke, _ in treffer:
-                self.ablage.suchstand(marke).grund = fehler.satz
-            return
-        self.ablage.auffrischen(videos, jetzt)
+    def _einzelheiten(self, gefunden: list[str]) -> dict[str, Video]:
+        """Einzelheiten zu Gefundenem und allen bekannten Funden mit Video.
+
+        Eine leere Antwort auf mehrere Kennungen gilt als gescheitert: Dass alle zugleich verschwunden sind, ist
+        unwahrscheinlicher als eine Stoerung, und geglaubt naehme sie jeden Fund samt Auswahl mit.
+        """
+        ids = {k: None for funde in self.ablage.funde.values() for k, f in funde.items() if f.video}
+        ids.update(dict.fromkeys(gefunden))
+        videos = self._youtube.einzelheiten(list(ids))
+        if len(ids) > 1 and not videos:
+            raise YouTubeFehler("unerwartet")
+        return videos
+
+    def _uebernehmen(self, profile: dict[str, Profil], treffer: Treffer, videos: dict[str, Video],
+                     jetzt: datetime) -> None:
+        """Schreibt den Stand der durchsuchten Marken fort und legt ihre neuen Kandidaten an."""
         for marke, p in profile.items():
             je_satz = {satz: [videos[k] for k in treffer[marke, satz]
                               if k in videos and brauchbar(videos[k], satz.sprache)]

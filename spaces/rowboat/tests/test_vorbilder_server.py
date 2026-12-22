@@ -448,16 +448,62 @@ def test_zeitgrenze(d):
 
 
 def test_einzelheiten_scheitern(d):
+    """Kein Lauf: Alte Angaben bleiben, der naechste Aufruf sucht sofort wieder, gezaehlt ist trotzdem."""
     d.vorschlagen("a")
+    begonnen = d.zustand()["laeufe"]["begonnen_am"]
     d.uhr.vor(hours=10)
     d.netz.finde("Rad im Winter", "neu")
     d.netz.videos["a"] = video("a", aufrufe=99_000)
     d.netz.stoerung["videos"] = [500]
-    antwort = d.suchen()
-    assert antwort == {"marken": [], "hinweise": ["YouTube war nicht erreichbar."]}
+    satz = "YouTube war nicht erreichbar."
+    assert d.suchen() == {"fehler": satz}
     seite = d.seite()
-    assert "YouTube war nicht erreichbar." in seite and "Letzte Suche: 22.12.2026, 17:03" in seite
-    assert "Stand 22.12., 17:03: 50.000 Aufrufe" in seite
+    assert satz in seite and "Letzte Suche: 22.12.2026, 17:03" in seite and "Stand 22.12., 17:03: 50.000 Aufrufe" in seite
+    assert d.zustand()["laeufe"]["begonnen_am"] == begonnen and d.zaehler() == 4
+    assert d.eintragen([])["satz"] == satz           # behauptet keine Suche
+    d.netz.stoerung.clear()
+    assert kennungen(d.suchen()) == ["neu"] and d.zaehler() == 6
+    assert satz not in d.seite() and "99.000 Aufrufe" in d.seite()
+
+
+def test_leere_einzelheiten_gelten_als_gescheitert(d):
+    """Eine leere, gueltige Antwort auf mehrere Kennungen nimmt keinen Fund und keine Auswahl mit."""
+    d.vorschlagen("a", "c")
+    d.waehlen("radhaus", 1, "den Einstieg")
+    roh, funde = d.auswahl().read_bytes(), d.zustand()["funde"]
+    d.uhr.vor(hours=10)
+    videos, d.netz.videos = d.netz.videos, {}
+    satz = "YouTube hat unerwartet geantwortet."
+    assert d.suchen() == {"fehler": satz} and satz in d.seite()
+    assert d.zustand()["funde"] == funde and funde["radhaus"]["a"]["stand"] == "ausgewaehlt"
+    assert d.auswahl().read_bytes() == roh and "## Nr. 1 " in d.seite()
+    d.netz.videos = videos
+    assert "fehler" not in d.suchen() and len(d.netz.gesucht) == 6
+
+
+def test_leeres_auffrischen_ohne_neue_treffer(d):
+    """Die Suchen fanden nichts: Der Lauf zaehlt, nur die Zahlen der bekannten Funde bleiben alt."""
+    d.vorschlagen("a", "c")
+    d.waehlen("radhaus", 1)
+    d.uhr.vor(hours=10)
+    d.netz.treffer.clear()
+    d.netz.videos.clear()
+    satz = "YouTube hat unerwartet geantwortet."
+    assert d.suchen() == {"marken": [], "hinweise": [satz]} and satz in d.seite()
+    assert d.zustand()["laeufe"]["begonnen_am"] == d.uhr.iso()
+    assert "Letzte Suche: 23.12.2026, 03:34 · 0 neue Funde · 2 Themen durchsucht" in d.seite()
+    assert d.auswahl().exists() and "## Nr. 1 " in d.seite() and "## Nr. 2 " in d.seite()
+
+
+def test_einzige_gefragte_kennung_darf_fehlen(d):
+    d.vorschlagen("a")
+    d.waehlen("radhaus", 1)
+    d.uhr.vor(hours=10)
+    d.netz.finde("Rad im Winter", "a")
+    d.netz.finde("bike repair", "a")                 # zweimal gefunden und bekannt, gefragt wird nach einer
+    d.netz.videos.clear()
+    assert d.suchen() == {"marken": [], "hinweise": []}
+    assert "a" not in d.zustand()["funde"]["radhaus"] and not d.auswahl().exists()
 
 
 # --- Marken und Profile ---------------------------------------------------------------------------------------
