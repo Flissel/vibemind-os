@@ -293,7 +293,7 @@ def test_mehrere_skills_der_art_enden_ohne_pruefung(tmp_path: Path, ablage: Path
     for name in ("eins", "zwei"):
         skill_kopieren(ablage, name, mandant="firma-a", stand=FREI, art="art-a", bild_fuer=OHNE_BILD)
     attrappe = Attrappe(ablage)
-    with pytest.raises(LaufFehler, match="Zur Art art-a passen mehrere Skills: eins, zwei"):
+    with pytest.raises(LaufFehler, match="Skills: eins, zwei. Bitte im Auftrag einen Skill nennen"):
         vorbereiten(lauf_anlegen(tmp_path, monkeypatch, art="art-a"), attrappe.bausteine())
     assert attrappe.proben() == []
 
@@ -452,6 +452,17 @@ def test_figur(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     vorbereiten(lauf, Attrappe(setup=SETUP | {"hinweise": ["figur_nicht_mehr_erlaubt"]}).bausteine())
     assert "Die gewählte Figur ist nicht mehr freigegeben, das Video läuft ohne Figur." in vorgaben(lauf)["hinweise"]
+
+
+def test_unbekannter_hinweis_des_setups_steht_im_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                    caplog: pytest.LogCaptureFixture) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch)
+    setup = SETUP | {"hinweise": ["skill_nicht_gemeldet", "ganz_neu"], "stimme": "geheim"}
+    with caplog.at_level("WARNING", logger=modul.__name__):
+        vorbereiten(lauf, Attrappe(setup=setup).bausteine())
+    [zeile] = [eintrag.getMessage() for eintrag in caplog.records if eintrag.name == modul.__name__]
+    assert "ganz_neu" in zeile and "skill_nicht_gemeldet" not in zeile and "geheim" not in zeile
+    assert not any("ganz_neu" in satz for satz in vorgaben(lauf)["hinweise"])
 
 
 def test_stimme_nur_mit_einstellung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -642,6 +653,89 @@ def test_aenderung_nach_der_gliederung_haelt(tmp_path: Path, ablage: Path, monke
     assert GEAENDERT == "Skill oder Marke haben sich seit Beginn des Laufs geändert. Bitte einen neuen Lauf anlegen."
     assert (lauf.ordner / "vorgaben.json").read_bytes() == vorher
     assert attrappe.proben() == []                     # ein Lauf, der ohnehin haelt, kostet keine Bildpruefung
+
+
+def _ungeprueft(ablage: Path, name: str, **felder: Any) -> None:
+    skill_kopieren(ablage, name, mandant="firma-a", stand=FREI, bild_fuer=OHNE_BILD, **felder)
+
+
+def _zweiter_standard(ablage: Path) -> dict:
+    _ungeprueft(ablage, "zweiter")
+    return {"skills": {"erklaervideo": "zweiter"}}
+
+
+def _foliensatz_dazu(ablage: Path) -> dict:
+    _ungeprueft(ablage, "folien-a")
+    return {"foliensatz": "folien-a"}
+
+
+def _muster_dazu(ablage: Path) -> dict:
+    """Ein Muster nennt jetzt einen anderen Skill, und der ist nicht einmal nutzbar."""
+    skill_kopieren(ablage, "roh", mandant="firma-a")
+    zuordnung_ablegen(ablage, muster=[{"muster": "*", "skill": "roh", "mandanten": ["firma-a"]}])
+    return {}
+
+
+@pytest.mark.parametrize("aendern", [_zweiter_standard, _foliensatz_dazu, _muster_dazu])
+@pytest.mark.parametrize("probe_satz", [None, "Probe-Folie zahl-v1: Text läuft über."])
+def test_andere_auswahl_nach_der_gliederung_haelt_vor_der_bildpruefung(
+        tmp_path: Path, ablage: Path, monkeypatch: pytest.MonkeyPatch, aendern: Any, probe_satz: str | None) -> None:
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, marke=MARKE)
+    setup = SETUP | {"skills": {"erklaervideo": "erklaer-a"}}
+    lauf = lauf_anlegen(tmp_path, monkeypatch)
+    vorbereiten(lauf, Attrappe(ablage, setup=setup).bausteine())
+    gliederung_annehmen(lauf)
+    attrappe = Attrappe(ablage, setup=setup | aendern(ablage), probe_satz=probe_satz)
+    with pytest.raises(LaufFehler) as fehler:
+        vorbereiten(lauf, attrappe.bausteine())
+    assert str(fehler.value) == GEAENDERT and attrappe.proben() == []
+
+
+def test_zweiter_skill_der_art_nach_der_gliederung_haelt(tmp_path: Path, ablage: Path,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, art="art-a", marke=MARKE)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, art="art-a")
+    attrappe = Attrappe(ablage)
+    vorbereiten(lauf, attrappe.bausteine())
+    gliederung_annehmen(lauf)
+    _ungeprueft(ablage, "zweiter", art="art-a")
+    with pytest.raises(LaufFehler) as fehler:
+        vorbereiten(lauf, attrappe.bausteine())
+    assert str(fehler.value) == GEAENDERT and attrappe.proben() == []
+
+
+@pytest.mark.parametrize("mit_bild", [True, False])
+def test_zurueckgenommene_freigabe_macht_den_lauf_nicht_zur_probe(tmp_path: Path, ablage: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch,
+                                                                  mit_bild: bool) -> None:
+    ordner = skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, marke=MARKE)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="erklaer-a", auch_entwurf=True)
+    attrappe = Attrappe(ablage)
+    vorbereiten(lauf, attrappe.bausteine())
+    gliederung_annehmen(lauf)
+    (ablage / "freigaben.json").unlink()
+    if not mit_bild:
+        bild_bestanden(ordner, mandanten=("firma-a",), marke=MARKE | {"akzent": "#0B7A4B"})
+    with pytest.raises(LaufFehler) as fehler:
+        vorbereiten(lauf, attrappe.bausteine())
+    assert str(fehler.value) == GEAENDERT and attrappe.proben() == []
+    assert vorgaben(lauf)["probe"] is False
+    with pytest.raises(LaufFehler, match="nicht freigegeben"):
+        skill_des_laufs(lauf)
+
+
+def test_probe_bleibt_probe_nach_einer_freigabe(tmp_path: Path, ablage: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    skill_kopieren(ablage, "roh", mandant="firma-a", marke=MARKE)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="roh", auch_entwurf=True)
+    vorbereiten(lauf, Attrappe(ablage).bausteine())
+    gliederung_annehmen(lauf)
+    freigabe_eintragen(ablage, "roh", "firma-a")
+    vorbereiten(lauf, Attrappe(ablage).bausteine())
+    vorbereiten(lauf, Attrappe(ablage).bausteine())
+    assert vorgaben(lauf)["probe"] is True
+    skill = skill_des_laufs(lauf)
+    assert skill is not None and skill.name == "roh"
 
 
 def test_material_bleibt_nach_der_gliederung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
