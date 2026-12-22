@@ -61,3 +61,8 @@ def saetze(text: str) -> list[str]:
             start = naechstes
     ergebnis += _kuerzen(text[start:].strip())
     return ergebnis
+
+
+def woerter(satz: str) -> list[str]:
+    """Satz -> Woerter am Leerraum; das Satzzeichen bleibt am Wort, weil der Untertitel es so zeigt."""
+    return satz.split()

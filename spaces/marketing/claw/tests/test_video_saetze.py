@@ -50,3 +50,8 @@ def test_ueberlanger_satz_ohne_komma_wird_am_leerzeichen_geteilt():
 def test_leerer_text_leere_liste():
     assert saetze("  ") == []
     assert saetze("") == []
+
+
+def test_woerter_trennt_am_leerraum_und_laesst_satzzeichen_am_wort():
+    from spaces.marketing.claw import video_saetze
+    assert video_saetze.woerter("Null Server, null Sorgen.") == ["Null", "Server,", "null", "Sorgen."]
