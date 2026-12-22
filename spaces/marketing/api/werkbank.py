@@ -1485,53 +1485,57 @@ def pult_wunsch_entwurf(aid: str, nr: int, payload: dict = Body(...), x_pult_key
 
 ANDERER_WUNSCH_SATZ = ("In Szene {nr} ist inzwischen ein anderer Wunsch gespeichert. Sieh ihn dir an und drück dann "
                        "noch einmal „Verbessern“.")
+BELEGT_SATZ = "Gerade wird an diesem Video gearbeitet. Bitte versuch es gleich noch einmal."
 _NR_MUSTER = re.compile(r"[1-9][0-9]{0,8}")
-_RAND = " \t\r\n"                            # so trimmt video_szene_wunsch_entwurf
-# Gespeicherter Wunsch wie in Migration 118 verglichen: Zeilenenden LF (unter Windows steht CRLF da), ohne Rand
-_WUNSCH_LF = r"btrim(replace(replace(wunsch_entwurf, E'\r\n', E'\n'), E'\r', E'\n'), E' \t\r\n')"
+
+
+class NichtVerbessert(HTTPException):
+    """409 von pult_verbessern. antwort: die Antwort der Datenbank ({grund, szenen}), fuer die Seite im selben
+    Prozess (daten.DatenFehler.antwort); ueber HTTP bleibt es beim Satz."""
+
+    def __init__(self, satz: str, antwort: dict):
+        super().__init__(409, satz)
+        self.antwort = antwort
 
 
 def _erwartet(wert: object) -> dict[str, str]:
-    """{Szenennummer: Wunsch} aus dem Body, in der Form von _WUNSCH_LF; sonst 422."""
+    """{Szenennummer: Wunsch} aus dem Body; fehlt es, {}. Sonst 422. Zeilenenden und Rand vereinheitlicht die Datenbank
+    auf beiden Seiten."""
+    if wert is None:
+        return {}
     if not isinstance(wert, dict) or not all(
             _NR_MUSTER.fullmatch(str(nr)) and isinstance(w, str) and len(w) <= WUNSCH_MAX and "\x00" not in w
             for nr, w in wert.items()):
         raise HTTPException(422, "erwartet muss je Szenennummer den Wunsch nennen")
-    return {str(nr): zeilen_lf(w).strip(_RAND) for nr, w in wert.items()}
-
-
-def _verbessern_sql(a: str, erwartet: dict[str, str] | None) -> str:
-    """Mit erwartet ruft dieselbe Anweisung video_verbessern nur, wenn genau diese Wuensche gespeichert sind; sonst ist
-    e NULL und anders die erste Szene, die abweicht. Als JSON behaelt erwartet auf dem Weg zu psql seine Zeilenenden."""
-    ruf = f"marketing.video_verbessern({lit(a)}::uuid)"
-    if erwartet is None:
-        return f"SELECT {ruf} AS e"
-    return (f"SELECT CASE WHEN v.nr IS NULL THEN {ruf} END AS e, v.nr AS anders FROM ("
-            f"SELECT min(coalesce(s.nr, w.nr)) AS nr FROM (SELECT nr, {_WUNSCH_LF} AS text FROM marketing.video_szenen "
-            f"WHERE auftrag = {lit(a)}::uuid) s FULL JOIN (SELECT key::int AS nr, value AS text "
-            f"FROM jsonb_each_text({_json(erwartet)})) w ON w.nr = s.nr "
-            f"WHERE coalesce(s.text, '') <> coalesce(w.text, '')) v")
+    return {str(nr): w for nr, w in wert.items()}
 
 
 @pult_router.post("/{aid}/verbessern")
 def pult_verbessern(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
     """{mandant, von, erwartet?}: alle Wunsch-Entwuerfe anwenden, danach beginnt eine neue Fassung ({szenen: n}).
     erwartet ({"nr": Wunsch}, "" fuer keinen): nur, wenn genau das gespeichert ist, sonst 409. Eine Szene, die darin
-    fehlt, darf keinen Wunsch haben."""
+    fehlt, darf keinen Wunsch haben; ohne erwartet also keine. Verglichen wird in der Datenbank unter ihrer Sperre
+    (video_verbessern_gesehen, 118). Ist das Video belegt, wartet sie bis zu 5 Sekunden, dann 409."""
     _schluessel(x_pult_key)
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
-    erwartet = None if payload.get("erwartet") is None else _erwartet(payload["erwartet"])
+    erwartet = _erwartet(payload.get("erwartet"))
     _pult_werk(a, mandant)
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
-    zeile = _schreiben(lambda: _verbessern_sql(a, erwartet))
-    if zeile.get("anders") is not None:
-        raise HTTPException(409, ANDERER_WUNSCH_SATZ.format(nr=zeile["anders"]))
-    erg = zeile.get("e")
-    if not isinstance(erg, dict) or erg.get("ok") is not True:
-        raise HTTPException(409, "Das Video kann gerade nicht verbessert werden")
+    # als JSON behaelt erwartet auf dem Weg zu psql seine Zeilenenden
+    erg = _schreiben(lambda: f"SELECT marketing.video_verbessern_gesehen({lit(a)}::uuid, {_json(erwartet)}) AS e"
+                     ).get("e")
+    erg = erg if isinstance(erg, dict) else {}
     szenen = erg.get("szenen")
+    if erg.get("grund") == "geaendert" and szenen:
+        raise NichtVerbessert(ANDERER_WUNSCH_SATZ.format(nr=szenen[0]["nr"]), erg)
+    if erg.get("grund") == "belegt":
+        raise NichtVerbessert(BELEGT_SATZ, erg)
+    if erg.get("grund") == "zu":
+        raise HTTPException(409, BEENDET_SATZ)
+    if erg.get("ok") is not True:
+        raise HTTPException(503, _NICHT_ERREICHBAR)
     return {"szenen": szenen if isinstance(szenen, int) and not isinstance(szenen, bool) else 0}
 
 

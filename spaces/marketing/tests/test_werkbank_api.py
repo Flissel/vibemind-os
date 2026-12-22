@@ -879,7 +879,7 @@ def test_nur_funktionsaufrufe_kein_insert_update_delete(db, c, monkeypatch):
     assert not any(re.search(r"\bWITH\b", s) for s in db.sql)
     funktionen = [s for s in db.sql if s.startswith("SELECT marketing.video_") or s.startswith("SELECT auftrag.")]
     assert len(funktionen) >= 19                       # die Schreibwege laufen wirklich ueber Funktionen
-    for neu in ("video_selbst_entscheiden(", "video_szene_wunsch_entwurf(", "video_verbessern(", "video_ganz_neu(",
+    for neu in ("video_selbst_entscheiden(", "video_szene_wunsch_entwurf(", "video_verbessern_gesehen(", "video_ganz_neu(",
                 "video_an_sales(", "video_szene_ton_neu(", "video_werk_stimme_setzen(", "video_szene_stimme_setzen(",
                 "video_abnahme_merken(", "video_vorgemerkt_anwenden(", "video_wuensche_eintragen(",
                 "video_ton_vormerken("):
@@ -1108,24 +1108,31 @@ def test_verbessern_liefert_szenenzahl(db, c):
     r = c.post(f"{PW}/{AID}/verbessern", json=BODY, headers=P)
     assert r.status_code == 200 and r.json() == {"szenen": 3}
     assert db.sql[1] == f"SELECT marketing._video_gesendet('{AID}'::uuid) AS gesendet"
-    assert db.sql[2] == f"SELECT marketing.video_verbessern('{AID}'::uuid) AS e"
-    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"e": {"ok": False}}]]
-    r = c.post(f"{PW}/{AID}/verbessern", json=BODY, headers=P)
-    assert r.status_code == 409 and r.json()["detail"] == "Das Video kann gerade nicht verbessert werden"
+    # ohne erwartet zaehlt {}: nur, wenn kein Wunsch gespeichert ist
+    assert db.sql[2] == f"SELECT marketing.video_verbessern_gesehen('{AID}'::uuid, '{{}}'::jsonb) AS e"
 
 
-def test_verbessern_mit_erwartet_vergleicht_in_derselben_anweisung(db, c):
-    """erwartet: Wunsch je Szene, der gespeichert sein muss. Verglichen und angewendet wird in EINER Anweisung."""
-    pfad, erwartet = f"{PW}/{AID}/verbessern", {"1": " A\r\nB\n", "2": ""}
-    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"e": {"ok": True, "szenen": 1}, "anders": None}]]
-    r = c.post(pfad, json={**BODY, "erwartet": erwartet}, headers=P)
+@pytest.mark.parametrize("antwort, status, satz", [
+    ({"ok": False, "grund": "geaendert", "szenen": [{"nr": 2, "wunsch": "x"}, {"nr": 4, "wunsch": None}]}, 409,
+     werkbank.ANDERER_WUNSCH_SATZ.format(nr=2)),
+    ({"ok": False, "grund": "belegt", "szenen": []}, 409,
+     "Gerade wird an diesem Video gearbeitet. Bitte versuch es gleich noch einmal."),
+    ({"ok": False, "grund": "zu", "szenen": []}, 409, werkbank.BEENDET_SATZ),
+    ({"ok": False}, 503, None), (None, 503, None)], ids=["geaendert", "belegt", "zu", "ohne_grund", "leer"])
+def test_verbessern_abgelehnt_nennt_den_grund(db, c, antwort, status, satz):
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"e": antwort}]]
+    r = c.post(f"{PW}/{AID}/verbessern", json={**BODY, "erwartet": {"1": "a"}}, headers=P)
+    assert r.status_code == status and (satz is None or r.json()["detail"] == satz)
+
+
+def test_verbessern_reicht_erwartet_an_die_datenbank(db, c):
+    """erwartet: Wunsch je Szene, der gespeichert sein muss. Verglichen wird in der Datenbank, unter ihrer Sperre."""
+    erwartet = {"1": " A\r\nB\n", "2": ""}
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"e": {"ok": True, "szenen": 1}}]]
+    r = c.post(f"{PW}/{AID}/verbessern", json={**BODY, "erwartet": erwartet}, headers=P)
     assert r.status_code == 200 and r.json() == {"szenen": 1} and len(db.sql) == 3
-    sql = db.sql[2]
-    assert sql.count("marketing.video_verbessern(") == 1 and "marketing.video_szenen" in sql
-    assert _db._sql_literal(json.dumps({"1": "A\nB", "2": ""})) in sql and "\n" not in sql      # LF, getrimmt
-    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"e": None, "anders": 2}]]
-    r = c.post(pfad, json={**BODY, "erwartet": erwartet}, headers=P)
-    assert r.status_code == 409 and r.json()["detail"] == werkbank.ANDERER_WUNSCH_SATZ.format(nr=2)
+    text = _db._sql_literal(json.dumps(erwartet))                  # Zeilenenden bleiben im JSON als \\r\\n stehen
+    assert db.sql[2] == f"SELECT marketing.video_verbessern_gesehen('{AID}'::uuid, {text}::jsonb) AS e"
 
 
 @pytest.mark.parametrize("erwartet", [[], "x", {"0": "a"}, {"x": "a"}, {"1": 5}, {"1": None}, {"1": "x" * 2001},

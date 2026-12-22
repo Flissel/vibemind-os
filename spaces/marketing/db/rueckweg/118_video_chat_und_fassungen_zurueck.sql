@@ -160,6 +160,8 @@ DROP FUNCTION IF EXISTS marketing._video_szene_ton_weg();
 DROP FUNCTION IF EXISTS marketing.video_wuensche_eintragen(uuid, int[], text, boolean, text);
 DROP FUNCTION IF EXISTS marketing.video_ton_vormerken(uuid, int[], boolean);
 DROP FUNCTION IF EXISTS marketing.video_vorgemerkt_anwenden(uuid, text);
+DROP FUNCTION IF EXISTS marketing.video_verbessern_gesehen(uuid, jsonb);
+DROP FUNCTION IF EXISTS marketing._video_ganz_sperren(uuid);
 DROP FUNCTION IF EXISTS marketing.video_vorgemerkt(uuid);
 DROP FUNCTION IF EXISTS marketing.video_fassungen(uuid);
 DROP FUNCTION IF EXISTS marketing.video_abnahme_merken(uuid);

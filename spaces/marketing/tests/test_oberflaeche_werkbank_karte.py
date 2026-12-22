@@ -15,7 +15,7 @@ from spaces.marketing.api import oberflaeche
 from spaces.marketing.api import werkbank as werkbank_api
 from spaces.marketing.api.oberflaeche import daten, huelle, werkbank_abgabe, werkbank_karte, werkbank_pruefen
 from spaces.marketing.tests.test_chat_werkbank import _chat, werk  # noqa: F401 (Fixture werk)
-from spaces.marketing.tests.test_migration_118 import _OHNE_PG, pg  # noqa: F401 (Fixture pg)
+from spaces.marketing.tests.test_migration_118 import _OHNE_PG, _Sitzung, _warte_bis, pg  # noqa: F401 (Fixture pg)
 from spaces.marketing.tests.test_oberflaeche_werkbank import (  # noqa: F401 (Fixtures a, c)
     AID, C, FREMD, H, KEY, _get, _post, a, c)
 
@@ -86,6 +86,9 @@ def test_karte_nur_auf_der_pruefseite_eines_offenen_videos(c, k):
         assert "chat-karte" not in _get(c, SEITE).text, stand
     k.stand, k.gesendet = "werkbank", True
     assert "chat-karte" not in _get(c, SEITE).text
+    k.gesendet, k.werk = False, {}                            # der Auftrag steht in der Liste, hat aber noch kein Werk
+    t = _get(c, SEITE)
+    assert t.status_code == 200 and "chat-karte" not in t.text
 
 
 def test_stil_karte_rollt_in_sich_und_das_chatfenster_weicht():
@@ -359,11 +362,47 @@ def test_verbessern_nach_abgelehntem_speichern(c, a):  # noqa: F811
     assert a.von("werk_verbessern") == [("alpha", AID, {1: "", 2: "länger", 3: ""})]
 
 
-def test_verbessern_zweiter_vergleich_zeigt_den_satz(c, a):  # noqa: F811
+def test_verbessern_zweiter_vergleich_zeigt_die_szenen_in_der_sprache_der_seite(c, a):  # noqa: F811
+    """Was die Datenbank unter ihrer Sperre fand: je Szene der neue Wunsch, der getippte zum Kopieren. Ist der erwartete
+    Wunsch weg, hat sich die Szene geaendert."""
     _drei(a)
-    a.fehler["werk_verbessern"] = daten.DatenFehler("abgelehnt", ANDERER.format(nr=1), 409)
-    r = _post(c, VERBESSERN, _geladen(c))
-    assert r.status_code == 409 and ANDERER.format(nr=1) in r.text and "neu gebaut" not in r.text
+    a.fehler["werk_verbessern"] = daten.DatenFehler("abgelehnt", ANDERER.format(nr=1), 409, {
+        "ok": False, "grund": "geaendert",
+        "szenen": [{"nr": 1, "wunsch": "neu " + BOESE}, {"nr": 2, "wunsch": None}, {"nr": 3, "wunsch": "dazu"}]})
+    form = {**_geladen(c), "w-1": "ruhiger", "w-2": "länger"}
+    r = _post(c, VERBESSERN, form)
+    assert r.status_code == 409 and "neu gebaut" not in r.text and "Das ganze Video" not in r.text
+    t = r.text
+    assert ANDERER.format(nr=1) in t and ANDERER.format(nr=3) in t and ANDERER.format(nr=2) not in t
+    assert html.escape("neu " + BOESE) in t and "<b>" not in t and ">dazu</textarea>" in t
+    assert ">ruhiger</textarea>" in t and ">länger</textarea>" in t and "hat sich inzwischen geändert" in t
+    en = c.post(VERBESSERN, headers=EN, data={"csrf": huelle.csrf_marke(), **form}, follow_redirects=False).text
+    assert "Scene 1 now has a different saved wish." in en and "Scene 3 now has a different saved wish." in en
+    assert "In Szene" not in en
+
+
+def test_verbessern_belegt_in_der_sprache_der_seite(c, a):  # noqa: F811
+    _drei(a)
+    a.fehler["werk_verbessern"] = daten.DatenFehler("abgelehnt", BELEGT, 409, {"ok": False, "grund": "belegt"})
+    form = _geladen(c)
+    r = _post(c, VERBESSERN, form)
+    assert r.status_code == 409 and r.text.count(BELEGT) == 1 and "neu gebaut" not in r.text
+    assert "Inzwischen anders entschieden" not in r.text
+    en = c.post(VERBESSERN, headers=EN, data={"csrf": huelle.csrf_marke(), **form}, follow_redirects=False)
+    assert en.status_code == 409 and BELEGT not in en.text and "This video is being worked on right now." in en.text
+
+
+def test_zurueckgehaltenes_leeren_hat_einen_eigenen_satz(c, a):  # noqa: F811
+    _drei(a)
+    form = _geladen(c)
+    a.werk["szenen"][0]["wunsch_entwurf"] = "aus dem Chat"
+    r = _post(c, VERBESSERN, {**form, "w-2": "", "w-3": "heller"})
+    assert r.status_code == 409 and not a.schreibend()
+    zwei, drei = (r.text.split(f"<h2>Szene {nr}</h2>")[1].split("</section>")[0] for nr in (2, 3))
+    assert "Der Wunsch ist noch nicht gelöscht." in zwei and "Noch nicht gespeichert." not in zwei
+    assert "Noch nicht gespeichert." in drei and "gelöscht" not in drei
+    en = c.post(VERBESSERN, headers=EN, data={"csrf": huelle.csrf_marke(), **form, "w-2": ""}, follow_redirects=False)
+    assert "The wish has not been deleted yet." in en.text
 
 
 def test_erwartet_nimmt_den_gespeicherten_text_woertlich():
@@ -388,6 +427,7 @@ def test_texte_de_und_en_vollstaendig():
                  "Something has changed in the meantime. Please check the card again."):
         assert satz in en.values(), satz
     assert werkbank_pruefen.TEXTE["de"]["e_ungesehen"] == ANDERER == werkbank_api.ANDERER_WUNSCH_SATZ
+    assert werkbank_pruefen.TEXTE["de"]["e_belegt"] == BELEGT == werkbank_api.BELEGT_SATZ
 
 
 # --- Von der Seite bis ins Wegwerf-Postgres ----------------------------------------------------------------------
@@ -434,7 +474,7 @@ def test_verbessern_mehrzeilig_ueber_windows(cs, seite, werk, pg, getippt):  # n
 
 @_OHNE_PG
 def test_verbessern_vergleicht_beim_anwenden_noch_einmal(cs, seite, werk, pg, monkeypatch):  # noqa: F811
-    """Der Chat traegt ein, nachdem die Abgabe frisch gelesen hat: dieselbe Anweisung merkt es, nichts entsteht neu."""
+    """Der Chat traegt ein, nachdem die Abgabe frisch gelesen hat: die Datenbank merkt es, nichts entsteht neu."""
     form = {**_geladen(cs, seite, FIRMA_A), "w-1": "ruhiger"}
     echt = daten.werk_verbessern
 
@@ -450,6 +490,30 @@ def test_verbessern_vergleicht_beim_anwenden_noch_einmal(cs, seite, werk, pg, mo
     r = _ab(cs, f"{seite}/verbessern", _geladen(cs, seite, FIRMA_A))
     assert r.status_code == 303 and r.headers["location"].endswith("&n=2")
     assert _staende(pg, werk) == "geplant,geplant,fertig"
+
+
+@_OHNE_PG
+def test_verbessern_nimmt_nichts_mit_was_beim_warten_dazukommt(cs, seite, werk, pg, monkeypatch):  # noqa: F811
+    """Das Werk ist gesperrt, "Verbessern" wartet darauf; dabei traegt der Chat einen Wunsch zu Szene 2 ein."""
+    form = {**_geladen(cs, seite, FIRMA_A), "w-1": "ruhiger"}
+    echt, andere = daten.werk_verbessern, []
+
+    def gesperrt(*werte):
+        andere.append(_Sitzung(pg, "BEGIN;\n"
+                               f"SELECT 1 FROM marketing.video_werke WHERE auftrag = '{werk}' FOR UPDATE;\n"
+                               "SELECT pg_sleep(3);\nSELECT 'erst=' || (marketing.video_wuensche_eintragen("
+                               f"'{werk}', '{{2}}', 'aus dem Chat', false, NULL)->>'ok');\nCOMMIT;\n"))
+        _warte_bis(pg, andere[0], 1, "query LIKE 'SELECT pg_sleep(%'")
+        return echt(*werte)
+    monkeypatch.setattr(daten, "werk_verbessern", gesperrt)
+    try:
+        r = _ab(cs, f"{seite}/verbessern", form)
+    finally:
+        for s in andere:
+            s.join(60)
+    assert "erst=true" in andere[0].aus, andere[0].aus
+    assert r.status_code == 409 and ANDERER.format(nr=2) in r.text and ">aus dem Chat</textarea>" in r.text
+    assert _staende(pg, werk) == "fertig,fertig,fertig"
 
 
 @_OHNE_PG

@@ -9,7 +9,9 @@
 --   2) video_szenen.ton_vorgemerkt: Vermerk "Nur Ton neu" an einer fertigen Szene. Er loest nichts aus und faellt weg,
 --      sobald die Szene nicht mehr fertig ist (Trigger).
 --   3) video_wuensche_eintragen, video_ton_vormerken: fuer mehrere Szenen, alle oder keine.
---   4) video_vorgemerkt (lesen, mit Marke des Gezeigten), video_vorgemerkt_anwenden (nur, wenn die Marke noch passt).
+--   4) video_vorgemerkt (lesen, mit Marke des Gezeigten), video_vorgemerkt_anwenden (nur, wenn die Marke noch passt),
+--      video_verbessern_gesehen ("Verbessern" auf der Pruefseite: nur, wenn genau die gezeigten Wuensche gespeichert
+--      sind). Beide sperren zuerst ueber _video_ganz_sperren und vergleichen erst dann.
 --   5) video_fassungen (lesen) und video_abnahme_merken (nach "Fertig, an Sales").
 --   6) pult_mandant_loeschen: Rumpf aus 117 woertlich plus das Loeschen der Fassungen direkt vor dem der Szenen.
 -- Ablehnungen kommen als {"ok": false, "grund": ...} zurueck, dann ist nichts geschrieben.
@@ -221,25 +223,16 @@ LANGUAGE sql STABLE AS $$
      GROUP BY w.auftrag;
 $$;
 
--- Das Ja des Betreibers: alles Vorgemerkte anwenden, aber nur, wenn p_marke noch zu dem passt, was jetzt vorgemerkt ist
--- (video_vorgemerkt). Mit Wuenschen laeuft video_verbessern, danach video_szene_ton_neu fuer die Szenen, die nur den
--- Vermerk tragen (bei Wunsch und Vermerk zaehlt der Wunsch, neu gesprochen wird die Szene ohnehin).
--- {"ok": true, "szenen": n}; {"ok": false, "grund": zu | leer | geaendert (die Marke passt nicht) | belegt}. Scheitert
--- danach ein Teil: RAISE, und nichts ist angewendet.
+-- Das ganze Video sperren, bevor verglichen und angewendet wird. NULL: gesperrt bis zum Ende der Transaktion, und das
+-- Video laesst sich noch aendern; sonst der Grund: belegt | zu (kein Werk, beendet oder gesendet).
 -- Gesperrt werden die lebenden Vorschlaege, das Werk, alle Szenen nach nr und der Auftrag (wie video_ganz_neu); alle
 -- Szenen, damit zwischen Vergleich und Anwenden kein weiterer Wunsch dazukommt. Die Reihenfolge allein genuegt nicht:
 -- video_szene_ton_neu und der Arbeiter halten schon die Szene, wenn sie das Werk brauchen, video_verbessern umgekehrt.
 -- Darum NOWAIT: ist etwas belegt, gibt der innere Block alles wieder frei und versucht es neu, 5 Sekunden lang;
--- danach belegt: am Video wird gerade gearbeitet, dieselbe Marke kann gleich noch gelten.
-CREATE OR REPLACE FUNCTION marketing.video_vorgemerkt_anwenden(p_auftrag uuid, p_marke text) RETURNS jsonb
+-- danach belegt: am Video wird gerade gearbeitet, das Gezeigte kann gleich noch gelten.
+CREATE OR REPLACE FUNCTION marketing._video_ganz_sperren(p_auftrag uuid) RETURNS text
 LANGUAGE plpgsql AS $$
-DECLARE
-    v_bis timestamptz := clock_timestamp() + interval '5 seconds';
-    v_da jsonb;
-    v_ton uuid[];
-    v_r jsonb;
-    v_n int := 0;
-    v_s record;
+DECLARE v_bis timestamptz := clock_timestamp() + interval '5 seconds';
 BEGIN
     LOOP
         BEGIN
@@ -251,18 +244,36 @@ BEGIN
             PERFORM 1 FROM marketing.video_vorschlaege
               WHERE auftrag = p_auftrag AND stand IN ('wartend', 'offen') FOR UPDATE NOWAIT;
             PERFORM 1 FROM auftrag.auftraege WHERE id = p_auftrag FOR UPDATE NOWAIT;
-            EXIT;
+            EXIT;      -- regulaer verlassen: die Sperren bleiben
         EXCEPTION WHEN lock_not_available THEN
-            IF clock_timestamp() > v_bis THEN RETURN jsonb_build_object('ok', false, 'grund', 'belegt'); END IF;
+            IF clock_timestamp() > v_bis THEN RETURN 'belegt'; END IF;
             PERFORM pg_sleep(0.1);
         END;
     END LOOP;
+    IF NOT EXISTS (SELECT 1 FROM marketing.video_werke w JOIN auftrag.auftraege a ON a.id = w.auftrag
+                    WHERE w.auftrag = p_auftrag AND a.art = 'video'
+                      AND a.stand IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe'))
+       OR marketing._video_gesendet(p_auftrag) THEN RETURN 'zu'; END IF;
+    RETURN NULL;
+END $$;
 
+-- Das Ja des Betreibers: alles Vorgemerkte anwenden, aber nur, wenn p_marke noch zu dem passt, was jetzt vorgemerkt ist
+-- (video_vorgemerkt). Mit Wuenschen laeuft video_verbessern, danach video_szene_ton_neu fuer die Szenen, die nur den
+-- Vermerk tragen (bei Wunsch und Vermerk zaehlt der Wunsch, neu gesprochen wird die Szene ohnehin).
+-- {"ok": true, "szenen": n}; {"ok": false, "grund": zu | leer | geaendert (die Marke passt nicht) | belegt}. Scheitert
+-- danach ein Teil: RAISE, und nichts ist angewendet. Sperren: _video_ganz_sperren.
+CREATE OR REPLACE FUNCTION marketing.video_vorgemerkt_anwenden(p_auftrag uuid, p_marke text) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_grund text := marketing._video_ganz_sperren(p_auftrag);
+    v_da jsonb;
+    v_ton uuid[];
+    v_r jsonb;
+    v_n int := 0;
+    v_s record;
+BEGIN
+    IF v_grund IS NOT NULL THEN RETURN jsonb_build_object('ok', false, 'grund', v_grund); END IF;
     v_da := marketing.video_vorgemerkt(p_auftrag);
-    IF v_da IS NULL OR (v_da->>'gesendet')::boolean
-       OR NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = p_auftrag AND art = 'video'
-                         AND stand IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe')) THEN
-        RETURN jsonb_build_object('ok', false, 'grund', 'zu'); END IF;
     IF v_da->'szenen' = '[]' THEN RETURN jsonb_build_object('ok', false, 'grund', 'leer'); END IF;
     IF v_da->>'marke' IS DISTINCT FROM p_marke THEN
         RETURN jsonb_build_object('ok', false, 'grund', 'geaendert'); END IF;
@@ -281,6 +292,35 @@ BEGIN
         v_n := v_n + 1;
     END LOOP;
     RETURN jsonb_build_object('ok', true, 'szenen', v_n);
+END $$;
+
+-- "Verbessern" auf der Pruefseite: video_verbessern, aber nur, wenn genau die Wuensche gespeichert sind, die p_erwartet
+-- nennt ({"3": "Text"}; "" oder nicht genannt: kein Wunsch; NULL: gar keiner). Zeilenenden zaehlen als LF, der Rand
+-- wird getrimmt (wie video_wuensche_eintragen).
+-- {"ok": true, "szenen": n}; sonst {"ok": false, "grund", "szenen": [{nr, wunsch}]}, und nichts ist geschrieben:
+--   geaendert (szenen: wo etwas anderes gespeichert ist, mit dem gespeicherten Wunsch), zu, belegt.
+-- Sperren: _video_ganz_sperren; erst danach wird verglichen, ein beim Warten eingetragener Wunsch zaehlt also mit.
+CREATE OR REPLACE FUNCTION marketing.video_verbessern_gesehen(p_auftrag uuid, p_erwartet jsonb) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_grund text := marketing._video_ganz_sperren(p_auftrag);
+    v_falsch jsonb;
+    v_r jsonb;
+BEGIN
+    IF v_grund IS NOT NULL THEN
+        RETURN jsonb_build_object('ok', false, 'grund', v_grund, 'szenen', '[]'::jsonb); END IF;
+    SELECT jsonb_agg(jsonb_build_object('nr', nr, 'wunsch', nullif(da, '')) ORDER BY nr) INTO v_falsch
+      FROM (SELECT nr, coalesce(btrim(replace(replace(s.wunsch_entwurf, E'\r\n', E'\n'), E'\r', E'\n'),
+                                      E' \t\r\n'), '') AS da,
+                   coalesce(btrim(replace(replace(x.wunsch, E'\r\n', E'\n'), E'\r', E'\n'), E' \t\r\n'), '') AS soll
+              FROM (SELECT nr, wunsch_entwurf FROM marketing.video_szenen WHERE auftrag = p_auftrag) s
+              FULL JOIN (SELECT key::int AS nr, value AS wunsch FROM jsonb_each_text(p_erwartet)) x USING (nr)) v
+     WHERE da <> soll;
+    IF v_falsch IS NOT NULL THEN
+        RETURN jsonb_build_object('ok', false, 'grund', 'geaendert', 'szenen', v_falsch); END IF;
+    v_r := marketing.video_verbessern(p_auftrag);
+    IF NOT (v_r->>'ok')::boolean THEN RAISE EXCEPTION '118: Die Wuensche liessen sich nicht anwenden'; END IF;
+    RETURN v_r;
 END $$;
 
 -- 5) Alle Fassungen eines Werks, auch die von Szenen, die "Ganz neu" geloescht hat: Liste ganzer Zeilen nach nr und
@@ -312,7 +352,9 @@ REVOKE ALL ON FUNCTION marketing._video_szene_ton_weg() FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_wuensche_eintragen(uuid, int[], text, boolean, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_ton_vormerken(uuid, int[], boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_vorgemerkt(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing._video_ganz_sperren(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_vorgemerkt_anwenden(uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing.video_verbessern_gesehen(uuid, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_fassungen(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_abnahme_merken(uuid) FROM PUBLIC;
 

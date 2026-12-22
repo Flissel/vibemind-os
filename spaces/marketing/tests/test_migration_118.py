@@ -42,7 +42,9 @@ NEU = {
     "video_wuensche_eintragen": "marketing.video_wuensche_eintragen(uuid, int[], text, boolean, text)",
     "video_ton_vormerken": "marketing.video_ton_vormerken(uuid, int[], boolean)",
     "video_vorgemerkt": "marketing.video_vorgemerkt(uuid)",
+    "_video_ganz_sperren": "marketing._video_ganz_sperren(uuid)",
     "video_vorgemerkt_anwenden": "marketing.video_vorgemerkt_anwenden(uuid, text)",
+    "video_verbessern_gesehen": "marketing.video_verbessern_gesehen(uuid, jsonb)",
     "video_fassungen": "marketing.video_fassungen(uuid)",
     "video_abnahme_merken": "marketing.video_abnahme_merken(uuid)",
 }
@@ -173,6 +175,10 @@ LESEN = f"marketing.video_vorgemerkt({_a('w')})"
 def _anwenden(marke: str = f"{LESEN}->>'marke'") -> str:
     """Ohne marke: mit der Marke von jetzt."""
     return f"marketing.video_vorgemerkt_anwenden({_a('w')}, {marke})"
+
+
+def _gesehen(erwartet: dict | None, a: str = _a("w")) -> str:
+    return f"marketing.video_verbessern_gesehen({a}, {_q(None if erwartet is None else json.dumps(erwartet))}::jsonb)"
 
 
 def _s(nr: int) -> str:
@@ -482,9 +488,34 @@ def test_gesendet_lehnt_alles_ab(pg, ende, gesendet):
     _probe(pg, f"SELECT {_eintragen([1], 'a')}, {_vormerken([2])};\n"
            + f"UPDATE auftrag.auftraege SET {ende} WHERE id = {_a('w')};\n" + _merken("vor")
            + _ist(_eintragen([1], "b"), _abgelehnt("zu", [])) + _ist(_vormerken([1]), _abgelehnt("zu", []))
-           + _ist(_anwenden(), _abgelehnt("zu")) + _ist(f"{LESEN}->'gesendet'", gesendet)
+           + _ist(_anwenden(), _abgelehnt("zu")) + _ist(_gesehen({"1": "a"}), _abgelehnt("zu", []))
+           + _ist(f"{LESEN}->'gesendet'", gesendet)
            + _unveraendert("vor")
            + _ist(_vormerken([2], False), {"ok": True, "szenen": [{"nr": 2}]}), "zu")     # zuruecknehmen geht immer
+
+
+# --- Verbessern: nur, was die Seite zeigte ---------------------------------------------------------------------------
+
+@_OHNE_PG
+@pytest.mark.parametrize("erwartet, szenen", [
+    (None, [{"nr": 1, "wunsch": "A\nB"}]), ({}, [{"nr": 1, "wunsch": "A\nB"}]),
+    ({"1": "", "2": ""}, [{"nr": 1, "wunsch": "A\nB"}]), ({"1": "A B"}, [{"nr": 1, "wunsch": "A\nB"}]),
+    ({"1": "A\nB", "2": "c"}, [{"nr": 2, "wunsch": None}]),
+    ({"2": "c", "9": "d"}, [{"nr": 1, "wunsch": "A\nB"}, {"nr": 2, "wunsch": None}, {"nr": 9, "wunsch": None}]),
+], ids=["null", "nichts", "leer", "anders", "fehlt", "mehrere"])
+def test_gesehen_aendert_sonst_nichts(pg, erwartet, szenen):
+    _probe(pg, f"SELECT marketing.video_szene_wunsch_entwurf({_s(1)}, E'A\\r\\nB');\n" + _merken("vor")
+           + _ist(_gesehen(erwartet), _abgelehnt("geaendert", szenen)) + _unveraendert("vor"), "gesehen")
+
+
+@_OHNE_PG
+def test_gesehen_wendet_an_und_vergleicht_lf_und_getrimmt(pg):
+    """Gespeichert ist CRLF mit Rand, erwartet LF und umgekehrt. Ohne Wuensche laeuft Verbessern wie bisher (0)."""
+    _probe(pg, _ist(_gesehen({}), {"ok": True, "szenen": 0})
+           + f"UPDATE marketing.video_szenen SET wunsch_entwurf = E' A\\r\\nB\\n' WHERE id = {_s(1)};\n"
+           + f"UPDATE marketing.video_szenen SET wunsch_entwurf = E'C\\nD' WHERE id = {_s(2)};\n"
+           + _ist(_gesehen({"1": "A\nB", "2": "\tC\r\nD "}), {"ok": True, "szenen": 2})
+           + _ist(_feld(1, "stand"), "geplant") + _ist(_feld(2, "stand"), "geplant"), "gesehen")
 
 
 # --- Wettlaeufe -----------------------------------------------------------------------------------------------------
@@ -598,6 +629,63 @@ def test_anwenden_gibt_nach_fuenf_sekunden_auf(pg):
                            _WL_ANWENDEN + f"SELECT 'gleich=' || (stand = {_stand(_WL)}) FROM wl118;\n", sekunden=9)
     assert "erst=t" in erst, erst
     assert "dann=belegt" in dann and "gleich=true" in dann
+
+
+def _wl_gesehen(erwartet: dict) -> str:
+    return f"SELECT 'dann=' || {_gesehen(erwartet, _WL)}::text;\n"
+
+
+_WERK_GESPERRT = f"SELECT 1 FROM marketing.video_werke WHERE auftrag = {_WL} FOR UPDATE;\n"
+
+
+@_OHNE_PG
+def test_gesehen_nimmt_nichts_mit_was_beim_warten_dazukommt(pg):
+    """Das Werk ist gesperrt, "Verbessern" wartet mit dem Wunsch zu Szene 1; dabei traegt der Chat Szene 2 ein."""
+    dazu = f"marketing.video_wuensche_eintragen({_WL}, '{{2}}', 'aus dem Chat', false, NULL)"
+    erst, dann = _wettlauf(pg, "", _WERK_GESPERRT, f"({dazu}->>'ok')::boolean",
+                           _wl_gesehen({"1": "Heller", "2": ""})
+                           + f"SELECT 'geplant=' || count(*) FROM marketing.video_szenen WHERE auftrag = {_WL} "
+                             "AND stand = 'geplant';\n")
+    assert "erst=t" in erst, erst
+    assert 'dann={"ok": false, "grund": "geaendert", "szenen": [{"nr": 2, "wunsch": "aus dem Chat"}]}' in dann, dann
+    assert "geplant=0" in dann
+
+
+@_OHNE_PG
+@pytest.mark.parametrize("vorher, haelt, aktion, ergebnis", [
+    ("", _SZENE_GESPERRT, f"marketing.video_szene_ton_neu({_WL_S1})", '{"ok": true, "szenen": 1}'),
+    (f"SELECT marketing.video_szene_neu_mit_wunsch({_WL_S1}, 'Kuerzer');\n", _SZENE_GESPERRT,
+     f"marketing.video_szene_text_setzen({_WL_S1}, '{{\"sprechtext\": \"Zwei\"}}') IS NOT NULL",
+     '{"ok": true, "szenen": 1}'),
+    ("", _WERK_GESPERRT, f"(marketing.video_verbessern({_WL})->>'ok')::boolean",
+     '{"ok": false, "grund": "geaendert", "szenen": [{"nr": 1, "wunsch": null}]}'),
+], ids=["ton_neu", "arbeiter_schreibt_text", "verbessern"])
+def test_gesehen_verklemmt_nicht(pg, vorher, haelt, aktion, ergebnis):
+    """Wie test_anwenden_verklemmt_nicht: die andere Sitzung kommt durch, danach gilt der Vergleich mit dem neuen
+    Stand."""
+    erst, dann = _wettlauf(pg, vorher, haelt, aktion, _wl_gesehen({"1": "Heller"}))
+    assert "erst=t" in erst, erst
+    assert f"dann={ergebnis}" in dann, dann
+
+
+@_OHNE_PG
+def test_gesehen_gibt_nach_fuenf_sekunden_auf(pg):
+    erst, dann = _wettlauf(pg, "", _SZENE_GESPERRT, "true", _wl_gesehen({"1": "Heller"})
+                           + f"SELECT 'gleich=' || (stand = {_stand(_WL)}) FROM wl118;\n", sekunden=9)
+    assert "erst=t" in erst, erst
+    assert 'dann={"ok": false, "grund": "belegt", "szenen": []}' in dann and "gleich=true" in dann, dann
+
+
+@_OHNE_PG
+def test_sperren_gelten_ueber_die_hilfsfunktion_hinaus(pg):
+    """Der innere Block und die Hilfsfunktion sind zu Ende, Werk, Szenen und Auftrag bleiben bis zum COMMIT gesperrt."""
+    zeilen = {"werk": f"marketing.video_werke WHERE auftrag = {_WL}",
+              "szenen": f"marketing.video_szenen WHERE auftrag = {_WL}", "auftrag": f"auftrag.auftraege WHERE id = {_WL}"}
+    frei = "".join(f"SELECT '{name}=' || count(*) FROM (SELECT 1 FROM {wo} FOR UPDATE SKIP LOCKED) x;\n"
+                   for name, wo in zeilen.items())
+    erst, dann = _wettlauf(pg, "", f"SELECT marketing._video_ganz_sperren({_WL});\n", "true", frei)
+    assert "erst=t" in erst, erst
+    assert all(f"{name}=0" in dann for name in zeilen), dann
 
 
 @_OHNE_PG

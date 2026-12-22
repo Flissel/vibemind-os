@@ -117,6 +117,8 @@ TEXTE = {
         "e_ungesehen": "In Szene {nr} ist inzwischen ein anderer Wunsch gespeichert. Sieh ihn dir an und drück dann "
                        "noch einmal „Verbessern“.",
         "e_zurueckgehalten": "Noch nicht gespeichert.",
+        "e_nicht_geleert": "Der Wunsch ist noch nicht gelöscht.",
+        "e_belegt": "Gerade wird an diesem Video gearbeitet. Bitte versuch es gleich noch einmal.",
         "e_wunsch": "Dein Wunsch", "e_text": "Dein Text", "e_neu": "Gespeicherter Wunsch",
         # Nur Ton neu (15.12.)
         "ton_neu": "Nur Ton neu",
@@ -211,6 +213,8 @@ TEXTE = {
         "e_nicht_uebernommen": "Not taken over: your own text only counts with “Improve”.",
         "e_ungesehen": "Scene {nr} now has a different saved wish. Have a look and then press “Improve” again.",
         "e_zurueckgehalten": "Not saved yet.",
+        "e_nicht_geleert": "The wish has not been deleted yet.",
+        "e_belegt": "This video is being worked on right now. Please try again in a moment.",
         "e_wunsch": "Your wish", "e_text": "Your text", "e_neu": "Saved wish",
         "ton_neu": "Voice only, again",
         "ton_neu_satz": "Speaks the text of this scene again without changing it. This is a paid ElevenLabs call.",
@@ -1011,7 +1015,7 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     if zeile or werk:      # bekanntes Video (aid ist per _AID eine UUID): Bereich, Video und, falls da, sein Titel
         chat_titel = _chat_titel(eigen)
         k.chat = {"bereich": "werkbank", "werk": str(uuid.UUID(aid)), **({"titel": chat_titel} if chat_titel else {})}
-        if offen:
+        if offen and werk:     # ohne Werk gibt es nichts vorzumerken, karte.json antwortete 404
             from spaces.marketing.api.oberflaeche import werkbank_karte   # im Rumpf: das Modul bindet dieses hier ein
             k.chat_karte = werkbank_karte.karte_html(k, aid)
     meldung = meldung_text(k)
