@@ -239,7 +239,7 @@ def test_unbekannte_und_fehlende_angaben(lauf: Lauf) -> None:
     d, vorher = dienst(lauf), lauf.stand()
     fremd = {f"feld{i}": 1 for i in range(7)}
     assert abgelehnt(rufen(d, "konzept_abgeben", fremd)) == [
-        "Unbekannte Angabe: feld0, feld1, feld2, feld3, feld4.", "Es fehlt: konzept."]
+        "Unbekannte Angabe: feld0, feld1, feld2, feld3, feld4 und weitere.", "Es fehlt: konzept."]
     assert abgelehnt(rufen(d, "konzept_abgeben")) == ["Es fehlt: konzept."]
     assert abgelehnt(rufen(d, "konzept_abgeben", {"konzept": konzept_text(), "mandant": "firma-b"})) == [
         "Unbekannte Angabe: mandant."]
@@ -386,6 +386,13 @@ def test_was_nicht_gezeigt_wird_zaehlt_nicht(bilder_lauf: Lauf) -> None:
     assert stand["bilder_pruefer"] == [] and stand["szenen"][0]["bilder_gezeigt"] == 0
 
 
+def test_ohne_bilder_gilt_die_szene_nicht_als_gesehen(bilder_lauf: Lauf) -> None:
+    ergebnis = rufen(dienst(bilder_lauf, "pruefer", gemalt(0)), "bild_ansehen", {"nr": 1})
+    assert inhalt(ergebnis) == {"angehalten": "Von Szene 1 gibt es keine Bilder."}
+    stand = bilder_lauf.stand()
+    assert stand["bilder_pruefer"] == [] and stand["szenen"][0]["bilder_gezeigt"] == 0
+
+
 # --- ganzer Durchgang ------------------------------------------------------------------------------
 
 
@@ -452,6 +459,30 @@ def test_benachrichtigung_und_unbekannte_methode(lauf: Lauf) -> None:
     assert antwort is not None and antwort["id"] == 3 and antwort["error"]["code"] == -32601
 
 
+def test_ping(lauf: Lauf) -> None:
+    assert handle_message({"jsonrpc": "2.0", "id": 4, "method": "ping"}, dienst(lauf)) == {
+        "jsonrpc": "2.0", "id": 4, "result": {}}
+
+
+TIEF, RIESIG = "[" * 100_000 + "]" * 100_000, "9" * 5000        # beides gueltiges JSON, das json.loads nicht nimmt
+
+
+@pytest.mark.parametrize(("zeile", "nummer"), [
+    pytest.param('{"jsonrpc": "2.0", "id": 7, "params": {"arguments": %s}}' % TIEF, 7, id="vorn"),
+    pytest.param('{"params": {"id": 3, "nr": [%s, "\\"}"]}, "id" : "a-1"}' % RIESIG, "a-1", id="hinten, als Text"),
+    pytest.param('{"params": {"id": 3, "nr": %s}}' % RIESIG, None, id="nur innen"),
+    pytest.param('{"a": "\\"id\\": 4,", "b": "id", "c": %s}' % RIESIG, None, id="nur als Text"),
+    pytest.param('{"id": %s}' % RIESIG, None, id="selbst riesig"),
+    pytest.param('{"id": 1.5, "c": %s}' % RIESIG, None, id="Bruch"),
+    pytest.param('{"id": "%s", "c": %s}' % ("x" * 500, RIESIG), None, id="langer Text"),
+    pytest.param('{"id": {"id": 1}, "c": %s}' % RIESIG, None, id="Objekt"),
+])
+def test_unlesbare_anfrage_behaelt_ihre_nummer(lauf: Lauf, zeile: str, nummer: int | str | None) -> None:
+    """Sonst wartete Hermes bis zum Zeitlimit auf eine Antwort, die es nie zuordnen kann."""
+    assert server._beantworten(zeile.encode("utf-8") + b"\n", dienst(lauf)) == {
+        "jsonrpc": "2.0", "id": nummer, "error": {"code": -32700, "message": "parse error"}}
+
+
 def kind_umgebung(tmp_path: Path, lauf: Lauf | None, rolle: str) -> dict[str, str]:
     """Nichts vom Rechner ausser dem System selbst: Alle Ordner liegen unter ``tmp_path``."""
     daheim = tmp_path / "daheim"
@@ -493,8 +524,10 @@ def test_stdio_im_kindprozess(tmp_path: Path, lauf: Lauf) -> None:
     assert list((tmp_path / "daheim").iterdir()) == []
 
 
-def test_ungueltiger_start_im_kindprozess(tmp_path: Path, lauf: Lauf) -> None:
-    lief = kind(tmp_path, kind_umgebung(tmp_path, lauf, "betreiber"), b'{"id": 1, "method": "tools/list"}\n')
+@pytest.mark.parametrize("fehlt", [ROLLE_VAR, LAUF_VAR])
+def test_ungueltiger_start_im_kindprozess(tmp_path: Path, lauf: Lauf, fehlt: str) -> None:
+    umgebung = kind_umgebung(tmp_path, lauf, "regie") | {fehlt: "gibt es nicht"}
+    lief = kind(tmp_path, umgebung, b'{"id": 1, "method": "tools/list"}\n')
     assert (lief.returncode, lief.stdout) == (2, b"") and lief.stderr
 
 
@@ -502,31 +535,46 @@ def test_ungueltiger_start_im_kindprozess(tmp_path: Path, lauf: Lauf) -> None:
     ("", "lauf"), ("Regie", "lauf"), (None, "lauf"), ("regie", None), ("regie", ""), ("regie", "arbeit"),
     ("regie", "20261222-1800-abcd"),
 ])
-def test_ohne_rolle_oder_lauf_kein_start(lauf: Lauf, monkeypatch: pytest.MonkeyPatch,
-                                         capsysbinary: pytest.CaptureFixture[bytes], rolle: str | None,
-                                         ort: str | None) -> None:
+def test_ohne_rolle_oder_lauf_kein_dienst(lauf: Lauf, monkeypatch: pytest.MonkeyPatch, rolle: str | None,
+                                          ort: str | None) -> None:
     orte = {"lauf": str(lauf.ordner), "arbeit": str(lauf.ordner.parent)}
     for name, wert in ((ROLLE_VAR, rolle), (LAUF_VAR, ort and orte.get(ort, str(lauf.ordner.parent / ort)))):
         monkeypatch.delenv(name, raising=False)
         if wert is not None:
             monkeypatch.setenv(name, wert)
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b'{"id": 1, "method": "tools/list"}\n')))
-    assert server.main() == 2
-    assert capsysbinary.readouterr().out == b""
+    with pytest.raises(LaufFehler):
+        server._dienst_aus_umgebung()
 
 
-def test_fremde_ausgaben_landen_nicht_auf_stdout(bilder_lauf: Lauf, monkeypatch: pytest.MonkeyPatch,
-                                                capsysbinary: pytest.CaptureFixture[bytes]) -> None:
-    def geschwaetzig(*_: Any) -> list[Path]:
-        print("ein fremdes Modul druckt")
-        raise LaufFehler("Szene 1: Das Standbild fehlt.")
+# Laeuft im Kindprozess vor allem anderen: schreibt an Python vorbei auf Dateideskriptor 1 und laesst einen eigenen
+# Kindprozess dorthin schreiben, beim Import von psutil (schwerer Import), beim Laden des Laufs und beim Aufruf.
+LAUT = """
+import os, subprocess, sys
 
-    monkeypatch.setattr(server, "_standbilder", geschwaetzig)
-    monkeypatch.setenv(ROLLE_VAR, "pruefer")
-    monkeypatch.setenv(LAUF_VAR, str(bilder_lauf.ordner))
-    zeile = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "bild_ansehen",
-                                                                           "arguments": {"nr": 1}}}
-    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(zeile).encode() + b"\n")))
-    assert server.main() == 0
-    (antwort,) = capsysbinary.readouterr().out.splitlines()
-    assert inhalt(json.loads(antwort)["result"]) == {"angehalten": "Szene 1: Das Standbild fehlt."}
+def laut(ereignis, angaben):
+    name = str(angaben[0]) if angaben else ""
+    if (ereignis, name) == ("import", "psutil"):
+        os.write(1, b"LAUT import\\n")
+        befehl = [sys.executable, "-S", "-c", "import os; os.write(1, b'LAUT kind')"]
+        subprocess.run(befehl, stdin=subprocess.DEVNULL, check=True)
+    elif ereignis == "open" and name.endswith(("lauf.json", "stand.json")):
+        os.write(1, b"LAUT " + os.path.basename(name).encode() + b"\\n")
+        print("LAUT print")
+
+sys.addaudithook(laut)
+"""
+
+
+def test_fremde_ausgaben_landen_nicht_auf_stdout(tmp_path: Path, lauf: Lauf) -> None:
+    stoerer = tmp_path / "stoerer"
+    stoerer.mkdir()
+    (stoerer / "sitecustomize.py").write_text(LAUT, encoding="utf-8")
+    umgebung = kind_umgebung(tmp_path, lauf, "regie")
+    umgebung["PYTHONPATH"] = os.pathsep.join((str(stoerer), umgebung["PYTHONPATH"]))
+    anfrage = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "auftrag_lesen"}}
+    lief = kind(tmp_path, umgebung, json.dumps(anfrage).encode() + b"\n")
+    assert lief.returncode == 0, lief.stderr.decode("utf-8", "replace")
+    for laut in (b"LAUT import", b"LAUT kind", b"LAUT lauf.json", b"LAUT stand.json", b"LAUT print"):
+        assert laut in lief.stderr
+    (antwort,) = lief.stdout.splitlines()
+    assert angenommen(json.loads(antwort)["result"])["schritt"] == "konzept"

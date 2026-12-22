@@ -270,7 +270,12 @@ def test_aendern_gleichzeitig_verliert_nichts(lauf: Lauf) -> None:
 
 
 @pytest.mark.parametrize("inhalt", ["{", "", "[]", "{}", '{"version": 1}',
-                                    json.dumps(LEERER_STAND | {"version": 2})])
+                                    json.dumps(LEERER_STAND | {"version": 2}),
+                                    *(json.dumps(LEERER_STAND | kaputt) for kaputt in (
+                                        {"szenen": None}, {"szenen": {}}, {"befunde": None}, {"befunde": "x"},
+                                        {"szenen": [None]}, {"szenen": ["eins"]}, {"szenen": [{}]},
+                                        {"szenen": [_szene(1), {"nr": "2"}]}, {"szenen": [{"nr": True}]},
+                                        {"szenen": [{"nr": 1.0}]}))])
 def test_kaputter_stand_haelt(lauf: Lauf, inhalt: str) -> None:
     datei = lauf.ordner / "stand.json"
     datei.write_text(inhalt, encoding="utf-8")
@@ -422,6 +427,27 @@ def test_aendern_haelt_die_sperre(lauf: Lauf, monkeypatch: pytest.MonkeyPatch) -
         with pytest.raises(LaufFehler):
             lauf.halten("bau", "Satz.")
     assert (lauf.ordner / "stand.json").read_bytes() == vorher
+
+
+def test_die_sperre_wartet_laenger_als_ein_belegter_zugriff() -> None:
+    """In der Sperre wird gelesen und ersetzt, beides darf bis zu ``ZUGRIFF_S`` dauern."""
+    assert modul.WARTEN_S > 2 * modul.ZUGRIFF_S
+
+
+def test_nicht_speicherbare_werte_sind_ein_lauffehler(lauf: Lauf) -> None:
+    vorher = (lauf.ordner / "stand.json").read_bytes()
+    for wert in (Path("x"), {1}, float("nan")):
+        with pytest.raises(LaufFehler, match="lassen sich nicht speichern"):
+            lauf.aendern(lambda stand, wert=wert: stand.update(video=wert))
+        with pytest.raises(LaufFehler, match="lassen sich nicht speichern"):
+            lauf.protokoll("bau", wert=wert)
+    assert (lauf.ordner / "stand.json").read_bytes() == vorher and _zeilen(lauf) == []
+
+
+def test_kein_feld_ersetzt_die_zeit(lauf: Lauf) -> None:
+    lauf.protokoll("bau", zeit="gestern", szene=1)
+    (zeile,) = _zeilen(lauf)
+    assert datetime.fromisoformat(zeile["zeit"]) and zeile["szene"] == 1 and list(zeile)[:2] == ["zeit", "art"]
 
 
 def test_protokoll_zeile(lauf: Lauf) -> None:

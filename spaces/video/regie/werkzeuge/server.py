@@ -2,7 +2,9 @@
 
 Hermes startet ihn je Sitzung als Kindprozess (``python -m spaces.video.regie.werkzeuge.server``); anders kommt kein
 Agent an einen Lauf. Den Ordner des Laufs und die Rolle nennt die Umgebung (``LAUF_VAR``, ``ROLLE_VAR``), alles Weitere
-steht im Lauf. Kein Werkzeug nimmt eine Marke, einen Skill, einen Pfad oder eine Stimme entgegen.
+steht im Lauf. Kein Werkzeug nimmt eine Marke, einen Skill, einen Pfad oder eine Stimme als Angabe entgegen. In den
+Folien einer Szene stehen Dateinamen, aber nur relativ zu freigegebenen Ordnern; das pruefen nicht die Schemata hier,
+sondern ``texte.szenen_abgeben`` und vor dem Bauen noch einmal ``bauen`` (``video_bild`` und ``video_code``).
 
 Was ein Aufruf antwortet:
 
@@ -11,7 +13,8 @@ Was ein Aufruf antwortet:
 - ``LaufFehler``: Der Lauf haelt an, ``{"angehalten": Satz}``
 - jede andere Ausnahme: ``{"fehler": INTERNER_FEHLER}``; nur ihr Typ steht auf stderr und im Protokoll
 
-Jeder Aufruf schreibt eine Zeile ins Protokoll des Laufs, nie Texte. stdout gehoert allein dem JSON-RPC.
+Jeder Aufruf schreibt eine Zeile ins Protokoll des Laufs, nie Texte. stdout gehoert allein dem JSON-RPC: Als Programm
+legt der Server es noch vor den schweren Importen beiseite.
 """
 
 from __future__ import annotations
@@ -22,23 +25,34 @@ import io
 import json
 import logging
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-# privat in messen.py; Namen, die das Modell erfunden hat, werden gesaeubert wie anderer fremder Text
-from spaces.video.regie.katalog.messen import _sauber
 
-from . import bauen
+def _ausgabe_trennen() -> BinaryIO:
+    """Der Weg zu Hermes, als eigener Dateideskriptor. Danach zeigen Deskriptor 1 und ``print`` auf stderr: Was fremde
+    Module, C-Code und Kindprozesse ausgeben, stoert das JSON-RPC nicht."""
+    ausgabe = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return ausgabe
+
+
+_AUSGABE = _ausgabe_trennen() if __name__ == "__main__" else None      # vor den Importen, die ausgeben koennten
+
+from . import bauen  # noqa: E402
 
 # privat in befund.py; bild_ansehen gilt genau dann, wenn auch ein Befund dran ist
-from .befund import AUSSEHEN, OHNE_SKILL, TREFFER, _bereit, befund_abgeben, pruefstoff_lesen
-from .bauteile import Bauteile
-from .lauf import Abgelehnt, Lauf, LaufFehler
-from .texte import SZENEN_JE_ABGABE, auftrag_lesen, gliederung_abgeben, konzept_abgeben, szenen_abgeben
+from .befund import (AUSSEHEN, OHNE_SKILL, TREFFER, _bereit, befund_abgeben, felder_fehler,  # noqa: E402
+                     pruefstoff_lesen)
+from .bauteile import Bauteile  # noqa: E402
+from .lauf import Abgelehnt, Lauf, LaufFehler  # noqa: E402
+from .texte import SZENEN_JE_ABGABE, auftrag_lesen, gliederung_abgeben, konzept_abgeben, szenen_abgeben  # noqa: E402
 
 LOG = logging.getLogger(__name__)
 
@@ -54,7 +68,6 @@ NUR_MIT_BILDWEG = {"regie": (), "pruefer": ("bild_ansehen",)}
 
 BILD_BREITE = 960
 JPEG_GUETE = 85
-NAMEN_MAX, NAME_MAX = 5, 40         # so viele unbekannte Angaben nennt ein Satz, so lang ist jede hoechstens
 INTERNER_FEHLER = "Interner Fehler im Werkzeug."
 
 
@@ -171,6 +184,8 @@ def _bild_ansehen(dienst: Dienst, nr: int) -> tuple[list[str], dict]:
     lauf = dienst.lauf
     _szene_mit_rest(lauf, lauf.stand(), nr)
     bilder = [_jpeg(datei) for datei in dienst.standbilder(lauf, nr)]
+    if not bilder:
+        raise LaufFehler(f"Von Szene {nr} gibt es keine Bilder.")
 
     def zaehlen(stand: dict) -> list[str]:
         zeile, rest = _szene_mit_rest(lauf, stand, nr)
@@ -208,11 +223,9 @@ def _angaben(name: str, roh: object) -> dict[str, Any]:
         if not erlaubt:
             raise Abgelehnt("Die Angaben müssen ein Objekt sein.")
         return dict.fromkeys(erlaubt, angaben)
-    fremd = [_sauber(feld, NAME_MAX) for feld in angaben if feld not in erlaubt][:NAMEN_MAX]
-    fehlt = [feld for feld in erlaubt if feld not in angaben]
-    if fremd or fehlt:
-        raise Abgelehnt([f"{was}: {', '.join(felder)}." for was, felder in
-                         (("Unbekannte Angabe", fremd), ("Es fehlt", fehlt)) if felder])
+    fehler = felder_fehler(angaben, erlaubt, erlaubt)
+    if fehler:
+        raise Abgelehnt(fehler)
     return {feld: _einmal_lesen(wert) if erlaubt[feld]["type"] in ("object", "array") else wert
             for feld, wert in angaben.items()}
 
@@ -270,6 +283,26 @@ def _aufrufen(params: object, dienst: Dienst) -> dict[str, Any]:
 
 # --- JSON-RPC ------------------------------------------------------------------------------------------------------
 
+_ZEICHEN = re.compile(r'"(?:[^"\\]|\\.)*+"|[{}\[\]]', re.DOTALL)       # Texte und Klammern, alles andere ist egal
+_NUMMER = re.compile(r'\s*:\s*(-?[0-9]{1,18}|"[^"\\\ufffd]{1,100}")\s*[,}]')
+
+
+def _nummer(text: str) -> int | str | None:
+    """Die ``id`` einer Anfrage, die ``json.loads`` nicht nimmt (zu tief, riesige Zahl), wenn sie ganz aussen steht und
+    eine ganze Zahl oder ein kurzer Text ist. Ohne sie wartete Hermes bis zum Zeitlimit auf die Antwort."""
+    tiefe = 0
+    for treffer in _ZEICHEN.finditer(text):
+        zeichen = treffer.group()
+        if zeichen in ("{", "["):
+            tiefe += 1
+        elif zeichen in ("}", "]"):
+            tiefe -= 1
+        elif tiefe == 1 and zeichen == '"id"':
+            wert = _NUMMER.match(text, treffer.end())
+            if wert is not None:
+                return json.loads(wert.group(1))
+    return None
+
 
 def handle_message(nachricht: Mapping[str, Any], dienst: Dienst) -> dict[str, Any] | None:
     """Die Antwort auf eine Anfrage; ``None`` fuer eine Benachrichtigung. Schreibt nichts nach stdout."""
@@ -280,6 +313,8 @@ def handle_message(nachricht: Mapping[str, Any], dienst: Dienst) -> dict[str, An
     if methode == "initialize":
         return antwort | {"result": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}},
                                      "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION}}}
+    if methode == "ping":
+        return antwort | {"result": {}}
     if methode == "tools/list":
         return antwort | {"result": {"tools": werkzeuge(dienst.rolle, dienst.bildweg)}}
     if methode == "tools/call":
@@ -288,12 +323,13 @@ def handle_message(nachricht: Mapping[str, Any], dienst: Dienst) -> dict[str, An
 
 
 def _beantworten(zeile: bytes, dienst: Dienst) -> dict[str, Any] | None:
+    nummer = None
     try:
         nachricht = json.loads(zeile.decode("utf-8"))
     except (ValueError, RecursionError):
-        nachricht = None
+        nachricht, nummer = None, _nummer(zeile.decode("utf-8", "replace"))
     if not isinstance(nachricht, dict):
-        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+        return {"jsonrpc": "2.0", "id": nummer, "error": {"code": -32700, "message": "parse error"}}
     return handle_message(nachricht, dienst)
 
 
@@ -310,19 +346,18 @@ def main() -> int:
     """Beantwortet Zeile fuer Zeile, bis die Eingabe endet. Ohne gueltige Rolle und gueltigen Lauf Rueckgabe 2.
 
     Bytes rein, reines ASCII raus, egal welche Codepage Windows fuer umgeleitete Ausgaben waehlt."""
+    ausgabe = _ausgabe_trennen() if _AUSGABE is None else _AUSGABE
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
     try:
         dienst = _dienst_aus_umgebung()
     except LaufFehler as fehler:
         LOG.error("Der Werkzeug-Server startet nicht: %s", fehler)
         return 2
-    eingabe, ausgabe = sys.stdin.buffer, sys.stdout.buffer
-    with contextlib.redirect_stdout(sys.stderr):        # druckt ein fremdes Modul, stoert es das JSON-RPC nicht
-        for zeile in eingabe:
-            antwort = _beantworten(zeile, dienst) if zeile.strip() else None
-            if antwort is not None:
-                ausgabe.write(json.dumps(antwort, ensure_ascii=True).encode("ascii") + b"\n")
-                ausgabe.flush()
+    for zeile in sys.stdin.buffer:
+        antwort = _beantworten(zeile, dienst) if zeile.strip() else None
+        if antwort is not None:
+            ausgabe.write(json.dumps(antwort, ensure_ascii=True).encode("ascii") + b"\n")
+            ausgabe.flush()
     return 0
 
 

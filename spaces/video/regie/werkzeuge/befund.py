@@ -11,6 +11,8 @@ kommen nur gesaeubert in den Stand, und was die Agenten geschrieben haben, geht 
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from spaces.marketing.claw import video_slides, video_texte
 
 # Die Namen mit _ sind privat in video_texte; so sieht der Pruefer Konzept und JSON in derselben Form wie die Regie
@@ -24,10 +26,11 @@ from .bauen import STANDBILDER_MAX
 from .lauf import PRUEFUNG, Abgelehnt, Lauf
 from .texte import halt_pruefen, im_zaun, versuche_verbraucht
 from .vorgaben import eingabe, skill_des_laufs, vorgaben
+from .werkbuch import SAETZE_MAX
 
 VERSUCHE_BEFUND = 3
 GRUND_MAX = 300
-SAETZE_MAX = 3
+NAMEN_MAX, NAME_MAX = 5, 40         # so viele Angaben nennt ein Satz, so lang ist jede hoechstens
 
 OHNE_SKILL, NICHT_GEPRUEFT, NACHBESSERN = "ohne_skill", "nicht_geprueft", "nachbessern"
 TREFFER = ("getroffen", "teilweise", "verfehlt")
@@ -107,11 +110,13 @@ def pruefstoff_lesen(lauf: Lauf) -> dict:
 # --- Befund --------------------------------------------------------------------------------------------------------
 
 
-def _felder_fehler(objekt: dict, felder: tuple[str, ...], pflicht: tuple[str, ...]) -> list[str]:
-    fremd = [_sauber(str(name), 40) for name in objekt if name not in felder]
+def felder_fehler(objekt: dict, felder: Iterable[str], pflicht: Iterable[str]) -> list[str]:
+    """Je ein Satz zu Angaben, die es nicht gibt, und zu fehlenden; beide nennen hoechstens ``NAMEN_MAX`` Namen."""
+    fremd = [name for name in objekt if name not in felder]
     fehlt = [name for name in pflicht if name not in objekt]
-    return [f"{was}: {', '.join(namen)}." for was, namen in (("Unbekannte Angabe", fremd), ("Es fehlt", fehlt))
-            if namen]
+    return [f"{was}: {', '.join(_sauber(name, NAME_MAX) for name in namen[:NAMEN_MAX])}"
+            f"{' und weitere' if len(namen) > NAMEN_MAX else ''}."
+            for was, namen in (("Unbekannte Angabe", fremd), ("Es fehlt", fehlt)) if namen]
 
 
 def _werte_fehler(befund: dict, mit_skill: bool, gesehen: bool) -> list[str]:
@@ -138,7 +143,7 @@ def _szenen_fehler(szenen: object, anzahl: int) -> list[str]:
         return [f"szenen nennt jede Szene genau einmal, mit den Nummern 1 bis {anzahl}."]
     fehler = []
     for szene in szenen:
-        saetze = _felder_fehler(szene, ("nr", "urteil", "grund"), ("urteil",))
+        saetze = felder_fehler(szene, ("nr", "urteil", "grund"), ("urteil",))
         grund = szene.get("grund")
         if "urteil" in szene and szene["urteil"] not in SZENE:
             saetze.append(f"urteil ist {SZENE[0]} oder {SZENE[1]}.")
@@ -156,7 +161,7 @@ def _fehler(befund: object, stand: dict, mit_skill: bool) -> list[str]:
     """Jeder Verstoss gegen die Form als Satz fuer den Pruefer; leer heisst brauchbar."""
     if not isinstance(befund, dict):
         return ["Ein Befund ist ein Objekt in der Form aus pruefstoff_lesen."]
-    fehler = _felder_fehler(befund, FELDER, FELDER) + _werte_fehler(befund, mit_skill, bool(stand["bilder_pruefer"]))
+    fehler = felder_fehler(befund, FELDER, FELDER) + _werte_fehler(befund, mit_skill, bool(stand["bilder_pruefer"]))
     if "szenen" in befund:
         fehler += _szenen_fehler(befund["szenen"], len(stand["szenen"]))
     for feld in ("offen", "lehren"):
@@ -176,9 +181,11 @@ def _gesaeubert(befund: dict) -> dict:
 
 
 def _annehmen(stand: dict, befund: dict) -> None:
-    """Traegt den Befund in den Stand ein und oeffnet, was die Regie noch einmal schreibt."""
+    """Traegt den Befund in den Stand ein und oeffnet, was die Regie noch einmal schreibt. In ``offen`` stehen die
+    Gruende je Szene vorn: Das Werkbuch behaelt nur die ersten Saetze."""
     runde, gesehen = len(stand["befunde"]), sorted(set(stand["bilder_pruefer"]))
     neu, zeilen = _gesaeubert(befund), {zeile["nr"]: zeile for zeile in stand["szenen"]}
+    gruende: list[str] = []
     for szene in neu["szenen"]:
         zeile = zeilen[szene["nr"]]
         if szene["urteil"] != NACHBESSERN:
@@ -186,9 +193,13 @@ def _annehmen(stand: dict, befund: dict) -> None:
         if runde == 0:
             zeile.update(runde=1, versuche=0, bisher=zeile["text"], wunsch=szene["grund"], text=None, clip=None)
         else:
-            neu["offen"].append(f"Szene {szene['nr']}: {szene['grund']}")
-    if neu["aussehen"] != NICHT_GEPRUEFT and len(gesehen) < len(zeilen):
-        neu["offen"].append(f"Bilder geprüft: {len(gesehen)} von {len(zeilen)} Szenen.")
+            gruende.append(f"Szene {szene['nr']}: {szene['grund']}")
+    neu["offen"] = gruende + neu["offen"]
+    # Was die erste Runde gesehen hat, gilt noch, solange die Szene danach dieselbe blieb
+    noch = {nr for alt in stand["befunde"] for nr in alt["bilder"] if zeilen[nr]["runde"] == 0}
+    geprueft = len(noch.union(gesehen))
+    if neu["aussehen"] != NICHT_GEPRUEFT and geprueft < len(zeilen):
+        neu["offen"].append(f"Bilder geprüft: {geprueft} von {len(zeilen)} Szenen.")
     stand["befunde"].append(neu | {"runde": runde, "bilder": gesehen})
     stand.update(befund_versuche=0, bilder_pruefer=[])
     for zeile in zeilen.values():

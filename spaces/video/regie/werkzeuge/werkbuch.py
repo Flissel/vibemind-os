@@ -23,7 +23,7 @@ from .vorgaben import KEINE_ABLAGE, vorgaben
 
 LAUF, URTEIL = "lauf", "urteil"
 SATZ_MAX = 200
-SAETZE_MAX = 3
+SAETZE_MAX = 3              # so viele Saetze haben offen und lehren, hier und im Befund
 URTEIL_MAX = 500
 
 NICHT_LESBAR = "Das Werkbuch der Marke ist nicht lesbar."
@@ -41,15 +41,17 @@ FELDER: dict[str, tuple[type, ...]] = {
 
 
 def eintragen(lauf: Lauf) -> bool:
-    """Traegt den letzten Befund ein, einmal je Lauf. ``False``, wenn nichts dazukam: keine Ablage, noch ein Befund
-    faellig, schon eingetragen, oder das Werkbuch liess sich nicht lesen oder schreiben. Das Letzte steht im
-    Protokoll und haelt den Lauf nicht auf."""
+    """Traegt den letzten Befund ein, mit den Lehren aller Befunde, einmal je Lauf. ``False``, wenn nichts dazukam:
+    keine Ablage, noch ein Befund faellig, schon eingetragen, oder das Werkbuch liess sich nicht lesen oder schreiben.
+    Das Letzte steht im Protokoll und haelt den Lauf nicht auf."""
     wurzel = ablage()
     if wurzel is None or lauf.schritt() not in (ZUSAMMENFUEGEN, FERTIG):
         return False
-    befund = lauf.stand()["befunde"][-1]
+    befunde = lauf.stand()["befunde"]
+    befund = befunde[-1]
+    lehren = [satz for frueher in befunde[::-1] for satz in frueher["lehren"]]      # die des letzten zuerst
     eintrag = _eintrag(lauf, LAUF, konzept=befund["konzept"], skill_urteil=befund["skill"],
-                       aussehen=befund["aussehen"], offen=_saetze(befund["offen"]), lehren=_saetze(befund["lehren"]))
+                       aussehen=befund["aussehen"], offen=_saetze(befund["offen"]), lehren=_saetze(lehren))
     try:
         return _anhaengen(wurzel, lauf.daten.mandant, eintrag)
     except LaufFehler:
@@ -70,7 +72,8 @@ def urteil(lauf: Lauf, text: str) -> None:
 
 
 def _saetze(saetze: list[str]) -> list[str]:
-    return [_sauber(satz, SATZ_MAX) for satz in saetze[:SAETZE_MAX]]
+    """Die ersten ``SAETZE_MAX`` verschiedenen Saetze, gesaeubert."""
+    return list(dict.fromkeys(_sauber(satz, SATZ_MAX) for satz in saetze))[:SAETZE_MAX]
 
 
 def _eintrag(lauf: Lauf, art: str, **felder: object) -> dict:

@@ -149,7 +149,7 @@ def test_zweite_rueckgabe_oeffnet_nicht(lauf: Lauf) -> None:
     antwort = befund_abgeben(lauf, befund_text(lauf, {4: "Immer noch zu lang."}, offen=drei))
     assert antwort["zurueck"] == [] and lauf.stand()["szenen"] == vorher
     letzter = lauf.stand()["befunde"][1]
-    assert letzter["offen"] == [*drei, "Szene 4: Immer noch zu lang."] and letzter["runde"] == 1
+    assert letzter["offen"] == ["Szene 4: Immer noch zu lang.", *drei] and letzter["runde"] == 1
     assert lauf.schritt() == "zusammenfuegen"
 
 
@@ -168,6 +168,25 @@ def test_annahme_leert_die_gesehenen_bilder(lauf: Lauf) -> None:
     assert stand["bilder_pruefer"] == [] and {szene["bilder_gezeigt"] for szene in stand["szenen"]} == {0}
     assert stand["befunde"][0]["bilder"] == [1, 3]
     assert stand["befunde"][0]["offen"] == ["Bilder geprüft: 2 von 8 Szenen."]
+
+
+def test_zweite_runde_zaehlt_bilder_unveraenderter_szenen_mit(lauf: Lauf) -> None:
+    """Szene 4 ging zurueck: Ihr Bild aus der ersten Runde zeigt eine Fassung, die es nicht mehr gibt."""
+    gesehen(lauf, 1, 4)
+    nachgebessert(lauf, 4)
+    gesehen(lauf, 1, 2)
+    befund_abgeben(lauf, befund_text(lauf, {3: "Zu lang."}, aussehen="passt", offen=["Der Schluss ist knapp."]))
+    befund = lauf.stand()["befunde"][1]
+    assert befund["bilder"] == [1, 2]
+    assert befund["offen"] == ["Szene 3: Zu lang.", "Der Schluss ist knapp.", "Bilder geprüft: 2 von 8 Szenen."]
+
+
+def test_zweite_runde_nur_die_neue_szene_angesehen(lauf: Lauf) -> None:
+    gesehen(lauf, *range(1, 9))
+    nachgebessert(lauf, 4)
+    gesehen(lauf, 4)
+    befund_abgeben(lauf, befund_text(lauf, aussehen="passt"))
+    assert lauf.stand()["befunde"][1]["offen"] == []
 
 
 def test_alle_bilder_gesehen_ohne_zusatz(lauf: Lauf) -> None:
@@ -217,6 +236,12 @@ def test_form_wird_abgelehnt(lauf: Lauf, aendern: Any, teil: str) -> None:
     gruende = saetze(lauf, aendern(befund_text(lauf)))
     assert len(gruende) == 1 and teil in gruende[0]
     assert lauf.stand() == vorher | {"befund_versuche": 1}
+
+
+def test_viele_unbekannte_angaben_nennt_ein_satz_nur_bis_fuenf(lauf: Lauf) -> None:
+    fremd = {f"feld{i}": 1 for i in range(9)}
+    assert saetze(lauf, befund_text(lauf) | fremd) == [
+        "Unbekannte Angabe: feld0, feld1, feld2, feld3, feld4 und weitere."]
 
 
 def test_grund_darf_genau_300_zeichen_haben(lauf: Lauf) -> None:
@@ -396,7 +421,16 @@ def test_eintrag_nimmt_den_letzten_befund_und_drei_offene(lauf: Lauf, ablage: Pa
     geprueft(lauf, {4: "Zu lang."}, offen=["Eins.", "Zwei.", "Drei."], konzept="verfehlt")
     werkbuch.eintragen(lauf)
     gelesen = werkbuch.lesen("firma-a", None)[0]
-    assert gelesen["offen"] == ["Eins.", "Zwei.", "Drei."] and gelesen["konzept"] == "verfehlt"
+    assert gelesen["offen"] == ["Szene 4: Zu lang.", "Eins.", "Zwei."] and gelesen["konzept"] == "verfehlt"
+
+
+def test_eintrag_traegt_die_lehren_beider_befunde(lauf: Lauf, ablage: Path) -> None:
+    befund_abgeben(lauf, befund_text(lauf, {4: "Zu lang."}, lehren=["Kurz bleiben.", "Mehr Beispiele.", "Ruhiger."]))
+    szenen_abgeben(lauf, [szene_text(4)])
+    clips_setzen(lauf)
+    geprueft(lauf, lehren=["Früher einsteigen.", "Kurz bleiben."])
+    werkbuch.eintragen(lauf)
+    assert werkbuch.lesen("firma-a", None)[0]["lehren"] == ["Früher einsteigen.", "Kurz bleiben.", "Mehr Beispiele."]
 
 
 def test_eintragen_nur_einmal_je_lauf(lauf: Lauf, ablage: Path) -> None:

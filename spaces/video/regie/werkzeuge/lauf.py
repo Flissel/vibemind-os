@@ -65,12 +65,14 @@ BESCHREIBUNG_MAX = 8000
 FIRMA_MAX = 80
 MINUTEN_MIN, MINUTEN_MAX = 3, 5
 
-WARTEN_S = 10.0         # so lange wartet eine Aenderung am Stand oder eine Protokollzeile auf die Sperre
 TAKT_S = 0.05
 # So lange gilt ein verweigerter Zugriff als kurze Ueberschneidung (nur Windows kennt sie). Der Rechner ist oft
 # ausgelastet: 2 s reichten dann nicht immer, und ein Lauf darf nicht enden, weil ein anderer Prozess stand.json kurz
 # offen haelt.
 ZUGRIFF_S = 10.0
+# So lange wartet eine Aenderung am Stand oder eine Protokollzeile auf die Sperre. Wer sie haelt, liest und ersetzt eine
+# Datei, beides bis zu ZUGRIFF_S lang; mit weniger Geduld hielte ein Lauf an, obwohl der andere gleich fertig ist.
+WARTEN_S = 30.0
 
 BELEGT = "Dieser Lauf wird gerade bearbeitet."
 
@@ -196,7 +198,7 @@ def _keine_konstante(konstante: str) -> float:
 def _json_text(daten: dict, einzug: int | None = None) -> str:
     try:
         return json.dumps(daten, ensure_ascii=False, indent=einzug, allow_nan=False)
-    except ValueError as ausnahme:
+    except (TypeError, ValueError) as ausnahme:
         raise LaufFehler("Die Daten des Laufs lassen sich nicht speichern.") from ausnahme
 
 
@@ -301,6 +303,13 @@ def _leerer_stand() -> dict:
             "aufrufe": {"regie": 0, "pruefer": 0}, "video": None}
 
 
+def _stand_gueltig(daten: dict) -> bool:
+    """Version, alle Felder und die Listen, durch die jeder Schritt geht: ``befunde`` und Szenen mit ganzer ``nr``."""
+    return (daten.get("version") == STAND_VERSION and set(_leerer_stand()) <= set(daten)
+            and isinstance(daten["befunde"], list) and isinstance(daten["szenen"], list)
+            and all(isinstance(szene, dict) and type(szene.get("nr")) is int for szene in daten["szenen"]))
+
+
 @dataclass(frozen=True)
 class Lauf:
     """Ein Lauf auf der Platte. Das Objekt haelt nur Ort und Auftrag; der Stand wird jedes Mal frisch gelesen, weil
@@ -362,7 +371,7 @@ class Lauf:
 
     def stand(self) -> dict:
         daten = self.lesen_json(STAND_DATEI)
-        if daten is None or daten.get("version") != STAND_VERSION or not set(_leerer_stand()) <= set(daten):
+        if daten is None or not _stand_gueltig(daten):
             raise LaufFehler("Der Stand des Laufs ist nicht lesbar.")
         return daten
 
@@ -376,9 +385,10 @@ class Lauf:
         return ergebnis
 
     def protokoll(self, art: str, **felder: Any) -> None:
-        """Haengt eine Zeile an: ``zeit``, ``art`` und die Felder. Zeilenumbrueche in Werten bleiben maskiert."""
+        """Haengt eine Zeile an: ``zeit``, ``art`` und die Felder. Zeilenumbrueche in Werten bleiben maskiert,
+        und ein Feld ``zeit`` faellt weg: Die Zeit setzt nur dieses Programm."""
         zeit = datetime.now().astimezone().isoformat(timespec="seconds")
-        zeile = _json_text({"zeit": zeit, "art": art} | felder)
+        zeile = _json_text({"zeit": zeit, "art": art} | felder | {"zeit": zeit})
         for zeichen in _ZEILENTRENNER:
             zeile = zeile.replace(zeichen, f"\\u{ord(zeichen):04x}")
         with sperre(self.pfad("protokoll.sperre"), warten_s=WARTEN_S):
