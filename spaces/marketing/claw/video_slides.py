@@ -501,15 +501,16 @@ def _skala(text: object, ziel: int, kleinste: float = 0.5, kuerzel: int = 18) ->
 # sichere Zone x 70-940) ohne Akzentbalken (10) und Innenabstand (24) = 802 (hoch.css). Drei Plaetze (Feinschliff
 # 22.12.2026, Betreiber: groesser und mittig), der Block steht jeweils senkrecht mittig, der Zoom waechst um die Mitte:
 #   "hoch"         ohne Rahmen: die sichere Zone y 200-1540 (Mitte 870); 1180 * 1,04 = 1227, also y 256-1484.
-#   "hoch_erklaer" Erklaervideo, kleine Figur: y 360-1154 (Mitte 757) mit 10 px Luft unter Schild und
-#                  Stufenanzeige (auch zweizeilig bis y 362), ueber der kleinen Figur; 740 * 1,04 = 770 -> 372-1142.
-#   "hoch_gross"   Erklaervideo, grosse Figur: y 360-984 (Mitte 672); 575 * 1,04 = 598 -> 373-971.
+#   "hoch_erklaer" Erklaervideo, kleine Figur: y 392-1143 (Mitte 767,5) unter der Stufenanzeige (34 px, hoechstens
+#                  zwei Zeilen bis y 386, Nachbesserung 22.12.2026), ueber der kleinen Figur; 715 * 1,04 = 744 ->
+#                  396-1139.
+#   "hoch_gross"   Erklaervideo, grosse Figur: y 392-972 (Mitte 682); 550 * 1,04 = 572 -> 396-968.
 # Die Figur huepft HUEPF_HOEHE_PX hoch und streckt sich dabei um 8 % ihrer Hoehe nach oben (_pose, Ursprung bei
 # 90 %): die kleine (260 px, ab y 1214) reicht so bis y 1149, die grosse (420 px, ab y 1054) bis y 978.
 _BREITE = {"ohne": (1410, 1440, 1192), "erklaer": (1310, 1340, 1120), "gross": (1150, 1220, 920),
            "hoch": (802, 802, 802), "hoch_erklaer": (802, 802, 802), "hoch_gross": (802, 802, 802)}
 _HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780), "hoch": (1180, 1180, 1180),
-          "hoch_erklaer": (740, 740, 740), "hoch_gross": (575, 575, 575)}
+          "hoch_erklaer": (715, 715, 715), "hoch_gross": (550, 550, 550)}
 # Schriftgroessen hochkant in px (hoch.css; Titel, Zahl, Zitat und Ueberschrift mal --s, alle mal --k): je Folie ein
 # klar groesstes Element, nichts unter 44 px (am Telefon auf Armlaenge lesbar). Die Punkte behalten 64 aus stil.css.
 _HOCH_PX = {"titel": 132, "unter": 52, "zahl": 260, "einheit": 64, "zitat": 88, "von": 44, "ueberschrift": 96,
@@ -527,8 +528,9 @@ UEBERSCHRIFT_HOCH_MIN = 0.7          # 96 * 0,7 = 67 > 64: die Ueberschrift blei
 _ZUSATZ = (24, 72, 0)       # v0: Innenabstand oben und unten; v1: Akzentstrich ueber dem Block (8 + 64)
 _ZEICHEN_EM = 0.53          # mittlere Zeichenbreite je Schriftgroesse; gemessen 0,48 bis 0,49, mit Reserve
 DICHTE_MIN = 0.5
-# Hochkant mit grosser Figur ist der Platz am engsten (575 px): der laengste erlaubte Stichpunkt-Text (Ueberschrift
-# 60, fuenf Punkte zu 80 Zeichen) braucht dort 0,46. Nur hochkant darf die Dichte so weit sinken.
+# Hochkant mit grosser Figur ist der Platz am engsten (550 px): ein Stichpunkt-Text in den allgemeinen Grenzen
+# (Ueberschrift 60, fuenf Punkte zu 80 Zeichen) braucht dort 0,44. Nur hochkant darf die Dichte so weit sinken; die
+# Pruefung mit figur_gross laesst dort nur kuerzere Stichpunkte zu (HOCH_GROSS_*, Dichte ab 0,72).
 DICHTE_MIN_HOCH = 0.44
 _DICHTE_VORLAGEN = ("stichpunkte", "vergleich", "agenda")
 _DICHTE_HOCH = ("titel", "zahl", "zitat", "stichpunkte")       # hochkant hat jede Textfolie eine Dichte
