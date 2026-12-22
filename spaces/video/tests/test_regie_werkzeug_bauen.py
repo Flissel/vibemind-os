@@ -134,7 +134,7 @@ def test_werkbank_antwort_lesen(monkeypatch: pytest.MonkeyPatch, rumpf: bytes, e
 
     monkeypatch.setattr(bauen.urllib.request, "urlopen", oeffnen)
     assert bauen._werkbank_fragen() == erwartet
-    assert gefragt == [("http://127.0.0.1:8155/healthz", 3)]
+    assert gefragt == [("http://127.0.0.1:8155/healthz", 5)]
 
 
 @pytest.mark.parametrize(("fehler", "erwartet"), [
@@ -354,7 +354,7 @@ def test_ton_wird_nach_absturz_wiederverwendet(mit_stimme: Lauf, teile: Bauteile
     assert len(teile.von("sprechen")) == 1 and len(teile.von("rendern")) == 2
     kennung = mit_stimme.kennung.replace("-", "")[-8:]
     assert gebucht(teile) == [("sprechen", kennung, "direkt", "begonnen"), ("ergebnis", kennung, "direkt", "ok")]
-    assert teile.von("sprechen")[0][1:] == ("standard", None)
+    assert teile.von("sprechen")[0][1:] == ("standard", {})
 
 
 def test_neuer_text_wird_neu_gesprochen(mit_stimme: Lauf, teile: BauteileAttrappe) -> None:

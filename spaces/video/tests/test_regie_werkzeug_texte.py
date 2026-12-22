@@ -485,6 +485,25 @@ def test_aufploppende_bilder_gibt_es_nicht(tmp_path: Path, monkeypatch: pytest.M
         assert "bilder" not in auftrag_lesen(ziel)["regeln"]["bild"]
 
 
+def test_clip_folie_wird_schon_bei_der_abgabe_abgelehnt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                         lauf: Lauf) -> None:
+    """Bauen kann dieser Weg sie nicht; auch ein Clip, den es gibt und der erlaubt waere, aendert daran nichts."""
+    (tmp_path / "eigen").mkdir()
+    for name in ("film.mp4", "bild.png"):
+        (tmp_path / "eigen" / name).write_bytes(b"x")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"eigen={tmp_path / 'eigen'}")
+    szene = szene_text(1)
+    szene["bild"]["schritte"][1] = {"vorlage": "clipszene", "ab_satz": 1, "datei": "eigen/film.mp4"}
+    antwort = szenen_abgeben(bis_szenen(lauf), [szene, szene_text(2)])
+    assert antwort["angenommen"] == [2]
+    assert antwort["abgelehnt"] == {"1": ["Schritt 2: die Vorlage \"clipszene\" gibt es für das Textmodell noch nicht."]}
+    assert (zeile(lauf, 1)["text"], zeile(lauf, 1)["versuche"]) == (None, 1)
+
+    gezeigt = auftrag_lesen(lauf)
+    assert "- bildschirm:" in gezeigt["regeln"]["bild"]         # die Bildregeln sind da, die Clip-Folie steht nicht drin
+    assert "clipszene" not in str(gezeigt) and "film.mp4" not in str(gezeigt)
+
+
 def test_bildart_wie_in_der_gliederung(lauf: Lauf) -> None:
     antwort = szenen_abgeben(bis_szenen(lauf), [szene_text(1, bildart="avatar_slide"), szene_text(2)])
     assert antwort["angenommen"] == [2]

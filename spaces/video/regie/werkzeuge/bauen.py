@@ -49,7 +49,7 @@ from spaces.video.regie.werkzeuge.lauf import ZUSAMMENFUEGEN, Lauf, LaufFehler, 
 from spaces.video.regie.werkzeuge.vorgaben import aussehen_des_laufs, vorgaben
 
 WERKBANK_URL = "http://127.0.0.1:8155/healthz"      # nie localhost: das kostet je Aufruf rund zwei Sekunden
-WERKBANK_ZEITLIMIT_S = 3
+WERKBANK_ZEITLIMIT_S = 5                            # schon eine abgelehnte Verbindung dauert hier rund 2 s
 WERKBANK_ALTER_S = 75                               # aelter: Der Arbeiter steckt in einer Szene oder haengt
 WERKBANK_OHNE_ARBEIT = ("leer", "wartet", "deckel", "tagesgrenze", "stimme_fehlt", "budget")
 SPEICHER_MIN = 3 * 1024 ** 3
@@ -301,7 +301,8 @@ def _sprechen_gezaehlt(lauf: Lauf, nr: int, text: str, stimme: str, weg: str, t:
     if weg == "direkt" and not buchen("sprechen", "begonnen"):
         raise _halten(lauf, "zaehler", SATZ_ZAEHLER)
     try:
-        gesprochen = t.sprechen(text, stimme, lauf.pfad(ordner), aussprache=None)
+        # {}: nur die gemeinsame Liste; die der Marke kommt erst mit der Antwort von /arbeit (Stufe 4)
+        gesprochen = t.sprechen(text, stimme, lauf.pfad(ordner), aussprache={})
     except Exception as fehler:
         if weg == "direkt":
             buchen("ergebnis", "fehler")
