@@ -25,6 +25,10 @@ from pc_suche_relay import NICHT_EINGERICHTET  # noqa: E402
 
 UMG = {"GITHUB_BESITZER": "Flissel=GITHUB_LESEN_FLISSEL,Vibemind-LAB=GITHUB_LESEN_VIBEMIND_LAB"}
 TOKEN = "github_pat_SCHREIBT123"
+# Dienstschlüssel des Werkzeug-Dienstes: Ende-zu-Ende-Aufrufe gehen über die umhüllte App mit Kopfzeile.
+ZUGANG = "Zw-" + "0f1e2d3c" * 5
+MCP_KOPF = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json",
+            "Authorization": f"Bearer {ZUGANG}"}
 ZWOELF = {"github_repos", "github_issues", "github_prs", "github_commits", "github_ci", "github_datei",
           "github_ueberblick", "gitea_repos", "gitea_issues", "gitea_commits", "gitea_datei", "pc_suchen"}
 
@@ -36,7 +40,18 @@ def _browser_relay():
 
 
 def _werkzeuge(umg: dict) -> list:
-    return anyio.run(server.bauen(umg).list_tools)
+    return anyio.run(server.bauen(umg).mcp.list_tools)
+
+
+def _ueber_http(umg: dict, name: str, argumente: dict, **attrappen: Any) -> tuple[dict, str]:
+    """Ein Werkzeugaufruf über die umhüllte App, mit Dienstschlüssel im Dienst und in der Kopfzeile."""
+    aufruf = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": argumente}}
+    with TestClient(server.bauen({**umg, "WERKZEUGE_ZUGANG": ZUGANG}, **attrappen).app,
+                    base_url="http://127.0.0.1:8150") as c:
+        r = c.post("/mcp", json=aufruf, headers=MCP_KOPF)
+    assert r.status_code == 200, r.text
+    assert ZUGANG not in r.text
+    return r.json()["result"], r.text
 
 
 def test_genau_die_zwoelf_werkzeuge():
@@ -61,14 +76,14 @@ def test_werkzeuge_haben_beschreibung_und_parameter():
 
 
 def test_bindet_nur_loopback():
-    s = server.bauen(UMG).settings
+    s = server.bauen(UMG).mcp.settings
     assert (s.host, s.port) == ("127.0.0.1", 8150)
-    assert server.bauen({**UMG, "WERKZEUGE_PORT": " 8151\r\n"}).settings.port == 8151
+    assert server.bauen({**UMG, "WERKZEUGE_PORT": " 8151\r\n"}).mcp.settings.port == 8151
 
 
 def test_health():
-    with TestClient(server.bauen(UMG).streamable_http_app()) as c:
-        assert c.get("/health").json() == {"status": "ok"}
+    with TestClient(server.bauen(UMG).app) as c:
+        assert c.get("/health").json() == {"status": "ok", "zugang": "fehlt"}
 
 
 class Netz:
@@ -254,9 +269,10 @@ def test_pc_browser_ueber_mcp():
         return 200, {"ok": True, "ergebnisse": [{"befehl": "snapshot", "text": "Titel: Beispiel",
                                                  "abgeschnitten": False}], "abgeschnitten": False}
 
-    mcp = server.bauen({**UMG, "PC_BROWSER_KEY": "GEHEIM"}, post_json=post_json)
-    ergebnis = anyio.run(lambda: mcp.call_tool("pc_browser", {"befehle": ["snapshot"], "zweck": "Seite lesen"}))
-    text = json.dumps(ergebnis, default=str)
+    ergebnis, _ = _ueber_http({**UMG, "PC_BROWSER_KEY": "GEHEIM"}, "pc_browser",
+                              {"befehle": ["snapshot"], "zweck": "Seite lesen"}, post_json=post_json)
+    assert ergebnis.get("isError") is not True, ergebnis
+    text = json.dumps(ergebnis, ensure_ascii=False)
     assert gesehen == [{"befehle": ["snapshot"], "zweck": "Seite lesen"}]
     assert "Titel: Beispiel" in text and "GEHEIM" not in text
     # Auch über MCP kommt der Seitentext nur in der Hülle mit der Marke des Aufrufs und mit dem Hinweis an.
@@ -267,10 +283,10 @@ def test_pc_browser_ueber_mcp():
 
 def test_werkzeug_aufruf_ueber_mcp():
     netz = Netz(post_status=403)
-    mcp = server.bauen(UMG_TOKEN, get=netz.get, senden=netz.senden)
-    ergebnis = anyio.run(lambda: mcp.call_tool("github_repos", {"besitzer": "Flissel"}))
-    text = json.dumps(ergebnis, default=str)
-    assert "vibemind" in text and TOKEN not in text
+    ergebnis, roh = _ueber_http(UMG_TOKEN, "github_repos", {"besitzer": "Flissel"}, get=netz.get, senden=netz.senden)
+    assert ergebnis.get("isError") is not True, ergebnis
+    text = json.dumps(ergebnis, ensure_ascii=False)
+    assert "vibemind" in text and TOKEN not in text and TOKEN not in roh
 
 
 # --- Gitea -------------------------------------------------------------------------------------------

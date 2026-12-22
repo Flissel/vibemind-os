@@ -4,19 +4,25 @@ Stellt Rowboat genau zwoelf Werkzeuge bereit, alle nur lesend: sieben fuer GitHu
 fein granulierter Nur-Lese-Token, beim Start per Schreibprobe geprueft, fail-closed), vier fuer das
 Gitea auf derselben VM (ein Token mit nur ``read:*``-Scopes, ebenso geprueft) und ``pc_suchen`` (Weiterleitung an den Suchdienst am PC). Bindet nur ``127.0.0.1`` (Host-Netz),
 Pfad ``/mcp``, dazu ``GET /health``. Die Geheimnisse kommen aus ``werkzeuge.env`` (env_file) und
-sind fuer den Rowboat-Container unsichtbar; in Rowboats ``mcp.json`` steht nur die URL.
+sind fuer den Rowboat-Container unsichtbar; in Rowboats ``mcp.json`` stehen nur die URL und der Dienstschluessel.
 
 Dazu kommt ``pc_browser`` (Weiterleitung an die Browser-Brücke am PC; der Betreiber bestätigt dort oder erlaubt die
 genannten Seiten für 15 Minuten); es steht in keiner Kanal-Freigabe, nur der Chat nutzt es.
+
+Dienstschluessel (Vorbild ``auftraege/server.py``): ausser ``GET /health`` braucht jede Anfrage
+``Authorization: Bearer <WERKZEUGE_ZUGANG>``, sonst 401. Fehlt der Schluessel in ``werkzeuge.env`` oder ist er
+ungueltig, startet der Dienst trotzdem, meldet es im Log und beantwortet jede andere Anfrage mit 503. Der Schluessel
+steht nie im Log, im ``repr`` oder in einer Antwort.
 """
 import functools
+import hmac
 import logging
 import os
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -41,6 +47,85 @@ PORT_VORGABE = 8150
 PC_SUCHE_URL_VORGABE = "http://100.84.127.84:8149"
 # Ein "unklar" gepruefter Zugang (z. B. GitHub beim Start nicht erreichbar) wird nach 30 min neu geprueft.
 NACHPRUEFEN_S = 30 * 60
+# Dienstschluessel am MCP-Endpunkt (Zeile in werkzeuge.env, eingetragen von werkzeuge-dienstschluessel.sh).
+ZUGANG_NAME = "WERKZEUGE_ZUGANG"
+ZUGANG_MIN = 32
+SATZ_NICHT_BERECHTIGT = "Nicht berechtigt."
+SATZ_KEIN_ZUGANG = "Der Werkzeug-Dienst hat keinen Dienstschlüssel und nimmt keine Aufrufe an."
+SATZ_WARNUNG_KEIN_ZUGANG = f"Kein Dienstschlüssel ({ZUGANG_NAME}): der Dienst nimmt keine Aufrufe an."
+
+
+def _zugang_gueltig(wert: object) -> bool:
+    """Mindestens ZUGANG_MIN Zeichen, nur druckbares ASCII ohne Leerraum."""
+    return isinstance(wert, str) and len(wert) >= ZUGANG_MIN and all("!" <= z <= "~" for z in wert)
+
+
+def zugang_aus(umgebung: Mapping[str, str]) -> str | None:
+    """Der Dienstschluessel aus ``WERKZEUGE_ZUGANG`` nach ``strip()``, oder None (nicht gesetzt, leer, zu kurz,
+    unzulaessige Zeichen). Wirft nie und nennt den Wert nie."""
+    try:
+        wert = umgebung.get(ZUGANG_NAME)
+        if not isinstance(wert, str):
+            return None
+        wert = wert.strip()
+        return wert if _zugang_gueltig(wert) else None
+    except Exception:  # noqa: BLE001 - nie eine Ausnahme, die den Wert tragen koennte
+        return None
+
+
+class _Verdeckt:
+    """Haelt den erwarteten Schluessel; ``repr`` und ``str`` zeigen ihn nie."""
+
+    __slots__ = ("wert",)
+
+    def __init__(self, wert: bytes) -> None:
+        self.wert = wert
+
+    def __repr__(self) -> str:
+        return "<verdeckt>"
+
+    __str__ = __repr__
+
+
+class Zugangswache:
+    """ASGI-Huelle: ausser ``GET /health`` braucht jede Anfrage ``Authorization: Bearer <Dienstschluessel>``.
+
+    Ohne gueltigen Schluessel geht nur ``GET /health`` durch, alles andere bekommt 503. Websockets werden mit 1008
+    geschlossen; ``lifespan`` geht durch."""
+
+    def __init__(self, app: Any, zugang: str | None) -> None:
+        self.app = app
+        self._erwartet = _Verdeckt(zugang.encode("ascii")) if _zugang_gueltig(zugang) else None
+
+    def __repr__(self) -> str:
+        return f"Zugangswache(zugang={'gesetzt' if self._erwartet else 'fehlt'})"
+
+    __str__ = __repr__
+
+    def _erlaubt(self, kopfzeilen: list) -> bool:
+        werte = [v for k, v in kopfzeilen if k.lower() == b"authorization"]
+        if len(werte) != 1 or self._erwartet is None:
+            return False
+        art, _, token = werte[0].partition(b" ")
+        return art.lower() == b"bearer" and hmac.compare_digest(token.strip(), self._erwartet.wert)
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] == "http":
+            offen = scope.get("path") == "/health" and scope.get("method") == "GET"
+            if not offen:
+                from starlette.responses import JSONResponse
+                if self._erwartet is None:
+                    await JSONResponse({"fehler": SATZ_KEIN_ZUGANG}, status_code=503)(scope, receive, send)
+                    return
+                if not self._erlaubt(scope.get("headers") or []):
+                    antwort = JSONResponse({"fehler": SATZ_NICHT_BERECHTIGT}, status_code=401,
+                                           headers={"WWW-Authenticate": "Bearer"})
+                    await antwort(scope, receive, send)
+                    return
+        elif scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        await self.app(scope, receive, send)
 
 
 def zugang_pruefen(besitzer: str, zugang: Zugang, get: HttpGet, senden: HttpSenden) -> None:
@@ -253,13 +338,21 @@ def im_thread(fn: Callable[..., Any]) -> Callable[..., Any]:
     return huelle
 
 
+class Aufbau(NamedTuple):
+    mcp: Any      # FastMCP: Werkzeuge, Einstellungen (Host, Port)
+    app: Any      # die umhuellte App (Zugangswache), die main startet
+
+
 def bauen(umgebung: Mapping[str, str] = os.environ, *, get: HttpGet = http_get, senden: HttpSenden = http_senden,
-          post_json: relay.HttpPostJson = relay.http_post_json, uhr: Callable[[], float] = time.monotonic):
+          post_json: relay.HttpPostJson = relay.http_post_json, uhr: Callable[[], float] = time.monotonic) -> Aufbau:
     """Server mit den zwoelf lesenden Werkzeugen und ``pc_browser``; prueft vorher die GitHub- und Gitea-Zugaenge
-    (Startprobe)."""
+    (Startprobe). Die App ist mit der Zugangswache umhuellt (Dienstschluessel aus ``WERKZEUGE_ZUGANG``)."""
     from mcp.server.fastmcp import FastMCP
     from starlette.responses import JSONResponse
 
+    zugang = zugang_aus(umgebung)
+    if zugang is None:
+        log.warning(SATZ_WARNUNG_KEIN_ZUGANG)
     _K.zugaenge = zugaenge_beim_start(umgebung, get, senden)
     _K.leser = GithubLeser(_K.zugaenge, get)
     _K.get, _K.senden, _K.uhr = get, senden, uhr
@@ -279,11 +372,13 @@ def bauen(umgebung: Mapping[str, str] = os.environ, *, get: HttpGet = http_get, 
     for fn in [*WERKZEUGE, *WERKZEUGE_NUR_CHAT]:
         mcp.tool()(im_thread(fn))
 
+    stand = "gesetzt" if zugang else "fehlt"
+
     @mcp.custom_route("/health", methods=["GET"])
     async def _gesund(_request):  # noqa: ANN001
-        return JSONResponse({"status": "ok"})
+        return JSONResponse({"status": "ok", "zugang": stand})
 
-    return mcp
+    return Aufbau(mcp, Zugangswache(mcp.streamable_http_app(), zugang))
 
 
 def main() -> None:
@@ -292,9 +387,13 @@ def main() -> None:
     log.addHandler(handler)
     log.setLevel(logging.INFO)
     log.propagate = False
-    mcp = bauen(os.environ)
-    log.info("vibemind-werkzeuge: %s:%d/mcp", HOST, mcp.settings.port)
-    mcp.run(transport="streamable-http")
+    aufbau = bauen(os.environ)
+    import uvicorn
+
+    s = aufbau.mcp.settings
+    log.info("vibemind-werkzeuge: %s:%d/mcp", s.host, s.port)
+    # Wie zuvor mcp.run(transport="streamable-http"): derselbe Host, Port und dieselbe Log-Stufe, nur umhuellt.
+    uvicorn.run(aufbau.app, host=s.host, port=s.port, log_level=s.log_level.lower())
 
 
 if __name__ == "__main__":
