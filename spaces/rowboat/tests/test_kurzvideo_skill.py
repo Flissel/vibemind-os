@@ -209,3 +209,68 @@ def test_keine_fremden_namen():
     text = _text().lower()
     for name in sperrliste:
         assert name not in text
+
+
+# --- Task 3: Muster-Bauanleitung, Verteilung durch bauen.ps1, Ausroll-Anleitung ---
+
+MUSTER = SKILL.parent / "Bauanleitungen" / "Erklaer-Reel.md"
+BAUEN = HEADLESS / "bauen.ps1"
+AUSROLLEN = WURZEL / "docs" / "operations" / "2026-12-22-kurzvideo-stufe-1-ausrollen.md"
+MUSTER_UEBERSCHRIFTEN = ["# Erklär-Reel", "## Wofür", "## Aufbau", "## Bildfolge", "## Bewegtbild", "## Ton",
+                         "## Nicht"]
+
+
+def _muster_abschnitt(ueberschrift: str) -> str:
+    text = MUSTER.read_text(encoding="utf-8")
+    start = text.index(f"\n{ueberschrift}\n")
+    ende = text.find("\n## ", start + 1)
+    return text[start:] if ende < 0 else text[start:ende]
+
+
+def _bauen_code() -> list[str]:
+    """bauen.ps1 ohne Kommentarblock und Kommentarzeilen, Zeile fuer Zeile."""
+    code = re.sub(r"<#.*?#>", "", BAUEN.read_text(encoding="utf-8"), flags=re.S)
+    return [z for z in code.splitlines() if not z.lstrip().startswith("#")]
+
+
+def test_muster_bauanleitung_ueberschriften():
+    text = MUSTER.read_text(encoding="utf-8")
+    positionen = []
+    for u in MUSTER_UEBERSCHRIFTEN:
+        treffer = [m.start() for m in re.finditer(rf"^{re.escape(u)}$", text, re.M)]
+        assert len(treffer) == 1, u
+        positionen.append(treffer[0])
+    assert positionen == sorted(positionen)
+    assert len(re.findall(r"^#{1,2} ", text, re.M)) == len(MUSTER_UEBERSCHRIFTEN)
+
+
+def test_muster_bauanleitung_passt_zu_den_grenzen():
+    zahlen = [int(z) for z in re.findall(r"(?i)höchstens (\d+)", _muster_abschnitt("## Bewegtbild"))]
+    assert zahlen, "## Bewegtbild nennt keine Höchstzahl"
+    assert all(z <= kv.CLIPS_MAX for z in zahlen), zahlen
+
+
+def test_bauen_kopiert_den_skill():
+    code = _bauen_code()
+    text = "\n".join(code)
+    assert "skills/kurzvideo-konzept" in text
+    ordner = re.search(r"^\$(\w+) = Join-Path \$PSScriptRoot 'skills/kurzvideo-konzept'$", text, re.M)
+    ziel = re.search(r"^\$(\w+) = '~/rowboat-data/skills/kurzvideo-konzept'$", text, re.M)
+    assert ordner and ziel
+    ordner, ziel = ordner.group(1), ziel.group(1)
+    # Vor dem Bauen geprueft, auf der VM angelegt, genau ein Kopierschritt nur fuer SKILL.md.
+    assert any(f"Join-Path ${ordner} 'SKILL.md'" in z and "throw" in z for z in code)
+    assert any("'ssh'" in z and "mkdir -p" in z and f"${ziel}" in z for z in code)
+    kopieren = [z for z in code if z.lstrip().startswith(f"Invoke-Schritt ${ordner} ")]
+    assert len(kopieren) == 1
+    assert "'scp'" in kopieren[0] and "'SKILL.md'" in kopieren[0] and f"${ziel}/" in kopieren[0]
+    assert "'-r'" not in kopieren[0]
+    # Die Muster-Bauanleitungen legt der Betreiber selbst in knowledge ab; bauen.ps1 kopiert sie nie.
+    assert "Bauanleitungen" not in text
+
+
+def test_ausroll_anleitung_ohne_adressen():
+    text = AUSROLLEN.read_text(encoding="utf-8")
+    assert "<host>" in text
+    assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text)
+    assert "@" not in text

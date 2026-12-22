@@ -19,6 +19,10 @@ aendern, Aenderungen nur ueber den Fork und `spaces/rowboat/scripts/sync_desktop
 Das Skript kopiert `dist-headless/` nach `~/rowboat-headless/app/` und `Dockerfile`, `.dockerignore`,
 `compose.yml`, `start.sh`, `rowboat-firewall.nft` nach `~/rowboat-headless/`. Es legt
 `~/rowboat-data` (0700) an, falls er fehlt, und loescht nichts auf der VM.
+Dazu die drei Disk-Skills `skills/wissen-suchen/`, `skills/zentrale-werkzeuge/` und `skills/kurzvideo-konzept/`,
+von jedem nur `SKILL.md`, nach `~/rowboat-data/skills/<name>/`; andere Skills dort bleiben unberuehrt. Die
+Muster-Bauanleitungen in `skills/kurzvideo-konzept/Bauanleitungen/` kopiert das Skript nicht: Der Betreiber legt sie
+selbst als Notiz unter `knowledge/Bauanleitungen/` ab (`docs/operations/2026-12-22-kurzvideo-stufe-1-ausrollen.md`).
 
 ## Firewall (vor dem ersten Start)
 
