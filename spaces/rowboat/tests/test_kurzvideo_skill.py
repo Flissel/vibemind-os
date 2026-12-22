@@ -93,7 +93,9 @@ def test_werkzeuge_gibt_es_im_fork():
 
 
 def test_laenge():
-    assert len(_text()) <= 19000
+    # 19000 war das Mass aus dem Plan der Stufe 1; der Lader selbst kennt keine Grenze. Die Probe im Chat
+    # brauchte zwei Zeilen zur Schlagwort-Laenge mehr, darum 19200. Nicht weiter anheben, sondern kuerzen.
+    assert len(_text()) <= 19200
 
 
 def test_ueberschriften_in_reihenfolge():
@@ -233,6 +235,16 @@ def test_regeln_im_skill_folgen_dem_pruefprogramm():
     for teil in ("`Bauanleitungen/<Name>`", "nicht mit `.` beginnen", "ohne `..`", "ohne `.md` am Ende",
                  "wie bei `datei`"):
         assert teil in bauanleitung, teil
+
+
+def test_schlagwort_wird_vor_dem_abschluss_gezaehlt():
+    # Probe im Chat: Das Modell schrieb ein Schlagwort mit 35 Zeichen, obwohl die Grenze im Datenblock steht.
+    # Darum nennt der Skill ein Mass in Woertern und laesst vor dem Schreiben nachzaehlen.
+    regel = " ".join(_abschnitt("## Datenblock").split())
+    assert "ein bis drei Wörter" in regel and "Leerzeichen zählen mit" in regel
+    schluss = " ".join(_abschnitt("## Vor dem Abschluss").split())
+    assert f"Jedes `schlagwort` nachgezählt: höchstens {kv.SCHLAGWORT_MAX} Zeichen" in schluss
+    assert "kürzen, bevor die Datei entsteht" in schluss
 
 
 def test_clip_stelle_meint_bestellte_clips():

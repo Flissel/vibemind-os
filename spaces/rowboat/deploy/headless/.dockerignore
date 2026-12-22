@@ -16,3 +16,9 @@ auftraege.env
 auftraege-zugang
 sales-schluessel
 auftraege-log/
+# Vorbilder-Container: eigener Bau-Kontext; Schluesseldateien, Einstellungen und Datenablage nie in einen Build
+vorbilder/
+vorbilder.env
+vorbilder-zugang
+youtube-schluessel
+vorbilder-daten/
