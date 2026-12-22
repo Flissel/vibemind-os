@@ -102,14 +102,14 @@ def kind(protokoll_datei: Path) -> Kind:
 
 
 def dienst(tmp_path: Path, erlaubnis: Platz, *, befehl_zeitlimit_s: float = pc_browser.BEFEHL_ZEITLIMIT_S,
-           aufloesen=oeffentlich, **weiter):
+           aufloesen=oeffentlich, kind_bauen=kind, **weiter):
     datei = tmp_path / "befehle.txt"
 
     def protokoll() -> list[str]:
         return datei.read_text(encoding="utf-8").splitlines() if datei.exists() else []
 
     erlaubnis.protokoll = protokoll
-    d = Dienst(erlaubnis=erlaubnis, kind=kind(datei), log=logging.getLogger("test_pc_browser"),
+    d = Dienst(erlaubnis=erlaubnis, kind=kind_bauen(datei), log=logging.getLogger("test_pc_browser"),
                befehl_zeitlimit_s=befehl_zeitlimit_s, aufloesen=aufloesen, **weiter)
     _GESTARTET.append(d)
     return d, protokoll
@@ -118,13 +118,15 @@ def dienst(tmp_path: Path, erlaubnis: Platz, *, befehl_zeitlimit_s: float = pc_b
 class FalschesKind:
     """Kind ohne Prozess: ``goto`` scheitert als Werkzeugfehler, alles andere gelingt."""
 
+    starts = 1
+
     def __init__(self) -> None:
         self.gesendet: list[str] = []
 
     def laeuft(self) -> bool:
         return True
 
-    def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float) -> str:
+    def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float, *, neu_starten: bool = True) -> str:
         self.gesendet.append(argumente[pc_browser.ARGUMENT])
         if argumente[pc_browser.ARGUMENT].startswith("goto"):
             raise KindFehler("werkzeug")
@@ -255,6 +257,11 @@ def test_ausblenden_und_kuerzen(tmp_path):
     assert [x["abgeschnitten"] for x in r["ergebnisse"]] == [True, True, True, True]
 
 
+def test_doku_nennt_die_bedeutung_von_abgeschnitten():
+    doku = " ".join((Dienst.ausfuehren.__doc__ or "").split())
+    assert "``abgeschnitten`` ist wahr, sobald irgendein Text gekürzt wurde" in doku
+
+
 def test_ergebnis_wird_ausgeblendet(tmp_path):
     d, _ = dienst(tmp_path, Ja())
     schluessel = "ghp_" + "a1" * 15
@@ -321,18 +328,92 @@ def test_gescheitertes_goto_setzt_den_tab_nicht():
     assert [art for art, _, _ in e.tab] == ["unbekannt", "unbekannt"]
 
 
+# --- Arbeits-Tab an eine Instanz des Kindprozesses gebunden ---------------------------------------------------
+
+def test_kind_zwischen_zwei_aufrufen_getoetet_neuer_tab(tmp_path):
+    d, protokoll = dienst(tmp_path, Ja())
+    assert d.ausfuehren(["snapshot"], "z")["ok"] is True
+    k = d._kind
+    k._prozess.kill()
+    k._prozess.wait(10)
+    assert d.ausfuehren(["get title"], "z")["ok"] is True
+    assert protokoll() == ["tab new", "snapshot", "tab new", "get title"]
+
+
+def test_kind_stirbt_mitten_im_aufruf(tmp_path):
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e)
+    r = d.ausfuehren(["snapshot", "get sterben", "get title"], "z")
+    assert r == {"ok": False, "art": "fehler", "meldung": "Der Browser meldet einen Fehler bei: get.",
+                 "ergebnisse": [{"befehl": "snapshot", "text": "ok: snapshot", "abgeschnitten": False}]}
+    assert protokoll() == ["tab new", "snapshot", "get sterben"] and e.tab[-1][0] == "unbekannt"
+    d.ausfuehren(["get title"], "z")
+    assert protokoll()[3:] == ["tab new", "get title"]
+
+
+class StirbtNachSnapshot(Kind):
+    """Platzhalter-Kind, das nach der Antwort auf ``snapshot`` stirbt (``tot``) oder still neu startet (``neu``)."""
+
+    modus = "tot"
+
+    def rufen(self, werkzeug, argumente, zeitlimit_s, **kw):
+        antwort = super().rufen(werkzeug, argumente, zeitlimit_s, **kw)
+        if argumente.get(pc_browser.ARGUMENT) == "snapshot" and self.modus:
+            with self._sperre:
+                self._prozess.kill()
+                self._prozess.wait(10)
+                if self.modus == "neu":
+                    self._bereit()
+            self.modus = ""
+        return antwort
+
+
+@pytest.mark.parametrize("modus", ["tot", "neu"])
+def test_kind_stirbt_zwischen_zwei_befehlen_kein_befehl_ohne_tab(tmp_path, modus):
+    def bauen(datei: Path) -> Kind:
+        k = StirbtNachSnapshot([sys.executable, str(PLATZHALTER), "--protokoll", str(datei)])
+        k.modus = modus
+        return k
+
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e, kind_bauen=bauen)
+    r = d.ausfuehren(["snapshot", "get title"], "z")
+    assert r == {"ok": False, "art": "fehler", "meldung": "Der Browser meldet einen Fehler bei: get.",
+                 "ergebnisse": [{"befehl": "snapshot", "text": "ok: snapshot", "abgeschnitten": False}]}
+    assert protokoll() == ["tab new", "snapshot"]                       # ``get title`` ging an keine neue Instanz
+    assert [art for art, _, _ in e.tab] == ["unbekannt", "unbekannt"]
+    assert d.ausfuehren(["get title"], "z")["ok"] is True
+    assert protokoll() == ["tab new", "snapshot", "tab new", "get title"]
+
+
 # --- Namen auflösen vor der Bestätigung ---------------------------------------------------------------------------
 
 class Aufloeser:
-    def __init__(self, antwort) -> None:
-        self.antwort = antwort
+    """Gibt der Reihe nach ``antworten`` (die letzte wiederholt sich); eine Ausnahme wird geworfen."""
+
+    def __init__(self, *antworten) -> None:
+        self.antworten = antworten
         self.gefragt: list[str] = []
 
     def __call__(self, rechner: str) -> list[str]:
         self.gefragt.append(rechner)
-        if isinstance(self.antwort, BaseException):
-            raise self.antwort
-        return self.antwort
+        antwort = self.antworten[min(len(self.gefragt), len(self.antworten)) - 1]
+        if isinstance(antwort, BaseException):
+            raise antwort
+        return antwort
+
+
+class JaMitStand(Ja):
+    """Merkt sich bei jeder Bestätigung, wie oft der Auflöser bis dahin gefragt wurde."""
+
+    def __init__(self, aufloeser: Aufloeser) -> None:
+        super().__init__()
+        self.aufloeser = aufloeser
+        self.stand: list[int] = []
+
+    def entscheiden(self, befehle, zweck: str) -> Entscheid:
+        self.stand.append(len(self.aufloeser.gefragt))
+        return super().entscheiden(befehle, zweck)
 
 
 NICHT_ERLAUBT = {"ok": False, "art": "nicht_erlaubt", "meldung": "Diese Adresse ist über die Brücke nicht erlaubt."}
@@ -340,10 +421,36 @@ NICHT_ERLAUBT = {"ok": False, "art": "nicht_erlaubt", "meldung": "Diese Adresse 
 
 def test_oeffentliche_adresse_laeuft_weiter(tmp_path):
     a = Aufloeser([OEFFENTLICH, "2606:2800:220:1:248:1893:25c8:1946"])
-    e = Ja()
+    e = JaMitStand(a)
     d, protokoll = dienst(tmp_path, e, aufloesen=a)
     assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
-    assert a.gefragt == ["example.org"] and len(e.aufrufe) == 1
+    assert e.stand == [1]                                                     # einmal vor der Bestätigung
+    assert a.gefragt == ["example.org", "example.org"]                        # und noch einmal direkt vor goto
+    assert protokoll() == ["tab new", "goto https://example.org"]
+
+
+@pytest.mark.parametrize("zweite", [["10.0.0.5"], [OEFFENTLICH, "127.0.0.1"], [], OSError("kein Name")])
+def test_zweite_pruefung_direkt_vor_goto(tmp_path, zweite):
+    a = Aufloeser([OEFFENTLICH], zweite)
+    e = JaMitStand(a)
+    d, protokoll = dienst(tmp_path, e, aufloesen=a)
+    r = d.ausfuehren(["snapshot", "goto https://example.org", "get title"], "z")
+    assert r == {**NICHT_ERLAUBT,
+                 "ergebnisse": [{"befehl": "snapshot", "text": "ok: snapshot", "abgeschnitten": False}]}
+    assert e.stand == [1] and len(e.aufrufe) == 1                              # gefragt wurde, dann erneut geprüft
+    assert protokoll() == ["tab new", "snapshot"]                              # goto nicht gesendet
+    assert e.tab[-1][0] == "unbekannt"
+
+
+def test_zweite_pruefung_bei_jedem_goto(tmp_path):
+    a = Aufloeser([OEFFENTLICH], [OEFFENTLICH], ["10.0.0.5"])
+    e = JaMitStand(a)
+    d, protokoll = dienst(tmp_path, e, aufloesen=a)
+    r = d.ausfuehren(["goto https://example.org/a", "goto https://example.org/b"], "z")
+    assert (r["ok"], r["art"], [x["befehl"] for x in r["ergebnisse"]]) == (
+        False, "nicht_erlaubt", ["goto https://example.org/a"])
+    assert e.stand == [1] and a.gefragt == ["example.org"] * 3
+    assert protokoll() == ["tab new", "goto https://example.org/a"]
 
 
 @pytest.mark.parametrize("antwort", [[OEFFENTLICH, "10.0.0.5"], ["127.0.0.1"], [OEFFENTLICH, "::1"], [],
@@ -383,11 +490,13 @@ def test_ip_literal_wird_nicht_aufgeloest(tmp_path, adresse):
     assert a.gefragt == []
 
 
-def test_derselbe_name_nur_einmal_aufgeloest(tmp_path):
+def test_derselbe_name_vor_der_bestaetigung_nur_einmal_aufgeloest(tmp_path):
     a = Aufloeser([OEFFENTLICH])
-    d, _ = dienst(tmp_path, Ja(), aufloesen=a)
+    e = JaMitStand(a)
+    d, _ = dienst(tmp_path, e, aufloesen=a)
     assert d.ausfuehren(["goto https://example.org/a", "goto https://example.org/b"], "z")["ok"] is True
-    assert a.gefragt == ["example.org"]
+    assert e.stand == [1]                                                     # erste Prüfung: einmal je Name
+    assert a.gefragt == ["example.org"] * 3                                   # zweite: vor jedem goto neu
 
 
 def test_aufloesung_vor_nicht_eingerichtet():

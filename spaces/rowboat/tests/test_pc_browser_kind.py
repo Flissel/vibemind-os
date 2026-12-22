@@ -83,6 +83,71 @@ def test_grosse_antwort_und_protokoll_in_utf8(tmp_path: Path):
         k.stoppen()
 
 
+def test_starts_zaehlt_jeden_erfolgreichen_start():
+    k = K()
+    try:
+        assert k.starts == 0
+        k.rufen("browser", {"command": "snapshot"}, 10)
+        k.rufen("browser", {"command": "snapshot"}, 10)
+        assert k.starts == 1
+        with pytest.raises(KindFehler):
+            k.rufen("browser", {"command": "get sterben"}, 10)
+        k.rufen("browser", {"command": "snapshot"}, 10)
+        assert k.starts == 2
+    finally:
+        k.stoppen()
+
+
+def test_starts_zaehlt_gescheiterten_start_nicht():
+    k = Kind(["C:/gibt/es/nicht.exe"])
+    try:
+        with pytest.raises(KindFehler):
+            k.rufen("browser", {"command": "x"}, 5)
+        assert k.starts == 0
+    finally:
+        k.stoppen()
+
+
+def test_ohne_neu_starten_startet_nichts(tmp_path: Path):
+    protokoll = tmp_path / "befehle.txt"
+    k = K("--protokoll", str(protokoll))
+    try:
+        with pytest.raises(KindFehler) as e:
+            k.rufen("browser", {"command": "snapshot"}, 10, neu_starten=False)
+        assert e.value.art == "beendet" and k.starts == 0 and not k.laeuft()
+        k.rufen("browser", {"command": "get title"}, 10)
+        k.stoppen()
+        with pytest.raises(KindFehler) as e:
+            k.rufen("browser", {"command": "snapshot"}, 10, neu_starten=False)
+        assert e.value.art == "beendet" and k.starts == 1 and not k.laeuft()
+        assert protokoll.read_text(encoding="utf-8").splitlines() == ["get title"]
+    finally:
+        k.stoppen()
+
+
+def test_ohne_neu_starten_toter_prozess_wird_nicht_ersetzt():
+    k = K()
+    try:
+        k.rufen("browser", {"command": "snapshot"}, 10)
+        k._prozess.kill()  # stirbt zwischen zwei Aufrufen
+        k._prozess.wait(10)
+        with pytest.raises(KindFehler) as e:
+            k.rufen("browser", {"command": "snapshot"}, 10, neu_starten=False)
+        assert e.value.art == "beendet" and k.starts == 1 and not k.laeuft()
+    finally:
+        k.stoppen()
+
+
+def test_ohne_neu_starten_laufendes_kind_antwortet():
+    k = K()
+    try:
+        k.rufen("browser", {"command": "snapshot"}, 10)
+        assert k.rufen("browser", {"command": "get title"}, 10, neu_starten=False) == "Titel: Beispiel"
+        assert k.starts == 1
+    finally:
+        k.stoppen()
+
+
 def test_stoppen_mehrfach():
     k = K()
     try:

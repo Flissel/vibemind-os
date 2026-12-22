@@ -135,12 +135,18 @@ class Dienst:
         self._aufloesen_zeitlimit_s = aufloesen_zeitlimit_s
         self._sperre = threading.Lock()
         self._tab_offen = False
+        self._tab_start = 0      # ``kind.starts`` der Instanz, in der der Arbeits-Tab offen ist
 
     @property
     def eingerichtet(self) -> bool:
         return self._kind is not None
 
     def ausfuehren(self, befehle: object, zweck: object) -> dict:
+        """Führt einen Aufruf aus; jeder Ausstieg ist ``{"ok": False, "art": …, "meldung": …}``.
+
+        Erfolg: ``{"ok": True, "ergebnisse": [{"befehl", "text", "abgeschnitten"}, …], "abgeschnitten": …}``. Das
+        obere ``abgeschnitten`` ist wahr, sobald irgendein Text gekürzt wurde, je Befehl oder wegen der Summe.
+        """
         anzahl = len(befehle) if isinstance(befehle, list) else 0
         # Regel 1: nie zwei Aufrufe zugleich, auch nicht, während einer am Fenster wartet (nie zwei Fenster).
         if not self._sperre.acquire(blocking=False):
@@ -185,23 +191,34 @@ class Dienst:
         gelesen: list[tuple[Befehl, str]] = []
         wort_jetzt = TAB_NEU.split()[0]
         try:
-            # Arbeits-Tab: neu, wenn noch keiner offen ist oder der Kindprozess seither neu gestartet werden muss.
-            # Der Agent selbst kann ``tab …`` nie senden (Klasse gesperrt).
-            if not (self._tab_offen and kind.laeuft()):
+            # Arbeits-Tab: gehört zu genau einer Instanz des Kindprozesses. Neu, wenn noch keiner offen ist oder der
+            # Kindprozess seither beendet oder neu gestartet wurde. Nur dieser Ruf darf das Kind starten; danach
+            # merkt sich der Dienst ``kind.starts``. Der Agent selbst kann ``tab …`` nie senden (Klasse gesperrt).
+            if not (self._tab_offen and kind.laeuft() and kind.starts == self._tab_start):
                 self._tab_offen = False
                 self._erlaubnis.tab_unbekannt()
-                kind.rufen(WERKZEUG, {ARGUMENT: TAB_NEU}, self._befehl_zeitlimit_s)
+                kind.rufen(WERKZEUG, {ARGUMENT: TAB_NEU}, self._befehl_zeitlimit_s, neu_starten=True)
+                self._tab_start = kind.starts
                 self._tab_offen = True
             for befehl in liste:
                 wort_jetzt = befehl.wort
-                gelesen.append((befehl, kind.rufen(WERKZEUG, {ARGUMENT: befehl.text}, self._befehl_zeitlimit_s)))
+                if befehl.klasse == "oeffnen" and befehl.ziel and not _ist_ip(befehl.ziel):
+                    # Zweite Prüfung direkt vor dem Senden: die Bestätigung kann bis zu 60 s gedauert haben.
+                    if not self._rechner_oeffentlich(befehl.ziel):
+                        self._tab_unbekannt()
+                        return _aus("nicht_erlaubt", _ADRESSE_NICHT_ERLAUBT, ergebnisse=_ergebnisse(gelesen))
+                # Kein Befehl an eine andere Instanz als die des Arbeits-Tabs, und nie ein stiller Neustart.
+                if kind.starts != self._tab_start:
+                    raise KindFehler("beendet")
+                text = kind.rufen(WERKZEUG, {ARGUMENT: befehl.text}, self._befehl_zeitlimit_s, neu_starten=False)
+                gelesen.append((befehl, text))
                 if befehl.klasse == "oeffnen" and befehl.ziel:
                     self._erlaubnis.tab_gesetzt(befehl.ziel)
                 elif befehl.klasse == "handeln":
                     self._erlaubnis.tab_unbekannt()
         except KindFehler as e:
             self._tab_unbekannt()
-            if not kind.laeuft():
+            if not kind.laeuft() or kind.starts != self._tab_start:
                 self._tab_offen = False
             return self._kindfehler(e.art, wort_jetzt, _ergebnisse(gelesen))
         ergebnisse = _ergebnisse(gelesen)
@@ -216,18 +233,21 @@ class Dienst:
         return _aus("fehler", f"Der Browser meldet einen Fehler bei: {wort}.", ergebnisse=ergebnisse)
 
     def _ziele_oeffentlich(self, liste: list[Befehl]) -> bool:
-        """Löst jeden Rechnernamen der ``goto``-Befehle einmal auf; jede Adresse muss öffentlich sein.
+        """Erste Prüfung vor der Bestätigung: jeder Rechnername der ``goto``-Befehle einmal je Aufruf.
 
         Grenze: Der Browser löst den Namen selbst noch einmal auf und folgt Weiterleitungen der Seite; beides sieht
         der Dienst nicht. Die Prüfung hält versehentliche und einfache Fälle ab, die Bestätigung am PC bleibt die
-        eigentliche Sicherung.
+        eigentliche Sicherung. Die zweite Prüfung direkt vor jedem ``goto`` verkleinert das Zeitfenster, schließt es
+        aber nicht, denn der Browser löst den Namen selbst auf; nur ein filternder Proxy würde die Verbindung an die
+        geprüfte Adresse binden, und der gehört nicht zu diesem Schritt.
         """
         namen = dict.fromkeys(b.ziel for b in liste if b.klasse == "oeffnen" and b.ziel and not _ist_ip(b.ziel))
-        for rechner in namen:
-            adressen = self._aufgeloest(rechner)
-            if not adressen or any(ip_ist_lokal(a) for a in adressen):
-                return False
-        return True
+        return all(self._rechner_oeffentlich(rechner) for rechner in namen)
+
+    def _rechner_oeffentlich(self, rechner: str) -> bool:
+        """Löst ``rechner`` auf (mit Frist); wahr nur, wenn es Adressen gibt und jede öffentlich ist."""
+        adressen = self._aufgeloest(rechner)
+        return bool(adressen) and not any(ip_ist_lokal(a) for a in adressen)
 
     def _aufgeloest(self, rechner: str) -> list | None:
         """Ruft den Auflöser in einem eigenen Thread mit Frist; Ausnahme, Frist oder kein Ergebnis: ``None``."""

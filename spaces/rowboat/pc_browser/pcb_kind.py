@@ -2,7 +2,9 @@
 
 ``Kind`` startet das Browser-Programm bei Bedarf, führt den MCP-Handschlag (``initialize`` und
 ``notifications/initialized``) und ruft Werkzeuge über ``tools/call``. Protokoll: JSON-RPC 2.0, ein Objekt je
-Zeile, UTF-8. Zeilen ohne passende ``id`` (Meldungen des Programms) werden überlesen.
+Zeile, UTF-8. Zeilen ohne passende ``id`` (Meldungen des Programms) werden überlesen. ``starts`` zählt die
+erfolgreichen Starts; mit ``rufen(..., neu_starten=False)`` startet ``Kind`` nie einen Prozess, damit ein Aufrufer
+Befehle an genau eine Instanz binden kann.
 
 Unter Windows startet das Kind ohne Fenster in eigener Prozessgruppe; Fehlerausgabe geht nach ``DEVNULL`` und
 ``close_fds=True`` verhindert, dass es fremde Handles erbt. Beendet wird über ``taskkill /T /F`` samt Enkeln.
@@ -60,14 +62,25 @@ class Kind:
         self._antworten: queue.Queue[bytes | None] = queue.Queue()
         self._leser: threading.Thread | None = None
         self._ids = itertools.count(1)
+        self._starts = 0
+
+    @property
+    def starts(self) -> int:
+        """Zahl der erfolgreichen Starts (samt Handschlag); 0 vor dem ersten Start."""
+        with self._sperre:
+            return self._starts
 
     def laeuft(self) -> bool:
         with self._sperre:
             return self._prozess is not None and self._prozess.poll() is None
 
-    def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float) -> str:
+    def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float, *, neu_starten: bool = True) -> str:
+        """Ruft ein Werkzeug. Mit ``neu_starten=False`` startet es nie einen Prozess: läuft keiner, ``beendet``."""
         with self._sperre:
-            self._bereit()
+            if neu_starten:
+                self._bereit()
+            elif not self.laeuft():
+                self._scheitern("beendet")
             antwort = self._anfrage("tools/call", {"name": werkzeug, "arguments": argumente}, zeitlimit_s)
             if "error" in antwort:
                 raise KindFehler("werkzeug")
@@ -143,6 +156,7 @@ class Kind:
         except KindFehler:
             self.stoppen()
             raise KindFehler("start") from None
+        self._starts += 1
 
     def _scheitern(self, art: str) -> NoReturn:
         self.stoppen()
