@@ -1,6 +1,7 @@
 # Vorbilder-Suche: zweimal am Tag viel gesehene Kurzvideos zur Marke finden (Entwurf, 22.12.2026)
 
-Stand: Entwurf zum Lesen. Nichts davon ist gebaut. Gebaut wird erst nach dem Ja des Betreibers.
+Stand: Der Betreiber hat dem Entwurf am 22.12. mit allen acht Empfehlungen zugestimmt. Stufe 0 ist gelaufen (Abschnitt
+„Ergebnis der Probe“). Gebaut ist nichts; ob es weitergeht, entscheidet er nach der Probe.
 
 Wortwahl: Ein **Fund** ist ein fremdes Kurzvideo, das die Suche gefunden hat. Ein **Vorbild** ist ein Fund, den der
 Betreiber ausgewählt hat. Die **Zentrale** ist Rowboat auf dem Mini-PC.
@@ -226,8 +227,8 @@ Auswahl an. Und eine Auswahl allein löst nichts aus; die Regie fragt den Betrei
 Eine falsche Auswahl kostet ihn damit einen Satz, mehr nicht. Eine harte Sperre hieße Umbau am Rowboat-Kern.
 
 **Übergabe an die Video-Regie.** Der Wissens-Spiegel bringt die Datei an den PC. Hat die Regie das Vorbild übernommen, setzt
-sie dort `stand` auf `uebernommen`; diese Änderung wandert über den Spiegel zurück. Löschen am PC wirkt nicht, der
-Spiegel legt die Datei wieder an. Danach gilt für Fund und Datei wieder die Frist von 28 Tagen, gerechnet ab der Übernahme.
+sie dort `stand` auf `uebernommen`; diese Änderung wandert über den Spiegel zurück. Ab der Übernahme laufen für Fund und
+Datei 28 Tage, dann löscht der Dienst beide. Löschen am PC wirkt nicht, der Spiegel legt die Datei dort wieder an.
 
 Holen kann die Regie heute noch nichts: `aus_adresse` in `spaces/video/regie/katalog/eintrag.py` lehnt jede Adresse ab, und
 es gibt keinen anderen Weg als eine Datei, die der Betreiber selbst in den Eingang legt. Wie ein ausgewähltes Vorbild zur
@@ -250,8 +251,7 @@ Datenordner. Vom übrigen Wissensordner sieht er nichts. Die Datenablage ist ein
 einer Sperre gegen gleichzeitige Aufrufe.
 
 Werkzeuge: `vorbilder_suchen()`, `vorbilder_eintragen(urteile)`, `vorbilder_liste(marke)`, `vorbild_waehlen(marke, nummer,
-wunsch)`, `vorbild_abwaehlen(marke, nummer)`. Keines kommt in die
-Liste der vertrauten Werkzeuge. Im Chat entscheidet dann in der Grundeinstellung das Prüfmodell, ob es den Aufruf ohne
+wunsch)`, `vorbild_abwaehlen(marke, nummer)`. Keines kommt in die Liste der vertrauten Werkzeuge. Im Chat entscheidet dann in der Grundeinstellung das Prüfmodell, ob es den Aufruf ohne
 Rückfrage zulässt; eine Rückfrage kommt nur sicher, wenn der Chat auf „manuell“ steht. Aus Kanälen wie Telegram sind die
 Werkzeuge in der ersten Fassung gesperrt.
 
@@ -328,9 +328,31 @@ Suchindex verschwunden sind.
 
 Zurück geht es, indem die Aufgabe abgeschaltet und der Dienst gestoppt wird. Sonst hängt nichts daran.
 
-## Offene Punkte für den Betreiber
+## Ergebnis der Probe (22.12., 19:44)
 
-Jeder Punkt mit Empfehlung; ein Ja gilt für alle.
+Eine Suche für eine Marke (Beratung zu KI und Cloud für mittelgroße Unternehmen), sechs aus dem Profil abgeleitete
+Suchsätze, 6 Suchaufrufe und 11 weitere Abfragen. Kein Modell, kein Herunterladen.
+
+| Suchsätze | Treffer ohne Doppelte | Hochformat, 10–180 s | ab 1.000 Aufrufen | ab 5.000 | ab 20.000 |
+|---|---|---|---|---|---|
+| 4 deutsche | 180 | 150 | 46 | 11 | 2 |
+| 2 englische | 89 | 75 | 75 | 75 | 58 |
+
+- Der Schlüssel im Anfragekopf funktioniert. Maße kamen für alle 267 Videos mit; ob die Erkennung des Hochformats immer
+  stimmt, wurde nicht an den Videos selbst nachgesehen.
+- Enge deutsche Fachsätze bringen kaum gesehene Videos: Drei der vier hatten keinen Treffer ab 5.000 Aufrufen. Ob breitere
+  deutsche Suchsätze mehr bringen, ist offen.
+- Die Sprachangabe der Suche ist nur ein Hinweis. Unter den Treffern waren etliche in Hindi und anderen Sprachen, und oft
+  fehlt die Angabe zur Tonspur.
+- Mehrere Kanäle kamen mehrfach vor.
+
+Vorschläge daraus, noch nicht bestätigt: Mindestaufrufe je Sprache (deutsch 5.000, englisch 20.000); höchstens ein Vorschlag
+je Kanal und Lauf; Videos mit anderer Tonspur als Deutsch oder Englisch fallen im Programm weg, bei fehlender Angabe
+urteilt der Agent; deutsche Suchsätze breit formulieren.
+
+## Entschiedene Punkte
+
+Am 22.12. alle mit „Ja, zu allem“ entschieden, jeweils wie empfohlen.
 
 1. **Marke:** für jede Marke mit Themen suchen, eine Seite je Marke. Empfehlung: ja, weil ein Hintergrund-Lauf die aktive
    Marke nicht kennt.
@@ -348,10 +370,8 @@ Jeder Punkt mit Empfehlung; ein Ja gilt für alle.
 
 ## Nicht geprüft
 
-- Es gab noch keine echte Suche. Ob die Treffer taugen, ob 20.000 Aufrufe die richtige Grenze sind und ob das Hochformat
-  zuverlässig erkannt wird, zeigt erst Stufe 0.
+- Ob die Treffer dem Betreiber taugen und ob breitere deutsche Suchsätze mehr bringen.
 - Buchungen je Lauf sind aus dem Code geschätzt. Ob das Prüfmodell die Aufrufe zulässt, zeigt erst der Lauf von Hand.
-- Ob YouTube den Schlüssel im Anfragekopf annimmt. Sonst geht er in die Adresse und wird aus dem Protokoll gefiltert.
 - Ob die Zentrale einen neuen Eintrag in `config/mcp.json` ohne Neustart übernimmt (der Code spricht dafür).
 - Ob ein eingebettetes Video in der App auf dem Weg über die Zentrale wirklich abspielt. Sonst bleibt der Link.
 - Ob das Speichern des Profils aus dem Marken-Chat einen von Hand eingetragenen Abschnitt „Themen“ in jedem Fall erhält.
