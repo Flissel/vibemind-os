@@ -38,7 +38,8 @@ BEGIN
   END LOOP;
 END $$;
 
--- 118.3: Funktionen mit Rueckgabetyp, nur fuer den Besitzer; die Tabelle ebenso zu
+-- 118.3: Funktionen mit Rueckgabetyp; Funktionen und Tabelle zu fuer public, anon, authenticated und sales_app. Offen
+-- bleiben sie fuer den Besitzer und, ueber die Vorgaberechte aus 003, fuer service_role (wie 102 und 117).
 DO $$
 DECLARE f record; r text;
 BEGIN

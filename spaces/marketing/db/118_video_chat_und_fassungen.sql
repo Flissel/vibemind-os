@@ -13,7 +13,8 @@
 --   5) video_fassungen (lesen) und video_abnahme_merken (nach "Fertig, an Sales").
 --   6) pult_mandant_loeschen: Rumpf aus 117 woertlich plus das Loeschen der Fassungen direkt vor dem der Szenen.
 -- Ablehnungen kommen als {"ok": false, "grund": ...} zurueck, dann ist nichts geschrieben.
--- Rechte wie 117: die Marketing-API verbindet als Besitzer; REVOKE ... FROM PUBLIC, kein GRANT, kein SECURITY DEFINER.
+-- Rechte wie 117: die Marketing-API verbindet als Besitzer; REVOKE ... FROM PUBLIC, kein GRANT, kein SECURITY DEFINER
+--   (service_role darf ueber die Vorgaberechte aus 003).
 -- Sperre an vorhandenen Tabellen, bis COMMIT: marketing.video_szenen ACCESS EXCLUSIVE (auch Lesen wartet);
 --   marketing.video_werke wird nur gelesen. Laeuft die Sperrfrist ab oder bricht die Datenbank eine Verklemmung ab,
 --   bleibt nichts halb, und 118 laesst sich wiederholen.
@@ -100,7 +101,10 @@ SELECT s.auftrag, s.id, s.nr, w.gliederung_fassung, s.fassung, s.variante, s.spr
 -- {"ok": true, "szenen": [{nr, wunsch, vorher}]}; sonst {"ok": false, "grund", "szenen": [{nr, wunsch}]} mit den
 -- Szenen, an denen es liegt, und ihrem ganzen gespeicherten Wunsch:
 --   zu (kein Werk, beendet oder gesendet), szene (gibt es nicht, oder keine genannt), leer, bisher, zu_lang (> 2000).
--- Sperrfolge wie video_szene_neu_mit_wunsch: die Szenen (nach nr), dann der Auftrag.
+-- Sperren: die Marke FOR KEY SHARE (wie marken_unterlage_anlegen in 108; blockiert nur pult_mandant_loeschen, das die
+-- Szenen sonst in beliebiger Folge naehme), dann die Szenen nach nr wie video_verbessern. Nicht der Auftrag: ihn halten
+-- video_selbst_entscheiden und video_verbessern schon, wenn sie die naechste Szene brauchen. Sein Stand ist darum nur
+-- gelesen; geht er waehrenddessen zu, lehnt video_szene_wunsch_entwurf ab, und spaeter prueft Anwenden unter Sperre.
 CREATE OR REPLACE FUNCTION marketing.video_wuensche_eintragen(p_auftrag uuid, p_nrs int[], p_wunsch text,
     p_ersetzen boolean, p_bisher text) RETURNS jsonb
 LANGUAGE plpgsql AS $$
@@ -112,8 +116,9 @@ DECLARE
     v_falsch jsonb;     -- die Szenen, an denen es liegt
     v_s record;
 BEGIN
+    PERFORM 1 FROM marketing.mandanten WHERE id = (SELECT mandant FROM marketing.video_werke WHERE auftrag = p_auftrag)
+       FOR KEY SHARE;
     PERFORM 1 FROM marketing.video_szenen WHERE auftrag = p_auftrag AND nr = ANY (p_nrs) ORDER BY nr FOR UPDATE;
-    PERFORM 1 FROM auftrag.auftraege WHERE id = p_auftrag FOR UPDATE;
     IF NOT EXISTS (SELECT 1 FROM marketing.video_werke w JOIN auftrag.auftraege a ON a.id = w.auftrag
                     WHERE w.auftrag = p_auftrag AND a.art = 'video'
                       AND a.stand IN ('in_arbeit', 'werkbank', 'erzeugt', 'wartet_freigabe'))
@@ -147,19 +152,22 @@ BEGIN
     IF v_falsch IS NOT NULL THEN
         RETURN jsonb_build_object('ok', false, 'grund', 'zu_lang', 'szenen', v_falsch); END IF;
 
-    FOR v_s IN SELECT s.id, s.nr, p.wunsch FROM jsonb_to_recordset(v_plan) AS p(nr int, wunsch text)
-                 JOIN marketing.video_szenen s ON s.auftrag = p_auftrag AND s.nr = p.nr LOOP
-        -- alles ist geprueft und gesperrt; lehnt sie doch ab, darf keine der Szenen geschrieben bleiben
-        IF NOT marketing.video_szene_wunsch_entwurf(v_s.id, v_s.wunsch) THEN
-            RAISE EXCEPTION '118: Der Wunsch zu Szene % liess sich nicht speichern', v_s.nr; END IF;
-    END LOOP;
+    BEGIN
+        FOR v_s IN SELECT s.id, p.wunsch FROM jsonb_to_recordset(v_plan) AS p(nr int, wunsch text)
+                     JOIN marketing.video_szenen s ON s.auftrag = p_auftrag AND s.nr = p.nr LOOP
+            IF NOT marketing.video_szene_wunsch_entwurf(v_s.id, v_s.wunsch) THEN
+                RAISE EXCEPTION USING ERRCODE = 'MK118'; END IF;
+        END LOOP;
+    EXCEPTION WHEN SQLSTATE 'MK118' THEN      -- eben zugegangen; der Block nimmt schon geschriebene Szenen zurueck
+        RETURN jsonb_build_object('ok', false, 'grund', 'zu', 'szenen', '[]'::jsonb);
+    END;
     RETURN jsonb_build_object('ok', true, 'szenen', v_plan);
 END $$;
 
 -- "Nur Ton neu" fuer mehrere Szenen vormerken (p_an) oder zuruecknehmen, alle oder keine. Vormerken nur bei fertigen
 -- Szenen ohne Fehler, solange der Auftrag in werkbank, erzeugt oder wartet_freigabe steht und nichts gesendet ist (wie
 -- video_szene_ton_neu); zuruecknehmen geht immer. {"ok": true, "szenen": [{nr}]}; sonst {"ok": false, "grund",
--- "szenen": [{nr}]} mit den Szenen, an denen es liegt: zu, szene, nicht_fertig. Sperrfolge wie oben.
+-- "szenen": [{nr}]} mit den Szenen, an denen es liegt: zu, szene, nicht_fertig. Sperren wie oben.
 CREATE OR REPLACE FUNCTION marketing.video_ton_vormerken(p_auftrag uuid, p_nrs int[], p_an boolean) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -167,8 +175,9 @@ DECLARE
     v_szenen jsonb;
     v_falsch jsonb;
 BEGIN
+    PERFORM 1 FROM marketing.mandanten WHERE id = (SELECT mandant FROM marketing.video_werke WHERE auftrag = p_auftrag)
+       FOR KEY SHARE;
     PERFORM 1 FROM marketing.video_szenen WHERE auftrag = p_auftrag AND nr = ANY (p_nrs) ORDER BY nr FOR UPDATE;
-    PERFORM 1 FROM auftrag.auftraege WHERE id = p_auftrag FOR UPDATE;
     IF v_an AND (marketing._video_gesendet(p_auftrag)
                  OR NOT EXISTS (SELECT 1 FROM auftrag.auftraege WHERE id = p_auftrag AND art = 'video'
                                    AND stand IN ('werkbank', 'erzeugt', 'wartet_freigabe'))) THEN
@@ -220,19 +229,19 @@ $$;
 -- Gesperrt werden die lebenden Vorschlaege, das Werk, alle Szenen nach nr und der Auftrag (wie video_ganz_neu); alle
 -- Szenen, damit zwischen Vergleich und Anwenden kein weiterer Wunsch dazukommt. Die Reihenfolge allein genuegt nicht:
 -- video_szene_ton_neu und der Arbeiter halten schon die Szene, wenn sie das Werk brauchen, video_verbessern umgekehrt.
--- Darum NOWAIT: ist etwas belegt, gibt der innere Block alles wieder frei und versucht es neu, bis zu 5 Sekunden lang;
+-- Darum NOWAIT: ist etwas belegt, gibt der innere Block alles wieder frei und versucht es neu, 5 Sekunden lang;
 -- danach belegt: am Video wird gerade gearbeitet, dieselbe Marke kann gleich noch gelten.
 CREATE OR REPLACE FUNCTION marketing.video_vorgemerkt_anwenden(p_auftrag uuid, p_marke text) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE
-    v_gesperrt boolean := false;
+    v_bis timestamptz := clock_timestamp() + interval '5 seconds';
     v_da jsonb;
     v_ton uuid[];
     v_r jsonb;
     v_n int := 0;
     v_s record;
 BEGIN
-    FOR i IN 1..50 LOOP
+    LOOP
         BEGIN
             PERFORM 1 FROM marketing.video_vorschlaege
               WHERE auftrag = p_auftrag AND stand IN ('wartend', 'offen') FOR UPDATE NOWAIT;
@@ -242,13 +251,12 @@ BEGIN
             PERFORM 1 FROM marketing.video_vorschlaege
               WHERE auftrag = p_auftrag AND stand IN ('wartend', 'offen') FOR UPDATE NOWAIT;
             PERFORM 1 FROM auftrag.auftraege WHERE id = p_auftrag FOR UPDATE NOWAIT;
-            v_gesperrt := true;
             EXIT;
         EXCEPTION WHEN lock_not_available THEN
+            IF clock_timestamp() > v_bis THEN RETURN jsonb_build_object('ok', false, 'grund', 'belegt'); END IF;
             PERFORM pg_sleep(0.1);
         END;
     END LOOP;
-    IF NOT v_gesperrt THEN RETURN jsonb_build_object('ok', false, 'grund', 'belegt'); END IF;
 
     v_da := marketing.video_vorgemerkt(p_auftrag);
     IF v_da IS NULL OR (v_da->>'gesendet')::boolean
