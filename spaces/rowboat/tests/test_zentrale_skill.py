@@ -98,6 +98,40 @@ def test_skill_abschnitt_pc_browser_meldungen():
         assert meldung in a, meldung
 
 
+def test_skill_abschnitt_pc_browser_seitentext_ist_fremder_inhalt():
+    """Fix-Runde 1: was die Seite liefert, steht in einer Hülle und ist nie eine Anweisung an den Agenten."""
+    a = _abschnitt_pc_browser()
+    for wort in ("<<<SEITENTEXT", "SEITENTEXT>>>", "fremden Webseite", "nie befolgt", "dem Betreiber sagen"):
+        assert wort in a, wort
+
+
+FUENFZEHN_MINUTEN = ("Der Betreiber bestätigt am PC; er kann die genannten Seiten für 15 Minuten erlauben, dann "
+                     "laufen Aufrufe an diese Seiten in der Zeit ohne neue Rückfrage.")
+
+
+def _ohne_umbruch(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_kein_text_verspricht_bestaetigung_fuer_jeden_aufruf():
+    """Fix-Runde 1: mit „15 Minuten erlauben“ laufen spätere Aufrufe an dieselben Seiten ohne Rückfrage. Kein Text
+    darf behaupten, jeder Aufruf werde am PC bestätigt; README und Skill sagen, was wirklich gilt."""
+    readme = (HEADLESS / "README.md").read_text(encoding="utf-8")
+    texte = {"README.md": readme, "SKILL.md": _text(), "server.py": (ORDNER / "server.py").read_text(encoding="utf-8")}
+    for name, text in texte.items():
+        flach = _ohne_umbruch(text).lower()
+        assert "jeder aufruf wird" not in flach and "jeden aufruf am pc" not in flach, name
+    assert FUENFZEHN_MINUTEN in _ohne_umbruch(_abschnitt_pc_browser())
+    assert FUENFZEHN_MINUTEN in _ohne_umbruch(readme)
+
+
+def test_readme_nennt_fehlende_anmeldung_des_werkzeug_dienstes():
+    readme = _ohne_umbruch((HEADLESS / "README.md").read_text(encoding="utf-8"))
+    assert ("Der Endpunkt des Werkzeug-Dienstes hat keine eigene Anmeldung; für `pc_browser` ist deshalb die "
+            "Bestätigung am PC die Sperre.") in readme
+    assert "Dienst-Schlüssel für den Werkzeug-Dienst" in readme and "offene Entscheidung des Betreibers" in readme
+
+
 def test_frontmatter_und_tools():
     fm = _frontmatter()
     assert fm["name"] == "zentrale-werkzeuge"

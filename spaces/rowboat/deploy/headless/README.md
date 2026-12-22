@@ -207,15 +207,19 @@ MCP-Server `vibemind-werkzeuge` (Streamable HTTP, `http://127.0.0.1:8150/mcp`, o
 mcp 1.27 leitet `/mcp/` per 307 um) mit zwoelf nur lesenden Werkzeugen: `github_repos`, `github_issues`,
 `github_prs`, `github_commits`, `github_ci`, `github_datei`, `github_ueberblick`, `gitea_repos`,
 `gitea_issues`, `gitea_commits`, `gitea_datei`, `pc_suchen`; dazu `GET /health`.
-Als dreizehntes Werkzeug kommt `pc_browser` dazu (Seiten im Chrome am PC öffnen und lesen, jeder Aufruf wird am
-PC vom Betreiber bestätigt). Es steht in `WERKZEUGE_NUR_CHAT`, nicht in der Liste der zwoelf, und in keiner
+Als dreizehntes Werkzeug kommt `pc_browser` dazu (Seiten im Chrome am PC öffnen und lesen). Der Betreiber
+bestätigt am PC; er kann die genannten Seiten für 15 Minuten erlauben, dann laufen Aufrufe an diese Seiten in der
+Zeit ohne neue Rückfrage. Es steht in `WERKZEUGE_NUR_CHAT`, nicht in der Liste der zwoelf, und in keiner
 Kanal-Freigabe: nur der Chat ruft es auf.
 Quelle: `werkzeuge/`, Skill: `skills/zentrale-werkzeuge/`, Eintrag fuer `config/mcp.json`: `mcp-eintrag.json`.
 
 **Der Endpunkt ist ohne Anmeldung.** Das ist vertretbar, weil er nur Loopback bindet (Host-Netz, kein
 `ports:`, nur Prozesse auf der VM erreichen ihn) und nur liest. Wer auf der VM Code ausfuehren kann,
 kann ihn also benutzen, aber weder schreiben noch die Tokens sehen. Bei `pc_browser` kann er ausserdem Seiten im
-Chrome am PC anfragen; geoeffnet wird nur, was der Betreiber am PC bestaetigt, und Klicken und Tippen ist aus.
+Chrome am PC anfragen; geoeffnet wird nur, was der Betreiber am PC bestaetigt oder fuer 15 Minuten erlaubt hat,
+und Klicken und Tippen ist aus. Der Endpunkt des Werkzeug-Dienstes hat keine eigene Anmeldung; für `pc_browser`
+ist deshalb die Bestätigung am PC die Sperre. Vor dem Ausrollen der Brücke ist ein Dienst-Schlüssel für den
+Werkzeug-Dienst zu empfehlen (offene Entscheidung des Betreibers, hier nicht gebaut).
 
 - Geheimnisse nur in `werkzeuge.env` (0600, `env_file` mit `required: false`), Kopie aus dem Tresor am PC
   per `rowboat-zugang speichern|abgleichen <gruppe>` / `rowboat-zugang pc-schluessel` (ssh-stdin in
