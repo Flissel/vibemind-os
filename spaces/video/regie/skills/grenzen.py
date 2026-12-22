@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import re
 
-from spaces.marketing.claw.video_slides import VORLAGEN
+from spaces.marketing.claw import video_slides
 from spaces.marketing.claw.video_texte import (
     BILDARTEN,
     SZENEN_MAX,
@@ -28,6 +28,10 @@ __all__ = [
     "UEBERGAENGE", "VIELFALT_VORLAGEN", "VORLAGEN", "WOERTER_JE_MINUTE", "WOERTER_MAX", "WOERTER_MIN", "ZIEL_MAX_S",
     "ZIEL_MIN_S", "ZIEL_TOLERANZ", "runden", "woerter_fuer",
 ]
+
+# Die Vorlagen, die ein Skill nennen darf und die die Probe misst: alle der Werkbank ohne die Vollbild-Vorlagen. Die
+# sperrt die Werkbank fuer das Textmodell (nur der Betreiber setzt sie), also darf sie auch kein Skill verlangen.
+VORLAGEN = tuple(v for v in video_slides.VORLAGEN if v not in video_slides.VOLLBILD_VORLAGEN)
 
 FORMATE = ("erklaervideo", "reel", "podcast")
 FORMAT_STUFE_1 = "erklaervideo"

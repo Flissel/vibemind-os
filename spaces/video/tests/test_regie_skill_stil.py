@@ -46,7 +46,10 @@ def test_ablage_unterordner(tmp_path: Path) -> None:
 
 
 def test_grenzen_folgen_der_werkbank() -> None:
-    assert grenzen.VORLAGEN == video_slides.VORLAGEN
+    assert grenzen.VORLAGEN == ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge",
+                                "bildschirm")
+    assert set(video_slides.VORLAGEN) == set(grenzen.VORLAGEN) | set(video_slides.VOLLBILD_VORLAGEN)
+    assert not set(grenzen.VORLAGEN) & set(video_slides.VOLLBILD_VORLAGEN)
     assert grenzen.BILDARTEN == video_texte.BILDARTEN
     assert grenzen.UEBERGAENGE == video_texte.UEBERGAENGE
     assert (grenzen.SZENEN_MIN, grenzen.SZENEN_MAX) == (8, 15)

@@ -22,7 +22,7 @@ import pytest
 from spaces.marketing.claw import video_slides
 from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
-from spaces.video.regie.skills import ablage, bildpruefung, probe, stilblatt
+from spaces.video.regie.skills import ablage, bildpruefung, grenzen, probe, stilblatt
 from spaces.video.regie.skills.auftrag import Auftrag
 from spaces.video.regie.skills.bildpruefung import (BEFUNDE, KONTRAST_SPIEL, MARKER, MARKER_STREIFEN, PROBE_FOLIEN,
                                                     PROBE_LAYOUTS, PRUEF_VERSION, RAHMEN_ANTEIL_MAX, RAHMEN_AUSWAHL,
@@ -46,7 +46,7 @@ from spaces.video.tests.regie_skill_hilfe import (HF_ATTRIBUTE, MAGENTA, Rendere
                                                   wie_hyperframes)
 
 FREI = "freigegeben"
-VORLAGEN = list(video_slides.VORLAGEN)
+VORLAGEN = list(grenzen.VORLAGEN)
 FOLIEN = list(PROBE_FOLIEN)
 # (vorlage, layout, Schluessel) je Probe-Folie, in der Reihenfolge der Probe (die vollen zuletzt)
 _PAARE = [(v, n, f) for f, (v, n, _) in bildpruefung.PROBE_FOLIEN_ART.items()]

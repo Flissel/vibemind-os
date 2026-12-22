@@ -71,7 +71,7 @@ from .bildpruefung import (ABSOLUTE_BEFUNDE, BEFUNDE, BILD_BREITE, BILD_HOEHE, B
                            SKILL_STIL_ATTRIBUT, STILBLATT_ATTRIBUT, auffaellige_felder, bereich_gleich,
                            ergebnis_ordner, ersatzwerte_wirken, folie_schluessel, ist_gesetzt, kleinster_anteil,
                            pruefskript, sichtbarkeit, verdeckte_felder, womit_berechnen)
-from .grenzen import ALLGEMEIN, MANDANT, NAME
+from .grenzen import ALLGEMEIN, MANDANT, NAME, VORLAGEN
 from .huelle import marke_mit_skill, szene_html
 from .selektoren import KOMMENTAR, ZUSTAND, Ungemessen, kurz, sichtbarer_anfang, ungemessen_gruende
 from .skill import Skill, SkillFehler, skill_laden
@@ -579,7 +579,7 @@ def _bild_entfernen(ziel_png: Path) -> None:
 def _alte_bilder_entfernen(ziel: Path) -> None:
     """Kein altes Standbild bleibt neben einem neuen Ergebnis: die Bilder aller ``PROBE_FOLIEN`` und die der
     Pruefversion 1 (``<vorlage>.png``)."""
-    for stamm in (*PROBE_FOLIEN, *video_slides.VORLAGEN):
+    for stamm in (*PROBE_FOLIEN, *VORLAGEN):
         _bild_entfernen(ziel / f"{stamm}.png")
 
 

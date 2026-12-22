@@ -56,7 +56,7 @@ from pathlib import Path
 from spaces.marketing.claw import video_slides
 
 from .ablage import ablage, bildpruefung_ordner
-from .grenzen import ALLGEMEIN, MANDANT, NAME
+from .grenzen import ALLGEMEIN, MANDANT, NAME, VORLAGEN
 from .huelle import marke_mit_skill
 from .skill import Skill
 from .stilblatt import KONTRAST_MIN
@@ -161,7 +161,7 @@ def folie_schluessel(vorlage: str, layout: int, voll: bool = False) -> str:
 
 # Schluessel -> (Vorlage, Layout, voll), in der Reihenfolge der Probe: jede Vorlage in jedem Layout, dann die vollen
 PROBE_FOLIEN_ART: dict[str, tuple[str, int, bool]] = {
-    **{folie_schluessel(v, n): (v, n, False) for v in video_slides.VORLAGEN for n in PROBE_LAYOUTS},
+    **{folie_schluessel(v, n): (v, n, False) for v in VORLAGEN for n in PROBE_LAYOUTS},
     **{folie_schluessel(v, n, True): (v, n, True) for v, n in PROBE_VOLL},
 }
 PROBE_FOLIEN = tuple(PROBE_FOLIEN_ART)

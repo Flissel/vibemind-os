@@ -649,6 +649,7 @@ und Marke.
 | Halbe Deckkraft an Elementen | summierte sich über verschachtelte Elemente bis zur Unsichtbarkeit | Deckkraft nur im Startzustand einer Einblendung |
 | Größen, Abstände, Position, Anordnung der Elemente | alles, was die Fläche eines Elements ändert, kann Text aus dem Bild schieben | nichts (die Ausrichtung ist seit dem 16.12. ebenfalls gestrichen, siehe unten) |
 | Die Elemente des Marken-Rahmens verändern (Schild, Stufen-Anzeige, Figur, Leuchtlinie, Fortschritt) | Rahmen und Marke gehören nicht dem Skill | Gestaltung der Inhalts-Elemente der neun Folienarten |
+| Vollbild-Vorlagen der Mischform verlangen (Bildszene, Avatar, Clip-Szene; Stand 22.12.) | die Werkbank sperrt sie für das Textmodell, und die Probe misst sie nicht | die neun übrigen Folienarten |
 | Eigene Schriften, Bilder oder Dateien laden | nichts wird nachgeladen | die Schriften aus dem festen Register |
 
 **Was ein Stilblatt nach dieser Runde noch kann:**

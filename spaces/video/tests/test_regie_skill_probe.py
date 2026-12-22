@@ -21,7 +21,7 @@ import pytest
 from spaces.marketing.claw import video_slides
 from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
-from spaces.video.regie.skills import ablage, bildpruefung, probe
+from spaces.video.regie.skills import ablage, bildpruefung, grenzen, probe
 from spaces.video.regie.skills.bildpruefung import (FOLIE_ATTRIBUT, MARKER_STREIFEN, MESSBILD_ATTRIBUT, MESSBILDER,
                                                     PROBE_FOLIEN, PROBE_FOLIEN_ART, PROBE_LAYOUTS, PRUEF_VERSION,
                                                     RAHMEN_BEREICHE)
@@ -136,7 +136,7 @@ def _klassen(html: str) -> set[str]:
 
 def test_probe_inhalt_deckt_neun_vorlagen_und_ist_gueltig() -> None:
     inhalt = probe_inhalt()
-    assert set(inhalt) == set(video_slides.VORLAGEN)
+    assert set(inhalt) == set(grenzen.VORLAGEN)
     for vorlage, felder in inhalt.items():
         bild = {"schritte": [{"vorlage": vorlage, "ab_satz": 0, **felder},
                              {"vorlage": "titel", "ab_satz": 1, "zeile": "Ende", "unterzeile": "Ende"}]}
@@ -173,7 +173,7 @@ def test_pruefskript_aus_der_bildpruefung() -> None:
 
 
 @pytest.mark.parametrize("layout", PROBE_LAYOUTS)
-@pytest.mark.parametrize("vorlage", video_slides.VORLAGEN)
+@pytest.mark.parametrize("vorlage", grenzen.VORLAGEN)
 def test_probe_html_nutzt_nur_erlaubte_klassen(vorlage: str, layout: int) -> None:
     html = probe_html(vorlage, skill_laden(MUSTER_SKILL), None, layout)
     assert _klassen(html) <= set(ERLAUBTE_KLASSEN) | {"logo"}, _klassen(html) - set(ERLAUBTE_KLASSEN)
@@ -209,7 +209,7 @@ def test_probe_html_je_layout_ist_die_werkbank() -> None:
     assert 'class="nummer"' in probe_html("titel", None, None, 2)
 
 
-@pytest.mark.parametrize("vorlage", video_slides.VORLAGEN)
+@pytest.mark.parametrize("vorlage", grenzen.VORLAGEN)
 def test_probe_html_aufbau(vorlage: str) -> None:
     html = probe_html(vorlage, None)
     assert html.count(pruefskript()) == 1 and html.count("</body>") == 1
@@ -366,7 +366,7 @@ def test_altes_bild_einer_gescheiterten_folie_verschwindet(tmp_path: Path) -> No
 def test_bilder_der_pruefversion_1_verschwinden(tmp_path: Path) -> None:
     s = _kopie(tmp_path)
     _ziel(s).mkdir(parents=True)
-    for v in video_slides.VORLAGEN:
+    for v in grenzen.VORLAGEN:
         (_ziel(s) / f"{v}.png").write_bytes(b"alt")
     probe_folien(s, renderer=_Attrappe())
     assert sorted(p.name for p in _ziel(s).iterdir()) == sorted([*_PNGS, "ergebnis.json"])

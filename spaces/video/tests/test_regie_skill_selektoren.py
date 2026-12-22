@@ -8,6 +8,7 @@ import pytest
 
 from spaces.marketing.claw import video_slides
 from spaces.marketing.claw.video_slides import Schritt
+from spaces.video.regie.skills import grenzen
 from spaces.video.regie.skills.bildpruefung import PROBE_LAYOUTS
 from spaces.video.regie.skills.huelle import szene_html
 from spaces.video.regie.skills.probe import PROBE_DAUER_S, PROBE_ERKLAER, probe_html, probe_inhalt, probe_szene
@@ -98,7 +99,7 @@ def test_lesbare_verschachtelung() -> None:
     assert seite_lesen("") == [] and seite_lesen(3) == []                       # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("vorlage", video_slides.VORLAGEN)
+@pytest.mark.parametrize("vorlage", grenzen.VORLAGEN)
 @pytest.mark.parametrize("layout", PROBE_LAYOUTS)
 def test_probe_folien_sind_lesbar(vorlage: str, layout: int) -> None:
     assert seite_lesen(probe_html(vorlage, skill_laden(MUSTER_SKILL), None, layout)) != []
@@ -182,7 +183,7 @@ def test_kurz() -> None:
 
 
 def _probe_seiten(skill: object) -> list[str]:
-    return [probe_html(v, skill, None, n) for v in video_slides.VORLAGEN for n in PROBE_LAYOUTS]   # type: ignore
+    return [probe_html(v, skill, None, n) for v in grenzen.VORLAGEN for n in PROBE_LAYOUTS]   # type: ignore
 
 
 def test_muster_skill_jeder_selektor_trifft() -> None:
@@ -242,7 +243,7 @@ def _klassen(html: str) -> set[str]:
 
 
 def test_reiche_inhalte_sind_gueltig() -> None:
-    assert set(_REICH) == set(video_slides.VORLAGEN)
+    assert set(_REICH) == set(grenzen.VORLAGEN)
     for vorlage, felder in {**_REICH, **probe_inhalt()}.items():
         assert video_slides._felder_fehler(vorlage, felder) == [], vorlage
 
@@ -265,7 +266,7 @@ def test_echte_szenen_zeigen_keine_nennbare_klasse_mehr_als_die_probe() -> None:
     gefunden: dict[str, set[str]] = {}
     seiten = 0
     for marke in _MARKEN:
-        probe = {(v, n): _klassen(probe_html(v, muster, marke, n)) for v in video_slides.VORLAGEN
+        probe = {(v, n): _klassen(probe_html(v, muster, marke, n)) for v in grenzen.VORLAGEN
                  for n in PROBE_LAYOUTS}
         alle_probe = set().union(*probe.values())
         for (v, n), auf_probe in probe.items():
@@ -283,7 +284,7 @@ def test_echte_szenen_zeigen_keine_nennbare_klasse_mehr_als_die_probe() -> None:
                             gefunden.setdefault(k, set()).add(f"{v}-v{n}")
     assert seiten == 2 * 9 * 3 * 2 * 2
     assert set(gefunden) == set(ZUSTANDS_KLASSEN), gefunden
-    assert gefunden["zoom"] == {f"{v}-v{n}" for v in video_slides.VORLAGEN if v != "bildschirm"
+    assert gefunden["zoom"] == {f"{v}-v{n}" for v in grenzen.VORLAGEN if v != "bildschirm"
                                 for n in PROBE_LAYOUTS}
 
 

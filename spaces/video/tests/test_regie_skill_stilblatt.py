@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from spaces.marketing.claw import video_slides
-from spaces.video.regie.skills import stilblatt
+from spaces.video.regie.skills import grenzen, stilblatt
 
 MUSTER_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "muster" / "muster-erklaer"
 VORLAGEN_ORDNER = Path(video_slides.__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
@@ -50,7 +50,7 @@ def _volle_komposition(nr: int, hell: bool) -> str:
         "bildschirm": {"bild_name": "bild.png", "unterschrift": "Eine Oberfläche", "ueberschrift": "So sieht es aus"},
     }
     plan = [video_slides.Schritt(v, felder[v], 2.0 * i, 2.0, [2.0 * i + 1.0])
-            for i, v in enumerate(video_slides.VORLAGEN)]
+            for i, v in enumerate(grenzen.VORLAGEN)]
     erklaer = {"firma": "Musterfirma", "titel": "Ein Thema", "stufe": "Stufe", "stufe_nr": 1, "stufen": 3,
                "figur": "tux", "figur_name": "Figur", "figur_gross": True}
     marke = {"akzent": "#FFE14D" if hell else "#4C8DFF", "grund_art": "hell" if hell else "dunkel"}
@@ -75,7 +75,7 @@ def test_muster_stilblatt_besteht_mit_jedem_akzent(akzent: str) -> None:
 
 
 def test_klassen_der_vorlagen_sind_erlaubt() -> None:
-    dateien = [VORLAGEN_ORDNER / f"{v}.html" for v in video_slides.VORLAGEN] + [VORLAGEN_ORDNER / "rahmen.html"]
+    dateien = [VORLAGEN_ORDNER / f"{v}.html" for v in grenzen.VORLAGEN] + [VORLAGEN_ORDNER / "rahmen.html"]
     klassen: set[str] = set()
     for datei in dateien:
         klassen |= _klassen_im_html(datei.read_text(encoding="utf-8"))
