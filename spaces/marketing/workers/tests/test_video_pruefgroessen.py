@@ -1,4 +1,6 @@
-"""Pruefgroessen am Ton: Wortanfang am Ton (P1), Satzende ausgeklungen (P2), stille Luft zwischen Saetzen (P4)."""
+"""Pruefgroessen am Ton: Wortanfang am Ton (P1), Satzende ausgeklungen (P2), stille Luft zwischen Saetzen (P4);
+am Ablauf: kein Untertitel ueber dem naechsten Bild (P3)."""
+import json
 import sys
 import wave
 from array import array
@@ -192,3 +194,108 @@ def test_wav_lesen_lehnt_fremdes_format_und_abgebrochene_datei_mit_valueerror_ab
     pfad.write_bytes(inhalt)
     with pytest.raises(ValueError):
         vp.wav_lesen(pfad)
+
+
+# --- P3: kein Untertitel ueber dem naechsten Bild (am Ablauf) ---
+
+def _schritt(start, dauer, schnitt, blende, ab_satz, ab_wort=0):
+    return {"vorlage": "bildszene", "start_s": start, "dauer_s": dauer, "schnitt_s": schnitt, "blende_s": blende,
+            "ab_satz": ab_satz, "ab_wort": ab_wort}
+
+
+@pytest.fixture
+def ablauf_gut():
+    """Von Hand gebaut wie ablauf.json: zwei Saetze, drei Schritte (der zweite mitten im ersten Satz)."""
+    return {"takt": True, "dauer_s": 4.0, "quelle": "erkannt",
+            "saetze": [{"text": "Null Server stehen.", "start_s": 0.3, "dauer_s": 1.6, "aufnahme": "satz-01.wav",
+                        "schnitt": [0.01, 1.61], "worte": [["Null", 0.34, 0.8], ["Server", 0.8, 1.3],
+                                                           ["stehen.", 1.3, 1.84]]},
+                       {"text": "Alles laeuft.", "start_s": 2.2, "dauer_s": 1.16, "aufnahme": "satz-02.wav",
+                        "schnitt": [0.01, 1.17], "worte": [["Alles", 2.24, 2.7], ["laeuft.", 2.7, 3.3]]}],
+            "schritte": [_schritt(0.0, 1.333, 0.0, 0.0, 0), _schritt(1.1, 1.067, 1.233, 0.233, 0, 2),
+                         _schritt(1.833, 2.167, 2.167, 0.333, 1)],
+            "bloecke": [{"satz": 0, "text": "NULL SERVER", "start_s": 0.34, "ende_s": 1.3},
+                        {"satz": 0, "text": "STEHEN.", "start_s": 1.3, "ende_s": 1.913},
+                        {"satz": 1, "text": "ALLES LAEUFT.", "start_s": 2.24, "ende_s": 3.4}],
+            "einblendungen": [{"schritt": 0, "text": "NULL", "start_s": 0.34, "ende_s": 1.18},
+                              {"schritt": 1, "text": "STEHEN", "start_s": 1.233, "ende_s": 1.913},
+                              {"schritt": 2, "text": "ALLES", "start_s": 2.167, "ende_s": 3.4}]}
+
+
+def test_p3_besteht_am_guten_ablauf(ablauf_gut):
+    e = vp.p3(ablauf_gut)
+    assert e["bestanden"] is True and e["faelle"] == [] and e["schlechtester"] == 0.0
+    json.dumps(e)
+
+
+def test_p3_faellt_durch_wenn_ein_block_ueber_dem_naechsten_bild_steht(ablauf_gut):
+    schlecht = json.loads(json.dumps(ablauf_gut)); schlecht["bloecke"][1]["ende_s"] += 0.5
+    e = vp.p3(schlecht)
+    assert e["bestanden"] is False and len(e["faelle"]) == 1
+
+
+def test_p3_faellt_durch_wenn_eine_einblendung_ihren_schritt_ueberlebt(ablauf_gut):
+    schlecht = json.loads(json.dumps(ablauf_gut)); schlecht["einblendungen"][0]["ende_s"] += 0.5
+    assert vp.p3(schlecht)["bestanden"] is False
+
+
+def test_p3_block_ueber_den_blendenbeginn_des_naechsten_satz_schritts(ablauf_gut):
+    # 1,95 liegt vor dem ersten Wort des naechsten Satzes (2,24), aber hinter 1,833 + 0,08
+    ablauf_gut["bloecke"][1]["ende_s"] = 1.95
+    e = vp.p3(ablauf_gut)
+    assert e["bestanden"] is False and len(e["faelle"]) == 1
+    fall = e["faelle"][0]
+    assert (fall["art"], fall["nr"], fall["text"], fall["zeit_s"]) == ("block", 1, "STEHEN.", 1.3)
+    assert round(fall["wert_s"], 3) == round(1.95 - 1.913, 3) == round(e["schlechtester"], 3)
+
+
+def test_p3_block_ueber_dem_ersten_wort_des_naechsten_satzes(ablauf_gut):
+    ablauf_gut["schritte"] = ablauf_gut["schritte"][:2]          # kein Satz-Schritt mehr, nur das Wort begrenzt
+    ablauf_gut["einblendungen"] = ablauf_gut["einblendungen"][:1]
+    ablauf_gut["bloecke"][1]["ende_s"] = 2.3
+    e = vp.p3(ablauf_gut)
+    assert e["bestanden"] is False and round(e["faelle"][0]["wert_s"], 3) == 0.06
+
+
+def test_p3_block_vor_dem_ersten_wort_seines_satzes(ablauf_gut):
+    ablauf_gut["bloecke"][2]["start_s"] = 2.1
+    e = vp.p3(ablauf_gut)
+    assert e["bestanden"] is False and e["faelle"][0]["nr"] == 2 and round(e["faelle"][0]["wert_s"], 3) == 0.14
+
+
+def test_p3_einblendung_zu_lang_ueber_dem_naechsten_schritt(ablauf_gut):
+    ablauf_gut["einblendungen"][1]["ende_s"] = 1.95
+    e = vp.p3(ablauf_gut)
+    assert e["bestanden"] is False and len(e["faelle"]) == 1
+    assert (e["faelle"][0]["art"], e["faelle"][0]["nr"], e["faelle"][0]["text"]) == ("einblendung", 1, "STEHEN")
+
+
+def test_p3_rundung_auf_drei_stellen_ist_kein_fehlschlag(ablauf_gut):
+    ablauf_gut["bloecke"][1]["ende_s"] = 1.9135              # Grenze 1,833 + 0,08 = 1,913, ein halbes Tausendstel
+    ablauf_gut["einblendungen"][0]["ende_s"] = 1.1805
+    assert vp.p3(ablauf_gut)["bestanden"] is True
+    ablauf_gut["bloecke"][1]["ende_s"] = 1.915
+    assert vp.p3(ablauf_gut)["bestanden"] is False
+
+
+def test_p3_leerer_ablauf_besteht():
+    e = vp.p3({"takt": True, "dauer_s": 1.0, "quelle": "erkannt", "saetze": [], "schritte": [], "bloecke": [],
+               "einblendungen": []})
+    assert e == {"bestanden": True, "schlechtester": None, "faelle": []}
+
+
+def test_p3_ein_satz_ein_schritt(ablauf_gut):
+    ablauf_gut["saetze"] = ablauf_gut["saetze"][:1]
+    ablauf_gut["schritte"] = [_schritt(0.0, 2.0, 0.0, 0.0, 0)]
+    ablauf_gut["bloecke"] = [{"satz": 0, "text": "NULL SERVER", "start_s": 0.34, "ende_s": 1.3},
+                             {"satz": 0, "text": "STEHEN.", "start_s": 1.3, "ende_s": 1.94}]
+    ablauf_gut["einblendungen"] = [{"schritt": 0, "text": "NULL", "start_s": 0.34, "ende_s": 1.94}]
+    assert vp.p3(ablauf_gut)["bestanden"] is True
+
+
+def test_p3_verweis_ausserhalb_des_ablaufs_faellt_ohne_messwert_durch(ablauf_gut):
+    ablauf_gut["bloecke"][0]["satz"] = 5
+    ablauf_gut["einblendungen"][0]["schritt"] = 7
+    e = vp.p3(ablauf_gut)
+    assert e["bestanden"] is False and len(e["faelle"]) == 2
+    assert all(f["wert_s"] is None and f["grund"] for f in e["faelle"])

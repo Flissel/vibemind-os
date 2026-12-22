@@ -1,0 +1,122 @@
+"""szene_rendern im Takt (Hochformat): Bildplan mit Wortzahlen, Zeitplan im Takt, Komposition mit Untertiteln und die
+Datei ablauf.json, an der P3 misst. Gerendert wird nie: Renderer, ffmpeg und ffprobe sind ersetzt."""
+import json
+import wave
+from pathlib import Path
+
+import pytest
+
+from spaces.marketing.workers import video_pruefgroessen, video_rendern
+from spaces.marketing.workers.video_stimme import Gesprochen, Satz
+from spaces.marketing.workers.video_worte import Wort
+
+B = lambda *schritte: {"schritte": list(schritte)}
+bs = lambda datei, **k: {"vorlage": "bildszene", "datei": datei, "schlagwort": "Ein Schlagwort", **k}
+
+# drei Schritte, zwei Bilder: der zweite beginnt mitten im ersten Satz, der dritte mit dem zweiten Satz
+BILD = B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=0, ab_wort=2), bs("a/1.png", ab_satz=1))
+BILD_ALT = B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=1))
+DAUER_S = 4.0
+
+
+def _stille_wav(pfad: Path, dauer_s: float) -> Path:
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(pfad), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(b"\x00\x00" * round(dauer_s * 24000))
+    return pfad
+
+
+def _satz(nr, start, *worte):     # worte: (text, anfang, ende) in Szenenzeit
+    return Satz(" ".join(w[0] for w in worte), start, worte[-1][2] + 0.06 - start, worte=[Wort(*w) for w in worte],
+                aufnahme=f"satz-{nr:02d}.wav", schnitt=(0.01, 0.01 + worte[-1][2] + 0.06 - start))
+
+
+@pytest.fixture
+def gesprochen_takt(tmp_path):
+    saetze = [_satz(1, 0.30, ("Null", 0.34, 0.80), ("Server", 0.80, 1.30), ("stehen.", 1.30, 1.84)),
+              _satz(2, 2.20, ("Alles", 2.24, 2.70), ("laeuft.", 2.70, 3.30))]
+    return Gesprochen(saetze, "chatterbox", False, _stille_wav(tmp_path / "ton" / "stimme.wav", DAUER_S), DAUER_S,
+                      takt=True, worte_quelle="geschaetzt")
+
+
+@pytest.fixture
+def gesprochen_alt(tmp_path):
+    saetze = [Satz("Null Server stehen.", 0.3, 1.6), Satz("Alles laeuft.", 2.2, 1.16)]
+    return Gesprochen(saetze, "chatterbox", False, _stille_wav(tmp_path / "ton" / "stimme.wav", DAUER_S), DAUER_S)
+
+
+@pytest.fixture
+def bilder(monkeypatch, tmp_path):
+    """Zwei PNG in einem freigegebenen Ordner; Renderer, ffmpeg und ffprobe ersetzt (wie in test_video_rendern)."""
+    (tmp_path / "bilder").mkdir()
+    for nr in (1, 2):
+        (tmp_path / "bilder" / f"{nr}.png").write_bytes(b"\x89PNG-" + str(nr).encode())
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"a={tmp_path / 'bilder'}")
+    monkeypatch.setattr(video_rendern, "rendern", lambda k, z, ton=None, zeitlimit_s=900: Path(z).write_bytes(b"x"))
+    monkeypatch.setattr(video_rendern, "_lauf", lambda args, *a, **k: (Path(args[-1]).write_bytes(b"x"), 0)[1])
+    monkeypatch.setattr(video_rendern, "pruefen", lambda p: {"dauer_s": DAUER_S})
+
+
+def test_takt_schreibt_ablauf_und_komposition_mit_untertiteln(monkeypatch, tmp_path, gesprochen_takt, bilder):
+    video_rendern.szene_rendern({"format": "hoch", "bild": BILD}, gesprochen_takt, {}, tmp_path / "s", tmp_path / "s" / "c.mp4")
+    a = json.loads((tmp_path / "s" / "ablauf.json").read_text(encoding="utf-8"))
+    assert a["takt"] is True and a["quelle"] == "geschaetzt" and len(a["saetze"]) == 2 and a["saetze"][0]["aufnahme"] == "satz-01.wav"
+    assert [s["blende_s"] for s in a["schritte"]] == [0.0, 0.233, 0.333] and a["bloecke"] and a["saetze"][0]["worte"][0][0] == "Null"
+    assert "ut-block" in (tmp_path / "s" / "index.html").read_text(encoding="utf-8")
+    assert video_pruefgroessen.p3(a)["bestanden"] is True
+
+
+def test_ohne_takt_kein_ablauf_und_altes_html(monkeypatch, tmp_path, gesprochen_alt, bilder):
+    video_rendern.szene_rendern({"format": "hoch", "bild": BILD_ALT}, gesprochen_alt, {}, tmp_path / "s", tmp_path / "s" / "c.mp4")
+    assert not (tmp_path / "s" / "ablauf.json").exists() and "ut-block" not in (tmp_path / "s" / "index.html").read_text(encoding="utf-8")
+
+
+def test_ab_wort_hinter_dem_letzten_wort_ist_renderfehler(monkeypatch, tmp_path, gesprochen_takt, bilder):
+    plan = B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=0, ab_wort=9))
+    with pytest.raises(video_rendern.RenderFehler):
+        video_rendern.szene_rendern({"format": "hoch", "bild": plan}, gesprochen_takt, {}, tmp_path / "s", tmp_path / "s" / "c.mp4")
+
+
+# --- ergaenzt -----------------------------------------------------------------------------------------------------
+
+def test_ablauf_hat_die_form_des_auftrags(tmp_path, gesprochen_takt, bilder):
+    video_rendern.szene_rendern({"format": "hoch", "bild": BILD}, gesprochen_takt, {}, tmp_path / "s",
+                                tmp_path / "s" / "c.mp4")
+    a = json.loads((tmp_path / "s" / "ablauf.json").read_text(encoding="utf-8"))
+    assert set(a) == {"takt", "dauer_s", "quelle", "saetze", "schritte", "bloecke", "einblendungen"}
+    assert a["dauer_s"] == 4.0
+    assert a["saetze"][1] == {"text": "Alles laeuft.", "start_s": 2.2, "dauer_s": 1.16, "aufnahme": "satz-02.wav",
+                              "schnitt": [0.01, 1.17], "worte": [["Alles", 2.24, 2.7], ["laeuft.", 2.7, 3.3]]}
+    assert a["schritte"][1] == {"vorlage": "bildszene", "start_s": 1.1, "dauer_s": 1.067, "schnitt_s": 1.233,
+                                "blende_s": 0.233, "ab_satz": 0, "ab_wort": 2}
+    assert a["bloecke"][0] == {"satz": 0, "text": "NULL SERVER", "start_s": 0.34, "ende_s": 1.3}
+    assert a["einblendungen"][0] == {"schritt": 0, "text": "Ein Schlagwort", "start_s": 0.34, "ende_s": 1.18}
+    assert str(tmp_path) not in (tmp_path / "s" / "ablauf.json").read_text(encoding="utf-8")
+
+
+def test_ablauf_nennt_nur_den_dateinamen_der_aufnahme(tmp_path, gesprochen_takt, bilder):
+    gesprochen_takt.saetze[0].aufnahme = str(tmp_path / "ton" / "satz-01.wav")
+    video_rendern.szene_rendern({"format": "hoch", "bild": BILD}, gesprochen_takt, {}, tmp_path / "s",
+                                tmp_path / "s" / "c.mp4")
+    a = json.loads((tmp_path / "s" / "ablauf.json").read_text(encoding="utf-8"))
+    assert a["saetze"][0]["aufnahme"] == "satz-01.wav"
+
+
+def test_quer_bleibt_ohne_takt_auch_mit_takt_stimme(tmp_path, gesprochen_takt, bilder):
+    with pytest.raises(video_rendern.RenderFehler, match="Bildplan"):     # ab_wort gibt es quer nicht
+        video_rendern.szene_rendern({"bild": BILD}, gesprochen_takt, {}, tmp_path / "s", tmp_path / "s" / "c.mp4")
+    video_rendern.szene_rendern({"bild": BILD_ALT}, gesprochen_takt, {}, tmp_path / "q", tmp_path / "q" / "c.mp4")
+    assert not (tmp_path / "q" / "ablauf.json").exists()
+    assert "ut-block" not in (tmp_path / "q" / "index.html").read_text(encoding="utf-8")
+
+
+def test_zu_kurze_szene_im_takt_ist_renderfehler_ohne_text(tmp_path, gesprochen_takt, bilder):
+    gesprochen_takt.dauer_s = 0.05          # zwei Bilder fuer drei Schritte
+    with pytest.raises(video_rendern.RenderFehler) as fehler:
+        video_rendern.szene_rendern({"format": "hoch", "bild": BILD}, gesprochen_takt, {}, tmp_path / "s",
+                                    tmp_path / "s" / "c.mp4")
+    assert "Server" not in fehler.value.grund and str(tmp_path) not in fehler.value.grund and fehler.value.grund
+    assert not (tmp_path / "s" / "index.html").exists() and not (tmp_path / "s" / "ablauf.json").exists()

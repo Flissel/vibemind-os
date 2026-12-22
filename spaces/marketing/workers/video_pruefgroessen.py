@@ -1,7 +1,9 @@
-"""Pruefgroessen der Video-Werkbank im Hochformat (22.12.2026): reine Messung am Ton eines fertigen Stuecks.
+"""Pruefgroessen der Video-Werkbank im Hochformat (22.12.2026): reine Messung am Ton eines fertigen Stuecks
+(P3: an seinem Ablauf).
 
-Gemessen wird nur am Ton, nichts aus dem Bau wird nachgerechnet. Pegel und laute Sprache kommen aus `video_takt`
-(Abschnitte von 10 ms, 95-Prozent-Wert); alle Schwellen sind Anteile der lauten Sprache der jeweiligen Daten.
+Gemessen wird nur am Ton (P3 am Ablauf), nichts aus dem Bau wird nachgerechnet. Pegel und laute Sprache kommen aus
+`video_takt` (Abschnitte von 10 ms, 95-Prozent-Wert); alle Schwellen sind Anteile der lauten Sprache der jeweiligen
+Daten.
 
 - P1, Wortanfang am Ton: je Wortanfang die Zeit bis zum ersten Abschnitt ueber der Pausen-Schwelle; durchgefallen ab
   P1_GRENZE_S.
@@ -9,6 +11,8 @@ Gemessen wird nur am Ton, nichts aus dem Bau wird nachgerechnet. Pegel und laute
   Anfang kein Abschnitt ueber der leisen Schwelle. Gemessen ist die Dauer dieser Sprache jenseits des Schnitts.
 - P4, Luft: je erwarteter Luecke zwischen zwei Saetzen der stille Lauf (Abschnitte unter der Stille-Schwelle), der
   die Mitte der Luecke enthaelt; bestanden innerhalb P4_SPANNE_S.
+- P3, kein Untertitel ueber dem naechsten Bild: misst nicht am Ton, sondern am Ablauf einer Szene im Takt
+  (ablauf.json aus video_rendern) mit eigenen Grenzen; ein Fall nennt zusaetzlich `art`, `nr` und `text`.
 
 Jedes Ergebnis ist `{"bestanden", "schlechtester", "faelle"}`. `faelle` nennt nur, was durchfaellt, als
 `{"zeit_s", "wert_s"}`; laesst sich an einer Stelle nichts messen (ausserhalb der Daten, kein Ton danach), ist
@@ -38,6 +42,11 @@ from spaces.marketing.workers.video_takt import (
 P1_GRENZE_S = 0.10             # Wortanfang zu frueh vor dem Ton; Muster: abgenommenes Probe-Reel vom 22.12.2026
 # Luft zwischen zwei Saetzen; Muster: abgenommenes Probe-Reel vom 22.12.2026 hatte 0,39 bis 0,41 s Stille
 P4_SPANNE_S = (0.30, 0.50)
+# Ein Untertitel darf so lange ueber dem naechsten Bild stehen, wie dessen Blende braucht, um sichtbar zu werden;
+# Muster: abgenommenes Probe-Reel vom 22.12.2026. Absichtlich eigener Wert, nicht aus dem Bau gelesen: das
+# Pruefprogramm wandert nicht mit, wenn der Bau sich aendert.
+P3_NACH_BLENDENBEGINN_S = 0.08
+P3_RUNDUNG_S = 0.001           # ablauf.json fuehrt Zeiten auf drei Nachkommastellen; Rundung ist kein Fehlschlag
 _GENAU = 6                     # Nachkommastellen der Messwerte: Sekunden aus Abschnitten, ohne Rauschen der Gleitkomma
 _EPS = 1e-9                    # 0.29 / 0.01 ergibt 28.999...; ohne Zugabe faellt ein Zeitpunkt in den Abschnitt davor
 _OHNE_SPRACHE = "In den Daten liegt keine laute Sprache; die Schwellen haetten keinen Bezug."
@@ -139,6 +148,68 @@ def p2(aufnahme: bytes, rate: int, schnitt: tuple[float, float]) -> dict:
     if dahinter > 0:
         faelle.append({"zeit_s": bis, "wert_s": dahinter})
     return {"bestanden": not faelle, "schlechtester": max(davor, dahinter), "faelle": faelle}
+
+
+def _wort_anfang(satz: dict) -> float:
+    """Anfang des ersten Wortes eines Satzes im Ablauf; ohne Wort-Zeiten der Satzanfang."""
+    worte = satz.get("worte") or []
+    return float(worte[0][1]) if worte else float(satz["start_s"])
+
+
+def _fall(art: str, nr: int, element: dict, ueberstand: float | None, grund: str = "") -> dict:
+    fall = {"art": art, "nr": nr, "text": element.get("text", ""), "zeit_s": element.get("start_s"),
+            "wert_s": ueberstand}
+    if grund:
+        fall["grund"] = grund
+    return fall
+
+
+def p3(ablauf: dict) -> dict:
+    """Kein Untertitel und keine Einblendung steht ueber dem naechsten Bild, gemessen am Ablauf einer Szene
+    (ablauf.json). Grenzen eines Blocks: P3_NACH_BLENDENBEGINN_S nach Beginn des ersten Schritts, der mit einem
+    spaeteren Satz beginnt; das erste Wort des naechsten Satzes; vorn das erste Wort seines Satzes. Grenzen einer
+    Einblendung: dieselbe Satz-Grenze fuer den Satz ihres Schritts und P3_NACH_BLENDENBEGINN_S nach Beginn des naechsten
+    Schritts. Gemessen ist je Element der groesste Ueberstand ueber eine Grenze (0 innerhalb); durchgefallen ueber
+    P3_RUNDUNG_S. Ein Fall nennt `art` ("block" oder "einblendung"), `nr` (Stelle in seiner Liste) und `text`; verweist
+    ein Element auf einen Satz oder Schritt, den es nicht gibt, faellt es ohne Messwert durch."""
+    saetze, schritte = ablauf.get("saetze") or [], ablauf.get("schritte") or []
+
+    def satz_schritt(nr: int) -> list[float]:
+        spaeter = [float(s["start_s"]) for s in schritte if s["ab_satz"] > nr]
+        return [min(spaeter) + P3_NACH_BLENDENBEGINN_S] if spaeter else []
+
+    gemessen: list[float] = []
+    faelle: list[dict] = []
+
+    def messen(art: str, nr: int, element: dict, ueberstaende: list[float]) -> None:
+        wert = _sek(max([0.0, *ueberstaende]))
+        gemessen.append(wert)
+        if wert > P3_RUNDUNG_S:
+            faelle.append(_fall(art, nr, element, wert))
+
+    for nr, b in enumerate(ablauf.get("bloecke") or []):
+        satz = b.get("satz")
+        if not isinstance(satz, int) or not 0 <= satz < len(saetze):
+            faelle.append(_fall("block", nr, b, None, "Der Block nennt einen Satz, den es im Ablauf nicht gibt."))
+            continue
+        ende = float(b["ende_s"])
+        grenzen = satz_schritt(satz)
+        if satz + 1 < len(saetze):
+            grenzen.append(_wort_anfang(saetze[satz + 1]))
+        messen("block", nr, b, [ende - g for g in grenzen] + [_wort_anfang(saetze[satz]) - float(b["start_s"])])
+
+    for nr, e in enumerate(ablauf.get("einblendungen") or []):
+        i = e.get("schritt")
+        if not isinstance(i, int) or not 0 <= i < len(schritte):
+            faelle.append(_fall("einblendung", nr, e, None,
+                                "Die Einblendung nennt einen Schritt, den es im Ablauf nicht gibt."))
+            continue
+        grenzen = satz_schritt(schritte[i]["ab_satz"])
+        if i + 1 < len(schritte):
+            grenzen.append(float(schritte[i + 1]["start_s"]) + P3_NACH_BLENDENBEGINN_S)
+        messen("einblendung", nr, e, [float(e["ende_s"]) - g for g in grenzen])
+
+    return _ergebnis(faelle, max(gemessen, default=None))
 
 
 def _abstand(x: float) -> float:

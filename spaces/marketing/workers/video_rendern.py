@@ -17,7 +17,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from spaces.marketing.claw import video_bild, video_mund, video_slides
+from spaces.marketing.claw import video_bild, video_mund, video_slides, video_untertitel
 
 LOG = logging.getLogger("video_rendern")
 
@@ -175,6 +175,33 @@ def _bild_ordner(szene: dict) -> frozenset[str] | None:
     return frozenset()
 
 
+def _t(sekunden: float) -> float:
+    return round(float(sekunden), 3)
+
+
+def ablauf(gesprochen, plan: list, bloecke: list, einblendungen: list) -> dict:
+    """Ablauf einer Szene im Takt als JSON-faehiges dict: Saetze mit Wort-Zeiten, Schritte des Zeitplans, Untertitel-
+    Bloecke und Einblendungen, alle Zeiten in Szenenzeit auf drei Nachkommastellen. `aufnahme` ist nur der Dateiname
+    der rohen Aufnahme, nie ein Pfad. Die Datei liegt im Arbeitsordner der Szene und traegt den Text der Saetze."""
+    return {
+        "takt": True,
+        "dauer_s": _t(gesprochen.dauer_s),
+        "quelle": getattr(gesprochen, "worte_quelle", ""),
+        "saetze": [{"text": s.text, "start_s": _t(s.start_s), "dauer_s": _t(s.dauer_s),
+                    "aufnahme": Path(s.aufnahme).name if s.aufnahme else "",
+                    "schnitt": [_t(x) for x in s.schnitt] if s.schnitt else None,
+                    "worte": [[w.text, _t(w.start_s), _t(w.ende_s)] for w in s.worte]}
+                   for s in gesprochen.saetze],
+        "schritte": [{"vorlage": p.vorlage, "start_s": _t(p.start_s), "dauer_s": _t(p.dauer_s),
+                      "schnitt_s": _t(p.start_s if p.schnitt_s is None else p.schnitt_s), "blende_s": _t(p.blende_s),
+                      "ab_satz": p.ab_satz, "ab_wort": p.ab_wort} for p in plan],
+        "bloecke": [{"satz": b.satz, "text": " ".join(b.zeilen), "start_s": _t(b.start_s), "ende_s": _t(b.ende_s)}
+                    for b in bloecke],
+        "einblendungen": [{"schritt": e.schritt, "text": e.text, "start_s": _t(e.start_s), "ende_s": _t(e.ende_s)}
+                          for e in einblendungen],
+    }
+
+
 def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path) -> float:
     """Eine gesprochene Szene -> ein Clip im Einheitsformat von `normal_argumente` (H.264 yuv420p, 30 fps,
     1920x1080 oder bei szene["format"] == "hoch" 1080x1920, AAC 48 kHz Stereo, faststart), damit sich Clips spaeter
@@ -185,15 +212,32 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     normalisiert den Roh-Clip mit dem Ton aus `gesprochen.wav` (der eigene Ton des Renderers wird nicht verwendet: so
     haengt die Tonspur nie vom Mischer des Renderers ab). Gibt die Dauer des Clips zurueck; `RenderFehler`, wenn sie
     mehr als 0,5 s von `gesprochen.dauer_s` abweicht.
+
+    Takt (22.12.2026): hochkant und mit `gesprochen.takt` prueft der Bildplan `ab_wort` gegen die Wortzahl je Satz,
+    der Zeitplan schneidet am Wortanfang (zeitplan(takt=True)), die Komposition bekommt die Saetze (Untertitel und
+    Einblendungen), und neben der HTML-Datei liegt `ablauf.json` (`ablauf`), an der P3 misst. Ohne Takt bleibt jeder
+    Aufruf wie zuvor und es entsteht keine `ablauf.json`.
     """
     ordner, ziel = Path(ordner), Path(ziel)
     bild = szene.get("bild") if isinstance(szene, dict) else None
     format = video_slides.format_von(szene)
-    fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze), format)
+    takt = format == "hoch" and getattr(gesprochen, "takt", False)
+    if takt:
+        fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze), format,
+                                           worte=[len(s.worte) for s in gesprochen.saetze])
+    else:
+        fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze), format)
     if fehler:
         raise RenderFehler("Der Bildplan der Szene ist ungueltig: " + fehler[0])
     ordner.mkdir(parents=True, exist_ok=True)
-    plan = video_slides.zeitplan(bild, gesprochen.saetze, gesprochen.dauer_s)
+    (ordner / "ablauf.json").unlink(missing_ok=True)       # kein alter Ablauf zaehlt als neuer
+    if takt:
+        try:
+            plan = video_slides.zeitplan(bild, gesprochen.saetze, gesprochen.dauer_s, takt=True)
+        except ValueError:
+            raise RenderFehler("Die Szene ist zu kurz fuer die Zahl ihrer Schritte im Takt.") from None
+    else:
+        plan = video_slides.zeitplan(bild, gesprochen.saetze, gesprochen.dauer_s)
     shutil.copyfile(gesprochen.wav, ordner / "ton.wav")
     (ordner / "schriften").mkdir(exist_ok=True)
     for name in video_slides.schrift_dateien(marke):
@@ -242,8 +286,17 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             raise RenderFehler(f"Der Clip liess sich nicht vorbereiten (Schritt {i}).")
         p.felder = {**p.felder, "clip_name": name}
     komposition, roh = ordner / "index.html", ordner / "roh.mp4"
-    komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
-                                                    erklaer=erklaer, mund_css=mund_css), encoding="utf-8")
+    if takt:
+        komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
+                                                        erklaer=erklaer, mund_css=mund_css,
+                                                        saetze=gesprochen.saetze), encoding="utf-8")
+        # vor dem Rendern geschrieben: auch ein gescheiterter Render laesst den Ablauf fuer P3 und die Fehlersuche da
+        a = ablauf(gesprochen, plan, video_untertitel.bloecke(gesprochen.saetze, plan),
+                   video_untertitel.einblendungen(gesprochen.saetze, plan))
+        (ordner / "ablauf.json").write_text(json.dumps(a, ensure_ascii=False, indent=1), encoding="utf-8")
+    else:
+        komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
+                                                        erklaer=erklaer, mund_css=mund_css), encoding="utf-8")
     spiegel = None
     try:
         # HyperFrames nimmt nur Kompositionen innerhalb des Projektordners an: liegt `ordner` anderswo,
