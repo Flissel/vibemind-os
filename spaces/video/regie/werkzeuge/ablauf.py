@@ -1,0 +1,423 @@
+"""Das Ablaufprogramm der Video-Regie, der eine Befehl des Betreibers.
+
+    python -m spaces.video.regie.werkzeuge.ablauf neu --mandant firma-a --thema ... --zielgruppe ... --minuten 4
+    python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --trocken
+    python -m spaces.video.regie.werkzeuge.ablauf fortsetzen <kennung> --zugang-regie ... --zugang-pruefer ... --budget ...
+    python -m spaces.video.regie.werkzeuge.ablauf stand <kennung>
+    python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "..."
+
+``fahren`` fragt den Lauf nach seinem naechsten Schritt und tut ihn, bis das Video fertig ist oder der Lauf haelt. Was
+geschafft ist, steht im Stand; nach einem Abbruch geht es dort weiter. ``neu`` legt nur an, nichts beginnt von selbst.
+
+Rueckgabe des Programms: 0, wenn der Befehl getan ist (auch beim gewollten Halt nach dem Konzept), 1 bei Halt oder
+Fehler, 2 bei falscher Bedienung.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import dataclasses
+import logging
+import math
+import os
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from spaces.marketing.workers import video_stimme
+from spaces.marketing.workers.video_stimme import ZaehlerFehler
+from spaces.video.regie.probe.hermes_heim import zugang_pruefen
+from spaces.video.regie.probe.lauf import Abrufen, Starten, _budget_laden
+from spaces.video.regie.skills.grenzen import SZENEN_MAX, SZENEN_MIN
+
+from . import bericht, trocken, werkbuch
+from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, video_zusammenfuegen,
+                    warten, werkbank_frei)
+from .bauteile import Bauteile
+from .lauf import (BAUEN, BILDWEGE, FERTIG, GLIEDERUNG, HALT_KONZEPT, PRUEFUNG, STIMMEN, ZUSAMMENFUEGEN, Auftragsdaten,
+                   Lauf, LaufFehler, arbeit_wurzel, sperre)
+from .sitzung import AGENTEN, HermesSitzung, Sitzung, gebucht
+from .texte import KONZEPT_SEITE, _seite_lesen, gliederung_ableiten, konzept_freigeben
+from .vorgaben import Bausteine, vorbereiten, vorgaben
+
+HALT = "halt"                       # Rueckgabe von ``fahren``: Der Lauf haelt, der Satz steht im Stand
+SITZUNGEN_MAX = 6                   # je Start
+DECKEL = {"regie": (16, 10), "pruefer": (4, 2)}     # Aufrufe: fest und je Szene
+
+SATZ_DECKEL = "Der Deckel dieses Laufs ist erreicht."
+SATZ_OHNE_FORTSCHRITT = "Die Sitzung endete ohne Fortschritt."
+SATZ_SITZUNGEN = f"Nach {SITZUNGEN_MAX} Sitzungen ist Schluss für diesen Start. Der Lauf lässt sich fortsetzen."
+
+# Ohne diese Angaben laeuft ein Video anders, als der Betreiber es kennt: ohne Video-Skill, ohne die Bilder und Codes der
+# Marke, mit einer anderen Stimme. Der Arbeiter der Werkbank bekommt sie von seinem Startskript, dieses Programm nicht
+_UMGEBUNG = ("VIDEO_SKILL_ABLAGE", "WERKBANK_BILD_WURZELN", "WERKBANK_CODE_WURZELN", "MARKETING_STIL_ABLAGE")
+_UMGEBUNG_STIMME = ("WERKBANK_STIMME", "TON_ELEVENLABS_STIMMEN")
+
+SitzungStarten = Callable[[Lauf, str, int], Sitzung]
+Melden = Callable[[str], None]
+
+
+# --- Fahren --------------------------------------------------------------------------------------------------------
+
+
+def deckel(rolle: str, szenen: int) -> int:
+    """So viele Aufrufe darf eine Rolle im ganzen Lauf verbrauchen."""
+    fest, je_szene = DECKEL[rolle]
+    return fest + je_szene * szenen
+
+
+def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: Bauteile, *, freigeben: bool = False,
+           trockenlauf: bool = False) -> str:
+    """Bereitet den Lauf vor und tut Schritt um Schritt, bis er ``FERTIG`` ist, haelt (``HALT``) oder auf den
+    Betreiber wartet (``HALT_KONZEPT``). ``freigeben`` gibt ein wartendes Konzept frei. ``LaufFehler``, wenn sich der
+    Lauf nicht vorbereiten laesst. Der Aufrufer haelt die Sperre des Laufs."""
+    if lauf.stand()["halt"] is not None:
+        return HALT
+    if lauf.schritt() != FERTIG:
+        vorbereiten(lauf, dataclasses.replace(bausteine, probe=_probe_im_bauplatz(lauf, bausteine.probe, bauteile)))
+        if freigeben and lauf.schritt() == HALT_KONZEPT:
+            konzept_freigeben(lauf)
+    sitzungen = 0
+    while lauf.stand()["halt"] is None:
+        schritt = lauf.schritt()
+        if schritt == HALT_KONZEPT:
+            return HALT_KONZEPT
+        if schritt == FERTIG:
+            if not lauf.stand().get("trocken"):         # aus Mustertexten wird keine Lehre
+                werkbuch.eintragen(lauf)
+            bericht.schreiben(lauf)
+            return FERTIG
+        if schritt == GLIEDERUNG and gliederung_ableiten(lauf):
+            continue
+        beginn = time.monotonic()
+        if schritt == BAUEN:
+            alle_bauen(lauf, bauteile)
+        elif schritt == ZUSAMMENFUEGEN:
+            with contextlib.suppress(Angehalten):       # der Halt steht im Stand
+                video_zusammenfuegen(lauf, bauteile)
+        elif sitzungen == SITZUNGEN_MAX:
+            lauf.halten("sitzungen", SATZ_SITZUNGEN)
+            break
+        else:
+            sitzungen += 1
+            _sitzung(lauf, "pruefer" if schritt == PRUEFUNG else "regie", sitzung, trockenlauf)
+        lauf.protokoll("schritt", schritt=schritt, dauer_s=round(time.monotonic() - beginn, 1))
+    return HALT
+
+
+def _probe_im_bauplatz(lauf: Lauf, probe: Callable[..., str | None], t: Bauteile) -> Callable[..., str | None]:
+    """Die Bildpruefung rendert viel, also gilt fuer sie dasselbe wie fuer einen Bau: Werkbank frei, genug Speicher,
+    kein anderer Bau. Die Bausperre haelt sie nur, waehrend sie rendert, nie beim Warten; dafuer prueft sie den
+    Rechner noch einmal, sobald sie die Sperre hat."""
+    def pruefen(*angaben: Any) -> str | None:
+        for _ in range(math.ceil(WARTEN_S / WARTEN_TAKT_S) + 1):
+            if not warten(lauf, t):
+                break
+            with contextlib.ExitStack() as offen:
+                try:
+                    offen.enter_context(sperre(arbeit_wurzel() / "bau.sperre", SATZ_BELEGT))
+                except LaufFehler:
+                    pass
+                else:
+                    if werkbank_frei(t.werkbank(), t.jetzt()) and t.speicher_frei() >= SPEICHER_MIN:
+                        return probe(*angaben)
+            t.schlafen(WARTEN_TAKT_S)
+        else:
+            lauf.halten("werkbank", SATZ_BELEGT)
+        raise Angehalten(lauf.stand()["halt"]["satz"])
+
+    return pruefen
+
+
+def _szenenzahl(lauf: Lauf, stand: dict[str, Any]) -> int:
+    bauplan = vorgaben(lauf)["bauplan"]
+    return len(stand["szenen"]) or (SZENEN_MAX if bauplan is None else len(bauplan["szenen"]))
+
+
+def _fortschritt(stand: dict[str, Any]) -> dict[str, Any]:
+    """Der Stand ohne das, was sich auch in einer vergeblichen Sitzung aendert."""
+    return {feld: wert for feld, wert in stand.items() if feld not in ("aufrufe", "bilder_pruefer", "szenen")} | {
+        "szenen": [{feld: wert for feld, wert in szene.items() if feld != "bilder_gezeigt"}
+                   for szene in stand["szenen"]]}
+
+
+def _sitzung(lauf: Lauf, rolle: str, sitzung: SitzungStarten, trockenlauf: bool) -> None:
+    """Eine Sitzung der Rolle: Deckel, Zaehlung, und ein Halt, wenn sie abbrach oder nichts bewegt hat."""
+    stand = lauf.stand()
+    rest = deckel(rolle, _szenenzahl(lauf, stand)) - stand["aufrufe"][rolle]
+    if rest <= 0:
+        lauf.halten("deckel", SATZ_DECKEL)
+        return
+
+    def beginnen(stand: dict[str, Any]) -> None:
+        stand["trocken"] = trockenlauf
+        if rolle == "pruefer":                  # ein neues Gespraech hat noch kein Bild gesehen
+            stand["bilder_pruefer"] = []
+            for szene in stand["szenen"]:
+                szene["bilder_gezeigt"] = 0
+
+    lauf.aendern(beginnen)
+    vorher = _fortschritt(lauf.stand())
+    ergebnis = sitzung(lauf, rolle, rest)
+
+    def zaehlen(stand: dict[str, Any]) -> None:
+        stand["aufrufe"][rolle] += ergebnis.aufrufe
+
+    lauf.aendern(zaehlen)
+    if ergebnis.abbruch is not None:
+        lauf.halten("sitzung", ergebnis.abbruch)
+    elif _fortschritt(lauf.stand()) == vorher:
+        lauf.halten("ohne_fortschritt", SATZ_OHNE_FORTSCHRITT)
+
+
+def _weiter(lauf: Lauf) -> None:
+    """Hebt den Halt auf. Waren Versuche verbraucht, bekommt genau diese Stelle neue; der Deckel der Aufrufe bleibt."""
+    def aufheben(stand: dict[str, Any]) -> None:
+        grund = stand["halt"]["grund"] if stand["halt"] is not None else None
+        if grund == "befund":
+            stand["befund_versuche"] = 0
+        elif grund == "versuche" and stand["konzept"] is None:
+            stand["konzept_versuche"] = 0
+        elif grund == "versuche" and stand["gliederung"] is None:
+            stand["gliederung_versuche"] = 0
+        elif grund == "versuche":
+            for szene in stand["szenen"]:
+                if szene["text"] is None:
+                    szene["versuche"] = 0
+
+    lauf.aendern(aufheben)
+    lauf.weiter()
+
+
+# --- Befehle -------------------------------------------------------------------------------------------------------
+
+
+def _neu(args: argparse.Namespace, melden: Melden) -> int:
+    felder = {feld.name: getattr(args, feld.name) for feld in dataclasses.fields(Auftragsdaten)}
+    if felder["konzept_pfad"]:
+        felder["konzept_pfad"] = os.path.abspath(felder["konzept_pfad"])
+    lauf = Lauf.anlegen(Auftragsdaten(**felder))
+    melden(f"Angelegt: {lauf.kennung}")
+    melden(f"Ordner: {lauf.ordner}")
+    melden(f"Kosten: höchstens {deckel('regie', SZENEN_MAX)} Aufrufe der Regie und {deckel('pruefer', SZENEN_MAX)} des "
+           "Prüfers.")
+    if lauf.daten.stimme == "setup":
+        melden(f"Mit Stimme: {SZENEN_MIN} bis {SZENEN_MAX} Szenen werden gesprochen, nachgebesserte noch einmal. Über "
+               f"ElevenLabs kostet das. Die Tagesgrenze liegt bei {video_stimme.tagesgrenze()} Szenen.")
+    melden(f"Es läuft noch nichts. Weiter mit: starten {lauf.kennung}")
+    return 0
+
+
+def _stimme_nennen(t: Bauteile, melden: Melden) -> None:
+    weg = "direkt über ElevenLabs" if video_stimme.direkt_elevenlabs() else "über den Sprech-Dienst"
+    try:
+        heute = f"heute schon {t.zaehler.stand()[0]}"
+    except ZaehlerFehler:
+        heute = "der Zähler von heute ist nicht lesbar"
+    melden(f"Gesprochen wird {weg}. Tagesgrenze: {video_stimme.tagesgrenze()} Szenen, {heute}.")
+    if not os.environ.get("WERKBANK_ELEVENLABS_TAG", "").strip():
+        melden("WERKBANK_ELEVENLABS_TAG ist nicht gesetzt, es gilt die Vorgabe aus dem Code.")
+
+
+def _umgebung_nennen(lauf: Lauf, melden: Melden) -> None:
+    """Nennt nur Namen, nie Werte."""
+    namen = _UMGEBUNG + (_UMGEBUNG_STIMME if lauf.daten.stimme == "setup" else ())
+    fehlt = [name for name in namen if not os.environ.get(name, "").strip()]
+    if fehlt:
+        melden(f"In dieser Umgebung nicht gesetzt: {', '.join(fehlt)}")
+
+
+def _hermes_sitzung(args: argparse.Namespace, starten: Starten, abrufen: Abrufen | None) -> HermesSitzung:
+    """Prueft, was sich ohne Kosten pruefen laesst: das Budget-Skript und seine Zeilen fuer beide Rollen."""
+    try:
+        tagesstand = _budget_laden(args.budget)
+    except Exception as fehler:  # noqa: BLE001 - ein fremdes Skript
+        raise LaufFehler("Das Budget-Skript lässt sich nicht laden.") from fehler
+    for agent in AGENTEN.values():
+        if gebucht(tagesstand, agent) is None:
+            raise LaufFehler(f"Das Budget nennt keinen Stand für {agent}. Ohne ihn wird nichts gezählt, darum beginnt "
+                             "keine Sitzung.")
+    return HermesSitzung({"regie": args.zugang_regie, "pruefer": args.zugang_pruefer},
+                         shutil.which(args.hermes or "hermes"), args.python_hermes, args.paket_ordner, tagesstand,
+                         starten, abrufen)
+
+
+def _darf_laufen(lauf: Lauf, args: argparse.Namespace) -> None:
+    """``LaufFehler``, wenn dieser Befehl nicht zu diesem Lauf passt; geaendert ist dann noch nichts."""
+    stand = lauf.stand()
+    if args.trocken:
+        trocken.pruefen(lauf)
+    if stand.get("trocken") is True and not args.trocken:
+        raise LaufFehler("Das ist ein Trockenlauf mit Mustertexten. Er geht nur mit --trocken weiter.")
+    if stand.get("trocken") is False and args.trocken:
+        raise LaufFehler("In diesem Lauf stecken schon echte Sitzungen. Er geht nicht als Trockenlauf weiter.")
+    if args.befehl == "starten" and stand["halt"] is not None:
+        raise LaufFehler(f"Der Lauf ist angehalten: {stand['halt']['satz']} Weiter mit: fortsetzen {lauf.kennung}")
+    if args.befehl == "starten" and lauf.schritt() == HALT_KONZEPT:
+        raise LaufFehler(f"Das Konzept wartet auf die Freigabe. Weiter mit: fortsetzen {lauf.kennung}")
+
+
+def _konzept_abweichungen(lauf: Lauf, melden: Melden) -> None:
+    """Minuten und Zielgruppe gehoeren zum Auftrag; wer sie in der Seite aendert, soll wissen, dass das nicht zaehlt."""
+    seite, konzept = _seite_lesen(lauf), lauf.stand()["konzept"]
+    for feld, name in (("minuten", "Minuten"), ("zielgruppe", "Zielgruppe")):
+        if seite.get(feld) != konzept.get(feld):
+            melden(f"{name} in {KONZEPT_SEITE} geändert: Das zählt nicht, es bleibt beim Auftrag.")
+
+
+def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | None, bauteile: Bauteile | None,
+            starten: Starten, abrufen: Abrufen | None) -> int:
+    """``starten`` und ``fortsetzen``."""
+    lauf = _laden(args)
+    with sperre(lauf.pfad("lauf.sperre")):
+        _darf_laufen(lauf, args)
+        t = bauteile or Bauteile.echt()
+        _umgebung_nennen(lauf, melden)
+        if lauf.daten.stimme == "setup":
+            _stimme_nennen(t, melden)
+            if not args.mit_kosten:
+                raise LaufFehler("Dieser Lauf spricht mit Stimme, das kann kosten. Weiter geht es nur mit "
+                                 "--mit-kosten.")
+        if args.trocken:
+            melden("Trockenlauf: Es antwortet kein Modell, die Texte sind Muster.")
+        sitzung = trocken.sitzung if args.trocken else _hermes_sitzung(args, starten, abrufen)
+        fortsetzen = args.befehl == "fortsetzen"
+        if fortsetzen:
+            _weiter(lauf)
+            if lauf.schritt() == HALT_KONZEPT:
+                _konzept_abweichungen(lauf, melden)
+        ende = fahren(lauf, sitzung, bausteine or Bausteine.echt(), t, freigeben=fortsetzen, trockenlauf=args.trocken)
+        if ende == HALT:
+            melden(f"Angehalten: {lauf.stand()['halt']['satz']}")
+            melden(f"Weiter mit: fortsetzen {lauf.kennung}")
+            return 1
+        if ende == HALT_KONZEPT:
+            melden(f"Das Konzept ist fertig: {lauf.pfad(KONZEPT_SEITE)}")
+            melden(f"Es lässt sich dort ändern. Weiter mit: fortsetzen {lauf.kennung}")
+            return 0
+        melden(f"Fertig: {lauf.pfad(lauf.stand()['video']['datei'])}")
+        melden(f"Bericht: {lauf.pfad(bericht.BERICHT_TEXT)}")
+        return 0
+
+
+def _stand(args: argparse.Namespace, melden: Melden) -> int:
+    lauf = _laden(args)
+    stand = lauf.stand()
+    melden(f"Lauf {lauf.kennung}, nächster Schritt: {lauf.schritt()}")
+    if stand.get("trocken"):
+        melden("Trockenlauf")
+    if stand["halt"] is not None:
+        melden(f"Angehalten: {stand['halt']['satz']}")
+    if stand["gliederung"] is not None:
+        melden(f"Titel: {stand['gliederung']['titel']}")
+    for szene in stand["szenen"]:
+        melden(f"Szene {szene['nr']}: Text {_ja(szene['text'])}, gebaut {_ja(szene['clip'])}")
+    melden(f"Aufrufe: Regie {stand['aufrufe']['regie']}, Prüfer {stand['aufrufe']['pruefer']}")
+    return 0
+
+
+def _ja(wert: object) -> str:
+    return "nein" if wert is None else "ja"
+
+
+def _urteil(args: argparse.Namespace, melden: Melden) -> int:
+    lauf = _laden(args)
+    if lauf.stand().get("trocken"):
+        raise LaufFehler("Ein Trockenlauf kommt nicht ins Werkbuch.")
+    werkbuch.urteil(lauf, args.text)
+    melden("Das Urteil steht im Werkbuch.")
+    return 0
+
+
+def _laden(args: argparse.Namespace) -> Lauf:
+    return Lauf.laden(arbeit_wurzel() / args.kennung)
+
+
+# --- Programm ------------------------------------------------------------------------------------------------------
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="ablauf", description="Ein Video der Regie anlegen, fahren und ansehen.")
+    befehle = parser.add_subparsers(dest="befehl", required=True)
+
+    neu = befehle.add_parser("neu", help="einen Lauf anlegen; es beginnt noch nichts")
+    neu.add_argument("--mandant", required=True, help="Kennung der Marke")
+    for name in ("thema", "beschreibung", "zielgruppe", "firma"):
+        neu.add_argument(f"--{name}", default="")
+    neu.add_argument("--minuten", type=int)
+    neu.add_argument("--konzept-pfad", help="fertiges Konzept, statt Thema, Zielgruppe und Minuten")
+    for name in ("skill", "art", "foliensatz"):
+        neu.add_argument(f"--{name}")
+    neu.add_argument("--auch-entwurf", action="store_true", help="auch nicht freigegebene Skills; ergibt eine Probe")
+    neu.add_argument("--stimme", choices=STIMMEN, default="stumm")
+    neu.add_argument("--bildweg", choices=BILDWEGE, default="kein")
+    neu.add_argument("--halt-nach-konzept", action="store_true")
+
+    for name, hilfe in (("starten", "einen neuen Lauf fahren"), ("fortsetzen", "nach einem Halt weiterfahren")):
+        fahrt = befehle.add_parser(name, help=hilfe)
+        fahrt.add_argument("kennung")
+        fahrt.add_argument("--trocken", action="store_true", help="mit Mustertexten, ohne Modell, stumm")
+        fahrt.add_argument("--zugang-regie", help="Adresse des Zugangs der Regie auf 127.0.0.1")
+        fahrt.add_argument("--zugang-pruefer", help="Adresse des Zugangs des Prüfers auf 127.0.0.1")
+        fahrt.add_argument("--budget", type=Path, help="Budget-Skript mit der Funktion tagesstand")
+        fahrt.add_argument("--hermes", help="Programm hermes, sonst das aus PATH")
+        fahrt.add_argument("--python-hermes", default=sys.executable, help="Python für den Werkzeug-Server")
+        fahrt.add_argument("--paket-ordner", type=Path, help="Ordner mit dem Paket mcp, falls es Hermes fehlt")
+        fahrt.add_argument("--mit-kosten", action="store_true", help="nötig für einen Lauf mit Stimme")
+
+    befehle.add_parser("stand", help="zeigen, wo ein Lauf steht").add_argument("kennung")
+    urteil = befehle.add_parser("urteil", help="das Wort des Betreibers ins Werkbuch schreiben")
+    urteil.add_argument("kennung")
+    urteil.add_argument("text")
+    return parser
+
+
+def _argumente(argv: list[str] | None) -> argparse.Namespace:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.befehl in ("starten", "fortsetzen") and not args.trocken:
+        if not (args.zugang_regie and args.zugang_pruefer and args.budget):
+            parser.error("Entweder --trocken oder --zugang-regie, --zugang-pruefer und --budget angeben.")
+        for zugang in (args.zugang_regie, args.zugang_pruefer):
+            try:
+                zugang_pruefen(zugang)
+            except ValueError:
+                parser.error("Ein Zugang muss mit http auf 127.0.0.1 liegen.")
+    return args
+
+
+def main(argv: list[str] | None = None, *, bausteine: Bausteine | None = None, bauteile: Bauteile | None = None,
+         starten: Starten = subprocess.Popen, abrufen: Abrufen | None = None) -> int:
+    """Fuehrt einen Befehl aus. Die uebrigen Parameter tauschen Tests aus."""
+    def melden(satz: str) -> None:
+        print(satz, flush=True)
+
+    try:
+        args = _argumente(argv)
+    except SystemExit as ende:      # argparse: 2 bei falscher Bedienung, 0 nach --help
+        return int(ende.code or 0)
+    try:
+        if args.befehl == "neu":
+            return _neu(args, melden)
+        if args.befehl == "stand":
+            return _stand(args, melden)
+        if args.befehl == "urteil":
+            return _urteil(args, melden)
+        return _laufen(args, melden, bausteine, bauteile, starten, abrufen)
+    except LaufFehler as fehler:
+        melden(str(fehler))
+    except Exception as fehler:  # noqa: BLE001 - der Text einer fremden Ausnahme kann Pfade enthalten
+        melden(f"Unerwarteter Fehler ({type(fehler).__name__}). Was fertig ist, bleibt erhalten.")
+    return 1
+
+
+if __name__ == "__main__":
+    for strom in (sys.stdout, sys.stderr):
+        strom.reconfigure(errors="replace")     # type: ignore[union-attr]
+    logging.basicConfig(level=logging.INFO)
+    raise SystemExit(main())

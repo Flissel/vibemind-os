@@ -1,0 +1,242 @@
+"""Der Trockenlauf: ein ganzer Lauf ohne Modell. Beide Rollen spielt dieses Modul mit Mustertexten.
+
+Es spricht mit demselben Werkzeug-Server wie Hermes, als Kindprozess ueber stdio und mit derselben Umgebung. So laufen
+Annahme, Pruefungen, Bau und Bericht genauso wie im echten Lauf, nur steht in den Texten nichts. Die Texte richten sich
+nach dem Bauplan, ohne ihn nach der Gliederung, enthalten keine Zahl und behaupten nichts. Der Pruefer gibt genau eine
+Szene einmal zurueck, damit auch das Nachbessern mitlaeuft.
+
+Gesprochen wird dabei nie: Ein Lauf mit Stimme ist ein ``LaufFehler``.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import subprocess
+import sys
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from types import TracebackType
+from typing import Any
+
+from spaces.marketing.claw import video_bild, video_code, video_texte
+from spaces.video.regie.skills.grenzen import SZENEN_MIN
+
+from . import server
+from .befund import NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL
+from .heim import _umgebung  # privat dort: Der Server soll genau das sehen, was er auch von Hermes bekommt
+from .lauf import GLIEDERUNG, KONZEPT, SZENEN, Lauf, LaufFehler
+from .sitzung import Sitzung
+from .texte import SZENEN_JE_ABGABE
+from .vorgaben import WURZEL, eingabe, vorgaben
+
+ZEITLIMIT_S = 300.0
+PROTOKOLL_DATEI = "trocken-server.log"
+DATEIEN_MAX = 2000                  # so viele Dateien sieht sich die Suche nach Code je Ordner hoechstens an
+
+NUR_STUMM = "Ein Trockenlauf ist immer stumm, dieser Lauf ist mit Stimme angelegt."
+
+# Je Vorlage ihre Felder; bildschirm und code brauchen dazu eine echte Datei (``_felder``)
+MUSTER: dict[str, dict[str, Any]] = {
+    "titel": {"zeile": "Trockenlauf", "unterzeile": "Mustertext ohne Aussage"},
+    "stichpunkte": {"ueberschrift": "Muster einer Liste", "punkte": ["Erster Punkt", "Zweiter Punkt"]},
+    "zahl": {"zahl": "Eins", "einheit": "Muster", "erklaerung": "Hier steht später eine belegte Zahl"},
+    "zitat": {"zitat": "So sieht ein Zitat aus.", "von": "Mustertext"},
+    "vergleich": {"links": {"titel": "Vorher", "punkte": ["Muster links"]},
+                  "rechts": {"titel": "Nachher", "punkte": ["Muster rechts"]}},
+    "agenda": {"punkte": ["Erster Teil", "Zweiter Teil", "Dritter Teil"], "aktiv": 1},
+    "ausgaenge": {"ueberschrift": "Muster der Verweise", "tiefer": "Ein Beispiel", "seitlich": "Der nächste Baustein",
+                  "zurueck": "Zum Hauptvideo"},
+}
+# Ohne Bauplan im Wechsel: Nachbarn verschieden, zusammen genug verschiedene Vorlagen
+_FOLGEN = (("titel", "stichpunkte"), ("zahl", "vergleich"), ("zitat", "titel"))
+_WOERTER = ("dieser Mustersatz steht nur zur Probe da damit der Ablauf einmal ganz durchläuft und jede Folie ihre Zeit "
+            "bekommt").split()
+
+
+# --- Werkzeug-Server ---------------------------------------------------------------------------------------------------
+
+
+class _Server:
+    """Der Werkzeug-Server einer Rolle als Kindprozess; ``rufen`` ist ein Werkzeugaufruf."""
+
+    def __init__(self, lauf: Lauf, rolle: str) -> None:
+        self._fehler = lauf.pfad(PROTOKOLL_DATEI).open("ab")     # eine volle Pipe hielte den Server an
+        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+        try:
+            self._kind = subprocess.Popen([sys.executable, "-m", server.__name__], cwd=WURZEL,
+                                          env=_umgebung(rolle, lauf, os.environ), stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=self._fehler, **flags)
+        except OSError as ausnahme:
+            self._fehler.close()
+            raise LaufFehler("Der Werkzeug-Server ließ sich nicht starten.") from ausnahme
+        self._frist = threading.Timer(ZEITLIMIT_S, self._kind.kill)      # danach endet jedes Lesen mit nichts
+        self._frist.daemon = True
+        self._frist.start()
+        self.aufrufe = 0
+
+    def __enter__(self) -> _Server:
+        return self
+
+    def __exit__(self, art: type[BaseException] | None, wert: BaseException | None, spur: TracebackType | None) -> None:
+        self._frist.cancel()
+        try:
+            self._kind.communicate(timeout=10)      # schliesst die Eingabe, dann endet der Server von selbst
+        except (OSError, subprocess.TimeoutExpired):
+            self._kind.kill()
+            self._kind.communicate()
+        finally:
+            self._fehler.close()
+
+    def rufen(self, werkzeug: str, **angaben: Any) -> dict[str, Any]:
+        """Die Antwort des Werkzeugs; ``LaufFehler``, wenn es sie nicht gibt oder das Werkzeug ablehnt."""
+        self.aufrufe += 1
+        anfrage = {"jsonrpc": "2.0", "id": self.aufrufe, "method": "tools/call",
+                   "params": {"name": werkzeug, "arguments": angaben}}
+        try:
+            daten = json.loads(self._fragen(anfrage)["result"]["content"][-1]["text"])
+        except (OSError, ValueError, KeyError) as ausnahme:
+            raise LaufFehler("Der Werkzeug-Server antwortet nicht.") from ausnahme
+        satz = _ablehnung(daten)
+        if satz is not None:
+            raise LaufFehler(f"Der Trockenlauf kommt nicht weiter: {satz}")
+        return daten
+
+    def _fragen(self, anfrage: dict[str, Any]) -> dict[str, Any]:
+        assert self._kind.stdin is not None and self._kind.stdout is not None
+        self._kind.stdin.write(json.dumps(anfrage).encode("ascii") + b"\n")
+        self._kind.stdin.flush()
+        return json.loads(self._kind.stdout.readline())
+
+
+def _ablehnung(daten: dict[str, Any]) -> str | None:
+    """Der erste Satz einer Antwort, die nichts annimmt. ``abgelehnt`` ist bei Szenen ein Objekt je Nummer."""
+    abgelehnt = daten.get("abgelehnt")
+    if isinstance(abgelehnt, dict):
+        return next((f"Szene {nr}: {saetze[0]}" for nr, saetze in abgelehnt.items()), None)
+    return abgelehnt[0] if abgelehnt else daten.get("angehalten") or daten.get("fehler")
+
+
+# --- Mustertexte -------------------------------------------------------------------------------------------------------
+
+
+def _sprechtext(woerter: int, saetze: int) -> str:
+    """``saetze`` Saetze mit zusammen genau ``woerter`` Woertern."""
+    fertig = []
+    for i in range(saetze):
+        anzahl = woerter // saetze + (1 if i < woerter % saetze else 0)
+        satz = " ".join(_WOERTER[n % len(_WOERTER)] for n in range(anzahl))
+        fertig.append(satz[0].upper() + satz[1:] + ".")
+    return " ".join(fertig)
+
+
+def _code_stellen(erlaubt: frozenset[str] | None) -> Iterator[str]:
+    for name, wurzel in video_code.wurzeln(erlaubt).items():
+        gesehen = 0
+        for ordner, unterordner, dateien in os.walk(wurzel):
+            unterordner[:] = sorted(u for u in unterordner if not u.startswith("."))
+            for datei in sorted(dateien):
+                yield f"{name}/{(Path(ordner) / datei).relative_to(wurzel).as_posix()}"
+                gesehen += 1
+            if gesehen >= DATEIEN_MAX:
+                break
+
+
+def _felder(vorlage: str, bild_ordner: frozenset[str] | None, code_ordner: frozenset[str] | None) -> dict[str, Any]:
+    """Die Felder eines Musterschritts; Bild und Code sind echte Dateien aus den erlaubten Ordnern."""
+    if vorlage == "bildschirm":
+        bilder = video_bild.liste(bild_ordner)
+        if not bilder:
+            raise LaufFehler("Der Bauplan verlangt eine Folie mit Bild, aber die Marke hat hier kein Bild.")
+        return {"datei": bilder[0], "unterschrift": "Muster eines Bildes"}
+    if vorlage == "code":
+        for datei in _code_stellen(code_ordner):
+            if not isinstance(video_code.zeilen_lesen(datei, 1, 2, code_ordner), str):
+                return {"ueberschrift": "Muster einer Codestelle", "quelle": {"datei": datei, "von": 1, "bis": 2}}
+        raise LaufFehler("Der Bauplan verlangt eine Folie mit Code, aber die Marke hat hier keine Datei dafür.")
+    if vorlage not in MUSTER:
+        raise LaufFehler(f"Für die Folie {vorlage} hat der Trockenlauf keinen Mustertext.")
+    return copy.deepcopy(MUSTER[vorlage])
+
+
+def _menge(namen: list[str] | None) -> frozenset[str] | None:
+    """Erlaubte Ordner aus den Vorgaben: ``None`` sind alle, eine leere Menge keiner."""
+    return None if namen is None else frozenset(namen)
+
+
+def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten: dict[str, Any]) -> dict[str, Any]:
+    """Eine Szene ohne Aussage und ohne Zahl; mit Bauplan passt sie auf ihren ``platz``, sonst hat sie ``ziel``
+    Woerter."""
+    folien = _FOLGEN[(nr - 1) % len(_FOLGEN)] if platz is None else platz["folien"]
+    if platz is not None:
+        ziel = (platz["woerter"]["min"] + platz["woerter"]["max"]) // 2
+    ordner = _menge(daten["bild_ordner"]), _menge(daten["code_ordner"])
+    return {"nr": nr, "sprechtext": _sprechtext(ziel, max(4, len(folien))), "bildart": bildart,
+            "bild": {"schritte": [{"vorlage": folie, "ab_satz": i} | _felder(folie, *ordner)
+                                  for i, folie in enumerate(folien)]},
+            "uebergang": "schnitt" if platz is None else platz["uebergang"], "belege": [], "ohne_sachaussage": True,
+            "aendert_text": True}
+
+
+def _aufbau(bauplan: dict[str, Any] | None, **felder: Any) -> dict[str, Any]:
+    """Eine Stufe mit so vielen Szenen und den Bildarten, die der Bauplan verlangt."""
+    arten = ["slide"] * SZENEN_MIN if bauplan is None else [platz["bildart"] for platz in bauplan["szenen"]]
+    return {"hook": "Hier steht später der erste Satz.", "stufen": [
+        {"name": "Mustertext", "szenen": [{"kurz": "Mustertext ohne Aussage", "bildart": art} for art in arten]}]
+        } | felder
+
+
+# --- Rollen ------------------------------------------------------------------------------------------------------------
+
+
+def pruefen(lauf: Lauf) -> None:
+    """``LaufFehler``, wenn dieser Lauf nicht trocken laufen darf."""
+    if lauf.daten.stimme != "stumm":
+        raise LaufFehler(NUR_STUMM)
+
+
+def sitzung(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+    """Spielt eine Sitzung der Rolle mit hoechstens ``max_turns`` Werkzeugaufrufen. Gezaehlt wird nichts, denn kein
+    Modell hat geantwortet. Lehnt der Server einen Mustertext ab, ist das der ``abbruch``."""
+    pruefen(lauf)
+    try:
+        with _Server(lauf, rolle) as kind:
+            (_regie if rolle == "regie" else _pruefer)(lauf, kind, max_turns)
+    except LaufFehler as fehler:
+        return Sitzung(0, "", str(fehler))
+    return Sitzung(0, "Trockenlauf", None)
+
+
+def _regie(lauf: Lauf, kind: _Server, max_turns: int) -> None:
+    while kind.aufrufe + 2 <= max_turns:            # eine Runde ist Lesen und Abgeben
+        auftrag = kind.rufen("auftrag_lesen")
+        bauplan, eingaben = auftrag["bauplan"], eingabe(lauf)
+        if auftrag["schritt"] == KONZEPT:
+            kind.rufen("konzept_abgeben", konzept=_aufbau(
+                bauplan, thema=eingaben["thema"], kernaussage="Hier steht später die Kernaussage.",
+                abschluss="Hier steht später der Abschluss."))
+        elif auftrag["schritt"] == GLIEDERUNG:      # das Konzept des Betreibers passt nicht zum Bauplan
+            kind.rufen("gliederung_abgeben", gliederung=_aufbau(bauplan, titel=eingaben["thema"], fehlt=[]))
+        elif auftrag["schritt"] == SZENEN:
+            plaetze = {} if bauplan is None else {platz["nr"]: platz for platz in bauplan["szenen"]}
+            ziel = video_texte.ziel_woerter(eingaben, len(auftrag["szenen"])) or video_texte.WOERTER_MIN
+            offen = [szene for szene in auftrag["szenen"] if "bildart" in szene][:SZENEN_JE_ABGABE]
+            kind.rufen("szenen_abgeben", szenen=[
+                _szene(szene["nr"], szene["bildart"], plaetze.get(szene["nr"]), ziel, vorgaben(lauf))
+                for szene in offen])
+        else:
+            return
+
+
+def _pruefer(lauf: Lauf, kind: _Server, max_turns: int) -> None:
+    stoff = kind.rufen("pruefstoff_lesen")
+    zurueck = 2 if stoff["befunde"] is None else None       # genau eine Szene, und nur im ersten Befund
+    szenen = [{"nr": szene["nr"], "urteil": NACHBESSERN if szene["nr"] == zurueck else "gut",
+               "grund": "Trockenlauf: Diese Szene wird einmal neu geschrieben." if szene["nr"] == zurueck else ""}
+              for szene in stoff["szenen"]]
+    kind.rufen("befund_abgeben", befund={
+        "konzept": "getroffen", "skill": OHNE_SKILL if stoff["skill"] is None else "getroffen",
+        "aussehen": NICHT_GEPRUEFT, "szenen": szenen, "offen": ["Trockenlauf: Kein Modell hat geprüft."],
+        "lehren": []})
