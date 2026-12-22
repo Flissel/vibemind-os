@@ -216,7 +216,7 @@ Quelle: `werkzeuge/`, Skill: `skills/zentrale-werkzeuge/`, Eintrag fuer `config/
 **Der Endpunkt verlangt den Dienstschlüssel (`Authorization: Bearer …`), außer `GET /health`. Ohne Schlüssel nimmt
 der Dienst keine Aufrufe an (503).** Der Schlüssel steht in `werkzeuge.env` (Zeile `WERKZEUGE_ZUGANG`) und in
 Rowboats `config/mcp.json` (Eintrag `vibemind-werkzeuge`, Kopfzeile `Authorization`); eingerichtet wird er mit
-`werkzeuge-dienstschluessel.sh` (s. u. „Dienstschlüssel einrichten"). Ein falscher oder fehlender Schlüssel gibt 401.
+`werkzeuge-dienstschluessel.sh` (s. u. „Dienstschlüssel einrichten“). Ein falscher oder fehlender Schlüssel gibt 401.
 `GET /health` antwortet immer 200 und nennt `"zugang": "gesetzt"` oder `"zugang": "fehlt"`. Der Endpunkt bindet
 weiter nur Loopback (Host-Netz, kein `ports:`) und liest nur; wer den Schlüssel hat, kann ihn benutzen, aber weder
 schreiben noch die Tokens sehen. Bei `pc_browser` kann ein solcher Aufrufer außerdem Seiten im Chrome am PC
@@ -261,6 +261,9 @@ im Rowboat-Kern nötig ist, steht in der Befund-Notiz `docs/superpowers/specs/20
   Anders als die zwoelf lesenden Werkzeuge kommt `pc_browser` nie in `readOnlyMcpTools`
   (`tests/test_zentrale_skill.py` prüft das).
 
+Beim ersten Ausrollen mit Dienstschlüssel gilt die Reihenfolge aus „Dienstschlüssel einrichten“ (unten): den Dienst
+erst nach dem Einrichte-Skript neu bauen.
+
 ```sh
 cd ~/rowboat-headless && docker compose up -d --build rowboat-werkzeuge   # nur mit Betreiber-OK
 curl -s http://127.0.0.1:8150/health                                       # {"status":"ok","zugang":"gesetzt"}
@@ -269,26 +272,37 @@ docker compose logs rowboat-werkzeuge | grep Zugang                        # Erg
 
 ### Dienstschlüssel einrichten
 
-Reihenfolge ohne Lücke (jeder Neustart nur mit Ja des Betreibers):
+Reihenfolge ohne Lücke (jeder Neustart und jedes Neu-Erzeugen nur mit Ja des Betreibers):
 
-1. Auf dem Rechner der Zentrale `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh` laufen lassen. Das Skript
-   erzeugt den Schlüssel dort (nicht am PC, nicht aus dem Tresor), trägt ihn in `werkzeuge.env` und in
-   `~/rowboat-data/config/mcp.json` ein, gibt ihn nie aus und startet nichts neu. Der alte Dienst und der alte
-   Server stören sich an der Zeile und an der Kopfzeile nicht. Ein zweiter Lauf ändert nichts.
-2. Rowboat-Server neu starten, damit er `mcp.json` liest und die Kopfzeile sendet.
-3. Erst dann den Dienst `rowboat-werkzeuge` mit dem neuen Abbild neu erzeugen; ab da verlangt er den Schlüssel.
+0. `bauen.ps1` überträgt nur die Dateien. Den Dienst `rowboat-werkzeuge` danach NICHT sofort neu bauen: Ohne
+   Schlüssel lehnt der neue Dienst jeden Aufruf mit 503 ab.
+1. Auf dem Rechner der Zentrale `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh`. Das Skript erzeugt den
+   Schlüssel dort (nicht am PC, nicht aus dem Tresor), trägt ihn in `werkzeuge.env` und unter `mcpServers` in
+   `~/rowboat-data/config/mcp.json` ein, gibt ihn nie aus und startet nichts neu; ein zweiter Lauf ändert nichts.
+   Der noch laufende alte Dienst stört sich an der Zeile und an der Kopfzeile nicht. Rowboat liest `mcp.json` bei
+   jedem Aufruf neu und sendet die Kopfzeile ab dem nächsten Aufruf.
+2. Das laufende Abbild für den Rückweg festhalten, dann den Dienst neu erzeugen:
+   `docker tag rowboat-werkzeuge:local rowboat-werkzeuge:vor-dienstschluessel` und danach
+   `docker compose up -d --build --no-deps rowboat-werkzeuge`.
+3. Prüfen: `GET /health` nennt `"zugang": "gesetzt"`; ein Werkzeugaufruf aus dem Chat geht durch. Meldet er 401, den
+   Rowboat-Server einmal neu starten (nur dann, und nur mit Ja des Betreibers).
 
 ```sh
 curl -s http://127.0.0.1:8150/health                                          # "zugang":"gesetzt"
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8150/mcp   # 401 ohne Schlüssel
 ```
 
-**Rückweg:** den Dienst `rowboat-werkzeuge` mit dem alten Abbild neu erzeugen. Die Kopfzeile in `mcp.json` und die
-Zeile in `werkzeuge.env` stören den alten Dienst nicht und dürfen bleiben.
+**Rückweg:** `docker tag rowboat-werkzeuge:vor-dienstschluessel rowboat-werkzeuge:local`, dann
+`docker compose up -d --no-build --force-recreate --no-deps rowboat-werkzeuge`. Zeile und Kopfzeile bleiben stehen;
+der alte Dienst stört sich nicht daran.
 
-**Schlüssel wechseln:** `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh --neu`, dann dieselben zwei Neustarts
-(Schritte 2 und 3); dazwischen scheitern Aufrufe mit 401. Scheitert das Skript, nachdem `werkzeuge.env` schon
-ersetzt ist, sagt es das; dann einfach noch einmal ohne `--neu` laufen lassen, es verwendet den Wert weiter.
+**Schlüssel wechseln:** `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh --neu`, danach den Dienst neu erzeugen
+(`docker compose up -d --force-recreate --no-deps rowboat-werkzeuge`). Dazwischen scheitern Aufrufe mit 401, und zwar
+gleich nach dem Skript. Scheitert das Skript, nachdem `werkzeuge.env` schon ersetzt ist, sagt es das; dann einfach
+noch einmal ohne `--neu` laufen lassen, es verwendet den Wert weiter.
+
+Zwei Läufe des Skripts gleichzeitig und Änderungen an den MCP-Servern über Rowboats Oberfläche während eines Laufs
+vermeiden (das Skript sperrt die Dateien nicht).
 
 ## Aufträge `rowboat-auftraege` (127.0.0.1:8156)
 

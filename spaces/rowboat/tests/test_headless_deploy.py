@@ -401,15 +401,52 @@ def test_readme_werkzeuge_mit_dienstschluessel_nur_lokal():
 
 
 def test_readme_dienstschluessel_einrichten_in_der_reihenfolge_ohne_luecke():
+    """Runde 1 (R1): Rowboat liest mcp.json bei jedem Aufruf neu; der Server muss dafuer nicht neu starten. Erst die
+    Dateien, dann das Skript, dann das alte Abbild festhalten und den Dienst neu erzeugen, dann pruefen."""
     teil = _readme_werkzeuge()
     assert "### Dienstschlüssel einrichten" in teil
     abschnitt = teil.split("### Dienstschlüssel einrichten", 1)[1]
-    schritte = ["1. ", "werkzeuge-dienstschluessel.sh", "2. ", "Rowboat-Server neu starten",
-                "3. ", "`rowboat-werkzeuge` mit dem neuen Abbild neu erzeugen"]
+    schritte = ["0. ", "`bauen.ps1` überträgt nur die Dateien", "503",
+                "1. ", "`bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh`", "bei jedem Aufruf neu",
+                "2. ", "`docker tag rowboat-werkzeuge:local rowboat-werkzeuge:vor-dienstschluessel`",
+                "`docker compose up -d --build --no-deps rowboat-werkzeuge`",
+                "3. ", '`"zugang": "gesetzt"`', "401", "Rowboat-Server einmal neu starten",
+                "Rückweg:", "`docker tag rowboat-werkzeuge:vor-dienstschluessel rowboat-werkzeuge:local`",
+                "`docker compose up -d --no-build --force-recreate --no-deps rowboat-werkzeuge`",
+                "`bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh --neu`",
+                "`docker compose up -d --force-recreate --no-deps rowboat-werkzeuge`"]
     orte = [abschnitt.find(s) for s in schritte]
     assert -1 not in orte and orte == sorted(orte), dict(zip(schritte, orte))
-    for wort in ("Rückweg", "alten Abbild", "`--neu`", "401", "Rechner der Zentrale"):
-        assert wort in abschnitt, wort
+    assert "Dazwischen scheitern Aufrufe mit 401, und zwar gleich nach dem Skript." in abschnitt
+    assert ("Zwei Läufe des Skripts gleichzeitig und Änderungen an den MCP-Servern über Rowboats Oberfläche während "
+            "eines Laufs vermeiden (das Skript sperrt die Dateien nicht).") in abschnitt
+    assert "Rechner der Zentrale" in abschnitt
+
+
+def test_readme_kein_neustart_damit_mcp_json_gelesen_wird():
+    readme = _flach((HEADLESS / "README.md").read_text(encoding="utf-8"))
+    skript = (HEADLESS / "werkzeuge-dienstschluessel.sh").read_text(encoding="utf-8")
+    bauen = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
+    for name, text in (("README.md", readme), ("Skript", skript), ("bauen.ps1", bauen)):
+        assert "damit er `mcp.json` liest" not in text and "damit er mcp.json liest" not in text, name
+    # Der erste Codeblock mit dem Bau-Befehl verweist auf die Reihenfolge.
+    teil = _readme_werkzeuge()
+    hinweis = teil.find("Beim ersten Ausrollen mit Dienstschlüssel gilt die Reihenfolge aus „Dienstschlüssel "
+                        "einrichten“")
+    assert -1 < hinweis < teil.find("docker compose up -d --build rowboat-werkzeuge # nur mit Betreiber-OK")
+
+
+def test_bauen_hinweis_dienstschluessel_vor_dem_start():
+    """bauen.ps1 baut den Dienst nicht selbst; die Start-Hinweise sagen, dass rowboat-werkzeuge erst nach dem
+    Einrichte-Skript neu gebaut wird (sonst lehnt der neue Dienst ohne Schluessel alles mit 503 ab)."""
+    skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
+    zeilen = [z for z in skript.splitlines() if z.lstrip().startswith("Write-Host") and "bertragen nach" in z]
+    werkzeuge = [z for z in zeilen if "Werkzeuge uebertragen" in z]
+    ende = [z for z in zeilen if "Uebertragen nach" in z]
+    assert len(werkzeuge) == 1 and len(ende) == 1
+    for zeile in (werkzeuge[0], ende[0]):
+        assert "werkzeuge-dienstschluessel.sh" in zeile and "Dienstschluessel einrichten" in zeile, zeile
+        assert zeile.index("werkzeuge-dienstschluessel.sh") < zeile.index("Start:"), zeile
 
 
 def test_readme_nennt_die_grenze_des_schluessels():

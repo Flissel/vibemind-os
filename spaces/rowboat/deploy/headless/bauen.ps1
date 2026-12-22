@@ -112,7 +112,7 @@ if ($NurWerkzeuge) {
     Invoke-Schritt $PSScriptRoot @('ssh', $vmHost, "mkdir -p $basis/werkzeuge")
     Invoke-Schritt $werkzeugeOrdner (@('scp', '-q') + $werkzeugeDateien + @("${vmHost}:$basis/werkzeuge/"))
     Invoke-Schritt $PSScriptRoot (@('scp', '-q', 'compose.yml', '.dockerignore') + $werkzeugeOben + @("${vmHost}:$basis/"))
-    Write-Host "Werkzeuge uebertragen nach ${vmHost}:$basis - Start: ssh $vmHost 'cd $basis && docker compose up -d --build rowboat-werkzeuge'"
+    Write-Host "Werkzeuge uebertragen nach ${vmHost}:$basis - rowboat-werkzeuge erst nach werkzeuge-dienstschluessel.sh neu bauen (README 'Dienstschluessel einrichten'). Start: ssh $vmHost 'cd $basis && docker compose up -d --build rowboat-werkzeuge'"
     return
 }
 if (-not (Test-Path (Join-Path $Quelle 'package.json'))) { throw "Keine Rowboat-Quelle: $Quelle" }
@@ -198,4 +198,4 @@ foreach ($teil in $wissenTeile) {
 Invoke-Schritt $skillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$skillZiel/")
 Invoke-Schritt $werkzeugSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$werkzeugSkillZiel/")
 Invoke-Schritt $kurzvideoSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$kurzvideoSkillZiel/")
-Write-Host "Uebertragen nach ${vmHost}:$basis - Start: ssh $vmHost 'cd $basis && docker compose up -d --build' (rowboat-auftraege liegt im Profil auftraege und startet so NICHT mit; dafuer: docker compose --profile auftraege up -d --build rowboat-auftraege)"
+Write-Host "Uebertragen nach ${vmHost}:$basis - rowboat-werkzeuge erst nach werkzeuge-dienstschluessel.sh neu bauen (README 'Dienstschluessel einrichten'). Start: ssh $vmHost 'cd $basis && docker compose up -d --build' (rowboat-auftraege liegt im Profil auftraege und startet so NICHT mit; dafuer: docker compose --profile auftraege up -d --build rowboat-auftraege)"
