@@ -20,10 +20,18 @@ Jedes Ergebnis ist `{"bestanden", "schlechtester", "faelle"}`. `faelle` nennt nu
 Ohne laute Sprache in den Daten faellt jede Pruefung durch, auch mit leerer Liste: Dann ist `faelle` leer und
 `grund` steht am Ergebnis, denn die Schwellen haetten keinen Bezug. Alle Ergebnisse lassen sich als JSON schreiben.
 
-Nur Standardbibliothek, keine Dienste; gelesen wird nur die uebergebene WAV-Datei."""
+Am fertigen Video (Aufgabe 12, 22.12.2026): `video_pruefen` misst alle vier an einem Probevideo, P2 je Satz an Aufnahme
+und Schnitt, P3 je Szene am Ablauf, P1 und P4 am Ton des Videos. Wo eine Szene im Video liegt, folgt aus den Dauern der
+Ablaeufe nach der Regel des Verbindens (Vorlauf weg, jede Szene eine Szenenblende frueher). Aufruf als Modul:
+`python -m spaces.marketing.workers.video_pruefgroessen <probe-ordner>` (darin `video.wav` und `szene-NN/`) gibt das
+Ergebnis als JSON aus und endet mit 0 (bestanden) oder 1.
+
+Nur Standardbibliothek, keine Dienste; gelesen werden nur die uebergebenen Dateien und Ordner."""
 from __future__ import annotations
 
+import json
 import math
+import re
 import sys
 import wave
 from array import array
@@ -31,10 +39,13 @@ from pathlib import Path
 
 from spaces.marketing.workers.video_takt import (
     ABSCHNITT_S,
+    FPS,
     LAUT_MIN,
     LEISE_ANTEIL,
     PAUSEN_ANTEIL,
     STILLE_ANTEIL,
+    SZENENBLENDE_BILDER,
+    VORLAUF_S,
     laut,
     pegel,
 )
@@ -256,3 +267,110 @@ def p4(daten: bytes, rate: int, luecken: list[tuple[float, float]]) -> dict:
         if _abstand(still) > 0:
             faelle.append({"zeit_s": anfang, "wert_s": still})
     return _ergebnis(faelle, max(gemessen, key=_abstand, default=None))
+
+
+# --- am fertigen Video ----------------------------------------------------------------------------------------------
+
+_SZENE = re.compile(r"szene-\d{2}")
+
+
+def _wort_ende(satz: dict) -> float:
+    """Ende des letzten Wortes (das Ausklingen); ohne Wort-Zeiten das Ende des Satzes."""
+    worte = satz.get("worte") or []
+    return float(worte[-1][2]) if worte else float(satz["start_s"]) + float(satz["dauer_s"])
+
+
+def _gesammelt(teile: list[tuple[dict, dict]]) -> dict:
+    """Mehrere Ergebnisse von P2 oder P3 zu einem (dort ist der groesste Wert der schlechteste): jeder Fall traegt
+    seinen Ort (`szene`, ggf. `satz`, ab 1 gezaehlt). Ein Teil ohne Messbezug (`grund` am Ergebnis) wird ein Fall ohne
+    Messwert, damit er im Ganzen nicht verschwindet."""
+    faelle: list[dict] = []
+    werte: list[float] = []
+    for ergebnis, ort in teile:
+        if ergebnis.get("grund"):
+            faelle.append({**ort, "zeit_s": None, "wert_s": None, "grund": ergebnis["grund"]})
+        faelle += [{**ort, **f} for f in ergebnis["faelle"]]
+        if ergebnis["schlechtester"] is not None:
+            werte.append(ergebnis["schlechtester"])
+    return _ergebnis(faelle, max(werte, default=None))
+
+
+def _p2_satz(ordner: Path, satz: dict) -> dict:
+    """P2 an der rohen Aufnahme eines Satzes; fehlen Aufnahme oder Schnitt, faellt er ohne Messwert durch."""
+    schnitt, name = satz.get("schnitt"), satz.get("aufnahme")
+    if not name or not isinstance(schnitt, list) or len(schnitt) != 2:
+        return {"bestanden": False, "schlechtester": None, "faelle": [],
+                "grund": "Dem Satz fehlen Aufnahme oder Schnitt im Ablauf."}
+    try:
+        daten, rate = wav_lesen(ordner / Path(str(name)).name)
+    except (OSError, ValueError):
+        return {"bestanden": False, "schlechtester": None, "faelle": [],
+                "grund": "Die Aufnahme des Satzes ist nicht lesbar."}
+    return p2(daten, rate, (float(schnitt[0]), float(schnitt[1])))
+
+
+def video_pruefen(video_ton: Path, szenen: list[Path]) -> dict:
+    """Alle vier Pruefgroessen an einem fertigen Video im Takt. `video_ton` ist der Ton des Videos (WAV), `szenen`
+    sind die Szenenordner in Reihenfolge, jeder mit `ablauf.json` und den rohen Aufnahmen seiner Saetze.
+
+    Die Szene k liegt im Video bei der Summe von (`dauer_s` - SZENENBLENDE_BILDER / FPS) ueber die Szenen davor,
+    minus VORLAUF_S. P1 misst jeden Wortanfang an dieser Stelle; P4 jede Luecke zwischen zwei aufeinanderfolgenden
+    Saetzen, auch ueber die Szenengrenze, vom Ende des letzten bis zum Anfang des ersten Wortes. Faelle von P2 und P3
+    nennen `szene` (und `satz`), ab 1 gezaehlt. OSError oder ValueError, wenn Ton oder Ablauf nicht lesbar sind."""
+    szenen = [Path(s) for s in szenen]
+    ablaeufe = [json.loads((s / "ablauf.json").read_text(encoding="utf-8")) for s in szenen]
+    blende = SZENENBLENDE_BILDER / FPS
+    lage, bisher = [], 0.0
+    for a in ablaeufe:
+        lage.append(bisher - VORLAUF_S)
+        bisher += float(a["dauer_s"]) - blende
+
+    teile_p2: list[tuple[dict, dict]] = []
+    teile_p3: list[tuple[dict, dict]] = []
+    anfaenge: list[float] = []
+    luecken: list[tuple[float, float]] = []
+    ende_davor: float | None = None
+    for nr, (ordner, a, versatz) in enumerate(zip(szenen, ablaeufe, lage), 1):
+        teile_p3.append((p3(a), {"szene": nr}))
+        for satz_nr, satz in enumerate(a.get("saetze") or [], 1):
+            teile_p2.append((_p2_satz(ordner, satz), {"szene": nr, "satz": satz_nr}))
+            worte = satz.get("worte") or []
+            anfaenge += [_sek(versatz + float(w[1])) for w in worte]
+            if ende_davor is not None:
+                luecken.append((ende_davor, _sek(versatz + _wort_anfang(satz))))
+            ende_davor = _sek(versatz + _wort_ende(satz))
+
+    daten, rate = wav_lesen(Path(video_ton))
+    ergebnis = {"p1": p1(daten, rate, anfaenge), "p2": _gesammelt(teile_p2), "p3": _gesammelt(teile_p3),
+                "p4": p4(daten, rate, luecken)}
+    ergebnis["bestanden"] = all(ergebnis[k]["bestanden"] for k in ("p1", "p2", "p3", "p4"))
+    return ergebnis
+
+
+def probe_szenen(probe: Path) -> list[Path]:
+    """Die Szenenordner `szene-NN` einer Probe, nach Nummer sortiert."""
+    return sorted(p for p in Path(probe).iterdir() if p.is_dir() and _SZENE.fullmatch(p.name))
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Modulaufruf: Probe-Ordner pruefen, Ergebnis als JSON auf die Standardausgabe; 0 bestanden, sonst 1. Ist die
+    Probe nicht lesbar, steht ein kurzer Satz ohne Pfad auf der Fehlerausgabe."""
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) != 1:
+        sys.stderr.write("Aufruf: python -m spaces.marketing.workers.video_pruefgroessen <probe-ordner>\n")
+        return 1
+    probe = Path(argv[0])
+    try:
+        szenen = probe_szenen(probe)
+        if not szenen:
+            raise ValueError("ohne Szenen")
+        ergebnis = video_pruefen(probe / "video.wav", szenen)
+    except (OSError, ValueError, KeyError, TypeError) as fehler:
+        sys.stderr.write(f"Die Probe liess sich nicht pruefen ({type(fehler).__name__}).\n")
+        return 1
+    sys.stdout.write(json.dumps(ergebnis, ensure_ascii=False, indent=1) + "\n")
+    return 0 if ergebnis["bestanden"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

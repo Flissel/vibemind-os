@@ -315,3 +315,76 @@ def test_p3_schritt_ohne_brauchbares_feld_faellt_ohne_messwert_durch(ablauf_gut,
     # die Einblendung auf dem Schritt verweist damit ins Leere
     assert any(f["art"] == "einblendung" and f["nr"] == 2 and f["wert_s"] is None for f in e["faelle"])
     json.dumps(e)
+
+
+# --- Pruefung am fertigen Video (Aufgabe 12) ----------------------------------------------------------------------
+
+def _szene(ordner, worte, dauer_s):
+    """Szenenordner mit einem Satz: Aufnahme mit 0,05 s Stille, 0,9 s Ton, 0,24 s Stille; im Ablauf beginnt der Satz
+    nach dem Vorlauf (0,30 s), der Ton 0,04 s spaeter."""
+    ordner.mkdir(parents=True)
+    (ordner / "satz-01.wav").write_bytes(als_wav(stille(0.05) + ton(0.9) + stille(0.24)))
+    ablauf = {"takt": True, "dauer_s": dauer_s, "quelle": "geschaetzt",
+              "saetze": [{"text": " ".join(w[0] for w in worte), "start_s": 0.3, "dauer_s": 1.0,
+                          "aufnahme": "satz-01.wav", "schnitt": [0.01, 1.01], "worte": worte}],
+              "schritte": [], "bloecke": [], "einblendungen": []}
+    (ordner / "ablauf.json").write_text(json.dumps(ablauf), encoding="utf-8")
+    return ordner
+
+
+def _probe_ordner(tmp_path, dauer_a=1.633, vorn=0.04):
+    """Zwei Szenen und der Ton des Videos, von Hand gebaut. Szene 1 dauert 1,30 s bis zum Ende des Satzes plus den
+    Nachlauf (10/30 s); im Video beginnt Szene 2 nach der Formel bei 1,633 - 10/30 - 0,30 = 0,9997 s, ihr Ton also bei
+    1,34 s, 0,40 s nach dem Ende des ersten Tons. `vorn`: Stille vor dem ersten Ton im Video."""
+    probe = tmp_path / "probe"
+    a = _szene(probe / "szene-01", [["Eins", 0.34, 0.79], ["zwei.", 0.79, 1.24]], dauer_a)
+    b = _szene(probe / "szene-02", [["Drei", 0.34, 0.79], ["vier.", 0.79, 1.24]], 2.3)
+    (probe / "video.wav").write_bytes(als_wav(stille(vorn) + ton(0.9) + stille(0.40) + ton(0.9) + stille(1.06)))
+    return probe, [a, b]
+
+
+def test_video_pruefen_besteht_mit_der_lage_aus_den_ablaeufen(tmp_path):
+    probe, szenen = _probe_ordner(tmp_path)
+    e = vp.video_pruefen(probe / "video.wav", szenen)
+    assert e["bestanden"] is True and set(e) == {"p1", "p2", "p3", "p4", "bestanden"}
+    assert round(e["p4"]["schlechtester"], 2) == 0.40 and e["p1"]["schlechtester"] < 0.01
+    json.dumps(e)
+
+
+@pytest.mark.parametrize("dauer_a, vorn", [(1.433, 0.04),     # Szene 1 laut Ablauf 0,2 s kuerzer als im Video
+                                           (1.633, 0.34)])    # der Vorlauf ist im Video nicht abgeschnitten
+def test_video_pruefen_faellt_durch_wenn_die_lage_nicht_stimmt(tmp_path, dauer_a, vorn):
+    probe, szenen = _probe_ordner(tmp_path, dauer_a, vorn)
+    e = vp.video_pruefen(probe / "video.wav", szenen)
+    assert e["bestanden"] is False and e["p1"]["bestanden"] is False
+
+
+def test_video_pruefen_nennt_die_szene_und_den_satz_eines_falls(tmp_path):
+    probe, szenen = _probe_ordner(tmp_path)
+    a = json.loads((szenen[1] / "ablauf.json").read_text(encoding="utf-8"))
+    a["saetze"][0]["schnitt"] = [0.01, 0.80]               # 0,15 s Sprache hinter dem Schnitt
+    (szenen[1] / "ablauf.json").write_text(json.dumps(a), encoding="utf-8")
+    e = vp.video_pruefen(probe / "video.wav", szenen)
+    assert e["bestanden"] is False and e["p2"]["bestanden"] is False
+    assert [(f["szene"], f["satz"]) for f in e["p2"]["faelle"]] == [(2, 1)]
+
+
+def test_video_pruefen_ohne_aufnahme_faellt_p2_ohne_messwert_durch(tmp_path):
+    probe, szenen = _probe_ordner(tmp_path)
+    (szenen[0] / "satz-01.wav").unlink()
+    e = vp.video_pruefen(probe / "video.wav", szenen)
+    assert e["p2"]["bestanden"] is False and e["p2"]["faelle"][0]["wert_s"] is None and e["p2"]["faelle"][0]["grund"]
+
+
+def test_modulaufruf_gibt_json_aus_und_endet_mit_0_oder_1(tmp_path, capsys):
+    probe, _ = _probe_ordner(tmp_path)
+    assert vp.main([str(probe)]) == 0
+    assert json.loads(capsys.readouterr().out)["bestanden"] is True
+    probe2, _ = _probe_ordner(tmp_path / "zwei", 1.433)
+    assert vp.main([str(probe2)]) == 1
+    assert json.loads(capsys.readouterr().out)["bestanden"] is False
+
+
+def test_modulaufruf_ohne_probe_endet_mit_1(tmp_path, capsys):
+    assert vp.main([str(tmp_path / "fehlt")]) == 1
+    assert str(tmp_path) not in capsys.readouterr().out
