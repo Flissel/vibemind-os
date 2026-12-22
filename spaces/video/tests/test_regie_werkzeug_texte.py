@@ -18,7 +18,7 @@ from spaces.video.regie.werkzeuge import texte
 from spaces.video.regie.werkzeuge.lauf import Abgelehnt, Lauf, LaufFehler
 from spaces.video.regie.werkzeuge.texte import (SZENEN_JE_ABGABE, UNLESBAR_MAX, VERSUCHE_FORM, VERSUCHE_SZENE,
                                                 auftrag_lesen, gliederung_ableiten, gliederung_abgeben,
-                                                konzept_abgeben, konzept_html, szenen_abgeben)
+                                                konzept_abgeben, konzept_freigeben, konzept_html, szenen_abgeben)
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren
 from spaces.video.tests.regie_werkzeug_hilfe import (AUFTRAG, MARKE, gliederung_text, konzept_text, lauf_anlegen,
@@ -489,6 +489,23 @@ def test_schlusspruefung_ohne_versuch_haelt(lauf: Lauf) -> None:
     assert zeile(lauf, 5)["text"] is None and zeile(lauf, 4)["text"] is not None
 
 
+def test_schlusspruefung_oeffnet_nur_szenen_mit_versuch(lauf: Lauf) -> None:
+    """Zu wenige Vorlagen betreffen alle Szenen; die ohne Versuch bleibt, die anderen koennen es beheben."""
+    folgen = {nr: ["titel", "stichpunkte"] if nr % 2 else ["stichpunkte", "vergleich"] for nr in range(1, 9)}
+    szenen_abgeben(bis_szenen(lauf), [szene_text(2, sprechtext=ZU_KURZ)])       # Versuch 1 von Szene 2
+    alle_bis_auf(lauf, folgen, letzte=8)
+    antwort = szenen_abgeben(lauf, [szene_text(8, folgen[8])])
+    offen = [1, 3, 4, 5, 6, 7, 8]
+    assert antwort["offen"] == offen and list(antwort["abgelehnt"]) == [str(nr) for nr in offen]
+    stand = lauf.stand()
+    assert stand["halt"] is None and [szene["versuche"] for szene in stand["szenen"]] == [1] * 8
+    assert zeile(lauf, 2)["text"] == szene_text(2, folgen[2])
+
+    szenen_abgeben(lauf, [szene_text(nr) for nr in (1, 3, 4, 5, 6)])
+    szenen_abgeben(lauf, [szene_text(nr) for nr in (7, 8)])
+    assert lauf.schritt() == "bauen"
+
+
 def test_zweite_runde_braucht_wunsch_und_bisher(lauf: Lauf) -> None:
     zurueckgeben(alles_gebaut(lauf), 3, "Der Satz zur Frühschicht fehlt.")
     gelesen = auftrag_lesen(lauf)
@@ -560,8 +577,99 @@ def test_halt_nach_konzept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     lauf = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, halt_nach_konzept=True))
     antwort = konzept_abgeben(lauf, konzept_text())
     assert antwort["naechstes"] == "Das Konzept liegt beim Betreiber. Beende deine Antwort."
-    assert lauf.schritt() == "halt_konzept"
+    assert lauf.schritt() == "halt_konzept" and lauf.stand()["gliederung"] is None
+    assert gliederung_ableiten(lauf) is False
     assert saetze(szenen_abgeben, lauf, [szene_text(1)])[0].endswith(antwort["naechstes"])
+
+
+# --- Freigabe durch den Betreiber --------------------------------------------------------------
+
+
+def beim_betreiber(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **auftrag: Any) -> Lauf:
+    """Schritt ``halt_konzept``: Das Konzept der Regie ist angenommen und wartet."""
+    lauf = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, halt_nach_konzept=True, **auftrag))
+    konzept_abgeben(lauf, konzept_text(None if vorgaben(lauf)["bauplan"] is None else bildarten(lauf)))
+    assert lauf.schritt() == "halt_konzept"
+    return lauf
+
+
+def freigaben(lauf: Lauf) -> list[bool]:
+    zeilen = (lauf.ordner / "protokoll.jsonl").read_text(encoding="utf-8").splitlines()
+    return [z["geaendert"] for z in map(json.loads, zeilen) if z["art"] == "konzept_freigegeben"]
+
+
+def test_freigabe_ohne_aenderung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = beim_betreiber(tmp_path, monkeypatch)
+    konzept = lauf.stand()["konzept"]
+    konzept_freigeben(lauf)
+    stand = lauf.stand()
+    assert stand["konzept"] == konzept and stand["konzept_frei"] is True
+    assert stand["gliederung"] is not None and lauf.schritt() == "szenen"
+    assert freigaben(lauf) == [False]
+
+
+def test_freigabe_uebernimmt_die_aenderungen_des_betreibers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = beim_betreiber(tmp_path, monkeypatch)
+    neu = lauf.stand()["konzept"]
+    neu["stufen"][0]["szenen"][1]["kurz"] = "Es sind 77 Teams"       # eine Zahl des Betreibers wird nicht geprueft
+    datei = neu | {"minuten": 5, "zielgruppe": "Andere", "firma": "Musterfirma", "auftrag": "0123abcd"}
+    (lauf.ordner / "konzept.html").write_text(konzept_html(datei, "Neu"), encoding="utf-8-sig")
+    konzept_freigeben(lauf)
+    assert lauf.stand()["konzept"] == neu == lauf.lesen_json("konzept.json")
+    assert zeile(lauf, 2)["kurz"] == "Es sind 77 Teams" and freigaben(lauf) == [True]
+    # Auch geaendert bleibt es kein Beleg.
+    szene = szene_text(1, belege=[{"aussage": "Es sind 77 Teams", "quelle": "konzept"}], ohne_sachaussage=False)
+    assert 'Die Quelle "konzept" wurde nicht geholt' in szenen_abgeben(lauf, [szene])["abgelehnt"]["1"][0]
+
+
+@pytest.mark.parametrize(("inhalt", "satz"), [
+    (b'<script type="application/json" id="rowboat-konzept">{"art": </script>', "kein gültiges JSON"),
+    (b"<html><body>Text</body></html>", "konzept.html enthält keinen Datenblock."),
+    (b'<script type="application/json" id="rowboat-konzept">{"art": "konzept", "bezuege": []}</script>',
+     "Das Videokonzept fehlt"),
+    (b"\xff\xfe\x00", "konzept.html ist nicht lesbar."),
+    (None, "konzept.html ist nicht lesbar."),
+])
+def test_unlesbare_konzeptseite_laesst_den_stand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                 inhalt: bytes | None, satz: str) -> None:
+    lauf = beim_betreiber(tmp_path, monkeypatch)
+    seite, vorher = lauf.ordner / "konzept.html", lauf.stand()
+    gut = seite.read_bytes()
+    seite.unlink()
+    if inhalt is not None:
+        seite.write_bytes(inhalt)
+    with pytest.raises(LaufFehler, match=satz):
+        konzept_freigeben(lauf)
+    assert lauf.stand() == vorher and freigaben(lauf) == []
+    seite.write_bytes(gut)                  # berichtigt: Der naechste Versuch gelingt
+    konzept_freigeben(lauf)
+    assert lauf.schritt() == "szenen"
+
+
+def test_freigabe_prueft_form_und_bauplan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path) -> None:
+    lauf = beim_betreiber(tmp_path, monkeypatch, skill="erklaer-a", minuten=5)
+    vorher, arten = lauf.stand(), bildarten(lauf)
+    for abgabe, satz in ((konzept_text(arten[:-1]), "Der Bauplan hat 10 Szenen, abgegeben wurden 9."),
+                         (konzept_text(["slide", *arten[1:]]), "Der Bauplan verlangt die Bildart avatar_gross."),
+                         (konzept_text(arten, hook=""), "Der Hook fehlt.")):
+        seite = konzept_html(abgabe | {"minuten": 5, "zielgruppe": "Teams"}, "Neu")
+        (lauf.ordner / "konzept.html").write_text(seite, encoding="utf-8")
+        with pytest.raises(LaufFehler, match=satz):
+            konzept_freigeben(lauf)
+        assert lauf.stand() == vorher and lauf.lesen_json("konzept.json") == vorher["konzept"]
+
+
+def test_freigabe_nur_wenn_sie_dran_ist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lauf: Lauf) -> None:
+    for falsch in (lauf, bis_szenen(lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch)))):
+        vorher = falsch.stand()
+        with pytest.raises(LaufFehler, match="Es wartet kein Konzept auf eine Freigabe."):
+            konzept_freigeben(falsch)
+        assert falsch.stand() == vorher
+    wartet = beim_betreiber(tmp_path, monkeypatch)
+    wartet.halten("betreiber", "Pause.")
+    with pytest.raises(LaufFehler, match="Der Lauf ist angehalten: Pause."):
+        konzept_freigeben(wartet)
+    assert wartet.stand()["konzept_frei"] is False
 
 
 # --- auftrag_lesen -----------------------------------------------------------------------------

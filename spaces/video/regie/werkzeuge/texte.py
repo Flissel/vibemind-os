@@ -187,21 +187,24 @@ def _konzept_bauen(lauf: Lauf, abgabe: dict) -> dict:
     return konzept
 
 
-def _konzept_fehler(lauf: Lauf, konzept: dict) -> list[str]:
-    """Form nach Rowboat, dann Bauplan und Zahlen."""
+def _form_fehler(lauf: Lauf, konzept: dict) -> list[str]:
+    """Form nach Rowboat und, wenn sie stimmt, die Szenen gegen den Bauplan."""
     satz = konzept_lesen.video_pruefen_objekt(konzept)
     if satz is not None:
-        return [satz]           # erst mit gueltiger Form lassen sich die Szenen sicher durchgehen
+        return [satz]
+    return _bauplan_fehler(vorgaben(lauf)["bauplan"],
+                           [szene["bildart"] for stufe in konzept["stufen"] for szene in stufe["szenen"]])
+
+
+def _inhalt_fehler(lauf: Lauf, konzept: dict) -> list[str]:
+    """Zahlen und Laenge eines Konzepts der Regie; seine Form muss schon stimmen."""
     felder = [("im Thema", konzept["thema"]), ("im Hook", konzept["hook"]),
               ("in der Kernaussage", konzept["kernaussage"]), ("im Abschluss", konzept["abschluss"])]
-    bildarten: list[object] = []
-    for i, stufe in enumerate(konzept["stufen"], 1):
-        felder.append((f"im Namen der Stufe {i}", stufe["name"]))
-        for szene in stufe["szenen"]:
-            bildarten.append(szene["bildart"])
-            nr = len(bildarten)
-            felder += [(f"in Szene {nr}", szene["kurz"]), (f"in der Notiz der Szene {nr}", szene.get("notiz", ""))]
-    fehler = _bauplan_fehler(vorgaben(lauf)["bauplan"], bildarten) + _kopfzahlen_pruefen(felder, _belegtexte(lauf))
+    felder += [(f"im Namen der Stufe {i}", stufe["name"]) for i, stufe in enumerate(konzept["stufen"], 1)]
+    szenen = [szene for stufe in konzept["stufen"] for szene in stufe["szenen"]]
+    for nr, szene in enumerate(szenen, 1):
+        felder += [(f"in Szene {nr}", szene["kurz"]), (f"in der Notiz der Szene {nr}", szene.get("notiz", ""))]
+    fehler = _kopfzahlen_pruefen(felder, _belegtexte(lauf))
     if konzept_lesen.lesen(konzept_html(konzept, konzept["thema"]))[0] is None:
         fehler.append(f"Das Konzept ist zu lang: höchstens {konzept_lesen.BLOCK_MAX} Zeichen. Kürze Notizen und "
                       "Kurztexte.")
@@ -228,12 +231,14 @@ def konzept_html(konzept: dict, titel: str) -> str:
 
 def konzept_abgeben(lauf: Lauf, konzept: dict) -> dict:
     """Nimmt das Konzept der Regie an, legt es als ``konzept.json`` und ``konzept.html`` ab und leitet daraus die
-    Gliederung ab, wenn sie passt."""
+    Gliederung ab, wenn sie passt. Mit ``halt_nach_konzept`` wartet es danach auf ``konzept_freigeben``."""
     _bereit(lauf, KONZEPT)
     if not isinstance(konzept, dict) or _json_text(konzept) is None:
         _unlesbar(lauf, "Ein Konzept ist ein Objekt in der Form aus auftrag_lesen.")
     neu = _konzept_bauen(lauf, konzept)
-    fehler = _konzept_fehler(lauf, neu)
+    fehler = _form_fehler(lauf, neu)
+    if konzept_lesen.video_pruefen_objekt(neu) is None:     # nur mit gueltiger Form lassen sich die Felder durchgehen
+        fehler += _inhalt_fehler(lauf, neu)
     if fehler:
         _form_abgelehnt(lauf, "konzept_versuche", "Das Konzept", fehler)
 
@@ -249,6 +254,48 @@ def konzept_abgeben(lauf: Lauf, konzept: dict) -> dict:
     lauf.aendern(annehmen)
     gliederung_ableiten(lauf)
     return {"angenommen": True, "naechstes": _naechstes(lauf)}
+
+
+def konzept_freigeben(lauf: Lauf) -> None:
+    """Der Betreiber gibt das Konzept der Regie frei, so wie ``konzept.html`` jetzt dasteht; das ruft nur sein Befehl
+    zum Fortsetzen, nie ein Werkzeug des Agenten. Gilt die Seite nicht, bleibt der Stand, wie er ist, und
+    ``LaufFehler`` nennt den Grund; berichtigt laesst sie sich noch einmal freigeben.
+
+    Geprueft werden Form und Bauplan wie bei ``konzept_abgeben``, Zahlen nicht: Was der Betreiber hineinschreibt,
+    verantwortet er. Ein Beleg wird das Konzept dadurch nicht; Zahlen in Gliederung und Szenen brauchen weiter Auftrag
+    oder Material. Minuten und Zielgruppe bleiben die des Auftrags."""
+    halt = lauf.stand()["halt"]
+    if halt is not None:
+        raise LaufFehler(f"Der Lauf ist angehalten: {halt['satz']}")
+    if lauf.schritt() != HALT_KONZEPT:
+        raise LaufFehler("Es wartet kein Konzept auf eine Freigabe.")
+    konzept = _konzept_bauen(lauf, _seite_lesen(lauf))
+    fehler = _form_fehler(lauf, konzept)
+    if fehler:
+        raise LaufFehler(" ".join(fehler))
+
+    def freigeben(stand: dict) -> bool:
+        geaendert = konzept != stand["konzept"]
+        lauf.schreiben_json(KONZEPT_DATEI, konzept)
+        stand.update(konzept=konzept, konzept_frei=True)
+        return geaendert
+
+    lauf.protokoll("konzept_freigegeben", geaendert=lauf.aendern(freigeben))
+    gliederung_ableiten(lauf)
+
+
+def _seite_lesen(lauf: Lauf) -> dict:
+    """Das Objekt ``video`` aus ``konzept.html``, seine Felder noch ungeprueft."""
+    try:
+        seite = lauf.pfad(KONZEPT_SEITE).read_bytes().decode("utf-8-sig")
+    except (OSError, ValueError) as ausnahme:       # ValueError: kein UTF-8; auch der LaufFehler von pfad ist einer
+        raise LaufFehler(f"{KONZEPT_SEITE} ist nicht lesbar.") from ausnahme
+    daten, satz = konzept_lesen.lesen(seite)
+    if daten is None:
+        raise LaufFehler(satz or f"{KONZEPT_SEITE} enthält keinen Datenblock.")
+    if "video" not in daten:                        # die Seite eines anderen Konzepts
+        raise LaufFehler(konzept_lesen.video_pruefen(daten))
+    return daten["video"]
 
 
 # --- Gliederung ----------------------------------------------------------------------------------------------------
@@ -273,8 +320,7 @@ def _gliederung_setzen(lauf: Lauf, gliederung: dict) -> None:
 def gliederung_ableiten(lauf: Lauf) -> bool:
     """Uebernimmt die Gliederung eins zu eins aus dem Konzept, ohne Modell; ``False``, wenn das nicht geht (kein
     verwertbares Konzept, der Bauplan verlangt andere Szenen) oder der Lauf nicht an dieser Stelle ist."""
-    stand = lauf.stand()
-    if stand["halt"] is not None or stand["konzept"] is None or stand["gliederung"] is not None:
+    if lauf.stand()["halt"] is not None or lauf.schritt() != GLIEDERUNG:
         return False
     gliederung = video_texte.gliederung_aus_konzept(eingabe(lauf))
     if gliederung is None or _bauplan_fehler(vorgaben(lauf)["bauplan"], _bildarten(gliederung)):
@@ -364,8 +410,12 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
                 zeile.update(text=szene, bisher=None, wunsch=None)
 
     if all(zeile["text"] is not None for zeile in zeilen.values()):
-        # Schlusspruefung ueber alle; das Laengenziel hat jede Szene schon fuer sich erfuellt.
-        for nr, saetze in video_texte.video_pruefen({nr: zeile["text"] for nr, zeile in zeilen.items()}).items():
+        # Schlusspruefung ueber alle; das Laengenziel hat jede Szene schon fuer sich erfuellt. Einen Befund, der mehrere
+        # trifft, koennen einige davon beheben: Offen werden nur die, denen danach noch ein Versuch bleibt. Hat keine
+        # mehr einen, werden alle betroffenen offen, und der Lauf haelt.
+        befunde = video_texte.video_pruefen({nr: zeile["text"] for nr, zeile in zeilen.items()})
+        mit_versuch = {nr: saetze for nr, saetze in befunde.items() if zeilen[nr]["versuche"] + 1 < VERSUCHE_SZENE}
+        for nr, saetze in (mit_versuch or befunde).items():
             zeilen[nr].update(bisher=zeilen[nr]["text"], wunsch=" ".join(saetze), text=None, clip=None)
             versuch(zeilen[nr], saetze)
     erste = min(verbraucht, default=None)
@@ -374,7 +424,7 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
 
 def szenen_abgeben(lauf: Lauf, szenen: list) -> dict:
     """Nimmt bis zu ``SZENEN_JE_ABGABE`` Szenen an, jede fuer sich. Mit der letzten offenen laeuft die Pruefung ueber
-    alle; was dort auffaellt, wird wieder offen."""
+    alle; was dort auffaellt, wird wieder offen, solange es noch einen Versuch hat."""
     _bereit(lauf, SZENEN)
     text = _json_text({"szenen": szenen}) if isinstance(szenen, list) else None
     gelesen = None if text is None else video_texte.szenen_lesen(text)
