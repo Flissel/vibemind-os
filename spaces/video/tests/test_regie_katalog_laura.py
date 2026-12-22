@@ -175,7 +175,7 @@ def test_auswertung_starten_sendet_stufen() -> None:
     assert client.auswertung_starten("a1") == "r1"
     daten = attrappe.aufrufe[0][2]
     assert daten is not None
-    assert json.loads(daten) == {"scene": True, "asr": True, "diarize": False, "align": False}
+    assert json.loads(daten) == {"scene": True, "asr": True, "diarize": False, "align": False, "model": "small"}
 
 
 def test_auswertung_404_ist_none() -> None:

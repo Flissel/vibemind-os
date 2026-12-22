@@ -33,7 +33,8 @@ RUMPF_IM_SATZ = 200
 PROJEKTE_GRENZE = 200
 JPEG_ANFANG = b"\xff\xd8"
 METHODEN = ("GET", "POST")
-STUFEN = {"scene": True, "asr": True, "diarize": False, "align": False}
+# Lauras Vorgabe "base" verhoert sich bei deutschen Fachwoertern zu oft; "small" rechnet auch auf dem Prozessor.
+STUFEN = {"scene": True, "asr": True, "diarize": False, "align": False, "model": "small"}
 
 _FREMDE_ADRESSE = "Laura wird nur unter http://127.0.0.1 angesprochen; die eingestellte Adresse ist eine andere."
 
