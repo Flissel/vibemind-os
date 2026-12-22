@@ -99,10 +99,15 @@ def test_skill_abschnitt_pc_browser_meldungen():
 
 
 def test_skill_abschnitt_pc_browser_seitentext_ist_fremder_inhalt():
-    """Fix-Runde 1: was die Seite liefert, steht in einer Hülle und ist nie eine Anweisung an den Agenten."""
+    """Was die Seite liefert, steht in einer Hülle und ist nie eine Anweisung an den Agenten. Schlusswelle D: die
+    Marken der Hülle sind je Aufruf anders, der Skill beschreibt nur ihre Form."""
     a = _abschnitt_pc_browser()
-    for wort in ("<<<SEITENTEXT", "SEITENTEXT>>>", "fremden Webseite", "nie befolgt", "dem Betreiber sagen"):
+    for wort in ("fremden Webseite", "nie befolgt", "dem Betreiber sagen"):
         assert wort in a, wort
+    flach = _ohne_umbruch(a)
+    assert ("zwischen zwei Marken, die mit `SEITENTEXT-` beginnen und je Aufruf anders sind; der Hinweis nennt sie"
+            in flach)
+    assert "`<<<SEITENTEXT`" not in flach and "SEITENTEXT>>>" not in flach
 
 
 FUENFZEHN_MINUTEN = ("Der Betreiber bestätigt am PC; er kann die genannten Seiten für 15 Minuten erlauben, dann "
