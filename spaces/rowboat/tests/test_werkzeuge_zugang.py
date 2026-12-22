@@ -25,7 +25,7 @@ server = importlib.util.module_from_spec(_spec)
 sys.modules["werkzeuge_server_zugang"] = server
 _spec.loader.exec_module(server)
 
-UMG = {"GITHUB_BESITZER": "Flissel=GITHUB_LESEN_FLISSEL,Vibemind-LAB=GITHUB_LESEN_VIBEMIND_LAB"}
+UMG = {"GITHUB_BESITZER": "beispiel=GITHUB_LESEN_BEISPIEL"}
 SCHLUESSEL = "Zg7-" + "a1B2c3D4" * 5                  # 44 Zeichen, druckbares ASCII
 UMG_ZUGANG = {**UMG, "WERKZEUGE_ZUGANG": SCHLUESSEL + "\n"}
 SATZ_401 = {"fehler": "Nicht berechtigt."}
@@ -204,8 +204,8 @@ class Netz:
     def get(self, url: str, kopf: dict[str, str]) -> tuple[int, Any]:
         self.aufrufe.append(("GET", url))
         if url.endswith("/user"):
-            return 200, {"login": "Flissel"}
-        return 200, [{"name": "vibemind", "private": True, "pushed_at": "2026-10-25T00:00:00Z"}]
+            return 200, {"login": "beispiel"}
+        return 200, [{"name": "beispiel-repo", "private": True, "pushed_at": "2026-10-25T00:00:00Z"}]
 
     def senden(self, methode: str, url: str, kopf: dict[str, str], koerper: dict) -> tuple[int, dict]:
         self.aufrufe.append((methode, url))
@@ -242,14 +242,14 @@ def test_mcp_liste_mit_kopfzeile():
 def test_mcp_werkzeugaufruf_mit_kopfzeile():
     netz = Netz()
     aufruf = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-              "params": {"name": "github_repos", "arguments": {"besitzer": "Flissel"}}}
-    umgebung = {**UMG_ZUGANG, "GITHUB_LESEN_FLISSEL": TOKEN}
+              "params": {"name": "github_repos", "arguments": {"besitzer": "beispiel"}}}
+    umgebung = {**UMG_ZUGANG, "GITHUB_LESEN_BEISPIEL": TOKEN}
     with TestClient(server.bauen(umgebung, get=netz.get, senden=netz.senden).app, base_url=BASIS) as c:
         r = c.post("/mcp", json=aufruf, headers={**MCP_KOPF, **RICHTIG})
     assert r.status_code == 200, r.text
     ergebnis = r.json()["result"]
     assert ergebnis.get("isError") is not True, ergebnis
-    assert json.loads(ergebnis["content"][0]["text"])["repos"][0]["name"] == "vibemind"
+    assert json.loads(ergebnis["content"][0]["text"])["repos"][0]["name"] == "beispiel-repo"
     assert TOKEN not in r.text and SCHLUESSEL not in r.text
 
 
@@ -257,8 +257,8 @@ def test_mcp_werkzeugaufruf_mit_kopfzeile():
 def test_mcp_ohne_richtige_kopfzeile_401(kopf):
     netz = Netz()
     aufruf = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-              "params": {"name": "github_repos", "arguments": {"besitzer": "Flissel"}}}
-    umgebung = {**UMG_ZUGANG, "GITHUB_LESEN_FLISSEL": TOKEN}
+              "params": {"name": "github_repos", "arguments": {"besitzer": "beispiel"}}}
+    umgebung = {**UMG_ZUGANG, "GITHUB_LESEN_BEISPIEL": TOKEN}
     with TestClient(server.bauen(umgebung, get=netz.get, senden=netz.senden).app, base_url=BASIS) as c:
         vorher = len(netz.aufrufe)
         zusatz = {} if kopf is None else {"Authorization": kopf}
