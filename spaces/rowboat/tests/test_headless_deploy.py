@@ -714,7 +714,8 @@ def test_bauen_kopiert_vorbilder_kontext_und_skill():
 
 def test_readme_vorbilder():
     readme = (HEADLESS / "README.md").read_text(encoding="utf-8")
-    teil = readme.split("## Vorbilder `rowboat-vorbilder` (127.0.0.1:8161)", 1)[1].split("\n## ", 1)[0]
+    teil = readme.split("## Vorbilder `rowboat-vorbilder` (127.0.0.1:8161)", 1)[1]
+    teil = re.split(r"\n## (?!Themen\n)", teil)[0]           # "## Themen" steht dort als Beispiel im Codeblock
     for wort in ("127.0.0.1:8161/mcp", "knowledge/Vorbilder", "vorbilder-daten", "vorbilder-zugang",
                  "youtube-schluessel", "vorbilder.env", "VORBILDER_MARKEN", "--profile vorbilder", ".gitignore",
                  "`Vorbilder/`", "außerhalb", "umask 077", "/health", "401", "ss -ltn | grep ':8161 '", "O_EXCL",
@@ -724,6 +725,16 @@ def test_readme_vorbilder():
         assert wort in teil, wort
     # Der Ordner darf erst entstehen, wenn die Versionierung ihn auslaesst; eingeschaltet wird zuletzt.
     assert teil.index("`Vorbilder/`") < teil.index("mkdir -p") < teil.index("up -d") < teil.index("task.yaml")
+    # Erst sichern und vergleichen, dann ueberschreiben: compose.yml und mcp-eintrag.json gehoeren allen Diensten.
+    for wort in ("origin/master...HEAD", "cp -p compose.yml mcp-eintrag.json", "diff --strip-trailing-cr"):
+        assert teil.index(wort) < teil.index("bauen.ps1 -NurVorbilder"), wort
+    assert teil.index("Fehlt die Datei oder kommt nicht 2 heraus: anhalten") < teil.index(">> .gitignore")
+    assert teil.index("```markdown\n## Themen\n") < teil.index("task.yaml") < teil.index("Erster Lauf von Hand")
+    assert 'mkdir -p "$b" && mkdir "$b/vorbilder-suche"' in teil
+    for wort in ("### Marke entfernen oder umbenennen", "### Aufgabe abgeschaltet", "nach 60 Sekunden", "`$`",
+                 "Spätestens 30 Tage nach dem Schaden", "Mehr als sechs Marken", "sucht nicht neu", "Basis-Ablage",
+                 "Suchindex"):
+        assert wort in teil, wort
     for zeile in teil.splitlines():
         if re.search(r"docker compose.*\b(up|stop|rm)\b", zeile) and "rowboat-vorbilder" in zeile:
             assert "--profile vorbilder" in zeile, zeile

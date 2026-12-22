@@ -465,9 +465,21 @@ den Container nicht an.
 
 Jeder Schritt nur mit Ja des Betreibers, in dieser Reihenfolge.
 
-**1. Versionierung ausnehmen, bevor der Ordner entsteht.** In `~/rowboat-data/knowledge/.gitignore` die Zeile `Vorbilder/`
-eintragen, **außerhalb** des Blocks „rowboat-geschaeftsdaten: Anfang … Ende“, denn den schreibt ein Programm neu. Ohne die
-Zeile blieben Angaben von YouTube in alten Fassungen liegen, obwohl der Dienst sie nach 28 Tagen löscht.
+**1. Versionierung ausnehmen, bevor der Ordner entsteht.** In `~/rowboat-data/knowledge/.gitignore` kommt die Zeile
+`Vorbilder/`, **außerhalb** des Blocks „rowboat-geschaeftsdaten: Anfang … Ende“, denn den schreibt ein Programm neu. Ohne die
+Zeile blieben Angaben von YouTube in alten Fassungen liegen, obwohl der Dienst sie nach 28 Tagen löscht. Zuerst nachsehen:
+
+```sh
+grep -c '^# rowboat-geschaeftsdaten: \(Anfang\|Ende\)' ~/rowboat-data/knowledge/.gitignore   # muss 2 ergeben
+```
+
+**Fehlt die Datei oder kommt nicht 2 heraus: anhalten, nichts anlegen und nichts eintragen.** Das Programm hält eine Datei ohne
+seinen Block für fremd und ergänzt ihn nie; Kontakte, Termine und Post kämen dann in die Versionsgeschichte. Erst klären, warum
+der Block fehlt. Bei 2 ans Ende schreiben:
+
+```sh
+cd ~/rowboat-data/knowledge && { grep -qx 'Vorbilder/' .gitignore || printf '\nVorbilder/\n' >> .gitignore; }
+```
 
 **2. Ordner und Dateien anlegen.** Kein Befehl zeigt einen Schlüssel an. Vorhandene Schlüsseldateien bleiben, wie sie sind.
 
@@ -490,7 +502,24 @@ cd ~/rowboat-headless && rm -f youtube-schluessel.neu
   [ -n "$k" ] && printf '%s\n' "$k" > youtube-schluessel.neu && mv -f youtube-schluessel.neu youtube-schluessel )
 ```
 
-**3. Übertragen, starten, prüfen.** Port 8161 muss frei sein. Vor dem Bauen freien Speicher ansehen.
+**3. Übertragen, starten, prüfen.** `-NurVorbilder` überschreibt am Mini-PC auch `compose.yml`, `mcp-eintrag.json` und
+`.dockerignore`, die allen Diensten gehören. Aus einem alten Stand nähme das fremde Änderungen still zurück. Deshalb zuerst
+vergleichen, am PC in Git Bash, im obersten Ordner von `vibemind-os`:
+
+```sh
+git fetch origin && git status --short && git rev-list --left-right --count origin/master...HEAD   # nur die Zeile "0  0"
+ssh offload-vm 'cd ~/rowboat-headless && s=vor-vorbilder-$(date -u +%Y%m%d-%H%M%S) && mkdir "$s" && cp -p compose.yml mcp-eintrag.json .dockerignore "$s"/ && ls -A "$s"'
+for d in compose.yml mcp-eintrag.json .dockerignore; do
+  echo "== $d"; ssh offload-vm "cat ~/rowboat-headless/$d" | diff --strip-trailing-cr - "spaces/rowboat/deploy/headless/$d"
+done
+```
+
+- `git status` zeigt Dateien, oder es kommt nicht `0  0`: Der Stand ist nicht der aktuelle Hauptzweig. Anhalten.
+- Beim ersten Mal darf es nur Zeilen mit `>` geben, und alle gehören zu `rowboat-vorbilder`. Bei einem späteren Ausrollen darf
+  auch `<` vorkommen, aber nur im Teil dieses Dienstes. **Weicht etwas anderes ab: anhalten** und klären, wer es ausgerollt hat.
+- Zurück geht es mit den Dateien aus `~/rowboat-headless/vor-vorbilder-<Zeitpunkt>/`.
+
+Port 8161 muss frei sein. Vor dem Bauen freien Speicher ansehen.
 
 ```sh
 pwsh -File spaces/rowboat/deploy/headless/bauen.ps1 -NurVorbilder            # am PC: Kontext, Skill, compose.yml
@@ -528,25 +557,99 @@ print("rowboat-vorbilder in mcp.json eingetragen")
 PY
 ```
 
-**5. Hintergrund-Aufgabe, zuerst abgeschaltet.** Aus der Vorlage `vorbilder/aufgabe.yaml` wird
+**5. Themen eintragen.** Ohne sie endet der erste Lauf mit „Keine Themen gepflegt.“ In
+`knowledge/companys/<Firmenordner>/Marke.md` jeder Marke aus `vorbilder.env` kommt ein Abschnitt, je Zeile ein Satz, so wie man
+ihn bei YouTube eintippt:
+
+```markdown
+## Themen
+- Fahrrad im Winter pflegen
+- Fahrradkette wechseln
+- en: bike repair tips
+```
+
+Höchstens sechs Zeilen mit je 100 Zeichen. Was am PC eingetragen wird, bringt der Wissens-Spiegel in etwa fünf Minuten auf den
+Mini-PC; vor dem ersten Lauf dort nachsehen (`grep -A7 '^## Themen' ~/rowboat-data/knowledge/companys/*/Marke.md`). Nimmt man
+einer Marke später alle Themen weg, fallen bei der nächsten Suche ihre noch nicht beurteilten Funde weg.
+
+**6. Hintergrund-Aufgabe, zuerst abgeschaltet.** Aus der Vorlage `vorbilder/aufgabe.yaml` wird
 `~/rowboat-data/bg-tasks/vorbilder-suche/task.yaml`; `bauen.ps1` kopiert sie nicht. Eine eingeschaltete Aufgabe könnte sofort
 loslaufen, deshalb steht dort `active: false`. Am PC, in Git Bash:
 
 ```sh
-ssh offload-vm 'd=~/rowboat-data/bg-tasks/vorbilder-suche; mkdir "$d" && cat > "$d/task.yaml"' < spaces/rowboat/deploy/headless/vorbilder/aufgabe.yaml
+ssh offload-vm 'b=~/rowboat-data/bg-tasks; mkdir -p "$b" && mkdir "$b/vorbilder-suche" && cat > "$b/vorbilder-suche/task.yaml"' < spaces/rowboat/deploy/headless/vorbilder/aufgabe.yaml
 ```
 
-Meldet `mkdir`, dass es den Ordner schon gibt, wird nichts überschrieben. Dann in der App die Aufgabe „Vorbilder-Suche“ einmal
-**von Hand** laufen lassen und nachsehen: Schlusssatz des Laufs, Seiten unter `knowledge/Vorbilder/`, Zahl der Buchungen im
-Konto des Shims (`~/rowboat-headless/budget/`). Erst wenn das passt, schaltet der Betreiber die Aufgabe in der App ein. Sie
-läuft dann um 06:00 und um 16:00 UTC, jeweils mit 20 Minuten Spielraum.
+Meldet `mkdir`, dass es den Ordner schon gibt, wird nichts überschrieben.
+
+**7. Erster Lauf von Hand, dann einschalten.** Buchungen vorher und nachher zählen und dazwischen in der Zentrale nicht chatten,
+denn das Konto zählt alles zusammen (geschätzt sind 7 bis 10 je Lauf):
+
+```sh
+grep -c '"buchung"' ~/rowboat-headless/budget/$(date +%F).jsonl
+```
+
+In der App die Aufgabe „Vorbilder-Suche“ einmal laufen lassen. Danach die Dauer je Werkzeugaufruf ansehen; **nach 60 Sekunden
+bricht Rowboat einen Aufruf ab**:
+
+```sh
+cd ~/rowboat-data && python3 - "$(head -n 1 bg-tasks/vorbilder-suche/runs.log)" <<'PY'
+import json, pathlib, sys
+from datetime import datetime
+lauf, start = sys.argv[1].strip(), {}
+datei = pathlib.Path("storage/turns", *lauf[:10].split("-"), f"{lauf}.jsonl")
+for z in map(json.loads, datei.read_text(encoding="utf-8").splitlines()):
+    if z["type"] in ("tool_invocation_requested", "tool_result"):
+        zeit = datetime.fromisoformat(z["ts"].replace("Z", "+00:00"))
+        if z["type"] == "tool_invocation_requested":
+            start[z["toolCallId"]] = zeit, z["input"].get("toolName", z["toolName"])
+        elif z["toolCallId"] in start:
+            beginn, name = start[z["toolCallId"]]
+            print(f"{name}: {(zeit - beginn).total_seconds():.1f} s")
+PY
+```
+
+Weiter nachsehen:
+
+- Der Schlusssatz des Laufs nennt durchsuchte Marken und neue Funde, und je Marke gibt es eine Seite unter `knowledge/Vorbilder/`.
+- Steht in einem Titel ein `$`, sieht er auf der Seite richtig aus und nicht wie eine Formel.
+- Ein zweiter Lauf innerhalb von drei Stunden **sucht nicht neu**, auch nicht nach geänderten Themen. Er gibt nur die noch
+  offenen Kandidaten aus und sagt „Nicht neu gesucht: letzte Suche …, wieder möglich ab …“.
+
+Erst wenn das passt, schaltet der Betreiber die Aufgabe in der App ein. Sie läuft dann um 06:00 und um 16:00 UTC, jeweils mit 20
+Minuten Spielraum.
+
+**8. Nach dem ersten Ablauf nachsehen.** Vorschläge verschwinden 28 Tage nach dem Finden. Beim ersten Lauf die Kennung (hinter
+`watch?v=`) eines nicht ausgewählten Funds notieren. Nach 29 Tagen darf sie nirgends mehr stehen: auf der Seite, in der Kopie am
+PC, in der Basis-Ablage des Spiegels und im Suchindex.
+
+```sh
+kennung=<Kennung>
+grep -rl -- "$kennung" ~/.rowboat/knowledge/Vorbilder "$LOCALAPPDATA/VibeMind/wissens_spiegel/basis/Vorbilder"   # am PC, Git Bash
+grep -rl -- "$kennung" ~/rowboat-data/knowledge/Vorbilder ~/rowboat-headless/vorbilder-daten                     # am Mini-PC
+docker exec -i rowboat-headless-rowboat-wissen-1 timeout 30 python - "$kennung" <<'PY'
+import os, sqlite3, sys
+db = sqlite3.connect(f"file:{os.environ['WISSEN_INDEX']}?mode=ro", uri=True)
+print(db.execute("select count(*) from abschnitte where instr(text, ?)", (sys.argv[1],)).fetchone()[0], "Abschnitte")
+PY
+```
+
+Erwartet: keine Datei und `0 Abschnitte`. Bleibt etwas stehen, die Aufgabe abschalten und die Ursache klären.
 
 ### Wenn etwas nicht stimmt
 
 - **„Die YouTube-Suche ist noch nicht eingerichtet.“** `youtube-schluessel` ist leer oder der Dienst seit dem Eintragen nicht
   neu gestartet.
-- **„Gerade läuft eine Suche. …“** Von der Suche bis 30 Minuten nach ihrem Ende nimmt der Dienst keine Auswahl an, damit die
-  Aufgabe, die fremde Titel liest, nicht selbst auswählen kann.
+- **„Gerade läuft eine Suche. Auswählen geht wieder ab 17:35.“** Von der Suche bis 30 Minuten nach dem Ende des Laufs nimmt der
+  Dienst keine Auswahl an, damit die Aufgabe, die fremde Titel liest, nicht selbst auswählen kann. Bricht ein Lauf ab, gilt die
+  Sperre 60 Minuten ab der Suche.
+- **„Nicht neu gesucht: …“** Seit der letzten Suche sind noch keine drei Stunden vergangen.
+- **„Kein Urteil war gültig, 6 Kandidaten warten noch.“** oder **„Es kam kein Urteil an, …“** Die Aufgabe hat gesucht, aber nichts
+  Brauchbares eingetragen. Der Lauf gilt nicht als beendet, die Kandidaten kommen im nächsten wieder. Warum die Urteile nicht
+  galten, steht im Protokoll des Dienstes.
+- **Mehr als sechs Marken:** Haben alle eine volle Liste mit zehn Kandidaten, wird die Antwort von `vorbilder_suchen` länger als
+  die 60.000 Zeichen, die der Shim durchlässt (sechs Marken: rund 53.000). Dann fehlen der Aufgabe Kandidaten. Bei sechs Marken
+  Schluss machen.
 - **„Achtung: seit … keine Suche abgeschlossen“** auf der Seite: Seit mehr als 15 Stunden ist kein Lauf zu Ende gegangen. Den
   letzten Lauf der Aufgabe in der App ansehen.
 - **„Die Datenablage ist beschädigt und wurde beiseitegelegt.“** Der Dienst konnte `zustand.json` nicht lesen und hat sie in
@@ -566,6 +669,41 @@ mkdir "$alt" && mv vorbilder-daten/zustand.json.beschaedigt-* "$alt"/
 [ ! -d ~/rowboat-data/knowledge/Vorbilder/Auswahl ] || mv ~/rowboat-data/knowledge/Vorbilder/Auswahl "$alt"/
 ```
 
+In beiden Fällen gilt: Beiseitegelegte Dateien (`zustand.json.beschaedigt-*` und die Ordner `alt-*`) enthalten Angaben von YouTube,
+und niemand räumt sie auf. **Spätestens 30 Tage nach dem Schaden von Hand löschen.** Solange keine heile `zustand.json` daliegt, ist
+das Löschen von `zustand.json.beschaedigt-*` zugleich der Neuanfang von oben, also auch dann `Auswahl` leeren.
+
+### Marke entfernen oder umbenennen
+
+Heißt nur der Firmenordner anders, genügt der neue Name rechts vom `=` in `vorbilder.env`; der Kurzname und alle Funde bleiben. Fällt
+eine Marke weg oder bekommt sie einen neuen Kurznamen, räumt der Dienst ihre Seite nicht weg. Ein neuer Kurzname beginnt leer und
+wieder bei Nummer 1. Reihenfolge:
+
+1. Im Chat jede offene Auswahl der Marke zurücknehmen („doch nicht Nummer 12“). Danach kennt der Dienst den Kurznamen nicht mehr,
+   und eine ausgewählte Nummer läuft nie ab. Übernommenes läuft von selbst ab.
+2. `vorbilder.env` ändern und den Dienst neu anlegen: `docker compose --profile vorbilder up -d rowboat-vorbilder`.
+3. Seite und Auswahldateien am Mini-PC von Hand löschen; der Wissens-Spiegel löscht sie am PC mit:
+
+```sh
+kurz=radhaus                                         # der alte Kurzname
+cd ~/rowboat-data/knowledge/Vorbilder && ls -d "$kurz".md Auswahl/"$kurz"-[0-9]*.json    # erst ansehen
+rm -f -- "$kurz".md Auswahl/"$kurz"-[0-9]*.json
+```
+
+Vorschläge der alten Marke löscht der Dienst in seiner Datenablage nach 28 Tagen.
+
+### Aufgabe abgeschaltet
+
+Ohne Läufe frischt niemand die Zahlen auf, und ausgewählte Funde laufen nicht ab. Bleibt die Aufgabe länger aus, deshalb auch den
+Dienst anhalten (`docker compose --profile vorbilder stop rowboat-vorbilder`) und 28 Tage nach dem letzten Lauf die Seiten und die
+Ablage löschen. Nummern und Auswahl sind dann weg, offene Auswahlen vorher notieren:
+
+```sh
+rm -rf -- ~/rowboat-data/knowledge/Vorbilder/* ~/rowboat-headless/vorbilder-daten/*
+```
+
+Die beiden Ordner selbst bleiben, sonst startet der Dienst später nicht.
+
 ### Rückweg
 
 1. Die Aufgabe „Vorbilder-Suche“ in der App abschalten.
@@ -574,5 +712,5 @@ mkdir "$alt" && mv vorbilder-daten/zustand.json.beschaedigt-* "$alt"/
 3. `docker compose --profile vorbilder stop rowboat-vorbilder && docker compose --profile vorbilder rm -f rowboat-vorbilder`
 
 Seiten, Auswahl, Datenablage und Schlüsseldateien bleiben liegen, bis der Betreiber sie löscht. Ohne den Dienst räumt niemand
-mehr auf: Angaben von YouTube dürfen höchstens 30 Tage alt werden. Bleibt der Dienst aus, bis dahin `knowledge/Vorbilder/` und
-`vorbilder-daten/` leeren. Die anderen Dienste sind vom Rückweg nicht betroffen.
+mehr auf: Angaben von YouTube dürfen höchstens 30 Tage alt werden. Bleibt der Dienst aus, 28 Tage nach dem letzten Lauf Seiten und
+Ablage löschen wie unter „Aufgabe abgeschaltet“. Die anderen Dienste sind vom Rückweg nicht betroffen.
