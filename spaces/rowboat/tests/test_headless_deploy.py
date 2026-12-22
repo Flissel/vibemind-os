@@ -354,9 +354,23 @@ def test_mcp_eintrag_ohne_geheimnis():
     # mcp 1.9.4 ist umgekehrt und braucht /mcp/, Teil C 231107b6) - am 26.10. mit TestClient geprueft.
     # rowboat-auftraege: der Bearer-Kopf ist nur ein Platzhalter; den Wert traegt der Betreiber auf der VM aus der
     # Datei auftraege-zugang ein (README "Auftraege").
-    assert e == {"vibemind-werkzeuge": {"type": "http", "url": "http://127.0.0.1:8150/mcp"},
+    # vibemind-werkzeuge: ebenso nur ein Platzhalter; den Wert traegt werkzeuge-dienstschluessel.sh aus der Zeile
+    # WERKZEUGE_ZUGANG in werkzeuge.env ein (README "Dienstschlüssel einrichten").
+    assert e == {"vibemind-werkzeuge": {"type": "http", "url": "http://127.0.0.1:8150/mcp",
+                                        "headers": {"Authorization": "Bearer <AUS-UMGEBUNG WERKZEUGE_ZUGANG>"}},
                  "rowboat-auftraege": {"type": "http", "url": "http://127.0.0.1:8156/mcp",
                                        "headers": {"Authorization": "Bearer <AUS-DATEI auftraege-zugang>"}}}
+
+
+def test_compose_kennt_den_dienstschluessel_nicht():
+    """Der Dienstschluessel kommt nur ueber env_file (werkzeuge.env); compose.yml bleibt dafuer unveraendert und
+    nennt ihn nicht. Der Healthcheck bleibt auf GET /health, das ohne Schluessel offen ist."""
+    compose = (HEADLESS / "compose.yml").read_text(encoding="utf-8")
+    assert "WERKZEUGE_ZUGANG" not in compose
+    svc = dienst("rowboat-werkzeuge")
+    assert svc["env_file"] == [{"path": "./werkzeuge.env", "required": False}]
+    assert "http://127.0.0.1:8150/health" in " ".join(svc["healthcheck"]["test"])
+    assert "WERKZEUGE_ZUGANG" not in umgebung(svc)
 
 
 def test_dockerignore_haelt_werkzeuge_env_fern():
@@ -390,9 +404,15 @@ def test_bauen_kopiert_werkzeuge_kontext():
     skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
     assert "[switch]$NurWerkzeuge" in skript
     for datei in ("github_lesen.py", "gitea_lesen.py", "pc_suche_relay.py", "server.py", "werkzeuge-zugang-eintragen.sh",
-                  "mcp-eintrag.json", "pc_browser_relay.py"):
+                  "mcp-eintrag.json", "pc_browser_relay.py", "werkzeuge-dienstschluessel.sh"):
         assert datei in skript
     assert "$basis/werkzeuge" in skript
+    # Das Einrichte-Skript des Dienstschluessels geht denselben Weg wie werkzeuge-zugang-eintragen.sh.
+    oben = re.search(r"\$werkzeugeOben = @\(([^)]*)\)", skript)
+    assert oben is not None
+    assert {"'werkzeuge-zugang-eintragen.sh'", "'werkzeuge-dienstschluessel.sh'", "'mcp-eintrag.json'"} <= \
+        {t.strip() for t in oben.group(1).split(",")}
+    assert (HEADLESS / "werkzeuge-dienstschluessel.sh").is_file()
     # werkzeuge.env wird hier nie angelegt oder kopiert (kommt nur per rowboat-zugang ueber ssh-stdin)
     code = re.sub(r"<#.*?#>", "", skript, flags=re.DOTALL)
     code = "\n".join(z for z in code.splitlines() if not z.lstrip().startswith("#"))

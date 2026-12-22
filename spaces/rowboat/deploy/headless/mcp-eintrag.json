@@ -1,7 +1,10 @@
 {
   "vibemind-werkzeuge": {
     "type": "http",
-    "url": "http://127.0.0.1:8150/mcp"
+    "url": "http://127.0.0.1:8150/mcp",
+    "headers": {
+      "Authorization": "Bearer <AUS-UMGEBUNG WERKZEUGE_ZUGANG>"
+    }
   },
   "rowboat-auftraege": {
     "type": "http",

@@ -22,8 +22,10 @@
   6. Ohne -NurBauen ausserdem den Bau-Kontext des Werkzeug-Containers (rowboat-werkzeuge) nach
      ~/rowboat-headless/werkzeuge/ (Dockerfile, server.py, github_lesen.py, gitea_lesen.py, pc_suche_relay.py,
      pc_browser_relay.py) sowie
-     werkzeuge-zugang-eintragen.sh und mcp-eintrag.json nach ~/rowboat-headless/. Die Zugangsdatei
-     dort legt dieses Skript NIE an (sie kommt nur per rowboat-zugang ueber ssh-stdin).
+     werkzeuge-zugang-eintragen.sh, werkzeuge-dienstschluessel.sh und mcp-eintrag.json nach ~/rowboat-headless/.
+     Die Zugangsdatei dort legt dieses Skript NIE an (sie kommt nur per rowboat-zugang ueber ssh-stdin; den
+     Dienstschluessel erzeugt werkzeuge-dienstschluessel.sh erst auf dem Rechner der Zentrale, README
+     "Dienstschluessel einrichten").
   7. Ohne -NurBauen ausserdem den Bau-Kontext des Auftraege-Containers (rowboat-auftraege) nach
      ~/rowboat-headless/auftraege/ (Dockerfile, server.py, konzept_lesen.py) und legt ~/rowboat-headless/auftraege-log
      (0700) fuer das Protokoll an. Schluesseldateien und auftraege.env legt dieses Skript NIE an (README "Auftraege").
@@ -73,7 +75,7 @@ function Get-ZielTeile([string]$Ziel) {
 # Werkzeug-Container (Teil D): Bau-Kontext unter ~/rowboat-headless/werkzeuge/, Begleitdateien eine Ebene darueber.
 $werkzeugeOrdner = Join-Path $PSScriptRoot 'werkzeuge'
 $werkzeugeDateien = @('Dockerfile', 'server.py', 'github_lesen.py', 'gitea_lesen.py', 'pc_suche_relay.py', 'pc_browser_relay.py')
-$werkzeugeOben = @('werkzeuge-zugang-eintragen.sh', 'mcp-eintrag.json')
+$werkzeugeOben = @('werkzeuge-zugang-eintragen.sh', 'werkzeuge-dienstschluessel.sh', 'mcp-eintrag.json')
 function Test-WerkzeugeKontext {
     foreach ($datei in $werkzeugeDateien) {
         if (-not (Test-Path (Join-Path $werkzeugeOrdner $datei))) { throw "Werkzeug-Kontext unvollstaendig: $werkzeugeOrdner/$datei" }
