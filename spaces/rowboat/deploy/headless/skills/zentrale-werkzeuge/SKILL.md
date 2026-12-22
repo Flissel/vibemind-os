@@ -44,8 +44,9 @@ Pfad der Notiz angeben; am PC erscheint sie nach wenigen Minuten im Wissen.
 
 `pc_browser` öffnet und liest Seiten im Chrome am PC des Betreibers, dort, wo er angemeldet ist. Die Regeln:
 
-- **Nur für Aufgaben, die eine Anmeldung brauchen.** Ohne Anmeldung den eingebauten Browser (`fetch-url`) oder die
-  Netzsuche (`web_search_exa`) nehmen.
+- **Nur für Aufgaben, die eine Anmeldung brauchen.** Ohne Anmeldung `fetch-url` oder die Netzsuche
+  (`web_search_exa`) nehmen: `fetch-url` holt eine Adresse ohne Anmeldung; der eingebaute Browser ist ein anderes
+  Werkzeug.
 - Erreichbar sind nur **öffentliche** Adressen. Adressen im eigenen Netz (`localhost`, Geräte- und Dienstnamen im
   Heim- oder Firmennetz, private IP-Adressen) lehnt die Brücke ab; dafür gibt es die anderen Werkzeuge.
 - Alle Befehle einer Aufgabe gehören in **einen Aufruf**: `{befehle: [...], zweck: "..."}` mit 1 bis 10 Befehlen
@@ -71,7 +72,8 @@ Beispiel:
 
 ```
 executeMcpTool({serverName: "vibemind-werkzeuge", toolName: "pc_browser",
-  arguments: {befehle: ["goto https://example.org/konto", "snapshot"], zweck: "Kontostand lesen"}})
+  arguments: {befehle: ["goto https://example.org/beitraege", "snapshot"],
+              zweck: "Nachsehen, ob der Beitrag erschienen ist"}})
 ```
 
 Was die Meldungen bedeuten (bei `ok: false` die `meldung` **wörtlich** weitergeben):

@@ -218,8 +218,9 @@ Quelle: `werkzeuge/`, Skill: `skills/zentrale-werkzeuge/`, Eintrag fuer `config/
 kann ihn also benutzen, aber weder schreiben noch die Tokens sehen. Bei `pc_browser` kann er ausserdem Seiten im
 Chrome am PC anfragen; geoeffnet wird nur, was der Betreiber am PC bestaetigt oder fuer 15 Minuten erlaubt hat,
 und Klicken und Tippen ist aus. Der Endpunkt des Werkzeug-Dienstes hat keine eigene Anmeldung; für `pc_browser`
-ist deshalb die Bestätigung am PC die Sperre. Vor dem Ausrollen der Brücke ist ein Dienst-Schlüssel für den
-Werkzeug-Dienst zu empfehlen (offene Entscheidung des Betreibers, hier nicht gebaut).
+ist deshalb die Bestätigung am PC die Sperre. Vor dem Ausrollen der Brücke braucht der Werkzeug-Dienst einen
+Dienstschlüssel; er ist noch nicht gebaut, die Entscheidung des Betreibers steht aus. Eine 15-Minuten-Freigabe gilt
+für jeden Aufrufer des Werkzeug-Dienstes, nicht nur für den Chat, der sie ausgelöst hat.
 
 - Geheimnisse nur in `werkzeuge.env` (0600, `env_file` mit `required: false`), Kopie aus dem Tresor am PC
   per `rowboat-zugang speichern|abgleichen <gruppe>` / `rowboat-zugang pc-schluessel` (ssh-stdin in

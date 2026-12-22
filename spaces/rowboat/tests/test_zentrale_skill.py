@@ -77,8 +77,19 @@ def _abschnitt_pc_browser() -> str:
 def test_skill_abschnitt_pc_browser_regeln():
     a = _abschnitt_pc_browser()
     for wort in ("Anmeldung", "einen Aufruf", "bestätigt", "`goto <adresse>`", "`snapshot`", "`find <text>`",
-                 "`get <was>`", "Klicken", "Tippen", "Passwörter", "Schlüssel", "eingebauten Browser", "Netzsuche"):
+                 "`get <was>`", "Klicken", "Tippen", "Passwörter", "Schlüssel", "Netzsuche"):
         assert wort in a, wort
+
+
+def test_skill_fetch_url_ist_nicht_der_eingebaute_browser():
+    """Schlusswelle F2: ``fetch-url`` holt eine Adresse ohne Anmeldung; der eingebaute Browser ist ein anderes
+    Werkzeug. Das Beispiel kommt ohne Geld und Gesundheit aus."""
+    a = _ohne_umbruch(_abschnitt_pc_browser())
+    assert "`fetch-url` holt eine Adresse ohne Anmeldung" in a
+    assert "der eingebaute Browser ist ein anderes Werkzeug" in a
+    assert "eingebauten Browser (`fetch-url`)" not in a
+    assert "Kontostand" not in _text()
+    assert 'zweck: "Nachsehen, ob der Beitrag erschienen ist"' in a
 
 
 def test_skill_abschnitt_pc_browser_zusaetze():
@@ -152,7 +163,12 @@ def test_readme_nennt_fehlende_anmeldung_des_werkzeug_dienstes():
     readme = _ohne_umbruch((HEADLESS / "README.md").read_text(encoding="utf-8"))
     assert ("Der Endpunkt des Werkzeug-Dienstes hat keine eigene Anmeldung; für `pc_browser` ist deshalb die "
             "Bestätigung am PC die Sperre.") in readme
-    assert "Dienst-Schlüssel für den Werkzeug-Dienst" in readme and "offene Entscheidung des Betreibers" in readme
+    # Schlusswelle F3: der Dienstschlüssel ist Voraussetzung, nicht Empfehlung; die 15-Minuten-Freigabe gilt für alle.
+    assert ("Vor dem Ausrollen der Brücke braucht der Werkzeug-Dienst einen Dienstschlüssel; er ist noch nicht gebaut, "
+            "die Entscheidung des Betreibers steht aus.") in readme
+    assert ("Eine 15-Minuten-Freigabe gilt für jeden Aufrufer des Werkzeug-Dienstes, nicht nur für den Chat, der sie "
+            "ausgelöst hat.") in readme
+    assert "zu empfehlen" not in readme
 
 
 def test_frontmatter_und_tools():

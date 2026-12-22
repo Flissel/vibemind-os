@@ -59,7 +59,8 @@ TRESOR_NAME = "PC_BROWSER_KEY"
 AUFRUF_BUDGET_S = 50.0
 BEFEHL_ZEITLIMIT_S = 20.0
 AUFLOESEN_ZEITLIMIT_S = 5.0
-MAX_KOERPER = 40_000
+# 10 Befehle zu 2000 Zeichen und 200 Zeichen Zweck brauchen als JSON mit ``\uXXXX``-Schreibung rund 121 300 Bytes.
+MAX_KOERPER = 130_000
 HANDLER_TIMEOUT_S = 15     # Lese-Zeitlimit je Verbindung (langsame oder hängende Absender)
 # Werkzeugname, Argument und Befehl für den eigenen Tab: alle drei laut Doku von Browser MCP; in Schritt 2 am
 # Programm selbst zu prüfen.

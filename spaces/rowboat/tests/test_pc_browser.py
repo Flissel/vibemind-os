@@ -141,7 +141,7 @@ class FalschesKind:
 def test_vorgaben():
     assert (pc_browser.PORT, pc_browser.KOPFZEILE, pc_browser.TRESOR_NAME) == (8159, "X-PC-Browser-Key",
                                                                                 "PC_BROWSER_KEY")
-    assert (pc_browser.BEFEHL_ZEITLIMIT_S, pc_browser.MAX_KOERPER, pc_browser.AUFLOESEN_ZEITLIMIT_S) == (20.0, 40_000,
+    assert (pc_browser.BEFEHL_ZEITLIMIT_S, pc_browser.MAX_KOERPER, pc_browser.AUFLOESEN_ZEITLIMIT_S) == (20.0, 130_000,
                                                                                                          5.0)
     assert pc_browser.AUFRUF_BUDGET_S == 50.0
     assert (pc_browser.WERKZEUG, pc_browser.ARGUMENT, pc_browser.TAB_NEU) == ("browser", "command", "tab new")
@@ -769,6 +769,21 @@ def test_http(tmp_path, server):
     assert _anfrage(url + "/befehle", "PUT") == (405, b"")
     status, roh = _anfrage(url + "/befehle", roh=b" " * (pc_browser.MAX_KOERPER + 1))
     assert (status, json.loads(roh)) == (400, UNLESBAR)
+
+
+def test_http_groesster_erlaubter_aufruf_als_ascii_json(tmp_path, server):
+    """Schlusswelle F1: 10 Befehle zu 2000 Umlauten (und 200 im Zweck) als ``\\uXXXX``-JSON passen in den Körper."""
+    e = Nein()
+    d, _ = dienst(tmp_path, e)
+    url = server(d)
+    groesster = json.dumps({"befehle": ["ä" * 2000] * 10, "zweck": "ä" * 200}).encode("ascii")
+    assert 120_000 < len(groesster) <= pc_browser.MAX_KOERPER
+    status, roh = _anfrage(url + "/befehle", roh=groesster)
+    assert status == 200 and json.loads(roh)["art"] == "nicht_erlaubt"            # gelesen, nur der Befehl unbekannt
+    lesen = json.dumps({"befehle": ["find " + "ä" * 1995] * 10, "zweck": "ä" * 200}).encode("ascii")
+    status, roh = _anfrage(url + "/befehle", roh=lesen)
+    assert (status, json.loads(roh)["art"]) == (200, "abgelehnt")
+    assert [len(b) for b in e.aufrufe[0][0]] == [2000] * 10                       # bis zur Erlaubnis-Stelle gekommen
 
 
 def test_http_abgelehnt_ist_200_mit_dem_ergebnis(tmp_path, server):
