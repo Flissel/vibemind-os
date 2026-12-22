@@ -20,7 +20,7 @@ from spaces.marketing.workers.video_stimme import Gesprochen, Tageszaehler
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Auftragsdaten, Lauf
 from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
-from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorbereiten
+from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorbereiten, vorgaben
 
 MANDANT = "firma-a"
 AUFTRAG: dict[str, Any] = {"thema": "Wie eine Übergabe gelingt", "zielgruppe": "Teams im Schichtbetrieb",
@@ -117,6 +117,42 @@ def gliederung_text(bildarten: list[str] | None = None, **felder: Any) -> dict[s
     stufen = [{"name": stufe["name"], "szenen": [szene | {"quellen": ["auftrag"]} for szene in stufe["szenen"]]}
               for stufe in konzept["stufen"]]
     return {"titel": "Die Übergabe", "hook": konzept["hook"], "stufen": stufen, "fehlt": []} | felder
+
+
+# --- Pruefen -------------------------------------------------------------------------------------
+
+
+def bis_pruefung(lauf: Lauf) -> Lauf:
+    """Alle Szenen angenommen und gebaut (Clips nur im Stand, ohne Dateien): Als Naechstes kommt der Pruefer. Mit
+    Bauplan passen die Szenen auf ihre Plaetze, ohne sind es acht."""
+    bauplan = vorgaben(lauf)["bauplan"]
+    szenen = [szene_text(nr) for nr in range(1, 9)] if bauplan is None else [szene_fuer(p) for p in bauplan["szenen"]]
+    konzept_abgeben(lauf, konzept_text([szene["bildart"] for szene in szenen]))
+    for ab in range(0, len(szenen), SZENEN_JE_ABGABE):
+        assert szenen_abgeben(lauf, szenen[ab:ab + SZENEN_JE_ABGABE])["abgelehnt"] == {}
+    clips_setzen(lauf)
+    assert lauf.schritt() == "pruefung"
+    return lauf
+
+
+def clips_setzen(lauf: Lauf) -> None:
+    """Jede Szene mit Text und ohne Clip gilt als gebaut."""
+    def setzen(stand: dict) -> None:
+        for szene in stand["szenen"]:
+            if szene["text"] is not None and szene["clip"] is None:
+                szene["clip"] = {"datei": f"szenen/s{szene['nr']}-r{szene['runde']}/clip.mp4", "dauer_s": 21.04,
+                                 "engine": "stumm", "stimme": "stumm"}
+
+    lauf.aendern(setzen)
+
+
+def befund_text(lauf: Lauf, nachbessern: dict[int, str] | None = None, **felder: Any) -> dict[str, Any]:
+    """Ein gueltiger Befund, wie der Pruefer ihn abgibt; ``nachbessern`` nennt je Nummer den Grund."""
+    gruende = nachbessern or {}
+    szenen = [{"nr": szene["nr"], "urteil": "nachbessern" if szene["nr"] in gruende else "gut",
+               "grund": gruende.get(szene["nr"], "")} for szene in lauf.stand()["szenen"]]
+    return {"konzept": "getroffen", "skill": "ohne_skill" if vorgaben(lauf)["skill"] is None else "getroffen",
+            "aussehen": "nicht_geprueft", "szenen": szenen, "offen": [], "lehren": []} | felder
 
 
 # --- Bauen ---------------------------------------------------------------------------------------

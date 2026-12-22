@@ -861,7 +861,7 @@ def test_auftrag_lesen_am_anfang(lauf_mit_skill: Lauf) -> None:
     assert set(gelesen) == {"schritt", "auftrag", "skill", "bauplan", "konzept", "gliederung", "szenen", "material",
                             "werkbuch", "regeln", "probe", "hinweise", "naechstes"}
     assert gelesen["schritt"] == "konzept" and "konzept_abgeben" in gelesen["naechstes"]
-    assert (gelesen["konzept"], gelesen["gliederung"], gelesen["szenen"], gelesen["werkbuch"]) == (None, None, [], [])
+    assert (gelesen["konzept"], gelesen["gliederung"], gelesen["szenen"], gelesen["werkbuch"]) == (None, None, [], "")
     assert gelesen["skill"]["name"] == "erklaer-a" and "# Muster" in gelesen["skill"]["anleitung"]
     assert gelesen["bauplan"] == vorgaben(lauf_mit_skill)["bauplan"] and gelesen["probe"] is False
     assert AUFTRAG["thema"] in gelesen["auftrag"] and "5 Minuten" in gelesen["auftrag"]

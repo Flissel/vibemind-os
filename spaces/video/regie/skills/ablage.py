@@ -4,12 +4,14 @@ Der Ort kommt nur aus der Umgebungsvariable ``VIDEO_SKILL_ABLAGE``; es gibt kein
 leer oder zeigt sie auf keinen Ordner, liefert ``ablage()`` ``None`` und Aufrufer arbeiten wie ohne Skills.
 
 Layout: ``<Ablage>/skills/<name>/``, ``<Ablage>/katalog/<kuerzel>/``, ``<Ablage>/eingang/``,
-``<Ablage>/zuordnung.json``, ``<Ablage>/freigaben.json``, ``<Ablage>/bildpruefung/<name>/<marke>/``.
+``<Ablage>/zuordnung.json``, ``<Ablage>/freigaben.json``, ``<Ablage>/bildpruefung/<name>/<marke>/``,
+``<Ablage>/werkbuch/<marke>.jsonl``.
 
 ``bildpruefung/`` gehoert dem Programm und dem Betreiber, nicht dem Skill: Dort liegen Ergebnis und Standbilder der
 Bildpruefung je Skill und Marke. ``freigaben.json`` ist das Freigabe-Register: Nur ``freigabe.py`` schreibt es, auf
 den Befehl des Betreibers (``freigabe_befehl``). Ein Skill-Ordner ist fremde Eingabe (aus Modellausgabe geschrieben
-oder hereinkopiert); was in ihm liegt, entscheidet nie ueber seine Freigabe.
+oder hereinkopiert); was in ihm liegt, entscheidet nie ueber seine Freigabe. ``werkbuch/`` schreibt nur
+``werkzeuge/werkbuch.py``: je Marke die Befunde ihrer Laeufe und die Urteile des Betreibers.
 """
 
 from __future__ import annotations
@@ -50,6 +52,10 @@ def zuordnung_datei(wurzel: Path) -> Path:
 
 def bildpruefung_ordner(wurzel: Path) -> Path:
     return wurzel / "bildpruefung"
+
+
+def werkbuch_ordner(wurzel: Path) -> Path:
+    return wurzel / "werkbuch"
 
 
 def freigaben_datei(wurzel: Path) -> Path:

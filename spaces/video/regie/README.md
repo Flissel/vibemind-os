@@ -28,6 +28,7 @@ beim Namen genannt.
   zuordnung.json                  pflegt der Betreiber von Hand
   freigaben.json                  Freigabe-Register; schreibt nur freigabe.py auf den Befehl des Betreibers
   bildpruefung/<name>/<marke>/    ergebnis.json und <vorlage>-v<layout>.png je Skill und Marke; schreibt nur die Probe
+  werkbuch/<marke>.jsonl          Befunde und Urteile je Marke; schreibt nur werkzeuge/werkbuch.py
 ```
 
 - **Skill-Ordner** (`skill.PFLICHT_DATEIEN`, nur echte Dateien bis `skill.DATEI_MAX_BYTES`, keine Verknüpfungen):
@@ -61,7 +62,7 @@ beim Namen genannt.
 `...` steht für einen Vorgabewert im Code. Die Anbindung übergibt nie `wurzel` (Regel 1); der Parameter ist für Tests.
 #### Ablage, Auftrag, Skill
 - `spaces.video.regie.skills.ablage.ablage() -> Path | None`; dazu `skills_ordner`, `katalog_ordner`,
-  `eingang_ordner`, `zuordnung_datei`, `freigaben_datei`, `bildpruefung_ordner` (je mit dem Parameter `wurzel`).
+  `eingang_ordner`, `zuordnung_datei`, `freigaben_datei`, `bildpruefung_ordner`, `werkbuch_ordner` (je mit `wurzel`).
 - `spaces.video.regie.skills.auftrag.Auftrag(mandant, format='erklaervideo', skill=None, konzept_name='',
   konzept_skill=None, konzept_art=None, minuten=None, foliensatz=None) -> Auftrag`: nur Daten.
 - `spaces.video.regie.skills.skill.skill_laden(ordner) -> Skill`: lädt nur, was jede Prüfung besteht, sonst
@@ -183,10 +184,9 @@ ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig hei�
    heutigen Werte (einzige Ausnahme unter „Wer die Marke prüft“). Fehlt es, läuft erst `probe_folien` (für `allgemein`
    oder eine Marke ohne gültigen Wert bis 145 Renders, +2 je auffällige Folie); fällt sie durch, bleibt er für die Marke
    ungenutzt, und der Auftrag meldet den Grund mit Folie und Befund, statt still einen anderen zu nehmen. Genannte
-   Skills (Stufen 1, 2, 4) und ein Skill der Marke, der in Stufe 3 zur Art passt und nur an der Bildprüfung dieser
-   Marke scheitert, ergeben einen `ZuordnungFehler` mit dem Satz der Sperre; nur Stufe 5 fällt auf 6. [Stufe 1
-   erzwingt: die Sperre in `nicht_nutzbar` und den Fehler in `zuordnen`; Probe zuerst und Meldung muss die Anbindung
-   einhalten]
+   Skills (Stufen 1, 2, 4) und ein Skill der Marke, der in Stufe 3 zur Art passt und nur an der Bildprüfung dieser Marke
+   scheitert, ergeben einen `ZuordnungFehler` mit dem Satz der Sperre; nur Stufe 5 fällt auf 6. [Stufe 1 erzwingt: die
+   Sperre in `nicht_nutzbar` und den Fehler in `zuordnen`; Probe zuerst und Meldung muss die Anbindung einhalten]
 4. Die Marke ist `Auftrag.mandant` aus dem Auftrag des Betreibers, `marke` sind die Werte, mit denen wirklich
    gerendert wird. Sie kommt nie aus einem Feld des Skills (`Skill.herkunft_mandant`, `herkunft.json`) und nie aus dem,
    was ein Modell schrieb. [muss die Anbindung einhalten]
@@ -197,9 +197,9 @@ ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig hei�
    Aussehen zu einem freigegebenen Skill geben), und ein Hinweistext ist nie das Kennzeichen. Probe wird gekennzeichnet
    und geht nie in die Abnahme für eine Veröffentlichung. [Stufe 1 erzwingt teilweise: die Markengrenze und
    `ist_probe`; wer einschaltet, Kennzeichnung und Abnahme muss die Anbindung einhalten]
-6. Kein Werkzeug eines Agenten darf `freigabe_befehl` starten, ein Terminal bedienen oder in die Wurzel der Ablage
-   schreiben (`freigaben.json`, `zuordnung.json`, `bildpruefung/`); die Terminal-Prüfung sperrt keinen Agenten mit
-   Terminal-Werkzeug. Entwürfe kommen nur über `annahme.entwurf_annehmen` hinein. [muss die Anbindung einhalten]
+6. Kein Agenten-Werkzeug darf `freigabe_befehl` starten, ein Terminal bedienen oder in die Wurzel der Ablage schreiben
+   (`freigaben.json`, `zuordnung.json`, `bildpruefung/`, `werkbuch/`); die Terminal-Prüfung sperrt keinen Agenten mit
+   Terminal-Werkzeug. Entwürfe kommen nur über `annahme.entwurf_annehmen`. [muss die Anbindung einhalten]
 7. Die Bildprüfung läuft nur in einem frischen Prozess: Ihre Summen kommen von der Platte; ein Prozess mit älterem
    Code im Speicher schriebe ein Ergebnis, das nicht zu dem passt, womit er maß. [muss die Anbindung einhalten]
 8. `freigegebene_skills` baut die Liste aus dem Freigabe-Register: je Eintrag genau `name`, `format`, `mandant` (die
