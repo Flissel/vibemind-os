@@ -54,6 +54,8 @@ class Bereich:
     dateien: tuple = ()                            # Dateiarten, die der Bereich annimmt (ab Stufe 2)
     seite: Callable[[dict], str] | None = None     # Adresse der Seite zu einem Bezug
     uebergabe: bool = True                         # Ziel von `uebergeben`?
+    regeln: str = ""                               # nur im Auftrag, wenn die Werkzeuge aus BRAUCHT_WERK frei sind
+    ohne_werk: str = ""                            # sonst dieser Satz hinter `hinweis`, nie in der Liste der Ziele
 
 
 def _feste_seite(pfad: str) -> Callable[[dict], str]:
@@ -114,7 +116,25 @@ BEREICHE: dict[str, Bereich] = {b.name: b for b in (
         werkzeuge=(video_wunsch_eintragen, video_ton_vormerken), seite=_werkbank_seite,
         hinweis="Hier geht es um lange Videos aus der Werkbank. "
                 "Ein Vorschlag ist hier ein Thema, eine Gliederung oder eine Szene, die erst nach einem Ja auf der "
-                "Werkbankseite umgesetzt wird."),
+                "Werkbankseite umgesetzt wird.",
+        regeln="Offen ist die Prüfseite eines Videos. Mit `video_wunsch_eintragen` und `video_ton_vormerken` merkst "
+               "du Änderungen vor. Es ändert sich erst etwas, wenn der Betreiber auf der Karte über dem Chat „Ja, "
+               "anwenden“ drückt; sag das dazu. Ein getipptes Ja löst nichts aus.\n"
+               "„Hier“ ist die laufende Szene aus dem Seitenbezug. Steht dort keine, frag nach der Nummer. Nenn immer "
+               "die Szene, die du genommen hast.\n"
+               "Trag die Worte des Betreibers ein. Lös nur Bezüge wie „hier“ auf, formulier nichts aus und füg nichts "
+               "hinzu.\n"
+               "Ein weiterer Wunsch ergänzt den gespeicherten. Ersetz oder leer ihn nur, wenn der Betreiber es sagt; "
+               "bei einem Widerspruch frag vorher. Lies dafür zuerst `video_lesen` und gib den gespeicherten Text "
+               "wörtlich als `bisher` mit. Ist unklar, was der Betreiber selbst getippt hat, zeig ihm den ganzen Text "
+               "und frag, was weg soll.\n"
+               "Nenn danach, was jetzt insgesamt im Feld der Szene steht.\n"
+               "Einen Wunsch für das ganze Video verteilst du nicht von dir aus. Frag, welche Szenen gemeint sind, "
+               "und nenn „Ganz neu ab Gliederung“ auf der Seite als anderen Weg. Sagt der Betreiber „alle Szenen“, "
+               "trag ihn überall ein und nenn die Zahl.\n"
+               "„Nur Ton neu“ spricht denselben Text noch einmal und kann Geld kosten. „Ganz neu“, „An Sales“, das "
+               "Urteil über Clips, eigener Sprechtext, Stimme und Aussprache gehen nur auf der Seite.",
+        ohne_werk="Wünsche zu einem Video gehen nur, wenn seine Prüfseite offen ist."),
     Bereich(
         name="merkzettel", titel={"de": "Merkzettel", "en": "Notes"}, uebergabe=False,
         seite=_feste_seite("/oberflaeche/merkzettel"),
