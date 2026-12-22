@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Arbeitsordner: der Git-Arbeitsbaum, in dem dieser Plan liegt (Zweig `cc/video-mischform`). Nichts außerhalb anfassen, nichts pushen, nichts zusammenführen.
-- Tests laufen so (aus der Wurzel des Arbeitsbaums): `PYTHONDONTWRITEBYTECODE=1 C:/Users/User/Desktop/Vibemind_V1/.venv/Scripts/python.exe -m pytest <pfade> -q -p no:cacheprovider --basetemp C:/Users/User/AppData/Local/Temp/pt-mischform`
+- Tests laufen so (aus der Wurzel des Arbeitsbaums): `PYTHONDONTWRITEBYTECODE=1 python -m pytest <pfade> -q -p no:cacheprovider --basetemp C:/Users/User/AppData/Local/Temp/pt-mischform`
 - Vor jeder Aufgabe und danach müssen diese vier Dateien grün sein: `spaces/marketing/claw/tests/test_video_slides.py`, `spaces/marketing/claw/tests/test_video_bild.py`, `spaces/marketing/workers/tests/test_video_rendern.py`, `spaces/marketing/workers/tests/test_video_zusammen.py` (Ausgangsstand: 106 bestanden, 3 übersprungen). Kein bestehender Test wird geändert oder gelöscht.
 - Ohne `format` in der Szene ist jede Ausgabe wie bisher: `komposition(...)` liefert für eine Szene ohne `format` und ohne die neuen Vorlagen byte-gleiches HTML wie vor der Änderung. `stil.css` und `erklaer.css` dürfen nur Regeln für die neuen Klassen (`t-bildszene`, `t-avatar` und was darin liegt) dazubekommen; bestehende Regeln bleiben unverändert.
 - Das Repository ist öffentlich: keine Namen von Personen, Firmen, Marken oder Kunden in Code, Kommentaren, Tests und Commit-Nachrichten. Für den Menschen, der die Anlage betreibt, steht "Betreiber".

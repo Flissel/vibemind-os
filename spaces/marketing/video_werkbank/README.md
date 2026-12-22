@@ -24,16 +24,20 @@ HyperFrames rendert HTML zu MP4 (Chrome-Frames + FFmpeg). Aufruf nur ueber `work
 
 ## Kompositionsschema (fuer spaetere Tasks)
 
-Wurzel: `data-composition-id`, `data-start="0"`, `data-duration`, `data-width="1920"`, `data-height="1080"`, `data-fps="30"`.
+Wurzel: `data-composition-id`, `data-start="0"`, `data-duration`, `data-width` und `data-height` (quer `"1920"` und `"1080"`,
+hochkant `"1080"` und `"1920"`, siehe Format), `data-fps="30"`.
 Kinder: `id`, `class="clip"`, `data-start`, `data-duration`, `data-track-index`. Ton: `<audio id src data-start data-duration data-track-index data-volume="1">`,
 `src` relativ zur HTML-Datei. Schriften: Inter, Montserrat, Poppins u. a. sind gebuendelt (Namen direkt nutzbar).
 
 ## Format (Stand 22.12.2026)
 
 Eine Szene ist quer (Vorgabe, 1920x1080) oder mit `szene["format"] = "hoch"` hochkant (1080x1920); jeder andere Wert
-gilt als quer, und ohne Angabe ist die Komposition byte-gleich wie vorher. Gelesen wird das Format nur ueber
+gilt als quer. Eine Szene ohne Angabe und ohne Schritt aus `video_slides.VOLLBILD_VORLAGEN` ergibt byte-gleich
+dieselbe Komposition wie vor der Mischform; das prueft `claw/tests/test_video_komposition_gleich.py` gegen gespeicherte
+Ausgaben des alten Stands (`claw/tests/daten/komposition_quer/`). Gelesen wird das Format nur ueber
 `video_slides.format_von`. Hochkant traegt die Wurzel die Klasse `hoch` und `data-width="1080" data-height="1920"`,
-`vorlagen/hoch.css` kommt nach `erklaer.css` dazu, es gilt immer Layout 0, und `bild_pruefen(..., format="hoch")`
+`vorlagen/hoch.css` kommt als letzte Datei dazu (nach `erklaer.css` und, falls vorhanden, `vollbild.css`), es gilt
+immer Layout 0, und `bild_pruefen(..., format="hoch")`
 erlaubt nur `video_slides.HOCH_VORLAGEN`. Inhalt, Kopfzeile und Figur bleiben in der sicheren Zone (oben 200, unten
 380, links 70, rechts 140 px frei). `video_rendern` normalisiert den Clip auf die Masse des Formats; beim Verbinden
 (`video_zusammen.zusammenfuegen`) bestimmt der erste Clip das Format, alle weiteren muessen dieselben Masse haben.
@@ -52,7 +56,10 @@ brechen. (Nach dem ersten echten Render am 22.12. groesser und weiss statt in de
 `video_bild.aufloesen` prueft die Datei und `video_rendern.szene_rendern` kopiert sie als `bild<i><endung>`
 neben die Komposition, beides wie bei der Bildschirm-Folie (`video_bild.VORLAGEN_MIT_BILD`).
 
-Schritte aus `video_slides.VOLLBILD_VORLAGEN` tragen die Klasse `vollschritt`: ganzes Bild, deckender Grund,
+Schritte aus `video_slides.VOLLBILD_VORLAGEN` (Bildszene, Avatar-Szene) haben ihre Regeln in `vorlagen/vollbild.css`;
+`komposition` haengt die Datei nur an, wenn der Plan mindestens einen solchen Schritt hat, nach `erklaer.css` und vor
+`hoch.css`. `stil.css` und `erklaer.css` sind unveraendert wie vor der Mischform.
+Diese Schritte tragen die Klasse `vollschritt`: ganzes Bild, deckender Grund,
 `z-index: 7` ueber Kopfzeile, Schild, Stufenanzeige und Figur des Erklaer-Rahmens, keine Deko des Layouts. Hat die
 Marke ein Logo, steht es als `ecklogo` oben rechts im Schritt (quer an der Stelle der Kopfzeile, hochkant ab y 200
 bis x 940 in der sicheren Zone). Die Karte `mehr` rueckt quer unter das Logo; hochkant gibt es `mehr` und `bilder`

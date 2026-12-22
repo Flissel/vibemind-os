@@ -73,7 +73,7 @@ FORMATE = ("quer", "hoch")
 MASSE = {"quer": (1920, 1080), "hoch": (1080, 1920)}
 HOCH_VORLAGEN = ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar")
 # Schritte, die das ganze Bild fuellen (22.12.2026): sie tragen die Klasse vollschritt und liegen mit deckendem Grund
-# ueber Kopfzeile, Schild, Stufenanzeige und Figur des Rahmens (stil.css); ohne Deko des Layouts, das Logo der Marke
+# ueber Kopfzeile, Schild, Stufenanzeige und Figur des Rahmens (vollbild.css); ohne Deko des Layouts, das Logo der Marke
 # steht als ecklogo im Schritt. Das Schlagwort (Bildszene, Avatar-Szene) hat hoechstens SCHLAGWORT_MAX Zeichen.
 VOLLBILD_VORLAGEN = ("bildszene", "avatar")
 SCHLAGWORT_MAX = 28
@@ -494,9 +494,9 @@ def _zeilen(text: object, breite: float, px: float) -> int:
     return zeilen
 
 
-# Schlagwort (Bildszene, Avatar-Szene): Zeilenbreite und volle Schriftgroesse je Platz (stil.css 1480/120, hoch.css
+# Schlagwort (Bildszene, Avatar-Szene): Zeilenbreite und volle Schriftgroesse je Platz (vollbild.css 1480/120, hoch.css
 # 836/132; nach dem ersten echten Render am 22.12. groesser als zuvor 104/84; quer neben der grossen Figur der
-# Avatar-Szene 840/120, erklaer.css) und die Breite eines Grossbuchstabens der fetten Anzeigeschrift je Schriftgroesse
+# Avatar-Szene 840/120, vollbild.css) und die Breite eines Grossbuchstabens der fetten Anzeigeschrift je Schriftgroesse
 # (gemessen 0,69 samt Abstand, Reserve). Ein Wort aus SCHLAGWORT_MAX Zeichen braucht hochkant die Skala 0,30
 # (28 * 0,72 * 132 * 0,30 = 798 <= 836), darum reicht die Skala bis SCHLAGWORT_SKALA_MIN.
 _SCHLAGWORT_PLATZ = {"quer": (1480, 120), "hoch": (836, 132), "neben_figur": (840, 120)}
@@ -803,7 +803,7 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
             "kopf": kopf, "bild": bild, "unterschrift": _e(f.get("unterschrift"))})
     if v == "bildszene":
         # das Bild liegt wie bei `bildschirm` als `bild_name` neben der HTML-Datei; ohne schlichten Dateinamen kein
-        # <img>, dann bleibt der deckende Grund des Schritts. Grossbuchstaben setzt allein stil.css.
+        # <img>, dann bleibt der deckende Grund des Schritts. Grossbuchstaben setzt allein vollbild.css.
         name = f.get("bild_name")
         bild = (f'<img class="vollbild" src="{_e(name)}" alt="">'
                 if isinstance(name, str) and _BILD_NAME.fullmatch(name) else "")
@@ -932,7 +932,9 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     Ohne `format` (oder mit einem anderen Wert) ist das HTML byte-gleich zu dem ohne Hochformat.
 
     Schritte aus VOLLBILD_VORLAGEN tragen die Klasse vollschritt, haben keine Deko des Layouts und zeigen, wenn die
-    Marke ein Logo hat, es als ecklogo im Schritt (auch im Erklaervideo, denn sie decken die Kopfzeile ab). Ein
+    Marke ein Logo hat, es als ecklogo im Schritt (auch im Erklaervideo, denn sie decken die Kopfzeile ab). Ihre
+    Regeln stehen in vollbild.css, das nur mit mindestens einem solchen Schritt dazukommt (nach erklaer.css, vor
+    hoch.css); ohne ihn ist das HTML einer Szene ohne `format` byte-gleich zu dem vor der Mischform. Ein
     avatar-Schritt traegt die grosse Figur nur mit `erklaer` und vorhandener Figur (`figur_dateien`)."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
@@ -1013,9 +1015,12 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         blende = (f'<div class="blende ein"></div>'
                   f'<div class="blende aus" style="animation-delay:{max(0.0, dauer_s - BLENDE_S):.3f}s"></div>')
     breite, hoehe = MASSE["hoch" if hoch else "quer"]
+    # die Regeln der Vollbild-Schritte nur, wenn es einen gibt: sonst bleibt das HTML byte-gleich wie vor der Mischform
+    vollbild = any(p.vorlage in VOLLBILD_VORLAGEN for p in plan)
     return _fuellen(_baustein("rahmen.html"), {
         "schriften": schriften, "variablen": variablen, "klasse": klasse, "breite": str(breite), "hoehe": str(hoehe),
-        "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css") + ("\n" + _baustein("hoch.css") if hoch else "")
+        "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css")
+                + ("\n" + _baustein("vollbild.css") if vollbild else "") + ("\n" + _baustein("hoch.css") if hoch else "")
                 + ("\n" + mund_css if erklaer is not None and mund_css else "")
                 + ("\n" + bewegung if bewegung else "") + ("\n" + HELL_CSS if hell else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),

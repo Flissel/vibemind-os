@@ -116,7 +116,7 @@ def test_mund_trifft_auch_die_figur_im_schritt():
 
 
 def test_kein_stil_ueberschreibt_den_mund_der_figur_im_schritt():
-    for datei in ("stil.css", "erklaer.css", "hoch.css"):
+    for datei in ("stil.css", "erklaer.css", "vollbild.css", "hoch.css"):
         for selektoren, rumpf in _css_regeln(video_slides._baustein(datei)):
             for s in selektoren:
                 if ".mitte" in s and re.search(r"(img|\.m[012])\s*$", s):
@@ -124,9 +124,9 @@ def test_kein_stil_ueberschreibt_den_mund_der_figur_im_schritt():
 
 
 def test_figur_im_schritt_huepft_nicht_wippt_aber():
-    """Die Huepf-Animation des Rahmens (@keyframes tux an .erklaer .figur, nach erklaer.css im Stil) gilt fuer die
-    Figur im Schritt nicht: ihre Regel ist spezifischer. Das Wippen der inneren .wippe bleibt."""
-    erklaer = video_slides._baustein("erklaer.css")
+    """Die Huepf-Animation des Rahmens (@keyframes tux an .erklaer .figur, nach vollbild.css im Stil) gilt fuer
+    die Figur im Schritt nicht: ihre Regel ist spezifischer. Das Wippen der inneren .wippe bleibt."""
+    erklaer = video_slides._baustein("vollbild.css")
     treffer = [(s, rumpf) for selektoren, rumpf in _css_regeln(erklaer) for s in selektoren
                if s.endswith(".figur.mitte") and "animation: none" in rumpf]
     assert treffer
@@ -134,13 +134,13 @@ def test_figur_im_schritt_huepft_nicht_wippt_aber():
     assert selektor.count(".") > ".erklaer .figur".count(".")          # schlaegt figur_bewegung_css
     bewegung = video_slides.figur_bewegung_css([(1.0, 8.0)], 6.0)
     assert ".erklaer .figur {" in bewegung
-    for datei in ("erklaer.css", "hoch.css"):
+    for datei in ("erklaer.css", "vollbild.css", "hoch.css"):
         for selektoren, rumpf in _css_regeln(video_slides._baustein(datei)):
             assert not any(".mitte" in s and ".wippe" in s for s in selektoren) or "animation" not in rumpf
 
 
 def test_schritt_liegt_ueber_dem_rahmen():
-    stil, erklaer = video_slides._baustein("stil.css"), video_slides._baustein("erklaer.css")
+    stil, erklaer = video_slides._baustein("vollbild.css"), video_slides._baustein("erklaer.css")
     voll = _regeln(stil, ".wurzel .schritt.vollschritt")
     rahmenfigur = _regeln(erklaer, ".erklaer .figur")
     z_voll = int(re.search(r"z-index:\s*(\d+)", voll).group(1))
@@ -150,7 +150,7 @@ def test_schritt_liegt_ueber_dem_rahmen():
 
 
 def test_figur_groessen():
-    erklaer, hoch = video_slides._baustein("erklaer.css"), video_slides._baustein("hoch.css")
+    erklaer, hoch = video_slides._baustein("vollbild.css"), video_slides._baustein("hoch.css")
     quer = _regeln(erklaer, ".erklaer .t-avatar .figur.mitte")
     assert "width: 620px" in quer and "height: 620px" in quer
     hochkant = _regeln(hoch, ".hoch .t-avatar .figur.mitte")
@@ -182,7 +182,7 @@ def test_ohne_figur_ohne_schlagwort_leer(erklaer):
 # --- Schlagwort: derselbe Look wie die Bildszene, Text- statt Weiss ----------------------------
 
 def test_stil_schlagwort_wie_bildszene_in_textfarbe():
-    stil, hoch = video_slides._baustein("stil.css"), video_slides._baustein("hoch.css")
+    stil, hoch = video_slides._baustein("vollbild.css"), video_slides._baustein("hoch.css")
     regel = _regeln(stil, ".t-avatar .schlagwort")
     assert "font-size: calc(120px * var(--s, 1))" in regel and "font-weight: var(--gewicht-anzeige)" in regel
     assert "text-transform: uppercase" in regel and "color: var(--text)" in regel
@@ -211,7 +211,7 @@ def test_schlagwort_skala_je_platz():
     assert _s(_html(erklaer=ERKLAER, schlagwort="Mehr Zeit")) == 1.0
     breite, px = video_slides._SCHLAGWORT_PLATZ["neben_figur"]
     assert px == video_slides._SCHLAGWORT_PLATZ["quer"][1]                   # dieselbe Grundgroesse
-    assert f"width: {breite}px" in _regeln(video_slides._baustein("erklaer.css"),
+    assert f"width: {breite}px" in _regeln(video_slides._baustein("vollbild.css"),
                                            ".erklaer .t-avatar .mit-figur .avatartext")
     s = _s(_html(erklaer=ERKLAER, schlagwort="x" * 28))
     assert 28 * video_slides.SCHLAGWORT_EM * px * s <= breite

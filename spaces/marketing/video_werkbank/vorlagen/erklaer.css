@@ -140,15 +140,3 @@
 .erklaer .mit-bild.v1 .inhalt { width: 1220px; }                                        /* x 150-1370 */
 .erklaer .mit-bild.v1 .agenda { width: 100%; }
 .erklaer .mit-bild.v2 .inhalt { width: 1060px; }                                        /* Inhalt x 420-1340 */
-
-/* Avatar-Szene (22.12.2026): eine eigene, grosse Figur im Schritt (video_slides, Klasse .figur.mitte), rund wie die
-   Rahmenfigur, mit denselben Mundbildern und derselben Mundbewegung (video_mund: .figur .m0/.m1/.m2) und dem Wippen
-   der inneren .wippe. Das Huepfen des Rahmens (video_slides.figur_bewegung_css an .erklaer .figur, im Stil nach
-   dieser Datei) gilt fuer sie nicht: die Regel hier ist spezifischer. Quer 620 px links der Mitte (x 200-820,
-   y 230-850), das Schlagwort rechts daneben (x 920-1760, video_slides._SCHLAGWORT_PLATZ["neben_figur"]);
-   ungespiegelt, damit der Stock zum Text zeigt. Hochkant stellt hoch.css sie in die Bildmitte. */
-.erklaer .t-avatar .mit-figur { padding-left: 200px; }
-.erklaer .t-avatar .mit-figur .avatartext { width: 840px; }
-.erklaer .t-avatar .figur.mitte { position: relative; left: auto; right: auto; top: auto; bottom: auto; flex: none;
-  width: 620px; height: 620px; border-width: 8px; animation: none; }
-.erklaer .t-avatar .figur.mitte img { transform: none; }

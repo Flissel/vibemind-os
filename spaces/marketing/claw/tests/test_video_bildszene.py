@@ -156,7 +156,7 @@ def test_ohne_bildszene_bleibt_das_html_gleich():
 # --- Stil -----------------------------------------------------------------------------------
 
 def test_stil_vollschritt_deckt_den_rahmen():
-    stil = video_slides._baustein("stil.css")
+    stil = video_slides._baustein("vollbild.css")
     regel = _regel(stil, ".vollschritt")
     assert "z-index: 7" in regel and "background: var(--grund)" in regel and "inset: 0" in regel
     assert "top: 0" in _regel(video_slides._baustein("hoch.css"), ".vollschritt")
@@ -165,7 +165,7 @@ def test_stil_vollschritt_deckt_den_rahmen():
 def test_stil_schlagwort_gross_per_css_ohne_verlauf():
     """Nach dem ersten echten Render (22.12.): weiss mit harter Schattenkante auf dem dunkleren Schleier, in jedem
     Format und bei jeder Marke (hoch.css setzt keine eigene Farbe)."""
-    stil, hoch = video_slides._baustein("stil.css"), video_slides._baustein("hoch.css")
+    stil, hoch = video_slides._baustein("vollbild.css"), video_slides._baustein("hoch.css")
     regel = _regeln(stil, ".t-bildszene .schlagwort")
     assert "text-transform: uppercase" in regel and "color: #FFFFFF" in regel and "var(--akzent)" not in regel
     assert "text-shadow: 0 4px 0 rgba(0,0,0,.6)" in regel                  # flache Kante: kein Weichzeichner
@@ -177,7 +177,7 @@ def test_stil_schlagwort_gross_per_css_ohne_verlauf():
 
 
 def test_stil_akzentstrich_ueber_dem_text():
-    stil, hoch = video_slides._baustein("stil.css"), video_slides._baustein("hoch.css")
+    stil, hoch = video_slides._baustein("vollbild.css"), video_slides._baustein("hoch.css")
     quer = _regeln(stil, ".t-bildszene .schleier::before")
     assert 'content: ""' in quer and "background: var(--akzent)" in quer
     assert "width: 120px" in quer and "height: 12px" in quer
@@ -187,7 +187,7 @@ def test_stil_akzentstrich_ueber_dem_text():
 
 def test_stil_groessen_passen_zur_skala():
     """Grundgroessen im CSS und in _SCHLAGWORT_PLATZ sind dieselben: quer 120, hoch 132 (Unterzeile 46 und 52)."""
-    stil, hoch = video_slides._baustein("stil.css"), video_slides._baustein("hoch.css")
+    stil, hoch = video_slides._baustein("vollbild.css"), video_slides._baustein("hoch.css")
     assert video_slides._SCHLAGWORT_PLATZ["quer"] == (1480, 120)
     assert video_slides._SCHLAGWORT_PLATZ["hoch"] == (836, 132)
     assert "font-size: calc(120px * var(--s, 1))" in _regeln(stil, ".t-bildszene .schlagwort")
@@ -199,7 +199,8 @@ def test_stil_groessen_passen_zur_skala():
 def test_schlagwort_im_schwersten_geladenen_gewicht():
     """Die Anzeigeschrift steht im schwersten Gewicht, dessen Datei vorliegt; nie ein erfundenes (font-synthesis)."""
     stil = video_slides._baustein("stil.css")
-    assert "font-weight: var(--gewicht-anzeige)" in _regeln(stil, ".t-bildszene .schlagwort")
+    assert "font-weight: var(--gewicht-anzeige)" in _regeln(video_slides._baustein("vollbild.css"),
+                                                            ".t-bildszene .schlagwort")
     assert "font-synthesis: none" in _regel(stil, ".wurzel")
     for sid in video_slides.REGISTER:
         if video_slides._gewichte(sid):
