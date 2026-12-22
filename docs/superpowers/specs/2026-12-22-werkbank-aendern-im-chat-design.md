@@ -23,6 +23,12 @@ Heute kann der Chat die Werkbank nur lesen: Der Bereich `werkbank` hat keinen ei
    bleibt (offener Punkt 1): „Ja-Knopf gleich mit“. Stufe 1 und das Ja in der Chatleiste werden also zusammen geplant
    und gebaut; die Empfehlung, erst nur die Wünsche zu bauen, gilt nicht mehr.
 
+6. 22.12., auf den Hinweis der Koordination, dass jede neu gebaute Szene neu gesprochen wird und mit bezahlter Stimme
+   jedes Mal kostet (Spracherkennung, von der Koordination weitergegeben): „ja, mei, das kostet halt die Generierung,
+   die Videogenerierung da. So ist das halt.“ Lesart der Koordination, nicht sein Wortlaut: Er nimmt hin, dass das
+   Neuerzeugen Geld kostet. Keine ausdrückliche Antwort auf den offenen Punkt 3 und keine allgemeine Freigabe für
+   bezahlte Aufrufe: Die Karte zeigt den Hinweis, und nur sein Klick löst etwas aus.
+
 ## Festlegungen der Koordination
 
 Im Auftrag des Betreibers, 22.12., von ihm nicht ausdrücklich bestätigt; er kann sie beim Lesen des Plans umwerfen.
@@ -182,7 +188,9 @@ Anti-Ziele:
   Stempel und ruft dann `daten.werk_verbessern`. Passt er nicht, wird nichts angewendet und die Karte zeigt den neuen
   Stand. Zwischen Vergleich und Anwenden bleibt dasselbe kurze Fenster wie heute auf der Seite.
 - Kein Werkzeug des Modells kennt diesen Weg. Keine Tabelle, keine Migration.
-- Die Aussage der Karte zur bezahlten Stimme entscheidet der Betreiber (offener Punkt 3).
+- Zu den Kosten steht dort „N Szenen werden neu gesprochen, das kann Geld kosten“, ohne Tagesstand; ist die
+  Tagesgrenze schon gemeldet, auch das. Vorschlag nach der Lesart von Entscheidung 6; der Plan zeigt dem Betreiber die
+  Karte so, damit er widersprechen kann.
 
 ### Offene Prüfseite
 
