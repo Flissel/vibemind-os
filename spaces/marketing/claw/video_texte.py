@@ -731,6 +731,16 @@ def _belege_lesen(szene: dict, fehler: list[str]) -> list[dict]:
     return belege
 
 
+def _vollbild_fehler(bild: object) -> list[str]:
+    """Ein Fehlersatz je Schritt mit einer Vorlage aus video_slides.VOLLBILD_VORLAGEN: die stehen in VORLAGEN, sind
+    aber nur fuer den Betreiber (Review 22.12.2026); der Weg des Textmodells bleibt wie vor der Mischform."""
+    schritte = bild.get("schritte") if isinstance(bild, dict) else None
+    if not isinstance(schritte, list):
+        return []
+    return [f"Schritt {i + 1}: die Vorlage \"{s['vorlage']}\" gibt es für das Textmodell noch nicht."
+            for i, s in enumerate(schritte) if isinstance(s, dict) and s.get("vorlage") in video_slides.VOLLBILD_VORLAGEN]
+
+
 def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext: str = "") -> list[str]:
     """Mechanische Pruefung einer Szene; leer = darf ans Text-Tor. Wirft bei keiner Form der Modellantwort."""
     if not isinstance(szene, dict):
@@ -790,6 +800,7 @@ def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext:
         fehler += video_slides.bild_pruefen(szene.get("bild"), anzahl)
     except Exception:  # noqa: BLE001 - Muell im Bildplan ist ein Fehlersatz, kein Absturz
         fehler.append("Der Bildplan ist nicht lesbar: `bild` ist {\"schritte\": [...]} mit Objekten je Schritt.")
+    fehler += _vollbild_fehler(szene.get("bild"))
     # Regel 7 (N4): die Grenzen der API fuer Belege - sonst 422 beim Abgeben und kein sichtbarer Grund
     fehler += belege_grenzen(belege)
     return fehler
