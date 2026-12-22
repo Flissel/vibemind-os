@@ -207,11 +207,15 @@ MCP-Server `vibemind-werkzeuge` (Streamable HTTP, `http://127.0.0.1:8150/mcp`, o
 mcp 1.27 leitet `/mcp/` per 307 um) mit zwoelf nur lesenden Werkzeugen: `github_repos`, `github_issues`,
 `github_prs`, `github_commits`, `github_ci`, `github_datei`, `github_ueberblick`, `gitea_repos`,
 `gitea_issues`, `gitea_commits`, `gitea_datei`, `pc_suchen`; dazu `GET /health`.
+Als dreizehntes Werkzeug kommt `pc_browser` dazu (Seiten im Chrome am PC öffnen und lesen, jeder Aufruf wird am
+PC vom Betreiber bestätigt). Es steht in `WERKZEUGE_NUR_CHAT`, nicht in der Liste der zwoelf, und in keiner
+Kanal-Freigabe: nur der Chat ruft es auf.
 Quelle: `werkzeuge/`, Skill: `skills/zentrale-werkzeuge/`, Eintrag fuer `config/mcp.json`: `mcp-eintrag.json`.
 
 **Der Endpunkt ist ohne Anmeldung.** Das ist vertretbar, weil er nur Loopback bindet (Host-Netz, kein
 `ports:`, nur Prozesse auf der VM erreichen ihn) und nur liest. Wer auf der VM Code ausfuehren kann,
-kann ihn also benutzen, aber weder schreiben noch die Tokens sehen.
+kann ihn also benutzen, aber weder schreiben noch die Tokens sehen. Bei `pc_browser` kann er ausserdem Seiten im
+Chrome am PC anfragen; geoeffnet wird nur, was der Betreiber am PC bestaetigt, und Klicken und Tippen ist aus.
 
 - Geheimnisse nur in `werkzeuge.env` (0600, `env_file` mit `required: false`), Kopie aus dem Tresor am PC
   per `rowboat-zugang speichern|abgleichen <gruppe>` / `rowboat-zugang pc-schluessel` (ssh-stdin in
@@ -238,6 +242,12 @@ kann ihn also benutzen, aber weder schreiben noch die Tokens sehen.
   fehlt.
 - `pc_suchen` leitet an den PC weiter (`100.84.127.84:8149`): keine Verbindung = "PC ist aus",
   Verbindung ohne Antwort binnen 20 s = "PC antwortet nicht".
+- `pc_browser` leitet an die Browser-Brücke am PC weiter: derselbe Rechner wie `PC_SUCHE_URL`, Port 8159
+  (`PC_BROWSER_URL` setzt eine andere Adresse), Schlüssel `PC_BROWSER_KEY` in `werkzeuge.env`, Kopfzeile
+  `X-PC-Browser-Key`. Keine Verbindung binnen 3 s = "PC ist aus", keine Antwort binnen 170 s (Bestätigung am
+  PC eingerechnet) = "PC antwortet nicht"; jede andere Meldung des PCs geht unverändert an den Agenten.
+  Anders als die zwoelf lesenden Werkzeuge kommt `pc_browser` nie in `readOnlyMcpTools`
+  (`tests/test_zentrale_skill.py` prüft das).
 
 ```sh
 cd ~/rowboat-headless && docker compose up -d --build rowboat-werkzeuge   # nur mit Betreiber-OK

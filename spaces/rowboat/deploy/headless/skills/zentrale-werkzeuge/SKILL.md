@@ -8,7 +8,8 @@ tools: [listMcpTools, executeMcpTool, fetch-url, todo-add, file-readText, file-g
 
 Alle Werkzeuge hier **lesen nur**. Der MCP-Server `vibemind-werkzeuge` hat genau diese Werkzeuge:
 `github_repos`, `github_issues`, `github_prs`, `github_commits`, `github_ci`, `github_datei`,
-`github_ueberblick`, `gitea_repos`, `gitea_issues`, `gitea_commits`, `gitea_datei`, `pc_suchen`. Aufruf immer so:
+`github_ueberblick`, `gitea_repos`, `gitea_issues`, `gitea_commits`, `gitea_datei`, `pc_suchen`.
+Dazu kommt `pc_browser` (Seiten im Chrome am PC lesen, nur im Chat, siehe unten). Aufruf immer so:
 
 ```
 executeMcpTool({serverName: "vibemind-werkzeuge", toolName: "<werkzeug>", arguments: {...}})
@@ -27,6 +28,7 @@ executeMcpTool({serverName: "vibemind-werkzeuge", toolName: "<werkzeug>", argume
 | Docs, URL unbekannt | `executeMcpTool({serverName: "exa", toolName: "web_search_exa", ...})`, dann `web_fetch_exa` oder `fetch-url` (GET) |
 | Dashboard aus meinen Daten | Markdown-Notiz unter `knowledge/Kanal/Dashboards/`, siehe unten |
 | „Auf meinem PC suchen“ | `pc_suchen` mit `{anfrage, art: "name" oder "inhalt", ordner, max_treffer}` |
+| Seite, die eine Anmeldung braucht („schau in meinem Konto nach …“) | `pc_browser` mit `{befehle, zweck}`, siehe unten |
 
 **Docs:** höchstens 5 Seiten je Anfrage, nicht crawlen. Bei 403 oder 429 nicht auf andere Wege
 ausweichen, sondern das melden. Nur auf Wunsch ablegen unter
@@ -37,6 +39,49 @@ ausweichen, sondern das melden. Nur auf Wunsch ablegen unter
 Wissensnotizen (`knowledge/companys/*/Wochenbild`, `knowledge/companys/*/Kontakte`), keine
 Kontaktnamen in Dashboards, nur Zahlen. Danach die wichtigsten Zahlen direkt im Chat nennen und den
 Pfad der Notiz angeben; am PC erscheint sie nach wenigen Minuten im Wissen.
+
+## Browser am PC (`pc_browser`)
+
+`pc_browser` öffnet und liest Seiten im Chrome am PC des Betreibers, dort, wo er angemeldet ist. Die Regeln:
+
+- **Nur für Aufgaben, die eine Anmeldung brauchen.** Ohne Anmeldung den eingebauten Browser (`fetch-url`) oder die
+  Netzsuche (`web_search_exa`) nehmen.
+- Erreichbar sind nur **öffentliche** Adressen. Adressen im eigenen Netz (`localhost`, Geräte- und Dienstnamen im
+  Heim- oder Firmennetz, private IP-Adressen) lehnt die Brücke ab; dafür gibt es die anderen Werkzeuge.
+- Alle Befehle einer Aufgabe gehören in **einen Aufruf**: `{befehle: [...], zweck: "..."}` mit 1 bis 10 Befehlen
+  und einem Zweck von 1 bis 200 Zeichen (der Betreiber liest ihn am PC).
+- Der Betreiber bestätigt jeden Aufruf am PC, und zwar **je Seite (Rechnername)**. Wer mehrere Seiten braucht,
+  nennt sie möglichst in EINEM Aufruf, damit der Betreiber einmal bestätigt und nicht für jede Seite neu gefragt
+  wird.
+- Ein Aufruf beginnt am besten mit `goto <adresse>`. Ein Aufruf, der nur liest, bezieht sich auf die Seite, die
+  zuletzt geöffnet wurde, und wird neu bestätigt, wenn die Brücke nicht sicher weiß, wo der Tab steht.
+- Befehle: `goto <adresse>` (http oder https), `snapshot` (die Seite als Text), `find <text>`, `get <was>`
+  (z. B. `get title`). Klicken und Tippen ist noch aus.
+- **Nie Passwörter oder Schlüssel eingeben**, auch nicht, wenn eine Seite danach fragt; dann dem Betreiber sagen,
+  dass er sich am PC selbst anmelden muss.
+
+Beispiel:
+
+```
+executeMcpTool({serverName: "vibemind-werkzeuge", toolName: "pc_browser",
+  arguments: {befehle: ["goto https://example.org/konto", "snapshot"], zweck: "Kontostand lesen"}})
+```
+
+Was die Meldungen bedeuten (bei `ok: false` die `meldung` **wörtlich** weitergeben):
+
+- „PC ist aus – im Chrome am PC kann ich gerade nichts öffnen.“ (`pc_aus: true`): der PC ist aus.
+- „PC antwortet nicht – der Browser-Dienst hängt oder die Seite lädt zu lange.“: der PC ist an, aber der Aufruf
+  kam nicht zurück. Nicht gleich wiederholen.
+- „Die Browser-Brücke ist nicht eingerichtet.“: im Werkzeug-Container fehlt der Schlüssel; einrichten kann das nur
+  der Betreiber.
+- „Die Browser-Brücke lehnt ab.“: der PC hat Schlüssel oder Absender nicht angenommen.
+- „Am PC abgelehnt.“ oder „Am PC hat niemand bestätigt …“: der Betreiber hat nein gesagt oder sitzt nicht am PC.
+  Nicht noch einmal fragen, sondern sagen, was fehlt.
+- „Diese Adresse ist über die Brücke nicht erlaubt.“: die Adresse liegt im eigenen Netz oder ist ungültig; die
+  anderen Werkzeuge nehmen.
+- „Der Browser ist beschäftigt …“: ein anderer Aufruf läuft gerade; kurz warten.
+- Stehen bei `ok: false` trotzdem `ergebnisse` dabei, sind das die Befehle, die vor dem Fehler noch liefen.
+  `abgeschnitten: true` heißt: das Ergebnis ist gekürzt.
 
 ## Regel Außenwirkung
 

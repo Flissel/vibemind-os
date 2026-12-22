@@ -379,7 +379,7 @@ def test_werkzeuge_dockerfile_pinnt_mcp():
     text = (WERKZEUGE / "Dockerfile").read_text(encoding="utf-8")
     assert text.splitlines()[0] == "FROM python:3.12-slim"
     assert "pip install --no-cache-dir mcp==1.27.0" in text
-    for datei in ("server.py", "github_lesen.py", "gitea_lesen.py", "pc_suche_relay.py"):
+    for datei in ("server.py", "github_lesen.py", "gitea_lesen.py", "pc_suche_relay.py", "pc_browser_relay.py"):
         assert datei in text
     assert "USER 1000:1000" in text
     assert 'CMD ["python3", "/opt/werkzeuge/server.py"]' in text
@@ -390,7 +390,7 @@ def test_bauen_kopiert_werkzeuge_kontext():
     skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
     assert "[switch]$NurWerkzeuge" in skript
     for datei in ("github_lesen.py", "gitea_lesen.py", "pc_suche_relay.py", "server.py", "werkzeuge-zugang-eintragen.sh",
-                  "mcp-eintrag.json"):
+                  "mcp-eintrag.json", "pc_browser_relay.py"):
         assert datei in skript
     assert "$basis/werkzeuge" in skript
     # werkzeuge.env wird hier nie angelegt oder kopiert (kommt nur per rowboat-zugang ueber ssh-stdin)

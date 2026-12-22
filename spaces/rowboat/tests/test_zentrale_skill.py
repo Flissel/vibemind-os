@@ -53,6 +53,51 @@ def test_auftraege_werkzeug_in_keiner_kanal_freigabeliste():
             assert "video_auftrag_aus_konzept" not in inhalt, datei
 
 
+def test_nur_chat_werkzeuge_in_keiner_kanal_freigabe():
+    """Werkzeuge nur für den Chat (``pc_browser``) dürfen Telegram/WhatsApp nie ohne Rückfrage aufrufen: sie stehen
+    weder in der Fork-Vorgabe noch in einer Vorlage unter ``deploy/``, die ``readOnlyMcpTools`` enthält."""
+    text = KANAL_VORGABE.read_text(encoding="utf-8")
+    vorgabe = text.split("DEFAULT_CHANNEL_READ_ONLY_MCP_TOOLS", 1)[1].split("];", 1)[0]
+    assert '"vibemind-werkzeuge:github_repos"' in vorgabe          # die Liste wurde wirklich gefunden
+    assert server.WERKZEUGE_NUR_CHAT
+    for fn in server.WERKZEUGE_NUR_CHAT:
+        assert fn.__name__ not in vorgabe, fn.__name__
+        for datei in HEADLESS.parent.rglob("*.json"):
+            inhalt = datei.read_text(encoding="utf-8")
+            if "readOnlyMcpTools" in inhalt:
+                assert fn.__name__ not in inhalt, datei
+
+
+def _abschnitt_pc_browser() -> str:
+    t = _text()
+    assert "## Browser am PC (`pc_browser`)" in t
+    return t.split("## Browser am PC (`pc_browser`)", 1)[1].split("\n## ", 1)[0]
+
+
+def test_skill_abschnitt_pc_browser_regeln():
+    a = _abschnitt_pc_browser()
+    for wort in ("Anmeldung", "einen Aufruf", "bestätigt", "`goto <adresse>`", "`snapshot`", "`find <text>`",
+                 "`get <was>`", "Klicken", "Tippen", "Passwörter", "Schlüssel", "eingebauten Browser", "Netzsuche"):
+        assert wort in a, wort
+
+
+def test_skill_abschnitt_pc_browser_zusaetze():
+    a = _abschnitt_pc_browser()
+    assert "öffentliche" in a
+    assert "je Seite" in a or "Rechnername" in a
+    assert "goto" in a
+
+
+def test_skill_abschnitt_pc_browser_meldungen():
+    import pc_browser_relay
+
+    a = _abschnitt_pc_browser()
+    for meldung in (pc_browser_relay.PC_AUS_MELDUNG, pc_browser_relay.PC_ANTWORTET_NICHT,
+                    pc_browser_relay.NICHT_EINGERICHTET, pc_browser_relay.ABGELEHNT,
+                    "Diese Adresse ist über die Brücke nicht erlaubt."):
+        assert meldung in a, meldung
+
+
 def test_frontmatter_und_tools():
     fm = _frontmatter()
     assert fm["name"] == "zentrale-werkzeuge"
@@ -63,7 +108,7 @@ def test_frontmatter_und_tools():
 
 def test_alle_werkzeugnamen_genannt():
     t = _text()
-    for fn in server.WERKZEUGE:
+    for fn in [*server.WERKZEUGE, *server.WERKZEUGE_NUR_CHAT]:
         assert fn.__name__ in t, fn.__name__
     assert 'serverName: "vibemind-werkzeuge"' in t
     assert "web_search_exa" in t and "web_fetch_exa" in t

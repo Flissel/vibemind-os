@@ -28,13 +28,20 @@ ZWOELF = {"github_repos", "github_issues", "github_prs", "github_commits", "gith
           "github_ueberblick", "gitea_repos", "gitea_issues", "gitea_commits", "gitea_datei", "pc_suchen"}
 
 
+def _browser_relay():
+    """Erst im Test laden: so scheitern ohne das Modul nur die Prüfungen von ``pc_browser``, nicht die ganze Datei."""
+    import pc_browser_relay
+    return pc_browser_relay
+
+
 def _werkzeuge(umg: dict) -> list:
     return anyio.run(server.bauen(umg).list_tools)
 
 
 def test_genau_die_zwoelf_werkzeuge():
-    assert {t.name for t in _werkzeuge(UMG)} == ZWOELF
+    assert {t.name for t in _werkzeuge(UMG)} == ZWOELF | {"pc_browser"}
     assert {fn.__name__ for fn in server.WERKZEUGE} == ZWOELF and len(server.WERKZEUGE) == 12
+    assert [fn.__name__ for fn in server.WERKZEUGE_NUR_CHAT] == ["pc_browser"]
 
 
 def test_keine_schreibwerkzeuge():
@@ -178,6 +185,66 @@ def test_pc_suchen_nutzt_url_und_key_aus_umgebung():
     r = server.pc_suchen("bericht")
     assert r["ok"] is True and gesehen == {"url": "http://pc:8149/suchen", "kopf": {"X-PC-Suche-Key": "GEHEIM"}}
     assert "GEHEIM" not in json.dumps(r)
+
+
+def test_pc_browser_ohne_key_in_umgebung_meldet_nicht_eingerichtet():
+    server.bauen(UMG)
+    assert server.pc_browser(["snapshot"], "Seite lesen") == \
+        {"ok": False, "meldung": _browser_relay().NICHT_EINGERICHTET}
+
+
+def test_pc_browser_ohne_url_nimmt_rechner_der_pc_suche_mit_port_8159():
+    gesehen: dict = {}
+
+    def post_json(url, kopf, koerper, c, r):
+        gesehen.update(url=url, kopf=kopf, koerper=koerper, zeiten=(c, r))
+        return 200, {"ok": True, "ergebnisse": [], "abgeschnitten": False}
+
+    server.bauen({**UMG, "PC_SUCHE_URL": "http://pc.test:8149", "PC_BROWSER_KEY": "GEHEIM\r\n"}, post_json=post_json)
+    r = server.pc_browser(["snapshot"], "Seite lesen")
+    assert r == {"ok": True, "ergebnisse": [], "abgeschnitten": False}
+    assert gesehen == {"url": "http://pc.test:8159/befehle", "kopf": {"X-PC-Browser-Key": "GEHEIM"},
+                       "koerper": {"befehle": ["snapshot"], "zweck": "Seite lesen"}, "zeiten": (3.0, 170.0)}
+    assert "GEHEIM" not in json.dumps(r)
+
+
+def test_pc_browser_ohne_jede_url_nimmt_vorgabe_der_pc_suche():
+    gesehen: list = []
+    server.bauen({**UMG, "PC_BROWSER_KEY": "k"}, post_json=lambda u, *a: gesehen.append(u) or (403, None))
+    server.pc_browser(["snapshot"], "z")
+    assert gesehen == [_browser_relay().url_aus_suche(server.PC_SUCHE_URL_VORGABE) + "/befehle"]
+
+
+def test_pc_browser_url_aus_umgebung_geht_vor():
+    gesehen: list = []
+    server.bauen({**UMG, "PC_SUCHE_URL": "http://pc.test:8149", "PC_BROWSER_URL": " http://anders.test:9000\r\n",
+                  "PC_BROWSER_KEY": "k"}, post_json=lambda u, *a: gesehen.append(u) or (403, None))
+    assert server.pc_browser(["snapshot"], "z") == {"ok": False, "meldung": _browser_relay().ABGELEHNT}
+    assert gesehen == ["http://anders.test:9000/befehle"]
+
+
+def test_pc_browser_schema_und_beschreibung():
+    tools = {t.name: t for t in _werkzeuge(UMG)}
+    assert set(tools["pc_browser"].inputSchema["properties"]) == {"befehle", "zweck"}
+    assert set(tools["pc_browser"].inputSchema["required"]) == {"befehle", "zweck"}
+    beschreibung = tools["pc_browser"].description
+    for wort in ("Anmeldung", "goto", "snapshot", "find", "get", "bestätigt", "öffentliche", "Rechnername"):
+        assert wort in beschreibung, wort
+
+
+def test_pc_browser_ueber_mcp():
+    gesehen: list = []
+
+    def post_json(url, kopf, koerper, c, r):
+        gesehen.append(koerper)
+        return 200, {"ok": True, "ergebnisse": [{"befehl": "snapshot", "text": "Titel: Beispiel",
+                                                 "abgeschnitten": False}], "abgeschnitten": False}
+
+    mcp = server.bauen({**UMG, "PC_BROWSER_KEY": "GEHEIM"}, post_json=post_json)
+    ergebnis = anyio.run(lambda: mcp.call_tool("pc_browser", {"befehle": ["snapshot"], "zweck": "Seite lesen"}))
+    text = json.dumps(ergebnis, default=str)
+    assert gesehen == [{"befehle": ["snapshot"], "zweck": "Seite lesen"}]
+    assert "Titel: Beispiel" in text and "GEHEIM" not in text
 
 
 def test_werkzeug_aufruf_ueber_mcp():

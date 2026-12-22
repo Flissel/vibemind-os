@@ -5,6 +5,9 @@ fein granulierter Nur-Lese-Token, beim Start per Schreibprobe geprueft, fail-clo
 Gitea auf derselben VM (ein Token mit nur ``read:*``-Scopes, ebenso geprueft) und ``pc_suchen`` (Weiterleitung an den Suchdienst am PC). Bindet nur ``127.0.0.1`` (Host-Netz),
 Pfad ``/mcp``, dazu ``GET /health``. Die Geheimnisse kommen aus ``werkzeuge.env`` (env_file) und
 sind fuer den Rowboat-Container unsichtbar; in Rowboats ``mcp.json`` steht nur die URL.
+
+Dazu kommt ``pc_browser`` (Weiterleitung an die Browser-Brücke am PC, jeder Aufruf wird dort vom Betreiber
+bestätigt); es steht in keiner Kanal-Freigabe, nur der Chat nutzt es.
 """
 import functools
 import logging
@@ -18,6 +21,7 @@ from typing import Any, Callable, Mapping
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gitea_lesen  # noqa: E402
+import pc_browser_relay  # noqa: E402
 import pc_suche_relay as relay  # noqa: E402
 from github_lesen import (  # noqa: E402
     GithubLeser,
@@ -94,6 +98,8 @@ class _Kontext:
     sperre = threading.Lock()
     pc_url: str = PC_SUCHE_URL_VORGABE
     pc_schluessel: str | None = None
+    browser_url: str = pc_browser_relay.url_aus_suche(PC_SUCHE_URL_VORGABE)
+    browser_schluessel: str | None = None
     post_json: relay.HttpPostJson = relay.http_post_json
 
 
@@ -206,9 +212,26 @@ def pc_suchen(anfrage: str, art: str = "name", ordner: str = "", max_treffer: in
                            post=_K.post_json)
 
 
+def pc_browser(befehle: list[str], zweck: str) -> dict:
+    """Öffnet und liest Seiten im Chrome am PC des Betreibers, wo er angemeldet ist. Nur für Aufgaben, die eine
+    Anmeldung brauchen; sonst den eingebauten Browser oder die Netzsuche nehmen. Erreichbar sind nur öffentliche
+    Adressen: localhost, Geräte- und Dienstnamen im Heim- oder Firmennetz und private IP-Adressen lehnt die Brücke ab,
+    dafür gibt es die anderen Werkzeuge. Alle Befehle einer Aufgabe gehören in einen Aufruf (befehle: 1 bis 10 Texte;
+    zweck: 1 bis 200 Zeichen, sagt dem Betreiber, wozu). Der Betreiber bestätigt am PC je Seite (Rechnername): mehrere
+    Seiten möglichst in EINEM Aufruf nennen, dann bestätigt er einmal. Befehle: `goto <adresse>` (http oder https),
+    `snapshot` (Seite als Text), `find <text>`, `get <was>` (z. B. `get title`). Am besten mit `goto <adresse>`
+    beginnen: ein Aufruf, der nur liest, bezieht sich auf die zuletzt geöffnete Seite und wird neu bestätigt, wenn
+    die Brücke nicht sicher weiß, wo der Tab steht. Klicken und Tippen ist noch aus. Nie Passwörter oder Schlüssel
+    eingeben. Die Meldung bei ok=false wörtlich weitergeben; abgeschnitten=true heißt: Ergebnis gekürzt."""
+    return pc_browser_relay.pc_browser(befehle, zweck, url=_K.browser_url, schluessel=_K.browser_schluessel,
+                                       post=_K.post_json)
+
+
 WERKZEUGE: list[Callable[..., dict]] = [github_repos, github_issues, github_prs, github_commits, github_ci,
                                         github_datei, github_ueberblick, gitea_repos, gitea_issues,
                                         gitea_commits, gitea_datei, pc_suchen]
+# Nur für den Chat: steht in keiner Kanal-Freigabe (Telegram/WhatsApp), jeder Aufruf wird am PC bestätigt.
+WERKZEUGE_NUR_CHAT: list[Callable[..., dict]] = [pc_browser]
 
 
 def im_thread(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -225,7 +248,8 @@ def im_thread(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 def bauen(umgebung: Mapping[str, str] = os.environ, *, get: HttpGet = http_get, senden: HttpSenden = http_senden,
           post_json: relay.HttpPostJson = relay.http_post_json, uhr: Callable[[], float] = time.monotonic):
-    """Server mit den zwoelf Werkzeugen; prueft vorher die GitHub- und Gitea-Zugaenge (Startprobe)."""
+    """Server mit den zwoelf lesenden Werkzeugen und ``pc_browser``; prueft vorher die GitHub- und Gitea-Zugaenge
+    (Startprobe)."""
     from mcp.server.fastmcp import FastMCP
     from starlette.responses import JSONResponse
 
@@ -238,12 +262,14 @@ def bauen(umgebung: Mapping[str, str] = os.environ, *, get: HttpGet = http_get, 
     _K.letzte_probe = {b: uhr() for b in [*_K.zugaenge, "Gitea"]}
     _K.pc_url = (umgebung.get("PC_SUCHE_URL") or "").strip() or PC_SUCHE_URL_VORGABE
     _K.pc_schluessel = (umgebung.get("PC_SUCHE_KEY") or "").strip() or None
+    _K.browser_url = (umgebung.get("PC_BROWSER_URL") or "").strip() or pc_browser_relay.url_aus_suche(_K.pc_url)
+    _K.browser_schluessel = (umgebung.get("PC_BROWSER_KEY") or "").strip() or None
     _K.post_json = post_json
     port = int((umgebung.get("WERKZEUGE_PORT") or "").strip() or PORT_VORGABE)
 
     mcp = FastMCP("vibemind-werkzeuge", host=HOST, port=port, log_level="WARNING",
                   stateless_http=True, json_response=True, streamable_http_path="/mcp")
-    for fn in WERKZEUGE:
+    for fn in [*WERKZEUGE, *WERKZEUGE_NUR_CHAT]:
         mcp.tool()(im_thread(fn))
 
     @mcp.custom_route("/health", methods=["GET"])
