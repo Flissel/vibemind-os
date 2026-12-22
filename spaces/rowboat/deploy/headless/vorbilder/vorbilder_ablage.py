@@ -4,14 +4,15 @@ Eine JSON-Datei, geschrieben per Ersetzen. Gegen gleichzeitige Aufrufe schuetzt 
 es keine. Keine Funktion liest die Uhr, ``jetzt`` kommt immer von aussen; Zeiten stehen in UTC mit ``Z`` in der Datei.
 
 ``laeufe`` haelt ``begonnen_am`` und ``beendet_am`` (je letzter Zeitpunkt oder ``None``), ``ja`` (Marke ->
-Kanalkennungen der seit ``begonnen_am`` vorgeschlagenen Funde), ``gesucht`` (Marke -> Suchsatz -> letzter Zeitpunkt)
-und ``suchaufrufe`` (Pazifik-Tag und Zahl). Weitere Felder darf der Dienst dazulegen, sie werden mitgespeichert.
+Kanalkennungen der seit ``begonnen_am`` vorgeschlagenen Funde), ``gesucht`` (Marke -> Suchsatz -> letzter Zeitpunkt),
+``suchaufrufe`` (Pazifik-Tag und Zahl), ``gesperrt_bis`` (bis dahin keine Auswahl) und fuer den Schlusssatz
+``durchsucht`` (Zahl der Marken) und ``hinweise`` (Saetze des Dienstes) des letzten Suchens.
 """
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar, get_type_hints
@@ -39,6 +40,8 @@ AUSGEWAEHLT = "ausgewaehlt"
 UEBERNOMMEN = "uebernommen"
 STAENDE = frozenset({OFFEN, VORGESCHLAGEN, ABGELEHNT, WEGGEFALLEN, AUSGEWAEHLT, UEBERNOMMEN})
 
+SATZ_BESCHAEDIGT = "Die Datenablage ist beschädigt und wurde beiseitegelegt."
+
 _ZEITFORM = "%Y-%m-%dT%H:%M:%SZ"
 _T = TypeVar("_T")
 
@@ -55,6 +58,16 @@ class Fund:
     abgerufen_am: str            # Stand der Zahlen
     ausgewaehlt_am: str | None
     uebernommen_am: str | None
+
+
+@dataclass
+class Suchstand:
+    """Was die Seite einer Marke ueber ihre letzte gelungene Suche zeigt; ``grund`` gehoert zum letzten Versuch."""
+    letzte_suche: str | None = None
+    neue: int = 0                    # Ja seit dieser Suche
+    saetze: list = field(default_factory=list)           # je [Suchsatz, Zahl seiner passenden Treffer]
+    ausgelassen: list = field(default_factory=list)      # Zeilen, die nicht gesucht werden
+    grund: str | None = None
 
 
 class AblageFehler(Exception):
@@ -98,8 +111,10 @@ class Ablage:
     def _leeren(self) -> None:
         self.funde: dict[str, dict[str, Fund]] = {}
         self.nummern: dict[str, int] = {}            # Marke -> hoechste je vergebene Nummer
+        self.suchstaende: dict[str, Suchstand] = {}
         self.laeufe: dict[str, Any] = {"begonnen_am": None, "beendet_am": None, "ja": {}, "gesucht": {},
-                                       "suchaufrufe": {"tag": "", "zahl": 0}}
+                                       "suchaufrufe": {"tag": "", "zahl": 0}, "gesperrt_bis": None, "durchsucht": 0,
+                                       "hinweise": []}
 
     def laden(self) -> None:
         """Liest die Datei; fehlt sie, beginnt eine leere Ablage. Eine beschaedigte kommt beiseite.
@@ -113,16 +128,16 @@ class Ablage:
             roh = self._datei.read_bytes()
         except FileNotFoundError:
             if any(self._datei.parent.glob(f"{self._datei.name}.beschaedigt-*")):
-                raise AblageFehler("Die Datenablage war beschädigt und liegt beiseite.") from None
+                raise AblageFehler(SATZ_BESCHAEDIGT) from None
             self._leeren()
         except OSError as fehler:
             raise AblageFehler("Die Datenablage ist nicht lesbar.") from fehler
         else:
             try:
-                self.funde, self.nummern, self.laeufe = _lesen(roh)
+                self.funde, self.nummern, self.laeufe, self.suchstaende = _lesen(roh)
             except ValueError as fehler:
                 self._beiseitelegen()
-                raise AblageFehler("Die Datenablage ist beschädigt und liegt jetzt beiseite.") from fehler
+                raise AblageFehler(SATZ_BESCHAEDIGT) from fehler
         self._gesperrt = False
 
     def _beiseitelegen(self) -> None:
@@ -133,16 +148,11 @@ class Ablage:
     def speichern(self) -> None:
         if self._gesperrt:
             raise AblageFehler("Die Datenablage wurde nicht geladen, es wird nichts überschrieben.")
-        roh = json.dumps(self.als_daten(), indent=1).encode()
-        neu = Path(f"{self._datei}.tmp")
-        with open(neu, "wb", opener=lambda pfad, art: os.open(pfad, art, 0o600)) as ziel:
-            ziel.write(roh)
-            ziel.flush()
-            os.fsync(ziel.fileno())                  # sonst kann nach einem Stromausfall eine leere Datei daliegen
-        os.replace(neu, self._datei)
+        ersetzen(self._datei, json.dumps(self.als_daten(), indent=1).encode(), 0o600)
 
     def als_daten(self) -> dict[str, Any]:
         return {"fassung": FASSUNG, "nummern": self.nummern, "laeufe": self.laeufe,
+                "suchstaende": {marke: asdict(s) for marke, s in self.suchstaende.items()},
                 "funde": {marke: {k: asdict(f) for k, f in funde.items()} for marke, funde in self.funde.items()}}
 
     # Funde
@@ -152,7 +162,7 @@ class Ablage:
 
         Kennungen, die diese Marke schon fuehrt, werden uebergangen, gleich in welchem Stand.
         """
-        funde, zeit, neue = self.funde.setdefault(marke, {}), _utc(jetzt), []
+        funde, zeit, neue = self.funde.setdefault(marke, {}), utc(jetzt), []
         for video, thema in videos:
             if video.id not in funde:
                 fund = Fund(video=video, id=video.id, stand=OFFEN, gefunden_am=zeit, thema=thema, nummer=None, grund="",
@@ -204,22 +214,45 @@ class Ablage:
         for fund in sorted(vorschlaege, key=lambda f: f.nummer, reverse=True)[VORSCHLAEGE_MAX:]:
             _nur_kennung(fund, WEGGEFALLEN)
 
+    def auffrischen(self, videos: dict[str, Video], jetzt: datetime) -> None:
+        """Neue Zahlen fuer alle Funde mit Video; was in ``videos`` fehlt oder nicht oeffentlich ist, faellt weg."""
+        for funde in self.funde.values():
+            for kennung, fund in list(funde.items()):
+                if fund.video is None:
+                    continue
+                video = videos.get(kennung)
+                if video is None or not video.oeffentlich:
+                    del funde[kennung]
+                else:
+                    fund.video, fund.abgerufen_am = video, utc(jetzt)
+
     # Laeufe und Suchaufrufe
+
+    def suchstand(self, marke: str) -> Suchstand:
+        return self.suchstaende.setdefault(marke, Suchstand())
+
+    def sperren(self, bis: datetime) -> None:
+        """Bis dahin nimmt der Dienst keine Auswahl an; ersetzt eine fruehere Sperre."""
+        self.laeufe["gesperrt_bis"] = utc(bis)
+
+    def gesperrt(self, jetzt: datetime) -> bool:
+        bis = self.laeufe["gesperrt_bis"]
+        return bis is not None and jetzt < zeitpunkt(bis)
 
     def lauf_beginnen(self, jetzt: datetime) -> None:
         """Ab hier zaehlen ``JA_MAX`` und "einer je Kanal" neu. Ob ein Lauf faellig ist, entscheidet der Dienst."""
-        self.laeufe["begonnen_am"] = _utc(jetzt)
+        self.laeufe["begonnen_am"] = utc(jetzt)
         self.laeufe["ja"] = {}
 
     def lauf_beenden(self, jetzt: datetime) -> None:
-        self.laeufe["beendet_am"] = _utc(jetzt)
+        self.laeufe["beendet_am"] = utc(jetzt)
 
     def suchaufrufe_frei(self, jetzt: datetime) -> int:
         return max(0, SUCHAUFRUFE_MAX - self._suchaufrufe(jetzt))
 
     def zaehle_suche(self, marke: str, satz: Suchsatz, jetzt: datetime) -> None:
         self.laeufe["suchaufrufe"] = {"tag": _pazifiktag(jetzt), "zahl": self._suchaufrufe(jetzt) + 1}
-        self.laeufe["gesucht"].setdefault(marke, {})[_satzname(satz)] = _utc(jetzt)
+        self.laeufe["gesucht"].setdefault(marke, {})[_satzname(satz)] = utc(jetzt)
 
     def aelteste_zuerst(self, marke_saetze: list[tuple[str, Suchsatz]]) -> list[tuple[str, Suchsatz]]:
         """Nie gesuchte Saetze zuerst, dann nach letztem Zeitpunkt; sonst bleibt die Reihenfolge."""
@@ -229,6 +262,26 @@ class Ablage:
     def _suchaufrufe(self, jetzt: datetime) -> int:
         stand = self.laeufe["suchaufrufe"]
         return stand["zahl"] if stand["tag"] == _pazifiktag(jetzt) else 0
+
+
+# --- Datei und Zeit ---------------------------------------------------------------------------------------------
+
+def ersetzen(datei: Path, roh: bytes, rechte: int) -> None:
+    """Schreibt ueber eine Temporaerdatei daneben; wer liest, sieht immer eine ganze Fassung."""
+    neu = Path(f"{datei}.tmp")
+    with open(neu, "wb", opener=lambda pfad, art: os.open(pfad, art, rechte)) as ziel:
+        ziel.write(roh)
+        ziel.flush()
+        os.fsync(ziel.fileno())                      # sonst kann nach einem Stromausfall eine leere Datei daliegen
+    os.replace(neu, datei)
+
+
+def utc(zeit: datetime) -> str:
+    return zeit.astimezone(UTC).strftime(_ZEITFORM)
+
+
+def zeitpunkt(text: str) -> datetime:
+    return datetime.strptime(text, _ZEITFORM).replace(tzinfo=UTC)
 
 
 # --- Hilfen ---------------------------------------------------------------------------------------------------
@@ -247,19 +300,11 @@ def _pazifiktag(zeit: datetime) -> str:
     return zeit.astimezone(PAZIFIK).date().isoformat()
 
 
-def _utc(zeit: datetime) -> str:
-    return zeit.astimezone(UTC).strftime(_ZEITFORM)
-
-
-def _zeit(text: str) -> datetime:
-    return datetime.strptime(text, _ZEITFORM).replace(tzinfo=UTC)
-
-
 def _abgelaufen(seit: str, jetzt: datetime) -> bool:
-    return jetzt - _zeit(seit) >= AUFBEWAHRUNG
+    return jetzt - zeitpunkt(seit) >= AUFBEWAHRUNG
 
 
-def _lesen(roh: bytes) -> tuple[dict[str, dict[str, Fund]], dict[str, int], dict[str, Any]]:
+def _lesen(roh: bytes) -> tuple[dict[str, dict[str, Fund]], dict[str, int], dict[str, Any], dict[str, Suchstand]]:
     """Inhalt der Datei; ``ValueError``, wenn Fassung oder Form nicht stimmen."""
     daten = json.loads(roh)
     _pruefe(isinstance(daten, dict) and daten.get("fassung") == FASSUNG, "Fassung")
@@ -270,13 +315,25 @@ def _lesen(roh: bytes) -> tuple[dict[str, dict[str, Fund]], dict[str, int], dict
     zaehler = laeufe.get("suchaufrufe")
     _pruefe(isinstance(zaehler, dict) and isinstance(zaehler.get("tag"), str) and isinstance(zaehler.get("zahl"), int),
             "suchaufrufe")
-    for feld in ("begonnen_am", "beendet_am"):
+    for feld in ("begonnen_am", "beendet_am", "gesperrt_bis"):
         _pruefe(feld in laeufe and isinstance(laeufe[feld], str | None), feld)
         if laeufe[feld] is not None:
-            _zeit(laeufe[feld])
+            zeitpunkt(laeufe[feld])
+    _pruefe(isinstance(laeufe.get("durchsucht"), int) and _texte(laeufe.get("hinweise")), "Ergebnis")
+    _pruefe(_zuordnung(daten.get("suchstaende"), dict), "suchstaende")
+    suchstaende = {marke: _suchstand(s) for marke, s in daten["suchstaende"].items()}
     _pruefe(_zuordnung(daten.get("funde"), dict), "funde")
     funde = {marke: {k: _fund(k, f) for k, f in je_marke.items()} for marke, je_marke in daten["funde"].items()}
-    return funde, nummern, laeufe
+    return funde, nummern, laeufe, suchstaende
+
+
+def _suchstand(daten: object) -> Suchstand:
+    stand = _aus(Suchstand, daten)
+    if stand.letzte_suche is not None:
+        zeitpunkt(stand.letzte_suche)
+    _pruefe(_texte(stand.ausgelassen) and all(
+        isinstance(paar, list) and [type(wert) for wert in paar] == [str, int] for paar in stand.saetze), "Suchsaetze")
+    return stand
 
 
 def _fund(kennung: str, daten: object) -> Fund:
@@ -290,7 +347,7 @@ def _fund(kennung: str, daten: object) -> Fund:
     _pruefe(fund.stand != UEBERNOMMEN or fund.uebernommen_am is not None, "Uebernahme")
     for zeit in (fund.gefunden_am, fund.uebernommen_am):
         if zeit is not None:
-            _zeit(zeit)
+            zeitpunkt(zeit)
     return fund
 
 
@@ -304,6 +361,10 @@ def _aus(klasse: type[_T], daten: object) -> _T:
 
 def _zuordnung(wert: object, typ: type) -> bool:
     return isinstance(wert, dict) and all(isinstance(w, typ) for w in wert.values())
+
+
+def _texte(wert: object) -> bool:
+    return isinstance(wert, list) and all(isinstance(w, str) for w in wert)
 
 
 def _pruefe(gilt: bool, was: str) -> None:

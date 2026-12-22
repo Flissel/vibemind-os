@@ -36,7 +36,7 @@ _DOPPELKLAMMER = re.compile(r"\\\[(?=\\\[)")
 class Stand:
     letzte_suche: datetime | None
     neue: int
-    saetze: list[tuple[str, int]]    # Suchsatz und Zahl seiner Kandidaten beim letzten Lauf
+    saetze: list[tuple[str, int]]    # Suchsatz und Zahl seiner passenden Treffer beim letzten Lauf
     ausgelassen: list[str]
     grund: str | None                # fester Satz des Dienstes zur letzten Suche, kein fremder Text
     offen: int                       # noch nicht beurteilte Funde
@@ -53,19 +53,35 @@ def seite_bauen(funde: list[Fund], stand: Stand, jetzt: datetime) -> str:
     return "\n\n".join(absaetze) + "\n"
 
 
+def einzeilig(text: str) -> str:
+    """Fremder Text als eine Zeile, ohne Steuer- und Richtungszeichen, halbe Zeichen und solche ohne Bedeutung."""
+    text = "".join(" " if z.isspace() else z for z in text
+                   if z.isspace() or z in _VERBINDER or unicodedata.category(z) not in _WEG)
+    return " ".join(text.split())
+
+
 def titel_sicher(titel: str) -> str:
     r"""Fremder Text als eine Zeile, die im Editor genau so zu lesen ist und nichts ausloest.
 
-    Steuer- und Richtungszeichen fallen weg, ebenso halbe Zeichen (einzelne Surrogate), an denen das Schreiben der
-    Datei scheiterte, und solche ohne vereinbarte Bedeutung. Leerraum wird ein Leerzeichen, Markdown-Zeichen bekommen
-    ein ``\``.
+    Was ``einzeilig`` streicht, faellt weg; an halben Zeichen (einzelnen Surrogaten) scheiterte das Schreiben der
+    Datei. Markdown-Zeichen bekommen ein ``\``.
     ``<`` wird ``&lt;``, weil der Editor HTML ausfuehrt. Zwischen zwei ``[`` kommt ein leerer Kommentar: Notizverweise
     ersetzt der Editor erst nach dem Aufloesen der ``\``, sonst wuerde aus ``[[Name]]`` trotzdem einer.
     """
-    text = "".join(" " if z.isspace() else z for z in titel
-                   if z.isspace() or z in _VERBINDER or unicodedata.category(z) not in _WEG)
-    text = _ENTWERTEN.sub(r"\\\g<0>", " ".join(text.split())).replace("<", "&lt;")
+    text = _ENTWERTEN.sub(r"\\\g<0>", einzeilig(titel)).replace("<", "&lt;")
     return _DOPPELKLAMMER.sub(r"\\[<!---->", _ZEILENANFANG.sub(r"\1\\", text))
+
+
+def adresse(kennung: str) -> str:
+    return f"https://www.youtube.com/watch?v={quote(kennung, safe='', errors='replace')}"
+
+
+def warnung(seit: datetime) -> str:
+    return f"Achtung: seit {_tag_und_zeit(seit)} keine Suche abgeschlossen."
+
+
+def menge(zahl: int, eins: str, viele: str) -> str:
+    return f"{zahl:,}".replace(",", ".") + f" {eins if zahl == 1 else viele}"
 
 
 # --- Abschnitte -----------------------------------------------------------------------------------------------
@@ -74,7 +90,7 @@ def _hinweise(stand: Stand, mit_grund: bool) -> list[str]:
     """Hoechstens ein Absatz ueber dem Kopf; ohne Vorschlaege steht der Grund stattdessen an deren Stelle."""
     zeilen = []
     if stand.warnung_seit:
-        zeilen.append(f"Achtung: seit {_tag_und_zeit(stand.warnung_seit)} keine Suche abgeschlossen.")
+        zeilen.append(warnung(stand.warnung_seit))
     if stand.grund and mit_grund:
         zeilen.append(titel_sicher(stand.grund))
     return ["\n".join(zeilen)] if zeilen else []
@@ -86,11 +102,11 @@ def _kopf(stand: Stand, jetzt: datetime) -> str:
         suche = ["Noch keine Suche gelaufen", naechste]
     else:
         suche = [f"Letzte Suche: {_berlin(stand.letzte_suche):%d.%m.%Y, %H:%M}",
-                 _menge(stand.neue, "neuer Fund", "neue Funde"),
-                 f"{_menge(len(stand.saetze), 'Thema', 'Themen')} durchsucht", naechste]
+                 menge(stand.neue, "neuer Fund", "neue Funde"),
+                 f"{menge(len(stand.saetze), 'Thema', 'Themen')} durchsucht", naechste]
     zeilen = ["Wird automatisch geschrieben, eigene Notizen hier gehen verloren.", " · ".join(suche)]
     if stand.offen:
-        zeilen.append(f"{_menge(stand.offen, 'Fund wartet', 'Funde warten')} noch auf Beurteilung.")
+        zeilen.append(f"{menge(stand.offen, 'Fund wartet', 'Funde warten')} noch auf Beurteilung.")
     return "\n".join([*zeilen, "Auswählen: im Chat „Nimm Nummer 12 als Vorbild“."])
 
 
@@ -105,7 +121,7 @@ def _eintrag(fund: Fund) -> str:
                          _zahl(v.kommentare, "Kommentar", "Kommentare"),
                          _zahl(v.abos, "Abonnent", "Abonnenten", davor="Kanal ")])
     absaetze += [_ansehen(v), "\n".join([
-        f"Kanal: {titel_sicher(v.kanal) or 'unbekannt'} · {_menge(v.sekunden, 'Sekunde', 'Sekunden')}"
+        f"Kanal: {titel_sicher(v.kanal) or 'unbekannt'} · {menge(v.sekunden, 'Sekunde', 'Sekunden')}"
         f" · veröffentlicht am {_tag(_zeit(v.veroeffentlicht))}",
         f"Von YouTube, Stand {_tag_und_zeit(_zeit(fund.abgerufen_am))}: {zahlen}",
         "Einschätzung von VibeMind (nach Titel und Beschreibung, Video nicht gesehen): " + titel_sicher(fund.grund),
@@ -115,10 +131,9 @@ def _eintrag(fund: Fund) -> str:
 
 def _ansehen(v: Video) -> str:
     """Einbettungsblock nach ``EmbedBlockSchema`` (packages/shared/src/blocks.ts), sonst ein Verweis."""
-    adresse = f"https://www.youtube.com/watch?v={quote(v.id, safe='', errors='replace')}"
     if not v.einbettbar:
-        return f"[Video bei YouTube ansehen]({adresse})"
-    return f"```embed\n{json.dumps({'provider': 'youtube', 'url': adresse})}\n```"
+        return f"[Video bei YouTube ansehen]({adresse(v.id)})"
+    return f"```embed\n{json.dumps({'provider': 'youtube', 'url': adresse(v.id)})}\n```"
 
 
 def _leer(stand: Stand) -> str:
@@ -132,7 +147,7 @@ def _leer(stand: Stand) -> str:
 def _suchsaetze(stand: Stand) -> list[str]:
     absaetze = []
     if stand.saetze:
-        absaetze.append("\n".join(["| Suchsatz | Kandidaten beim letzten Lauf |", "| --- | --- |",
+        absaetze.append("\n".join(["| Suchsatz | Passende Treffer beim letzten Lauf |", "| --- | --- |",
                                    *(f"| {titel_sicher(satz)} | {zahl} |" for satz, zahl in stand.saetze)]))
     if stand.ausgelassen:
         absaetze += [f"Ausgelassen (höchstens {SAETZE_MAX} Suchsätze mit je {SATZ_MAX} Zeichen):",
@@ -153,12 +168,8 @@ def _naechstes_ende(letzte: datetime | None, jetzt: datetime) -> datetime:
     return next(e for e in enden if e > jetzt and (letzte is None or letzte < e - FENSTER))
 
 
-def _menge(zahl: int, eins: str, viele: str) -> str:
-    return f"{zahl:,}".replace(",", ".") + f" {eins if zahl == 1 else viele}"
-
-
 def _zahl(zahl: int | None, eins: str, viele: str, davor: str = "") -> str:
-    return f"{viele} verborgen" if zahl is None else davor + _menge(zahl, eins, viele)
+    return f"{viele} verborgen" if zahl is None else davor + menge(zahl, eins, viele)
 
 
 def _zeit(text: str) -> datetime:

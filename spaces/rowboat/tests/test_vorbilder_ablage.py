@@ -18,7 +18,8 @@ sys.path.insert(0, str(ORDNER))
 
 import vorbilder_ablage  # noqa: E402
 from vorbilder_ablage import (  # noqa: E402
-    ABGELEHNT, AUSGEWAEHLT, OFFEN, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Ablage, AblageFehler, brauchbar, reihum)
+    ABGELEHNT, AUSGEWAEHLT, OFFEN, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Ablage, AblageFehler, Suchstand,
+    brauchbar, reihum)
 from vorbilder_themen import Suchsatz  # noqa: E402
 from vorbilder_youtube import Video  # noqa: E402
 
@@ -227,6 +228,30 @@ def test_aelteste_zuerst(ablage: Ablage):
     assert ablage.aelteste_zuerst([spaet, nie[0], frueh, nie[1]]) == [*nie, frueh, spaet]
 
 
+# --- Sperre und Auffrischen ------------------------------------------------------------------------------------
+
+def test_sperre(ablage: Ablage):
+    assert not ablage.gesperrt(JETZT)
+    ablage.sperren(JETZT + timedelta(minutes=30))
+    assert ablage.gesperrt(JETZT + timedelta(minutes=29, seconds=59))
+    assert not ablage.gesperrt(JETZT + timedelta(minutes=30))
+
+
+def test_auffrischen_alle_mit_video(ablage: Ablage):
+    vorschlagen(ablage, "radhaus", "bleibt", "weg", "privat")
+    ablage.nimm_auf("radhaus", videos("offen", "abgelehnt"), JETZT)
+    ablage.urteilen("radhaus", "abgelehnt", False, "", JETZT)
+    ablage.nimm_auf("kaffeeeck", videos("bleibt"), JETZT)
+    ablage.auffrischen({"bleibt": video(id="bleibt", aufrufe=77_000), "offen": video(id="offen", aufrufe=88_000),
+                        "privat": video(id="privat", oeffentlich=False)}, JETZT + timedelta(hours=10))
+    funde = ablage.funde["radhaus"]
+    assert list(funde) == ["bleibt", "offen", "abgelehnt"]
+    alle = funde["bleibt"], funde["offen"], ablage.funde["kaffeeeck"]["bleibt"]
+    assert [(f.video.aufrufe, f.abgerufen_am) for f in alle] == [
+        (77_000, "2026-12-22T16:00:00Z"), (88_000, "2026-12-22T16:00:00Z"), (77_000, "2026-12-22T16:00:00Z")]
+    assert (funde["bleibt"].nummer, funde["bleibt"].gefunden_am) == (1, "2026-12-22T06:00:00Z")
+
+
 # --- Datei ----------------------------------------------------------------------------------------------------
 
 def test_fehlende_datei_beginnt_leer(tmp_path: Path):
@@ -249,11 +274,13 @@ def test_speichern_ersetzt_und_laedt_gleich(ablage: Ablage, tmp_path: Path, monk
     ablage.funde["kaffeeeck"]["a"].uebernommen_am = "2026-12-23T07:00:00Z"
     ablage.zaehle_suche("radhaus", Suchsatz(SATZ, "de"), JETZT)
     ablage.lauf_beenden(JETZT + timedelta(minutes=5))
-    ablage.laeufe["grund"] = "Eigenes Feld des Dienstes"
+    ablage.sperren(JETZT + timedelta(minutes=35))
+    ablage.laeufe.update(durchsucht=1, hinweise=["Zeit abgelaufen."])
+    ablage.suchstaende["radhaus"] = Suchstand("2026-12-22T06:00:00Z", 2, [[SATZ, 4]], ["zu lang"], "Grund.")
     ablage.speichern()
     neu = Ablage(datei)
     neu.laden()
-    assert (neu.funde, neu.laeufe, neu.nummern) == (ablage.funde, ablage.laeufe, ablage.nummern)
+    assert neu.als_daten() == ablage.als_daten() and neu.funde == ablage.funde
     assert neu.laeufe["begonnen_am"] == "2026-12-22T06:00:00Z"
     assert neu.laeufe["beendet_am"] == "2026-12-22T06:05:00Z"
     assert [p.name for p in tmp_path.iterdir()] == ["zustand.json"] and rechte == [0o600]
@@ -263,6 +290,7 @@ def _daten() -> dict:
     """Kleinste gueltige Datei mit einem offenen Fund."""
     a = Ablage(Path("ungenutzt"))
     a.nimm_auf("radhaus", videos("a"), JETZT)
+    a.suchstand("radhaus").saetze = [[SATZ, 1]]
     return a.als_daten()
 
 
@@ -290,6 +318,13 @@ def _ohne(teil: dict, feld: str) -> None:
     lambda d: d["laeufe"].update(begonnen_am="gestern"),
     lambda d: d["laeufe"].update(gesucht={"radhaus": []}),
     lambda d: d["laeufe"].update(suchaufrufe={}),
+    lambda d: d["laeufe"].update(gesperrt_bis="gleich"),
+    lambda d: d["laeufe"].update(durchsucht="2"),
+    lambda d: d["laeufe"].update(hinweise=[1]),
+    lambda d: _ohne(d, "suchstaende"),
+    lambda d: d["suchstaende"]["radhaus"].update(letzte_suche="gestern"),
+    lambda d: d["suchstaende"]["radhaus"].update(saetze=[[SATZ]]),
+    lambda d: d["suchstaende"]["radhaus"].update(ausgelassen=[None]),
 ])
 def test_falsche_form_gilt_als_beschaedigt(tmp_path: Path, verderben):
     datei = tmp_path / "zustand.json"
@@ -310,7 +345,7 @@ def test_beschaedigt(tmp_path: Path, roh: bytes):
     geaendert = datetime(2026, 12, 21, 16, 5, 9, tzinfo=UTC).timestamp()
     os.utime(datei, (geaendert, geaendert))
     a = Ablage(datei)
-    with pytest.raises(AblageFehler, match="beschädigt"):
+    with pytest.raises(AblageFehler, match="^Die Datenablage ist beschädigt und wurde beiseitegelegt.$"):
         a.laden()
     for versuch in (a.speichern, a.laden):           # auch der naechste Aufruf beginnt nicht still von vorn
         with pytest.raises(AblageFehler):
@@ -323,7 +358,7 @@ def test_nach_schaden_beginnt_auch_ein_neustart_nicht_leer(tmp_path: Path):
     beiseite = tmp_path / "zustand.json.beschaedigt-20261221-160509"
     beiseite.write_text("kaputt", "utf-8")
     a = Ablage(tmp_path / "zustand.json")
-    with pytest.raises(AblageFehler, match="beschädigt"):
+    with pytest.raises(AblageFehler, match="^Die Datenablage ist beschädigt und wurde beiseitegelegt.$"):
         a.laden()
     with pytest.raises(AblageFehler):
         a.speichern()

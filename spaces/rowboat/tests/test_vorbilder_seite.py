@@ -272,7 +272,7 @@ def test_suchsaetze_unten():
     assert s.index("## Nr. 1 ") < s.index("## Suchsätze")
     assert s.endswith(r"""## Suchsätze
 
-| Suchsatz | Kandidaten beim letzten Lauf |
+| Suchsatz | Passende Treffer beim letzten Lauf |
 | --- | --- |
 | Rad \| Winter | 4 |
 | Kette pflegen | 0 |
