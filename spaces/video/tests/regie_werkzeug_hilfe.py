@@ -1,18 +1,25 @@
 """Testhilfe (kein Test): ein Lauf der Video-Regie in einem Arbeitsordner unter ``tmp_path``, auf Wunsch vorbereitet,
-und Konzept, Gliederung und Szenen, wie das Modell sie abgibt.
+Konzept, Gliederung und Szenen, wie das Modell sie abgibt, und Bauteile, die nichts sprechen und nichts rendern.
 
 Nur fuer Tests; kein Produktmodul importiert diese Datei.
 """
 from __future__ import annotations
 
 import copy
+import dataclasses
+import shutil
+import wave
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
+from spaces.marketing.workers.video_stimme import Gesprochen, Tageszaehler
+from spaces.video.regie.werkzeuge.bauen import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Auftragsdaten, Lauf
+from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorbereiten
 
 MANDANT = "firma-a"
@@ -110,3 +117,87 @@ def gliederung_text(bildarten: list[str] | None = None, **felder: Any) -> dict[s
     stufen = [{"name": stufe["name"], "szenen": [szene | {"quellen": ["auftrag"]} for szene in stufe["szenen"]]}
               for stufe in konzept["stufen"]]
     return {"titel": "Die Übergabe", "hook": konzept["hook"], "stufen": stufen, "fehlt": []} | felder
+
+
+# --- Bauen ---------------------------------------------------------------------------------------
+
+
+def bis_bauen(lauf: Lauf, szenen: int = 8) -> Lauf:
+    """Konzept und alle Szenen angenommen (ohne Skill, eigenes Konzept): Als Naechstes wird gebaut."""
+    konzept_abgeben(lauf, konzept_text(["slide"] * szenen))
+    for ab in range(1, szenen + 1, SZENEN_JE_ABGABE):
+        antwort = szenen_abgeben(lauf, [szene_text(nr) for nr in range(ab, min(ab + SZENEN_JE_ABGABE, szenen + 1))])
+        assert antwort["abgelehnt"] == {}
+    assert lauf.schritt() == "bauen"
+    return lauf
+
+
+def ton_dauer(pfad: Path) -> float:
+    with wave.open(str(pfad), "rb") as ton:
+        return ton.getnframes() / ton.getframerate()
+
+
+@dataclasses.dataclass
+class BauteileAttrappe:
+    """Alle Bauteile ohne Netz, HyperFrames und ffmpeg; ``aufrufe`` haelt je Aufruf ``(Bauteil, *Argumente)``.
+
+    ``rendern`` merkt sich die Seite und alle Dateien daneben (``seiten``), ein Clip ist die Tonspur selbst, damit
+    ``pruefen`` seine Laenge kennt. Die Uhr steht und geht nur in ``schlafen`` weiter."""
+
+    ordner: Path
+    engine: str = "elevenlabs"
+    render_fehler: Exception | None = None
+    sprech_fehler: Exception | None = None
+    werkbank: dict | None = None
+    speicher: int = 8 * 1024 ** 3
+    bereit: bool = True
+    uhr: datetime = datetime(2026, 12, 22, 18, 0)
+    aufrufe: list[tuple] = dataclasses.field(default_factory=list)
+    seiten: list[dict[str, bytes]] = dataclasses.field(default_factory=list)
+
+    def bauteile(self) -> Bauteile:
+        return Bauteile(sprechen=self._sprechen, rendern=self._rendern, normalisieren=self._normalisieren,
+                        pruefen=lambda pfad: {"dauer_s": ton_dauer(pfad)}, zusammenfuegen=self._zusammenfuegen,
+                        standbild=self._standbild, zaehler=Tageszaehler(self.ordner), werkbank=lambda: self.werkbank,
+                        speicher_frei=lambda: self.speicher, schlafen=self._schlafen, jetzt=lambda: self.uhr,
+                        stimme_bereit=lambda: self.bereit)
+
+    def von(self, name: str) -> list[tuple]:
+        return [aufruf[1:] for aufruf in self.aufrufe if aufruf[0] == name]
+
+    def _sprechen(self, text: str, stimme: str, ordner: Path, *, aussprache: dict | None = None) -> Gesprochen:
+        self.aufrufe.append(("sprechen", text, stimme, aussprache))
+        if self.sprech_fehler is not None:
+            raise self.sprech_fehler
+        return dataclasses.replace(stille_sprechen(text, ordner), engine=self.engine)
+
+    def _rendern(self, komposition: Path, roh: Path) -> None:
+        self.aufrufe.append(("rendern", komposition))
+        daneben = komposition.parent
+        self.seiten.append({datei.relative_to(daneben).as_posix(): datei.read_bytes()
+                            for datei in sorted(daneben.rglob("*")) if datei.is_file()})
+        if self.render_fehler is not None:
+            raise self.render_fehler
+        roh.write_bytes(b"roh")
+
+    def _normalisieren(self, roh: Path, ziel: Path, ton: Path) -> None:
+        self.aufrufe.append(("normalisieren", ziel))
+        assert roh.read_bytes() == b"roh"
+        shutil.copyfile(ton, ziel)
+
+    def _zusammenfuegen(self, clips: list[Path], ziel: Path, musik: Path | None, stumm: bool) -> None:
+        self.aufrufe.append(("zusammenfuegen", clips, ziel, musik, stumm))
+        with wave.open(str(ziel), "wb") as video:
+            for i, clip in enumerate(clips):
+                with wave.open(str(clip), "rb") as teil:
+                    if i == 0:
+                        video.setparams(teil.getparams())
+                    video.writeframes(teil.readframes(teil.getnframes()))
+
+    def _standbild(self, clip: Path, sekunde: float, ziel: Path) -> None:
+        self.aufrufe.append(("standbild", clip, sekunde, ziel))
+        ziel.write_bytes(b"bild")
+
+    def _schlafen(self, sekunden: float) -> None:
+        self.aufrufe.append(("schlafen", sekunden))
+        self.uhr += timedelta(seconds=sekunden)
