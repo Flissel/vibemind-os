@@ -263,6 +263,13 @@ def test_einstellung_handeln(tmp_path):
         d.write_text(inhalt, encoding="utf-8"); assert einstellung_handeln(d) is soll, inhalt
 
 
+# Schlusswelle E3: Die Frist von ``fragen_im_prozess`` zählt ab ``Popen``, also samt Start des Python-Kindes. Bei
+# fast vollem Speicher dauerte dieser Start länger als die früheren 2 s, und ein richtig antwortendes Kind ergab
+# ``keine_antwort``. Tests, die NICHT die Frist prüfen, geben dem Kind darum reichlich Zeit; nur der Fristtest bleibt
+# knapp und prüft weiter, dass ein hängendes Kind nach der Frist beendet wird.
+GROSSZUEGIG_S = 30.0
+
+
 @pytest.mark.parametrize("skript, soll", [
     ("import sys; sys.stdin.readline(); print('erlauben')", "erlauben"),
     ("import sys; sys.stdin.readline(); print('erlauben_15')", "erlauben_15"),
@@ -270,13 +277,26 @@ def test_einstellung_handeln(tmp_path):
     ("print('vielleicht')", "keine_antwort"),
     ("print('erlauben'); raise SystemExit(1)", "keine_antwort"),
     ("raise RuntimeError('x')", "keine_antwort"),
-    ("import time; time.sleep(60)", "keine_antwort"),
 ])
 def test_fragen_im_prozess(skript, soll):
     a = Anfrage("z", ("snapshot",), (), False, True)
+    assert fragen_im_prozess(a, befehl=[sys.executable, "-c", skript], frist_s=GROSSZUEGIG_S) == soll
+
+
+def test_fragen_im_prozess_frist_beendet_haengendes_kind():
+    a = Anfrage("z", ("snapshot",), (), False, True)
     start = time.monotonic()
-    assert fragen_im_prozess(a, befehl=[sys.executable, "-c", skript], frist_s=2.0, nachlauf_s=0.0) == soll
+    assert fragen_im_prozess(a, befehl=[sys.executable, "-c", "import time; time.sleep(60)"], frist_s=2.0,
+                             nachlauf_s=0.0) == "keine_antwort"
     assert time.monotonic() - start < 8
+
+
+def test_fragen_im_prozess_frist_zaehlt_den_start_des_kindes_mit():
+    """Belegt die Ursache: ist die Frist kürzer als der Start des Kindes, gilt auch eine richtige Antwort nicht."""
+    a = Anfrage("z", ("snapshot",), (), False, True)
+    skript = "import sys; sys.stdin.readline(); print('erlauben')"
+    assert fragen_im_prozess(a, befehl=[sys.executable, "-c", skript], frist_s=0.001, nachlauf_s=0.0) == \
+        "keine_antwort"
 
 
 def test_fragen_im_prozess_uebergibt_die_anfrage(tmp_path):
@@ -284,10 +304,22 @@ def test_fragen_im_prozess_uebergibt_die_anfrage(tmp_path):
     skript = (f"import sys, pathlib; pathlib.Path({str(ziel)!r}).write_text(sys.stdin.readline(), encoding='utf-8'); "
               f"print('ablehnen')")
     fragen_im_prozess(Anfrage("Titel", ("goto https://example.org",), ("example.org",), True, False),
-                      befehl=[sys.executable, "-c", skript], frist_s=3.0)
+                      befehl=[sys.executable, "-c", skript], frist_s=GROSSZUEGIG_S)
     assert json.loads(ziel.read_text(encoding="utf-8")) == {"zweck": "Titel", "befehle": ["goto https://example.org"],
                                                             "ziele": ["example.org"], "mit_dauer": True,
-                                                            "tab_unbekannt": False, "frist_s": 3.0}
+                                                            "tab_unbekannt": False, "frist_s": GROSSZUEGIG_S}
+
+
+def test_fragen_im_prozess_vorgabe_frist_ist_die_konstante(tmp_path):
+    """Schlusswelle A: das Fenster bekommt ``FENSTER_FRIST_S`` (30 s) als Frist; sein Fristende folgt ihr."""
+    import pcb_erlaubnis
+
+    ziel = tmp_path / "anfrage.json"
+    skript = (f"import sys, pathlib; pathlib.Path({str(ziel)!r}).write_text(sys.stdin.readline(), encoding='utf-8'); "
+              f"print('ablehnen')")
+    fragen_im_prozess(Anfrage("z", ("snapshot",), (), False, True), befehl=[sys.executable, "-c", skript])
+    assert pcb_erlaubnis.FENSTER_FRIST_S == 30.0
+    assert json.loads(ziel.read_text(encoding="utf-8"))["frist_s"] == 30.0
 
 
 def test_fragen_im_prozess_ohne_startbaren_befehl(tmp_path):
@@ -306,9 +338,13 @@ def test_fragen_im_prozess_beendet_kind_und_enkel_nach_frist(tmp_path):
     a = Anfrage("z", ("snapshot",), (), False, True)
     assert fragen_im_prozess(a, befehl=[sys.executable, "-c", skript], frist_s=2.0, nachlauf_s=0.0) == "keine_antwort"
     for pid in pids.read_text(encoding="utf-8").split():
-        liste = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True,
-                               text=True, check=False, timeout=30).stdout
-        assert f'"{pid}"' not in liste
+        # Als Bytes lesen: die Ausgabe von tasklist hat je nach System eine andere Kodierung. Erst Exit-Code 0 und
+        # eine Ausgabe (bei keinem Treffer eine Info-Zeile) machen „PID fehlt in der Liste“ zu „Prozess ist weg“.
+        ergebnis = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True,
+                                  check=False, timeout=30)
+        assert ergebnis.returncode == 0
+        liste = ergebnis.stdout.decode("utf-8", errors="replace")
+        assert liste.strip() and f'"{pid}"' not in liste
 
 
 def test_fenster_text():
@@ -407,6 +443,121 @@ def test_fenster_prueft_tab_unbekannt(wert, gut):
 def test_knoepfe_frei():
     assert [pcb_fenster.knoepfe_frei(s, e) for s, e in [(False, False), (True, False), (False, True), (True, True)]] \
         == [False, False, False, True]
+
+
+# --- Schlusswelle E1: Tk-Start wird wiederholt, die Zeit dafür geht von der Frist ab (ohne echtes Fenster) -------
+
+class FalscheWurzel:
+    """Steht für ``tk.Tk()``: merkt sich ``after``; ``mainloop`` entscheidet sofort mit ``ablehnen``."""
+
+    def __init__(self) -> None:
+        self.nach: list[tuple[int, object]] = []
+        self.zerstoert = False
+        self.fenster = None
+
+    def after(self, ms: int, fn) -> None:
+        self.nach.append((ms, fn))
+
+    def attributes(self, *a) -> None:
+        pass
+
+    def lift(self) -> None:
+        pass
+
+    def focus_force(self) -> None:
+        pass
+
+    def mainloop(self) -> None:
+        self.fenster.antwort = "ablehnen"
+
+    def destroy(self) -> None:
+        self.zerstoert = True
+
+
+class FalschesFenster:
+    def __init__(self, wurzel: FalscheWurzel) -> None:
+        self.antwort = None
+        self.ablehnen = type("Knopf", (), {"focus_set": lambda self: None})()
+        wurzel.fenster = self
+
+    def sperre_vorbei(self) -> None:
+        pass
+
+    def frist_abgelaufen(self) -> None:
+        self.antwort = "keine_antwort"
+
+
+class TkMitFehlern:
+    """Wirft beim Anlegen ``fehler_zahl``-mal ``TclError`` und stellt dabei die Uhr um ``je_s`` vor."""
+
+    def __init__(self, fehler_zahl: int, uhr: Uhr, je_s: float = 0.5) -> None:
+        self.fehler_zahl, self.uhr, self.je_s = fehler_zahl, uhr, je_s
+        self.versuche = 0
+        self.wurzeln: list[FalscheWurzel] = []
+
+    def __call__(self) -> FalscheWurzel:
+        import tkinter
+
+        self.versuche += 1
+        self.uhr.t += self.je_s
+        if self.versuche <= self.fehler_zahl:
+            raise tkinter.TclError('invalid command name "tcl_findLibrary"')
+        w = FalscheWurzel()
+        self.wurzeln.append(w)
+        return w
+
+
+@pytest.fixture
+def falsches_fenster(monkeypatch):
+    pytest.importorskip("tkinter")
+    gebaut: list[FalscheWurzel] = []
+
+    def bauen(wurzel, anfrage):
+        gebaut.append(wurzel)
+        return FalschesFenster(wurzel)
+
+    monkeypatch.setattr(pcb_fenster, "fenster_bauen", bauen)
+    return gebaut
+
+
+def test_fenster_tk_start_zweimal_tclerror_dann_fenster(falsches_fenster):
+    uhr = Uhr(0.0); pausen: list[float] = []
+    tk = TkMitFehlern(2, uhr)
+    antwort = pcb_fenster._fragen(A("snapshot") | {"frist_s": 30.0}, tk_klasse=tk, schlafen=pausen.append, uhr=uhr)
+    assert antwort == "ablehnen" and tk.versuche == 3 and pausen == [0.3, 0.3]
+    assert falsches_fenster == tk.wurzeln
+    # 1,5 s gingen beim Anlegen verloren: das Fenster wartet nur noch 28,5 s.
+    assert [ms for ms, _ in tk.wurzeln[0].nach] == [pcb_fenster.SPERRE_MS, 28_500]
+
+
+def test_fenster_tk_start_hoechstens_drei_wiederholungen(falsches_fenster):
+    import tkinter
+
+    uhr = Uhr(0.0); pausen: list[float] = []
+    tk = TkMitFehlern(99, uhr, je_s=0.0)
+    with pytest.raises(tkinter.TclError):
+        pcb_fenster._fragen(A("snapshot"), tk_klasse=tk, schlafen=pausen.append, uhr=uhr)
+    assert tk.versuche == 4 and pausen == [0.3, 0.3, 0.3] and falsches_fenster == []
+
+
+def test_fenster_tk_start_frist_verbraucht_kein_fenster(falsches_fenster):
+    uhr = Uhr(0.0)
+    tk = TkMitFehlern(1, uhr, je_s=1.5)
+    with pytest.raises(RuntimeError):
+        pcb_fenster._fragen(A("snapshot") | {"frist_s": 2.0}, tk_klasse=tk, schlafen=lambda s: None, uhr=uhr)
+    assert falsches_fenster == [] and tk.wurzeln[0].zerstoert is True
+
+
+def test_fenster_tk_andere_fehler_nicht_wiederholt(falsches_fenster):
+    aufrufe: list[int] = []
+
+    def kaputt():
+        aufrufe.append(1)
+        raise ValueError("x")
+
+    with pytest.raises(ValueError):
+        pcb_fenster._fragen(A("snapshot"), tk_klasse=kaputt, schlafen=lambda s: None, uhr=Uhr(0.0))
+    assert aufrufe == [1]
 
 
 # --- Das echte Fenster, gebaut auf einer zurückgezogenen Wurzel (nie sichtbar, kein mainloop) -------------------

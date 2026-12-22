@@ -17,12 +17,15 @@ from __future__ import annotations
 import json
 import math
 import sys
-from typing import Any
+import time
+from typing import Any, Callable
 
 from pcb_befehle import KLASSEN
 
 TITEL = "Rowboat möchte deinen Chrome benutzen"
 SPERRE_MS = 1000
+TK_WIEDERHOLUNGEN = 3
+TK_PAUSE_S = 0.3
 MAX_ZIELE = 8
 MAX_ZIEL_ZEICHEN = 100
 _MAX_EINGABE_BYTES = 1_000_000
@@ -272,11 +275,38 @@ def fenster_bauen(wurzel: Any, anfrage: dict[str, Any]) -> Fenster:
     return Fenster(wurzel, anfrage)
 
 
-def _fragen(anfrage: dict[str, Any]) -> str:
-    """Zeigt das Fenster und wartet auf die Antwort; Schließen heißt ``ablehnen``, Fristende ``keine_antwort``."""
+def _wurzel_anlegen(tk_klasse: Callable[[], Any], fehler: type[BaseException], *,
+                    schlafen: Callable[[float], None], uhr: Callable[[], float]) -> tuple[Any, float]:
+    """Legt die Tk-Wurzel an; scheitert das mit ``fehler``, bis zu ``TK_WIEDERHOLUNGEN``-mal nach ``TK_PAUSE_S``.
+
+    Tk scheitert unter Windows selten beim Laden seiner Skripte („invalid command name tcl_findLibrary“). Wiederholt
+    wird nur das Anlegen, nie etwas, nachdem ein Fenster gezeigt wurde. Gibt (Wurzel, verbrauchte Sekunden) zurück.
+    """
+    start = uhr()
+    for versuch in range(TK_WIEDERHOLUNGEN + 1):
+        try:
+            return tk_klasse(), uhr() - start
+        except fehler:
+            if versuch == TK_WIEDERHOLUNGEN:
+                raise
+            schlafen(TK_PAUSE_S)
+    raise AssertionError("unerreichbar")  # pragma: no cover
+
+
+def _fragen(anfrage: dict[str, Any], *, tk_klasse: Callable[[], Any] | None = None,
+            schlafen: Callable[[float], None] = time.sleep, uhr: Callable[[], float] = time.monotonic) -> str:
+    """Zeigt das Fenster und wartet auf die Antwort; Schließen heißt ``ablehnen``, Fristende ``keine_antwort``.
+
+    Die Zeit, die das Anlegen der Wurzel gebraucht hat, geht von ``frist_s`` ab: so lebt das Fenster nie länger, als
+    der Elternprozess wartet (``frist_s`` + Nachlauf). Ist die Frist dabei schon verbraucht, entsteht kein Fenster.
+    """
     import tkinter as tk
 
-    wurzel = tk.Tk()
+    wurzel, verbraucht = _wurzel_anlegen(tk_klasse or tk.Tk, tk.TclError, schlafen=schlafen, uhr=uhr)
+    frist_ms = int((anfrage["frist_s"] - verbraucht) * 1000)
+    if frist_ms <= 0:
+        wurzel.destroy()
+        raise RuntimeError("frist")
     try:
         fenster = fenster_bauen(wurzel, anfrage)
     except BaseException:
@@ -284,7 +314,7 @@ def _fragen(anfrage: dict[str, Any]) -> str:
         raise
     wurzel.attributes("-topmost", True)
     wurzel.after(SPERRE_MS, fenster.sperre_vorbei)
-    wurzel.after(max(1, int(anfrage["frist_s"] * 1000)), fenster.frist_abgelaufen)
+    wurzel.after(frist_ms, fenster.frist_abgelaufen)
     wurzel.lift()
     wurzel.focus_force()
     fenster.ablehnen.focus_set()
