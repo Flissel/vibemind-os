@@ -157,8 +157,10 @@ Grenzen (ein Programm prüft sie, je Feld höchstens ein Satz):
 - Der ganze Datenblock bleibt unter der Grenze der App (20.000 Zeichen).
 
 Die Seite zeichnet aus dem Datenblock: Kopf (Thema, Länge, Bauanleitung als Knopf zur Notiz), Tabelle der Abschnitte,
-darunter eine Zeile „<n> Clip-Stellen. Jeder Clip wird erst nach deinem Ja mit Preis bestellt.“ Die Texte der Abschnitte
-stehen als sichtbarer Text auf der Seite (die Suche der App liest nur sichtbaren Text, nicht den Schlüssel `kurzvideo`).
+darunter eine Zeile „<n> Clip-Stellen. Jeder Clip wird erst nach deinem Ja mit Preis bestellt.“ Die Tabelle wird
+aus dem Datenblock gezeichnet und steht nicht ein zweites Mal im HTML, damit Seite und Auftrag nicht auseinanderlaufen.
+Fest im HTML stehen nur der Titel und ein Absatz mit Thema und Kernaussage; das ist, was die Suche der App findet (sie
+liest sichtbaren Text, nicht den Schlüssel `kurzvideo`).
 
 ### Prüfprogramm
 
