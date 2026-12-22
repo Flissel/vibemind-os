@@ -104,6 +104,9 @@ BLENDE_SATZ_BILDER = 10
 BLENDE_INNEN_BILDER = 7
 TAKT_FPS = 30
 BEWEGUNGEN = {"rein": (1.00, 1.14), "raus": (1.17, 1.04), "nah": (1.24, 1.32)}
+# z-index des ersten Schritts im Takt, jeder weitere eins hoeher: so liegt der einblendende Schritt ueber dem davor,
+# und alle liegen wie der Vollschritt (vollbild.css, 7) ueber dem Rahmen (6); die Ebene der Untertitel darueber.
+TAKT_Z_SCHRITT = 7
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
 FIGUREN_ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "figuren"
@@ -1013,8 +1016,9 @@ def _figur(klasse: str) -> str:
             '<img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt=""></div></div>')
 
 
-def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = False) -> str:
-    """HTML einer Folie; `figur` sagt, ob es eine Figur gibt (Erklaer-Rahmen mit vorhandenen Mundbildern)."""
+def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = False, takt: bool = False) -> str:
+    """HTML einer Folie; `figur` sagt, ob es eine Figur gibt (Erklaer-Rahmen mit vorhandenen Mundbildern). Im `takt`
+    zeigen Bild- und Clip-Szene nur Bild bzw. Clip: Schlagwort und Untertitel stehen dann in der Ebene darueber."""
     f, v = p.felder, p.vorlage
     k = f"{_dichte(v, f, variante, modus):.2f}"
     hoch = _hochkant(modus)
@@ -1103,6 +1107,8 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
         name = f.get("bild_name")
         bild = (f'<img class="vollbild" src="{_e(name)}" alt="">'
                 if isinstance(name, str) and _BILD_NAME.fullmatch(name) else "")
+        if takt:                  # kein Schleier, kein Schlagwort, keine Unterzeile (video_untertitel.ebene)
+            return f'<div class="bildszene">{bild}</div>'
         unter = f.get("unterzeile")
         zeile = (f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>'
                  if isinstance(unter, str) and unter.strip() else "")
@@ -1114,9 +1120,13 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
         # gebracht und stumm); er laeuft in Szenenzeit mit dem Schritt (eigene data-start/data-duration) und faehrt
         # nicht heran. Ohne schlichten Dateinamen kein <video>, ohne Schlagwort und Unterzeile kein Balken.
         name = f.get("clip_name")
+        # im Takt liegt der Schritt auf Spur 1 oder 4, sein Video darum auf 3 oder 5
+        spur = 5 if takt and p.spur == 1 else 3
         clip = (f'<video class="vollclip" muted playsinline src="{_e(name)}" data-start="{p.start_s:.3f}" '
-                f'data-duration="{p.dauer_s:.3f}" data-track-index="3"></video>'
+                f'data-duration="{p.dauer_s:.3f}" data-track-index="{spur}"></video>'
                 if isinstance(name, str) and _CLIP_NAME.fullmatch(name) else "")
+        if takt:                  # kein Balken (video_untertitel.ebene)
+            return _fuellen(_baustein("clipszene.html"), {"clip": clip, "balken": ""})
         wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
         unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
         balken = ""
@@ -1224,8 +1234,14 @@ def layout_variante(szene: dict) -> int:
     return (int(szene.get("nr") or 1) - 1 + int(szene.get("variante") or 0)) % VARIANTEN
 
 
+def _im_takt(szene: dict, saetze: object) -> bool:
+    """Takt nur hochkant und nur mit einer nicht leeren Liste von Saetzen, die alle Wort-Zeiten tragen."""
+    return (format_von(szene) == "hoch" and isinstance(saetze, list) and bool(saetze)
+            and all(getattr(s, "worte", None) for s in saetze))
+
+
 def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, dauer_s: float,
-                erklaer: dict | None = None, mund_css: str = "") -> str:
+                erklaer: dict | None = None, mund_css: str = "", saetze: list[Satz] | None = None) -> str:
     """Komplettes HTML der Szene (siehe README der video_werkbank fuer das Schema). `ton_datei` steht relativ zur
     HTML-Datei; Schriften unter `schriften/` und das Logo (`logo_name`) liegen ebenfalls daneben.
 
@@ -1251,12 +1267,21 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     hoch.css); ohne ihn ist das HTML einer Szene ohne `format` byte-gleich zu dem vor der Mischform. Ein
     avatar-Schritt traegt die grosse Figur nur mit `erklaer` und vorhandener Figur (`figur_dateien`). Ein
     clipszene-Schritt zeigt den Clip `clip_name` (schlichter Dateiname neben der HTML-Datei) als stummes <video> mit
-    Start und Dauer des Schritts in Szenenzeit, ohne Zoom."""
+    Start und Dauer des Schritts in Szenenzeit, ohne Zoom.
+
+    Im Takt (hochkant und `saetze` mit Wort-Zeiten, `_im_takt`; der Plan kommt dann aus zeitplan(takt=True)) liegen
+    die Schritte auf zwei Spuren (Spur 1 und 4, das Video der Clip-Szene auf 3 und 5), spaetere ueber frueheren
+    (z-index ab TAKT_Z_SCHRITT), ein Schritt mit Blende blendet weich ein (einblenden, --blende), die Bildszene faehrt
+    (fahrt, --von, --bis) statt zu zoomen, Bild- und Clip-Szene zeigen weder Balken noch Schlagwort noch Unterzeile,
+    `uebergang` "blende" wird uebergangen, und ueber allen Schritten liegt die Ebene aus video_untertitel.ebene
+    (Untertitel Wort fuer Wort, Einblendungen der Schlagworte) mit takt.css nach hoch.css. Folien sehen aus wie sonst.
+    Ohne Takt ist das HTML byte-gleich zu dem ohne `saetze`."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
         plan[0] = Schritt("titel", _als_titel(plan[0].felder), plan[0].start_s, plan[0].dauer_s, [])
     hoch = format_von(szene) == "hoch"
+    takt = _im_takt(szene, saetze)
     variante = 0 if hoch else layout_variante(szene)       # hochkant ist kein Platz fuer Akzentflaeche oder Rahmen
     akzent = _farbe(marke.get("akzent")) or _farbe(VORGABE_AKZENT)
     schriften, schrift_variablen = _schriften_css(marke)
@@ -1301,6 +1326,9 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         zoom = (f' class="bewegung zoom" style="--zoom-dauer:{p.dauer_s:.2f}s"'
                 if p.vorlage != "clipszene" and (p.vorlage in ("bildschirm", "bildszene") or _steht_still(p))
                 else ' class="bewegung"')
+        if takt and p.vorlage == "bildszene" and p.fahrt is not None:     # Kamerafahrt statt Zoom
+            zoom = (f' class="bewegung fahrt" style="--von:{p.fahrt[0]:.3f}; --bis:{p.fahrt[1]:.3f}; '
+                    f'--fahrt-dauer:{p.dauer_s:.3f}s"')
         mehr = p.felder.get("mehr") if p.vorlage != "ausgaenge" else None
         karte = (f'<div class="mehr"><span>Mehr dazu im Video</span><b>{_e(mehr)}</b></div>'
                  if isinstance(mehr, str) and mehr.strip() else "")
@@ -1309,11 +1337,21 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         mit_bild = (" mit-bild mit-mehr" if karte else " mit-bild") if bilder else ""   # Karte oben rechts: Bild darunter
         platz = "gross" if bilder and not hoch else modus      # hochkant bleibt der eigene Platz, auch mit Bildern
         ecke = f'<img class="ecklogo" src="{_e(eck)}" alt="">' if voll and eck else ""
+        spur, takt_klasse, takt_stil = "1", "", ""
+        if takt:
+            # zwei Spuren; spaetere Schritte liegen ueber frueheren, auch ueber dem Rahmen (TAKT_Z_SCHRITT)
+            spur = "4" if p.spur == 1 else "1"
+            takt_stil = f' style="z-index:{TAKT_Z_SCHRITT + i}'
+            if p.blende_s > 0:
+                takt_klasse = " einblenden"
+                takt_stil += f"; --blende:{p.blende_s:.3f}s"
+            takt_stil += '"'
         teile.append(
             f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}'
-            f'{" vollschritt" if voll else ""}" data-start="{p.start_s:.3f}" '
-            f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
-            f'<div{zoom}>{_inhalt(p, variante, platz, mit_figur)}</div>{_popbilder(bilder, p)}{karte}{ecke}</div>')
+            f'{" vollschritt" if voll else ""}{takt_klasse}" data-start="{p.start_s:.3f}" '
+            f'data-duration="{p.dauer_s:.3f}" data-track-index="{spur}"{takt_stil}>{deko}'
+            f'<div{zoom}>{_inhalt(p, variante, platz, mit_figur, takt)}</div>'
+            f'{_popbilder(bilder, p)}{karte}{ecke}</div>')
 
     logo = eck
     klasse = ""
@@ -1328,11 +1366,19 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         klasse += " zahl-marker"
     if hoch:
         klasse += " hoch"
+    takt_css = ""
+    if takt:
+        # spaet importiert: video_untertitel importiert dieses Modul
+        from spaces.marketing.claw import video_untertitel
+        ebene_html, ebene_css = video_untertitel.ebene(video_untertitel.bloecke(saetze, plan),
+                                                       video_untertitel.einblendungen(saetze, plan), dauer_s)
+        teile.append(f'<div class="untertitel" style="z-index:{TAKT_Z_SCHRITT + len(plan)}">{ebene_html}</div>')
+        takt_css = "\n" + _baustein("takt.css") + ("\n" + ebene_css if ebene_css else "")
     # die Figur huepft und zeigt (Variante A), nur mit Erklaer-Rahmen und vorhandener Figur
     bewegung = (figur_bewegung_css(figur_momente(plan), dauer_s)
                 if erklaer is not None and figur_dateien(erklaer.get("figur")) else "")
     blende = ""
-    if szene.get("uebergang") == "blende":
+    if szene.get("uebergang") == "blende" and not takt:      # im Takt uebergangen (Szenenblende entsteht aussen)
         blende = (f'<div class="blende ein"></div>'
                   f'<div class="blende aus" style="animation-delay:{max(0.0, dauer_s - BLENDE_S):.3f}s"></div>')
     breite, hoehe = MASSE["hoch" if hoch else "quer"]
@@ -1342,6 +1388,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         "schriften": schriften, "variablen": variablen, "klasse": klasse, "breite": str(breite), "hoehe": str(hoehe),
         "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css")
                 + ("\n" + _baustein("vollbild.css") if vollbild else "") + ("\n" + _baustein("hoch.css") if hoch else "")
+                + takt_css
                 + ("\n" + mund_css if erklaer is not None and mund_css else "")
                 + ("\n" + bewegung if bewegung else "") + ("\n" + HELL_CSS if hell else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),

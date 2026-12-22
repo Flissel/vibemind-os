@@ -1,0 +1,35 @@
+/* Takt im Hochformat (22.12.2026): nur angehaengt, wenn video_slides.komposition im Takt baut (hochkant und Saetze
+   mit Wort-Zeiten), direkt nach hoch.css; danach folgen die Keyframes der Ebene aus video_untertitel.ebene.
+   Muster: abgenommenes Probe-Reel vom 22.12.2026. */
+
+/* Weiche Blende: ein Schritt mit Blende (Schritt.blende_s) geht von Deckkraft 0 auf 1 in --blende; die Zeit zaehlt im
+   Clip ab dessen Start. Der Schritt davor liegt auf der anderen Spur und darunter (z-index nach Index). */
+.hoch .schritt.einblenden { animation: einblenden var(--blende) linear both; }
+@keyframes einblenden { from { opacity: 0; } to { opacity: 1; } }
+
+/* Kamerafahrt der Bildszene statt des langsamen Zooms: Massstab --von bis --bis ueber die Schrittdauer, linear, um
+   die Bildmitte (Schritt.fahrt). */
+.hoch .bewegung.fahrt { animation: fahrt var(--fahrt-dauer) linear both; }
+@keyframes fahrt { from { transform: scale(var(--von)); } to { transform: scale(var(--bis)); } }
+
+/* Ebene der Untertitel und Einblendungen ueber allen Schritten (z-index setzt komposition). Anzeigeschrift der Marke
+   im schwersten geladenen Gewicht (--gewicht-anzeige), Grossbuchstaben, weiss mit schwarzer Kontur (8 px aussen:
+   der Strich ist doppelt so breit und liegt hinter der Fuellung) und schraegem Schatten 4 px, 41 % deckend, wie im
+   Muster. Das gesprochene Wort faerben die Keyframes je Wort (video_untertitel.GELB). */
+.untertitel { position: absolute; inset: 0; pointer-events: none; }
+.ut-block, .ut-einblendung { position: absolute; margin: 0; color: #FFFFFF; font-family: var(--schrift-anzeige);
+  font-weight: var(--gewicht-anzeige); text-transform: uppercase; text-align: center; letter-spacing: .01em;
+  -webkit-text-stroke: 16px #000000; paint-order: stroke fill; text-shadow: 4px 4px 0 rgba(0,0,0,.41); }
+/* Block: Breite video_untertitel.BREITE_PX, mittig um MITTE_X und MITTE_Y (der Kasten 80-930 x 940-1540 zentriert
+   den Text, eine oder zwei Zeilen); auf dem Figur-Schritt um MITTE_Y_FIGUR unter der Figur. Das Aufploppen waechst
+   um die Mitte des Kastens. */
+.ut-block { left: 80px; width: 850px; top: 940px; height: 600px; display: flex; align-items: center;
+  justify-content: center; line-height: 1.02; }
+.ut-block.lage-figur { top: 1072px; }
+.ut-block p { margin: 0; }
+/* Einblendung des Schlagworts oben in der sicheren Zone: Spalte x 87-923 (Mitte 505), Oberkante y 232, Groesse wie
+   das Schlagwort hochkant (132 px mal --s aus video_slides._s_schlagwort, hoechstens zwei Zeilen). Auf dem
+   Figur-Schritt (auf-grund) in der Textfarbe ohne Kontur und Schatten, denn der Grund der Marke kann hell sein. */
+.ut-einblendung { left: 87px; width: 836px; top: 232px; font-size: calc(132px * var(--s, 1)); line-height: 1.04;
+  overflow-wrap: anywhere; transform-origin: 50% 0; }
+.ut-einblendung.auf-grund { color: var(--text); -webkit-text-stroke: 0; text-shadow: none; }

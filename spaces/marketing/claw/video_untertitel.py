@@ -1,5 +1,6 @@
 """Untertitel der Kurzform (22.12.2026): welche Woerter zusammen als Block stehen, von wann bis wann, in welcher
-Groesse, und wann die Einblendung eines Schlagworts beginnt und endet. Nur Rechnung; HTML und CSS baut die Komposition.
+Groesse, und wann die Einblendung eines Schlagworts beginnt und endet. `ebene` schreibt daraus HTML und Keyframes der
+Ebene, die die Komposition im Takt ueber die Schritte legt (Regeln des Aussehens in vorlagen/takt.css).
 
 Grundlage sind die Saetze mit Wort-Zeiten (`satz.worte`, je Wort `text`, `start_s`, `ende_s`, alles in Szenenzeit) und
 der Zeitplan im Takt (`video_slides.zeitplan(..., takt=True)`). Die Regel dahinter: Ein Untertitel endet mit seinem
@@ -8,10 +9,11 @@ den VOLLBILD_VORLAGEN; auf Folien nicht. Dieses Modul importiert nichts aus `wor
 """
 from __future__ import annotations
 
+import html
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from spaces.marketing.claw.video_slides import VOLLBILD_VORLAGEN
+from spaces.marketing.claw.video_slides import VOLLBILD_VORLAGEN, _s_schlagwort
 
 if TYPE_CHECKING:  # nur fuer Typen; zur Laufzeit kein Import aus workers
     from spaces.marketing.claw.video_slides import Schritt
@@ -43,6 +45,10 @@ GELB = "#FFE600"
 MITTE_X = 505
 MITTE_Y = 1240
 MITTE_Y_FIGUR = 1372
+# Muster: abgenommenes Probe-Reel vom 22.12.2026. Ein Block steht sofort bei AUFPLOPPEN_SKALA seiner Groesse und waechst
+# in AUFPLOPPEN_S auf die volle; die nicht gesprochenen Woerter sind WEISS.
+AUFPLOPPEN_SKALA = 0.90
+WEISS = "#FFFFFF"
 
 _SATZZEICHEN = tuple(".,;:!?\u2026")
 
@@ -191,3 +197,80 @@ def einblendungen(saetze: list[Satz], plan: list[Schritt]) -> list[Einblendung]:
         if ende > start:
             ergebnis.append(Einblendung(i, text, start, ende, p.vorlage == "avatar"))
     return ergebnis
+
+
+# --- Ebene (HTML und Keyframes) --------------------------------------------------------------------------------------
+# Die Ebene liegt ausserhalb der Schritte (keine Clips): ihre Keyframes laufen einmal linear ueber die ganze Szene und
+# treffen so jedes Bild genau. Eine Stufe mit `animation-timing-function: step-end` haelt ihren Wert bis zur naechsten
+# Stufe; so springt die Farbe eines Wortes und ein Block erscheint ohne Einblenden (CSS kennt keine zwei Stufen auf
+# demselben Prozentwert).
+
+_HALTEN = "animation-timing-function: step-end"
+
+
+def _prozent(t: float, dauer_s: float) -> str:
+    return f"{min(max(t / dauer_s, 0.0), 1.0) * 100:.4f}%"
+
+
+def _keyframes(name: str, stufen: list[tuple[float, str]], dauer_s: float) -> str:
+    """@keyframes in einer Zeile; fallen zwei Stufen auf denselben Prozentwert, gilt die spaetere ganz."""
+    nach_prozent: dict[str, str] = {}
+    for t, deklarationen in stufen:
+        nach_prozent[_prozent(t, dauer_s)] = deklarationen
+    teile = [f"{p} {{ {d}; }}" for p, d in sorted(nach_prozent.items(), key=lambda x: float(x[0][:-1]))]
+    return f"@keyframes {name} {{ {' '.join(teile)} }}"
+
+
+def _auftritt(start: float, ende: float, dauer_s: float) -> list[tuple[float, str]]:
+    """Unsichtbar bis `start`, dort sofort sichtbar bei AUFPLOPPEN_SKALA, in AUFPLOPPEN_S auf volle Groesse, ab
+    AUSBLENDEN_S vor `ende` ausblenden, ab `ende` unsichtbar bis zum Schluss. Kurze Auftritte kuerzen das Aufploppen."""
+    aus = max(start, ende - AUSBLENDEN_S)
+    voll = min(start + AUFPLOPPEN_S, aus)
+    klein = f"transform: scale({AUFPLOPPEN_SKALA:.2f})"
+    return [(0.0, f"opacity: 0; {klein}; {_HALTEN}"), (start, f"opacity: 1; {klein}"),
+            (voll, "opacity: 1; transform: scale(1)"), (aus, "opacity: 1; transform: scale(1)"),
+            (ende, "opacity: 0; transform: scale(1)"), (dauer_s, "opacity: 0; transform: scale(1)")]
+
+
+def _animation(name: str, dauer_s: float) -> str:
+    return f"animation:{name} {dauer_s:.3f}s linear both"
+
+
+def _block(nr: int, b: Block, dauer_s: float) -> tuple[str, list[str]]:
+    """Ein Block: je Wort ein <span>, das vom Anfang des Wortes bis zum Anfang des naechsten GELB ist (das letzte bis
+    zum Ende des Blocks); bei zwei Zeilen ein <br> an der Wortgrenze aus `b.zeilen`."""
+    teile = [w.text.strip().upper() for w in b.worte]
+    umbruch = next((k for k in range(1, len(teile)) if " ".join(teile[:k]) == b.zeilen[0]), None) \
+        if len(b.zeilen) > 1 else None
+    css = [_keyframes(f"ut-b{nr}", _auftritt(b.start_s, b.ende_s, dauer_s), dauer_s)]
+    spans = []
+    for k, (wort, text) in enumerate(zip(b.worte, teile)):
+        name = f"ut-b{nr}-w{k + 1}"
+        bis = b.worte[k + 1].start_s if k + 1 < len(b.worte) else b.ende_s
+        css.append(_keyframes(name, [(0.0, f"color: {WEISS}; {_HALTEN}"), (wort.start_s, f"color: {GELB}; {_HALTEN}"),
+                                     (bis, f"color: {WEISS}; {_HALTEN}"), (dauer_s, f"color: {WEISS}")], dauer_s))
+        trenner = "" if k == 0 else "<br>" if k == umbruch else " "
+        spans.append(f'{trenner}<span class="ut-wort" style="{_animation(name, dauer_s)}">{html.escape(text)}</span>')
+    lage = " lage-figur" if b.lage == "figur" else ""
+    return (f'<div class="ut-block{lage}" style="font-size:{b.groesse_px}px; {_animation(f"ut-b{nr}", dauer_s)}">'
+            f'<p>{"".join(spans)}</p></div>'), css
+
+
+def ebene(bloecke: list[Block], einblendungen: list[Einblendung], dauer_s: float) -> tuple[str, str]:
+    """(HTML, CSS) der Ebene: je Block und je Einblendung ein Element mit eigenen Keyframes ueber `dauer_s`. Die
+    Einblendung steht oben in der sicheren Zone in der Groesse des Schlagworts hochkant (`_s_schlagwort`); auf dem
+    Figur-Schritt traegt sie auf-grund (Textfarbe, der Grund kann hell sein), ein Block dort lage-figur. Alle Texte
+    laufen durch html.escape. Die Komposition legt das HTML in ein Element .untertitel ueber allen Schritten."""
+    teile: list[str] = []
+    css: list[str] = []
+    for nr, e in enumerate(einblendungen, 1):
+        name = f"ut-e{nr}"
+        css.append(_keyframes(name, _auftritt(e.start_s, e.ende_s, dauer_s), dauer_s))
+        grund = " auf-grund" if e.auf_grund else ""
+        teile.append(f'<div class="ut-einblendung{grund}" style="--s:{_s_schlagwort(e.text, "hoch"):.2f}; '
+                     f'{_animation(name, dauer_s)}">{html.escape(e.text)}</div>')
+    for nr, b in enumerate(bloecke, 1):
+        block_html, block_css = _block(nr, b, dauer_s)
+        teile.append(block_html)
+        css += block_css
+    return "\n".join(teile), "\n".join(css)
