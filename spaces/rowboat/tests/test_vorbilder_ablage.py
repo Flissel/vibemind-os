@@ -156,6 +156,19 @@ def test_neuer_lauf_hebt_die_grenzen_auf(ablage: Ablage):
     assert ablage.urteilen("radhaus", "a2", True, GRUND, JETZT) is None
 
 
+def test_offene_verwerfen(ablage: Ablage):
+    ablage.nimm_auf("radhaus", videos("a", "b", "c"), JETZT)
+    ablage.nimm_auf("kaffeeeck", videos("a"), JETZT)
+    ablage.urteilen("radhaus", "a", True, GRUND, JETZT)
+    ablage.urteilen("radhaus", "b", False, "", JETZT)
+    ablage.offene_verwerfen("radhaus")
+    ablage.offene_verwerfen("fremd")
+    funde = ablage.funde["radhaus"]
+    assert [f.stand for f in funde.values()] == [VORGESCHLAGEN, ABGELEHNT, WEGGEFALLEN] and funde["c"].video is None
+    assert ablage.funde["kaffeeeck"]["a"].stand == OFFEN and "fremd" not in ablage.funde
+    assert ablage.nimm_auf("radhaus", videos("c"), JETZT) == []
+
+
 def test_abgelehnt_behaelt_nur_kennung(ablage: Ablage):
     ablage.nimm_auf("radhaus", videos("a"), JETZT)
     assert ablage.urteilen("radhaus", "a", False, "x" * 500, JETZT) is None
@@ -282,7 +295,7 @@ def test_speichern_ersetzt_und_laedt_gleich(ablage: Ablage, tmp_path: Path, monk
     ablage.zaehle_suche("radhaus", Suchsatz(SATZ, "de"), JETZT)
     ablage.lauf_beenden(JETZT + timedelta(minutes=5))
     ablage.sperren(JETZT + timedelta(minutes=35))
-    ablage.laeufe.update(durchsucht=1, hinweise=["Zeit abgelaufen."])
+    ablage.laeufe.update(durchsucht=1, hinweise=["Zeit abgelaufen."], nicht_gesucht="Nicht neu gesucht.")
     ablage.suchstaende["radhaus"] = Suchstand("2026-12-22T06:00:00Z", 2, [[SATZ, 4]], ["zu lang"], "Grund.")
     ablage.speichern()
     neu = Ablage(datei)
@@ -328,6 +341,8 @@ def _ohne(teil: dict, feld: str) -> None:
     lambda d: d["laeufe"].update(gesperrt_bis="gleich"),
     lambda d: d["laeufe"].update(durchsucht="2"),
     lambda d: d["laeufe"].update(hinweise=[1]),
+    lambda d: d["laeufe"].update(nicht_gesucht=1),
+    lambda d: _ohne(d["laeufe"], "nicht_gesucht"),
     lambda d: _ohne(d, "suchstaende"),
     lambda d: d["suchstaende"]["radhaus"].update(letzte_suche="gestern"),
     lambda d: d["suchstaende"]["radhaus"].update(saetze=[[SATZ]]),

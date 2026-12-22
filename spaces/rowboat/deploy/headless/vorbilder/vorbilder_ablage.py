@@ -6,7 +6,8 @@ es keine. Keine Funktion liest die Uhr, ``jetzt`` kommt immer von aussen; Zeiten
 ``laeufe`` haelt ``begonnen_am`` und ``beendet_am`` (je letzter Zeitpunkt oder ``None``), ``ja`` (Marke ->
 Kanalkennungen der seit ``begonnen_am`` vorgeschlagenen Funde), ``gesucht`` (Marke -> Suchsatz -> letzter Zeitpunkt),
 ``suchaufrufe`` (Pazifik-Tag und Zahl), ``gesperrt_bis`` (bis dahin keine Auswahl) und fuer den Schlusssatz
-``durchsucht`` (Zahl der Marken) und ``hinweise`` (Saetze des Dienstes) des letzten Suchens.
+``durchsucht`` (Zahl der Marken) und ``hinweise`` (Saetze des Dienstes) des letzten Suchens, dazu ``nicht_gesucht`` (der
+Satz, warum der letzte Aufruf nicht neu suchte, sonst ``None``).
 """
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ PAZIFIK = ZoneInfo("America/Los_Angeles")
 OFFEN = "offen"                                      # ausgegeben, noch nicht beurteilt
 VORGESCHLAGEN = "vorgeschlagen"
 ABGELEHNT = "abgelehnt"
-WEGGEFALLEN = "weggefallen"                          # von neueren Vorschlaegen verdraengt
+WEGGEFALLEN = "weggefallen"                          # von neueren Vorschlaegen verdraengt oder ohne Themen uebrig
 AUSGEWAEHLT = "ausgewaehlt"
 UEBERNOMMEN = "uebernommen"
 STAENDE = frozenset({OFFEN, VORGESCHLAGEN, ABGELEHNT, WEGGEFALLEN, AUSGEWAEHLT, UEBERNOMMEN})
@@ -114,7 +115,7 @@ class Ablage:
         self.suchstaende: dict[str, Suchstand] = {}
         self.laeufe: dict[str, Any] = {"begonnen_am": None, "beendet_am": None, "ja": {}, "gesucht": {},
                                        "suchaufrufe": {"tag": "", "zahl": 0}, "gesperrt_bis": None, "durchsucht": 0,
-                                       "hinweise": []}
+                                       "hinweise": [], "nicht_gesucht": None}
 
     def laden(self) -> None:
         """Liest die Datei; fehlt sie, beginnt eine leere Ablage. Eine beschaedigte kommt beiseite.
@@ -196,6 +197,12 @@ class Ablage:
         self.nummern[marke] = self.nummern.get(marke, 0) + 1
         fund.stand, fund.nummer, fund.grund = VORGESCHLAGEN, self.nummern[marke], grund
         return None
+
+    def offene_verwerfen(self, marke: str) -> None:
+        """Nimmt der Marke alle noch nicht beurteilten Funde; ihre Kennungen bleiben bis zum Ablauf der Frist."""
+        for fund in self.funde.get(marke, {}).values():
+            if fund.stand == OFFEN:
+                _nur_kennung(fund, WEGGEFALLEN)
 
     def aufraeumen(self, marke: str, jetzt: datetime) -> None:
         """Entfernt Abgelaufenes und laesst von den Vorschlaegen nur die zwanzig mit den hoechsten Nummern stehen.
@@ -322,7 +329,8 @@ def _lesen(roh: bytes) -> tuple[dict[str, dict[str, Fund]], dict[str, int], dict
         _pruefe(feld in laeufe and isinstance(laeufe[feld], str | None), feld)
         if laeufe[feld] is not None:
             zeitpunkt(laeufe[feld])
-    _pruefe(isinstance(laeufe.get("durchsucht"), int) and _texte(laeufe.get("hinweise")), "Ergebnis")
+    _pruefe(isinstance(laeufe.get("durchsucht"), int) and _texte(laeufe.get("hinweise")) and "nicht_gesucht" in laeufe
+            and isinstance(laeufe["nicht_gesucht"], str | None), "Ergebnis")
     _pruefe(_zuordnung(daten.get("suchstaende"), dict), "suchstaende")
     suchstaende = {marke: _suchstand(s) for marke, s in daten["suchstaende"].items()}
     _pruefe(_zuordnung(daten.get("funde"), dict), "funde")

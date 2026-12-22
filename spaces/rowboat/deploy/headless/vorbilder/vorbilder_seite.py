@@ -30,6 +30,7 @@ _WEG = ("Cc", "Cf", "Cs", "Co")      # nicht Cn: Darunter fallen Bildzeichen, di
 _ENTWERTEN = re.compile(r"[\\`*_~#|>&()\[\]{}]")
 _ZEILENANFANG = re.compile(r"^(\d+(?=\.)|(?=[-+=]))")
 _DOPPELKLAMMER = re.compile(r"\\\[(?=\\\[)")
+_AUSLOESER = re.compile(r"@(rowboat)", re.IGNORECASE)        # Rowboat-Agenten reagieren auf @rowboat
 
 
 @dataclass(frozen=True)
@@ -66,9 +67,10 @@ def titel_sicher(titel: str) -> str:
     Was ``einzeilig`` streicht, faellt weg; an halben Zeichen (einzelnen Surrogaten) scheiterte das Schreiben der
     Datei. Markdown-Zeichen bekommen ein ``\``.
     ``<`` wird ``&lt;``, weil der Editor HTML ausfuehrt. Zwischen zwei ``[`` kommt ein leerer Kommentar: Notizverweise
-    ersetzt der Editor erst nach dem Aufloesen der ``\``, sonst wuerde aus ``[[Name]]`` trotzdem einer.
+    ersetzt der Editor erst nach dem Aufloesen der ``\``, sonst wuerde aus ``[[Name]]`` trotzdem einer. ``@rowboat``
+    bekommt ein Leerzeichen, wie in den Notizen aus ``geschaeftsdaten``.
     """
-    text = _ENTWERTEN.sub(r"\\\g<0>", einzeilig(titel)).replace("<", "&lt;")
+    text = _ENTWERTEN.sub(r"\\\g<0>", _AUSLOESER.sub(r"@ \1", einzeilig(titel))).replace("<", "&lt;")
     return _DOPPELKLAMMER.sub(r"\\[<!---->", _ZEILENANFANG.sub(r"\1\\", text))
 
 
@@ -77,7 +79,23 @@ def adresse(kennung: str) -> str:
 
 
 def warnung(seit: datetime) -> str:
-    return f"Achtung: seit {_tag_und_zeit(seit)} keine Suche abgeschlossen."
+    return f"Achtung: seit {tag_und_zeit(seit)} keine Suche abgeschlossen."
+
+
+def warum_leer(stand: Stand) -> str:
+    """Ein Satz fuer die leere Liste im Chat, wenn ``stand.grund`` keinen nennt; die Seite sagt es in Kopf und Liste."""
+    if stand.letzte_suche is None:
+        return "Noch keine Suche gelaufen."
+    return _wartende(stand) if stand.offen else _leer(stand)
+
+
+def tag_und_zeit(zeit: datetime) -> str:
+    return f"{_berlin(zeit):%d.%m., %H:%M}"
+
+
+def ab_uhrzeit(zeit: datetime) -> str:
+    """Uhrzeit, auf die volle Minute aufgerundet: Was "ab" dann gilt, gilt auch wirklich schon."""
+    return f"{_berlin(zeit + timedelta(minutes=1, microseconds=-1)):%H:%M}"
 
 
 def menge(zahl: int, eins: str, viele: str) -> str:
@@ -97,7 +115,7 @@ def _hinweise(stand: Stand, mit_grund: bool) -> list[str]:
 
 
 def _kopf(stand: Stand, jetzt: datetime) -> str:
-    naechste = f"nächste bis {_tag_und_zeit(_naechstes_ende(stand.letzte_suche, jetzt))}"
+    naechste = f"nächste bis {tag_und_zeit(_naechstes_ende(stand.letzte_suche, jetzt))}"
     if stand.letzte_suche is None:
         suche = ["Noch keine Suche gelaufen", naechste]
     else:
@@ -106,7 +124,7 @@ def _kopf(stand: Stand, jetzt: datetime) -> str:
                  f"{menge(len(stand.saetze), 'Thema', 'Themen')} durchsucht", naechste]
     zeilen = ["Wird automatisch geschrieben, eigene Notizen hier gehen verloren.", " · ".join(suche)]
     if stand.offen:
-        zeilen.append(f"{menge(stand.offen, 'Fund wartet', 'Funde warten')} noch auf Beurteilung.")
+        zeilen.append(_wartende(stand))
     return "\n".join([*zeilen, "Auswählen: im Chat „Nimm Nummer 12 als Vorbild“."])
 
 
@@ -123,7 +141,7 @@ def _eintrag(fund: Fund) -> str:
     absaetze += [_ansehen(v), "\n".join([
         f"Kanal: {titel_sicher(v.kanal) or 'unbekannt'} · {menge(v.sekunden, 'Sekunde', 'Sekunden')}"
         f" · veröffentlicht am {_tag(_zeit(v.veroeffentlicht))}",
-        f"Von YouTube, Stand {_tag_und_zeit(_zeit(fund.abgerufen_am))}: {zahlen}",
+        f"Von YouTube, Stand {tag_und_zeit(_zeit(fund.abgerufen_am))}: {zahlen}",
         "Einschätzung von VibeMind (nach Titel und Beschreibung, Video nicht gesehen): " + titel_sicher(fund.grund),
         f"Thema: {titel_sicher(fund.thema)}"])]
     return "\n\n".join(absaetze)
@@ -134,6 +152,10 @@ def _ansehen(v: Video) -> str:
     if not v.einbettbar:
         return f"[Video bei YouTube ansehen]({adresse(v.id)})"
     return f"```embed\n{json.dumps({'provider': 'youtube', 'url': adresse(v.id)})}\n```"
+
+
+def _wartende(stand: Stand) -> str:
+    return f"{menge(stand.offen, 'Fund wartet', 'Funde warten')} noch auf Beurteilung."
 
 
 def _leer(stand: Stand) -> str:
@@ -182,7 +204,3 @@ def _berlin(zeit: datetime) -> datetime:
 
 def _tag(zeit: datetime) -> str:
     return f"{_berlin(zeit):%d.%m.}"
-
-
-def _tag_und_zeit(zeit: datetime) -> str:
-    return f"{_berlin(zeit):%d.%m., %H:%M}"

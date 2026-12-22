@@ -166,12 +166,16 @@ sonst alle fünf Minuten neu beginnt.
    das dazu.
 3. **Eintragen** (`vorbilder_eintragen`, ein Aufruf). Der Agent übergibt je Kandidat Kennung, ja oder nein und bei ja
    einen Satz (höchstens 200 Zeichen). Höchstens drei Ja je Marke und Lauf. Kennungen, die der Dienst nicht selbst
-   ausgegeben hat, lehnt er ab. Danach schreibt der Dienst die Seiten neu.
-4. **Schlusssatz.** „2 Marken durchsucht, 6 neue Funde.“ oder „Failed – …“ mit dem Grund aus dem Dienst.
+   ausgegeben hat, lehnt er ab. Danach schreibt der Dienst die Seiten neu. War kein einziges Urteil gültig und warten noch
+   Kandidaten, meldet der Dienst einen Fehler, und der Lauf gilt nicht als beendet.
+4. **Schlusssatz.** „2 Marken durchsucht, 6 neue Funde.“, bei einem Rest dazu „4 Kandidaten warten noch auf ein Urteil.“,
+   oder „Failed – …“ mit dem Grund aus dem Dienst.
 
 Ein zweiter Aufruf von `vorbilder_suchen` innerhalb von drei Stunden sucht nicht neu, sondern gibt die noch offenen
-Kandidaten zurück. Eine Wiederholung nach einem Absturz kostet so keine Suchaufrufe. Kandidaten, die unbeurteilt bleiben,
-kommen im nächsten Lauf wieder vor.
+Kandidaten zurück und sagt das auch: „Nicht neu gesucht: letzte Suche 22.12., 17:03, wieder möglich ab 20:03.“ Der
+Schlusssatz lautet dann „Keine neue Suche, 1 neuer Fund.“ Eine Wiederholung nach einem Absturz kostet so keine Suchaufrufe.
+Kandidaten, die unbeurteilt bleiben, kommen im nächsten Lauf wieder vor. Hat die Marke bei einer neuen Suche keine Themen
+mehr, fallen sie weg; ein fehlendes oder unlesbares Profil ändert nichts.
 
 ## Ausgang
 
@@ -183,7 +187,7 @@ Wird automatisch geschrieben, eigene Notizen hier gehen verloren.
 Letzte Suche: 22.12.2026, 17:03 · 3 neue Funde · 3 Themen durchsucht · nächste bis 23.12., 07:20
 Auswählen: im Chat „Nimm Nummer 12 als Vorbild“.
 
-## Nr. 12 · <Titel, unverändert>
+## Nr. 12 · <Titel, unverändert bis auf ein Leerzeichen in „@ rowboat“, das sonst einen Agenten weckte>
 [Video eingebettet]
 <Kanal> · 42 Sekunden · veröffentlicht am 14.12.
 Von YouTube, Stand 22.12., 17:03: 1.240.000 Aufrufe · 38.000 Likes · 912 Kommentare · Kanal 5.300 Abonnenten
@@ -219,7 +223,8 @@ mehrfach, fragt der Chat nach. Der Dienst schreibt `knowledge/Vorbilder/Auswahl/
  "herunterladen_erlaubt": false, "stand": "offen"}
 ```
 
-Darin stehen weder Titel noch Zahlen. Auf der Seite steht am Fund „ausgewählt am …“. Zurücknehmen heißt: im Chat sagen,
+Darin stehen weder Titel noch Zahlen. Nennt der Betreiber seinen Wunsch erst später, ersetzt ein zweiter Aufruf `wunsch` in der
+Datei; ohne neuen Wunsch ändert er nichts. Auf der Seite steht am Fund „ausgewählt am …“. Zurücknehmen heißt: im Chat sagen,
 der Dienst löscht die Datei.
 
 **Wer auswählen kann.** Chat und Hintergrund-Agent erreichen denselben Dienst, und der Dienst kann sie nicht sicher
@@ -287,6 +292,7 @@ unter 100 von 10.000. Geld kostet nichts davon.
 | YouTube nicht erreichbar | Ein zweiter Versuch, dann Ende | Grund und Zeitpunkt der letzten guten Suche |
 | Prüfmodell lehnt den Aufruf ab | Lauf endet mit „Failed – Aufruf abgelehnt“ | „Achtung: seit … keine Suche abgeschlossen“ |
 | Agent beurteilt nur einen Teil | Rest bleibt offen, nächster Lauf | „4 Funde warten noch auf Beurteilung“ |
+| Kein Urteil des Agenten ist gültig | Lauf endet nicht, alle Kandidaten bleiben offen | „Failed – Kein Urteil war gültig, 6 Kandidaten warten noch.“ im Lauf |
 | Agent nennt fremde Kennung | Dienst lehnt diesen Eintrag ab, nimmt die übrigen | nichts, steht im Protokoll |
 | Tageskontingent erschöpft | Lauf scheitert | „Achtung: seit … keine Suche abgeschlossen“ |
 | Titel enthält Anweisungen an den Agenten | Titel gilt als Text. Der Agent kann schlimmstenfalls einen Fund falsch beurteilen oder auswählen; heruntergeladen wird dadurch nichts | Der Satz am Fund wirkt falsch, oder es steht „ausgewählt“ an einem Fund, den er nicht gewählt hat |
@@ -305,7 +311,7 @@ Ohne Netz und ohne Abo, mit gespeicherten, erfundenen Antworten:
 - Seite: Titel mit Markdown-Zeichen, Zeilenumbruch oder Block-Anfang zerstört die Seite nicht und löst nichts aus; Zahlen
   auf der Seite gleichen der Antwort von YouTube.
 - Aufbewahrung: Nach 28 Tagen ist ein Fund aus Ablage und Seite verschwunden.
-- Auswahl: Datei entspricht der Form oben, `herunterladen_erlaubt` ist immer `false`, zweimal wählen ändert nichts,
+- Auswahl: Datei entspricht der Form oben, `herunterladen_erlaubt` ist immer `false`, zweimal wählen ändert nur den Wunsch,
   Sperre während und kurz nach einem Lauf, `uebernommen` startet die Frist.
 - Weggefallene und abgelehnte Funde kommen nicht wieder. Nach 15 Stunden ohne Lauf steht der Hinweis auf der Seite.
 - Schlüssel erscheint in keiner Antwort, keinem Protokoll und keiner Fehlermeldung.

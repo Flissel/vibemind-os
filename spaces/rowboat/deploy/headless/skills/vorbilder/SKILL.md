@@ -8,7 +8,7 @@ tools: [file-readText, listMcpTools, executeMcpTool]
 
 Zweimal am Tag sucht eine Hintergrund-Aufgabe viel gesehene Kurzvideos zu den Themen jeder Marke. Du zeigst, was sie
 gefunden hat, und hältst fest, welchen Fund der Betreiber als Vorbild nimmt. Mehr passiert hier nicht:
-**Auswählen ist kein Ja zum Herunterladen.** Danach fragt ihn die Video-Regie, bevor sie etwas holt.
+**Auswählen ist kein Ja zum Herunterladen.** Heruntergeladen wird nichts, das braucht ein eigenes Ja.
 
 ## Zuerst: welche Marke?
 
@@ -41,6 +41,8 @@ executeMcpTool({serverName: "rowboat-vorbilder", toolName: "vorbild_abwaehlen", 
   das beste“, zeig die Liste und frag nach der Nummer.
 - `wunsch` ist, was er übernehmen will, in seinen Worten (höchstens 500 Zeichen), z. B. „den schnellen Einstieg“. Sagt er
   nichts dazu, bleibt es leer; erfinde nichts.
+- Nennt er seinen Wunsch erst nach der Auswahl, ruf `vorbild_waehlen` noch einmal mit derselben Nummer auf. Der neue
+  `wunsch` ersetzt den alten; soll beides gelten, schreib beides hinein.
 
 ## Antworten
 
@@ -51,8 +53,8 @@ executeMcpTool({serverName: "rowboat-vorbilder", toolName: "vorbild_abwaehlen", 
 ## Nicht hier
 
 - `vorbilder_suchen` und `vorbilder_eintragen` gehören der Hintergrund-Aufgabe. Ruf sie nie im Chat auf: Danach nimmt der
-  Dienst mindestens eine halbe Stunde lang keine Auswahl an. Wünscht der Betreiber eine neue Suche, sag, dass sie von
-  selbst zweimal am Tag läuft.
+  Dienst eine Zeit lang keine Auswahl an; ab wann es wieder geht, steht in seinem Satz. Wünscht der Betreiber eine neue
+  Suche, sag, dass sie von selbst zweimal am Tag läuft.
 - Themen ändern: Sie stehen im Markenprofil im Abschnitt „Themen“, nicht hier.
 - Ist der Server `rowboat-vorbilder` nicht erreichbar oder lässt der Kanal (z. B. Telegram) das Werkzeug nicht zu, sag das
   und erfinde keine Liste.

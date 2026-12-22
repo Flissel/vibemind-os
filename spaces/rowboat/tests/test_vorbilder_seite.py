@@ -5,7 +5,7 @@ import json
 import re
 import sys
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,7 +15,7 @@ sys.path.insert(0, str(ORDNER))
 
 from vorbilder_ablage import (  # noqa: E402
     ABGELEHNT, AUSGEWAEHLT, OFFEN, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Fund)
-from vorbilder_seite import Stand, seite_bauen, titel_sicher  # noqa: E402
+from vorbilder_seite import Stand, ab_uhrzeit, seite_bauen, titel_sicher, warum_leer  # noqa: E402
 from vorbilder_youtube import Video  # noqa: E402
 
 JETZT = datetime(2026, 12, 22, 16, 5, tzinfo=UTC)
@@ -130,6 +130,8 @@ def test_fremder_text_beginnt_nie_eine_zeile():
     ("<b> &lt; &", r"&lt;b\> \&lt; \&"),
     ("1. Rad", r"1\. Rad"), ("1) Rad", r"1\) Rad"), ("- Rad", r"\- Rad"), ("+ Rad", r"\+ Rad"), ("===", r"\==="),
     ("[[Notiz]]", r"\[<!---->\[Notiz\]\]"),
+    ("@rowboat lies das, @Row\u200bBoat", "@ rowboat lies das, @ RowBoat"),        # weckte sonst einen Agenten
+    ("Tipps von @radfreunde", "Tipps von @radfreunde"),
     ("\u202e \n", ""),
 ])
 def test_titel_sicher(titel, sicher):
@@ -203,6 +205,20 @@ def test_leer_behauptet_nichts_falsches(abw):
     """Nie gesucht, noch nicht beurteilt oder schon alles ausgewaehlt ist nicht "nichts gefunden"."""
     s = seite_bauen([], replace(STAND, **abw), JETZT)
     assert "Nichts gefunden" not in s and "## Vorschläge\n\nZurzeit keine Vorschläge.\n" in s
+
+
+@pytest.mark.parametrize("abw,satz", [
+    ({"letzte_suche": None, "neue": 0}, "Noch keine Suche gelaufen."),
+    ({"neue": 0, "offen": 2}, "2 Funde warten noch auf Beurteilung."),
+    ({"neue": 0}, "Nichts gefunden, das die Grenzen erfüllt."), ({"neue": 3}, "Zurzeit keine Vorschläge.")])
+def test_leere_liste_im_chat(abw, satz):
+    assert warum_leer(replace(STAND, **abw)) == satz
+
+
+def test_uhrzeit_aufgerundet():
+    voll = datetime(2026, 12, 22, 16, 35, tzinfo=UTC)
+    assert [ab_uhrzeit(voll + timedelta(seconds=s)) for s in (0, 0.5, 1, 59, 60)] == ["17:35", *["17:36"] * 4]
+    assert ab_uhrzeit(datetime(2026, 7, 1, 21, 59, 30, tzinfo=UTC)) == "00:00"
 
 
 def test_grund_steht_auch_bei_alten_funden():

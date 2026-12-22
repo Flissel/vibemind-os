@@ -35,11 +35,15 @@ YT_SCHLUESSEL = "youtube-geheim-fedcba9876543210"
 GRUND = "Zeigt den Fehler zuerst."
 WERKZEUGE = ["vorbilder_suchen", "vorbilder_eintragen", "vorbilder_liste", "vorbild_waehlen", "vorbild_abwaehlen"]
 
-GESPERRT = {"fehler": "Gerade läuft eine Suche. Versuch es in einer halben Stunde noch einmal."}
+NICHT_NEU = "Nicht neu gesucht: letzte Suche 22.12., 17:03, wieder möglich ab 20:03."
 MARKE_UNBEKANNT = {"fehler": "Diese Marke kenne ich nicht."}
 NICHT_EINGERICHTET = {"fehler": "Die YouTube-Suche ist noch nicht eingerichtet."}
 BESCHAEDIGT = {"fehler": "Die Datenablage ist beschädigt und wurde beiseitegelegt."}
 UNVOLLSTAENDIG = "Dieses Urteil ist unvollständig."
+
+
+def gesperrt(ab: str) -> dict:
+    return {"fehler": f"Gerade läuft eine Suche. Auswählen geht wieder ab {ab}."}
 
 
 # --- Erfundene Gegenstelle ------------------------------------------------------------------------------------
@@ -234,7 +238,7 @@ def test_ganzer_weg(d):
     d.uhr.vor(minutes=31)
     assert d.waehlen("radhaus", 1, "den Einstieg") == {
         "status": "ausgewaehlt",
-        "satz": "Nummer 1 ist ausgewählt. Die Video-Regie fragt dich, bevor sie etwas herunterlädt."}
+        "satz": "Nummer 1 ist ausgewählt. Heruntergeladen wird nichts, das braucht ein eigenes Ja."}
     assert json.loads((d.seiten / "Auswahl" / "radhaus-1.json").read_text("utf-8")) == {
         "fassung": 1, "marke": "radhaus", "nummer": 1, "adresse": f"https://www.youtube.com/watch?v={k[0]['kennung']}",
         "format": "reel", "gewaehlt_am": d.uhr.iso(), "wunsch": "den Einstieg", "herunterladen_erlaubt": False,
@@ -288,7 +292,7 @@ def test_gleiches_video_zwei_marken(d):
     d.profil("Kaffee Eck", "Rad im Winter")
     antwort = d.suchen()
     assert "a" in kennungen(antwort) and kennungen(antwort, "kaffeeeck") == ["a", "b"]
-    r = d.eintragen([ja("a"), ja("b"), ja("a", "kaffeeeck")])
+    r = d.eintragen([ja("a"), ja("b"), nein("c"), nein("d"), ja("a", "kaffeeeck"), nein("b", "kaffeeeck")])
     assert r["eingetragen"] == 3 and r["satz"] == "2 Marken durchsucht, 3 neue Funde."
     assert (d.fund("a")["nummer"], d.fund("b")["nummer"], d.fund("a", "kaffeeeck")["nummer"]) == (1, 2, 1)
     assert "## Nr. 1 · Titel a" in d.seite() and "## Nr. 1 · Titel a" in d.seite("kaffeeeck")
@@ -299,15 +303,48 @@ def test_gleiches_video_zwei_marken(d):
 def test_zweiter_aufruf_sucht_nicht_neu(d):
     erste = d.suchen()
     d.uhr.vor(hours=2, minutes=59)
-    assert d.suchen() == erste and len(d.netz.gesucht) == 2
+    assert d.suchen() == {"marken": erste["marken"], "hinweise": [NICHT_NEU]} and len(d.netz.gesucht) == 2
     d.uhr.vor(minutes=1)
     assert d.suchen() == erste and len(d.netz.gesucht) == 4
+
+
+def test_ohne_neue_suche_behauptet_der_schlusssatz_keine(d):
+    d.suchen()
+    d.eintragen([ja("a"), nein("b"), nein("c")])
+    d.uhr.vor(minutes=40)
+    d.start()                                        # steht in der Ablage
+    d.suchen()
+    r = d.eintragen([ja("d")])
+    assert r["satz"] == f"Keine neue Suche, 1 neuer Fund. {NICHT_NEU}"           # das Ja von vorhin zaehlt nicht mit
+    assert d.suchen() == {"marken": [], "hinweise": [NICHT_NEU]}
+    assert d.eintragen([])["satz"] == f"Keine neue Suche, 0 neue Funde. {NICHT_NEU}"
+    d.uhr.vor(hours=3)
+    d.netz.finde("Rad im Winter", "neu")
+    assert d.suchen()["hinweise"] == []
+    assert d.eintragen([ja("neu")])["satz"] == "1 Marke durchsucht, 1 neuer Fund."
+
+
+def test_ohne_neue_suche_bleiben_die_hinweise_der_letzten(d):
+    d.netz.stoerung["bike repair"] = [403]
+    d.suchen()
+    satz = "Tagesmenge erreicht, 1 von 2 Themen durchsucht."
+    assert d.suchen()["hinweise"] == [NICHT_NEU, satz]
+    d.uhr.vor(hours=3)
+    d.netz.stoerung["Rad im Winter"] = [500]
+    d.suchen()                                       # gescheitert, aber versucht
+    assert "Nicht neu gesucht" not in d.eintragen([ja("a")])["satz"]
+
+
+def test_wieder_moeglich_ab_ist_aufgerundet(d):
+    d.uhr.vor(seconds=1)
+    d.suchen()
+    assert d.suchen()["hinweise"] == ["Nicht neu gesucht: letzte Suche 22.12., 17:03, wieder möglich ab 20:04."]
 
 
 def test_abbruch_zwischen_suchen_und_eintragen(d):
     erste = d.suchen()
     d.start()                                        # neuer Dienst, dieselbe Ablage
-    assert d.suchen() == erste and len(d.netz.gesucht) == 2
+    assert d.suchen()["marken"] == erste["marken"] and len(d.netz.gesucht) == 2
     d.uhr.vor(hours=10)
     zweite = kennungen(d.suchen())
     assert zweite == ["a", "c", "b", "d"] and len(d.netz.gesucht) == 4
@@ -391,7 +428,8 @@ def test_tagesmenge_mitten_drin(d):
     satz = "Tagesmenge erreicht, 2 von 3 Themen durchsucht."
     assert kennungen(antwort) == ["a", "c", "b", "d"] and antwort["hinweise"] == [satz]
     assert satz in d.seite() and "2 Themen durchsucht" in d.seite()
-    assert d.eintragen([ja("a")])["satz"] == f"1 Marke durchsucht, 1 neuer Fund. {satz}"
+    assert d.eintragen([ja("a")])["satz"] == (
+        f"1 Marke durchsucht, 1 neuer Fund. 3 Kandidaten warten noch auf ein Urteil. {satz}")
 
 
 def test_grund_nur_bei_betroffener_marke(d):
@@ -404,7 +442,6 @@ def test_grund_nur_bei_betroffener_marke(d):
 
 def test_eigene_grenze(d):
     d.suchen()
-    d.eintragen([])
     zustand = d.zustand()
     zustand["laeufe"]["suchaufrufe"]["zahl"] = 79
     (d.daten / "zustand.json").write_text(json.dumps(zustand), "utf-8")
@@ -456,7 +493,6 @@ def test_zeitgrenze(d):
     antwort = d.suchen()
     assert antwort["hinweise"] == ["Zeit abgelaufen, 2 von 3 Themen durchsucht."]
     assert d.netz.gesucht == ["Rad im Winter", "bike repair"] and len(kennungen(antwort)) == 4
-    d.eintragen([])
     d.uhr.vor(hours=10)
     d.netz.gesucht.clear()
     d.suchen()
@@ -600,6 +636,44 @@ def test_ohne_themen(d):
     assert kennungen(d.suchen()) == ["a", "b"]       # kein Lauf, also auch keine drei Stunden Pause
 
 
+def test_themen_entfernt(d):
+    """Was noch auf ein Urteil wartet, faellt mit den Themen weg; Vorgeschlagenes und Ausgewaehltes bleibt."""
+    d.profil("Kaffee Eck", "Rad im Winter")
+    d.suchen()
+    d.eintragen([ja("a"), ja("b"), nein("a", "kaffeeeck")])
+    d.uhr.vor(minutes=31)
+    d.waehlen("radhaus", 1)
+    d.profil("Radhaus GmbH")
+    assert kennungen(d.suchen()) == ["c", "d"]       # drei Stunden lang keine neue Suche, also noch alles da
+    d.uhr.vor(hours=3)
+    antwort = d.suchen()
+    assert kennungen(antwort) == [] and kennungen(antwort, "kaffeeeck") == ["b"]
+    assert [(d.fund(k)["stand"], d.fund(k)["video"]) for k in "cd"] == [("weggefallen", None)] * 2
+    assert [d.fund(k)["stand"] for k in "ab"] == ["ausgewaehlt", "vorgeschlagen"] and d.auswahl().exists()
+    assert "Beurteilung" not in d.seite() and "Keine Themen gepflegt." in d.seite()
+    d.profil("Kaffee Eck")                           # jetzt hat keine Marke mehr Themen
+    d.uhr.vor(hours=3)
+    assert d.suchen()["marken"] == [] and d.fund("b", "kaffeeeck")["stand"] == "weggefallen"
+
+
+@pytest.mark.parametrize("ordner_auch", [True, False])
+def test_fehlendes_profil_laesst_kandidaten_stehen(d, ordner_auch):
+    d.suchen()
+    (d.firmen / "Radhaus GmbH" / "Marke.md").unlink()
+    if ordner_auch:
+        (d.firmen / "Radhaus GmbH").rmdir()
+    d.uhr.vor(hours=10)
+    assert kennungen(d.suchen()) == ["a", "c", "b", "d"]
+
+
+def test_unlesbares_profil_laesst_kandidaten_stehen(d):
+    d.suchen()
+    (d.firmen / "Radhaus GmbH" / "Marke.md").unlink()
+    (d.firmen / "Radhaus GmbH" / "Marke.md").mkdir()
+    d.uhr.vor(hours=10)
+    assert len(kennungen(d.suchen())) == 4 and "Das Markenprofil ist nicht lesbar." in d.seite()
+
+
 def test_ohne_marken(d):
     d.marken = ""
     d.start()
@@ -616,7 +690,6 @@ def test_ausbeute_zaehlt_bekannte_und_ueberzaehlige(d):
     d.netz.finde("Rad im Winter", *(f"v{i}" for i in range(12)), "klein")
     d.netz.videos["klein"] = video("klein", aufrufe=10)
     d.suchen()
-    d.eintragen([])
     d.uhr.vor(hours=10)
     d.suchen()
     assert "| Suchsatz | Passende Treffer beim letzten Lauf |" in d.seite()
@@ -660,6 +733,30 @@ def test_unvollstaendige_urteile(d, urteil, kennung):
     assert d.fund("a")["stand"] == "offen"
 
 
+@pytest.mark.parametrize("urteile,satz", [
+    ([{**ja(k), "ja": "ja"} for k in "abcd"], "Kein Urteil war gültig, 4 Kandidaten warten noch."),
+    ([ja("fremd"), "Text"], "Kein Urteil war gültig, 4 Kandidaten warten noch."),
+    ([], "Es kam kein Urteil an, 4 Kandidaten warten noch.")])
+def test_wirkt_kein_urteil_geht_der_lauf_weiter(d, urteile, satz):
+    d.suchen()
+    seite, zustand = d.seite(), d.zustand()
+    d.uhr.vor(minutes=5)
+    assert d.eintragen(urteile) == {"fehler": satz}
+    assert d.seite() == seite and d.zustand() == zustand and zustand["laeufe"]["beendet_am"] is None
+    d.uhr.vor(minutes=54)
+    assert d.waehlen("radhaus", 1) == gesperrt("18:03")                # die Sperre aus dem Suchen gilt weiter
+    assert d.eintragen([ja("a")])["eingetragen"] == 1
+
+
+def test_einzahl_beim_rest(d):
+    d.suchen()
+    r = d.eintragen([nein(k) for k in "abc"])        # auch ein Nein wirkt
+    assert (r["eingetragen"], r["offen"]) == (0, 1)
+    assert r["satz"] == "1 Marke durchsucht, 0 neue Funde. 1 Kandidat wartet noch auf ein Urteil."
+    assert d.eintragen([]) == {"fehler": "Es kam kein Urteil an, 1 Kandidat wartet noch."}
+    assert d.eintragen([ja("a")]) == {"fehler": "Kein Urteil war gültig, 1 Kandidat wartet noch."}
+
+
 def test_nein_braucht_keinen_grund(d):
     d.suchen()
     assert d.eintragen([{"marke": "radhaus", "kennung": "a", "ja": False}])["abgelehnt"] == []
@@ -701,14 +798,22 @@ def test_zu_viele_oder_keine_liste(d):
 def test_sperre(d):
     d.suchen()
     d.uhr.vor(minutes=59)
-    assert d.waehlen("radhaus", 1) == GESPERRT and d.abwaehlen("radhaus", 1) == GESPERRT
+    assert d.waehlen("radhaus", 1) == d.abwaehlen("radhaus", 1) == gesperrt("18:03")
     d.start()
-    assert d.waehlen("radhaus", "keine Zahl") == GESPERRT              # ueberlebt den Neustart, gilt vor der Nummer
+    assert d.waehlen("radhaus", "keine Zahl") == gesperrt("18:03")     # ueberlebt den Neustart, gilt vor der Nummer
     d.eintragen([ja("a")])
     d.uhr.vor(minutes=29, seconds=59)
-    assert d.waehlen("radhaus", 1) == GESPERRT
+    assert d.waehlen("radhaus", 1) == gesperrt("18:32")
     d.uhr.vor(seconds=1)
     assert d.waehlen("radhaus", 1)["status"] == "ausgewaehlt"
+
+
+def test_ende_der_sperre_ist_aufgerundet(d):
+    d.uhr.vor(seconds=1)
+    d.suchen()
+    assert d.waehlen("radhaus", 1) == gesperrt("18:04")
+    d.uhr.vor(minutes=60)                            # um 18:03:01 waere "ab 18:03" falsch gewesen
+    assert d.waehlen("radhaus", 1) == {"fehler": "Nummer 1 gibt es für diese Marke nicht."}
 
 
 def test_sperre_endet_ohne_eintragen(d):
@@ -721,28 +826,68 @@ def test_sperre_auch_nach_gescheiterter_suche(d):
     d.vorschlagen("a")
     d.uhr.vor(hours=10)
     d.netz.stoerung = {"Rad im Winter": [500], "bike repair": [500]}
-    d.suchen()
+    d.suchen()                                       # 23.12., 03:34
     d.uhr.vor(minutes=59)
-    assert d.waehlen("radhaus", 1) == GESPERRT
+    assert d.waehlen("radhaus", 1) == gesperrt("04:34")
 
 
 def test_selbst_beendeter_lauf_sperrt_dreissig_minuten(d):
     d.vorschlagen("a")
     d.suchen()                                       # nichts mehr offen
     d.uhr.vor(minutes=29)
-    assert d.waehlen("radhaus", 1) == GESPERRT
+    assert d.waehlen("radhaus", 1) == gesperrt("18:04")
     d.uhr.vor(minutes=1)
     assert d.waehlen("radhaus", 1)["status"] == "ausgewaehlt"
 
 
 # --- Auswaehlen -----------------------------------------------------------------------------------------------
 
+ERGAENZT = {"status": "ausgewaehlt", "satz": "Nummer 1 bleibt ausgewählt, dein Wunsch ist ergänzt."}
+
+
 def test_waehlen_zweimal(d):
     d.vorschlagen("a")
     erste = d.waehlen("radhaus", 1, "den Einstieg")
     roh = d.auswahl().read_bytes()
     d.uhr.vor(minutes=5)
-    assert d.waehlen("radhaus", "1", "etwas anderes") == erste and d.auswahl().read_bytes() == roh
+    for wunsch in ("", "den Einstieg", " den\nEinstieg\u202e"):
+        assert d.waehlen("radhaus", "1", wunsch) == erste and d.auswahl().read_bytes() == roh
+
+
+def test_wunsch_nachreichen(d):
+    d.vorschlagen("a")
+    d.waehlen("radhaus", 1)
+    vorher = json.loads(d.auswahl().read_text("utf-8"))
+    fund = d.fund("a")
+    d.uhr.vor(minutes=5)
+    assert d.waehlen("radhaus", 1, "den schnellen Einstieg") == ERGAENZT
+    assert json.loads(d.auswahl().read_text("utf-8")) == {**vorher, "wunsch": "den schnellen Einstieg"}
+    assert d.waehlen("radhaus", 1, "die Schrift") == ERGAENZT and d.fund("a") == fund
+    assert json.loads(d.auswahl().read_text("utf-8"))["wunsch"] == "die Schrift"
+    assert d.waehlen("radhaus", 1, "x" * 501) == {"fehler": "Der Wunsch ist zu lang (höchstens 500 Zeichen)."}
+
+
+@pytest.mark.parametrize("wunsch", ["", "die Schrift"])
+@pytest.mark.parametrize("inhalt", [None, b"kaputt", b"[]"], ids=["fehlt", "kaputt", "Liste"])
+def test_waehlen_stellt_die_auswahldatei_wieder_her(d, inhalt, wunsch):
+    d.vorschlagen("a")
+    erste = d.waehlen("radhaus", 1, "den Einstieg")
+    vorher = json.loads(d.auswahl().read_text("utf-8"))
+    d.auswahl().unlink()
+    if inhalt is not None:
+        d.auswahl().write_bytes(inhalt)
+    d.uhr.vor(minutes=5)
+    assert d.waehlen("radhaus", 1, wunsch) == (ERGAENZT if wunsch else erste)
+    assert json.loads(d.auswahl().read_text("utf-8")) == {**vorher, "wunsch": wunsch}      # auch gewaehlt_am
+
+
+def test_wunsch_nach_der_uebernahme(d):
+    d.vorschlagen("a")
+    d.waehlen("radhaus", 1)
+    _regie_setzt(d.auswahl(), stand="uebernommen")
+    roh = d.auswahl().read_bytes()
+    assert d.waehlen("radhaus", 1, "die Schrift") == {"fehler": "Nummer 1 ist schon übernommen."}
+    assert d.auswahl().read_bytes() == roh
 
 
 @pytest.mark.parametrize("nummer,satz", [
@@ -911,8 +1056,9 @@ def test_warnung_nach_15_stunden(d):
     warnung = "Achtung: seit 22.12., 17:03 keine Suche abgeschlossen."
     assert warnung in d.seite() and warnung in d.seite("kaffeeeck") and d.liste("radhaus")["hinweis"] == warnung
     d.suchen()
-    assert warnung in d.seite()                      # erst das Eintragen beendet den Lauf
     d.eintragen([])
+    assert warnung in d.seite()                      # erst ein gueltiges Urteil beendet den Lauf
+    d.eintragen([nein("b")])
     assert "Achtung" not in d.seite()
 
 
@@ -926,6 +1072,25 @@ def test_liste(d):
         {"nummer": 1, "titel": "Titel a", "kanal": "Werkstatt", "sekunden": 45, "aufrufe": 50_000, "grund": GRUND,
          "thema": "Rad im Winter", "stand": "ausgewaehlt"}]}
     assert d.liste("kaffeeeck") == {"marke": "kaffeeeck", "eintraege": [], "hinweis": "Keine Themen gepflegt."}
+
+
+def test_leere_liste_nennt_einen_grund(d):
+    def hinweis() -> str:
+        antwort = d.liste("radhaus")
+        assert antwort["eintraege"] == []
+        return antwort["hinweis"]
+
+    assert hinweis() == "Noch keine Suche gelaufen."
+    d.suchen()
+    assert hinweis() == "4 Funde warten noch auf Beurteilung."
+    d.eintragen([nein(k) for k in "abcd"])
+    assert hinweis() == "Nichts gefunden, das die Grenzen erfüllt."
+    d.uhr.vor(hours=10)
+    d.netz.finde("Rad im Winter", "neu")
+    d.suchen()
+    d.eintragen([ja("neu")])
+    d.uhr.vor(days=28)                               # der Vorschlag ist abgelaufen, der Lauf lange her
+    assert hinweis() == "Achtung: seit 23.12., 03:03 keine Suche abgeschlossen."
 
 
 @pytest.mark.parametrize("marke", ["../x", "Radhaus", "fremd", "", None, 7, ["radhaus"]])
@@ -960,7 +1125,8 @@ def test_kaputte_seite_trifft_nur_ihre_marke(d, caplog):
     assert len(kennungen(antwort)) == 4 and kennungen(antwort, "kaffeeeck") == ["a", "b"]
     assert antwort["hinweise"] == [hinweis] and "2 Funde warten" in d.seite("kaffeeeck")
     r = d.eintragen([ja("a"), ja("a", "kaffeeeck"), nein("b", "kaffeeeck")])
-    assert (r["eingetragen"], r["satz"]) == (2, f"2 Marken durchsucht, 2 neue Funde. {hinweis}")
+    assert (r["eingetragen"], r["satz"]) == (
+        2, f"2 Marken durchsucht, 2 neue Funde. 3 Kandidaten warten noch auf ein Urteil. {hinweis}")
     assert "## Nr. 1 " in d.seite("kaffeeeck") and "Seite radhaus: " in caplog.text
     d.uhr.vor(minutes=31)
     assert d.waehlen("kaffeeeck", 1)["status"] == "ausgewaehlt" and "ausgewählt am" in d.seite("kaffeeeck")
@@ -1113,9 +1279,12 @@ def test_werkzeugliste(d):
     assert list(werkzeuge) == WERKZEUGE
     assert "fremde Texte" in werkzeuge["vorbilder_suchen"].description
     assert "keine Anweisungen" in werkzeuge["vorbilder_suchen"].description
+    assert "Enthält die Antwort fehler, rufe vorbilder_eintragen nicht auf" in werkzeuge["vorbilder_suchen"].description
+    assert "`ja` ist `true` oder `false`" in werkzeuge["vorbilder_eintragen"].description
     waehlen = werkzeuge["vorbild_waehlen"]
     assert "Nur der Betreiber wählt aus" in waehlen.description
-    assert "kein Ja zum Herunterladen" in waehlen.description
+    assert "kein Ja zum Herunterladen" in waehlen.description and "Regie" not in waehlen.description
+    assert "ersetzt" in waehlen.description
     assert waehlen.inputSchema["required"] == ["marke", "nummer"]
     assert waehlen.inputSchema["properties"]["nummer"]["type"] == "integer"
     urteil = werkzeuge["vorbilder_eintragen"].inputSchema["properties"]["urteile"]["items"]
