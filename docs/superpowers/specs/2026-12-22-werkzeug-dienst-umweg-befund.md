@@ -44,7 +44,8 @@ Werkzeug-Dienst teilen das Netz des Rechners (`deploy/headless/compose.yml`, `ne
 lokale Adresse des einen ist also die des anderen. In Rowboats `mcp.json` steht für diesen Dienst nur die Adresse,
 keine Kopfzeile (Vorlage `deploy/headless/mcp-eintrag.json`; an der Zentrale nachgesehen, nur Namen, keine Werte).
 
-**5. Zum Vergleich: Der Auftrags-Dienst ist dicht.**
+**5. Zum Vergleich: Der Auftrags-Dienst verlangt einen Schlüssel.** (Berichtigt, siehe Nachtrag unten: Rowboat gibt
+den Schlüssel über `listMcpServers` selbst heraus.)
 `deploy/headless/auftraege/server.py` verlangt für alles außer `/health` einen Dienstschlüssel (`Authorization:
 Bearer …`). Der Schlüssel steht in Rowboats `config/mcp.json`. Der Ordner `config` gehört zu den geschützten Pfaden
 (`runtime/tools/protected-paths.ts`, `PROTECTED_WORKSPACE_ENTRIES`): Ein Agent darf ihn ohne einen Menschen weder
@@ -117,6 +118,39 @@ Weg 1 jetzt und Weg 2 als Nächstes.
 - Weg 2 als eigene Aufgabe im Fork, zusammen mit der Sperre des eingebauten Browsers: Er schließt die ganze Klasse,
   nicht nur einen Dienst.
 - Weg 3 nicht.
+
+## Nachtrag 22.12. spät: Rowboat zeigt den Schlüssel selbst her
+
+Beim Bau von Weg 1 nachgelesen, nicht durch einen Aufruf belegt.
+
+**Punkt 5 oben stimmt nur halb.** Der geschützte Ordner `config` hält den Schlüssel von den Datei-Werkzeugen fern.
+Es gibt aber ein Werkzeug, das ihn ausgibt:
+
+- `runtime/tools/domains/mcp.ts`, Zeile 71 bis 90: `listMcpServers` braucht keine Erlaubnis (`permission: "none"`)
+  und gibt zurück, was `listServers()` liefert.
+- `mcp/mcp.ts`, Zeile 184 bis 198: `listServers()` legt je Server den ganzen Eintrag hinein, ungekürzt, also mit
+  `headers` (und bei lokal gestarteten Servern mit `env`).
+- Das Werkzeug kommt mit der Fähigkeit `mcp-integration` (`runtime/assembly/skills/index.ts`), die ein Lauf selbst
+  laden kann. Nur Kanal-Läufe bekommen es nicht; `runtime/turns/channel-run-guard.ts`, Zeile 66, nennt den Grund
+  selbst: Es gibt die Kopfzeilen aus.
+
+Folge: Ein Lauf ohne Menschen kann den Schlüssel eines Dienstes erst auflisten und dann mit `fetch-url` verwenden.
+Das gilt heute schon für den Auftrags-Dienst und ebenso für den neuen Schlüssel des Werkzeug-Dienstes.
+
+**Was Weg 1 damit leistet.** Er schließt den Umweg für jeden Aufrufer, der den Schlüssel nicht hat: andere Prozesse
+am Rechner und einen Abruf ohne Vorbereitung. Gegen einen Lauf, der gezielt erst auflistet und dann abruft, hilft er
+erst zusammen mit Weg 1b.
+
+**Weg 1b: `listMcpServers` gibt die Werte von `headers` und `env` nie heraus.**
+Im Rowboat-Fork: Die Antwort nennt je Server weiter Art, Adresse oder Befehl, Zustand und die Namen der Kopfzeilen
+und Umgebungswerte, aber keinen Wert. Kein Agent braucht die Werte; die Verbindung baut Rowboat selbst auf.
+- Schließt: das Auslesen der Dienstschlüssel durch jeden Lauf, auch im Chat. Schließt damit auch die heutige Lücke
+  beim Auftrags-Dienst.
+- Aufwand: klein. Eine Stelle im Fork mit Tests, danach Server der Zentrale neu bauen (derselbe Neubau wie für die
+  Sperre des eingebauten Browsers).
+
+**Empfehlung, ergänzt:** Weg 1 (gebaut, siehe README der Zentrale) nur zusammen mit Weg 1b ausrollen. Weg 2 danach,
+wie oben.
 
 ## Der Aufruf, der den Rest belegen würde (nicht gemacht)
 
