@@ -80,6 +80,12 @@ zählt dein Klick auf „Fertig, an Sales“. Für dich ändert sich dabei nicht
 - Testaufruf (`$PY` = Python der `.venv` im Hauptordner, das pyenv-Python hat nicht alle Pakete), Pfade unten ab
   `spaces/marketing/`: `& $PY -m pytest <Pfad> -q -p no:cacheprovider --basetemp <Ordner auf C:>`. Länger als zwei
   Minuten: im Hintergrund.
+- Vor jedem Testlauf `$env:DOCKER_HOST = 'tcp://127.0.0.1:1'`. Zwölf vorhandene Tests in `tools/tests/` lesen sonst bei
+  laufendem Docker über den Container die Sperrliste der echten Datenbank.
+- Ausgangsstand vor dem Bau (22.12., ohne Docker): 9688 grün, 6 übersprungen, 16 rot. Die 16 sind älter als dieser Plan
+  und werden hier nicht repariert: die zwölf von oben, drei brauchen `SALES_CLAW_DIR`, und `test_cockpit_contract.py`
+  zählt Migrationen und Tests nach einem alten Stand.
+- Ein Gesamtlauf legt `claw/schaufenster/<Datum>--ziel/` an; nach dem Lauf entfernen, nie committen.
 
 ## Review Focus
 
@@ -432,8 +438,9 @@ def test_getipptes_ja_im_chat_loest_nichts_aus(): ...
 
 **Files:** Create `docs/operations/2026-12-22-werkbank-chat-ausrollen.md`.
 
-- [ ] **Step 1: Ganze Suite** im Hintergrund, `MARKETING_TEST_PG_BIN` gesetzt: `spaces/marketing`. Erwartet: alles grün;
-  jede übersprungene Prüfung mit Grund und gegen den Ausgangslauf vor Task 1 verglichen.
+- [ ] **Step 1: Ganze Suite** im Hintergrund, `MARKETING_TEST_PG_BIN` gesetzt: `spaces/marketing`. Erwartet: genau
+  dieselben 16 roten Tests wie im Ausgangsstand, namentlich verglichen, alles andere grün; jede übersprungene Prüfung mit
+  Grund.
 - [ ] **Step 2: Suche in der eigenen Änderung** (`git diff origin/master`) nach Namen, Marken, Rechnern, Adressen,
   Diensten und Schlüsseln. Erwartet: kein Treffer.
 - [ ] **Step 3: Ausroll-Liste schreiben**, jeder Schritt mit eigenem Ja des Betreibers und mit Rückweg:
