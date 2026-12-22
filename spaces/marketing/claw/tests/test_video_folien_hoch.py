@@ -16,7 +16,6 @@ ERKLAER = {"firma": "Eine Firma", "titel": "Ein Thema", "stufe": "Der erste Schr
 RAHMEN = {"hoch": None, "hoch_erklaer": ERKLAER, "hoch_gross": {**ERKLAER, "figur_gross": True}}
 ZOOM = 1.04
 ZONE_X0, ZONE_Y0, ZONE_X1, ZONE_Y1 = 70, 200, 940, 1540         # sichere Zone hochkant (1080x1920)
-STUFEN_HOEHE = 52            # Stufenanzeige (20 px Schrift) in hoechstens zwei Zeilen, mit Reserve
 ABSTAND = 6                  # Luft zwischen Block (mit Zoom) und Stufenanzeige oder huepfender Figur
 STRECKUNG = 0.08 * 0.9       # beim Sprung scale(.94, 1.08) um den Ursprung bei 90 % (video_slides._pose)
 
@@ -114,7 +113,7 @@ def test_hoechster_block_bleibt_mit_zoom_im_platz(modus):
     if modus == "hoch":
         assert ZONE_Y0 + 40 <= von and bis <= ZONE_Y1 - 40, (von, bis)      # mit Luft zum Rand der Zone
     else:
-        assert von >= _px(".hoch .stufen", "top") + STUFEN_HOEHE + ABSTAND, (von, modus)
+        assert von >= _px(".hoch .stufen", "top") + _px(".hoch .stufen", "max-height") + ABSTAND, (von, modus)
         gross = modus == "hoch_gross"
         hoehe = _px(".hoch .figur.gross" if gross else ".hoch .figur", "height")
         figur = _figur_oben(gross) - video_slides.HUEPF_HOEHE_PX - STRECKUNG * hoehe    # hoechster Punkt im Sprung
@@ -122,10 +121,12 @@ def test_hoechster_block_bleibt_mit_zoom_im_platz(modus):
 
 
 def test_der_platz_nutzt_die_hoehe():
-    """Ohne Rahmen fast die ganze Zone, im Rahmen mit kleiner Figur mehr als mit grosser."""
+    """Ohne Rahmen fast die ganze Zone, im Rahmen mit kleiner Figur mehr als mit grosser. Seit Kopfzeile, Schild
+    und Stufenanzeige hochkant groesser sind (Nachbesserung 22.12.2026), rueckt der Inhalt im Rahmen etwas nach unten."""
     h = {m: video_slides._HOEHE[m][0] for m in RAHMEN}
     assert h["hoch"] >= 1100
-    assert h["hoch"] > h["hoch_erklaer"] > h["hoch_gross"] >= 560
+    assert h["hoch"] > h["hoch_erklaer"] >= 680
+    assert h["hoch_erklaer"] > h["hoch_gross"] >= 520
     for m in RAHMEN:
         assert video_slides._BREITE[m] == (802, 802, 802)
 
@@ -300,3 +301,65 @@ def test_dichte_unter_der_grenze_wird_abgelehnt(monkeypatch):
     fehler = bild_pruefen(_plan(S("stichpunkte", 0, **LAENGSTE_GROSS["stichpunkte"])), 3, format="hoch",
                           figur_gross=True)
     assert len(fehler) == 1 and "grossen Figur" in fehler[0] and "kuerze" in fehler[0], fehler
+
+
+# --- Rahmen hochkant: Kopfzeile, Schild und Stufenanzeige lesbar gross (Nachbesserung 22.12.2026) ---------------
+# Befund: Firma 22 px, Schild 24 px, Stufenanzeige 20 px (aus erklaer.css). Hochkant jetzt mindestens 34 px; sie
+# stehen untereinander in der sicheren Zone, ohne sich oder den Inhalt zu beruehren. Firma und Schild bleiben in einer
+# Zeile (zu lang: "..."), die Stufenanzeige bricht um und ist auf zwei Zeilen begrenzt.
+RAHMEN_PX_MIN = 34
+RING = 4                     # Ring des Schilds in Grundfarbe (erklaer.css: box-shadow 0 0 0 4px)
+
+
+def _padding_oben(selektor: str) -> float:
+    treffer = re.findall(r"(?:^|[;\s{])padding:\s*(\d+)px", _regel(selektor))
+    assert treffer, f"{selektor}: padding fehlt"
+    return float(treffer[-1])
+
+
+def _wert(selektor: str, eigenschaft: str) -> str:
+    treffer = re.findall(rf"(?:^|[;\s{{]){eigenschaft}:\s*([^;]+?)\s*(?:;|$)", _regel(selektor))
+    assert treffer, f"{selektor}: {eigenschaft} fehlt"
+    return treffer[-1]
+
+
+@pytest.mark.parametrize("selektor", [".hoch .firma", ".hoch .schild", ".hoch .stufen"])
+def test_rahmen_schrift_hochkant_mindestens_34px(selektor):
+    assert _px(selektor, "font-size") >= RAHMEN_PX_MIN
+
+
+def test_rahmen_steht_untereinander_in_der_sicheren_zone():
+    """Kopfzeile, Schild (mit Ring) und Stufenanzeige (hoechstens zwei Zeilen) folgen untereinander, jede ganz in
+    x 70-940 und ab y 200; der Inhalt im Rahmen beginnt erst darunter."""
+    kopf_oben = _px(".hoch .kopfzeile", "top")
+    kopf_unten = kopf_oben + _px(".hoch .kopfzeile", "height")
+    assert kopf_oben >= ZONE_Y0 and _px(".hoch .firma", "font-size") <= _px(".hoch .kopfzeile", "height")
+    # das Logo bleibt in der Kopfzeile, auch mit der Plakette auf hellem Grund (Innenabstand im Mass enthalten)
+    assert _px(".hoch.erklaer .kopfzeile .logo", "max-height") <= _px(".hoch .kopfzeile", "height")
+    assert _wert(".hoch.erklaer .kopfzeile .logo", "box-sizing") == "border-box"
+    schild_oben = _px(".hoch .schild", "top") - RING
+    schild_unten = (_px(".hoch .schild", "top") + _px(".hoch .schild", "line-height")
+                    + 2 * _padding_oben(".hoch .schild") + RING)
+    stufen_oben = _px(".hoch .stufen", "top")
+    stufen_unten = stufen_oben + _px(".hoch .stufen", "max-height")
+    assert kopf_unten <= schild_oben, (kopf_unten, schild_oben)
+    assert schild_unten <= stufen_oben, (schild_unten, stufen_oben)
+    assert stufen_unten + ABSTAND <= _platz("hoch_erklaer")[0], (stufen_unten, _platz("hoch_erklaer"))
+    # waagrecht: x 70-940 (Breiten mit Rand und Innenabstand, .wurzel * ist border-box)
+    assert ".wurzel * { box-sizing: border-box; }" in video_slides._baustein("stil.css")
+    for selektor in (".hoch .kopfzeile", ".hoch .stufen"):
+        assert _px(selektor, "left") == ZONE_X0 and _px(selektor, "right") == 1080 - ZONE_X1
+    assert _px(".hoch .schild", "left") == ZONE_X0
+    assert _px(".hoch .schild", "left") + _px(".hoch .schild", "max-width") <= ZONE_X1
+
+
+def test_rahmen_laeuft_nie_ueber():
+    """Firma und Schild in einer Zeile, zu lang mit "..."; die Stufenanzeige darf umbrechen, hoechstens zwei Zeilen."""
+    for selektor in (".hoch .firma", ".hoch .schild"):
+        assert _wert(selektor, "white-space") == "nowrap"
+        assert _wert(selektor, "overflow") == "hidden" and _wert(selektor, "text-overflow") == "ellipsis"
+    assert _wert(".hoch .stufen span", "white-space") == "normal"
+    assert _px(".hoch .stufen", "max-height") == 2 * _px(".hoch .stufen", "line-height")
+    assert _wert(".hoch .stufen", "overflow") == "hidden"
+    assert _px(".hoch .schild", "line-height") >= _px(".hoch .schild", "font-size")
+    assert _px(".hoch .stufen", "line-height") >= _px(".hoch .stufen", "font-size")
