@@ -150,6 +150,8 @@ TEXTE = {
         "notiert": "Wunsch notiert", "gespeichert": "Wunsch gespeichert",
         "neu_gespeichert": "Neu gespeichert ist: „{wunsch}“. Speicherst du deinen Text, ersetzt er das.",
         "zurueckgenommen": "Der gespeicherte Wunsch wurde zurückgenommen.",
+        "anhalten": "In Szene {nr} ist inzwischen etwas anderes gespeichert. Sieh es dir an und drück dann noch "
+                    "einmal.",
     },
     "en": {
         "hinweis": "Watch the video, read the texts and write down a wish per scene. “Improve” rebuilds the scenes "
@@ -243,6 +245,7 @@ TEXTE = {
         "notiert": "Wish noted", "gespeichert": "Wish saved",
         "neu_gespeichert": "Now saved: “{wunsch}”. Saving your text replaces it.",
         "zurueckgenommen": "The saved wish was withdrawn.",
+        "anhalten": "Something else has been saved in scene {nr} in the meantime. Have a look and then press again.",
     },
 }
 
@@ -810,7 +813,8 @@ def fuss_html(k: Kontext, aid: str, fertig: bool) -> str:
             f'<button type="submit" formaction="{SEITE}/{aid}/wuensche" class="leise">'
             f'{e(k.t(TEXTE, "wuensche_speichern"))}</button>'
             f'<button type="submit" name="weg" value="verbessern">{e(k.t(TEXTE, "verbessern"))}</button>{an_sales}'
-            f'</div><p class="meta">{e(k.t(TEXTE, "verbessern_hinweis"))}</p></div>')
+            f'</div><p class="meta anhalten" role="status" data-anhalten="{e(k.t(TEXTE, "anhalten"))}" hidden></p>'
+            f'<p class="meta">{e(k.t(TEXTE, "verbessern_hinweis"))}</p></div>')
 
 
 def ganz_neu_html(k: Kontext, aid: str) -> str:

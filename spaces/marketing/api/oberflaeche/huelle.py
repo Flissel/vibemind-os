@@ -1226,6 +1226,7 @@ body:has(.pruefen) { overflow-x: visible; }
 .pruefen .abgabe-fuss .knoepfe button[value=verbessern] { order: -1; }
 .pruefen li.szene .meldung { margin: 0 0 8px; color: var(--gut); font-weight: 600; }
 .pruefen .abgabe-fuss > p.meta { flex: 1 1 100%; margin: 0; font-size: .8rem; }
+.pruefen .abgabe-fuss > p.anhalten { color: var(--warn); }
 .pruefen .fertig-video { margin-top: 1.6rem; }
 @media (min-width: 900px) {
   .pruefen .flaeche { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 1.6rem; }
@@ -1364,7 +1365,8 @@ section.merkzettel .editor textarea { min-height: 4.5rem; }
 }
 /* Karte "Vorgemerkt" (Pruefseite) zwischen Klappe und Chatfenster. Hoechstens 40vh hoch, und nur ihre Zeilen
    rollen: Titel, Saetze und Knopf bleiben zu sehen (die Rem-Werte sind ihr Platz in niedrigen Fenstern). Solange
-   sie zu sehen ist, hat ab 1101 px die Leiste die feste Hoehe, und das Fenster nimmt, was die Karte laesst. */
+   sie zu sehen ist, hat ab 1101 px die Leiste die feste Hoehe, und das Fenster nimmt, was die Karte laesst; ist das
+   Browserfenster zu niedrig fuer beide, rollt die ganze Leiste, und der Satz im leeren Chat weicht dem Eingabefeld. */
 .chat-karte { display: flex; flex-direction: column; flex: none; max-height: max(40vh, 16rem); overflow-y: auto;
   padding: 10px 14px 12px; font-size: .92rem; background: var(--flaeche); border: 1px solid var(--akzent);
   border-radius: 14px; }
@@ -1385,8 +1387,9 @@ section.merkzettel .editor textarea { min-height: 4.5rem; }
   color: var(--akzent-auf); background: var(--akzent); border: 0; border-radius: 10px; cursor: pointer; }
 .chat-karte .karte-ja:disabled, .chat-karte .karte-ja[aria-disabled] { opacity: .45; cursor: not-allowed; }
 @media (min-width: 1101px) {
-  .mit-chat:not(.zu) .chat-leiste:has(> .chat-karte:not([hidden])) { height: calc(100vh - 2rem); }
-  .mit-chat .chat-leiste:has(> .chat-karte:not([hidden])) .vm-chat { flex: 1 1 0; height: auto; min-height: 12rem; }
+  .mit-chat:not(.zu) .chat-leiste:has(> .chat-karte:not([hidden])) { height: calc(100vh - 2rem); overflow-y: auto; }
+  .mit-chat .chat-leiste:has(> .chat-karte:not([hidden])) .vm-chat { flex: 1 1 0; height: auto; min-height: 14rem; }
+  .mit-chat .chat-leiste:has(> .chat-karte:not([hidden])) .vm-chat-leer { min-height: 0; overflow-y: auto; }
 }
 """
 

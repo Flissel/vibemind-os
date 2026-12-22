@@ -1718,6 +1718,17 @@ def test_gespeichert_chip_ohne_video_nicht_da(c, a, anders):
     assert 'name="w-1"' in t and "data-gespeichert" not in t and "Wunsch gespeichert" not in t
 
 
+def test_satz_am_knopf_steht_verborgen_bereit(c, a):
+    """Das Skript zeigt ihn, wenn es das Absenden anhaelt; ohne Skript bleibt er verborgen."""
+    t = _seite(c)
+    fuss = t[t.index('<div class="abgabe-fuss">'):]
+    assert ('<p class="meta anhalten" role="status" data-anhalten="In Szene {nr} ist inzwischen etwas anderes '
+            'gespeichert. Sieh es dir an und drück dann noch einmal." hidden></p>'
+            ) in fuss[:fuss.index("</div></form>")]
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert ("Something else has been saved in scene {nr} in the meantime. Have a look and then press again.") in en
+
+
 def test_platz_fuer_einen_neu_gespeicherten_wunsch(c, a):
     """Neben jedem Wunschfeld, verborgen und leer: den Satz fuellt das Skript; ohne Skript ist nichts zu sehen."""
     t = _seite(c)

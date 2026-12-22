@@ -10,7 +10,8 @@
 // - Waehrend eine Bitte unterwegs ist, wird nicht neu gezeichnet (die vorlaeufige Zeile braucht ihre Antwort);
 //   abgelehnte Bitten kennt der Server nicht, die Leiste zeichnet sie mit Grund selbst weiter mit.
 // - Laufende Szene (22.12.2026): auf der Pruefseite eines Videos geht ihre Nummer (data-szene, werkbank_pruefen.js)
-//   im Bezug mit. Nach jedem gezeichneten Stand meldet die Leiste mk-chat-stand am Dokument.
+//   im Bezug mit. Nach jedem gezeichneten Stand meldet die Leiste mk-chat-stand am Dokument. data-bitte am Chat sagt
+//   ihr, wie es um die letzte Bitte steht ("unterwegs", "fehler" oder ""), jede Aenderung meldet mk-chat-bitte.
 // - Ein- und Ausklappen: Klasse "zu" an .mit-chat, Cookie mk_chat (der Server liest es beim Bauen der Seite).
 // - Stoppen (Stufe 2, 09.12.2026): eine Zeile einer Bitte (Kennung "bitte:"), deren kann "stoppen" enthaelt, zeigt
 //   den Knopf data-t-stoppen statt des Knopfs aus angelegt (vm-chat zeigt einen Knopf je Zeile). Klick: POST an
@@ -272,6 +273,11 @@
       lesen();
     }
 
+    function bitteMelden(wert) {
+      chat.dataset.bitte = sendungen > 0 ? "unterwegs" : wert;
+      chat.dispatchEvent(new CustomEvent("mk-chat-bitte"));
+    }
+
     chat.connect({
       // Kommt nach hoechstens SENDEN_WARTEN_MS zurueck, damit das Feld nicht sperrt: mit der Antwort des Servers,
       // wenn sie so schnell da ist, sonst als "angenommen". Eine Ablehnung bleibt als Fehlversuch mit Grund im
@@ -279,6 +285,7 @@
       send(nachricht) {
         schnellBis = Date.now() + NACH_SENDEN_MS;
         sendungen += 1;
+        bitteMelden("");
         if (!unterwegs) weiter();                       // ab jetzt der schnelle Takt, auch wenn der Server haengt
         let frueh = true;
         const gepostet = posten(nachricht).then((grund) => {
@@ -291,6 +298,7 @@
           // zeichnen. Sonst beantwortet vm-chat sie jetzt bzw. hat es getan; nachgezeichnet wird beim Lesen danach
           // (der frische Stand enthaelt eine angenommene Bitte schon).
           if (!frueh && grund !== null) auffrischen();
+          bitteMelden(grund === null ? "" : "fehler");
           schnellBis = Date.now() + NACH_SENDEN_MS;
           lesen();
           return grund === null ? { text: "", marke: "angenommen" } : { text: grund, marke: "fehler" };

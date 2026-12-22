@@ -6,9 +6,12 @@
 //   wb-entwuerfe an werkbank_pruefen.js. Kommt keine brauchbare Antwort, bleibt die Karte, wie sie ist.
 // - Das Ja (data-ja, X-CSRF) dauert bis zu einigen Sekunden, darum ohne Frist. Es ist gesperrt, waehrend es laeuft und
 //   solange auf der Seite etwas Ungespeichertes steht (data-ungespeichert, wb-ungespeichert): der Seitenwechsel
-//   danach leert, was sie sich gemerkt hat. Ungesendeter Text im Chat sperrt es nicht, haelt aber den Wechsel auf.
+//   danach leert, was sie sich gemerkt hat. Ungesendeter Text im Chat sperrt es nicht, haelt aber den Wechsel auf;
+//   lehnt der Server eine Bitte ab (data-bitte am Chat), bleibt die Seite mit dem Grund stehen, bis eine ankommt oder
+//   das Chatfeld wieder geleert ist.
 // - Es gilt dem Stand beim Druecken: aendert er sich bis zum Loslassen, geht nichts hinaus. Gleich nach neuem Inhalt
-//   (RUHE_MS) zaehlt kein Klick. Ein Klick ohne Druecken (Vorlesehilfe) gilt dem gezeigten Stand.
+//   (RUHE_MS) zaehlt kein Klick. Ein Klick ohne Druecken (Vorlesehilfe) gilt dem gezeigten Stand; eine gehaltene
+//   Taste zaehlt nur einmal.
 // Text nur ueber textContent; Saetze und Adressen nur aus den Angaben der Karte (werkbank_karte.karte_html).
 (function () {
   const ZIEL_ANFANG = "/oberflaeche/";
@@ -30,14 +33,15 @@
   let satz = "";           // Ergebnis des letzten Ja
   let satzAb = 0;          // Lesevorgaenge bis zu dieser Nummer lassen ihn stehen
   let ruhe = null;         // Wecker, solange kein Klick zaehlt
+  let abgelehnt = false;   // seit dem Ja kam eine Bitte im Chat nicht an
   let gedrueckt = null;    // Marke beim Druecken; "": in der Ruhe gedrueckt; null: nicht gedrueckt
 
   const text = (wert) => (typeof wert === "string" ? wert : "");
   const sperre = () => (seite && seite.dataset.ungespeichert) || "";
-  // Text im Eingabefeld des Chats, oder eine Bitte ist gerade unterwegs (dann sperrt vm-chat das Feld)
+  // Text im Eingabefeld des Chats, oder eine Bitte ist gerade unterwegs (vm-chat sperrt das Feld nur am Anfang)
   const chatOffen = () => {
     const feld = chat && chat.querySelector("textarea");
-    return Boolean(feld && (feld.disabled || feld.value.trim()));
+    return Boolean(feld && (feld.disabled || feld.value.trim() || chat.dataset.bitte === "unterwegs"));
   };
   const zielOk = (z) => z.startsWith(ZIEL_ANFANG) && !z.includes("..") && !z.includes("\\");
 
@@ -63,6 +67,7 @@
     let hinweis = satz;
     if (grund && (da || ziel)) hinweis = karte.dataset[grund === "t" ? "tT" : "tW"];
     else if (ziel && chatOffen()) hinweis = karte.dataset.tC;
+    else if (ziel && abgelehnt) hinweis = karte.dataset.tCf;
     setzen(meldung, hinweis);
     knopf.hidden = !da;
     knopf.disabled = laeuft || !da || !stand.marke || grund !== "";
@@ -101,12 +106,17 @@
     if (nummer > satzAb && text(j.marke) !== stand.marke) satz = "";      // die Karte ist eine andere: erledigt
     uebernehmen(j);
     zeigen();
-    document.dispatchEvent(new CustomEvent("wb-entwuerfe", { detail: Array.isArray(j.entwuerfe) ? j.entwuerfe : [] }));
+    const entwuerfe = (Array.isArray(j.entwuerfe) ? j.entwuerfe : []).filter(Boolean);
+    document.dispatchEvent(new CustomEvent("wb-entwuerfe", {
+      detail: entwuerfe.map((z) => ({ ...z, angewendet: ziel !== "" })),
+    }));
   }
 
   function wechseln() {
     zeigen();
-    if (ziel && !sperre() && !chatOffen()) location.assign(ziel);
+    if (!ziel || sperre() || chatOffen() || abgelehnt) return false;
+    location.assign(ziel);
+    return true;
   }
 
   function druecken() {
@@ -124,6 +134,7 @@
       return;
     }
     laeuft = true;
+    abgelehnt = false;
     satz = "";
     zeigen();
     let antwort = {};
@@ -136,7 +147,10 @@
       antwort = (await r.json()) || {};
       if (r.ok && zielOk(text(antwort.ziel))) ziel = antwort.ziel;
     } catch (_) { /* keine Verbindung oder kein JSON: der Satz unten */ }
-    if (ziel) { wechseln(); return; }
+    if (ziel) {
+      if (!wechseln()) lesen();             // die Seite bleibt noch: ihre Felder sollen das Angewendete kennen
+      return;
+    }
     laeuft = false;
     satz = text(antwort.grund) || karte.dataset.tFehler;
     satzAb = gestartet + 1;                 // auch das Lesen gleich hier: es zeigt den Stand zu diesem Satz
@@ -146,11 +160,22 @@
 
   knopf.addEventListener("pointerdown", druecken);
   knopf.addEventListener("keydown", (ereignis) => {
-    if (!ereignis.repeat && (ereignis.key === "Enter" || ereignis.key === " ")) druecken();
+    if (ereignis.key !== "Enter" && ereignis.key !== " ") return;
+    if (ereignis.repeat) ereignis.preventDefault(); else druecken();
   });
   knopf.addEventListener("click", anwenden);
   document.addEventListener("wb-ungespeichert", wechseln);
-  if (chat) ["input", "vm-chat-paar"].forEach((art) => chat.addEventListener(art, wechseln));
+  if (chat) {
+    chat.addEventListener("input", () => {
+      if (!chatOffen()) abgelehnt = false;
+      wechseln();
+    });
+    chat.addEventListener("mk-chat-bitte", () => {
+      if (chat.dataset.bitte !== "unterwegs") abgelehnt = laeuft && chat.dataset.bitte === "fehler";
+      wechseln();
+    });
+    chat.addEventListener("vm-chat-paar", wechseln);
+  }
   if (klappe) klappe.addEventListener("click", lesen);
   document.addEventListener("mk-chat-stand", lesen);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) lesen(); });

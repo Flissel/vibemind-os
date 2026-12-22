@@ -89,6 +89,7 @@
       const v = marke(form, teile[2]);
       gemerkt[feld.name] = teile[1] === "w"
         ? { w: feld.value, v, ws: wunschMarke(form, teile[2]), d: feld.defaultValue } : { w: feld.value, v };
+      if (feld.dataset.gesehen) gemerkt[feld.name].g = feld.dataset.gesehen;
     });
     return gemerkt;
   }
@@ -131,6 +132,7 @@
         form.elements.namedItem("ws-" + teile[2]).value = eintrag.ws;
       }
       feld.value = eintrag.w;
+      if (typeof eintrag.g === "string") feld.dataset.gesehen = eintrag.g;
       const huelle = feld.closest("details");
       if (huelle && teile[1] === "t" && !textGleich(feld.value, feld.defaultValue)) huelle.open = true;
     });
@@ -164,20 +166,48 @@
     return Boolean(teil && teil.getClientRects().length);
   }
 
+  // Der Hinweis neben einem Wunschfeld. data-marke: der gespeicherte Wunsch, den er nennt ("" ohne); data-gesehen am
+  // Feld: der, dessen Hinweis zuletzt im Bild war.
+  function hinweisVon(feld) {
+    return feld.closest("label").parentNode.querySelector("[data-neu-gespeichert]");
+  }
+
+  // Ganz im Bild und von nichts verdeckt (klebende Knopfzeile, klebender Player)
+  function imBild(teil) {
+    const r = teil.getBoundingClientRect();
+    return [r.top + 2, r.bottom - 2].every((y) => document.elementFromPoint(r.left + r.width / 2, y) === teil);
+  }
+
+  // Die erste Szene, deren getippter Wunsch einen gespeicherten ersetzte, den der Betreiber nie gesehen hat
+  function ungesehenesFeld(form) {
+    const nr = (feld) => Number(FELD.exec(feld.name)[2]);
+    return textfelder(form).filter((feld) => {
+      if ((FELD.exec(feld.name) || [])[1] !== "w" || textGleich(feld.value, feld.defaultValue)) return false;
+      const wovon = hinweisVon(feld).dataset.marke;
+      return Boolean(wovon) && wovon !== feld.dataset.gesehen;
+    }).sort((a, b) => nr(a) - nr(b))[0] || null;
+  }
+
   // Der jetzt gespeicherte Wunsch einer Szene ({nr, wunsch, marke} aus karte.json). In ein unberuehrtes Feld kommt er
   // samt seiner Marke hinein, aber erst, wenn er dabei zu sehen ist: im Feld selbst oder in der ausgeklappten Karte.
   // Bis dahin lehnt Verbessern ihn als ungesehen ab. Steht im Feld Getipptes oder gerade die Schreibmarke, bleiben Feld
-  // und Marke, und der neue Stand steht daneben.
+  // und Marke, und der neue Stand steht daneben. Hat das Ja der Karte ihn angewendet (angewendet), ist nichts
+  // zurueckgenommen: ohne Hinweis gilt der leere Stand, und nur Getipptes bleibt.
   function entwurfZeigen(wurzel, form, eintrag) {
     const feld = textfelder(form).find((t) => t.name === "w-" + eintrag.nr);
     const gezeigt = form.elements.namedItem("ws-" + eintrag.nr);
     if (!feld || !gezeigt || typeof eintrag.wunsch !== "string" || typeof eintrag.marke !== "string") return;
     const chip = wurzel.querySelector("#szene-" + eintrag.nr + " [data-gespeichert]");
     if (chip) chip.hidden = !eintrag.wunsch;
-    const daneben = feld.closest("label").parentNode.querySelector("[data-neu-gespeichert]");
+    const daneben = hinweisVon(feld);
     let hinweis = "";
     if (eintrag.marke !== gezeigt.value) {
-      if (!textGleich(feld.value, feld.defaultValue) || document.activeElement === feld) {
+      const getippt = !textGleich(feld.value, feld.defaultValue);
+      if (eintrag.angewendet && !eintrag.wunsch) {
+        feld.defaultValue = "";
+        if (!getippt) feld.value = "";
+        gezeigt.value = eintrag.marke;
+      } else if (getippt || document.activeElement === feld) {
         // Ersatz als Funktion: ein "$" im Wunsch ist sonst ein Zeichen von replace
         hinweis = eintrag.wunsch ? daneben.dataset.neuGespeichert.replace("{wunsch}", () => eintrag.wunsch)
           : daneben.dataset.zurueckgenommen;
@@ -188,10 +218,12 @@
       }
     }
     if (daneben.textContent !== hinweis) daneben.textContent = hinweis;
+    daneben.dataset.marke = hinweis && eintrag.wunsch ? eintrag.marke : "";
     daneben.hidden = !hinweis;
   }
 
-  function formularAnschliessen(wurzel) {
+  // zurSzene(nr) holt eine Szene in den Kasten (null ohne Kasten)
+  function formularAnschliessen(wurzel, zurSzene) {
     const form = document.getElementById("wb-abgabe");
     if (!form) return;
     const schluessel = SPEICHER + wurzel.dataset.aid;
@@ -211,8 +243,26 @@
     } else {
       entwuerfe = einsetzen(form, lesen(schluessel));
     }
+    const hinweise = alle(wurzel, "[data-neu-gespeichert]");
+    const gesehen = (feld) => {
+      feld.dataset.gesehen = hinweisVon(feld).dataset.marke;
+      speichern(schluessel, form);
+    };
+    const pruefen = (eintraege) => eintraege.forEach(({ target }) => {
+      const feld = textfelder(form).find((t) => t.name.startsWith("w-") && hinweisVon(t) === target);
+      if (feld && target.dataset.marke && imBild(target)) gesehen(feld);
+    });
+    const beobachter = "IntersectionObserver" in window
+      ? new IntersectionObserver(pruefen, { threshold: [0.9, 0.99, 1] }) : null;
     const nachziehen = () => {
+      if (beobachter) pruefen(beobachter.takeRecords());    // was noch aussteht, gilt dem bisherigen Hinweis
+      const vorher = hinweise.map((h) => h.dataset.marke);
       entwuerfe.forEach((eintrag) => entwurfZeigen(wurzel, form, eintrag));
+      hinweise.forEach((h, i) => {                          // ein anderer Hinweis an derselben Stelle: neu ansehen
+        if (!beobachter || h.dataset.marke === vorher[i]) return;
+        beobachter.unobserve(h);
+        if (h.dataset.marke) beobachter.observe(h);
+      });
       speichern(schluessel, form);
       notiertZeigen(wurzel, form);
       ungespeichertMelden(wurzel, form);
@@ -226,6 +276,22 @@
     document.addEventListener("wb-entwuerfe", (ereignis) => {
       entwuerfe = Array.isArray(ereignis.detail) ? ereignis.detail.filter(Boolean) : [];
       nachziehen();
+    });
+    // Ersetzte das Absenden etwas Ungesehenes, wird es einmal angehalten: die Szene kommt ins Bild und gilt damit als
+    // gesehen, das naechste Druecken geht durch. Vor einmalSenden, das sonst schon "gesendet" vermerkte.
+    const satz = document.querySelector("[data-anhalten]");
+    form.addEventListener("submit", (ereignis) => {
+      const feld = form.dataset.gesendet === "1" ? null : ungesehenesFeld(form);
+      if (!feld) return;
+      ereignis.preventDefault();
+      ereignis.stopImmediatePropagation();
+      const nr = FELD.exec(feld.name)[2];
+      if (zurSzene) zurSzene(nr);
+      feld.focus({ preventScroll: true });
+      hinweisVon(feld).scrollIntoView({ block: "center" });
+      gesehen(feld);
+      satz.textContent = satz.dataset.anhalten.replace("{nr}", nr);
+      satz.hidden = false;
     });
   }
 
@@ -403,7 +469,7 @@
       if (i + 1 < ziele.length) clipLaden(i + 1, gestartet, gestartet);
     }
 
-    if (!player || !ziele.length) return;
+    if (!player || !ziele.length) return null;
     ziele.forEach((s) => {
       if (s.knopf) s.knopf.addEventListener("click", () => springen(s, false));
       if (s.abschnitt) s.abschnitt.addEventListener("click", () => springen(s, true));
@@ -444,14 +510,14 @@
       clipLaden(i, false, false);
     }
     if (player.error) abspielfehler();          // Fehler kam schon vor diesem Skript
+    return kasten ? (nr) => kasten.zeigen(ziele.find((s) => s.nr === nr)) : null;
   }
 
   function pruefseite() {
     const wurzel = document.querySelector(".werkbank.pruefen[data-modus]");
     if (!wurzel) return;
     spurBreiten(wurzel);
-    playerAnschliessen(wurzel, szenenLesen(wurzel));
-    formularAnschliessen(wurzel);
+    formularAnschliessen(wurzel, playerAnschliessen(wurzel, szenenLesen(wurzel)));
     einmalSenden();
     wurzel.dataset.bereit = "1";
   }

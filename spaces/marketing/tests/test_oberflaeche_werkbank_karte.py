@@ -109,11 +109,13 @@ def test_saetze_des_skripts_stehen_im_geruest(c, k):
     assert 'data-t-wunsch="„{wunsch}“"' in tag
     assert 'data-t-geaendert="Inzwischen hat sich etwas geändert. Bitte sieh die Karte noch einmal an."' in tag
     assert 'data-t-c="Im Chat steht noch Text, der nicht abgeschickt ist.' in tag
+    assert 'data-t-cf="Deine Bitte im Chat kam nicht an.' in tag
     en = c.get(SEITE, headers=EN).text
     tag = _karte_tag(en)
     assert 'data-t-w="There is an unsaved wish on the page. Press “Save wishes” first."' in tag
     assert 'data-t-t="There is a text of your own on the page. Press “Improve” there or undo it."' in tag
     assert 'data-t-c="There is text in the chat that has not been sent.' in tag
+    assert 'data-t-cf="Your message in the chat did not go through.' in tag
     assert "Now saved: “{wunsch}”. Saving your text replaces it." in en and "The saved wish was withdrawn." in en
 
 
