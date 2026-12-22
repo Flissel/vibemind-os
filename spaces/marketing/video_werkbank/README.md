@@ -42,6 +42,14 @@ erlaubt nur `video_slides.HOCH_VORLAGEN`. Inhalt, Kopfzeile und Figur bleiben in
 380, links 70, rechts 140 px frei). `video_rendern` normalisiert den Clip auf die Masse des Formats; beim Verbinden
 (`video_zusammen.zusammenfuegen`) bestimmt der erste Clip das Format, alle weiteren muessen dieselben Masse haben.
 
+Folien hochkant (Feinschliff 22.12.2026): ohne Rahmen steht der Block senkrecht mittig in der ganzen sicheren Zone
+(y 200-1540), im Erklaervideo zwischen Stufenanzeige und Figur (kleine Figur y 360-1154, grosse y 360-984; die Figur
+streckt sich beim Huepfen nach oben, das ist eingerechnet). Schriftgroessen hochkant stehen in
+`video_slides._HOCH_PX` und gleich in `hoch.css` (Titel 132, Zahl 260, Zitat 88 mit grossem Anfuehrungszeichen,
+Ueberschrift 96 ueber Punkten 64, Unterzeilen 52, nichts unter 44). `--s` haelt das laengste Wort in der Spalte
+(`_s_hoch`), `--k` (Dichte) verkleinert hochkant auch Titel, Zahl und Zitat, wenn der Text sonst nicht in den Platz
+passt (`_HOEHE["hoch"]`, `["hoch_erklaer"]`, `["hoch_gross"]`; nur neben der grossen Figur bis `DICHTE_MIN_HOCH`).
+
 ## Bildszene (Stand 22.12.2026)
 
 Vorlage `bildszene` mit den Feldern `datei` (wie bei `bildschirm`: `"<ordnername>/<relativer pfad>"` in einem
