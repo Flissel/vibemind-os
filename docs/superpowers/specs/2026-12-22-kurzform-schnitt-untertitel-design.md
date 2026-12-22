@@ -124,9 +124,12 @@ Zahlen mit „Muster“ sind die des abgenommenen Probe-Reels. Sie stehen als be
   Ein- und Ausblenden des Tons.
 - **Atempause** zwischen zwei Sätzen: 0,30 s eingefügte Stille. Mit den Rändern des Zuschnitts (0,06 s und 0,04 s)
   liegen zwischen Ausklingen und nächstem Wortanfang 0,40 s, wie am Muster gemessen (0,39 bis 0,41 s).
-- **Vorlauf und Nachlauf der Szene:** Der Ton beginnt mit einem Vorlauf in Länge der Szenenblende (10 Bilder, 0,333 s)
-  und endet mit einer Atempause. So liegt die Blende zwischen zwei Szenen ganz in der Stille, und zwischen dem letzten
-  Satz einer Szene und dem ersten der nächsten bleibt nach dem Verbinden dieselbe Stille wie zwischen zwei Sätzen.
+- **Vorlauf und Nachlauf der Szene:** Der Ton beginnt mit einem Vorlauf in Länge der Atempause (0,30 s, 9 Bilder) und
+  endet mit einem Nachlauf in Länge der Szenenblende (10 Bilder, 0,333 s). Das Verbinden schneidet genau den Nachlauf
+  ab, der reine Stille ist. So liegt die Blende zwischen zwei Szenen ganz in der Stille, und zwischen dem letzten Satz
+  einer Szene und dem ersten der nächsten bleibt dieselbe Stille wie zwischen zwei Sätzen. (Beim Planen getauscht:
+  zuerst stand hier Vorlauf 10 Bilder und Nachlauf Atempause; dann hätte das Verbinden in den Rand des letzten Satzes
+  geschnitten.)
 - **Wort-Zeiten** je Satz (neues Modul, Vorschlag `workers/video_worte.py`):
   1. Die Erkennung liefert Wörter mit Anfang und Ende. Ihre Zeiten werden zeichenweise auf die Wörter des eigenen
      Textes gelegt (der Untertitel zeigt immer den eigenen Text, nie den erkannten); Wörter ohne Treffer bekommen die
