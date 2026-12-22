@@ -785,8 +785,8 @@ Datenquelle an. Für Stufe 2 heißt das (Auslegung dieser Arbeit, wo nichts ande
   sind deshalb keine Werkzeuge des Agenten; das Werkbuch steht in `auftrag_lesen`, und der Prüfer gibt mit dem Befund
   Lehren ab, die das Programm einträgt. Das spart Aufrufe und Schreibwege.
 - R5. **Bilder kommen beim Modell heute nicht an.** Der Abo-Zugang reicht nur Text weiter; Hermes macht aus einem Bild
-  eines Werkzeugs einen Pfad. `bild_ansehen` und `szene_bauen` werden dem Agenten nur mit der Einstellung
-  `bildweg=mcp` angeboten. Vorgabe ist `kein`: Dann baut das Programm die Szenen, und der Prüfer muss das Aussehen als
+  eines Werkzeugs einen Pfad. Das Programm baut deshalb immer selbst; `szene_bauen` ist kein Werkzeug. `bild_ansehen`
+  bekommt nur der Prüfer, und nur mit der Einstellung `bildweg=mcp`. Vorgabe ist `kein`: Dann muss er das Aussehen als
   „nicht geprüft“ melden. Ein Urteil über ein Bild, das er nicht gesehen hat, lehnt das Werkzeug ab.
 - R6. **Stumm ist die Vorgabe.** Ohne `--stimme setup` entsteht eine stille Tonspur in der Länge des Texts. Gesprochen
   wird erst mit dieser Angabe des Betreibers, mit dem gemeinsamen Tageszähler (K8).
