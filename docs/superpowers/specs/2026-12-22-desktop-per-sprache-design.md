@@ -169,9 +169,13 @@ Anti-Ziele:
 
 ## Offene Punkte für den Betreiber
 
-1. Modell für Freefall: Sein Planer braucht Bildschirmbilder, unser Abo-Zugang verwirft sie. Möglich sind: den
-   Abo-Zugang so erweitern, dass er Bilder durchreicht (ob das geht, ist nicht gemessen), ein lokales Bildmodell am
-   PC, oder Freefall vorerst nur mit dem, was es ohne Bilder kann.
+1. Modell für Freefall: entschieden vom Betreiber am 22.12., es muss über das Abo laufen. Er verweist auf unseren
+   eigenen Bildschirm-Dienst im Desktop Space. Daraus folgen zwei Wege, die Stufe 0 beide misst:
+   (a) Text statt Bild: Der Planer bekommt, was unser Dienst schon liefert (gelesener Bildschirmtext, Liste der
+   Bedienelemente, Suche nach einem Element), und kein Bildschirmbild. Das geht über den Abo-Zugang, wie er ist.
+   (b) Bild als Datei: Der Abo-Zugang legt das Bildschirmbild als Datei ab, und das Modell liest sie mit seinem
+   Datei-Werkzeug. Ob das trägt und wie lange es je Schritt dauert, ist nicht gemessen.
+   Ein abgerechneter Schlüssel und ein Modell auf dem Server scheiden aus.
 2. Welche Bereiche sollen eine Sprecherprüfung verlangen?
 3. Reicht „Taste halten“, oder ist ein Weckwort wichtig?
 4. Welche zehn Aufgaben sollen die Messlatte sein?
