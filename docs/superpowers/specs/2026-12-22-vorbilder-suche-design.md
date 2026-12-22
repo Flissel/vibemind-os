@@ -1,7 +1,7 @@
 # Vorbilder-Suche: zweimal am Tag viel gesehene Kurzvideos zur Marke finden (Entwurf, 22.12.2026)
 
 Stand: Der Betreiber hat dem Entwurf am 22.12. mit allen acht Empfehlungen zugestimmt. Stufe 0 ist gelaufen (Abschnitt
-„Ergebnis der Probe“). Gebaut ist nichts; ob es weitergeht, entscheidet er nach der Probe.
+„Ergebnis der Probe“). Danach hat er den Bau von Stufe 1 am PC samt den fünf Änderungen aus der Probe freigegeben.
 
 Wortwahl: Ein **Fund** ist ein fremdes Kurzvideo, das die Suche gefunden hat. Ein **Vorbild** ist ein Fund, den der
 Betreiber ausgewählt hat. Die **Zentrale** ist Rowboat auf dem Mini-PC.
@@ -246,8 +246,8 @@ Datei wird und welcher Satz zu den Rechten gilt, klärt die Regie mit ihm. `heru
 | Abschnitt „Themen“ | `spaces/marketing/claw/markenprofil.py` und Marken-Chat | Themen über die Markenverwaltung pflegen |
 
 Der Dienst folgt dem Muster von `rowboat-auftraege`: MCP nur auf `127.0.0.1`, Dienstschlüssel, eigenes Compose-Profil,
-Nutzer 1000, schreibgeschützt, 256 MB, halber Kern. Port 8159 (im Verzeichnis und am Mini-PC frei am 22.12.; vor dem Bau
-erneut prüfen). Einhängungen: `knowledge/companys` nur lesend, `knowledge/Vorbilder` beschreibbar, dazu ein eigener
+Nutzer 1000, schreibgeschützt, 256 MB, halber Kern. Port 8161 (am 22.12. im Verzeichnis, in allen Zweigen und am Mini-PC
+frei; 8159 hat ein anderes Vorhaben beansprucht). Einhängungen: `knowledge/companys` nur lesend, `knowledge/Vorbilder` beschreibbar, dazu ein eigener
 Datenordner. Vom übrigen Wissensordner sieht er nichts. Die Datenablage ist eine JSON-Datei, geschrieben per Ersetzen, mit
 einer Sperre gegen gleichzeitige Aufrufe.
 
@@ -365,7 +365,7 @@ weitere Abfragen:
 
 **Urteil:** Die Suche taugt, wenn die Suchsätze passen. Ohne das Urteil des Agenten taugt sie nicht.
 
-Änderungen am Entwurf daraus (Vorschlag, vom Betreiber noch nicht bestätigt; der Bauplan nimmt sie an):
+Änderungen am Entwurf daraus (vom Betreiber am 22.12. mit der Baufreigabe bestätigt):
 1. Mindestaufrufe je Sprache des Suchsatzes: deutsch 5.000, englisch 20.000.
 2. Die zehn Kandidaten einer Marke werden reihum aus den Suchsätzen genommen, je Satz die meistgesehenen zuerst.
 3. Höchstens ein Vorschlag je Kanal, Marke und Lauf.
