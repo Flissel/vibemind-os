@@ -43,12 +43,26 @@ erlaubt nur `video_slides.HOCH_VORLAGEN`. Inhalt, Kopfzeile und Figur bleiben in
 (`video_zusammen.zusammenfuegen`) bestimmt der erste Clip das Format, alle weiteren muessen dieselben Masse haben.
 
 Folien hochkant (Feinschliff 22.12.2026): ohne Rahmen steht der Block senkrecht mittig in der ganzen sicheren Zone
-(y 200-1540), im Erklaervideo zwischen Stufenanzeige und Figur (kleine Figur y 360-1154, grosse y 360-984; die Figur
+(y 200-1540), im Erklaervideo zwischen Stufenanzeige und Figur (kleine Figur y 392-1143, grosse y 392-972; die Figur
 streckt sich beim Huepfen nach oben, das ist eingerechnet). Schriftgroessen hochkant stehen in
 `video_slides._HOCH_PX` und gleich in `hoch.css` (Titel 132, Zahl 260, Zitat 88 mit grossem Anfuehrungszeichen,
 Ueberschrift 96 ueber Punkten 64, Unterzeilen 52, nichts unter 44). `--s` haelt das laengste Wort in der Spalte
 (`_s_hoch`), `--k` (Dichte) verkleinert hochkant auch Titel, Zahl und Zitat, wenn der Text sonst nicht in den Platz
 passt (`_HOEHE["hoch"]`, `["hoch_erklaer"]`, `["hoch_gross"]`; nur neben der grossen Figur bis `DICHTE_MIN_HOCH`).
+
+Nachbesserung hochkant (22.12.2026):
+
+- Rahmen des Erklaervideos am Telefon lesbar: Firma, Schild und Stufenanzeige 34 px (quer bleiben 22, 24 und 20 px
+  aus `erklaer.css`), untereinander in x 70-940: Kopfzeile y 200-244 (Firma einzeilig, zu lang mit "…"; Logo bis
+  44 px, auch mit der Plakette auf hellem Grund), Schild y 252-300 (einzeilig, zu lang mit "…"), Stufenanzeige ab
+  y 310 als fliessender Text mit Kaestchen, bricht um und ist auf zwei Zeilen begrenzt (bis y 386). Der Inhalt im
+  Rahmen beginnt darum bei y 392 (`_HOEHE["hoch_erklaer"]` 715, `["hoch_gross"]` 550).
+- Weniger Text neben der grossen Figur: `video_slides.bild_pruefen(..., format="hoch", figur_gross=True)` erlaubt bei
+  Stichpunkten hoechstens `HOCH_GROSS_PUNKTE_MAX` (3) Punkte zu je `HOCH_GROSS_PUNKT_MAX` (30) Zeichen (Ueberschrift
+  weiter 60) und lehnt als Rueckhalt einen Text ab, der dort nur mit einer Dichte unter `HOCH_GROSS_DICHTE_MIN`
+  (0,70) passt; die Punkte stehen so ab 44 px (laengster erlaubter Text: 0,72, also 46 px). Die Fehlersaetze sagen
+  dem Textmodell, was zu kuerzen ist. `video_texte.szene_pruefen` reicht Format und Figur weiter: ohne Angabe gelten
+  `szene["format"]` und `szene["erklaer"]["figur_gross"]`. Quer und hochkant ohne grosse Figur bleibt alles wie bisher.
 
 ## Bildszene (Stand 22.12.2026)
 
