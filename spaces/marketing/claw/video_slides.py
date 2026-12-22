@@ -23,6 +23,7 @@ nur ueber `format_von`. Hochkant gilt immer Layout 0, nur die HOCH_VORLAGEN, und
 from __future__ import annotations
 
 import html
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -92,6 +93,17 @@ SCHLAGWORT_MAX = 28
 # Clip-Szene: `ab_s` (Sekunde des Clips, ab der er laeuft) liegt in 0 bis AB_S_MAX; der Clip liegt als schlichter
 # Dateiname (_CLIP_NAME, von video_rendern gesetzt) neben der HTML-Datei.
 AB_S_MAX = 600
+# Takt im Hochformat (22.12.2026; Muster: abgenommenes Probe-Reel vom 22.12.2026, 14 Einstellungen in 8 Saetzen):
+# bis zu SCHRITTE_MAX_HOCH Schritte, ein Schritt darf mit `ab_wort` mitten im Satz beginnen. zeitplan(takt=True)
+# schneidet SCHNITT_VOR_WORT_S vor dem Wortanfang, blendet am Satzanfang BLENDE_SATZ_BILDER (endet am Schnitt) und im
+# Satz BLENDE_INNEN_BILDER (mittig um den Schnitt) und rechnet in ganzen Bildern zu TAKT_FPS. BEWEGUNGEN sind die
+# Fahrten der Bildszene (Massstab am Anfang und am Ende), Feld `bewegung`.
+SCHRITTE_MAX_HOCH = 16
+SCHNITT_VOR_WORT_S = 0.06
+BLENDE_SATZ_BILDER = 10
+BLENDE_INNEN_BILDER = 7
+TAKT_FPS = 30
+BEWEGUNGEN = {"rein": (1.00, 1.14), "raus": (1.17, 1.04), "nah": (1.24, 1.32)}
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
 FIGUREN_ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "figuren"
@@ -144,6 +156,13 @@ class Schritt:
     start_s: float
     dauer_s: float
     einblendungen: list[float] = field(default_factory=list)   # Szenenzeit, an der weiterer Inhalt erscheint
+    # nur im Takt gesetzt (zeitplan(takt=True)); sonst bleiben die Vorgaben, damit Vergleiche gleich bleiben
+    ab_satz: int = 0
+    ab_wort: int = 0
+    schnitt_s: float | None = None                 # Zeit, ab der der Schritt gilt
+    blende_s: float = 0.0                          # Einblenden ab start_s
+    fahrt: tuple[float, float] | None = None       # Massstab am Anfang und am Ende des Schritts (nur Bildszene)
+    spur: int = 0                                  # 0 oder 1; ueberlappende Schritte liegen nie auf derselben Spur
 
 
 def format_von(szene: object) -> str:
@@ -170,7 +189,7 @@ def _punkte_fehler(vorlage: str, name: str, punkte, kleinste: int, groesste: int
         _text_fehler(vorlage, name, p, PUNKT_MAX, fehler)
 
 
-def _felder_fehler(vorlage: str, f: dict) -> list[str]:
+def _felder_fehler(vorlage: str, f: dict, hoch: bool = False) -> list[str]:
     fehler: list[str] = []
     if vorlage == "titel":
         _text_fehler(vorlage, "zeile", f.get("zeile"), ZEILE_MAX, fehler)
@@ -224,9 +243,13 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
             _text_fehler(vorlage, "ueberschrift", f.get("ueberschrift"), ZEILE_MAX, fehler)
     elif vorlage == "bildszene":
         _text_fehler(vorlage, "datei", f.get("datei"), BILD_DATEI_MAX, fehler)
-        _text_fehler(vorlage, "schlagwort", f.get("schlagwort"), SCHLAGWORT_MAX, fehler)
+        if not hoch or f.get("schlagwort") not in (None, ""):   # hochkant freiwillig (Einblendung oben, sonst keine)
+            _text_fehler(vorlage, "schlagwort", f.get("schlagwort"), SCHLAGWORT_MAX, fehler)
         if f.get("unterzeile") not in (None, ""):           # freiwillig; steht sie da, ist sie eine kurze Zeile
             _text_fehler(vorlage, "unterzeile", f.get("unterzeile"), ZEILE_MAX, fehler)
+        bewegung = f.get("bewegung")
+        if "bewegung" in f and not (isinstance(bewegung, str) and bewegung in BEWEGUNGEN):
+            fehler.append(f"{vorlage}: bewegung ist eine von {', '.join(BEWEGUNGEN)}")
     elif vorlage in ("avatar", "clipszene"):
         if vorlage == "clipszene":
             _text_fehler(vorlage, "datei", f.get("datei"), BILD_DATEI_MAX, fehler)
@@ -260,43 +283,67 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
 
 
 def _felder(schritt: dict) -> dict:
-    """Felder eines Schritts: flach neben `vorlage`/`ab_satz`; ein Unterobjekt `felder` gilt ebenfalls."""
+    """Felder eines Schritts: flach neben `vorlage`/`ab_satz`/`ab_wort`; ein Unterobjekt `felder` gilt ebenfalls."""
     nested = schritt.get("felder")
-    basis = {k: v for k, v in schritt.items() if k not in ("vorlage", "ab_satz", "felder")}
+    basis = {k: v for k, v in schritt.items() if k not in ("vorlage", "ab_satz", "ab_wort", "felder")}
     return {**basis, **nested} if isinstance(nested, dict) else basis
 
 
-def bild_pruefen(bild: dict, saetze: int, format: str = "quer", figur_gross: bool = False) -> list[str]:
+def bild_pruefen(bild: dict, saetze: int, format: str = "quer", figur_gross: bool = False,
+                 worte: list[int] | None = None) -> list[str]:
     """Fehlersaetze zum Bildplan; leer = gut. Hochkant (format="hoch") ist jede Vorlage ausserhalb HOCH_VORLAGEN
     ein Fehler, ebenso die freiwilligen Felder `mehr` und `bilder` (Karte und aufploppende Bilder haben dort keinen
     Platz und laegen ueber dem Inhalt). Hochkant mit `figur_gross` (die Szene zeigt die grosse Figur) gelten fuer
-    Stichpunkte die engeren Grenzen aus _gross_hoch_fehler; quer zaehlt `figur_gross` nicht."""
+    Stichpunkte die engeren Grenzen aus _gross_hoch_fehler; quer zaehlt `figur_gross` nicht.
+
+    Takt (nur hochkant): bis SCHRITTE_MAX_HOCH Schritte; `ab_wort` (freiwillig, Wortnummer ab 0, mit `worte` = Zahl der
+    Woerter je Satz kleiner als die seines Satzes) laesst einen Schritt mitten im Satz beginnen, die Paare (`ab_satz`,
+    `ab_wort`) steigen streng; `bewegung` nur auf der Bildszene. Quer sind `ab_wort` und `bewegung` ein Fehler."""
+    hoch = format == "hoch"
+    groesste = SCHRITTE_MAX_HOCH if hoch else SCHRITTE_MAX
     schritte = bild.get("schritte") if isinstance(bild, dict) else None
-    if not isinstance(schritte, list) or not SCHRITTE_MIN <= len(schritte) <= SCHRITTE_MAX:
-        return [f"Ein Bild braucht {SCHRITTE_MIN} bis {SCHRITTE_MAX} Schritte."]
+    if not isinstance(schritte, list) or not SCHRITTE_MIN <= len(schritte) <= groesste:
+        return [f"Ein Bild braucht {SCHRITTE_MIN} bis {groesste} Schritte."]
     fehler: list[str] = []
-    letzter = -1
+    letzter = (-1, 0)
     for i, s in enumerate(schritte):
         if not isinstance(s, dict) or s.get("vorlage") not in VORLAGEN:
             fehler.append(f"Schritt {i + 1}: unbekannte Vorlage")
             continue
+        wort = 0
+        if not hoch:
+            fehler += [f"Schritt {i + 1}: {feld} gibt es nur im Hochformat"
+                       for feld, da in (("ab_wort", "ab_wort" in s), ("bewegung", "bewegung" in _felder(s))) if da]
+        elif "ab_wort" in s:
+            w = s["ab_wort"]
+            if isinstance(w, bool) or not isinstance(w, int) or w < 0:
+                fehler.append(f"Schritt {i + 1}: ab_wort ist eine Wortnummer ab 0")
+            else:
+                wort = w
         ab = s.get("ab_satz")
         if isinstance(ab, bool) or not isinstance(ab, int):
             fehler.append(f"Schritt {i + 1}: ab_satz fehlt")
         else:
             if i == 0 and ab != 0:
                 fehler.append("Schritt 1 muss bei Satz 0 beginnen")
-            if ab <= letzter:
-                fehler.append(f"Schritt {i + 1}: ab_satz steigt nicht")
+            if i == 0 and wort != 0:                     # der erste Schritt steht ab 0, also ab dem ersten Wort
+                fehler.append("Schritt 1 muss bei Wort 0 beginnen")
+            if (ab, wort) <= letzter:
+                fehler.append(f"Schritt {i + 1}: " + ("ab_satz und ab_wort steigen nicht" if "ab_wort" in s
+                                                      else "ab_satz steigt nicht"))
             if ab >= saetze:
                 fehler.append(f"Schritt {i + 1}: ab_satz {ab} liegt hinter dem letzten Satz")
-            letzter = max(letzter, ab)
-        if format == "hoch" and s["vorlage"] not in HOCH_VORLAGEN:
+            elif worte is not None and 0 <= ab < len(worte) and wort >= worte[ab] and "ab_wort" in s:
+                fehler.append(f"Schritt {i + 1}: ab_wort {wort} liegt hinter dem letzten Wort von Satz {ab}")
+            letzter = max(letzter, (ab, wort))
+        if hoch and s["vorlage"] not in HOCH_VORLAGEN:
             fehler.append(f"Schritt {i + 1}, {s['vorlage']}: gibt es im Hochformat nicht")
-        if format == "hoch":
+        if hoch:
             fehler += [f"Schritt {i + 1}, {s['vorlage']}: {feld} gibt es im Hochformat nicht"
                        for feld in ("mehr", "bilder") if feld in _felder(s)]
-        eigene = _felder_fehler(s["vorlage"], _felder(s))
+            if "bewegung" in _felder(s) and s["vorlage"] != "bildszene":
+                fehler.append(f"Schritt {i + 1}, {s['vorlage']}: bewegung gibt es nur auf der Bildszene")
+        eigene = _felder_fehler(s["vorlage"], _felder(s), hoch)
         if format == "hoch" and figur_gross and s["vorlage"] == "stichpunkte":
             eigene += _gross_hoch_fehler(_felder(s), not eigene)
         fehler += [f"Schritt {i + 1}, {m}" for m in eigene]
@@ -325,10 +372,13 @@ def _gross_hoch_fehler(f: dict, sonst_gut: bool) -> list[str]:
 
 # --- Zeitplan -------------------------------------------------------------------------------
 
-def zeitplan(bild: dict, saetze: list[Satz], dauer_s: float) -> list[Schritt]:
+def zeitplan(bild: dict, saetze: list[Satz], dauer_s: float, takt: bool = False) -> list[Schritt]:
     """Schritte auf die Satzgrenzen legen. Der Start ist die Startzeit des Satzes `ab_satz`; der Schritt steht
     bis zum Start des naechsten (der letzte bis `dauer_s`). Die Einblendungen sind die Startzeiten der weiteren
-    Saetze innerhalb des Schritts (nur bei Vorlagen, deren Inhalt nach und nach erscheint)."""
+    Saetze innerhalb des Schritts (nur bei Vorlagen, deren Inhalt nach und nach erscheint). Mit `takt` schneidet
+    _zeitplan_takt am Wortanfang und blendet weich (Hochformat); ohne bleibt alles wie bisher."""
+    if takt:
+        return _zeitplan_takt(bild, saetze, dauer_s)
     roh = bild["schritte"]
     ab = [int(s["ab_satz"]) for s in roh]
     plan: list[Schritt] = []
@@ -339,6 +389,94 @@ def zeitplan(bild: dict, saetze: list[Satz], dauer_s: float) -> list[Schritt]:
         weitere = [round(saetze[k].start_s, 3) for k in range(ab[i] + 1, ende_satz)]
         plan.append(Schritt(s["vorlage"], _felder(s), start, round(ende - start, 3),
                             weitere if s["vorlage"] in EINBLENDEN else []))
+    return plan
+
+
+def _in_bildern(sekunden: float) -> int:
+    """Zeit in ganzen Bildern zu TAKT_FPS, kaufmaennisch gerundet (der kleine Zuschlag faengt 4,4999... ab)."""
+    return math.floor(sekunden * TAKT_FPS + 0.5 + 1e-9)
+
+
+def _schnitt_bild(satz: Satz, wort: int) -> int:
+    """Bild des Schnitts: SCHNITT_VOR_WORT_S vor dem Anfang des Wortes `wort` (jenseits der Liste das letzte Wort).
+    Ohne Wort-Zeiten (Takt verlangt, aber nicht geliefert) gilt der Satzanfang, statt abzubrechen."""
+    worte = getattr(satz, "worte", None) or []
+    if not worte:
+        return max(0, _in_bildern(satz.start_s))
+    return max(0, _in_bildern(worte[min(wort, len(worte) - 1)].start_s - SCHNITT_VOR_WORT_S))
+
+
+def _gleiches_bild(a: dict, b: dict) -> bool:
+    return a["vorlage"] == b["vorlage"] == "bildszene" and _felder(a).get("datei") == _felder(b).get("datei")
+
+
+def _blendet(vorher: dict, schritt: dict) -> bool:
+    """Folie auf Folie wechselt hart (der Inhalt hat seine eigene Einblend-Bewegung), gleiches Bild ebenso."""
+    if vorher["vorlage"] not in VOLLBILD_VORLAGEN and schritt["vorlage"] not in VOLLBILD_VORLAGEN:
+        return False
+    return not _gleiches_bild(vorher, schritt)
+
+
+def _zeitplan_takt(bild: dict, saetze: list[Satz], dauer_s: float) -> list[Schritt]:
+    """Zeitplan im Takt, alles in ganzen Bildern gerechnet und erst am Ende in Sekunden geteilt.
+
+    Schnitt am Wortanfang (Schritt 1 bei 0); Blende am Satzanfang BLENDE_SATZ_BILDER bis zum Schnitt, im Satz
+    BLENDE_INNEN_BILDER mit der aufgerundeten Haelfte davor. Die Blende ist hoechstens halb so lang wie der Abstand zum
+    Schnitt davor und zum naechsten (oder bis `dauer_s`), so ueberlappen Schritte derselben Spur nie. Ein Schritt steht,
+    bis die Blende des naechsten fertig ist; die Spur wechselt 0, 1, 0, 1. Aufeinanderfolgende Bildszenen mit derselben
+    `datei` bilden eine Gruppe mit einer Fahrt (Feld `bewegung` des ersten Schritts, sonst `rein`/`raus` im Wechsel der
+    Gruppen), aus der jeder Schritt linear nach Zeit seinen Abschnitt bekommt."""
+    roh = bild["schritte"]
+    n = len(roh)
+    ab = [int(s["ab_satz"]) for s in roh]
+    wo = [int(s.get("ab_wort", 0)) for s in roh]
+    ende = _in_bildern(dauer_s)
+    schnitt = [0]
+    for i in range(1, n):                                   # nie zwei Schnitte auf demselben Bild
+        schnitt.append(max(_schnitt_bild(saetze[ab[i]], wo[i]), schnitt[-1] + 1))
+    blende, vor = [0] * n, [0] * n
+    for i in range(1, n):
+        if not _blendet(roh[i - 1], roh[i]):
+            continue
+        naechster = schnitt[i + 1] if i + 1 < n else ende
+        voll = BLENDE_SATZ_BILDER if wo[i] == 0 else BLENDE_INNEN_BILDER
+        blende[i] = max(0, min(voll, (schnitt[i] - schnitt[i - 1]) // 2, (naechster - schnitt[i]) // 2))
+        vor[i] = blende[i] if wo[i] == 0 else (blende[i] + 1) // 2
+    start = [max(0, schnitt[i] - vor[i]) for i in range(n)]
+    bis = [start[i + 1] + blende[i + 1] if i + 1 < n else ende for i in range(n)]
+
+    fahrt: list[tuple[float, float] | None] = [None] * n
+    i, gruppe = 0, 0
+    while i < n:
+        if roh[i]["vorlage"] != "bildszene":
+            i += 1
+            continue
+        j = i + 1
+        while j < n and _gleiches_bild(roh[j - 1], roh[j]):
+            j += 1
+        name = _felder(roh[i]).get("bewegung")
+        von, nach = BEWEGUNGEN[name if isinstance(name, str) and name in BEWEGUNGEN
+                               else ("rein" if gruppe % 2 == 0 else "raus")]
+        a, z = start[i], bis[j - 1]
+
+        def massstab(t: int) -> float:                      # so tragen Anfang und Ende genau die Werte der Bewegung
+            f = (t - a) / (z - a) if z > a else 1.0
+            return von * (1 - f) + nach * f
+
+        for k in range(i, j):
+            fahrt[k] = (massstab(start[k]), massstab(bis[k]))
+        gruppe += 1
+        i = j
+
+    plan: list[Schritt] = []
+    for i, s in enumerate(roh):
+        # weitere Saetze im Schritt; beginnt der naechste Schritt mitten in einem Satz, faengt der hier noch an
+        ende_satz = (ab[i + 1] + (1 if wo[i + 1] > 0 else 0)) if i + 1 < n else len(saetze)
+        weitere = [round(saetze[k].start_s, 3) for k in range(ab[i] + 1, ende_satz)]
+        plan.append(Schritt(s["vorlage"], _felder(s), start[i] / TAKT_FPS, (bis[i] - start[i]) / TAKT_FPS,
+                            weitere if s["vorlage"] in EINBLENDEN else [], ab_satz=ab[i], ab_wort=wo[i],
+                            schnitt_s=schnitt[i] / TAKT_FPS, blende_s=blende[i] / TAKT_FPS, fahrt=fahrt[i],
+                            spur=i % 2))
     return plan
 
 
