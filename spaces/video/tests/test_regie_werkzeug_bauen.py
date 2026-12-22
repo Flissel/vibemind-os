@@ -27,9 +27,11 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.marketing.workers.video_stimme import StimmeFehler, Tageszaehler, ZaehlerFehler
 from spaces.video.regie.skills.skill import skill_laden
 from spaces.video.regie.werkzeuge import bauen
+from spaces.video.regie.werkzeuge import bauteile as bauteile_modul
 from spaces.video.regie.werkzeuge import lauf as lauf_modul
-from spaces.video.regie.werkzeuge.bauen import (Angehalten, Bauteile, alle_bauen, standbilder, stille_sprechen,
-                                                szene_bauen, video_zusammenfuegen, warten, werkbank_frei)
+from spaces.video.regie.werkzeuge.bauen import (Angehalten, alle_bauen, standbilder, szene_bauen,
+                                                video_zusammenfuegen, warten, werkbank_frei)
+from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler, sperre
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren, skill_stil
@@ -134,8 +136,8 @@ def test_werkbank_antwort_lesen(monkeypatch: pytest.MonkeyPatch, rumpf: bytes, e
         gefragt.append((url, timeout))
         return io.BytesIO(rumpf)
 
-    monkeypatch.setattr(bauen.urllib.request, "urlopen", oeffnen)
-    assert bauen._werkbank_fragen() == erwartet
+    monkeypatch.setattr(bauteile_modul.urllib.request, "urlopen", oeffnen)
+    assert bauteile_modul._werkbank_fragen() == erwartet
     assert gefragt == [("http://127.0.0.1:8155/healthz", 5)]
 
 
@@ -146,8 +148,8 @@ def test_werkbank_nicht_erreichbar(monkeypatch: pytest.MonkeyPatch, fehler: Exce
     def oeffnen(url: str, timeout: float) -> io.BytesIO:
         raise fehler
 
-    monkeypatch.setattr(bauen.urllib.request, "urlopen", oeffnen)
-    assert bauen._werkbank_fragen() == erwartet
+    monkeypatch.setattr(bauteile_modul.urllib.request, "urlopen", oeffnen)
+    assert bauteile_modul._werkbank_fragen() == erwartet
 
 
 def test_wartet_dann_haelt(lauf: Lauf, teile: BauteileAttrappe) -> None:
@@ -817,7 +819,7 @@ def test_echte_bauteile_ohne_aufruf(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("echt() darf nichts aufrufen")
 
     monkeypatch.setattr(subprocess, "Popen", verboten)
-    monkeypatch.setattr(bauen.urllib.request, "urlopen", verboten)
+    monkeypatch.setattr(bauteile_modul.urllib.request, "urlopen", verboten)
     monkeypatch.setattr(Tageszaehler, "stand", verboten)
     assert all(callable(teil) for name, teil in vars(Bauteile.echt()).items() if name != "zaehler")
 
@@ -834,7 +836,7 @@ def test_stumm_zusammenfuegen_mit_ffmpeg(tmp_path: Path) -> None:
                         "-pix_fmt", "yuv420p", "-c:a", "aac", str(clip)], check=True, stdin=subprocess.DEVNULL)
         clips.append(clip)
     ziel = tmp_path / "video.mp4"
-    bauen._zusammenfuegen(clips, ziel, None, True)
+    bauteile_modul._zusammenfuegen(clips, ziel, None, True)
     gemessen = video_rendern.pruefen(ziel)
     assert gemessen["ton"] is True and gemessen["dauer_s"] == pytest.approx(2.0, abs=0.15)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["s1'r0", "s2'r0", "video.mp4"]

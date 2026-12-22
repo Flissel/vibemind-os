@@ -18,39 +18,30 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
-import http.client
 import json
 import math
 import os
 import shutil
-import time
-import urllib.error
-import urllib.request
 import uuid
-import wave
 from collections import Counter
-from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass
+from collections.abc import Iterator
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-
-import psutil
 
 from spaces.marketing.claw import video_bild, video_code, video_mund, video_slides, video_texte
 from spaces.marketing.claw.video_saetze import saetze
 from spaces.marketing.workers import video_rendern, video_stimme, video_zusammen
 from spaces.marketing.workers.video_rendern import DAUER_TOLERANZ_S, RenderFehler
-from spaces.marketing.workers.video_stimme import Gesprochen, Satz, StimmeFehler, Tageszaehler, ZaehlerFehler
+from spaces.marketing.workers.video_stimme import Gesprochen, Satz, StimmeFehler, ZaehlerFehler
 from spaces.marketing.workers.video_zusammen import ZusammenFehler
 from spaces.marketing.workers.werkbank_arbeiter import an_wortgrenze
 from spaces.video.regie.skills.huelle import marke_mit_skill, szene_html
-from spaces.video.regie.skills.probe import WerkbankRenderer
 from spaces.video.regie.skills.skill import Skill, SkillFehler
+from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ZUSAMMENFUEGEN, Lauf, LaufFehler, arbeit_wurzel, sperre
 from spaces.video.regie.werkzeuge.vorgaben import aussehen_des_laufs, vorgaben
 
-WERKBANK_URL = "http://127.0.0.1:8155/healthz"      # nie localhost: das kostet je Aufruf rund zwei Sekunden
-WERKBANK_ZEITLIMIT_S = 5                            # schon eine abgelehnte Verbindung dauert hier rund 2 s
 # Der Arbeiter meldet einen Durchlauf erst an dessen Ende und ruht dann 30 s. Eine aeltere Meldung heisst, dass er wohl
 # schon wieder arbeitet; bis 45 s bleibt ein kleines Fenster, in dem er unbemerkt angefangen hat.
 WERKBANK_ALTER_S = 45
@@ -59,10 +50,7 @@ SPEICHER_MIN = 3 * 1024 ** 3
 WARTEN_TAKT_S = 15
 WARTEN_S = 1800
 SPERRE_WARTEN_S = 1800.0
-FFMPEG_ZEITLIMIT_S = 600
 
-WOERTER_JE_MINUTE = 150
-SATZ_MIN_S = 1.0
 STANDBILDER_MAX = 3
 ENGINE_NAMEN = {"elevenlabs": "ElevenLabs", "chatterbox": "Chatterbox"}
 VOR_ENDE_S = 0.25           # so weit vor dem Ende eines Bildschritts: alles steht da, die Blende (0,2 s) kommt erst
@@ -79,97 +67,6 @@ SATZ_TAGESGRENZE = ("Heute sind schon {n} Szenen gesprochen, mehr erlaubt die Ta
 
 class Angehalten(LaufFehler):
     """Der Lauf ist angehalten; der Text ist der Satz aus dem Stand."""
-
-
-# --- Bauteile ------------------------------------------------------------------------------------------------------
-
-
-@dataclass
-class Bauteile:
-    """Alles, was nach aussen wirkt; Tests setzen Attrappen ein.
-
-    ``sprechen(text, stimme, ordner, aussprache=…)`` schreibt eine WAV in ``ordner``; ``rendern(html, roh)``;
-    ``normalisieren(roh, ziel, ton)``; ``pruefen(pfad)`` nennt mindestens ``dauer_s``;
-    ``zusammenfuegen(clips, ziel, musik, stumm)``; ``standbild(clip, sekunde, ziel)``; ``werkbank()`` ist die Antwort
-    des Arbeiters, ``None`` ohne Arbeiter und ``{}``, wenn sie nicht zu lesen ist; ``speicher_frei()`` in Bytes."""
-
-    sprechen: Callable[..., Gesprochen]
-    rendern: Callable[[Path, Path], None]
-    normalisieren: Callable[[Path, Path, Path], None]
-    pruefen: Callable[[Path], dict]
-    zusammenfuegen: Callable[[list[Path], Path, Path | None, bool], None]
-    standbild: Callable[[Path, float, Path], None]
-    zaehler: Tageszaehler
-    werkbank: Callable[[], dict | None]
-    speicher_frei: Callable[[], int]
-    schlafen: Callable[[float], None]
-    jetzt: Callable[[], datetime]
-    stimme_bereit: Callable[[], bool]
-
-    @classmethod
-    def echt(cls) -> Bauteile:
-        return cls(sprechen=video_stimme.szene_sprechen, rendern=video_rendern.rendern, normalisieren=_normalisieren,
-                   pruefen=video_rendern.pruefen, zusammenfuegen=_zusammenfuegen,
-                   standbild=WerkbankRenderer().standbild, zaehler=Tageszaehler(), werkbank=_werkbank_fragen,
-                   speicher_frei=lambda: psutil.virtual_memory().available, schlafen=time.sleep, jetzt=datetime.now,
-                   stimme_bereit=video_stimme.stimme_bereit)
-
-
-def _werkbank_fragen() -> dict | None:
-    try:
-        with urllib.request.urlopen(WERKBANK_URL, timeout=WERKBANK_ZEITLIMIT_S) as antwort:
-            daten = json.loads(antwort.read())
-    except urllib.error.URLError as fehler:
-        return None if isinstance(fehler.reason, ConnectionRefusedError) else {}
-    except (OSError, ValueError, http.client.HTTPException):
-        return {}
-    return daten if isinstance(daten, dict) else {}
-
-
-def _normalisieren(roh: Path, ziel: Path, ton: Path) -> None:
-    """Einheitsformat mit dem Ton der Szene, damit sich die Clips ohne Neukodierung verbinden lassen."""
-    args = video_rendern.normal_argumente(roh.resolve(), ziel.resolve(), ton.resolve())
-    if video_rendern._lauf(args, FFMPEG_ZEITLIMIT_S, None, {**os.environ, "DO_NOT_TRACK": "1"}) != 0:
-        raise RenderFehler("Der Clip ließ sich nicht normalisieren.")
-
-
-def _zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None, stumm: bool) -> None:
-    """Wie die Werkbank. Stille hat keine Lautheit, die sich messen und angleichen liesse: Stumme Clips werden nur
-    verbunden, mit denselben Argumenten."""
-    if not stumm:
-        video_zusammen.zusammenfuegen(clips, ziel, musik)
-        return
-    liste = ziel.with_name(f"{ziel.stem}.liste.txt")
-    try:
-        liste.write_text("\n".join(map(video_zusammen._liste_zeile, clips)) + "\n", encoding="utf-8")
-        video_zusammen._ffmpeg(video_zusammen.concat_argumente(liste, ziel), WARTEN_S, "Das Verbinden der Clips")
-    finally:
-        liste.unlink(missing_ok=True)
-
-
-def stille_sprechen(text: str, ordner: Path) -> Gesprochen:
-    """Wie ``video_stimme.szene_sprechen``, nur Stille: ``ordner/stimme.wav`` und die Zeiten je Satz, geschaetzt mit
-    150 Woertern je Minute."""
-    teile = saetze(text)
-    if not teile:
-        raise StimmeFehler("Kein Text zum Sprechen.")
-    rate = video_stimme.ZIEL_RATE
-    pause = round(video_stimme.PAUSE_S * rate)
-    ordner.mkdir(parents=True, exist_ok=True)
-    wav = ordner / "stimme.wav"
-    gesprochen: list[Satz] = []
-    ende = 0
-    for teil in teile:
-        start = ende + pause if gesprochen else 0
-        rahmen = round(max(SATZ_MIN_S, len(teil.split()) * 60 / WOERTER_JE_MINUTE) * rate)
-        gesprochen.append(Satz(teil, start / rate, rahmen / rate))
-        ende = start + rahmen
-    with wave.open(str(wav), "wb") as ton:
-        ton.setnchannels(1)
-        ton.setsampwidth(2)
-        ton.setframerate(rate)
-        ton.writeframes(bytes(2 * ende))
-    return Gesprochen(saetze=gesprochen, engine="stumm", rueckfall=False, wav=wav, dauer_s=ende / rate)
 
 
 # --- Warten --------------------------------------------------------------------------------------------------------

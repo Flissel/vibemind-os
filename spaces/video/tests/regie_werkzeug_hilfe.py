@@ -17,7 +17,7 @@ import pytest
 
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
 from spaces.marketing.workers.video_stimme import Gesprochen, Tageszaehler
-from spaces.video.regie.werkzeuge.bauen import Bauteile, stille_sprechen
+from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Auftragsdaten, Lauf
 from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorbereiten
