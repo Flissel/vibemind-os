@@ -13,6 +13,10 @@ startet der Lauf nicht), legt Clips nur in den eigenen Ordner (MARKETING_FIRMEN_
 an jede Anfrage ohne Authorization. Schreibende Wege aendern nur die erfundenen Daten im Speicher. Seit dem Selbstlauf
 (10.12.) ohne Kosten-Schalter: Wuensche speichern, Verbessern, Ganz neu und Fertig, an Sales wirken auf diese Daten.
 
+Seit 22.12. auch die Chat-Leiste und die Karte "Vorgemerkt": der Verlauf liegt im Speicher (probe.chat), es antwortet
+kein Modell (probe.antworten spielt den Arbeiter). Die Schreibwege des Agenten (api/chat_werkbank.py) laufen echt bis
+zum SQL; datenbank() liest daraus den Aufruf und gibt ihn an die Probe. Ihr Schluessel ist je Lauf ein Zufallswert.
+
     python -m spaces.marketing.tests.werkbank_probelauf --port 8791 [--ordner PFAD]
 """
 from __future__ import annotations
@@ -22,22 +26,28 @@ import base64
 import contextlib
 import copy
 import hashlib
+import hmac
 import inspect
+import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from starlette.responses import PlainTextResponse, RedirectResponse
 
-from spaces.marketing.api import medienablage, oberflaeche
+from spaces.marketing.api import chat_werkbank, medienablage, oberflaeche
+from spaces.marketing.api import werkbank as werkbank_api
 from spaces.marketing.api.oberflaeche import daten, huelle, werkbank
+from spaces.marketing.chat import verteiler
 from spaces.zugang import einlass
 
 log = logging.getLogger(__name__)
@@ -48,11 +58,14 @@ GEMISCHT = "c0c0c0c0-2222-4222-8222-000000000002"
 TEXTE = "d0d0d0d0-3333-4333-8333-000000000003"
 HOST = "127.0.0.1"
 # Nur die Werkbank (und was ihre Seiten brauchen); alles andere der Oberflaeche ist im Probelauf zu
-DURCHLASS = ("/oberflaeche/werkbank", "/oberflaeche/medien", "/oberflaeche/stil.css", "/oberflaeche/sprache")
+DURCHLASS = ("/oberflaeche/werkbank", "/oberflaeche/medien", "/oberflaeche/stil.css", "/oberflaeche/sprache",
+             "/oberflaeche/chat", "/oberflaeche/chat.json", chat_werkbank.router.prefix)
+AGENT_ENV = "MARKETING_AGENT_KEY"          # so liest ihn auch das Werkzeug des Chats (claw.werkzeuge._api)
+OFFEN = ("in_arbeit", "werkbank", "erzeugt", "wartet_freigabe")     # Auftragsstaende, in denen 118 schreiben laesst
 FARBEN = ("0x3b5b92", "0x8a4f2a", "0x2f7a52", "0x7a2f6b", "0x6b6b2f", "0x2f6b7a", "0x5b3b92", "0x925b3b", "0x3b925b")
 SCHRIFTEN = ("C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
              "/Library/Fonts/Arial.ttf")
-_ENV = {huelle.SCHLUESSEL_ENV, medienablage.ENV, *medienablage.FLACHE_ENVS}
+_ENV = {huelle.SCHLUESSEL_ENV, AGENT_ENV, medienablage.ENV, *medienablage.FLACHE_ENVS}
 
 
 def clip_name(aid: str, nr: int, fassung: int = 1) -> str:
@@ -144,6 +157,11 @@ def erfinden() -> dict[str, dict]:
 
 # --- Datenwege im Speicher -------------------------------------------------------------------------------
 
+def _db_text(wert) -> str:
+    """Wie 118 Texte vergleicht: Zeilenenden als LF, ohne Rand."""
+    return str(wert or "").replace("\r\n", "\n").replace("\r", "\n").strip(" \t\r\n")
+
+
 class Probe:
     """Die erfundenen Daten und die Datenwege der Oberflaeche, die sie lesen und aendern (nur im Speicher)."""
 
@@ -154,6 +172,8 @@ class Probe:
     def zuruecksetzen(self) -> None:
         with self.sperre:
             self.werke = erfinden()
+            self.chat: list[dict] = []           # Zeilen wie marketing.chat_verlauf
+            self.bitten: list[dict] = []         # was die Leiste angelegt hat (Felder wie an marketing.chat_bitten)
 
     # Lesen
     def _kennungen(self, aid: str) -> dict[str, str]:
@@ -281,16 +301,19 @@ class Probe:
             return True
 
     def ton_neu(self, mandant: str, aid: str, nr: int) -> bool:
-        """Nur Ton neu (115): wie oeffnen ohne Wunsch; das Layout bleibt (layout_versatz - 1)."""
         with self.sperre:
             s = self._szene(mandant, aid, nr)
-            if s is None or s["stand"] != "fertig":
-                return False
-            s.update({"stand": "text_ok", "clip_datei": None, "dauer_s": None,
-                      "layout_versatz": int(s.get("layout_versatz") or 0) - 1})
-            self._wunsch_merken(s, None)
-            self.werke[aid]["werk"]["video_veraltet"] = True
-            return True
+            return s is not None and self._ton_neu(aid, s)
+
+    def _ton_neu(self, aid: str, s: dict) -> bool:
+        """Nur Ton neu (115): wie oeffnen ohne Wunsch; das Layout bleibt (layout_versatz - 1)."""
+        if s["stand"] != "fertig":
+            return False
+        s.update({"stand": "text_ok", "clip_datei": None, "dauer_s": None,
+                  "layout_versatz": int(s.get("layout_versatz") or 0) - 1})
+        self._wunsch_merken(s, None)
+        self.werke[aid]["werk"]["video_veraltet"] = True
+        return True
 
     def neu_schreiben(self, mandant: str, aid: str, nr: int | None, wunsch: str) -> bool:
         with self.sperre:
@@ -317,24 +340,33 @@ class Probe:
             return {"ok": True}
 
     def verbessern(self, mandant: str, aid: str, erwartet: dict[int, str] | None = None) -> dict | bool:
-        """Wie video_verbessern: jede Szene mit Entwurf wird mit ihm neu geschrieben (geplant) -> {szenen: n}. Den
-        Vergleich mit erwartet macht im Betrieb die API; hier schreibt sonst niemand Entwuerfe."""
+        """Wie video_verbessern_gesehen (118): nur, wenn genau die erwarteten Wuensche gespeichert sind."""
         with self.sperre:
-            werk = self._werk(mandant, aid)
-            if self.werke[aid]["zeile"].get("gesendet") is True:
+            szenen = self._werk(mandant, aid)["szenen"]
+            if not self._offen(aid):
                 return False
-            n = 0
-            for s in sorted(werk["szenen"], key=lambda s: s["nr"]):
-                if not s.get("wunsch_entwurf"):
-                    continue
-                if s["stand"] == "fertig":
-                    werk["video_veraltet"] = True
-                s.update({"stand": "geplant", "clip_datei": None, "dauer_s": None, "fehler": None,
-                          "aufgegeben": None})
-                self._wunsch_merken(s, s["wunsch_entwurf"])
-                s["wunsch_entwurf"] = None
-                n += 1
-            return {"ok": True, "szenen": n}
+            soll = {int(nr): _db_text(w) for nr, w in (erwartet or {}).items()}
+            da = {s["nr"]: _db_text(s.get("wunsch_entwurf")) for s in szenen}
+            falsch = [{"nr": nr, "wunsch": da.get(nr) or None} for nr in sorted({*soll, *da})
+                      if da.get(nr, "") != soll.get(nr, "")]
+            if falsch:
+                raise daten.DatenFehler("abgelehnt", "Inzwischen ist ein anderer Wunsch gespeichert", 409,
+                                        {"ok": False, "grund": "geaendert", "szenen": falsch})
+            return {"ok": True, "szenen": self._verbessern(aid)}
+
+    def _verbessern(self, aid: str) -> int:
+        """Wie video_verbessern: jede Szene mit Entwurf wird mit ihm neu geschrieben (geplant) -> ihre Zahl."""
+        werk, n = self.werke[aid]["werk"], 0
+        for s in sorted(werk["szenen"], key=lambda s: s["nr"]):
+            if not s.get("wunsch_entwurf"):
+                continue
+            if s["stand"] == "fertig":
+                werk["video_veraltet"] = True
+            s.update({"stand": "geplant", "clip_datei": None, "dauer_s": None, "fehler": None, "aufgegeben": None})
+            self._wunsch_merken(s, s["wunsch_entwurf"])
+            s["wunsch_entwurf"] = None
+            n += 1
+        return n
 
     def ganz_neu(self, mandant: str, aid: str, wunsch: str) -> dict | bool:
         """Wie video_ganz_neu: Szenen weg, die Gliederung mit Wunsch zurueck auf geplant."""
@@ -389,6 +421,116 @@ class Probe:
             self._werk(mandant, aid)["video_fehler"] = None
             return True
 
+    # Vorgemerktes (118): die Regeln der Datenbankfunktionen
+    def _offen(self, aid: str) -> bool:
+        zeile = self.werke[aid]["zeile"]
+        return zeile["stand"] in OFFEN and zeile.get("gesendet") is not True
+
+    def _genannte(self, aid: str, nrs: list[int]) -> tuple[list[dict], list[int]]:
+        """-> (Szenen nach nr, Nummern ohne Szene)."""
+        da = {s["nr"]: s for s in self.werke[aid]["werk"]["szenen"]}
+        return [da[nr] for nr in sorted(set(nrs)) if nr in da], [nr for nr in sorted(set(nrs)) if nr not in da]
+
+    def wuensche_eintragen(self, aid: str, nrs: list[int], wunsch: str, ersetzen: bool, bisher: str | None) -> dict:
+        """Wie video_wuensche_eintragen: alle genannten Szenen oder keine."""
+        def nein(grund: str, szenen: list[dict]) -> dict:
+            return {"ok": False, "grund": grund, "szenen": szenen}
+        neu = _db_text(wunsch)
+        with self.sperre:
+            if not self._offen(aid):
+                return nein("zu", [])
+            szenen, fehlen = self._genannte(aid, nrs)
+            if fehlen or not szenen:
+                return nein("szene", [{"nr": nr, "wunsch": None} for nr in fehlen])
+            if not neu and not ersetzen:
+                return nein("leer", [])
+            plan = []
+            for s in szenen:
+                alt = _db_text(s.get("wunsch_entwurf"))
+                if ersetzen or not alt:
+                    text = neu
+                else:                                         # nur als ganze Zeile steht er schon da
+                    text = alt if f"\n{alt}".endswith(f"\n{neu}") else f"{alt}\n{neu}"
+                plan.append({"nr": s["nr"], "wunsch": text or None, "vorher": alt or None})
+            for grund, trifft in (("bisher", lambda p: ersetzen and (p["vorher"] or "") != _db_text(bisher)),
+                                  ("zu_lang", lambda p: len(p["wunsch"] or "") > werkbank.WUNSCH_MAX)):
+                falsch = [{"nr": p["nr"], "wunsch": p["vorher"]} for p in plan if trifft(p)]
+                if falsch:
+                    return nein(grund, falsch)
+            for s, p in zip(szenen, plan):
+                s["wunsch_entwurf"] = p["wunsch"]
+            return {"ok": True, "szenen": plan}
+
+    def ton_vormerken(self, aid: str, nrs: list[int], an: bool) -> dict:
+        """Wie video_ton_vormerken: vormerken nur bei fertigen Szenen ohne Fehler, zuruecknehmen immer."""
+        with self.sperre:
+            if an and (not self._offen(aid) or self.werke[aid]["zeile"]["stand"] == "in_arbeit"):
+                return {"ok": False, "grund": "zu", "szenen": []}
+            szenen, fehlen = self._genannte(aid, nrs)
+            if fehlen or not szenen:
+                return {"ok": False, "grund": "szene", "szenen": [{"nr": nr} for nr in fehlen]}
+            nicht = [{"nr": s["nr"]} for s in szenen if an and (s["stand"] != "fertig" or s.get("fehler"))]
+            if nicht:
+                return {"ok": False, "grund": "nicht_fertig", "szenen": nicht}
+            for s in szenen:
+                s["ton_vorgemerkt"] = an
+            return {"ok": True, "szenen": [{"nr": s["nr"]} for s in szenen]}
+
+    def vorgemerkt(self, mandant: str, aid: str) -> dict:
+        with self.sperre:
+            self._werk(mandant, aid)
+            return self._vorgemerkt(aid)
+
+    def _vorgemerkt(self, aid: str) -> dict:
+        """Wie video_vorgemerkt. Ein Vermerk an einer Szene, die nicht mehr fertig ist, zaehlt nicht."""
+        szenen = sorted(self.werke[aid]["werk"]["szenen"], key=lambda s: s["nr"])
+        zeilen = [{"nr": s["nr"], "kurz": s["kurz"], "wunsch": s.get("wunsch_entwurf"),
+                   "ton": s.get("ton_vorgemerkt") is True and s["stand"] == "fertig"} for s in szenen]
+        drin = [(s, z) for s, z in zip(szenen, zeilen) if z["wunsch"] or z["ton"]]
+        roh = [aid, [[s["nr"], s["fassung"], s.get("variante"), z["wunsch"], z["ton"]] for s, z in drin]]
+        return {"marke": hashlib.md5(json.dumps(roh).encode()).hexdigest(),
+                "gesendet": self.werke[aid]["zeile"].get("gesendet") is True, "szenen": [z for _, z in drin],
+                "alle": [{"nr": z["nr"], "wunsch": z["wunsch"]} for z in zeilen]}
+
+    def anwenden(self, mandant: str, aid: str, marke: str) -> dict:
+        """Wie video_vorgemerkt_anwenden: erst alle Wuensche, dann der Ton der Szenen, die nur den Vermerk tragen."""
+        with self.sperre:
+            self._werk(mandant, aid)
+            if not self._offen(aid):
+                raise daten.DatenFehler("abgelehnt", werkbank_api.BEENDET_SATZ, 409)
+            da = self._vorgemerkt(aid)
+            if not da["szenen"]:
+                return {"ok": False, "grund": "leer"}
+            if da["marke"] != marke:
+                return {"ok": False, "grund": "geaendert"}
+            ton, _ = self._genannte(aid, [z["nr"] for z in da["szenen"] if not z["wunsch"]])
+            n = self._verbessern(aid)
+            return {"ok": True, "szenen": n + sum(self._ton_neu(aid, s) for s in ton)}
+
+    # Chat-Leiste: die Bitten bleiben im Speicher, es antwortet kein Modell
+    def chat_verlauf(self, mandant: str, limit: int = 40) -> list[dict]:
+        with self.sperre:
+            return copy.deepcopy(self.chat[-limit:]) if mandant == FIRMA else []
+
+    def _anlegen(self, felder: dict) -> dict:
+        bid = str(uuid.uuid4())
+        with self.sperre:
+            self.bitten.append(copy.deepcopy(felder))
+            self.chat.append({**{n: felder[n] for n in ("bereich", "bezug", "quelle", "nachricht", "eltern")},
+                              "kennung": f"bitte:{bid}", "antwort": None, "hinweise": [], "status": "wartet",
+                              "angelegt": None, "kann": ["stoppen"], "erstellt_am": "2026-12-22T09:00:00+00:00"})
+        return {"id": bid}
+
+    def chat_bitte(self, mandant: str, bezug: object, nachricht: str, quelle: str = "leiste") -> str:
+        return verteiler.annehmen(self._anlegen, mandant, bezug, nachricht, quelle=quelle)
+
+    def antworten(self, text: str) -> None:
+        """Jede wartende Bitte ist fertig, als haette der Arbeiter geantwortet."""
+        with self.sperre:
+            for z in self.chat:
+                if z["status"] == "wartet":
+                    z.update({"status": "fertig", "antwort": text, "kann": []})
+
     def wege(self) -> dict:
         """Ersatz je Funktion in daten (Name -> Funktion)."""
         return {"firmen": lambda: [{"id": FIRMA, "name": "Alpha Backstube", "aktiv": True}],
@@ -398,7 +540,12 @@ class Probe:
                 "werk_szene_ton_neu": self.ton_neu, "werk_stimme": self.stimme, "werk_szene_stimme": self.szene_stimme,
                 "werk_neu_schreiben": self.neu_schreiben, "werk_szene_nochmal": self.nochmal,
                 "werk_neu_bauen": self.neu_bauen, "werk_wunsch_entwurf": self.wunsch_entwurf,
-                "werk_verbessern": self.verbessern, "werk_ganz_neu": self.ganz_neu, "werk_an_sales": self.an_sales}
+                "werk_verbessern": self.verbessern, "werk_ganz_neu": self.ganz_neu, "werk_an_sales": self.an_sales,
+                "werk_vorgemerkt": self.vorgemerkt, "werk_vorgemerkt_anwenden": self.anwenden,
+                "chat_verlauf": self.chat_verlauf, "chat_bitte": self.chat_bitte}
+
+
+REIN = ("_liste",)              # Helfer in daten, die nur eine Antwort zerlegen; sie bleiben
 
 
 def _gesperrt(name: str):
@@ -408,14 +555,70 @@ def _gesperrt(name: str):
     return weg
 
 
+# Was api/chat_werkbank.py an die Datenbank schickt: Funktion und ihre Werte (Text, int[], Schalter, NULL)
+_AUFRUF = re.compile(r"SELECT marketing\.(\w+)\((.*)\) AS e", re.DOTALL)
+_WERT = re.compile(r"(E?)'((?:[^']|'')*)'(?:::uuid)?|ARRAY\[([0-9, ]*)\]::int\[\]|(TRUE|FALSE|NULL)")
+
+
+def _werte(roh: str) -> list:
+    werte: list = []
+    for m in _WERT.finditer(roh):
+        if m.group(4):
+            werte.append({"TRUE": True, "FALSE": False, "NULL": None}[m.group(4)])
+        elif m.group(3) is not None:
+            werte.append([int(n) for n in m.group(3).split(",")])
+        else:
+            text = m.group(2).replace("''", "'")
+            werte.append(text.replace("\\\\", "\\") if m.group(1) else text)
+    return werte
+
+
+def _ohne_datenbank(*_werte, **_benannt):
+    raise HTTPException(503, "Im Probelauf gibt es keine Datenbank")
+
+
+def agentenwege(probe: Probe, schluessel: str) -> list[tuple]:
+    """(Modul, Name, Ersatz) fuer die Schreibwege des Agenten: Route, Pruefung und SQL bleiben echt, darunter steht die
+    Probe. Der Schluessel wird hier verglichen: die echte Pruefung laedt api.server, und der liest eine .env."""
+    wege = {"video_wuensche_eintragen": probe.wuensche_eintragen, "video_ton_vormerken": probe.ton_vormerken}
+
+    def datenbank(bauen) -> dict:
+        aufruf = _AUFRUF.fullmatch(bauen())
+        if aufruf is None or aufruf.group(1) not in wege:
+            _ohne_datenbank()
+        return {"e": wege[aufruf.group(1)](*_werte(aufruf.group(2)))}
+
+    def pruefen(x_agent_key: str | None = None) -> None:
+        if not hmac.compare_digest((x_agent_key or "").encode(), schluessel.encode()):
+            raise HTTPException(401, "Agent-Schluessel fehlt oder falsch")
+
+    def firma_pruefen(firma: str) -> str:
+        if firma != FIRMA:
+            raise HTTPException(404, "Unbekannte Firma")
+        return firma
+
+    def werk_pruefen(aid: str, mandant: str) -> dict:
+        if mandant != FIRMA or aid not in probe.werke:
+            raise HTTPException(404, "Unbekannter Auftrag")
+        return {"mandant": mandant}
+
+    return [(chat_werkbank, "_agent_schluessel", pruefen), (chat_werkbank, "_aktive_firma", firma_pruefen),
+            (werkbank_api, "_pult_werk", werk_pruefen), (werkbank_api, "_schreiben", datenbank),
+            (werkbank_api, "_gesendet", lambda aid: probe.werke[aid]["zeile"].get("gesendet") is True),
+            (werkbank_api, "_lesen", _ohne_datenbank), (werkbank_api, "_lesen_einer", _ohne_datenbank)]
+
+
 def daten_ersetzen(probe: Probe) -> dict:
     """Jede Funktion in daten durch eine aus dem Speicher oder eine Sperre ersetzen -> die alten (zum Zurueckholen).
     Wirft RuntimeError, wenn danach noch eine Funktion von daten selbst uebrig ist (der Lauf startet dann nicht)."""
-    eigene = {n: w for n, w in vars(daten).items() if inspect.isfunction(w) and w.__module__ == daten.__name__}
+    def offen() -> dict:
+        return {n: w for n, w in vars(daten).items()
+                if inspect.isfunction(w) and w.__module__ == daten.__name__ and n not in REIN}
+    eigene = offen()
     wege = probe.wege()
     for name in eigene:
         setattr(daten, name, wege.get(name) or _gesperrt(name))
-    uebrig = [n for n, w in vars(daten).items() if inspect.isfunction(w) and w.__module__ == daten.__name__]
+    uebrig = list(offen())
     if uebrig:
         daten_zurueck(eigene)
         raise RuntimeError(f"Probelauf startet nicht: daten.{', daten.'.join(uebrig)} erreicht noch echte Dienste")
@@ -519,21 +722,27 @@ def app_bauen(ordner: Path) -> FastAPI:
     ordner = Path(ordner).resolve()
     probe = Probe()
     clips_erzeugen(ordner, probe.werke)
-    schluessel = secrets.token_urlsafe(24)
+    schluessel, agent = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
 
     @contextlib.asynccontextmanager
     async def lauf(app: FastAPI):
         alt_env = {n: os.environ.get(n) for n in _ENV}
         alt_einlass = huelle._einlass_stueck
         alt_daten = daten_ersetzen(probe)
+        neu = agentenwege(probe, agent)
+        alt_wege = [(modul, name, getattr(modul, name)) for modul, name, _ in neu]
+        for modul, name, wert in neu:
+            setattr(modul, name, wert)
         for n in medienablage.FLACHE_ENVS:            # nie die echten Medienordner
             os.environ.pop(n, None)
-        os.environ.update({huelle.SCHLUESSEL_ENV: schluessel, medienablage.ENV: str(ordner)})
+        os.environ.update({huelle.SCHLUESSEL_ENV: schluessel, AGENT_ENV: agent, medienablage.ENV: str(ordner)})
         huelle.einlass_setzen(einlass.Einlass(einlass.einstellungen_lesen({}, huelle.EINLASS_DIENST)))
         try:
             yield
         finally:
             daten_zurueck(alt_daten)
+            for modul, name, wert in alt_wege:
+                setattr(modul, name, wert)
             huelle.einlass_setzen(alt_einlass)
             for n, w in alt_env.items():
                 if w is None:
@@ -543,6 +752,7 @@ def app_bauen(ordner: Path) -> FastAPI:
 
     app = FastAPI(lifespan=lauf)
     app.include_router(oberflaeche.router)
+    app.include_router(chat_werkbank.router)
     app.add_middleware(Abschottung, schluessel=schluessel)
     app.state.probe = probe
     return app

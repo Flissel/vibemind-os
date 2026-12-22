@@ -355,8 +355,9 @@ def test_csp_skript_ohne_abrufe(c, a):
 
 def test_skript_am_ende(c, a):
     t = _seite(c)
-    assert t.count("<script") == 3
+    assert t.count("<script") == 4
     assert '<script src="/oberflaeche/werkbank/pruefen.js" defer></script>' in t
+    assert '<script src="/oberflaeche/werkbank/karte.js" defer></script>' in t
     assert t.index("<script") > t.index('<div class="abgabe-fuss">')
 
 
@@ -1672,12 +1673,14 @@ def test_notiert_skript_folgt_den_feldern():
 
 
 GESPEICHERT = '<span class="chip akzent" data-gespeichert>Wunsch gespeichert</span>'
+VERBORGEN = '<span class="chip akzent" data-gespeichert hidden>Wunsch gespeichert</span>'
 
 
 def test_gespeichert_chip_bei_nicht_leerem_entwurf(c, a):
     """Mit Kasten und offenen Feldern: im Kopf der Szene ein sichtbarer Text-Chip, wenn ihr Wunsch-Entwurf nicht leer
-    ist (geht mit Verbessern hinaus). Ohne Entwurf, leer oder nur Leerraum: kein Chip. Unabhaengig von der Marke
-    "Wunsch notiert", die daneben verborgen steht."""
+    ist (geht mit Verbessern hinaus). Ohne Entwurf, leer oder nur Leerraum steht er verborgen da: das Skript zeigt
+    ihn, wenn der Chat einen Wunsch eintraegt. Unabhaengig von der Marke "Wunsch notiert", die daneben verborgen
+    steht."""
     _kasten_video(a)
     a.werk["szenen"][2]["wunsch_entwurf"] = "  "
     t = _seite(c)
@@ -1686,8 +1689,8 @@ def test_gespeichert_chip_bei_nicht_leerem_entwurf(c, a):
     assert kopf.count(GESPEICHERT) == 1 and NOTIERT in kopf
     assert kopf.index('class="sprung"') < kopf.index(GESPEICHERT) < kopf.index('<span class="meta kasten-start">')
     assert "data-gespeichert" not in _rumpf(eins)
-    assert "data-gespeichert" not in _li(t, 2) and "data-gespeichert" not in _li(t, 3)
-    assert t.count("data-gespeichert") == 1
+    assert VERBORGEN in _li(t, 2) and VERBORGEN in _li(t, 3)
+    assert t.count(GESPEICHERT) == 1 and ".pruefen [data-gespeichert][hidden]" in huelle.STIL
 
 
 def test_gespeichert_chip_englisch(c, a):
@@ -1715,9 +1718,14 @@ def test_gespeichert_chip_ohne_video_nicht_da(c, a, anders):
     assert 'name="w-1"' in t and "data-gespeichert" not in t and "Wunsch gespeichert" not in t
 
 
-def test_gespeichert_chip_braucht_kein_skript():
-    """Der Chip kommt nur vom Server: das Skript kennt ihn nicht."""
-    assert "data-gespeichert" not in werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+def test_platz_fuer_einen_neu_gespeicherten_wunsch(c, a):
+    """Neben jedem Wunschfeld, verborgen und leer: den Satz fuellt das Skript; ohne Skript ist nichts zu sehen."""
+    t = _seite(c)
+    platz = ('<p class="meta neu-gespeichert" data-neu-gespeichert="Neu gespeichert ist: „{wunsch}“. Speicherst du '
+             'deinen Text, ersetzt er das." hidden></p>')
+    assert t.count(platz) == len(re.findall(r'<textarea name="w-[0-9]+"', t)) > 0
+    a.stand, a.gesendet = "erzeugt", True
+    assert "data-neu-gespeichert" not in _seite(c)
 
 
 def test_daten_aussprache_bis_zur_datei(monkeypatch, tmp_path):

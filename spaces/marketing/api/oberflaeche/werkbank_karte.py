@@ -2,6 +2,7 @@
 (Wuensche und "Nur Ton neu"), und das Ja des Betreibers dazu.
 
 - karte_html: leeres Geruest (hidden), das seite_bauen an Kontext.chat_karte gibt; gefuellt wird es im Browser.
+- GET /oberflaeche/werkbank/karte.js: das Skript dazu.
 - GET /oberflaeche/werkbank/{aid}/karte.json: Zeilen, Kosten, Marke und der gespeicherte Wunsch jeder Szene.
 - POST /oberflaeche/werkbank/{aid}/karte/ja: wendet an, aber nur, was zur Marke der gesehenen Karte gehoert. Das kann
   einige Sekunden dauern (ist das Video belegt, wartet die Datenbank bis zu 5).
@@ -9,6 +10,8 @@
 Zugang, X-CSRF und Firma wie die Wege der Chat-Leiste (assistent); die Firma kommt nie aus dem Koerper. Ohne Migration
 118 antworten beide Wege 503, die Pruefseite laedt trotzdem: sie liest hier nichts."""
 from __future__ import annotations
+
+from pathlib import Path
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
@@ -18,6 +21,8 @@ from spaces.marketing.api.oberflaeche import assistent, daten, huelle, werkbank
 from spaces.marketing.api.oberflaeche import werkbank_pruefen as pruefen
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 
+SKRIPT = f"{pruefen.SEITE}/karte.js"
+SKRIPT_DATEI = Path(__file__).resolve().parent / "werkbank_karte.js"
 MARKE_MAX = 64                 # wie pult_vorgemerkt_anwenden
 KOERPER_MAX = 1024
 
@@ -25,6 +30,7 @@ TEXTE = {
     "de": {
         "titel": "Vorgemerkt",
         "szene": "Szene {nr}",
+        "wunsch": "„{wunsch}“",
         "nur_ton": "Nur Ton neu",
         "ja": "Ja, anwenden",
         "kosten_eins": "1 Szene wird neu gesprochen, das kann Geld kosten.",
@@ -34,10 +40,13 @@ TEXTE = {
         "belegt": pruefen.TEXTE["de"]["e_belegt"],
         "zu": "Dieses Video lässt sich nicht mehr ändern.",
         "fehler": "Das hat gerade nicht geklappt. Bitte die Seite neu laden.",
+        "offen_w": "Auf der Seite steht noch ein Wunsch, der nicht gespeichert ist. Drück erst „Wünsche speichern“.",
+        "offen_t": "Auf der Seite steht noch ein eigener Text. Drück dort „Verbessern“ oder nimm ihn zurück.",
     },
     "en": {
         "titel": "Noted",
         "szene": "Scene {nr}",
+        "wunsch": "“{wunsch}”",
         "nur_ton": "New audio only",
         "ja": "Yes, apply",
         "kosten_eins": "1 scene will be spoken again, this can cost money.",
@@ -47,6 +56,8 @@ TEXTE = {
         "belegt": pruefen.TEXTE["en"]["e_belegt"],
         "zu": "This video can no longer be changed.",
         "fehler": "That did not work just now. Please reload the page.",
+        "offen_w": "There is an unsaved wish on the page. Press “Save wishes” first.",
+        "offen_t": "There is a text of your own on the page. Press “Improve” there or undo it.",
     },
 }
 # Antwort von pult_vorgemerkt_anwenden mit ok false -> Satz; leer: das Vorgemerkte wurde inzwischen zurueckgenommen
@@ -62,11 +73,17 @@ def karte_html(k: Kontext, aid: str) -> str:
     hier = f"{pruefen.SEITE}/{aid}"
     return (f'<section class="chat-karte" data-karte="{e(hier)}/karte.json" data-ja="{e(hier)}/karte/ja" '
             f'data-csrf="{e(huelle.csrf_marke())}" data-t-szene="{e(k.t(TEXTE, "szene"))}" '
-            f'data-t-fehler="{e(k.t(TEXTE, "fehler"))}" aria-labelledby="mk-karte-titel" hidden>'
+            f'data-t-wunsch="{e(k.t(TEXTE, "wunsch"))}" data-t-fehler="{e(k.t(TEXTE, "fehler"))}" '
+            f'data-t-w="{e(k.t(TEXTE, "offen_w"))}" data-t-t="{e(k.t(TEXTE, "offen_t"))}" '
+            f'aria-labelledby="mk-karte-titel" hidden>'
             f'<h2 id="mk-karte-titel">{e(k.t(TEXTE, "titel"))}</h2><ul class="karte-zeilen"></ul>'
             '<p class="karte-kosten"></p><p class="karte-grenze" hidden></p>'
             '<p class="karte-meldung" role="status"></p>'
             f'<button type="button" class="karte-ja">{e(k.t(TEXTE, "ja"))}</button></section>')
+
+
+async def skript(request: Request) -> Response:
+    return pruefen.skript_antwort(request, SKRIPT_DATEI)
 
 
 def _grund(s: str, schluessel: str, status: int) -> JSONResponse:

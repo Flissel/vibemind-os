@@ -1340,6 +1340,8 @@ body:has(.pruefen) { overflow-x: visible; }
 .pruefen .kasten .kasten-rumpf .vermerk { margin: 0 0 6px; }
 .pruefen .kasten-start { margin-left: auto; font-size: .8rem; font-variant-numeric: tabular-nums; }
 .pruefen .kasten-notiert[hidden] { display: none; }
+.pruefen [data-gespeichert][hidden] { display: none; }
+.pruefen .neu-gespeichert { margin: 4px 0 0; color: var(--warn); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pruefen.kasten-an ol.szenen .kasten-rumpf { display: none; }
 .pruefen.kasten-an .spieler .lauf { display: none; }
 @media (min-width: 900px) {
@@ -1371,6 +1373,7 @@ section.merkzettel .editor textarea { min-height: 4.5rem; }
 .chat-karte .karte-zeilen { list-style: none; margin: 0; padding: 0; }
 .chat-karte .karte-zeilen li { padding: 6px 0; border-bottom: 1px solid var(--linie-leise); white-space: pre-wrap;
   overflow-wrap: anywhere; }
+.chat-karte .karte-zeilen strong { display: block; }
 .chat-karte .karte-kosten, .chat-karte .karte-grenze, .chat-karte .karte-meldung { color: var(--warn); }
 .chat-karte .karte-ja { font: inherit; font-weight: 600; padding: 6px 14px; color: var(--akzent-auf);
   background: var(--akzent); border: 0; border-radius: 10px; cursor: pointer; }

@@ -832,7 +832,7 @@ def test_gespeichert_chip_ohne_skript_sichtbar(lauf):
         page = kontext.new_page()
         page.goto(lauf["url"]["fertig"])
         assert page.is_visible("#szene-3 .szene-kopf [data-gespeichert]")
-        assert page.locator("[data-gespeichert]").count() == 1
+        assert page.locator("[data-gespeichert]:visible").count() == 1
     finally:
         kontext.close()
 

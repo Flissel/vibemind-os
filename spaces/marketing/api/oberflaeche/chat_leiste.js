@@ -9,6 +9,8 @@
 //   zaehlt das als Lesefehler bzw. als "nicht angekommen").
 // - Waehrend eine Bitte unterwegs ist, wird nicht neu gezeichnet (die vorlaeufige Zeile braucht ihre Antwort);
 //   abgelehnte Bitten kennt der Server nicht, die Leiste zeichnet sie mit Grund selbst weiter mit.
+// - Laufende Szene (22.12.2026): auf der Pruefseite eines Videos geht ihre Nummer (data-szene, werkbank_pruefen.js)
+//   im Bezug mit. Nach jedem gezeichneten Stand meldet die Leiste mk-chat-stand am Dokument.
 // - Ein- und Ausklappen: Klasse "zu" an .mit-chat, Cookie mk_chat (der Server liest es beim Bauen der Seite).
 // - Stoppen (Stufe 2, 09.12.2026): eine Zeile einer Bitte (Kennung "bitte:"), deren kann "stoppen" enthaelt, zeigt
 //   den Knopf data-t-stoppen statt des Knopfs aus angelegt (vm-chat zeigt einen Knopf je Zeile). Klick: POST an
@@ -61,9 +63,16 @@
     return { zeilen, laeuft: Boolean(j && j.laeuft) };
   }
 
+  // Der Bezug der Seite, zu einem Video mit der laufenden Szene. Die Nummer fehlt, bis jemand abgespielt, gespult oder
+  // eine Szene angeklickt hat.
+  function bezugJetzt(bezug) {
+    const seite = bezug.werk ? document.querySelector(".werkbank.pruefen[data-szene]") : null;
+    return seite ? { ...bezug, szene: Number(seite.dataset.szene) } : bezug;
+  }
+
   // POST data-senden {nachricht, bezug} -> {kennung} bzw. {grund}
   function koerper(nachricht, a) {
-    return JSON.stringify(a.bezug ? { nachricht, bezug: a.bezug } : { nachricht });
+    return JSON.stringify(a.bezug ? { nachricht, bezug: bezugJetzt(a.bezug) } : { nachricht });
   }
 
   function ausAntwort(j) {
@@ -193,7 +202,9 @@
         gezeichnet = soll;
       } catch (_) {
         gezeichnet = null;
+        return;
       }
+      document.dispatchEvent(new CustomEvent("mk-chat-stand"));
     }
 
     async function lesen() {

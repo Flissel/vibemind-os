@@ -129,6 +129,7 @@ router.add_api_route("/podcast/{aid}/abbrechen", bestellen.folge_abbrechen, meth
 # Stufe B, Punkt 3: Werkbank (seit dem Selbstlauf 10.12. ohne Kosten-Schalter)
 # Lange Videos (08.12.): eine Pruefseite je Video; die alte Szenenseite leitet auf ihr Sprungziel um
 router.add_api_route("/werkbank/pruefen.js", werkbank_pruefen.skript, methods=["GET"])     # vor {aid}
+router.add_api_route("/werkbank/karte.js", werkbank_karte.skript, methods=["GET"])         # vor {aid}
 router.add_api_route("/werkbank/{aid}", huelle.seiten_route("/werkbank", werkbank_pruefen.seite_bauen),
                      methods=["GET"])
 router.add_api_route("/werkbank/{aid}/szene/{nr}", werkbank_pruefen.zur_szene, methods=["GET"])

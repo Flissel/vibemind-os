@@ -98,6 +98,35 @@ def test_stil_karte_rollt_in_sich_und_das_chatfenster_weicht():
     assert ".chat-karte[hidden], .mit-chat.zu .chat-karte { display: none; }" in stil
 
 
+def test_saetze_des_skripts_stehen_im_geruest(c, k):
+    """Das Skript kennt keinen Satz: Sperren, Fehler und Anfuehrungszeichen kommen in der Sprache der Seite mit."""
+    tag = _karte_tag(_get(c, SEITE).text)
+    assert ('data-t-w="Auf der Seite steht noch ein Wunsch, der nicht gespeichert ist. '
+            'Drück erst „Wünsche speichern“."') in tag
+    assert 'data-t-t="Auf der Seite steht noch ein eigener Text. Drück dort „Verbessern“ oder nimm ihn zurück."' in tag
+    assert 'data-t-wunsch="„{wunsch}“"' in tag
+    en = c.get(SEITE, headers=EN).text
+    tag = _karte_tag(en)
+    assert 'data-t-w="There is an unsaved wish on the page. Press “Save wishes” first."' in tag
+    assert 'data-t-t="There is a text of your own on the page. Press “Improve” there or undo it."' in tag
+    assert "Now saved: “{wunsch}”. Saving your text replaces it." in en
+
+
+def test_skript_der_karte_nur_mit_karte(c, k):
+    tag = f'<script src="{werkbank_karte.SKRIPT}" defer></script>'
+    t = _get(c, SEITE).text
+    assert t.count(tag) == 1 and t.index("/werkbank/pruefen.js") < t.index(tag)       # pruefen.js hoert dann schon zu
+    k.gesendet = True
+    assert tag not in _get(c, SEITE).text
+    r = _get(c, werkbank_karte.SKRIPT)
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
+    assert r.headers["cache-control"] == "no-cache" and r.headers["x-content-type-options"] == "nosniff"
+    assert c.get(werkbank_karte.SKRIPT).status_code == 401
+    for verboten in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", ".style", "http:",
+                     "https:", "console.", "setInterval"):
+        assert verboten not in r.text, verboten
+
+
 # --- karte.json --------------------------------------------------------------------------------------------------
 
 def test_karte_json_zeilen_kosten_marken(c, k):

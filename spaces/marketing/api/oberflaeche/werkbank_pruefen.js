@@ -2,7 +2,10 @@
 // alles benutzbar. Es liest nur data-Angaben aus dem HTML (Modus, Start, Laenge, Quelle je Szene), ruft nichts ab
 // und merkt sich noch nicht geschickte Eingaben nur in sessionStorage dieses Tabs. Seitenvertrag:
 // werkbank_pruefen.py (.werkbank.pruefen[data-modus][data-aid], #wb-player, .spur, li.szene, #wb-abgabe, mit
-// fertigem Video #wb-kasten und je Szene .kasten-rumpf und im Kopf [data-notiert]).
+// fertigem Video #wb-kasten und je Szene .kasten-rumpf und im Kopf [data-notiert] und [data-gespeichert]).
+// Fuer die Chat-Leiste (22.12.) stehen an der Wurzel data-szene (die laufende Szene, erst nach Abspielen, Spulen oder
+// Klick) und data-ungespeichert ("", "w" Wunsch, "t" eigener Text; jede Aenderung meldet wb-ungespeichert). Was der
+// Chat vorgemerkt hat, kommt als wb-entwuerfe von der Karte (werkbank_karte.js).
 (function () {
   "use strict";
 
@@ -64,8 +67,8 @@
     return feld && typeof feld.value === "string" ? feld.value : "";
   }
 
-  // Die Marke des gespeicherten Entwurfs, den die Seite zeigte (ws-{nr}); fehlt sie, null. Das Skript liest
-  // sie nur, setzt und speichert sie nie als Feld.
+  // Die Marke des gespeicherten Entwurfs, den die Seite zeigte (ws-{nr}); fehlt sie, null. Das Skript setzt sie nur
+  // zusammen mit dem Wunschfeld (entwurfZeigen) und speichert sie nie als Feld.
   function wunschMarke(form, wo) {
     const feld = form.elements.namedItem("ws-" + wo);
     return feld && typeof feld.value === "string" ? feld.value : null;
@@ -136,6 +139,41 @@
     });
   }
 
+  // data-ungespeichert an der Wurzel: was ein Seitenwechsel gerade verloere. Ein eigener Text geht vor. Verglichen wie
+  // bei der Marke "Wunsch notiert".
+  function ungespeichertMelden(wurzel, form) {
+    const arten = textfelder(form).filter((feld) => !textGleich(feld.value, feld.defaultValue))
+      .map((feld) => (FELD.exec(feld.name) || [])[1]);
+    const art = ["t", "w"].find((a) => arten.includes(a)) || "";
+    if (wurzel.dataset.ungespeichert === art) return;
+    wurzel.dataset.ungespeichert = art;
+    document.dispatchEvent(new CustomEvent("wb-ungespeichert"));
+  }
+
+  // Der jetzt gespeicherte Wunsch einer Szene ({nr, wunsch, marke} aus karte.json). In ein unberuehrtes Feld kommt er
+  // samt seiner Marke hinein. Steht dort Getipptes oder gerade die Schreibmarke, bleiben Feld und Marke, und er steht
+  // daneben: Verbessern lehnt so weiter ab, was das Feld nicht zeigt.
+  function entwurfZeigen(wurzel, form, eintrag) {
+    const feld = textfelder(form).find((t) => t.name === "w-" + eintrag.nr);
+    const gezeigt = form.elements.namedItem("ws-" + eintrag.nr);
+    if (!feld || !gezeigt || typeof eintrag.wunsch !== "string" || typeof eintrag.marke !== "string") return;
+    const chip = wurzel.querySelector("#szene-" + eintrag.nr + " [data-gespeichert]");
+    if (chip) chip.hidden = !eintrag.wunsch;
+    const daneben = feld.closest("label").parentNode.querySelector("[data-neu-gespeichert]");
+    let hinweis = "";
+    if (eintrag.marke !== gezeigt.value) {
+      if (textGleich(feld.value, feld.defaultValue) && document.activeElement !== feld) {
+        feld.defaultValue = eintrag.wunsch;
+        feld.value = eintrag.wunsch;
+        gezeigt.value = eintrag.marke;
+      } else if (eintrag.wunsch) {          // Ersatz als Funktion: ein "$" im Wunsch ist sonst ein Zeichen von replace
+        hinweis = daneben.dataset.neuGespeichert.replace("{wunsch}", () => eintrag.wunsch);
+      }
+    }
+    if (daneben.textContent !== hinweis) daneben.textContent = hinweis;
+    daneben.hidden = !hinweis;
+  }
+
   function formularAnschliessen(wurzel) {
     const form = document.getElementById("wb-abgabe");
     if (!form) return;
@@ -156,17 +194,23 @@
       einsetzen(form, lesen(schluessel));
       speichern(schluessel, form);          // nur behalten, was eingesetzt wurde: Veraltetes faellt heraus
     }
+    let entwuerfe = [];                     // der zuletzt gelesene Stand: gilt weiter, wenn ein Feld frei wird
+    const nachziehen = () => {
+      entwuerfe.forEach((eintrag) => entwurfZeigen(wurzel, form, eintrag));
+      speichern(schluessel, form);
+      notiertZeigen(wurzel, form);
+      ungespeichertMelden(wurzel, form);
+    };
     notiertZeigen(wurzel, form);
+    ungespeichertMelden(wurzel, form);
     // An der Wurzel, nicht am Formular: Felder im Kasten stehen ausserhalb des Formulars, ihre Ereignisse steigen
     // nur bis zur Wurzel auf
-    const aenderung = (ereignis) => {
-      if (ereignis.target && ereignis.target.form === form) {
-        speichern(schluessel, form);
-        notiertZeigen(wurzel, form);
-      }
-    };
-    wurzel.addEventListener("change", aenderung);
-    wurzel.addEventListener("input", aenderung);
+    const aenderung = (ereignis) => { if (ereignis.target && ereignis.target.form === form) nachziehen(); };
+    ["change", "input", "focusout"].forEach((art) => wurzel.addEventListener(art, aenderung));
+    document.addEventListener("wb-entwuerfe", (ereignis) => {
+      entwuerfe = Array.isArray(ereignis.detail) ? ereignis.detail.filter(Boolean) : [];
+      nachziehen();
+    });
   }
 
   // Doppelt gedrueckt schickt nur einmal: das zweite Absenden derselben Seite faellt weg. Der Knopf bleibt
@@ -261,6 +305,8 @@
     const ziele = szenen.filter((s) => (modus === "video" ? s.start !== null : modus === "clips" && s.src));
     let aktuell = null;
     let gestartet = false;
+    let benutzt = false;              // abgespielt, gespult oder eine Szene angeklickt
+    let eigenerSprung = null;         // Sekunde, zu der das Skript beim Laden selbst spult: das zaehlt nicht
     const versucht = new Set();
     const kasten = player && ziele.length ? kastenAnschliessen(wurzel, ziele) : null;
     const breit = window.matchMedia ? window.matchMedia("(min-width: 900px)") : null;
@@ -279,6 +325,16 @@
       if (kasten && aktuell && !player.paused && !kasten.gesperrt()) kasten.zeigen(aktuell);
     }
 
+    // Vorher ist nur die erste Szene markiert, ohne dass sie jemand angesehen haette
+    function szeneMelden() {
+      if (benutzt && aktuell) wurzel.dataset.szene = aktuell.nr;
+    }
+
+    function benutzen() {
+      benutzt = true;
+      szeneMelden();
+    }
+
     function markieren(s, rollen) {
       if (!s || s === aktuell) return;
       if (aktuell) {
@@ -286,6 +342,7 @@
         if (aktuell.abschnitt) aktuell.abschnitt.classList.remove("laeuft");
       }
       aktuell = s;
+      szeneMelden();
       s.li.classList.add("laeuft");
       if (s.abschnitt) s.abschnitt.classList.add("laeuft");
       if (lauf) {
@@ -316,6 +373,7 @@
     function springen(s, insBild) {
       if (modus === "video") { spulen(s.start); markieren(s, false); if (kasten) kasten.zeigen(s); spielen(); }
       else clipLaden(ziele.indexOf(s), true, false);
+      benutzen();
       if (insBild && !feldHatFokus(liste)) s.li.scrollIntoView({ block: "nearest" });
     }
 
@@ -333,7 +391,7 @@
       if (s.knopf) s.knopf.addEventListener("click", () => springen(s, false));
       if (s.abschnitt) s.abschnitt.addEventListener("click", () => springen(s, true));
     });
-    player.addEventListener("play", () => { gestartet = true; });
+    player.addEventListener("play", () => { gestartet = true; benutzen(); });
     player.addEventListener("playing", () => { if (fehler) fehler.hidden = true; });   // laeuft wieder: Hinweis weg
     player.addEventListener("error", abspielfehler);
     if (modus === "video") {
@@ -343,7 +401,7 @@
         kastenFolgen();
       };
       player.addEventListener("timeupdate", folgen);
-      player.addEventListener("seeked", folgen);
+      player.addEventListener("seeked", folgen);         // zuerst: benutzen meldet die Szene am neuen Ort
     } else {
       player.addEventListener("ended", () => {
         const i = ziele.indexOf(aktuell);
@@ -351,10 +409,16 @@
       });
     }
 
+    player.addEventListener("seeked", () => {
+      const eigener = eigenerSprung !== null && Math.abs(player.currentTime - eigenerSprung) < 0.05;
+      eigenerSprung = null;
+      if (!eigener) benutzen();
+    });
+
     const ziel = /^#szene-([0-9]{1,3})$/.exec(window.location.hash);
     const anfang = (ziel && ziele.find((s) => s.nr === ziel[1])) || null;
     if (modus === "video") {
-      if (anfang) spulen(anfang.start);
+      if (anfang) { eigenerSprung = anfang.start; spulen(anfang.start); }
       markieren(anfang || ziele[0], false);
       if (kasten) kasten.zeigen(aktuell);
     } else {
