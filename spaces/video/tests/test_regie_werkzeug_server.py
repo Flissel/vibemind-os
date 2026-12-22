@@ -1,0 +1,532 @@
+"""Werkzeug-Server der Video-Regie: wer welches Werkzeug hat, was es nimmt, was es antwortet und was es nie tut.
+
+Kein Modell, kein Netz, keine Renders: Bauteile sind Attrappen, Standbilder malt der Test. Der Kindprozess bekommt eine
+Umgebung, die nur auf ``tmp_path`` zeigt.
+"""
+from __future__ import annotations
+
+import base64
+import dataclasses
+import io
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from spaces.marketing.workers import video_rendern
+from spaces.video.regie.werkzeuge import bauen, server
+from spaces.video.regie.werkzeuge.befund import FELDER, OHNE_SKILL, TREFFER
+from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, PROTOKOLL_DATEI, Lauf, LaufFehler
+from spaces.video.regie.werkzeuge.server import LAUF_VAR, ROLLE_VAR, Dienst, handle_message, werkzeuge
+from spaces.video.regie.werkzeuge.vorgaben import vorgaben
+from spaces.video.tests.regie_skill_hilfe import skill_kopieren
+from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, befund_text, bis_pruefung,
+                                                     gliederung_text, konzept_text, lauf_anlegen, lauf_vorbereiten,
+                                                     szene_fuer, szene_text, umgebung_leeren)
+
+WURZEL = Path(__file__).resolve().parents[3]
+REGIE = ["auftrag_lesen", "konzept_abgeben", "gliederung_abgeben", "szenen_abgeben"]
+PRUEFER = ["pruefstoff_lesen", "befund_abgeben"]
+INTERN = {"fehler": "Interner Fehler im Werkzeug."}
+
+
+@pytest.fixture(autouse=True)
+def umgebung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    umgebung_leeren(tmp_path, monkeypatch)
+    monkeypatch.setattr(video_rendern, "WERKBANK", tmp_path / "werkbank")
+
+
+@pytest.fixture
+def lauf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lauf:
+    """Vorbereitet, ohne Skill und ohne Bilder: Als Naechstes kommt das Konzept."""
+    return lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch))
+
+
+@pytest.fixture
+def bilder_lauf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lauf:
+    """Acht gebaute Szenen (nur im Stand), Bildweg ``mcp``: Als Naechstes kommt der Pruefer."""
+    return bis_pruefung(lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, bildweg="mcp")))
+
+
+def keine_bilder(*_: Any) -> list[Path]:
+    raise AssertionError("Hier werden keine Bilder gemacht.")
+
+
+def gemalt(anzahl: int = 3, breite: int = 1920, hoehe: int = 1080) -> Callable[[Lauf, int], list[Path]]:
+    """Standbilder ohne Clip: so viele PNG im Ordner des Laufs."""
+    def machen(lauf: Lauf, nr: int) -> list[Path]:
+        ziele = [lauf.pfad(f"bild-{nr}-{i}.png") for i in range(anzahl)]
+        for ziel in ziele:
+            Image.new("RGBA", (breite, hoehe), (200, 30, 30, 255)).save(ziel)
+        return ziele
+    return machen
+
+
+def dienst(lauf: Lauf, rolle: str = "regie", standbilder: Callable[[Lauf, int], list[Path]] = keine_bilder) -> Dienst:
+    return Dienst(lauf, rolle, standbilder)
+
+
+def rufen(d: Dienst, name: object, argumente: object = None) -> dict:
+    """``tools/call``; zurueck kommt ``result``. Ohne ``argumente`` fehlt ``arguments`` in der Anfrage."""
+    params = {"name": name} | ({} if argumente is None else {"arguments": argumente})
+    antwort = handle_message({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params}, d)
+    assert antwort is not None and (antwort["jsonrpc"], antwort["id"]) == ("2.0", 7)
+    return antwort["result"]
+
+
+def inhalt(ergebnis: dict) -> dict:
+    """Der eine Textblock der Antwort."""
+    (block,) = [block for block in ergebnis["content"] if block["type"] == "text"]
+    return json.loads(block["text"])
+
+
+def abgelehnt(ergebnis: dict) -> list[str]:
+    assert ergebnis["isError"] is True
+    assert list(inhalt(ergebnis)) == ["abgelehnt"]
+    return inhalt(ergebnis)["abgelehnt"]
+
+
+def angenommen(ergebnis: dict) -> dict:
+    assert ergebnis["isError"] is False, inhalt(ergebnis)
+    return inhalt(ergebnis)
+
+
+def protokoll(lauf: Lauf) -> list[dict]:
+    datei = lauf.ordner / PROTOKOLL_DATEI
+    zeilen = datei.read_text(encoding="utf-8").splitlines() if datei.exists() else []
+    return [zeile for zeile in map(json.loads, zeilen) if zeile["art"] == "werkzeug"]
+
+
+# --- Listen und Schemata ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("rolle", "bildweg", "namen"), [
+    ("regie", "kein", REGIE), ("regie", "mcp", REGIE),
+    ("pruefer", "kein", PRUEFER), ("pruefer", "mcp", [*PRUEFER, "bild_ansehen"]),
+])
+def test_listen_je_rolle_und_bildweg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rolle: str, bildweg: str,
+                                     namen: list[str]) -> None:
+    assert [werkzeug["name"] for werkzeug in werkzeuge(rolle, bildweg)] == namen
+    d = dienst(lauf_anlegen(tmp_path, monkeypatch, bildweg=bildweg), rolle)
+    antwort = handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, d)
+    assert antwort == {"jsonrpc": "2.0", "id": 1, "result": {"tools": werkzeuge(rolle, bildweg)}}
+
+
+def alle_werkzeuge() -> list[dict]:
+    return werkzeuge("regie", "mcp") + werkzeuge("pruefer", "mcp")
+
+
+def eigenschaften(schema: object, pfad: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], dict]]:
+    """Alle Eigenschaften eines Schemas in jeder Tiefe, mit ihrem Weg."""
+    if isinstance(schema, list):
+        for teil in schema:
+            yield from eigenschaften(teil, pfad)
+    elif isinstance(schema, dict):
+        for name, teil in schema.get("properties", {}).items():
+            yield (*pfad, name), teil
+            yield from eigenschaften(teil, (*pfad, name))
+        for schluessel, teil in schema.items():
+            if schluessel != "properties":
+                yield from eigenschaften(teil, pfad)
+
+
+def test_kein_werkzeug_nimmt_marke_oder_pfad() -> None:
+    verboten = re.compile("marke|mandant|firma|skill|pfad|datei|ordner|stimme|probe|entwurf|bildweg|lauf|rolle")
+    gefunden = {}
+    for werkzeug in alle_werkzeuge():
+        schema = werkzeug["inputSchema"]
+        assert schema["type"] == "object" and schema["additionalProperties"] is False
+        assert schema["required"] == list(schema["properties"])
+        gefunden |= {(werkzeug["name"], *weg): teil for weg, teil in eigenschaften(schema)}
+    assert ("szenen_abgeben", "szenen", "sprechtext") in gefunden       # die Suche geht wirklich in die Tiefe
+    treffer = {weg: teil for weg, teil in gefunden.items() if verboten.search(weg[-1])}
+    # Das einzige Feld dieses Namens ist ein Urteil aus einer festen Liste; einen Skill nennen kann es nicht.
+    assert list(treffer) == [("befund_abgeben", "befund", "skill")]
+    assert treffer["befund_abgeben", "befund", "skill"]["enum"] == [*TREFFER, OHNE_SKILL]
+
+
+def test_schema_nennt_die_felder_der_abgaben() -> None:
+    felder = {w["name"]: w["inputSchema"]["properties"] for w in alle_werkzeuge()}
+    assert set(konzept_text()) == set(felder["konzept_abgeben"]["konzept"]["properties"])
+    assert set(gliederung_text()) == set(felder["gliederung_abgeben"]["gliederung"]["properties"])
+    assert set(szene_text(1)) == set(felder["szenen_abgeben"]["szenen"]["items"]["properties"])
+    assert set(FELDER) == set(felder["befund_abgeben"]["befund"]["properties"])
+    assert felder["auftrag_lesen"] == felder["pruefstoff_lesen"] == {}
+    assert felder["bild_ansehen"]["nr"]["type"] == "integer"
+
+
+def test_jede_liste_nennt_ihre_eintraege() -> None:
+    """Ohne ``items`` lehnen Modell-Schnittstellen das ganze Schema ab, und die Sitzung haette kein Werkzeug."""
+    listen = {(w["name"], *weg): teil for w in alle_werkzeuge() for weg, teil in eigenschaften(w["inputSchema"])
+              if teil["type"] == "array"}
+    assert len(listen) == 8
+    assert [weg for weg, teil in listen.items() if teil.get("items", {}).get("type") not in ("object", "string")] == []
+
+
+def test_jedes_werkzeug_hat_eine_kurze_beschreibung() -> None:
+    for werkzeug in alle_werkzeuge():
+        assert 40 <= len(werkzeug["description"]) <= 400
+
+
+# --- Wer darf was ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("rolle", "name"), [
+    *(("regie", name) for name in [*PRUEFER, "bild_ansehen"]), *(("pruefer", name) for name in REGIE),
+    ("pruefer", "bild_ansehen"),        # der Lauf hat keinen Bildweg
+    ("regie", "loesche alles"), ("regie", None), ("regie", ["auftrag_lesen"]),
+])
+def test_fremde_rolle_abgelehnt(lauf: Lauf, rolle: str, name: object) -> None:
+    vorher = lauf.stand()
+    (satz,) = abgelehnt(rufen(dienst(lauf, rolle), name, {}))
+    assert all(eigenes in satz for eigenes in (REGIE if rolle == "regie" else PRUEFER))
+    assert lauf.stand() == vorher
+    (zeile,) = protokoll(lauf)
+    bekannt = name if name in (*REGIE, *PRUEFER, "bild_ansehen") else "unbekannt"
+    assert (zeile["werkzeug"], zeile["ergebnis"]) == (bekannt, "abgelehnt")
+
+
+@pytest.mark.parametrize("params", [None, [], "x", {}])
+def test_aufruf_ohne_namen_ist_ein_satz(lauf: Lauf, params: object) -> None:
+    antwort = handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}, dienst(lauf))
+    assert antwort is not None and abgelehnt(antwort["result"])
+
+
+# --- Eingaben --------------------------------------------------------------------------------------
+
+
+def test_json_text_statt_objekt_wird_einmal_gelesen(lauf: Lauf) -> None:
+    d = dienst(lauf)
+    assert angenommen(rufen(d, "konzept_abgeben", {"konzept": json.dumps(konzept_text())}))["angenommen"] is True
+    # die ganzen Angaben als Text, und darin die Liste noch einmal
+    antwort = angenommen(rufen(d, "szenen_abgeben", json.dumps({"szenen": json.dumps([szene_text(1)])})))
+    assert antwort["angenommen"] == [1]
+
+
+def test_gliederung_als_text(lauf: Lauf) -> None:
+    konzept = konzept_text() | {"zielgruppe": "Teams", "minuten": 3, "auftrag": None}
+    lauf.aendern(lambda stand: stand.update(konzept=konzept))       # ohne die Ableitung der Gliederung
+    angenommen(rufen(dienst(lauf), "gliederung_abgeben", {"gliederung": json.dumps(gliederung_text())}))
+    assert lauf.schritt() == "szenen"
+
+
+def test_befund_als_text(bilder_lauf: Lauf) -> None:
+    angenommen(rufen(dienst(bilder_lauf, "pruefer"), "befund_abgeben",
+                     {"befund": json.dumps(befund_text(bilder_lauf))}))
+    assert len(bilder_lauf.stand()["befunde"]) == 1
+
+
+@pytest.mark.parametrize("argumente", [
+    {"konzept": "{kaputt"}, {"konzept": json.dumps(json.dumps(konzept_text()))}, {"konzept": 3}, {"konzept": None},
+    "{kaputt", "", [1], 5, pytest.param("[" * 100_000, id="tief"),
+])
+def test_unlesbare_abgabe_zaehlt_als_unlesbar(lauf: Lauf, argumente: object) -> None:
+    (satz,) = abgelehnt(rufen(dienst(lauf), "konzept_abgeben", argumente))
+    assert satz.startswith("Die Abgabe war nicht lesbar.")
+    stand = lauf.stand()
+    assert (stand["unlesbar"], stand["konzept_versuche"]) == (1, 0)
+
+
+def test_unbekannte_und_fehlende_angaben(lauf: Lauf) -> None:
+    d, vorher = dienst(lauf), lauf.stand()
+    fremd = {f"feld{i}": 1 for i in range(7)}
+    assert abgelehnt(rufen(d, "konzept_abgeben", fremd)) == [
+        "Unbekannte Angabe: feld0, feld1, feld2, feld3, feld4.", "Es fehlt: konzept."]
+    assert abgelehnt(rufen(d, "konzept_abgeben")) == ["Es fehlt: konzept."]
+    assert abgelehnt(rufen(d, "konzept_abgeben", {"konzept": konzept_text(), "mandant": "firma-b"})) == [
+        "Unbekannte Angabe: mandant."]
+    (satz,) = abgelehnt(rufen(d, "auftrag_lesen", {"a\nb" + "x" * 500: 1}))
+    assert "\n" not in satz and len(satz) < 80
+    assert abgelehnt(rufen(d, "auftrag_lesen", "kaputt")) == ["Die Angaben müssen ein Objekt sein."]
+    assert lauf.stand() == vorher
+
+
+def test_lesen_ohne_angaben(lauf: Lauf) -> None:
+    for argumente in (None, {}, "{}"):
+        assert angenommen(rufen(dienst(lauf), "auftrag_lesen", argumente))["schritt"] == "konzept"
+
+
+# --- Fehler ----------------------------------------------------------------------------------------
+
+
+def skill_weg(lauf: Lauf) -> None:
+    """Der Lauf hatte einen Skill, den es in der Ablage nicht (mehr) gibt."""
+    daten = lauf.lesen_json("vorgaben.json")
+    assert daten is not None
+    lauf.schreiben_json("vorgaben.json", daten | {"skill": {"name": "weg", "version": 1, "fingerabdruck": "x"}})
+
+
+def test_lauffehler_haelt_den_lauf(lauf: Lauf) -> None:
+    skill_weg(lauf)
+    ergebnis = rufen(dienst(lauf), "auftrag_lesen")
+    satz = inhalt(ergebnis)["angehalten"]
+    assert ergebnis["isError"] is True and list(inhalt(ergebnis)) == ["angehalten"]
+    assert lauf.stand()["halt"] == {"grund": "angehalten", "satz": satz}
+    assert protokoll(lauf)[-1]["ergebnis"] == "angehalten"
+    assert satz in abgelehnt(rufen(dienst(lauf), "auftrag_lesen"))[0]      # danach nur noch der Satz aus dem Halt
+
+
+def test_ein_frueherer_halt_bleibt(bilder_lauf: Lauf) -> None:
+    def angehalten(lauf: Lauf, _: int) -> list[Path]:
+        lauf.halten("werkbank", "Die Werkbank arbeitet noch.")
+        raise bauen.Angehalten("Die Werkbank arbeitet noch.")
+
+    ergebnis = rufen(dienst(bilder_lauf, "pruefer", angehalten), "bild_ansehen", {"nr": 1})
+    assert inhalt(ergebnis) == {"angehalten": "Die Werkbank arbeitet noch."}
+    assert bilder_lauf.stand()["halt"]["grund"] == "werkbank"
+
+
+def test_scheitert_das_anhalten_kommt_trotzdem_eine_antwort(lauf: Lauf, monkeypatch: pytest.MonkeyPatch,
+                                                            caplog: pytest.LogCaptureFixture) -> None:
+    (lauf.ordner / "stand.json").write_text("kaputt", encoding="utf-8")
+    ergebnis = rufen(dienst(lauf), "auftrag_lesen")
+    assert ergebnis["isError"] is True and inhalt(ergebnis) == {"angehalten": "stand.json ist nicht lesbar."}
+    assert (lauf.ordner / "stand.json").read_text(encoding="utf-8") == "kaputt"
+    assert "LaufFehler" in caplog.text
+
+
+def test_unerwartete_ausnahme_verraet_nichts(bilder_lauf: Lauf, caplog: pytest.LogCaptureFixture) -> None:
+    def kaputt(*_: Any) -> list[Path]:
+        raise RuntimeError(r"C:\geheim\schluessel.txt")
+
+    ergebnis = rufen(dienst(bilder_lauf, "pruefer", kaputt), "bild_ansehen", {"nr": 1})
+    assert ergebnis["isError"] is True and inhalt(ergebnis) == INTERN
+    zeile = protokoll(bilder_lauf)[-1]
+    assert (zeile["ergebnis"], zeile["ausnahme"]) == ("fehler", "RuntimeError")
+    assert "RuntimeError" in caplog.text
+    assert "geheim" not in caplog.text + (bilder_lauf.ordner / PROTOKOLL_DATEI).read_text(encoding="utf-8")
+    assert bilder_lauf.stand()["halt"] is None
+
+
+# --- Protokoll -------------------------------------------------------------------------------------
+
+
+def test_protokollzeile_je_aufruf_ohne_texte(lauf: Lauf) -> None:
+    d = dienst(lauf)
+    rufen(d, "auftrag_lesen")
+    rufen(d, "konzept_abgeben", {"konzept": konzept_text(hook="")})
+    rufen(d, "konzept_abgeben", {"konzept": konzept_text()})
+    zeilen = protokoll(lauf)
+    assert [(z["werkzeug"], z["ergebnis"]) for z in zeilen] == [
+        ("auftrag_lesen", "ok"), ("konzept_abgeben", "abgelehnt"), ("konzept_abgeben", "ok")]
+    for zeile in zeilen:
+        assert set(zeile) == {"zeit", "art", "werkzeug", "rolle", "dauer_s", "ergebnis"}
+        assert zeile["rolle"] == "regie" and 0 <= zeile["dauer_s"] < 60
+
+
+def test_ohne_protokoll_geht_der_aufruf_trotzdem(lauf: Lauf, caplog: pytest.LogCaptureFixture) -> None:
+    (lauf.ordner / PROTOKOLL_DATEI).unlink()
+    (lauf.ordner / PROTOKOLL_DATEI).mkdir()
+    with caplog.at_level(logging.WARNING):
+        assert angenommen(rufen(dienst(lauf), "auftrag_lesen"))["schritt"] == "konzept"
+    assert "auftrag_lesen" in caplog.text and str(lauf.ordner) not in caplog.text
+
+
+# --- Bilder ----------------------------------------------------------------------------------------
+
+
+def test_bild_ansehen_hoechstens_drei(bilder_lauf: Lauf) -> None:
+    d = dienst(bilder_lauf, "pruefer", gemalt(2))
+    ergebnis = rufen(d, "bild_ansehen", {"nr": 2})
+    assert angenommen(ergebnis)["nr"] == 2
+    assert [block["type"] for block in ergebnis["content"]] == ["image", "image", "text"]
+    for block in ergebnis["content"][:2]:
+        assert block["mimeType"] == "image/jpeg"
+        with Image.open(io.BytesIO(base64.b64decode(block["data"], validate=True))) as bild:
+            assert (bild.format, bild.size) == ("JPEG", (960, 540))
+    assert bilder_lauf.stand()["szenen"][1]["bilder_gezeigt"] == 2
+
+    zweiter = rufen(d, "bild_ansehen", {"nr": 2})           # nur eines ist noch frei, und nur eines zaehlt
+    assert [block["type"] for block in zweiter["content"]] == ["image", "text"]
+    vorher = bilder_lauf.stand()
+    assert vorher["szenen"][1]["bilder_gezeigt"] == 3 and vorher["bilder_pruefer"] == [2]
+
+    ohne = dienst(bilder_lauf, "pruefer")                   # am Limit wird gar kein Bild mehr gemacht
+    (satz,) = abgelehnt(rufen(ohne, "bild_ansehen", {"nr": 2}))
+    assert "3 Bilder" in satz and bilder_lauf.stand() == vorher
+    assert angenommen(rufen(d, "bild_ansehen", {"nr": 5}))
+    assert bilder_lauf.stand()["bilder_pruefer"] == [2, 5]
+
+
+def test_kleines_bild_wird_nicht_vergroessert(bilder_lauf: Lauf) -> None:
+    block = rufen(dienst(bilder_lauf, "pruefer", gemalt(1, 640, 360)), "bild_ansehen", {"nr": 1})["content"][0]
+    with Image.open(io.BytesIO(base64.b64decode(block["data"]))) as bild:
+        assert bild.size == (640, 360)
+
+
+@pytest.mark.parametrize("nr", [0, 9, -1, True, "1", 1.5, None, [1]])
+def test_bild_ansehen_nur_fuer_szenen_des_laufs(bilder_lauf: Lauf, nr: object) -> None:
+    vorher = bilder_lauf.stand()
+    assert abgelehnt(rufen(dienst(bilder_lauf, "pruefer"), "bild_ansehen", {"nr": nr})) == [
+        "nr ist die Nummer einer Szene, von 1 bis 8."]
+    assert bilder_lauf.stand() == vorher        # eine falsche Nummer haelt den Lauf nicht an
+
+
+def test_bild_ansehen_nur_bei_der_pruefung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, bildweg="mcp"))
+    assert abgelehnt(rufen(dienst(lauf, "pruefer"), "bild_ansehen", {"nr": 1}))
+    assert lauf.stand()["halt"] is None
+
+
+def test_was_nicht_gezeigt_wird_zaehlt_nicht(bilder_lauf: Lauf) -> None:
+    def unlesbar(lauf: Lauf, _: int) -> list[Path]:
+        lauf.pfad("bild.png").write_bytes(b"kein Bild")
+        return [lauf.pfad("bild.png")]
+
+    assert inhalt(rufen(dienst(bilder_lauf, "pruefer", unlesbar), "bild_ansehen", {"nr": 1})) == INTERN
+    stand = bilder_lauf.stand()
+    assert stand["bilder_pruefer"] == [] and stand["szenen"][0]["bilder_gezeigt"] == 0
+
+
+# --- ganzer Durchgang ------------------------------------------------------------------------------
+
+
+def test_kein_schreiben_ausserhalb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Beide Rollen von vorn bis zum letzten Befund, mit Skill und Bildern. Gebaut wird dazwischen vom Programm; um
+    jeden Werkzeugaufruf herum bleibt alles ausserhalb des Laufordners gleich."""
+    ablage = tmp_path / "ablage"
+    ablage.mkdir()
+    monkeypatch.setenv("VIDEO_SKILL_ABLAGE", str(ablage))
+    skill_kopieren(ablage, "erklaer-a", mandant="allgemein", stand="freigegeben", marke=MARKE)
+    hier = tmp_path / "hier"
+    hier.mkdir()
+    monkeypatch.chdir(hier)
+    lauf = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, skill="erklaer-a", minuten=5, bildweg="mcp"))
+    plaetze = vorgaben(lauf)["bauplan"]["szenen"]
+
+    def malen(_: Path, __: float, ziel: Path) -> None:
+        Image.new("RGB", (1920, 1080)).save(ziel)
+
+    teile = dataclasses.replace(BauteileAttrappe(tmp_path / "zaehler").bauteile(), standbild=malen)
+    regie = dienst(lauf)
+    pruefer = dienst(lauf, "pruefer", lambda lauf, nr: bauen.standbilder(lauf, nr, teile))
+
+    def draussen() -> dict[str, bytes | None]:
+        return {str(pfad): pfad.read_bytes() if pfad.is_file() else None for pfad in tmp_path.rglob("*")
+                if not pfad.is_relative_to(lauf.ordner)}
+
+    def sauber(d: Dienst, name: str, argumente: dict | None = None) -> dict:
+        vorher = draussen()
+        ergebnis = rufen(d, name, argumente)
+        assert draussen() == vorher
+        return angenommen(ergebnis)
+
+    sauber(regie, "auftrag_lesen")
+    sauber(regie, "konzept_abgeben", {"konzept": konzept_text([platz["bildart"] for platz in plaetze])})
+    for ab in range(0, len(plaetze), 5):
+        antwort = sauber(regie, "szenen_abgeben", {"szenen": [szene_fuer(platz) for platz in plaetze[ab:ab + 5]]})
+        assert antwort["abgelehnt"] == {}
+    bauen.alle_bauen(lauf, teile)
+
+    assert sauber(pruefer, "pruefstoff_lesen")["bilder"] == 3
+    assert 1 <= sauber(pruefer, "bild_ansehen", {"nr": 1})["bilder"] <= 3
+    befund = befund_text(lauf, {2: "Mehr Beispiele."}, aussehen="passt")
+    assert sauber(pruefer, "befund_abgeben", {"befund": befund})["zurueck"] == [2]
+    stand = lauf.stand()
+    assert stand["befunde"][0]["bilder"] == [1] and stand["bilder_pruefer"] == []
+    assert all(szene["bilder_gezeigt"] == 0 for szene in stand["szenen"])
+
+    sauber(regie, "auftrag_lesen")
+    assert sauber(regie, "szenen_abgeben", {"szenen": [szene_fuer(plaetze[1])]})["angenommen"] == [2]
+    bauen.alle_bauen(lauf, teile)
+    sauber(pruefer, "bild_ansehen", {"nr": 1})              # neue Runde, wieder drei Bilder je Szene
+    sauber(pruefer, "befund_abgeben", {"befund": befund_text(lauf)})
+    assert lauf.schritt() == "zusammenfuegen" and lauf.stand()["halt"] is None
+    assert list(hier.iterdir()) == []
+
+
+# --- JSON-RPC und Kindprozess ----------------------------------------------------------------------
+
+
+def test_benachrichtigung_und_unbekannte_methode(lauf: Lauf) -> None:
+    assert handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}, dienst(lauf)) is None
+    antwort = handle_message({"jsonrpc": "2.0", "id": 3, "method": "resources/list"}, dienst(lauf))
+    assert antwort is not None and antwort["id"] == 3 and antwort["error"]["code"] == -32601
+
+
+def kind_umgebung(tmp_path: Path, lauf: Lauf | None, rolle: str) -> dict[str, str]:
+    """Nichts vom Rechner ausser dem System selbst: Alle Ordner liegen unter ``tmp_path``."""
+    daheim = tmp_path / "daheim"
+    daheim.mkdir(exist_ok=True)
+    umgebung = {name: str(daheim) for name in ("USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP")}
+    umgebung |= {name: os.environ[name] for name in ("SystemRoot", "SYSTEMROOT") if name in os.environ}
+    umgebung |= {"PYTHONPATH": str(WURZEL), "PYTHONDONTWRITEBYTECODE": "1", ARBEIT_VAR: os.environ[ARBEIT_VAR],
+                 "ROWBOAT_WISSEN_ORDNER": os.environ["ROWBOAT_WISSEN_ORDNER"], ROLLE_VAR: rolle}
+    return umgebung | ({} if lauf is None else {LAUF_VAR: str(lauf.ordner)})
+
+
+def kind(tmp_path: Path, umgebung: dict[str, str], eingabe: bytes) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run([sys.executable, "-m", "spaces.video.regie.werkzeuge.server"], input=eingabe,
+                          capture_output=True, env=umgebung, cwd=tmp_path / "daheim", timeout=120, check=False)
+
+
+def test_stdio_im_kindprozess(tmp_path: Path, lauf: Lauf) -> None:
+    def anfrage(nr: int, methode: str, **params: Any) -> bytes:
+        daten = {"jsonrpc": "2.0", "id": nr, "method": methode, "params": params}
+        return json.dumps(daten, ensure_ascii=False).encode("utf-8") + b"\n"
+
+    eingabe = (anfrage(1, "initialize") + b'{"jsonrpc": "2.0", "method": "notifications/initialized"}\n\n'
+               + b"{kaputt\n" + b"\xff\xfe\n" + b"[1]\n" + b"[" * 100_000 + b"\n" + anfrage(2, "tools/list")
+               + anfrage(3, "tools/call", name="konzept_abgeben", arguments={"konzept": konzept_text()})
+               + anfrage(4, "tools/call", name="auftrag_lesen", arguments={}))
+    lief = kind(tmp_path, kind_umgebung(tmp_path, lauf, "regie"), eingabe)
+    assert lief.returncode == 0, lief.stderr.decode("utf-8", "replace")
+    assert lief.stdout.isascii() and b"\r" not in lief.stdout
+    antworten = [json.loads(zeile) for zeile in lief.stdout.splitlines()]
+    assert [antwort["id"] for antwort in antworten] == [1, None, None, None, None, 2, 3, 4]
+    assert [antwort["error"]["code"] for antwort in antworten[1:5]] == [-32700] * 4
+    assert antworten[0]["result"]["serverInfo"]["name"] == "video-regie"
+    assert antworten[0]["result"]["capabilities"] == {"tools": {}}
+    assert antworten[5]["result"]["tools"] == werkzeuge("regie", "kein")
+    assert angenommen(antworten[6]["result"])["angenommen"] is True
+    assert "Eine Übergabe, die hält" in angenommen(antworten[7]["result"])["konzept"]
+    assert lauf.stand()["konzept"]["thema"] == "Eine Übergabe, die hält"
+    assert [zeile["ergebnis"] for zeile in protokoll(lauf)] == ["ok", "ok"]
+    assert list((tmp_path / "daheim").iterdir()) == []
+
+
+def test_ungueltiger_start_im_kindprozess(tmp_path: Path, lauf: Lauf) -> None:
+    lief = kind(tmp_path, kind_umgebung(tmp_path, lauf, "betreiber"), b'{"id": 1, "method": "tools/list"}\n')
+    assert (lief.returncode, lief.stdout) == (2, b"") and lief.stderr
+
+
+@pytest.mark.parametrize(("rolle", "ort"), [
+    ("", "lauf"), ("Regie", "lauf"), (None, "lauf"), ("regie", None), ("regie", ""), ("regie", "arbeit"),
+    ("regie", "20261222-1800-abcd"),
+])
+def test_ohne_rolle_oder_lauf_kein_start(lauf: Lauf, monkeypatch: pytest.MonkeyPatch,
+                                         capsysbinary: pytest.CaptureFixture[bytes], rolle: str | None,
+                                         ort: str | None) -> None:
+    orte = {"lauf": str(lauf.ordner), "arbeit": str(lauf.ordner.parent)}
+    for name, wert in ((ROLLE_VAR, rolle), (LAUF_VAR, ort and orte.get(ort, str(lauf.ordner.parent / ort)))):
+        monkeypatch.delenv(name, raising=False)
+        if wert is not None:
+            monkeypatch.setenv(name, wert)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b'{"id": 1, "method": "tools/list"}\n')))
+    assert server.main() == 2
+    assert capsysbinary.readouterr().out == b""
+
+
+def test_fremde_ausgaben_landen_nicht_auf_stdout(bilder_lauf: Lauf, monkeypatch: pytest.MonkeyPatch,
+                                                capsysbinary: pytest.CaptureFixture[bytes]) -> None:
+    def geschwaetzig(*_: Any) -> list[Path]:
+        print("ein fremdes Modul druckt")
+        raise LaufFehler("Szene 1: Das Standbild fehlt.")
+
+    monkeypatch.setattr(server, "_standbilder", geschwaetzig)
+    monkeypatch.setenv(ROLLE_VAR, "pruefer")
+    monkeypatch.setenv(LAUF_VAR, str(bilder_lauf.ordner))
+    zeile = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "bild_ansehen",
+                                                                           "arguments": {"nr": 1}}}
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(zeile).encode() + b"\n")))
+    assert server.main() == 0
+    (antwort,) = capsysbinary.readouterr().out.splitlines()
+    assert inhalt(json.loads(antwort)["result"]) == {"angehalten": "Szene 1: Das Standbild fehlt."}
