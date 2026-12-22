@@ -70,9 +70,14 @@ def test_erlaubt_hat_leere_meldung_und_ziele_einmal():
     assert f.anfragen[0].ziele == ("example.org",) and f.anfragen[0].mit_dauer is False
 
 
+GA, GB, GC = "goto https://example.org", "goto https://example.com", "goto https://example.net"
+HA, HB, HC = "example.org", "example.com", "example.net"
+
+
 def test_15_minuten_nur_lesen_und_oeffnen_und_laeuft_ab():
     uhr = Uhr(100.0); f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=uhr)
-    assert e.entscheiden(B("snapshot"), "z").erlaubt and len(f.anfragen) == 1
+    assert e.entscheiden(B(GA), "z").erlaubt and len(f.anfragen) == 1
+    e.tab_gesetzt(HA)
     uhr.t = 999.0
     assert e.entscheiden(B("get title"), "z").erlaubt and len(f.anfragen) == 1
     assert e.entscheiden(B("click 1"), "z").erlaubt and len(f.anfragen) == 2 and f.anfragen[1].mit_dauer is False
@@ -80,14 +85,91 @@ def test_15_minuten_nur_lesen_und_oeffnen_und_laeuft_ab():
     assert e.entscheiden(B("snapshot"), "z").erlaubt and len(f.anfragen) == 3
 
 
-# --- Freigabe an die gezeigten Ziele gebunden -----------------------------------------------------------------
+# --- Freigabe an die gezeigten Ziele und an den Ort des Arbeits-Tabs gebunden ------------------------------------
 
-GA, GB = "goto https://example.org", "goto https://example.com"
+def test_frischer_tab_ist_unbekannt():
+    f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
+    e.entscheiden(B("snapshot"), "z")
+    a = f.anfragen[0]
+    assert (a.ziele, a.mit_dauer, a.tab_unbekannt) == ((), False, True)
+    e.entscheiden(B("snapshot"), "z")
+    assert len(f.anfragen) == 2
+
+
+def test_tab_ort_bestimmt_lese_aufrufe():
+    f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
+    e.entscheiden(B(GA), "z"); e.tab_gesetzt(HA)
+    assert f.anfragen[0].tab_unbekannt is False and f.anfragen[0].mit_dauer is True
+    assert e.entscheiden(B("snapshot"), "z").erlaubt and len(f.anfragen) == 1
+    assert e.entscheiden(B(GA), "z").erlaubt and len(f.anfragen) == 1
+    f.antwort = "erlauben"
+    assert e.entscheiden(B(GB), "z").erlaubt and len(f.anfragen) == 2
+    e.tab_gesetzt(HB)
+    assert e.entscheiden(B("snapshot"), "z").erlaubt and len(f.anfragen) == 3
+    a = f.anfragen[2]
+    assert (a.ziele, a.mit_dauer, a.tab_unbekannt) == ((HB,), True, False)
+    assert e.entscheiden(B(GA, "snapshot"), "z").erlaubt and len(f.anfragen) == 3
+    e.tab_unbekannt()
+    assert e.entscheiden(B("snapshot"), "z").erlaubt and len(f.anfragen) == 4
+    assert f.anfragen[3].tab_unbekannt is True and f.anfragen[3].ziele == ()
+    assert e.entscheiden(B(GA, "snapshot"), "z").erlaubt and len(f.anfragen) == 4
+
+
+def test_lesen_vor_goto_nimmt_den_tab_ort_mit():
+    f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
+    e.entscheiden(B(GA), "z"); e.tab_gesetzt(HC)
+    e.entscheiden(B("snapshot", GA), "z")
+    assert len(f.anfragen) == 2
+    a = f.anfragen[1]
+    assert (a.ziele, a.mit_dauer, a.tab_unbekannt) == ((HC, HA), True, False)
+
+
+def test_tab_ort_doppelt_nur_einmal():
+    f = Frager("erlauben"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
+    e.tab_gesetzt(HA)
+    e.entscheiden(B("snapshot", GA, GB), "z")
+    assert f.anfragen[0].ziele == (HA, HB)
+
+
+def test_frist_je_rechner():
+    uhr = Uhr(0.0); f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=uhr)
+    e.entscheiden(B(GA), "z")
+    uhr.t = 600.0
+    e.entscheiden(B(GB), "z")
+    assert len(f.anfragen) == 2
+    uhr.t = 899.0
+    assert e.entscheiden(B(GA), "z").erlaubt and len(f.anfragen) == 2
+    uhr.t = 950.0
+    e.entscheiden(B(GA), "z")
+    assert len(f.anfragen) == 3  # die Freigabe für b hat die Frist von a nicht verlängert
+    assert e.entscheiden(B(GB), "z").erlaubt and len(f.anfragen) == 3
+
+
+def test_frist_je_rechner_bei_1000():
+    uhr = Uhr(0.0); f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=uhr)
+    e.entscheiden(B(GA), "z")
+    uhr.t = 600.0
+    e.entscheiden(B(GB), "z")
+    uhr.t = 1000.0
+    f.antwort = "erlauben"
+    e.entscheiden(B(GA), "z")
+    assert len(f.anfragen) == 3
+    assert e.entscheiden(B(GB), "z").erlaubt and len(f.anfragen) == 3
+
+
+def test_erlauben_15_setzt_frist_nur_fuer_gezeigte_rechner():
+    uhr = Uhr(0.0); f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=uhr)
+    e.entscheiden(B(GA), "z")
+    uhr.t = 800.0
+    e.entscheiden(B(GA, GB), "z")  # fragt wegen b; zeigt a und b, also gelten beide neu bis 1700
+    assert len(f.anfragen) == 2
+    uhr.t = 1600.0
+    assert e.entscheiden(B(GA, GB), "z").erlaubt and len(f.anfragen) == 2
 
 
 def test_freigabe_gilt_fuer_gezeigtes_ziel_und_lesen():
     f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
-    e.entscheiden(B(GA), "z")
+    e.entscheiden(B(GA), "z"); e.tab_gesetzt(HA)
     assert e.entscheiden(B(GA + "/seite"), "z").erlaubt and len(f.anfragen) == 1
     assert e.entscheiden(B("snapshot", "get title"), "z").erlaubt and len(f.anfragen) == 1
     assert e.entscheiden(B(GB), "z").erlaubt and len(f.anfragen) == 2
@@ -125,10 +207,10 @@ def test_ziele_werden_genau_verglichen():
 
 def test_ablehnen_leert_die_freigabe():
     f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True, uhr=Uhr(0.0))
-    e.entscheiden(B(GA), "z"); f.antwort = "ablehnen"
+    e.entscheiden(B(GA), "z"); e.tab_gesetzt(HA); f.antwort = "ablehnen"
     e.entscheiden(B(GB), "z"); f.antwort = "erlauben"
     e.entscheiden(B(GA), "z"); e.entscheiden(B("snapshot"), "z")
-    assert len(f.anfragen) == 4
+    assert len(f.anfragen) == 4 and f.anfragen[3].ziele == (HA,)
 
 
 def test_nach_ablauf_fragt_alles_und_die_ziele_sind_leer():
@@ -154,7 +236,7 @@ def test_erlauben_15_bei_handeln_oeffnet_keine_freigabe():
 
 def test_ablehnen_beendet_freigabe():
     f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: True)
-    e.entscheiden(B("snapshot"), "z"); f.antwort = "ablehnen"
+    e.entscheiden(B(GA), "z"); e.tab_gesetzt(HA); f.antwort = "ablehnen"
     assert e.entscheiden(B("click 1"), "z") == Entscheid(False, "abgelehnt", "Am PC abgelehnt.")
     f.antwort = "erlauben"; e.entscheiden(B("snapshot"), "z")
     assert len(f.anfragen) == 3
@@ -191,7 +273,7 @@ def test_einstellung_handeln(tmp_path):
     ("import time; time.sleep(60)", "keine_antwort"),
 ])
 def test_fragen_im_prozess(skript, soll):
-    a = Anfrage("z", ("snapshot",), (), True)
+    a = Anfrage("z", ("snapshot",), (), False, True)
     start = time.monotonic()
     assert fragen_im_prozess(a, befehl=[sys.executable, "-c", skript], frist_s=2.0, nachlauf_s=0.0) == soll
     assert time.monotonic() - start < 8
@@ -201,14 +283,15 @@ def test_fragen_im_prozess_uebergibt_die_anfrage(tmp_path):
     ziel = tmp_path / "anfrage.json"
     skript = (f"import sys, pathlib; pathlib.Path({str(ziel)!r}).write_text(sys.stdin.readline(), encoding='utf-8'); "
               f"print('ablehnen')")
-    fragen_im_prozess(Anfrage("Titel", ("goto https://example.org",), ("example.org",), True),
+    fragen_im_prozess(Anfrage("Titel", ("goto https://example.org",), ("example.org",), True, False),
                       befehl=[sys.executable, "-c", skript], frist_s=3.0)
     assert json.loads(ziel.read_text(encoding="utf-8")) == {"zweck": "Titel", "befehle": ["goto https://example.org"],
-                                                            "ziele": ["example.org"], "mit_dauer": True, "frist_s": 3.0}
+                                                            "ziele": ["example.org"], "mit_dauer": True,
+                                                            "tab_unbekannt": False, "frist_s": 3.0}
 
 
 def test_fragen_im_prozess_ohne_startbaren_befehl(tmp_path):
-    assert fragen_im_prozess(Anfrage("z", ("snapshot",), (), True), befehl=[str(tmp_path / "gibt-es-nicht.exe")],
+    assert fragen_im_prozess(Anfrage("z", ("snapshot",), (), False, True), befehl=[str(tmp_path / "gibt-es-nicht.exe")],
                              frist_s=1.0) == "keine_antwort"
 
 
@@ -220,7 +303,7 @@ def test_fragen_im_prozess_beendet_kind_und_enkel_nach_frist(tmp_path):
               f"k = subprocess.Popen([sys.executable, '-c', {enkel!r}]); "
               f"pathlib.Path({str(pids)!r}).write_text(f'{{os.getpid()}} {{k.pid}}', encoding='utf-8'); "
               f"time.sleep(60)")
-    a = Anfrage("z", ("snapshot",), (), True)
+    a = Anfrage("z", ("snapshot",), (), False, True)
     assert fragen_im_prozess(a, befehl=[sys.executable, "-c", skript], frist_s=2.0, nachlauf_s=0.0) == "keine_antwort"
     for pid in pids.read_text(encoding="utf-8").split():
         liste = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True,
@@ -240,8 +323,10 @@ def test_fenster_text_nimmt_werte_woertlich():
     assert t == "Zweck: {0} %s [list] $x\n\n1. find {zweck}"
 
 
-def A(*befehle: str, ziele: tuple[str, ...] = (), mit_dauer: bool = True, zweck: str = "z") -> dict:
-    return {"zweck": zweck, "befehle": list(befehle), "ziele": list(ziele), "mit_dauer": mit_dauer, "frist_s": 60.0}
+def A(*befehle: str, ziele: tuple[str, ...] = (), mit_dauer: bool = True, zweck: str = "z",
+      tab_unbekannt: bool = False) -> dict:
+    return {"zweck": zweck, "befehle": list(befehle), "ziele": list(ziele), "mit_dauer": mit_dauer,
+            "tab_unbekannt": tab_unbekannt, "frist_s": 60.0}
 
 
 def test_fenster_text_ein_eintrag_je_befehl_trotz_leerraum():
@@ -266,6 +351,21 @@ def test_zusammenfassung():
         "Befehle: 2\nArt: Öffnen\nZiele:\n  example.org\n  example.com"
 
 
+def test_zusammenfassung_tab_unbekannt():
+    assert pcb_fenster.zusammenfassung(A("snapshot", tab_unbekannt=True)) == \
+        "Befehle: 1\nArt: Lesen\nSeite im Arbeits-Tab: unbekannt\nZiele: keine"
+    assert "Arbeits-Tab" not in pcb_fenster.zusammenfassung(A("snapshot", ziele=(HA,)))
+
+
+def test_zusammenfassung_ziel_zu_lang():
+    hundert = "a" * 49 + "." + "b" * 50
+    assert len(hundert) == 100 and pcb_fenster.bestaetigbar(A("snapshot", ziele=(hundert,)))
+    lang = hundert + "c"
+    assert not pcb_fenster.bestaetigbar(A("snapshot", ziele=(HA, lang)))
+    assert pcb_fenster.zusammenfassung(A("snapshot", ziele=(HA, lang))) == \
+        "Befehle: 1\nArt: Lesen\nZiele: 2\nZiel zu lang für eine Bestätigung."
+
+
 def test_zusammenfassung_zu_viele_ziele():
     acht = tuple(f"h{i}.example.org" for i in range(8))
     assert pcb_fenster.bestaetigbar(A("snapshot", ziele=acht))
@@ -285,7 +385,23 @@ def test_zusammenfassung_lehnt_fremde_befehle_ab(befehl):
 def test_dauer_hinweis():
     assert pcb_fenster.dauer_hinweis(["example.org", "example.com"]) == \
         "Gilt 15 Minuten für Lesen und Öffnen auf: example.org, example.com"
-    assert pcb_fenster.dauer_hinweis([]) == "Gilt 15 Minuten für Lesen im Arbeits-Tab."
+    with pytest.raises(ValueError):
+        pcb_fenster.dauer_hinweis([])
+
+
+@pytest.mark.parametrize("wert, gut", [(True, True), (False, True), ("ja", False), (1, False), (None, False)])
+def test_fenster_prueft_tab_unbekannt(wert, gut):
+    anfrage = A("snapshot", ziele=(HA,))
+    anfrage["tab_unbekannt"] = wert
+    roh = json.dumps(anfrage).encode("utf-8")
+    if gut:
+        assert pcb_fenster._anfrage_lesen(roh)["tab_unbekannt"] is wert
+    else:
+        with pytest.raises(ValueError):
+            pcb_fenster._anfrage_lesen(roh)
+    del anfrage["tab_unbekannt"]
+    with pytest.raises(ValueError):
+        pcb_fenster._anfrage_lesen(json.dumps(anfrage).encode("utf-8"))
 
 
 def test_knoepfe_frei():
@@ -298,10 +414,15 @@ def test_knoepfe_frei():
 @pytest.fixture
 def wurzel():
     tk = pytest.importorskip("tkinter")
-    try:
-        w = tk.Tk()
-    except tk.TclError:
-        pytest.skip("keine Anzeige")
+    # Tk() scheitert unter Windows selten beim Laden seiner Skripte („invalid command name tcl_findLibrary“);
+    # darum bis zu drei Versuche, erst dann gilt: keine Anzeige.
+    for versuch in range(3):
+        try:
+            w = tk.Tk()
+            break
+        except tk.TclError as fehler:
+            if versuch == 2:
+                pytest.skip(f"keine Anzeige: {fehler}")
     try:
         w.withdraw()
         yield w
@@ -359,7 +480,7 @@ def test_fenster_folgezeilen_haengend_eingerueckt(wurzel):
 
 
 def test_fenster_ende_pruefen_folgt_der_ansicht(wurzel):
-    f = pcb_fenster.fenster_bauen(wurzel, A(*(f"find {'x' * 1900}" for _ in range(10))))
+    f = pcb_fenster.fenster_bauen(wurzel, A(*(f"find {'x' * 1900}" for _ in range(10)), ziele=(HA,)))
     wurzel.update_idletasks(); wurzel.update()
     f.sperre_vorbei(); f.ende_pruefen()
     assert _zustand(f.erlauben) == "disabled"  # echtes Tk: ungezeigt ist das Ende nicht zu sehen
@@ -374,14 +495,14 @@ def test_fenster_ende_pruefen_folgt_der_ansicht(wurzel):
 @pytest.mark.parametrize("knopf, wort", [("erlauben", "erlauben"), ("erlauben_15", "erlauben_15"),
                                          ("ablehnen", "ablehnen")])
 def test_fenster_knoepfe_liefern_ihr_wort(wurzel, knopf, wort):
-    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot", ziele=(HA,)))
     f.sperre_vorbei(); f.ende_erreicht()
     getattr(f, knopf).invoke()
     assert f.antwort == wort
 
 
 def test_fenster_gesperrte_knoepfe_tun_nichts(wurzel):
-    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot", ziele=(HA,)))
     f.erlauben.invoke(); f.erlauben_15.invoke()
     assert f.antwort is None
 
@@ -420,9 +541,38 @@ def test_fenster_handeln_nie_mit_15_minuten_knopf(wurzel):
     assert f.erlauben_15 is None
 
 
-def test_fenster_ohne_ziele_hinweis_arbeits_tab(wurzel):
-    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot"))
-    assert f.hinweis.cget("text") == "Gilt 15 Minuten für Lesen im Arbeits-Tab."
+def test_fenster_ohne_ziele_kein_15_minuten_knopf(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot", mit_dauer=True))
+    assert f.erlauben is not None and f.erlauben_15 is None and f.hinweis is None
+
+
+def test_fenster_tab_unbekannt(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot", ziele=(HA,), mit_dauer=True, tab_unbekannt=True))
+    assert f.erlauben is not None and f.erlauben_15 is None and f.hinweis is None
+    assert "\nSeite im Arbeits-Tab: unbekannt\n" in f.uebersicht.cget("text")
+
+
+def test_fenster_lesen_mit_bekanntem_tab(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot", ziele=(HA,)))
+    assert f.hinweis.cget("text") == "Gilt 15 Minuten für Lesen und Öffnen auf: example.org"
+    assert f.uebersicht.cget("text") == "Befehle: 1\nArt: Lesen\nZiele:\n  example.org"
+
+
+def test_fenster_bricht_um_und_ist_schmaler_als_der_bildschirm(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot", ziele=(HA,)))
+    assert int(str(f.uebersicht.cget("wraplength"))) > 0 and int(str(f.hinweis.cget("wraplength"))) > 0
+    breite, _hoehe = wurzel.maxsize()
+    assert 0 < breite < wurzel.winfo_screenwidth()
+
+
+def test_fenster_ziel_zu_lang_nur_ablehnen(wurzel):
+    lang = "a" * 50 + "." + "b" * 50
+    f = pcb_fenster.fenster_bauen(wurzel, A("goto https://" + lang, ziele=(lang,)))
+    assert f.erlauben is None and f.erlauben_15 is None and f.hinweis is None
+    assert f.uebersicht.cget("text").endswith("Ziel zu lang für eine Bestätigung.")
+    assert int(str(f.uebersicht.cget("wraplength"))) > 0
+    f.schliessen()
+    assert f.antwort == "ablehnen"
 
 
 def test_fenster_zu_viele_ziele_nur_ablehnen(wurzel):

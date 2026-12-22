@@ -2,10 +2,10 @@
 
 ``Erlaubnis.entscheiden`` prüft einen Aufruf (eingeordnete Befehle samt Zweck). Klicken und Tippen (Klasse
 ``handeln``) laufen nur, wenn die Einstellung sie einschaltet, und immer erst nach Bestätigung am PC. Lesen und
-Öffnen brauchen ebenfalls eine Bestätigung; „15 Minuten erlauben“ gibt sie für diese Zeit frei, nur für die Rechner,
-die dabei gezeigt wurden, und nie für ``handeln``. Gefragt wird über ``fragen``; im Betrieb ist das
-``fragen_im_prozess``, das ``pcb_fenster.py`` als eigenen Prozess startet. Alles, was keine klare Antwort ist, gilt
-als ``keine_antwort`` und erlaubt nichts.
+Öffnen brauchen ebenfalls eine Bestätigung; „15 Minuten erlauben“ gibt sie für diese Zeit frei, je Rechner mit
+eigener Frist, nur für die Rechner, die dabei gezeigt wurden, und nie für ``handeln``. Gefragt wird über
+``fragen``; im Betrieb ist das ``fragen_im_prozess``, das ``pcb_fenster.py`` als eigenen Prozess startet. Alles,
+was keine klare Antwort ist, gilt als ``keine_antwort`` und erlaubt nichts.
 """
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ class Anfrage:
     befehle: tuple[str, ...]
     ziele: tuple[str, ...]
     mit_dauer: bool
+    tab_unbekannt: bool
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,12 @@ _NICHT_ERLAUBT = Entscheid(False, "nicht_erlaubt", "Klicken und Tippen ist über
 
 
 class Erlaubnis:
-    """Entscheidet je Aufruf; merkt sich nur die laufende 15-Minuten-Freigabe: Frist und freigegebene Rechner."""
+    """Entscheidet je Aufruf. Merkt sich je freigegebenem Rechner seine eigene Frist und, wo der Arbeits-Tab steht.
+
+    Den Ort des Arbeits-Tabs meldet der Dienst: ``tab_gesetzt`` nach einem ausgeführten ``goto``, ``tab_unbekannt``
+    bei neuem Tab, neu gestartetem Kindprozess, jedem Fehler mitten in einem Aufruf und nach jedem ausgeführten
+    ``handeln``. ``entscheiden`` selbst ändert den Ort nie.
+    """
 
     def __init__(self, fragen: Callable[[Anfrage], str], *, handeln_an: Callable[[], bool],
                  uhr: Callable[[], float] = time.monotonic) -> None:
@@ -63,23 +69,36 @@ class Erlaubnis:
         self._handeln_an = handeln_an
         self._uhr = uhr
         self._sperre = threading.Lock()
-        self._freigabe_bis: float | None = None
-        self._freigabe_ziele: frozenset[str] = frozenset()
+        self._freigaben: dict[str, float] = {}
+        self._tab_ziel: str | None = None
+
+    def tab_gesetzt(self, ziel: str) -> None:
+        with self._sperre:
+            self._tab_ziel = ziel if isinstance(ziel, str) and ziel else None
+
+    def tab_unbekannt(self) -> None:
+        with self._sperre:
+            self._tab_ziel = None
 
     def entscheiden(self, befehle: Sequence[Befehl], zweck: str) -> Entscheid:
         handeln = any(b.klasse == "handeln" for b in befehle)
         if handeln and not self._handeln_an():
             return _NICHT_ERLAUBT
-        ziele = tuple(dict.fromkeys(b.ziel for b in befehle if b.ziel))
-        # Regel 2: ohne ``handeln`` und nur Rechner, die beim Freigeben gezeigt wurden. Ein Aufruf ohne ``goto``
-        # bleibt im Arbeits-Tab, der nur über freigegebene ``goto`` dorthin kam. Grenze: Weiterleitungen der Seite
-        # selbst (Redirects, Links, Skripte) sieht diese Stelle nicht.
-        if not handeln:
-            laufend = self._laufende_ziele()
-            if laufend is not None and set(ziele) <= laufend:
-                return _ERLAUBT
-        mit_dauer = not handeln
-        anfrage = Anfrage(zweck=zweck, befehle=tuple(b.text for b in befehle), ziele=ziele, mit_dauer=mit_dauer)
+        with self._sperre:
+            tab_ziel = self._tab_ziel
+        # Betroffen sind die Rechner der ``goto``-Befehle und, wenn der Aufruf nicht mit ``goto`` beginnt, der Rechner,
+        # auf dem der Arbeits-Tab gerade steht. Ist der unbekannt, wird immer gefragt.
+        beginnt_mit_goto = bool(befehle) and befehle[0].klasse == "oeffnen"
+        tab_unbekannt = not beginnt_mit_goto and tab_ziel is None
+        vorne = [tab_ziel] if not beginnt_mit_goto and tab_ziel else []
+        ziele = tuple(dict.fromkeys([*vorne, *(b.ziel for b in befehle if b.ziel)]))
+        # Regel 2: ohne ``handeln``, Ort bekannt und jeder betroffene Rechner hat eine laufende Freigabe. Grenze:
+        # Weiterleitungen der Seite selbst (Redirects, Links, Skripte) sieht diese Stelle nicht.
+        if not handeln and not tab_unbekannt and self._alle_freigegeben(ziele):
+            return _ERLAUBT
+        mit_dauer = not handeln and not tab_unbekannt and bool(ziele)
+        anfrage = Anfrage(zweck=zweck, befehle=tuple(b.text for b in befehle), ziele=ziele, mit_dauer=mit_dauer,
+                          tab_unbekannt=tab_unbekannt)
         try:
             antwort = self._fragen(anfrage)
         except Exception:  # noqa: BLE001 - jede Störung beim Fragen heißt: niemand hat bestätigt
@@ -88,29 +107,25 @@ class Erlaubnis:
             return _ERLAUBT
         if antwort == "erlauben_15":
             if mit_dauer:
+                # Neue Frist nur für die Rechner, die dieses Fenster gezeigt hat; andere behalten ihre eigene.
                 with self._sperre:
-                    laufend = self._laufende_ziele_gesperrt() or frozenset()
-                    self._freigabe_ziele = laufend | frozenset(ziele)
-                    self._freigabe_bis = self._uhr() + FREIGABE_DAUER_S
+                    bis = self._uhr() + FREIGABE_DAUER_S
+                    for ziel in ziele:
+                        self._freigaben[ziel] = bis
             return _ERLAUBT
         if antwort == "ablehnen":
             with self._sperre:
-                self._freigabe_bis, self._freigabe_ziele = None, frozenset()
+                self._freigaben.clear()
             return _ABGELEHNT
         return _KEINE_ANTWORT
 
-    def _laufende_ziele(self) -> frozenset[str] | None:
+    def _alle_freigegeben(self, ziele: tuple[str, ...]) -> bool:
+        """Wahr, wenn es Ziele gibt und jedes eine laufende Freigabe hat; abgelaufene Einträge fallen weg."""
         with self._sperre:
-            return self._laufende_ziele_gesperrt()
-
-    def _laufende_ziele_gesperrt(self) -> frozenset[str] | None:
-        """Freigegebene Rechner, wenn eine Freigabe läuft, sonst ``None``; bei Ablauf wird alles geleert."""
-        if self._freigabe_bis is None:
-            return None
-        if self._uhr() >= self._freigabe_bis:
-            self._freigabe_bis, self._freigabe_ziele = None, frozenset()
-            return None
-        return self._freigabe_ziele
+            jetzt = self._uhr()
+            for ziel in [z for z, bis in self._freigaben.items() if jetzt >= bis]:
+                del self._freigaben[ziel]
+            return bool(ziele) and all(ziel in self._freigaben for ziel in ziele)
 
 
 def einstellung_handeln(datei: Path) -> bool:
@@ -145,7 +160,8 @@ def fragen_im_prozess(anfrage: Anfrage, *, befehl: Sequence[str], frist_s: float
     Exit-Code ungleich 0, Startfehler sowie leere oder unbekannte Ausgabe ergeben ``"keine_antwort"``.
     """
     zeile = json.dumps({"zweck": anfrage.zweck, "befehle": list(anfrage.befehle), "ziele": list(anfrage.ziele),
-                        "mit_dauer": anfrage.mit_dauer, "frist_s": float(frist_s)}) + "\n"
+                        "mit_dauer": anfrage.mit_dauer, "tab_unbekannt": anfrage.tab_unbekannt,
+                        "frist_s": float(frist_s)}) + "\n"
     # Das Fenster braucht eine Oberfläche, aber keine Konsole; eigene Prozessgruppe wie in ``pcb_kind``.
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if _WINDOWS else 0
     try:

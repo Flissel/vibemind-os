@@ -1,6 +1,6 @@
 """Browser-Brücke am PC: Bestätigungsfenster für die Person am PC (eigener Prozess, nur Standardbibliothek).
 
-Liest eine JSON-Zeile (``zweck``, ``befehle``, ``ziele``, ``mit_dauer``, ``frist_s``) von der Eingabe, zeigt ein
+Liest eine JSON-Zeile (``zweck``, ``befehle``, ``ziele``, ``mit_dauer``, ``tab_unbekannt``, ``frist_s``), zeigt ein
 Fenster im Vordergrund und schreibt genau ein Wort auf die Ausgabe: ``erlauben``, ``erlauben_15``, ``ablehnen``
 oder ``keine_antwort``; Exit 0. Bei jeder Ausnahme gibt es nichts aus und endet mit Exit 1.
 
@@ -24,11 +24,15 @@ from pcb_befehle import KLASSEN
 TITEL = "Rowboat möchte deinen Chrome benutzen"
 SPERRE_MS = 1000
 MAX_ZIELE = 8
+MAX_ZIEL_ZEICHEN = 100
 _MAX_EINGABE_BYTES = 1_000_000
+# Das Fenster bleibt schmaler als der Bildschirm; Übersicht und Hinweis brechen innerhalb dieser Breite um.
+_MAX_BREITE_PX = 760
+_RAND_PX = 100
+_MIN_BREITE_PX = 240
 _FELD_BREITE = 80
 _FELD_HOEHE_MAX = 16
 _EINZUG_PX = 28
-_HINWEIS_BREITE_PX = 560
 # Riskanteste Art zuerst.
 _ARTEN = (("handeln", "Klicken und Tippen"), ("oeffnen", "Öffnen"), ("lesen", "Lesen"))
 
@@ -74,9 +78,17 @@ def _klassen(befehle: list[str]) -> set[str]:
     return klassen
 
 
+def _zu_viele(anfrage: dict) -> bool:
+    return len(anfrage["ziele"]) > MAX_ZIELE
+
+
+def _zu_lang(anfrage: dict) -> bool:
+    return any(len(ziel) > MAX_ZIEL_ZEICHEN for ziel in anfrage["ziele"])
+
+
 def bestaetigbar(anfrage: dict) -> bool:
-    """Falsch bei mehr als ``MAX_ZIELE`` Zielen: dann gibt es nur „Ablehnen“."""
-    return len(anfrage["ziele"]) <= MAX_ZIELE
+    """Falsch bei mehr als ``MAX_ZIELE`` Zielen oder einem Ziel über ``MAX_ZIEL_ZEICHEN``: dann nur „Ablehnen“."""
+    return not _zu_viele(anfrage) and not _zu_lang(anfrage)
 
 
 def zusammenfassung(anfrage: dict) -> str:
@@ -85,8 +97,14 @@ def zusammenfassung(anfrage: dict) -> str:
     ziele = anfrage["ziele"]
     zeilen = ["Befehle: " + str(len(anfrage["befehle"])),
               "Art: " + ", ".join(name for klasse, name in _ARTEN if klasse in klassen)]
+    if anfrage["tab_unbekannt"]:
+        zeilen.append("Seite im Arbeits-Tab: unbekannt")
     if not bestaetigbar(anfrage):
-        zeilen += ["Ziele: " + str(len(ziele)), "Zu viele Ziele für eine Bestätigung."]
+        zeilen.append("Ziele: " + str(len(ziele)))
+        if _zu_viele(anfrage):
+            zeilen.append("Zu viele Ziele für eine Bestätigung.")
+        if _zu_lang(anfrage):
+            zeilen.append("Ziel zu lang für eine Bestätigung.")
     elif ziele:
         zeilen += ["Ziele:", *("  " + ziel for ziel in ziele)]
     else:
@@ -95,10 +113,10 @@ def zusammenfassung(anfrage: dict) -> str:
 
 
 def dauer_hinweis(ziele: list[str]) -> str:
-    """Was „15 Minuten erlauben“ abdeckt."""
-    if ziele:
-        return "Gilt 15 Minuten für Lesen und Öffnen auf: " + ", ".join(ziele)
-    return "Gilt 15 Minuten für Lesen im Arbeits-Tab."
+    """Was „15 Minuten erlauben“ abdeckt; eine Freigabe gilt immer für benannte Rechner."""
+    if not ziele:
+        raise ValueError("ziele")
+    return "Gilt 15 Minuten für Lesen und Öffnen auf: " + ", ".join(ziele)
 
 
 def knoepfe_frei(sperre_vorbei: bool, ende_gesehen: bool) -> bool:
@@ -117,7 +135,7 @@ def _anfrage_lesen(roh: bytes) -> dict[str, Any]:
             or not isinstance(befehle, list) or not befehle or not all(isinstance(b, str) for b in befehle)
             or not isinstance(ziele, list)
             or not all(isinstance(z, str) and z and not any(c.isspace() for c in z) for z in ziele)
-            or not isinstance(mit_dauer, bool)
+            or not isinstance(mit_dauer, bool) or not isinstance(anfrage.get("tab_unbekannt"), bool)
             or isinstance(frist_s, bool) or not isinstance(frist_s, (int, float))
             or not math.isfinite(frist_s) or frist_s <= 0):
         raise ValueError("anfrage")
@@ -138,7 +156,9 @@ class Fenster:
 
         uebersicht = zusammenfassung(anfrage)
         frei = bestaetigbar(anfrage)
-        dauer = frei and anfrage["mit_dauer"] and "handeln" not in _klassen(anfrage["befehle"])
+        # Eine Dauer-Freigabe gilt immer für benannte Rechner, nie für ``handeln`` und nie bei unbekanntem Tab-Ort.
+        dauer = (frei and anfrage["mit_dauer"] and bool(anfrage["ziele"]) and not anfrage["tab_unbekannt"]
+                 and "handeln" not in _klassen(anfrage["befehle"]))
         text = fenster_text(anfrage)
 
         self.wurzel = wurzel
@@ -149,10 +169,13 @@ class Fenster:
 
         wurzel.title(TITEL)
         wurzel.protocol("WM_DELETE_WINDOW", self.schliessen)
+        breite = max(_MIN_BREITE_PX, min(_MAX_BREITE_PX, wurzel.winfo_screenwidth() - _RAND_PX))
+        wurzel.maxsize(breite, max(_MIN_BREITE_PX, wurzel.winfo_screenheight() - _RAND_PX))
+        umbruch = breite - 40
 
         oben = tk.Frame(wurzel, padx=12)
         oben.pack(fill="x", pady=(12, 8))
-        self.uebersicht = tk.Label(oben, text=uebersicht, justify="left", anchor="w")
+        self.uebersicht = tk.Label(oben, text=uebersicht, justify="left", anchor="w", wraplength=umbruch)
         self.uebersicht.pack(fill="x")
 
         rahmen = tk.Frame(wurzel, padx=12)
@@ -186,7 +209,7 @@ class Fenster:
         self.ablehnen.pack(side="left")
         if dauer:
             self.hinweis = tk.Label(wurzel, text=dauer_hinweis(anfrage["ziele"]), justify="left", anchor="w",
-                                    wraplength=_HINWEIS_BREITE_PX, padx=12)
+                                    wraplength=umbruch, padx=12)
             self.hinweis.pack(fill="x", pady=(0, 12))
         else:
             tk.Frame(wurzel, height=8).pack()
