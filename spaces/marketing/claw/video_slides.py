@@ -1307,6 +1307,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     (fahrt, --von, --bis) statt zu zoomen, Bild- und Clip-Szene zeigen weder Balken noch Schlagwort noch Unterzeile,
     `uebergang` "blende" wird uebergangen, und ueber allen Schritten liegt die Ebene aus video_untertitel.ebene
     (Untertitel Wort fuer Wort, Einblendungen der Schlagworte) mit takt.css nach hoch.css. Folien sehen aus wie sonst.
+    Der Figur-Schritt zeigt im Takt nur die Figur; Schlagwort und Untertitel stehen in der Ebene, der Untertitel unter
+    der Figur, ohne Figur (kein `erklaer` oder keine Mundbilder) in der Mitte des leeren Schritts.
     Ohne Takt ist das HTML byte-gleich zu dem ohne `saetze`."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
@@ -1409,7 +1411,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     if takt:
         # spaet importiert: video_untertitel importiert dieses Modul
         from spaces.marketing.claw import video_untertitel
-        bloecke = video_untertitel.bloecke(saetze, plan, video_untertitel.familie_der_marke(marke))
+        bloecke = video_untertitel.bloecke(saetze, plan, video_untertitel.familie_der_marke(marke), mit_figur)
         ebene_html, ebene_css = video_untertitel.ebene(bloecke, video_untertitel.einblendungen(saetze, plan), dauer_s)
         # Fortschrittsbalken ueber allen Schritten, die Ebene darueber
         balken = f".hoch.wurzel > .fortschritt {{ z-index: {TAKT_Z_SCHRITT + len(plan)}; }}"

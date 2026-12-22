@@ -376,6 +376,60 @@ def test_video_pruefen_ohne_aufnahme_faellt_p2_ohne_messwert_durch(tmp_path):
     assert e["p2"]["bestanden"] is False and e["p2"]["faelle"][0]["wert_s"] is None and e["p2"]["faelle"][0]["grund"]
 
 
+# --- Schlusswelle D5: ohne Messwert besteht die Pruefung nicht --------------------------------------------------------
+
+def test_video_pruefen_ohne_szenen_besteht_nicht(tmp_path):
+    probe, _ = _probe_ordner(tmp_path)
+    e = vp.video_pruefen(probe / "video.wav", [])
+    assert e["bestanden"] is False and e["grund"]
+    json.dumps(e)
+
+
+def test_szene_mit_saetzen_ohne_gemessenen_wortanfang_faellt_an_p1_durch(tmp_path):
+    probe, szenen = _probe_ordner(tmp_path)
+    a = json.loads((szenen[1] / "ablauf.json").read_text(encoding="utf-8"))
+    a["saetze"][0]["worte"] = []                                 # der Satz traegt keine Wort-Zeiten
+    (szenen[1] / "ablauf.json").write_text(json.dumps(a), encoding="utf-8")
+    e = vp.video_pruefen(probe / "video.wav", szenen)
+    assert e["p1"]["schlechtester"] is not None                  # Szene 1 ist gemessen, das reicht nicht
+    assert e["bestanden"] is False and e["p1"]["bestanden"] is False
+    fall = [f for f in e["p1"]["faelle"] if f.get("szene") == 2]
+    assert len(fall) == 1 and fall[0]["wert_s"] is None and fall[0]["grund"]
+
+
+def test_szene_mit_saetzen_ohne_gemessenes_satzende_faellt_an_p2_durch(tmp_path, monkeypatch):
+    probe, szenen = _probe_ordner(tmp_path)
+    echt = vp._p2_satz
+    monkeypatch.setattr(vp, "_p2_satz", lambda o, s: {"bestanden": True, "schlechtester": None, "faelle": []}
+                        if o == szenen[0] else echt(o, s))
+    e = vp.video_pruefen(probe / "video.wav", szenen)
+    assert e["bestanden"] is False and e["p2"]["bestanden"] is False
+    assert [(f["szene"], f["wert_s"]) for f in e["p2"]["faelle"]] == [(1, None)]
+
+
+def test_ohne_jeden_satz_besteht_weder_p1_noch_p2(tmp_path):
+    probe, szenen = _probe_ordner(tmp_path)
+    for o in szenen:
+        a = json.loads((o / "ablauf.json").read_text(encoding="utf-8"))
+        a["saetze"] = []
+        (o / "ablauf.json").write_text(json.dumps(a), encoding="utf-8")
+    e = vp.video_pruefen(probe / "video.wav", szenen)
+    assert e["bestanden"] is False and e["p1"]["bestanden"] is False and e["p2"]["bestanden"] is False
+    assert e["p1"]["faelle"][0]["grund"] and e["p2"]["faelle"][0]["grund"]
+
+
+def test_p3_und_p4_ohne_messwert_bestehen_und_melden_nicht_gemessen(tmp_path):
+    probe, szenen = _probe_ordner(tmp_path)
+    e = vp.video_pruefen(probe / "video.wav", szenen[:1])         # ein Satz: keine Luecke; ohne Bloecke: kein P3
+    assert e["bestanden"] is True
+    for k in ("p3", "p4"):
+        assert e[k]["bestanden"] is True and e[k]["schlechtester"] is None and e[k]["nicht_gemessen"] is True
+    for k in ("p1", "p2"):
+        assert "nicht_gemessen" not in e[k]
+    zwei = vp.video_pruefen(probe / "video.wav", szenen)
+    assert "nicht_gemessen" not in zwei["p4"] and zwei["p3"]["nicht_gemessen"] is True
+
+
 def test_modulaufruf_gibt_json_aus_und_endet_mit_0_oder_1(tmp_path, capsys):
     probe, _ = _probe_ordner(tmp_path)
     assert vp.main([str(probe)]) == 0

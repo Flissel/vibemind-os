@@ -13,7 +13,9 @@ Eingabe: `{"marke": {"akzent": "#...", "schrift": "..."}, "szenen": [{"text": ".
 Die Marke kommt aus der Datei, nicht aus der Verwaltung. `bilder` gilt nur waehrend des Baus als freigegebener
 Bildordner `probe` (die Schritte nennen `probe/<name>`). Ablage im Ziel: `szene-NN/` (Aufnahmen, Ablauf, Clip),
 `video.mp4`, `video.wav` (Ton des Videos, mono 48 kHz) und `pruefung.json`; anderes im Ziel bleibt unberuehrt, die
-Ordner `bilder` und `aufnahmen` werden nur gelesen. Meldungen nennen nie den Text der Szenen."""
+Ordner `bilder` und `aufnahmen` werden nur gelesen. Jeder Szenenordner traegt die Datei MARKIERUNG; nur solche raeumt
+eine spaetere Probe weg. Liegt ein fremder Szenenordner oder eine Eingabe im Ziel, bricht sie vor dem ersten Satz ab.
+Der Sprech-Dienst muss auf diesem Rechner liegen. Meldungen nennen nie den Text der Szenen."""
 from __future__ import annotations
 
 import argparse
@@ -22,6 +24,7 @@ import os
 import re
 import shutil
 import sys
+import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
@@ -29,8 +32,10 @@ from spaces.marketing.workers import video_pruefgroessen, video_rendern, video_s
 
 LOKALE_ENGINE = "chatterbox"        # der Wert, mit dem der Bestand die lokale Stimme nennt (Gesprochen.engine)
 AUFNAHME_ENGINE = "aufnahme"        # so meldet sich eine vorhandene Aufnahme: keine Stimme hat sie eben gesprochen
+LOKALE_HOSTS = ("localhost", "127.0.0.1", "::1")       # der Sprech-Dienst muss auf diesem Rechner laufen
 BILD_ORDNER = "probe"
 EIGENE_DATEIEN = ("video.mp4", "video.wav", "pruefung.json")
+MARKIERUNG = ".kurzform-probe"      # liegt in jedem Szenenordner, den eine Probe anlegt; nur solche raeumt sie weg
 _SZENE = re.compile(r"szene-\d{2}")
 _NAMEN = {"p1": "P1 Wortanfang am Ton", "p2": "P2 Satzende ausgeklungen",
           "p3": "P3 kein Untertitel ueber dem naechsten Bild", "p4": "P4 Luft zwischen zwei Saetzen"}
@@ -38,16 +43,36 @@ _NAMEN = {"p1": "P1 Wortanfang am Ton", "p2": "P2 Satzende ausgeklungen",
 SATZ_BEZAHLT = ("Die Werkbank ist auf die bezahlte Stimme gestellt; die Probe spricht nur lokal oder aus vorhandenen "
                 "Aufnahmen.")
 SATZ_DIENST = "Der lokale Sprech-Dienst antwortet nicht; die Probe startet ihn nicht. Abbruch vor dem ersten Satz."
+SATZ_ADRESSE = ("Der Sprech-Dienst liegt nicht auf diesem Rechner (TON_DIENST_URL); die Probe spricht nur lokal. "
+                "Abbruch vor dem ersten Satz.")
+SATZ_FREMDE_STIMME = ("Der Sprech-Dienst sprach nicht mit der lokalen Stimme; die Probe haelt vor dem naechsten "
+                      "Satz an.")
 
 
 class ProbeAbbruch(Exception):
     """Abbruch vor dem ersten Satz; der Text ist ein kurzer Satz ohne Pfad und ohne Text der Szenen."""
 
 
+def dienst_lokal(adresse: str) -> bool:
+    """Zeigt die Adresse des Sprech-Dienstes auf diesen Rechner (LOKALE_HOSTS)?"""
+    try:
+        host = urllib.parse.urlsplit(adresse).hostname
+    except ValueError:
+        return False
+    return host is not None and host.lower() in LOKALE_HOSTS
+
+
 def lokal_senden(nutzlast: dict) -> tuple[int, dict, bytes]:
     """Ein Satz an den lokalen Sprech-Dienst, immer mit der lokalen Stimme: so kann der Dienst nie auf die bezahlte
-    ausweichen, auch wenn er selbst auf sie gestellt ist."""
-    return video_stimme._post({**nutzlast, "engine": LOKALE_ENGINE})
+    ausweichen, auch wenn er selbst auf sie gestellt ist. Nennt eine Antwort mit Status 200 nicht die lokale Stimme
+    (X-Ton-Engine), endet die Szene mit StimmeFehler, bevor der naechste Satz geht; ein Fehlerstatus geht wie
+    bisher an szene_sprechen."""
+    status, kopf, rumpf = video_stimme._post({**nutzlast, "engine": LOKALE_ENGINE})
+    if status == 200:
+        engine = video_stimme._kopf(kopf, "X-Ton-Engine")
+        if engine != LOKALE_ENGINE:
+            raise video_stimme.StimmeFehler(SATZ_FREMDE_STIMME, elevenlabs=engine == "elevenlabs")
+    return status, kopf, rumpf
 
 
 def aufnahmen_senden(ordner: Path) -> Callable[[dict], tuple[int, dict, bytes]]:
@@ -91,13 +116,33 @@ def _eingabe(datei: Path) -> tuple[dict, list[dict]]:
     return {"akzent": str(marke.get("akzent") or ""), "schrift_anzeige": schrift, "schrift_text": schrift}, szenen
 
 
+def _ziel_pruefen(ziel: Path, eingaben: dict[str, Path | None]) -> None:
+    """ProbeAbbruch, bevor irgendetwas geloescht wird: liegt eine Eingabe im Ziel (das Aufraeumen koennte sie
+    treffen) oder ein Szenenordner, den keine Probe angelegt hat (ohne MARKIERUNG und nicht leer)."""
+    wurzel = ziel.resolve()
+    for schalter, pfad in eingaben.items():
+        if pfad is not None and Path(pfad).resolve().is_relative_to(wurzel):
+            raise ProbeAbbruch(f"--{schalter} liegt im Ziel; die Probe raeumt das Ziel auf und haelt darum vor dem "
+                               "ersten Satz an.")
+    if not ziel.is_dir():
+        return
+    for p in sorted(ziel.iterdir()):
+        if p.is_dir() and _SZENE.fullmatch(p.name) and not (p / MARKIERUNG).is_file() and any(p.iterdir()):
+            raise ProbeAbbruch(f"Im Ziel liegt der Ordner {p.name}, den keine Probe angelegt hat; die Probe loescht "
+                               "ihn nicht und haelt vor dem ersten Satz an.")
+
+
 def _aufraeumen(ziel: Path) -> None:
-    """Nur die eigenen Dateien einer frueheren Probe: eine alte Szene zaehlte sonst in der Pruefung mit."""
+    """Nur die eigenen Dateien einer frueheren Probe (nach `_ziel_pruefen`): eine alte Szene zaehlte sonst in der
+    Pruefung mit. Ein Szenenordner geht nur mit MARKIERUNG ganz weg, ein leerer nur als leerer Ordner."""
     if not ziel.is_dir():
         return
     for p in ziel.iterdir():
         if p.is_dir() and _SZENE.fullmatch(p.name):
-            shutil.rmtree(p)
+            if (p / MARKIERUNG).is_file():
+                shutil.rmtree(p)
+            elif not any(p.iterdir()):
+                p.rmdir()
         elif p.is_file() and p.name in EIGENE_DATEIEN:
             p.unlink()
 
@@ -105,19 +150,23 @@ def _aufraeumen(ziel: Path) -> None:
 def bauen(szenen_datei: Path, bilder: Path, ziel: Path, aufnahmen: Path | None = None, stimme: str = "",
           erkenner=None) -> dict:
     """Baut die Probe nach `ziel` und gibt das Ergebnis von `video_pruefgroessen.video_pruefen` zurueck (auch als
-    `ziel/pruefung.json`). ProbeAbbruch vor dem ersten Satz (bezahlte Stimme eingestellt, Dienst antwortet nicht,
-    Eingabe unbrauchbar); Fehler der Strecke (StimmeFehler, RenderFehler, ZusammenFehler) gehen durch. Ohne `erkenner`
-    nimmt szene_sprechen seinen eigenen."""
+    `ziel/pruefung.json`). ProbeAbbruch vor dem ersten Satz (bezahlte Stimme eingestellt, Dienst nicht auf diesem
+    Rechner oder antwortet nicht, Eingabe unbrauchbar, Eingabe im Ziel, fremder Szenenordner im Ziel); Fehler der
+    Strecke (StimmeFehler, RenderFehler, ZusammenFehler) gehen durch. Ohne `erkenner` nimmt szene_sprechen seinen
+    eigenen."""
     marke, szenen = _eingabe(Path(szenen_datei))
     if video_stimme.direkt_elevenlabs():
         raise ProbeAbbruch(SATZ_BEZAHLT)
+    if aufnahmen is None and not dienst_lokal(video_stimme.DIENST):
+        raise ProbeAbbruch(SATZ_ADRESSE)
+    ziel = Path(ziel)
+    _ziel_pruefen(ziel, {"aufnahmen": aufnahmen, "bilder": bilder, "szenen": szenen_datei})
     if aufnahmen is None:
         if not video_stimme.stimme_bereit(video_stimme.DIENST):
             raise ProbeAbbruch(SATZ_DIENST)
         senden = lokal_senden
     else:
         senden = aufnahmen_senden(Path(aufnahmen))
-    ziel = Path(ziel)
     _aufraeumen(ziel)
     ziel.mkdir(parents=True, exist_ok=True)
     vorher = os.environ.get("WERKBANK_BILD_WURZELN")
@@ -126,6 +175,8 @@ def bauen(szenen_datei: Path, bilder: Path, ziel: Path, aufnahmen: Path | None =
         ordner, clips = [], []
         for nr, s in enumerate(szenen, 1):
             o = ziel / f"szene-{nr:02d}"
+            o.mkdir(exist_ok=True)
+            (o / MARKIERUNG).write_text("Szenenordner der Kurzform-Probe\n", encoding="utf-8")
             letzte = nr == len(szenen)
             gesprochen = video_stimme.szene_sprechen(
                 s["text"], stimme, o, senden=senden, takt=True, erkenner=erkenner,
@@ -147,10 +198,14 @@ def bauen(szenen_datei: Path, bilder: Path, ziel: Path, aufnahmen: Path | None =
 
 
 def _zusammenfassung(ergebnis: dict, video: Path) -> str:
-    """Je Pruefgroesse bestanden und schlechtester Wert, dazu der Pfad des Videos; kein Text der Szenen."""
+    """Je Pruefgroesse bestanden und schlechtester Wert (oder "nicht gemessen", wenn P3 oder P4 nichts zu messen
+    hatten), dazu der Pfad des Videos; kein Text der Szenen."""
     zeilen = ["Pruefung bestanden." if ergebnis["bestanden"] else "Pruefung nicht bestanden."]
     for k, name in _NAMEN.items():
         e = ergebnis[k]
+        if e.get("nicht_gemessen"):
+            zeilen.append(f"{name}: bestanden, nicht gemessen (nichts zu messen)")
+            continue
         wert = "kein Messwert" if e["schlechtester"] is None else f"{e['schlechtester']:.3f} s"
         zeilen.append(f"{name}: {'bestanden' if e['bestanden'] else 'durchgefallen'}, schlechtester Wert {wert}")
     zeilen.append(f"Video: {video}")

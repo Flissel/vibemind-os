@@ -35,6 +35,9 @@ SATZENDE_NACH_S = 0.10
 NACH_BLENDENBEGINN_S = 0.08
 AUSBLENDEN_S = 0.11
 AUFPLOPPEN_S = 0.13
+# Kuerzer als BLOCK_MIN_S steht kein Block eines Satzes mit mehreren Bloecken (Mindestdauer aus dem Auftrag des Baus):
+# ein kuerzerer haengt am Block davor (der erste am naechsten), statt wegzufallen oder nur aufzublitzen
+BLOCK_MIN_S = 0.2
 # Aussehen nach demselben Muster: ueber ZWEI_ZEILEN_AB Zeichen zwei Zeilen; die Groesse folgt der breitesten Zeile in
 # der Anzeigeschrift der Marke (`_groesse`), hoechstens GROESSE_MAX_PX, auf dem Figur-Schritt hoechstens
 # GROESSE_FIGUR_MAX_PX (der Block steht dort unter der Figur). Mitte des Blocks in der sicheren Zone des Hochformats;
@@ -192,17 +195,46 @@ def _groesse(zeilen: list[str], figur: bool, familie: str = VORGABE_SCHRIFT) -> 
     return min(obergrenze, int((BREITE_PX - RAND_PX) // breiteste))
 
 
-def bloecke(saetze: list[Satz], plan: list[Schritt], familie: str = VORGABE_SCHRIFT) -> list[Block]:
+def bloecke(saetze: list[Satz], plan: list[Schritt], familie: str = VORGABE_SCHRIFT,
+            mit_figur: bool = True) -> list[Block]:
     """Untertitel-Bloecke in Zeitfolge. Ein Block steht vom Anfang seines ersten Wortes bis zum Anfang des naechsten
     Blocks, hoechstens BLOCK_NACHHALL_S nach dem Ende seines letzten Wortes; der letzte Block eines Satzes bis
     `satz_grenze`. Gezeigt wird er nur, wenn der Schritt an seinem ersten Wort ein Vollbild-Schritt ist. Die Groesse
-    rechnet mit der Anzeigeschrift `familie` (`familie_der_marke`; Vorgabe die Vorgabe-Schrift der Werkbank).
+    rechnet mit der Anzeigeschrift `familie` (`familie_der_marke`; Vorgabe die Vorgabe-Schrift der Werkbank). Auf
+    dem Figur-Schritt steht ein Block unter der Figur (Lage "figur"); ohne `mit_figur` (die Szene hat keine Figur, der
+    Schritt zeigt nur den Grund) steht er wie sonst in der Mitte.
 
-    Die Satzgrenze geht jeder anderen Regel vor (auch der Mindestdauer von 0,2 s aus dem Auftrag): Ein Block, der vor
-    ihr nicht mehr zu sehen waere, entfaellt, statt ueber das Bild des naechsten Satzes zu reichen."""
+    Die Satzgrenze geht der Zeit jedes Blocks vor; die Mindestdauer BLOCK_MIN_S sichert das Zusammenlegen: Ein Block
+    eines Satzes mit mehreren gezeigten Bloecken, der kuerzer stuende (auch einer, der erst nach der Grenze kaeme),
+    haengt am gezeigten Block davor desselben Satzes, der erste am naechsten; Zeiten, Zeilen und Groesse gelten danach
+    fuer den ganzen Block. Der einzige Block eines Satzes bleibt, wie kurz er auch ist; nur einer, der vor der Grenze
+    gar nicht mehr zu sehen waere, entfaellt."""
     gruppen = _gruppen(saetze, plan)
     grenzen = {nr: satz_grenze(nr, saetze, plan) for nr in {nr for nr, _ in gruppen}}
+    while True:
+        zeiten = _zeiten(gruppen, grenzen)
+        gezeigt = [_vollbild(plan, anfang) is not None for anfang, _, _ in zeiten]
+        kurz = next((i for i, (anfang, ende, _) in enumerate(zeiten)
+                     if gezeigt[i] and ende - anfang < BLOCK_MIN_S - 1e-9
+                     and _nachbar(gruppen, gezeigt, i) is not None), None)
+        if kurz is None:
+            break
+        a, z = sorted((kurz, _nachbar(gruppen, gezeigt, kurz)))
+        gruppen[a:z + 1] = [(gruppen[a][0], gruppen[a][1] + gruppen[z][1])]
     ergebnis: list[Block] = []
+    for (nr, worte), (anfang, ende, letzter), zeigen in zip(gruppen, zeiten, gezeigt):
+        if not zeigen or ende <= anfang:
+            continue
+        figur = mit_figur and plan[_vollbild(plan, anfang)].vorlage == "avatar"
+        zeilen = _zeilen(worte)
+        ergebnis.append(Block(nr, worte, anfang, ende, zeilen, _groesse(zeilen, figur, familie),
+                              "figur" if figur else "mitte", letzter))
+    return ergebnis
+
+
+def _zeiten(gruppen: list[tuple[int, list[Wort]]], grenzen: dict[int, float]) -> list[tuple[float, float, bool]]:
+    """(Anfang, Ende, letzter Block seines Satzes) je Gruppe nach den Regeln von `bloecke`."""
+    zeiten = []
     for i, (nr, worte) in enumerate(gruppen):
         anfang = worte[0].start_s
         naechster = gruppen[i + 1][1][0].start_s if i + 1 < len(gruppen) else float("inf")
@@ -211,14 +243,22 @@ def bloecke(saetze: list[Satz], plan: list[Schritt], familie: str = VORGABE_SCHR
             ende = min(naechster, worte[-1].ende_s + BLOCK_NACHHALL_S, grenzen[nr])
         else:
             ende = min(grenzen[nr], naechster)
-        schritt = _gilt(plan, anfang)
-        if ende <= anfang or schritt is None or plan[schritt].vorlage not in VOLLBILD_VORLAGEN:
-            continue
-        figur = plan[schritt].vorlage == "avatar"
-        zeilen = _zeilen(worte)
-        ergebnis.append(Block(nr, worte, anfang, ende, zeilen, _groesse(zeilen, figur, familie),
-                              "figur" if figur else "mitte", letzter))
-    return ergebnis
+        zeiten.append((anfang, ende, letzter))
+    return zeiten
+
+
+def _vollbild(plan: list[Schritt], t: float) -> int | None:
+    """Nummer des Vollbild-Schritts, der zur Zeit `t` gilt, sonst None (auf Folien steht kein Block)."""
+    schritt = _gilt(plan, t)
+    return schritt if schritt is not None and plan[schritt].vorlage in VOLLBILD_VORLAGEN else None
+
+
+def _nachbar(gruppen: list[tuple[int, list[Wort]]], gezeigt: list[bool], i: int) -> int | None:
+    """Gezeigte Gruppe desselben Satzes, an die die Gruppe `i` gehaengt wird: die davor, fuer die erste die danach."""
+    for j in (i - 1, i + 1):
+        if 0 <= j < len(gruppen) and gruppen[j][0] == gruppen[i][0] and gezeigt[j]:
+            return j
+    return None
 
 
 def einblendungen(saetze: list[Satz], plan: list[Schritt]) -> list[Einblendung]:

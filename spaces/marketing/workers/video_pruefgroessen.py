@@ -316,7 +316,12 @@ def video_pruefen(video_ton: Path, szenen: list[Path]) -> dict:
     Die Szene k liegt im Video bei der Summe von (`dauer_s` - SZENENBLENDE_BILDER / FPS) ueber die Szenen davor,
     minus VORLAUF_S. P1 misst jeden Wortanfang an dieser Stelle; P4 jede Luecke zwischen zwei aufeinanderfolgenden
     Saetzen, auch ueber die Szenengrenze, vom Ende des letzten bis zum Anfang des ersten Wortes. Faelle von P2 und P3
-    nennen `szene` (und `satz`), ab 1 gezaehlt. OSError oder ValueError, wenn Ton oder Ablauf nicht lesbar sind."""
+    nennen `szene` (und `satz`), ab 1 gezaehlt. OSError oder ValueError, wenn Ton oder Ablauf nicht lesbar sind.
+
+    Ohne Messwert besteht nichts (Schlusswelle D5): P1 und P2 brauchen je Szene mit Saetzen mindestens einen gemessenen
+    Wert und insgesamt einen, sonst fallen sie mit einem Fall ohne Messwert durch (mit `szene`, wo eine Szene ihn
+    nicht hat). P3 und P4 duerfen leer sein (keine Bloecke, nur ein Satz); sie bestehen dann mit
+    `nicht_gemessen: True`. Ohne Szenen besteht das Video nicht (`grund` am Ergebnis)."""
     szenen = [Path(s) for s in szenen]
     ablaeufe = [json.loads((s / "ablauf.json").read_text(encoding="utf-8")) for s in szenen]
     blende = SZENENBLENDE_BILDER / FPS
@@ -328,6 +333,7 @@ def video_pruefen(video_ton: Path, szenen: list[Path]) -> dict:
     teile_p2: list[tuple[dict, dict]] = []
     teile_p3: list[tuple[dict, dict]] = []
     anfaenge: list[float] = []
+    anfaenge_je_szene: dict[int, list[float]] = {}      # nur Szenen mit Saetzen
     luecken: list[tuple[float, float]] = []
     ende_davor: float | None = None
     for nr, (ordner, a, versatz) in enumerate(zip(szenen, ablaeufe, lage), 1):
@@ -335,7 +341,9 @@ def video_pruefen(video_ton: Path, szenen: list[Path]) -> dict:
         for satz_nr, satz in enumerate(a.get("saetze") or [], 1):
             teile_p2.append((_p2_satz(ordner, satz), {"szene": nr, "satz": satz_nr}))
             worte = satz.get("worte") or []
-            anfaenge += [_sek(versatz + float(w[1])) for w in worte]
+            eigene = [_sek(versatz + float(w[1])) for w in worte]
+            anfaenge += eigene
+            anfaenge_je_szene.setdefault(nr, []).extend(eigene)
             if ende_davor is not None:
                 luecken.append((ende_davor, _sek(versatz + _wort_anfang(satz))))
             ende_davor = _sek(versatz + _wort_ende(satz))
@@ -343,8 +351,27 @@ def video_pruefen(video_ton: Path, szenen: list[Path]) -> dict:
     daten, rate = wav_lesen(Path(video_ton))
     ergebnis = {"p1": p1(daten, rate, anfaenge), "p2": _gesammelt(teile_p2), "p3": _gesammelt(teile_p3),
                 "p4": p4(daten, rate, luecken)}
-    ergebnis["bestanden"] = all(ergebnis[k]["bestanden"] for k in ("p1", "p2", "p3", "p4"))
+    for nr, eigene in anfaenge_je_szene.items():
+        if p1(daten, rate, eigene)["schlechtester"] is None:
+            _ungemessen(ergebnis["p1"], {"szene": nr}, "In der Szene ist kein Wortanfang gemessen.")
+        if all(e["schlechtester"] is None for e, ort in teile_p2 if ort["szene"] == nr):
+            _ungemessen(ergebnis["p2"], {"szene": nr}, "In der Szene ist kein Satzende gemessen.")
+    for k in ("p1", "p2"):
+        if ergebnis[k]["bestanden"] and ergebnis[k]["schlechtester"] is None:
+            _ungemessen(ergebnis[k], {}, "Es gibt keinen Messwert.")
+    for k in ("p3", "p4"):
+        if ergebnis[k]["bestanden"] and ergebnis[k]["schlechtester"] is None:
+            ergebnis[k]["nicht_gemessen"] = True
+    ergebnis["bestanden"] = bool(szenen) and all(ergebnis[k]["bestanden"] for k in ("p1", "p2", "p3", "p4"))
+    if not szenen:
+        ergebnis["grund"] = "Das Video hat keine Szene."
     return ergebnis
+
+
+def _ungemessen(ergebnis: dict, ort: dict, grund: str) -> None:
+    """Ein Fall ohne Messwert: die Pruefgroesse faellt durch."""
+    ergebnis["faelle"].append({**ort, "zeit_s": None, "wert_s": None, "grund": grund})
+    ergebnis["bestanden"] = False
 
 
 def probe_szenen(probe: Path) -> list[Path]:

@@ -1096,7 +1096,7 @@ def _takt_fuer(werk: dict, zeile: dict, nr: int) -> dict | None:
     if video_slides.format_von(zeile) != "hoch":
         return None
     nummern = [s["nr"] for s in werk.get("szenen") or [] if isinstance(s, dict) and isinstance(s.get("nr"), int)]
-    letzte = bool(nummern) and nr == max(nummern)
+    letzte = nr >= max([*nummern, nr])      # die eigene Szene zaehlt immer mit, auch in einer alten Momentaufnahme
     return {"takt": True, "endhalt_s": video_takt.ENDHALT_S if letzte else 0.0}
 
 

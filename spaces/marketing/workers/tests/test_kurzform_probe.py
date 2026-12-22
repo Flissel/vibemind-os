@@ -80,6 +80,8 @@ def umgebung(monkeypatch):
     # die Werkbank dieses Rechners darf nicht auf die bezahlte Stimme stehen; die Bildordner stellt der Test zurueck
     monkeypatch.delenv("WERKBANK_STIMME", raising=False)
     monkeypatch.setenv("WERKBANK_BILD_WURZELN", "")
+    # Schlusswelle D4: die Probe spricht nur einen Dienst auf diesem Rechner an; die Tests sprechen ihn nie wirklich an
+    monkeypatch.setattr(video_stimme, "DIENST", "http://127.0.0.1:8138")
 
 
 @pytest.fixture
@@ -138,7 +140,9 @@ def video_ton(tmp_path, zwei_szenen_ordner):
 
 def test_lokal_senden_verlangt_immer_die_lokale_stimme(monkeypatch):
     gesehen = []
-    monkeypatch.setattr(kp.video_stimme, "_post", lambda n, url=None: (gesehen.append(n), (200, {}, b""))[1])
+    # Schlusswelle D4: die Antwort muss die lokale Stimme nennen, sonst bricht lokal_senden ab
+    monkeypatch.setattr(kp.video_stimme, "_post",
+                        lambda n, url=None: (gesehen.append(n), (200, {"X-Ton-Engine": kp.LOKALE_ENGINE}, b""))[1])
     kp.lokal_senden({"text": "Eins.", "engine": "auto", "stimme": "s"})
     assert gesehen[0]["engine"] != "auto" and gesehen[0]["engine"] == kp.LOKALE_ENGINE and gesehen[0]["text"] == "Eins."
 
@@ -239,6 +243,125 @@ def test_probe_raeumt_alte_szenen_weg_und_laesst_fremdes_liegen(monkeypatch, tmp
     kp.bauen(beispiel, bilder, ziel, aufnahmen=aufnahmen, erkenner=lambda p, s: None)
     assert sorted(o.name for o in ziel.glob("szene-*")) == ["szene-01", "szene-02"]
     assert (ziel / "notiz.txt").read_text(encoding="utf-8") == "bleibt"
+
+
+def test_zusammenfassung_nennt_nicht_gemessen(tmp_path):
+    """Schlusswelle D5: P3 und P4 ohne Messwert bestehen, die Ausgabe sagt aber, dass nicht gemessen wurde; P1 und P2
+    ohne Messwert fallen durch."""
+    def e(bestanden, wert=None, **mehr):
+        return {"bestanden": bestanden, "schlechtester": wert, "faelle": [], **mehr}
+    ergebnis = {"bestanden": False, "p1": e(True, 0.01), "p2": e(False), "p3": e(True, nicht_gemessen=True),
+                "p4": e(True, nicht_gemessen=True)}
+    zeilen = kp._zusammenfassung(ergebnis, tmp_path / "video.mp4").splitlines()
+    assert zeilen[3].startswith("P3") and "nicht gemessen" in zeilen[3] and "nicht gemessen" in zeilen[4]
+    assert "nicht gemessen" not in zeilen[1] and "durchgefallen" in zeilen[2] and "kein Messwert" in zeilen[2]
+
+
+# --- Schlusswelle D4: nur die lokale Stimme, nur auf diesem Rechner -------------------------------------------------
+
+@pytest.mark.parametrize("engine", ["elevenlabs", "", None])
+def test_lokal_senden_bricht_ab_wenn_der_dienst_nicht_lokal_sprach(monkeypatch, engine):
+    kopf = {} if engine is None else {"X-Ton-Engine": engine}
+    monkeypatch.setattr(kp.video_stimme, "_post", lambda n, url=None: (200, kopf, b"RIFF"))
+    with pytest.raises(video_stimme.StimmeFehler) as fehler:
+        kp.lokal_senden({"text": "Eins."})
+    assert "lokalen Stimme" in fehler.value.grund and "naechsten Satz" in fehler.value.grund
+    assert fehler.value.elevenlabs is (engine == "elevenlabs")
+
+
+def test_lokal_senden_laesst_die_lokale_antwort_und_fehlerstatus_durch(monkeypatch):
+    antworten = iter([(200, {"x-ton-engine": kp.LOKALE_ENGINE}, b"RIFF"), (503, {}, b"")])
+    monkeypatch.setattr(kp.video_stimme, "_post", lambda n, url=None: next(antworten))
+    assert kp.lokal_senden({"text": "Eins."}) == (200, {"x-ton-engine": kp.LOKALE_ENGINE}, b"RIFF")
+    assert kp.lokal_senden({"text": "Zwei."})[0] == 503            # Fehlerstatus wertet szene_sprechen aus
+
+
+def test_fremde_stimme_haelt_die_probe_vor_dem_naechsten_satz_an(monkeypatch, tmp_path, beispiel, bilder, capsys):
+    monkeypatch.setattr(kp.video_stimme, "stimme_bereit", lambda *a, **k: True)
+    gesendet = []
+    monkeypatch.setattr(kp.video_stimme, "_post",
+                        lambda n, url=None: (gesendet.append(n), (200, {"X-Ton-Engine": "elevenlabs"}, b""))[1])
+    assert kp.main(["--szenen", str(beispiel), "--bilder", str(bilder), "--ziel", str(tmp_path / "z")]) == 1
+    assert len(gesendet) == 1 and "lokalen Stimme" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("adresse, lokal", [
+    ("http://127.0.0.1:8138", True), ("http://localhost:8138", True), ("http://[::1]:8138", True),
+    ("http://LOCALHOST:8138/", True), ("http://10.0.0.5:8138", False), ("http://sprech-rechner:8138", False),
+    ("http://127.0.0.1.example:8138", False), ("", False), ("kein-url", False)])
+def test_dienst_muss_auf_diesem_rechner_liegen(adresse, lokal):
+    assert kp.dienst_lokal(adresse) is lokal
+
+
+def test_entfernter_dienst_bricht_vor_dem_ersten_satz_ab(monkeypatch, tmp_path, beispiel, bilder, capsys):
+    monkeypatch.setattr(kp.video_stimme, "DIENST", "http://10.0.0.5:8138")
+    gefragt, gesprochen = [], []
+    monkeypatch.setattr(kp.video_stimme, "stimme_bereit", lambda *a, **k: (gefragt.append(1), True)[1])
+    monkeypatch.setattr(kp.video_stimme, "szene_sprechen", lambda *a, **k: gesprochen.append(1))
+    assert kp.main(["--szenen", str(beispiel), "--bilder", str(bilder), "--ziel", str(tmp_path / "z")]) == 2
+    aus = capsys.readouterr().out
+    assert gefragt == [] and gesprochen == [] and "diesem Rechner" in aus and "10.0.0.5" not in aus
+    assert not (tmp_path / "z").exists()
+
+
+# --- Schlusswelle D6: Aufraeumen nur, was eine Probe angelegt hat -------------------------------------------------
+
+def _main(beispiel, bilder, ziel, aufnahmen=None) -> int:
+    args = ["--szenen", str(beispiel), "--bilder", str(bilder), "--ziel", str(ziel)]
+    return kp.main(args + (["--aufnahmen", str(aufnahmen)] if aufnahmen else []))
+
+
+def test_fremder_szenenordner_bleibt_und_bricht_ab(monkeypatch, tmp_path, beispiel, bilder, aufnahmen, capsys):
+    _strecke_ersetzen(monkeypatch)
+    ziel = tmp_path / "z"
+    (ziel / "szene-01").mkdir(parents=True)
+    (ziel / "szene-01" / "wichtig.txt").write_text("fremd", encoding="utf-8")
+    (ziel / "video.mp4").write_bytes(b"alt")
+    gesprochen = []
+    monkeypatch.setattr(kp.video_stimme, "szene_sprechen", lambda *a, **k: gesprochen.append(1))
+    assert _main(beispiel, bilder, ziel, aufnahmen) == 2
+    assert (ziel / "szene-01" / "wichtig.txt").read_text(encoding="utf-8") == "fremd"
+    assert (ziel / "video.mp4").read_bytes() == b"alt" and gesprochen == []      # vor jedem Loeschen
+    aus = capsys.readouterr().out
+    assert "szene-01" in aus and str(tmp_path) not in aus
+
+
+@pytest.mark.parametrize("was", ["aufnahmen", "bilder", "szenen"])
+def test_eingaben_im_ziel_brechen_ab(monkeypatch, tmp_path, beispiel, bilder, aufnahmen, capsys, was):
+    _strecke_ersetzen(monkeypatch)
+    ziel = tmp_path / "z"
+    ziel.mkdir()
+    eingaben = {"aufnahmen": aufnahmen, "bilder": bilder, "szenen": beispiel}
+    if was == "szenen":
+        eingaben["szenen"] = ziel / "szene-01" / "eingabe.json"
+        eingaben["szenen"].parent.mkdir()
+        shutil.copyfile(beispiel, eingaben["szenen"])
+    else:
+        eingaben[was] = shutil.copytree(eingaben[was], ziel / "unter" / was)
+    vorher = sorted(str(p) for p in ziel.rglob("*"))
+    gesprochen = []
+    monkeypatch.setattr(kp.video_stimme, "szene_sprechen", lambda *a, **k: gesprochen.append(1))
+    assert _main(eingaben["szenen"], eingaben["bilder"], ziel, eingaben["aufnahmen"]) == 2
+    assert sorted(str(p) for p in ziel.rglob("*")) == vorher and gesprochen == []
+    assert f"--{was}" in capsys.readouterr().out
+
+
+def test_ziel_neben_den_eingaben_laeuft(monkeypatch, tmp_path, beispiel, bilder, aufnahmen):
+    """Liegt das Ziel neben den Eingaben (Normalfall, auch mit gemeinsamem Elternordner), laeuft die Probe."""
+    _strecke_ersetzen(monkeypatch)
+    monkeypatch.setattr(video_worte, "erkennen", lambda wav, sprache="de": None)
+    assert _main(beispiel, bilder, tmp_path / "z", aufnahmen) == 0
+
+
+def test_zweite_probe_raeumt_die_eigenen_szenen_der_ersten(monkeypatch, tmp_path, beispiel, bilder, aufnahmen):
+    _strecke_ersetzen(monkeypatch)
+    ziel = tmp_path / "z"
+    for _ in range(2):
+        kp.bauen(beispiel, bilder, ziel, aufnahmen=aufnahmen, erkenner=lambda p, s: None)
+        assert all((o / kp.MARKIERUNG).is_file() for o in ziel.glob("szene-*"))
+    (ziel / "szene-02" / "rest.txt").write_text("von der Probe", encoding="utf-8")
+    kp.bauen(beispiel, bilder, ziel, aufnahmen=aufnahmen, erkenner=lambda p, s: None)
+    assert not (ziel / "szene-02" / "rest.txt").exists()
 
 
 def test_bildordner_der_probe_gilt_nur_waehrend_des_baus(monkeypatch, tmp_path, beispiel, bilder, aufnahmen):

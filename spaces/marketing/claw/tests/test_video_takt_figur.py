@@ -91,6 +91,22 @@ def test_block_auf_dem_figur_schritt_steht_unter_der_figur(figur_ordner):
     assert 'class="ut-block lage-figur"' in koerper
 
 
+@pytest.mark.parametrize("erklaer", [None, ERKLAER], ids=["ohne_rahmen", "rahmen_ohne_mundbilder"])
+def test_block_auf_dem_figur_schritt_ohne_figur_steht_in_der_mitte(tmp_path, monkeypatch, erklaer):
+    """Schlusswelle D2: ohne Figur ist der Figur-Schritt leer bis auf den Grund; sein Block steht dann in der Mitte
+    (mit deren Groesse), nicht an der Stelle unter einer Figur, die es nicht gibt."""
+    monkeypatch.setattr(vsl, "FIGUREN_ORDNER", tmp_path / "keine_figuren")
+    assert not vsl.figur_dateien(ERKLAER["figur"])
+    koerper = _html(B({"vorlage": "avatar", "ab_satz": 0, "schlagwort": "HALLO"}, bs("a/2.png", ab_satz=1)),
+                    erklaer=erklaer).split("<body>")[1]
+    assert "lage-figur" not in koerper
+    plan = vsl.zeitplan(B({"vorlage": "avatar", "ab_satz": 0}, bs("a/2.png", ab_satz=1)), S, 4.0, takt=True)
+    erster = vu.bloecke(S, plan, mit_figur=False)[0]
+    assert erster.lage == "mitte" and erster.groesse_px == vu._groesse(erster.zeilen, False)
+    assert f'class="ut-block" style="font-size:{erster.groesse_px}px' in koerper        # Mitte: ohne Lage-Klasse
+    assert vu.bloecke(S, plan)[0].lage == "figur"                          # Vorgabe: mit Figur wie bisher
+
+
 def test_takt_css_setzt_die_figur_an_die_konstanten():
     css = (vsl._ORDNER / "takt.css").read_text(encoding="utf-8")
     m = re.search(r"(?m)^\.hoch \.t-avatar \.avatar \{([^}]*)\}", css)

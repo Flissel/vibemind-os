@@ -186,6 +186,22 @@ def test_ablauf_und_html_tragen_dieselbe_groesse_aus_der_schrift_der_marke(monke
     assert [x["text"] for x in a["bloecke"]] == [" ".join(b.zeilen) for b in gefangen]
 
 
+def test_figur_schritt_ohne_figur_rechnet_in_ablauf_und_html_gleich(monkeypatch, tmp_path, gesprochen_takt, bilder):
+    """Schlusswelle D2: fehlen die Mundbilder der Figur, stehen die Bloecke des Figur-Schritts in der Mitte, auf der
+    Seite wie in den Bloecken, aus denen ablauf.json entsteht."""
+    monkeypatch.setattr(video_slides, "FIGUREN_ORDNER", tmp_path / "keine_figuren")
+    gefangen = []
+    echt = video_rendern.ablauf
+    monkeypatch.setattr(video_rendern, "ablauf", lambda g, p, b, e: (gefangen.extend(b), echt(g, p, b, e))[1])
+    szene = {"format": "hoch", "bild": B({"vorlage": "avatar", "ab_satz": 0}, bs("a/2.png", ab_satz=1)),
+             "erklaer": {"firma": "Beispiel", "titel": "Thema", "figur": "fehlt", "figur_gross": True}}
+    video_rendern.szene_rendern(szene, gesprochen_takt, {}, tmp_path / "s", tmp_path / "s" / "c.mp4")
+    html = (tmp_path / "s" / "index.html").read_text(encoding="utf-8")
+    groessen = [int(x) for x in re.findall(r'class="ut-block[^"]*" style="font-size:(\d+)px', html)]
+    assert gefangen and groessen == [b.groesse_px for b in gefangen]
+    assert "lage-figur" not in html.split("<body>")[1] and {b.lage for b in gefangen} == {"mitte"}
+
+
 def test_normal_argumente_schreiben_die_kennung_nur_im_takt():
     """Schlusswelle B: der Clip sagt selbst, dass er im Takt gebaut ist; ohne Takt bleiben die Argumente gleich."""
     a, z, t = Path("a.mp4"), Path("b.mp4"), Path("ton.wav")

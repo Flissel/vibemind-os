@@ -31,8 +31,12 @@ def test_block_bricht_nach_drei_woertern_nach_satzzeichen_und_ueber_fuenfzehn_ze
     lang = [_satz(0.3, ("Ja,", .34, .5), ("wir", .5, .6), ("sind", .6, .7), ("da", .7, .8), ("und", .8, .9),
                   ("Verfuegbarkeit", .9, 1.5), ("zaehlt.", 1.5, 2.0))]
     plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=0, ab_wort=6)), lang, 2.6, takt=True)
-    assert [[w.text for w in x.worte] for x in vu.bloecke(lang, plan)] == [
+    # Schlusswelle D1: die Bruchregeln gelten fuer die Gruppen; "Ja," und "und" stehen dort unter 0,2 s und werden
+    # danach angehaengt (test_nach_dem_zusammenlegen_ist_kein_block_zu_kurz)
+    assert [[w.text for w in g] for _, g in vu._gruppen(lang, plan)] == [
         ["Ja,"], ["wir", "sind", "da"], ["und"], ["Verfuegbarkeit"], ["zaehlt."]]
+    assert [[w.text for w in x.worte] for x in vu.bloecke(lang, plan)] == [
+        ["Ja,", "wir", "sind", "da", "und"], ["Verfuegbarkeit"], ["zaehlt."]]
 
 
 def test_blockzeiten_und_satzende():
@@ -132,7 +136,8 @@ def test_enger_satzwechsel_kuerzt_den_block_und_laesst_den_zu_spaeten_weg():
     grenze = vu.satz_grenze(0, ENG, ENG_PLAN)
     assert grenze == pytest.approx(ENG_PLAN[1].start_s + vu.NACH_BLENDENBEGINN_S) and grenze < 1.60
     b = vu.bloecke(ENG, ENG_PLAN)
-    assert [[w.text for w in x.worte] for x in b] == [["Null", "Server"], ["fallen,"], ["Alles", "laeuft."]]
+    # Schlusswelle D1: "aus." kaeme erst nach der Grenze, faellt aber nicht mehr weg, sondern haengt am Block davor
+    assert [[w.text for w in x.worte] for x in b] == [["Null", "Server"], ["fallen,", "aus."], ["Alles", "laeuft."]]
     assert b[1].ende_s == pytest.approx(grenze)                                 # nicht erst am naechsten Block
 
 
@@ -264,6 +269,53 @@ def test_bloecke_rechnen_mit_der_familie_und_der_vorgabe():
     assert [x.groesse_px for x in vorgabe] == [vu._groesse(x.zeilen, False, vsl.VORGABE_SCHRIFT) for x in vorgabe]
     assert [x.groesse_px for x in breit] == [vu._groesse(x.zeilen, False, "young-serif") for x in breit]
     assert breit[0].groesse_px < vorgabe[0].groesse_px
+
+
+# --- Schlusswelle D1: kurze Bloecke werden angehaengt, nicht weggelassen ----------------------------------------------
+
+def test_kurzes_letztes_wort_bleibt_im_untertitel():
+    s = [_satz(0.30, ("Wir", 0.34, 0.60), ("messen", 0.60, 1.00), ("jede", 1.00, 1.30), ("Minute,", 1.30, 1.70),
+               ("ja.", 1.70, 1.75))]
+    plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0)), s, 2.2, takt=True)
+    assert [[w.text for w in g] for _, g in vu._gruppen(s, plan)][-1] == ["ja."]       # allein waere er 0,15 s kurz
+    b = vu.bloecke(s, plan)
+    assert [w.text for x in b for w in x.worte] == ["Wir", "messen", "jede", "Minute,", "ja."]
+    assert [w.text for w in b[-1].worte] == ["Minute,", "ja."] and b[-1].zeilen == ["MINUTE, JA."]
+    assert b[-1].groesse_px == vu._groesse(b[-1].zeilen, False) and b[-1].letzter
+
+
+def test_erster_kurzer_block_geht_an_den_naechsten():
+    s = [_satz(0.30, ("Ja,", 0.34, 0.45), ("wir", 0.45, 0.80), ("sind", 0.80, 1.10), ("hier", 1.10, 1.40),
+               ("da.", 1.40, 1.90))]
+    plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0)), s, 2.5, takt=True)
+    assert [[w.text for w in g] for _, g in vu._gruppen(s, plan)][0] == ["Ja,"]
+    b = vu.bloecke(s, plan)
+    assert [[w.text for w in x.worte] for x in b] == [["Ja,", "wir", "sind", "hier"], ["da."]]
+    assert b[0].start_s == pytest.approx(0.34) and b[0].zeilen == vu._zeilen(b[0].worte)
+
+
+def test_einziger_kurzer_block_eines_satzes_bleibt():
+    s = [_satz(0.30, ("Ja!", 0.34, 0.40)), _satz(0.80, ("Gut.", 0.84, 1.40))]
+    plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=1)), s, 2.0, takt=True)
+    b = vu.bloecke(s, plan)
+    assert [[w.text for w in x.worte] for x in b] == [["Ja!"], ["Gut."]]
+    assert b[0].ende_s - b[0].start_s < vu.BLOCK_MIN_S
+
+
+@pytest.mark.parametrize("saetze,plan", FAELLE + [
+    ([_satz(0.3, ("Ja,", .34, .5), ("wir", .5, .6), ("sind", .6, .7), ("da", .7, .8), ("und", .8, .9),
+             ("Verfuegbarkeit", .9, 1.5), ("zaehlt.", 1.5, 2.0))], None)])
+def test_nach_dem_zusammenlegen_ist_kein_block_zu_kurz(saetze, plan):
+    if plan is None:
+        plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=0, ab_wort=6)), saetze, 2.6, takt=True)
+    b = vu.bloecke(saetze, plan)
+    for nr in {x.satz for x in b}:
+        eigene = [x for x in b if x.satz == nr]
+        if len(eigene) > 1:
+            assert all(x.ende_s - x.start_s >= vu.BLOCK_MIN_S - 1e-9 for x in eigene), nr
+    gezeigt = [w for x in b for w in x.worte]
+    assert len(gezeigt) == len({id(w) for w in gezeigt})                       # kein Wort in zwei Bloecken
+    assert vu.BLOCK_MIN_S == 0.2
 
 
 def test_familie_der_marke_auf_dem_weg_der_komposition():

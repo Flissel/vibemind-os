@@ -168,6 +168,20 @@ def test_erkannte_wort_zeiten_ohne_warnzeile(lauf, werk_hoch, caplog):
     assert not any("geschaetzt" in r.message for r in caplog.records)
 
 
+@pytest.mark.parametrize("szenen, nr, haelt", [
+    ([], 1, True),                                                  # Momentaufnahme ohne Szenen: die eigene ist letzte
+    ([{"nr": 1}, {"nr": 2}], 3, True),                              # die eigene fehlt noch in der Momentaufnahme
+    ([{"nr": 1}, {"nr": 3}], 3, True),
+    ([{"nr": 1}, {"nr": 3}], 2, False),
+    ([{"nr": "4"}, None, {"nr": 1}], 2, True),                      # nur ganzzahlige nr zaehlen
+])
+def test_takt_fuer_zaehlt_die_eigene_szene_mit(szenen, nr, haelt):
+    """Schlusswelle D3: die eigene Szene zaehlt immer mit, auch wenn die Momentaufnahme des Werks sie nicht (mehr)
+    nennt oder leer ist."""
+    takt = arbeiter._takt_fuer({"szenen": szenen}, {"format": "hoch"}, nr)
+    assert takt == {"takt": True, "endhalt_s": video_takt.ENDHALT_S if haelt else 0.0}
+
+
 def _stille_wav_bytes(sekunden: float = 1.0, rate: int = 24000) -> bytes:
     import io
     import wave
