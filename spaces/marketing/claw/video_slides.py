@@ -75,6 +75,14 @@ _THEMA_TRENNER = ":;,.-–—·/ \t\r\n"
 FORMATE = ("quer", "hoch")
 MASSE = {"quer": (1920, 1080), "hoch": (1080, 1920)}
 HOCH_VORLAGEN = ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar", "clipszene")
+# Stichpunkte hochkant neben der grossen Figur (Nachbesserung 22.12.2026): dort ist der Platz am engsten
+# (_HOEHE["hoch_gross"]); mit bis zu fuenf Punkten zu 80 Zeichen sanken die Punkte auf rund 31 px. Hochkant mit
+# grosser Figur verlangt bild_pruefen darum hoechstens HOCH_GROSS_PUNKTE_MAX Punkte zu je HOCH_GROSS_PUNKT_MAX
+# Zeichen (die Ueberschrift bleibt bei ZEILE_MAX). So bleibt die Dichte bei jedem erlaubten Text ab 0,72; als
+# Rueckhalt lehnt die Pruefung einen Text ab, der dort nur unter HOCH_GROSS_DICHTE_MIN passt (Punkte 64 px * --k,
+# also nie unter 44 px). Quer und hochkant ohne grosse Figur gelten die Grenzen wie bisher.
+HOCH_GROSS_PUNKTE_MAX, HOCH_GROSS_PUNKT_MAX = 3, 30
+HOCH_GROSS_DICHTE_MIN = 0.70
 # Schritte, die das ganze Bild fuellen (22.12.2026): sie tragen die Klasse vollschritt und liegen mit deckendem Grund
 # ueber Kopfzeile, Schild, Stufenanzeige und Figur des Rahmens (vollbild.css); ohne Deko des Layouts, das Logo der Marke
 # steht als ecklogo im Schritt. Das Schlagwort (Bildszene, Avatar-Szene, Clip-Szene) hat hoechstens SCHLAGWORT_MAX
@@ -258,10 +266,11 @@ def _felder(schritt: dict) -> dict:
     return {**basis, **nested} if isinstance(nested, dict) else basis
 
 
-def bild_pruefen(bild: dict, saetze: int, format: str = "quer") -> list[str]:
+def bild_pruefen(bild: dict, saetze: int, format: str = "quer", figur_gross: bool = False) -> list[str]:
     """Fehlersaetze zum Bildplan; leer = gut. Hochkant (format="hoch") ist jede Vorlage ausserhalb HOCH_VORLAGEN
     ein Fehler, ebenso die freiwilligen Felder `mehr` und `bilder` (Karte und aufploppende Bilder haben dort keinen
-    Platz und laegen ueber dem Inhalt)."""
+    Platz und laegen ueber dem Inhalt). Hochkant mit `figur_gross` (die Szene zeigt die grosse Figur) gelten fuer
+    Stichpunkte die engeren Grenzen aus _gross_hoch_fehler; quer zaehlt `figur_gross` nicht."""
     schritte = bild.get("schritte") if isinstance(bild, dict) else None
     if not isinstance(schritte, list) or not SCHRITTE_MIN <= len(schritte) <= SCHRITTE_MAX:
         return [f"Ein Bild braucht {SCHRITTE_MIN} bis {SCHRITTE_MAX} Schritte."]
@@ -287,7 +296,30 @@ def bild_pruefen(bild: dict, saetze: int, format: str = "quer") -> list[str]:
         if format == "hoch":
             fehler += [f"Schritt {i + 1}, {s['vorlage']}: {feld} gibt es im Hochformat nicht"
                        for feld in ("mehr", "bilder") if feld in _felder(s)]
-        fehler += [f"Schritt {i + 1}, {m}" for m in _felder_fehler(s["vorlage"], _felder(s))]
+        eigene = _felder_fehler(s["vorlage"], _felder(s))
+        if format == "hoch" and figur_gross and s["vorlage"] == "stichpunkte":
+            eigene += _gross_hoch_fehler(_felder(s), not eigene)
+        fehler += [f"Schritt {i + 1}, {m}" for m in eigene]
+    return fehler
+
+
+def _gross_hoch_fehler(f: dict, sonst_gut: bool) -> list[str]:
+    """Stichpunkte hochkant neben der grossen Figur: hoechstens HOCH_GROSS_PUNKTE_MAX Punkte zu je
+    HOCH_GROSS_PUNKT_MAX Zeichen; passt der Text danach (und ohne andere Fehler) nur mit einer Dichte unter
+    HOCH_GROSS_DICHTE_MIN, ist auch das ein Fehler. Die Saetze sagen dem Textmodell, was es kuerzen soll."""
+    punkte = f.get("punkte") if isinstance(f.get("punkte"), list) else []
+    grund = "neben der grossen Figur passt hochkant weniger Text"
+    fehler = []
+    if len(punkte) > HOCH_GROSS_PUNKTE_MAX:
+        fehler.append(f"stichpunkte: {grund}, hoechstens {HOCH_GROSS_PUNKTE_MAX} Punkte "
+                      f"(statt {len(punkte)}); fasse Punkte zusammen oder lass welche weg")
+    zu_lang = [p for p in punkte if isinstance(p, str) and len(p) > HOCH_GROSS_PUNKT_MAX]
+    if zu_lang:
+        fehler.append(f"stichpunkte: {grund}, jeder Punkt hat hoechstens {HOCH_GROSS_PUNKT_MAX} Zeichen "
+                      f"({len(max(zu_lang, key=len))} statt hoechstens {HOCH_GROSS_PUNKT_MAX} Zeichen); kuerze "
+                      f"{'die Punkte' if len(zu_lang) > 1 else 'den Punkt'}")
+    if not fehler and sonst_gut and _dichte("stichpunkte", f, 0, "hoch_gross") < HOCH_GROSS_DICHTE_MIN:
+        fehler.append(f"stichpunkte: {grund}, der Text wird hier zu klein; kuerze die Ueberschrift und die Punkte")
     return fehler
 
 
@@ -465,18 +497,43 @@ def _skala(text: object, ziel: int, kleinste: float = 0.5, kuerzel: int = 18) ->
 # Platz je Modus (ohne Rahmen, Erklaervideo, Erklaervideo mit grosser Figur) und Layout v0/v1/v2, aus stil.css und
 # erklaer.css abgelesen: Breite der Inhaltsspalte und nutzbare Hoehe des Blocks .inhalt. Die Hoehe haelt Abstand
 # zu Rand, Logo, Schild der Stufe und Leuchtlinie und rechnet den langsamen Zoom (1,04) ein.
-# Hochkant (22.12.2026, Modus "hoch", mit und ohne Rahmen, immer Layout 0, darum dreimal derselbe Wert): Spalte
-# 836 px (mit Zoom 1,04 genau die sichere Zone x 70-940) ohne Akzentbalken (10) und Innenabstand (24) = 802
-# (hoch.css; bei 778 braeuchte der laengste erlaubte Punkt eine Zeile mehr und passte nicht); Platz des Schritts im
-# Rahmen y 350-1010 (unter Schild und Stufenanzeige, ueber der grossen Figur) = 660, geteilt durch den Zoom 1,04 und
-# mit etwas Abstand 620. Ohne Rahmen ist der Platz groesser (y 200-1010); gerechnet wird mit dem engeren.
+# Hochkant (22.12.2026, immer Layout 0, darum dreimal derselbe Wert): Spalte 836 px (mit Zoom 1,04 genau die
+# sichere Zone x 70-940) ohne Akzentbalken (10) und Innenabstand (24) = 802 (hoch.css). Drei Plaetze (Feinschliff
+# 22.12.2026, Betreiber: groesser und mittig), der Block steht jeweils senkrecht mittig, der Zoom waechst um die Mitte:
+#   "hoch"         ohne Rahmen: die sichere Zone y 200-1540 (Mitte 870); 1180 * 1,04 = 1227, also y 256-1484.
+#   "hoch_erklaer" Erklaervideo, kleine Figur: y 392-1143 (Mitte 767,5) unter der Stufenanzeige (34 px, hoechstens
+#                  zwei Zeilen bis y 386, Nachbesserung 22.12.2026), ueber der kleinen Figur; 715 * 1,04 = 744 ->
+#                  396-1139.
+#   "hoch_gross"   Erklaervideo, grosse Figur: y 392-972 (Mitte 682); 550 * 1,04 = 572 -> 396-968.
+# Die Figur huepft HUEPF_HOEHE_PX hoch und streckt sich dabei um 8 % ihrer Hoehe nach oben (_pose, Ursprung bei
+# 90 %): die kleine (260 px, ab y 1214) reicht so bis y 1149, die grosse (420 px, ab y 1054) bis y 978.
 _BREITE = {"ohne": (1410, 1440, 1192), "erklaer": (1310, 1340, 1120), "gross": (1150, 1220, 920),
-           "hoch": (802, 802, 802)}
-_HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780), "hoch": (620, 620, 620)}
+           "hoch": (802, 802, 802), "hoch_erklaer": (802, 802, 802), "hoch_gross": (802, 802, 802)}
+_HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780), "hoch": (1180, 1180, 1180),
+          "hoch_erklaer": (715, 715, 715), "hoch_gross": (550, 550, 550)}
+# Schriftgroessen hochkant in px (hoch.css; Titel, Zahl, Zitat und Ueberschrift mal --s, alle mal --k): je Folie ein
+# klar groesstes Element, nichts unter 44 px (am Telefon auf Armlaenge lesbar). Die Punkte behalten 64 aus stil.css.
+_HOCH_PX = {"titel": 132, "unter": 52, "zahl": 260, "einheit": 64, "zitat": 88, "von": 44, "ueberschrift": 96,
+            "punkt": 64}
+# Masse hochkant ausser den Schriftgroessen (hoch.css, alle mal --k): Zeilenhoehen und Abstaende
+_HOCH_ZEILE = {"titel": 1.06, "unter": 1.3, "zahl": 0.95, "einheit": 1.12, "zitat": 1.24, "von": 1.3,
+               "ueberschrift": 1.1, "punkt": 1.22}
+_HOCH_ABSTAND = {"unter": 40, "zahlzeile": 20, "von": 40, "zeichen": 108 + 20, "ueberschrift": 64, "punkte": 38}
+# Breite eines Zeichens der Anzeigeschrift je Schriftgroesse hochkant, gemessen an allen Schriften im schwersten
+# Gewicht: lange Woerter bis 0,60 (HOCH_WORT_EM mit Reserve: das laengste Wort passt in die Spalte), ganze Saetze im
+# Mittel bis 0,56 (HOCH_ZEILE_EM mit Reserve: Schaetzung der Zeilen).
+HOCH_WORT_EM, HOCH_ZEILE_EM = 0.62, 0.58
+TITEL_HOCH_ZEILEN, UEBERSCHRIFT_HOCH_ZEILEN, ZITAT_HOCH_ZEILEN = 5, 3, 6
+UEBERSCHRIFT_HOCH_MIN = 0.7          # 96 * 0,7 = 67 > 64: die Ueberschrift bleibt groesser als die Punkte
 _ZUSATZ = (24, 72, 0)       # v0: Innenabstand oben und unten; v1: Akzentstrich ueber dem Block (8 + 64)
 _ZEICHEN_EM = 0.53          # mittlere Zeichenbreite je Schriftgroesse; gemessen 0,48 bis 0,49, mit Reserve
 DICHTE_MIN = 0.5
+# Hochkant mit grosser Figur ist der Platz am engsten (550 px): ein Stichpunkt-Text in den allgemeinen Grenzen
+# (Ueberschrift 60, fuenf Punkte zu 80 Zeichen) braucht dort 0,44. Nur hochkant darf die Dichte so weit sinken; die
+# Pruefung mit figur_gross laesst dort nur kuerzere Stichpunkte zu (HOCH_GROSS_*, Dichte ab 0,72).
+DICHTE_MIN_HOCH = 0.44
 _DICHTE_VORLAGEN = ("stichpunkte", "vergleich", "agenda")
+_DICHTE_HOCH = ("titel", "zahl", "zitat", "stichpunkte")       # hochkant hat jede Textfolie eine Dichte
 
 
 def _s_kopf(ueberschrift: object) -> float:
@@ -487,6 +544,73 @@ def _s_kopf(ueberschrift: object) -> float:
 def _s_spalte(titel: object) -> float:
     """Skala eines Vergleichstitels: nie kleiner als die Punkte der Spalte (66 * 0,75 > 48, 60 * 0,75 >= 46 - 1)."""
     return float(_skala(titel, 20, 0.75, 14))
+
+
+def _hochkant(modus: str) -> bool:
+    return modus.startswith("hoch")
+
+
+def _zeilen_hoch(text: object, px: float) -> int:
+    """Zeilen der Anzeigeschrift in der Spalte hochkant, mit der Zeichenbreite HOCH_ZEILE_EM."""
+    return _zeilen(text, _BREITE["hoch"][0] * _ZEICHEN_EM / HOCH_ZEILE_EM, px)
+
+
+def _s_hoch(text: object, px: float, zeilen: int | None = None, kleinste: float = 0.4) -> float:
+    """Skala hochkant (Schritte von 0,02 bis `kleinste`): das laengste Wort passt bei `px * s` in die Spalte, und der
+    Text braucht hoechstens `zeilen` Zeilen (None: beliebig viele). So bricht kein Wort mitten durch."""
+    breite = _BREITE["hoch"][0]
+    wort = max((len(w) for w in str(text or "").split()), default=0)
+    s = 1.0
+    while s > kleinste and (wort * HOCH_WORT_EM * px * s > breite
+                            or (zeilen is not None and _zeilen_hoch(text, px * s) > zeilen)):
+        s = round(s - 0.02, 2)
+    return s
+
+
+def _s_hoch_felder(vorlage: str, f: dict) -> dict[str, float]:
+    """Skalen --s der Folie hochkant (Titel, Zahl, Einheit, Zitat, Ueberschrift), siehe _s_hoch und _HOCH_PX."""
+    px = _HOCH_PX
+    if vorlage == "titel":
+        return {"zeile": _s_hoch(f.get("zeile"), px["titel"], TITEL_HOCH_ZEILEN, 0.3)}
+    if vorlage == "zahl":         # die Zahl bricht nie um (white-space: nowrap): sie steht in einer Zeile
+        return {"zahl": _s_hoch(f.get("zahl"), px["zahl"], 1, 0.3), "einheit": _s_hoch(f.get("einheit"), px["einheit"])}
+    if vorlage == "zitat":
+        return {"zitat": _s_hoch(f.get("zitat"), px["zitat"], ZITAT_HOCH_ZEILEN, 0.6)}
+    if vorlage == "stichpunkte":
+        return {"ueberschrift": _s_hoch(f.get("ueberschrift"), px["ueberschrift"], UEBERSCHRIFT_HOCH_ZEILEN,
+                                        UEBERSCHRIFT_HOCH_MIN)}
+    return {}
+
+
+def _hoehe_hoch(vorlage: str, f: dict, k: float) -> float:
+    """Geschaetzte Hoehe (px) des Blocks .inhalt hochkant bei Dichte `k` (Groessen aus hoch.css, _HOCH_*)."""
+    px, zh, ab, s = _HOCH_PX, _HOCH_ZEILE, _HOCH_ABSTAND, _s_hoch_felder(vorlage, f)
+    b = _BREITE["hoch"][0]
+
+    def block(text: object, groesse: float, zeile: float) -> float:
+        return _zeilen_hoch(text, groesse) * groesse * zeile
+
+    def text_block(text: object, groesse: float, zeile: float, breite: float = b) -> float:
+        return _zeilen(text, breite, groesse) * groesse * zeile      # Textschrift (_ZEICHEN_EM)
+
+    if vorlage == "titel":
+        h = block(f.get("zeile"), px["titel"] * s["zeile"] * k, zh["titel"])
+        h += ab["unter"] * k + text_block(f.get("unterzeile"), px["unter"] * k, zh["unter"])
+    elif vorlage == "zahl":
+        h = px["zahl"] * s["zahl"] * k * zh["zahl"] + ab["zahlzeile"] * k
+        h += block(f.get("einheit"), px["einheit"] * s["einheit"] * k, zh["einheit"])
+        h += ab["unter"] * k + text_block(f.get("erklaerung"), px["unter"] * k, zh["unter"])
+    elif vorlage == "zitat":
+        h = ab["zeichen"] * k + text_block(f.get("zitat"), px["zitat"] * s["zitat"] * k, zh["zitat"])
+        h += ab["von"] * k + text_block(f.get("von"), px["von"] * k, zh["von"])
+    elif vorlage == "stichpunkte":
+        pk = _liste(f.get("punkte"))
+        h = block(f.get("ueberschrift"), px["ueberschrift"] * s["ueberschrift"] * k, zh["ueberschrift"])
+        h += ab["ueberschrift"] * k + ab["punkte"] * k * max(0, len(pk) - 1)
+        h += sum(text_block(t, px["punkt"] * k, zh["punkt"], b - 68 * k) for t in pk)
+    else:
+        return 0.0
+    return h + _ZUSATZ[0]
 
 
 def _zeilen(text: object, breite: float, px: float) -> int:
@@ -571,7 +695,10 @@ def _liste(wert: object) -> list[str]:
 
 
 def _hoehe(vorlage: str, f: dict, variante: int, modus: str, k: float) -> float:
-    """Geschaetzte Hoehe (px) des Blocks .inhalt bei Dichte `k`; die Zahlen sind die Groessen aus stil.css."""
+    """Geschaetzte Hoehe (px) des Blocks .inhalt bei Dichte `k`; die Zahlen sind die Groessen aus stil.css
+    (hochkant aus hoch.css, _hoehe_hoch)."""
+    if _hochkant(modus):
+        return _hoehe_hoch(vorlage, f, k)
     b = _BREITE[modus][variante]
     if vorlage == "stichpunkte":
         ue, pk = f.get("ueberschrift"), _liste(f.get("punkte"))
@@ -603,10 +730,10 @@ def _hoehe(vorlage: str, f: dict, variante: int, modus: str, k: float) -> float:
 
 def _dichte(vorlage: str, f: dict, variante: int, modus: str) -> float:
     """Groesster Faktor in Schritten von 0,02, bei dem der Inhalt in den Platz passt; wenig Text bleibt bei 1,0."""
-    if vorlage not in _DICHTE_VORLAGEN:
+    if vorlage not in (_DICHTE_HOCH if _hochkant(modus) else _DICHTE_VORLAGEN):
         return 1.0
-    k = 1.0
-    while k > DICHTE_MIN and _hoehe(vorlage, f, variante, modus, k) > _HOEHE[modus][variante]:
+    k, kleinste = 1.0, DICHTE_MIN_HOCH if _hochkant(modus) else DICHTE_MIN
+    while k > kleinste and _hoehe(vorlage, f, variante, modus, k) > _HOEHE[modus][variante]:
         k = round(k - 0.02, 2)
     return k
 
@@ -746,22 +873,34 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
     """HTML einer Folie; `figur` sagt, ob es eine Figur gibt (Erklaer-Rahmen mit vorhandenen Mundbildern)."""
     f, v = p.felder, p.vorlage
     k = f"{_dichte(v, f, variante, modus):.2f}"
+    hoch = _hochkant(modus)
+    # hochkant: eigene Skalen (das laengste Wort passt in die Spalte) und eine Dichte auch fuer Titel, Zahl und Zitat;
+    # sie steht wie bei den Stichpunkten am Block .inhalt. Quer bleibt das HTML wie bisher.
+    sh = {name: f"{wert:.2f}" for name, wert in _s_hoch_felder(v, f).items()} if hoch else {}
+
+    def mit_k(html_text: str) -> str:
+        if not hoch:
+            return html_text
+        return html_text.replace('<div class="inhalt">', f'<div class="inhalt" style="--k:{k}">', 1)
     if v == "titel":
-        return _fuellen(_baustein("titel.html"), {
+        return mit_k(_fuellen(_baustein("titel.html"), {
             "zeile": _e(f.get("zeile")), "unterzeile": _e(f.get("unterzeile")),
-            "s_zeile": _skala(f.get("zeile"), 46)})
+            "s_zeile": sh.get("zeile") or _skala(f.get("zeile"), 46)}))
     if v == "stichpunkte":
         pk = list(f.get("punkte") or [])
         return _fuellen(_baustein("stichpunkte.html"), {
-            "ueberschrift": _e(f.get("ueberschrift")), "s_ueberschrift": f"{_s_kopf(f.get('ueberschrift')):.2f}",
+            "ueberschrift": _e(f.get("ueberschrift")),
+            "s_ueberschrift": sh.get("ueberschrift") or f"{_s_kopf(f.get('ueberschrift')):.2f}",
             "punkte": _punkte(pk, _punkt_zeiten(len(pk), p)), "k": k})
     if v == "zahl":
-        return _fuellen(_baustein("zahl.html"), {
+        return mit_k(_fuellen(_baustein("zahl.html"), {
             "zahl": _e(f.get("zahl")), "einheit": _e(f.get("einheit")), "erklaerung": _e(f.get("erklaerung")),
-            "s_zahl": _skala(f.get("zahl"), 5, 0.4, 7), "s_einheit": _skala(f.get("einheit"), 10_000, 0.85, 14)})
+            "s_zahl": sh.get("zahl") or _skala(f.get("zahl"), 5, 0.4, 7),
+            "s_einheit": sh.get("einheit") or _skala(f.get("einheit"), 10_000, 0.85, 14)}))
     if v == "zitat":
-        return _fuellen(_baustein("zitat.html"), {
-            "zitat": _e(f.get("zitat")), "von": _e(f.get("von")), "s_zitat": _skala(f.get("zitat"), 70, 0.6, 22)})
+        return mit_k(_fuellen(_baustein("zitat.html"), {
+            "zitat": _e(f.get("zitat")), "von": _e(f.get("von")),
+            "s_zitat": sh.get("zitat") or _skala(f.get("zitat"), 70, 0.6, 22)}))
     if v == "code":
         zeilen = [str(z) for z in (f.get("zeilen") or [])]
         ab = f.get("ab_zeile") if isinstance(f.get("ab_zeile"), int) and not isinstance(f.get("ab_zeile"), bool) else 1
@@ -825,7 +964,7 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
                  if isinstance(unter, str) and unter.strip() else "")
         return _fuellen(_baustein("bildszene.html"), {
             "bild": bild, "schlagwort": _e(f.get("schlagwort")), "unterzeile": zeile,
-            "s_schlagwort": f"{_s_schlagwort(f.get('schlagwort'), 'hoch' if modus == 'hoch' else 'quer'):.2f}"})
+            "s_schlagwort": f"{_s_schlagwort(f.get('schlagwort'), 'hoch' if hoch else 'quer'):.2f}"})
     if v == "clipszene":
         # der Clip liegt als `clip_name` neben der HTML-Datei (video_rendern.szene_rendern, schon auf die Schrittdauer
         # gebracht und stumm); er laeuft in Szenenzeit mit dem Schritt (eigene data-start/data-duration) und faehrt
@@ -838,7 +977,7 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
         unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
         balken = ""
         if wort or unter:
-            platz = "hoch" if modus == "hoch" else "quer"
+            platz = "hoch" if hoch else "quer"
             kopf = (f'<h2 class="schlagwort rein" style="--d:.2s; --s:{_s_schlagwort(wort, platz):.2f}">{_e(wort)}</h2>'
                     if wort else "")
             zeile = f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>' if unter else ""
@@ -851,10 +990,10 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
         wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
         unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
         # hochkant mit Figur: Groesse der Figur (--figur) und Kappe der Unterzeile aus _avatar_hoch
-        groesse, kappe = _avatar_hoch(wort, unter) if modus == "hoch" and figur else (0, None)
+        groesse, kappe = _avatar_hoch(wort, unter) if hoch and figur else (0, None)
         text = ""
         if wort or (figur and unter):
-            platz = "hoch" if modus == "hoch" else "neben_figur" if figur else "quer"
+            platz = "hoch" if hoch else "neben_figur" if figur else "quer"
             kopf = (f'<h2 class="kopf schlagwort rein" style="--d:.2s; --s:{_s_schlagwort(wort, platz):.2f}">'
                     f'{_e(wort)}</h2>' if wort else "")
             zeile = ""
@@ -996,8 +1135,11 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
             erklaer = {**erklaer, "figur_gross": False}
         # die grosse Figur ragt in jedem Layout in den Inhalt: mit figur-gross ruecken die Layouts von ihr weg
         gross = bool(erklaer.get("figur_gross") and figur_dateien(erklaer.get("figur")))
-    # Platz fuer die Dichte (_HOEHE); hochkant gibt es einen eigenen, mit und ohne Rahmen
-    modus = "hoch" if hoch else "ohne" if erklaer is None else "gross" if gross else "erklaer"
+    # Platz fuer die Dichte (_HOEHE); hochkant eigene: ohne Rahmen, im Rahmen mit kleiner und mit grosser Figur
+    if hoch:
+        modus = "hoch" if erklaer is None else "hoch_gross" if gross else "hoch_erklaer"
+    else:
+        modus = "ohne" if erklaer is None else "gross" if gross else "erklaer"
     mit_figur = erklaer is not None and bool(figur_dateien(erklaer.get("figur")))     # fuer die Avatar-Szene
 
     eck = logo_name(marke)       # Logo in der Ecke der Schritte, die das ganze Bild fuellen
