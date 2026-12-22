@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from spaces.video.regie.katalog.eintrag import BILDER, KatalogFehler, eintrag_lesen, quelle_schreiben, video_datei
-from spaces.video.regie.katalog.laura_client import JPEG_ANFANG, LauraClient, LauraFehler
+from spaces.video.regie.katalog.laura_client import STUFEN, JPEG_ANFANG, LauraClient, LauraFehler
 from spaces.video.regie.katalog.messwerte import messwerte
 
 PROJEKT_NAME = "Video-Skills Messung (Test)"
@@ -353,22 +353,31 @@ def _warten_auf_import(client: LauraClient, asset_id: str, zeitlimit_s: float, t
         schlafen(takt_s)
 
 
+def _bekannter_lauf(laura: dict) -> str | None:
+    """Kennung des Laufs, den ein frueherer Messlauf mit genau den heutigen Einstellungen startete, sonst ``None``."""
+    return _kennung(laura.get("auswertung_id")) if laura.get("stufen") == STUFEN else None
+
+
 def _warten_auf_auswertung(client: LauraClient, asset_id: str, zeitlimit_s: float, takt_s: float,
-                           schlafen: Callable[[float], None], uhr: Callable[[], float]) -> dict:
-    """Ein letzter Lauf ``succeeded`` gilt sofort. Gibt es keinen oder ist der letzte ``failed``, wird genau einer
-    gestartet; jeder andere Stand (``queued``, ``running``, ...) wird abgewartet, nie ein zweiter gestartet.
+                           schlafen: Callable[[float], None], uhr: Callable[[], float], *, bekannt: str | None,
+                           gestartet: Callable[[str], None]) -> dict:
+    """Ein letzter Lauf ``succeeded`` gilt sofort, wenn er der Lauf ``bekannt`` ist; bei jedem anderen fertigen Lauf
+    sind die Einstellungen (Sprachmodell, Schnitterkennung) unbekannt oder andere. Gibt es keinen geltenden Lauf oder
+    ist der letzte ``failed``, wird genau einer gestartet und an ``gestartet`` gemeldet; jeder andere Stand
+    (``queued``, ``running``, ...) wird abgewartet, nie ein zweiter gestartet.
 
     Laura nennt eine Weile einen aelteren Lauf "letzten", bis der neue von einem Arbeiter aufgenommen ist. Deshalb
     zaehlt beim Warten nur ein Lauf mit der Kennung des gestarteten (oder des schon laufenden) Laufs; jeder andere,
     auch einer ohne Kennung, heisst weiter warten bis zum Zeitlimit.
     """
     lauf = _lauf(_laura(client.auswertung, asset_id))
-    if lauf is not None and lauf["status"] == FERTIG_STATUS:
+    if lauf is not None and lauf["status"] == FERTIG_STATUS and bekannt is not None and lauf.get("id") == bekannt:
         return lauf
-    if lauf is None or lauf["status"] == ABBRUCH_STATUS:
+    if lauf is None or lauf["status"] in (FERTIG_STATUS, ABBRUCH_STATUS):
         gesucht = _kennung(_laura(client.auswertung_starten, asset_id))
         if gesucht is None:
             raise MessFehler("Laura liefert für die gestartete Auswertung keine brauchbare Kennung.")
+        gestartet(gesucht)
         lauf = None
     else:
         gesucht = _kennung(lauf.get("id"))
@@ -498,7 +507,13 @@ def _lauf_durchfuehren(ordner: Path, quelle: dict, client: LauraClient, *, absch
         _quelle_schreiben(ordner, quelle)
 
     _warten_auf_import(client, asset_id, zeitlimit_s, takt_s, schlafen, uhr)
-    lauf = _warten_auf_auswertung(client, asset_id, zeitlimit_s, takt_s, schlafen, uhr)
+
+    def vermerken(auswertung_id: str) -> None:
+        quelle["laura"] = {**quelle["laura"], "auswertung_id": auswertung_id, "stufen": dict(STUFEN)}
+        _quelle_schreiben(ordner, quelle)
+
+    lauf = _warten_auf_auswertung(client, asset_id, zeitlimit_s, takt_s, schlafen, uhr,
+                                  bekannt=_bekannter_lauf(quelle["laura"]), gestartet=vermerken)
     diagnose = lauf.get("diagnostics")
     if not isinstance(diagnose, dict):
         raise MessFehler("Laura liefert die Diagnose der Auswertung in unerwarteter Form.")

@@ -14,7 +14,7 @@ import pytest
 
 from spaces.video.regie.katalog import messen as messen_modul
 from spaces.video.regie.katalog.eintrag import KatalogFehler, aus_datei, eintrag_lesen
-from spaces.video.regie.katalog.laura_client import LauraFehler
+from spaces.video.regie.katalog.laura_client import STUFEN, LauraFehler
 from spaces.video.regie.katalog.messen import (
     BILDER_JE_SZENE,
     BILDER_MAX,
@@ -41,6 +41,7 @@ SEGMENTE = [
 LAUF = "lauf-1"                                   # die Kennung, die FakeClient.auswertung_starten liefert
 DIAGNOSE_OK = {"scene": {"status": "ok"}, "asr": {"status": "ok"}}
 OK = {"id": LAUF, "status": "succeeded", "diagnostics": DIAGNOSE_OK}
+LAURA_GEMESSEN = {"projekt_id": "p1", "auswertung_id": LAUF, "stufen": dict(STUFEN)}
 LAEUFT = {"id": LAUF, "status": "running", "diagnostics": {}}
 ASSET = {"rate_num": 30, "rate_den": 1, "duration_frames": 600}
 
@@ -321,10 +322,10 @@ def test_laura_nicht_erreichbar_bricht_vor_allem_ab(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("laeufe, transkript", [
-    pytest.param([{"status": "succeeded", "diagnostics": {"scene": {"status": "ok"}, "asr": {"status": "skipped"}}}],
+    pytest.param([{"id": LAUF, "status": "succeeded", "diagnostics": {"scene": {"status": "ok"}, "asr": {"status": "skipped"}}}],
                  SEGMENTE, id="asr-skipped"),
-    pytest.param([{"status": "succeeded", "diagnostics": {"scene": {"status": "ok"}}}], SEGMENTE, id="asr-fehlt"),
-    pytest.param([{"status": "succeeded", "diagnostics": {"scene": {"status": "ok"}, "asr": "ok"}}], SEGMENTE,
+    pytest.param([{"id": LAUF, "status": "succeeded", "diagnostics": {"scene": {"status": "ok"}}}], SEGMENTE, id="asr-fehlt"),
+    pytest.param([{"id": LAUF, "status": "succeeded", "diagnostics": {"scene": {"status": "ok"}, "asr": "ok"}}], SEGMENTE,
                  id="asr-kein-objekt"),
     pytest.param([OK], [], id="leer"),
     pytest.param([OK], [{"start_frame": 0, "end_frame": 30, "text": "  \n "}], id="nur-leerzeichen"),
@@ -342,7 +343,7 @@ def test_ohne_transkript_bricht_ab(tmp_path: Path, laeufe: list, transkript: lis
 @pytest.mark.parametrize("laeufe, schnitte", [
     pytest.param([OK], [{"src_in_frame": 0, "src_out_frame_exclusive": 600, "method": "whole"}], id="ganzer"),
     pytest.param([OK], [], id="leer"),
-    pytest.param([{"status": "succeeded", "diagnostics": {"scene": {"status": "failed"}, "asr": {"status": "ok"}}}],
+    pytest.param([{"id": LAUF, "status": "succeeded", "diagnostics": {"scene": {"status": "failed"}, "asr": {"status": "ok"}}}],
                  SCHNITTE, id="scene-failed"),
 ])
 def test_nur_ganzer_schnitt_ist_kein_schnitt(tmp_path: Path, laeufe: list, schnitte: list) -> None:
@@ -507,7 +508,7 @@ def test_laufender_lauf_wird_von_einem_anderen_verdeckt(tmp_path: Path) -> None:
 
 def test_zweiter_lauf_importiert_nicht_neu(tmp_path: Path) -> None:
     ordner = _eintrag(tmp_path)
-    _quelle_setzen(ordner, laura={"asset_id": "a1", "projekt_id": "p1"})
+    _quelle_setzen(ordner, laura={**LAURA_GEMESSEN, "asset_id": "a1"})
     client = FakeClient(phasen=["ready"], laeufe=[OK])
     _messen(ordner, client)
     assert "importieren" not in client.namen()
@@ -516,10 +517,35 @@ def test_zweiter_lauf_importiert_nicht_neu(tmp_path: Path) -> None:
     assert _quelle(ordner)["auswertung"] == "gemessen"
 
 
+@pytest.mark.parametrize("laura", [
+    {"asset_id": "a1", "projekt_id": "p1"},
+    {**LAURA_GEMESSEN, "asset_id": "a1", "stufen": {**STUFEN, "model": "base"}},
+    {**LAURA_GEMESSEN, "asset_id": "a1", "auswertung_id": "lauf-alt"},
+], ids=["ohne_vermerk", "andere_einstellungen", "fremder_lauf"])
+def test_fertiger_lauf_mit_anderen_einstellungen_wird_neu_ausgewertet(tmp_path: Path, laura: dict) -> None:
+    ordner = _eintrag(tmp_path)
+    _quelle_setzen(ordner, laura=laura)
+    alt = _lauf(LAUF if laura.get("auswertung_id") != "lauf-alt" else "lauf-anderer", "succeeded")
+    client = FakeClient(phasen=["ready"], laeufe=[alt, LAEUFT, OK])
+    _messen(ordner, client)
+    assert client.namen().count("auswertung_starten") == 1
+    assert "importieren" not in client.namen()
+    assert _quelle(ordner)["laura"] == {**LAURA_GEMESSEN, "asset_id": "a1"}
+
+
+def test_gescheiterter_start_vermerkt_keine_einstellungen(tmp_path: Path) -> None:
+    ordner = _eintrag(tmp_path)
+    laura = {"asset_id": "a1", "projekt_id": "p1"}
+    _quelle_setzen(ordner, laura=laura)
+    _scheitert(ordner, FakeClient(phasen=["ready"], laeufe=[OK],
+                                  fehler={"auswertung_starten": LauraFehler("Laura antwortet 500")}))
+    assert _quelle(ordner)["laura"] == laura
+
+
 @pytest.mark.parametrize("methode", ["import_stand", "asset"])
 def test_zweiter_lauf_laura_kennt_das_video_nicht_mehr(tmp_path: Path, methode: str) -> None:
     ordner = _eintrag(tmp_path)
-    _quelle_setzen(ordner, laura={"asset_id": "a-alt", "projekt_id": "p1"})
+    _quelle_setzen(ordner, laura={**LAURA_GEMESSEN, "asset_id": "a-alt"})
     muster = "/assets/{id}/import-status" if methode == "import_stand" else "/assets/{id}"
     fehler = LauraFehler(f"Laura antwortet 404 auf GET {muster}: nicht gefunden")
     client = FakeClient(phasen=["ready"], laeufe=[OK], fehler={methode: fehler})
@@ -527,7 +553,7 @@ def test_zweiter_lauf_laura_kennt_das_video_nicht_mehr(tmp_path: Path, methode: 
     assert "kennt das Video nicht mehr" in satz and "den Eintrag laura in quelle.json entfernen" in satz
     assert "importieren" not in client.namen()
     quelle = _quelle(ordner)
-    assert quelle["laura"] == {"asset_id": "a-alt", "projekt_id": "p1"}
+    assert quelle["laura"] == {**LAURA_GEMESSEN, "asset_id": "a-alt"}
     assert quelle["auswertung"] == "fehler"
 
 
