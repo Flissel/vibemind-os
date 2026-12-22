@@ -1224,6 +1224,745 @@
     ]
    ],
    "gueltig": false
+  },
+  {
+   "name": "datei_laufwerk_als_teil",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/C:/x.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_laufwerk_im_namen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/C:x.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_datenstrom",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/x.png:alt.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_versteckt",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/.hidden.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_punkte_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/.. /x.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_leerzeichen_am_ende",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/x.png "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_punkt_am_teilende",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/unter./x.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_leerzeichen_am_teilende",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/unter /x.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_stern",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/a*b.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_fragezeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/a?b.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_anfuehrung",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/a\"b.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_spitze_klammer",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/a<b>.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_senkrechter_strich",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/a|b.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" muss die Form"
+  },
+  {
+   "name": "datei_unterordner_mit_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "ordner/unter/bild 1.png"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "clip_eigen_laufwerk",
+   "aenderung": [
+    [
+     "entferne",
+     [
+      "abschnitte",
+      3,
+      "motiv"
+     ]
+    ],
+    [
+     "entferne",
+     [
+      "abschnitte",
+      3,
+      "bewegung"
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      3,
+      "datei"
+     ],
+     "ordner/C:/c.mp4"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 4: \"datei\" muss die Form"
+  },
+  {
+   "name": "sagt_200",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "sagt_200_plus_leerraum",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 1: \"sagt\""
+  },
+  {
+   "name": "schlagwort_28_plus_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "schlagwort"
+     ],
+     "ssssssssssssssssssssssssssss "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"schlagwort\""
+  },
+  {
+   "name": "motiv_300_plus_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "motiv"
+     ],
+     " mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: \"motiv\""
+  },
+  {
+   "name": "zeigt_200_plus_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "zeigt"
+     ],
+     "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 5: \"zeigt\""
+  },
+  {
+   "name": "thema_300_plus_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "thema"
+     ],
+     "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"thema\""
+  },
+  {
+   "name": "zielgruppe_300",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "zielgruppe"
+     ],
+     "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "zielgruppe_300_plus_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "zielgruppe"
+     ],
+     "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"zielgruppe\""
+  },
+  {
+   "name": "bauanleitung_200",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "bauanleitung_200_plus_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "kopf_leerraum_zu_lang",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschluss"
+     ],
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa           "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"abschluss\""
+  },
+  {
+   "name": "einzeilig_del",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "schlagwort"
+     ],
+     "ZehnLiter"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 1: \"schlagwort\" muss einzeilig"
+  },
+  {
+   "name": "einzeilig_nel",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "schlagwort"
+     ],
+     "ZehnLiter"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 1: \"schlagwort\" muss einzeilig"
+  },
+  {
+   "name": "einzeilig_9f",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "schlagwort"
+     ],
+     "ZehnLiter"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 1: \"schlagwort\" muss einzeilig"
+  },
+  {
+   "name": "einzeilig_zeilentrenner",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "schlagwort"
+     ],
+     "Zehn Liter"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 1: \"schlagwort\" muss einzeilig"
+  },
+  {
+   "name": "einzeilig_absatztrenner",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "schlagwort"
+     ],
+     "Zehn Liter"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 1: \"schlagwort\" muss einzeilig"
+  },
+  {
+   "name": "einzeilig_geschuetztes_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "schlagwort"
+     ],
+     "Zehn Liter"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "surrogat_hoch_im_thema",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "thema"
+     ],
+     "Wasser\ud800sparen im Alltag"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Surrogat"
+  },
+  {
+   "name": "surrogat_tief_in_sagt",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Beim Zähneputzen \udfff laufen zehn Liter."
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Surrogat"
+  },
+  {
+   "name": "surrogat_im_schluessel",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "\udc00"
+     ],
+     "x"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Surrogat"
+  },
+  {
+   "name": "surrogat_paar_als_zeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "schlagwort"
+     ],
+     "Zehn Liter 🚿"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "bauanleitung_laufwerk",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "C:/x"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_kanal",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Kanal/x"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_heim",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "~/x"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_versteckt",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/.x"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_schraegstrich_am_ende",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/x/"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_unterordner",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/a/b"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_ohne_name",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_doppelpunkt",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/a:b"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_klein",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "bauanleitungen/x"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_ohne_ordner",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Erklaer-Reel"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "bauanleitung_mit_bindestrich",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/Erklaer-Reel"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "bauanleitung_md_mit_leerzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "bauanleitung"
+     ],
+     "Bauanleitungen/X.md "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"bauanleitung\""
   }
  ]
 }

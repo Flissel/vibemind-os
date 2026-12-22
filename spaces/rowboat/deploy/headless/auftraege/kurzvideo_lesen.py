@@ -19,7 +19,8 @@ Oeffentlich:
   Block, ``(None, None)``, wenn die Seite keinen Datenblock hat. Das Objekt ist ungeprueft.
 - ``pruefen(objekt) -> list[str]``: alle Fehlersaetze in fester Reihenfolge, leer heisst gueltig; wirft nie. Je Feld
   der obersten Ebene hoechstens ein Satz (mit dem Feldnamen in doppelten Anfuehrungszeichen), je Abschnitt hoechstens
-  einer (beginnt mit ``Abschnitt <n>: ``). Laengen zaehlen die Zeichen ohne Leerraum an den Raendern (``str.strip``).
+  einer (beginnt mit ``Abschnitt <n>: ``). Mindestlaengen zaehlen die Zeichen ohne Leerraum an den Raendern
+  (``str.strip``), Hoechstlaengen den rohen Text samt Leerraum (auch die Summe aus Hook, Kernaussage und Abschluss).
   Ganzzahlige Gleitwerte (``60.0``) gelten als ganze Zahl: so kommt JSON in Python an, wenn es nicht ueber ``kl`` geht.
 - Die Grenzen als Konstanten (``VERSION`` bis ``CLIP_ENDUNG``).
 """
@@ -58,6 +59,10 @@ _ERLAUBT = {
 }
 _ORDNER = re.compile(r"[a-z0-9_]{1,30}")
 _AUFTRAG = re.compile(r"[0-9a-f]{8}")
+_TEIL_VERBOTEN = re.compile(r'[\\/:*?"<>|\x00-\x1f]')    # Pfadteil von datei, Name der Bauanleitung
+_ZEILE_VERBOTEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_NUL_ODER_SURROGAT = re.compile(r"[\x00\ud800-\udfff]")
+_BAUANLEITUNGEN = "Bauanleitungen/"
 
 
 # --- lesen ------------------------------------------------------------------------------------------------
@@ -89,7 +94,14 @@ def lesen(html: str, kl) -> tuple[dict | None, str | None]:
 # --- kleine Pruefungen ------------------------------------------------------------------------------------
 
 def _text(w, kleinst: float, groesst: float) -> bool:
-    return isinstance(w, str) and kleinst <= len(w.strip()) <= groesst
+    """Mindestens ``kleinst`` Zeichen ohne Leerraum an den Raendern, hoechstens ``groesst`` Zeichen roh."""
+    return isinstance(w, str) and kleinst <= len(w.strip()) and len(w) <= groesst
+
+
+def _teil_ok(t: str) -> bool:
+    """Ein Pfadteil: nicht leer, ohne verbotene Zeichen, nicht mit "." am Anfang, nicht mit "." oder " " am Ende."""
+    return (t != "" and _TEIL_VERBOTEN.search(t) is None and not t.startswith(".")
+            and not t.endswith((".", " ")))
 
 
 def _ganz(w) -> bool:
@@ -106,10 +118,11 @@ def _sekunden_ok(w) -> bool:
 def _bauanleitung_ok(w) -> bool:
     if w is None:
         return True
-    if not _text(w, 1, BAUANLEITUNG_MAX):
+    if not _text(w, 1, BAUANLEITUNG_MAX) or not w.startswith(_BAUANLEITUNGEN):
         return False
-    t = w.strip()
-    return "\\" not in t and ".." not in t and not t.startswith("/") and not t.lower().endswith(".md")
+    name = w[len(_BAUANLEITUNGEN):]
+    return (name != "" and _TEIL_VERBOTEN.search(name) is None and not name.startswith(".")
+            and ".." not in name and not name.rstrip().lower().endswith(".md"))
 
 
 def _auftrag_ok(w) -> bool:
@@ -117,13 +130,14 @@ def _auftrag_ok(w) -> bool:
 
 
 def _hat_nul(objekt) -> bool:
-    """Irgendein Text (Wert oder Schluessel) enthaelt U+0000; ohne Rekursion, Zyklen zaehlen einmal."""
+    """Irgendein Text (Wert oder Schluessel) enthaelt U+0000 oder ein einzelnes Surrogat (U+D800 bis U+DFFF);
+    ohne Rekursion, Zyklen zaehlen einmal."""
     stapel = [objekt]
     gesehen: set[int] = set()
     while stapel:
         x = stapel.pop()
         if isinstance(x, str):
-            if "\x00" in x:
+            if _NUL_ODER_SURROGAT.search(x):
                 return True
         elif isinstance(x, (dict, list)) and id(x) not in gesehen:
             gesehen.add(id(x))
@@ -156,10 +170,10 @@ def _datei(w, endungen: tuple[str, ...]) -> str | None:
     if not _text(w, 1, DATEI_MAX):
         return f'"datei" muss ein Pfad mit h\u00f6chstens {DATEI_MAX} Zeichen sein.'
     teile = w.split("/")
-    if ("\\" in w or len(teile) < 2 or _ORDNER.fullmatch(teile[0]) is None
-            or any(t in ("", ".", "..") for t in teile)):
-        return ('"datei" muss die Form <ordner>/<pfad> haben (ordner aus a-z, 0-9 und _, '
-                'ohne "\\", ohne leere Teile, ohne "." und "..").')
+    if len(teile) < 2 or _ORDNER.fullmatch(teile[0]) is None or not all(_teil_ok(t) for t in teile[1:]):
+        return ('"datei" muss die Form <ordner>/<pfad> haben (ordner aus a-z, 0-9 und _; jeder Teil danach nicht '
+                'leer, ohne \\ : * ? " < > | und Steuerzeichen, nicht mit "." am Anfang, nicht mit "." oder '
+                'Leerzeichen am Ende).')
     if not w.lower().endswith(endungen):
         return f'"datei" muss auf {_oder(endungen)} enden.'
     return None
@@ -225,7 +239,7 @@ def _abschnitt(a) -> str | None:
         if k not in _ERLAUBT[art]:
             return f'"{k}" ist bei "bild": "{art}" nicht erlaubt.'
     for k, w in a.items():
-        if isinstance(w, str) and any(z < " " for z in w):
+        if isinstance(w, str) and _ZEILE_VERBOTEN.search(w):
             return f'"{k}" muss einzeilig sein (kein Zeilenumbruch, kein Steuerzeichen).'
     return _NACH_BILD[art](a)
 
@@ -268,8 +282,9 @@ _REGELN = (
     ("zielgruppe", lambda w: _text(w, 0, ZIELGRUPPE_MAX),
      f'"zielgruppe" muss ein Text mit h\u00f6chstens {ZIELGRUPPE_MAX} Zeichen sein.'),
     ("bauanleitung", _bauanleitung_ok,
-     f'"bauanleitung" muss null oder ein Notizname mit 1 bis {BAUANLEITUNG_MAX} Zeichen sein '
-     '(ohne "\\" und "..", nicht mit "/" beginnend, ohne ".md" am Ende).'),
+     f'"bauanleitung" muss null oder ein Notizname {_BAUANLEITUNGEN}<Name> mit h\u00f6chstens {BAUANLEITUNG_MAX} '
+     'Zeichen sein (<Name> ohne / \\ : * ? " < > | und Steuerzeichen, nicht mit "." beginnend, ohne ".." und '
+     'ohne ".md" am Ende).'),
     ("sekunden", _sekunden_ok, f'"sekunden" muss eine ganze Zahl von {SEKUNDEN_MIN} bis {SEKUNDEN_MAX} sein.'),
 ) + tuple(
     (k, lambda w: _text(w, 1, math.inf), f'"{k}" muss ein Text mit mindestens 1 Zeichen sein.') for k in _KOPF_FELDER
@@ -297,11 +312,12 @@ def pruefen(objekt: object) -> list[str]:
             f.append(f'Unbekanntes Feld "{k}" im Kurzvideo-Konzept.')
             break
     gueltig = {k: _feld(v, k, ok, satz, f) for k, ok, satz in _REGELN}
-    if all(gueltig[k] for k in _KOPF_FELDER) and sum(len(v[k].strip()) for k in _KOPF_FELDER) > KOPF_MAX:
+    if all(gueltig[k] for k in _KOPF_FELDER) and sum(len(v[k]) for k in _KOPF_FELDER) > KOPF_MAX:
         f.append(f'"hook", "kernaussage" und "abschluss" d\u00fcrfen zusammen h\u00f6chstens {KOPF_MAX} '
                  'Zeichen lang sein; "abschluss" bitte k\u00fcrzen.')
     _feld(v, "auftrag", _auftrag_ok, '"auftrag" muss null oder genau 8 Zeichen aus 0-9 und a-f sein.', f)
     if _hat_nul(v):
-        f.append("Ein Text im Kurzvideo-Konzept enth\u00e4lt das Zeichen U+0000.")
+        f.append("Ein Text im Kurzvideo-Konzept enth\u00e4lt das Zeichen U+0000 oder ein einzelnes Surrogat "
+                 "(U+D800 bis U+DFFF).")
     f.extend(_abschnitte(v))
     return f

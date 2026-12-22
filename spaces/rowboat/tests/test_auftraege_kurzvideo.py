@@ -74,6 +74,14 @@ def test_vektoren_vollstaendig():
         "bild_beides", "bild_keines", "datei_ohne_ordner", "datei_hoch", "datei_endung", "datei_grosse_endung",
         "clip_eigen", "clip_mp4_mit_bewegung", "clip_ohne_bewegung", "clip_vier", "folie_unbekannt",
         "folie_mit_schlagwort", "avatar_nackt", "zeilenumbruch", "nul", "kein_objekt",
+        # Nachbesserungswelle 1
+        "datei_laufwerk_als_teil", "datei_laufwerk_im_namen", "datei_datenstrom", "datei_versteckt",
+        "datei_punkte_leerzeichen", "datei_leerzeichen_am_ende", "datei_unterordner_mit_leerzeichen",
+        "sagt_200_plus_leerraum", "kopf_leerraum_zu_lang", "zielgruppe_300_plus_leerzeichen",
+        "bauanleitung_200_plus_leerzeichen", "einzeilig_nel", "einzeilig_zeilentrenner", "einzeilig_absatztrenner",
+        "surrogat_hoch_im_thema", "surrogat_im_schluessel", "surrogat_paar_als_zeichen", "bauanleitung_laufwerk",
+        "bauanleitung_kanal", "bauanleitung_heim", "bauanleitung_versteckt", "bauanleitung_schraegstrich_am_ende",
+        "bauanleitung_unterordner",
     ):
         assert muss in namen, muss
 
@@ -101,7 +109,9 @@ def test_basis_ist_gueltig_und_wird_nicht_veraendert():
     assert objekt == vorher
 
 
-@pytest.mark.parametrize("objekt", [None, 3, "x", [], {"abschnitte": 3}, {"abschnitte": [None, 3, "x"]}])
+@pytest.mark.parametrize("objekt", [None, 3, "x", [], {"abschnitte": 3}, {"abschnitte": [None, 3, "x"]},
+                                    {"\ud800": "\udfff"}, {"abschnitte": ["\udc00", {"\ud800": 1}]},
+                                    {"bauanleitung": "Bauanleitungen/\ud800", "abschnitte": [{"datei": "\udfff"}]}])
 def test_pruefen_wirft_nie(objekt):
     fehler = kv.pruefen(objekt)
     assert isinstance(fehler, list) and fehler
@@ -131,6 +141,30 @@ def test_nach_fremdem_schluessel_wird_weiter_geprueft():
     objekt["thema"] = "ab"
     fehler = kv.pruefen(objekt)
     assert len(fehler) == 2 and "titel" in fehler[0] and '"thema"' in fehler[1], fehler
+
+
+def test_nul_und_surrogat_teilen_einen_satz():
+    mit_nul = copy.deepcopy(BASIS)
+    mit_nul["thema"] = "Wasser\x00sparen im Alltag"
+    mit_surrogat = copy.deepcopy(BASIS)
+    mit_surrogat["abschnitte"][2]["motiv"] = "Eine Sp\u00fclmaschine \udbff in einer hellen K\u00fcche"
+    beide = copy.deepcopy(mit_nul)
+    beide["abschnitte"][2]["motiv"] = mit_surrogat["abschnitte"][2]["motiv"]
+    (satz,) = kv.pruefen(mit_nul)
+    assert kv.pruefen(mit_surrogat) == [satz] and kv.pruefen(beide) == [satz]
+    assert "U+0000" in satz and "U+D800" in satz and "U+DFFF" in satz
+
+
+def test_hoechstlaenge_zaehlt_rohen_text_mindestlaenge_ohne_raender():
+    objekt = copy.deepcopy(BASIS)
+    objekt["abschnitte"][0]["sagt"] = "   " + "s" * 10 + "   "
+    assert kv.pruefen(objekt) == []
+    objekt["abschnitte"][0]["sagt"] = "   " + "s" * 9 + "   "
+    assert kv.pruefen(objekt)[0].startswith('Abschnitt 1: "sagt"')
+    objekt["abschnitte"][0]["sagt"] = "s" * kv.SAGT_MAX + " " * 1000
+    assert kv.pruefen(objekt)[0].startswith('Abschnitt 1: "sagt"')
+    doku = ast.get_docstring(ast.parse(MODUL.read_text(encoding="ascii")))
+    assert "rohen" in doku and "strip" in doku
 
 
 def test_anzahl_satz_nennt_beide_grenzen():
