@@ -346,7 +346,8 @@ def _chat_server(chat: dict) -> tuple[dict[str, Any], list[str]]:
             "PYTHONPATH": modul["wurzel"],
         },
     }
-    namen = [f"mcp__{werkzeuge.SERVER}__{n}" for n in werkzeuge.namen(chat["bereich"], chat["quelle"])]
+    namen = [f"mcp__{werkzeuge.SERVER}__{n}"
+             for n in werkzeuge.namen(chat["bereich"], chat["quelle"], chat["bezug"])]
     return {werkzeuge.SERVER: spec}, namen
 
 

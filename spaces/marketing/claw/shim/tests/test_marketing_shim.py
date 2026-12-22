@@ -933,6 +933,36 @@ def test_chat_befehl_ohne_schluessel(tmp_path, monkeypatch):
                                   "MK_CHAT_QUELLE", "PYTHONPATH"])
 
 
+@pytest.mark.parametrize("quelle", ["leiste", "uebergabe"])
+@pytest.mark.parametrize("rest, da", [
+    ({"werk": BITTE, "szene": 3}, True), ({"werk": BITTE.upper()}, True), ({}, False), ({"werk": "kaputt"}, False),
+    ({"werk": BITTE, "monat": "2027-05"}, False)])
+def test_tuer_und_server_geben_dieselben_namen(tmp_path, monkeypatch, rest, da, quelle):
+    """Der Server baut aus dem, was in seiner Umgebung ankommt, dieselbe Liste, die die Tuer freigibt."""
+    _volle_umgebung(tmp_path, monkeypatch)
+    cw = _cw()
+    chat = _chat(bereich="werkbank", bezug={"bereich": "werkbank", **rest}, quelle=quelle)
+    argv = _bauen(chat=shim.chat_runde({"marketing_chat": chat}))
+    env = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["mkchat"]["env"]
+    gebaut: list[str] = []
+
+    class Halt(Exception):
+        pass
+
+    def merken(*a, echt=cw.werkzeuge, **kw):
+        gebaut.extend(f.__name__ for f in echt(*a, **kw))
+        raise Halt
+    for name, wert in {**env, "MARKETING_BILD_URL": "http://127.0.0.1:9", "MARKETING_BILD_KEY": "erfunden"}.items():
+        monkeypatch.setenv(name, wert)
+    monkeypatch.setattr(cw, "umgebung_laden", lambda: None)
+    monkeypatch.setattr(cw, "schluessel_laden", lambda: None)
+    monkeypatch.setattr(cw, "werkzeuge", merken)
+    with pytest.raises(Halt):
+        cw.main()
+    assert _liste(argv, "--allowedTools") == [f"mcp__mkchat__{n}" for n in gebaut]
+    assert ("video_wunsch_eintragen" in gebaut) is ("video_ton_vormerken" in gebaut) is (da and quelle == "leiste")
+
+
 def test_uebergabe_runde_ohne_uebergeben(tmp_path, monkeypatch):
     _volle_umgebung(tmp_path, monkeypatch)
     cw = _cw()

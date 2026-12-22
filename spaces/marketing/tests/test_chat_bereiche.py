@@ -19,6 +19,7 @@ ALLE_BEREICHE = {"allgemein", "marke", "plan", "newsletter", "reels", "podcast",
 LESE_HUELLEN = ["kampagnen_lesen", "kampagne_lesen", "newsletter_lesen", "entwurf_lesen", "reels_lesen",
                 "reel_lesen", "podcast_lesen", "folge_lesen", "videos_lesen", "video_lesen", "wartet_auf_dich",
                 "merkzettel_lesen"]
+WERKBANK_WERKZEUGE = ["video_wunsch_eintragen", "video_ton_vormerken"]
 MERKZETTEL_HINWEIS = ("Der Merkzettel hält Vorlieben und feste Absprachen der Firma fest. Vorschläge des Assistenten "
                       "gelten erst, wenn der Betreiber sie annimmt.")
 
@@ -54,7 +55,9 @@ def test_plaetze_und_eigene_werkzeuge():
     assert _namen(BEREICHE["plan"].fest) == ["plan_lesen"]
     assert BEREICHE["allgemein"].platz == "bereich" and BEREICHE["allgemein"].werkzeuge == ()
     assert _namen(BEREICHE["allgemein"].fest) == LESE_HUELLEN
-    for name in ("newsletter", "reels", "podcast", "werkbank", "merkzettel"):
+    assert _namen(BEREICHE["werkbank"].werkzeuge) == WERKBANK_WERKZEUGE and BEREICHE["werkbank"].fest == ()
+    assert BEREICHE["werkbank"].platz == "bereich"
+    for name in ("newsletter", "reels", "podcast", "merkzettel"):
         assert BEREICHE[name].platz == "bereich"
         assert BEREICHE[name].werkzeuge == ()
         assert BEREICHE[name].fest == ()
@@ -118,6 +121,22 @@ def test_satz_des_plans_hat_vorschlagen_andere_nicht():
     assert _namen(bereiche.satz("gibt-es-nicht")) == _namen(bereiche.fester_satz())
 
 
+@pytest.mark.parametrize("bezug", [
+    None, "kaputt", {}, {"bereich": "werkbank"}, {"bereich": "werkbank", "werk": "kein-uuid"},
+    {"bereich": "werkbank", "werk": 7}, {"bereich": "werkbank", "werk": UUID_A, "monat": "2027-05"},
+    {"bereich": "werkbank", "werk": UUID_A, "beiwerk": "x" * 3000}])
+def test_satz_der_werkbank_ohne_gueltiges_video(bezug):
+    assert bereiche.BRAUCHT_WERK == frozenset(WERKBANK_WERKZEUGE)
+    assert _namen(bereiche.satz("werkbank", bezug)) == _namen(bereiche.fester_satz())
+
+
+def test_satz_der_werkbank_mit_offenem_video():
+    bezug = {"bereich": "werkbank", "werk": UUID_A}
+    assert _namen(bereiche.satz("werkbank", bezug)) == [*WERKBANK_WERKZEUGE, *_namen(bereiche.fester_satz())]
+    for name in set(BEREICHE) - {"werkbank"}:
+        assert bereiche.satz(name, bezug) == bereiche.satz(name), name
+
+
 def test_titel_beider_sprachen():
     erwartet = {"allgemein": ("Marketing", "Marketing"), "marke": ("Marke", "Brand"),
                 "plan": ("Kampagnenplan", "Campaign plan"), "newsletter": ("Newsletter", "Newsletter"),
@@ -166,6 +185,18 @@ def test_jeder_bereich_hat_einen_hinweis_aus_zwei_saetzen():
 ])
 def test_bezug_pruefen_normalisiert(roh, erwartet):
     assert bereiche.bezug_pruefen(roh) == erwartet
+
+
+def test_szene_im_bezug():
+    video = {"bereich": "werkbank", "werk": UUID_A}
+    for nr in (1, 3, 999):
+        assert bereiche.bezug_pruefen({**video, "szene": nr}) == {**video, "szene": nr}
+    for nr in ("3", 0, -1, True, 1000, 3.0, None, [3]):
+        assert bereiche.bezug_pruefen({**video, "szene": nr}) == video, nr
+    assert bereiche.bezug_pruefen({"bereich": "werkbank", "szene": 3}) == {"bereich": "werkbank"}
+    assert bereiche.bezug_pruefen({"bereich": "werkbank", "werk": "kaputt", "szene": 3}) == {"bereich": "werkbank"}
+    assert bereiche.bezug_pruefen({"bereich": "reels", "video": UUID_A, "szene": 3}) == \
+        {"bereich": "reels", "video": UUID_A}
 
 
 @pytest.mark.parametrize("roh", [
@@ -263,6 +294,13 @@ def test_adresse_bleibt_in_der_oberflaeche():
             assert a is None or a.startswith("/oberflaeche/"), (bezug, a)
 
 
+def test_adresse_fuehrt_auf_das_video():
+    for werk in (UUID_A, UUID_A.upper()):
+        assert bereiche.adresse({"bereich": "werkbank", "werk": werk, "szene": 3}) == f"/oberflaeche/werkbank/{UUID_A}"
+    for werk in ("../plan", UUID_A + "/ganz-neu", "", 7, None):
+        assert bereiche.adresse({"bereich": "werkbank", "werk": werk}) == "/oberflaeche/werkbank"
+
+
 def test_adresse_nimmt_keine_fremde_seite(monkeypatch):
     plan = BEREICHE["plan"]
     falsch = type(plan)(name="plan", titel=plan.titel, seite=lambda bezug: "https://boese.invalid/x")
@@ -318,6 +356,62 @@ def test_plan_vorschlagen_ohne_erfolg_meldet_nichts_angelegt(netz):
     r = werkzeuge.plan_vorschlagen("alpha", "2027-99-99", "post", "Titel")
     assert r["ok"] is False
     assert "angelegt" not in r
+
+
+WUNSCH_LANG = "ä" * 2000
+
+
+def test_wunsch_eintragen_ruft_seinen_weg(netz):
+    szenen = [{"nr": 1, "wunsch": WUNSCH_LANG, "vorher": None}, {"nr": 3, "wunsch": "Kürzer", "vorher": "x"}]
+    rekorder = netz([(200, json.dumps({"ok": True, "szenen": szenen}))] * 2)
+    r = werkzeuge.video_wunsch_eintragen("alpha & beta", UUID_A.upper(), [3, 1], "Kürzer")
+    assert r == {"ok": True, "szenen": szenen, "angelegt": {
+        "bereich": "werkbank", "bezug": {"bereich": "werkbank", "werk": UUID_A}, "titel": "Szenen 1, 3"}}
+    werkzeuge.video_wunsch_eintragen("alpha", UUID_A, [1], "", ersetzen=True, bisher=" Alt\nzwei ")
+    teile = urllib.parse.urlsplit(rekorder.aufrufe[0]["url"])
+    assert teile.path == f"/api/agent/chat/werkbank/{UUID_A}/wuensche"
+    assert urllib.parse.parse_qs(teile.query) == {"firma": ["alpha & beta"]}
+    assert rekorder.aufrufe[0]["kopf"].get("X-Agent-Key") == "agent-probe"
+    assert [json.loads(a["daten"]) for a in rekorder.aufrufe] == [
+        {"szenen": [3, 1], "wunsch": "Kürzer", "ersetzen": False, "bisher": ""},
+        {"szenen": [1], "wunsch": "", "ersetzen": True, "bisher": " Alt\nzwei "}]
+
+
+def test_ton_vormerken_ruft_seinen_weg(netz):
+    rekorder = netz([(200, json.dumps({"ok": True, "szenen": [{"nr": 3}]}))] * 2)
+    r = werkzeuge.video_ton_vormerken("alpha", UUID_A, [3])
+    assert r == {"ok": True, "szenen": [{"nr": 3}], "angelegt": {
+        "bereich": "werkbank", "bezug": {"bereich": "werkbank", "werk": UUID_A}, "titel": "Szene 3"}}
+    werkzeuge.video_ton_vormerken("alpha", UUID_A, [3], zuruecknehmen=True)
+    assert urllib.parse.urlsplit(rekorder.aufrufe[0]["url"]).path == f"/api/agent/chat/werkbank/{UUID_A}/ton"
+    assert [json.loads(a["daten"]) for a in rekorder.aufrufe] == [
+        {"szenen": [3], "zuruecknehmen": False}, {"szenen": [3], "zuruecknehmen": True}]
+
+
+def test_titel_bei_allen_szenen_passt_ganz(netz):
+    """Ein Video hat hoechstens 15 Szenen: der Titel nennt sie alle, keine Nummer ist abgeschnitten."""
+    from spaces.marketing.api.werkbank import SZENEN_MAX
+
+    nrn = list(range(1, SZENEN_MAX + 1))
+    netz([(200, json.dumps({"ok": True, "szenen": [{"nr": n} for n in nrn]}))])
+    titel = werkzeuge.video_ton_vormerken("alpha", UUID_A, nrn)["angelegt"]["titel"]
+    assert titel == "Szenen " + ", ".join(map(str, nrn)) and len(titel) <= TITEL_MAX
+
+
+def test_ablehnung_behaelt_den_ganzen_inhalt(netz):
+    szenen = [{"nr": n, "wunsch": WUNSCH_LANG} for n in range(1, 16)]
+    netz([(200, json.dumps({"ok": False, "grund": "Nicht eingetragen.", "szenen": szenen}, ensure_ascii=False))])
+    r = werkzeuge.video_wunsch_eintragen("alpha", UUID_A, [1], "Neu", ersetzen=True, bisher="falsch")
+    assert r == {"ok": False, "fehler": "Nicht eingetragen.", "szenen": szenen}
+
+
+@pytest.mark.parametrize("werk", ["", "  ", None, 7, "kein-uuid", UUID_A + "/ganz-neu"])
+def test_ohne_gebundenes_video_kein_netzgriff(netz, werk):
+    rekorder = netz([])
+    for r in (werkzeuge.video_wunsch_eintragen("alpha", werk, [1], "x"),
+              werkzeuge.video_ton_vormerken("alpha", werk, [1])):
+        assert r == {"ok": False, "fehler": "Kein Video gebunden."}
+    assert rekorder.aufrufe == []
 
 
 def test_plan_lesen_liest_den_weg_des_chats(netz):
@@ -437,6 +531,8 @@ def test_lese_huelle_ohne_firma_fail_closed():
     lambda: werkzeuge.plan_lesen(""),
     lambda: werkzeuge.plan_vorschlagen("", "2027-05-14", "post", "Titel"),
     lambda: werkzeuge.marke_lesen("  "),
+    lambda: werkzeuge.video_wunsch_eintragen("", UUID_A, [1], "x"),
+    lambda: werkzeuge.video_ton_vormerken(None, UUID_A, [1]),
     *[(lambda n=n, s=s: getattr(werkzeuge, n)("", **({s: UUID_A} if s else {}))) for n, _, s in LESEWEGE],
     *[(lambda n=n, s=s: getattr(werkzeuge, n)(None, **({s: UUID_A} if s else {}))) for n, _, s in LESEWEGE],
 ])
@@ -449,6 +545,7 @@ def test_ohne_firma_kein_netzgriff(netz, aufruf):
 
 def test_doku_der_werkzeuge_nennt_die_firma_nicht():
     fns = [werkzeuge.plan_lesen, werkzeuge.plan_vorschlagen, werkzeuge.marke_lesen,
+           werkzeuge.video_wunsch_eintragen, werkzeuge.video_ton_vormerken,
            *[getattr(werkzeuge, n) for n in LESE_HUELLEN]]
     for fn in fns:
         doku = inspect.getdoc(fn) or ""

@@ -8,6 +8,9 @@ Firma nicht. `claw.werkzeuge` ist schwer und wird erst im Rumpf geladen, damit d
 Die Lese-Huellen rufen nur die Lesewege des Agenten (`api/chat_lesen.py`, GET /api/agent/chat/..., Query `firma`):
 nur lesen, nur die eigene Firma, gekuerzt nie stumm (`gekuerzt`). Eine Kennung eines Stuecks muss eine UUID sein,
 sonst geht nichts ans Netz.
+
+Die zwei Huellen fuer das offene Video (`video_wunsch_eintragen`, `video_ton_vormerken`, api/chat_werkbank.py) haben
+dazu `werk`: auch das bindet der Server, aus dem Seitenbezug. Sie merken nur vor; anwenden kann allein die Pruefseite.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import urllib.parse
 WEG = "/api/agent/chat"
 TAGE_VORGABE, TAGE_MAX = 30, 120          # Grenzen des Wegs /plan (1 bis 120)
 UNGUELTIGE_KENNUNG = "Ungültige Kennung; nimm die id aus der Liste."
+KEIN_VIDEO = "Kein Video gebunden."
 NICHT_DA = "Das gibt es nicht oder nicht mehr unter den letzten Einträgen; nimm eine id aus der Liste."
 _HTTP_404 = "Marketing-API HTTP 404:"          # Fehlertext von claw.werkzeuge._api bei Status 404
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
@@ -154,6 +158,50 @@ def plan_vorschlagen(firma: str, datum: str, art: str, titel: str, notiz: str = 
     titel_sauber, _ = stil.hausstil(titel or "")
     return {**antwort, "angelegt": {"bereich": "plan", "bezug": {"bereich": "plan", "monat": str(datum or "")[:7]},
                                     "titel": titel_sauber.strip()[:TITEL_MAX]}}
+
+
+def _am_video(firma: str, werk: str, weg: str, nutzlast: dict) -> dict:
+    """POST an einen Weg des offenen Videos. Eine Ablehnung mit Inhalt (200, ok false) wird `fehler` mit dem Satz und
+    `szenen` mit dem ganzen gespeicherten Text. Eine Antwort ohne die erwarteten Felder wirft (der Server macht daraus
+    einen festen Satz), sie ist nie ein Erfolg."""
+    fehlt = _ohne_firma(firma)
+    if fehlt:
+        return fehlt
+    if not isinstance(werk, str) or not _UUID.fullmatch(werk):
+        return {"ok": False, "fehler": KEIN_VIDEO}
+    from spaces.marketing.chat.bereiche import TITEL_MAX
+    from spaces.marketing.claw import werkzeuge as claw
+
+    werk = werk.lower()
+    antwort = claw._api(f"{WEG}/werkbank/{werk}/{weg}?" + urllib.parse.urlencode({"firma": firma}), nutzlast)
+    if not antwort["ok"]:
+        return antwort
+    daten = antwort["daten"]
+    if daten.get("ok") is not True:
+        return {"ok": False, "fehler": daten["grund"], "szenen": daten["szenen"]}
+    nrn = [str(s["nr"]) for s in daten["szenen"]]
+    titel = ("Szene " if len(nrn) == 1 else "Szenen ") + ", ".join(nrn)
+    return {"ok": True, "szenen": daten["szenen"], "angelegt": {
+        "bereich": "werkbank", "bezug": {"bereich": "werkbank", "werk": werk}, "titel": titel[:TITEL_MAX]}}
+
+
+def video_wunsch_eintragen(firma: str, werk: str, szenen: list[int], wunsch: str, ersetzen: bool = False,
+                           bisher: str = "") -> dict:
+    """Merkt einen Wunsch für eine oder mehrere Szenen des offenen Videos vor, für alle genannten oder keine.
+    Am Video ändert das noch nichts; das löst erst der Betreiber auf der Seite aus.
+    szenen: die Nummern der Szenen. wunsch: höchstens 2000 Zeichen; er kommt als neue Zeile zum gespeicherten dazu.
+    ersetzen: true schreibt ihn stattdessen anstelle des gespeicherten, ein leerer wunsch löscht diesen. Das geht nur,
+    wenn bisher wörtlich der gespeicherte Text ist (wunsch_entwurf aus video_lesen).
+    Die Antwort nennt je Szene den ganzen Text, der jetzt gespeichert ist, und den vorherigen."""
+    return _am_video(firma, werk, "wuensche",
+                     {"szenen": szenen, "wunsch": wunsch, "ersetzen": ersetzen, "bisher": bisher})
+
+
+def video_ton_vormerken(firma: str, werk: str, szenen: list[int], zuruecknehmen: bool = False) -> dict:
+    """Merkt „Nur Ton neu“ für eine oder mehrere fertige Szenen des offenen Videos vor, für alle genannten oder keine:
+    derselbe Text wird noch einmal gesprochen. Das löst erst der Betreiber auf der Seite aus.
+    szenen: die Nummern der Szenen. zuruecknehmen: true nimmt den Vermerk wieder weg."""
+    return _am_video(firma, werk, "ton", {"szenen": szenen, "zuruecknehmen": zuruecknehmen})
 
 
 def marke_lesen(firma: str) -> dict:

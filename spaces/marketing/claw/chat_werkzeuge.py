@@ -3,7 +3,8 @@
 Die Tuer (`claw/shim/marketing_shim.py`) startet ihn fuer genau einen Aufruf mit `marketing_chat` als stdio-Server,
 Firma, Bereich, Bezug und Bitte stehen in der Umgebung (MK_CHAT_*). Er meldet nur den Satz des Bereichs
 (`chat.bereiche.satz`), `merkzettel_vorschlagen` und `uebergeben` an, jeweils mit fest gebundener Firma (bzw. der
-Firma der Bitte): das Modell sieht `firma` in keinem Schema und kann sie nicht setzen. Was ein Werkzeug anlegt,
+Firma der Bitte): das Modell sieht `firma` in keinem Schema und kann sie nicht setzen. Ebenso das offene Video (`werk`
+aus dem Bezug); ohne gueltiges Video fehlen die Werkzeuge dafuer. Was ein Werkzeug anlegt,
 meldet der Server selbst zur Bitte (`angelegt`), nicht das Modell. Vor jedem Schreiben meldet er die Bitte als
 schreibend (`BittenApi.schreibt`); ist sie gestoppt oder abgelaufen, wird nichts angelegt (GESTOPPT).
 Schluessel laedt er selbst: die der Arbeiter-Wege wie die Arbeiter (`umgebung_laden`), die der Marketing-API fuer
@@ -31,7 +32,8 @@ if str(PKG_ROOT) not in sys.path:
 
 from spaces.marketing.chat.arbeiter_api import ApiFehler, BittenApi  # noqa: E402
 from spaces.marketing.chat import verteiler  # noqa: E402
-from spaces.marketing.chat.bereiche import BEREICHE, MARKE_HINWEIS, SPERRLISTE, satz, titel  # noqa: E402
+from spaces.marketing.chat.bereiche import (BEREICHE, MARKE_HINWEIS, SPERRLISTE, bezug_pruefen,  # noqa: E402
+                                            offenes_werk, satz, titel)
 from spaces.marketing.workers.bild_worker import umgebung_laden  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -44,7 +46,9 @@ UEBERGABE_ABGELEHNT = "Die Übergabe wurde abgelehnt."
 GESTOPPT = "Die Bitte wurde gestoppt oder ist abgelaufen; es wurde nichts angelegt."
 # Werkzeuge, die etwas anlegen: vor jedem Aufruf meldet der Server die Bitte als schreibend (`BittenApi.schreibt`).
 # Lehnt die DB das ab (Stopp des Betreibers oder abgelaufene Vergabe), wird nichts angelegt.
-SCHREIBEND = frozenset({"plan_vorschlagen"})
+SCHREIBEND = frozenset({"plan_vorschlagen", "video_wunsch_eintragen", "video_ton_vormerken"})
+# Setzt nur der Server, nie das Modell: in keinem Schema, und ein Aufruf damit wird abgewiesen.
+GEBUNDEN = ("firma", "werk")
 MERKZETTEL_TITEL_MAX = 80
 PFLICHT = ("MK_CHAT_FIRMA", "MK_CHAT_BEREICH", "MK_CHAT_BEZUG", "MK_CHAT_BITTE")
 
@@ -60,11 +64,11 @@ REPO_ROOT = next((p for p in (PKG_ROOT, *PKG_ROOT.parents) if (p / "vibemind-os"
 ENV_DATEI = REPO_ROOT / ".env"
 
 # Fehlertexte aus `claw.werkzeuge._api`: "Marketing-API HTTP <status>: <rumpf>" oder "Marketing-API nicht
-# erreichbar (...)". Nur der Satz einer 400/422-Pruefung (FastAPI `detail` als Text) ist ein Grund fuer den
-# Aufrufer; alles andere wird KEINE_ANTWORT.
+# erreichbar (...)". Nur der Satz einer Pruefung (400, 422) oder eines Stands, der sie verbietet (409), ist ein Grund
+# fuer den Aufrufer (FastAPI `detail` als Text); alles andere wird KEINE_ANTWORT.
 _API_PRAEFIX = "Marketing-API "
 _API_HTTP = re.compile(r"Marketing-API HTTP (\d{3}): (.*)", re.DOTALL)
-_PRUEF_STATUS = ("400", "422")
+_PRUEF_STATUS = ("400", "409", "422")
 _STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 GRUND_MAX = 200
 
@@ -98,7 +102,7 @@ def schluessel_laden(datei: Path | None = None) -> None:
 
 
 def _pruefgrund(status: str, rumpf: str) -> str | None:
-    """Der Satz einer 400/422-Pruefung der API (`detail` als Text), ohne Steuerzeichen und gekuerzt; sonst None."""
+    """Der Satz einer 400/409/422-Ablehnung der API (`detail` als Text), ohne Steuerzeichen und gekuerzt; sonst None."""
     if status not in _PRUEF_STATUS:
         return None
     try:
@@ -113,7 +117,7 @@ def _pruefgrund(status: str, rumpf: str) -> str | None:
 
 def _api_fehler_glaetten(name: str, ergebnis: dict) -> dict:
     """Ein Ergebnis ohne `ok`, dessen `fehler` aus der API-Schicht von `claw.werkzeuge` stammt, wird zu einem festen
-    Satz (bei einer 400/422-Pruefung zu deren Grund). Eigene Meldungen der Werkzeuge bleiben. Im Log steht nur der
+    Satz (bei einer 400/409/422-Ablehnung zu deren Grund). Eigene Meldungen der Werkzeuge bleiben. Im Log steht nur der
     Name des Werkzeugs und die Art des Fehlers."""
     fehler = ergebnis.get("fehler")
     if ergebnis.get("ok") is True or not isinstance(fehler, str) or not fehler.startswith(_API_PRAEFIX):
@@ -126,8 +130,9 @@ def _api_fehler_glaetten(name: str, ergebnis: dict) -> dict:
 
 
 def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = None,
-             vor_schreiben: Callable[[], None] | None = None) -> Callable:
-    """`fn` mit fest gebundener Firma: gleicher Name, gleiche Doku, Signatur ohne `firma`.
+             vor_schreiben: Callable[[], None] | None = None, werk: str | None = None) -> Callable:
+    """`fn` mit fest gebundener Firma und, wenn `fn` es kennt, fest gebundenem Video `werk`: gleicher Name, gleiche
+    Doku, Signatur ohne beide.
 
     Ist `vor_schreiben` gesetzt, wird es vor `fn` gerufen (Anmeldung des Schreibens bei der Bitte). Wirft es, ist das
     Ergebnis GESTOPPT und `fn` wird nicht gerufen. Wirft `fn` oder liefert es kein Objekt, ist das Ergebnis
@@ -137,11 +142,12 @@ def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = N
     """
     name = fn.__name__
     sig = inspect.signature(fn, eval_str=True)
-    ohne = sig.replace(parameters=[p for n, p in sig.parameters.items() if n != "firma"])
+    ohne = sig.replace(parameters=[p for n, p in sig.parameters.items() if n not in GEBUNDEN])
+    fest = {"firma": firma, **({"werk": werk} if "werk" in sig.parameters else {})}
 
     def werkzeug(**kw):
-        if "firma" in kw:                 # die Firma setzt nie der Aufrufer
-            log.warning("Werkzeug %s: Aufruf mit eigener Firma abgewiesen", name)
+        if any(n in kw for n in GEBUNDEN):                 # beide setzt nie der Aufrufer
+            log.warning("Werkzeug %s: Aufruf mit eigener Firma oder eigenem Video abgewiesen", name)
             return _keine_antwort()
         if vor_schreiben is not None:
             try:
@@ -150,7 +156,7 @@ def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = N
                 log.info("Werkzeug %s: Schreiben nicht angemeldet (%s)", name, _fehlerart(e))
                 return _gestoppt()
         try:
-            ergebnis = fn(firma=firma, **kw)
+            ergebnis = fn(**fest, **kw)
         except Exception as e:  # noqa: BLE001 - jeder Fehler wird ok False, nie der Rohtext
             log.warning("Werkzeug %s gescheitert (%s)", name, type(e).__name__)
             return _keine_antwort()
@@ -177,12 +183,14 @@ def gebunden(fn: Callable, firma: str, melden: Callable[[dict], None] | None = N
     return werkzeug
 
 
-def namen(bereich: str, quelle: str = "leiste") -> tuple[str, ...]:
+def namen(bereich: str, quelle: str = "leiste", bezug: object = None) -> tuple[str, ...]:
     """Namen der Werkzeuge einer Runde: der Satz des Bereichs, dann `merkzettel_vorschlagen`, dann `uebergeben`
-    (nicht in einer Uebergabe-Runde). Die Tuer gibt genau diese Namen frei. Unbekannter Bereich -> KeyError."""
+    (nicht in einer Uebergabe-Runde). Die Werkzeuge fuer das offene Video gibt es nur, wenn `bezug` eins nennt, und nie
+    in einer Uebergabe-Runde. Die Tuer gibt genau diese Namen frei. Unbekannter Bereich -> KeyError."""
     if bereich not in BEREICHE:
         raise KeyError(bereich)
-    eigene = tuple(fn.__name__ for fn in satz(bereich) if fn.__name__ not in SPERRLISTE)
+    eigene = tuple(fn.__name__ for fn in satz(bereich, None if quelle == "uebergabe" else bezug)
+                   if fn.__name__ not in SPERRLISTE)
     eigene = (*eigene, MERKZETTEL_VORSCHLAGEN)
     return eigene if quelle == "uebergabe" else (*eigene, UEBERGEBEN)
 
@@ -276,11 +284,13 @@ def _merkzettel_bauen(bitte_id: str, api) -> Callable:
     return merkzettel_vorschlagen
 
 
-def werkzeuge(firma: str, bereich: str, bitte: str, quelle: str, api) -> list[Callable]:
+def werkzeuge(firma: str, bereich: str, bitte: str, quelle: str, api, bezug: object = None) -> list[Callable]:
     """Die gebundenen Werkzeuge einer Runde in der Reihenfolge von `namen`. `bitte` ist die id der laufenden Bitte;
     `angelegt`, Uebergaben, Merkzettel-Vorschlaege und die Anmeldung des Schreibens gehen ueber `api` (BittenApi)
-    nur zu ihr. Werkzeuge aus SCHREIBEND melden das Schreiben vor jedem Aufruf an (`api.schreibt`)."""
-    fns = {fn.__name__: fn for fn in satz(bereich)}
+    nur zu ihr. Werkzeuge aus SCHREIBEND melden das Schreiben vor jedem Aufruf an (`api.schreibt`). `bezug` ist der
+    Seitenbezug der Bitte; das Video darin wird gebunden."""
+    fns = {fn.__name__: fn for fn in satz(bereich, bezug)}
+    werk = offenes_werk(bezug)
 
     def melden(eintrag: dict) -> None:
         api.angelegt(bitte, eintrag)
@@ -293,9 +303,18 @@ def werkzeuge(firma: str, bereich: str, bitte: str, quelle: str, api) -> list[Ca
             return _uebergeben_bauen(bereich, bitte, api, quelle)
         if n == MERKZETTEL_VORSCHLAGEN:
             return _merkzettel_bauen(bitte, api)
-        return gebunden(fns[n], firma, melden, vor_schreiben=vor_schreiben if n in SCHREIBEND else None)
+        return gebunden(fns[n], firma, melden, vor_schreiben=vor_schreiben if n in SCHREIBEND else None, werk=werk)
 
-    return [bauen(n) for n in namen(bereich, quelle)]
+    return [bauen(n) for n in namen(bereich, quelle, bezug)]
+
+
+def _bezug_lesen(roh: str) -> dict | None:
+    """MK_CHAT_BEZUG geprueft; None, wenn er unbrauchbar ist: dann fehlen nur die Werkzeuge fuer das Video."""
+    try:
+        return bezug_pruefen(json.loads(roh))
+    except (ValueError, RecursionError) as e:             # auch BezugFehler
+        log.warning("Seitenbezug unbrauchbar (%s), keine Werkzeuge fuer ein Video", type(e).__name__)
+        return None
 
 
 def _abbrechen(grund: str) -> None:
@@ -321,7 +340,8 @@ def main() -> None:
     basis, schluessel = os.environ.get("MARKETING_BILD_URL", "").strip(), os.environ.get("MARKETING_BILD_KEY", "")
     if not basis or not schluessel.strip():
         _abbrechen("es fehlt MARKETING_BILD_URL oder MARKETING_BILD_KEY")
-    liste = werkzeuge(firma, bereich, bitte, quelle, BittenApi(basis, schluessel.strip()))
+    liste = werkzeuge(firma, bereich, bitte, quelle, BittenApi(basis, schluessel.strip()),
+                      _bezug_lesen(angaben["MK_CHAT_BEZUG"]))
 
     from mcp.server.fastmcp import FastMCP
 
