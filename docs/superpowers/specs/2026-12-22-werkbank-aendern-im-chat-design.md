@@ -19,6 +19,9 @@ Heute kann der Chat die Werkbank nur lesen: Der Bereich `werkbank` hat keinen ei
    Human in the Loop quasi fertigstellen“.
 3. 22.12.: Dieser Entwurf entsteht in der Koordination und geht dann zum Bauen an eine eigene Sitzung.
 4. 08.12.: Marketing hat EIN Chatfenster; je Bereich gilt ein eigener Werkzeugsatz, gewählt nach der offenen Seite.
+5. 22.12., auf die Frage, ob im ersten Schritt nur die Wünsche in den Chat sollen und „Verbessern“ auf der Seite
+   bleibt (offener Punkt 1): „Ja-Knopf gleich mit“. Stufe 1 und das Ja in der Chatleiste werden also zusammen geplant
+   und gebaut; die Empfehlung, erst nur die Wünsche zu bauen, gilt nicht mehr.
 
 ## Festlegungen des Entwurfs (Vorschlag, vom Betreiber nicht ausdrücklich bestätigt)
 
@@ -101,6 +104,15 @@ Anti-Ziele:
 - Ein Entwurf trägt keinen Urheber: Ob ihn der Betreiber getippt oder der Chat eingetragen hat, ist nicht zu sehen.
 - Ein Wunsch darf auch nur das Bild betreffen; dann bleibt der Sprechtext Wort für Wort (`claw/video_texte.py`).
 
+- Für das Ja in der Chatleiste zeichnet sich ein Weg ohne Tabelle und ohne Migration ab (Vorschlag, im Plan zu
+  belegen): Das Vorhaben SIND die gespeicherten Wunsch-Entwürfe des offenen Videos. Der Server der Oberfläche liest
+  sie und baut daraus die Karte samt Frische-Stempel; der Klick schickt den Stempel zurück, der Server liest neu,
+  vergleicht und ruft erst dann `verbessern`. Das Modell legt kein Vorhaben an und kann das Ja nicht geben. Ablauf und
+  Löschregel für eine Tabelle entfallen. „Nur Ton neu“ ließe sich so nicht vorbereiten, weil es dafür keinen
+  gespeicherten Entwurf gibt.
+- `verbessern` nimmt immer ALLE Entwürfe des Videos, auch die auf der Seite getippten. Die Karte muss deshalb alle
+  nennen, nicht nur die aus dem Chat.
+
 ## Wege (erwogen)
 
 - A: Der Chat trägt Wunsch-Entwürfe ein, das Ja bleibt der Knopf „Verbessern“ auf der Seite. Kleinster Schritt, keine
@@ -176,7 +188,7 @@ Eigener Sprechtext, Aussprache, Stimme wechseln; Verlauf der Sprechtexte und Zur
 
 ## Offene Punkte für den Betreiber
 
-1. Reicht für den Anfang Stufe 1 (Wünsche im Chat sagen, „Verbessern“ auf der Seite drücken), oder soll das Ja
+1. (Beantwortet am 22.12., siehe Entscheidung 5.) Reicht für den Anfang Stufe 1 (Wünsche im Chat sagen, „Verbessern“ auf der Seite drücken), oder soll das Ja
    gleich in den Chat?
 2. Soll der Chat auch „Nur Ton neu“ vorbereiten dürfen? Das kann die bezahlte Stimme auslösen.
 3. Wie viel soll die Vorschau über Kosten sagen: nur „bezahlte Stimme, N Szenen“, oder auch den Tagesstand? Für den
