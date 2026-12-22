@@ -74,6 +74,20 @@ Schlagwort; ohne Schlagwort bleibt er leer bis auf den Grund. Die Avatar-Szene g
 **Rendern und Verbinden.** Das Einheitsformat der Clips richtet sich nach dem Format der Szene. Beim Verbinden
 bestimmt der erste Clip das Format; alle weiteren müssen dieselben Maße haben.
 
+**Clip-Szene (Vorlage `clipszene`, Nachtrag vom 22.12. auf Wunsch des Betreibers).** Ein Schritt zeigt ein kurzes
+Video im Vollformat, darüber wie bei der Bildszene Balken, Akzentstrich, Schlagwort und Unterzeile (beide optional;
+ohne beide nur das Video). Felder: `datei` (eine `.mp4` in einem freigegebenen Ordner, dieselben Wurzeln und dieselbe
+Einschränkung über `bild_ordner` wie bei den Bildern), `ab_s` (ab welcher Sekunde, 0 bis 600). Der Clip ist immer
+stumm; der Ton der Szene bleibt die Stimme. Vor dem Rendern bringt die Werkbank den Clip auf die Maße des Formats
+(Bild füllend, nie verzerrt), auf 30 Bilder je Sekunde und genau auf die Dauer des Schritts; ist er kürzer, bleibt
+das letzte Bild stehen. Die Clip-Szene gibt es in beiden Formaten.
+
+**Stilregeln (nach der Schlussprüfung geändert).** Die Regeln der Vollbild-Schritte liegen in einer eigenen Datei
+`vollbild.css`, die nur angehängt wird, wenn eine Szene einen solchen Schritt hat. `stil.css` und `erklaer.css`
+bleiben Byte für Byte wie vor diesem Bau, damit das HTML bestehender Szenen wörtlich gleich bleibt.
+
+**Textmodell.** Die Prüfung des Textmodells lehnt alle Vollbild-Vorlagen ab, bis die nächste Stufe sie öffnet.
+
 ## Dem Bauenden überlassen
 
 Schriftgrößen, Abstände und die genaue Lage im Hochformat innerhalb der sicheren Zone; die Werte der Dichte-Tabelle
@@ -82,4 +96,6 @@ für das Hochformat; Klassennamen im HTML, soweit dieser Entwurf sie nicht nennt
 ## Nächste Stufe (nicht Teil dieses Baus)
 
 Format am Auftrag wählen, das Textmodell die neuen Vorlagen einsetzen lassen, eine Bauanleitung (Skill) aus einem
-Vorbild an den Auftrag hängen, und eine Quelle für eigens erzeugte Bilder.
+Vorbild an den Auftrag hängen, und eine Quelle für eigens erzeugte Bilder und Clips. Dazu vor dem Öffnen des Formats am Auftrag: Übergangsclips
+im Hochformat, Umbruch der Stufenanzeige im Hochformat, eine Grenze für die Länge eines einzelnen Worts im Schlagwort,
+Anzeigenamen der neuen Vorlagen in der Oberfläche, größere Folien im Hochformat.

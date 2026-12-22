@@ -15,7 +15,7 @@
 - Arbeitsordner: der Git-Arbeitsbaum, in dem dieser Plan liegt (Zweig `cc/video-mischform`). Nichts außerhalb anfassen, nichts pushen, nichts zusammenführen.
 - Tests laufen so (aus der Wurzel des Arbeitsbaums): `PYTHONDONTWRITEBYTECODE=1 python -m pytest <pfade> -q -p no:cacheprovider --basetemp C:/Users/User/AppData/Local/Temp/pt-mischform`
 - Vor jeder Aufgabe und danach müssen diese vier Dateien grün sein: `spaces/marketing/claw/tests/test_video_slides.py`, `spaces/marketing/claw/tests/test_video_bild.py`, `spaces/marketing/workers/tests/test_video_rendern.py`, `spaces/marketing/workers/tests/test_video_zusammen.py` (Ausgangsstand: 106 bestanden, 3 übersprungen). Kein bestehender Test wird geändert oder gelöscht.
-- Ohne `format` in der Szene ist jede Ausgabe wie bisher: `komposition(...)` liefert für eine Szene ohne `format` und ohne die neuen Vorlagen byte-gleiches HTML wie vor der Änderung. `stil.css` und `erklaer.css` dürfen nur Regeln für die neuen Klassen (`t-bildszene`, `t-avatar` und was darin liegt) dazubekommen; bestehende Regeln bleiben unverändert.
+- Ohne `format` in der Szene ist jede Ausgabe wie bisher: `komposition(...)` liefert für eine Szene ohne `format` und ohne die neuen Vorlagen byte-gleiches HTML wie vor der Änderung. `stil.css` und `erklaer.css` bleiben byte-gleich (nach der Schlussprüfung geändert: die Regeln der neuen Klassen liegen in `vollbild.css`, die nur mit einem Vollbild-Schritt angehängt wird).
 - Das Repository ist öffentlich: keine Namen von Personen, Firmen, Marken oder Kunden in Code, Kommentaren, Tests und Commit-Nachrichten. Für den Menschen, der die Anlage betreibt, steht "Betreiber".
 - Stil des Hauses: deutsche Bezeichner und Docstrings wie im Bestand, Zeilen bis etwa 120 Zeichen, alle Texte im HTML durch `html.escape` (`_e`), keine Verläufe im CSS (flache Flächen), Schriften nur lokal.
 - TDD: erst der Test, der scheitert, dann der Code. Conventional Commits auf Deutsch (`feat(werkbank): ...`), ein Commit je Aufgabe genügt. Nur die eigenen Dateien einzeln mit `git add <pfad>` aufnehmen.
@@ -110,3 +110,11 @@
 - [ ] **Step 3: Umsetzen.** Die Figur im Schritt ist rund wie die Rahmenfigur, nur groß: Querformat etwa 620 px, links der Mitte, Schlagwort rechts daneben; Hochformat etwa 760 px, waagrecht mittig, in der Bildmitte, Schlagwort darüber in der sicheren Zone. Die Hüpf-Animation des Rahmens (`@keyframes tux` an `.erklaer .figur`) gilt für die Figur im Schritt nicht (`.figur.mitte { animation: none; }` auf dem Element selbst; das Wippen der inneren `.wippe` bleibt). `komposition` reicht `_inhalt` die Angabe, ob es eine Figur gibt.
 - [ ] **Step 4: Tests grün (alle Dateien dieses Plans).**
 - [ ] **Step 5: Commit** `feat(werkbank): Avatar-Szene mit großer Figur in der Bildmitte`.
+
+### Task 4: Vorlage `clipszene` (Nachtrag)
+
+Nach der Schlussprüfung auf Wunsch des Betreibers ergänzt; die Festlegungen stehen im Entwurf unter „Clip-Szene“.
+Dateien: `claw/video_slides.py`, `claw/video_bild.py` (`finden_clip`, `VORLAGEN_MIT_CLIP`), `workers/video_rendern.py`
+(`clip_argumente`, Vorbereitung in `szene_rendern`), `video_werkbank/vorlagen/clipszene.html`, `vollbild.css`,
+`hoch.css`, Tests in `claw/tests/test_video_clipszene.py` und Anhänge in den Testdateien von `video_bild`,
+`video_rendern` und `video_texte`.
