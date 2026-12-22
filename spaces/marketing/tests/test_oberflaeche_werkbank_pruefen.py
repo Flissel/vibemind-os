@@ -1669,7 +1669,7 @@ def test_notiert_skript_folgt_den_feldern():
     teil = teil[:teil.index("\n  }\n") + 4]
     assert "[data-notiert]" in teil and ".hidden =" in teil and "textGleich(" in teil and "defaultValue" in teil
     form = skript[skript.index("function formularAnschliessen"):skript.index("function einmalSenden")]
-    assert form.count("notiertZeigen(") >= 2
+    assert "notiertZeigen(" in form and form.count("nachziehen();") >= 3      # Laden, Eingabe, neuer Stand
 
 
 GESPEICHERT = '<span class="chip akzent" data-gespeichert>Wunsch gespeichert</span>'
@@ -1722,7 +1722,8 @@ def test_platz_fuer_einen_neu_gespeicherten_wunsch(c, a):
     """Neben jedem Wunschfeld, verborgen und leer: den Satz fuellt das Skript; ohne Skript ist nichts zu sehen."""
     t = _seite(c)
     platz = ('<p class="meta neu-gespeichert" data-neu-gespeichert="Neu gespeichert ist: „{wunsch}“. Speicherst du '
-             'deinen Text, ersetzt er das." hidden></p>')
+             'deinen Text, ersetzt er das." data-zurueckgenommen="Der gespeicherte Wunsch wurde zurückgenommen." '
+             'hidden></p>')
     assert t.count(platz) == len(re.findall(r'<textarea name="w-[0-9]+"', t)) > 0
     a.stand, a.gesendet = "erzeugt", True
     assert "data-neu-gespeichert" not in _seite(c)

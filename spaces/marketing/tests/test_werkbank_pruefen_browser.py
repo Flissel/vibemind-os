@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from spaces.marketing.api.oberflaeche import daten
+from spaces.marketing.api.oberflaeche import daten, werkbank_pruefen
 from spaces.marketing.tests import werkbank_probelauf as probelauf
 
 pytestmark = pytest.mark.browser
@@ -286,7 +286,6 @@ def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
     """Nichts in eine Szene, die sich geaendert hat (andere Marke), kein Wunsch ohne die Marke des gezeigten
     Entwurfs, kein Feld, das die Seite nicht anbietet, und nichts aus dem alten Format mit Urteilen (u-*)."""
     _oeffnen(seite, lauf["url"]["gemischt"])
-    from spaces.marketing.api.oberflaeche import werkbank_pruefen
     v2, v4, v6 = _marke(seite, 2), _marke(seite, 4), _marke(seite, 6)
     leer = werkbank_pruefen.text_marke("")
     alt = {"w-2": {"w": "ruhiger", "v": v2, "ws": leer},
@@ -307,9 +306,10 @@ def test_wiederherstellen_nur_was_die_seite_anbietet(lauf, seite):
     assert set(_gemerkt(seite, probelauf.GEMISCHT)) == {"w-2"}      # Veraltetes faellt beim Einsetzen heraus
 
 
-def test_wunsch_kommt_nur_zum_gezeigten_entwurf_zurueck(lauf, seite):
-    """Geleert oder getippt, dann speichert jemand anderes einen anderen Entwurf: nach dem Neuladen steht der neue
-    Entwurf im Feld, und der alte Eintrag ist aus dem Speicher (sonst loeschte das leere Feld den neuen Entwurf)."""
+def test_geleertes_faellt_bei_anderem_entwurf_heraus_getipptes_bleibt(lauf, seite):
+    """Dann speichert jemand anderes einen anderen Entwurf. Geleert: nach dem Neuladen steht der neue Entwurf im Feld,
+    und der alte Eintrag ist aus dem Speicher (sonst loeschte das leere Feld den neuen Entwurf). Getippt: der Text
+    kommt mit der Marke von damals zurueck, der neue Entwurf steht daneben."""
     g = probelauf.GEMISCHT
     _entwurf_setzen(lauf, g, 2, "etwas ruhiger")
     _oeffnen(seite, lauf["url"]["gemischt"])
@@ -322,10 +322,13 @@ def test_wunsch_kommt_nur_zum_gezeigten_entwurf_zurueck(lauf, seite):
     _entwurf_setzen(lauf, g, 4, "mit Nahaufnahme")
     _neu_laden(seite)
     assert seite.input_value("textarea[name='w-2']") == "lieber schneller"
-    assert seite.input_value("textarea[name='w-4']") == "mit Nahaufnahme"
+    assert seite.input_value("textarea[name='w-4']") == "mit Mehl auf dem Brett"
+    assert seite.input_value("[name='ws-4']") == werkbank_pruefen.text_marke("")
+    assert "„mit Nahaufnahme“" in seite.text_content("#szene-4 [data-neu-gespeichert]")
     assert seite.input_value("textarea[name='w-3']") == "wärmer erzählen"
     gemerkt = _gemerkt(seite, g)
-    assert "w-2" not in gemerkt and "w-4" not in gemerkt and gemerkt["w-3"]["w"] == "wärmer erzählen"
+    assert "w-2" not in gemerkt and gemerkt["w-4"]["w"] == "mit Mehl auf dem Brett"
+    assert gemerkt["w-3"]["w"] == "wärmer erzählen"
 
 
 def test_wunsch_bleibt_wenn_sich_nichts_geaendert_hat(lauf, seite):

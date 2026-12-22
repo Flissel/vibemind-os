@@ -42,6 +42,8 @@ TEXTE = {
         "fehler": "Das hat gerade nicht geklappt. Bitte die Seite neu laden.",
         "offen_w": "Auf der Seite steht noch ein Wunsch, der nicht gespeichert ist. Drück erst „Wünsche speichern“.",
         "offen_t": "Auf der Seite steht noch ein eigener Text. Drück dort „Verbessern“ oder nimm ihn zurück.",
+        "offen_chat": "Im Chat steht noch Text, der nicht abgeschickt ist. Schick ihn ab oder lösch ihn, dann geht es "
+                      "weiter.",
     },
     "en": {
         "titel": "Noted",
@@ -58,6 +60,7 @@ TEXTE = {
         "fehler": "That did not work just now. Please reload the page.",
         "offen_w": "There is an unsaved wish on the page. Press “Save wishes” first.",
         "offen_t": "There is a text of your own on the page. Press “Improve” there or undo it.",
+        "offen_chat": "There is text in the chat that has not been sent. Send it or delete it, then this continues.",
     },
 }
 # Antwort von pult_vorgemerkt_anwenden mit ok false -> Satz; leer: das Vorgemerkte wurde inzwischen zurueckgenommen
@@ -75,6 +78,7 @@ def karte_html(k: Kontext, aid: str) -> str:
             f'data-csrf="{e(huelle.csrf_marke())}" data-t-szene="{e(k.t(TEXTE, "szene"))}" '
             f'data-t-wunsch="{e(k.t(TEXTE, "wunsch"))}" data-t-fehler="{e(k.t(TEXTE, "fehler"))}" '
             f'data-t-w="{e(k.t(TEXTE, "offen_w"))}" data-t-t="{e(k.t(TEXTE, "offen_t"))}" '
+            f'data-t-c="{e(k.t(TEXTE, "offen_chat"))}" data-t-geaendert="{e(k.t(TEXTE, "geaendert"))}" '
             f'aria-labelledby="mk-karte-titel" hidden>'
             f'<h2 id="mk-karte-titel">{e(k.t(TEXTE, "titel"))}</h2><ul class="karte-zeilen"></ul>'
             '<p class="karte-kosten"></p><p class="karte-grenze" hidden></p>'

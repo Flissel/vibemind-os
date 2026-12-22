@@ -149,6 +149,7 @@ TEXTE = {
         # Marke einer noch nicht geschickten Eingabe im Kopf der Szene (Brief 8b)
         "notiert": "Wunsch notiert", "gespeichert": "Wunsch gespeichert",
         "neu_gespeichert": "Neu gespeichert ist: „{wunsch}“. Speicherst du deinen Text, ersetzt er das.",
+        "zurueckgenommen": "Der gespeicherte Wunsch wurde zurückgenommen.",
     },
     "en": {
         "hinweis": "Watch the video, read the texts and write down a wish per scene. “Improve” rebuilds the scenes "
@@ -241,6 +242,7 @@ TEXTE = {
         "kasten_kopf": "Scene {nr} of {n} · {von}–{bis}", "kasten_kopf_ab": "Scene {nr} of {n} · from {von}",
         "notiert": "Wish noted", "gespeichert": "Wish saved",
         "neu_gespeichert": "Now saved: “{wunsch}”. Saving your text replaces it.",
+        "zurueckgenommen": "The saved wish was withdrawn.",
     },
 }
 
@@ -719,7 +721,8 @@ def _wunsch_html(k: Kontext, s: dict) -> str:
     verborgene Platz, an dem das Skript einen inzwischen gespeicherten Wunsch zeigt, statt Getipptes zu ersetzen."""
     return (f'<label class="wunsch">{e(k.t(TEXTE, "wunsch_feld", n=WUNSCH_MAX))} <textarea name="w-{s["nr"]}" '
             f'maxlength="{WUNSCH_MAX}" rows="2">{e(str(s.get("wunsch_entwurf") or ""))}</textarea></label>'
-            f'<p class="meta neu-gespeichert" data-neu-gespeichert="{e(k.t(TEXTE, "neu_gespeichert"))}" hidden></p>')
+            f'<p class="meta neu-gespeichert" data-neu-gespeichert="{e(k.t(TEXTE, "neu_gespeichert"))}" '
+            f'data-zurueckgenommen="{e(k.t(TEXTE, "zurueckgenommen"))}" hidden></p>')
 
 
 def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, offen: bool,

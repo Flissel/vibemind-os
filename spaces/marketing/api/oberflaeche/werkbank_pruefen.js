@@ -80,15 +80,15 @@
   }
 
   // Nur was vom Anfangswert abweicht, je Feld mit der Marke der Szene, die die Seite zeigte; ein Wunsch dazu mit
-  // der Marke des Entwurfs, den die Seite dabei zeigte.
+  // dem Entwurf, den die Seite dabei zeigte, und dessen Marke.
   function eingabenSammeln(form) {
     const gemerkt = {};
     textfelder(form).forEach((feld) => {
       const teile = FELD.exec(feld.name);
       if (!teile || feld.value === feld.defaultValue) return;
       const v = marke(form, teile[2]);
-      gemerkt[feld.name] = teile[1] === "w" ? { w: feld.value, v, ws: wunschMarke(form, teile[2]) }
-        : { w: feld.value, v };
+      gemerkt[feld.name] = teile[1] === "w"
+        ? { w: feld.value, v, ws: wunschMarke(form, teile[2]), d: feld.defaultValue } : { w: feld.value, v };
     });
     return gemerkt;
   }
@@ -110,21 +110,31 @@
     }
   }
 
-  // Nie in eine Szene, die sich seitdem geaendert hat (andere Marke: neue Fassung, neuer Clip). Ein Wunsch nur, wenn
-  // die Seite noch denselben gespeicherten Entwurf zeigt wie beim Merken: sonst loeschte ein gemerktes leeres Feld
-  // einen Entwurf, den niemand gesehen hat. Was nicht passt, faellt beim anschliessenden Speichern aus dem Speicher.
+  // Nie in eine Szene, die sich seitdem geaendert hat (andere Marke: neue Fassung, neuer Clip). Ist inzwischen ein
+  // anderer Entwurf gespeichert, faellt ein geleertes Feld heraus: es loeschte einen Entwurf, den niemand gesehen hat.
+  // Getipptes kommt zurueck, mit dem Entwurf und der Marke von damals. Was die Seite jetzt zeigte, ist dann der neue
+  // Stand der Szene: Rueckgabe wie wb-entwuerfe ([{nr, wunsch, marke}]). Was nicht passt, faellt beim anschliessenden
+  // Speichern aus dem Speicher.
   function einsetzen(form, gemerkt) {
+    const ueberholt = [];
     Object.keys(gemerkt).forEach((name) => {
       const teile = FELD.exec(name);
       const eintrag = gemerkt[name];
       if (!teile || !eintrag || typeof eintrag.w !== "string" || eintrag.v !== marke(form, teile[2])) return;
-      if (teile[1] === "w" && (typeof eintrag.ws !== "string" || eintrag.ws !== wunschMarke(form, teile[2]))) return;
       const feld = textfelder(form).find((t) => t.name === name);
-      if (!feld) return;
+      const jetzt = wunschMarke(form, teile[2]);
+      if (!feld || (teile[1] === "w" && (typeof eintrag.ws !== "string" || jetzt === null))) return;
+      if (teile[1] === "w" && eintrag.ws !== jetzt) {
+        if (!eintrag.w.trim() || textGleich(eintrag.w, feld.defaultValue)) return;
+        ueberholt.push({ nr: teile[2], wunsch: feld.defaultValue, marke: jetzt });
+        if (typeof eintrag.d === "string") feld.defaultValue = eintrag.d;
+        form.elements.namedItem("ws-" + teile[2]).value = eintrag.ws;
+      }
       feld.value = eintrag.w;
       const huelle = feld.closest("details");
       if (huelle && teile[1] === "t" && !textGleich(feld.value, feld.defaultValue)) huelle.open = true;
     });
+    return ueberholt;
   }
 
   // Marke "Wunsch notiert" (Brief 8b) im Kopf jeder Szene: zu sehen, solange ihr Wunsch oder ihr eigener Text vom
@@ -150,9 +160,14 @@
     document.dispatchEvent(new CustomEvent("wb-ungespeichert"));
   }
 
+  function zuSehen(teil) {
+    return Boolean(teil && teil.getClientRects().length);
+  }
+
   // Der jetzt gespeicherte Wunsch einer Szene ({nr, wunsch, marke} aus karte.json). In ein unberuehrtes Feld kommt er
-  // samt seiner Marke hinein. Steht dort Getipptes oder gerade die Schreibmarke, bleiben Feld und Marke, und er steht
-  // daneben: Verbessern lehnt so weiter ab, was das Feld nicht zeigt.
+  // samt seiner Marke hinein, aber erst, wenn er dabei zu sehen ist: im Feld selbst oder in der ausgeklappten Karte.
+  // Bis dahin lehnt Verbessern ihn als ungesehen ab. Steht im Feld Getipptes oder gerade die Schreibmarke, bleiben Feld
+  // und Marke, und der neue Stand steht daneben.
   function entwurfZeigen(wurzel, form, eintrag) {
     const feld = textfelder(form).find((t) => t.name === "w-" + eintrag.nr);
     const gezeigt = form.elements.namedItem("ws-" + eintrag.nr);
@@ -162,12 +177,14 @@
     const daneben = feld.closest("label").parentNode.querySelector("[data-neu-gespeichert]");
     let hinweis = "";
     if (eintrag.marke !== gezeigt.value) {
-      if (textGleich(feld.value, feld.defaultValue) && document.activeElement !== feld) {
+      if (!textGleich(feld.value, feld.defaultValue) || document.activeElement === feld) {
+        // Ersatz als Funktion: ein "$" im Wunsch ist sonst ein Zeichen von replace
+        hinweis = eintrag.wunsch ? daneben.dataset.neuGespeichert.replace("{wunsch}", () => eintrag.wunsch)
+          : daneben.dataset.zurueckgenommen;
+      } else if (!eintrag.wunsch || zuSehen(feld) || zuSehen(document.querySelector(".chat-karte"))) {
         feld.defaultValue = eintrag.wunsch;
         feld.value = eintrag.wunsch;
         gezeigt.value = eintrag.marke;
-      } else if (eintrag.wunsch) {          // Ersatz als Funktion: ein "$" im Wunsch ist sonst ein Zeichen von replace
-        hinweis = daneben.dataset.neuGespeichert.replace("{wunsch}", () => eintrag.wunsch);
       }
     }
     if (daneben.textContent !== hinweis) daneben.textContent = hinweis;
@@ -179,9 +196,10 @@
     if (!form) return;
     const schluessel = SPEICHER + wurzel.dataset.aid;
     const meldung = new URLSearchParams(window.location.search).get("m");
+    let entwuerfe = [];                     // der zuletzt gelesene Stand: gilt weiter, wenn ein Feld frei wird
     // Nur das gelungene Verbessern leert, und nur einmal beim Ankommen: danach verschwinden m/n/s aus der Adresse
     // (Hash und andere Angaben bleiben), damit Neuladen oder Zurueck neue Eingaben nicht wieder loescht. Nach
-    // "Wuensche speichern" zeigt die Seite die Entwuerfe selbst (andere Marke: sie fallen aus dem Speicher); ein
+    // "Wuensche speichern" zeigt die Seite die Entwuerfe selbst (gleicher Text: sie fallen aus dem Speicher); ein
     // eigener Text bleibt gemerkt, er zaehlt erst mit Verbessern.
     if (meldung === "verbessern") {
       try { sessionStorage.removeItem(schluessel); } catch (_) { /* nichts zu leeren */ }
@@ -191,22 +209,20 @@
         history.replaceState(history.state, "", adresse.pathname + adresse.search + adresse.hash);
       } catch (_) { /* Adresse bleibt, nur Neuladen leert dann noch einmal */ }
     } else {
-      einsetzen(form, lesen(schluessel));
-      speichern(schluessel, form);          // nur behalten, was eingesetzt wurde: Veraltetes faellt heraus
+      entwuerfe = einsetzen(form, lesen(schluessel));
     }
-    let entwuerfe = [];                     // der zuletzt gelesene Stand: gilt weiter, wenn ein Feld frei wird
     const nachziehen = () => {
       entwuerfe.forEach((eintrag) => entwurfZeigen(wurzel, form, eintrag));
       speichern(schluessel, form);
       notiertZeigen(wurzel, form);
       ungespeichertMelden(wurzel, form);
     };
-    notiertZeigen(wurzel, form);
-    ungespeichertMelden(wurzel, form);
+    nachziehen();                           // merkt nur, was eingesetzt wurde: Veraltetes faellt heraus
     // An der Wurzel, nicht am Formular: Felder im Kasten stehen ausserhalb des Formulars, ihre Ereignisse steigen
     // nur bis zur Wurzel auf
     const aenderung = (ereignis) => { if (ereignis.target && ereignis.target.form === form) nachziehen(); };
     ["change", "input", "focusout"].forEach((art) => wurzel.addEventListener(art, aenderung));
+    wurzel.addEventListener("wb-kasten", nachziehen);       // eine andere Szene ist zu sehen
     document.addEventListener("wb-entwuerfe", (ereignis) => {
       entwuerfe = Array.isArray(ereignis.detail) ? ereignis.detail.filter(Boolean) : [];
       nachziehen();
@@ -286,6 +302,7 @@
         kasten.hidden = false;
         wurzel.classList.add("kasten-an");
       }
+      wurzel.dispatchEvent(new CustomEvent("wb-kasten"));
     }
 
     // Solange der Fokus im Kasten liegt (Tippen in einem Feld, ein Knopf), wechselt er nicht von selbst

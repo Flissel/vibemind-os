@@ -91,10 +91,12 @@ def test_karte_nur_auf_der_pruefseite_eines_offenen_videos(c, k):
     assert t.status_code == 200 and "chat-karte" not in t.text
 
 
-def test_stil_karte_rollt_in_sich_und_das_chatfenster_weicht():
+def test_stil_nur_die_zeilen_rollen_und_das_chatfenster_weicht():
     stil = huelle.STIL
     regel = re.search(r"(?m)^\.chat-karte \{([^}]*)\}", stil).group(1)
-    assert "max-height: 40vh" in regel and "overflow-y: auto" in regel
+    assert "max-height: max(40vh, " in regel and "flex-direction: column" in regel
+    zeilen = re.search(r"(?m)^\.chat-karte \.karte-zeilen \{([^}]*)\}", stil).group(1)
+    assert "overflow-y: auto" in zeilen and "flex: 0 1 auto" in zeilen
     assert ".chat-karte[hidden], .mit-chat.zu .chat-karte { display: none; }" in stil
 
 
@@ -105,11 +107,14 @@ def test_saetze_des_skripts_stehen_im_geruest(c, k):
             'Drück erst „Wünsche speichern“."') in tag
     assert 'data-t-t="Auf der Seite steht noch ein eigener Text. Drück dort „Verbessern“ oder nimm ihn zurück."' in tag
     assert 'data-t-wunsch="„{wunsch}“"' in tag
+    assert 'data-t-geaendert="Inzwischen hat sich etwas geändert. Bitte sieh die Karte noch einmal an."' in tag
+    assert 'data-t-c="Im Chat steht noch Text, der nicht abgeschickt ist.' in tag
     en = c.get(SEITE, headers=EN).text
     tag = _karte_tag(en)
     assert 'data-t-w="There is an unsaved wish on the page. Press “Save wishes” first."' in tag
     assert 'data-t-t="There is a text of your own on the page. Press “Improve” there or undo it."' in tag
-    assert "Now saved: “{wunsch}”. Saving your text replaces it." in en
+    assert 'data-t-c="There is text in the chat that has not been sent.' in tag
+    assert "Now saved: “{wunsch}”. Saving your text replaces it." in en and "The saved wish was withdrawn." in en
 
 
 def test_skript_der_karte_nur_mit_karte(c, k):

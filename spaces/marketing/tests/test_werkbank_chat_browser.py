@@ -8,7 +8,8 @@ WELCHE KAPUTTE FASSUNG FAENGT DAS?
 Ein Feld, das getippten Text ueberschreibt oder waehrend des Tippens gefuellt wird; ein Ja, das ungespeicherten Text
 verliert, doppelt anwendet, nach einem Fehler gesperrt bleibt oder aus der Oberflaeche hinausfuehrt; eine alte Antwort,
 die eine neuere ueberschreibt; HTML aus einem Wunsch; eine Szene im Bezug, die niemand angesehen hat; ein getipptes Ja,
-das etwas ausloest.
+das etwas ausloest; Getipptes, das ein Neuladen verschluckt; ein Wunsch, den Verbessern anwendet, obwohl er nirgends zu
+sehen war; ein Ja, das einem Stand gilt, der erst unter dem Finger erschien; ein Knopf, der aus der Karte rollt.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from spaces.marketing.chat import bereiche
 from spaces.marketing.claw import chat_werkzeuge
 from spaces.marketing.tests import werkbank_probelauf as probelauf
 from spaces.marketing.tests.test_werkbank_pruefen_browser import (  # noqa: F401 (Fixtures lauf, seite)
-    _KASTEN, _gemerkt, _oeffnen, _probe_szene, _warte, lauf, seite)
+    _KASTEN, _entwurf_setzen, _gemerkt, _oeffnen, _probe_szene, _warte, lauf, seite)
 
 pytestmark = pytest.mark.browser
 
@@ -32,6 +33,8 @@ KARTE, JA, MELDUNG = ".chat-karte", ".chat-karte .karte-ja", ".chat-karte .karte
 SPERRE_W = "Auf der Seite steht noch ein Wunsch, der nicht gespeichert ist. Drück erst „Wünsche speichern“."
 SPERRE_T = "Auf der Seite steht noch ein eigener Text. Drück dort „Verbessern“ oder nimm ihn zurück."
 GEAENDERT = "Inzwischen hat sich etwas geändert. Bitte sieh die Karte noch einmal an."
+ZURUECK = "Der gespeicherte Wunsch wurde zurückgenommen."
+CHAT_OFFEN = "Im Chat steht noch Text, der nicht abgeschickt ist. Schick ihn ab oder lösch ihn, dann geht es weiter."
 FEHLER = "Das hat gerade nicht geklappt. Bitte die Seite neu laden."
 
 
@@ -83,6 +86,21 @@ def _meldung(page, satz: str) -> None:
         page.wait_for_timeout(40)
 
 
+def _bereit(page) -> None:
+    """Das Ja nimmt Klicks an: nicht gesperrt und nicht in der kurzen Ruhe nach einem neuen Inhalt."""
+    _warte(page, f"(() => {{ const k = document.querySelector('{JA}');"
+                 " return !k.disabled && !k.hasAttribute('aria-disabled'); })()")
+
+
+def _ja(page) -> None:
+    _bereit(page)
+    page.click(JA)
+
+
+def _klappe(page) -> None:
+    page.click(".chat-klappe")
+
+
 def _schreiben(lauf, page, satz: str) -> dict:  # noqa: F811
     """Einen Satz in den Chat tippen und absenden -> die angelegte Bitte."""
     bitten = lauf["app"].state.probe.bitten
@@ -106,6 +124,13 @@ def _posts(page) -> list[str]:
 def _verdeckt(page, name: str) -> str:
     """Wert eines versteckten Felds der Seite (ws-2 ...)."""
     return page.input_value(f"[name='{name}']")
+
+
+def _gehalten(page, gehalten: list) -> None:
+    ende = time.monotonic() + 10
+    while not gehalten:
+        assert time.monotonic() < ende, "die Karte liest nicht neu"
+        page.wait_for_timeout(40)
 
 
 def _antwortet(ziel, route) -> None:
@@ -143,7 +168,8 @@ def test_probelauf_wunsch_ueber_das_werkzeug_fuellt_das_feld(lauf, seite, chat, 
     _karte_da(seite, "„kürzer“")
     assert seite.text_content(".karte-zeilen strong") == "Szene 2 · Füttern"
     assert seite.text_content(".karte-kosten") == "1 Szene wird neu gesprochen, das kann Geld kosten."
-    assert seite.is_enabled(JA) and seite.text_content(MELDUNG) == ""
+    _bereit(seite)
+    assert seite.text_content(MELDUNG) == ""
     feld = "#wb-kasten textarea[name='w-2']"
     assert seite.input_value(feld) == "kürzer"
     assert _verdeckt(seite, "ws-2") == werkbank_pruefen.text_marke("kürzer")
@@ -232,7 +258,8 @@ def test_getippter_text_bleibt_hinweis_und_ja_gesperrt(lauf, seite, chat):  # no
     seite.evaluate("document.activeElement.blur()")
     _warte(seite, f"document.querySelector(\"{feld}\").value === 'aus dem Chat'")
     assert _verdeckt(seite, "ws-1") == werkbank_pruefen.text_marke("aus dem Chat") and seite.is_hidden(hinweis)
-    assert seite.is_enabled(JA) and seite.text_content(MELDUNG) == ""
+    _bereit(seite)
+    assert seite.text_content(MELDUNG) == ""
 
 
 def test_feld_mit_fokus_wird_nicht_unter_der_hand_gefuellt(lauf, seite, chat):  # noqa: F811
@@ -268,7 +295,8 @@ def test_eigener_text_sperrt_das_ja(lauf, seite, chat):  # noqa: F811
     seite.fill(feld, alt)
     assert seite.is_disabled(JA) and seite.text_content(MELDUNG) == SPERRE_W
     seite.fill("#wb-kasten textarea[name='w-1']", "")
-    assert seite.is_enabled(JA) and seite.text_content(MELDUNG) == ""
+    _bereit(seite)
+    assert seite.text_content(MELDUNG) == ""
 
 
 def test_nach_dem_speichern_ist_das_ja_frei(lauf, seite, chat):  # noqa: F811
@@ -280,7 +308,89 @@ def test_nach_dem_speichern_ist_das_ja_frei(lauf, seite, chat):  # noqa: F811
     with seite.expect_navigation():
         seite.click("button[formaction$='/wuensche']")
     _karte_da(seite, "„heller“", "„kürzer“")
-    assert seite.is_enabled(JA) and seite.text_content(MELDUNG) == ""
+    _bereit(seite)
+    assert seite.text_content(MELDUNG) == ""
+
+
+@pytest.mark.parametrize("weg", ["neu_laden", "ton_neu"])
+def test_getipptes_uebersteht_neuladen_und_kleines_formular(lauf, seite, chat, weg):  # noqa: F811
+    """Der Chat hat inzwischen einen anderen Wunsch gespeichert: der getippte kommt mit der alten Marke zurueck, der
+    gespeicherte steht wieder daneben, das Ja bleibt gesperrt."""
+    _oeffnen(seite, lauf["url"]["fertig"])
+    feld, hinweis = "textarea[name='w-1']", "#wb-kasten [data-neu-gespeichert]"
+    alt = _verdeckt(seite, "ws-1")
+    seite.fill(feld, "mein eigener Wunsch")
+    _wunsch(chat, 1, "aus dem Chat")
+    _neuer_stand(seite)
+    seite.wait_for_selector(hinweis, state="visible")
+    if weg == "ton_neu":
+        seite.click("button.sprung[data-nr='3']")
+    with seite.expect_navigation():
+        if weg == "ton_neu":
+            seite.click("#wb-kasten button[form='wb-ton-3']")
+        else:
+            seite.reload()
+    _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
+    _karte_da(seite, "„aus dem Chat“")
+    assert seite.input_value(feld) == "mein eigener Wunsch" and _verdeckt(seite, "ws-1") == alt
+    assert seite.is_disabled(JA) and seite.text_content(MELDUNG) == SPERRE_W
+    assert _gemerkt(seite, F)["w-1"]["w"] == "mein eigener Wunsch"
+    hinweis = "#wb-kasten [data-neu-gespeichert], #szene-1 [data-neu-gespeichert]"      # nach Ton neu ohne Kasten
+    seite.wait_for_selector(hinweis, state="visible")
+    assert "„aus dem Chat“" in seite.text_content(hinweis)
+    seite.fill(feld, "")                                      # zurueckgenommen, wie ohne Neuladen
+    seite.evaluate("document.activeElement.blur()")
+    _warte(seite, f"document.querySelector(\"{feld}\").value === 'aus dem Chat'")
+    assert seite.is_hidden(hinweis) and seite.text_content(MELDUNG) == "" and not _gemerkt(seite, F)
+
+
+def test_zurueckgenommen_neben_getipptem_sagt_es(lauf, seite, chat):  # noqa: F811
+    _wunsch(chat, 1, "ruhiger")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    feld, hinweis = "#wb-kasten textarea[name='w-1']", "#wb-kasten [data-neu-gespeichert]"
+    seite.fill(feld, "ruhiger und wärmer")
+    assert chat("video_wunsch_eintragen", szenen=[1], wunsch="", ersetzen=True, bisher="ruhiger")["ok"] is True
+    _neuer_stand(seite)
+    seite.wait_for_selector(hinweis, state="visible")
+    assert seite.text_content(hinweis) == ZURUECK and seite.input_value(feld) == "ruhiger und wärmer"
+
+
+# --- Bestaetigt wird nur, was zu sehen war --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("nachholen", ["szene", "chat"])
+def test_unsichtbarer_wunsch_wird_nicht_als_gesehen_bestaetigt(lauf, seite, chat, nachholen):  # noqa: F811
+    """Chat eingeklappt, die Szene nicht im Kasten: Feld und Marke warten, Verbessern lehnt ab. Kommt die Szene in den
+    Kasten oder klappt der Chat auf, wird nachgeholt."""
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _klappe(seite)
+    assert seite.is_hidden(KARTE)
+    leer = werkbank_pruefen.text_marke("")
+    _wunsch(chat, 4, "aus dem Chat")
+    _neuer_stand(seite)
+    seite.wait_for_selector("#szene-4 [data-gespeichert]", state="visible")
+    assert seite.get_by_text("aus dem Chat").locator("visible=true").count() == 0
+    assert _verdeckt(seite, "ws-4") == leer and seite.input_value("textarea[name='w-4']") == ""
+    with seite.expect_navigation():
+        seite.click("button[value='verbessern']")
+    assert "In Szene 4 ist inzwischen ein anderer Wunsch gespeichert." in seite.content()
+    assert "aus dem Chat" in seite.content() and _probe_szene(lauf, F, 4)["stand"] == "fertig"
+    _entwurf_setzen(lauf, F, 4, None)
+    _oeffnen(seite, lauf["url"]["fertig"])
+    assert seite.is_hidden(KARTE)                             # eingeklappt bleibt eingeklappt (Cookie)
+    _wunsch(chat, 4, "neu aus dem Chat")
+    _neuer_stand(seite)
+    seite.wait_for_selector("#szene-4 [data-gespeichert]", state="visible")
+    assert _verdeckt(seite, "ws-4") == leer
+    if nachholen == "szene":
+        seite.click("button.sprung[data-nr='4']")
+    else:
+        _klappe(seite)
+        _karte_da(seite, "„neu aus dem Chat“")
+    _warte(seite, "document.querySelector(\"[name='w-4']\").value === 'neu aus dem Chat'")
+    assert _verdeckt(seite, "ws-4") == werkbank_pruefen.text_marke("neu aus dem Chat")
+    with seite.expect_navigation():
+        seite.click("button[value='verbessern']")
+    assert "1 Szene wird neu gebaut." in seite.content()
 
 
 # --- Das Ja ---------------------------------------------------------------------------------------------------------
@@ -292,7 +402,7 @@ def test_ja_wendet_an_und_seite_meldet_die_zahl(lauf, seite, chat):  # noqa: F81
     _karte_da(seite, "„kürzer“", "Nur Ton neu")
     assert seite.text_content(".karte-kosten") == "2 Szenen werden neu gesprochen, das kann Geld kosten."
     with seite.expect_navigation():
-        seite.click(JA)
+        _ja(seite)
     _warte(seite, "document.querySelector('.pruefen').dataset.bereit")
     assert "2 Szenen werden neu gebaut." in seite.content() and seite.url == lauf["url"]["fertig"]
     assert _probe_szene(lauf, F, 2)["stand"] == "geplant" and _probe_szene(lauf, F, 2)["wunsch"] == "kürzer"
@@ -305,6 +415,7 @@ def test_doppelklick_wendet_einmal_an(lauf, seite, chat, monkeypatch):  # noqa: 
     _oeffnen(seite, lauf["url"]["fertig"])
     _karte_da(seite, "„kürzer“")
     gerufen, posts = _langsam(monkeypatch), _posts(seite)
+    _bereit(seite)
     with seite.expect_navigation():
         seite.dblclick(JA)
         assert seite.is_disabled(JA)
@@ -320,18 +431,156 @@ def test_zweites_fenster_bekommt_den_neuen_stand(lauf, seite, chat):  # noqa: F8
     _oeffnen(seite, lauf["url"]["fertig"])
     _karte_da(seite, "„kürzer“")
     _wunsch(chat, 4, "heller")
-    seite.click(JA)
+    _ja(seite)
     _meldung(seite, GEAENDERT)
     _karte_da(seite, "„kürzer“", "„heller“")
     assert seite.text_content(MELDUNG) == GEAENDERT and _probe_szene(lauf, F, 2)["stand"] == "fertig"
-    assert seite.input_value("textarea[name='w-4']") == "heller" and seite.is_enabled(JA)
+    assert seite.input_value("textarea[name='w-4']") == "heller"
     _wunsch(chat, 3, "wärmer")
     seite.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     _karte_da(seite, "„kürzer“", "„wärmer“", "„heller“")
     assert seite.text_content(MELDUNG) == ""                  # die Karte ist wieder eine andere: der Satz ist erledigt
     with seite.expect_navigation():
-        seite.click(JA)
+        _ja(seite)
     assert "3 Szenen werden neu gebaut." in seite.content()
+
+
+@pytest.mark.parametrize("womit", ["maus", "taste"])
+def test_neuer_stand_zwischen_druecken_und_loslassen(lauf, seite, chat, womit):  # noqa: F811
+    """Das Ja gilt dem Stand beim Druecken. Wechselt er bis zum Loslassen, geht nichts hinaus, auch wenn die kurze
+    Ruhe danach schon vorbei ist."""
+    _wunsch(chat, 2, "kürzer")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _karte_da(seite, "„kürzer“")
+    _bereit(seite)
+    posts = _posts(seite)
+    if womit == "maus":
+        seite.hover(JA)
+        seite.mouse.down()
+    else:
+        seite.focus(JA)
+        seite.keyboard.down("Space")
+    _wunsch(chat, 2, "x")
+    _neuer_stand(seite)
+    _karte_da(seite, "„kürzer\nx“")
+    _bereit(seite)
+    if womit == "maus":
+        seite.hover(JA)
+        seite.mouse.up()
+    else:
+        seite.keyboard.up("Space")
+    _meldung(seite, GEAENDERT)
+    assert not posts and _probe_szene(lauf, F, 2)["stand"] == "fertig"
+    with seite.expect_navigation():                           # noch einmal, jetzt mit dem gesehenen Stand
+        _ja(seite)
+    assert _probe_szene(lauf, F, 2)["wunsch"] == "kürzer\nx"
+
+
+def test_kurze_ruhe_nach_neuem_inhalt(lauf, seite, chat):  # noqa: F811
+    """Gleich nach einem Wechsel zaehlt kein Klick, auch keiner, der in der Ruhe gedrueckt und danach losgelassen wird.
+    Ohne Wechsel des Inhalts gibt es keine Ruhe. Ein Klick ohne Druecken (Vorlesehilfe) geht danach."""
+    _wunsch(chat, 2, "kürzer")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _karte_da(seite, "„kürzer“")
+    _bereit(seite)
+    posts = _posts(seite)
+    with seite.expect_response(lambda r: r.url.endswith("/karte.json")):
+        _neuer_stand(seite)
+    seite.evaluate("new Promise((f) => setTimeout(f, 0))")
+    assert seite.get_attribute(JA, "aria-disabled") is None
+    seite.evaluate(f"""() => {{
+        window.inDerRuhe = 0;
+        const knopf = document.querySelector('{JA}');
+        new MutationObserver(() => {{
+          if (knopf.getAttribute('aria-disabled') === 'true' && !window.inDerRuhe) {{
+            window.inDerRuhe = 1; knopf.click();
+            knopf.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true }}));
+          }}
+        }}).observe(knopf, {{ attributes: true }});
+    }}""")
+    _wunsch(chat, 4, "heller")
+    _neuer_stand(seite)
+    _meldung(seite, GEAENDERT)
+    _bereit(seite)
+    seite.evaluate(f"document.querySelector('{JA}').click()")  # gehoert zum Druecken in der Ruhe
+    seite.evaluate("new Promise((f) => setTimeout(f, 0))")
+    assert not posts and seite.evaluate("window.inDerRuhe") == 1 and seite.text_content(MELDUNG) == GEAENDERT
+    with seite.expect_navigation():
+        seite.evaluate(f"document.querySelector('{JA}').click()")
+    assert "2 Szenen werden neu gebaut." in seite.content()
+
+
+def test_vor_dem_ja_begonnenes_lesen_loescht_den_satz_nicht(lauf, seite, chat):  # noqa: F811
+    _wunsch(chat, 2, "kürzer")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _karte_da(seite, "„kürzer“")
+    _bereit(seite)
+    _wunsch(chat, 4, "heller")
+    gehalten = []
+
+    def weiche(route):                                        # das erste Lesen haengt, die uebrigen fallen aus
+        gehalten.append((route, route.fetch())) if not gehalten else route.abort()
+    seite.route("**/karte.json", weiche)
+    _neuer_stand(seite)
+    _gehalten(seite, gehalten)
+    with seite.expect_event("requestfailed", lambda r: r.url.endswith("/karte.json")):
+        seite.click(JA)
+        _meldung(seite, GEAENDERT)
+    gehalten[0][0].fulfill(response=gehalten[0][1])
+    _karte_da(seite, "„kürzer“", "„heller“")
+    assert seite.text_content(MELDUNG) == GEAENDERT
+
+
+@pytest.mark.parametrize("weg", ["loeschen", "abschicken"])
+def test_ungesendeter_chattext_haelt_den_seitenwechsel_auf(lauf, seite, chat, weg):  # noqa: F811
+    _wunsch(chat, 2, "kürzer")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _karte_da(seite, "„kürzer“")
+    seite.fill("vm-chat textarea", "und Szene 3")
+    with seite.expect_response(lambda r: r.url.endswith("/karte/ja")) as antwort:
+        _ja(seite)                                            # der Text sperrt das Ja nicht
+    assert antwort.value.status == 200
+    _meldung(seite, CHAT_OFFEN)
+    assert seite.input_value("vm-chat textarea") == "und Szene 3" and "m=verbessern" not in seite.url
+    with seite.expect_navigation():
+        if weg == "loeschen":
+            seite.fill("vm-chat textarea", "")
+        else:
+            seite.press("vm-chat textarea", "Enter")
+    assert "1 Szene wird neu gebaut." in seite.content()
+    assert [b["nachricht"] for b in lauf["app"].state.probe.bitten] == (["und Szene 3"] if weg == "abschicken" else [])
+
+
+@pytest.mark.parametrize("breite,hoehe", [(390, 844), (1400, 900), (844, 390)])
+def test_nur_die_zeilen_rollen(lauf, seite, chat, monkeypatch, breite, hoehe):  # noqa: F811
+    """Zwoelf Szenen, Tagesgrenze und Sperrsatz: Titel, Saetze und Ja bleiben in der Karte zu sehen, die Zeilen rollen.
+    Hoechstens 40vh, solange der feste Teil hineinpasst."""
+    echt = daten.werk_vorgemerkt
+
+    def zwoelf(*werte):
+        d = echt(*werte)
+        return {**d, "szenen": [{"nr": n, "kurz": f"Teil {n}", "wunsch": "kürzer, direkter anfangen", "ton": False}
+                                for n in range(1, 13)]}
+    seite.set_viewport_size({"width": breite, "height": hoehe})
+    _oeffnen(seite, lauf["url"]["fertig"])
+    monkeypatch.setattr(daten, "werk_vorgemerkt", zwoelf)
+    monkeypatch.setattr(werkbank_pruefen, "tagesgrenze_heute", lambda werk: 1)
+    _neuer_stand(seite)
+    _karte_da(seite, *["„kürzer, direkter anfangen“"] * 12)
+    seite.fill("textarea[name='w-1']", "heller")
+    _meldung(seite, SPERRE_W)
+    mass = seite.evaluate("""() => {
+      const karte = document.querySelector('.chat-karte'), k = karte.getBoundingClientRect();
+      const drin = (auswahl) => { const r = karte.querySelector(auswahl).getBoundingClientRect();
+        return r.height > 0 && r.top >= k.top && r.bottom <= k.bottom; };
+      const zeilen = karte.querySelector('.karte-zeilen');
+      return { hoehe: k.height, rollt: karte.scrollHeight > karte.clientHeight + 1, zeilen: zeilen.clientHeight,
+               zeilenRollen: zeilen.scrollHeight > zeilen.clientHeight + 1,
+               fest: ['h2', '.karte-kosten', '.karte-grenze', '.karte-meldung', '.karte-ja'].map(drin) };
+    }""")
+    assert all(mass["fest"]) and mass["zeilenRollen"] and not mass["rollt"] and mass["zeilen"] >= 40, mass
+    if hoehe > 800:
+        assert mass["hoehe"] <= 0.4 * hoehe + 1, mass
 
 
 def test_inzwischen_leer_zeigt_den_satz_ohne_knopf(lauf, seite, chat):  # noqa: F811
@@ -339,7 +588,7 @@ def test_inzwischen_leer_zeigt_den_satz_ohne_knopf(lauf, seite, chat):  # noqa: 
     _oeffnen(seite, lauf["url"]["fertig"])
     _karte_da(seite, "„kürzer“")
     assert chat("video_wunsch_eintragen", szenen=[2], wunsch="", ersetzen=True, bisher="kürzer")["ok"] is True
-    seite.click(JA)
+    _ja(seite)
     _meldung(seite, GEAENDERT)
     _karte_da(seite)
     assert seite.is_hidden(JA)
@@ -368,7 +617,7 @@ def test_waehrend_des_ja_getippter_text_geht_nicht_verloren(lauf, seite, chat, m
     gerufen = _langsam(monkeypatch)
     seite.evaluate("window.nochDa = 1")
     with seite.expect_response(lambda r: r.url.endswith("/karte/ja")) as antwort:
-        seite.click(JA)
+        _ja(seite)
         seite.fill("#wb-kasten textarea[name='w-1']", "noch schnell")
     assert antwort.value.status == 200
     _neuer_stand(seite)                                       # auch ohne Zeilen bleibt der Satz stehen
@@ -395,10 +644,7 @@ def test_alte_antwort_ueberschreibt_keine_neuere(lauf, seite, chat):  # noqa: F8
             gehalten.append((route, route.fetch()))           # Antwort mit dem alten Stand, noch nicht zugestellt
     seite.route("**/karte.json", weiche)
     _neuer_stand(seite)
-    ende = time.monotonic() + 10
-    while not gehalten:
-        assert time.monotonic() < ende, "die Karte liest nicht neu"
-        seite.wait_for_timeout(40)
+    _gehalten(seite, gehalten)
     assert chat("video_wunsch_eintragen", szenen=[1], wunsch="neu", ersetzen=True, bisher="alt")["ok"] is True
     _neuer_stand(seite)
     _karte_da(seite, "„neu“")
@@ -448,13 +694,13 @@ def test_ja_ohne_erfolg_zeigt_den_satz_und_geht_noch_einmal(lauf, seite, chat, m
                 seite.route("**/karte/ja", lambda r: r.abort())
             else:
                 seite.route("**/karte/ja", functools.partial(_antwortet, ziel))
-            seite.click(JA)
+            _ja(seite)
             _meldung(seite, FEHLER)
             _warte(seite, f"!document.querySelector('{JA}').disabled")
             seite.unroute("**/karte/ja")
     assert seite.evaluate("window.nochDa") == 1 and _probe_szene(lauf, F, 2)["stand"] == "fertig"
     with seite.expect_navigation():
-        seite.click(JA)
+        _ja(seite)
     assert "1 Szene wird neu gebaut." in seite.content()
 
 
