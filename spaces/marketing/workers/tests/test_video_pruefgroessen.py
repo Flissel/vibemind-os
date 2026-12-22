@@ -1,5 +1,7 @@
 """Pruefgroessen am Ton: Wortanfang am Ton (P1), Satzende ausgeklungen (P2), stille Luft zwischen Saetzen (P4)."""
+import sys
 import wave
+from array import array
 
 import pytest
 
@@ -131,15 +133,47 @@ def test_wav_lesen_liefert_rohe_daten_und_rate(tmp_path):
     assert vp.wav_lesen(pfad) == (daten, 16000)
 
 
-def _wav(pfad, kanaele, breite):
+def _wav(pfad, kanaele, breite, daten=None):
     with wave.open(str(pfad), "wb") as w:
         w.setnchannels(kanaele)
         w.setsampwidth(breite)
         w.setframerate(R)
-        w.writeframes(bytes(kanaele * breite * 100))
+        w.writeframes(bytes(kanaele * breite * 100) if daten is None else daten)
 
 
-@pytest.mark.parametrize("kanaele, breite", [(2, 2), (1, 1), (1, 3)])
+def _stereo(links: array, rechts: array) -> bytes:
+    s = array("h", bytes(4 * len(links)))
+    s[0::2], s[1::2] = links, rechts
+    if sys.byteorder == "big":
+        s.byteswap()
+    return s.tobytes()
+
+
+def _mono(daten: bytes) -> array:
+    s = array("h", daten)
+    if sys.byteorder == "big":
+        s.byteswap()
+    return s
+
+
+def test_wav_lesen_mittelt_stereo_zu_mono(tmp_path):
+    links = _mono(ton(0.1))                                    # Scheitel 8000
+    pfad = tmp_path / "stereo.wav"
+    _wav(pfad, 2, 2, _stereo(links, array("h", bytes(2 * len(links)))))
+    daten, rate = vp.wav_lesen(pfad)
+    mono = _mono(daten)
+    assert rate == R and len(mono) == len(links)
+    assert all(abs(m - x / 2) <= 0.5 for m, x in zip(mono, links)) and max(mono) > 3900   # halber Pegel
+
+
+def test_wav_lesen_mittelt_ohne_ueberlauf(tmp_path):
+    voll = array("h", [32767, -32768, 32767])
+    pfad = tmp_path / "voll.wav"
+    _wav(pfad, 2, 2, _stereo(voll, voll))
+    assert list(_mono(vp.wav_lesen(pfad)[0])) == [32767, -32768, 32767]
+
+
+@pytest.mark.parametrize("kanaele, breite", [(3, 2), (1, 1), (1, 3)])
 def test_wav_lesen_lehnt_mehrkanal_und_andere_breite_ab(tmp_path, kanaele, breite):
     pfad = tmp_path / "fremd.wav"
     _wav(pfad, kanaele, breite)

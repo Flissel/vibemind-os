@@ -20,7 +20,9 @@ Nur Standardbibliothek, keine Dienste; gelesen wird nur die uebergebene WAV-Date
 from __future__ import annotations
 
 import math
+import sys
 import wave
+from array import array
 from pathlib import Path
 
 from spaces.marketing.workers.video_takt import (
@@ -42,17 +44,31 @@ _OHNE_SPRACHE = "In den Daten liegt keine laute Sprache; die Schwellen haetten k
 
 
 def wav_lesen(pfad: Path) -> tuple[bytes, int]:
-    """Rohe Daten (mono 16 Bit, little endian) und Rate einer WAV-Datei. ValueError fuer alles andere: Umgerechnet
-    wird nicht, denn eine gemittelte oder umskalierte Spur waere nicht mehr der Ton, der geprueft werden soll."""
+    """Rohe Daten (mono 16 Bit, little endian) und Rate einer WAV-Datei. Stereo wird ganzzahlig zu mono gemittelt,
+    weil die Tonspur eines fertigen Videos zweikanalig sein kann. ValueError fuer mehr Kanaele, eine andere Breite
+    als 16 Bit oder eine unlesbare Datei: umskaliert wird nicht, das waere nicht mehr der gepruefte Ton."""
     try:
         with wave.open(str(pfad), "rb") as w:
             kanaele, breite, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
             daten = w.readframes(w.getnframes())
     except (wave.Error, EOFError) as fehler:
         raise ValueError(f"Die Datei ist keine lesbare WAV-Datei: {fehler}") from fehler
-    if kanaele != 1 or breite != 2:
-        raise ValueError(f"Erwartet ist mono 16 Bit, die Datei hat {kanaele} Kanaele mit {8 * breite} Bit.")
-    return daten, rate
+    if kanaele not in (1, 2) or breite != 2:
+        raise ValueError(f"Erwartet ist mono oder stereo mit 16 Bit, die Datei hat {kanaele} Kanaele mit "
+                         f"{8 * breite} Bit.")
+    return (daten if kanaele == 1 else _mitteln(daten)), rate
+
+
+def _mitteln(daten: bytes) -> bytes:
+    # in Python-Ganzzahlen gerechnet, darum kein Ueberlauf; abgerundet bleibt das Mittel immer im 16-Bit-Bereich
+    s = array("h")
+    s.frombytes(daten[: len(daten) - len(daten) % 4])
+    if sys.byteorder == "big":
+        s.byteswap()
+    mono = array("h", ((links + rechts) >> 1 for links, rechts in zip(s[0::2], s[1::2])))
+    if sys.byteorder == "big":
+        mono.byteswap()
+    return mono.tobytes()
 
 
 def _index(t: float) -> int:
