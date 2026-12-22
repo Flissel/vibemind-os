@@ -104,15 +104,16 @@ class Ablage:
     def laden(self) -> None:
         """Liest die Datei; fehlt sie, beginnt eine leere Ablage. Eine beschaedigte kommt beiseite.
 
-        Danach lehnt dieses Objekt ``speichern`` und weiteres ``laden`` ab, bis eine brauchbare Datei daliegt. Sonst
-        finge der naechste Aufruf still von vorn an und vergaebe Nummern ein zweites Mal.
+        Solange eine beiseitegelegte Datei daliegt und keine brauchbare, scheitert jedes Laden, auch nach einem
+        Neustart. Sonst finge die Ablage still von vorn an und vergaebe Nummern ein zweites Mal. Neu anfangen heisst:
+        die beiseitegelegten Dateien wegraeumen.
         """
-        war_gesperrt, self._gesperrt = self._gesperrt, True
+        self._gesperrt = True
         try:
             roh = self._datei.read_bytes()
         except FileNotFoundError:
-            if war_gesperrt:
-                raise AblageFehler("Die Datenablage war beschädigt oder nicht lesbar und fehlt seitdem.") from None
+            if any(self._datei.parent.glob(f"{self._datei.name}.beschaedigt-*")):
+                raise AblageFehler("Die Datenablage war beschädigt und liegt beiseite.") from None
             self._leeren()
         except OSError as fehler:
             raise AblageFehler("Die Datenablage ist nicht lesbar.") from fehler

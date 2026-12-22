@@ -319,6 +319,38 @@ def test_beschaedigt(tmp_path: Path, roh: bytes):
     assert list(tmp_path.iterdir()) == [beiseite] and beiseite.read_bytes() == roh
 
 
+def test_nach_schaden_beginnt_auch_ein_neustart_nicht_leer(tmp_path: Path):
+    beiseite = tmp_path / "zustand.json.beschaedigt-20261221-160509"
+    beiseite.write_text("kaputt", "utf-8")
+    a = Ablage(tmp_path / "zustand.json")
+    with pytest.raises(AblageFehler, match="beschädigt"):
+        a.laden()
+    with pytest.raises(AblageFehler):
+        a.speichern()
+    assert list(tmp_path.iterdir()) == [beiseite]
+
+
+def test_gueltige_datei_laedt_neben_beiseitegelegter(tmp_path: Path):
+    (tmp_path / "zustand.json.beschaedigt-20261221-160509").write_text("kaputt", "utf-8")
+    (tmp_path / "zustand.json").write_text(json.dumps(_daten()), "utf-8")
+    a = Ablage(tmp_path / "zustand.json")
+    a.laden()
+    a.speichern()
+    assert list(a.funde["radhaus"]) == ["a"]
+
+
+def test_wegraeumen_erlaubt_den_neuanfang(tmp_path: Path):
+    datei = tmp_path / "zustand.json"
+    datei.write_text("kaputt", "utf-8")
+    a = Ablage(datei)
+    with pytest.raises(AblageFehler):
+        a.laden()
+    next(tmp_path.iterdir()).unlink()
+    a.laden()                                        # ohne Neustart des Dienstes
+    a.speichern()
+    assert a.funde == {} and list(tmp_path.iterdir()) == [datei]
+
+
 def test_nach_reparatur_geht_es_weiter(tmp_path: Path):
     datei = tmp_path / "zustand.json"
     datei.write_text("kaputt", "utf-8")
