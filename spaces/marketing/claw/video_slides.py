@@ -1,5 +1,5 @@
 """Slide-Vorlagen der Video-Werkbank (11.11.2026): Bildplan pruefen, auf Satzgrenzen legen, als HyperFrames-
-Komposition (HTML, 1920x1080, 30 fps) ausgeben.
+Komposition (HTML, 1920x1080 oder hochkant 1080x1920, 30 fps) ausgeben.
 
 Ein Bildplan (`bild`) hat 2 bis 5 Schritte `{"vorlage", "ab_satz", <Felder der Vorlage>}`. Ein Schritt beginnt
 am Satz `ab_satz` der gesprochenen Szene und steht bis zum Beginn des naechsten Schritts. Die Vorlagen liegen als
@@ -9,6 +9,9 @@ Schweres (kein Sprechmodell, kein Netz, kein HyperFrames-Aufruf).
 
 Freiwillige Felder eines Schritts neben denen der Vorlage: `mehr` (Karte "Mehr dazu im Video") und `bilder` (1 bis 3
 Bilddateien neben der HTML-Datei, die im Erklaervideo auf der Folie aufploppen; siehe BILDER_VORLAGEN, komposition).
+
+Format (22.12.2026): `szene["format"]` ist "quer" (Vorgabe, 1920x1080) oder "hoch" (1080x1920, MASSE); gelesen wird es
+nur ueber `format_von`. Hochkant gilt immer Layout 0, nur die HOCH_VORLAGEN, und vorlagen/hoch.css kommt dazu.
 """
 from __future__ import annotations
 
@@ -55,6 +58,12 @@ VARIANTEN = 3
 # gekuerzt ("... HINTER EINEM ENDP"); `thema_kurz` schneidet ihn an der Wortgrenze auf hoechstens THEMA_MAX + "…"
 THEMA_MAX = 44
 _THEMA_TRENNER = ":;,.-–—·/ \t\r\n"
+# Format der Szene (22.12.2026): ohne Angabe oder mit unbekanntem Wert "quer", alles wie bisher. Hochkant gibt es nur
+# die HOCH_VORLAGEN (bildszene und avatar kommen mit eigenen Aufgaben dazu); Inhalt, Schlagworte und Figur bleiben in
+# der sicheren Zone (oben 200, unten 380, links 70, rechts 140 px frei), siehe vorlagen/hoch.css.
+FORMATE = ("quer", "hoch")
+MASSE = {"quer": (1920, 1080), "hoch": (1080, 1920)}
+HOCH_VORLAGEN = ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar")
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
 FIGUREN_ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "figuren"
@@ -106,6 +115,11 @@ class Schritt:
     start_s: float
     dauer_s: float
     einblendungen: list[float] = field(default_factory=list)   # Szenenzeit, an der weiterer Inhalt erscheint
+
+
+def format_von(szene: object) -> str:
+    """"hoch" nur bei genau diesem Wert in szene["format"], sonst (auch ohne dict) "quer"."""
+    return "hoch" if isinstance(szene, dict) and szene.get("format") == "hoch" else "quer"
 
 
 # --- Pruefung -------------------------------------------------------------------------------
@@ -209,8 +223,9 @@ def _felder(schritt: dict) -> dict:
     return {**basis, **nested} if isinstance(nested, dict) else basis
 
 
-def bild_pruefen(bild: dict, saetze: int) -> list[str]:
-    """Fehlersaetze zum Bildplan; leer = gut."""
+def bild_pruefen(bild: dict, saetze: int, format: str = "quer") -> list[str]:
+    """Fehlersaetze zum Bildplan; leer = gut. Hochkant (format="hoch") ist jede Vorlage ausserhalb HOCH_VORLAGEN
+    ein Fehler."""
     schritte = bild.get("schritte") if isinstance(bild, dict) else None
     if not isinstance(schritte, list) or not SCHRITTE_MIN <= len(schritte) <= SCHRITTE_MAX:
         return [f"Ein Bild braucht {SCHRITTE_MIN} bis {SCHRITTE_MAX} Schritte."]
@@ -231,6 +246,8 @@ def bild_pruefen(bild: dict, saetze: int) -> list[str]:
             if ab >= saetze:
                 fehler.append(f"Schritt {i + 1}: ab_satz {ab} liegt hinter dem letzten Satz")
             letzter = max(letzter, ab)
+        if format == "hoch" and s["vorlage"] not in HOCH_VORLAGEN:
+            fehler.append(f"Schritt {i + 1}, {s['vorlage']}: gibt es im Hochformat nicht")
         fehler += [f"Schritt {i + 1}, {m}" for m in _felder_fehler(s["vorlage"], _felder(s))]
     return fehler
 
@@ -409,8 +426,14 @@ def _skala(text: object, ziel: int, kleinste: float = 0.5, kuerzel: int = 18) ->
 # Platz je Modus (ohne Rahmen, Erklaervideo, Erklaervideo mit grosser Figur) und Layout v0/v1/v2, aus stil.css und
 # erklaer.css abgelesen: Breite der Inhaltsspalte und nutzbare Hoehe des Blocks .inhalt. Die Hoehe haelt Abstand
 # zu Rand, Logo, Schild der Stufe und Leuchtlinie und rechnet den langsamen Zoom (1,04) ein.
-_BREITE = {"ohne": (1410, 1440, 1192), "erklaer": (1310, 1340, 1120), "gross": (1150, 1220, 920)}
-_HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780)}
+# Hochkant (22.12.2026, Modus "hoch", mit und ohne Rahmen, immer Layout 0, darum dreimal derselbe Wert): Spalte
+# 836 px (mit Zoom 1,04 genau die sichere Zone x 70-940) ohne Akzentbalken (10) und Innenabstand (24) = 802
+# (hoch.css; bei 778 braeuchte der laengste erlaubte Punkt eine Zeile mehr und passte nicht); Platz des Schritts im
+# Rahmen y 350-1010 (unter Schild und Stufenanzeige, ueber der grossen Figur) = 660, geteilt durch den Zoom 1,04 und
+# mit etwas Abstand 620. Ohne Rahmen ist der Platz groesser (y 200-1010); gerechnet wird mit dem engeren.
+_BREITE = {"ohne": (1410, 1440, 1192), "erklaer": (1310, 1340, 1120), "gross": (1150, 1220, 920),
+           "hoch": (802, 802, 802)}
+_HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780), "hoch": (620, 620, 620)}
 _ZUSATZ = (24, 72, 0)       # v0: Innenabstand oben und unten; v1: Akzentstrich ueber dem Block (8 + 64)
 _ZEICHEN_EM = 0.53          # mittlere Zeichenbreite je Schriftgroesse; gemessen 0,48 bis 0,49, mit Reserve
 DICHTE_MIN = 0.5
@@ -775,12 +798,17 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     den Platz der grossen Figur. Ohne `erklaer` wird `bilder` uebergangen.
 
     Auf hellem Grund mit sehr hellem Akzent (Helligkeit ueber ZAHL_MARKER_AB) traegt die Wurzel zahl-marker: die
-    grosse Zahl steht dunkel auf einem Leuchtmarker in Akzentfarbe. Das gilt mit und ohne `erklaer`."""
+    grosse Zahl steht dunkel auf einem Leuchtmarker in Akzentfarbe. Das gilt mit und ohne `erklaer`.
+
+    Im Hochformat (`format_von(szene) == "hoch"`) hat die Wurzel die Masse aus MASSE und die Klasse hoch, es gilt
+    immer Layout 0, hoch.css steht nach erklaer.css, und die Dichte rechnet mit dem Platz "hoch" (auch mit Bildern).
+    Ohne `format` (oder mit einem anderen Wert) ist das HTML byte-gleich zu dem ohne Hochformat."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
         plan[0] = Schritt("titel", _als_titel(plan[0].felder), plan[0].start_s, plan[0].dauer_s, [])
-    variante = layout_variante(szene)
+    hoch = format_von(szene) == "hoch"
+    variante = 0 if hoch else layout_variante(szene)       # hochkant ist kein Platz fuer Akzentflaeche oder Rahmen
     akzent = _farbe(marke.get("akzent")) or _farbe(VORGABE_AKZENT)
     schriften, schrift_variablen = _schriften_css(marke)
     hell = marke.get("grund_art") == "hell"
@@ -802,7 +830,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
             erklaer = {**erklaer, "figur_gross": False}
         # die grosse Figur ragt in jedem Layout in den Inhalt: mit figur-gross ruecken die Layouts von ihr weg
         gross = bool(erklaer.get("figur_gross") and figur_dateien(erklaer.get("figur")))
-    modus = "ohne" if erklaer is None else "gross" if gross else "erklaer"     # Platz fuer die Dichte (_HOEHE)
+    # Platz fuer die Dichte (_HOEHE); hochkant gibt es einen eigenen, mit und ohne Rahmen
+    modus = "hoch" if hoch else "ohne" if erklaer is None else "gross" if gross else "erklaer"
 
     teile = []
     for i, p in enumerate(plan):
@@ -821,10 +850,11 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         # Bilder ploppen nur im Erklaervideo auf; der Inhalt rueckt dann wie bei der grossen Figur nach links
         bilder = _bilder(p) if erklaer is not None else []
         mit_bild = (" mit-bild mit-mehr" if karte else " mit-bild") if bilder else ""   # Karte oben rechts: Bild darunter
+        platz = "gross" if bilder and not hoch else modus      # hochkant bleibt der eigene Platz, auch mit Bildern
         teile.append(
             f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}" data-start="{p.start_s:.3f}" '
             f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
-            f'<div{zoom}>{_inhalt(p, variante, "gross" if bilder else modus)}</div>{_popbilder(bilder, p)}{karte}</div>')
+            f'<div{zoom}>{_inhalt(p, variante, platz)}</div>{_popbilder(bilder, p)}{karte}</div>')
 
     logo = logo_name(marke)
     klasse = ""
@@ -837,6 +867,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         klasse += f" layout-v{variante}"
     if hell and _helligkeit(akzent) > ZAHL_MARKER_AB:
         klasse += " zahl-marker"
+    if hoch:
+        klasse += " hoch"
     # die Figur huepft und zeigt (Variante A), nur mit Erklaer-Rahmen und vorhandener Figur
     bewegung = (figur_bewegung_css(figur_momente(plan), dauer_s)
                 if erklaer is not None and figur_dateien(erklaer.get("figur")) else "")
@@ -844,9 +876,11 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     if szene.get("uebergang") == "blende":
         blende = (f'<div class="blende ein"></div>'
                   f'<div class="blende aus" style="animation-delay:{max(0.0, dauer_s - BLENDE_S):.3f}s"></div>')
+    breite, hoehe = MASSE["hoch" if hoch else "quer"]
     return _fuellen(_baustein("rahmen.html"), {
-        "schriften": schriften, "variablen": variablen, "klasse": klasse,
-        "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css") + ("\n" + mund_css if erklaer is not None and mund_css else "")
+        "schriften": schriften, "variablen": variablen, "klasse": klasse, "breite": str(breite), "hoehe": str(hoehe),
+        "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css") + ("\n" + _baustein("hoch.css") if hoch else "")
+                + ("\n" + mund_css if erklaer is not None and mund_css else "")
                 + ("\n" + bewegung if bewegung else "") + ("\n" + HELL_CSS if hell else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),
         "fortschritt": f'<div class="fortschritt"><i style="animation-duration:{dauer_s:.3f}s"></i></div>',

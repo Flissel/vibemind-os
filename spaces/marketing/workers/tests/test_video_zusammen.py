@@ -381,3 +381,41 @@ def test_echter_uebergang_laesst_sich_ohne_neukodierung_einfuegen(tmp_path):
     werkbank_hf.standbild(werkbank_hf.ffmpeg, s1, z, "z")
     assert a.read_bytes()[:3] == b"\xff\xd8\xff" and z.read_bytes()[:3] == b"\xff\xd8\xff"
     assert 0 < a.stat().st_size < 2 * 1024 ** 2 and 0 < z.stat().st_size < 2 * 1024 ** 2
+
+
+# --- Format hoch (22.12.2026) -----------------------------------------------------------------
+
+def _clips_mit_massen(tmp_path, monkeypatch, masse):
+    clips = [tmp_path / f"wb-0123abcd-s{i:02d}-f0.mp4" for i in range(1, len(masse) + 1)]
+    for c in clips:
+        c.write_bytes(b"x")
+    je = {c.name: m for c, m in zip(clips, masse)}
+    monkeypatch.setattr(vz, "pruefen", lambda p: {"breite": je[Path(p).name][0], "hoehe": je[Path(p).name][1],
+                                                  "fps": 30, "dauer_s": 4.0, "ton": True})
+    return clips
+
+
+def test_hochformat_clips_werden_angenommen(tmp_path, monkeypatch):
+    clips = _clips_mit_massen(tmp_path, monkeypatch, [(1080, 1920), (1080, 1920)])
+    gefuegt = []
+    monkeypatch.setattr(vz, "_ffmpeg", lambda args, *a, **k: gefuegt.append(args))
+    monkeypatch.setattr(vz, "_lautheit_lesen", lambda protokoll: dict(GEMESSEN))
+    with pytest.raises(ZusammenFehler, match="nicht geschrieben"):          # ffmpeg ist ersetzt, es entsteht nichts
+        zusammenfuegen(clips, tmp_path / "z.mp4")
+    assert len(gefuegt) == 3                                                # verbinden, messen, angleichen
+
+
+def test_quer_nach_hoch_nennt_die_szene(tmp_path, monkeypatch):
+    clips = _clips_mit_massen(tmp_path, monkeypatch, [(1080, 1920), (1920, 1080)])
+    monkeypatch.setattr(vz, "_lauf", lambda *a, **k: pytest.fail("ffmpeg darf nicht laufen"))
+    with pytest.raises(ZusammenFehler) as e:
+        zusammenfuegen(clips, tmp_path / "z.mp4")
+    assert "Szene 2" in e.value.grund and "1920x1080 statt 1080x1920" in e.value.grund
+
+
+def test_fremdes_mass_am_anfang_bleibt_quer(tmp_path, monkeypatch):
+    clips = _clips_mit_massen(tmp_path, monkeypatch, [(1280, 720), (1920, 1080)])
+    monkeypatch.setattr(vz, "_lauf", lambda *a, **k: pytest.fail("ffmpeg darf nicht laufen"))
+    with pytest.raises(ZusammenFehler) as e:
+        zusammenfuegen(clips, tmp_path / "z.mp4")
+    assert e.value.grund == "Szene 1 hat 1280x720 statt 1920x1080."

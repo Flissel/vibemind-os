@@ -43,11 +43,13 @@ def render_argumente(komposition: Path, ziel: Path) -> list[str]:
             "--composition", str(komposition), "--output", str(ziel), "--fps", str(FPS)]
 
 
-def normal_argumente(quelle: Path, ziel: Path, ton: Path | None = None) -> list[str]:
+def normal_argumente(quelle: Path, ziel: Path, ton: Path | None = None, format: str = "quer") -> list[str]:
+    """Einheitsformat eines Clips; die Masse aus video_slides.MASSE (hoch 1080x1920, jeder andere Wert 1920x1080)."""
+    breite, hoehe = video_slides.MASSE["hoch" if format == "hoch" else "quer"]
     a = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(quelle)]
     if ton is not None:
         a += ["-i", str(ton), "-map", "0:v:0", "-map", "1:a:0", "-shortest"]
-    a += ["-vf", "scale=1920:1080,setsar=1", "-r", str(FPS),
+    a += ["-vf", f"scale={breite}:{hoehe},setsar=1", "-r", str(FPS),
           "-c:v", "libx264", "-pix_fmt", "yuv420p",
           "-c:a", "aac", "-ar", "48000", "-ac", "2",
           "-movflags", "+faststart", str(ziel)]
@@ -99,10 +101,13 @@ def _baum_beenden(pid: int) -> None:
         LOG.warning("Prozessbaum liess sich nicht beenden (%s)", type(e).__name__)
 
 
-def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900) -> None:
-    """Rendert `komposition` (HTML) nach `ziel` (MP4, 1920x1080, 30 fps).
+def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900,
+            format: str = "quer") -> None:
+    """Rendert `komposition` (HTML) nach `ziel` (MP4, 30 fps, quer 1920x1080 oder hoch 1080x1920; die Masse nimmt
+    HyperFrames aus data-width/data-height der Komposition).
 
-    Mit `ton` wird die Tonspur nachtraeglich aus der WAV gesetzt (Rueckfall, falls HyperFrames keinen Ton schreibt).
+    Mit `ton` wird die Tonspur nachtraeglich aus der WAV gesetzt (Rueckfall, falls HyperFrames keinen Ton schreibt);
+    die Normalisierung dabei skaliert auf die Masse von `format`.
     """
     komposition, ziel = Path(komposition).resolve(), Path(ziel).resolve()
     ziel.parent.mkdir(parents=True, exist_ok=True)
@@ -115,7 +120,8 @@ def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s:
         if _lauf(render_argumente(komposition, roh), zeitlimit_s, WERKBANK, env) != 0 or not roh.exists():
             raise RenderFehler("HyperFrames-Render ist fehlgeschlagen.")
         if ton is not None:
-            if _lauf(normal_argumente(roh, ziel, Path(ton).resolve()), zeitlimit_s, None, env) != 0 or not ziel.exists():
+            if _lauf(normal_argumente(roh, ziel, Path(ton).resolve(), format), zeitlimit_s, None, env) != 0 \
+                    or not ziel.exists():
                 raise RenderFehler("Tonspur liess sich nicht einsetzen.")
     finally:
         if ton is not None:
@@ -159,7 +165,9 @@ def _bild_ordner(szene: dict) -> frozenset[str] | None:
 
 def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path) -> float:
     """Eine gesprochene Szene -> ein Clip im Einheitsformat von `normal_argumente` (H.264 yuv420p, 30 fps,
-    1920x1080, AAC 48 kHz Stereo, faststart), damit sich Clips spaeter ohne Neukodierung verbinden lassen.
+    1920x1080 oder bei szene["format"] == "hoch" 1080x1920, AAC 48 kHz Stereo, faststart), damit sich Clips spaeter
+    ohne Neukodierung verbinden lassen. Das Format liest `video_slides.format_von`; hochkant gibt es nur die
+    Vorlagen aus `video_slides.HOCH_VORLAGEN`.
 
     Schreibt Komposition, Ton, Schriften und Logo nach `ordner`, rendert mit HyperFrames und normalisiert den
     Roh-Clip mit dem Ton aus `gesprochen.wav` (der eigene Ton des Renderers wird nicht verwendet: so haengt die
@@ -168,7 +176,8 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     """
     ordner, ziel = Path(ordner), Path(ziel)
     bild = szene.get("bild") if isinstance(szene, dict) else None
-    fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze))
+    format = video_slides.format_von(szene)
+    fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze), format)
     if fehler:
         raise RenderFehler("Der Bildplan der Szene ist ungueltig: " + fehler[0])
     ordner.mkdir(parents=True, exist_ok=True)
@@ -218,7 +227,7 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             komposition, roh = spiegel / "index.html", spiegel / "roh.mp4"
         rendern(komposition, roh)
         ziel.parent.mkdir(parents=True, exist_ok=True)
-        args = normal_argumente(roh.resolve(), ziel.resolve(), (komposition.parent / "ton.wav").resolve())
+        args = normal_argumente(roh.resolve(), ziel.resolve(), (komposition.parent / "ton.wav").resolve(), format)
         if _lauf(args, 600, None, env) != 0 or not ziel.exists():
             raise RenderFehler("Der Clip liess sich nicht normalisieren.")
     finally:

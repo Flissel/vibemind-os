@@ -28,6 +28,16 @@ Wurzel: `data-composition-id`, `data-start="0"`, `data-duration`, `data-width="1
 Kinder: `id`, `class="clip"`, `data-start`, `data-duration`, `data-track-index`. Ton: `<audio id src data-start data-duration data-track-index data-volume="1">`,
 `src` relativ zur HTML-Datei. Schriften: Inter, Montserrat, Poppins u. a. sind gebuendelt (Namen direkt nutzbar).
 
+## Format (Stand 22.12.2026)
+
+Eine Szene ist quer (Vorgabe, 1920x1080) oder mit `szene["format"] = "hoch"` hochkant (1080x1920); jeder andere Wert
+gilt als quer, und ohne Angabe ist die Komposition byte-gleich wie vorher. Gelesen wird das Format nur ueber
+`video_slides.format_von`. Hochkant traegt die Wurzel die Klasse `hoch` und `data-width="1080" data-height="1920"`,
+`vorlagen/hoch.css` kommt nach `erklaer.css` dazu, es gilt immer Layout 0, und `bild_pruefen(..., format="hoch")`
+erlaubt nur `video_slides.HOCH_VORLAGEN`. Inhalt, Kopfzeile und Figur bleiben in der sicheren Zone (oben 200, unten
+380, links 70, rechts 140 px frei). `video_rendern` normalisiert den Clip auf die Masse des Formats; beim Verbinden
+(`video_zusammen.zusammenfuegen`) bestimmt der erste Clip das Format, alle weiteren muessen dieselben Masse haben.
+
 ## Probe nachspielen
 
 ```

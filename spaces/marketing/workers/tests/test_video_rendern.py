@@ -214,3 +214,38 @@ def test_szene_mit_bild_das_es_nicht_gibt_wirft_renderfehler(monkeypatch, tmp_pa
     bild = _bild("titel", "bildschirm")
     with pytest.raises(video_rendern.RenderFehler, match="Bilddatei"):
         video_rendern.szene_rendern({"bild": bild}, _sprache(tmp_path), {}, tmp_path / "o", tmp_path / "z.mp4")
+
+# --- Format hoch (22.12.2026) -----------------------------------------------------------------
+
+def test_normal_argumente_hochformat():
+    assert "scale=1080:1920,setsar=1" in video_rendern.normal_argumente(Path("a.mp4"), Path("b.mp4"), format="hoch")
+    assert "scale=1920:1080,setsar=1" in video_rendern.normal_argumente(Path("a.mp4"), Path("b.mp4"))
+    assert "scale=1920:1080,setsar=1" in video_rendern.normal_argumente(Path("a.mp4"), Path("b.mp4"), format="quadrat")
+
+
+def test_rendern_mit_ton_normalisiert_im_format(monkeypatch, tmp_path):
+    aufrufe = []
+
+    def lauf(args, *a, **k):
+        aufrufe.append(args)
+        Path(args[args.index("--output") + 1] if "--output" in args else args[-1]).write_bytes(b"x")
+        return 0
+    monkeypatch.setattr(video_rendern, "_lauf", lauf)
+    video_rendern.rendern(tmp_path / "k.html", tmp_path / "z.mp4", ton=tmp_path / "ton.wav", format="hoch")
+    assert "scale=1080:1920,setsar=1" in aufrufe[-1]
+
+
+def test_szene_im_hochformat_prueft_und_normalisiert_hochkant(monkeypatch, tmp_path):
+    aufrufe = []
+    monkeypatch.setattr(video_rendern, "rendern", lambda k, z, ton=None, zeitlimit_s=900: Path(z).write_bytes(b"x"))
+    monkeypatch.setattr(video_rendern, "_lauf",
+                        lambda args, *a, **k: (aufrufe.append(args), Path(args[-1]).write_bytes(b"x"), 0)[2])
+    monkeypatch.setattr(video_rendern, "pruefen", lambda p: {"dauer_s": 9.0})
+    with pytest.raises(video_rendern.RenderFehler, match="nicht so lang"):
+        video_rendern.szene_rendern({"bild": _bild("titel", "zahl"), "format": "hoch"}, _sprache(tmp_path), {},
+                                    tmp_path / "o", tmp_path / "z.mp4")
+    assert "scale=1080:1920,setsar=1" in aufrufe[-1]
+    assert 'data-width="1080" data-height="1920"' in (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    with pytest.raises(video_rendern.RenderFehler, match="gibt es im Hochformat nicht"):
+        video_rendern.szene_rendern({"bild": _bild("titel", "vergleich"), "format": "hoch"}, _sprache(tmp_path), {},
+                                    tmp_path / "o2", tmp_path / "z2.mp4")
