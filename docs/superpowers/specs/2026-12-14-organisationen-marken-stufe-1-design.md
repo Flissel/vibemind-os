@@ -290,6 +290,55 @@ Einlass auch Anfragen für jede andere Marke unter derselben übergeordneten Org
 - Markenhandbücher in Rowboat: Der Ordner einer Firma wird über den Namen der Organisation gefunden.
   Groß- und Kleinschreibung zählt dabei nicht.
 
+#### Nachtrag 16.12.: die aktive Marke gilt (ersetzt die ersten vier Punkte oben)
+
+Beim Planen von Welle 1c hat der Betreiber zwei Dinge anders entschieden, und der Bestand hat sich
+seit dem 14.12. an einer Stelle geändert.
+
+**Entscheidungen des Betreibers (16.12.)**
+
+- **Die aktive Marke gilt.** Beim Übergeben eines Konzepts zählt die Marke, die in der App gerade
+  aktiv ist. Nennt das Konzept eine andere Marke, wird nicht abgelehnt: Das Video geht an die aktive
+  Marke, und Rowboat sagt das in einem Satz.
+- **Jede Marke bekommt ein eigenes Video-Setup** (Rahmen, Figur, Folien, Stimme, wiederverwendbare
+  Avatare zum Auswählen). Das ist ein eigenes Vorhaben nach Welle 1c, kein Teil von Stufe 1.
+- **Bis dahin nutzen alle Marken die heutige Figur** und den heutigen Rahmen. Farben, Schriften, Logo,
+  Ton und Fakten kommen schon heute aus den Unterlagen der Marke.
+
+**Was sich am Bestand geändert hat:** Seit dem Selbstlauf der Werkbank (10.12.) legt Sales den Auftrag
+sofort an. Kein Mensch bestätigt ihn mehr in Sales. Die Marke muss deshalb auf einem Weg ankommen, den
+das Sprachmodell nicht beeinflussen kann.
+
+**Ansätze für den Weg der Marke von der App bis zum Auftrag**
+
+- **A: Der Skill schreibt `firma` ins Konzept** (so stand es oben). Kleinster Umbau. Aber das Modell
+  tippt die Marke ab, die Datei lässt sich von Hand ändern, und es zählt die Marke vom Schreiben, nicht
+  die vom Übergeben. Das widerspricht „die aktive Marke gilt“ und ist ohne Ja in Sales zu unsicher.
+- **B: Die Marke reist am Aufruf mit** (gewählt). Die App schickt bei jeder Anfrage an den
+  Rowboat-Server den Kopf `X-VibeMind-Organisation`. Der Server legt die Marke an den Lauf. Ruft der
+  Agent das Übergabe-Werkzeug, setzt der Rowboat-Kern das Argument `marke` selbst und verwirft, was das
+  Modell dort eingetragen hat. Etwa sechs Dateien im Kern, nach dem vorhandenen Muster für
+  Kanal-Läufe.
+- **C: Der Dienst Rowboat-Aufträge fragt die aktive Marke selbst ab.** Verworfen: Der Dienst läuft
+  zentral und weiß nicht, welche App und welcher Mensch den Lauf gestartet hat.
+
+**Was damit gilt**
+
+- `firma` im Datenblock bleibt freiwillig. Der Skill schreibt sie nicht, und alte Konzepte brauchen
+  keine Umstellung. Die Konzeptdatei wird beim Übergeben nicht verändert.
+- Reihenfolge beim Übergeben: aktive Marke aus der App, sonst `firma` aus dem Konzept, sonst die
+  Marke des Ladens (`MARKETING_MANDANT`).
+- Sales nimmt eine Marke nur an, wenn der Laden für sie freigegeben ist (Liste je Laden). Sonst
+  lehnt Sales mit einem klaren Satz ab und legt nichts an. Ohne Liste gilt wie heute nur
+  `MARKETING_MANDANT`.
+- Die Antwort des Werkzeugs nennt immer die Marke, an die das Video geht.
+- Das Anti-Ziel „Ein Konzept für Marke A wird als Video für Marke B gebaut“ heißt jetzt genauer:
+  Ein Video landet nie bei einer Marke, die der Betreiber beim Übergeben nicht sehen konnte.
+- *Meine Festlegung:* Ohne aktive Marke (Rowboat im Embed-Modus, Hintergrund-Lauf, ältere App)
+  bleibt alles wie heute. Abgelehnt wird deswegen nichts.
+
+Plan: `docs/superpowers/plans/2026-12-16-orga-marken-welle-1c.md`.
+
 ### 9. Weitere Bereiche mit Firmenbezug (Welle 1)
 
 Gelesen am 14.12., die Einzelheiten klärt der Plan der Welle:

@@ -102,6 +102,8 @@ ARBEITER_ROUTEN = [
     ("post", "/api/marke/arbeiter/hinweise"),
     ("post", "/api/marke/arbeiter/profil"),
     ("post", f"/api/marke/arbeiter/{AID}/pflichtteil"),
+    ("post", "/api/marke/arbeiter/stil"),
+    ("get", "/api/marke/arbeiter/unterlagen_namen?mandant=radhaus"),
 ]
 
 
@@ -129,6 +131,30 @@ def test_arbeiter_routen_ohne_schluessel_401(umg, methode, pfad):
     assert anfrage(pfad, headers={"X-Bild-Key": "falsch"}).status_code == 401
     assert anfrage(pfad, headers=H).status_code == 401   # Pult-Schluessel ist kein Bild-Schluessel
     assert f.sql == []
+
+
+def _arbeiter_tabellen():
+    from spaces.marketing.tests.test_video_setup_api import ARBEITER_ROUTEN as VIDEO_SETUP_ARBEITER_ROUTEN
+    return ARBEITER_ROUTEN + VIDEO_SETUP_ARBEITER_ROUTEN
+
+
+def test_arbeiter_praefix_vollstaendig():
+    """/api/marke/arbeiter/ ist vom X-API-Key ausgenommen: jede Route darunter in der wirklichen App muss in einer der
+    beiden Tabellen stehen (ARBEITER_ROUTEN hier fuer marke.py, ARBEITER_ROUTEN in test_video_setup_api fuer das
+    Video-Setup) und damit im 401-Test; umgekehrt zeigt keine Tabellenzeile ins Leere."""
+    from starlette.routing import Match
+    praefix = "/api/marke/arbeiter/"
+    in_der_app = {(m.lower(), r.path) for r in server.app.routes if getattr(r, "path", "").startswith(praefix)
+                  for m in (getattr(r, "methods", None) or ())}
+    getroffen = set()
+    for methode, pfad in _arbeiter_tabellen():
+        scope = {"type": "http", "method": methode.upper(), "path": pfad.split("?")[0], "root_path": "",
+                 "query_string": b"", "headers": []}
+        route = next((r for r in server.app.routes if r.matches(scope)[0] == Match.FULL), None)
+        assert route is not None and route.path.startswith(praefix), (methode, pfad, "zeigt ins Leere")
+        getroffen.add((methode, route.path))
+    assert in_der_app - getroffen == set(), "Route unter /api/marke/arbeiter/ ohne Zeile im 401-Test"
+    assert len(in_der_app) >= 24
 
 
 # ─── Pult: Stand ────────────────────────────────────────────────────────
@@ -511,6 +537,31 @@ def test_logo_abgelehnt(umg):
     assert _logo(c, _bild("PNG")[:-20]).status_code == 422                      # abgeschnitten
     assert _logo(c, _bild("PNG") + b"\0" * (2 * 1024 * 1024)).status_code == 422  # > 2 MB
     assert _logo(c, b"").status_code == 422
+    assert f.sql == [] and list(ordner.iterdir()) == []
+
+
+def test_logo_verfaelschte_idat_pruefsumme_422(umg):
+    # Pillow wirft hier SyntaxError ("broken PNG file"), nicht OSError: auch das ist ein kaputtes Logo, kein 500
+    f, ordner, c = umg
+    roh = bytearray(_bild("PNG"))
+    i = roh.index(b"IDAT")
+    roh[i + 4 + int.from_bytes(roh[i - 4:i], "big")] ^= 0xFF      # erstes Byte der Pruefsumme
+    r = _logo(c, bytes(roh))
+    assert r.status_code == 422 and r.json()["detail"] == "Logo ist kaputt"
+    assert f.sql == [] and list(ordner.iterdir()) == []
+
+
+def test_logo_jede_ausnahme_von_pillow_ist_kaputt(umg, monkeypatch):
+    # andere Ausnahmen aus Pillow (struct.error, KeyError aus Aufnahmedaten) ebenso
+    import struct
+    from PIL import ImageFile
+    f, ordner, c = umg
+    for fehler in (SyntaxError("not a TIFF file"), struct.error("unpack"), KeyError(274)):
+        def laden(self, fehler=fehler):
+            raise fehler
+        monkeypatch.setattr(ImageFile.ImageFile, "load", laden)
+        r = _logo(c, _bild("PNG"))
+        assert r.status_code == 422 and r.json()["detail"] == "Logo ist kaputt"
     assert f.sql == [] and list(ordner.iterdir()) == []
 
 
@@ -1692,6 +1743,42 @@ def test_marke_loeschen(umg):
     for body in ({"von": "Anna"}, {"mandant": "probe_gmbh"}, {"mandant": "x y", "von": "Anna"}):
         assert c.post("/api/pult/marke/loeschen", headers=H, json=body).status_code == 422
     assert len(f.sql) == n
+
+
+def test_marke_loeschen_entfernt_ihre_figur_ordner(umg, monkeypatch):
+    """117 (Aufgabe 3b): vor dem Loeschen die Ablage-Figuren der Marke lesen, danach genau ihre Ordner entfernen.
+    Lehnt die DB ab, bleibt jeder Ordner; ein Fehler beim Entfernen aendert die Antwort nicht."""
+    f, tmp, c = umg
+    figuren = tmp / "ablage" / "_figuren"
+    for name in ("eule", "fuchs", "tux"):
+        (figuren / name).mkdir(parents=True)
+        (figuren / name / "zu.png").write_bytes(b"png")
+    monkeypatch.setenv("MARKETING_FIRMEN_ABLAGE", str(tmp / "ablage"))
+    body = {"mandant": "probe_gmbh", "von": "Anna", "bestaetigung": "probe_gmbh"}
+    # die DB lehnt ab: gelesen, aber nichts entfernt
+    f.antworten += [ANDERE_AKTIV, [{"kennung": "eule"}]]
+    f.fehler += [None, None, _db_fehler("Ein Auftrag dieser Marke laeuft gerade - danach erneut versuchen")]
+    assert c.post("/api/pult/marke/loeschen", headers=H, json=body).status_code == 422
+    assert (figuren / "eule" / "zu.png").is_file()
+    # Reihenfolge: pruefen, Figuren der Marke lesen, loeschen, dann genau deren Ordner entfernen
+    f.sql.clear()
+    f.antworten += [ANDERE_AKTIV, [{"kennung": "eule"}], GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=body)
+    assert r.status_code == 200 and r.json() == {"ok": True, "geloescht": GELOESCHT[0]["ergebnis"]}
+    assert len(f.sql) == 3
+    assert "marketing.video_figuren" in f.sql[1] and "besitzer = 'probe_gmbh'" in f.sql[1]
+    assert "marketing.pult_mandant_loeschen('probe_gmbh', 'probe_gmbh', 'Anna')" in f.sql[2]
+    assert sorted(p.name for p in figuren.iterdir()) == ["fuchs", "tux"]
+    # ein Fehler beim Entfernen: die Antwort bleibt dieselbe, der Ordner liegt noch
+    from spaces.marketing.api import video_setup
+
+    def kaputt(*args, **kwargs):
+        raise OSError("gesperrt")
+    monkeypatch.setattr(video_setup.shutil, "rmtree", kaputt)
+    f.antworten += [ANDERE_AKTIV, [{"kennung": "fuchs"}], GELOESCHT]
+    r = c.post("/api/pult/marke/loeschen", headers=H, json=body)
+    assert r.status_code == 200 and r.json() == {"ok": True, "geloescht": GELOESCHT[0]["ergebnis"]}
+    assert (figuren / "fuchs" / "zu.png").is_file()
 
 
 def test_arbeiter_pflichtteil(umg):

@@ -15,7 +15,7 @@ import re
 import shutil
 from pathlib import Path
 
-from spaces.marketing.claw import video_texte
+from spaces.marketing.claw import video_slides, video_texte
 from spaces.marketing.workers import video_claw
 from spaces.marketing.workers.video_rendern import RenderFehler, _lauf, pruefen
 
@@ -168,10 +168,13 @@ def _lautheit_lesen(protokoll: Path) -> dict:
 
 def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zeitlimit_s: float = 1800) -> None:
     """Clips (in Reihenfolge) ohne Neukodierung verbinden, dann auf -14 LUFS bringen (Bild kopiert). Vorher wird
-    geprueft, dass alle Clips 1920x1080, 30 fps und Ton haben; sonst `ZusammenFehler` mit der Szenennummer."""
+    geprueft, dass alle Clips dieselben Masse, 30 fps und Ton haben; sonst `ZusammenFehler` mit der Szenennummer.
+    Die Masse bestimmt der erste Clip, wenn sie einem Format aus video_slides.MASSE entsprechen (quer 1920x1080,
+    hoch 1080x1920); sonst gilt 1920x1080."""
     clips, ziel = [Path(c) for c in clips], Path(ziel)
     if not clips:
         raise ZusammenFehler("Es gibt keine Clips zum Zusammenfügen.")
+    erwartet: tuple[int, int] | None = None
     for i, clip in enumerate(clips, 1):
         nr, was = _nr(clip, i), _was(clip, i)
         try:
@@ -180,8 +183,11 @@ def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zei
             if was.startswith("Der"):
                 raise ZusammenFehler(f"{was} ließ sich nicht prüfen.") from None
             raise ZusammenFehler(f"Der Clip der Szene {nr} ließ sich nicht prüfen.") from None
-        if (p["breite"], p["hoehe"]) != (1920, 1080):
-            raise ZusammenFehler(f"{was} hat {p['breite']}x{p['hoehe']} statt 1920x1080.")
+        if erwartet is None:
+            masse = (p["breite"], p["hoehe"])
+            erwartet = masse if masse in video_slides.MASSE.values() else video_slides.MASSE["quer"]
+        if (p["breite"], p["hoehe"]) != erwartet:
+            raise ZusammenFehler(f"{was} hat {p['breite']}x{p['hoehe']} statt {erwartet[0]}x{erwartet[1]}.")
         if p["fps"] != 30:
             raise ZusammenFehler(f"{was} hat {p['fps']} statt 30 Bilder pro Sekunde.")
         if not p["ton"]:

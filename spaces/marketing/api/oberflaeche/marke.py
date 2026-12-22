@@ -504,7 +504,7 @@ def einrichten_html(k: Kontext) -> tuple[str, str]:
 
 
 async def bauen(k: Kontext) -> tuple[str, str]:
-    from spaces.marketing.api.oberflaeche import marke_unterlagen, marken_liste
+    from spaces.marketing.api.oberflaeche import marke_unterlagen, marke_video, marken_liste
     if k.fest and k.zustand == huelle.FEHLT:
         return einrichten_html(k)             # huelle.seiten_route laesst nur /marke?einrichtung=<Marke> bis hier
     if k.request.query_params.get("ansicht") == marken_liste.ANSICHT:
@@ -542,6 +542,7 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         haupt = (_meldung(k) + in_einrichtung_html(k, laufend)
                  + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d, von_hand=True))
         haupt += await marke_unterlagen.abschnitt_html(k)        # Unterlagen (Stufe 2, 09.12.), nach den Gruppen
+        haupt += await marke_video.abschnitt_html(k)             # Video-Setup (117, 16.12.), unter den Unterlagen
     # Gemeinsamer Chat (08.12.): setzt nur Bezug und Einrichtung; die eine Leiste haengt huelle.seite an
     assistent.leiste(k, "marke", ein)
     return titel, reiter + haupt

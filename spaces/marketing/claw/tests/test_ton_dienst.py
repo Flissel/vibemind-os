@@ -53,6 +53,46 @@ def test_elevenlabs_ohne_stimme_und_rueckfall(monkeypatch):
         td.sprechen("Hallo", "de", None)
 
 
+def test_konto_stimme_direkt(monkeypatch):
+    """Video-Setup 16.12.2026: konto:<kennung> spricht die Stimme des Kontos direkt, ohne Eintrag in
+    TON_ELEVENLABS_STIMMEN; Namen gelten wie bisher."""
+    import io
+    monkeypatch.delenv("TON_ELEVENLABS_STIMMEN", raising=False)
+    assert td.elevenlabs_stimme("konto:Kontostimme0001") == "Kontostimme0001"
+    monkeypatch.setenv("TON_ELEVENLABS_STIMMEN", '{"standard": "Abcdefgh12345678", "anna": "Annastimme0001"}')
+    assert td.elevenlabs_stimme("konto:Kontostimme0001") == "Kontostimme0001"
+    assert td.elevenlabs_stimme("anna") == "Annastimme0001"
+    assert td.elevenlabs_stimme("unbekannt") == "Abcdefgh12345678"
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "geheim-123")
+    monkeypatch.delenv("ELEVENLABS_FORMAT", raising=False)
+    monkeypatch.setattr(td, "aussprache_laden", lambda *a: {})
+    gesehen = {}
+
+    class Antwort(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def oeffnen(anfrage, timeout):
+        gesehen["url"] = anfrage.full_url
+        return Antwort(b"\x00\x01" * 10)
+
+    td.sprechen_elevenlabs("Hallo", "de", "konto:Kontostimme0001", oeffnen=oeffnen)
+    assert "/text-to-speech/Kontostimme0001?" in gesehen["url"]
+
+
+@pytest.mark.parametrize("stimme", ["konto:", "konto:kurz7", "konto:mit-strich-123", "konto:../boese1234",
+                                    "konto:" + "x" * 65, "konto: Kontostimme0001", "konto:konto:Kontostimme0001"])
+def test_konto_stimme_ungueltig_fehler(stimme, monkeypatch):
+    """Eine ungueltige Kennung ist der heutige Fehler - nie still die Standardstimme."""
+    monkeypatch.setenv("TON_ELEVENLABS_STIMMEN", '{"standard": "Abcdefgh12345678"}')
+    with pytest.raises(td.ElevenLabsFehler, match="keine ElevenLabs-Stimme"):
+        td.elevenlabs_stimme(stimme)
+
+
 def test_standardstimme_ohne_probe():
     assert td.anfrage_pruefen({"text": " Hallo ", "sprache": "de"}) == ("Hallo", "de", None)
     assert td.anfrage_pruefen({"text": "Hi", "stimme": "standard"})[2] is None

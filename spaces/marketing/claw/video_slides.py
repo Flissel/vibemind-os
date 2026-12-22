@@ -1,5 +1,5 @@
 """Slide-Vorlagen der Video-Werkbank (11.11.2026): Bildplan pruefen, auf Satzgrenzen legen, als HyperFrames-
-Komposition (HTML, 1920x1080, 30 fps) ausgeben.
+Komposition (HTML, 1920x1080 oder hochkant 1080x1920, 30 fps) ausgeben.
 
 Ein Bildplan (`bild`) hat 2 bis 5 Schritte `{"vorlage", "ab_satz", <Felder der Vorlage>}`. Ein Schritt beginnt
 am Satz `ab_satz` der gesprochenen Szene und steht bis zum Beginn des naechsten Schritts. Die Vorlagen liegen als
@@ -7,8 +7,18 @@ HTML-Bausteine unter video_werkbank/vorlagen/ (rahmen.html, <vorlage>.html, stil
 claw/schriftdateien (lokal, nie von einem CDN). Alle Texte laufen durch html.escape. Dieses Modul importiert nichts
 Schweres (kein Sprechmodell, kein Netz, kein HyperFrames-Aufruf).
 
+Bildszene (22.12.2026): ein Bild aus einem freigegebenen Ordner fuellt das ganze Bild, darauf Schlagwort und
+Unterzeile; der Schritt liegt ueber dem Rahmen (VOLLBILD_VORLAGEN) und zeigt das Logo der Marke in der Ecke.
+Avatar-Szene (22.12.2026): die Figur des Erklaer-Rahmens steht gross im Schritt und spricht (dieselben Mundbilder,
+dieselbe Mundbewegung), mit freiwilligem Schlagwort im Look der Bildszene; ohne Figur ein Titel mit dem Schlagwort.
+Clip-Szene (22.12.2026): ein kurzes Video aus einem freigegebenen Ordner fuellt das ganze Bild, stumm, darueber wie bei
+der Bildszene Schlagwort und Unterzeile (beide freiwillig); video_rendern bringt den Clip vorher auf die Schrittdauer.
+
 Freiwillige Felder eines Schritts neben denen der Vorlage: `mehr` (Karte "Mehr dazu im Video") und `bilder` (1 bis 3
 Bilddateien neben der HTML-Datei, die im Erklaervideo auf der Folie aufploppen; siehe BILDER_VORLAGEN, komposition).
+
+Format (22.12.2026): `szene["format"]` ist "quer" (Vorgabe, 1920x1080) oder "hoch" (1080x1920, MASSE); gelesen wird es
+nur ueber `format_von`. Hochkant gilt immer Layout 0, nur die HOCH_VORLAGEN, und vorlagen/hoch.css kommt dazu.
 """
 from __future__ import annotations
 
@@ -20,13 +30,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from spaces.marketing.claw import video_figuren
 from spaces.marketing.claw.schriften import REGISTER
 from spaces.marketing.claw.video_bild import DATEI_MAX as BILD_DATEI_MAX
 
 if TYPE_CHECKING:  # nur fuer Typen; zur Laufzeit kein Import des Sprech-Moduls
     from spaces.marketing.workers.video_stimme import Satz
 
-VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm")
+VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm",
+            "bildszene", "avatar", "clipszene")
 FELDER: dict[str, tuple[str, ...]] = {
     "titel": ("zeile", "unterzeile"),
     "stichpunkte": ("ueberschrift", "punkte"),
@@ -37,6 +49,9 @@ FELDER: dict[str, tuple[str, ...]] = {
     "code": ("ueberschrift", "datei", "zeilen", "ab_zeile", "markiert"),
     "ausgaenge": ("ueberschrift", "tiefer", "seitlich", "zurueck", "zurueck_bei"),
     "bildschirm": ("datei", "unterschrift", "ueberschrift"),     # ueberschrift freiwillig
+    "bildszene": ("datei", "schlagwort", "unterzeile"),           # unterzeile freiwillig
+    "avatar": ("schlagwort", "unterzeile"),                        # beide freiwillig
+    "clipszene": ("datei", "ab_s", "schlagwort", "unterzeile"),     # alles ausser datei freiwillig
 }
 CODE_ZEILEN_MIN, CODE_ZEILEN_MAX, CODE_ZEILE_MAX, CODE_DATEI_MAX = 2, 14, 92, 80
 SCHRITTE_MIN, SCHRITTE_MAX = 2, 5
@@ -54,6 +69,21 @@ VARIANTEN = 3
 # gekuerzt ("... HINTER EINEM ENDP"); `thema_kurz` schneidet ihn an der Wortgrenze auf hoechstens THEMA_MAX + "…"
 THEMA_MAX = 44
 _THEMA_TRENNER = ":;,.-–—·/ \t\r\n"
+# Format der Szene (22.12.2026): ohne Angabe oder mit unbekanntem Wert "quer", alles wie bisher. Hochkant gibt es nur
+# die HOCH_VORLAGEN; Inhalt, Schlagworte und Figur bleiben in der sicheren Zone (oben 200, unten 380, links 70,
+# rechts 140 px frei), siehe vorlagen/hoch.css.
+FORMATE = ("quer", "hoch")
+MASSE = {"quer": (1920, 1080), "hoch": (1080, 1920)}
+HOCH_VORLAGEN = ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar", "clipszene")
+# Schritte, die das ganze Bild fuellen (22.12.2026): sie tragen die Klasse vollschritt und liegen mit deckendem Grund
+# ueber Kopfzeile, Schild, Stufenanzeige und Figur des Rahmens (vollbild.css); ohne Deko des Layouts, das Logo der Marke
+# steht als ecklogo im Schritt. Das Schlagwort (Bildszene, Avatar-Szene, Clip-Szene) hat hoechstens SCHLAGWORT_MAX
+# Zeichen.
+VOLLBILD_VORLAGEN = ("bildszene", "avatar", "clipszene")
+SCHLAGWORT_MAX = 28
+# Clip-Szene: `ab_s` (Sekunde des Clips, ab der er laeuft) liegt in 0 bis AB_S_MAX; der Clip liegt als schlichter
+# Dateiname (_CLIP_NAME, von video_rendern gesetzt) neben der HTML-Datei.
+AB_S_MAX = 600
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
 FIGUREN_ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "figuren"
@@ -81,6 +111,7 @@ HELL_CSS = (f".logo, .erklaer .kopfzeile .logo {{ background: {PLAKETTE}; paddin
             f".erklaer .popbild {{ background: {PLAKETTE}; }}")
 _PUNKT_FELDER = {"punkte", "erklaerung", "zitat"}        # Obergrenze PUNKT_MAX; alle anderen Textfelder ZEILE_MAX
 _BILD_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.(png|jpg|jpeg|webp)")   # Bild der Bildschirm-Folie neben der HTML-Datei
+_CLIP_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.mp4")                   # Clip der Clip-Szene neben der HTML-Datei
 # Bilder, die aufploppen (15.12.2026): freiwilliges Feld `bilder` eines Schritts (nicht in FELDER, wie `mehr`), eine
 # Liste von 1 bis BILDER_MAX schlichten Dateinamen (_BILD_NAME), die neben der HTML-Datei liegen. Nur auf den
 # BILDER_VORLAGEN erlaubt und nur im Erklaervideo gezeigt; ohne Rahmen wird das Feld uebergangen.
@@ -105,6 +136,11 @@ class Schritt:
     start_s: float
     dauer_s: float
     einblendungen: list[float] = field(default_factory=list)   # Szenenzeit, an der weiterer Inhalt erscheint
+
+
+def format_von(szene: object) -> str:
+    """"hoch" nur bei genau diesem Wert in szene["format"], sonst (auch ohne dict) "quer"."""
+    return "hoch" if isinstance(szene, dict) and szene.get("format") == "hoch" else "quer"
 
 
 # --- Pruefung -------------------------------------------------------------------------------
@@ -178,6 +214,20 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
         _text_fehler(vorlage, "unterschrift", f.get("unterschrift"), PUNKT_MAX, fehler)
         if f.get("ueberschrift") not in (None, ""):         # freiwillig; steht sie da, ist sie eine kurze Zeile
             _text_fehler(vorlage, "ueberschrift", f.get("ueberschrift"), ZEILE_MAX, fehler)
+    elif vorlage == "bildszene":
+        _text_fehler(vorlage, "datei", f.get("datei"), BILD_DATEI_MAX, fehler)
+        _text_fehler(vorlage, "schlagwort", f.get("schlagwort"), SCHLAGWORT_MAX, fehler)
+        if f.get("unterzeile") not in (None, ""):           # freiwillig; steht sie da, ist sie eine kurze Zeile
+            _text_fehler(vorlage, "unterzeile", f.get("unterzeile"), ZEILE_MAX, fehler)
+    elif vorlage in ("avatar", "clipszene"):
+        if vorlage == "clipszene":
+            _text_fehler(vorlage, "datei", f.get("datei"), BILD_DATEI_MAX, fehler)
+            ab = f.get("ab_s", 0)                           # freiwillig; Vorgabe 0 (Anfang des Clips)
+            if isinstance(ab, bool) or not isinstance(ab, (int, float)) or not 0 <= ab <= AB_S_MAX:
+                fehler.append(f"{vorlage}: ab_s ist eine Zahl von 0 bis {AB_S_MAX}")
+        for name, grenze in (("schlagwort", SCHLAGWORT_MAX), ("unterzeile", ZEILE_MAX)):
+            if f.get(name) not in (None, ""):               # freiwillig; steht es da, ist es eine kurze Zeile
+                _text_fehler(vorlage, name, f.get(name), grenze, fehler)
     elif vorlage == "agenda":
         _punkte_fehler(vorlage, "punkte", f.get("punkte"), 3, 3, fehler)
         aktiv = f.get("aktiv")
@@ -186,7 +236,7 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
         elif not 1 <= aktiv <= 3:
             fehler.append(f"{vorlage}: aktiv muss 1 bis 3 sein")
     if "mehr" in f:                      # freiwillig; steht es da, ist es ein kurzer Videotitel
-        if vorlage == "ausgaenge":
+        if vorlage in ("ausgaenge", "clipszene"):
             fehler.append(f"{vorlage}: mehr gibt es auf dieser Folie nicht")
         else:
             _text_fehler(vorlage, "mehr", f.get("mehr"), ZEILE_MAX, fehler)
@@ -208,8 +258,10 @@ def _felder(schritt: dict) -> dict:
     return {**basis, **nested} if isinstance(nested, dict) else basis
 
 
-def bild_pruefen(bild: dict, saetze: int) -> list[str]:
-    """Fehlersaetze zum Bildplan; leer = gut."""
+def bild_pruefen(bild: dict, saetze: int, format: str = "quer") -> list[str]:
+    """Fehlersaetze zum Bildplan; leer = gut. Hochkant (format="hoch") ist jede Vorlage ausserhalb HOCH_VORLAGEN
+    ein Fehler, ebenso die freiwilligen Felder `mehr` und `bilder` (Karte und aufploppende Bilder haben dort keinen
+    Platz und laegen ueber dem Inhalt)."""
     schritte = bild.get("schritte") if isinstance(bild, dict) else None
     if not isinstance(schritte, list) or not SCHRITTE_MIN <= len(schritte) <= SCHRITTE_MAX:
         return [f"Ein Bild braucht {SCHRITTE_MIN} bis {SCHRITTE_MAX} Schritte."]
@@ -230,6 +282,11 @@ def bild_pruefen(bild: dict, saetze: int) -> list[str]:
             if ab >= saetze:
                 fehler.append(f"Schritt {i + 1}: ab_satz {ab} liegt hinter dem letzten Satz")
             letzter = max(letzter, ab)
+        if format == "hoch" and s["vorlage"] not in HOCH_VORLAGEN:
+            fehler.append(f"Schritt {i + 1}, {s['vorlage']}: gibt es im Hochformat nicht")
+        if format == "hoch":
+            fehler += [f"Schritt {i + 1}, {s['vorlage']}: {feld} gibt es im Hochformat nicht"
+                       for feld in ("mehr", "bilder") if feld in _felder(s)]
         fehler += [f"Schritt {i + 1}, {m}" for m in _felder_fehler(s["vorlage"], _felder(s))]
     return fehler
 
@@ -408,8 +465,14 @@ def _skala(text: object, ziel: int, kleinste: float = 0.5, kuerzel: int = 18) ->
 # Platz je Modus (ohne Rahmen, Erklaervideo, Erklaervideo mit grosser Figur) und Layout v0/v1/v2, aus stil.css und
 # erklaer.css abgelesen: Breite der Inhaltsspalte und nutzbare Hoehe des Blocks .inhalt. Die Hoehe haelt Abstand
 # zu Rand, Logo, Schild der Stufe und Leuchtlinie und rechnet den langsamen Zoom (1,04) ein.
-_BREITE = {"ohne": (1410, 1440, 1192), "erklaer": (1310, 1340, 1120), "gross": (1150, 1220, 920)}
-_HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780)}
+# Hochkant (22.12.2026, Modus "hoch", mit und ohne Rahmen, immer Layout 0, darum dreimal derselbe Wert): Spalte
+# 836 px (mit Zoom 1,04 genau die sichere Zone x 70-940) ohne Akzentbalken (10) und Innenabstand (24) = 802
+# (hoch.css; bei 778 braeuchte der laengste erlaubte Punkt eine Zeile mehr und passte nicht); Platz des Schritts im
+# Rahmen y 350-1010 (unter Schild und Stufenanzeige, ueber der grossen Figur) = 660, geteilt durch den Zoom 1,04 und
+# mit etwas Abstand 620. Ohne Rahmen ist der Platz groesser (y 200-1010); gerechnet wird mit dem engeren.
+_BREITE = {"ohne": (1410, 1440, 1192), "erklaer": (1310, 1340, 1120), "gross": (1150, 1220, 920),
+           "hoch": (802, 802, 802)}
+_HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780), "hoch": (620, 620, 620)}
 _ZUSATZ = (24, 72, 0)       # v0: Innenabstand oben und unten; v1: Akzentstrich ueber dem Block (8 + 64)
 _ZEICHEN_EM = 0.53          # mittlere Zeichenbreite je Schriftgroesse; gemessen 0,48 bis 0,49, mit Reserve
 DICHTE_MIN = 0.5
@@ -442,6 +505,65 @@ def _zeilen(text: object, breite: float, px: float) -> int:
         zeilen += rest
         laenge = n - rest * pro
     return zeilen
+
+
+# Schlagwort (Bildszene, Avatar-Szene): Zeilenbreite und volle Schriftgroesse je Platz (vollbild.css 1480/120, hoch.css
+# 836/132; nach dem ersten echten Render am 22.12. groesser als zuvor 104/84; quer neben der grossen Figur der
+# Avatar-Szene 840/120, vollbild.css) und die Breite eines Grossbuchstabens der fetten Anzeigeschrift je Schriftgroesse
+# (gemessen 0,69 samt Abstand, Reserve). Ein Wort aus SCHLAGWORT_MAX Zeichen braucht hochkant die Skala 0,30
+# (28 * 0,72 * 132 * 0,30 = 798 <= 836), darum reicht die Skala bis SCHLAGWORT_SKALA_MIN.
+_SCHLAGWORT_PLATZ = {"quer": (1480, 120), "hoch": (836, 132), "neben_figur": (840, 120)}
+SCHLAGWORT_EM = 0.72
+SCHLAGWORT_SKALA_MIN = 0.3
+
+
+def _s_schlagwort(text: object, platz: str) -> float:
+    """Groesste Skala in Schritten von 0,02 (bis SCHLAGWORT_SKALA_MIN), bei der das Schlagwort im Platz `platz`
+    (_SCHLAGWORT_PLATZ) in hoechstens zwei Zeilen steht und das laengste Wort in eine Zeile passt (28 Zeichen passen
+    so immer in zwei Zeilen, ohne ein Wort zu brechen)."""
+    breite, px = _SCHLAGWORT_PLATZ[platz]
+    wort = max((len(w) for w in str(text or "").split()), default=0)
+    s = 1.0
+    # _zeilen rechnet mit _ZEICHEN_EM; die Breite umgerechnet, damit es mit SCHLAGWORT_EM rechnet
+    while s > SCHLAGWORT_SKALA_MIN and (_zeilen(text, breite * _ZEICHEN_EM / SCHLAGWORT_EM, px * s) > 2
+                                        or wort * SCHLAGWORT_EM * px * s > breite):
+        s = round(s - 0.02, 2)
+    return s
+
+
+# Avatar-Szene hochkant (Review 22.12.2026): Text und Figur stehen untereinander in der Spalte y 232-1516 (hoch.css,
+# mit dem Zoom 1,04 um y 960 genau die sichere Zone y 200-1540). Ist der Text hoch, schrumpft die Figur (760 bis
+# AVATAR_FIGUR_MIN px); passt es auch dann nicht, wird die Unterzeile auf die Zeilen gekappt, die noch Platz haben.
+# Masse aus hoch.css: Luecke 48, Strich 14 + 32, Schlagwort Zeilenhoehe 1,04, Unterzeile 52 px * 1,3 mit 20 Abstand.
+# Die Zeilen schaetzt _zeilen mit SCHLAGWORT_EM (Grossbuchstaben; die Unterzeile mit Abstand .06em ist schmaler,
+# die Schaetzung also eher zu hoch).
+AVATAR_HOCH_SPALTE = 1516 - 232
+AVATAR_FIGUR_MAX, AVATAR_FIGUR_MIN = 760, 520
+_AVATAR_LUECKE, _STRICH_HOCH, _SCHLAGWORT_ZEILE = 48, 14 + 32, 1.04
+_UNTERZEILE_HOCH = (52, 52 * 1.3, 20)          # Schriftgroesse, Zeilenhoehe, Abstand darueber
+
+
+def _avatar_hoch(wort: str, unter: str) -> tuple[int, int | None]:
+    """(Groesse der Figur in px, hoechste Zahl Zeilen der Unterzeile oder None ohne Kappe) einer Avatar-Szene
+    hochkant mit Figur: die groesste Figur bis AVATAR_FIGUR_MAX, bei der Text, Luecke und Figur in die Spalte
+    passen, nie kleiner als AVATAR_FIGUR_MIN; dort gekappt, wenn die Unterzeile sonst nicht passt."""
+    if not (wort or unter):
+        return AVATAR_FIGUR_MAX, None
+    breite, px = _SCHLAGWORT_PLATZ["hoch"]
+    upx, uzeile, uabstand = _UNTERZEILE_HOCH
+    kopf = float(_AVATAR_LUECKE + _STRICH_HOCH)
+    if wort:
+        s = _s_schlagwort(wort, "hoch")
+        kopf += _zeilen(wort, breite * _ZEICHEN_EM / SCHLAGWORT_EM, px * s) * px * s * _SCHLAGWORT_ZEILE
+    zeilen, kappe = 0, None
+    if unter:
+        kopf += uabstand
+        zeilen = _zeilen(unter, breite * _ZEICHEN_EM / SCHLAGWORT_EM, upx)
+        passt = max(1, int((AVATAR_HOCH_SPALTE - AVATAR_FIGUR_MIN - kopf) // uzeile))
+        if zeilen > passt:
+            zeilen = kappe = passt
+    figur = AVATAR_HOCH_SPALTE - kopf - zeilen * uzeile
+    return int(max(AVATAR_FIGUR_MIN, min(AVATAR_FIGUR_MAX, figur))), kappe
 
 
 def _liste(wert: object) -> list[str]:
@@ -613,7 +735,15 @@ def figur_bewegung_css(momente: list[tuple[float, float]], dauer_s: float) -> st
             f".erklaer .figur {{ animation: tux {dauer_s:.3f}s linear both; transform-origin: 50% 90%; }}")
 
 
-def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
+def _figur(klasse: str) -> str:
+    """Figur im Kreis: drei Mundbilder (neben der HTML-Datei) in einer wippenden Ebene; video_mund.keyframes bewegt
+    den Mund jeder Figur ueber .figur .m0/.m1/.m2."""
+    return (f'<div class="{klasse}"><div class="wippe"><img class="m0" src="figur_zu.png" alt="">'
+            '<img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt=""></div></div>')
+
+
+def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = False) -> str:
+    """HTML einer Folie; `figur` sagt, ob es eine Figur gibt (Erklaer-Rahmen mit vorhandenen Mundbildern)."""
     f, v = p.felder, p.vorlage
     k = f"{_dichte(v, f, variante, modus):.2f}"
     if v == "titel":
@@ -684,6 +814,58 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
                 if isinstance(ueber, str) and ueber.strip() else "")
         return _fuellen(_baustein("bildschirm.html"), {
             "kopf": kopf, "bild": bild, "unterschrift": _e(f.get("unterschrift"))})
+    if v == "bildszene":
+        # das Bild liegt wie bei `bildschirm` als `bild_name` neben der HTML-Datei; ohne schlichten Dateinamen kein
+        # <img>, dann bleibt der deckende Grund des Schritts. Grossbuchstaben setzt allein vollbild.css.
+        name = f.get("bild_name")
+        bild = (f'<img class="vollbild" src="{_e(name)}" alt="">'
+                if isinstance(name, str) and _BILD_NAME.fullmatch(name) else "")
+        unter = f.get("unterzeile")
+        zeile = (f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>'
+                 if isinstance(unter, str) and unter.strip() else "")
+        return _fuellen(_baustein("bildszene.html"), {
+            "bild": bild, "schlagwort": _e(f.get("schlagwort")), "unterzeile": zeile,
+            "s_schlagwort": f"{_s_schlagwort(f.get('schlagwort'), 'hoch' if modus == 'hoch' else 'quer'):.2f}"})
+    if v == "clipszene":
+        # der Clip liegt als `clip_name` neben der HTML-Datei (video_rendern.szene_rendern, schon auf die Schrittdauer
+        # gebracht und stumm); er laeuft in Szenenzeit mit dem Schritt (eigene data-start/data-duration) und faehrt
+        # nicht heran. Ohne schlichten Dateinamen kein <video>, ohne Schlagwort und Unterzeile kein Balken.
+        name = f.get("clip_name")
+        clip = (f'<video class="vollclip" muted playsinline src="{_e(name)}" data-start="{p.start_s:.3f}" '
+                f'data-duration="{p.dauer_s:.3f}" data-track-index="3"></video>'
+                if isinstance(name, str) and _CLIP_NAME.fullmatch(name) else "")
+        wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
+        unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
+        balken = ""
+        if wort or unter:
+            platz = "hoch" if modus == "hoch" else "quer"
+            kopf = (f'<h2 class="schlagwort rein" style="--d:.2s; --s:{_s_schlagwort(wort, platz):.2f}">{_e(wort)}</h2>'
+                    if wort else "")
+            zeile = f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>' if unter else ""
+            balken = f'<div class="schleier">{kopf}{zeile}</div>'
+        return _fuellen(_baustein("clipszene.html"), {"clip": clip, "balken": balken})
+    if v == "avatar":
+        # mit Figur steht sie gross im Schritt (quer links der Mitte, das Schlagwort rechts daneben; hochkant mittig,
+        # das Schlagwort darueber); ohne Figur ist der Schritt ein Titel mit dem Schlagwort und ohne Schlagwort leer
+        # bis auf den Grund. Look und Skala des Schlagworts wie bei der Bildszene, nur in der Textfarbe.
+        wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
+        unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
+        # hochkant mit Figur: Groesse der Figur (--figur) und Kappe der Unterzeile aus _avatar_hoch
+        groesse, kappe = _avatar_hoch(wort, unter) if modus == "hoch" and figur else (0, None)
+        text = ""
+        if wort or (figur and unter):
+            platz = "hoch" if modus == "hoch" else "neben_figur" if figur else "quer"
+            kopf = (f'<h2 class="kopf schlagwort rein" style="--d:.2s; --s:{_s_schlagwort(wort, platz):.2f}">'
+                    f'{_e(wort)}</h2>' if wort else "")
+            zeile = ""
+            if unter and kappe:
+                zeile = f'<p class="unterzeile gekappt rein" style="--d:.45s; --zeilen:{kappe}">{_e(unter)}</p>'
+            elif unter:
+                zeile = f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>'
+            text = f'<div class="avatartext">{kopf}{zeile}</div>'
+        return _fuellen(_baustein("avatar.html"), {
+            "klasse": "mit-figur" if figur else "ohne-figur", "figur": _figur("figur mitte") if figur else "",
+            "stil": f' style="--figur:{groesse}px"' if groesse else "", "text": text})
     pk = list(f.get("punkte") or [])
     aktiv = f.get("aktiv") if isinstance(f.get("aktiv"), int) else 1
     zeilen = "".join(
@@ -693,19 +875,26 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
 
 
 def _als_titel(f: dict) -> dict:
-    """Erster Schritt einer `clip`-Szene muss ein Titel sein: den ersten brauchbaren Text uebernehmen."""
-    for k in ("zeile", "ueberschrift", "zitat", "zahl"):
+    """Erster Schritt einer `clip`-Szene muss ein Titel sein: den ersten brauchbaren Text uebernehmen (auch das
+    Schlagwort eines Schritts, der das ganze Bild fuellt)."""
+    for k in ("zeile", "ueberschrift", "zitat", "zahl", "schlagwort"):
         if f.get(k):
             return {"zeile": str(f[k]), "unterzeile": str(f.get("unterzeile") or f.get("einheit")
                                                           or f.get("erklaerung") or f.get("von") or "")}
     return {"zeile": "", "unterzeile": ""}
 
 
-def figur_dateien(figur: object) -> dict[str, Path]:
+def figur_dateien(figur: object, ablage: Path | None = None, fassung: str | None = None) -> dict[str, Path]:
     """{Dateiname neben der HTML-Datei: Quelle} der drei Mundbilder einer Figur; leer, wenn es die Figur nicht gibt
-    oder ein Bild fehlt (dann erscheint keine Figur)."""
+    oder ein Bild fehlt (dann erscheint keine Figur). Nur mit `ablage` UND einer `fassung` nach dem Muster (beides
+    aus video_setup.figur_ablage) kommen die Bilder allein aus <ablage>/<figur>/<fassung>/ (Zwischenspeicher fuer
+    hochgeladene Figuren, video_figuren): nie eine andere Fassung, kein Ersatz aus dem Repository. Sonst wie bisher
+    allein das Repository."""
     if not isinstance(figur, str) or not _FIGUR.fullmatch(figur):
         return {}
+    if ablage is not None and isinstance(fassung, str) and video_figuren.FASSUNG_MUSTER.fullmatch(fassung):
+        vorhanden = video_figuren.vorhandene(figur, fassung, ablage)
+        return {f"figur_{name}.png": vorhanden[name] for name in MUNDBILDER} if vorhanden else {}
     quellen = {f"figur_{name}.png": FIGUREN_ORDNER / figur / f"{name}.png" for name in MUNDBILDER}
     return quellen if all(q.is_file() for q in quellen.values()) else {}
 
@@ -736,11 +925,13 @@ def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
     teile.append('<div class="leuchtlinie"></div>')
     if figur_dateien(erklaer.get("figur")):
         gross = " gross" if erklaer.get("figur_gross") else ""
-        teile.append(f'<div class="figur{gross}"><div class="wippe"><img class="m0" src="figur_zu.png" alt="">'
-                     f'<img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt=""></div></div>')
+        teile.append(_figur(f"figur{gross}"))
         name = erklaer.get("figur_name")
         if name:
-            teile.append(f'<div class="figurname{gross}">{_e(name)} · <b>KI-Figur</b></div>')
+            # Schild je Figur (117); ohne Feld die Vorgabe wie bisher, leer oder nur Leerraum: kein Zusatz
+            schild = erklaer.get("schild", "KI-Figur")
+            zusatz = f" · <b>{_e(schild)}</b>" if str(schild or "").strip() else ""
+            teile.append(f'<div class="figurname{gross}">{_e(name)}{zusatz}</div>')
     return "\n".join(teile)
 
 
@@ -755,8 +946,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     """Komplettes HTML der Szene (siehe README der video_werkbank fuer das Schema). `ton_datei` steht relativ zur
     HTML-Datei; Schriften unter `schriften/` und das Logo (`logo_name`) liegen ebenfalls daneben.
 
-    Mit `erklaer` ({firma, titel, stufe, stufe_nr, stufen, figur, figur_name, figur_gross}) bekommt die Szene den
-    Rahmen des Erklaervideos; die Mundbilder der Figur (`figur_dateien`) liegen dann neben der HTML-Datei und
+    Mit `erklaer` ({firma, titel, stufe, stufe_nr, stufen, figur, figur_name, figur_gross, schild}) bekommt die
+    Szene den Rahmen des Erklaervideos; die Mundbilder der Figur (`figur_dateien`) liegen dann neben der HTML-Datei und
     `mund_css` (aus `video_mund.keyframes`) bewegt den Mund im Takt der Stimme. Ohne `erklaer` bleibt alles wie bisher.
 
     Nennt ein Schritt `bilder` (1 bis BILDER_MAX schlichte Dateinamen neben der HTML-Datei, nur auf BILDER_VORLAGEN),
@@ -765,12 +956,25 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     den Platz der grossen Figur. Ohne `erklaer` wird `bilder` uebergangen.
 
     Auf hellem Grund mit sehr hellem Akzent (Helligkeit ueber ZAHL_MARKER_AB) traegt die Wurzel zahl-marker: die
-    grosse Zahl steht dunkel auf einem Leuchtmarker in Akzentfarbe. Das gilt mit und ohne `erklaer`."""
+    grosse Zahl steht dunkel auf einem Leuchtmarker in Akzentfarbe. Das gilt mit und ohne `erklaer`.
+
+    Im Hochformat (`format_von(szene) == "hoch"`) hat die Wurzel die Masse aus MASSE und die Klasse hoch, es gilt
+    immer Layout 0, hoch.css steht nach erklaer.css, und die Dichte rechnet mit dem Platz "hoch" (auch mit Bildern).
+    Ohne `format` (oder mit einem anderen Wert) ist das HTML byte-gleich zu dem ohne Hochformat.
+
+    Schritte aus VOLLBILD_VORLAGEN tragen die Klasse vollschritt, haben keine Deko des Layouts und zeigen, wenn die
+    Marke ein Logo hat, es als ecklogo im Schritt (auch im Erklaervideo, denn sie decken die Kopfzeile ab). Ihre
+    Regeln stehen in vollbild.css, das nur mit mindestens einem solchen Schritt dazukommt (nach erklaer.css, vor
+    hoch.css); ohne ihn ist das HTML einer Szene ohne `format` byte-gleich zu dem vor der Mischform. Ein
+    avatar-Schritt traegt die grosse Figur nur mit `erklaer` und vorhandener Figur (`figur_dateien`). Ein
+    clipszene-Schritt zeigt den Clip `clip_name` (schlichter Dateiname neben der HTML-Datei) als stummes <video> mit
+    Start und Dauer des Schritts in Szenenzeit, ohne Zoom."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
         plan[0] = Schritt("titel", _als_titel(plan[0].felder), plan[0].start_s, plan[0].dauer_s, [])
-    variante = layout_variante(szene)
+    hoch = format_von(szene) == "hoch"
+    variante = 0 if hoch else layout_variante(szene)       # hochkant ist kein Platz fuer Akzentflaeche oder Rahmen
     akzent = _farbe(marke.get("akzent")) or _farbe(VORGABE_AKZENT)
     schriften, schrift_variablen = _schriften_css(marke)
     hell = marke.get("grund_art") == "hell"
@@ -792,31 +996,40 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
             erklaer = {**erklaer, "figur_gross": False}
         # die grosse Figur ragt in jedem Layout in den Inhalt: mit figur-gross ruecken die Layouts von ihr weg
         gross = bool(erklaer.get("figur_gross") and figur_dateien(erklaer.get("figur")))
-    modus = "ohne" if erklaer is None else "gross" if gross else "erklaer"     # Platz fuer die Dichte (_HOEHE)
+    # Platz fuer die Dichte (_HOEHE); hochkant gibt es einen eigenen, mit und ohne Rahmen
+    modus = "hoch" if hoch else "ohne" if erklaer is None else "gross" if gross else "erklaer"
+    mit_figur = erklaer is not None and bool(figur_dateien(erklaer.get("figur")))     # fuer die Avatar-Szene
 
+    eck = logo_name(marke)       # Logo in der Ecke der Schritte, die das ganze Bild fuellen
     teile = []
     for i, p in enumerate(plan):
-        deko = ""
-        if variante == 1:
+        voll = p.vorlage in VOLLBILD_VORLAGEN
+        deko = ""                 # ein Vollschritt bekommt keine Deko: das ganze Bild gehoert ihm
+        if variante == 1 and not voll:
             deko = '<div class="deko"></div>'
-        elif variante == 2:
+        elif variante == 2 and not voll:
             nummer = "" if p.vorlage == "agenda" else f'<div class="nummer">{i + 1:02d}</div>'   # Agenda hat eigene Nummern
             deko = f'<div class="deko">{nummer}</div>'
-        # ein Bildschirmbild faehrt immer langsam heran; andere Folien nur, wenn sie lange stillstehen
+        # Bildschirmbild und Bildszene fahren immer langsam heran; andere Folien nur, wenn sie lange stillstehen. Der
+        # Clip bewegt sich selbst und faehrt nie heran
         zoom = (f' class="bewegung zoom" style="--zoom-dauer:{p.dauer_s:.2f}s"'
-                if p.vorlage == "bildschirm" or _steht_still(p) else ' class="bewegung"')
+                if p.vorlage != "clipszene" and (p.vorlage in ("bildschirm", "bildszene") or _steht_still(p))
+                else ' class="bewegung"')
         mehr = p.felder.get("mehr") if p.vorlage != "ausgaenge" else None
         karte = (f'<div class="mehr"><span>Mehr dazu im Video</span><b>{_e(mehr)}</b></div>'
                  if isinstance(mehr, str) and mehr.strip() else "")
         # Bilder ploppen nur im Erklaervideo auf; der Inhalt rueckt dann wie bei der grossen Figur nach links
         bilder = _bilder(p) if erklaer is not None else []
         mit_bild = (" mit-bild mit-mehr" if karte else " mit-bild") if bilder else ""   # Karte oben rechts: Bild darunter
+        platz = "gross" if bilder and not hoch else modus      # hochkant bleibt der eigene Platz, auch mit Bildern
+        ecke = f'<img class="ecklogo" src="{_e(eck)}" alt="">' if voll and eck else ""
         teile.append(
-            f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}" data-start="{p.start_s:.3f}" '
+            f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}'
+            f'{" vollschritt" if voll else ""}" data-start="{p.start_s:.3f}" '
             f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
-            f'<div{zoom}>{_inhalt(p, variante, "gross" if bilder else modus)}</div>{_popbilder(bilder, p)}{karte}</div>')
+            f'<div{zoom}>{_inhalt(p, variante, platz, mit_figur)}</div>{_popbilder(bilder, p)}{karte}{ecke}</div>')
 
-    logo = logo_name(marke)
+    logo = eck
     klasse = ""
     if erklaer is not None:
         teile.append(_erklaer_rahmen(erklaer, logo))
@@ -827,6 +1040,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         klasse += f" layout-v{variante}"
     if hell and _helligkeit(akzent) > ZAHL_MARKER_AB:
         klasse += " zahl-marker"
+    if hoch:
+        klasse += " hoch"
     # die Figur huepft und zeigt (Variante A), nur mit Erklaer-Rahmen und vorhandener Figur
     bewegung = (figur_bewegung_css(figur_momente(plan), dauer_s)
                 if erklaer is not None and figur_dateien(erklaer.get("figur")) else "")
@@ -834,9 +1049,14 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     if szene.get("uebergang") == "blende":
         blende = (f'<div class="blende ein"></div>'
                   f'<div class="blende aus" style="animation-delay:{max(0.0, dauer_s - BLENDE_S):.3f}s"></div>')
+    breite, hoehe = MASSE["hoch" if hoch else "quer"]
+    # die Regeln der Vollbild-Schritte nur, wenn es einen gibt: sonst bleibt das HTML byte-gleich wie vor der Mischform
+    vollbild = any(p.vorlage in VOLLBILD_VORLAGEN for p in plan)
     return _fuellen(_baustein("rahmen.html"), {
-        "schriften": schriften, "variablen": variablen, "klasse": klasse,
-        "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css") + ("\n" + mund_css if erklaer is not None and mund_css else "")
+        "schriften": schriften, "variablen": variablen, "klasse": klasse, "breite": str(breite), "hoehe": str(hoehe),
+        "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css")
+                + ("\n" + _baustein("vollbild.css") if vollbild else "") + ("\n" + _baustein("hoch.css") if hoch else "")
+                + ("\n" + mund_css if erklaer is not None and mund_css else "")
                 + ("\n" + bewegung if bewegung else "") + ("\n" + HELL_CSS if hell else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),
         "fortschritt": f'<div class="fortschritt"><i style="animation-duration:{dauer_s:.3f}s"></i></div>',

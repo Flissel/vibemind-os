@@ -1,0 +1,378 @@
+---
+name: kurzvideo-konzept
+description: "Kurzvideo-Konzept als Seite – laden, wenn der Betreiber ein „Reel-Konzept“, ein „Kurzvideo-Konzept“ oder ein „Reel nach Bauanleitung“ will; plant ein Reel Abschnitt für Abschnitt nach einer Bauanleitung als Seite unter knowledge/Konzepte/, lange Videokonzepte bleiben bei der Fähigkeit konzept."
+tools: [file-readText, file-writeText, file-editText, file-mkdir, file-list, file-grep, file-glob]
+---
+
+# Kurzvideo-Konzept (Reel) als Seite
+
+Eine Seite im Wissen, die ein Reel Abschnitt für Abschnitt plant: was gesagt wird und was zu sehen ist.
+Gebaut oder bestellt wird dabei nichts.
+
+## Wann
+
+- Der Betreiber will ein „Reel-Konzept“, ein „Kurzvideo-Konzept“, ein Reel „nach der Bauanleitung …“ oder
+  ein kurzes Video von 20 bis 90 Sekunden planen.
+- Nicht für lange Videokonzepte (Minuten, Stufen, Szenen): die bleiben bei der Fähigkeit `konzept`. Nicht
+  für gewöhnliche Notizen.
+- Ist unklar, ob kurz oder lang gemeint ist, frag nach der Länge.
+
+## Ablauf
+
+1. **Bauanleitung bestimmen.** Mit `file-list` die Notizen unter `knowledge/Bauanleitungen/` auflisten.
+   Nennt der Betreiber eine, lies sie mit `file-readText`. Nennt er keine und gibt es mehrere, frag, welche.
+   Gibt es keine, sag das und frag, ob ohne Bauanleitung gebaut werden soll; dann ist `bauanleitung` `null`.
+2. **Inhalt holen.** Lies die Notizen, die der Betreiber nennt (`file-readText`, zum Finden `file-grep` oder
+   `file-glob`). Nimm nur, was dort steht oder was der Betreiber sagt. Nichts erfinden: keine Zahlen,
+   Zitate, Ergebnisse oder Versprechen, die das Wissen nicht deckt.
+3. **Abschnitte planen** nach `Aufbau` (Rollen und ihr Anteil an der Länge) und `Bildfolge` (welche Bildart
+   zu welcher Rolle, Takt des Wechsels) der Bauanleitung. `Bewegtbild` sagt, wo ein Clip lohnt und wie viele
+   höchstens; `Ton` bestimmt die Sprechweise in `sagt`; was unter `Nicht` steht, lässt du weg. Die Länge
+   nennt der Betreiber, sonst die Bauanleitung, sonst 60 Sekunden.
+4. **Seite schreiben** aus der Vorlage unten, mit `file-writeText`.
+5. **Ein Satz an den Betreiber:** was entstanden ist (mit Pfad) und wie viele Clip-Stellen es hat
+   (Clip-Stelle: ein Clip, der bestellt werden müsste; eigene Clips zählen nicht).
+
+## Harte Regeln
+
+1. **Ort:** `knowledge/Konzepte/<Name>.html` (Ordner bei Bedarf mit `file-mkdir` anlegen). Kurzer deutscher
+   Name ohne Schrägstrich. **Nie** unter `knowledge/Kanal/`.
+2. **Eine Datei**, höchstens 1 MB, ohne Beilagen.
+3. **Nichts aus dem Netz:** keine fremden Skripte, Stile, Schriften oder Bilder, keine Links mit `href`,
+   keine Formulare; nur Inline-`<script>` und Inline-`<style>`.
+4. **Keine Namen, Kontaktdaten oder Kundendetails**, die der Betreiber nicht selbst genannt hat; sie
+   landen sonst im Video.
+5. **Die Datei nicht selbst öffnen**, kein `app-navigation`: die Ansicht lädt sie von allein.
+6. **Kein HTML in den Chat.** Nach dem Schreiben genau ein Satz (Ablauf, Schritt 5).
+
+## Datenblock
+
+Der Datenblock steht direkt nach `<title>` und ist gültiges JSON in dieser Form:
+
+```json
+{
+  "art": "konzept",
+  "bezuege": ["[[Bauanleitungen/<Name>]]", "[[<Ordner>/<Notiz>]]"],
+  "kurzvideo": {
+    "version": 1,
+    "thema": "…", "zielgruppe": "…",
+    "bauanleitung": "Bauanleitungen/<Name>",
+    "sekunden": 60,
+    "hook": "…", "kernaussage": "…", "abschluss": "…",
+    "auftrag": null,
+    "abschnitte": [{ "sagt": "…", "bild": "avatar", "schlagwort": "…" }]
+  }
+}
+```
+
+- `"art"` ist immer `"konzept"`. `bezuege` ist eine Liste von Zeichenketten in doppelten eckigen Klammern,
+  Pfad relativ zu `knowledge/` ohne `.md`: die Bauanleitung als `[[Bauanleitungen/<Name>]]` und jede Notiz,
+  die du benutzt hast. Ohne Bauanleitung entfällt nur dieser Eintrag.
+- Der ganze Block hat höchstens 20.000 Zeichen. Er steht in einem `<script>`: schreib `</script` im Text als
+  `<\/script`.
+- Alle Schlüssel von `kurzvideo` müssen da sein; unbekannte Schlüssel sind ein Fehler, in `kurzvideo` wie in
+  jedem Abschnitt. Mindestlängen zählen ohne Leerraum an Anfang und Ende, Höchstlängen jedes Zeichen. Jeder
+  Text in einem Abschnitt ist einzeilig (kein Zeilenumbruch, kein Steuerzeichen); kein Text enthält U+0000
+  oder ein einzelnes Surrogat.
+
+Grenzen in `kurzvideo` (ein Programm prüft sie):
+
+- `version`: die Zahl 1.
+- `thema`: 3 bis 300 Zeichen. `zielgruppe`: Text mit höchstens 300 Zeichen (darf leer sein).
+- `bauanleitung`: `null` oder `Bauanleitungen/<Name>` mit höchstens 200 Zeichen; `<Name>` ohne `/` und die
+  Zeichen wie bei `datei`, darf nicht mit `.` beginnen, ohne `..`, ohne `.md` am Ende.
+- `sekunden`: ganze Zahl von 20 bis 90.
+- `hook`, `kernaussage`, `abschluss`: je mindestens 1 Zeichen, zusammen höchstens 2.000 Zeichen.
+- `auftrag`: immer `null`. Nie eine Nummer erfinden.
+- `abschnitte`: 6 bis 24 Einträge, und passend zur Länge: mindestens `sekunden / 12` (aufgerundet),
+  höchstens `sekunden / 2,5` (abgerundet), denn ein Abschnitt dauert 2,5 bis 12 Sekunden. Also bei
+  20 s 6 bis 8, 30 s 6 bis 12, 45 s 6 bis 18, 60 s 6 bis 24, 90 s 8 bis 24 Abschnitte.
+
+Jeder Abschnitt hat `sagt` (ein Satz, was gesagt wird, 10 bis 200 Zeichen) und `bild`, einer von `avatar`,
+`bild`, `clip` oder `folie`. Dazu je Bildart nur diese Schlüssel:
+
+| `bild` | Pflicht | freiwillig |
+|---|---|---|
+| `avatar` | – | `schlagwort`, `unterzeile` |
+| `bild` | `schlagwort`; genau eines von `datei` und `motiv` | `unterzeile` |
+| `clip` | entweder `datei` auf `.mp4` (dann weder `motiv` noch `bewegung`) oder ein Startbild (`datei` als Bild oder `motiv`) plus `bewegung` | `schlagwort`, `unterzeile` |
+| `folie` | `folie` (einer von `titel`, `zahl`, `zitat`, `stichpunkte`) und `zeigt` (10 bis 200 Zeichen) | – |
+
+- `schlagwort` höchstens 28 Zeichen, `unterzeile` höchstens 60 Zeichen (bei jeder Bildart).
+- `datei`: höchstens 120 Zeichen, Form `<ordner>/<pfad>`; `<ordner>` aus 1 bis 30 Zeichen `a-z`, `0-9`
+  und `_`; jeder Teil danach ohne `\ : * ? " < > |` und Steuerzeichen, nicht leer, darf nicht mit `.`
+  beginnen und nicht mit `.` oder Leerzeichen enden. Ein Bild endet auf `.png`, `.jpg`, `.jpeg` oder
+  `.webp`, ein eigener Clip auf `.mp4`.
+- `motiv` und `bewegung`: je 10 bis 300 Zeichen.
+- Je Konzept höchstens 3 Clips mit `bewegung`.
+
+## Bildart wählen
+
+- `avatar` (die Figur spricht ins Bild) für Einstieg, Übergang und Abschluss, mit kurzem `schlagwort`.
+- `bild` mit `datei` nur, wenn der Betreiber die Datei im Gespräch nennt; dann genau seinen Pfad. Sonst
+  `motiv`: in Worten, was zu sehen ist, ohne Text im Bild, ohne erkennbare Personen des öffentlichen Lebens,
+  ohne Markenzeichen.
+- `clip` sparsam: höchstens so viele mit `bewegung`, wie die Bauanleitung erlaubt, nie mehr als 3.
+  `bewegung` sagt, was sich bewegt und was die Kamera tut. Jeder Clip wird erst nach dem Ja des Betreibers mit
+  Preis bestellt; bis dahin steht das Startbild. Ein eigener Clip (`datei` auf `.mp4`) nur, wenn der Betreiber
+  ihn nennt.
+- `folie` für eine Zahl (`zahl`), ein Zitat (`zitat`), eine Aufzählung (`stichpunkte`) oder einen Titel
+  (`titel`); `zeigt` ist der Text der Folie. Zahlen und Zitate nur aus dem Wissen.
+
+## Vorlage
+
+Übernimm die Seite und ändere **nur** drei Stellen:
+
+1. den Datenblock (das JSON zwischen den Tags von `rowboat-konzept`),
+2. den Titel, zweimal und gleich: in `<title>` und in `<h1>` (ohne `<` und `&`),
+3. den Absatz `<p id="zusammenfassung">`: ein bis zwei Sätze mit Thema und Kernaussage. Diesen Text findet
+   die Suche der App.
+
+Kopf, Tabelle und Fußzeile zeichnet das Skript aus dem Datenblock; schreib sie nicht ins HTML. Das Beispiel
+ist gültig; ersetze seinen Inhalt vollständig (der Pfad bei `datei` zeigt nur die Form und wird nie
+übernommen).
+
+```html
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Reel: Freier Schreibtisch in fünf Minuten</title>
+<script type="application/json" id="rowboat-konzept">
+{
+  "art": "konzept",
+  "bezuege": ["[[Bauanleitungen/Erklaer-Reel]]"],
+  "kurzvideo": {
+    "version": 1,
+    "thema": "Den Schreibtisch mit fünf Minuten am Tag frei halten",
+    "zielgruppe": "Menschen, die am Schreibtisch arbeiten und oft Unterlagen suchen",
+    "bauanleitung": "Bauanleitungen/Erklaer-Reel",
+    "sekunden": 60,
+    "hook": "Fünf Minuten am Abend, und morgen suchst du nichts mehr.",
+    "kernaussage": "Drei kurze Handgriffe jeden Abend halten den Schreibtisch dauerhaft frei.",
+    "abschluss": "Stell dir heute einen Wecker auf fünf Minuten vor Feierabend und fang an.",
+    "auftrag": null,
+    "abschnitte": [
+      { "sagt": "Fünf Minuten am Abend reichen für einen freien Schreibtisch.", "bild": "avatar", "schlagwort": "Fünf Minuten", "unterzeile": "jeden Abend vor Feierabend" },
+      { "sagt": "Kennst du das: Du suchst einen Zettel und findest ihn nicht?", "bild": "clip", "motiv": "Eine Hand blättert durch einen Stapel loser Papiere auf einem Schreibtisch", "bewegung": "Papiere rutschen zur Seite, die Kamera fährt langsam heran", "schlagwort": "Wo war der Zettel?" },
+      { "sagt": "Erstens: Alles, was nicht hierher gehört, kommt in eine Kiste.", "bild": "bild", "motiv": "Eine leere Kiste aus Pappe neben einem vollen Schreibtisch", "schlagwort": "Eine Kiste", "unterzeile": "für alles, was woanders hingehört" },
+      { "sagt": "Zweitens: Lose Zettel landen in einer einzigen Ablage.", "bild": "bild", "datei": "bilder/ablage.png", "schlagwort": "Eine Ablage" },
+      { "sagt": "Das alles dauert nicht länger als fünf Minuten.", "bild": "folie", "folie": "zahl", "zeigt": "5 Minuten am Tag" },
+      { "sagt": "Drittens: Vor dir liegt nur, woran du gerade arbeitest.", "bild": "avatar", "schlagwort": "Freie Fläche" },
+      { "sagt": "Hier noch einmal alle drei Handgriffe auf einen Blick.", "bild": "folie", "folie": "stichpunkte", "zeigt": "Kiste, Ablage, freie Fläche" },
+      { "sagt": "Probier es heute Abend aus und sieh morgen den Unterschied.", "bild": "avatar", "schlagwort": "Heute Abend", "unterzeile": "fünf Minuten genügen" }
+    ]
+  }
+}
+</script>
+<style>
+:root {
+  --akzent: #2f6f6a;
+  --akzent-text: #ffffff;
+  --flaeche: #f6f7f5;
+  --karte: #ffffff;
+  --text: #1d2321;
+  --leise: #5b6663;
+  --rand: #d9dedb;
+  --warn: #8a5a00;
+  --warn-flaeche: #fff4d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --akzent: #6fbab3;
+    --akzent-text: #10201e;
+    --flaeche: #151918;
+    --karte: #1e2423;
+    --text: #e8ecea;
+    --leise: #a3aeaa;
+    --rand: #323b39;
+    --warn: #f0c36a;
+    --warn-flaeche: #3a2f14;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--flaeche); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 56rem; margin: 0 auto; padding: 1.25rem 1rem 3rem; }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 .5rem; overflow-wrap: anywhere; }
+h2 { font-size: 1.05rem; margin: 1.5rem 0 .5rem; }
+#zusammenfassung { color: var(--leise); margin: 0 0 1rem; }
+.kopfzeile { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .75rem; padding: 0; list-style: none; }
+.kopfzeile li, .kern { background: var(--karte); border: 1px solid var(--rand); border-radius: .5rem; overflow-wrap: anywhere; }
+.kopfzeile li { padding: .3rem .7rem; font-size: .9rem; }
+.kern { border-left: 4px solid var(--akzent); padding: .6rem .9rem; }
+button { font: inherit; cursor: pointer; background: var(--karte); color: var(--text); border: 1px solid var(--akzent); border-radius: .5rem; padding: .35rem .8rem; }
+button:hover, button:focus-visible { background: var(--akzent); color: var(--akzent-text); }
+table { width: 100%; border-collapse: collapse; background: var(--karte); border: 1px solid var(--rand); }
+th, td { text-align: left; vertical-align: top; padding: .5rem .6rem; border-bottom: 1px solid var(--rand); overflow-wrap: anywhere; }
+th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap: normal; }
+.nr { width: 2.5rem; font-weight: 700; }
+.art { white-space: nowrap; color: var(--akzent); font-weight: 600; }
+.klein { display: block; color: var(--leise); font-size: .9rem; }
+#fuss { margin: 1rem 0 0; color: var(--leise); }
+.warnung { background: var(--warn-flaeche); color: var(--warn); border: 1px solid var(--warn); border-radius: .5rem; padding: .6rem 1rem; }
+@media (max-width: 600px) {
+  table { background: none; border: 0; }
+  thead { display: none; }
+  tbody, tr, td { display: block; }
+  tr { background: var(--karte); border: 1px solid var(--rand); border-radius: .5rem; margin: 0 0 .75rem; }
+  td { border: 0; padding: .35rem .75rem; }
+  td::before { content: attr(data-spalte); display: block; font-size: .8rem; font-weight: 400; color: var(--leise); }
+  .nr { width: auto; }
+  h1 { font-size: 1.35rem; }
+}
+</style>
+</head>
+<body>
+<main>
+<h1>Reel: Freier Schreibtisch in fünf Minuten</h1>
+<p id="zusammenfassung">Kurzvideo-Konzept zum freien Schreibtisch: Drei kurze Handgriffe jeden Abend halten den Schreibtisch dauerhaft frei.</p>
+<div id="kopf"></div>
+<div id="tabelle"></div>
+<p id="fuss"></p>
+</main>
+<script>
+(function () {
+  var BILDART = { avatar: 'Figur', bild: 'Bild', clip: 'Clip', folie: 'Folie' };
+  var FOLIE = { titel: 'Titel', zahl: 'Zahl', zitat: 'Zitat', stichpunkte: 'Stichpunkte' };
+  var SPALTEN = ['Nr', 'Was gesagt wird', 'Bildart', 'Was zu sehen ist'];
+  var kopf = document.getElementById('kopf');
+  var tabelle = document.getElementById('tabelle');
+  var fuss = document.getElementById('fuss');
+
+  function el(tag, klasse, text) {
+    var n = document.createElement(tag);
+    if (klasse) n.className = klasse;
+    if (text != null) n.textContent = String(text);
+    return n;
+  }
+  function hat(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function ist(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
+  function wort(w) { return typeof w === 'string' && w.trim() !== ''; }
+  function name(karte, wert) { return hat(karte, wert) ? karte[wert] : wert; }
+
+  function warnung(satz) {
+    kopf.textContent = '';
+    tabelle.textContent = '';
+    fuss.textContent = '';
+    var w = el('div', 'warnung', satz);
+    w.setAttribute('role', 'alert');
+    kopf.appendChild(w);
+  }
+  function block(titel, text) {
+    if (!wort(text)) return;
+    kopf.appendChild(el('h2', null, titel));
+    kopf.appendChild(el('div', 'kern', text));
+  }
+  function zelle(tr, spalte, klasse, text) {
+    var td = el('td', klasse, text);
+    td.setAttribute('data-spalte', SPALTEN[spalte]);
+    tr.appendChild(td);
+    return td;
+  }
+  function sichtbar(td, a) {
+    if (a.bild === 'folie') {
+      td.textContent = name(FOLIE, a.folie) + ': ' + a.zeigt;
+      return;
+    }
+    if (a.schlagwort) td.appendChild(el('strong', null, a.schlagwort));
+    if (a.unterzeile) td.appendChild(el('span', 'klein', a.unterzeile));
+    if (hat(a, 'datei')) td.appendChild(el('span', 'klein', 'Datei: ' + a.datei));
+    if (hat(a, 'motiv')) td.appendChild(el('span', 'klein', 'Motiv: ' + a.motiv));
+    if (a.bild === 'clip' && hat(a, 'bewegung')) td.appendChild(el('span', 'klein', 'Bewegung: ' + a.bewegung));
+    if (!td.firstChild) td.textContent = '–';
+  }
+
+  function zeichne(daten) {
+    var v = ist(daten) ? daten.kurzvideo : null;
+    if (!ist(v)) {
+      warnung('Im Datenblock fehlt das Objekt „kurzvideo“.');
+      return;
+    }
+    var zeilen = el('ul', 'kopfzeile');
+    if (wort(v.thema)) zeilen.appendChild(el('li', null, 'Thema: ' + v.thema));
+    if (typeof v.sekunden === 'number') zeilen.appendChild(el('li', null, 'Länge: ' + v.sekunden + ' Sekunden'));
+    if (wort(v.zielgruppe)) zeilen.appendChild(el('li', null, 'Zielgruppe: ' + v.zielgruppe));
+    if (zeilen.firstChild) kopf.appendChild(zeilen);
+    if (wort(v.bauanleitung)) {
+      var knopf = el('button', null, 'Bauanleitung öffnen');
+      knopf.type = 'button';
+      knopf.addEventListener('click', function () {
+        parent.postMessage({ type: 'rowboat:notiz-oeffnen', pfad: 'knowledge/' + v.bauanleitung + '.md' }, '*');
+      });
+      kopf.appendChild(knopf);
+    }
+    block('Hook', v.hook);
+    block('Kernaussage', v.kernaussage);
+    block('Abschluss', v.abschluss);
+
+    tabelle.appendChild(el('h2', null, 'Abschnitte'));
+    if (!Array.isArray(v.abschnitte)) {
+      tabelle.appendChild(el('p', null, 'Im Datenblock fehlt die Liste „abschnitte“.'));
+      return;
+    }
+    var t = el('table');
+    var kz = el('tr');
+    SPALTEN.forEach(function (s) { kz.appendChild(el('th', null, s)); });
+    t.appendChild(el('thead')).appendChild(kz);
+    var rumpf = t.appendChild(el('tbody'));
+    var clips = 0, eigene = 0;
+    v.abschnitte.forEach(function (a, i) {
+      if (!ist(a)) throw new Error('Abschnitt ' + (i + 1) + ' ist kein Objekt.');
+      var tr = el('tr');
+      zelle(tr, 0, 'nr', i + 1);
+      zelle(tr, 1, null, a.sagt);
+      zelle(tr, 2, 'art', name(BILDART, a.bild));
+      sichtbar(zelle(tr, 3, null, null), a);
+      rumpf.appendChild(tr);
+      if (a.bild !== 'clip') return;
+      if (hat(a, 'bewegung')) clips += 1;
+      else if (/\.mp4$/i.test(a.datei)) eigene += 1;
+    });
+    tabelle.appendChild(t);
+    var dazu = eigene === 1 ? '1 eigener Clip.' : eigene + ' eigene Clips.';
+    fuss.textContent = clips ? clips + (clips === 1 ? ' Clip-Stelle.' : ' Clip-Stellen.')
+      + ' Jeder Clip wird erst nach deinem Ja mit Preis bestellt.' + (eigene ? ' Dazu ' + dazu : '')
+      : eigene ? 'Keine Clip-Stellen zum Bestellen. ' + dazu : 'Keine Clip-Stellen.';
+  }
+
+  var daten;
+  try {
+    daten = JSON.parse(document.getElementById('rowboat-konzept').textContent);
+  } catch (e) {
+    warnung('Der Datenblock ist kein gültiges JSON.');
+    return;
+  }
+  try {
+    zeichne(daten);
+  } catch (e) {
+    warnung('Die Seite konnte nicht gezeichnet werden. Bitte den Datenblock prüfen.');
+  }
+})();
+</script>
+</body>
+</html>
+```
+
+## Ändern
+
+- Jede Änderung mit `file-editText`, gezielt und nur im Datenblock, nie die ganze Datei neu. Ändert sich
+  das Thema, passe auch Titel (beide Stellen) und Zusammenfassung an.
+- Lies die Datei vorher mit `file-readText` neu, außer du hast sie eben selbst geschrieben.
+- Danach prüfen: der Block ist noch gültiges JSON und hält die Grenzen oben ein.
+
+## Übergabe
+
+Die Übergabe von Kurzvideo-Konzepten an die Werkbank gibt es noch nicht; bittet der Betreiber darum, sag das
+in einem Satz. `video_auftrag_aus_konzept` nie für ein Kurzvideo-Konzept rufen, auch nicht auf anderem Weg;
+`auftrag` bleibt `null`.
+
+## Vor dem Abschluss
+
+- [ ] Ort `knowledge/Konzepte/<Name>.html`, eine Datei unter 1 MB.
+- [ ] Reihenfolge wie in der Vorlage: `<title>` → Datenblock → `<style>` → Inhalt → `<script>`.
+- [ ] Datenblock: gültiges JSON, `bezuege` vollständig, alle Grenzen oben eingehalten, `</script` maskiert.
+- [ ] Titel zweimal gleich; Zusammenfassung nennt Thema und Kernaussage.
+- [ ] Nichts Externes; Namen und `datei` nur auf Nennung des Betreibers.
+- [ ] Ein Satz an den Betreiber mit Pfad und Clip-Stellen; kein HTML im Chat, Datei nicht selbst geöffnet.

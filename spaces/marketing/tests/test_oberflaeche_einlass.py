@@ -250,7 +250,8 @@ def test_ohne_pruefung_nur_was_nie_prueft():
     namen = {f"{f.__module__.rsplit('.', 1)[-1]}.{f.__name__}" for f in oberflaeche.OHNE_PRUEFUNG}
     assert namen == {"huelle.stil", "oberflaeche._start", "medien.abrufen", "medien.bild_abrufen",
                      "vorlagen.vorschau_vorlage", "vorlagen.vorschau_entwurf", "editor.vorschau_bild",
-                     "editor.vorschau_bild_marke"}
+                     "editor.vorschau_bild_marke",
+                     "marke_video.stimmprobe"}      # Hoerprobe im <audio>: signierte Adresse wie medien.abrufen
 
 
 def test_vorab_rechnet_ausserhalb_der_schleife(c, a, auskunft, monkeypatch):

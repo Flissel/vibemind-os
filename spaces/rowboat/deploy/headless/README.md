@@ -19,6 +19,10 @@ aendern, Aenderungen nur ueber den Fork und `spaces/rowboat/scripts/sync_desktop
 Das Skript kopiert `dist-headless/` nach `~/rowboat-headless/app/` und `Dockerfile`, `.dockerignore`,
 `compose.yml`, `start.sh`, `rowboat-firewall.nft` nach `~/rowboat-headless/`. Es legt
 `~/rowboat-data` (0700) an, falls er fehlt, und loescht nichts auf der VM.
+Dazu die drei Disk-Skills `skills/wissen-suchen/`, `skills/zentrale-werkzeuge/` und `skills/kurzvideo-konzept/`,
+von jedem nur `SKILL.md`, nach `~/rowboat-data/skills/<name>/`; andere Skills dort bleiben unberuehrt. Die
+Muster-Bauanleitungen in `skills/kurzvideo-konzept/Bauanleitungen/` kopiert das Skript nicht: Der Betreiber legt sie
+selbst als Notiz unter `knowledge/Bauanleitungen/` ab (`docs/operations/2026-12-22-kurzvideo-stufe-1-ausrollen.md`).
 
 ## Firewall (vor dem ersten Start)
 
@@ -267,7 +271,7 @@ dunkel):
 „Schlüssel nicht angenommen"; offene Übergaben verfallen nach 24 h oder lassen sich mit „Nein" verwerfen).
 
 MCP-Server `rowboat-auftraege` (Streamable HTTP, `http://127.0.0.1:8156/mcp`, dazu `GET /health`) mit genau einem
-Werkzeug, `video_auftrag_aus_konzept(pfad)`: Er liest ein Videokonzept `knowledge/Konzepte/**/*.html`
+Werkzeug, `video_auftrag_aus_konzept(pfad, marke=None)`: Er liest ein Videokonzept `knowledge/Konzepte/**/*.html`
 (höchstens 1 MB, nie unter `knowledge/Kanal/`) selbst aus dem nur lesend eingehängten Wissensordner, prüft den
 Datenblock wie die App (`auftraege/konzept_lesen.py`, Nachbau von `readKonzept`/`checkVideoKonzept`, gemessen an
 den 236 Fällen in `tests/konzept_vektoren.json`) und legt in Sales eine **vorbereitete Übergabe** an
@@ -283,8 +287,16 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
   „Heute ist das Tageslimit erreicht. Das Konzept bleibt vorgemerkt und wird morgen automatisch zum Auftrag."
   Übergangsweise versteht der Dienst auch die alte Antwort `{"status": "vorbereitet", "vorgang", "link"}` (Ja in
   Sales), damit die Reihenfolge beim Ausrollen egal ist.
-- **Was zum Modell zurückgeht, ist geprüft:** nur `status`, `auftrag` bzw. `vorgang` (genau 8 Kleinbuchstaben-Hex)
-  und `link` (http(s), höchstens 300 Zeichen, nur druckbares ASCII, ohne Zugangsdaten; bei `angelegt` und 409 muss
+- **Aktive Marke (Welle 1c):** `marke` setzt der Rowboat-Kern selbst aus der aktiven Marke der App (Kurzname
+  `^[a-z][a-z0-9]{1,30}$`, z. B. `markeb`; ungültig -> „Die Marke ist ungültig. Es wurde nichts angelegt.", geprüft
+  vor dem Lesen der Datei) und steht als `konzept.firma` im Auftrag, egal was das Konzept nennt; ohne `marke` bleibt
+  der Rumpf wie bisher. Dazu steht sie als eigenes Feld `konzept.marke` im Rumpf: Nur für dieses Feld liest Sales
+  seine Freigabeliste, nie für die `firma` aus der Konzeptdatei; ein Schlüssel `marke` in der Konzeptdatei geht nie
+  an Sales. Bei `angelegt` reicht der Dienst `marke` aus der Antwort von Sales durch (z. B. `vibemind`; fehlt bei
+  einem älteren Sales) und ergänzt `hinweis`, wenn das Konzept eine andere Marke nennt („Das Konzept nennt
+  die Marke … Das Video geht an die aktive Marke markeb.").
+- **Was zum Modell zurückgeht, ist geprüft:** nur `status`, `auftrag` bzw. `vorgang` (genau 8 Kleinbuchstaben-Hex),
+  `marke` und `hinweis` (s. o.) und `link` (http(s), höchstens 300 Zeichen, nur druckbares ASCII, ohne Zugangsdaten; bei `angelegt` und 409 muss
   er, ist `MARKETING_ANZEIGE_URL` gesetzt, genau auf deren Ursprung zeigen, sonst fällt er weg; bei `vorbereitet`
   gilt dasselbe mit `SALES_UI_ANZEIGE_URL`, sonst ist die Antwort „unerwartet"). Sätze von Sales höchstens
   300 Zeichen, ohne Steuer- und Formatzeichen.
@@ -319,8 +331,10 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
 - **Unzulässige Zeichen:** ein U+0000 irgendwo im Konzepttext wird vor dem Senden abgelehnt („Das Konzept enthält
   ein unzulässiges Zeichen. Bitte die Datei prüfen."); Postgres kann es nicht speichern.
 - **Protokoll** `~/rowboat-headless/auftraege-log/auftraege.log` (dreht bei 1 MB, drei Vorgänger): je Aufruf Zeit,
-  Pfad und Ergebnis (`angelegt <auftrag>`, `vorbereitet <vorgang>` oder `fehler <art>`); nie ein Schlüssel, nie
-  Konzeptinhalt, nie der Link.
+  Pfad und Ergebnis (`angelegt <auftrag>`, `vorbereitet <vorgang>` oder `fehler <art>`), zuletzt `marke=<kurzname>`
+  bzw. `marke=-` (ohne oder ungültige Marke, die nie im Protokoll steht), etwa
+  `pfad="knowledge/Konzepte/x.html" ergebnis=angelegt 1a2b3c4d marke=markeb`; nie ein Schlüssel, nie Konzeptinhalt,
+  nie der Link, nie der Hinweis.
 - **Container gehärtet:** nur lesbares Wurzeldateisystem (`read_only`, `/tmp` als tmpfs, schreibbar nur
   `auftraege-log/`), `cap_drop: [ALL]`, `no-new-privileges`, uid 1000, `pids_limit` 64.
 - **Eigenes Compose-Profil `auftraege`:** `docker compose up -d` für den ganzen Stapel lässt den Dienst aus und

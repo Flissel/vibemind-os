@@ -1011,3 +1011,29 @@ def test_video_pruefen_zu_kurz():
     genug["sprechtext"] = " ".join(["Wort"] * 70)
     assert video_texte.video_pruefen({1: genug}, ziel_woerter=89) == {}
     assert video_texte.video_pruefen({1: kurz}) == {}                               # ohne Ziel keine Laengenpruefung
+
+
+# Vollbild-Vorlagen (Review 22.12.2026): bildszene und avatar stehen in video_slides.VORLAGEN, sind aber nur fuer den
+# Betreiber; schreibt das Textmodell sie in den Bildplan, gibt es einen Fehlersatz und damit einen neuen Versuch.
+_VOLLBILD_SATZ = "Schritt {n}: die Vorlage \"{v}\" gibt es für das Textmodell noch nicht."
+
+
+@pytest.mark.parametrize("vorlage", ["bildszene", "avatar"])
+def test_vollbild_vorlage_vom_textmodell_faellt_durch(vorlage):
+    bild = {"schritte": [BILD["schritte"][0], {"vorlage": vorlage, "ab_satz": 1, "schlagwort": "Kurz"}]}
+    f = szene_pruefen(SZENE(bild=bild), AUFTRAG, KONTEXT)
+    assert _VOLLBILD_SATZ.format(n=2, v=vorlage) in f
+    assert not any("Schritt 1: die Vorlage" in x for x in f)
+
+
+def test_szene_mit_alten_vorlagen_hat_keinen_vollbild_fehler():
+    f = szene_pruefen(SZENE(), AUFTRAG, KONTEXT)
+    assert f == []
+    assert not any("für das Textmodell" in x for x in f)
+
+
+def test_clipszene_vom_textmodell_faellt_durch():
+    """Die Clip-Szene (22.12.2026) steht in VOLLBILD_VORLAGEN und ist damit ebenso nur fuer den Betreiber."""
+    bild = {"schritte": [BILD["schritte"][0], {"vorlage": "clipszene", "ab_satz": 1, "datei": "test/a.mp4"}]}
+    f = szene_pruefen(SZENE(bild=bild), AUFTRAG, KONTEXT)
+    assert _VOLLBILD_SATZ.format(n=2, v="clipszene") in f

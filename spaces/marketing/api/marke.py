@@ -2,6 +2,7 @@
   /api/pult/marke...                    Sales-Oberflaeche (X-Pult-Key, pult._schluessel)
   /api/pult/inhalte/{iid}/marke_hinweis_aus
   /api/marke/arbeiter/*                 Marken-Arbeiter am PC (X-Bild-Key, bilder._bild_schluessel)
+  /api/pult/video-setup/*, /api/marke/arbeiter/video-setup/*   aus video_setup.py, hier eingehaengt (Ende der Datei)
 Die Regeln (ein laufender Auftrag je Firma, Vorschlag offen/ersetzt, Spiegel ins Standard-Layout)
 stehen in den DB-Funktionen aus 064; hier nur Formen, Bildpruefung (Pillow), Dateiablage und
 Weitergabe. Schreiben laeuft ueber die DB-Funktionen (nie eigene Tabellen-Updates)."""
@@ -626,15 +627,19 @@ def marke_loeschen(payload: dict = Body(...), x_pult_key: str | None = Header(No
     liefert die Zahl geloeschter Zeilen je Tabelle.
     Seit 09.12. (Task 6): die einzige aktive Marke loescht sie nicht (422). Ohne aktive Marke zeigt die
     Marketing-Oberflaeche nur "keine Firma" und kein Formular geht mehr, auch "Neue Marke" nicht. Eine unbekannte
-    Marke ist nicht aktiv; ueber sie entscheidet wie bisher die DB."""
+    Marke ist nicht aktiv; ueber sie entscheidet wie bisher die DB.
+    Seit 117: die Ordner ihrer Ablage-Figuren gehen mit; die Kennungen vorher gelesen, entfernt erst nach dem
+    Loeschen in der DB (best effort wie die Unterlagen)."""
     _schluessel(x_pult_key)
     m = _mandant_pflicht(payload.get("mandant"))
     von = _von(payload)
     bestaetigung = str(payload.get("bestaetigung") or "").strip()
     _nicht_die_einzige_aktive(m)
+    kennungen = video_setup.figuren_der_marke(m)
     zeile = _schreiben(lambda: f"SELECT marketing.pult_mandant_loeschen({lit(m)}, {lit(bestaetigung)}, "
                                f"{lit(von)}) AS ergebnis")
     unterlagen_ablage.alles_entfernen(m)     # Unterlagen der Marke (09.12.): best effort, aendert die Antwort nicht
+    video_setup.figuren_ordner_entfernen(kennungen)  # 117: ebenso best effort, wirft nie
     return {"ok": True, "geloescht": zeile["ergebnis"]}
 
 
@@ -1591,7 +1596,9 @@ def _logo_pruefen(roh: bytes) -> str:
         fmt, endung = "JPEG", "jpg"
     else:
         raise HTTPException(422, "Nur PNG oder JPEG")
-    from PIL import Image, UnidentifiedImageError
+    from PIL import Image
+    # jede Ausnahme aus Pillow ausser dem eigenen Satz ist ein kaputtes Logo (Pillow wirft auch SyntaxError, etwa bei
+    # falscher Pruefsumme eines Blocks, und struct.error), nie ein Serverfehler
     try:
         with Image.open(io.BytesIO(roh)) as bild:
             if bild.format != fmt:
@@ -1603,7 +1610,7 @@ def _logo_pruefen(roh: bytes) -> str:
             bild.load()   # ganz dekodieren: abgeschnittene Dateien bestehen verify()
     except HTTPException:
         raise
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+    except Exception:
         raise HTTPException(422, "Logo ist kaputt")
     return endung
 
@@ -1759,3 +1766,9 @@ def arbeiter_unterlagen_namen(mandant: str | None = None, x_bild_key: str | None
         f"SELECT dateiname FROM marketing.marken_unterlagen WHERE mandant = {lit(m)} ORDER BY dateiname")
     return {"namen": [z["dateiname"] for z in zeilen
                       if isinstance(z, dict) and unterlagen_ablage._name_ok(z.get("dateiname"))]}
+
+
+# Video-Setup je Marke (117): video_setup importiert aus diesem Modul, deshalb steht der Import hier unten, nach allen
+# Routen. video_setup haengt dabei seine Router an pult_router und arbeiter_router an (/api/pult/video-setup,
+# /api/marke/arbeiter/video-setup); server.py bindet nur diese beiden ein. marke_loeschen nutzt den Namen auch.
+from spaces.marketing.api import video_setup  # noqa: E402

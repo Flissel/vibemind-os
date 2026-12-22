@@ -1,0 +1,75 @@
+/* Hochformat 1080x1920 (22.12.2026): nur angehaengt, wenn die Szene hochkant ist (video_slides.format_von) und die
+   Wurzel die Klasse .hoch traegt; jede Regel beginnt mit .hoch, das Querformat bleibt unberuehrt. Hochkant gilt
+   immer Layout 0 (.v0). Sichere Zone (Kurzvideo-Oberflaechen verdecken die Raender): oben 200, unten 380, links 70,
+   rechts 140 px bleiben frei; Inhalt, Kopfzeile, Schild und Figur liegen also in x 70-940, y 200-1540. */
+.hoch.wurzel { width: 1080px; height: 1920px; }
+
+/* Platz des Inhalts: ohne Rahmen y 200-1010, im Erklaervideo y 350-1010 (unter Schild und Stufenanzeige, ueber der
+   grossen Figur). Der Block steht darin mittig, also in der oberen Bildhaelfte bis zur Mitte. Die Dichte rechnet mit
+   dem engeren Platz (video_slides._HOEHE["hoch"] = 660 / Zoom 1,04 mit Abstand). */
+.hoch .schritt { top: 200px; bottom: 910px; }
+.hoch.erklaer .schritt { top: 350px; }
+/* Spalte x 87-923, linksbuendig mit dem Akzentbalken von .v0; Textbreite 836 - 10 - 24 = 802 (video_slides._BREITE).
+   Der langsame Zoom (1,04) einer stillstehenden Folie waechst um die Mitte der sicheren Zone (x 505): die Spalte
+   reicht dann genau bis x 70-940 und nie in die Sperrzonen links und rechts. Vier Klassen, damit die Regel auch
+   .erklaer.figur-gross .v0 .inhalt und .erklaer .mit-bild.v0 .inhalt schlaegt. */
+.hoch .schritt.v0 .inhalt { margin: 0 0 0 87px; width: 836px; padding: 12px 0 12px 24px; }
+.hoch .bewegung.zoom { transform-origin: 505px 50%; }
+
+/* Vorlagen ohne Dichte etwas kleiner als quer, damit der laengste erlaubte Text in den Platz passt. Die Stichpunkte
+   behalten die Groessen aus stil.css, denn mit ihnen rechnet die Dichte (--k). */
+.hoch .t-titel .kopf { font-size: calc(96px * var(--s, 1)); }
+.hoch .t-titel .unter, .hoch .t-zahl .unter { margin-top: 36px; font-size: 44px; }
+.hoch .t-zahl .zahl { font-size: calc(220px * var(--s, 1)); }       /* 12 Zeichen bei --s 0,42 passen in 802 px */
+.hoch .t-zahl .einheit { font-size: calc(56px * var(--s, 1)); }     /* bleibt groesser als die Erklaerung (44) */
+.hoch .t-zitat .zitat { font-size: calc(68px * var(--s, 1)); }
+.hoch .t-zitat .von { margin-top: 40px; font-size: 40px; }
+
+/* Rahmen des Erklaervideos: Kopfzeile y 200-244, Schild der Stufe ab y 256, Stufenanzeige ab y 310 (die Kaestchen
+   brechen bei langem Thema in eine zweite Zeile), Leuchtlinie am unteren Rand der sicheren Zone (y 1537-1540). */
+.hoch .kopfzeile { left: 70px; right: 140px; top: 200px; }
+.hoch .schild { left: 70px; top: 256px; max-width: 870px; overflow-wrap: anywhere; }
+.hoch .stufen { left: 70px; right: 140px; top: 310px; flex-wrap: wrap; }
+.hoch .leuchtlinie { left: 70px; right: 140px; bottom: 380px; }
+
+/* Figur unten mittig (Bildmitte x 540) ueber der unteren Sperrzone: klein 260 px (y 1214-1474), gross 420 px
+   (y 1054-1474, beim Huepfen bis y 1008); der Name darunter (bis y 1524), ueber der Leuchtlinie. */
+.hoch .figur { left: 410px; right: auto; bottom: 446px; width: 260px; height: 260px; }
+.hoch .figur.gross { left: 330px; bottom: 446px; width: 420px; height: 420px; }
+.hoch .figurname { left: 390px; right: auto; bottom: 396px; width: 300px; }
+.hoch .figurname.gross { left: 320px; bottom: 396px; width: 440px; }
+
+/* Logo ohne Rahmen unten rechts in der sicheren Zone; Fortschrittsbalken am unteren Bildrand wie quer. */
+.hoch > .logo { right: 140px; bottom: 400px; }
+.hoch .fortschritt { left: 0; right: 0; bottom: 0; }
+
+/* Bildszene hochkant: der Vollschritt fuellt das ganze Bild (statt y 200-1010; vier Klassen schlagen
+   .hoch.erklaer .schritt). Der Text steht in der Spalte x 87-923 und endet bei y 1510 (Schattenkante 1514): mit dem
+   Zoom (1,04 um x 505, y 960) bleibt er in x 70-940 und ueber y 1540. Der Schleier waechst nach oben mit, wenn der
+   Text mehr als das untere Drittel braucht. Schlagwort 132 px, Unterzeile 52 px, Strich 140x14; die Skala --s
+   (video_slides._s_schlagwort) haelt 28 Zeichen in hoechstens zwei Zeilen. Das Logo steht oben rechts in der
+   sicheren Zone (Platte ab y 200, rechter Rand x 940); es faehrt nicht mit heran. Die Clip-Szene teilt Balken,
+   Strich, Schlagwort und Unterzeile mit der Bildszene (Selektorlisten), ihr Video fuellt das ganze Bild; Text und Logo
+   bleiben so in derselben sicheren Zone. Ohne Zoom steht der Text genau in x 87-923 und bis y 1510. */
+.hoch.wurzel .schritt.vollschritt { top: 0; bottom: 0; }
+.hoch .t-bildszene .schleier, .hoch .t-clipszene .schleier { padding: 48px 157px 410px 87px; }
+.hoch .t-bildszene .schleier::before, .hoch .t-avatar .avatartext::before, .hoch .t-clipszene .schleier::before {
+  width: 140px; height: 14px; margin-bottom: 32px; }
+.hoch .t-bildszene .schlagwort, .hoch .t-avatar .schlagwort, .hoch .t-clipszene .schlagwort {
+  font-size: calc(132px * var(--s, 1)); }
+.hoch .t-bildszene .unterzeile, .hoch .t-avatar .unterzeile, .hoch .t-clipszene .unterzeile { margin-top: 20px;
+  font-size: 52px; }
+.hoch .vollschritt .ecklogo { top: 200px; right: 140px; max-height: 64px; }
+
+/* Avatar-Szene hochkant: Text und Figur stehen untereinander in der Spalte x 87-923, zusammen senkrecht mittig in
+   y 232-1516 (mit dem Zoom 1,04 um x 505, y 960 also in x 70-940 und y 200-1540). Die Figur (760 px) steht waagrecht
+   mittig in der sicheren Zone (x 125-885) und, mit dem Schlagwort darueber, ungefaehr in der Bildmitte; ohne Figur
+   steht das Schlagwort allein mittig. Vier Klassen schlagen die Regeln aus vollbild.css. Ist der Text hoch, schrumpft
+   die Figur (--figur aus video_slides._avatar_hoch, 760 bis 520 px), damit die Spalte nie aus y 232-1516 laeuft;
+   reicht das nicht, kappt .gekappt die Unterzeile auf --zeilen Zeilen. */
+.hoch .t-avatar .avatar { flex-direction: column; justify-content: center; align-items: center; gap: 48px;
+  padding: 232px 157px 404px 87px; }
+.hoch .t-avatar .avatartext, .hoch .t-avatar .mit-figur .avatartext { order: -1; width: 836px; }   /* ueber der Figur */
+.hoch .t-avatar .figur.mitte { width: var(--figur, 760px); height: var(--figur, 760px); }
+.hoch .t-avatar .unterzeile.gekappt { display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--zeilen); overflow: hidden; }

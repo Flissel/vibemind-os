@@ -163,6 +163,8 @@ def test_shim_nur_loopback():
     assert "rowboat_shim_huelle.py" in befehl     # nie den Shim ohne Budget-Huelle starten
     env = umgebung(svc)
     assert env["SHIM_TOOL_CALLS"] == "1"
+    # Die Faehigkeit "konzept" ist ueber 20.000 Zeichen lang; die Uebergabe steht hinten.
+    assert int(env["SHIM_RESULT_LIMIT"]) >= 40000
     assert env["VIBEMIND_AGENT"] == "rowboat-server"
     assert env["VIBEMIND_BUDGET_DIR"] == "/budget"
     probe = " ".join(svc["healthcheck"]["test"])

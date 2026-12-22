@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Szene</title>
+<style>
+@font-face { font-family: "Werkbank-anzeige"; font-weight: 300; font-style: normal; src: url("schriften/manrope-300-normal.woff2") format("woff2"); }
+@font-face { font-family: "Werkbank-anzeige"; font-weight: 400; font-style: normal; src: url("schriften/manrope-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Werkbank-anzeige"; font-weight: 700; font-style: normal; src: url("schriften/manrope-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Werkbank-text"; font-weight: 300; font-style: normal; src: url("schriften/manrope-300-normal.woff2") format("woff2"); }
+@font-face { font-family: "Werkbank-text"; font-weight: 400; font-style: normal; src: url("schriften/manrope-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Werkbank-text"; font-weight: 700; font-style: normal; src: url("schriften/manrope-700-normal.woff2") format("woff2"); }
+:root { --grund: #0D1117; --text: #F3F5F8; --leise: #A9B2BF; --akzent: #4C8DFF; --akzent-text: #5593FF; --auf-akzent: #FFFFFF; --linie: rgba(255,255,255,.12); --linie-stark: rgba(255,255,255,.34); --schrift-anzeige: "Werkbank-anzeige", Arial, Helvetica, sans-serif; --gewicht-anzeige: 700; --schrift-text: "Werkbank-text", Arial, Helvetica, sans-serif; --gewicht-text: 400; }
+/* Slide-Stil der Video-Werkbank: ruhiger dunkler Grund, eine Akzentfarbe, flache Flaechen (kein Verlauf,
+   in H.264 baendern Verlaeufe). Bewegung nur als CSS-Keyframes (README Task 1). Format 1920x1080. */
+html, body { margin: 0; background: var(--grund); }
+.wurzel { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: var(--grund);
+  color: var(--text); font-family: var(--schrift-text); font-weight: var(--gewicht-text); font-synthesis: none;
+  -webkit-font-smoothing: antialiased; }
+.wurzel * { box-sizing: border-box; }
+
+.schritt { position: absolute; inset: 0; }
+.bewegung { position: absolute; inset: 0; display: flex; }
+.bewegung.zoom { animation: zoom var(--zoom-dauer, 6s) linear both; }
+@keyframes zoom { from { transform: scale(1); } to { transform: scale(1.04); } }
+.rein { animation: rein .4s ease-out both; animation-delay: var(--d, 0s); }
+@keyframes rein { from { opacity: 0; transform: translateY(28px); } to { opacity: 1; transform: translateY(0); } }
+
+.inhalt { display: flex; flex-direction: column; justify-content: center; }
+.kopf, .zitat, .unter, .punkte, .agenda { margin: 0; }
+.kopf { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige); font-size: calc(112px * var(--s, 1));
+  line-height: 1.06; letter-spacing: -.015em; overflow-wrap: anywhere; }
+.kopf.mittel { font-size: calc(80px * var(--s, 1) * var(--k, 1)); line-height: 1.1; margin-bottom: calc(72px * var(--k, 1)); }
+.unter { margin-top: 44px; font-size: 60px; line-height: 1.3; color: var(--leise); overflow-wrap: anywhere; }
+
+/* --k: Dichte aus video_slides._dichte (viel Text wird kleiner, damit er in den Platz passt; sonst 1) */
+.punkte { list-style: none; padding: 0; display: flex; flex-direction: column; gap: calc(38px * var(--k, 1)); }
+.punkte li { display: flex; align-items: flex-start; gap: calc(34px * var(--k, 1)); font-size: calc(64px * var(--k, 1)); line-height: 1.22; overflow-wrap: anywhere; }
+.punkte li > span:last-child { min-width: 0; }
+.punkte .marke { flex: 0 0 calc(34px * var(--k, 1)); height: 8px; margin-top: .6em; background: var(--akzent); }
+
+.zahlzeile { display: flex; flex-direction: column; align-items: flex-start; gap: 20px; }
+.zahl { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige); font-size: calc(300px * var(--s, 1)); line-height: .95;
+  letter-spacing: -.03em; color: var(--akzent-text); white-space: nowrap; }
+/* Heller Grund + sehr heller Akzent (Wurzel .zahl-marker, video_slides.ZAHL_MARKER_AB): abgedunkelt wuerde die
+   Zahl oliv; sie steht dunkel auf einem flachen Leuchtmarker in Akzentfarbe (kein Verlauf: H.264 baendert ihn). */
+.zahl-marker .zahl { color: var(--text); box-shadow: inset 0 -.16em 0 var(--akzent); padding: 0 .04em; }
+.einheit { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige); font-size: calc(64px * var(--s, 1)); line-height: 1.12;
+  overflow-wrap: anywhere; min-width: 0; }
+
+.zitat { margin: 0; font-size: calc(76px * var(--s, 1)); line-height: 1.24; font-weight: var(--gewicht-text); letter-spacing: -.01em; overflow-wrap: anywhere; }
+.von { margin: 52px 0 0; font-size: 46px; color: var(--akzent-text); }
+.von::before { content: "\2014\00a0"; }
+
+.spalten { display: flex; gap: 96px; }
+.spalte { flex: 1 1 0; min-width: 0; padding-top: calc(36px * var(--k, 1)); border-top: 8px solid var(--linie-stark); }
+.spalte.rechts { border-top-color: var(--akzent); }
+.spaltentitel { margin: 0 0 calc(48px * var(--k, 1)); font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige);
+  font-size: calc(66px * var(--s, 1) * var(--k, 1)); line-height: 1.1; overflow-wrap: anywhere; }
+.spalte.links .spaltentitel { color: var(--leise); }
+.spalte .punkte { gap: calc(30px * var(--k, 1)); }
+.spalte .punkte li { font-size: calc(48px * var(--k, 1)); gap: calc(26px * var(--k, 1)); }
+.spalte .punkte .marke { flex-basis: calc(22px * var(--k, 1)); }
+.spalte.links .marke { background: var(--linie-stark); }
+
+.agenda { list-style: none; padding: 0; display: flex; flex-direction: column; gap: calc(22px * var(--k, 1)); }
+.agenda li { display: flex; align-items: baseline; gap: calc(56px * var(--k, 1)); padding: calc(30px * var(--k, 1)) 0; border-bottom: 2px solid var(--linie);
+  font-size: calc(76px * var(--k, 1)); line-height: 1.12; color: var(--leise); opacity: .62; overflow-wrap: anywhere;
+  animation: rein .4s ease-out both; animation-delay: var(--d, 0s); }
+.agenda li > span:last-child { min-width: 0; }
+.agenda li .nr { flex: 0 0 auto; font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige);
+  font-size: calc(56px * var(--k, 1)); letter-spacing: .02em; color: var(--leise); min-width: calc(96px * var(--k, 1)); }
+.agenda li.aktiv { color: var(--text); opacity: 1; font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige);
+  border-bottom-color: var(--akzent); border-bottom-width: 6px; }
+.agenda li.aktiv .nr { color: var(--akzent-text); }
+.agenda li.erledigt { opacity: .4; }
+
+/* Bildschirm (08.12.2026): ein echtes Bild aus einem freigegebenen Ordner, ganz sichtbar (contain), hoechstens
+   1500x760, abgerundet mit Schatten; darunter die Unterschrift. Die Folie faehrt immer langsam heran (.zoom). */
+.schritt.t-bildschirm .kopf.mittel { font-size: calc(56px * var(--s, 1)); margin-bottom: 28px; }   /* vor .v2 .kopf.mittel */
+.bildschirm { margin: 0; width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.bildschirm-bild { display: block; width: auto; height: auto; max-width: min(100%, 1500px); max-height: 760px;
+  object-fit: contain; border-radius: 18px; box-shadow: 0 28px 70px rgba(0,0,0,.55), 0 0 0 1px var(--linie); }
+.unterschrift { margin: 28px 0 0; max-width: 100%; font-size: 40px; line-height: 1.3; color: var(--leise);
+  overflow-wrap: anywhere; }
+.v1 .bildschirm { align-items: center; }
+.v1.t-bildschirm .inhalt::before { display: none; }     /* der Strich ueber dem Block kostet dem Bild 72px Hoehe */
+.v1 .bildschirm-bild { max-height: 680px; }             /* bleibt mit Zoom innerhalb des Rahmens (inset 56px) */
+
+.fortschritt { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: var(--linie); z-index: 5; }
+.fortschritt i { display: block; height: 100%; background: var(--akzent); transform-origin: 0 50%;
+  animation: lauf linear both; }
+@keyframes lauf { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.logo { position: absolute; right: 120px; bottom: 80px; max-height: 64px; max-width: 280px; opacity: .92; z-index: 5; }
+.blende { position: absolute; inset: 0; background: var(--grund); opacity: 0; z-index: 9; pointer-events: none; }
+.blende.ein { animation: blende-ein .2s linear both; }
+.blende.aus { animation: blende-aus .2s linear both; }
+@keyframes blende-ein { from { opacity: 1; } to { opacity: 0; } }
+@keyframes blende-aus { from { opacity: 0; } to { opacity: 1; } }
+
+/* Variante 0: linksbuendig, Akzentbalken am Textblock */
+.v0 .inhalt { margin: 0 0 0 160px; width: 1480px; padding: 12px 0 12px 60px; border-left: 10px solid var(--akzent); align-self: center; }
+
+/* Variante 1: zentriert, dezenter Rahmen, kurzer Akzentstrich ueber dem Block */
+.v1 .deko { position: absolute; inset: 56px; border: 2px solid var(--linie); }
+.v1 .inhalt { margin: 0 auto; width: 1440px; align-items: center; text-align: center; }
+.v1 .inhalt::before { content: ""; display: block; width: 128px; height: 8px; background: var(--akzent); margin-bottom: 64px; }
+.v1.t-vergleich .inhalt::before { display: none; }
+.v1 .punkte { align-self: center; text-align: left; }
+.v1 .zahlzeile { align-items: center; }
+.v1 .agenda { width: 1240px; text-align: left; }
+.v1 .spalten { text-align: left; width: 100%; }
+.v1 .logo { right: 120px; bottom: 96px; }
+
+/* Variante 2: Akzentflaeche links mit Schrittnummer, Inhalt rechts */
+.v2 .deko { position: absolute; left: 0; top: 0; bottom: 0; width: 440px; background: var(--akzent); color: var(--auf-akzent); }
+.v2 .deko .nummer { position: absolute; left: 72px; bottom: 96px; font-family: var(--schrift-anzeige);
+  font-weight: var(--gewicht-anzeige); font-size: 200px; line-height: 1; letter-spacing: -.03em; }
+.v2 .inhalt { margin: 0 0 0 440px; width: 1480px; padding: 0 160px 0 128px; align-self: center; }
+.v2 .kopf { font-size: calc(100px * var(--s, 1)); }
+.v2 .kopf.mittel { font-size: calc(76px * var(--s, 1) * var(--k, 1)); }
+.v2 .zahl { font-size: calc(260px * var(--s, 1)); }
+.v2 .zitat { font-size: calc(72px * var(--s, 1)); }
+.v2 .punkte li { font-size: calc(52px * var(--k, 1)); }
+.v2 .spalten { flex-direction: column; gap: calc(56px * var(--k, 1)); }
+.v2 .spalte { padding-top: calc(28px * var(--k, 1)); }
+.v2 .spaltentitel { margin-bottom: calc(28px * var(--k, 1)); font-size: calc(60px * var(--s, 1) * var(--k, 1)); }
+.v2 .spalte .punkte { gap: calc(20px * var(--k, 1)); }
+.v2 .spalte .punkte li { font-size: calc(46px * var(--k, 1)); }
+.v2 .agenda li { font-size: calc(64px * var(--k, 1)); }
+.v2 .logo { right: 160px; }
+.v2 .bildschirm-bild { max-height: 700px; }   /* schmalere Spalte: die Ueberschrift bricht eher um */
+
+/* Zusatz-Stil "Erklaervideo" (26.11.2026): Kopfzeile mit Firma und Logo, Schild mit dem Namen der Stufe, Anzeige
+   "Titel - Stufe 2/4", Leuchtlinie, Figur im Kreis unten rechts, Code-Folie. Nur aktiv, wenn die Wurzel die Klasse
+   .erklaer traegt; ohne sie bleibt jede Szene wie bisher. Bewegung nur als CSS-Keyframes. */
+.erklaer .kopfzeile { position: absolute; left: 56px; top: 34px; right: 56px; height: 44px; z-index: 6;
+  display: flex; align-items: center; justify-content: space-between; }
+.erklaer .firma { font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige); font-size: 22px;
+  letter-spacing: .09em; text-transform: uppercase; color: var(--text); }
+.erklaer .kopfzeile .logo { position: static; max-height: 44px; max-width: 240px; opacity: .95; }
+.erklaer > .logo { display: none; }
+.erklaer .schild { position: absolute; left: 160px; top: 104px; z-index: 6; padding: 6px 22px; border-radius: 999px;
+  background: var(--akzent); color: var(--auf-akzent); font-family: var(--schrift-anzeige);
+  font-weight: var(--gewicht-anzeige); font-size: 24px;
+  box-shadow: 0 0 0 4px var(--grund); }     /* Ring in Grundfarbe: hebt das Schild von Flaechen ab */
+/* v2 (15.12.2026): die Akzentflaeche (.v2 .deko, 320px) hat die Farbe des Schilds; das Schild beginnt deshalb
+   dort, wo der Inhalt in v2 beginnt (x 420), statt halb auf der Flaeche zu liegen. Die Wurzel traegt layout-v2. */
+.erklaer.layout-v2 .schild { left: 420px; }
+.erklaer .stufen { position: absolute; right: 160px; top: 108px; z-index: 6; display: flex; align-items: center; gap: 10px;
+  font-size: 20px; letter-spacing: .1em; text-transform: uppercase; color: var(--leise); }
+.erklaer .stufen span { white-space: nowrap; }     /* das Thema kuerzt video_slides.thema_kurz an der Wortgrenze */
+.erklaer .stufen i { display: block; width: 14px; height: 14px; border: 2px solid var(--linie-stark); }
+.erklaer .stufen i.an { background: var(--akzent); border-color: var(--akzent); }
+.erklaer .leuchtlinie { position: absolute; left: 0; right: 0; bottom: 64px; height: 3px; z-index: 4;
+  background: var(--akzent); opacity: .7; }
+.erklaer .fortschritt { z-index: 7; }
+
+/* Inhalt rueckt unter die Kopfzeile und laesst rechts unten Platz fuer die Figur */
+.erklaer .schritt { top: 120px; bottom: 70px; }
+.erklaer .v0 .inhalt { width: 1380px; }
+.erklaer .v1 .deko { inset: 28px 56px; }
+.erklaer .v2 .deko .nummer { bottom: 60px; }
+
+/* Figur im Kreis: drei Mundbilder uebereinander, sie wippt, solange die Szene laeuft */
+.erklaer .figur { position: absolute; right: 88px; bottom: 150px; width: 230px; height: 230px; z-index: 6;
+  border-radius: 50%; overflow: hidden; border: 4px solid var(--akzent); background: #FBEED3; }
+.erklaer .figur.gross { width: 380px; height: 380px; right: 120px; bottom: 170px; border-width: 5px; }
+.erklaer .figur .wippe { position: absolute; inset: 0; transform-origin: 50% 85%;
+  animation: wippen .85s ease-in-out infinite alternate; }
+/* Gespiegelt (15.12.2026, Variante A "Huepfen und Zeigen"): der Stock zeigt nach links oben zum Text. Der Ausschnitt
+   (-22 % bis 122 %) liegt mittig, die Spiegelung um die Bildmitte laesst ihn gleich. Huepfen und Neigen erzeugt
+   video_slides.figur_bewegung_css (Keyframes an .figur, nur mit Figur); das Wippen hier laeuft zusaetzlich. */
+.erklaer .figur img { position: absolute; left: -22%; top: -6%; width: 144%; height: 144%; object-fit: cover;
+  transform: scaleX(-1); }
+.erklaer .figur .m1, .erklaer .figur .m2 { opacity: 0; }
+@keyframes wippen { from { transform: rotate(-2.2deg) translateY(0); } to { transform: rotate(2.2deg) translateY(-5px); } }
+/* Blitz des gerade erscheinenden Punkts: der Akzentstrich wird kurz breit. --d steht am <li>, .marke erbt es.
+   Hoechstens 1,8-fach: Strich plus Abstand ist 2,0 (Stichpunkte 34+34) und 2,18 (Vergleich 22+26) Strichbreiten,
+   breiter liefe er ueber den Textanfang (im Render bei 2,4 gesehen). */
+.erklaer .punkte .marke { transform-origin: 0 50%; animation: blitz .7s ease-out both; animation-delay: calc(var(--d, 0s) + .2s); }
+@keyframes blitz { 0% { transform: scaleX(1); } 35% { transform: scaleX(1.8); } 100% { transform: scaleX(1); } }
+.erklaer .figurname { position: absolute; right: 88px; bottom: 104px; width: 238px; z-index: 6; text-align: center;
+  font-size: 20px; color: var(--text); padding: 4px 0; border-radius: 999px; background: rgba(255,255,255,.08);
+  border: 1px solid var(--linie); }
+.erklaer .figurname b { color: var(--akzent-text); font-weight: inherit; }
+.erklaer .figurname.gross { right: 120px; bottom: 122px; width: 390px; }
+
+/* Code-Folie: Dateiname, Zeilennummern, markierte Zeilen */
+.code .inhalt, .t-code .inhalt { width: 1380px; }
+/* Breite (08.12.2026, Sichtprobe T7): die Schrift ist hoechstens so gross, dass die laengste Zeile (--zeichen aus
+   video_slides) in die Karte passt. 100cqw = Innenbreite der Karte, 92px = Zeilennummer (70) und Abstand (22),
+   0,61 = Zeichenbreite der Monospace-Schrift (JetBrains Mono 0,6) mit Reserve. Ohne Ligaturen bleibt -> ein ->. */
+.codekarte { margin: 0; padding: 28px 34px; border-radius: 18px; background: rgba(255,255,255,.06);
+  border: 1px solid var(--linie); width: 100%; container-type: inline-size; }
+.codekarte .datei { margin: 0 0 18px; font-size: min(26px, calc(100cqw / (var(--datei, 40) * 0.56))); color: var(--leise);
+  overflow-wrap: anywhere; }                 /* ein langer Dateiname wird kleiner statt dreimal umzubrechen */
+.codezeilen { --code-px: 30px; margin: 0; padding: 0; list-style: none; font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+  font-size: min(calc(var(--code-px) * var(--s, 1)), calc((100cqw - 92px) / (var(--zeichen, 60) * 0.61))); line-height: 1.5;
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+.codezeilen li { display: flex; gap: 22px; white-space: pre; animation: rein .3s ease-out both; animation-delay: var(--d, 0s); }
+.codezeilen .nr { flex: 0 0 70px; text-align: right; color: var(--leise); opacity: .6; }
+.codezeilen li.markiert { background: rgba(255,255,255,.10); box-shadow: inset 5px 0 0 var(--akzent); }
+.codezeilen li.markiert .text { color: var(--akzent-text); }
+.v1 .codekarte { text-align: left; }
+
+/* Verlinkung (26.11.2026): drei Ausgaenge am Ende eines Videos und die Karte "Mehr dazu im Video" */
+.t-ausgaenge .kopf.mittel { margin-bottom: 56px; }
+.ausgaenge { display: flex; gap: 32px; align-items: stretch; text-align: left; }
+.ausgang { flex: 1 1 0; min-width: 0; padding: 30px 32px 36px; border-radius: 18px; background: rgba(255,255,255,.06);
+  border: 1px solid var(--linie); border-top: 8px solid var(--linie-stark); }
+.ausgang.tiefer { border-top-color: var(--akzent); }
+.ausgang .richtung { margin: 0 0 22px; display: flex; align-items: center; gap: 16px; font-size: 26px;
+  letter-spacing: .1em; text-transform: uppercase; color: var(--akzent-text); }
+.ausgang .pfeil { font-family: "Segoe UI Symbol", "Segoe UI", sans-serif; font-size: 44px; line-height: 1; letter-spacing: 0; }
+.ausgang .ziel { margin: 0; font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige);
+  font-size: calc(46px * var(--s, 1)); line-height: 1.15; overflow-wrap: anywhere; }
+.ausgang .bei { margin: 18px 0 0; font-size: 30px; color: var(--leise); }
+.v2 .ausgaenge { gap: 22px; }
+.v2 .ausgang { padding: 24px 24px 28px; }
+.v2 .ausgang .ziel { font-size: calc(38px * var(--s, 1)); }
+.erklaer .t-ausgaenge .inhalt { width: 1320px; }
+.erklaer .ausgang .ziel { font-size: calc(40px * var(--s, 1)); }
+
+.mehr { position: absolute; right: 120px; top: 72px; z-index: 6; max-width: 640px; padding: 14px 26px 18px;
+  border-radius: 14px; background: var(--akzent); color: var(--auf-akzent);
+  animation: rein .4s ease-out both; animation-delay: .8s; }
+.mehr span { display: block; font-size: 21px; letter-spacing: .09em; text-transform: uppercase; opacity: .85; }
+.mehr b { display: block; margin-top: 4px; font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige);
+  font-size: 34px; line-height: 1.15; overflow-wrap: anywhere; }
+.erklaer .mehr { right: 160px; top: 40px; }
+
+/* Platz (26.11.2026, am ersten ganzen Film gesehen): die Ueberschrift einer Code-Folie ist kleiner, damit 14 Zeilen
+   unter das Schild der Stufe passen; die zentrierte Variante rueckt im Erklaervideo nach links, weg von der Figur. */
+.t-code .kopf.mittel { font-size: calc(60px * var(--s, 1)); margin-bottom: 36px; }
+.erklaer .v1 .inhalt { margin: 0 auto 0 150px; width: 1340px; }
+
+/* Layout je Szene (08.12.2026): das Layout wechselt mit der Szenennummer, v2 und die grosse Figur mitten im Film
+   (avatar_gross) kommen jetzt regelmaessig vor. Der Inhalt endet vor der kleinen Figur (ab x 1594) und, wenn die
+   Wurzel figur-gross traegt, vor der grossen (ab x 1410). In v2 ist die Akzentflaeche dafuer schmaler. */
+.erklaer .v2 .deko { width: 320px; }
+.erklaer .v2 .inhalt { margin-left: 320px; width: 1260px; padding: 0 40px 0 100px; }    /* Inhalt x 420-1540 */
+.erklaer .v2 .codezeilen { --code-px: 28px; }
+.erklaer.figur-gross .v0 .inhalt { width: 1220px; }                                     /* x 160-1380 */
+.erklaer.figur-gross .v1 .inhalt { width: 1220px; }                                     /* x 150-1370 */
+.erklaer.figur-gross .v1 .agenda { width: 100%; }
+.erklaer.figur-gross .v2 .inhalt { width: 1060px; }                                     /* Inhalt x 420-1340 */
+.erklaer.figur-gross .codezeilen { --code-px: 26px; }
+.erklaer.figur-gross .v2 .codezeilen { --code-px: 22px; }
+
+/* Bildschirm im Erklaervideo (08.12.2026): hoechstens 1300x620, damit Kopf, Bild und Unterschrift unter das Schild
+   passen; die Breite folgt dem Inhalt des Layouts oben und endet so in jeder Variante links vor der Figur. */
+.erklaer .bildschirm-bild { max-width: min(100%, 1300px); max-height: 620px; }
+.erklaer .t-bildschirm .kopf.mittel { font-size: calc(46px * var(--s, 1)); margin-bottom: 20px; }
+.erklaer .unterschrift { margin-top: 18px; font-size: 32px; }
+
+/* Bilder, die aufploppen (15.12.2026, Feld `bilder` eines Schritts): oben rechts ueber der kleinen Figur (ab y 700)
+   und ueber der grossen (ab y 530). top zaehlt ab dem Schritt, der im Erklaervideo bei y 120 beginnt: das Bild steht
+   also bei y 190 bis hoechstens 520. Jedes Bild bis auf das letzte geht (.geht, --weg), wenn das naechste kommt. */
+.erklaer .popbild { position: absolute; right: 150px; top: 70px; z-index: 6; max-width: 330px; max-height: 330px;
+  width: auto; height: auto; border-radius: 22px; box-shadow: 0 18px 40px rgba(0,0,0,.28); opacity: 0;
+  background: rgba(255,255,255,.06); border: 1px solid var(--linie-stark);   /* hell: Plakette aus HELL_CSS */
+  animation: pop .5s cubic-bezier(.3,1.4,.6,1) var(--d, 0s) both; }
+/* Mit der Karte "Mehr dazu im Video" (oben rechts, y 160 bis etwa 260) rueckt das Bild darunter und wird kleiner:
+   y 280 bis hoechstens 520, weiter ueber der grossen Figur. */
+.erklaer .mit-bild.mit-mehr .popbild { top: 160px; max-width: 240px; max-height: 240px; }
+.erklaer .popbild.geht { animation: pop .5s cubic-bezier(.3,1.4,.6,1) var(--d, 0s) both, weg .25s ease-in var(--weg) forwards; }
+@keyframes pop { 0% { opacity: 0; transform: scale(.2) rotate(-14deg); } 60% { opacity: 1; transform: scale(1.12) rotate(4deg); } 100% { opacity: 1; transform: scale(1) rotate(var(--r, -3deg)); } }
+@keyframes weg { from { opacity: 1; transform: scale(1) rotate(var(--r, -3deg)); } to { opacity: 0; transform: scale(.6) rotate(8deg); } }
+/* Mit Bild rueckt der Inhalt wie bei der grossen Figur nach links (video_slides._BREITE["gross"]); .mit-bild sitzt
+   am Schritt neben .v0/.v1/.v2 und schlaegt so .erklaer .v<n> .inhalt. */
+.erklaer .mit-bild.v0 .inhalt { width: 1220px; }                                        /* x 160-1380 */
+.erklaer .mit-bild.v1 .inhalt { width: 1220px; }                                        /* x 150-1370 */
+.erklaer .mit-bild.v1 .agenda { width: 100%; }
+.erklaer .mit-bild.v2 .inhalt { width: 1060px; }                                        /* Inhalt x 420-1340 */
+
+@keyframes mund0 { 0.000% { opacity: 1; } 8.333% { opacity: 0; } 16.667% { opacity: 0; } 41.667% { opacity: 1; } 100% { opacity: 1; } }
+.figur .m0 { animation: mund0 6.000s step-end both; }
+@keyframes mund1 { 0.000% { opacity: 0; } 8.333% { opacity: 0; } 16.667% { opacity: 1; } 41.667% { opacity: 0; } 100% { opacity: 0; } }
+.figur .m1 { animation: mund1 6.000s step-end both; }
+@keyframes mund2 { 0.000% { opacity: 0; } 8.333% { opacity: 1; } 16.667% { opacity: 0; } 41.667% { opacity: 0; } 100% { opacity: 0; } }
+.figur .m2 { animation: mund2 6.000s step-end both; }
+@keyframes tux { 0.000% { transform: translateY(0) rotate(0deg) scale(1,1); } 2.000% { transform: translateY(0) rotate(0deg) scale(1,1); } 3.667% { transform: translateY(0) rotate(0deg) scale(1.06,.9); } 6.333% { transform: translateY(-46px) rotate(-8deg) scale(.94,1.08); } 8.667% { transform: translateY(0) rotate(-8deg) scale(1.05,.94); } 10.667% { transform: translateY(0) rotate(-8deg) scale(1,1); } 40.333% { transform: translateY(0) rotate(-8deg) scale(1,1); } 42.000% { transform: translateY(0) rotate(-8deg) scale(1.06,.9); } 44.667% { transform: translateY(-46px) rotate(-14deg) scale(.94,1.08); } 47.000% { transform: translateY(0) rotate(-14deg) scale(1.05,.94); } 49.000% { transform: translateY(0) rotate(-14deg) scale(1,1); } 73.667% { transform: translateY(0) rotate(-14deg) scale(1,1); } 75.333% { transform: translateY(0) rotate(-14deg) scale(1.06,.9); } 78.000% { transform: translateY(-46px) rotate(-8deg) scale(.94,1.08); } 80.333% { transform: translateY(0) rotate(-8deg) scale(1.05,.94); } 82.333% { transform: translateY(0) rotate(-8deg) scale(1,1); } 100.000% { transform: translateY(0) rotate(-8deg) scale(1,1); } }
+.erklaer .figur { animation: tux 6.000s linear both; transform-origin: 50% 90%; }
+</style>
+</head>
+<body>
+<div id="szene" class="wurzel erklaer figur-gross layout-v1" data-composition-id="szene" data-start="0" data-duration="6.000" data-width="1920" data-height="1080" data-fps="30">
+<div id="schritt1" class="clip schritt v1 t-titel mit-bild" data-start="0.000" data-duration="2.150" data-track-index="1"><div class="deko"></div><div class="bewegung"><div class="inhalt">
+  <h1 class="kopf rein" style="--s:1.00">Die Zeile</h1>
+  <p class="unter rein" style="--d:.25s">Darunter</p>
+</div>
+</div><img class="popbild" src="bild1.png" alt="" style="--d:0.60s; --r:-3deg"></div>
+<div id="schritt2" class="clip schritt v1 t-stichpunkte mit-bild mit-mehr" data-start="2.150" data-duration="2.150" data-track-index="1"><div class="deko"></div><div class="bewegung"><div class="inhalt" style="--k:1.00">
+  <h2 class="kopf mittel rein" style="--s:1.00">Kopf</h2>
+  <ul class="punkte"><li class="rein" style="--d:0.45s"><span class="marke"></span><span>Eins</span></li><li class="rein" style="--d:0.95s"><span class="marke"></span><span>Zwei</span></li></ul>
+</div>
+</div><img class="popbild" src="bild2.png" alt="" style="--d:0.45s; --r:-3deg"><div class="mehr"><span>Mehr dazu im Video</span><b>Ein Kapitel</b></div></div>
+<div id="schritt3" class="clip schritt v1 t-zitat" data-start="4.300" data-duration="1.700" data-track-index="1"><div class="deko"></div><div class="bewegung"><div class="inhalt">
+  <blockquote class="zitat rein" style="--s:1.00;--d:.1s">Ein Satz</blockquote>
+  <p class="von rein" style="--d:.4s">Jemand</p>
+</div>
+</div></div>
+<div class="kopfzeile"><span class="firma">Eine Firma</span></div>
+<div class="schild">Der erste Schritt</div>
+<div class="stufen"><span>Ein Thema · Stufe 2/4</span><i class="an"></i><i class="an"></i><i class=""></i><i class=""></i></div>
+<div class="leuchtlinie"></div>
+<div class="figur gross"><div class="wippe"><img class="m0" src="figur_zu.png" alt=""><img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt=""></div></div>
+<div class="figurname gross">Figur · <b>KI-Figur</b></div>
+<div class="fortschritt"><i style="animation-duration:6.000s"></i></div>
+
+
+<audio id="ton" src="ton.wav" data-start="0" data-duration="6.000" data-track-index="2" data-volume="1"></audio>
+</div>
+</body>
+</html>

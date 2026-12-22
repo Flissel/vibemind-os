@@ -47,6 +47,9 @@ services:
       VIBEMIND_AGENT: rowboat-server
       VIBEMIND_BUDGET_DIR: /budget
       SHIM_TOOL_CALLS: "1"
+      # Laenge eines Werkzeugergebnisses im Prompt (Vorgabe des Shims: 20000). Die Faehigkeit
+      # "konzept" ist laenger; ihr Abschnitt zur Uebergabe an die Werkbank steht hinten.
+      SHIM_RESULT_LIMIT: "60000"
     command: ["python3", "/opt/shim/rowboat_shim_huelle.py", "--host", "127.0.0.1", "--port", "8121"]
     volumes:
       # Zaehldateien des Budgets; fehlt ./budget, startet der Dienst nicht (statt root-Ordner).

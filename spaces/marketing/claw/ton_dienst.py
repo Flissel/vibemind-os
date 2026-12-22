@@ -590,6 +590,7 @@ ELEVENLABS_RATE = 44100
 ELEVENLABS_FORMATE = re.compile(r"pcm_(16000|22050|24000|44100)|mp3_44100_(64|96|128|192)")
 ELEVENLABS_MODELL = os.environ.get("ELEVENLABS_MODELL", "eleven_multilingual_v2")
 ELEVENLABS_ZEIT_S = 120
+KONTO_PRAEFIX = "konto:"       # Stimme des Kontos ueber ihre Kennung (wie claw/video_setup.KONTO_PRAEFIX)
 
 
 class ElevenLabsFehler(Exception):
@@ -605,6 +606,14 @@ def engine() -> str:
 
 
 def elevenlabs_stimme(stimme: str) -> str:
+    """Voice-ID zum Stimmnamen aus TON_ELEVENLABS_STIMMEN (unbekannt: die Standardstimme). Video-Setup 16.12.2026:
+    konto:<kennung> ist eine Stimme des Kontos direkt ueber ihre Kennung (workers/konto_stimmen); eine ungueltige
+    Kennung ist ein Fehler, nie still die Standardstimme."""
+    if isinstance(stimme, str) and stimme.startswith(KONTO_PRAEFIX):
+        kennung = stimme[len(KONTO_PRAEFIX):]
+        if re.fullmatch(r"[A-Za-z0-9]{8,64}", kennung):
+            return kennung
+        raise ElevenLabsFehler(f"keine ElevenLabs-Stimme fuer '{stimme}' (TON_ELEVENLABS_STIMMEN)")
     try:
         stimmen = json.loads(os.environ.get("TON_ELEVENLABS_STIMMEN", "") or "{}")
     except ValueError:

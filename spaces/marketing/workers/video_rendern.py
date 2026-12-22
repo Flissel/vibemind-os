@@ -43,15 +43,29 @@ def render_argumente(komposition: Path, ziel: Path) -> list[str]:
             "--composition", str(komposition), "--output", str(ziel), "--fps", str(FPS)]
 
 
-def normal_argumente(quelle: Path, ziel: Path, ton: Path | None = None) -> list[str]:
+def normal_argumente(quelle: Path, ziel: Path, ton: Path | None = None, format: str = "quer") -> list[str]:
+    """Einheitsformat eines Clips; die Masse aus video_slides.MASSE (hoch 1080x1920, jeder andere Wert 1920x1080)."""
+    breite, hoehe = video_slides.MASSE["hoch" if format == "hoch" else "quer"]
     a = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(quelle)]
     if ton is not None:
         a += ["-i", str(ton), "-map", "0:v:0", "-map", "1:a:0", "-shortest"]
-    a += ["-vf", "scale=1920:1080,setsar=1", "-r", str(FPS),
+    a += ["-vf", f"scale={breite}:{hoehe},setsar=1", "-r", str(FPS),
           "-c:v", "libx264", "-pix_fmt", "yuv420p",
           "-c:a", "aac", "-ar", "48000", "-ac", "2",
           "-movflags", "+faststart", str(ziel)]
     return a
+
+
+def clip_argumente(quelle: Path, ziel: Path, ab_s: float, dauer_s: float, format: str = "quer") -> list[str]:
+    """Kurzes Video der Clip-Szene auf genau `dauer_s` ab Sekunde `ab_s`: fuellend skaliert und mittig zugeschnitten
+    auf die Masse aus video_slides.MASSE (nie verzerrt), 30 Bilder je Sekunde, ohne Ton, H.264 yuv420p. Ist der Clip
+    kuerzer, bleibt das letzte Bild stehen (tpad), danach begrenzt -t hart auf `dauer_s`."""
+    breite, hoehe = video_slides.MASSE["hoch" if format == "hoch" else "quer"]
+    return ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{ab_s:.3f}", "-i", str(quelle), "-map", "0:v:0", "-an",
+            "-vf", f"scale={breite}:{hoehe}:force_original_aspect_ratio=increase,crop={breite}:{hoehe},setsar=1,"
+                   f"fps={FPS},tpad=stop_mode=clone:stop_duration={dauer_s:.3f}",
+            "-t", f"{dauer_s:.3f}", "-r", str(FPS), "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", str(ziel)]
 
 
 def _lauf(args: list[str], zeitlimit_s: float, cwd: Path | None, env: dict[str, str],
@@ -99,10 +113,13 @@ def _baum_beenden(pid: int) -> None:
         LOG.warning("Prozessbaum liess sich nicht beenden (%s)", type(e).__name__)
 
 
-def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900) -> None:
-    """Rendert `komposition` (HTML) nach `ziel` (MP4, 1920x1080, 30 fps).
+def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s: float = 900,
+            format: str = "quer") -> None:
+    """Rendert `komposition` (HTML) nach `ziel` (MP4, 30 fps, quer 1920x1080 oder hoch 1080x1920; die Masse nimmt
+    HyperFrames aus data-width/data-height der Komposition).
 
-    Mit `ton` wird die Tonspur nachtraeglich aus der WAV gesetzt (Rueckfall, falls HyperFrames keinen Ton schreibt).
+    Mit `ton` wird die Tonspur nachtraeglich aus der WAV gesetzt (Rueckfall, falls HyperFrames keinen Ton schreibt);
+    die Normalisierung dabei skaliert auf die Masse von `format`.
     """
     komposition, ziel = Path(komposition).resolve(), Path(ziel).resolve()
     ziel.parent.mkdir(parents=True, exist_ok=True)
@@ -115,7 +132,8 @@ def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s:
         if _lauf(render_argumente(komposition, roh), zeitlimit_s, WERKBANK, env) != 0 or not roh.exists():
             raise RenderFehler("HyperFrames-Render ist fehlgeschlagen.")
         if ton is not None:
-            if _lauf(normal_argumente(roh, ziel, Path(ton).resolve()), zeitlimit_s, None, env) != 0 or not ziel.exists():
+            if _lauf(normal_argumente(roh, ziel, Path(ton).resolve(), format), zeitlimit_s, None, env) != 0 \
+                    or not ziel.exists():
                 raise RenderFehler("Tonspur liess sich nicht einsetzen.")
     finally:
         if ton is not None:
@@ -146,18 +164,32 @@ def pruefen(pfad: Path) -> dict:
 DAUER_TOLERANZ_S = 0.5
 
 
+def _bild_ordner(szene: dict) -> frozenset[str] | None:
+    """Erlaubte Bildordner aus szene["bild_ordner"]: fehlt es oder ist None, alle (None); eine Menge oder Liste von
+    Namen, nur diese; alles andere keinen (fail-closed)."""
+    roh = szene.get("bild_ordner")
+    if roh is None:
+        return None
+    if isinstance(roh, (set, frozenset, list, tuple)):
+        return frozenset(n for n in roh if isinstance(n, str))
+    return frozenset()
+
+
 def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path) -> float:
     """Eine gesprochene Szene -> ein Clip im Einheitsformat von `normal_argumente` (H.264 yuv420p, 30 fps,
-    1920x1080, AAC 48 kHz Stereo, faststart), damit sich Clips spaeter ohne Neukodierung verbinden lassen.
+    1920x1080 oder bei szene["format"] == "hoch" 1080x1920, AAC 48 kHz Stereo, faststart), damit sich Clips spaeter
+    ohne Neukodierung verbinden lassen. Das Format liest `video_slides.format_von`; hochkant gibt es nur die
+    Vorlagen aus `video_slides.HOCH_VORLAGEN`.
 
-    Schreibt Komposition, Ton, Schriften und Logo nach `ordner`, rendert mit HyperFrames und normalisiert den
-    Roh-Clip mit dem Ton aus `gesprochen.wav` (der eigene Ton des Renderers wird nicht verwendet: so haengt die
-    Tonspur nie vom Mischer des Renderers ab). Gibt die Dauer des Clips zurueck; `RenderFehler`, wenn sie mehr als
-    0,5 s von `gesprochen.dauer_s` abweicht.
+    Schreibt Komposition, Ton, Schriften, Logo, Bilder und Clips nach `ordner`, rendert mit HyperFrames und
+    normalisiert den Roh-Clip mit dem Ton aus `gesprochen.wav` (der eigene Ton des Renderers wird nicht verwendet: so
+    haengt die Tonspur nie vom Mischer des Renderers ab). Gibt die Dauer des Clips zurueck; `RenderFehler`, wenn sie
+    mehr als 0,5 s von `gesprochen.dauer_s` abweicht.
     """
     ordner, ziel = Path(ordner), Path(ziel)
     bild = szene.get("bild") if isinstance(szene, dict) else None
-    fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze))
+    format = video_slides.format_von(szene)
+    fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze), format)
     if fehler:
         raise RenderFehler("Der Bildplan der Szene ist ungueltig: " + fehler[0])
     ordner.mkdir(parents=True, exist_ok=True)
@@ -178,21 +210,40 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             shutil.copyfile(quelle, ordner / name)
         if bilder:
             mund_css = video_mund.keyframes(video_mund.wechsel(gesprochen.wav), gesprochen.dauer_s)
-    # Bildschirm-Folien: das Bild aus dem freigegebenen Ordner liegt als bild<i><endung> neben der HTML-Datei
-    # (gesetzt wird `bild_name` nur im Zeitplan, die Szene selbst bleibt unveraendert)
+    # Bildschirm-Folien und Bildszenen (video_bild.VORLAGEN_MIT_BILD): das Bild aus dem freigegebenen Ordner liegt
+    # als bild<i><endung> neben der HTML-Datei (gesetzt wird `bild_name` nur im Zeitplan, die Szene selbst bleibt
+    # unveraendert). szene["bild_ordner"] (vom Arbeiter gesetzt wie `erklaer`) schraenkt die Ordner ein; fehlt es,
+    # gelten alle wie bisher
+    bild_ordner = _bild_ordner(szene)
     for i, p in enumerate(plan, 1):
-        if p.vorlage != "bildschirm":
+        if p.vorlage not in video_bild.VORLAGEN_MIT_BILD:
             continue
-        quelle = video_bild.finden(p.felder.get("datei"))
+        quelle = video_bild.finden(p.felder.get("datei"), bild_ordner)
         if quelle is None:
             raise RenderFehler(f"Das Bild nennt eine Bilddatei, die es nicht gibt (Schritt {i}).")
         name = f"bild{i}{quelle.suffix.lower()}"
         shutil.copyfile(quelle, ordner / name)
         p.felder = {**p.felder, "bild_name": name}
+    # Clip-Szenen (video_bild.VORLAGEN_MIT_CLIP): der Clip aus dem freigegebenen Ordner liegt als clip-<i>.mp4 neben
+    # der HTML-Datei, schon stumm, im Format der Szene und auf die Dauer des Schritts gebracht (clip_argumente).
+    # `clip_name` setzt immer diese Stelle, ein Wert aus der Szene zaehlt nie
+    env = {**os.environ, "DO_NOT_TRACK": "1"}
+    for i, p in enumerate(plan, 1):
+        if p.vorlage not in video_bild.VORLAGEN_MIT_CLIP:
+            continue
+        quelle = video_bild.finden_clip(p.felder.get("datei"), bild_ordner)
+        if quelle is None:
+            raise RenderFehler(f"Das Bild nennt eine Clipdatei, die es nicht gibt (Schritt {i}).")
+        name = f"clip-{i}.mp4"
+        (ordner / name).unlink(missing_ok=True)          # kein alter Clip zaehlt als neuer
+        ab = p.felder.get("ab_s", 0)                     # von bild_pruefen geprueft: Zahl von 0 bis AB_S_MAX
+        if _lauf(clip_argumente(quelle, ordner / name, float(ab), p.dauer_s, format), 600, None, env) != 0 \
+                or not (ordner / name).exists():
+            raise RenderFehler(f"Der Clip liess sich nicht vorbereiten (Schritt {i}).")
+        p.felder = {**p.felder, "clip_name": name}
     komposition, roh = ordner / "index.html", ordner / "roh.mp4"
     komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
                                                     erklaer=erklaer, mund_css=mund_css), encoding="utf-8")
-    env = {**os.environ, "DO_NOT_TRACK": "1"}
     spiegel = None
     try:
         # HyperFrames nimmt nur Kompositionen innerhalb des Projektordners an: liegt `ordner` anderswo,
@@ -205,7 +256,7 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             komposition, roh = spiegel / "index.html", spiegel / "roh.mp4"
         rendern(komposition, roh)
         ziel.parent.mkdir(parents=True, exist_ok=True)
-        args = normal_argumente(roh.resolve(), ziel.resolve(), (komposition.parent / "ton.wav").resolve())
+        args = normal_argumente(roh.resolve(), ziel.resolve(), (komposition.parent / "ton.wav").resolve(), format)
         if _lauf(args, 600, None, env) != 0 or not ziel.exists():
             raise RenderFehler("Der Clip liess sich nicht normalisieren.")
     finally:

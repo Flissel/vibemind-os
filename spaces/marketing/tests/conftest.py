@@ -62,3 +62,14 @@ def _kein_stilprofil_aus_der_db(monkeypatch):
     Tests des Stilprofils setzen stil_daten.stil selbst."""
     from spaces.marketing.api.oberflaeche import stil_daten
     monkeypatch.setattr(stil_daten, "stil", lambda mandant: {"kurz": None, "aktiv": True, "veraltet": []})
+
+
+@pytest.fixture(autouse=True)
+def _kein_video_setup_aus_der_db(monkeypatch):
+    """Der Reiter "Diese Marke" liest seit 16.12. das Video-Setup der Marke (Abschnitt "Video", video_setup.lesen
+    direkt, ohne Pult-Schluessel). Ohne diese Attrappe liefe jeder Seitentest der Marke gegen die Datenbank. Ersetzt
+    wird nur die Lesestelle der Seite (marke_video.setup_lesen), nicht video_setup.lesen selbst (das prueft
+    test_video_setup_api); die Tests des Abschnitts setzen sie selbst zurueck."""
+    from spaces.marketing.api import video_setup
+    from spaces.marketing.api.oberflaeche import marke_video
+    monkeypatch.setattr(marke_video, "setup_lesen", lambda mandant: video_setup._leer())

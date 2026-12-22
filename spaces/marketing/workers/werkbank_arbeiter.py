@@ -1054,7 +1054,8 @@ def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
     nummern = sorted(int(s["nr"]) for s in werk.get("szenen") or [] if isinstance(s, dict) and isinstance(s.get("nr"), int))
     figur = str(eingabe.get("figur") or os.environ.get("WERKBANK_FIGUR", "") or "tux").strip().lower()
     marke = erklaer_marke(werk)
-    return {"firma": marke[1] if marke else an_wortgrenze(str(eingabe.get("firma") or werk.get("mandant") or "")),
+    marken_name = str(werk.get("mandant_name") or "").strip()      # Welle 1c: Name der Marke aus /arbeit
+    return {"firma": marke[1] if marke else an_wortgrenze(str(eingabe.get("firma") or marken_name or werk.get("mandant") or "")),
             "titel": an_wortgrenze(str(gliederung.get("titel") or eingabe.get("thema") or "")),
             "stufe": an_wortgrenze(stufe), "stufe_nr": namen.index(stufe) + 1 if stufe in namen else None,
             "stufen": len(namen),
