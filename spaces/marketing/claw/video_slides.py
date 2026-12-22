@@ -417,6 +417,13 @@ def _blendet(vorher: dict, schritt: dict) -> bool:
     return not _gleiches_bild(vorher, schritt)
 
 
+def _massstab(t: int, a: int, z: int, von: float, nach: float) -> float:
+    """Massstab der Fahrt zum Bild `t` einer Gruppe von Bild `a` bis `z`, linear; so tragen Anfang und Ende genau
+    die Werte der Bewegung."""
+    f = (t - a) / (z - a) if z > a else 1.0
+    return von * (1 - f) + nach * f
+
+
 def _zeitplan_takt(bild: dict, saetze: list[Satz], dauer_s: float) -> list[Schritt]:
     """Zeitplan im Takt, alles in ganzen Bildern gerechnet und erst am Ende in Sekunden geteilt.
 
@@ -425,15 +432,19 @@ def _zeitplan_takt(bild: dict, saetze: list[Satz], dauer_s: float) -> list[Schri
     Schnitt davor und zum naechsten (oder bis `dauer_s`), so ueberlappen Schritte derselben Spur nie. Ein Schritt steht,
     bis die Blende des naechsten fertig ist; die Spur wechselt 0, 1, 0, 1. Aufeinanderfolgende Bildszenen mit derselben
     `datei` bilden eine Gruppe mit einer Fahrt (Feld `bewegung` des ersten Schritts, sonst `rein`/`raus` im Wechsel der
-    Gruppen), aus der jeder Schritt linear nach Zeit seinen Abschnitt bekommt."""
+    Gruppen), aus der jeder Schritt linear nach Zeit seinen Abschnitt bekommt. Jeder Schritt hat mindestens ein Bild:
+    ein Schnitt, der hinter das Ende fiele, rueckt nach vorn; hat die Szene weniger Bilder als Schritte, ValueError."""
     roh = bild["schritte"]
     n = len(roh)
     ab = [int(s["ab_satz"]) for s in roh]
     wo = [int(s.get("ab_wort", 0)) for s in roh]
     ende = _in_bildern(dauer_s)
+    if ende < n:
+        raise ValueError(f"{n} Schritte brauchen im Takt je mindestens ein Bild, die Szene dauert aber nur "
+                         f"{dauer_s} s ({ende} Bilder)")
     schnitt = [0]
-    for i in range(1, n):                                   # nie zwei Schnitte auf demselben Bild
-        schnitt.append(max(_schnitt_bild(saetze[ab[i]], wo[i]), schnitt[-1] + 1))
+    for i in range(1, n):   # nie zwei Schnitte auf einem Bild; Platz fuer je ein Bild der folgenden Schritte lassen
+        schnitt.append(min(max(_schnitt_bild(saetze[ab[i]], wo[i]), schnitt[-1] + 1), ende - (n - i)))
     blende, vor = [0] * n, [0] * n
     for i in range(1, n):
         if not _blendet(roh[i - 1], roh[i]):
@@ -458,13 +469,8 @@ def _zeitplan_takt(bild: dict, saetze: list[Satz], dauer_s: float) -> list[Schri
         von, nach = BEWEGUNGEN[name if isinstance(name, str) and name in BEWEGUNGEN
                                else ("rein" if gruppe % 2 == 0 else "raus")]
         a, z = start[i], bis[j - 1]
-
-        def massstab(t: int) -> float:                      # so tragen Anfang und Ende genau die Werte der Bewegung
-            f = (t - a) / (z - a) if z > a else 1.0
-            return von * (1 - f) + nach * f
-
         for k in range(i, j):
-            fahrt[k] = (massstab(start[k]), massstab(bis[k]))
+            fahrt[k] = (_massstab(start[k], a, z, von, nach), _massstab(bis[k], a, z, von, nach))
         gruppe += 1
         i = j
 

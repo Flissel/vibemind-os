@@ -41,8 +41,9 @@ def test_hoch_sechzehn_schritte_sind_genau_die_grenze():
     assert vsl.bild_pruefen(B(*[bs("a/1.png", ab_satz=i) for i in range(6)]), 6) != []      # quer bleibt bei 5
 
 
-@pytest.mark.parametrize("zweiter", [dict(ab_satz=0, ab_wort=0), dict(ab_satz=0, ab_wort=3), dict(ab_satz=0, ab_wort=-1),
-                                     dict(ab_satz=0, ab_wort=True), dict(ab_satz=0, ab_wort=1, bewegung="quer")])
+@pytest.mark.parametrize("zweiter", [dict(ab_satz=0, ab_wort=0), dict(ab_satz=0, ab_wort=3),
+                                     dict(ab_satz=0, ab_wort=-1), dict(ab_satz=0, ab_wort=True),
+                                     dict(ab_satz=0, ab_wort=1, bewegung="quer")])
 def test_hoch_falsches_ab_wort_oder_bewegung_ist_ein_fehler(zweiter):
     assert vsl.bild_pruefen(B(bs("a/1.png", ab_satz=0), bs("a/2.png", **zweiter)), 2, "hoch", worte=[3, 2]) != []
 
@@ -82,17 +83,40 @@ def test_takt_bewegung_aus_dem_feld():
 
 def test_takt_kurzer_schritt_kuerzt_die_blende_und_nichts_beginnt_vor_null():
     eng = [_satz(0.05, ("A", 0.09, 0.19), ("B", 0.19, 0.29), ("C.", 0.29, 0.60))]
-    plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=0, ab_wort=1), bs("a/3.png", ab_satz=0, ab_wort=2)),
-                        eng, 1.0, takt=True)
+    plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=0, ab_wort=1),
+                          bs("a/3.png", ab_satz=0, ab_wort=2)), eng, 1.0, takt=True)
     assert all(p.start_s >= 0 and p.dauer_s > 0 and p.blende_s >= 0 for p in plan)
     for a, b in zip(plan, plan[2:]):                                           # gleiche Spur ueberlappt nie
         assert a.start_s + a.dauer_s <= b.start_s + 1e-9
+    # Schnitte 0/4/7 (0,13 und 0,23 s auf Bilder); Kappe min(7, 4//2, 3//2) = 1 und min(7, 3//2, 23//2) = 1
+    assert [round(p.schnitt_s * 30) for p in plan] == [0, 4, 7]
+    assert [round(p.blende_s * 30) for p in plan] == [0, 1, 1]
+    assert [round(p.start_s * 30) for p in plan] == [0, 3, 6]                  # aufgerundete Haelfte vor dem Schnitt
 
 
 def test_takt_folie_auf_folie_wechselt_hart():
-    plan = vsl.zeitplan(B({"vorlage": "titel", "ab_satz": 0, "titel": "A"}, {"vorlage": "zahl", "ab_satz": 1, "zahl": "0",
-                          "einheit": "x", "erklaerung": "y"}), S, 4.0, takt=True)
+    plan = vsl.zeitplan(B({"vorlage": "titel", "ab_satz": 0, "titel": "A"},
+                          {"vorlage": "zahl", "ab_satz": 1, "zahl": "0", "einheit": "x", "erklaerung": "y"}),
+                        S, 4.0, takt=True)
     assert plan[1].blende_s == 0
+
+
+VIER = B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=0, ab_wort=2), bs("a/3.png", ab_satz=1),
+         bs("a/4.png", ab_satz=1, ab_wort=1))
+
+
+def test_takt_schnitte_hinter_dem_ende_bekommen_je_ein_bild():
+    # rechnerisch bei 37, 65 und 79 Bildern, die Szene hat aber nur 6: begrenzt auf 3, 4 und 5
+    plan = vsl.zeitplan(VIER, S, 0.2, takt=True)
+    assert [round(p.schnitt_s * 30) for p in plan] == [0, 3, 4, 5]
+    assert all(p.dauer_s > 0 for p in plan)
+    assert all(a.start_s < b.start_s for a, b in zip(plan, plan[1:]))
+    assert round(plan[-1].start_s + plan[-1].dauer_s, 3) == 0.2
+
+
+def test_takt_weniger_bilder_als_schritte_ist_ein_fehler():
+    with pytest.raises(ValueError, match="4 Schritte"):
+        vsl.zeitplan(VIER, S, 0.1, takt=True)                                  # 3 Bilder fuer 4 Schritte
 
 
 def test_takt_ohne_wort_zeiten_faellt_auf_den_satzanfang_zurueck():
