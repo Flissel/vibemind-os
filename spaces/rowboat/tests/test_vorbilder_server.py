@@ -53,6 +53,7 @@ class Netz:
         self.stoerung: dict[str, list] = {}          # Folge von Status oder Ausnahme; der letzte Schritt bleibt
         self.gesucht: list[str] = []
         self.abgefragt: list[str] = []               # Kennungen in videos.list
+        self.leer: set[str] = set()                  # Pakete mit einer dieser Kennungen kommen leer zurueck
         self.beim_suchen = lambda: None
 
     def __call__(self, adresse: str, koepfe: dict[str, str], zeitlimit: float) -> tuple[int, bytes]:
@@ -75,8 +76,9 @@ class Netz:
         if pfad == "search":
             items = [{"id": {"videoId": k}} for k in self.treffer.get(frage["q"], [])]
         elif pfad == "videos":
-            self.abgefragt += frage["id"].split(",")
-            items = [self.videos[k] for k in frage["id"].split(",") if k in self.videos]
+            gefragt = frage["id"].split(",")
+            self.abgefragt += gefragt
+            items = [] if self.leer & set(gefragt) else [self.videos[k] for k in gefragt if k in self.videos]
         else:
             items = [{"id": k, "statistics": {"subscriberCount": "900"}} for k in frage["id"].split(",")]
         return 200, json.dumps({"items": items}).encode()
@@ -423,11 +425,25 @@ def test_jede_anfrage_zaehlt(d):
 
 
 def test_gezaehlt_wird_vor_dem_absenden(d):
-    """Stirbt der Dienst waehrend einer Suche, ist sie schon gezaehlt."""
+    """Stirbt der Dienst waehrend einer Suche, ist sie schon gezaehlt, auch ein zweiter Versuch."""
     staende = []
     d.netz.beim_suchen = lambda: staende.append(d.zaehler())
+    d.netz.stoerung["Rad im Winter"] = [500, 200]
     d.suchen()
-    assert staende == [1, 2]
+    assert staende == [1, 2, 3]
+
+
+def test_unerwartete_ausnahme_im_zweiten_versuch_zaehlt(d):
+    d.netz.stoerung["Rad im Winter"] = [500, RuntimeError("kaputt")]
+    assert d.suchen() == {"fehler": "Im Dienst ist ein Fehler aufgetreten."}
+    assert len(d.netz.gesucht) == d.zaehler() == 2
+
+
+def test_was_sich_nicht_zaehlen_laesst_geht_nicht_hinaus(d, monkeypatch):
+    d.netz.stoerung["Rad im Winter"] = [500, 200]
+    d.netz.beim_suchen = lambda: _ablage_schreiben_scheitert(monkeypatch)
+    assert d.suchen() == {"fehler": "Eine Datei des Dienstes ließ sich nicht lesen oder schreiben."}
+    assert len(d.netz.gesucht) == 1
 
 
 def test_zeitgrenze(d):
@@ -458,7 +474,8 @@ def test_einzelheiten_scheitern(d):
     satz = "YouTube war nicht erreichbar."
     assert d.suchen() == {"fehler": satz}
     seite = d.seite()
-    assert satz in seite and "Letzte Suche: 22.12.2026, 17:03" in seite and "Stand 22.12., 17:03: 50.000 Aufrufe" in seite
+    assert satz in seite and "Letzte Suche: 22.12.2026, 17:03" in seite
+    assert "Stand 22.12., 17:03: 50.000 Aufrufe" in seite
     assert d.zustand()["laeufe"]["begonnen_am"] == begonnen and d.zaehler() == 4
     assert d.eintragen([])["satz"] == satz           # behauptet keine Suche
     d.netz.stoerung.clear()
@@ -493,6 +510,62 @@ def test_leeres_auffrischen_ohne_neue_treffer(d):
     assert d.zustand()["laeufe"]["begonnen_am"] == d.uhr.iso()
     assert "Letzte Suche: 23.12.2026, 03:34 · 0 neue Funde · 2 Themen durchsucht" in d.seite()
     assert d.auswahl().exists() and "## Nr. 1 " in d.seite() and "## Nr. 2 " in d.seite()
+
+
+def _hundert_neue(d) -> None:
+    d.netz.finde("Rad im Winter", *(f"v{i}" for i in range(50)))
+    d.netz.finde("bike repair", *(f"w{i}" for i in range(50)))
+
+
+def test_ein_leeres_paket(d):
+    """YouTube nimmt 50 Kennungen je Abfrage; eine leere Antwort darunter sagt nichts ueber ihre Kennungen."""
+    d.vorschlagen("a", "c")
+    d.waehlen("radhaus", 1)
+    roh, funde = d.auswahl().read_bytes(), d.zustand()["funde"]["radhaus"]
+    d.uhr.vor(hours=10)
+    _hundert_neue(d)
+    for k in "ac":
+        d.netz.videos[k] = video(k, aufrufe=77_000)
+    d.netz.leer = {"a"}                              # erstes von drei Paketen: a, c, v0 bis v47
+    antwort = d.suchen()
+    satz = "YouTube hat unerwartet geantwortet."
+    assert kennungen(antwort) == ["v48", "w0", "v49", *(f"w{i}" for i in range(1, 8))]
+    assert antwort["hinweise"] == [satz] and satz in d.seite()
+    assert [d.fund(k) for k in "ac"] == [funde[k] for k in "ac"] and d.auswahl().read_bytes() == roh
+    assert "| Rad im Winter | 2 |\n| bike repair | 50 |" in d.seite()
+    d.netz.leer = set()
+    d.uhr.vor(hours=10)
+    d.suchen()
+    assert d.seite().count("77.000 Aufrufe") == 2 and satz not in d.seite()
+
+
+def test_alle_pakete_leer(d):
+    """Auch das letzte Paket mit nur einer Kennung zaehlt dann nicht als Antwort."""
+    d.vorschlagen("a", "c")
+    d.uhr.vor(hours=10)
+    d.netz.finde("Rad im Winter", *(f"v{i}" for i in range(49)))
+    d.netz.treffer["bike repair"] = []
+    d.netz.videos.clear()
+    funde = d.zustand()["funde"]
+    assert d.suchen() == {"fehler": "YouTube hat unerwartet geantwortet."} and d.zustand()["funde"] == funde
+
+
+def test_nur_das_paket_mit_den_neuen_ist_leer(d):
+    """Bekannte kamen, zu keinem Gefundenen etwas: kein Lauf."""
+    d.suchen()
+    zustand = d.zustand()
+    funde = zustand["funde"]["radhaus"]
+    for i in range(46):
+        funde[f"o{i}"] = {**funde["a"], "id": f"o{i}", "video": {**funde["a"]["video"], "id": f"o{i}"}}
+        d.netz.videos[f"o{i}"] = video(f"o{i}")
+    (d.daten / "zustand.json").write_text(json.dumps(zustand), "utf-8")
+    d.uhr.vor(hours=10)
+    d.netz.finde("Rad im Winter", "n1", "n2")
+    d.netz.treffer["bike repair"] = []
+    d.netz.leer = {"n1"}
+    assert d.suchen() == {"fehler": "YouTube hat unerwartet geantwortet."}
+    assert d.zustand()["laeufe"]["begonnen_am"] == zustand["laeufe"]["begonnen_am"]
+    assert len(d.zustand()["funde"]["radhaus"]) == 50
 
 
 def test_einzige_gefragte_kennung_darf_fehlen(d):
@@ -879,13 +952,71 @@ def test_unerwartete_ausnahme_wird_fester_satz(d, caplog):
     assert len(kennungen(d.suchen())) == 4           # die Sperre des Dienstes ist wieder frei
 
 
-def test_seite_nicht_schreibbar(d):
-    d.suchen()
-    (d.seiten / "radhaus.md").unlink()
+def test_kaputte_seite_trifft_nur_ihre_marke(d, caplog):
+    d.profil("Kaffee Eck", "Rad im Winter")
     (d.seiten / "radhaus.md").mkdir()
-    assert d.eintragen([ja("a")]) == {"fehler": "Das ist gespeichert, aber die Seite ließ sich nicht schreiben."}
-    assert d.fund("a")["stand"] == "vorgeschlagen"
-    d.dienst.nachsehen()                             # wirft nicht
+    hinweis = "radhaus: Die Seite ließ sich nicht schreiben."
+    antwort = d.suchen()
+    assert len(kennungen(antwort)) == 4 and kennungen(antwort, "kaffeeeck") == ["a", "b"]
+    assert antwort["hinweise"] == [hinweis] and "2 Funde warten" in d.seite("kaffeeeck")
+    r = d.eintragen([ja("a"), ja("a", "kaffeeeck"), nein("b", "kaffeeeck")])
+    assert (r["eingetragen"], r["satz"]) == (2, f"2 Marken durchsucht, 2 neue Funde. {hinweis}")
+    assert "## Nr. 1 " in d.seite("kaffeeeck") and "Seite radhaus: " in caplog.text
+    d.uhr.vor(minutes=31)
+    assert d.waehlen("kaffeeeck", 1)["status"] == "ausgewaehlt" and "ausgewählt am" in d.seite("kaffeeeck")
+    assert d.abwaehlen("kaffeeeck", 1)["status"] == "vorgeschlagen"
+    assert d.waehlen("radhaus", 1) == {"fehler": "Das ist gespeichert, aber die Seite ließ sich nicht schreiben."}
+    assert d.fund("a")["stand"] == "ausgewaehlt" and d.auswahl().exists()
+    (d.seiten / "radhaus.md").rmdir()
+    d.uhr.vor(hours=10)
+    assert d.suchen()["hinweise"] == [] and "## Nr. 1 " in d.seite()
+
+
+def _loeschen_scheitert(monkeypatch, name: str) -> None:
+    echt = Path.unlink
+
+    def unlink(pfad, *args, **kwargs):
+        if pfad.name == name:
+            raise PermissionError(13, "gesperrt")
+        echt(pfad, *args, **kwargs)
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+def test_auswahldatei_nicht_loeschbar(d, monkeypatch, caplog):
+    d.profil("Kaffee Eck", "Kaffee kochen")
+    d.netz.finde("Kaffee kochen", "k")
+    d.vorschlagen("a", "b")
+    d.waehlen("radhaus", 1)
+    satz = "ie Auswahldatei zu Nummer 1 ließ sich nicht löschen."
+    with monkeypatch.context() as m:
+        _loeschen_scheitert(m, "radhaus-1.json")
+        assert d.abwaehlen("radhaus", 1) == {"fehler": f"Das ist gespeichert, aber d{satz}"}
+        assert d.fund("a")["stand"] == "vorgeschlagen" and "Ausgewählt" not in d.seite()
+        assert "Auswahldatei radhaus-1: PermissionError" in caplog.text
+        d.uhr.vor(hours=10)
+        d.netz.finde("Rad im Winter", "neu")
+        antwort = d.suchen()
+        assert kennungen(antwort) == ["neu"] and kennungen(antwort, "kaffeeeck") == ["k"]
+        assert antwort["hinweise"] == [f"radhaus: D{satz}"]
+        r = d.eintragen([ja("neu"), ja("k", "kaffeeeck")])
+        assert (r["eingetragen"], r["satz"]) == (2, f"2 Marken durchsucht, 2 neue Funde. radhaus: D{satz}")
+        assert "## Nr. 3 " in d.seite() and "## Nr. 1 " in d.seite("kaffeeeck")
+        d.uhr.vor(minutes=31)
+        assert d.waehlen("kaffeeeck", 1)["status"] == "ausgewaehlt"
+    assert d.auswahl().exists()
+    d.dienst.nachsehen()
+    assert not d.auswahl().exists() and d.auswahl("kaffeeeck-1.json").exists()
+
+
+def test_auswahlordner_nicht_lesbar(d):
+    d.vorschlagen("a")
+    d.auswahl().parent.write_text("kein Ordner", "utf-8")
+    d.uhr.vor(hours=10)
+    d.netz.finde("Rad im Winter", "neu")
+    antwort = d.suchen()
+    assert kennungen(antwort) == ["neu"] and "1 Fund wartet" in d.seite()
+    satz = "Die Auswahldateien ließen sich nicht lesen."
+    assert antwort["hinweise"] == [f"radhaus: {satz}", f"kaffeeeck: {satz}"]
 
 
 def test_schluessel_nirgends(d):

@@ -252,6 +252,13 @@ def test_auffrischen_alle_mit_video(ablage: Ablage):
     assert (funde["bleibt"].nummer, funde["bleibt"].gefunden_am) == (1, "2026-12-22T06:00:00Z")
 
 
+def test_auffrischen_laesst_unklare_stehen(ablage: Ablage):
+    vorschlagen(ablage, "radhaus", "unklar", "weg")
+    vorher = ablage.als_daten()["funde"]["radhaus"]["unklar"]
+    ablage.auffrischen({}, JETZT + timedelta(hours=10), {"unklar"})
+    assert ablage.als_daten()["funde"]["radhaus"] == {"unklar": vorher}
+
+
 # --- Datei ----------------------------------------------------------------------------------------------------
 
 def test_fehlende_datei_beginnt_leer(tmp_path: Path):

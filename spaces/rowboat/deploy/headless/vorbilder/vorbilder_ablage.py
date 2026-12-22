@@ -15,7 +15,7 @@ import os
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, TypeVar, get_type_hints
+from typing import Any, Collection, TypeVar, get_type_hints
 from zoneinfo import ZoneInfo
 
 from vorbilder_themen import Suchsatz
@@ -214,11 +214,14 @@ class Ablage:
         for fund in sorted(vorschlaege, key=lambda f: f.nummer, reverse=True)[VORSCHLAEGE_MAX:]:
             _nur_kennung(fund, WEGGEFALLEN)
 
-    def auffrischen(self, videos: dict[str, Video], jetzt: datetime) -> None:
-        """Neue Zahlen fuer alle Funde mit Video; was in ``videos`` fehlt oder nicht oeffentlich ist, faellt weg."""
+    def auffrischen(self, videos: dict[str, Video], jetzt: datetime, unklar: Collection[str] = ()) -> None:
+        """Neue Zahlen fuer alle Funde mit Video; was in ``videos`` fehlt oder nicht oeffentlich ist, faellt weg.
+
+        Funde, deren Kennung in ``unklar`` steht, bleiben, wie sie sind.
+        """
         for funde in self.funde.values():
             for kennung, fund in list(funde.items()):
-                if fund.video is None:
+                if fund.video is None or kennung in unklar:
                     continue
                 video = videos.get(kennung)
                 if video is None or not video.oeffentlich:

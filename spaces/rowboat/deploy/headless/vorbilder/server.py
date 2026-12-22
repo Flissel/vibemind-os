@@ -44,7 +44,8 @@ from vorbilder_ablage import (  # noqa: E402
     zeitpunkt)
 from vorbilder_seite import Stand, adresse, einzeilig, menge, seite_bauen, warnung  # noqa: E402
 from vorbilder_themen import Suchsatz, Themen, abschnitt, themen_lesen  # noqa: E402
-from vorbilder_youtube import GRUNDADRESSE, Holer, Video, YouTube, YouTubeFehler, http_holen  # noqa: E402
+from vorbilder_youtube import (  # noqa: E402
+    GRUNDADRESSE, JE_ABRUF, SAETZE, Holer, Video, YouTube, YouTubeFehler, http_holen)
 
 log = logging.getLogger("vorbilder")
 
@@ -73,7 +74,6 @@ SATZ_KEINE_LISTE = "Erwartet wird eine Liste von Urteilen."
 SATZ_ZU_VIELE = f"Höchstens {URTEILE_MAX} Urteile je Aufruf."
 SATZ_WUNSCH = f"Der Wunsch ist zu lang (höchstens {WUNSCH_MAX} Zeichen)."
 SATZ_DATEI = "Eine Datei des Dienstes ließ sich nicht lesen oder schreiben."
-SATZ_SEITE = "Das ist gespeichert, aber die Seite ließ sich nicht schreiben."
 SATZ_INTERN = "Im Dienst ist ein Fehler aufgetreten."
 
 _KURZNAME = re.compile(r"[a-z][a-z0-9]{1,30}")       # mit fullmatch
@@ -208,15 +208,15 @@ def profil_lesen(ordner: Path) -> Profil:
 
 
 class GezaehltesYouTube(YouTube):
-    """Zaehlt hinausgehende Suchanfragen: ``YouTube`` versucht es bei einer Stoerung von selbst ein zweites Mal, und
-    auch dieser Versuch kostet Tagesmenge."""
+    """Ruft ``vor_suche`` vor jeder hinausgehenden Suchanfrage: ``YouTube`` versucht es bei einer Stoerung von selbst
+    ein zweites Mal, und auch dieser Versuch kostet Tagesmenge."""
 
     def __init__(self, schluessel: str, holen: Holer = http_holen) -> None:
-        self.suchanfragen = 0
+        self.vor_suche: Callable[[], None] = lambda: None
 
         def gezaehlt(ziel: str, koepfe: dict[str, str], zeitlimit: float) -> tuple[int, bytes]:
             if ziel.startswith(f"{GRUNDADRESSE}search?"):
-                self.suchanfragen += 1
+                self.vor_suche()
             return holen(ziel, koepfe, zeitlimit)
 
         super().__init__(schluessel, gezaehlt)
@@ -290,8 +290,8 @@ class Dienst:
                   for marke, p in profile.items() if offene[marke]]
         if not marken:
             self._lauf_beenden()
-        self._abschliessen(jetzt)
-        return {"marken": marken, "hinweise": self.ablage.laeufe["hinweise"]}
+        probleme = self._abschliessen(jetzt)
+        return {"marken": marken, "hinweise": [*self.ablage.laeufe["hinweise"], *_als_hinweise(probleme)]}
 
     def _neu_suchen(self, profile: dict[str, Profil], jetzt: datetime, anfang: float) -> None:
         paare = [(marke, satz) for marke, p in profile.items() for satz in p.themen.saetze]
@@ -311,7 +311,7 @@ class Dienst:
             raise Ablehnung(abbruch)
         gefunden = [k for ids in treffer.values() for k in ids]
         try:
-            videos = self._einzelheiten(gefunden)
+            videos, unklar = self._einzelheiten(gefunden)
         except YouTubeFehler as fehler:
             hinweise.append(fehler.satz)
             for marke, _ in treffer:
@@ -322,7 +322,12 @@ class Dienst:
                 raise Ablehnung(fehler.satz) from None
             videos = {}
         else:
-            self.ablage.auffrischen(videos, jetzt)
+            self.ablage.auffrischen(videos, jetzt, unklar)
+            if unklar:
+                hinweise.append(SAETZE["unerwartet"])
+                for (marke, _), ids in treffer.items():
+                    if unklar.intersection(ids):
+                        self.ablage.suchstand(marke).grund = SAETZE["unerwartet"]
         if treffer:
             self.ablage.lauf_beginnen(jetzt)
         self._uebernehmen(profile, treffer, videos, jetzt)
@@ -347,27 +352,37 @@ class Dienst:
         return treffer, None
 
     def _eine_suche(self, marke: str, satz: Suchsatz, seit: datetime, zeit: datetime) -> list[str]:
-        self.ablage.zaehle_suche(marke, satz, zeit)
-        self.ablage.speichern()                      # vor dem Absenden: Auch ein Absturz verliert keine Zaehlung
-        vorher = self._youtube.suchanfragen
-        try:
-            return self._youtube.suchen(satz, seit)
-        finally:
-            for _ in range(self._youtube.suchanfragen - vorher - 1):
-                self.ablage.zaehle_suche(marke, satz, zeit)
+        def zaehlen() -> None:
+            """Vor dem Absenden und gespeichert: Auch ein Absturz verliert keine Zaehlung."""
+            self.ablage.zaehle_suche(marke, satz, zeit)
+            try:
+                self.ablage.speichern()
+            except OSError:                          # hielte ``YouTube`` sonst fuer eine Stoerung der Verbindung
+                raise Ablehnung(SATZ_DATEI) from None
 
-    def _einzelheiten(self, gefunden: list[str]) -> dict[str, Video]:
-        """Einzelheiten zu Gefundenem und allen bekannten Funden mit Video.
+        self._youtube.vor_suche = zaehlen
+        return self._youtube.suchen(satz, seit)
 
-        Eine leere Antwort auf mehrere Kennungen gilt als gescheitert: Dass alle zugleich verschwunden sind, ist
-        unwahrscheinlicher als eine Stoerung, und geglaubt naehme sie jeden Fund samt Auswahl mit.
+    def _einzelheiten(self, gefunden: list[str]) -> tuple[dict[str, Video], set[str]]:
+        """Einzelheiten zu Gefundenem und allen bekannten Funden mit Video, dazu die Kennungen ohne klare Antwort.
+
+        Ein leeres Paket mit mehreren Kennungen gilt als gescheitert: Dass alle zugleich verschwunden sind, ist
+        unwahrscheinlicher als eine Stoerung, und geglaubt naehme es jeden Fund darin samt Auswahl mit. Kam gar nichts
+        oder nichts zu Gefundenem, ist die ganze Abfrage gescheitert.
         """
-        ids = {k: None for funde in self.ablage.funde.values() for k, f in funde.items() if f.video}
-        ids.update(dict.fromkeys(gefunden))
-        videos = self._youtube.einzelheiten(list(ids))
-        if len(ids) > 1 and not videos:
+        bekannte = [k for funde in self.ablage.funde.values() for k, f in funde.items() if f.video]
+        ids = list(dict.fromkeys([*bekannte, *gefunden]))
+        videos: dict[str, Video] = {}
+        unklar: set[str] = set()
+        for i in range(0, len(ids), JE_ABRUF):
+            paket = ids[i:i + JE_ABRUF]
+            geliefert = self._youtube.einzelheiten(paket)
+            videos.update(geliefert)
+            if len(paket) > 1 and not geliefert:
+                unklar.update(paket)
+        if (len(ids) > 1 and not videos) or (gefunden and unklar.issuperset(gefunden)):
             raise YouTubeFehler("unerwartet")
-        return videos
+        return videos, unklar
 
     def _uebernehmen(self, profile: dict[str, Profil], treffer: Treffer, videos: dict[str, Video],
                      jetzt: datetime) -> None:
@@ -408,9 +423,10 @@ class Dienst:
                 eingetragen += 1
                 self.ablage.suchstand(u["marke"]).neue += 1
         self._lauf_beenden()
-        self._abschliessen(jetzt)
+        probleme = self._abschliessen(jetzt)
         return {"eingetragen": eingetragen, "abgelehnt": abgelehnt,
-                "offen": sum(len(self._offene(marke)) for marke in self.e.marken), "satz": self._schlusssatz()}
+                "offen": sum(len(self._offene(marke)) for marke in self.e.marken),
+                "satz": " ".join([self._schlusssatz(), *_als_hinweise(probleme)])}
 
     def _ein_urteil(self, u: dict, jetzt: datetime) -> str | None:
         """Satz der Ablehnung oder ``None``. Eine Begruendung braucht nur ein Ja."""
@@ -461,17 +477,17 @@ class Dienst:
             except Exception:
                 datei.unlink()
                 raise
-            self._abschliessen(jetzt)
+            self._abschliessen_fuer(kurz, jetzt)
         return {"status": AUSGEWAEHLT, "satz": f"Nummer {fund.nummer} ist ausgewählt. Die Video-Regie fragt dich, "
                                                "bevor sie etwas herunterlädt."}
 
     def _abwaehlen(self, marke: object, nummer: object) -> dict:
-        _, fund, jetzt = self._zur_auswahl(marke, nummer)
+        kurz, fund, jetzt = self._zur_auswahl(marke, nummer)
         if fund.stand != AUSGEWAEHLT:
             raise Ablehnung(f"Nummer {fund.nummer} ist nicht ausgewählt.")
         satz = f"Nummer {fund.nummer} ist nicht mehr ausgewählt."      # das Aufraeumen kann die Nummer nehmen
         fund.stand, fund.ausgewaehlt_am = VORGESCHLAGEN, None
-        self._abschliessen(jetzt)                    # speichert, erst dann faellt die Auswahldatei weg
+        self._abschliessen_fuer(kurz, jetzt)         # speichert, erst dann faellt die Auswahldatei weg
         return {"status": VORGESCHLAGEN, "satz": satz}
 
     def _zur_auswahl(self, marke: object, nummer: object) -> tuple[str, Fund, datetime]:
@@ -522,35 +538,58 @@ class Dienst:
             return False
         return daten["stand"] == UEBERNOMMEN
 
-    def _abschliessen(self, jetzt: datetime) -> None:
-        """Speichert zuerst; danach folgen Auswahldateien und Seiten der Ablage."""
+    def _abschliessen(self, jetzt: datetime) -> dict[str, list[str]]:
+        """Speichert zuerst; danach folgen Auswahldateien und Seiten der Ablage.
+
+        Was dabei nicht gelingt, haelt den Rest nicht auf. Es steht im Protokoll und je Marke im Ergebnis, und jeder
+        weitere Aufruf versucht es erneut.
+        """
         for marke in self.ablage.funde:
             self.ablage.aufraeumen(marke, jetzt)
         self.ablage.speichern()
-        try:
-            self._auswahl_aufraeumen()
-            for marke in self.e.marken:
-                funde = list(self.ablage.funde.get(marke, {}).values())
-                seite = seite_bauen(funde, self._stand(marke, jetzt), jetzt)
+        probleme = self._auswahl_aufraeumen()
+        for marke in self.e.marken:
+            funde = list(self.ablage.funde.get(marke, {}).values())
+            seite = seite_bauen(funde, self._stand(marke, jetzt), jetzt)
+            try:
                 ersetzen(self.e.seiten / f"{marke}.md", seite.encode(), 0o644)
-        except OSError as fehler:
-            log.warning("Seiten: %s", type(fehler).__name__)
-            raise Ablehnung(SATZ_SEITE) from None
+            except OSError as fehler:
+                log.warning("Seite %s: %s", marke, type(fehler).__name__)
+                probleme.setdefault(marke, []).append("die Seite ließ sich nicht schreiben")
+        return probleme
 
-    def _auswahl_aufraeumen(self) -> None:
-        """Entfernt Dateien zu Nummern, die nicht (mehr) ausgewaehlt sind.
+    def _abschliessen_fuer(self, marke: str, jetzt: datetime) -> None:
+        """Wie ``_abschliessen``; was bei dieser Marke nicht gelang, beendet den Aufruf, anderes steht im Protokoll."""
+        if probleme := self._abschliessen(jetzt).get(marke):
+            raise Ablehnung(f"Das ist gespeichert, aber {' und '.join(probleme)}.")
+
+    def _auswahl_aufraeumen(self) -> dict[str, list[str]]:
+        """Entfernt Dateien zu Nummern, die nicht (mehr) ausgewaehlt sind; Ergebnis wie bei ``_abschliessen``.
 
         Nummern, die diese Ablage nie vergeben hat, bleiben liegen: Beginnt sie leer (Datenordner fehlt nach einem
         Umzug), soll das nicht die Auswahl des Betreibers loeschen.
         """
         gebraucht = {(marke, f.nummer) for marke, funde in self.ablage.funde.items() for f in funde.values()
                      if f.stand in (AUSGEWAEHLT, UEBERNOMMEN)}
-        ordner = self.e.seiten / "Auswahl"
-        for datei in list(ordner.iterdir()) if ordner.is_dir() else []:
+        try:
+            dateien = list((self.e.seiten / "Auswahl").iterdir())
+        except FileNotFoundError:
+            return {}
+        except OSError as fehler:
+            log.warning("Auswahldateien: %s", type(fehler).__name__)
+            return {marke: ["die Auswahldateien ließen sich nicht lesen"] for marke in self.e.marken}
+        probleme: dict[str, list[str]] = {}
+        for datei in dateien:
             if teile := _AUSWAHLDATEI.fullmatch(datei.name):
                 marke, nummer = teile[1], int(teile[2])
                 if nummer <= self.ablage.nummern.get(marke, 0) and (marke, nummer) not in gebraucht:
-                    datei.unlink()
+                    try:
+                        datei.unlink(missing_ok=True)
+                    except OSError as fehler:
+                        log.warning("Auswahldatei %s-%d: %s", marke, nummer, type(fehler).__name__)
+                        probleme.setdefault(marke, []).append(
+                            f"die Auswahldatei zu Nummer {nummer} ließ sich nicht löschen")
+        return probleme
 
     def _auswahldatei(self, marke: str, nummer: int) -> Path:
         return self.e.seiten / "Auswahl" / f"{marke}-{nummer}.json"
@@ -570,6 +609,11 @@ class Dienst:
         jetzt = self._uhr()
         self.ablage.lauf_beenden(jetzt)
         self.ablage.sperren(jetzt + SPERRE_NACH_LAUF)
+
+
+def _als_hinweise(probleme: dict[str, list[str]]) -> list[str]:
+    """Je Marke ein Satz aus dem Ergebnis von ``_abschliessen``."""
+    return [f"{marke}: D{' und '.join(teile)[1:]}." for marke, teile in probleme.items()]
 
 
 def _kandidat(fund: Fund) -> dict:
