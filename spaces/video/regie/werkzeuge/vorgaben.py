@@ -1,0 +1,446 @@
+"""Was fuer einen Lauf gilt, bevor das Modell zum ersten Mal schreibt: Skill, Aussehen, Bauplan, Marke und Material.
+
+``vorbereiten`` rechnet alles aus dem Auftrag (``lauf.json``) und legt es im Ordner des Laufs ab:
+
+- ``vorgaben.json``: siehe ``vorgaben``. Sie entsteht zuletzt und in einem Zug; fehlt sie, ist nichts vorbereitet.
+- ``material.json``: die Dokumente und Hinweise fuer ``video_texte``, siehe ``material``.
+- ``stand.json``: das Konzept, wenn der Betreiber eins mitgibt (``konzept_pfad``).
+
+Die Marke kommt nur aus dem Auftrag, nie aus dem Konzept oder einem Skill. Vor der Zuordnung laeuft fuer jeden Skill,
+der allein an der Bildpruefung fuer diese Marke scheitert, die Bildpruefung einmal; faellt sie durch, endet der Lauf
+mit ihrem Satz, nie mit einem anderen Skill.
+
+``vorbereiten`` darf noch einmal laufen und rechnet dann neu. Ist die Gliederung schon angenommen, haelt es, sobald
+Skill, Aussehen, Bauplan, Konzept oder die Werte der Marke nicht mehr dieselben sind.
+
+Alles, was nach aussen geht oder lange dauert, steckt in ``Bausteine``; Tests geben eigene hinein.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from spaces.marketing.claw import video_kontext, video_setup, video_slides
+from spaces.marketing.claw.video_kontext import Dokument, Kontext
+from spaces.marketing.workers import bild_worker, video_stimme
+from spaces.marketing.workers.video_rendern import _baum_beenden   # privat dort; beendet nur ueber die PID
+from spaces.rowboat.deploy.headless.auftraege import konzept_lesen
+from spaces.video.regie.skills.ablage import ablage, skills_ordner
+from spaces.video.regie.skills.auftrag import Auftrag
+from spaces.video.regie.skills.bauplan import BauplanFehler, bauplan_fuer
+from spaces.video.regie.skills.bildpruefung import bild_freigabe
+from spaces.video.regie.skills.grenzen import ALLGEMEIN, FORMAT_STUFE_1, SZENEN_MAX, SZENEN_MIN
+from spaces.video.regie.skills.skill import Skill, SkillFehler, skill_laden, skills
+
+# _muster_passt ist privat in zuordnung.py; die Bildpruefung vorab muss dieselben Muster treffen wie Stufe 4.
+from spaces.video.regie.skills.zuordnung import (ZuordnungFehler, _muster_passt, aussehen_waehlen, ist_probe,
+                                                 nicht_nutzbar, zuordnen, zuordnung_lesen)
+
+from . import probe_prozess
+
+# privat in lauf.py; die Dateien der Bildpruefung liegen im Ordner des Laufs und werden genauso gelesen und geschrieben
+from .lauf import Lauf, LaufFehler, _json_lesen, _json_schreiben
+
+LOG = logging.getLogger(__name__)
+
+VORGABEN_DATEI = "vorgaben.json"
+MATERIAL_DATEI = "material.json"
+PROBE_ZEITLIMIT_S = 90 * 60.0       # bis 145 Renders, dazu zwei je auffaellige Folie
+WURZEL = Path(__file__).resolve().parents[4]        # von hier findet ``python -m`` das Paket ``spaces``
+
+NICHT_VORBEREITET = "Der Lauf ist noch nicht vorbereitet."
+SETUP_NICHT_LESBAR = "Das Video-Setup der Marke ist nicht lesbar. Der Lauf beginnt erst, wenn es lesbar ist."
+GEAENDERT = "Skill oder Marke haben sich seit Beginn des Laufs geändert. Bitte einen neuen Lauf anlegen."
+KONZEPT_GEAENDERT = "Das Konzept hat sich seit Beginn des Laufs geändert. Bitte einen neuen Lauf anlegen."
+KONZEPT_NICHT_LESBAR = "Das Konzept ist nicht lesbar. Es muss als Datei im Ordner Konzepte von Rowboat liegen."
+KEINE_ABLAGE = "Die Ablage der Video-Skills ist nicht erreichbar."
+EIGENE_FIGUR = "Die eigene Figur der Marke zeigt dieser Weg noch nicht."
+
+# Hinweise der Marketing-API zum Setup (``video_setup.Werte.hinweise``)
+_SETUP_HINWEISE = {
+    "figur_nicht_mehr_erlaubt": "Die gewählte Figur ist nicht mehr freigegeben, das Video läuft ohne Figur.",
+    "foliensatz_nicht_gemeldet": "Der gewählte Foliensatz der Marke wird vom Rechner nicht mehr gemeldet.",
+    "skill_nicht_gemeldet": "Ein Standard-Skill der Marke wird vom Rechner nicht mehr gemeldet.",
+    "stimme_nicht_gemeldet": "Die gewählte Stimme gibt es im Konto nicht mehr.",
+}
+
+
+# --- Bausteine -----------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Bausteine:
+    """Was ``vorbereiten`` von aussen braucht.
+
+    ``setup_holen(mandant)`` gibt das Video-Setup der Marke (``None``: keins, wie heute). ``marke(mandant)`` gibt genau
+    die Werte, mit denen gerendert wird; fuer sie gilt auch die Bildpruefung. ``kontext(mandant, frage,
+    konzept_pfad=...)`` gibt das Material. ``probe(skill, mandant, marke, ordner)`` laesst die Bildpruefung laufen:
+    ``None`` heisst bestanden, sonst der Satz, warum nicht."""
+
+    setup_holen: Callable[[str], dict | None]
+    marke: Callable[[str], dict]
+    kontext: Callable[..., Kontext]
+    probe: Callable[[str, str, dict | None, Path], str | None]
+
+    @classmethod
+    def echt(cls) -> Bausteine:
+        return cls(setup_holen=_setup_holen, marke=_marke, kontext=_kontext, probe=_probe)
+
+
+def _setup_holen(mandant: str) -> dict | None:
+    bild_worker.umgebung_laden()
+    return video_setup.holen(os.environ.get("MARKETING_BILD_URL", ""), os.environ.get("MARKETING_BILD_KEY", ""),
+                             mandant)
+
+
+def _marke(mandant: str) -> dict:
+    """``marke_fuer`` traegt ``grund_art`` aus dem Stilprofil schon ein; mehr darf hier nicht dazukommen, sonst gilt
+    die Bildpruefung fuer andere Werte als das Video."""
+    return video_slides.marke_fuer(mandant)
+
+
+def _kontext(mandant: str, frage: str, *, konzept_pfad: str | None = None) -> Kontext:
+    return video_kontext.holen(mandant, frage, konzept_pfad=konzept_pfad)
+
+
+def _probe_befehl(datei: Path) -> list[str]:
+    return [sys.executable, "-m", probe_prozess.__name__, str(datei)]
+
+
+def _probe(skill: str, mandant: str, marke: dict | None, ordner: Path) -> str | None:
+    """Die Bildpruefung als Kindprozess ohne Fenster. Seine Ausgabe geht in eine Datei: An einer Pipe hinge der
+    Lauf, solange ein Browser aus dem Render sie noch offen haelt. Bestanden ist nur Rueckgabe 0 mit passendem
+    Ergebnis; alles Unklare ist ein Satz."""
+    datei = ordner / f"bildpruefung-{skill}.json"
+    ergebnis = probe_prozess.ergebnis_datei(datei)
+    nicht_fertig = f"Die Bildprüfung von Skill {skill} lief nicht zu Ende."
+    try:
+        ergebnis.unlink(missing_ok=True)
+        _json_schreiben(datei, {"skill": skill, "mandant": mandant, "marke": marke})
+        code = _kind_laufen(_probe_befehl(datei), datei.with_suffix(".log"))
+        if code is None:
+            return f"Die Bildprüfung von Skill {skill} hat das Zeitlimit überschritten."
+        daten = _json_lesen(ergebnis) or {}
+    except (OSError, LaufFehler) as ausnahme:
+        LOG.warning("Bildpruefung von %s nicht moeglich (%s)", skill, type(ausnahme).__name__)
+        return nicht_fertig
+    bestanden, satz = daten.get("bestanden"), daten.get("satz")
+    if code == probe_prozess.BESTANDEN and bestanden is True:
+        return None
+    if code == probe_prozess.DURCHGEFALLEN and bestanden is False and isinstance(satz, str) and satz:
+        return satz
+    LOG.warning("Bildpruefung von %s ohne Ergebnis (Rueckgabe %s)", skill, code)
+    return nicht_fertig
+
+
+def _kind_laufen(befehl: list[str], ausgabe: Path) -> int | None:
+    """Rueckgabe des Prozesses, ``None`` nach dem Zeitlimit. Endet das Warten vorzeitig, endet der ganze Baum."""
+    if sys.platform == "win32":
+        eigen: dict = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+    else:
+        eigen = {"start_new_session": True}
+    with ausgabe.open("wb") as strom:
+        kind = subprocess.Popen(befehl, cwd=WURZEL, env=os.environ | {"PYTHONUTF8": "1"}, stdin=subprocess.DEVNULL,
+                                stdout=strom, stderr=subprocess.STDOUT, **eigen)
+        try:
+            return kind.wait(timeout=PROBE_ZEITLIMIT_S)
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            if kind.poll() is None:         # Zeitlimit oder Abbruch des Laufs
+                _baum_beenden(kind.pid)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    kind.wait(timeout=30)
+
+
+# --- Konzept und Eingabe -------------------------------------------------------------------------------------------
+
+
+def _konzept_rel(pfad: str) -> str:
+    """Der Pfad, wie ``video_kontext`` ihn annimmt: relativ zur Ablage von Rowboat. Ein absoluter wird umgerechnet;
+    ob er wirklich im Ordner der Konzepte liegt, prueft ``_konzept_lesen``."""
+    if not os.path.isabs(pfad):
+        return pfad
+    try:
+        # _konzepte_ordner ist privat in video_kontext; eine zweite Rechnung koennte einen anderen Ordner meinen
+        rel = os.path.relpath(os.path.realpath(pfad), os.path.realpath(video_kontext._konzepte_ordner()))
+    except (OSError, ValueError) as ausnahme:       # ValueError: anderes Laufwerk
+        raise LaufFehler(KONZEPT_NICHT_LESBAR) from ausnahme
+    return os.path.join(video_kontext.KONZEPTE_REL, rel)
+
+
+def _konzept_datei(pfad: str) -> dict:
+    """Das Videokonzept des Betreibers, geprueft wie bei Rowboat."""
+    # privat in video_kontext; gelesen wird so nur dieselbe Datei, die ``holen`` spaeter ins Material nimmt
+    _, block, ziel = video_kontext._konzept_lesen(pfad)
+    if ziel is None:
+        raise LaufFehler(KONZEPT_NICHT_LESBAR)
+    video = block.get("video") if isinstance(block, dict) else None
+    satz = konzept_lesen.video_pruefen_objekt(video)
+    if satz is not None:
+        raise LaufFehler(satz)
+    return video
+
+
+def eigenes_konzept(lauf: Lauf) -> bool:
+    """Schreibt die Regie das Konzept selbst (der Betreiber gab keins mit)?"""
+    return lauf.daten.konzept_pfad is None
+
+
+def _eingabe(lauf: Lauf, konzept: dict | None) -> dict:
+    daten = lauf.daten
+    if eigenes_konzept(lauf):
+        return {"thema": daten.thema, "beschreibung": daten.beschreibung, "zielgruppe": daten.zielgruppe,
+                "minuten": daten.minuten, "konzept": konzept}
+    if konzept is None:
+        raise LaufFehler(NICHT_VORBEREITET)
+    trim = konzept_lesen.js_trim                    # so baut auch Rowboat seinen Auftrag aus dem Konzept
+    teile = (daten.beschreibung, trim(konzept["kernaussage"]), trim(konzept["abschluss"]))
+    return {"thema": trim(konzept["thema"]), "beschreibung": "\n\n".join(teil for teil in teile if teil),
+            "zielgruppe": trim(konzept["zielgruppe"]), "minuten": int(konzept["minuten"]), "konzept": konzept}
+
+
+def eingabe(lauf: Lauf) -> dict:
+    """``thema``, ``beschreibung``, ``zielgruppe``, ``minuten`` und ``konzept`` aus dem Stand, wie ``video_texte`` sie
+    erwartet. ``konzept`` ist ``None``, solange die Regie es noch nicht geschrieben hat."""
+    return _eingabe(lauf, lauf.stand()["konzept"])
+
+
+# --- Abgelegtes lesen ----------------------------------------------------------------------------------------------
+
+
+def _abgelegt(lauf: Lauf, name: str) -> dict:
+    daten = lauf.lesen_json(name)
+    if daten is None:
+        raise LaufFehler(NICHT_VORBEREITET)
+    return daten
+
+
+def vorgaben(lauf: Lauf) -> dict:
+    """``marke`` (Werte oder ``None``), ``skill`` (``name``, ``pruefsumme``, ``stufe``, ``grund``) und ``aussehen``
+    (``name``, ``pruefsumme``), je ``None`` ohne Skill, ``probe`` (geht nie zur Veroeffentlichung), ``bauplan``,
+    ``stimme``, ``figur``, ``bild_ordner`` und ``code_ordner`` (``None``: alle, leer: keine), ``firma``,
+    ``hinweise``."""
+    return _abgelegt(lauf, VORGABEN_DATEI)
+
+
+def material(lauf: Lauf) -> Kontext:
+    """Das Material des Laufs. ``herkunft`` bleibt leer; ``video_texte`` nutzt nur Name und Text."""
+    daten = _abgelegt(lauf, MATERIAL_DATEI)
+    return Kontext([Dokument(d["name"], d["text"], "") for d in daten["dokumente"]], daten["hinweise"])
+
+
+def skill_des_laufs(lauf: Lauf) -> Skill | None:
+    """Der zugeordnete Skill, frisch geladen; ``LaufFehler``, wenn er nicht mehr derselbe oder nicht mehr nutzbar
+    ist."""
+    return _frisch(lauf, "skill")
+
+
+def aussehen_des_laufs(lauf: Lauf) -> Skill | None:
+    """Der Skill, dessen Aussehen gilt; sonst wie ``skill_des_laufs``."""
+    return _frisch(lauf, "aussehen")
+
+
+def _frisch(lauf: Lauf, rolle: str) -> Skill | None:
+    daten = vorgaben(lauf)
+    if daten[rolle] is None:
+        return None
+    wurzel = ablage()
+    if wurzel is None:
+        raise LaufFehler(KEINE_ABLAGE)
+    with _als_lauffehler():
+        skill = skill_laden(skills_ordner(wurzel) / daten[rolle]["name"])
+        if skill.pruefsumme != daten[rolle]["pruefsumme"]:
+            raise LaufFehler(GEAENDERT)
+        # Ein Entwurf gilt nur in einem Lauf, der als Probe begann: Eine zurueckgenommene Freigabe haelt ihn an.
+        satz = nicht_nutzbar(skill, mandant=lauf.daten.mandant, zielformat=FORMAT_STUFE_1, marke=daten["marke"],
+                             auch_entwurf=lauf.daten.auch_entwurf and daten["probe"])
+    if satz is not None:
+        raise LaufFehler(satz)
+    return skill
+
+
+@contextlib.contextmanager
+def _als_lauffehler() -> Iterator[None]:
+    """Fehler der Skill-Schicht beenden den Lauf mit ihrem (ersten) Satz."""
+    try:
+        yield
+    except SkillFehler as ausnahme:
+        raise LaufFehler(next(iter(ausnahme.fehler), str(ausnahme))) from ausnahme
+    except (ZuordnungFehler, BauplanFehler) as ausnahme:
+        raise LaufFehler(str(ausnahme)) from ausnahme
+
+
+# --- Vorbereiten ---------------------------------------------------------------------------------------------------
+
+
+def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
+    """Rechnet Vorgaben und Material des Laufs und legt sie ab (siehe Modulkopf). ``LaufFehler`` mit einem Satz, wenn
+    der Lauf so nicht geht; dann bleibt eine fruehere ``vorgaben.json``, wie sie war."""
+    daten = lauf.daten
+    stand = lauf.stand()
+    begonnen = stand["gliederung"] is not None
+
+    konzept, konzept_pfad = stand["konzept"], None
+    if daten.konzept_pfad is not None:
+        konzept_pfad = _konzept_rel(daten.konzept_pfad)
+        konzept = _konzept_datei(konzept_pfad)
+        if begonnen and konzept != stand["konzept"]:
+            raise LaufFehler(KONZEPT_GEAENDERT)
+    eingaben = _eingabe(lauf, konzept)
+
+    ohne_marke = daten.mandant == ALLGEMEIN
+    setup = None if ohne_marke else bausteine.setup_holen(daten.mandant)
+    werte = video_setup.werte({"setup": setup})
+    if video_setup.SETUP_NICHT_LESBAR in werte.hinweise:
+        raise LaufFehler(SETUP_NICHT_LESBAR)
+    marke = None if ohne_marke else bausteine.marke(daten.mandant)
+    eigene_figur = werte.figur_quelle == "ablage"
+    neu: dict = {"marke": marke, "stimme": _stimme(lauf, setup), "figur": None if eigene_figur else werte.figur}
+    if begonnen:        # schon hier: Ein Lauf, der ohnehin haelt, braucht keine Bildpruefung
+        _markenwerte_vergleichen(lauf, neu)
+
+    auftrag = Auftrag(mandant=daten.mandant, format=FORMAT_STUFE_1, skill=daten.skill, foliensatz=daten.foliensatz,
+                      konzept_name=daten.thema if konzept_pfad is None else Path(konzept_pfad).stem,
+                      konzept_art=daten.art, minuten=eingaben["minuten"])
+    foliensatz = werte.foliensatz or None
+    standard = werte.skills.get(auftrag.format) or None
+    with _als_lauffehler():
+        _bilder_pruefen(lauf, bausteine, auftrag, marke, foliensatz=foliensatz, standard=standard)
+        zuordnung = zuordnen(auftrag, auch_entwurf=daten.auch_entwurf, marke=marke, standard=standard)
+        aussehen = aussehen_waehlen(auftrag, zuordnung, foliensatz_marke=foliensatz, auch_entwurf=daten.auch_entwurf,
+                                    marke=marke)
+        bauplan = None if zuordnung.skill is None else bauplan_fuer(auftrag, zuordnung.skill)
+    if bauplan is not None and eigenes_konzept(lauf):
+        _szenenzahl_pruefen(len(bauplan["szenen"]))
+
+    hinweise = [_SETUP_HINWEISE[h] for h in werte.hinweise if h in _SETUP_HINWEISE]
+    if eigene_figur:
+        hinweise.append(EIGENE_FIGUR)
+    if zuordnung.skill is None:
+        hinweise.append(f"Ohne Video-Skill: {zuordnung.grund.rstrip('.')}.")
+    neu |= {
+        "skill": None if zuordnung.skill is None else _kennzeichen(zuordnung.skill) | {
+            "stufe": zuordnung.stufe, "grund": zuordnung.grund},
+        "aussehen": None if aussehen.skill is None else _kennzeichen(aussehen.skill),
+        "probe": ist_probe(zuordnung, aussehen),
+        "bauplan": bauplan,
+        "bild_ordner": None if werte.bild_ordner is None else sorted(werte.bild_ordner),
+        "code_ordner": None if werte.code_ordner is None else sorted(werte.code_ordner),
+        "firma": daten.firma or ("" if ohne_marke else daten.mandant),
+        "hinweise": list(dict.fromkeys(hinweise + aussehen.hinweise)),
+    }
+    if begonnen:
+        _ergebnis_vergleichen(lauf, neu)
+
+    kontext = bausteine.kontext(daten.mandant, _frage(eingaben), konzept_pfad=konzept_pfad)
+    if konzept_pfad is not None:
+        lauf.aendern(lambda jetzt: jetzt.update(konzept=konzept))
+    lauf.schreiben_json(MATERIAL_DATEI, {"dokumente": [{"name": d.name, "text": d.text} for d in kontext.dokumente],
+                                         "hinweise": list(kontext.hinweise)})
+    lauf.schreiben_json(VORGABEN_DATEI, neu)
+    lauf.protokoll("vorbereitet", skill=neu["skill"], aussehen=neu["aussehen"], probe=neu["probe"],
+                   dokumente=len(kontext.dokumente), hinweise=neu["hinweise"])
+
+
+def _kennzeichen(skill: Skill) -> dict:
+    return {"name": skill.name, "pruefsumme": skill.pruefsumme}
+
+
+def _frage(eingaben: dict) -> str:
+    """Wonach das Material ausgesucht wird: Thema, Beschreibung und je Szene des Konzepts ihr Kurztext."""
+    konzept = eingaben["konzept"] or {"stufen": []}
+    kurz = [szene["kurz"] for stufe in konzept["stufen"] for szene in stufe["szenen"]]
+    return "\n".join(teil for teil in (eingaben["thema"], eingaben["beschreibung"], *kurz) if teil)
+
+
+def _stimme(lauf: Lauf, setup: dict | None) -> str:
+    if lauf.daten.stimme != "setup":
+        return "stumm"
+    bekannt = video_stimme.bekannte_stimmen()
+    # leere Menge: Stimmen des Kontos spricht dieser Weg nicht, eine solche Wahl wartet also
+    stimme, wartet = video_setup.stimme_fuer({"setup": setup}, {}, bekannt.namen, frozenset(),
+                                             standard_ersatz=bekannt.standard_ersatz)
+    if wartet:
+        raise LaufFehler(f"Die Stimme {stimme} der Marke ist hier nicht eingerichtet. Bitte im Video-Setup eine "
+                         "andere wählen oder den Lauf stumm anlegen.")
+    return stimme
+
+
+def _szenenzahl_pruefen(anzahl: int) -> None:
+    if not SZENEN_MIN <= anzahl <= SZENEN_MAX:
+        raise LaufFehler(f"Der Bauplan des Skills hat {anzahl} Szenen. Ein Konzept hat {SZENEN_MIN} bis {SZENEN_MAX}, "
+                         "so kann die Regie keins dafür schreiben.")
+
+
+def _kandidaten(auftrag: Auftrag, wurzel: Path, *, foliensatz: str | None, standard: str | None) -> list[Skill]:
+    """Die ladbaren Skills, die fuer diesen Auftrag gelten koennten, jeder einmal. Was sich nicht laden laesst, fehlt
+    hier; ``zuordnen`` und ``aussehen_waehlen`` nennen dann den Grund."""
+    vorhanden = {skill.name: skill for skill in skills(wurzel)}
+    datei = zuordnung_lesen(wurzel)
+    muster = [e["skill"] for e in datei["muster"] if _muster_passt(e, auftrag.mandant, auftrag.konzept_name)]
+    namen = [auftrag.skill, auftrag.foliensatz, foliensatz, standard, *muster]
+    if not muster and standard is None:
+        namen.append(datei["standard"].get(auftrag.mandant, {}).get(auftrag.format))
+    if auftrag.konzept_art is not None:
+        namen += [skill.name for skill in vorhanden.values() if skill.art == auftrag.konzept_art]
+    return [vorhanden[name] for name in dict.fromkeys(namen) if name in vorhanden]
+
+
+def _bilder_pruefen(lauf: Lauf, bausteine: Bausteine, auftrag: Auftrag, marke: dict | None, *,
+                    foliensatz: str | None, standard: str | None) -> None:
+    """Die Bildpruefung fuer jeden Kandidaten, dem nur sie fehlt. Danach entscheidet wieder die Ablage, nicht die
+    Antwort des Bausteins."""
+    wurzel = ablage()
+    if wurzel is None:
+        return
+    for skill in _kandidaten(auftrag, wurzel, foliensatz=foliensatz, standard=standard):
+        def hindernis(skill: Skill = skill) -> str | None:
+            return nicht_nutzbar(skill, mandant=auftrag.mandant, zielformat=auftrag.format,
+                                 auch_entwurf=lauf.daten.auch_entwurf, marke=marke)
+
+        satz = hindernis()
+        if satz is None or satz != bild_freigabe(skill, mandant=auftrag.mandant, marke=marke):
+            continue
+        satz = bausteine.probe(skill.name, auftrag.mandant, marke, lauf.ordner)
+        if satz is None:
+            satz = hindernis()
+        lauf.protokoll("bildpruefung", skill=skill.name, bestanden=satz is None, satz=satz)
+        if satz is not None:
+            raise LaufFehler(satz)
+
+
+# --- Vergleich mit dem Beginn des Laufs ----------------------------------------------------------------------------
+
+
+def _markenwerte_vergleichen(lauf: Lauf, neu: dict) -> None:
+    """Marke, Stimme und Figur wie zu Beginn, und die Skills von damals liegen unveraendert in der Ablage?"""
+    alt = vorgaben(lauf)
+    if any(alt[feld] != neu[feld] for feld in ("marke", "stimme", "figur")):
+        raise LaufFehler(GEAENDERT)
+    jetzt = {skill.name: skill.pruefsumme for skill in skills()}
+    if any(alt[rolle] is not None and jetzt.get(alt[rolle]["name"]) != alt[rolle]["pruefsumme"]
+           for rolle in ("skill", "aussehen")):
+        raise LaufFehler(GEAENDERT)
+
+
+def _ergebnis_vergleichen(lauf: Lauf, neu: dict) -> None:
+    """Gelten derselbe Skill, dasselbe Aussehen und derselbe Bauplan wie zu Beginn?"""
+    alt = vorgaben(lauf)
+
+    def kern(daten: dict) -> object:
+        # Stufe und Grund duerfen sich aendern; durch JSON, damit Tupel und Listen gleich sind
+        werte = [daten["bauplan"], *(daten[rolle] and [daten[rolle]["name"], daten[rolle]["pruefsumme"]]
+                                     for rolle in ("skill", "aussehen"))]
+        return json.loads(json.dumps(werte))
+
+    if kern(alt) != kern(neu):
+        raise LaufFehler(GEAENDERT)

@@ -81,8 +81,8 @@ beim Namen genannt.
 - `spaces.video.regie.skills.huelle.marke_mit_skill(marke, skill) -> dict` und
   `spaces.video.regie.skills.huelle.stilblatt_einsetzen(html, skill) -> str`: die beiden Teile von `szene_html`.
 #### Zuordnung
-- `spaces.video.regie.skills.zuordnung.zuordnen(auftrag, *, wurzel=None, auch_entwurf=False, marke=None)
-  -> Zuordnung`: Felder `Zuordnung.skill`, `Zuordnung.stufe` (1–6), `Zuordnung.grund`, `Zuordnung.probelauf`.
+- `spaces.video.regie.skills.zuordnung.zuordnen(auftrag, *, wurzel=None, auch_entwurf=False, marke=None,
+  standard=None) -> Zuordnung`: `Zuordnung.skill`, `Zuordnung.stufe` (1–6), `Zuordnung.grund`, `Zuordnung.probelauf`.
 - `spaces.video.regie.skills.zuordnung.aussehen_waehlen(auftrag, zuordnung, *, foliensatz_marke=None, wurzel=None,
   auch_entwurf=False, marke=None) -> Aussehen`: Felder `Aussehen.skill`, `Aussehen.hinweise`, `Aussehen.probelauf`;
   nicht auspackbar.
@@ -220,10 +220,10 @@ ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig hei�
 Die sechs Stufen von `zuordnen`, der erste Treffer gilt: 1 `Auftrag.skill`; 2 `Auftrag.konzept_skill`;
 3 `Auftrag.konzept_art` (nutzbare Skills der Marke mit dieser Art, sonst `allgemein`; mehr als einer ist ein Fehler,
 ebenso ein Skill der Marke mit dieser Art, der nur an der Bildprüfung der Marke scheitert); 4 das erste Muster aus
-`zuordnung.json`, das die Marke nennt und auf `Auftrag.konzept_name` passt; 5 der Standard der Marke für das Format;
-6 keiner. Ein genannter Skill (1, 2, 4), der nicht nutzbar ist, ist ein Fehler; nur Stufe 5 fällt auf 6. Das
-Aussehen wählt `aussehen_waehlen`: `Auftrag.foliensatz`, dann `foliensatz_marke`, dann der zugeordnete Skill; den
-Bauplan gibt immer der zugeordnete Skill.
+`zuordnung.json`, das die Marke nennt und auf `Auftrag.konzept_name` passt; 5 der Standard der Marke für das Format
+(`standard`, wenn übergeben, sonst `zuordnung.json`); 6 keiner. Ein genannter Skill (1, 2, 4), der nicht nutzbar ist,
+ist ein Fehler; nur Stufe 5 fällt auf 6. Das Aussehen wählt `aussehen_waehlen`: `Auftrag.foliensatz`, dann
+`foliensatz_marke`, dann der zugeordnete Skill; den Bauplan gibt immer der zugeordnete Skill.
 
 Skalierung (`bauplan_fuer`): Die Ziel-Länge ist `ziel_s` aus dem Bauplan des Skills oder `minuten` × 60, gerundet wie
 `grenzen.runden`. Weicht sie ab, wird die Zahl der Szenen im selben Verhältnis gerundet und auf `grenzen.SZENEN_MIN`

@@ -402,7 +402,7 @@ def test_readme_signaturen_gleichen_dem_code():
 
 def test_pruefung_findet_falsches_feld_falsche_vorgabe_falsche_rueckgabe():
     text = ("Die Marke steht in `Skill.mandant`. Aufruf: `spaces.video.regie.skills.zuordnung.zuordnen(auftrag, *,\n"
-            "  wurzel=None, auch_entwurf=True, marke=None) -> Zuordnung`. Liste:\n"
+            "  wurzel=None, auch_entwurf=True, marke=None, standard=None) -> Zuordnung`. Liste:\n"
             "`spaces.video.regie.skills.zuordnung.freigegebene_skills(wurzel=None, *, mandant=None) -> list[str]`.\n"
             "Richtig: `Skill.herkunft_mandant`, `zuordnung.MELDE_MAX`, `Aussehen.probelauf`, `stil.json`.")
     klagen = pruefen(text)
