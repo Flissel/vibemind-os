@@ -35,3 +35,9 @@
 .ut-einblendung { left: 87px; width: 836px; top: 232px; font-size: calc(132px * var(--s, 1)); line-height: 1.04;
   overflow-wrap: anywhere; transform-origin: 50% 0; }
 .ut-einblendung.auf-grund { color: var(--text); -webkit-text-stroke: 0; text-shadow: none; }
+
+/* Figur-Schritt (avatar) im Takt: im Schritt steht nur die Figur, fest video_slides.AVATAR_TAKT_FIGUR (--figur) gross
+   mit der Oberkante bei AVATAR_TAKT_OBEN (y 554 bis 1194), waagrecht mittig in der sicheren Zone x 70-940 (Spalte
+   x 87-923, Mitte 505). Darueber die Einblendung ab y 232, darunter der Block um MITTE_Y_FIGUR. Gleiche Spezifitaet
+   wie die Regel aus hoch.css, diese Datei steht danach und gilt nur im Takt. */
+.hoch .t-avatar .avatar { justify-content: flex-start; padding: 554px 157px 0 87px; }

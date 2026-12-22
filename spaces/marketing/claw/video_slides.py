@@ -839,6 +839,14 @@ def _avatar_hoch(wort: str, unter: str) -> tuple[int, int | None]:
     return int(max(AVATAR_FIGUR_MIN, min(AVATAR_FIGUR_MAX, figur))), kappe
 
 
+# Avatar-Szene im Takt: im Schritt steht nur die Figur, fest AVATAR_TAKT_FIGUR px gross mit der Oberkante bei
+# AVATAR_TAKT_OBEN, waagrecht mittig in der sicheren Zone (takt.css). Darueber passen zwei Zeilen Einblendung ab y 232
+# (2 * 132 * 1,04 = 275 px, 24 px Luft), darunter zwei Zeilen Block um video_untertitel.MITTE_Y_FIGUR (ab y 1240).
+# Muster: abgenommenes Probe-Reel vom 22.12.2026 (Schlagwort ueber der Figur, Wort-Untertitel darunter).
+AVATAR_TAKT_FIGUR = 640
+AVATAR_TAKT_OBEN = 554
+
+
 def _liste(wert: object) -> list[str]:
     return [str(x) for x in wert] if isinstance(wert, list) else []
 
@@ -1020,7 +1028,8 @@ def _figur(klasse: str) -> str:
 
 def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = False, takt: bool = False) -> str:
     """HTML einer Folie; `figur` sagt, ob es eine Figur gibt (Erklaer-Rahmen mit vorhandenen Mundbildern). Im `takt`
-    zeigen Bild- und Clip-Szene nur Bild bzw. Clip: Schlagwort und Untertitel stehen dann in der Ebene darueber."""
+    zeigen Bild- und Clip-Szene nur Bild bzw. Clip, die Avatar-Szene nur die Figur (ohne Name und Schild): Schlagwort
+    und Untertitel stehen dann in der Ebene darueber."""
     f, v = p.felder, p.vorlage
     k = f"{_dichte(v, f, variante, modus):.2f}"
     hoch = _hochkant(modus)
@@ -1143,6 +1152,10 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
         # mit Figur steht sie gross im Schritt (quer links der Mitte, das Schlagwort rechts daneben; hochkant mittig,
         # das Schlagwort darueber); ohne Figur ist der Schritt ein Titel mit dem Schlagwort und ohne Schlagwort leer
         # bis auf den Grund. Look und Skala des Schlagworts wie bei der Bildszene, nur in der Textfarbe.
+        if takt:                  # nur die Figur, fest gross; Schlagwort und Untertitel in video_untertitel.ebene
+            return _fuellen(_baustein("avatar.html"), {
+                "klasse": "mit-figur" if figur else "ohne-figur", "figur": _figur("figur mitte") if figur else "",
+                "stil": f' style="--figur:{AVATAR_TAKT_FIGUR}px"' if figur else "", "text": ""})
         wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
         unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
         # hochkant mit Figur: Groesse der Figur (--figur) und Kappe der Unterzeile aus _avatar_hoch
