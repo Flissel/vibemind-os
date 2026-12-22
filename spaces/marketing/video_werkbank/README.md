@@ -63,6 +63,10 @@ Nachbesserung hochkant (22.12.2026):
   (0,70) passt; die Punkte stehen so ab 44 px (laengster erlaubter Text: 0,72, also 46 px). Die Fehlersaetze sagen
   dem Textmodell, was zu kuerzen ist. `video_texte.szene_pruefen` reicht Format und Figur weiter: ohne Angabe gelten
   `szene["format"]` und `szene["erklaer"]["figur_gross"]`. Quer und hochkant ohne grosse Figur bleibt alles wie bisher.
+  Der Arbeiter (`werkbank_arbeiter._bewerten`) uebergibt beides so, wie spaeter gerendert wird: das Format der Zeile
+  (`video_slides.format_von`) und, nur hochkant, die grosse Figur aus `erklaer_rahmen` mit der Bildart der Antwort
+  (erste und letzte Szene oder `avatar_gross`, nur wenn es die Bilder der Figur gibt). Der Prompt nennt die Grenze
+  noch nicht: die Bildregeln (`video_texte._bildregeln`) kennen weder Format noch Figur.
 
 ## Bildszene (Stand 22.12.2026)
 
