@@ -23,7 +23,11 @@ Ohne Sprech-Dienst (29.11.2026, Felix: "ElevenLabs einschalten, so dass der Ton-
 mit WERKBANK_STIMME=elevenlabs spricht die Werkbank jeden Satz direkt ueber die ElevenLabs-API (dieselbe
 Funktion wie im Sprech-Dienst, claw/ton_dienst.py). Der Schluessel ELEVENLABS_API_KEY kommt aus der Umgebung
 oder aus Vibemind_V1/.env, die Stimme aus TON_ELEVENLABS_STIMMEN ({"standard": "<voice_id>"}). Eine lokale
-Stimme gibt es in diesem Modus nicht: faellt ElevenLabs aus, scheitert die Szene mit einem klaren Satz."""
+Stimme gibt es in diesem Modus nicht: faellt ElevenLabs aus, scheitert die Szene mit einem klaren Satz.
+
+Takt (22.12.2026, Hochformat): mit `takt=True` wird jeder Satz am echten Ton zugeschnitten (video_takt), mit der
+festen Atempause des Musters aneinandergesetzt und mit Wort-Zeiten versehen (video_worte). Der Sendeweg bleibt
+derselbe; ohne Takt bleibt die Ausgabe wie bisher."""
 from __future__ import annotations
 
 import io
@@ -36,11 +40,13 @@ import tempfile
 import urllib.error
 import urllib.request
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
 from spaces.marketing.claw.video_saetze import saetze as saetze_trennen
+from spaces.marketing.workers import video_takt, video_worte
+from spaces.marketing.workers.video_worte import Wort
 
 LOG = logging.getLogger("video_stimme")
 DIENST = os.environ.get("TON_DIENST_URL", "http://127.0.0.1:8138")
@@ -154,6 +160,10 @@ class Satz:
     text: str
     start_s: float
     dauer_s: float
+    # nur im Takt: Wort-Zeiten in Szenenzeit, Dateiname der Aufnahme vor dem Zuschnitt, Schnittstellen in ihr
+    worte: list[Wort] = field(default_factory=list)
+    aufnahme: str = ""
+    schnitt: tuple[float, float] | None = None
 
 
 @dataclass
@@ -163,6 +173,8 @@ class Gesprochen:
     rueckfall: bool        # frueher: die Szene kam komplett lokal; seit 15.12. von szene_sprechen immer False
     wav: Path
     dauer_s: float
+    takt: bool = False     # Saetze am Ton zugeschnitten, mit Atempause und Wort-Zeiten
+    worte_quelle: str = ""  # im Takt: "erkannt" oder "geschaetzt" (sobald ein Satz geschaetzt ist)
 
 
 def _post(nutzlast: dict, url: str | None = None) -> tuple[int, dict, bytes]:
@@ -349,14 +361,96 @@ def _durchlauf(teile: list[str], stimme: str, sprache: str, engine: str, senden,
     return engines.pop(), wavs
 
 
+def _versatz(daten: bytes, rate: int, schnitt: video_takt.Zuschnitt) -> float:
+    """Wo der zugeschnittene Satz in der Aufnahme beginnt, in Sekunden; negativ, wenn vor ihm Stille angefuegt wurde.
+    `ab_s` ist dort auf 0 begrenzt, also wird der aufgefuellte Rand aus dem ersten Abschnitt mit Ton bestimmt (wie in
+    video_takt.zuschneiden)."""
+    if schnitt.ab_s > 0:
+        return schnitt.ab_s
+    p = video_takt.pegel(daten, rate)
+    schwelle = video_takt.AUSKLANG_ANTEIL * video_takt.laut(p)
+    erster = next(i for i, x in enumerate(p) if x > schwelle)     # gibt es: zuschneiden hat Ton gefunden
+    return (erster * round(video_takt.ABSCHNITT_S * rate) - round(video_takt.RAND_VOR_S * rate)) / rate
+
+
+def _erkennen(erkenner, wav: Path, sprache: str, nr: int) -> video_worte.Erkannt | None:
+    # ohne Erkennung wird geschaetzt; ein Fehler der Erkennung bricht die Szene nie ab
+    try:
+        return erkenner(wav, sprache)
+    except Exception as fehler:
+        LOG.warning("Wort-Zeiten: Erkennung fuer Satz %d nicht moeglich (%s) - es wird geschaetzt", nr,
+                    type(fehler).__name__)
+        return None
+
+
+def _im_takt(teile: list[str], gelesen: list[tuple[tuple[int, int, int], bytes]], ordner: Path, engine: str,
+             sprache: str, endhalt_s: float, erkenner) -> Gesprochen:
+    """Takt (Hochformat): jede Aufnahme unveraendert als ordner/satz-NN.wav, dann am Ton zugeschnitten und mit
+    VORLAUF_S davor, ATEMPAUSE_S dazwischen und endhalt_s (sonst NACHLAUF_S) danach zu stimme.wav gefuegt; das Ende
+    auf ganze Bilder aufgerundet. Die Daten sind nach _vereinheitlichen mono 16 Bit mit einer Rate."""
+    rate = gelesen[0][0][0]
+    ordner.mkdir(parents=True, exist_ok=True)
+    stuecke, liste, quellen = [], [], set()
+    for nr, (satz_text, (_, daten)) in enumerate(zip(teile, gelesen), start=1):
+        aufnahme = ordner / f"satz-{nr:02d}.wav"
+        with wave.open(str(aufnahme), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(daten)
+        try:
+            schnitt = video_takt.zuschneiden(daten, rate)
+        except video_takt.TaktFehler:
+            raise StimmeFehler(f"Der Sprech-Dienst lieferte einen Satz ohne hörbare Sprache (Satz {nr}).") from None
+        erkannt = _erkennen(erkenner, aufnahme, sprache, nr)
+        if erkannt is not None:     # Zeiten der Aufnahme -> Zeiten im zugeschnittenen Satz
+            v = _versatz(daten, rate, schnitt)
+            erkannt = [(t, max(0.0, a - v), max(0.0, e - v)) for t, a, e in erkannt]
+        worte, quelle = video_worte.satz_worte(satz_text, schnitt.daten, rate, erkannt)
+        quellen.add(quelle)
+        stuecke.append(schnitt.daten)
+        liste.append(Satz(satz_text, 0.0, len(schnitt.daten) // 2 / rate, worte=worte, aufnahme=aufnahme.name,
+                          schnitt=(schnitt.ab_s, schnitt.bis_s)))
+
+    def still(s: float) -> bytes:
+        return b"\x00\x00" * round(s * rate)
+
+    ziel = ordner / "stimme.wav"
+    gesamt = 0
+    with wave.open(str(ziel), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        for i, (satz, daten) in enumerate(zip(liste, stuecke)):
+            luft = still(video_takt.VORLAUF_S if i == 0 else video_takt.ATEMPAUSE_S)
+            w.writeframes(luft)
+            gesamt += len(luft) // 2
+            satz.start_s = gesamt / rate
+            satz.worte = [Wort(x.text, x.start_s + satz.start_s, x.ende_s + satz.start_s) for x in satz.worte]
+            w.writeframes(daten)
+            gesamt += len(daten) // 2
+        bis = gesamt + round((endhalt_s if endhalt_s > 0 else video_takt.NACHLAUF_S) * rate)
+        bilder = -(-bis * video_takt.FPS // rate)                     # aufgerundet auf ganze Bilder
+        voll = -(-bilder * rate // video_takt.FPS)
+        w.writeframes(b"\x00\x00" * (voll - gesamt))
+        gesamt = voll
+    return Gesprochen(saetze=liste, engine=engine, rueckfall=False, wav=ziel, dauer_s=gesamt / rate, takt=True,
+                      worte_quelle="geschaetzt" if "geschaetzt" in quellen else "erkannt")
+
+
 def szene_sprechen(text: str, stimme: str, ordner: Path, senden=None, sprache: str = "de",
-                   aussprache: dict | None = None) -> Gesprochen:
+                   aussprache: dict | None = None, *, takt: bool = False, endhalt_s: float = 0.0,
+                   erkenner=None) -> Gesprochen:
     """Szenentext -> eine WAV `ordner/stimme.wav` plus Start und Dauer je Satz. `stimme` nennt der Aufrufer
     (Stimmprobe im Ordner des Dienstes); hier steht kein Stimmname fest.
     aussprache (Brief 6): die Liste der Firma des Werks. Sie wird hier mit der gemeinsamen Liste dieses Rechners
     verbunden (die Firma geht vor) und geht an beide Wege gleich: als Feld `aussprache` im /satz-Rumpf bzw. an
     sprechen_elevenlabs. Ersetzt wird erst beim Sprechen; die Saetze (Untertitel) behalten den Originaltext. Ohne
-    Angabe (None) bleibt alles wie bisher."""
+    Angabe (None) bleibt alles wie bisher.
+    takt (22.12.2026, Hochformat): Saetze am echten Ton zugeschnitten, mit fester Atempause und Wort-Zeiten
+    (`_im_takt`); endhalt_s > 0 ersetzt den Nachlauf nach dem letzten Satz. erkenner(wav, sprache) liefert die
+    Wort-Zeiten einer Aufnahme, Vorgabe video_worte.erkennen. Ohne takt bleibt die Ausgabe wie bisher; der Sendeweg
+    ist in beiden Faellen derselbe."""
     direkt = senden is None and direkt_elevenlabs()
     if senden is None:
         senden = _post_elevenlabs if direkt else _post
@@ -379,6 +473,9 @@ def szene_sprechen(text: str, stimme: str, ordner: Path, senden=None, sprache: s
     engine, wavs = ergebnis
 
     gelesen = _vereinheitlichen(wavs)
+    if takt:
+        return _im_takt(teile, gelesen, Path(ordner), engine, sprache, endhalt_s,
+                        video_worte.erkennen if erkenner is None else erkenner)
     (rate, kanaele, breite) = gelesen[0][0]
     pause = b"\x00" * (round(PAUSE_S * rate) * kanaele * breite)
     ordner = Path(ordner)
