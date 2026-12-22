@@ -171,15 +171,25 @@ def p3(ablauf: dict) -> dict:
     Einblendung: dieselbe Satz-Grenze fuer den Satz ihres Schritts und P3_NACH_BLENDENBEGINN_S nach Beginn des naechsten
     Schritts. Gemessen ist je Element der groesste Ueberstand ueber eine Grenze (0 innerhalb); durchgefallen ueber
     P3_RUNDUNG_S. Ein Fall nennt `art` ("block" oder "einblendung"), `nr` (Stelle in seiner Liste) und `text`; verweist
-    ein Element auf einen Satz oder Schritt, den es nicht gibt, faellt es ohne Messwert durch."""
+    ein Element auf einen Satz oder Schritt, den es nicht gibt, faellt es ohne Messwert durch. Ebenso ein Schritt ohne
+    brauchbares `ab_satz` (ganze Zahl) oder `start_s` (Zahl), als Fall der `art` "schritt"; er zieht dann keine
+    Grenze, und eine Einblendung auf ihm verweist ins Leere."""
     saetze, schritte = ablauf.get("saetze") or [], ablauf.get("schritte") or []
-
-    def satz_schritt(nr: int) -> list[float]:
-        spaeter = [float(s["start_s"]) for s in schritte if s["ab_satz"] > nr]
-        return [min(spaeter) + P3_NACH_BLENDENBEGINN_S] if spaeter else []
-
     gemessen: list[float] = []
     faelle: list[dict] = []
+
+    brauchbar: set[int] = set()
+    for i, s in enumerate(schritte):
+        ab, start = s.get("ab_satz"), s.get("start_s")
+        if isinstance(ab, int) and not isinstance(ab, bool) and isinstance(start, (int, float)) \
+                and not isinstance(start, bool):
+            brauchbar.add(i)
+        else:
+            faelle.append(_fall("schritt", i, s, None, "Dem Schritt fehlt ein brauchbares ab_satz oder start_s."))
+
+    def satz_schritt(nr: int) -> list[float]:
+        spaeter = [float(schritte[i]["start_s"]) for i in sorted(brauchbar) if schritte[i]["ab_satz"] > nr]
+        return [min(spaeter) + P3_NACH_BLENDENBEGINN_S] if spaeter else []
 
     def messen(art: str, nr: int, element: dict, ueberstaende: list[float]) -> None:
         wert = _sek(max([0.0, *ueberstaende]))
@@ -200,12 +210,12 @@ def p3(ablauf: dict) -> dict:
 
     for nr, e in enumerate(ablauf.get("einblendungen") or []):
         i = e.get("schritt")
-        if not isinstance(i, int) or not 0 <= i < len(schritte):
+        if not isinstance(i, int) or isinstance(i, bool) or i not in brauchbar:
             faelle.append(_fall("einblendung", nr, e, None,
-                                "Die Einblendung nennt einen Schritt, den es im Ablauf nicht gibt."))
+                                "Die Einblendung nennt einen Schritt, den es im Ablauf nicht brauchbar gibt."))
             continue
         grenzen = satz_schritt(schritte[i]["ab_satz"])
-        if i + 1 < len(schritte):
+        if i + 1 in brauchbar:
             grenzen.append(float(schritte[i + 1]["start_s"]) + P3_NACH_BLENDENBEGINN_S)
         messen("einblendung", nr, e, [float(e["ende_s"]) - g for g in grenzen])
 

@@ -299,3 +299,19 @@ def test_p3_verweis_ausserhalb_des_ablaufs_faellt_ohne_messwert_durch(ablauf_gut
     e = vp.p3(ablauf_gut)
     assert e["bestanden"] is False and len(e["faelle"]) == 2
     assert all(f["wert_s"] is None and f["grund"] for f in e["faelle"])
+
+
+@pytest.mark.parametrize("feld, wert", [("ab_satz", None), ("ab_satz", "1"), ("ab_satz", True), ("start_s", None),
+                                        ("start_s", "1.833")])
+def test_p3_schritt_ohne_brauchbares_feld_faellt_ohne_messwert_durch(ablauf_gut, feld, wert):
+    if wert is None:
+        del ablauf_gut["schritte"][2][feld]
+    else:
+        ablauf_gut["schritte"][2][feld] = wert
+    e = vp.p3(ablauf_gut)
+    assert e["bestanden"] is False
+    schritt = [f for f in e["faelle"] if f["art"] == "schritt"]
+    assert len(schritt) == 1 and schritt[0]["nr"] == 2 and schritt[0]["wert_s"] is None and schritt[0]["grund"]
+    # die Einblendung auf dem Schritt verweist damit ins Leere
+    assert any(f["art"] == "einblendung" and f["nr"] == 2 and f["wert_s"] is None for f in e["faelle"])
+    json.dumps(e)

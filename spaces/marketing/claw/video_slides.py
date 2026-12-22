@@ -1262,8 +1262,9 @@ def _blenden_keyframes(name: str, dauer_s: float, ein_s: float, aus_s: float) ->
     return f"@keyframes {name} {{ {' '.join(teile)} }}"
 
 
-def _im_takt(szene: dict, saetze: object) -> bool:
-    """Takt nur hochkant und nur mit einer nicht leeren Liste von Saetzen, die alle Wort-Zeiten tragen."""
+def im_takt(szene: dict, saetze: object) -> bool:
+    """Takt nur hochkant und nur mit einer nicht leeren Liste von Saetzen, die alle Wort-Zeiten tragen. Oeffentlich,
+    weil video_rendern vor dem Bau mit genau diesem Praedikat prueft, ob die Seite die Untertitel-Ebene bekommt."""
     return (format_von(szene) == "hoch" and isinstance(saetze, list) and bool(saetze)
             and all(getattr(s, "worte", None) for s in saetze))
 
@@ -1297,7 +1298,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     clipszene-Schritt zeigt den Clip `clip_name` (schlichter Dateiname neben der HTML-Datei) als stummes <video> mit
     Start und Dauer des Schritts in Szenenzeit, ohne Zoom.
 
-    Im Takt (hochkant und `saetze` mit Wort-Zeiten, `_im_takt`; der Plan kommt dann aus zeitplan(takt=True)) liegen
+    Im Takt (hochkant und `saetze` mit Wort-Zeiten, `im_takt`; der Plan kommt dann aus zeitplan(takt=True)) liegen
     die Schritte auf zwei Spuren (Spur 1 und 4, das Video der Clip-Szene auf 3 und 5), Vollbild-Schritte nach Index
     uebereinander (z-index ab TAKT_Z_SCHRITT), ein Schritt mit Blende blendet weich ein (einblenden, --blende), ein
     Vollbild-Schritt vor einer einblendenden Folie blendet zugleich aus (blende-schritt<n>), die Bildszene faehrt
@@ -1310,7 +1311,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
         plan[0] = Schritt("titel", _als_titel(plan[0].felder), plan[0].start_s, plan[0].dauer_s, [])
     hoch = format_von(szene) == "hoch"
-    takt = _im_takt(szene, saetze)
+    takt = im_takt(szene, saetze)
     variante = 0 if hoch else layout_variante(szene)       # hochkant ist kein Platz fuer Akzentflaeche oder Rahmen
     akzent = _farbe(marke.get("akzent")) or _farbe(VORGABE_AKZENT)
     schriften, schrift_variablen = _schriften_css(marke)

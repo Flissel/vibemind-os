@@ -215,13 +215,20 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
 
     Takt (22.12.2026): hochkant und mit `gesprochen.takt` prueft der Bildplan `ab_wort` gegen die Wortzahl je Satz,
     der Zeitplan schneidet am Wortanfang (zeitplan(takt=True)), die Komposition bekommt die Saetze (Untertitel und
-    Einblendungen), und neben der HTML-Datei liegt `ablauf.json` (`ablauf`), an der P3 misst. Ohne Takt bleibt jeder
-    Aufruf wie zuvor und es entsteht keine `ablauf.json`.
+    Einblendungen), und neben der HTML-Datei liegt `ablauf.json` (`ablauf`), an der P3 misst. Fehlen dabei einem Satz
+    die Wort-Zeiten (`video_slides.im_takt`), bricht die Szene vor jeder Datei mit `RenderFehler` ab. Ohne Takt bleibt
+    jeder Aufruf wie zuvor und es entsteht keine `ablauf.json`; eine alte im Ordner wird immer zuerst entfernt.
     """
     ordner, ziel = Path(ordner), Path(ziel)
+    (ordner / "ablauf.json").unlink(missing_ok=True)       # kein alter Ablauf zaehlt als neuer, auch nach Fehlern
     bild = szene.get("bild") if isinstance(szene, dict) else None
     format = video_slides.format_von(szene)
     takt = format == "hoch" and getattr(gesprochen, "takt", False)
+    # Ablauf und Seite gehen nur gemeinsam in den Takt: dasselbe Praedikat wie die Komposition, sonst beschriebe
+    # ablauf.json Untertitel, die die Seite nie zeigt
+    if takt and not video_slides.im_takt(szene, gesprochen.saetze):
+        nr = next((i for i, s in enumerate(gesprochen.saetze, 1) if not getattr(s, "worte", None)), 1)
+        raise RenderFehler(f"Im Takt fehlen Satz {nr} die Wort-Zeiten.")
     if takt:
         fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze), format,
                                            worte=[len(s.worte) for s in gesprochen.saetze])
@@ -230,7 +237,6 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     if fehler:
         raise RenderFehler("Der Bildplan der Szene ist ungueltig: " + fehler[0])
     ordner.mkdir(parents=True, exist_ok=True)
-    (ordner / "ablauf.json").unlink(missing_ok=True)       # kein alter Ablauf zaehlt als neuer
     if takt:
         try:
             plan = video_slides.zeitplan(bild, gesprochen.saetze, gesprochen.dauer_s, takt=True)

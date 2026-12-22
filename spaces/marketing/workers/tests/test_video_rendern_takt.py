@@ -120,3 +120,52 @@ def test_zu_kurze_szene_im_takt_ist_renderfehler_ohne_text(tmp_path, gesprochen_
                                     tmp_path / "s" / "c.mp4")
     assert "Server" not in fehler.value.grund and str(tmp_path) not in fehler.value.grund and fehler.value.grund
     assert not (tmp_path / "s" / "index.html").exists() and not (tmp_path / "s" / "ablauf.json").exists()
+
+
+# --- Nachbesserung 1 ----------------------------------------------------------------------------------------------
+
+def test_satz_ohne_wort_zeiten_im_takt_ist_renderfehler(tmp_path, gesprochen_takt, bilder):
+    gesprochen_takt.saetze[1].worte = []
+    with pytest.raises(video_rendern.RenderFehler, match="Satz 2") as fehler:
+        video_rendern.szene_rendern({"format": "hoch", "bild": BILD_ALT}, gesprochen_takt, {}, tmp_path / "s",
+                                    tmp_path / "s" / "c.mp4")
+    assert "Alles" not in fehler.value.grund and str(tmp_path) not in fehler.value.grund
+    assert not (tmp_path / "s" / "index.html").exists() and not (tmp_path / "s" / "ablauf.json").exists()
+
+
+def test_alle_saetze_ohne_wort_zeiten_im_takt_ist_renderfehler(tmp_path, gesprochen_takt, bilder):
+    for satz in gesprochen_takt.saetze:
+        satz.worte = []
+    with pytest.raises(video_rendern.RenderFehler, match="Satz 1"):
+        video_rendern.szene_rendern({"format": "hoch", "bild": BILD_ALT}, gesprochen_takt, {}, tmp_path / "s",
+                                    tmp_path / "s" / "c.mp4")
+    assert not (tmp_path / "s" / "index.html").exists() and not (tmp_path / "s" / "ablauf.json").exists()
+
+
+@pytest.mark.parametrize("format, stimme, bild", [("hoch", "gesprochen_takt", BILD), ("hoch", "gesprochen_alt", BILD_ALT),
+                                                  ("quer", "gesprochen_takt", BILD_ALT),
+                                                  ("quer", "gesprochen_alt", BILD_ALT)])
+def test_ablauf_nur_mit_untertitel_ebene(request, tmp_path, bilder, format, stimme, bild):
+    video_rendern.szene_rendern({"format": format, "bild": bild}, request.getfixturevalue(stimme), {}, tmp_path / "s",
+                                tmp_path / "s" / "c.mp4")
+    html = (tmp_path / "s" / "index.html").read_text(encoding="utf-8")
+    assert (tmp_path / "s" / "ablauf.json").exists() == ('<div class="untertitel"' in html)
+    assert (tmp_path / "s" / "ablauf.json").exists() == (format == "hoch" and stimme == "gesprochen_takt")
+
+
+@pytest.mark.parametrize("stimme", ["gesprochen_takt", "gesprochen_alt"])
+def test_alte_ablauf_datei_geht_auch_bei_ungueltigem_bildplan(request, tmp_path, bilder, stimme):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "ablauf.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(video_rendern.RenderFehler, match="Bildplan"):
+        video_rendern.szene_rendern({"format": "hoch", "bild": B(bs("a/1.png", ab_satz=1))},
+                                    request.getfixturevalue(stimme), {}, tmp_path / "s", tmp_path / "s" / "c.mp4")
+    assert not (tmp_path / "s" / "ablauf.json").exists()
+
+
+def test_alte_ablauf_datei_geht_auf_dem_weg_ohne_takt(tmp_path, gesprochen_alt, bilder):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "ablauf.json").write_text("{}", encoding="utf-8")
+    video_rendern.szene_rendern({"format": "hoch", "bild": BILD_ALT}, gesprochen_alt, {}, tmp_path / "s",
+                                tmp_path / "s" / "c.mp4")
+    assert not (tmp_path / "s" / "ablauf.json").exists() and (tmp_path / "s" / "index.html").exists()
