@@ -176,10 +176,16 @@ Anti-Ziele:
    (b) Bild als Datei: Der Abo-Zugang legt das Bildschirmbild als Datei ab, und das Modell liest sie mit seinem
    Datei-Werkzeug. Ob das trägt und wie lange es je Schritt dauert, ist nicht gemessen.
    Ein abgerechneter Schlüssel und ein Modell auf dem Server scheiden aus.
-2. Welche Bereiche sollen eine Sprecherprüfung verlangen?
-3. Reicht „Taste halten“, oder ist ein Weckwort wichtig?
-4. Welche zehn Aufgaben sollen die Messlatte sein?
-5. Soll der Bericht immer vorgelesen werden oder nur auf Zuruf?
+2. Bereiche mit Sprecherprüfung: entschieden vom Betreiber am 22.12.: Bank und Bezahlen, Passwörter, Löschen,
+   öffentliches Posten, das Versenden von Mails und Systemeinstellungen. Alles andere ist frei.
+3. Weckwort: entschieden vom Betreiber am 22.12.: erst einmal keins. Auslöser bleibt „Taste halten“.
+4. Messlatte: entschieden vom Betreiber am 22.12.: die Aufgaben, die am häufigsten gemacht werden, etwa die
+   Textverarbeitung, die Tabellenkalkulation und den Browser bedienen. Er ist beim Vergleich dabei und macht mit.
+   Die zehn Aufgaben werden deshalb zu Beginn von Stufe 2 mit ihm zusammen aufgeschrieben, nicht vorab festgelegt.
+5. Bericht: Festlegung der Koordination in seinem Auftrag, von ihm nicht ausdrücklich bestätigt: eine kurze
+   Zusammenfassung wird vorgelesen, die Einzelheiten stehen schriftlich im Bericht.
+
+Offen bleibt damit nur Punkt 1 (welcher der zwei Wege über das Abo trägt); das klärt Stufe 0.
 
 ## Dem Bauenden überlassen
 
