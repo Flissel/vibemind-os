@@ -852,8 +852,16 @@ def test_nur_funktionsaufrufe_kein_insert_update_delete(db, c, monkeypatch):
         f"{PW}/{AID}/verbessern", json={"mandant": "fin2gether", "von": "f"}, headers=P))
     lauf([[KOPF_OK], nein, ok], lambda: c.post(
         f"{PW}/{AID}/ganz-neu", json={"mandant": "fin2gether", "von": "f", "wunsch": "w"}, headers=P))
-    lauf([[KOPF_OK], nein, ok], lambda: c.post(
+    lauf([[KOPF_OK], nein, ok, [{"n": 1}]], lambda: c.post(
         f"{PW}/{AID}/an-sales", json={"mandant": "fin2gether", "von": "f", "fassung": 1}, headers=P))
+    lauf([[KOPF_OK], [{"v": {"szenen": []}}]],                               # Vorgemerktes (118)
+         lambda: c.get(f"{PW}/{AID}/vorgemerkt", params={"mandant": KOPF_OK["mandant"]}, headers=P))
+    lauf([[KOPF_OK], nein, [{"e": {"ok": True, "szenen": 1}}]], lambda: c.post(
+        f"{PW}/{AID}/vorgemerkt/anwenden", json={**BODY, "marke": "m"}, headers=P))
+    lauf([[KOPF_OK], nein, [{"e": {"ok": True, "szenen": []}}]],
+         lambda: werkbank.wuensche_eintragen(AID, KOPF_OK["mandant"], [1], "w", False, None))
+    lauf([[KOPF_OK], nein, [{"e": {"ok": True, "szenen": []}}]],
+         lambda: werkbank.ton_vormerken(AID, KOPF_OK["mandant"], [1], True))
     lauf([[KOPF_OK], [{"id": SID}], nein, ok], lambda: c.post(
         f"{PW}/{AID}/szene/1/ton-neu", json={"mandant": KOPF_OK["mandant"], "von": "f"}, headers=P))
     monkeypatch.setattr(werkbank, "_stimmen", {"namen": ()})                 # Stimmwahl (Brief 9, 116)
@@ -871,7 +879,9 @@ def test_nur_funktionsaufrufe_kein_insert_update_delete(db, c, monkeypatch):
     funktionen = [s for s in db.sql if s.startswith("SELECT marketing.video_") or s.startswith("SELECT auftrag.")]
     assert len(funktionen) >= 19                       # die Schreibwege laufen wirklich ueber Funktionen
     for neu in ("video_selbst_entscheiden(", "video_szene_wunsch_entwurf(", "video_verbessern(", "video_ganz_neu(",
-                "video_an_sales(", "video_szene_ton_neu(", "video_werk_stimme_setzen(", "video_szene_stimme_setzen("):
+                "video_an_sales(", "video_szene_ton_neu(", "video_werk_stimme_setzen(", "video_szene_stimme_setzen(",
+                "video_abnahme_merken(", "video_vorgemerkt_anwenden(", "video_wuensche_eintragen(",
+                "video_ton_vormerken("):
         assert any(f"SELECT marketing.{neu}" in s for s in funktionen), neu
 
 
@@ -1125,7 +1135,7 @@ def test_an_sales_ruft_mit_fassung(db, c):
     db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": True}]]
     r = c.post(pfad, json={**BODY, "fassung": 2}, headers=P)
     assert r.status_code == 200 and r.json() == {"ok": True}
-    assert db.sql[-1] == f"SELECT marketing.video_an_sales('{AID}'::uuid, 2) AS ok"
+    assert db.sql[2] == f"SELECT marketing.video_an_sales('{AID}'::uuid, 2) AS ok"
 
 
 def test_an_sales_alte_fassung_409(db, c):
@@ -1133,6 +1143,28 @@ def test_an_sales_alte_fassung_409(db, c):
     r = c.post(f"{PW}/{AID}/an-sales", json={**BODY, "fassung": 1}, headers=P)
     assert r.status_code == 409
     assert r.json()["detail"] == "Das Rohvideo ist nicht mehr aktuell. Bitte die Seite neu laden."
+
+
+def test_an_sales_merkt_die_abnahme(db, c):
+    """118: erst wenn das Video an Sales gegangen ist, und in einer eigenen Anweisung; bei Ablehnung gar nicht."""
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": True}], [{"n": 9}]]
+    assert c.post(f"{PW}/{AID}/an-sales", json={**BODY, "fassung": 2}, headers=P).json() == {"ok": True}
+    assert db.sql[2:] == [f"SELECT marketing.video_an_sales('{AID}'::uuid, 2) AS ok",
+                          f"SELECT marketing.video_abnahme_merken('{AID}'::uuid) AS n"]
+    for antworten in ([[KOPF_OK], GESENDET_NEIN, [{"ok": False}]], [[KOPF_OK], [{"gesendet": True}]]):
+        db.sql.clear()
+        db.antworten = antworten
+        assert c.post(f"{PW}/{AID}/an-sales", json={**BODY, "fassung": 2}, headers=P).status_code == 409
+        assert not any("video_abnahme_merken" in s for s in db.sql)
+
+
+def test_an_sales_gelingt_auch_ohne_118(db, c, caplog):
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"ok": True}]]
+    db.fehler = [None, None, None, RuntimeError("psql failed: ERROR:  function geheim does not exist")]
+    r = c.post(f"{PW}/{AID}/an-sales", json={**BODY, "fassung": 2}, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True} and "video_abnahme_merken" in db.sql[-1]
+    zeilen = [e.getMessage() for e in caplog.records if e.name == werkbank.__name__]
+    assert zeilen == ["Abnahme nicht gemerkt (RuntimeError)"] and "geheim" not in caplog.text
 
 
 @pytest.mark.parametrize("pfad, extra", [("szene/2/wunsch-entwurf", {"text": "w"}), ("verbessern", {}),
