@@ -188,16 +188,20 @@ def _fassungen(*felder: str, wo: str = "true") -> str:
             f"FROM jsonb_array_elements(marketing.video_fassungen({_a('w')})) WITH ORDINALITY x(f, o) WHERE {wo}")
 
 
-def _merken(name: str) -> str:
-    """Alles, was zum Werk gehoert (Werk, Szenen, Vorschlaege, Fassungen, Auftrag), unter name ablegen."""
-    a = _a("w")
-    return (f"CREATE TEMP TABLE {name} AS SELECT jsonb_build_array(\n"
+def _stand(a: str) -> str:
+    """Alles, was zum Werk gehoert: Werk, Szenen, Vorschlaege, Fassungen, Auftrag."""
+    return ("jsonb_build_array(\n"
             f"  (SELECT to_jsonb(w) FROM marketing.video_werke w WHERE auftrag = {a}),\n"
             f"  (SELECT jsonb_agg(to_jsonb(s) ORDER BY nr) FROM marketing.video_szenen s WHERE auftrag = {a}),\n"
             f"  (SELECT jsonb_agg(to_jsonb(v) ORDER BY kennung) FROM marketing.video_vorschlaege v "
             f"WHERE auftrag = {a}),\n"
             f"  marketing.video_fassungen({a}),\n"
-            f"  (SELECT to_jsonb(x) FROM auftrag.auftraege x WHERE id = {a})) AS x;\n")
+            f"  (SELECT to_jsonb(x) FROM auftrag.auftraege x WHERE id = {a}))")
+
+
+def _merken(name: str) -> str:
+    """Den Stand des Werks unter name ablegen."""
+    return f"CREATE TEMP TABLE {name} AS SELECT {_stand(_a('w'))} AS x;\n"
 
 
 def _unveraendert(name: str) -> str:
@@ -488,32 +492,22 @@ _WL_S1 = f"(SELECT id FROM marketing.video_szenen WHERE auftrag = {_WL} AND nr =
 _SZENE_GESPERRT = f"SELECT 1 FROM marketing.video_szenen WHERE id = {_WL_S1} FOR UPDATE;\n"
 
 
-@_OHNE_PG
-@pytest.mark.parametrize("vorher, haelt, sekunden, aktion, grund", [
-    ("", _SZENE_GESPERRT, 2, f"marketing.video_szene_ton_neu({_WL_S1})", "geaendert"),
-    (f"SELECT marketing.video_szene_neu_mit_wunsch({_WL_S1}, 'Kuerzer');\n", _SZENE_GESPERRT, 2,
-     f"marketing.video_szene_text_setzen({_WL_S1}, '{{\"sprechtext\": \"Zwei\"}}') IS NOT NULL", "geaendert"),
-    ("", f"SELECT 1 FROM marketing.video_werke WHERE auftrag = {_WL} FOR UPDATE;\n", 2,
-     f"(marketing.video_verbessern({_WL})->>'ok')::boolean", "leer"),
-    ("", _SZENE_GESPERRT, 7, "true", "geaendert"),                        # nichts geaendert, nur zu lange belegt
-], ids=["ton_neu", "arbeiter_schreibt_text", "verbessern", "zu_lange_belegt"])
-def test_anwenden_verklemmt_nicht(pg, vorher, haelt, sekunden, aktion, grund):
-    """Eine andere Sitzung steht mitten in ihrer Sperrfolge: "Nur Ton neu" und der Arbeiter halten die Szene und
-    brauchen noch das Werk, Verbessern haelt das Werk und braucht noch die Szenen. Anwenden wartet, ohne dabei etwas
-    festzuhalten: die andere kommt durch, danach passt die Marke nicht mehr. Nach 5 Sekunden gibt Anwenden auf."""
-    pg.ausfuehren("BEGIN;\n" + HILFEN_SQL + "CREATE TABLE wl118 (a uuid, marke text);\n"
+def _wettlauf(pg, vorher: str, haelt: str, aktion: str, dann: str, sekunden: int = 2) -> tuple[str, str]:
+    """Eine andere Sitzung fuehrt haelt aus, schlaeft und ruft dann aktion auf; waehrend sie schlaeft, laeuft hier dann.
+    Beide schreiben fest. -> (Ausgabe oder Fehler der anderen mit "erst=<Wert von aktion>", Ausgabe von dann)
+    wl118 nennt Werk, Marke und Stand nach vorher; Szene 1 hat einen Wunsch-Entwurf."""
+    pg.ausfuehren("BEGIN;\n" + HILFEN_SQL + "CREATE TABLE wl118 (a uuid, marke text, stand jsonb);\n"
                   "INSERT INTO wl118 SELECT pg_temp.werk115('t118wl', 2);\n" + vorher
                   + f"SELECT marketing.video_szene_wunsch_entwurf({_WL_S1}, 'Heller');\n"
-                  "UPDATE wl118 SET marke = marketing.video_vorgemerkt(a)->>'marke';\nCOMMIT;\n")
-    aus: dict[str, str] = {}
+                  f"UPDATE wl118 SET marke = marketing.video_vorgemerkt(a)->>'marke', stand = {_stand(_WL)};\nCOMMIT;\n")
+    erst: list[str] = []
 
     def andere_sitzung() -> None:
         try:
-            aus["erst"] = pg.ausfuehren(
-                f"BEGIN;\n{haelt}SELECT pg_sleep({sekunden});\n"
-                f"DO $$ BEGIN RAISE NOTICE 'erst=%', {aktion}; END $$;\nCOMMIT;\n")
+            erst.append(pg.ausfuehren(f"BEGIN;\n{haelt}SELECT pg_sleep({sekunden});\n"
+                                      f"DO $$ BEGIN RAISE NOTICE 'erst=%', {aktion}; END $$;\nCOMMIT;\n"))
         except RuntimeError as e:
-            aus["erst"] = str(e)
+            erst.append(str(e))
 
     try:
         faden = threading.Thread(target=andere_sitzung)
@@ -522,20 +516,78 @@ def test_anwenden_verklemmt_nicht(pg, vorher, haelt, sekunden, aktion, grund):
         while "schlaeft=1" not in pg.ausfuehren(
                 "SELECT 'schlaeft=' || count(*) FROM pg_stat_activity "
                 "WHERE query LIKE 'SELECT pg_sleep(%' AND pid <> pg_backend_pid();"):
-            assert faden.is_alive() and time.monotonic() < frist, aus
+            assert faden.is_alive() and time.monotonic() < frist, erst
             time.sleep(0.05)
         try:
-            dann = pg.ausfuehren("SELECT 'dann=' || (marketing.video_vorgemerkt_anwenden(a, marke)->>'grund') "
-                                 "FROM wl118;")
+            aus = pg.ausfuehren(dann)
         finally:
             faden.join(60)
-        assert "erst=t" in aus["erst"], aus["erst"]
-        assert f"dann={grund}" in dann
+        return erst[0], aus
     finally:
-        pg.ausfuehren(f"DELETE FROM marketing.video_vorschlaege WHERE auftrag = {_WL};\n"
+        pg.ausfuehren(f"DELETE FROM marketing.{TABELLE} WHERE auftrag = {_WL};\n"
+                      f"DELETE FROM marketing.video_vorschlaege WHERE auftrag = {_WL};\n"
                       f"DELETE FROM marketing.video_szenen WHERE auftrag = {_WL};\n"
                       f"DELETE FROM marketing.video_werke WHERE auftrag = {_WL};\n"
                       f"DELETE FROM auftrag.auftraege WHERE id = {_WL};\nDROP TABLE wl118;\n")
+
+
+_WL_ANWENDEN = "SELECT 'dann=' || (marketing.video_vorgemerkt_anwenden(a, marke)->>'grund') FROM wl118;\n"
+
+
+@_OHNE_PG
+@pytest.mark.parametrize("vorher, haelt, aktion, grund", [
+    ("", _SZENE_GESPERRT, f"marketing.video_szene_ton_neu({_WL_S1})", "geaendert"),
+    (f"SELECT marketing.video_szene_neu_mit_wunsch({_WL_S1}, 'Kuerzer');\n", _SZENE_GESPERRT,
+     f"marketing.video_szene_text_setzen({_WL_S1}, '{{\"sprechtext\": \"Zwei\"}}') IS NOT NULL", "geaendert"),
+    ("", f"SELECT 1 FROM marketing.video_werke WHERE auftrag = {_WL} FOR UPDATE;\n",
+     f"(marketing.video_verbessern({_WL})->>'ok')::boolean", "leer"),
+], ids=["ton_neu", "arbeiter_schreibt_text", "verbessern"])
+def test_anwenden_verklemmt_nicht(pg, vorher, haelt, aktion, grund):
+    """Eine andere Sitzung steht mitten in ihrer Sperrfolge: "Nur Ton neu" und der Arbeiter halten die Szene und
+    brauchen noch das Werk, Verbessern haelt das Werk und braucht noch die Szenen. Anwenden wartet, ohne dabei etwas
+    festzuhalten: die andere kommt durch, danach passt die Marke nicht mehr."""
+    erst, dann = _wettlauf(pg, vorher, haelt, aktion, _WL_ANWENDEN)
+    assert "erst=t" in erst, erst
+    assert f"dann={grund}" in dann
+
+
+@_OHNE_PG
+def test_anwenden_gibt_nach_fuenf_sekunden_auf(pg):
+    """Zu lange belegt: ein eigener Grund, denn vorgemerkt ist noch dasselbe, und geschrieben ist nichts."""
+    erst, dann = _wettlauf(pg, "", _SZENE_GESPERRT, "true",
+                           _WL_ANWENDEN + f"SELECT 'gleich=' || (stand = {_stand(_WL)}) FROM wl118;\n", sekunden=7)
+    assert "erst=t" in erst, erst
+    assert "dann=belegt" in dann and "gleich=true" in dann
+
+
+@_OHNE_PG
+def test_bild_setzen_verklemmt_nicht_mit_verbessern(pg):
+    """Der Arbeiter setzt ein Bild (er haelt die Szene, der Trigger schreibt die Fassung), waehrend Verbessern schon das
+    Werk haelt und auf die Szene wartet: beide kommen durch, die Fassung ist da."""
+    erst, dann = _wettlauf(
+        pg, f"UPDATE marketing.video_szenen SET stand = 'geplant', rueckgabe_von = 'clip' WHERE id = {_WL_S1};\n",
+        _SZENE_GESPERRT, f"marketing.video_szene_bild_setzen({_WL_S1}, 'clip', '{{}}')",
+        f"SELECT 'dann=' || (marketing.video_verbessern({_WL})->>'szenen');\n"
+        f"SELECT 'bilder=' || count(*) FROM marketing.{TABELLE} WHERE auftrag = {_WL} AND herkunft = 'bild';\n")
+    assert "erst=t" in erst, erst
+    assert "dann=1" in dann and "bilder=1" in dann
+
+
+@_OHNE_PG
+def test_trigger_sperrt_keine_fremde_zeile(pg):
+    """Waehrend eine Sitzung eine Szene geaendert und damit eine Fassung geschrieben hat, ist fuer andere nur diese
+    Szene belegt."""
+    tabellen = ("auftrag.auftraege", "marketing.mandanten", "marketing.video_werke", "marketing.video_szenen",
+                "marketing.video_vorschlaege", f"marketing.{TABELLE}")
+    belegt = "".join(f"SELECT 'belegt {x}=' || (SELECT count(*) FROM {x}) - "
+                     f"(SELECT count(*) FROM (SELECT 1 FROM {x} FOR UPDATE SKIP LOCKED) frei);\n" for x in tabellen)
+    neu = f"SELECT count(*) FROM marketing.{TABELLE} WHERE auftrag = {_WL}"
+    erst, dann = _wettlauf(
+        pg, "", f"UPDATE marketing.video_szenen SET fassung = fassung + 1, bild = '{{\"titel\": \"Neu\"}}' "
+                f"WHERE id = {_WL_S1};\n", f"({neu}) = 3", belegt)
+    assert "erst=t" in erst, erst
+    assert re.findall(r"belegt (\S+)=(-?\d+)", dann) == [
+        (x, "1" if x == "marketing.video_szenen" else "0") for x in tabellen]
 
 
 # --- Marke loeschen, Rechte --------------------------------------------------------------------------------------------

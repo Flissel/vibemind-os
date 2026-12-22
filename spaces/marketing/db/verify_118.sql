@@ -2,7 +2,7 @@
 -- liest nur. Ueber scripts/migration_probe (118 + verify_118) laeuft alles in einer Transaktion mit ROLLBACK.
 BEGIN;
 
--- 118.1: Tabelle (Spalten, Regel je Szene/Fassung/Variante, Kaskade am Werk, kein Verweis auf die Szene) und Spalte
+-- 118.1: Tabelle (Spalten, Regel je Szene/Fassung/Variante, kein Fremdschluessel) und Spalte
 DO $$ BEGIN
   IF (SELECT string_agg(column_name || ' ' || udt_name || CASE is_nullable WHEN 'NO' THEN '!' ELSE '' END, ', '
                         ORDER BY ordinal_position)
@@ -14,10 +14,9 @@ DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'marketing.video_szenen_fassungen'::regclass
                     AND contype = 'u' AND pg_get_constraintdef(oid) = 'UNIQUE (szene, fassung, variante)') THEN
     RAISE EXCEPTION 'verify_118: (1) UNIQUE (szene, fassung, variante) fehlt'; END IF;
-  IF (SELECT array_agg(confrelid::regclass::text || ' ' || confdeltype::text) FROM pg_constraint
-       WHERE conrelid = 'marketing.video_szenen_fassungen'::regclass AND contype = 'f')
-     IS DISTINCT FROM ARRAY['marketing.video_werke c'] THEN
-    RAISE EXCEPTION 'verify_118: (1) Fremdschluessel falsch'; END IF;
+  IF EXISTS (SELECT 1 FROM pg_constraint
+              WHERE conrelid = 'marketing.video_szenen_fassungen'::regclass AND contype = 'f') THEN
+    RAISE EXCEPTION 'verify_118: (1) Fremdschluessel an den Fassungen: der Trigger sperrte das Werk mit'; END IF;
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns
                   WHERE table_schema = 'marketing' AND table_name = 'video_szenen' AND column_name = 'ton_vorgemerkt'
                     AND data_type = 'boolean' AND is_nullable = 'NO' AND column_default = 'false') THEN

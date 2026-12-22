@@ -4,9 +4,8 @@
 -- ihre Texte und die gespeicherten Wuensche bleiben. pult_mandant_loeschen steht danach woertlich wie in 117.
 -- Wiederholbar, auch ohne 118 davor. Danach ist 118 wieder einspielbar (der heutige Text kommt dann neu als Bestand).
 -- Liegt danach eine Migration, die pult_mandant_loeschen neu schreibt, zuerst deren Rueckweg.
--- Sperren bis COMMIT: marketing.video_szenen und, solange die Tabelle der Fassungen noch da ist, marketing.video_werke
---   ACCESS EXCLUSIVE (auch Lesen wartet). Laeuft die Sperrfrist ab, bleibt nichts halb, und das Skript laesst sich
---   wiederholen.
+-- Sperre bis COMMIT: marketing.video_szenen ACCESS EXCLUSIVE (auch Lesen wartet). Laeuft die Sperrfrist ab, bleibt
+--   nichts halb, und das Skript laesst sich wiederholen.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 

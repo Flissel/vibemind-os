@@ -1,7 +1,7 @@
 -- RUNBOOK: nach 117. Idempotent, eine Transaktion. Danach verify_118 (in ROLLBACK).
 -- 094, 095, 104, 107, 108, 110 und 117 nie erneut einspielen ohne danach 118.
 --   (Sie schreiben pult_mandant_loeschen neu: ohne 118 danach blieben die Fassungen einer geloeschten Marke als Waisen
---   stehen, denn im replica-Modus greift die Kaskade am Werk nicht.)
+--   stehen, denn kein Fremdschluessel haengt sie an das Werk.)
 -- 118: Werkbank-Video im Chat aendern (Entwurf docs/superpowers/specs/2026-12-22-werkbank-aendern-im-chat-design.md).
 --   1) video_szenen_fassungen: jede Fassung einer Szene (Text, Bild, der Wunsch dazu, Herkunft, Zeit, Abnahme). Ein
 --      Trigger an video_szenen fuellt sie; am Arbeiter und an den vorhandenen Funktionen aendert sich nichts. Der
@@ -14,17 +14,18 @@
 --   6) pult_mandant_loeschen: Rumpf aus 117 woertlich plus das Loeschen der Fassungen direkt vor dem der Szenen.
 -- Ablehnungen kommen als {"ok": false, "grund": ...} zurueck, dann ist nichts geschrieben.
 -- Rechte wie 117: die Marketing-API verbindet als Besitzer; REVOKE ... FROM PUBLIC, kein GRANT, kein SECURITY DEFINER.
--- Sperren an vorhandenen Tabellen, jede bis COMMIT: marketing.video_werke SHARE ROW EXCLUSIVE (Schreiben wartet; nur
---   beim ersten Lauf, durch den Fremdschluessel), marketing.video_szenen ACCESS EXCLUSIVE (auch Lesen wartet). Laeuft
---   die Sperrfrist ab oder bricht die Datenbank eine Verklemmung ab, bleibt nichts halb, und 118 laesst sich
---   wiederholen.
+-- Sperre an vorhandenen Tabellen, bis COMMIT: marketing.video_szenen ACCESS EXCLUSIVE (auch Lesen wartet);
+--   marketing.video_werke wird nur gelesen. Laeuft die Sperrfrist ab oder bricht die Datenbank eine Verklemmung ab,
+--   bleibt nichts halb, und 118 laesst sich wiederholen.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
--- 1) Fassungen. szene ohne Fremdschluessel: "Ganz neu" loescht die Szenen, ihre Fassungen bleiben.
+-- 1) Fassungen, ohne Fremdschluessel. auftrag: der Trigger unten schreibt, waehrend die Szene gesperrt ist, und ein
+-- Verweis sperrte dabei auch das Werk; video_szene_bild_setzen und video_verbessern (erst Werk, dann Szene) verklemmten.
+-- Mit dem Werk loescht sie pult_mandant_loeschen. szene: "Ganz neu" loescht die Szenen, ihre Fassungen bleiben.
 CREATE TABLE IF NOT EXISTS marketing.video_szenen_fassungen (
     id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    auftrag             uuid NOT NULL REFERENCES marketing.video_werke(auftrag) ON DELETE CASCADE,
+    auftrag             uuid NOT NULL,
     szene               uuid NOT NULL,
     nr                  int NOT NULL,
     gliederung_fassung  int,
@@ -214,13 +215,13 @@ $$;
 -- Das Ja des Betreibers: alles Vorgemerkte anwenden, aber nur, wenn p_marke noch zu dem passt, was jetzt vorgemerkt ist
 -- (video_vorgemerkt). Mit Wuenschen laeuft video_verbessern, danach video_szene_ton_neu fuer die Szenen, die nur den
 -- Vermerk tragen (bei Wunsch und Vermerk zaehlt der Wunsch, neu gesprochen wird die Szene ohnehin).
--- {"ok": true, "szenen": n}; {"ok": false, "grund": zu | leer | geaendert}. Scheitert danach ein Teil: RAISE, und
--- nichts ist angewendet.
+-- {"ok": true, "szenen": n}; {"ok": false, "grund": zu | leer | geaendert (die Marke passt nicht) | belegt}. Scheitert
+-- danach ein Teil: RAISE, und nichts ist angewendet.
 -- Gesperrt werden die lebenden Vorschlaege, das Werk, alle Szenen nach nr und der Auftrag (wie video_ganz_neu); alle
 -- Szenen, damit zwischen Vergleich und Anwenden kein weiterer Wunsch dazukommt. Die Reihenfolge allein genuegt nicht:
 -- video_szene_ton_neu und der Arbeiter halten schon die Szene, wenn sie das Werk brauchen, video_verbessern umgekehrt.
 -- Darum NOWAIT: ist etwas belegt, gibt der innere Block alles wieder frei und versucht es neu, bis zu 5 Sekunden lang;
--- danach heisst es geaendert, denn am Video wird gerade gearbeitet.
+-- danach belegt: am Video wird gerade gearbeitet, dieselbe Marke kann gleich noch gelten.
 CREATE OR REPLACE FUNCTION marketing.video_vorgemerkt_anwenden(p_auftrag uuid, p_marke text) RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -247,7 +248,7 @@ BEGIN
             PERFORM pg_sleep(0.1);
         END;
     END LOOP;
-    IF NOT v_gesperrt THEN RETURN jsonb_build_object('ok', false, 'grund', 'geaendert'); END IF;
+    IF NOT v_gesperrt THEN RETURN jsonb_build_object('ok', false, 'grund', 'belegt'); END IF;
 
     v_da := marketing.video_vorgemerkt(p_auftrag);
     IF v_da IS NULL OR (v_da->>'gesendet')::boolean
