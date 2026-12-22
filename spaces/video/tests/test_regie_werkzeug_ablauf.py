@@ -6,10 +6,15 @@ echten Kindprozess, eine Attrappe im selben Prozess oder ein falscher Hermes, de
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import psutil
 import pytest
 import yaml
 
@@ -17,13 +22,14 @@ from spaces.marketing.claw import video_slides
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
 from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
+from spaces.video.regie.probe import lauf as probe_lauf
 from spaces.video.regie.skills.ablage import werkbuch_ordner
 from spaces.video.regie.werkzeuge import ablauf, server, sitzung, trocken
 from spaces.video.regie.werkzeuge.ablauf import HALT, Sitzung, deckel, fahren, main
 from spaces.video.regie.werkzeuge.befund import befund_abgeben
 from spaces.video.regie.werkzeuge.lauf import FERTIG, HALT_KONZEPT, Lauf, LaufFehler, sperre
 from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, konzept_html, szenen_abgeben
-from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorgaben
+from spaces.video.regie.werkzeuge.vorgaben import WURZEL, Bausteine, vorgaben
 from spaces.video.tests.regie_skill_hilfe import bild_bestanden, skill_kopieren
 from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, befund_text, konzept_text, lauf_anlegen,
                                                      szene_text, umgebung_leeren)
@@ -37,6 +43,7 @@ def _nichts_vom_rechner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     umgebung_leeren(tmp_path, monkeypatch)
     monkeypatch.delenv("WERKBANK_ELEVENLABS_TAG", raising=False)
     monkeypatch.setattr(video_rendern, "WERKBANK", tmp_path / "werkbank")
+    monkeypatch.setattr(sitzung, "LESEN_PAUSEN_S", (0.0, 0.0))
 
 
 @pytest.fixture
@@ -387,7 +394,9 @@ def test_deckel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: Bauteile
     voll.aendern(lambda stand: stand["aufrufe"].update(regie=166))
     rollen = Rollen()
     assert los(voll, teile, rollen) == HALT
-    assert voll.stand()["halt"] == {"grund": "deckel", "satz": "Der Deckel dieses Laufs ist erreicht."}
+    halt = voll.stand()["halt"]
+    assert halt["grund"] == "deckel" and halt["satz"].startswith("Der Deckel dieses Laufs ist erreicht.")
+    assert f"fortsetzen {voll.kennung} --deckel-plus" in halt["satz"]
     ablauf._weiter(voll)                                        # fortsetzen setzt den Deckel nicht zurueck
     assert los(voll, teile, rollen) == HALT and rollen.sitzungen == []
 
@@ -481,6 +490,17 @@ def test_bildpruefung_wartet_wie_ein_bau(tmp_path: Path, monkeypatch: pytest.Mon
     assert geprueft == ["erklaer-a"]
 
 
+def test_kaputte_bausperre_ist_nicht_belegt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path,
+                                            teile: BauteileAttrappe) -> None:
+    """Nur eine gehaltene Sperre heisst warten; laesst sie sich gar nicht setzen, sagt der Lauf das sofort."""
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand="freigegeben", bild_fuer=("firma-b",))
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="erklaer-a", minuten=5)
+    (tmp_path / "arbeit" / "bau.sperre").mkdir()
+    with pytest.raises(LaufFehler, match="nicht setzen"):
+        fahren(lauf, Rollen(), bausteine(lambda *_: None), teile.bauteile())
+    assert teile.von("schlafen") == [] and lauf.stand()["halt"] is None
+
+
 # --- Echte Sitzungen mit falschem Hermes -----------------------------------------------------------------------------
 
 
@@ -488,8 +508,8 @@ class FalscherHermes:
     """Steht fuer ``subprocess.Popen``: ``hermes mcp test regie`` ist gruen, ``hermes chat`` schreibt, was ``antwort``
     fuer die Rolle liefert. Der Budgetstand liegt daneben in ``stand.json``."""
 
-    def __init__(self, tmp_path: Path, antwort: Callable[[str], str], mcp: str | None = None) -> None:
-        self.stand, self.antwort, self.mcp = tmp_path / "stand.json", antwort, mcp
+    def __init__(self, tmp_path: Path, antwort: Callable[[str], str], mcp: str | None = None, code: int = 0) -> None:
+        self.stand, self.antwort, self.mcp, self.code = tmp_path / "stand.json", antwort, mcp, code
         self.chats: list[tuple[list[str], dict[str, Any]]] = []
         self.tests: list[list[str]] = []
         self.umgebungen: list[dict[str, str]] = []
@@ -515,7 +535,7 @@ class FalscherHermes:
         return self
 
     def wait(self, timeout: float | None = None) -> int:
-        return 0
+        return self.code if self.chats else 0
 
 
 def antwortet(url: str, zeitlimit_s: float) -> int:
@@ -530,9 +550,11 @@ def echte_angaben(tmp_path: Path, agenten: tuple[str, ...] = ("video-regie", "vi
     skript = tmp_path / "budget_attrappe.py"
     skript.write_text(
         "import json\nfrom pathlib import Path\n\n"
-        "def tagesstand():\n"
-        "    stand = json.loads((Path(__file__).parent / 'stand.json').read_text(encoding='utf-8'))\n"
-        "    return {'agenten': [{'agent': name, 'heute': heute} for name, heute in stand.items()]}\n",
+        "def tagesstand(*, jetzt=None):\n"
+        "    name = 'stand.json' if jetzt is None else f'stand-{jetzt:%Y-%m-%d}.json'\n"
+        "    stand = json.loads((Path(__file__).parent / name).read_text(encoding='utf-8'))\n"
+        "    datum = stand.pop('datum', '2026-01-01')\n"
+        "    return {'datum': datum, 'agenten': [{'agent': name, 'heute': heute} for name, heute in stand.items()]}\n",
         encoding="utf-8")
     return ["--zugang-regie", ZUGANG_REGIE, "--zugang-pruefer", ZUGANG_PRUEFER, "--hermes", str(hermes),
             "--python-hermes", "py.exe", "--budget", str(skript)]
@@ -593,18 +615,35 @@ def test_unbekannter_agent_startet_nicht(lauf: Lauf, teile: BauteileAttrappe, tm
     assert hermes.chats == hermes.tests == [] and lauf.lesen_json("vorgaben.json") is None
 
 
-def test_hindernis_startet_keine_sitzung(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path) -> None:
-    def weg(url: str, zeitlimit_s: float) -> int:
-        raise ConnectionRefusedError
+@pytest.mark.parametrize("tot", [ZUGANG_REGIE, ZUGANG_PRUEFER])
+def test_toter_zugang_haelt_vor_dem_vorbereiten(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path, tot: str,
+                                                capsys: pytest.CaptureFixture[str]) -> None:
+    """Auch der des Pruefers zaehlt schon jetzt, nicht erst nach dem Bauen."""
+    def einer_weg(url: str, zeitlimit_s: float) -> int:
+        if url.startswith(tot):
+            raise ConnectionRefusedError
+        return 200
 
     hermes = FalscherHermes(tmp_path, lambda rolle: "")
-    angaben = echte_angaben(tmp_path)
-    assert befehl(teile, "starten", lauf.kennung, *angaben, starten=hermes, abrufen=weg) == 1
-    satz = lauf.stand()["halt"]["satz"]
-    assert "Zugang" in satz and "127.0.0.1" not in satz and hermes.tests == hermes.chats == []
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=einer_weg) == 1
+    ausgabe = capsys.readouterr().out
+    assert {ZUGANG_REGIE: "video-regie", ZUGANG_PRUEFER: "video-pruefer"}[tot] in ausgabe
+    assert "127.0.0.1" not in ausgabe and hermes.tests == hermes.chats == []
+    assert lauf.lesen_json("vorgaben.json") is None and lauf.stand()["halt"] is None
 
-    hermes.mcp = "MCP server 'regie' requires the 'mcp' Python SDK, but it is not installed."
-    assert befehl(teile, "fortsetzen", lauf.kennung, *angaben, starten=hermes, abrufen=antwortet) == 1
+
+def test_fehlendes_hermes_haelt_vor_dem_vorbereiten(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    angaben = echte_angaben(tmp_path)
+    (tmp_path / "hermes.exe").unlink()
+    assert befehl(teile, "starten", lauf.kennung, *angaben, abrufen=antwortet) == 1
+    assert "--hermes" in capsys.readouterr().out and lauf.lesen_json("vorgaben.json") is None
+
+
+def test_server_laedt_nicht_startet_keine_sitzung(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path) -> None:
+    hermes = FalscherHermes(tmp_path, lambda rolle: "",
+                            mcp="MCP server 'regie' requires the 'mcp' Python SDK, but it is not installed.")
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=antwortet) == 1
     assert "--paket-ordner" in lauf.stand()["halt"]["satz"] and hermes.chats == []
     assert lauf.stand()["aufrufe"] == {"regie": 0, "pruefer": 0}
 
@@ -621,6 +660,7 @@ def test_haengende_sitzung_haelt_mit_satz(lauf: Lauf, monkeypatch: pytest.Monkey
     hermes = sitzung.HermesSitzung({"regie": ZUGANG_REGIE}, "hermes", "py.exe", None,
                                    lambda: {"agenten": [{"agent": "video-regie", "heute": 1}]}, abrufen=antwortet)
     assert "Zeitlimit" in (hermes(lauf, "regie", 10).abbruch or "") and grenzen == [5400]
+    assert "sitzung_offen" in lauf.stand()                      # den Vermerk loescht, wer die Aufrufe bucht
 
 
 def test_starten_ohne_oder_mit_falschem_zugang_ist_ein_bedienfehler(lauf: Lauf, teile: BauteileAttrappe,
@@ -629,6 +669,327 @@ def test_starten_ohne_oder_mit_falschem_zugang_ist_ein_bedienfehler(lauf: Lauf, 
     angaben = echte_angaben(tmp_path)
     angaben[1] = "http://localhost:8156/v1"
     assert befehl(teile, "starten", lauf.kennung, *angaben) == 2
+
+
+def test_fehlercode_von_hermes_haelt_und_behaelt_die_arbeit(lauf: Lauf, teile: BauteileAttrappe,
+                                                           tmp_path: Path) -> None:
+    def antwort(rolle: str) -> str:
+        konzept_abgeben(lauf, konzept_text())
+        hermes.buchen("video-regie", 2)
+        return "Traceback"
+
+    hermes = FalscherHermes(tmp_path, antwort, code=3)
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=antwortet) == 1
+    stand = lauf.stand()
+    assert stand["halt"]["grund"] == "sitzung" and "Fehlercode 3" in stand["halt"]["satz"]
+    assert stand["konzept"] is not None and stand["aufrufe"]["regie"] == 2 and len(hermes.chats) == 1
+
+
+# --- Freigabe des Konzepts -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ende", ["budget", "getoetet"])
+def test_ungemeldetes_konzept_wird_nicht_freigegeben(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ende: str,
+                                                    teile: BauteileAttrappe,
+                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    """Das Konzept lag vor, aber der Betreiber las nur einen Halt oder gar nichts: Erst sagen, dann freigeben."""
+    lauf = lauf_anlegen(tmp_path, monkeypatch, halt_nach_konzept=True)
+    rollen = Rollen()
+
+    def antwort(rolle: str) -> str:
+        hermes.buchen("video-regie", 2)
+        if lauf.stand()["konzept"] is None:
+            konzept_abgeben(lauf, konzept_text())
+            if ende == "getoetet":
+                raise SystemExit                                # so weit kommt das Programm dann nicht mehr
+            return "HTTP 503: Budget: abgelehnt (tagesgrenze)"
+        rollen(lauf, rolle, 0)
+        return "Budget: abgelehnt"
+
+    hermes = FalscherHermes(tmp_path, antwort)
+    angaben, mehr = echte_angaben(tmp_path), {"starten": hermes, "abrufen": antwortet}
+    if ende == "getoetet":
+        with pytest.raises(SystemExit):
+            befehl(teile, "starten", lauf.kennung, *angaben, **mehr)
+    else:
+        assert befehl(teile, "starten", lauf.kennung, *angaben, **mehr) == 1
+    assert "Das Konzept ist fertig" not in capsys.readouterr().out
+
+    assert befehl(teile, "fortsetzen", lauf.kennung, *angaben, **mehr) == 0
+    assert "Das Konzept ist fertig" in capsys.readouterr().out
+    assert (lauf.schritt(), len(hermes.chats), lauf.stand()["konzept_frei"]) == (HALT_KONZEPT, 1, False)
+    assert lauf.stand()["halt"] is None and lauf.stand()["aufrufe"]["regie"] == 2
+
+    assert befehl(teile, "fortsetzen", lauf.kennung, *angaben, **mehr) == 1
+    assert lauf.stand()["konzept_frei"] is True and len(hermes.chats) == 2
+
+
+# --- Zaehlung und Deckel ---------------------------------------------------------------------------------------------
+
+
+def test_eine_kurze_lesestoerung_kostet_nichts(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    def antwort(rolle: str) -> str:
+        hermes.buchen("video-regie", 4)
+        gut = hermes.stand.read_text(encoding="utf-8")
+        hermes.stand.write_text("kaputt", encoding="utf-8")
+        monkeypatch.setattr(sitzung.time, "sleep", lambda s: hermes.stand.write_text(gut, encoding="utf-8"))
+        return "Ende."
+
+    hermes = FalscherHermes(tmp_path, antwort)
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=antwortet) == 1
+    assert lauf.stand()["aufrufe"]["regie"] == 4
+
+
+@pytest.mark.parametrize(("neu", "alt", "aufrufe"), [(2, 9, 6), (2, None, 2), (0, None, 1), (0, 5, 1), (900, 9, 166)])
+def test_sitzung_ueber_mitternacht(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path, neu: int, alt: int | None,
+                                   aufrufe: int) -> None:
+    """Vorher standen 5 am alten Tag. Es zaehlt der neue Tag und was vom alten noch zu lesen ist, mindestens 1."""
+    def antwort(rolle: str) -> str:
+        def tag(datum: str, heute: int) -> str:
+            return json.dumps({"datum": datum, "video-regie": heute, "video-pruefer": 0})
+        hermes.stand.write_text(tag("2026-01-02", neu), encoding="utf-8")
+        if alt is not None:
+            (tmp_path / "stand-2026-01-01.json").write_text(tag("2026-01-01", alt), encoding="utf-8")
+        return "Ende."
+
+    hermes = FalscherHermes(tmp_path, antwort)
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=antwortet) == 1
+    assert lauf.stand()["aufrufe"]["regie"] == aufrufe
+
+
+def test_unlesbare_zaehlung_geht_nie_ueber_den_deckel_und_der_laesst_sich_heben(
+        lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Die erste Sitzung durfte 166, mit acht Szenen gilt 96: Geschaetzt wird hoechstens bis dahin."""
+    def antwort(rolle: str) -> str:
+        if lauf.stand()["konzept"] is None:
+            konzept_abgeben(lauf, konzept_text())
+            hermes.stand.write_text("kaputt", encoding="utf-8")
+        else:
+            hermes.buchen("video-regie", 10)
+        return "Ende."
+
+    hermes = FalscherHermes(tmp_path, antwort)
+    angaben, mehr = echte_angaben(tmp_path), {"starten": hermes, "abrufen": antwortet}
+    assert befehl(teile, "starten", lauf.kennung, *angaben, **mehr) == 1
+    assert lauf.stand()["aufrufe"]["regie"] == 96
+    halt, ausgabe = lauf.stand()["halt"], capsys.readouterr().out
+    assert halt["grund"] == "deckel" and "--deckel-plus" in halt["satz"]
+    assert "Weiter mit" not in ausgabe
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), **mehr) == 1
+    assert "Weiter mit" not in capsys.readouterr().out
+
+    assert befehl(teile, "fortsetzen", lauf.kennung, *angaben, "--deckel-plus", "10", **mehr) == 1
+    assert len(hermes.chats) == 2 and hermes.chats[-1][0][-1] == "10"
+    assert lauf.stand()["deckel_bis"] == {"regie": 106} and lauf.stand()["aufrufe"]["regie"] == 106
+    assert [(z["rolle"], z["plus"]) for z in protokoll(lauf, "deckel_plus")] == [("regie", 10)]
+
+
+def test_deckel_plus_zaehlt_ab_dem_verbrauch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                             teile: BauteileAttrappe) -> None:
+    """Wer schon ueber dem Deckel liegt, bekommt trotzdem so viele neue Aufrufe, wie er angibt; und nur die Rolle,
+    die ihn erreicht hat."""
+    lauf = lauf_anlegen(tmp_path, monkeypatch)
+    lauf.aendern(lambda stand: stand["aufrufe"].update(regie=200))
+    assert los(lauf, teile) == HALT
+    ablauf._weiter(lauf, 5)
+    rollen = Rollen()
+    assert los(lauf, teile, rollen) == FERTIG
+    assert rollen.sitzungen == [("regie", 5), ("pruefer", 20)] and lauf.stand()["deckel_bis"] == {"regie": 205}
+
+
+@pytest.mark.parametrize("wert", ["0", "51", "viel"])
+def test_deckel_plus_hat_grenzen(lauf: Lauf, teile: BauteileAttrappe, wert: str) -> None:
+    assert befehl(teile, "fortsetzen", lauf.kennung, "--trocken", "--deckel-plus", wert) == 2
+
+
+def test_deckel_plus_nur_am_deckel(lauf: Lauf, teile: BauteileAttrappe, capsys: pytest.CaptureFixture[str]) -> None:
+    lauf.halten("bau", "Szene 3 ließ sich nicht bauen.")
+    assert befehl(teile, "fortsetzen", lauf.kennung, "--trocken", "--deckel-plus", "5") == 1
+    assert "--deckel-plus" in capsys.readouterr().out and lauf.stand()["halt"]["grund"] == "bau"
+
+
+# --- Abgebrochene Sitzungen ------------------------------------------------------------------------------------------
+
+
+def test_strg_c_beendet_bucht_und_haelt(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    beendet: list[int] = []
+    monkeypatch.setattr(probe_lauf, "_baum_beenden", beendet.append)
+
+    class Unterbrochen(FalscherHermes):
+        def wait(self, timeout: float | None = None) -> int:
+            if not self.chats:
+                return 0
+            assert lauf.stand()["sitzung_offen"] | {"heim": "", "pid": 0, "gestartet": 0} == {
+                "rolle": "regie", "vorher": 5, "datum": "2026-01-01", "max_turns": 166, "heim": "", "pid": 0,
+                "gestartet": 0}
+            self.buchen("video-regie", 4)
+            raise KeyboardInterrupt
+
+    hermes = Unterbrochen(tmp_path, lambda rolle: "")
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=antwortet) == 1
+    stand = lauf.stand()
+    assert beendet == [hermes.pid] and stand["aufrufe"]["regie"] == 4 and "sitzung_offen" not in stand
+    assert stand["halt"]["grund"] == "sitzung" and "Strg+C" in stand["halt"]["satz"]
+
+
+def test_ohne_vermerk_bleibt_kein_hermes_zurueck(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """Laesst sich die PID nicht vermerken, endet der eben gestartete Prozess wieder."""
+    beendet: list[int] = []
+    monkeypatch.setattr(sitzung, "_baum_beenden", beendet.append)
+
+    def kaputt(pid: int) -> float | None:
+        raise LaufFehler("Der Stand ließ sich nicht schreiben.")
+
+    monkeypatch.setattr(sitzung, "_startzeit", kaputt)
+    hermes = FalscherHermes(tmp_path, lambda rolle: "")
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=antwortet) == 1
+    assert beendet == [hermes.pid]
+
+
+FALSCHES_PROGRAMM = """
+import json, os, sys, time
+from pathlib import Path
+
+ordner = Path(__file__).parent
+if sys.argv[1:3] == ["mcp", "test"]:
+    print("Connected auftrag_lesen")
+    sys.exit(0)
+with (ordner / "starts.txt").open("a", encoding="utf-8") as strom:
+    strom.write(f"{os.getpid()}\\n")
+stand = json.loads((ordner / "stand.json").read_text(encoding="utf-8"))
+stand["video-regie"] += 2
+(ordner / "stand.json").write_text(json.dumps(stand), encoding="utf-8")
+(ordner / "gebucht").touch()
+frist = time.monotonic() + 180                  # endet auch dann, wenn der Test nicht aufraeumt
+while not (ordner / "ende").exists() and time.monotonic() < frist:
+    time.sleep(0.1)
+"""
+ELTERNPROGRAMM = """
+import os, sys
+from pathlib import Path
+from spaces.video.regie.werkzeuge.ablauf import main
+from spaces.video.tests.test_regie_werkzeug_ablauf import BauteileAttrappe, antwortet, bausteine
+
+ordner = Path(sys.argv[1])
+(ordner / "eltern.txt").write_text(str(os.getpid()), encoding="utf-8")
+main(sys.argv[2:], bausteine=bausteine(), bauteile=BauteileAttrappe(ordner / "eltern").bauteile(), abrufen=antwortet)
+"""
+
+
+def warten_auf(was: Callable[[], object], sekunden: float, satz: str) -> None:
+    frist = time.monotonic() + sekunden
+    while not was():
+        assert time.monotonic() < frist, satz
+        time.sleep(0.1)
+
+
+@pytest.fixture
+def aufraeumen(tmp_path: Path) -> Iterator[list[subprocess.Popen[bytes]]]:
+    """Beendet am Ende genau die Prozesse dieses Tests, auch wenn er scheitert."""
+    kinder: list[subprocess.Popen[bytes]] = []
+    baum: dict[int, psutil.Process] = {}
+    yield kinder
+    (tmp_path / "ende").touch()
+    pids = [kind.pid for kind in kinder]
+    for name in ("eltern.txt", "starts.txt"):
+        if (tmp_path / name).is_file():
+            pids += map(int, (tmp_path / name).read_text(encoding="utf-8").split())
+    for pid in pids:
+        try:
+            prozess = psutil.Process(pid)
+            if str(tmp_path) in " ".join(prozess.cmdline()):    # die PID koennte schon jemand anderem gehoeren
+                baum |= {p.pid: p for p in (prozess, *prozess.children(recursive=True))}
+        except psutil.Error:
+            continue
+    _, offen = psutil.wait_procs(list(baum.values()), timeout=5)
+    for prozess in offen:
+        prozess.kill()
+    psutil.wait_procs(offen, timeout=10)
+    for kind in kinder:
+        kind.wait(timeout=10)
+
+
+def mit_falschem_programm(tmp_path: Path) -> list[str]:
+    """Die Angaben fuer einen Lauf mit einem kleinen echten Programm als Hermes, wie bei Hermes hinter einer Huelle."""
+    angaben = echte_angaben(tmp_path)
+    programm = tmp_path / "falsch.py"
+    programm.write_text(FALSCHES_PROGRAMM, encoding="utf-8")
+    huelle = tmp_path / ("hermes.cmd" if os.name == "nt" else "hermes")
+    huelle.write_text(f'@"{sys.executable}" "{programm}" %*\r\n' if os.name == "nt"
+                      else f'#!/bin/sh\n"{sys.executable}" "{programm}" "$@"\n', encoding="utf-8", newline="")
+    huelle.chmod(0o755)
+    angaben[angaben.index("--hermes") + 1] = str(huelle)
+    return angaben
+
+
+def test_getoetetes_programm_startet_keine_zweite_sitzung(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                                          aufraeumen: list[subprocess.Popen[bytes]],
+                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    """Mit echten Prozessen: Das Programm stirbt, sein Hermes laeuft weiter und bucht."""
+    angaben = mit_falschem_programm(tmp_path)
+    (tmp_path / "eltern.py").write_text(ELTERNPROGRAMM, encoding="utf-8")
+    with (tmp_path / "eltern.log").open("wb") as log:
+        aufraeumen.append(subprocess.Popen(
+            [sys.executable, str(tmp_path / "eltern.py"), str(tmp_path), "starten", lauf.kennung, *angaben],
+            cwd=WURZEL, env=os.environ | {"PYTHONPATH": str(WURZEL)}, stdin=subprocess.DEVNULL, stdout=log,
+            stderr=subprocess.STDOUT))
+    warten_auf(lambda: (tmp_path / "gebucht").exists() or aufraeumen[0].poll() is not None, 150, "Hermes begann nicht")
+    assert (tmp_path / "gebucht").exists(), (tmp_path / "eltern.log").read_text(encoding="utf-8", errors="replace")
+    psutil.Process(int((tmp_path / "eltern.txt").read_text())).kill()
+    aufraeumen[0].wait(timeout=30)
+
+    offen = lauf.stand()["sitzung_offen"]
+    assert psutil.Process(offen["pid"]).create_time() == offen["gestartet"]
+    for name in ("starten", "fortsetzen"):
+        assert befehl(teile, name, lauf.kennung, *angaben, abrufen=antwortet) == 1
+        satz = capsys.readouterr().out
+        assert f"PID {offen['pid']}" in satz and "nichts gestartet" in satz
+    starts = tmp_path / "starts.txt"
+    [kind] = map(int, starts.read_text(encoding="utf-8").split())
+    assert psutil.pid_exists(kind) and lauf.stand()["aufrufe"]["regie"] == 0
+
+    aussen = psutil.Process(offen["pid"])                       # nur die Huelle; Hermes darunter lebt noch
+    aussen.kill()
+    aussen.wait(timeout=10)
+    assert befehl(teile, "fortsetzen", lauf.kennung, *angaben, abrufen=antwortet) == 1
+    assert "nichts gestartet" in capsys.readouterr().out and len(starts.read_text().split()) == 1
+
+    (tmp_path / "ende").touch()
+    warten_auf(lambda: not psutil.pid_exists(kind), 20, "Hermes endete nicht")
+    assert befehl(teile, "fortsetzen", lauf.kennung, *angaben, abrufen=antwortet) == 1
+    assert [zeile["aufrufe"] for zeile in protokoll(lauf, "sitzung_nachgezaehlt")] == [2]
+    stand = lauf.stand()
+    assert stand["aufrufe"]["regie"] == 4 and "sitzung_offen" not in stand      # die alte und die neue Sitzung
+    assert len(starts.read_text().split()) == 2 and stand["halt"]["grund"] == "ohne_fortschritt"
+
+
+def test_strg_c_beendet_den_echten_baum(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                        aufraeumen: list[subprocess.Popen[bytes]]) -> None:
+    def starten(argumente: list[str], **angaben: Any) -> subprocess.Popen[bytes]:
+        kind = subprocess.Popen(argumente, **angaben)
+        if "chat" in argumente:
+            aufraeumen.append(kind)
+            warten_auf((tmp_path / "gebucht").exists, 60, "Hermes begann nicht")
+
+            def wait(timeout: float | None = None) -> int:
+                raise KeyboardInterrupt
+
+            kind.wait = wait                                    # type: ignore[method-assign]
+        return kind
+
+    angaben = mit_falschem_programm(tmp_path)
+    try:
+        assert befehl(teile, "starten", lauf.kennung, *angaben, starten=starten, abrufen=antwortet) == 1
+    finally:
+        for kind in aufraeumen:
+            del kind.wait                                       # type: ignore[method-assign]
+    [pid] = map(int, (tmp_path / "starts.txt").read_text(encoding="utf-8").split())
+    stand = lauf.stand()
+    assert not psutil.pid_exists(pid) and "Strg+C" in stand["halt"]["satz"]
+    assert stand["aufrufe"]["regie"] == 2 and "sitzung_offen" not in stand
 
 
 # --- Bericht, Stimme und Befehle -------------------------------------------------------------------------------------
@@ -748,6 +1109,64 @@ def test_urteil_kommt_ins_werkbuch(lauf: Lauf, teile: BauteileAttrappe, ablage: 
     lauf.aendern(lambda stand: stand.update(trocken=True))
     assert befehl(teile, "urteil", lauf.kennung, "Muster.") == 1
     assert "Trockenlauf" in capsys.readouterr().out
+
+
+def test_titel_in_stand_ohne_steuerzeichen(lauf: Lauf, teile: BauteileAttrappe,
+                                           capsys: pytest.CaptureFixture[str]) -> None:
+    lauf.aendern(lambda stand: stand.update(gliederung={"titel": "Ein\x1b[2J\nTitel", "stufen": []}))
+    assert befehl(teile, "stand", lauf.kennung) == 0
+    assert "Titel: Ein [2J Titel\n" in capsys.readouterr().out
+
+
+def test_genannter_skill_braucht_eine_ablage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe,
+                                             capsys: pytest.CaptureFixture[str]) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="erklaer-a")
+    hermes = FalscherHermes(tmp_path, lambda rolle: "")
+    monkeypatch.setenv("VIDEO_SKILL_ABLAGE", str(tmp_path / "gibt-es-nicht"))
+    for angaben in (["--trocken"], echte_angaben(tmp_path)):
+        assert befehl(teile, "starten", lauf.kennung, *angaben, starten=hermes, abrufen=antwortet) == 1
+        assert "VIDEO_SKILL_ABLAGE" in capsys.readouterr().out.splitlines()[-1]
+    assert lauf.lesen_json("vorgaben.json") is None and hermes.tests == []
+
+
+def test_ohne_skill_wird_vor_der_ersten_sitzung_gesagt(lauf: Lauf, teile: BauteileAttrappe) -> None:
+    gemeldet: list[str] = []
+
+    def nichts(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+        assert any("ohne Video-Skill" in satz for satz in gemeldet)
+        return Sitzung(0, "", "Ende.")
+
+    assert los(lauf, teile, nichts, melden=gemeldet.append) == HALT
+
+
+def test_pfade_werden_beim_start_absolut(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hermes und der Werkzeug-Server laufen in einem anderen Ordner als dieses Programm."""
+    angaben = echte_angaben(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "ablage").mkdir()
+    monkeypatch.setenv("VIDEO_REGIE_ARBEIT", "arbeit")
+    monkeypatch.setenv("VIDEO_SKILL_ABLAGE", "ablage")
+    monkeypatch.setenv("MARKETING_STIL_ABLAGE", "stil")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"a=bilder; b={tmp_path / 'fest'}")
+    monkeypatch.setenv("WERKBANK_CODE_WURZELN", "c=code")
+    angaben[angaben.index("--hermes") + 1] = os.path.join(".", "hermes.exe")
+    angaben[angaben.index("--python-hermes") + 1] = os.path.join("venv", "py.exe")
+    hermes = FalscherHermes(tmp_path, lambda rolle: "")
+    assert befehl(teile, "starten", lauf.kennung, *angaben, "--paket-ordner", "pakete", starten=hermes,
+                  abrufen=antwortet) == 1
+    [(argumente, config)] = hermes.chats
+    server_eintrag = config["mcp_servers"]["regie"]
+    assert os.path.normcase(argumente[0]) == os.path.normcase(tmp_path / "hermes.exe")
+    assert server_eintrag["command"] == str(tmp_path / "venv" / "py.exe")
+    assert hermes.umgebungen[-1]["PYTHONPATH"].split(os.pathsep)[0] == str(tmp_path / "pakete")
+    assert {name: server_eintrag["env"][name] for name in (
+        "VIDEO_REGIE_ARBEIT", "VIDEO_SKILL_ABLAGE", "MARKETING_STIL_ABLAGE", "WERKBANK_BILD_WURZELN",
+        "WERKBANK_CODE_WURZELN")} == {
+        "VIDEO_REGIE_ARBEIT": str(tmp_path / "arbeit"), "VIDEO_SKILL_ABLAGE": str(tmp_path / "ablage"),
+        "MARKETING_STIL_ABLAGE": str(tmp_path / "stil"),
+        "WERKBANK_BILD_WURZELN": f"a={tmp_path / 'bilder'};b={tmp_path / 'fest'}",
+        "WERKBANK_CODE_WURZELN": f"c={tmp_path / 'code'}"}
 
 
 def test_vorbereiten_scheitert_mit_satz(teile: BauteileAttrappe, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

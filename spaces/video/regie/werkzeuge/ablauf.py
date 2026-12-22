@@ -31,17 +31,19 @@ from typing import Any
 
 from spaces.marketing.workers import video_stimme
 from spaces.marketing.workers.video_stimme import ZaehlerFehler
+from spaces.video.regie.katalog.messen import _sauber
 from spaces.video.regie.probe.hermes_heim import zugang_pruefen
 from spaces.video.regie.probe.lauf import Abrufen, Starten, _budget_laden
+from spaces.video.regie.skills.ablage import ABLAGE_VAR, ablage
 from spaces.video.regie.skills.grenzen import SZENEN_MAX, SZENEN_MIN
 
 from . import bericht, trocken, werkbuch
 from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, video_zusammenfuegen,
                     warten, werkbank_frei)
 from .bauteile import Bauteile
-from .lauf import (BAUEN, BILDWEGE, FERTIG, GLIEDERUNG, HALT_KONZEPT, PRUEFUNG, STIMMEN, ZUSAMMENFUEGEN, Auftragsdaten,
-                   Lauf, LaufFehler, arbeit_wurzel, sperre)
-from .sitzung import AGENTEN, HermesSitzung, Sitzung, gebucht
+from .lauf import (ARBEIT_VAR, BAUEN, BILDWEGE, FERTIG, GLIEDERUNG, HALT_KONZEPT, PRUEFUNG, STIMMEN, ZUSAMMENFUEGEN,
+                   Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel, sperre)
+from .sitzung import SATZ_LAEUFT_NOCH, HermesSitzung, Sitzung, laufende, verbrauch
 from .texte import KONZEPT_SEITE, _seite_lesen, gliederung_ableiten, konzept_freigeben
 from .vorgaben import Bausteine, vorbereiten, vorgaben
 
@@ -49,13 +51,17 @@ HALT = "halt"                       # Rueckgabe von ``fahren``: Der Lauf haelt, 
 SITZUNGEN_MAX = 6                   # je Start
 DECKEL = {"regie": (16, 10), "pruefer": (4, 2)}     # Aufrufe: fest und je Szene
 
-SATZ_DECKEL = "Der Deckel dieses Laufs ist erreicht."
+PLUS_MAX = 50                       # so viele Aufrufe mehr gibt ``--deckel-plus`` hoechstens
+
+SATZ_DECKEL = ("Der Deckel dieses Laufs ist erreicht. Mehr Aufrufe gibt es nur mit: fortsetzen {kennung} --deckel-plus "
+               f"<1 bis {PLUS_MAX}>")
 SATZ_OHNE_FORTSCHRITT = "Die Sitzung endete ohne Fortschritt."
 SATZ_SITZUNGEN = f"Nach {SITZUNGEN_MAX} Sitzungen ist Schluss für diesen Start. Der Lauf lässt sich fortsetzen."
 
 # Ohne diese Angaben laeuft ein Video anders, als der Betreiber es kennt: ohne Video-Skill, ohne die Bilder und Codes der
 # Marke, mit einer anderen Stimme. Der Arbeiter der Werkbank bekommt sie von seinem Startskript, dieses Programm nicht
-_UMGEBUNG = ("VIDEO_SKILL_ABLAGE", "WERKBANK_BILD_WURZELN", "WERKBANK_CODE_WURZELN", "MARKETING_STIL_ABLAGE")
+_ORDNER, _WURZELN = (ABLAGE_VAR, "MARKETING_STIL_ABLAGE"), ("WERKBANK_BILD_WURZELN", "WERKBANK_CODE_WURZELN")
+_UMGEBUNG = _ORDNER + _WURZELN
 _UMGEBUNG_STIMME = ("WERKBANK_STIMME", "TON_ELEVENLABS_STIMMEN")
 
 SitzungStarten = Callable[[Lauf, str, int], Sitzung]
@@ -72,7 +78,7 @@ def deckel(rolle: str, szenen: int) -> int:
 
 
 def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: Bauteile, *, freigeben: bool = False,
-           trockenlauf: bool = False) -> str:
+           trockenlauf: bool = False, melden: Melden = lambda _: None) -> str:
     """Bereitet den Lauf vor und tut Schritt um Schritt, bis er ``FERTIG`` ist, haelt (``HALT``) oder auf den
     Betreiber wartet (``HALT_KONZEPT``). ``freigeben`` gibt ein wartendes Konzept frei. ``LaufFehler``, wenn sich der
     Lauf nicht vorbereiten laesst. Der Aufrufer haelt die Sperre des Laufs."""
@@ -82,6 +88,9 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
         vorbereiten(lauf, dataclasses.replace(bausteine, probe=_probe_im_bauplatz(lauf, bausteine.probe, bauteile)))
         if freigeben and lauf.schritt() == HALT_KONZEPT:
             konzept_freigeben(lauf)
+        if vorgaben(lauf)["skill"] is None:         # den Grund hat ``vorbereiten`` als Hinweis abgelegt
+            grund = next((h for h in vorgaben(lauf)["hinweise"] if h.startswith("Ohne Video-Skill")), "")
+            melden(f"Dieser Lauf läuft ohne Video-Skill. {grund}".rstrip())
     sitzungen = 0
     while lauf.stand()["halt"] is None:
         schritt = lauf.schritt()
@@ -121,8 +130,9 @@ def _probe_im_bauplatz(lauf: Lauf, probe: Callable[..., str | None], t: Bauteile
             with contextlib.ExitStack() as offen:
                 try:
                     offen.enter_context(sperre(arbeit_wurzel() / "bau.sperre", SATZ_BELEGT))
-                except LaufFehler:
-                    pass
+                except LaufFehler as fehler:
+                    if str(fehler) != SATZ_BELEGT:      # nicht belegt, sondern gar nicht zu setzen
+                        raise
                 else:
                     if werkbank_frei(t.werkbank(), t.jetzt()) and t.speicher_frei() >= SPEICHER_MIN:
                         return probe(*angaben)
@@ -139,6 +149,20 @@ def _szenenzahl(lauf: Lauf, stand: dict[str, Any]) -> int:
     return len(stand["szenen"]) or (SZENEN_MAX if bauplan is None else len(bauplan["szenen"]))
 
 
+def _grenze(lauf: Lauf, stand: dict[str, Any], rolle: str) -> int:
+    """Der Deckel der Rolle in diesem Lauf, mit dem, was der Betreiber dazugegeben hat."""
+    return max(deckel(rolle, _szenenzahl(lauf, stand)), stand.get("deckel_bis", {}).get(rolle, 0))
+
+
+def _buchen(lauf: Lauf, stand: dict[str, Any], rolle: str, aufrufe: int, geschaetzt: bool) -> int:
+    """Zaehlt eine Sitzung und loescht ihren Vermerk im selben Zug. Eine Schaetzung fuellt hoechstens bis zum Deckel."""
+    if geschaetzt:
+        aufrufe = min(aufrufe, max(0, _grenze(lauf, stand, rolle) - stand["aufrufe"][rolle]))
+    stand["aufrufe"][rolle] += aufrufe
+    stand.pop("sitzung_offen", None)
+    return aufrufe
+
+
 def _fortschritt(stand: dict[str, Any]) -> dict[str, Any]:
     """Der Stand ohne das, was sich auch in einer vergeblichen Sitzung aendert."""
     return {feld: wert for feld, wert in stand.items() if feld not in ("aufrufe", "bilder_pruefer", "szenen")} | {
@@ -149,9 +173,9 @@ def _fortschritt(stand: dict[str, Any]) -> dict[str, Any]:
 def _sitzung(lauf: Lauf, rolle: str, sitzung: SitzungStarten, trockenlauf: bool) -> None:
     """Eine Sitzung der Rolle: Deckel, Zaehlung, und ein Halt, wenn sie abbrach oder nichts bewegt hat."""
     stand = lauf.stand()
-    rest = deckel(rolle, _szenenzahl(lauf, stand)) - stand["aufrufe"][rolle]
+    rest = _grenze(lauf, stand, rolle) - stand["aufrufe"][rolle]
     if rest <= 0:
-        lauf.halten("deckel", SATZ_DECKEL)
+        lauf.halten("deckel", SATZ_DECKEL.format(kennung=lauf.kennung))
         return
 
     def beginnen(stand: dict[str, Any]) -> None:
@@ -165,18 +189,28 @@ def _sitzung(lauf: Lauf, rolle: str, sitzung: SitzungStarten, trockenlauf: bool)
     vorher = _fortschritt(lauf.stand())
     ergebnis = sitzung(lauf, rolle, rest)
 
-    def zaehlen(stand: dict[str, Any]) -> None:
-        stand["aufrufe"][rolle] += ergebnis.aufrufe
-
-    lauf.aendern(zaehlen)
+    if not ergebnis.offen:
+        lauf.aendern(lambda stand: _buchen(lauf, stand, rolle, ergebnis.aufrufe, ergebnis.geschaetzt))
     if ergebnis.abbruch is not None:
         lauf.halten("sitzung", ergebnis.abbruch)
     elif _fortschritt(lauf.stand()) == vorher:
         lauf.halten("ohne_fortschritt", SATZ_OHNE_FORTSCHRITT)
 
 
-def _weiter(lauf: Lauf) -> None:
-    """Hebt den Halt auf. Waren Versuche verbraucht, bekommt genau diese Stelle neue; der Deckel der Aufrufe bleibt."""
+def _nachzaehlen(lauf: Lauf, sitzung: HermesSitzung) -> None:
+    """Eine Sitzung, deren Programm starb, ist noch nicht gezaehlt. Dass sie nicht mehr laeuft, ist vorher geprueft."""
+    offen = lauf.stand().get("sitzung_offen")
+    if offen is not None:
+        gezaehlt = verbrauch(sitzung.tagesstand, offen)
+        aufrufe = lauf.aendern(lambda stand: _buchen(lauf, stand, offen["rolle"], *gezaehlt))
+        lauf.protokoll("sitzung_nachgezaehlt", rolle=offen["rolle"], aufrufe=aufrufe, geschaetzt=gezaehlt[1])
+
+
+def _weiter(lauf: Lauf, plus: int | None = None) -> None:
+    """Hebt den Halt auf. Waren Versuche verbraucht, bekommt genau diese Stelle neue. Der Deckel der Aufrufe bleibt,
+    ausser mit ``plus``: So viele Aufrufe bekommt die Rolle, die ihn erreicht hat, noch dazu."""
+    rolle = "pruefer" if lauf.schritt() == PRUEFUNG else "regie"
+
     def aufheben(stand: dict[str, Any]) -> None:
         grund = stand["halt"]["grund"] if stand["halt"] is not None else None
         if grund == "befund":
@@ -189,9 +223,14 @@ def _weiter(lauf: Lauf) -> None:
             for szene in stand["szenen"]:
                 if szene["text"] is None:
                     szene["versuche"] = 0
+        if plus is not None:
+            bis = max(_grenze(lauf, stand, rolle), stand["aufrufe"][rolle]) + plus
+            stand["deckel_bis"] = stand.get("deckel_bis", {}) | {rolle: bis}
+        stand["halt"] = None
 
     lauf.aendern(aufheben)
-    lauf.weiter()
+    if plus is not None:
+        lauf.protokoll("deckel_plus", rolle=rolle, plus=plus)
 
 
 # --- Befehle -------------------------------------------------------------------------------------------------------
@@ -233,18 +272,45 @@ def _umgebung_nennen(lauf: Lauf, melden: Melden) -> None:
 
 
 def _hermes_sitzung(args: argparse.Namespace, starten: Starten, abrufen: Abrufen | None) -> HermesSitzung:
-    """Prueft, was sich ohne Kosten pruefen laesst: das Budget-Skript und seine Zeilen fuer beide Rollen."""
+    """Prueft, was sich ohne Kosten pruefen laesst, bevor am Lauf etwas geschieht."""
     try:
         tagesstand = _budget_laden(args.budget)
     except Exception as fehler:  # noqa: BLE001 - ein fremdes Skript
         raise LaufFehler("Das Budget-Skript lässt sich nicht laden.") from fehler
-    for agent in AGENTEN.values():
-        if gebucht(tagesstand, agent) is None:
-            raise LaufFehler(f"Das Budget nennt keinen Stand für {agent}. Ohne ihn wird nichts gezählt, darum beginnt "
-                             "keine Sitzung.")
-    return HermesSitzung({"regie": args.zugang_regie, "pruefer": args.zugang_pruefer},
-                         shutil.which(args.hermes or "hermes"), args.python_hermes, args.paket_ordner, tagesstand,
-                         starten, abrufen)
+    hermes = shutil.which(args.hermes or "hermes")
+    sitzung = HermesSitzung({"regie": args.zugang_regie, "pruefer": args.zugang_pruefer},
+                            None if hermes is None else os.path.abspath(hermes), args.python_hermes, args.paket_ordner,
+                            tagesstand, starten, abrufen)
+    satz = sitzung.hindernis()
+    if satz is not None:
+        raise LaufFehler(satz)
+    return sitzung
+
+
+def _pfade_absolut(args: argparse.Namespace) -> None:
+    """Hermes laeuft in seinem Heimordner und der Werkzeug-Server wieder woanders; dort zeigte ein relativer Pfad ins
+    Leere. Ein blosser Programmname bleibt, den findet das System."""
+    for name in (ARBEIT_VAR, *_ORDNER):
+        wert = os.environ.get(name, "").strip()
+        if wert:
+            os.environ[name] = os.path.abspath(wert)
+    for name in _WURZELN:
+        paare = [teil.partition("=") for teil in os.environ.get(name, "").split(";")]
+        if any(pfad.strip() for _, _, pfad in paare):
+            os.environ[name] = ";".join(f"{kurz.strip()}={os.path.abspath(pfad.strip())}" for kurz, _, pfad in paare
+                                        if pfad.strip())
+    if os.path.dirname(args.python_hermes):
+        args.python_hermes = os.path.abspath(args.python_hermes)
+    if args.paket_ordner is not None:
+        args.paket_ordner = args.paket_ordner.absolute()
+
+
+def _nichts_laeuft_mehr(lauf: Lauf) -> None:
+    """``LaufFehler``, solange Hermes aus einem frueheren Start noch arbeitet; beendet wird es von hier nie."""
+    offen = lauf.stand().get("sitzung_offen")
+    pid = None if offen is None else laufende(offen)
+    if pid is not None:
+        raise LaufFehler(SATZ_LAEUFT_NOCH.format(pid=pid))
 
 
 def _darf_laufen(lauf: Lauf, args: argparse.Namespace) -> None:
@@ -256,10 +322,20 @@ def _darf_laufen(lauf: Lauf, args: argparse.Namespace) -> None:
         raise LaufFehler("Das ist ein Trockenlauf mit Mustertexten. Er geht nur mit --trocken weiter.")
     if stand.get("trocken") is False and args.trocken:
         raise LaufFehler("In diesem Lauf stecken schon echte Sitzungen. Er geht nicht als Trockenlauf weiter.")
+    if lauf.daten.skill is not None and ablage() is None:
+        raise LaufFehler(f"Der Auftrag nennt den Skill {lauf.daten.skill}, aber {ABLAGE_VAR} fehlt oder zeigt auf "
+                         "keinen Ordner. Ohne die Ablage beginnt dieser Lauf nicht.")
     if args.befehl == "starten" and stand["halt"] is not None:
-        raise LaufFehler(f"Der Lauf ist angehalten: {stand['halt']['satz']} Weiter mit: fortsetzen {lauf.kennung}")
+        raise LaufFehler(" ".join(["Der Lauf ist angehalten:", *_halt_saetze(lauf, stand["halt"])]))
+    if args.befehl == "fortsetzen" and args.deckel_plus is not None and (stand["halt"] or {}).get("grund") != "deckel":
+        raise LaufFehler("--deckel-plus geht nur, wenn der Lauf an seinem Deckel angehalten ist.")
     if args.befehl == "starten" and lauf.schritt() == HALT_KONZEPT:
         raise LaufFehler(f"Das Konzept wartet auf die Freigabe. Weiter mit: fortsetzen {lauf.kennung}")
+
+
+def _halt_saetze(lauf: Lauf, halt: dict[str, Any]) -> list[str]:
+    """Der Satz des Halts und wie es weitergeht; am Deckel steht das schon in seinem Satz."""
+    return [halt["satz"]] + ([] if halt["grund"] == "deckel" else [f"Weiter mit: fortsetzen {lauf.kennung}"])
 
 
 def _konzept_abweichungen(lauf: Lauf, melden: Melden) -> None:
@@ -273,8 +349,10 @@ def _konzept_abweichungen(lauf: Lauf, melden: Melden) -> None:
 def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | None, bauteile: Bauteile | None,
             starten: Starten, abrufen: Abrufen | None) -> int:
     """``starten`` und ``fortsetzen``."""
+    _pfade_absolut(args)
     lauf = _laden(args)
     with sperre(lauf.pfad("lauf.sperre")):
+        _nichts_laeuft_mehr(lauf)
         _darf_laufen(lauf, args)
         t = bauteile or Bauteile.echt()
         _umgebung_nennen(lauf, melden)
@@ -285,20 +363,30 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
                                  "--mit-kosten.")
         if args.trocken:
             melden("Trockenlauf: Es antwortet kein Modell, die Texte sind Muster.")
-        sitzung = trocken.sitzung if args.trocken else _hermes_sitzung(args, starten, abrufen)
-        fortsetzen = args.befehl == "fortsetzen"
-        if fortsetzen:
-            _weiter(lauf)
-            if lauf.schritt() == HALT_KONZEPT:
-                _konzept_abweichungen(lauf, melden)
-        ende = fahren(lauf, sitzung, bausteine or Bausteine.echt(), t, freigeben=fortsetzen, trockenlauf=args.trocken)
+        sitzung: SitzungStarten = trocken.sitzung
+        if not args.trocken:
+            sitzung = _hermes_sitzung(args, starten, abrufen)
+            _nachzaehlen(lauf, sitzung)
+        stand = lauf.stand()
+        # Nur wer vom fertigen Konzept gelesen hat, gibt es mit fortsetzen frei; nach einem anderen Halt galt der Befehl dem
+        freigeben = (args.befehl == "fortsetzen" and lauf.schritt() == HALT_KONZEPT and stand["halt"] is None
+                     and stand.get("konzept_gemeldet") is True)
+        if args.befehl == "fortsetzen":
+            _weiter(lauf, args.deckel_plus)
+        if freigeben:
+            _konzept_abweichungen(lauf, melden)
+        ende = fahren(lauf, sitzung, bausteine or Bausteine.echt(), t, freigeben=freigeben, trockenlauf=args.trocken,
+                      melden=melden)
         if ende == HALT:
-            melden(f"Angehalten: {lauf.stand()['halt']['satz']}")
-            melden(f"Weiter mit: fortsetzen {lauf.kennung}")
+            satz, *weiter = _halt_saetze(lauf, lauf.stand()["halt"])
+            melden(f"Angehalten: {satz}")
+            for zeile in weiter:
+                melden(zeile)
             return 1
         if ende == HALT_KONZEPT:
             melden(f"Das Konzept ist fertig: {lauf.pfad(KONZEPT_SEITE)}")
-            melden(f"Es lässt sich dort ändern. Weiter mit: fortsetzen {lauf.kennung}")
+            melden(f"Es lässt sich dort ändern. Freigeben und weiter mit: fortsetzen {lauf.kennung}")
+            lauf.aendern(lambda stand: stand.update(konzept_gemeldet=True))
             return 0
         melden(f"Fertig: {lauf.pfad(lauf.stand()['video']['datei'])}")
         melden(f"Bericht: {lauf.pfad(bericht.BERICHT_TEXT)}")
@@ -314,7 +402,7 @@ def _stand(args: argparse.Namespace, melden: Melden) -> int:
     if stand["halt"] is not None:
         melden(f"Angehalten: {stand['halt']['satz']}")
     if stand["gliederung"] is not None:
-        melden(f"Titel: {stand['gliederung']['titel']}")
+        melden(f"Titel: {_sauber(stand['gliederung']['titel'])}")
     for szene in stand["szenen"]:
         melden(f"Szene {szene['nr']}: Text {_ja(szene['text'])}, gebaut {_ja(szene['clip'])}")
     melden(f"Aufrufe: Regie {stand['aufrufe']['regie']}, Prüfer {stand['aufrufe']['pruefer']}")
@@ -369,6 +457,9 @@ def _parser() -> argparse.ArgumentParser:
         fahrt.add_argument("--python-hermes", default=sys.executable, help="Python für den Werkzeug-Server")
         fahrt.add_argument("--paket-ordner", type=Path, help="Ordner mit dem Paket mcp, falls es Hermes fehlt")
         fahrt.add_argument("--mit-kosten", action="store_true", help="nötig für einen Lauf mit Stimme")
+        if name == "fortsetzen":
+            fahrt.add_argument("--deckel-plus", type=int, choices=range(1, PLUS_MAX + 1), metavar=f"1..{PLUS_MAX}",
+                               help="so viele Aufrufe mehr für die Rolle, die den Deckel erreicht hat")
 
     befehle.add_parser("stand", help="zeigen, wo ein Lauf steht").add_argument("kennung")
     urteil = befehle.add_parser("urteil", help="das Wort des Betreibers ins Werkbuch schreiben")
