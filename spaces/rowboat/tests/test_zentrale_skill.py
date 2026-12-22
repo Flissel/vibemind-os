@@ -159,15 +159,17 @@ def test_readme_nennt_die_drei_fristen_und_den_grund():
     assert "170" not in teil
 
 
-def test_readme_nennt_fehlende_anmeldung_des_werkzeug_dienstes():
+def test_readme_nennt_dienstschluessel_des_werkzeug_dienstes():
+    """Früher hielt dieser Test fest, dass der Endpunkt keine eigene Anmeldung hat und der Dienstschlüssel noch fehlt.
+    Seit er gebaut ist: der Endpunkt verlangt ihn; für `pc_browser` bleibt die Bestätigung am PC, und eine
+    15-Minuten-Freigabe gilt für jeden, der den Schlüssel hat."""
     readme = _ohne_umbruch((HEADLESS / "README.md").read_text(encoding="utf-8"))
-    assert ("Der Endpunkt des Werkzeug-Dienstes hat keine eigene Anmeldung; für `pc_browser` ist deshalb die "
-            "Bestätigung am PC die Sperre.") in readme
-    # Schlusswelle F3: der Dienstschlüssel ist Voraussetzung, nicht Empfehlung; die 15-Minuten-Freigabe gilt für alle.
-    assert ("Vor dem Ausrollen der Brücke braucht der Werkzeug-Dienst einen Dienstschlüssel; er ist noch nicht gebaut, "
-            "die Entscheidung des Betreibers steht aus.") in readme
-    assert ("Eine 15-Minuten-Freigabe gilt für jeden Aufrufer des Werkzeug-Dienstes, nicht nur für den Chat, der sie "
+    assert ("Der Endpunkt verlangt den Dienstschlüssel (`Authorization: Bearer …`), außer `GET /health`. Ohne "
+            "Schlüssel nimmt der Dienst keine Aufrufe an (503).") in readme
+    assert "für `pc_browser` bleibt die Bestätigung am PC die Sperre" in readme
+    assert ("Eine 15-Minuten-Freigabe gilt für jeden Aufrufer, der den Schlüssel hat, nicht nur für den Chat, der sie "
             "ausgelöst hat.") in readme
+    assert "keine eigene Anmeldung" not in readme and "noch nicht gebaut" not in readme
     assert "zu empfehlen" not in readme
 
 

@@ -213,14 +213,18 @@ Zeit ohne neue Rückfrage. Es steht in `WERKZEUGE_NUR_CHAT`, nicht in der Liste 
 Kanal-Freigabe: nur der Chat ruft es auf.
 Quelle: `werkzeuge/`, Skill: `skills/zentrale-werkzeuge/`, Eintrag fuer `config/mcp.json`: `mcp-eintrag.json`.
 
-**Der Endpunkt ist ohne Anmeldung.** Das ist vertretbar, weil er nur Loopback bindet (Host-Netz, kein
-`ports:`, nur Prozesse auf der VM erreichen ihn) und nur liest. Wer auf der VM Code ausfuehren kann,
-kann ihn also benutzen, aber weder schreiben noch die Tokens sehen. Bei `pc_browser` kann er ausserdem Seiten im
-Chrome am PC anfragen; geoeffnet wird nur, was der Betreiber am PC bestaetigt oder fuer 15 Minuten erlaubt hat,
-und Klicken und Tippen ist aus. Der Endpunkt des Werkzeug-Dienstes hat keine eigene Anmeldung; für `pc_browser`
-ist deshalb die Bestätigung am PC die Sperre. Vor dem Ausrollen der Brücke braucht der Werkzeug-Dienst einen
-Dienstschlüssel; er ist noch nicht gebaut, die Entscheidung des Betreibers steht aus. Eine 15-Minuten-Freigabe gilt
-für jeden Aufrufer des Werkzeug-Dienstes, nicht nur für den Chat, der sie ausgelöst hat.
+**Der Endpunkt verlangt den Dienstschlüssel (`Authorization: Bearer …`), außer `GET /health`. Ohne Schlüssel nimmt
+der Dienst keine Aufrufe an (503).** Der Schlüssel steht in `werkzeuge.env` (Zeile `WERKZEUGE_ZUGANG`) und in
+Rowboats `config/mcp.json` (Eintrag `vibemind-werkzeuge`, Kopfzeile `Authorization`); eingerichtet wird er mit
+`werkzeuge-dienstschluessel.sh` (s. u. „Dienstschlüssel einrichten"). Ein falscher oder fehlender Schlüssel gibt 401.
+`GET /health` antwortet immer 200 und nennt `"zugang": "gesetzt"` oder `"zugang": "fehlt"`. Der Endpunkt bindet
+weiter nur Loopback (Host-Netz, kein `ports:`) und liest nur; wer den Schlüssel hat, kann ihn benutzen, aber weder
+schreiben noch die Tokens sehen. Bei `pc_browser` kann ein solcher Aufrufer außerdem Seiten im Chrome am PC
+anfragen; geöffnet wird nur, was der Betreiber am PC bestätigt oder für 15 Minuten erlaubt hat, und Klicken und
+Tippen ist aus: für `pc_browser` bleibt die Bestätigung am PC die Sperre. Eine 15-Minuten-Freigabe gilt für jeden
+Aufrufer, der den Schlüssel hat, nicht nur für den Chat, der sie ausgelöst hat.
+Der Schlüssel schützt nur gegen Aufrufer, die ihn nicht kennen. Rowboat darf ihn dem Agenten nicht zeigen; was dafür
+im Rowboat-Kern nötig ist, steht in der Befund-Notiz `docs/superpowers/specs/2026-12-22-werkzeug-dienst-umweg-befund.md`.
 
 - Geheimnisse nur in `werkzeuge.env` (0600, `env_file` mit `required: false`), Kopie aus dem Tresor am PC
   per `rowboat-zugang speichern|abgleichen <gruppe>` / `rowboat-zugang pc-schluessel` (ssh-stdin in
@@ -259,9 +263,32 @@ für jeden Aufrufer des Werkzeug-Dienstes, nicht nur für den Chat, der sie ausg
 
 ```sh
 cd ~/rowboat-headless && docker compose up -d --build rowboat-werkzeuge   # nur mit Betreiber-OK
-curl -s http://127.0.0.1:8150/health                                       # {"status":"ok"}
+curl -s http://127.0.0.1:8150/health                                       # {"status":"ok","zugang":"gesetzt"}
 docker compose logs rowboat-werkzeuge | grep Zugang                        # Ergebnis der Schreibprobe
 ```
+
+### Dienstschlüssel einrichten
+
+Reihenfolge ohne Lücke (jeder Neustart nur mit Ja des Betreibers):
+
+1. Auf dem Rechner der Zentrale `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh` laufen lassen. Das Skript
+   erzeugt den Schlüssel dort (nicht am PC, nicht aus dem Tresor), trägt ihn in `werkzeuge.env` und in
+   `~/rowboat-data/config/mcp.json` ein, gibt ihn nie aus und startet nichts neu. Der alte Dienst und der alte
+   Server stören sich an der Zeile und an der Kopfzeile nicht. Ein zweiter Lauf ändert nichts.
+2. Rowboat-Server neu starten, damit er `mcp.json` liest und die Kopfzeile sendet.
+3. Erst dann den Dienst `rowboat-werkzeuge` mit dem neuen Abbild neu erzeugen; ab da verlangt er den Schlüssel.
+
+```sh
+curl -s http://127.0.0.1:8150/health                                          # "zugang":"gesetzt"
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8150/mcp   # 401 ohne Schlüssel
+```
+
+**Rückweg:** den Dienst `rowboat-werkzeuge` mit dem alten Abbild neu erzeugen. Die Kopfzeile in `mcp.json` und die
+Zeile in `werkzeuge.env` stören den alten Dienst nicht und dürfen bleiben.
+
+**Schlüssel wechseln:** `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh --neu`, dann dieselben zwei Neustarts
+(Schritte 2 und 3); dazwischen scheitern Aufrufe mit 401. Scheitert das Skript, nachdem `werkzeuge.env` schon
+ersetzt ist, sagt es das; dann einfach noch einmal ohne `--neu` laufen lassen, es verwendet den Wert weiter.
 
 ## Aufträge `rowboat-auftraege` (127.0.0.1:8156)
 

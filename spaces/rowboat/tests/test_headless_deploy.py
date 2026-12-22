@@ -378,10 +378,44 @@ def test_dockerignore_haelt_werkzeuge_env_fern():
     assert "werkzeuge.env*" in zeilen and ".werkzeuge.env.neu.*" in zeilen and "werkzeuge/" in zeilen
 
 
-def test_readme_werkzeuge_ohne_anmeldung_nur_lokal():
+def _flach(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _readme_werkzeuge() -> str:
     readme = (HEADLESS / "README.md").read_text(encoding="utf-8")
     assert "## Werkzeuge `rowboat-werkzeuge`" in readme
-    assert "127.0.0.1:8150/mcp" in readme and "ohne Anmeldung" in readme
+    return _flach(readme.split("## Werkzeuge `rowboat-werkzeuge`", 1)[1].split("\n## ", 1)[0])
+
+
+def test_readme_werkzeuge_mit_dienstschluessel_nur_lokal():
+    """Seit dem Dienstschluessel ist der Endpunkt nicht mehr ohne Anmeldung (frueher hielt dieser Test das fest)."""
+    readme = (HEADLESS / "README.md").read_text(encoding="utf-8")
+    teil = _readme_werkzeuge()
+    assert "127.0.0.1:8150/mcp" in teil
+    assert "ohne Anmeldung" not in readme and "keine eigene Anmeldung" not in readme
+    for wort in ("Dienstschlüssel", "`Authorization: Bearer …`", "`GET /health`", "503", "`werkzeuge.env`",
+                 "`config/mcp.json`"):
+        assert wort in teil, wort
+    assert "noch nicht gebaut" not in readme and "Entscheidung des Betreibers steht aus" not in readme
+
+
+def test_readme_dienstschluessel_einrichten_in_der_reihenfolge_ohne_luecke():
+    teil = _readme_werkzeuge()
+    assert "### Dienstschlüssel einrichten" in teil
+    abschnitt = teil.split("### Dienstschlüssel einrichten", 1)[1]
+    schritte = ["1. ", "werkzeuge-dienstschluessel.sh", "2. ", "Rowboat-Server neu starten",
+                "3. ", "`rowboat-werkzeuge` mit dem neuen Abbild neu erzeugen"]
+    orte = [abschnitt.find(s) for s in schritte]
+    assert -1 not in orte and orte == sorted(orte), dict(zip(schritte, orte))
+    for wort in ("Rückweg", "alten Abbild", "`--neu`", "401", "Rechner der Zentrale"):
+        assert wort in abschnitt, wort
+
+
+def test_readme_nennt_die_grenze_des_schluessels():
+    teil = _readme_werkzeuge()
+    assert "Der Schlüssel schützt nur gegen Aufrufer, die ihn nicht kennen." in teil
+    assert "`docs/superpowers/specs/2026-12-22-werkzeug-dienst-umweg-befund.md`" in teil
 
 
 def test_bauen_mkdir_mit_leerzeichen():
