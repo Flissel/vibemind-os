@@ -24,7 +24,7 @@ from spaces.marketing.api.oberflaeche import daten
 from spaces.marketing.api.oberflaeche import werkbank as _werkbank_seite
 from spaces.marketing.api.plan import _mandant as _firma_pruefen
 from spaces.marketing.api.pult import _lesen_einer, lit
-from spaces.marketing.api.werkbank import AN, ART
+from spaces.marketing.api.werkbank import AN, ART, zeilen_lf
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agent/chat")
@@ -359,7 +359,7 @@ def werk(aid: str, firma: str = Query(...), x_agent_key: str | None = Header(Non
         "video_fassung": w.get("video_fassung"),
         "in_arbeit": any(s.get("stand") not in ("fertig", "clip_wartet") for s in roh), "szenen": szenen}})
     # erst nach dem Kuerzen: der Chat darf einen Entwurf nur ersetzen, wenn er ihn ganz kennt
-    entwuerfe = {s.get("nr"): s.get("wunsch_entwurf") for s in roh}
+    entwuerfe = {s.get("nr"): zeilen_lf(s.get("wunsch_entwurf")) for s in roh}
     for s in _zeilen(_dict(aus.get("werk")).get("szenen")):
         s["wunsch_entwurf"] = entwuerfe.get(s["nr"])
     return aus

@@ -3,6 +3,8 @@
 gegen ein Wegwerf-Postgres mit Migration 118 (nur mit MARKETING_TEST_PG_BIN)."""
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -89,11 +91,28 @@ def test_wuensche_ruft_die_eine_datenbankfunktion(db, c):
 
 
 def test_ersetzen_und_leeren_mit_bisher(db, c):
-    """bisher geht ungetrimmt an die Datenbank (sie vergleicht und normt); ein leerer Wunsch mit ersetzen leert."""
+    """bisher geht ungetrimmt an die Datenbank, nur mit LF; ein leerer Wunsch mit ersetzen leert."""
     _antwort(db, {"ok": True, "szenen": [{"nr": 1, "wunsch": None, "vorher": "it's"}]})
     r = _chat(c, "wuensche", {"szenen": [1], "wunsch": "", "ersetzen": True, "bisher": "it's\r\n"})
     assert r.status_code == 200 and r.json()["szenen"][0]["vorher"] == "it's"
-    assert db.sql[-1].endswith("ARRAY[1]::int[], '', TRUE, 'it''s\r\n') AS e")
+    assert db.sql[-1].endswith("ARRAY[1]::int[], '', TRUE, 'it''s\n') AS e")
+
+
+def test_zeilenenden_gehen_als_lf_an_die_datenbank(db, c):
+    """Unter Windows macht der Weg zu psql aus CRLF ein CR CR LF, die Datenbank laese zwei Umbrueche."""
+    _antwort(db, {"ok": True, "szenen": []})
+    assert _chat(c, "wuensche", {"szenen": [1], "wunsch": "A\r\nB\rC\nD", "ersetzen": True,
+                                 "bisher": "E\r\nF\rG\nH"}).status_code == 200
+    assert db.sql[-1].endswith("'A\nB\nC\nD', TRUE, 'E\nF\nG\nH') AS e")
+    _antwort(db, {"ok": True, "szenen": []})                                # die Laenge zaehlt danach
+    assert _chat(c, "wuensche", {"szenen": [1], "wunsch": "x\r\n" * 999 + "xx"}).status_code == 200
+
+
+@pytest.mark.parametrize("body", [{"szenen": [3], "wunsch": "a\x00b"},
+                                  {"szenen": [3], "wunsch": "w", "ersetzen": True, "bisher": "a\x00b"}])
+def test_nullzeichen_422_ohne_schreiben(db, c, body):
+    _antwort(db, {"ok": True, "szenen": []})
+    assert _chat(c, "wuensche", body).status_code == 422 and _geschrieben(db) == []
 
 
 @pytest.mark.parametrize("weg, rest", [("wuensche", {"wunsch": "w"}), ("ton", {})])
@@ -201,6 +220,15 @@ def test_vorgemerkt_gibt_das_json_der_datenbank(db, c):
     assert r.status_code == 404 and r.json()["detail"] == "Der Auftrag hat noch kein Werk"
 
 
+def test_vorgemerkt_nennt_wuensche_mit_lf(db, c):
+    v = {"marke": "m", "gesendet": False, "szenen": [{"nr": 1, "kurz": "K", "wunsch": "A\r\nB", "ton": False},
+                                                     {"nr": 2, "kurz": "K", "wunsch": None, "ton": True}],
+         "alle": [{"nr": 1, "wunsch": "A\r\nB"}, {"nr": 2, "wunsch": None}]}
+    db.antworten = [KOPF_OK, [{"v": v}]]
+    r = c.get(f"{PW}/{AID}/vorgemerkt", params={"mandant": "firma-a"}, headers=PULT).json()
+    assert [s["wunsch"] for s in r["szenen"]] == [s["wunsch"] for s in r["alle"]] == ["A\nB", None]
+
+
 def test_anwenden_mit_marke(db, c):
     db.antworten = [KOPF_OK, GESENDET_NEIN, [{"e": {"ok": True, "szenen": 2}}]]
     r = c.post(f"{PW}/{AID}/vorgemerkt/anwenden", json=JA, headers=PULT)
@@ -231,6 +259,12 @@ def test_anwenden_ohne_marke_oder_von_422(db, c):
     assert db.sql == []
 
 
+def test_anwenden_nullzeichen_in_der_marke_422(db, c):
+    db.antworten = [KOPF_OK, GESENDET_NEIN]
+    r = c.post(f"{PW}/{AID}/vorgemerkt/anwenden", json={**JA, "marke": "a\x00b"}, headers=PULT)
+    assert r.status_code == 422 and _geschrieben(db) == []
+
+
 def test_vorgemerkt_fremde_firma_404(db, c):
     db.antworten = [KOPF_OK, KOPF_OK]
     assert c.get(f"{PW}/{AID}/vorgemerkt", params={"mandant": "firma-b"}, headers=PULT).status_code == 404
@@ -250,20 +284,42 @@ def test_agenten_schluessel_oeffnet_vorgemerkt_nicht(db, c):
 # ─── Dieselben Wege gegen ein echtes Postgres ───────────────────────────
 
 
-@_OHNE_PG
-def test_wege_gegen_wegwerf_postgres(pg, monkeypatch, c):  # noqa: F811
-    """Eintragen, vormerken, lesen, anwenden durch die ganze API; nur _run_psql zeigt auf das Wegwerf-Postgres."""
-    pg.ausfuehren("INSERT INTO marketing.mandanten (id, name, aktiv) VALUES ('firma-a', 'Firma A', true);\n"
-                  + HILFEN_SQL + _werk("w", "chat118", 3)
+@pytest.fixture
+def werk(pg, monkeypatch):  # noqa: F811
+    """Kennung eines eigenen Werks mit drei fertigen Szenen; nur _run_psql zeigt auf das Wegwerf-Postgres. Wie
+    subprocess mit text=True unter Windows macht es aus jedem LF ein CRLF."""
+    pg.ausfuehren("INSERT INTO marketing.mandanten (id, name, aktiv) VALUES ('firma-a', 'Firma A', true) "
+                  "ON CONFLICT DO NOTHING;\n"
+                  + HILFEN_SQL + _werk("w", f"chat118-{uuid.uuid4()}", 3)          # Tagesgrenze je Laden
                   + f"UPDATE auftrag.auftraege SET mandant = 'firma-a' WHERE id = {_a('w')};\n"
                     f"UPDATE marketing.video_werke SET mandant = 'firma-a' WHERE auftrag = {_a('w')};")
     monkeypatch.setattr(_db, "_run_psql", lambda sql, container, streng=False: pg.ausfuehren(
-        "\\pset tuples_only on\n\\pset format unaligned\n" + sql + ";"))
+        "\\pset tuples_only on\n\\pset format unaligned\n" + sql.replace("\n", "\r\n") + ";"))
     monkeypatch.setenv("MARKETING_PULT_KEY", "pult-k")
     monkeypatch.setenv("MARKETING_AGENT_KEY", "agent-k")
     monkeypatch.setattr(server, "API_KEY", "")
-    aid = _db.query_one("SELECT id FROM auftrag.auftraege WHERE mandant = 'firma-a'", streng=True)["id"]
-    pfad = f"{PW}/{aid}/vorgemerkt"
+    return _db.query_one("SELECT id FROM auftrag.auftraege WHERE mandant = 'firma-a' ORDER BY angelegt DESC LIMIT 1",
+                         streng=True)["id"]
+
+
+@_OHNE_PG
+@pytest.mark.parametrize("getippt", ["A\nB", "A\r\nB"])
+def test_gelesener_mehrzeiliger_entwurf_gilt_als_bisher(werk, c, getippt):
+    """Auf der Seite gespeichert, im Chat gelesen, woertlich als bisher zurueck: das ist der gespeicherte Text."""
+    r = c.post(f"{PW}/{werk}/szene/1/wunsch-entwurf", json={**JA, "text": getippt}, headers=PULT)
+    assert r.status_code == 200
+    gelesen = c.get(f"{CHAT}/{werk}", params={"firma": "firma-a"}, headers=AGENT).json()["werk"]["szenen"][0]
+    vorgemerkt = c.get(f"{PW}/{werk}/vorgemerkt", params={"mandant": "firma-a"}, headers=PULT).json()
+    bisher = gelesen["wunsch_entwurf"]
+    r = _chat(c, "wuensche", {"szenen": [1], "wunsch": "C\r\nD", "ersetzen": True, "bisher": bisher}, aid=werk)
+    assert r.json() == {"ok": True, "szenen": [{"nr": 1, "wunsch": "C\nD", "vorher": bisher}]}
+    assert vorgemerkt["szenen"][0]["wunsch"] == vorgemerkt["alle"][0]["wunsch"] == bisher
+
+
+@_OHNE_PG
+def test_wege_gegen_wegwerf_postgres(werk, pg, c):  # noqa: F811
+    """Eintragen, vormerken, lesen, anwenden durch die ganze API."""
+    aid, pfad = werk, f"{PW}/{werk}/vorgemerkt"
 
     def ruf(weg, body):
         return _chat(c, weg, body, aid=aid)
@@ -290,8 +346,8 @@ def test_wege_gegen_wegwerf_postgres(pg, monkeypatch, c):  # noqa: F811
     assert ja(alt["marke"]) == {"ok": False, "grund": "geaendert"} and lesen() == neu
     assert ja(neu["marke"]) == {"ok": True, "szenen": 2}
     assert ja(neu["marke"]) == {"ok": False, "grund": "leer"}
-    werk = c.get(f"{CHAT}/{aid}", params={"firma": "firma-a"}, headers=AGENT).json()["werk"]
-    assert [s["stand"] for s in werk["szenen"]] == ["geplant", "fertig", "text_ok"] and werk["in_arbeit"] is True
+    danach = c.get(f"{CHAT}/{aid}", params={"firma": "firma-a"}, headers=AGENT).json()["werk"]
+    assert [s["stand"] for s in danach["szenen"]] == ["geplant", "fertig", "text_ok"] and danach["in_arbeit"] is True
     pg.ausfuehren("UPDATE auftrag.auftraege SET stand = 'abgebrochen' WHERE mandant = 'firma-a';")
     r = ruf("wuensche", WUNSCH)
     assert r.status_code == 409 and r.json()["detail"] == werkbank.BEENDET_SATZ

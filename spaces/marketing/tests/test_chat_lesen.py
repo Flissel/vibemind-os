@@ -492,7 +492,7 @@ def test_werk_mit_vorgemerktem_und_stand_des_videos(umg):
     antwort["gesendet"] = True
     antwort["werk"]["video_fassung"] = 4
     eins, zwei = antwort["werk"]["szenen"]
-    eins.update(wunsch_entwurf="Kürzer\nDirekter", fassung=3, ton_vorgemerkt=False)
+    eins.update(wunsch_entwurf="Kürzer\r\nDirekter", fassung=3, ton_vorgemerkt=False)
     zwei.update(wunsch_entwurf=None, fassung=1, ton_vorgemerkt=True)
     w = _get(c, f"/werkbank/{A_WERK}").json()["werk"]
     assert [(s["wunsch_entwurf"], s["fassung"], s["ton_vorgemerkt"]) for s in w["szenen"]] == [

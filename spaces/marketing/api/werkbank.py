@@ -1565,6 +1565,12 @@ def _ja_nein(wert: object, feld: str) -> bool:
     return wert is True
 
 
+def zeilen_lf(wert: object) -> object:
+    """Zeilenenden als LF, wie Migration 118 sie vergleicht; was kein Text ist, bleibt. Vor `lit` noetig: Unter Windows
+    macht der Weg zu psql aus CRLF ein CR CR LF, und die Datenbank laese zwei Umbrueche."""
+    return wert.replace("\r\n", "\n").replace("\r", "\n") if isinstance(wert, str) else wert
+
+
 def _vormerken(aid: str, mandant: str, aufruf: Callable[[], str]) -> dict:
     """Eine Funktion aus 118 rufen; ihre Ablehnung (grund) wird zum Satz."""
     _pult_werk(aid, mandant)
@@ -1588,7 +1594,7 @@ def wuensche_eintragen(aid: str, mandant: str, szenen: object, wunsch: object, e
     """Wunsch-Entwurf fuer mehrere Szenen, alle oder keine; loest nichts aus. Ohne `ersetzen` kommt er als neue Zeile
     dazu, mit `ersetzen` nur, wenn `bisher` der gespeicherte Text ist (leerer Wunsch leert dann). `aid` ist eine
     gepruefte Kennung."""
-    nrs = _szenen_sql(szenen)
+    nrs, wunsch, bisher = _szenen_sql(szenen), zeilen_lf(wunsch), zeilen_lf(bisher)
     # wie pult_wunsch_entwurf: leer ist erlaubt (die Datenbank entscheidet), fehlend oder kein Text nicht
     neu = _text(wunsch, "wunsch", WUNSCH_MAX, pflicht=not isinstance(wunsch, str)) or ""
     weg = _ja_nein(ersetzen, "ersetzen")
@@ -1614,7 +1620,10 @@ def pult_vorgemerkt(aid: str, mandant: str = Query(...), x_pult_key: str | None 
     zeile = _lesen_einer(lambda: f"SELECT marketing.video_vorgemerkt({lit(a)}::uuid) AS v")
     if not zeile or not zeile.get("v"):
         raise HTTPException(404, "Der Auftrag hat noch kein Werk")
-    return zeile["v"]
+    v = zeile["v"]
+    for s in [*(v.get("szenen") or []), *(v.get("alle") or [])]:
+        s["wunsch"] = zeilen_lf(s.get("wunsch"))
+    return v
 
 
 @pult_router.post("/{aid}/vorgemerkt/anwenden")
