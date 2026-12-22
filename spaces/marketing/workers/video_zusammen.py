@@ -7,8 +7,9 @@ das wird vorher mit `pruefen` kontrolliert. ffmpeg-Ausgaben gehen in Dateien, ni
 Prozessbaum ueber die PID (Hilfen aus `video_rendern`). Texte an den Betreiber sind kurze deutsche Saetze ohne Pfade,
 Sprechtexte oder Ausnahmetexte.
 
-Hochformat (22.12.2026): Dort werden die Clips mit einer weichen Szenenblende neu kodiert verbunden
-(`blende_argumente`); nur das Bild blendet, der Ton wird aneinandergehaengt, damit die Atempause still bleibt."""
+Hochformat im Takt (22.12.2026): Clips mit der Kennung des Takts (`video_rendern.TAKT_KENNUNG`) werden mit einer
+weichen Szenenblende neu kodiert verbunden (`blende_argumente`); nur das Bild blendet, der Ton wird aneinandergehaengt,
+damit die Atempause still bleibt. Hochkante Clips ohne Kennung werden verbunden wie quer."""
 from __future__ import annotations
 
 import json
@@ -225,18 +226,22 @@ def _lautheit_lesen(protokoll: Path) -> dict:
 
 
 def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zeitlimit_s: float = 1800) -> None:
-    """Clips (in Reihenfolge) ohne Neukodierung verbinden, dann auf -14 LUFS bringen (Bild kopiert). Vorher wird
-    geprueft, dass alle Clips dieselben Masse, 30 fps und Ton haben; sonst `ZusammenFehler` mit der Szenennummer.
-    Die Masse bestimmt der erste Clip, wenn sie einem Format aus video_slides.MASSE entsprechen (quer 1920x1080,
-    hoch 1080x1920); sonst gilt 1920x1080.
+    """Clips (in Reihenfolge) verbinden, dann auf -14 LUFS bringen (Bild kopiert). Vorher wird geprueft, dass alle
+    Clips dieselben Masse, 30 fps und Ton haben; sonst `ZusammenFehler` mit der Szenennummer. Die Masse bestimmt der
+    erste Clip, wenn sie einem Format aus video_slides.MASSE entsprechen (quer 1920x1080, hoch 1080x1920); sonst gilt
+    1920x1080. Verbunden wird ohne Neukodierung (concat mit Stream-Kopie).
 
-    Im Hochformat werden die Clips stattdessen mit Szenenblende neu kodiert verbunden (`blende_argumente`); dort
-    bekommt ein Clip ohne Tonspur Stille, und jeder Clip muss mindestens BLENDE_MIN_CLIP_S lang sein."""
+    Hochkante Clips, die im Takt gebaut sind (Kennung in der Datei, `pruefen` liefert `takt`), werden stattdessen mit
+    Szenenblende neu kodiert verbunden (`blende_argumente`), weil nur sie Vorlauf und Nachlauf haben; dort bekommt
+    ein Clip ohne Tonspur Stille, und jeder Clip muss mindestens BLENDE_MIN_CLIP_S lang sein. Traegt kein Clip die
+    Kennung, wird auch hochkant wie oben verbunden; tragen sie nur manche, `ZusammenFehler` mit der ersten Szene, die
+    vom ersten Clip abweicht."""
     clips, ziel = [Path(c) for c in clips], Path(ziel)
     if not clips:
         raise ZusammenFehler("Es gibt keine Clips zum Zusammenfügen.")
     erwartet: tuple[int, int] | None = None
     hoch = False
+    takt: bool | None = None
     dauern: list[float] = []
     ton: list[bool] = []
     for i, clip in enumerate(clips, 1):
@@ -255,9 +260,16 @@ def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zei
             raise ZusammenFehler(f"{was} hat {p['breite']}x{p['hoehe']} statt {erwartet[0]}x{erwartet[1]}.")
         if p["fps"] != 30:
             raise ZusammenFehler(f"{was} hat {p['fps']} statt 30 Bilder pro Sekunde.")
-        if not p["ton"] and not hoch:
+        # die Kennung zaehlt nur hochkant; quer wird immer per Stream-Kopie verbunden
+        im_takt = hoch and bool(p.get("takt"))
+        if takt is None:
+            takt = im_takt
+        elif im_takt != takt:
+            art = "im Takt gebaut, die Szenen davor nicht" if im_takt else "nicht im Takt gebaut, die davor schon"
+            raise ZusammenFehler(f"{was} ist {art}; bitte die Szene neu erzeugen.")
+        if not p["ton"] and not takt:
             raise ZusammenFehler(f"{was} hat keinen Ton.")
-        if hoch and p["dauer_s"] < BLENDE_MIN_CLIP_S:
+        if takt and p["dauer_s"] < BLENDE_MIN_CLIP_S:
             raise ZusammenFehler(f"{was} ist mit {p['dauer_s']:.2f} s zu kurz für die Szenenblende.")
         dauern.append(p["dauer_s"])
         ton.append(bool(p["ton"]))
@@ -266,7 +278,7 @@ def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zei
     roh = ziel.with_name(ziel.stem + ".roh.mp4")
     protokoll = ziel.with_name(ziel.stem + ".lautheit.log")
     try:
-        if hoch:
+        if takt:
             _ffmpeg(blende_argumente(clips, dauern, roh, ton), zeitlimit_s, "Das Verbinden der Clips")
         else:
             liste.write_text("\n".join(_liste_zeile(c) for c in clips) + "\n", encoding="utf-8")

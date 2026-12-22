@@ -43,16 +43,26 @@ def render_argumente(komposition: Path, ziel: Path) -> list[str]:
             "--composition", str(komposition), "--output", str(ziel), "--fps", str(FPS)]
 
 
-def normal_argumente(quelle: Path, ziel: Path, ton: Path | None = None, format: str = "quer") -> list[str]:
-    """Einheitsformat eines Clips; die Masse aus video_slides.MASSE (hoch 1080x1920, jeder andere Wert 1920x1080)."""
+# Kennung eines Clips, der im Takt gebaut ist (22.12.2026): Metadaten-Feld TAKT_FELD der Datei mit dem Wert
+# TAKT_KENNUNG. Nur solche Clips haben Vorlauf und Nachlauf; video_zusammen blendet nur sie (pruefen liest das Feld).
+TAKT_FELD = "comment"
+TAKT_KENNUNG = "werkbank-takt"
+
+
+def normal_argumente(quelle: Path, ziel: Path, ton: Path | None = None, format: str = "quer",
+                     takt: bool = False) -> list[str]:
+    """Einheitsformat eines Clips; die Masse aus video_slides.MASSE (hoch 1080x1920, jeder andere Wert 1920x1080).
+    Mit `takt` traegt die Datei die Kennung TAKT_KENNUNG; ohne bleiben die Argumente wie zuvor."""
     breite, hoehe = video_slides.MASSE["hoch" if format == "hoch" else "quer"]
     a = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(quelle)]
     if ton is not None:
         a += ["-i", str(ton), "-map", "0:v:0", "-map", "1:a:0", "-shortest"]
     a += ["-vf", f"scale={breite}:{hoehe},setsar=1", "-r", str(FPS),
           "-c:v", "libx264", "-pix_fmt", "yuv420p",
-          "-c:a", "aac", "-ar", "48000", "-ac", "2",
-          "-movflags", "+faststart", str(ziel)]
+          "-c:a", "aac", "-ar", "48000", "-ac", "2"]
+    if takt:
+        a += ["-metadata", f"{TAKT_FELD}={TAKT_KENNUNG}"]
+    a += ["-movflags", "+faststart", str(ziel)]
     return a
 
 
@@ -141,10 +151,11 @@ def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s:
 
 
 def pruefen(pfad: Path) -> dict:
-    """ffprobe: {breite, hoehe, fps, dauer_s, ton}."""
+    """ffprobe: {breite, hoehe, fps, dauer_s, ton, takt}; `takt` sagt, ob die Datei die Kennung TAKT_KENNUNG traegt."""
     try:
         r = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:format=duration",
+            ["ffprobe", "-v", "error", "-show_entries",
+             f"stream=codec_type,width,height,r_frame_rate:format=duration:format_tags={TAKT_FELD}",
              "-of", "json", str(pfad)], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         daten = json.loads(r.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError) as e:
@@ -156,9 +167,11 @@ def pruefen(pfad: Path) -> dict:
         raise RenderFehler("Video ohne Bildspur.")
     zaehler, _, nenner = str(video.get("r_frame_rate", "0/1")).partition("/")
     fps = round(float(zaehler) / float(nenner or 1)) if float(nenner or 1) else 0
+    marken = daten.get("format", {}).get("tags") or {}
     return {"breite": int(video["width"]), "hoehe": int(video["height"]), "fps": fps,
             "dauer_s": float(daten.get("format", {}).get("duration", 0)),
-            "ton": any(s.get("codec_type") == "audio" for s in daten["streams"])}
+            "ton": any(s.get("codec_type") == "audio" for s in daten["streams"]),
+            "takt": isinstance(marken, dict) and marken.get(TAKT_FELD) == TAKT_KENNUNG}
 
 
 DAUER_TOLERANZ_S = 0.5
@@ -215,7 +228,8 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
 
     Takt (22.12.2026): hochkant und mit `gesprochen.takt` prueft der Bildplan `ab_wort` gegen die Wortzahl je Satz,
     der Zeitplan schneidet am Wortanfang (zeitplan(takt=True)), die Komposition bekommt die Saetze (Untertitel und
-    Einblendungen), und neben der HTML-Datei liegt `ablauf.json` (`ablauf`), an der P3 misst. Fehlen dabei einem Satz
+    Einblendungen), neben der HTML-Datei liegt `ablauf.json` (`ablauf`), an der P3 misst, und der fertige Clip traegt
+    die Kennung TAKT_KENNUNG (fuer die Szenenblende in video_zusammen). Fehlen dabei einem Satz
     die Wort-Zeiten (`video_slides.im_takt`), bricht die Szene vor jeder Datei mit `RenderFehler` ab. Ohne Takt bleibt
     jeder Aufruf wie zuvor und es entsteht keine `ablauf.json`; eine alte im Ordner wird immer zuerst entfernt.
     """
@@ -317,7 +331,9 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             komposition, roh = spiegel / "index.html", spiegel / "roh.mp4"
         rendern(komposition, roh)
         ziel.parent.mkdir(parents=True, exist_ok=True)
-        args = normal_argumente(roh.resolve(), ziel.resolve(), (komposition.parent / "ton.wav").resolve(), format)
+        # im Takt traegt der Clip die Kennung: nur dann blendet video_zusammen und schneidet Vorlauf und Nachlauf
+        args = normal_argumente(roh.resolve(), ziel.resolve(), (komposition.parent / "ton.wav").resolve(), format,
+                                takt=takt)
         if _lauf(args, 600, None, env) != 0 or not ziel.exists():
             raise RenderFehler("Der Clip liess sich nicht normalisieren.")
     finally:

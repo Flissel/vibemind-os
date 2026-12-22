@@ -186,6 +186,28 @@ def test_ablauf_und_html_tragen_dieselbe_groesse_aus_der_schrift_der_marke(monke
     assert [x["text"] for x in a["bloecke"]] == [" ".join(b.zeilen) for b in gefangen]
 
 
+def test_normal_argumente_schreiben_die_kennung_nur_im_takt():
+    """Schlusswelle B: der Clip sagt selbst, dass er im Takt gebaut ist; ohne Takt bleiben die Argumente gleich."""
+    a, z, t = Path("a.mp4"), Path("b.mp4"), Path("ton.wav")
+    mit = video_rendern.normal_argumente(a, z, t, "hoch", takt=True)
+    ohne = video_rendern.normal_argumente(a, z, t, "hoch")
+    assert ohne == video_rendern.normal_argumente(a, z, t, "hoch", takt=False)
+    i = mit.index("-metadata")
+    assert mit[i + 1] == f"{video_rendern.TAKT_FELD}={video_rendern.TAKT_KENNUNG}"
+    assert mit[:i] + mit[i + 2:] == ohne and mit[-1] == str(z)
+    assert "-metadata" not in video_rendern.normal_argumente(a, z, t)
+
+
+@pytest.mark.parametrize("stimme, bild, kennung", [("gesprochen_takt", BILD, True), ("gesprochen_alt", BILD_ALT, False)])
+def test_szene_rendern_normalisiert_im_takt_mit_kennung(request, monkeypatch, tmp_path, bilder, stimme, bild, kennung):
+    laeufe = []
+    monkeypatch.setattr(video_rendern, "_lauf",
+                        lambda args, *a, **k: (laeufe.append(list(args)), Path(args[-1]).write_bytes(b"x"), 0)[2])
+    video_rendern.szene_rendern({"format": "hoch", "bild": bild}, request.getfixturevalue(stimme), {}, tmp_path / "s",
+                                tmp_path / "s" / "c.mp4")
+    assert ("-metadata" in laeufe[-1]) is kennung and laeufe[-1][-1].endswith("c.mp4")
+
+
 def test_alte_ablauf_datei_geht_auf_dem_weg_ohne_takt(tmp_path, gesprochen_alt, bilder):
     (tmp_path / "s").mkdir()
     (tmp_path / "s" / "ablauf.json").write_text("{}", encoding="utf-8")

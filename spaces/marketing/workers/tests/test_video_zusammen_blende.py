@@ -12,23 +12,23 @@ import pytest
 
 from spaces.marketing.workers import video_pruefgroessen as vp
 from spaces.marketing.workers import video_zusammen as vz
-from spaces.marketing.workers.video_rendern import pruefen
+from spaces.marketing.workers.video_rendern import normal_argumente, pruefen
 
 GEMESSEN = {"input_i": "-23.40", "input_tp": "-4.10", "input_lra": "5.60", "input_thresh": "-33.90",
             "target_offset": "0.20"}
 _NR = re.compile(r"-s(\d{2,3})-f\d+\.mp4$")
 
 
-def _ffmpeg_mitschneiden(monkeypatch, masse, dauern, ohne_ton=()):
-    """Ersetzt `pruefen` (Masse, 30 fps, Ton ausser fuer die Szenen in `ohne_ton`, Dauer je Szene) und `_ffmpeg`
-    (merkt die Argumente, schreibt fuer den Messlauf ein Protokoll mit gueltigen Lautheitswerten und sonst die
-    Zieldatei). Liefert die Liste der Laeufe."""
+def _ffmpeg_mitschneiden(monkeypatch, masse, dauern, ohne_ton=(), ohne_takt=()):
+    """Ersetzt `pruefen` (Masse, 30 fps, Ton ausser fuer die Szenen in `ohne_ton`, Dauer je Szene, die Kennung des
+    Takts ausser fuer die Szenen in `ohne_takt`) und `_ffmpeg` (merkt die Argumente, schreibt fuer den Messlauf ein
+    Protokoll mit gueltigen Lautheitswerten und sonst die Zieldatei). Liefert die Liste der Laeufe."""
     laeufe = []
 
     def pruefen_(p):
         nr = int(_NR.search(Path(p).name).group(1))
         return {"breite": masse[0], "hoehe": masse[1], "fps": 30, "dauer_s": dauern[nr - 1],
-                "ton": nr not in ohne_ton}
+                "ton": nr not in ohne_ton, "takt": nr not in ohne_takt}
 
     def ffmpeg_(args, zeitlimit_s, schritt, protokoll=None):
         laeufe.append(list(args))
@@ -106,6 +106,34 @@ def test_quer_clip_ohne_tonspur_bleibt_ein_fehler(tmp_path, monkeypatch):
     assert e.value.grund == "Szene 2 hat keinen Ton." and laeufe == []
 
 
+def test_hoch_ohne_kennung_verbindet_wie_auf_der_basis(tmp_path, monkeypatch):
+    """Schlusswelle B: hochkante Clips ohne Kennung des Takts (vor der Aenderung gerendert, anderer Aufrufer) werden
+    wie auf der Basis per concat ohne Neukodierung verbunden: kein Vorlauf faellt weg, kein Satzende."""
+    hoch = _ffmpeg_mitschneiden(monkeypatch, masse=(1080, 1920), dauern=[5.0, 6.0, 4.0], ohne_takt={1, 2, 3})
+    vz.zusammenfuegen([tmp_path / f"wb-x-s0{i}-f0.mp4" for i in (1, 2, 3)], tmp_path / "v.mp4")
+    quer = _ffmpeg_mitschneiden(monkeypatch, masse=(1920, 1080), dauern=[5.0, 6.0, 4.0], ohne_takt={1, 2, 3})
+    vz.zusammenfuegen([tmp_path / f"wb-x-s0{i}-f0.mp4" for i in (1, 2, 3)], tmp_path / "v.mp4")
+    assert hoch[0] == quer[0] and "concat" in hoch[0] and "copy" in hoch[0]
+    assert "xfade" not in " ".join(hoch[0]) and "-filter_complex" not in hoch[0]
+    assert [len(x) for x in (hoch, quer)] == [3, 3]
+
+
+def test_hoch_ohne_kennung_braucht_ton_wie_auf_der_basis(tmp_path, monkeypatch):
+    laeufe = _ffmpeg_mitschneiden(monkeypatch, masse=(1080, 1920), dauern=[5.0, 6.0], ohne_ton={2},
+                                  ohne_takt={1, 2})
+    with pytest.raises(vz.ZusammenFehler) as e:
+        vz.zusammenfuegen([tmp_path / "wb-x-s01-f0.mp4", tmp_path / "wb-x-s02-f0.mp4"], tmp_path / "v.mp4")
+    assert e.value.grund == "Szene 2 hat keinen Ton." and laeufe == []
+
+
+@pytest.mark.parametrize("ohne_takt, szene", [({3}, "Szene 3"), ({1}, "Szene 2"), ({2, 3}, "Szene 2")])
+def test_gemischtes_werk_nennt_die_erste_abweichende_szene(tmp_path, monkeypatch, ohne_takt, szene):
+    laeufe = _ffmpeg_mitschneiden(monkeypatch, masse=(1080, 1920), dauern=[5.0, 6.0, 4.0], ohne_takt=ohne_takt)
+    with pytest.raises(vz.ZusammenFehler) as e:
+        vz.zusammenfuegen([tmp_path / f"wb-x-s0{i}-f0.mp4" for i in (1, 2, 3)], tmp_path / "v.mp4")
+    assert e.value.grund.startswith(szene + " ") and "Takt" in e.value.grund and laeufe == []
+
+
 def test_blende_argumente_setzt_gleiche_stromwerte_und_ausgabe(tmp_path):
     a = vz.blende_argumente([tmp_path / "a.mp4", tmp_path / "b.mp4"], [5.0, 6.0], tmp_path / "z.mp4")
     graph = _graph(a)
@@ -149,10 +177,24 @@ def _stromdauern(video: Path) -> dict:
     return {s["codec_type"]: float(s["duration"]) for s in json.loads(r.stdout)["streams"]}
 
 
+def _im_takt_normalisiert(roh: Path, ziel: Path) -> Path:
+    """Der Weg von szene_rendern im Takt: normal_argumente mit takt=True schreibt die Kennung in die Datei."""
+    subprocess.run(normal_argumente(roh, ziel, format="hoch", takt=True), stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=120)
+    return ziel
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg fehlt")
 def test_hoch_echter_lauf_dauer_und_stille_an_der_naht(tmp_path):
     # zwei erzeugte Farbclips 1080x1920 von 2,133 s: 0,30 s Stille, 1,4 s Ton 220 Hz, 0,433 s Stille
-    a, b = _farbclip(tmp_path / "wb-x-s01-f0.mp4", "red"), _farbclip(tmp_path / "wb-x-s02-f0.mp4", "blue")
+    a, b = _farbclip(tmp_path / "a.roh.mp4", "red"), _farbclip(tmp_path / "b.roh.mp4", "blue")
+    assert pruefen(a)["takt"] is False                                  # ohne Kennung: kein Takt-Clip
+    # Schlusswelle B: die Kennung ueberlebt den echten ffmpeg-Weg (geschrieben beim Normalisieren, gelesen von pruefen)
+    a = _im_takt_normalisiert(a, tmp_path / "wb-x-s01-f0.mp4")
+    b = _im_takt_normalisiert(b, tmp_path / "wb-x-s02-f0.mp4")
+    assert pruefen(a)["takt"] is True and pruefen(b)["takt"] is True
+    for roh in tmp_path.glob("*.roh.mp4"):
+        roh.unlink()
     vz.zusammenfuegen([a, b], tmp_path / "v.mp4")
     assert abs(pruefen(tmp_path / "v.mp4")["dauer_s"] - (2.133 - 0.3 + 2.133 - 0.333)) < 0.08
     daten, rate = vp.wav_lesen(_ton_aus(tmp_path / "v.mp4"))

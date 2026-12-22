@@ -33,7 +33,8 @@ STILLE_MIN_S = 0.10            # Stille am Wortanfang, die einrastet; Muster: ab
 FPS = 30                       # Bilder je Sekunde; Muster: abgenommenes Probe-Reel vom 22.12.2026
 SZENENBLENDE_BILDER = 10       # Blende zwischen zwei Szenen; Muster: abgenommenes Probe-Reel vom 22.12.2026
 # Vorlauf in Laenge der Atempause, Nachlauf in Laenge der Szenenblende: Das Verbinden schneidet genau den Nachlauf ab,
-# der reine Stille ist, und zwischen zwei Szenen bleibt dieselbe Luft wie zwischen zwei Saetzen (0,40 s, wie im Muster).
+# der reine Stille ist, und zwischen zwei Szenen bleibt fast dieselbe Luft wie zwischen zwei Saetzen: 0,40 s wie im
+# Muster plus der Rest des Aufrundens der Szene auf ganze Bilder, also 0,40 bis 0,433 s.
 VORLAUF_S = ATEMPAUSE_S
 NACHLAUF_S = SZENENBLENDE_BILDER / FPS
 ENDHALT_S = 1.0                # Halt nach der letzten Szene; Muster: abgenommenes Probe-Reel vom 22.12.2026, rund 1 s
