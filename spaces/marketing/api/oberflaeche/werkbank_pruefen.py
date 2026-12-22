@@ -114,7 +114,10 @@ TEXTE = {
         "e_geaendert": "Diese Szene hat sich inzwischen geändert. Sieh sie dir noch einmal an.",
         "e_nicht_gesendet": "Nicht sicher angekommen: Die Verbindung ist abgebrochen.",
         "e_nicht_uebernommen": "Nicht übernommen: Ein eigener Text zählt erst mit „Verbessern“.",
-        "e_wunsch": "Dein Wunsch", "e_text": "Dein Text",
+        "e_ungesehen": "In Szene {nr} ist inzwischen ein anderer Wunsch gespeichert. Sieh ihn dir an und drück dann "
+                       "noch einmal „Verbessern“.",
+        "e_zurueckgehalten": "Noch nicht gespeichert.",
+        "e_wunsch": "Dein Wunsch", "e_text": "Dein Text", "e_neu": "Gespeicherter Wunsch",
         # Nur Ton neu (15.12.)
         "ton_neu": "Nur Ton neu",
         "ton_neu_satz": "Spricht den Text dieser Szene neu, ohne ihn zu ändern. Das ist ein bezahlter "
@@ -206,7 +209,9 @@ TEXTE = {
         "e_geaendert": "This scene has changed in the meantime. Please look at it again.",
         "e_nicht_gesendet": "May not have arrived: the connection was interrupted.",
         "e_nicht_uebernommen": "Not taken over: your own text only counts with “Improve”.",
-        "e_wunsch": "Your wish", "e_text": "Your text",
+        "e_ungesehen": "Scene {nr} now has a different saved wish. Have a look and then press “Improve” again.",
+        "e_zurueckgehalten": "Not saved yet.",
+        "e_wunsch": "Your wish", "e_text": "Your text", "e_neu": "Saved wish",
         "ton_neu": "Voice only, again",
         "ton_neu_satz": "Speaks the text of this scene again without changing it. This is a paid ElevenLabs call.",
         "m_ton_neu": "The scene is being voiced again.",
@@ -1006,6 +1011,9 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     if zeile or werk:      # bekanntes Video (aid ist per _AID eine UUID): Bereich, Video und, falls da, sein Titel
         chat_titel = _chat_titel(eigen)
         k.chat = {"bereich": "werkbank", "werk": str(uuid.UUID(aid)), **({"titel": chat_titel} if chat_titel else {})}
+        if offen:
+            from spaces.marketing.api.oberflaeche import werkbank_karte   # im Rumpf: das Modul bindet dieses hier ein
+            k.chat_karte = werkbank_karte.karte_html(k, aid)
     meldung = meldung_text(k)
     bei = _meldung_szene(k, szenen) if meldung else None
 

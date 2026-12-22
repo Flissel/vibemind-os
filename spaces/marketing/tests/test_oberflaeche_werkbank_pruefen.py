@@ -500,7 +500,7 @@ def test_verbessern_ohne_schalter_und_reihenfolge(c, a):
         "werk_wunsch_entwurf", "werk_wunsch_entwurf", "werk_text_selbst", "werk_verbessern"]
     assert a.von("werk_wunsch_entwurf") == [("alpha", AID, 1, "ruhiger"), ("alpha", AID, 4, "mit Quelle")]
     assert a.von("werk_text_selbst") == [("alpha", AID, 3, "Neu drei.", 4)]
-    assert a.von("werk_verbessern") == [("alpha", AID)]
+    assert a.von("werk_verbessern") == [("alpha", AID, {1: "ruhiger", 2: "kürzer", 3: "", 4: "mit Quelle"})]
     t = _get(c, r.headers["location"]).text
     assert '<p class="erfolg">3 Szenen werden neu gebaut.</p>' in t        # neutral: auch eigene Texte zaehlen
     assert "1 Szene wird neu gebaut." in _get(c, f"{werkbank.SEITE}/{AID}?m=verbessern&n=1").text
@@ -508,7 +508,7 @@ def test_verbessern_ohne_schalter_und_reihenfolge(c, a):
     assert "1 scene will be rebuilt." in c.get(f"{werkbank.SEITE}/{AID}?m=verbessern&n=1", headers=EN).text
     a.aufrufe.clear()
     a.verbessert = 0
-    r = _post(c, VERBESSERN, {})
+    r = _post(c, VERBESSERN, _marken(a))
     assert r.status_code == 303 and r.headers["location"].endswith("?m=verbessern&n=0")
     assert a.schreibend() == {"werk_verbessern"}
     t = _get(c, r.headers["location"]).text
@@ -538,7 +538,8 @@ def test_verbessern_teilfehler_zeigt_kopierfelder(c, a):
     a.fehler["werk_text_selbst"] = daten.DatenFehler("abgelehnt", "Der Text kann gerade nicht geändert werden")
     werte = {**_marken(a), "w-1": "<b>ruhiger</b>", "t-3": "Mein <i>drei</i>."}
     r = _post(c, VERBESSERN, werte)
-    assert r.status_code == 409 and a.von("werk_verbessern") == [("alpha", AID)]
+    assert r.status_code == 409
+    assert a.von("werk_verbessern") == [("alpha", AID, {1: "<b>ruhiger</b>", 2: "kürzer", 3: "", 4: ""})]
     t = r.text
     assert "<h1>Nicht alles ist durchgegangen</h1>" in t and "<p>1 Szene wird neu gebaut.</p>" in t
     assert "<h2>Szene 3</h2>" in t and "<h2>Szene 1</h2>" not in t and "Inzwischen anders entschieden" in t

@@ -528,6 +528,8 @@ class Kontext:
     # laufende Einrichtung einer neuen Marke (nur die Markenseite). Die Leiste haengt seite an (assistent.leiste_fuer).
     chat: dict | None = None
     chat_einrichtung: str | None = None
+    # Pruefseite (22.12.): fertiges HTML ueber dem Chatfenster (werkbank_karte.karte_html); leer = keine Karte
+    chat_karte: str = ""
 
     def t(self, texte: dict, schluessel: str, **werte) -> str:
         return _sprache.text(texte, self.sprache, schluessel, **werte)
@@ -1357,6 +1359,25 @@ section.merkzettel .editor textarea { min-height: 4.5rem; }
 .mit-chat.zu .chat-merkzettel { display: none; }
 @media (min-width: 1101px) {
   .mit-chat .chat-leiste:has(> .chat-merkzettel) .vm-chat { height: calc(100vh - 2rem - 2.2rem - 6px - 1.5rem - 6px); }
+}
+/* Karte "Vorgemerkt" (Pruefseite) zwischen Klappe und Chatfenster. Sie ist hoechstens 40vh hoch und rollt in sich.
+   Solange sie zu sehen ist, hat ab 1101 px die Leiste die feste Hoehe, und das Fenster nimmt, was die Karte laesst. */
+.chat-karte { flex: none; max-height: 40vh; overflow-y: auto; padding: 10px 14px 12px; font-size: .92rem;
+  background: var(--flaeche); border: 1px solid var(--akzent); border-radius: 14px; }
+.chat-karte[hidden], .mit-chat.zu .chat-karte { display: none; }
+.chat-karte h2 { margin: 0 0 6px; font-size: .95rem; }
+.chat-karte p { margin: 6px 0; }
+.chat-karte p:empty, .chat-karte p[hidden] { display: none; }
+.chat-karte .karte-zeilen { list-style: none; margin: 0; padding: 0; }
+.chat-karte .karte-zeilen li { padding: 6px 0; border-bottom: 1px solid var(--linie-leise); white-space: pre-wrap;
+  overflow-wrap: anywhere; }
+.chat-karte .karte-kosten, .chat-karte .karte-grenze, .chat-karte .karte-meldung { color: var(--warn); }
+.chat-karte .karte-ja { font: inherit; font-weight: 600; padding: 6px 14px; color: var(--akzent-auf);
+  background: var(--akzent); border: 0; border-radius: 10px; cursor: pointer; }
+.chat-karte .karte-ja:disabled { opacity: .45; cursor: not-allowed; }
+@media (min-width: 1101px) {
+  .mit-chat:not(.zu) .chat-leiste:has(> .chat-karte:not([hidden])) { height: calc(100vh - 2rem); }
+  .mit-chat .chat-leiste:has(> .chat-karte:not([hidden])) .vm-chat { flex: 1 1 0; height: auto; min-height: 12rem; }
 }
 """
 

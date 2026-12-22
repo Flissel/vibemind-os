@@ -1,5 +1,6 @@
 """Werkbank-API (Arbeiter, Pult, Upload in Teilen) ohne echte DB - FalscheDB wie test_auftrag_api."""
 import hashlib
+import json
 import re
 import types
 
@@ -1113,6 +1114,27 @@ def test_verbessern_liefert_szenenzahl(db, c):
     assert r.status_code == 409 and r.json()["detail"] == "Das Video kann gerade nicht verbessert werden"
 
 
+def test_verbessern_mit_erwartet_vergleicht_in_derselben_anweisung(db, c):
+    """erwartet: Wunsch je Szene, der gespeichert sein muss. Verglichen und angewendet wird in EINER Anweisung."""
+    pfad, erwartet = f"{PW}/{AID}/verbessern", {"1": " A\r\nB\n", "2": ""}
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"e": {"ok": True, "szenen": 1}, "anders": None}]]
+    r = c.post(pfad, json={**BODY, "erwartet": erwartet}, headers=P)
+    assert r.status_code == 200 and r.json() == {"szenen": 1} and len(db.sql) == 3
+    sql = db.sql[2]
+    assert sql.count("marketing.video_verbessern(") == 1 and "marketing.video_szenen" in sql
+    assert _db._sql_literal(json.dumps({"1": "A\nB", "2": ""})) in sql and "\n" not in sql      # LF, getrimmt
+    db.antworten = [[KOPF_OK], GESENDET_NEIN, [{"e": None, "anders": 2}]]
+    r = c.post(pfad, json={**BODY, "erwartet": erwartet}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == werkbank.ANDERER_WUNSCH_SATZ.format(nr=2)
+
+
+@pytest.mark.parametrize("erwartet", [[], "x", {"0": "a"}, {"x": "a"}, {"1": 5}, {"1": None}, {"1": "x" * 2001},
+                                      {"1": "a\x00b"}, {"1" * 12: "a"}])
+def test_verbessern_erwartet_falsche_form_422(db, c, erwartet):
+    r = c.post(f"{PW}/{AID}/verbessern", json={**BODY, "erwartet": erwartet}, headers=P)
+    assert r.status_code == 422 and db.sql == []
+
+
 def test_ganz_neu_braucht_wunsch_422(db, c):
     pfad = f"{PW}/{AID}/ganz-neu"
     for koerper in ({"wunsch": ""}, {"wunsch": "   "}, {}, {"wunsch": "x" * 2001}, {"wunsch": 5}):
@@ -1230,6 +1252,7 @@ def test_daten_selbstlauf_ruft_die_pult_routen(monkeypatch):
     monkeypatch.setattr(werkbank, "pult_an_sales", falsch("pult_an_sales", {"ok": True}))
     assert daten.werk_wunsch_entwurf("alpha", AID, 3, "Mehr Zahlen") == {"ok": True}
     assert daten.werk_verbessern("alpha", AID) == {"szenen": 2}
+    assert daten.werk_verbessern("alpha", AID, {3: "heller", 4: ""}) == {"szenen": 2}
     assert daten.werk_ganz_neu("alpha", AID, "Alles neu") == {"ok": True}
     assert daten.werk_an_sales("alpha", AID, 4) == {"ok": True}
     von = "marketing-oberflaeche"
@@ -1237,6 +1260,8 @@ def test_daten_selbstlauf_ruft_die_pult_routen(monkeypatch):
         ("pult_wunsch_entwurf", {"aid": AID, "nr": 3, "x_pult_key": "",
                                  "payload": {"mandant": "alpha", "von": von, "text": "Mehr Zahlen"}}),
         ("pult_verbessern", {"aid": AID, "payload": {"mandant": "alpha", "von": von}, "x_pult_key": ""}),
+        ("pult_verbessern", {"aid": AID, "x_pult_key": "", "payload": {
+            "mandant": "alpha", "von": von, "erwartet": {"3": "heller", "4": ""}}}),
         ("pult_ganz_neu", {"aid": AID, "payload": {"mandant": "alpha", "von": von, "wunsch": "Alles neu"},
                            "x_pult_key": ""}),
         ("pult_an_sales", {"aid": AID, "payload": {"mandant": "alpha", "von": von, "fassung": 4}, "x_pult_key": ""})]

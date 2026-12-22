@@ -316,8 +316,9 @@ class Probe:
             s["wunsch_entwurf"] = text.strip() or None
             return {"ok": True}
 
-    def verbessern(self, mandant: str, aid: str) -> dict | bool:
-        """Wie video_verbessern: jede Szene mit Entwurf wird mit ihm neu geschrieben (geplant) -> {szenen: n}."""
+    def verbessern(self, mandant: str, aid: str, erwartet: dict[int, str] | None = None) -> dict | bool:
+        """Wie video_verbessern: jede Szene mit Entwurf wird mit ihm neu geschrieben (geplant) -> {szenen: n}. Den
+        Vergleich mit erwartet macht im Betrieb die API; hier schreibt sonst niemand Entwuerfe."""
         with self.sperre:
             werk = self._werk(mandant, aid)
             if self.werke[aid]["zeile"].get("gesendet") is True:

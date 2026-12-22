@@ -1483,15 +1483,51 @@ def pult_wunsch_entwurf(aid: str, nr: int, payload: dict = Body(...), x_pult_key
     return {"ok": True}
 
 
+ANDERER_WUNSCH_SATZ = ("In Szene {nr} ist inzwischen ein anderer Wunsch gespeichert. Sieh ihn dir an und drück dann "
+                       "noch einmal „Verbessern“.")
+_NR_MUSTER = re.compile(r"[1-9][0-9]{0,8}")
+_RAND = " \t\r\n"                            # so trimmt video_szene_wunsch_entwurf
+# Gespeicherter Wunsch wie in Migration 118 verglichen: Zeilenenden LF (unter Windows steht CRLF da), ohne Rand
+_WUNSCH_LF = r"btrim(replace(replace(wunsch_entwurf, E'\r\n', E'\n'), E'\r', E'\n'), E' \t\r\n')"
+
+
+def _erwartet(wert: object) -> dict[str, str]:
+    """{Szenennummer: Wunsch} aus dem Body, in der Form von _WUNSCH_LF; sonst 422."""
+    if not isinstance(wert, dict) or not all(
+            _NR_MUSTER.fullmatch(str(nr)) and isinstance(w, str) and len(w) <= WUNSCH_MAX and "\x00" not in w
+            for nr, w in wert.items()):
+        raise HTTPException(422, "erwartet muss je Szenennummer den Wunsch nennen")
+    return {str(nr): zeilen_lf(w).strip(_RAND) for nr, w in wert.items()}
+
+
+def _verbessern_sql(a: str, erwartet: dict[str, str] | None) -> str:
+    """Mit erwartet ruft dieselbe Anweisung video_verbessern nur, wenn genau diese Wuensche gespeichert sind; sonst ist
+    e NULL und anders die erste Szene, die abweicht. Als JSON behaelt erwartet auf dem Weg zu psql seine Zeilenenden."""
+    ruf = f"marketing.video_verbessern({lit(a)}::uuid)"
+    if erwartet is None:
+        return f"SELECT {ruf} AS e"
+    return (f"SELECT CASE WHEN v.nr IS NULL THEN {ruf} END AS e, v.nr AS anders FROM ("
+            f"SELECT min(coalesce(s.nr, w.nr)) AS nr FROM (SELECT nr, {_WUNSCH_LF} AS text FROM marketing.video_szenen "
+            f"WHERE auftrag = {lit(a)}::uuid) s FULL JOIN (SELECT key::int AS nr, value AS text "
+            f"FROM jsonb_each_text({_json(erwartet)})) w ON w.nr = s.nr "
+            f"WHERE coalesce(s.text, '') <> coalesce(w.text, '')) v")
+
+
 @pult_router.post("/{aid}/verbessern")
 def pult_verbessern(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
-    """{mandant, von}: alle Wunsch-Entwuerfe anwenden, danach beginnt eine neue Fassung ({szenen: n})."""
+    """{mandant, von, erwartet?}: alle Wunsch-Entwuerfe anwenden, danach beginnt eine neue Fassung ({szenen: n}).
+    erwartet ({"nr": Wunsch}, "" fuer keinen): nur, wenn genau das gespeichert ist, sonst 409. Eine Szene, die darin
+    fehlt, darf keinen Wunsch haben."""
     _schluessel(x_pult_key)
     a = _uuid_oder_404(aid)
-    _pult_werk(a, _kopf(payload))
+    mandant = _kopf(payload)
+    erwartet = None if payload.get("erwartet") is None else _erwartet(payload["erwartet"])
+    _pult_werk(a, mandant)
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
-    zeile = _schreiben(lambda: f"SELECT marketing.video_verbessern({lit(a)}::uuid) AS e")
+    zeile = _schreiben(lambda: _verbessern_sql(a, erwartet))
+    if zeile.get("anders") is not None:
+        raise HTTPException(409, ANDERER_WUNSCH_SATZ.format(nr=zeile["anders"]))
     erg = zeile.get("e")
     if not isinstance(erg, dict) or erg.get("ok") is not True:
         raise HTTPException(409, "Das Video kann gerade nicht verbessert werden")
