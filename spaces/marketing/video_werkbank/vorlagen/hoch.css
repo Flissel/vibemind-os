@@ -60,8 +60,12 @@
 /* Avatar-Szene hochkant: Text und Figur stehen untereinander in der Spalte x 87-923, zusammen senkrecht mittig in
    y 232-1516 (mit dem Zoom 1,04 um x 505, y 960 also in x 70-940 und y 200-1540). Die Figur (760 px) steht waagrecht
    mittig in der sicheren Zone (x 125-885) und, mit dem Schlagwort darueber, ungefaehr in der Bildmitte; ohne Figur
-   steht das Schlagwort allein mittig. Vier Klassen schlagen die Regeln aus erklaer.css. */
+   steht das Schlagwort allein mittig. Vier Klassen schlagen die Regeln aus erklaer.css. Ist der Text hoch, schrumpft
+   die Figur (--figur aus video_slides._avatar_hoch, 760 bis 520 px), damit die Spalte nie aus y 232-1516 laeuft;
+   reicht das nicht, kappt .gekappt die Unterzeile auf --zeilen Zeilen. */
 .hoch .t-avatar .avatar { flex-direction: column; justify-content: center; align-items: center; gap: 48px;
   padding: 232px 157px 404px 87px; }
 .hoch .t-avatar .avatartext, .hoch .t-avatar .mit-figur .avatartext { order: -1; width: 836px; }   /* ueber der Figur */
-.hoch .t-avatar .figur.mitte { width: 760px; height: 760px; }
+.hoch .t-avatar .figur.mitte { width: var(--figur, 760px); height: var(--figur, 760px); }
+.hoch .t-avatar .unterzeile.gekappt { display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--zeilen); overflow: hidden; }

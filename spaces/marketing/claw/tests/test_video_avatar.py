@@ -154,7 +154,7 @@ def test_figur_groessen():
     quer = _regeln(erklaer, ".erklaer .t-avatar .figur.mitte")
     assert "width: 620px" in quer and "height: 620px" in quer
     hochkant = _regeln(hoch, ".hoch .t-avatar .figur.mitte")
-    assert "width: 760px" in hochkant and "height: 760px" in hochkant
+    assert "width: var(--figur, 760px)" in hochkant and "height: var(--figur, 760px)" in hochkant
     assert "order: -1" in _regeln(hoch, ".hoch .t-avatar .mit-figur .avatartext")      # Schlagwort ueber der Figur
 
 
@@ -243,3 +243,82 @@ def test_clip_szene_beginnt_mit_titel_aus_dem_schlagwort():
 def test_figur_momente_ohne_sonderfall():
     plan = zeitplan(_bild(), SAETZE_1_2_3, 6.0)
     assert (round(plan[1].start_s + 0.3, 3), video_slides.NEIGUNG_FOLIE) in video_slides.figur_momente(plan)
+
+
+
+# --- Hoehe der Spalte hochkant (Review 22.12.): Figur, Luecke, Strich, Schlagwort und Unterzeile ------------------
+
+SPALTE_OBEN, SPALTE_UNTEN = 232, 1516           # hoch.css: mit dem Zoom 1,04 um y 960 genau y 200-1540
+LANGE_UNTERZEILEN = (
+    "Eine Unterzeile mit genau sechzig Zeichen fuer die Messung.x",                  # drei geschaetzte Zeilen
+    "a " + "b" * 21 + " c " + "d" * 21 + " e " + "f" * 10,         # fuenf, mehr gehen in 60 Zeichen nicht
+)
+
+
+def _hoch(**felder) -> tuple[str, int]:
+    """(Schritt-HTML, Figur in px) einer Avatar-Szene hochkant mit Figur."""
+    teil = _schritt(_html(erklaer=ERKLAER, format="hoch", **felder))
+    return teil, int(re.search(r'<div class="avatar mit-figur" style="--figur:(\d+)px"', teil).group(1))
+
+
+def _spalte(teil: str, figur: int, schlagwort: str, unterzeile: str) -> float:
+    """Geschaetzte Hoehe der Spalte, mit der Zeilenrechnung des Codes (_zeilen) und den Groessen aus hoch.css:
+    Strich 14 + 32, Schlagwort 132 px * --s mit Zeilenhoehe 1,04, Unterzeile 52 px mit 1,3 und 20 px Abstand,
+    Luecke 48 zwischen Text und Figur. Eine gekappte Unterzeile zaehlt mit ihrer Kappe."""
+    breite, px = video_slides._SCHLAGWORT_PLATZ["hoch"]
+    s = float(re.search(r'--s:([0-9.]+)', teil).group(1))
+    zeilen_sw = video_slides._zeilen(schlagwort, breite * video_slides._ZEICHEN_EM / video_slides.SCHLAGWORT_EM, px * s)
+    zeilen_uz = video_slides._zeilen(unterzeile, breite * video_slides._ZEICHEN_EM / video_slides.SCHLAGWORT_EM, 52)
+    kappe = re.search(r'class="unterzeile gekappt rein" style="--d:.45s; --zeilen:(\d+)"', teil)
+    if kappe:
+        zeilen_uz = min(zeilen_uz, int(kappe.group(1)))
+    return figur + 48 + 14 + 32 + zeilen_sw * px * s * 1.04 + 20 + zeilen_uz * 52 * 1.3
+
+
+def test_spalte_hochkant_passt_in_die_sichere_zone():
+    """Schlagworte bis SCHLAGWORT_MAX in zwei Zeilen (auch die, die schon bei voller Groesse zwei Zeilen brauchen)
+    mit einer Unterzeile aus ZEILE_MAX Zeichen: die Spalte bleibt im Platz y 232-1516, die Figur schrumpft dafuer,
+    aber nie unter AVATAR_FIGUR_MIN."""
+    assert (video_slides.AVATAR_FIGUR_MIN, video_slides.AVATAR_FIGUR_MAX) == (520, 760)
+    assert video_slides.AVATAR_HOCH_SPALTE == SPALTE_UNTEN - SPALTE_OBEN
+    for unterzeile in LANGE_UNTERZEILEN:
+        assert len(unterzeile) == ZEILE_MAX
+        for schlagwort in ("Mehr Zeit", "Schnell und einfach zum Ziel", "Wir bauen Ihnen den Prototyp", "x" * 28,
+                           "Ab ins Netz mit einem Klick"):
+            teil, figur = _hoch(schlagwort=schlagwort, unterzeile=unterzeile)
+            assert 520 <= figur <= 760, (schlagwort, unterzeile)
+            hoehe = _spalte(teil, figur, schlagwort, unterzeile)
+            assert hoehe <= SPALTE_UNTEN - SPALTE_OBEN, (schlagwort, unterzeile, hoehe)
+
+
+def test_schlimmster_fall_schrumpft_die_figur():
+    """Ein kurzes Schlagwort, das schon bei voller Groesse zwei Zeilen braucht (geschaetzt), dazu eine lange
+    Unterzeile: die Figur schrumpft, bleibt aber ueber AVATAR_FIGUR_MIN, ohne dass die Unterzeile gekappt wird."""
+    teil, figur = _hoch(schlagwort="Mehr Zeit", unterzeile=LANGE_UNTERZEILEN[0])
+    assert figur < 760 and "gekappt" not in teil
+    teil, figur = _hoch(schlagwort="Mehr Zeit", unterzeile=LANGE_UNTERZEILEN[1])
+    assert 520 < figur < 760 and "gekappt" not in teil
+
+
+def test_kurzes_schlagwort_volle_figur():
+    assert _hoch(schlagwort="Mehr Zeit")[1] == 760
+    assert _hoch(ohne=("schlagwort",))[1] == 760
+
+
+def test_unterzeile_wird_nur_gekappt_wenn_es_sonst_nicht_passt():
+    """Mit gueltigen Feldern passt es immer bei einer Figur ab 520 px. komposition prueft die Felder aber nicht:
+    eine zu lange Unterzeile wird auf die Zeilen gekappt, die bei 520 px noch Platz haben."""
+    zu_lang = " ".join(["Unterzeile"] * 20)
+    teil, figur = _hoch(schlagwort="Mehr Zeit", unterzeile=zu_lang)
+    assert 'class="unterzeile gekappt rein" style="--d:.45s; --zeilen:5"' in teil and 520 <= figur < 760
+    assert _spalte(teil, figur, "Mehr Zeit", zu_lang) <= SPALTE_UNTEN - SPALTE_OBEN
+    for unterzeile in LANGE_UNTERZEILEN:
+        assert "gekappt" not in _hoch(schlagwort="Mehr Zeit", unterzeile=unterzeile)[0]
+    regel = _regeln(video_slides._baustein("hoch.css"), ".hoch .t-avatar .unterzeile.gekappt")
+    assert "-webkit-line-clamp: var(--zeilen)" in regel and "overflow: hidden" in regel
+
+
+def test_hoehe_nur_hochkant_mit_figur():
+    assert "--figur" not in _schritt(_html(erklaer=ERKLAER, schlagwort="Mehr Zeit"))            # quer
+    assert "--figur" not in _schritt(_html(format="hoch", schlagwort="Mehr Zeit"))              # ohne Figur
+    assert "gekappt" not in _schritt(_html(format="hoch", unterzeile=LANGE_UNTERZEILEN[1]))

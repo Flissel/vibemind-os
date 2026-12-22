@@ -518,6 +518,41 @@ def _s_schlagwort(text: object, platz: str) -> float:
     return s
 
 
+# Avatar-Szene hochkant (Review 22.12.2026): Text und Figur stehen untereinander in der Spalte y 232-1516 (hoch.css,
+# mit dem Zoom 1,04 um y 960 genau die sichere Zone y 200-1540). Ist der Text hoch, schrumpft die Figur (760 bis
+# AVATAR_FIGUR_MIN px); passt es auch dann nicht, wird die Unterzeile auf die Zeilen gekappt, die noch Platz haben.
+# Masse aus hoch.css: Luecke 48, Strich 14 + 32, Schlagwort Zeilenhoehe 1,04, Unterzeile 52 px * 1,3 mit 20 Abstand.
+# Die Zeilen schaetzt _zeilen mit SCHLAGWORT_EM (Grossbuchstaben; die Unterzeile mit Abstand .06em ist schmaler,
+# die Schaetzung also eher zu hoch).
+AVATAR_HOCH_SPALTE = 1516 - 232
+AVATAR_FIGUR_MAX, AVATAR_FIGUR_MIN = 760, 520
+_AVATAR_LUECKE, _STRICH_HOCH, _SCHLAGWORT_ZEILE = 48, 14 + 32, 1.04
+_UNTERZEILE_HOCH = (52, 52 * 1.3, 20)          # Schriftgroesse, Zeilenhoehe, Abstand darueber
+
+
+def _avatar_hoch(wort: str, unter: str) -> tuple[int, int | None]:
+    """(Groesse der Figur in px, hoechste Zahl Zeilen der Unterzeile oder None ohne Kappe) einer Avatar-Szene
+    hochkant mit Figur: die groesste Figur bis AVATAR_FIGUR_MAX, bei der Text, Luecke und Figur in die Spalte
+    passen, nie kleiner als AVATAR_FIGUR_MIN; dort gekappt, wenn die Unterzeile sonst nicht passt."""
+    if not (wort or unter):
+        return AVATAR_FIGUR_MAX, None
+    breite, px = _SCHLAGWORT_PLATZ["hoch"]
+    upx, uzeile, uabstand = _UNTERZEILE_HOCH
+    kopf = float(_AVATAR_LUECKE + _STRICH_HOCH)
+    if wort:
+        s = _s_schlagwort(wort, "hoch")
+        kopf += _zeilen(wort, breite * _ZEICHEN_EM / SCHLAGWORT_EM, px * s) * px * s * _SCHLAGWORT_ZEILE
+    zeilen, kappe = 0, None
+    if unter:
+        kopf += uabstand
+        zeilen = _zeilen(unter, breite * _ZEICHEN_EM / SCHLAGWORT_EM, upx)
+        passt = max(1, int((AVATAR_HOCH_SPALTE - AVATAR_FIGUR_MIN - kopf) // uzeile))
+        if zeilen > passt:
+            zeilen = kappe = passt
+    figur = AVATAR_HOCH_SPALTE - kopf - zeilen * uzeile
+    return int(max(AVATAR_FIGUR_MIN, min(AVATAR_FIGUR_MAX, figur))), kappe
+
+
 def _liste(wert: object) -> list[str]:
     return [str(x) for x in wert] if isinstance(wert, list) else []
 
@@ -784,16 +819,22 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
         # bis auf den Grund. Look und Skala des Schlagworts wie bei der Bildszene, nur in der Textfarbe.
         wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
         unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
+        # hochkant mit Figur: Groesse der Figur (--figur) und Kappe der Unterzeile aus _avatar_hoch
+        groesse, kappe = _avatar_hoch(wort, unter) if modus == "hoch" and figur else (0, None)
         text = ""
         if wort or (figur and unter):
             platz = "hoch" if modus == "hoch" else "neben_figur" if figur else "quer"
             kopf = (f'<h2 class="kopf schlagwort rein" style="--d:.2s; --s:{_s_schlagwort(wort, platz):.2f}">'
                     f'{_e(wort)}</h2>' if wort else "")
-            zeile = f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>' if unter else ""
+            zeile = ""
+            if unter and kappe:
+                zeile = f'<p class="unterzeile gekappt rein" style="--d:.45s; --zeilen:{kappe}">{_e(unter)}</p>'
+            elif unter:
+                zeile = f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>'
             text = f'<div class="avatartext">{kopf}{zeile}</div>'
         return _fuellen(_baustein("avatar.html"), {
             "klasse": "mit-figur" if figur else "ohne-figur", "figur": _figur("figur mitte") if figur else "",
-            "text": text})
+            "stil": f' style="--figur:{groesse}px"' if groesse else "", "text": text})
     pk = list(f.get("punkte") or [])
     aktiv = f.get("aktiv") if isinstance(f.get("aktiv"), int) else 1
     zeilen = "".join(
