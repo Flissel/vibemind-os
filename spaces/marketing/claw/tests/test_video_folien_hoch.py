@@ -17,7 +17,8 @@ RAHMEN = {"hoch": None, "hoch_erklaer": ERKLAER, "hoch_gross": {**ERKLAER, "figu
 ZOOM = 1.04
 ZONE_X0, ZONE_Y0, ZONE_X1, ZONE_Y1 = 70, 200, 940, 1540         # sichere Zone hochkant (1080x1920)
 STUFEN_HOEHE = 52            # Stufenanzeige (20 px Schrift) in hoechstens zwei Zeilen, mit Reserve
-ABSTAND_FIGUR = 6            # Luft zwischen Block (mit Zoom) und der huepfenden Figur
+ABSTAND = 6                  # Luft zwischen Block (mit Zoom) und Stufenanzeige oder huepfender Figur
+STRECKUNG = 0.08 * 0.9       # beim Sprung scale(.94, 1.08) um den Ursprung bei 90 % (video_slides._pose)
 
 
 def _text(laenge: int, wort: str = "Wortlaut") -> str:
@@ -101,7 +102,8 @@ def test_ohne_rahmen_ist_der_platz_die_sichere_zone():
 @pytest.mark.parametrize("modus", list(RAHMEN))
 def test_hoechster_block_bleibt_mit_zoom_im_platz(modus):
     """Ein Block der Hoehe _HOEHE[modus] steht mittig im Schritt; mit dem Zoom 1,04 um die Mitte bleibt er ohne Rahmen
-    in der sicheren Zone und im Rahmen unter der Stufenanzeige (auch zweizeilig) und ueber der huepfenden Figur."""
+    in der sicheren Zone und im Rahmen unter der Stufenanzeige (auch zweizeilig) und ueber der Figur, auch wenn sie
+    huepft und sich dabei streckt."""
     oben, unten = _platz(modus)
     mitte, h = (oben + unten) / 2, video_slides._HOEHE[modus][0]
     assert video_slides._HOEHE[modus] == (h, h, h)           # hochkant immer Layout 0
@@ -109,16 +111,18 @@ def test_hoechster_block_bleibt_mit_zoom_im_platz(modus):
     if modus == "hoch":
         assert ZONE_Y0 + 40 <= von and bis <= ZONE_Y1 - 40, (von, bis)      # mit Luft zum Rand der Zone
     else:
-        assert von >= _px(".hoch .stufen", "top") + STUFEN_HOEHE, (von, modus)
-        figur = _figur_oben(modus == "hoch_gross") - video_slides.HUEPF_HOEHE_PX
-        assert bis <= figur - ABSTAND_FIGUR, (bis, figur)
+        assert von >= _px(".hoch .stufen", "top") + STUFEN_HOEHE + ABSTAND, (von, modus)
+        gross = modus == "hoch_gross"
+        hoehe = _px(".hoch .figur.gross" if gross else ".hoch .figur", "height")
+        figur = _figur_oben(gross) - video_slides.HUEPF_HOEHE_PX - STRECKUNG * hoehe    # hoechster Punkt im Sprung
+        assert bis <= figur - ABSTAND, (bis, figur)
 
 
 def test_der_platz_nutzt_die_hoehe():
     """Ohne Rahmen fast die ganze Zone, im Rahmen mit kleiner Figur mehr als mit grosser."""
     h = {m: video_slides._HOEHE[m][0] for m in RAHMEN}
     assert h["hoch"] >= 1100
-    assert h["hoch"] > h["hoch_erklaer"] > h["hoch_gross"] >= 600
+    assert h["hoch"] > h["hoch_erklaer"] > h["hoch_gross"] >= 560
     for m in RAHMEN:
         assert video_slides._BREITE[m] == (802, 802, 802)
 
@@ -138,7 +142,9 @@ def test_laengster_erlaubter_text_passt(vorlage, modus):
     felder = LAENGSTE[vorlage]
     assert bild_pruefen({"schritte": [S(vorlage, 0, **felder), S("titel", 1)]}, 3, format="hoch") == []
     k = _k(_html(vorlage, felder, modus))
-    assert k is not None and DICHTE_MIN <= k <= 1.0
+    assert k is not None and video_slides.DICHTE_MIN_HOCH <= k <= 1.0
+    if modus != "hoch_gross":                                  # nur neben der grossen Figur unter DICHTE_MIN
+        assert k >= DICHTE_MIN
     f = {key: v for key, v in S(vorlage, 0, **felder).items() if key not in ("vorlage", "ab_satz")}
     assert video_slides._hoehe(vorlage, f, 0, modus, k) <= video_slides._HOEHE[modus][0]
 
@@ -153,9 +159,9 @@ def test_laengster_erlaubter_text_passt(vorlage, modus):
                                                                   "Das Team antwortet mit einem Klick"]}),
 ])
 def test_gewoehnlicher_text_bleibt_in_voller_groesse(vorlage, felder):
-    """Ohne Rahmen und im Rahmen mit kleiner Figur wird gewoehnlicher Text nicht verkleinert."""
-    for modus in ("hoch", "hoch_erklaer"):
-        assert _k(_html(vorlage, felder, modus)) == 1.0, modus
+    """Ohne Rahmen wird gewoehnlicher Text nicht verkleinert, im Rahmen mit kleiner Figur kaum."""
+    assert _k(_html(vorlage, felder, "hoch")) == 1.0
+    assert _k(_html(vorlage, felder, "hoch_erklaer")) >= 0.94
 
 
 def test_querformat_bekommt_keine_dichte_fuer_titel_zahl_zitat():
@@ -199,7 +205,7 @@ def test_hierarchie_ein_element_dominiert():
 @pytest.mark.parametrize("vorlage", list(BREIT))
 def test_langes_wort_passt_in_die_zeile(vorlage):
     """Die Skala --s haelt das laengste Wort in der Spalte (breite Anzeigeschrift, Reserve), Titel in hoechstens
-    vier Zeilen."""
+    TITEL_HOCH_ZEILEN Zeilen."""
     feld = {"titel": "zeile", "zitat": "zitat"}[vorlage]
     text = BREIT[vorlage][feld]
     teil = _schritt_html(_html(vorlage, BREIT[vorlage]))
@@ -209,7 +215,7 @@ def test_langes_wort_passt_in_die_zeile(vorlage):
     wort = max(len(w) for w in text.split())
     assert wort * video_slides.HOCH_WORT_EM * px <= 802
     if vorlage == "titel":
-        assert video_slides._zeilen(text, 802 * video_slides._ZEICHEN_EM / video_slides.HOCH_WORT_EM, px) <= 4
+        assert video_slides._zeilen_hoch(text, px) <= video_slides.TITEL_HOCH_ZEILEN
 
 
 def test_kurzer_titel_steht_gross():
