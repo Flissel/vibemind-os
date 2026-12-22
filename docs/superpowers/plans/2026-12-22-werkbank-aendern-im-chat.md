@@ -32,8 +32,9 @@ Erst dein Klick löst etwas aus. Ein getipptes „ja“ im Chat tut nichts.
 
 **Drei Dinge, die du wissen solltest:**
 
-1. **Die Datenbank ändert sich.** „Nur Ton neu“ im Chat und das Aufbewahren der Texte gehen nicht ohne. Eingespielt wird
-   das erst nach einer Probe und nur mit deinem eigenen Ja. Der Bau vorher fasst die echte Datenbank nicht an.
+1. **Die Datenbank ändert sich.** Dazu hast du am Telefon „Ja, zu beiden“ gesagt. Dein Ja zu diesem Plan erlaubt den Bau
+   und am Ende eine Probe auf der echten Datenbank, die sich selbst zurücknimmt. Dabei können Zugriffe auf die Videos
+   kurz warten. Richtig eingespielt wird erst, wenn du an diesem Schritt noch einmal Ja sagst.
 2. **Aufbewahrt wird ab dem Einspielen.** Den heutigen Text jeder Szene nehmen wir als Anfang mit. Was früher schon
    überschrieben wurde, ist weg, außer bei „Ganz neu“. Auswerten und Zurückholen baut dieser Plan nicht.
 3. **Mit „Reels“ könntest du auch die eigene Reels-Seite meinen.** Dieser Plan deckt nur Videos in der Werkbank ab.
@@ -57,10 +58,15 @@ Erst dein Klick löst etwas aus. Ein getipptes „ja“ im Chat tut nichts.
   Chat nie stillschweigend.
 - Das gilt für jedes Video in der Werkbank. „Ganz neu“, „An Sales“ und das Urteil über Clips bleiben auf der Seite.
 
+**Ein Vorschlag der Koordination, den du noch nicht kennst:** Zu jeder aufbewahrten Fassung merken wir uns auch, ob du
+das Video abgenommen hast. Sonst sieht man später nur, was sich geändert hat, aber nicht, was besser war. Als Abnahme
+zählt dein Klick auf „Fertig, an Sales“. Für dich ändert sich dabei nichts. Meine Empfehlung: so machen.
+
 ## Global Constraints
 
 - Nur Zweig `cc/werkbank-chat`. Kein Zusammenführen, kein Push, kein Ausrollen, kein Neustart, kein `bauen.ps1`, keine
-  Migration auf der echten Datenbank ohne ausdrückliches Ja des Betreibers.
+  Migration auf der echten Datenbank ohne ausdrückliches Ja des Betreibers. Die einzige Berührung der echten Datenbank
+  ist die Probe mit ROLLBACK in Task 8; sie macht die leitende Sitzung selbst, kein Subagent.
 - Tests nur mit falscher Datenbank oder Wegwerf-Postgres (`MARKETING_TEST_PG_BIN`). Keine Modellläufe, keine bezahlten
   Aufrufe, keine echten Dienste, kein `--env-file`.
 - Das Repo ist öffentlich: „Betreiber“ schreiben; keine Namen, Marken, Rechnernamen, Adressen; keinen Stimm-, Bild- oder
@@ -120,7 +126,8 @@ TABLE video_szenen_fassungen (id uuid PK DEFAULT gen_random_uuid(),
   nr int NOT NULL, gliederung_fassung int, fassung int NOT NULL, variante int NOT NULL,
   sprechtext text, bildart text, bild jsonb, wunsch text,
   herkunft text NOT NULL CHECK (herkunft IN ('bestand', 'agent', 'selbst', 'bild')),
-  zeit timestamptz NOT NULL DEFAULT now(), UNIQUE (szene, fassung, variante))
+  zeit timestamptz NOT NULL DEFAULT now(), abgenommen_am timestamptz,   -- NULL: nicht abgenommen
+  UNIQUE (szene, fassung, variante))
 COLUMN video_szenen.ton_vorgemerkt boolean NOT NULL DEFAULT false
 video_wuensche_eintragen(p_auftrag uuid, p_nrs int[], p_wunsch text, p_ersetzen boolean, p_bisher text) RETURNS jsonb
   -- {ok:true, szenen:[{nr, wunsch, vorher}]} | {ok:false, grund:'zu'|'szene'|'leer'|'bisher'|'zu_lang', szenen:[{nr, wunsch}]}
@@ -130,7 +137,8 @@ video_vorgemerkt(p_auftrag uuid) RETURNS jsonb      -- NULL ohne Werk
   -- {marke, gesendet, szenen:[{nr, kurz, wunsch, ton}], alle:[{nr, wunsch}]}; szenen nur mit Wunsch oder Vermerk, nach nr
 video_vorgemerkt_anwenden(p_auftrag uuid, p_marke text) RETURNS jsonb
   -- {ok:true, szenen:n} | {ok:false, grund:'zu'|'leer'|'geaendert'}
-video_fassungen(p_auftrag uuid) RETURNS jsonb       -- Liste nach nr, zeit
+video_fassungen(p_auftrag uuid) RETURNS jsonb       -- Liste nach nr, zeit; mit abgenommen_am
+video_abnahme_merken(p_auftrag uuid) RETURNS int    -- Zahl der Szenen, deren jüngste Fassung jetzt abgenommen ist
 ```
 
 **Festlegungen:**
@@ -142,6 +150,8 @@ video_fassungen(p_auftrag uuid) RETURNS jsonb       -- Liste nach nr, zeit
   Fassung neu ist und `text_selbst_fassung` ihr gleicht; `agent`, wenn sie nur neu ist; sonst `bild`. `wunsch` =
   `OLD.wunsch`, bei `selbst` NULL.
 - Trigger `video_szenen_ton_weg` (BEFORE UPDATE): `ton_vorgemerkt := false`, sobald `NEW.stand <> 'fertig'`.
+- Abnahme: `video_abnahme_merken` setzt `abgenommen_am = now()` an der jüngsten Fassung jeder heutigen Szene (nach
+  `fassung`, dann `variante`), nur wo es noch NULL ist. Nichts setzt es zurück. `video_an_sales` bleibt unverändert.
 - Anfangsbestand: je Szene mit nicht leerem Sprechtext, für die es noch keine Zeile gibt, eine mit `bestand`.
 - Texte vor dem Vergleich und Speichern: CRLF und CR zu LF, Rand getrimmt wie in `video_szene_wunsch_entwurf`.
 - Eintragen: doppelte Nummern einmal; alle Szenen in `nr`-Reihenfolge sperren, alles prüfen, dann über
@@ -163,11 +173,13 @@ video_fassungen(p_auftrag uuid) RETURNS jsonb       -- Liste nach nr, zeit
 ```python
 def test_kopf_regel_und_eine_transaktion(): ...          # Regelzeile wörtlich, erste und letzte Codezeile
 def test_118_loeschfunktion_ist_117_plus_genau_der_zusatz(): ...
-def test_keine_vorhandene_videofunktion_ersetzt(): ...   # nur die fünf neuen, die Trigger-Funktionen, die Lösch-Funktion
+def test_keine_vorhandene_videofunktion_ersetzt(): ...   # nur die sechs neuen, die Trigger-Funktionen, die Lösch-Funktion
 def test_zweimal_einspielen_und_verify(pg): ...          # kein zweiter Bestand, auch nicht nach „Nur Ton neu“
 def test_jede_textfassung_bleibt(pg): ...                # agent, selbst, bild -> 3 Zeilen mit Wunsch, Text, Herkunft
 def test_ton_neu_ergibt_keine_fassung(pg): ...
 def test_fassungen_ueberstehen_ganz_neu(pg): ...
+def test_abnahme_trifft_nur_die_juengste_fassung(pg): ...   # auch nach „Nur Ton neu“; ein zweiter Aufruf ergibt 0
+def test_abnahme_bleibt_nach_spaeterer_aenderung(pg): ...   # die neue Fassung ist NULL, die alte behält den Zeitpunkt
 def test_anhaengen_ersetzen_leeren(pg): ...              # "a" + "b" -> "a\nb"; falsches bisher schreibt nichts
 def test_bisher_mit_windows_zeilenenden_passt(pg): ...
 def test_zu_lang_schreibt_keine_szene(pg): ...           # Szene 1 frei, Szene 2 mit 1999 Zeichen: beide unverändert
@@ -203,6 +215,8 @@ def test_rueckweg_stellt_117_wieder_her(pg): ...         # in test_migration_118
   - `GET /{aid}/vorgemerkt` = `pult_vorgemerkt(aid, mandant, x_pult_key)`, gibt das JSON der Datenbank zurück
   - `POST /{aid}/vorgemerkt/anwenden` = `pult_vorgemerkt_anwenden(aid, payload, x_pult_key)`, Body
     `{mandant, von, marke}`; `{ok: true, szenen}` oder `{ok: false, grund: "geaendert" | "leer"}`; `zu` ist 409
+  - `pult_an_sales` ruft nach dem Erfolg `video_abnahme_merken` in einer eigenen Anweisung. Scheitert sie (auch weil
+    118 fehlt), steht nur der Typ des Fehlers im Log; „An Sales“ bleibt gelungen.
 - Produces in `api/chat_werkbank.py` (Prefix `/api/agent/chat/werkbank`, `X-Agent-Key`, Query `firma`; Schlüssel, Firma
   und Kennung mit den Helfern aus `chat_lesen`): `POST /{aid}/wuensche` `{szenen, wunsch, ersetzen, bisher}` und
   `POST /{aid}/ton` `{szenen, zuruecknehmen}`.
@@ -237,6 +251,8 @@ def test_bisher_und_zu_lang_liefern_den_ganzen_inhalt(): ...
 def test_gesendet_409_mit_dem_satz_der_seite(): ...
 def test_anwenden_gibt_geaendert_weiter(): ...
 def test_agenten_schluessel_oeffnet_vorgemerkt_nicht(): ...
+def test_an_sales_merkt_die_abnahme(): ...                 # erst nach ok; bei Ablehnung kein Aufruf
+def test_an_sales_gelingt_auch_ohne_118(): ...
 def test_video_lesen_kuerzt_den_entwurf_nie(): ...         # 2000 Zeichen kommen ganz an
 def test_ohne_118_fehlt_nur_das_neue(): ...                # Szene ohne ton_vorgemerkt -> false, kein Fehler
 ```
@@ -421,12 +437,25 @@ def test_getipptes_ja_im_chat_loest_nichts_aus(): ...
 - [ ] **Step 2: Suche in der eigenen Änderung** (`git diff origin/master`) nach Namen, Marken, Rechnern, Adressen,
   Diensten und Schlüsseln. Erwartet: kein Treffer.
 - [ ] **Step 3: Ausroll-Liste schreiben**, jeder Schritt mit eigenem Ja des Betreibers und mit Rückweg:
-  1. Probe auf der echten Datenbank: `python -m spaces.marketing.scripts.migration_probe` mit `118_…sql` und
-     `verify_118.sql`, eine Transaktion mit ROLLBACK, Erfolg nur bei `PROBE OK (zurueckgerollt)`.
+  1. Probe wie in Task 8, unmittelbar vor dem Einspielen noch einmal.
   2. Sichern (Rumpf von `pult_mandant_loeschen`), 118 einspielen, `verify_118` laufen lassen.
   3. API, dann Chat-Arbeiter, dann Modell-Tür neu starten; Gesundheit über `/healthz`.
   4. Probe im Chat an einem Video, das der Betreiber nennt; das Ja drückt er selbst (kann Geld kosten).
   Rückweg: erst die drei Dienste auf den alten Stand, dann `rueckweg/118_…`; die Fassungen sind danach weg. Dazu die Regel
   „094, 095, 104, 107, 108, 110 und 117 nie ohne danach 118“.
-- [ ] **Step 4: Commit** `docs(marketing): Ausroll-Liste Werkbank-Chat`; danach Bericht: was gebaut ist, was die Tests
-  zeigen, was nicht geprüft ist (echte Datenbank, echtes Modell, echter Betrieb).
+- [ ] **Step 4: Commit** `docs(marketing): Ausroll-Liste Werkbank-Chat`
+
+### Task 8: Probe auf der echten Datenbank mit ROLLBACK (leitende Sitzung, nach Task 1 bis 7)
+
+Voraussetzung: Der Betreiber hat diesen Plan gesehen und Ja gesagt, alles davor ist grün. Kein Subagent.
+
+- [ ] **Step 1:** `118_…sql` und `verify_118.sql` prüfen: jedes BEGIN, COMMIT und ROLLBACK steht allein auf seiner Zeile.
+  `zusammensetzen` nimmt nur solche Zeilen heraus; ein übersehenes COMMIT würde echt einspielen. Den zusammengesetzten
+  Text ansehen: genau ein BEGIN am Anfang, ein ROLLBACK am Ende, kein COMMIT.
+- [ ] **Step 2:** `& $PY -m spaces.marketing.scripts.migration_probe` mit beiden Dateien. Die `.env` wird dafür nicht
+  gelesen oder ausgegeben; kommt das Skript ohne sie nicht an die Datenbank, halt und die Koordination fragen.
+  Erwartet: `PROBE OK (zurueckgerollt)`. Bei einem Sperrfehler nach 5 Sekunden höchstens einmal wiederholen.
+- [ ] **Step 3:** Lesend nachsehen: `to_regclass('marketing.video_szenen_fassungen')` ist NULL, und
+  `pult_mandant_loeschen` ist unverändert.
+- [ ] **Step 4: Bericht:** was gebaut ist, was die Tests und die Probe zeigen, was nicht geprüft ist (echtes Modell,
+  echter Betrieb). Eingespielt ist nichts.

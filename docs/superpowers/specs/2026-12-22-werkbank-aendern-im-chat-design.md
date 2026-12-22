@@ -31,14 +31,18 @@ Heute kann der Chat die Werkbank nur lesen: Der Bereich `werkbank` hat keinen ei
 7. 22.12., am Telefon mit der Sprachassistenz (Spracherkennung, nicht gegengelesen). Frage: „Soll man im Chat auch ‚Nur
    Ton neu‘ auslösen können? Dann würde bei einer Szene nur die Stimme neu gesprochen, ohne dass sie ganz neu gebaut
    wird.“ Antwort: „Ja, wäre gar nicht so schlecht.“ Lesart: Der Chat merkt „Nur Ton neu“ vor, ausgelöst wird es mit
-   demselben Klick auf der Karte (F3). Dass dafür die Datenbank geändert werden muss, hat ihm niemand gesagt; der Plan
-   sagt es ihm deutlich.
+   demselben Klick auf der Karte (F3).
 8. 22.12., im selben Gespräch: „Okay, also zu den Reels noch mal. Da ist es so, dass es gut wäre, wenn wir die
    Fortschritte beziehungsweise die verschiedenen Transkripte speichern, versionieren, so nach dem Motto. Das sind dann
    später Analysedaten für den Hermes Agent. Damit er seinen Skill anpassen kann.“ Lesart: Jede Fassung des Sprechtexts
    einer Szene bleibt mit Zeitpunkt, Wunsch und Text erhalten und ist für einen späteren Auswerter lesbar. Das
    Auswerten und das Anpassen eines Skills sind nicht Teil dieses Baus. „Reels“ kann auch den getrennten Reel-Weg
    (`marketing.video_auftraege`) meinen; dieser Bau deckt nur Videos in der Werkbank ab. Das fragt der Plan ab.
+
+9. 22.12., Nachricht aus demselben Anruf (Spracherkennung, von der Koordination weitergegeben), auf die Frage, ob sein
+   Ja auch für die Änderung an der Datenbank gilt: „Ja, zu beiden“, also für „Nur Ton neu“ und für die Fassungen.
+   Lesart: Die Migration darf geplant, gebaut und, wenn er den Plan gesehen hat, auf der echten Datenbank mit ROLLBACK
+   geprobt werden. Eingespielt wird sie erst auf sein Ja an diesem Schritt.
 
 ## Festlegungen der Koordination
 
@@ -172,6 +176,11 @@ Anti-Ziele:
   führte, wer sie schrieb (Agent, Betreiber, nur Bild) und wann. Die Datenbank füllt sie selbst bei jeder Änderung;
   am Arbeiter ändert sich nichts. Den heutigen Text jeder Szene übernimmt die Migration als Anfangsbestand. Ältere,
   schon überschriebene Texte sind verloren. Eine lesende Funktion gibt alle Fassungen eines Videos aus.
+- Abnahme (Vorschlag der Koordination, vom Betreiber nicht bestätigt): Zu jeder Fassung gehört, ob er das Ergebnis
+  abgenommen hat; sonst kann ein Auswerter nicht erkennen, was besser wurde. Als Abnahme zählt „Fertig, an Sales“, sein
+  einziges ausdrückliches Ja zu einem fertigen Video. Dann bekommt die letzte Fassung jeder Szene den Zeitpunkt. Er
+  bleibt stehen, auch wenn das Video später wieder geändert wird. Ohne Zeitpunkt heißt „nicht abgenommen“, nicht
+  „abgelehnt“. Ein Urteil je Szene gibt es nicht.
 - „Nur Ton neu“ (Entscheidung 7): Ein Vermerk an der Szene, nur bei einer fertigen Szene ohne Fehler. Er löst nichts
   aus und fällt weg, sobald die Szene aus einem anderen Grund neu entsteht. Hat eine Szene Wunsch und Vermerk, zählt
   der Wunsch: Sie wird dabei ohnehin neu gesprochen.
