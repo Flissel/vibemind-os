@@ -36,6 +36,9 @@ LAENGSTE = {
     "zitat": {"zitat": P80, "von": Z60},
     "stichpunkte": {"ueberschrift": Z60, "punkte": [P80] * 5},
 }
+# neben der grossen Figur hochkant verlangt die Pruefung kuerzere Stichpunkte (Nachbesserung 22.12.2026)
+# (hoechstens 3 Punkte zu je 30 Zeichen, video_slides.HOCH_GROSS_PUNKTE_MAX und HOCH_GROSS_PUNKT_MAX)
+LAENGSTE_GROSS = {"stichpunkte": {"ueberschrift": Z60, "punkte": [_text(30)] * 3}}
 # lange deutsche Woerter (18 und 22 Zeichen): sie duerfen nicht mitten im Wort brechen
 BREIT = {
     "titel": {"zeile": "Geschäftsprozessoptimierung einfach", "unterzeile": "Darunter"},
@@ -139,11 +142,13 @@ def test_komposition_waehlt_den_platz_nach_rahmen_und_figur(modus):
 @pytest.mark.parametrize("modus", list(RAHMEN))
 @pytest.mark.parametrize("vorlage", list(LAENGSTE))
 def test_laengster_erlaubter_text_passt(vorlage, modus):
-    felder = LAENGSTE[vorlage]
-    assert bild_pruefen({"schritte": [S(vorlage, 0, **felder), S("titel", 1)]}, 3, format="hoch") == []
+    gross = modus == "hoch_gross"
+    felder = LAENGSTE_GROSS.get(vorlage, LAENGSTE[vorlage]) if gross else LAENGSTE[vorlage]
+    assert bild_pruefen({"schritte": [S(vorlage, 0, **felder), S("titel", 1)]}, 3, format="hoch",
+                        figur_gross=gross) == []
     k = _k(_html(vorlage, felder, modus))
     assert k is not None and video_slides.DICHTE_MIN_HOCH <= k <= 1.0
-    if modus != "hoch_gross":                                  # nur neben der grossen Figur unter DICHTE_MIN
+    if not gross:                                              # nur neben der grossen Figur unter DICHTE_MIN
         assert k >= DICHTE_MIN
     f = {key: v for key, v in S(vorlage, 0, **felder).items() if key not in ("vorlage", "ab_satz")}
     assert video_slides._hoehe(vorlage, f, 0, modus, k) <= video_slides._HOEHE[modus][0]
@@ -229,3 +234,69 @@ def test_regeln_bleiben_hochkant():
     selektoren = [s.strip() for block in re.findall(r"([^{}]+)\{[^{}]*\}", _css()) for s in block.split(",")]
     assert all(s.startswith(".hoch") for s in selektoren), selektoren
     assert "gradient" not in _css()
+
+
+# --- Neben der grossen Figur: weniger Text, damit die Punkte lesbar bleiben (Nachbesserung 22.12.2026) ----------
+# Befund: beim laengsten bisher erlaubten Text (Ueberschrift 60, fuenf Punkte zu 80 Zeichen) sank die Dichte neben
+# der grossen Figur auf 0,48, die Punkte also auf rund 31 px. Jetzt verlangt die Pruefung hochkant mit grosser Figur
+# hoechstens HOCH_GROSS_PUNKTE_MAX Punkte zu je HOCH_GROSS_PUNKT_MAX Zeichen, und die Punkte bleiben ab 44 px.
+PUNKT_PX_MIN = 44
+ALT_LANG = {"ueberschrift": Z60, "punkte": [P80] * 5}
+
+
+def _plan(schritt: dict) -> dict:
+    return {"schritte": [schritt, S("titel", 1)]}
+
+
+def _woerter(laenge: int, muster: tuple[int, ...]) -> str:
+    """Text mit Woertern der Laengen aus `muster` (reihum), hoechstens `laenge` Zeichen."""
+    s, i = "", 0
+    while True:
+        w = "x" * muster[i % len(muster)]
+        t = f"{s} {w}" if s else w
+        if len(t) > laenge:
+            return s
+        s, i = t, i + 1
+
+
+def test_befund_alter_laengster_text_neben_grosser_figur_zu_klein():
+    k = video_slides._dichte("stichpunkte", ALT_LANG, 0, "hoch_gross")
+    assert 64 * k < PUNKT_PX_MIN                         # so klein waren die Punkte bisher (rund 31 px)
+
+
+def test_grosse_figur_hochkant_verlangt_weniger_und_kuerzere_punkte():
+    fehler = bild_pruefen(_plan(S("stichpunkte", 0, **ALT_LANG)), 3, format="hoch", figur_gross=True)
+    n, z = video_slides.HOCH_GROSS_PUNKTE_MAX, video_slides.HOCH_GROSS_PUNKT_MAX
+    assert (n, z) == (3, 30)
+    # der Satz sagt dem Textmodell, was zu kuerzen ist: Zahl der Punkte und Laenge je Punkt, mit dem Grund
+    assert any("grossen Figur" in f and f"hoechstens {n} Punkte" in f for f in fehler), fehler
+    assert any("grossen Figur" in f and f"80 statt hoechstens {z} Zeichen" in f for f in fehler), fehler
+    assert all(f.startswith("Schritt 1, stichpunkte:") for f in fehler), fehler
+    # ohne grosse Figur, quer (auch mit grosser Figur) und mit kurzem Text bleibt alles wie bisher
+    assert bild_pruefen(_plan(S("stichpunkte", 0, **ALT_LANG)), 3, format="hoch") == []
+    assert bild_pruefen(_plan(S("stichpunkte", 0, **ALT_LANG)), 3, figur_gross=True) == []
+    assert bild_pruefen(_plan(S("stichpunkte", 0, **ALT_LANG)), 3, format="quer", figur_gross=True) == []
+    assert bild_pruefen(_plan(S("stichpunkte", 0, **LAENGSTE_GROSS["stichpunkte"])), 3, format="hoch",
+                        figur_gross=True) == []
+
+
+@pytest.mark.parametrize("muster", [(8,), (2,), (3, 9), (5, 12), (14,), (2, 16), (4, 6, 11)])
+@pytest.mark.parametrize("anzahl", [2, 3])
+def test_erlaubter_text_neben_grosser_figur_bleibt_lesbar(muster, anzahl):
+    """Jeder Text in den neuen Grenzen (verschiedene Wortlaengen) hat neben der grossen Figur eine Dichte von
+    mindestens HOCH_GROSS_DICHTE_MIN: die Punkte stehen mit 64 px * --k nicht unter 44 px."""
+    f = {"ueberschrift": _woerter(video_slides.ZEILE_MAX, muster),
+         "punkte": [_woerter(video_slides.HOCH_GROSS_PUNKT_MAX, muster)] * anzahl}
+    assert bild_pruefen(_plan(S("stichpunkte", 0, **f)), 3, format="hoch", figur_gross=True) == []
+    k = _k(_html("stichpunkte", f, "hoch_gross"))
+    assert k >= video_slides.HOCH_GROSS_DICHTE_MIN and 64 * k >= PUNKT_PX_MIN, (k, f)
+    assert video_slides._hoehe("stichpunkte", f, 0, "hoch_gross", k) <= video_slides._HOEHE["hoch_gross"][0]
+
+
+def test_dichte_unter_der_grenze_wird_abgelehnt(monkeypatch):
+    """Rueckhalt: passt ein Text in den Grenzen trotzdem nur kleiner als HOCH_GROSS_DICHTE_MIN (enger Platz),
+    lehnt die Pruefung ihn mit einem Satz ab, der sagt, was zu kuerzen ist."""
+    monkeypatch.setitem(video_slides._HOEHE, "hoch_gross", (300, 300, 300))
+    fehler = bild_pruefen(_plan(S("stichpunkte", 0, **LAENGSTE_GROSS["stichpunkte"])), 3, format="hoch",
+                          figur_gross=True)
+    assert len(fehler) == 1 and "grossen Figur" in fehler[0] and "kuerze" in fehler[0], fehler
