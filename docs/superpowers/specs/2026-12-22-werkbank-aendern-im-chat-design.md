@@ -23,6 +23,15 @@ Heute kann der Chat die Werkbank nur lesen: Der Bereich `werkbank` hat keinen ei
    bleibt (offener Punkt 1): „Ja-Knopf gleich mit“. Stufe 1 und das Ja in der Chatleiste werden also zusammen geplant
    und gebaut; die Empfehlung, erst nur die Wünsche zu bauen, gilt nicht mehr.
 
+## Festlegungen der Koordination
+
+Im Auftrag des Betreibers, 22.12., von ihm nicht ausdrücklich bestätigt; er kann sie beim Lesen des Plans umwerfen.
+
+- K1: „Hier“ meint die Szene, die im Video gerade läuft oder angehalten ist. Die Seite schickt sie mit der Nachricht
+  mit. Der Chat nennt in seiner Antwort immer die Szene, die er genommen hat. Läuft kein Video oder ist die Stelle
+  unklar, fragt der Chat nach der Nummer, statt zu raten. Grund: Der Betreiber soll beim Anschauen einfach sagen
+  können, was anders werden soll.
+
 ## Festlegungen des Entwurfs (Vorschlag, vom Betreiber nicht ausdrücklich bestätigt)
 
 - F1: Der Chat darf nie mehr als die Prüfseite und geht denselben Weg: dieselben Funktionen in `api/werkbank.py` und
