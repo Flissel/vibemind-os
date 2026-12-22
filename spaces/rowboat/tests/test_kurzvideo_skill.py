@@ -5,7 +5,10 @@ dessen Pruefung bestehen.
 """
 from __future__ import annotations
 
+import copy
 import importlib.util
+import json
+import math
 import re
 import shutil
 import subprocess
@@ -173,8 +176,22 @@ def test_skript_ist_gueltiges_javascript(tmp_path):
     assert lauf.returncode == 0, lauf.stderr
 
 
-def test_zahlen_im_skill_folgen_dem_pruefprogramm():
+def _zahl(z: float) -> str:
+    """Zahl wie im Skill: Komma statt Punkt, Tausender mit Punkt."""
+    return f"{z:,}".replace(",", "#").replace(".", ",").replace("#", ".")
+
+
+def _punkt(feld: str) -> str:
+    """Der Listenpunkt ``- `feld`: ...`` unter den Grenzen, ueber Zeilenumbrueche hinweg zu einer Zeile."""
     text = _ohne_vorlage()
+    start = text.index(f"\n- `{feld}`:")
+    ende = text.find("\n- ", start + 1)
+    return " ".join(text[start:ende].split())
+
+
+def test_zahlen_im_skill_folgen_dem_pruefprogramm():
+    text = " ".join(_ohne_vorlage().split())
+    endungen = ", ".join(f"`{e}`" for e in kv.BILD_ENDUNGEN[:-1]) + f" oder `{kv.BILD_ENDUNGEN[-1]}`"
     erwartet = [
         f"{kv.SEKUNDEN_MIN} bis {kv.SEKUNDEN_MAX}",
         f"{kv.ABSCHNITTE_MIN} bis {kv.ABSCHNITTE_MAX}",
@@ -185,9 +202,205 @@ def test_zahlen_im_skill_folgen_dem_pruefprogramm():
         f"{kv.ZEIGT_MIN} bis {kv.ZEIGT_MAX}",
         str(kv.DATEI_MAX),
         f"höchstens {kv.CLIPS_MAX}",
+        f"`thema`: {kv.THEMA_MIN} bis {kv.THEMA_MAX} Zeichen",
+        f"`zielgruppe`: Text mit höchstens {kv.ZIELGRUPPE_MAX} Zeichen",
+        f"zusammen höchstens {_zahl(kv.KOPF_MAX)} Zeichen",
+        f"`sekunden / {_zahl(kv.ABSCHNITT_S_MAX)}`",
+        f"`sekunden / {_zahl(kv.ABSCHNITT_S_MIN)}`",
+        f"ein Abschnitt dauert {_zahl(kv.ABSCHNITT_S_MIN)} bis {_zahl(kv.ABSCHNITT_S_MAX)} Sekunden",
+        f"Ein Bild endet auf {endungen}, ein eigener Clip auf `{kv.CLIP_ENDUNG}`",
     ] + [f"`{b}`" for b in kv.BILDER] + [f"`{f}`" for f in kv.FOLIEN]
     for teil in erwartet:
         assert teil in text, teil
+    assert f"höchstens {kv.BAUANLEITUNG_MAX} Zeichen" in _punkt("bauanleitung")
+    # Die Beispiel-Spannen je Laenge folgen aus denselben Grenzen.
+    for s in (20, 30, 45, 60, 90):
+        kleinst = max(kv.ABSCHNITTE_MIN, math.ceil(s / kv.ABSCHNITT_S_MAX))
+        groesst = min(kv.ABSCHNITTE_MAX, math.floor(s / kv.ABSCHNITT_S_MIN))
+        assert f"{s} s {kleinst} bis {groesst}" in text, s
+
+
+def test_regeln_im_skill_folgen_dem_pruefprogramm():
+    text = " ".join(_abschnitt("## Datenblock").split())
+    # Mindestlaengen ohne Leerraum an den Raendern, Hoechstlaengen roh; U+0000 und einzelne Surrogate verboten.
+    assert "Mindestlängen" in text and "Höchstlängen" in text
+    assert "U+0000" in text and "Surrogat" in text
+    datei = _punkt("datei")
+    for teil in ('`\\ : * ? " < > |`', "Steuerzeichen", "nicht mit `.` beginnen",
+                 "nicht mit `.` oder Leerzeichen enden"):
+        assert teil in datei, teil
+    bauanleitung = _punkt("bauanleitung")
+    for teil in ("`Bauanleitungen/<Name>`", "nicht mit `.` beginnen", "ohne `..`", "ohne `.md` am Ende",
+                 "wie bei `datei`"):
+        assert teil in bauanleitung, teil
+
+
+def test_clip_stelle_meint_bestellte_clips():
+    text = " ".join(_ohne_vorlage().split())
+    assert "Clip-Stelle" in text and "eigene Clips zählen nicht" in text
+
+
+def test_beispielpfad_wird_nie_uebernommen():
+    teil = " ".join(_abschnitt("## Vorlage").split())
+    assert "`datei`" in teil and "nie übernommen" in teil
+
+
+def _stil_regel(selektor: str) -> str:
+    stil = _vorlage().split("<style>", 1)[1].split("</style>", 1)[0]
+    oben = stil.split("@media (max-width", 1)[0]
+    treffer = re.findall(rf"^{re.escape(selektor)} \{{([^}}]*)\}}", oben, re.M)
+    assert len(treffer) == 1, selektor
+    return treffer[0]
+
+
+def test_spaltenkoepfe_brechen_nicht_um():
+    regel = _stil_regel("th")
+    assert "white-space: nowrap" in regel and "overflow-wrap: normal" in regel
+
+
+# --- Seitenvorlage im Lauf: Skript mit kleinem DOM-Ersatz unter node -----------------------------------------
+
+_DOM_ERSATZ = r"""
+'use strict';
+const fs = require('fs');
+const vm = require('vm');
+const [skriptDatei, faelleDatei] = process.argv.slice(2);
+const skript = fs.readFileSync(skriptDatei, 'utf8');
+const faelle = JSON.parse(fs.readFileSync(faelleDatei, 'utf8'));
+class Knoten {
+  constructor(tag) { this.tag = tag; this.kinder = []; this.eigen = ''; this.className = ''; this.attribute = {}; }
+  get textContent() { return this.eigen + this.kinder.map((k) => k.textContent).join(''); }
+  set textContent(w) { this.kinder = []; this.eigen = String(w); }
+  get firstChild() { return this.kinder[0] || (this.eigen ? { text: this.eigen } : null); }
+  appendChild(k) { this.kinder.push(k); return k; }
+  setAttribute(n, w) { this.attribute[n] = String(w); }
+  addEventListener() {}
+}
+function baum(k) {
+  return { tag: k.tag, klasse: k.className, text: k.eigen, kinder: k.kinder.map(baum) };
+}
+const ergebnis = {};
+for (const [name, block] of Object.entries(faelle)) {
+  const stellen = { kopf: new Knoten('div'), tabelle: new Knoten('div'), fuss: new Knoten('p') };
+  const document = {
+    getElementById(id) { return id === 'rowboat-konzept' ? { textContent: block } : stellen[id] || null; },
+    createElement(tag) { return new Knoten(tag); },
+  };
+  vm.runInNewContext(skript, { document, parent: { postMessage() {} } });
+  ergebnis[name] = { kopf: baum(stellen.kopf), tabelle: baum(stellen.tabelle), fuss: stellen.fuss.textContent };
+}
+process.stdout.write(JSON.stringify(ergebnis));
+"""
+
+
+def _knoten(baum: dict):
+    yield baum
+    for kind in baum["kinder"]:
+        yield from _knoten(kind)
+
+
+def _texte(baum: dict) -> list[str]:
+    return [k["text"] for k in _knoten(baum) if k["text"]]
+
+
+def _tags(baum: dict) -> list[str]:
+    return [k["tag"] for k in _knoten(baum)]
+
+
+def _beispiel() -> dict:
+    return kl._json_parse(kl._block_finden(_vorlage()))
+
+
+def _mit(aendern) -> str:
+    daten = copy.deepcopy(_beispiel())
+    aendern(daten["kurzvideo"])
+    return json.dumps(daten, ensure_ascii=False)
+
+
+def _eigener_clip(nr: int, datei: str = "clips/eigen.mp4") -> dict:
+    return {"sagt": f"Ein eigener Clip, Nummer {nr}, ohne Bestellung.", "bild": "clip", "datei": datei}
+
+
+def _zeichnen(tmp_path, faelle: dict) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node fehlt")
+    (tmp_path / "ersatz.js").write_text(_DOM_ERSATZ, encoding="utf-8")
+    (tmp_path / "seite.js").write_text(_skript(), encoding="utf-8")
+    (tmp_path / "faelle.json").write_text(json.dumps(faelle, ensure_ascii=False), encoding="utf-8")
+    dateien = [str(tmp_path / n) for n in ("ersatz.js", "seite.js", "faelle.json")]
+    lauf = subprocess.run([node, *dateien], capture_output=True, timeout=60, check=False)
+    assert lauf.returncode == 0, lauf.stderr.decode("utf-8", "replace")
+    return json.loads(lauf.stdout.decode("utf-8"))
+
+
+def test_vorlage_zeichnet_das_beispiel(tmp_path):
+    seite = _zeichnen(tmp_path, {"beispiel": json.dumps(_beispiel(), ensure_ascii=False)})["beispiel"]
+    kopf = _texte(seite["kopf"])
+    assert "Thema: Den Schreibtisch mit fünf Minuten am Tag frei halten" in kopf
+    assert "Länge: 60 Sekunden" in kopf and "Bauanleitung öffnen" in kopf
+    assert _tags(seite["tabelle"]).count("tr") == 9 and "warnung" not in json.dumps(seite)
+    assert seite["fuss"] == "1 Clip-Stelle. Jeder Clip wird erst nach deinem Ja mit Preis bestellt."
+
+
+def test_vorlage_laesst_fehlende_kopfangaben_weg(tmp_path):
+    def falsche_typen(v):
+        v.update(thema=3, sekunden="60", zielgruppe=5, bauanleitung=7, hook=None, kernaussage=[], abschluss={})
+
+    seiten = _zeichnen(tmp_path, {
+        "leer": json.dumps({"art": "konzept", "bezuege": [], "kurzvideo": {}}),
+        "falsche_typen": _mit(falsche_typen),
+        "abschnitte_text": _mit(lambda v: v.update(abschnitte="x")),
+    })
+    for name, seite in seiten.items():
+        alles = json.dumps(seite, ensure_ascii=False)
+        assert "undefined" not in alles and "null" not in " ".join(_texte(seite["kopf"])), name
+        assert "warnung" not in alles, name
+    for name in ("leer", "falsche_typen"):
+        kopf = " ".join(_texte(seiten[name]["kopf"]))
+        for weg in ("Thema:", "Länge:", "Zielgruppe:", "Bauanleitung öffnen", "Hook", "Kernaussage", "Abschluss"):
+            assert weg not in kopf, (name, weg)
+    for name in ("leer", "abschnitte_text"):
+        tabelle = seiten[name]["tabelle"]
+        assert "table" not in _tags(tabelle), name
+        assert any("„abschnitte“" in t for t in _texte(tabelle)), name
+        assert seiten[name]["fuss"] == "", name
+    assert "Thema: Den Schreibtisch mit fünf Minuten am Tag frei halten" in _texte(seiten["abschnitte_text"]["kopf"])
+
+
+def test_fusszeile_zaehlt_eigene_clips_extra(tmp_path):
+    def nur_eigener(v):
+        v["abschnitte"][1] = _eigener_clip(1)
+
+    def zwei_eigene(v):
+        v["abschnitte"][1] = _eigener_clip(1)
+        v["abschnitte"][3] = _eigener_clip(2, "clips/ZWEI.MP4")
+
+    def einer_und_eigener(v):
+        v["abschnitte"][3] = _eigener_clip(1)
+
+    def zwei_und_zwei(v):
+        v["abschnitte"][2] = dict(v["abschnitte"][1])
+        v["abschnitte"][3] = _eigener_clip(1)
+        v["abschnitte"][5] = _eigener_clip(2)
+
+    def keiner(v):
+        v["abschnitte"][1] = {"sagt": "Kennst du das: Du suchst einen Zettel?", "bild": "avatar"}
+
+    ja = "Jeder Clip wird erst nach deinem Ja mit Preis bestellt."
+    erwartet = {
+        "nur_eigener": (nur_eigener, "Keine Clip-Stellen zum Bestellen. 1 eigener Clip."),
+        "zwei_eigene": (zwei_eigene, "Keine Clip-Stellen zum Bestellen. 2 eigene Clips."),
+        "einer_und_eigener": (einer_und_eigener, f"1 Clip-Stelle. {ja} Dazu 1 eigener Clip."),
+        "zwei_und_zwei": (zwei_und_zwei, f"2 Clip-Stellen. {ja} Dazu 2 eigene Clips."),
+        "keiner": (keiner, "Keine Clip-Stellen."),
+    }
+    faelle = {name: _mit(aendern) for name, (aendern, _) in erwartet.items()}
+    for name, block in faelle.items():
+        assert kv.pruefen(json.loads(block)["kurzvideo"]) == [], name
+    seiten = _zeichnen(tmp_path, faelle)
+    for name, (_, fuss) in erwartet.items():
+        assert seiten[name]["fuss"] == fuss, name
 
 
 def test_uebergabe_gibt_es_noch_nicht():
@@ -248,6 +461,22 @@ def test_muster_bauanleitung_passt_zu_den_grenzen():
     zahlen = [int(z) for z in re.findall(r"(?i)höchstens (\d+)", _muster_abschnitt("## Bewegtbild"))]
     assert zahlen, "## Bewegtbild nennt keine Höchstzahl"
     assert all(z <= kv.CLIPS_MAX for z in zahlen), zahlen
+    # Takt des Wechsels: passt in die Grenzen je Abschnitt und zum Beispiel der Vorlage (60 s, 8 Abschnitte).
+    takt = re.search(r"alle (\d+) bis (\d+) Sekunden ein Wechsel", _muster_abschnitt("## Bildfolge"))
+    assert takt, "## Bildfolge nennt keinen Takt"
+    kurz, lang = int(takt.group(1)), int(takt.group(2))
+    assert kv.ABSCHNITT_S_MIN <= kurz <= lang <= kv.ABSCHNITT_S_MAX
+    beispiel = _beispiel()["kurzvideo"]
+    assert kurz <= beispiel["sekunden"] / len(beispiel["abschnitte"]) <= lang
+
+
+def test_muster_bauanleitung_einstieg_ist_figur_clips_an_der_frage():
+    bildfolge = " ".join(_muster_abschnitt("## Bildfolge").split())
+    bewegtbild = " ".join(_muster_abschnitt("## Bewegtbild").split())
+    assert "Einstieg immer als Figur" in bildfolge
+    assert "an der Frage" in bewegtbild and "Einstieg" not in bewegtbild.replace("nie am Einstieg", "")
+    beispiel = _beispiel()["kurzvideo"]["abschnitte"]
+    assert beispiel[0]["bild"] == "avatar" and beispiel[1]["bild"] == "clip"
 
 
 def test_bauen_kopiert_den_skill():
@@ -267,6 +496,44 @@ def test_bauen_kopiert_den_skill():
     assert "'-r'" not in kopieren[0]
     # Die Muster-Bauanleitungen legt der Betreiber selbst in knowledge ab; bauen.ps1 kopiert sie nie.
     assert "Bauanleitungen" not in text
+
+
+def _ausroll_abschnitt(ueberschrift: str) -> str:
+    text = AUSROLLEN.read_text(encoding="utf-8")
+    start = text.index(f"\n{ueberschrift}\n")
+    ende = text.find("\n## ", start + 1)
+    return text[start:] if ende < 0 else text[start:ende]
+
+
+def _befehle(teil: str) -> list[str]:
+    return re.findall(r"```\n(.*?)```", teil, re.S)
+
+
+def test_ausroll_schritt_1_legt_ordner_und_datei_in_einem_aufruf_an():
+    (befehl,) = _befehle(_ausroll_abschnitt("## Schritt 1: Skill kopieren"))
+    zeilen = [z for z in befehl.splitlines() if z.strip()]
+    assert len(zeilen) == 1 and zeilen[0].startswith("ssh <host> ")
+    assert "mkdir -p" in zeilen[0] and "&&" in zeilen[0] and "skills/kurzvideo-konzept/SKILL.md" in zeilen[0]
+    assert "scp" not in befehl
+
+
+def test_ausroll_schritt_3_zaehlt_nur_zeilen_nach_dem_kopieren():
+    teil = " ".join(_ausroll_abschnitt("## Schritt 3: Neu geladen?").split())
+    assert "nach dem Kopieren" in teil and "zählt nicht" in teil
+
+
+def test_ausroll_bedingungen_vor_dem_befehl():
+    for ueberschrift, bedingung in (("## Schritt 2: Muster-Bauanleitung ablegen", "Nur, wenn Schritt 0"),
+                                    ("## Rücknahme", "Vor dem Löschen fragen")):
+        teil = _ausroll_abschnitt(ueberschrift)
+        assert bedingung in teil and teil.index(bedingung) < teil.index("```"), ueberschrift
+
+
+def test_ausroll_probe_ohne_pycache_und_umlautfest():
+    text = " ".join(AUSROLLEN.read_text(encoding="utf-8").split())
+    assert "Git Bash" in text
+    (befehl,) = _befehle(_ausroll_abschnitt("## Schritt 4: Probe im Chat"))
+    assert "<python> -B " in befehl and "sys.stdin.buffer" in befehl
 
 
 def test_ausroll_anleitung_ohne_adressen():

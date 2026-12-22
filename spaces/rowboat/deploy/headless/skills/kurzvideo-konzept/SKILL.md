@@ -6,15 +6,15 @@ tools: [file-readText, file-writeText, file-editText, file-mkdir, file-list, fil
 
 # Kurzvideo-Konzept (Reel) als Seite
 
-Eine Seite im Wissen, die ein Reel Abschnitt für Abschnitt plant: was gesagt wird und was zu sehen ist. Die
-Seite zeichnet sich aus ihrem Datenblock. Gebaut oder bestellt wird dabei nichts.
+Eine Seite im Wissen, die ein Reel Abschnitt für Abschnitt plant: was gesagt wird und was zu sehen ist.
+Gebaut oder bestellt wird dabei nichts.
 
 ## Wann
 
 - Der Betreiber will ein „Reel-Konzept“, ein „Kurzvideo-Konzept“, ein Reel „nach der Bauanleitung …“ oder
   ein kurzes Video von 20 bis 90 Sekunden planen.
-- Nicht für lange Videokonzepte (Minuten, Stufen, Szenen): die bleiben bei der eingebauten Fähigkeit
-  `konzept`. Nicht für gewöhnliche Notizen.
+- Nicht für lange Videokonzepte (Minuten, Stufen, Szenen): die bleiben bei der Fähigkeit `konzept`. Nicht
+  für gewöhnliche Notizen.
 - Ist unklar, ob kurz oder lang gemeint ist, frag nach der Länge.
 
 ## Ablauf
@@ -30,7 +30,8 @@ Seite zeichnet sich aus ihrem Datenblock. Gebaut oder bestellt wird dabei nichts
    höchstens; `Ton` bestimmt die Sprechweise in `sagt`; was unter `Nicht` steht, lässt du weg. Die Länge
    nennt der Betreiber, sonst die Bauanleitung, sonst 60 Sekunden.
 4. **Seite schreiben** aus der Vorlage unten, mit `file-writeText`.
-5. **Ein Satz an den Betreiber:** was entstanden ist (mit Pfad) und wie viele Clip-Stellen es hat.
+5. **Ein Satz an den Betreiber:** was entstanden ist (mit Pfad) und wie viele Clip-Stellen es hat
+   (Clip-Stelle: ein Clip, der bestellt werden müsste; eigene Clips zählen nicht).
 
 ## Harte Regeln
 
@@ -38,10 +39,10 @@ Seite zeichnet sich aus ihrem Datenblock. Gebaut oder bestellt wird dabei nichts
    Name ohne Schrägstrich. **Nie** unter `knowledge/Kanal/`.
 2. **Eine Datei**, höchstens 1 MB, ohne Beilagen.
 3. **Nichts aus dem Netz:** keine fremden Skripte, Stile, Schriften oder Bilder, keine Links mit `href`,
-   keine Formulare; nur Inline-`<script>` und Inline-`<style>`. Die Vorlage hält das ein.
-4. **Keine Namen, Kontaktdaten oder Kundendetails**, die der Betreiber nicht selbst genannt hat. Was im
-   Konzept steht, kann später im Video landen.
-5. **Die Datei nicht selbst öffnen.** Die Ansicht öffnet und lädt sie von allein neu; kein `app-navigation`.
+   keine Formulare; nur Inline-`<script>` und Inline-`<style>`.
+4. **Keine Namen, Kontaktdaten oder Kundendetails**, die der Betreiber nicht selbst genannt hat; sie
+   landen sonst im Video.
+5. **Die Datei nicht selbst öffnen**, kein `app-navigation`: die Ansicht lädt sie von allein.
 6. **Kein HTML in den Chat.** Nach dem Schreiben genau ein Satz (Ablauf, Schritt 5).
 
 ## Datenblock
@@ -68,17 +69,18 @@ Der Datenblock steht direkt nach `<title>` und ist gültiges JSON in dieser Form
   Pfad relativ zu `knowledge/` ohne `.md`: die Bauanleitung als `[[Bauanleitungen/<Name>]]` und jede Notiz,
   die du benutzt hast. Ohne Bauanleitung entfällt nur dieser Eintrag.
 - Der ganze Block hat höchstens 20.000 Zeichen. Er steht in einem `<script>`: schreib `</script` im Text als
-  `<\/script`; `<`, `>`, `&` darfst du als `\u003c`, `\u003e`, `\u0026` schreiben.
+  `<\/script`.
 - Alle Schlüssel von `kurzvideo` müssen da sein; unbekannte Schlüssel sind ein Fehler, in `kurzvideo` wie in
-  jedem Abschnitt. Längen zählen die Zeichen ohne Leerraum an Anfang und Ende. Jeder Text in einem Abschnitt
-  ist einzeilig (kein Zeilenumbruch, kein Steuerzeichen); kein Text enthält das Zeichen U+0000.
+  jedem Abschnitt. Mindestlängen zählen ohne Leerraum an Anfang und Ende, Höchstlängen jedes Zeichen. Jeder
+  Text in einem Abschnitt ist einzeilig (kein Zeilenumbruch, kein Steuerzeichen); kein Text enthält U+0000
+  oder ein einzelnes Surrogat.
 
 Grenzen in `kurzvideo` (ein Programm prüft sie):
 
 - `version`: die Zahl 1.
 - `thema`: 3 bis 300 Zeichen. `zielgruppe`: Text mit höchstens 300 Zeichen (darf leer sein).
-- `bauanleitung`: `null` oder der Notizname mit 1 bis 200 Zeichen, also `Bauanleitungen/<Name>`: ohne `\`
-  und `..`, nicht mit `/` beginnend, ohne `.md` am Ende.
+- `bauanleitung`: `null` oder `Bauanleitungen/<Name>` mit höchstens 200 Zeichen; `<Name>` ohne `/` und die
+  Zeichen wie bei `datei`, darf nicht mit `.` beginnen, ohne `..`, ohne `.md` am Ende.
 - `sekunden`: ganze Zahl von 20 bis 90.
 - `hook`, `kernaussage`, `abschluss`: je mindestens 1 Zeichen, zusammen höchstens 2.000 Zeichen.
 - `auftrag`: immer `null`. Nie eine Nummer erfinden.
@@ -98,7 +100,8 @@ Jeder Abschnitt hat `sagt` (ein Satz, was gesagt wird, 10 bis 200 Zeichen) und `
 
 - `schlagwort` höchstens 28 Zeichen, `unterzeile` höchstens 60 Zeichen (bei jeder Bildart).
 - `datei`: höchstens 120 Zeichen, Form `<ordner>/<pfad>`; `<ordner>` aus 1 bis 30 Zeichen `a-z`, `0-9`
-  und `_`; ohne `\`, ohne leere Teile, ohne `.` und `..`. Ein Bild endet auf `.png`, `.jpg`, `.jpeg` oder
+  und `_`; jeder Teil danach ohne `\ : * ? " < > |` und Steuerzeichen, nicht leer, darf nicht mit `.`
+  beginnen und nicht mit `.` oder Leerzeichen enden. Ein Bild endet auf `.png`, `.jpg`, `.jpeg` oder
   `.webp`, ein eigener Clip auf `.mp4`.
 - `motiv` und `bewegung`: je 10 bis 300 Zeichen.
 - Je Konzept höchstens 3 Clips mit `bewegung`.
@@ -109,10 +112,10 @@ Jeder Abschnitt hat `sagt` (ein Satz, was gesagt wird, 10 bis 200 Zeichen) und `
 - `bild` mit `datei` nur, wenn der Betreiber die Datei im Gespräch nennt; dann genau seinen Pfad. Sonst
   `motiv`: in Worten, was zu sehen ist, ohne Text im Bild, ohne erkennbare Personen des öffentlichen Lebens,
   ohne Markenzeichen.
-- `clip` sparsam: höchstens 3 mit `bewegung`, weniger, wenn die Bauanleitung weniger erlaubt. `bewegung`
+- `clip` sparsam: höchstens so viele mit `bewegung`, wie die Bauanleitung erlaubt. `bewegung`
   sagt, was sich bewegt und was die Kamera tut. Jeder Clip wird erst nach dem Ja des Betreibers mit Preis
-  bestellt; bis dahin steht das Startbild. Ein eigener Clip (`datei` auf `.mp4`) ist eine Datei: auch er nur,
-  wenn der Betreiber ihn nennt.
+  bestellt; bis dahin steht das Startbild. Ein eigener Clip (`datei` auf `.mp4`) nur, wenn der
+  Betreiber ihn nennt.
 - `folie` für eine Zahl (`zahl`), ein Zitat (`zitat`), eine Aufzählung (`stichpunkte`) oder einen Titel
   (`titel`); `zeigt` ist der Text der Folie. Zahlen und Zitate nur aus dem Wissen.
 
@@ -126,7 +129,8 @@ Jeder Abschnitt hat `sagt` (ein Satz, was gesagt wird, 10 bis 200 Zeichen) und `
    die Suche der App.
 
 Kopf, Tabelle und Fußzeile zeichnet das Skript aus dem Datenblock; schreib sie nicht ins HTML. Das Beispiel
-ist gültig; ersetze seinen Inhalt vollständig.
+ist gültig; ersetze seinen Inhalt vollständig (der Pfad bei `datei` zeigt nur die Form und wird nie
+übernommen).
 
 ```html
 <!DOCTYPE html>
@@ -165,7 +169,6 @@ ist gültig; ersetze seinen Inhalt vollständig.
 </script>
 <style>
 :root {
-  /* Farben: nur hier ändern */
   --akzent: #2f6f6a;
   --akzent-text: #ffffff;
   --flaeche: #f6f7f5;
@@ -196,13 +199,14 @@ h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 .5rem; overflow-wrap: anyw
 h2 { font-size: 1.05rem; margin: 1.5rem 0 .5rem; }
 #zusammenfassung { color: var(--leise); margin: 0 0 1rem; }
 .kopfzeile { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .75rem; padding: 0; list-style: none; }
-.kopfzeile li { background: var(--karte); border: 1px solid var(--rand); border-radius: .5rem; padding: .3rem .7rem; font-size: .9rem; overflow-wrap: anywhere; }
-.kern { background: var(--karte); border: 1px solid var(--rand); border-left: 4px solid var(--akzent); border-radius: .5rem; padding: .6rem .9rem; overflow-wrap: anywhere; }
+.kopfzeile li, .kern { background: var(--karte); border: 1px solid var(--rand); border-radius: .5rem; overflow-wrap: anywhere; }
+.kopfzeile li { padding: .3rem .7rem; font-size: .9rem; }
+.kern { border-left: 4px solid var(--akzent); padding: .6rem .9rem; }
 button { font: inherit; cursor: pointer; background: var(--karte); color: var(--text); border: 1px solid var(--akzent); border-radius: .5rem; padding: .35rem .8rem; }
 button:hover, button:focus-visible { background: var(--akzent); color: var(--akzent-text); }
 table { width: 100%; border-collapse: collapse; background: var(--karte); border: 1px solid var(--rand); }
 th, td { text-align: left; vertical-align: top; padding: .5rem .6rem; border-bottom: 1px solid var(--rand); overflow-wrap: anywhere; }
-th { font-size: .85rem; color: var(--leise); }
+th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap: normal; }
 .nr { width: 2.5rem; font-weight: 700; }
 .art { white-space: nowrap; color: var(--akzent); font-weight: 600; }
 .klein { display: block; color: var(--leise); font-size: .9rem; }
@@ -240,11 +244,12 @@ th { font-size: .85rem; color: var(--leise); }
   function el(tag, klasse, text) {
     var n = document.createElement(tag);
     if (klasse) n.className = klasse;
-    if (text !== undefined && text !== null) n.textContent = String(text);
+    if (text != null) n.textContent = String(text);
     return n;
   }
   function hat(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
   function ist(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
+  function wort(w) { return typeof w === 'string' && w.trim() !== ''; }
   function name(karte, wert) { return hat(karte, wert) ? karte[wert] : wert; }
 
   function warnung(satz) {
@@ -256,6 +261,7 @@ th { font-size: .85rem; color: var(--leise); }
     kopf.appendChild(w);
   }
   function block(titel, text) {
+    if (!wort(text)) return;
     kopf.appendChild(el('h2', null, titel));
     kopf.appendChild(el('div', 'kern', text));
   }
@@ -285,11 +291,11 @@ th { font-size: .85rem; color: var(--leise); }
       return;
     }
     var zeilen = el('ul', 'kopfzeile');
-    zeilen.appendChild(el('li', null, 'Thema: ' + v.thema));
-    zeilen.appendChild(el('li', null, 'Länge: ' + v.sekunden + ' Sekunden'));
-    if (typeof v.zielgruppe === 'string' && v.zielgruppe.trim()) zeilen.appendChild(el('li', null, 'Zielgruppe: ' + v.zielgruppe));
-    kopf.appendChild(zeilen);
-    if (typeof v.bauanleitung === 'string' && v.bauanleitung.trim()) {
+    if (wort(v.thema)) zeilen.appendChild(el('li', null, 'Thema: ' + v.thema));
+    if (typeof v.sekunden === 'number') zeilen.appendChild(el('li', null, 'Länge: ' + v.sekunden + ' Sekunden'));
+    if (wort(v.zielgruppe)) zeilen.appendChild(el('li', null, 'Zielgruppe: ' + v.zielgruppe));
+    if (zeilen.firstChild) kopf.appendChild(zeilen);
+    if (wort(v.bauanleitung)) {
       var knopf = el('button', null, 'Bauanleitung öffnen');
       knopf.type = 'button';
       knopf.addEventListener('click', function () {
@@ -301,13 +307,18 @@ th { font-size: .85rem; color: var(--leise); }
     block('Kernaussage', v.kernaussage);
     block('Abschluss', v.abschluss);
 
+    tabelle.appendChild(el('h2', null, 'Abschnitte'));
+    if (!Array.isArray(v.abschnitte)) {
+      tabelle.appendChild(el('p', null, 'Im Datenblock fehlt die Liste „abschnitte“.'));
+      return;
+    }
     var t = el('table');
     var kz = el('tr');
     SPALTEN.forEach(function (s) { kz.appendChild(el('th', null, s)); });
     t.appendChild(el('thead')).appendChild(kz);
     var rumpf = t.appendChild(el('tbody'));
-    var clips = 0;
-    (Array.isArray(v.abschnitte) ? v.abschnitte : []).forEach(function (a, i) {
+    var clips = 0, eigene = 0;
+    v.abschnitte.forEach(function (a, i) {
       if (!ist(a)) throw new Error('Abschnitt ' + (i + 1) + ' ist kein Objekt.');
       var tr = el('tr');
       zelle(tr, 0, 'nr', i + 1);
@@ -315,12 +326,15 @@ th { font-size: .85rem; color: var(--leise); }
       zelle(tr, 2, 'art', name(BILDART, a.bild));
       sichtbar(zelle(tr, 3, null, null), a);
       rumpf.appendChild(tr);
-      if (a.bild === 'clip' && hat(a, 'bewegung')) clips += 1;
+      if (a.bild !== 'clip') return;
+      if (hat(a, 'bewegung')) clips += 1;
+      else if (/\.mp4$/i.test(a.datei)) eigene += 1;
     });
-    tabelle.appendChild(el('h2', null, 'Abschnitte'));
     tabelle.appendChild(t);
-    fuss.textContent = clips === 0 ? 'Keine Clip-Stellen.'
-      : clips + (clips === 1 ? ' Clip-Stelle.' : ' Clip-Stellen.') + ' Jeder Clip wird erst nach deinem Ja mit Preis bestellt.';
+    var dazu = eigene === 1 ? '1 eigener Clip.' : eigene + ' eigene Clips.';
+    fuss.textContent = clips ? clips + (clips === 1 ? ' Clip-Stelle.' : ' Clip-Stellen.')
+      + ' Jeder Clip wird erst nach deinem Ja mit Preis bestellt.' + (eigene ? ' Dazu ' + dazu : '')
+      : eigene ? 'Keine Clip-Stellen zum Bestellen. ' + dazu : 'Keine Clip-Stellen.';
   }
 
   var daten;
@@ -345,24 +359,20 @@ th { font-size: .85rem; color: var(--leise); }
 
 - Jede Änderung mit `file-editText`, gezielt und nur im Datenblock, nie die ganze Datei neu. Ändert sich
   das Thema, passe auch Titel (beide Stellen) und Zusammenfassung an.
-- Hast du die Datei nicht eben selbst geschrieben, lies sie vorher mit `file-readText` neu; der Betreiber
-  kann sie geändert haben.
+- Lies die Datei vorher mit `file-readText` neu, außer du hast sie eben selbst geschrieben.
 - Danach prüfen: der Block ist noch gültiges JSON und hält die Grenzen oben ein.
 
 ## Übergabe
 
-Die Übergabe von Kurzvideo-Konzepten an die Werkbank gibt es noch nicht. Bittet der Betreiber darum, sag das
-in einem Satz. Das Werkzeug `video_auftrag_aus_konzept` nie für ein Kurzvideo-Konzept rufen, auch nicht auf
-einem anderen Weg; `auftrag` bleibt `null`.
+Die Übergabe von Kurzvideo-Konzepten an die Werkbank gibt es noch nicht; bittet der Betreiber darum, sag das
+in einem Satz. `video_auftrag_aus_konzept` nie für ein Kurzvideo-Konzept rufen, auch nicht auf anderem Weg;
+`auftrag` bleibt `null`.
 
 ## Vor dem Abschluss
 
-- [ ] Ort `knowledge/Konzepte/<Name>.html`, nicht unter `knowledge/Kanal/`, eine Datei unter 1 MB.
+- [ ] Ort `knowledge/Konzepte/<Name>.html`, eine Datei unter 1 MB.
 - [ ] Reihenfolge wie in der Vorlage: `<title>` → Datenblock → `<style>` → Inhalt → `<script>`.
-- [ ] Datenblock: gültiges JSON, `"art": "konzept"`, `bezuege` mit der Bauanleitung und jeder benutzten
-      Notiz, alle Grenzen oben eingehalten (Länge, Zahl der Abschnitte, höchstens 3 Clips mit `bewegung`),
-      höchstens 20.000 Zeichen, `</script` als `<\/script`.
+- [ ] Datenblock: gültiges JSON, `bezuege` vollständig, alle Grenzen oben eingehalten, `</script` maskiert.
 - [ ] Titel zweimal gleich; Zusammenfassung nennt Thema und Kernaussage.
-- [ ] Nichts Externes, keine Namen oder Kundendetails ohne Nennung, `datei` nur auf Nennung des Betreibers.
-- [ ] Ein Satz an den Betreiber mit Pfad und Zahl der Clip-Stellen; kein HTML im Chat, Datei nicht selbst
-      geöffnet.
+- [ ] Nichts Externes; Namen und `datei` nur auf Nennung des Betreibers.
+- [ ] Ein Satz an den Betreiber mit Pfad und Clip-Stellen; kein HTML im Chat, Datei nicht selbst geöffnet.

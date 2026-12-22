@@ -14,16 +14,16 @@ Ein Gedanke, in 45 bis 75 Sekunden erklärt. Hochformat.
 
 ## Bildfolge
 
-- Einstieg als Figur mit Schlagwort.
+- Einstieg immer als Figur mit Schlagwort.
 - Die Frage als Clip oder Bild.
-- In der Erklärung wechseln Bild und Figur, alle 3 bis 5 Sekunden ein Wechsel.
+- In der Erklärung wechseln Bild und Figur, alle 4 bis 8 Sekunden ein Wechsel.
 - Zahl, Zitat und Aufzählung als Folie.
 - Abschluss als Figur.
 - Nie zwei Folien hintereinander; höchstens ein Drittel der Abschnitte sind Folien.
 
 ## Bewegtbild
 
-- Höchstens 2 Clip-Stellen, am Einstieg oder an der Frage.
+- Höchstens 2 Clip-Stellen, an der Frage, nie am Einstieg.
 - Menschen in einer Handlung, die Kamera fährt heran.
 - Nie für Text oder Zahlen.
 

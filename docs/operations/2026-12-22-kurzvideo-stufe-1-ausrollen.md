@@ -23,8 +23,9 @@ Das Repo ist öffentlich: Hier stehen keine echten Namen, Rechner, Adressen oder
 - `<protokoll>`: der Befehl, der auf `<host>` das Protokoll des Servers zeigt, etwa
   `docker compose logs --since 15m rowboat-server` im Ordner der `compose.yml`.
 
-Alle Befehle am PC laufen in einem Checkout von vibemind-os auf `<commit>`, im Wurzelordner. Läuft der Server auf dem
-PC selbst, entfallen `ssh <host>` und `scp`; dieselben Schritte gehen dann lokal.
+Alle Befehle am PC laufen in Git Bash, in einem Checkout von vibemind-os auf `<commit>`, im Wurzelordner. Nicht in
+PowerShell: Dort gibt es kein `<` zum Umlenken einer Datei, und eine Pipe zwischen zwei Programmen verändert die
+Umlaute. Läuft der Server auf dem PC selbst, entfallen `ssh <host>` und `scp`; dieselben Schritte gehen dann lokal.
 
 **Kein voller Lauf von `bauen.ps1`.** Das Skript verteilt den Skill zwar mit, baut und überträgt aber den ganzen
 Server. Für diese Stufe wird nur die eine Datei kopiert (Schritt 1).
@@ -50,11 +51,12 @@ Erwartung: `skills` und `knowledge` gibt es. Die Liste unter `skills/` zeigt die
 
 ## Schritt 1: Skill kopieren
 
-Ja des Betreibers vorher. Nur `SKILL.md`, sonst nichts aus dem Skill-Ordner:
+Ja des Betreibers vorher. Nur `SKILL.md`, sonst nichts aus dem Skill-Ordner. Ordner und Datei entstehen in EINEM
+Aufruf: Der Server lädt die Skills 0,4 Sekunden nach der letzten Änderung neu und sieht so nie einen leeren
+Skill-Ordner.
 
 ```
-ssh <host> 'mkdir -p <Arbeitsordner>/skills/kurzvideo-konzept'
-scp spaces/rowboat/deploy/headless/skills/kurzvideo-konzept/SKILL.md <host>:<Arbeitsordner>/skills/kurzvideo-konzept/
+ssh <host> 'mkdir -p <Arbeitsordner>/skills/kurzvideo-konzept && cat > <Arbeitsordner>/skills/kurzvideo-konzept/SKILL.md' < spaces/rowboat/deploy/headless/skills/kurzvideo-konzept/SKILL.md
 ```
 
 Andere Skills unter `skills/` bleiben unberührt. Der Server lädt die Skills von selbst neu (Schritt 3); ein Neustart
@@ -64,15 +66,13 @@ ist nicht nötig.
 
 ## Schritt 2: Muster-Bauanleitung ablegen
 
-Ja des Betreibers vorher. Die Bauanleitung ist eine gewöhnliche Notiz; der Betreiber kann sie danach selbst ändern
-oder weitere Bauanleitungen daneben anlegen.
+Ja des Betreibers vorher. Nur, wenn Schritt 0 keine Notiz dieses Namens gefunden hat. Die Bauanleitung ist eine
+gewöhnliche Notiz; der Betreiber kann sie danach selbst ändern oder weitere Bauanleitungen daneben anlegen.
 
 ```
 ssh <host> 'mkdir -p <Arbeitsordner>/knowledge/Bauanleitungen'
 scp spaces/rowboat/deploy/headless/skills/kurzvideo-konzept/Bauanleitungen/Erklaer-Reel.md <host>:<Arbeitsordner>/knowledge/Bauanleitungen/
 ```
-
-Nur, wenn Schritt 0 keine Notiz dieses Namens gefunden hat.
 
 **Rückweg:** wie unter „Rücknahme“, nur die Notiz.
 
@@ -84,7 +84,10 @@ Dieser Schritt liest nur. Ja des Betreibers vorher.
 ssh <host> '<protokoll> 2>&1 | grep -F "[disk-skills]"'
 ```
 
-Erwartung: nach der Zeit von Schritt 1 eine Zeile mit `[disk-skills] reloaded` und keine Zeile
+Maßgeblich sind nur Zeilen nach dem Kopieren in Schritt 1 (Uhrzeit dort merken). Ein älteres
+`[disk-skills] Skipping 'kurzvideo-konzept': no readable SKILL.md` aus der Zeit davor zählt nicht.
+
+Erwartung: nach dem Kopieren eine Zeile mit `[disk-skills] reloaded` und keine Zeile
 `[disk-skills] Skipping 'kurzvideo-konzept'`. Fehlt `reloaded` oder steht dort `Skipping`, **anhalten**: Dann kennt der
 Agent den Skill nicht. Die Meldung hinter `Skipping` sagt den Grund (Ordner, `SKILL.md` nicht lesbar, Kopf fehlt).
 
@@ -98,10 +101,11 @@ Im Chat des Betreibers:
 > Mach ein Reel-Konzept zu <Thema> nach der Bauanleitung Erklär-Reel
 
 Erwartung: Der Agent nennt in einem Satz die neue Seite `knowledge/Konzepte/<Name>.html` und die Zahl der
-Clip-Stellen. Dann die Seite prüfen (liest nur):
+Clip-Stellen. Dann die Seite prüfen (liest nur; in Git Bash reicht die Pipe die Bytes unverändert weiter, `-B`
+legt kein `__pycache__` im Checkout an):
 
 ```
-ssh <host> 'cat "<Arbeitsordner>/knowledge/Konzepte/<Name>.html"' | <python> -c "import sys; sys.path.insert(0, 'spaces/rowboat/deploy/headless/auftraege'); import konzept_lesen as kl, kurzvideo_lesen as kv; o, s = kv.lesen(sys.stdin.buffer.read().decode('utf-8'), kl); print(s if s else ('kein Datenblock' if o is None else (kv.pruefen(o) or 'gueltig')))"
+ssh <host> 'cat "<Arbeitsordner>/knowledge/Konzepte/<Name>.html"' | <python> -B -c "import sys; sys.path.insert(0, 'spaces/rowboat/deploy/headless/auftraege'); import konzept_lesen as kl, kurzvideo_lesen as kv; o, s = kv.lesen(sys.stdin.buffer.read().decode('utf-8'), kl); print(s if s else ('kein Datenblock' if o is None else (kv.pruefen(o) or 'gueltig')))"
 ```
 
 Erwartung: `gueltig`. Jede andere Ausgabe ist der Grund, warum das Konzept nicht passt (`kein Datenblock`, ein Satz
@@ -113,7 +117,8 @@ Zusätzlich im Bild: Die Seite zeigt Kopf, Tabelle der Abschnitte und Fußzeile;
 
 ## Rücknahme
 
-Ja des Betreibers vorher. Löscht den Skill-Ordner und die Notiz:
+Ja des Betreibers vorher. Hat der Betreiber die Notiz inzwischen geändert, gehört sie ihm: Vor dem Löschen fragen, ob
+sie bleiben soll; dann entfällt der zweite `rm`. Der Befehl löscht den Skill-Ordner und die Notiz:
 
 ```
 ssh <host> 'rm -r <Arbeitsordner>/skills/kurzvideo-konzept; rm <Arbeitsordner>/knowledge/Bauanleitungen/Erklaer-Reel.md'
@@ -121,8 +126,6 @@ ssh <host> 'rm -r <Arbeitsordner>/skills/kurzvideo-konzept; rm <Arbeitsordner>/k
 
 Danach meldet das Protokoll wieder `[disk-skills] reloaded`, und der Agent kennt den Skill nicht mehr. Entstandene
 Konzepte unter `knowledge/Konzepte/` bleiben; die App zeigt sie weiter als Seiten.
-
-Hat der Betreiber die Notiz inzwischen geändert, gehört sie ihm: Vor dem Löschen fragen, ob sie bleiben soll.
 
 Ein späterer voller Lauf von `bauen.ps1` ab `<commit>` kopiert den Skill wieder in den Arbeitsordner, auf den das Skript
 zielt. Soll die Rücknahme dauerhaft sein, muss auch der Kopierschritt in `bauen.ps1` zurück.
