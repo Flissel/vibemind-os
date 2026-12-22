@@ -9,6 +9,8 @@ Schweres (kein Sprechmodell, kein Netz, kein HyperFrames-Aufruf).
 
 Bildszene (22.12.2026): ein Bild aus einem freigegebenen Ordner fuellt das ganze Bild, darauf Schlagwort und
 Unterzeile; der Schritt liegt ueber dem Rahmen (VOLLBILD_VORLAGEN) und zeigt das Logo der Marke in der Ecke.
+Avatar-Szene (22.12.2026): die Figur des Erklaer-Rahmens steht gross im Schritt und spricht (dieselben Mundbilder,
+dieselbe Mundbewegung), mit freiwilligem Schlagwort im Look der Bildszene; ohne Figur ein Titel mit dem Schlagwort.
 
 Freiwillige Felder eines Schritts neben denen der Vorlage: `mehr` (Karte "Mehr dazu im Video") und `bilder` (1 bis 3
 Bilddateien neben der HTML-Datei, die im Erklaervideo auf der Folie aufploppen; siehe BILDER_VORLAGEN, komposition).
@@ -34,7 +36,7 @@ if TYPE_CHECKING:  # nur fuer Typen; zur Laufzeit kein Import des Sprech-Moduls
     from spaces.marketing.workers.video_stimme import Satz
 
 VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm",
-            "bildszene")
+            "bildszene", "avatar")
 FELDER: dict[str, tuple[str, ...]] = {
     "titel": ("zeile", "unterzeile"),
     "stichpunkte": ("ueberschrift", "punkte"),
@@ -46,6 +48,7 @@ FELDER: dict[str, tuple[str, ...]] = {
     "ausgaenge": ("ueberschrift", "tiefer", "seitlich", "zurueck", "zurueck_bei"),
     "bildschirm": ("datei", "unterschrift", "ueberschrift"),     # ueberschrift freiwillig
     "bildszene": ("datei", "schlagwort", "unterzeile"),           # unterzeile freiwillig
+    "avatar": ("schlagwort", "unterzeile"),                        # beide freiwillig
 }
 CODE_ZEILEN_MIN, CODE_ZEILEN_MAX, CODE_ZEILE_MAX, CODE_DATEI_MAX = 2, 14, 92, 80
 SCHRITTE_MIN, SCHRITTE_MAX = 2, 5
@@ -64,15 +67,15 @@ VARIANTEN = 3
 THEMA_MAX = 44
 _THEMA_TRENNER = ":;,.-–—·/ \t\r\n"
 # Format der Szene (22.12.2026): ohne Angabe oder mit unbekanntem Wert "quer", alles wie bisher. Hochkant gibt es nur
-# die HOCH_VORLAGEN (bildszene und avatar kommen mit eigenen Aufgaben dazu); Inhalt, Schlagworte und Figur bleiben in
-# der sicheren Zone (oben 200, unten 380, links 70, rechts 140 px frei), siehe vorlagen/hoch.css.
+# die HOCH_VORLAGEN; Inhalt, Schlagworte und Figur bleiben in der sicheren Zone (oben 200, unten 380, links 70,
+# rechts 140 px frei), siehe vorlagen/hoch.css.
 FORMATE = ("quer", "hoch")
 MASSE = {"quer": (1920, 1080), "hoch": (1080, 1920)}
 HOCH_VORLAGEN = ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar")
 # Schritte, die das ganze Bild fuellen (22.12.2026): sie tragen die Klasse vollschritt und liegen mit deckendem Grund
 # ueber Kopfzeile, Schild, Stufenanzeige und Figur des Rahmens (stil.css); ohne Deko des Layouts, das Logo der Marke
-# steht als ecklogo im Schritt. Das Schlagwort der Bildszene hat hoechstens SCHLAGWORT_MAX Zeichen.
-VOLLBILD_VORLAGEN = ("bildszene",)
+# steht als ecklogo im Schritt. Das Schlagwort (Bildszene, Avatar-Szene) hat hoechstens SCHLAGWORT_MAX Zeichen.
+VOLLBILD_VORLAGEN = ("bildszene", "avatar")
 SCHLAGWORT_MAX = 28
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
@@ -208,6 +211,10 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
         _text_fehler(vorlage, "schlagwort", f.get("schlagwort"), SCHLAGWORT_MAX, fehler)
         if f.get("unterzeile") not in (None, ""):           # freiwillig; steht sie da, ist sie eine kurze Zeile
             _text_fehler(vorlage, "unterzeile", f.get("unterzeile"), ZEILE_MAX, fehler)
+    elif vorlage == "avatar":
+        for name, grenze in (("schlagwort", SCHLAGWORT_MAX), ("unterzeile", ZEILE_MAX)):
+            if f.get(name) not in (None, ""):               # freiwillig; steht es da, ist es eine kurze Zeile
+                _text_fehler(vorlage, name, f.get(name), grenze, fehler)
     elif vorlage == "agenda":
         _punkte_fehler(vorlage, "punkte", f.get("punkte"), 3, 3, fehler)
         aktiv = f.get("aktiv")
@@ -487,11 +494,12 @@ def _zeilen(text: object, breite: float, px: float) -> int:
     return zeilen
 
 
-# Schlagwort der Bildszene: Zeilenbreite und volle Schriftgroesse je Format (stil.css 1480/120, hoch.css 836/132; nach
-# dem ersten echten Render am 22.12. groesser als zuvor 104/84) und die Breite eines Grossbuchstabens der fetten
-# Anzeigeschrift je Schriftgroesse (gemessen 0,69 samt Abstand, Reserve). Ein Wort aus SCHLAGWORT_MAX Zeichen braucht
-# hochkant die Skala 0,30 (28 * 0,72 * 132 * 0,30 = 798 <= 836), darum reicht die Skala bis SCHLAGWORT_SKALA_MIN.
-_SCHLAGWORT_PLATZ = {"quer": (1480, 120), "hoch": (836, 132)}
+# Schlagwort (Bildszene, Avatar-Szene): Zeilenbreite und volle Schriftgroesse je Platz (stil.css 1480/120, hoch.css
+# 836/132; nach dem ersten echten Render am 22.12. groesser als zuvor 104/84; quer neben der grossen Figur der
+# Avatar-Szene 840/120, erklaer.css) und die Breite eines Grossbuchstabens der fetten Anzeigeschrift je Schriftgroesse
+# (gemessen 0,69 samt Abstand, Reserve). Ein Wort aus SCHLAGWORT_MAX Zeichen braucht hochkant die Skala 0,30
+# (28 * 0,72 * 132 * 0,30 = 798 <= 836), darum reicht die Skala bis SCHLAGWORT_SKALA_MIN.
+_SCHLAGWORT_PLATZ = {"quer": (1480, 120), "hoch": (836, 132), "neben_figur": (840, 120)}
 SCHLAGWORT_EM = 0.72
 SCHLAGWORT_SKALA_MIN = 0.3
 
@@ -679,7 +687,15 @@ def figur_bewegung_css(momente: list[tuple[float, float]], dauer_s: float) -> st
             f".erklaer .figur {{ animation: tux {dauer_s:.3f}s linear both; transform-origin: 50% 90%; }}")
 
 
-def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
+def _figur(klasse: str) -> str:
+    """Figur im Kreis: drei Mundbilder (neben der HTML-Datei) in einer wippenden Ebene; video_mund.keyframes bewegt
+    den Mund jeder Figur ueber .figur .m0/.m1/.m2."""
+    return (f'<div class="{klasse}"><div class="wippe"><img class="m0" src="figur_zu.png" alt="">'
+            '<img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt=""></div></div>')
+
+
+def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = False) -> str:
+    """HTML einer Folie; `figur` sagt, ob es eine Figur gibt (Erklaer-Rahmen mit vorhandenen Mundbildern)."""
     f, v = p.felder, p.vorlage
     k = f"{_dichte(v, f, variante, modus):.2f}"
     if v == "titel":
@@ -762,6 +778,22 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne") -> str:
         return _fuellen(_baustein("bildszene.html"), {
             "bild": bild, "schlagwort": _e(f.get("schlagwort")), "unterzeile": zeile,
             "s_schlagwort": f"{_s_schlagwort(f.get('schlagwort'), 'hoch' if modus == 'hoch' else 'quer'):.2f}"})
+    if v == "avatar":
+        # mit Figur steht sie gross im Schritt (quer links der Mitte, das Schlagwort rechts daneben; hochkant mittig,
+        # das Schlagwort darueber); ohne Figur ist der Schritt ein Titel mit dem Schlagwort und ohne Schlagwort leer
+        # bis auf den Grund. Look und Skala des Schlagworts wie bei der Bildszene, nur in der Textfarbe.
+        wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
+        unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
+        text = ""
+        if wort or (figur and unter):
+            platz = "hoch" if modus == "hoch" else "neben_figur" if figur else "quer"
+            kopf = (f'<h2 class="kopf schlagwort rein" style="--d:.2s; --s:{_s_schlagwort(wort, platz):.2f}">'
+                    f'{_e(wort)}</h2>' if wort else "")
+            zeile = f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>' if unter else ""
+            text = f'<div class="avatartext">{kopf}{zeile}</div>'
+        return _fuellen(_baustein("avatar.html"), {
+            "klasse": "mit-figur" if figur else "ohne-figur", "figur": _figur("figur mitte") if figur else "",
+            "text": text})
     pk = list(f.get("punkte") or [])
     aktiv = f.get("aktiv") if isinstance(f.get("aktiv"), int) else 1
     zeilen = "".join(
@@ -821,8 +853,7 @@ def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
     teile.append('<div class="leuchtlinie"></div>')
     if figur_dateien(erklaer.get("figur")):
         gross = " gross" if erklaer.get("figur_gross") else ""
-        teile.append(f'<div class="figur{gross}"><div class="wippe"><img class="m0" src="figur_zu.png" alt="">'
-                     f'<img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt=""></div></div>')
+        teile.append(_figur(f"figur{gross}"))
         name = erklaer.get("figur_name")
         if name:
             # Schild je Figur (117); ohne Feld die Vorgabe wie bisher, leer oder nur Leerraum: kein Zusatz
@@ -860,7 +891,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     Ohne `format` (oder mit einem anderen Wert) ist das HTML byte-gleich zu dem ohne Hochformat.
 
     Schritte aus VOLLBILD_VORLAGEN tragen die Klasse vollschritt, haben keine Deko des Layouts und zeigen, wenn die
-    Marke ein Logo hat, es als ecklogo im Schritt (auch im Erklaervideo, denn sie decken die Kopfzeile ab)."""
+    Marke ein Logo hat, es als ecklogo im Schritt (auch im Erklaervideo, denn sie decken die Kopfzeile ab). Ein
+    avatar-Schritt traegt die grosse Figur nur mit `erklaer` und vorhandener Figur (`figur_dateien`)."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
@@ -890,6 +922,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         gross = bool(erklaer.get("figur_gross") and figur_dateien(erklaer.get("figur")))
     # Platz fuer die Dichte (_HOEHE); hochkant gibt es einen eigenen, mit und ohne Rahmen
     modus = "hoch" if hoch else "ohne" if erklaer is None else "gross" if gross else "erklaer"
+    mit_figur = erklaer is not None and bool(figur_dateien(erklaer.get("figur")))     # fuer die Avatar-Szene
 
     eck = logo_name(marke)       # Logo in der Ecke der Schritte, die das ganze Bild fuellen
     teile = []
@@ -916,7 +949,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
             f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}'
             f'{" vollschritt" if voll else ""}" data-start="{p.start_s:.3f}" '
             f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
-            f'<div{zoom}>{_inhalt(p, variante, platz)}</div>{_popbilder(bilder, p)}{karte}{ecke}</div>')
+            f'<div{zoom}>{_inhalt(p, variante, platz, mit_figur)}</div>{_popbilder(bilder, p)}{karte}{ecke}</div>')
 
     logo = eck
     klasse = ""

@@ -51,7 +51,7 @@ def test_vorlage_und_felder():
     assert "bildszene" in VORLAGEN
     assert FELDER["bildszene"] == ("datei", "schlagwort", "unterzeile")
     assert video_slides.SCHLAGWORT_MAX == 28
-    assert video_slides.VOLLBILD_VORLAGEN == ("bildszene",)
+    assert video_slides.VOLLBILD_VORLAGEN == ("bildszene", "avatar")
 
 
 @pytest.mark.parametrize("format", ["quer", "hoch"])

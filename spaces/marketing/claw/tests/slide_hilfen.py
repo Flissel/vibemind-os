@@ -20,6 +20,7 @@ def S(vorlage, ab, **felder):
         "bildschirm": {"datei": "test/a.png", "unterschrift": "Die Startseite nach dem Anmelden",
                        "ueberschrift": "So sieht es aus"},
         "bildszene": {"datei": "test/a.png", "schlagwort": "Ein Schlagwort", "unterzeile": "Darunter"},
+        "avatar": {"schlagwort": "Ein Schlagwort"},
     }[vorlage]
     return {"vorlage": vorlage, "ab_satz": ab, **{**standard, **felder}}
 

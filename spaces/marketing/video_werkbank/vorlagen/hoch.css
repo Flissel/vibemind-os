@@ -51,7 +51,17 @@
    sicheren Zone (Platte ab y 200, rechter Rand x 940); es faehrt nicht mit heran. */
 .hoch.wurzel .schritt.vollschritt { top: 0; bottom: 0; }
 .hoch .t-bildszene .schleier { padding: 48px 157px 410px 87px; }
-.hoch .t-bildszene .schleier::before { width: 140px; height: 14px; margin-bottom: 32px; }
-.hoch .t-bildszene .schlagwort { font-size: calc(132px * var(--s, 1)); }
-.hoch .t-bildszene .unterzeile { margin-top: 20px; font-size: 52px; }
+.hoch .t-bildszene .schleier::before, .hoch .t-avatar .avatartext::before { width: 140px; height: 14px;
+  margin-bottom: 32px; }
+.hoch .t-bildszene .schlagwort, .hoch .t-avatar .schlagwort { font-size: calc(132px * var(--s, 1)); }
+.hoch .t-bildszene .unterzeile, .hoch .t-avatar .unterzeile { margin-top: 20px; font-size: 52px; }
 .hoch .vollschritt .ecklogo { top: 200px; right: 140px; max-height: 64px; }
+
+/* Avatar-Szene hochkant: Text und Figur stehen untereinander in der Spalte x 87-923, zusammen senkrecht mittig in
+   y 232-1516 (mit dem Zoom 1,04 um x 505, y 960 also in x 70-940 und y 200-1540). Die Figur (760 px) steht waagrecht
+   mittig in der sicheren Zone (x 125-885) und, mit dem Schlagwort darueber, ungefaehr in der Bildmitte; ohne Figur
+   steht das Schlagwort allein mittig. Vier Klassen schlagen die Regeln aus erklaer.css. */
+.hoch .t-avatar .avatar { flex-direction: column; justify-content: center; align-items: center; gap: 48px;
+  padding: 232px 157px 404px 87px; }
+.hoch .t-avatar .avatartext, .hoch .t-avatar .mit-figur .avatartext { order: -1; width: 836px; }   /* ueber der Figur */
+.hoch .t-avatar .figur.mitte { width: 760px; height: 760px; }

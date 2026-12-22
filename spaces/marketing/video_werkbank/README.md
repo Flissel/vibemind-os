@@ -58,6 +58,19 @@ Marke ein Logo, steht es als `ecklogo` oben rechts im Schritt (quer an der Stell
 bis x 940 in der sicheren Zone). Die Karte `mehr` rueckt quer unter das Logo; hochkant gibt es `mehr` und `bilder`
 nicht (`bild_pruefen` meldet sie).
 
+## Avatar-Szene (Stand 22.12.2026)
+
+Vorlage `avatar` mit den Feldern `schlagwort` (hoechstens `SCHLAGWORT_MAX`) und `unterzeile` (hoechstens
+`ZEILE_MAX`), beide freiwillig, quer und hochkant; ein Schritt aus `VOLLBILD_VORLAGEN` wie die Bildszene (deckender
+Grund ueber dem Rahmen, `ecklogo`, keine Deko). Mit Erklaer-Rahmen und vorhandener Figur traegt der Schritt eine
+eigene, grosse Instanz der Figur (`<div class="figur mitte">` mit denselben drei Mundbildern): der Mund folgt der
+Stimme ueber dieselben Regeln aus `video_mund.keyframes`, die innere `.wippe` wippt, das Huepfen des Rahmens gilt fuer
+sie nicht. Quer steht sie mit 620 px links der Mitte und das Schlagwort rechts daneben, hochkant mit 760 px waagrecht
+mittig in der sicheren Zone, das Schlagwort darueber. Das Schlagwort sieht aus wie das der Bildszene (Strich in der
+Akzentfarbe, gleiche Groessen und Skala `_s_schlagwort`), nur in der Textfarbe der Marke ohne Schattenkante, weil es auf
+dem Grund der Marke steht. Ohne Figur (kein Erklaer-Rahmen oder Bilder fehlen) erscheint der Schritt als Titel mit dem
+Schlagwort; ohne Schlagwort bleibt er leer bis auf den Grund.
+
 ## Probe nachspielen
 
 ```

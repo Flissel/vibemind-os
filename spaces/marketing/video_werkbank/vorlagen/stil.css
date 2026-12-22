@@ -133,14 +133,14 @@ html, body { margin: 0; background: var(--grund); }
 .t-bildszene .schleier { position: absolute; left: 0; right: 0; bottom: 0; min-height: 33.4%; padding: 56px 160px 96px;
   display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start;
   background: rgba(0,0,0,.72); }
-.t-bildszene .schleier::before { content: ""; display: block; flex: none; width: 120px; height: 12px;
-  margin-bottom: 28px; background: var(--akzent); }
-.t-bildszene .schlagwort { margin: 0; max-width: 1480px; font-family: var(--schrift-anzeige);
+.t-bildszene .schleier::before, .t-avatar .avatartext::before { content: ""; display: block; flex: none;
+  width: 120px; height: 12px; margin-bottom: 28px; background: var(--akzent); }
+.t-bildszene .schlagwort, .t-avatar .schlagwort { margin: 0; max-width: 1480px; font-family: var(--schrift-anzeige);
   font-weight: var(--gewicht-anzeige); font-size: calc(120px * var(--s, 1)); line-height: 1.04; letter-spacing: .01em;
   text-transform: uppercase; overflow-wrap: anywhere; }
 .t-bildszene .schlagwort { color: #FFFFFF; text-shadow: 0 4px 0 rgba(0,0,0,.6); }
-.t-bildszene .unterzeile { margin: 22px 0 0; max-width: 1480px; font-size: 46px; line-height: 1.3; letter-spacing: .06em;
-  text-transform: uppercase; overflow-wrap: anywhere; }
+.t-bildszene .unterzeile, .t-avatar .unterzeile { margin: 22px 0 0; max-width: 1480px; font-size: 46px;
+  line-height: 1.3; letter-spacing: .06em; text-transform: uppercase; overflow-wrap: anywhere; }
 .t-bildszene .unterzeile { color: #FFFFFF; }
 /* Logo der Marke in der Ecke, wo sonst die Kopfzeile es zeigt (oben rechts), auf einer dunklen Platte: das Bild
    darunter kann hell sein, und das Logo ist das fuer dunklen Grund. */
@@ -148,4 +148,13 @@ html, body { margin: 0; background: var(--grund); }
   width: auto; height: auto; padding: 8px 14px; box-sizing: content-box; border-radius: 10px;
   background: rgba(0,0,0,.55); }
 /* Karte "Mehr dazu im Video" unter das Logo (Platte bis y 100) statt daneben */
-.wurzel .t-bildszene .mehr { top: 136px; }
+.wurzel .t-bildszene .mehr, .wurzel .t-avatar .mehr { top: 136px; }
+
+/* Avatar-Szene (22.12.2026): Schlagwort, Strich und Unterzeile wie bei der Bildszene (Regeln oben geteilt), aber in
+   der Textfarbe ohne Schattenkante, denn sie stehen auf dem Grund der Marke, der hell sein kann. Ohne Figur steht der
+   Text als Titel links (x 160, bis 1480 breit) und senkrecht mittig; die grosse Figur stellt erklaer.css daneben. */
+.t-avatar .schlagwort { color: var(--text); }
+.t-avatar .unterzeile { color: var(--text); }
+.t-avatar .avatar { position: absolute; inset: 0; display: flex; align-items: center; gap: 100px; padding: 0 160px; }
+.t-avatar .avatartext { flex: none; width: 1480px; min-width: 0; display: flex; flex-direction: column;
+  align-items: flex-start; }
