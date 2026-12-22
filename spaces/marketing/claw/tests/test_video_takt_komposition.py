@@ -41,7 +41,8 @@ def test_ohne_saetze_ist_hochformat_byte_gleich_wie_bisher():
 def test_quer_mit_saetzen_bleibt_ohne_takt():
     plan = vsl.zeitplan(B({"vorlage": "titel", "ab_satz": 0, "titel": "A"},
                           {"vorlage": "titel", "ab_satz": 1, "titel": "B"}), S, 4.0)
-    assert vsl.komposition({}, plan, MARKE, "ton.wav", 4.0, saetze=S) == vsl.komposition({}, plan, MARKE, "ton.wav", 4.0)
+    alt = vsl.komposition({}, plan, MARKE, "ton.wav", 4.0)
+    assert vsl.komposition({}, plan, MARKE, "ton.wav", 4.0, saetze=S) == alt
 
 
 def test_takt_spuren_blende_und_fahrt():
@@ -92,7 +93,8 @@ def test_takt_texte_sind_maskiert():
 
 def test_takt_css_nur_im_takt():
     assert "ut-block" in _html(BILD).split("<body>")[0]
-    plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0, schlagwort="A"), bs("a/2.png", ab_satz=1, schlagwort="B")), S, 4.0)
+    bild = B(bs("a/1.png", ab_satz=0, schlagwort="A"), bs("a/2.png", ab_satz=1, schlagwort="B"))
+    plan = vsl.zeitplan(bild, S, 4.0)
     assert "ut-block" not in vsl.komposition({"format": "hoch"}, plan, MARKE, "ton.wav", 4.0)
 
 
@@ -216,3 +218,101 @@ def test_takt_css_steht_mittig_um_die_konstanten():
     assert figur["top"] + block["height"] / 2 == vu.MITTE_Y_FIGUR
     assert einbl["left"] + einbl["width"] / 2 == vu.MITTE_X and einbl["top"] == 232
     assert einbl["width"] == vsl._SCHLAGWORT_PLATZ["hoch"][0]
+
+
+def test_ebene_rechnet_mit_der_auf_drei_stellen_gerundeten_dauer():
+    b = vu.bloecke(S, vsl.zeitplan(BILD, S, 4.0, takt=True))
+    html_text, css = vu.ebene(b, [], 4.0004)
+    assert "4.000s linear both" in html_text and "4.0004" not in html_text
+    assert f"{b[0].start_s / 4.0 * 100:.4f}%" in css and f"{b[0].ende_s / 4.0 * 100:.4f}%" in css
+
+
+# --- Nachbesserung 1: Ueberblendung Vollbild -> Folie, Balken und Logo im Takt ---------------------------------------
+
+TITEL = lambda ab_satz, **k: {"vorlage": "titel", "ab_satz": ab_satz, "zeile": "Hallo Welt", **k}
+
+
+def _tag(h, n):
+    return re.search(rf'<div id="schritt{n}"[^>]*>', h).group(0)
+
+
+def _deckkraft(stufen, pct):
+    """Deckkraft bei `pct` zwischen linearen Stufen."""
+    (p0, w0), (p1, w1) = [x for x in stufen if x[0] <= pct][-1], [x for x in stufen if x[0] >= pct][0]
+    a, z = float(w0["opacity"]), float(w1["opacity"])
+    return a if p1 == p0 else a + (z - a) * (pct - p0) / (p1 - p0)
+
+
+def test_bild_vor_folie_blendet_aus_waehrend_die_folie_einblendet():
+    plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0), TITEL(1)), S, 4.0, takt=True)
+    h = _html(B(bs("a/1.png", ab_satz=0), TITEL(1)))
+    d, blende = round(plan[0].dauer_s, 3), plan[1].blende_s
+    assert blende > 0
+    assert f"animation:blende-schritt1 {d:.3f}s linear both" in _tag(h, 1)
+    stufen = _stufen(h.split("<body>")[0], "blende-schritt1")
+    beginn = (d - blende) / d * 100
+    assert dict(stufen)[round(beginn, 4)]["opacity"] == "1" and dict(stufen)[100.0]["opacity"] == "0"
+    assert _deckkraft(stufen, 0) == 1 and _deckkraft(stufen, beginn - 1) == 1
+    assert abs(_deckkraft(stufen, (d - blende / 2) / d * 100) - 0.5) < 0.01
+    folie = _tag(h, 2)
+    assert "einblenden" in folie and f"--blende:{blende:.3f}s" in folie and "animation:" not in folie
+
+
+def test_folie_vor_bild_blendet_nicht_aus():
+    h = _html(B(TITEL(0), bs("a/2.png", ab_satz=1)))
+    assert "animation:" not in _tag(h, 1) and "@keyframes blende-schritt" not in h
+    assert "einblenden" in _tag(h, 2)
+
+
+def test_bild_vor_bild_blendet_nicht_aus():
+    h = _html(BILD)
+    assert "@keyframes blende-schritt" not in h and "animation:" not in _tag(h, 1) + _tag(h, 2) + _tag(h, 3)
+
+
+def test_bild_blendet_ein_und_in_die_folie_aus():
+    bild = B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=0, ab_wort=2), TITEL(1))
+    plan = vsl.zeitplan(bild, S, 4.0, takt=True)
+    h = _html(bild)
+    assert plan[1].blende_s > 0 and plan[2].blende_s > 0 and "einblenden" in _tag(h, 2)
+    stufen = _stufen(h.split("<body>")[0], "blende-schritt2")
+    d = round(plan[1].dauer_s, 3)
+    assert _deckkraft(stufen, 0) == 0 and _deckkraft(stufen, 100) == 0 and _deckkraft(stufen, 50) == 1
+    # Prozentwerte stehen mit vier Stellen im CSS: an den Raendern der Blenden auf 1e-4 genau
+    assert abs(_deckkraft(stufen, plan[1].blende_s / d * 100) - 1) < 1e-4
+    assert abs(_deckkraft(stufen, (d - plan[2].blende_s) / d * 100) - 1) < 1e-4
+    assert abs(_deckkraft(stufen, plan[1].blende_s / 2 / d * 100) - 0.5) < 0.01
+
+
+def _z_balken(h):
+    m = re.search(r"\.hoch\.wurzel > \.fortschritt \{ z-index: (\d+); \}", h.split("<body>")[0])
+    return int(m.group(1)) if m else None
+
+
+def test_takt_balken_ueber_allen_schritten_und_unter_der_ebene():
+    for erklaer in (None, {"firma": "Firma", "titel": "Thema"}):
+        bild = B(bs("a/1.png", ab_satz=0), TITEL(0, ab_wort=2), bs("a/3.png", ab_satz=1))
+        plan = vsl.zeitplan(bild, S, 4.0, takt=True)
+        h = vsl.komposition({"format": "hoch"}, plan, MARKE, "ton.wav", 4.0, erklaer=erklaer, saetze=S)
+        kopf, koerper = h.split("<body>")
+        schritte = [int(z) for z in re.findall(r'id="schritt\d+"[^>]*z-index:(\d+)', koerper)]
+        ebene = int(re.search(r'class="untertitel" style="z-index:(\d+)"', koerper).group(1))
+        assert max(schritte) < _z_balken(h) < ebene
+        if erklaer:      # die Regel steht nach der aus erklaer.css und schlaegt sie
+            assert kopf.index(".erklaer .fortschritt") < kopf.index(".hoch.wurzel > .fortschritt")
+        alt = vsl.komposition({"format": "hoch"}, vsl.zeitplan(bild, S, 4.0), MARKE, "ton.wav", 4.0, erklaer=erklaer)
+        assert _z_balken(alt) is None
+
+
+def test_takt_logo_liegt_wie_ohne_takt_ueber_folien_und_unter_vollbildern(tmp_path):
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG")
+    marke = {**MARKE, "logo": str(tmp_path / "logo.png")}
+    bild = B(TITEL(0), bs("a/2.png", ab_satz=1))
+    for takt in (True, False):
+        plan = vsl.zeitplan(bild, S, 4.0, takt=takt)
+        h = vsl.komposition({"format": "hoch"}, plan, marke, "ton.wav", 4.0, saetze=S if takt else None)
+        koerper = h.split("<body>")[1]
+        assert '<img class="logo" src="logo.png"' in koerper
+        # Folie ohne z-index (unter dem Logo, z 5 aus stil.css), Vollbild-Schritt darueber (z 7 bzw. ab 7)
+        assert "z-index" not in _tag(h, 1)
+        z = re.search(r"z-index:(\d+)", _tag(h, 2))
+        assert (int(z.group(1)) >= 7) if takt else z is None

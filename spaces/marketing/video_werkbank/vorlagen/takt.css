@@ -3,7 +3,9 @@
    Muster: abgenommenes Probe-Reel vom 22.12.2026. */
 
 /* Weiche Blende: ein Schritt mit Blende (Schritt.blende_s) geht von Deckkraft 0 auf 1 in --blende; die Zeit zaehlt im
-   Clip ab dessen Start. Der Schritt davor liegt auf der anderen Spur und darunter (z-index nach Index). */
+   Clip ab dessen Start. Der Schritt davor liegt auf der anderen Spur. Blendet ein Vollbild-Schritt zugleich in eine
+   Folie aus, setzt komposition am Schritt eine eigene Animation (blende-schritt<n>, Ein- und Ausblenden in einer
+   Regel), die diese hier ersetzt; dort stehen auch der z-index des Fortschrittsbalkens und die Keyframes der Ebene. */
 .hoch .schritt.einblenden { animation: einblenden var(--blende) linear both; }
 @keyframes einblenden { from { opacity: 0; } to { opacity: 1; } }
 

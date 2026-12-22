@@ -104,8 +104,10 @@ BLENDE_SATZ_BILDER = 10
 BLENDE_INNEN_BILDER = 7
 TAKT_FPS = 30
 BEWEGUNGEN = {"rein": (1.00, 1.14), "raus": (1.17, 1.04), "nah": (1.24, 1.32)}
-# z-index des ersten Schritts im Takt, jeder weitere eins hoeher: so liegt der einblendende Schritt ueber dem davor,
-# und alle liegen wie der Vollschritt (vollbild.css, 7) ueber dem Rahmen (6); die Ebene der Untertitel darueber.
+# z-index im Takt: der Vollbild-Schritt mit Index i liegt bei TAKT_Z_SCHRITT + i, also wie ohne Takt (vollbild.css, 7)
+# ueber Rahmen (6) und Logo (5), und ein einblendendes Vollbild ueber dem davor. Folien bleiben wie ohne Takt ohne
+# z-index (unter Rahmen und Logo); vor einer Folie blendet das Vollbild darum aus. Darueber liegt der
+# Fortschrittsbalken (TAKT_Z_SCHRITT + Zahl der Schritte), ganz oben die Ebene der Untertitel.
 TAKT_Z_SCHRITT = 7
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
@@ -1234,6 +1236,19 @@ def layout_variante(szene: dict) -> int:
     return (int(szene.get("nr") or 1) - 1 + int(szene.get("variante") or 0)) % VARIANTEN
 
 
+def _blenden_keyframes(name: str, dauer_s: float, ein_s: float, aus_s: float) -> str:
+    """Deckkraft eines Schritts im Takt in einer Regel: in `ein_s` von 0 auf 1 (ohne Blende von Anfang an 1), in den
+    letzten `aus_s` auf 0. Zeit ab Start des Clips; Prozentwerte mit der Dauer auf drei Stellen, wie im HTML."""
+    d = round(dauer_s, 3)
+    voll = min(ein_s, d)
+    aus = max(voll, d - aus_s)
+    stufen: dict[str, str] = {}
+    for t, deckkraft in ((0.0, 0 if ein_s > 0 else 1), (voll, 1), (aus, 1), (d, 0)):
+        stufen[f"{min(max(t / d, 0.0), 1.0) * 100:.4f}%"] = f"opacity: {deckkraft}"
+    teile = [f"{p} {{ {w}; }}" for p, w in sorted(stufen.items(), key=lambda x: float(x[0][:-1]))]
+    return f"@keyframes {name} {{ {' '.join(teile)} }}"
+
+
 def _im_takt(szene: dict, saetze: object) -> bool:
     """Takt nur hochkant und nur mit einer nicht leeren Liste von Saetzen, die alle Wort-Zeiten tragen."""
     return (format_von(szene) == "hoch" and isinstance(saetze, list) and bool(saetze)
@@ -1270,8 +1285,9 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     Start und Dauer des Schritts in Szenenzeit, ohne Zoom.
 
     Im Takt (hochkant und `saetze` mit Wort-Zeiten, `_im_takt`; der Plan kommt dann aus zeitplan(takt=True)) liegen
-    die Schritte auf zwei Spuren (Spur 1 und 4, das Video der Clip-Szene auf 3 und 5), spaetere ueber frueheren
-    (z-index ab TAKT_Z_SCHRITT), ein Schritt mit Blende blendet weich ein (einblenden, --blende), die Bildszene faehrt
+    die Schritte auf zwei Spuren (Spur 1 und 4, das Video der Clip-Szene auf 3 und 5), Vollbild-Schritte nach Index
+    uebereinander (z-index ab TAKT_Z_SCHRITT), ein Schritt mit Blende blendet weich ein (einblenden, --blende), ein
+    Vollbild-Schritt vor einer einblendenden Folie blendet zugleich aus (blende-schritt<n>), die Bildszene faehrt
     (fahrt, --von, --bis) statt zu zoomen, Bild- und Clip-Szene zeigen weder Balken noch Schlagwort noch Unterzeile,
     `uebergang` "blende" wird uebergangen, und ueber allen Schritten liegt die Ebene aus video_untertitel.ebene
     (Untertitel Wort fuer Wort, Einblendungen der Schlagworte) mit takt.css nach hoch.css. Folien sehen aus wie sonst.
@@ -1313,6 +1329,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
 
     eck = logo_name(marke)       # Logo in der Ecke der Schritte, die das ganze Bild fuellen
     teile = []
+    blenden: list[str] = []      # Keyframes der Schritte, die im Takt in eine Folie ausblenden
     for i, p in enumerate(plan):
         voll = p.vorlage in VOLLBILD_VORLAGEN
         deko = ""                 # ein Vollschritt bekommt keine Deko: das ganze Bild gehoert ihm
@@ -1339,13 +1356,19 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         ecke = f'<img class="ecklogo" src="{_e(eck)}" alt="">' if voll and eck else ""
         spur, takt_klasse, takt_stil = "1", "", ""
         if takt:
-            # zwei Spuren; spaetere Schritte liegen ueber frueheren, auch ueber dem Rahmen (TAKT_Z_SCHRITT)
-            spur = "4" if p.spur == 1 else "1"
-            takt_stil = f' style="z-index:{TAKT_Z_SCHRITT + i}'
+            spur = "4" if p.spur == 1 else "1"          # zwei Spuren
+            stil = [f"z-index:{TAKT_Z_SCHRITT + i}"] if voll else []      # Folien wie ohne Takt (TAKT_Z_SCHRITT)
             if p.blende_s > 0:
                 takt_klasse = " einblenden"
-                takt_stil += f"; --blende:{p.blende_s:.3f}s"
-            takt_stil += '"'
+                stil.append(f"--blende:{p.blende_s:.3f}s")
+            # Vollbild vor Folie: die Folie hat keinen Grund, das Vollbild blendet darum in ihrer Blende aus; ein
+            # eigener Keyframe je Schritt, weil zwei Animationen auf opacity einander ueberschreiben
+            folgt = plan[i + 1] if i + 1 < len(plan) else None
+            if voll and folgt is not None and folgt.vorlage not in VOLLBILD_VORLAGEN and folgt.blende_s > 0:
+                name = f"blende-schritt{i + 1}"
+                blenden.append(_blenden_keyframes(name, p.dauer_s, p.blende_s, folgt.blende_s))
+                stil.append(f"animation:{name} {p.dauer_s:.3f}s linear both")
+            takt_stil = f' style="{"; ".join(stil)}"' if stil else ""
         teile.append(
             f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}'
             f'{" vollschritt" if voll else ""}{takt_klasse}" data-start="{p.start_s:.3f}" '
@@ -1372,8 +1395,10 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         from spaces.marketing.claw import video_untertitel
         ebene_html, ebene_css = video_untertitel.ebene(video_untertitel.bloecke(saetze, plan),
                                                        video_untertitel.einblendungen(saetze, plan), dauer_s)
-        teile.append(f'<div class="untertitel" style="z-index:{TAKT_Z_SCHRITT + len(plan)}">{ebene_html}</div>')
-        takt_css = "\n" + _baustein("takt.css") + ("\n" + ebene_css if ebene_css else "")
+        # Fortschrittsbalken ueber allen Schritten, die Ebene darueber
+        balken = f".hoch.wurzel > .fortschritt {{ z-index: {TAKT_Z_SCHRITT + len(plan)}; }}"
+        teile.append(f'<div class="untertitel" style="z-index:{TAKT_Z_SCHRITT + len(plan) + 1}">{ebene_html}</div>')
+        takt_css = "\n".join(["", _baustein("takt.css"), balken, *blenden] + ([ebene_css] if ebene_css else []))
     # die Figur huepft und zeigt (Variante A), nur mit Erklaer-Rahmen und vorhandener Figur
     bewegung = (figur_bewegung_css(figur_momente(plan), dauer_s)
                 if erklaer is not None and figur_dateien(erklaer.get("figur")) else "")

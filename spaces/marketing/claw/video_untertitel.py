@@ -260,7 +260,9 @@ def ebene(bloecke: list[Block], einblendungen: list[Einblendung], dauer_s: float
     """(HTML, CSS) der Ebene: je Block und je Einblendung ein Element mit eigenen Keyframes ueber `dauer_s`. Die
     Einblendung steht oben in der sicheren Zone in der Groesse des Schlagworts hochkant (`_s_schlagwort`); auf dem
     Figur-Schritt traegt sie auf-grund (Textfarbe, der Grund kann hell sein), ein Block dort lage-figur. Alle Texte
-    laufen durch html.escape. Die Komposition legt das HTML in ein Element .untertitel ueber allen Schritten."""
+    laufen durch html.escape. Die Komposition legt das HTML in ein Element .untertitel ueber allen Schritten.
+    Prozentwerte und Dauer rechnen mit `dauer_s` auf drei Stellen, wie die Dauer im HTML steht."""
+    dauer_s = round(dauer_s, 3)
     teile: list[str] = []
     css: list[str] = []
     for nr, e in enumerate(einblendungen, 1):
