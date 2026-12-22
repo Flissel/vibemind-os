@@ -310,6 +310,17 @@ def test_werkbank_dienste_stehen_im_startskript_und_in_den_regeln():
     assert w.REGELN["marketing_werkbank_arbeiter"] == w.Regel("/", True, True)
 
 
+def test_startskript_ohne_erklaer_marken():
+    """Welle 1c: die Marke steht am Auftrag, der Behelf fuer fremdes Aussehen wird im Startskript nicht mehr gesetzt.
+    Rahmen und Figur bleiben an."""
+    import re
+    from pathlib import Path
+    skript = (Path(w.__file__).parent / "scripts" / "marketing-dienste-starten.ps1").read_text(encoding="utf-8")
+    assert "WERKBANK_ERKLAER_MARKEN" not in skript
+    arbeiter = re.search(r"Name = 'marketing_werkbank_arbeiter'.*?Was\s+=", skript, re.S).group(0)
+    assert "WERKBANK_FIGUR = 'tux'" in arbeiter and "WERKBANK_ERKLAER = '1'" in arbeiter
+
+
 def test_higgsfield_arbeiter_steht_im_startskript_und_wird_nie_wegen_stille_beendet():
     """24.11.2026: eigener Dienst :8158 (04.12. von 8156 verlegt). Der Waechter darf ihn starten, aber nicht beenden (Abbruch mitten im Bestellen)."""
     import re
