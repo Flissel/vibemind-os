@@ -246,8 +246,9 @@ nur im Hochformat an die Komposition gehängt wird.
   kommen nicht ins Repository.
 - **Eichung am Muster:** von Hand und außerhalb des Repositorys. Das Prüfprogramm läuft einmal über die Aufnahmen
   und das fertige Video des Musters (sie liegen beim Betreiber und werden nur gelesen); die abgenommene Fassung muss
-  bestehen, die abgelehnte vierte an P4 durchfallen. Das Ergebnis steht im Bericht, nicht im Repository. Die Tests
-  im Repository arbeiten nur mit erzeugtem Ton.
+  bestehen, die abgelehnte vierte an P2 durchfallen (Eichung: 7 von 8 Sätzen, bis 0,19 s Sprache hinter dem
+  Schnitt; P1 und P4 besteht sie). P4 trennt die beiden Fassungen nicht: ihre Pausen liegen beide in der Spanne.
+  Das Ergebnis steht im Bericht, nicht im Repository. Die Tests im Repository arbeiten nur mit erzeugtem Ton.
 
 ### Arbeiter
 

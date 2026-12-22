@@ -1097,7 +1097,8 @@ Stille), `video_ton` baut den Ton, den das Verbinden ergäbe, aus den Szenen-Tö
 1. Gesamtlauf `spaces/marketing` und `spaces/video/tests` gegen den Basislauf vom 22.12. (Vergleich der Listen der
    fehlgeschlagenen Tests; neu fehlschlagen darf keiner).
 2. Eichung am Muster von Hand (außerhalb des Repositorys): P2 an den Aufnahmen, P4 und P1 an den fertigen Dateien der
-   abgenommenen und der abgelehnten vierten Fassung. Erwartung: die abgenommene besteht, die vierte fällt an P4 durch.
+   abgenommenen und der abgelehnten vierten Fassung. Erwartung: die abgenommene besteht, die vierte fällt an P2 durch
+   (Eichung: 7 von 8 Sätzen, bis 0,19 s Sprache hinter dem Schnitt); P1 und P4 besteht sie.
 3. Probevideo durch die Strecke: mit vorhandenen Aufnahmen und vorhandenen Bildern sofort; mit lokaler Stimme erst,
    wenn der lokale Sprech-Dienst läuft (ihn zu starten braucht das Ja des Betreibers).
 4. Blick auf Standbilder des Probevideos: Untertitel lesbar und in der sicheren Zone, kein Balken, Blenden sauber,
