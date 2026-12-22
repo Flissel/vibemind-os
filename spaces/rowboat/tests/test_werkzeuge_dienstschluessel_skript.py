@@ -17,9 +17,10 @@ import pytest
 
 HEADLESS = Path(__file__).resolve().parents[1] / "deploy" / "headless"
 SKRIPT = HEADLESS / "werkzeuge-dienstschluessel.sh"
-DREI_ZEILEN = ("Dienstschlüssel eingetragen: werkzeuge.env und mcp.json.\n"
-               "Noch nichts neu gestartet. Es fehlen zwei Schritte, jeder nur mit Ja des Betreibers:\n"
-               "1) Rowboat-Server neu starten (liest mcp.json), 2) danach den Dienst rowboat-werkzeuge neu erzeugen.\n")
+REST_ZEILEN = ("Noch nichts neu gestartet. Es fehlt ein Schritt, nur mit Ja des Betreibers:\n"
+               "den Dienst rowboat-werkzeuge neu erzeugen (README „Dienstschlüssel einrichten“).\n")
+DREI_ZEILEN = "Dienstschlüssel eingetragen: werkzeuge.env und mcp.json.\n" + REST_ZEILEN
+SCHON_DA = "Dienstschlüssel war schon eingetragen: werkzeuge.env und mcp.json unverändert.\n" + REST_ZEILEN
 ZEILE = re.compile(rb"^WERKZEUGE_ZUGANG=([0-9a-f]{64})$", re.M)
 
 
@@ -34,7 +35,7 @@ def _bash() -> str | None:
 BASH = _bash()
 braucht_bash = pytest.mark.skipif(BASH is None, reason="bash nicht vorhanden")
 
-ENV_VORHER = b"GITHUB_LESEN_FLISSEL=alt\nPC_SUCHE_KEY=abc-DEF\r\nGITEA_LESEN=xyz\n"
+ENV_VORHER = b"GITHUB_LESEN_BEISPIEL=alt\nPC_SUCHE_KEY=abc-DEF\r\nGITEA_LESEN=xyz\n"
 MCP_VORHER = {
     "mcpServers": {
         "filesystem": {"command": "npx", "args": ["-y", "server-filesystem", "/data"]},
@@ -60,10 +61,14 @@ class Ort:
             self.mcp.write_text(json.dumps(mcp, indent=2), encoding="utf-8")
         # python3 des Skripts = der Interpreter dieses Testlaufs. Am PC ist python3 in Git Bash ein pyenv-Shim, der
         # mehrzeiligen Code in -c zerlegt; auf dem Rechner der Zentrale ist python3 ein echtes Programm.
+        # Die Hülle schreibt je Aufruf ihre Argumente in argumente.log (Prüfung: der Schlüssel ist nie ein Argument).
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
-        (self.bin / "python3").write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n',
-                                          encoding="utf-8", newline="\n")
+        self.argumente = tmp_path / "argumente.log"
+        (self.bin / "python3").write_text(
+            f'#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >> "{self.argumente.as_posix()}"; done\n'
+            f'printf -- "----\\n" >> "{self.argumente.as_posix()}"\n'
+            f'exec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8", newline="\n")
         os.chmod(self.bin / "python3", 0o755)
 
     def umgebung(self) -> dict[str, str]:
@@ -96,6 +101,23 @@ def _geheim_nicht_in(r: subprocess.CompletedProcess, schluessel: str) -> None:
         assert teil.encode() not in r.stdout + r.stderr
 
 
+def _zeiten(*dateien: Path) -> list[int]:
+    return [d.stat().st_mtime_ns for d in dateien]
+
+
+@braucht_bash
+def test_schluessel_nie_als_argument_an_python(tmp_path):
+    ort = Ort(tmp_path)
+    assert ort.lauf().returncode == 0
+    k = ort.schluessel()
+    assert ort.lauf("--neu").returncode == 0
+    k2 = ort.schluessel()
+    protokoll = ort.argumente.read_text(encoding="utf-8")
+    assert protokoll.count("----") >= 4                    # die Hülle wurde wirklich benutzt
+    for wert in (k, k2):
+        assert wert not in protokoll and wert[:16] not in protokoll and wert[-16:] not in protokoll
+
+
 @braucht_bash
 def test_frisch_traegt_an_beiden_stellen_denselben_schluessel_ein(tmp_path):
     ort = Ort(tmp_path)
@@ -124,11 +146,48 @@ def test_zweiter_lauf_ohne_neu_aendert_nichts(tmp_path):
     ort = Ort(tmp_path)
     assert ort.lauf().returncode == 0
     nach_erstem = ort.stand()
+    zeiten = _zeiten(ort.env, ort.mcp)
+    sicherungen = sorted(p.name for p in ort.projekt.glob("werkzeuge.env.vor-*"))
+    (ort.projekt / "werkzeuge.env.vor-pc_suche-20260101-000000").write_text("fremd", encoding="utf-8")
+    r = ort.lauf()
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    assert r.stdout.decode("utf-8") == SCHON_DA
+    assert ort.stand() == nach_erstem
+    assert _zeiten(ort.env, ort.mcp) == zeiten                       # nichts ersetzt
+    # keine neue Sicherung, keine vorhandene gelöscht
+    assert sorted(p.name for p in ort.projekt.glob("werkzeuge.env.vor-*")) == \
+        sorted([*sicherungen, "werkzeuge.env.vor-pc_suche-20260101-000000"])
+    assert [n for n in ort.reste() if ".neu" in n] == []
+    _geheim_nicht_in(r, ort.schluessel())
+
+
+@braucht_bash
+def test_nur_mcp_json_anders_ersetzt_nur_mcp_json(tmp_path):
+    ort = Ort(tmp_path)
+    assert ort.lauf().returncode == 0
+    env_vorher, zeit_env = ort.env.read_bytes(), _zeiten(ort.env)
+    sicherungen = sorted(p.name for p in ort.projekt.glob("werkzeuge.env.vor-*"))
+    ort.mcp.write_text(json.dumps(MCP_VORHER, indent=2), encoding="utf-8")       # Kopfzeile wieder weg
     r = ort.lauf()
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
     assert r.stdout.decode("utf-8") == DREI_ZEILEN
-    assert ort.stand() == nach_erstem
-    _geheim_nicht_in(r, ort.schluessel())
+    assert ort.env.read_bytes() == env_vorher and _zeiten(ort.env) == zeit_env
+    assert sorted(p.name for p in ort.projekt.glob("werkzeuge.env.vor-*")) == sicherungen
+    assert ort.eintrag()["headers"] == {"Authorization": f"Bearer {ort.schluessel()}"}
+
+
+@braucht_bash
+def test_nur_env_anders_ersetzt_nur_env(tmp_path):
+    ort = Ort(tmp_path)
+    assert ort.lauf().returncode == 0
+    k = ort.schluessel()
+    mcp_vorher, zeit_mcp = ort.mcp.read_bytes(), _zeiten(ort.mcp)
+    ort.env.write_bytes(ort.env.read_bytes() + f"WERKZEUGE_ZUGANG={k}\n".encode())   # doppelte Zeile
+    r = ort.lauf()
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    assert r.stdout.decode("utf-8") == DREI_ZEILEN
+    assert ort.schluessel() == k
+    assert ort.mcp.read_bytes() == mcp_vorher and _zeiten(ort.mcp) == zeit_mcp
 
 
 @braucht_bash
@@ -148,8 +207,8 @@ def test_neu_ersetzt_an_beiden_stellen(tmp_path):
 
 
 @braucht_bash
-def test_gueltiger_vorhandener_wert_wird_weiterverwendet(tmp_path):
-    vorhanden = "Vorh-" + "Q9w8E7r6" * 5                 # 45 Zeichen, druckbares ASCII
+def test_selbst_erzeugter_vorhandener_wert_wird_weiterverwendet(tmp_path):
+    vorhanden = "0123456789abcdef" * 4                     # 64 Hex-Zeichen, wie token_hex(32)
     env = b"A=1\nWERKZEUGE_ZUGANG=" + vorhanden.encode() + b"\nB=2\n"
     ort = Ort(tmp_path, env=env)
     r = ort.lauf()
@@ -161,7 +220,12 @@ def test_gueltiger_vorhandener_wert_wird_weiterverwendet(tmp_path):
 
 @braucht_bash
 @pytest.mark.parametrize("zeile", [b"WERKZEUGE_ZUGANG=kurz", b"WERKZEUGE_ZUGANG=", b"WERKZEUGE_ZUGANG=" + b"a" * 31,
-                                   b"WERKZEUGE_ZUGANG=" + b"a" * 20 + b" " + b"b" * 20])
+                                   b"WERKZEUGE_ZUGANG=" + b"a" * 20 + b" " + b"b" * 20,
+                                   # sonst gültig, aber nicht selbst erzeugt: compose wertet $ und Anführungszeichen aus
+                                   b"WERKZEUGE_ZUGANG=Vorh-$Q9w8E7r6Q9w8E7r6Q9w8E7r6Q9w8E7r6Q9",
+                                   b'WERKZEUGE_ZUGANG="' + b"0123456789abcdef" * 4 + b'"',
+                                   b"WERKZEUGE_ZUGANG=" + b"0123456789ABCDEF" * 4,
+                                   b"WERKZEUGE_ZUGANG=" + b"0123456789abcdef" * 4 + b"0"])
 def test_ungueltige_zeile_wird_ersetzt(tmp_path, zeile):
     ort = Ort(tmp_path, env=b"A=1\n" + zeile + b"\nB=2\n")
     r = ort.lauf()
@@ -189,15 +253,60 @@ def test_env_ohne_zeilenende_am_schluss(tmp_path):
 
 
 @braucht_bash
-def test_eintrag_auf_oberster_ebene(tmp_path):
-    ort = Ort(tmp_path, mcp={"vibemind-werkzeuge": {"type": "http", "url": "http://127.0.0.1:8150/mcp"},
-                             "anderer": {"type": "http", "url": "http://127.0.0.1:9/mcp"}})
+@pytest.mark.parametrize("mcp", [
+    {"vibemind-werkzeuge": {"type": "http", "url": "http://127.0.0.1:8150/mcp"},
+     "anderer": {"type": "http", "url": "http://127.0.0.1:9/mcp"}},
+    {"vibemind-werkzeuge": {"type": "http", "url": "http://127.0.0.1:8150/mcp"},
+     "mcpServers": {"anderer": {"type": "http", "url": "http://127.0.0.1:9/mcp"}}},
+])
+def test_eintrag_nur_auf_oberster_ebene_wird_abgelehnt(tmp_path, mcp):
+    """Rowboat liest nur ``mcpServers``; ein Eintrag auf oberster Ebene würde ignoriert."""
+    ort = Ort(tmp_path, mcp=mcp)
+    vorher = ort.stand()
     r = ort.lauf()
-    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
-    neu = json.loads(ort.mcp.read_text(encoding="utf-8"))
-    assert neu == {"vibemind-werkzeuge": {"type": "http", "url": "http://127.0.0.1:8150/mcp",
-                                          "headers": {"Authorization": f"Bearer {ort.schluessel()}"}},
-                   "anderer": {"type": "http", "url": "http://127.0.0.1:9/mcp"}}
+    assert r.returncode == 1
+    assert ort.stand() == vorher and ort.reste() == []
+    assert r.stderr.decode("utf-8") == (f"In {ort.mcp.as_posix()} fehlt der Eintrag vibemind-werkzeuge unter "
+                                        "mcpServers – abgebrochen, nichts geändert.\n")
+    assert r.stdout == b""
+
+
+@braucht_bash
+def test_kopfzeile_authorization_klein_wird_ersetzt_nicht_verdoppelt(tmp_path):
+    mcp = json.loads(json.dumps(MCP_VORHER))
+    mcp["mcpServers"]["vibemind-werkzeuge"]["headers"] = {"authorization": "Bearer alt", "X-Anders": "bleibt",
+                                                          "AUTHORIZATION": "Bearer noch-aelter"}
+    ort = Ort(tmp_path, mcp=mcp)
+    assert ort.lauf().returncode == 0
+    assert ort.eintrag()["headers"] == {"X-Anders": "bleibt", "Authorization": f"Bearer {ort.schluessel()}"}
+
+
+@braucht_bash
+def test_nicht_ascii_in_fremdem_eintrag_bleibt_als_zeichen(tmp_path):
+    mcp = json.loads(json.dumps(MCP_VORHER))
+    mcp["mcpServers"]["filesystem"]["beschreibung"] = "Größe ✓ Ordner"
+    ort = Ort(tmp_path, mcp=mcp)
+    assert ort.lauf().returncode == 0
+    text = ort.mcp.read_text(encoding="utf-8")
+    assert "Größe ✓ Ordner" in text and "\\u00f6" not in text
+    assert json.loads(text)["mcpServers"]["filesystem"]["beschreibung"] == "Größe ✓ Ordner"
+
+
+@braucht_bash
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() != 0,
+                    reason="fremden Besitzer anlegen geht nur als root unter Linux; unter Git Bash nicht prüfbar")
+@pytest.mark.parametrize("welche", ["mcp", "env"])
+def test_fremder_besitzer_nichts_geaendert(tmp_path, welche):
+    ort = Ort(tmp_path)
+    for pfad in (tmp_path, ort.projekt, ort.config, ort.env, ort.mcp, ort.bin, ort.bin / "python3"):
+        os.chown(pfad, 0, 0)
+    os.chown(ort.mcp if welche == "mcp" else ort.env, 65534, 65534)
+    vorher = ort.stand()
+    r = ort.lauf()
+    assert r.returncode == 1
+    pfad = (ort.mcp if welche == "mcp" else ort.env).as_posix()
+    assert r.stderr.decode("utf-8") == f"{pfad} gehört einem anderen Benutzer – abgebrochen, nichts geändert.\n"
+    assert ort.stand() == vorher and ort.reste() == []
 
 
 @braucht_bash
@@ -341,9 +450,17 @@ def test_skript_statisch():
     assert "O_EXCL" in t and ".mcp.json.neu" in t
     assert 'WERKZEUGE_ENV:-$HOME/rowboat-headless/werkzeuge.env' in t
     assert 'ROWBOAT_MCP_JSON:-$HOME/rowboat-data/config/mcp.json' in t
-    # Der Schlüssel geht nie in eine Ausgabe und nie als Argument an ein Programm.
+    # Der Schlüssel geht nie in eine Ausgabe und nie als Argument an ein Programm (Verhalten: siehe
+    # test_schluessel_nie_als_argument_an_python).
     assert not re.search(r"(echo|printf)[^\n]*\$\{?schluessel", t)
     assert not re.search(r"-v\s+\w+=\"?\$\{?schluessel", t)
+    # Runde 1: nur ersetzen, was sich ändert; Besitzer prüfen; JSON mit Zeichen statt \u; fsync; halbe Sicherung weg.
+    assert "cmp -s" in t and '[ ! -O "$MCP_JSON" ]' in t and '[ ! -O "$ENV_DATEI" ]' in t
+    assert "ensure_ascii=False" in t and t.count("os.fsync(") >= 2
+    trap = re.search(r"^trap '([^']*)' EXIT$", t, re.M)
+    assert trap and "HALB" in trap.group(1)
+    # Rowboat liest mcp.json bei jedem Aufruf neu: kein Satz mehr, der Server müsse dafür neu starten.
+    assert "damit er" not in t and "Rowboat-Server neu" not in t
     # Es startet nichts neu.
     code = "\n".join(z for z in t.splitlines() if not z.lstrip().startswith("#"))
     for wort in ("docker", "systemctl", "restart"):
