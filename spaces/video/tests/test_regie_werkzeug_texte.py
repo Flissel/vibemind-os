@@ -471,6 +471,20 @@ def test_unterobjekt_felder_gibt_es_nicht(tmp_path: Path, monkeypatch: pytest.Mo
     assert (zeile(lauf, 1)["text"], zeile(lauf, 1)["versuche"]) == (None, 1)
 
 
+def test_aufploppende_bilder_gibt_es_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lauf: Lauf) -> None:
+    """``bild_pruefen`` nimmt in ``bilder`` jeden Dateinamen an, und niemand legt die Datei neben die Folie."""
+    satz = "Schritt 1: Das Feld bilder gibt es hier nicht. Lass es weg."
+    fremd = betreiber_lauf(tmp_path, monkeypatch)
+    gliederung_ableiten(fremd)
+    for ziel, woerter in ((bis_szenen(lauf), 60), (fremd, 100)):
+        szene = szene_text(1, woerter=woerter)
+        szene["bild"]["schritte"][0]["bilder"] = ["erfunden.png"]
+        antwort = szenen_abgeben(ziel, [szene, szene_text(2, woerter=woerter)])
+        assert (antwort["angenommen"], antwort["abgelehnt"]) == ([2], {"1": [satz]})
+        assert zeile(ziel, 1)["versuche"] == 1
+        assert "bilder" not in auftrag_lesen(ziel)["regeln"]["bild"]
+
+
 def test_bildart_wie_in_der_gliederung(lauf: Lauf) -> None:
     antwort = szenen_abgeben(bis_szenen(lauf), [szene_text(1, bildart="avatar_slide"), szene_text(2)])
     assert antwort["angenommen"] == [2]

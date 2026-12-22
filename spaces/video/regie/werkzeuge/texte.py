@@ -380,6 +380,8 @@ def _schritt_fehler(szene: dict, verweise: bool, ausgaenge: bool) -> list[str]:
             continue
         if "felder" in schritt:
             fehler.append(f"Schritt {i}: Die Felder stehen direkt neben vorlage.")
+        if "bilder" in schritt:     # die Regeln nennen es nie, und niemand prueft oder kopiert diese Dateien
+            fehler.append(f"Schritt {i}: Das Feld bilder gibt es hier nicht. Lass es weg.")
         if "mehr" in schritt and not verweise:
             fehler.append(f"Schritt {i}: Verweise auf andere Videos gibt es hier nicht. Lass mehr weg.")
         if schritt.get("vorlage") == "ausgaenge" and not ausgaenge:
