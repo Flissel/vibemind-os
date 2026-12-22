@@ -31,12 +31,24 @@ Im Auftrag des Betreibers, 22.12., von ihm nicht ausdrücklich bestätigt; er ka
   mit. Der Chat nennt in seiner Antwort immer die Szene, die er genommen hat. Läuft kein Video oder ist die Stelle
   unklar, fragt der Chat nach der Nummer, statt zu raten. Grund: Der Betreiber soll beim Anschauen einfach sagen
   können, was anders werden soll.
+- K2: Ein weiterer Wunsch zu derselben Szene ergänzt den gespeicherten. Ersetzt wird nur, wenn der Betreiber es sagt
+  oder die Wünsche sich widersprechen; dann fragt der Chat vorher. Die Antwort nennt, was danach insgesamt im Feld der
+  Szene steht. Passt der neue Wunsch nicht mehr in die 2000 Zeichen, lehnt der Chat mit einem Satz ab, statt zu kürzen.
+- K3: Eingetragen werden die Worte des Betreibers. Der Chat löst nur Bezüge auf („hier“, „das Bild von eben“),
+  formuliert nichts aus und fügt nichts hinzu.
+- K4: Einen Wunsch für das ganze Video verteilt der Chat nicht von sich aus. Er fragt, welche Szenen gemeint sind, und
+  nennt „Ganz neu ab Gliederung“ auf der Seite als anderen Weg. Sagt der Betreiber ausdrücklich „alle Szenen“, trägt
+  er ihn überall ein und nennt die Zahl der Szenen, die dadurch neu entstehen.
+- K5: Die Karte hat nur „Ja, anwenden“, kein „Verwerfen“. Zurückgenommen wird auf Zuruf. Der Chat löscht nie
+  stillschweigend Text, den der Betreiber auf der Seite getippt hat: Ist nicht zu unterscheiden, was vom Chat und was
+  von der Seite kam, zeigt er den ganzen Inhalt der Szene und fragt, was weg soll. Ein Test hält das fest.
+- K6: Das gilt für jedes Video in der Werkbank, ohne Unterscheidung nach Länge oder Format.
 
 ## Festlegungen des Entwurfs (Vorschlag, vom Betreiber nicht ausdrücklich bestätigt)
 
 - F1: Der Chat darf nie mehr als die Prüfseite und geht denselben Weg: dieselben Funktionen in `api/werkbank.py` und
   dieselben SQL-Funktionen. Es entsteht kein zweiter Änderungsweg mit eigenen Regeln.
-- F2: Zwei Stufen. Stufe 1: Der Chat trägt Wünsche je Szene als Entwurf ein; das löst nichts aus, der Betreiber drückt
+- F2 (überholt durch Entscheidung 5): Zwei Stufen. Stufe 1: Der Chat trägt Wünsche je Szene als Entwurf ein; das löst nichts aus, der Betreiber drückt
   „Verbessern“ auf der Prüfseite. Stufe 2: Der Chat bereitet das Anwenden vor, zeigt Umfang und Kosten, und der
   Betreiber bestätigt mit einem Knopf in der Chatleiste.
 - F3: Das Ja ist immer ein Klick des Betreibers, den der Server der Oberfläche verarbeitet. Ein getipptes „ja“, das
@@ -58,7 +70,7 @@ Ziele:
 - Der Betreiber sagt im Chat „Szene 3 kürzer, der Einstieg direkter“, und die Wünsche stehen danach in den Feldern der
   Prüfseite, wörtlich nachlesbar.
 - Der Chat sagt, was er eingetragen hat (Szene, Text), und was als Nächstes der Betreiber tut.
-- In Stufe 2 sieht der Betreiber vor dem Ja, wie viele Szenen neu entstehen und ob dabei die bezahlte Stimme spricht.
+- Auf der Karte sieht der Betreiber vor dem Ja, wie viele Szenen neu entstehen und ob dabei die bezahlte Stimme spricht.
 
 Nicht-Ziele: neue Arten von Änderungen, die die Seite nicht kennt; Schnitt, Bildwechsel oder Untertitel; ein Verlauf
 der Sprechtexte oder ein Zurücknehmen (siehe Offene Punkte); die Werkbank-Liste; lange Videos von Kurzvideos trennen.
@@ -95,10 +107,10 @@ Anti-Ziele:
 - Die Wege des Chats liegen unter `/api/agent/chat/...`, nicht unter `/api/chat/...`.
 - Ein Wunsch-Entwurf geht auch, während das Video entsteht (`video_szene_wunsch_entwurf` nimmt jeden Stand der Szene
   und den Auftrag in `in_arbeit`, `werkbank`, `erzeugt`, `wartet_freigabe`). Abgelehnt wird nur bei gesendetem oder
-  beendetem Video. Der Fehlerfall „gerade in Arbeit“ entfällt für Stufe 1.
+  beendetem Video. Der Fehlerfall „gerade in Arbeit“ entfällt.
 - Für ein gesendetes Video antwortet `pult_wunsch_entwurf` mit einem allgemeinen Satz (409), nicht mit
   `GESENDET_SATZ`. Außerdem reicht der Werkzeug-Server nur Gründe zu 400 und 422 weiter; aus 409 wird „hat nicht
-  geantwortet“. Beides muss Stufe 1 lösen, sonst kennt der Chat den Grund nicht (F7).
+  geantwortet“. Beides muss der Bau lösen, sonst kennt der Chat den Grund nicht (F7).
 - Welche Werkzeuge frei sind, bestimmt auch die Modell-Tür (`claw/shim/marketing_shim.py` ruft `namen(bereich,
   quelle)`), bisher ohne Bezug. F4 betrifft also auch diese Stelle, und beim Ausrollen muss die Tür mit neu starten,
   nicht nur API und Chat-Arbeiter.
@@ -126,63 +138,80 @@ Anti-Ziele:
 
 - A: Der Chat trägt Wunsch-Entwürfe ein, das Ja bleibt der Knopf „Verbessern“ auf der Seite. Kleinster Schritt, keine
   Kosten, kein neuer Bestätigungsweg, passt zum Hinweistext des Bereichs („erst nach einem Ja auf der
-  Werkbankseite“). Gewählt als Stufe 1.
+  Werkbankseite“). Teil des gemeinsamen Baus.
 - B: „Vorbereiten, dann Ja“ in der Chatleiste. Der Betreiber muss die Seite nicht mehr anfassen. Braucht eine Tabelle
-  für vorbereitete Vorhaben, eine Karte in der Chatleiste und einen Weg für den Klick. Gewählt als Stufe 2.
+  für vorbereitete Vorhaben, eine Karte in der Chatleiste und einen Weg für den Klick. Gewählt (Entscheidung 5), aber ohne Tabelle.
 - C: Der Werkzeug-Server bekommt den Pult-Schlüssel und ruft alles direkt. Verworfen: Das Modell wäre der, der
   bestätigt, und der Schlüssel öffnet auch Senden und Neubeginn.
 - D: Der Chat bedient die Prüfseite wie ein Mensch im Browser. Verworfen: brüchig, und es gewinnt nichts gegenüber A.
 
-## Festlegungen
+## Was gebaut wird (ein Bau, seit Entscheidung 5; Einzelheiten sind Vorschlag des Bauenden)
 
-### Stufe 1: Wünsche eintragen
+### Lesen und Eintragen
 
-- Lesen erweitern: `GET /api/chat/werkbank/{aid}` liefert je Szene zusätzlich `wunsch_entwurf`, dazu am Werk
-  `fassung`, `gesendet` und ob das Video gerade neu entsteht. `video_lesen` gibt das weiter.
-- Neuer Weg der Chat-API (Agenten-Schlüssel, `firma` wie bei den Lese-Wegen, Firma gegen das Werk geprüft):
-  `POST /api/chat/werkbank/{aid}/szene/{nr}/wunsch-entwurf` mit `{text}`. Er ruft dieselbe Funktion wie der
-  Pult-Weg, mit denselben Grenzen (Länge, „gesendet“, Auftrag gehört zur Firma).
-- Werkzeug `video_wunsch_eintragen(szene: int, wunsch: str)` im Werkzeugsatz des Bereichs `werkbank`. Die
-  Auftrags-Kennung bindet der Server aus dem Bezug. Rückgabe: Szene, gespeicherter Text, und der Satz, dass der
-  Betreiber auf der Seite „Verbessern“ drückt. Leerer `wunsch` leert den Entwurf.
-- Steht in der Szene schon ein Entwurf des Betreibers, überschreibt das Werkzeug ihn nicht stillschweigend: Es gibt
-  den vorhandenen Text zurück und trägt nur ein, wenn der Aufruf `ersetzen=true` setzt. Das Modell fragt vorher.
-- Das Werkzeug steht in `SCHREIBEND`; der Stopp des Betreibers greift wie bei `plan_vorschlagen`.
-- Hinweistext des Bereichs und Regeln des Arbeiters: Der Chat nennt nach jedem Eintrag Szene und Wortlaut, erfindet
-  keine Wünsche über das Gesagte hinaus und sagt, dass erst „Verbessern“ etwas ändert.
-- Die Prüfseite zeigt die Entwürfe wie heute in ihren Feldern. Nach einem Eintrag über den Chat muss sie sie ohne
-  Neuladen von Hand zeigen können oder einen Hinweis „Wünsche aktualisiert, Seite neu laden“ bringen.
+- `GET /api/agent/chat/werkbank/{aid}` liefert je Szene zusätzlich `wunsch_entwurf`, dazu am Werk `fassung`,
+  `gesendet` und ob das Video gerade entsteht. `video_lesen` gibt das weiter.
+- Neuer Weg `POST /api/agent/chat/werkbank/{aid}/wuensche` (Agenten-Schlüssel, `firma` wie bei den Lese-Wegen) mit
+  `{szenen, wunsch, ersetzen, bisher}`. Er prüft zuerst alles (Firma, Werk, jede Szene, Länge, gesendet) und schreibt
+  erst dann, über dieselbe Funktion wie `pult_wunsch_entwurf`. Ohne `ersetzen` hängt er den Wunsch als neue Zeile an.
+- Ersetzen und Leeren gehen nur, wenn `bisher` genau dem gespeicherten Text entspricht. Sonst schreibt der Weg nichts
+  und gibt den ganzen Inhalt zurück (K5). Das sichert, dass das Modell den Text kennt, den es ersetzt; dass es vorher
+  fragt, steht in seinen Regeln und lässt sich nicht erzwingen. Die Antwort nennt auch den ersetzten Text, so bleibt
+  er im Verlauf nachlesbar.
+- Werkzeug `video_wunsch_eintragen(szenen, wunsch, ersetzen=False, bisher="")` im Satz des Bereichs `werkbank`, nur
+  mit `werk` im Bezug. Die Kennung bindet der Server. Eine Liste statt einer Szene, weil eine Bitte höchstens zehn
+  Einträge meldet und „alle Szenen“ ein einziger Aufruf sein soll. Rückgabe je Szene: der ganze Inhalt des Feldes.
+- Das Werkzeug steht in `SCHREIBEND`; der Stopp des Betreibers greift wie bei `plan_vorschlagen`. Einen 409 der API
+  gibt es mit seinem Satz weiter.
+- Regeln des Arbeiters und Hinweis des Bereichs nach K1 bis K5; dazu: Erst der Knopf ändert etwas.
 
-### Stufe 2: Anwenden im Chat
+### Laufende Szene (K1)
 
-- Tabelle für vorbereitete Vorhaben (neue Migration, nächste freie Nummer): Firma, Auftrag, Art (`verbessern`,
-  `ton_neu`), betroffene Szenen, Frische-Stempel des Werks zum Zeitpunkt der Vorbereitung, Ablaufzeit, Zustand.
-  Die Lösch-Funktion der Firma und ihr Wächter-Test müssen die Tabelle kennen.
-- Werkzeug `video_aenderung_vorbereiten(art, szene=None)`: legt ein Vorhaben an und gibt die Vorschau zurück: welche
-  Szenen neu geschrieben und neu gesprochen werden, dass danach das ganze Video neu zusammengesetzt wird, welche
-  Stimme spricht (lokal oder bezahlt) und der Tagesstand der bezahlten Stimme, soweit die API ihn kennt. Kennt sie
-  ihn nicht, sagt die Vorschau das offen. Dazu der Satz, dass die bisherigen Sprechtexte überschrieben werden.
-- Die Chatleiste zeigt das Vorhaben als Karte mit „Ja, anwenden“ und „Verwerfen“. Der Klick geht an einen Weg der
-  Oberfläche mit deren Anmeldung und CSRF-Feld; der prüft Firma, Ablauf und Frische-Stempel und ruft dann
-  `verbessern` oder `ton-neu` über `daten.py`. Hat sich das Werk seit der Vorbereitung geändert, verfällt das Vorhaben.
-- Je Werk gilt höchstens ein offenes Vorhaben. Ein neues ersetzt das alte.
+- Die Chatleiste schickt beim Senden zusätzlich die Nummer der Szene im Bezug mit (`szene`, nur zusammen mit `werk`).
+  Sie zählt nicht als eigenes Stück und wird auf Form geprüft.
+- Die Prüfseite markiert schon beim Laden die erste Szene, ohne dass etwas läuft. Mitgeschickt wird deshalb erst,
+  wenn der Betreiber abgespielt, gespult oder eine Szene angeklickt hat; sonst fehlt die Nummer und der Chat fragt.
+
+### Karte und Ja
+
+- Die Karte zeigt alle gespeicherten Entwürfe des offenen Videos (Szene, Text) und wie viele Szenen neu entstehen. Sie
+  steht in der Leiste neben `vm-chat`, das unverändert bleibt, und nur auf der Prüfseite. Ohne Entwurf keine Karte.
+- Die Oberfläche liefert die Daten der Karte samt Frische-Stempel über einen lesenden Weg. Der Stempel deckt Video,
+  Gliederungsfassung und je Entwurf Nummer, Text und Fassung der Szene ab.
+- Der Klick geht an einen eigenen Weg der Oberfläche mit Anmeldung und `X-CSRF`. Der liest neu, vergleicht den
+  Stempel und ruft dann `daten.werk_verbessern`. Passt er nicht, wird nichts angewendet und die Karte zeigt den neuen
+  Stand. Zwischen Vergleich und Anwenden bleibt dasselbe kurze Fenster wie heute auf der Seite.
+- Kein Werkzeug des Modells kennt diesen Weg. Keine Tabelle, keine Migration.
+- Die Aussage der Karte zur bezahlten Stimme entscheidet der Betreiber (offener Punkt 3).
+
+### Offene Prüfseite
+
+- Nach einem Eintrag füllt die Seite ihre Wunschfelder ohne Neuladen und zieht die Marke des Entwurfs (`ws-{nr}`) nach.
+- Ein Feld mit getipptem, nicht gespeichertem Text bleibt unangetastet; daneben steht ein Hinweis auf den neuen
+  gespeicherten Wunsch. Solange es solchen Text gibt, ist das Ja der Karte gesperrt und sagt, dass zuerst gespeichert
+  werden muss: Sonst ginge er nach dem Anwenden verloren.
+
+### Bekannt, außerhalb dieses Auftrags
+
+Jede mit „Verbessern“ neu gebaute Szene wird neu gesprochen, auch wenn nur das Bild neu ist und der Text gleich bleibt
+(`_erzeugen` in `workers/werkbank_arbeiter.py`). Mit bezahlter Stimme kostet das Geld. Am Arbeiter ändert dieser
+Auftrag nichts.
 
 ### Später (nicht Teil dieses Entwurfs)
 
 Eigener Sprechtext, Aussprache, Stimme wechseln; Verlauf der Sprechtexte und Zurücknehmen; Wünsche zur Gliederung.
 
-## Stufen (je eigener Plan, je eigenes Ausrollen mit Ja des Betreibers je Schritt)
+## Ausrollen
 
-1. Stufe 1 ohne Datenbank-Änderung: Lesen erweitern, Chat-Weg, Werkzeug, Bezug an die Werkzeuge reichen, Texte.
-   Ausrollen heißt: API und Chat-Arbeiter neu starten.
-2. Stufe 2 mit Migration, Karte in der Chatleiste und dem Weg für den Klick.
+Ein Plan, ein Bau, ohne Änderung an der Datenbank. Ausrollen heißt: API, Chat-Arbeiter und Modell-Tür neu starten, je
+Schritt mit Ja des Betreibers.
 
 ## Fehlerfälle
 
 - Kein `werk` im Bezug, fremde Firma, unbekannte Szene: Ablehnung ohne Schreiben, mit einem Satz für den Betreiber.
-- Video gesendet oder gerade in Arbeit: dieselbe Ablehnung wie auf der Seite.
+- Video gesendet oder beendet: Ablehnung mit dem Satz der Seite, nichts wird geschrieben.
 - Der Betreiber stoppt die Bitte: nichts wird eingetragen (Verhalten von `BittenApi.schreibt`).
-- Stufe 2: Vorhaben abgelaufen oder Werk geändert: Karte zeigt „nicht mehr gültig“, nichts wird angewendet.
+- Entwürfe seit der Karte geändert: nichts wird angewendet, die Karte zeigt den neuen Stand.
 - Die API antwortet nicht: Das Werkzeug meldet das, der Chat behauptet keinen Erfolg.
 
 ## Tests
@@ -192,7 +221,10 @@ Eigener Sprechtext, Aussprache, Stimme wechseln; Verlauf der Sprechtexte und Zur
 - Werkzeug: nur im Bereich `werkbank` und nur mit `werk` im Bezug; die Kennung kommt aus dem Bezug und nie vom
   Modell; `ersetzen`; steht in `SCHREIBEND` (`claw/tests/test_chat_werkzeuge.py`, `tests/test_chat_bereiche.py`).
 - Sperre: Kein Werkzeug des Chats erreicht `ganz-neu`, `an-sales` oder das Clip-Urteil.
-- Stufe 2: Das Ja ohne Anmeldung der Seite wird abgelehnt; Frische-Stempel; Ablauf; ein Vorhaben je Werk.
+- Ergänzen, Grenze von 2000 Zeichen, Ersetzen und Leeren nur mit passendem `bisher`; auf der Seite getippter Text geht
+  nie ohne ihn verloren. Mehrere Szenen: Ist eine ungültig, wird keine geschrieben.
+- Ja: ohne Anmeldung oder CSRF abgelehnt, mit altem Stempel nichts angewendet, kein Werkzeug erreicht den Weg.
+- Seite: laufende Szene erst nach Abspielen oder Klick; ungespeicherter Text bleibt stehen und sperrt das Ja.
 - Ein Probelauf im Browser nach dem Muster von `werkbank_probelauf.py`: Wunsch im Chat, Feld auf der Seite gefüllt.
 
 ## Offene Punkte für den Betreiber
@@ -203,9 +235,9 @@ Eigener Sprechtext, Aussprache, Stimme wechseln; Verlauf der Sprechtexte und Zur
 3. Wie viel soll die Vorschau über Kosten sagen: nur „bezahlte Stimme, N Szenen“, oder auch den Tagesstand? Für den
    Tagesstand müsste der Arbeiter seinen Zähler an die API melden.
 4. Soll vor dem Überschreiben der alte Sprechtext aufbewahrt werden, damit sich eine Fassung zurückholen lässt?
-5. Gilt das zuerst nur für lange Videos oder auch für das Kurzvideo?
+5. (Beantwortet durch K6.) Gilt das zuerst nur für lange Videos oder auch für das Kurzvideo?
 
 ## Dem Bauenden überlassen
 
-Namen der neuen Dateien und Funktionen, Aufbau der Karte, Dauer bis zum Ablauf eines Vorhabens, wie der Bezug an die
+Namen der neuen Dateien und Funktionen, Aufbau der Karte, wie der Bezug an die
 Werkzeuge gereicht wird, Wortlaut der Sätze für den Betreiber (im Hausstil der Seite).
