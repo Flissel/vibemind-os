@@ -248,8 +248,11 @@ Werkzeug-Dienst zu empfehlen (offene Entscheidung des Betreibers, hier nicht geb
   Verbindung ohne Antwort binnen 20 s = "PC antwortet nicht".
 - `pc_browser` leitet an die Browser-Brücke am PC weiter: derselbe Rechner wie `PC_SUCHE_URL`, Port 8159
   (`PC_BROWSER_URL` setzt eine andere Adresse), Schlüssel `PC_BROWSER_KEY` in `werkzeuge.env`, Kopfzeile
-  `X-PC-Browser-Key`. Keine Verbindung binnen 3 s = "PC ist aus", keine Antwort binnen 170 s (Bestätigung am
-  PC eingerechnet) = "PC antwortet nicht"; jede andere Meldung des PCs geht unverändert an den Agenten.
+  `X-PC-Browser-Key`. Keine Verbindung binnen 3 s = "PC ist aus", keine Antwort binnen 55 s = "PC antwortet
+  nicht"; jede andere Meldung des PCs geht unverändert an den Agenten. Fristen: das Fenster am PC wartet 30 s auf
+  die Bestätigung, ein Aufruf am PC dauert samt Bestätigung höchstens 50 s, die Weiterleitung wartet 55 s. Alle
+  drei bleiben unter 60 s, denn Rowboat bricht einen Werkzeug-Aufruf nach 60 s ab; sonst bekäme der Agent den
+  Abbruch, während der PC noch arbeitet.
   Anders als die zwoelf lesenden Werkzeuge kommt `pc_browser` nie in `readOnlyMcpTools`
   (`tests/test_zentrale_skill.py` prüft das).
 

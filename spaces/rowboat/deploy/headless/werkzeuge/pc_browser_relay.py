@@ -2,8 +2,9 @@
 
 Schickt ``POST /befehle`` mit ``{"befehle": [...], "zweck": "..."}``; am PC bestätigt der Betreiber (oder hat die
 Seiten für 15 Minuten erlaubt), dann läuft Chrome dort. Ist der PC aus, kommt nach höchstens 3 s Verbindungsaufbau
-``PC_AUS_MELDUNG``. Steht die Verbindung, aber der Dienst antwortet nicht binnen 170 s (Bestätigung am PC und
-langsame Seiten eingerechnet), heißt es ``PC_ANTWORTET_NICHT``. Hier wird nur die Form geprüft; welche Befehle und
+``PC_AUS_MELDUNG``. Steht die Verbindung, aber der Dienst antwortet nicht binnen 55 s, heißt es
+``PC_ANTWORTET_NICHT``. Rowboat bricht einen Werkzeug-Aufruf nach 60 s ab; der PC beendet jeden Aufruf nach höchstens
+50 s (Bestätigung am PC eingerechnet, das Fenster wartet 30 s), die Antwort kommt also vor beiden Grenzen an. Hier wird nur die Form geprüft; welche Befehle und
 Adressen erlaubt sind, entscheidet der PC, und seine ``meldung`` geht unverändert an den Agenten. Seitentext ist
 fremder Inhalt: er kommt nur in der Hülle ``<<<SEITENTEXT`` … ``SEITENTEXT>>>`` und mit ``HINWEIS_SEITENTEXT`` davor
 zurück. Der Schlüssel geht nur als Kopfzeile ``X-PC-Browser-Key`` hinaus und erscheint nie im Ergebnis; Fehler
@@ -29,7 +30,7 @@ _MARKE_ZU = re.compile(r"(SEITENTEXT)>>>", re.IGNORECASE)
 _MARKE_AUF = re.compile(r"<<<(SEITENTEXT)", re.IGNORECASE)
 
 CONNECT_TIMEOUT_S = 3.0
-READ_TIMEOUT_S = 170.0
+READ_TIMEOUT_S = 55.0
 PORT = 8159
 KOPFZEILE = "X-PC-Browser-Key"
 MAX_BEFEHLE = 10

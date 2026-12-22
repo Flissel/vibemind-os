@@ -125,6 +125,24 @@ def test_kein_text_verspricht_bestaetigung_fuer_jeden_aufruf():
     assert FUENFZEHN_MINUTEN in _ohne_umbruch(readme)
 
 
+FRISTEN = ("der Betreiber hat 30 Sekunden zum Bestätigen, ein Aufruf dauert insgesamt höchstens rund 50 Sekunden; "
+           "lieber wenige Befehle je Aufruf.")
+
+
+def test_fristen_in_skill_und_werkzeug():
+    """Schlusswelle A: Rowboat bricht nach 60 s ab; der Agent soll wissen, wie lange ein Aufruf höchstens dauert."""
+    assert FRISTEN in _ohne_umbruch(_abschnitt_pc_browser())
+    assert FRISTEN in _ohne_umbruch(server.pc_browser.__doc__ or "")
+
+
+def test_readme_nennt_die_drei_fristen_und_den_grund():
+    readme = _ohne_umbruch((HEADLESS / "README.md").read_text(encoding="utf-8"))
+    teil = readme.split("- `pc_browser` leitet an die Browser-Brücke am PC weiter", 1)[1].split("```", 1)[0]
+    for wort in ("30 s", "50 s", "55 s", "Rowboat bricht einen Werkzeug-Aufruf nach 60 s ab"):
+        assert wort in teil, wort
+    assert "170" not in teil
+
+
 def test_readme_nennt_fehlende_anmeldung_des_werkzeug_dienstes():
     readme = _ohne_umbruch((HEADLESS / "README.md").read_text(encoding="utf-8"))
     assert ("Der Endpunkt des Werkzeug-Dienstes hat keine eigene Anmeldung; für `pc_browser` ist deshalb die "

@@ -54,6 +54,8 @@ Pfad der Notiz angeben; am PC erscheint sie nach wenigen Minuten im Wissen.
   15 Minuten erlauben, dann laufen Aufrufe an diese Seiten in der Zeit ohne neue Rückfrage. Wer mehrere Seiten
   braucht, nennt sie möglichst in EINEM Aufruf, damit der Betreiber einmal bestätigt und nicht für jede Seite neu
   gefragt wird.
+- Zeit: der Betreiber hat 30 Sekunden zum Bestätigen, ein Aufruf dauert insgesamt höchstens rund 50 Sekunden;
+  lieber wenige Befehle je Aufruf.
 - Ein Aufruf beginnt am besten mit `goto <adresse>`. Ein Aufruf, der nur liest, bezieht sich auf die Seite, die
   zuletzt geöffnet wurde, und wird neu bestätigt, wenn die Brücke nicht sicher weiß, wo der Tab steht.
 - Befehle: `goto <adresse>` (http oder https), `snapshot` (die Seite als Text), `find <text>`, `get <was>`

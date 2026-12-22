@@ -219,7 +219,8 @@ def pc_browser(befehle: list[str], zweck: str) -> dict:
     dafür gibt es die anderen Werkzeuge. Alle Befehle einer Aufgabe gehören in einen Aufruf (befehle: 1 bis 10 Texte;
     zweck: 1 bis 200 Zeichen, sagt dem Betreiber, wozu). Der Betreiber bestätigt am PC je Seite (Rechnername); er kann
     die genannten Seiten für 15 Minuten erlauben, dann laufen Aufrufe an diese Seiten in der Zeit ohne neue Rückfrage.
-    Mehrere Seiten möglichst in EINEM Aufruf nennen, dann bestätigt er einmal.
+    Mehrere Seiten möglichst in EINEM Aufruf nennen, dann bestätigt er einmal. Zeit: der Betreiber hat 30 Sekunden
+    zum Bestätigen, ein Aufruf dauert insgesamt höchstens rund 50 Sekunden; lieber wenige Befehle je Aufruf.
     Befehle: `goto <adresse>` (http oder https), `snapshot` (Seite als Text), `find <text>`, `get <was>`
     (z. B. `get title`). Am besten mit `goto <adresse>` beginnen: ein Aufruf, der nur liest, bezieht sich auf die
     zuletzt geöffnete Seite und wird neu bestätigt, wenn die Brücke nicht sicher weiß, wo der Tab steht. Klicken und

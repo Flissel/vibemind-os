@@ -47,7 +47,8 @@ def test_wortlaut():
 
 
 def test_konstanten():
-    assert (relay.CONNECT_TIMEOUT_S, relay.READ_TIMEOUT_S, relay.PORT) == (3.0, 170.0, 8159)
+    # Schlusswelle A: Rowboat bricht nach 60 s ab; der PC braucht höchstens 50 s je Aufruf.
+    assert (relay.CONNECT_TIMEOUT_S, relay.READ_TIMEOUT_S, relay.PORT) == (3.0, 55.0, 8159)
 
 
 def test_url_aus_suche():
@@ -69,7 +70,7 @@ def test_sendet_kopfzeile_koerper_und_zeitlimits():
                     "ergebnisse": [{"befehl": "get title", "text": "Titel: Beispiel", "abgeschnitten": False}]})
     r = pc_browser(["get title"], " Titel ", url=U + "/", schluessel="k", post=p)
     assert p.aufrufe == [(U + "/befehle", {"X-PC-Browser-Key": "k"}, {"befehle": ["get title"], "zweck": "Titel"},
-                          3.0, 170.0)]
+                          3.0, 55.0)]
     assert r == {"ok": True, "hinweis": HINWEIS,
                  "ergebnisse": [{"befehl": "get title", "text": _huelle("Titel: Beispiel"), "abgeschnitten": False}],
                  "abgeschnitten": False}

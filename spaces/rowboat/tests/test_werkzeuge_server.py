@@ -204,7 +204,7 @@ def test_pc_browser_ohne_url_nimmt_rechner_der_pc_suche_mit_port_8159():
     r = server.pc_browser(["snapshot"], "Seite lesen")
     assert r == {"ok": True, "hinweis": _browser_relay().HINWEIS_SEITENTEXT, "ergebnisse": [], "abgeschnitten": False}
     assert gesehen == {"url": "http://pc.test:8159/befehle", "kopf": {"X-PC-Browser-Key": "GEHEIM"},
-                       "koerper": {"befehle": ["snapshot"], "zweck": "Seite lesen"}, "zeiten": (3.0, 170.0)}
+                       "koerper": {"befehle": ["snapshot"], "zweck": "Seite lesen"}, "zeiten": (3.0, 55.0)}
     assert "GEHEIM" not in json.dumps(r)
 
 

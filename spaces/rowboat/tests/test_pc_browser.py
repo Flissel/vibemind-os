@@ -141,9 +141,31 @@ class FalschesKind:
 def test_vorgaben():
     assert (pc_browser.PORT, pc_browser.KOPFZEILE, pc_browser.TRESOR_NAME) == (8159, "X-PC-Browser-Key",
                                                                                 "PC_BROWSER_KEY")
-    assert (pc_browser.BEFEHL_ZEITLIMIT_S, pc_browser.MAX_KOERPER, pc_browser.AUFLOESEN_ZEITLIMIT_S) == (30.0, 40_000,
+    assert (pc_browser.BEFEHL_ZEITLIMIT_S, pc_browser.MAX_KOERPER, pc_browser.AUFLOESEN_ZEITLIMIT_S) == (20.0, 40_000,
                                                                                                          5.0)
+    assert pc_browser.AUFRUF_BUDGET_S == 50.0
     assert (pc_browser.WERKZEUG, pc_browser.ARGUMENT, pc_browser.TAB_NEU) == ("browser", "command", "tab new")
+
+
+def test_fristen_der_kette_bleiben_unter_60_sekunden():
+    """Schlusswelle A: Rowboat bricht einen MCP-Aufruf nach 60 s ab; jede Stufe der Kette muss vorher fertig sein.
+
+    Fenster (30) + Nachlauf (5) + eine Namensauflösung (5) = 40 < 45 = Budget (50) − 5; Budget (50) < Weiterleitung
+    (55) < 60.
+    """
+    import inspect
+
+    import pcb_erlaubnis
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy" / "headless" / "werkzeuge"))
+    import pc_browser_relay
+
+    nachlauf = inspect.signature(fragen_im_prozess).parameters["nachlauf_s"].default
+    assert (pcb_erlaubnis.FENSTER_FRIST_S, nachlauf, pc_browser_relay.READ_TIMEOUT_S) == (30.0, 5.0, 55.0)
+    assert pcb_erlaubnis.FENSTER_FRIST_S + nachlauf + pc_browser.AUFLOESEN_ZEITLIMIT_S == 40.0
+    assert pcb_erlaubnis.FENSTER_FRIST_S + nachlauf + pc_browser.AUFLOESEN_ZEITLIMIT_S < pc_browser.AUFRUF_BUDGET_S - 5
+    assert pc_browser.AUFRUF_BUDGET_S < pc_browser_relay.READ_TIMEOUT_S < 60
+    assert pc_browser_relay.CONNECT_TIMEOUT_S == 3.0
 
 
 def test_einstellungen_vorgabe_von_pc_suche():
@@ -230,13 +252,31 @@ def test_andere_kindfehler_sind_fehler(tmp_path, befehl):
 
 
 def test_zeitlimit_bricht_ab_und_neuer_tab_nach_neustart(tmp_path):
+    # Schlusswelle A: nicht der erste Befehl nach ``tab new`` → die Seite war zu langsam, nicht Chrome getrennt.
     d, protokoll = dienst(tmp_path, Ja(), befehl_zeitlimit_s=1.0)
     r = d.ausfuehren(["snapshot", "get haengen", "get title"], "z")
-    assert (r["ok"], r["art"]) == (False, "chrome_nicht_verbunden")
-    assert r["meldung"] == "Chrome am PC ist nicht verbunden. Chrome öffnen und die Erweiterung verbinden."
+    assert (r["ok"], r["art"]) == (False, "fehler")
+    assert r["meldung"] == "Die Seite hat zu lange gebraucht bei: get."
     assert [x["befehl"] for x in r["ergebnisse"]] == ["snapshot"]
     d.ausfuehren(["snapshot"], "z")
     assert protokoll() == ["tab new", "snapshot", "get haengen", "tab new", "snapshot"]
+
+
+def test_zeitlimit_beim_ersten_befehl_nach_tab_neu_ist_chrome_nicht_verbunden(tmp_path):
+    d, protokoll = dienst(tmp_path, Ja(), befehl_zeitlimit_s=1.0)
+    r = d.ausfuehren(["get haengen", "get title"], "z")
+    assert r == {"ok": False, "art": "chrome_nicht_verbunden",
+                 "meldung": "Chrome am PC ist nicht verbunden. Chrome öffnen und die Erweiterung verbinden.",
+                 "ergebnisse": []}
+    assert protokoll() == ["tab new", "get haengen"]
+
+
+def test_zeitlimit_beim_ersten_befehl_eines_spaeteren_aufrufs_ist_die_seite(tmp_path):
+    d, protokoll = dienst(tmp_path, Ja(), befehl_zeitlimit_s=1.0)
+    assert d.ausfuehren(["snapshot"], "z")["ok"] is True
+    r = d.ausfuehren(["get haengen"], "z")
+    assert (r["art"], r["meldung"]) == ("fehler", "Die Seite hat zu lange gebraucht bei: get.")
+    assert protokoll() == ["tab new", "snapshot", "get haengen"]
 
 
 def test_startfehler_ist_nicht_eingerichtet(tmp_path):
@@ -384,6 +424,158 @@ def test_kind_stirbt_zwischen_zwei_befehlen_kein_befehl_ohne_tab(tmp_path, modus
     assert [art for art, _, _ in e.tab] == ["unbekannt", "unbekannt"]
     assert d.ausfuehren(["get title"], "z")["ok"] is True
     assert protokoll() == ["tab new", "snapshot", "tab new", "get title"]
+
+
+# --- Schlusswelle A: eine Frist je Aufruf ------------------------------------------------------------------------
+
+ZEIT_UM = "Die Zeit für diesen Aufruf ist um. Weniger Befehle in einen Aufruf legen."
+
+
+class Uhr:
+    """Eingespeiste Uhr des Dienstes; ``t`` stellt der Test."""
+
+    def __init__(self, t: float = 0.0) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+class MerkKind:
+    """Kind-Double ohne Prozess: merkt sich Befehl, Frist und ``neu_starten``; ``bei`` hängt je Befehl eine Aktion an
+    (Uhr vorstellen oder eine Ausnahme werfen)."""
+
+    starts = 1
+
+    def __init__(self, bei: dict | None = None) -> None:
+        self.gerufen: list[tuple[str, float, bool]] = []
+        self.bei = bei or {}
+
+    def laeuft(self) -> bool:
+        return True
+
+    def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float, *, neu_starten: bool = True) -> str:
+        befehl = argumente[pc_browser.ARGUMENT]
+        self.gerufen.append((befehl, zeitlimit_s, neu_starten))
+        aktion = self.bei.get(befehl)
+        if isinstance(aktion, BaseException):
+            raise aktion
+        if aktion is not None:
+            aktion()
+        return f"ok: {befehl}"
+
+    def stoppen(self) -> None:
+        pass
+
+
+def test_budget_laeuft_vor_dem_zweiten_befehl_ab(tmp_path):
+    datei = tmp_path / "befehle.txt"
+
+    def uhr() -> float:            # springt um 100 s, sobald das Kind ``snapshot`` bekommen hat
+        return 100.0 if datei.exists() and len(datei.read_text(encoding="utf-8").splitlines()) >= 2 else 0.0
+
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e, uhr=uhr)
+    r = d.ausfuehren(["snapshot", "get title"], "z")
+    assert r == {"ok": False, "art": "zeit_um", "meldung": ZEIT_UM,
+                 "ergebnisse": [{"befehl": "snapshot", "text": "ok: snapshot", "abgeschnitten": False}]}
+    assert protokoll() == ["tab new", "snapshot"]                              # ``get title`` nie gesendet
+    assert e.tab == [("unbekannt", None, [])]                                  # nur vor ``tab new``, nicht danach
+    # Der Tab bleibt: der nächste Aufruf läuft im selben Kind ohne neuen Tab.
+    assert d.ausfuehren(["get title"], "z")["ok"] is True
+    assert protokoll() == ["tab new", "snapshot", "get title"]
+
+
+def test_budget_laeuft_vor_einem_goto_ab_nichts_geschieht(tmp_path):
+    uhr = Uhr()
+    k = MerkKind(bei={"snapshot": lambda: setattr(uhr, "t", 50.0)})
+    a = Aufloeser([OEFFENTLICH])
+    e = Ja()
+    d = Dienst(erlaubnis=e, kind=k, log=logging.getLogger("t"), aufloesen=a, uhr=uhr)
+    r = d.ausfuehren(["snapshot", "goto https://example.org"], "z")
+    assert (r["art"], r["meldung"], [x["befehl"] for x in r["ergebnisse"]]) == ("zeit_um", ZEIT_UM, ["snapshot"])
+    assert [b for b, _, _ in k.gerufen] == ["tab new", "snapshot"]
+    assert a.gefragt == ["example.org"]                                        # nur vor der Bestätigung
+    assert [art for art, _, _ in e.tab] == ["unbekannt"]
+
+
+def test_budget_nach_der_bestaetigung_geprueft(tmp_path):
+    uhr = Uhr()
+
+    class Langsam(Ja):
+        def entscheiden(self, befehle, zweck: str) -> Entscheid:
+            uhr.t = 50.0                                                       # das Fenster hat die Zeit verbraucht
+            return super().entscheiden(befehle, zweck)
+
+    k = MerkKind()
+    e = Langsam()
+    d = Dienst(erlaubnis=e, kind=k, log=logging.getLogger("t"), aufloesen=oeffentlich, uhr=uhr)
+    assert d.ausfuehren(["snapshot"], "z") == {"ok": False, "art": "zeit_um", "meldung": ZEIT_UM, "ergebnisse": []}
+    assert k.gerufen == [] and e.tab == [] and len(e.aufrufe) == 1
+
+
+def test_budget_ab_eintritt_in_ausfuehren(tmp_path):
+    uhr = Uhr(1000.0)
+    k = MerkKind()
+    d = Dienst(erlaubnis=Ja(), kind=k, log=logging.getLogger("t"), aufloesen=oeffentlich, uhr=uhr)
+    assert d.ausfuehren(["snapshot"], "z")["ok"] is True                       # die Uhr muss nicht bei 0 beginnen
+    assert [f for _, f, _ in k.gerufen] == [20.0, 20.0]
+
+
+def test_frist_an_rufen_ist_das_kleinere_von_befehlsfrist_und_rest():
+    uhr = Uhr()
+    k = MerkKind(bei={"snapshot": lambda: setattr(uhr, "t", 40.0), "get a": lambda: setattr(uhr, "t", 45.0)})
+    d = Dienst(erlaubnis=Ja(), kind=k, log=logging.getLogger("t"), aufloesen=oeffentlich, uhr=uhr)
+    assert d.ausfuehren(["snapshot", "get a", "get b"], "z")["ok"] is True
+    assert k.gerufen == [("tab new", 20.0, True), ("snapshot", 20.0, False), ("get a", 10.0, False),
+                         ("get b", 5.0, False)]
+
+
+def test_tab_neu_bekommt_ebenfalls_den_rest():
+    uhr = Uhr()
+
+    class Langsam(Ja):
+        def entscheiden(self, befehle, zweck: str) -> Entscheid:
+            uhr.t = 42.0
+            return super().entscheiden(befehle, zweck)
+
+    k = MerkKind()
+    d = Dienst(erlaubnis=Langsam(), kind=k, log=logging.getLogger("t"), aufloesen=oeffentlich, uhr=uhr)
+    assert d.ausfuehren(["snapshot"], "z")["ok"] is True
+    assert [f for _, f, _ in k.gerufen] == [8.0, 8.0]
+
+
+def test_aufloesung_bekommt_den_rest():
+    uhr = Uhr()
+    loslassen = threading.Event()
+    gefragt: list[str] = []
+
+    def aufloesen(rechner: str) -> list[str]:
+        gefragt.append(rechner)
+        if len(gefragt) > 1:                                                   # die zweite Prüfung hängt
+            loslassen.wait(10)
+        return [OEFFENTLICH]
+
+    k = MerkKind(bei={"snapshot": lambda: setattr(uhr, "t", 49.7)})
+    d = Dienst(erlaubnis=Ja(), kind=k, log=logging.getLogger("t"), aufloesen=aufloesen, uhr=uhr)
+    try:
+        start = time.monotonic()
+        r = d.ausfuehren(["snapshot", "goto https://example.org"], "z")
+        assert time.monotonic() - start < 3                                    # 0,3 s Rest statt 5 s Frist
+        assert (r["art"], [b for b, _, _ in k.gerufen]) == ("nicht_erlaubt", ["tab new", "snapshot"])
+    finally:
+        loslassen.set()
+
+
+@pytest.mark.parametrize("fehler_bei, art", [("tab new", "chrome_nicht_verbunden"),
+                                             ("snapshot", "chrome_nicht_verbunden"), ("get a", "fehler")])
+def test_zeitlimit_im_kind_unterscheidet_chrome_und_seite(fehler_bei, art):
+    k = MerkKind(bei={fehler_bei: KindFehler("zeit")})
+    d = Dienst(erlaubnis=Ja(), kind=k, log=logging.getLogger("t"), aufloesen=oeffentlich, uhr=Uhr())
+    r = d.ausfuehren(["snapshot", "get a"], "z")
+    assert r["art"] == art
+    if art == "fehler":
+        assert r["meldung"] == "Die Seite hat zu lange gebraucht bei: get."
 
 
 # --- Namen auflösen vor der Bestätigung ---------------------------------------------------------------------------

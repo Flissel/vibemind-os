@@ -53,7 +53,11 @@ from pcb_kind import Kind, KindFehler  # noqa: E402
 PORT = 8159
 KOPFZEILE = "X-PC-Browser-Key"
 TRESOR_NAME = "PC_BROWSER_KEY"
-BEFEHL_ZEITLIMIT_S = 30.0
+# Fristen: Rowboat bricht einen MCP-Aufruf nach 60 s ab, die Weiterleitung der Zentrale wartet 55 s. Darum hat jeder
+# Aufruf hier EINE Frist von 50 s ab Eintritt in ``Dienst.ausfuehren``; jede Namensauflösung und jeder Befehl bekommt
+# höchstens den Rest. Das Fenster (30 s) samt Nachlauf (5 s) und eine Auflösung (5 s) lassen davon noch 10 s übrig.
+AUFRUF_BUDGET_S = 50.0
+BEFEHL_ZEITLIMIT_S = 20.0
 AUFLOESEN_ZEITLIMIT_S = 5.0
 MAX_KOERPER = 40_000
 HANDLER_TIMEOUT_S = 15     # Lese-Zeitlimit je Verbindung (langsame oder hängende Absender)
@@ -70,6 +74,7 @@ _BESCHAEFTIGT = "Der Browser ist beschäftigt – gleich noch einmal versuchen."
 _NICHT_EINGERICHTET = "Browser MCP ist am PC nicht eingerichtet."
 _ADRESSE_NICHT_ERLAUBT = "Diese Adresse ist über die Brücke nicht erlaubt."
 _CHROME_NICHT_VERBUNDEN = "Chrome am PC ist nicht verbunden. Chrome öffnen und die Erweiterung verbinden."
+_ZEIT_UM = "Die Zeit für diesen Aufruf ist um. Weniger Befehle in einen Aufruf legen."
 _UNLESBAR = {"ok": False, "meldung": "Anfrage nicht lesbar"}
 
 log = logging.getLogger("pc_browser")
@@ -120,22 +125,29 @@ def _ergebnisse(gelesen: list[tuple[Befehl, str]]) -> list[dict]:
     return aus
 
 
+class _ZeitUm(Exception):
+    """Die Frist des Aufrufs ist vor dem nächsten Schritt abgelaufen; der Schritt wird nicht mehr gesendet."""
+
+
 class Dienst:
     """Führt Aufrufe aus, immer nur einen zugleich; hält fest, ob der eigene Arbeits-Tab offen ist."""
 
     def __init__(self, *, erlaubnis: Erlaubnis, kind: Kind | None, log: logging.Logger,
                  befehl_zeitlimit_s: float = BEFEHL_ZEITLIMIT_S,
                  aufloesen: Callable[[str], list[str]] | None = None,
-                 aufloesen_zeitlimit_s: float = AUFLOESEN_ZEITLIMIT_S) -> None:
+                 aufloesen_zeitlimit_s: float = AUFLOESEN_ZEITLIMIT_S,
+                 uhr: Callable[[], float] = time.monotonic) -> None:
         self._erlaubnis = erlaubnis
         self._kind = kind
         self._log = log
         self._befehl_zeitlimit_s = befehl_zeitlimit_s
         self._aufloesen = aufloesen or adressen_von
         self._aufloesen_zeitlimit_s = aufloesen_zeitlimit_s
+        self._uhr = uhr
         self._sperre = threading.Lock()
         self._tab_offen = False
         self._tab_start = 0      # ``kind.starts`` der Instanz, in der der Arbeits-Tab offen ist
+        self._seit_tab_neu = 0   # Befehle, die seit ``TAB_NEU`` an das Kind gingen
 
     @property
     def eingerichtet(self) -> bool:
@@ -146,7 +158,10 @@ class Dienst:
 
         Erfolg: ``{"ok": True, "ergebnisse": [{"befehl", "text", "abgeschnitten"}, …], "abgeschnitten": …}``. Das
         obere ``abgeschnitten`` ist wahr, sobald irgendein Text gekürzt wurde, je Befehl oder wegen der Summe.
+        Der ganze Aufruf hat höchstens ``AUFRUF_BUDGET_S`` ab hier; ist die Zeit vor einem Schritt um, endet er mit
+        ``art`` ``zeit_um`` und den bis dahin gelesenen Ergebnissen.
         """
+        ende = self._uhr() + AUFRUF_BUDGET_S
         anzahl = len(befehle) if isinstance(befehle, list) else 0
         # Regel 1: nie zwei Aufrufe zugleich, auch nicht, während einer am Fenster wartet (nie zwei Fenster).
         if not self._sperre.acquire(blocking=False):
@@ -154,7 +169,7 @@ class Dienst:
             return _aus("beschaeftigt", _BESCHAEFTIGT)
         eingeordnet: list[Befehl] = []
         try:
-            ergebnis = self._ablauf(befehle, zweck, eingeordnet)
+            ergebnis = self._ablauf(befehle, zweck, eingeordnet, ende)
         except Exception as e:  # noqa: BLE001 - nur der Typ, nie Inhalte
             self._tab_unbekannt()
             ergebnis = _aus("fehler", f"Interner Fehler im Dienst: {type(e).__name__}.")
@@ -170,47 +185,71 @@ class Dienst:
 
     # --- intern -------------------------------------------------------------------------------------------
 
-    def _ablauf(self, befehle: object, zweck: object, eingeordnet: list[Befehl]) -> dict:
+    def _ablauf(self, befehle: object, zweck: object, eingeordnet: list[Befehl], ende: float) -> dict:
+        gelesen: list[tuple[Befehl, str]] = []
+        try:
+            return self._schritte(befehle, zweck, eingeordnet, ende, gelesen)
+        except _ZeitUm:
+            # Der nächste Schritt ging nicht mehr hinaus; der Tab bleibt, wo er ist, das Kind läuft weiter.
+            return _aus("zeit_um", _ZEIT_UM, ergebnisse=_ergebnisse(gelesen))
+
+    def _rest(self, ende: float) -> float:
+        """Rest der Frist dieses Aufrufs; ist er aufgebraucht, endet der Aufruf vor dem nächsten Schritt."""
+        rest = ende - self._uhr()
+        if rest <= 0:
+            raise _ZeitUm
+        return rest
+
+    def _schritte(self, befehle: object, zweck: object, eingeordnet: list[Befehl], ende: float,
+                  gelesen: list[tuple[Befehl, str]]) -> dict:
         try:
             liste, zweck_text = einordnen(befehle, zweck)
         except Abgelehnt as e:
             return _aus("nicht_erlaubt", e.meldung)
         eingeordnet.extend(liste)
 
-        if not self._ziele_oeffentlich(liste):
+        if not self._ziele_oeffentlich(liste, ende):
             return _aus("nicht_erlaubt", _ADRESSE_NICHT_ERLAUBT)
 
         kind = self._kind
         if kind is None:
             return _aus("nicht_eingerichtet", _NICHT_EINGERICHTET)
 
+        # Die Bestätigung wird nicht verkürzt (das Fenster hat seine eigene Frist); der Rest wird danach geprüft.
         entscheid = self._erlaubnis.entscheiden(liste, zweck_text)
         if not entscheid.erlaubt:
             return _aus(entscheid.art, entscheid.meldung)
 
-        gelesen: list[tuple[Befehl, str]] = []
         wort_jetzt = TAB_NEU.split()[0]
+        chrome_frage = True   # Zeitablauf bei ``TAB_NEU`` oder dem ersten Befehl danach heißt: Chrome fehlt.
         try:
             # Arbeits-Tab: gehört zu genau einer Instanz des Kindprozesses. Neu, wenn noch keiner offen ist oder der
             # Kindprozess seither beendet oder neu gestartet wurde. Nur dieser Ruf darf das Kind starten; danach
             # merkt sich der Dienst ``kind.starts``. Der Agent selbst kann ``tab …`` nie senden (Klasse gesperrt).
             if not (self._tab_offen and kind.laeuft() and kind.starts == self._tab_start):
+                rest = self._rest(ende)
                 self._tab_offen = False
                 self._erlaubnis.tab_unbekannt()
-                kind.rufen(WERKZEUG, {ARGUMENT: TAB_NEU}, self._befehl_zeitlimit_s, neu_starten=True)
+                kind.rufen(WERKZEUG, {ARGUMENT: TAB_NEU}, min(self._befehl_zeitlimit_s, rest), neu_starten=True)
                 self._tab_start = kind.starts
                 self._tab_offen = True
+                self._seit_tab_neu = 0
             for befehl in liste:
                 wort_jetzt = befehl.wort
+                self._rest(ende)
                 if befehl.klasse == "oeffnen" and befehl.ziel and not _ist_ip(befehl.ziel):
-                    # Zweite Prüfung direkt vor dem Senden: die Bestätigung kann bis zu 60 s gedauert haben.
-                    if not self._rechner_oeffentlich(befehl.ziel):
+                    # Zweite Prüfung direkt vor dem Senden: die Bestätigung kann bis zu 35 s gedauert haben.
+                    if not self._rechner_oeffentlich(befehl.ziel, ende):
                         self._tab_unbekannt()
                         return _aus("nicht_erlaubt", _ADRESSE_NICHT_ERLAUBT, ergebnisse=_ergebnisse(gelesen))
+                rest = self._rest(ende)
                 # Kein Befehl an eine andere Instanz als die des Arbeits-Tabs, und nie ein stiller Neustart.
                 if kind.starts != self._tab_start:
                     raise KindFehler("beendet")
-                text = kind.rufen(WERKZEUG, {ARGUMENT: befehl.text}, self._befehl_zeitlimit_s, neu_starten=False)
+                chrome_frage = self._seit_tab_neu == 0
+                self._seit_tab_neu += 1
+                text = kind.rufen(WERKZEUG, {ARGUMENT: befehl.text}, min(self._befehl_zeitlimit_s, rest),
+                                  neu_starten=False)
                 gelesen.append((befehl, text))
                 if befehl.klasse == "oeffnen" and befehl.ziel:
                     self._erlaubnis.tab_gesetzt(befehl.ziel)
@@ -220,19 +259,22 @@ class Dienst:
             self._tab_unbekannt()
             if not kind.laeuft() or kind.starts != self._tab_start:
                 self._tab_offen = False
-            return self._kindfehler(e.art, wort_jetzt, _ergebnisse(gelesen))
+            return self._kindfehler(e.art, wort_jetzt, chrome_frage, _ergebnisse(gelesen))
         ergebnisse = _ergebnisse(gelesen)
         return {"ok": True, "ergebnisse": ergebnisse, "abgeschnitten": any(x["abgeschnitten"] for x in ergebnisse)}
 
     @staticmethod
-    def _kindfehler(art: str, wort: str, ergebnisse: list[dict]) -> dict:
+    def _kindfehler(art: str, wort: str, chrome_frage: bool, ergebnisse: list[dict]) -> dict:
+        """``zeit`` bei ``TAB_NEU`` oder beim ersten Befehl danach: Chrome fehlt; später: die Seite war zu langsam."""
         if art == "start":
             return _aus("nicht_eingerichtet", _NICHT_EINGERICHTET, ergebnisse=ergebnisse)
-        if art == "zeit":
+        if art == "zeit" and chrome_frage:
             return _aus("chrome_nicht_verbunden", _CHROME_NICHT_VERBUNDEN, ergebnisse=ergebnisse)
+        if art == "zeit":
+            return _aus("fehler", f"Die Seite hat zu lange gebraucht bei: {wort}.", ergebnisse=ergebnisse)
         return _aus("fehler", f"Der Browser meldet einen Fehler bei: {wort}.", ergebnisse=ergebnisse)
 
-    def _ziele_oeffentlich(self, liste: list[Befehl]) -> bool:
+    def _ziele_oeffentlich(self, liste: list[Befehl], ende: float) -> bool:
         """Erste Prüfung vor der Bestätigung: jeder Rechnername der ``goto``-Befehle einmal je Aufruf.
 
         Grenze: Der Browser löst den Namen selbst noch einmal auf und folgt Weiterleitungen der Seite; beides sieht
@@ -242,14 +284,14 @@ class Dienst:
         geprüfte Adresse binden, und der gehört nicht zu diesem Schritt.
         """
         namen = dict.fromkeys(b.ziel for b in liste if b.klasse == "oeffnen" and b.ziel and not _ist_ip(b.ziel))
-        return all(self._rechner_oeffentlich(rechner) for rechner in namen)
+        return all(self._rechner_oeffentlich(rechner, ende) for rechner in namen)
 
-    def _rechner_oeffentlich(self, rechner: str) -> bool:
+    def _rechner_oeffentlich(self, rechner: str, ende: float) -> bool:
         """Löst ``rechner`` auf (mit Frist); wahr nur, wenn es Adressen gibt und jede öffentlich ist."""
-        adressen = self._aufgeloest(rechner)
+        adressen = self._aufgeloest(rechner, min(self._aufloesen_zeitlimit_s, self._rest(ende)))
         return bool(adressen) and not any(ip_ist_lokal(a) for a in adressen)
 
-    def _aufgeloest(self, rechner: str) -> list | None:
+    def _aufgeloest(self, rechner: str, frist_s: float) -> list | None:
         """Ruft den Auflöser in einem eigenen Thread mit Frist; Ausnahme, Frist oder kein Ergebnis: ``None``."""
         fund: list[list] = []
 
@@ -261,7 +303,7 @@ class Dienst:
 
         faden = threading.Thread(target=laufen, name="pcb-aufloesen", daemon=True)
         faden.start()
-        faden.join(self._aufloesen_zeitlimit_s)
+        faden.join(frist_s)
         if faden.is_alive() or not fund:
             return None
         return fund[0]

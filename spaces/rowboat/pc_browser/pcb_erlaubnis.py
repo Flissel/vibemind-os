@@ -20,7 +20,8 @@ from typing import Callable, Literal, Sequence
 
 from pcb_befehle import Befehl
 
-FENSTER_FRIST_S = 60.0
+# Samt Nachlauf (5 s) bleibt das Fenster deutlich unter der Frist eines Aufrufs (``pc_browser.AUFRUF_BUDGET_S``).
+FENSTER_FRIST_S = 30.0
 FREIGABE_DAUER_S = 900.0
 STOPP_WARTEN_S = 5.0
 # Mehr als ein Wort mit Zeilenende schreibt das Fenster nie; längere Ausgaben gelten als unbekannt.
