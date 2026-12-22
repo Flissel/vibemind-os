@@ -1,5 +1,6 @@
 """Figur-Schritt (avatar) im Takt: im Schritt nur die Figur, Schlagwort und Untertitel in der Ebene; Name und Schild
-der Figur stehen allein im Erklaer-Rahmen (Wunsch des Betreibers: keine Beschriftung der Figur im Bild)."""
+der Figur stehen hochkant nirgends, auch nicht im Erklaer-Rahmen (Wunsch des Betreibers: keine Beschriftung der
+Figur im Bild)."""
 import re
 
 import pytest
@@ -47,15 +48,6 @@ def figur_ordner(tmp_path, monkeypatch):
     return ordner
 
 
-def _rahmen(koerper):
-    """(Erklaer-Rahmen, Koerper ohne ihn): der Rahmen aus _erklaer_rahmen beginnt mit der Kopfzeile und endet mit dem
-    Namensschild der Figur (letzter Teil, wenn die Figur einen Namen hat)."""
-    anfang = koerper.index('<div class="kopfzeile">')
-    name = koerper.index('<div class="figurname', anfang)
-    ende = koerper.index("</div>", name) + len("</div>")
-    return koerper[anfang:ende], koerper[:anfang] + koerper[ende:]
-
-
 def test_figur_block_und_einblendung_ueberdecken_sich_nicht():
     unten = vsl.AVATAR_TAKT_OBEN + vsl.AVATAR_TAKT_FIGUR
     block_oben = vu.MITTE_Y_FIGUR - vu.GROESSE_FIGUR_MAX_PX * 1.1          # zwei Zeilen, Zeilenhoehe 1,1
@@ -76,15 +68,11 @@ def test_name_und_schild_der_figur_stehen_in_keinem_vollbild_schritt_und_keiner_
     h = _html(B({"vorlage": "avatar", "ab_satz": 0, "schlagwort": "HALLO"},
                 bs("a/2.png", ab_satz=1, schlagwort="NULL")), erklaer=ERKLAER)
     koerper = h.split("<body>")[1]
-    # Brief: Abgrenzung ab 'class="erklaer'; die Klasse erklaer steht aber an der Wurzel (class="wurzel erklaer ..."),
-    # der Rahmen selbst beginnt mit der Kopfzeile (_erklaer_rahmen). Darum die genaue Abgrenzung aus _rahmen.
-    rahmen, ohne_rahmen = _rahmen(koerper)
-    assert "Pinguin-Name" in rahmen and "Schild-Hinweis" in rahmen       # sonst prueft der Test nichts
-    for text in ("Pinguin-Name", "Schild-Hinweis", "PINGUIN-NAME", "SCHILD-HINWEIS"):
-        assert text not in ohne_rahmen
-    assert "pinguin-name" not in ohne_rahmen.casefold() and "schild-hinweis" not in ohne_rahmen.casefold()
-    # Schritte und Ebene liegen ausserhalb des Rahmens: die Pruefung oben deckt beide ab
-    assert 'id="schritt1"' in ohne_rahmen and 'class="untertitel"' in ohne_rahmen
+    # hochkant zeigt auch der Rahmen keine Beschriftung der Figur mehr: Name und Schild stehen nirgends im HTML
+    assert 'class="figur gross"' in koerper                              # sonst prueft der Test nichts
+    assert "pinguin-name" not in h.casefold() and "schild-hinweis" not in h.casefold()
+    # Schritte und Ebene liegen im Koerper: die Pruefung oben deckt beide ab
+    assert 'id="schritt1"' in koerper and 'class="untertitel"' in koerper
 
 
 # --- ueber den Brief hinaus ------------------------------------------------------------------------------------------
@@ -92,9 +80,8 @@ def test_name_und_schild_der_figur_stehen_in_keinem_vollbild_schritt_und_keiner_
 def test_ohne_schlagwort_keine_einblendung_mit_dem_namen_der_figur(figur_ordner):
     h = _html(B({"vorlage": "avatar", "ab_satz": 0}, bs("a/2.png", ab_satz=1)), erklaer=ERKLAER)
     koerper = h.split("<body>")[1]
-    rahmen, ohne_rahmen = _rahmen(koerper)
     assert "ut-einblendung" not in koerper and "avatartext" not in koerper
-    assert "pinguin-name" not in ohne_rahmen.casefold() and "schild-hinweis" not in ohne_rahmen.casefold()
+    assert "pinguin-name" not in h.casefold() and "schild-hinweis" not in h.casefold()
     assert f"--figur:{vsl.AVATAR_TAKT_FIGUR}px" in koerper
 
 

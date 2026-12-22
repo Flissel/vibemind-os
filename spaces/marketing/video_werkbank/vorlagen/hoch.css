@@ -68,11 +68,9 @@
 .hoch .leuchtlinie { left: 70px; right: 140px; bottom: 380px; }
 
 /* Figur unten mittig (Bildmitte x 540) ueber der unteren Sperrzone: klein 260 px (y 1214-1474), gross 420 px
-   (y 1054-1474, beim Huepfen bis y 1008); der Name darunter (bis y 1524), ueber der Leuchtlinie. */
+   (y 1054-1474, beim Huepfen bis y 1008). */
 .hoch .figur { left: 410px; right: auto; bottom: 446px; width: 260px; height: 260px; }
 .hoch .figur.gross { left: 330px; bottom: 446px; width: 420px; height: 420px; }
-.hoch .figurname { left: 390px; right: auto; bottom: 396px; width: 300px; }
-.hoch .figurname.gross { left: 320px; bottom: 396px; width: 440px; }
 
 /* Logo ohne Rahmen unten rechts in der sicheren Zone; Fortschrittsbalken am unteren Bildrand wie quer. */
 .hoch > .logo { right: 140px; bottom: 400px; }

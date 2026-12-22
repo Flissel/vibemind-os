@@ -1219,8 +1219,9 @@ def thema_kurz(text: object, grenze: int = THEMA_MAX) -> str:
     return (kopf or s[:grenze - 1]) + "…"
 
 
-def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
-    """Kopfzeile, Schild der Stufe, Stufenanzeige, Leuchtlinie und Figur des Erklaervideos (alles durch html.escape)."""
+def _erklaer_rahmen(erklaer: dict, logo: str, *, beschriftung: bool = True) -> str:
+    """Kopfzeile, Schild der Stufe, Stufenanzeige, Leuchtlinie und Figur des Erklaervideos (alles durch html.escape).
+    Ohne `beschriftung` fehlen Name und Schild der Figur ganz (Hochformat, Wunsch des Betreibers vom 22.12.2026)."""
     teile = [f'<div class="kopfzeile"><span class="firma">{_e(erklaer.get("firma"))}</span>'
              + (f'<img class="logo" src="{_e(logo)}" alt="">' if logo else "") + "</div>"]
     if erklaer.get("stufe"):
@@ -1235,7 +1236,7 @@ def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
         gross = " gross" if erklaer.get("figur_gross") else ""
         teile.append(_figur(f"figur{gross}"))
         name = erklaer.get("figur_name")
-        if name:
+        if name and beschriftung:
             # Schild je Figur (117); ohne Feld die Vorgabe wie bisher, leer oder nur Leerraum: kein Zusatz
             schild = erklaer.get("schild", "KI-Figur")
             zusatz = f" · <b>{_e(schild)}</b>" if str(schild or "").strip() else ""
@@ -1288,7 +1289,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
 
     Im Hochformat (`format_von(szene) == "hoch"`) hat die Wurzel die Masse aus MASSE und die Klasse hoch, es gilt
     immer Layout 0, hoch.css steht nach erklaer.css, und die Dichte rechnet mit dem Platz "hoch" (auch mit Bildern).
-    Ohne `format` (oder mit einem anderen Wert) ist das HTML byte-gleich zu dem ohne Hochformat.
+    Der Rahmen zeigt hochkant weder Namen noch Schild der Figur. Ohne `format` (oder mit einem anderen Wert) ist das
+    HTML byte-gleich zu dem ohne Hochformat.
 
     Schritte aus VOLLBILD_VORLAGEN tragen die Klasse vollschritt, haben keine Deko des Layouts und zeigen, wenn die
     Marke ein Logo hat, es als ecklogo im Schritt (auch im Erklaervideo, denn sie decken die Kopfzeile ab). Ihre
@@ -1393,7 +1395,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     logo = eck
     klasse = ""
     if erklaer is not None:
-        teile.append(_erklaer_rahmen(erklaer, logo))
+        teile.append(_erklaer_rahmen(erklaer, logo, beschriftung=not _hochkant(modus)))
         logo = ""                 # das Logo steht in der Kopfzeile
         klasse = " erklaer figur-gross" if gross else " erklaer"
         # Layout an der Wurzel (nur im Erklaervideo): das Schild der Stufe liegt ausserhalb der Schritte und rueckt
