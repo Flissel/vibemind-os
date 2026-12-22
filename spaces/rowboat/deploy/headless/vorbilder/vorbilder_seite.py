@@ -1,0 +1,174 @@
+"""Seite der Vorbilder-Suche: aus Funden und Stand der Suche wird der Text von ``<marke>.md``.
+
+Reine Funktionen, keine Ein-/Ausgabe und keine Uhr. Fristen und Hoechstzahl sind Sache der Ablage; hier fehlt nur, was
+weder vorgeschlagen noch ausgewaehlt noch uebernommen ist.
+
+Titel, Kanalnamen, Suchsaetze und Begruendungen sind fremder Text. Er laeuft immer durch ``titel_sicher`` und steht nie
+am Anfang einer Zeile: Wer die Seite im Editor aendert, speichert sie ohne die Entwertung, und ein Codezaun am
+Zeilenanfang (etwa als Kanalname) waere dann ein Auftrag an einen Agenten.
+"""
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+from vorbilder_ablage import AUSGEWAEHLT, UEBERNOMMEN, VORGESCHLAGEN, Fund
+from vorbilder_themen import SAETZE_MAX, SATZ_MAX
+from vorbilder_youtube import Video
+
+BERLIN = ZoneInfo("Europe/Berlin")
+FENSTER = timedelta(minutes=20)
+FENSTER_ENDEN = (time(6, 20, tzinfo=UTC), time(16, 20, tzinfo=UTC))
+
+_VERBINDER = "\u200c\u200d"          # halten Schriftzeichen und Bildzeichen zusammen, anders als die uebrigen aus Cf
+_ENTWERTEN = re.compile(r"[\\`*_~#|>&()\[\]{}]")
+_ZEILENANFANG = re.compile(r"^(\d+(?=\.)|(?=[-+=]))")
+_DOPPELKLAMMER = re.compile(r"\\\[(?=\\\[)")
+
+
+@dataclass(frozen=True)
+class Stand:
+    letzte_suche: datetime | None
+    neue: int
+    saetze: list[tuple[str, int]]    # Suchsatz und Zahl seiner Kandidaten beim letzten Lauf
+    ausgelassen: list[str]
+    grund: str | None                # fester Satz des Dienstes zur letzten Suche, kein fremder Text
+    offen: int                       # noch nicht beurteilte Funde
+    warnung_seit: datetime | None    # gesetzt, wenn zu lange keine Suche zu Ende ging
+
+
+def seite_bauen(funde: list[Fund], stand: Stand, jetzt: datetime) -> str:
+    ausgewaehlte = _neueste_zuerst(funde, AUSGEWAEHLT, UEBERNOMMEN)
+    vorschlaege = _neueste_zuerst(funde, VORGESCHLAGEN)
+    absaetze = ["# Vorbilder", *_hinweise(stand, mit_grund=bool(vorschlaege)), _kopf(stand, jetzt)]
+    if ausgewaehlte:
+        absaetze += ["## Ausgewählt", *(_eintrag(f) for f in ausgewaehlte)]
+    absaetze += ["## Vorschläge", *([_eintrag(f) for f in vorschlaege] or [_leer(stand)]), *_suchsaetze(stand)]
+    return "\n\n".join(absaetze) + "\n"
+
+
+def titel_sicher(titel: str) -> str:
+    r"""Fremder Text als eine Zeile, die im Editor genau so zu lesen ist und nichts ausloest.
+
+    Steuer- und Richtungszeichen fallen weg, Leerraum wird ein Leerzeichen, Markdown-Zeichen bekommen ein ``\``.
+    ``<`` wird ``&lt;``, weil der Editor HTML ausfuehrt. Zwischen zwei ``[`` kommt ein leerer Kommentar: Notizverweise
+    ersetzt der Editor erst nach dem Aufloesen der ``\``, sonst wuerde aus ``[[Name]]`` trotzdem einer.
+    """
+    text = "".join(" " if z.isspace() else z for z in titel
+                   if z.isspace() or z in _VERBINDER or unicodedata.category(z) not in ("Cc", "Cf"))
+    text = _ENTWERTEN.sub(r"\\\g<0>", " ".join(text.split())).replace("<", "&lt;")
+    return _DOPPELKLAMMER.sub(r"\\[<!---->", _ZEILENANFANG.sub(r"\1\\", text))
+
+
+# --- Abschnitte -----------------------------------------------------------------------------------------------
+
+def _hinweise(stand: Stand, mit_grund: bool) -> list[str]:
+    """Hoechstens ein Absatz ueber dem Kopf; ohne Vorschlaege steht der Grund stattdessen an deren Stelle."""
+    zeilen = []
+    if stand.warnung_seit:
+        zeilen.append(f"Achtung: seit {_tag_und_zeit(stand.warnung_seit)} keine Suche abgeschlossen.")
+    if stand.grund and mit_grund:
+        zeilen.append(titel_sicher(stand.grund))
+    return ["\n".join(zeilen)] if zeilen else []
+
+
+def _kopf(stand: Stand, jetzt: datetime) -> str:
+    naechste = f"nächste bis {_tag_und_zeit(_naechstes_ende(stand.letzte_suche, jetzt))}"
+    if stand.letzte_suche is None:
+        suche = ["Noch keine Suche gelaufen", naechste]
+    else:
+        suche = [f"Letzte Suche: {_berlin(stand.letzte_suche):%d.%m.%Y, %H:%M}",
+                 _menge(stand.neue, "neuer Fund", "neue Funde"),
+                 f"{_menge(len(stand.saetze), 'Thema', 'Themen')} durchsucht", naechste]
+    zeilen = ["Wird automatisch geschrieben, eigene Notizen hier gehen verloren.", " · ".join(suche)]
+    if stand.offen:
+        zeilen.append(f"{_menge(stand.offen, 'Fund wartet', 'Funde warten')} noch auf Beurteilung.")
+    return "\n".join([*zeilen, "Auswählen: im Chat „Nimm Nummer 12 als Vorbild“."])
+
+
+def _eintrag(fund: Fund) -> str:
+    v = fund.video
+    absaetze = [f"## Nr. {fund.nummer} · {titel_sicher(v.titel) or 'ohne Titel'}"]
+    auswahl = [f"{was} am {_tag(_zeit(wann))}" for was, wann in
+               (("ausgewählt", fund.ausgewaehlt_am), ("übernommen", fund.uebernommen_am)) if wann]
+    if auswahl:
+        absaetze.append(" · ".join(auswahl))
+    zahlen = " · ".join([_zahl(v.aufrufe, "Aufruf", "Aufrufe"), _zahl(v.likes, "Like", "Likes"),
+                         _zahl(v.kommentare, "Kommentar", "Kommentare"),
+                         _zahl(v.abos, "Abonnent", "Abonnenten", davor="Kanal ")])
+    absaetze += [_ansehen(v), "\n".join([
+        f"Kanal: {titel_sicher(v.kanal) or 'unbekannt'} · {_menge(v.sekunden, 'Sekunde', 'Sekunden')}"
+        f" · veröffentlicht am {_tag(_zeit(v.veroeffentlicht))}",
+        f"Von YouTube, Stand {_tag_und_zeit(_zeit(fund.abgerufen_am))}: {zahlen}",
+        "Einschätzung von VibeMind (nach Titel und Beschreibung, Video nicht gesehen): " + titel_sicher(fund.grund),
+        f"Thema: {titel_sicher(fund.thema)}"])]
+    return "\n\n".join(absaetze)
+
+
+def _ansehen(v: Video) -> str:
+    """Einbettungsblock nach ``EmbedBlockSchema`` (packages/shared/src/blocks.ts), sonst ein Verweis."""
+    adresse = f"https://www.youtube.com/watch?v={quote(v.id, safe='')}"
+    if not v.einbettbar:
+        return f"[Video bei YouTube ansehen]({adresse})"
+    return f"```embed\n{json.dumps({'provider': 'youtube', 'url': adresse})}\n```"
+
+
+def _leer(stand: Stand) -> str:
+    if stand.grund:
+        return titel_sicher(stand.grund)
+    if stand.letzte_suche is None or stand.neue or stand.offen:
+        return "Zurzeit keine Vorschläge."
+    return "Nichts gefunden, das die Grenzen erfüllt."
+
+
+def _suchsaetze(stand: Stand) -> list[str]:
+    absaetze = []
+    if stand.saetze:
+        absaetze.append("\n".join(["| Suchsatz | Kandidaten beim letzten Lauf |", "| --- | --- |",
+                                   *(f"| {titel_sicher(satz)} | {zahl} |" for satz, zahl in stand.saetze)]))
+    if stand.ausgelassen:
+        absaetze += [f"Ausgelassen (höchstens {SAETZE_MAX} Suchsätze mit je {SATZ_MAX} Zeichen):",
+                     "\n".join(f"- {titel_sicher(satz)}" for satz in stand.ausgelassen)]
+    return ["## Suchsätze", *absaetze] if absaetze else []
+
+
+# --- Hilfen ---------------------------------------------------------------------------------------------------
+
+def _neueste_zuerst(funde: list[Fund], *staende: str) -> list[Fund]:
+    return sorted((f for f in funde if f.stand in staende), key=lambda f: f.nummer, reverse=True)
+
+
+def _naechstes_ende(letzte: datetime | None, jetzt: datetime) -> datetime:
+    """Ende des naechsten Zeitfensters nach ``jetzt``; ein laufendes, in dem schon gesucht wurde, zaehlt nicht mehr."""
+    heute = jetzt.astimezone(UTC).date()
+    enden = (datetime.combine(heute + timedelta(days=tage), ende) for tage in (0, 1) for ende in FENSTER_ENDEN)
+    return next(e for e in enden if e > jetzt and (letzte is None or letzte < e - FENSTER))
+
+
+def _menge(zahl: int, eins: str, viele: str) -> str:
+    return f"{zahl:,}".replace(",", ".") + f" {eins if zahl == 1 else viele}"
+
+
+def _zahl(zahl: int | None, eins: str, viele: str, davor: str = "") -> str:
+    return f"{viele} verborgen" if zahl is None else davor + _menge(zahl, eins, viele)
+
+
+def _zeit(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
+def _berlin(zeit: datetime) -> datetime:
+    return zeit.astimezone(BERLIN)
+
+
+def _tag(zeit: datetime) -> str:
+    return f"{_berlin(zeit):%d.%m.}"
+
+
+def _tag_und_zeit(zeit: datetime) -> str:
+    return f"{_berlin(zeit):%d.%m., %H:%M}"
