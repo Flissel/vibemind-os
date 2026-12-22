@@ -28,6 +28,17 @@ Heute kann der Chat die Werkbank nur lesen: Der Bereich `werkbank` hat keinen ei
    die Videogenerierung da. So ist das halt.“ Lesart der Koordination, nicht sein Wortlaut: Er nimmt hin, dass das
    Neuerzeugen Geld kostet. Keine ausdrückliche Antwort auf den offenen Punkt 3 und keine allgemeine Freigabe für
    bezahlte Aufrufe: Die Karte zeigt den Hinweis, und nur sein Klick löst etwas aus.
+7. 22.12., am Telefon mit der Sprachassistenz (Spracherkennung, nicht gegengelesen). Frage: „Soll man im Chat auch ‚Nur
+   Ton neu‘ auslösen können? Dann würde bei einer Szene nur die Stimme neu gesprochen, ohne dass sie ganz neu gebaut
+   wird.“ Antwort: „Ja, wäre gar nicht so schlecht.“ Lesart: Der Chat merkt „Nur Ton neu“ vor, ausgelöst wird es mit
+   demselben Klick auf der Karte (F3). Dass dafür die Datenbank geändert werden muss, hat ihm niemand gesagt; der Plan
+   sagt es ihm deutlich.
+8. 22.12., im selben Gespräch: „Okay, also zu den Reels noch mal. Da ist es so, dass es gut wäre, wenn wir die
+   Fortschritte beziehungsweise die verschiedenen Transkripte speichern, versionieren, so nach dem Motto. Das sind dann
+   später Analysedaten für den Hermes Agent. Damit er seinen Skill anpassen kann.“ Lesart: Jede Fassung des Sprechtexts
+   einer Szene bleibt mit Zeitpunkt, Wunsch und Text erhalten und ist für einen späteren Auswerter lesbar. Das
+   Auswerten und das Anpassen eines Skills sind nicht Teil dieses Baus. „Reels“ kann auch den getrennten Reel-Weg
+   (`marketing.video_auftraege`) meinen; dieser Bau deckt nur Videos in der Werkbank ab. Das fragt der Plan ab.
 
 ## Festlegungen der Koordination
 
@@ -78,8 +89,9 @@ Ziele:
 - Der Chat sagt, was er eingetragen hat (Szene, Text), und was als Nächstes der Betreiber tut.
 - Auf der Karte sieht der Betreiber vor dem Ja, wie viele Szenen neu entstehen und ob dabei die bezahlte Stimme spricht.
 
-Nicht-Ziele: neue Arten von Änderungen, die die Seite nicht kennt; Schnitt, Bildwechsel oder Untertitel; ein Verlauf
-der Sprechtexte oder ein Zurücknehmen (siehe Offene Punkte); die Werkbank-Liste; lange Videos von Kurzvideos trennen.
+Nicht-Ziele: neue Arten von Änderungen, die die Seite nicht kennt; Schnitt, Bildwechsel oder Untertitel; das Auswerten
+der aufbewahrten Fassungen oder ein Zurückholen; der getrennte Reel-Weg; die Werkbank-Liste; lange Videos von
+Kurzvideos trennen.
 
 Anti-Ziele:
 - Der Chat verändert ein Video, ohne dass der Betreiber es ausgelöst hat.
@@ -131,8 +143,8 @@ Anti-Ziele:
 - Ein Entwurf trägt keinen Urheber: Ob ihn der Betreiber getippt oder der Chat eingetragen hat, ist nicht zu sehen.
 - Ein Wunsch darf auch nur das Bild betreffen; dann bleibt der Sprechtext Wort für Wort (`claw/video_texte.py`).
 
-- Für das Ja in der Chatleiste zeichnet sich ein Weg ohne Tabelle und ohne Migration ab (Vorschlag, im Plan zu
-  belegen): Das Vorhaben SIND die gespeicherten Wunsch-Entwürfe des offenen Videos. Der Server der Oberfläche liest
+- (Überholt durch die Entscheidungen 7 und 8, siehe „Datenbank“.) Für das Ja in der Chatleiste zeichnete sich ein Weg
+  ohne Tabelle und ohne Migration ab: Das Vorhaben SIND die gespeicherten Wunsch-Entwürfe des offenen Videos. Der Server der Oberfläche liest
   sie und baut daraus die Karte samt Frische-Stempel; der Klick schickt den Stempel zurück, der Server liest neu,
   vergleicht und ruft erst dann `verbessern`. Das Modell legt kein Vorhaben an und kann das Ja nicht geben. Ablauf und
   Löschregel für eine Tabelle entfallen. „Nur Ton neu“ ließe sich so nicht vorbereiten, weil es dafür keinen
@@ -146,12 +158,30 @@ Anti-Ziele:
   Kosten, kein neuer Bestätigungsweg, passt zum Hinweistext des Bereichs („erst nach einem Ja auf der
   Werkbankseite“). Teil des gemeinsamen Baus.
 - B: „Vorbereiten, dann Ja“ in der Chatleiste. Der Betreiber muss die Seite nicht mehr anfassen. Braucht eine Tabelle
-  für vorbereitete Vorhaben, eine Karte in der Chatleiste und einen Weg für den Klick. Gewählt (Entscheidung 5), aber ohne Tabelle.
+  für vorbereitete Vorhaben, eine Karte in der Chatleiste und einen Weg für den Klick. Gewählt (Entscheidung 5); die Vorhaben
+  stehen an den Szenen selbst, nicht in einer eigenen Tabelle.
 - C: Der Werkzeug-Server bekommt den Pult-Schlüssel und ruft alles direkt. Verworfen: Das Modell wäre der, der
   bestätigt, und der Schlüssel öffnet auch Senden und Neubeginn.
 - D: Der Chat bedient die Prüfseite wie ein Mensch im Browser. Verworfen: brüchig, und es gewinnt nichts gegenüber A.
 
 ## Was gebaut wird (ein Bau, seit Entscheidung 5; Einzelheiten sind Vorschlag des Bauenden)
+
+### Datenbank (Migration 118)
+
+- Fassungen (Entscheidung 8): Eine neue Tabelle hält jede Fassung einer Szene fest: Text, Bild, der Wunsch, der dazu
+  führte, wer sie schrieb (Agent, Betreiber, nur Bild) und wann. Die Datenbank füllt sie selbst bei jeder Änderung;
+  am Arbeiter ändert sich nichts. Den heutigen Text jeder Szene übernimmt die Migration als Anfangsbestand. Ältere,
+  schon überschriebene Texte sind verloren. Eine lesende Funktion gibt alle Fassungen eines Videos aus.
+- „Nur Ton neu“ (Entscheidung 7): Ein Vermerk an der Szene, nur bei einer fertigen Szene ohne Fehler. Er löst nichts
+  aus und fällt weg, sobald die Szene aus einem anderen Grund neu entsteht. Hat eine Szene Wunsch und Vermerk, zählt
+  der Wunsch: Sie wird dabei ohnehin neu gesprochen.
+- Eintragen für mehrere Szenen und Anwenden gegen den Stempel laufen je in EINER Datenbank-Funktion. So gibt es kein
+  Fenster zwischen Prüfen und Schreiben, und das Ja gilt genau für das Gezeigte. Beide rufen die vorhandenen
+  Funktionen (`video_szene_wunsch_entwurf`, `video_verbessern`, `video_szene_ton_neu`); keine davon wird ersetzt.
+- Das Löschen einer Marke löscht die Fassungen mit. Dafür muss 118 `pult_mandant_loeschen` neu schreiben; danach gilt:
+  094, 095, 104, 107, 108, 110 und 117 nie erneut einspielen ohne danach 118.
+- Eigener Schritt: Probe auf der echten Datenbank in einer Transaktion mit ROLLBACK und Einspielen nur mit
+  ausdrücklichem Ja des Betreibers. Ein Rückweg liegt bei; er verwirft die gesammelten Fassungen.
 
 ### Lesen und Eintragen
 
@@ -165,7 +195,8 @@ Anti-Ziele:
   fragt, steht in seinen Regeln und lässt sich nicht erzwingen. Die Antwort nennt auch den ersetzten Text, so bleibt
   er im Verlauf nachlesbar.
 - Werkzeug `video_wunsch_eintragen(szenen, wunsch, ersetzen=False, bisher="")` im Satz des Bereichs `werkbank`, nur
-  mit `werk` im Bezug. Die Kennung bindet der Server. Eine Liste statt einer Szene, weil eine Bitte höchstens zehn
+  mit `werk` im Bezug. Dazu `video_ton_vormerken(szenen, zuruecknehmen=False)` über
+  `POST /api/agent/chat/werkbank/{aid}/ton`, nach denselben Regeln. Die Kennung bindet der Server. Eine Liste statt einer Szene, weil eine Bitte höchstens zehn
   Einträge meldet und „alle Szenen“ ein einziger Aufruf sein soll. Rückgabe je Szene: der ganze Inhalt des Feldes.
 - Das Werkzeug steht in `SCHREIBEND`; der Stopp des Betreibers greift wie bei `plan_vorschlagen`. Einen 409 der API
   gibt es mit seinem Satz weiter.
@@ -180,14 +211,15 @@ Anti-Ziele:
 
 ### Karte und Ja
 
-- Die Karte zeigt alle gespeicherten Entwürfe des offenen Videos (Szene, Text) und wie viele Szenen neu entstehen. Sie
-  steht in der Leiste neben `vm-chat`, das unverändert bleibt, und nur auf der Prüfseite. Ohne Entwurf keine Karte.
+- Die Karte zeigt alle gespeicherten Entwürfe des offenen Videos (Szene, Text), die Vermerke „nur Ton neu“ und wie
+  viele Szenen neu entstehen. Sie
+  steht in der Leiste neben `vm-chat`, das unverändert bleibt, und nur auf der Prüfseite. Ohne Entwurf und Vermerk keine Karte.
 - Die Oberfläche liefert die Daten der Karte samt Frische-Stempel über einen lesenden Weg. Der Stempel deckt Video,
-  Gliederungsfassung und je Entwurf Nummer, Text und Fassung der Szene ab.
-- Der Klick geht an einen eigenen Weg der Oberfläche mit Anmeldung und `X-CSRF`. Der liest neu, vergleicht den
-  Stempel und ruft dann `daten.werk_verbessern`. Passt er nicht, wird nichts angewendet und die Karte zeigt den neuen
-  Stand. Zwischen Vergleich und Anwenden bleibt dasselbe kurze Fenster wie heute auf der Seite.
-- Kein Werkzeug des Modells kennt diesen Weg. Keine Tabelle, keine Migration.
+  Gliederungsfassung und je Eintrag Nummer, Text, Vermerk, Fassung und Variante der Szene ab.
+- Der Klick geht an einen eigenen Weg der Oberfläche mit Anmeldung und `X-CSRF`. Die Datenbank
+  vergleicht den Stempel und wendet in derselben Transaktion an. Passt er nicht, wird nichts angewendet und die Karte
+  zeigt den neuen Stand.
+- Kein Werkzeug des Modells kennt diesen Weg.
 - Zu den Kosten steht dort „N Szenen werden neu gesprochen, das kann Geld kosten“, ohne Tagesstand; ist die
   Tagesgrenze schon gemeldet, auch das. Vorschlag nach der Lesart von Entscheidung 6; der Plan zeigt dem Betreiber die
   Karte so, damit er widersprechen kann.
@@ -207,12 +239,14 @@ Auftrag nichts.
 
 ### Später (nicht Teil dieses Entwurfs)
 
-Eigener Sprechtext, Aussprache, Stimme wechseln; Verlauf der Sprechtexte und Zurücknehmen; Wünsche zur Gliederung.
+Eigener Sprechtext, Aussprache, Stimme wechseln; aufbewahrte Fassungen zeigen, zurückholen oder auswerten; Wünsche zur
+Gliederung; dasselbe für den getrennten Reel-Weg.
 
 ## Ausrollen
 
-Ein Plan, ein Bau, ohne Änderung an der Datenbank. Ausrollen heißt: API, Chat-Arbeiter und Modell-Tür neu starten, je
-Schritt mit Ja des Betreibers.
+Ein Plan, ein Bau. Ausrollen heißt: zuerst Migration 118 (Probe mit ROLLBACK, dann einspielen), danach API,
+Chat-Arbeiter und Modell-Tür neu starten, je Schritt mit Ja des Betreibers. Ohne 118 lehnen die neuen Wege ab und die
+Karte bleibt weg; die Prüfseite läuft weiter wie heute.
 
 ## Fehlerfälle
 
@@ -233,17 +267,22 @@ Schritt mit Ja des Betreibers.
   nie ohne ihn verloren. Mehrere Szenen: Ist eine ungültig, wird keine geschrieben.
 - Ja: ohne Anmeldung oder CSRF abgelehnt, mit altem Stempel nichts angewendet, kein Werkzeug erreicht den Weg.
 - Seite: laufende Szene erst nach Abspielen oder Klick; ungespeicherter Text bleibt stehen und sperrt das Ja.
+- Datenbank (Wegwerf-Postgres): jede Text- und Bildänderung ergibt genau eine Fassung, „Nur Ton neu“ keine; Vermerk nur
+  bei fertiger Szene und weg nach jedem Neubau; Anwenden ganz oder gar nicht; Löschen einer Marke nimmt alles mit;
+  zweimal einspielen und Rückweg gehen.
 - Ein Probelauf im Browser nach dem Muster von `werkbank_probelauf.py`: Wunsch im Chat, Feld auf der Seite gefüllt.
 
 ## Offene Punkte für den Betreiber
 
 1. (Beantwortet am 22.12., siehe Entscheidung 5.) Reicht für den Anfang Stufe 1 (Wünsche im Chat sagen, „Verbessern“ auf der Seite drücken), oder soll das Ja
    gleich in den Chat?
-2. Soll der Chat auch „Nur Ton neu“ vorbereiten dürfen? Das kann die bezahlte Stimme auslösen.
-3. Wie viel soll die Vorschau über Kosten sagen: nur „bezahlte Stimme, N Szenen“, oder auch den Tagesstand? Für den
+2. (Beantwortet am 22.12., siehe Entscheidung 7.) Soll der Chat auch „Nur Ton neu“ vorbereiten dürfen? Das kann die
+   bezahlte Stimme auslösen.
+3. (Vorschlag: ohne Tagesstand, siehe Entscheidung 6.) Wie viel soll die Vorschau über Kosten sagen: nur „bezahlte Stimme, N Szenen“, oder auch den Tagesstand? Für den
    Tagesstand müsste der Arbeiter seinen Zähler an die API melden.
-4. Soll vor dem Überschreiben der alte Sprechtext aufbewahrt werden, damit sich eine Fassung zurückholen lässt?
+4. (Beantwortet am 22.12., siehe Entscheidung 8: aufbewahren; das Zurückholen ist nicht gebaut.) Soll vor dem Überschreiben der alte Sprechtext aufbewahrt werden, damit sich eine Fassung zurückholen lässt?
 5. (Beantwortet durch K6.) Gilt das zuerst nur für lange Videos oder auch für das Kurzvideo?
+6. Meint „Reels“ in Entscheidung 8 auch den getrennten Reel-Weg? Dann braucht der einen eigenen Auftrag.
 
 ## Dem Bauenden überlassen
 
