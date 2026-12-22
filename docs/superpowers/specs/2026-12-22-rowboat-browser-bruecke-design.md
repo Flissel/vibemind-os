@@ -1,6 +1,61 @@
 # Browser-Brücke: die Rowboat-Zentrale erreicht den Chrome des Betreibers am PC (Entwurf, 22.12.2026)
 
-Stand: Entwurf, vom Betreiber noch nicht freigegeben. Gebaut ist nichts.
+Stand: vom Betreiber am 22.12.2026 freigegeben. Schritt 1 (alles ohne das Fremdprogramm) ist im Zweig gebaut,
+nichts davon ausgerollt. Der Nachtrag direkt unten nennt, was beim Bau anders wurde.
+
+## Nachtrag nach dem Bau von Schritt 1 (22.12.2026)
+
+Der Entwurf unten ist die Fassung, die der Betreiber freigegeben hat. Beim Bau ist einiges strenger geworden, und
+drei Zahlen haben sich geändert. Wo der Text unten davon abweicht, gilt dieser Nachtrag. Der Betreiber kann jeden
+Punkt umwerfen.
+
+**Fristen.** Rowboat bricht einen MCP-Aufruf nach 60 Sekunden ab (`apps/x/packages/core/src/mcp/mcp.ts` ruft
+`client.callTool` ohne eigene Frist, die Vorgabe des SDK sind 60 000 ms). Der Punkt „Dem Erbauer überlassen: Ob die
+Zeitgrenze von Rowboat über 170 s liegt“ ist damit beantwortet: nein. Deshalb:
+
+| Frist | Entwurf | gebaut |
+|---|---|---|
+| Bestätigung am PC | 60 s | 30 s |
+| ganzer Aufruf am PC | 90 s Ausführung | 50 s insgesamt, je Befehl höchstens 20 s |
+| Weiterleitung der Zentrale | 170 s | 55 s |
+
+Länger als 30 Sekunden zum Bestätigen ginge nur mit einer Änderung im Rowboat-Kern (eigene Frist für dieses
+Werkzeug). Das ist nicht gebaut und wäre eine eigene Entscheidung.
+
+**Ziele.** Die Brücke öffnet nur öffentliche Adressen. Abgelehnt werden `localhost`, einteilige Namen, Namen auf
+bekannte interne Endungen und nicht öffentliche IP-Adressen. Der Rechnername wird vor der Bestätigung und noch einmal
+direkt vor dem Öffnen aufgelöst und geprüft. Das verkleinert das Zeitfenster für einen Namenswechsel, schließt es
+aber nicht: Der Browser löst den Namen selbst auf. Ganz schließen würde es nur ein filternder Proxy.
+
+**15 Minuten erlauben.** Die Freigabe gilt je Rechnername mit eigener Frist, nicht für alles. Ein Aufruf zu einem
+anderen Rechner fragt wieder. Die Brücke merkt sich, auf welchem Rechner der Arbeits-Tab steht; ein reiner
+Lese-Aufruf läuft nur ohne Frage, wenn dieser Rechner freigegeben ist. Ist der Ort des Tabs unklar (Fehler, Neustart
+des Hilfsprogramms), wird gefragt. Mehr als acht Ziele in einem Aufruf lassen sich nur ablehnen.
+
+**Reichweite der Freigabe.** Die Freigabe hängt an der Brücke, nicht am Chat, der sie ausgelöst hat. In den
+15 Minuten kann jeder Aufrufer des Werkzeug-Dienstes die freigegebenen Seiten lesen. Der Werkzeug-Dienst der Zentrale
+hat heute keine eigene Anmeldung. Bedingung fürs Ausrollen ist deshalb ein Dienstschlüssel am Werkzeug-Dienst; er ist
+nicht gebaut und braucht die Entscheidung des Betreibers.
+
+**Arbeits-Tab.** Der Tab hängt an einer Instanz des Hilfsprogramms. Startet es neu, öffnet der nächste Aufruf zuerst
+einen neuen Tab; kein Befehl läuft in einem Tab, den die Brücke nicht selbst geöffnet hat.
+
+**Lese-Befehle.** Bis die Befehlssprache am echten Programm geprüft ist, darf ein Lese-Befehl nach dem ersten Wort
+keine Wörter der Klassen „handeln“ oder „gesperrt“ enthalten und keine Schalter (Wörter, die mit `-` beginnen).
+
+**Seitentext.** Was die Brücke zurückgibt, ist als fremder Inhalt gekennzeichnet: ein Hinweis davor, der Text zwischen
+zwei Marken, die je Aufruf anders sind. Anweisungen im Seitentext befolgt der Agent nicht.
+
+**Bekannte Grenzen von Schritt 1.** Weiterleitungen der Seite selbst sieht die Brücke nicht; die echte Adresse des
+Tabs wird erst mit dem geprüften Programm in Schritt 2 gelesen. Vor Schritt 2 zu klären: die Befehlssprache des
+Programms (Unterbefehle, Schalter), Adresse und Identität des Tabs vor jedem Lesen, die Antwort auf `tab new`, das
+Aufräumen von Enkelprozessen, der Dienstschlüssel. Dazu der Start des Hilfsprogramms: Er hat eine eigene Frist von
+15 Sekunden, die noch nicht in den 50 Sekunden des Aufrufs steckt; in Schritt 1 ist kein Hilfsprogramm
+angeschlossen, in Schritt 2 muss die Frist hinein.
+
+**Berichtigung zu Weg B.** Oben steht, der Schlüssel stünde „in einer Datei, die der Agent lesen kann“. Das stimmt
+nur zum Teil: Der Ordner mit der Einstellung ist für Läufe ohne Menschen geschützt; im Chat kann der Agent die
+Einträge über das Werkzeug zum Auflisten der Server sehen. Die übrigen Gründe gegen Weg B bleiben.
 
 ## Oben zuerst: was der Betreiber umwerfen kann
 
