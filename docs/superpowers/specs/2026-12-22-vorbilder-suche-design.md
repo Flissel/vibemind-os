@@ -214,6 +214,14 @@ Wissensordners, sonst blieben die Daten in alten Fassungen liegen.
 auf jede Seite „Achtung: seit <Zeitpunkt> keine Suche abgeschlossen“ und, wenn er ihn kennt, den Grund. Dafür braucht er
 kein Modell.
 
+**Verschwundene Auswahl.** Gibt es ein ausgewähltes oder übernommenes Video bei YouTube nicht mehr, steht unter dem Kopf 28
+Tage lang „Nummer 12 gibt es bei YouTube nicht mehr. Die Auswahl ist deshalb entfernt (22.12.).“ Dafür merkt sich der Dienst
+nur Nummer und Zeitpunkt.
+
+**Beschädigte Ablage.** Lässt sich die Datenablage nicht laden, steht auf jeder Seite direkt unter der Überschrift „Achtung:
+Die Datenablage ist beschädigt. Die Suche steht, bis jemand sie wiederherstellt.“ Der Rest der Seite bleibt, wie er war. Lädt
+sie wieder, verschwindet der Hinweis spätestens beim nächsten stündlichen Nachsehen.
+
 **Die Auswahl** (`vorbild_waehlen`, im Chat). Der Betreiber nennt Marke und Nummer; nennt er keine Marke und die Nummer gibt es
 mehrfach, fragt der Chat nach. Der Dienst schreibt `knowledge/Vorbilder/Auswahl/<kurzname>-<nr>.json`:
 
@@ -296,8 +304,8 @@ unter 100 von 10.000. Geld kostet nichts davon.
 | Agent nennt fremde Kennung | Dienst lehnt diesen Eintrag ab, nimmt die übrigen | nichts, steht im Protokoll |
 | Tageskontingent erschöpft | Lauf scheitert | „Achtung: seit … keine Suche abgeschlossen“ |
 | Titel enthält Anweisungen an den Agenten | Titel gilt als Text. Der Agent kann schlimmstenfalls einen Fund falsch beurteilen oder auswählen; heruntergeladen wird dadurch nichts | Der Satz am Fund wirkt falsch, oder es steht „ausgewählt“ an einem Fund, den er nicht gewählt hat |
-| Video inzwischen gelöscht | Fund verschwindet beim nächsten Lauf | – |
-| Datenablage beschädigt | Dienst legt sie beiseite, lehnt Aufrufe ab, rät nicht | Grund beim nächsten Aufruf |
+| Video inzwischen gelöscht oder nicht mehr öffentlich | Fund verschwindet beim nächsten Lauf | War es ausgewählt oder übernommen: „Nummer 12 gibt es bei YouTube nicht mehr. …“ auf der Seite, sonst nichts |
+| Datenablage beschädigt | Dienst legt sie beiseite, lehnt Aufrufe ab, rät nicht | „Achtung: Die Datenablage ist beschädigt. …“ auf jeder Seite, Grund beim nächsten Aufruf |
 
 Eine Meldung aufs Handy gibt es in der ersten Fassung nicht; den Hinweis sieht er auf der Seite.
 

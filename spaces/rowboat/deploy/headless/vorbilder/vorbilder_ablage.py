@@ -8,6 +8,8 @@ Kanalkennungen der seit ``begonnen_am`` vorgeschlagenen Funde), ``gesucht`` (Mar
 ``suchaufrufe`` (Pazifik-Tag und Zahl), ``gesperrt_bis`` (bis dahin keine Auswahl) und fuer den Schlusssatz
 ``durchsucht`` (Zahl der Marken) und ``hinweise`` (Saetze des Dienstes) des letzten Suchens, dazu ``nicht_gesucht`` (der
 Satz, warum der letzte Aufruf nicht neu suchte, sonst ``None``).
+
+``verschwunden`` haelt je Marke Paare aus Nummer und Zeitpunkt: Auswahlen, deren Video es bei YouTube nicht mehr gibt.
 """
 from __future__ import annotations
 
@@ -113,6 +115,7 @@ class Ablage:
         self.funde: dict[str, dict[str, Fund]] = {}
         self.nummern: dict[str, int] = {}            # Marke -> hoechste je vergebene Nummer
         self.suchstaende: dict[str, Suchstand] = {}
+        self.verschwunden: dict[str, list] = {}      # Marke -> je [Nummer, Zeitpunkt]
         self.laeufe: dict[str, Any] = {"begonnen_am": None, "beendet_am": None, "ja": {}, "gesucht": {},
                                        "suchaufrufe": {"tag": "", "zahl": 0}, "gesperrt_bis": None, "durchsucht": 0,
                                        "hinweise": [], "nicht_gesucht": None}
@@ -135,7 +138,7 @@ class Ablage:
             raise AblageFehler("Die Datenablage ist nicht lesbar.") from fehler
         else:
             try:
-                self.funde, self.nummern, self.laeufe, self.suchstaende = _lesen(roh)
+                self.funde, self.nummern, self.laeufe, self.suchstaende, self.verschwunden = _lesen(roh)
             except ValueError as fehler:
                 self._beiseitelegen()
                 raise AblageFehler(SATZ_BESCHAEDIGT) from fehler
@@ -152,7 +155,7 @@ class Ablage:
         ersetzen(self._datei, json.dumps(self.als_daten(), indent=1).encode(), 0o600)
 
     def als_daten(self) -> dict[str, Any]:
-        return {"fassung": FASSUNG, "nummern": self.nummern, "laeufe": self.laeufe,
+        return {"fassung": FASSUNG, "nummern": self.nummern, "laeufe": self.laeufe, "verschwunden": self.verschwunden,
                 "suchstaende": {marke: asdict(s) for marke, s in self.suchstaende.items()},
                 "funde": {marke: {k: asdict(f) for k, f in funde.items()} for marke, funde in self.funde.items()}}
 
@@ -207,13 +210,15 @@ class Ablage:
     def aufraeumen(self, marke: str, jetzt: datetime) -> None:
         """Entfernt Abgelaufenes und laesst von den Vorschlaegen nur die zwanzig mit den hoechsten Nummern stehen.
 
-        Die Frist zaehlt ab dem Finden, nach der Uebernahme ab dieser; Ausgewaehltes laeuft nicht ab.
+        Die Frist zaehlt ab dem Finden, nach der Uebernahme ab dieser; Ausgewaehltes laeuft nicht ab. Vermerke zu
+        verschwundenen Auswahlen fallen nach derselben Frist weg.
         """
         funde = self.funde.get(marke, {})
         for kennung, fund in list(funde.items()):
             seit = fund.uebernommen_am if fund.stand == UEBERNOMMEN else fund.gefunden_am
             if fund.stand != AUSGEWAEHLT and _abgelaufen(seit, jetzt):
                 del funde[kennung]
+        self.verschwunden[marke] = [v for v in self.verschwunden.get(marke, []) if not _abgelaufen(v[1], jetzt)]
         begonnen = self.laeufe["begonnen_am"]
         if begonnen and _abgelaufen(begonnen, jetzt):
             self.laeufe["ja"].pop(marke, None)       # auch Kanalkennungen sind Daten von YouTube
@@ -224,14 +229,17 @@ class Ablage:
     def auffrischen(self, videos: dict[str, Video], jetzt: datetime, unklar: Collection[str] = ()) -> None:
         """Neue Zahlen fuer alle Funde mit Video; was in ``videos`` fehlt oder nicht oeffentlich ist, faellt weg.
 
-        Funde, deren Kennung in ``unklar`` steht, bleiben, wie sie sind.
+        Funde, deren Kennung in ``unklar`` steht, bleiben, wie sie sind. War der Fund ausgewaehlt oder uebernommen,
+        bleibt ein Vermerk aus Nummer und Zeitpunkt.
         """
-        for funde in self.funde.values():
+        for marke, funde in self.funde.items():
             for kennung, fund in list(funde.items()):
                 if fund.video is None or kennung in unklar:
                     continue
                 video = videos.get(kennung)
                 if video is None or not video.oeffentlich:
+                    if fund.stand in (AUSGEWAEHLT, UEBERNOMMEN):
+                        self.verschwunden.setdefault(marke, []).append([fund.nummer, utc(jetzt)])
                     del funde[kennung]
                 else:
                     fund.video, fund.abgerufen_am = video, utc(jetzt)
@@ -314,7 +322,8 @@ def _abgelaufen(seit: str, jetzt: datetime) -> bool:
     return jetzt - zeitpunkt(seit) >= AUFBEWAHRUNG
 
 
-def _lesen(roh: bytes) -> tuple[dict[str, dict[str, Fund]], dict[str, int], dict[str, Any], dict[str, Suchstand]]:
+def _lesen(roh: bytes) -> tuple[dict[str, dict[str, Fund]], dict[str, int], dict[str, Any], dict[str, Suchstand],
+                                dict[str, list]]:
     """Inhalt der Datei; ``ValueError``, wenn Fassung oder Form nicht stimmen."""
     daten = json.loads(roh)
     _pruefe(isinstance(daten, dict) and daten.get("fassung") == FASSUNG, "Fassung")
@@ -335,7 +344,12 @@ def _lesen(roh: bytes) -> tuple[dict[str, dict[str, Fund]], dict[str, int], dict
     suchstaende = {marke: _suchstand(s) for marke, s in daten["suchstaende"].items()}
     _pruefe(_zuordnung(daten.get("funde"), dict), "funde")
     funde = {marke: {k: _fund(k, f) for k, f in je_marke.items()} for marke, je_marke in daten["funde"].items()}
-    return funde, nummern, laeufe, suchstaende
+    verschwunden = daten.get("verschwunden", {})     # fehlt in Dateien aus der Zeit vor den Vermerken
+    _pruefe(_zuordnung(verschwunden, list), "verschwunden")
+    for vermerk in (v for vermerke in verschwunden.values() for v in vermerke):
+        _pruefe(isinstance(vermerk, list) and [type(wert) for wert in vermerk] == [int, str], "Vermerk")
+        zeitpunkt(vermerk[1])
+    return funde, nummern, laeufe, suchstaende, verschwunden
 
 
 def _suchstand(daten: object) -> Suchstand:

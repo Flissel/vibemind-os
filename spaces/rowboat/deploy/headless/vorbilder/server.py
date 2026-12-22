@@ -44,7 +44,7 @@ from vorbilder_ablage import (  # noqa: E402
     AUSGEWAEHLT, OFFEN, UEBERNOMMEN, VORGESCHLAGEN, Ablage, AblageFehler, Fund, brauchbar, ersetzen, reihum, utc,
     zeitpunkt)
 from vorbilder_seite import (  # noqa: E402
-    Stand, ab_uhrzeit, adresse, einzeilig, menge, seite_bauen, tag_und_zeit, warnung, warum_leer)
+    Stand, ab_uhrzeit, adresse, einzeilig, menge, mit_schaden, seite_bauen, tag_und_zeit, warnung, warum_leer)
 from vorbilder_themen import Suchsatz, Themen, abschnitt, themen_lesen  # noqa: E402
 from vorbilder_youtube import (  # noqa: E402
     GRUNDADRESSE, JE_ABRUF, SAETZE, Holer, Video, YouTube, YouTubeFehler, http_holen)
@@ -64,6 +64,7 @@ KANDIDATEN_MAX = 10                                  # je Marke
 URTEILE_MAX = 200
 TITEL_MAX, BESCHREIBUNG_MAX, PROFILTEXT_MAX, WUNSCH_MAX = 100, 300, 500, 500
 PROFIL_MAX, AUSWAHL_MAX = 1024 * 1024, 64 * 1024     # Bytes
+SEITE_MAX = 8 * PROFIL_MAX                           # die Seite nennt ausgelassene Zeilen des Profils, entwertet
 
 SATZ_NICHT_EINGERICHTET = "Die YouTube-Suche ist noch nicht eingerichtet."
 SATZ_KEINE_THEMEN = "Keine Themen gepflegt."
@@ -545,13 +546,33 @@ class Dienst:
     def _laden(self) -> datetime:
         """Ablage auf dem Stand von jetzt: gelesen, Uebernahmen der Video-Regie eingetragen, Abgelaufenes entfernt."""
         jetzt = self._uhr()
-        self.ablage.laden()
+        try:
+            self.ablage.laden()
+        except AblageFehler:
+            self._schaden_zeigen()
+            raise
         for marke, funde in self.ablage.funde.items():
             for fund in funde.values():
                 if fund.stand == AUSGEWAEHLT and self._ist_uebernommen(marke, fund.nummer):
                     fund.stand, fund.uebernommen_am = UEBERNOMMEN, utc(jetzt)
             self.ablage.aufraeumen(marke, jetzt)
         return jetzt
+
+    def _schaden_zeigen(self) -> None:
+        """Setzt den Hinweis auf jede Seite; ``_abschliessen`` schreibt sie spaeter ohne ihn neu. Scheitern aendert die
+        Antwort nicht."""
+        for marke in self.e.marken:
+            datei = self.e.seiten / f"{marke}.md"
+            try:
+                try:
+                    alt = datei_lesen(datei, SEITE_MAX)
+                except FileNotFoundError:
+                    alt = b""
+                neu = mit_schaden(alt)
+                if neu != alt:
+                    ersetzen(datei, neu, 0o644)
+            except OSError as fehler:
+                log.warning("Seite %s: %s", marke, type(fehler).__name__)
 
     def _ist_uebernommen(self, marke: str, nummer: int) -> bool:
         """Nur ``stand`` zaehlt; was sonst in der Datei geaendert wurde, ist ohne Wirkung."""
@@ -640,6 +661,7 @@ class Dienst:
         return Stand(letzte_suche=zeitpunkt(s.letzte_suche) if s.letzte_suche else None, neue=s.neue,
                      saetze=[(satz, zahl) for satz, zahl in s.saetze], ausgelassen=s.ausgelassen, grund=s.grund,
                      offen=len(self._offene(marke)),
+                     verschwunden=[(nr, zeitpunkt(wann)) for nr, wann in self.ablage.verschwunden.get(marke, [])],
                      warnung_seit=zuletzt if zuletzt and jetzt - zuletzt > WARNUNG_NACH else None)
 
     def _offene(self, marke: str) -> list[Fund]:

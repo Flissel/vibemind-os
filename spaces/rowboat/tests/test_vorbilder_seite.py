@@ -15,7 +15,8 @@ sys.path.insert(0, str(ORDNER))
 
 from vorbilder_ablage import (  # noqa: E402
     ABGELEHNT, AUSGEWAEHLT, OFFEN, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Fund)
-from vorbilder_seite import Stand, ab_uhrzeit, seite_bauen, titel_sicher, warum_leer  # noqa: E402
+from vorbilder_seite import (  # noqa: E402
+    Stand, ab_uhrzeit, mit_schaden, seite_bauen, titel_sicher, warum_leer)
 from vorbilder_youtube import Video  # noqa: E402
 
 JETZT = datetime(2026, 12, 22, 16, 5, tzinfo=UTC)
@@ -308,3 +309,38 @@ def test_keine_leerzeilenpaare():
     stand = replace(STAND, ausgelassen=["x"], grund="Grund.", offen=1, warnung_seit=JETZT)
     s = seite_bauen([fund(), fund(nummer=2, stand=AUSGEWAEHLT, ausgewaehlt_am="2026-12-22T17:20:00Z")], stand, JETZT)
     assert "\n\n\n" not in s and s.endswith("\n") and "\r" not in s
+
+
+# --- Vermerk und Hinweis --------------------------------------------------------------------------------------
+
+SCHADEN = "Achtung: Die Datenablage ist beschädigt. Die Suche steht, bis jemand sie wiederherstellt."
+
+
+def test_verschwundene_auswahl_unter_dem_kopf():
+    wann = datetime(2026, 12, 22, 23, 30, tzinfo=UTC)                  # in Berlin schon der 23.
+    s = seite_bauen([fund(nummer=3, stand=AUSGEWAEHLT)],
+                    replace(STAND, verschwunden=[(12, JETZT), (14, wann)]), JETZT)
+    assert """als Vorbild“.
+
+Nummer 12 gibt es bei YouTube nicht mehr. Die Auswahl ist deshalb entfernt (22.12.).
+Nummer 14 gibt es bei YouTube nicht mehr. Die Auswahl ist deshalb entfernt (23.12.).
+
+## Ausgewählt
+""" in s
+    assert "nicht mehr" not in seite_bauen([], STAND, JETZT)
+
+
+@pytest.mark.parametrize("vorher,nachher", [
+    ("", f"# Vorbilder\n\n{SCHADEN}\n"),
+    ("# Vorbilder\n\nKopf\n", f"# Vorbilder\n\n{SCHADEN}\n\nKopf\n"),
+    ("\ufeff# Vorbilder\r\n\r\nKopf\r\n", f"\ufeff# Vorbilder\n\n{SCHADEN}\r\n\r\nKopf\r\n"),
+    ("Notiz ohne Kopf\n", f"# Vorbilder\n\n{SCHADEN}\n\nNotiz ohne Kopf\n"),
+    (f"# Vorbilder\n\n## Nr. 1 · {SCHADEN}\n", f"# Vorbilder\n\n{SCHADEN}\n\n## Nr. 1 · {SCHADEN}\n"),
+], ids=["leer", "ueblich", "Windows", "ohne Ueberschrift", "Titel lautet so"])
+def test_schaden_steht_einmal_unter_der_ueberschrift(vorher, nachher):
+    assert mit_schaden(vorher.encode()).decode() == nachher
+    assert mit_schaden(nachher.encode()) == nachher.encode()
+
+
+def test_schaden_laesst_unlesbare_zeichen_stehen():
+    assert mit_schaden(b"# Vorbilder\n\n\xff\xfe\n") == f"# Vorbilder\n\n{SCHADEN}\n\n".encode() + b"\xff\xfe\n"

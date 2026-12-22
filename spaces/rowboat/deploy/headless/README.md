@@ -654,7 +654,8 @@ Erwartet: keine Datei und `0 Abschnitte`. Bleibt etwas stehen, die Aufgabe absch
   letzten Lauf der Aufgabe in der App ansehen.
 - **„Die Datenablage ist beschädigt und wurde beiseitegelegt.“** Der Dienst konnte `zustand.json` nicht lesen und hat sie in
   `vorbilder-daten/zustand.json.beschaedigt-<Zeitpunkt>` umbenannt. Bis jemand entscheidet, lehnt er jeden Aufruf ab, auch
-  nach einem Neustart. Es gibt zwei Wege, beide bei gestopptem Dienst
+  nach einem Neustart, und auf jeder Seite steht oben „Achtung: Die Datenablage ist beschädigt. …“. Der Hinweis verschwindet
+  von selbst, sobald die Ablage wieder lädt. Es gibt zwei Wege, beide bei gestopptem Dienst
   (`docker compose --profile vorbilder stop rowboat-vorbilder`, danach `start` statt `stop`):
   - **Zurücklegen:** die Datei reparieren oder eine heile Kopie nehmen und als `vorbilder-daten/zustand.json` ablegen
     (uid 1000, 0600). Nummern und Auswahl bleiben.

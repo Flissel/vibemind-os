@@ -1033,6 +1033,52 @@ def test_zahlen_aufgefrischt(d):
     assert d.waehlen("radhaus", 2) == {"fehler": "Nummer 2 gibt es für diese Marke nicht."}
 
 
+def _verschwunden(nummer: int) -> str:
+    return f"Nummer {nummer} gibt es bei YouTube nicht mehr. Die Auswahl ist deshalb entfernt (23.12.)."
+
+
+def test_verschwundene_auswahl_steht_28_tage_auf_der_seite(d):
+    d.vorschlagen("a", "b", "c")
+    for nummer in (1, 2):
+        d.waehlen("radhaus", nummer)
+    _regie_setzt(d.auswahl("radhaus-2.json"), stand="uebernommen")
+    d.uhr.vor(hours=10)
+    d.netz.treffer.clear()
+    for k in "ac":                                   # ausgewaehlt und nur vorgeschlagen
+        del d.netz.videos[k]
+    d.netz.videos["b"] = video("b", sichtbar="private")                # uebernommen
+    d.suchen()
+    assert f"als Vorbild“.\n\n{_verschwunden(1)}\n{_verschwunden(2)}\n\n## Vorschläge" in d.seite()
+    assert "Nummer 3" not in d.seite() and "nicht mehr" not in d.seite("kaffeeeck")
+    assert d.zustand()["verschwunden"]["radhaus"] == [[1, d.uhr.iso()], [2, d.uhr.iso()]]
+    assert "Titel a" not in json.dumps(d.zustand()) and "Titel a" not in d.seite()
+    d.start()
+    d.uhr.vor(days=27, hours=23)
+    d.dienst.nachsehen()
+    assert _verschwunden(1) in d.seite() and _verschwunden(2) in d.seite()
+    d.uhr.vor(hours=1)
+    d.dienst.nachsehen()
+    assert "nicht mehr" not in d.seite() and d.zustand()["verschwunden"]["radhaus"] == []
+
+
+def test_abwaehlen_und_ablauf_ohne_vermerk(d):
+    d.vorschlagen("a", "b")
+    d.waehlen("radhaus", 1)
+    d.waehlen("radhaus", 2)
+    d.abwaehlen("radhaus", 1)
+    _regie_setzt(d.auswahl("radhaus-2.json"), stand="uebernommen")
+    d.dienst.nachsehen()
+    d.uhr.vor(hours=10)
+    d.netz.treffer.clear()
+    del d.netz.videos["a"]                           # abgewaehlt, dann verschwunden
+    d.suchen()
+    assert list(k for k, f in d.zustand()["funde"]["radhaus"].items() if f["nummer"]) == ["b"]
+    d.uhr.vor(days=28)
+    d.dienst.nachsehen()
+    assert d.zustand()["funde"]["radhaus"] == {} and "nicht mehr" not in d.seite()
+    assert not any(d.zustand()["verschwunden"].values())
+
+
 # --- Nachsehen, Seite, Liste ----------------------------------------------------------------------------------
 
 def test_seite_fuer_jede_marke_vor_der_ersten_suche(d):
@@ -1107,6 +1153,60 @@ def test_ablage_beschaedigt(d):
         assert antwort == BESCHAEDIGT
     d.dienst.nachsehen()
     assert d.netz.gesucht == [] and [p.name.split("-")[0] for p in d.daten.iterdir()] == ["zustand.json.beschaedigt"]
+
+
+SCHADEN = "Achtung: Die Datenablage ist beschädigt. Die Suche steht, bis jemand sie wiederherstellt."
+
+
+@pytest.mark.parametrize("aufruf", [
+    lambda d: d.dienst.nachsehen(), lambda d: d.suchen(), lambda d: d.eintragen([]), lambda d: d.liste("radhaus"),
+    lambda d: d.waehlen("radhaus", 1), lambda d: d.abwaehlen("radhaus", 1)],
+    ids=["nachsehen", "suchen", "eintragen", "liste", "waehlen", "abwaehlen"])
+def test_schaden_steht_auf_jeder_seite(d, aufruf):
+    d.vorschlagen("a")
+    vorher = d.seite()
+    (d.seiten / "kaffeeeck.md").unlink()             # eine Seite fehlt
+    heil = (d.daten / "zustand.json").read_bytes()
+    (d.daten / "zustand.json").write_text("kaputt", "utf-8")
+    for _ in range(2):
+        aufruf(d)
+        assert d.seite() == vorher.replace("# Vorbilder\n\n", f"# Vorbilder\n\n{SCHADEN}\n\n", 1)
+        assert d.seite("kaffeeeck") == f"# Vorbilder\n\n{SCHADEN}\n"
+    d.start()                                        # auch nach einem Neustart nicht doppelt
+    aufruf(d)
+    assert d.seite().count(SCHADEN) == 1
+    (d.daten / "zustand.json").write_bytes(heil)
+    d.dienst.nachsehen()
+    assert d.seite() == vorher and SCHADEN not in d.seite("kaffeeeck")
+    assert sorted(p.name for p in d.seiten.iterdir()) == ["kaffeeeck.md", "radhaus.md"]
+
+
+def test_schaden_nicht_schreibbar_aendert_die_antwort_nicht(d, monkeypatch, caplog):
+    d.dienst.nachsehen()
+    (d.daten / "zustand.json").write_text("kaputt", "utf-8")
+    (d.seiten / "radhaus.md").unlink()
+    (d.seiten / "radhaus.md").mkdir()                # trifft nur ihre Marke
+    assert d.liste("radhaus") == BESCHAEDIGT and SCHADEN in d.seite("kaffeeeck")
+    assert "Seite radhaus: " in caplog.text
+    d.seiten.joinpath("kaffeeeck.md").unlink()
+
+    def ersetzen(datei, roh, rechte):
+        raise PermissionError(13, "geheimer Text")
+    monkeypatch.setattr(server, "ersetzen", ersetzen)
+    assert d.suchen() == BESCHAEDIGT
+    assert "Seite kaffeeeck: PermissionError" in caplog.text and "geheimer Text" not in caplog.text
+
+
+def test_schaden_folgt_keiner_verknuepfung(d, tmp_path):
+    fremd = tmp_path / "fremd.md"
+    fremd.write_text("# Vorbilder\n\nfremd\n", "utf-8")
+    try:
+        (d.seiten / "radhaus.md").symlink_to(fremd)
+    except OSError:
+        pytest.skip("Verknuepfungen brauchen hier besondere Rechte")
+    (d.daten / "zustand.json").write_text("kaputt", "utf-8")
+    assert d.liste("radhaus") == BESCHAEDIGT
+    assert fremd.read_text("utf-8") == "# Vorbilder\n\nfremd\n" and "fremd" not in d.seite("kaffeeeck")
 
 
 def test_unerwartete_ausnahme_wird_fester_satz(d, caplog):

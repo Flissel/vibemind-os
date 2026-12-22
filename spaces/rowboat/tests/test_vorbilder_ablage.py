@@ -272,6 +272,34 @@ def test_auffrischen_laesst_unklare_stehen(ablage: Ablage):
     assert ablage.als_daten()["funde"]["radhaus"] == {"unklar": vorher}
 
 
+def test_verschwundene_auswahl_wird_vermerkt(ablage: Ablage, tmp_path: Path):
+    vorschlagen(ablage, "radhaus", "weg", "privat", "vorschlag", "unklar", "da")
+    for k in ("weg", "privat", "unklar", "da"):
+        ablage.funde["radhaus"][k].stand = AUSGEWAEHLT
+    ablage.funde["radhaus"]["privat"].stand = UEBERNOMMEN
+    ablage.funde["radhaus"]["privat"].uebernommen_am = "2026-12-22T06:00:00Z"
+    spaeter = JETZT + timedelta(hours=10)
+    ablage.auffrischen({"privat": video(id="privat", oeffentlich=False), "da": video(id="da")}, spaeter, {"unklar"})
+    assert ablage.verschwunden == {"radhaus": [[1, "2026-12-22T16:00:00Z"], [2, "2026-12-22T16:00:00Z"]]}
+    ablage.speichern()
+    neu = Ablage(tmp_path / "zustand.json")
+    neu.laden()
+    neu.aufraeumen("radhaus", spaeter + timedelta(days=28, seconds=-1))
+    assert neu.verschwunden == ablage.verschwunden
+    neu.aufraeumen("radhaus", spaeter + timedelta(days=28))
+    assert neu.verschwunden["radhaus"] == []
+
+
+def test_ablage_ohne_vermerke_bleibt_lesbar(tmp_path: Path):
+    """Eine Datei aus der Zeit vor den Vermerken ist nicht beschaedigt."""
+    daten = _daten()
+    del daten["verschwunden"]
+    (tmp_path / "zustand.json").write_text(json.dumps(daten), "utf-8")
+    a = Ablage(tmp_path / "zustand.json")
+    a.laden()
+    assert a.verschwunden == {} and list(a.funde["radhaus"]) == ["a"]
+
+
 # --- Datei ----------------------------------------------------------------------------------------------------
 
 def test_fehlende_datei_beginnt_leer(tmp_path: Path):
@@ -347,6 +375,9 @@ def _ohne(teil: dict, feld: str) -> None:
     lambda d: d["suchstaende"]["radhaus"].update(letzte_suche="gestern"),
     lambda d: d["suchstaende"]["radhaus"].update(saetze=[[SATZ]]),
     lambda d: d["suchstaende"]["radhaus"].update(ausgelassen=[None]),
+    lambda d: d.update(verschwunden=[]),
+    lambda d: d.update(verschwunden={"radhaus": [["1", "2026-12-22T06:00:00Z"]]}),
+    lambda d: d.update(verschwunden={"radhaus": [[1, "gestern"]]}),
 ])
 def test_falsche_form_gilt_als_beschaedigt(tmp_path: Path, verderben):
     datei = tmp_path / "zustand.json"

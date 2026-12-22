@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -22,6 +22,7 @@ from vorbilder_themen import SAETZE_MAX, SATZ_MAX
 from vorbilder_youtube import Video
 
 BERLIN = ZoneInfo("Europe/Berlin")
+SATZ_SCHADEN = "Achtung: Die Datenablage ist beschädigt. Die Suche steht, bis jemand sie wiederherstellt."
 FENSTER = timedelta(minutes=20)
 FENSTER_ENDEN = (time(6, 20, tzinfo=UTC), time(16, 20, tzinfo=UTC))
 
@@ -31,6 +32,8 @@ _ENTWERTEN = re.compile(r"[\\`*_~#|>&()\[\]{}]")
 _ZEILENANFANG = re.compile(r"^(\d+(?=\.)|(?=[-+=]))")
 _DOPPELKLAMMER = re.compile(r"\\\[(?=\\\[)")
 _AUSLOESER = re.compile(r"@(rowboat)", re.IGNORECASE)        # Rowboat-Agenten reagieren auf @rowboat
+_UEBERSCHRIFT = re.compile(rb"^(?:\xef\xbb\xbf)?# Vorbilder[ \t]*(?=\r?$)", re.M)
+_SCHADEN = re.compile(rb"^" + re.escape(SATZ_SCHADEN.encode()) + rb"\r?$", re.M)
 
 
 @dataclass(frozen=True)
@@ -42,16 +45,33 @@ class Stand:
     grund: str | None                # fester Satz des Dienstes zur letzten Suche, kein fremder Text
     offen: int                       # noch nicht beurteilte Funde
     warnung_seit: datetime | None    # gesetzt, wenn zu lange keine Suche zu Ende ging
+    verschwunden: list[tuple[int, datetime]] = field(default_factory=list)      # Auswahlen ohne Video, Nummer und wann
 
 
 def seite_bauen(funde: list[Fund], stand: Stand, jetzt: datetime) -> str:
     ausgewaehlte = _neueste_zuerst(funde, AUSGEWAEHLT, UEBERNOMMEN)
     vorschlaege = _neueste_zuerst(funde, VORGESCHLAGEN)
-    absaetze = ["# Vorbilder", *_hinweise(stand, mit_grund=bool(vorschlaege)), _kopf(stand, jetzt)]
+    absaetze = ["# Vorbilder", *_hinweise(stand, mit_grund=bool(vorschlaege)), _kopf(stand, jetzt),
+                *_verschwundene(stand)]
     if ausgewaehlte:
         absaetze += ["## Ausgewählt", *(_eintrag(f) for f in ausgewaehlte)]
     absaetze += ["## Vorschläge", *([_eintrag(f) for f in vorschlaege] or [_leer(stand)]), *_suchsaetze(stand)]
     return "\n\n".join(absaetze) + "\n"
+
+
+def mit_schaden(seite: bytes) -> bytes:
+    """Vorhandene Seite mit ``SATZ_SCHADEN`` unter der Ueberschrift, sonst unveraendert; steht er schon da, bleibt sie.
+
+    Es zaehlt nur eine ganze Zeile: Ein fremder Titel mit demselben Wortlaut haelt den Hinweis nicht auf.
+    """
+    if _SCHADEN.search(seite):
+        return seite
+    kopf = _UEBERSCHRIFT.search(seite)
+    if kopf:
+        vorn, rest = seite[:kopf.end()], seite[kopf.end():]
+    else:
+        vorn, rest = b"# Vorbilder", b"\n\n" + seite if seite else b"\n"
+    return vorn + b"\n\n" + SATZ_SCHADEN.encode() + rest
 
 
 def einzeilig(text: str) -> str:
@@ -126,6 +146,12 @@ def _kopf(stand: Stand, jetzt: datetime) -> str:
     if stand.offen:
         zeilen.append(_wartende(stand))
     return "\n".join([*zeilen, "Auswählen: im Chat „Nimm Nummer 12 als Vorbild“."])
+
+
+def _verschwundene(stand: Stand) -> list[str]:
+    zeilen = [f"Nummer {nummer} gibt es bei YouTube nicht mehr. Die Auswahl ist deshalb entfernt ({_tag(wann)})."
+              for nummer, wann in stand.verschwunden]
+    return ["\n".join(zeilen)] if zeilen else []
 
 
 def _eintrag(fund: Fund) -> str:
