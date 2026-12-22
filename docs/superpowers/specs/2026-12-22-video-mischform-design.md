@@ -61,8 +61,9 @@ innerhalb von: oben 200 px, unten 380 px, links 70 px, rechts 140 px frei.
 **Bildszene.** Felder `datei` (wie bei `bildschirm`: `"<ordnername>/<relativer pfad>"`), `schlagwort` (Pflicht,
 höchstens `SCHLAGWORT_MAX = 28` Zeichen), `unterzeile` (freiwillig, höchstens `ZEILE_MAX`). Das Bild füllt das ganze
 Bild (zugeschnitten, langsam heranfahrend), unten liegt ein dunkler Schleier ohne Verlauf (flache Fläche mit
-Deckkraft, Verläufe bändern in H.264), darauf das Schlagwort fett in Großbuchstaben in der Akzentfarbe und die
-Unterzeile in der Textfarbe. Der Schritt liegt über Kopfzeile und Figur des Rahmens (ganzes Bild) und zeigt, wenn die
+Deckkraft, Verläufe bändern in H.264), darauf ein kurzer Strich in der Akzentfarbe, das Schlagwort fett in
+Großbuchstaben in Weiß mit harter Schattenkante und die Unterzeile in Weiß. (Nach dem ersten echten Render am
+22.12. geändert: Akzentfarbe als Schriftfarbe war auf hellen Bildern schlecht lesbar und das Schlagwort zu klein.) Der Schritt liegt über Kopfzeile und Figur des Rahmens (ganzes Bild) und zeigt, wenn die
 Marke eines hat, das Logo oben rechts. Die Bildszene gibt es in beiden Formaten.
 
 **Avatar-Szene.** Felder `schlagwort` und `unterzeile`, beide freiwillig. Der Schritt trägt eine eigene, große
