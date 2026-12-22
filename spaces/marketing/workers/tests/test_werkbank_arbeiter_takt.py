@@ -168,6 +168,54 @@ def test_erkannte_wort_zeiten_ohne_warnzeile(lauf, werk_hoch, caplog):
     assert not any("geschaetzt" in r.message for r in caplog.records)
 
 
+def _stille_wav_bytes(sekunden: float = 1.0, rate: int = 24000) -> bytes:
+    import io
+    import wave
+    puffer = io.BytesIO()
+    with wave.open(puffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * round(sekunden * rate))
+    return puffer.getvalue()
+
+
+def test_bezahlt_gesprochen_und_zuschnitt_scheitert_wird_gebucht(api, werk_hoch, tmp_path, monkeypatch):
+    """Schlusswelle C: der Dienst spricht ueber die bezahlte Stimme, der Zuschnitt im Takt findet keine Sprache. Die
+    Szene scheitert, aber das Sprechen ist gebucht und der Tageszaehler gilt ab jetzt auch fuer den Dienst."""
+    from spaces.marketing.workers import video_stimme
+    from spaces.marketing.workers.tests.test_werkbank_arbeiter import _tag_zeilen, _zaehler
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)                 # ueber den Sprech-Dienst
+    gesendet = []
+
+    def senden(nutzlast):
+        gesendet.append(nutzlast["engine"])
+        return 200, {"X-Ton-Engine": "elevenlabs"}, _stille_wav_bytes()
+
+    def sprechen(text, stimme, ordner, aussprache=None, **kw):     # der echte Weg, nur der Sendeweg ist ersetzt
+        return video_stimme.szene_sprechen(text, stimme, ordner, senden=senden, **kw)
+
+    zaehler = _zaehler(tmp_path / "el")
+    c = arbeiter._Lauf(api, fragen=None, kontext=lambda *a, **k: KONTEXT, sprechen=sprechen, rendern=Rendern(),
+                       fertigstellen=None, warte=lambda s: None, marke=lambda m: {},
+                       ordner=lambda aid8, nr: tmp_path / aid8 / f"s{nr}", brief=lambda: "Brief", jetzt=lambda: 0.0,
+                       heute=date.today, tageszaehler=zaehler)
+    assert arbeiter._erzeugen(c, werk_hoch) == "fehler"
+    assert gesendet and c.rendern.gesprochen == []
+    assert [(r["art"], r["weg"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")] == [
+        ("sprechen", "dienst", "fehler")]
+    assert c.gedaechtnis["tag_dienst"] == date.today().isoformat()
+
+
+def test_takt_fehler_traegt_die_wahrheit_ueber_den_gesprochenen_weg(tmp_path):
+    from spaces.marketing.workers import video_stimme
+    for engine, bezahlt in (("elevenlabs", True), ("chatterbox", False)):
+        with pytest.raises(video_stimme.StimmeFehler) as fehler:
+            video_stimme.szene_sprechen("Ein Satz.", "x", tmp_path / engine, takt=True,
+                                        senden=lambda n, e=engine: (200, {"X-Ton-Engine": e}, _stille_wav_bytes()))
+        assert "ohne hörbare Sprache" in fehler.value.grund and fehler.value.elevenlabs is bezahlt
+
+
 def test_alte_aufnahme_ohne_takt_wird_nicht_wiederverwendet(lauf, werk_hoch, tmp_path):
     """Liegt von einem frueheren Versuch noch eine Aufnahme (ohne Takt) im Ordner der Szene, wird sie vor dem Sprechen
     entfernt und die Szene im Takt neu gesprochen; sie gilt nie als Takt-Aufnahme."""

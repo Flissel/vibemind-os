@@ -401,7 +401,9 @@ def _im_takt(teile: list[str], gelesen: list[tuple[tuple[int, int, int], bytes]]
         try:
             schnitt = video_takt.zuschneiden(daten, rate)
         except video_takt.TaktFehler:
-            raise StimmeFehler(f"Der Sprech-Dienst lieferte einen Satz ohne hörbare Sprache (Satz {nr}).") from None
+            # gesprochen ist schon: hat die bezahlte Stimme gesprochen, muss der Arbeiter das buchen
+            raise StimmeFehler(f"Der Sprech-Dienst lieferte einen Satz ohne hörbare Sprache (Satz {nr}).",
+                               elevenlabs=engine == "elevenlabs") from None
         erkannt = _erkennen(erkenner, aufnahme, sprache, nr)
         if erkannt is not None:     # Zeiten der Aufnahme -> Zeiten im zugeschnittenen Satz
             v = _versatz(daten, rate, schnitt)
