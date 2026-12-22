@@ -762,3 +762,37 @@ Grenzen, die Stufe 2 kennen muss:
 - Namen schreibt die Spracherkennung falsch, den Produktnamen „Claude“ fast immer als „Cloud“. Der Skill-Macher darf
   Namen nicht aus dem Transkript übernehmen; auf den Standbildern stehen sie richtig.
 - Die Rolle eines Abschnitts (`anteile`) bleibt leer, bis ein Modell die Abschnitte benennt.
+
+## Nachtrag 22.12.: Stufe 2, Rollen und Festlegungen
+
+Der Betreiber hat am 22.12. gesagt, wer was tut: Der Regie-Agent schreibt auch das **Konzept**, im Stil eines Skills.
+Rowboat dient ihm zum Nachjustieren und zum Absenden von Aufträgen. Ein Hintergrund-Agent legt die Aufträge aus einer
+Datenquelle an. Für Stufe 2 heißt das (Auslegung dieser Arbeit, wo nichts anderes steht):
+
+- R1. **Zwei Eingänge.** Ein Lauf beginnt mit einem fertigen Konzept aus `knowledge/Konzepte/` oder mit einem Auftrag
+  aus Thema, Zielgruppe, Minuten (3 bis 5) und Beschreibung. Beim zweiten schreibt `video-regie` zuerst das Konzept
+  (Werkzeug `konzept_abgeben`). Angenommen wird es nur, wenn es die Form besteht, die Rowboat verlangt
+  (`konzept_lesen.video_pruefen_objekt`), und mit Skill den Bauplan trifft (Zahl der Szenen, Bildart je Platz).
+- R2. **Nachjustieren.** Ein selbst geschriebenes Konzept liegt als `konzept.html` in der Form von Rowboat im
+  Arbeitsordner. Mit `--halt-nach-konzept` hält der Lauf dort an, bis der Betreiber ihn fortsetzt. Das Ablegen in
+  Rowboat und der Hintergrund-Agent gehören zu Stufe 4.
+- R3. **Ein selbst geschriebenes Konzept ist kein Beleg.** Zahlen darin müssen im Auftrag oder im Material stehen, und
+  keine Szene darf sich auf „konzept“ als Quelle berufen. Sonst könnte das Modell eine Zahl erfinden und danach sich
+  selbst zitieren. Ein Konzept des Betreibers bleibt Beleg wie heute.
+- R4. **Was ein Programm sicher kann, tut kein Modell.** Material holen, Setup, Zuordnung und Bildprüfung laufen vor
+  der ersten Modellrunde; `auftrag_lesen` liefert alles in einem Aufruf. Zusammenfügen und der Eintrag ins Werkbuch
+  laufen nach dem letzten Befund. `material_holen`, `video_zusammenfuegen`, `werkbuch_lesen` und `werkbuch_schreiben`
+  sind deshalb keine Werkzeuge des Agenten; das Werkbuch steht in `auftrag_lesen`, und der Prüfer gibt mit dem Befund
+  Lehren ab, die das Programm einträgt. Das spart Aufrufe und Schreibwege.
+- R5. **Bilder kommen beim Modell heute nicht an.** Der Abo-Zugang reicht nur Text weiter; Hermes macht aus einem Bild
+  eines Werkzeugs einen Pfad. `bild_ansehen` und `szene_bauen` werden dem Agenten nur mit der Einstellung
+  `bildweg=mcp` angeboten. Vorgabe ist `kein`: Dann baut das Programm die Szenen, und der Prüfer muss das Aussehen als
+  „nicht geprüft“ melden. Ein Urteil über ein Bild, das er nicht gesehen hat, lehnt das Werkzeug ab.
+- R6. **Stumm ist die Vorgabe.** Ohne `--stimme setup` entsteht eine stille Tonspur in der Länge des Texts. Gesprochen
+  wird erst mit dieser Angabe des Betreibers, mit dem gemeinsamen Tageszähler (K8).
+- R7. **Versuche.** Je Szene und Runde zwei Versuche (ein Nachbessern), für Konzept und Gliederung drei. Danach hält
+  der Lauf an und nennt den Satz. Der Prüfer kann jede Szene genau einmal zurückgeben.
+- R8. **Neuer Weg wartet.** Gebaut wird nur, wenn der Werkbank-Arbeiter nicht antwortet, weil er aus ist, oder wenn
+  sein letzter Durchlauf höchstens 75 s alt ist und nichts zu tun hatte, und wenn mindestens 3 GB Speicher frei sind.
+- R9. **Der Rahmen** (Kopfzeile, Figur, Schild) ist im neuen Weg immer an, denn so misst ihn die Bildprüfung. Die Figur
+  kommt aus dem Setup der Marke.
