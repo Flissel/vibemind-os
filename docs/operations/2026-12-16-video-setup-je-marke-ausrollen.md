@@ -541,11 +541,15 @@ Nur mit eigenem Ja des Betreibers.
 ## Regeln für den Anschluss (Aufgabe 9, erst nach Welle 1c; in diesem Zweig nicht gebaut)
 
 Solange der Anschluss fehlt: Niemand meldet Stimmen, Ordner und Foliensätze, kein Video ändert sich, und
-hochgeladene Figuren erscheinen nicht im Video.
+hochgeladene Figuren erscheinen nicht im Video. Für die Stimme ist das durch den Nachtrag vom 23.12.2026 überholt (der
+Arbeiter meldet die Stimmen des Kontos, und die Stimme der Marke wirkt); für Figur, Rahmen, Foliensatz und Ordner gilt
+es weiter.
 
 **Auflage für den Anschluss** (Koordination, 16.12.2026; kein Ja des Betreibers): Der Anschluss geht erst in Betrieb,
 wenn beide Fälle (Figurbild fehlt; Marke ohne zugeteilte Ordner) das Werk mit Hinweis warten lassen und je ein Test
-das belegt. Bis dahin liefert die Arbeit kein Setup aus. Beide Fälle stehen unten als Regel („Reihenfolge der
+das belegt. Bis dahin liefert die Arbeit kein Setup aus. Für die Stimme ist das durch den Nachtrag vom 23.12.2026
+überholt: Die API liefert inzwischen das ganze Setup mit der Arbeit aus, der Arbeiter liest davon nur die Stimme; für
+Figur, Rahmen und Ordner gilt die Auflage weiter. Beide Fälle stehen unten als Regel („Reihenfolge der
 Ordner“, „Fehlt ein Bild der Figur“); in diesem Zweig sind Warten und Hinweis nicht gebaut.
 
 Für den Bau des Anschlusses gilt:
@@ -751,33 +755,88 @@ gebaut und von keinem Test belegt (Folgepunkt für den Anschluss).
 ## Nachtrag 23.12.2026: Stimme je Marke angeschlossen
 
 Dieser Nachtrag ist nur Dokumentation; nichts davon ist gelaufen. Jeder Schritt braucht sein eigenes Ja des
-Betreibers, auch der Rückweg.
+Betreibers, auch der Rückweg. Für die Stimme ersetzt er die älteren Stellen dieser Liste, nach denen die Arbeit kein
+Setup ausliefert und niemand Stimmen meldet.
 
-**Was neu wirkt:** Eine an der Marke gewählte Stimme gilt ab dem Neustart für alle bezahlt vertonten Videos der Marke.
-Eine Wahl am Auftrag oder an der Szene geht weiter vor. Von den übrigen Einstellungen der Marke (Foliensatz, Figur,
-Rahmen, Ordner) liest der Werkbank-Arbeiter weiter nichts. Eine Stimme aus dem Konto des Stimm-Anbieters spricht nur,
-wenn der Arbeiter weiß, dass das Konto sie noch hat; sonst wartet das Video mit einem Hinweis. Lassen sich die
-Einstellungen der Marke nicht lesen, wartet das Video ebenfalls mit einem Hinweis, statt still mit einer anderen
-Stimme zu sprechen. Es wird dann nichts gesprochen und nichts gezählt.
+### 1. Was mit dem Neustart wirkt
 
-**Reihenfolge,** je Schritt mit eigenem Ja:
+Eine an der Marke gespeicherte Stimme gilt ab dem Neustart des Werkbank-Arbeiters für alle bezahlt vertonten Videos
+der Marke, auch für die noch offenen Szenen halb fertiger Videos. Eine Wahl am Auftrag oder an der Szene geht weiter
+vor. „Bild neu“ an einer Szene, die schon mit einer anderen Stimme gesprochen ist, spricht diese Szene neu (bezahlt);
+das Video hat danach zwei Stimmen.
+
+Eine Stimme aus dem Konto des Stimm-Anbieters spricht nur, wenn der Arbeiter weiß, dass das Konto sie noch hat; sonst
+wartet das Video mit einem Hinweis. Lassen sich die Einstellungen der Marke nicht lesen, wartet das Video ebenfalls mit
+einem Hinweis, statt still mit einer anderen Stimme zu sprechen; dann wird nichts gesprochen und nichts gezählt. Von
+den übrigen Einstellungen der Marke (Foliensatz, Figur, Rahmen, Ordner) liest der Arbeiter weiter nichts.
+
+### 2. Vor dem Neustart: Voraussetzungen
+
+Jede Voraussetzung, die den Stimm-Anbieter ruft, braucht das eigene Ja des Betreibers.
+
+- **Schritt 0: Liste lesen und Namen prüfen.** Der Betreiber liest die Liste des Kontos selbst wie in Schritt 6 und
+  prüft die Regel zu den Namen aus Schritt 6: Keine Stimme im Konto darf nach einer Person oder einer Marke heißen.
+  Das muss vor dem Neustart sein, denn schon der erste Durchlauf des Arbeiters meldet jeden Namen an die Markenseite
+  jeder Marke, und er wiederholt das jede Stunde. Eine Stimme, die später ins Konto kommt, erscheint darum ohne
+  Prüfung auf allen Markenseiten.
+- **Schritt 0b: zwei lesende Abfragen an der Datenbank** (eigenes Ja, Übergabe wie bei den Abfragen oben):
+
+  ```
+  printf '%s\n' "SELECT mandant, stimme FROM marketing.video_setup WHERE stimme IS NOT NULL;" | <psql>
+  printf '%s\n' "SELECT DISTINCT x.w->>'mandant' FROM marketing.video_arbeit() x(w);" | <psql>
+  ```
+
+  Die erste zeigt, welche Marken schon eine Stimme gespeichert haben; für ihre Videos ändert sich die Stimme mit dem
+  Neustart (Punkt 1). Die zweite zeigt die Kennungen der Marken aller Werke in Arbeit. Jede muss auf das Muster
+  `^[a-z][a-z0-9_-]{0,40}$` passen. Passt eine nicht, warten die Videos dieser Marke auf Dauer mit dem Hinweis, dass
+  sich die Einstellungen der Marke nicht lesen lassen.
+- **Startumgebung des Arbeiters prüfen.** Die Liste wird nur gelesen und Stimmen des Kontos werden nur gesprochen, wenn
+  der Arbeiter direkt beim Stimm-Anbieter spricht (`WERKBANK_STIMME` wie in Schritt 6) und der Schalter „nur lokal“
+  (`WERKBANK_STIMME_NUR_LOKAL`) aus ist. Sonst wartet jedes Video einer Marke mit einer Stimme des Kontos, und der
+  Hinweis nennt diese Ursache nicht.
+
+### 3. Reihenfolge des Neustarts
+
+Je Schritt mit eigenem Ja:
 
 1. Die API am Rechner der Datenbank und am PC auf den neuen Stand bringen und neu starten, wie in Schritt 3.
-2. Danach den Werkbank-Arbeiter am PC neu starten.
+2. Erst wenn die API antwortet, den Werkbank-Arbeiter am PC neu starten. Startet er vorher, scheitert die Meldung der
+   Liste. Er meldet sie dann erst zehn Minuten später erneut, und bis dahin zeigt die Markenseite keine Stimmen.
 
-**Der erste Durchlauf liest beim Anbieter.** Gleich im ersten Durchlauf nach dem Neustart liest der Arbeiter die
-Stimmenliste des Kontos beim Stimm-Anbieter. Das ist ein lesender Aufruf: Es wird nichts gesprochen und keine Hörprobe
-erzeugt. Danach liest er höchstens einmal je Stunde, nach einem Fehler frühestens nach zehn Minuten wieder. Er liest
-nur, wenn er direkt beim Anbieter spricht und der Schalter „nur lokal“ aus ist. Weil schon der erste Durchlauf den Anbieter
-ruft, braucht der Neustart des Arbeiters (Punkt 2) das Ja des Betreibers. Die Liste geht an die API, damit die
-Markenseite sie zur Auswahl zeigt. Scheitert das Lesen, bleibt die zuletzt gelesene Liste stehen; im Log steht nur die
-Art des Fehlers, nie der Schlüssel.
+### 4. Wie oft der Stimm-Anbieter gerufen wird
 
-**Prüfen** (liest nur): Die Markenseite einer Marke zeigt im Abschnitt „Video“ bei „Stimme“ die Stimmen des Kontos in
-der Auswahlliste.
+Bei jedem Start des Arbeiters liest er die Liste einmal, danach höchstens einmal je Stunde, auch wenn kein Video in
+Arbeit ist. Nach einem Fehler beim Lesen (auch bei einer leeren Liste) kommt der nächste Versuch nach zehn Minuten.
+Gelesen wird nur die Liste; es wird nichts gesprochen und keine Hörprobe erzeugt. Weil schon der erste Durchlauf den
+Anbieter ruft, braucht auch der Neustart des Arbeiters das Ja des Betreibers. Ein Lesen kann einen Durchlauf aufhalten,
+im schlimmsten Fall etwa 200 Sekunden.
 
-**Rückweg:** Die Stimme an der Marke auf „wie im Markenprofil“ stellen und speichern; das wirkt sofort, ohne Neustart.
+Scheitert das Lesen, bleibt die zuletzt gelesene Liste stehen. Scheitert nur die Meldung an die API, meldet der
+Arbeiter dieselbe Liste alle zehn Minuten erneut, ohne beim Anbieter neu zu lesen. Im Log steht nur die Art des
+Fehlers, nie der Schlüssel.
+
+### 5. Prüfen nach dem Neustart
+
+Die Markenseite einer Marke zeigt im Abschnitt „Video“ bei „Stimme“ die Stimmen des Kontos in der Auswahlliste (liest
+nur). Ein Video einer Marke mit einer Stimme des Kontos spricht mit dieser Stimme.
+
+### 6. Rückweg
+
+Die Stimme an der Marke auf „wie im Markenprofil“ stellen und speichern; das wirkt sofort, ohne Neustart.
+
 Ganz zurück: den vorigen Stand auschecken und dieselben Dienste neu starten (die API am Rechner der Datenbank und am
-PC, danach den Werkbank-Arbeiter). Datenbank-Schritte gibt es keine.
+PC, danach den Werkbank-Arbeiter). Datenbank-Schritte gibt es keine. Die gespeicherten Stimmen und die gemeldete Liste
+bleiben in der Datenbank stehen; die Videos sprechen danach wieder mit der Stimme des Markenprofils, ohne jeden Hinweis.
+
+### 7. Nicht am echten Rechner geprüft
+
+Nichts davon ist am echten Rechner gelaufen: weder das Lesen der Liste beim Stimm-Anbieter noch die Markenseite mit der
+echten Liste noch eine echt gesprochene Szene. Ein Probelauf mit eingespritztem Sprecher hat keine Quelle für die
+Liste; eine Marke mit einer Stimme des Kontos wartet dort darum.
+
+### 8. Offene Entscheidung für den Betreiber
+
+Die gemeldete Liste ist für alle Marken dieselbe. Eine geklonte Stimme einer echten Person wäre darum für jede Marke
+wählbar und hörbar. Der Entwurf vom 16.12. führt eine Zuteilung je Marke als Nicht-Ziel.
 
 Nur mit eigenem Ja des Betreibers.

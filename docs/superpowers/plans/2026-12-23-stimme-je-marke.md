@@ -28,7 +28,7 @@
 - Keine Migration, keine Änderung an `spaces/marketing/db/`.
 - Nur die Stimme: `video_setup.werte`, Figur, Rahmen, Foliensatz und Ordner aus dem Setup werden vom Arbeiter weiter nicht gelesen.
 - Der Schlüssel des Anbieters steht in keiner Logzeile, keinem Fehlertext, keiner Meldung.
-- Python: `C:\Users\User\Desktop\Vibemind_V1\.venv\Scripts\python.exe`. Tests laufen aus dem Wurzelordner des Arbeitsbaums: `python -m pytest <datei> -q -p no:cacheprovider --basetemp C:/Users/User/AppData/Local/Temp/claude/pt-stimme`.
+- Python: das Python der Projekt-Umgebung. Tests laufen aus dem Wurzelordner des Arbeitsbaums: `python -m pytest <datei> -q -p no:cacheprovider --basetemp <Ordner auf dem Systemlaufwerk>`.
 - Stil der Datei übernehmen (deutsche Namen, Umlaute in Code-Kommentaren als ae/oe/ue, Zeilen bis 120 Zeichen).
 - Conventional Commits, Abschluss jeder Nachricht mit der Zeile `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`. Commit nur der Dateien der Aufgabe, je Pfad (`git add <pfad>`), nie `git commit -a`, nie `git stash`, kein Push.
 - Vorhandene Tests der berührten Dateien bleiben grün; ein vorhandener Test wird nur geändert, wenn er genau das alte Verhalten festhält, das diese Aufgabe ausdrücklich ersetzt.
