@@ -54,7 +54,7 @@ Der Datenblock steht direkt nach `<title>` und ist gültiges JSON in dieser Form
   "art": "konzept",
   "bezuege": ["[[Bauanleitungen/<Name>]]", "[[<Ordner>/<Notiz>]]"],
   "kurzvideo": {
-    "version": 1,
+    "version": 2,
     "thema": "…", "zielgruppe": "…",
     "bauanleitung": "Bauanleitungen/<Name>",
     "sekunden": 60,
@@ -70,14 +70,14 @@ Der Datenblock steht direkt nach `<title>` und ist gültiges JSON in dieser Form
   die du benutzt hast. Ohne Bauanleitung entfällt nur dieser Eintrag.
 - Der ganze Block hat höchstens 20.000 Zeichen. Er steht in einem `<script>`: schreib `</script` im Text als
   `<\/script`.
-- Alle Schlüssel von `kurzvideo` müssen da sein; unbekannte Schlüssel sind ein Fehler, in `kurzvideo` wie in
-  jedem Abschnitt. Mindestlängen zählen ohne Leerraum an Anfang und Ende, Höchstlängen jedes Zeichen. Jeder
-  Text in einem Abschnitt ist einzeilig (kein Zeilenumbruch, kein Steuerzeichen); kein Text enthält U+0000
-  oder ein einzelnes Surrogat.
+- Alle Schlüssel von `kurzvideo` müssen da sein; unbekannte Schlüssel sind ein Fehler, in `kurzvideo`, in
+  jedem Abschnitt, jedem weiteren Bild und in `felder`. Mindestlängen zählen ohne Leerraum an Anfang und Ende,
+  Höchstlängen jedes Zeichen. Jeder Text in einem Abschnitt ist einzeilig (kein Zeilenumbruch, kein
+  Steuerzeichen); kein Text enthält U+0000 oder ein einzelnes Surrogat.
 
 Grenzen in `kurzvideo` (ein Programm prüft sie):
 
-- `version`: die Zahl 1.
+- `version`: die Zahl 2.
 - `thema`: 3 bis 300 Zeichen. `zielgruppe`: Text mit höchstens 300 Zeichen (darf leer sein).
 - `bauanleitung`: `null` oder `Bauanleitungen/<Name>` mit höchstens 200 Zeichen; `<Name>` ohne `/` und die
   Zeichen wie bei `datei`, darf nicht mit `.` beginnen, ohne `..`, ohne `.md` am Ende.
@@ -87,25 +87,53 @@ Grenzen in `kurzvideo` (ein Programm prüft sie):
 - `abschnitte`: 6 bis 24 Einträge, und passend zur Länge: mindestens `sekunden / 12` (aufgerundet),
   höchstens `sekunden / 2,5` (abgerundet), denn ein Abschnitt dauert 2,5 bis 12 Sekunden. Also bei
   20 s 6 bis 8, 30 s 6 bis 12, 45 s 6 bis 18, 60 s 6 bis 24, 90 s 8 bis 24 Abschnitte.
+- Wörter: alle `sagt` zusammen haben mindestens `sekunden × 1,8` und höchstens `sekunden × 3,2` Wörter
+  (gerundet). Also bei 20 s 36 bis 64, 30 s 54 bis 96, 45 s 81 bis 144, 60 s 108 bis 192, 90 s 162 bis 288
+  Wörter.
+- Je Konzept höchstens 20 Motive (jedes `motiv`, auch in `weitere`) und höchstens 3 Clips mit `bewegung`
+  (auch in `weitere`).
 
-Jeder Abschnitt hat `sagt` (ein Satz, was gesagt wird, 10 bis 200 Zeichen) und `bild`, einer von `avatar`,
-`bild`, `clip` oder `folie`. Dazu je Bildart nur diese Schlüssel:
+Jeder Abschnitt hat `sagt` und `bild`, einer von `avatar`, `bild`, `clip` oder `folie`.
+
+`sagt` ist der Wortlaut: wörtlich das, was gesprochen wird; die Werkbank ändert kein Wort. 10 bis 200
+Zeichen und 3 bis 30 Wörter (ein Wort reicht bis zum nächsten Leerzeichen); beginnt mit einem
+Großbuchstaben, einer Ziffer, einem Anführungszeichen oder einer Klammer und endet auf `.`, `!` oder `?`
+(dahinter darf noch ein schließendes Anführungszeichen oder eine Klammer stehen).
+
+Dazu je Bildart nur diese Schlüssel:
 
 | `bild` | Pflicht | freiwillig |
 |---|---|---|
-| `avatar` | – | `schlagwort`, `unterzeile` |
-| `bild` | `schlagwort`; genau eines von `datei` und `motiv` | `unterzeile` |
-| `clip` | entweder `datei` auf `.mp4` (dann weder `motiv` noch `bewegung`) oder ein Startbild (`datei` als Bild oder `motiv`) plus `bewegung` | `schlagwort`, `unterzeile` |
-| `folie` | `folie` (einer von `titel`, `zahl`, `zitat`, `stichpunkte`) und `zeigt` (10 bis 200 Zeichen) | – |
+| `avatar` | – | `schlagwort`, `unterzeile`, `weitere` |
+| `bild` | genau eines von `datei` und `motiv` | `schlagwort`, `unterzeile`, `weitere` |
+| `clip` | entweder `datei` auf `.mp4` (dann weder `motiv` noch `bewegung`) oder ein Startbild (`datei` als Bild oder `motiv`) plus `bewegung` | `schlagwort`, `unterzeile`, `weitere` |
+| `folie` | `folie` (einer von `titel`, `zahl`, `zitat`, `stichpunkte`) und `felder` | – |
 
-- `schlagwort` höchstens 28 Zeichen, `unterzeile` höchstens 60 Zeichen (bei jeder Bildart).
+- `schlagwort` höchstens 28 Zeichen, `unterzeile` höchstens 60 Zeichen.
   Ein Schlagwort ist ein bis drei Wörter lang, Leerzeichen zählen mit.
 - `datei`: höchstens 120 Zeichen, Form `<ordner>/<pfad>`; `<ordner>` aus 1 bis 30 Zeichen `a-z`, `0-9`
-  und `_`; jeder Teil danach ohne `\ : * ? " < > |` und Steuerzeichen, nicht leer, darf nicht mit `.`
-  beginnen und nicht mit `.` oder Leerzeichen enden. Ein Bild endet auf `.png`, `.jpg`, `.jpeg` oder
-  `.webp`, ein eigener Clip auf `.mp4`.
+  und `_`, nie `auftrag` (der Ordner gehört der Werkbank); jeder Teil danach ohne `\ : * ? " < > |` und
+  Steuerzeichen, nicht leer, darf nicht mit `.` beginnen und nicht mit `.` oder Leerzeichen enden. Ein Bild
+  endet auf `.png`, `.jpg`, `.jpeg` oder `.webp`, ein eigener Clip auf `.mp4`.
 - `motiv` und `bewegung`: je 10 bis 300 Zeichen.
-- Je Konzept höchstens 3 Clips mit `bewegung`.
+- `weitere`: eine Liste mit 1 bis 2 weiteren Bildern, die im selben Abschnitt auf das erste folgen. Jedes hat
+  `bild` (`avatar`, `bild` oder `clip`) und dieselbe Quelle wie in der Tabelle, aber kein `schlagwort` und
+  keine `unterzeile`.
+- `bei` (freiwillig, je weiterem Bild): das Wort oder die Wörter aus `sagt`, mit denen dieses Bild beginnt,
+  1 bis 60 Zeichen (Groß- und Kleinschreibung und Satzzeichen am Wortrand zählen nicht). Entweder tragen alle
+  weiteren Bilder eines Abschnitts `bei` oder keines. Jedes `bei` steht in `sagt` hinter dem Wort, mit dem
+  das Bild davor beginnt. Beispiel: Zu `"sagt": "Erst die Kiste, dann die Ablage."` zeigt
+  `"weitere": [{ "bild": "bild", "motiv": "…", "bei": "dann" }]` das zweite Bild ab „dann“.
+
+`felder` einer Folie hat genau die Texte ihrer Art, jeden mit 1 bis zur genannten Zahl an Zeichen; sie
+stehen wörtlich auf der Folie:
+
+| `folie` | `felder` |
+|---|---|
+| `titel` | `zeile` 60, `unterzeile` 60 |
+| `zahl` | `zahl` 12, `einheit` 60, `erklaerung` 80 |
+| `zitat` | `zitat` 80, `von` 60 |
+| `stichpunkte` | `ueberschrift` 60, `punkte`: Liste mit 2 bis 5 Texten zu je 80 |
 
 ## Bildart wählen
 
@@ -118,7 +146,10 @@ Jeder Abschnitt hat `sagt` (ein Satz, was gesagt wird, 10 bis 200 Zeichen) und `
   Preis bestellt; bis dahin steht das Startbild. Ein eigener Clip (`datei` auf `.mp4`) nur, wenn der Betreiber
   ihn nennt.
 - `folie` für eine Zahl (`zahl`), ein Zitat (`zitat`), eine Aufzählung (`stichpunkte`) oder einen Titel
-  (`titel`); `zeigt` ist der Text der Folie. Zahlen und Zitate nur aus dem Wissen.
+  (`titel`). Zahlen und Zitate nur aus dem Wissen.
+- Takt: Wechselt das Bild im Satz, nenne mit `bei` das Wort, mit dem das neue Bild beginnt. Ohne `bei`
+  verteilt die Werkbank die Bilder gleichmäßig über die Wörter. Ein Bild darf auf einem einzigen Wort stehen;
+  spar dir das für Aufzählungen.
 
 ## Vorlage
 
@@ -144,13 +175,13 @@ ist gültig; ersetze seinen Inhalt vollständig (der Pfad bei `datei` zeigt nur 
 <script type="application/json" id="rowboat-konzept">
 {
   "art": "konzept",
-  "bezuege": ["[[Bauanleitungen/Erklaer-Reel]]"],
+  "bezuege": ["[[Bauanleitungen/Schnelles-Reel]]"],
   "kurzvideo": {
-    "version": 1,
+    "version": 2,
     "thema": "Den Schreibtisch mit fünf Minuten am Tag frei halten",
     "zielgruppe": "Menschen, die am Schreibtisch arbeiten und oft Unterlagen suchen",
-    "bauanleitung": "Bauanleitungen/Erklaer-Reel",
-    "sekunden": 60,
+    "bauanleitung": "Bauanleitungen/Schnelles-Reel",
+    "sekunden": 30,
     "hook": "Fünf Minuten am Abend, und morgen suchst du nichts mehr.",
     "kernaussage": "Drei kurze Handgriffe jeden Abend halten den Schreibtisch dauerhaft frei.",
     "abschluss": "Stell dir heute einen Wecker auf fünf Minuten vor Feierabend und fang an.",
@@ -158,11 +189,16 @@ ist gültig; ersetze seinen Inhalt vollständig (der Pfad bei `datei` zeigt nur 
     "abschnitte": [
       { "sagt": "Fünf Minuten am Abend reichen für einen freien Schreibtisch.", "bild": "avatar", "schlagwort": "Fünf Minuten", "unterzeile": "jeden Abend vor Feierabend" },
       { "sagt": "Kennst du das: Du suchst einen Zettel und findest ihn nicht?", "bild": "clip", "motiv": "Eine Hand blättert durch einen Stapel loser Papiere auf einem Schreibtisch", "bewegung": "Papiere rutschen zur Seite, die Kamera fährt langsam heran", "schlagwort": "Wo war der Zettel?" },
-      { "sagt": "Erstens: Alles, was nicht hierher gehört, kommt in eine Kiste.", "bild": "bild", "motiv": "Eine leere Kiste aus Pappe neben einem vollen Schreibtisch", "schlagwort": "Eine Kiste", "unterzeile": "für alles, was woanders hingehört" },
-      { "sagt": "Zweitens: Lose Zettel landen in einer einzigen Ablage.", "bild": "bild", "datei": "bilder/ablage.png", "schlagwort": "Eine Ablage" },
-      { "sagt": "Das alles dauert nicht länger als fünf Minuten.", "bild": "folie", "folie": "zahl", "zeigt": "5 Minuten am Tag" },
-      { "sagt": "Drittens: Vor dir liegt nur, woran du gerade arbeitest.", "bild": "avatar", "schlagwort": "Freie Fläche" },
-      { "sagt": "Hier noch einmal alle drei Handgriffe auf einen Blick.", "bild": "folie", "folie": "stichpunkte", "zeigt": "Kiste, Ablage, freie Fläche" },
+      { "sagt": "Erstens: Fremdes in eine Kiste. Zweitens: Zettel in eine Ablage. Drittens: Fläche frei.", "bild": "bild", "motiv": "Eine leere Kiste aus Pappe neben einem vollen Schreibtisch", "schlagwort": "Drei Handgriffe",
+        "weitere": [
+          { "bild": "bild", "motiv": "Lose Zettel liegen ordentlich gestapelt in einer flachen Ablage", "bei": "Zweitens" },
+          { "bild": "bild", "motiv": "Eine fast leere Schreibtischplatte mit nur einem Notizbuch darauf", "bei": "Drittens" }
+        ] },
+      { "sagt": "So findest du morgen jeden Zettel auf den ersten Griff.", "bild": "bild", "datei": "bilder/ablage.png" },
+      { "sagt": "Das alles dauert nicht länger als fünf Minuten.", "bild": "folie", "folie": "zahl", "felder": { "zahl": "5", "einheit": "Minuten am Tag", "erklaerung": "Mehr braucht ein freier Schreibtisch nicht." } },
+      { "sagt": "Vor dir liegt dann nur noch, woran du gerade arbeitest.", "bild": "avatar", "schlagwort": "Freie Fläche",
+        "weitere": [{ "bild": "bild", "motiv": "Ein aufgeräumter Schreibtisch mit Laptop und einer Tasse Tee" }] },
+      { "sagt": "Hier noch einmal alle drei Handgriffe auf einen Blick.", "bild": "folie", "folie": "stichpunkte", "felder": { "ueberschrift": "Drei Handgriffe", "punkte": ["Fremdes in die Kiste", "Zettel in die Ablage", "Fläche frei lassen"] } },
       { "sagt": "Probier es heute Abend aus und sieh morgen den Unterschied.", "bild": "avatar", "schlagwort": "Heute Abend", "unterzeile": "fünf Minuten genügen" }
     ]
   }
@@ -211,6 +247,7 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
 .nr { width: 2.5rem; font-weight: 700; }
 .art { white-space: nowrap; color: var(--akzent); font-weight: 600; }
 .klein { display: block; color: var(--leise); font-size: .9rem; }
+.zeile { display: block; }
 #fuss { margin: 1rem 0 0; color: var(--leise); }
 .warnung { background: var(--warn-flaeche); color: var(--warn); border: 1px solid var(--warn); border-radius: .5rem; padding: .6rem 1rem; }
 @media (max-width: 600px) {
@@ -272,17 +309,35 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
     tr.appendChild(td);
     return td;
   }
+  function bilder(a) {
+    return [a].concat(Array.isArray(a.weitere) ? a.weitere.filter(ist) : []);
+  }
+  function quelle(b) {
+    var teile = [];
+    if (hat(b, 'datei')) teile.push('Datei: ' + b.datei);
+    if (hat(b, 'motiv')) teile.push('Motiv: ' + b.motiv);
+    if (b.bild === 'clip' && hat(b, 'bewegung')) teile.push('Bewegung: ' + b.bewegung);
+    return teile;
+  }
+  function folie(td, a) {
+    td.appendChild(el('strong', null, name(FOLIE, a.folie)));
+    if (!ist(a.felder)) return;
+    Object.keys(a.felder).forEach(function (k) {
+      var w = a.felder[k];
+      if (Array.isArray(w)) w = w.filter(wort).join(' · ');
+      if (wort(w)) td.appendChild(el('span', 'klein', w));
+    });
+  }
   function sichtbar(td, a) {
-    if (a.bild === 'folie') {
-      td.textContent = name(FOLIE, a.folie) + ': ' + a.zeigt;
-      return;
-    }
+    if (a.bild === 'folie') return folie(td, a);
     if (a.schlagwort) td.appendChild(el('strong', null, a.schlagwort));
     if (a.unterzeile) td.appendChild(el('span', 'klein', a.unterzeile));
-    if (hat(a, 'datei')) td.appendChild(el('span', 'klein', 'Datei: ' + a.datei));
-    if (hat(a, 'motiv')) td.appendChild(el('span', 'klein', 'Motiv: ' + a.motiv));
-    if (a.bild === 'clip' && hat(a, 'bewegung')) td.appendChild(el('span', 'klein', 'Bewegung: ' + a.bewegung));
+    quelle(a).forEach(function (t) { td.appendChild(el('span', 'klein', t)); });
     if (!td.firstChild) td.textContent = '–';
+    bilder(a).slice(1).forEach(function (b) {
+      var teile = (b.bild === 'avatar' ? ['Figur'] : []).concat(quelle(b));
+      td.appendChild(el('span', 'klein', (wort(b.bei) ? 'ab »' + b.bei + '«: ' : 'dann: ') + teile.join('; ')));
+    });
   }
 
   function zeichne(daten) {
@@ -324,12 +379,15 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
       var tr = el('tr');
       zelle(tr, 0, 'nr', i + 1);
       zelle(tr, 1, null, a.sagt);
-      zelle(tr, 2, 'art', name(BILDART, a.bild));
+      var art = zelle(tr, 2, 'art', null);
+      bilder(a).forEach(function (b) { art.appendChild(el('span', 'zeile', name(BILDART, b.bild))); });
       sichtbar(zelle(tr, 3, null, null), a);
       rumpf.appendChild(tr);
-      if (a.bild !== 'clip') return;
-      if (hat(a, 'bewegung')) clips += 1;
-      else if (/\.mp4$/i.test(a.datei)) eigene += 1;
+      bilder(a).forEach(function (b) {
+        if (b.bild !== 'clip') return;
+        if (hat(b, 'bewegung')) clips += 1;
+        else if (/\.mp4$/i.test(b.datei)) eigene += 1;
+      });
     });
     tabelle.appendChild(t);
     var dazu = eigene === 1 ? '1 eigener Clip.' : eigene + ' eigene Clips.';
@@ -361,6 +419,8 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
 - Jede Änderung mit `file-editText`, gezielt und nur im Datenblock, nie die ganze Datei neu. Ändert sich
   das Thema, passe auch Titel (beide Stellen) und Zusammenfassung an.
 - Lies die Datei vorher mit `file-readText` neu, außer du hast sie eben selbst geschrieben.
+- Steht im Block `"version": 1`, ist es die alte Form: schreib das Konzept nach dieser Anleitung neu, statt
+  es zu ändern.
 - Danach prüfen: der Block ist noch gültiges JSON und hält die Grenzen oben ein.
 
 ## Übergabe
@@ -375,6 +435,8 @@ in einem Satz. `video_auftrag_aus_konzept` nie für ein Kurzvideo-Konzept rufen,
 - [ ] Reihenfolge wie in der Vorlage: `<title>` → Datenblock → `<style>` → Inhalt → `<script>`.
 - [ ] Datenblock: gültiges JSON, `bezuege` vollständig, alle Grenzen oben eingehalten, `</script` maskiert.
 - [ ] Jedes `schlagwort` nachgezählt: höchstens 28 Zeichen; längere kürzen, bevor die Datei entsteht.
+- [ ] Wörter gezählt, je `sagt` und alle zusammen; beides passt zu den Grenzen oben.
+- [ ] Jedes `bei` steht wörtlich in seinem `sagt`.
 - [ ] Titel zweimal gleich; Zusammenfassung nennt Thema und Kernaussage.
 - [ ] Nichts Externes; Namen und `datei` nur auf Nennung des Betreibers.
 - [ ] Ein Satz an den Betreiber mit Pfad und Clip-Stellen; kein HTML im Chat, Datei nicht selbst geöffnet.

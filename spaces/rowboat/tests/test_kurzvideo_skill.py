@@ -93,9 +93,9 @@ def test_werkzeuge_gibt_es_im_fork():
 
 
 def test_laenge():
-    # 19000 war das Mass aus dem Plan der Stufe 1; der Lader selbst kennt keine Grenze. Die Probe im Chat
-    # brauchte zwei Zeilen zur Schlagwort-Laenge mehr, darum 19200. Nicht weiter anheben, sondern kuerzen.
-    assert len(_text()) <= 19200
+    # Version 2 beschreibt mehr Form (Wortlaut, weitere Bilder, Folienfelder), darum 24000 statt 19200; der Lader
+    # selbst kennt keine Grenze. Nicht weiter anheben, sondern kuerzen.
+    assert len(_text()) <= 24000
 
 
 def test_ueberschriften_in_reihenfolge():
@@ -134,12 +134,23 @@ def test_beispiel_ist_gueltig():
     objekt, satz = kv.lesen(html, kl)
     assert satz is None and objekt is not None
     assert kv.pruefen(objekt) == []
-    assert objekt["sekunden"] == 60 and len(objekt["abschnitte"]) == 8
+    assert objekt["version"] == kv.VERSION
+    assert objekt["sekunden"] == 30 and len(objekt["abschnitte"]) == 8
+    assert objekt["bauanleitung"] == "Bauanleitungen/Schnelles-Reel"
     abschnitte = objekt["abschnitte"]
     assert {a["bild"] for a in abschnitte} == set(kv.BILDER)
+    assert abschnitte[0]["bild"] == "avatar"
     assert any(a["bild"] == "bild" and "datei" in a for a in abschnitte)
     assert any(a["bild"] == "bild" and "motiv" in a for a in abschnitte)
-    assert any(a["bild"] == "clip" and "motiv" in a and "bewegung" in a for a in abschnitte)
+    bilder = [b for a in abschnitte for b in [a] + a.get("weitere", [])]
+    assert 10 <= len(bilder) <= 15
+    clips = [i for i, a in enumerate(abschnitte) for b in [a] + a.get("weitere", [])
+             if b["bild"] == "clip" and "bewegung" in b]
+    assert clips == [1] and "motiv" in abschnitte[1]
+    assert any("weitere" in a and len(a["weitere"]) == 2 and all("bei" in e for e in a["weitere"])
+               for a in abschnitte)
+    assert any("weitere" in a and not any("bei" in e for e in a["weitere"]) for a in abschnitte)
+    assert {a["folie"] for a in abschnitte if a["bild"] == "folie"} == {"zahl", "stichpunkte"}
     daten = kl._json_parse(kl._block_finden(html))
     assert f"[[{objekt['bauanleitung']}]]" in daten["bezuege"]
 
@@ -161,7 +172,7 @@ def test_vorlage_zeichnet_kopf_tabelle_und_fusszeile():
     skript = _skript()
     for teil in ("textContent", "Bauanleitung öffnen", "rowboat:notiz-oeffnen", "'knowledge/' + ", "'.md'",
                  "Nr", "Was gesagt wird", "Bildart", "Was zu sehen ist", "Figur", "Bild", "Clip", "Folie",
-                 "Datei: ", "Motiv: ", "Bewegung: ", "Keine Clip-Stellen.",
+                 "Datei: ", "Motiv: ", "Bewegung: ", "'ab »'", "'dann: '", "' · '", "Keine Clip-Stellen.",
                  "Jeder Clip wird erst nach deinem Ja mit Preis bestellt.", "Sekunden", "Zielgruppe"):
         assert teil in skript, teil
     stil = _vorlage().split("<style>", 1)[1].split("</style>", 1)[0]
@@ -201,7 +212,11 @@ def test_zahlen_im_skill_folgen_dem_pruefprogramm():
         str(kv.UNTERZEILE_MAX),
         f"{kv.MOTIV_MIN} bis {kv.MOTIV_MAX}",
         f"{kv.SAGT_MIN} bis {kv.SAGT_MAX}",
-        f"{kv.ZEIGT_MIN} bis {kv.ZEIGT_MAX}",
+        f"{kv.WORTE_MIN} bis {kv.WORTE_MAX} Wörter",
+        f"höchstens {kv.MOTIVE_MAX} Motive",
+        f"1 bis {kv.WEITERE_MAX} weiteren Bildern",
+        str(kv.BEI_MAX),
+        f"{kv.PUNKTE_MIN} bis {kv.PUNKTE_MAX} Texten zu je {kv.PUNKT_MAX}",
         str(kv.DATEI_MAX),
         f"höchstens {kv.CLIPS_MAX}",
         f"`thema`: {kv.THEMA_MIN} bis {kv.THEMA_MAX} Zeichen",
@@ -211,15 +226,23 @@ def test_zahlen_im_skill_folgen_dem_pruefprogramm():
         f"`sekunden / {_zahl(kv.ABSCHNITT_S_MIN)}`",
         f"ein Abschnitt dauert {_zahl(kv.ABSCHNITT_S_MIN)} bis {_zahl(kv.ABSCHNITT_S_MAX)} Sekunden",
         f"Ein Bild endet auf {endungen}, ein eigener Clip auf `{kv.CLIP_ENDUNG}`",
-    ] + [f"`{b}`" for b in kv.BILDER] + [f"`{f}`" for f in kv.FOLIEN]
+    ] + [f"`{b}`" for b in kv.BILDER] + [f"`{f}`" for f in kv.FOLIEN] + [
+        f"`{feld}`" for felder in kv.FOLIEN_FELDER.values() for feld in felder
+    ] + [f"`{feld}` {groesst}" for feld, groesst in kv.FELD_MAX.items()]
     for teil in erwartet:
         assert teil in text, teil
     assert f"höchstens {kv.BAUANLEITUNG_MAX} Zeichen" in _punkt("bauanleitung")
     # Die Beispiel-Spannen je Laenge folgen aus denselben Grenzen.
+    abschnitte, worte = [], []
     for s in (20, 30, 45, 60, 90):
         kleinst = max(kv.ABSCHNITTE_MIN, math.ceil(s / kv.ABSCHNITT_S_MAX))
         groesst = min(kv.ABSCHNITTE_MAX, math.floor(s / kv.ABSCHNITT_S_MIN))
-        assert f"{s} s {kleinst} bis {groesst}" in text, s
+        abschnitte.append(f"{s} s {kleinst} bis {groesst}")
+        worte.append(f"{s} s {(s * kv.WORTE_JE_10S_MIN + 5) // 10} bis {(s * kv.WORTE_JE_10S_MAX + 5) // 10}")
+    for teil in abschnitte + worte:
+        assert teil in text, teil
+    assert f"`sekunden × {_zahl(kv.WORTE_JE_10S_MIN / 10)}`" in text
+    assert f"`sekunden × {_zahl(kv.WORTE_JE_10S_MAX / 10)}`" in text
 
 
 def test_regeln_im_skill_folgen_dem_pruefprogramm():
@@ -245,6 +268,26 @@ def test_schlagwort_wird_vor_dem_abschluss_gezaehlt():
     schluss = " ".join(_abschnitt("## Vor dem Abschluss").split())
     assert f"Jedes `schlagwort` nachgezählt: höchstens {kv.SCHLAGWORT_MAX} Zeichen" in schluss
     assert "kürzen, bevor die Datei entsteht" in schluss
+
+
+def test_wortlaut_und_bildfolge_stehen_im_skill():
+    text = " ".join(_ohne_vorlage().split())
+    assert "die Werkbank ändert kein Wort" in text
+    assert "nenne mit `bei` das Wort" in text
+    assert "`auftrag`" in _punkt("datei")
+    schluss = " ".join(_abschnitt("## Vor dem Abschluss").split())
+    assert "Wörter gezählt" in schluss and "`bei`" in schluss
+
+
+def test_takt_steht_bei_der_bildart():
+    teil = " ".join(_abschnitt("## Bildart wählen").split())
+    assert ("Wechselt das Bild im Satz, nenne mit `bei` das Wort, mit dem das neue Bild beginnt. Ohne `bei` "
+            "verteilt die Werkbank die Bilder gleichmäßig über die Wörter.") in teil
+    assert "Ein Bild darf auf einem einzigen Wort stehen; spar dir das für Aufzählungen." in teil
+
+
+def test_alte_form_wird_neu_geschrieben():
+    assert "`\"version\": 1`" in _abschnitt("## Ändern")
 
 
 def test_clip_stelle_meint_bestellte_clips():
@@ -333,7 +376,8 @@ def _eigener_clip(nr: int, datei: str = "clips/eigen.mp4") -> dict:
     return {"sagt": f"Ein eigener Clip, Nummer {nr}, ohne Bestellung.", "bild": "clip", "datei": datei}
 
 
-def _zeichnen(tmp_path, faelle: dict) -> dict:
+def _seiten(tmp_path, faelle: dict) -> dict:
+    """Das Skript der Vorlage je Fall (Name -> Datenblock als Text) mit node gegen den DOM-Ersatz ausfuehren."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("node fehlt")
@@ -346,23 +390,84 @@ def _zeichnen(tmp_path, faelle: dict) -> dict:
     return json.loads(lauf.stdout.decode("utf-8"))
 
 
+def _zeichnen(tmp_path, daten: dict) -> str:
+    """Eine Seite aus dem Datenblock ``daten`` zeichnen; Ergebnis als JSON-Text (Umlaute und » unmaskiert)."""
+    seite = _seiten(tmp_path, {"seite": json.dumps(daten, ensure_ascii=False)})["seite"]
+    return json.dumps(seite, ensure_ascii=False)
+
+
+def _zeilen(seite: dict) -> list[list[dict]]:
+    """Die Zeilen der Tabelle (ohne Kopfzeile), je Zeile die vier Zellen."""
+    rumpf = next(k for k in _knoten(seite["tabelle"]) if k["tag"] == "tbody")
+    return [zeile["kinder"] for zeile in rumpf["kinder"]]
+
+
+BILDART = {"avatar": "Figur", "bild": "Bild", "clip": "Clip", "folie": "Folie"}
+FOLIE = {"titel": "Titel", "zahl": "Zahl", "zitat": "Zitat", "stichpunkte": "Stichpunkte"}
+
+
 def test_vorlage_zeichnet_das_beispiel(tmp_path):
-    seite = _zeichnen(tmp_path, {"beispiel": json.dumps(_beispiel(), ensure_ascii=False)})["beispiel"]
+    seite = json.loads(_zeichnen(tmp_path, _beispiel()))
     kopf = _texte(seite["kopf"])
     assert "Thema: Den Schreibtisch mit fünf Minuten am Tag frei halten" in kopf
-    assert "Länge: 60 Sekunden" in kopf and "Bauanleitung öffnen" in kopf
+    assert "Länge: 30 Sekunden" in kopf and "Bauanleitung öffnen" in kopf
     assert _tags(seite["tabelle"]).count("tr") == 9 and "warnung" not in json.dumps(seite)
     assert seite["fuss"] == "1 Clip-Stelle. Jeder Clip wird erst nach deinem Ja mit Preis bestellt."
+
+
+def test_vorlage_zeichnet_weitere_bilder(tmp_path):
+    ausgabe = _zeichnen(tmp_path, _beispiel())
+    assert "ab \u00bb" in ausgabe and "dann: " in ausgabe
+    abschnitte = _beispiel()["kurzvideo"]["abschnitte"]
+    zeilen = _zeilen(json.loads(ausgabe))
+    assert len(zeilen) == len(abschnitte)
+    for a, zeile in zip(abschnitte, zeilen):
+        weitere = a.get("weitere", [])
+        assert _texte(zeile[2]) == [BILDART[b["bild"]] for b in [a] + weitere]
+        sichtbar = _texte(zeile[3])
+        for e in weitere:
+            anfang = f"ab \u00bb{e['bei']}\u00ab: " if "bei" in e else "dann: "
+            zeile_e = [t for t in sichtbar if t.startswith(anfang)]
+            assert len(zeile_e) == 1, (a["sagt"], anfang)
+            for k, vorn in (("datei", "Datei: "), ("motiv", "Motiv: "), ("bewegung", "Bewegung: ")):
+                if k in e:
+                    assert vorn + e[k] in zeile_e[0]
+            if e["bild"] == "avatar":
+                assert "Figur" in zeile_e[0]
+
+
+def test_vorlage_zeichnet_folien_mit_feldern(tmp_path):
+    abschnitte = _beispiel()["kurzvideo"]["abschnitte"]
+    zeilen = _zeilen(json.loads(_zeichnen(tmp_path, _beispiel())))
+    folien = [(a, z) for a, z in zip(abschnitte, zeilen) if a["bild"] == "folie"]
+    assert folien
+    for a, zeile in folien:
+        sichtbar = _texte(zeile[3])
+        assert FOLIE[a["folie"]] in sichtbar
+        for k, w in a["felder"].items():
+            assert (" \u00b7 ".join(w) if k == "punkte" else w) in sichtbar, k
+
+
+def test_fusszeile_zaehlt_clips_in_weitere(tmp_path):
+    daten = _beispiel()
+    daten["kurzvideo"]["abschnitte"][0]["weitere"] = [
+        {"bild": "clip", "motiv": "Ein Glas Wasser auf einem Tisch", "bewegung": "Wasser schwappt, Kamera ruhig"}]
+    assert "2 Clip-Stellen." in _zeichnen(tmp_path, daten)
 
 
 def test_vorlage_laesst_fehlende_kopfangaben_weg(tmp_path):
     def falsche_typen(v):
         v.update(thema=3, sekunden="60", zielgruppe=5, bauanleitung=7, hook=None, kernaussage=[], abschluss={})
 
-    seiten = _zeichnen(tmp_path, {
+    def falsche_bilder(v):
+        v["abschnitte"][0]["weitere"] = "x"
+        v["abschnitte"][4]["felder"] = None
+
+    seiten = _seiten(tmp_path, {
         "leer": json.dumps({"art": "konzept", "bezuege": [], "kurzvideo": {}}),
         "falsche_typen": _mit(falsche_typen),
         "abschnitte_text": _mit(lambda v: v.update(abschnitte="x")),
+        "falsche_bilder": _mit(falsche_bilder),
     })
     for name, seite in seiten.items():
         alles = json.dumps(seite, ensure_ascii=False)
@@ -410,7 +515,7 @@ def test_fusszeile_zaehlt_eigene_clips_extra(tmp_path):
     faelle = {name: _mit(aendern) for name, (aendern, _) in erwartet.items()}
     for name, block in faelle.items():
         assert kv.pruefen(json.loads(block)["kurzvideo"]) == [], name
-    seiten = _zeichnen(tmp_path, faelle)
+    seiten = _seiten(tmp_path, faelle)
     for name, (_, fuss) in erwartet.items():
         assert seiten[name]["fuss"] == fuss, name
 
