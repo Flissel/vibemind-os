@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import server, werkbank
+from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.sync import _db
 from spaces.marketing.tests.test_migration_115 import HILFEN_SQL, _a, _werk
 from spaces.marketing.tests.test_migration_118 import _OHNE_PG, pg  # noqa: F401 (Fixture)
@@ -203,6 +204,34 @@ def test_unbekannte_antwort_ist_kein_erfolg(db, c, weg, body):
     for erg in (None, {}, {"ok": False, "grund": "neu", "szenen": []}):
         _antwort(db, erg)
         assert _chat(c, weg, body).status_code == 503
+
+
+# ─── Reel (Kurzform, 119): Wünsche nur über das Konzept ─────────────────
+
+
+def test_reel_wunsch_aus_dem_chat_gesperrt_ton_erlaubt(db, c):
+    db.antworten = [FIRMA_OK, [{**KOPF_OK[0], "form": "kurz"}]]
+    r = _chat(c, "wuensche", WUNSCH)
+    assert r.status_code == 409 and r.json()["detail"] == REEL_SATZ and _geschrieben(db) == []
+    db.antworten = [FIRMA_OK, [{**KOPF_OK[0], "form": "kurz"}], GESENDET_NEIN, [{"e": {"ok": True, "szenen": []}}]]
+    assert _chat(c, "ton", {"szenen": [3]}).status_code == 200
+
+
+def test_reel_wunsch_sperre_ohne_weitere_abfrage_und_fremde_firma_zuerst(db, c):
+    """Die Sperre liest nur den Kopf (keine Abfrage nach dem Gesendet-Stand); eine fremde Firma bleibt 404."""
+    db.antworten = [FIRMA_OK, [{**KOPF_OK[0], "form": "kurz"}]]
+    assert _chat(c, "wuensche", WUNSCH).status_code == 409 and len(db.sql) == 2
+    db.sql.clear()
+    db.antworten = [FIRMA_OK, [{**KOPF_OK[0], "form": "kurz", "mandant": "firma-b"}]]
+    r = _chat(c, "wuensche", WUNSCH)
+    assert r.status_code == 404 and r.json()["detail"] == "Unbekannter Auftrag" and REEL_SATZ not in r.text
+
+
+@pytest.mark.parametrize("form", [None, "lang"])
+def test_lange_form_wunsch_aus_dem_chat_unveraendert(db, c, form):
+    _antwort(db, {"ok": True, "szenen": []})
+    db.antworten[1] = [{**KOPF_OK[0], "form": form}]
+    assert _chat(c, "wuensche", WUNSCH).status_code == 200 and len(db.sql) == 4 and len(_geschrieben(db)) == 1
 
 
 # ─── Vorgemerktes lesen, Ja ─────────────────────────────────────────────

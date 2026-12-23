@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import medien_mandant, medienablage, server, video, werkbank
+from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.sync import _db
 from spaces.marketing.tests.test_bilder_api import FalschePsql
 from spaces.marketing.tests.test_pult_api import FalscheDB
@@ -1730,3 +1731,118 @@ def test_stimme_aendern_spricht_nichts(db, c, stimmen):
     aufrufe = [s for s in db.sql if s.startswith("SELECT marketing.video_")]
     assert [s.split("(")[0] for s in aufrufe] == ["SELECT marketing.video_szene_stimme_setzen",
                                                   "SELECT marketing.video_werk_stimme_setzen"]
+
+
+# ─── Reel (Kurzform, 119): nur über das Konzept ändern (Sperren an Pult und Chat) ─────────────────────────────────
+
+KOPF_REEL = {**KOPF_OK, "form": "kurz"}
+VZ_REEL = {**VZ, "form": "kurz"}
+GESPERRT = [("post", f"{PW}/{AID}/szene/2/wunsch", {"wunsch": "x"}),
+            ("post", f"{PW}/{AID}/gliederung/wunsch", {"wunsch": "x"}),
+            ("post", f"{PW}/{AID}/szene/2/wunsch-entwurf", {"text": "x"}),
+            ("post", f"{PW}/{AID}/verbessern", {}), ("post", f"{PW}/{AID}/ganz-neu", {"wunsch": "x"}),
+            ("post", f"{PW}/{AID}/szene/2/text", {"text": "x", "fassung": 1}),
+            ("post", f"{PW}/{AID}/szene/2/oeffnen", {"wunsch": "anders"})]
+
+
+@pytest.mark.parametrize("methode, pfad, extra", GESPERRT)
+def test_reel_gesperrt_ohne_schreiben(db, c, methode, pfad, extra):
+    db.antworten = [[KOPF_REEL]]
+    r = getattr(c, methode)(pfad, json={"mandant": KOPF_OK["mandant"], "von": "seite", **extra}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == REEL_SATZ and len(db.sql) == 1
+
+
+def test_reel_urteil_nochmal_und_wunsch_am_vorschlag_gesperrt(db, c):
+    body = {"mandant": VZ["mandant"], "von": "seite"}
+    for extra in ({"urteil": "nochmal"}, {"urteil": "nochmal", "wunsch": "mehr Tempo"}):
+        db.sql.clear()
+        db.antworten = [[VZ_REEL]]
+        r = c.post(f"{PW}/v/{KENNUNG}/urteil", json={**body, **extra}, headers=P)
+        assert r.status_code == 409 and r.json()["detail"] == REEL_SATZ and len(db.sql) == 1, extra
+    db.sql.clear()
+    db.antworten = [[VZ_REEL]]
+    r = c.post(f"{PW}/v/{KENNUNG}/wunsch", json={**body, "wunsch": "mehr Tempo"}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == REEL_SATZ and len(db.sql) == 1
+    db.sql.clear()                                                            # passt geht durch
+    db.antworten = [[VZ_REEL], [{"e": {"ok": True, "stand": "text_ok"}}]]
+    r = c.post(f"{PW}/v/{KENNUNG}/urteil", json={**body, "urteil": "passt"}, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True, "stand": "text_ok"}
+    assert len(db.sql) == 2 and "SELECT marketing.video_entscheiden(" in db.sql[1] and "'passt'" in db.sql[1]
+
+
+def test_reel_sperre_fremde_firma_404_zuerst(db, c):
+    db.antworten = [[KOPF_REEL]]
+    r = c.post(f"{PW}/{AID}/verbessern", json={"mandant": "beispielfirma", "von": "seite"}, headers=P)
+    assert r.status_code == 404 and REEL_SATZ not in r.text
+
+
+@pytest.mark.parametrize("methode, pfad, extra", GESPERRT)
+def test_reel_sperre_nach_schluessel_kennung_und_firma(db, c, methode, pfad, extra):
+    """Reihenfolge wie bisher: Schlüssel (401), Kennung (404 ohne SQL), Firma (404 mit nur der Kopfabfrage); erst
+    danach die Sperre. Die 404 einer fremden Firma verrät nicht, dass es ein Reel ist."""
+    body = {"mandant": KOPF_OK["mandant"], "von": "seite", **extra}
+    assert getattr(c, methode)(pfad, json=body).status_code == 401 and db.sql == []
+    kaputt = pfad.replace(AID, "kein-auftrag")
+    assert getattr(c, methode)(kaputt, json=body, headers=P).status_code == 404 and db.sql == []
+    db.antworten = [[KOPF_REEL]]
+    r = getattr(c, methode)(pfad, json={**body, "mandant": "beispielfirma"}, headers=P)
+    assert r.status_code == 404 and r.json() == {"detail": "Unbekannter Auftrag"} and len(db.sql) == 1
+
+
+def test_reel_sperre_am_vorschlag_fremde_firma_404_zuerst(db, c):
+    body = {"mandant": "beispielfirma", "von": "seite"}
+    for pfad, extra in (("urteil", {"urteil": "nochmal"}), ("wunsch", {"wunsch": "mehr Tempo"})):
+        db.sql.clear()
+        db.antworten = [[VZ_REEL]]
+        r = c.post(f"{PW}/v/{KENNUNG}/{pfad}", json={**body, **extra}, headers=P)
+        assert r.status_code == 404 and r.json() == {"detail": "Unbekannter Vorschlag"} and len(db.sql) == 1, pfad
+
+
+OK = [{"ok": True}]
+ERLAUBT = [
+    ("szene/2/ton-neu", {}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_ton_neu("),
+    ("szene/2/oeffnen", {}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_oeffnen("),
+    ("szene/2/oeffnen", {"wunsch": "   "}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_oeffnen("),
+    ("vorgemerkt/anwenden", {"marke": "m"}, [[KOPF_REEL], GESENDET_NEIN, [{"e": {"ok": True, "szenen": 1}}]],
+     "video_vorgemerkt_anwenden("),
+    ("an-sales", {"fassung": 1}, [[KOPF_REEL], GESENDET_NEIN, OK, [{"n": 1}]], "video_an_sales("),
+    ("szene/2/nochmal-versuchen", {}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_nochmal("),
+    ("video/neu-bauen", {}, [[KOPF_REEL], GESENDET_NEIN, OK], "video_neu_bauen("),
+    ("stimme", {"name": None}, [[KOPF_REEL], GESENDET_NEIN, OK], "video_werk_stimme_setzen("),
+    ("szene/2/stimme", {"name": None}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_stimme_setzen("),
+]
+
+
+@pytest.mark.parametrize("pfad, extra, antworten, funktion", ERLAUBT)
+def test_reel_erlaubte_wege_schreiben(db, c, pfad, extra, antworten, funktion):
+    db.antworten = list(antworten)
+    r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, **extra}, headers=P)
+    assert r.status_code == 200, r.text
+    assert any(s.startswith(f"SELECT marketing.{funktion}") for s in db.sql)
+
+
+@pytest.mark.parametrize("methode, pfad, extra", GESPERRT)
+def test_lange_form_auf_den_gesperrten_wegen_unveraendert(db, c, methode, pfad, extra):
+    """Lange Form ('lang', NULL ohne 119, oder gar kein Feld): dieselbe Antwort, dasselbe SQL, gleich viele Abfragen."""
+    folge = [[{"id": SID}], GESENDET_NEIN, OK, [{"e": {"ok": True, "szenen": 1}}]]
+    gesehen = []
+    for kopf in (KOPF_OK, {**KOPF_OK, "form": None}, {**KOPF_OK, "form": "lang"}):
+        db.sql.clear()
+        db.antworten = [[kopf], *folge]
+        r = getattr(c, methode)(pfad, json={"mandant": KOPF_OK["mandant"], "von": "seite", **extra}, headers=P)
+        assert REEL_SATZ not in r.text and len(db.sql) > 1
+        assert any(s.startswith("SELECT marketing.video_") for s in db.sql), pfad
+        gesehen.append((r.status_code, r.json(), list(db.sql)))
+    assert gesehen[0] == gesehen[1] == gesehen[2]
+
+
+@pytest.mark.parametrize("pfad, extra", [("urteil", {"urteil": "nochmal", "wunsch": "w"}), ("wunsch", {"wunsch": "w"})])
+def test_lange_form_am_vorschlag_unveraendert(db, c, pfad, extra):
+    gesehen = []
+    for vz in (VZ, {**VZ, "form": None}, {**VZ, "form": "lang"}):
+        db.sql.clear()
+        db.antworten = [[vz], OK, [{"e": {"ok": True, "stand": "text_ok"}}]]
+        r = c.post(f"{PW}/v/{KENNUNG}/{pfad}", json={"mandant": VZ["mandant"], "von": "seite", **extra}, headers=P)
+        assert r.status_code == 200 and REEL_SATZ not in r.text
+        gesehen.append((r.json(), list(db.sql)))
+    assert gesehen[0] == gesehen[1] == gesehen[2]

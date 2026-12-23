@@ -31,7 +31,7 @@ from spaces.marketing.claw import ton_dienst                # Aussprache: Grenze
 from spaces.marketing.claw.video_slides import HOCH_VORLAGEN, VORLAGEN   # Slide-Vorlagen (Spec 5.4), eine Quelle
 from spaces.marketing.claw.werkbank_grenzen import BELEG_AUSSAGE_MAX, BELEG_QUELLE_MAX, BELEGE_MAX  # eine Quelle (N4)
 from spaces.marketing.claw.werkbank_grenzen import (KURZ_ABSCHNITTE_MAX, KURZ_ABSCHNITTE_MIN, KURZ_SCHRITTE_MAX,
-                                                    KURZ_SCHRITTE_MIN, KURZ_SZENEN_MAX, KURZ_SZENEN_MIN)
+                                                    KURZ_SCHRITTE_MIN, KURZ_SZENEN_MAX, KURZ_SZENEN_MIN, REEL_SATZ)
 
 log = logging.getLogger(__name__)
 arbeiter_router = APIRouter(prefix="/api/werkbank/arbeiter")
@@ -1164,6 +1164,14 @@ def _vorschlag(kennung: str, mandant: str | None) -> dict:
     return z
 
 
+def _reel_gesperrt(zeile: dict) -> None:
+    """Ein Reel (form 'kurz', 119) entsteht in einem Stück aus dem Konzept: Szenen, Text und Gliederung ändert der
+    Betreiber dort und gibt es neu an die Werkbank. Liest nur den schon gelesenen Kopf (keine Abfrage); ohne 119 ist
+    form NULL und nichts gesperrt. Steht direkt nach der Mandantenprüfung, vor jedem weiteren Lesen oder Schreiben."""
+    if zeile.get("form") == "kurz":
+        raise HTTPException(409, REEL_SATZ)
+
+
 def _kopf(payload: dict) -> str:
     """Mandant aus dem Body (nur zum Vergleich mit der Auftragszeile); `von` muss gesetzt sein."""
     _text(payload.get("von"), "von", 60)
@@ -1319,7 +1327,7 @@ def pult_wunsch(kennung: str, payload: dict = Body(...), x_pult_key: str | None 
     # Schluessel oder ist er kein Text, bleibt es bei 422 wie zuvor
     roh = payload.get("wunsch")
     wunsch = _text(roh, "wunsch", WUNSCH_MAX, pflicht=not isinstance(roh, str)) or ""
-    _vorschlag(kennung, mandant)
+    _reel_gesperrt(_vorschlag(kennung, mandant))
     zeile = _schreiben(lambda: f"SELECT marketing.video_wunsch_setzen({lit(kennung)}, {lit(wunsch)}) AS ok")
     return {"ok": _bool(zeile)}
 
@@ -1330,7 +1338,9 @@ def pult_urteil(kennung: str, payload: dict = Body(...), x_pult_key: str | None 
     mandant = _kopf(payload)
     urteil = _auswahl(payload.get("urteil"), ("passt", "nochmal"), "urteil")
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX, pflicht=False)
-    _vorschlag(kennung, mandant)
+    vorschlag = _vorschlag(kennung, mandant)
+    if urteil == "nochmal":                     # ein Reel neu schreiben geht nur ueber das Konzept; passt geht durch
+        _reel_gesperrt(vorschlag)
     if wunsch:                                  # ein mitgegebener Wunsch gilt schon fuer dieses Urteil
         _schreiben(lambda: f"SELECT marketing.video_wunsch_setzen({lit(kennung)}, {lit(wunsch)}) AS ok")
     zeile = _schreiben(lambda:
@@ -1362,7 +1372,7 @@ def pult_szene_wunsch(aid: str, nr: int, payload: dict = Body(...), x_pult_key: 
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX)
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     sid = _szene_id(a, nr)
     zeile = _schreiben(lambda: f"SELECT marketing.video_szene_wunsch({lit(sid)}::uuid, {lit(wunsch)}) AS ok")
     if not _bool(zeile):
@@ -1377,7 +1387,7 @@ def pult_gliederung_wunsch(aid: str, payload: dict = Body(...), x_pult_key: str 
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX)
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     zeile = _schreiben(lambda: f"SELECT marketing.video_gliederung_wunsch({lit(a)}::uuid, {lit(wunsch)}) AS ok")
     if not _bool(zeile):
         raise HTTPException(409, "Die Gliederung nimmt gerade keinen Wunsch an")
@@ -1404,7 +1414,9 @@ def pult_oeffnen(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str |
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX, pflicht=False)
-    _pult_werk(a, mandant)
+    kopf = _pult_werk(a, mandant)
+    if wunsch:                              # mit Wunsch neu schreiben ist beim Reel gesperrt, ohne nur ein neuer Clip
+        _reel_gesperrt(kopf)
     sid = _szene_id(a, nr)
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
@@ -1476,7 +1488,7 @@ def pult_text_selbst(aid: str, nr: int, payload: dict = Body(...), x_pult_key: s
     mandant = _kopf(payload)
     text = _text(payload.get("text"), "text", SPRECHTEXT_MAX)
     fassung = _ganz(payload.get("fassung"), "fassung", 0, 100000)
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     sid = _szene_id(a, nr)
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
@@ -1531,7 +1543,7 @@ def pult_wunsch_entwurf(aid: str, nr: int, payload: dict = Body(...), x_pult_key
     mandant = _kopf(payload)
     roh = payload.get("text")
     text = _text(roh, "text", WUNSCH_MAX, pflicht=not isinstance(roh, str)) or ""
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     sid = _szene_id(a, nr)
     zeile = _schreiben(lambda: f"SELECT marketing.video_szene_wunsch_entwurf({lit(sid)}::uuid, {lit(text)}) AS ok")
     if not _bool(zeile):
@@ -1576,7 +1588,7 @@ def pult_verbessern(aid: str, payload: dict = Body(...), x_pult_key: str | None 
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     erwartet = _erwartet(payload.get("erwartet"))
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
     # als JSON behaelt erwartet auf dem Weg zu psql seine Zeilenenden
@@ -1602,7 +1614,7 @@ def pult_ganz_neu(aid: str, payload: dict = Body(...), x_pult_key: str | None = 
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX)
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
     zeile = _schreiben(lambda: f"SELECT marketing.video_ganz_neu({lit(a)}::uuid, {lit(wunsch)}) AS ok")
@@ -1667,9 +1679,11 @@ def zeilen_lf(wert: object) -> object:
     return wert.replace("\r\n", "\n").replace("\r", "\n") if isinstance(wert, str) else wert
 
 
-def _vormerken(aid: str, mandant: str, aufruf: Callable[[], str]) -> dict:
-    """Eine Funktion aus 118 rufen; ihre Ablehnung (grund) wird zum Satz."""
-    _pult_werk(aid, mandant)
+def _vormerken(aid: str, mandant: str, aufruf: Callable[[], str], reel_gesperrt: bool = False) -> dict:
+    """Eine Funktion aus 118 rufen; ihre Ablehnung (grund) wird zum Satz. reel_gesperrt: beim Reel 409 (Wuensche)."""
+    kopf = _pult_werk(aid, mandant)
+    if reel_gesperrt:
+        _reel_gesperrt(kopf)
     if _gesendet(aid):
         raise HTTPException(409, GESENDET_SATZ)
     erg = _schreiben(lambda: f"SELECT {aufruf()} AS e").get("e")
@@ -1697,7 +1711,7 @@ def wuensche_eintragen(aid: str, mandant: str, szenen: object, wunsch: object, e
     if bisher is not None and not isinstance(bisher, str):
         raise HTTPException(422, "bisher muss Text sein")
     return _vormerken(aid, mandant, lambda: f"marketing.video_wuensche_eintragen({lit(aid)}::uuid, {nrs}, {lit(neu)}, "
-                                            f"{lit(weg)}, {lit(bisher)})")
+                                            f"{lit(weg)}, {lit(bisher)})", reel_gesperrt=True)
 
 
 def ton_vormerken(aid: str, mandant: str, szenen: object, an: bool) -> dict:
