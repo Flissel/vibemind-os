@@ -42,8 +42,7 @@ class TastenWaechter:
         self._unten = True
         self._esc_unten = True
         self._seit: float | None = None             # Beginn der laufenden Aufnahme
-        self._esc_beginn: float | None = None       # Beginn des laufenden Esc-Drucks
-        self._esc_davor: float | None = None        # Beginn des ersten Drucks eines möglichen Paars
+        self._esc_davor: float | None = None        # erster Druck eines möglichen Paars
 
     def takt(self) -> None:
         jetzt = self._uhr()
@@ -52,22 +51,20 @@ class TastenWaechter:
 
     def _esc(self, jetzt: float) -> None:
         vorher, self._esc_unten = self._esc_unten, self._gedrueckt(_ESC)
-        if self._esc_unten and not vorher:
-            self._esc_beginn = jetzt
-        elif not self._esc_unten and self._esc_beginn is not None:
-            # Gezählt wird beim Loslassen, gemessen von Druck zu Druck.
-            beginn, self._esc_beginn = self._esc_beginn, None
-            davor, self._esc_davor = self._esc_davor, beginn
-            if davor is not None and beginn - davor <= ESC_FENSTER_S:
-                self._esc_davor = None
-                self._rufe(self._auf_stopp)
+        if vorher or not self._esc_unten:
+            return
+        davor, self._esc_davor = self._esc_davor, jetzt
+        if davor is not None and jetzt - davor <= ESC_FENSTER_S:
+            self._esc_davor = None
+            self._rufe(self._auf_stopp)
 
     def _halten(self, jetzt: float) -> None:
         vorher, self._unten = self._unten, self._gedrueckt(self._code)
         if self._unten and not vorher:
-            self._seit = jetzt
-            if not self._rufe(self._auf_druck):
-                self._seit = None       # es läuft keine Aufnahme, also gibt es auch nichts loszulassen
+            # Scheitert der Aufruf, läuft keine Aufnahme, also gibt es auch nichts loszulassen. Gezählt wird erst
+            # ab seinem Ende: Öffnet das Mikrofon langsam, würde sonst aus einem Antippen eine Aufnahme.
+            if self._rufe(self._auf_druck):
+                jetzt = self._seit = self._uhr()
         if self._seit is None:
             return
         dauer = jetzt - self._seit

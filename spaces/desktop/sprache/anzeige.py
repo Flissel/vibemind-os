@@ -6,7 +6,7 @@ Desktop-Space beim Auflisten (``blick.py``), und unter einem Punkt findet Window
 diese Eigenschaften nicht, bleibt es unsichtbar: Lieber keine Anzeige als ein Klick des Ausführers daneben.
 
 Ungetestet: das echte Fenster, also ``laufen`` und ``_user32``. Die Tests öffnen kein Fenster; sie prüfen den
-Text, wie lange er steht, und die Stile an einem nachgebauten ``user32``.
+Text, wie lange er steht, und die Reihenfolge am Fenster mit nachgebautem tkinter und ``user32``.
 """
 from __future__ import annotations
 
@@ -15,11 +15,12 @@ import math
 import queue
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 LOG = logging.getLogger("desktop.sprache.anzeige")
 
 HOECHSTENS_ZEICHEN = 1200
+HOECHSTENS_ZEILEN = 20
 VERSCHWINDET_S = 20.0
 _TAKT_MS = 100
 
@@ -28,6 +29,7 @@ _VORLAGEN = {
     "hoert": "Ich höre zu …",
     "erkennt": "Ich erkenne …",
     "verstanden": "Verstanden: „{}“\nAbbrechen: zweimal Esc",
+    "wartet": "{}",
     "laeuft": "Läuft: {}",
     "bericht": "{}",
     "hinweis": "{}",
@@ -51,10 +53,17 @@ class Meldung:
 
 
 def fenstertext(m: Meldung) -> str:
-    """Höchstens ``HOECHSTENS_ZEICHEN``. Gekürzt wird der Text darin, nie die Zeile zum Abbrechen."""
-    vorlage = _VORLAGEN[m.art]
+    """Höchstens ``HOECHSTENS_ZEICHEN`` und ``HOECHSTENS_ZEILEN``. Gekürzt wird der Text darin, nie die Zeile
+    zum Abbrechen."""
+    vorlage, text = _VORLAGEN[m.art], m.text
+    zeilen = text.split("\n")
+    platz = HOECHSTENS_ZEILEN - vorlage.count("\n")
+    if len(zeilen) > platz:
+        text = "\n".join(zeilen[:platz]) + " …"
     platz = HOECHSTENS_ZEICHEN - len(vorlage.format(""))
-    return vorlage.format(m.text if len(m.text) <= platz else m.text[:platz - 1] + "…")
+    if len(text) > platz:
+        text = text[:platz - 1] + "…"
+    return vorlage.format(text)
 
 
 class StilleAnzeige:
@@ -97,48 +106,85 @@ class FensterAnzeige:
         import tkinter      # erst hier: Ohne Mikrofon läuft der Dienst ohne Fenster
 
         user32 = _user32()
-        wurzel = tkinter.Tk()
-        wurzel.withdraw()
-        # Alles, was tkinter selbst am Fenster ändert, vor unseren Stilen: Es baut das Hauptfenster dabei neu.
-        wurzel.overrideredirect(True)
-        wurzel.attributes("-topmost", True)
-        wurzel.attributes("-alpha", 0.0)
-        wurzel.geometry("-24-72")       # Abstand vom rechten und vom unteren Rand, über der Taskleiste
-        feld = tkinter.Label(wurzel, font=("Segoe UI", 11), fg="white", bg="#202020", padx=14, pady=10,
-                             justify="left", wraplength=440)
-        feld.pack()
-        gezeigt = ""
-
-        def takt() -> None:
-            nonlocal gezeigt
-            text = self._schritt(time.monotonic())
-            if text is None:
-                wurzel.quit()
-                return
-            wurzel.after(_TAKT_MS, takt)        # vor dem Zeichnen: Ein Fehler dort beendet die Anzeige nicht
-            if text == gezeigt:
-                return
-            gezeigt = text
-            if not text:
-                wurzel.withdraw()
-                return
-            feld.configure(text=text)
-            wurzel.update_idletasks()
-            _unberuehrbar(user32, wurzel.winfo_id())
-            wurzel.deiconify()
-            wurzel.update_idletasks()
-            # Beim ersten Mal kann das Hauptfenster gerade erst entstanden sein; bis hier war es ganz durchsichtig.
-            if _unberuehrbar(user32, wurzel.winfo_id()):
-                wurzel.attributes("-alpha", 0.94)
-            else:
-                wurzel.withdraw()
-                LOG.warning("Anzeige bleibt aus: Das Fenster ließe sich nicht durchklicken")
-
-        wurzel.after(0, takt)
+        wurzel = _anlegen(tkinter.Tk, user32)
         try:
-            wurzel.mainloop()
+            feld = tkinter.Label(wurzel, font=("Segoe UI", 11), fg="white", bg="#202020", padx=14, pady=10,
+                                 justify="left", wraplength=440)
+            feld.pack()
+            self._schleife(wurzel, _Fenster(wurzel, feld, user32))
         finally:
             wurzel.destroy()
+
+    def _schleife(self, wurzel: Any, fenster: _Fenster) -> None:
+        def takt() -> None:
+            wurzel.after(_TAKT_MS, takt)        # zuerst: Ein Fehler darunter beendet die Anzeige nicht
+            try:
+                text = self._schritt(time.monotonic())
+                if text is None:
+                    wurzel.quit()
+                else:
+                    fenster.zeige(text)
+            except Exception as fehler:
+                LOG.warning("Anzeige gescheitert (%s)", type(fehler).__name__)
+
+        wurzel.after(0, takt)
+        wurzel.mainloop()
+
+
+def _anlegen(bauen: Callable[[], Any], user32: Any) -> Any:
+    """Das Fenster einmal ganz durchsichtig entstehen lassen und wieder verbergen.
+
+    Windows kennt das äußere Fenster erst, wenn tkinter es zum ersten Mal zeigt, und das erste Fenster eines
+    Programms kann dabei den Fokus bekommen. Darum geschieht das hier beim Start und nicht bei der ersten Meldung,
+    mitten in der Arbeit des Betreibers oder des Ausführers.
+    """
+    vorn = user32.GetForegroundWindow()
+    wurzel = bauen()
+    # Was tkinter selbst am Fenster ändert, vor unseren Stilen: Es baut das äußere Fenster dabei neu.
+    wurzel.attributes("-alpha", 0.0)
+    wurzel.overrideredirect(True)
+    wurzel.attributes("-topmost", True)
+    wurzel.geometry("-24-72")       # Abstand vom rechten und vom unteren Rand, über der Taskleiste
+    wurzel.update_idletasks()
+    _unberuehrbar(user32, wurzel.winfo_id())        # das Ergebnis prüft jedes Zeigen selbst
+    # Vor dem Verbergen: Danach wären wir nicht mehr vorn, und Windows ließe uns niemanden mehr nach vorn holen.
+    if vorn and user32.GetForegroundWindow() != vorn:
+        user32.SetForegroundWindow(vorn)
+    wurzel.withdraw()
+    return wurzel
+
+
+class _Fenster:
+    """Zeigt und verbirgt das angelegte Fenster, und zeigt es nie ohne bestätigte Stile."""
+
+    def __init__(self, wurzel: Any, feld: Any, user32: Any) -> None:
+        self._wurzel = wurzel
+        self._feld = feld
+        self._user32 = user32
+        self._gezeigt = ""
+        self._gewarnt = False
+
+    def zeige(self, text: str) -> None:
+        if text == self._gezeigt:
+            return
+        self._gezeigt = text
+        if not text or not self._sicher():
+            self._wurzel.withdraw()
+            return
+        self._feld.configure(text=text)
+        self._wurzel.update_idletasks()     # neue Größe, bevor es zu sehen ist
+        self._wurzel.deiconify()
+        self._wurzel.attributes("-alpha", 0.94)
+        if not self._sicher():              # falls tkinter beim Zeigen die Stile neu geschrieben hat
+            self._wurzel.withdraw()
+
+    def _sicher(self) -> bool:
+        if _unberuehrbar(self._user32, self._wurzel.winfo_id()):
+            return True
+        if not self._gewarnt:
+            self._gewarnt = True
+            LOG.warning("Anzeige bleibt aus: Das Fenster ließe sich nicht durchklicken")
+        return False
 
 
 def _user32() -> Any:
@@ -153,6 +199,10 @@ def _user32() -> Any:
     user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
     user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
     user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
     return user32
 
 

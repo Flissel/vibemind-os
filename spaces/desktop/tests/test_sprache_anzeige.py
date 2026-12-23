@@ -19,6 +19,7 @@ SATZ = "Öffne den Editor"
     ("erkennt", "", "Ich erkenne …"),
     ("verstanden", SATZ, "Verstanden: „Öffne den Editor“\nAbbrechen: zweimal Esc"),
     ("verstanden", "Tippe {0} und {x}", "Verstanden: „Tippe {0} und {x}“\nAbbrechen: zweimal Esc"),
+    ("wartet", "Wartet auf Platz 2: Öffne den Editor", "Wartet auf Platz 2: Öffne den Editor"),
     ("laeuft", SATZ, "Läuft: Öffne den Editor"),
     ("bericht", "Erledigt.\nDauer 4 s", "Erledigt.\nDauer 4 s"),
     ("hinweis", "Zu kurz gehalten.", "Zu kurz gehalten."),
@@ -28,7 +29,7 @@ def test_fenstertext(art, text, erwartet):
     assert fenstertext(Meldung(art, text)) == erwartet
 
 
-@pytest.mark.parametrize("art", ["verstanden", "laeuft", "bericht", "hinweis", "fehler"])
+@pytest.mark.parametrize("art", ["verstanden", "wartet", "laeuft", "bericht", "hinweis", "fehler"])
 def test_hoechstens_1200_zeichen(art):
     lang = fenstertext(Meldung(art, "a" * 5000))
     assert len(lang) == 1200 and "a…" in lang
@@ -38,6 +39,14 @@ def test_hoechstens_1200_zeichen(art):
 
 def test_beim_kuerzen_bleibt_der_weg_zum_abbrechen_stehen():
     assert fenstertext(Meldung("verstanden", "a" * 5000)).endswith("a…“\nAbbrechen: zweimal Esc")
+
+
+@pytest.mark.parametrize("art, ende", [("bericht", "Zeile …"), ("verstanden", "Zeile …“\nAbbrechen: zweimal Esc")])
+def test_hoechstens_20_zeilen(art, ende):
+    lang = fenstertext(Meldung(art, "\n".join(["Zeile"] * 50)))
+    assert lang.count("\n") == 19 and lang.endswith(ende)
+    genau = 20 - fenstertext(Meldung(art, "")).count("\n")
+    assert "…" not in fenstertext(Meldung(art, "\n".join(["Zeile"] * genau)))
 
 
 def test_unbekannte_art_wird_abgelehnt():
@@ -80,7 +89,7 @@ def test_verschwindet_nach_20_sekunden(art):
     assert a._schritt(25.0) == ""
 
 
-@pytest.mark.parametrize("art", ["hoert", "erkennt", "verstanden", "laeuft"])
+@pytest.mark.parametrize("art", ["hoert", "erkennt", "verstanden", "wartet", "laeuft"])
 def test_bleibt_stehen_bis_zur_naechsten_meldung(art):
     a = FensterAnzeige()
     a.zeige(Meldung("hinweis", "Satz."))
@@ -98,17 +107,23 @@ def test_schliessen_beendet_auch_mit_offenen_meldungen():
     assert a._schritt(0.0) is None
 
 
-# Fensterstile mit nachgebautem user32
+# Das Fenster selbst, mit nachgebautem tkinter und user32
+
+INNEN, AUSSEN, ANDERES = 7, 1 << 40, 5         # AUSSEN: größer als 32 Bit
+STILE = 0x08000000 | 0x20 | 0x80 | 0x80000     # NOACTIVATE, TRANSPARENT, TOOLWINDOW, LAYERED
+TOPMOST = 0x8
+
 
 class User32:
-    """Fenster 7 liegt in Hauptfenster 1 << 40 (größer als 32 Bit)."""
-
-    def __init__(self, haelt: bool = True) -> None:
-        self.haelt = haelt
-        self.stile = {7: 0, 1 << 40: 0x8}          # 0x8: WS_EX_TOPMOST, von tkinter gesetzt
+    def __init__(self, haelt: bool = True, vorn: int | None = ANDERES) -> None:
+        self.haelt, self.vorn = haelt, vorn
+        self.stile = {INNEN: 0, AUSSEN: TOPMOST}
+        self.aussen_da = True
+        self.nach_vorn: list = []
 
     def GetAncestor(self, hwnd, art):
-        return {(7, 2): 1 << 40, (9, 2): 9}.get((hwnd, art))
+        assert art == 2
+        return (AUSSEN if self.aussen_da else INNEN) if hwnd == INNEN else None
 
     def GetWindowLongPtrW(self, hwnd, nummer):
         assert nummer == -20
@@ -119,20 +134,168 @@ class User32:
         if self.haelt:
             self.stile[hwnd] = stil
 
+    def GetForegroundWindow(self):
+        return self.vorn
 
-def test_die_stile_kommen_ans_hauptfenster_und_vorhandene_bleiben():
+    def SetForegroundWindow(self, hwnd):
+        self.nach_vorn.append(hwnd)
+        self.vorn = hwnd
+
+
+class Wurzel:
+    """Das äußere Fenster entsteht erst beim Abarbeiten von ``update_idletasks`` und holt sich dabei den Fokus."""
+
+    def __init__(self, user32: User32, holt_fokus: bool = True) -> None:
+        self.user32, self.holt_fokus = user32, holt_fokus
+        user32.aussen_da = False
+        self.deckkraft = 1.0
+        self.zu_sehen = False
+        self.gezeigt = 0
+        self.warten: list = []
+        self.ende = False
+
+    def overrideredirect(self, an): pass
+
+    def geometry(self, lage): pass
+
+    def winfo_id(self): return INNEN
+
+    def attributes(self, name, wert):
+        if name == "-alpha":
+            self.deckkraft = wert
+
+    def update_idletasks(self):
+        if not self.user32.aussen_da:
+            assert self.deckkraft == 0.0        # vorher ohne unsere Stile, also darf es niemand sehen
+            self.user32.aussen_da = self.zu_sehen = True
+            if self.holt_fokus:
+                self.user32.vorn = AUSSEN
+
+    def withdraw(self): self.zu_sehen = False
+
+    def deiconify(self):
+        assert self.user32.stile[AUSSEN] & STILE == STILE
+        self.zu_sehen = True
+        self.gezeigt += 1
+
+    def after(self, ms, funktion): self.warten.append(funktion)
+
+    def quit(self): self.ende = True
+
+    def mainloop(self):
+        while not self.ende:
+            self.warten.pop(0)()
+
+
+class Feld:
+    text = ""
+
+    def configure(self, text): self.text = text
+
+
+def fenster(user32: User32) -> tuple[Wurzel, Feld, anzeige._Fenster]:
+    wurzel, feld = anzeige._anlegen(lambda: Wurzel(user32), user32), Feld()
+    return wurzel, feld, anzeige._Fenster(wurzel, feld, user32)
+
+
+def test_die_stile_kommen_ans_aeussere_fenster_und_vorhandene_bleiben():
     user32 = User32()
-    assert anzeige._unberuehrbar(user32, 7) is True
-    noactivate, transparent, toolwindow, layered, topmost = 0x08000000, 0x20, 0x80, 0x80000, 0x8
-    assert user32.stile == {7: 0, 1 << 40: noactivate | transparent | toolwindow | layered | topmost}
+    assert anzeige._unberuehrbar(user32, INNEN) is True
+    assert user32.stile == {INNEN: 0, AUSSEN: STILE | TOPMOST}
 
 
 def test_halten_die_stile_nicht_wird_es_gemeldet():
-    assert anzeige._unberuehrbar(User32(haelt=False), 7) is False
-    assert anzeige._unberuehrbar(User32(), 8) is False        # kein Hauptfenster gefunden
+    assert anzeige._unberuehrbar(User32(haelt=False), INNEN) is False
+    assert anzeige._unberuehrbar(User32(), 8) is False        # Windows kennt das Fenster nicht
 
 
-def test_ohne_hauptfenster_bleibt_das_innere_unberuehrt():
+def test_ohne_aeusseres_fenster_bleibt_das_innere_unberuehrt():
     user32 = User32()
-    assert anzeige._unberuehrbar(user32, 9) is False
-    assert 9 not in user32.stile
+    user32.aussen_da = False
+    assert anzeige._unberuehrbar(user32, INNEN) is False
+    assert user32.stile[INNEN] == 0
+
+
+def test_beim_anlegen_ist_nichts_zu_sehen_die_stile_sitzen_und_der_fokus_geht_zurueck():
+    user32 = User32()
+    wurzel, _, _ = fenster(user32)
+    assert (wurzel.zu_sehen, wurzel.deckkraft) == (False, 0.0)
+    assert user32.stile[AUSSEN] & STILE == STILE
+    assert user32.nach_vorn == [ANDERES]
+
+
+@pytest.mark.parametrize("vorn, holt_fokus", [(ANDERES, False), (None, True)])
+def test_hat_sich_vorn_nichts_geaendert_oder_war_dort_nichts_wird_nichts_nach_vorn_geholt(vorn, holt_fokus):
+    user32 = User32(vorn=vorn)
+    anzeige._anlegen(lambda: Wurzel(user32, holt_fokus), user32)
+    assert user32.nach_vorn == []
+
+
+def test_zeigen_wechseln_und_verbergen():
+    wurzel, feld, f = fenster(User32())
+    f.zeige("eins")
+    assert (wurzel.zu_sehen, feld.text) == (True, "eins") and wurzel.deckkraft > 0.9
+    f.zeige("eins")
+    assert wurzel.gezeigt == 1
+    f.zeige("zwei")
+    assert (wurzel.zu_sehen, feld.text) == (True, "zwei")
+    f.zeige("")
+    assert not wurzel.zu_sehen
+
+
+def test_ohne_bestaetigte_stile_bleibt_es_verborgen_und_warnt_einmal(caplog):
+    wurzel, _, f = fenster(User32(haelt=False))
+    f.zeige("eins")
+    f.zeige(SATZ)
+    assert (wurzel.gezeigt, wurzel.zu_sehen) == (0, False)
+    assert len(caplog.records) == 1 and SATZ not in caplog.text
+
+
+def test_gehen_die_stile_verloren_waehrend_es_zu_sehen_ist_verschwindet_es():
+    user32 = User32()
+    wurzel, _, f = fenster(user32)
+    f.zeige("eins")
+    user32.stile[AUSSEN], user32.haelt = TOPMOST, False
+    f.zeige("zwei")
+    assert not wurzel.zu_sehen
+
+
+def test_gehen_die_stile_erst_beim_zeigen_verloren_verschwindet_es_auch(monkeypatch):
+    user32 = User32()
+    wurzel, _, f = fenster(user32)
+
+    def deiconify():
+        wurzel.zu_sehen = True
+        user32.stile[AUSSEN], user32.haelt = TOPMOST, False
+
+    monkeypatch.setattr(wurzel, "deiconify", deiconify)
+    f.zeige("eins")
+    assert not wurzel.zu_sehen
+
+
+@pytest.mark.parametrize("wo", ["schritt", "zeigen"])
+def test_ein_fehler_beendet_die_anzeige_nicht(monkeypatch, caplog, wo):
+    wurzel, feld, f = fenster(User32())
+    a = FensterAnzeige()
+    gesehen = []
+    schritte = iter([RuntimeError(SATZ), "eins", None])
+
+    def schritt(jetzt):
+        gesehen.append(feld.text)
+        naechstes = next(schritte)
+        if wo == "schritt":
+            if isinstance(naechstes, Exception):
+                raise naechstes
+            return naechstes
+        return "kaputt" if isinstance(naechstes, Exception) else naechstes
+
+    def zeige(text):
+        if text == "kaputt":
+            raise RuntimeError(SATZ)
+        feld.text = text
+
+    monkeypatch.setattr(a, "_schritt", schritt)
+    monkeypatch.setattr(f, "zeige", zeige)
+    a._schleife(wurzel, f)
+    assert gesehen == ["", "", "eins"]
+    assert "RuntimeError" in caplog.text and SATZ not in caplog.text

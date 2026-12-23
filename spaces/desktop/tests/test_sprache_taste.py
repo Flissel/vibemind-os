@@ -104,27 +104,42 @@ def test_nach_anderen_tasten_wird_nur_waehrend_des_haltens_gefragt(tisch):
     assert tisch.nach_anderen_gefragt == 1
 
 
+def test_ein_langsam_oeffnendes_mikrofon_macht_aus_antippen_keine_aufnahme(tisch, monkeypatch):
+    def oeffnen() -> None:
+        tisch.gemeldet.append("druck")
+        tisch.jetzt += 1.0                                 # so lange steht der Faden, die Taste ist längst los
+
+    monkeypatch.setattr(tisch.waechter, "_auf_druck", oeffnen)
+    tisch.bei(0.0, EIGENE)
+    assert tisch.bei(1.02) == ["druck", "zu_kurz"]
+
+
 def esc_doppelt(tisch: Tisch, beginn: float, *dazu: int) -> list:
-    for zeit, unten in ((0.0, True), (0.1, False), (0.3, True), (0.4, False)):
+    for zeit, unten in ((0.0, True), (0.1, False), (0.3, True)):
         tisch.bei(beginn + zeit, *dazu, *([ESC] if unten else []))
     return tisch.gemeldet
 
 
-def test_zweimal_esc_haelt_an_und_zwar_einmal_je_paar(tisch):
-    assert esc_doppelt(tisch, 1.0) == ["stopp"]
-    tisch.bei(1.5, ESC)
-    assert tisch.bei(1.6) == ["stopp"]                     # der dritte Druck beginnt ein neues Paar
-    tisch.bei(1.7, ESC)
-    assert tisch.bei(1.8) == ["stopp", "stopp"]
+def test_zweimal_esc_haelt_beim_zweiten_druck_an_und_zwar_einmal_je_paar(tisch):
+    assert esc_doppelt(tisch, 1.0) == ["stopp"]            # ohne auf das Loslassen zu warten
+    tisch.bei(1.4)
+    assert tisch.bei(1.5, ESC) == ["stopp"]                # der dritte Druck beginnt ein neues Paar
+    tisch.bei(1.6)
+    assert tisch.bei(1.7, ESC) == ["stopp", "stopp"]
+
+
+def test_die_zeit_zaehlt_von_druck_zu_druck(tisch):
+    tisch.bei(0.0, ESC)
+    tisch.bei(0.5)
+    assert tisch.bei(0.6, ESC) == ["stopp"]
 
 
 def test_zweimal_esc_zu_langsam_haelt_nicht_an_aber_der_zweite_druck_beginnt_ein_neues_paar(tisch):
     tisch.bei(1.0, ESC)
     tisch.bei(1.1)
-    tisch.bei(1.7, ESC)
-    assert tisch.bei(1.8) == []
-    tisch.bei(2.0, ESC)
-    assert tisch.bei(2.1) == ["stopp"]
+    assert tisch.bei(1.7, ESC) == []
+    tisch.bei(1.8)
+    assert tisch.bei(2.0, ESC) == ["stopp"]
 
 
 def test_esc_halten_ist_ein_einziger_druck(tisch):
@@ -137,8 +152,7 @@ def test_ein_beim_start_gehaltenes_esc_zaehlt_nicht():
     t = Tisch()
     t.bei(0.0, ESC)
     t.bei(0.1)
-    t.bei(0.2, ESC)
-    assert t.bei(0.3) == []
+    assert t.bei(0.2, ESC) == []
 
 
 def test_zweimal_esc_geht_auch_waehrend_der_aufnahme_und_ist_keine_kombination(tisch):

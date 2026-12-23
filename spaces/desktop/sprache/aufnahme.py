@@ -20,9 +20,11 @@ LOG = logging.getLogger("desktop.sprache.aufnahme")
 
 ABTASTRATE = 16000
 AUSBLEIBEN_S = 0.5      # Blöcke kommen alle paar Hundertstel; so lange ohne heißt: Das Gerät liefert nicht mehr
+GESTOERT_ANTEIL = 0.1   # so viele Blöcke dürfen einen Status tragen, denn ein einzelner Überlauf kommt vor
 
 _LUECKEN = "Die Aufnahme hat Lücken. Bitte noch einmal sprechen."
 _STUMM = "Vom Mikrofon kommt kein Ton. Bitte den Anschluss prüfen und noch einmal sprechen."
+_SCHLIESSEN = "Das Mikrofon ließ sich nicht richtig schließen. Bitte noch einmal versuchen."
 
 
 class AufnahmeFehler(Exception):
@@ -56,8 +58,10 @@ class _Puffer:
         self._sperre = threading.Lock()         # nimm läuft im Ton-Faden
         self._platz = hoechstens
         self._bloecke: list[numpy.ndarray] = []
-        self._letzter: float | None = None      # wann zuletzt etwas kam
-        self._mangel: str | None = None
+        self._letzter: float | None = None      # wann zuletzt etwas kam; None: es muss gerade nichts kommen
+        self._gestoert = 0
+        self._luecke = False
+        self._verstummt = False
         self._zu = False
 
     def laeuft(self) -> None:
@@ -68,39 +72,66 @@ class _Puffer:
 
     def nimm(self, indata: numpy.ndarray, frames: int, zeit: Any, status: Any) -> None:
         with self._sperre:
-            if self._zu:
+            if self._zu or self._platz <= 0:
+                self._letzter = time.monotonic()
                 return
-            self._pruefe_pause()
+            # Fehlt Ton, taugt der Satz nichts: Ein verlorenes „nicht“ machte daraus einen anderen Auftrag.
+            self._luecke = self._luecke or self._pause()
             self._letzter = time.monotonic()
-            if status:      # Es fehlt Ton. Ein verlorenes „nicht“ machte aus dem Satz einen anderen Auftrag.
-                self._mangel = _LUECKEN
-            if self._platz > 0:
-                block = indata[:self._platz, 0].copy()      # der Speicher gehört dem Gerät
-                self._bloecke.append(block)
-                self._platz -= len(block)
+            self._gestoert += bool(status)
+            block = indata[:self._platz, 0].copy()      # der Speicher gehört dem Gerät
+            self._bloecke.append(block)
+            self._platz -= len(block)
+
+    def endet(self) -> bool:
+        """Vor dem Anhalten: Kommt schon länger nichts mehr? Der Rest, den das Anhalten bringt, ändert daran nichts."""
+        with self._sperre:
+            self._verstummt = self._pause()
+            self._letzter = None
+            return self._verstummt
 
     def entnehmen(self) -> tuple[list[numpy.ndarray], str | None]:
         """Die Blöcke und, falls die Aufnahme nichts taugt, warum. Danach ist der Puffer leer und bleibt es."""
         with self._sperre:
-            self._pruefe_pause()
             self._zu = True
             bloecke, self._bloecke = self._bloecke, []
-            return bloecke, self._mangel or (None if bloecke else _STUMM)
+            if self._verstummt or not bloecke:
+                return bloecke, _STUMM
+            if self._luecke or self._gestoert > GESTOERT_ANTEIL * len(bloecke):
+                return bloecke, _LUECKEN
+            return bloecke, None
 
-    def _pruefe_pause(self) -> None:
-        if self._letzter is not None and time.monotonic() - self._letzter > AUSBLEIBEN_S:
-            self._mangel = self._mangel or _STUMM
+    def _pause(self) -> bool:
+        return self._letzter is not None and time.monotonic() - self._letzter > AUSBLEIBEN_S
 
 
-def _sounddevice_strom(**angaben: Any) -> Any:
-    import sounddevice      # erst hier: Der Import sucht schon nach Geräten
+class _Sounddevice:
+    """Der Strom aus ``sounddevice``. Das Paket liest die Geräteliste nur beim Initialisieren: Ein später oder neu
+    angestecktes Mikrofon fände es sonst erst nach einem Neustart des Dienstes."""
 
-    return sounddevice.InputStream(**angaben)
+    def __init__(self) -> None:
+        self._veraltet = False
+
+    def vergessen(self) -> None:
+        """Vor dem nächsten Strom die Geräte neu suchen. Nicht jedes Mal, denn das kostet Zeit beim Öffnen."""
+        self._veraltet = True
+
+    def strom(self, **angaben: Any) -> Any:
+        """Nur rufen, wenn kein Strom offen ist: Das Beenden von PortAudio risse ihn mit."""
+        import sounddevice      # erst hier: Der Import sucht schon nach Geräten
+
+        if self._veraltet:
+            if sounddevice._initialized:        # 0, wenn beim vorigen Versuch nur das Beenden gelang
+                sounddevice._terminate()
+            sounddevice._initialize()
+            self._veraltet = False
+        return sounddevice.InputStream(**angaben)
 
 
 class SounddeviceMikrofon:
     def __init__(self, *, stream_fabrik: Callable[..., Any] | None = None, hoechstens_s: float = 60.0) -> None:
-        self._fabrik = stream_fabrik or _sounddevice_strom
+        self._geraete = _Sounddevice()
+        self._fabrik = stream_fabrik or self._geraete.strom
         self._hoechstens = round(hoechstens_s * ABTASTRATE)
         # Für Öffnen und Schließen. Der Ton-Faden nimmt sie nie: Das Schließen wartet auf ihn, sonst stünden beide.
         self._sperre = threading.Lock()
@@ -120,6 +151,7 @@ class SounddeviceMikrofon:
                 if strom is not None:
                     with suppress(Exception):
                         strom.close()
+                self._geraete.vergessen()
                 raise AufnahmeFehler("Das Mikrofon lässt sich nicht öffnen. Bitte prüfen, ob es angeschlossen und "
                                      "in Windows für Programme freigegeben ist.") from fehler
             puffer.laeuft()
@@ -129,10 +161,15 @@ class SounddeviceMikrofon:
         with self._sperre:
             if self._strom is None:
                 raise AufnahmeFehler("Es läuft keine Aufnahme.")
+            strom, self._strom = self._strom, None      # zuerst: Auch nach einem Fehler geht ein neuer Versuch
+            self._puffer.endet()
+            fehler = _versuche(strom.stop)              # liefert noch den letzten Block
             bloecke, mangel = self._puffer.entnehmen()
-            self._schliessen()
-            if mangel:
-                raise AufnahmeFehler(mangel)
+            fehler = _versuche(strom.close) or fehler
+            if fehler or mangel == _STUMM:
+                self._geraete.vergessen()
+            if fehler or mangel:
+                raise AufnahmeFehler(mangel or _SCHLIESSEN) from fehler
             return numpy.concatenate(bloecke)
 
     def verwerfen(self) -> None:
@@ -140,15 +177,24 @@ class SounddeviceMikrofon:
             self._verwerfen()
 
     def _verwerfen(self) -> None:
-        if self._strom is not None:
-            self._puffer.entnehmen()
-            self._schliessen()
+        if self._strom is None:
+            return
+        strom, self._strom = self._strom, None
+        verstummt = self._puffer.endet()
+        self._puffer.entnehmen()
+        fehler = _versuche(strom.stop)
+        fehler = _versuche(strom.close) or fehler
+        if fehler or verstummt:
+            self._geraete.vergessen()
+        if fehler:
+            raise AufnahmeFehler(_SCHLIESSEN) from fehler
 
-    def _schliessen(self) -> None:
-        strom, self._strom = self._strom, None      # zuerst: Auch nach einem Fehler geht ein neuer Versuch
-        try:
-            strom.close(ignore_errors=False)        # hält auch an; ohne die Angabe verschluckt sounddevice Fehler
-        except Exception as fehler:
-            LOG.warning("Mikrofon nicht geschlossen (%s)", type(fehler).__name__)
-            raise AufnahmeFehler("Das Mikrofon ließ sich nicht richtig schließen. Bitte noch einmal "
-                                 "versuchen.") from fehler
+
+def _versuche(ende: Callable[..., Any]) -> Exception | None:
+    """``stop`` oder ``close``. Der Fehler kommt zurück, statt zu fliegen: Auf ``stop`` folgt immer ``close``."""
+    try:
+        ende(ignore_errors=False)       # ohne die Angabe verschluckt sounddevice Fehler
+    except Exception as fehler:
+        LOG.warning("Mikrofon nicht richtig geschlossen (%s)", type(fehler).__name__)
+        return fehler
+    return None
