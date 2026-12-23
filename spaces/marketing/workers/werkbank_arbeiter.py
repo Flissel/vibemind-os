@@ -30,8 +30,8 @@ from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_slides,
-                                   video_texte)
+from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_setup,
+                                   video_slides, video_texte)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import kurzform_probe, video_stimme, video_takt, werkbank_ablage, werkbank_kurzform
 from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
@@ -64,6 +64,9 @@ SATZ_DECKEL = ("Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter g
 SATZ_TAGESGRENZE = "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die Szene wartet bis morgen."
 SATZ_ZAEHLER = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
 SATZ_STIMME = "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
+SATZ_KONTO_STIMME = ("Die für die Marke gewählte Stimme kennt der Sprech-Rechner gerade nicht. Das Video wartet, bis "
+                     "sie wieder gemeldet ist oder an der Marke eine andere gewählt wird.")
+SATZ_SETUP_NICHT_LESBAR = "Die Video-Einstellungen der Marke lassen sich gerade nicht lesen. Das Video wartet."
 STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
 NUR_LOKAL_ENV = "WERKBANK_STIMME_NUR_LOKAL"
 SATZ_NUR_LOKAL = ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst liegt nicht auf diesem Rechner oder "
@@ -212,6 +215,9 @@ class _Lauf:
             stimmen = bekannte_stimmen
         self.stimmen_quelle = stimmen
         self.stimmen = Stimmen(None, False)
+        # Kennungen der Stimmen des Kontos (konto:<kennung> im Setup der Marke): leer = keine bekannt, None = nicht
+        # feststellbar. Eine Wahl konto:<kennung> spricht nur, wenn ihre Kennung hier steht.
+        self.konto: frozenset[str] | None = frozenset()
         # Tagesgrenze fuers Sprechen ueber ElevenLabs (Brief 5): im Betrieb (echtes szene_sprechen) immer mit dem
         # Zaehler am PC; mit eingespritztem `sprechen` ohne eingespritzten Zaehler (Tests) wird nicht gezaehlt.
         if tageszaehler is None and sprechen is szene_sprechen:
@@ -1380,24 +1386,20 @@ def _tagesgrenze_frei(c: _Lauf, werk: dict, weg: str | None) -> bool | None:
 
 
 # --- Stimmwahl je Auftrag und je Szene (Brief 9, Migration 116) ----------------------------------------------------
-# Die Stimme einer Szene: Szene stimme_wahl, sonst Werk stimme_wahl, sonst die Markenstimme (werk["stimme"] aus der
-# API), sonst "standard". Ein GEWAEHLTER Name, den dieser Sprech-Rechner nicht kennt, spricht nie still mit einer
-# anderen Stimme: die Szene wartet vor dem Nehmen (nichts gesprochen, nichts gezaehlt) und das Werk bekommt einen
-# Hinweis, einmal je Werk und Tag. Ohne Feld stimme_wahl (alte API oder Datenbank ohne 116) bleibt alles wie bisher.
+# Die Stimme einer Szene: Szene stimme_wahl, sonst Werk stimme_wahl, sonst die Stimme im Setup der Marke
+# (werk["setup"]["stimme"], auch konto:<kennung>), sonst die Markenstimme (werk["stimme"] aus der API), sonst
+# "standard". Ein GEWAEHLTER Name, den dieser Sprech-Rechner nicht kennt, spricht nie still mit einer anderen Stimme:
+# die Szene wartet vor dem Nehmen (nichts gesprochen, nichts gezaehlt) und das Werk bekommt einen Hinweis, einmal je
+# Werk und Tag. Ein Setup, das sich nicht lesen liess, laesst das Werk ebenso warten. Ohne Feld stimme_wahl und ohne
+# Setup (alte API oder Datenbank ohne 116/117) bleibt alles wie bisher.
 
-def stimme_bestimmen(werk: dict, szene: dict, stimmen: Stimmen) -> tuple[str, bool]:
-    """(Name, wartet). wartet = True: gewaehlt, aber hier nicht eingetragen (oder nicht feststellbar oder kein
-    gueltiger Name). Ausnahme: nichts gewaehlt und die Markenstimme ist auf dem direkten Weg nicht eingetragen ->
-    "standard" (so sprach es schon bisher; jetzt wird es auch so gemeldet)."""
-    for wahl in (szene.get("stimme_wahl"), werk.get("stimme_wahl")):
-        if isinstance(wahl, str) and wahl:
-            bekannt = (STIMME_NAME.fullmatch(wahl) is not None and stimmen.namen is not None
-                       and wahl in stimmen.namen)
-            return wahl, not bekannt
-    marke = str(werk.get("stimme") or "standard")
-    if stimmen.standard_ersatz and stimmen.namen is not None and marke not in stimmen.namen:
-        return "standard", False
-    return marke, False
+def stimme_bestimmen(werk: dict, szene: dict, stimmen: Stimmen,
+                     konto: frozenset[str] | None = frozenset()) -> tuple[str, bool]:
+    """(Name, wartet) nach video_setup.stimme_fuer. wartet = True: gewaehlt, aber hier nicht eingetragen (oder nicht
+    feststellbar oder kein gueltiger Name); konto:<kennung> gilt als eingetragen, wenn die Kennung in `konto` steht.
+    Ausnahme: nichts gewaehlt und die Markenstimme ist auf dem direkten Weg nicht eingetragen -> "standard" (so sprach
+    es schon bisher; jetzt wird es auch so gemeldet)."""
+    return video_setup.stimme_fuer(werk, szene, stimmen.namen, konto, standard_ersatz=stimmen.standard_ersatz)
 
 
 def _stimmen_feststellen(c: _Lauf) -> None:
@@ -1437,8 +1439,12 @@ def _naechste_szene(c: _Lauf, werk: dict) -> dict | None:
 
 
 def _stimme_fehlt(c: _Lauf, aid: str, name: str) -> str:
-    """Hinweis zur nicht eingetragenen Stimme (einmal je Werk, Name und Tag); nur mit gueltigem Namen."""
-    if STIMME_NAME.fullmatch(name):
+    """Hinweis zur nicht eingetragenen Stimme (einmal je Werk, Name und Tag); nur mit gueltigem Namen. Eine Stimme
+    des Kontos (konto:<kennung>) bekommt ihren eigenen Satz; der Schluessel traegt die Kennung kleingeschrieben."""
+    kennung = name[len(video_setup.KONTO_PRAEFIX):] if name.startswith(video_setup.KONTO_PRAEFIX) else ""
+    if video_setup.KONTO_MUSTER.fullmatch(kennung):
+        _tag_hinweis(c, aid, f"stimme_{c.heute():%Y_%m_%d}_konto_{kennung.lower()}", SATZ_KONTO_STIMME)
+    elif STIMME_NAME.fullmatch(name):
         _tag_hinweis(c, aid, f"stimme_{c.heute():%Y_%m_%d}_{name.replace('-', '_')}", SATZ_STIMME.format(name=name))
     else:
         LOG.warning("Gewaehlte Stimme ist kein gueltiger Name - die Szene wartet")
@@ -1650,7 +1656,7 @@ def _ton_vorab(c: _Lauf, werk: dict, naechste: dict) -> bool:
     if _ton_schluessel(aid, naechste) in c.gedaechtnis["ton_kaputt"]:
         return False
     try:
-        stimme, _ = stimme_bestimmen(werk, naechste, c.stimmen)     # nur der Name; nicht eingetragen hindert nicht
+        stimme, _ = stimme_bestimmen(werk, naechste, c.stimmen, c.konto)   # nur der Name; unbekannt hindert nicht
         ordner = Path(c.ordner(aid.replace("-", "")[:8], naechste["nr"]))
         shutil.rmtree(ordner, ignore_errors=True)
         passt = _ton_wiederverwenden(c, werk, naechste, stimme, ordner) is not None
@@ -1695,7 +1701,11 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         if not _stimme_bereit(c):   # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
             return None
         if naechste is not None:    # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
-            name, wartet = stimme_bestimmen(werk, naechste, c.stimmen)
+            setup = werk.get("setup")
+            if isinstance(setup, dict) and setup.get("nicht_lesbar") is True:    # nie still mit einer anderen Stimme
+                _tag_hinweis(c, aid, f"{video_setup.SETUP_NICHT_LESBAR}_{c.heute():%Y_%m_%d}", SATZ_SETUP_NICHT_LESBAR)
+                return "wartet"
+            name, wartet = stimme_bestimmen(werk, naechste, c.stimmen, c.konto)
             if wartet:
                 return _stimme_fehlt(c, aid, name)
         weg = _sprech_weg(c)
@@ -1708,7 +1718,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     sid, nr = str(zeile["id"]), int(zeile["nr"])
     if sid in c.gedaechtnis["fehler_offen"]:        # der Server kennt ihren Fehler noch nicht: nicht noch einmal rendern
         return "fehler"
-    stimme, wartet = stimme_bestimmen(werk, zeile, c.stimmen)     # die frisch genommene Zeile zaehlt
+    stimme, wartet = stimme_bestimmen(werk, zeile, c.stimmen, c.konto)     # die frisch genommene Zeile zaehlt
     if wartet and not wieder:
         # inzwischen umgestellt: nicht sprechen, nicht buchen; die Leihe laeuft ab und die Szene wird neu vergeben
         return _stimme_fehlt(c, aid, stimme)

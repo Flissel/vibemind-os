@@ -2677,3 +2677,127 @@ def test_liste_wirft_szene_mit_wahl_wartet(F):
     assert not sprechen_fake.gerufen
     _, api = _wahl_api()                                         # ohne Wahl: Markenstimme wie bisher
     assert ein_durchlauf(api, fragen=Fragen(), stimmen=kaputt, **F) == "clip"
+
+
+# --- Stimme aus dem Setup der Marke (Stimme je Marke, Aufgabe 2) -----------------------------------------------------
+# Reihenfolge: Szene stimme_wahl, Werk stimme_wahl, Stimme im Setup (werk["setup"]["stimme"]), Markenprofil, "standard"
+# (video_setup.stimme_fuer). konto:<kennung> ist bekannt, wenn die Kennung in _Lauf.konto steht. Ein Setup, das sich
+# nicht lesen liess, laesst das Werk warten.
+
+SATZ_KONTO_STIMME = ("Die für die Marke gewählte Stimme kennt der Sprech-Rechner gerade nicht. Das Video wartet, bis "
+                     "sie wieder gemeldet ist oder an der Marke eine andere gewählt wird.")
+SATZ_SETUP_NICHT_LESBAR = "Die Video-Einstellungen der Marke lassen sich gerade nicht lesen. Das Video wartet."
+KONTO_WAHL = "konto:AbCdEfGh12"
+
+
+@pytest.fixture
+def lauf_konto(monkeypatch):
+    """Haelt fest, mit welchem `konto` jeder _Lauf startet, und setzt es auf Wunsch (im Betrieb fuellt es Aufgabe 3).
+    Rueckgabe: setzen(kennungen | "vorgabe") -> Liste der gesehenen Vorgaben."""
+    gesehen = []
+
+    def setzen(kennungen="vorgabe"):
+        echt = wa._Lauf.__init__
+
+        def init(self, *a, **kw):
+            echt(self, *a, **kw)
+            gesehen.append(self.konto)
+            if kennungen != "vorgabe":
+                self.konto = kennungen
+        monkeypatch.setattr(wa._Lauf, "__init__", init)
+        return gesehen
+    return setzen
+
+
+def _setup_api(setup, **kw):
+    z, api = _wahl_api(**kw)
+    api.werke[0]["setup"] = setup
+    return z, api
+
+
+def test_stimme_bestimmen_nimmt_die_stimme_der_marke():
+    from spaces.marketing.workers.werkbank_arbeiter import stimme_bestimmen
+    werk_ = {"stimme": "anna", "setup": {"stimme": KONTO_WAHL}}
+    st = Stimmen(frozenset({"anna", "standard"}), True)
+    assert stimme_bestimmen(werk_, {}, st, frozenset({"AbCdEfGh12"})) == (KONTO_WAHL, False)
+
+
+def test_stimme_bestimmen_wahl_am_werk_geht_vor_marke():
+    from spaces.marketing.workers.werkbank_arbeiter import stimme_bestimmen
+    werk_ = {"stimme": "anna", "setup": {"stimme": KONTO_WAHL}, "stimme_wahl": "berta"}
+    st, konto = Stimmen(frozenset({"anna", "berta", "eigene-c"}), True), frozenset({"AbCdEfGh12"})
+    assert stimme_bestimmen(werk_, {}, st, konto) == ("berta", False)
+    assert stimme_bestimmen(werk_, {"stimme_wahl": "eigene-c"}, st, konto) == ("eigene-c", False)   # Szene vor beiden
+
+
+def test_stimme_bestimmen_unbekannte_konto_stimme_wartet():
+    from spaces.marketing.workers.werkbank_arbeiter import stimme_bestimmen
+    werk_ = {"stimme": "anna", "setup": {"stimme": KONTO_WAHL}}
+    st = Stimmen(frozenset({"anna", "standard"}), True)
+    assert stimme_bestimmen(werk_, {}, st, frozenset({"ZyXwVuTs98"})) == (KONTO_WAHL, True)
+    assert stimme_bestimmen(werk_, {}, st, None) == (KONTO_WAHL, True)          # nicht feststellbar
+    assert stimme_bestimmen(werk_, {}, st) == (KONTO_WAHL, True)                # Vorgabe frozenset(): keine bekannt
+
+
+@pytest.mark.parametrize("konto", [frozenset(), frozenset({"AbCdEfGh12"}), None])
+@pytest.mark.parametrize("setup", ["fehlt", {"stimme": None}, {"nicht_lesbar": True}])
+def test_stimme_bestimmen_ohne_setup_wie_bisher(konto, setup):
+    """Ohne Stimme im Setup gelten die Faelle von test_stimme_bestimmen_regel unveraendert, gleich welches `konto`."""
+    from spaces.marketing.workers.werkbank_arbeiter import stimme_bestimmen
+
+    def sb(werk_, szene, st):
+        return stimme_bestimmen(werk_ if setup == "fehlt" else {**werk_, "setup": setup}, szene, st, konto)
+    bekannt = Stimmen(frozenset({"anna", "eigene-b", "standard"}), True)
+    assert sb({"stimme": "anna"}, {}, bekannt) == ("anna", False)
+    assert sb({"stimme": "anna", "stimme_wahl": "eigene-b"}, {"stimme_wahl": None}, bekannt) == ("eigene-b", False)
+    assert sb({"stimme": "anna"}, {"stimme_wahl": "eigene-x"}, bekannt) == ("eigene-x", True)
+    assert sb({"stimme": "anna"}, {"stimme_wahl": "Gross"}, bekannt)[1] is True
+    assert sb({"stimme": "anna"}, {"stimme_wahl": ""}, bekannt) == ("anna", False)
+    assert sb({"stimme": "alt"}, {}, bekannt) == ("standard", False)                       # standard_ersatz
+    assert sb({"stimme": "alt"}, {}, Stimmen(frozenset({"standard"}), False)) == ("alt", False)
+    weiss_nicht = Stimmen(None, False)
+    assert sb({"stimme": "anna"}, {"stimme_wahl": "eigene-b"}, weiss_nicht) == ("eigene-b", True)
+    assert sb({"stimme": "anna"}, {}, weiss_nicht) == ("anna", False)
+    assert sb({}, {}, weiss_nicht) == ("standard", False)
+
+
+def test_konto_stimme_fehlt_gibt_hinweis_und_spricht_nicht(F, tmp_path, direkt, lauf_konto):
+    from datetime import date
+    gesehen = lauf_konto()                                       # c.konto bleibt die Vorgabe
+    _, api = _setup_api({"stimme": KONTO_WAHL})
+    zaehler = _zaehler(tmp_path / "el")
+    st = _st("anna", "standard")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=st, **F) == "stimme_fehlt"
+    assert gesehen == [frozenset()]
+    assert not sprechen_fake.gerufen and not api.rufe("szene_nehmen") and not api.rufe("szene_clip")
+    assert not api.rufe("szene_fehler") and zaehler.stand()[0] == 0 and not (tmp_path / "el").exists()
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["aid"] == AID_A and h[0]["satz"] == SATZ_KONTO_STIMME
+    assert h[0]["key"] == f"stimme_{date.today():%Y_%m_%d}_konto_abcdefgh12"
+    assert re.fullmatch(r"[a-z0-9_]{1,60}", h[0]["key"])
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=st, **F)       # derselbe Tag: einmal
+    assert len(api.rufe("hinweis")) == 1 and not sprechen_fake.gerufen and not api.rufe("szene_nehmen")
+
+
+def test_setup_nicht_lesbar_wartet_und_spricht_nicht(F, tmp_path, direkt):
+    from datetime import date
+    _, api = _setup_api({"nicht_lesbar": True})                  # Markenprofil-Stimme "anna" ist eingetragen
+    zaehler = _zaehler(tmp_path / "el")
+    st = _st("anna", "standard")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=st, **F) == "wartet"
+    assert not sprechen_fake.gerufen and not api.rufe("szene_nehmen") and not api.rufe("szene_clip")
+    assert not api.rufe("szene_fehler") and zaehler.stand()[0] == 0 and not (tmp_path / "el").exists()
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["aid"] == AID_A and h[0]["satz"] == SATZ_SETUP_NICHT_LESBAR
+    assert h[0]["key"] == f"setup_nicht_lesbar_{date.today():%Y_%m_%d}"
+    ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=st, **F)       # derselbe Tag: einmal
+    assert len(api.rufe("hinweis")) == 1 and not sprechen_fake.gerufen and not api.rufe("szene_nehmen")
+
+
+def test_konto_stimme_wird_gesprochen(F, lauf_konto):
+    lauf_konto(frozenset({"AbCdEfGh12"}))
+    _, api = _setup_api({"stimme": KONTO_WAHL})
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "standard"), **F) == "clip"
+    assert sprechen_fake.gerufen == [(SATZ, KONTO_WAHL)]
+    assert [x["stimme"] for x in api.rufe("szene_clip")] == [KONTO_WAHL]       # gemeldet = gesprochen
+    assert not api.rufe("hinweis")
