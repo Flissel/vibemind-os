@@ -228,11 +228,13 @@ Früher gab es drei Wege für „eine Bubble als Text“ (Zusammenfassung, White
 Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt es eine Art Karte und zwei Aufträge:
 
 - **Werkzeug `idea_document`** (fester Aufruf `idea.document`): legt eine Karte mit `node_type: "dokument"` an
-  oder ersetzt sie. `metadata.art` ist `zusammenfassung` oder `white_paper`, `metadata.quellen` die Kennungen der
-  Karten, aus denen sie entstand. Text bis 300 000 Zeichen. Die Kennung legt das Gehirn beim Anlegen des Auftrags
-  fest; die Änderung liegt unter der Plan-Kennung, „zurück“ nimmt sie zurück.
-- **Kartenansicht:** Art „Zusammenfassung“ bzw. „White Paper“, Herkunft „aus 12 Karten“. Die Hülle soll Karten mit
-  `node_type: "dokument"` groß öffnen (Markdown mit Inhaltsverzeichnis).
+  oder ersetzt sie. `metadata.art` ist `zusammenfassung` oder `white_paper`; die dritte Art `prototyp` lehnt es ab
+  (siehe „Prototyp“ unten). `metadata.quellen` sind die Kennungen der Karten, aus denen sie entstand. Text bis
+  300 000 Zeichen. Die Kennung legt das Gehirn beim Anlegen des Auftrags fest; die Änderung liegt unter der
+  Plan-Kennung, „zurück“ nimmt sie zurück.
+- **Kartenansicht:** Art „Zusammenfassung“, „White Paper“ oder „Prototyp“, Herkunft „aus 12 Karten“ (eine
+  Prototyp-Karte nennt keine). Die Hülle soll Karten mit `node_type: "dokument"` groß öffnen (Markdown mit
+  Inhaltsverzeichnis).
 - **Zusammenfassung** (`idea.summarize`): ein Lauf. Der Agent bekommt die lesbaren Karten als Daten (K1, K2, …),
   liefert `{"absaetze": [...], "verweise": ["K1", ...]}`. Titel der Karte „Zusammenfassung: Stadtfest“, am Ende
   „Grundlage: „Bühnenplan“, „Sponsoren“.“
@@ -244,6 +246,35 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
   meisten Karten erreichbar sind; ohne gerichtete Kanten die Karte mit den meisten Verbindungen (mindestens zwei);
   ohne Kanten keine Wurzel, dann gilt die Lage auf dem Canvas, und das Dokument sagt das.
 - Eigene Dokument-Karten gehen nicht wieder in ein Dokument ein.
+
+**Prototyp** (`metadata.art: "prototyp"`): die Karte zu einem klickbaren Prototyp, den der Entwurfsdienst
+(`spaces/entwurf`) baut. Nur das Werkzeug `idea_prototyp` schreibt sie.
+
+- **Bestellen:** Der erste Aufruf braucht ein White Paper mit Text (sonst `prototyp_kein_white_paper`). Eine Bewertung
+  ist nicht nötig. Er schickt White Paper und übrige Karten, höchstens 300 000 Zeichen; was nicht hineinpasst, zählt
+  `ausgelassene_karten`.
+- **Nachsehen:** Jeder weitere Aufruf holt den Stand und schreibt nur, wenn sich etwas geändert hat. Steht die Karte
+  auf `fehler` oder `abgebrochen`, bestellt er neu, auf derselben Karte. `hinweise` in der Antwort ist die Zahl der
+  Vermerke des Dienstes, etwa zu ausgelassenen Dateien. Ihr Wortlaut bleibt beim Dienst, denn darin stehen
+  Dateinamen, die das Entwurfswerkzeug vergeben hat.
+- **Marke:** `marke` zählt nur, wenn wirklich bestellt wird. Gibt es schon einen Auftrag, bleibt es bei dessen Marke.
+- **Zurücknehmen:** „zurück“ oder das Löschen der Karte hält den Auftrag beim Dienst nicht an. Ist er beim nächsten
+  Aufruf noch offen, kommt er wieder auf die Karte; sonst bestellt der Aufruf neu und verbraucht einen weiteren Lauf
+  des Tages.
+- **Felder in `metadata`:** `auftrag` (Kennung beim Dienst, 16 Zeichen), `stand` (`wartet`, `baut`, `fertig`,
+  `fehler`, `abgebrochen`), `fehler` (Grund eines Fehlschlags, sonst leer), `ohne_markenaussehen`, dazu `width` und
+  `height`. Stand und Fehlergrund stehen nur hier, nicht im Text der Karte. Eine Adresse steht nirgends; wer den
+  Prototyp öffnet, bildet sie aus `auftrag`.
+- **Eine Karte je Idee:** Die Kennung der Karte folgt aus der Kennung der Bubble. Gehört sie schon zu etwas anderem,
+  kommt `idea_prototyp_conflict`, und nichts wird bestellt. Denselben Fehler gibt es, wenn die Karte verschwindet oder
+  sich ändert, während der Dienst antwortet; dann wird nichts geschrieben und eine neue Bestellung abgebrochen.
+- **Kartenstand:** Eine neue Prototyp-Karte ändert ihn wie jede Karte; eine Bewertung davor gilt danach als veraltet.
+  Danach bleibt der Text gleich, egal wie der Bau ausgeht oder ob neu bestellt wird: Er nennt nur den Titel der Idee
+  und einen festen Satz, und `metadata` zählt nicht mit. Er ändert sich nur, wenn die Idee umbenannt oder die Karte
+  von Hand geändert wurde. `bewertung_veraltet` in der Antwort ist genau dann `true`, wenn dieser Aufruf die Karte
+  angelegt oder ihren Text geändert hat.
+- **Einstellungen:** `ENTWURF_SCHLUESSEL` oder `ENTWURF_SCHLUESSEL_FILE`, wahlweise `ENTWURF_DIENST_URL` (nur dieser
+  Rechner).
 
 ## Nach Thema gruppieren
 
