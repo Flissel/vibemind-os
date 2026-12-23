@@ -14,7 +14,7 @@ SCHLUESSEL = "k" * 31 + "Z"          # 32 Zeichen, gerade lang genug
 def test_vorgaben_ohne_jede_angabe():
     assert laden({}) == Einstellungen(
         port=8182, brain_url="http://127.0.0.1:5000", modell="small", mikrofon=False,
-        taste="f9", taste_code=0x78, bedenkzeit_s=1.5, schluessel="")
+        taste="f9", taste_code=0x78, bedenkzeit_s=1.5, schluessel="", sprache="de")
 
 
 def test_ohne_umgebung_gilt_die_des_prozesses(monkeypatch):
@@ -24,8 +24,19 @@ def test_ohne_umgebung_gilt_die_des_prozesses(monkeypatch):
 
 
 def test_leere_angaben_sind_keine_angaben():
-    namen = ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE")
+    namen = ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE", "SPRACHE")
     assert laden({f"VIBEMIND_SPRACHE_{n}": " " for n in namen}) == laden({})
+
+
+@pytest.mark.parametrize("wert, sprache", [("de", "de"), (" en ", "en"), ("raten", None)])
+def test_bevorzugte_sprache(wert, sprache):
+    assert laden({"VIBEMIND_SPRACHE_SPRACHE": wert}).sprache == sprache
+
+
+@pytest.mark.parametrize("wert", ["deutsch", "DE", "xx", "de,en"])
+def test_eine_unbekannte_sprache_ist_ein_fehler(wert):
+    with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_SPRACHE"):
+        laden({"VIBEMIND_SPRACHE_SPRACHE": wert})
 
 
 @pytest.mark.parametrize("wert, port", [("1024", 1024), ("8182", 8182), (" 9000 ", 9000), ("65535", 65535)])

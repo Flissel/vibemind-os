@@ -27,8 +27,10 @@ def abschnitt(text, start=0.0, end=1.0, avg_logprob=-0.2, no_speech_prob=0.1):
 class Modell:
     """Steht für faster_whisper.WhisperModel und merkt sich, womit es gerufen wurde."""
 
-    def __init__(self, *abschnitte, sprache="de"):
-        self.abschnitte, self.sprache = abschnitte, sprache
+    def __init__(self, *abschnitte, sprache="de", anteil=0.99, erzwungen=()):
+        """``erzwungen``: was herauskommt, wenn die Sprache vorgegeben ist."""
+        self.abschnitte, self.sprache, self.anteil, self.erzwungen = abschnitte, sprache, anteil, erzwungen
+        self.gelesen = 0            # so oft wurde wirklich erkannt; vorher steht nur die Sprache fest
         self.geladen: list[tuple] = []
         self.gerufen: list[tuple] = []
 
@@ -38,7 +40,13 @@ class Modell:
 
     def transcribe(self, ton, **angaben):
         self.gerufen.append((ton, angaben))
-        return iter(self.abschnitte), SimpleNamespace(language=self.sprache)
+        if angaben["language"] is not None:
+            return self._lies(self.erzwungen), SimpleNamespace(language=angaben["language"], language_probability=1)
+        return self._lies(self.abschnitte), SimpleNamespace(language=self.sprache, language_probability=self.anteil)
+
+    def _lies(self, abschnitte):
+        self.gelesen += 1
+        yield from abschnitte
 
 
 def test_laedt_erst_beim_ersten_gebrauch_und_nur_vom_eigenen_rechner():
@@ -52,7 +60,7 @@ def test_laedt_erst_beim_ersten_gebrauch_und_nur_vom_eigenen_rechner():
     assert modell.geladen[0][1]["local_files_only"] is True
 
 
-def test_die_sprache_wird_nicht_vorgegeben():
+def test_ohne_bevorzugte_sprache_wird_keine_vorgegeben():
     modell = Modell(abschnitt(" Hallo"))
     WhisperErkenner("small", fabrik=modell.fabrik).erkenne(TON)
     (ton, angaben), = modell.gerufen
@@ -68,6 +76,34 @@ def test_deutsch_und_englisch_kommen_mit_ihrer_sprache_an(sprache, teile, satz):
     modell = Modell(*(abschnitt(t) for t in teile), sprache=sprache)
     erkannt = WhisperErkenner("small", fabrik=modell.fabrik).erkenne(TON)
     assert (erkannt.text, erkannt.sprache) == (satz, sprache)
+
+
+@pytest.mark.parametrize("sprache, anteil", [("fr", 0.51), ("en", 0.49), ("en", 0.79)])
+def test_unklar_geratene_sprache_weicht_der_bevorzugten(sprache, anteil):
+    """Gemessen an kurzen Sätzen: Falsch geraten lag der Anteil bei höchstens 0,55, echtes Englisch bei 0,98."""
+    modell = Modell(abschnitt(" Offniverd."), sprache=sprache, anteil=anteil, erzwungen=(abschnitt(" Öffne Word."),))
+    erkannt = WhisperErkenner("small", sprache="de", fabrik=modell.fabrik).erkenne(TON)
+    assert (erkannt.text, erkannt.sprache) == ("Öffne Word.", "de")
+    assert [angaben["language"] for _, angaben in modell.gerufen] == [None, "de"]
+    assert modell.gerufen[1][1]["vad_filter"] is True
+    assert modell.gelesen == 1                      # der falsch geratene Satz wird gar nicht erst erkannt
+
+
+@pytest.mark.parametrize("sprache, anteil", [("en", 0.8), ("en", 0.99), ("tr", 0.95), ("de", 0.3)])
+def test_klar_erkannte_und_die_bevorzugte_sprache_bleiben(sprache, anteil):
+    modell = Modell(abschnitt(" Open Word."), sprache=sprache, anteil=anteil)
+    erkannt = WhisperErkenner("small", sprache="de", fabrik=modell.fabrik).erkenne(TON)
+    assert (erkannt.text, erkannt.sprache, len(modell.gerufen)) == ("Open Word.", sprache, 1)
+
+
+def test_im_log_stehen_messwerte_und_nie_der_satz(caplog):
+    caplog.set_level(logging.INFO)
+    modell = Modell(abschnitt(" Geheimer Satz", avg_logprob=-0.5, no_speech_prob=0.25), sprache="en", anteil=0.4,
+                    erzwungen=(abschnitt(" Geheimer Satz", avg_logprob=-0.5, no_speech_prob=0.25),))
+    WhisperErkenner("small", sprache="de", fabrik=modell.fabrik).erkenne(TON)
+    assert "geraten=en 0.40" in caplog.text and "sprache=de" in caplog.text
+    assert "sicherheit=-0.50" in caplog.text and "kein_ton=0.25" in caplog.text and "ton=1.0s" in caplog.text
+    assert "Geheim" not in caplog.text
 
 
 def test_sicherheit_wiegt_nach_dauer_und_kein_ton_ist_das_hoechste():
@@ -268,6 +304,8 @@ def test_kein_ton_und_unsicher(sicherheit, kein_ton, urteil):
     "Untertitel: ein Sender", " „Untertitelung : ein Sender“", "Subtitles by the community",
     "Copyright 2020", "copyright © ein Sender, 1999.", "Vielen Dank fürs Zuschauen!", "vielen  dank fürs zuschauen", "Thanks for watching.",
     "Bis zum nächsten Mal …", "„Bis zum nächsten Mal“",
+    "Thank you.", "Thank you very much.", "Thank you for watching!", "Thanks.", "You", "Bye.", "Bye-bye!",
+    "Vielen Dank.", "Danke.", "Danke schön!", "Tschüss.", "XYZ 2020", "ABC, 1999.",
 ])
 def test_bekannte_erfindungen_bei_stille_sind_floskeln(text):
     assert unsinn(satz(text)) == "floskel"
@@ -280,6 +318,7 @@ def test_bekannte_erfindungen_bei_stille_sind_floskeln(text):
     "Turn off the subtitles by default", "Füge einen Copyright-Hinweis ein",
     "Schreibe vielen Dank fürs Zuschauen", "Thanks for watching my files, now close them",
     "Verschiebe das bis zum nächsten Mal", "Ok", "Öffne den Rechner",
+    "Schreib vielen Dank", "Type thank you", "Danke, öffne jetzt Word", "Word 2019", "Öffne Kalender 2020",
 ])
 def test_auftraege_mit_solchen_woertern_bleiben_gueltig(text):
     assert unsinn(satz(text)) is None

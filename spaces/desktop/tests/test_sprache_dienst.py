@@ -134,13 +134,14 @@ def test_healthz_sagt_mikrofon_aus_sobald_die_anzeige_fehlt(starten, ablauf):
     assert json.loads(ruf(port, "GET", "/healthz")[1])["mikrofon"] is False
 
 
-def test_stand_ist_die_letzte_meldung_des_ablaufs(starten, ablauf):
+def test_stand_nennt_art_und_offen_aber_nie_den_text(starten, ablauf):
+    """Den Weg kann jedes Programm am Rechner rufen, und in der Meldung steht der gesprochene Satz."""
     port = starten()
     status, text, koepfe = ruf(port, "GET", "/stand")
-    assert (status, json.loads(text)) == (200, {"art": "laeuft", "text": SATZ, "offen": True})
-    assert koepfe["Cache-Control"] == "no-store"            # hier steht der Satz
+    assert (status, json.loads(text)) == (200, {"art": "laeuft", "offen": True})
+    assert koepfe["Cache-Control"] == "no-store"
     ablauf.letzte, ablauf.ist_offen = Meldung("bericht", "Erledigt."), False
-    assert json.loads(ruf(port, "GET", "/stand")[1]) == {"art": "bericht", "text": "Erledigt.", "offen": False}
+    assert json.loads(ruf(port, "GET", "/stand")[1]) == {"art": "bericht", "offen": False}
 
 
 def test_stopp_gilt_wie_ein_zuruf(starten, ablauf):
@@ -164,7 +165,7 @@ def test_was_im_koerper_steht_bewirkt_nichts(starten, ablauf, capfd, caplog):
     except OSError:
         pass            # Windows darf die Verbindung abbrechen, wenn der Dienst den Körper nicht liest
     bis(lambda: ablauf.rufe == [("stopp", True)], "Stopp")
-    assert json.loads(ruf(port, "GET", "/stand")[1])["text"] == ""
+    assert json.loads(ruf(port, "GET", "/stand")[1]) == {"art": "bereit", "offen": True}
     assert "geheim" not in caplog.text + "".join(capfd.readouterr())
 
 
@@ -425,7 +426,7 @@ def test_ohne_mikrofon_laeuft_er_und_endet_sauber_bei_strg_c(umgebung, capsys):
     assert dienst.main([]) == 0
     helfer.join(5)
     assert gesehen == [{"ok": True, "dienst": "desktop-sprache", "mikrofon": False, "erkenner": "nicht geladen",
-                        "schluessel": True}, {"art": "bereit", "text": "", "offen": False}]
+                        "schluessel": True}, {"art": "bereit", "offen": False}]
     assert signal.getsignal(signal.SIGINT) is handler
     assert server[0].socket.fileno() == -1
     gesagt = capsys.readouterr().err

@@ -22,6 +22,7 @@ from .ablauf import ABGELEHNT, GEHIRN_WEG_S, HOECHSTENS_ZEICHEN, NOT_AUS_FREMD, 
 from .aufnahme import ABTASTRATE
 from .einstellungen import Einstellungen, EinstellungsFehler, laden
 from .erkenner import Erkannt, ErkennerFehler, WhisperErkenner, unsinn
+from .konsole import druckbar
 from .uebergabe import Klient, LeitstelleSagtNein, LeitstelleWeg, not_aus_setzen
 
 ABFRAGE_S = 1.0
@@ -72,7 +73,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                    else Erkannt(angaben.text, "", 0.0, 0.0))
         text = " ".join(erkannt.text.split())
         was, grund = befehl(text), unsinn(erkannt)
-        print(f"Text:       {text}")
+        print(f"Text:       {druckbar(text)}")
         if grund is not None and was != "stopp":        # wie im Dienst: Ein Stopp gilt auch undeutlich
             print(f"Urteil:     verworfen ({grund})")
             return 1
@@ -104,7 +105,7 @@ def _erkennen(pfad: str, einstellungen: Einstellungen) -> Erkannt:
     ton = wav_lesen(pfad)
     beginn = time.perf_counter()
     try:
-        erkannt = WhisperErkenner(einstellungen.modell).erkenne(ton)
+        erkannt = WhisperErkenner(einstellungen.modell, sprache=einstellungen.sprache).erkenne(ton)
     except ErkennerFehler:
         raise
     except Exception as fehler:
@@ -180,7 +181,7 @@ def verfolge(klient: Klient, kennung: str, *, abbruch: Callable[[], bool], takt_
                 if not fertig:
                     print("Läuft …" if zustand == "laeuft" else "Wartet …")
             if fertig:
-                print(stand.get("bericht") or "Die Aufgabe ist beendet. Ein Bericht dazu fehlt.")
+                print(druckbar(stand.get("bericht") or "Die Aufgabe ist beendet. Ein Bericht dazu fehlt."))
                 return stand
         warten(takt_s)
     raise KeyboardInterrupt
@@ -193,7 +194,7 @@ def halte_an(klient: Klient) -> int:
     except (LeitstelleSagtNein, LeitstelleWeg):
         antwort = {}
     if antwort.get("ok") is True:
-        print(antwort.get("text") or "Angehalten.")
+        print(druckbar(antwort.get("text") or "Angehalten."))
         return 1
     if not_aus_setzen():
         if reagiert_nicht(antwort):

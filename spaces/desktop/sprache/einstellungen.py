@@ -17,6 +17,9 @@ from typing import Mapping
 LOG = logging.getLogger("desktop.sprache.einstellungen")
 
 MODELLE = ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo")
+# Auswahl der Sprachen, die das Modell kennt. Eine unbekannte ließe sonst jeden Satz scheitern.
+SPRACHEN = ("de", "en", "fr", "es", "it", "pt", "nl", "pl", "tr", "ru", "uk", "ar")
+RATEN = "raten"
 TASTEN = {"strg_rechts": 0xA3, "pause": 0x13, "f8": 0x77, "f9": 0x78}    # virtuelle Tastencodes von Windows
 FREMDE_PORTS = (8765, 8766)              # dort laufen andere Dienste
 SCHLUESSEL_MINDESTLAENGE = 32            # wie im Brain: Ein kürzerer gilt dort nicht
@@ -38,6 +41,7 @@ class Einstellungen:
     taste_code: int
     bedenkzeit_s: float
     schluessel: str = field(repr=False)
+    sprache: str | None         # bevorzugt, wenn die gesprochene nicht klar ist; None: immer raten
 
 
 def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
@@ -58,6 +62,7 @@ def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
         taste_code=TASTEN[taste],
         bedenkzeit_s=_bedenkzeit(wert("BEDENKZEIT", "1.5")),
         schluessel=_schluessel(wert("SCHLUESSEL"), wert("SCHLUESSEL_FILE")),
+        sprache=_sprache(wert("SPRACHE", "de")),
     )
 
 
@@ -82,6 +87,14 @@ def _modell(text: str) -> str:
     if text not in MODELLE and not Path(text).is_dir():
         raise EinstellungsFehler(f"VIBEMIND_SPRACHE_MODELL: erlaubt sind {', '.join(MODELLE)} "
                                  "oder ein vorhandener Ordner.")
+    return text
+
+
+def _sprache(text: str) -> str | None:
+    if text == RATEN:
+        return None
+    if text not in SPRACHEN:
+        raise EinstellungsFehler(f"VIBEMIND_SPRACHE_SPRACHE: erlaubt sind {', '.join(SPRACHEN)} oder {RATEN}.")
     return text
 
 

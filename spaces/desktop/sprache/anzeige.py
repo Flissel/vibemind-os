@@ -25,6 +25,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .konsole import druckbar
+
 LOG = logging.getLogger("desktop.sprache.anzeige")
 
 HOECHSTENS_ZEICHEN = 1200
@@ -267,7 +269,7 @@ class _Fenster:
 def _auf_die_konsole(text: str) -> None:
     if sys.stderr is None or not sys.stderr.isatty():       # umgeleitet läge der Satz in einer Datei
         raise AnzeigeFehler(f"{_MITLESBAR}, und es gibt keine Konsole für den Text")
-    print("".join(z if z.isprintable() or z == "\n" else " " for z in text), file=sys.stderr, flush=True)
+    print(druckbar(text), file=sys.stderr, flush=True)
 
 
 def _user32() -> Any:
