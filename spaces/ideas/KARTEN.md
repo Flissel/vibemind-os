@@ -276,6 +276,18 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
 - **Einstellungen:** `ENTWURF_SCHLUESSEL` oder `ENTWURF_SCHLUESSEL_FILE`, wahlweise `ENTWURF_DIENST_URL` (nur dieser
   Rechner).
 
+## Einordnung
+
+`ideas.category` sagt, welchen Weg eine Idee geht: `marketing`, `crowdfunding`, `code_project`, `research`,
+`general` oder leer. Ein Klassifizierer setzt sie; der Mensch kann sie selbst setzen.
+
+- **Werkzeug `bubble_einordnung(bubble_id, einordnung)`:** setzt die Einordnung von Hand, `""` nimmt sie weg. Andere
+  Werte lehnt es ab; die Datenbank prüft sie nicht. Antwort: `{bubble_id, einordnung}`. „Zurück“ nimmt es zurück.
+- **Der Klassifizierer lässt die Idee danach in Ruhe**, auch nach dem Wegnehmen: Das Werkzeug setzt `classified_at`
+  mit, und er nimmt nur Ideen ohne diesen Zeitpunkt. Nur ein Lauf mit ausdrücklich genannter Kennung überschreibt sie.
+- **Es entstehen keine Versand-Entwürfe:** `auto_classified` steht danach auf falsch, und der Verteiler nimmt nur
+  automatisch eingeordnete Ideen. `classification_confidence` wird geleert; `channels` und `color` bleiben.
+
 ## Nach Thema gruppieren
 
 **Gebaut** im Zweig `cc/ideen-gruppen`. Sätze: „Ordne die Notizen nach Thema“, „Was gehört zusammen?“, „Gruppiere

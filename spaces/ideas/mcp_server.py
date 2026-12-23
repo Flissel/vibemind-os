@@ -61,6 +61,8 @@ REASON_ENTRY_CAP = 50 # so viele Begruendungen haelt eine Bubble, die aeltesten 
 GROUP_MAX = 12  # so viele Gruppen nimmt idea_group
 ROOT_MAX = 10  # so viele festgelegte Wurzeln haelt eine Bubble (metadata.wurzeln, bubble_wurzel art "dazu")
 ROOT_ARTS = ("setzen", "dazu", "weg")
+# Erlaubte Werte von ideas.category (bubble_einordnung). Die Datenbank prueft sie nicht.
+BUBBLE_CATEGORIES = ("marketing", "crowdfunding", "code_project", "research", "general")
 GROUP_NAME_CHARS = 60
 GROUP_ROWS = 10  # so viele Karten untereinander; eine groessere Gruppe bekommt eine weitere Spalte
 GROUP_HEAD_KEY = "gruppen_kopf"  # metadata der Ueberschrift-Karten von idea_group
@@ -104,6 +106,22 @@ TOOLS: list[dict[str, Any]] = [
                 "tags": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["id"],
+        },
+    },
+    {
+        "name": "bubble_einordnung",
+        "description": (
+            "Set the category of a top-level bubble by hand; an empty 'einordnung' removes it. The automatic "
+            "classifier leaves the bubble alone afterwards, and no outreach drafts are created from it. Undoable."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "bubble_id": {"type": "string", "pattern": _ID_SCHEMA_PATTERN},
+                "einordnung": {"type": "string", "enum": ["", *BUBBLE_CATEGORIES]},
+            },
+            "required": ["bubble_id", "einordnung"],
+            "additionalProperties": False,
         },
     },
     {
@@ -560,7 +578,7 @@ CHANGE_WRITE_TOOLS = frozenset({
     "idea_create", "idea_update", "idea_delete", "idea_connect", "idea_disconnect",
     "idea_format", "idea_arrange", "idea_auto_link", "idea_rate", "bubble_rate",
     "bewertung_begruenden", "bewertung_entfernen", "idea_document", "bubble_wurzel", "idea_group",
-    "bubble_bewertung", "bewertung_todo", "idea_prototyp",
+    "bubble_bewertung", "bewertung_todo", "idea_prototyp", "bubble_einordnung",
 })
 for _tool in TOOLS:
     if _tool["name"] in CHANGE_WRITE_TOOLS:
@@ -1375,6 +1393,35 @@ def _bubble_wurzel(arguments: Mapping[str, Any]) -> dict[str, Any]:
     if updated is None:
         raise ToolError("bubble_wurzel_unverified")
     return {**receipt, "geaendert": True}
+
+
+def _bubble_einordnung(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Einordnung (``ideas.category``) von Hand setzen; "" nimmt sie weg.
+
+    ``classified_at`` geht immer mit, auch beim Wegnehmen: Der Klassifizierer nimmt jede Idee
+    ohne diesen Zeitpunkt und wuerde die Einordnung ueberschreiben. ``auto_classified`` false
+    haelt den Verteiler fern, der sonst Versand-Entwuerfe anlegt.
+    """
+    _only_arguments(arguments, {"bubble_id", "einordnung"})
+    bubble_id = _durable_id(arguments, "bubble_id")
+    category = arguments.get("einordnung")
+    if category not in ("", *BUBBLE_CATEGORIES):
+        raise ToolError(
+            f"invalid_arguments: 'einordnung' must be empty or one of {', '.join(BUBBLE_CATEGORIES)}")
+    updated = _first_row(_request(
+        "PATCH",
+        "ideas",
+        params={"id": f"eq.{bubble_id}", "parent_id": "is.null"},
+        body={
+            "category": category or None,
+            "auto_classified": False,
+            "classification_confidence": None,
+            "classified_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        },
+    ))
+    if updated is None:
+        raise ToolError("bubble_not_found")
+    return {"bubble_id": bubble_id, "einordnung": category}
 
 
 def _group(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -2790,6 +2837,8 @@ def _call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
                 string_list_fields={"tags"},
             ),
         )
+    if name == "bubble_einordnung":
+        return _bubble_einordnung(arguments)
     if name == "bubble_delete":
         bubble_id = _required_string(arguments, "id")
         mit_karten = arguments.get("mit_karten", False)
