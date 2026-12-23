@@ -1,0 +1,117 @@
+"""Einstellungen des Sprachdienstes aus der Umgebung (``VIBEMIND_SPRACHE_*``).
+
+Ein falscher Wert beendet das Lesen mit ``EinstellungsFehler``, statt still auf die Vorgabe zu
+fallen. Die Meldung nennt den Namen und was erlaubt ist, nie den Wert: In einer Adresse könnten
+Zugangsdaten stehen.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+
+LOG = logging.getLogger("desktop.sprache.einstellungen")
+
+MODELLE = ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo")
+TASTEN = {"strg_rechts": 0xA3, "pause": 0x13, "f8": 0x77, "f9": 0x78}    # virtuelle Tastencodes von Windows
+FREMDE_PORTS = (8765, 8766)              # dort laufen andere Dienste
+SCHLUESSEL_MINDESTLAENGE = 32            # wie im Brain: Ein kürzerer gilt dort nicht
+
+_BRAIN_URL = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?")    # nur mit fullmatch
+
+
+class EinstellungsFehler(Exception):
+    """Ein Wert in der Umgebung ist nicht erlaubt; der Text darf angezeigt werden."""
+
+
+@dataclass(frozen=True)
+class Einstellungen:
+    port: int
+    brain_url: str
+    modell: str
+    mikrofon: bool
+    taste: str
+    taste_code: int
+    bedenkzeit_s: float
+    schluessel: str = field(repr=False)
+
+
+def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
+    u = os.environ if umgebung is None else umgebung
+
+    def wert(name: str, vorgabe: str = "") -> str:
+        return (u.get(f"VIBEMIND_SPRACHE_{name}") or "").strip() or vorgabe
+
+    taste = wert("TASTE", "f9")
+    if taste not in TASTEN:
+        raise EinstellungsFehler(f"VIBEMIND_SPRACHE_TASTE: erlaubt sind {', '.join(TASTEN)}.")
+    return Einstellungen(
+        port=_port(wert("PORT", "8182")),
+        brain_url=_brain_url(wert("BRAIN_URL", "http://127.0.0.1:5000")),
+        modell=_modell(wert("MODELL", "small")),
+        mikrofon=wert("MIKROFON") == "1",
+        taste=taste,
+        taste_code=TASTEN[taste],
+        bedenkzeit_s=_bedenkzeit(wert("BEDENKZEIT", "1.5")),
+        schluessel=_schluessel(wert("SCHLUESSEL"), wert("SCHLUESSEL_FILE")),
+    )
+
+
+def _port(text: str) -> int:
+    port = int(text) if re.fullmatch(r"[0-9]{1,5}", text) else 0
+    if not 1024 <= port <= 65535 or port in FREMDE_PORTS:
+        raise EinstellungsFehler("VIBEMIND_SPRACHE_PORT: erlaubt ist eine Zahl von 1024 bis 65535, "
+                                 "außer 8765 und 8766.")
+    return port
+
+
+def _brain_url(text: str) -> str:
+    # Der Satz und sein Zeichen gehen dorthin: nur an diesen Rechner.
+    treffer = _BRAIN_URL.fullmatch(text)
+    if not treffer or (treffer[1] and not 1 <= int(treffer[1]) <= 65535):
+        raise EinstellungsFehler("VIBEMIND_SPRACHE_BRAIN_URL: erlaubt ist http:// mit 127.0.0.1, localhost "
+                                 "oder [::1], dazu ein Port, ohne Pfad und ohne Schrägstrich am Ende.")
+    return text
+
+
+def _modell(text: str) -> str:
+    if text not in MODELLE and not Path(text).is_dir():
+        raise EinstellungsFehler(f"VIBEMIND_SPRACHE_MODELL: erlaubt sind {', '.join(MODELLE)} "
+                                 "oder ein vorhandener Ordner.")
+    return text
+
+
+def _bedenkzeit(text: str) -> float:
+    try:
+        sekunden = float(text)
+    except ValueError:
+        sekunden = math.nan
+    if not 0 <= sekunden <= 10:          # auch nan und unendlich fallen hier durch
+        raise EinstellungsFehler("VIBEMIND_SPRACHE_BEDENKZEIT: erlaubt sind 0 bis 10 Sekunden, etwa 1.5.")
+    return sekunden
+
+
+def _schluessel(schluessel: str, datei: str) -> str:
+    """Die Datei geht vor. Ist sie nicht lesbar, gibt es keinen Schlüssel: nie still auf die Umgebung
+    ausweichen, sonst wirkte ein vergessener alter Wert weiter (wie ``geheimnis`` im Brain)."""
+    quelle = "VIBEMIND_SPRACHE_SCHLUESSEL"
+    if datei:
+        quelle = "VIBEMIND_SPRACHE_SCHLUESSEL_FILE"
+        try:
+            schluessel = Path(datei).read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):    # ValueError: falsche Kodierung oder unmöglicher Pfad
+            LOG.warning("VIBEMIND_SPRACHE_SCHLUESSEL_FILE nicht lesbar, es gilt kein Schlüssel")
+            return ""
+        if schluessel.startswith("\ufeff"):
+            # Hier fällt sie weg, dort nicht: Ohne diese Zeile schlüge jedes Zeichen ohne Grund fehl.
+            LOG.warning("Schlüsseldatei beginnt mit einer Bytereihenfolge-Marke; das Gehirn liest sie mit. "
+                        "Datei als UTF-8 ohne BOM speichern.")
+            schluessel = schluessel[1:].strip()
+    if schluessel and len(schluessel) < SCHLUESSEL_MINDESTLAENGE:
+        LOG.warning("%s hat unter %d Zeichen, es gilt kein Schlüssel", quelle, SCHLUESSEL_MINDESTLAENGE)
+        return ""
+    return schluessel

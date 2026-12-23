@@ -1699,6 +1699,10 @@ def create_app(testing: bool = False) -> FastAPI:
     from web.routers.desktop_klicks import router as desktop_klicks_router
     app.include_router(desktop_klicks_router)
 
+    # Desktop-Leitstelle: Auftrag, Stand, Stopp, Bericht (nur lokal, nie aus Webseiten)
+    from web.routers.desktop_leitstelle import router as desktop_leitstelle_router
+    app.include_router(desktop_leitstelle_router)
+
     # Blue Rose als Personal Space: Zahlen aus dem Graphen, Befinden, Schalter, Loeschen (nur lokal)
     from web.routers.blue_rose import router as blue_rose_router
     app.include_router(blue_rose_router)

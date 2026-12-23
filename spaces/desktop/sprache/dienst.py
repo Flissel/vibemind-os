@@ -1,0 +1,259 @@
+"""Der Sprachdienst als Dienst: Zusammenbau, Auskunft über HTTP, Start und Ende.
+
+Wege, nur an diesem Rechner und nie aus einer Webseite:
+
+* ``GET  /healthz``  läuft er, nimmt er auf, steht das Modell, gibt es einen Schlüssel
+* ``GET  /stand``    die letzte Meldung der Anzeige, und ob noch etwas offen ist
+* ``POST /stopp``    anhalten, wie per Zuruf
+
+Keiner nimmt Text oder Ton an: Sonst ließe jedes Programm am Rechner seine Sätze hier als gesprochen belegen.
+Aus einer Anfrage steht nie etwas im Log.
+
+Fäden: Der Hauptfaden zeigt das Fenster, denn tkinter verlangt ihn, und wartet auf Strg+C. HTTP und Tasten laufen
+nebenher. Die Tasten erst, wenn das Fenster steht: Sein Entstehen kann einmal den Fokus kosten, und das soll nicht
+in eine Aufnahme fallen.
+
+Fällt die Anzeige aus, sagt der Dienst es, und nichts Gesprochenes startet mehr (``Ablauf.anzeige_ausgefallen``).
+Zweimal Esc wirkt weiter, denn ein übergebener Auftrag kann noch laufen.
+
+Ungetestet: der Betrieb mit echtem Mikrofon, Fenster und Tasten. Die Tests setzen dafür Attrappen ein.
+"""
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import logging
+import os
+import signal
+import socket
+import socketserver
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable, Sequence
+
+from .ablauf import Ablauf
+from .anzeige import AnzeigeFehler, FensterAnzeige, StilleAnzeige
+from .aufnahme import KeinMikrofon, SounddeviceMikrofon
+from .einstellungen import Einstellungen, EinstellungsFehler, laden
+from .erkenner import Erkenner, WhisperErkenner
+from .taste import TAKT_S, TastenWaechter, windows_tasten
+from .uebergabe import Klient, not_aus_setzen
+
+LOG = logging.getLogger("desktop.sprache.dienst")
+
+ADRESSE = "127.0.0.1"
+_WARTETAKT_S = 0.2      # so oft sieht der Hauptfaden nach, ob Strg+C kam
+
+
+def _sage(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+# --- HTTP -----------------------------------------------------------------------------------
+
+
+class _Server(ThreadingHTTPServer):
+    wege: dict[str, tuple[str, Callable[[], dict[str, Any]]]]      # Weg -> Methode und Antwort
+
+    # Unter Windows hieße „wiederverwenden“, dass sich ein zweites Programm auf denselben Port setzen darf.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self) -> None:
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        # Nicht HTTPServer.server_bind: Das fragte das Netz nach dem Namen dieses Rechners.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = ADRESSE, self.server_address[1]
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        LOG.warning("Anfrage gescheitert (%s)", type(sys.exc_info()[1]).__name__)
+
+
+class _Anfrage(BaseHTTPRequestHandler):
+    server: _Server
+    timeout = 5.0       # sonst hielte eine halbe Anfrage ihren Faden für immer
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("do_"):      # jede Methode, auch eine erfundene: Über sie entscheidet die Liste der Wege
+            return self._antworten
+        raise AttributeError(name)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass            # die Vorgabe schriebe jede Anfragezeile nach stderr
+
+    def _antworten(self) -> None:
+        if not self._erlaubt():
+            return self._sende(403, {"ok": False, "grund": "nur_lokal"})
+        weg = self.server.wege.get(self.path)
+        if weg is None:
+            return self._sende(404, {"ok": False, "grund": "unbekannt"})
+        methode, antworte = weg
+        if self.command != methode:
+            return self._sende(405, {"ok": False, "grund": "falsche_methode"}, Allow=methode)
+        self._sende(200, antworte())
+
+    def _erlaubt(self) -> bool:
+        """Der Host-Kopf hält eine Webseite ab, deren Name auf diesen Rechner zeigt, die anderen beiden jede andere."""
+        port = self.server.server_port
+        host = self.headers.get_all("Host") or []
+        return (len(host) == 1 and host[0].strip().lower() in (f"{ADRESSE}:{port}", f"localhost:{port}")
+                and "Origin" not in self.headers and "Sec-Fetch-Site" not in self.headers)
+
+    def _sende(self, status: int, daten: dict[str, Any], **koepfe: str) -> None:
+        roh = json.dumps(daten).encode("ascii")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(roh)))
+        self.send_header("Cache-Control", "no-store")       # hier kann der gesprochene Satz stehen
+        for name, wert in koepfe.items():
+            self.send_header(name, wert)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(roh)
+
+
+def server_bauen(einstellungen: Einstellungen, ablauf: Ablauf, anzeige: StilleAnzeige | FensterAnzeige,
+                 erkenner: Erkenner) -> ThreadingHTTPServer:
+    """Bindet den Port, bedient aber noch nicht. ``OSError``, wenn er belegt ist.
+
+    ``anzeige`` bleibt hier ungenutzt: Was sie zeigt, steht in ``ablauf.letzte``, auch wenn das Fenster ausfällt.
+    """
+    def healthz() -> dict[str, Any]:
+        return {"ok": True, "dienst": "desktop-sprache", "mikrofon": einstellungen.mikrofon and not ablauf.blind,
+                "erkenner": erkenner.stand(), "schluessel": bool(einstellungen.schluessel)}
+
+    def stand() -> dict[str, Any]:
+        letzte = ablauf.letzte
+        return {"art": letzte.art, "text": letzte.text, "offen": ablauf.offen()}
+
+    def stopp() -> dict[str, Any]:
+        ablauf.stopp(zuruf=True)
+        return {"ok": True}
+
+    server = _Server((ADRESSE, einstellungen.port), _Anfrage)
+    server.wege = {"/healthz": ("GET", healthz), "/stand": ("GET", stand), "/stopp": ("POST", stopp)}
+    return server
+
+
+# --- Tasten und Fenster ---------------------------------------------------------------------
+
+
+class _Tasten:
+    """Der Tasten-Faden."""
+
+    def __init__(self, ablauf: Ablauf, taste_code: int) -> None:
+        gedrueckt, andere = windows_tasten(taste_code)
+        self._waechter = TastenWaechter(taste_code=taste_code, gedrueckt=gedrueckt, andere=andere,
+                                        auf_druck=ablauf.druck, auf_los=ablauf.los, auf_abbruch=ablauf.abbruch,
+                                        auf_stopp=ablauf.stopp)
+        self._schluss = threading.Event()
+        self._faden: threading.Thread | None = None
+
+    def starten(self) -> None:
+        if self._faden is None:
+            faden = threading.Thread(target=self._laufen, name="sprache-tasten", daemon=True)
+            faden.start()
+            self._faden = faden
+
+    def schliessen(self) -> None:
+        self._schluss.set()
+        if self._faden is not None:
+            self._faden.join(1.0)       # länger nicht: Er kann gerade ein Mikrofon öffnen, das hängt
+
+    def _laufen(self) -> None:
+        while not self._schluss.wait(TAKT_S):
+            self._waechter.takt()
+
+
+def _mit_fenster(anzeige: FensterAnzeige, ablauf: Ablauf, tasten: _Tasten, beendet: Callable[[], bool]) -> None:
+    """Zeigt das Fenster bis zu seinem Ende. War das nicht gewollt, bleibt nur das Anhalten."""
+    grund = "Fenster geschlossen"
+    try:
+        anzeige.laufen(tasten.starten)
+    except Exception as fehler:
+        grund = str(fehler) if isinstance(fehler, AnzeigeFehler) else type(fehler).__name__
+    ausgefallen = not beendet()
+    if ausgefallen:
+        ablauf.anzeige_ausgefallen()    # zuerst: Ab jetzt sieht niemand mehr, was gleich startete
+    gc.collect()    # hier im Hauptfaden: Räumt ein anderer Faden die Reste weg, bricht tkinter den Prozess ab
+    if not ausgefallen:
+        return
+    tasten.starten()
+    _sage(f"Die Anzeige ist ausgefallen ({grund}). Ohne sie nimmt der Sprachdienst nichts mehr auf, und kein "
+          "Satz startet mehr. Zweimal Esc hält weiter an, was schon läuft. "
+          "Zum Beheben beenden (Strg+C) und neu starten.")
+
+
+# --- Zusammenbau, Start und Ende ------------------------------------------------------------
+
+
+@dataclass
+class _Teile:
+    erkenner: WhisperErkenner
+    anzeige: StilleAnzeige | FensterAnzeige
+    ablauf: Ablauf
+    tasten: _Tasten | None
+
+
+def _bauen(einstellungen: Einstellungen) -> _Teile:
+    """Alle Teile, ohne etwas zu öffnen: kein Mikrofon, kein Fenster, kein Modell, keine Taste."""
+    an = einstellungen.mikrofon
+    erkenner = WhisperErkenner(einstellungen.modell)
+    anzeige = FensterAnzeige() if an else StilleAnzeige()
+    ablauf = Ablauf(erkenner=erkenner, mikrofon=SounddeviceMikrofon() if an else KeinMikrofon(),
+                    klient=Klient(einstellungen.brain_url, einstellungen.schluessel), zeige=anzeige.zeige,
+                    bedenkzeit_s=einstellungen.bedenkzeit_s, not_aus=not_aus_setzen)
+    return _Teile(erkenner, anzeige, ablauf, _Tasten(ablauf, einstellungen.taste_code) if an else None)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    argparse.ArgumentParser(
+        prog="python -m spaces.desktop.sprache",
+        description="Sprachdienst des Desktop-Space. Einstellungen kommen aus der Umgebung, siehe README.md.",
+    ).parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        einstellungen = laden()
+    except EinstellungsFehler as fehler:
+        _sage(str(fehler))
+        return 2
+    teile = _bauen(einstellungen)
+    try:
+        server = server_bauen(einstellungen, teile.ablauf, teile.anzeige, teile.erkenner)
+    except OSError:
+        teile.ablauf.schliessen()
+        _sage(f"Port {einstellungen.port} ist belegt oder gesperrt. Läuft der Sprachdienst schon? Einen anderen Port "
+              "setzt VIBEMIND_SPRACHE_PORT.")
+        return 2
+    beendet = False
+
+    def strg_c(*_: Any) -> None:
+        nonlocal beendet        # nur Merker, keine Sperre: Der Hauptfaden könnte sie gerade selbst halten
+        beendet = True
+        if isinstance(teile.anzeige, FensterAnzeige):
+            teile.anzeige.schliessen()
+
+    vorher = signal.signal(signal.SIGINT, strg_c)
+    threading.Thread(target=server.serve_forever, args=(_WARTETAKT_S,), name="sprache-http", daemon=True).start()
+    _sage(f"Sprachdienst läuft auf http://{ADRESSE}:{server.server_address[1]}, "
+          f"Mikrofon {'an' if einstellungen.mikrofon else 'aus'}. Beenden: Strg+C.")
+    try:
+        if teile.tasten is not None and isinstance(teile.anzeige, FensterAnzeige):
+            _mit_fenster(teile.anzeige, teile.ablauf, teile.tasten, lambda: beendet)
+        while not beendet:
+            time.sleep(_WARTETAKT_S)
+    finally:
+        _sage("Sprachdienst wird beendet. Das kann bis zu 45 Sekunden dauern, wenn gerade noch angehalten wird. "
+              "Ein schon übergebener Auftrag läuft weiter.")
+        # Zuerst HTTP und Tasten: Beim Schließen nimmt der Ablauf keinen Stopp mehr an, also soll ihn niemand zusagen.
+        server.shutdown()
+        server.server_close()
+        if teile.tasten is not None:
+            teile.tasten.schliessen()
+        teile.ablauf.schliessen()
+        signal.signal(signal.SIGINT, vorher)
+    return 0

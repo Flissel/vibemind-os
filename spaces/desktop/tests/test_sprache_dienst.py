@@ -1,0 +1,586 @@
+"""Der Sprachdienst als Dienst: HTTP an einem echten Anschluss, Zusammenbau, Fenster und Tasten, Strg+C.
+
+Kein Test startet den Dienst mit eingeschaltetem Mikrofon, öffnet ein Fenster, liest eine Taste oder lädt ein Modell.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import signal
+import socket
+import sys
+import threading
+import time
+import weakref
+from dataclasses import replace
+
+import pytest
+
+from spaces.desktop.sprache import dienst
+from spaces.desktop.sprache.anzeige import FensterAnzeige, Meldung, StilleAnzeige
+from spaces.desktop.sprache.aufnahme import KeinMikrofon, SounddeviceMikrofon
+from spaces.desktop.sprache.einstellungen import laden
+
+SATZ = "Öffne den Editor"
+SCHLUESSEL = "erfundener-schluessel-der-sprache-0123456789"
+WEGE = {("GET", "/healthz"), ("GET", "/stand"), ("POST", "/stopp")}
+
+
+def bis(bedingung, was="") -> None:
+    ende = time.monotonic() + 5
+    while not bedingung():
+        assert time.monotonic() < ende, f"kam nicht: {was}"
+        time.sleep(0.005)
+
+
+class Ablauf:
+    def __init__(self) -> None:
+        self.letzte = Meldung("laeuft", SATZ)
+        self.ist_offen = True
+        self.rufe: list = []
+        self.fehler: Exception | None = None
+        self.blind = False
+
+    def anzeige_ausgefallen(self) -> None:
+        self.blind = True
+        self.rufe.append("blind")
+
+    def offen(self) -> bool:
+        return self.ist_offen
+
+    def stopp(self, *, zuruf: bool = False) -> None:
+        if self.fehler is not None:
+            raise self.fehler
+        self.rufe.append(("stopp", zuruf))
+
+    def druck(self) -> None:
+        self.rufe.append("druck")
+
+    def los(self) -> None:
+        self.rufe.append("los")
+
+    def abbruch(self, grund: str) -> None:
+        self.rufe.append(("abbruch", grund))
+
+
+class Erkenner:
+    def stand(self) -> str:
+        return "nicht geladen"
+
+
+def angaben(**mehr):
+    return replace(laden({"VIBEMIND_SPRACHE_SCHLUESSEL": SCHLUESSEL}), port=0, **mehr)
+
+
+@pytest.fixture
+def ablauf():
+    return Ablauf()
+
+
+@pytest.fixture
+def starten(ablauf):
+    server = []
+
+    def los(**mehr):
+        einer = dienst.server_bauen(angaben(**mehr), ablauf, StilleAnzeige(), Erkenner())
+        server.append(einer)
+        threading.Thread(target=einer.serve_forever, args=(0.01,), daemon=True).start()
+        return einer.server_address[1]
+
+    yield los
+    for einer in server:
+        einer.shutdown()
+        einer.server_close()
+
+
+def ruf(port, methode, weg, koepfe=None, host="127.0.0.1", koerper=None):
+    """Status, Körper als Text und Köpfe. ``host=None`` lässt den Host-Kopf weg."""
+    verbindung = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        verbindung.putrequest(methode, weg, skip_host=True, skip_accept_encoding=True)
+        for einer in host if isinstance(host, list) else [host]:
+            if einer is not None:
+                verbindung.putheader("Host", einer if ":" in einer else f"{einer}:{port}")
+        for name, wert in (koepfe or {}).items():
+            verbindung.putheader(name, wert)
+        if koerper is not None:
+            verbindung.putheader("Content-Length", str(len(koerper)))
+        verbindung.endheaders(koerper)
+        antwort = verbindung.getresponse()
+        return antwort.status, antwort.read().decode("utf-8"), dict(antwort.getheaders())
+    finally:
+        verbindung.close()
+
+
+# --- HTTP -----------------------------------------------------------------------------------
+
+
+def test_healthz(starten):
+    status, text, _ = ruf(starten(), "GET", "/healthz")
+    assert (status, json.loads(text)) == (200, {"ok": True, "dienst": "desktop-sprache", "mikrofon": False,
+                                                "erkenner": "nicht geladen", "schluessel": True})
+    assert SCHLUESSEL not in text
+
+
+def test_healthz_nennt_mikrofon_und_fehlenden_schluessel(starten):
+    daten = json.loads(ruf(starten(mikrofon=True, schluessel=""), "GET", "/healthz")[1])
+    assert (daten["mikrofon"], daten["schluessel"]) == (True, False)
+
+
+def test_healthz_sagt_mikrofon_aus_sobald_die_anzeige_fehlt(starten, ablauf):
+    port = starten(mikrofon=True)
+    ablauf.blind = True
+    assert json.loads(ruf(port, "GET", "/healthz")[1])["mikrofon"] is False
+
+
+def test_stand_ist_die_letzte_meldung_des_ablaufs(starten, ablauf):
+    port = starten()
+    status, text, koepfe = ruf(port, "GET", "/stand")
+    assert (status, json.loads(text)) == (200, {"art": "laeuft", "text": SATZ, "offen": True})
+    assert koepfe["Cache-Control"] == "no-store"            # hier steht der Satz
+    ablauf.letzte, ablauf.ist_offen = Meldung("bericht", "Erledigt."), False
+    assert json.loads(ruf(port, "GET", "/stand")[1]) == {"art": "bericht", "text": "Erledigt.", "offen": False}
+
+
+def test_stopp_gilt_wie_ein_zuruf(starten, ablauf):
+    status, text, _ = ruf(starten(), "POST", "/stopp")
+    assert (status, json.loads(text)) == (200, {"ok": True})
+    assert ablauf.rufe == [("stopp", True)]
+
+
+def test_es_gibt_genau_drei_wege_und_keiner_nimmt_text_oder_ton(ablauf):
+    with dienst.server_bauen(angaben(), ablauf, StilleAnzeige(), Erkenner()) as server:
+        assert {(methode, weg) for weg, (methode, _) in server.wege.items()} == WEGE
+        for _, antworte in server.wege.values():
+            assert antworte.__code__.co_argcount == 0       # nichts aus der Anfrage kommt dort an
+
+
+def test_was_im_koerper_steht_bewirkt_nichts(starten, ablauf, capfd, caplog):
+    port = starten()
+    ablauf.letzte = Meldung("bereit", "")
+    try:
+        ruf(port, "POST", "/stopp", koerper=json.dumps({"text": "geheimer Satz"}).encode())
+    except OSError:
+        pass            # Windows darf die Verbindung abbrechen, wenn der Dienst den Körper nicht liest
+    bis(lambda: ablauf.rufe == [("stopp", True)], "Stopp")
+    assert json.loads(ruf(port, "GET", "/stand")[1])["text"] == ""
+    assert "geheim" not in caplog.text + "".join(capfd.readouterr())
+
+
+@pytest.mark.parametrize("weg", ["/", "/auftrag", "/healthz/", "/stand?text=a", "/stopp/x", "http://127.0.0.1/stand"])
+@pytest.mark.parametrize("methode", ["GET", "POST"])
+def test_alles_andere_ist_404(starten, ablauf, methode, weg):
+    assert ruf(starten(), methode, weg)[0] == 404
+    assert ablauf.rufe == []
+
+
+@pytest.mark.parametrize("methode", ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "QUATSCH"])
+@pytest.mark.parametrize("weg", ["/healthz", "/stand", "/stopp"])
+def test_falsche_methode_ist_405(starten, ablauf, methode, weg):
+    if (methode, weg) in WEGE:
+        return
+    status, text, koepfe = ruf(starten(), methode, weg)
+    assert (status, koepfe["Allow"]) == (405, "POST" if weg == "/stopp" else "GET")
+    assert SATZ not in text and ablauf.rufe == []
+
+
+def test_auf_head_folgt_kein_koerper(starten):
+    port = starten()
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as roh:
+        roh.sendall(f"HEAD /healthz HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+        antwort = b"".join(iter(lambda: roh.recv(4096), b""))
+    assert b" 405 " in antwort and antwort.endswith(b"\r\n\r\n")
+
+
+@pytest.mark.parametrize("host", [None, "boese.example", "boese.example:80", "127.0.0.1:1", "[::1]:80",
+                                  ["127.0.0.1", "boese.example"]])
+@pytest.mark.parametrize("methode, weg", sorted(WEGE))
+def test_fremder_host_ist_403(starten, ablauf, host, methode, weg):
+    status, text, _ = ruf(starten(), methode, weg, host=host)
+    assert status == 403
+    assert SATZ not in text and ablauf.rufe == []
+
+
+def test_localhost_geht_auch(starten):
+    assert ruf(starten(), "GET", "/healthz", host="localhost")[0] == 200
+
+
+@pytest.mark.parametrize("kopf", [{"Origin": "http://boese.example"}, {"Origin": "null"}, {"Origin": ""},
+                                  {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "none"}])
+@pytest.mark.parametrize("methode, weg", sorted(WEGE))
+def test_aus_einer_webseite_ist_403(starten, ablauf, kopf, methode, weg):
+    status, text, _ = ruf(starten(), methode, weg, kopf)
+    assert status == 403
+    assert SATZ not in text and ablauf.rufe == []
+
+
+def test_nichts_aus_einer_anfrage_steht_im_log(starten, ablauf, capfd, caplog):
+    port = starten()
+    ruf(port, "GET", "/geheim?a=geheim", {"X-Geheim": "geheim"})
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as roh:
+        roh.sendall(b"geheim geheim geheim geheim\r\n\r\n")
+        while roh.recv(4096):
+            pass
+    ablauf.fehler = RuntimeError("geheim")
+    with pytest.raises((http.client.HTTPException, OSError)):       # ohne Antwort, nie ein falsches „ok“
+        ruf(port, "POST", "/stopp")
+    bis(lambda: "RuntimeError" in caplog.text, "Warnung")
+    assert "geheim" not in (caplog.text + "".join(capfd.readouterr())).casefold()
+
+
+def test_nur_an_diesem_rechner_und_der_port_gehoert_ihm_allein(ablauf):
+    with dienst.server_bauen(angaben(), ablauf, StilleAnzeige(), Erkenner()) as server:
+        adresse, port = server.server_address
+        assert adresse == "127.0.0.1"
+        if sys.platform == "win32":
+            assert server.socket.getsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE)
+        with pytest.raises(OSError):
+            dienst.server_bauen(replace(angaben(), port=port), ablauf, StilleAnzeige(), Erkenner())
+        with socket.socket() as fremd:      # auch nicht mit der Angabe, mit der Windows sonst teilen ließe
+            fremd.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            with pytest.raises(OSError):
+                fremd.bind(("127.0.0.1", port))
+
+
+# --- Zusammenbau ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def keine_tasten(monkeypatch):
+    """Statt des echten Lesens: Der Test sagt, was unten ist."""
+    unten: set[int] = set()
+    codes = []
+
+    def windows_tasten(code):
+        codes.append(code)
+        return (lambda c: c in unten), (lambda: False)
+
+    monkeypatch.setattr(dienst, "windows_tasten", windows_tasten)
+    return unten, codes
+
+
+def test_ohne_schalter_kein_mikrofon_kein_fenster_keine_tasten(keine_tasten):
+    teile = dienst._bauen(angaben())
+    try:
+        assert isinstance(teile.anzeige, StilleAnzeige) and isinstance(teile.ablauf._mikrofon, KeinMikrofon)
+        assert teile.tasten is None and keine_tasten[1] == []
+    finally:
+        teile.ablauf.schliessen()
+
+
+def test_mit_schalter_alles_da_aber_noch_nichts_an(keine_tasten):
+    teile = dienst._bauen(angaben(mikrofon=True, taste_code=0x77, bedenkzeit_s=2.5))
+    try:
+        assert isinstance(teile.anzeige, FensterAnzeige) and isinstance(teile.ablauf._mikrofon, SounddeviceMikrofon)
+        assert teile.ablauf._bedenkzeit_s == 2.5 and keine_tasten[1] == [0x77]
+        assert not [f for f in threading.enumerate() if f.name == "sprache-tasten"]
+    finally:
+        teile.ablauf.schliessen()
+
+
+# --- Fenster und Tasten ---------------------------------------------------------------------
+
+TASTE, ESC = 0xA3, 0x1B
+
+
+class Fenster:
+    """Wie ``FensterAnzeige.laufen``: meldet sich bereit und bleibt, bis der Test es beendet oder kaputt macht."""
+
+    def __init__(self, *, vorher: Exception | None = None, waehrend: Exception | None = None) -> None:
+        self.vorher, self.waehrend = vorher, waehrend
+        self.steht, self.weiter = threading.Event(), threading.Event()
+
+    def laufen(self, bereit) -> None:
+        if self.vorher is not None:
+            raise self.vorher
+        assert not [f for f in threading.enumerate() if f.name == "sprache-tasten"], "Tasten vor dem Fenster"
+        bereit()
+        self.steht.set()
+        assert self.weiter.wait(5)
+        if self.waehrend is not None:
+            raise self.waehrend
+
+
+@pytest.fixture
+def tasten(ablauf, keine_tasten):
+    einer = dienst._Tasten(ablauf, TASTE)
+    yield einer
+    einer.schliessen()
+    assert not [f for f in threading.enumerate() if f.name == "sprache-tasten"]
+
+
+def druecke(unten: set, code: int) -> None:
+    unten.add(code)
+    time.sleep(0.08)
+    unten.discard(code)
+    time.sleep(0.08)
+
+
+def test_erst_steht_das_fenster_dann_werden_tasten_gelesen(ablauf, tasten, keine_tasten, capsys):
+    unten, _ = keine_tasten
+    fenster, ende = Fenster(), threading.Event()
+    haupt = threading.Thread(target=dienst._mit_fenster, args=(fenster, ablauf, tasten, ende.is_set))
+    haupt.start()
+    assert fenster.steht.wait(5)
+    time.sleep(0.08)
+    druecke(unten, TASTE)
+    bis(lambda: ablauf.rufe == ["druck", ("abbruch", "zu_kurz")], "Druck und Antippen")
+    ende.set()
+    fenster.weiter.set()
+    haupt.join(5)
+    assert not haupt.is_alive() and capsys.readouterr().err == ""
+    assert not ablauf.blind
+
+
+@pytest.mark.parametrize("wann", ["vorher", "waehrend", "ohne Fehler zu"])
+def test_ohne_fenster_erfaehrt_es_der_ablauf_und_esc_haelt_weiter_an(ablauf, tasten, keine_tasten, capsys, wann):
+    unten, _ = keine_tasten
+    fenster = Fenster(**({wann: RuntimeError(SATZ)} if wann in ("vorher", "waehrend") else {}))
+    fenster.weiter.set()
+    dienst._mit_fenster(fenster, ablauf, tasten, lambda: False)
+    gesagt = capsys.readouterr().err
+    assert "Anzeige" in gesagt and "Esc" in gesagt and SATZ not in gesagt
+    assert ablauf.rufe == ["blind"]
+    time.sleep(0.08)
+    druecke(unten, ESC)
+    druecke(unten, ESC)
+    bis(lambda: ("stopp", False) in ablauf.rufe, "Stopp per Esc")
+
+
+@pytest.mark.parametrize("kaputt", [True, False])
+def test_vom_fenster_bleibt_nichts_was_ein_anderer_faden_wegraeumen_koennte(ablauf, tasten, kaputt):
+    """tkinter bricht den ganzen Prozess ab, wenn ein anderer Faden sein Fenster aufräumt."""
+    reste = []
+
+    class Mit(Fenster):
+        def laufen(self, bereit):
+            kreis = Fenster()           # wie bei tkinter: Teile, die sich gegenseitig festhalten
+            kreis.selbst = kreis
+            reste.append(weakref.ref(kreis))
+            if kaputt:
+                raise RuntimeError
+
+    dienst._mit_fenster(Mit(), ablauf, tasten, lambda: not kaputt)
+    assert reste[0]() is None
+
+
+# --- main -----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def umgebung(monkeypatch, tmp_path):
+    for name in ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE"):
+        monkeypatch.delenv(f"VIBEMIND_SPRACHE_{name}", raising=False)
+    monkeypatch.setenv("VIBEMIND_DESKTOP_AUFGABEN_DIR", str(tmp_path))
+    vorher = set(threading.enumerate())
+    yield monkeypatch
+    bis(lambda: not {f for f in threading.enumerate() if f not in vorher and f.name.startswith("sprache")}, "Fäden")
+
+
+@pytest.mark.parametrize("name, wert", [("PORT", "80"), ("BRAIN_URL", "http://nutzer:geheim@127.0.0.1:5000"),
+                                        ("MODELL", "geheim"), ("TASTE", "geheim"), ("BEDENKZEIT", "geheim")])
+def test_eine_falsche_einstellung_ist_ein_satz_und_rueckgabe_2(umgebung, capsys, name, wert):
+    umgebung.setenv(f"VIBEMIND_SPRACHE_{name}", wert)
+    umgebung.setenv("VIBEMIND_SPRACHE_SCHLUESSEL", SCHLUESSEL)
+    assert dienst.main([]) == 2
+    aus, gesagt = capsys.readouterr()
+    assert aus == "" and gesagt.startswith(f"VIBEMIND_SPRACHE_{name}: erlaubt ") and gesagt.count("\n") == 1
+    assert "geheim" not in gesagt and SCHLUESSEL not in gesagt
+
+
+def test_ein_belegter_port_ist_ein_satz_und_rueckgabe_2(umgebung, capsys):
+    with socket.socket() as fremd:
+        fremd.bind(("127.0.0.1", 0))
+        fremd.listen()
+        port = fremd.getsockname()[1]
+        umgebung.setenv("VIBEMIND_SPRACHE_PORT", str(port))
+        assert dienst.main([]) == 2
+    gesagt = capsys.readouterr().err
+    assert str(port) in gesagt and "VIBEMIND_SPRACHE_PORT" in gesagt and "Traceback" not in gesagt
+
+
+def test_ohne_mikrofon_laeuft_er_und_endet_sauber_bei_strg_c(umgebung, capsys):
+    umgebung.setattr(dienst, "laden", angaben)
+    server, gesehen = [], []
+    bauen = dienst.server_bauen
+
+    def merken(*teile):
+        server.append(bauen(*teile))
+        return server[-1]
+
+    def bedienen():
+        try:
+            bis(lambda: server, "Server")
+            port = server[0].server_address[1]
+            gesehen.append(json.loads(ruf(port, "GET", "/healthz")[1]))
+            gesehen.append(json.loads(ruf(port, "GET", "/stand")[1]))
+        finally:
+            signal.raise_signal(signal.SIGINT)
+
+    umgebung.setattr(dienst, "server_bauen", merken)
+    handler = signal.getsignal(signal.SIGINT)
+    helfer = threading.Thread(target=bedienen)
+    helfer.start()
+    assert dienst.main([]) == 0
+    helfer.join(5)
+    assert gesehen == [{"ok": True, "dienst": "desktop-sprache", "mikrofon": False, "erkenner": "nicht geladen",
+                        "schluessel": True}, {"art": "bereit", "text": "", "offen": False}]
+    assert signal.getsignal(signal.SIGINT) is handler
+    assert server[0].socket.fileno() == -1
+    gesagt = capsys.readouterr().err
+    assert "Mikrofon aus" in gesagt and "45 Sekunden" in gesagt and SCHLUESSEL not in gesagt
+
+
+class Mikrofon:
+    def __init__(self) -> None:
+        self.verlauf: list[str] = []
+
+    def beginnen(self) -> None:
+        self.verlauf.append("beginnen")
+
+    def beenden(self):
+        self.verlauf.append("beenden")
+
+    def verwerfen(self) -> None:
+        self.verlauf.append("verwerfen")
+
+
+@pytest.fixture
+def mit_mikrofon(umgebung, keine_tasten):
+    """``main`` mit eingeschaltetem Mikrofon, aber ohne eines: Fenster, Tasten und Mikrofon sind Attrappen."""
+    unten, _ = keine_tasten
+    mikrofon, server, fenster = Mikrofon(), [], []
+
+    class OhneFenster(FensterAnzeige):
+        kaputt = threading.Event()
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.zu = False
+            fenster.append(self)
+
+        def laufen(self, bereit) -> None:
+            bereit()
+            while self._schritt(time.monotonic()) is not None:
+                if self.kaputt.is_set():
+                    raise RuntimeError(SATZ)
+                time.sleep(0.005)
+            self.zu = True
+
+    bauen = dienst.server_bauen
+
+    def merken(*teile):
+        server.append(bauen(*teile))
+        return server[-1]
+
+    umgebung.setattr(dienst, "server_bauen", merken)
+    umgebung.setattr(dienst, "laden", lambda: angaben(mikrofon=True, taste_code=TASTE))
+    umgebung.setattr(dienst, "FensterAnzeige", OhneFenster)
+    umgebung.setattr(dienst, "SounddeviceMikrofon", lambda: mikrofon)
+
+    def laufen(bedienen) -> list:
+        """Ruft ``main``; nebenher bedient ``bedienen`` den Dienst, danach kommt Strg+C."""
+        fehler: list = []
+
+        def nebenher():
+            try:
+                bis(lambda: server, "Server")
+                port = server[0].server_address[1]
+                bis(lambda: ruf(port, "GET", "/healthz")[0] == 200, "Dienst")
+                time.sleep(0.08)        # eine beim Start gehaltene Taste zählt nicht
+                bedienen(port, unten)
+            except BaseException as f:
+                fehler.append(f)
+            finally:
+                signal.raise_signal(signal.SIGINT)
+
+        helfer = threading.Thread(target=nebenher)
+        helfer.start()
+        handler = signal.getsignal(signal.SIGINT)
+        assert dienst.main([]) == 0
+        helfer.join(5)
+        assert fehler == [] and server[0].socket.fileno() == -1
+        assert signal.getsignal(signal.SIGINT) is handler
+        assert not [f for f in threading.enumerate() if f.name.startswith("sprache")]
+
+    return laufen, mikrofon, fenster, OhneFenster
+
+
+def test_main_mit_mikrofon_bis_strg_c(mit_mikrofon, capsys):
+    laufen, mikrofon, fenster, _ = mit_mikrofon
+
+    def bedienen(port, unten):
+        assert json.loads(ruf(port, "GET", "/healthz")[1])["mikrofon"] is True
+        druecke(unten, TASTE)
+        bis(lambda: mikrofon.verlauf == ["beginnen", "verwerfen"], "Antippen")
+
+    laufen(bedienen)
+    assert [f.zu for f in fenster] == [True]        # das Fenster bekam gesagt, dass Schluss ist
+    gesagt = capsys.readouterr().err
+    assert "Mikrofon an" in gesagt and "Anzeige" not in gesagt
+
+
+def test_main_wenn_das_fenster_ausfaellt(mit_mikrofon, capsys):
+    laufen, mikrofon, fenster, klasse = mit_mikrofon
+
+    def bedienen(port, unten):
+        unten.add(TASTE)
+        bis(lambda: mikrofon.verlauf == ["beginnen"], "Aufnahme")
+        klasse.kaputt.set()
+        bis(lambda: mikrofon.verlauf == ["beginnen", "verwerfen"], "Aufnahme verworfen")
+        unten.discard(TASTE)
+        assert json.loads(ruf(port, "GET", "/healthz")[1])["mikrofon"] is False
+        time.sleep(0.08)
+        druecke(unten, TASTE)
+        assert ruf(port, "POST", "/stopp")[0] == 200    # anhalten geht weiter
+
+    laufen(bedienen)
+    assert mikrofon.verlauf == ["beginnen", "verwerfen"]
+    gesagt = capsys.readouterr().err
+    assert gesagt.count("Die Anzeige ist ausgefallen (RuntimeError)") == 1 and SATZ not in gesagt
+
+
+def test_faellt_das_fenster_aus_startet_schon_vor_dem_aufraeumen_nichts_mehr(monkeypatch):
+    """Aufräumen kann dauern; bis dahin liefe eine Bedenkzeit ab, die niemand mehr sieht."""
+    ablauf, dabei = Ablauf(), []
+    monkeypatch.setattr(dienst.gc, "collect", lambda: dabei.append(ablauf.blind))
+
+    class Kaputt:
+        def laufen(self, bereit):
+            raise RuntimeError
+
+    class Tasten:
+        def starten(self):
+            pass
+
+    dienst._mit_fenster(Kaputt(), ablauf, Tasten(), lambda: False)
+    assert dabei == [True]
+
+
+def test_waehrend_des_schliessens_behauptet_niemand_mehr_einen_stopp(umgebung):
+    """Der Ablauf nimmt beim Schließen keinen Stopp mehr an: Dann darf auch ``POST /stopp`` nicht mehr antworten."""
+    umgebung.setattr(dienst, "laden", angaben)
+    server, reihenfolge = [], []
+    bauen = dienst.server_bauen
+
+    def merken(einstellungen, ablauf, anzeige, erkenner):
+        server.append(bauen(einstellungen, ablauf, anzeige, erkenner))
+        schliessen = ablauf.schliessen
+        umgebung.setattr(ablauf, "schliessen", lambda: (reihenfolge.append(server[0].socket.fileno()), schliessen()))
+        return server[-1]
+
+    umgebung.setattr(dienst, "server_bauen", merken)
+
+    def beenden():
+        bis(lambda: server, "Server")
+        try:
+            ruf(server[0].server_address[1], "GET", "/healthz")
+        finally:
+            signal.raise_signal(signal.SIGINT)
+
+    helfer = threading.Thread(target=beenden)
+    helfer.start()
+    assert dienst.main([]) == 0
+    helfer.join(5)
+    assert reihenfolge == [-1]

@@ -88,3 +88,14 @@ def _weiche_schatten_aus(monkeypatch):
     echte Einbettungsmodell in einem Hintergrundfaden. Tests der Weiche schalten sie selbst an
     und geben eine Attrappe mit."""
     monkeypatch.setenv("WEICHE_SCHATTEN", "0")
+
+
+@pytest.fixture(autouse=True)
+def _leitstelle_je_test():
+    """Die Desktop-Leitstelle ist eine je Prozess (core/desktop_leitstelle.py), und jedes Ende einer
+    Desktop-Aufgabe legt sie an. Weder sie noch ihr Faden überlebt einen Test."""
+    yield
+    modul = sys.modules.get("core.desktop_leitstelle")
+    if modul is not None and modul._EINZIGE is not None:
+        modul._EINZIGE.schliessen()
+        modul._EINZIGE = modul._AUSFUEHRER = None

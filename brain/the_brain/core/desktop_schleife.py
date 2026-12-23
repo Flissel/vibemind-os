@@ -771,6 +771,12 @@ def laufende_schleife() -> Optional[threading.Thread]:
         return next(iter(_LAUFEND.values()), None)
 
 
+def laufende_aufgabe() -> Optional[str]:
+    """Die Kennung der Aufgabe, deren Schleife gerade laeuft, sonst None."""
+    with _LAUFEND_SPERRE:
+        return next(iter(_LAUFEND), None)
+
+
 # So lange wartet das Ende einer Aufgabe auf den Eintrag des Aufgabenbuchs (fuer die Bereichs-Spur).
 BUCH_ZEIT_S = 2.0
 
@@ -785,13 +791,15 @@ def nach_aufgabenstart(
     bindungen: Optional[Callable[..., dict]] = None,
     spur: Optional[Callable[[str], None]] = None,
     ende: Optional[Callable[[Mapping[str, Any]], None]] = None,
+    fahrer: Optional[Callable[..., dict[str, Any]]] = None,
 ) -> tuple[bool, Any, Optional[str]]:
     """Der Eingriff im Plan-Ausfuehrer: nach gelungenem ``desktop_task_start`` die Schleife fahren.
 
     Liefert ``(ok, ergebnis, fehler)`` fuer den Hop. Geschlossen bei Zweifel:
-    - ``herkunft`` muss "getippt" oder "frei" sein (``desktop_freigabe.desktop_herkunft``).
-      "frei" ist die Vorgabe; nur mit ``VIBEMIND_DESKTOP_RUECKFRAGE=1`` kommt None, und die
-      Aufgabe wird sofort abgebrochen, ohne dass der Agent gefragt wird.
+    - ``herkunft`` muss "getippt", "gesprochen_belegt" (vom Sprachdienst gezeichnet, ``desktop_sprache``)
+      oder "frei" sein (``desktop_freigabe.desktop_herkunft``). "frei" ist die Vorgabe; mit
+      ``VIBEMIND_DESKTOP_RUECKFRAGE=1`` oder ``VIBEMIND_DESKTOP_NUR_GETIPPT=1`` kommt ohne Beleg None,
+      und die Aufgabe wird sofort abgebrochen, ohne dass der Agent gefragt wird.
     - ``spur(text)`` bekommt je ausgefuehrter Aktion eine Zeile fuer die Spur des Satzes.
     - ``tagesrest`` ist die Zahl der Laeufe, die brain-desktop heute noch hat (Zahl oder
       Funktion). Fehlt sie, gilt 0.
@@ -801,6 +809,8 @@ def nach_aufgabenstart(
       Schleife laeuft in einem eigenen Faden weiter. Herkunft wird VORHER geprueft; Vertrag,
       Grenzen und Stopp gelten im Faden unveraendert. Laeuft schon eine, wird die neue
       abgebrochen.
+    - ``fahrer`` faehrt die Aufgabe anstelle von ``fuehre_aufgabe`` und mit derselben Aufrufform
+      (``desktop_ausfuehrer``). Haengt ein fremdes Programm noch, beginnt keine Aufgabe.
     Der Auftragssatz kommt aus dem Aufgabenbuch (Feld ``aufgabe``), nicht aus dem Plan.
     """
     try:
@@ -831,8 +841,17 @@ def nach_aufgabenstart(
                          "desktop.task: nur aus getippter Eingabe")
     gebunden = {**gebunden, "spur": spur, "herkunft": str(herkunft)}
     nachweis = {k: (laufzeit or {}).get(k) for k in ("plan_id", "plan_revision", "correlation_id", "step_id")}
+    from .desktop_ausfuehrer import haengt  # erst hier: Das Modul braucht dieses
+
+    def maus_nicht_frei() -> tuple[bool, Any, Optional[str]]:
+        return abbrechen("maus_nicht_frei", "Der zweite Ausführer hat nicht angehalten, die Maus ist nicht frei.",
+                         "desktop.task: maus_nicht_frei")
+
     if not hintergrund:
-        ergebnis = {**fuehre_aufgabe(task_id, auftrag, **gebunden), "auftrag": auftrag, "nachweis": nachweis}
+        if haengt():
+            return maus_nicht_frei()
+        ergebnis = {**(fahrer or fuehre_aufgabe)(task_id, auftrag, **gebunden),
+                    "auftrag": auftrag, "nachweis": nachweis}
         ok = ergebnis["zustand"] == "fertig"
         return ok, ergebnis, None if ok else f"desktop.task: {ergebnis['grund']}"
 
@@ -841,7 +860,7 @@ def nach_aufgabenstart(
         abschluss: dict[str, Any] = {"task_id": task_id, "zustand": "fehlgeschlagen", "grund": "schleife_abgebrochen",
                                      "ergebnis": "Die Schleife brach unerwartet ab."}
         try:
-            abschluss = fuehre_aufgabe(task_id, auftrag, **gebunden)
+            abschluss = (fahrer or fuehre_aufgabe)(task_id, auftrag, **gebunden)
         except Exception as fehler:  # noqa: BLE001 - der Faden darf nie still sterben
             logger.warning("[desktop] Schleife %s brach ab: %s", task_id, type(fehler).__name__)
             try:
@@ -879,7 +898,8 @@ def nach_aufgabenstart(
     # nur in ``lauf`` (finally) oder hier, wenn der Start scheitert. Start unter der Sperre.
     with _LAUFEND_SPERRE:
         besetzt = bool(_LAUFEND)
-        if not besetzt:
+        gesperrt = not besetzt and haengt()
+        if not besetzt and not gesperrt:
             faden = threading.Thread(target=lauf, name=f"desktop-schleife-{task_id}", daemon=True)
             _LAUFEND[task_id] = faden
             try:
@@ -890,6 +910,8 @@ def nach_aufgabenstart(
     if besetzt:
         return abbrechen("schon_eine_aufgabe", "Es läuft schon eine Desktop-Aufgabe.",
                          "desktop.task: es laeuft schon eine Desktop-Aufgabe")
+    if gesperrt:
+        return maus_nicht_frei()
     # Angenommen, nicht fertig: Die Standzeile zeigt sonst "fertig in 1,3 s" fuer eine Aufgabe,
     # die gerade erst anfaengt. Das Ende meldet ``ende`` (berichtigtes plan_completed).
     return True, {

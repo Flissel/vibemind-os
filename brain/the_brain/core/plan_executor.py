@@ -915,6 +915,12 @@ class PlanExecutor:
         beginn = time.time()
 
         def ende(abschluss: Dict[str, Any]) -> None:
+            # Zuerst die Leitstelle (Reihe und Bericht), auch fuer getippte Aufgaben und ohne Plan-Kennung.
+            try:
+                from .desktop_leitstelle import ende_melden
+                ende_melden(abschluss)
+            except Exception as e:  # noqa: BLE001 - die Meldung an den Nutzer haengt nicht daran
+                logger.debug(f"[plan-executor] Leitstelle nicht benachrichtigt: {type(e).__name__}")
             if not plan_id:
                 return
             zustand = abschluss.get("zustand")
@@ -1032,6 +1038,7 @@ class PlanExecutor:
         start_state: Optional[Dict[str, Any]] = None,
         antwortkanal: Optional[Dict[str, Any]] = None,
         eingabe_herkunft: Optional[str] = None,
+        desktop_ausfuehrer: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Walk the DAG. Returns a dict with `executed` (step_id → HopResult),
         `state`, `plan`, `ok`, `elapsed_s`, `replans`.
@@ -1165,6 +1172,8 @@ class PlanExecutor:
             # wird erst gelesen, wenn die Schleife ihn braucht.
             "eingabe_herkunft": eingabe_herkunft,
             "desktop_tagesrest": _desktop_tagesrest,
+            # Womit die Desktop-Aufgabe faehrt: nur von der Leitstelle, sonst gilt der Schalter.
+            "desktop_ausfuehrer": desktop_ausfuehrer,
         }
         if isinstance(openfang_handoff_bundle, dict):
             for key in (
@@ -2643,6 +2652,7 @@ class PlanExecutor:
             # desktop.task, Schritt 3: Nach dem festen Aufruf desktop_task_start fuehrt das
             # Gehirn die Schleife (sehen, Agent fragen, pruefen, ein Schritt). Alles Weitere
             # steht in desktop_schleife; ohne "getippt" und ohne Tagesrest bricht sie ab.
+            from .desktop_ausfuehrer import fahrer
             from .desktop_freigabe import desktop_herkunft
             from .desktop_schleife import ist_aufgabenstart, nach_aufgabenstart
             if ist_aufgabenstart(target):
@@ -2662,6 +2672,7 @@ class PlanExecutor:
                     hintergrund=True,
                     spur=self._desktop_spur(plan_ctx),
                     ende=self._desktop_ende(plan_ctx, hop),
+                    fahrer=fahrer(plan_ctx.get("desktop_ausfuehrer")),
                 )
         if last.get("pending") is True:
             # Ein angenommener Auftrag (K1) wartet auf den Agenten, nicht auf eine Freigabe:

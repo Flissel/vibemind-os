@@ -26,6 +26,10 @@ Planausfuehrer (``ist_app_start``: jede Schreibung des Ziels und die Faehigkeit)
 ``core.desktop_app.app`` selbst. Dort gilt: ohne Herkunft im Aufruf ist der Start mit Schalter zu.
 Nicht betroffen: die festen Lesesaetze und der Hand-Klick (der traegt sein eigenes Zeichen der App).
 
+Seit 23.12.2026 gilt bei beiden Schaltern für Desktop-Aufgaben neben "getippt" auch "gesprochen_belegt":
+ein Satz, den der örtliche Sprachdienst mit eigenem Schlüssel belegt (``desktop_sprache.gesprochen_pruefen``).
+Die unbelegte Angabe "gesprochen" bleibt gesperrt, und der feste App-Start verlangt weiter "getippt".
+
 Die Werte werden bei jedem Aufruf frisch aus der Umgebung gelesen.
 """
 from __future__ import annotations
@@ -36,9 +40,11 @@ from typing import Any, Mapping, Optional
 RUECKFRAGE = "VIBEMIND_DESKTOP_RUECKFRAGE"
 NUR_GETIPPT = "VIBEMIND_DESKTOP_NUR_GETIPPT"
 GETIPPT = "getippt"
+# Nur mit Zeichen des Sprachdienstes; "gesprochen" allein ist eine Angabe des Aufrufers.
+GESPROCHEN = "gesprochen_belegt"
 FREI = "frei"
 # Herkuenfte, mit denen eine Desktop-Aufgabe weiterlaufen darf.
-ZUGELASSEN = (GETIPPT, FREI)
+ZUGELASSEN = (GETIPPT, GESPROCHEN, FREI)
 # Antwortkanaele von aussen: Saetze daher loesen nie eine Desktop-Aufgabe aus.
 AUSSEN = ("telegram",)
 
@@ -74,13 +80,14 @@ def desktop_herkunft(eingabe_herkunft: Any, umgebung: Optional[Mapping[str, str]
     """Die Herkunft, mit der eine Desktop-Aufgabe weiterlaeuft.
 
     None, wenn der Satz erklaertermassen von aussen kommt (immer, auch ohne Hauptschalter);
-    "getippt", wenn die App den Satz belegt hat; sonst "frei" (Vorgabe) oder None, wenn der
-    Hauptschalter oder der Schalter ``VIBEMIND_DESKTOP_NUR_GETIPPT`` die Pruefung eingeschaltet hat.
+    "getippt", wenn die App den Satz belegt hat; "gesprochen_belegt", wenn es der Sprachdienst
+    war; sonst "frei" (Vorgabe) oder None, wenn der Hauptschalter oder der Schalter
+    ``VIBEMIND_DESKTOP_NUR_GETIPPT`` die Pruefung eingeschaltet hat.
     """
     if von_aussen(kanal):
         return None
-    if eingabe_herkunft == GETIPPT:
-        return GETIPPT
+    if eingabe_herkunft in (GETIPPT, GESPROCHEN):
+        return eingabe_herkunft
     return None if (rueckfrage_an(umgebung) or nur_getippt_an(umgebung)) else FREI
 
 

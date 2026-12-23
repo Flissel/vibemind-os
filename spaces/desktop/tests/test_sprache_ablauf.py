@@ -1,0 +1,1633 @@
+"""Der Weg vom Tastendruck bis zum Bericht, mit Attrappen für Mikrofon, Erkenner, Gehirn und Not-Aus.
+
+Die Uhr stellt der Test. Gewartet wird nur auf Fäden, und nie länger als nötig.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import weakref
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from spaces.desktop.sprache import ablauf as modul
+from spaces.desktop.sprache import dienst
+from spaces.desktop.sprache.ablauf import Ablauf, befehl
+from spaces.desktop.sprache.anzeige import Meldung, StilleAnzeige, fenstertext
+from spaces.desktop.sprache.aufnahme import AufnahmeFehler
+from spaces.desktop.sprache.einstellungen import laden
+from spaces.desktop.sprache.erkenner import Erkannt, ErkennerFehler
+from spaces.desktop.sprache.uebergabe import LeitstelleSagtNein, LeitstelleWeg
+
+SATZ = "Öffne den Editor"
+ZWEITER = "Hol Chrome nach vorn"
+ABGEBROCHEN = "Abgebrochen, nichts gestartet."
+NOT_AUS = ("Not-Aus gesetzt: Es wird kein Schritt mehr ausgeführt. Zum Weitermachen die Datei STOP im "
+           "Aufgaben-Ordner löschen.")
+FREMD = "Not-Aus gesetzt, aber das fremde Programm reagiert nicht. Bitte selbst eingreifen."
+SELBST = "Anhalten hat nicht geklappt. Bitte selbst eingreifen."
+VERGESSEN = "Das Gehirn kennt den Auftrag nicht mehr (neu gestartet?). Ich verfolge ihn nicht weiter."
+STUMM = "Das Gehirn antwortet nicht. Ob die Aufgabe noch läuft, weiß ich nicht."
+NICHT_NEU = "Der neue Satz wurde nicht gestartet, weil das Anhalten nicht bestätigt ist."
+ERSETZT = "Der vorige Satz wurde nicht gestartet."
+ANDERE_TASTE = "Aufnahme verworfen: Es kam eine andere Taste dazu."
+NICHT_ZU = "Das Mikrofon ließ sich nicht richtig schließen."
+
+
+def bis(bedingung, was="") -> None:
+    ende = time.monotonic() + 5
+    while not bedingung():
+        assert time.monotonic() < ende, f"kam nicht: {was}"
+        time.sleep(0.001)
+
+
+class Tor:
+    """Hält einen Aufruf an, bis der Test ihn durchlässt. Offen, solange niemand ``zu`` ruft."""
+
+    def __init__(self) -> None:
+        self.da, self._frei = threading.Event(), threading.Event()
+        self._frei.set()
+
+    def zu(self) -> None:
+        self.da.clear()
+        self._frei.clear()
+
+    def auf(self) -> None:
+        self._frei.set()
+
+    def durch(self) -> None:
+        self.da.set()
+        assert self._frei.wait(10)
+
+
+class Mikrofon:
+    def __init__(self) -> None:
+        self.verlauf: list[str] = []
+        self.faeden: list[int] = []
+        self.fehler: dict[str, Exception] = {}
+        self.tore = {"beginnen": Tor(), "beenden": Tor(), "verwerfen": Tor()}
+        self.toene: list[weakref.ref] = []
+
+    def _ruf(self, was: str) -> None:
+        self.verlauf.append(was)
+        self.faeden.append(threading.get_ident())
+        self.tore[was].durch()
+        if was in self.fehler:
+            raise self.fehler.pop(was)
+
+    def beginnen(self) -> None:
+        self._ruf("beginnen")
+
+    def beenden(self) -> np.ndarray:
+        self._ruf("beenden")
+        ton = np.zeros(1600, dtype="float32")
+        self.toene.append(weakref.ref(ton))
+        return ton
+
+    def verwerfen(self) -> None:
+        self._ruf("verwerfen")
+
+
+class Erkenner:
+    def __init__(self) -> None:
+        self.saetze: list = []      # je Aufnahme ein Satz, ein Erkannt oder eine Ausnahme
+        self.tor = Tor()
+        self.gerufen = 0
+
+    def erkenne(self, ton) -> Erkannt:
+        self.gerufen += 1
+        self.tor.durch()
+        was = self.saetze.pop(0)
+        if isinstance(was, Exception):
+            raise was
+        return was if isinstance(was, Erkannt) else Erkannt(was, "de", -0.2, 0.0)
+
+    def stand(self) -> str:
+        return "geladen"
+
+
+def stand(zustand, text=SATZ, platz=None, bericht=None) -> dict:
+    return {"id": "x", "zustand": zustand, "platz": platz, "text": text, "task_id": None,
+            "fertig": zustand not in ("wartet", "laeuft"), "bericht": bericht}
+
+
+ANGEHALTEN = {"ok": True, "angehalten": "dt-1", "verworfen": 0, "text": "Angehalten, es folgt kein weiterer Schritt."}
+HAENGT = {"ok": False, "angehalten": None, "verworfen": 0, "text": "Das Anhalten hat nicht geklappt.",
+          "grund": "reagiert_nicht"}
+NICHTS_LIEF = {"ok": True, "angehalten": None, "verworfen": 0, "text": "Es lief keine Desktop-Aufgabe."}
+
+
+class Klient:
+    def __init__(self) -> None:
+        self.auftraege: list[str] = []
+        self.verlauf: list[str] = []
+        self.staende: dict = {}             # Kennung -> Stand, None oder Ausnahme
+        self.abgefragt: list[str] = []
+        self.auftrag_fehler: Exception | None = None
+        self.stopp_antworten: list = []     # leer: angehalten
+        self.berichte: list = []
+        self.tore = {"auftrag": Tor(), "stopp": Tor()}
+
+    def auftrag(self, text, ausfuehrer=None) -> dict:
+        assert ausfuehrer is None
+        self.verlauf.append("auftrag")
+        self.tore["auftrag"].durch()
+        if self.auftrag_fehler is not None:
+            raise self.auftrag_fehler
+        self.auftraege.append(text)
+        kennung = f"da-{len(self.auftraege)}"
+        self.staende.setdefault(kennung, stand("laeuft", text))
+        self.verlauf.append("angenommen")
+        return {"ok": True, "id": kennung, "zustand": "wartet", "platz": 1}
+
+    def stand(self, auftrag_id):
+        self.abgefragt.append(auftrag_id)
+        return self._gib(self.staende[auftrag_id])
+
+    def stopp(self) -> dict:
+        self.verlauf.append("stopp")
+        self.tore["stopp"].durch()
+        return self._gib(self.stopp_antworten.pop(0) if self.stopp_antworten else ANGEHALTEN)
+
+    def bericht(self) -> dict:
+        self.verlauf.append("bericht")
+        return self._gib(self.berichte.pop(0))
+
+    @staticmethod
+    def _gib(was):
+        if isinstance(was, Exception):
+            raise was
+        return was
+
+
+class Buehne:
+    def __init__(self, **angaben) -> None:
+        self.jetzt = 1000.0
+        self.mikrofon, self.erkenner, self.klient = Mikrofon(), Erkenner(), Klient()
+        self.gezeigt: list[Meldung] = []
+        self.not_aus_gerufen = 0
+        self.not_aus_ergebnis: object = True
+        self.ablauf = Ablauf(**{**dict(
+            erkenner=self.erkenner, mikrofon=self.mikrofon, klient=self.klient, zeige=self.gezeigt.append,
+            bedenkzeit_s=0.0, not_aus=self._not_aus, abfrage_s=0.002, uhr=lambda: self.jetzt), **angaben})
+
+    def _not_aus(self):
+        self.not_aus_gerufen += 1
+        if isinstance(self.not_aus_ergebnis, Exception):
+            raise self.not_aus_ergebnis
+        return self.not_aus_ergebnis
+
+    @property
+    def letzte(self) -> tuple[str, str]:
+        meldung = self.ablauf.letzte
+        return meldung.art, meldung.text
+
+    def texte(self, art=None) -> list[str]:
+        return [m.text for m in self.gezeigt if art in (None, m.art)]
+
+    def arten(self) -> list[str]:
+        return [m.art for m in self.gezeigt]
+
+    def sprich(self, satz) -> None:
+        self.erkenner.saetze.append(satz)
+        self.ablauf.druck()
+        self.ablauf.los()
+
+    def bis_zeigt(self, art, text) -> None:
+        bis(lambda: self.letzte == (art, text), f"{art}: {text!r}")
+
+    def satz_vorbei(self) -> None:
+        bis(lambda: self.ablauf._satz is None, "Ende des Satzes")
+
+    def gib_auftrag(self, satz=SATZ, **zustand) -> str:
+        """Spricht einen Auftrag und wartet, bis er verfolgt wird. Gibt die Kennung."""
+        kennung = f"da-{len(self.klient.auftraege) + 1}"
+        self.klient.staende[kennung] = stand(**{"zustand": "laeuft", "text": satz, **zustand})
+        self.sprich(satz)
+        bis(lambda: kennung in self.klient.abgefragt, "Verfolgung")
+        return kennung
+
+    def runden(self, zahl=3) -> None:
+        """Lässt die Verfolgung ein paar Runden drehen; dafür muss ein Auftrag offen sein."""
+        vorher = len(self.klient.abgefragt)
+        bis(lambda: len(self.klient.abgefragt) >= vorher + zahl, "Runden")
+
+    def lesezeit_vorbei(self) -> None:
+        self.jetzt += modul.LESEZEIT_S
+
+    def ruhig(self) -> None:
+        bis(lambda: not self.ablauf.offen(), "Ruhe")
+
+    def ende(self) -> None:
+        for tor in (*self.mikrofon.tore.values(), self.erkenner.tor, *self.klient.tore.values()):
+            tor.auf()
+        self.ablauf.schliessen()
+
+
+@pytest.fixture
+def buehne():
+    offen: list[Buehne] = []
+    vorher = set(threading.enumerate())
+
+    def bauen(**angaben) -> Buehne:
+        offen.append(Buehne(**angaben))
+        return offen[-1]
+
+    yield bauen
+    for b in offen:
+        b.ende()
+    assert set(threading.enumerate()) <= vorher     # kein Faden bleibt zurück
+
+
+@pytest.fixture
+def b(buehne) -> Buehne:
+    return buehne()
+
+
+# --- Befehle -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["stopp", "Stop.", " HALT! ", "Anhalten", "abbrechen…", "Cancel",
+                                  "Stopp, stopp!", "Halt, stopp", "Stopp! Stopp! Stopp!"])
+def test_ein_zuruf_zum_anhalten(text):
+    assert befehl(text) == "stopp"
+
+
+@pytest.mark.parametrize("text", ["Was ist fertig?", "was ist erledigt", "Bericht!", "What is done?",
+                                  "Status  report."])
+def test_ein_zuruf_nach_dem_bericht(text):
+    assert befehl(text) == "bericht"
+
+
+@pytest.mark.parametrize("text", ["", "…", SATZ, "Stopp die Musik", "Stopp Bericht", "Schreib einen Bericht",
+                                  "nicht abbrechen"])
+def test_alles_andere_ist_kein_befehl(text):
+    assert befehl(text) is None
+
+
+# --- Der gerade Weg ------------------------------------------------------------------------
+
+
+def test_vom_tastendruck_bis_zum_bericht(b):
+    kennung = b.gib_auftrag()
+    b.bis_zeigt("laeuft", SATZ)
+    assert b.ablauf.offen()
+    b.klient.staende[kennung] = stand("fertig", bericht="Erledigt: Öffne den Editor. (2 Schritte, 7 s)")
+    b.bis_zeigt("bericht", "Erledigt: Öffne den Editor. (2 Schritte, 7 s)")
+    b.ruhig()
+    assert b.arten() == ["hoert", "erkennt", "verstanden", "laeuft", "bericht"]
+    assert b.texte("verstanden") == [SATZ]
+    assert b.klient.auftraege == [SATZ]
+    assert b.mikrofon.verlauf == ["beginnen", "beenden"]
+
+
+def test_vor_dem_ersten_druck_ist_alles_bereit(b):
+    assert b.letzte == ("bereit", "") and not b.ablauf.offen() and b.gezeigt == []
+
+
+def test_erkannter_leerraum_wird_vor_anzeige_und_uebergabe_geglaettet(b):
+    b.sprich("  Öffne  den\nEditor ")
+    bis(lambda: b.klient.auftraege)
+    assert b.klient.auftraege == [SATZ] and b.texte("verstanden") == [SATZ]
+
+
+def test_die_bedenkzeit_liegt_zwischen_anzeige_und_uebergabe(buehne):
+    gewartet = []
+
+    def warten(ereignis, sekunden):
+        if sekunden == 1.5:
+            gewartet.append((b.letzte, list(b.klient.verlauf)))
+            return False
+        return ereignis.wait(sekunden)
+
+    b = buehne(bedenkzeit_s=1.5, warten=warten)
+    b.gib_auftrag()
+    assert gewartet == [(("verstanden", SATZ), [])]
+
+
+def test_verarbeite_geht_auch_ohne_aufnahme(b):
+    """Für die Probe von Hand: Ton ohne Mikrofon."""
+    b.erkenner.saetze.append(SATZ)
+    b.ablauf.verarbeite(np.zeros(16, dtype="float32"))
+    assert b.klient.auftraege == [SATZ]
+    assert b.mikrofon.verlauf == []
+    b.bis_zeigt("laeuft", SATZ)
+
+
+def test_verarbeite_haelt_den_ton_in_der_bedenkzeit_nicht_fest(buehne):
+    ton_da = []
+
+    def warten(ereignis, sekunden):
+        if sekunden == 1.5:
+            ton_da.append(b.mikrofon.toene[0]() is not None)
+        return ereignis.wait(0.002)
+
+    b = buehne(bedenkzeit_s=1.5, warten=warten)
+    b.erkenner.saetze.append(SATZ)
+    b.ablauf.verarbeite(b.mikrofon.beenden())
+    assert ton_da == [False]
+
+
+# --- Nichts startet ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("erkannt", [
+    Erkannt("", "de", -9.0, 1.0), Erkannt("Hm ja", "de", -1.0, 0.9), Erkannt(SATZ, "de", -1.5, 0.0),
+    Erkannt("Vielen Dank fürs Zuschauen!", "de", -0.1, 0.0)],
+    ids=["nichts_verstanden", "kein_ton", "unsicher", "floskel"])
+def test_aus_unsinn_wird_ein_hinweis_und_kein_auftrag(b, erkannt):
+    b.sprich(erkannt)
+    b.ruhig()
+    assert b.letzte[0] == "hinweis" and b.letzte[1].endswith("Nichts gestartet.")
+    assert b.klient.verlauf == [] and "verstanden" not in b.arten()
+
+
+def test_ein_zu_langer_satz_startet_nichts(b):
+    b.sprich("a" * 501)
+    b.ruhig()
+    assert b.letzte == ("hinweis", "Der Satz ist zu lang: höchstens 500 Zeichen. Nichts gestartet.")
+    assert b.klient.verlauf == []
+    b.sprich("a" * 500)
+    bis(lambda: b.klient.auftraege == ["a" * 500])
+
+
+def test_ein_fehlender_erkenner_sagt_warum_und_der_naechste_satz_geht(b):
+    b.sprich(ErkennerFehler("Das Modell fehlt."))
+    b.bis_zeigt("fehler", "Das Modell fehlt.")
+    b.ruhig()
+    b.gib_auftrag()
+    assert b.klient.auftraege == [SATZ]
+
+
+def test_eine_unerwartete_ausnahme_wird_eine_meldung_und_beendet_nichts(b, caplog):
+    b.sprich(RuntimeError(SATZ))
+    b.ruhig()
+    assert b.letzte == ("fehler", "Unerwarteter Fehler im Sprachdienst (RuntimeError).")
+    assert "RuntimeError" in caplog.text and SATZ not in caplog.text
+    b.gib_auftrag()
+
+
+def test_eine_gescheiterte_anzeige_beendet_nichts(buehne):
+    def zeige(meldung):
+        raise RuntimeError(meldung.text)
+
+    b = buehne(zeige=zeige)
+    b.gib_auftrag()
+    b.bis_zeigt("laeuft", SATZ)
+
+
+# --- Mikrofon ------------------------------------------------------------------------------
+
+
+def test_mikrofon_faellt_aus_und_der_naechste_versuch_geht(b):
+    b.mikrofon.fehler["beenden"] = AufnahmeFehler("Vom Mikrofon kommt kein Ton.")
+    b.ablauf.druck()
+    b.ablauf.los()
+    b.bis_zeigt("fehler", "Vom Mikrofon kommt kein Ton.")
+    b.ruhig()
+    b.gib_auftrag()
+    assert b.klient.auftraege == [SATZ]
+
+
+def test_ein_mikrofon_das_nicht_aufgeht_sagt_warum(b):
+    b.mikrofon.fehler["beginnen"] = AufnahmeFehler("Das Mikrofon ist ausgeschaltet.")
+    b.ablauf.druck()
+    b.ablauf.los()
+    assert b.letzte == ("fehler", "Das Mikrofon ist ausgeschaltet.") and "hoert" not in b.arten()
+    b.ruhig()
+    b.gib_auftrag()
+    assert b.mikrofon.verlauf == ["beginnen", "beginnen", "beenden"]
+
+
+def test_ein_haengendes_mikrofon_haelt_den_tastenfaden_nicht_auf(b):
+    """Der Treiber kann beim Schließen hängen. Esc muss trotzdem weiter wirken, auch für die laufende Aufgabe."""
+    b.gib_auftrag()
+    b.mikrofon.tore["beenden"].zu()
+    beginn = time.monotonic()
+    b.sprich(ZWEITER)
+    assert b.mikrofon.tore["beenden"].da.wait(5)
+    b.ablauf.druck()                        # kein Griff nach dem Mikrofon, das noch hängt
+    b.ablauf.los()
+    b.ablauf.stopp()
+    assert time.monotonic() - beginn < 2
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.mikrofon.verlauf == ["beginnen", "beenden", "beginnen", "beenden"]
+    assert b.mikrofon.faeden[1] == b.mikrofon.faeden[3] != threading.get_ident()
+    b.mikrofon.tore["beenden"].auf()
+    b.satz_vorbei()
+    assert b.klient.auftraege == [SATZ]
+
+
+def test_auch_verwerfen_haelt_den_tastenfaden_nicht_auf(b, monkeypatch):
+    monkeypatch.setattr(modul, "VERWERFEN_S", 0.01)
+    b.mikrofon.tore["verwerfen"].zu()
+    b.ablauf.druck()
+    beginn = time.monotonic()
+    b.ablauf.abbruch("zu_kurz")
+    b.ablauf.druck()
+    assert time.monotonic() - beginn < 2
+    assert b.mikrofon.tore["verwerfen"].da.wait(5)
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+
+
+def test_nach_kurzem_antippen_geht_der_naechste_druck_sofort(b):
+    """Das Mikrofon schließt noch, wenn die Taste schon wieder unten ist."""
+    b.mikrofon.tore["verwerfen"].zu()
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    assert b.mikrofon.tore["verwerfen"].da.wait(5)
+    oeffner = threading.Timer(0.02, b.mikrofon.tore["verwerfen"].auf)
+    oeffner.start()
+    b.ablauf.druck()
+    oeffner.join()
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen", "beginnen"] and b.letzte[0] == "hoert"
+
+
+def test_der_ton_wird_nach_der_erkennung_freigegeben(buehne):
+    b = buehne(bedenkzeit_s=30)
+    b.sprich(SATZ)
+    b.bis_zeigt("verstanden", SATZ)
+    assert len(b.mikrofon.toene) == 1 and b.mikrofon.toene[0]() is None
+
+
+def test_auch_nach_einer_gescheiterten_erkennung_ist_der_ton_frei(b):
+    b.sprich(ErkennerFehler("x"))
+    b.ruhig()
+    bis(lambda: all(ton() is None for ton in b.mikrofon.toene), "Ton frei")
+
+
+@pytest.mark.parametrize("grund, meldung", [
+    ("zu_kurz", ("bereit", "")), ("kombination", ("bereit", "")),
+    ("zu_lang", ("hinweis", "Die Aufnahme war zu lang: höchstens 60 Sekunden. Nichts gestartet."))])
+def test_abbruch_verwirft_die_aufnahme(b, grund, meldung):
+    b.ablauf.druck()
+    b.ablauf.abbruch(grund)
+    b.ablauf.los()
+    b.ruhig()
+    assert b.letzte == meldung
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"] and b.erkenner.gerufen == 0
+
+
+def test_eine_andere_taste_nach_der_mindestdauer_sagt_es(b):
+    b.ablauf.druck()
+    b.jetzt += 0.4
+    b.ablauf.abbruch("kombination")
+    b.ruhig()
+    assert b.letzte == ("hinweis", ANDERE_TASTE) and b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+
+
+def test_eine_kurze_kombination_bleibt_still_solange_nichts_offen_ist(b):
+    b.ablauf.druck()
+    b.jetzt += 0.2
+    b.ablauf.abbruch("kombination")
+    b.ruhig()
+    assert b.letzte == ("bereit", "")
+
+
+@pytest.mark.parametrize("ungewiss", [False, True])
+def test_ist_etwas_offen_sagt_es_auch_eine_kurze_kombination(b, ungewiss):
+    if ungewiss:
+        b.klient.auftrag_fehler = LeitstelleWeg("Zeit um")
+        b.sprich(SATZ)
+        b.satz_vorbei()
+    else:
+        b.gib_auftrag()
+    b.ablauf.druck()
+    b.ablauf.abbruch("kombination")
+    assert ANDERE_TASTE in b.texte("hinweis")
+
+
+def test_das_abgelehnte_zeichen_nennt_auch_die_uhren(b):
+    b.klient.auftrag_fehler = LeitstelleSagtNein("nicht_belegt")
+    b.sprich(SATZ)
+    b.ruhig()
+    assert "Schlüssel" in b.letzte[1] and "die Uhren gehen mehr als eine Minute auseinander" in b.letzte[1]
+
+
+def test_los_und_abbruch_ohne_aufnahme_tun_nichts(b):
+    b.ablauf.los()
+    b.ablauf.abbruch("zu_kurz")
+    b.ablauf.abbruch("zu_lang")
+    assert b.gezeigt == [] and b.mikrofon.verlauf == [] and not b.ablauf.offen()
+
+
+def test_scheitert_das_verwerfen_wird_es_nachgereicht(b):
+    b.mikrofon.fehler["verwerfen"] = AufnahmeFehler(NICHT_ZU)
+    b.ablauf.druck()
+    b.ablauf.stopp()
+    b.satz_vorbei()
+    assert b.letzte == ("hinweis", ABGEBROCHEN)     # was der Stopp sagt, bleibt lesbar
+    b.lesezeit_vorbei()
+    b.bis_zeigt("fehler", NICHT_ZU)
+
+
+# --- Neuer Druck, solange der vorige Satz noch unterwegs ist --------------------------------
+
+
+def test_druck_waehrend_der_erkennung_mischt_nichts(b):
+    b.erkenner.tor.zu()
+    b.sprich(SATZ)
+    assert b.erkenner.tor.da.wait(5)
+    b.ablauf.druck()
+    assert b.letzte == ("hinweis", "Der vorige Satz ist noch in Arbeit. Bitte gleich noch einmal sprechen.")
+    b.ablauf.los()
+    b.erkenner.tor.auf()
+    bis(lambda: b.klient.auftraege == [SATZ])
+    assert b.mikrofon.verlauf == ["beginnen", "beenden"] and b.erkenner.gerufen == 1
+
+
+def test_druck_waehrend_der_uebergabe_wird_abgelehnt(b):
+    b.klient.tore["auftrag"].zu()
+    b.sprich(SATZ)
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.ablauf.druck()
+    assert b.letzte[1].startswith("Der vorige Satz ist noch in Arbeit.")
+    b.klient.tore["auftrag"].auf()
+    b.satz_vorbei()
+    assert b.klient.auftraege == [SATZ] and b.mikrofon.verlauf == ["beginnen", "beenden"]
+
+
+def test_druck_in_der_bedenkzeit_ersetzt_den_vorigen_satz(buehne):
+    """Wer da noch einmal spricht, verbessert sich oder ruft „Stopp“: Der alte Satz darf nicht mehr losgehen."""
+    b = buehne(bedenkzeit_s=30)
+    b.sprich(SATZ)
+    b.bis_zeigt("verstanden", SATZ)
+    b.sprich(ZWEITER)
+    b.bis_zeigt("verstanden", ZWEITER)
+    assert b.klient.auftraege == []
+    b.ablauf.stopp()
+    b.satz_vorbei()
+    b.lesezeit_vorbei()
+    b.bis_zeigt("hinweis", ERSETZT)
+    assert b.klient.verlauf == []
+
+
+def test_ein_zweiter_druck_waehrend_der_aufnahme_aendert_nichts(b):
+    b.ablauf.druck()
+    b.ablauf.druck()
+    assert b.mikrofon.verlauf == ["beginnen"] and b.arten() == ["hoert"]
+
+
+# --- Verfolgen -----------------------------------------------------------------------------
+
+
+def test_zweiter_auftrag_waehrend_einer_laeuft_wartet_und_wird_angezeigt(b):
+    erster = b.gib_auftrag()
+    b.bis_zeigt("laeuft", SATZ)
+    zweiter = b.gib_auftrag(ZWEITER, zustand="wartet", platz=1)
+    b.bis_zeigt("wartet", f"Läuft: {SATZ}\nWartet auf Platz 1: {ZWEITER}")
+    # Der Bericht des ersten bleibt lesbar, auch wenn der zweite gleich danach beginnt.
+    b.klient.staende[erster] = stand("fertig", bericht="Erledigt: eins.")
+    b.klient.staende[zweiter] = stand("laeuft", ZWEITER)
+    b.bis_zeigt("bericht", "Erledigt: eins.")
+    b.runden()
+    assert b.letzte == ("bericht", "Erledigt: eins.")
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", ZWEITER)
+
+
+def test_wartet_nur_einer_steht_sein_platz_da(b):
+    b.gib_auftrag(zustand="wartet", platz=2)
+    b.bis_zeigt("wartet", f"Wartet auf Platz 2: {SATZ}")
+
+
+def test_dieselbe_anzeige_kommt_nur_einmal(b):
+    b.gib_auftrag()
+    b.runden(10)
+    assert b.arten().count("laeuft") == 1
+
+
+def test_die_verfolgung_ueberschreibt_aufnahme_und_erkennung_nicht_und_holt_berichte_nach(b):
+    erster = b.gib_auftrag()
+    zweiter = b.gib_auftrag(ZWEITER)
+    b.ablauf.druck()
+    b.klient.staende[erster] = stand("fertig", bericht="Erledigt: eins.")
+    b.klient.staende[zweiter] = stand("fertig", bericht="Erledigt: zwei.")
+    bis(lambda: not b.ablauf._offen)
+    time.sleep(0.02)
+    assert b.letzte[0] == "hoert" and b.ablauf.offen()
+    b.erkenner.tor.zu()
+    b.erkenner.saetze.append(Erkannt("", "de", -9.0, 1.0))
+    b.ablauf.los()
+    assert b.erkenner.tor.da.wait(5)
+    time.sleep(0.02)
+    assert b.letzte[0] == "erkennt"
+    b.erkenner.tor.auf()
+    b.satz_vorbei()
+    assert b.letzte[0] == "hinweis"
+    b.lesezeit_vorbei()
+    bis(lambda: b.letzte[0] == "bericht", "Berichte")
+    assert sorted(b.letzte[1].split("\n")) == ["Erledigt: eins.", "Erledigt: zwei."]
+    b.ruhig()
+
+
+def test_nach_einem_hinweis_kommt_der_laufende_auftrag_wieder(b):
+    b.gib_auftrag()
+    b.bis_zeigt("laeuft", SATZ)
+    b.sprich(Erkannt("", "de", -9.0, 1.0))
+    bis(lambda: b.letzte[0] == "hinweis")
+    b.runden()
+    assert b.letzte[0] == "hinweis"
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", SATZ)
+
+
+def test_neu_gestartetes_gehirn_beendet_die_verfolgung(b):
+    kennung = b.gib_auftrag()
+    b.klient.staende[kennung] = None
+    b.bis_zeigt("hinweis", VERGESSEN)
+    b.ruhig()
+    abgefragt = len(b.klient.abgefragt)
+    time.sleep(0.02)
+    assert len(b.klient.abgefragt) == abgefragt
+
+
+def test_gehirn_weg_beendet_die_verfolgung_nach_30_s(b):
+    kennung = b.gib_auftrag()
+    b.bis_zeigt("laeuft", SATZ)
+    b.klient.staende[kennung] = LeitstelleWeg("weg")
+    b.runden()
+    b.jetzt += 29
+    b.runden()
+    assert b.letzte == ("laeuft", SATZ)
+    b.jetzt += 1
+    b.bis_zeigt("hinweis", STUMM)
+    b.ruhig()
+
+
+def test_eine_antwort_dazwischen_beginnt_die_30_s_von_vorn(b):
+    kennung = b.gib_auftrag()
+    for _ in range(2):
+        b.klient.staende[kennung] = LeitstelleWeg("weg")
+        b.runden()
+        b.jetzt += 20
+        b.runden()
+        b.klient.staende[kennung] = stand("laeuft")
+        b.runden()
+    assert b.letzte == ("laeuft", SATZ)
+
+
+@pytest.mark.parametrize("kaputt", [RuntimeError(SATZ), {}, {"zustand": "tanzt"}, LeitstelleSagtNein("nur_lokal")],
+                         ids=["ausnahme", "leer", "unbekannter_zustand", "ablehnung"])
+def test_ein_fehler_bei_einem_auftrag_haelt_die_anderen_nicht_auf(b, caplog, kaputt):
+    erster = b.gib_auftrag()
+    zweiter = b.gib_auftrag(ZWEITER)
+    b.klient.staende[erster] = kaputt
+    b.runden(6)
+    b.klient.staende[zweiter] = stand("fertig", bericht="Erledigt: zwei.")
+    b.bis_zeigt("bericht", "Erledigt: zwei.")
+    b.jetzt += 30
+    b.bis_zeigt("hinweis", STUMM)       # und auch er wird nicht endlos verfolgt
+    b.ruhig()
+    assert SATZ not in caplog.text
+
+
+# --- Stopp ---------------------------------------------------------------------------------
+
+
+def test_stopp_in_der_bedenkzeit_sendet_nichts(buehne):
+    b = buehne(bedenkzeit_s=30)
+    b.sprich(SATZ)
+    b.bis_zeigt("verstanden", SATZ)
+    b.ablauf.stopp()
+    b.ruhig()
+    assert b.letzte == ("hinweis", ABGEBROCHEN)
+    assert b.klient.auftraege == [] and b.klient.verlauf == []
+
+
+@pytest.mark.parametrize("wie", ["taste", "zuruf", "http"])
+def test_stopp_in_der_bedenkzeit_haelt_auch_den_laufenden_auftrag_an(b_zweiter, wie):
+    b = b_zweiter
+    neuer_satz(b, "bedenkzeit")
+    if wie == "http":
+        with dienst.server_bauen(replace(laden({}), port=0), b.ablauf, StilleAnzeige(), b.erkenner) as server:
+            assert server.wege["/stopp"][1]() == {"ok": True}
+    else:
+        b.ablauf.stopp(zuruf=wie == "zuruf")
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    b.satz_vorbei()
+    assert b.klient.verlauf.count("stopp") == 1 and b.klient.auftraege == [SATZ]
+
+
+def test_ein_zuruf_in_der_bedenkzeit_haelt_an_auch_wenn_hier_nichts_offen_ist(buehne):
+    """Im Gehirn kann eine getippte Aufgabe laufen."""
+    b = buehne(bedenkzeit_s=30)
+    neuer_satz(b, "bedenkzeit")
+    b.ablauf.stopp(zuruf=True)
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf == ["stopp"]
+
+
+def test_antippen_in_der_bedenkzeit_verwirft_nur_den_neuen_satz(b_zweiter):
+    b = b_zweiter
+    neuer_satz(b, "bedenkzeit")
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.bis_zeigt("hinweis", ERSETZT)
+    b.satz_vorbei()
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", SATZ)
+    assert "stopp" not in b.klient.verlauf and b.klient.auftraege == [SATZ]
+
+
+def test_stopp_waehrend_der_uebergabe_haelt_danach_an(b):
+    b.klient.tore["auftrag"].zu()
+    b.sprich(SATZ)
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.klient.stopp_antworten = [NICHTS_LIEF, ANGEHALTEN]
+    beginn = time.monotonic()
+    b.ablauf.stopp()
+    assert time.monotonic() - beginn < 1
+    bis(lambda: b.klient.verlauf == ["auftrag", "stopp"])       # was schon läuft, hält sofort an
+    b.klient.tore["auftrag"].auf()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf == ["auftrag", "stopp", "angenommen", "stopp"]
+    assert NICHTS_LIEF["text"] not in b.texte()
+
+
+def test_nach_der_uebergabe_zaehlt_was_wirklich_angehalten_wurde(b):
+    """Der erste Stopp hielt die laufende Aufgabe an, der zweite fand nichts mehr."""
+    b.gib_auftrag()
+    b.klient.tore["auftrag"].zu()
+    b.sprich(ZWEITER)
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.klient.stopp_antworten = [ANGEHALTEN, NICHTS_LIEF]
+    b.ablauf.stopp()
+    bis(lambda: "stopp" in b.klient.verlauf)
+    b.klient.tore["auftrag"].auf()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf.count("stopp") == 2
+
+
+def test_scheitert_der_stopp_waehrend_der_uebergabe_greift_der_not_aus_sofort_und_bleibt_stehen(b):
+    b.klient.tore["auftrag"].zu()
+    b.sprich(SATZ)
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.klient.stopp_antworten = [LeitstelleWeg("weg"), NICHTS_LIEF]
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", NOT_AUS)
+    b.klient.tore["auftrag"].auf()
+    bis(lambda: b.klient.verlauf.count("stopp") == 2)
+    bis(lambda: b.ablauf._halt_bei is None)
+    assert b.letzte == ("fehler", NOT_AUS)
+
+
+def test_stopp_haelt_die_laufende_aufgabe_an(b):
+    kennung = b.gib_auftrag()
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf[-1] == "stopp" and b.not_aus_gerufen == 0
+    b.klient.staende[kennung] = stand("abgebrochen", bericht="Angehalten: Öffne den Editor. Bis dahin: 2 Schritte.")
+    bis(lambda: not b.ablauf._offen)
+    b.lesezeit_vorbei()
+    b.bis_zeigt("bericht", "Angehalten: Öffne den Editor. Bis dahin: 2 Schritte.")
+
+
+def test_stopp_per_taste_ohne_offenes_tut_nichts(b):
+    b.ablauf.stopp()
+    b.ruhig()
+    assert b.klient.verlauf == [] and b.gezeigt == []
+
+
+def test_stopp_per_zuruf_haelt_immer_an(b):
+    b.klient.stopp_antworten = [NICHTS_LIEF]
+    b.sprich("Stopp!")
+    b.bis_zeigt("hinweis", NICHTS_LIEF["text"])
+    b.ruhig()
+    assert b.klient.verlauf == ["stopp"] and "verstanden" not in b.arten()
+    b.ablauf.stopp(zuruf=True)
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf == ["stopp", "stopp"]
+
+
+def test_stopp_waehrend_der_aufnahme_verwirft_sie(b):
+    b.ablauf.druck()
+    b.ablauf.stopp()
+    b.ablauf.los()
+    b.ruhig()
+    assert b.letzte == ("hinweis", ABGEBROCHEN)
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+    assert b.erkenner.gerufen == 0 and b.klient.verlauf == []
+
+
+def test_stopp_waehrend_der_aufnahme_haelt_auch_die_laufende_aufgabe_an(b):
+    b.gib_auftrag()
+    b.ablauf.druck()
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf[-1] == "stopp"
+
+
+def test_stopp_waehrend_das_mikrofon_oeffnet_verwirft_die_aufnahme(b):
+    b.mikrofon.tore["beginnen"].zu()
+    faden = threading.Thread(target=b.ablauf.druck)
+    faden.start()
+    assert b.mikrofon.tore["beginnen"].da.wait(5)
+    b.ablauf.stopp()
+    b.mikrofon.tore["beginnen"].auf()
+    faden.join(5)
+    b.ablauf.los()
+    b.ruhig()
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"] and "hoert" not in b.arten()
+
+
+def test_stopp_waehrend_der_erkennung_wartet_nicht_und_verwirft_den_satz(b):
+    b.gib_auftrag()
+    b.erkenner.tor.zu()
+    b.sprich(ZWEITER)
+    assert b.erkenner.tor.da.wait(5)
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])          # obwohl der Erkenner noch rechnet
+    b.erkenner.tor.auf()
+    b.satz_vorbei()
+    assert b.klient.auftraege == [SATZ] and ZWEITER not in b.texte()
+
+
+def test_nach_dem_stopp_sagt_der_verworfene_satz_nichts_mehr(b):
+    b.erkenner.tor.zu()
+    b.sprich(Erkannt("", "de", -9.0, 1.0))
+    assert b.erkenner.tor.da.wait(5)
+    b.ablauf.stopp()
+    b.erkenner.tor.auf()
+    b.ruhig()
+    assert b.letzte == ("hinweis", ABGEBROCHEN)
+
+
+def test_ein_haengendes_gehirn_haelt_den_tastenfaden_nicht_auf(b):
+    b.gib_auftrag()
+    b.klient.tore["stopp"].zu()
+    beginn = time.monotonic()
+    for _ in range(3):                  # wer mehrmals drückt, meint denselben Stopp
+        b.ablauf.stopp()
+    assert time.monotonic() - beginn < 1
+    assert b.klient.tore["stopp"].da.wait(5) and b.ablauf.offen()
+    b.klient.tore["stopp"].auf()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf.count("stopp") == 1
+
+
+def test_ein_neuer_auftrag_waehrend_eines_stopps_laesst_sich_wieder_anhalten(b):
+    b.gib_auftrag()
+    b.klient.tore["stopp"].zu()
+    b.ablauf.stopp()
+    assert b.klient.tore["stopp"].da.wait(5)
+    b.gib_auftrag(ZWEITER)
+    b.ablauf.stopp()
+    bis(lambda: b.klient.verlauf.count("stopp") == 2, "zweiter Stopp")
+
+
+@pytest.mark.parametrize("antwort", [
+    LeitstelleWeg("weg"), LeitstelleSagtNein("nur_lokal"), RuntimeError(SATZ), {"ok": False, "text": "Klappt nicht."},
+    {"ok": False, "grund": "mehrere_prozesse"}, {"ok": 1, "text": "x"}, {}, None],
+    ids=["weg", "nein", "ausnahme", "nicht_ok", "mehrere_prozesse", "ok_ist_zahl", "leer", "nichts"])
+def test_ohne_bestaetigtes_anhalten_kommt_der_not_aus(b, caplog, antwort):
+    b.gib_auftrag()
+    b.klient.stopp_antworten = [antwort]
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", NOT_AUS)
+    assert b.not_aus_gerufen == 1 and SATZ not in caplog.text
+
+
+def test_reagiert_das_fremde_programm_nicht_verspricht_niemand_einen_halt(b):
+    """Der Not-Aus steht, aber ein fremdes Programm klickt an ihm vorbei. Esc wirkt weiter, bis es wirklich steht."""
+    kennung = b.gib_auftrag()
+    b.klient.stopp_antworten = [HAENGT, HAENGT, NICHTS_LIEF]
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", FREMD)
+    assert b.not_aus_gerufen == 1 and NOT_AUS not in b.texte()
+    b.klient.staende[kennung] = stand("fehlgeschlagen", bericht="Nicht geschafft.")
+    bis(lambda: not b.ablauf._offen, "Ende des Auftrags")
+    b.ablauf.stopp()
+    bis(lambda: b.not_aus_gerufen == 2, "zweiter Versuch")
+    bis(lambda: b.ablauf._halt_bei is None, "Ende des Stopps")
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", NICHTS_LIEF["text"])
+    bis(lambda: b.ablauf._halt_bei is None, "Ende des Stopps")
+    b.ablauf.stopp()                        # jetzt steht es: Esc bleibt ohne Folgen
+    assert b.klient.verlauf.count("stopp") == 3
+    gezeigt = len(b.gezeigt)
+    b.lesezeit_vorbei()
+    b.gib_auftrag(ZWEITER)
+    b.bis_zeigt("bericht", "Nicht geschafft.")
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", ZWEITER)
+    assert not [m for m in b.gezeigt[gezeigt:] if FREMD in m.text]      # die überholte Meldung kommt nicht wieder
+
+
+def test_scheitert_beim_haengenden_programm_auch_der_not_aus_heisst_es_wie_sonst(b):
+    b.gib_auftrag()
+    b.klient.stopp_antworten = [HAENGT]
+    b.not_aus_ergebnis = False
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", SELBST)
+
+
+@pytest.mark.parametrize("ergebnis", [False, None, OSError("weg")], ids=["falsch", "nichts", "ausnahme"])
+def test_scheitert_auch_der_not_aus_muss_der_betreiber_ran(b, ergebnis):
+    b.gib_auftrag()
+    b.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    b.not_aus_ergebnis = ergebnis
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", SELBST)
+
+
+def test_nach_einem_gescheiterten_zuruf_wirkt_auch_die_taste(b):
+    b.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    b.not_aus_ergebnis = False
+    b.sprich("Stopp")
+    b.bis_zeigt("fehler", SELBST)
+    b.ruhig()
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+
+
+def test_scheitert_der_faden_zum_anhalten_geht_der_naechste_versuch(b, monkeypatch):
+    b.gib_auftrag()
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", lambda faden: (_ for _ in ()).throw(RuntimeError("kein Speicher")))
+        with pytest.raises(RuntimeError):
+            b.ablauf.stopp()
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+
+
+def test_bestaetigt_ohne_text_gilt_als_angehalten(b):
+    b.gib_auftrag()
+    b.klient.stopp_antworten = [{"ok": True}]
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", "Angehalten.")
+    assert b.not_aus_gerufen == 0
+
+
+@pytest.mark.parametrize("satz", [
+    "Stopp, stopp!", Erkannt("Stopp", "de", -1.5, 0.1), Erkannt("Halt, stopp", "de", -1.0, 0.9)],
+    ids=["wiederholt", "undeutlich", "kaum_ton"])
+def test_ein_zuruf_zum_anhalten_wird_nie_auftrag_und_faellt_nie_durch_den_filter(b, satz):
+    b.sprich(satz)
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf == ["stopp"] and b.klient.auftraege == []
+
+
+def test_ein_erkannter_stopp_gilt_auch_nach_esc(b):
+    """Hier ist nichts offen, also sendet Esc nichts. Im Gehirn kann aber eine getippte Aufgabe laufen."""
+    b.erkenner.tor.zu()
+    b.sprich("Stopp")
+    assert b.erkenner.tor.da.wait(5)
+    b.ablauf.stopp()
+    assert b.letzte == ("hinweis", ABGEBROCHEN) and b.klient.verlauf == []
+    b.erkenner.tor.auf()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf == ["stopp"]
+
+
+def test_nach_dem_schliessen_haelt_auch_ein_erkannter_stopp_nichts_mehr_an(b, monkeypatch):
+    monkeypatch.setattr(modul, "SCHLIESSEN_S", 0.01)
+    b.erkenner.tor.zu()
+    b.sprich("Stopp")
+    assert b.erkenner.tor.da.wait(5)
+    b.ablauf.schliessen()
+    b.erkenner.tor.auf()
+    b.satz_vorbei()
+    assert b.klient.verlauf == []
+
+
+# --- Ohne Anzeige --------------------------------------------------------------------------
+
+
+def test_ohne_anzeige_wird_ein_gerade_oeffnendes_mikrofon_gleich_wieder_zugemacht(b):
+    b.mikrofon.tore["beginnen"].zu()
+    b.erkenner.saetze.append(SATZ)
+    taste = threading.Thread(target=b.ablauf.druck)
+    taste.start()
+    assert b.mikrofon.tore["beginnen"].da.wait(5)
+    b.ablauf.anzeige_ausgefallen()
+    b.mikrofon.tore["beginnen"].auf()
+    taste.join(5)
+    b.ablauf.los()
+    b.satz_vorbei()
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+    assert b.erkenner.gerufen == 0 and b.klient.verlauf == []
+
+
+def test_ohne_anzeige_wird_die_laufende_aufnahme_verworfen(b):
+    b.ablauf.druck()
+    b.ablauf.anzeige_ausgefallen()
+    b.ablauf.los()
+    b.satz_vorbei()
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"] and b.klient.verlauf == []
+    assert b.letzte == ("hinweis", ABGEBROCHEN)
+
+
+@pytest.mark.parametrize("satz, danach", [(SATZ, []), ("Stopp", ["stopp"])])
+def test_ohne_anzeige_wird_aus_einem_satz_beim_erkennen_nur_noch_ein_stopp(b, satz, danach):
+    b.erkenner.tor.zu()
+    b.sprich(satz)
+    assert b.erkenner.tor.da.wait(5)
+    b.ablauf.anzeige_ausgefallen()
+    b.erkenner.tor.auf()
+    b.satz_vorbei()
+    b.ruhig()
+    assert b.klient.verlauf == danach and b.texte("verstanden") == []
+
+
+def test_ohne_anzeige_endet_die_bedenkzeit_ohne_auftrag(buehne):
+    b = buehne(bedenkzeit_s=30)
+    b.sprich(SATZ)
+    b.bis_zeigt("verstanden", SATZ)
+    b.ablauf.anzeige_ausgefallen()
+    b.satz_vorbei()
+    assert b.klient.verlauf == [] and b.letzte == ("hinweis", ABGEBROCHEN)
+
+
+def test_ohne_anzeige_laeuft_uebergebenes_weiter_und_laesst_sich_anhalten(b):
+    b.gib_auftrag()
+    b.klient.tore["auftrag"].zu()
+    b.sprich(ZWEITER)
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.ablauf.anzeige_ausgefallen()
+    b.klient.tore["auftrag"].auf()
+    bis(lambda: "da-2" in b.klient.abgefragt, "Verfolgung des zweiten")
+    assert "stopp" not in b.klient.verlauf and b.klient.auftraege == [SATZ, ZWEITER]
+    b.ablauf.stopp()
+    bis(lambda: "stopp" in b.klient.verlauf, "Stopp")
+
+
+def test_ohne_anzeige_beginnt_keine_aufnahme_mehr(b):
+    assert not b.ablauf.blind
+    b.ablauf.anzeige_ausgefallen()
+    b.ablauf.anzeige_ausgefallen()
+    assert b.ablauf.blind and b.letzte == ("bereit", "")
+    b.ablauf.druck()
+    b.ablauf.los()
+    b.ablauf.verarbeite(np.zeros(16, dtype="float32"))
+    assert b.mikrofon.verlauf == [] and b.erkenner.gerufen == 0 and not b.ablauf.offen()
+
+
+def test_faellt_die_anzeige_aus_waehrend_ein_druck_noch_wartet_beginnt_er_nicht(b, monkeypatch):
+    """Nach einem Antippen wartet der nächste Druck, bis das Mikrofon zu ist."""
+    monkeypatch.setattr(modul, "VERWERFEN_S", 5.0)
+    b.mikrofon.tore["verwerfen"].zu()
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    assert b.mikrofon.tore["verwerfen"].da.wait(5)
+    taste = threading.Thread(target=b.ablauf.druck)
+    taste.start()
+    b.ablauf.anzeige_ausgefallen()
+    b.mikrofon.tore["verwerfen"].auf()
+    taste.join(5)
+    b.satz_vorbei()
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+
+
+@pytest.fixture
+def b_zweiter(buehne) -> Buehne:
+    """Der erste Auftrag geht sofort los, ab dem zweiten bleibt der Satz in der Bedenkzeit stehen."""
+    b = buehne(bedenkzeit_s=30, warten=lambda e, s: e.wait(s if s < 1 or b.klient.auftraege else 0))
+    b.gib_auftrag()
+    b.bis_zeigt("laeuft", SATZ)
+    return b
+
+
+def neuer_satz(b, phase) -> tuple[str, str]:
+    """Bringt einen neuen Satz bis in die Phase und gibt, was dann in der Anzeige steht."""
+    if phase == "aufnahme":
+        b.ablauf.druck()
+        return "hoert", ""
+    if phase == "erkennung":
+        b.erkenner.tor.zu()
+    b.sprich(ZWEITER)
+    if phase == "erkennung":
+        assert b.erkenner.tor.da.wait(5)
+        return "erkennt", ""
+    b.bis_zeigt("verstanden", ZWEITER)
+    return "verstanden", ZWEITER
+
+
+def alter_stopp(b, antwort) -> None:
+    b.klient.tore["stopp"].zu()
+    b.klient.stopp_antworten = [antwort]
+    b.ablauf.stopp()
+    assert b.klient.tore["stopp"].da.wait(5)
+
+
+@pytest.mark.parametrize("phase", ["aufnahme", "erkennung", "bedenkzeit"])
+def test_ein_gelungener_alter_stopp_ueberschreibt_den_neuen_satz_nicht(b_zweiter, phase):
+    b = b_zweiter
+    alter_stopp(b, ANGEHALTEN)
+    steht = neuer_satz(b, phase)
+    b.klient.tore["stopp"].auf()
+    bis(lambda: b.ablauf._halt_bei is None)
+    b.runden()
+    assert b.letzte == steht and not b.ablauf._satz.abbruch.is_set()
+    b.erkenner.tor.auf()
+    b.ablauf.abbruch("zu_kurz")
+    if phase == "erkennung":
+        b.bis_zeigt("verstanden", ZWEITER)
+    if phase != "aufnahme":
+        b.ablauf.stopp()
+    b.satz_vorbei()
+    b.lesezeit_vorbei()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])      # nachgeholt, nicht verschluckt
+
+
+@pytest.mark.parametrize("not_aus, meldung", [(True, NOT_AUS), (False, SELBST)], ids=["not_aus", "nicht_einmal_der"])
+@pytest.mark.parametrize("phase", ["erkennung", "bedenkzeit"])
+def test_ein_gescheiterter_alter_stopp_laesst_den_neuen_satz_nicht_los(b_zweiter, phase, not_aus, meldung):
+    b = b_zweiter
+    b.not_aus_ergebnis = not_aus
+    alter_stopp(b, LeitstelleWeg("weg"))
+    neuer_satz(b, phase)
+    b.klient.tore["stopp"].auf()
+    b.bis_zeigt("fehler", f"{meldung}\n{NICHT_NEU}")
+    b.erkenner.tor.auf()
+    b.satz_vorbei()
+    assert b.klient.auftraege == [SATZ] and b.letzte == ("fehler", f"{meldung}\n{NICHT_NEU}")
+
+
+def test_ein_gescheiterter_alter_stopp_steht_auch_waehrend_der_aufnahme_sofort_da(b_zweiter):
+    b = b_zweiter
+    alter_stopp(b, LeitstelleWeg("weg"))
+    neuer_satz(b, "aufnahme")
+    b.klient.tore["stopp"].auf()
+    b.bis_zeigt("fehler", NOT_AUS)
+
+
+def test_ein_alter_stopp_verspricht_nichts_ueber_einen_schon_uebergebenen_auftrag(b):
+    b.gib_auftrag()
+    alter_stopp(b, ANGEHALTEN)
+    b.gib_auftrag(ZWEITER)
+    b.klient.tore["stopp"].auf()
+    bis(lambda: b.ablauf._halt_bei is None and not any(f.is_alive() for f in b.ablauf._stopps))
+    # Was aus dem angehaltenen wurde, sagt sein eigener Bericht.
+    b.klient.staende["da-1"] = stand("abgebrochen", bericht="Angehalten: eins.")
+    b.lesezeit_vorbei()
+    b.bis_zeigt("bericht", "Angehalten: eins.")
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", ZWEITER)
+    assert ANGEHALTEN["text"] not in b.texte()
+
+
+def test_ein_wartender_alter_erfolg_verfaellt_mit_der_naechsten_uebergabe(buehne):
+    los = threading.Event()
+
+    def warten(ereignis, sekunden):
+        if sekunden < 1:
+            return ereignis.wait(sekunden)
+        return bool(b.klient.auftraege) and not los.wait(5)
+
+    b = buehne(bedenkzeit_s=30, warten=warten)
+    b.gib_auftrag()
+    alter_stopp(b, ANGEHALTEN)
+    b.klient.staende["da-2"] = stand("laeuft", ZWEITER)
+    neuer_satz(b, "bedenkzeit")
+    b.klient.tore["stopp"].auf()
+    bis(lambda: b.ablauf._halt_bei is None)
+    assert [m.text for m in b.ablauf._nachrichten] == [ANGEHALTEN["text"]]      # fällig erst nach dem neuen Satz
+    los.set()
+    b.bis_zeigt("laeuft", f"{SATZ}\n{ZWEITER}")
+    b.lesezeit_vorbei()
+    b.runden()
+    assert ANGEHALTEN["text"] not in b.texte()
+
+
+@pytest.mark.parametrize("not_aus, meldung", [(True, NOT_AUS), (False, SELBST)], ids=["not_aus", "nicht_einmal_der"])
+def test_ein_spaeter_alter_erfolg_verdraengt_den_neueren_fehlschlag_nicht(b, not_aus, meldung):
+    b.not_aus_ergebnis = not_aus
+    b.gib_auftrag()
+    alter_stopp(b, ANGEHALTEN)
+    b.gib_auftrag(ZWEITER)
+
+    def neuer_stopp():
+        raise LeitstelleWeg("weg")
+
+    b.klient.stopp = neuer_stopp        # der alte hängt noch in der Attrappe
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", meldung)
+    b.klient.tore["stopp"].auf()
+    for faden in list(b.ablauf._stopps):
+        faden.join(5)
+    assert b.letzte == ("fehler", meldung)
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.bis_zeigt("fehler", meldung)      # auch die Unterbrechung nimmt ihn nicht weg
+    b.lesezeit_vorbei()
+    b.runden()
+    assert ANGEHALTEN["text"] not in b.texte()
+
+
+def test_ein_wartender_erfolg_kommt_nach_einem_neueren_fehlschlag_nicht_mehr(b):
+    b.gib_auftrag()
+    alter_stopp(b, ANGEHALTEN)
+    b.ablauf.druck()
+    b.klient.tore["stopp"].auf()
+    bis(lambda: b.ablauf._halt_bei is None)
+    b.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", NOT_AUS)
+    b.satz_vorbei()
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", SATZ)
+    assert ANGEHALTEN["text"] not in b.texte()
+
+
+def test_nach_einem_bestaetigten_stopp_kommt_selbst_eingreifen_nicht_wieder(b):
+    b.not_aus_ergebnis = False
+    b.klient.stopp_antworten = [LeitstelleWeg("weg"), NICHTS_LIEF]
+    b.sprich("Stopp")
+    b.bis_zeigt("fehler", SELBST)
+    b.ruhig()
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", NICHTS_LIEF["text"])
+    b.lesezeit_vorbei()
+    b.ruhig()
+    assert b.texte("fehler") == [SELBST]
+
+
+def test_ob_der_auftrag_gestartet_ist_bleibt_nach_einem_leeren_stopp_offen(b):
+    b.klient.auftrag_fehler = LeitstelleWeg("Zeit um")
+    b.sprich(SATZ)
+    b.satz_vorbei()
+    ungewiss = b.letzte
+    b.klient.stopp_antworten = [NICHTS_LIEF]
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", NICHTS_LIEF["text"])
+    b.lesezeit_vorbei()
+    b.bis_zeigt(*ungewiss)
+
+
+def test_kehrt_die_uebergabe_nicht_zurueck_kommt_der_not_aus(b, monkeypatch):
+    monkeypatch.setattr(modul, "UEBERGABE_S", 0.02)
+    b.klient.tore["auftrag"].zu()
+    b.sprich(SATZ)
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", NOT_AUS)
+    assert b.not_aus_gerufen == 1
+
+
+@pytest.mark.parametrize("wirkung", [
+    {"angehalten": "dt-1"}, {"verworfen": 2}], ids=["angehalten", "verworfen"])
+def test_ungewiss_bleibt_es_bis_ein_stopp_etwas_bewirkt(b, wirkung):
+    b.klient.auftrag_fehler = LeitstelleWeg("Zeit um")
+    b.sprich(SATZ)
+    b.satz_vorbei()
+    b.klient.stopp_antworten = [NICHTS_LIEF, {**NICHTS_LIEF, **wirkung, "text": "Gewirkt."}]
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", NICHTS_LIEF["text"])
+    b.ablauf.stopp()            # der Auftrag kann später noch angekommen sein
+    b.bis_zeigt("hinweis", "Gewirkt.")
+    b.ablauf.stopp()
+    b.ruhig()                   # auch „weiß ich nicht“ ist damit erledigt und kommt nicht wieder
+    assert b.klient.verlauf == ["auftrag", "stopp", "stopp"] and b.letzte == ("hinweis", "Gewirkt.")
+
+
+def test_nach_dem_not_aus_ist_nichts_mehr_ungewiss(b):
+    b.klient.auftrag_fehler = LeitstelleWeg("Zeit um")
+    b.sprich(SATZ)
+    b.satz_vorbei()
+    b.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", NOT_AUS)
+    b.ruhig()
+    b.ablauf.stopp()
+    b.ruhig()
+    assert b.klient.verlauf == ["auftrag", "stopp"]
+
+
+def test_ein_alter_stopp_klaert_keinen_spaeteren_ungewissen_auftrag(b):
+    b.gib_auftrag()
+    alter_stopp(b, ANGEHALTEN)
+    b.klient.auftrag_fehler = LeitstelleWeg("Zeit um")
+    b.sprich(ZWEITER)
+    b.satz_vorbei()
+    b.klient.staende["da-1"] = stand("abgebrochen", bericht="Angehalten: eins.")
+    bis(lambda: not b.ablauf._offen)
+    b.klient.tore["stopp"].auf()
+    bis(lambda: b.ablauf._halt_bei is None)
+    b.ablauf.stopp()
+    bis(lambda: b.klient.verlauf.count("stopp") == 2, "Esc wirkt noch")
+
+
+def test_auch_verworfene_auftraege_sind_eine_wirkung(b):
+    b.klient.tore["auftrag"].zu()
+    b.sprich(SATZ)
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.klient.stopp_antworten = [{**NICHTS_LIEF, "verworfen": 2, "text": "Zwei verworfen."}, NICHTS_LIEF]
+    b.ablauf.stopp()
+    bis(lambda: "stopp" in b.klient.verlauf)
+    b.klient.tore["auftrag"].auf()
+    b.bis_zeigt("hinweis", "Zwei verworfen.")
+
+
+# --- Was gerade zu lesen war, kommt wieder --------------------------------------------------
+
+
+def zeige_bericht(b, text="Erledigt: eins.") -> None:
+    kennung = b.gib_auftrag()
+    b.klient.staende[kennung] = stand("fertig", bericht=text)
+    b.bis_zeigt("bericht", text)
+
+
+def test_ein_bericht_kommt_nach_dem_antippen_wieder_und_nur_einmal(b):
+    zeige_bericht(b)
+    b.ablauf.druck()
+    assert b.letzte[0] == "hoert" and b.ablauf.offen()
+    b.ablauf.abbruch("zu_kurz")
+    b.bis_zeigt("bericht", "Erledigt: eins.")
+    b.ruhig()
+    b.lesezeit_vorbei()
+    b.ablauf.druck()                        # diesmal war Zeit zum Lesen
+    b.ablauf.abbruch("zu_kurz")
+    b.ruhig()
+    assert b.letzte == ("bereit", "") and b.texte("bericht") == ["Erledigt: eins."] * 2
+
+
+def test_ein_bericht_kommt_nach_der_naechsten_aufnahme_wieder(b):
+    zeige_bericht(b)
+    b.gib_auftrag(ZWEITER)
+    b.bis_zeigt("bericht", "Erledigt: eins.")
+    b.runden()
+    assert b.letzte[0] == "bericht"
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", ZWEITER)
+
+
+def test_ein_bericht_kommt_nach_der_antwort_auf_einen_stopp_wieder(b):
+    erster = b.gib_auftrag()
+    b.gib_auftrag(ZWEITER)
+    b.klient.staende[erster] = stand("fertig", bericht="Erledigt: eins.")
+    b.bis_zeigt("bericht", "Erledigt: eins.")
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    b.lesezeit_vorbei()
+    b.bis_zeigt("bericht", "Erledigt: eins.")
+
+
+def test_auch_ein_fehler_kommt_wieder(b):
+    b.klient.auftrag_fehler = LeitstelleSagtNein("voll")
+    b.sprich(SATZ)
+    b.bis_zeigt("fehler", modul.ABGELEHNT["voll"])
+    b.satz_vorbei()
+    b.ablauf.druck()
+    b.ablauf.abbruch("kombination")
+    b.bis_zeigt("fehler", modul.ABGELEHNT["voll"])
+
+
+def test_auch_das_ende_der_verfolgung_kommt_wieder(b):
+    kennung = b.gib_auftrag()
+    b.klient.staende[kennung] = None
+    b.bis_zeigt("hinweis", VERGESSEN)
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.bis_zeigt("hinweis", VERGESSEN)
+
+
+def test_was_unterbrochen_wurde_kommt_vor_dem_neueren(b):
+    erster, zweiter = b.gib_auftrag(), b.gib_auftrag(ZWEITER)
+    b.klient.staende[erster] = stand("fertig", bericht="Erledigt: eins.")
+    b.bis_zeigt("bericht", "Erledigt: eins.")
+    b.klient.staende[zweiter] = stand("fertig", bericht="Erledigt: zwei.")
+    bis(lambda: not b.ablauf._offen)
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.bis_zeigt("bericht", "Erledigt: eins.\nErledigt: zwei.")
+
+
+def test_dasselbe_ende_der_verfolgung_steht_nur_einmal_da(b):
+    kennungen = [b.gib_auftrag(), b.gib_auftrag(ZWEITER)]
+    b.ablauf.druck()
+    b.klient.staende.update(dict.fromkeys(kennungen))
+    bis(lambda: not b.ablauf._offen)
+    b.ablauf.abbruch("zu_kurz")
+    b.bis_zeigt("hinweis", VERGESSEN)
+    b.ruhig()
+
+
+def test_ein_belangloser_hinweis_kommt_nicht_wieder(b):
+    b.sprich(Erkannt("", "de", -9.0, 1.0))
+    b.ruhig()
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.ruhig()
+    assert b.letzte == ("bereit", "")
+
+
+def test_der_not_aus_steht_nicht_doppelt_an(b):
+    b.klient.tore["auftrag"].zu()
+    b.klient.auftrag_fehler = LeitstelleSagtNein("geschlossen")
+    b.sprich(SATZ)
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.klient.stopp_antworten = [LeitstelleWeg("weg"), NICHTS_LIEF]
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", NOT_AUS)
+    b.klient.tore["auftrag"].auf()
+    bis(lambda: b.ablauf._halt_bei is None)
+    assert b.letzte == ("fehler", NOT_AUS)
+    b.lesezeit_vorbei()
+    b.bis_zeigt("fehler", modul.ABGELEHNT["geschlossen"])
+    b.ruhig()
+
+
+def berichte_auf_einmal(b, *texte) -> None:
+    """Alle Aufträge enden während einer Aufnahme; danach kommen die Berichte zusammen."""
+    kennungen = [b.gib_auftrag() for _ in texte]
+    b.ablauf.druck()
+    for kennung, text in zip(kennungen, texte):
+        b.klient.staende[kennung] = stand("fertig", bericht=text)
+        bis(lambda: kennung not in [a.id for a in b.ablauf._offen], "Ende eines Auftrags")
+    b.ablauf.abbruch("zu_kurz")
+
+
+@pytest.mark.parametrize("texte", [
+    ["a" * 500, "b" * 500, "c" * 500], ["a\n" * 9 + "a", "b\n" * 9 + "b", "c"]], ids=["zeichen", "zeilen"])
+def test_es_stehen_nur_so_viele_berichte_da_wie_ganz_hineinpassen(b, texte):
+    berichte_auf_einmal(b, *texte)
+    b.bis_zeigt("bericht", "\n".join(texte[:2]))
+    assert fenstertext(b.ablauf.letzte) == "\n".join(texte[:2])
+    b.lesezeit_vorbei()
+    b.bis_zeigt("bericht", texte[2])
+    b.ruhig()
+
+
+def test_ein_bericht_der_allein_zu_lang_ist_haelt_die_naechsten_nicht_auf(b):
+    berichte_auf_einmal(b, "a" * 1500, "b")
+    b.bis_zeigt("bericht", "a" * 1500)
+    b.lesezeit_vorbei()
+    b.bis_zeigt("bericht", "b")
+
+
+def test_gleiche_berichte_zweier_auftraege_bleiben_zwei(b):
+    berichte_auf_einmal(b, "Erledigt: eins.", "Erledigt: eins.")
+    b.bis_zeigt("bericht", "Erledigt: eins.\nErledigt: eins.")
+
+
+# --- Bericht auf Zuruf und Ablehnungen -----------------------------------------------------
+
+
+def test_der_bericht_auf_zuruf(b):
+    b.klient.berichte = [{"text": "Erledigt (1)\n- Editor", "offen": 0, "beendet": 1}]
+    b.sprich("Was ist fertig?")
+    b.bis_zeigt("bericht", "Erledigt (1)\n- Editor")
+    assert b.klient.verlauf == ["bericht"] and "verstanden" not in b.arten()
+
+
+@pytest.mark.parametrize("antwort, text", [
+    (LeitstelleWeg("weg"), "Das Gehirn ist nicht erreichbar."),
+    (LeitstelleSagtNein("nicht_belegt"), modul.ABGELEHNT["nicht_belegt"]),
+    ({}, "Unerwarteter Fehler im Sprachdienst (KeyError).")], ids=["weg", "nein", "leer"])
+def test_ein_bericht_der_nicht_kommt_sagt_warum(b, antwort, text):
+    b.klient.berichte = [antwort]
+    b.sprich("Bericht")
+    b.bis_zeigt("fehler", text)
+
+
+def test_jede_ablehnung_wird_ein_eigener_satz(b):
+    gruende = ("herkunft", "nicht_belegt", "kein_schluessel", "voll", "zu_lang", "kein_ausfuehrer", "mehrere_prozesse",
+               "geschlossen", "nur_lokal", "leer", "ausfuehrer_unbekannt")
+    for grund in gruende:
+        b.klient.auftrag_fehler = LeitstelleSagtNein(grund)
+        b.sprich(SATZ)
+        b.satz_vorbei()
+        assert b.letzte == ("fehler", modul.ABGELEHNT[grund])
+    assert len(set(modul.ABGELEHNT.values())) == len(gruende)
+
+
+def test_ein_unbekannter_grund_steht_in_klammern(b):
+    b.klient.auftrag_fehler = LeitstelleSagtNein("http_404")
+    b.sprich(SATZ)
+    b.bis_zeigt("fehler", "Die Leitstelle hat abgelehnt (http_404).")
+
+
+def test_ein_gehirn_das_nicht_laeuft_hat_nichts_gestartet(b):
+    b.klient.auftrag_fehler = LeitstelleWeg("aus", ungewiss=False)
+    b.sprich(SATZ)
+    b.bis_zeigt("fehler", "Das Gehirn ist nicht erreichbar. Nichts gestartet.")
+    b.ruhig()
+    b.ablauf.stopp()
+    b.ruhig()
+    assert b.klient.verlauf == ["auftrag"]      # auch kein Not-Aus für nichts
+
+
+@pytest.mark.parametrize("fehler", [LeitstelleWeg("Zeit um"), RuntimeError("x")], ids=["weg", "ausnahme"])
+def test_ist_der_start_ungewiss_sagt_er_es_und_esc_haelt_an(b, fehler):
+    b.klient.auftrag_fehler = fehler
+    b.sprich(SATZ)
+    b.bis_zeigt("fehler", "Das Gehirn hat nicht geantwortet. Ob die Aufgabe gestartet ist, weiß ich nicht. "
+                          "Anhalten: zweimal Esc.")
+    b.ruhig()
+    assert b.klient.verlauf == ["auftrag"]      # nie von selbst noch einmal
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    b.ruhig()
+    b.ablauf.stopp()
+    b.ruhig()
+    assert b.klient.verlauf == ["auftrag", "stopp"]     # bestätigt angehalten: Es ist nichts mehr offen
+
+
+def test_auch_nach_dem_ende_der_verfolgung_haelt_esc_noch_an(b):
+    """Die Anzeige sagt, dass die Aufgabe noch laufen kann. Dann muss Esc auch wirken."""
+    kennung = b.gib_auftrag()
+    b.klient.staende[kennung] = LeitstelleWeg("weg")
+    b.runden()
+    b.jetzt += 30
+    b.bis_zeigt("hinweis", STUMM)
+    b.ruhig()
+    b.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", NOT_AUS)
+
+
+# --- Ende, Protokoll -----------------------------------------------------------------------
+
+
+def test_schliessen_verwirft_die_aufnahme_und_danach_geht_nichts_mehr(b):
+    b.ablauf.druck()
+    b.ablauf.schliessen()
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+    b.ablauf.druck()
+    b.ablauf.los()
+    b.ablauf.stopp(zuruf=True)
+    b.ablauf.verarbeite(np.zeros(4))
+    b.ablauf.schliessen()
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+    assert b.erkenner.gerufen == 0 and b.klient.verlauf == []
+
+
+def test_schliessen_in_der_bedenkzeit_startet_nichts(buehne):
+    b = buehne(bedenkzeit_s=30)
+    b.sprich(SATZ)
+    b.bis_zeigt("verstanden", SATZ)
+    beginn = time.monotonic()
+    b.ablauf.schliessen()
+    assert time.monotonic() - beginn < 2 and b.klient.verlauf == []
+
+
+def test_schliessen_waehrend_das_mikrofon_oeffnet_laesst_es_nicht_offen(b):
+    b.mikrofon.tore["beginnen"].zu()
+    faden = threading.Thread(target=b.ablauf.druck)
+    faden.start()
+    assert b.mikrofon.tore["beginnen"].da.wait(5)
+    b.ablauf.schliessen()
+    b.mikrofon.tore["beginnen"].auf()
+    faden.join(5)
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+
+
+def test_schliessen_wartet_nicht_endlos_auf_einen_haengenden_treiber(b, monkeypatch):
+    monkeypatch.setattr(modul, "SCHLIESSEN_S", 0.05)
+    b.mikrofon.tore["beenden"].zu()
+    b.sprich(SATZ)
+    assert b.mikrofon.tore["beenden"].da.wait(5)
+    beginn = time.monotonic()
+    b.ablauf.schliessen()
+    assert time.monotonic() - beginn < 2
+
+
+def test_ein_haengender_treiber_schneidet_beim_schliessen_keinen_stopp_ab(b, monkeypatch):
+    monkeypatch.setattr(modul, "SCHLIESSEN_S", 0.01)
+    b.gib_auftrag()
+    b.mikrofon.tore["beenden"].zu()
+    b.sprich(ZWEITER)
+    assert b.mikrofon.tore["beenden"].da.wait(5)
+    alter_stopp(b, LeitstelleWeg("weg"))
+    oeffner = threading.Timer(0.1, b.klient.tore["stopp"].auf)
+    oeffner.start()
+    b.ablauf.schliessen()
+    assert b.not_aus_gerufen == 1
+    oeffner.join()
+
+
+def test_schliessen_wartet_auch_auf_einen_haengenden_stopp_nicht_endlos(b, monkeypatch):
+    monkeypatch.setattr(modul, "STOPP_ENDE_S", 0.05)
+    b.gib_auftrag()
+    alter_stopp(b, ANGEHALTEN)
+    beginn = time.monotonic()
+    b.ablauf.schliessen()
+    assert time.monotonic() - beginn < 2
+
+
+def test_kein_satz_und_kein_schluessel_im_log(b, caplog):
+    caplog.set_level(logging.DEBUG)
+    schluessel = "k" * 32
+    geheim = f"{SATZ} {schluessel}"
+    b.klient.staende["da-1"] = RuntimeError(geheim)
+    b.sprich(SATZ)
+    b.runden()
+    b.klient.stopp_antworten = [RuntimeError(geheim)]
+    b.not_aus_ergebnis = RuntimeError(geheim)
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", SELBST)
+    for fehler in (RuntimeError(geheim), LeitstelleWeg(geheim), LeitstelleSagtNein("voll")):
+        b.klient.auftrag_fehler = fehler
+        b.sprich(SATZ)
+        b.satz_vorbei()
+    b.sprich(RuntimeError(geheim))
+    b.satz_vorbei()
+    offene = list(b.ablauf._offen)
+    assert offene and "RuntimeError" in caplog.text
+    for text in (caplog.text, repr(b.ablauf), repr(offene), repr(b.ablauf.letzte)):
+        assert SATZ not in text and schluessel not in text
