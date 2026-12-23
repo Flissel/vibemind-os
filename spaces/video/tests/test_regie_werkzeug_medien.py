@@ -1,15 +1,20 @@
 """Bilder und Clips beschaffen: Obergrenze, Bestellbuch, Reihenfolge, zweiter Versuch und was der Bericht erfaehrt.
 
 Kein Higgsfield, kein Netz, kein Modell, keine Bilderzeugung: ``Welt`` spielt alles, was nach aussen wirkt, und zaehlt
-mit. Sie prueft bei jeder Bestellung, dass sie schon mit Preis im Bestellbuch steht.
+mit. Sie prueft bei jeder Bestellung, dass sie schon mit Preis im Bestellbuch steht. ``Stoerer`` stoert sie zufaellig.
 """
 from __future__ import annotations
 
+import functools
+import http.client
 import io
 import json
+import os
 import random
+import types
 import urllib.request
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -19,7 +24,8 @@ from PIL import Image
 
 from spaces.marketing.claw import bild_comfy
 from spaces.marketing.workers import higgsfield_cli as hf
-from spaces.video.regie.werkzeuge import medien
+from spaces.marketing.workers.video_rendern import RenderFehler
+from spaces.video.regie.werkzeuge import medien, sichtpruefung
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler
 from spaces.video.regie.werkzeuge.medien import (BUCH_DATEI, Quellen, ausgegeben, beschaffen, fertige,
                                                  zusammenfassung)
@@ -29,15 +35,23 @@ from spaces.video.tests.regie_werkzeug_hilfe import einschub, lauf_anlegen
 
 BILD_PREIS, CLIP_PREIS = 2.0, 8.75
 GLATT: tuple[BaseException | None, bool] = (None, True)
+FOLGEN = 40                         # der Zufallsprobe
 
 
-def bild_bytes(saat: int) -> bytes:
+@functools.lru_cache(maxsize=None)
+def bild_bytes(saat: int, breite: int = 1376, hoehe: int = 768) -> bytes:
     zufall = random.Random(saat)
     klein = Image.new("RGB", (9, 6))
     klein.putdata([tuple(zufall.randrange(256) for _ in range(3)) for _ in range(54)])
     strom = io.BytesIO()
-    klein.resize((1376, 768), Image.Resampling.BICUBIC).save(strom, "JPEG")
+    klein.resize((breite, hoehe), Image.Resampling.BICUBIC).save(strom, "JPEG")
     return strom.getvalue()
+
+
+def fordern(bedingung: bool, was: str) -> None:
+    """Statt ``assert`` in den Attrappen: ``medien`` faengt beim Bestellen jede ``Exception``, diese nicht."""
+    if not bedingung:
+        pytest.fail(was)
 
 
 class Welt:
@@ -57,15 +71,18 @@ class Welt:
         self.aufrufe: list[str] = []
         self.clip_zustand = "fertig"
         self.liste_sichtbar = True
+        self.vorlauf = timedelta()                      # so weit geht unsere Uhr der von Higgsfield vor
+        self.kuerzen: list[int | None] = []             # so viele Bytes der naechsten Dateien kommen an; None: alle
         self.lokal_an = True
         self.lokal_fehler: list[BaseException] = []
         self.pruefung_fehlt: str | None = None
         self.clip_angaben = {"breite": 1920, "hoehe": 1080, "dauer_s": 5.0}
+        self.clip_lesen: Callable[[Path], dict] = lambda _: dict(self.clip_angaben)
         self.bilder = 0
 
     def quellen(self) -> Quellen:
         return Quellen(
-            augen=Augen(schrift=self._schrift, motiv=self._motiv, clip=lambda _: dict(self.clip_angaben),
+            augen=Augen(schrift=self._schrift, motiv=self._motiv, clip=lambda datei: self.clip_lesen(datei),
                         clipbild=lambda _, sekunde, ziel: ziel.write_bytes(bild_bytes(round(sekunde * 100)))),
             bild_preis=lambda _: self._preis("bild"), bild_bestellen=self._bild_bestellen,
             clip_preis=lambda *_: self._preis("clip"), clip_bestellen=self._clip_bestellen,
@@ -104,12 +121,12 @@ class Welt:
     def _annehmen(self, art: str, prompt: str) -> dict:
         self.aufrufe.append(f"{art}_bestellen")
         eintrag = buch(self.lauf)[-1]
-        assert (eintrag["art"], eintrag["prompt"], eintrag["preis"]) == (art, prompt, self.preise[art])
-        assert (eintrag["zustand"], eintrag["nummer"]) == ("bestellt", None)
-        assert datetime.fromisoformat(eintrag["zeit"]) == self.uhr and "+00:00" in eintrag["zeit"]
+        fordern((eintrag["art"], eintrag["prompt"], eintrag["preis"]) == (art, prompt, self.preise[art])
+                and (eintrag["zustand"], eintrag["nummer"]) == ("bestellt", None), "bestellt, aber nicht so im Buch")
+        fordern(datetime.fromisoformat(eintrag["zeit"]) == self.uhr and "+00:00" in eintrag["zeit"], "falsche Zeit")
         self.bestellt.append((art, prompt))
         self.uhr += timedelta(seconds=2)
-        auftrag = {"nummer": f"auftrag-{len(self.konto) + 1}", "prompt": prompt, "zeit": self.uhr, "art": art,
+        auftrag = {"nummer": f"auftrag-{len(self.konto) + 1}", "prompt": prompt, "zeit": self.uhr - self.vorlauf, "art": art,
                    "modell": medien.BILD_MODELL if art == "bild" else hf.MODELL,
                    "bytes": self._neues_bild() if art == "bild" else b"clip"}
         fehler, angekommen = self.antworten.pop(0) if self.antworten else GLATT
@@ -124,7 +141,7 @@ class Welt:
         return nummer, f"https://ablage.example/{nummer}"
 
     def _clip_bestellen(self, prompt: str, startbild: Path) -> str:
-        assert startbild.is_file() and startbild.suffix == ".jpg"
+        fordern(startbild.is_file() and startbild.suffix == ".jpg", "Clip ohne Startbild")
         return self._annehmen("clip", prompt)["nummer"]
 
     def _suchen(self, prompt: str, seit_iso: str, modell: str) -> str | None:
@@ -139,9 +156,11 @@ class Welt:
         zustand = self.clip_zustand if art == "clip" else "fertig"
         return {"zustand": zustand, "url": f"https://ablage.example/{nummer}" if zustand == "fertig" else None}
 
-    def _laden(self, url: str) -> bytes:
+    def _laden(self, url: str, grenze: int) -> bytes:
         self.aufrufe.append("laden")
-        return next(auftrag["bytes"] for auftrag in self.konto if url.endswith(f"/{auftrag['nummer']}"))
+        auftrag = next(auftrag for auftrag in self.konto if url.endswith(f"/{auftrag['nummer']}"))
+        fordern(grenze == {"bild": 40, "clip": 200}[auftrag["art"]] * 1024 ** 2, "falsche Grenze")
+        return auftrag["bytes"][:self.kuerzen.pop(0) if self.kuerzen else None]
 
     def _lokal_laeuft(self) -> bool:
         self.aufrufe.append("lokal_laeuft")
@@ -294,6 +313,14 @@ def test_unklar_wird_gesucht_und_gefunden(neu: Any) -> None:
     assert [eintrag["nummer"] for eintrag in buch(lauf)] == ["auftrag-1", "auftrag-2"]
 
 
+def test_gesucht_wird_auch_wenn_unsere_uhr_vorgeht(neu: Any) -> None:
+    lauf, welt = neu(40, [bild("a")])
+    welt.lokal_an, welt.vorlauf = False, timedelta(seconds=55)
+    welt.antworten = [(hf.HfUnklar("x"), True)]
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert vorlagen(lauf, bild("a")) == ["bildszene"] and buch(lauf)[0]["nummer"] == "auftrag-1"
+
+
 def test_unklar_ohne_treffer_zaehlt_bleibt_offen_und_kommt_spaeter(neu: Any) -> None:
     lauf, welt = neu(40, [bild("a")])
     welt.lokal_an = welt.liste_sichtbar = False
@@ -385,6 +412,55 @@ def test_offener_clip_wird_auch_ohne_startbild_gesucht(neu: Any) -> None:
     assert vorlagen(lauf, clip("a")) == ["clipszene"] and len(welt.bestellt) == 2
 
 
+@pytest.mark.parametrize("inhalt", [b"", b"\x00" * 5000], ids=["leer", "nullen"])
+def test_beschaedigte_dateien_gelten_als_verloren(neu: Any, inhalt: bytes) -> None:
+    lauf, welt = neu(40, [clip("a")], [bild("b")])
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    vorher = list(welt.bestellt)
+    for datei in [*lauf.ordner.glob("medien/*.jpg"), *lauf.ordner.glob("medien/*.mp4")]:
+        datei.write_bytes(inhalt)
+    assert fertige(lauf) == {} and medien.SATZ_WEG in zusammenfassung(lauf)["entfallen"][0]
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert vorlagen(lauf, clip("a"), bild("b")) == ["clipszene", "bildszene"] and welt.bestellt == vorher
+    assert all(datei.read_bytes() != inhalt for datei in lauf.ordner.glob("medien/*.jpg"))
+
+
+def test_beschaedigte_dateien_vom_pc_halten_den_lauf_nicht_an(neu: Any) -> None:
+    lauf, welt = neu(0, [bild("a")], [bild("b")])
+    beschaffen(lauf, welt.quellen(), mit_kosten=False)
+    erste = lauf.ordner / fertige(lauf)[motiv_schluessel(bild("a"))][1]
+    erste.write_bytes(erste.read_bytes()[:3000])
+    szenen_setzen(lauf, [bild("a")], [bild("b")], [bild("c")])
+    lauf.aendern(lambda stand: stand["szenen"][0].update(clip={"datei": "x"}))      # gebaut: nur noch Vergleichsbild
+    beschaffen(lauf, welt.quellen(), mit_kosten=False)
+    assert vorlagen(lauf, bild("a"), bild("b"), bild("c")) == [None, "bildszene", "bildszene"]
+    szenen_setzen(lauf, [bild("a")])
+    beschaffen(lauf, welt.quellen(), mit_kosten=False)
+    assert vorlagen(lauf, bild("a")) == ["bildszene"] and len(buch(lauf)) == 3
+
+
+@pytest.mark.parametrize("art", ["bild", "clip"])
+def test_datei_verschwindet_gleich_nach_der_pruefung(neu: Any, monkeypatch: pytest.MonkeyPatch, art: str) -> None:
+    """Bezahlt und bestanden, aber nicht mehr da: Es wird neu geladen, nicht neu bestellt."""
+    e = clip("a") if art == "clip" else bild("a")
+    lauf, welt = neu(40, [e])
+    welt.lokal_an = False
+    schreiben = Lauf.protokoll
+
+    def protokoll_und_weg(selbst: Lauf, was: str, **felder: Any) -> None:
+        schreiben(selbst, was, **felder)
+        for datei in selbst.ordner.glob("medien/*.jpg"):
+            datei.unlink()
+
+    with monkeypatch.context() as gestoert:
+        gestoert.setattr(Lauf, "protokoll", protokoll_und_weg)
+        beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert [was for was, _ in welt.bestellt] == ["bild"]
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert vorlagen(lauf, e) == [f"{art}szene"]
+    assert [was for was, _ in welt.bestellt] == (["bild"] if art == "bild" else ["bild", "clip"])
+
+
 def test_geloeschtes_lokales_bild_wird_neu_erzeugt(neu: Any) -> None:
     lauf, welt = neu(0, [bild("a")])
     beschaffen(lauf, welt.quellen(), mit_kosten=False)
@@ -409,6 +485,130 @@ def test_kaputtes_bestellbuch_ist_ein_fehler(neu: Any, inhalt: str | None) -> No
         with pytest.raises(LaufFehler):
             ruf()
     assert welt.aufrufe == [] and datei.read_text(encoding="utf-8") == inhalt
+
+
+@pytest.mark.parametrize("feld", ["motiv", "art", "weg", "zustand", "preis", "nummer", "zeit", "prompt", "modell",
+                                  "grund", "datei", "ladeversuche", "pruefsumme"])
+def test_kaputtes_feld_endet_nie_als_anderer_fehler(neu: Any, feld: str) -> None:
+    lauf, welt = neu(40, [bild("a")])
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    gut = json.loads((lauf.ordner / BUCH_DATEI).read_text(encoding="utf-8"))
+    for wert in ([], {}, [[]], True, 10 ** 400, -1, 0, 0.5, None, "", "x", "../x", "\0", "medien/../x.jpg", "2026-12-23",
+                 "0001-01-01T00:00:00+00:00", "9999-12-31T23:59:59+00:00", "0001-01-01T00:00:00+23:00"):
+        kaputt = json.loads(json.dumps(gut))
+        kaputt["bestellungen"][0][feld] = wert
+        lauf.schreiben_json(BUCH_DATEI, kaputt)
+        welt.aufrufe.clear()
+        try:
+            ausgegeben(lauf)
+        except LaufFehler:
+            with pytest.raises(LaufFehler):
+                beschaffen(lauf, welt.quellen(), mit_kosten=True)
+            assert welt.aufrufe == []
+        else:
+            assert set(fertige(lauf)) <= {motiv_schluessel(bild("a"))}
+            assert zusammenfassung(lauf)["grenze"] == 40
+            beschaffen(lauf, welt.quellen(), mit_kosten=False)
+    del gut["bestellungen"][0][feld]
+    lauf.schreiben_json(BUCH_DATEI, gut)
+    with pytest.raises(LaufFehler):
+        ausgegeben(lauf)
+
+
+@pytest.mark.parametrize(("feld", "wert"), [
+    ("art", []), ("weg", {}), ("zustand", []), ("preis", 10 ** 400), ("preis", 0), ("ladeversuche", -1),
+    ("ladeversuche", True), ("datei", "../x.jpg"), ("zeit", "0001-01-01T00:00:00+00:00")],
+    ids=["art", "weg", "zustand", "riesig", "umsonst", "negativ", "wahr", "hinaus", "jahr-eins"])
+def test_solche_werte_gelten_nicht(neu: Any, feld: str, wert: Any) -> None:
+    lauf, welt = neu(40, [bild("a")])
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    daten = json.loads((lauf.ordner / BUCH_DATEI).read_text(encoding="utf-8"))
+    daten["bestellungen"][0][feld] = wert
+    lauf.schreiben_json(BUCH_DATEI, daten)
+    with pytest.raises(LaufFehler, match="Bestellbuch"):
+        ausgegeben(lauf)
+
+
+@pytest.mark.parametrize("hinweise", [[], {"x": []}, {"x": {"bild": "Satz"}}, {"x": {"bild": [1]}}, {"x": {"y": []}}])
+def test_kaputte_hinweise_sind_ein_fehler(neu: Any, hinweise: Any) -> None:
+    lauf, _ = neu(40, [bild("a")])
+    (lauf.ordner / "medien").mkdir()
+    lauf.schreiben_json(BUCH_DATEI, {"version": 1, "bestellungen": [], "hinweise": hinweise})
+    with pytest.raises(LaufFehler, match="Bestellbuch"):
+        zusammenfassung(lauf)
+
+
+# --- spaet Geliefertes ---------------------------------------------------------------------------
+
+
+def gebaut(lauf: Lauf) -> None:
+    lauf.aendern(lambda stand: [zeile.update(clip={"datei": "x"}) for zeile in stand["szenen"]])
+
+
+def test_offener_clip_einer_gebauten_szene_wird_abgeholt(neu: Any) -> None:
+    lauf, welt = neu(40, [clip("a")])
+    welt.clip_zustand = "laeuft"
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    gebaut(lauf)
+    welt.aufrufe.clear()
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert welt.aufrufe == ["stand"]                                    # einmal, ohne Warten
+    welt.clip_zustand = "fertig"
+    beschaffen(lauf, welt.quellen(), mit_kosten=False)
+    assert vorlagen(lauf, clip("a")) == ["clipszene"] and len(welt.bestellt) == 2
+    welt.aufrufe.clear()
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert welt.aufrufe == []
+
+
+def test_bezahltes_bild_kommt_auch_nach_einem_lokalen(neu: Any) -> None:
+    lauf, welt = neu(40, [bild("a")])
+    welt.liste_sichtbar = False
+    welt.antworten = [(hf.HfUnklar("x"), True)]
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert zustaende(lauf) == [("bild", "bezahlt", "bestellt"), ("bild", "lokal", "bestanden")]
+    welt.liste_sichtbar = True
+    welt.konto[0]["bytes"] = bild_bytes(1000 + welt.bilder)             # gleicht dem lokalen: Nur eines wird gebraucht
+    welt.aufrufe.clear()
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert welt.aufrufe == ["nummer_suchen", "stand", "laden"]
+    assert zustaende(lauf) == [("bild", "bezahlt", "bestanden"), ("bild", "lokal", "bestanden")]
+    assert zusammenfassung(lauf)["bilder"] == {"bezahlt": 1, "lokal": 0, "muster": 0}
+
+
+def test_abholen_haelt_den_lauf_nicht_auf(neu: Any) -> None:
+    """Haengt Higgsfield, ist nach kurzer Zeit Schluss; faellt die Pruefung aus, bleibt alles offen."""
+    lauf, welt = neu(100, [bild("a")], [bild("b")], [bild("c")])
+    welt.lokal_an = welt.liste_sichtbar = False
+    welt.antworten = [(hf.HfUnklar("x"), True)] * 3
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    gebaut(lauf)
+    welt.liste_sichtbar = True
+    quellen, beginn = welt.quellen(), welt.uhr
+
+    def suchen(*_: str) -> None:
+        welt.uhr += timedelta(seconds=180)
+
+    quellen.nummer_suchen = suchen
+    beschaffen(lauf, quellen, mit_kosten=True)
+    assert welt.uhr - beginn == timedelta(seconds=180)
+    welt.pruefung_fehlt = "Ausgefallen."
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert {zustand for _, _, zustand in zustaende(lauf)} == {"bestellt"} and lauf.stand()["halt"] is None
+    welt.pruefung_fehlt = None
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert vorlagen(lauf, *map(bild, "abc")) == ["bildszene"] * 3 and len(welt.bestellt) == 3
+
+
+def test_im_trockenlauf_wird_nichts_abgeholt(neu: Any) -> None:
+    lauf, welt = neu(40, [clip("a")])
+    welt.clip_zustand = "laeuft"
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    gebaut(lauf)
+    lauf.aendern(lambda stand: stand.update(trocken=True))
+    welt.aufrufe.clear()
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert welt.aufrufe == []
 
 
 # --- Obergrenze ----------------------------------------------------------------------------------
@@ -446,8 +646,8 @@ def test_gerechnet_wird_mit_dem_preis_unmittelbar_davor(neu: Any) -> None:
     assert ausgegeben(lauf) == 2.0 and len(welt.bestellt) == 1 and preise == []
 
 
-@pytest.mark.parametrize("preis", [float("nan"), float("inf"), -1.0, "2", None, True, hf.HfFehler("x"),
-                                   RuntimeError("x")])
+@pytest.mark.parametrize("preis", [float("nan"), float("inf"), -1.0, 0, 0.0, 10 ** 400, "2", None, True,
+                                   hf.HfFehler("x"), RuntimeError("x")], ids=lambda preis: repr(preis)[:12])
 def test_ohne_brauchbaren_preis_keine_bestellung(neu: Any, preis: Any) -> None:
     lauf, welt = neu(40, [clip("a")])
     welt.preise = {"bild": preis, "clip": preis}
@@ -578,7 +778,7 @@ def test_unlesbares_und_zu_grosses_bild_faellt_durch(neu: Any, monkeypatch: pyte
     quellen.lokal_bild = lambda *_: b"kein Bild"
     beschaffen(lauf, quellen, mit_kosten=False)
     assert "lesbar" in zusammenfassung(lauf)["entfallen"][0]
-    monkeypatch.setattr(medien, "BILD_BYTES_MAX", 100)
+    monkeypatch.setitem(medien.BYTES_MAX, "bild", 100)
     szenen_setzen(lauf, [bild("b")])
     beschaffen(lauf, welt.quellen(), mit_kosten=False)
     assert "zu groß" in zusammenfassung(lauf)["entfallen"][0]
@@ -592,25 +792,113 @@ def test_pruefung_nicht_bereit_also_nichts(neu: Any) -> None:
     assert zusammenfassung(lauf)["entfallen"] == ["Szene 1, „Clip a“: Der Einschub entfällt. Die Texterkennung fehlt."]
 
 
-@pytest.mark.parametrize("credits", [0, 40])
-def test_pruefung_faellt_mittendrin_aus(neu: Any, credits: int) -> None:
-    """Das Bild ist da, aber ungeprueft: nicht verwendet, nicht verworfen, nichts Weiteres bestellt."""
-    lauf, welt = neu(credits, [bild("a")], [bild("b")])
-    quellen, rufe = welt.quellen(), []
+def schrift_mit_ausfall(ausfaelle: Callable[[int], bool]) -> Callable[[list[Path]], list[str]]:
+    """Faellt bei den Aufrufen aus, die ``ausfaelle`` nennt; der erste ist ``bereit``."""
+    rufe: list[list[Path]] = []
 
     def schrift(bilder: list[Path]) -> list[str]:
         rufe.append(bilder)
-        if len(rufe) == 2:                                              # der erste Ruf ist ``bereit``
+        if ausfaelle(len(rufe)):
             raise PruefungFehlt("Ausgefallen.")
         return [""] * len(bilder)
 
-    quellen.augen.schrift = schrift
+    return schrift
+
+
+@pytest.mark.parametrize("credits", [0, 40])
+def test_pruefung_bleibt_mittendrin_weg(neu: Any, credits: int) -> None:
+    """Das Bild ist da, aber ungeprueft: nicht verwendet, nicht verworfen, nichts Weiteres bestellt oder erzeugt."""
+    lauf, welt = neu(credits, [bild("a")], [bild("b")])
+    quellen = welt.quellen()
+    quellen.augen.schrift = schrift_mit_ausfall(lambda ruf: ruf >= 2)
     beschaffen(lauf, quellen, mit_kosten=True)
     assert fertige(lauf) == {} and len(zusammenfassung(lauf)["entfallen"]) == 2
     assert all("Ausgefallen." in satz for satz in zusammenfassung(lauf)["entfallen"])
     assert zustaende(lauf) == ([("bild", "bezahlt", "bestellt")] if credits else [])
+    assert len(welt.bestellt) + welt.zahl("lokal_bild") == 1
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert vorlagen(lauf, bild("a"), bild("b")) == ["bildszene"] * 2 and len(welt.bestellt) == (2 if credits else 0)
+
+
+@pytest.mark.parametrize("credits", [0, 40])
+def test_nach_kurzem_ausfall_geht_es_mit_dem_naechsten_motiv_weiter(neu: Any, credits: int) -> None:
+    lauf, welt = neu(credits, [bild("a")], [bild("b")])
+    quellen = welt.quellen()
+    quellen.augen.schrift = schrift_mit_ausfall(lambda ruf: ruf == 2)
+    beschaffen(lauf, quellen, mit_kosten=True)
+    assert vorlagen(lauf, bild("a"), bild("b")) == [None, "bildszene"]
+    assert zustaende(lauf) == ([("bild", "bezahlt", "bestellt"), ("bild", "bezahlt", "bestanden")] if credits
+                               else [("bild", "lokal", "bestanden")])
+    assert "Ausgefallen." in zusammenfassung(lauf)["entfallen"][0]
     beschaffen(lauf, quellen, mit_kosten=True)
     assert vorlagen(lauf, bild("a"), bild("b")) == ["bildszene"] * 2 and len(welt.bestellt) == (2 if credits else 0)
+
+
+def test_kurzer_ausfall_am_ersten_clip_laesst_den_zweiten_durch(neu: Any) -> None:
+    lauf, welt = neu(40, [clip("a")], [clip("b")])
+    quellen = welt.quellen()
+    quellen.augen.schrift = schrift_mit_ausfall(lambda ruf: ruf == 4)   # nach bereit und zwei Startbildern: Clip a
+    beschaffen(lauf, quellen, mit_kosten=True)
+    assert vorlagen(lauf, clip("a"), clip("b")) == ["bildszene", "clipszene"]
+    beschaffen(lauf, quellen, mit_kosten=True)
+    assert vorlagen(lauf, clip("a"), clip("b")) == ["clipszene"] * 2 and len(welt.bestellt) == 4
+
+
+def unlesbar_melden(welt: Welt) -> None:
+    """Ein Clip ist nur ganz lesbar, wie bei ffprobe; die Probe der Pruefung ist es immer."""
+    def lesen(datei: Path) -> dict:
+        if datei.suffix == ".mp4" and datei.read_bytes() != b"clip":
+            raise RenderFehler("Video ließ sich nicht prüfen.")
+        return dict(welt.clip_angaben)
+
+    welt.clip_lesen = lesen
+
+
+@pytest.mark.parametrize("kaputt", [1, 2])
+@pytest.mark.parametrize("art", ["bild", "clip"])
+def test_unlesbares_wird_neu_geladen_nicht_neu_bestellt(neu: Any, art: str, kaputt: int) -> None:
+    e = clip("a") if art == "clip" else bild("a")
+    lauf, welt = neu(40, [e])
+    welt.kuerzen = [*([None] if art == "clip" else []), *[2] * kaputt]
+    unlesbar_melden(welt)
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert vorlagen(lauf, e) == [f"{art}szene"] and buch(lauf)[-1]["grund"] == ""
+    assert len(welt.bestellt) == (2 if art == "clip" else 1) and welt.zahl("lokal_bild") == 0
+
+
+@pytest.mark.parametrize("art", ["bild", "clip"])
+def test_dreimal_unlesbar_ist_endgueltig_auch_ueber_neustarts(neu: Any, art: str) -> None:
+    lauf, welt = neu(40, [clip("a") if art == "clip" else bild("a")])
+    welt.kuerzen = [*([None] if art == "clip" else []), 2, 2, 2]
+    unlesbar_melden(welt)
+
+    def schlafen(_: float) -> None:
+        raise KeyboardInterrupt
+
+    geladen = []
+    for _ in range(1 if art == "bild" else 2):                          # ein Bild laedt schon das Bestellen einmal
+        quellen = welt.quellen()
+        quellen.schlafen = schlafen
+        with pytest.raises(KeyboardInterrupt):
+            beschaffen(lauf, quellen, mit_kosten=True)
+        offen = buch(lauf)[-1]
+        assert offen["zustand"] == "bestellt" and "lesbar" in offen["grund"]
+        geladen.append(offen["ladeversuche"])
+    assert geladen == ([2] if art == "bild" else [1, 2])
+    bestellt = len(welt.bestellt)
+    assert bestellt == (1 if art == "bild" else 2)
+    welt.preise["bild"] = None                                          # das zweite Bild kommt also vom PC
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    erster = buch(lauf)[bestellt - 1]
+    assert (erster["zustand"], erster["ladeversuche"]) == ("durchgefallen", 3) and len(welt.bestellt) == bestellt
+
+
+def test_unlesbares_vom_pc_wird_nicht_neu_geladen(neu: Any) -> None:
+    lauf, welt = neu(0, [bild("a")])
+    quellen = welt.quellen()
+    quellen.lokal_bild = lambda *_: b"kein Bild"
+    beschaffen(lauf, quellen, mit_kosten=False)
+    assert zustaende(lauf) == [("bild", "lokal", "durchgefallen")] * 2 and "laden" not in welt.aufrufe
 
 
 def test_laden_scheitert_und_gelingt_spaeter(neu: Any) -> None:
@@ -618,7 +906,7 @@ def test_laden_scheitert_und_gelingt_spaeter(neu: Any) -> None:
     welt.lokal_an = False
     kaputt = welt.quellen()
 
-    def laden(_: str) -> bytes:
+    def laden(*_: Any) -> bytes:
         raise OSError("https://ablage.example/geheim")
 
     kaputt.laden = laden
@@ -729,7 +1017,7 @@ def test_echter_clip_mit_startbild_und_fuenf_sekunden(programm: dict[str, Any]) 
 def test_geladen_wird_nur_ueber_https(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda *_, **__: pytest.fail("geöffnet"))
     with pytest.raises(ValueError):
-        Quellen.echt().laden(url)
+        Quellen.echt().laden(url, 100)
 
 
 def test_weiterleitung_nur_auf_https() -> None:
@@ -740,30 +1028,67 @@ def test_weiterleitung_nur_auf_https() -> None:
         weiter.redirect_request(anfrage, io.BytesIO(), 302, "", {}, "http://y.example/b")
 
 
-def test_laden_mit_gewoehnlichem_kopf_und_grenze(monkeypatch: pytest.MonkeyPatch) -> None:
-    gesehen: list[Any] = []
+def antwort_setzen(monkeypatch: pytest.MonkeyPatch, kopf: str, rumpf: bytes) -> list[str]:
+    """Jede Antwort ist eine echte ``HTTPResponse`` an einem falschen Socket; die Liste haelt den User-Agent."""
+    roh, gesehen = f"HTTP/1.1 200 OK\r\n{kopf}\r\n\r\n".encode() + rumpf, []
 
-    def oeffnen(_: Any, anfrage: Any, *, timeout: float) -> io.BytesIO:
+    def oeffnen(_: Any, anfrage: Any, *, timeout: float) -> http.client.HTTPResponse:
         gesehen.append(anfrage.get_header("User-agent"))
-        return io.BytesIO(b"x" * 50)
+        buchse: Any = types.SimpleNamespace(makefile=lambda *_: io.BytesIO(roh))
+        antwort = http.client.HTTPResponse(buchse)
+        antwort.begin()
+        return antwort
 
     monkeypatch.setattr(urllib.request.OpenerDirector, "open", oeffnen)
-    monkeypatch.setattr(medien, "CLIP_BYTES_MAX", 20)
-    assert len(Quellen.echt().laden("https://x.example/a")) == 21       # eines zu viel verraet: zu gross
-    assert gesehen == ["Mozilla/5.0"]
+    return gesehen
+
+
+@pytest.mark.parametrize(("kopf", "rumpf"), [
+    ("Content-Length: 50", b"x" * 50), ("Connection: close", b"x" * 50),
+    ("Transfer-Encoding: chunked", b"32\r\n" + b"x" * 50 + b"\r\n0\r\n\r\n")], ids=["laenge", "ohne", "stuecke"])
+def test_laden_ganz_und_bis_zur_grenze(monkeypatch: pytest.MonkeyPatch, kopf: str, rumpf: bytes) -> None:
+    gesehen = antwort_setzen(monkeypatch, kopf, rumpf)
+    laden = Quellen.echt().laden
+    assert laden("https://x.example/a", 50) == b"x" * 50
+    assert laden("https://x.example/a", 20) == b"x" * 21                # eines zu viel verraet: zu gross
+    assert gesehen == ["Mozilla/5.0"] * 2
+
+
+@pytest.mark.parametrize(("kopf", "rumpf"), [
+    ("Content-Length: 50", b"x" * 49), ("Content-Length: 50", b""), ("Content-Length: 0", b""),
+    ("Connection: close", b""), ("Transfer-Encoding: chunked", b"32\r\n" + b"x" * 40),
+    ("Transfer-Encoding: chunked", b"32\r\n" + b"x" * 50 + b"\r\n")],
+    ids=["eins-fehlt", "nichts", "null", "ohne-laenge-leer", "stueck-halb", "ohne-ende"])
+def test_abgebrochener_download_ist_kein_ergebnis(monkeypatch: pytest.MonkeyPatch, kopf: str, rumpf: bytes) -> None:
+    antwort_setzen(monkeypatch, kopf, rumpf)
+    with pytest.raises((OSError, http.client.HTTPException)):
+        Quellen.echt().laden("https://x.example/a", 100)
+
+
+def test_troepfelnder_download_hat_eine_gesamtfrist(monkeypatch: pytest.MonkeyPatch) -> None:
+    antwort_setzen(monkeypatch, "Content-Length: 5000000", b"x" * 5000000)
+    uhr = iter(range(0, 10 ** 6, 50))                                   # zwischen zwei Blicken auf die Uhr: 50 s
+    monkeypatch.setattr(medien, "time", types.SimpleNamespace(monotonic=lambda: next(uhr)))
+    with pytest.raises(TimeoutError):
+        medien._laden("https://x.example/a", 10 ** 7)
+
+
+def test_gekuerzter_download_bestellt_nichts_neu(neu: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf, welt = neu(40, [bild("a")])
+    welt.lokal_an = False
+    quellen, ganz = welt.quellen(), bild_bytes(7)
+    antwort_setzen(monkeypatch, f"Content-Length: {len(ganz)}", ganz[:-100])
+    quellen.laden = Quellen.echt().laden
+    beschaffen(lauf, quellen, mit_kosten=True)
+    assert zustaende(lauf) == [("bild", "bezahlt", "bestellt")] and buch(lauf)[0]["ladeversuche"] == 0
+    antwort_setzen(monkeypatch, f"Content-Length: {len(ganz)}", ganz)
+    beschaffen(lauf, quellen, mit_kosten=True)
+    assert vorlagen(lauf, bild("a")) == ["bildszene"] and len(welt.bestellt) == 1
 
 
 def test_lokales_bild_in_festen_massen(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bild_comfy, "erzeugen", lambda *angaben: repr(angaben).encode())
     assert Quellen.echt().lokal_bild("x", 7) == b"('x', 1536, 864, 7)"
-
-
-def test_speicher_leeren_wie_bild_comfy(monkeypatch: pytest.MonkeyPatch) -> None:
-    anfragen: list[tuple] = []
-    monkeypatch.setattr(bild_comfy, "_http", lambda *angaben: anfragen.append(angaben))
-    bild_comfy.freigeben()
-    Quellen.echt().lokal_freigeben()
-    assert len(anfragen) == 2 and anfragen[0] == anfragen[1]
 
 
 def test_musterbilder_sind_verschieden_und_voll_gross() -> None:
@@ -772,3 +1097,125 @@ def test_musterbilder_sind_verschieden_und_voll_gross() -> None:
     for roh in bilder:
         with Image.open(io.BytesIO(roh)) as offen:
             assert (offen.format, offen.size) == ("JPEG", (1920, 1080))
+
+
+# --- Zufallsprobe --------------------------------------------------------------------------------
+
+
+class Stoerer(Welt):
+    """Eine Welt, in der jeder Ruf nach aussen abstuerzen kann, davor oder danach.
+
+    ``erlaubt`` haelt die Motive, deren bezahltes Bild wirklich nichts taugte: Nur fuer sie darf ein zweites her."""
+
+    def __init__(self, lauf: Lauf, wuerfel: random.Random) -> None:
+        super().__init__(lauf)
+        self.wuerfel = wuerfel
+        self.erlaubt: set[str] = set()
+        self.halbe: dict[str, int] = {}
+        self.lokal_an = wuerfel.random() < 0.5
+        unlesbar_melden(self)
+
+    def quellen(self) -> Quellen:
+        q = super().quellen()
+        self.liste_sichtbar = self.wuerfel.random() < 0.6           # sonst bleibt eine Bestellung den Durchgang lang offen
+        for name in ("bild_preis", "bild_bestellen", "clip_preis", "clip_bestellen", "nummer_suchen", "stand", "laden",
+                     "lokal_laeuft", "lokal_bild", "lokal_freigeben", "schlafen"):
+            setattr(q, name, self.stoeren(getattr(q, name)))
+        for name in ("schrift", "motiv", "clip", "clipbild"):
+            setattr(q.augen, name, self.stoeren(getattr(q.augen, name), PruefungFehlt("Ausgefallen.")))
+        return q
+
+    def stoeren(self, fn: Callable[..., Any], ausfall: Exception | None = None) -> Callable[..., Any]:
+        def ruf(*angaben: Any) -> Any:
+            wurf = self.wuerfel.random()
+            if wurf < 0.02:
+                raise KeyboardInterrupt
+            if ausfall is not None and wurf < 0.05:
+                raise ausfall
+            ergebnis = fn(*angaben)
+            if wurf > 0.98:
+                raise KeyboardInterrupt
+            return ergebnis
+
+        return ruf
+
+    def _neues_bild(self) -> bytes:
+        self.bilder += 1
+        return bild_bytes(self.bilder, 160, 90)
+
+    def _motiv_zu(self, nummer: str) -> str:
+        prompt = next(auftrag["prompt"] for auftrag in self.konto if auftrag["nummer"] == nummer)
+        return next(eintrag["motiv"] for eintrag in buch(self.lauf) if eintrag["prompt"] == prompt)
+
+    def _annehmen(self, art: str, prompt: str) -> dict:
+        motiv, da = buch(self.lauf)[-1]["motiv"], [a["nummer"] for a in self.konto if a["art"] == art]
+        fordern(motiv not in map(self._motiv_zu, da) or art == "bild" and motiv in self.erlaubt,
+                "ohne Grund noch einmal bestellt")
+        self.antworten = [self.wuerfel.choice([GLATT, GLATT, GLATT, (hf.HfUnklar("x"), True), (OSError("x"), True),
+                                               (hf.HfUnklar("x"), False), (hf.HfFehler("x"), False)])]
+        return super()._annehmen(art, prompt)
+
+    def _motiv(self, datei: Path, motiv: str) -> float:
+        if motiv.startswith("a soft grey") or self.wuerfel.random() < 0.8:
+            return 0.3
+        self.erlaubt.add(datei.name.split("-")[0])
+        return 0.1
+
+    def _stand(self, nummer: str) -> dict:
+        self.clip_zustand = self.wuerfel.choice(["laeuft", "fertig", "fertig", "gescheitert"])
+        if self.wuerfel.random() < 0.05:
+            self.erlaubt.add(self._motiv_zu(nummer))
+            return {"zustand": "gescheitert", "url": None}
+        return super()._stand(nummer)
+
+    def _laden(self, url: str, grenze: int) -> bytes:
+        ganz, wurf, nummer = super()._laden(url, grenze), self.wuerfel.random(), url.rsplit("/", 1)[1]
+        if wurf < 0.15:
+            raise OSError("abgebrochen")
+        if wurf > 0.6:
+            return ganz
+        self.halbe[nummer] = self.halbe.get(nummer, 0) + 1
+        if self.halbe[nummer] >= 3:
+            self.erlaubt.add(self._motiv_zu(nummer))
+        return ganz[:len(ganz) // 2]
+
+
+def test_zufallsprobe_nie_doppelt_nie_ueber_der_grenze(neu: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Abstuerze, auch beim Schreiben des Buchs, Neustarts, gekuerzte Downloads, beschaedigte Dateien: Bei Higgsfield
+    kommt je Motiv ein Bild an (zwei, wenn das erste nichts taugte) und ein Clip, alles unter der Grenze und im Buch."""
+    for name, wert in (("BREITE_MIN", 160), ("BILD_BREITE", 160), ("BILD_HOEHE", 90)):
+        monkeypatch.setattr(sichtpruefung, name, wert)
+    monkeypatch.setattr(os, "fsync", lambda _: None)
+    wuerfel = random.Random(20261223)
+    lauf, _ = neu(100, None)
+    schreiben = Lauf.schreiben_json
+    zahlen = dict.fromkeys(("absturz", "bild", "zweites Bild", "clip", "fertig"), 0)
+    for folge in range(FOLGEN):
+        (lauf.ordner / BUCH_DATEI).unlink(missing_ok=True)
+        grenze = wuerfel.choice([3, 5, 13, 25, 60])
+        lauf = replace(lauf, daten=replace(lauf.daten, credits=grenze))
+        szenen_setzen(lauf, [clip(f"a{folge}"), bild(f"b{folge}")], [bild(f"c{folge}")])
+        welt = Stoerer(lauf, wuerfel)
+        for _ in range(8):
+            for datei in [*lauf.ordner.glob("medien/*.jpg"), *lauf.ordner.glob("medien/*.mp4")]:
+                if wuerfel.random() < 0.1:
+                    datei.write_bytes(b"")
+            for nr in range(2):
+                fertig = {"datei": "x"} if wuerfel.random() < 0.3 else None
+                lauf.aendern(lambda stand, nr=nr, fertig=fertig: stand["szenen"][nr].update(clip=fertig))
+            with monkeypatch.context() as gestoert:
+                gestoert.setattr(Lauf, "schreiben_json", welt.stoeren(schreiben))
+                try:
+                    beschaffen(lauf, welt.quellen(), mit_kosten=wuerfel.random() < 0.9)
+                except KeyboardInterrupt:
+                    zahlen["absturz"] += 1
+            bezahlt = sum(welt.preise[auftrag["art"]] for auftrag in welt.konto)
+            assert bezahlt <= ausgegeben(lauf) <= grenze
+            assert all((lauf.ordner / datei).stat().st_size for _, datei in fertige(lauf).values())
+        je_motiv = [(auftrag["art"], welt._motiv_zu(auftrag["nummer"])) for auftrag in welt.konto]
+        for (art, motiv), zahl in {paar: je_motiv.count(paar) for paar in je_motiv}.items():
+            assert zahl <= (2 if art == "bild" and motiv in welt.erlaubt else 1)
+            zahlen[art] += 1
+            zahlen["zweites Bild"] += zahl == 2
+        zahlen["fertig"] += len(fertige(lauf))
+    assert min(zahlen.values()) >= 5, zahlen                            # sonst prueft die Probe nichts

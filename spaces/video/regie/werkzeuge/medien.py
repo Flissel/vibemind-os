@@ -7,20 +7,25 @@ Lauf nie an.
 ``bestellbuch.json`` haelt unter ``bestellungen`` jeden Versuch, auch die am PC (Preis 0), mit einem Zustand:
 
 - ``bestellt``: eingetragen, das Ergebnis steht aus. So steht jeder bezahlte Auftrag da, bevor er abgeht; stirbt das
-  Programm danach, wird nur noch nach ihm gesucht und nie noch einmal bestellt.
+  Programm danach, wird nur noch nach ihm gesucht und nie noch einmal bestellt. Kommt die Datei unlesbar an, bleibt er
+  so und wird neu geladen; ``ladeversuche`` zaehlt mit, nach ``LADEVERSUCHE_MAX`` gilt er als ``durchgefallen``.
 - ``bestanden``, ``durchgefallen``: geprueft. ``gescheitert``: Higgsfield konnte ihn nicht erfuellen.
 - ``nicht_bestellt``: ging sicher nicht ab. Nur dieser zaehlt weder als Versuch noch als ausgegeben.
 
-``hinweise`` nennt je Motiv, warum es zuletzt nicht weiterging. Ein Bild hat ``VERSUCHE_MAX`` Versuche, ein Clip einen.
+Bestandenes traegt die ``pruefsumme`` seiner Datei: Fehlt sie oder ist sie beschaedigt, wird sie neu geladen oder neu
+erzeugt. ``hinweise`` nennt je Motiv, warum es zuletzt nicht weiterging. Ein Bild hat ``VERSUCHE_MAX`` Versuche, ein Clip
+einen.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import math
 import os
 import random
+import re
 import tempfile
 import time
 import urllib.request
@@ -48,6 +53,7 @@ MEDIEN_ORDNER, BUCH_DATEI = "medien", "medien/bestellbuch.json"
 BUCH_VERSION = 1
 VERSUCHE_MAX = 2
 VERSUCHE = {"bild": VERSUCHE_MAX, "clip": 1}
+LADEVERSUCHE_MAX = 3
 
 BESTELLT, BESTANDEN, DURCHGEFALLEN = "bestellt", "bestanden", "durchgefallen"
 GESCHEITERT, NICHT_BESTELLT = "gescheitert", "nicht_bestellt"
@@ -59,11 +65,16 @@ BILD_ZEITLIMIT_S = 300
 CLIP_S = 5
 LOKAL_BREITE, LOKAL_HOEHE = 1536, 864
 LOKAL_FEHLER_MAX = 2                # nach so vielen Fehlern in Folge bleibt der PC fuer diesen Durchgang aus
-BILD_BYTES_MAX, CLIP_BYTES_MAX = 40 * 1024 ** 2, 200 * 1024 ** 2
+BYTES_MAX = {"bild": 40 * 1024 ** 2, "clip": 200 * 1024 ** 2}
 TAKT_S = 15
 CLIP_WARTEN_S = 25 * 60             # ab der Bestellung
 SUCHEN_S = 120                      # so lange wird auf ein Bild oder nach einer verlorenen Auftragsnummer gesehen
-LADEN_ZEITLIMIT_S = 60
+UHR_SPIEL = timedelta(seconds=60)   # so weit darf die Uhr dieses Rechners der von Higgsfield vorgehen
+LADEN_ZEITLIMIT_S = 60              # je Lesevorgang
+LADEN_FRIST_S = 300                 # fuer die ganze Datei
+LADEN_STUECK = 64 * 1024
+
+_DATEI = re.compile(rf"{MEDIEN_ORDNER}/[\w-]+\.(jpg|mp4)")
 
 BILD_STIL = ("Candid documentary photograph, natural daylight, true-to-life neutral colours, 35mm lens, shallow depth "
              "of field, calm uncluttered composition with quiet space in the lower third. No text, no letters, no "
@@ -102,7 +113,7 @@ class Quellen:
     clip_bestellen: Callable[[str, Path], str]
     nummer_suchen: Callable[[str, str, str], str | None]                # Text, seit (UTC), Modell
     stand: Callable[[str], dict]
-    laden: Callable[[str], bytes]
+    laden: Callable[[str, int], bytes]                                  # Adresse, hoechstens so viele Bytes und eines
     lokal_laeuft: Callable[[], bool]
     lokal_bild: Callable[[str, int], bytes]
     lokal_freigeben: Callable[[], None]
@@ -118,7 +129,7 @@ class Quellen:
                    clip_bestellen=lambda prompt, bild: hf.bestellen(prompt, bild, None, CLIP_S),
                    nummer_suchen=hf.nummer_suchen, stand=hf.stand, laden=_laden, lokal_laeuft=bild_comfy.laeuft,
                    lokal_bild=lambda prompt, seed: bild_comfy.erzeugen(prompt, LOKAL_BREITE, LOKAL_HOEHE, seed),
-                   lokal_freigeben=_lokal_speicher_leeren, muster_bild=_muster_bild, muster_clip=_muster_clip,
+                   lokal_freigeben=bild_comfy.freigeben, muster_bild=_muster_bild, muster_clip=_muster_clip,
                    schlafen=time.sleep, jetzt=lambda: datetime.now(UTC))
 
 
@@ -163,18 +174,22 @@ class _NurHttps(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _laden(url: str) -> bytes:
-    """Hoechstens ein Byte mehr als ``CLIP_BYTES_MAX``; daran sieht der Aufrufer, dass die Datei zu gross ist."""
+def _laden(url: str, grenze: int) -> bytes:
+    """Hoechstens ein Byte mehr als ``grenze``; daran sieht der Aufrufer, dass die Datei zu gross ist. Kommt sie nicht
+    ganz oder nicht rechtzeitig an, ist das ein Fehler: Ein abgebrochener Download saehe sonst aus wie ein kaputtes
+    Bild."""
     _nur_https(url)
     anfrage = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})    # sonst lehnt der Speicher ab
+    frist, inhalt = time.monotonic() + LADEN_FRIST_S, bytearray()
     with urllib.request.build_opener(_NurHttps).open(anfrage, timeout=LADEN_ZEITLIMIT_S) as antwort:
-        return antwort.read(CLIP_BYTES_MAX + 1)
-
-
-def _lokal_speicher_leeren() -> None:
-    """Dieselbe Anfrage wie in ``bild_comfy``; deren Name ist in diesem Paket der Freigabe von Skills vorbehalten
-    (``test_regie_skill_freigabe``)."""
-    bild_comfy._http("POST", "/free", {"unload_models": True, "free_memory": True})
+        laenge = antwort.length             # aus Content-Length; ``None`` ohne, dann meldet nur Chunked ein Abreissen
+        while len(inhalt) <= grenze and (stueck := antwort.read1(min(LADEN_STUECK, grenze + 1 - len(inhalt)))):
+            inhalt += stueck
+            if time.monotonic() > frist:
+                raise TimeoutError("Der Download dauert zu lange.")
+    if len(inhalt) <= grenze and (not inhalt or laenge not in (None, len(inhalt))):
+        raise OSError("Der Download brach ab.")
+    return bytes(inhalt)
 
 
 def _muster_bild(nummer: int) -> bytes:
@@ -203,18 +218,43 @@ def _muster_clip(ziel: Path) -> None:
 # --- Bestellbuch ---------------------------------------------------------------------------------------------------
 
 
-def _preis_gilt(preis: object) -> bool:
-    return isinstance(preis, (int, float)) and not isinstance(preis, bool) and math.isfinite(preis) and preis >= 0
+def _preis_gilt(preis: object, weg: str) -> bool:
+    """Umsonst gibt es bei Higgsfield nichts: Ein bezahlter Preis ist groesser als 0."""
+    if not isinstance(preis, (int, float)) or isinstance(preis, bool):
+        return False
+    try:
+        return math.isfinite(preis) and (preis > 0 or preis == 0 and weg != "bezahlt")
+    except OverflowError:                   # eine ganze Zahl, die in keine Kommazahl passt
+        return False
+
+
+def _zeit_gilt(zeit: str) -> bool:
+    """Mit Zeitzone und so, dass sich damit rechnen laesst."""
+    try:
+        wann = datetime.fromisoformat(zeit)
+        return wann.tzinfo is not None and 2000 <= wann.astimezone(UTC).year < 9999
+    except (ValueError, OverflowError):
+        return False
 
 
 def _eintrag_gilt(eintrag: object) -> bool:
-    if not isinstance(eintrag, dict) or not _preis_gilt(eintrag.get("preis")):
+    if not isinstance(eintrag, dict):
         return False
-    texte = [eintrag.get(feld) for feld in ("motiv", "prompt", "modell", "datei", "grund", "zeit")]
-    nummer = eintrag.get("nummer")
+    texte = [eintrag.get(feld) for feld in ("motiv", "art", "weg", "zustand", "prompt", "modell", "datei", "grund", "zeit",
+                                            "pruefsumme")]
+    nummer, geladen = eintrag.get("nummer", 0), eintrag.get("ladeversuche")
     return (all(isinstance(text, str) for text in texte) and (nummer is None or isinstance(nummer, str))
-            and eintrag.get("art") in VERSUCHE and eintrag.get("weg") in WEGE and eintrag.get("zustand") in ZUSTAENDE
-            and datetime.fromisoformat(eintrag["zeit"]).tzinfo is not None)
+            and eintrag["art"] in VERSUCHE and eintrag["weg"] in WEGE and eintrag["zustand"] in ZUSTAENDE
+            and _preis_gilt(eintrag.get("preis"), eintrag["weg"]) and type(geladen) is int and geladen >= 0
+            and _zeit_gilt(eintrag["zeit"]) and _DATEI.fullmatch(eintrag["datei"]) is not None)
+
+
+def _hinweise_gelten(hinweise: object) -> bool:
+    return isinstance(hinweise, dict) and all(
+        isinstance(je_art, dict) and all(art in VERSUCHE and isinstance(saetze, list)
+                                         and all(isinstance(satz, str) for satz in saetze)
+                                         for art, saetze in je_art.items())
+        for je_art in hinweise.values())
 
 
 def _buch_lesen(lauf: Lauf) -> dict:
@@ -223,10 +263,9 @@ def _buch_lesen(lauf: Lauf) -> dict:
     buch = lauf.lesen_json(BUCH_DATEI)
     if buch is None:
         return {"version": BUCH_VERSION, "bestellungen": [], "hinweise": {}}
-    with contextlib.suppress(ValueError):
-        if (buch.get("version") == BUCH_VERSION and isinstance(buch.get("bestellungen"), list)
-                and isinstance(buch.get("hinweise"), dict) and all(map(_eintrag_gilt, buch["bestellungen"]))):
-            return buch
+    if (buch.get("version") == BUCH_VERSION and isinstance(buch.get("bestellungen"), list)
+            and _hinweise_gelten(buch.get("hinweise")) and all(map(_eintrag_gilt, buch["bestellungen"]))):
+        return buch
     raise LaufFehler("Das Bestellbuch des Laufs ist nicht lesbar.")
 
 
@@ -244,10 +283,24 @@ def _versuche(buch: dict, schluessel: str, art: str) -> list[dict]:
             if (eintrag["motiv"], eintrag["art"]) == (schluessel, art) and eintrag["zustand"] != NICHT_BESTELLT]
 
 
+def _pruefsumme(datei: Path) -> str:
+    """Leer, wenn sich die Datei nicht lesen laesst."""
+    try:
+        with _bei_zugriff_wiederholen(lambda: datei.open("rb")) as strom:
+            return hashlib.file_digest(strom, "sha256").hexdigest()
+    except OSError:
+        return ""
+
+
+def _unversehrt(lauf: Lauf, eintrag: dict) -> bool:
+    """Ist die Datei da und noch genau die gepruefte?"""
+    return eintrag["pruefsumme"] != "" and _pruefsumme(lauf.pfad(eintrag["datei"])) == eintrag["pruefsumme"]
+
+
 def _fertig(lauf: Lauf, buch: dict, schluessel: str, art: str) -> dict | None:
-    """Der bestandene Versuch, dessen Datei da ist."""
+    """Der bestandene Versuch, dessen Datei unversehrt da ist."""
     return next((eintrag for eintrag in _versuche(buch, schluessel, art)
-                 if eintrag["zustand"] == BESTANDEN and lauf.pfad(eintrag["datei"]).is_file()), None)
+                 if eintrag["zustand"] == BESTANDEN and _unversehrt(lauf, eintrag)), None)
 
 
 # --- Motive des Laufs ----------------------------------------------------------------------------------------------
@@ -308,6 +361,9 @@ class _Beschaffung:
         self._lokal_an: bool | None = None          # gefragt wird erst, wenn es darauf ankommt
         self._lokal_fehler = 0
         self._lokal_benutzt = False
+        self._geprobt = False                       # hat ``bereit`` in diesem Durchgang schon zugestimmt?
+        self._ungeprueft: set[tuple[str, str]] = set()      # Motiv und Art, deren Pruefung in diesem Durchgang ausfiel
+        self._nachgesehen: set[int] = set()         # ``id`` der Eintraege, nach denen schon gesehen wurde
 
     def sichern(self) -> None:
         """Schreibt das Buch und legt beim ersten Mal den Ordner an."""
@@ -330,11 +386,12 @@ class _Beschaffung:
         return m.clip and self.bezahlt and not _versuche(self.buch, m.schluessel, "clip")
 
     def verlorene(self, m: _Motiv) -> None:
-        """Bestandenes, dessen Datei weg ist: Bezahltes wird noch einmal geholt, am PC Erzeugtes noch einmal erzeugt."""
+        """Bestandenes, dessen Datei weg oder beschaedigt ist: Bezahltes wird noch einmal geholt, am PC Erzeugtes noch
+        einmal erzeugt."""
         for eintrag in [e for art in VERSUCHE for e in _versuche(self.buch, m.schluessel, art)]:
-            if eintrag["zustand"] == BESTANDEN and not self.lauf.pfad(eintrag["datei"]).is_file():
+            if eintrag["zustand"] == BESTANDEN and not _unversehrt(self.lauf, eintrag):
                 if eintrag["weg"] == "bezahlt":
-                    eintrag["zustand"] = BESTELLT
+                    eintrag.update(zustand=BESTELLT, ladeversuche=0, pruefsumme="")
                 else:
                     self.buch["bestellungen"].remove(eintrag)
                 self.sichern()
@@ -362,6 +419,7 @@ class _Beschaffung:
         return {"motiv": m.schluessel, "art": art, "weg": weg, "zustand": BESTELLT, "preis": preis, "nummer": None,
                 "zeit": self.q.jetzt().astimezone(UTC).isoformat(timespec="seconds"), "prompt": prompt,
                 "modell": {"bild": BILD_MODELL, "clip": hf.MODELL}[art] if weg == "bezahlt" else "", "grund": "",
+                "ladeversuche": 0, "pruefsumme": "",
                 "datei": f"{MEDIEN_ORDNER}/{m.schluessel}-{nummer}.{endung}"}
 
     def aufnehmen(self, eintrag: dict) -> None:
@@ -386,7 +444,7 @@ class _Beschaffung:
         """Fragt den Preis und bestellt, wenn er in den Rest der Obergrenze passt. Eintrag und Adresse, wenn der Auftrag
         abging oder das offen ist, sonst ``None``. Der einzige Weg, auf dem Credits ausgegeben werden."""
         preis = self._fragen(preis_von)
-        if not _preis_gilt(preis):
+        if not _preis_gilt(preis, "bezahlt"):
             self.hinweis(m, art, SATZ_PREIS)
             return None
         if not _summe(self.buch) + preis <= self.lauf.daten.credits:
@@ -412,8 +470,10 @@ class _Beschaffung:
 
     def _nachsehen(self, eintrag: dict) -> bytes | None:
         """Sieht einmal nach einer offenen Bestellung; ``None``, solange nichts da ist. Kostet nichts."""
+        self._nachgesehen.add(id(eintrag))
         if eintrag["nummer"] is None:
-            nummer = self._fragen(self.q.nummer_suchen, eintrag["prompt"], eintrag["zeit"], eintrag["modell"])
+            seit = (datetime.fromisoformat(eintrag["zeit"]) - UHR_SPIEL).isoformat(timespec="seconds")
+            nummer = self._fragen(self.q.nummer_suchen, eintrag["prompt"], seit, eintrag["modell"])
             if nummer is None or any(e["nummer"] == nummer for e in self.buch["bestellungen"]):
                 return None
             self._setzen(eintrag, nummer=nummer)
@@ -422,7 +482,10 @@ class _Beschaffung:
             self._setzen(eintrag, zustand=GESCHEITERT)
         if antwort.get("zustand") != "fertig":
             return None
-        return self._fragen(self.q.laden, antwort["url"])
+        return self._laden(eintrag, antwort["url"])
+
+    def _laden(self, eintrag: dict, url: str) -> bytes | None:
+        return self._fragen(self.q.laden, url, BYTES_MAX[eintrag["art"]])
 
     def warten(self, offen: list[tuple[_Motiv, dict]]) -> None:
         """Sieht nach offenen Bestellungen, bis sie da sind oder ihre Zeit um ist; einmal immer."""
@@ -439,38 +502,73 @@ class _Beschaffung:
                 roh = self._nachsehen(eintrag)
                 if roh is not None:
                     self._pruefen(m, eintrag, roh)
-            offen = [(m, eintrag) for m, eintrag in offen if eintrag["zustand"] == BESTELLT and geduld(eintrag)]
+            offen = [(m, eintrag) for m, eintrag in offen if eintrag["zustand"] == BESTELLT and geduld(eintrag)
+                     and (m.schluessel, eintrag["art"]) not in self._ungeprueft]
             if not offen:
                 return
             self.q.schlafen(TAKT_S)
+
+    def abholen(self, motive: list[_Motiv]) -> None:
+        """Sieht einmal nach allem Bezahlten, das noch offen ist und in diesem Durchgang noch nicht dran war: Clips schon
+        gebauter Szenen, Bilder, fuer die eines vom PC da ist. Bestellt wird hier nie, und lange dauert es auch nicht."""
+        beginn = self.q.jetzt()
+        for m, eintrag in self.liegengebliebene(motive):
+            if self.q.jetzt() >= beginn + timedelta(seconds=SUCHEN_S):
+                return
+            roh = self._nachsehen(eintrag)
+            if roh is not None:
+                self.bereit_fordern()
+                self._pruefen(m, eintrag, roh)
+
+    def liegengebliebene(self, motive: list[_Motiv]) -> list[tuple[_Motiv, dict]]:
+        return [(m, eintrag) for m in motive for art in VERSUCHE for eintrag in self._offene(m, art)
+                if eintrag["weg"] == "bezahlt" and id(eintrag) not in self._nachgesehen
+                and (m.schluessel, art) not in self._ungeprueft]
+
+    def bereit_fordern(self) -> None:
+        """``PruefungFehlt``, wenn die Pruefung nicht laufen kann; probiert wird je Durchgang nur einmal."""
+        if not self._geprobt and (satz := sichtpruefung.bereit(self.q.augen)) is not None:
+            raise PruefungFehlt(satz)
+        self._geprobt = True
 
     def _urteil(self, m: _Motiv, eintrag: dict, roh: bytes) -> list[str]:
         """Legt das Medium ab und nennt seine Maengel."""
         ziel = self.lauf.pfad(eintrag["datei"])
         with _ablage():
+            if len(roh) > BYTES_MAX[eintrag["art"]]:
+                return ["Der Clip ist zu groß." if eintrag["art"] == "clip" else "Das Bild ist zu groß."]
             if eintrag["art"] == "clip":
-                if len(roh) > CLIP_BYTES_MAX:
-                    return ["Der Clip ist zu groß."]
-                teil = ziel.with_name(f"{ziel.name}.teil")
-                teil.write_bytes(roh)
-                _bei_zugriff_wiederholen(lambda: os.replace(teil, ziel))
+                sichtpruefung.datei_ablegen(roh, ziel)
                 with tempfile.TemporaryDirectory(prefix="clip-", ignore_cleanup_errors=True) as ordner:
                     return sichtpruefung.clip_maengel(ziel, Path(ordner), self.q.augen)
-            if len(roh) > BILD_BYTES_MAX:
-                return ["Das Bild ist zu groß."]
             mangel = sichtpruefung.bild_zurichten(roh, ziel)
             if mangel is not None:
                 return [mangel]
-            andere = [datei for e in self.buch["bestellungen"] if e["art"] == "bild" and e["zustand"] == BESTANDEN
-                      and (datei := self.lauf.pfad(e["datei"])) != ziel and datei.is_file()]
+            andere = [self.lauf.pfad(e["datei"]) for e in self.buch["bestellungen"]     # von einem Motiv gilt nur eines
+                      if e["art"] == "bild" and e["zustand"] == BESTANDEN and e["motiv"] != m.schluessel]
             return sichtpruefung.bild_maengel(ziel, m.einschub["motiv"], andere, self.q.augen)
 
     def _pruefen(self, m: _Motiv, eintrag: dict, roh: bytes) -> None:
-        """Faellt die Pruefung selbst aus, bleibt der Eintrag, wie er ist."""
-        maengel = self._urteil(m, eintrag, roh)
+        """Faellt die Pruefung selbst aus, bleibt der Eintrag, wie er ist, und das Motiv ruht fuer diesen Durchgang; laeuft
+        sie auch danach nicht, ``PruefungFehlt``."""
+        try:
+            maengel = self._urteil(m, eintrag, roh)
+        except PruefungFehlt as fehler:
+            self.hinweis(m, eintrag["art"], str(fehler))
+            self._ungeprueft.add((m.schluessel, eintrag["art"]))
+            self._geprobt = False
+            self.bereit_fordern()
+            return
+        if eintrag["weg"] == "bezahlt" and maengel in ([sichtpruefung.SATZ_BILD_UNLESBAR],
+                                                       [sichtpruefung.SATZ_CLIP_UNLESBAR]):
+            geladen = eintrag["ladeversuche"] + 1       # vielleicht lag es am Download: nicht gleich verwerfen
+            self._setzen(eintrag, ladeversuche=geladen, grund=maengel[0],
+                         zustand=BESTELLT if geladen < LADEVERSUCHE_MAX else DURCHGEFALLEN)
+            return
         if eintrag not in self.buch["bestellungen"]:
             self.buch["bestellungen"].append(eintrag)       # am PC Erzeugtes steht erst mit seinem Urteil im Buch
-        self._setzen(eintrag, zustand=DURCHGEFALLEN if maengel else BESTANDEN, grund=" ".join(maengel))
+        self._setzen(eintrag, zustand=DURCHGEFALLEN if maengel else BESTANDEN, grund=" ".join(maengel),
+                     pruefsumme="" if maengel else _pruefsumme(self.lauf.pfad(eintrag["datei"])))
 
     # -- Bild und Clip --
 
@@ -478,15 +576,17 @@ class _Beschaffung:
         """Das Bild zum Motiv, beim Clip sein Startbild; ``True``, wenn eines bestanden hat."""
         if self.fertig(m, "bild") is None and self._offene(m, "bild"):
             self.warten([(m, eintrag) for eintrag in self._offene(m, "bild")])
-        while self.fertig(m, "bild") is None and len(_versuche(self.buch, m.schluessel, "bild")) < VERSUCHE_MAX:
+        while (self.fertig(m, "bild") is None and len(_versuche(self.buch, m.schluessel, "bild")) < VERSUCHE_MAX
+               and (m.schluessel, "bild") not in self._ungeprueft):
             if not (self._bild_bezahlt(m) or self._bild_lokal(m)):
                 break
         return self.fertig(m, "bild") is not None
 
     def _bild_bezahlt(self, m: _Motiv) -> bool:
-        """``True``, wenn das ein Versuch war. Solange eine Bestellung des Motivs offen ist, wird keine zweite
-        bezahlt."""
-        if not self.bezahlt or self._offene(m, "bild"):
+        """``True``, wenn das ein Versuch war. Ein zweites Bild wird nur bezahlt, wenn das erste nichts taugte: nicht,
+        solange es offen ist, und auch nicht, wenn es bestanden hat und nur seine Datei weg ist."""
+        if not self.bezahlt or any(e["weg"] == "bezahlt" and e["zustand"] in (BESTELLT, BESTANDEN)
+                                   for e in _versuche(self.buch, m.schluessel, "bild")):
             return False
         prompt = self._text(m, "motiv", BILD_STIL)
         bestellung = self._bezahlen(m, "bild", prompt, lambda: self.q.bild_preis(prompt),
@@ -494,10 +594,10 @@ class _Beschaffung:
         if bestellung is None:
             return False
         eintrag, url = bestellung
-        roh = None if url is None else self._fragen(self.q.laden, url)
+        roh = None if url is None else self._laden(eintrag, url)
         if roh is not None:
             self._pruefen(m, eintrag, roh)
-        else:
+        if eintrag["zustand"] == BESTELLT and (m.schluessel, "bild") not in self._ungeprueft:
             self.warten([(m, eintrag)])
         return True
 
@@ -559,15 +659,16 @@ class _Beschaffung:
                         ziel.write_bytes(self.q.muster_bild(i))
                     else:
                         self.q.muster_clip(ziel)
-                self.aufnehmen(eintrag | {"zustand": BESTANDEN})
+                self.aufnehmen(eintrag | {"zustand": BESTANDEN, "pruefsumme": _pruefsumme(ziel)})
 
 
 def beschaffen(lauf: Lauf, q: Quellen, *, mit_kosten: bool) -> None:
     """Beschafft, was offene Szenen noch brauchen. Bezahlt wird nur mit ``mit_kosten`` und einer Obergrenze ueber 0; nach
-    frueher Bestelltem sieht es immer. Was nicht zu haben ist, nennt ``zusammenfassung``."""
+    frueher Bestelltem sieht es immer, auch fuer gebaute Szenen. Was nicht zu haben ist, nennt ``zusammenfassung``."""
     stand = lauf.stand()
-    motive = [m for m in _motive(stand) if m.offen]
-    if not motive:
+    alle = _motive(stand)
+    motive = [m for m in alle if m.offen]
+    if not alle or not motive and stand.get("trocken"):
         return
     b = _Beschaffung(lauf, q, _buch_lesen(lauf), mit_kosten and lauf.daten.credits > 0)
     for m in motive:
@@ -577,21 +678,20 @@ def beschaffen(lauf: Lauf, q: Quellen, *, mit_kosten: bool) -> None:
         b.muster(motive)
         return
     motive = [m for m in motive if b.fehlt(m)]
-    if not motive:
+    if not motive and not b.liegengebliebene(alle):
         return
     for m in motive:
         b.buch["hinweise"].pop(m.schluessel, None)
     b.sichern()
-    satz = sichtpruefung.bereit(q.augen)
-    if satz is None:
-        try:
+    try:
+        if motive:
+            b.bereit_fordern()
             b.alles(motive)
-        except PruefungFehlt as fehler:
-            satz = str(fehler)
-    if satz is not None:
+        b.abholen(alle)
+    except PruefungFehlt as fehler:
         for m in motive:
             if b.fehlt(m):
-                b.hinweis(m, "bild" if b.fertig(m, "bild") is None else "clip", satz)
+                b.hinweis(m, "bild" if b.fertig(m, "bild") is None else "clip", str(fehler))
     b.sichern()
 
 
