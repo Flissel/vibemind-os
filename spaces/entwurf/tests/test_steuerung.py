@@ -20,7 +20,7 @@ SCHLUESSEL = "probe-schluessel-stadtfest"
 GEHEIM = "Losbude mit Riesenrad"
 VIER_WEGE = [("POST", "/auftraege"), ("GET", "/auftraege/{k}"), ("POST", "/auftraege/{k}/abbrechen"),
              ("GET", "/health")]
-METHODEN = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"]
+METHODEN = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT", "STADTFEST", "get"]
 
 
 class Laufend:
@@ -342,6 +342,32 @@ def test_unlesbare_kopfzeile_verdeckt_nichts(dienst, stoerung):
     assert status_von(dienst.roh(b"\r\n".join(zeilen) + b"\r\n\r\n")) == 400
 
 
+@pytest.mark.parametrize("typ", ["multipart/x; boundary=x", "message/rfc822", "message/delivery-status"])
+def test_inhaltstyp_verdeckt_kein_origin(dienst, typ):
+    # Der Mailparser liest sonst, was nach "--x--" kommt, als Teil einer Nachricht.
+    zeilen = ["GET /health HTTP/1.1", f"Host: 127.0.0.1:{dienst.port}", f"X-Entwurf-Key: {SCHLUESSEL}",
+              f"Content-Type: {typ}", "--x--", "Origin: null"]
+    assert status_von(dienst.roh("\r\n".join(zeilen).encode() + b"\r\n\r\n")) == 400
+
+
+@pytest.mark.parametrize("typ", [b"multipart/x; boundary*=idna'de'%ff..", b"multipart/x; boundary*=a\x00b'de'x"])
+def test_unlesbarer_inhaltstyp_bekommt_eine_antwort(dienst, typ):
+    def senden(zeile, *weitere):
+        return status_von(dienst.roh(dienst.kopf(zeile, *weitere).replace(b"application/json", typ)))
+
+    assert senden("GET /health HTTP/1.1") == 200
+    assert senden("GET /health HTTP/1.1", "Origin: null") == 403
+    assert senden("POST /auftraege HTTP/1.1", "Content-Length: 2") == 415
+
+
+def test_langer_inhaltstyp_kostet_keine_rechenzeit(dienst):
+    typ = 'multipart/x; a="' + ";" * 65_000
+    beginn = time.monotonic()
+    for _ in range(5):  # zusammen einige Sekunden, wenn der Mailparser die Parameter zerlegt
+        assert dienst.anfrage("GET", "/health", X_Entwurf_Key="falsch", Content_Type=typ)[0] == 401
+    assert time.monotonic() - beginn < 1.5
+
+
 # --- Wege ---
 
 def test_gesund(dienst):
@@ -446,7 +472,7 @@ def test_abbrechen_unbekannt(dienst, kennung):
     (b"GET /stadtfest HTTP/stadtfest\r\n\r\n", 400),
     (b"GET /stadtfest zu viele Teile HTTP/1.1\r\n\r\n", 400),
     (b"GET /stadtfest HTTP/2.0\r\n\r\n", 505),
-    (b"STADTFEST / HTTP/1.1\r\n\r\n", 501),
+    (b"STADTFEST / HTTP/1.1\r\n\r\n", 403),
     (b"GET /" + b"stadtfest" * 8000 + b" HTTP/1.1\r\n\r\n", 414),
     (b"GET / HTTP/1.1\r\nStadtfest: " + b"stadtfest" * 8000 + b"\r\n\r\n", 431),
     (b"GET / HTTP/1.1\r\n" + b"Stadtfest: stadtfest\r\n" * 200 + b"\r\n", 431),
@@ -497,6 +523,18 @@ def test_unerwarteter_fehler(dienst, ablage, monkeypatch, caplog, capfd):
     assert (status, antwort) == (500, {"fehler": "Unerwarteter Fehler im Entwurfsdienst"})
     assert "RuntimeError" in caplog.text
     assert GEHEIM not in caplog.text and SCHLUESSEL not in caplog.text and "Traceback" not in caplog.text
+    assert capfd.readouterr().err == ""
+
+
+def test_fehler_beim_lesen_der_koepfe(dienst, monkeypatch, caplog, capfd):
+    def kaputt(*_, **__):
+        raise RuntimeError(GEHEIM)
+
+    monkeypatch.setattr(http.client, "parse_headers", kaputt)
+    antwort = dienst.roh(b"GET /health HTTP/1.1\r\n\r\n")
+    assert status_von(antwort) == 500
+    assert json.loads(antwort.partition(b"\r\n\r\n")[2]) == {"fehler": "Unerwarteter Fehler im Entwurfsdienst"}
+    assert "RuntimeError" in caplog.text and GEHEIM not in caplog.text
     assert capfd.readouterr().err == ""
 
 
@@ -557,15 +595,15 @@ def test_stumme_verbindung_endet(dienst, monkeypatch):
 def test_nachlauf_ist_begrenzt(dienst, monkeypatch):
     # Der Client schliesst nicht von selbst; der Faden darf trotzdem nicht haengen bleiben.
     monkeypatch.setattr(netz, "_NACHLAUF_S", 0.05)
-    vorher = threading.active_count()
+    vorher = set(threading.enumerate())
     with socket.create_connection(("127.0.0.1", dienst.port), timeout=10) as verbindung:
         verbindung.sendall(dienst.kopf("GET /health HTTP/1.1"))
         while verbindung.recv(65536):
             pass
         ende = time.monotonic() + 5
-        while threading.active_count() > vorher and time.monotonic() < ende:
+        while (neue := set(threading.enumerate()) - vorher) and time.monotonic() < ende:
             time.sleep(0.01)
-        assert threading.active_count() == vorher
+        assert not neue
 
 
 def test_nur_lokal_und_nur_einmal_je_port(dienst, ablage):

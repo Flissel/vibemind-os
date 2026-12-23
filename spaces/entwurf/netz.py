@@ -10,7 +10,8 @@ import logging
 import socket
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 
@@ -25,7 +26,6 @@ _UNERWARTET = "Unerwarteter Fehler im Entwurfsdienst"
 _SAETZE = {
     414: "Die Adresse ist zu lang",
     431: "Die Kopfzeilen sind zu groß",
-    501: "Diese Methode gibt es hier nicht",
     505: "Diese HTTP-Version wird nicht unterstützt",
 }
 
@@ -47,10 +47,18 @@ class Server(ThreadingHTTPServer):
             LOG.error("Anfrage gescheitert: %s", fehler.__name__)
 
 
+class _Koepfe(HTTPMessage):
+    def get_content_type(self) -> str:
+        # Der Mailparser zerlegte sonst je nach Content-Type auch, was auf die Koepfe folgt. So liessen
+        # sich Koepfe verstecken, und kaputte Parameter braechen das Lesen ab.
+        return "text/plain"
+
+
 class Anfrage(BaseHTTPRequestHandler):
     """Eine Anfrage je Verbindung. Unterklassen schreiben `bearbeiten` und antworten mit `antworten` oder `fehler`."""
 
     timeout = 30
+    MessageClass = _Koepfe
 
     # Diese Koepfe stehen auf jeder Antwort, auch auf den Fehlern der Basisklasse.
     koepfe: Mapping[str, str] = {}
@@ -88,14 +96,27 @@ class Anfrage(BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError):  # der Client ist weg oder nimmt nichts mehr ab
             raise
         except Exception as fehler:
-            LOG.error("Unerwarteter Fehler bei einer Anfrage: %s", type(fehler).__name__)
-            if not self._gesendet:
-                self.fehler(500, _UNERWARTET)
+            self._unerwartet(fehler)
 
-    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_TRACE = do_CONNECT = _ausfuehren
+    def _unerwartet(self, fehler: Exception) -> None:
+        LOG.error("Unerwarteter Fehler bei einer Anfrage: %s", type(fehler).__name__)
+        if not self._gesendet:
+            self.fehler(500, _UNERWARTET)
+
+    def __getattr__(self, name: str) -> Callable[[], None]:
+        # Jede Methode, auch eine erfundene, geht durch `bearbeiten` und damit durch dieselbe Pruefung.
+        if name.startswith("do_"):
+            return self._ausfuehren
+        raise AttributeError(name)
 
     def parse_request(self) -> bool:
-        if not super().parse_request():
+        try:
+            if not super().parse_request():
+                return False
+        except (ConnectionError, TimeoutError):
+            raise
+        except Exception as fehler:
+            self._unerwartet(fehler)
             return False
         # An einer unlesbaren Zeile hoert der Parser auf. Was danach kommt, etwa Origin, fehlte sonst still.
         if self.headers.get_payload():
