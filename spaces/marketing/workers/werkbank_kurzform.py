@@ -2,9 +2,10 @@
 ``kurzvideo_lesen``) werden Gliederung, Szenen und Bildschritte im Hochformat, ohne Modell.
 
 Kein Netz, keine Datenbank, nichts wird geschrieben; gelesen wird nur in ``kurzform``, ob die genannten Dateien in
-den freigegebenen Bildordnern liegen. Importiert ``claw.video_saetze`` (Satztrenner der Werkbank),
-``claw.werkbank_grenzen``, ``claw.video_bild`` (``finden``, ``finden_clip``), ``claw.video_slides`` (``bild_pruefen``)
-und ``workers.kurzvideo_lesen`` (``pruefen``, ``bildfolge``).
+den freigegebenen Bildordnern liegen, und in ``motiv_datei`` der Ordner des Auftrags (Stufe C). Importiert
+``claw.video_saetze`` (Satztrenner der Werkbank), ``claw.werkbank_grenzen``, ``claw.video_bild`` (``finden``,
+``finden_clip``, ``AUFTRAG``), ``claw.video_slides`` (``bild_pruefen``), ``workers.kurzvideo_lesen`` (``pruefen``,
+``bildfolge``, ``MOTIVE_MAX``) und ``workers.werkbank_ablage`` (``auftrag_ordner``).
 
 Oeffentlich:
 
@@ -28,7 +29,9 @@ Oeffentlich:
 - ``bewegungen(spannen)``: Kamerafahrt je Bildszene. Ein Bild, das weniger als ``NAH_WORTE`` Woerter steht, faehrt
   ``nah``; die uebrigen wechseln ``rein``, ``raus``, gezaehlt ueber das ganze Video ohne Neubeginn (das erste
   ``rein``). ``nah`` und andere Vorlagen (``None``) zaehlen nicht mit.
-- ``motiv_datei(auftrag, abschnitt, bild)``: Naht zu Stufe C (Bilder aus Motiven); gibt heute immer ``None``.
+- ``motiv_datei(auftrag, abschnitt, bild)``: Naht zu Stufe C (Bilder aus Motiven): ``"auftrag/<name>"`` mit der
+  hoechsten Fassung im Ordner des Auftrags, sonst ``None``. ``motiv_name(abschnitt, bild, fassung)`` ist der
+  Dateiname dort, ``motive_aus(kurzvideo)`` die Motive des Konzepts in seiner Reihenfolge.
 - Fuer den Arbeiter: ``hinweis_fehlend(n)`` (Hinweis zu ``fehlend``), ``SATZ_LAENGE`` (Hinweis, wenn das fertige
   Video mehr als ein Viertel von ``sekunden`` abweicht) und ``SATZ_UNBAUBAR`` (Aufgabe, wenn ``bauen`` trotz
   bestandener Pruefung ``ValueError`` wirft).
@@ -60,7 +63,7 @@ from dataclasses import dataclass
 from spaces.marketing.claw import video_bild, video_slides
 from spaces.marketing.claw.video_saetze import saetze, woerter
 from spaces.marketing.claw.werkbank_grenzen import KURZ_ABSCHNITTE_JE_SZENE, NAH_WORTE
-from spaces.marketing.workers import kurzvideo_lesen
+from spaces.marketing.workers import kurzvideo_lesen, werkbank_ablage
 from spaces.marketing.workers.kurzvideo_lesen import bildfolge
 
 STUFE = "Kurzvideo"
@@ -146,10 +149,44 @@ def hinweis_fehlend(n: int) -> str:
     return f"{n} Bilder aus Motiven fehlen. An ihrer Stelle spricht die Figur, oder das Bild davor bleibt stehen."
 
 
+def motiv_name(abschnitt: int, bild: int, fassung: int) -> str:
+    """Dateiname des Bildes aus dem Motiv von Bild ``bild`` (ab 0) in Abschnitt ``abschnitt`` (ab 1), Fassung
+    ``fassung``: ``m<abschnitt zweistellig>-<bild>-f<fassung>.jpg``."""
+    return f"m{int(abschnitt):02d}-{int(bild)}-f{int(fassung)}.jpg"
+
+
 def motiv_datei(auftrag: str, abschnitt: int, bild: int) -> str | None:
     """Naht zu Stufe C: Datei des Bildes, das aus dem Motiv von Bild ``bild`` (ab 0) in Abschnitt ``abschnitt``
-    (ab 1) entstanden ist. In Stufe B entsteht aus einem Motiv nie ein Bild (immer Ersatzbild 1)."""
-    return None
+    (ab 1) entstanden ist, als ``"auftrag/<name>"`` mit der hoechsten Fassung im Ordner des Auftrags
+    (``werkbank_ablage.auftrag_ordner``; ``video_bild.finden`` findet sie nur mit diesem Ordner). ``None``, wenn es
+    dort keines gibt (Ersatzbild 1) oder der Ordner nicht lesbar ist."""
+    try:
+        ordner = werkbank_ablage.auftrag_ordner(auftrag)
+        muster = re.compile(re.escape(f"m{int(abschnitt):02d}-{int(bild)}-f") + r"(0|[1-9][0-9]{0,8})\.jpg")
+        beste: tuple[int, str] | None = None
+        for pfad in ordner.iterdir():
+            treffer = muster.fullmatch(pfad.name)
+            if treffer and pfad.is_file() and (beste is None or int(treffer.group(1)) > beste[0]):
+                beste = (int(treffer.group(1)), pfad.name)
+    except (OSError, TypeError, ValueError):
+        return None
+    return f"{video_bild.AUFTRAG}/{beste[1]}" if beste else None
+
+
+def motive_aus(kurzvideo: dict) -> list[dict]:
+    """Je Motiv ``{"abschnitt", "bild", "motiv"}`` (Abschnitt ab 1; erstes Bild 0, ``weitere`` ab 1) in der
+    Reihenfolge des Konzepts, hoechstens die ersten ``kurzvideo_lesen.MOTIVE_MAX``. Ein Bild mit ``datei`` ist kein
+    Motiv. Die Eingabe bleibt unveraendert."""
+    aus: list[dict] = []
+    abschnitte = kurzvideo.get("abschnitte") if isinstance(kurzvideo, dict) else None
+    for nr, a in enumerate(abschnitte if isinstance(abschnitte, list) else [], start=1):
+        if not isinstance(a, dict):
+            continue
+        weitere = a.get("weitere") if isinstance(a.get("weitere"), list) else []
+        for i, b in enumerate([a, *weitere]):
+            if isinstance(b, dict) and isinstance(b.get("motiv"), str) and "datei" not in b:
+                aus.append({"abschnitt": nr, "bild": i, "motiv": b["motiv"]})
+    return aus[:kurzvideo_lesen.MOTIVE_MAX]
 
 
 def _vorlage(auftrag: str, nr: int, i: int, b: dict) -> dict | None:

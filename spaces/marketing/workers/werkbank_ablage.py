@@ -1,0 +1,276 @@
+"""Ablage des Werkbank-Arbeiters am PC (Stufe C, 23.12.2026): Ordner des Auftrags und behaltener Ton je Reel-Szene.
+
+Alles liegt unter ``wurzel()`` = %LOCALAPPDATA%\\VibeMind\\werkbank (zur Laufzeit gelesen, dieselbe Basis wie
+``werkbank_arbeiter.arbeitsordner``), je Auftrag im Ordner seiner Kurzkennung ``aid8`` (die ersten acht Zeichen der
+Kennung ohne Bindestriche):
+
+- ``<aid8>/auftrag``: Bilder aus Motiven, die fuer genau diesen Auftrag entstanden sind. Der Renderer findet sie nur
+  ueber diesen Ordner (``video_bild.finden(..., auftrag_ordner=...)``), nie ueber einen eingerichteten Bildordner.
+- ``<aid8>/ton/s<NN>``: Ton einer Reel-Szene nach dem Hochladen (alle WAV-Dateien, ``ablauf.json`` und ``ton.json``),
+  damit die Szene spaeter mit einem neuen Bild gerendert werden kann, ohne neu zu sprechen.
+
+``ton.json`` = ``{"meta": <dict des Aufrufers>, "gesprochen": {...}}``; ``gesprochen`` traegt jedes Feld von
+``video_stimme.Gesprochen`` und seinen Saetzen, ``wav`` und ``aufnahme`` nur als Dateinamen, nie als Pfad.
+``ton_sichern`` baut das Ziel erst daneben (``<ziel>.teil``) und tauscht es dann als Ganzes aus; ``ton_laden`` wirft
+nie und gibt bei fehlender oder kaputter Ablage ``None``. ``aufraeumen`` loescht nur Ordner ``ton`` und ``auftrag``.
+
+Dieses Modul importiert den Arbeiter nicht (der Arbeiter importiert die Ablage) und schreibt nichts ausser in den
+genannten Ordnern."""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import stat
+from pathlib import Path
+
+from spaces.marketing.claw.video_bild import AUFTRAG
+from spaces.marketing.workers.video_stimme import Gesprochen, Satz
+from spaces.marketing.workers.video_worte import Wort
+
+LOG = logging.getLogger("werkbank_ablage")
+
+TON = "ton"
+TON_DATEI = "ton.json"
+ABLAUF_DATEI = "ablauf.json"
+_TEIL = ".teil"                       # daneben gebautes Ziel, bevor es das alte ersetzt
+_ALT = ".alt"                         # das alte Ziel waehrend des Tauschs
+_AID8 = re.compile(r"[0-9A-Za-z]{1,8}")
+_TAG_S = 24 * 3600
+
+
+def wurzel() -> Path:
+    """%LOCALAPPDATA%\\VibeMind\\werkbank, zur Laufzeit gelesen (wie ``werkbank_arbeiter.arbeitsordner``)."""
+    basis = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(basis) / "VibeMind" / "werkbank"
+
+
+def _aid8(aid: str) -> str:
+    """Kurzkennung wie im Arbeiter (``aid.replace("-", "")[:8]``); nur Buchstaben und Ziffern, sonst ValueError."""
+    kurz = aid.replace("-", "")[:8] if isinstance(aid, str) else ""
+    if not _AID8.fullmatch(kurz):
+        raise ValueError("Ungueltige Auftragskennung.")
+    return kurz
+
+
+def auftrag_ordner(aid: str) -> Path:
+    """Ordner der Bilder aus Motiven dieses Auftrags: ``wurzel() / aid8 / "auftrag"``."""
+    return wurzel() / _aid8(aid) / AUFTRAG
+
+
+def ton_ordner(aid: str, nr: int) -> Path:
+    """Behaltener Ton der Szene ``nr`` (ab 1): ``wurzel() / aid8 / "ton" / f"s{nr:02d}"``."""
+    return wurzel() / _aid8(aid) / TON / f"s{int(nr):02d}"
+
+
+# --- ton.json -----------------------------------------------------------------------------------------------------
+
+def _gesprochen_als_dict(g: Gesprochen) -> dict:
+    return {
+        "saetze": [{"text": s.text, "start_s": s.start_s, "dauer_s": s.dauer_s,
+                    "worte": [[w.text, w.start_s, w.ende_s] for w in s.worte],
+                    "aufnahme": s.aufnahme,
+                    "schnitt": None if s.schnitt is None else [s.schnitt[0], s.schnitt[1]]}
+                   for s in g.saetze],
+        "engine": g.engine,
+        "rueckfall": g.rueckfall,
+        "wav": Path(g.wav).name,
+        "dauer_s": g.dauer_s,
+        "takt": g.takt,
+        "worte_quelle": g.worte_quelle,
+    }
+
+
+def _text(x) -> str:
+    if not isinstance(x, str):
+        raise ValueError("kein Text")
+    return x
+
+
+def _wahr(x) -> bool:
+    if not isinstance(x, bool):
+        raise ValueError("kein Wahrheitswert")
+    return x
+
+
+def _zahl(x) -> float:
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        raise ValueError("keine Zahl")
+    return x
+
+
+def _wav_name(x) -> str:
+    """Ein blosser Dateiname ``*.wav`` ohne Ordner, Laufwerk oder fuehrenden Punkt."""
+    name = _text(x)
+    if (not name or name != Path(name).name or any(z in name for z in "/\\:") or name.startswith(".")
+            or not name.lower().endswith(".wav")):
+        raise ValueError("kein Dateiname")
+    return name
+
+
+def _satz_aus(d) -> Satz:
+    if not isinstance(d, dict) or not isinstance(d.get("worte"), list):
+        raise ValueError("kein Satz")
+    worte = []
+    for w in d["worte"]:
+        if not isinstance(w, list) or len(w) != 3:
+            raise ValueError("kein Wort")
+        worte.append(Wort(_text(w[0]), _zahl(w[1]), _zahl(w[2])))
+    aufnahme = _text(d["aufnahme"])
+    if aufnahme:
+        _wav_name(aufnahme)
+    schnitt = d["schnitt"]
+    if schnitt is not None:
+        if not isinstance(schnitt, list) or len(schnitt) != 2:
+            raise ValueError("kein Schnitt")
+        schnitt = (_zahl(schnitt[0]), _zahl(schnitt[1]))
+    return Satz(_text(d["text"]), _zahl(d["start_s"]), _zahl(d["dauer_s"]), worte=worte, aufnahme=aufnahme,
+                schnitt=schnitt)
+
+
+def _gesprochen_aus(d, ordner: Path) -> Gesprochen:
+    """``Gesprochen`` aus dem Teil ``gesprochen`` von ton.json mit ``wav = ordner / <name>``; ValueError (oder
+    KeyError, TypeError) bei jeder Abweichung."""
+    if not isinstance(d, dict) or not isinstance(d.get("saetze"), list):
+        raise ValueError("kein Gesprochen")
+    return Gesprochen(saetze=[_satz_aus(s) for s in d["saetze"]], engine=_text(d["engine"]),
+                      rueckfall=_wahr(d["rueckfall"]), wav=Path(ordner) / _wav_name(d["wav"]),
+                      dauer_s=_zahl(d["dauer_s"]), takt=_wahr(d["takt"]), worte_quelle=_text(d["worte_quelle"]))
+
+
+def _noetige_wavs(g: Gesprochen) -> set[str]:
+    """Die WAV-Dateien, ohne die der Ton nicht ganz ist: die der Szene und die Aufnahme jedes Satzes."""
+    return {Path(g.wav).name} | {s.aufnahme for s in g.saetze if s.aufnahme}
+
+
+def _wavs(ordner: Path) -> list[Path]:
+    return sorted(p for p in ordner.glob("*.wav") if p.is_file() and not p.name.startswith("."))
+
+
+def _neben(ziel: Path, endung: str) -> Path:
+    return ziel.with_name(ziel.name + endung)
+
+
+def _weg(ordner: Path) -> None:
+    if ordner.exists() or ordner.is_symlink():
+        shutil.rmtree(ordner, ignore_errors=True)
+
+
+def ton_sichern(szene_ordner: Path, ziel: Path, gesprochen: Gesprochen, meta: dict) -> None:
+    """Behaelt den Ton einer Szene: alle ``*.wav`` und ``ablauf.json`` aus ``szene_ordner`` (dazu ``gesprochen.wav``,
+    falls sie anderswo liegt) und ``ton.json`` in ``<ziel>.teil``; dann ersetzt dieser Ordner ``ziel`` als Ganzes
+    (der alte Inhalt ist weg). Fehlt eine noetige WAV oder scheitert ein Schritt, wirft die Funktion (OSError,
+    ValueError, TypeError), und ``ziel`` bleibt, wie es war."""
+    if not isinstance(meta, dict):
+        raise TypeError("meta muss ein dict sein.")
+    szene_ordner, ziel = Path(szene_ordner), Path(ziel)
+    teil, alt = _neben(ziel, _TEIL), _neben(ziel, _ALT)
+    daten = {"meta": meta, "gesprochen": _gesprochen_als_dict(gesprochen)}
+    _gesprochen_aus(daten["gesprochen"], szene_ordner)          # nur Ladbares wird gesichert
+    inhalt = json.dumps(daten, ensure_ascii=False, allow_nan=False)
+    _weg(teil)
+    try:
+        teil.mkdir(parents=True)
+        for quelle in _wavs(szene_ordner):
+            shutil.copyfile(quelle, teil / quelle.name)
+        wav = Path(gesprochen.wav)
+        if not (teil / wav.name).is_file():
+            shutil.copyfile(wav, teil / wav.name)
+        fehlt = sorted(n for n in _noetige_wavs(gesprochen) if not (teil / n).is_file())
+        if fehlt:
+            raise FileNotFoundError("Eine Aufnahme der Szene fehlt.")
+        if (szene_ordner / ABLAUF_DATEI).is_file():
+            shutil.copyfile(szene_ordner / ABLAUF_DATEI, teil / ABLAUF_DATEI)
+        (teil / TON_DATEI).write_text(inhalt, encoding="utf-8")
+        _weg(alt)
+        if ziel.exists():
+            os.replace(ziel, alt)
+        try:
+            os.replace(teil, ziel)
+        except OSError:
+            if alt.exists() and not ziel.exists():
+                os.replace(alt, ziel)                                # der alte Stand kommt zurueck
+            raise
+    except BaseException:
+        _weg(teil)
+        raise
+    _weg(alt)
+
+
+def ton_laden(ziel: Path, szene_ordner: Path) -> tuple[dict, Gesprochen] | None:
+    """Liest ``ziel/ton.json``, kopiert die WAV-Dateien nach ``szene_ordner`` und gibt ``(meta, Gesprochen)`` mit
+    ``wav = szene_ordner / <name>`` zurueck. ``None`` (nie eine Ausnahme), wenn die Datei fehlt, kaputt ist oder eine
+    noetige WAV fehlt; ``ablauf.json`` bleibt im Ton-Ordner."""
+    try:
+        ziel, szene_ordner = Path(ziel), Path(szene_ordner)
+        daten = json.loads((ziel / TON_DATEI).read_text(encoding="utf-8"))
+        if not isinstance(daten, dict) or not isinstance(daten.get("meta"), dict):
+            return None
+        gesprochen = _gesprochen_aus(daten.get("gesprochen"), szene_ordner)
+        if any(not (ziel / n).is_file() for n in _noetige_wavs(gesprochen)):
+            return None
+        szene_ordner.mkdir(parents=True, exist_ok=True)
+        for quelle in _wavs(ziel):
+            shutil.copyfile(quelle, szene_ordner / quelle.name)
+        return daten["meta"], gesprochen
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
+        LOG.info("Behaltener Ton nicht ladbar (%s)", type(e).__name__)
+        return None
+
+
+# --- Aufraeumen -----------------------------------------------------------------------------------------------------
+
+def _verweis(pfad: Path | str) -> bool:
+    """Verknuepfung oder Abzweig (Windows-Junction) - wird nie betreten und nie als Ordner geloescht. Nicht lesbar
+    zaehlt vorsichtshalber auch."""
+    try:
+        st = os.lstat(pfad)
+    except OSError:
+        return True
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _neueste(ordner: Path) -> float:
+    """Aenderungszeit der neuesten Datei unter ``ordner`` (ohne Verknuepfungen zu betreten); ohne Datei die des
+    Ordners selbst."""
+    neueste: float | None = None
+    stapel = [str(ordner)]
+    while stapel:
+        with os.scandir(stapel.pop()) as eintraege:
+            for e in eintraege:
+                if _verweis(e.path):
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    stapel.append(e.path)
+                elif e.is_file(follow_symlinks=False):
+                    m = e.stat(follow_symlinks=False).st_mtime
+                    neueste = m if neueste is None else max(neueste, m)
+    return ordner.stat().st_mtime if neueste is None else neueste
+
+
+def aufraeumen(jetzt: float, tage: int = 14) -> int:
+    """Loescht unter ``wurzel()`` je Auftrag die Ordner ``ton`` und ``auftrag``, deren neueste Datei aelter als
+    ``tage`` Tage ist (gemessen an ``jetzt``, Sekunden seit 1970). Rueckgabe: Zahl der geloeschten Ordner. Alles
+    andere (Arbeitsordner der Szenen, Dateien, Verknuepfungen) bleibt; ein Fehler betrifft nur seinen Ordner."""
+    grenze = float(jetzt) - int(tage) * _TAG_S
+    try:
+        auftraege = sorted(wurzel().iterdir())
+    except OSError:
+        return 0
+    geloescht = 0
+    for auftrag in auftraege:
+        if _verweis(auftrag) or not auftrag.is_dir():
+            continue
+        for name in (TON, AUFTRAG):
+            ordner = auftrag / name
+            try:
+                if _verweis(ordner) or not ordner.is_dir() or _neueste(ordner) >= grenze:
+                    continue
+                shutil.rmtree(ordner)
+                geloescht += 1
+            except OSError as e:
+                LOG.warning("Alter Ordner %s liess sich nicht entfernen (%s)", name, type(e).__name__)
+    return geloescht

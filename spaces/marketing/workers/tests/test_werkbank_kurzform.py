@@ -124,7 +124,8 @@ def test_folie_mit_feldern():
                        "erklaerung": "Mehr braucht ein gutes Brot nicht."}
 
 
-def test_motiv_datei_ist_die_naht(monkeypatch):
+def test_motiv_datei_ist_die_naht(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))                  # leerer lokaler Datenordner (Stufe C)
     assert werkbank_kurzform.motiv_datei("aid", 1, 0) is None
     monkeypatch.setattr(werkbank_kurzform, "motiv_datei", lambda a, n, b: f"auftrag/m{n}-{b}.png")
     # Motiv im ersten Bild -> bildszene auftrag/m1-0.png, fehlend 0

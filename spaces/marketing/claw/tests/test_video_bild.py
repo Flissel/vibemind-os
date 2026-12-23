@@ -163,3 +163,62 @@ def test_aufloesen_meldet_fehlende_clipdatei(clips):
     falsch = [schritte[0], {"vorlage": "clipszene", "ab_satz": 1, "datei": "test/a.png"}]
     assert video_bild.aufloesen({"bild": {"schritte": falsch}}) == [
         "Das Bild nennt eine Clipdatei, die es nicht gibt: test/a.png"]
+
+
+# --- Ordner des Auftrags (Stufe C, 23.12.2026) ------------------------------------------------------------------
+
+JPEG_KLEIN = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+
+
+def test_auftrag_nur_fuer_den_eigenen_auftrag(tmp_path, monkeypatch):
+    a, b = tmp_path / "a" / "auftrag", tmp_path / "b" / "auftrag"
+    a.mkdir(parents=True); b.mkdir(parents=True)
+    (a / "m01-0-f1.jpg").write_bytes(JPEG_KLEIN)
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"auftrag={a}")
+    assert video_bild.finden("auftrag/m01-0-f1.jpg") is None                     # eingerichteter Ordner zaehlt nicht
+    assert video_bild.finden("auftrag/m01-0-f1.jpg", auftrag_ordner=b) is None    # fremder Auftrag
+    assert video_bild.finden("auftrag/m01-0-f1.jpg", auftrag_ordner=a) == (a / "m01-0-f1.jpg").resolve()
+    assert video_bild.finden("auftrag/../a/auftrag/m01-0-f1.jpg", auftrag_ordner=b) is None
+    assert "auftrag" not in video_bild.namen()
+
+
+def test_auftrag_mit_denselben_regeln(tmp_path, monkeypatch):
+    a = tmp_path / "a" / "auftrag"
+    (a / "unter").mkdir(parents=True)
+    (a / ".geheim").mkdir()
+    for name in ("m01-0-f1.jpg", ".versteckt.jpg", "notiz.txt", "unter/m02-0-f1.jpg", ".geheim/m03-0-f1.jpg"):
+        (a / name).write_bytes(JPEG_KLEIN)
+    with open(a / "gross.jpg", "wb") as f:
+        f.truncate(video_bild.BILD_MAX_BYTES + 1)
+    (tmp_path / "a" / "draussen.jpg").write_bytes(JPEG_KLEIN)
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", "")
+    for datei in ("auftrag/.versteckt.jpg", "auftrag/notiz.txt", "auftrag/gross.jpg", "auftrag/.geheim/m03-0-f1.jpg",
+                  "auftrag/../draussen.jpg", f"auftrag/{tmp_path / 'a' / 'draussen.jpg'}", "auftrag/",
+                  "auftrag\\..\\draussen.jpg", "auftrag/./m01-0-f1.jpg"):
+        assert video_bild.finden(datei, auftrag_ordner=a) is None, datei
+    assert video_bild.finden("auftrag/unter/m02-0-f1.jpg", auftrag_ordner=a) == (a / "unter" / "m02-0-f1.jpg").resolve()
+    # `erlaubt` gilt fuer den Auftrag nicht, Clips nur mit Clip-Endung, ein fehlender Ordner findet nichts
+    assert video_bild.finden("auftrag/m01-0-f1.jpg", frozenset(), auftrag_ordner=a) == (a / "m01-0-f1.jpg").resolve()
+    assert video_bild.finden_clip("auftrag/m01-0-f1.jpg", auftrag_ordner=a) is None
+    assert video_bild.finden("auftrag/m01-0-f1.jpg", auftrag_ordner=tmp_path / "fehlt") is None
+
+
+def test_auftrag_nie_in_namen_liste_und_erlaubte_namen(tmp_path, monkeypatch):
+    a = tmp_path / "auftrag"
+    a.mkdir()
+    (a / "m01-0-f1.jpg").write_bytes(JPEG_KLEIN)
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"auftrag={a};test={a}")
+    assert "auftrag" not in video_bild.wurzeln() and video_bild.namen() == ["test"]
+    assert video_bild.liste() == ["test/m01-0-f1.jpg"]
+    assert video_bild.erlaubte_namen({"auftrag", "test"}) == frozenset({"test"})
+    assert video_bild.finden("test/m01-0-f1.jpg") == (a / "m01-0-f1.jpg").resolve()     # andere Namen wie bisher
+
+
+def test_aufloesen_mit_dem_ordner_des_auftrags(tmp_path, monkeypatch):
+    a = tmp_path / "auftrag"
+    a.mkdir()
+    (a / "m01-0-f2.jpg").write_bytes(JPEG_KLEIN)
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", "")
+    szene = {"bild": {"schritte": [{"vorlage": "bildszene", "ab_satz": 0, "datei": "auftrag/m01-0-f2.jpg"}]}}
+    assert video_bild.aufloesen(szene) == ["Das Bild nennt eine Bilddatei, die es nicht gibt: auftrag/m01-0-f2.jpg"]
+    assert video_bild.aufloesen(szene, auftrag_ordner=a) == []
