@@ -52,6 +52,8 @@ _GRUND = {
     "aufgabenbuch_nicht_lesbar": "Das Aufgabenbuch des Desktops war nicht lesbar.",
     "bildschirm_nicht_lesbar": "Der Bildschirm konnte nicht gelesen werden.",
     "fenster_gesperrt": "Das aktive Fenster steht auf der Sperrliste.",
+    "programm_fehlt": "Das Programm ist auf diesem Rechner nicht zu finden.",
+    "start_fehlgeschlagen": "Windows hat das Programm nicht gestartet.",
     "falsches_fenster": "Das gemeinte Programm war nicht das aktive Fenster.",
     "auswahl_nicht_bestaetigt": "Der gewählte Eintrag war danach nicht ausgewählt.",
     "tippen_ohne_wirkung": "Der getippte Text kam am Bildschirm nicht an.",
@@ -79,6 +81,11 @@ _GRUND = {
     "reagiert_nicht": "Der zweite Ausführer hat nicht angehalten; bis er endet, startet keine neue Desktop-Aufgabe.",
     "maus_nicht_frei": "Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei.",
 }
+
+
+# Hier sagt das Ergebnis der Schleife mehr als der feste Satz: welches Programm und was zu tun ist. Es ist in
+# diesen Faellen immer ihr eigener Wortlaut, nie Text vom Bildschirm oder aus dem Modell.
+_ERGEBNIS_GENAUER = ("fenster_gesperrt", "programm_fehlt", "start_fehlgeschlagen", "falsches_fenster")
 
 
 def grund_satz(grund: Optional[str]) -> str:
@@ -165,7 +172,8 @@ def _teile(eintrag: Mapping[str, Any]) -> tuple[str, str]:
         return vorsatz, " ".join(teil for teil in (titel, _ergebnis(eintrag), umfang) if teil)
     if eintrag.get("zustand") == "abgebrochen" and eintrag.get("grund") in ANGEHALTEN:
         return "Angehalten: ", f"{titel} Bis dahin: {schritte}{f' ({fremd})' if fremd else ''}."
-    return _NICHT_GESCHAFFT, f"{titel} {grund_satz(eintrag.get('grund'))} {umfang}"
+    genauer = _ergebnis(eintrag) if eintrag.get("grund") in _ERGEBNIS_GENAUER else ""
+    return _NICHT_GESCHAFFT, f"{titel} {genauer or grund_satz(eintrag.get('grund'))} {umfang}"
 
 
 def einzelbericht(eintrag: Mapping[str, Any]) -> str:

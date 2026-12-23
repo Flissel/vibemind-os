@@ -220,7 +220,7 @@ bereiche:
           - Was ist gerade auf dem Desktop offen?
           - Zeig mir die offenen Fenster
       - id: desktop_app
-        beschreibung: Editor, Chrome oder Explorer öffnen oder nach vorn holen
+        beschreibung: Editor, Chrome, Explorer, Word, Excel oder PowerPoint öffnen oder nach vorn holen
         beispiele:
           - Öffne den Editor
           - Starte Chrome

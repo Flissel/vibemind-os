@@ -273,6 +273,13 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 
 ## Gut zu wissen
 
+- **Programme öffnen:** „Öffne Word“, „Kannst du bitte Excel starten?“ oder „Open the editor“ öffnet Editor, Chrome,
+  Explorer, Word, Excel oder PowerPoint, sonst nichts. Das Programm startet ohne Datei und ohne Angaben aus dem Satz. Ist es
+  schon offen, kommt es nach vorn. Dabei wird kein Modell gefragt, und es geht auch, wenn vorn ein gesperrtes Fenster
+  liegt, denn dort geschieht nichts. Was danach im Satz steht, läuft im neuen Fenster mit allen Prüfungen.
+- **„Im aktiven Fenster (…) steht etwas, das nach Zugangsdaten aussieht“:** Die Sperrliste hält die Aufgabe an. Sie achtet
+  auch auf Namen von Reitern und Listeneinträgen wie „Schlüssel“ oder „Token“. Darum kann sie ein harmloses Fenster
+  treffen, zum Beispiel einen Chat, in dem diese Wörter vorkommen. Ein anderes Fenster anklicken und es noch einmal sagen.
 - **Ein Stopp sieht eine getippte Aufgabe nicht, die gerade erst startet.** Nach ein paar Sekunden noch einmal anhalten.
 - **Startet das Gehirn mitten in einer Aufgabe neu,** lehnt es neue Aufträge bis zu 10 Minuten lang ab. So lange gilt die
   alte Aufgabe im Aufgabenbuch noch als offen. Wartende Aufträge sind nach einem Neustart weg.
@@ -337,6 +344,8 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 
 ## Ungetestet
 
+- **Der echte Start von Word, Excel und PowerPoint** aus einer Aufgabe, und ob Windows das Fenster nach vorn lässt. Nach acht
+  Sekunden ohne Fenster meldet der Bericht das.
 Getestet ist der Weg vom Tastendruck bis zum Bericht mit Attrappen für Mikrofon, Erkenner, Agent und Klicks. Noch nie
 am echten Rechner gelaufen sind:
 

@@ -469,8 +469,10 @@ SCHRITT_FELDER: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # Nur von der Schleife selbst (nie aus einer Antwort des Agenten, pruefe_aktion kennt die Aktion
     # nicht): das im AUFTRAG genannte feste Programm nach vorn holen.
     "vorholen": (("programm", "why"), ()),
+    # Ebenso, nur wenn der AUFTRAG mit dem Oeffnen beginnt: startet das Programm, wenn es nicht offen ist.
+    "oeffnen": (("programm", "why"), ()),
 }
-VORHOL_PROGRAMME = ("editor", "chrome", "explorer")
+APP_PROGRAMME = ("editor", "chrome", "explorer", "word", "excel", "powerpoint")
 SCHLEIFEN_WERKZEUGE = (
     "desktop_task_status", "desktop_elements", "desktop_screen_read", "desktop_task_step", "desktop_task_finish",
 )
@@ -535,6 +537,8 @@ def protokoll_ziel(schritt: Mapping[str, Any], ziel: Any = None) -> str:
         return "hotkey " + "+".join(str(k) for k in schritt.get("keys") or [])
     if art == "scroll":
         return f"scroll {schritt.get('direction')} {schritt.get('amount')}"
+    if art in ("vorholen", "oeffnen"):
+        return f"{art} {schritt.get('programm')}"
     return art or "unbekannt"
 
 
@@ -619,8 +623,8 @@ def pruefe_aufruf(werkzeug: Any, argumente: Any) -> dict[str, Any]:
     elif aktion == "hotkey":
         if not isinstance(argumente["keys"], list) or tuple(argumente["keys"]) not in TASTENKOMBINATIONEN:
             raise AufrufAbgelehnt("keys steht nicht in der festen Liste")
-    elif aktion == "vorholen":
-        if argumente["programm"] not in VORHOL_PROGRAMME:
+    elif aktion in ("vorholen", "oeffnen"):
+        if argumente["programm"] not in APP_PROGRAMME:
             raise AufrufAbgelehnt("programm steht nicht in der festen Liste")
     elif aktion == "scroll":
         menge = argumente["amount"]

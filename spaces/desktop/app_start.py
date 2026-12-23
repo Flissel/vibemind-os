@@ -1,7 +1,7 @@
 """App starten oder ihr Fenster nach vorn holen (Werkzeug ``desktop_app`` in ``mcp_server.py``).
 
-Nur eine kleine feste Liste von Programmen (``PROGRAMME``): Editor, Chrome, Explorer. Gestartet
-wird immer die Programmdatei selbst, ohne Argumente: nichts aus dem Satz und kein Pfad von
+Nur eine kleine feste Liste von Programmen (``PROGRAMME``): Editor, Chrome, Explorer, Word, Excel,
+PowerPoint. Gestartet wird immer die Programmdatei selbst, ohne Argumente: nichts aus dem Satz und kein Pfad von
 aussen erreicht ``CreateProcess``. Gesperrte Fenster (dieselbe Sperrliste wie der Blick:
 Passwort-Manager, Banking, private Browserfenster, Anmeldung) werden nie nach vorn geholt.
 
@@ -28,7 +28,12 @@ PROGRAMME: dict[str, dict[str, Any]] = {
     "chrome": {"name": "Chrome", "programm": "chrome", "klasse": None},
     # explorer.exe ist auch die Taskleiste und der Desktop; ein Ordnerfenster hat diese Klasse.
     "explorer": {"name": "Explorer", "programm": "explorer", "klasse": "CabinetWClass"},
+    # Office zeigt beim Start zuerst ein Ladebild; das Programmfenster hat diese Klasse.
+    "word": {"name": "Word", "programm": "winword", "klasse": "OpusApp"},
+    "excel": {"name": "Excel", "programm": "excel", "klasse": "XLMAIN"},
+    "powerpoint": {"name": "PowerPoint", "programm": "powerpnt", "klasse": "PPTFrameClass"},
 }
+OFFICE = ("word", "excel", "powerpoint")
 MODI = ("oeffnen", "vorholen")
 WARTEN_AUF_FENSTER_SEKUNDEN = 8.0
 WARTEN_TAKT_SEKUNDEN = 0.25
@@ -75,6 +80,13 @@ def programmdatei(schluessel: str) -> Optional[Path]:
             basis = os.environ.get(umgebung)
             if basis:
                 kandidaten.append(Path(basis) / "Google" / "Chrome" / "Application" / "chrome.exe")
+    elif schluessel in OFFICE:
+        datei = PROGRAMME[schluessel]["programm"] + ".exe"
+        kandidaten = [_app_pfad_aus_registry(datei)]
+        for umgebung in ("ProgramFiles", "ProgramFiles(x86)"):
+            basis = os.environ.get(umgebung)
+            if basis:
+                kandidaten.append(Path(basis) / "Microsoft Office" / "root" / "Office16" / datei)
     else:
         return None
     for pfad in kandidaten:
@@ -177,6 +189,18 @@ def fenster_von(schluessel: str, *, liste: Callable[[], Any] = None, klasse: Cal
             continue
         return int(f["hwnd"]), gesperrt
     return None, gesperrt
+
+
+def meldung(ergebnis: Mapping[str, Any]) -> str:
+    """Ausgang von ``ausfuehren`` fuer das Aufgabenbuch: fester Wortlaut, den das Gehirn liest."""
+    teile = [str(ergebnis["getan"])]
+    if ergebnis["getan"] == "gestartet" and ergebnis.get("fenster_da") is False:
+        teile.append("kein Fenster erschienen")
+    elif ergebnis["getan"] == "gestartet" and ergebnis.get("vorn") is False:
+        teile.append("Fenster nicht vorn")
+    if ergebnis.get("verdeckt_von"):
+        teile.append("verdeckt von " + blick.programm_kurz(ergebnis["verdeckt_von"]))
+    return ", ".join(teile)
 
 
 def ausfuehren(schluessel: str, modus: str, *, schlafen: Callable[[float], None] = time.sleep) -> dict[str, Any]:
