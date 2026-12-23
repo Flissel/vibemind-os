@@ -25,6 +25,7 @@ from spaces.marketing.api.oberflaeche import marken_liste                       
 from spaces.marketing.api.oberflaeche import marke_unterlagen                           # Unterlagen (09.12.)
 from spaces.marketing.api.oberflaeche import marke_video                                # Video-Setup (117, 16.12.)
 from spaces.marketing.api.oberflaeche import werkbank_abgabe
+from spaces.marketing.api.oberflaeche import werkbank_karte                             # Karte "Vorgemerkt" (118)
 from spaces.marketing.api.oberflaeche import merkzettel                                 # Merkzettel (Stufe 2)
 from spaces.marketing.api.oberflaeche import daten
 from spaces.zugang import einlass as _einlass
@@ -38,6 +39,7 @@ MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen, kampagne, w
 MODULE_MIT_TEXTEN += (marke_ansicht, marken_liste, marke_unterlagen)                    # Marke (08./09.12.)
 MODULE_MIT_TEXTEN += (merkzettel,)                                                      # Merkzettel (Stufe 2)
 MODULE_MIT_TEXTEN += (marke_video,)                                                     # Video-Setup (117)
+MODULE_MIT_TEXTEN += (werkbank_karte,)                                                  # Karte "Vorgemerkt" (118)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
 
@@ -127,6 +129,7 @@ router.add_api_route("/podcast/{aid}/abbrechen", bestellen.folge_abbrechen, meth
 # Stufe B, Punkt 3: Werkbank (seit dem Selbstlauf 10.12. ohne Kosten-Schalter)
 # Lange Videos (08.12.): eine Pruefseite je Video; die alte Szenenseite leitet auf ihr Sprungziel um
 router.add_api_route("/werkbank/pruefen.js", werkbank_pruefen.skript, methods=["GET"])     # vor {aid}
+router.add_api_route("/werkbank/karte.js", werkbank_karte.skript, methods=["GET"])         # vor {aid}
 router.add_api_route("/werkbank/{aid}", huelle.seiten_route("/werkbank", werkbank_pruefen.seite_bauen),
                      methods=["GET"])
 router.add_api_route("/werkbank/{aid}/szene/{nr}", werkbank_pruefen.zur_szene, methods=["GET"])
@@ -145,6 +148,9 @@ router.add_api_route("/werkbank/{aid}/wuensche", werkbank_abgabe.wuensche, metho
 router.add_api_route("/werkbank/{aid}/verbessern", werkbank_abgabe.verbessern, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/ganz-neu", werkbank_abgabe.ganz_neu, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/an-sales", werkbank_abgabe.an_sales, methods=["POST"])
+# Karte "Vorgemerkt" (22.12.): was der Chat vorgemerkt hat, und das Ja des Betreibers dazu
+router.add_api_route("/werkbank/{aid}/karte.json", werkbank_karte.stand, methods=["GET"])
+router.add_api_route("/werkbank/{aid}/karte/ja", werkbank_karte.ja, methods=["POST"])
 # Stufe C, Punkt 5: Teilen als Versandauftrag an Sales (nur mit MARKETING_BESTELLEN=an; versendet nichts)
 router.add_api_route("/reels/{aid}/teilen", teilen.reel_teilen, methods=["POST"])
 router.add_api_route("/podcast/{aid}/teilen", teilen.folge_teilen, methods=["POST"])
@@ -183,9 +189,9 @@ huelle.vorab_auslassen(OHNE_PRUEFUNG)
 
 
 # --- Beim Start von marketing-api (Welle 1b): Marken, die keine Organisation werden koennen ----------------------
-# Der Hook haengt am Router; server.py bindet ihn ein und uebernimmt damit den Start (api/server.py bleibt unberuehrt,
-# test_migration_112.test_kein_video_py_server_py). FastAPI ruft einen Router-Hook ueber include_router zweimal auf
-# (on_startup und zusammengefuehrte lifespan): darum startet die Pruefung je Prozess hoechstens einmal.
+# Der Hook haengt am Router; server.py bindet ihn ein und uebernimmt damit den Start. FastAPI ruft einen Router-Hook
+# ueber include_router zweimal auf (on_startup und zusammengefuehrte lifespan): darum startet die Pruefung je Prozess
+# hoechstens einmal.
 
 def mandanten_warnungen(mandanten: list) -> list[str]:
     """Je Zeile aus marketing.mandanten, deren id kein Kurzname einer Marke ist (^[a-z][a-z0-9]{1,30}$,

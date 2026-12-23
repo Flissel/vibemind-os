@@ -388,7 +388,7 @@ def test_117_ist_110_plus_setup_und_figuren():
     assert neu.replace(LOESCH_ZUSATZ, "", 1) == alt
 
 
-def test_loesch_funktion_ist_die_letzte_und_110_die_vorige():
+def test_loesch_funktion_110_dann_117_dann_118():
     s = _sql()
     # nach der Loesch-Funktion nur noch die Regel an den Marken (am Ende, s. test_sperre_allgemein_...) und COMMIT
     assert _code_zeilen(s.split(_definition(s, LOESCHEN), 1)[1]) == [
@@ -396,7 +396,7 @@ def test_loesch_funktion_ist_die_letzte_und_110_die_vorige():
     hoechste = [p.name[:3] for p in sorted(DB.glob("[0-9][0-9][0-9]_*.sql"))
                 if re.search(rf"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+marketing\.{LOESCHEN}\(",
                              _ohne_kommentare(p.read_text(encoding="utf-8")))]
-    assert hoechste[-2:] == ["110", "117"]
+    assert hoechste[-3:] == ["110", "117", "118"]
 
 
 # --- verify_117 ----------------------------------------------------------------------------------------------------

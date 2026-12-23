@@ -3,7 +3,8 @@ Nur GET, nur lesen, Header X-Agent-Key (bilder._agent_schluessel), Query `firma`
 unbekannt oder inaktiv -> 404, bevor irgendetwas gelesen wird. Gelesen wird ueber die Lesefunktionen der
 Oberflaeche (oberflaeche.daten), die die Pult-Wege mit allen Parametern aufrufen; ein Stueck einer fremden Firma
 ist 404. Jede Antwort geht durch _kuerzen (hoechstens 50 Eintraege je Liste, 4000 Zeichen je Text, 40 000 Zeichen
-JSON, nie stumm: "gekuerzt"; der Schluessel `pflichtteil` faellt ueberall weg).
+JSON, nie stumm: "gekuerzt"; der Schluessel `pflichtteil` faellt ueberall weg). Ausnahme: der Wunsch-Entwurf einer
+Szene kommt immer ganz (hoechstens 2000 Zeichen) und zaehlt nicht mit.
 
 stueck_gehoert ist die Lesart fuer die Bitten (Task 5): gehoert ein Stueck des Seitenbezugs der Firma, auch wenn es
 in keiner Liste steht. Dieses Modul importiert nichts aus chat_bitten (Kreisimport mit Task 5)."""
@@ -23,7 +24,7 @@ from spaces.marketing.api.oberflaeche import daten
 from spaces.marketing.api.oberflaeche import werkbank as _werkbank_seite
 from spaces.marketing.api.plan import _mandant as _firma_pruefen
 from spaces.marketing.api.pult import _lesen_einer, lit
-from spaces.marketing.api.werkbank import AN, ART
+from spaces.marketing.api.werkbank import AN, ART, zeilen_lf
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agent/chat")
@@ -333,7 +334,7 @@ def werkbank(firma: str = Query(...), x_agent_key: str | None = Header(None)):
     return _kuerzen({"werke": _werke(m), "uebergaben": _uebergaben(m)})
 
 
-_SZENE_FELDER = ("nr", "kurz", "sprechtext", "stand")
+_SZENE_FELDER = ("nr", "kurz", "sprechtext", "stand", "fassung")
 
 
 @router.get("/werkbank/{aid}")
@@ -348,12 +349,20 @@ def werk(aid: str, firma: str = Query(...), x_agent_key: str | None = Header(Non
     if w.get("mandant") not in (None, m):
         raise HTTPException(404, "Unbekannter Auftrag")
     eingabe, kennungen = _dict(w.get("eingabe")), _dict(antwort.get("kennungen"))
-    szenen = [{**_felder(s, _SZENE_FELDER), "vorschlag": kennungen.get(str(s.get("nr")))}
-              for s in _zeilen(w.get("szenen"))]
-    return _kuerzen({"werk": {
+    roh = _zeilen(w.get("szenen"))
+    szenen = [{**_felder(s, _SZENE_FELDER), "vorschlag": kennungen.get(str(s.get("nr"))),
+               "ton_vorgemerkt": s.get("ton_vorgemerkt") is True} for s in roh]           # ohne 118 fehlt die Spalte
+    aus = _kuerzen({"werk": {
         "id": a, "thema": eingabe.get("thema") or eingabe.get("titel"), "stand": antwort.get("stand"),
         "gliederung_stand": w.get("gliederung_stand"), "gliederung": w.get("gliederung"),
-        "gliederung_vorschlag": antwort.get("gliederung_kennung"), "szenen": szenen}})
+        "gliederung_vorschlag": antwort.get("gliederung_kennung"), "gesendet": antwort.get("gesendet") is True,
+        "video_fassung": w.get("video_fassung"),
+        "in_arbeit": any(s.get("stand") not in ("fertig", "clip_wartet") for s in roh), "szenen": szenen}})
+    # erst nach dem Kuerzen: der Chat darf einen Entwurf nur ersetzen, wenn er ihn ganz kennt
+    entwuerfe = {s.get("nr"): zeilen_lf(s.get("wunsch_entwurf")) for s in roh}
+    for s in _zeilen(_dict(aus.get("werk")).get("szenen")):
+        s["wunsch_entwurf"] = entwuerfe.get(s["nr"])
+    return aus
 
 
 # ─── Was wartet, Merkzettel ─────────────────────────────────────────────

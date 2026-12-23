@@ -204,7 +204,8 @@ def test_gebunden_nach_stopp_ruft_fn_nicht(caplog, fehler):
 
 def test_gestoppt_wortlaut():
     assert chat_werkzeuge.GESTOPPT == "Die Bitte wurde gestoppt oder ist abgelaufen; es wurde nichts angelegt."
-    assert chat_werkzeuge.SCHREIBEND == frozenset({"plan_vorschlagen"})
+    assert chat_werkzeuge.SCHREIBEND == frozenset({"plan_vorschlagen", "video_wunsch_eintragen",
+                                                   "video_ton_vormerken"})
 
 
 def test_schreibend_nach_stopp_ruft_nichts(fake_api):
@@ -539,6 +540,136 @@ def test_uebergeben_nennt_die_marke_nicht_als_ziel(eigener):
                              "du nichts.")
 
 
+# ─── Werkzeuge fuer das offene Video ────────────────────────────────────
+
+WERK = "0b6c3f1e-9a4d-4c2e-8f10-1a2b3c4d5e6f"
+VIDEO_BEZUG = {"bereich": "werkbank", "werk": WERK}
+VIDEO_WERKZEUGE = ("video_wunsch_eintragen", "video_ton_vormerken")
+VIDEO_AUFRUFE = [("video_wunsch_eintragen", {"szenen": [3], "wunsch": "Kürzer"}),
+                 ("video_ton_vormerken", {"szenen": [3]})]
+
+
+def _video_werkzeuge(api=None) -> dict:
+    return {f.__name__: f for f in werkzeuge("alpha", "werkbank", BITTE_ID, "leiste", api or FalscheApi(),
+                                             VIDEO_BEZUG)}
+
+
+def test_werkzeuge_nur_auf_der_pruefseite():
+    ohne = namen("werkbank")
+    assert namen("werkbank", "leiste", VIDEO_BEZUG) == (*VIDEO_WERKZEUGE, *ohne)
+    assert not set(VIDEO_WERKZEUGE) & set(ohne)
+    for bezug in (None, {}, "kaputt", {"bereich": "werkbank", "werk": "kein-uuid"},
+                  {**VIDEO_BEZUG, "monat": "2027-05"}):
+        assert namen("werkbank", "leiste", bezug) == ohne, bezug
+        gebaut = werkzeuge("alpha", "werkbank", BITTE_ID, "leiste", FalscheApi(), bezug)
+        assert tuple(f.__name__ for f in gebaut) == ohne, bezug
+    assert namen("plan", "leiste", VIDEO_BEZUG) == namen("plan")
+    assert namen("werkbank", "uebergabe", VIDEO_BEZUG) == namen("werkbank", "uebergabe")
+
+
+def test_werk_und_firma_in_keinem_schema():
+    pytest.importorskip("mcp")
+    import anyio
+    from mcp.server.fastmcp import FastMCP
+
+    from spaces.marketing.claw.mcp_huelle import im_thread
+
+    server = FastMCP("probe")
+    for fn in _video_werkzeuge().values():
+        server.tool()(im_thread(fn))
+    schemata = {t.name: t.inputSchema for t in anyio.run(server.list_tools)}
+    assert tuple(schemata) == namen("werkbank", "leiste", VIDEO_BEZUG)
+    for name, schema in schemata.items():
+        assert not {"firma", "werk"} & set(schema["properties"]), name
+        assert "firma" not in json.dumps(schema) and WERK not in json.dumps(schema), name
+    wunsch, ton = (schemata[n] for n in VIDEO_WERKZEUGE)
+    assert list(wunsch["properties"]) == ["szenen", "wunsch", "ersetzen", "bisher"]
+    assert wunsch["required"] == ["szenen", "wunsch"]
+    assert wunsch["properties"]["szenen"]["items"] == {"type": "integer"}
+    assert list(ton["properties"]) == ["szenen", "zuruecknehmen"] and ton["required"] == ["szenen"]
+
+
+@pytest.mark.parametrize("name, kw", VIDEO_AUFRUFE)
+def test_eigenes_werk_im_aufruf_abgewiesen(monkeypatch, name, kw):
+    aufrufe, api = _api_antwortet(monkeypatch, 200, json.dumps({"ok": True, "szenen": [{"nr": 3}]})), FalscheApi()
+    fn = _video_werkzeuge(api)[name]
+    for eigenes in ({"werk": STUECK_ID}, {"firma": "beta"}):
+        assert fn(**kw, **eigenes) == {"ok": False, "fehler": KEINE_ANTWORT}
+    assert aufrufe == [] and api.aufrufe == []
+
+
+@pytest.mark.parametrize("name, kw", VIDEO_AUFRUFE)
+def test_eigenes_werk_faellt_im_protokoll_weg(monkeypatch, name, kw):
+    """Ueber das Protokoll kommt es gar nicht erst an: der Aufruf laeuft am offenen Video der eigenen Firma."""
+    pytest.importorskip("mcp")
+    import anyio
+    from mcp.server.fastmcp import FastMCP
+
+    from spaces.marketing.claw.mcp_huelle import im_thread
+
+    fremdes = "7d8e9f00-1122-4334-8556-778899aabbcc"
+    aufrufe = _api_antwortet(monkeypatch, 200, json.dumps({"ok": True, "szenen": [{"nr": 3}]}))
+    server = FastMCP("probe")
+    for fn in _video_werkzeuge().values():
+        server.tool()(im_thread(fn))
+    anyio.run(server.call_tool, name, {**kw, "werk": fremdes, "firma": "beta"})
+    (aufruf,) = aufrufe
+    assert f"/api/agent/chat/werkbank/{WERK}/" in aufruf["url"] and aufruf["url"].endswith("?firma=alpha")
+    assert fremdes not in json.dumps(aufruf) and "beta" not in json.dumps(aufruf)
+
+
+@pytest.mark.parametrize("name, kw", VIDEO_AUFRUFE)
+def test_video_werkzeug_schreibt_am_gebundenen_video(monkeypatch, name, kw):
+    aufrufe, api = _api_antwortet(monkeypatch, 200, json.dumps({"ok": True, "szenen": [{"nr": 3}]})), FalscheApi()
+    assert _video_werkzeuge(api)[name](**kw)["ok"] is True
+    (aufruf,) = aufrufe
+    assert f"/api/agent/chat/werkbank/{WERK}/" in aufruf["url"] and aufruf["url"].endswith("?firma=alpha")
+    assert api.aufrufe == [("schreibt", BITTE_ID), ("angelegt", BITTE_ID, {
+        "bereich": "werkbank", "bezug": VIDEO_BEZUG, "titel": "Szene 3"})]
+
+
+@pytest.mark.parametrize("name, kw", VIDEO_AUFRUFE)
+def test_nach_stopp_nichts_eingetragen(monkeypatch, name, kw):
+    aufrufe, api = _api_antwortet(monkeypatch, 200, "{}"), FalscheApi()
+    api.schreibt_wirft = True
+    assert _video_werkzeuge(api)[name](**kw) == {"ok": False, "fehler": chat_werkzeuge.GESTOPPT}
+    assert aufrufe == [] and api.aufrufe == [("schreibt", BITTE_ID)]
+
+
+@pytest.mark.parametrize("name, kw", VIDEO_AUFRUFE)
+def test_409_satz_kommt_beim_modell_an(monkeypatch, name, kw):
+    from spaces.marketing.api import werkbank
+
+    for satz in (werkbank.GESENDET_SATZ, werkbank.BEENDET_SATZ):
+        api = FalscheApi()
+        _api_antwortet(monkeypatch, 409, json.dumps({"detail": satz}, ensure_ascii=False))
+        assert _video_werkzeuge(api)[name](**kw) == {"ok": False, "fehler": satz}
+        assert [a[0] for a in api.aufrufe] == ["schreibt"]                    # nichts als angelegt gemeldet
+
+
+def test_ablehnung_behaelt_den_ganzen_inhalt(monkeypatch):
+    szenen = [{"nr": 3, "wunsch": "ü" * 2000}]
+    _api_antwortet(monkeypatch, 200, json.dumps({"ok": False, "grund": "Nicht eingetragen.", "szenen": szenen}))
+    api = FalscheApi()
+    antwort = _video_werkzeuge(api)["video_wunsch_eintragen"](szenen=[3], wunsch="Neu", ersetzen=True, bisher="alt")
+    assert antwort == {"ok": False, "fehler": "Nicht eingetragen.", "szenen": szenen}
+    assert [a[0] for a in api.aufrufe] == ["schreibt"]
+
+
+@pytest.mark.parametrize("rumpf", ["{}", "[]", "null", '{"ok": false}', '{"ok": true}'])
+def test_unverstaendliche_antwort_ist_kein_erfolg(monkeypatch, rumpf):
+    _api_antwortet(monkeypatch, 200, rumpf)
+    api = FalscheApi()
+    assert _video_werkzeuge(api)["video_ton_vormerken"](szenen=[3]) == {"ok": False, "fehler": KEINE_ANTWORT}
+    assert [a[0] for a in api.aufrufe] == ["schreibt"]
+
+
+def test_video_lesen_gibt_lange_entwuerfe_ganz_weiter(monkeypatch):
+    werk = {"werk": {"szenen": [{"nr": n, "wunsch_entwurf": "ß" * 2000} for n in range(1, 16)]}, "gekuerzt": False}
+    _api_antwortet(monkeypatch, 200, json.dumps(werk))
+    assert _video_werkzeuge()["video_lesen"](video=WERK) == {"ok": True, "daten": werk}
+
+
 # ─── main ───────────────────────────────────────────────────────────────
 
 _VOLL = {"MK_CHAT_FIRMA": "alpha", "MK_CHAT_BEREICH": "plan", "MK_CHAT_BEZUG": '{"bereich": "plan"}',
@@ -570,6 +701,29 @@ def test_main_ohne_angaben_endet_mit_2(monkeypatch, capsys, tmp_path, aenderung)
     assert aus.out == ""
     assert len(aus.err.strip().splitlines()) == 1
     assert SCHLUESSEL not in aus.err
+
+
+@pytest.mark.parametrize("bezug, da", [
+    (json.dumps({"bereich": "werkbank", "werk": WERK, "szene": 3}), True),
+    (json.dumps({"bereich": "werkbank"}), False), (json.dumps({"bereich": "werkbank", "werk": "kaputt"}), False),
+    (json.dumps({"bereich": "werkbank", "werk": WERK, "monat": "2027-05"}), False),
+    ("{kein json", False), ("[" * 5000, False), ("5", False)])
+def test_main_nimmt_das_video_aus_dem_bezug(monkeypatch, tmp_path, bezug, da):
+    """Ein unbrauchbarer Bezug kostet nur die Werkzeuge fuer das Video, der Server laeuft weiter."""
+    monkeypatch.setattr(chat_werkzeuge, "umgebung_laden", lambda: None)
+    monkeypatch.setattr(chat_werkzeuge, "ENV_DATEI", tmp_path / "gibt-es-nicht.env")
+    for k, v in {**_VOLL, "MK_CHAT_BEREICH": "werkbank", "MK_CHAT_BEZUG": bezug, "MK_CHAT_QUELLE": "leiste",
+                 "MARKETING_BILD_URL": "http://127.0.0.1:9", "MARKETING_BILD_KEY": SCHLUESSEL}.items():
+        monkeypatch.setenv(k, v)
+    gebaut: list[list[str]] = []
+
+    def merken(*a, **kw):
+        gebaut.append([f.__name__ for f in werkzeuge(*a, **kw)])
+        raise _Halt
+    monkeypatch.setattr(chat_werkzeuge, "werkzeuge", merken)
+    with pytest.raises(_Halt):
+        chat_werkzeuge.main()
+    assert gebaut == [[*(VIDEO_WERKZEUGE if da else ()), *namen("werkbank")]]
 
 
 API_WERTE = {"MARKETING_API_KEY": "api-erfunden-5e61b7", "MARKETING_AGENT_KEY": "agent-erfunden-2c84d0"}
@@ -675,13 +829,15 @@ def test_schluessel_laden_ohne_datei_und_ohne_luecke_liest_nichts(monkeypatch, t
 # ─── Server als eigener Prozess ─────────────────────────────────────────
 
 
-def test_server_meldet_genau_die_namen(tmp_path):
+@pytest.mark.parametrize("bezug", [{"bereich": "plan"}, VIDEO_BEZUG], ids=["plan", "video"])
+def test_server_meldet_genau_die_namen(tmp_path, bezug):
     pytest.importorskip("mcp")
     import anyio
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    umgebung = {**_VOLL, "MK_CHAT_QUELLE": "leiste",
+    umgebung = {**_VOLL, "MK_CHAT_QUELLE": "leiste", "MK_CHAT_BEREICH": bezug["bereich"],
+                "MK_CHAT_BEZUG": json.dumps(bezug),
                 "MARKETING_BILD_URL": "http://127.0.0.1:9", "MARKETING_BILD_KEY": SCHLUESSEL,
                 # alle Namen, die umgebung_laden und schluessel_laden suchen: dann liest der Prozess keine .env
                 "FASTEMBED_CACHE_PATH": str(tmp_path), "MARKETING_BILDMODELL": "probe",
@@ -700,8 +856,9 @@ def test_server_meldet_genau_die_namen(tmp_path):
 
     init, tools = anyio.run(liste)
     assert init.serverInfo.name == SERVER
-    assert tuple(t.name for t in tools) == namen("plan", "leiste")
-    assert {*LESE_HUELLEN, "plan_lesen", "marke_lesen", "plan_vorschlagen", "merkzettel_vorschlagen",
+    assert tuple(t.name for t in tools) == namen(bezug["bereich"], "leiste", bezug)
+    eigene = VIDEO_WERKZEUGE if "werk" in bezug else ("plan_vorschlagen",)
+    assert {*LESE_HUELLEN, "plan_lesen", "marke_lesen", *eigene, "merkzettel_vorschlagen",
             UEBERGEBEN} == {t.name for t in tools}
     for t in tools:
         assert "firma" not in json.dumps(t.inputSchema), t.name

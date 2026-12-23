@@ -2,12 +2,16 @@
 // alles benutzbar. Es liest nur data-Angaben aus dem HTML (Modus, Start, Laenge, Quelle je Szene), ruft nichts ab
 // und merkt sich noch nicht geschickte Eingaben nur in sessionStorage dieses Tabs. Seitenvertrag:
 // werkbank_pruefen.py (.werkbank.pruefen[data-modus][data-aid], #wb-player, .spur, li.szene, #wb-abgabe, mit
-// fertigem Video #wb-kasten und je Szene .kasten-rumpf und im Kopf [data-notiert]).
+// fertigem Video #wb-kasten und je Szene .kasten-rumpf und im Kopf [data-notiert] und [data-gespeichert]).
+// Fuer die Chat-Leiste (22.12.) stehen an der Wurzel data-szene (die laufende Szene, erst nach Abspielen, Spulen oder
+// Klick) und data-ungespeichert ("", "w" Wunsch, "t" eigener Text; jede Aenderung meldet wb-ungespeichert). Was der
+// Chat vorgemerkt hat, kommt als wb-entwuerfe von der Karte (werkbank_karte.js).
 (function () {
   "use strict";
 
   const SPEICHER = "wb-pruefen:";
   const FELD = /^([wt])-([1-9][0-9]{0,2})$/;
+  const RUHE_MS = 500;                  // so lange nach dem Anhalten zaehlt kein Absenden (Doppelklick)
 
   const alle = (wurzel, auswahl) => Array.from(wurzel.querySelectorAll(auswahl));
   const zahl = (roh) => (roh === null || roh === "" || !isFinite(Number(roh)) ? null : Number(roh));
@@ -64,8 +68,8 @@
     return feld && typeof feld.value === "string" ? feld.value : "";
   }
 
-  // Die Marke des gespeicherten Entwurfs, den die Seite zeigte (ws-{nr}); fehlt sie, null. Das Skript liest
-  // sie nur, setzt und speichert sie nie als Feld.
+  // Die Marke des gespeicherten Entwurfs, den die Seite zeigte (ws-{nr}); fehlt sie, null. Das Skript setzt sie nur
+  // zusammen mit dem Wunschfeld (entwurfZeigen) und speichert sie nie als Feld.
   function wunschMarke(form, wo) {
     const feld = form.elements.namedItem("ws-" + wo);
     return feld && typeof feld.value === "string" ? feld.value : null;
@@ -77,15 +81,16 @@
   }
 
   // Nur was vom Anfangswert abweicht, je Feld mit der Marke der Szene, die die Seite zeigte; ein Wunsch dazu mit
-  // der Marke des Entwurfs, den die Seite dabei zeigte.
+  // dem Entwurf, den die Seite dabei zeigte, und dessen Marke.
   function eingabenSammeln(form) {
     const gemerkt = {};
     textfelder(form).forEach((feld) => {
       const teile = FELD.exec(feld.name);
       if (!teile || feld.value === feld.defaultValue) return;
       const v = marke(form, teile[2]);
-      gemerkt[feld.name] = teile[1] === "w" ? { w: feld.value, v, ws: wunschMarke(form, teile[2]) }
-        : { w: feld.value, v };
+      gemerkt[feld.name] = teile[1] === "w"
+        ? { w: feld.value, v, ws: wunschMarke(form, teile[2]), d: feld.defaultValue } : { w: feld.value, v };
+      if (feld.dataset.gesehen) gemerkt[feld.name].g = feld.dataset.gesehen;
     });
     return gemerkt;
   }
@@ -107,21 +112,32 @@
     }
   }
 
-  // Nie in eine Szene, die sich seitdem geaendert hat (andere Marke: neue Fassung, neuer Clip). Ein Wunsch nur, wenn
-  // die Seite noch denselben gespeicherten Entwurf zeigt wie beim Merken: sonst loeschte ein gemerktes leeres Feld
-  // einen Entwurf, den niemand gesehen hat. Was nicht passt, faellt beim anschliessenden Speichern aus dem Speicher.
+  // Nie in eine Szene, die sich seitdem geaendert hat (andere Marke: neue Fassung, neuer Clip). Ist inzwischen ein
+  // anderer Entwurf gespeichert, faellt ein geleertes Feld heraus: es loeschte einen Entwurf, den niemand gesehen hat.
+  // Getipptes kommt zurueck, mit dem Entwurf und der Marke von damals. Was die Seite jetzt zeigte, ist dann der neue
+  // Stand der Szene: Rueckgabe wie wb-entwuerfe ([{nr, wunsch, marke}]). Was nicht passt, faellt beim anschliessenden
+  // Speichern aus dem Speicher.
   function einsetzen(form, gemerkt) {
+    const ueberholt = [];
     Object.keys(gemerkt).forEach((name) => {
       const teile = FELD.exec(name);
       const eintrag = gemerkt[name];
       if (!teile || !eintrag || typeof eintrag.w !== "string" || eintrag.v !== marke(form, teile[2])) return;
-      if (teile[1] === "w" && (typeof eintrag.ws !== "string" || eintrag.ws !== wunschMarke(form, teile[2]))) return;
       const feld = textfelder(form).find((t) => t.name === name);
-      if (!feld) return;
+      const jetzt = wunschMarke(form, teile[2]);
+      if (!feld || (teile[1] === "w" && (typeof eintrag.ws !== "string" || jetzt === null))) return;
+      if (teile[1] === "w" && eintrag.ws !== jetzt) {
+        if (!eintrag.w.trim() || textGleich(eintrag.w, feld.defaultValue)) return;
+        ueberholt.push({ nr: teile[2], wunsch: feld.defaultValue, marke: jetzt });
+        if (typeof eintrag.d === "string") feld.defaultValue = eintrag.d;
+        form.elements.namedItem("ws-" + teile[2]).value = eintrag.ws;
+      }
       feld.value = eintrag.w;
+      if (typeof eintrag.g === "string") feld.dataset.gesehen = eintrag.g;
       const huelle = feld.closest("details");
       if (huelle && teile[1] === "t" && !textGleich(feld.value, feld.defaultValue)) huelle.open = true;
     });
+    return ueberholt;
   }
 
   // Marke "Wunsch notiert" (Brief 8b) im Kopf jeder Szene: zu sehen, solange ihr Wunsch oder ihr eigener Text vom
@@ -136,14 +152,87 @@
     });
   }
 
-  function formularAnschliessen(wurzel) {
+  // data-ungespeichert an der Wurzel: was ein Seitenwechsel gerade verloere. Ein eigener Text geht vor. Verglichen wie
+  // bei der Marke "Wunsch notiert".
+  function ungespeichertMelden(wurzel, form) {
+    const arten = textfelder(form).filter((feld) => !textGleich(feld.value, feld.defaultValue))
+      .map((feld) => (FELD.exec(feld.name) || [])[1]);
+    const art = ["t", "w"].find((a) => arten.includes(a)) || "";
+    if (wurzel.dataset.ungespeichert === art) return;
+    wurzel.dataset.ungespeichert = art;
+    document.dispatchEvent(new CustomEvent("wb-ungespeichert"));
+  }
+
+  function zuSehen(teil) {
+    return Boolean(teil && teil.getClientRects().length);
+  }
+
+  // Der Hinweis neben einem Wunschfeld. data-marke: der gespeicherte Wunsch, den er nennt ("" ohne); data-gesehen am
+  // Feld: der, dessen Hinweis zuletzt im Bild war.
+  function hinweisVon(feld) {
+    return feld.closest("label").parentNode.querySelector("[data-neu-gespeichert]");
+  }
+
+  // Ganz im Bild und von nichts verdeckt (klebende Knopfzeile, klebender Player)
+  function imBild(teil) {
+    const r = teil.getBoundingClientRect();
+    return [r.top + 2, r.bottom - 2].every((y) => document.elementFromPoint(r.left + r.width / 2, y) === teil);
+  }
+
+  // Die erste Szene, deren getippter Wunsch einen gespeicherten ersetzte, den der Betreiber nie gesehen hat
+  function ungesehenesFeld(form) {
+    const nr = (feld) => Number(FELD.exec(feld.name)[2]);
+    return textfelder(form).filter((feld) => {
+      if ((FELD.exec(feld.name) || [])[1] !== "w" || textGleich(feld.value, feld.defaultValue)) return false;
+      const wovon = hinweisVon(feld).dataset.marke;
+      return Boolean(wovon) && wovon !== feld.dataset.gesehen;
+    }).sort((a, b) => nr(a) - nr(b))[0] || null;
+  }
+
+  // Der jetzt gespeicherte Wunsch einer Szene ({nr, wunsch, marke} aus karte.json). In ein unberuehrtes Feld kommt er
+  // samt seiner Marke hinein, aber erst, wenn er dabei zu sehen ist: im Feld selbst oder in der ausgeklappten Karte.
+  // Bis dahin lehnt Verbessern ihn als ungesehen ab. Steht im Feld Getipptes oder gerade die Schreibmarke, bleiben Feld
+  // und Marke, und der neue Stand steht daneben. Hat das Ja der Karte ihn angewendet (angewendet), ist nichts
+  // zurueckgenommen: ohne Hinweis gilt der leere Stand, und nur Getipptes bleibt.
+  function entwurfZeigen(wurzel, form, eintrag) {
+    const feld = textfelder(form).find((t) => t.name === "w-" + eintrag.nr);
+    const gezeigt = form.elements.namedItem("ws-" + eintrag.nr);
+    if (!feld || !gezeigt || typeof eintrag.wunsch !== "string" || typeof eintrag.marke !== "string") return;
+    const chip = wurzel.querySelector("#szene-" + eintrag.nr + " [data-gespeichert]");
+    if (chip) chip.hidden = !eintrag.wunsch;
+    const daneben = hinweisVon(feld);
+    let hinweis = "";
+    if (eintrag.marke !== gezeigt.value) {
+      const getippt = !textGleich(feld.value, feld.defaultValue);
+      if (eintrag.angewendet && !eintrag.wunsch) {
+        feld.defaultValue = "";
+        if (!getippt) feld.value = "";
+        gezeigt.value = eintrag.marke;
+      } else if (getippt || document.activeElement === feld) {
+        // Ersatz als Funktion: ein "$" im Wunsch ist sonst ein Zeichen von replace
+        hinweis = eintrag.wunsch ? daneben.dataset.neuGespeichert.replace("{wunsch}", () => eintrag.wunsch)
+          : daneben.dataset.zurueckgenommen;
+      } else if (!eintrag.wunsch || zuSehen(feld) || zuSehen(document.querySelector(".chat-karte"))) {
+        feld.defaultValue = eintrag.wunsch;
+        feld.value = eintrag.wunsch;
+        gezeigt.value = eintrag.marke;
+      }
+    }
+    if (daneben.textContent !== hinweis) daneben.textContent = hinweis;
+    daneben.dataset.marke = hinweis && eintrag.wunsch ? eintrag.marke : "";
+    daneben.hidden = !hinweis;
+  }
+
+  // zurSzene(nr) holt eine Szene in den Kasten (null ohne Kasten)
+  function formularAnschliessen(wurzel, zurSzene) {
     const form = document.getElementById("wb-abgabe");
     if (!form) return;
     const schluessel = SPEICHER + wurzel.dataset.aid;
     const meldung = new URLSearchParams(window.location.search).get("m");
+    let entwuerfe = [];                     // der zuletzt gelesene Stand: gilt weiter, wenn ein Feld frei wird
     // Nur das gelungene Verbessern leert, und nur einmal beim Ankommen: danach verschwinden m/n/s aus der Adresse
     // (Hash und andere Angaben bleiben), damit Neuladen oder Zurueck neue Eingaben nicht wieder loescht. Nach
-    // "Wuensche speichern" zeigt die Seite die Entwuerfe selbst (andere Marke: sie fallen aus dem Speicher); ein
+    // "Wuensche speichern" zeigt die Seite die Entwuerfe selbst (gleicher Text: sie fallen aus dem Speicher); ein
     // eigener Text bleibt gemerkt, er zaehlt erst mit Verbessern.
     if (meldung === "verbessern") {
       try { sessionStorage.removeItem(schluessel); } catch (_) { /* nichts zu leeren */ }
@@ -153,20 +242,76 @@
         history.replaceState(history.state, "", adresse.pathname + adresse.search + adresse.hash);
       } catch (_) { /* Adresse bleibt, nur Neuladen leert dann noch einmal */ }
     } else {
-      einsetzen(form, lesen(schluessel));
-      speichern(schluessel, form);          // nur behalten, was eingesetzt wurde: Veraltetes faellt heraus
+      entwuerfe = einsetzen(form, lesen(schluessel));
     }
-    notiertZeigen(wurzel, form);
+    const hinweise = alle(wurzel, "[data-neu-gespeichert]");
+    const gesehen = (feld) => {
+      feld.dataset.gesehen = hinweisVon(feld).dataset.marke;
+      speichern(schluessel, form);
+    };
+    const pruefen = (eintraege) => eintraege.forEach(({ target }) => {
+      const feld = textfelder(form).find((t) => t.name.startsWith("w-") && hinweisVon(t) === target);
+      if (feld && target.dataset.marke && imBild(target)) gesehen(feld);
+    });
+    const beobachter = "IntersectionObserver" in window
+      ? new IntersectionObserver(pruefen, { threshold: [0.9, 0.99, 1] }) : null;
+    const nachziehen = () => {
+      if (beobachter) pruefen(beobachter.takeRecords());    // was noch aussteht, gilt dem bisherigen Hinweis
+      const vorher = hinweise.map((h) => h.dataset.marke);
+      entwuerfe.forEach((eintrag) => entwurfZeigen(wurzel, form, eintrag));
+      hinweise.forEach((h, i) => {                          // ein anderer Hinweis an derselben Stelle: neu ansehen
+        if (!beobachter || h.dataset.marke === vorher[i]) return;
+        beobachter.unobserve(h);
+        if (h.dataset.marke) beobachter.observe(h);
+      });
+      speichern(schluessel, form);
+      notiertZeigen(wurzel, form);
+      ungespeichertMelden(wurzel, form);
+    };
+    nachziehen();                           // merkt nur, was eingesetzt wurde: Veraltetes faellt heraus
     // An der Wurzel, nicht am Formular: Felder im Kasten stehen ausserhalb des Formulars, ihre Ereignisse steigen
     // nur bis zur Wurzel auf
-    const aenderung = (ereignis) => {
-      if (ereignis.target && ereignis.target.form === form) {
-        speichern(schluessel, form);
-        notiertZeigen(wurzel, form);
-      }
-    };
-    wurzel.addEventListener("change", aenderung);
-    wurzel.addEventListener("input", aenderung);
+    const aenderung = (ereignis) => { if (ereignis.target && ereignis.target.form === form) nachziehen(); };
+    ["change", "input", "focusout"].forEach((art) => wurzel.addEventListener(art, aenderung));
+    wurzel.addEventListener("wb-kasten", nachziehen);       // eine andere Szene ist zu sehen
+    document.addEventListener("wb-entwuerfe", (ereignis) => {
+      entwuerfe = Array.isArray(ereignis.detail) ? ereignis.detail.filter(Boolean) : [];
+      nachziehen();
+    });
+    // Ersetzte das Absenden etwas Ungesehenes, wird es einmal angehalten: die Szene kommt ins Bild und gilt damit als
+    // gesehen, das naechste Druecken geht durch. Vor einmalSenden, das sonst schon "gesendet" vermerkte.
+    const satz = document.querySelector("[data-anhalten]");
+    let ruheBis = 0;
+    let enterZaehlt = true;
+    // Der Fokus steht nach dem Anhalten im Wunschfeld: ein Enter, das den Knopf gedrueckt hat oder in die Ruhe faellt,
+    // zaehlt bis zum Loslassen nicht, sonst schriebe es dort Zeilen oder schickte doch noch ab.
+    document.addEventListener("keydown", (ereignis) => {
+      if (ereignis.key !== "Enter" || !ereignis.target || ereignis.target.form !== form) return;
+      if (!ereignis.repeat) enterZaehlt = Date.now() >= ruheBis;
+      if (!enterZaehlt) ereignis.preventDefault();
+    }, true);
+    // In der Ruhe zaehlt kein Formular der Seite: der zweite Klick eines Doppelklicks galt noch dem ersten, und weil die
+    // Seite dabei rollt, kann er auch einen anderen Knopf treffen.
+    wurzel.addEventListener("submit", (ereignis) => {
+      if (Date.now() >= ruheBis) return;
+      ereignis.preventDefault();
+      ereignis.stopImmediatePropagation();
+    }, true);
+    form.addEventListener("submit", (ereignis) => {
+      const feld = form.dataset.gesendet === "1" ? null : ungesehenesFeld(form);
+      if (!feld) return;
+      ereignis.preventDefault();
+      ereignis.stopImmediatePropagation();
+      const nr = FELD.exec(feld.name)[2];
+      if (zurSzene) zurSzene(nr);
+      feld.focus({ preventScroll: true });
+      hinweisVon(feld).scrollIntoView({ block: "center" });
+      gesehen(feld);
+      satz.textContent = satz.dataset.anhalten.replace("{nr}", nr);
+      satz.hidden = false;
+      ruheBis = Date.now() + RUHE_MS;
+      enterZaehlt = false;
+    });
   }
 
   // Doppelt gedrueckt schickt nur einmal: das zweite Absenden derselben Seite faellt weg. Der Knopf bleibt
@@ -242,6 +387,7 @@
         kasten.hidden = false;
         wurzel.classList.add("kasten-an");
       }
+      wurzel.dispatchEvent(new CustomEvent("wb-kasten"));
     }
 
     // Solange der Fokus im Kasten liegt (Tippen in einem Feld, ein Knopf), wechselt er nicht von selbst
@@ -261,6 +407,8 @@
     const ziele = szenen.filter((s) => (modus === "video" ? s.start !== null : modus === "clips" && s.src));
     let aktuell = null;
     let gestartet = false;
+    let benutzt = false;              // abgespielt, gespult oder eine Szene angeklickt
+    let eigenerSprung = null;         // Sekunde, zu der das Skript beim Laden selbst spult: das zaehlt nicht
     const versucht = new Set();
     const kasten = player && ziele.length ? kastenAnschliessen(wurzel, ziele) : null;
     const breit = window.matchMedia ? window.matchMedia("(min-width: 900px)") : null;
@@ -279,6 +427,16 @@
       if (kasten && aktuell && !player.paused && !kasten.gesperrt()) kasten.zeigen(aktuell);
     }
 
+    // Vorher ist nur die erste Szene markiert, ohne dass sie jemand angesehen haette
+    function szeneMelden() {
+      if (benutzt && aktuell) wurzel.dataset.szene = aktuell.nr;
+    }
+
+    function benutzen() {
+      benutzt = true;
+      szeneMelden();
+    }
+
     function markieren(s, rollen) {
       if (!s || s === aktuell) return;
       if (aktuell) {
@@ -286,6 +444,7 @@
         if (aktuell.abschnitt) aktuell.abschnitt.classList.remove("laeuft");
       }
       aktuell = s;
+      szeneMelden();
       s.li.classList.add("laeuft");
       if (s.abschnitt) s.abschnitt.classList.add("laeuft");
       if (lauf) {
@@ -316,6 +475,7 @@
     function springen(s, insBild) {
       if (modus === "video") { spulen(s.start); markieren(s, false); if (kasten) kasten.zeigen(s); spielen(); }
       else clipLaden(ziele.indexOf(s), true, false);
+      benutzen();
       if (insBild && !feldHatFokus(liste)) s.li.scrollIntoView({ block: "nearest" });
     }
 
@@ -328,12 +488,12 @@
       if (i + 1 < ziele.length) clipLaden(i + 1, gestartet, gestartet);
     }
 
-    if (!player || !ziele.length) return;
+    if (!player || !ziele.length) return null;
     ziele.forEach((s) => {
       if (s.knopf) s.knopf.addEventListener("click", () => springen(s, false));
       if (s.abschnitt) s.abschnitt.addEventListener("click", () => springen(s, true));
     });
-    player.addEventListener("play", () => { gestartet = true; });
+    player.addEventListener("play", () => { gestartet = true; benutzen(); });
     player.addEventListener("playing", () => { if (fehler) fehler.hidden = true; });   // laeuft wieder: Hinweis weg
     player.addEventListener("error", abspielfehler);
     if (modus === "video") {
@@ -343,7 +503,7 @@
         kastenFolgen();
       };
       player.addEventListener("timeupdate", folgen);
-      player.addEventListener("seeked", folgen);
+      player.addEventListener("seeked", folgen);         // zuerst: benutzen meldet die Szene am neuen Ort
     } else {
       player.addEventListener("ended", () => {
         const i = ziele.indexOf(aktuell);
@@ -351,10 +511,16 @@
       });
     }
 
+    player.addEventListener("seeked", () => {
+      const eigener = eigenerSprung !== null && Math.abs(player.currentTime - eigenerSprung) < 0.05;
+      eigenerSprung = null;
+      if (!eigener) benutzen();
+    });
+
     const ziel = /^#szene-([0-9]{1,3})$/.exec(window.location.hash);
     const anfang = (ziel && ziele.find((s) => s.nr === ziel[1])) || null;
     if (modus === "video") {
-      if (anfang) spulen(anfang.start);
+      if (anfang) { eigenerSprung = anfang.start; spulen(anfang.start); }
       markieren(anfang || ziele[0], false);
       if (kasten) kasten.zeigen(aktuell);
     } else {
@@ -363,14 +529,14 @@
       clipLaden(i, false, false);
     }
     if (player.error) abspielfehler();          // Fehler kam schon vor diesem Skript
+    return kasten ? (nr) => kasten.zeigen(ziele.find((s) => s.nr === nr)) : null;
   }
 
   function pruefseite() {
     const wurzel = document.querySelector(".werkbank.pruefen[data-modus]");
     if (!wurzel) return;
     spurBreiten(wurzel);
-    playerAnschliessen(wurzel, szenenLesen(wurzel));
-    formularAnschliessen(wurzel);
+    formularAnschliessen(wurzel, playerAnschliessen(wurzel, szenenLesen(wurzel)));
     einmalSenden();
     wurzel.dataset.bereit = "1";
   }

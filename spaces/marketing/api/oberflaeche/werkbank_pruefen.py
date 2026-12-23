@@ -10,7 +10,8 @@ Ganz neu ab Gliederung und Fertig, an Sales. Nach dem Senden ist das Video zu (n
 
 Die Seite ist ohne Skript benutzbar: der Player zeigt die erste Quelle mit Bedienleiste, jede Szene hat einen
 Verweis auf ihren Clip. Das Skript (/oberflaeche/werkbank/pruefen.js) liest nur data-Angaben aus diesem HTML
-(Modus, Start, Laenge, Quelle je Szene) und ruft selbst nichts ab: darum script-src 'self' ohne connect-src.
+(Modus, Start, Laenge, Quelle je Szene) und ruft selbst nichts ab: darum script-src 'self' ohne connect-src. Was der
+Chat inzwischen vorgemerkt hat, holt die Karte (werkbank_karte.js, nur mit der Chat-Leiste) und reicht es ihm.
 Kennungen der Vorschlaege stehen nicht im Formular; die Abgabe liest sie frisch aus der API."""
 from __future__ import annotations
 
@@ -114,7 +115,12 @@ TEXTE = {
         "e_geaendert": "Diese Szene hat sich inzwischen geändert. Sieh sie dir noch einmal an.",
         "e_nicht_gesendet": "Nicht sicher angekommen: Die Verbindung ist abgebrochen.",
         "e_nicht_uebernommen": "Nicht übernommen: Ein eigener Text zählt erst mit „Verbessern“.",
-        "e_wunsch": "Dein Wunsch", "e_text": "Dein Text",
+        "e_ungesehen": "In Szene {nr} ist inzwischen ein anderer Wunsch gespeichert. Sieh ihn dir an und drück dann "
+                       "noch einmal „Verbessern“.",
+        "e_zurueckgehalten": "Noch nicht gespeichert.",
+        "e_nicht_geleert": "Der Wunsch ist noch nicht gelöscht.",
+        "e_belegt": "Gerade wird an diesem Video gearbeitet. Bitte versuch es gleich noch einmal.",
+        "e_wunsch": "Dein Wunsch", "e_text": "Dein Text", "e_neu": "Gespeicherter Wunsch",
         # Nur Ton neu (15.12.)
         "ton_neu": "Nur Ton neu",
         "ton_neu_satz": "Spricht den Text dieser Szene neu, ohne ihn zu ändern. Das ist ein bezahlter "
@@ -142,6 +148,10 @@ TEXTE = {
         "kasten_kopf": "Szene {nr} von {n} · {von}–{bis}", "kasten_kopf_ab": "Szene {nr} von {n} · ab {von}",
         # Marke einer noch nicht geschickten Eingabe im Kopf der Szene (Brief 8b)
         "notiert": "Wunsch notiert", "gespeichert": "Wunsch gespeichert",
+        "neu_gespeichert": "Neu gespeichert ist: „{wunsch}“. Speicherst du deinen Text, ersetzt er das.",
+        "zurueckgenommen": "Der gespeicherte Wunsch wurde zurückgenommen.",
+        "anhalten": "In Szene {nr} ist inzwischen etwas anderes gespeichert. Sieh es dir an und drück dann noch "
+                    "einmal.",
     },
     "en": {
         "hinweis": "Watch the video, read the texts and write down a wish per scene. “Improve” rebuilds the scenes "
@@ -206,7 +216,11 @@ TEXTE = {
         "e_geaendert": "This scene has changed in the meantime. Please look at it again.",
         "e_nicht_gesendet": "May not have arrived: the connection was interrupted.",
         "e_nicht_uebernommen": "Not taken over: your own text only counts with “Improve”.",
-        "e_wunsch": "Your wish", "e_text": "Your text",
+        "e_ungesehen": "Scene {nr} now has a different saved wish. Have a look and then press “Improve” again.",
+        "e_zurueckgehalten": "Not saved yet.",
+        "e_nicht_geleert": "The wish has not been deleted yet.",
+        "e_belegt": "This video is being worked on right now. Please try again in a moment.",
+        "e_wunsch": "Your wish", "e_text": "Your text", "e_neu": "Saved wish",
         "ton_neu": "Voice only, again",
         "ton_neu_satz": "Speaks the text of this scene again without changing it. This is a paid ElevenLabs call.",
         "m_ton_neu": "The scene is being voiced again.",
@@ -229,6 +243,9 @@ TEXTE = {
         "kasten_titel": "Current scene",
         "kasten_kopf": "Scene {nr} of {n} · {von}–{bis}", "kasten_kopf_ab": "Scene {nr} of {n} · from {von}",
         "notiert": "Wish noted", "gespeichert": "Wish saved",
+        "neu_gespeichert": "Now saved: “{wunsch}”. Saving your text replaces it.",
+        "zurueckgenommen": "The saved wish was withdrawn.",
+        "anhalten": "Something else has been saved in scene {nr} in the meantime. Have a look and then press again.",
     },
 }
 
@@ -514,7 +531,8 @@ def _szene_kopf(k: Kontext, s: dict, beginn: str = "", notiert: bool = False) ->
     notiert" (Brief 8b) verborgen in den Chips neben dem Knopf; das Skript zeigt sie, solange ein Feld der Szene vom
     Anfangswert abweicht. Nur mit Kasten und offenen Feldern: dort steht die Eingabe oft ausser Sicht. Unter
     derselben Bedingung, unabhaengig davon und ohne Skript sichtbar: "Wunsch gespeichert", wenn der gespeicherte
-    Entwurf (wunsch_entwurf) nicht leer ist; er geht mit Verbessern ebenfalls hinaus."""
+    Entwurf (wunsch_entwurf) nicht leer ist; er geht mit Verbessern ebenfalls hinaus. Sonst steht auch sie verborgen
+    da, fuer einen Wunsch aus dem Chat."""
     nr, stand = s["nr"], str(s.get("stand") or "")
     kurz = _kurz(s.get("kurz"), 160)
     kopf = k.t(TEXTE, "szene_kurz", nr=nr, kurz=kurz) if kurz else _wt(k, "szene", nr=nr)
@@ -523,9 +541,9 @@ def _szene_kopf(k: Kontext, s: dict, beginn: str = "", notiert: bool = False) ->
         chips += f' <span class="chip schlecht">{e(_wt(k, "braucht_wunsch"))}</span>'
     if _selbst_geaendert(s):
         chips += f' <span class="chip warn">{e(k.t(TEXTE, "selbst_chip"))}</span>'
-    if notiert and str(s.get("wunsch_entwurf") or "").strip():
-        chips += f' <span class="chip akzent" data-gespeichert>{e(k.t(TEXTE, "gespeichert"))}</span>'
     if notiert:
+        leer = "" if str(s.get("wunsch_entwurf") or "").strip() else " hidden"
+        chips += f' <span class="chip akzent" data-gespeichert{leer}>{e(k.t(TEXTE, "gespeichert"))}</span>'
         chips += f' <span class="chip warn kasten-notiert" data-notiert hidden>{e(k.t(TEXTE, "notiert"))}</span>'
     stufe = f'<span class="meta">{e(_kurz(s.get("stufe"), 120))}</span>' if _kurz(s.get("stufe")) else ""
     zeit = f'<span class="meta kasten-start">{e(beginn)}</span>' if beginn else ""
@@ -702,9 +720,12 @@ def stimmen_fehlen_heute(d: dict) -> list[str]:
 
 
 def _wunsch_html(k: Kontext, s: dict) -> str:
-    """Wunschfeld der Szene, vorbelegt mit dem gespeicherten Entwurf (wunsch_entwurf, Migration 112)."""
+    """Wunschfeld der Szene, vorbelegt mit dem gespeicherten Entwurf (wunsch_entwurf, Migration 112). Darunter der
+    verborgene Platz, an dem das Skript einen inzwischen gespeicherten Wunsch zeigt, statt Getipptes zu ersetzen."""
     return (f'<label class="wunsch">{e(k.t(TEXTE, "wunsch_feld", n=WUNSCH_MAX))} <textarea name="w-{s["nr"]}" '
-            f'maxlength="{WUNSCH_MAX}" rows="2">{e(str(s.get("wunsch_entwurf") or ""))}</textarea></label>')
+            f'maxlength="{WUNSCH_MAX}" rows="2">{e(str(s.get("wunsch_entwurf") or ""))}</textarea></label>'
+            f'<p class="meta neu-gespeichert" data-neu-gespeichert="{e(k.t(TEXTE, "neu_gespeichert"))}" '
+            f'data-zurueckgenommen="{e(k.t(TEXTE, "zurueckgenommen"))}" hidden></p>')
 
 
 def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, offen: bool,
@@ -792,7 +813,8 @@ def fuss_html(k: Kontext, aid: str, fertig: bool) -> str:
             f'<button type="submit" formaction="{SEITE}/{aid}/wuensche" class="leise">'
             f'{e(k.t(TEXTE, "wuensche_speichern"))}</button>'
             f'<button type="submit" name="weg" value="verbessern">{e(k.t(TEXTE, "verbessern"))}</button>{an_sales}'
-            f'</div><p class="meta">{e(k.t(TEXTE, "verbessern_hinweis"))}</p></div>')
+            f'</div><p class="meta anhalten" role="status" data-anhalten="{e(k.t(TEXTE, "anhalten"))}" hidden></p>'
+            f'<p class="meta">{e(k.t(TEXTE, "verbessern_hinweis"))}</p></div>')
 
 
 def ganz_neu_html(k: Kontext, aid: str) -> str:
@@ -1003,9 +1025,14 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     fertig = fertig_erlaubt(d, werk, gesendet)
     eigen = (_kurz(zeile.get("thema")) or _kurz(zeile.get("titel"))) if zeile else ""
     titel = eigen or _wt(k, "titel")
+    karte_skript = ""
     if zeile or werk:      # bekanntes Video (aid ist per _AID eine UUID): Bereich, Video und, falls da, sein Titel
         chat_titel = _chat_titel(eigen)
         k.chat = {"bereich": "werkbank", "werk": str(uuid.UUID(aid)), **({"titel": chat_titel} if chat_titel else {})}
+        if offen and werk:     # ohne Werk gibt es nichts vorzumerken, karte.json antwortete 404
+            from spaces.marketing.api.oberflaeche import werkbank_karte   # im Rumpf: das Modul bindet dieses hier ein
+            k.chat_karte = werkbank_karte.karte_html(k, aid)
+            karte_skript = f'<script src="{werkbank_karte.SKRIPT}" defer></script>'
     meldung = meldung_text(k)
     bei = _meldung_szene(k, szenen) if meldung else None
 
@@ -1042,19 +1069,24 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     unten = (_fertig_html(k, werk, zeile, offen) + (ganz_neu_html(k, aid) if offen else "")
              + (_kleine_formulare(aid, szenen, werk, kennungen, fertig, ton, aus, stimme) if offen else ""))
     rumpf = (f'<div class="werkbank pruefen" data-modus="{m}" data-aid="{aid}">{"".join(kopf)}{flaeche}'
-             f'{unten}<script src="{SKRIPT}" defer></script></div>')
+             f'{unten}<script src="{SKRIPT}" defer></script>{karte_skript}</div>')
     k.skript_still = True
     return titel, rumpf
 
 
-async def skript(request: Request) -> Response:
-    """Das Skript der Pruefseite (und der Vorschau in der Uebersicht), hinter dem Schluessel wie assistent.skript."""
+def skript_antwort(request: Request, datei: Path) -> Response:
+    """Ein Skript der Werkbank, hinter dem Schluessel wie assistent.skript."""
     status = huelle.zugang_pruefen(request)
     if status is not None:
         status = status if status in (403, 503) else 401
         return Response(huelle.zugang_kurztext(status), status_code=status, media_type="text/plain")
-    return FileResponse(SKRIPT_DATEI, media_type="text/javascript; charset=utf-8",
+    return FileResponse(datei, media_type="text/javascript; charset=utf-8",
                         headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
+
+
+async def skript(request: Request) -> Response:
+    """Das Skript der Pruefseite (und der Vorschau in der Uebersicht)."""
+    return skript_antwort(request, SKRIPT_DATEI)
 
 
 async def zur_szene(request: Request) -> Response:

@@ -16,6 +16,7 @@ import re
 import shutil
 import tempfile
 import threading
+from typing import Callable
 
 from fastapi import APIRouter, Body, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -23,7 +24,8 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from spaces.marketing.api import medien_mandant, medienablage
 from spaces.marketing.api.bilder import _bild_schluessel, _ordner
-from spaces.marketing.api.pult import (_lesen, _lesen_einer, _schluessel, _schreiben, _uuid_oder_404, lit)
+from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _lesen, _lesen_einer, _schluessel, _schreiben,
+                                       _uuid_oder_404, lit)
 from spaces.marketing.api.video import _ist_mp4, _markenstimme_aufgeloest
 from spaces.marketing.claw import ton_dienst                # Aussprache: Grenzen und Pruefung, eine Quelle (Brief 6)
 from spaces.marketing.claw.video_slides import VORLAGEN   # Slide-Vorlagen (Spec 5.4), eine Quelle
@@ -1481,19 +1483,59 @@ def pult_wunsch_entwurf(aid: str, nr: int, payload: dict = Body(...), x_pult_key
     return {"ok": True}
 
 
+ANDERER_WUNSCH_SATZ = ("In Szene {nr} ist inzwischen ein anderer Wunsch gespeichert. Sieh ihn dir an und drück dann "
+                       "noch einmal „Verbessern“.")
+BELEGT_SATZ = "Gerade wird an diesem Video gearbeitet. Bitte versuch es gleich noch einmal."
+_NR_MUSTER = re.compile(r"[1-9][0-9]{0,8}")
+
+
+class NichtVerbessert(HTTPException):
+    """409 von pult_verbessern. antwort: die Antwort der Datenbank ({grund, szenen}), fuer die Seite im selben
+    Prozess (daten.DatenFehler.antwort); ueber HTTP bleibt es beim Satz."""
+
+    def __init__(self, satz: str, antwort: dict):
+        super().__init__(409, satz)
+        self.antwort = antwort
+
+
+def _erwartet(wert: object) -> dict[str, str]:
+    """{Szenennummer: Wunsch} aus dem Body; fehlt es, {}. Sonst 422. Zeilenenden und Rand vereinheitlicht die Datenbank
+    auf beiden Seiten."""
+    if wert is None:
+        return {}
+    if not isinstance(wert, dict) or not all(
+            _NR_MUSTER.fullmatch(str(nr)) and isinstance(w, str) and len(w) <= WUNSCH_MAX and "\x00" not in w
+            for nr, w in wert.items()):
+        raise HTTPException(422, "erwartet muss je Szenennummer den Wunsch nennen")
+    return {str(nr): w for nr, w in wert.items()}
+
+
 @pult_router.post("/{aid}/verbessern")
 def pult_verbessern(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
-    """{mandant, von}: alle Wunsch-Entwuerfe anwenden, danach beginnt eine neue Fassung ({szenen: n})."""
+    """{mandant, von, erwartet?}: alle Wunsch-Entwuerfe anwenden, danach beginnt eine neue Fassung ({szenen: n}).
+    erwartet ({"nr": Wunsch}, "" fuer keinen): nur, wenn genau das gespeichert ist, sonst 409. Eine Szene, die darin
+    fehlt, darf keinen Wunsch haben; ohne erwartet also keine. Verglichen wird in der Datenbank unter ihrer Sperre
+    (video_verbessern_gesehen, 118). Ist das Video belegt, wartet sie bis zu 5 Sekunden, dann 409."""
     _schluessel(x_pult_key)
     a = _uuid_oder_404(aid)
-    _pult_werk(a, _kopf(payload))
+    mandant = _kopf(payload)
+    erwartet = _erwartet(payload.get("erwartet"))
+    _pult_werk(a, mandant)
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
-    zeile = _schreiben(lambda: f"SELECT marketing.video_verbessern({lit(a)}::uuid) AS e")
-    erg = zeile.get("e")
-    if not isinstance(erg, dict) or erg.get("ok") is not True:
-        raise HTTPException(409, "Das Video kann gerade nicht verbessert werden")
+    # als JSON behaelt erwartet auf dem Weg zu psql seine Zeilenenden
+    erg = _schreiben(lambda: f"SELECT marketing.video_verbessern_gesehen({lit(a)}::uuid, {_json(erwartet)}) AS e"
+                     ).get("e")
+    erg = erg if isinstance(erg, dict) else {}
     szenen = erg.get("szenen")
+    if erg.get("grund") == "geaendert" and szenen:
+        raise NichtVerbessert(ANDERER_WUNSCH_SATZ.format(nr=szenen[0]["nr"]), erg)
+    if erg.get("grund") == "belegt":
+        raise NichtVerbessert(BELEGT_SATZ, erg)
+    if erg.get("grund") == "zu":
+        raise HTTPException(409, BEENDET_SATZ)
+    if erg.get("ok") is not True:
+        raise HTTPException(503, _NICHT_ERREICHBAR)
     return {"szenen": szenen if isinstance(szenen, int) and not isinstance(szenen, bool) else 0}
 
 
@@ -1526,7 +1568,124 @@ def pult_an_sales(aid: str, payload: dict = Body(...), x_pult_key: str | None = 
     zeile = _schreiben(lambda: f"SELECT marketing.video_an_sales({lit(a)}::uuid, {int(fassung)}) AS ok")
     if not _bool(zeile):
         raise HTTPException(409, "Das Rohvideo ist nicht mehr aktuell. Bitte die Seite neu laden.")
+    try:                                        # Abnahme der Fassungen (118): nur ein Vermerk, An Sales gilt schon
+        _schreiben(lambda: f"SELECT marketing.video_abnahme_merken({lit(a)}::uuid) AS n")
+    except Exception as e:
+        log.warning("Abnahme nicht gemerkt (%s)", type(e.__context__ or e).__name__)
     return {"ok": True}
+
+
+# ─── Vorgemerktes: aus dem Chat eintragen, auf der Seite anwenden (118) ──
+# wuensche_eintragen und ton_vormerken ruft der Chat (api/chat_werkbank.py, Agenten-Schluessel): sie merken nur vor.
+# Anwenden geht nur ueber die Pult-Route, mit der Marke dessen, was der Betreiber gesehen hat.
+
+BEENDET_SATZ = "Dieses Video ist beendet und lässt sich nicht mehr ändern."
+BISHER_SATZ = "Nicht eingetragen: Gespeichert ist ein anderer Text als angegeben. Zeig ihn ganz und frag, was weg soll."
+ZU_LANG_SATZ = "Nicht eingetragen: Mit dem gespeicherten Wunsch zusammen wären es mehr als 2000 Zeichen."
+LEER_SATZ = "Der Wunsch ist leer."
+SZENE_SATZ = "Diese Szene gibt es in dem Video nicht: {nrn}."
+TON_SATZ = "Nur Ton neu geht nur bei einer fertigen Szene ohne Fehler. Gerade nicht bei: {nrn}."
+SZENEN_FORM_SATZ = "szenen muss eine Liste von Szenennummern sein."
+_MIT_INHALT = {"bisher": BISHER_SATZ, "zu_lang": ZU_LANG_SATZ}     # 200: der Chat braucht den ganzen Inhalt dazu
+_OHNE_INHALT = {"zu": (409, BEENDET_SATZ), "leer": (422, LEER_SATZ), "szene": (422, SZENE_SATZ),
+                "nicht_fertig": (422, TON_SATZ)}
+
+
+def _szenen_sql(wert: object) -> str:
+    """Szenennummern als int[] fuer SQL, jede einmal; nur gepruefte ganze Zahlen (int der Datenbank)."""
+    if not isinstance(wert, list) or not wert or not all(type(n) is int and 1 <= n < 2 ** 31 for n in wert):
+        raise HTTPException(422, SZENEN_FORM_SATZ)
+    return f"ARRAY[{', '.join(str(n) for n in sorted(set(wert)))}]::int[]"
+
+
+def _ja_nein(wert: object, feld: str) -> bool:
+    """Schalter aus einem Body; fehlt er, ist er aus."""
+    if wert is not None and not isinstance(wert, bool):
+        raise HTTPException(422, f"{feld} muss true oder false sein")
+    return wert is True
+
+
+def zeilen_lf(wert: object) -> object:
+    """Zeilenenden als LF, wie Migration 118 sie vergleicht; was kein Text ist, bleibt. Vor `lit` noetig: Unter Windows
+    macht der Weg zu psql aus CRLF ein CR CR LF, und die Datenbank laese zwei Umbrueche."""
+    return wert.replace("\r\n", "\n").replace("\r", "\n") if isinstance(wert, str) else wert
+
+
+def _vormerken(aid: str, mandant: str, aufruf: Callable[[], str]) -> dict:
+    """Eine Funktion aus 118 rufen; ihre Ablehnung (grund) wird zum Satz."""
+    _pult_werk(aid, mandant)
+    if _gesendet(aid):
+        raise HTTPException(409, GESENDET_SATZ)
+    erg = _schreiben(lambda: f"SELECT {aufruf()} AS e").get("e")
+    erg = erg if isinstance(erg, dict) else {}
+    grund, szenen = erg.get("grund"), erg.get("szenen") or []
+    if erg.get("ok") is True:
+        return {"ok": True, "szenen": szenen}
+    if grund in _MIT_INHALT:
+        return {"ok": False, "grund": _MIT_INHALT[grund], "szenen": szenen}
+    if grund not in _OHNE_INHALT:
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    code, satz = _OHNE_INHALT[grund]
+    raise HTTPException(code, satz.format(nrn=", ".join(str(s["nr"]) for s in szenen)))
+
+
+def wuensche_eintragen(aid: str, mandant: str, szenen: object, wunsch: object, ersetzen: object,
+                       bisher: object) -> dict:
+    """Wunsch-Entwurf fuer mehrere Szenen, alle oder keine; loest nichts aus. Ohne `ersetzen` kommt er als neue Zeile
+    dazu, mit `ersetzen` nur, wenn `bisher` der gespeicherte Text ist (leerer Wunsch leert dann). `aid` ist eine
+    gepruefte Kennung."""
+    nrs, wunsch, bisher = _szenen_sql(szenen), zeilen_lf(wunsch), zeilen_lf(bisher)
+    # wie pult_wunsch_entwurf: leer ist erlaubt (die Datenbank entscheidet), fehlend oder kein Text nicht
+    neu = _text(wunsch, "wunsch", WUNSCH_MAX, pflicht=not isinstance(wunsch, str)) or ""
+    weg = _ja_nein(ersetzen, "ersetzen")
+    if bisher is not None and not isinstance(bisher, str):
+        raise HTTPException(422, "bisher muss Text sein")
+    return _vormerken(aid, mandant, lambda: f"marketing.video_wuensche_eintragen({lit(aid)}::uuid, {nrs}, {lit(neu)}, "
+                                            f"{lit(weg)}, {lit(bisher)})")
+
+
+def ton_vormerken(aid: str, mandant: str, szenen: object, an: bool) -> dict:
+    """"Nur Ton neu" fuer mehrere Szenen vormerken (`an`) oder zuruecknehmen, alle oder keine; loest nichts aus."""
+    nrs = _szenen_sql(szenen)
+    return _vormerken(aid, mandant,
+                      lambda: f"marketing.video_ton_vormerken({lit(aid)}::uuid, {nrs}, {lit(bool(an))})")
+
+
+@pult_router.get("/{aid}/vorgemerkt")
+def pult_vorgemerkt(aid: str, mandant: str = Query(...), x_pult_key: str | None = Header(None)):
+    """Was das Ja ausloesen wuerde: {marke, gesendet, szenen: [{nr, kurz, wunsch, ton}], alle: [{nr, wunsch}]}."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    _pult_werk(a, mandant)
+    zeile = _lesen_einer(lambda: f"SELECT marketing.video_vorgemerkt({lit(a)}::uuid) AS v")
+    if not zeile or not zeile.get("v"):
+        raise HTTPException(404, "Der Auftrag hat noch kein Werk")
+    v = zeile["v"]
+    for s in [*(v.get("szenen") or []), *(v.get("alle") or [])]:
+        s["wunsch"] = zeilen_lf(s.get("wunsch"))
+    return v
+
+
+@pult_router.post("/{aid}/vorgemerkt/anwenden")
+def pult_vorgemerkt_anwenden(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
+    """{mandant, von, marke}: das Ja des Betreibers. Angewendet wird nur, was zu `marke` gehoert, sonst {ok: false,
+    grund: geaendert | leer | belegt}. Ist das Video belegt, wartet die Datenbank bis zu 5 Sekunden."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    mandant = _kopf(payload)
+    marke = _text(payload.get("marke"), "marke", 64)
+    _pult_werk(a, mandant)
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
+    erg = _schreiben(lambda: f"SELECT marketing.video_vorgemerkt_anwenden({lit(a)}::uuid, {lit(marke)}) AS e").get("e")
+    erg = erg if isinstance(erg, dict) else {}
+    if erg.get("ok") is True:
+        return {"ok": True, "szenen": erg.get("szenen")}
+    if erg.get("grund") in ("geaendert", "leer", "belegt"):
+        return {"ok": False, "grund": erg["grund"]}
+    if erg.get("grund") == "zu":
+        raise HTTPException(409, BEENDET_SATZ)
+    raise HTTPException(503, _NICHT_ERREICHBAR)
 
 
 # ─── Pult: Higgsfield-Uebergaenge (102) ──────────────────────────────────
