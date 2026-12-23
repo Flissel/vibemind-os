@@ -254,7 +254,9 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
   ist nicht nötig. Er schickt White Paper und übrige Karten, höchstens 300 000 Zeichen; was nicht hineinpasst, zählt
   `ausgelassene_karten`.
 - **Nachsehen:** Jeder weitere Aufruf holt den Stand und schreibt nur, wenn sich etwas geändert hat. Steht die Karte
-  auf `fehler` oder `abgebrochen`, bestellt er neu, auf derselben Karte.
+  auf `fehler` oder `abgebrochen`, bestellt er neu, auf derselben Karte. `hinweise` in der Antwort ist die Zahl der
+  Vermerke des Dienstes, etwa zu ausgelassenen Dateien. Ihr Wortlaut bleibt beim Dienst, denn darin stehen
+  Dateinamen, die das Entwurfswerkzeug vergeben hat.
 - **Marke:** `marke` zählt nur, wenn wirklich bestellt wird. Gibt es schon einen Auftrag, bleibt es bei dessen Marke.
 - **Zurücknehmen:** „zurück“ oder das Löschen der Karte hält den Auftrag beim Dienst nicht an. Ist er beim nächsten
   Aufruf noch offen, kommt er wieder auf die Karte; sonst bestellt der Aufruf neu und verbraucht einen weiteren Lauf
@@ -266,7 +268,10 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
   kommt `idea_prototyp_conflict`, und nichts wird bestellt. Denselben Fehler gibt es, wenn die Karte verschwindet oder
   sich ändert, während der Dienst antwortet; dann wird nichts geschrieben und eine neue Bestellung abgebrochen.
 - **Kartenstand:** Eine neue oder geänderte Prototyp-Karte ändert ihn wie jede Karte; eine Bewertung davor gilt danach
-  als veraltet. `wartet` und `baut` haben deshalb denselben Text, und `metadata` zählt nicht mit.
+  als veraltet. Das geschieht zweimal: beim Bestellen und wenn die Karte das Ende des Baus zeigt. Also erst bewerten,
+  wenn der Prototyp fertig ist und die Karte das zeigt. `bewertung_veraltet` in der Antwort ist genau dann `true`, wenn
+  dieser Aufruf die Karte angelegt oder ihren Text geändert hat. `wartet` und `baut` haben denselben Text, und
+  `metadata` zählt nicht mit.
 - **Einstellungen:** `ENTWURF_SCHLUESSEL` oder `ENTWURF_SCHLUESSEL_FILE`, wahlweise `ENTWURF_DIENST_URL` (nur dieser
   Rechner).
 

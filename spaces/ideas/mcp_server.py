@@ -418,7 +418,9 @@ TOOLS: list[dict[str, Any]] = [
             "Order a clickable prototype for one bubble, which needs a white paper with text, and show it on "
             "the bubble's prototype card. Calling it again shows the current state and never orders twice; "
             "only after a failed or cancelled build does it order a new one. 'marke' only counts when an order "
-            "is placed."
+            "is placed. In the answer, 'bewertung_veraltet' true means this call changed the card's text, so an "
+            "earlier evaluation of the bubble is outdated; 'hinweise' is the number of notes on the build, for "
+            "example files left out."
         ),
         "inputSchema": {
             "type": "object",
@@ -2521,15 +2523,17 @@ def _auftrag_bestellen(bestellung: Mapping[str, Any]) -> tuple[str, str, bool]:
     return auftrag, stand, schon_bestellt
 
 
-def _auftrag_zeigen(auftrag: str) -> tuple[str, str, bool]:
-    """(stand, fehler, ohne_markenaussehen)"""
+def _auftrag_zeigen(auftrag: str) -> tuple[str, str, bool, int]:
+    """(stand, fehler, ohne_markenaussehen, number of notes); the notes contain foreign file names and stay here."""
     antwort = _entwurf("GET", f"/auftraege/{auftrag}")
-    stand, fehler, ohne_marke = (antwort.get(feld) for feld in ("stand", "fehler", "ohne_markenaussehen"))
+    stand, fehler, ohne_marke, vermerke = (
+        antwort.get(feld) for feld in ("stand", "fehler", "ohne_markenaussehen", "vermerke"))
     if (antwort.get("auftrag") != auftrag or stand not in ENTWURF_STAENDE or not isinstance(fehler, str)
-            or not isinstance(ohne_marke, bool)):
+            or not isinstance(ohne_marke, bool)
+            or not isinstance(vermerke, list) or not all(isinstance(vermerk, str) for vermerk in vermerke)):
         raise ToolError("entwurfsdienst_invalid_response")
     fehler = _eine_zeile(fehler)[:PROTOTYP_FEHLER_ZEICHEN].rstrip()  # vor dem Ersetzen: das rechnet quadratisch
-    return stand, _ADRESSE_IM_TEXT.sub("…", fehler), ohne_marke
+    return stand, _ADRESSE_IM_TEXT.sub("…", fehler), ohne_marke, len(vermerke)
 
 
 def _eine_zeile(text: Any) -> str:
@@ -2632,13 +2636,14 @@ def _prototyp_auffrischen(bubble_id: str, karte: Mapping[str, Any], titel: str) 
         if not _ist_auftrag(auftrag):  # andere Werkzeuge koennen die Karte veraendert haben
             auftrag = ""
             raise ToolError(ENTWURF_UNBEKANNT)
-        stand, fehler, ohne_marke = _auftrag_zeigen(auftrag)
+        stand, fehler, ohne_marke, hinweise = _auftrag_zeigen(auftrag)
     except ToolError as exc:
         if str(exc) != ENTWURF_UNBEKANNT:
             raise
         stand, fehler = "fehler", "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
-        ohne_marke = metadata.get("ohne_markenaussehen") is True
+        ohne_marke, hinweise = metadata.get("ohne_markenaussehen") is True, 0
     angaben = (titel, auftrag, stand, fehler, ohne_marke)
+    veraltet = False
     if _weicht_ab(karte, _prototyp_inhalt(karte, *angaben)):
         frisch = _prototyp_karte_lesen(bubble_id, karte["id"])
         if _prototyp_metadata(frisch).get("auftrag") != metadata.get("auftrag"):
@@ -2647,8 +2652,9 @@ def _prototyp_auffrischen(bubble_id: str, karte: Mapping[str, Any], titel: str) 
         if _weicht_ab(frisch, inhalt) and _first_row(_request(
                 "PATCH", "canvas_nodes", params={"id": f"eq.{karte['id']}"}, body=inhalt)) is None:
             raise ToolError("idea_not_found")
+        veraltet = _neuer_text(frisch, inhalt)
     return {"auftrag": auftrag, "stand": stand, "fehler": fehler, "ohne_markenaussehen": ohne_marke,
-            "neu_bestellt": False, "ausgelassene_karten": 0}
+            "neu_bestellt": False, "ausgelassene_karten": 0, "hinweise": hinweise, "bewertung_veraltet": veraltet}
 
 
 def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequence[Mapping[str, Any]],
@@ -2668,6 +2674,7 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
     auftrag, stand, schon_bestellt = _auftrag_bestellen(bestellung)
 
     angaben = (titel, auftrag, stand, "", False)
+    veraltet = karte is None
     try:
         if karte is None:
             geschrieben = _request("POST", "canvas_nodes", body={
@@ -2675,8 +2682,10 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
                 "title": f"Prototyp: {titel}"[:PROTOTYP_TITEL_ZEICHEN].rstrip(), "x": 360, "y": -300,
                 "linked_idea_id": bubble_id, **_prototyp_inhalt(None, *angaben)})
         else:
-            geschrieben = _request("PATCH", "canvas_nodes", params={"id": f"eq.{karten_id}"},
-                                   body=_prototyp_inhalt(_prototyp_karte_lesen(bubble_id, karten_id), *angaben))
+            frisch = _prototyp_karte_lesen(bubble_id, karten_id)
+            inhalt = _prototyp_inhalt(frisch, *angaben)
+            veraltet = _neuer_text(frisch, inhalt)
+            geschrieben = _request("PATCH", "canvas_nodes", params={"id": f"eq.{karten_id}"}, body=inhalt)
         if _first_row(geschrieben) is None:
             raise ToolError("idea_prototyp_not_written")
     except Exception as exc:  # noqa: BLE001 - kein Fehler darf einen Auftrag ohne Karte zuruecklassen
@@ -2685,7 +2694,8 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
                 _auftrag_zuruecknehmen(auftrag, exc)
             raise
     return {"auftrag": auftrag, "stand": stand, "fehler": "", "ohne_markenaussehen": False,
-            "neu_bestellt": not schon_bestellt, "ausgelassene_karten": 0 if schon_bestellt else ausgelassen}
+            "neu_bestellt": not schon_bestellt, "ausgelassene_karten": 0 if schon_bestellt else ausgelassen,
+            "hinweise": 0, "bewertung_veraltet": veraltet}
 
 
 def _karte_lesen(karten_id: str) -> dict[str, Any] | None:
@@ -2706,6 +2716,11 @@ def _prototyp_karte_lesen(bubble_id: str, karten_id: str) -> dict[str, Any]:
 
 def _weicht_ab(karte: Mapping[str, Any], inhalt: Mapping[str, Any]) -> bool:
     return any(karte.get(feld) != wert for feld, wert in inhalt.items())
+
+
+def _neuer_text(karte: Mapping[str, Any], inhalt: Mapping[str, Any]) -> bool:
+    """Whether writing `inhalt` outdates an evaluation of the bubble; metadata does not count there."""
+    return karte.get("content") != inhalt["content"]
 
 
 def _traegt_auftrag(karten_id: str, auftrag: str) -> bool:

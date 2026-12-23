@@ -174,7 +174,8 @@ def test_erste_bestellung(server, entwurf, mit):
         "metadata": {"width": 320.0, "height": 220.0, "art": "prototyp", "auftrag": EINS, "stand": "wartet",
                      "ohne_markenaussehen": False}}
     assert quittung == {"bubble_id": BUBBLE, "karte": KARTE, "auftrag": EINS, "stand": "wartet", "fehler": "",
-                        "ohne_markenaussehen": False, "neu_bestellt": True, "ausgelassene_karten": 0}
+                        "ohne_markenaussehen": False, "neu_bestellt": True, "ausgelassene_karten": 0,
+                        "hinweise": 0, "bewertung_veraltet": True}
     for teil in (karte, quittung):
         assert not re.search(r"http|127\.0\.0\.1|localhost", json.dumps(teil))
     assert server._card_short(karte)["art"] == "Prototyp"
@@ -293,19 +294,22 @@ def test_zweiter_aufruf_zeigt_den_stand(server, entwurf, mit):
     entwurf.stand("baut", ohne_markenaussehen=True)
     quittung = rufen(server)
     assert (quittung["stand"], quittung["ohne_markenaussehen"], quittung["neu_bestellt"]) == ("baut", True, False)
+    assert quittung["bewertung_veraltet"] is False  # nur metadata hat sich geaendert
     karte = db.karten[KARTE]
     assert (karte["metadata"]["stand"], karte["metadata"]["ohne_markenaussehen"]) == ("baut", True)
     assert karte["content"] == WIRD_GEBAUT
     assert regeln.kartenstand(list(db.karten.values()), []) == vorher
 
     entwurf.stand("fertig")
-    assert rufen(server)["stand"] == "fertig"
+    quittung = rufen(server)
+    assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", True)
     assert karte["content"] == 'Prototyp zu „Stadtfest“\nStand: fertig'
     fertig = regeln.kartenstand(list(db.karten.values()), [])
     assert fertig != vorher
 
     assert len(db.geschrieben) == 3
-    assert rufen(server)["stand"] == "fertig"
+    quittung = rufen(server)
+    assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", False)
     assert len(db.geschrieben) == 3
     assert regeln.kartenstand(list(db.karten.values()), []) == fertig
     assert entwurf.wege == [BESTELLT, gezeigt(), gezeigt(), gezeigt()]
@@ -328,6 +332,31 @@ def test_text_der_karte(server, entwurf, mit, stand, fehler, ohne, text):
     assert db.karten[KARTE]["metadata"]["stand"] == quittung["stand"] == stand
     assert "http" not in json.dumps(quittung)
     assert entwurf.wege == [gezeigt()]  # ein eben gemeldeter Fehlschlag bestellt noch nicht neu
+
+
+@pytest.mark.parametrize("vermerke, zahl", [([], 0), (["Versteckte Datei: 1 Datei (.env)", "Losbude"], 2)])
+def test_hinweise_sind_nur_eine_zahl(server, entwurf, mit, vermerke, zahl):
+    db = mit(prototyp("baut"))
+    entwurf.stand("fertig", vermerke=vermerke)
+    quittung = rufen(server)
+    assert quittung["hinweise"] == zahl and type(quittung["hinweise"]) is int
+    assert not re.search(r"Losbude|\.env", json.dumps([quittung, db.karten[KARTE]]))
+
+
+def test_verloren_gegangener_auftrag_hat_keine_hinweise(server, entwurf, mit):
+    mit(prototyp("baut"))
+    entwurf.gezeigt = server.ToolError(UNBEKANNT)
+    quittung = rufen(server)
+    assert (quittung["hinweise"], quittung["bewertung_veraltet"]) == (0, True)
+
+
+@pytest.mark.parametrize("inhalt, veraltet", [
+    ("Prototyp zu „Stadtfest“\nStand: fehlgeschlagen. Tagesgrenze erreicht", True), (WIRD_GEBAUT, False)])
+def test_neue_bestellung_auf_der_karte_macht_nur_mit_neuem_text_veraltet(server, entwurf, mit, inhalt, veraltet):
+    db = mit(papier(), {**prototyp("fehler", ZWEI), "content": inhalt})
+    quittung = rufen(server)
+    assert (quittung["neu_bestellt"], quittung["bewertung_veraltet"]) == (True, veraltet)
+    assert db.karten[KARTE]["content"] == WIRD_GEBAUT
 
 
 @pytest.mark.parametrize("fehler", ["x" * 40_000, "x" * 40_000 + "://", "a b " * 10_000],
@@ -412,6 +441,7 @@ def test_unbrauchbare_antwort_auf_die_bestellung(server, entwurf, mit, falsch):
 
 @pytest.mark.parametrize("falsch", [
     {"auftrag": ZWEI}, {"stand": "unterwegs"}, {"stand": {}}, {"fehler": None}, {"ohne_markenaussehen": "nein"},
+    {"vermerke": None}, {"vermerke": "Losbude"}, {"vermerke": 2}, {"vermerke": ["Losbude", 7]},
 ])
 def test_unbrauchbare_antwort_auf_die_frage_nach_dem_stand(server, entwurf, mit, falsch):
     db = mit(papier(), prototyp("baut"))
@@ -497,7 +527,10 @@ def test_karte_steht_trotz_fehler_da(server, entwurf, mit, vorhanden):
         raise server.ToolError("supabase_unreachable")
 
     db.stoerung = geschrieben_aber_antwort_verloren
-    assert rufen(server)["auftrag"] == EINS
+    if vorhanden:
+        db.karten[KARTE]["content"] = "Prototyp zu „Stadtfest“\nStand: fehlgeschlagen."
+    quittung = rufen(server)
+    assert (quittung["auftrag"], quittung["bewertung_veraltet"]) == (EINS, True)
     assert entwurf.wege == [BESTELLT]
     assert db.karten[KARTE]["metadata"]["auftrag"] == EINS
 
@@ -552,7 +585,8 @@ def test_kein_schreiben_wenn_ein_anderer_schneller_war(server, entwurf, mit):
     entwurf.stand("fertig")
     entwurf.waehrenddessen = lambda: db.karten.update({KARTE: {
         **prototyp("fertig"), "content": "Prototyp zu „Stadtfest“\nStand: fertig"}})
-    assert rufen(server)["stand"] == "fertig"
+    quittung = rufen(server)
+    assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", False)
     assert db.geschrieben == []
 
 
@@ -565,7 +599,7 @@ def test_werkzeug_ist_angemeldet(server):
     assert schema["required"] == ["bubble_id"] and schema["additionalProperties"] is False
     assert set(schema["properties"]) == {"bubble_id", "marke", "aenderung_id"}
     assert schema["properties"]["marke"]["pattern"] == "^[a-z0-9][a-z0-9_-]{0,63}$"
-    assert "white paper" in werkzeug["description"]
+    assert all(wort in werkzeug["description"] for wort in ("white paper", "bewertung_veraltet", "hinweise"))
 
 
 # --- Ueber HTTP ---
@@ -782,6 +816,7 @@ def test_ganzer_weg_mit_echtem_dienst(server, mit, umgebung, monkeypatch, tmp_pa
     monkeypatch.setenv("VIBEMIND_BUDGET_MODUL", str(zaehler))
     db = mit(*notizen(), papier())
     with Platzhalter() as werkzeug:
+        werkzeug.ergebnis[".claude/settings.json"] = b"{}"
         dienst = Dienst(Einstellungen(
             schluessel=SCHLUESSEL, werkzeug_token=werkzeug.token, werkzeug_url=werkzeug.url, daten=tmp_path / "daten",
             port_steuerung=0, port_auslieferung=0, marke="", marketing_url="http://127.0.0.1:9",
@@ -799,6 +834,7 @@ def test_ganzer_weg_mit_echtem_dienst(server, mit, umgebung, monkeypatch, tmp_pa
                 time.sleep(0.01)
             fertig = rufen(server)
             assert (fertig["auftrag"], fertig["stand"]) == (bestellt["auftrag"], "fertig")
+            assert (fertig["hinweise"], fertig["bewertung_veraltet"]) == (1, True)
             karte = db.karten[KARTE]
             assert karte["content"] == 'Prototyp zu „Stadtfest“\nStand: fertig\nOhne Markenaussehen gebaut.'
             assert [methode for methode, _ in db.geschrieben] == ["POST", "PATCH"]
