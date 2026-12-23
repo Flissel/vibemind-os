@@ -2008,7 +2008,8 @@ def test_stimme_fehlt_hinweis_nur_fuer_heute(c, a, monkeypatch):
 
 
 # --- Hinweise zur Stimme der Marke: setup_nicht_lesbar_<JJJJ_MM_TT> und stimme_konto_<JJJJ_MM_TT>_<kennung> -------
-# Der Arbeiter schreibt sie mit seinem Satz; die Seite zeigt den gespeicherten Satz escaped, nur am selben Tag.
+# Der Arbeiter schreibt sie mit seinem Satz; die Seite zeigt den gespeicherten Satz escaped, nur am selben Tag und nur,
+# solange eine Szene in text_ok oder wird_erzeugt wartet (_vier: Szene 2 in text_ok).
 
 KONTO_SATZ = "Die gewählte Stimme kennt der Sprech-Rechner gerade nicht <b>jetzt</b>. Das Video wartet."
 SETUP_SATZ = "Die Video-Einstellungen lassen sich gerade nicht lesen & so. Das Video wartet."
@@ -2018,13 +2019,16 @@ def _hinweis_zeile(satz: str) -> str:
     return f'<p class="hinweis">{huelle.e(satz)}</p>'
 
 
-def _mit_hinweisen(*hinweise: tuple[str, str]) -> dict:
-    return {"werkbank": {"hinweise": [{"key": k, "satz": s} for k, s in hinweise]}}
+def _mit_hinweisen(*hinweise: tuple[str, str], staende=("fertig", "text_ok")) -> dict:
+    """Daten der Seite mit diesen Hinweisen; das Werk hat je Stand in `staende` eine Szene (Vorgabe: eine wartet)."""
+    return {"werk": {"szenen": [{"nr": i, "stand": s} for i, s in enumerate(staende, 1)]},
+            "werkbank": {"hinweise": [{"key": k, "satz": s} for k, s in hinweise]}}
 
 
 def test_hinweis_konto_stimme_am_selben_tag_gezeigt(c, a, monkeypatch):
     from datetime import date
     monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    _vier(a)
     d = _mit_hinweisen(("stimme_konto_2026_12_15_abcdefgh12", KONTO_SATZ))
     assert werkbank_pruefen.gespeicherte_hinweise(d) == [KONTO_SATZ]
     a.zaehler = d["werkbank"]
@@ -2037,6 +2041,7 @@ def test_hinweis_konto_stimme_am_selben_tag_gezeigt(c, a, monkeypatch):
 def test_hinweis_konto_stimme_von_gestern_nicht_gezeigt(c, a, monkeypatch):
     from datetime import date
     monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    _vier(a)
     for key in ("stimme_konto_2026_12_14_abcdefgh12", "stimme_konto_2026_12_16_abcdefgh12",
                 "stimme_konto_2026_12_15_", "stimme_konto_2026_12_15_ABCDEFGH12", "stimme_konto_2026_12_15_abc-defgh",
                 "stimme_konto_2026_12_15_" + "a" * 25, "stimme_konto_2026_12_15", "stimme_konto_abcdefgh12"):
@@ -2049,6 +2054,7 @@ def test_hinweis_konto_stimme_von_gestern_nicht_gezeigt(c, a, monkeypatch):
 def test_hinweis_setup_nicht_lesbar_am_selben_tag_gezeigt(c, a, monkeypatch):
     from datetime import date
     monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    _vier(a)
     d = _mit_hinweisen(("setup_nicht_lesbar_2026_12_15", SETUP_SATZ))
     assert werkbank_pruefen.gespeicherte_hinweise(d) == [SETUP_SATZ]
     a.zaehler = d["werkbank"]
@@ -2059,6 +2065,7 @@ def test_hinweis_setup_nicht_lesbar_am_selben_tag_gezeigt(c, a, monkeypatch):
 def test_hinweis_setup_nicht_lesbar_von_gestern_nicht_gezeigt(c, a, monkeypatch):
     from datetime import date
     monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    _vier(a)
     for key in ("setup_nicht_lesbar_2026_12_14", "setup_nicht_lesbar_2026_12_16", "setup_nicht_lesbar_2026_12_15x",
                 "setup_nicht_lesbar", "setup_nicht_lesbar_2026_12"):
         d = _mit_hinweisen((key, SETUP_SATZ))
@@ -2070,6 +2077,7 @@ def test_hinweis_setup_nicht_lesbar_von_gestern_nicht_gezeigt(c, a, monkeypatch)
 def test_hinweis_konto_stimme_zaehlt_nicht_als_fehlende_stimme(c, a, monkeypatch):
     from datetime import date
     monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    _vier(a)
     d = _mit_hinweisen(("stimme_konto_2026_12_15_abcdefgh12", KONTO_SATZ))
     assert werkbank_pruefen.stimmen_fehlen_heute(d) == []
     a.zaehler = d["werkbank"]
@@ -2083,11 +2091,49 @@ def test_hinweis_konto_stimme_zaehlt_nicht_als_fehlende_stimme(c, a, monkeypatch
 def test_gleicher_satz_zweier_konto_hinweise_nur_einmal(c, a, monkeypatch):
     from datetime import date
     monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    _vier(a)
     d = _mit_hinweisen(("stimme_konto_2026_12_15_abcdefgh12", KONTO_SATZ),
                        ("stimme_konto_2026_12_15_zyxwvuts98", KONTO_SATZ))
     assert werkbank_pruefen.gespeicherte_hinweise(d) == [KONTO_SATZ]
     a.zaehler = d["werkbank"]
     assert _seite(c).count(_hinweis_zeile(KONTO_SATZ)) == 1
+
+
+@pytest.mark.parametrize("key, satz", [("stimme_konto_2026_12_15_abcdefgh12", KONTO_SATZ),
+                                       ("setup_nicht_lesbar_2026_12_15", SETUP_SATZ)])
+def test_hinweis_konto_stimme_weg_wenn_keine_szene_mehr_wartet(c, a, monkeypatch, key, satz):
+    """Hat keine Szene mehr text_ok oder wird_erzeugt (alle mit Clip, fertig oder aufgegeben), ist die Ursache weg:
+    der Hinweis von heute steht nicht mehr da, auch nicht in einem fertigen Video."""
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    for staende in (("clip_wartet", "fertig"), ("fertig", "fertig"), ("clip_wartet", "geplant", "text_wartet"), ()):
+        assert werkbank_pruefen.gespeicherte_hinweise(_mit_hinweisen((key, satz), staende=staende)) == [], staende
+    _vier(a)
+    a.werk["szenen"][1]["stand"] = "clip_wartet"                         # die wartende Szene hat jetzt einen Clip
+    a.zaehler = _mit_hinweisen((key, satz))["werkbank"]
+    assert _hinweis_zeile(satz) not in _seite(c)
+
+
+@pytest.mark.parametrize("key, satz", [("stimme_konto_2026_12_15_abcdefgh12", KONTO_SATZ),
+                                       ("setup_nicht_lesbar_2026_12_15", SETUP_SATZ)])
+@pytest.mark.parametrize("wartet", ["text_ok", "wird_erzeugt"])
+def test_hinweis_konto_stimme_bleibt_solange_eine_szene_wartet(c, a, monkeypatch, key, satz, wartet):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    d = _mit_hinweisen((key, satz), staende=("fertig", "clip_wartet", wartet))
+    assert werkbank_pruefen.gespeicherte_hinweise(d) == [satz]
+    a.werk["szenen"][1].update({"stand": wartet, "aufgegeben": None})    # sonst keine wartende Szene im Werk
+    a.zaehler = d["werkbank"]
+    assert _hinweis_zeile(satz) in _seite(c)
+
+
+def test_hinweis_nur_lokal_gilt_auch_ohne_wartende_szene(monkeypatch):
+    """stimme_nur_lokal behaelt sein Verhalten: nur am selben Tag, gleich in welchem Stand die Szenen sind."""
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    satz = "Die Werkbank soll nur lokal sprechen."
+    d = _mit_hinweisen(("stimme_nur_lokal_2026_12_15", satz), staende=("fertig",))
+    assert werkbank_pruefen.gespeicherte_hinweise(d) == [satz]
 
 
 def test_stimme_skript_schickt_einmal():
