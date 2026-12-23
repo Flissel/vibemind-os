@@ -128,7 +128,7 @@ Prototypen nur am PC ansehbar sind.
 
 **C. Den vorhandenen Abgleich in beide Richtungen ausbauen.** Er existiert und ist getestet.
 Verworfen als Hauptweg, weil er Markdown schreibt und nicht HTML, weil ein Rückweg Schleifen
-und stille Abweichungen möglich macht, und weil Prototypen Ordner sind und kein Text. Seine
+und stille Abweichungen möglich macht, und weil Prototypen Ordner sind und kein Text.
 Außerdem schreibt er in die PC-App und nicht an die Zentrale. Wiederverwendet werden seine
 Auslöser, also die zwei Warteschlangen.
 
