@@ -1277,3 +1277,34 @@ def test_chat_runde_laesst_dem_werkzeug_server_90_sekunden(tmp_path, monkeypatch
         return umgebung.get("MCP_TIMEOUT")
     assert frist(chat=shim.chat_runde({"marketing_chat": _chat()})) == "90000"
     assert frist() is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Prioritaetsklassen gibt es nur unter Windows")
+def test_chat_runde_laeuft_mit_normaler_prioritaet(chat_cli, tmp_path, monkeypatch):
+    """Die Aufgabenplanung startet die Tuer mit gesenkter Prioritaet und jedes Kind erbt sie; unter Last startete der
+    Werkzeug-Server deshalb zu spaet. Nur die Chat-Runde wird angehoben, alle anderen Laeufe erben wie bisher."""
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    ich = ctypes.c_void_p(k32.GetCurrentProcess())
+    datei = tmp_path / "prioritaet.txt"
+    monkeypatch.setenv("FALSCH_PRIORITAET", str(datei))
+    vorher = k32.GetPriorityClass(ich)
+    assert k32.SetPriorityClass(ich, subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+    try:
+        _chat_lauf()
+        chat = int(datei.read_text(encoding="utf-8"))
+        shim.run_claude(system_prompt="s", transcript="t", model=None, timeout=60)
+        andere = int(datei.read_text(encoding="utf-8"))
+    finally:
+        k32.SetPriorityClass(ich, vorher)
+    assert (chat, andere) == (subprocess.NORMAL_PRIORITY_CLASS, subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+
+
+def test_chat_runde_nachricht_liegt_beim_start_bereit(chat_cli, protokoll):
+    """Die CLI gibt nach 3 s ohne Eingabe auf. Sie laeuft normal, die Tuer mit gesenkter Prioritaet: ueber eine Pipe
+    kam die Nachricht unter Last zu spaet (gemessen 23.12.2026). Als Datei ist sie vor dem Start vollstaendig da."""
+    shim.run_claude(system_prompt="s", transcript="Grüße\nzweite Zeile", model=None, timeout=60,
+                    chat=shim.chat_runde({"marketing_chat": _chat()}))
+    p = _geladen(protokoll)
+    assert p["stdin_datei"] is True and p["stdin"].endswith("\nzweite Zeile")

@@ -256,6 +256,10 @@ _CHAT_STARTFRIST_MS = 90_000
 _CHAT_VERSUCHE = 2
 # Beide Versuche und die Antwort zusammen: knapp unter chat_worker.LLM_ZEITLIMIT_S (300 s), danach hoert niemand mehr zu.
 _CHAT_ZEITLIMIT_S = 290.0
+# Die Aufgabenplanung startet die Tuer mit gesenkter Prioritaet, und jeder Kindprozess erbt sie. Unter Last startete der
+# Werkzeug-Server deshalb rund viermal langsamer (gemessen 23.12.2026). CLI und Werkzeug-Server einer Chat-Runde laufen
+# normal; ausserhalb von Windows gibt es diese Klassen nicht (0 = keine Angabe).
+_CHAT_PRIORITAET = getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0)
 # marketing_ohne_werkzeuge darf dabei sein (der Arbeiter schickt es mit, damit eine alte Tuer ohne marketing_chat
 # auf "keine Werkzeuge" faellt); marketing_chat gewinnt, die Runde bleibt genau dieselbe.
 _CHAT_NICHT_MIT = ("marketing_stream", "marketing_websuche")
@@ -650,26 +654,22 @@ def _chat_versuch(argv: list[str], eingabe: str, *, server: str, timeout: float,
     ergebnis: dict[str, Any] | None = None
     geprueft = False
     zeit_ueberschritten = threading.Event()
-    with tempfile.TemporaryFile() as fehler_datei:
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=fehler_datei,
-                                text=True, encoding="utf-8", errors="replace", cwd=cwd, env=env)
+    with tempfile.TemporaryFile() as fehler_datei, tempfile.TemporaryFile() as eingabe_datei:
+        # Als Datei, nicht ueber eine Pipe: die CLI gibt nach 3 s ohne Eingabe auf, und unter Last kommt die Tuer
+        # (gesenkte Prioritaet) nicht rechtzeitig zum Schreiben.
+        eingabe_datei.write(eingabe.encode("utf-8", "replace"))
+        eingabe_datei.seek(0)
+        proc = subprocess.Popen(argv, stdin=eingabe_datei, stdout=subprocess.PIPE, stderr=fehler_datei,
+                                text=True, encoding="utf-8", errors="replace", cwd=cwd, env=env,
+                                creationflags=_CHAT_PRIORITAET)
 
         def _abbruch() -> None:
             zeit_ueberschritten.set()
             _sicher_beenden(proc)
 
-        def _eingabe() -> None:
-            try:
-                assert proc.stdin is not None
-                proc.stdin.write(eingabe)
-                proc.stdin.close()
-            except (OSError, ValueError):
-                pass
-
         timer = threading.Timer(max(timeout, 0.0), _abbruch)
         timer.daemon = True
         timer.start()
-        threading.Thread(target=_eingabe, daemon=True).start()
         try:
             assert proc.stdout is not None
             for zeile in proc.stdout:
