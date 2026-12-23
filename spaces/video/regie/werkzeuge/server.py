@@ -104,7 +104,8 @@ _WERKZEUGE = {werkzeug["name"]: werkzeug for werkzeug in (
               szenen={"type": "array", "description": "Die Szenen als Liste.", "items": _objekt(
                   "Form: eine Szene aus regeln.formen.szenen in auftrag_lesen.", nr={"type": "integer"},
                   sprechtext=_TEXT, bildart=_TEXT, bild={"type": "object"}, uebergang=_TEXT, belege=_OBJEKTE,
-                  ohne_sachaussage=_WAHR, aendert_text=_WAHR)}),
+                  ohne_sachaussage=_WAHR, aendert_text=_WAHR, mischung=_OBJEKTE | {
+                      "description": "Einschübe, nur wenn auftrag_lesen die Regel mischung nennt."})}),
     _werkzeug("pruefstoff_lesen", "Zuerst aufrufen. Gibt Konzept, alle Szenen, die Regeln und die Form des Befunds "
               "zurück."),
     _werkzeug("befund_abgeben", "Den einen Befund abgeben, wenn jede Szene geprüft ist. Gibt die Nummern zurück, die "

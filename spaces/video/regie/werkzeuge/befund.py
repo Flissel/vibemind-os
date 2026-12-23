@@ -73,6 +73,15 @@ def _folie(schritt: dict) -> dict:
     return {feld: schritt[feld] for feld in felder if feld in schritt and feld != "datei"}
 
 
+def _einschuebe(text: dict) -> dict[str, str]:
+    """Das Feld ``einschuebe`` einer Szene; ohne Mischung gibt es keins."""
+    if "mischung" not in text:
+        return {}
+    felder = ("ab_satz", "art", "schlagwort", "unterzeile", "motiv")
+    return {"einschuebe": im_zaun(_json_zeile([{feld: e[feld] for feld in felder if feld in e}
+                                               for e in text["mischung"]], True))}
+
+
 def _soll_dauern(lauf: Lauf, daten: dict, anzahl: int) -> dict[int, int]:
     """Je Nummer die geplanten Sekunden: aus dem Bauplan, ohne ihn aus dem Laengenziel, das auch die Regie bekam."""
     if daten["bauplan"] is not None:
@@ -106,7 +115,8 @@ def pruefstoff_lesen(lauf: Lauf) -> dict:
                     "folienfolge": video_texte.vorlagen_folge(zeile["text"]),
                     "folien": im_zaun(_json_zeile([_folie(s) for s in zeile["text"]["bild"]["schritte"]], True)),
                     "soll_s": soll.get(zeile["nr"]), "ist_s": round(zeile["clip"]["dauer_s"], 1),
-                    "woerter": len(zeile["text"]["sprechtext"].split())} for zeile in stand["szenen"]],
+                    "woerter": len(zeile["text"]["sprechtext"].split())} | _einschuebe(zeile["text"])
+                   for zeile in stand["szenen"]],
         "befunde": im_zaun(_json_zeile(befunde, True)) if befunde else None,
         "bilder": STANDBILDER_MAX if bilder else KEINE_BILDER,
         "regeln": {"zaun": KONZEPT_ZAUN, "bilder": _bilder_regel(bilder), "umfang": UMFANG, "zahlen": ZAHLEN_REGEL,

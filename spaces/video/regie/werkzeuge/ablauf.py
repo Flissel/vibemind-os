@@ -42,8 +42,8 @@ from . import bericht, trocken, vertonen, werkbuch
 from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, video_zusammenfuegen,
                     warten, werkbank_frei)
 from .bauteile import Bauteile
-from .lauf import (ARBEIT_VAR, BAUEN, BILDWEGE, FERTIG, GLIEDERUNG, HALT_KONZEPT, PRUEFUNG, STIMMEN, ZUSAMMENFUEGEN,
-                   Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel, deckel, sperre)
+from .lauf import (ARBEIT_VAR, BAUEN, BILDWEGE, CREDITS_MAX, FERTIG, GLIEDERUNG, HALT_KONZEPT, PRUEFUNG, STIMMEN,
+                   ZUSAMMENFUEGEN, Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel, deckel, sperre)
 from .sitzung import SATZ_LAEUFT_NOCH, HermesSitzung, Sitzung, laufende, verbrauch
 from .texte import KONZEPT_SEITE, _seite_lesen, gliederung_ableiten, konzept_freigeben
 from .vorgaben import Bausteine, material_erneuern, vorbereiten, vorgaben
@@ -250,6 +250,9 @@ def _neu(args: argparse.Namespace, melden: Melden) -> int:
     melden(f"Ordner: {lauf.ordner}")
     melden(f"Kosten: höchstens {deckel('regie', SZENEN_MAX)} Aufrufe der Regie und {deckel('pruefer', SZENEN_MAX)} des "
            "Prüfers.")
+    if lauf.daten.mischung:
+        melden(f"Bilder und Clips: Obergrenze {lauf.daten.credits} Credits für dieses Video. "
+               + ("Bezahlt wird nur mit --mit-kosten." if lauf.daten.credits else "Es wird nichts Bezahltes bestellt."))
     if lauf.daten.stimme == "setup":
         melden(f"Mit Stimme: {SZENEN_MIN} bis {SZENEN_MAX} Szenen werden gesprochen, nachgebesserte noch einmal. Über "
                f"ElevenLabs kostet das. Die Tagesgrenze liegt bei {video_stimme.tagesgrenze()} Szenen.")
@@ -480,6 +483,9 @@ def _parser() -> argparse.ArgumentParser:
     neu.add_argument("--stimme", choices=STIMMEN, default="stumm")
     neu.add_argument("--bildweg", choices=BILDWEGE, default="kein")
     neu.add_argument("--halt-nach-konzept", action="store_true")
+    neu.add_argument("--nur-folien", dest="mischung", action="store_false", help="ohne Bilder, Clips und große Figur")
+    neu.add_argument("--credits", type=int, default=0, metavar=f"0..{CREDITS_MAX}",
+                     help="Obergrenze für bezahlte Bilder und Clips; 0 bestellt nichts")
 
     for name, hilfe in (("starten", "einen neuen Lauf fahren"), ("fortsetzen", "nach einem Halt weiterfahren")):
         fahrt = befehle.add_parser(name, help=hilfe)

@@ -24,12 +24,12 @@ from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.probe import lauf as probe_lauf
 from spaces.video.regie.skills.ablage import werkbuch_ordner
-from spaces.video.regie.werkzeuge import ablauf, server, sitzung, trocken
+from spaces.video.regie.werkzeuge import ablauf, mischung, server, sitzung, trocken
 from spaces.video.regie.werkzeuge.ablauf import HALT, Sitzung, deckel, fahren, main
 from spaces.video.regie.werkzeuge.befund import befund_abgeben
 from spaces.video.regie.werkzeuge.lauf import FERTIG, HALT_KONZEPT, Lauf, LaufFehler, sperre
 from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, konzept_html, szenen_abgeben
-from spaces.video.regie.werkzeuge.vorgaben import WURZEL, Bausteine, vorgaben
+from spaces.video.regie.werkzeuge.vorgaben import WURZEL, Bausteine, vorbereiten, vorgaben
 from spaces.video.tests.regie_skill_hilfe import bild_bestanden, skill_kopieren
 from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, befund_text, konzept_text, lauf_anlegen,
                                                      szene_text, umgebung_leeren)
@@ -204,6 +204,38 @@ def test_trocken_konzept_passt_nicht_zum_bauplan(tmp_path: Path, monkeypatch: py
     lauf = lauf_anlegen(tmp_path, monkeypatch, konzept_pfad=str(konzept_ablegen(tmp_path)), skill="erklaer-a")
     assert los(lauf, teile, trocken.sitzung, trockenlauf=True) == FERTIG, lauf.stand()["halt"]
     assert "gliederung_abgeben" in {zeile["werkzeug"] for zeile in protokoll(lauf, "werkzeug")}
+
+
+@pytest.mark.usefixtures("im_prozess")
+@pytest.mark.parametrize("mit_figur", [False, True])
+@pytest.mark.parametrize("skill", [None, "erklaer-a"])
+@pytest.mark.parametrize("minuten", [3, 5])
+def test_trocken_mit_mischung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path, teile: BauteileAttrappe,
+                              mit_figur: bool, skill: str | None, minuten: int) -> None:
+    """Der Werkzeug-Server nimmt alle Mustertexte mit Einschueben an, mit und ohne Bauplan und Figur."""
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand="freigegeben", marke=MARKE)
+    dateien = {"figur_zu.png": tmp_path / "zu.png"} if mit_figur else {}
+    monkeypatch.setattr(video_slides, "figur_dateien", lambda *_: dateien)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill=skill, minuten=minuten, mischung=True)
+    vorbereiten(lauf, bausteine())
+    for _ in range(2):                                          # erst das Konzept, dann alle Szenen
+        assert trocken.sitzung(lauf, "regie", 40).abbruch is None
+    assert lauf.schritt() == "bauen"
+    arten = [e["art"] for szene in lauf.stand()["szenen"] for e in szene["text"]["mischung"]]
+    assert ("figur" in arten) is mit_figur and "bild" in arten and arten.count("clip") <= 2
+    assert "clip" in arten or (skill is None and minuten == 5)  # dort sind die Saetze fuer einen Clip zu lang
+
+
+@pytest.mark.parametrize("folien", [2, 3, 4, 5])
+@pytest.mark.parametrize("woerter", [35, 60, 110])
+@pytest.mark.parametrize("mit_figur", [False, True])
+def test_einschuebe_des_trockenlaufs_gelten_fuer_jeden_platz(folien: int, woerter: int, mit_figur: bool) -> None:
+    platz = {"folien": ["titel", "stichpunkte", "zitat", "vergleich", "agenda"][:folien], "uebergang": "schnitt",
+             "woerter": {"min": woerter, "max": woerter}}
+    for nr, clip in ((1, True), (2, False)):
+        szene = trocken._szene(nr, "slide", platz, 0, {"bild_ordner": None, "code_ordner": None})
+        szene["mischung"] = trocken._einschuebe(szene, mit_figur=mit_figur, clip=clip)
+        assert mischung.pruefen(szene, mit_figur=mit_figur, clip_erlaubt=clip) == []
 
 
 @pytest.mark.parametrize("vorlage", trocken.MUSTER)
@@ -1169,6 +1201,29 @@ def test_neu_legt_nur_an(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path, mo
     capsys.readouterr()
     assert neu(teile, "--mandant", "Firma A!", *AUFTRAG) == 1
     assert "Kennung" in capsys.readouterr().out
+
+
+def test_neu_mit_mischung_und_obergrenze(lauf: Lauf, teile: BauteileAttrappe,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    def angelegt(*argumente: str) -> tuple[bool, int, str]:
+        vorher = set(lauf.ordner.parent.iterdir())
+        assert neu(teile, "--mandant", "firma-a", *AUFTRAG, *argumente) == 0
+        (ordner,) = set(lauf.ordner.parent.iterdir()) - vorher
+        daten = Lauf.laden(ordner).daten
+        return daten.mischung, daten.credits, capsys.readouterr().out
+
+    *werte, ausgabe = angelegt()
+    assert werte == [True, 0] and "Obergrenze 0 Credits" in ausgabe
+    *werte, ausgabe = angelegt("--credits", "40")
+    assert werte == [True, 40] and "Obergrenze 40 Credits" in ausgabe
+    *werte, ausgabe = angelegt("--nur-folien")
+    assert werte == [False, 0] and "Credits" not in ausgabe
+
+    vorher = set(lauf.ordner.parent.iterdir())
+    for argumente in (["--credits", "40", "--nur-folien"], ["--credits", "101"], ["--credits", "-1"]):
+        assert neu(teile, "--mandant", "firma-a", *AUFTRAG, *argumente) == 1
+        assert "Credits" in capsys.readouterr().out
+    assert set(lauf.ordner.parent.iterdir()) == vorher
 
 
 def test_neu_lehnt_unpassendes_konzept_sofort_ab(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,

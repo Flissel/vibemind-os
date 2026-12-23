@@ -102,6 +102,20 @@ def szene_fuer(platz: dict[str, Any], **felder: Any) -> dict[str, Any]:
                       uebergang=platz["uebergang"]) | felder
 
 
+def einschub(ab_satz: int, art: str = "bild", /, **felder: Any) -> dict[str, Any]:
+    """Ein gueltiger Einschub; das Motiv haengt an Satz und Art, ``felder`` ueberschreiben."""
+    eigen = {"bild": {"motiv": f"two colleagues at a workbench, view {ab_satz}"},
+             "clip": {"motiv": f"hands sorting tools, view {ab_satz}", "bewegung": "the hands move slowly"},
+             "figur": {}}
+    return {"ab_satz": ab_satz, "art": art, "schlagwort": "In Ruhe übergeben"} | eigen[art] | felder
+
+
+def mit_mischung(szene: dict[str, Any], *einschuebe: dict[str, Any]) -> dict[str, Any]:
+    """Die Szene mit gueltigen Einschueben, ohne Angabe zwei Bilder mit eigenen Motiven."""
+    motiv = f"an empty workshop in morning light, scene {szene['nr']}"
+    return szene | {"mischung": list(einschuebe) or [einschub(0, motiv=motiv), einschub(2, motiv=f"{motiv}, close")]}
+
+
 def konzept_text(bildarten: list[str] | None = None, **felder: Any) -> dict[str, Any]:
     """Ein Konzept, wie die Regie es abgibt: ohne Zielgruppe, Minuten und Auftrag. Eine Szene je Bildart."""
     arten = ["slide"] * 8 if bildarten is None else bildarten
@@ -158,11 +172,15 @@ def befund_text(lauf: Lauf, nachbessern: dict[int, str] | None = None, **felder:
 # --- Bauen ---------------------------------------------------------------------------------------
 
 
-def bis_bauen(lauf: Lauf, szenen: int = 8) -> Lauf:
-    """Konzept und alle Szenen angenommen (ohne Skill, eigenes Konzept): Als Naechstes wird gebaut."""
+def bis_bauen(lauf: Lauf, szenen: int = 8, einschuebe: dict[int, list[dict[str, Any]]] | None = None) -> Lauf:
+    """Konzept und alle Szenen angenommen (ohne Skill, eigenes Konzept): Als Naechstes wird gebaut. In einem Lauf mit
+    Mischung nennt ``einschuebe`` je Nummer eigene, sonst sind es die aus ``mit_mischung``."""
+    def szene(nr: int) -> dict[str, Any]:
+        return mit_mischung(szene_text(nr), *(einschuebe or {}).get(nr, ())) if lauf.daten.mischung else szene_text(nr)
+
     konzept_abgeben(lauf, konzept_text(["slide"] * szenen))
     for ab in range(1, szenen + 1, SZENEN_JE_ABGABE):
-        antwort = szenen_abgeben(lauf, [szene_text(nr) for nr in range(ab, min(ab + SZENEN_JE_ABGABE, szenen + 1))])
+        antwort = szenen_abgeben(lauf, [szene(nr) for nr in range(ab, min(ab + SZENEN_JE_ABGABE, szenen + 1))])
         assert antwort["abgelehnt"] == {}
     assert lauf.schritt() == "bauen"
     return lauf

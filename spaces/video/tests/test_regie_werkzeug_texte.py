@@ -22,8 +22,9 @@ from spaces.video.regie.werkzeuge.texte import (SZENEN_JE_ABGABE, UNLESBAR_MAX, 
                                                 konzept_abgeben, konzept_freigeben, konzept_html, szenen_abgeben)
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren
-from spaces.video.tests.regie_werkzeug_hilfe import (AUFTRAG, MARKE, gliederung_text, konzept_text, lauf_anlegen,
-                                                     lauf_vorbereiten, szene_fuer, szene_text, umgebung_leeren)
+from spaces.video.tests.regie_werkzeug_hilfe import (AUFTRAG, MARKE, einschub, gliederung_text, konzept_text,
+                                                     lauf_anlegen, lauf_vorbereiten, mit_mischung, szene_fuer,
+                                                     szene_text, umgebung_leeren)
 
 LEERE_SZENE = {"runde": 0, "versuche": 0, "text": None, "bisher": None, "wunsch": None, "clip": None,
                "bilder_gezeigt": 0}
@@ -725,6 +726,91 @@ def test_zweite_runde_prueft_beide_nachbarn(lauf: Lauf) -> None:
     antwort = szenen_abgeben(lauf, [szene_text(3, danach)])
     assert antwort["angenommen"] == [3] and antwort["offen"] == [4]
     assert zeile(lauf, 4)["clip"] is None       # der alte Clip gehoert zum alten Text
+
+
+# --- Mischung ----------------------------------------------------------------------------------
+
+
+def misch_lauf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **auftrag: Any) -> Lauf:
+    return lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, mischung=True, **auftrag))
+
+
+def gemischt(nr: int) -> dict[str, Any]:
+    return mit_mischung(szene_text(nr))
+
+
+def test_mischung_steht_im_stand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    antwort = szenen_abgeben(lauf, [gemischt(2), szene_text(3), gemischt(1)])
+    assert antwort["angenommen"] == [1, 2] and list(antwort["abgelehnt"]) == ["3"]
+    (satz,) = antwort["abgelehnt"]["3"]
+    assert satz.startswith("mischung ist eine Liste")
+    assert [zeile(lauf, nr)["text"] for nr in (1, 2)] == [gemischt(1), gemischt(2)]     # jede ihre eigene
+
+    zurueckgeben(lauf, 2, "Bitte ein anderes Bild.")
+    assert "an empty workshop" in im_zaun(auftrag_lesen(lauf)["szenen"][1]["bisher"])
+
+
+def test_ohne_mischung_bleibt_alles_wie_bisher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lauf: Lauf) -> None:
+    mit = misch_lauf(tmp_path, monkeypatch)
+    alt, neu = auftrag_lesen(lauf), auftrag_lesen(mit)
+    assert "55 %" in neu["regeln"].pop("mischung") and '"motiv"' in neu["regeln"]["formen"].pop("mischung")
+    assert alt == neu and "mischung" not in json.dumps(alt)
+    szenen_abgeben(bis_szenen(lauf), [gemischt(1)])
+    assert zeile(lauf, 1)["text"] == szene_text(1)              # das Feld faellt weg wie jedes unbekannte
+
+
+@pytest.mark.parametrize("muell", [None, "x", 7, [1], [None], {"ab_satz": 0}, [einschub(2, ab_satz=True)]])
+def test_unsinn_in_der_mischung_ist_ein_satz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, muell: Any) -> None:
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    assert szenen_abgeben(lauf, [gemischt(2) | {"mischung": muell}])["abgelehnt"]["2"]
+    assert zeile(lauf, 2)["versuche"] == 1 and lauf.stand()["halt"] is None
+
+
+def test_mischung_ohne_sichere_zuordnung_gilt_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wirft ``szenen_lesen`` je eine Szene weg, darf keine den Einschub einer anderen bekommen."""
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    echt = texte.video_texte.szenen_lesen
+    monkeypatch.setattr(texte.video_texte, "szenen_lesen", lambda text: echt(text)[1:])
+    antwort = szenen_abgeben(lauf, [gemischt(2), gemischt(3)])
+    assert antwort["abgelehnt"]["3"][0].startswith("mischung ist eine Liste")
+
+
+def test_figur_nur_wenn_die_marke_eine_hat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    szene = mit_mischung(szene_text(2), einschub(2, "figur"))
+    for figur in (None, "gibt_es_nicht"):
+        lauf.schreiben_json("vorgaben.json", vorgaben(lauf) | {"figur": figur})
+        assert "keine Figur" in auftrag_lesen(lauf)["regeln"]["mischung"]
+    assert "keine Figur" in szenen_abgeben(lauf, [szene])["abgelehnt"]["2"][0]
+    lauf.schreiben_json("vorgaben.json", vorgaben(lauf) | {"figur": "avatar"})
+    monkeypatch.setattr(texte.video_slides, "figur_dateien", lambda figur: {"figur_zu.png": Path("zu.png")})
+    assert "keine Figur" not in auftrag_lesen(lauf)["regeln"]["mischung"]
+    assert szenen_abgeben(lauf, [szene])["angenommen"] == [2]
+
+
+def test_clips_nur_auf_plaetzen_mit_bewegtbild(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path) -> None:
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch, skill="erklaer-a", minuten=5))
+    plaetze = vorgaben(lauf)["bauplan"]["szenen"]
+    erlaubt = [platz["nr"] for platz in plaetze if platz["bewegtbild"]]
+    assert erlaubt == [1, 4] and "nur in diesen Szenen: 1, 4" in auftrag_lesen(lauf)["regeln"]["mischung"]
+    clip = [einschub(0, "clip"), einschub(2)]
+    antwort = szenen_abgeben(lauf, [mit_mischung(szene_fuer(plaetze[nr - 1]), *clip) for nr in (1, 2)])
+    assert antwort["angenommen"] == [1]
+    (satz,) = [satz for satz in antwort["abgelehnt"]["2"] if "Clip" in satz]
+    assert "Einschub 1" in satz
+
+
+def test_schlusspruefung_oeffnet_szene_mit_doppeltem_motiv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    doppelt = gemischt(5) | {"mischung": gemischt(2)["mischung"]}
+    szenen_abgeben(lauf, [gemischt(1), gemischt(2), gemischt(3), gemischt(4), doppelt])
+    antwort = szenen_abgeben(lauf, [gemischt(nr) for nr in (6, 7, 8)])
+    assert antwort["angenommen"] == [6, 7, 8] and antwort["offen"] == [5]
+    assert len(antwort["abgelehnt"]["5"]) == 2 and "Szene 2" in antwort["abgelehnt"]["5"][0]
+    offen = zeile(lauf, 5)
+    assert (offen["bisher"], offen["wunsch"]) == (doppelt, " ".join(antwort["abgelehnt"]["5"]))
+    assert szenen_abgeben(lauf, [gemischt(5)])["offen"] == [] and lauf.schritt() == "bauen"
 
 
 # --- Reihenfolge und Halt ----------------------------------------------------------------------

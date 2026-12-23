@@ -24,12 +24,12 @@ from typing import Any
 from spaces.marketing.claw import video_bild, video_code, video_texte
 from spaces.video.regie.skills.grenzen import SZENEN_MIN
 
-from . import server
+from . import mischung, server
 from .befund import NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL
 from .heim import _umgebung  # privat dort: Der Server soll genau das sehen, was er auch von Hermes bekommt
 from .lauf import GLIEDERUNG, KONZEPT, SZENEN, Lauf, LaufFehler
 from .sitzung import Sitzung
-from .texte import SZENEN_JE_ABGABE
+from .texte import SZENEN_JE_ABGABE, clip_szenen, mit_figur
 from .vorgaben import WURZEL, eingabe, erlaubte_ordner, vorgaben
 
 ZEITLIMIT_S = 300.0
@@ -175,6 +175,22 @@ def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten
             "aendert_text": True}
 
 
+def _einschuebe(szene: dict[str, Any], *, mit_figur: bool, clip: bool) -> list[dict[str, Any]]:
+    """Musterbilder auf jedem zweiten Satz, sodass Folien dazwischen stehen bleiben: zuerst ein Clip, wenn er darf und
+    der Satz kurz genug ist, danach die Figur, wenn es sie gibt."""
+    saetze = video_texte.saetze(szene["sprechtext"])
+    einschuebe: list[dict[str, Any]] = []
+    for ab in range(0, len(saetze), 2):
+        einschub = {"ab_satz": ab, "art": "bild", "schlagwort": "Muster eines Bildes",
+                    "motiv": f"an empty workshop table in soft daylight, sample {szene['nr']}-{ab}"}
+        if ab == 0 and clip and len(saetze[0].split()) <= mischung.CLIP_WOERTER_MAX:
+            einschub |= {"art": "clip", "bewegung": "the light moves slowly"}
+        elif ab == 2 and mit_figur:
+            einschub = {"ab_satz": ab, "art": "figur", "schlagwort": "Muster der Figur"}
+        einschuebe.append(einschub)
+    return einschuebe
+
+
 def _aufbau(bauplan: dict[str, Any] | None, **felder: Any) -> dict[str, Any]:
     """Eine Stufe mit so vielen Szenen und den Bildarten, die der Bauplan verlangt."""
     arten = ["slide"] * SZENEN_MIN if bauplan is None else [platz["bildart"] for platz in bauplan["szenen"]]
@@ -218,9 +234,15 @@ def _regie(lauf: Lauf, kind: _Server, max_turns: int) -> None:
             plaetze = {} if bauplan is None else {platz["nr"]: platz for platz in bauplan["szenen"]}
             ziel = video_texte.ziel_woerter(eingaben, len(auftrag["szenen"])) or video_texte.WOERTER_MIN
             offen = [szene for szene in auftrag["szenen"] if "bildart" in szene][:SZENEN_JE_ABGABE]
-            kind.rufen("szenen_abgeben", szenen=[
-                _szene(szene["nr"], szene["bildart"], plaetze.get(szene["nr"]), ziel, vorgaben(lauf))
-                for szene in offen])
+            daten = vorgaben(lauf)
+            szenen = [_szene(szene["nr"], szene["bildart"], plaetze.get(szene["nr"]), ziel, daten)
+                      for szene in offen]
+            if lauf.daten.mischung:
+                erlaubt = clip_szenen(daten)
+                mit_clip = (range(1, len(auftrag["szenen"]) + 1) if erlaubt is None else erlaubt)[:mischung.CLIPS_MAX]
+                for szene in szenen:
+                    szene["mischung"] = _einschuebe(szene, mit_figur=mit_figur(daten), clip=szene["nr"] in mit_clip)
+            kind.rufen("szenen_abgeben", szenen=szenen)
         else:
             return
 
