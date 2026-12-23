@@ -98,14 +98,20 @@ def _bedenkzeit(text: str) -> float:
 def _schluessel(schluessel: str, datei: str) -> str:
     """Die Datei geht vor. Ist sie nicht lesbar, gibt es keinen Schlüssel: nie still auf die Umgebung
     ausweichen, sonst wirkte ein vergessener alter Wert weiter (wie ``geheimnis`` im Brain)."""
+    quelle = "VIBEMIND_SPRACHE_SCHLUESSEL"
     if datei:
+        quelle = "VIBEMIND_SPRACHE_SCHLUESSEL_FILE"
         try:
-            schluessel = Path(datei).read_text(encoding="utf-8-sig").strip()
+            schluessel = Path(datei).read_text(encoding="utf-8").strip()
         except (OSError, ValueError):    # ValueError: falsche Kodierung oder unmöglicher Pfad
             LOG.warning("VIBEMIND_SPRACHE_SCHLUESSEL_FILE nicht lesbar, es gilt kein Schlüssel")
             return ""
+        if schluessel.startswith("\ufeff"):
+            # Hier fällt sie weg, dort nicht: Ohne diese Zeile schlüge jedes Zeichen ohne Grund fehl.
+            LOG.warning("Schlüsseldatei beginnt mit einer Bytereihenfolge-Marke; das Gehirn liest sie mit. "
+                        "Datei als UTF-8 ohne BOM speichern.")
+            schluessel = schluessel[1:].strip()
     if schluessel and len(schluessel) < SCHLUESSEL_MINDESTLAENGE:
-        LOG.warning("VIBEMIND_SPRACHE_SCHLUESSEL hat unter %d Zeichen, es gilt kein Schlüssel",
-                    SCHLUESSEL_MINDESTLAENGE)
+        LOG.warning("%s hat unter %d Zeichen, es gilt kein Schlüssel", quelle, SCHLUESSEL_MINDESTLAENGE)
         return ""
     return schluessel

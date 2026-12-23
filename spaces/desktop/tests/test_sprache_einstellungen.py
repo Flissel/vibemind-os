@@ -105,12 +105,18 @@ def test_schluessel_aus_der_umgebung():
     assert laden({"VIBEMIND_SPRACHE_SCHLUESSEL": f" {SCHLUESSEL}\n"}).schluessel == SCHLUESSEL
 
 
-@pytest.mark.parametrize("vorsatz", [b"", b"\xef\xbb\xbf"])          # ohne und mit BOM
-def test_schluesseldatei_geht_vor(tmp_path, vorsatz):
+@pytest.mark.parametrize("vorsatz, warnungen", [
+    (b"", []),
+    (b"\xef\xbb\xbf", ["Schlüsseldatei beginnt mit einer Bytereihenfolge-Marke; das Gehirn liest sie mit. "
+                       "Datei als UTF-8 ohne BOM speichern."]),
+])
+def test_schluesseldatei_geht_vor_und_eine_marke_am_anfang_wird_gemeldet(tmp_path, caplog, vorsatz, warnungen):
+    """Das Brain liest die Marke als Teil des Schlüssels: Ohne Warnung schlüge jedes Zeichen still fehl."""
     datei = tmp_path / "schluessel"
     datei.write_bytes(vorsatz + SCHLUESSEL.encode() + b"\r\n")
     e = laden({"VIBEMIND_SPRACHE_SCHLUESSEL_FILE": str(datei), "VIBEMIND_SPRACHE_SCHLUESSEL": "u" * 40})
     assert e.schluessel == SCHLUESSEL
+    assert [s.getMessage() for s in caplog.records if s.levelno == logging.WARNING] == warnungen
 
 
 def test_unlesbare_schluesseldatei_heisst_kein_schluessel(tmp_path, caplog):
@@ -125,12 +131,18 @@ def test_unlesbare_schluesseldatei_heisst_kein_schluessel(tmp_path, caplog):
         assert "u" * 40 not in caplog.text
 
 
-def test_zu_kurzer_schluessel_zaehlt_nicht_und_steht_nicht_im_log(caplog):
+@pytest.mark.parametrize("aus_datei, quelle", [
+    (False, "VIBEMIND_SPRACHE_SCHLUESSEL "), (True, "VIBEMIND_SPRACHE_SCHLUESSEL_FILE ")])
+def test_zu_kurzer_schluessel_zaehlt_nicht_und_nur_seine_quelle_steht_im_log(tmp_path, caplog, aus_datei, quelle):
     kurz = "geheim-und-zu-kurz-31-zeichen-x"
     assert len(kurz) == 31
+    datei = tmp_path / "schluessel"
+    datei.write_text(kurz, encoding="utf-8")
+    umgebung = {"VIBEMIND_SPRACHE_SCHLUESSEL_FILE": str(datei)} if aus_datei else {"VIBEMIND_SPRACHE_SCHLUESSEL": kurz}
     with caplog.at_level(logging.DEBUG):
-        assert laden({"VIBEMIND_SPRACHE_SCHLUESSEL": kurz}).schluessel == ""
+        assert laden(umgebung).schluessel == ""
     assert [s.levelno for s in caplog.records] == [logging.WARNING]
+    assert quelle in caplog.text
     assert kurz not in caplog.text
 
 

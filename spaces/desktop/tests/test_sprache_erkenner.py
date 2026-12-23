@@ -147,6 +147,17 @@ def test_fehlt_modell_oder_paket_sagt_der_fehler_dass_nichts_nachgeladen_wird(ur
     assert erkenner.stand() == "fehlt"
 
 
+def test_der_fehler_nennt_einen_bekannten_namen_aber_keinen_ordner(tmp_path):
+    def fehlt(*args, **angaben):
+        raise FileNotFoundError("model.bin")
+
+    with pytest.raises(ErkennerFehler, match="„small“"):
+        WhisperErkenner("small", fabrik=fehlt).erkenne(TON)
+    with pytest.raises(ErkennerFehler, match="Der angegebene Modell-Ordner") as fehler:
+        WhisperErkenner(str(tmp_path), fabrik=fehlt).erkenne(TON)
+    assert str(tmp_path) not in str(fehler.value) and tmp_path.name not in str(fehler.value)
+
+
 def test_nach_einem_fehlschlag_geht_ein_neuer_versuch():
     modell = Modell(abschnitt(" Hallo"))
     versuche = []
@@ -168,6 +179,13 @@ def test_der_erkannte_satz_steht_in_keinem_log(caplog):
     with caplog.at_level(logging.DEBUG):
         WhisperErkenner("small", fabrik=Modell(abschnitt(" Geheimer Satz")).fabrik).erkenne(TON)
     assert "Geheimer" not in caplog.text
+
+
+def test_die_darstellung_zeigt_den_satz_nicht():
+    """Sonst stünde er in jedem Log und jeder Fehlermeldung, die ein Erkannt ausgibt."""
+    erkannt = satz("Geheimer Satz")
+    assert erkannt.text == "Geheimer Satz"
+    assert "Geheimer" not in repr(erkannt) and "Geheimer" not in str(erkannt)
 
 
 # --- eigene Fabrik: das Paket ist eine Attrappe in sys.modules ---
@@ -245,8 +263,10 @@ def test_kein_ton_und_unsicher(sicherheit, kein_ton, urteil):
 
 
 @pytest.mark.parametrize("text", [
-    "Untertitel im Auftrag eines Senders", "Untertitelung 2020", " untertitel ", "Subtitles by the community",
-    "Copyright 2020", "Vielen Dank fürs Zuschauen!", "vielen  dank fürs zuschauen", "Thanks for watching.",
+    "Untertitel im Auftrag eines Senders", "Untertitel von einem Sender", "UNTERTITELUNG DES SENDERS, 2020",
+    "Untertitelung der Gemeinschaft", "Untertitel durch Freiwillige", "Untertitel by the community",
+    "Untertitel: ein Sender", " „Untertitelung : ein Sender“", "Subtitles by the community",
+    "Copyright 2020", "copyright © ein Sender, 1999.", "Vielen Dank fürs Zuschauen!", "vielen  dank fürs zuschauen", "Thanks for watching.",
     "Bis zum nächsten Mal …", "„Bis zum nächsten Mal“",
 ])
 def test_bekannte_erfindungen_bei_stille_sind_floskeln(text):
@@ -254,7 +274,10 @@ def test_bekannte_erfindungen_bei_stille_sind_floskeln(text):
 
 
 @pytest.mark.parametrize("text", [
-    "Schalte die Untertitel aus", "Turn off the subtitles by default", "Füge einen Copyright-Hinweis ein",
+    "Schalte die Untertitel aus", "Untertitel ausschalten", "Untertitel", "Untertitelung 2020",
+    "Untertitel deaktivieren", "Untertitel derzeit nicht zeigen", "Untertitel im Player ausschalten",
+    "Copyright-Hinweis einfügen", "Copyright-Seite auf Port 8180 öffnen", "Setze Copyright 2020 in die Fußzeile",
+    "Turn off the subtitles by default", "Füge einen Copyright-Hinweis ein",
     "Schreibe vielen Dank fürs Zuschauen", "Thanks for watching my files, now close them",
     "Verschiebe das bis zum nächsten Mal", "Ok", "Öffne den Rechner",
 ])

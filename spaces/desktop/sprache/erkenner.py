@@ -9,22 +9,30 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Protocol
+
+from .einstellungen import MODELLE
 
 if TYPE_CHECKING:
     import numpy
 
 LOG = logging.getLogger("desktop.sprache.erkenner")
 
-FLOSKEL_ANFAENGE = ("untertitel", "subtitles by", "copyright")
+# Nachspann, wie ihn solche Modelle bei Stille erfinden. Eng gefasst, denn „Untertitel ausschalten“ und
+# „Copyright-Hinweis einfügen“ sind Aufträge. \W* am Anfang: Anführungszeichen und Leerraum zählen nicht.
+_NACHSPANN = re.compile(
+    r"\W*(?:untertitel(?:ung)?(?:\s*:|\s+(?:von|der|des|im\s+auftrag|durch|by)\b)"
+    r"|subtitles\s+by\b"
+    r"|copyright\b.*\b(?:19|20)[0-9]{2}\b)",
+    re.IGNORECASE | re.DOTALL)
 FLOSKELN = ("vielen dank fürs zuschauen", "thanks for watching", "bis zum nächsten mal")
 
 
 @dataclass(frozen=True)
 class Erkannt:
-    text: str
+    text: str = field(repr=False)    # nie im repr: Sonst stünde der Satz in jedem Log, das ein Erkannt ausgibt
     sprache: str
     sicherheit: float        # mittlere Log-Wahrscheinlichkeit: 0 ist sicher, je kleiner, desto unsicherer
     kein_ton: float          # 0 bis 1: wie wahrscheinlich niemand gesprochen hat
@@ -88,8 +96,10 @@ class WhisperErkenner:
                 except Exception as fehler:    # Paket, Modell oder Datei: für den Betreiber dasselbe
                     self._stand = "fehlt"
                     LOG.warning("Erkenner nicht geladen (%s)", type(fehler).__name__)
+                    # Ein Ordner kann den Namen des Benutzers enthalten, darum nur bekannte Namen nennen.
+                    modell = f"Das Modell „{self._name}“" if self._name in MODELLE else "Der angegebene Modell-Ordner"
                     raise ErkennerFehler(
-                        f"Das Modell „{self._name}“ oder das Paket faster-whisper fehlt oder lässt sich nicht "
+                        f"{modell} oder das Paket faster-whisper fehlt oder lässt sich nicht "
                         "laden; es wird nichts nachgeladen.") from fehler
                 self._stand = "geladen"
             return self._modell
@@ -103,8 +113,7 @@ def unsinn(erkannt: Erkannt) -> str | None:
         return "kein_ton"
     if erkannt.sicherheit < -1.2:
         return "unsicher"
-    # Nur der ganze Satz zählt, ohne Satzzeichen: „Schalte die Untertitel aus“ ist ein Auftrag.
-    satz = " ".join(re.findall(r"\w+", erkannt.text.casefold()))
-    if satz.startswith(FLOSKEL_ANFAENGE) or satz in FLOSKELN:
+    satz = " ".join(re.findall(r"\w+", erkannt.text.casefold()))    # ohne Satzzeichen
+    if _NACHSPANN.match(erkannt.text) or satz in FLOSKELN:
         return "floskel"
     return None
