@@ -24,6 +24,7 @@ Regeln:
 - Benutze keine Bilder- oder Mediendienste. Zeichne Grafiken selbst als SVG oder mit CSS.
 - Symbole stehen direkt in der Seite. Ein Verweis in eine andere Datei wie <use href="datei.svg#name">
   bleibt leer. Bilder und Hintergründe aus .svg-Dateien gehen.
+- Stelle keine Rückfragen, niemand liest sie. Entscheide Offenes selbst und baue sofort.
 - Ist das Material deutsch, sind auch alle Texte im Prototyp deutsch.
 
 Aussehen:

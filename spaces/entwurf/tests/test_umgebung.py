@@ -46,6 +46,19 @@ def test_abteil_laesst_kein_privates_netz_zu():
     assert "--disable-host-loopback" in (UMGEBUNG / "abteil.sh").read_text(encoding="utf-8")
 
 
+def test_open_design_baut_in_einem_lauf():
+    """Sonst plant der erste Lauf nur, und der Dienst haelt dessen Ende fuer das Ende des Auftrags."""
+    start = (UMGEBUNG / "abteil.sh").read_text(encoding="utf-8").rpartition("exec $frei env -i")[2]
+    assert "OD_NEXT_STRATEGY_ROLLOUT=off" in start.partition("node /opt")[0]
+
+
+def test_cli_laedt_keine_konnektoren_des_kontos():
+    skript = (UMGEBUNG / "cli.sh").read_text(encoding="utf-8")
+    huelle = skript.partition("cat > /usr/local/bin/claude")[2].partition("\nEOF")[0]
+    assert "ENABLE_CLAUDEAI_MCP_SERVERS=false" in huelle
+    assert """echo '{"mcpServers": {}}' > /etc/claude-code/managed-mcp.json""" in skript
+
+
 def test_name_aus_titel_und_schnittstelle():
     assert dienste_messen.name_aus(b"<html><title> Bilder </title>") == "Bilder"
     assert dienste_messen.name_aus(b'{"info":{"title":"API"},"paths":{"/a":{},"/b":{}}}') == "API (2 Wege)"

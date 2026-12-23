@@ -5,8 +5,8 @@ Der Dienst nimmt Aufträge an, lässt ein eigenes Entwurfswerkzeug arbeiten, kop
 nur diese Kopie aus. Er läuft am PC, bindet nur `127.0.0.1` und braucht nur die Standardbibliothek von
 Python 3.11.
 
-Stand: Stufe 1, gebaut und gegen einen Platzhalter getestet. Das echte Entwurfswerkzeug ist eingerichtet
-(`umgebung/README.md`), einen echten Lauf gab es noch nicht, siehe [Was ungeprüft ist](#was-ungeprüft-ist). Entwurf und Gründe:
+Stand: Stufe 1, gebaut und eingerichtet (`umgebung/README.md`). Der erste echte Lauf am 24.12.2026 ergab keine Seite.
+Die Ursache ist behoben, ein neuer echter Lauf steht aus, siehe [Was ungeprüft ist](#was-ungeprüft-ist). Entwurf und Gründe:
 `docs/superpowers/specs/2026-12-23-entwurfsdienst-design.md`.
 
 ## Die Teile
@@ -167,14 +167,17 @@ Modell auf.
 
 ## Was ungeprüft ist
 
-Am echten Werkzeug (0.27.4) ausprobiert sind am 23.12.2026: Projekt anlegen, Dateien hochladen, auflisten und
-unverändert abrufen, dazu die Antwort auf einen unbekannten Lauf. Alles um einen Lauf herum ist nur am Quelltext
-gelesen. Der Platzhalter in `tests/platzhalter.py` stellt nach, was wir annehmen, und beweist dafür nichts:
+**Der erste echte Lauf (24.12.2026) ergab keine Seite.** Open Design arbeitet in der Vorgabe in zwei Läufen: Der erste
+plant nur, danach startet von selbst ein zweiter und baut. Der Dienst nahm das Ende des ersten für das Ende des
+Auftrags. Behoben ist das durch `OD_NEXT_STRATEGY_ROLLOUT=off` in `umgebung/abteil.sh`, damit baut ein einziger Lauf.
+Rückfragen verbieten `skipDiscoveryBrief` beim Anlegen des Projekts und der Auftragstext.
 
-| Aufruf | Annahme |
-| --- | --- |
-| `POST /api/runs` | Die Felder heißen `projectId`, `agentId` und `message`; der Agent heißt `claude` |
-| `POST /api/runs/<id>/cancel` | Es gibt diesen Weg |
+Danach lief ein Auftrag durch das echte Werkzeug (0.27.4) bis zur fertigen Fassung, mit einer Attrappe an der Stelle
+der Agenten-CLI. Belegt sind damit Anlegen, Hochladen, Start, Stand und Abholen. Der Platzhalter in
+`tests/platzhalter.py` stellt nur nach, was wir annehmen. Offen sind:
+
+- ob das Modell auf dem Weg mit einem Lauf eine brauchbare Seite baut,
+- ob `POST /api/runs/<id>/cancel` einen Lauf wirklich abbricht.
 
 Fehlt der Weg zum Abbrechen, läuft ein abgebrochener Lauf im Werkzeug zu Ende, und der nächste wartet
 höchstens 30 Minuten darauf.

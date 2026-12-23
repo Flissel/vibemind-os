@@ -11,11 +11,19 @@ if [ ! -x "$ziel" ] || ! echo "$CLI_SHA256  $ziel" | sha256sum -c -s; then
   chmod 755 "$ziel.teil"
   mv "$ziel.teil" "$ziel"
 fi
+# Mit einer Abo-Anmeldung laedt die CLI sonst die Konnektoren des Kontos (Post, Ablage, Kalender), und der Agent
+# arbeitet ohne Rueckfragen. Eine leere Liste an dieser Stelle schaltet alle MCP-Server ab. Die Datei gehoert root,
+# der Agent kann sie nicht aendern. Der Schalter in der Huelle ist die zweite Sperre.
+mkdir -p /etc/claude-code
+echo '{"mcpServers": {}}' > /etc/claude-code/managed-mcp.json
+chmod 755 /etc/claude-code
+chmod 644 /etc/claude-code/managed-mcp.json
 # Die Huelle setzt die Schalter bei jedem Aufruf, auch bei der Anmeldung von Hand.
 cat > /usr/local/bin/claude <<EOF
 #!/bin/sh
 export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 DISABLE_FEEDBACK_COMMAND=1 DISABLE_UPDATES=1
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 USE_BUILTIN_RIPGREP=0
+export ENABLE_CLAUDEAI_MCP_SERVERS=false
 exec $ziel "\$@"
 EOF
 chmod 755 /usr/local/bin/claude

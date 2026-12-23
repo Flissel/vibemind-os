@@ -1,7 +1,7 @@
 """Schmale Schicht zum Entwurfswerkzeug: Projekt, Hochladen, Lauf, Dateien. Nur HTTP auf 127.0.0.1.
 
-Am echten Werkzeug (0.27.4) ausprobiert sind Projekt, Hochladen, Dateiliste, Abruf und ein unbekannter Lauf.
-Die Wege fuer Laeufe sind nur am Quelltext gelesen und unten mit "ungeprueft" markiert. Alles, was zurueckkommt, gilt als fremde Eingabe.
+Am echten Werkzeug (0.27.4) ausprobiert ist alles ausser dem Abbrechen, unten mit "ungeprueft" markiert.
+Alles, was zurueckkommt, gilt als fremde Eingabe.
 """
 from __future__ import annotations
 
@@ -117,7 +117,9 @@ class Werkzeug:
 
     def projekt_anlegen(self, kennung: str, titel: str) -> str:
         eigene = f"entwurf-{kennung}"
-        antwort = self._json("POST", "/api/projects", {"id": eigene, "name": titel})
+        # Ohne den Schalter darf der Agent zuerst einen Fragebogen schicken, und den beantwortet hier niemand.
+        angaben = {"id": eigene, "name": titel, "skipDiscoveryBrief": True}
+        antwort = self._json("POST", "/api/projects", angaben)
         projekt = antwort.get("project")
         return _kennung((projekt if isinstance(projekt, dict) else antwort).get("id", eigene))
 
@@ -128,7 +130,6 @@ class Werkzeug:
         self._json("POST", f"/api/projects/{quote(projekt, safe='')}/upload", koerper, typ)
 
     def lauf_starten(self, projekt: str, text: str) -> str:
-        # Ungeprueft: die drei Feldnamen und der Agentenname "claude".
         angaben = {"projectId": projekt, "agentId": "claude", "message": text}
         return _kennung(self._json("POST", "/api/runs", angaben).get("runId"))
 

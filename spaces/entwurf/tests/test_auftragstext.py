@@ -85,3 +85,8 @@ def test_kein_ordner_namens_fassung():
     vorher, _, _ = zerlegen(auftragstext.bauen(TITEL, BESCHREIBUNG, ()))
     [regel] = [zeile for zeile in vorher.splitlines() if '"fassung"' in zeile]
     assert "Ordner" in regel and "kein" in regel.lower()
+
+
+def test_verbietet_rueckfragen():
+    regeln = auftragstext.bauen(TITEL, BESCHREIBUNG, ()).partition("Aussehen:")[0]
+    assert "Stelle keine Rückfragen" in regeln

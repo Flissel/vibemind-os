@@ -120,6 +120,7 @@ def test_ganzer_weg(platzhalter, werkzeug):
     projekt = werkzeug.projekt_anlegen(KENNUNG, "Stadtfest")
     assert projekt == f"entwurf-{KENNUNG}"
     assert platzhalter.projekte[projekt]["name"] == "Stadtfest"
+    assert platzhalter.projekte[projekt]["ohne_rueckfragen"] is True
 
     werkzeug.hochladen(projekt, {"tokens.css": b":root{}", "logo.png": b"\x89PNG\r\n\x1a\n"})
     lauf = werkzeug.lauf_starten(projekt, "Baue eine Seite für das Stadtfest")

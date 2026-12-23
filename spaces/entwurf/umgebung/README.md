@@ -4,7 +4,8 @@ Richtet am PC eine eigene WSL2-Distro `vibemind-entwurf` ein, in der Open Design
 laufen. Der Entwurfsdienst spricht nur über `http://127.0.0.1:7456` mit ihr. Andere Distros, Docker und die globale
 `.wslconfig` bleiben unberührt.
 
-Stand 23.12.2026: eingerichtet und ohne Modell geprüft. Die CLI ist nicht angemeldet, einen echten Lauf gab es nicht.
+Stand 24.12.2026: eingerichtet, die CLI ist angemeldet. Der erste echte Lauf ergab keine Seite, die Ursache ist behoben
+(`../README.md`, Was ungeprüft ist). Einen neuen echten Lauf gab es noch nicht.
 
 ## Was geladen wird
 
@@ -65,6 +66,12 @@ Das Abteil ist mehr, als der Entwurf in 5.5 verlangt. Der Grund ist ein Fund am 
 dem PC, wäre 7456 für jedes Programm am PC ohne Schlüssel offen. Im Abteil kommt der PC von außen an und braucht ihn.
 Gemessen: ohne und mit falschem Schlüssel `401`, mit dem richtigen `200`, über die anderen Adressen des PCs zu.
 
+**Keine Konnektoren des Kontos.** Mit einer Abo-Anmeldung lädt die CLI von selbst die Konnektoren des Kontos, etwa Post,
+Kalender und Ablage. Im ersten echten Lauf standen sie dem Agenten offen; aufgerufen hat er laut Protokoll keinen.
+Seitdem sperren sie zwei Stellen aus `cli.sh`: `/etc/claude-code/managed-mcp.json` mit leerer Liste, für den Agenten
+nicht änderbar, und `ENABLE_CLAUDEAI_MCP_SERVERS=false` in der Hülle. Gemessen mit `claude mcp list`: vorher zwölf
+Konnektoren, danach keiner, auch beim direkten Aufruf der CLI ohne die Hülle.
+
 Was bleibt:
 
 - Der Agent kann jede Adresse im Internet per HTTPS erreichen, nicht nur das Modell.
@@ -83,7 +90,8 @@ der CLI (`DISABLE_TELEMETRY` und weitere). Belegt am 23.12.2026:
   Agentenliste: keine Namensanfrage, keine Verbindung, kein abgelehnter Versuch. Zehn verworfene Pakete waren die
   IPv6-Nachbarsuche des Kernels. Eine Gegenprobe am Ende tauchte in der Messung auf.
 
-Nicht gemessen ist der Verkehr während eines echten Laufs. Das geht mit demselben Skript:
+Im ersten echten Lauf (24.12.2026, 36 Sekunden) gingen Verbindungen nur an `api.anthropic.com` und
+`mcp-proxy.anthropic.com`, die Adresse der Konnektoren, die seitdem gesperrt sind. Erneut messen:
 
 ```powershell
 wsl -d vibemind-entwurf -u root --cd / -- /usr/local/lib/vibemind/verkehr.sh 600

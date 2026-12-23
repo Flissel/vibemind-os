@@ -72,7 +72,7 @@ class Platzhalter:
         return self.projekte[projekt]["dateien"]
 
     def _projekt_anlegen(self, angaben: dict) -> tuple[int, dict]:
-        self.projekte[angaben["id"]] = {"name": angaben["name"], "dateien": {}}
+        self.projekte[angaben["id"]] = {"name": angaben["name"], "ohne_rueckfragen": angaben.get("skipDiscoveryBrief"), "dateien": {}}
         return 200, {"project": {"id": angaben["id"]}}
 
     def _hochladen(self, projekt: str, typ: str, koerper: bytes) -> tuple[int, dict]:

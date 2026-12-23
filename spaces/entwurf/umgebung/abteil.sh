@@ -36,11 +36,14 @@ if [ "$art" = innen ]; then
   if [ "$1" = probe ]; then
     exec $frei env -i $umgebung "$2"
   fi
+  # OD_NEXT_STRATEGY_ROLLOUT=off: Sonst plant der erste Lauf nur, und Open Design startet den Bau von selbst als
+  # zweiten Lauf, von dem der Entwurfsdienst nichts weiss.
   # Keine Ziele fuer Nutzungsdaten setzen: ohne POSTHOG_KEY, LANGFUSE_* und OPEN_DESIGN_*_RELAY_URL sendet der Dienst
   # nichts. `env -i` stellt sicher, dass auch keine geerbt werden.
   exec $frei env -i $umgebung \
     NODE_ENV=production NODE_OPTIONS=--max-old-space-size=1024 \
     OD_BIND_HOST=0.0.0.0 OD_PORT=7456 OD_DATA_DIR=/home/entwurf/daten OD_API_TOKEN="$OD_API_TOKEN" \
+    OD_NEXT_STRATEGY_ROLLOUT=off \
     DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 DISABLE_UPDATES=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     node /opt/open-design/aktuell/apps/daemon/dist/cli.js --no-open
 fi
