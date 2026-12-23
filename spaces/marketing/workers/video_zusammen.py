@@ -104,8 +104,10 @@ def blende_argumente(clips: list[Path], dauern: list[float], ziel: Path, ton: li
             vorher = nach
         teile.append("".join(f"[a{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=0:a=1[a]")
     eingaben = [x for c in clips for x in ("-i", str(c))]
+    # -map_metadata -1: die Kennung des Takts gehoert zu den Clips, nicht ins fertige Video
     return ["ffmpeg", "-y", "-loglevel", "error", *eingaben, "-filter_complex", ";".join(teile),
-            "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", str(FPS),
+            "-map", "[v]", "-map", "[a]", "-map_metadata", "-1",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", str(FPS),
             "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(ziel)]
 
 
@@ -172,6 +174,23 @@ def _was(clip: Path, stelle: int) -> str:
     return f"Der Übergang vor Szene {int(m.group(1))}" if m else f"Szene {_nr(clip, stelle)}"
 
 
+def _aufzaehlen(teile: list[str]) -> str:
+    return teile[0] if len(teile) == 1 else ", ".join(teile[:-1]) + " und " + teile[-1]
+
+
+def _ohne_kennung(namen: list[str]) -> str:
+    """Satz fuer ein Werk, in dem nur manche hochkanten Clips die Kennung des Takts tragen: genannt werden alle Clips
+    OHNE Kennung, denn nur sie muessen neu gerendert werden ("Szene 1, 2 und 4 sind ...")."""
+    szenen = [n.removeprefix("Szene ") for n in namen if n.startswith("Szene ")]
+    andere = [n[0].lower() + n[1:] for n in namen if not n.startswith("Szene ")]     # Uebergaenge mit ihrem Namen
+    teile = ([f"Szene {_aufzaehlen(szenen)}"] if szenen else []) + andere
+    if len(namen) == 1:
+        satz = f"{namen[0]} ist nicht im Takt gebaut; bitte "
+        return satz + ("diese Szene neu rendern." if szenen else "ihn neu erzeugen.")
+    satz = f"{_aufzaehlen(teile)} sind nicht im Takt gebaut; bitte "
+    return satz + ("diese Szenen neu rendern." if not andere else "diese Clips neu erzeugen.")
+
+
 def mit_uebergaengen(szenen: list[dict], uebergaenge, aid8: str) -> tuple[list[tuple[str, bool]], list[dict]]:
     """Reihenfolge der Dateien mit den fertigen Higgsfield-Uebergaengen ([(datei, ist_uebergang)]) und die Szenen
     fuer die Kapitelmarken: die Dauer eines Uebergangs zaehlt zur Szene DAVOR, damit die Marke der naechsten Stufe
@@ -234,16 +253,14 @@ def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zei
     Hochkante Clips, die im Takt gebaut sind (Kennung in der Datei, `pruefen` liefert `takt`), werden stattdessen mit
     Szenenblende neu kodiert verbunden (`blende_argumente`), weil nur sie Vorlauf und Nachlauf haben; dort bekommt
     ein Clip ohne Tonspur Stille, und jeder Clip muss mindestens BLENDE_MIN_CLIP_S lang sein. Traegt kein Clip die
-    Kennung, wird auch hochkant wie oben verbunden; tragen sie nur manche, `ZusammenFehler` mit der ersten Szene, die
-    vom ersten Clip abweicht."""
+    Kennung, wird auch hochkant wie oben verbunden; tragen sie nur manche, `ZusammenFehler`, der alle Clips ohne
+    Kennung nennt (nur sie muessen neu gerendert werden)."""
     clips, ziel = [Path(c) for c in clips], Path(ziel)
     if not clips:
         raise ZusammenFehler("Es gibt keine Clips zum Zusammenfügen.")
     erwartet: tuple[int, int] | None = None
     hoch = False
-    takt: bool | None = None
-    dauern: list[float] = []
-    ton: list[bool] = []
+    geprueft: list[tuple[str, dict]] = []
     for i, clip in enumerate(clips, 1):
         nr, was = _nr(clip, i), _was(clip, i)
         try:
@@ -260,13 +277,15 @@ def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zei
             raise ZusammenFehler(f"{was} hat {p['breite']}x{p['hoehe']} statt {erwartet[0]}x{erwartet[1]}.")
         if p["fps"] != 30:
             raise ZusammenFehler(f"{was} hat {p['fps']} statt 30 Bilder pro Sekunde.")
-        # die Kennung zaehlt nur hochkant; quer wird immer per Stream-Kopie verbunden
-        im_takt = hoch and bool(p.get("takt"))
-        if takt is None:
-            takt = im_takt
-        elif im_takt != takt:
-            art = "im Takt gebaut, die Szenen davor nicht" if im_takt else "nicht im Takt gebaut, die davor schon"
-            raise ZusammenFehler(f"{was} ist {art}; bitte die Szene neu erzeugen.")
+        geprueft.append((was, p))
+    # die Kennung zaehlt nur hochkant; quer wird immer per Stream-Kopie verbunden
+    kennung = [hoch and bool(p.get("takt")) for _, p in geprueft]
+    takt = all(kennung)
+    if any(kennung) and not takt:
+        raise ZusammenFehler(_ohne_kennung([was for (was, _), k in zip(geprueft, kennung) if not k]))
+    dauern: list[float] = []
+    ton: list[bool] = []
+    for was, p in geprueft:
         if not p["ton"] and not takt:
             raise ZusammenFehler(f"{was} hat keinen Ton.")
         if takt and p["dauer_s"] < BLENDE_MIN_CLIP_S:

@@ -206,20 +206,22 @@ def bloecke(saetze: list[Satz], plan: list[Schritt], familie: str = VORGABE_SCHR
 
     Die Satzgrenze geht der Zeit jedes Blocks vor; die Mindestdauer BLOCK_MIN_S sichert das Zusammenlegen: Ein Block
     eines Satzes mit mehreren gezeigten Bloecken, der kuerzer stuende (auch einer, der erst nach der Grenze kaeme),
-    haengt am gezeigten Block davor desselben Satzes, der erste am naechsten; Zeiten, Zeilen und Groesse gelten danach
-    fuer den ganzen Block. Der einzige Block eines Satzes bleibt, wie kurz er auch ist; nur einer, der vor der Grenze
-    gar nicht mehr zu sehen waere, entfaellt."""
+    haengt am gezeigten Block davor desselben Satzes und desselben Schritts, der erste am naechsten; Zeiten, Zeilen und
+    Groesse gelten danach fuer den ganzen Block. Ueber einen Schrittwechsel wird nie zusammengelegt (Nachrunde M2): ohne
+    Nachbarn auf seinem Schritt bleibt ein kurzer Block allein, ebenso der einzige Block eines Satzes, wie kurz er auch
+    ist; nur einer, der vor der Grenze gar nicht mehr zu sehen waere, entfaellt."""
     gruppen = _gruppen(saetze, plan)
     grenzen = {nr: satz_grenze(nr, saetze, plan) for nr in {nr for nr, _ in gruppen}}
     while True:
         zeiten = _zeiten(gruppen, grenzen)
         gezeigt = [_vollbild(plan, anfang) is not None for anfang, _, _ in zeiten]
+        schritt = _schritte(gruppen, plan)
         kurz = next((i for i, (anfang, ende, _) in enumerate(zeiten)
                      if gezeigt[i] and ende - anfang < BLOCK_MIN_S - 1e-9
-                     and _nachbar(gruppen, gezeigt, i) is not None), None)
+                     and _nachbar(gruppen, gezeigt, schritt, i) is not None), None)
         if kurz is None:
             break
-        a, z = sorted((kurz, _nachbar(gruppen, gezeigt, kurz)))
+        a, z = sorted((kurz, _nachbar(gruppen, gezeigt, schritt, kurz)))
         gruppen[a:z + 1] = [(gruppen[a][0], gruppen[a][1] + gruppen[z][1])]
     ergebnis: list[Block] = []
     for (nr, worte), (anfang, ende, letzter), zeigen in zip(gruppen, zeiten, gezeigt):
@@ -253,10 +255,26 @@ def _vollbild(plan: list[Schritt], t: float) -> int | None:
     return schritt if schritt is not None and plan[schritt].vorlage in VOLLBILD_VORLAGEN else None
 
 
-def _nachbar(gruppen: list[tuple[int, list[Wort]]], gezeigt: list[bool], i: int) -> int | None:
-    """Gezeigte Gruppe desselben Satzes, an die die Gruppe `i` gehaengt wird: die davor, fuer die erste die danach."""
+def _schritte(gruppen: list[tuple[int, list[Wort]]], plan: list[Schritt]) -> list[int | None]:
+    """Schritt jeder Gruppe nach ihrem ersten Wort: der letzte Schritt, der mit diesem Wort oder davor beginnt (so wie
+    `_gruppen` am Schritt bricht; nicht nach der Zeit, denn die Blende eines Schritts beginnt vor seinem Wort)."""
+    anfaenge = [(p.ab_satz, p.ab_wort) for p in plan]
+    ergebnis: list[int | None] = []
+    vorher, k = None, 0
+    for nr, worte in gruppen:
+        k = k if nr == vorher else 0
+        ergebnis.append(max((i for i, a in enumerate(anfaenge) if a <= (nr, k)), key=lambda i: anfaenge[i],
+                            default=None))
+        vorher, k = nr, k + len(worte)
+    return ergebnis
+
+
+def _nachbar(gruppen: list[tuple[int, list[Wort]]], gezeigt: list[bool], schritt: list[int | None],
+             i: int) -> int | None:
+    """Gezeigte Gruppe desselben Satzes und desselben Schritts, an die die Gruppe `i` gehaengt wird: die davor, fuer
+    die erste die danach. Ohne solche bleibt sie allein; ueber einen Schrittwechsel wird nie zusammengelegt."""
     for j in (i - 1, i + 1):
-        if 0 <= j < len(gruppen) and gruppen[j][0] == gruppen[i][0] and gezeigt[j]:
+        if 0 <= j < len(gruppen) and gruppen[j][0] == gruppen[i][0] and gezeigt[j] and schritt[j] == schritt[i]:
             return j
     return None
 

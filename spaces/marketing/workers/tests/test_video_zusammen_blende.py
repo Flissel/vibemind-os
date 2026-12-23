@@ -126,12 +126,27 @@ def test_hoch_ohne_kennung_braucht_ton_wie_auf_der_basis(tmp_path, monkeypatch):
     assert e.value.grund == "Szene 2 hat keinen Ton." and laeufe == []
 
 
-@pytest.mark.parametrize("ohne_takt, szene", [({3}, "Szene 3"), ({1}, "Szene 2"), ({2, 3}, "Szene 2")])
+@pytest.mark.parametrize("ohne_takt, szene", [({3}, "Szene 3"), ({1}, "Szene 1"), ({2, 3}, "Szene 2")])
 def test_gemischtes_werk_nennt_die_erste_abweichende_szene(tmp_path, monkeypatch, ohne_takt, szene):
     laeufe = _ffmpeg_mitschneiden(monkeypatch, masse=(1080, 1920), dauern=[5.0, 6.0, 4.0], ohne_takt=ohne_takt)
     with pytest.raises(vz.ZusammenFehler) as e:
         vz.zusammenfuegen([tmp_path / f"wb-x-s0{i}-f0.mp4" for i in (1, 2, 3)], tmp_path / "v.mp4")
     assert e.value.grund.startswith(szene + " ") and "Takt" in e.value.grund and laeufe == []
+
+
+@pytest.mark.parametrize("ohne_takt, satz", [
+    ({1, 2}, "Szene 1 und 2 sind nicht im Takt gebaut; bitte diese Szenen neu rendern."),     # frueh alt, spaet neu
+    ({3}, "Szene 3 ist nicht im Takt gebaut; bitte diese Szene neu rendern."),               # frueh neu, spaet alt
+    ({1, 3}, "Szene 1 und 3 sind nicht im Takt gebaut; bitte diese Szenen neu rendern."),
+    ({1, 2, 4}, "Szene 1, 2 und 4 sind nicht im Takt gebaut; bitte diese Szenen neu rendern."),
+])
+def test_gemischtes_werk_nennt_alle_szenen_ohne_kennung(tmp_path, monkeypatch, ohne_takt, satz):
+    """Nachrunde M1: neu rendern muessen die Szenen OHNE Kennung, alle als Nummern; zu einer Szene mit Kennung kein
+    Rat, sie neu zu erzeugen."""
+    laeufe = _ffmpeg_mitschneiden(monkeypatch, masse=(1080, 1920), dauern=[5.0, 6.0, 4.0, 4.0], ohne_takt=ohne_takt)
+    with pytest.raises(vz.ZusammenFehler) as e:
+        vz.zusammenfuegen([tmp_path / f"wb-x-s0{i}-f0.mp4" for i in (1, 2, 3, 4)], tmp_path / "v.mp4")
+    assert e.value.grund == satz and laeufe == []
 
 
 def test_blende_argumente_setzt_gleiche_stromwerte_und_ausgabe(tmp_path):
@@ -142,6 +157,8 @@ def test_blende_argumente_setzt_gleiche_stromwerte_und_ausgabe(tmp_path):
     s = " ".join(a)
     assert "-pix_fmt yuv420p" in s and "-r 30" in s and "-c:a aac" in s and "-ar 48000" in s and "-ac 2" in s
     assert "+faststart" in s and a[-1] == str(tmp_path / "z.mp4")
+    # Nachrunde M5: die Kennung des Takts der Clips geht nicht ins fertige Video
+    assert a[a.index("-map_metadata") + 1] == "-1" and a.index("-map_metadata") < len(a) - 1
 
 
 # --- echtes ffmpeg ----------------------------------------------------------------------------
@@ -202,4 +219,5 @@ def test_hoch_echter_lauf_dauer_und_stille_an_der_naht(tmp_path):
     dauern = _stromdauern(tmp_path / "v.mp4")
     print(f"MESSUNG bild={dauern['video']:.3f} ton={dauern['audio']:.3f}")
     assert abs(dauern["video"] - dauern["audio"]) < 1 / 30                # Bild und Ton gleich lang
+    assert pruefen(tmp_path / "v.mp4")["takt"] is False                  # Nachrunde M5: keine Kennung im Video
     assert sorted(x.name for x in tmp_path.iterdir() if x.name.endswith((".txt", ".roh.mp4", ".log"))) == []

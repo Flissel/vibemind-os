@@ -385,6 +385,17 @@ def _erkennen(erkenner, wav: Path, sprache: str, nr: int) -> video_worte.Erkannt
 
 def _im_takt(teile: list[str], gelesen: list[tuple[tuple[int, int, int], bytes]], ordner: Path, engine: str,
              sprache: str, endhalt_s: float, erkenner) -> Gesprochen:
+    """Takt: `_im_takt_schreiben`. Gesprochen ist hier schon; scheitert danach ein Schreibzugriff (OSError), sagt der
+    Fehler, ob die bezahlte Stimme sprach, damit der Arbeiter das bucht. Der Grund nennt keinen Pfad."""
+    try:
+        return _im_takt_schreiben(teile, gelesen, ordner, engine, sprache, endhalt_s, erkenner)
+    except OSError:
+        raise StimmeFehler("Die Aufnahme der Stimme ließ sich nicht schreiben.",
+                           elevenlabs=engine == "elevenlabs") from None
+
+
+def _im_takt_schreiben(teile: list[str], gelesen: list[tuple[tuple[int, int, int], bytes]], ordner: Path,
+                       engine: str, sprache: str, endhalt_s: float, erkenner) -> Gesprochen:
     """Takt (Hochformat): jede Aufnahme unveraendert als ordner/satz-NN.wav, dann am Ton zugeschnitten und mit
     VORLAUF_S davor, ATEMPAUSE_S dazwischen und endhalt_s (sonst NACHLAUF_S) danach zu stimme.wav gefuegt; das Ende
     auf ganze Bilder aufgerundet. Die Daten sind nach _vereinheitlichen mono 16 Bit mit einer Rate.

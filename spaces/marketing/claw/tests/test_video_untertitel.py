@@ -132,7 +132,7 @@ ENG = [_satz(0.30, ("Null", 0.34, 0.80), ("Server", 0.80, 1.20), ("fallen,", 1.2
 ENG_PLAN = vsl.zeitplan(B(bs("a/1.png", ab_satz=0), bs("a/2.png", ab_satz=1)), ENG, 3.4, takt=True)
 
 
-def test_enger_satzwechsel_kuerzt_den_block_und_laesst_den_zu_spaeten_weg():
+def test_enger_satzwechsel_kuerzt_den_block_und_haengt_den_zu_spaeten_an():
     grenze = vu.satz_grenze(0, ENG, ENG_PLAN)
     assert grenze == pytest.approx(ENG_PLAN[1].start_s + vu.NACH_BLENDENBEGINN_S) and grenze < 1.60
     b = vu.bloecke(ENG, ENG_PLAN)
@@ -264,6 +264,49 @@ def test_unbekanntes_zeichen_zaehlt_als_breitestes():
     assert px == min(vu.GROESSE_MAX_PX, int(NUTZBAR_PX // (10 * (eintrag["breitestes"] / 1000 + vu.LAUFWEITE_EM))))
 
 
+# --- Nachrunde M6: Auslassung, typografische Anfuehrungen und Striche; breitestes ueber alle Zeichen ----------------
+
+NEUE_ZEICHEN = "\u2026\u201e\u201c\u201a\u2018\u00bb\u00ab\"'\u2014\u2013"     # … „ “ ‚ ‘ » « " ' — –
+
+
+def _messskript():
+    import importlib.util
+    from pathlib import Path
+    pfad = Path(vu.__file__).resolve().parent / "scripts" / "schriftbreiten.py"
+    spec = importlib.util.spec_from_file_location("schriftbreiten_test", pfad)
+    modul = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    return modul
+
+
+def test_messskript_misst_die_neuen_zeichen_und_laesst_fehlende_weg(tmp_path, monkeypatch):
+    pytest.importorskip("fontTools")
+    skript = _messskript()
+    assert all(z in skript.ZEICHEN for z in NEUE_ZEICHEN)
+    breiten = {z: 500 for z in skript.ZEICHEN} | {"\u2014": 1100}             # Geviertstrich breiter als jedes A-Z
+
+    class Schrift:                       # Stelle einer Schriftdatei: Auslassungszeichen fehlt
+        def __init__(self, datei): pass
+        def __getitem__(self, teil):
+            return type("Kopf", (), {"unitsPerEm": 1000})() if teil == "head" else {
+                f"g{ord(z)}": (b, 0) for z, b in breiten.items()}
+        def getBestCmap(self): return {ord(z): f"g{ord(z)}" for z in skript.ZEICHEN if z != "\u2026"}
+
+    monkeypatch.setattr(skript, "TTFont", Schrift)
+    (tmp_path / "probe-700-normal.woff2").write_bytes(b"")
+    eintrag = skript.messen(tmp_path)["probe"]
+    assert "\u2026" not in eintrag["zeichen"] and eintrag["zeichen"]["\u201e"] == 500
+    assert eintrag["breitestes"] == 1100 and eintrag["mittel"] == 500
+
+
+def test_tabelle_hat_die_neuen_zeichen_und_das_breiteste_ueber_alle():
+    tabelle = vu._breiten()
+    for familie, eintrag in tabelle.items():
+        assert eintrag["breitestes"] == max(eintrag["zeichen"].values()), familie
+    vorhanden = {z for e in tabelle.values() for z in e["zeichen"]}
+    assert set(NEUE_ZEICHEN) <= vorhanden
+
+
 def test_bloecke_rechnen_mit_der_familie_und_der_vorgabe():
     vorgabe, breit = vu.bloecke(S, PLAN), vu.bloecke(S, PLAN, "young-serif")
     assert [x.groesse_px for x in vorgabe] == [vu._groesse(x.zeilen, False, vsl.VORGABE_SCHRIFT) for x in vorgabe]
@@ -300,6 +343,32 @@ def test_einziger_kurzer_block_eines_satzes_bleibt():
     b = vu.bloecke(s, plan)
     assert [[w.text for w in x.worte] for x in b] == [["Ja!"], ["Gut."]]
     assert b[0].ende_s - b[0].start_s < vu.BLOCK_MIN_S
+
+
+# --- Nachrunde M2: zusammengelegt wird nur auf demselben Schritt -----------------------------------------------------
+
+FIG = {"vorlage": "avatar", "ab_satz": 0}
+
+
+def test_kurzer_block_am_schrittwechsel_geht_an_den_nachbarn_auf_seinem_schritt():
+    # Bild -> Figur: der Figur-Schritt beginnt mit "ja," (0,15 s); ohne die Regel hinge er am Bild-Block davor
+    s = [_satz(0.30, ("Wir", 0.34, 0.55), ("sehen", 0.55, 0.80), ("es,", 0.80, 1.00), ("ja,", 1.00, 1.15),
+               ("sofort", 1.15, 1.50), ("klar.", 1.50, 1.90))]
+    plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0), {**FIG, "ab_wort": 3}), s, 2.5, takt=True)
+    b = vu.bloecke(s, plan)
+    assert [[w.text for w in x.worte] for x in b] == [["Wir", "sehen", "es,"], ["ja,", "sofort", "klar."]]
+    assert [x.lage for x in b] == ["mitte", "figur"] and b[1].groesse_px <= 120
+
+
+def test_kurzer_block_ohne_nachbarn_auf_seinem_schritt_bleibt_allein():
+    # "ja." allein auf dem Figur-Schritt, gleich danach der naechste Satz auf einem Bild: "ja." steht kurz
+    s = [_satz(0.30, ("Wir", 0.34, 0.55), ("sehen", 0.55, 0.80), ("es,", 0.80, 1.00), ("ja.", 1.00, 1.10)),
+         _satz(1.12, ("Gut.", 1.16, 1.80))]
+    plan = vsl.zeitplan(B(bs("a/1.png", ab_satz=0), {**FIG, "ab_wort": 3}, bs("a/2.png", ab_satz=1)), s, 2.4,
+                        takt=True)
+    b = vu.bloecke(s, plan)
+    assert [[w.text for w in x.worte] for x in b] == [["Wir", "sehen", "es,"], ["ja."], ["Gut."]]
+    assert [x.lage for x in b] == ["mitte", "figur", "mitte"] and b[1].ende_s - b[1].start_s < vu.BLOCK_MIN_S
 
 
 @pytest.mark.parametrize("saetze,plan", FAELLE + [

@@ -221,6 +221,44 @@ def test_bezahlt_gesprochen_und_zuschnitt_scheitert_wird_gebucht(api, werk_hoch,
     assert c.gedaechtnis["tag_dienst"] == date.today().isoformat()
 
 
+def test_bezahlt_gesprochen_und_schreiben_scheitert_wird_gebucht(api, werk_hoch, tmp_path, monkeypatch):
+    """Nachrunde: scheitert nach dem bezahlten Sprechen das Schreiben der Aufnahme im Takt (OSError), ist das Sprechen
+    trotzdem gebucht und der Tageszaehler gilt ab jetzt auch fuer den Dienst."""
+    from spaces.marketing.workers import video_stimme
+    from spaces.marketing.workers.tests.test_werkbank_arbeiter import _tag_zeilen, _zaehler
+    from spaces.marketing.workers.tests.ton_helfer import als_wav, stille, ton
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+
+    def senden(nutzlast):
+        return 200, {"X-Ton-Engine": "elevenlabs"}, als_wav(stille(0.05) + ton(1.0) + stille(0.24))
+
+    def sprechen(text, stimme, ordner, aussprache=None, **kw):
+        (Path(ordner) / "satz-01.wav").mkdir(parents=True)         # dort laesst sich keine Datei schreiben
+        return video_stimme.szene_sprechen(text, stimme, ordner, senden=senden, **kw)
+
+    zaehler = _zaehler(tmp_path / "el")
+    c = arbeiter._Lauf(api, fragen=None, kontext=lambda *a, **k: KONTEXT, sprechen=sprechen, rendern=Rendern(),
+                       fertigstellen=None, warte=lambda s: None, marke=lambda m: {},
+                       ordner=lambda aid8, nr: tmp_path / aid8 / f"s{nr}", brief=lambda: "Brief", jetzt=lambda: 0.0,
+                       heute=date.today, tageszaehler=zaehler)
+    assert arbeiter._erzeugen(c, werk_hoch) == "fehler"
+    assert [(r["art"], r["weg"], r["ergebnis"]) for r in _tag_zeilen(tmp_path / "el")] == [
+        ("sprechen", "dienst", "fehler")]
+    assert c.gedaechtnis["tag_dienst"] == date.today().isoformat()
+
+
+@pytest.mark.parametrize("engine, bezahlt", [("elevenlabs", True), ("lokal", False)])
+def test_schreibfehler_im_takt_wird_stimmefehler_mit_dem_weg(tmp_path, engine, bezahlt):
+    from spaces.marketing.workers import video_stimme
+    from spaces.marketing.workers.tests.ton_helfer import als_wav, stille, ton
+    (tmp_path / "satz-01.wav").mkdir(parents=True)                # die Aufnahme laesst sich nicht schreiben
+    roh = als_wav(stille(0.05) + ton(1.0) + stille(0.24))
+    with pytest.raises(video_stimme.StimmeFehler) as fehler:
+        video_stimme.szene_sprechen("Eins.", "s", tmp_path, senden=lambda n: (200, {"X-Ton-Engine": engine}, roh),
+                                    takt=True, erkenner=lambda p, s: None)
+    assert fehler.value.elevenlabs is bezahlt and str(tmp_path) not in fehler.value.grund
+
+
 def test_takt_fehler_traegt_die_wahrheit_ueber_den_gesprochenen_weg(tmp_path):
     from spaces.marketing.workers import video_stimme
     for engine, bezahlt in (("elevenlabs", True), ("chatterbox", False)):
