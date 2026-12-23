@@ -422,6 +422,29 @@ def _vorgabe_bilder(a: dict) -> list[tuple[int, dict]]:
     return [(i, b) for i, b in enumerate((a, *_liste(a.get("weitere")))) if isinstance(b, dict)]
 
 
+MOTIV_LAEUFT = ("offen", "in_arbeit")                                # das Bild wird gerade (neu) erzeugt
+
+
+def motiv_szene(werk: dict, paar: tuple[int, int]) -> int | None:
+    """Die Nummer der Szene, deren Vorgabe das Bild (abschnitt, bild) mit Motiv-Zeile zeigt; sonst None."""
+    for s in _szenen(werk if isinstance(werk, dict) else {}):
+        for a in _liste(s.get("vorgabe")):
+            nr = _ganz(a.get("nr")) if isinstance(a, dict) else None
+            if nr is not None and any((nr, i) == paar and _mit_motiv(b) for i, b in _vorgabe_bilder(a)):
+                return s["nr"]
+    return None
+
+
+def motiv_entsteht(d: dict, paar: tuple[int, int]) -> bool:
+    """Fuer den Weg Bild neu: entsteht das Bild (abschnitt, bild) eines offenen Reels gerade schon (offen, in_arbeit)?
+    So sieht der frische Stand nach einem Doppelklick aus. Gesendet oder beendet: nein."""
+    werk = d.get("werk") if isinstance(d, dict) and isinstance(d.get("werk"), dict) else {}
+    gesendet = d.get("gesendet") is True or werk.get("gesendet") is True
+    m = motive_karte(d).get(paar)
+    return (m is not None and m.get("stand") in MOTIV_LAEUFT and not gesendet
+            and d.get("stand") not in BEENDET)
+
+
 def motiv_knoepfe(d: dict) -> dict[tuple[int, int], int]:
     """Wo die Seite "Bild neu" zeigt, nach dem Stand (pult_werk): (abschnitt, bild) -> Nummer der Szene, deren
     Vorgabe das Bild mit Motiv-Zeile zeigt. Nur bei einem Reel, offen (nicht gesendet, nicht beendet), Gliederung nicht

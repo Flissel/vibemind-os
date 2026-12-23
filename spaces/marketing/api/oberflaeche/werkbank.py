@@ -510,7 +510,8 @@ async def motiv_neu(request: Request) -> Response:
     """Bild neu (Migration 120): ein Bild eines Reels, das aus einem Motiv entstand, neu erzeugen lassen
     (daten.werk_motiv_neu -> video_motiv_neu). Schutz wie Nur Ton neu: CSRF, ganze Zahlen im Weg (die API prueft sie
     noch einmal), Marke v (video_marke) gegen den frischen Stand, dann dieselbe Regel wie der Knopf auf der Seite
-    (motiv_knoepfe). Abgelehnt -> die Seite mit dem Satz, dass das Bild gerade nicht neu erzeugt werden kann."""
+    (motiv_knoepfe). Entsteht das Bild dort schon (offen, in_arbeit: Doppelklick), dieselbe Meldung wie nach dem Klick,
+    ohne Aufruf. Abgelehnt -> die Seite mit dem Satz, dass das Bild gerade nicht neu erzeugt werden kann."""
     from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
     fehler, s, form, firma, aid = await _anfang(request)
     if fehler is not None:
@@ -530,6 +531,12 @@ async def motiv_neu(request: Request) -> Response:
         return _schon(s, seite_url(aid))
     nr = werkbank_pruefen.motiv_knoepfe(d).get(paar)
     if nr is None:
+        # Doppelklick: der erste Klick hat das Bild schon auf offen gesetzt (die Marke des Videos bleibt dabei gleich).
+        # Dann ist das keine Absage, sondern dieselbe Meldung wie nach dem Klick; geschickt wird nichts.
+        if werkbank_pruefen.motiv_entsteht(d, paar):
+            werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
+            ziel = seite_url(aid, werkbank_pruefen.motiv_szene(werk, paar))      # ohne Szene: die Seite selbst
+            return RedirectResponse(_mit_meldung(ziel, "motiv_neu"), status_code=303)
         return absage
     try:
         ok = await run_in_threadpool(daten.werk_motiv_neu, firma, aid, *paar)

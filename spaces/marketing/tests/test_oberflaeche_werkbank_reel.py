@@ -346,10 +346,48 @@ def test_bild_neu_falsche_zahlen_ruft_nichts(c, a):
     assert a.schreibend() == set()
 
 
+def test_bild_neu_doppelklick_meldet_dass_es_entsteht(c, a):
+    """Doppelt gedrueckt: der erste Klick hat das Bild auf offen gesetzt (die Marke des Videos bleibt gleich). Der
+    zweite endet nicht auf der Absage, sondern auf derselben Meldung wie der erste, und schickt nichts."""
+    for stand in ("offen", "in_arbeit"):
+        _reel_mit_motiv(a, stand=stand, erledigt=False)
+        r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": werkbank_pruefen.video_marke(a.werk)})
+        assert r.status_code == 303, stand
+        assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=motiv_neu&s=3#szene-3"
+        assert '<p class="meldung">Das Bild wird neu erzeugt.</p>' in _get(c, r.headers["location"]).text
+    a.werk["szenen"][2]["vorgabe"] = None                 # Szene im frischen Stand nicht zu finden: die Seite selbst
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": werkbank_pruefen.video_marke(a.werk)})
+    assert r.status_code == 303 and r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=motiv_neu"
+    assert a.schreibend() == set()
+
+
+def test_motiv_text_feindlich_mit_stand_und_knopf(c, a):
+    """Feindlicher Text im Motiv eines Bildes mit Stand und Knopf: escaped, nie roh."""
+    _reel_mit_motiv(a)
+    a.werk["szenen"][2]["vorgabe"] = [VORGABE[0], {**VORGABE[1], "weitere": [
+        {"bild": "bild", "motiv": '<i>"x', "bei": "luftig"}]}]
+    t = _seite(c)
+    assert "Motiv: &lt;i&gt;&quot;x" in t and '<i>"x' not in t and "<i>" not in t
+    teil = t[t.index("Motiv: &lt;i&gt;&quot;x"):]
+    assert teil.index('<p class="meta">erzeugt</p>') < teil.index('form="wb-motiv-2-1"')
+
+
+def test_bild_neu_doppelklick_echt_mit_zwei_klicks(c, a):
+    """Erster Klick ruft den Pult-Weg (die Attrappe setzt danach offen wie video_motiv_neu), der zweite nicht."""
+    _reel_mit_motiv(a)
+    v = werkbank_pruefen.video_marke(a.werk)
+    assert _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": v}).status_code == 303
+    a.motive = _motiv(stand="offen", erledigt=False, fassung=2)
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": v})
+    assert r.status_code == 303 and "m=motiv_neu" in r.headers["location"]
+    assert a.von("werk_motiv_neu") == [("alpha", AID, 2, 1)]
+
+
 def test_bild_neu_frischer_stand_ohne_knopf_ruft_nichts(c, a):
-    """Inzwischen entsteht das Bild schon (doppelt gedrueckt), das Video ist gesendet oder es ist kein Reel: die
-    Seite mit dem Satz, ohne Aufruf."""
-    for aendern in ({"motive": _motiv(stand="offen")}, {"gesendet": True}, {"reel": None}):
+    """Das Video ist gesendet, es ist kein Reel, das Paar gibt es nicht oder die Gliederung ist geplant: die Seite mit
+    dem Satz, ohne Aufruf; auch wenn das Bild dabei offen oder in Arbeit waere (gesendet, kein Reel)."""
+    for aendern in ({"gesendet": True}, {"reel": None}, {"gesendet": True, "motive": _motiv(stand="in_arbeit")},
+                    {"reel": None, "motive": _motiv(stand="offen")}, {"motive": _motiv(bild=2)}):
         _reel_mit_motiv(a)
         a.gesendet = False
         for name, wert in aendern.items():
