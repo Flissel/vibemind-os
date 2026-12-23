@@ -27,7 +27,7 @@ from spaces.marketing.workers import higgsfield_cli as hf
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.werkzeuge import medien, sichtpruefung
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler
-from spaces.video.regie.werkzeuge.medien import (BUCH_DATEI, Quellen, ausgegeben, beschaffen, fertige,
+from spaces.video.regie.werkzeuge.medien import (BUCH_DATEI, Quellen, ausgegeben, beschaffen, fertige, kann_kosten,
                                                  zusammenfassung)
 from spaces.video.regie.werkzeuge.mischung import motiv_schluessel
 from spaces.video.regie.werkzeuge.sichtpruefung import Augen, PruefungFehlt
@@ -278,6 +278,35 @@ def test_abbruch_beim_lokalen_erzeugen_gibt_den_speicher_frei(neu: Any) -> None:
     with pytest.raises(KeyboardInterrupt):
         beschaffen(lauf, welt.quellen(), mit_kosten=False)
     assert welt.zahl("freigeben") == 1
+
+
+@pytest.mark.parametrize("credits", [0, 40])
+def test_kann_kosten_solange_noch_etwas_zu_bezahlen_ist(neu: Any, monkeypatch: pytest.MonkeyPatch,
+                                                        credits: int) -> None:
+    lauf, welt = neu(credits, [bild("a")], None)
+    monkeypatch.setattr(Lauf, "schritt", lambda _: schritt)
+    kann = functools.partial(kann_kosten, lauf, welt.quellen())
+    schritt = "szenen"
+    assert kann() is (credits > 0)
+    lauf.aendern(lambda stand: stand["befunde"].append({}))         # danach gibt der Pruefer nichts mehr zurueck
+    assert kann() is (credits > 0)                                  # aber Szene 2 fehlt noch ihr Text
+    szenen_setzen(lauf, [bild("a")], [bild("b")])
+    schritt = "bauen"
+    assert kann() is (credits > 0)
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert kann() is False
+    lauf.aendern(lambda stand: stand["befunde"].clear())
+    assert kann() is (credits > 0)
+    for schritt in ("zusammenfuegen", "fertig"):
+        assert kann() is False
+    assert welt.zahl("bild_preis") == (2 if credits else 0)
+
+
+def test_kann_nichts_kosten_wenn_die_obergrenze_erreicht_ist(neu: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf, welt = neu(4, [bild("a")], [bild("b")])
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert ausgegeben(lauf) == 4 and kann_kosten(lauf, welt.quellen()) is False
 
 
 # --- Bestellbuch ---------------------------------------------------------------------------------

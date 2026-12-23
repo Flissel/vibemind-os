@@ -2,7 +2,7 @@
 
 Uebernommen werden Auftrag, Konzept, Gliederung, Szenentexte, Befunde und Vorgaben. Clips nicht: Die Folien richten sich
 nach den Satzzeiten, mit einer Stimme muss also jede Szene neu gebaut werden. Danach fehlt nur noch das Bauen, der neue
-Lauf ruft kein Modell. Der erste Lauf wird nur gelesen.
+Lauf ruft kein Modell. Bilder und Clips der Einschuebe kommen samt Bestellbuch mit. Der erste Lauf wird nur gelesen.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import dataclasses
 import shutil
 from typing import Any
 
+from . import medien
 from .lauf import FERTIG, Lauf, LaufFehler, _einzeilig
 from .texte import KONZEPT_DATEI, KONZEPT_SEITE, STUFENNAME_MAX
 from .vorgaben import MATERIAL_DATEI, VORGABEN_DATEI, Bausteine, stimme_der_marke, vorgaben
@@ -29,14 +30,20 @@ def anlegen(quelle: Lauf, bausteine: Bausteine, schilder: dict[int, str]) -> tup
     vorgabe, material = vorgaben(quelle), quelle.lesen_json(MATERIAL_DATEI)
     if material is None:
         raise LaufFehler("Dem Lauf fehlt sein Material, er lässt sich nicht vertonen.")
+    medien.bestellungen(quelle)                         # ein kaputtes Bestellbuch meldet sich hier
 
     neu = Lauf.anlegen(dataclasses.replace(quelle.daten, stimme="setup"))
-    neu.schreiben_json(MATERIAL_DATEI, material)
-    neu.schreiben_json(VORGABEN_DATEI, vorgabe | {"stimme": stimme})
-    for name in (KONZEPT_DATEI, KONZEPT_SEITE):         # fehlen bei einem Konzept des Betreibers
-        if quelle.pfad(name).is_file():
-            shutil.copyfile(quelle.pfad(name), neu.pfad(name))
-    neu.aendern(lambda stand: stand.update(_uebernehmen(alt, namen), **{VERTONT_VON: quelle.kennung}))
+    try:
+        neu.schreiben_json(MATERIAL_DATEI, material)
+        neu.schreiben_json(VORGABEN_DATEI, vorgabe | {"stimme": stimme})
+        for name in (KONZEPT_DATEI, KONZEPT_SEITE):     # fehlen bei einem Konzept des Betreibers
+            if quelle.pfad(name).is_file():
+                shutil.copyfile(quelle.pfad(name), neu.pfad(name))
+        medien.kopieren(quelle, neu)
+        neu.aendern(lambda stand: stand.update(_uebernehmen(alt, namen), **{VERTONT_VON: quelle.kennung}))
+    except BaseException:                               # ein halber Lauf saehe aus wie ein neuer
+        shutil.rmtree(neu.ordner, ignore_errors=True)
+        raise
     neu.protokoll("vertont", von=quelle.kennung, schilder=namen)
     return neu, namen
 

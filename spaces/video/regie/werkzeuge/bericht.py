@@ -1,17 +1,22 @@
 """Der Bericht eines fertigen Laufs: ``bericht.md`` fuer den Betreiber, ``bericht.json`` mit denselben Angaben.
 
-Das Ergebnis steht vorn, dann Skill, Befund, Aufrufe, Dauer, Stimme und Hinweise. Alles kommt aus dem Ordner des Laufs;
-ein zweites Schreiben ergibt denselben Text.
+Das Ergebnis steht vorn, dann Skill, Befund, Mischung, Aufrufe, Dauer, Stimme und Hinweise. Alles kommt aus dem Ordner
+des Laufs; ein zweites Schreiben ergibt denselben Text.
 """
 
 from __future__ import annotations
 
 import json
+from itertools import accumulate, pairwise
 from typing import Any
 
-from .bauen import ENGINE_NAMEN
+from spaces.marketing.claw import video_slides
+
+from . import medien
+from .bauen import ENGINE_NAMEN, _ton_lesen, gebauter_plan
 from .befund import NICHT_GEPRUEFT, OHNE_SKILL
 from .lauf import (BAUEN, GLIEDERUNG, KONZEPT, PROTOKOLL_DATEI, PRUEFUNG, SZENEN, ZUSAMMENFUEGEN, Lauf, LaufFehler)
+from .mischung import motiv_schluessel
 from .vertonen import VERTONT_VON
 from .vorgaben import material, vorgaben
 
@@ -21,6 +26,8 @@ WORTLAUT_OHNE_SKILL = "Der Wortlaut ist nicht deterministisch, und ohne Skill is
 
 _SCHRITTE = {KONZEPT: "Schreiben", GLIEDERUNG: "Schreiben", SZENEN: "Schreiben", BAUEN: "Bauen", PRUEFUNG: "Prüfen",
              ZUSAMMENFUEGEN: "Zusammenfügen"}
+_ANTEILE = {"bildszene": "Bilder", "clipszene": "Clips", "avatar": "Figur"}         # alles andere sind Folien
+_HERKUNFT = {"bezahlt": "bezahlt", "lokal": "am PC erzeugt", "muster": "Muster"}
 _URTEILE = {NICHT_GEPRUEFT: "nicht geprüft", OHNE_SKILL: "ohne Skill"}
 
 
@@ -53,6 +60,102 @@ def _dauer_je_schritt(lauf: Lauf) -> dict[str, float]:
     return dauer
 
 
+# --- Mischung ------------------------------------------------------------------------------------------------------
+
+
+def _anteile(lauf: Lauf, stand: dict[str, Any], dauer_s: float) -> dict[str, float] | None:
+    """Sekunden je Art, zusammen genau die Dauer des Videos; ``None``, wenn die Satzzeiten einer Szene fehlen."""
+    sekunden = dict.fromkeys(("Folien", *_ANTEILE.values()), 0.0)
+    for szene in stand["szenen"]:
+        gesprochen = _ton_lesen(lauf, szene)
+        if gesprochen is None:
+            return None
+        for schritt in video_slides.zeitplan(gebauter_plan(szene), gesprochen.saetze, gesprochen.dauer_s):
+            sekunden[_ANTEILE.get(schritt.vorlage, "Folien")] += schritt.dauer_s
+    alle = sum(sekunden.values())
+    marken = [0.0, *(round(bis * dauer_s / alle, 1) for bis in accumulate(sekunden.values()))]
+    return {name: round(bis - von, 1) for name, (von, bis) in zip(sekunden, pairwise(marken), strict=True)}
+
+
+def _entfallen(szenen: list[dict[str, Any]], lauf: Lauf, je_motiv: dict[str, str]) -> list[str]:
+    """Je Einschub, den das Video nicht so zeigt, wie er gedacht war, ein Satz. Was das Video zeigt, sagt der gebaute
+    Plan; das Bestellbuch kennt auch, was erst danach kam."""
+    da, saetze = medien.fertige(lauf), []
+    for szene in szenen:
+        gebaut = {(s["ab_satz"], s.get("datei")): s["vorlage"] for s in gebauter_plan(szene)["schritte"]}
+        for einschub in szene["text"].get("mischung") or []:
+            if einschub["art"] == "figur":
+                continue
+            motiv, ab = motiv_schluessel(einschub), einschub["ab_satz"]
+            gezeigt = next((vorlage for (satz, datei), vorlage in gebaut.items()
+                            if satz == ab and (datei or "").startswith(f"{medien.MEDIEN_ORDNER}/{motiv}-")), None)
+            if gezeigt == ("clipszene" if einschub["art"] == "clip" else "bildszene"):
+                continue
+            if motiv in je_motiv and gezeigt == da.get(motiv, (None,))[0]:
+                saetze.append(je_motiv[motiv])
+            else:
+                was = "Der Einschub entfällt." if gezeigt is None else "Statt des Clips steht dort sein Startbild."
+                medium = "der Clip" if einschub["art"] == "clip" else "das Bild"
+                saetze.append(f"{medien.einschub_name(szene['nr'], einschub)} {was} Beim Bauen war {medium} nicht da.")
+    return saetze
+
+
+def _mischung(lauf: Lauf, stand: dict[str, Any], dauer_s: float) -> dict[str, Any] | None:
+    """Was das Video zeigt und was es gekostet hat; ``None`` in einem Lauf ohne Mischung."""
+    if not lauf.daten.mischung:
+        return None
+    buch, bestellt = medien.zusammenfassung(lauf), medien.bestellungen(lauf)
+    eintrag_zu = {eintrag["datei"]: eintrag for eintrag in bestellt}
+    gezeigt = [schritt["datei"] for szene in stand["szenen"] for schritt in gebauter_plan(szene)["schritte"]
+               if schritt["vorlage"] in ("bildszene", "clipszene")]
+    zahlen: dict[str, dict[str, int]] = {"bild": {}, "clip": {}}
+    for datei in gezeigt:
+        herkunft = _HERKUNFT.get(eintrag_zu.get(datei, {}).get("weg"), "unbekannter Herkunft")
+        je_weg = zahlen["clip" if datei.endswith(".mp4") else "bild"]
+        je_weg[herkunft] = je_weg.get(herkunft, 0) + 1
+    clips = {eintrag_zu[datei]["motiv"] for datei in gezeigt if datei.endswith(".mp4") and datei in eintrag_zu}
+    fehlt = [e for e in bestellt if e["weg"] == "bezahlt" and e["datei"] not in gezeigt
+             and not (e["zustand"] == medien.BESTANDEN and e["motiv"] in clips)]    # das Startbild steckt im Clip
+    return {"anteile": _anteile(lauf, stand, dauer_s), "bilder": zahlen["bild"], "clips": zahlen["clip"],
+            "credits": buch["credits"], "grenze": buch["grenze"], "nicht_im_video": _bezahlt_satz(fehlt),
+            "entfallen": _entfallen(stand["szenen"], lauf, buch["je_motiv"])}
+
+
+def _bezahlt_satz(eintraege: list[dict[str, Any]]) -> str:
+    if not eintraege:
+        return ""
+    teile = [f"{zahl} {eins if zahl == 1 else viele}" for art, eins, viele in (("bild", "Bild", "Bilder"),
+                                                                              ("clip", "Clip", "Clips"))
+             if (zahl := sum(e["art"] == art for e in eintraege))]
+    return f"{' und '.join(teile)}, zusammen {_zahl(sum(e['preis'] for e in eintraege))} Credits"
+
+
+def _zahl(wert: float) -> str:
+    return f"{wert:g}".replace(".", ",")
+
+
+def _mischung_text(mischung: dict[str, Any], vertont: bool) -> list[str]:
+    zeilen = []
+    if mischung["anteile"] is not None:
+        alle = sum(mischung["anteile"].values())
+        zeilen = [f"- {name}: {_zahl(sekunden)} Sekunden ({round(100 * sekunden / alle)} %)"
+                  for name, sekunden in mischung["anteile"].items()]
+    zeilen = ["Anteile am Video:", "", *(zeilen or ["- nicht messbar, die Satzzeiten einer Szene fehlen"]), "",
+              "Bilder und Clips:", ""]
+    for name, feld in (("Bilder", "bilder"), ("Clips", "clips")):
+        zeilen.append(f"- {name}: " + (", ".join(f"{zahl} {weg}" for weg, zahl in mischung[feld].items()) or "keine"))
+    zeilen.append(f"- Credits: {_zahl(mischung['credits'])} von höchstens {_zahl(mischung['grenze'])} ausgegeben"
+                  + (", mit denen des stummen Laufs" if vertont else ""))
+    if mischung["nicht_im_video"]:
+        zeilen.append(f"- Bezahlt, aber nicht im Video: {mischung['nicht_im_video']}")
+    if mischung["entfallen"]:
+        zeilen += ["", "Entfallene Einschübe:", "", *_punkte(mischung["entfallen"])]
+    return ["", "## Mischung", "", *zeilen]
+
+
+# --- Bericht -------------------------------------------------------------------------------------------------------
+
+
 def _daten(lauf: Lauf) -> dict[str, Any]:
     video, stand, vorgabe = lauf.lesen_json("video.json"), lauf.stand(), vorgaben(lauf)
     if video is None or not stand["befunde"]:
@@ -64,6 +167,7 @@ def _daten(lauf: Lauf) -> dict[str, Any]:
         "vertont_von": stand.get(VERTONT_VON),
         "skill": vorgabe["skill"],
         "befund": {feld: befund[feld] for feld in ("konzept", "skill", "aussehen", "offen")},
+        "mischung": _mischung(lauf, stand, video["dauer_s"]),
         "nachgebessert": [szene["nr"] for szene in stand["szenen"] if szene["runde"] == 1],
         "szenen": len(stand["szenen"]), "aufrufe": stand["aufrufe"], "dauer_je_schritt": _dauer_je_schritt(lauf),
         "stimme": "stumm" if lauf.daten.stimme == "stumm" else f"{vorgabe['stimme']} ({', '.join(sorted(engines))})",
@@ -102,8 +206,11 @@ def _text(daten: dict[str, Any]) -> str:
         urteil.append(f"- Nachgebessert: Szene {', '.join(map(str, daten['nachgebessert']))}")
     offen = _punkte(befund["offen"]) or ["Nichts offen."]
     dauer = [f"- {name}: {_zeit(sekunden)}" for name, sekunden in daten["dauer_je_schritt"].items()]
-    zeilen = [*kopf, "", "## Skill", "", *wahl, "", "## Befund", "", *urteil, "", "Offene Punkte:", "", *offen, "",
-              "## Aufwand", "", f"- Aufrufe: Regie {daten['aufrufe']['regie']}, Prüfer {daten['aufrufe']['pruefer']}",
+    gemischt = ([] if daten["mischung"] is None
+                else _mischung_text(daten["mischung"], daten["vertont_von"] is not None))
+    zeilen = [*kopf, "", "## Skill", "", *wahl, "", "## Befund", "", *urteil, "", "Offene Punkte:", "", *offen,
+              *gemischt, "", "## Aufwand", "",
+              f"- Aufrufe: Regie {daten['aufrufe']['regie']}, Prüfer {daten['aufrufe']['pruefer']}",
               *dauer, f"- Stimme: {daten['stimme']}"]
     if daten["hinweise"]:
         zeilen += ["", "## Hinweise", "", *_punkte(daten["hinweise"])]

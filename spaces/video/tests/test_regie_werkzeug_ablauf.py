@@ -31,8 +31,8 @@ from spaces.video.regie.werkzeuge.lauf import FERTIG, HALT_KONZEPT, Lauf, LaufFe
 from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, konzept_html, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import WURZEL, Bausteine, vorbereiten, vorgaben
 from spaces.video.tests.regie_skill_hilfe import bild_bestanden, skill_kopieren
-from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, befund_text, konzept_text, lauf_anlegen,
-                                                     szene_text, umgebung_leeren)
+from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, befund_text, einschub, konzept_text,
+                                                     lauf_anlegen, mit_mischung, szene_text, umgebung_leeren)
 
 ZUGANG_REGIE, ZUGANG_PRUEFER = "http://127.0.0.1:8156/v1", "http://127.0.0.1:8157/v1"
 AUFTRAG = ["--thema", "Wie eine Übergabe gelingt", "--zielgruppe", "Teams im Schichtbetrieb", "--minuten", "3"]
@@ -93,8 +93,9 @@ class Rollen:
     """Spielt beide Rollen im selben Prozess mit den echten Abgaben. ``zurueck`` nennt je Befund die Szenen zum
     Nachbessern, danach ist alles gut."""
 
-    def __init__(self, zurueck: list[dict[int, str]] | None = None, aufrufe: int = 3) -> None:
-        self.zurueck, self.aufrufe = list(zurueck or []), aufrufe
+    def __init__(self, zurueck: list[dict[int, str]] | None = None, aufrufe: int = 3,
+                 einschuebe: dict[int, list[dict[str, Any]]] | None = None) -> None:
+        self.zurueck, self.aufrufe, self.einschuebe = list(zurueck or []), aufrufe, einschuebe or {}
         self.sitzungen: list[tuple[str, int]] = []
 
     def __call__(self, lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
@@ -106,8 +107,19 @@ class Rollen:
             konzept_abgeben(lauf, konzept_text())
         while lauf.schritt() == "szenen":
             offen = [szene["nr"] for szene in lauf.stand()["szenen"] if szene["text"] is None]
-            assert szenen_abgeben(lauf, [szene_text(nr) for nr in offen[:SZENEN_JE_ABGABE]])["abgelehnt"] == {}
+            szenen = [self._szene(lauf, nr) for nr in offen[:SZENEN_JE_ABGABE]]
+            assert szenen_abgeben(lauf, szenen)["abgelehnt"] == {}
         return Sitzung(self.aufrufe, "", None)
+
+
+    def _szene(self, lauf: Lauf, nr: int) -> dict[str, Any]:
+        """In einem Lauf mit Mischung zwei Bilder oder ``einschuebe``; nachgebessert hat das zweite ein neues Motiv."""
+        if not lauf.daten.mischung:
+            return szene_text(nr)
+        szene = mit_mischung(szene_text(nr), *self.einschuebe.get(nr, []))
+        if lauf.stand()["szenen"][nr - 1]["runde"]:
+            szene["mischung"][-1]["motiv"] = f"a window at dusk, scene {nr}"
+        return szene
 
 
 def los(lauf: Lauf, teile: BauteileAttrappe, rolle: Any = None, **angaben: Any) -> str:
@@ -224,6 +236,150 @@ def test_trocken_mit_mischung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
     arten = [e["art"] for szene in lauf.stand()["szenen"] for e in szene["text"]["mischung"]]
     assert ("figur" in arten) is mit_figur and "bild" in arten and arten.count("clip") <= 2
     assert "clip" in arten or (skill is None and minuten == 5)  # dort sind die Saetze fuer einen Clip zu lang
+
+
+# --- Mischung --------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("skill", [None, "erklaer-a"])
+def test_ganzer_lauf_trocken_mit_mischung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path,
+                                          teile: BauteileAttrappe, skill: str | None,
+                                          capsys: pytest.CaptureFixture[str]) -> None:
+    """Ueber ``main``, mit Obergrenze und ohne ``--mit-kosten``: Muster statt Bestellungen."""
+    if skill is not None:
+        skill_kopieren(ablage, skill, mandant="firma-a", stand="freigegeben", marke=MARKE)
+    monkeypatch.setenv("WERKBANK_FIGUR", "tux")
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True, credits=40, skill=skill)
+    assert befehl(teile, "starten", lauf.kennung, "--trocken") == 0, capsys.readouterr().out
+    daten = trocken_fertig(lauf)
+    assert set(teile.quellen.aufrufe) == {"muster_bild", "muster_clip"}
+    gezeigt = [s["vorlage"] for szene in lauf.stand()["szenen"] for s in szene["clip"]["bild"]["schritte"]]
+    assert {"bildszene", "clipszene", "avatar"} <= set(gezeigt)
+    assert daten["mischung"]["credits"] == 0 and daten["mischung"]["entfallen"] == []
+    assert daten["mischung"]["bilder"] == {"Muster": gezeigt.count("bildszene")}
+    assert "## Mischung" in bericht(lauf)[0]
+
+
+def test_beschafft_vor_dem_bauen_und_danach_nur_neues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                      teile: BauteileAttrappe) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True)
+    bauteile, rendern, geholt = teile.bauteile(), teile.bauteile().rendern, []
+
+    def mitzaehlen(komposition: Path, roh: Path) -> None:
+        geholt.append(teile.quellen.aufrufe.count("lokal_bild"))
+        rendern(komposition, roh)
+
+    bauteile.rendern = mitzaehlen
+    assert fahren(lauf, Rollen([{3: "Bitte klarer."}]), bausteine(), bauteile, mit_kosten=True) == FERTIG
+    assert geholt == [16] * 8 + [17]                            # je Szene zwei Motive, nachgebessert eines neu
+    assert teile.quellen.bezahltes() == []                      # Obergrenze 0: nicht einmal ein Preis
+    _, daten = bericht(lauf)
+    assert daten["mischung"]["bilder"] == {"am PC erzeugt": 16}
+    assert "bild1.jpg" in teile.seiten[0]
+
+
+def test_ohne_bilderzeugung_wird_der_lauf_trotzdem_fertig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                           teile: BauteileAttrappe) -> None:
+    monkeypatch.setenv("WERKBANK_FIGUR", "tux")
+    teile.quellen.lokal_an = False
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True)
+    figur = [einschub(0, motiv="a quiet hall with tall windows"), einschub(2, "figur")]
+    assert los(lauf, teile, Rollen(einschuebe={4: figur}), mit_kosten=False) == FERTIG
+    text, daten = bericht(lauf)
+    mischung = daten["mischung"]
+    assert (mischung["bilder"], mischung["clips"], mischung["credits"]) == ({}, {}, 0)
+    assert mischung["anteile"]["Bilder"] == mischung["anteile"]["Clips"] == 0 < mischung["anteile"]["Figur"]
+    assert len(mischung["entfallen"]) == 15 and all("am PC läuft nicht" in satz for satz in mischung["entfallen"])
+    assert "Szene 4, „In Ruhe übergeben“" in text
+
+
+def test_kaputtes_bestellbuch_haelt_mit_einem_satz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                    teile: BauteileAttrappe) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True)
+    (lauf.ordner / "medien").mkdir()
+    (lauf.ordner / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
+    assert los(lauf, teile) == HALT and lauf.stand()["halt"]["grund"] == "medien"
+    assert teile.von("rendern") == []
+
+
+def test_obergrenze_braucht_den_schalter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True, credits=40)
+    hermes = FalscherHermes(tmp_path, lambda rolle: "")
+    angaben = echte_angaben(tmp_path)
+    for name in ("starten", "fortsetzen"):
+        assert befehl(teile, name, lauf.kennung, *angaben, starten=hermes, abrufen=antwortet) == 1
+        ausgabe = capsys.readouterr().out
+        assert "40 Credits" in ausgabe and "--mit-kosten" in ausgabe
+    assert hermes.chats == [] and lauf.lesen_json("vorgaben.json") is None
+    assert befehl(teile, "starten", lauf.kennung, *angaben, "--mit-kosten", starten=hermes, abrufen=antwortet) == 1
+    assert len(hermes.chats) == 1
+    fertig = lauf_anlegen(tmp_path, monkeypatch, mischung=True, credits=40)
+    assert los(fertig, teile, mit_kosten=True) == FERTIG
+    capsys.readouterr()                                         # nichts mehr zu bestellen: Es geht auch ohne
+    assert befehl(teile, "fortsetzen", fertig.kennung, *angaben, starten=hermes, abrufen=antwortet) == 0
+
+
+def test_obergrenze_null_braucht_keinen_schalter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                 teile: BauteileAttrappe) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True)
+    hermes = FalscherHermes(tmp_path, lambda rolle: "")
+    befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=antwortet)
+    assert len(hermes.chats) == 1
+
+
+def gemischt_fertig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe, credits: int) -> Lauf:
+    """Fertig und bezahlt: Szene 1 mit Clip und Figur, Szene 2 mit Clip, die uebrigen mit zwei Bildern."""
+    monkeypatch.setenv("WERKBANK_FIGUR", "tux")
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True, credits=credits)
+    clip = [einschub(0, "clip", motiv="two hands folding a sheet of paper"), einschub(3, "figur")]
+    zwei = [einschub(2, "clip", motiv="a wooden wheel turning slowly"), einschub(3, motiv="a tidy shelf in a workshop")]
+    assert los(lauf, teile, Rollen(einschuebe={1: clip, 2: zwei}), mit_kosten=True) == FERTIG
+    return lauf
+
+
+def test_bericht_zur_mischung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe) -> None:
+    lauf = gemischt_fertig(tmp_path, monkeypatch, teile, 48)
+    text, daten = bericht(lauf)
+    mischung = daten["mischung"]
+    assert sum(mischung["anteile"].values()) == pytest.approx(round(daten["video"]["dauer_s"], 1))
+    assert list(mischung["anteile"]) == ["Folien", "Bilder", "Clips", "Figur"]
+    assert mischung["clips"] == {"bezahlt": 2} and mischung["bilder"] == {"bezahlt": 13}
+    assert (mischung["credits"], mischung["grenze"], mischung["entfallen"]) == (47.5, 48, [])
+    assert mischung["nicht_im_video"] == ""                     # ein Startbild steckt in seinem Clip
+    assert "- Credits: 47,5 von höchstens 48 ausgegeben" in text and "- Clips: 2 bezahlt" in text
+    assert text.index("## Befund") < text.index("## Mischung") < text.index("## Aufwand")
+
+
+def test_obergrenze_reicht_nicht_fuer_den_clip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                               teile: BauteileAttrappe) -> None:
+    lauf = gemischt_fertig(tmp_path, monkeypatch, teile, 5)
+    text, daten = bericht(lauf)
+    assert daten["mischung"]["clips"] == {} and daten["mischung"]["credits"] == 4
+    assert len(daten["mischung"]["entfallen"]) == 2 and "Statt des Clips steht dort sein Startbild" in text
+
+
+def test_bericht_nennt_was_nach_dem_bauen_kam(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                              teile: BauteileAttrappe) -> None:
+    """Der Clip ist bezahlt, wird aber erst fertig, als seine Szene schon gebaut ist: Im Video steht das Startbild."""
+    teile.quellen.clip_zustand = "laeuft"
+    lauf = gemischt_fertig(tmp_path, monkeypatch, teile, 22)
+    assert bericht(lauf)[1]["mischung"]["nicht_im_video"] == "2 Clips, zusammen 17,5 Credits"
+    teile.quellen.clip_zustand = "fertig"
+    lauf.aendern(lambda stand: stand["szenen"][7].update(clip=None))
+    assert los(lauf, teile, mit_kosten=True) == FERTIG
+    text, daten = bericht(lauf)
+    assert daten["mischung"]["clips"] == {} and daten["mischung"]["credits"] == 21.5
+    clips = [satz for satz in daten["mischung"]["entfallen"] if satz.startswith(("Szene 1,", "Szene 2,"))]
+    assert len(clips) == 2
+    assert all("Startbild" in satz and "Beim Bauen war der Clip nicht da." in satz for satz in clips)
+    assert "- Bezahlt, aber nicht im Video: 2 Clips, zusammen 17,5 Credits" in text
+
+
+def test_bericht_ohne_mischung_hat_keinen_abschnitt(lauf: Lauf, teile: BauteileAttrappe) -> None:
+    assert los(lauf, teile) == FERTIG
+    text, daten = bericht(lauf)
+    assert "Mischung" not in text and "Credits" not in text and daten["mischung"] is None
 
 
 @pytest.mark.parametrize("folien", [2, 3, 4, 5])

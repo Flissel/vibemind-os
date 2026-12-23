@@ -15,8 +15,9 @@ JSON-Beispiele, Ordner, Pfade mit `<…>`, CSS-Stücke. Ein Wort gilt als gefund
 1. **Vorbereiten:** Setup der Marke, Skill, Bauplan, Material; dazu die Bildprüfung, wenn sie für diese Marke fehlt.
 2. **Schreiben:** Konzept (entfällt mit `--konzept-pfad`), Gliederung (ohne Modell, wenn das Konzept schon passt),
    Szenen. Der Lauf hält nach 3 Ablehnungen (Konzept, Gliederung, Befund), 2 je Szene, 5 unlesbaren Abgaben in Folge.
-3. **Bauen:** je Szene Ton oder Stille, dann der Clip. Gebaut wird nur, wenn 3 GB Speicher frei sind und die Werkbank
-   aus ist oder ihre letzte Meldung höchstens 45 s alt ist und keine Arbeit nennt. Nach 30 Minuten Warten hält der Lauf.
+3. **Bauen:** Bilder und Clips beschaffen (siehe „Mischung“), dann je Szene Ton oder Stille und ihr Clip. Gebaut wird
+   nur, wenn 3 GB Speicher frei sind und die Werkbank aus ist oder ihre letzte Meldung höchstens 45 s alt ist und keine
+   Arbeit nennt. Nach 30 Minuten Warten hält der Lauf.
 4. **Prüfen:** Im ersten Befund kann der Prüfer jede Szene einmal zurückgeben. Sie wird neu geschrieben (scheitert das,
    gilt die frühere Fassung) und gebaut. Was der zweite Befund bemängelt, steht offen im Bericht; das Video entsteht.
 5. **Zusammenfügen**, dann Eintrag ins Werkbuch der Marke (nicht im Trockenlauf) und Bericht.
@@ -63,6 +64,7 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
 - **Vertonen:** `vertonen` legt aus einem fertigen stummen Lauf einen zweiten an, der erste bleibt unverändert. Texte und
   Befund sind dieselben, alle Clips entstehen neu, weil die Folien dem Ton folgen. Mit `--schild` (Szene, Name) heißt der
   Abschnitt dieser Szene auf der Folie anders. `--nur-bauen` ruft nie ein Modell; ins Werkbuch kommt kein zweiter Eintrag.
+  Bilder, Clips und Bestellbuch kommen mit; die Obergrenze gilt über beide Läufe zusammen.
 - **Rückgabe:** 0 getan (auch der Halt nach dem Konzept), 1 Halt oder Fehler, 2 falsche Angaben.
 
 | Variable (dazu die Ablage, siehe unten) | Wofür |
@@ -75,16 +77,43 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
 | `WERKBANK_STIMME`, `TON_ELEVENLABS_STIMMEN`, `ELEVENLABS_API_KEY` | Stimme direkt über ElevenLabs |
 | `TON_DIENST_URL`, `TON_STIMMEN_ORDNER` | Stimme über den Sprech-Dienst |
 | `WERKBANK_ELEVENLABS_TAG`, `MARKETING_VIDEO_MUSIK_ORDNER` | mit Stimme: Szenen am Tag, Musik je Marke |
+| `FASTEMBED_CACHE_PATH` | Ordner mit dem Messmodell, ohne das keine Bilder kommen |
 
 **Ergebnis** in `<VIDEO_REGIE_ARBEIT>/<kennung>/`: `video.mp4` (Probe: `probe-video.mp4`), `bericht.md`, `bericht.json`
-und `konzept.html`, dazu `lauf.json` (Auftrag), `stand.json`, `protokoll.jsonl` und `szenen/` mit Ton und Clips. Nichts
-davon geht von selbst nach Rowboat oder in die Marketing-Datenbank, veröffentlicht wird nichts.
+und `konzept.html`, dazu `lauf.json` (Auftrag), `stand.json`, `protokoll.jsonl`, `medien/` und `szenen/` mit Ton und
+Clips. Nichts davon geht von selbst nach Rowboat oder in die Marketing-Datenbank, veröffentlicht wird nichts.
 
 **Was der Prüfer kann:** Er bekommt Konzept, Skill, Texte und Dauer jeder Szene, weder Ton noch Bilder; das Aussehen
 prüft der Betreiber. `--bildweg mcp` geht nur trocken: Bilder kamen beim Modell nachweislich nicht an (23.12.2026).
 
 **Stand 23.12.2026:** ein echter Lauf, stumm: 8 Szenen, 16 Aufrufe, 23 Minuten. Mit Stimme oder Marke lief noch keiner.
 Vor jedem Lauf müssen beide Abo-Zugänge laufen; jeder Agent hat seine Zeile im Budget (100 am Tag).
+
+### Mischung: Bilder, Clips und die große Figur
+
+Jede Szene trägt neben ihren Folien 1 bis 3 Einschübe: ein Bild, einen kurzen Clip oder die Figur groß. Ein Einschub
+füllt die Fläche ab seinem Satz bis zum nächsten Schritt, Schlagwort und Unterzeile stehen darüber. Fehlt sein Medium,
+läuft die Folie weiter, der Lauf hält deshalb nicht. `--nur-folien` bei `neu` lässt alle Einschübe weg.
+
+- **Woher:** erst bezahlt über Higgsfield, soweit die Obergrenze reicht, sonst über die Bilderzeugung am PC, wenn sie
+  läuft (das Programm startet sie nicht), sonst Folie. Clips kommen zuerst dran und gibt es nur bezahlt, höchstens 2 je
+  Video; ohne Clip steht dort sein Startbild. Ein Bild hat 2 Versuche, ein Clip einen.
+- **Kosten:** `--credits 40` bei `neu` setzt die Obergrenze je Video (0 bis 100). Vorgabe ist 0: Dann wird nichts
+  bezahlt und nach keinem Preis gefragt. Darüber brauchen `starten` und `fortsetzen` den Schalter `--mit-kosten`,
+  solange noch etwas zu bestellen sein kann. Ein Lauf mit Stimme und Credits hat nur diesen einen Schalter für beides.
+- **Bestellbuch:** `<kennung>/medien/bestellbuch.json` hält jede Bestellung fest, bevor sie abgeht. Bricht der Lauf
+  danach ab, sucht `fortsetzen` den Auftrag bei Higgsfield und bestellt ihn nicht noch einmal; als ausgegeben zählt er
+  auch, wenn er sich nicht findet. Die Datei nicht ändern und nicht löschen. Ist sie nicht lesbar, hält der Lauf.
+- **Neu bezahlt wird** ein geändertes Motiv, eine geänderte Bewegung und der Wechsel zwischen Bild und Clip. Satz,
+  Schlagwort und Unterzeile lassen sich ändern, ohne dass etwas neu bestellt wird.
+- **Trockenlauf:** bestellt nichts und zeichnet Musterbilder, auch mit Obergrenze und ohne `--mit-kosten`.
+- **Prüfung:** Jedes Bild und jeder Clip wird am PC gemessen: Größe, lesbare Schrift, Nähe zum Motiv, Doppeltes,
+  Bewegung. Dazu braucht es Windows, ffmpeg und das Messmodell in `FASTEMBED_CACHE_PATH`; geladen wird es nie von
+  selbst. Fehlt eines davon, wird kein Bild beschafft, auch kein bezahltes, und der Bericht nennt den Grund.
+- **Was sie nicht sieht:** Sehr große Schrift (ab etwa 140 Punkt Höhe) überliest sie oft. Ob ein Bild schön ist, ob
+  Hände und Gesichter stimmen und ob es den Satz trifft, beurteilt sie nicht. Vor dem Veröffentlichen ansehen.
+- **Bericht:** Sekunden je Art, Bilder und Clips nach Herkunft, Credits und Obergrenze, jeder entfallene Einschub mit
+  Grund. Er nennt, was das Video zeigt; Bezahltes, das erst nach dem Bauen ankam, steht als eigener Satz da.
 
 ## Umgebung und Ablage
 
@@ -338,7 +367,7 @@ Skill-Machers liegt in `profile/video-skill-macher/` (ohne Werkzeuge, ein Modell
 
 ## Offene Nähte
 
-- Regie: keine eigene Figur der Marke, kein Bewegtbild (Stufe 3), keine Anbindung an Rowboat und Datenbank (Stufe 4).
+- Regie: keine eigene Figur der Marke, keine Anbindung an Rowboat und Datenbank (Stufe 4).
 - Wie die Standbilder eines Vorbilds zum Skill-Macher kommen, ist offen; bis dahin ist im Profil auch `vision` gesperrt.
 - Holen aus Adressen: Es gibt nur `KeinDownload`. `aus_adresse` nimmt jeden `holer`, den ein Aufrufer gibt; jeder
   Download braucht das Ja des Betreibers, darum gibt die Anbindung keinen. Bis dahin: Dateien aus `eingang/`.

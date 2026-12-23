@@ -27,6 +27,7 @@ import math
 import os
 import random
 import re
+import shutil
 import tempfile
 import time
 import urllib.request
@@ -46,7 +47,7 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills.bildpruefung import BILD_BREITE, BILD_HOEHE
 
 from . import mischung, sichtpruefung
-from .lauf import Lauf, LaufFehler, _bei_zugriff_wiederholen
+from .lauf import BAUEN, FERTIG, PRUEFUNG, ZUSAMMENFUEGEN, Lauf, LaufFehler, _bei_zugriff_wiederholen
 from .sichtpruefung import Augen, PruefungFehlt
 
 T = TypeVar("T")
@@ -704,7 +705,31 @@ def beschaffen(lauf: Lauf, q: Quellen, *, mit_kosten: bool) -> None:
     b.sichern()
 
 
+def kopieren(quelle: Lauf, neu: Lauf) -> None:
+    """Uebernimmt Medien und Bestellbuch: Der neue Lauf bestellt nichts davon noch einmal, und seine Obergrenze zaehlt
+    mit, was der alte ausgab."""
+    ordner = quelle.pfad(MEDIEN_ORDNER)
+    with _ablage():
+        if ordner.is_dir():
+            shutil.copytree(ordner, neu.pfad(MEDIEN_ORDNER), ignore=shutil.ignore_patterns("*.teil"))
+
+
 # --- Auskunft ------------------------------------------------------------------------------------------------------
+
+
+def kann_kosten(lauf: Lauf, q: Quellen) -> bool:
+    """Koennte dieser Lauf mit Erlaubnis noch etwas Bezahltes bestellen? Fragt nichts nach aussen. Solange der Pruefer
+    noch Szenen zurueckgeben kann, ja: Neue Texte bringen neue Motive."""
+    schritt = lauf.schritt()
+    if lauf.daten.credits == 0 or schritt in (ZUSAMMENFUEGEN, FERTIG):
+        return False
+    buch, stand = _buch_lesen(lauf), lauf.stand()
+    if _summe(buch) >= lauf.daten.credits:
+        return False
+    if not stand["befunde"] or schritt not in (BAUEN, PRUEFUNG):
+        return True
+    b = _Beschaffung(lauf, q, buch, bezahlt=True)
+    return any(m.offen and b.fehlt(m) for m in _motive(stand))
 
 
 def _verwendet(lauf: Lauf, buch: dict, m: _Motiv) -> dict | None:
@@ -729,21 +754,33 @@ def _gruende(buch: dict, m: _Motiv, art: str) -> str:
     return " ".join(dict.fromkeys(filter(None, saetze)))
 
 
+def bestellungen(lauf: Lauf) -> list[dict]:
+    """Alle Versuche aus dem Bestellbuch, ausser denen, die sicher nie abgingen."""
+    return [eintrag for eintrag in _buch_lesen(lauf)["bestellungen"] if eintrag["zustand"] != NICHT_BESTELLT]
+
+
+def einschub_name(nr: int, einschub: dict) -> str:
+    """So heisst ein Einschub in den Saetzen fuer den Betreiber."""
+    return f"Szene {nr}, „{' '.join((einschub.get('schlagwort') or 'ohne Schlagwort').split())}“:"
+
+
 def zusammenfassung(lauf: Lauf) -> dict:
-    """Fuer den Bericht: ``bilder`` und ``clips`` je Weg, ``credits``, ``grenze`` und in ``entfallen`` je Einschub ohne
-    sein Medium ein Satz mit Szene, Schlagwort und Grund."""
+    """Was das Bestellbuch hergibt: ``bilder`` und ``clips`` je Weg, ``credits``, ``grenze`` und in ``entfallen`` je
+    Einschub ohne sein Medium ein Satz mit Szene, Schlagwort und Grund; ``je_motiv`` sind dieselben nach
+    ``motiv_schluessel``. Ob das Video ein Medium auch zeigt, steht nur im gebauten Plan."""
     buch = _buch_lesen(lauf)
     zahlen = {"bild": dict.fromkeys(WEGE, 0), "clip": dict.fromkeys(WEGE, 0)}
-    entfallen = []
+    entfallen: dict[str, str] = {}
     for m in _motive(lauf.stand()):
         eintrag = _verwendet(lauf, buch, m)
-        anfang = f"Szene {m.nr}, „{' '.join(m.einschub['schlagwort'].split())}“:"
+        anfang = einschub_name(m.nr, m.einschub)
         if eintrag is None:
-            entfallen.append(f"{anfang} Der Einschub entfällt. {_gruende(buch, m, 'bild') or SATZ_NOCH_NICHT}")
+            grund = _gruende(buch, m, "bild") or SATZ_NOCH_NICHT
+            entfallen[m.schluessel] = f"{anfang} Der Einschub entfällt. {grund}"
             continue
         zahlen[eintrag["art"]][eintrag["weg"]] += 1
         if m.einschub["art"] == "clip" and eintrag["art"] == "bild":
             grund = _gruende(buch, m, "clip") or SATZ_NUR_BEZAHLT if m.clip else SATZ_ZU_VIELE
-            entfallen.append(f"{anfang} Statt des Clips steht dort sein Startbild. {grund}")
+            entfallen[m.schluessel] = f"{anfang} Statt des Clips steht dort sein Startbild. {grund}"
     return {"bilder": zahlen["bild"], "clips": zahlen["clip"], "credits": _summe(buch), "grenze": lauf.daten.credits,
-            "entfallen": entfallen}
+            "entfallen": list(entfallen.values()), "je_motiv": entfallen}

@@ -8,6 +8,10 @@ gezaehlt. ``bau/`` liegt nur nach einem gescheiterten Bau noch da.
 Die Seite entsteht wie in ``video_rendern.szene_rendern`` (gleiche Dateien, ohne Skill Byte fuer Byte gleich), nur
 kommt das HTML aus ``huelle.szene_html``. Clip-Folien kann dieser Weg nicht.
 
+In einem Lauf mit Mischung liegen Bilder, Clips und die grosse Figur ueber den Folien (``mischung.mischen``).
+``medien_holen`` beschafft sie vor dem Bauen; was beim Bauen fehlt, faellt weg, und die Folie laeuft weiter. Der
+gebaute Plan steht als ``bild`` beim Clip im Stand.
+
 Dieser Weg wartet auf die Werkbank: Gebaut wird nur, wenn sie nichts tut und genug Speicher frei ist, und immer nur
 eine Szene zur Zeit ueber alle Laeufe (``bau.sperre``). Geht es nicht weiter, haelt der Lauf an, und der Aufrufer
 bekommt ``Angehalten``; der Satz dazu steht im Stand.
@@ -18,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -40,6 +45,8 @@ from spaces.video.regie.skills.huelle import marke_mit_skill, szene_html
 from spaces.video.regie.skills.skill import Skill, SkillFehler
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ZUSAMMENFUEGEN, Lauf, LaufFehler, arbeit_wurzel, sperre
+from spaces.video.regie.werkzeuge.medien import beschaffen, fertige
+from spaces.video.regie.werkzeuge.mischung import mischen
 from spaces.video.regie.werkzeuge.vorgaben import aussehen_des_laufs, erlaubte_ordner, vorgaben
 
 # Der Arbeiter meldet einen Durchlauf erst an dessen Ende und ruht dann 30 s. Eine aeltere Meldung heisst, dass er wohl
@@ -55,6 +62,10 @@ STANDBILDER_MAX = 3
 ENGINE_NAMEN = {"elevenlabs": "ElevenLabs", "chatterbox": "Chatterbox"}
 VOR_ENDE_S = 0.25           # so weit vor dem Ende eines Bildschritts: alles steht da, die Blende (0,2 s) kommt erst
 
+# An jeder Grenze eines Schritts, der das ganze Bild fuellt: wie die Blende am Rand einer Szene, nur auf und wieder zu.
+# Folie auf Folie wechselt ohne, dort bewegt sich der Inhalt herein
+WECHSEL_CSS = "@keyframes blende-wechsel { 0% { opacity: 0; } 50% { opacity: 1; } 100% { opacity: 0; } }\n"
+
 SATZ_WERKBANK = "Die Werkbank arbeitet noch. Der Lauf wartet und lässt sich später fortsetzen."
 SATZ_SPEICHER = "Es sind weniger als 3 GB Arbeitsspeicher frei. Der Lauf wartet und lässt sich später fortsetzen."
 SATZ_BELEGT = "Ein anderer Lauf baut gerade. Dieser Lauf wartet und lässt sich später fortsetzen."
@@ -65,8 +76,19 @@ SATZ_TAGESGRENZE = ("Heute sind schon {n} Szenen gesprochen, mehr erlaubt die Ta
                     "morgen fortsetzen.")
 
 
+SATZ_MEDIEN = "Die Bilder und Clips ließen sich nicht beschaffen."
+
+
 class Angehalten(LaufFehler):
     """Der Lauf ist angehalten; der Text ist der Satz aus dem Stand."""
+
+
+class _MediumFehlt(Exception):
+    """``datei`` aus ``medien/`` liess sich nicht neben die Seite legen; ``typ`` ist der Name des Fehlers."""
+
+    def __init__(self, datei: str, typ: str) -> None:
+        super().__init__(datei)
+        self.datei, self.typ = datei, typ
 
 
 # --- Warten --------------------------------------------------------------------------------------------------------
@@ -242,6 +264,55 @@ def _sprechen_gezaehlt(lauf: Lauf, nr: int, text: str, stimme: str, weg: str, t:
     return gesprochen
 
 
+# --- Medien --------------------------------------------------------------------------------------------------------
+
+
+def medien_holen(lauf: Lauf, t: Bauteile, *, mit_kosten: bool) -> None:
+    """Beschafft vor dem Bauen alle Bilder und Clips, die offene Szenen brauchen. Ein Medium, das es nicht gibt, haelt
+    den Lauf nicht an; geht gar nichts, kommt ``Angehalten`` wie bei ``szene_bauen``."""
+    if not lauf.daten.mischung:
+        return
+    with _bauplatz(lauf, t):
+        _nicht_angehalten(lauf)
+        try:
+            beschaffen(lauf, t.quellen, mit_kosten=mit_kosten)
+        except LaufFehler as fehler:
+            raise _halten(lauf, "medien", str(fehler)) from None
+        except Exception as fehler:  # noqa: BLE001
+            lauf.protokoll("medienfehler", ausnahme=type(fehler).__name__)
+            raise _halten(lauf, "medien", SATZ_MEDIEN) from None
+
+
+def _medium_ablegen(schritt: video_slides.Schritt, i: int, quelle: Path, ordner: Path, t: Bauteile) -> None:
+    """Legt Bild oder Clip eines Einschubs neben die Seite; ``_MediumFehlt``, wenn das nicht geht."""
+    ist_bild = schritt.vorlage == "bildszene"
+    feld, name = ("bild_name", f"bild{i}.jpg") if ist_bild else ("clip_name", f"clip-{i}.mp4")
+    try:
+        if ist_bild:
+            shutil.copyfile(quelle, ordner / name)
+        else:
+            t.clip_zuschneiden(quelle, ordner / name, schritt.dauer_s)
+    except (OSError, RenderFehler) as fehler:
+        raise _MediumFehlt(schritt.felder["datei"], type(fehler).__name__) from None
+    schritt.felder = {**schritt.felder, feld: name}
+
+
+def _wechsel_blenden(html: str, plan: list[video_slides.Schritt]) -> str:
+    """Setzt die Blenden an die Grenzen der Vollbild-Schritte; ohne solche Schritte bleibt die Seite, wie sie ist."""
+    grenzen = [nach.start_s for vor, nach in itertools.pairwise(plan)
+               if {vor.vorlage, nach.vorlage} & set(video_slides.VOLLBILD_VORLAGEN)]
+    if not grenzen:
+        return html
+    halb = video_slides.BLENDE_S
+    blenden = "".join(f'<div class="blende" style="animation:blende-wechsel {2 * halb:.3f}s linear {start - halb:.3f}s '
+                      'both"></div>\n' for start in grenzen)
+    for marke, davor in (("</style>", WECHSEL_CSS), ('<audio id="ton"', blenden)):
+        if html.count(marke) != 1:
+            raise RenderFehler("Die Seite der Szene hat nicht den erwarteten Aufbau.")
+        html = html.replace(marke, davor + marke)
+    return html
+
+
 # --- Clip ----------------------------------------------------------------------------------------------------------
 
 
@@ -257,9 +328,10 @@ def _html(szene: dict, plan: list[video_slides.Schritt], marke: dict, dauer_s: f
 
 def _clip(szene: dict, gesprochen: Gesprochen, marke: dict, ordner: Path, ziel: Path, t: Bauteile, *,
           aussehen: Skill | None = None, erklaer: dict | None = None,
-          bild_ordner: frozenset[str] | None = None) -> float:
-    """Eine gesprochene Szene als Clip ``ziel``; die Schritte von ``video_rendern.szene_rendern`` ohne Clip-Folien.
-    ``ordner`` wird vorher geleert. Gibt die gemessene Dauer zurueck."""
+          bild_ordner: frozenset[str] | None = None, medien: dict[str, Path] | None = None) -> float:
+    """Eine gesprochene Szene als Clip ``ziel``; die Schritte von ``video_rendern.szene_rendern``. ``medien`` nennt je
+    ``datei`` eines Einschubs, wo sie liegt; alle anderen Bilder kommen aus ``bild_ordner``. ``ordner`` wird vorher
+    geleert. Gibt die gemessene Dauer zurueck."""
     ziel.unlink(missing_ok=True)
     if ordner.exists():
         shutil.rmtree(ordner)
@@ -277,14 +349,19 @@ def _clip(szene: dict, gesprochen: Gesprochen, marke: dict, ordner: Path, ziel: 
         shutil.copyfile(quelle, ordner / name)
     mund_css = video_mund.keyframes(video_mund.wechsel(gesprochen.wav), gesprochen.dauer_s) if figur else ""
     for i, schritt in enumerate(plan, 1):
-        if schritt.vorlage in video_bild.VORLAGEN_MIT_BILD:
+        medium = (medien or {}).get(schritt.felder.get("datei") or "")
+        if medium is not None and schritt.vorlage in ("bildszene", "clipszene"):
+            _medium_ablegen(schritt, i, medium, ordner, t)
+        elif schritt.vorlage in video_bild.VORLAGEN_MIT_BILD:
             bild = video_bild.finden(schritt.felder.get("datei"), bild_ordner)
             if bild is None:
                 raise RenderFehler(f"Das Bild in Schritt {i} gibt es nicht.")
             name = f"bild{i}{bild.suffix.lower()}"
             shutil.copyfile(bild, ordner / name)
             schritt.felder = {**schritt.felder, "bild_name": name}
-    html = _html(szene, plan, marke, gesprochen.dauer_s, aussehen, erklaer, mund_css)
+    if plan[0].vorlage in video_slides.VOLLBILD_VORLAGEN:       # bei der Bildart clip wuerde daraus ein Titel
+        szene = szene | {"bildart": "slide"}
+    html = _wechsel_blenden(_html(szene, plan, marke, gesprochen.dauer_s, aussehen, erklaer, mund_css), plan)
     (ordner / "index.html").write_text(html, encoding="utf-8")
 
     # HyperFrames nimmt nur Seiten im Projektordner der Werkbank an, der Lauf liegt immer anderswo
@@ -366,10 +443,28 @@ def _bauen(lauf: Lauf, stand: dict, zeile: dict, t: Bauteile) -> dict:
     gesprochen = _ton(lauf, zeile, daten["stimme"], t)
     ordner = _szenenordner(zeile)
     bau = lauf.pfad(ordner, "bau")
-    dauer_s = _clip(szene, gesprochen, daten["marke"] or {}, bau, lauf.pfad(ordner, "clip.mp4"), t, aussehen=aussehen,
-                    erklaer=_rahmen(stand, zeile, daten), bild_ordner=erlaubte_ordner(daten["bild_ordner"]))
+    einschuebe = zeile["text"].get("mischung") or [] if lauf.daten.mischung else []
+    medien = fertige(lauf) if einschuebe else {}
+    while True:
+        bild = mischen(szene["bild"], einschuebe, medien)
+        if einschuebe and video_slides.bild_pruefen(bild, len(saetze(szene["sprechtext"]))):
+            lauf.protokoll("mischung_ungueltig", nr=zeile["nr"])        # lieber nur die Folien als ein Halt
+            einschuebe = []
+            continue
+        try:
+            dauer_s = _clip(szene | {"bild": bild}, gesprochen, daten["marke"] or {}, bau,
+                            lauf.pfad(ordner, "clip.mp4"), t, aussehen=aussehen, erklaer=_rahmen(stand, zeile, daten),
+                            bild_ordner=erlaubte_ordner(daten["bild_ordner"]),
+                            medien={datei: lauf.pfad(datei) for _, datei in medien.values()})
+            break
+        except _MediumFehlt as fehlt:           # ohne dieses Medium noch einmal: Dort laeuft die Folie weiter
+            medien = {motiv: medium for motiv, medium in medien.items() if medium[1] != fehlt.datei}
+            lauf.protokoll("medium_fehlt", nr=zeile["nr"], datei=fehlt.datei, ausnahme=fehlt.typ)
     shutil.rmtree(bau, ignore_errors=True)
-    return {"datei": f"{ordner}/clip.mp4", "dauer_s": dauer_s, "engine": gesprochen.engine, "stimme": daten["stimme"]}
+    clip = {"datei": f"{ordner}/clip.mp4", "dauer_s": dauer_s, "engine": gesprochen.engine, "stimme": daten["stimme"]}
+    if lauf.daten.mischung:
+        clip["bild"] = mischen(zeile["text"]["bild"], einschuebe, medien)       # ohne die Zeilen der Code-Folien
+    return clip
 
 
 def _bausatz(lauf: Lauf, nr: int, fehler: Exception) -> str:
@@ -421,6 +516,11 @@ def alle_bauen(lauf: Lauf, t: Bauteile) -> None:
             return
 
 
+def gebauter_plan(zeile: dict) -> dict:
+    """Der Bildplan, nach dem der Clip der Szene gebaut ist; ohne Mischung der ihrer Folien."""
+    return zeile["clip"].get("bild") or zeile["text"]["bild"]
+
+
 def standbilder(lauf: Lauf, nr: int, t: Bauteile) -> list[Path]:
     """Je Bildschritt ein Bild kurz vor seinem Ende, wenn alles da steht; bei mehr als drei Schritten der erste, der
     mittlere und der letzte."""
@@ -430,7 +530,7 @@ def standbilder(lauf: Lauf, nr: int, t: Bauteile) -> list[Path]:
     gesprochen = None if clip is None else _ton_lesen(lauf, zeile)
     if clip is None or gesprochen is None:
         raise LaufFehler(f"Szene {nr} ist noch nicht gebaut.")
-    plan = video_slides.zeitplan(zeile["text"]["bild"], gesprochen.saetze, gesprochen.dauer_s)
+    plan = video_slides.zeitplan(gebauter_plan(zeile), gesprochen.saetze, gesprochen.dauer_s)
     if len(plan) > STANDBILDER_MAX:
         plan = [plan[0], plan[len(plan) // 2], plan[-1]]
     bilder = []

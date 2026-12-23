@@ -38,9 +38,9 @@ from spaces.video.regie.probe.lauf import Abrufen, Starten, _budget_laden
 from spaces.video.regie.skills.ablage import ABLAGE_VAR, ablage
 from spaces.video.regie.skills.grenzen import SZENEN_MAX, SZENEN_MIN
 
-from . import bericht, trocken, vertonen, werkbuch
-from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, video_zusammenfuegen,
-                    warten, werkbank_frei)
+from . import bericht, medien, trocken, vertonen, werkbuch
+from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, medien_holen,
+                    video_zusammenfuegen, warten, werkbank_frei)
 from .bauteile import Bauteile
 from .lauf import (ARBEIT_VAR, BAUEN, BILDWEGE, CREDITS_MAX, FERTIG, GLIEDERUNG, HALT_KONZEPT, PRUEFUNG, STIMMEN,
                    ZUSAMMENFUEGEN, Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel, deckel, sperre)
@@ -74,10 +74,11 @@ Melden = Callable[[str], None]
 
 
 def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: Bauteile, *, konzept_frei: bool = False,
-           trockenlauf: bool = False, melden: Melden = lambda _: None) -> str:
+           trockenlauf: bool = False, mit_kosten: bool = False, melden: Melden = lambda _: None) -> str:
     """Bereitet den Lauf vor und tut Schritt um Schritt, bis er ``FERTIG`` ist, haelt (``HALT``) oder auf den
-    Betreiber wartet (``HALT_KONZEPT``). ``konzept_frei`` gibt ein wartendes Konzept frei. ``LaufFehler``, wenn sich der
-    Lauf nicht vorbereiten laesst. Der Aufrufer haelt die Sperre des Laufs."""
+    Betreiber wartet (``HALT_KONZEPT``). ``konzept_frei`` gibt ein wartendes Konzept frei; nur ``mit_kosten`` darf
+    Bilder und Clips bezahlen. ``LaufFehler``, wenn sich der Lauf nicht vorbereiten laesst. Der Aufrufer haelt die
+    Sperre des Laufs."""
     if lauf.stand()["halt"] is not None:
         return HALT
     if lauf.schritt() != FERTIG:
@@ -106,7 +107,9 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
             continue
         beginn = time.monotonic()
         if schritt == BAUEN:
-            alle_bauen(lauf, bauteile)
+            with contextlib.suppress(Angehalten):
+                medien_holen(lauf, bauteile, mit_kosten=mit_kosten and not trockenlauf)
+                alle_bauen(lauf, bauteile)
         elif schritt == ZUSAMMENFUEGEN:
             with contextlib.suppress(Angehalten):       # der Halt steht im Stand
                 video_zusammenfuegen(lauf, bauteile)
@@ -252,7 +255,8 @@ def _neu(args: argparse.Namespace, melden: Melden) -> int:
            "Prüfers.")
     if lauf.daten.mischung:
         melden(f"Bilder und Clips: Obergrenze {lauf.daten.credits} Credits für dieses Video. "
-               + ("Bezahlt wird nur mit --mit-kosten." if lauf.daten.credits else "Es wird nichts Bezahltes bestellt."))
+               + ("Der Lauf geht dann nur mit --mit-kosten." if lauf.daten.credits
+                  else "Es wird nichts Bezahltes bestellt."))
     if lauf.daten.stimme == "setup":
         melden(f"Mit Stimme: {SZENEN_MIN} bis {SZENEN_MAX} Szenen werden gesprochen, nachgebesserte noch einmal. Über "
                f"ElevenLabs kostet das. Die Tagesgrenze liegt bei {video_stimme.tagesgrenze()} Szenen.")
@@ -399,6 +403,11 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
             if not args.mit_kosten:
                 raise LaufFehler("Dieser Lauf spricht mit Stimme, das kann kosten. Weiter geht es nur mit "
                                  "--mit-kosten.")
+        if not args.trocken and medien.kann_kosten(lauf, t.quellen):
+            grenze = f"Bilder und Clips dürfen in diesem Lauf bis zu {lauf.daten.credits} Credits kosten"
+            if not args.mit_kosten:
+                raise LaufFehler(f"{grenze}. Weiter geht es nur mit --mit-kosten.")
+            melden(f"{grenze}, ausgegeben sind {medien.ausgegeben(lauf):g}.")
         if args.trocken:
             melden("Trockenlauf: Es antwortet kein Modell, die Texte sind Muster.")
         sitzung: SitzungStarten = _keine_sitzung if args.nur_bauen else trocken.sitzung
@@ -414,7 +423,7 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
         if konzept_frei:
             _konzept_abweichungen(lauf, melden)
         ende = fahren(lauf, sitzung, bausteine or Bausteine.echt(), t, konzept_frei=konzept_frei, trockenlauf=args.trocken,
-                      melden=melden)
+                      mit_kosten=args.mit_kosten, melden=melden)
         if ende == HALT:
             satz, *weiter = _halt_saetze(lauf, lauf.stand()["halt"])
             melden(f"Angehalten: {satz}")
@@ -499,7 +508,8 @@ def _parser() -> argparse.ArgumentParser:
         fahrt.add_argument("--hermes", help="Programm hermes, sonst das aus PATH")
         fahrt.add_argument("--python-hermes", default=sys.executable, help="Python für den Werkzeug-Server")
         fahrt.add_argument("--paket-ordner", type=Path, help="Ordner mit dem Paket mcp, falls es Hermes fehlt")
-        fahrt.add_argument("--mit-kosten", action="store_true", help="nötig für einen Lauf mit Stimme")
+        fahrt.add_argument("--mit-kosten", action="store_true",
+                           help="nötig für einen Lauf mit Stimme oder mit Credits für Bilder und Clips")
         if name == "fortsetzen":
             fahrt.add_argument("--deckel-plus", type=int, choices=range(1, PLUS_MAX + 1), metavar=f"1..{PLUS_MAX}",
                                help="so viele Aufrufe mehr für die Rolle, die den Deckel erreicht hat")

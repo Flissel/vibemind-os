@@ -22,7 +22,7 @@ from spaces.video.regie.werkzeuge.sitzung import Sitzung
 from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorgaben
 from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, befund_text, konzept_text, lauf_anlegen,
-                                                     szene_text, umgebung_leeren)
+                                                     mit_mischung, szene_text, umgebung_leeren)
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +59,8 @@ def rollen(lauf: Lauf, rolle: str, _: int) -> Sitzung:
         konzept_abgeben(lauf, konzept)
     while lauf.schritt() == "szenen":
         offen = [szene["nr"] for szene in lauf.stand()["szenen"] if szene["text"] is None]
-        szenen_abgeben(lauf, [szene_text(nr) for nr in offen[:SZENEN_JE_ABGABE]])
+        szenen_abgeben(lauf, [mit_mischung(szene_text(nr)) if lauf.daten.mischung else szene_text(nr)
+                              for nr in offen[:SZENEN_JE_ABGABE]])
     return Sitzung(1, "", None)
 
 
@@ -114,6 +115,64 @@ def test_gleiche_texte_mit_stimme_ohne_modell(stumm: Lauf, teile: BauteileAttrap
     assert f"Vertonte Fassung von Lauf {stumm.kennung}" in bericht and "(Chatterbox)" in bericht
     assert dateien(stumm) == vorher                                     # der erste Lauf bleibt, wie er war
     assert {datei: datei.read_bytes() for datei in werkbuch} == werkbuch    # derselbe Befund ist keine zweite Lehre
+
+
+@pytest.fixture
+def bebildert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe) -> Lauf:
+    """Ein fertiger stummer Lauf mit Mischung, dessen Obergrenze fast verbraucht ist: Der Rest reicht fuer nichts."""
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True, credits=5)
+    assert fahren(lauf, rollen, bausteine(), teile.bauteile(), mit_kosten=True) == FERTIG
+    teile.aufrufe.clear()
+    teile.quellen.aufrufe.clear()
+    return lauf
+
+
+def test_medien_kommen_mit_und_werden_nicht_neu_bestellt(bebildert: Lauf, teile: BauteileAttrappe,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    (bebildert.ordner / "medien" / "rest.jpg.teil").write_bytes(b"x")
+    vorher = dateien(bebildert)
+    neu = vertont(teile, bebildert)
+    capsys.readouterr()
+    medien = {name: inhalt for name, inhalt in vorher.items()
+              if name.startswith("medien/") and not name.endswith(".teil")}
+    assert len(medien) > 16 and {n: i for n, i in dateien(neu).items() if n.startswith("medien/")} == medien
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0, capsys.readouterr().out
+    assert teile.quellen.aufrufe == []
+    assert dateien(neu)["medien/bestellbuch.json"] == medien["medien/bestellbuch.json"]
+    daten = json.loads((neu.ordner / "bericht.json").read_text(encoding="utf-8"))
+    assert (daten["mischung"]["credits"], daten["mischung"]["entfallen"]) == (4, [])
+    assert dateien(bebildert) == vorher
+
+
+def test_obergrenze_gilt_ueber_beide_laeufe(bebildert: Lauf, teile: BauteileAttrappe) -> None:
+    """Ein am PC erzeugtes Bild geht verloren, und der PC ist aus: Der Rest von 1 Credit kauft keines."""
+    neu = vertont(teile, bebildert)
+    buch = json.loads((neu.ordner / "medien" / "bestellbuch.json").read_text(encoding="utf-8"))
+    lokal = next(eintrag for eintrag in buch["bestellungen"] if eintrag["weg"] == "lokal")
+    (neu.ordner / lokal["datei"]).unlink()
+    teile.quellen.lokal_an = False
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0
+    assert "bild_preis" in teile.quellen.aufrufe and "bild_bestellen" not in teile.quellen.aufrufe
+
+
+def test_kaputtes_bestellbuch_legt_nichts_an(bebildert: Lauf, teile: BauteileAttrappe,
+                                             capsys: pytest.CaptureFixture[str]) -> None:
+    (bebildert.ordner / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
+    vorher = set(bebildert.ordner.parent.iterdir())
+    assert befehl(teile, "vertonen", bebildert.kennung) == 1
+    assert "lesbar" in capsys.readouterr().out and set(bebildert.ordner.parent.iterdir()) == vorher
+
+
+def test_gescheitertes_kopieren_laesst_keinen_ordner(bebildert: Lauf, teile: BauteileAttrappe,
+                                                     monkeypatch: pytest.MonkeyPatch,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    def voll(*_: Any, **__: Any) -> None:
+        raise OSError("C:/geheim")
+
+    monkeypatch.setattr("spaces.video.regie.werkzeuge.medien.shutil.copytree", voll)
+    vorher = set(bebildert.ordner.parent.iterdir())
+    assert befehl(teile, "vertonen", bebildert.kennung) == 1
+    assert "geheim" not in capsys.readouterr().out and set(bebildert.ordner.parent.iterdir()) == vorher
 
 
 def test_schild_aendert_nur_diesen_abschnitt(stumm: Lauf, teile: BauteileAttrappe,
