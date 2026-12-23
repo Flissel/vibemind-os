@@ -207,15 +207,29 @@ MCP-Server `vibemind-werkzeuge` (Streamable HTTP, `http://127.0.0.1:8150/mcp`, o
 mcp 1.27 leitet `/mcp/` per 307 um) mit zwoelf nur lesenden Werkzeugen: `github_repos`, `github_issues`,
 `github_prs`, `github_commits`, `github_ci`, `github_datei`, `github_ueberblick`, `gitea_repos`,
 `gitea_issues`, `gitea_commits`, `gitea_datei`, `pc_suchen`; dazu `GET /health`.
+Als dreizehntes Werkzeug kommt `pc_browser` dazu (Seiten im Chrome am PC öffnen und lesen). Der Betreiber
+bestätigt am PC; er kann die genannten Seiten für 15 Minuten erlauben, dann laufen Aufrufe an diese Seiten in der
+Zeit ohne neue Rückfrage. Es steht in `WERKZEUGE_NUR_CHAT`, nicht in der Liste der zwoelf, und in keiner
+Kanal-Freigabe: nur der Chat ruft es auf.
 Quelle: `werkzeuge/`, Skill: `skills/zentrale-werkzeuge/`, Eintrag fuer `config/mcp.json`: `mcp-eintrag.json`.
 
-**Der Endpunkt ist ohne Anmeldung.** Das ist vertretbar, weil er nur Loopback bindet (Host-Netz, kein
-`ports:`, nur Prozesse auf der VM erreichen ihn) und nur liest. Wer auf der VM Code ausfuehren kann,
-kann ihn also benutzen, aber weder schreiben noch die Tokens sehen.
+**Der Endpunkt verlangt den Dienstschlüssel (`Authorization: Bearer …`), außer `GET /health`. Ohne Schlüssel nimmt
+der Dienst keine Aufrufe an (503).** Der Schlüssel steht in `werkzeuge.env` (Zeile `WERKZEUGE_ZUGANG`) und in
+Rowboats `config/mcp.json` (Eintrag `vibemind-werkzeuge`, Kopfzeile `Authorization`); eingerichtet wird er mit
+`werkzeuge-dienstschluessel.sh` (s. u. „Dienstschlüssel einrichten“). Ein falscher oder fehlender Schlüssel gibt 401.
+`GET /health` antwortet immer 200 und nennt `"zugang": "gesetzt"` oder `"zugang": "fehlt"`. Der Endpunkt bindet
+weiter nur Loopback (Host-Netz, kein `ports:`) und liest nur; wer den Schlüssel hat, kann ihn benutzen, aber weder
+schreiben noch die Tokens sehen. Bei `pc_browser` kann ein solcher Aufrufer außerdem Seiten im Chrome am PC
+anfragen; geöffnet wird nur, was der Betreiber am PC bestätigt oder für 15 Minuten erlaubt hat, und Klicken und
+Tippen ist aus: für `pc_browser` bleibt die Bestätigung am PC die Sperre. Eine 15-Minuten-Freigabe gilt für jeden
+Aufrufer, der den Schlüssel hat, nicht nur für den Chat, der sie ausgelöst hat.
+Der Schlüssel schützt nur gegen Aufrufer, die ihn nicht kennen. Rowboat darf ihn dem Agenten nicht zeigen; was dafür
+im Rowboat-Kern nötig ist, steht in der Befund-Notiz `docs/superpowers/specs/2026-12-22-werkzeug-dienst-umweg-befund.md`.
 
 - Geheimnisse nur in `werkzeuge.env` (0600, `env_file` mit `required: false`), Kopie aus dem Tresor am PC
-  per `rowboat-zugang speichern|abgleichen <gruppe>` / `rowboat-zugang pc-schluessel` (ssh-stdin in
-  `werkzeuge-zugang-eintragen.sh`; behaelt nur die juengste Sicherung `werkzeuge.env.vor-*`).
+  per `rowboat-zugang speichern|abgleichen <gruppe>` / `rowboat-zugang pc-schluessel` /
+  `rowboat-zugang pc-browser-schluessel` (ssh-stdin in `werkzeuge-zugang-eintragen.sh`; behaelt nur die juengste
+  Sicherung `werkzeuge.env.vor-*`).
 - GitHub-Token je Besitzer: fein granuliert (`github_pat_…`), 90 Tage, alle Repos des Kontos, nur
   **Read**: Metadata, Contents, Issues, Pull requests, Actions (fuer `github_ci`), Commit statuses.
   Kein Write-Recht – auch nicht Issues oder Actions; Schreiben gehoert nicht in diesen Dienst.
@@ -238,12 +252,64 @@ kann ihn also benutzen, aber weder schreiben noch die Tokens sehen.
   fehlt.
 - `pc_suchen` leitet an den PC weiter (`100.84.127.84:8149`): keine Verbindung = "PC ist aus",
   Verbindung ohne Antwort binnen 20 s = "PC antwortet nicht".
+- `pc_browser` leitet an die Browser-Brücke am PC weiter: derselbe Rechner wie `PC_SUCHE_URL`, Port 8159
+  (`PC_BROWSER_URL` setzt eine andere Adresse), Schlüssel `PC_BROWSER_KEY` in `werkzeuge.env`, Kopfzeile
+  `X-PC-Browser-Key`. Keine Verbindung binnen 3 s = "PC ist aus", keine Antwort binnen 55 s = "PC antwortet
+  nicht"; jede andere Meldung des PCs geht unverändert an den Agenten. Fristen: das Fenster am PC wartet 30 s auf
+  die Bestätigung, ein Aufruf am PC dauert samt Bestätigung höchstens 50 s, die Weiterleitung wartet 55 s. Alle
+  drei bleiben unter 60 s, denn Rowboat bricht einen Werkzeug-Aufruf nach 60 s ab; sonst bekäme der Agent den
+  Abbruch, während der PC noch arbeitet.
+  Anders als die zwoelf lesenden Werkzeuge kommt `pc_browser` nie in `readOnlyMcpTools`
+  (`tests/test_zentrale_skill.py` prüft das).
+  Der Schlüssel kommt vom PC mit `rowboat-zugang pc-browser-schluessel`: Der Befehl erzeugt ihn, legt ihn im Tresor
+  als `ROWBOAT_PC_BROWSER_KEY` ab und trägt ihn über die Gruppe `pc_browser` von `werkzeuge-zugang-eintragen.sh` in
+  `werkzeuge.env` ein. Das Skript erzeugt dabei `rowboat-werkzeuge` neu, wenn der Dienst läuft (nur mit
+  Betreiber-OK). Die Brücke am PC liest den Schlüssel beim Start aus dem Tresor; nach einem neuen Schlüssel die
+  Brücke neu starten. Ohne den Schlüssel meldet `pc_browser` „Die Browser-Brücke ist nicht eingerichtet.“
+
+Beim ersten Ausrollen mit Dienstschlüssel gilt die Reihenfolge aus „Dienstschlüssel einrichten“ (unten): den Dienst
+erst nach dem Einrichte-Skript neu bauen.
 
 ```sh
 cd ~/rowboat-headless && docker compose up -d --build rowboat-werkzeuge   # nur mit Betreiber-OK
-curl -s http://127.0.0.1:8150/health                                       # {"status":"ok"}
+curl -s http://127.0.0.1:8150/health                                       # {"status":"ok","zugang":"gesetzt"}
 docker compose logs rowboat-werkzeuge | grep Zugang                        # Ergebnis der Schreibprobe
 ```
+
+### Dienstschlüssel einrichten
+
+Reihenfolge ohne Lücke (jeder Neustart und jedes Neu-Erzeugen nur mit Ja des Betreibers):
+
+0. `bauen.ps1` überträgt nur die Dateien. Den Dienst `rowboat-werkzeuge` danach NICHT sofort neu bauen: Ohne
+   Schlüssel lehnt der neue Dienst jeden Aufruf mit 503 ab.
+1. Auf dem Rechner der Zentrale `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh`. Das Skript erzeugt den
+   Schlüssel dort (nicht am PC, nicht aus dem Tresor), trägt ihn in `werkzeuge.env` und unter `mcpServers` in
+   `~/rowboat-data/config/mcp.json` ein, gibt ihn nie aus und startet nichts neu; ein zweiter Lauf ändert nichts.
+   Der noch laufende alte Dienst stört sich an der Zeile und an der Kopfzeile nicht. Rowboat liest `mcp.json` bei
+   jedem Aufruf neu und sendet die Kopfzeile ab dem nächsten Aufruf.
+2. Das laufende Abbild für den Rückweg festhalten, dann den Dienst neu erzeugen:
+   `docker tag rowboat-werkzeuge:local rowboat-werkzeuge:vor-dienstschluessel` und danach
+   `docker compose up -d --build --no-deps rowboat-werkzeuge`. Der `docker tag`-Befehl gilt nur beim ersten Mal.
+   Bei einem späteren Neubau den Tag nicht noch einmal setzen, sonst zeigt der Rückweg auf das schon neue Abbild.
+3. Prüfen: `GET /health` nennt `"zugang": "gesetzt"`; ein Werkzeugaufruf aus dem Chat geht durch. Meldet er 401, den
+   Rowboat-Server einmal neu starten (nur dann, und nur mit Ja des Betreibers).
+
+```sh
+curl -s http://127.0.0.1:8150/health                                          # "zugang":"gesetzt"
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8150/mcp   # 401 ohne Schlüssel
+```
+
+**Rückweg:** `docker tag rowboat-werkzeuge:vor-dienstschluessel rowboat-werkzeuge:local`, dann
+`docker compose up -d --no-build --force-recreate --no-deps rowboat-werkzeuge`. Zeile und Kopfzeile bleiben stehen;
+der alte Dienst stört sich nicht daran.
+
+**Schlüssel wechseln:** `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh --neu`, danach den Dienst neu erzeugen
+(`docker compose up -d --force-recreate --no-deps rowboat-werkzeuge`). Dazwischen scheitern Aufrufe mit 401, und zwar
+gleich nach dem Skript. Scheitert das Skript, nachdem `werkzeuge.env` schon ersetzt ist, sagt es das; dann einfach
+noch einmal ohne `--neu` laufen lassen, es verwendet den Wert weiter.
+
+Zwei Läufe des Skripts gleichzeitig und Änderungen an den MCP-Servern über Rowboats Oberfläche während eines Laufs
+vermeiden (das Skript sperrt die Dateien nicht).
 
 ## Aufträge `rowboat-auftraege` (127.0.0.1:8156)
 

@@ -54,10 +54,55 @@ def test_namen_gleichlauf():
     alle = {n for ns in namen.values() for n in ns}
     assert {p.split("=", 1)[1] for p in besitzer.split(",")} <= alle
     assert "PC_SUCHE_KEY" in alle
+    assert "PC_BROWSER_KEY" in alle
     modul = _aeusseres_modul()
     if modul is None:
         pytest.skip("aeusseres Repo mit scripts/rowboat_zugang.py nicht vorhanden")
     assert namen == modul.GRUPPEN
+
+
+@braucht_bash
+def test_gruppe_pc_browser_hat_genau_einen_namen():
+    """Der Schlüssel der Browser-Brücke geht denselben Weg wie der der PC-Suche: eigene Gruppe, ein Name. Der Name
+    ist der, den der Werkzeug-Dienst liest (``server.py``), und der, unter dem die Brücke am PC ihn im Tresor sucht."""
+    assert "pc_browser" in _lauf("--gruppen").stdout.decode().split()
+    r = _lauf("--namen", "pc_browser")
+    assert r.returncode == 0 and r.stdout.decode().split() == ["PC_BROWSER_KEY"]
+    assert 'umgebung.get("PC_BROWSER_KEY")' in (HEADLESS / "werkzeuge" / "server.py").read_text(encoding="utf-8")
+    bruecke = (HEADLESS.parents[1] / "pc_browser" / "pc_browser.py").read_text(encoding="utf-8")
+    assert 'TRESOR_NAME = "PC_BROWSER_KEY"' in bruecke
+
+
+@braucht_bash
+def test_pc_browser_ersetzt_nur_seine_zeile(tmp_path):
+    """Dienstschlüssel und Schlüssel der PC-Suche bleiben stehen; der Wert erscheint in keiner Ausgabe."""
+    datei = tmp_path / "werkzeuge.env"
+    datei.write_text("PC_SUCHE_KEY=suche-alt\nWERKZEUGE_ZUGANG=" + "a" * 64 + "\nPC_BROWSER_KEY=browser-alt\n",
+                     encoding="utf-8", newline="\n")
+    r = _lauf("pc_browser", eingabe="neu-BROWSER_123\n", umgebung={"WERKZEUGE_ENV": datei.as_posix(), "DOCKER": "false"})
+    assert r.returncode == 0, r.stderr.decode()
+    assert datei.read_text(encoding="utf-8").splitlines() == ["PC_SUCHE_KEY=suche-alt", "WERKZEUGE_ZUGANG=" + "a" * 64,
+                                                              "PC_BROWSER_KEY=neu-BROWSER_123"]
+    assert b"neu-BROWSER_123" not in r.stdout + r.stderr
+    assert len(list(tmp_path.glob("werkzeuge.env.vor-pc_browser-*"))) == 1
+
+
+@braucht_bash
+def test_jede_gruppe_steht_im_kopf_und_in_der_aufrufzeile():
+    """Wer eine Gruppe ergänzt, zieht Kopfkommentar und Aufrufhinweis mit: beide nennen genau die Gruppen von
+    ``--gruppen``."""
+    gruppen = _lauf("--gruppen").stdout.decode().split()
+    text = SKRIPT.read_text(encoding="utf-8")
+    kopf = next(z for z in text.splitlines() if z.startswith("#   gruppe:"))
+    assert [g.strip() for g in kopf.split(":", 1)[1].split("|")] == gruppen
+    r = _lauf("--namen", "evil")
+    assert f"bekannte Gruppen: {' '.join(gruppen)}".encode() in r.stderr
+
+
+def test_readme_nennt_den_weg_fuer_den_schluessel_der_bruecke():
+    readme = " ".join((HEADLESS / "README.md").read_text(encoding="utf-8").split())
+    assert "`rowboat-zugang pc-browser-schluessel`" in readme
+    assert "Gruppe `pc_browser`" in readme
 
 
 @braucht_bash

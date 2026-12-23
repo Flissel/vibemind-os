@@ -17,8 +17,8 @@ JSON-Beispiele, Ordner, Pfade mit `<…>`, CSS-Stücke. Ein Wort gilt als gefund
    Szenen. Der Lauf hält nach 3 Ablehnungen (Konzept, Gliederung, Befund), 2 je Szene, 5 unlesbaren Abgaben in Folge.
 3. **Bauen:** je Szene Ton oder Stille, dann der Clip. Gebaut wird nur, wenn 3 GB Speicher frei sind und die Werkbank
    aus ist oder ihre letzte Meldung höchstens 45 s alt ist und keine Arbeit nennt. Nach 30 Minuten Warten hält der Lauf.
-4. **Prüfen:** Im ersten Befund kann der Prüfer jede Szene einmal zurückgeben. Sie wird neu geschrieben und gebaut, dann
-   folgt der zweite Befund. Was er noch bemängelt, steht als offener Punkt im Bericht; das Video entsteht trotzdem.
+4. **Prüfen:** Im ersten Befund kann der Prüfer jede Szene einmal zurückgeben. Sie wird neu geschrieben (scheitert das,
+   gilt die frühere Fassung) und gebaut. Was der zweite Befund bemängelt, steht offen im Bericht; das Video entsteht.
 5. **Zusammenfügen**, dann Eintrag ins Werkbuch der Marke (nicht im Trockenlauf) und Bericht.
 
 Alle Befehle laufen in der Wurzel des Repositorys:
@@ -75,10 +75,10 @@ und `konzept.html`, dazu `lauf.json` (Auftrag), `stand.json`, `protokoll.jsonl` 
 davon geht von selbst nach Rowboat oder in die Marketing-Datenbank, veröffentlicht wird nichts.
 
 **Was der Prüfer kann:** Er bekommt Konzept, Skill, Texte und Dauer jeder Szene, weder Ton noch Bilder; das Aussehen
-prüft der Betreiber. `--bildweg mcp` geht nur trocken, bis belegt ist, dass Bilder beim Modell ankommen.
+prüft der Betreiber. `--bildweg mcp` geht nur trocken: Bilder kamen beim Modell nachweislich nicht an (23.12.2026).
 
-**Stand 23.12.2026:** ein Trockenlauf mit echtem Bau und eine echte Bildprüfung; Hermes, Modell und Stimme liefen nie.
-Vor einem echten Lauf fehlen je Agent eine Zeile im Budget (100 am Tag) und ein Abo-Zugang, sonst beginnt nichts.
+**Stand 23.12.2026:** ein echter Lauf, stumm: 8 Szenen, 16 Aufrufe, 23 Minuten. Mit Stimme oder Marke lief noch keiner.
+Vor jedem Lauf müssen beide Abo-Zugänge laufen; jeder Agent hat seine Zeile im Budget (100 am Tag).
 
 ## Umgebung und Ablage
 

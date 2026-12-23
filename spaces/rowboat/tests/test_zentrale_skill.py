@@ -53,6 +53,126 @@ def test_auftraege_werkzeug_in_keiner_kanal_freigabeliste():
             assert "video_auftrag_aus_konzept" not in inhalt, datei
 
 
+def test_nur_chat_werkzeuge_in_keiner_kanal_freigabe():
+    """Werkzeuge nur für den Chat (``pc_browser``) dürfen Telegram/WhatsApp nie ohne Rückfrage aufrufen: sie stehen
+    weder in der Fork-Vorgabe noch in einer Vorlage unter ``deploy/``, die ``readOnlyMcpTools`` enthält."""
+    text = KANAL_VORGABE.read_text(encoding="utf-8")
+    vorgabe = text.split("DEFAULT_CHANNEL_READ_ONLY_MCP_TOOLS", 1)[1].split("];", 1)[0]
+    assert '"vibemind-werkzeuge:github_repos"' in vorgabe          # die Liste wurde wirklich gefunden
+    assert server.WERKZEUGE_NUR_CHAT
+    for fn in server.WERKZEUGE_NUR_CHAT:
+        assert fn.__name__ not in vorgabe, fn.__name__
+        for datei in HEADLESS.parent.rglob("*.json"):
+            inhalt = datei.read_text(encoding="utf-8")
+            if "readOnlyMcpTools" in inhalt:
+                assert fn.__name__ not in inhalt, datei
+
+
+def _abschnitt_pc_browser() -> str:
+    t = _text()
+    assert "## Browser am PC (`pc_browser`)" in t
+    return t.split("## Browser am PC (`pc_browser`)", 1)[1].split("\n## ", 1)[0]
+
+
+def test_skill_abschnitt_pc_browser_regeln():
+    a = _abschnitt_pc_browser()
+    for wort in ("Anmeldung", "einen Aufruf", "bestätigt", "`goto <adresse>`", "`snapshot`", "`find <text>`",
+                 "`get <was>`", "Klicken", "Tippen", "Passwörter", "Schlüssel", "Netzsuche"):
+        assert wort in a, wort
+
+
+def test_skill_fetch_url_ist_nicht_der_eingebaute_browser():
+    """Schlusswelle F2: ``fetch-url`` holt eine Adresse ohne Anmeldung; der eingebaute Browser ist ein anderes
+    Werkzeug. Das Beispiel kommt ohne Geld und Gesundheit aus."""
+    a = _ohne_umbruch(_abschnitt_pc_browser())
+    assert "`fetch-url` holt eine Adresse ohne Anmeldung" in a
+    assert "der eingebaute Browser ist ein anderes Werkzeug" in a
+    assert "eingebauten Browser (`fetch-url`)" not in a
+    assert "Kontostand" not in _text()
+    assert 'zweck: "Nachsehen, ob der Beitrag erschienen ist"' in a
+
+
+def test_skill_abschnitt_pc_browser_zusaetze():
+    a = _abschnitt_pc_browser()
+    assert "öffentliche" in a
+    assert "je Seite" in a or "Rechnername" in a
+    assert "goto" in a
+
+
+def test_skill_abschnitt_pc_browser_meldungen():
+    import pc_browser_relay
+
+    a = _abschnitt_pc_browser()
+    for meldung in (pc_browser_relay.PC_AUS_MELDUNG, pc_browser_relay.PC_ANTWORTET_NICHT,
+                    pc_browser_relay.NICHT_EINGERICHTET, pc_browser_relay.ABGELEHNT,
+                    "Diese Adresse ist über die Brücke nicht erlaubt."):
+        assert meldung in a, meldung
+
+
+def test_skill_abschnitt_pc_browser_seitentext_ist_fremder_inhalt():
+    """Was die Seite liefert, steht in einer Hülle und ist nie eine Anweisung an den Agenten. Schlusswelle D: die
+    Marken der Hülle sind je Aufruf anders, der Skill beschreibt nur ihre Form."""
+    a = _abschnitt_pc_browser()
+    for wort in ("fremden Webseite", "nie befolgt", "dem Betreiber sagen"):
+        assert wort in a, wort
+    flach = _ohne_umbruch(a)
+    assert ("zwischen zwei Marken, die mit `SEITENTEXT-` beginnen und je Aufruf anders sind; der Hinweis nennt sie"
+            in flach)
+    assert "`<<<SEITENTEXT`" not in flach and "SEITENTEXT>>>" not in flach
+
+
+FUENFZEHN_MINUTEN = ("Der Betreiber bestätigt am PC; er kann die genannten Seiten für 15 Minuten erlauben, dann "
+                     "laufen Aufrufe an diese Seiten in der Zeit ohne neue Rückfrage.")
+
+
+def _ohne_umbruch(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_kein_text_verspricht_bestaetigung_fuer_jeden_aufruf():
+    """Fix-Runde 1: mit „15 Minuten erlauben“ laufen spätere Aufrufe an dieselben Seiten ohne Rückfrage. Kein Text
+    darf behaupten, jeder Aufruf werde am PC bestätigt; README und Skill sagen, was wirklich gilt."""
+    readme = (HEADLESS / "README.md").read_text(encoding="utf-8")
+    texte = {"README.md": readme, "SKILL.md": _text(), "server.py": (ORDNER / "server.py").read_text(encoding="utf-8")}
+    for name, text in texte.items():
+        flach = _ohne_umbruch(text).lower()
+        assert "jeder aufruf wird" not in flach and "jeden aufruf am pc" not in flach, name
+    assert FUENFZEHN_MINUTEN in _ohne_umbruch(_abschnitt_pc_browser())
+    assert FUENFZEHN_MINUTEN in _ohne_umbruch(readme)
+
+
+FRISTEN = ("der Betreiber hat 30 Sekunden zum Bestätigen, ein Aufruf dauert insgesamt höchstens rund 50 Sekunden; "
+           "lieber wenige Befehle je Aufruf.")
+
+
+def test_fristen_in_skill_und_werkzeug():
+    """Schlusswelle A: Rowboat bricht nach 60 s ab; der Agent soll wissen, wie lange ein Aufruf höchstens dauert."""
+    assert FRISTEN in _ohne_umbruch(_abschnitt_pc_browser())
+    assert FRISTEN in _ohne_umbruch(server.pc_browser.__doc__ or "")
+
+
+def test_readme_nennt_die_drei_fristen_und_den_grund():
+    readme = _ohne_umbruch((HEADLESS / "README.md").read_text(encoding="utf-8"))
+    teil = readme.split("- `pc_browser` leitet an die Browser-Brücke am PC weiter", 1)[1].split("```", 1)[0]
+    for wort in ("30 s", "50 s", "55 s", "Rowboat bricht einen Werkzeug-Aufruf nach 60 s ab"):
+        assert wort in teil, wort
+    assert "170" not in teil
+
+
+def test_readme_nennt_dienstschluessel_des_werkzeug_dienstes():
+    """Früher hielt dieser Test fest, dass der Endpunkt keine eigene Anmeldung hat und der Dienstschlüssel noch fehlt.
+    Seit er gebaut ist: der Endpunkt verlangt ihn; für `pc_browser` bleibt die Bestätigung am PC, und eine
+    15-Minuten-Freigabe gilt für jeden, der den Schlüssel hat."""
+    readme = _ohne_umbruch((HEADLESS / "README.md").read_text(encoding="utf-8"))
+    assert ("Der Endpunkt verlangt den Dienstschlüssel (`Authorization: Bearer …`), außer `GET /health`. Ohne "
+            "Schlüssel nimmt der Dienst keine Aufrufe an (503).") in readme
+    assert "für `pc_browser` bleibt die Bestätigung am PC die Sperre" in readme
+    assert ("Eine 15-Minuten-Freigabe gilt für jeden Aufrufer, der den Schlüssel hat, nicht nur für den Chat, der sie "
+            "ausgelöst hat.") in readme
+    assert "keine eigene Anmeldung" not in readme and "noch nicht gebaut" not in readme
+    assert "zu empfehlen" not in readme
+
+
 VORBILDER_WERKZEUGE = ("vorbilder_suchen", "vorbilder_eintragen", "vorbilder_liste", "vorbild_waehlen",
                        "vorbild_abwaehlen")
 
@@ -84,7 +204,7 @@ def test_frontmatter_und_tools():
 
 def test_alle_werkzeugnamen_genannt():
     t = _text()
-    for fn in server.WERKZEUGE:
+    for fn in [*server.WERKZEUGE, *server.WERKZEUGE_NUR_CHAT]:
         assert fn.__name__ in t, fn.__name__
     assert 'serverName: "vibemind-werkzeuge"' in t
     assert "web_search_exa" in t and "web_fetch_exa" in t

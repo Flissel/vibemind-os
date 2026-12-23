@@ -212,6 +212,32 @@ def test_erfundene_zahl_im_konzept(lauf: Lauf, feld: str, ort: str) -> None:
     assert lauf.stand()["konzept"] is None
 
 
+@pytest.mark.parametrize(("name", "teil"), [("Zwei Agenten schreiben, eins baut", "höchstens 28"),
+                                            ("Stufe 1: Messen", "beginnt mit einer Nummer"),
+                                            ("12. Prüfen", "beginnt mit einer Nummer")])
+def test_stufenname_der_auf_der_folie_stoert(lauf: Lauf, name: str, teil: str) -> None:
+    """Im ersten echten Video lag das Schild ueber der Kopfzeile, und „Stufe 3“ stand neben „Stufe 4/6“."""
+    konzept, gliederung = konzept_text(), gliederung_text()
+    konzept["stufen"][0]["name"] = gliederung["stufen"][0]["name"] = name
+    assert any(teil in satz for satz in saetze(konzept_abgeben, lauf, konzept))
+    assert "28 Zeichen" in auftrag_lesen(lauf)["regeln"]["stufen"]
+    assert any(teil in satz for satz in saetze(gliederung_abgeben, ohne_ableitung(lauf), gliederung))
+
+
+def test_belegte_zahl_im_stufennamen(lauf: Lauf) -> None:
+    konzept = konzept_text()
+    konzept["stufen"][0]["name"] = "12 Schichten"       # eine Zahl aus dem Material, keine Nummer
+    konzept_abgeben(lauf, konzept)
+    assert lauf.stand()["konzept"]["stufen"][0]["name"] == "12 Schichten"
+
+
+def test_stufennamen_des_betreibers_bleiben(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    stufen = konzept_text()["stufen"]
+    stufen[0]["name"] = "Stufe 1: ein langer Name, wie er ihn will"
+    lauf = betreiber_lauf(tmp_path, monkeypatch, stufen=stufen)
+    assert gliederung_ableiten(lauf) and lauf.stand()["gliederung"]["stufen"][0]["name"] == stufen[0]["name"]
+
+
 def test_belegte_zahl_im_konzept(lauf: Lauf) -> None:
     konzept = konzept_text()
     konzept["stufen"][0]["szenen"][2]["notiz"] = "Die 12 Schichten zeigen"      # steht in Marke.md
