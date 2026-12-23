@@ -76,6 +76,8 @@ SATZ_MOTIVE_BESTELLEN = ("Die Werkbank konnte die Bilder für dieses Reel nicht 
 SATZ_BILD_NEU_GESCHEITERT = "Das neue Bild für Abschnitt {abschnitt} ist nicht gelungen. Das bisherige bleibt."
 SATZ_KURZFORM_ABGELEHNT = "Die Werkbank nahm das Reel nicht an: {grund}"     # 422 der Route kurzform: aufgegeben
 SATZ_KURZFORM_DATENBANK = "Die Datenbank nimmt das Reel gerade nicht an. Die Werkbank versucht es weiter."   # 5xx
+# 5xx beim Schreiben der Bildauftraege (anlegen, erledigt, abschliessen, einsetzen): einmal je Auftrag
+SATZ_MOTIVE_DATENBANK = "Die Datenbank nimmt die Bilder gerade nicht an. Die Werkbank versucht es weiter."
 
 
 class BudgetErschoepft(Exception):
@@ -330,7 +332,7 @@ def _gedaechtnis(api) -> dict:
              "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
              "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None,
              "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
-             "motive_abgewiesen": set(), "kurzform_datenbank": set()}
+             "motive_abgewiesen": set(), "kurzform_datenbank": set(), "motive_datenbank": set()}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -621,6 +623,15 @@ def _ganzzahl(x) -> bool:
     return isinstance(x, int) and not isinstance(x, bool)
 
 
+def _motive_datenbank(c: _Lauf, aid: str, e: Exception) -> None:
+    """Ein 5xx beim Schreiben der Bildauftraege (anlegen, erledigt, abschliessen, einsetzen): voruebergehend, der
+    naechste Durchlauf versucht es; einmal je Auftrag sichtbar (wie kurzform_datenbank). Sonst nichts."""
+    if (isinstance(e, ApiFehler) and isinstance(e.code, int) and e.code >= 500
+            and aid not in c.gedaechtnis["motive_datenbank"]):
+        c.hinweis(aid, "kurzform_motive_datenbank", SATZ_MOTIVE_DATENBANK)
+        c.gedaechtnis["motive_datenbank"].add(aid)
+
+
 def _motiv_zeilen(stand) -> list[dict]:
     """Die Zeilen aus dem Stand von `api.motive`; ein Stand ohne Liste ist ein Fehler der API (ValueError, dann
     versucht es der naechste Durchlauf)."""
@@ -700,6 +711,7 @@ def _motive_entscheiden(c: _Lauf, werk: dict, liste: list[dict]) -> list[str] | 
             wunsch = str(werk.get("gliederung_wunsch") or "").strip()
             c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, grund, wunsch), _gliederung_schluessel(werk))
             return "fehler"
+        _motive_datenbank(c, aid, e)      # 5xx: an _schritt, der naechste Durchlauf bestellt wieder
         raise
     stand = c.api.motive(aid)
     zeilen = _motiv_zeilen(stand)
@@ -713,6 +725,7 @@ def _motive_entscheiden(c: _Lauf, werk: dict, liste: list[dict]) -> list[str] | 
             # 4xx aendert sich durch Wiederholen nicht: die Frist ist um, also mit dem bauen, was da ist (offene
             # Bilder fehlen im Reel und bleiben ungesehen). 5xx und Netz gehen an _schritt (naechster Durchlauf).
             if not _endgueltig(e):
+                _motive_datenbank(c, aid, e)
                 raise
             LOG.warning("Bildauftraege beenden abgelehnt: API %s", e.code)
         if stand.get("vergeben") is not True:
@@ -739,6 +752,7 @@ def _motive_gesehen(c: _Lauf, aid: str, ids: list[str], fassung_von: dict | None
         LOG.warning("Bildauftraege als gesehen melden scheiterte: %s", type(e).__name__)
         if not _endgueltig(e):
             c.gedaechtnis["meldungen_offen"][("motive_erledigt", aid)] = melden
+            _motive_datenbank(c, aid, e)
         else:
             c.gedaechtnis["motive_abgewiesen"].update((aid, i, (fassung_von or {}).get(i, 1)) for i in ids)
 
@@ -822,7 +836,8 @@ def _motive(c: _Lauf, werk: dict) -> str | None:
       motiv_einsetzen mit dem neuen Bild der Szene. true -> "motiv" (der Rest dieses Werks ruht bis zum naechsten
       Durchlauf, sein Stand ist veraltet); false, Holen oder Einsetzen mit 5xx/Netz -> spaeter wieder; Einsetzen
       mit 4xx -> wie oben endgueltig.
-    - offen oder in_arbeit: warten, ohne Versuch und ohne zu schlafen.
+    - offen oder in_arbeit: warten, ohne Versuch und ohne zu schlafen. Ist ein neu bestelltes Bild (Fassung ab 2)
+      offen, einmal je Durchlauf abschliessen (_neu_bestellt_abschliessen: die Datenbank entscheidet die Frist).
 
     Solange etwas wartet oder der Stand nicht lesbar ist, bleibt der Auftrag in `c.motive_offen`: _fertig gibt ihn
     nicht weiter (fuegt nicht zusammen). Rueckgabe "motiv" oder None; ein Fehler beim Lesen geht an _schritt."""
@@ -832,6 +847,8 @@ def _motive(c: _Lauf, werk: dict) -> str | None:
     c.motive_offen.add(aid)                 # fail-closed: erst ein gelesener, erledigter Stand gibt das Werk frei
     zeilen = _motiv_zeilen(c.api.motive(aid))
     wartet = any(z.get("stand") in _MOTIV_OFFEN for z in zeilen)
+    if any(z.get("stand") == "offen" and _ganzzahl(z.get("fassung")) and z["fassung"] >= 2 for z in zeilen):
+        _neu_bestellt_abschliessen(c, aid)
     abgewiesen = c.gedaechtnis["motive_abgewiesen"]     # gemeldet, aber endgueltig abgelehnt: gilt als gesehen
     neu = [z for z in zeilen if z.get("erledigt") is not True and isinstance(z.get("id"), str) and z["id"]
            and (aid, z["id"], z.get("fassung")) not in abgewiesen]
@@ -888,6 +905,19 @@ def _motive(c: _Lauf, werk: dict) -> str | None:
     return "motiv" if gesetzt else None
 
 
+def _neu_bestellt_abschliessen(c: _Lauf, aid: str) -> None:
+    """Ein neu bestelltes Bild (Fassung ab 2) ist offen: die Datenbank beendet es, wenn seine Frist um ist
+    (video_motive_abschliessen, 14 Minuten ab "Bild neu"; der Arbeiter rechnet keine Zeit und schlaeft nicht). Einmal
+    je Durchlauf und Auftrag, die Zahl wird nicht gebraucht und der Stand nicht neu gelesen: der naechste Durchlauf
+    sieht es als gescheitert (Hinweis, gesehen, das alte Bild bleibt). Ein Fehler kostet den Durchlauf nicht; der
+    naechste fragt wieder (5xx: einmal je Auftrag der Hinweis). Wirft nie."""
+    try:
+        c.api.motive_abschliessen(aid)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Neu bestelltes Bild beenden scheiterte: %s", type(e).__name__)
+        _motive_datenbank(c, aid, e)
+
+
 def _motiv_einsetzen(c: _Lauf, aid: str, sid: str, szene: dict, zeilen: list[dict],
                      neues: werkbank_kurzform.Kurzform) -> bool | list[str]:
     """Das neue Bild der Szene (aus dem neu gebauten Reel) einsetzen. True = eingesetzt; False = spaeter wieder
@@ -904,6 +934,7 @@ def _motiv_einsetzen(c: _Lauf, aid: str, sid: str, szene: dict, zeilen: list[dic
     except Exception as e:  # noqa: BLE001 - ein Bild, das nicht kommt, haelt die anderen Szenen nicht auf
         LOG.warning("Bild einsetzen scheiterte: %s", type(e).__name__)
         if not _endgueltig(e):
+            _motive_datenbank(c, aid, e)
             return False
     for z in zeilen:
         _bild_kommt_nie(c, aid, z)

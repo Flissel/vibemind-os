@@ -657,3 +657,94 @@ def test_kurzform_datenbank_nur_ohne_szenen(c, a):
     assert _hinweis_zeile(satz) in _seite(c)
     a.werk["szenen"] = [{"nr": 1, "stand": "geplant", "kurz": "Eins"}]
     assert huelle.e(satz) not in _seite(c)
+
+
+# --- Schlusswelle Plan C: keine Weitergabe, solange ein Bild aussteht; Datenbank-Hinweis der Bildauftraege -------
+# Dieselbe Regel wie die API (claw.werkbank_grenzen.bild_kommt): offen, in Arbeit, oder fertig und nicht eingesetzt.
+
+from spaces.marketing.claw.werkbank_grenzen import SATZ_BILD_KOMMT  # noqa: E402
+
+
+def _fertiges_reel(a, **motiv):
+    _reel_mit_motiv(a, **motiv)
+    a.werk.update({"alle_fertig": True, "video_fassung": 2})
+    a.werk["szenen"][2].pop("fehler", None)
+
+
+@pytest.mark.parametrize("motiv", [{"stand": "offen", "erledigt": False}, {"stand": "in_arbeit", "erledigt": False},
+                                   {"stand": "fertig", "erledigt": False}, {"stand": "fertig", "erledigt": None}],
+                         ids=["offen", "in_arbeit", "fertig_ungesehen", "fertig_ohne_wert"])
+def test_reel_bild_kommt_keine_weitergabe_und_der_satz(c, a, motiv):
+    _fertiges_reel(a, fassung=2, **motiv)
+    t = _seite(c)
+    assert 'form="wb-an-sales"' not in t and 'id="wb-an-sales"' not in t and "Fertig, an Sales" not in t
+    assert _hinweis_zeile(SATZ_BILD_KOMMT) in t and t.count(SATZ_BILD_KOMMT) == 1
+    assert werkbank_pruefen.TEXTE["de"]["bild_kommt"] == SATZ_BILD_KOMMT
+    t = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert werkbank_pruefen.TEXTE["en"]["bild_kommt"] in t and SATZ_BILD_KOMMT not in t
+
+
+@pytest.mark.parametrize("motiv", [{}, {"stand": "gescheitert", "erledigt": True},
+                                   {"stand": "gescheitert", "erledigt": False}],
+                         ids=["fertig_eingesetzt", "gescheitert_gesehen", "gescheitert_ungesehen"])
+def test_reel_ohne_wartendes_bild_gibt_weiter(c, a, motiv):
+    _fertiges_reel(a, **motiv)
+    t = _seite(c)
+    assert 'form="wb-an-sales"' in t and 'id="wb-an-sales"' in t and SATZ_BILD_KOMMT not in t
+
+
+def test_reel_bild_kommt_satz_nur_solange_offen(c, a):
+    """Gesendet oder beendet: kein Satz (nur lesen); waehrend der ersten Gliederung (geplant) auch nicht, dort ist
+    noch kein Video zum Weitergeben."""
+    _fertiges_reel(a, stand="offen", erledigt=False)
+    a.gesendet = True
+    assert SATZ_BILD_KOMMT not in _seite(c)
+    a.gesendet = False
+    for stand in ("fertig", "abgebrochen"):
+        a.stand = stand
+        assert SATZ_BILD_KOMMT not in _seite(c), stand
+    a.stand = "werkbank"
+    a.werk["gliederung_stand"] = "geplant"
+    t = _seite(c)
+    assert SATZ_BILD_KOMMT not in t and 'id="wb-an-sales"' not in t
+
+
+def test_fertig_erlaubt_beim_reel_mit_wartendem_bild():
+    werk = {"alle_fertig": True, "video_fassung": 3}
+    d = {"stand": "werkbank", "reel": True, "motive": {"motive": [{"abschnitt": 1, "bild": 0, "stand": "offen"}]}}
+    assert werkbank_pruefen.fertig_erlaubt(d, werk, False) is None
+    d["motive"]["motive"][0].update(stand="fertig", erledigt=True)
+    assert werkbank_pruefen.fertig_erlaubt(d, werk, False) == 3
+    # lange Form: ein Stand der Bildauftraege zaehlt nicht (es gibt keinen)
+    lang = {"stand": "werkbank", "motive": {"motive": [{"abschnitt": 1, "bild": 0, "stand": "offen"}]}}
+    assert werkbank_pruefen.fertig_erlaubt(lang, werk, False) == 3
+
+
+MOTIVE_DB = "Die Datenbank nimmt die Bilder <gerade> nicht an. Die Werkbank versucht es weiter."
+
+
+def test_motive_datenbank_hinweis_nur_solange_ein_motiv_nicht_erledigt_ist(c, a):
+    a.reel = True
+    a.zaehler = {"hinweise": [{"key": "kurzform_motive_datenbank", "satz": MOTIVE_DB}]}
+    assert _hinweis_zeile(MOTIVE_DB) in _seite(c)                           # ohne Stand: wie gespeichert
+    for motiv in ({"stand": "offen", "erledigt": False}, {"stand": "fertig", "erledigt": False},
+                  {"stand": "gescheitert", "erledigt": False}):
+        _reel_mit_motiv(a, **motiv)
+        assert _hinweis_zeile(MOTIVE_DB) in _seite(c), motiv
+    for motiv in ({}, {"stand": "gescheitert", "erledigt": True}):         # alle erledigt: vorbei
+        _reel_mit_motiv(a, **motiv)
+        assert huelle.e(MOTIVE_DB) not in _seite(c), motiv
+    a.gesendet = True
+    _reel_mit_motiv(a, stand="offen", erledigt=False)
+    assert huelle.e(MOTIVE_DB) not in _seite(c)
+
+
+def test_lange_form_ohne_bild_kommt(c, a, feste_uhr):
+    """Lange Form mit fertigem Video: Fertig, an Sales wie bisher, kein Satz; ein (unmoeglicher) Stand der
+    Bildauftraege aendert daran nichts."""
+    a.werk.update({"alle_fertig": True, "video_fassung": 2})
+    a.werk["szenen"][2].pop("fehler")
+    vorher = _seite(c)
+    assert 'id="wb-an-sales"' in vorher and SATZ_BILD_KOMMT not in vorher
+    a.motive = _motiv(stand="offen", erledigt=False)
+    assert _seite(c) == vorher

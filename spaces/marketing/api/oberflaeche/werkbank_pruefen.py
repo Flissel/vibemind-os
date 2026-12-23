@@ -30,7 +30,7 @@ from spaces.marketing.api.oberflaeche import daten, huelle, medien, werkbank
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 from spaces.marketing.api.oberflaeche.werkbank import MIT_CLIP, SEITE, WUNSCH_MAX, _CLIP, _ganz, _kurz, _liste
 from spaces.marketing.claw import ton_dienst
-from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
+from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ, SATZ_BILD_KOMMT, bild_kommt
 
 SKRIPT = f"{SEITE}/pruefen.js"
 SKRIPT_DATEI = Path(__file__).resolve().parent / "werkbank_pruefen.js"
@@ -158,6 +158,7 @@ TEXTE = {
         "vg_avatar": "Figur spricht", "vg_bild": "Bild {datei}", "vg_motiv": "Motiv: {motiv}",
         "vg_clip": "Clip {datei}", "vg_folie": "Folie {art}", "vg_schlagwort": "Schlagwort: {text}",
         "reel_satz": REEL_SATZ,
+        "bild_kommt": SATZ_BILD_KOMMT,         # derselbe Satz wie die API (pult_an_sales, 409)
         # Bild neu (120): Stand je Bild aus einem Motiv und der eine Knopf, den ein Reel hat
         "motiv_neu": "Bild neu",
         "motiv_neu_satz": "Erzeugt dieses Bild neu, auf diesem Rechner. Danach wird die Szene ohne neues Sprechen neu "
@@ -264,6 +265,7 @@ TEXTE = {
         "vg_avatar": "Presenter speaks", "vg_bild": "Image {datei}", "vg_motiv": "Motif: {motiv}",
         "vg_clip": "Clip {datei}", "vg_folie": "Slide {art}", "vg_schlagwort": "Keyword: {text}",
         "reel_satz": "You change a reel in its concept and hand it to the workbench again.",
+        "bild_kommt": "An image is still being generated again. Once it is in place, you can hand the video on.",
         "motiv_neu": "New image",
         "motiv_neu_satz": "Generates this image again, on this computer. The scene is then rebuilt without speaking "
                           "again.",
@@ -409,6 +411,14 @@ def motive_karte(d: dict) -> dict[tuple[int, int], dict]:
         if None not in paar:
             karte.setdefault(paar, m)
     return karte
+
+
+def reel_bild_kommt(d: dict) -> bool:
+    """Steht beim Reel ein Bild aus (bild_kommt, dieselbe Regel wie pult_an_sales)? Gelesen aus der ganzen Liste im
+    Stand, nicht aus motive_karte. Lange Form, ohne Feld oder bei kaputtem Feld: nein (die API entscheidet dann)."""
+    if not isinstance(d, dict) or d.get("reel") is not True or not isinstance(d.get("motive"), dict):
+        return False
+    return bild_kommt(_liste(d["motive"].get("motive")))
 
 
 def _mit_motiv(b: dict) -> bool:
@@ -984,10 +994,11 @@ def gliederung_abschnitt(k: Kontext, werk: dict) -> str:
 
 def fertig_erlaubt(d: dict, werk: dict, gesendet: bool) -> int | None:
     """Fertig, an Sales: nur mit aktuellem Rohvideo (alle Szenen fertig, nicht veraltet, Fassung > 0), solange der
-    Auftrag in der Werkbank steht und nicht gesendet ist. -> die Fassung des Rohvideos, sonst None."""
+    Auftrag in der Werkbank steht und nicht gesendet ist; beim Reel nicht, solange ein Bild aussteht
+    (reel_bild_kommt). -> die Fassung des Rohvideos, sonst None."""
     fassung = _ganz(werk.get("video_fassung"))
     if (gesendet or d.get("stand") != AN_SALES_STAND or werk.get("alle_fertig") is not True
-            or werk.get("video_veraltet") is True or fassung is None or fassung <= 0):
+            or werk.get("video_veraltet") is True or fassung is None or fassung <= 0 or reel_bild_kommt(d)):
         return None
     return fassung
 
@@ -1136,6 +1147,7 @@ _MOTIV_HINWEIS = re.compile(r"motiv_(?:neu|fehlt)_([0-9a-f]{8})_f([0-9]{1,9})")
 KURZFORM_HINWEIS = "kurzform_"
 BILDER_FEHLEN_HINWEIS = "kurzform_bilder_fehlen"
 DATENBANK_HINWEIS = "kurzform_datenbank"
+MOTIVE_DATENBANK_HINWEIS = "kurzform_motive_datenbank"
 
 
 def _motiv_hinweis_gilt(karte: dict[tuple[int, int], dict], id8: str, fassung: int) -> bool:
@@ -1154,7 +1166,8 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
 
     - kurzform_* (Bestellen, Bilderzeugung, Laenge) wie gespeichert; kurzform_bilder_fehlen nur, solange im Stand der
       Bildauftraege (motive_karte) ein Bild nicht fertig ist; kurzform_datenbank nur, solange das Werk keine Szenen
-      hat (danach hat die Datenbank das Reel angenommen). Ohne Stand der Bildauftraege wie gespeichert.
+      hat (danach hat die Datenbank das Reel angenommen); kurzform_motive_datenbank nur, solange im Stand ein Motiv
+      nicht erledigt ist. Ohne Stand der Bildauftraege wie gespeichert.
     - motiv_neu_<8 hex>_f<n> (Bild neu nicht gelungen) und motiv_fehlt_<8 hex>_f<n> (Bild kommt nie): solange das
       Motiv im Stand noch auf Fassung n steht (_motiv_hinweis_gilt).
     - stimme_nur_lokal_<JJJJ_MM_TT>: nur am selben Tag.
@@ -1165,6 +1178,7 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
     heute, saetze = _heute(), []
     karte = motive_karte(d)
     fehlen_gilt = not karte or any(m.get("stand") != "fertig" for m in karte.values())
+    motive_db_gilt = not karte or any(m.get("erledigt") is not True for m in karte.values())
     for h in _liste(zaehler.get("hinweise")):
         if not isinstance(h, dict):
             continue
@@ -1176,6 +1190,8 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
             gilt = fehlen_gilt
         elif key == DATENBANK_HINWEIS:
             gilt = not _szenen(werk)
+        elif key == MOTIVE_DATENBANK_HINWEIS:
+            gilt = motive_db_gilt
         elif key.startswith(KURZFORM_HINWEIS):
             gilt = True
         elif motiv:
@@ -1257,6 +1273,10 @@ def _hinweise(k: Kontext, d: dict, werk: dict, gesendet: bool, meldung_m: str) -
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "stimme_fehlt", name=name))}</p>')
     for satz in gespeicherte_hinweise(d):                # Reel-Weg und nur lokal: der Satz des Arbeiters
         teile.append(f'<p class="hinweis">{e(satz)}</p>')
+    # Bild neu (120): solange ein Bild aussteht, geht das Reel nicht an Sales (fertig_erlaubt, pult_an_sales). Nur
+    # solange das Video offen ist und die Gliederung steht; waehrend der ersten Gliederung gibt es kein Video.
+    if (d.get("stand") not in BEENDET and werk.get("gliederung_stand") != "geplant" and reel_bild_kommt(d)):
+        teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "bild_kommt"))}</p>')
     gemischt = stimmen_gemischt(werk)
     if gemischt >= 2:
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "stimmen_gemischt", n=gemischt))}</p>')

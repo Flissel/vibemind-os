@@ -101,13 +101,21 @@ class MotivKurzApi(KurzApi):
                 z["erledigt"], n = True, n + 1
         return n
 
+    # wie video_motive_abschliessen (120): vor der Gliederung (Werk geplant, oder kein Werk in der Attrappe) alle
+    # offenen und vergebenen; danach nur ein neu bestelltes Bild (Fassung ab 2), das offen ist und dessen Frist die
+    # Datenbank als um ansieht - hier der Schalter `neu_abgelaufen` (die Datenbank rechnet die 14 Minuten)
+    neu_abgelaufen = False
+
     def motive_abschliessen(self, aid):
         self._("motive_abschliessen", aid=aid)
         self._pruefen("motive_abschliessen")
+        geplant = all(w.get("gliederung_stand") == "geplant" for w in self.werke if w.get("auftrag") == aid)
         n = 0
         for z in self.stand["motive"]:
-            if z["stand"] in ("offen", "in_arbeit"):
+            if geplant and z["stand"] in ("offen", "in_arbeit"):
                 z["stand"], z["fehler"], n = "gescheitert", "Die Zeit für die Bilder ist abgelaufen.", n + 1
+            elif self.neu_abgelaufen and z["stand"] == "offen" and z["fassung"] >= 2:
+                z["stand"], z["fehler"], n = "gescheitert", "Die Zeit für das Bild ist abgelaufen.", n + 1
         return n
 
 
@@ -336,12 +344,16 @@ def test_voruebergehender_fehler_wird_im_naechsten_durchlauf_wiederholt(ohne_sch
                        motive=stand_m(zeile_m(1, 0, "offen"), zeile_m(2, 1, "fertig"), frist=True))
     api.motiv_fehler[weg] = ApiFehler(503, "kurz weg")
     assert lauf(api, F) == "fehler"
-    assert api.rufe("gliederung_aufgegeben") == [] and api.rufe("kurzform") == [] and api.rufe("hinweis") == []
+    # Schlusswelle Plan C: ein 5xx beim Schreiben (anlegen, abschliessen) meldet einmal je Auftrag den Hinweis
+    # kurzform_motive_datenbank; das Lesen (motive) nicht
+    db = ["kurzform_motive_datenbank"] if weg != "motive" else []
+    assert api.rufe("gliederung_aufgegeben") == [] and api.rufe("kurzform") == []
+    assert [h["key"] for h in api.rufe("hinweis")] == db
     assert lauf(api, F) == "gliederung"
     # der gescheiterte Ruf ist mit aufgezeichnet; beendet wurde erst im zweiten Durchlauf
     assert api.zaehlt("motive_abschliessen") == (2 if weg == "motive_abschliessen" else 1)
     assert api.zaehlt("aufruf") == 0
-    assert [h["key"] for h in api.rufe("hinweis")] == ["kurzform_bilderzeugung", "kurzform_bilder_fehlen"]
+    assert [h["key"] for h in api.rufe("hinweis")] == db + ["kurzform_bilderzeugung", "kurzform_bilder_fehlen"]
 
 
 def test_anlegen_409_wartet_und_meldet_einmal(ohne_schlaf):
@@ -838,7 +850,9 @@ def test_bild_schon_in_der_szene_wird_nur_als_gesehen_gemeldet(bild_neu, zusamme
 
 @pytest.mark.parametrize("stand", ["offen", "in_arbeit"])
 def test_offenes_motiv_haelt_die_weitergabe_an(bild_neu, zusammen, stand):
-    # Frist "abgelaufen" (nach "Bild neu" immer): sie wird nicht gelesen, nichts wird beendet
+    # Frist "abgelaufen" (nach "Bild neu" immer): sie wird nicht gelesen. Schlusswelle Plan C: ein offenes neu
+    # bestelltes Bild fragt je Durchlauf einmal abschliessen (die Datenbank entscheidet die 14 Minuten; hier noch
+    # nicht um, also bleibt es offen); ein vergebenes nicht (dort gilt die Leihe)
     F = bild_neu
     bilder_der_gliederung()
     api = BildNeuApi([fertiges_reel(video_fassung=0)],
@@ -846,10 +860,11 @@ def test_offenes_motiv_haelt_die_weitergabe_an(bild_neu, zusammen, stand):
                                     frist=True, vergeben=True))
     assert lauf(api, F) == "wartet"
     assert zusammen == [] and api.zaehlt("szene_nehmen") == 1    # andere Szenen duerften weiter erzeugt werden
-    for name in ("motive_abschliessen", "motiv_holen", "motiv_einsetzen", "motive_erledigt", "hinweis"):
+    for name in ("motiv_holen", "motiv_einsetzen", "motive_erledigt", "hinweis"):
         assert api.rufe(name) == [], name
+    assert api.zaehlt("motive_abschliessen") == (1 if stand == "offen" else 0)
     lauf(api, F)
-    assert zusammen == []
+    assert zusammen == [] and api.zaehlt("motive_abschliessen") == (2 if stand == "offen" else 0)
     api.stand = stand_m(zeile_m(1, 0, "gescheitert", fassung=2, erledigt=True), zeile_m(2, 1, "fertig", erledigt=True))
     assert lauf(api, F) == "video" and zusammen == [AID_A]
 
@@ -903,7 +918,10 @@ def test_einsetzen_5xx_wartet_und_versucht_es_wieder(bild_neu, zusammen):
     api = BildNeuApi([fertiges_reel(video_fassung=0)],
                      motive=stand_m(zeile_m(1, 0, "fertig", fassung=2), zeile_m(2, 1, "fertig", erledigt=True)))
     api.motiv_fehler["motiv_einsetzen"] = ApiFehler(503, "kurz weg")
-    assert lauf(api, F) == "wartet" and zusammen == [] and api.rufe("hinweis") == []
+    assert lauf(api, F) == "wartet" and zusammen == []
+    # Schlusswelle Plan C: einmal je Auftrag der Hinweis, dass die Datenbank die Bilder gerade nicht nimmt
+    assert api.rufe("hinweis") == [{"aid": AID_A, "key": "kurzform_motive_datenbank",
+                                    "satz": wa.SATZ_MOTIVE_DATENBANK}]
     assert lauf(api, F) == "motiv" and api.zaehlt("motiv_einsetzen") == 2
 
 
@@ -1175,6 +1193,160 @@ def test_weg_und_melden_scheitert_sperrt_spaeter_nicht(bild_neu, zusammen):
     assert lauf(api, F) == "video" and zusammen == [AID_A]
     api.motiv_fehler["motive_erledigt"] = ApiFehler(404, "Unbekannter Auftrag")       # trifft das Nachmelden
     assert lauf(api, F) == "video" and zusammen == [AID_A, AID_A]
-    assert api.zaehlt("motiv_holen") == 1 and api.zaehlt("hinweis") == 1
+    # Schlusswelle Plan C: dazu einmal der Hinweis kurzform_motive_datenbank (das Melden scheiterte mit 5xx)
+    assert api.zaehlt("motiv_holen") == 1
+    assert [h["key"] for h in api.rufe("hinweis")] == ["motiv_neu_0100beef_f2", "kurzform_motive_datenbank"]
     assert api.stand["motive"][0]["erledigt"] is True                     # neu gemeldet, diesmal angenommen
     assert lauf(api, F) == "video" and zusammen == [AID_A] * 3
+
+
+# --- Schlusswelle Plan C: 5xx im Motiv-Weg, Frist fuer ein neu bestelltes Bild -----------------------------------
+# Ein 5xx (die API: MOTIV_DB_FEHLER) aendert sich durch Warten: nichts aufgeben, nichts als gesehen melden, nichts
+# bauen, solange Zeilen offen sind; der naechste Durchlauf versucht es; einmal je Auftrag der Hinweis
+# kurzform_motive_datenbank.
+
+def _db_hinweise(api):
+    return [h for h in api.rufe("hinweis") if h["key"] == "kurzform_motive_datenbank"]
+
+
+def test_satz_motive_datenbank():
+    assert wa.SATZ_MOTIVE_DATENBANK == "Die Datenbank nimmt die Bilder gerade nicht an. Die Werkbank versucht es weiter."
+
+
+@pytest.mark.parametrize("weg", ["motive_anlegen", "motive_abschliessen"])
+def test_gliederung_5xx_dreimal_ein_hinweis_nichts_gebaut(ohne_schlaf, weg):
+    F = ohne_schlaf
+    api = MotivKurzApi([werk(eingabe=REEL_MOTIVE)],
+                       motive=stand_m(zeile_m(1, 0, "offen"), zeile_m(2, 1, "fertig"), frist=True, vergeben=True))
+    for _ in range(3):
+        api.motiv_fehler[weg] = ApiFehler(503, "Die Datenbank hat die Bilder gerade nicht angenommen.")
+        assert lauf(api, F) == "fehler"
+    assert api.zaehlt(weg) == 3                                    # jeder Durchlauf versucht es neu
+    assert _db_hinweise(api) == [{"aid": AID_A, "key": "kurzform_motive_datenbank",
+                                  "satz": wa.SATZ_MOTIVE_DATENBANK}]
+    for name in ("kurzform", "gliederung_aufgegeben", "motive_erledigt", "motiv_holen"):
+        assert api.rufe(name) == [], name
+    assert lauf(api, F) == "gliederung" and len(_db_hinweise(api)) == 1
+
+
+def test_gliederung_erledigt_5xx_nachgemeldet_ein_hinweis(ohne_schlaf):
+    F = ohne_schlaf
+    api = MotivKurzApi([werk(eingabe=REEL_MOTIVE)],
+                       motive=stand_m(zeile_m(1, 0, "fertig"), zeile_m(2, 1, "fertig"), vergeben=True))
+    api.motiv_fehler["motive_erledigt"] = ApiFehler(503, "kurz weg")
+    assert lauf(api, F) == "gliederung"
+    assert len(_db_hinweise(api)) == 1 and ("motive_erledigt", AID_A) in wa._gedaechtnis(api)["meldungen_offen"]
+    assert all(not z["erledigt"] for z in api.stand["motive"])     # nichts als gesehen
+    api.werke = [werk(eingabe=REEL_MOTIVE, stand="text_ok")]
+    api.motiv_fehler["motive_erledigt"] = ApiFehler(503, "kurz weg")
+    lauf(api, F)                                                   # das Nachmelden scheitert noch einmal
+    lauf(api, F)
+    assert api.zaehlt("motive_erledigt") >= 3 and len(_db_hinweise(api)) == 1
+    assert all(z["erledigt"] for z in api.stand["motive"])
+
+
+def test_bild_neu_erledigt_5xx_wird_nachgemeldet_ein_hinweis(bild_neu, zusammen):
+    F = bild_neu
+    bilder_der_gliederung()
+    api = BildNeuApi([fertiges_reel(video_fassung=0)],
+                     motive=stand_m(zeile_m(1, 0, "gescheitert", fassung=2), zeile_m(2, 1, "fertig", erledigt=True)))
+    api.motiv_fehler["motive_erledigt"] = ApiFehler(503, "kurz weg")
+    lauf(api, F)
+    assert len(_db_hinweise(api)) == 1 and not api.stand["motive"][0]["erledigt"]
+    lauf(api, F)
+    assert api.stand["motive"][0]["erledigt"] and len(_db_hinweise(api)) == 1
+
+
+def test_einsetzen_5xx_mehrmals_ein_hinweis_nichts_gesehen(bild_neu, zusammen):
+    F = bild_neu
+    bilder_der_gliederung()
+    api = BildNeuApi([fertiges_reel(video_fassung=0)],
+                     motive=stand_m(zeile_m(1, 0, "fertig", fassung=2), zeile_m(2, 1, "fertig", erledigt=True)))
+    for _ in range(3):
+        api.motiv_fehler["motiv_einsetzen"] = ApiFehler(502, "kurz weg")
+        assert lauf(api, F) == "wartet"
+    assert api.zaehlt("motiv_einsetzen") == 3 and len(_db_hinweise(api)) == 1
+    assert api.rufe("motive_erledigt") == [] and zusammen == []    # nicht gesehen, nicht weitergegeben
+    assert not any(h["key"].startswith("motiv_neu_") for h in api.rufe("hinweis"))
+
+
+def test_4xx_meldet_den_datenbank_hinweis_nicht(bild_neu, zusammen):
+    F = bild_neu
+    bilder_der_gliederung()
+    api = BildNeuApi([fertiges_reel(video_fassung=0)],
+                     motive=stand_m(zeile_m(1, 0, "fertig", fassung=2), zeile_m(2, 1, "fertig", erledigt=True)))
+    api.motiv_fehler["motiv_einsetzen"] = ApiFehler(422, "passt nicht")
+    lauf(api, F)
+    assert _db_hinweise(api) == []
+
+
+def test_db_hinweis_je_auftrag(ohne_schlaf):
+    F = ohne_schlaf
+    api = MotivKurzApi([werk(eingabe=REEL_MOTIVE), werk(aid=AID_B, eingabe=REEL_MOTIVE)],
+                       motive=stand_m(zeile_m(1, 0, "offen"), zeile_m(2, 1, "offen")))
+    zaehler = {"n": 0}
+    original = api.motive_anlegen
+
+    def immer_503(aid, motive):
+        zaehler["n"] += 1
+        original(aid, motive)
+        raise ApiFehler(503, "kurz weg")
+    api.motive_anlegen = immer_503
+    for _ in range(2):
+        ein_durchlauf(api, fragen=Fragen(), **F)
+    assert sorted(h["aid"] for h in _db_hinweise(api)) == [AID_A, AID_B] and zaehler["n"] == 4
+
+
+# Frist fuer ein neu bestelltes Bild: _motive fragt abschliessen, wenn es ein offenes Motiv ab Fassung 2 sieht,
+# hoechstens einmal je Durchlauf und Auftrag. Die Datenbank rechnet die Zeit; der Arbeiter liest nichts neu.
+
+def test_neu_bestelltes_bild_frist_um_dann_wie_gescheitert(bild_neu, zusammen):
+    F = bild_neu
+    bilder_der_gliederung()
+    api = BildNeuApi([fertiges_reel(video_fassung=0)],
+                     motive=stand_m(zeile_m(1, 0, "offen", fassung=2), zeile_m(2, 1, "offen", fassung=3),
+                                    frist=True, vergeben=True))
+    api.neu_abgelaufen = True
+    assert lauf(api, F) == "wartet" and zusammen == []
+    assert api.rufe("motive_abschliessen") == [{"aid": AID_A}]       # einmal, auch bei zwei offenen
+    assert api.zaehlt("motive") == 1                                  # kein zweites Lesen in diesem Durchlauf
+    assert [z["stand"] for z in api.stand["motive"]] == ["gescheitert", "gescheitert"]
+    assert api.stand["motive"][0]["fehler"] == "Die Zeit für das Bild ist abgelaufen."
+    assert api.rufe("hinweis") == [] and api.rufe("motive_erledigt") == []
+    # naechster Durchlauf: wie ein gescheitertes neues Bild (Hinweis, gesehen, das alte Bild bleibt, weiter)
+    assert lauf(api, F) == "video" and zusammen == [AID_A]
+    assert [h["key"] for h in api.rufe("hinweis")] == ["motiv_neu_0100beef_f2", "motiv_neu_0210beef_f3"]
+    assert api.rufe("motive_erledigt") == [{"aid": AID_A, "ids": [mid(1, 0), mid(2, 1)]}]
+    assert api.zaehlt("motive_abschliessen") == 1 and api.rufe("motiv_einsetzen") == []
+
+
+@pytest.mark.parametrize("zeilen", [
+    [zeile_m(1, 0, "in_arbeit", fassung=2), zeile_m(2, 1, "fertig", erledigt=True)],
+    [zeile_m(1, 0, "offen"), zeile_m(2, 1, "fertig", erledigt=True)],                    # erste Fassung
+    [zeile_m(1, 0, "fertig", fassung=2, erledigt=True), zeile_m(2, 1, "gescheitert", fassung=2, erledigt=True)],
+], ids=["in_arbeit", "erste_fassung", "nichts_offen"])
+def test_ohne_offenes_neu_bestelltes_bild_kein_abschliessen(bild_neu, zusammen, zeilen):
+    F = bild_neu
+    bilder_der_gliederung()
+    api = BildNeuApi([fertiges_reel(video_fassung=0)], motive=stand_m(*zeilen, frist=True, vergeben=True))
+    api.neu_abgelaufen = True
+    lauf(api, F)
+    lauf(api, F)
+    assert api.rufe("motive_abschliessen") == []
+
+
+@pytest.mark.parametrize("code", [503, 409])
+def test_abschliessen_scheitert_wird_im_naechsten_durchlauf_wiederholt(bild_neu, zusammen, code):
+    F = bild_neu
+    bilder_der_gliederung()
+    api = BildNeuApi([fertiges_reel(video_fassung=0)],
+                     motive=stand_m(zeile_m(1, 0, "offen", fassung=2), zeile_m(2, 1, "fertig", erledigt=True)))
+    api.neu_abgelaufen = True
+    api.motiv_fehler["motive_abschliessen"] = ApiFehler(code, "kurz weg")
+    assert lauf(api, F) == "wartet" and zusammen == []
+    assert api.stand["motive"][0]["stand"] == "offen"
+    assert len(_db_hinweise(api)) == (1 if code >= 500 else 0)
+    assert api.rufe("gliederung_aufgegeben") == [] and api.rufe("motive_erledigt") == []
+    assert lauf(api, F) == "wartet" and api.zaehlt("motive_abschliessen") == 2
+    assert api.stand["motive"][0]["stand"] == "gescheitert"
+    assert lauf(api, F) == "video" and zusammen == [AID_A] and len(_db_hinweise(api)) == (1 if code >= 500 else 0)
