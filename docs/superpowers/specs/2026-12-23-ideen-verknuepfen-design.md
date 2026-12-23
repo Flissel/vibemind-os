@@ -1,6 +1,7 @@
 # Idee als Anker: wie Ideen, Entwürfe, Rowboat und Werkbank zusammenhängen (Entwurf, 23.12.2026)
 
-Stand: Entwurf zur Abnahme. Gebaut ist nichts. Geschrieben von der Koordination im Auftrag des
+Stand: vom Betreiber am 23.12.2026 abgenommen, alle drei Fragen aus Abschnitt 10 nach der
+Empfehlung entschieden. Gebaut ist nichts. Geschrieben von der Koordination im Auftrag des
 Betreibers. Gelesen am Stand `46743d8f` von master, Submodul `voice` am Stand des PC-Betriebs.
 
 ## 1. Absicht
@@ -308,7 +309,11 @@ unberührt.
 5. Lässt der Klassifizierer eine von Hand gesetzte Einordnung in Ruhe?
 6. Lässt sich der Stand eines Werkbank-Auftrags mit der kurzen Nummer lesend erfragen?
 
-## 10. Fragen an den Betreiber
+## 10. Fragen an den Betreiber (alle drei am 23.12.2026 entschieden)
+
+Seine Antworten, getippt am 23.12.2026: zu 1 „ja“ (die Werkstatt läuft nur über unseren Dienst,
+kein Knopf zum Anhängen), zu 2 „ja“ (die vorhandene Einordnung entscheidet, kein eigenes Feld),
+zu 3 „ja alles spiegelen“ (jede Idee wird gespiegelt, einzelne lassen sich ausnehmen).
 
 1. **Werkstatt nur über unseren Dienst?** Verknüpft, gezählt und abgeschottet ist nur, was
    über den Entwurfsdienst läuft; deine selbst installierte App bleibt ein getrenntes
