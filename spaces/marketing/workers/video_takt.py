@@ -29,6 +29,9 @@ RAND_VOR_S = 0.04              # Rand vor dem ersten Abschnitt; Muster: abgenomm
 RAND_NACH_S = 0.06             # Rand nach dem letzten Abschnitt; Muster: abgenommenes Probe-Reel vom 22.12.2026
 TONBLENDE_S = 0.012            # Ein- und Ausblenden an den Kanten; Muster: abgenommenes Probe-Reel vom 22.12.2026
 ATEMPAUSE_S = 0.30             # Stille zwischen zwei Saetzen; Muster: abgenommenes Probe-Reel vom 22.12.2026
+# wahre Stille, die zwischen zwei Saetzen immer bleibt, auch wenn ein leises Ausklingen die Atempause kuerzt
+# (Nachrunde vom 22.12.2026: die Haelfte der Atempause des Musters, abgenommenes Probe-Reel vom 22.12.2026)
+PAUSE_MIN_S = 0.15
 STILLE_MIN_S = 0.10            # Stille am Wortanfang, die einrastet; Muster: abgenommenes Probe-Reel vom 22.12.2026
 FPS = 30                       # Bilder je Sekunde; Muster: abgenommenes Probe-Reel vom 22.12.2026
 SZENENBLENDE_BILDER = 10       # Blende zwischen zwei Szenen; Muster: abgenommenes Probe-Reel vom 22.12.2026
@@ -47,11 +50,15 @@ class TaktFehler(ValueError):
 @dataclass(frozen=True)
 class Zuschnitt:
     """Zugeschnittener Satz: `daten` roh mono 16 Bit mit genau RAND_VOR_S davor und RAND_NACH_S danach;
-    `ab_s`/`bis_s` die Schnittstellen in Sekunden der Aufnahme; `laut` der 95-Prozent-Wert der ganzen Aufnahme."""
+    `ab_s`/`bis_s` die Schnittstellen in Sekunden der Aufnahme; `laut` der 95-Prozent-Wert der ganzen Aufnahme.
+    `leise_nach_s`: wie lange der Satz nach seinem letzten Abschnitt ueber der Stille-Schwelle der Pruefung
+    (STILLE_ANTEIL * laut) noch dauert, bis zum Ende des Schnitts samt aufgefuelltem Rand. Bei hartem Ende ist das
+    RAND_NACH_S (auf einen Abschnitt genau), bei leisem Ausklingen mehr."""
     daten: bytes
     ab_s: float
     bis_s: float
     laut: float
+    leise_nach_s: float = RAND_NACH_S
 
 
 def _samples(daten: bytes) -> array:
@@ -117,9 +124,12 @@ def zuschneiden(daten: bytes, rate: int) -> Zuschnitt:
     _blenden(stueck, rate)
     davor = array("h", bytes(2 * max(-ab, 0)))
     danach = array("h", bytes(2 * max(bis - len(s), 0)))
+    # leises Ende wie P4 es hoert: vom letzten Abschnitt ueber der Stille-Schwelle bis zum Ende des Schnitts
+    hoerbar = [i for i in ueber if p[i] >= STILLE_ANTEIL * wert]       # nie leer: laut liegt selbst darueber
     return Zuschnitt(
         daten=_roh(davor + stueck + danach),
         ab_s=max(ab, 0) / rate,
         bis_s=min(bis, len(s)) / rate,
         laut=wert,
+        leise_nach_s=(bis - (hoerbar[-1] + 1) * n) / rate,
     )

@@ -25,6 +25,12 @@ def ton(dauer_s: float, pegel: int = 8000, rate: int = 24000) -> bytes:
     return _roh(array("h", (round(pegel * math.sin(i * schritt)) for i in range(n))))
 
 
+def ausklang(dauer_s: float, anteil: float, pegel: int = 8000, rate: int = 24000) -> bytes:
+    """Leises Ausklingen hinter `ton(..., pegel)`: derselbe Sinus mit `anteil` des Pegels (so auch `anteil` der lauten
+    Sprache, denn beide Pegel sind gleich weit vom quadratischen Mittelwert entfernt)."""
+    return ton(dauer_s, round(pegel * anteil), rate)
+
+
 def stille(dauer_s: float, rate: int = 24000) -> bytes:
     return b"\x00\x00" * round(dauer_s * rate)
 

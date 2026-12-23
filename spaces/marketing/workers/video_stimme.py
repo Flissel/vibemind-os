@@ -387,10 +387,12 @@ def _im_takt(teile: list[str], gelesen: list[tuple[tuple[int, int, int], bytes]]
              sprache: str, endhalt_s: float, erkenner) -> Gesprochen:
     """Takt (Hochformat): jede Aufnahme unveraendert als ordner/satz-NN.wav, dann am Ton zugeschnitten und mit
     VORLAUF_S davor, ATEMPAUSE_S dazwischen und endhalt_s (sonst NACHLAUF_S) danach zu stimme.wav gefuegt; das Ende
-    auf ganze Bilder aufgerundet. Die Daten sind nach _vereinheitlichen mono 16 Bit mit einer Rate."""
+    auf ganze Bilder aufgerundet. Die Daten sind nach _vereinheitlichen mono 16 Bit mit einer Rate.
+    Klingt ein Satz leise aus (Zuschnitt.leise_nach_s ueber RAND_NACH_S), wird die Atempause nach ihm um diesen Rest
+    gekuerzt, hoechstens bis PAUSE_MIN_S: so bleibt die gehoerte Luft die des Musters, und das Satzende bleibt ganz."""
     rate = gelesen[0][0][0]
     ordner.mkdir(parents=True, exist_ok=True)
-    stuecke, liste, quellen = [], [], set()
+    stuecke, liste, quellen, leise = [], [], set(), []
     for nr, (satz_text, (_, daten)) in enumerate(zip(teile, gelesen), start=1):
         aufnahme = ordner / f"satz-{nr:02d}.wav"
         with wave.open(str(aufnahme), "wb") as w:
@@ -411,6 +413,7 @@ def _im_takt(teile: list[str], gelesen: list[tuple[tuple[int, int, int], bytes]]
         worte, quelle = video_worte.satz_worte(satz_text, schnitt.daten, rate, erkannt)
         quellen.add(quelle)
         stuecke.append(schnitt.daten)
+        leise.append(max(0.0, schnitt.leise_nach_s - video_takt.RAND_NACH_S))
         liste.append(Satz(satz_text, 0.0, len(schnitt.daten) // 2 / rate, worte=worte, aufnahme=aufnahme.name,
                           schnitt=(schnitt.ab_s, schnitt.bis_s)))
 
@@ -424,7 +427,10 @@ def _im_takt(teile: list[str], gelesen: list[tuple[tuple[int, int, int], bytes]]
         w.setsampwidth(2)
         w.setframerate(rate)
         for i, (satz, daten) in enumerate(zip(liste, stuecke)):
-            luft = still(video_takt.VORLAUF_S if i == 0 else video_takt.ATEMPAUSE_S)
+            # Grenze: Nachlauf und Vorlauf an der Szenengrenze haengen an der Szenenblende und werden nicht gekuerzt;
+            # klingt der letzte Satz einer Szene leise aus, wird die Luft zur naechsten Szene entsprechend laenger
+            pause = max(video_takt.PAUSE_MIN_S, video_takt.ATEMPAUSE_S - leise[i - 1]) if i else video_takt.VORLAUF_S
+            luft = still(pause)
             w.writeframes(luft)
             gesamt += len(luft) // 2
             satz.start_s = gesamt / rate

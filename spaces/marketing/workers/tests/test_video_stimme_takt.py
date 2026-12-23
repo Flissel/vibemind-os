@@ -134,6 +134,46 @@ def test_takt_ein_geschaetzter_satz_macht_die_szene_geschaetzt(tmp_path):
     assert [x.text for x in g.saetze[1].worte] == ["Zwei."] and round(g.saetze[1].worte[0].start_s, 2) == 1.74
 
 
+# --- Nachrunde N1: die Atempause gleicht leises Ausklingen aus ------------------------------------------------------
+
+def _luecke(g) -> tuple[float, float]:
+    """Luecke zwischen Satz 1 und 2 in der Szene: vom Ende des ersten (samt Rand) bis zum Anfang des zweiten."""
+    return g.saetze[0].start_s + g.saetze[0].dauer_s, g.saetze[1].start_s
+
+
+def test_leises_ausklingen_kuerzt_die_pause_und_p4_misst_die_luft_des_musters(tmp_path):
+    from spaces.marketing.workers import video_pruefgroessen as vp
+    from spaces.marketing.workers.tests.ton_helfer import ausklang
+    roh = stille(0.05) + ton(1.0) + ausklang(0.15, 0.02) + stille(0.24)
+    g = vs.szene_sprechen("Eins. Zwei.", "s", tmp_path, senden=Aufnahmen(roh, ROH), takt=True,
+                          erkenner=lambda p, s: None)
+    ende, anfang = _luecke(g)
+    assert round(anfang - ende, 2) == round(video_takt.ATEMPAUSE_S - 0.15, 2)      # um das leise Ende gekuerzt
+    daten, rate = vp.wav_lesen(g.wav)
+    e = vp.p4(daten, rate, [(ende, anfang)])
+    assert e["bestanden"] is True and 0.38 <= e["schlechtester"] <= 0.42
+    aufnahme, r = vp.wav_lesen(tmp_path / "satz-01.wav")
+    assert vp.p2(aufnahme, r, g.saetze[0].schnitt)["bestanden"] is True                   # das Satzende bleibt
+    # Wort-Zeiten folgen der gekuerzten Pause
+    assert round(g.saetze[1].worte[0].start_s, 2) == round(anfang + video_takt.RAND_VOR_S, 2)
+
+
+def test_langes_leises_ausklingen_laesst_die_pause_min(tmp_path):
+    from spaces.marketing.workers.tests.ton_helfer import ausklang
+    roh = stille(0.05) + ton(1.0) + ausklang(0.5, 0.02) + stille(0.24)
+    g = vs.szene_sprechen("Eins. Zwei.", "s", tmp_path, senden=Aufnahmen(roh, ROH), takt=True,
+                          erkenner=lambda p, s: None)
+    ende, anfang = _luecke(g)
+    assert abs((anfang - ende) - video_takt.PAUSE_MIN_S) < 1 / 24000 + 1e-9
+
+
+def test_hartes_ende_laesst_die_atempause_ganz(tmp_path):
+    g = vs.szene_sprechen("Eins. Zwei.", "s", tmp_path, senden=Aufnahmen(ROH, ROH), takt=True,
+                          erkenner=lambda p, s: None)
+    ende, anfang = _luecke(g)
+    assert abs((anfang - ende) - video_takt.ATEMPAUSE_S) < 1 / 24000 + 1e-9
+
+
 def test_takt_fehler_nennt_die_nummer_nicht_den_text(tmp_path):
     with pytest.raises(vs.StimmeFehler) as e:
         vs.szene_sprechen("Geheimer Text. Noch einer.", "s", tmp_path, senden=Aufnahmen(ROH, stille(1.0)), takt=True,

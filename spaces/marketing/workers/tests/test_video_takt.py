@@ -57,3 +57,17 @@ def test_ohne_sprache_taktfehler(daten):
 def test_vorlauf_und_nachlauf_ergeben_die_luft_des_musters():
     assert round(vt.RAND_NACH_S + vt.ATEMPAUSE_S + vt.RAND_VOR_S, 2) == 0.40
     assert round(vt.VORLAUF_S * vt.FPS) == 9 and round(vt.NACHLAUF_S * vt.FPS) == 10
+
+
+# --- Nachrunde N1: leises Ausklingen hinter dem Satz -----------------------------------------------------------------
+
+def test_leise_nach_ist_bei_hartem_ende_der_rand():
+    from spaces.marketing.workers.tests.ton_helfer import ausklang
+    for daten in (stille(0.30) + ton(1.00) + stille(0.50), ton(1.00), stille(0.05) + ton(0.73) + stille(0.24)):
+        assert abs(vt.zuschneiden(daten, R).leise_nach_s - vt.RAND_NACH_S) <= vt.ABSCHNITT_S + 1e-9
+    z = vt.zuschneiden(stille(0.05) + ton(1.0) + ausklang(0.15, 0.02) + stille(0.24), R)
+    assert abs(z.leise_nach_s - (0.15 + vt.RAND_NACH_S)) <= vt.ABSCHNITT_S + 1e-9
+
+
+def test_pause_min_ist_wahre_stille_unter_der_atempause():
+    assert 0 < vt.PAUSE_MIN_S == 0.15 < vt.ATEMPAUSE_S
