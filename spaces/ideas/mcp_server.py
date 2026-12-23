@@ -418,9 +418,9 @@ TOOLS: list[dict[str, Any]] = [
             "Order a clickable prototype for one bubble, which needs a white paper with text, and show it on "
             "the bubble's prototype card. Calling it again shows the current state and never orders twice; "
             "only after a failed or cancelled build does it order a new one. 'marke' only counts when an order "
-            "is placed. In the answer, 'bewertung_veraltet' true means this call changed the card's text, so an "
-            "earlier evaluation of the bubble is outdated; 'hinweise' is the number of notes on the build, for "
-            "example files left out."
+            "is placed. In the answer, 'bewertung_veraltet' true means this call created the card or changed its "
+            "text, so an earlier evaluation of the bubble is outdated; a new state alone never does that. "
+            "'hinweise' is the number of notes on the build, for example files left out."
         ),
         "inputSchema": {
             "type": "object",
@@ -2572,17 +2572,10 @@ def _prototyp_beschreibung(titel: str, papier: Mapping[str, Any],
     return text, len(abschnitte) - passend
 
 
-def _prototyp_text(titel: str, stand: str, fehler: str, ohne_marke: bool) -> str:
-    """The card text. 'wartet' and 'baut' read alike: every change of text outdates the bubble's evaluation."""
-    if stand in ("wartet", "baut"):
-        ende = "wird gebaut"
-    elif stand == "fehler":
-        ende = f"fehlgeschlagen. {fehler}".rstrip()
-    else:
-        ende = stand
-    if stand == "fertig" and ohne_marke:
-        ende += "\nOhne Markenaussehen gebaut."
-    return f"Prototyp zu „{titel}“\nStand: {ende}"
+def _prototyp_text(titel: str) -> str:
+    """The card text, without the state: every change of text outdates the bubble's evaluation."""
+    return (f"Prototyp zu „{titel}“\n"
+            "Klickbarer Entwurf, beim Entwurfsdienst bestellt aus dem White Paper und den Karten dieser Idee.")
 
 
 def _ist_prototyp(karte: Mapping[str, Any]) -> bool:
@@ -2598,9 +2591,9 @@ def _prototyp_inhalt(karte: Mapping[str, Any] | None, titel: str, auftrag: str, 
                      ohne_marke: bool) -> dict[str, Any]:
     """Text and metadata of the card; size and rating of an existing card stay."""
     return {
-        "content": _prototyp_text(titel, stand, fehler, ohne_marke),
+        "content": _prototyp_text(titel),
         "metadata": {"width": 320.0, "height": 220.0, **_prototyp_metadata(karte), "art": PROTOTYPE_KIND,
-                     "auftrag": auftrag, "stand": stand, "ohne_markenaussehen": ohne_marke},
+                     "auftrag": auftrag, "stand": stand, "ohne_markenaussehen": ohne_marke, "fehler": fehler},
     }
 
 

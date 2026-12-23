@@ -24,7 +24,9 @@ KARTE = uuid.uuid5(uuid.NAMESPACE_URL, "vibemind:prototyp:" + BUBBLE).hex
 SCHLUESSEL = "probe-schluessel-stadtfest"
 EINS, ZWEI = "abcdefgh12345678", "zyxwvuts87654321"
 PAPIERTEXT = "Das Stadtfest braucht einen Bühnenplan und Sponsoren."
-WIRD_GEBAUT = 'Prototyp zu „Stadtfest“\nStand: wird gebaut'
+SATZ = "Klickbarer Entwurf, beim Entwurfsdienst bestellt aus dem White Paper und den Karten dieser Idee."
+KARTENTEXT = f"Prototyp zu „Stadtfest“\n{SATZ}"
+ALTER_TEXT = "Von Hand geändert"
 KENNT_NICHT = "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
 UNBEKANNT = "entwurfsdienst_unbekannter_auftrag"
 GRENZE = 300_000
@@ -46,9 +48,9 @@ def notizen():
 
 
 def prototyp(stand="wartet", auftrag=EINS, **metadata):
-    return _karte(KARTE, "Prototyp: Stadtfest", WIRD_GEBAUT, node_type="dokument",
+    return _karte(KARTE, "Prototyp: Stadtfest", KARTENTEXT, node_type="dokument",
                   metadata={"width": 320.0, "height": 220.0, "art": "prototyp", "auftrag": auftrag, "stand": stand,
-                            "ohne_markenaussehen": False, **metadata})
+                            "ohne_markenaussehen": False, "fehler": "", **metadata})
 
 
 class Datenbank:
@@ -170,9 +172,9 @@ def test_erste_bestellung(server, entwurf, mit):
     assert methode == "POST"
     assert karte == {
         "id": KARTE, "node_type": "dokument", "title": "Prototyp: Stadtfest", "x": 360, "y": -300,
-        "linked_idea_id": BUBBLE, "content": WIRD_GEBAUT,
+        "linked_idea_id": BUBBLE, "content": KARTENTEXT,
         "metadata": {"width": 320.0, "height": 220.0, "art": "prototyp", "auftrag": EINS, "stand": "wartet",
-                     "ohne_markenaussehen": False}}
+                     "ohne_markenaussehen": False, "fehler": ""}}
     assert quittung == {"bubble_id": BUBBLE, "karte": KARTE, "auftrag": EINS, "stand": "wartet", "fehler": "",
                         "ohne_markenaussehen": False, "neu_bestellt": True, "ausgelassene_karten": 0,
                         "hinweise": 0, "bewertung_veraltet": True}
@@ -235,7 +237,7 @@ def test_titel_wird_eine_brauchbare_zeile(server, entwurf, mit, roh, titel):
     assert entwurf.rufe[0][2]["titel"] == titel
     [(_, karte)] = db.geschrieben
     assert karte["title"] == f"Prototyp: {titel}"[:200]
-    assert karte["content"] == f'Prototyp zu „{titel}“\nStand: wird gebaut'
+    assert karte["content"] == f"Prototyp zu „{titel}“\n{SATZ}"
 
 
 def test_einzelne_surrogate_verlassen_den_server_nicht(server, entwurf, mit):
@@ -285,11 +287,13 @@ def test_beschreibung_genau_an_der_grenze(server):
 
 # --- Auffrischen ---
 
-def test_zweiter_aufruf_zeigt_den_stand(server, entwurf, mit):
+def test_nur_das_anlegen_der_karte_macht_eine_bewertung_veraltet(server, entwurf, mit):
     db = mit(*notizen(), papier())
     regeln = server._kartenregeln()
-    rufen(server)
+    ohne_karte = regeln.kartenstand(list(db.karten.values()), [])
+    assert rufen(server)["bewertung_veraltet"] is True
     vorher = regeln.kartenstand(list(db.karten.values()), [])
+    assert vorher != ohne_karte
 
     entwurf.stand("baut", ohne_markenaussehen=True)
     quittung = rufen(server)
@@ -297,41 +301,48 @@ def test_zweiter_aufruf_zeigt_den_stand(server, entwurf, mit):
     assert quittung["bewertung_veraltet"] is False  # nur metadata hat sich geaendert
     karte = db.karten[KARTE]
     assert (karte["metadata"]["stand"], karte["metadata"]["ohne_markenaussehen"]) == ("baut", True)
-    assert karte["content"] == WIRD_GEBAUT
+    assert karte["content"] == KARTENTEXT
     assert regeln.kartenstand(list(db.karten.values()), []) == vorher
 
     entwurf.stand("fertig")
     quittung = rufen(server)
-    assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", True)
-    assert karte["content"] == 'Prototyp zu „Stadtfest“\nStand: fertig'
-    fertig = regeln.kartenstand(list(db.karten.values()), [])
-    assert fertig != vorher
+    assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", False)
+    assert (karte["metadata"]["stand"], karte["content"]) == ("fertig", KARTENTEXT)
+    assert regeln.kartenstand(list(db.karten.values()), []) == vorher
 
     assert len(db.geschrieben) == 3
     quittung = rufen(server)
     assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", False)
     assert len(db.geschrieben) == 3
-    assert regeln.kartenstand(list(db.karten.values()), []) == fertig
+    assert regeln.kartenstand(list(db.karten.values()), []) == vorher
     assert entwurf.wege == [BESTELLT, gezeigt(), gezeigt(), gezeigt()]
 
 
-@pytest.mark.parametrize("stand, fehler, ohne, text", [
-    ("fertig", "", True, "Stand: fertig\nOhne Markenaussehen gebaut."),
-    ("fehler", "Tagesgrenze erreicht", False, "Stand: fehlgeschlagen. Tagesgrenze erreicht"),
-    ("fehler", "", False, "Stand: fehlgeschlagen."),
-    ("fehler", "Zeile\neins \ud800 siehe http://127.0.0.1:8181/x", False, "Stand: fehlgeschlagen. Zeile eins siehe …"),
-    ("abgebrochen", "", False, "Stand: abgebrochen"),
-    ("fehler", "Tagesgrenze erreicht", True, "Stand: fehlgeschlagen. Tagesgrenze erreicht"),
-    ("abgebrochen", "", True, "Stand: abgebrochen"),
-], ids=["fertig", "fehler", "ohne-satz", "unsauber", "abgebrochen", "fehler-ohne-marke", "abgebrochen-ohne-marke"])
-def test_text_der_karte(server, entwurf, mit, stand, fehler, ohne, text):
+@pytest.mark.parametrize("stand, fehler, ohne, satz", [
+    ("fertig", "", True, ""),
+    ("fehler", "Tagesgrenze erreicht", False, "Tagesgrenze erreicht"),
+    ("fehler", "", True, ""),
+    ("fehler", "Zeile\neins \ud800 siehe http://127.0.0.1:8181/x", False, "Zeile eins siehe …"),
+    ("abgebrochen", "", False, ""),
+], ids=["fertig-ohne-marke", "fehler", "ohne-satz", "unsauber", "abgebrochen"])
+def test_ende_steht_nur_in_den_kartendaten(server, entwurf, mit, stand, fehler, ohne, satz):
     db = mit(papier(), prototyp("baut"))
     entwurf.stand(stand, fehler=fehler, ohne_markenaussehen=ohne)
     quittung = rufen(server)
-    assert db.karten[KARTE]["content"] == 'Prototyp zu „Stadtfest“\n' + text
-    assert db.karten[KARTE]["metadata"]["stand"] == quittung["stand"] == stand
-    assert "http" not in json.dumps(quittung)
+    karte = db.karten[KARTE]
+    assert karte["content"] == KARTENTEXT and quittung["bewertung_veraltet"] is False
+    assert {feld: karte["metadata"][feld] for feld in ("stand", "fehler", "ohne_markenaussehen")} == {
+        "stand": stand, "fehler": satz, "ohne_markenaussehen": ohne}
+    assert (quittung["stand"], quittung["fehler"]) == (stand, satz)
+    assert "http" not in json.dumps([quittung, karte])
     assert entwurf.wege == [gezeigt()]  # ein eben gemeldeter Fehlschlag bestellt noch nicht neu
+
+
+def test_umbenannte_idee_aendert_den_text(server, entwurf, mit):
+    db = mit(papier(), prototyp("fertig"), titel="Herbstfest")
+    entwurf.stand("fertig")
+    assert rufen(server)["bewertung_veraltet"] is True
+    assert db.karten[KARTE]["content"] == f"Prototyp zu „Herbstfest“\n{SATZ}"
 
 
 @pytest.mark.parametrize("vermerke, zahl", [([], 0), (["Versteckte Datei: 1 Datei (.env)", "Losbude"], 2)])
@@ -347,16 +358,16 @@ def test_verloren_gegangener_auftrag_hat_keine_hinweise(server, entwurf, mit):
     mit(prototyp("baut"))
     entwurf.gezeigt = server.ToolError(UNBEKANNT)
     quittung = rufen(server)
-    assert (quittung["hinweise"], quittung["bewertung_veraltet"]) == (0, True)
+    assert (quittung["hinweise"], quittung["bewertung_veraltet"]) == (0, False)
 
 
-@pytest.mark.parametrize("inhalt, veraltet", [
-    ("Prototyp zu „Stadtfest“\nStand: fehlgeschlagen. Tagesgrenze erreicht", True), (WIRD_GEBAUT, False)])
+@pytest.mark.parametrize("inhalt, veraltet", [(ALTER_TEXT, True), (KARTENTEXT, False)])
 def test_neue_bestellung_auf_der_karte_macht_nur_mit_neuem_text_veraltet(server, entwurf, mit, inhalt, veraltet):
-    db = mit(papier(), {**prototyp("fehler", ZWEI), "content": inhalt})
+    db = mit(papier(), {**prototyp("fehler", ZWEI, fehler="Tagesgrenze erreicht"), "content": inhalt})
     quittung = rufen(server)
     assert (quittung["neu_bestellt"], quittung["bewertung_veraltet"]) == (True, veraltet)
-    assert db.karten[KARTE]["content"] == WIRD_GEBAUT
+    assert db.karten[KARTE]["content"] == KARTENTEXT
+    assert db.karten[KARTE]["metadata"]["fehler"] == ""  # der alte Fehlschlag gehoert nicht zum neuen Auftrag
 
 
 @pytest.mark.parametrize("fehler", ["x" * 40_000, "x" * 40_000 + "://", "a b " * 10_000],
@@ -368,7 +379,7 @@ def test_langer_fehlertext_wird_gekuerzt(server, entwurf, mit, fehler):
     quittung = rufen(server)
     assert time.monotonic() - beginn < 1
     assert 0 < len(quittung["fehler"]) <= 300
-    assert db.karten[KARTE]["content"] == f"Prototyp zu „Stadtfest“\nStand: fehlgeschlagen. {quittung['fehler']}"
+    assert db.karten[KARTE]["metadata"]["fehler"] == quittung["fehler"]
 
 
 def test_auffrischen_braucht_kein_white_paper_und_laesst_fremde_angaben_stehen(server, entwurf, mit):
@@ -392,7 +403,7 @@ def test_nach_fehlschlag_neue_bestellung_auf_derselben_karte(server, entwurf, mi
     karte = db.karten[KARTE]
     assert (karte["metadata"]["auftrag"], karte["metadata"]["stand"]) == (ZWEI, "wartet")
     assert karte["metadata"]["ohne_markenaussehen"] is False
-    assert karte["content"] == WIRD_GEBAUT
+    assert karte["content"] == KARTENTEXT
     assert "Prototyp" not in entwurf.rufe[0][2]["beschreibung"]
 
 
@@ -411,7 +422,7 @@ def test_auftrag_unbekannt(server, entwurf, mit, auftrag, wege):
     quittung = rufen(server)
     assert entwurf.wege == wege
     assert (quittung["stand"], quittung["fehler"], quittung["neu_bestellt"]) == ("fehler", KENNT_NICHT, False)
-    assert db.karten[KARTE]["content"].endswith(f"\nStand: fehlgeschlagen. {KENNT_NICHT}")
+    assert (db.karten[KARTE]["metadata"]["fehler"], db.karten[KARTE]["content"]) == (KENNT_NICHT, KARTENTEXT)
     entwurf.bestellt["auftrag"] = ZWEI
     assert rufen(server)["auftrag"] == ZWEI
 
@@ -528,7 +539,7 @@ def test_karte_steht_trotz_fehler_da(server, entwurf, mit, vorhanden):
 
     db.stoerung = geschrieben_aber_antwort_verloren
     if vorhanden:
-        db.karten[KARTE]["content"] = "Prototyp zu „Stadtfest“\nStand: fehlgeschlagen."
+        db.karten[KARTE]["content"] = ALTER_TEXT
     quittung = rufen(server)
     assert (quittung["auftrag"], quittung["bewertung_veraltet"]) == (EINS, True)
     assert entwurf.wege == [BESTELLT]
@@ -583,8 +594,7 @@ def test_neuer_auftrag_auf_der_karte_wird_nicht_ueberschrieben(server, entwurf, 
 def test_kein_schreiben_wenn_ein_anderer_schneller_war(server, entwurf, mit):
     db = mit(papier(), prototyp("baut"))
     entwurf.stand("fertig")
-    entwurf.waehrenddessen = lambda: db.karten.update({KARTE: {
-        **prototyp("fertig"), "content": "Prototyp zu „Stadtfest“\nStand: fertig"}})
+    entwurf.waehrenddessen = lambda: db.karten.update({KARTE: prototyp("fertig")})
     quittung = rufen(server)
     assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", False)
     assert db.geschrieben == []
@@ -826,7 +836,7 @@ def test_ganzer_weg_mit_echtem_dienst(server, mit, umgebung, monkeypatch, tmp_pa
             umgebung(ENTWURF_DIENST_URL=f"http://127.0.0.1:{dienst.ports[0]}", ENTWURF_SCHLUESSEL_FILE=schluessel)
             bestellt = rufen(server)
             assert bestellt["neu_bestellt"] is True
-            assert db.karten[KARTE]["content"] == WIRD_GEBAUT
+            assert db.karten[KARTE]["content"] == KARTENTEXT
 
             ende = time.monotonic() + 15
             while server._entwurf(*gezeigt(bestellt["auftrag"]))["stand"] in ("wartet", "baut"):
@@ -834,9 +844,10 @@ def test_ganzer_weg_mit_echtem_dienst(server, mit, umgebung, monkeypatch, tmp_pa
                 time.sleep(0.01)
             fertig = rufen(server)
             assert (fertig["auftrag"], fertig["stand"]) == (bestellt["auftrag"], "fertig")
-            assert (fertig["hinweise"], fertig["bewertung_veraltet"]) == (1, True)
+            assert (fertig["hinweise"], fertig["bewertung_veraltet"]) == (1, False)
             karte = db.karten[KARTE]
-            assert karte["content"] == 'Prototyp zu „Stadtfest“\nStand: fertig\nOhne Markenaussehen gebaut.'
+            assert karte["content"] == KARTENTEXT
+            assert (karte["metadata"]["stand"], karte["metadata"]["ohne_markenaussehen"]) == ("fertig", True)
             assert [methode for methode, _ in db.geschrieben] == ["POST", "PATCH"]
 
             anfrage = urllib.request.Request(f"http://127.0.0.1:{dienst.ports[1]}/{karte['metadata']['auftrag']}/",

@@ -262,16 +262,17 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
   Aufruf noch offen, kommt er wieder auf die Karte; sonst bestellt der Aufruf neu und verbraucht einen weiteren Lauf
   des Tages.
 - **Felder in `metadata`:** `auftrag` (Kennung beim Dienst, 16 Zeichen), `stand` (`wartet`, `baut`, `fertig`,
-  `fehler`, `abgebrochen`), `ohne_markenaussehen`, dazu `width` und `height`. Eine Adresse steht nirgends; wer den
+  `fehler`, `abgebrochen`), `fehler` (Grund eines Fehlschlags, sonst leer), `ohne_markenaussehen`, dazu `width` und
+  `height`. Stand und Fehlergrund stehen nur hier, nicht im Text der Karte. Eine Adresse steht nirgends; wer den
   Prototyp öffnet, bildet sie aus `auftrag`.
 - **Eine Karte je Idee:** Die Kennung der Karte folgt aus der Kennung der Bubble. Gehört sie schon zu etwas anderem,
   kommt `idea_prototyp_conflict`, und nichts wird bestellt. Denselben Fehler gibt es, wenn die Karte verschwindet oder
   sich ändert, während der Dienst antwortet; dann wird nichts geschrieben und eine neue Bestellung abgebrochen.
-- **Kartenstand:** Eine neue oder geänderte Prototyp-Karte ändert ihn wie jede Karte; eine Bewertung davor gilt danach
-  als veraltet. Das geschieht zweimal: beim Bestellen und wenn die Karte das Ende des Baus zeigt. Also erst bewerten,
-  wenn der Prototyp fertig ist und die Karte das zeigt. `bewertung_veraltet` in der Antwort ist genau dann `true`, wenn
-  dieser Aufruf die Karte angelegt oder ihren Text geändert hat. `wartet` und `baut` haben denselben Text, und
-  `metadata` zählt nicht mit.
+- **Kartenstand:** Eine neue Prototyp-Karte ändert ihn wie jede Karte; eine Bewertung davor gilt danach als veraltet.
+  Danach bleibt der Text gleich, egal wie der Bau ausgeht oder ob neu bestellt wird: Er nennt nur den Titel der Idee
+  und einen festen Satz, und `metadata` zählt nicht mit. Er ändert sich nur, wenn die Idee umbenannt oder die Karte
+  von Hand geändert wurde. `bewertung_veraltet` in der Antwort ist genau dann `true`, wenn dieser Aufruf die Karte
+  angelegt oder ihren Text geändert hat.
 - **Einstellungen:** `ENTWURF_SCHLUESSEL` oder `ENTWURF_SCHLUESSEL_FILE`, wahlweise `ENTWURF_DIENST_URL` (nur dieser
   Rechner).
 
