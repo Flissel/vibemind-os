@@ -17,7 +17,8 @@ _BESTAETIGUNG = "log: confirm false"
 _BUDGET = "budget: abgelehnt (tagesgrenze)"
 _ZEIT = "timed out before the task ended"
 _ANTWORT = "say: "
-_FEHLER = "error: "
+_FEHLER = "error:"                       # ohne Leerzeichen: Auch eine leere Fehlerzeile zählt
+_FEHLER_OHNE_TEXT = "Fehler ohne Text"
 _SCHRITT = re.compile(r"\S{1,80} ok=(true|false)\b")      # nur mit match
 
 
@@ -65,7 +66,7 @@ class Zeilenleser:
         self._budget_suchen(zeile)
         # Nur die erste: Danach können die Titel aller sichtbaren Fenster folgen.
         if self._fehler is None and zeile.startswith(_FEHLER):
-            self._fehler = _sauber(zeile[len(_FEHLER):])
+            self._fehler = _sauber(zeile[len(_FEHLER):]) or _FEHLER_OHNE_TEXT    # leer hieße: nie gesehen
             self._zeit = _ZEIT in zeile
 
     def merkmale(self) -> Merkmale:

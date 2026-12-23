@@ -134,11 +134,20 @@ def test_nur_eine_ganze_zahl_ist_ein_endwert(endwert):
     assert auswerten(endwert, Merkmale()).grund == "zweiter_abgebrochen"
 
 
-@pytest.mark.parametrize("zeile, grund", [(ZEIT, "zeitgrenze"), ("error: no window", "zweiter_gescheitert")])
-def test_endwert_0_mit_fehlerzeile_ist_kein_erfolg(zeile, grund):
-    """Das Programm widerspricht sich; im Zweifel gilt die Aufgabe nicht als fertig."""
+@pytest.mark.parametrize("zeile, grund, text", [
+    (ZEIT, "zeitgrenze", "timed out before the task ended"),
+    ("error: no window", "zweiter_gescheitert", "no window"),
+    ("error:no window", "zweiter_gescheitert", "no window"),
+    ("error: \r\n", "zweiter_gescheitert", "Fehler ohne Text"),
+    ("error:\r\n", "zweiter_gescheitert", "Fehler ohne Text"),
+    ("error:", "zweiter_gescheitert", "Fehler ohne Text"),
+    ("error: \x00\u202e\x1b", "zweiter_gescheitert", "Fehler ohne Text"),
+    pytest.param("error: " + "\x00" * 3_000 + "spät", "zweiter_gescheitert", "Fehler ohne Text", id="text-zu-spaet"),
+])
+def test_endwert_0_mit_fehlerzeile_ist_kein_erfolg(zeile, grund, text):
+    """Das Programm widerspricht sich; im Zweifel gilt die Aufgabe nicht als fertig, auch ohne lesbaren Text."""
     e = auswerten(0, _gelesen("say: fertig", fehler=(zeile,)))
-    assert (e.zustand, e.grund, e.ergebnis) == ("fehlgeschlagen", grund, zeile.removeprefix("error: "))
+    assert (e.zustand, e.grund, e.ergebnis) == ("fehlgeschlagen", grund, text)
 
 
 def test_das_ergebnis_ist_bei_erfolg_die_antwort_sonst_der_fehler():
