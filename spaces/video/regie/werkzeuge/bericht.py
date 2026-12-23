@@ -12,6 +12,7 @@ from typing import Any
 from .bauen import ENGINE_NAMEN
 from .befund import NICHT_GEPRUEFT, OHNE_SKILL
 from .lauf import (BAUEN, GLIEDERUNG, KONZEPT, PROTOKOLL_DATEI, PRUEFUNG, SZENEN, ZUSAMMENFUEGEN, Lauf, LaufFehler)
+from .vertonen import VERTONT_VON
 from .vorgaben import material, vorgaben
 
 BERICHT_TEXT, BERICHT_DATEN = "bericht.md", "bericht.json"
@@ -60,6 +61,7 @@ def _daten(lauf: Lauf) -> dict[str, Any]:
     engines = {ENGINE_NAMEN.get(szene["clip"]["engine"], szene["clip"]["engine"]) for szene in stand["szenen"]}
     return {
         "lauf": lauf.kennung, "marke": lauf.daten.mandant, "trocken": bool(stand.get("trocken")), "video": video,
+        "vertont_von": stand.get(VERTONT_VON),
         "skill": vorgabe["skill"],
         "befund": {feld: befund[feld] for feld in ("konzept", "skill", "aussehen", "offen")},
         "nachgebessert": [szene["nr"] for szene in stand["szenen"] if szene["runde"] == 1],
@@ -88,6 +90,8 @@ def _text(daten: dict[str, Any]) -> str:
     kopf += [f"- Datei: {video['datei']}", f"- Dauer: {_zeit(video['dauer_s'])}, {daten['szenen']} Szenen",
              f"- Probe: {'ja, nicht zum Veröffentlichen' if video['probe'] else 'nein'}",
              f"- Lauf: {daten['lauf']}, Marke {daten['marke']}"]
+    if daten["vertont_von"] is not None:
+        kopf.append(f"- Vertonte Fassung von Lauf {daten['vertont_von']}: Texte und Befund stammen von dort")
     if skill is None:
         wahl = ["Kein Video-Skill.", "", WORTLAUT_OHNE_SKILL]
     else:

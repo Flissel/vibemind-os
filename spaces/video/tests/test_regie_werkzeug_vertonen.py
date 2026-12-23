@@ -1,0 +1,222 @@
+"""Vertonen: Aus einem fertigen stummen Lauf entsteht ein eigener Lauf mit denselben Texten und einer Stimme.
+
+Kein Modell, kein Ton, kein HyperFrames: Gebaut wird mit ``BauteileAttrappe``, die Texte des ersten Laufs schreibt der
+Trockenlauf-Ersatz aus ``Rollen``.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from spaces.marketing.claw.video_kontext import Dokument, Kontext
+from spaces.marketing.workers import video_rendern
+from spaces.video.regie.skills.ablage import werkbuch_ordner
+from spaces.video.regie.werkzeuge import ablauf
+from spaces.video.regie.werkzeuge.ablauf import fahren, main
+from spaces.video.regie.werkzeuge.befund import befund_abgeben
+from spaces.video.regie.werkzeuge.lauf import FERTIG, Lauf
+from spaces.video.regie.werkzeuge.sitzung import Sitzung
+from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
+from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorgaben
+from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, befund_text, konzept_text, lauf_anlegen,
+                                                     szene_text, umgebung_leeren)
+
+
+@pytest.fixture(autouse=True)
+def _nichts_vom_rechner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    umgebung_leeren(tmp_path, monkeypatch)
+    monkeypatch.setattr(video_rendern, "WERKBANK", tmp_path / "werkbank")
+    (tmp_path / "ablage").mkdir()
+    monkeypatch.setenv("VIDEO_SKILL_ABLAGE", str(tmp_path / "ablage"))
+
+
+@pytest.fixture
+def teile(tmp_path: Path) -> BauteileAttrappe:
+    return BauteileAttrappe(tmp_path / "zaehler", engine="chatterbox")
+
+
+def bausteine(marke: dict[str, Any] | None = None) -> Bausteine:
+    def keine_probe(*_: Any) -> str | None:
+        raise AssertionError("In diesem Test gehört keine Bildprüfung zum Lauf.")
+
+    kontext = Kontext([Dokument("Marke.md", "Wir liefern 12 Schichten.", "marke")], [])
+    return Bausteine(setup_holen=lambda _: None, marke=lambda _: dict(marke or MARKE), kontext=lambda *_, **__: kontext,
+                     probe=keine_probe)
+
+
+def rollen(lauf: Lauf, rolle: str, _: int) -> Sitzung:
+    """Beide Rollen mit den echten Abgaben; der erste Befund gibt Szene 2 zurueck."""
+    if rolle == "pruefer":
+        befund_abgeben(lauf, befund_text(lauf, {} if lauf.stand()["befunde"] else {2: "Bitte kürzer."}))
+        return Sitzung(1, "", None)
+    if lauf.schritt() == "konzept":
+        konzept = konzept_text()
+        szenen = konzept["stufen"][0]["szenen"]
+        konzept["stufen"] = [{"name": "Einstieg", "szenen": szenen[:5]}, {"name": "Schluss", "szenen": szenen[5:]}]
+        konzept_abgeben(lauf, konzept)
+    while lauf.schritt() == "szenen":
+        offen = [szene["nr"] for szene in lauf.stand()["szenen"] if szene["text"] is None]
+        szenen_abgeben(lauf, [szene_text(nr) for nr in offen[:SZENEN_JE_ABGABE]])
+    return Sitzung(1, "", None)
+
+
+@pytest.fixture
+def stumm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe) -> Lauf:
+    """Ein fertiger stummer Lauf; die Zaehlung der Bauteile beginnt danach neu."""
+    lauf = lauf_anlegen(tmp_path, monkeypatch)
+    assert fahren(lauf, rollen, bausteine(), teile.bauteile()) == FERTIG
+    teile.aufrufe.clear()
+    teile.seiten.clear()
+    return lauf
+
+
+def befehl(teile: BauteileAttrappe, *argumente: str, **angaben: Any) -> int:
+    def nie(*_: Any, **__: Any) -> Any:
+        raise AssertionError("Vertonen startet kein Programm.")
+
+    return main(list(argumente), bausteine=bausteine(**angaben), bauteile=teile.bauteile(), starten=nie, abrufen=nie)
+
+
+def dateien(lauf: Lauf) -> dict[str, bytes]:
+    return {datei.relative_to(lauf.ordner).as_posix(): datei.read_bytes()
+            for datei in lauf.ordner.rglob("*") if datei.is_file()}
+
+
+def vertont(teile: BauteileAttrappe, quelle: Lauf, *argumente: str) -> Lauf:
+    vorher = set(quelle.ordner.parent.iterdir())
+    assert befehl(teile, "vertonen", quelle.kennung, *argumente) == 0
+    (ordner,) = {pfad for pfad in set(quelle.ordner.parent.iterdir()) - vorher if pfad.is_dir()}
+    return Lauf.laden(ordner)
+
+
+def test_gleiche_texte_mit_stimme_ohne_modell(stumm: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                              capsys: pytest.CaptureFixture[str]) -> None:
+    vorher, alt = dateien(stumm), stumm.stand()
+    werkbuch = {datei: datei.read_bytes() for datei in werkbuch_ordner(tmp_path / "ablage").glob("*.jsonl")}
+    neu = vertont(teile, stumm)
+    ausgabe = capsys.readouterr().out
+    assert neu.kennung in ausgabe and f"starten {neu.kennung} --nur-bauen --mit-kosten" in ausgabe
+    assert teile.aufrufe == [] and neu.schritt() == "bauen"             # anlegen baut und spricht nichts
+    assert neu.daten.stimme == "setup" and vorgaben(neu)["stimme"] == "standard"
+
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0, capsys.readouterr().out
+    stand = neu.stand()
+    assert [szene["text"] for szene in stand["szenen"]] == [szene["text"] for szene in alt["szenen"]]
+    assert [aufruf[0] for aufruf in teile.von("sprechen")] == [s["text"]["sprechtext"] for s in alt["szenen"]]
+    assert {szene["clip"]["engine"] for szene in stand["szenen"]} == {"chatterbox"}
+    assert (stand["gliederung"], stand["befunde"]) == (alt["gliederung"], alt["befunde"])
+    assert stand["aufrufe"] == {"regie": 0, "pruefer": 0}
+
+    bericht = (neu.ordner / "bericht.md").read_text(encoding="utf-8")
+    assert f"Vertonte Fassung von Lauf {stumm.kennung}" in bericht and "(Chatterbox)" in bericht
+    assert dateien(stumm) == vorher                                     # der erste Lauf bleibt, wie er war
+    assert {datei: datei.read_bytes() for datei in werkbuch} == werkbuch    # derselbe Befund ist keine zweite Lehre
+
+
+def test_schild_aendert_nur_diesen_abschnitt(stumm: Lauf, teile: BauteileAttrappe,
+                                             capsys: pytest.CaptureFixture[str]) -> None:
+    alt = stumm.stand()
+    ziel = alt["szenen"][-1]["stufe"]
+    neu = vertont(teile, stumm, "--schild", str(alt["szenen"][-1]["nr"]), "Kurz gesagt")
+    ausgabe = capsys.readouterr().out
+    assert f"„{ziel}“" in ausgabe and "„Kurz gesagt“" in ausgabe
+    stand = neu.stand()
+    assert [s["stufe"] for s in stand["szenen"]] == ["Kurz gesagt" if s["stufe"] == ziel else s["stufe"]
+                                                     for s in alt["szenen"]]
+    assert [s["name"] for s in stand["gliederung"]["stufen"]] == [
+        "Kurz gesagt" if s["name"] == ziel else s["name"] for s in alt["gliederung"]["stufen"]]
+    assert stand["konzept"] == alt["konzept"]           # das abgenommene Konzept bleibt, auch bei ``--konzept-pfad``
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0
+    letzte = teile.seiten[-1]["index.html"].decode("utf-8")
+    assert '<div class="schild">Kurz gesagt</div>' in letzte
+    anzahl = len(alt["gliederung"]["stufen"])
+    assert f"Stufe {anzahl}/{anzahl}" in letzte         # der Zaehler findet den umbenannten Abschnitt
+
+
+@pytest.mark.parametrize(("schild", "wort"), [
+    (("99", "Kurz"), "Szene 99"), (("eins", "Kurz"), "Nummer"), (("1", "x" * 29), "28"), (("1", "  "), "1 bis 28"),
+    (("1", "a\nb"), "Steuerzeichen")])
+def test_unpassendes_schild_legt_nichts_an(stumm: Lauf, teile: BauteileAttrappe, schild: tuple[str, str], wort: str,
+                                           capsys: pytest.CaptureFixture[str]) -> None:
+    vorher = set(stumm.ordner.parent.iterdir())
+    assert befehl(teile, "vertonen", stumm.kennung, "--schild", *schild) == 1
+    assert wort in capsys.readouterr().out and set(stumm.ordner.parent.iterdir()) == vorher
+
+
+def test_schild_nie_wie_ein_anderer_abschnitt(stumm: Lauf, teile: BauteileAttrappe,
+                                              capsys: pytest.CaptureFixture[str]) -> None:
+    szenen = stumm.stand()["szenen"]
+    assert szenen[0]["stufe"] != szenen[-1]["stufe"]
+    assert befehl(teile, "vertonen", stumm.kennung, "--schild", "1", szenen[-1]["stufe"]) == 1
+    assert "schon" in capsys.readouterr().out
+
+
+def test_nur_ein_fertiger_stummer_echter_lauf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stumm: Lauf,
+                                              teile: BauteileAttrappe, capsys: pytest.CaptureFixture[str]) -> None:
+    offen = lauf_anlegen(tmp_path, monkeypatch)
+    assert befehl(teile, "vertonen", offen.kennung) == 1 and "fertig" in capsys.readouterr().out
+    neu = vertont(teile, stumm)
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0
+    capsys.readouterr()
+    assert befehl(teile, "vertonen", neu.kennung) == 1 and "Stimme" in capsys.readouterr().out
+    stumm.aendern(lambda stand: stand.update(trocken=True))
+    assert befehl(teile, "vertonen", stumm.kennung) == 1 and "Trockenlauf" in capsys.readouterr().out
+
+
+def test_nur_bauen_gehoert_zum_vertonen(stumm: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    frisch = lauf_anlegen(tmp_path, monkeypatch)
+    assert befehl(teile, "starten", frisch.kennung, "--nur-bauen") == 1
+    assert "--nur-bauen" in capsys.readouterr().out and frisch.schritt() == "konzept"
+    neu = vertont(teile, stumm)
+    capsys.readouterr()
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen") == 1        # die Stimme braucht weiter ihren Schalter
+    assert "--mit-kosten" in capsys.readouterr().out and teile.aufrufe == []
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--trocken") == 2
+
+
+def test_nie_eine_sitzung(stumm: Lauf, teile: BauteileAttrappe, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fehlt wider Erwarten ein Befund, haelt der Lauf, statt ein Modell zu rufen."""
+    neu = vertont(teile, stumm)
+    neu.aendern(lambda stand: stand["befunde"].clear())
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 1
+    assert ablauf.SATZ_NUR_BAUEN in capsys.readouterr().out and neu.stand()["halt"]["grund"] == "sitzung"
+
+
+def test_nach_einem_halt_geht_es_weiter(stumm: Lauf, teile: BauteileAttrappe,
+                                        capsys: pytest.CaptureFixture[str]) -> None:
+    neu = vertont(teile, stumm)
+    teile.render_fehler = video_rendern.RenderFehler("Der Browser ist weg.")
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 1
+    teile.render_fehler = None
+    assert befehl(teile, "fortsetzen", neu.kennung, "--nur-bauen", "--mit-kosten") == 0, capsys.readouterr().out
+    assert len(teile.von("sprechen")) == len(stumm.stand()["szenen"])       # fertiger Ton wird nicht neu gesprochen
+
+
+def test_unbekannte_stimme_legt_nichts_an(stumm: Lauf, teile: BauteileAttrappe, monkeypatch: pytest.MonkeyPatch,
+                                          capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(ablauf.vertonen, "stimme_der_marke", _wartende_stimme)
+    vorher = set(stumm.ordner.parent.iterdir())
+    assert befehl(teile, "vertonen", stumm.kennung) == 1
+    assert "nicht eingerichtet" in capsys.readouterr().out and set(stumm.ordner.parent.iterdir()) == vorher
+
+
+def _wartende_stimme(*_: Any) -> str:
+    raise ablauf.LaufFehler("Die Stimme der Marke ist hier nicht eingerichtet.")
+
+
+def test_geaenderte_marke_haelt_vor_dem_sprechen(stumm: Lauf, teile: BauteileAttrappe,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    neu = vertont(teile, stumm)
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten",
+                  marke=MARKE | {"akzent": "#AA0000"}) == 1
+    assert "geändert" in capsys.readouterr().out and teile.von("sprechen") == []
+
+
+def test_protokoll_nennt_die_herkunft(stumm: Lauf, teile: BauteileAttrappe) -> None:
+    zeilen = (vertont(teile, stumm).ordner / "protokoll.jsonl").read_text(encoding="utf-8").splitlines()
+    (eintrag,) = [zeile for zeile in map(json.loads, zeilen) if zeile["art"] == "vertont"]
+    assert (eintrag["von"], eintrag["schilder"]) == (stumm.kennung, {})

@@ -32,6 +32,9 @@ python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --thema "<Th
 python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --konzept-pfad <datei>
 python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --zugang-regie <adresse> --zugang-pruefer <adresse> --budget <skript>
 python -m spaces.video.regie.werkzeuge.ablauf fortsetzen <kennung> --zugang-regie <adresse> --zugang-pruefer <adresse> --budget <skript>
+# Einen fertigen stummen Lauf vertonen: neuer Lauf, dieselben Texte, kein Modell
+python -m spaces.video.regie.werkzeuge.ablauf vertonen <kennung> --schild 6 "Zwei Agenten"
+python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --nur-bauen --mit-kosten
 python -m spaces.video.regie.werkzeuge.ablauf stand <kennung>
 python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das Werkbuch>"
 ```
@@ -57,6 +60,9 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
 - **Stimme:** Vorgabe ist stumm. Gesprochen wird nur mit `--stimme setup` bei `neu` und `--mit-kosten` bei jedem Start;
   das kann ElevenLabs kosten und braucht das Ja des Betreibers. Fertiger Ton bleibt; wechselt zwischen zwei Starts der
   Sprechweg (`WERKBANK_STIMME`), werden Szenen mit Ton, aber ohne Clip noch einmal gesprochen.
+- **Vertonen:** `vertonen` legt aus einem fertigen stummen Lauf einen zweiten an, der erste bleibt unverändert. Texte und
+  Befund sind dieselben, alle Clips entstehen neu, weil die Folien dem Ton folgen. Mit `--schild` (Szene, Name) heißt der
+  Abschnitt dieser Szene auf der Folie anders. `--nur-bauen` ruft nie ein Modell; ins Werkbuch kommt kein zweiter Eintrag.
 - **Rückgabe:** 0 getan (auch der Halt nach dem Konzept), 1 Halt oder Fehler, 2 falsche Angaben.
 
 | Variable (dazu die Ablage, siehe unten) | Wofür |

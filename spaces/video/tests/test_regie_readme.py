@@ -55,8 +55,8 @@ README = Path(__file__).resolve().parents[1] / "regie" / "README.md"
 # Obergrenze der README. Sie traegt nur, was die Anbindung wissen muss; eigene Saetze brauchen die Bildpruefung fuer
 # jeden Skill (Ersatzwerte, Render der Marke allein, die Ausnahme fuer ein leeres Stilblatt), "freigegeben heisst
 # nicht nutzbar", die Liste aus dem Register, der Fehler in Stufe 3 und Transkript und Messung aus dem Katalog. Dazu
-# kommt, was der Betreiber fuer einen Lauf der Regie wissen muss.
-ZEILEN_MAX = 340
+# kommt, was der Betreiber fuer einen Lauf der Regie und fuer das Vertonen wissen muss.
+ZEILEN_MAX = 346
 _PAKETE = ("spaces.video.regie.skills", "spaces.video.regie.katalog", "spaces.video.regie.werkzeuge")
 SCHEMA_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "schema"
 

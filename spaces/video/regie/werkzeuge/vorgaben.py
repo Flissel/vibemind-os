@@ -312,7 +312,7 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
         raise LaufFehler(SETUP_NICHT_LESBAR)
     marke = None if ohne_marke else bausteine.marke(daten.mandant)
     eigene_figur = werte.figur_quelle == "ablage"
-    neu: dict = {"marke": marke, "stimme": _stimme(lauf, setup), "figur": None if eigene_figur else werte.figur}
+    neu: dict = {"marke": marke, "stimme": _stimme(daten.stimme, setup), "figur": None if eigene_figur else werte.figur}
     if alt is not None:     # schon hier: Ein Lauf, der ohnehin haelt, braucht keine Bildpruefung
         _markenwerte_vergleichen(alt, neu)
 
@@ -397,8 +397,16 @@ def _frage(eingaben: dict) -> str:
     return "\n".join(teil for teil in (eingaben["thema"], eingaben["beschreibung"], *kurz) if teil)
 
 
-def _stimme(lauf: Lauf, setup: dict | None) -> str:
-    if lauf.daten.stimme != "setup":
+def stimme_der_marke(mandant: str, bausteine: Bausteine) -> str:
+    """Der Name der Stimme, mit der ein Lauf dieser Marke jetzt spraeche; ``LaufFehler``, wenn sie hier fehlt."""
+    setup = None if mandant == ALLGEMEIN else bausteine.setup_holen(mandant)
+    if video_setup.SETUP_NICHT_LESBAR in video_setup.werte({"setup": setup}).hinweise:
+        raise LaufFehler(SETUP_NICHT_LESBAR)
+    return _stimme("setup", setup)
+
+
+def _stimme(wahl: str, setup: dict | None) -> str:
+    if wahl != "setup":
         return "stumm"
     bekannt = video_stimme.bekannte_stimmen()
     # leere Menge: Stimmen des Kontos spricht dieser Weg nicht, eine solche Wahl wartet also

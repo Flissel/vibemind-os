@@ -3,6 +3,7 @@
     python -m spaces.video.regie.werkzeuge.ablauf neu --mandant firma-a --thema ... --zielgruppe ... --minuten 4
     python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --trocken
     python -m spaces.video.regie.werkzeuge.ablauf fortsetzen <kennung> --zugang-regie ... --zugang-pruefer ... --budget ...
+    python -m spaces.video.regie.werkzeuge.ablauf vertonen <kennung>
     python -m spaces.video.regie.werkzeuge.ablauf stand <kennung>
     python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "..."
 
@@ -37,7 +38,7 @@ from spaces.video.regie.probe.lauf import Abrufen, Starten, _budget_laden
 from spaces.video.regie.skills.ablage import ABLAGE_VAR, ablage
 from spaces.video.regie.skills.grenzen import SZENEN_MAX, SZENEN_MIN
 
-from . import bericht, trocken, werkbuch
+from . import bericht, trocken, vertonen, werkbuch
 from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, video_zusammenfuegen,
                     warten, werkbank_frei)
 from .bauteile import Bauteile
@@ -54,6 +55,7 @@ PLUS_MAX = 50                       # so viele Aufrufe mehr gibt ``--deckel-plus
 SATZ_DECKEL = ("Der Deckel dieses Laufs ist erreicht. Mehr Aufrufe gibt es nur mit: fortsetzen {kennung} --deckel-plus "
                f"<1 bis {PLUS_MAX}>")
 SATZ_OHNE_FORTSCHRITT = "Die Sitzung endete ohne Fortschritt."
+SATZ_NUR_BAUEN = "Für diesen Schritt müsste ein Modell antworten, mit --nur-bauen gibt es keins."
 SATZ_SITZUNGEN = f"Nach {SITZUNGEN_MAX} Sitzungen ist Schluss für diesen Start. Der Lauf lässt sich fortsetzen."
 
 # Ohne diese Angaben laeuft ein Video anders, als der Betreiber es kennt: ohne Video-Skill, ohne die Bilder, Codes und
@@ -95,7 +97,8 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
         if schritt == HALT_KONZEPT:
             return HALT_KONZEPT
         if schritt == FERTIG:
-            if not lauf.stand().get("trocken"):         # aus Mustertexten wird keine Lehre
+            # Aus Mustertexten wird keine Lehre, und der Befund einer vertonten Fassung steht schon beim stummen Lauf
+            if not (lauf.stand().get("trocken") or lauf.stand().get(vertonen.VERTONT_VON)):
                 werkbuch.eintragen(lauf)
             bericht.schreiben(lauf)
             return FERTIG
@@ -254,6 +257,29 @@ def _neu(args: argparse.Namespace, melden: Melden) -> int:
     return 0
 
 
+def _vertonen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | None) -> int:
+    schilder: dict[int, str] = {}
+    for nr, name in args.schild:
+        if not (nr.isascii() and nr.isdigit()):
+            raise LaufFehler("--schild braucht die Nummer einer Szene und den neuen Namen.")
+        if schilder.setdefault(int(nr), name) != name:
+            raise LaufFehler(f"Für Szene {nr} stehen zwei verschiedene Schilder da.")
+    quelle = _laden(args)
+    lauf, namen = vertonen.anlegen(quelle, bausteine or Bausteine.echt(), schilder)
+    melden(f"Angelegt: {lauf.kennung}, vertonte Fassung von {quelle.kennung}")
+    melden(f"Ordner: {lauf.ordner}")
+    for alt, neu in namen.items():
+        melden(f"Schild geändert: „{alt}“ heißt jetzt „{neu}“")
+    texte = [szene["text"]["sprechtext"] for szene in lauf.stand()["szenen"]]
+    melden(f"Zu sprechen: {len(texte)} Szenen, {sum(map(len, texte))} Zeichen. Über ElevenLabs kostet das.")
+    melden(f"Es läuft noch nichts. Weiter mit: starten {lauf.kennung} --nur-bauen --mit-kosten")
+    return 0
+
+
+def _keine_sitzung(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+    return Sitzung(0, "", SATZ_NUR_BAUEN)
+
+
 def _stimme_nennen(t: Bauteile, melden: Melden) -> None:
     weg = "direkt über ElevenLabs" if video_stimme.direkt_elevenlabs() else "über den Sprech-Dienst"
     try:
@@ -320,6 +346,8 @@ def _nichts_laeuft_mehr(lauf: Lauf) -> None:
 def _darf_laufen(lauf: Lauf, args: argparse.Namespace) -> None:
     """``LaufFehler``, wenn dieser Befehl nicht zu diesem Lauf passt; geaendert ist dann noch nichts."""
     stand = lauf.stand()
+    if args.nur_bauen and stand.get(vertonen.VERTONT_VON) is None:
+        raise LaufFehler("--nur-bauen geht nur mit einem Lauf, der mit vertonen entstand.")
     if args.trocken:
         trocken.pruefen(lauf)
     if stand.get("trocken") is True and not args.trocken:
@@ -370,8 +398,8 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
                                  "--mit-kosten.")
         if args.trocken:
             melden("Trockenlauf: Es antwortet kein Modell, die Texte sind Muster.")
-        sitzung: SitzungStarten = trocken.sitzung
-        if not args.trocken:
+        sitzung: SitzungStarten = _keine_sitzung if args.nur_bauen else trocken.sitzung
+        if not (args.trocken or args.nur_bauen):
             sitzung = _hermes_sitzung(args, starten, abrufen)
             _nachzaehlen(lauf, sitzung)
         stand = lauf.stand()
@@ -456,7 +484,9 @@ def _parser() -> argparse.ArgumentParser:
     for name, hilfe in (("starten", "einen neuen Lauf fahren"), ("fortsetzen", "nach einem Halt weiterfahren")):
         fahrt = befehle.add_parser(name, help=hilfe)
         fahrt.add_argument("kennung")
-        fahrt.add_argument("--trocken", action="store_true", help="mit Mustertexten, ohne Modell, stumm")
+        weise = fahrt.add_mutually_exclusive_group()
+        weise.add_argument("--trocken", action="store_true", help="mit Mustertexten, ohne Modell, stumm")
+        weise.add_argument("--nur-bauen", action="store_true", help="eine vertonte Fassung bauen, ohne Modell")
         fahrt.add_argument("--zugang-regie", help="Adresse des Zugangs der Regie auf 127.0.0.1")
         fahrt.add_argument("--zugang-pruefer", help="Adresse des Zugangs des Prüfers auf 127.0.0.1")
         fahrt.add_argument("--budget", type=Path, help="Budget-Skript mit der Funktion tagesstand")
@@ -468,6 +498,10 @@ def _parser() -> argparse.ArgumentParser:
             fahrt.add_argument("--deckel-plus", type=int, choices=range(1, PLUS_MAX + 1), metavar=f"1..{PLUS_MAX}",
                                help="so viele Aufrufe mehr für die Rolle, die den Deckel erreicht hat")
 
+    ton = befehle.add_parser("vertonen", help="einen fertigen stummen Lauf als neuen Lauf mit Stimme anlegen")
+    ton.add_argument("kennung")
+    ton.add_argument("--schild", nargs=2, action="append", default=[], metavar=("SZENE", "NAME"),
+                     help="kürzerer Name für den Abschnitt dieser Szene")
     befehle.add_parser("stand", help="zeigen, wo ein Lauf steht").add_argument("kennung")
     urteil = befehle.add_parser("urteil", help="das Wort des Betreibers ins Werkbuch schreiben")
     urteil.add_argument("kennung")
@@ -478,9 +512,10 @@ def _parser() -> argparse.ArgumentParser:
 def _argumente(argv: list[str] | None) -> argparse.Namespace:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.befehl in ("starten", "fortsetzen") and not args.trocken:
+    if args.befehl in ("starten", "fortsetzen") and not (args.trocken or args.nur_bauen):
         if not (args.zugang_regie and args.zugang_pruefer and args.budget):
-            parser.error("Entweder --trocken oder --zugang-regie, --zugang-pruefer und --budget angeben.")
+            parser.error("Entweder --trocken, --nur-bauen (vertonte Fassung) oder --zugang-regie, --zugang-pruefer und "
+                         "--budget angeben.")
         for zugang in (args.zugang_regie, args.zugang_pruefer):
             try:
                 zugang_pruefen(zugang)
@@ -502,6 +537,8 @@ def main(argv: list[str] | None = None, *, bausteine: Bausteine | None = None, b
     try:
         if args.befehl == "neu":
             return _neu(args, melden)
+        if args.befehl == "vertonen":
+            return _vertonen(args, melden, bausteine)
         if args.befehl == "stand":
             return _stand(args, melden)
         if args.befehl == "urteil":
