@@ -5,3 +5,12 @@ Ohne Abhaengigkeiten, damit beide Seiten sie billig importieren."""
 BELEGE_MAX = 40              # Belege je Szene
 BELEG_AUSSAGE_MAX = 500      # Zeichen einer Aussage (nach dem Trimmen)
 BELEG_QUELLE_MAX = 200       # Zeichen eines Quellennamens (nach dem Trimmen)
+
+# Kurzform (Reel aus einem geprueften Kurzvideo-Konzept, ohne Modell; 23.12.2026, workers/werkbank_kurzform.py)
+KURZ_SZENEN_MIN, KURZ_SZENEN_MAX = 2, 6           # Szenen je Reel
+KURZ_ABSCHNITTE_JE_SZENE = 4                      # k = ceil(Abschnitte / 4) Szenen
+KURZ_ABSCHNITTE_MIN, KURZ_ABSCHNITTE_MAX = 2, 4   # Abschnitte je Szene
+KURZ_SCHRITTE_MIN, KURZ_SCHRITTE_MAX = 2, 16      # Schritte je Szene (Vorlagen des Hochformats)
+NAH_WORTE = 3                                     # ein Bild, das kuerzer steht (in Woertern), faehrt "nah"
+# Einzige Quelle fuer API, Arbeiter und Seite: so wird ein Reel geaendert (nicht in der Werkbank)
+REEL_SATZ = "Ein Reel änderst du im Konzept und gibst es neu an die Werkbank."
