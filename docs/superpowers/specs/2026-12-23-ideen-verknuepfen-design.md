@@ -309,6 +309,30 @@ unberührt.
 5. Lässt der Klassifizierer eine von Hand gesetzte Einordnung in Ruhe?
 6. Lässt sich der Stand eines Werkbank-Auftrags mit der kurzen Nummer lesend erfragen?
 
+### Ergebnis der Stufe V0 (gemessen am 23.12.2026)
+
+Nur gelesen, nichts geändert.
+
+1. **Ja, eingespielt und aktiv.** `ideas` und `canvas_nodes` tragen beide den Auslöser. In den
+   Warteschlangen stehen 203 und 888 Zeilen, davon ist keine offen. **Abweichung vom Entwurf:** Der
+   Markdown-Abgleich in die PC-App ist nicht abgeschaltet. Sein Starter setzt den Schalter auf an, und
+   der Prozess läuft. Abschnitt 6.4 und Festlegung 9 in Abschnitt 11 gehen vom Gegenteil aus. V1 berührt
+   das nicht; vor V2 muss entschieden sein, ob er ausgeht oder ob beide nebeneinander laufen.
+2. **Offen.** Geht erst nach einem echten Lauf des Entwurfsdienstes.
+3. **Offen.** Geht erst nach einem echten Lauf; die gebaute Umgebung enthält keine Oberfläche.
+4. **Ja, laut Quelltext** des laufenden Rowboat-Stands, nicht in der App ausprobiert. Der Bezug braucht
+   Ordner und Endung, also `[[Ideen/<Ordner>/index.html]]`: Ohne sie gilt ein Name nur, wenn es ihn
+   einmal gibt, und `index.html` gibt es je Idee. Im Ordnernamen sind `[ ] | # ^ / \ :` und `..` nicht
+   erlaubt.
+5. **Nur, wenn `classified_at` gesetzt ist.** Der Klassifizierer nimmt jede Idee ohne diesen Zeitpunkt
+   und überschreibt die Einordnung, egal was in `auto_classified` steht. Das Werkzeug aus 6.2 setzt den
+   Zeitpunkt deshalb mit. Dann überschreibt nur noch ein Lauf mit ausdrücklich genannten Kennungen.
+   Nebenbefund: Die Prüfregel für die erlaubten Werte von `category` fehlt auf der echten Datenbank. Das
+   Werkzeug prüft sie selbst.
+6. **Nur in der Datenbank.** Die kurze Nummer ist der Anfang der Auftragskennung, der Stand steht in
+   `auftrag.auftraege`. Einen Weg über HTTP, der die kurze Nummer annimmt, habe ich nicht gefunden. V3
+   braucht dafür eine lesende Abfrage oder einen kleinen neuen Weg.
+
 ## 10. Fragen an den Betreiber (alle drei am 23.12.2026 entschieden)
 
 Seine Antworten, getippt am 23.12.2026: zu 1 „ja“ (die Werkstatt läuft nur über unseren Dienst,
