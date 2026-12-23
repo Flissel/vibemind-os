@@ -31,6 +31,7 @@ from pathlib import Path
 
 from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_slides,
                                    video_texte)
+from spaces.marketing.workers import video_takt
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
 from spaces.marketing.workers.video_rendern import szene_rendern
@@ -545,7 +546,8 @@ def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: 
     return {s["nr"]: s for s in gelesen}
 
 
-def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str = "") -> list[str]:
+def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str = "",
+              werk: dict | None = None) -> list[str]:
     if szene is None:
         return ["Die Szene fehlt in der Antwort oder ist nicht lesbar."]
     if zeile.get("rueckgabe_von") == "clip" and szene.get("aendert_text") is False:
@@ -553,7 +555,18 @@ def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str =
     # Code-Folien: die Zeilen kommen aus der Datei, nicht vom Modell (vor der Pruefung, damit die Form stimmt);
     # Bildschirm-Folien: das genannte Bild muss es in einem freigegebenen Bildordner geben
     return (video_code.aufloesen(szene) + video_bild.aufloesen(szene)
-            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept))
+            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept, *_format_und_figur(werk, zeile, szene)))
+
+
+def _format_und_figur(werk: dict | None, zeile: dict, szene: dict) -> tuple[str, bool]:
+    """Format und grosse Figur, mit denen die Szene spaeter gerendert wird (wie in _szene_erzeugen): das Format der
+    Zeile, die Figur aus erklaer_rahmen mit der Bildart der Antwort; gross nur, wenn es ihre Bilder gibt (komposition).
+    Quer zaehlt die Figur fuer die Pruefung nicht, darum wird der Rahmen nur hochkant bestimmt."""
+    format_ = video_slides.format_von(zeile)
+    if format_ != "hoch" or not isinstance(werk, dict):
+        return format_, False
+    rahmen = erklaer_rahmen(werk, {**zeile, "bildart": szene.get("bildart")})
+    return format_, bool(rahmen and rahmen.get("figur_gross") and video_slides.figur_dateien(rahmen.get("figur")))
 
 
 def _abgeben(c: _Lauf, aid: str, zeile: dict, szene: dict) -> bool | list[str]:
@@ -663,7 +676,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
         for gruppe in gruppen:
             antworten = _szenen_fragen(c, werk, ktx, gruppe, None, ziel)
-            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept) for z in gruppe}
+            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept, werk) for z in gruppe}
             bestanden = {nr: antworten[nr] for nr, f in fehler_je.items() if not f}
             if bestanden:                                  # nur in der ersten Runde: Abwechslung und Laenge
                 fehler_je.update(video_texte.video_pruefen(bestanden, vorher=folgen.get(min(bestanden) - 1),
@@ -685,7 +698,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
             antworten = _szenen_fragen(c, werk, ktx, [z for z, _ in stapel], {z["nr"]: f for z, f in stapel}, ziel)
             for zeile, _alt in stapel:
                 szene = antworten.get(zeile["nr"])
-                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept)
+                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept, werk)
                 versuch: list[tuple[dict, list[str]]] = []
                 if not fehler:
                     abgegeben += _abgeben_oder_durchfallen(c, aid, zeile, szene, versuch)
@@ -951,12 +964,14 @@ def _buchen(c: _Lauf, art: str, aid8: str, nr: int, weg: str, ergebnis: str) -> 
 
 
 def _sprechen_gezaehlt(c: _Lauf, weg: str | None, aid8: str, nr: int, text: str, stimme: str, ordner: Path,
-                       aussprache: dict[str, str] | None = None):
+                       aussprache: dict[str, str] | None = None, takt: dict | None = None):
     """`c.sprechen` mit Buchung nach dem Sprechen: direkt die Ergebniszeile (die gezaehlte Zeile steht schon),
     ueber den Dienst eine gezaehlte Zeile nur, wenn ElevenLabs sprach oder sprechen sollte. aussprache: die Liste
-    der Firma (Brief 6), geht unveraendert an `c.sprechen`; an der Zaehlung aendert sie nichts."""
+    der Firma (Brief 6), geht unveraendert an `c.sprechen`; an der Zaehlung aendert sie nichts. takt: Schluesselwoerter
+    fuers Sprechen im Takt (`_takt_fuer`); None laesst den Aufruf wie bisher, damit jedes `sprechen` ohne diese
+    Schluesselwoerter weiter passt."""
     try:
-        gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {})
+        gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {}, **(takt or {}))
     except Exception as e:
         if weg == "direkt":
             _buchen(c, "ergebnis", aid8, nr, weg, "fehler")
@@ -1074,6 +1089,17 @@ def _layout_variante(zeile: dict, variante: int) -> int:
     return variante + versatz
 
 
+def _takt_fuer(werk: dict, zeile: dict, nr: int) -> dict | None:
+    """Schluesselwoerter fuers Sprechen im Takt (22.12.2026): nur hochkant, im Format, mit dem die Szene gerendert
+    wird. Die letzte Szene des Werks (hoechste nr, gezaehlt wie in erklaer_rahmen) haelt am Ende ENDHALT_S, damit das
+    Video nicht mitten im Ausklang endet. Quer: None, der Aufruf bleibt wie bisher."""
+    if video_slides.format_von(zeile) != "hoch":
+        return None
+    nummern = [s["nr"] for s in werk.get("szenen") or [] if isinstance(s, dict) and isinstance(s.get("nr"), int)]
+    letzte = nr >= max([*nummern, nr])      # die eigene Szene zaehlt immer mit, auch in einer alten Momentaufnahme
+    return {"takt": True, "endhalt_s": video_takt.ENDHALT_S if letzte else 0.0}
+
+
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     aid = str(werk["auftrag"])
     _fehler_nachmelden(c, werk)
@@ -1113,7 +1139,9 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     try:
         ordner.mkdir(parents=True, exist_ok=True)
         gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner,
-                                        firmen_aussprache(werk))
+                                        firmen_aussprache(werk), _takt_fuer(werk, zeile, nr))
+        if getattr(gesprochen, "worte_quelle", "") == "geschaetzt":     # Untertitel ungenauer; die Szene laeuft weiter
+            LOG.warning("Wort-Zeiten geschaetzt (Szene %d)", nr)
         phase = "rendern"
         ziel = ordner / name
         rahmen = erklaer_rahmen(werk, zeile)

@@ -1,0 +1,22 @@
+{
+ "marke": {"akzent": "#4C8DFF", "schrift": "manrope"},
+ "szenen": [
+  {
+   "text": "Ein kleiner Garten braucht wenig Zeit am Tag. Wasser am Morgen reicht für die meisten Pflanzen. Am Abend lohnt ein kurzer Blick auf die Blätter.",
+   "bild": {"schritte": [
+    {"vorlage": "bildszene", "datei": "probe/bild-1.png", "schlagwort": "Wenig Zeit", "ab_satz": 0},
+    {"vorlage": "bildszene", "datei": "probe/bild-2.png", "ab_satz": 0, "ab_wort": 3},
+    {"vorlage": "bildszene", "datei": "probe/bild-2.png", "ab_satz": 1},
+    {"vorlage": "bildszene", "datei": "probe/bild-3.png", "ab_satz": 2}
+   ]}
+  },
+  {
+   "text": "So wächst der Garten ruhig durch den Sommer. Probier es in dieser Woche einfach aus.",
+   "bild": {"schritte": [
+    {"vorlage": "bildszene", "datei": "probe/bild-4.png", "ab_satz": 0},
+    {"vorlage": "bildszene", "datei": "probe/bild-1.png", "ab_satz": 0, "ab_wort": 4},
+    {"vorlage": "bildszene", "datei": "probe/bild-3.png", "ab_satz": 1}
+   ]}
+  }
+ ]
+}

@@ -136,6 +136,29 @@ def test_bildplan_fehler_werden_gemeldet():
     assert any("Bildart" in x for x in szene_pruefen(SZENE(bildart="x"), AUFTRAG, KONTEXT))
 
 
+BILD_LANGE_PUNKTE = {"schritte": [
+    {"vorlage": "titel", "ab_satz": 0, "zeile": "Die Schulung", "unterzeile": "Kurz erklärt"},
+    {"vorlage": "stichpunkte", "ab_satz": 2, "ueberschrift": "Ablauf",
+     "punkte": ["Anmeldung über das Formular auf der Seite", "Vorgespräch mit dem Team",
+                "Erster Termin vor Ort in der Firma", "Nacharbeit"]}]}
+
+
+def test_hochkant_mit_grosser_figur_verlangt_kurze_stichpunkte():
+    """Nachbesserung 22.12.2026: hochkant neben der grossen Figur hoechstens 3 Punkte zu je 30 Zeichen; der Satz
+    sagt dem Textmodell, was zu kuerzen ist. Quer und hochkant ohne grosse Figur bleibt alles wie bisher."""
+    gross = {"figur": "tux", "figur_gross": True}
+    f = szene_pruefen(SZENE(bild=BILD_LANGE_PUNKTE, format="hoch", erklaer=gross), AUFTRAG, KONTEXT)
+    assert any("Schritt 2, stichpunkte" in x and "hoechstens 3 Punkte" in x for x in f), f
+    assert any("Schritt 2, stichpunkte" in x and "statt hoechstens 30 Zeichen" in x for x in f), f
+    # auch ohne Feld an der Szene, wenn der Aufrufer Format und Figur nennt
+    assert szene_pruefen(SZENE(bild=BILD_LANGE_PUNKTE), AUFTRAG, KONTEXT, format="hoch", figur_gross=True) == f
+    assert szene_pruefen(SZENE(bild=BILD_LANGE_PUNKTE), AUFTRAG, KONTEXT) == []
+    assert szene_pruefen(SZENE(bild=BILD_LANGE_PUNKTE, erklaer=gross), AUFTRAG, KONTEXT) == []
+    assert szene_pruefen(SZENE(bild=BILD_LANGE_PUNKTE, format="hoch"), AUFTRAG, KONTEXT) == []
+    assert szene_pruefen(SZENE(bild=BILD_LANGE_PUNKTE, format="hoch", erklaer={"figur": "tux"}),
+                         AUFTRAG, KONTEXT) == []
+
+
 def test_kaputtes_json_none():
     assert szenen_lesen("kein json") is None
     assert szenen_lesen('{"szenen": [{"nr": 1}]}') is None

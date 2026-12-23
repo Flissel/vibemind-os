@@ -1,0 +1,69 @@
+# Hermes-Profil "video-regie" (Video-Regie Stufe 2): Vorlage fuer werkzeuge/heim.py, das daraus je Sitzung einen
+# Wegwerf-Heimordner baut. Die Regie schreibt Konzept, Gliederung und Szenen.
+#
+# Der Agent hat nur die Werkzeuge des MCP-Servers "regie" (spaces/video/regie/werkzeuge/server.py): keine eigenen von
+# Hermes, kein Gedaechtnis, keine Skill-Pflege. Riegel wie im Profil "video-skill-macher"; eine leere Liste in
+# platform_toolsets laesst MCP-Server zu.
+#
+# Je Lauf setzt heim_bauen: base_url (nur 127.0.0.1), command, env (Ordner des Laufs, Rolle, Ablagen; nie ein
+# Geheimnis), tools.include nach Rolle und Bildweg, max_turns. Ohne Lauf in env startet der Server nicht.
+model:
+  default: claude-code-opus
+  provider: custom
+  base_url: null
+platform_toolsets:
+  cli: []
+  api_server: []
+mcp_servers:
+  regie:
+    command: null
+    args: [-m, spaces.video.regie.werkzeuge.server]
+    env: {}
+    timeout: 2400            # Sekunden je Aufruf; Standbilder brauchen lange, wenn der Rechner ausgelastet ist
+    connect_timeout: 60
+    tools:
+      include: [auftrag_lesen, konzept_abgeben, gliederung_abgeben, szenen_abgeben]
+      resources: false
+      prompts: false
+    sampling:
+      enabled: false         # der Server fragt nie selbst das Modell
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+  nudge_interval: 0
+  flush_min_turns: 0
+skills:
+  creation_nudge_interval: 0
+  external_dirs: []
+plugins:
+  enabled: []
+auxiliary:
+  title_generation:
+    enabled: false         # sonst ein zweiter Modellaufruf nur fuer einen Titel
+agent:
+  max_turns: 166           # Deckel fuer den laengsten Lauf (15 Szenen)
+  api_max_retries: 1       # ein Versuch: sonst bucht ein gescheiterter Aufruf mehrfach
+  verify_on_stop: false
+  disabled_toolsets:
+    - terminal
+    - file
+    - web
+    - browser
+    - code_execution
+    - delegation
+    - memory
+    - skills
+    - session_search
+    - cronjob
+    - computer_use
+    - vision
+    - video
+    - image_gen
+    - video_gen
+    - tts
+    - x_search
+    - homeassistant
+    - spotify
+    - todo
+    - clarify
+    - kanban               # holt Hermes sonst bei leerer Plattformliste als "nicht konfigurierbar" zurueck

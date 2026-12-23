@@ -2,7 +2,8 @@
 
 Ein Bereich ist ein Teil der Oberflaeche (Plan, Marke, Newsletter, ...). Er meldet seine Werkzeuge an: `werkzeuge`
 gibt es nur auf seinen Seiten, `fest` (Lese-Werkzeuge) auf jeder Seite. Jedes Werkzeug hat einen Parameter
-`firma`, den der Werkzeug-Server fest bindet; kein Werkzeug bestellt, versendet, nimmt ab oder loescht.
+`firma`, den der Werkzeug-Server fest bindet; kein Werkzeug bestellt, versendet, nimmt ab oder loescht. Die Werkzeuge
+aus BRAUCHT_WERK gibt es nur mit offenem Video (`werk` im Seitenbezug), das der Server ebenso bindet.
 Ein Bereich mit `uebergabe=False` (der Merkzettel) ist kein Ziel von `uebergeben`.
 
 Rein: kein Netz, keine Datenbank. `chat.werkzeuge` laedt `claw.werkzeuge` erst beim Aufruf.
@@ -17,10 +18,13 @@ from typing import Callable
 
 from spaces.marketing.chat.werkzeuge import (entwurf_lesen, folge_lesen, kampagne_lesen, kampagnen_lesen, marke_lesen,
                                              merkzettel_lesen, newsletter_lesen, plan_lesen, plan_vorschlagen,
-                                             podcast_lesen, reel_lesen, reels_lesen, video_lesen, videos_lesen,
+                                             podcast_lesen, reel_lesen, reels_lesen, video_lesen,
+                                             video_ton_vormerken, video_wunsch_eintragen, videos_lesen,
                                              wartet_auf_dich)
 
 STUECKE = ("monat", "kampagne", "inhalt", "video", "folge", "werk")
+BRAUCHT_WERK = frozenset({"video_wunsch_eintragen", "video_ton_vormerken"})     # nur mit offenem Video (satz)
+SZENE_MAX = 999
 TITEL_MAX = 80
 BEZUG_MAX_BYTES = 2048
 SPERRLISTE = frozenset({"reel_beauftragen", "podcast_beauftragen", "newsletter_bild_beauftragen",
@@ -50,6 +54,8 @@ class Bereich:
     dateien: tuple = ()                            # Dateiarten, die der Bereich annimmt (ab Stufe 2)
     seite: Callable[[dict], str] | None = None     # Adresse der Seite zu einem Bezug
     uebergabe: bool = True                         # Ziel von `uebergeben`?
+    regeln: str = ""                               # nur im Auftrag, wenn die Werkzeuge aus BRAUCHT_WERK frei sind
+    ohne_werk: str = ""                            # sonst dieser Satz hinter `hinweis`, nie in der Liste der Ziele
 
 
 def _feste_seite(pfad: str) -> Callable[[dict], str]:
@@ -61,6 +67,11 @@ def _plan_seite(bezug: dict) -> str:
     if isinstance(monat, str) and _MONAT.fullmatch(monat):
         return "/oberflaeche/plan?" + urllib.parse.urlencode({"monat": monat})
     return "/oberflaeche/plan"
+
+
+def _werkbank_seite(bezug: dict) -> str:
+    werk = _stueck_gueltig("werk", bezug.get("werk"))
+    return f"/oberflaeche/werkbank/{werk}" if werk else "/oberflaeche/werkbank"
 
 
 BEREICHE: dict[str, Bereich] = {b.name: b for b in (
@@ -102,10 +113,30 @@ BEREICHE: dict[str, Bereich] = {b.name: b for b in (
                 "Podcastseite entsteht."),
     Bereich(
         name="werkbank", titel={"de": "Lange Videos", "en": "Long videos"},
-        seite=_feste_seite("/oberflaeche/werkbank"),
+        werkzeuge=(video_wunsch_eintragen, video_ton_vormerken), seite=_werkbank_seite,
         hinweis="Hier geht es um lange Videos aus der Werkbank. "
                 "Ein Vorschlag ist hier ein Thema, eine Gliederung oder eine Szene, die erst nach einem Ja auf der "
-                "Werkbankseite umgesetzt wird."),
+                "Werkbankseite umgesetzt wird.",
+        regeln="Offen ist die Prüfseite eines Videos. Mit `video_wunsch_eintragen` und `video_ton_vormerken` merkst "
+               "du Änderungen vor. Es ändert sich erst etwas, wenn der Betreiber auf der Karte über dem Chat „Ja, "
+               "anwenden“ drückt; sag das dazu. Ein getipptes Ja löst nichts aus. Nimmst du eine Vormerkung "
+               "zurück, gilt das dagegen sofort, ohne „Ja, anwenden“.\n"
+               "„Hier“ ist die laufende Szene aus dem Seitenbezug. Steht dort eine, nimm sie, ohne nach "
+               "einer anderen zu fragen. Steht dort keine, frag nach der Nummer. Nenn immer die Szene, die du "
+               "genommen hast.\n"
+               "Trag die Worte des Betreibers ein. Lös nur Bezüge wie „hier“ auf, formulier nichts aus und füg nichts "
+               "hinzu.\n"
+               "Ein weiterer Wunsch ergänzt den gespeicherten. Ersetz oder leer ihn nur, wenn der Betreiber es sagt; "
+               "bei einem Widerspruch frag vorher. Lies dafür zuerst `video_lesen` und gib den gespeicherten Text "
+               "wörtlich als `bisher` mit. Ist unklar, was der Betreiber selbst getippt hat, zeig ihm den ganzen Text "
+               "und frag, was weg soll.\n"
+               "Nenn danach, was jetzt insgesamt im Feld der Szene steht.\n"
+               "Einen Wunsch für das ganze Video verteilst du nicht von dir aus. Frag, welche Szenen gemeint sind, "
+               "und nenn „Ganz neu ab Gliederung“ auf der Seite als anderen Weg. Sagt der Betreiber „alle Szenen“, "
+               "trag ihn überall ein und nenn die Zahl.\n"
+               "„Nur Ton neu“ spricht denselben Text noch einmal und kann Geld kosten. „Ganz neu“, „An Sales“, das "
+               "Urteil über Clips, eigener Sprechtext, Stimme und Aussprache gehen nur auf der Seite.",
+        ohne_werk="Wünsche zu einem Video gehen nur, wenn seine Prüfseite offen ist."),
     Bereich(
         name="merkzettel", titel={"de": "Merkzettel", "en": "Notes"}, uebergabe=False,
         seite=_feste_seite("/oberflaeche/merkzettel"),
@@ -136,9 +167,11 @@ def fester_satz() -> tuple[Callable, ...]:
     return _eindeutig(fn for b in BEREICHE.values() for fn in b.fest)
 
 
-def satz(bereich: str) -> tuple[Callable, ...]:
-    """Werkzeuge des Bereichs, dann der feste Satz. Unbekannter Bereich: nur der feste Satz."""
-    return _eindeutig((*_bereich(bereich).werkzeuge, *fester_satz()))
+def satz(bereich: str, bezug: object = None) -> tuple[Callable, ...]:
+    """Werkzeuge des Bereichs, dann der feste Satz. Unbekannter Bereich: nur der feste Satz. BRAUCHT_WERK faellt weg,
+    wenn der Seitenbezug kein gueltiges Video nennt."""
+    ohne = frozenset() if offenes_werk(bezug) else BRAUCHT_WERK
+    return tuple(fn for fn in _eindeutig((*_bereich(bereich).werkzeuge, *fester_satz())) if fn.__name__ not in ohne)
 
 
 def titel(bereich: str, sprache: str) -> str:
@@ -164,9 +197,9 @@ def _stueck_gueltig(schluessel: str, wert: object) -> str | None:
 def bezug_pruefen(roh: object) -> dict:
     """Seitenbezug aus Seite oder Browser auf Form und Laenge pruefen.
 
-    Bleibt: `bereich` (unbekannt -> allgemein), `titel` (ohne Steuerzeichen, gekuerzt) und hoechstens ein gueltiges
-    Stueck. Anderes faellt weg. Mehr als ein Stueck oder mehr als 2048 Bytes -> BezugFehler. Ob das Stueck zur
-    Firma gehoert, pruefen die Werkzeuge beim Zugriff.
+    Bleibt: `bereich` (unbekannt -> allgemein), `titel` (ohne Steuerzeichen, gekuerzt), hoechstens ein gueltiges
+    Stueck und zu einem `werk` die laufende `szene` (kein eigenes Stueck). Anderes faellt weg. Mehr als ein Stueck oder
+    mehr als 2048 Bytes -> BezugFehler. Ob das Stueck zur Firma gehoert, pruefen die Werkzeuge beim Zugriff.
     """
     if not isinstance(roh, dict):
         return {"bereich": "allgemein"}
@@ -191,7 +224,18 @@ def bezug_pruefen(roh: object) -> dict:
         wert = _stueck_gueltig(s, roh[s])
         if wert is not None:
             bezug[s] = wert
+    szene = roh.get("szene")
+    if "werk" in bezug and type(szene) is int and 1 <= szene <= SZENE_MAX:      # type: True ist keine Nummer
+        bezug["szene"] = szene
     return bezug
+
+
+def offenes_werk(bezug: object) -> str | None:
+    """Kennung des offenen Videos aus dem Seitenbezug; None, wenn er keins nennt oder unbrauchbar ist."""
+    try:
+        return bezug_pruefen(bezug).get("werk")
+    except BezugFehler:
+        return None
 
 
 def ort(bezug: dict, sprache: str) -> str:

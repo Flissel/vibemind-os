@@ -119,6 +119,10 @@ class ShimError(RuntimeError):
     """Raised when the CLI could not produce a usable answer."""
 
 
+class WerkzeugeFehlen(ShimError):
+    """Der Werkzeug-Server einer Chat-Runde war nicht da: eine Antwort waere ohne Werkzeuge entstanden."""
+
+
 class ShimEingabeFehler(ValueError):
     """Die Anfrage selbst ist ungueltig (z. B. falsches Bildformat) -> HTTP 400."""
 
@@ -246,6 +250,16 @@ _CHAT_PFLICHT = ("firma", "bereich", "bezug", "bitte")
 _CHAT_FIRMA = re.compile(r"[a-z][a-z0-9_-]{0,40}")
 _CHAT_BITTE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 _CHAT_MODUL = "spaces.marketing.claw.chat_werkzeuge"
+# So lange darf der Werkzeug-Server einer Chat-Runde starten (Vorgabe der CLI: 30 s, unter Last zu wenig; gemessen
+# 23.12.2026). Zweimal diese Frist und eine Antwort muessen in chat_worker.LLM_ZEITLIMIT_S (300 s) passen.
+_CHAT_STARTFRIST_MS = 90_000
+_CHAT_VERSUCHE = 2
+# Beide Versuche und die Antwort zusammen: knapp unter chat_worker.LLM_ZEITLIMIT_S (300 s), danach hoert niemand mehr zu.
+_CHAT_ZEITLIMIT_S = 290.0
+# Die Aufgabenplanung startet die Tuer mit gesenkter Prioritaet, und jeder Kindprozess erbt sie. Unter Last startete der
+# Werkzeug-Server deshalb rund viermal langsamer (gemessen 23.12.2026). CLI und Werkzeug-Server einer Chat-Runde laufen
+# normal; ausserhalb von Windows gibt es diese Klassen nicht (0 = keine Angabe).
+_CHAT_PRIORITAET = getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0)
 # marketing_ohne_werkzeuge darf dabei sein (der Arbeiter schickt es mit, damit eine alte Tuer ohne marketing_chat
 # auf "keine Werkzeuge" faellt); marketing_chat gewinnt, die Runde bleibt genau dieselbe.
 _CHAT_NICHT_MIT = ("marketing_stream", "marketing_websuche")
@@ -346,7 +360,8 @@ def _chat_server(chat: dict) -> tuple[dict[str, Any], list[str]]:
             "PYTHONPATH": modul["wurzel"],
         },
     }
-    namen = [f"mcp__{werkzeuge.SERVER}__{n}" for n in werkzeuge.namen(chat["bereich"], chat["quelle"])]
+    namen = [f"mcp__{werkzeuge.SERVER}__{n}"
+             for n in werkzeuge.namen(chat["bereich"], chat["quelle"], chat["bezug"])]
     return {werkzeuge.SERVER: spec}, namen
 
 
@@ -437,7 +452,9 @@ def _build_command(
         if denken and _denken_erlaubt():
             argv += ["--max-thinking-tokens", str(DENK_TOKEN), "--thinking-display", "summarized"]
     else:
-        argv = [cli, "-p", "--output-format", "json"] + _model_args(model)
+        # Chat-Runde: als Strom, denn nur dort steht in der Startmeldung, ob der Werkzeug-Server da ist.
+        form = ["json"] if chat is None else ["stream-json", "--verbose"]
+        argv = [cli, "-p", "--output-format", *form] + _model_args(model)
 
     # Keep the call cheap and deterministic: no inherited project/user settings
     # and no ambient MCP servers.
@@ -573,6 +590,8 @@ def _build_command(
     # Never let an ambient key silently redirect the CLI itself.
     environment.pop("ANTHROPIC_API_KEY", None)
     environment.pop("ANTHROPIC_AUTH_TOKEN", None)
+    if chat is not None:
+        environment["MCP_TIMEOUT"] = str(_CHAT_STARTFRIST_MS)
     return argv, system_prompt_file, environment
 
 
@@ -607,6 +626,103 @@ def _laufen_mit_zeitlimit(argv: list[str], eingabe: str, *, timeout: float, cwd:
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
+def _sicher_beenden(proc: subprocess.Popen) -> None:
+    """Baum beenden, ohne selbst zu scheitern: unter Last kann auch taskkill zu lange brauchen."""
+    try:
+        _baum_beenden(proc.pid)
+    except (subprocess.TimeoutExpired, OSError):
+        proc.kill()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _werkzeuge_da(start: dict[str, Any], server: str) -> bool:
+    """Startmeldung der CLI (system/init): ist der Server verbunden und mindestens eines seiner Werkzeuge da?"""
+    verbunden = any(isinstance(s, dict) and s.get("name") == server and s.get("status") == "connected"
+                    for s in start.get("mcp_servers") or [])
+    return verbunden and any(isinstance(t, str) and t.startswith(f"mcp__{server}__")
+                             for t in start.get("tools") or [])
+
+
+def _chat_versuch(argv: list[str], eingabe: str, *, server: str, timeout: float, cwd: str,
+                  env: dict[str, str]) -> dict[str, Any]:
+    """Ein CLI-Lauf einer Chat-Runde; gibt die Ergebnismeldung zurueck. Fehlt laut Startmeldung der Werkzeug-Server,
+    endet der Lauf sofort mit WerkzeugeFehlen: noch bevor das Modell antwortet, also ohne dass etwas eingetragen ist.
+    """
+    ergebnis: dict[str, Any] | None = None
+    geprueft = False
+    zeit_ueberschritten = threading.Event()
+    with tempfile.TemporaryFile() as fehler_datei, tempfile.TemporaryFile() as eingabe_datei:
+        # Als Datei, nicht ueber eine Pipe: die CLI gibt nach 3 s ohne Eingabe auf, und unter Last kommt die Tuer
+        # (gesenkte Prioritaet) nicht rechtzeitig zum Schreiben.
+        eingabe_datei.write(eingabe.encode("utf-8", "replace"))
+        eingabe_datei.seek(0)
+        proc = subprocess.Popen(argv, stdin=eingabe_datei, stdout=subprocess.PIPE, stderr=fehler_datei,
+                                text=True, encoding="utf-8", errors="replace", cwd=cwd, env=env,
+                                creationflags=_CHAT_PRIORITAET)
+
+        def _abbruch() -> None:
+            zeit_ueberschritten.set()
+            _sicher_beenden(proc)
+
+        timer = threading.Timer(max(timeout, 0.0), _abbruch)
+        timer.daemon = True
+        timer.start()
+        try:
+            assert proc.stdout is not None
+            for zeile in proc.stdout:
+                try:
+                    meldung = json.loads(zeile)
+                except ValueError:
+                    continue
+                if not isinstance(meldung, dict):
+                    continue
+                # nur die erste Startmeldung zaehlt: danach kann das Modell schon etwas eingetragen haben
+                if not geprueft and meldung.get("type") == "system" and meldung.get("subtype") == "init":
+                    if not _werkzeuge_da(meldung, server):
+                        raise WerkzeugeFehlen("chat tool server did not start")
+                    geprueft = True
+                elif meldung.get("type") == "result":
+                    ergebnis = meldung
+            rc = proc.wait()
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                _sicher_beenden(proc)
+        if zeit_ueberschritten.is_set():
+            raise ShimError(f"Claude Code CLI timed out after {timeout:.0f}s")
+        if rc != 0:
+            fehler_datei.seek(0)
+            detail = fehler_datei.read().decode("utf-8", "replace").strip() or str((ergebnis or {}).get("result") or "")
+            sys.stderr.write(f"cli rc={rc} output={detail[:4000]}\n")
+            sys.stderr.flush()
+            raise ShimError(f"Claude Code CLI exited {rc}: {detail[:500]}")
+    if ergebnis is None:
+        raise ShimError("Claude Code CLI produced no output")
+    if ergebnis.get("is_error"):
+        raise ShimError(f"Claude Code reported an error: {str(ergebnis.get('result'))[:500]}")
+    if not geprueft:            # kein Neuversuch: ohne Startmeldung kann das Modell schon etwas eingetragen haben
+        raise ShimError("Claude Code CLI did not report its tool servers")
+    return ergebnis
+
+
+def _chat_laufen(argv: list[str], eingabe: str, *, server: str, timeout: float, cwd: str,
+                 env: dict[str, str]) -> dict[str, Any]:
+    """Eine Chat-Runde: fehlt der Werkzeug-Server, genau ein neuer Versuch. Das Zeitlimit gilt fuer beide zusammen."""
+    ende = time.monotonic() + min(timeout, _CHAT_ZEITLIMIT_S)
+    for versuch in range(1, _CHAT_VERSUCHE + 1):
+        try:
+            return _chat_versuch(argv, eingabe, server=server, timeout=ende - time.monotonic(), cwd=cwd, env=env)
+        except WerkzeugeFehlen as exc:
+            sys.stderr.write(f"chat round without tools (attempt {versuch} of {_CHAT_VERSUCHE}): {exc}\n")
+            sys.stderr.flush()
+            if versuch == _CHAT_VERSUCHE:
+                raise
+    raise AssertionError("unreachable")
+
+
 def _unlink_quiet(path: str | None) -> None:
     if path:
         try:
@@ -637,6 +753,15 @@ def run_claude(
     )
 
     try:
+        if chat is not None:
+            # Nicht TemporaryDirectory: haelt ein Unterprozess den Ordner noch fest, verdeckt dessen Aufraeumen
+            # (RecursionError trotz ignore_cleanup_errors) den eigentlichen Grund.
+            workdir = tempfile.mkdtemp(prefix="claude-shim-")
+            try:
+                return _chat_laufen(argv, transcript, server=_chat_module()["werkzeuge"].SERVER, timeout=timeout,
+                                    cwd=workdir, env=environment)
+            finally:
+                shutil.rmtree(workdir, ignore_errors=True)
         with tempfile.TemporaryDirectory(prefix="claude-shim-", ignore_cleanup_errors=True) as workdir:
             completed = _laufen_mit_zeitlimit(argv, transcript, timeout=timeout, cwd=workdir, env=environment)
     finally:
@@ -885,8 +1010,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _send_error(self, status: int, message: str) -> None:
-        self._send_json(status, {"error": {"message": message, "type": "shim_error"}})
+    def _send_error(self, status: int, message: str, art: str = "shim_error") -> None:
+        self._send_json(status, {"error": {"message": message, "type": art}})
 
     def _send_stream(self, pieces: Iterator[str], model: str) -> None:
         """Echtes SSE: je Text-Stueck sofort ein chat.completion.chunk, dann [DONE].
@@ -1118,7 +1243,8 @@ class Handler(BaseHTTPRequestHandler):
             completion = to_completion(payload, model)
         except ShimError as exc:
             budget_buchen("fehler", time.monotonic() - budget_start)
-            self._send_error(502, str(exc))
+            # Eigene Art, damit der Bereichs-Arbeiter dem Betreiber den Grund sagen kann.
+            self._send_error(502, str(exc), "werkzeuge_fehlen" if isinstance(exc, WerkzeugeFehlen) else "shim_error")
             return
         except Exception as exc:  # pragma: no cover - defensive
             budget_buchen("fehler", time.monotonic() - budget_start)

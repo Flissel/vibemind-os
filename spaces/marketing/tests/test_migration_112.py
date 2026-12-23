@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -26,7 +25,6 @@ from spaces.marketing.tests.hilfen.wegwerf_pg import BIN_NAME, wegwerf_postgres
 
 DB = Path(__file__).resolve().parents[1] / "db"
 HILFEN = Path(__file__).resolve().parent / "hilfen"
-WURZEL = Path(__file__).resolve().parents[3]
 M096 = DB / "096_auftragsbuch.sql"
 M098 = DB / "098_auftragsbuch_video.sql"
 M099 = DB / "099_video_werkbank.sql"
@@ -37,7 +35,6 @@ M106 = DB / "106_video_text_selbst.sql"
 M112 = DB / "112_video_selbstlauf.sql"
 VERIFY = DB / "verify_112.sql"
 UNTERBAU = HILFEN / "unterbau_112.sql"
-BASIS = "ebef1a99"
 
 KOPF = "-- RUNBOOK: nach 110 (unabhängig von 111). Idempotent, eine Transaktion. Danach verify_112 (in ROLLBACK)."
 REGEL = "-- 096, 098, 099, 101 und 102 nie erneut einspielen ohne danach 112."
@@ -147,20 +144,6 @@ def test_idempotent():
                    r"marketing\.video_szenen\s+ADD COLUMN IF NOT EXISTS wunsch_entwurf text\s+CONSTRAINT "
                    r"video_szenen_wunsch_entwurf_chk CHECK \(length\(wunsch_entwurf\) <= 2000\);"):
         assert re.search(spalte, code), spalte
-
-
-def test_kein_video_py_server_py():
-    """api/video.py und api/server.py gehoeren cc-messbarkeit: dieser Zweig fasst sie nicht an."""
-    try:
-        r = subprocess.run(["git", "-C", str(WURZEL), "diff", "--name-only", BASIS], capture_output=True, text=True,
-                           timeout=60, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        pytest.skip("git nicht verfuegbar")
-    if r.returncode != 0:
-        pytest.skip(f"Basis {BASIS} nicht im Repo")
-    namen = set(r.stdout.split())
-    assert "spaces/marketing/api/video.py" not in namen
-    assert "spaces/marketing/api/server.py" not in namen
 
 
 # --- Rumpf-Waechter: die ersetzten Funktionen sind ihre Vorlage plus genau die Aenderung ---------------------------

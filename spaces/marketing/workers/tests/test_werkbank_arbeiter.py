@@ -1425,6 +1425,49 @@ def _werk_erklaer(**eingabe):
                 eingabe={"thema": "Chunking", **eingabe})
 
 
+# Hochkant neben der grossen Figur (Nachbesserung 22.12.2026): die Pruefung im Arbeiter kennt Format und Figur wie
+# das Rendern (Format der Zeile, Figur aus erklaer_rahmen mit der Bildart der Antwort) und verlangt dort hoechstens
+# 3 Stichpunkte zu je 30 Zeichen. Szene 1 ist die erste: die Figur ist gross.
+LANGE_PUNKTE = {"schritte": [{"vorlage": "titel", "ab_satz": 0, "zeile": "Titel", "unterzeile": "Unter"},
+                             {"vorlage": "stichpunkte", "ab_satz": 1, "ueberschrift": "Punkte",
+                              "punkte": ["Ein Punkt mit deutlich mehr als dreissig Zeichen Text"] * 5}]}
+
+
+def _hochkant_lauf(F, monkeypatch, nr=1, stil="erklaer", bildart="slide", **zeile_kw):
+    monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)
+    monkeypatch.delenv("WERKBANK_FIGUR", raising=False)
+    w = _werk_erklaer(**({"stil": stil} if stil else {}))
+    w["szenen"] = [zeile(n, stufe="Die Lösung", **(zeile_kw if n == nr else {})) for n in (1, 2, 3)]
+    api = FakeApi([w])
+    # `bildart` ist die Bildart der Antwort (die Zeile bleibt "slide"): sie gilt, wie spaeter beim Rendern
+    f = Fragen(szene=lambda n, nachricht: szene_dict(n, bild=LANGE_PUNKTE, bildart=bildart) if n == nr
+               else szene_dict(n))
+    ein_durchlauf(api, fragen=f, **F)
+    return api, f
+
+
+def test_hochkant_grosse_figur_lange_stichpunkte_im_arbeiter_abgelehnt(F, monkeypatch):
+    api, f = _hochkant_lauf(F, monkeypatch, format="hoch")
+    assert 1 not in [r["nr"] for r in api.rufe("szene_text")]          # nie am Tor
+    nachfrage = f.nachrichten[1].split("# Deine letzte Antwort")[1]
+    assert "Szene 1:" in nachfrage and "hoechstens 3 Punkte" in nachfrage and "statt hoechstens 30 Zeichen" in nachfrage
+
+
+def test_hochkant_bildart_avatar_gross_macht_die_figur_auch_in_der_mitte_gross(F, monkeypatch):
+    api, _ = _hochkant_lauf(F, monkeypatch, nr=2, bildart="avatar_gross", format="hoch")     # nur die Antwort
+    assert 2 not in [r["nr"] for r in api.rufe("szene_text")]
+
+
+@pytest.mark.parametrize("fall", ["quer", "hoch_kleine_figur", "hoch_ohne_rahmen"])
+def test_lange_stichpunkte_sonst_wie_bisher(F, monkeypatch, fall):
+    """Quer, hochkant mit kleiner Figur (mittlere Szene) und hochkant ohne Erklaer-Rahmen gehen die langen
+    Stichpunkte durch wie bisher."""
+    nr = 2 if fall == "hoch_kleine_figur" else 1
+    kw = {} if fall == "quer" else {"format": "hoch"}
+    api, _ = _hochkant_lauf(F, monkeypatch, nr=nr, stil=None if fall == "hoch_ohne_rahmen" else "erklaer", **kw)
+    assert nr in [r["nr"] for r in api.rufe("szene_text")]
+
+
 def test_erklaer_rahmen_nur_wenn_eingeschaltet(monkeypatch):
     from spaces.marketing.workers.werkbank_arbeiter import erklaer_rahmen
     monkeypatch.delenv("WERKBANK_ERKLAER", raising=False)

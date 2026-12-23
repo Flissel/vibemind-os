@@ -26,10 +26,12 @@ PODCAST_MAX = 50
 
 
 class DatenFehler(Exception):
-    def __init__(self, art: str, grund: str = ""):
+    def __init__(self, art: str, grund: str = "", status: int = 0, antwort: dict | None = None):
         super().__init__(art)
         self.art = art
         self.grund = grund
+        self.status = status            # bei "abgelehnt" aus der API: ihr Statuscode, sonst 0
+        self.antwort = antwort or {}    # was die Datenbank dazu sagt (werkbank.NichtVerbessert), sonst leer
 
 
 def _rufen(funktion: Callable, **werte):
@@ -41,7 +43,7 @@ def _rufen(funktion: Callable, **werte):
             raise DatenFehler("nicht_verbunden")
         if f.status_code >= 500:
             raise DatenFehler("nicht_erreichbar")
-        raise DatenFehler("abgelehnt", detail[:300])
+        raise DatenFehler("abgelehnt", detail[:300], f.status_code, getattr(f, "antwort", None))
     except DatenFehler:
         raise
     except Exception as f:  # noqa: BLE001 - nie den Rohtext zeigen, nur die Art ins Log
@@ -674,10 +676,25 @@ def werk_wunsch_entwurf(mandant: str, aid: str, nr: int, text: str) -> dict:
                            payload={"mandant": mandant, "von": VON, "text": text}))
 
 
-def werk_verbessern(mandant: str, aid: str) -> dict:
-    """Alle Wunsch-Entwuerfe anwenden: {szenen: n}."""
+def werk_verbessern(mandant: str, aid: str, erwartet: dict[int, str] | None = None) -> dict:
+    """Alle Wunsch-Entwuerfe anwenden: {szenen: n}. Mit erwartet (Wunsch je Szene, "" fuer keinen) nur, wenn genau
+    diese gespeichert sind, ohne nur, wenn keiner es ist; sonst DatenFehler abgelehnt, antwort nennt die Szenen."""
     from spaces.marketing.api import werkbank
-    return _antwort(_rufen(werkbank.pult_verbessern, aid=aid, payload={"mandant": mandant, "von": VON}))
+    dazu = {} if erwartet is None else {"erwartet": {str(nr): text for nr, text in erwartet.items()}}
+    return _antwort(_rufen(werkbank.pult_verbessern, aid=aid, payload={"mandant": mandant, "von": VON, **dazu}))
+
+
+def werk_vorgemerkt(mandant: str, aid: str) -> dict:
+    """Was der Chat vorgemerkt hat (118): {marke, gesendet, szenen, alle}, wie pult_vorgemerkt."""
+    from spaces.marketing.api import werkbank
+    return _antwort(_rufen(werkbank.pult_vorgemerkt, aid=aid, mandant=mandant))
+
+
+def werk_vorgemerkt_anwenden(mandant: str, aid: str, marke: str) -> dict:
+    """Das Ja des Betreibers zu genau dem, was marke meint: {ok: true, szenen} oder {ok: false, grund}."""
+    from spaces.marketing.api import werkbank
+    return _antwort(_rufen(werkbank.pult_vorgemerkt_anwenden, aid=aid,
+                           payload={"mandant": mandant, "von": VON, "marke": marke}))
 
 
 def werk_ganz_neu(mandant: str, aid: str, wunsch: str) -> dict:

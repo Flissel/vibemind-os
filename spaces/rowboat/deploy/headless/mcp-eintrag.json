@@ -12,5 +12,12 @@
     "headers": {
       "Authorization": "Bearer <AUS-DATEI auftraege-zugang>"
     }
+  },
+  "rowboat-vorbilder": {
+    "type": "http",
+    "url": "http://127.0.0.1:8161/mcp",
+    "headers": {
+      "Authorization": "Bearer <AUS-DATEI vorbilder-zugang>"
+    }
   }
 }

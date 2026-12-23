@@ -358,7 +358,7 @@ def leiste_fuer(k: Kontext, aktiv: str) -> str:
             f'<button type="button" class="chat-klappe" aria-expanded="{"false" if zu else "true"}" '
             f'aria-controls="mk-chat" aria-label="{e(knopf)}" title="{e(knopf)}">'
             '<span class="chat-punkt" hidden></span></button>'
-            f'<vm-chat id="mk-chat" titel="{e(titel)}" leer="{e(leer)}" '
+            f'{k.chat_karte}<vm-chat id="mk-chat" titel="{e(titel)}" leer="{e(leer)}" '
             f'platzhalter="{e(k.t(TEXTE, "leiste_platzhalter"))}" data-stand="{e(stand_ziel)}" '
             f'data-senden="{e(senden_ziel)}" data-csrf="{e(huelle.csrf_marke())}" '
             f'data-stoppen="{e(STOPP_PFAD)}" data-t-stoppen="{e(k.t(TEXTE, "stoppen"))}" '

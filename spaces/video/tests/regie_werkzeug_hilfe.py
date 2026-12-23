@@ -1,0 +1,239 @@
+"""Testhilfe (kein Test): ein Lauf der Video-Regie in einem Arbeitsordner unter ``tmp_path``, auf Wunsch vorbereitet,
+Konzept, Gliederung und Szenen, wie das Modell sie abgibt, und Bauteile, die nichts sprechen und nichts rendern.
+
+Nur fuer Tests; kein Produktmodul importiert diese Datei.
+"""
+from __future__ import annotations
+
+import copy
+import dataclasses
+import shutil
+import wave
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from spaces.marketing.claw.video_kontext import Dokument, Kontext
+from spaces.marketing.workers.video_stimme import Gesprochen, Tageszaehler
+from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
+from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Auftragsdaten, Lauf
+from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
+from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorbereiten, vorgaben
+
+MANDANT = "firma-a"
+AUFTRAG: dict[str, Any] = {"thema": "Wie eine Übergabe gelingt", "zielgruppe": "Teams im Schichtbetrieb",
+                           "minuten": 3}
+
+
+def lauf_anlegen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **auftragsdaten: Any) -> Lauf:
+    """Ein frischer Lauf unter ``tmp_path/arbeit``; ``VIDEO_REGIE_ARBEIT`` zeigt danach dorthin. Ohne
+    ``konzept_pfad`` traegt er den Auftrag ``AUFTRAG``, jede Angabe laesst sich ueberschreiben."""
+    wurzel = tmp_path / "arbeit"
+    wurzel.mkdir(exist_ok=True)
+    monkeypatch.setenv(ARBEIT_VAR, str(wurzel))
+    vorgabe = {} if auftragsdaten.get("konzept_pfad") is not None else AUFTRAG
+    return Lauf.anlegen(Auftragsdaten(**({"mandant": MANDANT} | vorgabe | auftragsdaten)))
+
+
+# --- vorbereiteter Lauf ----------------------------------------------------------------------
+
+MARKE = {"akzent": "#1F6FEB", "schrift_anzeige": "manrope", "schrift_text": "manrope", "logo": "", "grund_art": "hell"}
+BELEG = {"aussage": "Wir liefern 12 Schichten.", "quelle": "Marke.md"}
+UMGEBUNG = ("VIDEO_SKILL_ABLAGE", "WERKBANK_FIGUR", "WERKBANK_ERKLAER", "WERKBANK_STIMME", "TON_ELEVENLABS_STIMMEN",
+            "TON_STIMMEN_ORDNER", "MARKETING_BILD_URL", "MARKETING_BILD_KEY", "MARKETING_STIL_ABLAGE",
+            "WERKBANK_ROWBOAT_QUELLEN", "WERKBANK_BILD_WURZELN", "WERKBANK_CODE_WURZELN")
+
+
+def umgebung_leeren(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nichts vom Rechner: keine Ablage, keine Bild- und Code-Ordner, die Rowboat-Ablage unter ``tmp_path``."""
+    for name in UMGEBUNG:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ROWBOAT_WISSEN_ORDNER", str(tmp_path / "rowboat" / "knowledge" / "companys"))
+
+
+def lauf_vorbereiten(lauf: Lauf, dokumente: dict[str, str] | None = None) -> Lauf:
+    """``vorbereiten`` mit Attrappen: kein Setup, Werte ``MARKE``, Material aus ``dokumente`` (Name: Text)."""
+    texte = {"Marke.md": "Wir liefern 12 Schichten."} if dokumente is None else dokumente
+    kontext = Kontext([Dokument(name, text, "marke") for name, text in texte.items()], ["1 Datei nicht gelesen"])
+
+    def keine_probe(*_: Any) -> str | None:
+        raise AssertionError("In diesem Test gehört keine Bildprüfung zum Lauf.")
+
+    vorbereiten(lauf, Bausteine(setup_holen=lambda _: None, marke=lambda _: dict(MARKE),
+                                kontext=lambda *_, **__: kontext, probe=keine_probe))
+    return lauf
+
+
+# --- Texte, wie das Modell sie abgibt ----------------------------------------------------------
+
+_FOLIEN: dict[str, dict[str, Any]] = {
+    "titel": {"zeile": "Die Übergabe", "unterzeile": "kurz und klar"},
+    "stichpunkte": {"ueberschrift": "Ablauf", "punkte": ["Schreiben", "Lesen"]},
+    "zahl": {"zahl": "12", "einheit": "Schichten", "erklaerung": "laufen im Betrieb"},
+    "zitat": {"zitat": "Was fehlt mir heute?", "von": "die Frühschicht"},
+    "vergleich": {"links": {"titel": "Ohne", "punkte": ["Rückfragen"]}, "rechts": {"titel": "Mit", "punkte": ["Ruhe"]}},
+    "agenda": {"punkte": ["Schreiben", "Lesen", "Fragen"], "aktiv": 1},
+}
+_FOLGEN = (["titel", "stichpunkte"], ["zahl", "vergleich"], ["zitat", "titel"])
+
+
+def sprechtext(woerter: int) -> str:
+    """Vier Saetze mit zusammen ``woerter`` Woertern, ohne Zahl."""
+    je = [woerter // 4 + (1 if i < woerter % 4 else 0) for i in range(4)]
+    return " ".join("Und" + " so" * (n - 1) + "." for n in je)
+
+
+def szene_text(nr: int, folien: list[str] | None = None, *, woerter: int = 60, **felder: Any) -> dict[str, Any]:
+    """Eine gueltige Szene; ohne ``folien`` wechselt die Folge mit der Nummer. Die Zahl 12 traegt ``BELEG``."""
+    folge = _FOLGEN[(nr - 1) % len(_FOLGEN)] if folien is None else folien
+    schritte = [{"vorlage": v, "ab_satz": i} | copy.deepcopy(_FOLIEN[v]) for i, v in enumerate(folge)]
+    mit_zahl = "zahl" in folge
+    return {"nr": nr, "sprechtext": sprechtext(woerter), "bildart": "slide", "bild": {"schritte": schritte},
+            "uebergang": "schnitt", "belege": [dict(BELEG)] if mit_zahl else [], "ohne_sachaussage": not mit_zahl,
+            "aendert_text": True} | felder
+
+
+def szene_fuer(platz: dict[str, Any], **felder: Any) -> dict[str, Any]:
+    """Eine Szene, die genau auf ``platz`` im Bauplan passt."""
+    mitte = (platz["woerter"]["min"] + platz["woerter"]["max"]) // 2
+    return szene_text(platz["nr"], platz["folien"], woerter=mitte, bildart=platz["bildart"],
+                      uebergang=platz["uebergang"]) | felder
+
+
+def konzept_text(bildarten: list[str] | None = None, **felder: Any) -> dict[str, Any]:
+    """Ein Konzept, wie die Regie es abgibt: ohne Zielgruppe, Minuten und Auftrag. Eine Szene je Bildart."""
+    arten = ["slide"] * 8 if bildarten is None else bildarten
+    return {"thema": "Eine Übergabe, die hält", "hook": "Was fehlt mir heute?",
+            "kernaussage": "Eine Übergabe braucht feste Punkte.", "abschluss": "Morgen anfangen.",
+            "stufen": [{"name": "Einstieg", "szenen": [{"kurz": f"Gedanke {'abcdefghijklmno'[i]}", "bildart": art}
+                                                       for i, art in enumerate(arten)]}]} | felder
+
+
+def gliederung_text(bildarten: list[str] | None = None, **felder: Any) -> dict[str, Any]:
+    """Eine Gliederung, wie die Regie sie abgibt, eine Szene je Bildart."""
+    konzept = konzept_text(bildarten)
+    stufen = [{"name": stufe["name"], "szenen": [szene | {"quellen": ["auftrag"]} for szene in stufe["szenen"]]}
+              for stufe in konzept["stufen"]]
+    return {"titel": "Die Übergabe", "hook": konzept["hook"], "stufen": stufen, "fehlt": []} | felder
+
+
+# --- Pruefen -------------------------------------------------------------------------------------
+
+
+def bis_pruefung(lauf: Lauf) -> Lauf:
+    """Alle Szenen angenommen und gebaut (Clips nur im Stand, ohne Dateien): Als Naechstes kommt der Pruefer. Mit
+    Bauplan passen die Szenen auf ihre Plaetze, ohne sind es acht."""
+    bauplan = vorgaben(lauf)["bauplan"]
+    szenen = [szene_text(nr) for nr in range(1, 9)] if bauplan is None else [szene_fuer(p) for p in bauplan["szenen"]]
+    konzept_abgeben(lauf, konzept_text([szene["bildart"] for szene in szenen]))
+    for ab in range(0, len(szenen), SZENEN_JE_ABGABE):
+        assert szenen_abgeben(lauf, szenen[ab:ab + SZENEN_JE_ABGABE])["abgelehnt"] == {}
+    clips_setzen(lauf)
+    assert lauf.schritt() == "pruefung"
+    return lauf
+
+
+def clips_setzen(lauf: Lauf) -> None:
+    """Jede Szene mit Text und ohne Clip gilt als gebaut."""
+    def setzen(stand: dict) -> None:
+        for szene in stand["szenen"]:
+            if szene["text"] is not None and szene["clip"] is None:
+                szene["clip"] = {"datei": f"szenen/s{szene['nr']}-r{szene['runde']}/clip.mp4", "dauer_s": 21.04,
+                                 "engine": "stumm", "stimme": "stumm"}
+
+    lauf.aendern(setzen)
+
+
+def befund_text(lauf: Lauf, nachbessern: dict[int, str] | None = None, **felder: Any) -> dict[str, Any]:
+    """Ein gueltiger Befund, wie der Pruefer ihn abgibt; ``nachbessern`` nennt je Nummer den Grund."""
+    gruende = nachbessern or {}
+    szenen = [{"nr": szene["nr"], "urteil": "nachbessern" if szene["nr"] in gruende else "gut",
+               "grund": gruende.get(szene["nr"], "")} for szene in lauf.stand()["szenen"]]
+    return {"konzept": "getroffen", "skill": "ohne_skill" if vorgaben(lauf)["skill"] is None else "getroffen",
+            "aussehen": "nicht_geprueft", "szenen": szenen, "offen": [], "lehren": []} | felder
+
+
+# --- Bauen ---------------------------------------------------------------------------------------
+
+
+def bis_bauen(lauf: Lauf, szenen: int = 8) -> Lauf:
+    """Konzept und alle Szenen angenommen (ohne Skill, eigenes Konzept): Als Naechstes wird gebaut."""
+    konzept_abgeben(lauf, konzept_text(["slide"] * szenen))
+    for ab in range(1, szenen + 1, SZENEN_JE_ABGABE):
+        antwort = szenen_abgeben(lauf, [szene_text(nr) for nr in range(ab, min(ab + SZENEN_JE_ABGABE, szenen + 1))])
+        assert antwort["abgelehnt"] == {}
+    assert lauf.schritt() == "bauen"
+    return lauf
+
+
+def ton_dauer(pfad: Path) -> float:
+    with wave.open(str(pfad), "rb") as ton:
+        return ton.getnframes() / ton.getframerate()
+
+
+@dataclasses.dataclass
+class BauteileAttrappe:
+    """Alle Bauteile ohne Netz, HyperFrames und ffmpeg; ``aufrufe`` haelt je Aufruf ``(Bauteil, *Argumente)``.
+
+    ``rendern`` merkt sich die Seite und alle Dateien daneben (``seiten``), ein Clip ist die Tonspur selbst, damit
+    ``pruefen`` seine Laenge kennt. Die Uhr steht und geht nur in ``schlafen`` weiter."""
+
+    ordner: Path
+    engine: str = "elevenlabs"
+    render_fehler: Exception | None = None
+    sprech_fehler: Exception | None = None
+    werkbank: dict | None = None
+    speicher: int = 8 * 1024 ** 3
+    bereit: bool = True
+    uhr: datetime = datetime(2026, 12, 22, 18, 0)
+    aufrufe: list[tuple] = dataclasses.field(default_factory=list)
+    seiten: list[dict[str, bytes]] = dataclasses.field(default_factory=list)
+
+    def bauteile(self) -> Bauteile:
+        return Bauteile(sprechen=self._sprechen, rendern=self._rendern, normalisieren=self._normalisieren,
+                        pruefen=lambda pfad: {"dauer_s": ton_dauer(pfad)}, zusammenfuegen=self._zusammenfuegen,
+                        standbild=self._standbild, zaehler=Tageszaehler(self.ordner), werkbank=lambda: self.werkbank,
+                        speicher_frei=lambda: self.speicher, schlafen=self._schlafen, jetzt=lambda: self.uhr,
+                        stimme_bereit=lambda: self.bereit)
+
+    def von(self, name: str) -> list[tuple]:
+        return [aufruf[1:] for aufruf in self.aufrufe if aufruf[0] == name]
+
+    def _sprechen(self, text: str, stimme: str, ordner: Path, *, aussprache: dict | None = None) -> Gesprochen:
+        self.aufrufe.append(("sprechen", text, stimme, aussprache))
+        if self.sprech_fehler is not None:
+            raise self.sprech_fehler
+        return dataclasses.replace(stille_sprechen(text, ordner), engine=self.engine)
+
+    def _rendern(self, komposition: Path, roh: Path) -> None:
+        self.aufrufe.append(("rendern", komposition))
+        daneben = komposition.parent
+        self.seiten.append({datei.relative_to(daneben).as_posix(): datei.read_bytes()
+                            for datei in sorted(daneben.rglob("*")) if datei.is_file()})
+        if self.render_fehler is not None:
+            raise self.render_fehler
+        roh.write_bytes(b"roh")
+
+    def _normalisieren(self, roh: Path, ziel: Path, ton: Path) -> None:
+        self.aufrufe.append(("normalisieren", ziel))
+        assert roh.read_bytes() == b"roh"
+        shutil.copyfile(ton, ziel)
+
+    def _zusammenfuegen(self, clips: list[Path], ziel: Path, musik: Path | None, stumm: bool) -> None:
+        self.aufrufe.append(("zusammenfuegen", clips, ziel, musik, stumm))
+        with wave.open(str(ziel), "wb") as video:
+            for i, clip in enumerate(clips):
+                with wave.open(str(clip), "rb") as teil:
+                    if i == 0:
+                        video.setparams(teil.getparams())
+                    video.writeframes(teil.readframes(teil.getnframes()))
+
+    def _standbild(self, clip: Path, sekunde: float, ziel: Path) -> None:
+        self.aufrufe.append(("standbild", clip, sekunde, ziel))
+        ziel.write_bytes(b"bild")
+
+    def _schlafen(self, sekunden: float) -> None:
+        self.aufrufe.append(("schlafen", sekunden))
+        self.uhr += timedelta(seconds=sekunden)

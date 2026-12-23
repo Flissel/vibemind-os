@@ -99,6 +99,7 @@ Jeder Abschnitt hat `sagt` (ein Satz, was gesagt wird, 10 bis 200 Zeichen) und `
 | `folie` | `folie` (einer von `titel`, `zahl`, `zitat`, `stichpunkte`) und `zeigt` (10 bis 200 Zeichen) | – |
 
 - `schlagwort` höchstens 28 Zeichen, `unterzeile` höchstens 60 Zeichen (bei jeder Bildart).
+  Ein Schlagwort ist ein bis drei Wörter lang, Leerzeichen zählen mit.
 - `datei`: höchstens 120 Zeichen, Form `<ordner>/<pfad>`; `<ordner>` aus 1 bis 30 Zeichen `a-z`, `0-9`
   und `_`; jeder Teil danach ohne `\ : * ? " < > |` und Steuerzeichen, nicht leer, darf nicht mit `.`
   beginnen und nicht mit `.` oder Leerzeichen enden. Ein Bild endet auf `.png`, `.jpg`, `.jpeg` oder
@@ -373,6 +374,7 @@ in einem Satz. `video_auftrag_aus_konzept` nie für ein Kurzvideo-Konzept rufen,
 - [ ] Ort `knowledge/Konzepte/<Name>.html`, eine Datei unter 1 MB.
 - [ ] Reihenfolge wie in der Vorlage: `<title>` → Datenblock → `<style>` → Inhalt → `<script>`.
 - [ ] Datenblock: gültiges JSON, `bezuege` vollständig, alle Grenzen oben eingehalten, `</script` maskiert.
+- [ ] Jedes `schlagwort` nachgezählt: höchstens 28 Zeichen; längere kürzen, bevor die Datei entsteht.
 - [ ] Titel zweimal gleich; Zusammenfassung nennt Thema und Kernaussage.
 - [ ] Nichts Externes; Namen und `datei` nur auf Nennung des Betreibers.
 - [ ] Ein Satz an den Betreiber mit Pfad und Clip-Stellen; kein HTML im Chat, Datei nicht selbst geöffnet.

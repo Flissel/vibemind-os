@@ -4,8 +4,8 @@ Reihenfolge der Zuordnung, erster Treffer gilt (``Zuordnung.stufe`` ist die Numm
 
 1. ``auftrag.skill``; 2. ``auftrag.konzept_skill``; 3. ``auftrag.konzept_art``: nutzbare Skills des Mandanten mit
    dieser Art, sonst dasselbe unter ``allgemein`` (mehr als einer ist ein Fehler); 4. erstes Muster aus
-   ``zuordnung.json``, das den Mandanten nennt und auf ``konzept_name`` passt; 5. Standard der Marke fuer das Format;
-   6. keiner.
+   ``zuordnung.json``, das den Mandanten nennt und auf ``konzept_name`` passt; 5. Standard der Marke fuer das Format
+   (``standard`` vom Aufrufer, etwa aus dem Setup der Marke, sonst der Eintrag in ``zuordnung.json``); 6. keiner.
 
 Ein genannter Skill (Stufen 1, 2 und 4), der fehlt, eine Pruefung nicht besteht, einem anderen Mandanten gehoert,
 nicht (mehr) freigegeben ist oder ein anderes Format hat, ist ein ``ZuordnungFehler``, nie ein stilles Weiterfallen;
@@ -393,8 +393,14 @@ def zuordnung_lesen(wurzel: Path) -> dict:
 # --- zuordnen --------------------------------------------------------------------------------
 
 
+def _muster_passt(eintrag: dict, mandant: str, konzept_name: str) -> bool:
+    """Gilt ein Eintrag aus ``muster`` (``zuordnung_lesen``) fuer diesen Mandanten und Konzeptnamen (Stufe 4)?"""
+    return mandant in eintrag["mandanten"] and fnmatch.fnmatchcase((konzept_name or "").casefold(),
+                                                                   eintrag["muster"].casefold())
+
+
 def zuordnen(auftrag: Auftrag, *, wurzel: Path | None = None, auch_entwurf: bool = False,
-             marke: dict | None = None) -> Zuordnung:
+             marke: dict | None = None, standard: str | None = None) -> Zuordnung:
     """Den Skill fuer ``auftrag`` nach den sechs Stufen. Ohne ``wurzel`` gilt die Ablage aus der Umgebung; gibt es
     keine, ``Zuordnung(None, 6, "keine Ablage")``, auch wenn ein Skill genannt ist. Eine uebergebene ``wurzel``, die
     kein Ordner ist, ist ein ``ZuordnungFehler``. Nutzbar ist ein Skill nur mit bestandener Bildpruefung fuer die
@@ -405,7 +411,9 @@ def zuordnen(auftrag: Auftrag, *, wurzel: Path | None = None, auch_entwurf: bool
     In Stufe 3 ist ein Skill der Marke mit dieser Art, der allein an der Bildpruefung fuer die Marke scheitert, ein
     ``ZuordnungFehler`` (``Skill <name> der Marke <marke> passt zur Art <art>, ist für diese Marke gesperrt: <Satz>``),
     nie ein stilles Weiterfallen. Gilt der Skill nur wegen ``auch_entwurf`` (keine gueltige Freigabe), ist
-    ``probelauf`` ``True``; das kommt aus demselben Stand, mit dem ``nicht_nutzbar`` entschied."""
+    ``probelauf`` ``True``; das kommt aus demselben Stand, mit dem ``nicht_nutzbar`` entschied. ``standard`` ist der
+    Standard-Skill der Marke fuer dieses Format, wie ihn der Aufrufer kennt: Ist er nicht ``None``, gilt er in Stufe 5
+    statt des Eintrags in ``zuordnung.json``, mit denselben Regeln (nicht nutzbar: Stufe 6 mit dem Satz)."""
     wurzel = _wurzel(wurzel)
     if wurzel is None:
         return Zuordnung(None, 6, "keine Ablage")
@@ -441,15 +449,14 @@ def zuordnen(auftrag: Auftrag, *, wurzel: Path | None = None, auch_entwurf: bool
                                  probelauf=n.probelauf)
 
     daten = zuordnung_lesen(wurzel)
-    konzept_name = (auftrag.konzept_name or "").casefold()
     for eintrag in daten["muster"]:
-        if mandant in eintrag["mandanten"] and fnmatch.fnmatchcase(konzept_name, eintrag["muster"].casefold()):
+        if _muster_passt(eintrag, mandant, auftrag.konzept_name):
             wer = f"Das Muster {_zeigen(eintrag['muster'])}"
             skill, probelauf = _genannt(eintrag["skill"], wer, wurzel, **pruef)
             return Zuordnung(skill, 4, f"{wer} passt auf den Konzeptnamen, es nennt Skill {eintrag['skill']}.",
                              probelauf=probelauf)
 
-    name = daten["standard"].get(mandant, {}).get(auftrag.format)
+    name = standard if standard is not None else daten["standard"].get(mandant, {}).get(auftrag.format)
     if name is not None:
         skill, satz, probelauf = _nach_name(name, wurzel, **pruef)
         if skill is None:

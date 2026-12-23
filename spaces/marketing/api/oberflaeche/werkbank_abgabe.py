@@ -16,7 +16,12 @@ geschrieben hat, geht verloren.
 
 Veraltete Seite: jedes Textfeld traegt die Marke seines gezeigten Textes (h-{nr}), jedes Wunschfeld die des gezeigten
 Entwurfs (ws-{nr}). Nur was davon abweicht, ist eine Eingabe; ein geleertes Wunschfeld loescht nur den Entwurf, den
-die Seite zeigte. Ein eigener Text zu einer inzwischen anderen Fassung (f-{nr}) wird nicht geschickt."""
+die Seite zeigte. Ein eigener Text zu einer inzwischen anderen Fassung (f-{nr}) wird nicht geschickt.
+
+Verbessern wendet nur Gesehenes an (22.12.): Steht in irgendeiner Szene ein Wunsch, den die Seite nicht zeigte und den
+das Formular nicht durch einen eigenen ersetzt (etwa aus dem Chat), wird nichts gerufen; die Antwortseite zeigt ihn.
+Dazu gehen die Wuensche mit, die nach dem Speichern dastehen muessen (Plan.erwartet): die Datenbank vergleicht sie beim
+Anwenden unter ihrer Sperre noch einmal."""
 from __future__ import annotations
 
 import dataclasses
@@ -45,28 +50,35 @@ class Ungueltig(ValueError):
 @dataclass
 class Posten:
     """Was nicht durchging, zum Kopieren. grund: abgelehnt | nicht_gesendet | nicht_uebernommen | geaendert (die
-    Seite war veraltet, nichts geschickt). satz: der Grund der API bei einer Ablehnung."""
+    Seite war veraltet, nichts geschickt) | ungesehen (neu: der gespeicherte Wunsch, den die Seite nicht zeigte) |
+    zurueckgehalten, nicht_geleert (wegen einer ungesehenen Szene nichts geschickt; nicht_geleert: das Feld war
+    geleert) | belegt (Verbessern kam nicht an die Sperre). satz: der Grund der API bei einer Ablehnung."""
     wo: int
     grund: str
     wunsch: str = ""
     text: str = ""
     satz: str = ""
+    neu: str = ""
 
 
 @dataclass
 class Handlung:
     """Ein Aufruf daten.<weg>(firma, *werte); posten zeigt ihn, falls er nicht durchgeht. zaehlt: in der Zahl der
-    Meldung mitzaehlen (eigener Text; Wuensche nur beim Speichern). Verbessern zaehlt seine Szenen selbst."""
+    Meldung mitzaehlen (eigener Text; Wuensche nur beim Speichern). Verbessern zaehlt seine Szenen selbst.
+    ersetzt: dieser Entwurf tritt an die Stelle eines gespeicherten."""
     weg: str
     werte: tuple
     posten: Posten
     zaehlt: bool = True
+    ersetzt: bool = False
 
 
 @dataclass
 class Plan:
     handlungen: list[Handlung] = field(default_factory=list)
     posten: list[Posten] = field(default_factory=list)       # schon ohne Aufruf nicht durchgegangen
+    erwartet: dict[int, str] = field(default_factory=dict)    # Wunsch je Szene, der beim Verbessern gespeichert ist
+    verbessert: bool = False                                  # Verbessern selbst ging durch
 
 
 def _tx(s: str, schluessel: str, **werte) -> str:
@@ -145,11 +157,15 @@ def _eine(plan: Plan, entwuerfe: list, texte: list, s: str, aid: str, verbessern
         if (anders and wunsch) or eigen:
             plan.posten.append(Posten(wo, "geaendert", wunsch if anders else "", text if eigen else ""))
         return
+    if verbessern and gespeichert and not wie_gezeigt and not (anders and wunsch):
+        plan.posten.append(Posten(wo, "ungesehen", text=text if eigen else "", neu=gespeichert))
+        return
     if verbessern and eigen and (wunsch if setzen else gespeichert):
         raise Ungueltig(_tx(s, "f_text_und_wunsch", nr=wo))
+    plan.erwartet[wo] = wunsch if setzen else str(sz.get("wunsch_entwurf") or "")
     if setzen:
         entwuerfe.append(Handlung("werk_wunsch_entwurf", (aid, wo, wunsch), Posten(wo, "abgelehnt", wunsch),
-                                  zaehlt=not verbessern))
+                                  zaehlt=not verbessern, ersetzt=bool(gespeichert)))
     if not eigen:
         return
     fassung = werkbank._ganz(sz.get("fassung"))
@@ -165,23 +181,38 @@ def _eine(plan: Plan, entwuerfe: list, texte: list, s: str, aid: str, verbessern
 def planen(form: dict, d: dict, aid: str, verbessern: bool, s: str) -> Plan:
     """Rein: Formularwerte und frisch gelesene Daten (daten.werk) -> geplante Aufrufe (erst alle Entwuerfe, dann die
     eigenen Texte, je Szene aufsteigend) und was ohne Aufruf nicht durchgeht. Wirft Ungueltig, bevor irgendetwas
-    gerufen wird. Verbessern selbst haengt der Weg an (_verbessern)."""
+    gerufen wird. Beim Verbessern zaehlen auch Szenen, die das Formular nicht kennt. Verbessern selbst haengt der Weg
+    an (_weg)."""
     felder = _felder(form, s)
     werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
     szenen = {sz["nr"]: sz for sz in pruefen._szenen(werk)}
     plan, entwuerfe, texte = Plan(), [], []
-    for wo in sorted(felder):
-        _eine(plan, entwuerfe, texte, s, aid, verbessern, wo, felder[wo], szenen.get(wo))
+    for wo in sorted({*felder, *szenen} if verbessern else felder):
+        _eine(plan, entwuerfe, texte, s, aid, verbessern, wo, felder.get(wo, {"w": "", "w_da": ""}), szenen.get(wo))
     plan.handlungen = entwuerfe + texte
     return plan
 
 
 # --- Ausfuehren und Antwort ----------------------------------------------------------------------------
 
+def _nicht_verbessert(plan: Plan, antwort: dict) -> list[Posten]:
+    """Was die Datenbank unter ihrer Sperre fand, als Posten in der Sprache der Seite: je Szene der jetzt gespeicherte
+    Wunsch (ist der erwartete weg: geaendert) und der eben getippte; [] bei jeder anderen Ablehnung."""
+    if antwort.get("grund") == "belegt":
+        return [Posten(VIDEO, "belegt")]
+    if antwort.get("grund") != "geaendert":
+        return []
+    getippt = {h.posten.wo: h.posten.wunsch for h in plan.handlungen if h.weg == "werk_wunsch_entwurf"}
+    return [Posten(x["nr"], "ungesehen" if x.get("wunsch") else "geaendert", getippt.get(x["nr"], ""),
+                   neu=str(x.get("wunsch") or "")) for x in daten._liste(antwort, "szenen")]
+
+
 async def _ausfuehren(firma: str, plan: Plan) -> tuple[int, list[Posten], bool]:
     """-> (Zahl, Posten, abgebrochen). Abgelehnt (False oder DatenFehler abgelehnt) zaehlt als Posten, die uebrigen
     laufen weiter; jeder andere DatenFehler bricht ab, der Rest gilt als nicht gesendet. Eine Antwort mit "szenen"
-    (Verbessern) zaehlt so viele Szenen."""
+    (Verbessern) zaehlt so viele Szenen. Wird ein Entwurf abgelehnt, wo vorher keiner stand, erwartet Verbessern dort
+    keinen und nimmt die uebrigen mit. Sollte er einen anderen ersetzen, bleibt die Erwartung: der ersetzte Wunsch
+    steht dann noch da und wird nicht an seiner Stelle angewendet."""
     n, posten = 0, list(plan.posten)
     for i, h in enumerate(plan.handlungen):
         satz = ""
@@ -191,23 +222,30 @@ async def _ausfuehren(firma: str, plan: Plan) -> tuple[int, list[Posten], bool]:
             if f.art != "abgelehnt":
                 posten += [dataclasses.replace(x.posten, grund="nicht_gesendet") for x in plan.handlungen[i:]]
                 return n, posten, True
+            gefunden = _nicht_verbessert(plan, f.antwort)
+            if gefunden:
+                posten += gefunden
+                continue
             ok, satz = False, str(f.grund or "")
         if ok is False:
             posten.append(dataclasses.replace(h.posten, satz=satz))
+            if h.weg == "werk_wunsch_entwurf" and not h.ersetzt:
+                plan.erwartet[h.posten.wo] = ""
         elif isinstance(ok, dict) and werkbank._ganz(ok.get("szenen")) is not None:
             n += max(0, ok["szenen"])
+            plan.verbessert = True
         elif h.zaehlt:
             n += 1
     return n, posten, False
 
 
 def _posten_html(s: str, gruppe: list[Posten]) -> str:
-    """Alle Posten EINER Stelle in einem Abschnitt: jeder Grund einmal, Wunsch und Text je einmal."""
+    """Alle Posten EINER Stelle in einem Abschnitt: jeder Grund einmal, neuer Wunsch, Wunsch und Text je einmal."""
     gruende = list(dict.fromkeys(p.grund for p in gruppe))
     teile = [f'<section class="posten"><h2>{e(_ort(s, gruppe[0].wo))}</h2>']
-    teile += [f'<p class="fehler">{e(_tx(s, "e_" + g))}</p>' for g in gruende]
+    teile += [f'<p class="fehler">{e(_tx(s, "e_" + g, nr=gruppe[0].wo))}</p>' for g in gruende]
     teile += [f'<p class="meta">{e(x)}</p>' for x in dict.fromkeys(p.satz for p in gruppe if p.satz)]
-    for schluessel, feld, zeilen in (("e_wunsch", "wunsch", 4), ("e_text", "text", 8)):
+    for schluessel, feld, zeilen in (("e_neu", "neu", 4), ("e_wunsch", "wunsch", 4), ("e_text", "text", 8)):
         inhalt = next((getattr(p, feld) for p in gruppe if getattr(p, feld)), "")
         if inhalt:
             teile.append(f'<label class="kopierfeld">{e(_tx(s, schluessel))} '
@@ -272,14 +310,19 @@ async def _weg(request: Request, verbessern: bool) -> Response:
     except Ungueltig as f:
         return huelle.abgelehnt(s, str(f))
     if verbessern:
-        plan.handlungen.append(Handlung("werk_verbessern", (aid,), Posten(VIDEO, "abgelehnt"), zaehlt=False))
+        if any(p.grund == "ungesehen" for p in plan.posten):
+            getippt = [dataclasses.replace(h.posten, grund="zurueckgehalten" if h.posten.wunsch or h.posten.text
+                                           else "nicht_geleert") for h in plan.handlungen]
+            return _ergebnis(s, aid, None, plan.posten + getippt, False)
+        plan.handlungen.append(Handlung("werk_verbessern", (aid, plan.erwartet), Posten(VIDEO, "abgelehnt"),
+                                        zaehlt=False))
     n, posten, abbruch = await _ausfuehren(firma, plan)
     n = min(n, 999)
     if not posten:
         ziel = f"?m=verbessern&n={n}" if verbessern else "?m=wuensche"
         return RedirectResponse(f"{werkbank.SEITE}/{aid}{ziel}", status_code=303)
     if verbessern:      # die Zahl nur, wenn Verbessern selbst durchging
-        zeile = None if any(p.wo == VIDEO for p in posten) else _tx(s, pruefen.meldung_schluessel("verbessern", n), n=n)
+        zeile = _tx(s, pruefen.meldung_schluessel("verbessern", n), n=n) if plan.verbessert else None
     else:
         zeile = _tx(s, "m_wuensche") if n > 0 else None
     return _ergebnis(s, aid, zeile, posten, abbruch)

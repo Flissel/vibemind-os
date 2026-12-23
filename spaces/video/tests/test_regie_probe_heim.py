@@ -76,7 +76,8 @@ def test_runden_und_wiederholung_begrenzt(tmp_path: Path) -> None:
     assert config["agent"]["verify_on_stop"] is False
 
 
-@pytest.mark.parametrize("url", ["http://example.org/v1", "http://localhost:8156/v1", "127.0.0.1:8156/v1"])
+@pytest.mark.parametrize("url", ["http://example.org/v1", "http://localhost:8156/v1", "127.0.0.1:8156/v1",
+                                 "ftp://127.0.0.1:8156/v1"])
 def test_fremder_host_wird_abgelehnt(tmp_path: Path, url: str) -> None:
     with pytest.raises(ValueError):
         _bauen(tmp_path / "heim", zugang_url=url)

@@ -1,7 +1,7 @@
 """Echter Code auf der Folie: die Zeilen einer Code-Folie kommen aus der Datei, nie vom Modell."""
 import pytest
 
-from spaces.marketing.claw import video_code, video_texte
+from spaces.marketing.claw import video_code, video_slides, video_texte
 from spaces.marketing.claw.video_slides import bild_pruefen
 
 CODE = "\n".join(f"zeile {i}" for i in range(1, 41)) + "\n"
@@ -93,3 +93,23 @@ def test_andere_schritte_bleiben_unberuehrt(repo):
     s = {"bild": {"schritte": [{"vorlage": "titel", "ab_satz": 0, "zeile": "A", "unterzeile": "B"}]}}
     assert video_code.aufloesen(s) == [] and s["bild"]["schritte"][0] == {"vorlage": "titel", "ab_satz": 0, "zeile": "A", "unterzeile": "B"}
     assert video_code.aufloesen({}) == [] and video_code.aufloesen({"bild": "x"}) == []
+
+
+def test_verschachtelte_felder_ueberschreiben_die_datei_nicht(repo):
+    # video_slides._felder legt ein Unterobjekt `felder` UEBER die flachen Felder. Ohne Bereinigung gewaenne dort
+    # erfundener Code gegen die aus der Datei gelesenen Zeilen.
+    s = szene(quelle={"datei": "src/corpus.py", "von": 5, "bis": 8},
+              felder={"ueberschrift": "Aus dem Unterobjekt", "zeilen": ["erfunden", "vom Modell"], "ab_zeile": 99,
+                      "datei": "erfunden.py:1-2", "markiert": [1]})
+    assert video_code.aufloesen(s) == []
+    f = video_slides._felder(s["bild"]["schritte"][1])
+    assert f["zeilen"] == ["zeile 5", "zeile 6", "zeile 7", "zeile 8"] and f["ab_zeile"] == 5
+    assert f["datei"] == "src/corpus.py:5-8" and f["markiert"] == [1]
+    assert f["ueberschrift"] == "Aus dem Unterobjekt"
+    assert bild_pruefen(s["bild"], 3) == []
+
+
+@pytest.mark.parametrize("felder", ["text", ["zeilen"], 7, None])
+def test_felder_ohne_objekt_stoert_nicht(repo, felder):
+    s = szene(quelle={"datei": "src/corpus.py", "von": 1, "bis": 2}, felder=felder)
+    assert video_code.aufloesen(s) == [] and s["bild"]["schritte"][1]["zeilen"] == ["zeile 1", "zeile 2"]

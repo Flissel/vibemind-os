@@ -42,6 +42,32 @@ erlaubt nur `video_slides.HOCH_VORLAGEN`. Inhalt, Kopfzeile und Figur bleiben in
 380, links 70, rechts 140 px frei). `video_rendern` normalisiert den Clip auf die Masse des Formats; beim Verbinden
 (`video_zusammen.zusammenfuegen`) bestimmt der erste Clip das Format, alle weiteren muessen dieselben Masse haben.
 
+Folien hochkant (Feinschliff 22.12.2026): ohne Rahmen steht der Block senkrecht mittig in der ganzen sicheren Zone
+(y 200-1540), im Erklaervideo zwischen Stufenanzeige und Figur (kleine Figur y 392-1143, grosse y 392-972; die Figur
+streckt sich beim Huepfen nach oben, das ist eingerechnet). Schriftgroessen hochkant stehen in
+`video_slides._HOCH_PX` und gleich in `hoch.css` (Titel 132, Zahl 260, Zitat 88 mit grossem Anfuehrungszeichen,
+Ueberschrift 96 ueber Punkten 64, Unterzeilen 52, nichts unter 44). `--s` haelt das laengste Wort in der Spalte
+(`_s_hoch`), `--k` (Dichte) verkleinert hochkant auch Titel, Zahl und Zitat, wenn der Text sonst nicht in den Platz
+passt (`_HOEHE["hoch"]`, `["hoch_erklaer"]`, `["hoch_gross"]`; nur neben der grossen Figur bis `DICHTE_MIN_HOCH`).
+
+Nachbesserung hochkant (22.12.2026):
+
+- Rahmen des Erklaervideos am Telefon lesbar: Firma, Schild und Stufenanzeige 34 px (quer bleiben 22, 24 und 20 px
+  aus `erklaer.css`), untereinander in x 70-940: Kopfzeile y 200-244 (Firma einzeilig, zu lang mit "…"; Logo bis
+  44 px, auch mit der Plakette auf hellem Grund), Schild y 252-300 (einzeilig, zu lang mit "…"), Stufenanzeige ab
+  y 310 als fliessender Text mit Kaestchen, bricht um und ist auf zwei Zeilen begrenzt (bis y 386). Der Inhalt im
+  Rahmen beginnt darum bei y 392 (`_HOEHE["hoch_erklaer"]` 715, `["hoch_gross"]` 550).
+- Weniger Text neben der grossen Figur: `video_slides.bild_pruefen(..., format="hoch", figur_gross=True)` erlaubt bei
+  Stichpunkten hoechstens `HOCH_GROSS_PUNKTE_MAX` (3) Punkte zu je `HOCH_GROSS_PUNKT_MAX` (30) Zeichen (Ueberschrift
+  weiter 60) und lehnt als Rueckhalt einen Text ab, der dort nur mit einer Dichte unter `HOCH_GROSS_DICHTE_MIN`
+  (0,70) passt; die Punkte stehen so ab 44 px (laengster erlaubter Text: 0,72, also 46 px). Die Fehlersaetze sagen
+  dem Textmodell, was zu kuerzen ist. `video_texte.szene_pruefen` reicht Format und Figur weiter: ohne Angabe gelten
+  `szene["format"]` und `szene["erklaer"]["figur_gross"]`. Quer und hochkant ohne grosse Figur bleibt alles wie bisher.
+  Der Arbeiter (`werkbank_arbeiter._bewerten`) uebergibt beides so, wie spaeter gerendert wird: das Format der Zeile
+  (`video_slides.format_von`) und, nur hochkant, die grosse Figur aus `erklaer_rahmen` mit der Bildart der Antwort
+  (erste und letzte Szene oder `avatar_gross`, nur wenn es die Bilder der Figur gibt). Der Prompt nennt die Grenze
+  noch nicht: die Bildregeln (`video_texte._bildregeln`) kennen weder Format noch Figur.
+
 ## Bildszene (Stand 22.12.2026)
 
 Vorlage `bildszene` mit den Feldern `datei` (wie bei `bildschirm`: `"<ordnername>/<relativer pfad>"` in einem
@@ -93,6 +119,37 @@ auf genau die Dauer des Schritts und legt ihn als `clip-<nr>.mp4` neben die Komp
 stummes `<video class="vollclip">` mit Start und Dauer des Schritts, ohne Zoom. Der Ton der Szene bleibt die Stimme.
 Schlagwort und Unterzeile stehen wie bei der Bildszene auf dem dunklen Balken (dieselben Regeln in `vollbild.css`
 und `hoch.css`, Skala `_s_schlagwort`); ohne beide gibt es keinen Balken, nur das Video.
+
+## Kurzform im Takt (Stand 22.12.2026)
+
+Ein kurzes Hochformat-Video laeuft als Probe durch die ganze Strecke (sprechen im Takt, rendern, mit Szenenblende
+verbinden) und wird danach am fertigen Video gemessen:
+
+```
+python -m spaces.marketing.workers.kurzform_probe --szenen spaces/marketing/video_werkbank/probe/kurzform-beispiel.json \
+    --bilder <ordner mit bild-1.png bis bild-4.png> --ziel <ordner> [--aufnahmen <ordner>] [--stimme <name>]
+python -m spaces.marketing.workers.video_pruefgroessen <ziel>     # nur die Pruefung, Ergebnis als JSON
+```
+
+Die Eingabedatei nennt die Marke und die Szenen:
+`{"marke": {"akzent": "#...", "schrift": "..."}, "szenen": [{"text": "...", "bild": {"schritte": [...]}}]}`. Jede
+Szene wird hochkant gebaut; `--bilder` gilt nur waehrend des Baus als freigegebener Bildordner `probe`, die Schritte
+nennen ihre Bilder `probe/<name>`. Mit `--aufnahmen` kommt der Ton aus vorhandenen WAV-Dateien (nach Name sortiert,
+eine je Satz ueber alle Szenen), sonst vom lokalen Sprech-Dienst, dem jede Anfrage die lokale Stimme vorschreibt;
+antwortet er nicht, bricht die Probe vor dem ersten Satz ab (gestartet wird er nie). Steht die Werkbank auf der
+bezahlten Stimme, bricht sie ebenfalls vor dem ersten Satz ab. Die Probe loest nie einen bezahlten Aufruf aus.
+
+Im Ziel liegen danach `szene-NN/` (rohe Aufnahmen, `ablauf.json`, Clip), `video.mp4`, `video.wav` (Ton des Videos,
+mono 48 kHz) und `pruefung.json`. Gemessen werden vier Groessen (`workers/video_pruefgroessen.py`):
+
+- P1, Wortanfang am Ton: jedes Wort beginnt hoechstens knapp vor seinem Ton (am Ton des Videos).
+- P2, Satzende ausgeklungen: kein Satz ist im Ton abgeschnitten (je Satz an der rohen Aufnahme und ihrem Schnitt).
+- P3, kein Untertitel ueber dem naechsten Bild: Untertitel und Schlagworte enden mit ihrem Bild (am Ablauf der Szene).
+- P4, Luft: zwischen zwei Saetzen, auch ueber die Szenengrenze, liegen 0,30 bis 0,50 s Stille (am Ton des Videos).
+
+Wo eine Szene im Video liegt, rechnet die Pruefung aus den Dauern der Ablaeufe: vom ersten faellt der Vorlauf weg,
+jede weitere beginnt eine Szenenblende vor dem Ende der vorigen. Rueckgabe der Probe: 0 bestanden, 1 durchgefallen
+oder Bau gescheitert, 2 Abbruch vor dem Sprechen.
 
 ## Probe nachspielen
 

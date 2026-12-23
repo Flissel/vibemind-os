@@ -98,7 +98,7 @@ def test_hochformat_dichte_verkleinert_lange_stichpunkte(erklaer):
     plan = _plan(S("titel", 0), S("stichpunkte", 1, ueberschrift="Kopf", punkte=["x" * 110] * 5))
     k_hoch = _dichte(komposition(szene(format="hoch"), plan, {}, "ton.wav", 6.0, erklaer=erklaer))
     k_quer = _dichte(komposition(szene(), plan, {}, "ton.wav", 6.0, erklaer=erklaer))
-    assert DICHTE_MIN <= k_hoch < 1.0
+    assert video_slides.DICHTE_MIN_HOCH <= k_hoch < 1.0         # hochkant darf sie tiefer sinken (Feinschliff)
     assert k_hoch < k_quer                                        # die Spalte ist hochkant schmaler
 
 
@@ -111,7 +111,8 @@ def test_hochformat_laengster_gueltiger_text_passt_in_den_platz(erklaer):
     plan = _plan(S("titel", 0), schritt)
     k = _dichte(komposition(szene(format="hoch"), plan, {}, "ton.wav", 6.0, erklaer=erklaer))
     assert DICHTE_MIN <= k < 1.0
-    assert video_slides._hoehe("stichpunkte", plan[1].felder, 0, "hoch", k) <= video_slides._HOEHE["hoch"][0]
+    modus = "hoch" if erklaer is None else "hoch_erklaer"           # Platz je Rahmen (Feinschliff 22.12.2026)
+    assert video_slides._hoehe("stichpunkte", plan[1].felder, 0, modus, k) <= video_slides._HOEHE[modus][0]
 
 
 def test_hochformat_mit_bildern_rechnet_die_dichte_hochkant():
