@@ -14,21 +14,33 @@ Je Aufgabe und Ausführer:
 | Wert | Woher |
 |---|---|
 | geschafft | deine Antwort auf „Geschafft? (j/n)“, gemessen an `geschafft_wenn`. Der Ausführer entscheidet das nicht selbst |
-| Dauer | von der Übergabe an die Leitstelle bis zu ihrer Meldung, dass die Aufgabe zu Ende ist, auf etwa eine halbe Sekunde genau |
+| Dauer | von da an, wo der Auftrag nicht mehr wartet, bis zur Meldung der Leitstelle, dass er zu Ende ist. War er nie wartend zu sehen, ab der Übergabe. Nachgesehen wird alle 0,5 Sekunden, genauer ist die Zahl nicht |
 | Eingriffe | deine Antwort auf „Wie oft musstest du eingreifen?“ |
 
-Ohne Fragen als nicht geschafft zählt, was nichts belegt: ein Trockenlauf, eine Ablehnung der Leitstelle, ein Ausführer,
-der nicht bereit war, und ein Auftrag, dessen Ausgang ungewiss ist. Sagt die Leitstelle nicht ausdrücklich, dass echte
-Klicks an waren, gilt die Messung als Trockenlauf.
+Wartezeit steht am Terminal, zählt aber nicht, etwa wenn vorher noch ein fremder Auftrag läuft.
+
+Manche Läufe sagen nichts darüber, wie gut ein Ausführer ist. In der Tabelle steht dann „ohne Wert“ mit dem Grund. Sie gelten
+ohne Fragen als nicht geschafft und machen das Urteil „offen“, gleich welcher der beiden dran war:
+
+- **Trockenlauf.** So gilt jede Messung, bei der die Leitstelle nicht ausdrücklich sagt, dass echte Klicks an waren.
+- **Es lag an der Umgebung:** abgelehnt oder nicht gestartet, von jemandem angehalten, Not-Aus, gesperrtes Fenster vorn,
+  Tagesbudget aufgebraucht, Agent, Bildschirm oder Aufgabenbuch nicht erreichbar, Ausführer nicht eingerichtet.
+- **Es ist nicht klar, woran es lag:** Ausgang ungewiss, ein einzelner Schritt abgelehnt oder gescheitert, unerwarteter
+  Abbruch, unbekannter Grund.
+
+Eine echte Niederlage ist es, wenn der Ausführer nicht zurechtkam: Zeit oder Runden aufgebraucht, aufgegeben, falsches
+Fenster, Text nicht angekommen. Dann wirst du gefragt, und deine Antwort gilt. Die ganze Liste steht in `rahmen.py`
+(`NIEDERLAGEN` und `OHNE_WERT`).
 
 ## Die Regel für das Urteil
 
 - **besser:** Der zweite Ausführer hat mehr Aufgaben geschafft als die Schleife **und** war bei keiner Aufgabe, die beide
-  geschafft haben, langsamer.
+  geschafft haben, langsamer. Bis zu 0,5 Sekunden Unterschied (der Abstand zwischen zwei Abfragen) gelten als gleich schnell.
 - **nicht besser:** Alles ist gemessen, aber eine der beiden Bedingungen fehlt.
 - **offen:** Es gibt keine echte Aufgabe, eine Messung fehlt, oder eine Messung belegt nichts (siehe oben).
 
-Eingriffe stehen in der Tabelle, entscheiden aber nicht. Beispiele stehen dort als „Beispiel, zählt nie“.
+Eingriffe stehen in der Tabelle, entscheiden aber nicht; „-“ heißt, dass nicht gefragt wurde. Beispiele stehen dort als
+„Beispiel, zählt nie“.
 
 ## Vorbereiten
 
@@ -63,7 +75,15 @@ Das zeigt, was liefe, und braucht weder Gehirn noch Schlüssel. Nur eine Aufgabe
 **Mit `--echt` können echte Klicks passieren.** Das entscheidet allein `VIBEMIND_DESKTOP_AUSFUEHREN=1` in der Umgebung des
 Werkzeug-Dienstes. Der Messrahmen setzt den Schalter nie und kann ihn nicht sehen. Ist er aus, werden es Trockenläufe.
 Das ist der richtige erste Versuch, ergibt aber kein Urteil. Vorher alles schließen, was nicht angefasst werden darf, und
-während der Messung keine anderen Desktop-Aufträge geben: Müsste eine Aufgabe auf sie warten, zählte das zur Dauer.
+während der Messung keine anderen Desktop-Aufträge geben.
+
+**Reicht das Tagesbudget?** Die Schleife fragt je Runde einmal den Desktop-Agenten und braucht bis zu 8 Runden für eine
+Aufgabe (`MAX_RUNDEN` in `brain/the_brain/core/desktop_schleife.py`). Wie oft er am Tag gefragt werden darf, steht in der
+Datei, auf die `VIBEMIND_BUDGET_CONFIG` beim Gehirn zeigt, unter `agenten` → `brain-desktop` → `tagesgrenze`; denkt dort
+Hermes (`VIBEMIND_DESKTOP_AGENT=hermes`), unter `hermes-desktop`. Auch der Trockenlauf verbraucht davon. Ist das Budget
+leer, zählt die Messung nicht. Sind aber nur noch weniger als 8 Läufe übrig, bekommt die Schleife stillschweigend weniger
+Runden, und das sieht wie eine echte Niederlage aus. Also vorher nachsehen: Für ein Urteil laufen alle Aufgaben in einem
+Aufruf, und so weit muss das Budget reichen.
 
 ```powershell
 & $python -m spaces.desktop.probeaufgaben --echt
@@ -95,8 +115,7 @@ echte gibt. Rückgabe (`$LASTEXITCODE`): 0 alles durchlaufen, 1 vorher beendet, 
   Messrahmen bietet an, anzuhalten, und beendet die Reihe.
 - **Antwortet das Gehirn mitten in einer Aufgabe 30 Sekunden lang nicht** oder kennt es den Auftrag nicht mehr, hält der
   Messrahmen von selbst an und beendet die Reihe.
-- **Scheitert die Schleife an etwas anderem als der Aufgabe,** etwa weil ihr Tagesbudget aufgebraucht ist (das steht im
-  Bericht), bitte neu messen. Sonst sieht der zweite Ausführer besser aus, als er ist.
+- **Hält der zweite Ausführer nicht an,** endet die Reihe ebenfalls. Bis er steht, startet das Gehirn nichts Neues.
 
 ## Die zehn Aufgaben eintragen
 

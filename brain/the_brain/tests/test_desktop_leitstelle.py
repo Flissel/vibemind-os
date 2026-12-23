@@ -52,7 +52,6 @@ def _lockere_schalter(monkeypatch):
     monkeypatch.delenv(RUECKFRAGE, raising=False)
     monkeypatch.delenv(NUR_GETIPPT, raising=False)
     monkeypatch.delenv(PROZESSE, raising=False)
-    monkeypatch.delenv("VIBEMIND_DESKTOP_AUSFUEHRER", raising=False)
 
 
 @pytest.fixture
@@ -174,23 +173,43 @@ def test_der_stand_sagt_ob_es_ein_trockenlauf_war_und_unbekannt_bleibt_unbekannt
     assert ls.stand(a)["trocken"] is trocken
 
 
-def test_der_stand_nennt_den_gewuenschten_und_am_ende_den_gewaehlten_ausfuehrer(ls, monkeypatch):
-    monkeypatch.setenv("VIBEMIND_DESKTOP_AUSFUEHRER", "zweiter")
-    a, b = auftrag(ls, "A", ausfuehrer="schleife"), auftrag(ls, "B")
-    assert (ls.stand(a)["ausfuehrer"], ls.stand(b)["ausfuehrer"]) == ("schleife", None)
+@pytest.mark.parametrize("wunsch", [None, "schleife", "zweiter"])
+def test_am_ende_nennt_der_stand_wer_fuhr_und_nicht_den_wunsch(ls, wunsch):
+    a = auftrag(ls, "A", ausfuehrer=wunsch)
     ls.schritt()
-    ls.melde_ende(ende("dt-A"))
+    assert ls.stand(a)["ausfuehrer"] == wunsch     # vor dem Ende ist es der Wunsch
+    ls.melde_ende(ende("dt-A"))                    # nur die Schleife nennt sich nicht
     assert ls.stand(a)["ausfuehrer"] == "schleife"
+
+
+def test_am_ende_nennt_der_stand_den_zweiten_wenn_er_fuhr(ls):
+    a = auftrag(ls, "A")
+    ls.schritt()
+    ls.melde_ende({**ende("dt-A"), "ausfuehrer": "zweiter"})
+    assert ls.stand(a)["ausfuehrer"] == "zweiter"
+
+
+@pytest.mark.parametrize("grund", ["ausfuehrer_unbekannt", "schleife_abgebrochen"])
+def test_ist_nicht_belegt_wer_fuhr_nennt_der_stand_niemanden(ls, grund):
+    a = auftrag(ls, "A", ausfuehrer="zweiter")
+    ls.schritt()
+    ls.melde_ende(ende("dt-A", zustand="fehlgeschlagen", grund=grund))
+    assert ls.stand(a)["ausfuehrer"] is None
+
+
+def test_ein_auftrag_der_nie_anfing_hat_keinen_ausfuehrer(ls):
+    a = auftrag(ls, "A", ausfuehrer="zweiter")
     ls.stopp()
-    assert ls.stand(b)["ausfuehrer"] == "zweiter"
+    assert ls.stand(a)["zustand"] == "abgebrochen" and ls.stand(a)["ausfuehrer"] is None
 
 
-def test_nach_einer_ablehnung_nennt_der_stand_den_grund(ls, welt):
-    welt.antworten = [{"ok": False, "grund": "not_aus"}]
+@pytest.mark.parametrize("kennung", [{}, {"task_id": "dt-A"}])
+def test_nach_einer_ablehnung_nennt_der_stand_den_grund_und_keinen_ausfuehrer(ls, welt, kennung):
+    welt.antworten = [{"ok": False, "grund": "not_aus", **kennung}]
     a = auftrag(ls, "A", ausfuehrer="zweiter")
     ls.schritt()
     stand = ls.stand(a)
-    assert (stand["trocken"], stand["grund"], stand["ausfuehrer"]) == (None, "not_aus", "zweiter")
+    assert (stand["trocken"], stand["grund"], stand["ausfuehrer"]) == (None, "not_aus", None)
 
 
 def test_ein_ende_vor_der_rueckkehr_von_starten_geht_nicht_verloren(ls, welt):

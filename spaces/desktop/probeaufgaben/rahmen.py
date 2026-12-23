@@ -7,7 +7,8 @@ mit dem zweiten Ausführer an die Leitstelle. Die Fragen am Terminal stellt der 
 Aufgabe geschafft ist, entscheidet er und nicht der Ausführer.
 
 Nur was belegt ist, zählt: Eine Messung gilt als Trockenlauf, solange die Leitstelle nicht ausdrücklich etwas anderes
-sagt. Eine Übergabe wird nie wiederholt. Ist nicht sicher, dass eine Aufgabe zu Ende ist, startet keine weitere.
+sagt, und eine gescheiterte Aufgabe nur dann als Niederlage, wenn ihr Grund am Ausführer liegt. Eine Übergabe wird nie
+wiederholt. Ist nicht sicher, dass eine Aufgabe zu Ende ist, startet keine weitere.
 
 Rückgabe: 0 alles gemessen (oder ohne ``--echt`` gezeigt), 1 vorher beendet, 2 falscher Aufruf.
 """
@@ -29,26 +30,65 @@ import yaml
 
 from spaces.desktop.sprache import einstellungen
 from spaces.desktop.sprache.ablauf import ABGELEHNT as ABLEHNUNGEN
-from spaces.desktop.sprache.ablauf import GEHIRN_WEG_S, HOECHSTENS_ZEICHEN
-from spaces.desktop.sprache.probe import halte_an
+from spaces.desktop.sprache.ablauf import HOECHSTENS_ZEICHEN
+from spaces.desktop.sprache.probe import halte_an, verfolge
 from spaces.desktop.sprache.uebergabe import Klient, LeitstelleSagtNein, LeitstelleWeg
 
 SCHLEIFE, ZWEITER = AUSFUEHRER = ("schleife", "zweiter")     # so heißen sie im Gehirn
 HOECHSTENS_ECHTE = 10
-ABFRAGE_S = 0.5             # so genau ist die Dauer
+ABFRAGE_S = 0.5             # so genau ist die Dauer; ein Unterschied bis hierhin zählt nicht als langsamer
 
-# Zustände, die der Rahmen selbst vergibt. Alle anderen kommen von der Leitstelle.
-ABGELEHNT, NICHT_GEFAHREN, ANDERER = "abgelehnt", "nicht_gefahren", "anderer_ausfuehrer"
+# Zustände, die der Rahmen selbst vergibt; dazu kommen die Gründe aus OHNE_WERT. Alle anderen nennt die Leitstelle.
+ABGELEHNT, ANDERER, GRUND_UNBEKANNT = "abgelehnt", "anderer_ausfuehrer", "grund_unbekannt"
 NICHT_ERREICHBAR, UNGEWISS, REAGIERT_NICHT = "nicht_erreichbar", "ungewiss", "reagiert_nicht"
-# Mit diesen Gründen endet eine Aufgabe, bevor ihr Ausführer etwas angefasst hat (core/desktop_ausfuehrer.py).
-GRUENDE_NICHT_GEFAHREN = ("zweiter_nicht_eingerichtet", "zweiter_adresse_unzulaessig", "zweiter_nicht_erreichbar",
-                          "zweiter_anbindung_fehlt", "maus_nicht_frei")
+
+# Über jeden Grund, mit dem eine Aufgabe im Gehirn scheitern kann, ist hier entschieden (core/desktop_bericht.py).
+# Diese liegen am Ausführer: Er kam nicht zurecht, wurde nicht fertig oder hat aufgegeben.
+NIEDERLAGEN = (
+    "agent_bricht_ab", "vorschlaege_abgelehnt", "agent_hat_werkzeug_benutzt", "rundengrenze", "aufrufgrenze",
+    "zeitgrenze", "abgelaufen", "falsches_fenster", "auswahl_nicht_bestaetigt", "tippen_ohne_wirkung", "kein_textziel",
+    "punkt_verdeckt", "punkt_nicht_pruefbar", "zweiter_gescheitert",
+)
+# Alles andere sagt nichts darüber, wie gut ein Ausführer ist. Auch was im Zweifel an der Technik lag, steht hier.
 OHNE_WERT = {
     ABGELEHNT: "von der Leitstelle abgelehnt",
-    NICHT_GEFAHREN: "der Ausführer war nicht bereit",
-    ANDERER: "es fuhr ein anderer Ausführer",
-    NICHT_ERREICHBAR: "das Gehirn war nicht erreichbar",
+    ANDERER: "ein anderer Ausführer fuhr, oder es ist nicht belegt, wer",
+    GRUND_UNBEKANNT: "gescheitert, Grund unbekannt",
+    NICHT_ERREICHBAR: "Gehirn nicht erreichbar",
     UNGEWISS: "Ausgang ungewiss",
+    # Start
+    "herkunft": "Auftrag nicht belegt",
+    "nur_getippt": "Beleg nicht angenommen",
+    "schon_eine_aufgabe": "eine andere Aufgabe lief",
+    "beschaeftigt": "Gehirn beschäftigt",
+    "start_fehler": "Start gescheitert",
+    "dienst_nicht_erreichbar": "Desktop-Dienst nicht erreichbar",
+    "ausfuehrer_unbekannt": "Ausführer unbekannt",
+    "zweiter_nicht_eingerichtet": "Ausführer nicht eingerichtet",
+    "zweiter_adresse_unzulaessig": "Adresse des Ausführers nicht zulässig",
+    "zweiter_nicht_erreichbar": "Ausführer nicht erreichbar",
+    "zweiter_anbindung_fehlt": "Ausführer nicht angebunden",
+    "trockenlauf_nicht_moeglich": "Trockenlauf nicht möglich",
+    "maus_nicht_frei": "Maus nicht frei",
+    # angehalten
+    "gestoppt": "angehalten",
+    "von_aussen_beendet": "von außen beendet",
+    "not_aus": "Not-Aus gesetzt",
+    "fenster_gesperrt": "gesperrtes Fenster vorn",
+    REAGIERT_NICHT: "Ausführer hielt nicht an",
+    # Umgebung
+    "budget_erschoepft": "Tagesbudget aufgebraucht",
+    "agent_nicht_erreichbar": "Agent nicht erreichbar",
+    "verlauf_nicht_leerbar": "Verlauf des Agenten nicht leerbar",
+    "aufgabenbuch_nicht_lesbar": "Aufgabenbuch nicht lesbar",
+    "bildschirm_nicht_lesbar": "Bildschirm nicht lesbar",
+    "freigabe_ausstehend": "wartete auf eine Freigabe",
+    "beleg_abgelehnt": "Beleg nicht angenommen",
+    # Hinter diesen kann der Ausführer stecken oder ein Ausfall der Technik; der Grund sagt nicht, was es war.
+    "schritt_abgelehnt": "Schritt abgelehnt, Ursache offen",
+    "schritt_fehlgeschlagen": "Schritt gescheitert, Ursache offen",
+    "schleife_abgebrochen": "unerwarteter Abbruch",
+    "ohne_abschluss": "Ende ohne Abschluss",
 }
 LAUF_ENDET = (NICHT_ERREICHBAR, UNGEWISS, REAGIERT_NICHT)
 
@@ -72,9 +112,9 @@ class Messung:
     ausfuehrer: str
     geschafft: bool
     dauer_s: float
-    eingriffe: int
+    eingriffe: int | None   # None: nicht gefragt
     trocken: bool           # True auch, wenn echte Klicks nicht belegt sind
-    zustand: str
+    zustand: str            # ein Endzustand der Leitstelle oder ein Schlüssel aus OHNE_WERT
 
 
 # --- Liste ----------------------------------------------------------------------------------
@@ -153,8 +193,8 @@ def messen(aufgabe: Probeaufgabe, ausfuehrer: str, *, klient: Klient, frage: Fra
     zustand, trocken = _einordnen(stand, ausfuehrer)
     ohne_wert = _ohne_wert(zustand, trocken)
     if ohne_wert is not None:
-        print(f"Zählt als nicht geschafft: {ohne_wert}.")
-        return Messung(aufgabe.id, ausfuehrer, False, dauer, 0, True, zustand)
+        print(f"Ohne Wert für das Urteil: {ohne_wert}.")
+        return Messung(aufgabe.id, ausfuehrer, False, dauer, None, trocken, zustand)
     print(f"Geschafft heißt: {aufgabe.geschafft_wenn}")
     geschafft = _ja_nein(frage, "Geschafft? (j/n) ")
     return Messung(aufgabe.id, ausfuehrer, geschafft, dauer, _anzahl(frage, "Wie oft musstest du eingreifen? "),
@@ -163,9 +203,22 @@ def messen(aufgabe: Probeaufgabe, ausfuehrer: str, *, klient: Klient, frage: Fra
 
 def _fahren(klient: Klient, auftrag: str, ausfuehrer: str, uhr: Callable[[], float],
             warten: Callable[[float], None]) -> tuple[dict[str, Any], float]:
-    """Übergibt einmal und verfolgt bis zum Ende. Gibt den letzten Stand oder einen eigenen, dazu die Dauer."""
+    """Übergibt einmal und verfolgt bis zum Ende. Gibt den letzten Stand oder einen eigenen, dazu die Dauer.
+
+    Die Uhr läuft ab der Übergabe. Ist der Auftrag wartend zu sehen, beginnt sie neu, sobald er es nicht mehr ist.
+    """
+    uebergeben = beginn = uhr()
+    gewartet = False
+
+    def wechsel(zustand: Any) -> None:
+        nonlocal beginn, gewartet
+        if zustand == "wartet":
+            gewartet = True
+        elif gewartet:
+            beginn, gewartet = uhr(), False
+            print(f"Gewartet: {_sekunden(beginn - uebergeben)}, zählt nicht zur Dauer.")
+
     with _strg_c_gemerkt() as gedrueckt:
-        beginn = uhr()
         try:
             kennung = klient.auftrag(auftrag, ausfuehrer)["id"]
         except LeitstelleSagtNein as nein:
@@ -181,25 +234,21 @@ def _fahren(klient: Klient, auftrag: str, ausfuehrer: str, uhr: Callable[[], flo
                 halte_an(klient)
             return {"zustand": UNGEWISS, "nachfragen": True}, 0.0
         print("Übergeben. Anhalten: Strg+C")
-        zuletzt = uhr()
-        while not gedrueckt.is_set():
-            try:
-                stand = klient.stand(kennung)
-            except (LeitstelleSagtNein, LeitstelleWeg):
-                verloren = "Das Gehirn antwortet nicht mehr" if uhr() - zuletzt >= GEHIRN_WEG_S else None
-            else:
-                zuletzt = uhr()
-                if stand is not None and stand.get("fertig") is True:
-                    print(stand.get("bericht") or "Die Aufgabe ist beendet. Ein Bericht dazu fehlt.")
-                    return stand, round(zuletzt - beginn, 1)
-                verloren = "Das Gehirn kennt den Auftrag nicht mehr (neu gestartet?)" if stand is None else None
-            if verloren is not None:
-                print(f"{verloren}, darum wird angehalten.")
-                halte_an(klient)
-                return {"zustand": UNGEWISS}, round(uhr() - beginn, 1)
-            warten(ABFRAGE_S)
+        try:
+            stand = verfolge(klient, kennung, abbruch=gedrueckt.is_set, takt_s=ABFRAGE_S, uhr=uhr, warten=warten,
+                             wechsel=wechsel)
+        except KeyboardInterrupt:
+            halte_an(klient)
+            raise
+        except (LeitstelleSagtNein, LeitstelleWeg):
+            verloren = "Das Gehirn antwortet nicht mehr"
+        else:
+            if stand is not None:
+                return stand, round(uhr() - beginn, 1)
+            verloren = "Das Gehirn kennt den Auftrag nicht mehr (neu gestartet?)"
+        print(f"{verloren}, darum wird angehalten.")
         halte_an(klient)
-        raise KeyboardInterrupt
+        return {"zustand": UNGEWISS}, round(uhr() - beginn, 1)
 
 
 @contextmanager
@@ -232,13 +281,16 @@ def _anhalten_anbieten(klient: Klient, frage: Frage) -> None:
 
 def _einordnen(stand: dict[str, Any], ausfuehrer: str) -> tuple[str, bool]:
     """Zustand der Messung und ob sie als Trockenlauf gilt: immer, wenn nicht ausdrücklich das Gegenteil dasteht."""
-    zustand, grund, trocken = str(stand.get("zustand")), stand.get("grund"), stand.get("trocken") is not False
-    if grund == REAGIERT_NICHT:
-        return REAGIERT_NICHT, trocken
-    if grund in GRUENDE_NICHT_GEFAHREN:
-        return NICHT_GEFAHREN, trocken
+    zustand, trocken = str(stand.get("zustand")), stand.get("trocken") is not False
+    grund = str(stand.get("grund"))
+    if zustand in OHNE_WERT:
+        return zustand, trocken
+    if grund in OHNE_WERT:
+        return grund, trocken
     if not trocken and stand.get("ausfuehrer") != ausfuehrer:
         return ANDERER, trocken
+    if zustand != "fertig" and grund not in NIEDERLAGEN:
+        return GRUND_UNBEKANNT, trocken
     return zustand, trocken
 
 
@@ -280,7 +332,7 @@ def _zeile(aufgabe: Probeaufgabe, ausfuehrer: str, messung: Messung | None) -> d
         return {**zeile, "ergebnis": "nicht gemessen", "dauer_s": None, "eingriffe": None}
     ergebnis = "geschafft" if messung.geschafft else "nicht geschafft"
     ohne_wert = _ohne_wert(messung.zustand, messung.trocken)
-    return {**zeile, "ergebnis": f"{ergebnis} ({ohne_wert})" if ohne_wert else ergebnis,
+    return {**zeile, "ergebnis": f"ohne Wert: {ohne_wert}" if ohne_wert else ergebnis,
             "dauer_s": messung.dauer_s, "eingriffe": messung.eingriffe}
 
 
@@ -300,7 +352,8 @@ def _urteil(echte: list[str], letzte: dict[tuple[str, str], Messung]) -> tuple[s
     erste, zweite = sum(s.geschafft for _, s, _ in paare), sum(z.geschafft for _, _, z in paare)
     gruende = [f"Geschafft von {len(echte)}: {SCHLEIFE} {erste}, {ZWEITER} {zweite}."]
     langsamer = [f"{kennung}: {ZWEITER} war langsamer ({_sekunden(z.dauer_s)} statt {_sekunden(s.dauer_s)})."
-                 for kennung, s, z in paare if s.geschafft and z.geschafft and z.dauer_s > s.dauer_s]
+                 for kennung, s, z in paare
+                 if s.geschafft and z.geschafft and round(z.dauer_s - s.dauer_s, 1) > ABFRAGE_S]
     return "besser" if zweite > erste and not langsamer else "nicht_besser", gruende + langsamer
 
 

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import signal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -122,14 +125,16 @@ class Mensch:
 def stand(zustand="fertig", **anders):
     fertig = zustand not in ("wartet", "laeuft")
     return {"id": "da-1", "zustand": zustand, "fertig": fertig, "bericht": "Der Bericht." if fertig else None,
-            "trocken": False if fertig else None, "grund": None, "ausfuehrer": None, **anders}
+            "trocken": False if fertig else None, "grund": "agent_meldet_fertig" if zustand == "fertig" else None,
+            "ausfuehrer": "schleife", **anders}
 
 
 class Klient:
     """``laeufe``: je Auftrag die Folge der Antworten auf ``stand``, oder die Ausnahme des Auftrags."""
 
-    def __init__(self, *laeufe, stopp=None):
+    def __init__(self, *laeufe, stopp=None, fremd=False):
         self.laeufe, self.verlauf = list(laeufe), []
+        self.fremd = fremd      # True: Es fuhr nicht der gewünschte, sondern wer im Stand steht
         self.stopp_antwort = {"ok": True, "text": "Angehalten."} if stopp is None else stopp
 
     def auftrag(self, text, ausfuehrer=None):
@@ -147,7 +152,7 @@ class Klient:
             antwort = antwort()
         if isinstance(antwort, Exception):
             raise antwort
-        if antwort is not None and antwort["fertig"] and antwort.get("ausfuehrer", 0) is None:
+        if antwort is not None and antwort.get("ausfuehrer") == "schleife" and not self.fremd:
             antwort = {**antwort, "ausfuehrer": self.ausfuehrer}
         return antwort
 
@@ -194,12 +199,23 @@ def test_gemessen_wird_von_der_uebergabe_bis_zum_ende(capsys):
         uhr.zeit += 30          # zählt auch nicht mit
         return "j"
 
-    klient = Klient([stand("wartet"), stand("laeuft"), stand("laeuft"), stand()])
+    klient = Klient([stand("laeuft"), stand("laeuft"), stand("laeuft"), stand()])
     messung = los(klient, vorbereitet, ueberlegt, "2", uhr=uhr, ausfuehrer="zweiter")
     assert messung == Messung("aufgabe-a", "zweiter", True, 3 * rahmen.ABFRAGE_S, 2, False, "fertig")
     assert klient.verlauf == [("auftrag", A.auftrag, "zweiter")]
     aus = capsys.readouterr().out
     assert A.vorher in aus and A.geschafft_wenn in aus and "Der Bericht." in aus and "Strg+C" in aus
+
+
+def test_warten_hinter_einem_fremden_auftrag_zaehlt_nicht_zur_dauer(capsys):
+    klient = Klient([*[stand("wartet")] * 600, stand("laeuft"), stand("laeuft"), stand()])
+    assert los(klient, "j", "j", "0").dauer_s == 2 * rahmen.ABFRAGE_S
+    aus = capsys.readouterr().out
+    assert aus.count("Wartet") == 1 and "Gewartet: 300,0 s" in aus
+
+
+def test_wird_ein_wartender_auftrag_zwischen_zwei_abfragen_fertig_ist_die_dauer_nicht_die_wartezeit():
+    assert los(Klient([*[stand("wartet")] * 100, stand()]), "j", "j", "0").dauer_s == 0.0
 
 
 def test_erst_wenn_der_ausgangszustand_steht_geht_etwas_hinaus():
@@ -215,14 +231,14 @@ def test_unsinnige_antworten_werden_noch_einmal_gefragt():
 
 
 def test_ob_geschafft_entscheidet_der_mensch_nicht_der_zustand():
-    assert los(Klient([stand("fehlgeschlagen")]), "j", "j", "0").geschafft is True
+    assert los(Klient([stand("fehlgeschlagen", grund="zeitgrenze")]), "j", "j", "0").geschafft is True
     assert los(Klient([stand("fertig")]), "j", "n", "0").geschafft is False
 
 
 @pytest.mark.parametrize("anders", [{"trocken": True}, {"trocken": None}, {"trocken": "False"}])
 def test_ein_trockenlauf_zaehlt_als_nicht_geschafft_und_wird_nicht_erfragt(anders):
     messung = los(Klient([stand(**anders)]), "j")
-    assert (messung.geschafft, messung.trocken) == (False, True)
+    assert (messung.geschafft, messung.trocken, messung.eingriffe) == (False, True, None)
 
 
 def test_fehlt_die_angabe_gilt_es_als_trocken():
@@ -232,28 +248,64 @@ def test_fehlt_die_angabe_gilt_es_als_trocken():
     assert los(Klient([alt]), "j").trocken is True
 
 
-@pytest.mark.parametrize("lauf", [LeitstelleSagtNein("voll"), [stand("abgelehnt", trocken=None, grund="not_aus")]])
+@pytest.mark.parametrize("lauf", [LeitstelleSagtNein("voll"), [stand("abgelehnt", trocken=None, grund="not_aus", ausfuehrer=None)]])
 def test_eine_ablehnung_zaehlt_als_nicht_geschafft(lauf):
     messung = los(Klient(lauf), "j")
-    assert (messung.geschafft, messung.zustand) == (False, "abgelehnt")
+    assert (messung.geschafft, messung.zustand, messung.eingriffe) == (False, "abgelehnt", None)
     assert vergleich([A], [messung, gemessen(A, "zweiter")])["urteil"] == "offen"
 
 
-@pytest.mark.parametrize("grund", ["zweiter_nicht_eingerichtet", "zweiter_anbindung_fehlt"])
-def test_ein_ausfuehrer_der_gar_nicht_fuhr_ist_nicht_gemessen(grund):
-    messung = los(Klient([stand("fehlgeschlagen", grund=grund)]), "j", ausfuehrer="zweiter")
-    assert (messung.geschafft, messung.zustand) == (False, "nicht_gefahren")
-    assert vergleich([A], [gemessen(A, "schleife"), messung])["urteil"] == "offen"
+INFRASTRUKTUR = ["budget_erschoepft", "agent_nicht_erreichbar", "verlauf_nicht_leerbar", "not_aus",
+                 "dienst_nicht_erreichbar", "aufgabenbuch_nicht_lesbar", "freigabe_ausstehend", "gestoppt",
+                 "von_aussen_beendet", "reagiert_nicht", "zweiter_nicht_eingerichtet", "zweiter_anbindung_fehlt",
+                 "maus_nicht_frei"]
 
 
-def test_diese_gruende_gibt_es_im_gehirn():
-    # Das Gehirn lässt sich hier nicht importieren; ein umbenannter Grund zählte sonst still als echte Messung.
-    texte = (Path(__file__).parents[3] / "brain/the_brain/core/desktop_bericht.py").read_text(encoding="utf-8")
-    assert all(f'"{grund}": ' in texte for grund in (*rahmen.GRUENDE_NICHT_GEFAHREN, rahmen.REAGIERT_NICHT))
+@pytest.mark.parametrize("ausfuehrer", ["schleife", "zweiter"])
+@pytest.mark.parametrize("grund", INFRASTRUKTUR)
+def test_was_nicht_am_ausfuehrer_lag_ist_keine_niederlage(ausfuehrer, grund):
+    messung = los(Klient([stand("fehlgeschlagen", grund=grund)]), "j", ausfuehrer=ausfuehrer)   # danach keine Frage
+    assert (messung.geschafft, messung.zustand, messung.eingriffe) == (False, grund, None)
+    anderer = "zweiter" if ausfuehrer == "schleife" else "schleife"
+    assert vergleich([A], [messung, gemessen(A, anderer)])["urteil"] == "offen"
+
+
+@pytest.mark.parametrize("zustand, grund", [
+    ("fehlgeschlagen", "zeitgrenze"), ("abgelaufen", "abgelaufen"), ("fehlgeschlagen", "rundengrenze"),
+    ("abgebrochen", "agent_bricht_ab"), ("fehlgeschlagen", "vorschlaege_abgelehnt"),
+])
+def test_eine_echte_niederlage_der_schleife_zaehlt(zustand, grund):
+    messung = los(Klient([stand(zustand, grund=grund)]), "j", "n", "1")
+    assert (messung.geschafft, messung.zustand, messung.eingriffe) == (False, zustand, 1)
+    assert vergleich([A], [messung, gemessen(A, "zweiter")])["urteil"] == "besser"
+
+
+@pytest.mark.parametrize("grund", ["ganz_neuer_grund", None, ["liste"]])
+def test_ein_unbekannter_grund_entscheidet_nie(grund):
+    messung = los(Klient([stand("fehlgeschlagen", grund=grund)]), "j")
+    assert (messung.geschafft, messung.zustand) == (False, "grund_unbekannt")
+    assert vergleich([A], [messung, gemessen(A, "zweiter")])["urteil"] == "offen"
+
+
+def test_ueber_jeden_grund_des_gehirns_ist_entschieden():
+    # Das Gehirn lässt sich hier nicht importieren, darum aus dem Quelltext: die Sätze zu den Gründen und jeder
+    # Abschluss der beiden Ausführer.
+    kern = Path(__file__).parents[3] / "brain/the_brain/core"
+    texte = {name: (kern / f"desktop_{name}.py").read_text(encoding="utf-8")
+             for name in ("bericht", "schleife", "ausfuehrer")}
+    [saetze] = [k.value for k in ast.parse(texte["bericht"]).body
+                if isinstance(k, ast.Assign) and k.targets[0].id == "_GRUND"]
+    bekannt = set(ast.literal_eval(saetze))
+    abschluesse = {grund for name in ("schleife", "ausfuehrer")
+                   for grund in re.findall(r'"(?:fehlgeschlagen|abgebrochen)", "([a-z_]+)"[,)]', texte[name])}
+    assert len(abschluesse) > 20
+    niederlagen, ohne_wert = set(rahmen.NIEDERLAGEN), set(rahmen.OHNE_WERT)
+    assert bekannt | abschluesse <= niederlagen | ohne_wert
+    assert niederlagen <= bekannt and not niederlagen & ohne_wert
 
 
 def test_fuhr_ein_anderer_ausfuehrer_zaehlt_es_nicht():
-    messung = los(Klient([stand(ausfuehrer="schleife")]), "j", ausfuehrer="zweiter")
+    messung = los(Klient([stand()], fremd=True), "j", ausfuehrer="zweiter")
     assert (messung.geschafft, messung.zustand) == (False, "anderer_ausfuehrer")
     assert vergleich([A], [gemessen(A, "schleife"), messung])["urteil"] == "offen"
 
@@ -337,7 +389,8 @@ def paar(aufgabe, schleife, zweiter):
 @pytest.mark.parametrize("a, b, urteil", [
     ((10, 10), (None, 20), "besser"),               # mehr geschafft, gleich schnell
     ((10, 9), (None, 20), "besser"),
-    ((10, 10.1), (None, 20), "nicht_besser"),       # mehr geschafft, eine langsamer
+    ((10, 10.5), (None, 20), "besser"),             # eine Abfrage Unterschied ist Messfehler
+    ((10, 10.6), (None, 20), "nicht_besser"),       # mehr geschafft, eine langsamer
     ((10, 5), (20, 10), "nicht_besser"),            # gleich viele, nur schneller
     ((10, None), (None, 20), "nicht_besser"),       # gleich viele, andere
     ((10, 5), (20, None), "nicht_besser"),
@@ -439,8 +492,11 @@ def test_echt_braucht_ein_ausdrueckliches_ja(aufruf, capsys, antwort):
     assert klient.verlauf == [] and "VIBEMIND_DESKTOP_AUSFUEHREN=1" in aus and "Nichts gesendet" in aus
 
 
-def test_ein_ganzer_lauf_misst_jede_aufgabe_mit_beiden_und_schreibt_json(aufruf, capsys, tmp_path):
-    klient, datei = Klient(), tmp_path / "ergebnis.json"
+def test_ein_ganzer_lauf_misst_jede_aufgabe_mit_beiden_und_schreibt_json(aufruf, monkeypatch, capsys, tmp_path):
+    klient, datei, uhr = Klient(), tmp_path / "ergebnis.json", Uhr()
+    klient.laeufe = [[stand("laeuft"), stand("laeuft"), stand()] for _ in range(6)]
+    monkeypatch.setattr(rahmen, "time", SimpleNamespace(monotonic=uhr, sleep=uhr.warten))
+    monkeypatch.setattr(rahmen, "ABFRAGE_S", 0.5)
     je_messung = ["j", "j", "0"]
     a_schleife_nicht = ["j", "n", "1"]
     code = aufruf("--echt", "--ausgabe", str(datei), klient=klient,
@@ -449,7 +505,8 @@ def test_ein_ganzer_lauf_misst_jede_aufgabe_mit_beiden_und_schreibt_json(aufruf,
     assert [ausfuehrer for _, ausfuehrer in klient.auftraege] == ["schleife", "zweiter"] * 3
     daten = json.loads(datei.read_text(encoding="utf-8"))
     assert len(daten["messungen"]) == 6 and daten["messungen"][0]["eingriffe"] == 1
-    assert daten["urteil"] in ("besser", "nicht_besser") and len(daten["tabelle"]) == 6
+    assert daten["urteil"] == "besser" and len(daten["tabelle"]) == 6
+    assert {m["dauer_s"] for m in daten["messungen"]} == {1.0}
     aus = capsys.readouterr().out
     assert "Urteil:" in aus and "zählt nie" in next(z for z in aus.splitlines() if z.startswith("beispiel-x"))
 
@@ -460,10 +517,17 @@ def test_eine_einzelne_aufgabe_reicht_nicht_fuer_ein_urteil(aufruf, capsys):
     assert "Urteil: offen" in aus and "aufgabe-b" in aus
 
 
+def test_ohne_frage_steht_kein_eingriff_in_der_tabelle(aufruf, capsys):
+    klient = Klient([stand(trocken=True)], [stand(trocken=True)])
+    assert aufruf("--echt", "--nur", "aufgabe-a", klient=klient, antworten=["j", "j", "j"]) == 0
+    zeile = next(z for z in capsys.readouterr().out.splitlines() if z.startswith("aufgabe-a  "))
+    assert re.search(r" s +- +ohne Wert: Trockenlauf", zeile)
+
+
 @pytest.mark.parametrize("lauf, antworten", [
     (LeitstelleWeg("TimeoutError"), ["j", "j"]),
     (LeitstelleWeg("URLError", ungewiss=False), ["j"]),
-    ([stand("fehlgeschlagen", grund="reagiert_nicht")], ["j", "n", "0"]),
+    ([stand("fehlgeschlagen", grund="reagiert_nicht")], ["j"]),
 ])
 def test_ist_das_ende_nicht_sicher_startet_keine_weitere_aufgabe(aufruf, capsys, lauf, antworten):
     klient = Klient(lauf)

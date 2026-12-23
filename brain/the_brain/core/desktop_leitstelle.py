@@ -65,6 +65,9 @@ OHNE_ABSCHLUSS_NACH_S = 10.0
 # für das Anhalten selbst.
 STOPP_WARTET_S = 8.0
 PROZESSE = "BRAIN_HTTP_WORKERS"      # gelesen wie in start_server.py
+# Mit diesen Gründen endet ein Auftrag, ohne dass belegt ist, wer ihn fuhr. Auch ein fremder Ausführer, dessen
+# Fahrt mit einer Ausnahme abbricht, endet als "schleife_abgebrochen" und ohne Namen.
+FAHRER_UNBEKANNT = ("ausfuehrer_unbekannt", "schleife_abgebrochen", "ohne_abschluss", "start_fehler")
 
 
 def mehrere_prozesse() -> bool:
@@ -73,6 +76,18 @@ def mehrere_prozesse() -> bool:
         return int(os.environ.get(PROZESSE, "1")) > 1
     except ValueError:
         return False
+
+
+def _gefahren_von(eintrag: Mapping[str, Any]) -> Optional[str]:
+    """Wer eine beendete Aufgabe fuhr. ``None``: niemand, oder es ist nicht belegt.
+
+    Der zweite Ausführer nennt sich in jedem Abschluss selbst, nur die Schleife nicht.
+    """
+    if eintrag.get("ausfuehrer"):
+        return eintrag["ausfuehrer"]
+    if eintrag["task_id"] is None or eintrag["zustand"] == "abgelehnt" or eintrag["grund"] in FAHRER_UNBEKANNT:
+        return None
+    return desktop_ausfuehrer.SCHLEIFE
 
 
 def _kurz(auftrag_id: str) -> str:
@@ -178,9 +193,8 @@ class Leitstelle:
                 "text": auftrag.text, "task_id": auftrag.task_id, "fertig": auftrag.zustand in ENDZUSTAENDE,
                 "bericht": einzelbericht(auftrag.eintrag) if auftrag.eintrag is not None else None,
                 "trocken": ende.get("trocken"), "grund": ende.get("grund"),
-                # Vor dem Ende der gewünschte, danach der gewählte; die Schleife nennt sich im Eintrag nicht.
-                "ausfuehrer": (ende.get("ausfuehrer") or desktop_ausfuehrer.gewaehlt(auftrag.ausfuehrer) if ende
-                               else auftrag.ausfuehrer),
+                # vor dem Ende, wer gewünscht ist, danach, wer fuhr
+                "ausfuehrer": _gefahren_von(ende) if ende else auftrag.ausfuehrer,
             }
 
     def bericht(self) -> dict[str, Any]:

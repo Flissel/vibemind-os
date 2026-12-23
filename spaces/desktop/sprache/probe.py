@@ -14,7 +14,7 @@ import signal
 import sys
 import time
 import wave
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy
 
@@ -139,28 +139,51 @@ def _uebergeben(klient: Klient, text: str) -> int:
             _fehler("Das Gehirn hat nicht geantwortet. Ob die Aufgabe läuft, ist ungewiss, darum wird angehalten.")
             return halte_an(klient)
         print("Übergeben. Anhalten: Strg+C")
-        zuletzt, zustand = time.monotonic(), None
-        while not gewollt:
-            try:
-                stand = klient.stand(kennung)
-            except (LeitstelleSagtNein, LeitstelleWeg):
-                if time.monotonic() - zuletzt >= GEHIRN_WEG_S:
-                    _fehler("Das Gehirn antwortet nicht mehr, darum wird angehalten.")
-                    return halte_an(klient)
-            else:
-                zuletzt = time.monotonic()
-                if stand is None:
-                    return _fehler("Das Gehirn kennt den Auftrag nicht mehr (neu gestartet?).")
-                if stand.get("fertig") is True:
-                    print(stand.get("bericht") or "Die Aufgabe ist beendet. Ein Bericht dazu fehlt.")
-                    return 0 if stand.get("zustand") == "fertig" else 1
-                if stand.get("zustand") != zustand:
-                    zustand = stand.get("zustand")
-                    print("Läuft …" if zustand == "laeuft" else "Wartet …")
-            time.sleep(ABFRAGE_S)
-        return halte_an(klient)
+        try:
+            stand = verfolge(klient, kennung, abbruch=lambda: gewollt, takt_s=ABFRAGE_S)
+        except KeyboardInterrupt:
+            return halte_an(klient)
+        except (LeitstelleSagtNein, LeitstelleWeg):
+            _fehler("Das Gehirn antwortet nicht mehr, darum wird angehalten.")
+            return halte_an(klient)
+        if stand is None:
+            return _fehler("Das Gehirn kennt den Auftrag nicht mehr (neu gestartet?).")
+        return 0 if stand.get("zustand") == "fertig" else 1
     finally:
         signal.signal(signal.SIGINT, vorher)
+
+
+def verfolge(klient: Klient, kennung: str, *, abbruch: Callable[[], bool], takt_s: float,
+             uhr: Callable[[], float] = time.monotonic, warten: Callable[[float], None] = time.sleep,
+             wechsel: Callable[[Any], None] = lambda _zustand: None) -> dict[str, Any] | None:
+    """Fragt einen Auftrag ab, bis er zu Ende ist, zeigt Zustand und Bericht und gibt den letzten Stand.
+
+    ``None``: Das Gehirn kennt ihn nicht mehr. Antwortet es ``GEHIRN_WEG_S`` lang nicht, kommt die letzte Ausnahme
+    durch, bei ``abbruch`` ein ``KeyboardInterrupt``. Angehalten wird hier nie. ``wechsel`` erfährt jeden neuen
+    Zustand, auch den letzten, sobald er zu sehen ist.
+    """
+    zuletzt, zustand = uhr(), None
+    while not abbruch():
+        try:
+            stand = klient.stand(kennung)
+        except (LeitstelleSagtNein, LeitstelleWeg):
+            if uhr() - zuletzt >= GEHIRN_WEG_S:
+                raise
+        else:
+            zuletzt = uhr()
+            if stand is None:
+                return None
+            fertig = stand.get("fertig") is True
+            if stand.get("zustand") != zustand:
+                zustand = stand.get("zustand")
+                wechsel(zustand)
+                if not fertig:
+                    print("Läuft …" if zustand == "laeuft" else "Wartet …")
+            if fertig:
+                print(stand.get("bericht") or "Die Aufgabe ist beendet. Ein Bericht dazu fehlt.")
+                return stand
+        warten(takt_s)
+    raise KeyboardInterrupt
 
 
 def halte_an(klient: Klient) -> int:

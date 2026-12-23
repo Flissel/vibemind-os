@@ -437,6 +437,7 @@ def test_gesprochen_mit_nachweis_startet_trotz_beider_strenger_schalter(brain, e
     [buch] = buecher(echt)
     assert (buch["aufgabe"], buch["zustand"]) == (AUFTRAG, "fertig")
     assert (stand()["zustand"], stand()["task_id"]) == ("fertig", buch["id"])
+    assert (stand()["trocken"], stand()["ausfuehrer"]) == (buch["trocken"], "schleife")
     assert stand()["bericht"].startswith(f"Erledigt: {AUFTRAG}. Editor ist offen.")
 
 
