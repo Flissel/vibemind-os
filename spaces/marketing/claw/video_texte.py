@@ -741,10 +741,19 @@ def _vollbild_fehler(bild: object) -> list[str]:
             for i, s in enumerate(schritte) if isinstance(s, dict) and s.get("vorlage") in video_slides.VOLLBILD_VORLAGEN]
 
 
-def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext: str = "") -> list[str]:
-    """Mechanische Pruefung einer Szene; leer = darf ans Text-Tor. Wirft bei keiner Form der Modellantwort."""
+def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext: str = "",
+                  format: str | None = None, figur_gross: bool | None = None) -> list[str]:
+    """Mechanische Pruefung einer Szene; leer = darf ans Text-Tor. Wirft bei keiner Form der Modellantwort.
+    `format` und `figur_gross` (Nachbesserung 22.12.2026) gehen an video_slides.bild_pruefen: hochkant mit grosser
+    Figur verlangt es kuerzere Stichpunkte. Ohne Angabe gelten das Format der Szene (video_slides.format_von) und
+    szene["erklaer"]["figur_gross"] (der Rahmen, mit dem gerendert wird); ohne beides bleibt alles wie bisher."""
     if not isinstance(szene, dict):
         return ["Die Szene ist kein Objekt."]
+    if format is None:
+        format = video_slides.format_von(szene)
+    if figur_gross is None:
+        rahmen = szene.get("erklaer")
+        figur_gross = isinstance(rahmen, dict) and rahmen.get("figur_gross") is True
     fehler: list[str] = []
     quellen = {d.name: d.text for d in kontext.dokumente}
     quellen[AUFTRAG] = auftragstext if isinstance(auftragstext, str) else ""
@@ -797,7 +806,7 @@ def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext:
     if szene.get("uebergang") not in UEBERGAENGE:
         fehler.append(f"Unbekannter Übergang (erlaubt: {', '.join(UEBERGAENGE)}).")
     try:
-        fehler += video_slides.bild_pruefen(szene.get("bild"), anzahl)
+        fehler += video_slides.bild_pruefen(szene.get("bild"), anzahl, format, bool(figur_gross))
     except Exception:  # noqa: BLE001 - Muell im Bildplan ist ein Fehlersatz, kein Absturz
         fehler.append("Der Bildplan ist nicht lesbar: `bild` ist {\"schritte\": [...]} mit Objekten je Schritt.")
     fehler += _vollbild_fehler(szene.get("bild"))

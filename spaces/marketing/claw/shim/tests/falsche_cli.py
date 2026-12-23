@@ -1,6 +1,7 @@
 """Falsche Claude-CLI fuer die Shim-Tests (kein echtes Modell)."""
 import json
 import os
+import stat
 import sys
 import time
 
@@ -25,7 +26,7 @@ if protokoll:
             with open(argv[argv.index("--system-prompt-file") + 1], encoding="utf-8") as sf:
                 system = sf.read()
         json.dump({"argv": argv, "stdin": eingabe, "ordner": ordner, "dateien": dateien,
-                   "system": system}, f)
+                   "system": system, "stdin_datei": stat.S_ISREG(os.fstat(0).st_mode)}, f)
 
 
 def delta(text):
@@ -38,11 +39,51 @@ def denk_delta(text):
           '"delta":{"type":"thinking_delta","thinking":"%s"}}}' % text, flush=True)
 
 
+prioritaet = os.environ.get("FALSCH_PRIORITAET")
+if prioritaet:
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    with open(prioritaet, "w", encoding="utf-8") as f:
+        f.write(str(k32.GetPriorityClass(ctypes.c_void_p(k32.GetCurrentProcess()))))
+
 zaehler = os.environ.get("FALSCH_ZAEHLER")
 if zaehler:
     with open(zaehler, "a", encoding="utf-8") as f:
         f.write("lauf" + chr(10))
 
+if '"mkchat"' in " ".join(argv) and "stream-json" in argv:
+    # Chat-Runde: die Startmeldung nennt den Stand des Werkzeug-Servers. FALSCH_MKCHAT: je Lauf ein Stand (der letzte
+    # gilt weiter), "ohne" = keine Startmeldung, "leer" = verbunden, aber ohne ein Werkzeug.
+    staende = (os.environ.get("FALSCH_MKCHAT") or "connected").split(",")
+    lauf = 0
+    if zaehler:
+        with open(zaehler, encoding="utf-8") as f:
+            lauf = len(f.readlines()) - 1
+    stand = staende[min(lauf, len(staende) - 1)]
+    namen = [a for a in argv if a.startswith("mcp__mkchat__")] if stand == "connected" else []
+    if stand != "ohne":
+        print(json.dumps({"type": "system", "subtype": "init", "tools": namen, "mcp_servers": [
+            {"name": "mkchat", "status": "connected" if stand == "leer" else stand}]}), flush=True)
+    if modus == "zweite_startmeldung":
+        print(json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": [
+            {"name": "mkchat", "status": "failed"}]}), flush=True)
+    if modus == "haengen_mit_kind":
+        time.sleep(120)
+    if stand != "connected":
+        time.sleep(3)                       # so lange "denkt" das Modell; die Tuer soll vorher abbrechen
+    modell = os.environ.get("FALSCH_MODELL")
+    if modell:
+        with open(modell, "a", encoding="utf-8") as f:
+            f.write(stand + chr(10))
+    if modus == "exit":
+        sys.stderr.write("kaputt" + chr(10))
+        sys.exit(3)
+    fehler = modus == "angemeldet_nicht"
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": fehler, "stop_reason": "end_turn",
+                      "result": "Not logged in" if fehler else "Grüße: eins zwei drei",
+                      "usage": {"input_tokens": 1, "output_tokens": 3}}), flush=True)
+    sys.exit(0)
 if modus == "websuche_abgelehnt" and "WebSearch" in argv:
     sys.stderr.write("error: tool WebSearch is not available\n")
     sys.exit(1)

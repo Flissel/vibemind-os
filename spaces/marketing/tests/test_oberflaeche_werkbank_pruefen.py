@@ -355,8 +355,9 @@ def test_csp_skript_ohne_abrufe(c, a):
 
 def test_skript_am_ende(c, a):
     t = _seite(c)
-    assert t.count("<script") == 3
+    assert t.count("<script") == 4
     assert '<script src="/oberflaeche/werkbank/pruefen.js" defer></script>' in t
+    assert '<script src="/oberflaeche/werkbank/karte.js" defer></script>' in t
     assert t.index("<script") > t.index('<div class="abgabe-fuss">')
 
 
@@ -500,7 +501,7 @@ def test_verbessern_ohne_schalter_und_reihenfolge(c, a):
         "werk_wunsch_entwurf", "werk_wunsch_entwurf", "werk_text_selbst", "werk_verbessern"]
     assert a.von("werk_wunsch_entwurf") == [("alpha", AID, 1, "ruhiger"), ("alpha", AID, 4, "mit Quelle")]
     assert a.von("werk_text_selbst") == [("alpha", AID, 3, "Neu drei.", 4)]
-    assert a.von("werk_verbessern") == [("alpha", AID)]
+    assert a.von("werk_verbessern") == [("alpha", AID, {1: "ruhiger", 2: "kürzer", 3: "", 4: "mit Quelle"})]
     t = _get(c, r.headers["location"]).text
     assert '<p class="erfolg">3 Szenen werden neu gebaut.</p>' in t        # neutral: auch eigene Texte zaehlen
     assert "1 Szene wird neu gebaut." in _get(c, f"{werkbank.SEITE}/{AID}?m=verbessern&n=1").text
@@ -508,7 +509,7 @@ def test_verbessern_ohne_schalter_und_reihenfolge(c, a):
     assert "1 scene will be rebuilt." in c.get(f"{werkbank.SEITE}/{AID}?m=verbessern&n=1", headers=EN).text
     a.aufrufe.clear()
     a.verbessert = 0
-    r = _post(c, VERBESSERN, {})
+    r = _post(c, VERBESSERN, _marken(a))
     assert r.status_code == 303 and r.headers["location"].endswith("?m=verbessern&n=0")
     assert a.schreibend() == {"werk_verbessern"}
     t = _get(c, r.headers["location"]).text
@@ -538,7 +539,8 @@ def test_verbessern_teilfehler_zeigt_kopierfelder(c, a):
     a.fehler["werk_text_selbst"] = daten.DatenFehler("abgelehnt", "Der Text kann gerade nicht geändert werden")
     werte = {**_marken(a), "w-1": "<b>ruhiger</b>", "t-3": "Mein <i>drei</i>."}
     r = _post(c, VERBESSERN, werte)
-    assert r.status_code == 409 and a.von("werk_verbessern") == [("alpha", AID)]
+    assert r.status_code == 409
+    assert a.von("werk_verbessern") == [("alpha", AID, {1: "<b>ruhiger</b>", 2: "kürzer", 3: "", 4: ""})]
     t = r.text
     assert "<h1>Nicht alles ist durchgegangen</h1>" in t and "<p>1 Szene wird neu gebaut.</p>" in t
     assert "<h2>Szene 3</h2>" in t and "<h2>Szene 1</h2>" not in t and "Inzwischen anders entschieden" in t
@@ -1667,16 +1669,18 @@ def test_notiert_skript_folgt_den_feldern():
     teil = teil[:teil.index("\n  }\n") + 4]
     assert "[data-notiert]" in teil and ".hidden =" in teil and "textGleich(" in teil and "defaultValue" in teil
     form = skript[skript.index("function formularAnschliessen"):skript.index("function einmalSenden")]
-    assert form.count("notiertZeigen(") >= 2
+    assert "notiertZeigen(" in form and form.count("nachziehen();") >= 3      # Laden, Eingabe, neuer Stand
 
 
 GESPEICHERT = '<span class="chip akzent" data-gespeichert>Wunsch gespeichert</span>'
+VERBORGEN = '<span class="chip akzent" data-gespeichert hidden>Wunsch gespeichert</span>'
 
 
 def test_gespeichert_chip_bei_nicht_leerem_entwurf(c, a):
     """Mit Kasten und offenen Feldern: im Kopf der Szene ein sichtbarer Text-Chip, wenn ihr Wunsch-Entwurf nicht leer
-    ist (geht mit Verbessern hinaus). Ohne Entwurf, leer oder nur Leerraum: kein Chip. Unabhaengig von der Marke
-    "Wunsch notiert", die daneben verborgen steht."""
+    ist (geht mit Verbessern hinaus). Ohne Entwurf, leer oder nur Leerraum steht er verborgen da: das Skript zeigt
+    ihn, wenn der Chat einen Wunsch eintraegt. Unabhaengig von der Marke "Wunsch notiert", die daneben verborgen
+    steht."""
     _kasten_video(a)
     a.werk["szenen"][2]["wunsch_entwurf"] = "  "
     t = _seite(c)
@@ -1685,8 +1689,8 @@ def test_gespeichert_chip_bei_nicht_leerem_entwurf(c, a):
     assert kopf.count(GESPEICHERT) == 1 and NOTIERT in kopf
     assert kopf.index('class="sprung"') < kopf.index(GESPEICHERT) < kopf.index('<span class="meta kasten-start">')
     assert "data-gespeichert" not in _rumpf(eins)
-    assert "data-gespeichert" not in _li(t, 2) and "data-gespeichert" not in _li(t, 3)
-    assert t.count("data-gespeichert") == 1
+    assert VERBORGEN in _li(t, 2) and VERBORGEN in _li(t, 3)
+    assert t.count(GESPEICHERT) == 1 and ".pruefen [data-gespeichert][hidden]" in huelle.STIL
 
 
 def test_gespeichert_chip_englisch(c, a):
@@ -1714,9 +1718,26 @@ def test_gespeichert_chip_ohne_video_nicht_da(c, a, anders):
     assert 'name="w-1"' in t and "data-gespeichert" not in t and "Wunsch gespeichert" not in t
 
 
-def test_gespeichert_chip_braucht_kein_skript():
-    """Der Chip kommt nur vom Server: das Skript kennt ihn nicht."""
-    assert "data-gespeichert" not in werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
+def test_satz_am_knopf_steht_verborgen_bereit(c, a):
+    """Das Skript zeigt ihn, wenn es das Absenden anhaelt; ohne Skript bleibt er verborgen."""
+    t = _seite(c)
+    fuss = t[t.index('<div class="abgabe-fuss">'):]
+    assert ('<p class="meta anhalten" role="status" data-anhalten="In Szene {nr} ist inzwischen etwas anderes '
+            'gespeichert. Sieh es dir an und drück dann noch einmal." hidden></p>'
+            ) in fuss[:fuss.index("</div></form>")]
+    en = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert ("Something else has been saved in scene {nr} in the meantime. Have a look and then press again.") in en
+
+
+def test_platz_fuer_einen_neu_gespeicherten_wunsch(c, a):
+    """Neben jedem Wunschfeld, verborgen und leer: den Satz fuellt das Skript; ohne Skript ist nichts zu sehen."""
+    t = _seite(c)
+    platz = ('<p class="meta neu-gespeichert" data-neu-gespeichert="Neu gespeichert ist: „{wunsch}“. Speicherst du '
+             'deinen Text, ersetzt er das." data-zurueckgenommen="Der gespeicherte Wunsch wurde zurückgenommen." '
+             'hidden></p>')
+    assert t.count(platz) == len(re.findall(r'<textarea name="w-[0-9]+"', t)) > 0
+    a.stand, a.gesendet = "erzeugt", True
+    assert "data-neu-gespeichert" not in _seite(c)
 
 
 def test_daten_aussprache_bis_zur_datei(monkeypatch, tmp_path):

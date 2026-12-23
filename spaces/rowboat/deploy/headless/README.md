@@ -19,8 +19,8 @@ aendern, Aenderungen nur ueber den Fork und `spaces/rowboat/scripts/sync_desktop
 Das Skript kopiert `dist-headless/` nach `~/rowboat-headless/app/` und `Dockerfile`, `.dockerignore`,
 `compose.yml`, `start.sh`, `rowboat-firewall.nft` nach `~/rowboat-headless/`. Es legt
 `~/rowboat-data` (0700) an, falls er fehlt, und loescht nichts auf der VM.
-Dazu die drei Disk-Skills `skills/wissen-suchen/`, `skills/zentrale-werkzeuge/` und `skills/kurzvideo-konzept/`,
-von jedem nur `SKILL.md`, nach `~/rowboat-data/skills/<name>/`; andere Skills dort bleiben unberuehrt. Die
+Dazu die vier Disk-Skills `skills/wissen-suchen/`, `skills/zentrale-werkzeuge/`, `skills/kurzvideo-konzept/` und
+`skills/vorbilder/`, von jedem nur `SKILL.md`, nach `~/rowboat-data/skills/<name>/`; andere Skills dort bleiben unberuehrt. Die
 Muster-Bauanleitungen in `skills/kurzvideo-konzept/Bauanleitungen/` kopiert das Skript nicht: Der Betreiber legt sie
 selbst als Notiz unter `knowledge/Bauanleitungen/` ab (`docs/operations/2026-12-22-kurzvideo-stufe-1-ausrollen.md`).
 
@@ -62,7 +62,7 @@ Probe:
 
 ```sh
 cd ~/rowboat-headless
-docker compose up -d --build     # starten (baut node-pty im Image; rowboat-auftraege nur mit --profile auftraege)
+docker compose up -d --build     # starten (baut node-pty im Image; rowboat-auftraege und rowboat-vorbilder nur mit ihrem --profile)
 docker compose stop              # stoppen
 docker compose logs -f --tail 200
 curl -s http://100.67.177.45:3220/health
@@ -207,15 +207,29 @@ MCP-Server `vibemind-werkzeuge` (Streamable HTTP, `http://127.0.0.1:8150/mcp`, o
 mcp 1.27 leitet `/mcp/` per 307 um) mit zwoelf nur lesenden Werkzeugen: `github_repos`, `github_issues`,
 `github_prs`, `github_commits`, `github_ci`, `github_datei`, `github_ueberblick`, `gitea_repos`,
 `gitea_issues`, `gitea_commits`, `gitea_datei`, `pc_suchen`; dazu `GET /health`.
+Als dreizehntes Werkzeug kommt `pc_browser` dazu (Seiten im Chrome am PC öffnen und lesen). Der Betreiber
+bestätigt am PC; er kann die genannten Seiten für 15 Minuten erlauben, dann laufen Aufrufe an diese Seiten in der
+Zeit ohne neue Rückfrage. Es steht in `WERKZEUGE_NUR_CHAT`, nicht in der Liste der zwoelf, und in keiner
+Kanal-Freigabe: nur der Chat ruft es auf.
 Quelle: `werkzeuge/`, Skill: `skills/zentrale-werkzeuge/`, Eintrag fuer `config/mcp.json`: `mcp-eintrag.json`.
 
-**Der Endpunkt ist ohne Anmeldung.** Das ist vertretbar, weil er nur Loopback bindet (Host-Netz, kein
-`ports:`, nur Prozesse auf der VM erreichen ihn) und nur liest. Wer auf der VM Code ausfuehren kann,
-kann ihn also benutzen, aber weder schreiben noch die Tokens sehen.
+**Der Endpunkt verlangt den Dienstschlüssel (`Authorization: Bearer …`), außer `GET /health`. Ohne Schlüssel nimmt
+der Dienst keine Aufrufe an (503).** Der Schlüssel steht in `werkzeuge.env` (Zeile `WERKZEUGE_ZUGANG`) und in
+Rowboats `config/mcp.json` (Eintrag `vibemind-werkzeuge`, Kopfzeile `Authorization`); eingerichtet wird er mit
+`werkzeuge-dienstschluessel.sh` (s. u. „Dienstschlüssel einrichten“). Ein falscher oder fehlender Schlüssel gibt 401.
+`GET /health` antwortet immer 200 und nennt `"zugang": "gesetzt"` oder `"zugang": "fehlt"`. Der Endpunkt bindet
+weiter nur Loopback (Host-Netz, kein `ports:`) und liest nur; wer den Schlüssel hat, kann ihn benutzen, aber weder
+schreiben noch die Tokens sehen. Bei `pc_browser` kann ein solcher Aufrufer außerdem Seiten im Chrome am PC
+anfragen; geöffnet wird nur, was der Betreiber am PC bestätigt oder für 15 Minuten erlaubt hat, und Klicken und
+Tippen ist aus: für `pc_browser` bleibt die Bestätigung am PC die Sperre. Eine 15-Minuten-Freigabe gilt für jeden
+Aufrufer, der den Schlüssel hat, nicht nur für den Chat, der sie ausgelöst hat.
+Der Schlüssel schützt nur gegen Aufrufer, die ihn nicht kennen. Rowboat darf ihn dem Agenten nicht zeigen; was dafür
+im Rowboat-Kern nötig ist, steht in der Befund-Notiz `docs/superpowers/specs/2026-12-22-werkzeug-dienst-umweg-befund.md`.
 
 - Geheimnisse nur in `werkzeuge.env` (0600, `env_file` mit `required: false`), Kopie aus dem Tresor am PC
-  per `rowboat-zugang speichern|abgleichen <gruppe>` / `rowboat-zugang pc-schluessel` (ssh-stdin in
-  `werkzeuge-zugang-eintragen.sh`; behaelt nur die juengste Sicherung `werkzeuge.env.vor-*`).
+  per `rowboat-zugang speichern|abgleichen <gruppe>` / `rowboat-zugang pc-schluessel` /
+  `rowboat-zugang pc-browser-schluessel` (ssh-stdin in `werkzeuge-zugang-eintragen.sh`; behaelt nur die juengste
+  Sicherung `werkzeuge.env.vor-*`).
 - GitHub-Token je Besitzer: fein granuliert (`github_pat_…`), 90 Tage, alle Repos des Kontos, nur
   **Read**: Metadata, Contents, Issues, Pull requests, Actions (fuer `github_ci`), Commit statuses.
   Kein Write-Recht – auch nicht Issues oder Actions; Schreiben gehoert nicht in diesen Dienst.
@@ -238,12 +252,64 @@ kann ihn also benutzen, aber weder schreiben noch die Tokens sehen.
   fehlt.
 - `pc_suchen` leitet an den PC weiter (`100.84.127.84:8149`): keine Verbindung = "PC ist aus",
   Verbindung ohne Antwort binnen 20 s = "PC antwortet nicht".
+- `pc_browser` leitet an die Browser-Brücke am PC weiter: derselbe Rechner wie `PC_SUCHE_URL`, Port 8159
+  (`PC_BROWSER_URL` setzt eine andere Adresse), Schlüssel `PC_BROWSER_KEY` in `werkzeuge.env`, Kopfzeile
+  `X-PC-Browser-Key`. Keine Verbindung binnen 3 s = "PC ist aus", keine Antwort binnen 55 s = "PC antwortet
+  nicht"; jede andere Meldung des PCs geht unverändert an den Agenten. Fristen: das Fenster am PC wartet 30 s auf
+  die Bestätigung, ein Aufruf am PC dauert samt Bestätigung höchstens 50 s, die Weiterleitung wartet 55 s. Alle
+  drei bleiben unter 60 s, denn Rowboat bricht einen Werkzeug-Aufruf nach 60 s ab; sonst bekäme der Agent den
+  Abbruch, während der PC noch arbeitet.
+  Anders als die zwoelf lesenden Werkzeuge kommt `pc_browser` nie in `readOnlyMcpTools`
+  (`tests/test_zentrale_skill.py` prüft das).
+  Der Schlüssel kommt vom PC mit `rowboat-zugang pc-browser-schluessel`: Der Befehl erzeugt ihn, legt ihn im Tresor
+  als `ROWBOAT_PC_BROWSER_KEY` ab und trägt ihn über die Gruppe `pc_browser` von `werkzeuge-zugang-eintragen.sh` in
+  `werkzeuge.env` ein. Das Skript erzeugt dabei `rowboat-werkzeuge` neu, wenn der Dienst läuft (nur mit
+  Betreiber-OK). Die Brücke am PC liest den Schlüssel beim Start aus dem Tresor; nach einem neuen Schlüssel die
+  Brücke neu starten. Ohne den Schlüssel meldet `pc_browser` „Die Browser-Brücke ist nicht eingerichtet.“
+
+Beim ersten Ausrollen mit Dienstschlüssel gilt die Reihenfolge aus „Dienstschlüssel einrichten“ (unten): den Dienst
+erst nach dem Einrichte-Skript neu bauen.
 
 ```sh
 cd ~/rowboat-headless && docker compose up -d --build rowboat-werkzeuge   # nur mit Betreiber-OK
-curl -s http://127.0.0.1:8150/health                                       # {"status":"ok"}
+curl -s http://127.0.0.1:8150/health                                       # {"status":"ok","zugang":"gesetzt"}
 docker compose logs rowboat-werkzeuge | grep Zugang                        # Ergebnis der Schreibprobe
 ```
+
+### Dienstschlüssel einrichten
+
+Reihenfolge ohne Lücke (jeder Neustart und jedes Neu-Erzeugen nur mit Ja des Betreibers):
+
+0. `bauen.ps1` überträgt nur die Dateien. Den Dienst `rowboat-werkzeuge` danach NICHT sofort neu bauen: Ohne
+   Schlüssel lehnt der neue Dienst jeden Aufruf mit 503 ab.
+1. Auf dem Rechner der Zentrale `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh`. Das Skript erzeugt den
+   Schlüssel dort (nicht am PC, nicht aus dem Tresor), trägt ihn in `werkzeuge.env` und unter `mcpServers` in
+   `~/rowboat-data/config/mcp.json` ein, gibt ihn nie aus und startet nichts neu; ein zweiter Lauf ändert nichts.
+   Der noch laufende alte Dienst stört sich an der Zeile und an der Kopfzeile nicht. Rowboat liest `mcp.json` bei
+   jedem Aufruf neu und sendet die Kopfzeile ab dem nächsten Aufruf.
+2. Das laufende Abbild für den Rückweg festhalten, dann den Dienst neu erzeugen:
+   `docker tag rowboat-werkzeuge:local rowboat-werkzeuge:vor-dienstschluessel` und danach
+   `docker compose up -d --build --no-deps rowboat-werkzeuge`. Der `docker tag`-Befehl gilt nur beim ersten Mal.
+   Bei einem späteren Neubau den Tag nicht noch einmal setzen, sonst zeigt der Rückweg auf das schon neue Abbild.
+3. Prüfen: `GET /health` nennt `"zugang": "gesetzt"`; ein Werkzeugaufruf aus dem Chat geht durch. Meldet er 401, den
+   Rowboat-Server einmal neu starten (nur dann, und nur mit Ja des Betreibers).
+
+```sh
+curl -s http://127.0.0.1:8150/health                                          # "zugang":"gesetzt"
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8150/mcp   # 401 ohne Schlüssel
+```
+
+**Rückweg:** `docker tag rowboat-werkzeuge:vor-dienstschluessel rowboat-werkzeuge:local`, dann
+`docker compose up -d --no-build --force-recreate --no-deps rowboat-werkzeuge`. Zeile und Kopfzeile bleiben stehen;
+der alte Dienst stört sich nicht daran.
+
+**Schlüssel wechseln:** `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh --neu`, danach den Dienst neu erzeugen
+(`docker compose up -d --force-recreate --no-deps rowboat-werkzeuge`). Dazwischen scheitern Aufrufe mit 401, und zwar
+gleich nach dem Skript. Scheitert das Skript, nachdem `werkzeuge.env` schon ersetzt ist, sagt es das; dann einfach
+noch einmal ohne `--neu` laufen lassen, es verwendet den Wert weiter.
+
+Zwei Läufe des Skripts gleichzeitig und Änderungen an den MCP-Servern über Rowboats Oberfläche während eines Laufs
+vermeiden (das Skript sperrt die Dateien nicht).
 
 ## Aufträge `rowboat-auftraege` (127.0.0.1:8156)
 
@@ -429,3 +495,289 @@ rowboat-auftraege`, den Eintrag `rowboat-auftraege` aus `~/rowboat-data/config/m
 verwerfen). Bestehende Aufträge und Konzepte bleiben unberührt; `auftraege-zugang`, `sales-schluessel` und das
 Protokoll bleiben liegen, bis der Betreiber sie löscht. Ein späteres `docker compose up -d` ohne Profil ist davon
 nicht betroffen.
+
+## Vorbilder `rowboat-vorbilder` (127.0.0.1:8161)
+
+Zweck: zweimal am Tag viel gesehene Kurzvideos (YouTube Shorts) zu den Themen jeder Marke finden. Der Dienst sucht und
+filtert, eine Hintergrund-Aufgabe der Zentrale beurteilt die Kandidaten, der Dienst schreibt je Marke eine Seite
+`knowledge/Vorbilder/<kurzname>.md`. Der Betreiber wählt im Chat aus („Nimm Nummer 12 als Vorbild“, Skill
+`skills/vorbilder/`). **Der Dienst lädt nie ein Video herunter, und eine Auswahl ist kein Ja dazu.** Entwurf:
+`docs/superpowers/specs/2026-12-22-vorbilder-suche-design.md`.
+
+MCP-Server `rowboat-vorbilder` (Streamable HTTP, `http://127.0.0.1:8161/mcp`, nur Loopback). Außer `GET /health` braucht jede
+Anfrage `Authorization: Bearer <Dienstschlüssel>`, sonst 401. Fünf Werkzeuge: `vorbilder_suchen` und `vorbilder_eintragen`
+für die Aufgabe, `vorbilder_liste`, `vorbild_waehlen` und `vorbild_abwaehlen` für den Chat. Keines davon gehört in eine
+Kanal-Freigabeliste (`readOnlyMcpTools`) oder zu den vertrauten Werkzeugen; `tests/test_zentrale_skill.py` prüft die
+Vorgaben.
+
+Gesucht wird für jede Marke, die in ihrem `knowledge/companys/<Firmenordner>/Marke.md` einen Abschnitt `## Themen` hat: je
+Zeile ein Suchsatz, höchstens sechs, mit `en:` am Anfang auf Englisch.
+
+### Dateien und Ordner am Mini-PC
+
+Alles gehört dem Nutzer mit der uid 1000 (`debian`), denn so läuft der Container. Fehlt eine der Einhängungen, legt compose
+den Container nicht an.
+
+| Ort | Rechte | Inhalt |
+|---|---|---|
+| `~/rowboat-headless/vorbilder-zugang` | 0600 | Dienstschlüssel (Bearer am MCP-Endpunkt), auf dem Mini-PC erzeugt |
+| `~/rowboat-headless/youtube-schluessel` | 0600 | nur der Wert des YouTube-Schlüssels, eine Zeile; darf anfangs leer sein |
+| `~/rowboat-headless/vorbilder.env` | 0600 | `VORBILDER_MARKEN`, kein Geheimnis, aber nicht für dieses öffentliche Repo |
+| `~/rowboat-headless/vorbilder-daten/` | 0700 | Datenablage `zustand.json` |
+| `~/rowboat-data/knowledge/Vorbilder/` | 0755 | Seiten je Marke und der Ordner `Auswahl/`, beides schreibt der Dienst |
+| `~/rowboat-data/knowledge/companys/` | vorhanden | Markenprofile, für den Dienst nur lesend |
+
+### Einrichten
+
+Jeder Schritt nur mit Ja des Betreibers, in dieser Reihenfolge.
+
+**1. Versionierung ausnehmen, bevor der Ordner entsteht.** In `~/rowboat-data/knowledge/.gitignore` kommt die Zeile
+`Vorbilder/`, **außerhalb** des Blocks „rowboat-geschaeftsdaten: Anfang … Ende“, denn den schreibt ein Programm neu. Ohne die
+Zeile blieben Angaben von YouTube in alten Fassungen liegen, obwohl der Dienst sie nach 28 Tagen löscht. Zuerst nachsehen:
+
+```sh
+grep -c '^# rowboat-geschaeftsdaten: \(Anfang\|Ende\)' ~/rowboat-data/knowledge/.gitignore   # muss 2 ergeben
+```
+
+**Fehlt die Datei oder kommt nicht 2 heraus: anhalten, nichts anlegen und nichts eintragen.** Das Programm hält eine Datei ohne
+seinen Block für fremd und ergänzt ihn nie; Kontakte, Termine und Post kämen dann in die Versionsgeschichte. Erst klären, warum
+der Block fehlt. Bei 2 ans Ende schreiben:
+
+```sh
+cd ~/rowboat-data/knowledge && { grep -qx 'Vorbilder/' .gitignore || printf '\nVorbilder/\n' >> .gitignore; }
+```
+
+**2. Ordner und Dateien anlegen.** Kein Befehl zeigt einen Schlüssel an. Vorhandene Schlüsseldateien bleiben, wie sie sind.
+
+```sh
+mkdir -p ~/rowboat-headless/vorbilder ~/rowboat-data/knowledge/Vorbilder
+mkdir -p -m 0700 ~/rowboat-headless/vorbilder-daten
+cd ~/rowboat-headless
+[ -s vorbilder-zugang ] || ( umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > vorbilder-zugang )
+[ -e youtube-schluessel ] || ( umask 077; : > youtube-schluessel )
+# Kurzname=Firmenordner unter knowledge/companys, mit ";" getrennt. Kurzname: a-z und 0-9, 2 bis 31 Zeichen
+( umask 077; printf '%s\n' "VORBILDER_MARKEN='radhaus=Radhaus;kaffeeeck=Kaffee Eck'" > vorbilder.env )
+ls -ldn vorbilder-daten vorbilder-zugang youtube-schluessel vorbilder.env ~/rowboat-data/knowledge/Vorbilder   # uid 1000
+```
+
+Den YouTube-Schlüssel gibt der Betreiber selbst ein, verdeckt, dann Enter:
+
+```sh
+cd ~/rowboat-headless && rm -f youtube-schluessel.neu
+( umask 077; trap 'stty echo' EXIT; trap 'exit 1' INT TERM; stty -echo; IFS= read -r k; stty echo; echo
+  [ -n "$k" ] && printf '%s\n' "$k" > youtube-schluessel.neu && mv -f youtube-schluessel.neu youtube-schluessel )
+```
+
+**3. Übertragen, starten, prüfen.** `-NurVorbilder` überschreibt am Mini-PC auch `compose.yml`, `mcp-eintrag.json` und
+`.dockerignore`, die allen Diensten gehören. Aus einem alten Stand nähme das fremde Änderungen still zurück. Deshalb zuerst
+vergleichen, am PC in Git Bash, im obersten Ordner von `vibemind-os`:
+
+```sh
+git fetch origin && git status --short && git rev-list --left-right --count origin/master...HEAD   # nur die Zeile "0  0"
+ssh offload-vm 'cd ~/rowboat-headless && s=vor-vorbilder-$(date -u +%Y%m%d-%H%M%S) && mkdir "$s" && cp -p compose.yml mcp-eintrag.json .dockerignore "$s"/ && ls -A "$s"'
+for d in compose.yml mcp-eintrag.json .dockerignore; do
+  echo "== $d"; ssh offload-vm "cat ~/rowboat-headless/$d" | diff --strip-trailing-cr - "spaces/rowboat/deploy/headless/$d"
+done
+```
+
+- `git status` zeigt Dateien, oder es kommt nicht `0  0`: Der Stand ist nicht der aktuelle Hauptzweig. Anhalten.
+- Beim ersten Mal darf es nur Zeilen mit `>` geben, und alle gehören zu `rowboat-vorbilder`. Bei einem späteren Ausrollen darf
+  auch `<` vorkommen, aber nur im Teil dieses Dienstes. **Weicht etwas anderes ab: anhalten** und klären, wer es ausgerollt hat.
+- Zurück geht es mit den Dateien aus `~/rowboat-headless/vor-vorbilder-<Zeitpunkt>/`.
+
+Port 8161 muss frei sein. Vor dem Bauen freien Speicher ansehen.
+
+```sh
+pwsh -File spaces/rowboat/deploy/headless/bauen.ps1 -NurVorbilder            # am PC: Kontext, Skill, compose.yml
+ss -ltn | grep ':8161 '                                                      # Mini-PC: keine Ausgabe = frei
+cd ~/rowboat-headless
+docker compose --profile vorbilder up -d --build rowboat-vorbilder
+curl -s http://127.0.0.1:8161/health                                         # {"status":"ok"}
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8161/mcp   # 401 ohne Schlüssel
+docker compose --profile vorbilder logs --tail 20 rowboat-vorbilder
+```
+
+Ohne `--profile vorbilder` startet compose den Dienst nicht. Er liest Schlüssel und Marken nur beim Start: nach einem neuen
+Schlüssel `docker compose --profile vorbilder restart rowboat-vorbilder`, nach einer Änderung an `vorbilder.env`
+`docker compose --profile vorbilder up -d rowboat-vorbilder`. Fehlt `vorbilder.env`, läuft der Dienst ohne Marken und meldet
+„Keine Themen gepflegt.“
+
+**4. Eintrag in Rowboats `config/mcp.json`** (Vorlage `mcp-eintrag.json`). Erst damit gibt es die Werkzeuge im Chat. Das
+Skript setzt den Dienstschlüssel aus der Datei ein und zeigt ihn nicht an:
+
+```sh
+python3 - <<'PY'
+import json, os, pathlib
+h = pathlib.Path.home()
+eintrag = json.loads((h / "rowboat-headless/mcp-eintrag.json").read_text())["rowboat-vorbilder"]
+eintrag["headers"]["Authorization"] = "Bearer " + (h / "rowboat-headless/vorbilder-zugang").read_text().strip()
+ziel = h / "rowboat-data/config/mcp.json"
+cfg = json.loads(ziel.read_text()) if ziel.exists() else {}
+cfg.setdefault("mcpServers", {})["rowboat-vorbilder"] = eintrag
+neu = ziel.with_name(".mcp.json.neu")
+neu.unlink(missing_ok=True)
+with os.fdopen(os.open(neu, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+    json.dump(cfg, f, indent=2)
+os.replace(neu, ziel)
+print("rowboat-vorbilder in mcp.json eingetragen")
+PY
+```
+
+**5. Themen eintragen.** Ohne sie endet der erste Lauf mit „Keine Themen gepflegt.“ In
+`knowledge/companys/<Firmenordner>/Marke.md` jeder Marke aus `vorbilder.env` kommt ein Abschnitt, je Zeile ein Satz, so wie man
+ihn bei YouTube eintippt:
+
+```markdown
+## Themen
+- Fahrrad im Winter pflegen
+- Fahrradkette wechseln
+- en: bike repair tips
+```
+
+Höchstens sechs Zeilen mit je 100 Zeichen. Was am PC eingetragen wird, bringt der Wissens-Spiegel in etwa fünf Minuten auf den
+Mini-PC; vor dem ersten Lauf dort nachsehen (`grep -A7 '^## Themen' ~/rowboat-data/knowledge/companys/*/Marke.md`). Nimmt man
+einer Marke später alle Themen weg, fallen bei der nächsten Suche ihre noch nicht beurteilten Funde weg.
+
+**6. Hintergrund-Aufgabe, zuerst abgeschaltet.** Aus der Vorlage `vorbilder/aufgabe.yaml` wird
+`~/rowboat-data/bg-tasks/vorbilder-suche/task.yaml`; `bauen.ps1` kopiert sie nicht. Eine eingeschaltete Aufgabe könnte sofort
+loslaufen, deshalb steht dort `active: false`. Am PC, in Git Bash:
+
+```sh
+ssh offload-vm 'b=~/rowboat-data/bg-tasks; mkdir -p "$b" && mkdir "$b/vorbilder-suche" && cat > "$b/vorbilder-suche/task.yaml"' < spaces/rowboat/deploy/headless/vorbilder/aufgabe.yaml
+```
+
+Meldet `mkdir`, dass es den Ordner schon gibt, wird nichts überschrieben.
+
+**7. Erster Lauf von Hand, dann einschalten.** Buchungen vorher und nachher zählen und dazwischen in der Zentrale nicht chatten,
+denn das Konto zählt alles zusammen (geschätzt sind 7 bis 10 je Lauf):
+
+```sh
+grep -c '"buchung"' ~/rowboat-headless/budget/$(date +%F).jsonl
+```
+
+In der App die Aufgabe „Vorbilder-Suche“ einmal laufen lassen. Danach die Dauer je Werkzeugaufruf ansehen; **nach 60 Sekunden
+bricht Rowboat einen Aufruf ab**:
+
+```sh
+cd ~/rowboat-data && python3 - "$(head -n 1 bg-tasks/vorbilder-suche/runs.log)" <<'PY'
+import json, pathlib, sys
+from datetime import datetime
+lauf, start = sys.argv[1].strip(), {}
+datei = pathlib.Path("storage/turns", *lauf[:10].split("-"), f"{lauf}.jsonl")
+for z in map(json.loads, datei.read_text(encoding="utf-8").splitlines()):
+    if z["type"] in ("tool_invocation_requested", "tool_result"):
+        zeit = datetime.fromisoformat(z["ts"].replace("Z", "+00:00"))
+        if z["type"] == "tool_invocation_requested":
+            start[z["toolCallId"]] = zeit, z["input"].get("toolName", z["toolName"])
+        elif z["toolCallId"] in start:
+            beginn, name = start[z["toolCallId"]]
+            print(f"{name}: {(zeit - beginn).total_seconds():.1f} s")
+PY
+```
+
+Weiter nachsehen:
+
+- Der Schlusssatz des Laufs nennt durchsuchte Marken und neue Funde, und je Marke gibt es eine Seite unter `knowledge/Vorbilder/`.
+- Steht in einem Titel ein `$`, sieht er auf der Seite richtig aus und nicht wie eine Formel.
+- Ein zweiter Lauf innerhalb von drei Stunden **sucht nicht neu**, auch nicht nach geänderten Themen. Er gibt nur die noch
+  offenen Kandidaten aus und sagt „Nicht neu gesucht: letzte Suche …, wieder möglich ab …“.
+
+Erst wenn das passt, schaltet der Betreiber die Aufgabe in der App ein. Sie läuft dann um 06:00 und um 16:00 UTC, jeweils mit 20
+Minuten Spielraum.
+
+**8. Nach dem ersten Ablauf nachsehen.** Vorschläge verschwinden 28 Tage nach dem Finden. Beim ersten Lauf die Kennung (hinter
+`watch?v=`) eines nicht ausgewählten Funds notieren. Nach 29 Tagen darf sie nirgends mehr stehen: auf der Seite, in der Kopie am
+PC, in der Basis-Ablage des Spiegels und im Suchindex.
+
+```sh
+kennung=<Kennung>
+grep -rl -- "$kennung" ~/.rowboat/knowledge/Vorbilder "$LOCALAPPDATA/VibeMind/wissens_spiegel/basis/Vorbilder"   # am PC, Git Bash
+grep -rl -- "$kennung" ~/rowboat-data/knowledge/Vorbilder ~/rowboat-headless/vorbilder-daten                     # am Mini-PC
+docker exec -i rowboat-headless-rowboat-wissen-1 timeout 30 python - "$kennung" <<'PY'
+import os, sqlite3, sys
+db = sqlite3.connect(f"file:{os.environ['WISSEN_INDEX']}?mode=ro", uri=True)
+print(db.execute("select count(*) from abschnitte where instr(text, ?)", (sys.argv[1],)).fetchone()[0], "Abschnitte")
+PY
+```
+
+Erwartet: keine Datei und `0 Abschnitte`. Bleibt etwas stehen, die Aufgabe abschalten und die Ursache klären.
+
+### Wenn etwas nicht stimmt
+
+- **„Die YouTube-Suche ist noch nicht eingerichtet.“** `youtube-schluessel` ist leer oder der Dienst seit dem Eintragen nicht
+  neu gestartet.
+- **„Gerade läuft eine Suche. Auswählen geht wieder ab 17:35.“** Von der Suche bis 30 Minuten nach dem Ende des Laufs nimmt der
+  Dienst keine Auswahl an, damit die Aufgabe, die fremde Titel liest, nicht selbst auswählen kann. Bricht ein Lauf ab, gilt die
+  Sperre 60 Minuten ab der Suche.
+- **„Nicht neu gesucht: …“** Seit der letzten Suche sind noch keine drei Stunden vergangen.
+- **„Kein Urteil war gültig, 6 Kandidaten warten noch.“** oder **„Es kam kein Urteil an, …“** Die Aufgabe hat gesucht, aber nichts
+  Brauchbares eingetragen. Der Lauf gilt nicht als beendet, die Kandidaten kommen im nächsten wieder. Warum die Urteile nicht
+  galten, steht im Protokoll des Dienstes.
+- **Mehr als sechs Marken:** Haben alle eine volle Liste mit zehn Kandidaten, wird die Antwort von `vorbilder_suchen` länger als
+  die 60.000 Zeichen, die der Shim durchlässt (sechs Marken: rund 53.000). Dann fehlen der Aufgabe Kandidaten. Bei sechs Marken
+  Schluss machen.
+- **„Achtung: seit … keine Suche abgeschlossen“** auf der Seite: Seit mehr als 15 Stunden ist kein Lauf zu Ende gegangen. Den
+  letzten Lauf der Aufgabe in der App ansehen.
+- **„Die Datenablage ist beschädigt und wurde beiseitegelegt.“** Der Dienst konnte `zustand.json` nicht lesen und hat sie in
+  `vorbilder-daten/zustand.json.beschaedigt-<Zeitpunkt>` umbenannt. Bis jemand entscheidet, lehnt er jeden Aufruf ab, auch
+  nach einem Neustart, und auf jeder Seite steht oben „Achtung: Die Datenablage ist beschädigt. …“. Der Hinweis verschwindet
+  von selbst, sobald die Ablage wieder lädt. Es gibt zwei Wege, beide bei gestopptem Dienst
+  (`docker compose --profile vorbilder stop rowboat-vorbilder`, danach `start` statt `stop`):
+  - **Zurücklegen:** die Datei reparieren oder eine heile Kopie nehmen und als `vorbilder-daten/zustand.json` ablegen
+    (uid 1000, 0600). Nummern und Auswahl bleiben.
+  - **Wegräumen und neu anfangen:** Alle Funde sind weg, und **die Nummern beginnen wieder bei 1**. Deshalb muss auch der
+    Ordner `Auswahl` geleert werden, sonst gälte eine alte Auswahl für einen neuen Fund mit derselben Nummer. Offene
+    Auswahlen vorher notieren. Die Befehle verschieben nur, sie löschen nichts:
+
+```sh
+cd ~/rowboat-headless
+alt=vorbilder-daten/alt-$(date -u +%Y%m%d-%H%M%S)
+mkdir "$alt" && mv vorbilder-daten/zustand.json.beschaedigt-* "$alt"/
+[ ! -d ~/rowboat-data/knowledge/Vorbilder/Auswahl ] || mv ~/rowboat-data/knowledge/Vorbilder/Auswahl "$alt"/
+```
+
+In beiden Fällen gilt: Beiseitegelegte Dateien (`zustand.json.beschaedigt-*` und die Ordner `alt-*`) enthalten Angaben von YouTube,
+und niemand räumt sie auf. **Spätestens 30 Tage nach dem Schaden von Hand löschen.** Solange keine heile `zustand.json` daliegt, ist
+das Löschen von `zustand.json.beschaedigt-*` zugleich der Neuanfang von oben, also auch dann `Auswahl` leeren.
+
+### Marke entfernen oder umbenennen
+
+Heißt nur der Firmenordner anders, genügt der neue Name rechts vom `=` in `vorbilder.env`; der Kurzname und alle Funde bleiben. Fällt
+eine Marke weg oder bekommt sie einen neuen Kurznamen, räumt der Dienst ihre Seite nicht weg. Ein neuer Kurzname beginnt leer und
+wieder bei Nummer 1. Reihenfolge:
+
+1. Im Chat jede offene Auswahl der Marke zurücknehmen („doch nicht Nummer 12“). Danach kennt der Dienst den Kurznamen nicht mehr,
+   und eine ausgewählte Nummer läuft nie ab. Übernommenes läuft von selbst ab.
+2. `vorbilder.env` ändern und den Dienst neu anlegen: `docker compose --profile vorbilder up -d rowboat-vorbilder`.
+3. Seite und Auswahldateien am Mini-PC von Hand löschen; der Wissens-Spiegel löscht sie am PC mit:
+
+```sh
+kurz=radhaus                                         # der alte Kurzname
+cd ~/rowboat-data/knowledge/Vorbilder && ls -d "$kurz".md Auswahl/"$kurz"-[0-9]*.json    # erst ansehen
+rm -f -- "$kurz".md Auswahl/"$kurz"-[0-9]*.json
+```
+
+Vorschläge der alten Marke löscht der Dienst in seiner Datenablage nach 28 Tagen.
+
+### Aufgabe abgeschaltet
+
+Ohne Läufe frischt niemand die Zahlen auf, und ausgewählte Funde laufen nicht ab. Bleibt die Aufgabe länger aus, deshalb auch den
+Dienst anhalten (`docker compose --profile vorbilder stop rowboat-vorbilder`) und 28 Tage nach dem letzten Lauf die Seiten und die
+Ablage löschen. Nummern und Auswahl sind dann weg, offene Auswahlen vorher notieren:
+
+```sh
+rm -rf -- ~/rowboat-data/knowledge/Vorbilder/* ~/rowboat-headless/vorbilder-daten/*
+```
+
+Die beiden Ordner selbst bleiben, sonst startet der Dienst später nicht.
+
+### Rückweg
+
+1. Die Aufgabe „Vorbilder-Suche“ in der App abschalten.
+2. Den Eintrag `rowboat-vorbilder` aus `~/rowboat-data/config/mcp.json` nehmen und den Ordner
+   `~/rowboat-data/skills/vorbilder/` entfernen.
+3. `docker compose --profile vorbilder stop rowboat-vorbilder && docker compose --profile vorbilder rm -f rowboat-vorbilder`
+
+Seiten, Auswahl, Datenablage und Schlüsseldateien bleiben liegen, bis der Betreiber sie löscht. Ohne den Dienst räumt niemand
+mehr auf: Angaben von YouTube dürfen höchstens 30 Tage alt werden. Bleibt der Dienst aus, 28 Tage nach dem letzten Lauf Seiten und
+Ablage löschen wie unter „Aufgabe abgeschaltet“. Die anderen Dienste sind vom Rückweg nicht betroffen.

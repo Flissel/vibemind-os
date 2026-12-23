@@ -173,14 +173,16 @@ def _hermes_befehl(hermes: str, frage: str) -> list[str]:
 
 
 def mcp_bereit(heim: Path, *, hermes: str, paket_ordner: Path | None = None, zeitlimit_s: float = 60,
-               starten: Starten = subprocess.Popen) -> dict[str, Any]:
-    """``hermes mcp test probe`` ohne Modell: kann Hermes den Probe-Server laden und sieht es ``probe_echo``?
+               starten: Starten = subprocess.Popen, server: str = SERVER_NAME,
+               werkzeug: str = WERKZEUG) -> dict[str, Any]:
+    """``hermes mcp test <server>`` ohne Modell: kann Hermes den Server laden und sieht es ``werkzeug``? Vorgabe sind
+    der Probe-Server und ``probe_echo``.
 
-    Rueckgabe ``{"ok", "grund", "dauer_s", "ausgabe"}``; ``ok`` nur bei Code 0 und ``probe_echo`` in der Ausgabe.
+    Rueckgabe ``{"ok", "grund", "dauer_s", "ausgabe"}``; ``ok`` nur bei Code 0 und ``werkzeug`` in der Ausgabe.
     """
-    test = _hermes_lauf(heim, [hermes, "mcp", "test", SERVER_NAME], zeitlimit_s, starten, paket_ordner)
+    test = _hermes_lauf(heim, [hermes, "mcp", "test", server], zeitlimit_s, starten, paket_ordner)
     ausgabe = str(test["ausgabe"])
-    ok = test["code"] == 0 and not test["haengt"] and WERKZEUG in ausgabe
+    ok = test["code"] == 0 and not test["haengt"] and werkzeug in ausgabe
     if ok:
         grund = ""
     elif "not installed" in ausgabe.lower():

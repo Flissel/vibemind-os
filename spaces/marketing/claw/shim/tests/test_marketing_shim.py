@@ -933,6 +933,36 @@ def test_chat_befehl_ohne_schluessel(tmp_path, monkeypatch):
                                   "MK_CHAT_QUELLE", "PYTHONPATH"])
 
 
+@pytest.mark.parametrize("quelle", ["leiste", "uebergabe"])
+@pytest.mark.parametrize("rest, da", [
+    ({"werk": BITTE, "szene": 3}, True), ({"werk": BITTE.upper()}, True), ({}, False), ({"werk": "kaputt"}, False),
+    ({"werk": BITTE, "monat": "2027-05"}, False)])
+def test_tuer_und_server_geben_dieselben_namen(tmp_path, monkeypatch, rest, da, quelle):
+    """Der Server baut aus dem, was in seiner Umgebung ankommt, dieselbe Liste, die die Tuer freigibt."""
+    _volle_umgebung(tmp_path, monkeypatch)
+    cw = _cw()
+    chat = _chat(bereich="werkbank", bezug={"bereich": "werkbank", **rest}, quelle=quelle)
+    argv = _bauen(chat=shim.chat_runde({"marketing_chat": chat}))
+    env = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["mkchat"]["env"]
+    gebaut: list[str] = []
+
+    class Halt(Exception):
+        pass
+
+    def merken(*a, echt=cw.werkzeuge, **kw):
+        gebaut.extend(f.__name__ for f in echt(*a, **kw))
+        raise Halt
+    for name, wert in {**env, "MARKETING_BILD_URL": "http://127.0.0.1:9", "MARKETING_BILD_KEY": "erfunden"}.items():
+        monkeypatch.setenv(name, wert)
+    monkeypatch.setattr(cw, "umgebung_laden", lambda: None)
+    monkeypatch.setattr(cw, "schluessel_laden", lambda: None)
+    monkeypatch.setattr(cw, "werkzeuge", merken)
+    with pytest.raises(Halt):
+        cw.main()
+    assert _liste(argv, "--allowedTools") == [f"mcp__mkchat__{n}" for n in gebaut]
+    assert ("video_wunsch_eintragen" in gebaut) is ("video_ton_vormerken" in gebaut) is (da and quelle == "leiste")
+
+
 def test_uebergabe_runde_ohne_uebergeben(tmp_path, monkeypatch):
     _volle_umgebung(tmp_path, monkeypatch)
     cw = _cw()
@@ -1104,3 +1134,177 @@ def test_chat_modul_nicht_ladbar_ist_sauberer_fehler(monkeypatch):
     body = {"messages": [{"role": "user", "content": "hi"}]}
     h._antworten(body, body["messages"], "claude-code", None, time.monotonic())
     assert [s for s, _ in h.gesendet] == [200] and aufrufe == [None]
+
+
+# --- Chat-Runde ohne gestarteten Werkzeug-Server (23.12.2026: "fertig", obwohl nichts eingetragen war) -----------
+
+
+@pytest.fixture()
+def chat_cli(tmp_path, monkeypatch):
+    """Falsche CLI fuer Chat-Runden. laeufe(): wie oft sie startete, modell(): welche Laeufe zu Ende dachten."""
+    zaehler, modell = tmp_path / "laeufe.txt", tmp_path / "modell.txt"
+    monkeypatch.setenv("CLAUDE_CODE_CLI", _cli_huelle(tmp_path))
+    monkeypatch.setenv("FALSCH_ZAEHLER", str(zaehler))
+    monkeypatch.setenv("FALSCH_MODELL", str(modell))
+
+    def zeilen(datei):
+        return datei.read_text(encoding="utf-8").split() if datei.exists() else []
+
+    class Cli:
+        laeufe = staticmethod(lambda: len(zeilen(zaehler)))
+        modell = staticmethod(lambda: zeilen(modell))
+        staende = staticmethod(lambda s: monkeypatch.setenv("FALSCH_MKCHAT", s))
+        modus = staticmethod(lambda m: monkeypatch.setenv("FALSCH_MODUS", m))
+    return Cli
+
+
+def _chat_lauf(timeout=60):
+    return shim.run_claude(system_prompt="s", transcript="t", model=None, timeout=timeout,
+                           chat=shim.chat_runde({"marketing_chat": _chat()}))
+
+
+def test_chat_runde_mit_werkzeugen_laeuft_einmal(chat_cli):
+    antwort = shim.to_completion(_chat_lauf(), "m")
+    assert antwort["choices"][0]["message"]["content"] == "Grüße: eins zwei drei"
+    assert antwort["usage"]["completion_tokens"] == 3
+    assert chat_cli.laeufe() == 1
+
+
+@pytest.mark.parametrize("stand", ["pending", "failed", "leer"])
+def test_chat_runde_ohne_werkzeuge_wird_einmal_wiederholt(chat_cli, stand):
+    chat_cli.staende(stand + ",connected")
+    assert _chat_lauf()["result"] == "Grüße: eins zwei drei"
+    assert chat_cli.laeufe() == 2
+    # der erste Lauf endet, bevor das Modell antwortet: kein verschenkter Aufruf und keine Antwort ohne Werkzeuge
+    assert chat_cli.modell() == ["connected"]
+
+
+def test_chat_runde_zweimal_ohne_werkzeuge_ist_ein_fehler(chat_cli):
+    chat_cli.staende("pending")
+    with pytest.raises(shim.WerkzeugeFehlen):
+        _chat_lauf()
+    assert chat_cli.laeufe() == 2 and chat_cli.modell() == []
+
+
+def test_chat_runde_ohne_startmeldung_ist_ein_fehler_ohne_neuversuch(chat_cli):
+    """Das Modell kann dann schon etwas eingetragen haben: nicht wiederholen und nicht "nichts eingetragen" sagen."""
+    chat_cli.staende("ohne")
+    with pytest.raises(shim.ShimError) as f:
+        _chat_lauf()
+    assert not isinstance(f.value, shim.WerkzeugeFehlen) and chat_cli.laeufe() == 1
+
+
+def test_chat_runde_cli_fehler_wird_nicht_wiederholt(chat_cli):
+    chat_cli.modus("exit")
+    with pytest.raises(shim.ShimError, match="exited 3: kaputt") as f:
+        _chat_lauf()
+    assert not isinstance(f.value, shim.WerkzeugeFehlen) and chat_cli.laeufe() == 1
+
+
+def test_chat_runde_gemeldeter_fehler_bleibt_ein_fehler(chat_cli):
+    chat_cli.modus("angemeldet_nicht")
+    with pytest.raises(shim.ShimError, match="Not logged in"):
+        _chat_lauf()
+    assert chat_cli.laeufe() == 1
+
+
+def test_chat_runde_zeitlimit_beendet_den_lauf(chat_cli):
+    chat_cli.modus("haengen_mit_kind")
+    start = time.monotonic()
+    with pytest.raises(shim.ShimError, match="timed out"):
+        _chat_lauf(timeout=4)
+    assert time.monotonic() - start < 25
+
+
+def _fristen(monkeypatch, timeout: float) -> list[float]:
+    """Zeitlimit je Versuch, wenn der erste 100 s braucht und beide ohne Werkzeuge enden."""
+    uhr, fristen = [1000.0], []
+
+    def versuch(argv, eingabe, *, timeout, **kw):
+        fristen.append(timeout)
+        uhr[0] += 100
+        raise shim.WerkzeugeFehlen("x")
+    monkeypatch.setattr(shim, "_chat_versuch", versuch)
+    monkeypatch.setattr(shim.time, "monotonic", lambda: uhr[0])
+    with pytest.raises(shim.WerkzeugeFehlen):
+        shim._chat_laufen([], "", server="mkchat", timeout=timeout, cwd=".", env={})
+    return fristen
+
+
+def test_chat_runde_zeitlimit_gilt_fuer_beide_versuche_zusammen(monkeypatch):
+    assert _fristen(monkeypatch, 200) == [200, 100]
+
+
+def test_chat_runde_endet_vor_dem_arbeiter(monkeypatch):
+    """Der Arbeiter gibt nach 300 s auf; die Tuer (Vorgabe 600 s) soll dann nicht weiterarbeiten."""
+    from spaces.marketing.workers import chat_worker
+    assert _fristen(monkeypatch, 600) == [290, 190] and 290 < chat_worker.LLM_ZEITLIMIT_S
+
+
+def test_chat_runde_zweite_startmeldung_wiederholt_nichts(chat_cli):
+    """Nach der ersten guten Startmeldung kann schon etwas eingetragen sein: dann nie ein zweiter Lauf."""
+    chat_cli.modus("zweite_startmeldung")
+    assert _chat_lauf()["result"] == "Grüße: eins zwei drei"
+    assert chat_cli.laeufe() == 1
+
+
+def test_chat_runde_langsames_beenden_verdeckt_den_grund_nicht(chat_cli, monkeypatch):
+    """Unter Last kann auch das Beenden zu lange dauern; Neuversuch und ehrliche Meldung muessen trotzdem kommen."""
+    def zu_langsam(pid):
+        raise subprocess.TimeoutExpired("taskkill", 30)
+    monkeypatch.setattr(shim, "_baum_beenden", zu_langsam)
+    chat_cli.staende("pending")
+    with pytest.raises(shim.WerkzeugeFehlen):
+        _chat_lauf()
+    assert chat_cli.laeufe() == 2
+
+
+def test_chat_runde_ohne_werkzeuge_meldet_die_tuer_erkennbar(server, monkeypatch):
+    monkeypatch.setenv("FALSCH_MKCHAT", "pending")
+    resp = _post_body(server(), _chat_body())
+    assert resp.status == 502
+    assert json.loads(resp.read())["error"]["type"] == "werkzeuge_fehlen"
+
+
+def test_chat_runde_laesst_dem_werkzeug_server_90_sekunden(tmp_path, monkeypatch):
+    """Vorgabe der CLI sind 30 s, unter Last zu wenig. Zwei Versuche muessen in die 300 s des Arbeiters passen."""
+    _volle_umgebung(tmp_path, monkeypatch)
+    monkeypatch.delenv("MCP_TIMEOUT", raising=False)
+
+    def frist(**kw):
+        _, datei, umgebung = shim._build_command(system_prompt="", model=None, response_format=None,
+                                                 streaming=False, **kw)
+        return umgebung.get("MCP_TIMEOUT")
+    assert frist(chat=shim.chat_runde({"marketing_chat": _chat()})) == "90000"
+    assert frist() is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Prioritaetsklassen gibt es nur unter Windows")
+def test_chat_runde_laeuft_mit_normaler_prioritaet(chat_cli, tmp_path, monkeypatch):
+    """Die Aufgabenplanung startet die Tuer mit gesenkter Prioritaet und jedes Kind erbt sie; unter Last startete der
+    Werkzeug-Server deshalb zu spaet. Nur die Chat-Runde wird angehoben, alle anderen Laeufe erben wie bisher."""
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    ich = ctypes.c_void_p(k32.GetCurrentProcess())
+    datei = tmp_path / "prioritaet.txt"
+    monkeypatch.setenv("FALSCH_PRIORITAET", str(datei))
+    vorher = k32.GetPriorityClass(ich)
+    assert k32.SetPriorityClass(ich, subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+    try:
+        _chat_lauf()
+        chat = int(datei.read_text(encoding="utf-8"))
+        shim.run_claude(system_prompt="s", transcript="t", model=None, timeout=60)
+        andere = int(datei.read_text(encoding="utf-8"))
+    finally:
+        k32.SetPriorityClass(ich, vorher)
+    assert (chat, andere) == (subprocess.NORMAL_PRIORITY_CLASS, subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+
+
+def test_chat_runde_nachricht_liegt_beim_start_bereit(chat_cli, protokoll):
+    """Die CLI gibt nach 3 s ohne Eingabe auf. Sie laeuft normal, die Tuer mit gesenkter Prioritaet: ueber eine Pipe
+    kam die Nachricht unter Last zu spaet (gemessen 23.12.2026). Als Datei ist sie vor dem Start vollstaendig da."""
+    shim.run_claude(system_prompt="s", transcript="Grüße\nzweite Zeile", model=None, timeout=60,
+                    chat=shim.chat_runde({"marketing_chat": _chat()}))
+    p = _geladen(protokoll)
+    assert p["stdin_datei"] is True and p["stdin"].endswith("\nzweite Zeile")

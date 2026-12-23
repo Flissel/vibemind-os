@@ -528,6 +528,8 @@ class Kontext:
     # laufende Einrichtung einer neuen Marke (nur die Markenseite). Die Leiste haengt seite an (assistent.leiste_fuer).
     chat: dict | None = None
     chat_einrichtung: str | None = None
+    # Pruefseite (22.12.): fertiges HTML ueber dem Chatfenster (werkbank_karte.karte_html); leer = keine Karte
+    chat_karte: str = ""
 
     def t(self, texte: dict, schluessel: str, **werte) -> str:
         return _sprache.text(texte, self.sprache, schluessel, **werte)
@@ -1224,6 +1226,7 @@ body:has(.pruefen) { overflow-x: visible; }
 .pruefen .abgabe-fuss .knoepfe button[value=verbessern] { order: -1; }
 .pruefen li.szene .meldung { margin: 0 0 8px; color: var(--gut); font-weight: 600; }
 .pruefen .abgabe-fuss > p.meta { flex: 1 1 100%; margin: 0; font-size: .8rem; }
+.pruefen .abgabe-fuss > p.anhalten { color: var(--warn); }
 .pruefen .fertig-video { margin-top: 1.6rem; }
 @media (min-width: 900px) {
   .pruefen .flaeche { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 1.6rem; }
@@ -1338,6 +1341,8 @@ body:has(.pruefen) { overflow-x: visible; }
 .pruefen .kasten .kasten-rumpf .vermerk { margin: 0 0 6px; }
 .pruefen .kasten-start { margin-left: auto; font-size: .8rem; font-variant-numeric: tabular-nums; }
 .pruefen .kasten-notiert[hidden] { display: none; }
+.pruefen [data-gespeichert][hidden] { display: none; }
+.pruefen .neu-gespeichert { margin: 4px 0 0; color: var(--warn); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pruefen.kasten-an ol.szenen .kasten-rumpf { display: none; }
 .pruefen.kasten-an .spieler .lauf { display: none; }
 @media (min-width: 900px) {
@@ -1357,6 +1362,34 @@ section.merkzettel .editor textarea { min-height: 4.5rem; }
 .mit-chat.zu .chat-merkzettel { display: none; }
 @media (min-width: 1101px) {
   .mit-chat .chat-leiste:has(> .chat-merkzettel) .vm-chat { height: calc(100vh - 2rem - 2.2rem - 6px - 1.5rem - 6px); }
+}
+/* Karte "Vorgemerkt" (Pruefseite) zwischen Klappe und Chatfenster. Hoechstens 40vh hoch, und nur ihre Zeilen
+   rollen: Titel, Saetze und Knopf bleiben zu sehen (die Rem-Werte sind ihr Platz in niedrigen Fenstern). Solange
+   sie zu sehen ist, hat ab 1101 px die Leiste die feste Hoehe, und das Fenster nimmt, was die Karte laesst; ist das
+   Browserfenster zu niedrig fuer beide, rollt die ganze Leiste, und der Satz im leeren Chat weicht dem Eingabefeld. */
+.chat-karte { display: flex; flex-direction: column; flex: none; max-height: max(40vh, 16rem); overflow-y: auto;
+  padding: 10px 14px 12px; font-size: .92rem; background: var(--flaeche); border: 1px solid var(--akzent);
+  border-radius: 14px; }
+.chat-karte:has(> .karte-grenze:not([hidden])) { max-height: max(40vh, 20rem); }
+.chat-karte > * { flex: none; }
+.chat-karte[hidden], .mit-chat.zu .chat-karte { display: none; }
+.chat-karte h2 { margin: 0 0 6px; font-size: .95rem; }
+.chat-karte p { margin: 6px 0 0; }
+.chat-karte p:empty, .chat-karte p[hidden] { display: none; }
+.chat-karte .karte-zeilen { flex: 0 1 auto; min-height: 3rem; overflow-y: auto; list-style: none; margin: 0;
+  padding: 0; }
+.chat-karte .karte-zeilen:empty { display: none; }
+.chat-karte .karte-zeilen li { padding: 6px 0; border-bottom: 1px solid var(--linie-leise); white-space: pre-wrap;
+  overflow-wrap: anywhere; }
+.chat-karte .karte-zeilen strong { display: block; }
+.chat-karte .karte-kosten, .chat-karte .karte-grenze, .chat-karte .karte-meldung { color: var(--warn); }
+.chat-karte .karte-ja { align-self: flex-start; margin-top: 8px; font: inherit; font-weight: 600; padding: 6px 14px;
+  color: var(--akzent-auf); background: var(--akzent); border: 0; border-radius: 10px; cursor: pointer; }
+.chat-karte .karte-ja:disabled, .chat-karte .karte-ja[aria-disabled] { opacity: .45; cursor: not-allowed; }
+@media (min-width: 1101px) {
+  .mit-chat:not(.zu) .chat-leiste:has(> .chat-karte:not([hidden])) { height: calc(100vh - 2rem); overflow-y: auto; }
+  .mit-chat .chat-leiste:has(> .chat-karte:not([hidden])) .vm-chat { flex: 1 1 0; height: auto; min-height: 14rem; }
+  .mit-chat .chat-leiste:has(> .chat-karte:not([hidden])) .vm-chat-leer { min-height: 0; overflow-y: auto; }
 }
 """
 

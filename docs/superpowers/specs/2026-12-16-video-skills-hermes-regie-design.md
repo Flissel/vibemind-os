@@ -762,3 +762,52 @@ Grenzen, die Stufe 2 kennen muss:
 - Namen schreibt die Spracherkennung falsch, den Produktnamen „Claude“ fast immer als „Cloud“. Der Skill-Macher darf
   Namen nicht aus dem Transkript übernehmen; auf den Standbildern stehen sie richtig.
 - Die Rolle eines Abschnitts (`anteile`) bleibt leer, bis ein Modell die Abschnitte benennt.
+
+## Nachtrag 22.12.: Stufe 2, Rollen und Festlegungen
+
+Der Betreiber hat am 22.12. gesagt, wer was tut: Der Regie-Agent schreibt auch das **Konzept**, im Stil eines Skills.
+Rowboat dient ihm zum Nachjustieren und zum Absenden von Aufträgen. Ein Hintergrund-Agent legt die Aufträge aus einer
+Datenquelle an. Für Stufe 2 heißt das (Auslegung dieser Arbeit, wo nichts anderes steht):
+
+- R1. **Zwei Eingänge.** Ein Lauf beginnt mit einem fertigen Konzept aus `knowledge/Konzepte/` oder mit einem Auftrag
+  aus Thema, Zielgruppe, Minuten (3 bis 5) und Beschreibung. Beim zweiten schreibt `video-regie` zuerst das Konzept
+  (Werkzeug `konzept_abgeben`). Angenommen wird es nur, wenn es die Form besteht, die Rowboat verlangt
+  (`konzept_lesen.video_pruefen_objekt`), und mit Skill den Bauplan trifft (Zahl der Szenen, Bildart je Platz).
+- R2. **Nachjustieren.** Ein selbst geschriebenes Konzept liegt als `konzept.html` in der Form von Rowboat im
+  Arbeitsordner. Mit `--halt-nach-konzept` hält der Lauf dort an, bis der Betreiber ihn fortsetzt. Das Ablegen in
+  Rowboat und der Hintergrund-Agent gehören zu Stufe 4.
+- R3. **Ein selbst geschriebenes Konzept ist kein Beleg.** Zahlen darin müssen im Auftrag oder im Material stehen, und
+  keine Szene darf sich auf „konzept“ als Quelle berufen. Sonst könnte das Modell eine Zahl erfinden und danach sich
+  selbst zitieren. Ein Konzept des Betreibers bleibt Beleg wie heute.
+- R4. **Was ein Programm sicher kann, tut kein Modell.** Material holen, Setup, Zuordnung und Bildprüfung laufen vor
+  der ersten Modellrunde; `auftrag_lesen` liefert alles in einem Aufruf. Zusammenfügen und der Eintrag ins Werkbuch
+  laufen nach dem letzten Befund. `material_holen`, `video_zusammenfuegen`, `werkbuch_lesen` und `werkbuch_schreiben`
+  sind deshalb keine Werkzeuge des Agenten; das Werkbuch steht in `auftrag_lesen`, und der Prüfer gibt mit dem Befund
+  Lehren ab, die das Programm einträgt. Das spart Aufrufe und Schreibwege.
+- R5. **Bilder kommen beim Modell heute nicht an.** Der Abo-Zugang reicht nur Text weiter; Hermes macht aus einem Bild
+  eines Werkzeugs einen Pfad. Das Programm baut deshalb immer selbst; `szene_bauen` ist kein Werkzeug. `bild_ansehen`
+  bekommt nur der Prüfer, und nur mit der Einstellung `bildweg=mcp`. Vorgabe ist `kein`: Dann muss er das Aussehen als
+  „nicht geprüft“ melden. Ein Urteil über ein Bild, das er nicht gesehen hat, lehnt das Werkzeug ab.
+- R6. **Stumm ist die Vorgabe.** Ohne `--stimme setup` entsteht eine stille Tonspur in der Länge des Texts. Gesprochen
+  wird erst mit dieser Angabe des Betreibers, mit dem gemeinsamen Tageszähler (K8).
+- R7. **Versuche.** Je Szene und Runde zwei Versuche (ein Nachbessern), für Konzept und Gliederung drei. Danach hält
+  der Lauf an und nennt den Satz. Der Prüfer kann jede Szene genau einmal zurückgeben.
+- R8. **Neuer Weg wartet.** Gebaut wird nur, wenn der Werkbank-Arbeiter nicht antwortet, weil er aus ist, oder wenn
+  sein letzter Durchlauf höchstens 45 s alt ist und nichts zu tun hatte, und wenn mindestens 3 GB Speicher frei sind.
+  (Zuerst standen hier 75 s. Der Arbeiter meldet sich am Ende eines Durchlaufs und ruht dann 30 s; eine ältere Meldung
+  heißt also, dass er wohl schon wieder arbeitet.)
+- R9. **Der Rahmen** (Kopfzeile, Figur, Schild) ist im neuen Weg immer an, denn so misst ihn die Bildprüfung. Die Figur
+  kommt aus dem Setup der Marke.
+
+Beim Bauen kamen am 22.12. dazu (Auslegung dieser Arbeit):
+
+- R10. **Mehr Aufrufe für einen Lauf.** Hält ein Lauf an seinem Deckel, gibt der Betreiber der betroffenen Rolle mit
+  `fortsetzen --deckel-plus` 1 bis 50 Aufrufe dazu. Sonst hinge bezahlte Arbeit fest. Die Tagesgrenze (K10) bleibt.
+- R11. **Ohne Zeile im Budget keine Sitzung.** Nennt das Budget einen der beiden Agenten nicht oder ist es nicht lesbar,
+  beginnt kein echter Lauf, denn seine Aufrufe zählte niemand.
+- R12. **Genannter Skill braucht die Ablage.** Nennt der Auftrag einen Skill und fehlt `VIDEO_SKILL_ABLAGE`, beginnt der
+  Lauf nicht, auch nicht trocken. Bei freier Wahl läuft er ohne Skill und sagt das vorher.
+- R13. **Vermerk für eine offene Sitzung.** Vor jeder Sitzung steht sie als `sitzung_offen` im Stand, danach mit PID.
+  Stirbt das Programm, startet der nächste Aufruf nichts, solange Hermes noch läuft, und zählt danach die Aufrufe nach.
+- R14. **Halt „nichts gebucht“.** Endet eine Sitzung normal, ohne dass das Budget für ihren Agenten etwas gebucht hat,
+  hält der Lauf. Sonst liefe ein falsch verbundener Zugang ungezählt weiter.

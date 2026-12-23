@@ -480,8 +480,47 @@ def test_werk_mit_gliederung_szenen_und_vorschlag(umg):
     assert w["gliederung"] == {"stufen": ["Einstieg", "Schluss"]} and w["gliederung_vorschlag"] == "wb-aaaaaaaaaa"
     assert w["szenen"] == [
         {"nr": 1, "kurz": "Szene 1", "sprechtext": "Erster Text nur-a", "stand": "text_wartet",
-         "vorschlag": "wb-bbbbbbbbbb"},
-        {"nr": 2, "kurz": "Szene 2", "sprechtext": "Zweiter Text", "stand": "fertig", "vorschlag": None}]
+         "vorschlag": "wb-bbbbbbbbbb", "wunsch_entwurf": None, "ton_vorgemerkt": False, "fassung": None},
+        {"nr": 2, "kurz": "Szene 2", "sprechtext": "Zweiter Text", "stand": "fertig", "vorschlag": None,
+         "wunsch_entwurf": None, "ton_vorgemerkt": False, "fassung": None}]
+
+
+def test_werk_mit_vorgemerktem_und_stand_des_videos(umg):
+    """Migration 118: was an den Szenen vorgemerkt ist, dazu gesendet und die Fassung des Videos."""
+    db, fake, c = umg
+    antwort = fake.werke_einzeln[("firma-a", A_WERK)]
+    antwort["gesendet"] = True
+    antwort["werk"]["video_fassung"] = 4
+    eins, zwei = antwort["werk"]["szenen"]
+    eins.update(wunsch_entwurf="Kürzer\r\nDirekter", fassung=3, ton_vorgemerkt=False)
+    zwei.update(wunsch_entwurf=None, fassung=1, ton_vorgemerkt=True)
+    w = _get(c, f"/werkbank/{A_WERK}").json()["werk"]
+    assert [(s["wunsch_entwurf"], s["fassung"], s["ton_vorgemerkt"]) for s in w["szenen"]] == [
+        ("Kürzer\nDirekter", 3, False), (None, 1, True)]
+    assert w["gesendet"] is True and w["video_fassung"] == 4
+
+
+@pytest.mark.parametrize("staende, in_arbeit", [
+    (("fertig", "clip_wartet"), False), (("fertig", "fertig"), False), (("fertig", "geplant"), True),
+    (("text_wartet", "fertig"), True), (("text_ok", "clip_wartet"), True), (("wird_erzeugt", "fertig"), True)])
+def test_werk_in_arbeit(umg, staende, in_arbeit):
+    db, fake, c = umg
+    for s, stand in zip(fake.werke_einzeln[("firma-a", A_WERK)]["werk"]["szenen"], staende):
+        s["stand"] = stand
+    assert _get(c, f"/werkbank/{A_WERK}").json()["werk"]["in_arbeit"] is in_arbeit
+
+
+def test_ohne_118_fehlt_nur_das_neue(umg):
+    """Ohne die Spalte ton_vorgemerkt liest der Chat weiter; der Vermerk ist dann einfach nicht gesetzt."""
+    db, fake, c = umg
+    szenen = fake.werke_einzeln[("firma-a", A_WERK)]["werk"]["szenen"]
+    szenen[0]["wunsch_entwurf"] = "Kürzer"
+    assert all("ton_vorgemerkt" not in s for s in szenen)
+    r = _get(c, f"/werkbank/{A_WERK}")
+    assert r.status_code == 200
+    w = r.json()["werk"]
+    assert [s["ton_vorgemerkt"] for s in w["szenen"]] == [False, False] and w["gesendet"] is False
+    assert w["szenen"][0]["wunsch_entwurf"] == "Kürzer" and w["szenen"][0]["sprechtext"] == "Erster Text nur-a"
 
 
 def test_werk_ohne_werk_404_mit_grund(umg):
@@ -500,6 +539,18 @@ def test_werk_mit_40_langen_szenen_wird_gekuerzt(umg):
     d = r.json()
     assert d["gekuerzt"] is True and len(json.dumps(d, ensure_ascii=False)) <= 40_000
     assert len(d["werk"]["szenen"]) == 40                  # gekuerzt wird der Text, die Szenen bleiben
+
+
+def test_video_lesen_kuerzt_den_entwurf_nie(umg):
+    """Der Chat ersetzt nur, was er ganz kennt: jeder Entwurf kommt ganz an, auch wenn sonst alles gekuerzt wird."""
+    db, fake, c = umg
+    szenen = fake.werke_einzeln[("firma-a", A_WERK_GROSS)]["werk"]["szenen"]
+    entwuerfe = [f"{s['nr']:02d}" + "ß" * 1997 + "!" for s in szenen]
+    for s, text in zip(szenen, entwuerfe):
+        s["wunsch_entwurf"] = text
+    d = _get(c, f"/werkbank/{A_WERK_GROSS}").json()
+    assert d["gekuerzt"] is True and all(len(s["sprechtext"]) < 3500 for s in d["werk"]["szenen"])
+    assert [s["wunsch_entwurf"] for s in d["werk"]["szenen"]] == entwuerfe
 
 
 def test_kuerzen_grenzen():

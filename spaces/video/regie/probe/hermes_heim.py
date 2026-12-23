@@ -27,10 +27,12 @@ SERVER_NAME = "probe"
 _VORLAGEN = Path(__file__).resolve().parent / "vorlagen"
 
 
-def _zugang_pruefen(zugang_url: str) -> None:
-    host = urlsplit(zugang_url).hostname
-    if host != ERLAUBTER_HOST:
-        raise ValueError(f"zugang_url muss auf {ERLAUBTER_HOST} zeigen, nicht auf {host!r}")
+def zugang_pruefen(zugang_url: str) -> None:
+    """``ValueError``, wenn der Zugang nicht mit ``http`` auf ``127.0.0.1`` liegt."""
+    teile = urlsplit(zugang_url)
+    if (teile.scheme, teile.hostname) != ("http", ERLAUBTER_HOST):
+        raise ValueError(f"zugang_url muss mit http auf {ERLAUBTER_HOST} zeigen, nicht mit {teile.scheme!r} auf "
+                         f"{teile.hostname!r}")
 
 
 def _config(*, zugang_url: str, python: str, server: Path, kennung: str, protokoll: Path) -> dict[str, Any]:
@@ -48,10 +50,10 @@ def _config(*, zugang_url: str, python: str, server: Path, kennung: str, protoko
 def heim_bauen(ziel: Path, *, zugang_url: str, python: str, server: Path, kennung: str, protokoll: Path) -> Path:
     """Schreibt ``ziel/config.yaml`` und ``ziel/SOUL.md`` und gibt ``ziel`` zurueck.
 
-    Wirft ``ValueError``, bevor irgendetwas geschrieben wird, wenn der Host von ``zugang_url`` nicht
-    ``127.0.0.1`` ist.
+    Wirft ``ValueError``, bevor irgendetwas geschrieben wird, wenn ``zugang_url`` nicht mit ``http`` auf
+    ``127.0.0.1`` zeigt.
     """
-    _zugang_pruefen(zugang_url)
+    zugang_pruefen(zugang_url)
     config = _config(zugang_url=zugang_url, python=python, server=server, kennung=kennung, protokoll=protokoll)
     ziel.mkdir(parents=True, exist_ok=True)
     text = yaml.safe_dump(config, sort_keys=False, allow_unicode=True, default_flow_style=False)

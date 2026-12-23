@@ -4,11 +4,17 @@
    rechts 140 px bleiben frei; Inhalt, Kopfzeile, Schild und Figur liegen also in x 70-940, y 200-1540. */
 .hoch.wurzel { width: 1080px; height: 1920px; }
 
-/* Platz des Inhalts: ohne Rahmen y 200-1010, im Erklaervideo y 350-1010 (unter Schild und Stufenanzeige, ueber der
-   grossen Figur). Der Block steht darin mittig, also in der oberen Bildhaelfte bis zur Mitte. Die Dichte rechnet mit
-   dem engeren Platz (video_slides._HOEHE["hoch"] = 660 / Zoom 1,04 mit Abstand). */
-.hoch .schritt { top: 200px; bottom: 910px; }
-.hoch.erklaer .schritt { top: 350px; }
+/* Platz des Inhalts (Feinschliff 22.12.2026, Betreiber: groesser und mittig). Der Block steht senkrecht mittig im
+   Schritt, der langsame Zoom (1,04) waechst um die Mitte des Schritts; die Dichte rechnet je Platz mit der Hoehe aus
+   video_slides._HOEHE (geteilt durch den Zoom, mit Abstand):
+   ohne Rahmen   die ganze sichere Zone y 200-1540 (Mitte 870), _HOEHE["hoch"] = 1180;
+   Erklaervideo  y 392-1143 unter der Stufenanzeige (hoechstens zwei Zeilen bis y 386, Nachbesserung 22.12.2026),
+                 ueber der kleinen Figur (huepfend und gestreckt ab y 1149), _HOEHE["hoch_erklaer"] = 715; mit grosser
+                 Figur (.figur-gross) y 392-972 (huepfend und gestreckt ab y 978), _HOEHE["hoch_gross"] = 550.
+   Die Regeln stehen vor der des Vollschritts (gleiche Spezifitaet, spaeter gewinnt). */
+.hoch .schritt { top: 200px; bottom: 380px; }
+.hoch.erklaer .schritt { top: 392px; bottom: 777px; }
+.hoch.erklaer.figur-gross .schritt { bottom: 948px; }
 /* Spalte x 87-923, linksbuendig mit dem Akzentbalken von .v0; Textbreite 836 - 10 - 24 = 802 (video_slides._BREITE).
    Der langsame Zoom (1,04) einer stillstehenden Folie waechst um die Mitte der sicheren Zone (x 505): die Spalte
    reicht dann genau bis x 70-940 und nie in die Sperrzonen links und rechts. Vier Klassen, damit die Regel auch
@@ -16,28 +22,55 @@
 .hoch .schritt.v0 .inhalt { margin: 0 0 0 87px; width: 836px; padding: 12px 0 12px 24px; }
 .hoch .bewegung.zoom { transform-origin: 505px 50%; }
 
-/* Vorlagen ohne Dichte etwas kleiner als quer, damit der laengste erlaubte Text in den Platz passt. Die Stichpunkte
-   behalten die Groessen aus stil.css, denn mit ihnen rechnet die Dichte (--k). */
-.hoch .t-titel .kopf { font-size: calc(96px * var(--s, 1)); }
-.hoch .t-titel .unter, .hoch .t-zahl .unter { margin-top: 36px; font-size: 44px; }
-.hoch .t-zahl .zahl { font-size: calc(220px * var(--s, 1)); }       /* 12 Zeichen bei --s 0,42 passen in 802 px */
-.hoch .t-zahl .einheit { font-size: calc(56px * var(--s, 1)); }     /* bleibt groesser als die Erklaerung (44) */
-.hoch .t-zitat .zitat { font-size: calc(68px * var(--s, 1)); }
-.hoch .t-zitat .von { margin-top: 40px; font-size: 40px; }
+/* Schrift hochkant (video_slides._HOCH_PX, _HOCH_ZEILE, _HOCH_ABSTAND): je Folie ein klar groesstes Element (Titel
+   132, Zahl 260, Zitat 88, Ueberschrift 96 zu Punkten 64), nichts unter 44 px. --s haelt das laengste Wort in der
+   Spalte (video_slides._s_hoch), --k (Dichte am Block) verkleinert alles gleichmaessig, wenn der Text sonst nicht in
+   den Platz passt. Ueberschriften brechen ausgewogen um, Fliesstext ohne einzelnes Wort in der letzten Zeile. */
+.hoch .t-titel .kopf { font-size: calc(132px * var(--s, 1) * var(--k, 1)); line-height: 1.06; letter-spacing: -.02em;
+  text-wrap: balance; }
+.hoch .t-titel .unter, .hoch .t-zahl .unter { margin-top: calc(40px * var(--k, 1)); font-size: calc(52px * var(--k, 1));
+  line-height: 1.3; text-wrap: pretty; }
+.hoch .t-zahl .zahlzeile { gap: calc(20px * var(--k, 1)); }
+.hoch .t-zahl .zahl { font-size: calc(260px * var(--s, 1) * var(--k, 1)); line-height: .95; }
+.hoch .t-zahl .einheit { font-size: calc(64px * var(--s, 1) * var(--k, 1)); line-height: 1.12; text-wrap: balance; }
+/* Zitat: grosses Anfuehrungszeichen in der Akzentfarbe ueber dem Text (Kasten .36em hoch plus 20 Abstand = 128 px,
+   _HOCH_ABSTAND["zeichen"]; um .1em hochgezogen, weil die Glyphe unten im Kasten sitzt). Es steht fuer das Zitat,
+   der Text bleibt das groesste Element. */
+.hoch .t-zitat .zitat { font-size: calc(88px * var(--s, 1) * var(--k, 1)); line-height: 1.24; text-wrap: pretty; }
+.hoch .t-zitat .zitat::before { content: "\201C"; display: block; height: .36em;
+  margin: -.1em 0 calc(20px * var(--k, 1)); font-family: var(--schrift-anzeige); font-weight: var(--gewicht-anzeige); font-size: calc(300px * var(--k, 1));
+  line-height: 1; color: var(--akzent-text); }
+.hoch .t-zitat .von { margin-top: calc(40px * var(--k, 1)); font-size: calc(44px * var(--k, 1)); line-height: 1.3;
+  text-wrap: balance; }
+/* Stichpunkte: Ueberschrift 96 (mit --s nie unter 67) ueber Punkten 64 aus stil.css, mit 64 Abstand darunter */
+.hoch .t-stichpunkte .kopf.mittel { font-size: calc(96px * var(--s, 1) * var(--k, 1)); line-height: 1.1;
+  margin-bottom: calc(64px * var(--k, 1)); text-wrap: balance; }
+.hoch .t-stichpunkte .punkte li > span:last-child { text-wrap: pretty; }
 
-/* Rahmen des Erklaervideos: Kopfzeile y 200-244, Schild der Stufe ab y 256, Stufenanzeige ab y 310 (die Kaestchen
-   brechen bei langem Thema in eine zweite Zeile), Leuchtlinie am unteren Rand der sicheren Zone (y 1537-1540). */
-.hoch .kopfzeile { left: 70px; right: 140px; top: 200px; }
-.hoch .schild { left: 70px; top: 256px; max-width: 870px; overflow-wrap: anywhere; }
-.hoch .stufen { left: 70px; right: 140px; top: 310px; flex-wrap: wrap; }
+/* Rahmen des Erklaervideos (Nachbesserung 22.12.2026: am Telefon lesbar, alles 34 px statt 20 bis 24), untereinander
+   in x 70-940: Kopfzeile y 200-244 (Firma in einer Zeile, zu lang mit "...", Logo bis 44 px hoch, auch mit der
+   Plakette auf hellem Grund), Schild der Stufe y 252-300 (mit Ring 248-304, eine Zeile, zu lang mit "..."),
+   Stufenanzeige ab y 310: Thema, Stufe und Kaestchen fliessen als Text und brechen um, hoechstens zwei Zeilen bis
+   y 386 (mehr wird abgeschnitten). Der Inhalt beginnt bei y 392. Leuchtlinie am unteren Rand der sicheren Zone
+   (y 1537-1540). */
+.hoch .kopfzeile { left: 70px; right: 140px; top: 200px; height: 44px; }
+.hoch .firma { min-width: 0; font-size: 34px; line-height: 44px; letter-spacing: .06em; white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis; }
+.hoch.erklaer .kopfzeile .logo { flex-shrink: 0; margin-left: 24px; max-height: 44px; box-sizing: border-box; }
+.hoch .schild { left: 70px; top: 252px; max-width: 870px; padding: 5px 24px; font-size: 34px; line-height: 38px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hoch .stufen { left: 70px; right: 140px; top: 310px; display: block; font-size: 34px; line-height: 38px;
+  letter-spacing: .06em; max-height: 76px; overflow: hidden; }
+.hoch .stufen span { white-space: normal; }
+.hoch .stufen i { display: inline-block; width: 24px; height: 24px; margin-left: 10px; vertical-align: -2px; }
+.hoch .stufen span + i { margin-left: 18px; }
 .hoch .leuchtlinie { left: 70px; right: 140px; bottom: 380px; }
 
 /* Figur unten mittig (Bildmitte x 540) ueber der unteren Sperrzone: klein 260 px (y 1214-1474), gross 420 px
-   (y 1054-1474, beim Huepfen bis y 1008); der Name darunter (bis y 1524), ueber der Leuchtlinie. */
+   (y 1054-1474, beim Huepfen bis y 1008). */
 .hoch .figur { left: 410px; right: auto; bottom: 446px; width: 260px; height: 260px; }
 .hoch .figur.gross { left: 330px; bottom: 446px; width: 420px; height: 420px; }
-.hoch .figurname { left: 390px; right: auto; bottom: 396px; width: 300px; }
-.hoch .figurname.gross { left: 320px; bottom: 396px; width: 440px; }
 
 /* Logo ohne Rahmen unten rechts in der sicheren Zone; Fortschrittsbalken am unteren Bildrand wie quer. */
 .hoch > .logo { right: 140px; bottom: 400px; }

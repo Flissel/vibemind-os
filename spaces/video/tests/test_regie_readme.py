@@ -6,7 +6,7 @@ Was geprueft wird (``pruefen``):
    Unterstrich, auch mit Punkten, auch mit ``(…)`` und ``-> …`` dahinter). Vorher wird Leerraum um Punkte und vor ``(``
    entfernt, damit ein Zeilenumbruch nicht an der Pruefung vorbeifuehrt. Ein solcher Name muss aufgehen:
    - mit Punkten streng: voller Pfad ``spaces.…`` (Import), sonst erster Teil ein Modul aus ``_module()`` (alle Module
-     von ``spaces.video.regie.skills`` und ``.katalog``), ein Modul, das eines davon importiert (``video_slides``),
+     von ``spaces.video.regie.skills``, ``.katalog`` und ``.werkzeuge``), ein Modul, das eines davon importiert (``video_slides``),
      oder eine oeffentliche Klasse daraus; dann Attribut fuer Attribut (Felder einer dataclass ueber ``fields``); ein
      Attribut, das ein Modul ausserhalb von ``_module()`` ist (``freigabe.json`` waere das Modul json), zaehlt nicht;
    - ohne Punkt: ein Name in einem dieser Module, ein Feld einer ihrer dataclasses, ein Parameter einer ihrer
@@ -22,8 +22,10 @@ Was geprueft wird (``pruefen``):
    (Text dank ``from __future__ import annotations``; sonst ``inspect.formatannotation``). Bei einer Klasse steht nach
    ``->`` ihr Name.
 4. Jede Zeile ``python -m <modul> …`` in einem Codeblock: ``<modul>._parser()`` nimmt die Argumente an
-   (Platzhalter ``<…>`` werden zu ``x``). Es laeuft kein Befehl und kein Prozess.
-5. Eine Spanne ``--name`` steht in ``stilblatt.LESBARE_VARIABLEN`` oder passt auf ``stilblatt.EIGENE_VARIABLE``; ein
+   (Platzhalter ``<…>`` werden zu ``x``, Anfuehrungszeichen gelten wie in der Shell). Es laeuft kein Befehl und kein
+   Prozess.
+5. Eine Spanne ``--name`` steht in ``stilblatt.LESBARE_VARIABLEN``, passt auf ``stilblatt.EIGENE_VARIABLE`` oder ist
+   ein Schalter eines ``_parser()`` dieser Module, mit einem Wert dahinter (``--name wert``) einer, den er nimmt; ein
    Pfad mit ``/`` zwischen zwei Teilen und ohne ``<…>`` liegt unter ``regie/`` oder im Repository.
 
 Nicht geprueft: Spannen, die sonst mehr als ein Name sind (JSON, Ordner wie ``skills/``, CSS wie ``opacity: 0``),
@@ -44,6 +46,7 @@ import json
 import keyword
 import pkgutil
 import re
+import shlex
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -51,9 +54,10 @@ from types import ModuleType
 README = Path(__file__).resolve().parents[1] / "regie" / "README.md"
 # Obergrenze der README. Sie traegt nur, was die Anbindung wissen muss; eigene Saetze brauchen die Bildpruefung fuer
 # jeden Skill (Ersatzwerte, Render der Marke allein, die Ausnahme fuer ein leeres Stilblatt), "freigegeben heisst
-# nicht nutzbar", die Liste aus dem Register, der Fehler in Stufe 3 und Transkript und Messung aus dem Katalog.
-ZEILEN_MAX = 280
-_PAKETE = ("spaces.video.regie.skills", "spaces.video.regie.katalog")
+# nicht nutzbar", die Liste aus dem Register, der Fehler in Stufe 3 und Transkript und Messung aus dem Katalog. Dazu
+# kommt, was der Betreiber fuer einen Lauf der Regie wissen muss.
+ZEILEN_MAX = 340
+_PAKETE = ("spaces.video.regie.skills", "spaces.video.regie.katalog", "spaces.video.regie.werkzeuge")
 SCHEMA_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "schema"
 
 # Woerter in Backticks, die bewusst keine Namen aus dem Code sind und sich nicht aus ihm ableiten lassen.
@@ -61,11 +65,15 @@ SCHEMA_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "sche
 _KEINE_CODENAMEN = {
     "var": "CSS-Funktion im Stilblatt (var(--d))",
     "vision": "Werkzeugsatz der Hermes-Profilvorlage (YAML, kein Python)",
+    "MARKETING_VIDEO_MUSIK_ORDNER": "Umgebungsvariable, gelesen in spaces/marketing (video_zusammen)",
+    "TON_DIENST_URL": "Umgebungsvariable, gelesen in spaces/marketing (video_stimme)",
+    "TON_STIMMEN_ORDNER": "Umgebungsvariable, gelesen in spaces/marketing (video_stimme)",
+    "WERKBANK_ROWBOAT_QUELLEN": "Umgebungsvariable, gelesen in spaces/marketing (video_kontext)",
 }
 _CSS_FUNKTION = "CSS-Funktion"
 
 REPO = Path(__file__).resolve().parents[3]
-_CSS_VARIABLE = re.compile(r"--[a-z0-9-]+")
+_SCHALTER = re.compile(r"(?P<name>--[a-z0-9-]+)(?:\s+(?P<wert>\S+))?")
 _PFAD = re.compile(r"[\w.-]+(?:/[\w.-]+)+/?")
 _NENNUNG = re.compile(r"`(spaces\.video\.regie\.[\w.]+)\.(\w+)\(")
 _CODEBLOCK = re.compile(r"^```.*?^```", re.S | re.M)
@@ -210,6 +218,26 @@ def _wort_bekannt(wort: str) -> bool:
     return wort.endswith(".py") and wort[:-3] in _module()
 
 
+@functools.lru_cache(maxsize=1)
+def _schalter() -> dict[str, list[argparse.Action]]:
+    """Jeder Schalter der Programme dieser Module, auch der ihrer Unterbefehle."""
+    schalter: dict[str, list[argparse.Action]] = {}
+    offen = [m._parser() for m in _module().values() if hasattr(m, "_parser")]
+    while offen:
+        for aktion in offen.pop()._actions:
+            if isinstance(aktion, argparse._SubParsersAction):
+                offen += aktion.choices.values()
+            for name in aktion.option_strings:
+                schalter.setdefault(name, []).append(aktion)
+    return schalter
+
+
+def _nimmt(aktion: argparse.Action, wert: str | None) -> bool:
+    if wert is None or wert.startswith("<"):
+        return wert is None or aktion.nargs != 0
+    return aktion.nargs != 0 and (aktion.choices is None or wert in map(str, aktion.choices))
+
+
 # --- Signaturen ---------------------------------------------------------------------------------
 
 
@@ -318,11 +346,14 @@ def _spanne_pruefen(roh: str) -> list[str]:
         except (ValueError, SyntaxError):
             return [f"{spanne}: {wert} ist kein Literal."]
         return []
-    if _CSS_VARIABLE.fullmatch(spanne):
+    schalter = _SCHALTER.fullmatch(spanne)
+    if schalter is not None:
+        if any(_nimmt(aktion, schalter["wert"]) for aktion in _schalter().get(schalter["name"], [])):
+            return []
         stilblatt = _module()["stilblatt"]
         if spanne in stilblatt.LESBARE_VARIABLEN or stilblatt.EIGENE_VARIABLE.fullmatch(spanne):
             return []
-        return [f"{spanne}: diese CSS-Variable kennt stilblatt nicht."]
+        return [f"{spanne}: weder eine CSS-Variable aus stilblatt noch ein Schalter eines Befehls."]
     if _PFAD.fullmatch(spanne) and "<" not in spanne:
         if (README.parent / spanne).exists() or (REPO / spanne).exists():
             return []
@@ -358,7 +389,7 @@ def _spanne_pruefen(roh: str) -> list[str]:
 
 
 def _befehl_pruefen(zeile: str) -> list[str]:
-    teile = zeile.split()
+    teile = shlex.split(zeile)
     try:
         modul = importlib.import_module(teile[2])
         parser: argparse.ArgumentParser = modul._parser()
@@ -402,7 +433,7 @@ def test_readme_signaturen_gleichen_dem_code():
 
 def test_pruefung_findet_falsches_feld_falsche_vorgabe_falsche_rueckgabe():
     text = ("Die Marke steht in `Skill.mandant`. Aufruf: `spaces.video.regie.skills.zuordnung.zuordnen(auftrag, *,\n"
-            "  wurzel=None, auch_entwurf=True, marke=None) -> Zuordnung`. Liste:\n"
+            "  wurzel=None, auch_entwurf=True, marke=None, standard=None) -> Zuordnung`. Liste:\n"
             "`spaces.video.regie.skills.zuordnung.freigegebene_skills(wurzel=None, *, mandant=None) -> list[str]`.\n"
             "Richtig: `Skill.herkunft_mandant`, `zuordnung.MELDE_MAX`, `Aussehen.probelauf`, `stil.json`.")
     klagen = pruefen(text)
@@ -434,6 +465,19 @@ def test_pruefung_findet_css_variable_und_pfad():
     assert klagen[0].startswith("--farbe:") and klagen[1].startswith("skills/schema/alt.schema.json:")
 
 
+def test_pruefung_findet_schalter_und_befehl_mit_leerzeichen():
+    text = ("Richtig: `--deckel-plus`, `--deckel-plus 50`, `--stimme setup`, `--skill <name>`, `--mandant`, `--trocken`.\n"
+            "Falsch: `--deckel-plus 51`, `--stimme laut`, `--trocken ja`, `--gibt-es-nicht`.\n"
+            "```text\npython -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> \"Ein Satz mit Leerzeichen\"\n"
+            "python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> zwei Woerter\n"
+            "python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --deckel-plus 5\n```\n")
+    klagen = pruefen(text)
+    assert len(klagen) == 6, klagen
+    assert [k.split(":")[0] for k in klagen[2:]] == ["--deckel-plus 51", "--stimme laut", "--trocken ja",
+                                                     "--gibt-es-nicht"]
+    assert "zwei Woerter" in klagen[0] and "starten" in klagen[1]
+
+
 def test_pruefung_sieht_umbruch_im_pfad_kurzform_und_fehlende_parameter():
     text = ("`spaces.video.regie.skills.\n  zuordnung.zuordnen (auftrag) -> Zuordnung` und "
             "`freigabe.uebersicht(wurzel=None) -> int` und `ist_probe(zuordnung) -> bool` und "
@@ -447,7 +491,8 @@ def test_readme_nennt_die_schnittstelle():
     for wort in ("VIDEO_SKILL_ABLAGE", "zuordnung.json", "stil.schema.json", "bauplan_fuer", "szene_html", "zuordnen",
                  "aussehen_waehlen", "freigegebene_skills", "skill_laden", "foliensatz", "bild_freigabe",
                  "probe_folien", "freigaben.json", "freigabe_befehl", "freigabe_stand", "ist_probe",
-                 "ersatzwerte_wirken"):
+                 "ersatzwerte_wirken", "VIDEO_REGIE_ARBEIT", "--trocken", "--halt-nach-konzept", "--deckel-plus",
+                 "--stimme setup", "--mit-kosten", "--bildweg", "video-regie", "video-pruefer"):
         assert wort in text, wort
 
 

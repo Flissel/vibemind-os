@@ -5,7 +5,11 @@ messen, hochladen und mit Titel, Beschreibung, Kapitelmarken, Messnotiz und Warn
 Das Verbinden per Stream-Copy geht nur, weil jeder Clip dieselben Stromparameter hat (`video_rendern.normal_argumente`);
 das wird vorher mit `pruefen` kontrolliert. ffmpeg-Ausgaben gehen in Dateien, nie in Pipes; Zeitlimits beenden den
 Prozessbaum ueber die PID (Hilfen aus `video_rendern`). Texte an den Betreiber sind kurze deutsche Saetze ohne Pfade,
-Sprechtexte oder Ausnahmetexte."""
+Sprechtexte oder Ausnahmetexte.
+
+Hochformat im Takt (22.12.2026): Clips mit der Kennung des Takts (`video_rendern.TAKT_KENNUNG`) werden mit einer
+weichen Szenenblende neu kodiert verbunden (`blende_argumente`); nur das Bild blendet, der Ton wird aneinandergehaengt,
+damit die Atempause still bleibt. Hochkante Clips ohne Kennung werden verbunden wie quer."""
 from __future__ import annotations
 
 import json
@@ -18,6 +22,7 @@ from pathlib import Path
 from spaces.marketing.claw import video_slides, video_texte
 from spaces.marketing.workers import video_claw
 from spaces.marketing.workers.video_rendern import RenderFehler, _lauf, pruefen
+from spaces.marketing.workers.video_takt import FPS, SZENENBLENDE_BILDER, VORLAUF_S
 
 LOG = logging.getLogger("video_zusammen")
 
@@ -48,6 +53,62 @@ class ZusammenFehler(Exception):
 def concat_argumente(liste: Path, ziel: Path) -> list[str]:
     return ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(liste),
             "-c", "copy", "-movflags", "+faststart", str(ziel)]
+
+
+BLENDE_S = SZENENBLENDE_BILDER / FPS    # Szenenblende im Hochformat; Muster und Herkunft in video_takt
+# kuerzer darf ein Clip im Hochformat nicht sein: Vorlauf, Blende und ein Bild, das sichtbar bleibt
+BLENDE_MIN_CLIP_S = VORLAUF_S + BLENDE_S + 1 / FPS
+
+
+def blende_argumente(clips: list[Path], dauern: list[float], ziel: Path, ton: list[bool] | None = None) -> list[str]:
+    """Hochformat: Clips mit weicher Szenenblende verbinden (neu kodiert). Vom ersten Clip faellt der Vorlauf weg;
+    das Bild blendet per xfade (Versatz: bisherige Bilddauer minus Blende), der Ton wird nicht gemischt, sondern
+    je Clip auf genau seinen Anteil gebracht und aneinandergehaengt. So faellt vom Ton jedes Clips ausser dem
+    letzten der Nachlauf weg, der im Takt reine Stille ist, und an der Naht bleibt die Atempause still.
+
+    `dauern` je Clip aus `pruefen`; `ton` sagt je Clip, ob er eine Tonspur hat (ohne Angabe: alle), sonst bekommt
+    er fuer seinen Anteil Stille. Alle Eingaenge werden auf dieselbe Bildrate, Zeitbasis, Pixelformat und dasselbe
+    Tonformat gebracht, weil xfade und concat das verlangen; Zahlen mit drei Nachkommastellen."""
+    blende = BLENDE_S
+    ton = [True] * len(clips) if ton is None else list(ton)
+    bild = [float(d) - (VORLAUF_S if i == 0 else 0.0) for i, d in enumerate(dauern)]
+    # Versatz jeder Blende in der Zeit des Ergebnisses; daraus auch die Grenzen der Tonanteile, damit Ton und Bild
+    # nach dem Runden auf Tausendstel gleich lang sind und der Ton spaeterer Szenen nicht wegdriftet
+    versatz, laenge = [], bild[0]
+    for b in bild[1:]:
+        versatz.append(round(laenge - blende, 3))
+        laenge = laenge - blende + b
+    grenzen = [0.0, *versatz, round((versatz[-1] if versatz else 0.0) + round(bild[-1], 3), 3)]
+    teile: list[str] = []
+    for i in range(len(clips)):
+        ab = f"trim=start={VORLAUF_S:.3f},setpts=PTS-STARTPTS," if i == 0 else ""
+        # Zeitbasis ein Bild: xfade rechnet den Versatz in ganze Bilder um (gerundet); mit feinerer Zeitbasis begaenne
+        # die Blende erst am Bild hinter dem auf Tausendstel gerundeten Versatz. tpad haengt das letzte Bild an,
+        # falls die Bildspur etwas kuerzer ist als die gemessene Dauer.
+        teile.append(f"[{i}:v]{ab}fps={FPS},settb=1/{FPS},format=yuv420p,setsar=1,"
+                     f"tpad=stop_mode=clone:stop_duration={blende:.3f},trim=duration={bild[i]:.3f}[v{i}]")
+        anteil = round(grenzen[i + 1] - grenzen[i], 3)
+        if ton[i]:
+            ab = f"atrim=start={VORLAUF_S:.3f}," if i == 0 else ""
+            teile.append(f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,{ab}asetpts=PTS-STARTPTS,"
+                         f"apad=whole_dur={anteil:.3f},atrim=duration={anteil:.3f}[a{i}]")
+        else:
+            teile.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={anteil:.3f}[a{i}]")
+    if len(clips) == 1:
+        teile += ["[v0]null[v]", "[a0]anull[a]"]
+    else:
+        vorher = "v0"
+        for i, v in enumerate(versatz, 1):
+            nach = "v" if i == len(versatz) else f"x{i}"
+            teile.append(f"[{vorher}][v{i}]xfade=transition=fade:duration={blende:.3f}:offset={v:.3f}[{nach}]")
+            vorher = nach
+        teile.append("".join(f"[a{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=0:a=1[a]")
+    eingaben = [x for c in clips for x in ("-i", str(c))]
+    # -map_metadata -1: die Kennung des Takts gehoert zu den Clips, nicht ins fertige Video
+    return ["ffmpeg", "-y", "-loglevel", "error", *eingaben, "-filter_complex", ";".join(teile),
+            "-map", "[v]", "-map", "[a]", "-map_metadata", "-1",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", str(FPS),
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(ziel)]
 
 
 def _lautheit_filter(extra: str = "") -> str:
@@ -113,6 +174,23 @@ def _was(clip: Path, stelle: int) -> str:
     return f"Der Übergang vor Szene {int(m.group(1))}" if m else f"Szene {_nr(clip, stelle)}"
 
 
+def _aufzaehlen(teile: list[str]) -> str:
+    return teile[0] if len(teile) == 1 else ", ".join(teile[:-1]) + " und " + teile[-1]
+
+
+def _ohne_kennung(namen: list[str]) -> str:
+    """Satz fuer ein Werk, in dem nur manche hochkanten Clips die Kennung des Takts tragen: genannt werden alle Clips
+    OHNE Kennung, denn nur sie muessen neu gerendert werden ("Szene 1, 2 und 4 sind ...")."""
+    szenen = [n.removeprefix("Szene ") for n in namen if n.startswith("Szene ")]
+    andere = [n[0].lower() + n[1:] for n in namen if not n.startswith("Szene ")]     # Uebergaenge mit ihrem Namen
+    teile = ([f"Szene {_aufzaehlen(szenen)}"] if szenen else []) + andere
+    if len(namen) == 1:
+        satz = f"{namen[0]} ist nicht im Takt gebaut; bitte "
+        return satz + ("diese Szene neu rendern." if szenen else "ihn neu erzeugen.")
+    satz = f"{_aufzaehlen(teile)} sind nicht im Takt gebaut; bitte "
+    return satz + ("diese Szenen neu rendern." if not andere else "diese Clips neu erzeugen.")
+
+
 def mit_uebergaengen(szenen: list[dict], uebergaenge, aid8: str) -> tuple[list[tuple[str, bool]], list[dict]]:
     """Reihenfolge der Dateien mit den fertigen Higgsfield-Uebergaengen ([(datei, ist_uebergang)]) und die Szenen
     fuer die Kapitelmarken: die Dauer eines Uebergangs zaehlt zur Szene DAVOR, damit die Marke der naechsten Stufe
@@ -167,14 +245,22 @@ def _lautheit_lesen(protokoll: Path) -> dict:
 
 
 def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zeitlimit_s: float = 1800) -> None:
-    """Clips (in Reihenfolge) ohne Neukodierung verbinden, dann auf -14 LUFS bringen (Bild kopiert). Vorher wird
-    geprueft, dass alle Clips dieselben Masse, 30 fps und Ton haben; sonst `ZusammenFehler` mit der Szenennummer.
-    Die Masse bestimmt der erste Clip, wenn sie einem Format aus video_slides.MASSE entsprechen (quer 1920x1080,
-    hoch 1080x1920); sonst gilt 1920x1080."""
+    """Clips (in Reihenfolge) verbinden, dann auf -14 LUFS bringen (Bild kopiert). Vorher wird geprueft, dass alle
+    Clips dieselben Masse, 30 fps und Ton haben; sonst `ZusammenFehler` mit der Szenennummer. Die Masse bestimmt der
+    erste Clip, wenn sie einem Format aus video_slides.MASSE entsprechen (quer 1920x1080, hoch 1080x1920); sonst gilt
+    1920x1080. Verbunden wird ohne Neukodierung (concat mit Stream-Kopie).
+
+    Hochkante Clips, die im Takt gebaut sind (Kennung in der Datei, `pruefen` liefert `takt`), werden stattdessen mit
+    Szenenblende neu kodiert verbunden (`blende_argumente`), weil nur sie Vorlauf und Nachlauf haben; dort bekommt
+    ein Clip ohne Tonspur Stille, und jeder Clip muss mindestens BLENDE_MIN_CLIP_S lang sein. Traegt kein Clip die
+    Kennung, wird auch hochkant wie oben verbunden; tragen sie nur manche, `ZusammenFehler`, der alle Clips ohne
+    Kennung nennt (nur sie muessen neu gerendert werden)."""
     clips, ziel = [Path(c) for c in clips], Path(ziel)
     if not clips:
         raise ZusammenFehler("Es gibt keine Clips zum Zusammenfügen.")
     erwartet: tuple[int, int] | None = None
+    hoch = False
+    geprueft: list[tuple[str, dict]] = []
     for i, clip in enumerate(clips, 1):
         nr, was = _nr(clip, i), _was(clip, i)
         try:
@@ -186,19 +272,36 @@ def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zei
         if erwartet is None:
             masse = (p["breite"], p["hoehe"])
             erwartet = masse if masse in video_slides.MASSE.values() else video_slides.MASSE["quer"]
+            hoch = erwartet == video_slides.MASSE["hoch"]
         if (p["breite"], p["hoehe"]) != erwartet:
             raise ZusammenFehler(f"{was} hat {p['breite']}x{p['hoehe']} statt {erwartet[0]}x{erwartet[1]}.")
         if p["fps"] != 30:
             raise ZusammenFehler(f"{was} hat {p['fps']} statt 30 Bilder pro Sekunde.")
-        if not p["ton"]:
+        geprueft.append((was, p))
+    # die Kennung zaehlt nur hochkant; quer wird immer per Stream-Kopie verbunden
+    kennung = [hoch and bool(p.get("takt")) for _, p in geprueft]
+    takt = all(kennung)
+    if any(kennung) and not takt:
+        raise ZusammenFehler(_ohne_kennung([was for (was, _), k in zip(geprueft, kennung) if not k]))
+    dauern: list[float] = []
+    ton: list[bool] = []
+    for was, p in geprueft:
+        if not p["ton"] and not takt:
             raise ZusammenFehler(f"{was} hat keinen Ton.")
+        if takt and p["dauer_s"] < BLENDE_MIN_CLIP_S:
+            raise ZusammenFehler(f"{was} ist mit {p['dauer_s']:.2f} s zu kurz für die Szenenblende.")
+        dauern.append(p["dauer_s"])
+        ton.append(bool(p["ton"]))
     ziel.parent.mkdir(parents=True, exist_ok=True)
     liste = ziel.with_name(ziel.stem + ".liste.txt")
     roh = ziel.with_name(ziel.stem + ".roh.mp4")
     protokoll = ziel.with_name(ziel.stem + ".lautheit.log")
     try:
-        liste.write_text("\n".join(_liste_zeile(c) for c in clips) + "\n", encoding="utf-8")
-        _ffmpeg(concat_argumente(liste, roh), zeitlimit_s, "Das Verbinden der Clips")
+        if takt:
+            _ffmpeg(blende_argumente(clips, dauern, roh, ton), zeitlimit_s, "Das Verbinden der Clips")
+        else:
+            liste.write_text("\n".join(_liste_zeile(c) for c in clips) + "\n", encoding="utf-8")
+            _ffmpeg(concat_argumente(liste, roh), zeitlimit_s, "Das Verbinden der Clips")
         _ffmpeg(lautheit_messen_argumente(roh, musik), zeitlimit_s, "Das Messen der Lautheit", protokoll)
         gemessen = _lautheit_lesen(protokoll)
         _ffmpeg(lautheit_argumente(roh, ziel, gemessen, musik), zeitlimit_s, "Das Angleichen der Lautheit")

@@ -12,8 +12,8 @@ GEHEIM = re.compile(r"(key|token|secret|passw|geheim)", re.IGNORECASE)
 
 def dienst(name: str = "rowboat-server") -> dict:
     compose = yaml.safe_load((HEADLESS / "compose.yml").read_text(encoding="utf-8"))
-    assert sorted(compose["services"]) == ["rowboat-auftraege", "rowboat-server", "rowboat-shim", "rowboat-werkzeuge",
-                                        "rowboat-wissen"]
+    assert sorted(compose["services"]) == ["rowboat-auftraege", "rowboat-server", "rowboat-shim", "rowboat-vorbilder",
+                                        "rowboat-werkzeuge", "rowboat-wissen"]
     return compose["services"][name]
 
 
@@ -65,7 +65,8 @@ def _env_dateien(svc: dict) -> list[str]:
 
 
 def test_compose_ohne_geheimnis():
-    for dienstname in ("rowboat-server", "rowboat-shim", "rowboat-wissen", "rowboat-werkzeuge", "rowboat-auftraege"):
+    for dienstname in ("rowboat-server", "rowboat-shim", "rowboat-wissen", "rowboat-werkzeuge", "rowboat-auftraege",
+                       "rowboat-vorbilder"):
         svc = dienst(dienstname)
         for name, wert in umgebung(svc).items():
             assert not GEHEIM.search(name), f"Geheimnis-artiger Name in environment: {name}"
@@ -78,6 +79,7 @@ def test_compose_ohne_geheimnis():
     assert _env_dateien(dienst("rowboat-shim")) == ["./claude-token"]
     assert _env_dateien(dienst("rowboat-werkzeuge")) == ["./werkzeuge.env"]
     assert _env_dateien(dienst("rowboat-auftraege")) == ["./auftraege.env"]
+    assert _env_dateien(dienst("rowboat-vorbilder")) == ["./vorbilder.env"]
 
 
 def test_dockerfile_node22():
@@ -352,11 +354,27 @@ def test_mcp_eintrag_ohne_geheimnis():
     e = json.loads((HEADLESS / "mcp-eintrag.json").read_text(encoding="utf-8"))
     # OHNE Schraegstrich: mcp 1.27 bedient /mcp und leitet /mcp/ per 307 um (rowboat-wissen mit
     # mcp 1.9.4 ist umgekehrt und braucht /mcp/, Teil C 231107b6) - am 26.10. mit TestClient geprueft.
-    # rowboat-auftraege: der Bearer-Kopf ist nur ein Platzhalter; den Wert traegt der Betreiber auf der VM aus der
-    # Datei auftraege-zugang ein (README "Auftraege").
-    assert e == {"vibemind-werkzeuge": {"type": "http", "url": "http://127.0.0.1:8150/mcp"},
+    # rowboat-auftraege und rowboat-vorbilder: der Bearer-Kopf ist nur ein Platzhalter; den Wert traegt der Betreiber
+    # auf der VM aus der genannten Datei ein (README "Auftraege" und "Vorbilder").
+    # vibemind-werkzeuge: ebenso nur ein Platzhalter; den Wert traegt werkzeuge-dienstschluessel.sh aus der Zeile
+    # WERKZEUGE_ZUGANG in werkzeuge.env ein (README "Dienstschlüssel einrichten").
+    assert e == {"vibemind-werkzeuge": {"type": "http", "url": "http://127.0.0.1:8150/mcp",
+                                        "headers": {"Authorization": "Bearer <AUS-UMGEBUNG WERKZEUGE_ZUGANG>"}},
                  "rowboat-auftraege": {"type": "http", "url": "http://127.0.0.1:8156/mcp",
-                                       "headers": {"Authorization": "Bearer <AUS-DATEI auftraege-zugang>"}}}
+                                       "headers": {"Authorization": "Bearer <AUS-DATEI auftraege-zugang>"}},
+                 "rowboat-vorbilder": {"type": "http", "url": "http://127.0.0.1:8161/mcp",
+                                       "headers": {"Authorization": "Bearer <AUS-DATEI vorbilder-zugang>"}}}
+
+
+def test_compose_kennt_den_dienstschluessel_nicht():
+    """Der Dienstschluessel kommt nur ueber env_file (werkzeuge.env); compose.yml bleibt dafuer unveraendert und
+    nennt ihn nicht. Der Healthcheck bleibt auf GET /health, das ohne Schluessel offen ist."""
+    compose = (HEADLESS / "compose.yml").read_text(encoding="utf-8")
+    assert "WERKZEUGE_ZUGANG" not in compose
+    svc = dienst("rowboat-werkzeuge")
+    assert svc["env_file"] == [{"path": "./werkzeuge.env", "required": False}]
+    assert "http://127.0.0.1:8150/health" in " ".join(svc["healthcheck"]["test"])
+    assert "WERKZEUGE_ZUGANG" not in umgebung(svc)
 
 
 def test_dockerignore_haelt_werkzeuge_env_fern():
@@ -364,10 +382,89 @@ def test_dockerignore_haelt_werkzeuge_env_fern():
     assert "werkzeuge.env*" in zeilen and ".werkzeuge.env.neu.*" in zeilen and "werkzeuge/" in zeilen
 
 
-def test_readme_werkzeuge_ohne_anmeldung_nur_lokal():
+def _flach(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _readme_werkzeuge() -> str:
     readme = (HEADLESS / "README.md").read_text(encoding="utf-8")
     assert "## Werkzeuge `rowboat-werkzeuge`" in readme
-    assert "127.0.0.1:8150/mcp" in readme and "ohne Anmeldung" in readme
+    return _flach(readme.split("## Werkzeuge `rowboat-werkzeuge`", 1)[1].split("\n## ", 1)[0])
+
+
+def test_readme_werkzeuge_mit_dienstschluessel_nur_lokal():
+    """Seit dem Dienstschluessel ist der Endpunkt nicht mehr ohne Anmeldung (frueher hielt dieser Test das fest)."""
+    readme = (HEADLESS / "README.md").read_text(encoding="utf-8")
+    teil = _readme_werkzeuge()
+    assert "127.0.0.1:8150/mcp" in teil
+    assert "ohne Anmeldung" not in readme and "keine eigene Anmeldung" not in readme
+    for wort in ("Dienstschlüssel", "`Authorization: Bearer …`", "`GET /health`", "503", "`werkzeuge.env`",
+                 "`config/mcp.json`"):
+        assert wort in teil, wort
+    assert "noch nicht gebaut" not in readme and "Entscheidung des Betreibers steht aus" not in readme
+
+
+def test_readme_dienstschluessel_einrichten_in_der_reihenfolge_ohne_luecke():
+    """Runde 1 (R1): Rowboat liest mcp.json bei jedem Aufruf neu; der Server muss dafuer nicht neu starten. Erst die
+    Dateien, dann das Skript, dann das alte Abbild festhalten und den Dienst neu erzeugen, dann pruefen."""
+    teil = _readme_werkzeuge()
+    assert "### Dienstschlüssel einrichten" in teil
+    abschnitt = teil.split("### Dienstschlüssel einrichten", 1)[1]
+    schritte = ["0. ", "`bauen.ps1` überträgt nur die Dateien", "503",
+                "1. ", "`bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh`", "bei jedem Aufruf neu",
+                "2. ", "`docker tag rowboat-werkzeuge:local rowboat-werkzeuge:vor-dienstschluessel`",
+                "`docker compose up -d --build --no-deps rowboat-werkzeuge`",
+                "3. ", '`"zugang": "gesetzt"`', "401", "Rowboat-Server einmal neu starten",
+                "Rückweg:", "`docker tag rowboat-werkzeuge:vor-dienstschluessel rowboat-werkzeuge:local`",
+                "`docker compose up -d --no-build --force-recreate --no-deps rowboat-werkzeuge`",
+                "`bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh --neu`",
+                "`docker compose up -d --force-recreate --no-deps rowboat-werkzeuge`"]
+    orte = [abschnitt.find(s) for s in schritte]
+    assert -1 not in orte and orte == sorted(orte), dict(zip(schritte, orte))
+    assert "Dazwischen scheitern Aufrufe mit 401, und zwar gleich nach dem Skript." in abschnitt
+    # Runde 2: der Tag gilt nur beim ersten Mal und steht in Schritt 2.
+    satz = ("Bei einem späteren Neubau den Tag nicht noch einmal setzen, sonst zeigt der Rückweg auf das schon neue "
+            "Abbild.")
+    assert orte[schritte.index("2. ")] < abschnitt.find(satz) < orte[schritte.index("3. ")]
+    assert ("Zwei Läufe des Skripts gleichzeitig und Änderungen an den MCP-Servern über Rowboats Oberfläche während "
+            "eines Laufs vermeiden (das Skript sperrt die Dateien nicht).") in abschnitt
+    assert "Rechner der Zentrale" in abschnitt
+
+
+def test_readme_kein_neustart_damit_mcp_json_gelesen_wird():
+    readme = _flach((HEADLESS / "README.md").read_text(encoding="utf-8"))
+    skript = (HEADLESS / "werkzeuge-dienstschluessel.sh").read_text(encoding="utf-8")
+    bauen = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
+    for name, text in (("README.md", readme), ("Skript", skript), ("bauen.ps1", bauen)):
+        assert "damit er `mcp.json` liest" not in text and "damit er mcp.json liest" not in text, name
+    # Der erste Codeblock mit dem Bau-Befehl verweist auf die Reihenfolge.
+    teil = _readme_werkzeuge()
+    hinweis = teil.find("Beim ersten Ausrollen mit Dienstschlüssel gilt die Reihenfolge aus „Dienstschlüssel "
+                        "einrichten“")
+    assert -1 < hinweis < teil.find("docker compose up -d --build rowboat-werkzeuge # nur mit Betreiber-OK")
+
+
+def test_bauen_hinweis_dienstschluessel_vor_dem_start():
+    """bauen.ps1 baut den Dienst nicht selbst; die Start-Hinweise sagen, dass rowboat-werkzeuge erst nach dem
+    Einrichte-Skript neu gebaut wird (sonst lehnt der neue Dienst ohne Schluessel alles mit 503 ab)."""
+    skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
+    zeilen = [z for z in skript.splitlines() if z.lstrip().startswith("Write-Host") and "bertragen nach" in z]
+    werkzeuge = [z for z in zeilen if "Werkzeuge uebertragen" in z]
+    ende = [z for z in zeilen if "Uebertragen nach" in z]
+    assert len(werkzeuge) == 1 and len(ende) == 1
+    for zeile in (werkzeuge[0], ende[0]):
+        assert "werkzeuge-dienstschluessel.sh" in zeile and "Dienstschluessel einrichten" in zeile, zeile
+        assert zeile.index("werkzeuge-dienstschluessel.sh") < zeile.index("Start:"), zeile
+    # Runde 2: der Befehl am Ende baut alle Dienste, also auch rowboat-werkzeuge.
+    hinweis = ("Beim ersten Ausrollen mit Dienstschluessel zuerst werkzeuge-dienstschluessel.sh laufen lassen, dann "
+               "erst bauen (README 'Dienstschluessel einrichten'); der Befehl baut auch rowboat-werkzeuge.")
+    assert hinweis in ende[0] and ende[0].index(hinweis) < ende[0].index("Start:"), ende[0]
+
+
+def test_readme_nennt_die_grenze_des_schluessels():
+    teil = _readme_werkzeuge()
+    assert "Der Schlüssel schützt nur gegen Aufrufer, die ihn nicht kennen." in teil
+    assert "`docs/superpowers/specs/2026-12-22-werkzeug-dienst-umweg-befund.md`" in teil
 
 
 def test_bauen_mkdir_mit_leerzeichen():
@@ -379,7 +476,7 @@ def test_werkzeuge_dockerfile_pinnt_mcp():
     text = (WERKZEUGE / "Dockerfile").read_text(encoding="utf-8")
     assert text.splitlines()[0] == "FROM python:3.12-slim"
     assert "pip install --no-cache-dir mcp==1.27.0" in text
-    for datei in ("server.py", "github_lesen.py", "gitea_lesen.py", "pc_suche_relay.py"):
+    for datei in ("server.py", "github_lesen.py", "gitea_lesen.py", "pc_suche_relay.py", "pc_browser_relay.py"):
         assert datei in text
     assert "USER 1000:1000" in text
     assert 'CMD ["python3", "/opt/werkzeuge/server.py"]' in text
@@ -390,9 +487,15 @@ def test_bauen_kopiert_werkzeuge_kontext():
     skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
     assert "[switch]$NurWerkzeuge" in skript
     for datei in ("github_lesen.py", "gitea_lesen.py", "pc_suche_relay.py", "server.py", "werkzeuge-zugang-eintragen.sh",
-                  "mcp-eintrag.json"):
+                  "mcp-eintrag.json", "pc_browser_relay.py", "werkzeuge-dienstschluessel.sh"):
         assert datei in skript
     assert "$basis/werkzeuge" in skript
+    # Das Einrichte-Skript des Dienstschluessels geht denselben Weg wie werkzeuge-zugang-eintragen.sh.
+    oben = re.search(r"\$werkzeugeOben = @\(([^)]*)\)", skript)
+    assert oben is not None
+    assert {"'werkzeuge-zugang-eintragen.sh'", "'werkzeuge-dienstschluessel.sh'", "'mcp-eintrag.json'"} <= \
+        {t.strip() for t in oben.group(1).split(",")}
+    assert (HEADLESS / "werkzeuge-dienstschluessel.sh").is_file()
     # werkzeuge.env wird hier nie angelegt oder kopiert (kommt nur per rowboat-zugang ueber ssh-stdin)
     code = re.sub(r"<#.*?#>", "", skript, flags=re.DOTALL)
     code = "\n".join(z for z in code.splitlines() if not z.lstrip().startswith("#"))
@@ -443,11 +546,11 @@ def test_auftraege_nur_im_eigenen_profil():
     # I1: ein "docker compose up -d" fuer den ganzen Stapel darf nicht an fehlenden Schluesseldateien scheitern.
     compose = yaml.safe_load((HEADLESS / "compose.yml").read_text(encoding="utf-8"))
     for name, svc in compose["services"].items():
+        assert "rowboat-auftraege" not in (svc.get("depends_on") or []), name
         if name == "rowboat-auftraege":
             assert svc["profiles"] == ["auftraege"]
-        else:
+        elif name != "rowboat-vorbilder":                    # hat sein eigenes Profil, siehe unten
             assert "profiles" not in svc, name
-            assert "rowboat-auftraege" not in (svc.get("depends_on") or []), name
 
 
 def test_auftraege_container_gehaertet():
@@ -570,3 +673,170 @@ def test_auftraege_readme_nennt_reihenfolge_und_einheitliche_dateinamen():
     assert "auftraege-zugang" in eintrag
     assert "auftraege-sales-schluessel" not in compose + eintrag
     assert "auftraege-sales-schluessel" not in abschnitt.replace("(`auftraege-sales-schluessel`)", "")
+
+
+# --- Vorbilder-Suche: Container rowboat-vorbilder --------------------------------------------------------
+
+VORBILDER = HEADLESS / "vorbilder"
+VORBILDER_MODULE = ["server.py", "vorbilder_ablage.py", "vorbilder_seite.py", "vorbilder_themen.py",
+                    "vorbilder_youtube.py"]
+VORBILDER_NUR_AM_ZIEL = ("vorbilder-zugang", "youtube-schluessel", "vorbilder.env")
+
+
+def _einhaengung(quelle: str, ziel: str, nur_lesend: bool) -> dict:
+    return {"type": "bind", "source": quelle, "target": ziel, **({"read_only": True} if nur_lesend else {}),
+            "bind": {"create_host_path": False}}
+
+
+def _vorbilder_server():
+    import importlib.util
+    import sys
+    sys.path.insert(0, str(VORBILDER))
+    spec = importlib.util.spec_from_file_location("vorbilder_server_deploy", VORBILDER / "server.py")
+    modul = importlib.util.module_from_spec(spec)
+    sys.modules["vorbilder_server_deploy"] = modul          # dataclass loest Annotationen ueber sys.modules auf
+    spec.loader.exec_module(modul)
+    return modul
+
+
+def test_vorbilder_dienst_vertrag():
+    svc = dienst("rowboat-vorbilder")
+    assert svc["build"] == "./vorbilder"
+    assert svc["image"] == "rowboat-vorbilder:local"
+    assert svc["network_mode"] == "host"             # der Dienst bindet nur 127.0.0.1 (server.HOST)
+    assert "ports" not in svc
+    assert svc["restart"] == "unless-stopped"
+    assert svc["mem_limit"] == "256m"
+    assert svc["cpus"] == "0.5"
+    assert svc["env_file"] == [{"path": "./vorbilder.env", "required": False}]
+    probe = " ".join(svc["healthcheck"]["test"])
+    assert "http://127.0.0.1:8161/health" in probe and "python3" in probe
+
+
+def test_vorbilder_nur_im_eigenen_profil():
+    compose = yaml.safe_load((HEADLESS / "compose.yml").read_text(encoding="utf-8"))
+    assert compose["services"]["rowboat-vorbilder"]["profiles"] == ["vorbilder"]
+    assert "depends_on" not in compose["services"]["rowboat-vorbilder"]
+    for name, svc in compose["services"].items():
+        assert "rowboat-vorbilder" not in (svc.get("depends_on") or []), name
+
+
+def test_vorbilder_container_gehaertet():
+    svc = dienst("rowboat-vorbilder")
+    assert svc["user"] == "1000:1000"
+    assert svc["read_only"] is True
+    assert svc["cap_drop"] == ["ALL"]
+    assert "cap_add" not in svc and "privileged" not in svc
+    assert svc["security_opt"] == ["no-new-privileges:true"]
+    assert svc["pids_limit"] == 64
+
+
+def test_vorbilder_einhaengungen():
+    # Vom Wissensordner sieht der Dienst nur die Firmenprofile (lesend) und seinen eigenen Ordner.
+    wissen = "/home/debian/rowboat-data/knowledge"
+    assert dienst("rowboat-vorbilder")["volumes"] == [
+        _einhaengung(f"{wissen}/companys", "/firmen", nur_lesend=True),
+        _einhaengung(f"{wissen}/Vorbilder", "/seiten", nur_lesend=False),
+        _einhaengung("./vorbilder-daten", "/ablage", nur_lesend=False),
+        _einhaengung("./vorbilder-zugang", "/schluessel/vorbilder-zugang", nur_lesend=True),
+        _einhaengung("./youtube-schluessel", "/schluessel/youtube-schluessel", nur_lesend=True),
+    ]
+
+
+def test_vorbilder_umgebung_passt_zum_dienst(tmp_path):
+    """Die Umgebung aus compose.yml, mit den Einhaengungen auf Wegwerf-Ordner umgelegt, versteht der Dienst so."""
+    svc, server = dienst("rowboat-vorbilder"), _vorbilder_server()
+    env = umgebung(svc)
+    ziele = {v["target"]: tmp_path / v["target"].strip("/") for v in svc["volumes"]}
+    for ziel, ort in ziele.items():
+        if ziel.startswith("/schluessel/"):
+            ort.parent.mkdir(exist_ok=True)
+            ort.write_text(f"wert-{ort.name}\n", encoding="utf-8")
+        else:
+            ort.mkdir()
+    e = server.einstellungen_aus({n: str(ziele.get(w, w)) for n, w in env.items()}
+                                 | {"VORBILDER_MARKEN": "radhaus=Radhaus"})
+    assert (e.firmen, e.seiten, e.ablage) == (ziele["/firmen"], ziele["/seiten"], ziele["/ablage"])
+    assert (e.zugang, e.youtube_schluessel) == ("wert-vorbilder-zugang", "wert-youtube-schluessel")
+    assert env["VORBILDER_PORT"] == "8161" and e.port == server.PORT_VORGABE == 8161
+    assert server.HOST == "127.0.0.1"
+    # Die Marken stehen nur am Mini-PC: Dieses Repository ist oeffentlich.
+    assert "VORBILDER_MARKEN" not in env
+
+
+def test_vorbilder_dockerfile():
+    text = (VORBILDER / "Dockerfile").read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "FROM python:3.12-slim"
+    # tzdata: Dem schlanken Image fehlen Zeitzonendaten, ZoneInfo("Europe/Berlin") scheiterte schon beim Import.
+    assert re.search(r"^RUN pip install --no-cache-dir mcp==1\.27\.0 tzdata==\d{4}\.\d+$", text, re.M)
+    kopiert = re.findall(r"^COPY (.+) /opt/vorbilder/$", text, re.M)
+    assert [k.split() for k in kopiert] == [VORBILDER_MODULE]
+    assert sorted(p.name for p in VORBILDER.glob("*.py")) == VORBILDER_MODULE
+    assert "USER 1000:1000" in text
+    assert 'CMD ["python3", "/opt/vorbilder/server.py"]' in text
+    befehle = "\n".join(z for z in text.splitlines() if not z.lstrip().startswith("#"))
+    assert not re.search(r"(?i)torch|onnx|transformers|llama|ollama|vllm|anthropic|openai", befehle)
+    assert not re.search(r"(?i)zugang|schluessel|\.env|token\s*=", befehle)
+
+
+def test_dockerignore_haelt_vorbilder_schluessel_fern():
+    zeilen = (HEADLESS / ".dockerignore").read_text(encoding="utf-8").split()
+    for muster in ("vorbilder/", "vorbilder.env", "vorbilder-zugang", "youtube-schluessel", "vorbilder-daten/"):
+        assert muster in zeilen, muster
+
+
+def test_bauen_kopiert_vorbilder_kontext_und_skill():
+    skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
+    assert "[switch]$NurVorbilder" in skript
+    liste = re.search(r"^\$vorbilderDateien = @\((.+)\)$", skript, re.M).group(1)
+    assert [d.strip(" '") for d in liste.split(",")] == ["Dockerfile", *VORBILDER_MODULE]
+    assert skript.index("if ($NurVorbilder)") < skript.index("Invoke-Schritt $Quelle @('npm', 'run', 'deps')")
+    code = re.sub(r"<#.*?#>", "", skript, flags=re.DOTALL)
+    zeilen = [z.strip() for z in code.splitlines() if not z.lstrip().startswith("#")]
+    # Beide Wege (nur Vorbilder, ganzer Server) uebertragen dieselben Dateien und den Skill.
+    kontext = "Invoke-Schritt $vorbilderOrdner (@('scp', '-q') + $vorbilderDateien + @(\"${vmHost}:$basis/vorbilder/\"))"
+    skill = "Invoke-Schritt $vorbilderSkillOrdner @('scp', '-q', 'SKILL.md', \"${vmHost}:$vorbilderSkillZiel/\")"
+    assert zeilen.count(kontext) == 2 and zeilen.count(skill) == 2
+    assert "$vorbilderSkillOrdner = Join-Path $PSScriptRoot 'skills/vorbilder'" in zeilen
+    assert "$vorbilderSkillZiel = '~/rowboat-data/skills/vorbilder'" in zeilen
+    anlegen = [z for z in zeilen if "'ssh'" in z and "$basis/vorbilder" in z]
+    assert len(anlegen) == 2
+    for zeile in anlegen:
+        assert "mkdir -p -m 0700 $basis/vorbilder-daten" in zeile and "$vorbilderSkillZiel" in zeile
+    # Schluessel, Einstellungen und die Aufgabe legt nur der Betreiber am Mini-PC an.
+    for name in (*VORBILDER_NUR_AM_ZIEL, "aufgabe.yaml"):
+        assert not any(name in z for z in zeilen), name
+    for zeile in skript.splitlines():
+        if "up -d" in zeile and "rowboat-vorbilder" in zeile:
+            assert "--profile vorbilder" in zeile, zeile
+
+
+def test_readme_vorbilder():
+    readme = (HEADLESS / "README.md").read_text(encoding="utf-8")
+    teil = readme.split("## Vorbilder `rowboat-vorbilder` (127.0.0.1:8161)", 1)[1]
+    teil = re.split(r"\n## (?!Themen\n)", teil)[0]           # "## Themen" steht dort als Beispiel im Codeblock
+    for wort in ("127.0.0.1:8161/mcp", "knowledge/Vorbilder", "vorbilder-daten", "vorbilder-zugang",
+                 "youtube-schluessel", "vorbilder.env", "VORBILDER_MARKEN", "--profile vorbilder", ".gitignore",
+                 "`Vorbilder/`", "außerhalb", "umask 077", "/health", "401", "ss -ltn | grep ':8161 '", "O_EXCL",
+                 "bg-tasks/vorbilder-suche/task.yaml", "active: false", "Rückweg", "zustand.json.beschaedigt-",
+                 "readOnlyMcpTools", *(f"`{w}`" for w in ("vorbilder_suchen", "vorbilder_eintragen", "vorbilder_liste",
+                                                          "vorbild_waehlen", "vorbild_abwaehlen"))):
+        assert wort in teil, wort
+    # Der Ordner darf erst entstehen, wenn die Versionierung ihn auslaesst; eingeschaltet wird zuletzt.
+    assert teil.index("`Vorbilder/`") < teil.index("mkdir -p") < teil.index("up -d") < teil.index("task.yaml")
+    # Erst sichern und vergleichen, dann ueberschreiben: compose.yml und mcp-eintrag.json gehoeren allen Diensten.
+    for wort in ("origin/master...HEAD", "cp -p compose.yml mcp-eintrag.json", "diff --strip-trailing-cr"):
+        assert teil.index(wort) < teil.index("bauen.ps1 -NurVorbilder"), wort
+    assert teil.index("Fehlt die Datei oder kommt nicht 2 heraus: anhalten") < teil.index(">> .gitignore")
+    assert teil.index("```markdown\n## Themen\n") < teil.index("task.yaml") < teil.index("Erster Lauf von Hand")
+    assert 'mkdir -p "$b" && mkdir "$b/vorbilder-suche"' in teil
+    for wort in ("### Marke entfernen oder umbenennen", "### Aufgabe abgeschaltet", "nach 60 Sekunden", "`$`",
+                 "Spätestens 30 Tage nach dem Schaden", "Mehr als sechs Marken", "sucht nicht neu", "Basis-Ablage",
+                 "Suchindex"):
+        assert wort in teil, wort
+    for zeile in teil.splitlines():
+        if re.search(r"docker compose.*\b(up|stop|rm)\b", zeile) and "rowboat-vorbilder" in zeile:
+            assert "--profile vorbilder" in zeile, zeile
+        if "vorbilder-zugang" in zeile or "youtube-schluessel" in zeile:
+            assert not re.search(r"\bcat\b(?! >)", zeile), zeile
+            assert not re.search(r"\b(echo|printf)\b", zeile) or ">" in zeile, zeile

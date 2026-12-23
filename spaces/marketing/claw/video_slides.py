@@ -23,6 +23,7 @@ nur ueber `format_von`. Hochkant gilt immer Layout 0, nur die HOCH_VORLAGEN, und
 from __future__ import annotations
 
 import html
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -75,6 +76,14 @@ _THEMA_TRENNER = ":;,.-–—·/ \t\r\n"
 FORMATE = ("quer", "hoch")
 MASSE = {"quer": (1920, 1080), "hoch": (1080, 1920)}
 HOCH_VORLAGEN = ("titel", "zahl", "zitat", "stichpunkte", "bildszene", "avatar", "clipszene")
+# Stichpunkte hochkant neben der grossen Figur (Nachbesserung 22.12.2026): dort ist der Platz am engsten
+# (_HOEHE["hoch_gross"]); mit bis zu fuenf Punkten zu 80 Zeichen sanken die Punkte auf rund 31 px. Hochkant mit
+# grosser Figur verlangt bild_pruefen darum hoechstens HOCH_GROSS_PUNKTE_MAX Punkte zu je HOCH_GROSS_PUNKT_MAX
+# Zeichen (die Ueberschrift bleibt bei ZEILE_MAX). So bleibt die Dichte bei jedem erlaubten Text ab 0,72; als
+# Rueckhalt lehnt die Pruefung einen Text ab, der dort nur unter HOCH_GROSS_DICHTE_MIN passt (Punkte 64 px * --k,
+# also nie unter 44 px). Quer und hochkant ohne grosse Figur gelten die Grenzen wie bisher.
+HOCH_GROSS_PUNKTE_MAX, HOCH_GROSS_PUNKT_MAX = 3, 30
+HOCH_GROSS_DICHTE_MIN = 0.70
 # Schritte, die das ganze Bild fuellen (22.12.2026): sie tragen die Klasse vollschritt und liegen mit deckendem Grund
 # ueber Kopfzeile, Schild, Stufenanzeige und Figur des Rahmens (vollbild.css); ohne Deko des Layouts, das Logo der Marke
 # steht als ecklogo im Schritt. Das Schlagwort (Bildszene, Avatar-Szene, Clip-Szene) hat hoechstens SCHLAGWORT_MAX
@@ -84,6 +93,22 @@ SCHLAGWORT_MAX = 28
 # Clip-Szene: `ab_s` (Sekunde des Clips, ab der er laeuft) liegt in 0 bis AB_S_MAX; der Clip liegt als schlichter
 # Dateiname (_CLIP_NAME, von video_rendern gesetzt) neben der HTML-Datei.
 AB_S_MAX = 600
+# Takt im Hochformat (22.12.2026; Muster: abgenommenes Probe-Reel vom 22.12.2026, 14 Einstellungen in 8 Saetzen):
+# bis zu SCHRITTE_MAX_HOCH Schritte, ein Schritt darf mit `ab_wort` mitten im Satz beginnen. zeitplan(takt=True)
+# schneidet SCHNITT_VOR_WORT_S vor dem Wortanfang, blendet am Satzanfang BLENDE_SATZ_BILDER (endet am Schnitt) und im
+# Satz BLENDE_INNEN_BILDER (mittig um den Schnitt) und rechnet in ganzen Bildern zu TAKT_FPS. BEWEGUNGEN sind die
+# Fahrten der Bildszene (Massstab am Anfang und am Ende), Feld `bewegung`.
+SCHRITTE_MAX_HOCH = 16
+SCHNITT_VOR_WORT_S = 0.06
+BLENDE_SATZ_BILDER = 10
+BLENDE_INNEN_BILDER = 7
+TAKT_FPS = 30
+BEWEGUNGEN = {"rein": (1.00, 1.14), "raus": (1.17, 1.04), "nah": (1.24, 1.32)}
+# z-index im Takt: der Vollbild-Schritt mit Index i liegt bei TAKT_Z_SCHRITT + i, also wie ohne Takt (vollbild.css, 7)
+# ueber Rahmen (6) und Logo (5), und ein einblendendes Vollbild ueber dem davor. Folien bleiben wie ohne Takt ohne
+# z-index (unter Rahmen und Logo); vor einer Folie blendet das Vollbild darum aus. Darueber liegt der
+# Fortschrittsbalken (TAKT_Z_SCHRITT + Zahl der Schritte), ganz oben die Ebene der Untertitel.
+TAKT_Z_SCHRITT = 7
 
 _ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "vorlagen"
 FIGUREN_ORDNER = Path(__file__).resolve().parent.parent / "video_werkbank" / "figuren"
@@ -136,6 +161,13 @@ class Schritt:
     start_s: float
     dauer_s: float
     einblendungen: list[float] = field(default_factory=list)   # Szenenzeit, an der weiterer Inhalt erscheint
+    # nur im Takt gesetzt (zeitplan(takt=True)); sonst bleiben die Vorgaben, damit Vergleiche gleich bleiben
+    ab_satz: int = 0
+    ab_wort: int = 0
+    schnitt_s: float | None = None                 # Zeit, ab der der Schritt gilt
+    blende_s: float = 0.0                          # Einblenden ab start_s
+    fahrt: tuple[float, float] | None = None       # Massstab am Anfang und am Ende des Schritts (nur Bildszene)
+    spur: int = 0                                  # 0 oder 1; ueberlappende Schritte liegen nie auf derselben Spur
 
 
 def format_von(szene: object) -> str:
@@ -162,7 +194,7 @@ def _punkte_fehler(vorlage: str, name: str, punkte, kleinste: int, groesste: int
         _text_fehler(vorlage, name, p, PUNKT_MAX, fehler)
 
 
-def _felder_fehler(vorlage: str, f: dict) -> list[str]:
+def _felder_fehler(vorlage: str, f: dict, hoch: bool = False) -> list[str]:
     fehler: list[str] = []
     if vorlage == "titel":
         _text_fehler(vorlage, "zeile", f.get("zeile"), ZEILE_MAX, fehler)
@@ -216,9 +248,13 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
             _text_fehler(vorlage, "ueberschrift", f.get("ueberschrift"), ZEILE_MAX, fehler)
     elif vorlage == "bildszene":
         _text_fehler(vorlage, "datei", f.get("datei"), BILD_DATEI_MAX, fehler)
-        _text_fehler(vorlage, "schlagwort", f.get("schlagwort"), SCHLAGWORT_MAX, fehler)
+        if not hoch or f.get("schlagwort") not in (None, ""):   # hochkant freiwillig (Einblendung oben, sonst keine)
+            _text_fehler(vorlage, "schlagwort", f.get("schlagwort"), SCHLAGWORT_MAX, fehler)
         if f.get("unterzeile") not in (None, ""):           # freiwillig; steht sie da, ist sie eine kurze Zeile
             _text_fehler(vorlage, "unterzeile", f.get("unterzeile"), ZEILE_MAX, fehler)
+        bewegung = f.get("bewegung")
+        if "bewegung" in f and not (isinstance(bewegung, str) and bewegung in BEWEGUNGEN):
+            fehler.append(f"{vorlage}: bewegung ist eine von {', '.join(BEWEGUNGEN)}")
     elif vorlage in ("avatar", "clipszene"):
         if vorlage == "clipszene":
             _text_fehler(vorlage, "datei", f.get("datei"), BILD_DATEI_MAX, fehler)
@@ -252,51 +288,102 @@ def _felder_fehler(vorlage: str, f: dict) -> list[str]:
 
 
 def _felder(schritt: dict) -> dict:
-    """Felder eines Schritts: flach neben `vorlage`/`ab_satz`; ein Unterobjekt `felder` gilt ebenfalls."""
+    """Felder eines Schritts: flach neben `vorlage`/`ab_satz`/`ab_wort`; ein Unterobjekt `felder` gilt ebenfalls."""
     nested = schritt.get("felder")
-    basis = {k: v for k, v in schritt.items() if k not in ("vorlage", "ab_satz", "felder")}
+    basis = {k: v for k, v in schritt.items() if k not in ("vorlage", "ab_satz", "ab_wort", "felder")}
     return {**basis, **nested} if isinstance(nested, dict) else basis
 
 
-def bild_pruefen(bild: dict, saetze: int, format: str = "quer") -> list[str]:
+def bild_pruefen(bild: dict, saetze: int, format: str = "quer", figur_gross: bool = False,
+                 worte: list[int] | None = None) -> list[str]:
     """Fehlersaetze zum Bildplan; leer = gut. Hochkant (format="hoch") ist jede Vorlage ausserhalb HOCH_VORLAGEN
     ein Fehler, ebenso die freiwilligen Felder `mehr` und `bilder` (Karte und aufploppende Bilder haben dort keinen
-    Platz und laegen ueber dem Inhalt)."""
+    Platz und laegen ueber dem Inhalt). Hochkant mit `figur_gross` (die Szene zeigt die grosse Figur) gelten fuer
+    Stichpunkte die engeren Grenzen aus _gross_hoch_fehler; quer zaehlt `figur_gross` nicht.
+
+    Takt (nur hochkant): bis SCHRITTE_MAX_HOCH Schritte; `ab_wort` (freiwillig, Wortnummer ab 0, mit `worte` = Zahl der
+    Woerter je Satz kleiner als die seines Satzes) laesst einen Schritt mitten im Satz beginnen, die Paare (`ab_satz`,
+    `ab_wort`) steigen streng; `bewegung` nur auf der Bildszene. Quer sind `ab_wort` und `bewegung` ein Fehler."""
+    hoch = format == "hoch"
+    groesste = SCHRITTE_MAX_HOCH if hoch else SCHRITTE_MAX
     schritte = bild.get("schritte") if isinstance(bild, dict) else None
-    if not isinstance(schritte, list) or not SCHRITTE_MIN <= len(schritte) <= SCHRITTE_MAX:
-        return [f"Ein Bild braucht {SCHRITTE_MIN} bis {SCHRITTE_MAX} Schritte."]
+    if not isinstance(schritte, list) or not SCHRITTE_MIN <= len(schritte) <= groesste:
+        return [f"Ein Bild braucht {SCHRITTE_MIN} bis {groesste} Schritte."]
     fehler: list[str] = []
-    letzter = -1
+    letzter = (-1, 0)
     for i, s in enumerate(schritte):
         if not isinstance(s, dict) or s.get("vorlage") not in VORLAGEN:
             fehler.append(f"Schritt {i + 1}: unbekannte Vorlage")
             continue
+        wort = 0
+        if not hoch:
+            fehler += [f"Schritt {i + 1}: {feld} gibt es nur im Hochformat"
+                       for feld, da in (("ab_wort", "ab_wort" in s), ("bewegung", "bewegung" in _felder(s))) if da]
+        elif "ab_wort" in s:
+            w = s["ab_wort"]
+            if isinstance(w, bool) or not isinstance(w, int) or w < 0:
+                fehler.append(f"Schritt {i + 1}: ab_wort ist eine Wortnummer ab 0")
+            else:
+                wort = w
         ab = s.get("ab_satz")
         if isinstance(ab, bool) or not isinstance(ab, int):
             fehler.append(f"Schritt {i + 1}: ab_satz fehlt")
         else:
             if i == 0 and ab != 0:
                 fehler.append("Schritt 1 muss bei Satz 0 beginnen")
-            if ab <= letzter:
-                fehler.append(f"Schritt {i + 1}: ab_satz steigt nicht")
+            if i == 0 and wort != 0:                     # der erste Schritt steht ab 0, also ab dem ersten Wort
+                fehler.append("Schritt 1 muss bei Wort 0 beginnen")
+            if (ab, wort) <= letzter:
+                fehler.append(f"Schritt {i + 1}: " + ("ab_satz und ab_wort steigen nicht" if "ab_wort" in s
+                                                      else "ab_satz steigt nicht"))
             if ab >= saetze:
                 fehler.append(f"Schritt {i + 1}: ab_satz {ab} liegt hinter dem letzten Satz")
-            letzter = max(letzter, ab)
-        if format == "hoch" and s["vorlage"] not in HOCH_VORLAGEN:
+            elif worte is not None and 0 <= ab < len(worte) and wort >= worte[ab] and "ab_wort" in s:
+                fehler.append(f"Schritt {i + 1}: ab_wort {wort} liegt hinter dem letzten Wort von Satz {ab}")
+            letzter = max(letzter, (ab, wort))
+        if hoch and s["vorlage"] not in HOCH_VORLAGEN:
             fehler.append(f"Schritt {i + 1}, {s['vorlage']}: gibt es im Hochformat nicht")
-        if format == "hoch":
+        if hoch:
             fehler += [f"Schritt {i + 1}, {s['vorlage']}: {feld} gibt es im Hochformat nicht"
                        for feld in ("mehr", "bilder") if feld in _felder(s)]
-        fehler += [f"Schritt {i + 1}, {m}" for m in _felder_fehler(s["vorlage"], _felder(s))]
+            if "bewegung" in _felder(s) and s["vorlage"] != "bildszene":
+                fehler.append(f"Schritt {i + 1}, {s['vorlage']}: bewegung gibt es nur auf der Bildszene")
+        eigene = _felder_fehler(s["vorlage"], _felder(s), hoch)
+        if format == "hoch" and figur_gross and s["vorlage"] == "stichpunkte":
+            eigene += _gross_hoch_fehler(_felder(s), not eigene)
+        fehler += [f"Schritt {i + 1}, {m}" for m in eigene]
+    return fehler
+
+
+def _gross_hoch_fehler(f: dict, sonst_gut: bool) -> list[str]:
+    """Stichpunkte hochkant neben der grossen Figur: hoechstens HOCH_GROSS_PUNKTE_MAX Punkte zu je
+    HOCH_GROSS_PUNKT_MAX Zeichen; passt der Text danach (und ohne andere Fehler) nur mit einer Dichte unter
+    HOCH_GROSS_DICHTE_MIN, ist auch das ein Fehler. Die Saetze sagen dem Textmodell, was es kuerzen soll."""
+    punkte = f.get("punkte") if isinstance(f.get("punkte"), list) else []
+    grund = "neben der grossen Figur passt hochkant weniger Text"
+    fehler = []
+    if len(punkte) > HOCH_GROSS_PUNKTE_MAX:
+        fehler.append(f"stichpunkte: {grund}, hoechstens {HOCH_GROSS_PUNKTE_MAX} Punkte "
+                      f"(statt {len(punkte)}); fasse Punkte zusammen oder lass welche weg")
+    zu_lang = [p for p in punkte if isinstance(p, str) and len(p) > HOCH_GROSS_PUNKT_MAX]
+    if zu_lang:
+        fehler.append(f"stichpunkte: {grund}, jeder Punkt hat hoechstens {HOCH_GROSS_PUNKT_MAX} Zeichen "
+                      f"({len(max(zu_lang, key=len))} statt hoechstens {HOCH_GROSS_PUNKT_MAX} Zeichen); kuerze "
+                      f"{'die Punkte' if len(zu_lang) > 1 else 'den Punkt'}")
+    if not fehler and sonst_gut and _dichte("stichpunkte", f, 0, "hoch_gross") < HOCH_GROSS_DICHTE_MIN:
+        fehler.append(f"stichpunkte: {grund}, der Text wird hier zu klein; kuerze die Ueberschrift und die Punkte")
     return fehler
 
 
 # --- Zeitplan -------------------------------------------------------------------------------
 
-def zeitplan(bild: dict, saetze: list[Satz], dauer_s: float) -> list[Schritt]:
+def zeitplan(bild: dict, saetze: list[Satz], dauer_s: float, takt: bool = False) -> list[Schritt]:
     """Schritte auf die Satzgrenzen legen. Der Start ist die Startzeit des Satzes `ab_satz`; der Schritt steht
     bis zum Start des naechsten (der letzte bis `dauer_s`). Die Einblendungen sind die Startzeiten der weiteren
-    Saetze innerhalb des Schritts (nur bei Vorlagen, deren Inhalt nach und nach erscheint)."""
+    Saetze innerhalb des Schritts (nur bei Vorlagen, deren Inhalt nach und nach erscheint). Mit `takt` schneidet
+    _zeitplan_takt am Wortanfang und blendet weich (Hochformat); ohne bleibt alles wie bisher."""
+    if takt:
+        return _zeitplan_takt(bild, saetze, dauer_s)
     roh = bild["schritte"]
     ab = [int(s["ab_satz"]) for s in roh]
     plan: list[Schritt] = []
@@ -307,6 +394,100 @@ def zeitplan(bild: dict, saetze: list[Satz], dauer_s: float) -> list[Schritt]:
         weitere = [round(saetze[k].start_s, 3) for k in range(ab[i] + 1, ende_satz)]
         plan.append(Schritt(s["vorlage"], _felder(s), start, round(ende - start, 3),
                             weitere if s["vorlage"] in EINBLENDEN else []))
+    return plan
+
+
+def _in_bildern(sekunden: float) -> int:
+    """Zeit in ganzen Bildern zu TAKT_FPS, kaufmaennisch gerundet (der kleine Zuschlag faengt 4,4999... ab)."""
+    return math.floor(sekunden * TAKT_FPS + 0.5 + 1e-9)
+
+
+def _schnitt_bild(satz: Satz, wort: int) -> int:
+    """Bild des Schnitts: SCHNITT_VOR_WORT_S vor dem Anfang des Wortes `wort` (jenseits der Liste das letzte Wort).
+    Ohne Wort-Zeiten (Takt verlangt, aber nicht geliefert) gilt der Satzanfang, statt abzubrechen."""
+    worte = getattr(satz, "worte", None) or []
+    if not worte:
+        return max(0, _in_bildern(satz.start_s))
+    return max(0, _in_bildern(worte[min(wort, len(worte) - 1)].start_s - SCHNITT_VOR_WORT_S))
+
+
+def _gleiches_bild(a: dict, b: dict) -> bool:
+    return a["vorlage"] == b["vorlage"] == "bildszene" and _felder(a).get("datei") == _felder(b).get("datei")
+
+
+def _blendet(vorher: dict, schritt: dict) -> bool:
+    """Folie auf Folie wechselt hart (der Inhalt hat seine eigene Einblend-Bewegung), gleiches Bild ebenso."""
+    if vorher["vorlage"] not in VOLLBILD_VORLAGEN and schritt["vorlage"] not in VOLLBILD_VORLAGEN:
+        return False
+    return not _gleiches_bild(vorher, schritt)
+
+
+def _massstab(t: int, a: int, z: int, von: float, nach: float) -> float:
+    """Massstab der Fahrt zum Bild `t` einer Gruppe von Bild `a` bis `z`, linear; so tragen Anfang und Ende genau
+    die Werte der Bewegung."""
+    f = (t - a) / (z - a) if z > a else 1.0
+    return von * (1 - f) + nach * f
+
+
+def _zeitplan_takt(bild: dict, saetze: list[Satz], dauer_s: float) -> list[Schritt]:
+    """Zeitplan im Takt, alles in ganzen Bildern gerechnet und erst am Ende in Sekunden geteilt.
+
+    Schnitt am Wortanfang (Schritt 1 bei 0); Blende am Satzanfang BLENDE_SATZ_BILDER bis zum Schnitt, im Satz
+    BLENDE_INNEN_BILDER mit der aufgerundeten Haelfte davor. Die Blende ist hoechstens halb so lang wie der Abstand zum
+    Schnitt davor und zum naechsten (oder bis `dauer_s`), so ueberlappen Schritte derselben Spur nie. Ein Schritt steht,
+    bis die Blende des naechsten fertig ist; die Spur wechselt 0, 1, 0, 1. Aufeinanderfolgende Bildszenen mit derselben
+    `datei` bilden eine Gruppe mit einer Fahrt (Feld `bewegung` des ersten Schritts, sonst `rein`/`raus` im Wechsel der
+    Gruppen), aus der jeder Schritt linear nach Zeit seinen Abschnitt bekommt. Jeder Schritt hat mindestens ein Bild:
+    ein Schnitt, der hinter das Ende fiele, rueckt nach vorn; hat die Szene weniger Bilder als Schritte, ValueError."""
+    roh = bild["schritte"]
+    n = len(roh)
+    ab = [int(s["ab_satz"]) for s in roh]
+    wo = [int(s.get("ab_wort", 0)) for s in roh]
+    ende = _in_bildern(dauer_s)
+    if ende < n:
+        raise ValueError(f"{n} Schritte brauchen im Takt je mindestens ein Bild, die Szene dauert aber nur "
+                         f"{dauer_s} s ({ende} Bilder)")
+    schnitt = [0]
+    for i in range(1, n):   # nie zwei Schnitte auf einem Bild; Platz fuer je ein Bild der folgenden Schritte lassen
+        schnitt.append(min(max(_schnitt_bild(saetze[ab[i]], wo[i]), schnitt[-1] + 1), ende - (n - i)))
+    blende, vor = [0] * n, [0] * n
+    for i in range(1, n):
+        if not _blendet(roh[i - 1], roh[i]):
+            continue
+        naechster = schnitt[i + 1] if i + 1 < n else ende
+        voll = BLENDE_SATZ_BILDER if wo[i] == 0 else BLENDE_INNEN_BILDER
+        blende[i] = max(0, min(voll, (schnitt[i] - schnitt[i - 1]) // 2, (naechster - schnitt[i]) // 2))
+        vor[i] = blende[i] if wo[i] == 0 else (blende[i] + 1) // 2
+    start = [max(0, schnitt[i] - vor[i]) for i in range(n)]
+    bis = [start[i + 1] + blende[i + 1] if i + 1 < n else ende for i in range(n)]
+
+    fahrt: list[tuple[float, float] | None] = [None] * n
+    i, gruppe = 0, 0
+    while i < n:
+        if roh[i]["vorlage"] != "bildszene":
+            i += 1
+            continue
+        j = i + 1
+        while j < n and _gleiches_bild(roh[j - 1], roh[j]):
+            j += 1
+        name = _felder(roh[i]).get("bewegung")
+        von, nach = BEWEGUNGEN[name if isinstance(name, str) and name in BEWEGUNGEN
+                               else ("rein" if gruppe % 2 == 0 else "raus")]
+        a, z = start[i], bis[j - 1]
+        for k in range(i, j):
+            fahrt[k] = (_massstab(start[k], a, z, von, nach), _massstab(bis[k], a, z, von, nach))
+        gruppe += 1
+        i = j
+
+    plan: list[Schritt] = []
+    for i, s in enumerate(roh):
+        # weitere Saetze im Schritt; beginnt der naechste Schritt mitten in einem Satz, faengt der hier noch an
+        ende_satz = (ab[i + 1] + (1 if wo[i + 1] > 0 else 0)) if i + 1 < n else len(saetze)
+        weitere = [round(saetze[k].start_s, 3) for k in range(ab[i] + 1, ende_satz)]
+        plan.append(Schritt(s["vorlage"], _felder(s), start[i] / TAKT_FPS, (bis[i] - start[i]) / TAKT_FPS,
+                            weitere if s["vorlage"] in EINBLENDEN else [], ab_satz=ab[i], ab_wort=wo[i],
+                            schnitt_s=schnitt[i] / TAKT_FPS, blende_s=blende[i] / TAKT_FPS, fahrt=fahrt[i],
+                            spur=i % 2))
     return plan
 
 
@@ -465,18 +646,43 @@ def _skala(text: object, ziel: int, kleinste: float = 0.5, kuerzel: int = 18) ->
 # Platz je Modus (ohne Rahmen, Erklaervideo, Erklaervideo mit grosser Figur) und Layout v0/v1/v2, aus stil.css und
 # erklaer.css abgelesen: Breite der Inhaltsspalte und nutzbare Hoehe des Blocks .inhalt. Die Hoehe haelt Abstand
 # zu Rand, Logo, Schild der Stufe und Leuchtlinie und rechnet den langsamen Zoom (1,04) ein.
-# Hochkant (22.12.2026, Modus "hoch", mit und ohne Rahmen, immer Layout 0, darum dreimal derselbe Wert): Spalte
-# 836 px (mit Zoom 1,04 genau die sichere Zone x 70-940) ohne Akzentbalken (10) und Innenabstand (24) = 802
-# (hoch.css; bei 778 braeuchte der laengste erlaubte Punkt eine Zeile mehr und passte nicht); Platz des Schritts im
-# Rahmen y 350-1010 (unter Schild und Stufenanzeige, ueber der grossen Figur) = 660, geteilt durch den Zoom 1,04 und
-# mit etwas Abstand 620. Ohne Rahmen ist der Platz groesser (y 200-1010); gerechnet wird mit dem engeren.
+# Hochkant (22.12.2026, immer Layout 0, darum dreimal derselbe Wert): Spalte 836 px (mit Zoom 1,04 genau die
+# sichere Zone x 70-940) ohne Akzentbalken (10) und Innenabstand (24) = 802 (hoch.css). Drei Plaetze (Feinschliff
+# 22.12.2026, Betreiber: groesser und mittig), der Block steht jeweils senkrecht mittig, der Zoom waechst um die Mitte:
+#   "hoch"         ohne Rahmen: die sichere Zone y 200-1540 (Mitte 870); 1180 * 1,04 = 1227, also y 256-1484.
+#   "hoch_erklaer" Erklaervideo, kleine Figur: y 392-1143 (Mitte 767,5) unter der Stufenanzeige (34 px, hoechstens
+#                  zwei Zeilen bis y 386, Nachbesserung 22.12.2026), ueber der kleinen Figur; 715 * 1,04 = 744 ->
+#                  396-1139.
+#   "hoch_gross"   Erklaervideo, grosse Figur: y 392-972 (Mitte 682); 550 * 1,04 = 572 -> 396-968.
+# Die Figur huepft HUEPF_HOEHE_PX hoch und streckt sich dabei um 8 % ihrer Hoehe nach oben (_pose, Ursprung bei
+# 90 %): die kleine (260 px, ab y 1214) reicht so bis y 1149, die grosse (420 px, ab y 1054) bis y 978.
 _BREITE = {"ohne": (1410, 1440, 1192), "erklaer": (1310, 1340, 1120), "gross": (1150, 1220, 920),
-           "hoch": (802, 802, 802)}
-_HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780), "hoch": (620, 620, 620)}
+           "hoch": (802, 802, 802), "hoch_erklaer": (802, 802, 802), "hoch_gross": (802, 802, 802)}
+_HOEHE = {"ohne": (860, 860, 860), "erklaer": (780, 750, 780), "gross": (780, 750, 780), "hoch": (1180, 1180, 1180),
+          "hoch_erklaer": (715, 715, 715), "hoch_gross": (550, 550, 550)}
+# Schriftgroessen hochkant in px (hoch.css; Titel, Zahl, Zitat und Ueberschrift mal --s, alle mal --k): je Folie ein
+# klar groesstes Element, nichts unter 44 px (am Telefon auf Armlaenge lesbar). Die Punkte behalten 64 aus stil.css.
+_HOCH_PX = {"titel": 132, "unter": 52, "zahl": 260, "einheit": 64, "zitat": 88, "von": 44, "ueberschrift": 96,
+            "punkt": 64}
+# Masse hochkant ausser den Schriftgroessen (hoch.css, alle mal --k): Zeilenhoehen und Abstaende
+_HOCH_ZEILE = {"titel": 1.06, "unter": 1.3, "zahl": 0.95, "einheit": 1.12, "zitat": 1.24, "von": 1.3,
+               "ueberschrift": 1.1, "punkt": 1.22}
+_HOCH_ABSTAND = {"unter": 40, "zahlzeile": 20, "von": 40, "zeichen": 108 + 20, "ueberschrift": 64, "punkte": 38}
+# Breite eines Zeichens der Anzeigeschrift je Schriftgroesse hochkant, gemessen an allen Schriften im schwersten
+# Gewicht: lange Woerter bis 0,60 (HOCH_WORT_EM mit Reserve: das laengste Wort passt in die Spalte), ganze Saetze im
+# Mittel bis 0,56 (HOCH_ZEILE_EM mit Reserve: Schaetzung der Zeilen).
+HOCH_WORT_EM, HOCH_ZEILE_EM = 0.62, 0.58
+TITEL_HOCH_ZEILEN, UEBERSCHRIFT_HOCH_ZEILEN, ZITAT_HOCH_ZEILEN = 5, 3, 6
+UEBERSCHRIFT_HOCH_MIN = 0.7          # 96 * 0,7 = 67 > 64: die Ueberschrift bleibt groesser als die Punkte
 _ZUSATZ = (24, 72, 0)       # v0: Innenabstand oben und unten; v1: Akzentstrich ueber dem Block (8 + 64)
 _ZEICHEN_EM = 0.53          # mittlere Zeichenbreite je Schriftgroesse; gemessen 0,48 bis 0,49, mit Reserve
 DICHTE_MIN = 0.5
+# Hochkant mit grosser Figur ist der Platz am engsten (550 px): ein Stichpunkt-Text in den allgemeinen Grenzen
+# (Ueberschrift 60, fuenf Punkte zu 80 Zeichen) braucht dort 0,44. Nur hochkant darf die Dichte so weit sinken; die
+# Pruefung mit figur_gross laesst dort nur kuerzere Stichpunkte zu (HOCH_GROSS_*, Dichte ab 0,72).
+DICHTE_MIN_HOCH = 0.44
 _DICHTE_VORLAGEN = ("stichpunkte", "vergleich", "agenda")
+_DICHTE_HOCH = ("titel", "zahl", "zitat", "stichpunkte")       # hochkant hat jede Textfolie eine Dichte
 
 
 def _s_kopf(ueberschrift: object) -> float:
@@ -487,6 +693,73 @@ def _s_kopf(ueberschrift: object) -> float:
 def _s_spalte(titel: object) -> float:
     """Skala eines Vergleichstitels: nie kleiner als die Punkte der Spalte (66 * 0,75 > 48, 60 * 0,75 >= 46 - 1)."""
     return float(_skala(titel, 20, 0.75, 14))
+
+
+def _hochkant(modus: str) -> bool:
+    return modus.startswith("hoch")
+
+
+def _zeilen_hoch(text: object, px: float) -> int:
+    """Zeilen der Anzeigeschrift in der Spalte hochkant, mit der Zeichenbreite HOCH_ZEILE_EM."""
+    return _zeilen(text, _BREITE["hoch"][0] * _ZEICHEN_EM / HOCH_ZEILE_EM, px)
+
+
+def _s_hoch(text: object, px: float, zeilen: int | None = None, kleinste: float = 0.4) -> float:
+    """Skala hochkant (Schritte von 0,02 bis `kleinste`): das laengste Wort passt bei `px * s` in die Spalte, und der
+    Text braucht hoechstens `zeilen` Zeilen (None: beliebig viele). So bricht kein Wort mitten durch."""
+    breite = _BREITE["hoch"][0]
+    wort = max((len(w) for w in str(text or "").split()), default=0)
+    s = 1.0
+    while s > kleinste and (wort * HOCH_WORT_EM * px * s > breite
+                            or (zeilen is not None and _zeilen_hoch(text, px * s) > zeilen)):
+        s = round(s - 0.02, 2)
+    return s
+
+
+def _s_hoch_felder(vorlage: str, f: dict) -> dict[str, float]:
+    """Skalen --s der Folie hochkant (Titel, Zahl, Einheit, Zitat, Ueberschrift), siehe _s_hoch und _HOCH_PX."""
+    px = _HOCH_PX
+    if vorlage == "titel":
+        return {"zeile": _s_hoch(f.get("zeile"), px["titel"], TITEL_HOCH_ZEILEN, 0.3)}
+    if vorlage == "zahl":         # die Zahl bricht nie um (white-space: nowrap): sie steht in einer Zeile
+        return {"zahl": _s_hoch(f.get("zahl"), px["zahl"], 1, 0.3), "einheit": _s_hoch(f.get("einheit"), px["einheit"])}
+    if vorlage == "zitat":
+        return {"zitat": _s_hoch(f.get("zitat"), px["zitat"], ZITAT_HOCH_ZEILEN, 0.6)}
+    if vorlage == "stichpunkte":
+        return {"ueberschrift": _s_hoch(f.get("ueberschrift"), px["ueberschrift"], UEBERSCHRIFT_HOCH_ZEILEN,
+                                        UEBERSCHRIFT_HOCH_MIN)}
+    return {}
+
+
+def _hoehe_hoch(vorlage: str, f: dict, k: float) -> float:
+    """Geschaetzte Hoehe (px) des Blocks .inhalt hochkant bei Dichte `k` (Groessen aus hoch.css, _HOCH_*)."""
+    px, zh, ab, s = _HOCH_PX, _HOCH_ZEILE, _HOCH_ABSTAND, _s_hoch_felder(vorlage, f)
+    b = _BREITE["hoch"][0]
+
+    def block(text: object, groesse: float, zeile: float) -> float:
+        return _zeilen_hoch(text, groesse) * groesse * zeile
+
+    def text_block(text: object, groesse: float, zeile: float, breite: float = b) -> float:
+        return _zeilen(text, breite, groesse) * groesse * zeile      # Textschrift (_ZEICHEN_EM)
+
+    if vorlage == "titel":
+        h = block(f.get("zeile"), px["titel"] * s["zeile"] * k, zh["titel"])
+        h += ab["unter"] * k + text_block(f.get("unterzeile"), px["unter"] * k, zh["unter"])
+    elif vorlage == "zahl":
+        h = px["zahl"] * s["zahl"] * k * zh["zahl"] + ab["zahlzeile"] * k
+        h += block(f.get("einheit"), px["einheit"] * s["einheit"] * k, zh["einheit"])
+        h += ab["unter"] * k + text_block(f.get("erklaerung"), px["unter"] * k, zh["unter"])
+    elif vorlage == "zitat":
+        h = ab["zeichen"] * k + text_block(f.get("zitat"), px["zitat"] * s["zitat"] * k, zh["zitat"])
+        h += ab["von"] * k + text_block(f.get("von"), px["von"] * k, zh["von"])
+    elif vorlage == "stichpunkte":
+        pk = _liste(f.get("punkte"))
+        h = block(f.get("ueberschrift"), px["ueberschrift"] * s["ueberschrift"] * k, zh["ueberschrift"])
+        h += ab["ueberschrift"] * k + ab["punkte"] * k * max(0, len(pk) - 1)
+        h += sum(text_block(t, px["punkt"] * k, zh["punkt"], b - 68 * k) for t in pk)
+    else:
+        return 0.0
+    return h + _ZUSATZ[0]
 
 
 def _zeilen(text: object, breite: float, px: float) -> int:
@@ -566,12 +839,23 @@ def _avatar_hoch(wort: str, unter: str) -> tuple[int, int | None]:
     return int(max(AVATAR_FIGUR_MIN, min(AVATAR_FIGUR_MAX, figur))), kappe
 
 
+# Avatar-Szene im Takt: im Schritt steht nur die Figur, fest AVATAR_TAKT_FIGUR px gross mit der Oberkante bei
+# AVATAR_TAKT_OBEN, waagrecht mittig in der sicheren Zone (takt.css). Darueber passen zwei Zeilen Einblendung ab y 232
+# (2 * 132 * 1,04 = 275 px, 24 px Luft), darunter zwei Zeilen Block um video_untertitel.MITTE_Y_FIGUR (ab y 1240).
+# Muster: abgenommenes Probe-Reel vom 22.12.2026 (Schlagwort ueber der Figur, Wort-Untertitel darunter).
+AVATAR_TAKT_FIGUR = 640
+AVATAR_TAKT_OBEN = 554
+
+
 def _liste(wert: object) -> list[str]:
     return [str(x) for x in wert] if isinstance(wert, list) else []
 
 
 def _hoehe(vorlage: str, f: dict, variante: int, modus: str, k: float) -> float:
-    """Geschaetzte Hoehe (px) des Blocks .inhalt bei Dichte `k`; die Zahlen sind die Groessen aus stil.css."""
+    """Geschaetzte Hoehe (px) des Blocks .inhalt bei Dichte `k`; die Zahlen sind die Groessen aus stil.css
+    (hochkant aus hoch.css, _hoehe_hoch)."""
+    if _hochkant(modus):
+        return _hoehe_hoch(vorlage, f, k)
     b = _BREITE[modus][variante]
     if vorlage == "stichpunkte":
         ue, pk = f.get("ueberschrift"), _liste(f.get("punkte"))
@@ -603,10 +887,10 @@ def _hoehe(vorlage: str, f: dict, variante: int, modus: str, k: float) -> float:
 
 def _dichte(vorlage: str, f: dict, variante: int, modus: str) -> float:
     """Groesster Faktor in Schritten von 0,02, bei dem der Inhalt in den Platz passt; wenig Text bleibt bei 1,0."""
-    if vorlage not in _DICHTE_VORLAGEN:
+    if vorlage not in (_DICHTE_HOCH if _hochkant(modus) else _DICHTE_VORLAGEN):
         return 1.0
-    k = 1.0
-    while k > DICHTE_MIN and _hoehe(vorlage, f, variante, modus, k) > _HOEHE[modus][variante]:
+    k, kleinste = 1.0, DICHTE_MIN_HOCH if _hochkant(modus) else DICHTE_MIN
+    while k > kleinste and _hoehe(vorlage, f, variante, modus, k) > _HOEHE[modus][variante]:
         k = round(k - 0.02, 2)
     return k
 
@@ -742,26 +1026,40 @@ def _figur(klasse: str) -> str:
             '<img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt=""></div></div>')
 
 
-def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = False) -> str:
-    """HTML einer Folie; `figur` sagt, ob es eine Figur gibt (Erklaer-Rahmen mit vorhandenen Mundbildern)."""
+def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = False, takt: bool = False) -> str:
+    """HTML einer Folie; `figur` sagt, ob es eine Figur gibt (Erklaer-Rahmen mit vorhandenen Mundbildern). Im `takt`
+    zeigen Bild- und Clip-Szene nur Bild bzw. Clip, die Avatar-Szene nur die Figur (ohne Name und Schild): Schlagwort
+    und Untertitel stehen dann in der Ebene darueber."""
     f, v = p.felder, p.vorlage
     k = f"{_dichte(v, f, variante, modus):.2f}"
+    hoch = _hochkant(modus)
+    # hochkant: eigene Skalen (das laengste Wort passt in die Spalte) und eine Dichte auch fuer Titel, Zahl und Zitat;
+    # sie steht wie bei den Stichpunkten am Block .inhalt. Quer bleibt das HTML wie bisher.
+    sh = {name: f"{wert:.2f}" for name, wert in _s_hoch_felder(v, f).items()} if hoch else {}
+
+    def mit_k(html_text: str) -> str:
+        if not hoch:
+            return html_text
+        return html_text.replace('<div class="inhalt">', f'<div class="inhalt" style="--k:{k}">', 1)
     if v == "titel":
-        return _fuellen(_baustein("titel.html"), {
+        return mit_k(_fuellen(_baustein("titel.html"), {
             "zeile": _e(f.get("zeile")), "unterzeile": _e(f.get("unterzeile")),
-            "s_zeile": _skala(f.get("zeile"), 46)})
+            "s_zeile": sh.get("zeile") or _skala(f.get("zeile"), 46)}))
     if v == "stichpunkte":
         pk = list(f.get("punkte") or [])
         return _fuellen(_baustein("stichpunkte.html"), {
-            "ueberschrift": _e(f.get("ueberschrift")), "s_ueberschrift": f"{_s_kopf(f.get('ueberschrift')):.2f}",
+            "ueberschrift": _e(f.get("ueberschrift")),
+            "s_ueberschrift": sh.get("ueberschrift") or f"{_s_kopf(f.get('ueberschrift')):.2f}",
             "punkte": _punkte(pk, _punkt_zeiten(len(pk), p)), "k": k})
     if v == "zahl":
-        return _fuellen(_baustein("zahl.html"), {
+        return mit_k(_fuellen(_baustein("zahl.html"), {
             "zahl": _e(f.get("zahl")), "einheit": _e(f.get("einheit")), "erklaerung": _e(f.get("erklaerung")),
-            "s_zahl": _skala(f.get("zahl"), 5, 0.4, 7), "s_einheit": _skala(f.get("einheit"), 10_000, 0.85, 14)})
+            "s_zahl": sh.get("zahl") or _skala(f.get("zahl"), 5, 0.4, 7),
+            "s_einheit": sh.get("einheit") or _skala(f.get("einheit"), 10_000, 0.85, 14)}))
     if v == "zitat":
-        return _fuellen(_baustein("zitat.html"), {
-            "zitat": _e(f.get("zitat")), "von": _e(f.get("von")), "s_zitat": _skala(f.get("zitat"), 70, 0.6, 22)})
+        return mit_k(_fuellen(_baustein("zitat.html"), {
+            "zitat": _e(f.get("zitat")), "von": _e(f.get("von")),
+            "s_zitat": sh.get("zitat") or _skala(f.get("zitat"), 70, 0.6, 22)}))
     if v == "code":
         zeilen = [str(z) for z in (f.get("zeilen") or [])]
         ab = f.get("ab_zeile") if isinstance(f.get("ab_zeile"), int) and not isinstance(f.get("ab_zeile"), bool) else 1
@@ -820,25 +1118,31 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
         name = f.get("bild_name")
         bild = (f'<img class="vollbild" src="{_e(name)}" alt="">'
                 if isinstance(name, str) and _BILD_NAME.fullmatch(name) else "")
+        if takt:                  # kein Schleier, kein Schlagwort, keine Unterzeile (video_untertitel.ebene)
+            return f'<div class="bildszene">{bild}</div>'
         unter = f.get("unterzeile")
         zeile = (f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>'
                  if isinstance(unter, str) and unter.strip() else "")
         return _fuellen(_baustein("bildszene.html"), {
             "bild": bild, "schlagwort": _e(f.get("schlagwort")), "unterzeile": zeile,
-            "s_schlagwort": f"{_s_schlagwort(f.get('schlagwort'), 'hoch' if modus == 'hoch' else 'quer'):.2f}"})
+            "s_schlagwort": f"{_s_schlagwort(f.get('schlagwort'), 'hoch' if hoch else 'quer'):.2f}"})
     if v == "clipszene":
         # der Clip liegt als `clip_name` neben der HTML-Datei (video_rendern.szene_rendern, schon auf die Schrittdauer
         # gebracht und stumm); er laeuft in Szenenzeit mit dem Schritt (eigene data-start/data-duration) und faehrt
         # nicht heran. Ohne schlichten Dateinamen kein <video>, ohne Schlagwort und Unterzeile kein Balken.
         name = f.get("clip_name")
+        # im Takt liegt der Schritt auf Spur 1 oder 4, sein Video darum auf 3 oder 5
+        spur = 5 if takt and p.spur == 1 else 3
         clip = (f'<video class="vollclip" muted playsinline src="{_e(name)}" data-start="{p.start_s:.3f}" '
-                f'data-duration="{p.dauer_s:.3f}" data-track-index="3"></video>'
+                f'data-duration="{p.dauer_s:.3f}" data-track-index="{spur}"></video>'
                 if isinstance(name, str) and _CLIP_NAME.fullmatch(name) else "")
+        if takt:                  # kein Balken (video_untertitel.ebene)
+            return _fuellen(_baustein("clipszene.html"), {"clip": clip, "balken": ""})
         wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
         unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
         balken = ""
         if wort or unter:
-            platz = "hoch" if modus == "hoch" else "quer"
+            platz = "hoch" if hoch else "quer"
             kopf = (f'<h2 class="schlagwort rein" style="--d:.2s; --s:{_s_schlagwort(wort, platz):.2f}">{_e(wort)}</h2>'
                     if wort else "")
             zeile = f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>' if unter else ""
@@ -848,13 +1152,17 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
         # mit Figur steht sie gross im Schritt (quer links der Mitte, das Schlagwort rechts daneben; hochkant mittig,
         # das Schlagwort darueber); ohne Figur ist der Schritt ein Titel mit dem Schlagwort und ohne Schlagwort leer
         # bis auf den Grund. Look und Skala des Schlagworts wie bei der Bildszene, nur in der Textfarbe.
+        if takt:                  # nur die Figur, fest gross; Schlagwort und Untertitel in video_untertitel.ebene
+            return _fuellen(_baustein("avatar.html"), {
+                "klasse": "mit-figur" if figur else "ohne-figur", "figur": _figur("figur mitte") if figur else "",
+                "stil": f' style="--figur:{AVATAR_TAKT_FIGUR}px"' if figur else "", "text": ""})
         wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
         unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
         # hochkant mit Figur: Groesse der Figur (--figur) und Kappe der Unterzeile aus _avatar_hoch
-        groesse, kappe = _avatar_hoch(wort, unter) if modus == "hoch" and figur else (0, None)
+        groesse, kappe = _avatar_hoch(wort, unter) if hoch and figur else (0, None)
         text = ""
         if wort or (figur and unter):
-            platz = "hoch" if modus == "hoch" else "neben_figur" if figur else "quer"
+            platz = "hoch" if hoch else "neben_figur" if figur else "quer"
             kopf = (f'<h2 class="kopf schlagwort rein" style="--d:.2s; --s:{_s_schlagwort(wort, platz):.2f}">'
                     f'{_e(wort)}</h2>' if wort else "")
             zeile = ""
@@ -911,8 +1219,9 @@ def thema_kurz(text: object, grenze: int = THEMA_MAX) -> str:
     return (kopf or s[:grenze - 1]) + "…"
 
 
-def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
-    """Kopfzeile, Schild der Stufe, Stufenanzeige, Leuchtlinie und Figur des Erklaervideos (alles durch html.escape)."""
+def _erklaer_rahmen(erklaer: dict, logo: str, *, beschriftung: bool = True) -> str:
+    """Kopfzeile, Schild der Stufe, Stufenanzeige, Leuchtlinie und Figur des Erklaervideos (alles durch html.escape).
+    Ohne `beschriftung` fehlen Name und Schild der Figur ganz (Hochformat, Wunsch des Betreibers vom 22.12.2026)."""
     teile = [f'<div class="kopfzeile"><span class="firma">{_e(erklaer.get("firma"))}</span>'
              + (f'<img class="logo" src="{_e(logo)}" alt="">' if logo else "") + "</div>"]
     if erklaer.get("stufe"):
@@ -927,7 +1236,7 @@ def _erklaer_rahmen(erklaer: dict, logo: str) -> str:
         gross = " gross" if erklaer.get("figur_gross") else ""
         teile.append(_figur(f"figur{gross}"))
         name = erklaer.get("figur_name")
-        if name:
+        if name and beschriftung:
             # Schild je Figur (117); ohne Feld die Vorgabe wie bisher, leer oder nur Leerraum: kein Zusatz
             schild = erklaer.get("schild", "KI-Figur")
             zusatz = f" · <b>{_e(schild)}</b>" if str(schild or "").strip() else ""
@@ -941,8 +1250,28 @@ def layout_variante(szene: dict) -> int:
     return (int(szene.get("nr") or 1) - 1 + int(szene.get("variante") or 0)) % VARIANTEN
 
 
+def _blenden_keyframes(name: str, dauer_s: float, ein_s: float, aus_s: float) -> str:
+    """Deckkraft eines Schritts im Takt in einer Regel: in `ein_s` von 0 auf 1 (ohne Blende von Anfang an 1), in den
+    letzten `aus_s` auf 0. Zeit ab Start des Clips; Prozentwerte mit der Dauer auf drei Stellen, wie im HTML."""
+    d = round(dauer_s, 3)
+    voll = min(ein_s, d)
+    aus = max(voll, d - aus_s)
+    stufen: dict[str, str] = {}
+    for t, deckkraft in ((0.0, 0 if ein_s > 0 else 1), (voll, 1), (aus, 1), (d, 0)):
+        stufen[f"{min(max(t / d, 0.0), 1.0) * 100:.4f}%"] = f"opacity: {deckkraft}"
+    teile = [f"{p} {{ {w}; }}" for p, w in sorted(stufen.items(), key=lambda x: float(x[0][:-1]))]
+    return f"@keyframes {name} {{ {' '.join(teile)} }}"
+
+
+def im_takt(szene: dict, saetze: object) -> bool:
+    """Takt nur hochkant und nur mit einer nicht leeren Liste von Saetzen, die alle Wort-Zeiten tragen. Oeffentlich,
+    weil video_rendern vor dem Bau mit genau diesem Praedikat prueft, ob die Seite die Untertitel-Ebene bekommt."""
+    return (format_von(szene) == "hoch" and isinstance(saetze, list) and bool(saetze)
+            and all(getattr(s, "worte", None) for s in saetze))
+
+
 def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, dauer_s: float,
-                erklaer: dict | None = None, mund_css: str = "") -> str:
+                erklaer: dict | None = None, mund_css: str = "", saetze: list[Satz] | None = None) -> str:
     """Komplettes HTML der Szene (siehe README der video_werkbank fuer das Schema). `ton_datei` steht relativ zur
     HTML-Datei; Schriften unter `schriften/` und das Logo (`logo_name`) liegen ebenfalls daneben.
 
@@ -960,7 +1289,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
 
     Im Hochformat (`format_von(szene) == "hoch"`) hat die Wurzel die Masse aus MASSE und die Klasse hoch, es gilt
     immer Layout 0, hoch.css steht nach erklaer.css, und die Dichte rechnet mit dem Platz "hoch" (auch mit Bildern).
-    Ohne `format` (oder mit einem anderen Wert) ist das HTML byte-gleich zu dem ohne Hochformat.
+    Der Rahmen zeigt hochkant weder Namen noch Schild der Figur. Ohne `format` (oder mit einem anderen Wert) ist das
+    HTML byte-gleich zu dem ohne Hochformat.
 
     Schritte aus VOLLBILD_VORLAGEN tragen die Klasse vollschritt, haben keine Deko des Layouts und zeigen, wenn die
     Marke ein Logo hat, es als ecklogo im Schritt (auch im Erklaervideo, denn sie decken die Kopfzeile ab). Ihre
@@ -968,12 +1298,24 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     hoch.css); ohne ihn ist das HTML einer Szene ohne `format` byte-gleich zu dem vor der Mischform. Ein
     avatar-Schritt traegt die grosse Figur nur mit `erklaer` und vorhandener Figur (`figur_dateien`). Ein
     clipszene-Schritt zeigt den Clip `clip_name` (schlichter Dateiname neben der HTML-Datei) als stummes <video> mit
-    Start und Dauer des Schritts in Szenenzeit, ohne Zoom."""
+    Start und Dauer des Schritts in Szenenzeit, ohne Zoom.
+
+    Im Takt (hochkant und `saetze` mit Wort-Zeiten, `im_takt`; der Plan kommt dann aus zeitplan(takt=True)) liegen
+    die Schritte auf zwei Spuren (Spur 1 und 4, das Video der Clip-Szene auf 3 und 5), Vollbild-Schritte nach Index
+    uebereinander (z-index ab TAKT_Z_SCHRITT), ein Schritt mit Blende blendet weich ein (einblenden, --blende), ein
+    Vollbild-Schritt vor einer einblendenden Folie blendet zugleich aus (blende-schritt<n>), die Bildszene faehrt
+    (fahrt, --von, --bis) statt zu zoomen, Bild- und Clip-Szene zeigen weder Balken noch Schlagwort noch Unterzeile,
+    `uebergang` "blende" wird uebergangen, und ueber allen Schritten liegt die Ebene aus video_untertitel.ebene
+    (Untertitel Wort fuer Wort, Einblendungen der Schlagworte) mit takt.css nach hoch.css. Folien sehen aus wie sonst.
+    Der Figur-Schritt zeigt im Takt nur die Figur; Schlagwort und Untertitel stehen in der Ebene, der Untertitel unter
+    der Figur, ohne Figur (kein `erklaer` oder keine Mundbilder) in der Mitte des leeren Schritts.
+    Ohne Takt ist das HTML byte-gleich zu dem ohne `saetze`."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
         plan[0] = Schritt("titel", _als_titel(plan[0].felder), plan[0].start_s, plan[0].dauer_s, [])
     hoch = format_von(szene) == "hoch"
+    takt = im_takt(szene, saetze)
     variante = 0 if hoch else layout_variante(szene)       # hochkant ist kein Platz fuer Akzentflaeche oder Rahmen
     akzent = _farbe(marke.get("akzent")) or _farbe(VORGABE_AKZENT)
     schriften, schrift_variablen = _schriften_css(marke)
@@ -996,12 +1338,16 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
             erklaer = {**erklaer, "figur_gross": False}
         # die grosse Figur ragt in jedem Layout in den Inhalt: mit figur-gross ruecken die Layouts von ihr weg
         gross = bool(erklaer.get("figur_gross") and figur_dateien(erklaer.get("figur")))
-    # Platz fuer die Dichte (_HOEHE); hochkant gibt es einen eigenen, mit und ohne Rahmen
-    modus = "hoch" if hoch else "ohne" if erklaer is None else "gross" if gross else "erklaer"
+    # Platz fuer die Dichte (_HOEHE); hochkant eigene: ohne Rahmen, im Rahmen mit kleiner und mit grosser Figur
+    if hoch:
+        modus = "hoch" if erklaer is None else "hoch_gross" if gross else "hoch_erklaer"
+    else:
+        modus = "ohne" if erklaer is None else "gross" if gross else "erklaer"
     mit_figur = erklaer is not None and bool(figur_dateien(erklaer.get("figur")))     # fuer die Avatar-Szene
 
     eck = logo_name(marke)       # Logo in der Ecke der Schritte, die das ganze Bild fuellen
     teile = []
+    blenden: list[str] = []      # Keyframes der Schritte, die im Takt in eine Folie ausblenden
     for i, p in enumerate(plan):
         voll = p.vorlage in VOLLBILD_VORLAGEN
         deko = ""                 # ein Vollschritt bekommt keine Deko: das ganze Bild gehoert ihm
@@ -1015,6 +1361,9 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         zoom = (f' class="bewegung zoom" style="--zoom-dauer:{p.dauer_s:.2f}s"'
                 if p.vorlage != "clipszene" and (p.vorlage in ("bildschirm", "bildszene") or _steht_still(p))
                 else ' class="bewegung"')
+        if takt and p.vorlage == "bildszene" and p.fahrt is not None:     # Kamerafahrt statt Zoom
+            zoom = (f' class="bewegung fahrt" style="--von:{p.fahrt[0]:.3f}; --bis:{p.fahrt[1]:.3f}; '
+                    f'--fahrt-dauer:{p.dauer_s:.3f}s"')
         mehr = p.felder.get("mehr") if p.vorlage != "ausgaenge" else None
         karte = (f'<div class="mehr"><span>Mehr dazu im Video</span><b>{_e(mehr)}</b></div>'
                  if isinstance(mehr, str) and mehr.strip() else "")
@@ -1023,16 +1372,32 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         mit_bild = (" mit-bild mit-mehr" if karte else " mit-bild") if bilder else ""   # Karte oben rechts: Bild darunter
         platz = "gross" if bilder and not hoch else modus      # hochkant bleibt der eigene Platz, auch mit Bildern
         ecke = f'<img class="ecklogo" src="{_e(eck)}" alt="">' if voll and eck else ""
+        spur, takt_klasse, takt_stil = "1", "", ""
+        if takt:
+            spur = "4" if p.spur == 1 else "1"          # zwei Spuren
+            stil = [f"z-index:{TAKT_Z_SCHRITT + i}"] if voll else []      # Folien wie ohne Takt (TAKT_Z_SCHRITT)
+            if p.blende_s > 0:
+                takt_klasse = " einblenden"
+                stil.append(f"--blende:{p.blende_s:.3f}s")
+            # Vollbild vor Folie: die Folie hat keinen Grund, das Vollbild blendet darum in ihrer Blende aus; ein
+            # eigener Keyframe je Schritt, weil zwei Animationen auf opacity einander ueberschreiben
+            folgt = plan[i + 1] if i + 1 < len(plan) else None
+            if voll and folgt is not None and folgt.vorlage not in VOLLBILD_VORLAGEN and folgt.blende_s > 0:
+                name = f"blende-schritt{i + 1}"
+                blenden.append(_blenden_keyframes(name, p.dauer_s, p.blende_s, folgt.blende_s))
+                stil.append(f"animation:{name} {p.dauer_s:.3f}s linear both")
+            takt_stil = f' style="{"; ".join(stil)}"' if stil else ""
         teile.append(
             f'<div id="schritt{i + 1}" class="clip schritt v{variante} t-{p.vorlage}{mit_bild}'
-            f'{" vollschritt" if voll else ""}" data-start="{p.start_s:.3f}" '
-            f'data-duration="{p.dauer_s:.3f}" data-track-index="1">{deko}'
-            f'<div{zoom}>{_inhalt(p, variante, platz, mit_figur)}</div>{_popbilder(bilder, p)}{karte}{ecke}</div>')
+            f'{" vollschritt" if voll else ""}{takt_klasse}" data-start="{p.start_s:.3f}" '
+            f'data-duration="{p.dauer_s:.3f}" data-track-index="{spur}"{takt_stil}>{deko}'
+            f'<div{zoom}>{_inhalt(p, variante, platz, mit_figur, takt)}</div>'
+            f'{_popbilder(bilder, p)}{karte}{ecke}</div>')
 
     logo = eck
     klasse = ""
     if erklaer is not None:
-        teile.append(_erklaer_rahmen(erklaer, logo))
+        teile.append(_erklaer_rahmen(erklaer, logo, beschriftung=not _hochkant(modus)))
         logo = ""                 # das Logo steht in der Kopfzeile
         klasse = " erklaer figur-gross" if gross else " erklaer"
         # Layout an der Wurzel (nur im Erklaervideo): das Schild der Stufe liegt ausserhalb der Schritte und rueckt
@@ -1042,11 +1407,21 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         klasse += " zahl-marker"
     if hoch:
         klasse += " hoch"
+    takt_css = ""
+    if takt:
+        # spaet importiert: video_untertitel importiert dieses Modul
+        from spaces.marketing.claw import video_untertitel
+        bloecke = video_untertitel.bloecke(saetze, plan, video_untertitel.familie_der_marke(marke), mit_figur)
+        ebene_html, ebene_css = video_untertitel.ebene(bloecke, video_untertitel.einblendungen(saetze, plan), dauer_s)
+        # Fortschrittsbalken ueber allen Schritten, die Ebene darueber
+        balken = f".hoch.wurzel > .fortschritt {{ z-index: {TAKT_Z_SCHRITT + len(plan)}; }}"
+        teile.append(f'<div class="untertitel" style="z-index:{TAKT_Z_SCHRITT + len(plan) + 1}">{ebene_html}</div>')
+        takt_css = "\n".join(["", _baustein("takt.css"), balken, *blenden] + ([ebene_css] if ebene_css else []))
     # die Figur huepft und zeigt (Variante A), nur mit Erklaer-Rahmen und vorhandener Figur
     bewegung = (figur_bewegung_css(figur_momente(plan), dauer_s)
                 if erklaer is not None and figur_dateien(erklaer.get("figur")) else "")
     blende = ""
-    if szene.get("uebergang") == "blende":
+    if szene.get("uebergang") == "blende" and not takt:      # im Takt uebergangen (Szenenblende entsteht aussen)
         blende = (f'<div class="blende ein"></div>'
                   f'<div class="blende aus" style="animation-delay:{max(0.0, dauer_s - BLENDE_S):.3f}s"></div>')
     breite, hoehe = MASSE["hoch" if hoch else "quer"]
@@ -1056,6 +1431,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         "schriften": schriften, "variablen": variablen, "klasse": klasse, "breite": str(breite), "hoehe": str(hoehe),
         "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css")
                 + ("\n" + _baustein("vollbild.css") if vollbild else "") + ("\n" + _baustein("hoch.css") if hoch else "")
+                + takt_css
                 + ("\n" + mund_css if erklaer is not None and mund_css else "")
                 + ("\n" + bewegung if bewegung else "") + ("\n" + HELL_CSS if hell else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),
