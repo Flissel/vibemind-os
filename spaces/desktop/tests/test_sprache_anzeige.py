@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -299,3 +301,56 @@ def test_ein_fehler_beendet_die_anzeige_nicht(monkeypatch, caplog, wo):
     a._schleife(wurzel, f)
     assert gesehen == ["", "", "eins"]
     assert "RuntimeError" in caplog.text and SATZ not in caplog.text
+
+
+# laufen: wann das Fenster als bereit gilt, mit nachgebautem tkinter
+
+@pytest.fixture
+def tk(monkeypatch):
+    user32 = User32()
+    wurzeln = []
+
+    def bauen():
+        wurzeln.append(Wurzel(user32))
+        return wurzeln[-1]
+
+    class Beschriftung(Feld):
+        def __init__(self, wurzel, **angaben): pass
+
+        def pack(self): pass
+
+    monkeypatch.setitem(sys.modules, "tkinter", SimpleNamespace(Tk=bauen, Label=Beschriftung))
+    monkeypatch.setattr(anzeige, "_user32", lambda: user32)
+    monkeypatch.setattr(Wurzel, "destroy", lambda self: setattr(self, "zerstoert", True), raising=False)
+    return user32, wurzeln
+
+
+def test_bereit_kommt_erst_wenn_das_fenster_steht_und_der_fokus_zurueck_ist(tk):
+    user32, wurzeln = tk
+    a, gesehen = FensterAnzeige(), []
+
+    def bereit():
+        gesehen.append((wurzeln[0].zu_sehen, user32.stile[AUSSEN] & STILE == STILE, user32.vorn))
+        a.schliessen()
+
+    a.laufen(bereit)
+    assert gesehen == [(False, True, ANDERES)] and wurzeln[0].zerstoert
+
+
+def test_halten_die_stile_beim_start_nicht_ist_das_ein_fehler_und_nie_bereit(tk):
+    user32, wurzeln = tk
+    user32.haelt = False
+    with pytest.raises(RuntimeError):
+        FensterAnzeige().laufen(lambda: pytest.fail("bereit"))
+    assert wurzeln[0].zerstoert
+
+
+def test_schliessen_wartet_auf_keine_sperre():
+    """Strg+C unterbricht den Hauptfaden irgendwo, auch mitten im Lesen der Reihe: Eine Sperre dort hielte er selbst."""
+    a = FensterAnzeige()
+    with a._neu.mutex:
+        faden = threading.Thread(target=a.schliessen, daemon=True)
+        faden.start()
+        faden.join(2)
+        assert not faden.is_alive()
+    assert a._schritt(0.0) is None

@@ -66,6 +66,10 @@ def fenstertext(m: Meldung) -> str:
     return vorlage.format(text)
 
 
+class AnzeigeFehler(RuntimeError):
+    """Das Fenster lässt sich nicht gefahrlos zeigen; der Text darf angezeigt werden."""
+
+
 class StilleAnzeige:
     def __init__(self) -> None:
         self.letzte = Meldung("bereit", "")
@@ -78,7 +82,8 @@ class FensterAnzeige:
     """``zeige`` und ``schliessen`` gehen aus jedem Faden, ``laufen`` gehört in den Hauptfaden."""
 
     def __init__(self) -> None:
-        self._neu: queue.Queue[Meldung | None] = queue.Queue()      # None: schließen
+        self._neu: queue.Queue[Meldung] = queue.Queue()
+        self._zu = False
         self._text = ""
         self._bis = math.inf
 
@@ -86,31 +91,38 @@ class FensterAnzeige:
         self._neu.put(m)
 
     def schliessen(self) -> None:
-        self._neu.put(None)
+        """Nur ein Merker: Strg+C ruft das im Hauptfaden, vielleicht während der die Sperre der Reihe hält."""
+        self._zu = True
 
     def _schritt(self, jetzt: float) -> str | None:
         """Was jetzt im Fenster steht: leer heißt unsichtbar, ``None`` heißt Ende."""
+        if self._zu:
+            return None
         while True:
             try:
                 m = self._neu.get_nowait()
             except queue.Empty:
                 break
-            if m is None:
-                return None
             self._text = fenstertext(m)
             self._bis = jetzt + VERSCHWINDET_S if m.art in _VERSCHWINDEN else math.inf
         return self._text if jetzt < self._bis else ""
 
-    def laufen(self) -> None:
-        """Zeigt Meldungen, bis ``schliessen`` gerufen wird."""
+    def laufen(self, bereit: Callable[[], Any]) -> None:
+        """Zeigt Meldungen, bis ``schliessen`` gerufen wird.
+
+        ``bereit`` kommt einmal, sobald das Fenster steht: Stile bestätigt, Fokus zurückgegeben, noch unsichtbar.
+        """
         import tkinter      # erst hier: Ohne Mikrofon läuft der Dienst ohne Fenster
 
         user32 = _user32()
         wurzel = _anlegen(tkinter.Tk, user32)
         try:
+            if not _unberuehrbar(user32, wurzel.winfo_id()):
+                raise AnzeigeFehler("Das Fenster ließe sich nicht durchklicken.")
             feld = tkinter.Label(wurzel, font=("Segoe UI", 11), fg="white", bg="#202020", padx=14, pady=10,
                                  justify="left", wraplength=440)
             feld.pack()
+            bereit()
             self._schleife(wurzel, _Fenster(wurzel, feld, user32))
         finally:
             wurzel.destroy()
@@ -146,7 +158,7 @@ def _anlegen(bauen: Callable[[], Any], user32: Any) -> Any:
     wurzel.attributes("-topmost", True)
     wurzel.geometry("-24-72")       # Abstand vom rechten und vom unteren Rand, über der Taskleiste
     wurzel.update_idletasks()
-    _unberuehrbar(user32, wurzel.winfo_id())        # das Ergebnis prüft jedes Zeigen selbst
+    _unberuehrbar(user32, wurzel.winfo_id())        # das Ergebnis prüfen laufen und jedes Zeigen selbst
     # Vor dem Verbergen: Danach wären wir nicht mehr vorn, und Windows ließe uns niemanden mehr nach vorn holen.
     if vorn and user32.GetForegroundWindow() != vorn:
         user32.SetForegroundWindow(vorn)

@@ -1,0 +1,171 @@
+"""Probe von Hand: Was macht der Sprachdienst aus einer Tondatei oder einem Satz?
+
+``python -m spaces.desktop.sprache.probe (--wav DATEI | --text SATZ) [--uebergeben]``
+
+Braucht weder Mikrofon noch laufenden Dienst. Ohne ``--uebergeben`` geht nichts hinaus. Mit der Angabe wird der Satz
+wie ein gesprochener an die Leitstelle übergeben und bis zum Bericht verfolgt; Strg+C lässt sie anhalten.
+
+Rückgabe: 0 erledigt, 1 nicht verstanden, abgelehnt oder nicht fertig geworden, 2 falscher Aufruf.
+"""
+from __future__ import annotations
+
+import argparse
+import signal
+import sys
+import time
+import wave
+from typing import Any, Sequence
+
+import numpy
+
+from .ablauf import ABGELEHNT, GEHIRN_WEG_S, befehl
+from .aufnahme import ABTASTRATE
+from .einstellungen import Einstellungen, EinstellungsFehler, laden
+from .erkenner import Erkannt, ErkennerFehler, WhisperErkenner, unsinn
+from .uebergabe import Klient, LeitstelleSagtNein, LeitstelleWeg, not_aus_setzen
+
+ABFRAGE_S = 1.0
+
+
+class ProbenFehler(Exception):
+    """Die Datei taugt nicht; der Text darf angezeigt werden."""
+
+
+def wav_lesen(pfad: str) -> numpy.ndarray:
+    """Der Ton, wie ihn auch das Mikrofon liefert: float32, mono, mit ``ABTASTRATE``."""
+    try:
+        with wave.open(pfad, "rb") as datei:
+            kanaele, breite, rate = datei.getnchannels(), datei.getsampwidth(), datei.getframerate()
+            roh = datei.readframes(datei.getnframes())
+    except OSError:
+        raise ProbenFehler("Die Datei lässt sich nicht lesen. Bitte den Pfad prüfen.") from None
+    except (wave.Error, EOFError):
+        raise ProbenFehler("Das ist keine lesbare WAV-Datei. Gebraucht wird WAV mit 16 Bit PCM.") from None
+    if breite != 2:
+        raise ProbenFehler(f"Die Datei hat {8 * breite} Bit je Wert. Gebraucht wird WAV mit 16 Bit PCM.")
+    werte = numpy.frombuffer(roh[:len(roh) // (2 * kanaele) * 2 * kanaele], dtype="<i2")
+    ton = werte.reshape(-1, kanaele).mean(axis=1) / 32768.0
+    laenge = round(len(ton) * ABTASTRATE / rate) if rate > 0 else 0
+    if laenge == 0:
+        raise ProbenFehler("Die Datei enthält keinen Ton.")
+    if rate != ABTASTRATE:
+        # Über das Spektrum: Was die neue Rate nicht fasst, fällt weg, statt als falscher Ton wiederzukommen.
+        ton = numpy.fft.irfft(numpy.fft.rfft(ton)[:laenge // 2 + 1], n=laenge) * (laenge / len(ton))
+    return ton.astype("float32")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    zerlegen = argparse.ArgumentParser(prog="python -m spaces.desktop.sprache.probe",
+                                       description="Zeigt, was der Sprachdienst versteht. Übergibt nur auf Wunsch.")
+    quelle = zerlegen.add_mutually_exclusive_group(required=True)
+    quelle.add_argument("--wav", metavar="DATEI", help="WAV mit 16 Bit PCM erkennen")
+    quelle.add_argument("--text", metavar="SATZ", help="diesen Satz nehmen, ohne Erkennung")
+    zerlegen.add_argument("--uebergeben", action="store_true", help="den Satz an die Leitstelle im Gehirn übergeben")
+    angaben = zerlegen.parse_args(argv)
+    sys.stdout.reconfigure(errors="replace")    # umgeleitet kennt Windows nicht jede Schrift
+    try:
+        einstellungen = laden()
+        erkannt = (_erkennen(angaben.wav, einstellungen) if angaben.wav is not None
+                   else Erkannt(angaben.text, "", 0.0, 0.0))
+        text = " ".join(erkannt.text.split())
+        was, grund = befehl(text), unsinn(erkannt)
+        print(f"Text:       {text}")
+        if grund is not None and was != "stopp":        # wie im Dienst: Ein Stopp gilt auch undeutlich
+            print(f"Urteil:     verworfen ({grund})")
+            return 1
+        if was is not None:
+            print(f"Urteil:     Zuruf ({was}), kein Auftrag. Zurufe übergibt die Probe nicht.")
+            return 1 if angaben.uebergeben else 0
+        print("Urteil:     brauchbar als Auftrag")
+        if not angaben.uebergeben:
+            print("Nichts übergeben. Dafür gibt es --uebergeben.")
+            return 0
+    except (EinstellungsFehler, ProbenFehler) as fehler:
+        return _fehler(str(fehler), 2)
+    except ErkennerFehler as fehler:
+        return _fehler(str(fehler))
+    except KeyboardInterrupt:
+        return _fehler("Abgebrochen, nichts übergeben.")
+    return _uebergeben(Klient(einstellungen.brain_url, einstellungen.schluessel), text)
+
+
+def _fehler(text: str, rueckgabe: int = 1) -> int:
+    print(text, file=sys.stderr)
+    return rueckgabe
+
+
+def _erkennen(pfad: str, einstellungen: Einstellungen) -> Erkannt:
+    ton = wav_lesen(pfad)
+    beginn = time.perf_counter()
+    erkannt = WhisperErkenner(einstellungen.modell).erkenne(ton)
+    dauer = time.perf_counter() - beginn
+    print(f"Dauer:      {len(ton) / ABTASTRATE:.1f} s Ton, {dauer:.1f} s Erkennung samt Laden des Modells\n"
+          f"Sprache:    {erkannt.sprache}\n"
+          f"Sicherheit: {erkannt.sicherheit:.2f} (0 ist sicher, je kleiner, desto unsicherer)\n"
+          f"Kein Ton:   {erkannt.kein_ton:.2f} (1 heißt: Da spricht niemand)")
+    return erkannt
+
+
+# --- Übergabe -------------------------------------------------------------------------------
+
+
+def _uebergeben(klient: Klient, text: str) -> int:
+    gewollt = False
+
+    def strg_c(*_: Any) -> None:
+        nonlocal gewollt        # nur merken: Eine Übergabe, die gerade läuft, soll erst zu Ende gehen
+        gewollt = True
+
+    vorher = signal.signal(signal.SIGINT, strg_c)
+    try:
+        try:
+            kennung = klient.auftrag(text)["id"]
+        except LeitstelleSagtNein as nein:
+            return _fehler(ABGELEHNT.get(nein.grund, f"Die Leitstelle hat abgelehnt ({nein.grund})."))
+        except LeitstelleWeg as weg:
+            if not weg.ungewiss:
+                return _fehler("Das Gehirn ist nicht erreichbar. Nichts gestartet.")
+            _fehler("Das Gehirn hat nicht geantwortet. Ob die Aufgabe läuft, ist ungewiss, darum wird angehalten.")
+            return _halte_an(klient)
+        print("Übergeben. Anhalten: Strg+C")
+        zuletzt, zustand = time.monotonic(), None
+        while not gewollt:
+            try:
+                stand = klient.stand(kennung)
+            except (LeitstelleSagtNein, LeitstelleWeg):
+                if time.monotonic() - zuletzt >= GEHIRN_WEG_S:
+                    _fehler("Das Gehirn antwortet nicht mehr, darum wird angehalten.")
+                    return _halte_an(klient)
+            else:
+                zuletzt = time.monotonic()
+                if stand is None:
+                    return _fehler("Das Gehirn kennt den Auftrag nicht mehr (neu gestartet?).")
+                if stand.get("fertig") is True:
+                    print(stand.get("bericht") or "Die Aufgabe ist beendet. Ein Bericht dazu fehlt.")
+                    return 0 if stand.get("zustand") == "fertig" else 1
+                if stand.get("zustand") != zustand:
+                    zustand = stand.get("zustand")
+                    print("Läuft …" if zustand == "laeuft" else "Wartet …")
+            time.sleep(ABFRAGE_S)
+        return _halte_an(klient)
+    finally:
+        signal.signal(signal.SIGINT, vorher)
+
+
+def _halte_an(klient: Klient) -> int:
+    """Wie im Dienst: Ohne Bestätigung der Leitstelle folgt der Not-Aus. Gibt immer 1."""
+    try:
+        antwort = klient.stopp()
+    except (LeitstelleSagtNein, LeitstelleWeg):
+        antwort = {}
+    if antwort.get("ok") is True:
+        print(antwort.get("text") or "Angehalten.")
+        return 1
+    if not_aus_setzen():
+        return _fehler("Anhalten nicht bestätigt, darum Not-Aus gesetzt: Es wird kein Schritt mehr ausgeführt. Zum "
+                       "Weitermachen die Datei STOP im Aufgaben-Ordner löschen.")
+    return _fehler("Anhalten hat nicht geklappt. Bitte selbst eingreifen.")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
