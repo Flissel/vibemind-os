@@ -48,11 +48,12 @@ class PrototypAnsichtTests(unittest.TestCase):
         self.assertEqual(server._card_read(PROTOTYP, [], {})["art"], "Prototyp")
         self.assertEqual(server._short_idea(PROTOTYP)["format"], "prototyp")
 
-    def test_unbekannte_oder_fehlende_art_bleibt_white_paper(self) -> None:
+    def test_fehlende_art_bleibt_white_paper_unbekannte_heisst_dokument(self) -> None:
         server = load_server()
-        for metadata in ({"art": "projektdoku"}, {}, None):
+        for metadata, art in (({}, "white_paper"), (None, "white_paper"), ({"art": None}, "white_paper"),
+                              ({"art": "projektdoku"}, "dokument"), ({"art": 7}, "dokument")):
             with self.subTest(metadata=metadata):
-                self.assertEqual(server._card_format({"node_type": "dokument", "metadata": metadata}), "white_paper")
+                self.assertEqual(server._card_format({"node_type": "dokument", "metadata": metadata}), art)
 
     def test_art_zaehlt_nur_auf_dokument_karten(self) -> None:
         server = load_server()

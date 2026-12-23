@@ -228,12 +228,13 @@ Früher gab es drei Wege für „eine Bubble als Text“ (Zusammenfassung, White
 Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt es eine Art Karte und zwei Aufträge:
 
 - **Werkzeug `idea_document`** (fester Aufruf `idea.document`): legt eine Karte mit `node_type: "dokument"` an
-  oder ersetzt sie. `metadata.art` ist `zusammenfassung` oder `white_paper`; die dritte Art `prototyp` lehnt es ab
-  (siehe „Prototyp“ unten). `metadata.quellen` sind die Kennungen der Karten, aus denen sie entstand. Text bis
-  300 000 Zeichen. Die Kennung legt das Gehirn beim Anlegen des Auftrags fest; die Änderung liegt unter der
+  oder ersetzt sie. `metadata.art` ist `zusammenfassung` oder `white_paper`; die Arten `prototyp`, `konzept` und
+  `video` lehnt es ab und überschreibt solche Karten nicht (siehe „Prototyp“ und „Verweise“ unten). `metadata.quellen` sind die
+  Kennungen der Karten, aus denen sie entstand. Text bis 300 000 Zeichen. Die Kennung legt das Gehirn beim Anlegen des Auftrags fest; die Änderung liegt unter der
   Plan-Kennung, „zurück“ nimmt sie zurück.
-- **Kartenansicht:** Art „Zusammenfassung“, „White Paper“ oder „Prototyp“, Herkunft „aus 12 Karten“ (eine
-  Prototyp-Karte nennt keine). Die Hülle soll Karten mit `node_type: "dokument"` groß öffnen (Markdown mit
+- **Kartenansicht:** Art „Zusammenfassung“, „White Paper“, „Prototyp“, „Konzept“ oder „Video“, Herkunft „aus 12
+  Karten“ (nur Zusammenfassung und White Paper nennen eine). Eine unbekannte Art heißt „Dokument“, eine fehlende
+  bleibt „White Paper“. Die Hülle soll Karten mit `node_type: "dokument"` groß öffnen (Markdown mit
   Inhaltsverzeichnis).
 - **Zusammenfassung** (`idea.summarize`): ein Lauf. Der Agent bekommt die lesbaren Karten als Daten (K1, K2, …),
   liefert `{"absaetze": [...], "verweise": ["K1", ...]}`. Titel der Karte „Zusammenfassung: Stadtfest“, am Ende
@@ -275,6 +276,42 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
   angelegt oder ihren Text geändert hat.
 - **Einstellungen:** `ENTWURF_SCHLUESSEL` oder `ENTWURF_SCHLUESSEL_FILE`, wahlweise `ENTWURF_DIENST_URL` (nur dieser
   Rechner).
+
+## Verweise
+
+**Gebaut** im Zweig `cc/ideen-verknuepfen`, Ideen-Server Version 1.4.0.
+
+Ein Ergebnis in einem anderen Dienst ist eine Karte an der Idee, `node_type: "dokument"`: `konzept` (HTML-Konzept in
+Rowboat), `video` (Auftrag der Werkbank) oder `prototyp` (siehe oben). Die ersten beiden schreibt nur das Werkzeug
+`idea_verweis`, die Prototyp-Karte nur `idea_prototyp`.
+
+**`idea_verweis(bubble_id, art, dienst, kennung, stand, titel, fassung?)`** legt die Karte an oder frischt sie auf.
+Antwort: `{bubble_id, karte, art, stand, angelegt, geschrieben}`. „Zurück“ nimmt es zurück.
+
+| `art` | `dienst` | `kennung` | fester Text |
+|---|---|---|---|
+| `konzept` | `rowboat` | voller Pfad `knowledge/….html`, höchstens 400 Zeichen | „HTML-Konzept in Rowboat zu dieser Idee.“ |
+| `video` | `werkbank` | Auftragsnummer, acht Zeichen `0-9a-f` | „Video-Auftrag der Werkbank zu dieser Idee.“ |
+
+Andere Paare lehnt es ab. Die Regel für den Pfad steht an `_ist_rowboat_pfad` in `mcp_server.py`; die Oberfläche
+prüft vor dem Öffnen dieselbe.
+
+- **Felder in `metadata`:** `art`, `dienst`, `kennung`, `stand`, `stand_am` (ISO-Zeit in UTC oder `null`), wahlweise
+  `fassung` (1 bis 9999), dazu `width` und `height`. Eine Adresse steht nirgends; im Titel wird sie durch „…“ ersetzt.
+- **Stand:** genau `laeuft`, `wartet`, `fertig`, `abgebrochen`, `fehler`, `unbekannt`. Die Wörter eines Dienstes
+  übersetzt, wer den Stand dort holt.
+- **Eine Karte je Idee, Art und Kennung:** Ihre Kennung folgt aus diesen drei. Ein zweiter Aufruf frischt auf. Liegt
+  dort etwas anderes, kommt `idea_verweis_conflict`, und nichts wird geschrieben.
+- **Geschrieben wird nur bei einem neuen Stand oder einer neuen Fassung**, und dann nur `metadata`. Der Titel zählt
+  nur beim Anlegen. So bleibt eine Bewertung der Idee gültig; nur das Anlegen lässt sie veralten.
+- **`unbekannt`** (der Dienst antwortet nicht) lässt `stand_am` stehen: Es zeigt, wie alt das letzte Wissen ist.
+- **Gleichzeitiges Schreiben:** Fremde Felder in `metadata` bleiben. Ändert jemand die Karte zwischen Lesen und
+  Schreiben, liest das Werkzeug einmal neu; ändert sie sich wieder, kommt `idea_verweis_conflict`.
+- **Kartenansicht:** Der Umfang einer Konzept-, Video- oder Prototyp-Karte ist ihr Stand, etwa „läuft“, „Fehler“ oder
+  „fertig · Fassung 2“. Das `baut` des Entwurfsdienstes heißt „läuft“, Fehlendes und Fremdes „unbekannt“. Eine
+  Fassung 0 heißt „noch keine“ und wird nicht gezeigt.
+- **Nicht im Prototyp:** Verweise gehen nicht in die Beschreibung für den Entwurfsdienst ein und zählen nicht als
+  ausgelassen. Beim Befördern sind sie kein White Paper.
 
 ## Einordnung
 

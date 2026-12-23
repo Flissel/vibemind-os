@@ -73,6 +73,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
                 "bubble_rate",
                 "idea_document",
                 "idea_prototyp",
+                "idea_verweis",
                 "bubble_wurzel",
                 "bubble_bewertung",
                 "bewertung_todo",
@@ -1391,6 +1392,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
             "idea_format", "idea_arrange", "idea_auto_link", "idea_rate", "bubble_rate",
             "bewertung_begruenden", "bewertung_entfernen", "idea_document", "bubble_wurzel", "idea_group",
             "bubble_bewertung", "bewertung_todo", "idea_prototyp", "bubble_einordnung",
+            "idea_verweis",
         })
 
     def test_stdio_process_serves_initialize_and_tools_list(self) -> None:
