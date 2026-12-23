@@ -20,9 +20,12 @@
      ~/rowboat-data/skills/<name>/ (nur diese Ordner; andere Skills bleiben unberuehrt). Von kurzvideo-konzept
      nur SKILL.md: die Muster-Bauanleitungen daneben legt der Betreiber selbst unter knowledge/Bauanleitungen/ ab.
   6. Ohne -NurBauen ausserdem den Bau-Kontext des Werkzeug-Containers (rowboat-werkzeuge) nach
-     ~/rowboat-headless/werkzeuge/ (Dockerfile, server.py, github_lesen.py, gitea_lesen.py, pc_suche_relay.py) sowie
-     werkzeuge-zugang-eintragen.sh und mcp-eintrag.json nach ~/rowboat-headless/. Die Zugangsdatei
-     dort legt dieses Skript NIE an (sie kommt nur per rowboat-zugang ueber ssh-stdin).
+     ~/rowboat-headless/werkzeuge/ (Dockerfile, server.py, github_lesen.py, gitea_lesen.py, pc_suche_relay.py,
+     pc_browser_relay.py) sowie
+     werkzeuge-zugang-eintragen.sh, werkzeuge-dienstschluessel.sh und mcp-eintrag.json nach ~/rowboat-headless/.
+     Die Zugangsdatei dort legt dieses Skript NIE an (sie kommt nur per rowboat-zugang ueber ssh-stdin; den
+     Dienstschluessel erzeugt werkzeuge-dienstschluessel.sh erst auf dem Rechner der Zentrale, README
+     "Dienstschluessel einrichten").
   7. Ohne -NurBauen ausserdem den Bau-Kontext des Auftraege-Containers (rowboat-auftraege) nach
      ~/rowboat-headless/auftraege/ (Dockerfile, server.py, konzept_lesen.py) und legt ~/rowboat-headless/auftraege-log
      (0700) fuer das Protokoll an. Schluesseldateien und auftraege.env legt dieses Skript NIE an (README "Auftraege").
@@ -78,8 +81,8 @@ function Get-ZielTeile([string]$Ziel) {
 
 # Werkzeug-Container (Teil D): Bau-Kontext unter ~/rowboat-headless/werkzeuge/, Begleitdateien eine Ebene darueber.
 $werkzeugeOrdner = Join-Path $PSScriptRoot 'werkzeuge'
-$werkzeugeDateien = @('Dockerfile', 'server.py', 'github_lesen.py', 'gitea_lesen.py', 'pc_suche_relay.py')
-$werkzeugeOben = @('werkzeuge-zugang-eintragen.sh', 'mcp-eintrag.json')
+$werkzeugeDateien = @('Dockerfile', 'server.py', 'github_lesen.py', 'gitea_lesen.py', 'pc_suche_relay.py', 'pc_browser_relay.py')
+$werkzeugeOben = @('werkzeuge-zugang-eintragen.sh', 'werkzeuge-dienstschluessel.sh', 'mcp-eintrag.json')
 function Test-WerkzeugeKontext {
     foreach ($datei in $werkzeugeDateien) {
         if (-not (Test-Path (Join-Path $werkzeugeOrdner $datei))) { throw "Werkzeug-Kontext unvollstaendig: $werkzeugeOrdner/$datei" }
@@ -139,7 +142,7 @@ if ($NurWerkzeuge) {
     Invoke-Schritt $PSScriptRoot @('ssh', $vmHost, "mkdir -p $basis/werkzeuge")
     Invoke-Schritt $werkzeugeOrdner (@('scp', '-q') + $werkzeugeDateien + @("${vmHost}:$basis/werkzeuge/"))
     Invoke-Schritt $PSScriptRoot (@('scp', '-q', 'compose.yml', '.dockerignore') + $werkzeugeOben + @("${vmHost}:$basis/"))
-    Write-Host "Werkzeuge uebertragen nach ${vmHost}:$basis - Start: ssh $vmHost 'cd $basis && docker compose up -d --build rowboat-werkzeuge'"
+    Write-Host "Werkzeuge uebertragen nach ${vmHost}:$basis - rowboat-werkzeuge erst nach werkzeuge-dienstschluessel.sh neu bauen (README 'Dienstschluessel einrichten'). Start: ssh $vmHost 'cd $basis && docker compose up -d --build rowboat-werkzeuge'"
     return
 }
 if (-not (Test-Path (Join-Path $Quelle 'package.json'))) { throw "Keine Rowboat-Quelle: $Quelle" }
@@ -228,4 +231,4 @@ Invoke-Schritt $skillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$skillZiel/")
 Invoke-Schritt $werkzeugSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$werkzeugSkillZiel/")
 Invoke-Schritt $kurzvideoSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$kurzvideoSkillZiel/")
 Invoke-Schritt $vorbilderSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$vorbilderSkillZiel/")
-Write-Host "Uebertragen nach ${vmHost}:$basis - Start: ssh $vmHost 'cd $basis && docker compose up -d --build' (rowboat-auftraege und rowboat-vorbilder liegen in eigenen Profilen und starten so NICHT mit; dafuer: docker compose --profile auftraege up -d --build rowboat-auftraege bzw. docker compose --profile vorbilder up -d --build rowboat-vorbilder)"
+Write-Host "Uebertragen nach ${vmHost}:$basis - Beim ersten Ausrollen mit Dienstschluessel zuerst werkzeuge-dienstschluessel.sh laufen lassen, dann erst bauen (README 'Dienstschluessel einrichten'); der Befehl baut auch rowboat-werkzeuge. Start: ssh $vmHost 'cd $basis && docker compose up -d --build' (rowboat-auftraege und rowboat-vorbilder liegen in eigenen Profilen und starten so NICHT mit; dafuer: docker compose --profile auftraege up -d --build rowboat-auftraege bzw. docker compose --profile vorbilder up -d --build rowboat-vorbilder)"
