@@ -393,13 +393,17 @@ def _figur(k: Kontext, setup: dict, figuren: dict) -> str:
 
 
 def _stimme(k: Kontext, setup: dict, auswahl: dict) -> str:
-    """Auswahlliste wie _foliensatz: wie im Markenprofil, dann jede gemeldete Stimme des Kontos (konto:<kennung>) mit
-    Name, Art und Sprache. Steht im Setup eine Stimme, die die Liste nicht kennt (ein Name aus dem Startskript), bleibt
-    sie als eigene Option gewaehlt: Speichern behaelt sie. Darunter in einem <details> je Stimme mit Hoerprobe Name und
-    <audio>; ohne eine einzige Hoerprobe kein <details>. Ohne Skript."""
+    """Feld wie _foliensatz und _figur (Beschriftung und Auswahlliste): wie im Markenprofil, dann jede gemeldete Stimme
+    des Kontos (konto:<kennung>) mit Name, Art und Sprache; eine doppelt gemeldete Kennung nur mit ihrem ersten
+    Eintrag. Steht im Setup eine Stimme, die die Liste nicht kennt (ein Name aus dem Startskript), bleibt sie als
+    eigene Option gewaehlt: Speichern behaelt sie. Darunter in einem <details> je Stimme mit Hoerprobe Name und
+    <audio> (ohne eine einzige Hoerprobe kein <details>), ohne gemeldete Stimmen der Satz keine_stimmen. Ohne Skript."""
     aktuell = _text(setup.get("stimme"))
-    stimmen = [s for s in _liste(auswahl.get("stimmen"))
-               if video_setup.STIMME_MUSTER.fullmatch(_text(s.get("kennung")))]
+    erste: dict[str, dict] = {}                     # je Kennung nur der erste Eintrag: nie zwei Optionen gewaehlt
+    for s in _liste(auswahl.get("stimmen")):
+        if video_setup.STIMME_MUSTER.fullmatch(_text(s.get("kennung"))):
+            erste.setdefault(s["kennung"], s)
+    stimmen = list(erste.values())
     optionen = [_option("", k.t(TEXTE, "stimme_profil"), aktuell)]
     if aktuell and aktuell not in {"konto:" + s["kennung"] for s in stimmen}:
         optionen.append(_option(aktuell, aktuell, aktuell))
@@ -412,15 +416,14 @@ def _stimme(k: Kontext, setup: dict, auswahl: dict) -> str:
         if src:
             zeilen.append(f'<li><span>{e(name)}</span> <audio controls preload="none" src="{e(src)}" '
                           f'aria-label="{e(k.t(TEXTE, "probe", name=name))}"></audio></li>')
-    teile = [f'<legend>{e(k.t(TEXTE, "stimme"))}</legend>',
-             f'<label><span>{e(k.t(TEXTE, "stimme"))}</span> <select name="stimme">{"".join(optionen)}</select>'
+    teile = [f'<label><span>{e(k.t(TEXTE, "stimme"))}</span> <select name="stimme">{"".join(optionen)}</select>'
              f'</label>']
-    if not stimmen:
-        teile.append(f'<p class="leer">{e(k.t(TEXTE, "keine_stimmen"))}</p>')
     if zeilen:
         teile.append(f'<details class="aufklapp"><summary>{e(k.t(TEXTE, "hoerproben"))}</summary>'
                      f'<ul class="stimmen">{"".join(zeilen)}</ul></details>')
-    return f'<fieldset class="kp-wahl stimmen">{"".join(teile)}</fieldset>'
+    if not stimmen:
+        teile.append(f'<p class="leer">{e(k.t(TEXTE, "keine_stimmen"))}</p>')
+    return "".join(teile)
 
 
 def _setup_formular(k: Kontext, kopf: str, stand: dict) -> str:

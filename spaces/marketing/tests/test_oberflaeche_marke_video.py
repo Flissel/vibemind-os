@@ -192,7 +192,8 @@ def test_abschnitt_zeigt_gewaehlte_werte(c, v):
 
 
 def _stimmen_feld(a: str) -> str:
-    return a.split('<fieldset class="kp-wahl stimmen">', 1)[1].split("</fieldset>", 1)[0]
+    """Das Feld Stimme: alles nach dem Feld Figur bis zum Knopf Speichern."""
+    return a.split('<select name="figur">', 1)[1].split("</label>", 1)[1].split('<p class="knoepfe">', 1)[0]
 
 
 def _stimmwahl(a: str) -> str:
@@ -206,9 +207,12 @@ def _gewaehlt(a: str) -> list[str]:
 def test_stimme_ist_eine_auswahlliste(c, v):
     a = _abschnitt(c.get(SEITE, headers=H).text)
     assert a.count('<select name="stimme">') == 1
-    assert re.findall(r'<input [^>]*type="radio"[^>]*name="stimme"', a) == [] and 'type="radio"' not in a
+    assert 'type="radio"' not in a
     feld = _stimmen_feld(a)
-    assert feld.startswith("<legend>Stimme</legend><label><span>Stimme</span> <select name=\"stimme\">")
+    # gebaut wie Foliensatz und Figur: Beschriftung mit Auswahlliste, kein eigener Rahmen, "Stimme" nur einmal
+    assert feld.startswith('<label><span>Stimme</span> <select name="stimme">')
+    assert "<fieldset" not in feld and "<legend" not in feld and feld.count("Stimme") == 1
+    assert feld.index('<select name="stimme">') < feld.index("</label>") < feld.index("<details")
     wahl = _stimmwahl(a)
     assert re.findall(r'<option value="([^"]*)"', wahl) == ["", f"konto:{S1}", f"konto:{S2}"]
     assert re.findall(r"<option [^>]*>([^<]*)</option>", wahl) == ["wie im Markenprofil", "Ruhig · premade · de",
@@ -240,6 +244,19 @@ def test_unbekannte_gewaehlte_stimme_bleibt_waehlbar(c, v):
     assert re.findall(r'<option value="([^"]*)"', wahl) == ["", "anna", f"konto:{S1}", f"konto:{S2}"]
     assert '<option value="anna" selected>anna</option>' in wahl
     assert wahl.count(" selected") == 1
+
+
+def test_doppelte_kennung_nur_einmal(c, v):
+    """Meldet die Liste dieselbe Kennung zweimal, zaehlt nur der erste Eintrag: eine Option, hoechstens eine Zeile
+    mit Hoerprobe, nie zwei gewaehlte Optionen."""
+    zweit = {"kennung": S1, "name": "Doppelt", "art": "cloned", "sprache": "en", "hoerprobe": True}
+    v["stand"]["auswahl"]["stimmen"].append(zweit)
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    wahl = _stimmwahl(a)
+    assert re.findall(r'<option value="([^"]*)"', wahl) == ["", f"konto:{S1}", f"konto:{S2}"]
+    assert _gewaehlt(a) == [f"konto:{S1}"] and wahl.count(" selected") == 1
+    assert ">Ruhig · premade · de</option>" in wahl and "Doppelt" not in a
+    assert len(re.findall(r"<audio ", a)) == 1
 
 
 def test_hoerproben_stehen_unter_der_auswahl(c, v, monkeypatch):
@@ -304,7 +321,7 @@ def test_stimme_auswahl_englisch(c, v):
     c.cookies.set("sprache", "en")
     a = _abschnitt(c.get(SEITE, headers=H).text)
     feld = _stimmen_feld(a)
-    assert feld.startswith("<legend>Voice</legend><label><span>Voice</span> ")
+    assert feld.startswith("<label><span>Voice</span> ") and "<legend" not in feld and feld.count("Voice<") == 1
     assert '<option value="">as in the brand profile</option>' in _stimmwahl(a)
     assert "<summary>Voice samples</summary>" in feld and 'aria-label="Voice sample: Ruhig"' in feld
     assert "Hörprobe" not in a and "Stimme<" not in a
