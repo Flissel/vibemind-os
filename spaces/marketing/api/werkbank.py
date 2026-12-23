@@ -23,7 +23,7 @@ from fastapi import APIRouter, Body, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 
-from spaces.marketing.api import medien_mandant, medienablage
+from spaces.marketing.api import medien_mandant, medienablage, video_setup
 from spaces.marketing.api.bilder import _bild_schluessel, _jpeg_pruefen, _ordner
 from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _UNGUELTIGE_EINGABE, _lesen, _lesen_einer, _schluessel,
                                        _schreiben, _uuid_oder_404, lit)
@@ -472,11 +472,13 @@ def arbeit(x_bild_key: str | None = Header(None)):
     """Alle Werke in Arbeit (Werk-Form); `stimme` aus der Markenstimme, sonst 'standard'; `aussprache` die Liste
     der Firma des Werks (Brief 6, nur dieser Mandant; ohne Liste {}); `stimme_wahl` die Wahl am Werk (116, sonst
     None). Die Wahl je Szene steht in szenen[].stimme_wahl (per to_jsonb). `mandant_name` (Welle 1c) ist der Name
-    der Marke aus marketing.mandanten, ohne Zeile dort der leere Text; _video_werk_json bleibt unveraendert."""
+    der Marke aus marketing.mandanten, ohne Zeile dort der leere Text; _video_werk_json bleibt unveraendert.
+    `setup` das Video-Setup der Marke (video_setup.fuer_arbeit, je Marke einmal gelesen, je Werk eine Kopie; nicht
+    lesbar {"nicht_lesbar": True}); ohne Marke oder ohne 117 fehlt der Schluessel."""
     _bild_schluessel(x_bild_key)
     zeilen = _lesen(lambda: "SELECT x.w, coalesce((SELECT m.name FROM marketing.mandanten m "
                             "WHERE m.id = x.w->>'mandant'), '') AS mandant_name FROM marketing.video_arbeit() AS x(w)")
-    werke, aussprache = [], {}
+    werke, aussprache, setups = [], {}, {}
     for z in zeilen:
         w = z.get("w") if isinstance(z, dict) else None
         if not isinstance(w, dict):
@@ -487,9 +489,14 @@ def arbeit(x_bild_key: str | None = Header(None)):
         mandant = w.get("mandant") if isinstance(w.get("mandant"), str) else ""
         if mandant not in aussprache:
             aussprache[mandant] = aussprache_lesen(mandant)
+        if mandant and mandant not in setups:
+            setups[mandant] = video_setup.fuer_arbeit(mandant)
         name = z.get("mandant_name")
-        werke.append({**w, "stimme": stimme or "standard", "aussprache": dict(aussprache[mandant]),
-                      "mandant_name": name if isinstance(name, str) else ""})
+        werk = {**w, "stimme": stimme or "standard", "aussprache": dict(aussprache[mandant]),
+                "mandant_name": name if isinstance(name, str) else ""}
+        if mandant and setups[mandant] is not None:
+            werk["setup"] = dict(setups[mandant])
+        werke.append(werk)
     ids = [str(w["auftrag"]) for w in werke
            if isinstance(w.get("auftrag"), str) and _UUID_MUSTER.fullmatch(w["auftrag"])]
     wahlen = _werk_wahlen(ids)

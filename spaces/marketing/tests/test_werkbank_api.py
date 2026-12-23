@@ -8,7 +8,7 @@ import types
 import pytest
 from fastapi.testclient import TestClient
 
-from spaces.marketing.api import medien_mandant, medienablage, server, video, werkbank
+from spaces.marketing.api import medien_mandant, medienablage, server, video, video_setup, werkbank
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.sync import _db
 from spaces.marketing.tests.test_bilder_api import FalschePsql
@@ -47,6 +47,8 @@ def db(monkeypatch, tmp_path):
     monkeypatch.delenv("MARKETING_WERKBANK_MAX_BYTES", raising=False)
     monkeypatch.setattr(server, "API_KEY", AK)
     monkeypatch.setattr(werkbank.shutil, "disk_usage", lambda o: types.SimpleNamespace(free=10 * 1024 ** 3))
+    # /arbeit liest das Video-Setup je Marke; hier wie ohne 117 (kein Setup, keine Abfrage aus der Warteschlange)
+    monkeypatch.setattr(video_setup, "fuer_arbeit", lambda mandant: None)
     f.ordner = tmp_path
     return f
 
@@ -150,6 +152,56 @@ def test_werk_traegt_mandant_name(db, c, monkeypatch):
                      sql)
     assert len([s for s in db.sql if "marketing.mandanten" in s]) == 1           # keine eigene Abfrage je Werk
     assert not re.search(r"\b(INSERT|UPDATE|DELETE|WITH)\b", sql)
+
+
+def _setup_lesen(monkeypatch, antwort):
+    """video_setup.fuer_arbeit ersetzt: zaehlt die Aufrufe (Marke je Aufruf), gibt immer dasselbe Objekt."""
+    aufrufe = []
+
+    def fuer_arbeit(mandant):
+        aufrufe.append(mandant)
+        return antwort
+    monkeypatch.setattr(video_setup, "fuer_arbeit", fuer_arbeit)
+    monkeypatch.setattr(video, "stimmen_liste", lambda: [])
+    return aufrufe
+
+
+def test_arbeit_haengt_setup_der_marke_an(db, c, monkeypatch):
+    aufrufe = _setup_lesen(monkeypatch, {"stimme": "konto:AbCdEfGh12", "figur": None})
+    db.antworten = [[{"w": {"auftrag": AID, "mandant": "firma-a"}}], [], []]
+    r = c.get(f"{A}/arbeit", headers=B)
+    assert r.status_code == 200
+    assert r.json()["werke"][0]["setup"] == {"stimme": "konto:AbCdEfGh12", "figur": None}
+    assert aufrufe == ["firma-a"]
+
+
+def test_arbeit_ohne_117_kein_setup(db, c, monkeypatch):
+    aufrufe = _setup_lesen(monkeypatch, None)
+    db.antworten = [[{"w": {"auftrag": AID, "mandant": "firma-a"}}], [], []]
+    werk = c.get(f"{A}/arbeit", headers=B).json()["werke"][0]
+    assert "setup" not in werk and aufrufe == ["firma-a"]
+
+
+def test_arbeit_setup_nicht_lesbar_geht_durch(db, c, monkeypatch):
+    _setup_lesen(monkeypatch, {"nicht_lesbar": True})
+    db.antworten = [[{"w": {"auftrag": AID, "mandant": "firma-a"}}], [], []]
+    werk = c.get(f"{A}/arbeit", headers=B).json()["werke"][0]
+    assert werk["setup"] == {"nicht_lesbar": True}
+
+
+def test_arbeit_liest_setup_einmal_je_marke(db, monkeypatch):
+    """Zwei Werke derselben Marke: ein Aufruf, je Werk eine eigene Kopie. Ohne Marke kein Aufruf und kein setup.
+    Direkt gerufen (nicht ueber HTTP), damit die Gleichheit der Objekte pruefbar bleibt."""
+    gegeben = {"stimme": "konto:AbCdEfGh12", "figur": None}
+    aufrufe = _setup_lesen(monkeypatch, gegeben)
+    db.antworten = [[{"w": {"auftrag": AID, "mandant": "firma-a"}}, {"w": {"auftrag": VID2, "mandant": "firma-a"}},
+                     {"w": {"auftrag": AID}}], [], [], []]
+    erstes, zweites, drittes = werkbank.arbeit(x_bild_key=BK)["werke"]
+    assert aufrufe == ["firma-a"]
+    assert "setup" not in drittes
+    assert erstes["setup"] == gegeben and zweites["setup"] == gegeben
+    assert erstes["setup"] is not zweites["setup"]
+    assert erstes["setup"] is not gegeben and zweites["setup"] is not gegeben
 
 
 
