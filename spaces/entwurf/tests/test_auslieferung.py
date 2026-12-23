@@ -333,8 +333,12 @@ def rahmen_src(antwort: Antwort) -> str:
     return html.unescape(treffer[0])
 
 
-@pytest.mark.parametrize("fuer", [(), ("document",), ("iframe", "iframe"), ("document", "iframe"), ("Iframe",),
-                                  ("iframe, iframe",), ("frame",), ("embed",), ("object",), ("empty",), ("",)], ids=str)
+NICHT_DIREKT = [(), ("document",), ("iframe", "iframe"), ("image", "image"), ("document", "iframe"),
+                ("iframe", "image"), ("Iframe",), ("iframe, iframe",), ("frame",), ("embed",), ("object",),
+                ("empty",), ("",)]
+
+
+@pytest.mark.parametrize("fuer", NICHT_DIREKT, ids=str)
 def test_html_nur_im_rahmen(hole, ablage, fuer):
     kennung = fertig(ablage, titel="<script>x</script>\"'&")
     for weg in (f"/{kennung}/", f"/{kennung}/index.html", f"/{kennung}/fassung/1/", f"/{kennung}/fassung/1/index.html"):
@@ -367,11 +371,39 @@ def test_adresse_im_rahmen(hole, ablage, name, roh, src):
         assert hole(rahmen_src(antwort)).inhalt == b"innen"
 
 
-def test_nur_html_bekommt_einen_rahmen(hole, ablage):
+@pytest.mark.parametrize("fuer", NICHT_DIREKT, ids=str)
+def test_svg_als_eigene_seite_nur_im_rahmen(hole, ablage, fuer):
+    # Als Seite geoeffnet fuehrt der Browser Skripte in einer SVG-Datei aus.
     kennung = fertig(ablage)
-    for name in ("a.css", "a.js", "s.woff2", "a.json", "a.svg", "a.png", "a.jpg", "a.webp"):
+    for name in ("logo.svg", "LOGO2.SVG"):
+        legen(ablage, kennung, name, b"<svg><script>x</script></svg>")
+        for weg in (f"/{kennung}/{name}", f"/{kennung}/fassung/1/{name}"):
+            antwort = hole(weg, fuer=fuer)
+            assert antwort.status == 200
+            assert antwort.koepfe.get_all("Content-Type") == ["text/html; charset=utf-8"]
+            assert antwort.koepfe.get_all("Content-Security-Policy") == [auslieferung.RICHTLINIE_RAHMEN]
+            assert rahmen_src(antwort) == weg + "?innen"
+            assert b"<script" not in antwort.inhalt
+    assert hole(f"/{kennung}/fehlt.svg", fuer=fuer).status == 404
+
+
+@pytest.mark.parametrize("fuer", ["iframe", "image"])
+def test_direkt_als_bild_und_im_rahmen(hole, ablage, fuer):
+    kennung = fertig(ablage)
+    inhalt = b"<svg><script>x</script></svg>\r\n"
+    legen(ablage, kennung, "logo.svg", inhalt)
+    for name, erwartet, typ in [("logo.svg", inhalt, "image/svg+xml"),
+                                ("index.html", START + b"1", "text/html; charset=utf-8")]:
+        antwort = hole(f"/{kennung}/{name}", fuer=(fuer,))
+        assert (antwort.status, antwort.inhalt, antwort.koepfe["Content-Type"]) == (200, erwartet, typ)
+        assert antwort.koepfe.get_all("Content-Security-Policy") == [auslieferung.RICHTLINIE]
+
+
+def test_andere_endungen_bekommen_nie_einen_rahmen(hole, ablage):
+    kennung = fertig(ablage)
+    for name in ("a" + endung for endung in pfade.INHALTSTYPEN if endung not in (".html", ".svg")):
         legen(ablage, kennung, name, b"inhalt")
-        for fuer in ((), ("document",), ("script",)):
+        for fuer in ((), ("document",), ("script",), ("image", "image")):
             antwort = hole(f"/{kennung}/{name}", fuer=fuer)
             assert (antwort.status, antwort.inhalt) == (200, b"inhalt")
             assert antwort.koepfe.get_all("Content-Security-Policy") == [auslieferung.RICHTLINIE]
@@ -500,7 +532,8 @@ def test_andere_methoden(hole, ablage, methode):
 def test_head(hole, ablage):
     wartend, kennung = bestellen(ablage, "Umzug"), fertig(ablage)
     legen(ablage, kennung, "a.js", b"x" * 1000)
-    for weg in (f"/{kennung}/", f"/{kennung}/a.js", f"/{wartend}/", f"/{kennung}", "/x"):
+    legen(ablage, kennung, "a.svg", b"x" * 1000)
+    for weg in (f"/{kennung}/", f"/{kennung}/a.js", f"/{kennung}/a.svg", f"/{wartend}/", f"/{kennung}", "/x"):
         for fuer in (("iframe",), ("document",)):
             voll, kopf = hole(weg, fuer=fuer), hole(weg, "HEAD", fuer=fuer)
             assert kopf.inhalt == b""

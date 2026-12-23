@@ -7,9 +7,9 @@ Einen Schluessel gibt es nicht; Anfragen mit Origin sind erlaubt, weil eine Seit
 
 Der Rahmen: Keine Richtlinie hindert eine Seite daran, sich selbst zu einer anderen Adresse zu
 schicken, etwa zu einem anderen Dienst auf diesem Rechner. Das kann nur eine Seite darum herum, mit
-`frame-src 'self'`. Darum gibt es HTML nur, wenn der Browser es fuer einen Rahmen holt; sonst kommt
-unsere eigene Rahmenseite. Ob es ein Rahmen ist, sagt `Sec-Fetch-Dest`: Den Kopf setzt der Browser,
-eine Seite kann ihn nicht faelschen.
+`frame-src 'self'`. Darum gibt es HTML und SVG, das als Seite geoeffnet ebenso Skripte ausfuehrt, nur
+fuer einen Rahmen oder als Bild; sonst kommt unsere eigene Rahmenseite. Wofuer der Browser eine Datei
+holt, sagt `Sec-Fetch-Dest`: Den Kopf setzt er selbst, eine Seite kann ihn nicht faelschen.
 
 Was bleibt: WebRTC laesst sich mit keiner Richtlinie sperren.
 """
@@ -41,6 +41,10 @@ _STARTSEITE = "index.html"
 
 # Schriften und Module holt der Browser mit CORS, und in der Sandbox ist die eigene Herkunft "null".
 _MIT_CORS = frozenset({".js", ".woff2"})
+
+# Als eigene Seite geoeffnet fuehren diese Skripte aus. Direkt gibt es sie nur fuer die Ziele darunter.
+_MIT_RAHMEN = frozenset({".html", ".svg"})
+_DIREKT = ("iframe", "image")
 
 _NEU_LADEN = '<meta http-equiv="refresh" content="5">'
 
@@ -137,9 +141,10 @@ class _Griff(Anfrage):
         except OSError:  # seit der Pruefung verschwunden
             raise _NichtGefunden from None
         endung = pfade.endung(datei.parts)
-        if endung == ".html" and self.kopf("Sec-Fetch-Dest") != "iframe":
+        if endung in _MIT_RAHMEN and self.kopf("Sec-Fetch-Dest") not in _DIREKT:
             self.koepfe = {**self.koepfe, "Content-Security-Policy": RICHTLINIE_RAHMEN}
-            inhalt = _rahmenseite(auftrag, weg)
+            self.antworten(200, _rahmenseite(auftrag, weg), pfade.INHALTSTYPEN[".html"])
+            return
         self.antworten(200, inhalt, pfade.INHALTSTYPEN[endung],
                        {"Access-Control-Allow-Origin": "null"} if endung in _MIT_CORS else None)
 
