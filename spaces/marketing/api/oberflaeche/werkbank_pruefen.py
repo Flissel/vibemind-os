@@ -30,6 +30,7 @@ from spaces.marketing.api.oberflaeche import daten, huelle, medien, werkbank
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 from spaces.marketing.api.oberflaeche.werkbank import MIT_CLIP, SEITE, WUNSCH_MAX, _CLIP, _ganz, _kurz, _liste
 from spaces.marketing.claw import ton_dienst
+from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 
 SKRIPT = f"{SEITE}/pruefen.js"
 SKRIPT_DATEI = Path(__file__).resolve().parent / "werkbank_pruefen.js"
@@ -152,6 +153,11 @@ TEXTE = {
         "zurueckgenommen": "Der gespeicherte Wunsch wurde zurückgenommen.",
         "anhalten": "In Szene {nr} ist inzwischen etwas anderes gespeichert. Sieh es dir an und drück dann noch "
                     "einmal.",
+        # Reel (Kurzform, 119): was das Konzept je Szene vorgab, und der Satz statt Verbessern
+        "vorgabe": "Vorgabe aus dem Konzept",
+        "vg_avatar": "Figur spricht", "vg_bild": "Bild {datei}", "vg_motiv": "Motiv: {motiv}",
+        "vg_clip": "Clip {datei}", "vg_folie": "Folie {art}", "vg_schlagwort": "Schlagwort: {text}",
+        "reel_satz": REEL_SATZ,
     },
     "en": {
         "hinweis": "Watch the video, read the texts and write down a wish per scene. “Improve” rebuilds the scenes "
@@ -246,6 +252,10 @@ TEXTE = {
         "neu_gespeichert": "Now saved: “{wunsch}”. Saving your text replaces it.",
         "zurueckgenommen": "The saved wish was withdrawn.",
         "anhalten": "Something else has been saved in scene {nr} in the meantime. Have a look and then press again.",
+        "vorgabe": "Brief from the concept",
+        "vg_avatar": "Presenter speaks", "vg_bild": "Image {datei}", "vg_motiv": "Motif: {motiv}",
+        "vg_clip": "Clip {datei}", "vg_folie": "Slide {art}", "vg_schlagwort": "Keyword: {text}",
+        "reel_satz": "You change a reel in its concept and hand it to the workbench again.",
     },
 }
 
@@ -526,6 +536,47 @@ def _mehr_html(k: Kontext, s: dict) -> str:
     return f'<details class="mehr"><summary>{e(k.t(TEXTE, "mehr"))}</summary>{"".join(teile)}</details>'
 
 
+def _vorgabe_bild(k: Kontext, b: dict) -> list[str]:
+    """Zeilen zu einem Bild der Vorgabe: Figur, Folie mit Art, sonst datei (Bild oder Clip) vor motiv."""
+    art = b.get("bild")
+    if art == "avatar":
+        return [k.t(TEXTE, "vg_avatar")]
+    if art == "folie":
+        folie = str(b.get("folie") or "")
+        name = _wt(k, "v_" + folie) if folie in werkbank.VORLAGEN else _kurz(folie, 40)
+        return [k.t(TEXTE, "vg_folie", art=name)] if name else []
+    zeilen = []
+    datei = _kurz(b.get("datei"))
+    if datei:
+        zeilen.append(k.t(TEXTE, "vg_clip" if art == "clip" else "vg_bild", datei=datei))
+    motiv = _kurz(b.get("motiv"))
+    if motiv:
+        zeilen.append(k.t(TEXTE, "vg_motiv", motiv=motiv))
+    return zeilen
+
+
+def _vorgabe_html(k: Kontext, s: dict) -> str:
+    """Reel (Kurzform, 119): was das Konzept fuer diese Szene vorgab (vorgabe, die Abschnitte der Szene). Je Abschnitt
+    ein Listenpunkt mit seinem Text (sagt), darunter seine Bilder in ihrer Reihenfolge (erstes Bild, dann weitere) und
+    das Schlagwort. Alles kommt aus dem Konzept und geht gekuerzt und escaped in die Seite; ohne Vorgabe leer."""
+    punkte = []
+    for a in _liste(s.get("vorgabe")):
+        if not isinstance(a, dict):
+            continue
+        zeilen = [z for b in (a, *_liste(a.get("weitere"))) if isinstance(b, dict) for z in _vorgabe_bild(k, b)]
+        schlagwort = _kurz(a.get("schlagwort"))
+        if schlagwort:
+            zeilen.append(k.t(TEXTE, "vg_schlagwort", text=schlagwort))
+        sagt = _kurz(a.get("sagt"))
+        if not sagt and not zeilen:
+            continue
+        punkte.append("<li>" + (f'<p class="lesetext">{e(sagt)}</p>' if sagt else "")
+                      + "".join(f'<p class="meta">{e(z)}</p>' for z in zeilen) + "</li>")
+    if not punkte:
+        return ""
+    return f'<h3>{e(k.t(TEXTE, "vorgabe"))}</h3><ol>{"".join(punkte)}</ol>'
+
+
 def _szene_kopf(k: Kontext, s: dict, beginn: str = "", notiert: bool = False) -> str:
     """beginn: m:ss der Szene im fertigen Video (nur mit Kasten), rechts im Kopf. notiert: die Marke "Wunsch
     notiert" (Brief 8b) verborgen in den Chips neben dem Knopf; das Skript zeigt sie, solange ein Feld der Szene vom
@@ -731,7 +782,7 @@ def _wunsch_html(k: Kontext, s: dict) -> str:
 def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, offen: bool,
                meldung: str = "", quelle: str = "", ton: bool = False,
                aussprache: dict[str, str] | None = None, kasten: str = "",
-               stimme: tuple[list[str], bool] | None = None) -> str:
+               stimme: tuple[list[str], bool] | None = None, reel: bool = False) -> str:
     """meldung: Rueckmeldung eines Einzel-Formulars dieser Szene (?s=nr), oben in der Szene statt oben auf der Seite.
     quelle: signierte Adresse des Clips (quellen), leer ohne Clip. offen: das Video laesst sich noch aendern (nicht
     gesendet); sonst nur lesen, ohne Felder und Knoepfe. ton: der Knopf Nur Ton neu (ton_neu_erlaubt).
@@ -739,10 +790,12 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
     stimme: (Namen, Werk hat eine Wahl) fuer die Auswahl an der Szene (Brief 9), None = keine Auswahl.
     kasten: Kopfzeile fuer den Kasten (kasten_kopf), nur mit fertigem Video. Dann steht alles nach dem Kopf in einem
     Rumpf (.kasten-rumpf, letztes Kind des li), den das Skript in den Kasten verschiebt; ohne bleibt das li wie
-    vorher."""
+    vorher. reel: ein Reel (Kurzform) wird nicht Szene fuer Szene geaendert; vor den Details steht die Vorgabe des
+    Konzepts, und es gibt weder Wunsch noch eigenen Text noch die Marken f-, v-, ws- des grossen Formulars (und damit
+    auch keine Marke "Wunsch notiert" im Kopf)."""
     nr = s["nr"]
     kopf = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
-    kopf.append(_szene_kopf(k, s, uhr(start) if kasten else "", bool(kasten) and offen))
+    kopf.append(_szene_kopf(k, s, uhr(start) if kasten else "", bool(kasten) and offen and not reel))
     teile = []
     if _selbst_geaendert(s):
         teile.append(f'<p class="meta vermerk">{e(k.t(TEXTE, "selbst_satz"))}</p>')
@@ -762,8 +815,10 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
         teile.append(_stimme_szene_html(k, s, stimme[0], stimme[1]))
     if aussprache is not None and aussprache_erlaubt(s, offen):
         teile.append(_aussprache_html(k, s, aussprache))
+    if reel:
+        teile.append(_vorgabe_html(k, s))
     teile.append(_mehr_html(k, s))
-    if offen:
+    if offen and not reel:
         teile.append(_wunsch_html(k, s))
         if selbst_erlaubt(s):
             teile.append(_selbst_html(k, s))
@@ -815,6 +870,14 @@ def fuss_html(k: Kontext, aid: str, fertig: bool) -> str:
             f'<button type="submit" name="weg" value="verbessern">{e(k.t(TEXTE, "verbessern"))}</button>{an_sales}'
             f'</div><p class="meta anhalten" role="status" data-anhalten="{e(k.t(TEXTE, "anhalten"))}" hidden></p>'
             f'<p class="meta">{e(k.t(TEXTE, "verbessern_hinweis"))}</p></div>')
+
+
+def reel_fuss_html(k: Kontext, fertig: bool) -> str:
+    """Fuss eines offenen Reels statt der Knoepfe des grossen Formulars: der Satz, dass ein Reel im Konzept geaendert
+    wird, und, wenn erlaubt, Fertig, an Sales (gehoert zum eigenen Formular wb-an-sales, form=)."""
+    an_sales = (f'<p><button type="submit" form="wb-an-sales">{e(k.t(TEXTE, "fertig_an_sales"))}</button></p>'
+                if fertig else "")
+    return f'<p class="hinweis">{e(k.t(TEXTE, "reel_satz"))}</p>{an_sales}'
 
 
 def ganz_neu_html(k: Kontext, aid: str) -> str:
@@ -1022,6 +1085,7 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     if gesendet:
         k.hinweis = k.t(TEXTE, "hinweis_gesendet")
     offen = not gesendet and d.get("stand") not in BEENDET
+    reel = d.get("reel") is True          # Kurzform (119): nur im Konzept zu aendern, kein grosses Formular
     fertig = fertig_erlaubt(d, werk, gesendet)
     eigen = (_kurz(zeile.get("thema")) or _kurz(zeile.get("titel"))) if zeile else ""
     titel = eigen or _wt(k, "titel")
@@ -1056,17 +1120,19 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     liste = [szene_html(k, s, kennungen.get(str(s["nr"])), m, starts.get(s["nr"]), offen,
                         meldung if s["nr"] == bei else "", clips.get(s["nr"], ""), s["nr"] in ton,
                         eintraege if s["nr"] in aus else None, kaesten.get(s["nr"], ""),
-                        (namen, wahl is not None) if s["nr"] in stimme else None) for s in szenen]
+                        (namen, wahl is not None) if s["nr"] in stimme else None, reel) for s in szenen]
     leer = "" if gliederung or liste else f'<p class="leer">{e(_wt(k, "noch_kein_werk"))}</p>'
     inhalt = f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>'
-    if offen:
+    if offen and reel:
+        formular = f'<div class="reel">{inhalt}{reel_fuss_html(k, fertig is not None)}</div>'
+    elif offen:
         formular = (f'<form id="wb-abgabe" method="post" action="{SEITE}/{aid}/verbessern" autocomplete="off">'
                     f'{werkbank._csrf()}{inhalt}{fuss_html(k, aid, fertig is not None)}</form>')
     else:
         formular = f'<div class="nur-lesen">{inhalt}</div>'
     spieler = player_html(k, werk, szenen, m, video, clips, nicht_zeigbar=roh != "leer" and m == "leer")
     flaeche = f'<div class="flaeche">{spieler}{formular}</div>'
-    unten = (_fertig_html(k, werk, zeile, offen) + (ganz_neu_html(k, aid) if offen else "")
+    unten = (_fertig_html(k, werk, zeile, offen) + (ganz_neu_html(k, aid) if offen and not reel else "")
              + (_kleine_formulare(aid, szenen, werk, kennungen, fertig, ton, aus, stimme) if offen else ""))
     rumpf = (f'<div class="werkbank pruefen" data-modus="{m}" data-aid="{aid}">{"".join(kopf)}{flaeche}'
              f'{unten}<script src="{SKRIPT}" defer></script>{karte_skript}</div>')

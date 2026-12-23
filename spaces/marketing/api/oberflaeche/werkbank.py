@@ -43,7 +43,8 @@ AUFTRAG = ("offen", "in_arbeit", "werkbank", "erzeugt", "wartet_freigabe", "fert
 MIT_VIDEO = ("erzeugt", "wartet_freigabe", "fertig")
 ENDE = ("fehler", "abgebrochen", "abgelaufen")
 BILDARTEN = ("slide", "avatar_gross", "avatar_slide", "clip")
-VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm")
+VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm",
+            "bildszene", "avatar", "clipszene")          # die letzten drei: Hochformat eines Reels (Kurzform, 119)
 MELDUNGEN = ("versucht", "neu_bauen", "entschieden")
 
 TEXTE = {
@@ -76,7 +77,7 @@ TEXTE = {
         "b_avatar_slide": "Avatar vor der Slide", "b_clip": "Filmischer Clip",
         "v_titel": "Titel", "v_stichpunkte": "Stichpunkte", "v_zahl": "Zahl", "v_zitat": "Zitat",
         "v_vergleich": "Vergleich", "v_agenda": "Agenda", "v_code": "Code", "v_ausgaenge": "Drei Ausgänge",
-        "v_bildschirm": "Bildschirm",
+        "v_bildschirm": "Bildschirm", "v_bildszene": "Bild", "v_avatar": "Figur spricht", "v_clipszene": "Clip",
         "belege": "Belege", "keine_belege": "Keine Belege angegeben.", "wuensche": "Bisherige Wünsche",
         "video": "Das fertige Video", "video_veraltet": "Seit dem Zusammenfügen hat sich eine Szene geändert.",
         "video_titel": "Titel", "beschreibung": "Beschreibung", "zeitmarken": "Zeitmarken für YouTube",
@@ -114,7 +115,7 @@ TEXTE = {
         "b_avatar_slide": "Avatar in front of the slide", "b_clip": "Cinematic clip",
         "v_titel": "Title", "v_stichpunkte": "Bullet points", "v_zahl": "Number", "v_zitat": "Quote",
         "v_vergleich": "Comparison", "v_agenda": "Agenda", "v_code": "Code", "v_ausgaenge": "Three exits",
-        "v_bildschirm": "Screen",
+        "v_bildschirm": "Screen", "v_bildszene": "Image", "v_avatar": "Presenter speaks", "v_clipszene": "Clip",
         "belege": "Evidence", "keine_belege": "No evidence given.", "wuensche": "Earlier wishes",
         "video": "The finished video", "video_veraltet": "A scene has changed since the video was put together.",
         "video_titel": "Title", "beschreibung": "Description", "zeitmarken": "Timestamps for YouTube",
