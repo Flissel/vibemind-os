@@ -599,6 +599,26 @@ def test_eigenes_werk_im_aufruf_abgewiesen(monkeypatch, name, kw):
 
 
 @pytest.mark.parametrize("name, kw", VIDEO_AUFRUFE)
+def test_eigenes_werk_faellt_im_protokoll_weg(monkeypatch, name, kw):
+    """Ueber das Protokoll kommt es gar nicht erst an: der Aufruf laeuft am offenen Video der eigenen Firma."""
+    pytest.importorskip("mcp")
+    import anyio
+    from mcp.server.fastmcp import FastMCP
+
+    from spaces.marketing.claw.mcp_huelle import im_thread
+
+    fremdes = "7d8e9f00-1122-4334-8556-778899aabbcc"
+    aufrufe = _api_antwortet(monkeypatch, 200, json.dumps({"ok": True, "szenen": [{"nr": 3}]}))
+    server = FastMCP("probe")
+    for fn in _video_werkzeuge().values():
+        server.tool()(im_thread(fn))
+    anyio.run(server.call_tool, name, {**kw, "werk": fremdes, "firma": "beta"})
+    (aufruf,) = aufrufe
+    assert f"/api/agent/chat/werkbank/{WERK}/" in aufruf["url"] and aufruf["url"].endswith("?firma=alpha")
+    assert fremdes not in json.dumps(aufruf) and "beta" not in json.dumps(aufruf)
+
+
+@pytest.mark.parametrize("name, kw", VIDEO_AUFRUFE)
 def test_video_werkzeug_schreibt_am_gebundenen_video(monkeypatch, name, kw):
     aufrufe, api = _api_antwortet(monkeypatch, 200, json.dumps({"ok": True, "szenen": [{"nr": 3}]})), FalscheApi()
     assert _video_werkzeuge(api)[name](**kw)["ok"] is True

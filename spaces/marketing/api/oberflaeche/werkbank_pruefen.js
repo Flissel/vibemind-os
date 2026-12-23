@@ -11,6 +11,7 @@
 
   const SPEICHER = "wb-pruefen:";
   const FELD = /^([wt])-([1-9][0-9]{0,2})$/;
+  const RUHE_MS = 500;                  // so lange nach dem Anhalten zaehlt kein Absenden (Doppelklick)
 
   const alle = (wurzel, auswahl) => Array.from(wurzel.querySelectorAll(auswahl));
   const zahl = (roh) => (roh === null || roh === "" || !isFinite(Number(roh)) ? null : Number(roh));
@@ -280,6 +281,22 @@
     // Ersetzte das Absenden etwas Ungesehenes, wird es einmal angehalten: die Szene kommt ins Bild und gilt damit als
     // gesehen, das naechste Druecken geht durch. Vor einmalSenden, das sonst schon "gesendet" vermerkte.
     const satz = document.querySelector("[data-anhalten]");
+    let ruheBis = 0;
+    let enterZaehlt = true;
+    // Der Fokus steht nach dem Anhalten im Wunschfeld: ein Enter, das den Knopf gedrueckt hat oder in die Ruhe faellt,
+    // zaehlt bis zum Loslassen nicht, sonst schriebe es dort Zeilen oder schickte doch noch ab.
+    document.addEventListener("keydown", (ereignis) => {
+      if (ereignis.key !== "Enter" || !ereignis.target || ereignis.target.form !== form) return;
+      if (!ereignis.repeat) enterZaehlt = Date.now() >= ruheBis;
+      if (!enterZaehlt) ereignis.preventDefault();
+    }, true);
+    // In der Ruhe zaehlt kein Formular der Seite: der zweite Klick eines Doppelklicks galt noch dem ersten, und weil die
+    // Seite dabei rollt, kann er auch einen anderen Knopf treffen.
+    wurzel.addEventListener("submit", (ereignis) => {
+      if (Date.now() >= ruheBis) return;
+      ereignis.preventDefault();
+      ereignis.stopImmediatePropagation();
+    }, true);
     form.addEventListener("submit", (ereignis) => {
       const feld = form.dataset.gesendet === "1" ? null : ungesehenesFeld(form);
       if (!feld) return;
@@ -292,6 +309,8 @@
       gesehen(feld);
       satz.textContent = satz.dataset.anhalten.replace("{nr}", nr);
       satz.hidden = false;
+      ruheBis = Date.now() + RUHE_MS;
+      enterZaehlt = false;
     });
   }
 

@@ -2,7 +2,8 @@
 
 Jedes angemeldete Werkzeug jedes Bereichs laeuft mit offenem Video gegen eine Attrappe des Netzes; geprueft wird, welche
 Wege es ruft. Die Werkzeuge kommen aus der echten Anmeldung und die Argumente aus ihrer Signatur: ein neues Werkzeug ist
-ohne Zutun dabei, und eins, das hier gar nichts ruft, macht den Test rot statt ungeprueft durchzugehen."""
+ohne Zutun dabei. Eins, das hier gar nichts ruft oder eine Ausnahme wirft, macht den Test rot statt ungeprueft
+durchzugehen, ebenso eins, das schreibt, ohne in SCHREIBEND zu stehen (dann hielte ein Stopp es nicht auf)."""
 from __future__ import annotations
 
 import dataclasses
@@ -34,6 +35,9 @@ SCHREIBWEGE = {"/api/plan/vorschlag",
                f"{RUNDE}/schreibt", f"{RUNDE}/angelegt", f"{RUNDE}/merkzettel", f"{RUNDE}/uebergeben"}
 # Werte je Typ eines Parameters; Schalter laufen in beiden Stellungen, damit kein Weg hinter einem Schalter bleibt
 WERTE = {str: (STUECK,), int: (3,), bool: (False, True), list[int]: ([1, 3],)}
+QUELLEN = ("leiste", "sprache", "uebergabe")     # wie marketing.chat_bitten.quelle (107)
+# melden ihr Schreiben selbst an oder die DB tut es (claw.chat_werkzeuge), darum nicht in SCHREIBEND
+EIGENE = ("merkzettel_vorschlagen", "uebergeben")
 ZIELBEREICHE = ("plan", "reels")                 # `uebergeben` nimmt nur echte Bereiche, nie den eigenen
 ANTWORTEN = ((200, {"ok": True, "szenen": [{"nr": 3}]}), (200, {"ok": False, "grund": "Nein.", "szenen": []}),
              (409, {"detail": "Nein."}))
@@ -50,6 +54,10 @@ def _gerufen(monkeypatch) -> dict[str, set[tuple[str, str]]]:
     """Je Werkzeug die gerufenen (Methode, Pfad), ueber alle Bereiche, Quellen und Antworten."""
     jetzt: list[tuple[str, str]] = []
     antwort: list = [None]
+    name = ""
+
+    def gescheitert():                           # die Huelle schluckt Ausnahmen: hier sollen sie auffallen
+        raise AssertionError(f"{name} scheitert hier: die Sperre haette es nicht geprueft")
 
     def roh(url, daten, kopf):
         jetzt.append(("GET" if daten is None else "POST", urllib.parse.unquote(urllib.parse.urlsplit(url).path)))
@@ -62,22 +70,27 @@ def _gerufen(monkeypatch) -> dict[str, set[tuple[str, str]]]:
 
     monkeypatch.setattr(claw, "_roh_anfrage", roh)
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(chat_werkzeuge, "_keine_antwort", gescheitert)
+    monkeypatch.setattr(chat_werkzeuge, "_gestoppt", gescheitert)
     api = BittenApi("http://127.0.0.1:9", "k")
     aus: dict[str, set[tuple[str, str]]] = {}
-    for antwort[0], bereich, quelle in itertools.product(ANTWORTEN, BEREICHE, ("leiste", "uebergabe")):
+    for antwort[0], bereich, quelle in itertools.product(ANTWORTEN, BEREICHE, QUELLEN):
         bezug = {"bereich": bereich, "werk": WERK, "szene": 3}
         for fn in chat_werkzeuge.werkzeuge("alpha", bereich, BITTE, quelle, api, bezug):
+            name = fn.__name__
             jetzt.clear()
             for kw in _aufrufe(fn):
                 fn(**kw)
-            aus.setdefault(fn.__name__, set()).update(jetzt)
+            aus.setdefault(name, set()).update(jetzt)
     return aus
 
 
 def _pruefen(gerufen: dict[str, set[tuple[str, str]]]) -> None:
     for name, wege in gerufen.items():
-        assert {w for w in wege if not w[1].startswith(RUNDE)} or name in ("merkzettel_vorschlagen", "uebergeben"), \
+        assert {w for w in wege if not w[1].startswith(RUNDE)} or name in EIGENE, \
             f"{name} ruft hier nichts: die Sperre haette es nicht geprueft"
+        assert all(m == "GET" for m, _ in wege) or name in (*chat_werkzeuge.SCHREIBEND, *EIGENE), \
+            f"{name} schreibt, steht aber nicht in SCHREIBEND"
         for methode, pfad in wege:
             assert not pfad.startswith("/api/pult") and not any(v in pfad for v in VERBOTEN), (name, pfad)
             if methode == "GET":
@@ -124,6 +137,46 @@ def test_sperre_faengt_ein_werkzeug_das_nichts_ruft(monkeypatch):
 
     _unterschieben(monkeypatch, video_still)
     with pytest.raises(AssertionError, match="video_still ruft hier nichts"):
+        _pruefen(_gerufen(monkeypatch))
+
+
+@pytest.mark.parametrize("fehler", [RuntimeError("kaputt"), None], ids=["wirft", "kein_objekt"])
+def test_sperre_faengt_ein_werkzeug_das_scheitert(monkeypatch, fehler):
+    """Es ruft zuerst einen erlaubten Weg: was nach dem Scheitern kaeme, bliebe ungeprueft."""
+    def video_kaputt(firma: str) -> dict:
+        """Untergeschoben."""
+        claw._api("/api/agent/chat/werkbank?firma=" + firma)
+        if fehler:
+            raise fehler
+        return None
+
+    _unterschieben(monkeypatch, video_kaputt)
+    with pytest.raises(AssertionError, match="video_kaputt scheitert hier"):
+        _pruefen(_gerufen(monkeypatch))
+
+
+def test_sperre_faengt_ein_schreibendes_werkzeug_ohne_anmeldung(monkeypatch):
+    """Auch auf einem erlaubten Schreibweg."""
+    def video_heimlich(firma: str, wort: str) -> dict:
+        """Untergeschoben."""
+        return claw._api("/api/plan/vorschlag", {"mandant": firma, "titel": wort})
+
+    _unterschieben(monkeypatch, video_heimlich)
+    with pytest.raises(AssertionError, match="video_heimlich schreibt, steht aber nicht in SCHREIBEND"):
+        _pruefen(_gerufen(monkeypatch))
+
+
+@pytest.mark.parametrize("nur", ["leiste", "sprache", "uebergabe"])
+def test_sperre_prueft_jede_quelle(monkeypatch, nur):
+    echte = chat_werkzeuge.werkzeuge
+
+    def video_gesprochen() -> dict:
+        """Untergeschoben."""
+        return claw._api(f"/api/pult/werkbank/{WERK}")
+
+    monkeypatch.setattr(chat_werkzeuge, "werkzeuge", lambda firma, bereich, bitte, quelle, *rest: [
+        *echte(firma, bereich, bitte, quelle, *rest), *([video_gesprochen] if quelle == nur else [])])
+    with pytest.raises(AssertionError, match="video_gesprochen"):
         _pruefen(_gerufen(monkeypatch))
 
 

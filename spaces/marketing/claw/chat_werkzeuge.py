@@ -47,7 +47,8 @@ GESTOPPT = "Die Bitte wurde gestoppt oder ist abgelaufen; es wurde nichts angele
 # Werkzeuge, die etwas anlegen: vor jedem Aufruf meldet der Server die Bitte als schreibend (`BittenApi.schreibt`).
 # Lehnt die DB das ab (Stopp des Betreibers oder abgelaufene Vergabe), wird nichts angelegt.
 SCHREIBEND = frozenset({"plan_vorschlagen", "video_wunsch_eintragen", "video_ton_vormerken"})
-# Setzt nur der Server, nie das Modell: in keinem Schema, und ein Aufruf damit wird abgewiesen.
+# Setzt nur der Server, nie das Modell: in keinem Schema. Nennt ein Aufruf sie trotzdem, fallen sie im Protokoll still
+# weg und die Bindung an Firma und offenes Video bleibt; nur ein direkter Python-Aufruf damit wird abgewiesen.
 GEBUNDEN = ("firma", "werk")
 MERKZETTEL_TITEL_MAX = 80
 PFLICHT = ("MK_CHAT_FIRMA", "MK_CHAT_BEREICH", "MK_CHAT_BEZUG", "MK_CHAT_BITTE")

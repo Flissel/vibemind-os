@@ -150,7 +150,7 @@ def test_karte_json_zeilen_kosten_marken(c, k):
                       {"nr": 2, "wunsch": "", "marke": m(None)}, {"nr": 3, "wunsch": "", "marke": m("")}]}
     assert k.von("werk_vorgemerkt") == [("alpha", AID)] and not k.schreibend() - {"werk_vorgemerkt"}
     en = c.get(KARTE, headers=EN).json()
-    assert en["zeilen"][1]["text"] == "New audio only"
+    assert en["zeilen"][1]["text"] == "Voice only, again"
     assert en["kosten"] == "2 scenes will be spoken again, this can cost money."
 
 
@@ -459,9 +459,11 @@ def test_texte_de_und_en_vollstaendig():
     for satz in ("Vorgemerkt", "Nur Ton neu", "Ja, anwenden", GEAENDERT, BELEGT,
                  "{n} Szenen werden neu gesprochen, das kann Geld kosten."):
         assert satz in de.values(), satz
-    for satz in ("Noted", "New audio only", "Yes, apply",
+    for satz in ("Noted", "Voice only, again", "Yes, apply",
                  "Something has changed in the meantime. Please check the card again."):
         assert satz in en.values(), satz
+    for s in ("de", "en"):                       # auf der Karte heisst es wie der Knopf der Seite
+        assert werkbank_karte.TEXTE[s]["nur_ton"] == werkbank_pruefen.TEXTE[s]["ton_neu"]
     assert werkbank_pruefen.TEXTE["de"]["e_ungesehen"] == ANDERER == werkbank_api.ANDERER_WUNSCH_SATZ
     assert werkbank_pruefen.TEXTE["de"]["e_belegt"] == BELEGT == werkbank_api.BELEGT_SATZ
 

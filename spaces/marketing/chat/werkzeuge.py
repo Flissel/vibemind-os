@@ -125,7 +125,8 @@ def videos_lesen(firma: str) -> dict:
 
 def video_lesen(firma: str, video: str) -> dict:
     """Liest ein langes Video aus der Werkbank: Gliederung, Szenen mit Sprechtext und offene Vorschläge.
-    Nimm das, wenn es um ein bestimmtes langes Video geht. video: die id aus videos_lesen."""
+    Nimm das, wenn es um ein bestimmtes langes Video geht. video: die id aus videos_lesen oder das werk aus dem
+    Seitenbezug."""
     return _lesen(firma, "/werkbank", _stueck(video))
 
 

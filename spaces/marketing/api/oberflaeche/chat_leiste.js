@@ -11,7 +11,8 @@
 //   abgelehnte Bitten kennt der Server nicht, die Leiste zeichnet sie mit Grund selbst weiter mit.
 // - Laufende Szene (22.12.2026): auf der Pruefseite eines Videos geht ihre Nummer (data-szene, werkbank_pruefen.js)
 //   im Bezug mit. Nach jedem gezeichneten Stand meldet die Leiste mk-chat-stand am Dokument. data-bitte am Chat sagt
-//   ihr, wie es um die letzte Bitte steht ("unterwegs", "fehler" oder ""), jede Aenderung meldet mk-chat-bitte.
+//   ihr, wie es um die Bitten steht ("unterwegs", "fehler" oder ""), jede Aenderung meldet mk-chat-bitte. "fehler"
+//   bleibt nach einer Ablehnung, bis eine danach geschickte Bitte ankommt.
 // - Ein- und Ausklappen: Klasse "zu" an .mit-chat, Cookie mk_chat (der Server liest es beim Bauen der Seite).
 // - Stoppen (Stufe 2, 09.12.2026): eine Zeile einer Bitte (Kennung "bitte:"), deren kann "stoppen" enthaelt, zeigt
 //   den Knopf data-t-stoppen statt des Knopfs aus angelegt (vm-chat zeigt einen Knopf je Zeile). Klick: POST an
@@ -155,6 +156,8 @@
     let fehlversuche = [];       // abgelehnte Bitten dieser Seite, mit Grund (der Server kennt sie nicht)
     let gezeichnet = null;       // JSON-Text dessen, was zuletzt erfolgreich gezeichnet wurde
     let sendungen = 0;           // Bitten, deren Antwort vom Server noch aussteht
+    let gesendet = 0;            // laufende Nummer der juengsten Bitte
+    let abgelehntBis = 0;        // Nummer der juengsten Bitte, als zuletzt eine abgelehnt wurde (0 = nichts offen)
     let laeuft = false;
     let fertige = new Set();     // Kennungen abgeschlossener Zeilen im letzten Stand
     let beimEinklappen = null;   // abgeschlossene Kennungen, als eingeklappt wurde (null = offen)
@@ -273,8 +276,10 @@
       lesen();
     }
 
-    function bitteMelden(wert) {
-      chat.dataset.bitte = sendungen > 0 ? "unterwegs" : wert;
+    // Kommt eine Bitte an, die bei der Ablehnung einer anderen schon unterwegs war, bleibt die Ablehnung stehen: ihren
+    // Grund hat noch niemand beantwortet.
+    function bitteMelden() {
+      chat.dataset.bitte = sendungen > 0 ? "unterwegs" : (abgelehntBis > 0 ? "fehler" : "");
       chat.dispatchEvent(new CustomEvent("mk-chat-bitte"));
     }
 
@@ -285,7 +290,9 @@
       send(nachricht) {
         schnellBis = Date.now() + NACH_SENDEN_MS;
         sendungen += 1;
-        bitteMelden("");
+        gesendet += 1;
+        const nr = gesendet;
+        bitteMelden();
         if (!unterwegs) weiter();                       // ab jetzt der schnelle Takt, auch wenn der Server haengt
         let frueh = true;
         const gepostet = posten(nachricht).then((grund) => {
@@ -293,12 +300,15 @@
           if (grund !== null) {
             fehlversuche = fehlversuche.concat([{ satz: nachricht, text: grund, marke: "fehler" }])
               .slice(-FEHLVERSUCHE_MAX);
+            abgelehntBis = gesendet;
+          } else if (nr > abgelehntBis) {
+            abgelehntBis = 0;
           }
           // Spaete Ablehnung: vm-chat hat die vorlaeufige Zeile schon als "angenommen" beantwortet -> gleich neu
           // zeichnen. Sonst beantwortet vm-chat sie jetzt bzw. hat es getan; nachgezeichnet wird beim Lesen danach
           // (der frische Stand enthaelt eine angenommene Bitte schon).
           if (!frueh && grund !== null) auffrischen();
-          bitteMelden(grund === null ? "" : "fehler");
+          bitteMelden();
           schnellBis = Date.now() + NACH_SENDEN_MS;
           lesen();
           return grund === null ? { text: "", marke: "angenommen" } : { text: grund, marke: "fehler" };

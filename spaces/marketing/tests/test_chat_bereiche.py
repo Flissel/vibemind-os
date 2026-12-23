@@ -28,6 +28,12 @@ def _namen(funktionen) -> list[str]:
     return [f.__name__ for f in funktionen]
 
 
+def test_video_lesen_nennt_beide_wege_zur_id():
+    """Auf der Pruefseite steht die id im Seitenbezug (werk): der Umweg ueber videos_lesen ist dort unnoetig."""
+    doku = " ".join(werkzeuge.video_lesen.__doc__.split())
+    assert doku.endswith("video: die id aus videos_lesen oder das werk aus dem Seitenbezug.")
+
+
 # --- Anmeldung der Bereiche ---------------------------------------------------------------------------------
 
 def test_stufe_2_meldet_genau_die_acht_bereiche_an():

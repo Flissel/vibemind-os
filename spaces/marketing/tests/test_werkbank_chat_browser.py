@@ -10,7 +10,8 @@ verliert, doppelt anwendet, nach einem Fehler gesperrt bleibt oder aus der Oberf
 die eine neuere ueberschreibt; HTML aus einem Wunsch; eine Szene im Bezug, die niemand angesehen hat; ein getipptes Ja,
 das etwas ausloest; Getipptes, das ein Neuladen verschluckt; ein Wunsch, den Verbessern anwendet, obwohl er nirgends zu
 sehen war; ein Ja, das einem Stand gilt, der erst unter dem Finger erschien; ein Knopf, der aus der Karte rollt;
-eigener Text, der einen neueren Wunsch ersetzt, ohne dass ihn jemand gesehen hat.
+eigener Text, der einen neueren Wunsch ersetzt, ohne dass ihn jemand gesehen hat, auch nicht beim Doppelklick; eine
+abgelehnte Bitte, die untergeht, weil gerade eine zweite unterwegs ist.
 """
 from __future__ import annotations
 
@@ -412,16 +413,22 @@ def _zur_szene(page, nr: int) -> None:
     _warte(page, f"{_KASTEN} === '{nr}'")
 
 
-def _angehalten(page, nr: int, posts: list) -> None:
-    """Nicht abgeschickt: die Szene steht im Kasten, der Hinweis ganz im Bild, der Fokus im Feld, der Satz am Knopf."""
+def _angehalten(page, nr: int, posts: list, fokus: bool = True) -> None:
+    """Nicht abgeschickt: die Szene steht im Kasten, der Hinweis ganz im Bild, der Fokus im Feld (den nimmt ihm nur der
+    zweite Klick eines Doppelklicks), der Satz am Knopf."""
     _warte(page, f"{_KASTEN} === '{nr}'")
     page.wait_for_selector("#wb-kasten [data-neu-gespeichert]", state="visible")
     assert page.text_content(".abgabe-fuss [data-anhalten]") == (
         f"In Szene {nr} ist inzwischen etwas anderes gespeichert. Sieh es dir an und drück dann noch einmal.")
     assert page.is_visible(".abgabe-fuss [data-anhalten]") and not posts
-    assert page.evaluate("document.activeElement.name") == f"w-{nr}"
+    assert not fokus or page.evaluate("document.activeElement.name") == f"w-{nr}"
     assert page.evaluate("(() => { const r = document.querySelector('#wb-kasten [data-neu-gespeichert]')"
                          ".getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()")
+
+
+def _nach_der_ruhe(page) -> None:
+    """Gleich nach dem Anhalten zaehlt kein Absenden (RUHE_MS in werkbank_pruefen.js)."""
+    page.wait_for_timeout(600)
 
 
 KNOEPFE = {"wuensche": "button[formaction$='/wuensche']", "verbessern": "button[value='verbessern']"}
@@ -449,13 +456,15 @@ def test_ungesehenes_haelt_das_absenden_einmal_an(lauf, seite, chat, knopf, neu_
     _angehalten(seite, 4, posts)
     assert _probe_szene(lauf, F, 4)["wunsch_entwurf"] == "neu aus dem Chat"
     assert seite.input_value("textarea[name='w-4']") == "alt getippt"
+    _nach_der_ruhe(seite)
     with seite.expect_navigation():
         seite.click(KNOEPFE[knopf])
     vier = _probe_szene(lauf, F, 4)
     assert len(posts) == 1 and vier["wunsch_entwurf" if knopf == "wuensche" else "wunsch"] == "alt getippt"
 
 
-def test_zwei_ungesehene_szenen_nacheinander(lauf, seite, chat):  # noqa: F811
+def _zwei_ungesehene(lauf, seite, chat) -> list[str]:  # noqa: F811
+    """In Szene 3 und 4 steht Getipptes neben etwas Neuerem, im Kasten Szene 1 -> die POSTs ab jetzt."""
     _oeffnen(seite, lauf["url"]["fertig"])
     for nr in (4, 3):
         _zur_szene(seite, nr)
@@ -465,14 +474,60 @@ def test_zwei_ungesehene_szenen_nacheinander(lauf, seite, chat):  # noqa: F811
         _wunsch(chat, nr, "neu aus dem Chat")
     _neuer_stand(seite)
     _warte(seite, "document.querySelector('#szene-4 [data-neu-gespeichert]').textContent !== ''")
-    posts = _posts(seite)
-    for nr in (3, 4):
-        seite.click(KNOEPFE["verbessern"])
-        _angehalten(seite, nr, posts)
+    return _posts(seite)
+
+
+@pytest.mark.parametrize("druecken", ["click", "dblclick"])
+@pytest.mark.parametrize("knopf", list(KNOEPFE))
+def test_zwei_ungesehene_szenen_nacheinander(lauf, seite, chat, knopf, druecken):  # noqa: F811
+    """Jede haelt fuer sich an, auch beim Doppelklick: sein zweiter Klick zaehlt nicht. Hohes Fenster: die Seite rollt
+    beim Anhalten nicht, und der zweite Klick trifft denselben Knopf."""
+    seite.set_viewport_size({"width": 1280, "height": 2600})
+    posts = _zwei_ungesehene(lauf, seite, chat)
+    seite.evaluate("""window.gedrueckt = 0; document.addEventListener("click", (e) => {
+        if (e.target.matches(".abgabe-fuss button")) window.gedrueckt += 1; }, true)""")
+    for n, nr in enumerate((3, 4), 1):
+        getattr(seite, druecken)(KNOEPFE[knopf])
+        _nach_der_ruhe(seite)
+        _angehalten(seite, nr, posts, fokus=druecken == "click")
+        assert seite.evaluate("window.gedrueckt") == n * (1 if druecken == "click" else 2)
+        assert _probe_szene(lauf, F, nr)["wunsch_entwurf"] == "neu aus dem Chat"
     with seite.expect_navigation():
-        seite.click(KNOEPFE["verbessern"])
-    assert "2 Szenen werden neu gebaut." in seite.content()
-    assert [_probe_szene(lauf, F, nr)["wunsch"] for nr in (3, 4)] == ["getippt 3", "getippt 4"]
+        getattr(seite, druecken)(KNOEPFE[knopf])
+    feld = "wunsch_entwurf" if knopf == "wuensche" else "wunsch"
+    assert [_probe_szene(lauf, F, nr)[feld] for nr in (3, 4)] == ["getippt 3", "getippt 4"] and len(posts) == 1
+
+
+def test_nach_dem_anhalten_zaehlt_kurz_kein_formular_der_seite(lauf, seite, chat):  # noqa: F811
+    """Die Seite rollt beim Anhalten: der zweite Klick trifft dann etwas anderes, etwa einen Knopf, der Geld kostet."""
+    posts = _zwei_ungesehene(lauf, seite, chat)
+    ton = "document.querySelector(\"form[id^='wb-ton-']\").requestSubmit()"
+    seite.evaluate(f"document.querySelector(\"{KNOEPFE['verbessern']}\").click(); {ton}")
+    _nach_der_ruhe(seite)
+    _angehalten(seite, 3, posts)
+    with seite.expect_navigation():
+        seite.evaluate(ton)
+    assert len(posts) == 1 and posts[0].endswith("/ton-neu")
+
+
+def test_gehaltenes_enter_haelt_an_und_schreibt_nichts_ins_feld(lauf, seite, chat):  # noqa: F811
+    """Nach dem Anhalten steht der Fokus im Wunschfeld: die Wiederholung der Taste, auch nach der Ruhe, und ein
+    schnelles zweites Enter schreiben dort keine Zeile. Danach geht Enter wieder."""
+    posts = _zwei_ungesehene(lauf, seite, chat)
+    seite.focus(KNOEPFE["verbessern"])
+    for _ in range(4):
+        seite.keyboard.down("Enter")
+    seite.keyboard.up("Enter")
+    seite.keyboard.down("Enter")
+    _nach_der_ruhe(seite)
+    for _ in range(3):
+        seite.keyboard.down("Enter")
+    seite.keyboard.up("Enter")
+    _angehalten(seite, 3, posts)
+    assert seite.input_value("textarea[name='w-3']") == "getippt 3"
+    seite.keyboard.press("End")
+    seite.keyboard.press("Enter")
+    assert seite.input_value("textarea[name='w-3']") == "getippt 3\n" and not posts
 
 
 def test_ungesehenes_haelt_auch_ohne_kasten_an(lauf, seite, chat):  # noqa: F811
@@ -492,6 +547,7 @@ def test_ungesehenes_haelt_auch_ohne_kasten_an(lauf, seite, chat):  # noqa: F811
     assert seite.evaluate(f"(() => {{ const h = document.querySelector('{hinweis}'), r = h.getBoundingClientRect();"
                           " return [r.top + 2, r.bottom - 2].every((y) => document.elementFromPoint(r.left + 5, y)"
                           " === h); })()")
+    _nach_der_ruhe(seite)
     with seite.expect_navigation():
         seite.click(KNOEPFE["wuensche"])
     assert len(posts) == 1 and _probe_szene(lauf, g, 8)["wunsch_entwurf"] == "alt getippt"
@@ -793,6 +849,45 @@ def test_abgelehnte_bitte_haelt_den_seitenwechsel_auf(lauf, seite, chat, monkeyp
         _meldung(seite, CHAT_FEHLER)
         _warte(seite, "document.querySelector('.vm-chat-marke[data-marke=\"fehler\"]')")
     assert seite.evaluate("window.nochDa") == 1 and "und Szene 3" in seite.text_content("vm-chat")
+    seite.fill("vm-chat textarea", "noch einmal")
+    _meldung(seite, CHAT_OFFEN)
+    with seite.expect_navigation():
+        if danach == "senden":
+            seite.press("vm-chat textarea", "Enter")
+        else:
+            seite.fill("vm-chat textarea", "")
+    assert "1 Szene wird neu gebaut." in seite.content()
+
+
+@pytest.mark.parametrize("danach", ["senden", "leeren"])
+def test_ablehnung_geht_neben_einer_zweiten_bitte_nicht_verloren(lauf, seite, chat, danach):  # noqa: F811
+    """Zwei Bitten sind unterwegs, die erste wird abgelehnt, danach kommt die zweite an: die Seite bleibt mit dem Grund
+    stehen, bis wieder eine ankommt oder das Chatfeld geleert ist."""
+    _wunsch(chat, 2, "kürzer")
+    _oeffnen(seite, lauf["url"]["fertig"])
+    _karte_da(seite, "„kürzer“")
+    seite.fill("vm-chat textarea", "und Szene 3")
+    _ja(seite)
+    _meldung(seite, CHAT_OFFEN)
+    seite.evaluate("window.nochDa = 1")
+    weg, gehalten = "**/oberflaeche/chat", []
+    seite.route(weg, lambda route: gehalten.append(route))
+    for n, satz in enumerate(("und Szene 3", "und Szene 4"), 1):
+        _warte(seite, "!document.querySelector('vm-chat textarea').disabled")
+        seite.fill("vm-chat textarea", satz)
+        seite.press("vm-chat textarea", "Enter")
+        ende = time.monotonic() + 10
+        while len(gehalten) < n:
+            assert time.monotonic() < ende, "die Bitte ging nicht hinaus"
+            seite.wait_for_timeout(40)
+    for route, status, antwort in ((gehalten[0], 422, {"grund": "Nein."}), (gehalten[1], 200, {"kennung": "bitte:x"})):
+        with seite.expect_event("requestfinished", lambda r: r.url.endswith("/oberflaeche/chat")):
+            route.fulfill(status=status, json=antwort)
+        seite.evaluate("new Promise((f) => setTimeout(f, 0))")
+    seite.unroute(weg)
+    _meldung(seite, CHAT_FEHLER)
+    _warte(seite, "document.querySelector('.vm-chat-marke[data-marke=\"fehler\"]')")
+    assert seite.evaluate("window.nochDa") == 1 and "Nein." in seite.text_content("vm-chat")
     seite.fill("vm-chat textarea", "noch einmal")
     _meldung(seite, CHAT_OFFEN)
     with seite.expect_navigation():

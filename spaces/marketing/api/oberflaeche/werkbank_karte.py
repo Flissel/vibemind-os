@@ -31,7 +31,7 @@ TEXTE = {
         "titel": "Vorgemerkt",
         "szene": "Szene {nr}",
         "wunsch": "„{wunsch}“",
-        "nur_ton": "Nur Ton neu",
+        "nur_ton": pruefen.TEXTE["de"]["ton_neu"],          # wie der Knopf der Seite
         "ja": "Ja, anwenden",
         "kosten_eins": "1 Szene wird neu gesprochen, das kann Geld kosten.",
         "kosten": "{n} Szenen werden neu gesprochen, das kann Geld kosten.",
@@ -50,7 +50,7 @@ TEXTE = {
         "titel": "Noted",
         "szene": "Scene {nr}",
         "wunsch": "“{wunsch}”",
-        "nur_ton": "New audio only",
+        "nur_ton": pruefen.TEXTE["en"]["ton_neu"],
         "ja": "Yes, apply",
         "kosten_eins": "1 scene will be spoken again, this can cost money.",
         "kosten": "{n} scenes will be spoken again, this can cost money.",
