@@ -58,7 +58,9 @@ def test_motivbild_abgelehnt_datei_weg(db, c):
     db.antworten = [[ZEILE], [{"ok": False}]]
     r = _hochladen(c)
     assert r.status_code == 409 and r.json()["detail"] == "Der Bildauftrag nimmt kein Bild mehr an"
-    assert not (db.ordner / "_motive" / AID).exists() or not any((db.ordner / "_motive" / AID).iterdir())
+    ziel = db.ordner / "_motive" / AID / "m03-1-2-1.jpg"
+    assert not ziel.exists() and not ziel.with_name("m03-1-2-1.jpg.teil").exists()
+    assert _alle_dateien(db.ordner) == []
     assert db.sql[1] == FERTIG and "FROM marketing.video_motive WHERE id = " in db.sql[2]
 
 
@@ -70,12 +72,23 @@ def test_motivbild_abgelehnt_aber_schon_fertig_mit_diesem_namen_bleibt(db, c):
     assert (db.ordner / "_motive" / AID / "m03-1-2-1.jpg").read_bytes() == JPEG
 
 
+def test_motivbild_ablehnung_der_db_aber_schon_fertig_mit_diesem_namen_bleibt(db, c):
+    """Zwei Uploads desselben Versuchs bauen denselben Namen; der zweite hat die Datei des ersten schon ersetzt. Lehnt
+    die DB den zweiten mit einem Fehler ab (statt false), ist die Zeile fertig und die Datei muss bleiben."""
+    db.antworten = [[ZEILE], [{"stand": "fertig", "datei": "m03-1-2-1.jpg"}]]
+    db.fehler = [None, RuntimeError("ERROR:  Motiv nicht in Arbeit")]
+    r = _hochladen(c)
+    assert r.status_code == 409 and r.json()["detail"] == "Der Bildauftrag nimmt kein Bild mehr an"
+    assert (db.ordner / "_motive" / AID / "m03-1-2-1.jpg").read_bytes() == JPEG
+    assert db.sql[1] == FERTIG and db.sql[2] == f"SELECT stand, datei FROM marketing.video_motive WHERE id = '{MID}'::uuid"
+
+
 def test_motivbild_ablehnung_der_db_datei_weg_ausgang_unbekannt_bleibt(db, c):
-    db.antworten = [[ZEILE]]
+    db.antworten = [[ZEILE], [{"stand": "in_arbeit", "datei": None}]]
     db.fehler = [None, RuntimeError("ERROR:  Motiv passt nicht")]
     r = _hochladen(c)
     assert r.status_code == 409 and r.json()["detail"] == "Der Bildauftrag nimmt kein Bild mehr an"
-    assert _alle_dateien(db.ordner) == []
+    assert _alle_dateien(db.ordner) == [] and "SELECT stand, datei FROM marketing.video_motive" in db.sql[2]
     db.sql.clear()
     db.antworten = [[ZEILE]]
     db.fehler = [None, RuntimeError("Verbindung weg")]               # 503: ob die Zeile fertig ist, weiss niemand
@@ -95,6 +108,17 @@ def test_motivbild_kein_jpeg_oder_zu_gross(db, c):
     assert _hochladen(c, roh=png).status_code == 422
     assert _hochladen(c, roh=b"\xff\xd8\xff\xe0" + b"\x00" * 200).status_code == 422    # Kopf allein reicht nicht
     assert _hochladen(c, roh=b"\xff" * (werkbank.HF_BILD_MAX + 1)).status_code == 413
+    assert db.sql == [] and _alle_dateien(db.ordner) == []
+
+
+def test_motivbild_zu_gross_ohne_content_length(db, c):
+    """Ohne brauchbare Content-Length (gestreamt in Stuecken) greift die Grenze beim Lesen."""
+    def stuecke():
+        for _ in range(werkbank.HF_BILD_MAX // 65536 + 2):
+            yield b"\xff" * 65536
+    r = _hochladen(c, roh=stuecke())
+    assert "content-length" not in {k.lower() for k in r.request.headers}
+    assert r.status_code == 413
     assert db.sql == [] and _alle_dateien(db.ordner) == []
 
 

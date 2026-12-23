@@ -1262,15 +1262,21 @@ def _motiv_bild_speichern(m: str, roh: bytes) -> dict:
     try:
         fertig = _schreiben(lambda: f"SELECT marketing.video_motiv_fertig({lit(m)}::uuid, {lit(name)}) AS ok")
     except HTTPException as e:
-        if e.status_code == 422:            # klare Ablehnung der DB: Datei weg. 503 = Ausgang unbekannt -> Datei bleibt
-            _teil_loeschen(datei)
-            raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+        if e.status_code == 422:            # klare Ablehnung der DB. 503 = Ausgang unbekannt -> Datei bleibt
+            _motiv_abgelehnt(m, name, datei)
         raise
     if not _bool(fertig):
-        if not _motiv_schon_fertig(m, name):
-            _teil_loeschen(datei)
-        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+        _motiv_abgelehnt(m, name, datei)
     return {"name": name}
+
+
+def _motiv_abgelehnt(m: str, name: str, datei: str) -> None:
+    """Die DB nimmt das Bild nicht (false oder Ablehnung): Datei weg, ausser die Zeile gilt schon mit genau diesem
+    Namen als fertig (ein paralleler Upload desselben Versuchs hat dieselbe Datei per os.replace ueberschrieben).
+    Immer 409."""
+    if not _motiv_schon_fertig(m, name):
+        _teil_loeschen(datei)
+    raise HTTPException(409, MOTIV_NIMMT_NICHTS)
 
 
 def _motiv_schon_fertig(m: str, name: str) -> bool:
