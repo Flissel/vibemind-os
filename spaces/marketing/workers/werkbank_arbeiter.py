@@ -33,7 +33,7 @@ from pathlib import Path
 from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_slides,
                                    video_texte)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
-from spaces.marketing.workers import kurzform_probe, video_stimme, video_takt, werkbank_kurzform
+from spaces.marketing.workers import kurzform_probe, video_stimme, video_takt, werkbank_ablage, werkbank_kurzform
 from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
@@ -70,6 +70,7 @@ SATZ_NUR_LOKAL = ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst 
                   "die bezahlte Stimme ist direkt eingestellt. Gesprochen wird nichts.")
 SATZ_BEZAHLT_TROTZ_SCHALTER = ("Der Sprech-Dienst hat trotz Schalter mit der bezahlten Stimme gesprochen. Die Szene ist "
                                "angehalten.")
+SATZ_BILDERZEUGUNG = "Die Bilderzeugung lief in der Wartezeit nicht. Fehlende Bilder holst du mit „Bild neu“ nach."
 
 
 class BudgetErschoepft(Exception):
@@ -533,21 +534,48 @@ def _figur_gross_fuer(werk: dict) -> Callable[[int, int], bool]:
     return gross
 
 
-def _kurzform(c: _Lauf, werk: dict) -> str | None:
-    """Reel bauen und abgeben: "gliederung" (angenommen), "fehler" (aufgegeben mit Grund am Server, bis ein neuer
-    Wunsch oder eine neue Fassung kommt) oder None (409: das Reel ist gerade nicht dran). Ein Fund der Pruefung und
-    ein 422 der API werden aufgegeben; andere Fehler der API gehen an _schritt (der naechste Durchlauf versucht es)."""
+def _kurzform_bauen(c: _Lauf, werk: dict) -> werkbank_kurzform.Kurzform | None:
+    """Pruefen und bauen (werkbank_kurzform.kurzform). Ein Fund wird aufgegeben (Grund am Server, bis ein neuer Wunsch
+    oder eine neue Fassung kommt); dann None."""
     aid = str(werk["auftrag"])
     wunsch = str(werk.get("gliederung_wunsch") or "").strip()
-    schluessel = _gliederung_schluessel(werk)
     try:
-        k = werkbank_kurzform.kurzform(aid, werk["eingabe"]["kurzvideo"], _figur_gross_fuer(werk))
+        return werkbank_kurzform.kurzform(aid, werk["eingabe"]["kurzvideo"], _figur_gross_fuer(werk))
     except (KurzformFehler, ValueError) as f:
         # ValueError: bauen und Pruefung widersprechen sich; der Text ist intern und geht nicht hinaus
         grund = f.satz if isinstance(f, KurzformFehler) else SATZ_UNBAUBAR
         LOG.warning("Kurzform nicht gebaut: %s", type(f).__name__)
-        c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, grund, wunsch), schluessel)
+        c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, grund, wunsch), _gliederung_schluessel(werk))
+        return None
+
+
+def _kurzform(c: _Lauf, werk: dict) -> str | None:
+    """Reel bauen und abgeben: "gliederung" (angenommen), "fehler" (aufgegeben mit Grund am Server, bis ein neuer
+    Wunsch oder eine neue Fassung kommt) oder None (409: das Reel ist gerade nicht dran; oder es wartet auf die Bilder
+    seiner Motive). Ein Fund der Pruefung und ein 422 der API werden aufgegeben; andere Fehler der API gehen an
+    _schritt (der naechste Durchlauf versucht es).
+
+    Nennt das Konzept Motive (Stufe C), werden sie vor dem Bauen bestellt und entschieden (_motive_entscheiden):
+    solange eines offen ist und die Frist der Datenbank nicht um ist, gibt der Durchlauf None zurueck, ohne zu schlafen
+    und ohne Versuch oder Hinweis; der naechste Durchlauf nimmt das Werk wieder (es steht weiter in `geplant`). Erst
+    danach wird mit den geholten Bildern noch einmal gebaut und abgegeben. Ohne Motive wie vorher, ohne weiteren
+    Aufruf."""
+    aid = str(werk["auftrag"])
+    wunsch = str(werk.get("gliederung_wunsch") or "").strip()
+    schluessel = _gliederung_schluessel(werk)
+    k = _kurzform_bauen(c, werk)
+    if k is None:
         return "fehler"
+    liste = werkbank_kurzform.motive_aus(werk["eingabe"]["kurzvideo"])
+    gesehen: list[str] = []
+    if liste and _bietet_motive(c.api):
+        entschieden = _motive_entscheiden(c, werk, liste)
+        if not isinstance(entschieden, list):
+            return entschieden            # None: warten; "fehler": aufgegeben
+        gesehen = entschieden
+        k = _kurzform_bauen(c, werk)      # jetzt mit den Bildern im Ordner des Auftrags
+        if k is None:
+            return "fehler"
     c.lease(aid)
     try:
         c.api.kurzform(aid, k.gliederung, k.szenen)
@@ -562,8 +590,125 @@ def _kurzform(c: _Lauf, werk: dict) -> str | None:
         raise
     if k.fehlend > 0:
         c.hinweis(aid, "kurzform_bilder_fehlen", hinweis_fehlend(k.fehlend))
+    if gesehen:
+        _motive_gesehen(c, aid, gesehen)
     c.selbst(aid)                         # Selbstlauf (112): der Vorschlag wird sofort entschieden
     return "gliederung"
+
+
+# --- Bilder aus Motiven (Stufe C): bestellen, warten ohne zu schlafen, holen ---------------------------------------
+# Die Frist rechnet die Datenbank (video_motive: frist_abgelaufen); der Arbeiter rechnet keine Zeit und schlaeft nie.
+
+_MOTIV_OFFEN = ("offen", "in_arbeit")
+_MOTIV_DATEI = re.compile(r"m[0-9]{2}-[0-9]-[0-9]{1,3}-[0-9]{1,2}\.jpg")    # wie video_motiv_fertig (120)
+GRUND_MOTIVE = "Die Werkbank nahm die Bildaufträge nicht an:"             # 422 beim Anlegen, mit dem Satz der API
+
+
+def _bietet_motive(api) -> bool:
+    """Hat die Api die Wege fuer Bildauftraege (WerkbankApi ab Stufe C immer)? Ohne sie baut ein Reel mit Motiven
+    wie in Stufe B sofort, mit Ersatzbild 1 und dem Hinweis kurzform_bilder_fehlen."""
+    return all(callable(getattr(api, n, None))
+               for n in ("motive_anlegen", "motive", "motiv_holen", "motive_erledigt", "motive_abschliessen"))
+
+
+def _ganzzahl(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _motiv_zeilen(stand) -> list[dict]:
+    """Die Zeilen aus dem Stand von `api.motive`; ein Stand ohne Liste ist ein Fehler der API (ValueError, dann
+    versucht es der naechste Durchlauf)."""
+    zeilen = stand.get("motive") if isinstance(stand, dict) else None
+    if not isinstance(zeilen, list):
+        raise ValueError("Stand der Bildauftraege ohne Liste")
+    return [z for z in zeilen if isinstance(z, dict)]
+
+
+def _motive_holen(c: _Lauf, aid: str, motive: list[dict]) -> list[str]:
+    """Jede Zeile `fertig` mit `datei` nach `auftrag_ordner(aid) / motiv_name(abschnitt, bild, fassung)` laden, wenn
+    sie dort noch fehlt (ueber die .teil-Datei des Clients; ein Fehler hinterlaesst nichts). Rueckgabe: ids der
+    geladenen und schon vorhandenen Zeilen. Eine Zeile, die nicht geladen werden konnte, fehlt in der Rueckgabe und
+    bleibt damit ungesehen; ein spaeterer Durchlauf versucht es wieder. Wirft nie."""
+    try:
+        ordner = werkbank_ablage.auftrag_ordner(aid)
+    except ValueError:
+        LOG.warning("Motivbilder: Kennung des Auftrags passt nicht")
+        return []
+    ids: list[str] = []
+    for m in motive:
+        if not isinstance(m, dict) or m.get("stand") != "fertig":
+            continue
+        mid, datei = m.get("id"), m.get("datei")
+        a, b, f = m.get("abschnitt"), m.get("bild"), m.get("fassung")
+        if not (isinstance(mid, str) and mid and isinstance(datei, str) and _MOTIV_DATEI.fullmatch(datei)
+                and _ganzzahl(a) and _ganzzahl(b) and _ganzzahl(f)):
+            LOG.warning("Motivbild mit unpassenden Angaben")
+            continue
+        try:
+            ziel = ordner / werkbank_kurzform.motiv_name(a, b, f)
+            if not ziel.is_file():
+                ordner.mkdir(parents=True, exist_ok=True)
+                c.api.motiv_holen(aid, datei, ziel)
+        except Exception as e:  # noqa: BLE001 - ein Bild, das nicht kommt, haelt die anderen nicht auf
+            LOG.warning("Motivbild holen scheiterte: %s", type(e).__name__)
+            continue
+        ids.append(mid)
+    return ids
+
+
+def _motive_entscheiden(c: _Lauf, werk: dict, liste: list[dict]) -> list[str] | str | None:
+    """Die Motive bestellen (wiederholbar) und ihren Stand lesen. Rueckgabe:
+
+    - None: warten. Ein Motiv ist offen und die Frist ist nicht um; oder ein fertiges Bild liess sich vor der Frist
+      nicht holen; oder die Datenbank nimmt die Bestellung gerade nicht an (409, anderer Stand).
+    - "fehler": 422 beim Anlegen, aufgegeben mit Grund am Server.
+    - sonst die ids, die nach dem Setzen des Reels als gesehen gemeldet werden: geholte Bilder und gescheiterte.
+
+    Ist die Frist um und noch etwas offen, werden die offenen beendet (abschliessen) und der Stand neu gelesen; wurde
+    nie ein Motiv abgeholt, einmal der Hinweis SATZ_BILDERZEUGUNG. Andere Fehler der API gehen an _schritt."""
+    aid = str(werk["auftrag"])
+    c.lease(aid)
+    try:
+        c.api.motive_anlegen(aid, liste)
+    except ApiFehler as e:
+        if e.code == 409:
+            return None
+        if e.code == 422:                 # wie N4: nie wieder gleich, also aufgeben statt jeden Lauf neu bestellen
+            LOG.warning("Bildauftraege abgelehnt: API 422")
+            grund = f"{GRUND_MOTIVE} {str(e.grund or '')[:200]}".rstrip()
+            wunsch = str(werk.get("gliederung_wunsch") or "").strip()
+            c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, grund, wunsch), _gliederung_schluessel(werk))
+            return "fehler"
+        raise
+    stand = c.api.motive(aid)
+    zeilen = _motiv_zeilen(stand)
+    abgelaufen = stand.get("frist_abgelaufen") is True
+    if any(z.get("stand") in _MOTIV_OFFEN for z in zeilen):
+        if not abgelaufen:
+            return None
+        c.api.motive_abschliessen(aid)
+        if stand.get("vergeben") is not True:
+            c.hinweis(aid, "kurzform_bilderzeugung", SATZ_BILDERZEUGUNG)
+        zeilen = _motiv_zeilen(c.api.motive(aid))     # ein Bild kann noch vor dem Beenden fertig geworden sein
+    geholt = _motive_holen(c, aid, zeilen)
+    fertige = [z.get("id") for z in zeilen if z.get("stand") == "fertig"]
+    if not abgelaufen and any(i not in geholt for i in fertige):
+        return None
+    gescheitert = [z["id"] for z in zeilen
+                   if z.get("stand") == "gescheitert" and isinstance(z.get("id"), str) and z["id"]]
+    return geholt + gescheitert
+
+
+def _motive_gesehen(c: _Lauf, aid: str, ids: list[str]) -> None:
+    """Die Bildauftraege als gesehen melden. Scheitert das voruebergehend, wird es nachgemeldet (N1); das gesetzte
+    Reel kostet es nicht."""
+    melden = lambda: c.api.motive_erledigt(aid, ids)    # noqa: E731
+    try:
+        melden()
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Bildauftraege als gesehen melden scheiterte: %s", type(e).__name__)
+        if not _endgueltig(e):
+            c.gedaechtnis["meldungen_offen"][("motive_erledigt", aid)] = melden
 
 
 def _reel_szenen_aufgeben(c: _Lauf, werk: dict) -> None:
