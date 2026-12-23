@@ -342,13 +342,15 @@ def _wunsch_zusatz(wuensche) -> str:
 def _gedaechtnis(api) -> dict:
     """Merkzettel je Api-Objekt: geparkte Aufgaben (bis neuer Wunsch), noch nicht gemeldete Aufgaben und Videos
     (meldungen_offen, N1), Szenenfehler zum Nachmelden, die Budget-Pause und der Stand der Stimmenliste des Kontos
-    (konto_*: Kennungen, None = nie gelesen; naechster Zeitpunkt zum Lesen; letzte Fehler fuers Log)."""
+    (konto_*: Kennungen, None = nie gelesen; naechster Zeitpunkt zum Lesen; die gelesene, noch nicht gemeldete Liste
+    und der naechste Zeitpunkt zum Melden; letzte Fehler fuers Log)."""
     g = getattr(api, "_werkbank_gedaechtnis", None)
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
              "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
              "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None,
              "konto_kennungen": None, "konto_naechst": None, "konto_fehler": None, "konto_melden_fehler": None,
+             "konto_offen": None, "konto_melden_naechst": None,
              "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
              "motive_abgewiesen": set(), "kurzform_datenbank": set(), "motive_datenbank": set()}
         try:
@@ -1441,10 +1443,11 @@ def _konto_feststellen(c: _Lauf) -> None:
     """Je Durchlauf: c.konto = die Kennungen der Stimmen des Kontos (konto:<kennung>). Ohne Quelle, nicht auf dem
     direkten Weg oder mit dem Schalter nur lokal bleibt es leer und nichts wird gelesen. Sonst gilt der Stand im
     Gedaechtnis: gelesen wird beim ersten Mal und dann, wenn c.jetzt() den vermerkten Zeitpunkt erreicht hat. Erfolg:
-    Kennungen merken, hoechstens KONTO_MELDEN_MAX Stimmen melden, wieder lesen nach KONTO_ABSTAND_S. Fehler: die alten
-    Kennungen bleiben (nie gelesen: None = nicht feststellbar), nichts gemeldet, neuer Versuch nach
-    KONTO_FEHLER_ABSTAND_S. Logzeilen nur mit dem Namen der Ausnahmeklasse (ihr Text koennte den Schluessel tragen),
-    eine je Wechsel. Wirft nie."""
+    Kennungen merken, hoechstens KONTO_MELDEN_MAX Stimmen melden, wieder lesen nach KONTO_ABSTAND_S; scheitert die
+    Meldung, wird bis dahin nur die gemerkte Liste alle KONTO_FEHLER_ABSTAND_S erneut gemeldet. Fehler oder eine
+    leere Liste: die alten Kennungen bleiben (nie gelesen: None = nicht feststellbar), nichts gemeldet, neuer Versuch
+    nach KONTO_FEHLER_ABSTAND_S. Logzeilen nur mit dem Namen der Ausnahmeklasse (ihr Text koennte den Schluessel
+    tragen), eine je Wechsel. Wirft nie."""
     if c.konto_quelle is None or not direkt_elevenlabs() or nur_lokal():
         c.konto = frozenset()
         return
@@ -1453,29 +1456,50 @@ def _konto_feststellen(c: _Lauf) -> None:
         jetzt = c.jetzt()
         if g["konto_naechst"] is None or jetzt >= g["konto_naechst"]:
             _konto_lesen(c, jetzt)
+        elif g["konto_offen"] is not None and jetzt >= (g["konto_melden_naechst"] or 0.0):
+            _konto_melden(c, jetzt)
     except Exception as e:  # noqa: BLE001 - die Stimmenliste kostet den Durchlauf nie
         LOG.warning("Stimmenliste des Kontos nicht feststellbar: %s", type(e).__name__)
     c.konto = g["konto_kennungen"]
 
 
 def _konto_lesen(c: _Lauf, jetzt: float) -> None:
+    """Liest die Liste. Eine Liste ohne brauchbare Kennung gilt wie ein Fehler als nicht lesbar ("leer"): sonst
+    loeschte sie die Liste der Markenseiten und machte jede Stimme des Kontos unbekannt. Erfolg: die Liste wird zur
+    offenen Meldung (ersetzt eine aeltere) und sofort gemeldet."""
     g = c.gedaechtnis
     try:
         stimmen = c.konto_quelle()
         if not isinstance(stimmen, list):
             raise TypeError("keine Liste")
         kennungen = konto_liste.kennungen(stimmen)
+        fehler = None if kennungen else "leer"
     except Exception as e:  # noqa: BLE001 - jede Ausnahme der Quelle heisst: nicht lesbar
+        fehler = type(e).__name__
+    if fehler:
         g["konto_naechst"] = jetzt + KONTO_FEHLER_ABSTAND_S
-        if type(e).__name__ != g["konto_fehler"]:
-            g["konto_fehler"] = type(e).__name__
-            LOG.warning("Stimmenliste des Kontos nicht lesbar: %s", type(e).__name__)
+        if fehler != g["konto_fehler"]:
+            g["konto_fehler"] = fehler
+            LOG.warning("Stimmenliste des Kontos nicht lesbar: %s", fehler)
         return
     g["konto_kennungen"], g["konto_naechst"], g["konto_fehler"] = kennungen, jetzt + KONTO_ABSTAND_S, None
+    g["konto_offen"] = stimmen[:KONTO_MELDEN_MAX]
+    _konto_melden(c, jetzt)
+
+
+def _konto_melden(c: _Lauf, jetzt: float) -> None:
+    """Meldet die offene Liste (konto_offen). Erfolg: nichts mehr offen. Fehler: die Liste bleibt offen, neuer
+    Versuch nach KONTO_FEHLER_ABSTAND_S ohne neues Lesen (sonst zeigte die Markenseite eine Stunde lang keine
+    Stimmen). Eine Logzeile je Wechsel des Fehlers."""
+    g = c.gedaechtnis
     try:
-        fehler = None if c.api.konto_stimmen(stimmen[:KONTO_MELDEN_MAX]) else "abgelehnt"
+        fehler = None if c.api.konto_stimmen(g["konto_offen"]) else "abgelehnt"
     except Exception as e:  # noqa: BLE001 - eine alte API ohne die Route oder ein Fehler kostet den Durchlauf nicht
         fehler = type(e).__name__
+    if fehler:
+        g["konto_melden_naechst"] = jetzt + KONTO_FEHLER_ABSTAND_S
+    else:
+        g["konto_offen"], g["konto_melden_naechst"] = None, None
     if fehler != g["konto_melden_fehler"]:
         g["konto_melden_fehler"] = fehler
         if fehler:

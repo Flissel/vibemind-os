@@ -2921,6 +2921,49 @@ def test_konto_melden_scheitert_kostet_den_durchlauf_nicht(F, direkt, caplog, an
     assert len(zeilen()) == 2 and sprechen_fake.gerufen == [(SATZ, KONTO_WAHL)] * 4
 
 
+def test_konto_melden_wird_ohne_neues_lesen_wiederholt(F, direkt, caplog):
+    """Scheitert die Meldung, wird nach KONTO_FEHLER_ABSTAND_S nur die gemerkte Liste erneut gemeldet; das Konto
+    wird vor Ablauf seiner Stunde nicht wieder gelesen. Nach dem Erfolg ruht die Meldung bis zum naechsten Lesen."""
+    api, uhr, quelle = KontoApi([]), Uhr(), Quelle(KONTO_STIMMEN)
+    api.konto_antwort = False
+    with caplog.at_level("WARNING", logger="werkbank_arbeiter"):
+        assert _konto_lauf(api, quelle, uhr, F).konto == frozenset({"AbCdEfGh12", "ZyXwVuTs98"})
+        uhr.t += 599
+        _konto_lauf(api, quelle, uhr, F)
+        assert quelle.rufe == 1 and len(api.rufe("konto_stimmen")) == 1          # 599 s: noch keine zweite Meldung
+        api.konto_antwort = True
+        uhr.t += 1                                                               # 600 s nach dem Fehlschlag
+        assert _konto_lauf(api, quelle, uhr, F).konto == frozenset({"AbCdEfGh12", "ZyXwVuTs98"})
+        assert quelle.rufe == 1 and api.rufe("konto_stimmen") == [{"stimmen": KONTO_STIMMEN}] * 2
+        uhr.t += 600                                                             # gemeldet: nichts mehr offen
+        _konto_lauf(api, quelle, uhr, F)
+        assert quelle.rufe == 1 and len(api.rufe("konto_stimmen")) == 2
+    assert [r.getMessage() for r in caplog.records] == ["Stimmen des Kontos melden scheiterte: abgelehnt"]
+
+
+def test_konto_liste_leer_laesst_die_alte_stehen(F, direkt, caplog):
+    """Eine Liste ohne brauchbare Stimme gilt als nicht lesbar: die alten Kennungen bleiben, nichts wird gemeldet,
+    neuer Versuch nach KONTO_FEHLER_ABSTAND_S, eine Logzeile je Wechsel."""
+    api, uhr = KontoApi([]), Uhr()
+    quelle = Quelle(KONTO_STIMMEN, [], [], KONTO_STIMMEN[1:])
+    _konto_lauf(api, quelle, uhr, F)
+    uhr.t += 3600
+    with caplog.at_level("WARNING", logger="werkbank_arbeiter"):
+        assert _konto_lauf(api, quelle, uhr, F).konto == frozenset({"AbCdEfGh12", "ZyXwVuTs98"}) and quelle.rufe == 2
+        assert len(api.rufe("konto_stimmen")) == 1                               # die leere Liste nicht gemeldet
+        uhr.t += 599
+        _konto_lauf(api, quelle, uhr, F)
+        assert quelle.rufe == 2
+        uhr.t += 1                                                               # 600 s: neu gelesen, wieder leer
+        assert _konto_lauf(api, quelle, uhr, F).konto == frozenset({"AbCdEfGh12", "ZyXwVuTs98"}) and quelle.rufe == 3
+        uhr.t += 600
+        assert _konto_lauf(api, quelle, uhr, F).konto == frozenset({"ZyXwVuTs98"}) and quelle.rufe == 4
+    assert api.rufe("konto_stimmen") == [{"stimmen": KONTO_STIMMEN}, {"stimmen": KONTO_STIMMEN[1:]}]
+    assert [r.getMessage() for r in caplog.records] == ["Stimmenliste des Kontos nicht lesbar: leer"]
+    leer = KontoApi([])
+    assert _konto_lauf(leer, Quelle([]), Uhr(), F).konto is None and not leer.rufe("konto_stimmen")
+
+
 @pytest.mark.parametrize("klasse", ["KontoFehler", "RuntimeError"])
 def test_konto_log_ohne_schluessel(F, direkt, caplog, klasse):
     from spaces.marketing.workers.konto_stimmen import KontoFehler
