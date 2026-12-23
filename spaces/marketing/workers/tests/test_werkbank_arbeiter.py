@@ -2859,7 +2859,7 @@ def test_konto_liste_hoechstens_einmal_je_stunde(F, direkt):
 def test_konto_liste_fehler_laesst_die_alte_stehen(F, direkt):
     from spaces.marketing.workers.konto_stimmen import KontoFehler
     api, uhr = KontoApi([]), Uhr()
-    quelle = Quelle(KONTO_STIMMEN, KontoFehler("ElevenLabs HTTP 503"), KONTO_STIMMEN[1:])
+    quelle = Quelle(KONTO_STIMMEN, KontoFehler("HTTP 503"), KONTO_STIMMEN[1:])
     _konto_lauf(api, quelle, uhr, F)
     uhr.t += 3600
     c = _konto_lauf(api, quelle, uhr, F)                         # die Quelle wirft

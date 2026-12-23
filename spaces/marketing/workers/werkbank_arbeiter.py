@@ -33,8 +33,8 @@ from pathlib import Path
 from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_setup,
                                    video_slides, video_texte)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
-from spaces.marketing.workers import kurzform_probe, video_stimme, video_takt, werkbank_ablage, werkbank_kurzform
 from spaces.marketing.workers import konto_stimmen as konto_liste
+from spaces.marketing.workers import kurzform_probe, video_stimme, video_takt, werkbank_ablage, werkbank_kurzform
 from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
