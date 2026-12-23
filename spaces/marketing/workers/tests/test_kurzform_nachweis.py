@@ -712,6 +712,29 @@ def test_neubau_pruefen_jeder_teil(tmp_path, bruch):
     assert falsch == [] if bruch is None else len(falsch) == 1
 
 
+def test_bericht_nennt_zeit_und_wert_je_durchgefallenem_fall():
+    """Wie im echten Lauf: P4 faellt nur an der Szenengrenze durch; der Bericht zeigt die Stelle, nie den Text."""
+    ergebnis = {"bestanden": False,
+                "p1": {"bestanden": True, "schlechtester": 0.06, "faelle": []},
+                "p2": {"bestanden": True, "schlechtester": 0.0, "faelle": []},
+                "p3": {"bestanden": False, "schlechtester": 0.2,
+                       "faelle": [{"art": "untertitel", "nr": 3, "text": "Ein erfundener Satz", "zeit_s": 4.5,
+                                   "wert_s": 0.2}]},
+                "p4": {"bestanden": False, "schlechtester": 1.09, "faelle": [{"zeit_s": 16.02, "wert_s": 1.09},
+                                                                           {"zeit_s": 3.0, "wert_s": None,
+                                                                            "grund": "x"}]}}
+    zeilen = kurzform_nachweis._p_zeilen(ergebnis)
+    assert zeilen == ["Pruefung nicht bestanden.",
+                      "P1 Wortanfang am Ton: bestanden, schlechtester Wert 0.060 s",
+                      "P2 Satzende ausgeklungen: bestanden, schlechtester Wert 0.000 s",
+                      "P3 kein Untertitel ueber dem naechsten Bild: durchgefallen, schlechtester Wert 0.200 s",
+                      "  Fall bei 4.50 s: Wert 0.20 s",
+                      "P4 Luft zwischen zwei Saetzen: durchgefallen, schlechtester Wert 1.090 s",
+                      "  Fall bei 16.02 s: Wert 1.09 s",
+                      "  Fall bei 3.00 s: Wert kein Messwert"]
+    assert not any("erfunden" in z for z in zeilen)
+
+
 # --- Trockenlauf der ganzen Strecke ------------------------------------------------------------------------------------
 
 def _png(breite: int, hoehe: int) -> bytes:
@@ -746,11 +769,12 @@ class Stimme:
     """Attrappe fuer szene_sprechen im Takt: je Satz eine Aufnahme mit Wort-Zeiten, dazu die WAV der Szene."""
 
     def __init__(self):
-        self.texte = []
+        self.texte, self.endhalt = [], []      # endhalt: (Szene, endhalt_s) je Aufruf
 
     def __call__(self, text, stimme, ordner, **kw):
         from spaces.marketing.claw import video_saetze
         ordner = Path(ordner)
+        self.endhalt.append((kurzform_nachweis._szene_aus_ordner(ordner), kw.get("endhalt_s")))
         ordner.mkdir(parents=True, exist_ok=True)
         self.texte.append(text)
         saetze, t = [], 0.2
@@ -901,6 +925,11 @@ def test_trockenlauf_ganze_strecke(tmp_path, monkeypatch):
     assert letzte[0] == ("bildszene", "auftrag/m01-0-f2.jpg")
     assert all(d is None or d.startswith("auftrag/m") for _, schritte, _ in render.aufrufe for _, d in schritte)
     assert erg["sprechen_vorher"] == erg["sprechen_nachher"] == len(stimme.texte)
+    # Halt am Ende nur in der letzten Szene (Befund aus dem echten Lauf: beide Szenen trugen ENDHALT_S)
+    from spaces.marketing.workers import video_takt
+    letzte_nr = max(s["nr"] for s in erg["szenen"])
+    assert len(erg["szenen"]) >= 2 and sorted({nr for nr, _ in stimme.endhalt}) == [s["nr"] for s in erg["szenen"]]
+    assert stimme.endhalt == [(nr, video_takt.ENDHALT_S if nr == letzte_nr else 0.0) for nr, _ in stimme.endhalt]
     assert comfy.bilder == n + 1
     assert (ziel / "video.mp4").read_bytes() == MP4 + b"\x01" and (ziel / "video-2.mp4").read_bytes() == MP4 + b"\x02"
     assert json.loads((ziel / "pruefung.json").read_text(encoding="utf-8"))["bestanden"] is True

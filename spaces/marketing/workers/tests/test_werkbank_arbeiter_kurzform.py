@@ -76,6 +76,17 @@ def test_client_kurzform_schickt_gliederung_und_szenen_in_einem_aufruf():
 
 # --- Verzweigung im Arbeiter ------------------------------------------------------------------------------------
 
+def test_nach_der_kurzform_wird_im_selben_durchlauf_keine_szene_genommen(F, tmp_path, monkeypatch):
+    """Befund aus dem echten Nachweis: im Durchlauf, der die Szenen anlegt, kennt der Stand des Werks noch keine
+    Szene. Wurde dort schon Szene 1 genommen, hielt _takt_fuer sie fuer die letzte (ENDHALT_S mitten im Reel). Der
+    Stand ist nach der Kurzform veraltet; erst der naechste Durchlauf liest ihn neu."""
+    bilder_anlegen(tmp_path, monkeypatch)
+    api = KurzApi([werk(eingabe=REEL)], nehmen={AID_A: zeile(1, stand="text_ok")})
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), **F) == "gliederung"
+    assert api.zaehlt("kurzform") == 1
+    assert api.zaehlt("szene_nehmen") == 0 and api.zaehlt("szene_clip") == 0
+
+
 def test_ist_reel_nur_mit_kurzvideo_in_der_eingabe():
     assert wa._ist_reel(werk(eingabe=REEL)) is True
     assert wa._ist_reel(werk(eingabe={"thema": "T", "kurzvideo": None})) is True     # die Pruefung meldet es dann

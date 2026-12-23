@@ -922,7 +922,16 @@ def _p_zeilen(ergebnis: dict | None) -> list[str]:
             continue
         wert = "kein Messwert" if e.get("schlechtester") is None else f"{float(e['schlechtester']):.3f} s"
         zeilen.append(f"{name}: {'bestanden' if e.get('bestanden') else 'durchgefallen'}, schlechtester Wert {wert}")
+        # je durchgefallenem Fall nur Zeit und Wert (aus pruefung.json); nie der Text eines Falls (Untertitel)
+        for f in ([] if e.get("bestanden") else (e.get("faelle") or [])):
+            if isinstance(f, dict):
+                zeilen.append(f"  Fall bei {_sekunden(f.get('zeit_s'))}: Wert {_sekunden(f.get('wert_s'))}")
     return zeilen
+
+
+def _sekunden(wert) -> str:
+    return (f"{float(wert):.2f} s" if isinstance(wert, (int, float)) and not isinstance(wert, bool)
+            else "kein Messwert")
 
 
 def _bericht(ziel: Path, b: dict) -> str:

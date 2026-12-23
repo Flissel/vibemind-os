@@ -1882,7 +1882,12 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
                 gedeckelt, r = True, "deckel"
             if r:
                 ergebnis = r
-            if r == "motiv":              # ein Bild ist eingesetzt: der Stand dieses Werks ist veraltet
+            # Der Stand dieses Werks ist veraltet: ein Bild ist eingesetzt (motiv), oder die Kurzform eines Reels legte
+            # die Szenen an, fertig fuers Sprechen (gliederung). Wer weiter mit ihm arbeitet, sieht die Szenen nicht:
+            # so nahm _erzeugen nach der Kurzform schon Szene 1, und _takt_fuer hielt sie fuer die letzte (Halt am
+            # Ende mitten im Reel). Der naechste Durchlauf liest den Stand neu. Die Langform bleibt wie bisher (ihre
+            # Szenen brauchen nach der Gliederung erst Texte).
+            if r == "motiv" or (r == "gliederung" and _ist_reel(werk)):
                 break
     return "budget" if c.budget else ergebnis
 
