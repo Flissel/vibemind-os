@@ -36,6 +36,7 @@ VOR_ENDE_S = 0.25               # am letzten Bild vorbei liefert ffmpeg keines
 MOTIV_TEXT_MAX = 300            # mehr liest das Messmodell nicht
 SCHRIFT_SKRIPT = Path(__file__).with_name("schrift_lesen.ps1")
 SCHRIFT_ZEITLIMIT_S = 60
+SCHRIFT_KLEIN = 640             # grosse Schrift ueberliest die Texterkennung in voller Groesse, so breit findet sie sie
 EXIT_OHNE_SPRACHE = 3           # aus schrift_lesen.ps1
 
 _SCHRIFT = re.compile(r"[^\W_]{2,}")            # zwei Buchstaben oder Ziffern in Folge
@@ -45,6 +46,10 @@ SATZ_SPRACHE_FEHLT = "Für die Texterkennung von Windows ist keine Sprache einge
 SATZ_MODELL_FEHLT = "Das Messmodell für Motive fehlt hier oder lässt sich nicht laden."
 SATZ_FFMPEG_FEHLT = "Ohne ffmpeg und ffprobe lassen sich Clips nicht prüfen."
 SATZ_CLIP_UNLESBAR = "Der Clip ist nicht lesbar."
+SATZ_BILD_UNLESBAR = "Das Bild ist nicht lesbar."
+SATZ_BILD_WEG = "Ein abgelegtes Bild ließ sich nicht wieder lesen."
+
+_UNLESBAR = (OSError, SyntaxError, ValueError, Image.DecompressionBombError)        # was Pillow an Kaputtem wirft
 
 
 class PruefungFehlt(RuntimeError):
@@ -70,14 +75,19 @@ class Augen:
 
 
 def _schrift_lesen(bilder: list[Path]) -> list[str]:
+    """Liest jedes Bild zweimal, in voller Groesse und ``SCHRIFT_KLEIN`` breit, alles in einem Prozess."""
     if shutil.which("powershell.exe") is None:
         raise PruefungFehlt(SATZ_SCHRIFT_FEHLT)
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         with (tempfile.TemporaryDirectory(prefix="schrift-", ignore_cleanup_errors=True) as ordner,
               tempfile.TemporaryFile() as ausgabe):
-            liste = Path(ordner) / "bilder.txt"
-            liste.write_text("".join(f"{bild.resolve()}\n" for bild in bilder), encoding="utf-8")
+            liste, kopien = Path(ordner) / "bilder.txt", [Path(ordner) / f"{i}.png" for i in range(len(bilder))]
+            for bild, kopie in zip(bilder, kopien, strict=True):
+                with Image.open(bild) as offen:
+                    hoehe = max(1, round(offen.height * SCHRIFT_KLEIN / offen.width))
+                    offen.convert("RGB").resize((SCHRIFT_KLEIN, hoehe), Image.Resampling.LANCZOS).save(kopie)
+            liste.write_text("".join(f"{datei.resolve()}\n" for datei in [*bilder, *kopien]), encoding="utf-8")
             code = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCHRIFT_SKRIPT),
                  str(liste)], stdin=subprocess.DEVNULL, stdout=ausgabe, stderr=subprocess.DEVNULL,
@@ -87,11 +97,11 @@ def _schrift_lesen(bilder: list[Path]) -> list[str]:
         if code == EXIT_OHNE_SPRACHE:
             raise PruefungFehlt(SATZ_SPRACHE_FEHLT)
         texte = [json.loads(zeile.decode("utf-8"))["text"] for zeile in zeilen]
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+    except (*_UNLESBAR, subprocess.SubprocessError, KeyError, TypeError):
         raise PruefungFehlt(SATZ_SCHRIFT_FEHLT) from None
-    if code != 0 or len(texte) != len(bilder) or not all(isinstance(text, str) for text in texte):
+    if code != 0 or len(texte) != 2 * len(bilder) or not all(isinstance(text, str) for text in texte):
         raise PruefungFehlt(SATZ_SCHRIFT_FEHLT)
-    return texte
+    return ["\n".join(beide) for beide in zip(texte[:len(bilder)], texte[len(bilder):], strict=True)]
 
 
 class _Messmodell:
@@ -136,24 +146,45 @@ def _clipbild(clip: Path, sekunde: float, ziel: Path) -> None:
 # --- Pruefen -------------------------------------------------------------------------------------------------------
 
 
+def _verlauf() -> Image.Image:
+    return Image.linear_gradient("L").resize((BREITE_MIN, BREITE_MIN * 9 // 16))
+
+
+def _clips_lesbar(ordner: Path, augen: Augen) -> None:
+    """``PruefungFehlt``, wenn sich nicht einmal ein kleines bewegtes GIF lesen laesst; ffmpeg liest es wie einen
+    Clip."""
+    clip, verlauf = ordner / "probe.gif", _verlauf()
+    verlauf.save(clip, save_all=True, append_images=[ImageOps.flip(verlauf)] * 2, duration=200)
+    try:
+        augen.clip(clip)
+        augen.clipbild(clip, 0.0, ordner / "probe.png")
+    except RenderFehler:
+        raise PruefungFehlt(SATZ_FFMPEG_FEHLT) from None
+
+
 def bereit(augen: Augen) -> str | None:
-    """``None``, wenn die Pruefung laufen kann, sonst ein Satz. Probiert alle Augen an einem gezeichneten Bild und einem
-    kleinen bewegten GIF, das ffmpeg wie einen Clip liest."""
+    """``None``, wenn die Pruefung laufen kann, sonst ein Satz. Probiert alle Augen an gezeichneten Mustern."""
     with tempfile.TemporaryDirectory(prefix="sicht-", ignore_cleanup_errors=True) as ordner:
-        probe, clip = Path(ordner) / "probe.jpg", Path(ordner) / "probe.gif"
-        verlauf = Image.linear_gradient("L").resize((BREITE_MIN, BREITE_MIN * 9 // 16))
-        verlauf.convert("RGB").save(probe)
-        verlauf.save(clip, save_all=True, append_images=[ImageOps.flip(verlauf)] * 2, duration=200)
+        probe = Path(ordner) / "probe.jpg"
+        _verlauf().convert("RGB").save(probe)
         try:
             _schrift([probe], augen)
             augen.motiv(probe, "a soft grey gradient")
-            augen.clip(clip)
-            augen.clipbild(clip, 0.0, Path(ordner) / "clip.png")
+            _clips_lesbar(Path(ordner), augen)
         except PruefungFehlt as fehler:
             return str(fehler)
-        except RenderFehler:
-            return SATZ_FFMPEG_FEHLT
     return None
+
+
+def datei_ablegen(inhalt: bytes, ziel: Path) -> None:
+    """Ueber eine Nachbardatei und erst, wenn der Inhalt auf der Platte ist: Auch ein Stromausfall laesst keine halbe
+    Datei unter dem richtigen Namen."""
+    teil = ziel.with_name(f"{ziel.name}.teil")
+    with teil.open("wb") as strom:
+        strom.write(inhalt)
+        strom.flush()
+        os.fsync(strom.fileno())
+    _bei_zugriff_wiederholen(lambda: os.replace(teil, ziel))
 
 
 def bild_zurichten(roh: bytes, ziel: Path) -> str | None:
@@ -162,8 +193,8 @@ def bild_zurichten(roh: bytes, ziel: Path) -> str | None:
     try:
         with Image.open(io.BytesIO(roh)) as offen:
             bild = ImageOps.exif_transpose(offen).convert("RGB")
-    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
-        return "Das Bild ist nicht lesbar."
+    except _UNLESBAR:
+        return SATZ_BILD_UNLESBAR
     breite, hoehe = bild.size
     if abs(breite / hoehe - 16 / 9) > SEITEN_SPIEL:
         return "Das Bild hat kein Querformat nahe 16:9."
@@ -171,9 +202,9 @@ def bild_zurichten(roh: bytes, ziel: Path) -> str | None:
         return f"Das Bild ist schmaler als {BREITE_MIN} Punkte."
     if np.asarray(bild.convert("L")).std() < STREUUNG_MIN:
         return "Das Bild ist fast einfarbig."
-    teil = ziel.with_name(f"{ziel.name}.teil")
-    ImageOps.fit(bild, (BILD_BREITE, BILD_HOEHE), Image.Resampling.LANCZOS).save(teil, "JPEG", quality=92)
-    _bei_zugriff_wiederholen(lambda: os.replace(teil, ziel))
+    strom = io.BytesIO()
+    ImageOps.fit(bild, (BILD_BREITE, BILD_HOEHE), Image.Resampling.LANCZOS).save(strom, "JPEG", quality=92)
+    datei_ablegen(strom.getvalue(), ziel)
     return None
 
 
@@ -196,6 +227,13 @@ def _abdruck(bild: Path) -> np.ndarray:
     return grau[:, 1:] > grau[:, :-1]
 
 
+def _gleicht(abdruck: np.ndarray, anderes: Path) -> bool:
+    try:
+        return np.count_nonzero(abdruck != _abdruck(anderes)) <= DOPPELT_ABSTAND
+    except _UNLESBAR:
+        return False                # ein kaputtes Vergleichsbild sagt nichts ueber dieses
+
+
 def bild_maengel(bild: Path, motiv: str, andere: list[Path], augen: Augen) -> list[str]:
     """Jeder Mangel eines zugerichteten Bildes als Satz; leer heisst bestanden. ``andere``: die Bilder, denen es nicht
     gleichen darf."""
@@ -204,14 +242,18 @@ def bild_maengel(bild: Path, motiv: str, andere: list[Path], augen: Augen) -> li
         maengel.append("Im Bild steht Schrift.")
     if not augen.motiv(bild, motiv) >= MOTIV_MIN_WERT:              # so faellt auch NaN durch
         maengel.append("Das Bild zeigt das Motiv nicht.")
-    abdruck = _abdruck(bild)
-    if any(np.count_nonzero(abdruck != _abdruck(anderes)) <= DOPPELT_ABSTAND for anderes in andere):
+    try:
+        abdruck = _abdruck(bild)
+    except _UNLESBAR:
+        raise PruefungFehlt(SATZ_BILD_WEG) from None
+    if any(_gleicht(abdruck, anderes) for anderes in andere):
         maengel.append("Das Bild sieht fast gleich aus wie ein anderes im Video.")
     return maengel
 
 
 def clip_maengel(clip: Path, ordner: Path, augen: Augen) -> list[str]:
-    """Wie ``bild_maengel`` fuer einen Clip; legt drei Einzelbilder in ``ordner`` ab: Anfang, Mitte und Ende."""
+    """Wie ``bild_maengel`` fuer einen Clip; legt drei Einzelbilder in ``ordner`` ab: Anfang, Mitte und Ende.
+    ``RenderFehler`` kommt auch, wenn ffmpeg haengt oder nicht startet: Am Clip liegt es nur, wenn die Probe gelingt."""
     try:
         angaben = augen.clip(clip)
         dauer_s = angaben["dauer_s"]
@@ -222,12 +264,13 @@ def clip_maengel(clip: Path, ordner: Path, augen: Augen) -> list[str]:
         bilder = [ordner / f"clipbild{i}.png" for i in range(1, 4)]
         for bild, sekunde in zip(bilder, (0.0, dauer_s / 2, dauer_s - VOR_ENDE_S), strict=True):
             augen.clipbild(clip, sekunde, bild)
-    except RenderFehler:
+        anfang, mitte, ende = (_grau(bild, 64, 36) for bild in bilder)
+    except (RenderFehler, *_UNLESBAR):
+        _clips_lesbar(ordner, augen)
         return [SATZ_CLIP_UNLESBAR]
     maengel = []
     if _schrift(bilder, augen):
         maengel.append("Im Clip steht Schrift.")
-    anfang, mitte, ende = (_grau(bild, 64, 36) for bild in bilder)
     if max(np.abs(anfang - mitte).mean(), np.abs(mitte - ende).mean()) < BEWEGUNG_MIN:
         maengel.append("Im Clip bewegt sich nichts.")
     return maengel

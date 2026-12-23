@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import random
 import shutil
 import subprocess
 import sys
 import types
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +133,33 @@ def test_fast_gleiches_bild_faellt_durch(tmp_path: Path) -> None:
     assert len(maengel) == 1 and "gleich" in maengel[0]
 
 
+def test_unlesbares_vergleichsbild_haelt_nichts_an(tmp_path: Path) -> None:
+    datei, kopie = ablegen(tmp_path / "a.jpg"), ablegen(tmp_path / "b.jpg")
+    leer, halb, weg = tmp_path / "leer.jpg", tmp_path / "halb.jpg", tmp_path / "weg.jpg"
+    leer.write_bytes(b"")
+    halb.write_bytes(kopie.read_bytes()[:9000])
+    assert bild_maengel(datei, MOTIV, [leer, halb, weg], augen()) == []
+    maengel = bild_maengel(datei, MOTIV, [leer, halb, weg, kopie], augen())
+    assert len(maengel) == 1 and "gleich" in maengel[0]
+
+
+def test_eigenes_bild_unlesbar_ist_eine_ausgefallene_pruefung(tmp_path: Path) -> None:
+    (tmp_path / "a.jpg").write_bytes(b"")
+    with pytest.raises(PruefungFehlt) as gefangen:
+        bild_maengel(tmp_path / "a.jpg", MOTIV, [], augen())
+    assert "a.jpg" not in str(gefangen.value)
+
+
+def test_abgelegt_wird_erst_wenn_es_auf_der_platte_ist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folge: list[str] = []
+    fsync, replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda griff: folge.append("fsync") or fsync(griff))
+    monkeypatch.setattr(os, "replace", lambda von, nach: folge.append("replace") or replace(von, nach))
+    ablegen(tmp_path / "a.jpg")
+    sichtpruefung.datei_ablegen(b"clip", tmp_path / "c.mp4")
+    assert folge == ["fsync", "replace"] * 2 and (tmp_path / "c.mp4").read_bytes() == b"clip"
+
+
 def test_alle_maengel_auf_einmal(tmp_path: Path) -> None:
     datei = ablegen(tmp_path / "a.jpg")
     kopie = ablegen(tmp_path / "b.jpg")
@@ -184,13 +213,44 @@ def test_schrift_an_jeder_stelle_des_clips(tmp_path: Path, stelle: int) -> None:
     assert len(maengel) == 1 and "Schrift" in maengel[0]
 
 
-@pytest.mark.parametrize("stueck", ["clip", "clipbild"])
-def test_unlesbarer_clip_ist_ein_mangel(tmp_path: Path, stueck: str) -> None:
-    def werfen(*_: Any) -> Any:
-        raise RenderFehler("ffmpeg endete mit Exit 1.")
+def scheitert(stueck: str, wo: Callable[[Path], bool]) -> Augen:
+    """Augen, deren ``stueck`` an allen Clips scheitert, auf die ``wo`` zutrifft."""
+    gut = getattr(augen(), stueck)
 
-    maengel = clip_maengel(tmp_path / "c.mp4", tmp_path, augen(**{stueck: werfen}))
+    def auge(datei: Path, *angaben: Any) -> Any:
+        if wo(datei):
+            raise RenderFehler("ffmpeg endete mit Exit 1.")
+        return gut(datei, *angaben)
+
+    return augen(**{stueck: auge})
+
+
+@pytest.mark.parametrize("stueck", ["clip", "clipbild"])
+def test_unlesbarer_clip_ist_nur_ein_mangel_wenn_die_probe_gelingt(tmp_path: Path, stueck: str) -> None:
+    clip = tmp_path / "c.mp4"
+    maengel = clip_maengel(clip, tmp_path, scheitert(stueck, lambda datei: datei == clip))
     assert len(maengel) == 1 and "lesbar" in maengel[0]
+    with pytest.raises(PruefungFehlt, match="ffmpeg"):
+        clip_maengel(clip, tmp_path, scheitert(stueck, lambda _: True))
+
+
+def test_kaputtes_clipbild_ist_ein_unlesbarer_clip(tmp_path: Path) -> None:
+    maengel = clip_maengel(tmp_path / "c.mp4", tmp_path, augen(clipbild=lambda c, s, ziel: ziel.write_bytes(b"x")))
+    assert maengel == [sichtpruefung.SATZ_CLIP_UNLESBAR]
+
+
+@pytest.mark.parametrize("fehler", [subprocess.TimeoutExpired("x", 60), OSError("C:/geheim")])
+@pytest.mark.parametrize("stueck", ["clip", "clipbild"])
+def test_gestoertes_ffmpeg_ist_kein_mangel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stueck: str,
+                                           fehler: Exception) -> None:
+    def run(*_: Any, **__: Any) -> Any:
+        raise fehler
+
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(PruefungFehlt) as gefangen:
+        clip_maengel(tmp_path / "c.mp4", tmp_path, augen(**{stueck: getattr(Augen.echt(), stueck)}))
+    assert "geheim" not in str(gefangen.value)
 
 
 # --- bereit --------------------------------------------------------------------------------------
@@ -268,11 +328,13 @@ def test_bereit_ohne_messmodell(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def powershell_attrappe(monkeypatch: pytest.MonkeyPatch, ausgabe: bytes, code: int = 0,
-                        fehler: Exception | None = None) -> list[tuple[list[str], dict, list[str]]]:
+                        fehler: Exception | None = None) -> list[tuple[list[str], dict, list[str], list[tuple]]]:
+    """Je Start: Argumente, Angaben, die Pfade der Liste und die Masse dieser Bilder."""
     aufrufe = []
 
     def run(args: list[str], **angaben: Any) -> Any:
-        aufrufe.append((args, angaben, Path(args[-1]).read_text(encoding="utf-8").splitlines()))
+        liste = Path(args[-1]).read_text(encoding="utf-8").splitlines()
+        aufrufe.append((args, angaben, liste, [Image.open(io.BytesIO(Path(p).read_bytes())).size for p in liste]))
         if fehler is not None:
             raise fehler
         angaben["stdout"].write(ausgabe)
@@ -283,39 +345,55 @@ def powershell_attrappe(monkeypatch: pytest.MonkeyPatch, ausgabe: bytes, code: i
     return aufrufe
 
 
-def test_texterkennung_liest_json_in_reihenfolge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    zeilen = "".join(json.dumps({"text": text}, ensure_ascii=False) + "\n" for text in ("Übergabe ✓", ""))
-    aufrufe = powershell_attrappe(monkeypatch, zeilen.encode())
-    dateien = [tmp_path / "ä b.jpg", tmp_path / "c.jpg"]
-    assert Augen.echt().schrift(dateien) == ["Übergabe ✓", ""]
-    [(args, angaben, liste)] = aufrufe
+def test_texterkennung_liest_jedes_bild_gross_und_klein(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ein Prozess fuer alles: erst die Bilder, dann ihre Kopien, 640 breit."""
+    texte = ("Übergabe ✓", "", "", "", "SALE", "")
+    aufrufe = powershell_attrappe(monkeypatch, "".join(
+        json.dumps({"text": text}, ensure_ascii=False) + "\n" for text in texte).encode())
+    dateien = [ablegen(tmp_path / name) for name in ("ä b.jpg", "c.jpg", "d.jpg")]
+    assert [text.strip() for text in Augen.echt().schrift(dateien)] == ["Übergabe ✓", "SALE", ""]
+    [(args, angaben, liste, masse)] = aufrufe
+    assert masse == [(1920, 1080)] * 3 + [(640, 360)] * 3
     assert args[:5] == ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
     assert Path(args[5]).is_file() and Path(args[5]).name == "schrift_lesen.ps1"
-    assert angaben["timeout"] == 60 and liste == [str(datei.resolve()) for datei in dateien]
+    assert angaben["timeout"] == 60 and liste[:3] == [str(datei.resolve()) for datei in dateien]
+
+
+def test_kleine_kopie_macht_aus_zwei_zeichen_kein_wort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    powershell_attrappe(monkeypatch, b'{"text": "i"}\n{"text": "I"}\n')
+    assert bild_maengel(ablegen(tmp_path / "a.jpg"), MOTIV, [], augen(schrift=Augen.echt().schrift)) == []
+
+
+def test_unlesbares_bild_laesst_die_texterkennung_ausfallen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    aufrufe = powershell_attrappe(monkeypatch, b"")
+    with pytest.raises(PruefungFehlt, match="Texterkennung"):
+        Augen.echt().schrift([tmp_path / "weg.jpg"])
+    assert aufrufe == []
 
 
 @pytest.mark.parametrize(("ausgabe", "code"), [
-    (b"", 0), (b'{"text": ""}\n{"text": ""}\n', 0), (b'{"text": ""}\n', 1), (b"Fehler\n", 0), (b'{"text": null}\n', 0),
-    (b'{"text": "\xff"}\n', 0), (b"[]\n", 0)])
+    (b"", 0), (b'{"text": ""}\n', 0), (b'{"text": ""}\n' * 3, 0), (b'{"text": ""}\n' * 2, 1), (b"Fehler\n" * 2, 0),
+    (b'{"text": null}\n' * 2, 0), (b'{"text": "\xff"}\n' * 2, 0), (b"[]\n" * 2, 0)])
 def test_kaputte_antwort_der_texterkennung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ausgabe: bytes,
                                            code: int) -> None:
     powershell_attrappe(monkeypatch, ausgabe, code)
     with pytest.raises(PruefungFehlt, match="Texterkennung"):
-        Augen.echt().schrift([tmp_path / "a.jpg"])
+        Augen.echt().schrift([ablegen(tmp_path / "a.jpg")])
 
 
 @pytest.mark.parametrize("fehler", [subprocess.TimeoutExpired("x", 60), OSError("C:/geheim")])
 def test_texterkennung_laeuft_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fehler: Exception) -> None:
-    powershell_attrappe(monkeypatch, b"", fehler=fehler)
+    aufrufe = powershell_attrappe(monkeypatch, b"", fehler=fehler)
     with pytest.raises(PruefungFehlt) as gefangen:
-        Augen.echt().schrift([tmp_path / "a.jpg"])
+        Augen.echt().schrift([ablegen(tmp_path / "a.jpg")])
+    assert len(aufrufe) == 1
     assert "geheim" not in str(gefangen.value)
 
 
 def test_ohne_sprache_ein_eigener_satz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     powershell_attrappe(monkeypatch, b"", sichtpruefung.EXIT_OHNE_SPRACHE)
     with pytest.raises(PruefungFehlt, match="Sprache"):
-        Augen.echt().schrift([tmp_path / "a.jpg"])
+        Augen.echt().schrift([ablegen(tmp_path / "a.jpg")])
 
 
 @pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Texterkennung gibt es nur unter Windows")
@@ -329,4 +407,4 @@ def test_texterkennung_von_windows(tmp_path: Path) -> None:
         texte = Augen.echt().schrift([leer, ordner / "voll.jpg", leer])
     except PruefungFehlt as grund:
         pytest.skip(str(grund))
-    assert texte[0] == texte[2] == "" and "bergabe" in texte[1] and "\ufffd" not in texte[1]
+    assert texte[0].strip() == texte[2].strip() == "" and "bergabe" in texte[1] and "\ufffd" not in texte[1]
