@@ -502,6 +502,46 @@ async def szene_ton_neu(request: Request) -> Response:
     return RedirectResponse(_mit_meldung(seite_url(aid, nr), "ton_neu"), status_code=303)
 
 
+_ABSCHNITT = re.compile(r"^[1-9][0-9]?$")          # wie die Pult-Route (1..99, ohne fuehrende Null)
+_BILD = re.compile(r"^[0-9]$")
+
+
+async def motiv_neu(request: Request) -> Response:
+    """Bild neu (Migration 120): ein Bild eines Reels, das aus einem Motiv entstand, neu erzeugen lassen
+    (daten.werk_motiv_neu -> video_motiv_neu). Schutz wie Nur Ton neu: CSRF, ganze Zahlen im Weg (die API prueft sie
+    noch einmal), Marke v (video_marke) gegen den frischen Stand, dann dieselbe Regel wie der Knopf auf der Seite
+    (motiv_knoepfe). Abgelehnt -> die Seite mit dem Satz, dass das Bild gerade nicht neu erzeugt werden kann."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier
+    fehler, s, form, firma, aid = await _anfang(request)
+    if fehler is not None:
+        return fehler
+    roh_a, roh_b = str(request.path_params.get("abschnitt", "")), str(request.path_params.get("bild", ""))
+    if not _ABSCHNITT.fullmatch(roh_a) or not _BILD.fullmatch(roh_b):
+        return huelle.abgelehnt(s, tx(s, "f_unbekannt"))
+    paar = (int(roh_a), int(roh_b))
+    absage = huelle.abgelehnt(s, huelle._sprache.text(werkbank_pruefen.TEXTE, s, "f_motiv_neu"),
+                              ziel=(seite_url(aid), tx(s, "zurueck_seite")))
+    try:
+        d = await run_in_threadpool(daten.werk, firma, aid)
+    except daten.DatenFehler as f:
+        return huelle.daten_fehlerseite(s, f) if f.art != "abgelehnt" else _schon(s, seite_url(aid))
+    d = d if isinstance(d, dict) else {}
+    if not werkbank_pruefen.marke_passt(form, d, None):
+        return _schon(s, seite_url(aid))
+    nr = werkbank_pruefen.motiv_knoepfe(d).get(paar)
+    if nr is None:
+        return absage
+    try:
+        ok = await run_in_threadpool(daten.werk_motiv_neu, firma, aid, *paar)
+    except daten.DatenFehler as f:
+        if f.art != "abgelehnt":
+            return huelle.daten_fehlerseite(s, f)
+        ok = False
+    if ok is False:
+        return absage
+    return RedirectResponse(_mit_meldung(seite_url(aid, nr), "motiv_neu"), status_code=303)
+
+
 def _aussprache_feld_fehler(s: str, wort: str, sprechen: str | None) -> str | None:
     """Klare Ablehnung in der Sprache der Seite (Grenzen aus ton_dienst, dieselben wie in der API)."""
     from spaces.marketing.api.oberflaeche import werkbank_pruefen     # spaet: das Modul importiert dieses hier

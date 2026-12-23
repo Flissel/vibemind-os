@@ -614,6 +614,15 @@ def werk_szene_ton_neu(mandant: str, aid: str, nr: int) -> bool:
     return _ok(_rufen(werkbank.pult_ton_neu, aid=aid, nr=nr, payload={"mandant": mandant, "von": VON}))
 
 
+def werk_motiv_neu(mandant: str, aid: str, abschnitt: int, bild: int) -> bool:
+    """Bild neu (Migration 120): ein Bild eines Reels, das aus einem Motiv entstand, neu erzeugen lassen
+    (video_motiv_neu). Die Pult-Route nimmt die Zahlen als Pfadteile (Text) und prueft sie selbst noch einmal;
+    abgelehnt (409) kommt als DatenFehler abgelehnt."""
+    from spaces.marketing.api import werkbank
+    return _ok(_rufen(werkbank.pult_motiv_neu, aid=aid, abschnitt=str(int(abschnitt)), bild=str(int(bild)),
+                      payload={"mandant": mandant, "von": VON}))
+
+
 def werk_stimme(mandant: str, aid: str, name: str | None) -> bool:
     """Stimmwahl fuer das ganze Video (Brief 9, Migration 116): name None = wie Firma. Nur die Wahl aendert sich,
     gesprochen wird erst beim naechsten Sprechen."""

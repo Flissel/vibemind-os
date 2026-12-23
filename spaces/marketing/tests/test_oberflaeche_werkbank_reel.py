@@ -5,12 +5,17 @@ Formulare (Nur Ton neu, Stimme, Aussprache, An Sales) bleiben. Ohne Datenbank: d
 test_oberflaeche_werkbank. Alle Firmen, Videos und Texte sind erfunden; ausgeloest oder versendet wird nichts."""
 from __future__ import annotations
 
-from spaces.marketing.api.oberflaeche import werkbank, werkbank_pruefen
+import pytest
+
+from spaces.marketing.api import werkbank as werkbank_api
+from spaces.marketing.api.oberflaeche import daten, huelle, werkbank, werkbank_pruefen
+from spaces.marketing.api.oberflaeche.werkbank_pruefen import BEI_SALES
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.tests.test_oberflaeche_werkbank import (  # noqa: F401 (Fixtures a, c)
-    AID, H, _get, a, c)
+    AID, H, _get, _post, a, c)
 
 EN = {**H, "cookie": "mk_firma=alpha; sprache=en"}
+MID = "dddddddd-4444-4444-8444-444444444444"
 VORGABE = [{"nr": 1, "sagt": "Der Teig ruht heute Nacht, lange.", "bild": "avatar", "schlagwort": "Über Nacht"},
            {"nr": 2, "sagt": "Mit wenig Hefe wird das Brot luftig.", "bild": "bild", "datei": "probe/c.png",
             "weitere": [{"bild": "bild", "motiv": "Brot auf dem Tisch", "bei": "luftig"}]}]
@@ -210,6 +215,232 @@ def test_anzeigenamen_der_hochformat_vorlagen():
         "Bild", "Figur spricht", "Clip"]
     assert [werkbank.TEXTE["en"][f"v_{v}"] for v in ("bildszene", "avatar", "clipszene")] == [
         "Image", "Presenter speaks", "Clip"]
+
+
+def _motiv(**mehr) -> dict:
+    """Stand der Bildauftraege, wie pult_werk ihn beim Reel unter motive meldet (video_motive, 120)."""
+    zeile = {"id": MID, "abschnitt": 2, "bild": 1, "stand": "fertig", "fassung": 1, "motiv": "Brot auf dem Tisch",
+             "fehler": None, "erledigt": True, **mehr}
+    return {"motive": [zeile], "frist_abgelaufen": False, "vergeben": True}
+
+
+def _reel_mit_motiv(a, **mehr):
+    a.reel = True
+    a.werk["szenen"][2]["vorgabe"] = VORGABE
+    a.motive = _motiv(**mehr)
+
+
+def test_reel_motiv_stand_und_bild_neu(c, a):
+    a.reel = True
+    a.werk["szenen"][2]["vorgabe"] = VORGABE
+    a.motive = {"motive": [{"id": MID, "abschnitt": 2, "bild": 1, "stand": "fertig", "fassung": 1,
+                            "motiv": "Brot auf dem Tisch", "fehler": None, "erledigt": True}],
+                "frist_abgelaufen": False, "vergeben": True}
+    t = _seite(c)
+    assert "erzeugt" in t and 'form="wb-motiv-2-1"' in t and 'id="wb-motiv-2-1"' in t
+    assert "ohne neues Sprechen" in t
+    # Stand direkt unter der Motiv-Zeile, dann Knopf und Satz; das Formular nach dem grossen mit Marke und Weg
+    motiv = t.index("Motiv: Brot auf dem Tisch")
+    assert t.index('<p class="meta">erzeugt</p>', motiv) < t.index('form="wb-motiv-2-1"', motiv)
+    assert (f'<form id="wb-motiv-2-1" method="post" action="/oberflaeche/werkbank/{AID}/motiv/2/1/neu">'
+            f'<input type="hidden" name="csrf" value="{huelle.csrf_marke()}">'
+            f'<input type="hidden" name="v" value="{werkbank_pruefen.video_marke(a.werk)}"></form>') in t
+    assert ('<button type="submit" form="wb-motiv-2-1" class="leise">Bild neu</button>' in t
+            and werkbank_pruefen.TEXTE["de"]["motiv_neu_satz"] in t)
+
+
+def test_bild_neu_nicht_waehrend_es_entsteht(c, a):
+    for stand, text in (("in_arbeit", "entsteht gerade"), ("offen", "wartet auf die Bilderzeugung")):
+        _reel_mit_motiv(a, stand=stand, erledigt=False)
+        t = _seite(c)
+        assert f'<p class="meta">{text}</p>' in t
+        assert 'form="wb-motiv-2-1"' not in t and 'id="wb-motiv-2-1"' not in t and "Bild neu" not in t
+
+
+def test_bild_neu_gescheitert_zeigt_grund_escaped(c, a):
+    _reel_mit_motiv(a, stand="gescheitert", fehler="<b>x")
+    t = _seite(c)
+    assert "nicht gelungen: &lt;b&gt;x" in t and "<b>x" not in t
+    assert 'form="wb-motiv-2-1"' in t and 'id="wb-motiv-2-1"' in t
+    _reel_mit_motiv(a, stand="gescheitert", fehler=None)          # ohne Grund: nur "nicht gelungen"
+    t = _seite(c)
+    assert '<p class="meta">nicht gelungen</p>' in t and 'form="wb-motiv-2-1"' in t
+
+
+def test_bild_neu_nur_wo_die_api_es_nimmt(c, a):
+    """Kein Knopf: gesendet, beendet, anderer Auftragsstand, Gliederung geplant, unbekannter Stand. Der Stand steht
+    trotzdem da (gesendet und beendet: nur lesen)."""
+    for aendern in ({"gesendet": True}, {"stand": "abgebrochen"}, {"stand": "offen"}, {"stand": "in_arbeit"}):
+        a.gesendet, a.stand = False, "werkbank"
+        _reel_mit_motiv(a)
+        for name, wert in aendern.items():
+            setattr(a, name, wert)
+        t = _seite(c)
+        assert 'form="wb-motiv-2-1"' not in t and 'id="wb-motiv-2-1"' not in t, aendern
+        assert '<p class="meta">erzeugt</p>' in t, aendern
+    a.gesendet, a.stand = False, "werkbank"
+    for stand in BEI_SALES:                                       # bei Sales: der Knopf holt es zurueck (wie 120)
+        a.stand = stand
+        assert 'id="wb-motiv-2-1"' in _seite(c)
+    a.stand = "werkbank"
+    a.werk["gliederung_stand"] = "geplant"
+    assert 'id="wb-motiv-2-1"' not in _seite(c)
+    a.werk["gliederung_stand"] = "text_ok"
+    _reel_mit_motiv(a, stand="verloren")
+    t = _seite(c)
+    assert 'id="wb-motiv-2-1"' not in t and "verloren" not in t
+
+
+def test_motiv_ohne_passendes_bild_zeigt_nichts(c, a):
+    """Ein Bildauftrag zu einem Bild, das die Vorgabe nicht hat (oder ohne Motiv-Zeile), bekommt weder Stand noch
+    Knopf; kaputte Eintraege fallen weg."""
+    a.reel = True
+    a.werk["szenen"][2]["vorgabe"] = VORGABE
+    a.motive = {"motive": [{"abschnitt": 2, "bild": 0, "stand": "fertig"},          # Bild 0 hat nur datei
+                           {"abschnitt": 9, "bild": 1, "stand": "fertig"},          # kein Abschnitt 9
+                           {"abschnitt": "2", "bild": 1, "stand": "fertig"}, None, "x"],
+                "frist_abgelaufen": False, "vergeben": False}
+    t = _seite(c)
+    assert "wb-motiv-" not in t and '<p class="meta">erzeugt</p>' not in t
+    a.motive = {"motive": "kaputt"}
+    assert "wb-motiv-" not in _seite(c)
+
+
+def test_reel_ohne_motive_wie_bisher(c, a):
+    """Ein Reel ohne Bildauftraege (leerer Stand, kaputter Stand oder kein Schluessel) zeigt genau dieselbe Seite."""
+    a.reel = True
+    a.werk["szenen"][2]["vorgabe"] = VORGABE
+    vorher = _seite(c)
+    for motive in ({"motive": [], "frist_abgelaufen": False, "vergeben": False}, {}, {"motive": None}):
+        a.motive = motive
+        assert _seite(c) == vorher
+
+
+def test_bild_neu_post_ruft_den_pult_weg(c, a):
+    _reel_mit_motiv(a)
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": werkbank_pruefen.video_marke(a.werk)})
+    assert r.status_code == 303
+    assert r.headers["location"] == f"/oberflaeche/werkbank/{AID}?m=motiv_neu&s=3#szene-3"
+    assert a.von("werk_motiv_neu") == [("alpha", AID, 2, 1)] and a.schreibend() == {"werk_motiv_neu"}
+    t = _get(c, r.headers["location"]).text
+    assert '<p class="meldung">Das Bild wird neu erzeugt.</p>' in t
+
+
+def test_bild_neu_alte_marke_ruft_nichts(c, a):
+    _reel_mit_motiv(a)
+    for v in ("alt", ""):
+        r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": v})
+        assert r.status_code == 303 and "m=entschieden" in r.headers["location"]
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": werkbank_pruefen.video_marke(a.werk)}, csrf=False)
+    assert r.status_code in (401, 403, 422) and a.schreibend() == set()
+
+
+def test_bild_neu_falsche_zahlen_ruft_nichts(c, a):
+    _reel_mit_motiv(a)
+    v = werkbank_pruefen.video_marke(a.werk)
+    for abschnitt, bild in (("0", "1"), ("01", "1"), ("100", "1"), ("2", "10"), ("2", "x"), ("2", "-1")):
+        r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/{abschnitt}/{bild}/neu", {"v": v})
+        assert r.status_code in (404, 422), (abschnitt, bild)
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/0/neu", {"v": v})      # Paar ohne Knopf auf der Seite
+    assert r.status_code == 422 and "Das Bild kann gerade nicht neu erzeugt werden." in r.text
+    assert a.schreibend() == set()
+
+
+def test_bild_neu_frischer_stand_ohne_knopf_ruft_nichts(c, a):
+    """Inzwischen entsteht das Bild schon (doppelt gedrueckt), das Video ist gesendet oder es ist kein Reel: die
+    Seite mit dem Satz, ohne Aufruf."""
+    for aendern in ({"motive": _motiv(stand="offen")}, {"gesendet": True}, {"reel": None}):
+        _reel_mit_motiv(a)
+        a.gesendet = False
+        for name, wert in aendern.items():
+            setattr(a, name, wert)
+        r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": werkbank_pruefen.video_marke(a.werk)})
+        assert r.status_code == 422 and "Das Bild kann gerade nicht neu erzeugt werden." in r.text, aendern
+        assert f'href="/oberflaeche/werkbank/{AID}"' in r.text
+    assert a.schreibend() == set()
+
+
+def test_bild_neu_abgelehnt_zeigt_den_satz(c, a):
+    _reel_mit_motiv(a)
+    a.ok = False
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": werkbank_pruefen.video_marke(a.werk)})
+    assert r.status_code == 422 and "Das Bild kann gerade nicht neu erzeugt werden." in r.text
+    a.ok = True
+    a.fehler["werk_motiv_neu"] = daten.DatenFehler("abgelehnt", "Das Bild kann gerade nicht neu erzeugt werden", 409)
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": werkbank_pruefen.video_marke(a.werk)})
+    assert r.status_code == 422 and "Das Bild kann gerade nicht neu erzeugt werden." in r.text
+    a.fehler["werk_motiv_neu"] = daten.DatenFehler("nicht_erreichbar")
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": werkbank_pruefen.video_marke(a.werk)})
+    assert r.status_code == 503
+    r = c.post(f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", follow_redirects=False,
+               headers={**H, "cookie": "mk_firma=alpha; sprache=en"},
+               data={"csrf": huelle.csrf_marke(), "v": werkbank_pruefen.video_marke(a.werk)})
+    assert r.status_code == 503
+    a.fehler.pop("werk_motiv_neu")
+    a.ok = False
+    r = c.post(f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", follow_redirects=False,
+               headers={**H, "cookie": "mk_firma=alpha; sprache=en"},
+               data={"csrf": huelle.csrf_marke(), "v": werkbank_pruefen.video_marke(a.werk)})
+    assert r.status_code == 422 and "The image cannot be generated again right now." in r.text
+
+
+def test_ohne_reel_kein_motivknopf(c, a):
+    """Lange Form: die Seite bleibt Zeichen fuer Zeichen dieselbe, auch wenn (unerwartet) motive dabei waere; der Weg
+    ruft nichts."""
+    a.werk["szenen"][2]["vorgabe"] = VORGABE
+    vorher = _seite(c)
+    a.motive = _motiv()
+    t = _seite(c)
+    assert t == vorher and "wb-motiv-" not in t and "Bild neu" not in t
+    r = _post(c, f"/oberflaeche/werkbank/{AID}/motiv/2/1/neu", {"v": werkbank_pruefen.video_marke(a.werk)})
+    assert r.status_code == 422 and a.schreibend() == set()
+
+
+def test_bild_neu_englisch(c, a):
+    _reel_mit_motiv(a)
+    t = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+    assert '<p class="meta">generated</p>' in t and ">New image</button>" in t
+    assert werkbank_pruefen.TEXTE["en"]["motiv_neu_satz"] in t
+    _reel_mit_motiv(a, stand="gescheitert", fehler="Zu dunkel")
+    assert "failed: Zu dunkel" in c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+
+
+def test_texte_bild_neu():
+    for s in ("de", "en"):
+        assert all(werkbank_pruefen.TEXTE[s][k] for k in ("motiv_neu", "motiv_neu_satz", "m_motiv_neu", "mo_offen",
+                                                          "mo_in_arbeit", "mo_fertig", "mo_gescheitert"))
+    de = werkbank_pruefen.TEXTE["de"]
+    assert (de["motiv_neu"], de["m_motiv_neu"], de["mo_gescheitert"]) == (
+        "Bild neu", "Das Bild wird neu erzeugt.", "nicht gelungen: {fehler}")
+    assert de["motiv_neu_satz"] == ("Erzeugt dieses Bild neu, auf diesem Rechner. Danach wird die Szene ohne neues "
+                                    "Sprechen neu gebaut.")
+
+
+def test_motiv_neu_erlaubt():
+    erlaubt = werkbank_pruefen.motiv_neu_erlaubt
+    for stand in ("fertig", "gescheitert"):
+        assert erlaubt({"stand": stand}, "werkbank", True)
+        assert not erlaubt({"stand": stand}, "werkbank", False)
+        assert not erlaubt({"stand": stand}, "abgebrochen", True)
+    for stand in ("offen", "in_arbeit", None, "x"):
+        assert not erlaubt({"stand": stand}, "werkbank", True)
+
+
+def test_daten_motiv_neu_bis_zur_funktion(monkeypatch):
+    """daten.werk_motiv_neu ruft den Pult-Weg aus der API mit den Zahlen als Text; false -> abgelehnt (409)."""
+    monkeypatch.setenv(daten.PULT_ENV, "pult")
+    sql, gepruefte = [], []
+    monkeypatch.setattr(werkbank_api, "_pult_werk",
+                        lambda a_, m: gepruefte.append(("mandant", a_, m)) or {"mandant": m, "form": "kurz"})
+    monkeypatch.setattr(werkbank_api, "_gesendet", lambda a_: gepruefte.append(("gesendet", a_)) or False)
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: sql.append(f()) or {"ok": True})
+    assert daten.werk_motiv_neu("alpha", AID, 2, 1) is True
+    assert sql == [f"SELECT marketing.video_motiv_neu('{AID}'::uuid, 2, 1) AS ok"]
+    assert gepruefte == [("mandant", AID, "alpha"), ("gesendet", AID)]
+    monkeypatch.setattr(werkbank_api, "_schreiben", lambda f: {"ok": False})
+    with pytest.raises(daten.DatenFehler) as f:
+        daten.werk_motiv_neu("alpha", AID, 2, 1)
+    assert f.value.art == "abgelehnt" and f.value.status == 409
 
 
 def test_reel_englisch(c, a):

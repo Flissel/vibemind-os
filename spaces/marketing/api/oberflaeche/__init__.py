@@ -140,6 +140,8 @@ router.add_api_route("/werkbank/{aid}/szene/{nr}/aussprache", werkbank.szene_aus
 router.add_api_route("/werkbank/{aid}/szene/{nr}/aussprache-weg", werkbank.szene_aussprache_weg,
                     methods=["POST"])
 router.add_api_route("/werkbank/{aid}/neu-bauen", werkbank.neu_bauen, methods=["POST"])
+# Bild neu (Migration 120): ein Bild eines Reels aus seinem Motiv neu erzeugen; die eine Aenderung, die ein Reel hat
+router.add_api_route("/werkbank/{aid}/motiv/{abschnitt}/{bild}/neu", werkbank.motiv_neu, methods=["POST"])
 # Stimmwahl (Brief 9, Migration 116): ganzes Video und je Szene; spricht nichts
 router.add_api_route("/werkbank/{aid}/stimme", werkbank.werk_stimme, methods=["POST"])
 router.add_api_route("/werkbank/{aid}/szene/{nr}/stimme", werkbank.szene_stimme, methods=["POST"])
