@@ -292,7 +292,7 @@ def test_hinweise_satzende_stichpunkte_und_schlussliste():
     text = " ".join(_ohne_vorlage().split())
     assert ("`sagt` endet nie auf einer Abkürzung oder Ordnungszahl mit Punkt („usw.“, „31.“), denn dort erkennt "
             "die Werkbank das Satzende nicht.") in text
-    assert "Neben der großen Figur hat eine `stichpunkte`-Folie höchstens 3 Punkte zu je höchstens 30 Zeichen." in text
+    assert "Schreib in eine `stichpunkte`-Folie höchstens 3 Punkte zu je höchstens 30 Zeichen: Steht die Figur groß im Bild, nimmt die Werkbank nicht mehr an, auch wenn die Tabelle mehr erlaubt." in text
     schluss = " ".join(_abschnitt("## Vor dem Abschluss").split())
     for teil in ("Jedes `sagt` beginnt mit Großbuchstabe, Ziffer oder Anführungszeichen und endet auf `.`, `!` oder "
                  "`?`", "jedes `bei` steht wörtlich in seinem `sagt` hinter dem Beginn des Bildes davor",

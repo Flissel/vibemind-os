@@ -136,7 +136,7 @@ stehen wörtlich auf der Folie:
 | `zitat` | `zitat` 80, `von` 60 |
 | `stichpunkte` | `ueberschrift` 60, `punkte`: Liste mit 2 bis 5 Texten zu je 80 |
 
-Neben der großen Figur hat eine `stichpunkte`-Folie höchstens 3 Punkte zu je höchstens 30 Zeichen.
+Schreib in eine `stichpunkte`-Folie höchstens 3 Punkte zu je höchstens 30 Zeichen: Steht die Figur groß im Bild, nimmt die Werkbank nicht mehr an, auch wenn die Tabelle mehr erlaubt.
 
 ## Bildart wählen
 
