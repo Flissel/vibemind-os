@@ -27,7 +27,19 @@
     "sagt": "Die volle Spülmaschine braucht weniger Wasser als das Spülbecken.",
     "bild": "bild",
     "motiv": "Eine voll beladene Spülmaschine in einer hellen Küche",
-    "unterzeile": "erst dann einschalten"
+    "unterzeile": "erst dann einschalten",
+    "weitere": [
+     {
+      "bild": "bild",
+      "datei": "ordner/maschine.png",
+      "bei": "weniger Wasser"
+     },
+     {
+      "bild": "bild",
+      "motiv": "Ein volles Spülbecken mit schmutzigem Geschirr",
+      "bei": "das Spülbecken"
+     }
+    ]
    },
    {
     "sagt": "Ein Sparduschkopf halbiert den Verbrauch beim Duschen, ohne dass es auffällt.",
@@ -55,7 +67,13 @@
    {
     "sagt": "Kleine Reparaturen am Hahn lohnen sich also gleich doppelt.",
     "bild": "avatar",
-    "schlagwort": "Doppelt sparen"
+    "schlagwort": "Doppelt sparen",
+    "weitere": [
+     {
+      "bild": "bild",
+      "motiv": "Ein tropfender Wasserhahn mit einem Schraubenschlüssel daneben"
+     }
+    ]
    },
    {
     "sagt": "Hier noch einmal alles auf einen Blick zum Merken.",
@@ -273,6 +291,14 @@
       "sagt"
      ],
      "Wer jeden Tag ein wenig achtsamer mit Wasser umgeht, spart über das ganze Jahr gerechnet erstaunlich viel Geld und schont dabei auch noch die Umwelt."
+    ],
+    [
+     "entferne",
+     [
+      "abschnitte",
+      2,
+      "weitere"
+     ]
     ]
    ],
    "gueltig": true
@@ -1807,6 +1833,14 @@
       "sagt"
      ],
      "Kleine Reparaturen am Hahn lohnen sich also doppelt."
+    ],
+    [
+     "entferne",
+     [
+      "abschnitte",
+      2,
+      "weitere"
+     ]
     ]
    ],
    "gueltig": false,
@@ -1841,6 +1875,14 @@
       "sagt"
      ],
      "Das spart Wasser."
+    ],
+    [
+     "entferne",
+     [
+      "abschnitte",
+      2,
+      "weitere"
+     ]
     ]
    ],
    "gueltig": true
@@ -2683,6 +2725,602 @@
    ],
    "gueltig": false,
    "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "weitere_bei_folie",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "avatar"
+      }
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 5: \"weitere\" ist bei \"bild\": \"folie\" nicht erlaubt."
+  },
+  {
+   "name": "weitere_leer",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "weitere"
+     ],
+     []
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 7: \"weitere\" muss eine Liste mit 1 bis 2 Bildern sein."
+  },
+  {
+   "name": "weitere_drei",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      2
+     ],
+     {
+      "bild": "avatar",
+      "bei": "Spülbecken"
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: \"weitere\" muss eine Liste mit 1 bis 2 Bildern sein."
+  },
+  {
+   "name": "weitere_kein_objekt",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1
+     ],
+     "Spülbecken"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 3. Bild: muss ein Objekt sein."
+  },
+  {
+   "name": "weitere_bild_folie",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "weitere",
+      0,
+      "bild"
+     ],
+     "folie"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 7: 2. Bild: \"bild\" muss einer von avatar, bild oder clip sein."
+  },
+  {
+   "name": "weitere_schlagwort",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "schlagwort"
+     ],
+     "Weniger Wasser"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 2. Bild: \"schlagwort\" ist bei \"bild\": \"bild\" nicht erlaubt."
+  },
+  {
+   "name": "weitere_bild_beides",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "motiv"
+     ],
+     "Eine Spülmaschine mit offener Klappe"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 2. Bild: \"bild\": \"bild\" braucht genau eines von \"datei\" und \"motiv\"."
+  },
+  {
+   "name": "weitere_bild_keines",
+   "aenderung": [
+    [
+     "entferne",
+     [
+      "abschnitte",
+      6,
+      "weitere",
+      0,
+      "motiv"
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 7: 2. Bild: \"bild\": \"bild\" braucht genau eines von \"datei\" und \"motiv\"."
+  },
+  {
+   "name": "weitere_clip_ohne_bewegung",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "weitere",
+      0,
+      "bild"
+     ],
+     "clip"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 7: 2. Bild: \"bewegung\" fehlt; ein Clip aus einem Startbild braucht sie."
+  },
+  {
+   "name": "weitere_clip_eigen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "weitere",
+      0
+     ],
+     {
+      "bild": "clip",
+      "datei": "ordner/reparatur.mp4"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "weitere_avatar",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1
+     ],
+     {
+      "bild": "avatar",
+      "bei": "das Spülbecken"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "weitere_zeilenumbruch",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1,
+      "motiv"
+     ],
+     "Ein volles Spülbecken\nmit schmutzigem Geschirr"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 3. Bild: \"motiv\" muss einzeilig sein (kein Zeilenumbruch, kein Steuerzeichen)."
+  },
+  {
+   "name": "bei_leer",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     " "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 2. Bild: \"bei\" muss 1 bis 60 Zeichen lang sein."
+  },
+  {
+   "name": "bei_61",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 2. Bild: \"bei\" muss 1 bis 60 Zeichen lang sein."
+  },
+  {
+   "name": "bei_zahl",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     4
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 2. Bild: \"bei\" muss 1 bis 60 Zeichen lang sein."
+  },
+  {
+   "name": "bei_nur_teils",
+   "aenderung": [
+    [
+     "entferne",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1,
+      "bei"
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: Entweder nennen alle weiteren Bilder \"bei\" oder keines."
+  },
+  {
+   "name": "bei_nicht_im_satz",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "Badewanne"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: \"bei\" im 2. Bild nennt Wörter, die in \"sagt\" dahinter nicht vorkommen."
+  },
+  {
+   "name": "bei_vor_dem_bild_davor",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "das Spülbecken"
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1,
+      "bei"
+     ],
+     "weniger Wasser"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: \"bei\" im 3. Bild nennt Wörter, die in \"sagt\" dahinter nicht vorkommen."
+  },
+  {
+   "name": "bei_nur_satzzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "– …"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: \"bei\" im 2. Bild nennt kein Wort."
+  },
+  {
+   "name": "bei_gross_klein_und_satzzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1,
+      "bei"
+     ],
+     "„DAS Spülbecken!“"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "bei_zweites_vorkommen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "sagt"
+     ],
+     "Die volle Spülmaschine braucht weniger Wasser als das volle Spülbecken."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1,
+      "bei"
+     ],
+     "volle"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "drei_bilder_auf_drei_woertern",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "sagt"
+     ],
+     "Reparieren lohnt doppelt."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "weitere",
+      1
+     ],
+     {
+      "bild": "avatar"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "motive_21",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Ein Waschbecken mit laufendem Wasserhahn"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Ein Zahnputzbecher neben dem Waschbecken"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      3,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Eine Sanduhr an der Wand der Dusche"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Ein Messbecher unter dem Duschstrahl"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      5,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Ein Eimer unter einem tropfenden Hahn"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Eine neue Dichtung in einer offenen Hand"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      8
+     ],
+     {
+      "sagt": "Auch beim Gießen lässt sich Wasser sparen.",
+      "bild": "bild",
+      "motiv": "Eine Gießkanne neben einem Blumenbeet",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Eine Regentonne an einer Hauswand"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Ein Garten am frühen Morgen"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      9
+     ],
+     {
+      "sagt": "Regenwasser reicht für den Garten fast immer aus.",
+      "bild": "bild",
+      "motiv": "Regentropfen auf einem großen Blatt",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Ein voller Eimer mit Regenwasser"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Ein grüner Rasen nach dem Regen"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      10
+     ],
+     {
+      "sagt": "Die Waschmaschine läuft am besten nur voll.",
+      "bild": "bild",
+      "motiv": "Eine volle Trommel einer Waschmaschine",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Ein Wäschekorb voller Kleidung"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Das Bedienfeld einer Waschmaschine"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      11
+     ],
+     {
+      "sagt": "Und ein kurzer Blick auf den Zähler zeigt den Erfolg.",
+      "bild": "bild",
+      "motiv": "Ein Wasserzähler im Keller",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Eine Hand notiert den Zählerstand"
+       }
+      ]
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"abschnitte\" hat 21 Motive; erlaubt sind höchstens 20."
+  },
+  {
+   "name": "clips_vier_mit_weitere",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "clip",
+       "motiv": "Ein Waschbecken mit laufendem Wasserhahn",
+       "bewegung": "Wasser läuft, die Kamera schwenkt nach unten"
+      },
+      {
+       "bild": "clip",
+       "motiv": "Ein Zahnputzbecher neben dem Waschbecken",
+       "bewegung": "Der Becher füllt sich langsam mit Wasser"
+      }
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"abschnitte\" hat 4 Clips mit \"bewegung\"; erlaubt sind höchstens 3."
   }
  ]
 }

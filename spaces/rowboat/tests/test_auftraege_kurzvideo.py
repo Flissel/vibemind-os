@@ -90,6 +90,13 @@ def test_vektoren_vollstaendig():
         "felder_zitat_ohne_von", "felder_punkte_einer", "felder_punkte_sechs", "felder_punkt_leer",
         "felder_punkt_zahl", "felder_zeilenumbruch", "worte_zu_wenige", "worte_zu_viele", "worte_untere_grenze",
         "worte_obere_grenze",
+        # Version 2, weitere Bilder
+        "weitere_bei_folie", "weitere_leer", "weitere_drei", "weitere_kein_objekt", "weitere_bild_folie",
+        "weitere_schlagwort", "weitere_bild_beides", "weitere_bild_keines", "weitere_clip_ohne_bewegung",
+        "weitere_clip_eigen", "weitere_avatar", "weitere_zeilenumbruch", "bei_leer", "bei_61", "bei_zahl",
+        "bei_nur_teils", "bei_nicht_im_satz", "bei_vor_dem_bild_davor", "bei_nur_satzzeichen",
+        "bei_gross_klein_und_satzzeichen", "bei_zweites_vorkommen", "drei_bilder_auf_drei_woertern", "motive_21",
+        "clips_vier_mit_weitere",
     ):
         assert muss in namen, muss
 
@@ -99,6 +106,9 @@ def test_basis_zeigt_alle_bildarten_und_beide_quellen():
     assert {a["bild"] for a in BASIS["abschnitte"]} == set(kv.BILDER)
     bilder = [a for a in BASIS["abschnitte"] if a["bild"] in ("bild", "clip")]
     assert any("datei" in a for a in bilder) and any("motiv" in a for a in bilder)
+    weitere = [a["weitere"] for a in BASIS["abschnitte"] if "weitere" in a]
+    assert any(all("bei" in e for e in w) for w in weitere)
+    assert any(not any("bei" in e for e in w) for w in weitere)
 
 
 @pytest.mark.parametrize("fall", FAELLE, ids=[f["name"] for f in FAELLE])
@@ -123,7 +133,10 @@ def test_basis_ist_gueltig_und_wird_nicht_veraendert():
                                     {"version": 2, "abschnitte": [
                                         {"sagt": 3, "bild": "folie", "felder": 3},
                                         {"sagt": "A b c.", "bild": "folie", "folie": "stichpunkte",
-                                         "felder": {"punkte": [None, 3]}}]}])
+                                         "felder": {"punkte": [None, 3]}}]},
+                                    {"version": 2, "abschnitte": [{"sagt": "A b c.", "bild": "avatar",
+                                                                   "weitere": [None, 3, {"bild": "bild", "bei": 3,
+                                                                                         "motiv": None}]}]}])
 def test_pruefen_wirft_nie(objekt):
     fehler = kv.pruefen(objekt)
     assert isinstance(fehler, list) and fehler
@@ -220,6 +233,43 @@ def test_folienfelder_decken_die_vier_folien():
     assert set(kv.FOLIEN_FELDER) == set(kv.FOLIEN)
     for felder in kv.FOLIEN_FELDER.values():
         assert all(k == "punkte" or k in kv.FELD_MAX for k in felder)
+
+
+@pytest.mark.parametrize("sagt, weitere, erwartet", [
+    ("Eins zwei drei vier fuenf sechs.", [], [0]),
+    ("Eins zwei drei vier fuenf sechs.", [{"bild": "avatar"}], [0, 3]),
+    ("Eins zwei drei vier fuenf.", [{"bild": "avatar"}], [0, 3]),
+    ("Eins zwei drei vier fuenf sechs sieben acht.", [{"bild": "avatar"}, {"bild": "avatar"}], [0, 3, 5]),
+    ("Kundendaten, Vertraege, Gehaelter.", [{"bild": "avatar"}, {"bild": "avatar"}], [0, 1, 2]),
+    ("Dein Team nutzt laengst KI, heimlich.", [{"bild": "avatar", "bei": "Heimlich"}], [0, 5]),
+    ("Erst die Daten, dann die Daten der Kunden.", [{"bild": "avatar", "bei": "die Daten"},
+                                                   {"bild": "avatar", "bei": "die daten"}], [0, 1, 4]),
+])
+def test_bildfolge(sagt, weitere, erwartet):
+    a = {"sagt": sagt, "bild": "avatar"}
+    if weitere:
+        a["weitere"] = weitere
+    assert kv.bildfolge(a) == erwartet
+
+
+@pytest.mark.parametrize("sagt, weitere, teil", [
+    ("Eins zwei drei.", [{"bild": "avatar", "bei": "vier"}], "dahinter nicht vorkommen"),
+    ("Eins zwei drei.", [{"bild": "avatar", "bei": "Eins"}], "dahinter nicht vorkommen"),
+    ("Eins zwei drei.", [{"bild": "avatar", "bei": "\u2013 \u2026"}], "nennt kein Wort"),
+    ("Eins zwei drei vier.", [{"bild": "avatar", "bei": "zwei"}, {"bild": "avatar"}], "Entweder nennen alle"),
+])
+def test_bildfolge_fehler(sagt, weitere, teil):
+    ergebnis = kv.bildfolge({"sagt": sagt, "bild": "avatar", "weitere": weitere})
+    assert isinstance(ergebnis, str) and teil in ergebnis
+    assert not ergebnis.startswith("Abschnitt")
+
+
+def test_bildfolge_der_basis_steigt_streng():
+    for a in BASIS["abschnitte"]:
+        folge = kv.bildfolge(a)
+        assert isinstance(folge, list) and folge[0] == 0
+        assert folge == sorted(set(folge)) and len(folge) == 1 + len(a.get("weitere", []))
+        assert folge[-1] < len(a["sagt"].split())
 
 
 # --- lesen --------------------------------------------------------------------------------------------

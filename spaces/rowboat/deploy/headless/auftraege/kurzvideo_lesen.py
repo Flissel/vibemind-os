@@ -1,7 +1,8 @@
 """Datenblock eines Kurzvideo-Konzepts (Reel) lesen und pruefen.
 
 Stand: 2026-12-23, Version 2 des Konzepts (woertlicher Sprechtext, Folien mit woertlichen Feldern, Wortzahl passend
-zur Laenge). Ein Konzept der Version 1 bekommt genau einen Satz und wird nicht weiter geprueft.
+zur Laenge, bis zu drei Bilder je Abschnitt mit Wortanker). Ein Konzept der Version 1 bekommt genau einen Satz und
+wird nicht weiter geprueft.
 
 Eine Konzeptseite traegt im Datenblock ``rowboat-konzept`` neben ``"art": "konzept"`` und ``bezuege`` das Objekt
 ``kurzvideo``. Dieses Modul holt es aus der Seite und prueft es gegen feste Grenzen. Massstab sind die Pruefvektoren
@@ -24,7 +25,12 @@ Oeffentlich:
   (``str.strip``), Hoechstlaengen den rohen Text samt Leerraum (auch die Summe aus Hook, Kernaussage und Abschluss).
   Woerter zaehlen nach ``str.split()``; Anfang und Ende von ``sagt`` gelten nach ``str.strip``.
   Ganzzahlige Gleitwerte (``60.0``) gelten als ganze Zahl: so kommt JSON in Python an, wenn es nicht ueber ``kl`` geht.
-- Die Grenzen als Konstanten (``VERSION`` bis ``FELD_MAX``); die Folienfelder stehen hier, nicht im Folienbau.
+- ``bildfolge(abschnitt) -> list[int] | str``: das Startwort (ab 0, nach ``sagt.split()``) je Bild eines Abschnitts,
+  erstes immer 0, streng steigend, Laenge ``1 + len(weitere)``; oder ein Fehlersatz ohne Praefix. Vorbedingung:
+  ``sagt`` ist Text, ``weitere`` fehlt oder ist eine Liste von Objekten; dann wirft sie nie. Die Werkbank legt damit
+  die Bildwechsel auf die Woerter; ``pruefen`` nimmt ihren Fehlersatz als Satz des Abschnitts.
+- Die Grenzen als Konstanten (``VERSION`` bis ``FELD_MAX``, dazu ``MOTIVE_MAX``, ``WEITERE_MAX``,
+  ``WEITERE_BILDER`` und ``BEI_MAX``); die Folienfelder stehen hier, nicht im Folienbau.
 """
 from __future__ import annotations
 
@@ -47,6 +53,10 @@ UNTERZEILE_MAX = 60
 DATEI_MAX = 120
 MOTIV_MIN, MOTIV_MAX = 10, 300
 CLIPS_MAX = 3
+MOTIVE_MAX = 20                                 # jedes "motiv", am Abschnitt und in "weitere"
+WEITERE_MAX = 2                                 # weitere Bilder je Abschnitt
+WEITERE_BILDER = ("avatar", "bild", "clip")
+BEI_MAX = 60
 BILD_ENDUNGEN = (".png", ".jpg", ".jpeg", ".webp")
 CLIP_ENDUNG = ".mp4"
 WORTE_MIN, WORTE_MAX = 3, 30                    # je "sagt"
@@ -71,11 +81,17 @@ _SAGT_ENDE = (".", "!", "?")
 _FELDER = ("version", "thema", "zielgruppe", "bauanleitung", "sekunden", "hook", "kernaussage", "abschluss",
            "auftrag", "abschnitte")
 _ERLAUBT = {
-    "avatar": ("sagt", "bild", "schlagwort", "unterzeile"),
-    "bild": ("sagt", "bild", "schlagwort", "unterzeile", "datei", "motiv"),
-    "clip": ("sagt", "bild", "schlagwort", "unterzeile", "datei", "motiv", "bewegung"),
+    "avatar": ("sagt", "bild", "schlagwort", "unterzeile", "weitere"),
+    "bild": ("sagt", "bild", "schlagwort", "unterzeile", "datei", "motiv", "weitere"),
+    "clip": ("sagt", "bild", "schlagwort", "unterzeile", "datei", "motiv", "bewegung", "weitere"),
     "folie": ("sagt", "bild", "folie", "felder"),
 }
+_WEITERE_ERLAUBT = {
+    "avatar": ("bild", "bei"),
+    "bild": ("bild", "bei", "datei", "motiv"),
+    "clip": ("bild", "bei", "datei", "motiv", "bewegung"),
+}
+_RAND = '.,;:!?"\'()[]\u201e\u201c\u201d\u201a\u2018\u2019\u00bb\u00ab\u2026\u2013\u2014-'   # um ein Wort von "bei"
 _ORDNER = re.compile(r"[a-z0-9_]{1,30}")
 _AUFTRAG = re.compile(r"[0-9a-f]{8}")
 _TEIL_VERBOTEN = re.compile(r'[\\/:*?"<>|\x00-\x1f]')    # Pfadteil von datei, Name der Bauanleitung
@@ -213,14 +229,16 @@ def _avatar(a: dict) -> str | None:
     return _laenge(a, "schlagwort", 1, SCHLAGWORT_MAX) or _laenge(a, "unterzeile", 1, UNTERZEILE_MAX)
 
 
-def _bild(a: dict) -> str | None:
-    return _avatar(a) or _genau_eine_quelle(a, BILD_ENDUNGEN)
+def _ohne_quelle(a: dict) -> None:
+    return None
 
 
-def _clip(a: dict) -> str | None:
-    satz = _avatar(a)
-    if satz:
-        return satz
+def _bildquelle(a: dict) -> str | None:
+    return _genau_eine_quelle(a, BILD_ENDUNGEN)
+
+
+def _clipquelle(a: dict) -> str | None:
+    """Eigene ``.mp4``-Datei oder ein Startbild (``datei`` oder ``motiv``) mit ``bewegung``."""
     datei = a.get("datei")
     if isinstance(datei, str) and datei.lower().endswith(CLIP_ENDUNG):
         if "motiv" in a or "bewegung" in a:
@@ -232,6 +250,14 @@ def _clip(a: dict) -> str | None:
     if "bewegung" not in a:
         return '"bewegung" fehlt; ein Clip aus einem Startbild braucht sie.'
     return _laenge(a, "bewegung", MOTIV_MIN, MOTIV_MAX)
+
+
+def _bild(a: dict) -> str | None:
+    return _avatar(a) or _bildquelle(a)
+
+
+def _clip(a: dict) -> str | None:
+    return _avatar(a) or _clipquelle(a)
 
 
 def _punkte_ok(w) -> bool:
@@ -261,6 +287,7 @@ def _folie(a: dict) -> str | None:
 
 
 _NACH_BILD = {"avatar": _avatar, "bild": _bild, "clip": _clip, "folie": _folie}
+_QUELLE = {"avatar": _ohne_quelle, "bild": _bildquelle, "clip": _clipquelle}
 
 
 def _wortlaut(sagt: str) -> str | None:
@@ -291,6 +318,73 @@ def _texte(a: dict):
                         yield fk, t
 
 
+def _weiteres(e) -> str | None:
+    """Erster Verstoss eines weiteren Bildes (ohne Praefix) oder None."""
+    if not isinstance(e, dict):
+        return "muss ein Objekt sein."
+    art = e.get("bild")
+    if not isinstance(art, str) or art not in WEITERE_BILDER:
+        return f'"bild" muss einer von {_oder(WEITERE_BILDER)} sein.'
+    for k in e:
+        if k not in _WEITERE_ERLAUBT[art]:
+            return f'"{k}" ist bei "bild": "{art}" nicht erlaubt.'
+    for k, w in _texte(e):
+        if _ZEILE_VERBOTEN.search(w):
+            return f'"{k}" muss einzeilig sein (kein Zeilenumbruch, kein Steuerzeichen).'
+    return _QUELLE[art](e) or _laenge(e, "bei", 1, BEI_MAX)
+
+
+def _weitere(a: dict) -> str | None:
+    """Satz zu ``weitere``, falls da; das n-te weitere Bild ist das (n+1). Bild des Abschnitts."""
+    if "weitere" not in a:
+        return None
+    weitere = a["weitere"]
+    if not isinstance(weitere, list) or not 1 <= len(weitere) <= WEITERE_MAX:
+        return f'"weitere" muss eine Liste mit 1 bis {WEITERE_MAX} Bildern sein.'
+    for nr, e in enumerate(weitere, start=2):
+        satz = _weiteres(e)
+        if satz:
+            return f"{nr}. Bild: {satz}"
+    return None
+
+
+def _wort(w: str) -> str:
+    return w.strip(_RAND).casefold()
+
+
+def bildfolge(abschnitt: dict) -> list[int] | str:
+    """Startwort (ab 0, nach ``sagt.split()``) je Bild des Abschnitts, oder ein Fehlersatz ohne Praefix.
+
+    Vorbedingung: ``sagt`` ist Text, ``weitere`` fehlt oder ist eine Liste von Objekten. Das erste Bild startet bei 0,
+    die Folge steigt streng. Ohne ``bei`` teilen sich die Bilder die Woerter gleichmaessig; mit ``bei`` startet ein
+    Bild an der ersten Stelle nach dem Start des Bildes davor, deren Woerter denen von ``bei`` gleichen (verglichen
+    ohne Satzzeichen am Wortrand und ohne Gross-/Kleinschreibung; ``bei``-Woerter nur aus Satzzeichen zaehlen nicht).
+    """
+    woerter = abschnitt["sagt"].split()
+    weitere = abschnitt.get("weitere") or []
+    n, m = len(woerter), 1 + len(weitere)
+    mit_bei = ["bei" in e for e in weitere]
+    if any(mit_bei) and not all(mit_bei):
+        return 'Entweder nennen alle weiteren Bilder "bei" oder keines.'
+    if not any(mit_bei):
+        if m > n:
+            return f'{m} Bilder brauchen mindestens {m} W\u00f6rter; "sagt" hat {n}.'
+        return [(2 * k * n + m) // (2 * m) for k in range(m)]
+    satz = [_wort(w) for w in woerter]
+    folge = [0]
+    for nr, e in enumerate(weitere, start=2):
+        bei = e["bei"]
+        gesucht = [w for w in map(_wort, bei.split()) if w] if isinstance(bei, str) else []
+        if not gesucht:
+            return f'"bei" im {nr}. Bild nennt kein Wort.'
+        g = len(gesucht)
+        start = next((i for i in range(folge[-1] + 1, n - g + 1) if satz[i:i + g] == gesucht), None)
+        if start is None:
+            return f'"bei" im {nr}. Bild nennt W\u00f6rter, die in "sagt" dahinter nicht vorkommen.'
+        folge.append(start)
+    return folge
+
+
 def _abschnitt(a) -> str | None:
     """Erster Verstoss eines Abschnitts (ohne Praefix) oder None."""
     if not isinstance(a, dict):
@@ -310,7 +404,19 @@ def _abschnitt(a) -> str | None:
     for k, w in _texte(a):
         if _ZEILE_VERBOTEN.search(w):
             return f'"{k}" muss einzeilig sein (kein Zeilenumbruch, kein Steuerzeichen).'
-    return _NACH_BILD[art](a)
+    satz = _NACH_BILD[art](a) or _weitere(a)
+    if satz:
+        return satz
+    folge = bildfolge(a)
+    return folge if isinstance(folge, str) else None
+
+
+def _bilder(a) -> list[dict]:
+    """Der Abschnitt und seine weiteren Bilder, soweit sie Objekte sind (fuer die Zaehlungen)."""
+    if not isinstance(a, dict):
+        return []
+    weitere = a.get("weitere")
+    return [a] + ([e for e in weitere if isinstance(e, dict)] if isinstance(weitere, list) else [])
 
 
 def _abschnitte(v: dict) -> list[str]:
@@ -335,9 +441,13 @@ def _abschnitte(v: dict) -> list[str]:
         satz = _abschnitt(a)
         if satz:
             f.append(f"Abschnitt {i}: {satz}")
-    clips = sum(1 for a in liste if isinstance(a, dict) and a.get("bild") == "clip" and "bewegung" in a)
+    bilder = [b for a in liste for b in _bilder(a)]
+    clips = sum(1 for b in bilder if b.get("bild") == "clip" and "bewegung" in b)
     if clips > CLIPS_MAX and not anzahl_satz:
         f.append(f'"abschnitte" hat {clips} Clips mit "bewegung"; erlaubt sind h\u00f6chstens {CLIPS_MAX}.')
+    motive = sum(1 for b in bilder if "motiv" in b)
+    if motive > MOTIVE_MAX and not anzahl_satz:
+        f.append(f'"abschnitte" hat {motive} Motive; erlaubt sind h\u00f6chstens {MOTIVE_MAX}.')
     if not f and _sekunden_ok(v.get("sekunden")):      # ohne Satz bis hier ist jedes "sagt" ein gueltiger Text
         s = int(v["sekunden"])
         kleinst = (s * WORTE_JE_10S_MIN + 5) // 10
