@@ -25,13 +25,16 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_slides,
                                    video_texte)
-from spaces.marketing.workers import video_takt
+from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
+from spaces.marketing.workers import video_takt, werkbank_kurzform
+from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
 from spaces.marketing.workers.video_rendern import szene_rendern
@@ -440,6 +443,8 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
         return None
     if _gliederung_geparkt(c, werk):
         return None
+    if _ist_reel(werk):                   # Kurzform: vor Konzept-, Budget-, Deckel- und Modellweg
+        return _kurzform(c, werk)
     if (not wunsch and not werk.get("gliederung") and fassung == 0
             and aid not in c.gedaechtnis["konzept_verworfen"]):
         # Nur die ERSTE Fassung eines Konzept-Auftrags: eins zu eins aus dem Konzept, ohne Modell.
@@ -501,6 +506,87 @@ def _gliederung_speichern(c: _Lauf, werk: dict, gliederung: dict) -> str | None:
         raise
     c.selbst(aid)                         # Selbstlauf (112): der Vorschlag wird sofort entschieden
     return "gliederung"
+
+
+# --- Kurzform: ein Reel aus dem geprueften Konzept, ohne Modell (Stufe B, 23.12.2026) -------------------------
+# Traegt die Eingabe ein Objekt `kurzvideo`, baut der Arbeiter Gliederung und Szenen selbst (werkbank_kurzform) und
+# gibt sie der API in einem Aufruf. Kein Modell, kein Kontext, kein Budget, kein Deckel; auch eine Szene, die
+# spaeter nach `geplant` faellt, geht nie an das Modell (_texte gibt sie mit REEL_SATZ auf).
+
+def _ist_reel(werk: dict) -> bool:
+    """`eingabe` ist ein Objekt mit dem Schluessel `kurzvideo` (ob es gueltig ist, prueft erst die Kurzform)."""
+    eingabe = werk.get("eingabe")
+    return isinstance(eingabe, dict) and "kurzvideo" in eingabe
+
+
+def _figur_gross_fuer(werk: dict) -> Callable[[int, int], bool]:
+    """figur_gross(nr, anzahl) fuer die Pruefung der Kurzform: dieselbe Figur wie spaeter der Render (hochkant, mit
+    `anzahl` Szenen im Werk, Bildart slide)."""
+    def gross(nr: int, anzahl: int) -> bool:
+        probe = {**werk, "szenen": [{"nr": i} for i in range(1, anzahl + 1)]}
+        return _format_und_figur(probe, {"nr": nr, "format": "hoch", "bildart": "slide"}, {"bildart": "slide"})[1]
+    return gross
+
+
+def _kurzform(c: _Lauf, werk: dict) -> str | None:
+    """Reel bauen und abgeben: "gliederung" (angenommen), "fehler" (aufgegeben mit Grund am Server, bis ein neuer
+    Wunsch oder eine neue Fassung kommt) oder None (409: das Reel ist gerade nicht dran). Ein Fund der Pruefung und
+    ein 422 der API werden aufgegeben; andere Fehler der API gehen an _schritt (der naechste Durchlauf versucht es)."""
+    aid = str(werk["auftrag"])
+    wunsch = str(werk.get("gliederung_wunsch") or "").strip()
+    schluessel = _gliederung_schluessel(werk)
+    try:
+        k = werkbank_kurzform.kurzform(aid, werk["eingabe"]["kurzvideo"], _figur_gross_fuer(werk))
+    except (KurzformFehler, ValueError) as f:
+        # ValueError: bauen und Pruefung widersprechen sich; der Text ist intern und geht nicht hinaus
+        grund = f.satz if isinstance(f, KurzformFehler) else SATZ_UNBAUBAR
+        LOG.warning("Kurzform nicht gebaut: %s", type(f).__name__)
+        c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, grund, wunsch), schluessel)
+        return "fehler"
+    c.lease(aid)
+    try:
+        c.api.kurzform(aid, k.gliederung, k.szenen)
+    except ApiFehler as e:
+        if e.code == 409:                 # das Reel ist gerade nicht dran (anderer Stand)
+            return None
+        if e.code == 422:                 # die API nimmt diese Form nie: aufgeben statt jeden Lauf neu bauen (N4)
+            LOG.warning("Kurzform abgelehnt: API 422")
+            grund = f"{ABGELEHNT} {str(e.grund or '')[:200]}".rstrip()
+            c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, grund, wunsch), schluessel)
+            return "fehler"
+        raise
+    if k.fehlend > 0:
+        c.hinweis(aid, "kurzform_bilder_fehlen", hinweis_fehlend(k.fehlend))
+    c.selbst(aid)                         # Selbstlauf (112): der Vorschlag wird sofort entschieden
+    return "gliederung"
+
+
+def _reel_szenen_aufgeben(c: _Lauf, werk: dict) -> None:
+    """Jede Szene eines Reels in `geplant` (noch nicht aufgegeben) einmal mit REEL_SATZ aufgeben: ein Reel wird im
+    Konzept geaendert, nie hier ueber das Modell."""
+    for s in werk.get("szenen") or []:
+        sid, wunsch = str(s.get("id")), str(s.get("wunsch") or "")
+        if (s.get("stand") != "geplant" or s.get("aufgegeben")
+                or ("szene", sid, wunsch) in c.gedaechtnis["aufgegeben"]):
+            continue
+        c.aufgeben(lambda sid=sid, wunsch=wunsch: c.api.szene_aufgegeben(sid, REEL_SATZ, wunsch),
+                   ("szene", sid, wunsch))
+
+
+def _reel_laenge_pruefen(c: _Lauf, werk: dict) -> None:
+    """Nach dem Zusammenfuegen eines Reels: weicht die Summe der Szenendauern um mehr als ein Viertel von
+    kurzvideo.sekunden ab, ein Hinweis an den Betreiber (ohne Neubau). Ohne lesbare Zahlen nichts. Wirft nie."""
+    try:
+        soll = werk["eingabe"]["kurzvideo"].get("sekunden")
+        dauern = [s.get("dauer_s") for s in werk.get("szenen") or [] if isinstance(s, dict)]
+        if (not isinstance(soll, (int, float)) or isinstance(soll, bool) or soll <= 0 or not dauern
+                or not all(isinstance(d, (int, float)) and not isinstance(d, bool) for d in dauern)):
+            return
+        ist = sum(dauern)
+        if abs(ist - soll) > soll / 4:
+            c.hinweis(str(werk["auftrag"]), "kurzform_laenge", SATZ_LAENGE.format(ist=round(ist), soll=soll))
+    except Exception as e:  # noqa: BLE001 - der Hinweis darf das fertige Video nicht kosten
+        LOG.warning("Laenge des Reels nicht pruefbar: %s", type(e).__name__)
 
 
 # --- Schritt 2: Szenentexte ----------------------------------------------------------------------
@@ -649,6 +735,9 @@ def _fertige_folgen(werk: dict) -> dict[int, list[str]]:
 
 def _texte(c: _Lauf, werk: dict) -> str | None:
     if werk.get("gliederung_stand") != "text_ok":
+        return None
+    if _ist_reel(werk):                   # Kurzform: kein Modell, auch nicht fuer eine Szene in `geplant`
+        _reel_szenen_aufgeben(c, werk)
         return None
     aid = str(werk["auftrag"])
     zeilen = [s for s in werk.get("szenen") or [] if s.get("stand") == "geplant" and not s.get("aufgegeben")
@@ -1229,6 +1318,8 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
     if ergebnis == "fehler":
         c.gedaechtnis["aufgegeben"][schluessel] = True
         return "fehler"
+    if _ist_reel(werk):                   # nur ein Hinweis, kein Neubau
+        _reel_laenge_pruefen(c, werk)
     return "video"
 
 

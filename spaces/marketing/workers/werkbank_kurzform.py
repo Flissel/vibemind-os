@@ -29,6 +29,9 @@ Oeffentlich:
   ``nah``; die uebrigen wechseln ``rein``, ``raus``, gezaehlt ueber das ganze Video ohne Neubeginn (das erste
   ``rein``). ``nah`` und andere Vorlagen (``None``) zaehlen nicht mit.
 - ``motiv_datei(auftrag, abschnitt, bild)``: Naht zu Stufe C (Bilder aus Motiven); gibt heute immer ``None``.
+- Fuer den Arbeiter: ``hinweis_fehlend(n)`` (Hinweis zu ``fehlend``), ``SATZ_LAENGE`` (Hinweis, wenn das fertige
+  Video mehr als ein Viertel von ``sekunden`` abweicht) und ``SATZ_UNBAUBAR`` (Aufgabe, wenn ``bauen`` trotz
+  bestandener Pruefung ``ValueError`` wirft).
 - ``bauen(auftrag, kurzvideo) -> Kurzform``: setzt ein geprueftes Konzept voraus und prueft selbst nichts; nur ein
   Fehlersatz aus ``bildfolge`` (Fehler des Aufrufers) wirft ``ValueError``. Die Eingabe bleibt unveraendert.
 
@@ -71,6 +74,9 @@ SATZ_WORTE = "Abschnitt {nr}: Die Werkbank zählt in \"sagt\" andere Wörter als
 SATZ_BILD = "Abschnitt {nr}: Das Bild {datei} gibt es nicht."
 SATZ_CLIP = "Abschnitt {nr}: Den Clip {datei} gibt es nicht."
 SATZ_HOCH = "Abschnitt {nr}: Die Folie passt nicht ins Hochformat ({grund})."
+# Fuer den Arbeiter (werkbank_arbeiter): Aufgabe, wenn ``bauen`` trotz bestandener Pruefung scheitert, und Hinweise
+SATZ_UNBAUBAR = "Das Konzept lässt sich nicht bauen."
+SATZ_LAENGE = "Das Video ist {ist} Sekunden lang, das Konzept nennt {soll}. Neu gebaut wird es deshalb nicht."
 _CLIP_ENDUNG = ".mp4"
 _SCHRITT_GRUND = re.compile(r"Schritt (\d+)(?::|,) (.*)", re.DOTALL)   # "Schritt i: grund", "Schritt i, vorlage: ..."
 _SCHRITT = re.compile(r"Schritt (\d+)\b")                                      # "Schritt 1 muss ..."
@@ -131,6 +137,13 @@ def bewegungen(spannen: list[list[int | None]]) -> list[list[str | None]]:
                 gezaehlt += 1
         ergebnis.append(zeile)
     return ergebnis
+
+
+def hinweis_fehlend(n: int) -> str:
+    """Hinweis an den Betreiber: ``n`` Bilder aus Motiven fehlen (Ersatzbild 1)."""
+    if n == 1:
+        return "1 Bild aus einem Motiv fehlt. An seiner Stelle spricht die Figur, oder das Bild davor bleibt stehen."
+    return f"{n} Bilder aus Motiven fehlen. An ihrer Stelle spricht die Figur, oder das Bild davor bleibt stehen."
 
 
 def motiv_datei(auftrag: str, abschnitt: int, bild: int) -> str | None:
