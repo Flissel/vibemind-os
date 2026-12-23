@@ -417,7 +417,8 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Order a clickable prototype for one bubble, which needs a white paper with text, and show it on "
             "the bubble's prototype card. Calling it again shows the current state and never orders twice; "
-            "only after a failed or cancelled build does it order a new one."
+            "only after a failed or cancelled build does it order a new one. 'marke' only counts when an order "
+            "is placed."
         ),
         "inputSchema": {
             "type": "object",
@@ -2416,6 +2417,7 @@ ENTWURF_STAENDE = ("wartet", "baut", "fertig", "fehler", "abgebrochen")
 ENTWURF_UNBEKANNT = "entwurfsdienst_unbekannter_auftrag"
 ENTWURF_ANTWORT_MAX = 1024 * 1024
 PROTOTYP_TITEL_ZEICHEN = 200
+PROTOTYP_FEHLER_ZEICHEN = 300
 PROTOTYP_BESCHREIBUNG_ZEICHEN = 300_000
 _ENTWURF_ADRESSE = re.compile(r"http://(?:127\.0\.0\.1|localhost):([0-9]{1,5})/?")
 _ENTWURF_SCHLUESSEL = re.compile(r"[\x21-\x7e]{16,}")  # http.client schriebe einen anderen in seinen Fehlertext
@@ -2476,19 +2478,34 @@ def _entwurf(method: str, path: str, body: Mapping[str, Any] | None = None) -> d
         with _ENTWURF_OEFFNER.open(anfrage, timeout=REQUEST_TIMEOUT_SECONDS) as antwort:
             roh = antwort.read(ENTWURF_ANTWORT_MAX + 1)
     except urllib.error.HTTPError as exc:
+        unbekannt = exc.code == 404 and _ist_antwort_des_dienstes(exc)
         exc.close()
-        raise ToolError(ENTWURF_UNBEKANNT if exc.code == 404 else f"entwurfsdienst_error: status={exc.code}") from None
+        raise ToolError(ENTWURF_UNBEKANNT if unbekannt else f"entwurfsdienst_error: status={exc.code}") from None
     except OSError:
         raise ToolError("entwurfsdienst_unreachable") from None
     except (http.client.HTTPException, ValueError):
         raise ToolError("entwurfsdienst_invalid_response") from None
+    inhalt = _json_objekt(roh)
+    if inhalt is None:
+        raise ToolError("entwurfsdienst_invalid_response")
+    return inhalt
+
+
+def _json_objekt(roh: bytes) -> dict[str, Any] | None:
     try:
         inhalt = json.loads(roh.decode("utf-8")) if len(roh) <= ENTWURF_ANTWORT_MAX else None
     except (ValueError, RecursionError):
-        inhalt = None
-    if not isinstance(inhalt, dict):
-        raise ToolError("entwurfsdienst_invalid_response")
-    return inhalt
+        return None
+    return inhalt if isinstance(inhalt, dict) else None
+
+
+def _ist_antwort_des_dienstes(exc: urllib.error.HTTPError) -> bool:
+    """Whether an error body has the service's form. A foreign program on the port must not void an order."""
+    try:
+        inhalt = _json_objekt(exc.read(ENTWURF_ANTWORT_MAX + 1))
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    return inhalt is not None and isinstance(inhalt.get("fehler"), str)
 
 
 def _ist_auftrag(wert: Any) -> bool:
@@ -2511,7 +2528,8 @@ def _auftrag_zeigen(auftrag: str) -> tuple[str, str, bool]:
     if (antwort.get("auftrag") != auftrag or stand not in ENTWURF_STAENDE or not isinstance(fehler, str)
             or not isinstance(ohne_marke, bool)):
         raise ToolError("entwurfsdienst_invalid_response")
-    return stand, _ADRESSE_IM_TEXT.sub("…", _eine_zeile(fehler)), ohne_marke
+    fehler = _eine_zeile(fehler)[:PROTOTYP_FEHLER_ZEICHEN].rstrip()  # vor dem Ersetzen: das rechnet quadratisch
+    return stand, _ADRESSE_IM_TEXT.sub("…", fehler), ohne_marke
 
 
 def _eine_zeile(text: Any) -> str:
@@ -2552,11 +2570,15 @@ def _prototyp_beschreibung(titel: str, papier: Mapping[str, Any],
 
 def _prototyp_text(titel: str, stand: str, fehler: str, ohne_marke: bool) -> str:
     """The card text. 'wartet' and 'baut' read alike: every change of text outdates the bubble's evaluation."""
-    kopf = f"Prototyp zu „{titel}\"\nStand: "
     if stand in ("wartet", "baut"):
-        return kopf + "wird gebaut"
-    ende = f"fehlgeschlagen. {fehler}".rstrip() if stand == "fehler" else stand
-    return kopf + ende + ("\nOhne Markenaussehen gebaut." if ohne_marke else "")
+        ende = "wird gebaut"
+    elif stand == "fehler":
+        ende = f"fehlgeschlagen. {fehler}".rstrip()
+    else:
+        ende = stand
+    if stand == "fertig" and ohne_marke:
+        ende += "\nOhne Markenaussehen gebaut."
+    return f"Prototyp zu „{titel}“\nStand: {ende}"
 
 
 def _ist_prototyp(karte: Mapping[str, Any]) -> bool:
@@ -2599,11 +2621,11 @@ def _idea_prototyp(arguments: Mapping[str, Any]) -> dict[str, Any]:
     if karte is None or _prototyp_metadata(karte).get("stand") in ("fehler", "abgebrochen"):
         ergebnis = _prototyp_bestellen(bubble_id, karten_id, titel, karten, karte, marke)
     else:
-        ergebnis = _prototyp_auffrischen(karte, titel)
+        ergebnis = _prototyp_auffrischen(bubble_id, karte, titel)
     return {"bubble_id": bubble_id, "karte": karten_id, **ergebnis}
 
 
-def _prototyp_auffrischen(karte: Mapping[str, Any], titel: str) -> dict[str, Any]:
+def _prototyp_auffrischen(bubble_id: str, karte: Mapping[str, Any], titel: str) -> dict[str, Any]:
     metadata = _prototyp_metadata(karte)
     auftrag = metadata.get("auftrag")
     try:
@@ -2616,9 +2638,14 @@ def _prototyp_auffrischen(karte: Mapping[str, Any], titel: str) -> dict[str, Any
             raise
         stand, fehler = "fehler", "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
         ohne_marke = metadata.get("ohne_markenaussehen") is True
-    inhalt = _prototyp_inhalt(karte, titel, auftrag, stand, fehler, ohne_marke)
-    if any(karte.get(feld) != wert for feld, wert in inhalt.items()):
-        if _first_row(_request("PATCH", "canvas_nodes", params={"id": f"eq.{karte['id']}"}, body=inhalt)) is None:
+    angaben = (titel, auftrag, stand, fehler, ohne_marke)
+    if _weicht_ab(karte, _prototyp_inhalt(karte, *angaben)):
+        frisch = _prototyp_karte_lesen(bubble_id, karte["id"])
+        if _prototyp_metadata(frisch).get("auftrag") != metadata.get("auftrag"):
+            raise ToolError(f"idea_prototyp_conflict: card {karte['id']} got another order meanwhile, nothing written")
+        inhalt = _prototyp_inhalt(frisch, *angaben)
+        if _weicht_ab(frisch, inhalt) and _first_row(_request(
+                "PATCH", "canvas_nodes", params={"id": f"eq.{karte['id']}"}, body=inhalt)) is None:
             raise ToolError("idea_not_found")
     return {"auftrag": auftrag, "stand": stand, "fehler": fehler, "ohne_markenaussehen": ohne_marke,
             "neu_bestellt": False, "ausgelassene_karten": 0}
@@ -2640,15 +2667,16 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
         bestellung["marke"] = marke
     auftrag, stand, schon_bestellt = _auftrag_bestellen(bestellung)
 
-    inhalt = _prototyp_inhalt(karte, titel, auftrag, stand, "", False)
+    angaben = (titel, auftrag, stand, "", False)
     try:
         if karte is None:
             geschrieben = _request("POST", "canvas_nodes", body={
                 "id": karten_id, "node_type": DOCUMENT_NODE_TYPE,
                 "title": f"Prototyp: {titel}"[:PROTOTYP_TITEL_ZEICHEN].rstrip(), "x": 360, "y": -300,
-                "linked_idea_id": bubble_id, **inhalt})
+                "linked_idea_id": bubble_id, **_prototyp_inhalt(None, *angaben)})
         else:
-            geschrieben = _request("PATCH", "canvas_nodes", params={"id": f"eq.{karten_id}"}, body=inhalt)
+            geschrieben = _request("PATCH", "canvas_nodes", params={"id": f"eq.{karten_id}"},
+                                   body=_prototyp_inhalt(_prototyp_karte_lesen(bubble_id, karten_id), *angaben))
         if _first_row(geschrieben) is None:
             raise ToolError("idea_prototyp_not_written")
     except Exception as exc:  # noqa: BLE001 - kein Fehler darf einen Auftrag ohne Karte zuruecklassen
@@ -2662,10 +2690,22 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
 
 def _karte_lesen(karten_id: str) -> dict[str, Any] | None:
     zeilen = _request("GET", "canvas_nodes", params={
-        "select": "id,metadata", "id": f"eq.{karten_id}", "limit": "1"})
+        "select": "id,node_type,linked_idea_id,content,metadata", "id": f"eq.{karten_id}", "limit": "1"})
     if not isinstance(zeilen, list):
         raise ToolError("supabase_invalid_response")
     return _first_row(zeilen)
+
+
+def _prototyp_karte_lesen(bubble_id: str, karten_id: str) -> dict[str, Any]:
+    """The card as it is now: others may have changed or removed it while the service was answering."""
+    karte = _karte_lesen(karten_id)
+    if karte is None or not _ist_prototyp(karte) or karte.get("linked_idea_id") != bubble_id:
+        raise ToolError(f"idea_prototyp_conflict: card {karten_id} was removed or changed meanwhile, nothing written")
+    return karte
+
+
+def _weicht_ab(karte: Mapping[str, Any], inhalt: Mapping[str, Any]) -> bool:
+    return any(karte.get(feld) != wert for feld, wert in inhalt.items())
 
 
 def _traegt_auftrag(karten_id: str, auftrag: str) -> bool:
@@ -2680,6 +2720,8 @@ def _auftrag_zuruecknehmen(auftrag: str, grund: Exception) -> None:
     try:
         _entwurf("POST", f"/auftraege/{auftrag}/abbrechen")
     except ToolError as exc:
+        if str(exc) == "entwurfsdienst_error: status=409":  # schon beendet, es laeuft also nichts mehr
+            return
         fehler = grund if isinstance(grund, ToolError) else type(grund).__name__
         raise ToolError(f"{fehler}; compensation_failed: {exc}") from grund
 

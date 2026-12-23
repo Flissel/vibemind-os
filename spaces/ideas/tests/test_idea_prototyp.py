@@ -24,7 +24,7 @@ KARTE = uuid.uuid5(uuid.NAMESPACE_URL, "vibemind:prototyp:" + BUBBLE).hex
 SCHLUESSEL = "probe-schluessel-stadtfest"
 EINS, ZWEI = "abcdefgh12345678", "zyxwvuts87654321"
 PAPIERTEXT = "Das Stadtfest braucht einen Bühnenplan und Sponsoren."
-WIRD_GEBAUT = 'Prototyp zu „Stadtfest"\nStand: wird gebaut'
+WIRD_GEBAUT = 'Prototyp zu „Stadtfest“\nStand: wird gebaut'
 KENNT_NICHT = "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
 UNBEKANNT = "entwurfsdienst_unbekannter_auftrag"
 GRENZE = 300_000
@@ -96,6 +96,7 @@ class Entwurf:
         self.bestellt = {"auftrag": EINS, "stand": "wartet", "schon_bestellt": False}
         self.gezeigt = {}
         self.abbruch = {"auftrag": EINS, "stand": "abgebrochen"}
+        self.waehrenddessen = lambda: None  # was andere tun, solange der Dienst antwortet
 
     def stand(self, stand, auftrag=EINS, **mehr):
         self.gezeigt = {"auftrag": auftrag, "titel": "Stadtfest", "stand": stand, "fassung": 0, "dauer_s": 1,
@@ -103,6 +104,7 @@ class Entwurf:
 
     def __call__(self, method, path, body=None):
         self.rufe.append((method, path, body))
+        self.waehrenddessen()
         if path == "/auftraege":
             antwort = self.bestellt
         else:
@@ -232,7 +234,7 @@ def test_titel_wird_eine_brauchbare_zeile(server, entwurf, mit, roh, titel):
     assert entwurf.rufe[0][2]["titel"] == titel
     [(_, karte)] = db.geschrieben
     assert karte["title"] == f"Prototyp: {titel}"[:200]
-    assert karte["content"] == f'Prototyp zu „{titel}"\nStand: wird gebaut'
+    assert karte["content"] == f'Prototyp zu „{titel}“\nStand: wird gebaut'
 
 
 def test_einzelne_surrogate_verlassen_den_server_nicht(server, entwurf, mit):
@@ -298,7 +300,7 @@ def test_zweiter_aufruf_zeigt_den_stand(server, entwurf, mit):
 
     entwurf.stand("fertig")
     assert rufen(server)["stand"] == "fertig"
-    assert karte["content"] == 'Prototyp zu „Stadtfest"\nStand: fertig'
+    assert karte["content"] == 'Prototyp zu „Stadtfest“\nStand: fertig'
     fertig = regeln.kartenstand(list(db.karten.values()), [])
     assert fertig != vorher
 
@@ -315,15 +317,29 @@ def test_zweiter_aufruf_zeigt_den_stand(server, entwurf, mit):
     ("fehler", "", False, "Stand: fehlgeschlagen."),
     ("fehler", "Zeile\neins \ud800 siehe http://127.0.0.1:8181/x", False, "Stand: fehlgeschlagen. Zeile eins siehe …"),
     ("abgebrochen", "", False, "Stand: abgebrochen"),
-], ids=["fertig", "fehler", "ohne-satz", "unsauber", "abgebrochen"])
+    ("fehler", "Tagesgrenze erreicht", True, "Stand: fehlgeschlagen. Tagesgrenze erreicht"),
+    ("abgebrochen", "", True, "Stand: abgebrochen"),
+], ids=["fertig", "fehler", "ohne-satz", "unsauber", "abgebrochen", "fehler-ohne-marke", "abgebrochen-ohne-marke"])
 def test_text_der_karte(server, entwurf, mit, stand, fehler, ohne, text):
     db = mit(papier(), prototyp("baut"))
     entwurf.stand(stand, fehler=fehler, ohne_markenaussehen=ohne)
     quittung = rufen(server)
-    assert db.karten[KARTE]["content"] == 'Prototyp zu „Stadtfest"\n' + text
+    assert db.karten[KARTE]["content"] == 'Prototyp zu „Stadtfest“\n' + text
     assert db.karten[KARTE]["metadata"]["stand"] == quittung["stand"] == stand
     assert "http" not in json.dumps(quittung)
     assert entwurf.wege == [gezeigt()]  # ein eben gemeldeter Fehlschlag bestellt noch nicht neu
+
+
+@pytest.mark.parametrize("fehler", ["x" * 40_000, "x" * 40_000 + "://", "a b " * 10_000],
+                         ids=["ohne-leerzeichen", "adresse-am-ende", "worte"])
+def test_langer_fehlertext_wird_gekuerzt(server, entwurf, mit, fehler):
+    db = mit(prototyp("baut"))
+    entwurf.stand("fehler", fehler=fehler)
+    beginn = time.monotonic()
+    quittung = rufen(server)
+    assert time.monotonic() - beginn < 1
+    assert 0 < len(quittung["fehler"]) <= 300
+    assert db.karten[KARTE]["content"] == f"Prototyp zu „Stadtfest“\nStand: fehlgeschlagen. {quittung['fehler']}"
 
 
 def test_auffrischen_braucht_kein_white_paper_und_laesst_fremde_angaben_stehen(server, entwurf, mit):
@@ -464,6 +480,14 @@ def test_abbruch_scheitert_auch(server, entwurf, mit):
     assert str(fehler.value) == "supabase_unreachable; compensation_failed: entwurfsdienst_unreachable"
 
 
+def test_schon_beendeter_auftrag_ist_kein_gescheiterter_abbruch(server, entwurf, mit):
+    mit(papier()).stoerung = werfen(server.ToolError("supabase_unreachable"))
+    entwurf.abbruch = server.ToolError("entwurfsdienst_error: status=409")
+    with pytest.raises(server.ToolError, match="^supabase_unreachable$"):
+        rufen(server)
+    assert entwurf.wege == [BESTELLT, ABGEBROCHEN]
+
+
 @pytest.mark.parametrize("vorhanden", [False, True], ids=["neue-karte", "alte-karte"])
 def test_karte_steht_trotz_fehler_da(server, entwurf, mit, vorhanden):
     db = mit(papier(), *([prototyp("fehler", ZWEI)] if vorhanden else []))
@@ -476,6 +500,60 @@ def test_karte_steht_trotz_fehler_da(server, entwurf, mit, vorhanden):
     assert rufen(server)["auftrag"] == EINS
     assert entwurf.wege == [BESTELLT]
     assert db.karten[KARTE]["metadata"]["auftrag"] == EINS
+
+
+@pytest.mark.parametrize("stand", ["baut", "fehler"])
+def test_aenderungen_waehrend_der_anfrage_bleiben_erhalten(server, entwurf, mit, stand):
+    db = mit(papier(), prototyp(stand, ZWEI if stand == "fehler" else EINS))
+    entwurf.stand("fertig")
+
+    def groesser_und_bewertet():
+        karte = db.karten[KARTE]
+        karte["metadata"] = {**karte["metadata"], "width": 640.0, "bewertung": {"wert": 80}}
+
+    entwurf.waehrenddessen = groesser_und_bewertet
+    ergebnis = rufen(server)["stand"]
+    metadata = db.karten[KARTE]["metadata"]
+    assert (metadata["width"], metadata["bewertung"]) == (640.0, {"wert": 80})
+    assert (metadata["stand"], metadata["auftrag"]) == (ergebnis, EINS)
+
+
+@pytest.mark.parametrize("stand, wege", [("baut", [gezeigt()]), ("fehler", [BESTELLT, ABGEBROCHEN])])
+@pytest.mark.parametrize("aenderung", [None, {"node_type": "note"}, {"metadata": {}}, {"linked_idea_id": "b0b1e002"}],
+                         ids=["geloescht", "notiz", "ohne-art", "verschoben"])
+def test_karte_verschwindet_waehrend_der_anfrage(server, entwurf, mit, stand, wege, aenderung):
+    db = mit(papier(), prototyp(stand, ZWEI if stand == "fehler" else EINS))
+    entwurf.stand("fertig")
+
+    def verschwinden():
+        if aenderung is None:
+            db.karten.pop(KARTE, None)
+        else:
+            db.karten[KARTE].update(aenderung)
+
+    entwurf.waehrenddessen = verschwinden
+    with pytest.raises(server.ToolError, match="^idea_prototyp_conflict: "):
+        rufen(server)
+    assert db.geschrieben == []
+    assert entwurf.wege == wege
+
+
+def test_neuer_auftrag_auf_der_karte_wird_nicht_ueberschrieben(server, entwurf, mit):
+    db = mit(papier(), prototyp("baut"))
+    entwurf.stand("fertig")
+    entwurf.waehrenddessen = lambda: db.karten.update({KARTE: prototyp("wartet", ZWEI)})
+    with pytest.raises(server.ToolError, match="^idea_prototyp_conflict: "):
+        rufen(server)
+    assert db.geschrieben == []
+
+
+def test_kein_schreiben_wenn_ein_anderer_schneller_war(server, entwurf, mit):
+    db = mit(papier(), prototyp("baut"))
+    entwurf.stand("fertig")
+    entwurf.waehrenddessen = lambda: db.karten.update({KARTE: {
+        **prototyp("fertig"), "content": "Prototyp zu „Stadtfest“\nStand: fertig"}})
+    assert rufen(server)["stand"] == "fertig"
+    assert db.geschrieben == []
 
 
 # --- Werkzeugliste ---
@@ -609,7 +687,10 @@ GESTUECKELT = {"Transfer-Encoding": "chunked"}
 
 
 @pytest.mark.parametrize("status, inhalt, koepfe, erwartet", [
-    (404, b"{}", {}, UNBEKANNT),
+    (404, b'{"fehler": "Losbude"}', {}, UNBEKANNT),
+    *((404, fremd, {}, "entwurfsdienst_error: status=404") for fremd in (
+        b"", b"{}", b"Losbude", b'["fehler"]', b'{"fehler": 1}', b"\xff", b'{"fehler": "' + b"x" * 1_100_000 + b'"}')),
+    (404, b"zz\r\n{}\r\n", GESTUECKELT, "entwurfsdienst_error: status=404"),
     (401, b'{"fehler": "Losbude"}', {}, "entwurfsdienst_error: status=401"),
     (500, b"Losbude", {}, "entwurfsdienst_error: status=500"),
     (200, b"Losbude", {}, "entwurfsdienst_invalid_response"),
@@ -619,7 +700,8 @@ GESTUECKELT = {"Transfer-Encoding": "chunked"}
     (200, b'{"a": "' + b"x" * 1_100_000 + b'"}', {}, "entwurfsdienst_invalid_response"),
     (200, b"-1\r\n{}\r\n", GESTUECKELT, "entwurfsdienst_invalid_response"),
     (200, b"zz\r\n{}\r\n", GESTUECKELT, "entwurfsdienst_invalid_response"),
-], ids=["404", "401", "500", "text", "liste", "kein-utf8", "tief", "gross", "negativ", "kaputt"])
+], ids=["404", *(f"404-fremd-{n}" for n in range(8)), "401", "500", "text", "liste", "kein-utf8", "tief",
+        "gross", "negativ", "kaputt"])
 def test_antworten_werden_zu_fehlercodes(server, umgebung, gegenstelle, status, inhalt, koepfe, erwartet):
     umgebung(ENTWURF_DIENST_URL=gegenstelle.url)
     gegenstelle.status, gegenstelle.inhalt, gegenstelle.koepfe = status, inhalt, koepfe
@@ -663,7 +745,7 @@ def test_aenderung_id_reist_als_kopf_zur_datenbank(server, entwurf, gegenstelle,
     monkeypatch.setenv("SUPABASE_URL", gegenstelle.url)
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "probe")
     karte = prototyp("fehler")
-    antworten = iter([[{"id": BUBBLE, "title": "Stadtfest"}], [papier(), karte], [karte]])
+    antworten = iter([[{"id": BUBBLE, "title": "Stadtfest"}], [papier(), karte], [karte], [karte]])
     echt = server._request
 
     def request(*args, **kwargs):
@@ -673,7 +755,7 @@ def test_aenderung_id_reist_als_kopf_zur_datenbank(server, entwurf, gegenstelle,
     monkeypatch.setattr(server, "_request", request)
     rufen(server, aenderung_id="plan_7")
     assert [(methode, koepfe["X-Aenderung-Id"]) for methode, _, koepfe, _ in gegenstelle.anfragen] == [
-        ("GET", None), ("GET", None), ("PATCH", "plan_7")]
+        ("GET", None), ("GET", None), ("GET", None), ("PATCH", "plan_7")]
     assert "plan_7" not in json.dumps(entwurf.rufe)
 
 
@@ -718,7 +800,7 @@ def test_ganzer_weg_mit_echtem_dienst(server, mit, umgebung, monkeypatch, tmp_pa
             fertig = rufen(server)
             assert (fertig["auftrag"], fertig["stand"]) == (bestellt["auftrag"], "fertig")
             karte = db.karten[KARTE]
-            assert karte["content"] == 'Prototyp zu „Stadtfest"\nStand: fertig\nOhne Markenaussehen gebaut.'
+            assert karte["content"] == 'Prototyp zu „Stadtfest“\nStand: fertig\nOhne Markenaussehen gebaut.'
             assert [methode for methode, _ in db.geschrieben] == ["POST", "PATCH"]
 
             anfrage = urllib.request.Request(f"http://127.0.0.1:{dienst.ports[1]}/{karte['metadata']['auftrag']}/",
@@ -726,5 +808,6 @@ def test_ganzer_weg_mit_echtem_dienst(server, mit, umgebung, monkeypatch, tmp_pa
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(anfrage, timeout=10) as antwort:
                 assert antwort.read() == werkzeug.ergebnis["index.html"]
             assert PAPIERTEXT in werkzeug.laeufe["lauf-1"]["text"]
+            assert scheitert(server, *gezeigt(ZWEI)) == UNBEKANNT
         finally:
             dienst.beenden()
