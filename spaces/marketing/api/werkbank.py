@@ -1339,7 +1339,7 @@ def pult_urteil(kennung: str, payload: dict = Body(...), x_pult_key: str | None 
     urteil = _auswahl(payload.get("urteil"), ("passt", "nochmal"), "urteil")
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX, pflicht=False)
     vorschlag = _vorschlag(kennung, mandant)
-    if urteil == "nochmal":                     # ein Reel neu schreiben geht nur ueber das Konzept; passt geht durch
+    if urteil == "nochmal" or wunsch:           # Reel: neu schreiben oder Wunsch nur ueber das Konzept; passt geht durch
         _reel_gesperrt(vorschlag)
     if wunsch:                                  # ein mitgegebener Wunsch gilt schon fuer dieses Urteil
         _schreiben(lambda: f"SELECT marketing.video_wunsch_setzen({lit(kennung)}, {lit(wunsch)}) AS ok")

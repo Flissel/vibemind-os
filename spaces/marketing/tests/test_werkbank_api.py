@@ -1846,3 +1846,35 @@ def test_lange_form_am_vorschlag_unveraendert(db, c, pfad, extra):
         assert r.status_code == 200 and REEL_SATZ not in r.text
         gesehen.append((r.json(), list(db.sql)))
     assert gesehen[0] == gesehen[1] == gesehen[2]
+
+
+# Fix-Runde 1: auch „passt“ mit Wunsch schreibt beim Reel keinen Wunsch; „passt“ ohne Wunsch bleibt offen.
+
+def test_reel_passt_mit_wunsch_gesperrt(db, c):
+    db.antworten = [[VZ_REEL]]
+    r = c.post(f"{PW}/v/{KENNUNG}/urteil",
+               json={"mandant": VZ["mandant"], "von": "seite", "urteil": "passt", "wunsch": "mehr Tempo"}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == REEL_SATZ and len(db.sql) == 1
+    assert not any(s.startswith("SELECT marketing.video_") for s in db.sql)
+
+
+@pytest.mark.parametrize("extra", [{}, {"wunsch": "   "}, {"wunsch": ""}, {"wunsch": None}])
+def test_reel_passt_ohne_wunsch_geht_durch(db, c, extra):
+    db.antworten = [[VZ_REEL], [{"e": {"ok": True, "stand": "text_ok"}}]]
+    r = c.post(f"{PW}/v/{KENNUNG}/urteil",
+               json={"mandant": VZ["mandant"], "von": "seite", "urteil": "passt", **extra}, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True, "stand": "text_ok"}
+    assert len(db.sql) == 2 and db.sql[1] == f"SELECT marketing.video_entscheiden('{KENNUNG}', 'passt', 'seite') AS e"
+
+
+def test_lange_form_passt_mit_wunsch_unveraendert(db, c):
+    gesehen = []
+    for vz in (VZ, {**VZ, "form": None}, {**VZ, "form": "lang"}):
+        db.sql.clear()
+        db.antworten = [[vz], OK, [{"e": {"ok": True, "stand": "text_ok"}}]]
+        r = c.post(f"{PW}/v/{KENNUNG}/urteil",
+                   json={"mandant": VZ["mandant"], "von": "seite", "urteil": "passt", "wunsch": "mehr Tempo"}, headers=P)
+        assert r.status_code == 200 and REEL_SATZ not in r.text and len(db.sql) == 3
+        assert "video_wunsch_setzen" in db.sql[1] and "video_entscheiden" in db.sql[2]
+        gesehen.append((r.json(), list(db.sql)))
+    assert gesehen[0] == gesehen[1] == gesehen[2]
