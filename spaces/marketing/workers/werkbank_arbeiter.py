@@ -67,6 +67,7 @@ SATZ_STIMME = "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetr
 SATZ_KONTO_STIMME = ("Die für die Marke gewählte Stimme kennt der Sprech-Rechner gerade nicht. Das Video wartet, bis "
                      "sie wieder gemeldet ist oder an der Marke eine andere gewählt wird.")
 SATZ_SETUP_NICHT_LESBAR = "Die Video-Einstellungen der Marke lassen sich gerade nicht lesen. Das Video wartet."
+KONTO_HINWEIS_ZEICHEN = 24       # so viel der Kennung steht im Schluessel: die API nimmt hoechstens 60 Zeichen
 STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
 NUR_LOKAL_ENV = "WERKBANK_STIMME_NUR_LOKAL"
 SATZ_NUR_LOKAL = ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst liegt nicht auf diesem Rechner oder "
@@ -1440,10 +1441,12 @@ def _naechste_szene(c: _Lauf, werk: dict) -> dict | None:
 
 def _stimme_fehlt(c: _Lauf, aid: str, name: str) -> str:
     """Hinweis zur nicht eingetragenen Stimme (einmal je Werk, Name und Tag); nur mit gueltigem Namen. Eine Stimme
-    des Kontos (konto:<kennung>) bekommt ihren eigenen Satz; der Schluessel traegt die Kennung kleingeschrieben."""
+    des Kontos (konto:<kennung>) bekommt ihren eigenen Satz unter stimme_konto_<JJJJ_MM_TT>_<kennung>, die Kennung
+    kleingeschrieben und auf KONTO_HINWEIS_ZEICHEN gekuerzt (nicht im Muster stimme_<Tag>_<Name> der Pruefseite)."""
     kennung = name[len(video_setup.KONTO_PRAEFIX):] if name.startswith(video_setup.KONTO_PRAEFIX) else ""
     if video_setup.KONTO_MUSTER.fullmatch(kennung):
-        _tag_hinweis(c, aid, f"stimme_{c.heute():%Y_%m_%d}_konto_{kennung.lower()}", SATZ_KONTO_STIMME)
+        _tag_hinweis(c, aid, f"stimme_konto_{c.heute():%Y_%m_%d}_{kennung.lower()[:KONTO_HINWEIS_ZEICHEN]}",
+                     SATZ_KONTO_STIMME)
     elif STIMME_NAME.fullmatch(name):
         _tag_hinweis(c, aid, f"stimme_{c.heute():%Y_%m_%d}_{name.replace('-', '_')}", SATZ_STIMME.format(name=name))
     else:

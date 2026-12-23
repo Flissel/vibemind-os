@@ -2773,10 +2773,24 @@ def test_konto_stimme_fehlt_gibt_hinweis_und_spricht_nicht(F, tmp_path, direkt, 
     assert not api.rufe("szene_fehler") and zaehler.stand()[0] == 0 and not (tmp_path / "el").exists()
     h = api.rufe("hinweis")
     assert len(h) == 1 and h[0]["aid"] == AID_A and h[0]["satz"] == SATZ_KONTO_STIMME
-    assert h[0]["key"] == f"stimme_{date.today():%Y_%m_%d}_konto_abcdefgh12"
+    assert h[0]["key"] == f"stimme_konto_{date.today():%Y_%m_%d}_abcdefgh12"
     assert re.fullmatch(r"[a-z0-9_]{1,60}", h[0]["key"])
     ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=st, **F)       # derselbe Tag: einmal
     assert len(api.rufe("hinweis")) == 1 and not sprechen_fake.gerufen and not api.rufe("szene_nehmen")
+
+
+def test_konto_stimme_lange_kennung_schluessel_passt(F, lauf_konto):
+    """Die API nimmt Hinweis-Schluessel bis 60 Zeichen; auch eine Kennung mit 64 Zeichen gibt einen gueltigen."""
+    from datetime import date
+    lauf_konto()
+    kennung = "AbCdEfGh12" * 6 + "XyZ9"                          # 64 Zeichen, die Obergrenze von KONTO_MUSTER
+    _, api = _setup_api({"stimme": "konto:" + kennung})
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "standard"), **F) == "stimme_fehlt"
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["satz"] == SATZ_KONTO_STIMME and not sprechen_fake.gerufen
+    key = h[0]["key"]
+    assert len(key) <= 60 and re.fullmatch(r"[a-z0-9_]{1,60}", key) and key.startswith("stimme_konto_")
+    assert key == f"stimme_konto_{date.today():%Y_%m_%d}_{kennung.lower()[:24]}"
 
 
 def test_setup_nicht_lesbar_wartet_und_spricht_nicht(F, tmp_path, direkt):

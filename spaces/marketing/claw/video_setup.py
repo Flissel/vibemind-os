@@ -220,10 +220,9 @@ def stimme_fuer(werk: dict, szene: dict, namen: frozenset[str] | None, konto: fr
     feststellbar (namen bzw. konto None) oder ungueltig -> sie wartet und spricht nie still mit einer anderen.
     konto:<kennung> ist bekannt, wenn die Kennung in `konto` steht. Die Markenstimme wartet nie; mit standard_ersatz
     wird eine hier nicht eingetragene als "standard" gemeldet.
-    Dieselben Regeln wie werkbank_arbeiter.stimme_bestimmen, dazu die Stufe des Setups, mit zwei Unterschieden fuer
-    den Aufrufer: Der direkte Weg (video_stimme.Stimmen.standard_ersatz) MUSS standard_ersatz=True uebergeben, sonst
-    weicht die Markenstimme vom heutigen Verhalten ab. Eine Wahl konto:<kennung> wird bei bekannter Kennung genommen,
-    wo stimme_bestimmen sie heute warten laesst (kein Stimmname).
+    werkbank_arbeiter.stimme_bestimmen ruft diese Funktion. Pflichten des Aufrufers: Der direkte Weg
+    (video_stimme.Stimmen.standard_ersatz) MUSS standard_ersatz=True uebergeben, sonst weicht die Markenstimme vom
+    bisherigen Verhalten ab.
     Stimmen des Kontos spricht nur der direkte Weg. Auf dem Weg ueber den Sprech-Dienst (/satz, kennt nur Stimmnamen)
     uebergibt der Aufrufer eine leere Menge fuer `konto`; dann gilt eine Wahl konto:<kennung> als unbekannt und die
     Szene wartet."""
