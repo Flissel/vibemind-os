@@ -17,7 +17,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from spaces.marketing.claw import video_bild, video_mund, video_slides
+from spaces.marketing.claw import video_bild, video_mund, video_slides, video_untertitel
 
 LOG = logging.getLogger("video_rendern")
 
@@ -43,16 +43,26 @@ def render_argumente(komposition: Path, ziel: Path) -> list[str]:
             "--composition", str(komposition), "--output", str(ziel), "--fps", str(FPS)]
 
 
-def normal_argumente(quelle: Path, ziel: Path, ton: Path | None = None, format: str = "quer") -> list[str]:
-    """Einheitsformat eines Clips; die Masse aus video_slides.MASSE (hoch 1080x1920, jeder andere Wert 1920x1080)."""
+# Kennung eines Clips, der im Takt gebaut ist (22.12.2026): Metadaten-Feld TAKT_FELD der Datei mit dem Wert
+# TAKT_KENNUNG. Nur solche Clips haben Vorlauf und Nachlauf; video_zusammen blendet nur sie (pruefen liest das Feld).
+TAKT_FELD = "comment"
+TAKT_KENNUNG = "werkbank-takt"
+
+
+def normal_argumente(quelle: Path, ziel: Path, ton: Path | None = None, format: str = "quer",
+                     takt: bool = False) -> list[str]:
+    """Einheitsformat eines Clips; die Masse aus video_slides.MASSE (hoch 1080x1920, jeder andere Wert 1920x1080).
+    Mit `takt` traegt die Datei die Kennung TAKT_KENNUNG; ohne bleiben die Argumente wie zuvor."""
     breite, hoehe = video_slides.MASSE["hoch" if format == "hoch" else "quer"]
     a = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(quelle)]
     if ton is not None:
         a += ["-i", str(ton), "-map", "0:v:0", "-map", "1:a:0", "-shortest"]
     a += ["-vf", f"scale={breite}:{hoehe},setsar=1", "-r", str(FPS),
           "-c:v", "libx264", "-pix_fmt", "yuv420p",
-          "-c:a", "aac", "-ar", "48000", "-ac", "2",
-          "-movflags", "+faststart", str(ziel)]
+          "-c:a", "aac", "-ar", "48000", "-ac", "2"]
+    if takt:
+        a += ["-metadata", f"{TAKT_FELD}={TAKT_KENNUNG}"]
+    a += ["-movflags", "+faststart", str(ziel)]
     return a
 
 
@@ -141,10 +151,11 @@ def rendern(komposition: Path, ziel: Path, ton: Path | None = None, zeitlimit_s:
 
 
 def pruefen(pfad: Path) -> dict:
-    """ffprobe: {breite, hoehe, fps, dauer_s, ton}."""
+    """ffprobe: {breite, hoehe, fps, dauer_s, ton, takt}; `takt` sagt, ob die Datei die Kennung TAKT_KENNUNG traegt."""
     try:
         r = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:format=duration",
+            ["ffprobe", "-v", "error", "-show_entries",
+             f"stream=codec_type,width,height,r_frame_rate:format=duration:format_tags={TAKT_FELD}",
              "-of", "json", str(pfad)], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         daten = json.loads(r.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError) as e:
@@ -156,9 +167,11 @@ def pruefen(pfad: Path) -> dict:
         raise RenderFehler("Video ohne Bildspur.")
     zaehler, _, nenner = str(video.get("r_frame_rate", "0/1")).partition("/")
     fps = round(float(zaehler) / float(nenner or 1)) if float(nenner or 1) else 0
+    marken = daten.get("format", {}).get("tags") or {}
     return {"breite": int(video["width"]), "hoehe": int(video["height"]), "fps": fps,
             "dauer_s": float(daten.get("format", {}).get("duration", 0)),
-            "ton": any(s.get("codec_type") == "audio" for s in daten["streams"])}
+            "ton": any(s.get("codec_type") == "audio" for s in daten["streams"]),
+            "takt": isinstance(marken, dict) and marken.get(TAKT_FELD) == TAKT_KENNUNG}
 
 
 DAUER_TOLERANZ_S = 0.5
@@ -175,6 +188,33 @@ def _bild_ordner(szene: dict) -> frozenset[str] | None:
     return frozenset()
 
 
+def _t(sekunden: float) -> float:
+    return round(float(sekunden), 3)
+
+
+def ablauf(gesprochen, plan: list, bloecke: list, einblendungen: list) -> dict:
+    """Ablauf einer Szene im Takt als JSON-faehiges dict: Saetze mit Wort-Zeiten, Schritte des Zeitplans, Untertitel-
+    Bloecke und Einblendungen, alle Zeiten in Szenenzeit auf drei Nachkommastellen. `aufnahme` ist nur der Dateiname
+    der rohen Aufnahme, nie ein Pfad. Die Datei liegt im Arbeitsordner der Szene und traegt den Text der Saetze."""
+    return {
+        "takt": True,
+        "dauer_s": _t(gesprochen.dauer_s),
+        "quelle": getattr(gesprochen, "worte_quelle", ""),
+        "saetze": [{"text": s.text, "start_s": _t(s.start_s), "dauer_s": _t(s.dauer_s),
+                    "aufnahme": Path(s.aufnahme).name if s.aufnahme else "",
+                    "schnitt": [_t(x) for x in s.schnitt] if s.schnitt else None,
+                    "worte": [[w.text, _t(w.start_s), _t(w.ende_s)] for w in s.worte]}
+                   for s in gesprochen.saetze],
+        "schritte": [{"vorlage": p.vorlage, "start_s": _t(p.start_s), "dauer_s": _t(p.dauer_s),
+                      "schnitt_s": _t(p.start_s if p.schnitt_s is None else p.schnitt_s), "blende_s": _t(p.blende_s),
+                      "ab_satz": p.ab_satz, "ab_wort": p.ab_wort} for p in plan],
+        "bloecke": [{"satz": b.satz, "text": " ".join(b.zeilen), "start_s": _t(b.start_s), "ende_s": _t(b.ende_s)}
+                    for b in bloecke],
+        "einblendungen": [{"schritt": e.schritt, "text": e.text, "start_s": _t(e.start_s), "ende_s": _t(e.ende_s)}
+                          for e in einblendungen],
+    }
+
+
 def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path) -> float:
     """Eine gesprochene Szene -> ein Clip im Einheitsformat von `normal_argumente` (H.264 yuv420p, 30 fps,
     1920x1080 oder bei szene["format"] == "hoch" 1080x1920, AAC 48 kHz Stereo, faststart), damit sich Clips spaeter
@@ -185,15 +225,39 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     normalisiert den Roh-Clip mit dem Ton aus `gesprochen.wav` (der eigene Ton des Renderers wird nicht verwendet: so
     haengt die Tonspur nie vom Mischer des Renderers ab). Gibt die Dauer des Clips zurueck; `RenderFehler`, wenn sie
     mehr als 0,5 s von `gesprochen.dauer_s` abweicht.
+
+    Takt (22.12.2026): hochkant und mit `gesprochen.takt` prueft der Bildplan `ab_wort` gegen die Wortzahl je Satz,
+    der Zeitplan schneidet am Wortanfang (zeitplan(takt=True)), die Komposition bekommt die Saetze (Untertitel und
+    Einblendungen), neben der HTML-Datei liegt `ablauf.json` (`ablauf`), an der P3 misst, und der fertige Clip traegt
+    die Kennung TAKT_KENNUNG (fuer die Szenenblende in video_zusammen). Fehlen dabei einem Satz
+    die Wort-Zeiten (`video_slides.im_takt`), bricht die Szene vor jeder Datei mit `RenderFehler` ab. Ohne Takt bleibt
+    jeder Aufruf wie zuvor und es entsteht keine `ablauf.json`; eine alte im Ordner wird immer zuerst entfernt.
     """
     ordner, ziel = Path(ordner), Path(ziel)
+    (ordner / "ablauf.json").unlink(missing_ok=True)       # kein alter Ablauf zaehlt als neuer, auch nach Fehlern
     bild = szene.get("bild") if isinstance(szene, dict) else None
     format = video_slides.format_von(szene)
-    fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze), format)
+    takt = format == "hoch" and getattr(gesprochen, "takt", False)
+    # Ablauf und Seite gehen nur gemeinsam in den Takt: dasselbe Praedikat wie die Komposition, sonst beschriebe
+    # ablauf.json Untertitel, die die Seite nie zeigt
+    if takt and not video_slides.im_takt(szene, gesprochen.saetze):
+        nr = next((i for i, s in enumerate(gesprochen.saetze, 1) if not getattr(s, "worte", None)), 1)
+        raise RenderFehler(f"Im Takt fehlen Satz {nr} die Wort-Zeiten.")
+    if takt:
+        fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze), format,
+                                           worte=[len(s.worte) for s in gesprochen.saetze])
+    else:
+        fehler = video_slides.bild_pruefen(bild, len(gesprochen.saetze), format)
     if fehler:
         raise RenderFehler("Der Bildplan der Szene ist ungueltig: " + fehler[0])
     ordner.mkdir(parents=True, exist_ok=True)
-    plan = video_slides.zeitplan(bild, gesprochen.saetze, gesprochen.dauer_s)
+    if takt:
+        try:
+            plan = video_slides.zeitplan(bild, gesprochen.saetze, gesprochen.dauer_s, takt=True)
+        except ValueError:
+            raise RenderFehler("Die Szene ist zu kurz fuer die Zahl ihrer Schritte im Takt.") from None
+    else:
+        plan = video_slides.zeitplan(bild, gesprochen.saetze, gesprochen.dauer_s)
     shutil.copyfile(gesprochen.wav, ordner / "ton.wav")
     (ordner / "schriften").mkdir(exist_ok=True)
     for name in video_slides.schrift_dateien(marke):
@@ -242,8 +306,22 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             raise RenderFehler(f"Der Clip liess sich nicht vorbereiten (Schritt {i}).")
         p.felder = {**p.felder, "clip_name": name}
     komposition, roh = ordner / "index.html", ordner / "roh.mp4"
-    komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
-                                                    erklaer=erklaer, mund_css=mund_css), encoding="utf-8")
+    if takt:
+        komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
+                                                        erklaer=erklaer, mund_css=mund_css,
+                                                        saetze=gesprochen.saetze), encoding="utf-8")
+        # vor dem Rendern geschrieben: auch ein gescheiterter Render laesst den Ablauf fuer P3 und die Fehlersuche da
+        # dieselbe Anzeigeschrift und dieselbe Figur wie die Komposition: Groesse und Zeilen der Bloecke stimmen mit
+        # der Seite ueberein
+        mit_figur = erklaer is not None and bool(video_slides.figur_dateien(erklaer.get("figur")))
+        a = ablauf(gesprochen, plan,
+                   video_untertitel.bloecke(gesprochen.saetze, plan, video_untertitel.familie_der_marke(marke),
+                                            mit_figur),
+                   video_untertitel.einblendungen(gesprochen.saetze, plan))
+        (ordner / "ablauf.json").write_text(json.dumps(a, ensure_ascii=False, indent=1), encoding="utf-8")
+    else:
+        komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
+                                                        erklaer=erklaer, mund_css=mund_css), encoding="utf-8")
     spiegel = None
     try:
         # HyperFrames nimmt nur Kompositionen innerhalb des Projektordners an: liegt `ordner` anderswo,
@@ -256,7 +334,9 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             komposition, roh = spiegel / "index.html", spiegel / "roh.mp4"
         rendern(komposition, roh)
         ziel.parent.mkdir(parents=True, exist_ok=True)
-        args = normal_argumente(roh.resolve(), ziel.resolve(), (komposition.parent / "ton.wav").resolve(), format)
+        # im Takt traegt der Clip die Kennung: nur dann blendet video_zusammen und schneidet Vorlauf und Nachlauf
+        args = normal_argumente(roh.resolve(), ziel.resolve(), (komposition.parent / "ton.wav").resolve(), format,
+                                takt=takt)
         if _lauf(args, 600, None, env) != 0 or not ziel.exists():
             raise RenderFehler("Der Clip liess sich nicht normalisieren.")
     finally:

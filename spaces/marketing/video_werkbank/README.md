@@ -120,6 +120,37 @@ stummes `<video class="vollclip">` mit Start und Dauer des Schritts, ohne Zoom. 
 Schlagwort und Unterzeile stehen wie bei der Bildszene auf dem dunklen Balken (dieselben Regeln in `vollbild.css`
 und `hoch.css`, Skala `_s_schlagwort`); ohne beide gibt es keinen Balken, nur das Video.
 
+## Kurzform im Takt (Stand 22.12.2026)
+
+Ein kurzes Hochformat-Video laeuft als Probe durch die ganze Strecke (sprechen im Takt, rendern, mit Szenenblende
+verbinden) und wird danach am fertigen Video gemessen:
+
+```
+python -m spaces.marketing.workers.kurzform_probe --szenen spaces/marketing/video_werkbank/probe/kurzform-beispiel.json \
+    --bilder <ordner mit bild-1.png bis bild-4.png> --ziel <ordner> [--aufnahmen <ordner>] [--stimme <name>]
+python -m spaces.marketing.workers.video_pruefgroessen <ziel>     # nur die Pruefung, Ergebnis als JSON
+```
+
+Die Eingabedatei nennt die Marke und die Szenen:
+`{"marke": {"akzent": "#...", "schrift": "..."}, "szenen": [{"text": "...", "bild": {"schritte": [...]}}]}`. Jede
+Szene wird hochkant gebaut; `--bilder` gilt nur waehrend des Baus als freigegebener Bildordner `probe`, die Schritte
+nennen ihre Bilder `probe/<name>`. Mit `--aufnahmen` kommt der Ton aus vorhandenen WAV-Dateien (nach Name sortiert,
+eine je Satz ueber alle Szenen), sonst vom lokalen Sprech-Dienst, dem jede Anfrage die lokale Stimme vorschreibt;
+antwortet er nicht, bricht die Probe vor dem ersten Satz ab (gestartet wird er nie). Steht die Werkbank auf der
+bezahlten Stimme, bricht sie ebenfalls vor dem ersten Satz ab. Die Probe loest nie einen bezahlten Aufruf aus.
+
+Im Ziel liegen danach `szene-NN/` (rohe Aufnahmen, `ablauf.json`, Clip), `video.mp4`, `video.wav` (Ton des Videos,
+mono 48 kHz) und `pruefung.json`. Gemessen werden vier Groessen (`workers/video_pruefgroessen.py`):
+
+- P1, Wortanfang am Ton: jedes Wort beginnt hoechstens knapp vor seinem Ton (am Ton des Videos).
+- P2, Satzende ausgeklungen: kein Satz ist im Ton abgeschnitten (je Satz an der rohen Aufnahme und ihrem Schnitt).
+- P3, kein Untertitel ueber dem naechsten Bild: Untertitel und Schlagworte enden mit ihrem Bild (am Ablauf der Szene).
+- P4, Luft: zwischen zwei Saetzen, auch ueber die Szenengrenze, liegen 0,30 bis 0,50 s Stille (am Ton des Videos).
+
+Wo eine Szene im Video liegt, rechnet die Pruefung aus den Dauern der Ablaeufe: vom ersten faellt der Vorlauf weg,
+jede weitere beginnt eine Szenenblende vor dem Ende der vorigen. Rueckgabe der Probe: 0 bestanden, 1 durchgefallen
+oder Bau gescheitert, 2 Abbruch vor dem Sprechen.
+
 ## Probe nachspielen
 
 ```
