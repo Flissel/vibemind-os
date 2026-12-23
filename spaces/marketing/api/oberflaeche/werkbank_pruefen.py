@@ -1132,33 +1132,58 @@ def zaehler_kaputt_heute(d: dict) -> bool:
 
 
 _NUR_LOKAL = re.compile(r"stimme_nur_lokal_(\d{4})_(\d{2})_(\d{2})")
-_MOTIV_NEU_HINWEIS = re.compile(r"motiv_neu_[0-9a-f]{8}_f[0-9]{1,9}")
+_MOTIV_HINWEIS = re.compile(r"motiv_(?:neu|fehlt)_([0-9a-f]{8})_f([0-9]{1,9})")
 KURZFORM_HINWEIS = "kurzform_"
 BILDER_FEHLEN_HINWEIS = "kurzform_bilder_fehlen"
+DATENBANK_HINWEIS = "kurzform_datenbank"
+
+
+def _motiv_hinweis_gilt(karte: dict[tuple[int, int], dict], id8: str, fassung: int) -> bool:
+    """motiv_(neu|fehlt)_<id8>_f<n> gilt, solange das Motiv mit dieser Kennung im Stand noch auf Fassung n steht.
+    Steht es nur noch auf hoeheren Fassungen (Bild neu noch einmal), ist der Hinweis vorbei. Ohne Stand oder ohne
+    das Motiv darin: wie gespeichert."""
+    fassungen = [_ganz(m.get("fassung")) for m in karte.values()
+                 if str(m.get("id") or "")[:8].lower() == id8]
+    fassungen = [f for f in fassungen if f is not None]
+    return not fassungen or any(f <= fassung for f in fassungen)
 
 
 def gespeicherte_hinweise(d: dict) -> list[str]:
     """Hinweise, deren gespeicherten Satz die Seite zeigt (Schlusswelle Plan B): der Arbeiter meldet sie als Hinweis
-    des Werks (werkbank.hinweise), die Seite hat keinen eigenen Satz dafuer. Schluessel kurzform_* (fehlende Bilder,
-    Bestellen, Bilderzeugung, Laenge, Datenbank; fehlende Bilder nur, solange im Stand der Bildauftraege
-    (motive_karte) ein Bild nicht fertig ist, ohne Stand wie gespeichert), motiv_neu_<8 hex>_f<Fassung> (Bild neu
-    nicht gelungen) und
-    stimme_nur_lokal_<JJJJ_MM_TT> (nur am selben Tag). Jeder Satz einmal, gekuerzt wie die API ihn annimmt, in der
-    Reihenfolge der Ablage; escaped wird beim Einsetzen."""
+    des Werks (werkbank.hinweise), die Seite hat keinen eigenen Satz dafuer. Gezeigt, solange sie gelten:
+
+    - kurzform_* (Bestellen, Bilderzeugung, Laenge) wie gespeichert; kurzform_bilder_fehlen nur, solange im Stand der
+      Bildauftraege (motive_karte) ein Bild nicht fertig ist; kurzform_datenbank nur, solange das Werk keine Szenen
+      hat (danach hat die Datenbank das Reel angenommen). Ohne Stand der Bildauftraege wie gespeichert.
+    - motiv_neu_<8 hex>_f<n> (Bild neu nicht gelungen) und motiv_fehlt_<8 hex>_f<n> (Bild kommt nie): solange das
+      Motiv im Stand noch auf Fassung n steht (_motiv_hinweis_gilt).
+    - stimme_nur_lokal_<JJJJ_MM_TT>: nur am selben Tag.
+
+    Jeder Satz einmal, gekuerzt wie die API ihn annimmt, in der Reihenfolge der Ablage; escaped wird beim Einsetzen."""
     zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
+    werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
     heute, saetze = _heute(), []
     karte = motive_karte(d)
-    # fehlende Bilder: nur solange im Stand der Bildauftraege eines nicht fertig ist (ohne Stand wie gespeichert)
     fehlen_gilt = not karte or any(m.get("stand") != "fertig" for m in karte.values())
     for h in _liste(zaehler.get("hinweise")):
         if not isinstance(h, dict):
             continue
         key, satz = str(h.get("key") or ""), _kurz(h.get("satz"))
-        lokal = _NUR_LOKAL.fullmatch(key)
-        if not satz or satz in saetze or (key == BILDER_FEHLEN_HINWEIS and not fehlen_gilt):
+        if not satz or satz in saetze:
             continue
-        if (key.startswith(KURZFORM_HINWEIS) or _MOTIV_NEU_HINWEIS.fullmatch(key)
-                or (lokal and (int(lokal[1]), int(lokal[2]), int(lokal[3])) == (heute.year, heute.month, heute.day))):
+        lokal, motiv = _NUR_LOKAL.fullmatch(key), _MOTIV_HINWEIS.fullmatch(key)
+        if key == BILDER_FEHLEN_HINWEIS:
+            gilt = fehlen_gilt
+        elif key == DATENBANK_HINWEIS:
+            gilt = not _szenen(werk)
+        elif key.startswith(KURZFORM_HINWEIS):
+            gilt = True
+        elif motiv:
+            gilt = _motiv_hinweis_gilt(karte, motiv[1], int(motiv[2]))
+        else:
+            gilt = bool(lokal) and (int(lokal[1]), int(lokal[2]), int(lokal[3])) == (heute.year, heute.month,
+                                                                                    heute.day)
+        if gilt:
             saetze.append(satz)
     return saetze
 

@@ -21,6 +21,19 @@ VORGABE = [{"nr": 1, "sagt": "Der Teig ruht heute Nacht, lange.", "bild": "avata
             "weitere": [{"bild": "bild", "motiv": "Brot auf dem Tisch", "bei": "luftig"}]}]
 
 
+@pytest.fixture
+def feste_uhr(monkeypatch):
+    """Fuer Tests, die zwei Seitenaufbauten Zeichen fuer Zeichen vergleichen: die signierten Medienadressen tragen
+    int(time.time()) + Gueltigkeit; ueber eine Sekundengrenze hinweg wuerden sie sich unterscheiden. Die Uhr des
+    Moduls medien steht still (nur dort, nicht die Uhr des ganzen Prozesses)."""
+    import time
+    import types
+    from spaces.marketing.api.oberflaeche import medien
+    jetzt = float(int(time.time()))
+    monkeypatch.setattr(medien, "time", types.SimpleNamespace(time=lambda: jetzt))
+    return jetzt
+
+
 def _seite(c) -> str:
     r = _get(c, f"/oberflaeche/werkbank/{AID}")
     assert r.status_code == 200
@@ -306,7 +319,7 @@ def test_motiv_ohne_passendes_bild_zeigt_nichts(c, a):
     assert "wb-motiv-" not in _seite(c)
 
 
-def test_reel_ohne_motive_wie_bisher(c, a):
+def test_reel_ohne_motive_wie_bisher(c, a, feste_uhr):
     """Ein Reel ohne Bildauftraege (leerer Stand, kaputter Stand oder kein Schluessel) zeigt genau dieselbe Seite."""
     a.reel = True
     a.werk["szenen"][2]["vorgabe"] = VORGABE
@@ -422,7 +435,7 @@ def test_bild_neu_abgelehnt_zeigt_den_satz(c, a):
     assert r.status_code == 422 and "The image cannot be generated again right now." in r.text
 
 
-def test_ohne_reel_kein_motivknopf(c, a):
+def test_ohne_reel_kein_motivknopf(c, a, feste_uhr):
     """Lange Form: die Seite bleibt Zeichen fuer Zeichen dieselbe, auch wenn (unerwartet) motive dabei waere; der Weg
     ruft nichts."""
     a.werk["szenen"][2]["vorgabe"] = VORGABE
@@ -492,15 +505,17 @@ def test_reel_englisch(c, a):
 
 # --- Hinweise des Reel-Wegs (Schlusswelle Plan B): der gespeicherte Satz steht escaped unter der Leiste ----------
 # Der Arbeiter meldet sie mit c.hinweis (werkbank_arbeiter): kurzform_bilder_fehlen, kurzform_motive_bestellen,
-# kurzform_bilderzeugung, kurzform_laenge, motiv_neu_<8 hex>_f<Fassung> und stimme_nur_lokal_<JJJJ_MM_TT>.
+# kurzform_bilderzeugung, kurzform_laenge, kurzform_datenbank, motiv_neu_<8 hex>_f<Fassung>,
+# motiv_fehlt_<8 hex>_f<Fassung> und stimme_nur_lokal_<JJJJ_MM_TT>. Die Attrappe hat Szenen und keinen Stand der
+# Bildauftraege: kurzform_datenbank (nur ohne Szenen) steht darum in einem eigenen Test.
 
 REEL_HINWEISE = [
     ("kurzform_bilder_fehlen", "Es fehlen 2 Bilder <b>jetzt</b>."),
     ("kurzform_motive_bestellen", "Die Werkbank konnte die Bilder nicht bestellen & so."),
     ("kurzform_bilderzeugung", "Die Bilderzeugung lief nicht. „Bild neu“ <i>hilft</i>."),
     ("kurzform_laenge", "Das Video ist 41 Sekunden lang, das Konzept nennt <30>."),
-    ("kurzform_datenbank", "Die Datenbank nimmt das Reel <gerade> nicht an."),
     ("motiv_neu_dddddddd_f2", "Das neue Bild für Abschnitt 2 <s>ist</s> nicht gelungen."),
+    ("motiv_fehlt_dddddddd_f1", "1 Bild aus einem Motiv <em>fehlt</em>."),
     ("stimme_nur_lokal_2026_12_15", "Die Werkbank soll nur lokal sprechen <u>hier</u>."),
 ]
 
@@ -536,6 +551,7 @@ def test_reel_hinweis_nur_lokal_nur_von_heute(c, a, monkeypatch):
 
 @pytest.mark.parametrize("key", ["kurzformx", "kurzform", "motiv_neu_dddddddd", "motiv_neu_DDDDDDDD_f1",
                                  "motiv_neu_ddddddd_f1", "motiv_neu_dddddddd_f1_x", "stimme_nur_lokal_2026_12_15x",
+                                 "motiv_fehlt_dddddddd", "motiv_fehlt_DDDDDDDD_f1", "motiv_weg_dddddddd_f1",
                                  "stimme_nur_lokal", "gliederung_f1", "budget_2026_12_15", "szene_s1_f1"])
 def test_fremde_schluessel_zeigen_keinen_satz(c, a, monkeypatch, key):
     from datetime import date
@@ -575,7 +591,7 @@ def test_bezahlt_trotz_schalter_steht_als_fehler_der_szene(c, a):
     assert huelle.e(satz) in _seite(c)
 
 
-def test_lange_form_ohne_diese_schluessel_wie_bisher(c, a):
+def test_lange_form_ohne_diese_schluessel_wie_bisher(c, a, feste_uhr):
     """Lange Form mit bekannten und fremden Schluesseln: die Seite ist dieselbe wie ohne die fremden."""
     alt = [{"key": "budget_2026_12_15", "satz": "x"}, {"key": "gliederung_f1", "satz": "Gliederung kam nicht."},
            {"key": "szene_s1_f1", "satz": "Szene 1 kam nicht."}]
@@ -605,3 +621,39 @@ def test_bilder_fehlen_nur_solange_ein_bild_nicht_fertig_ist(c, a):
                "fassung": 1, "motiv": "Ofen", "fehler": None, "erledigt": True}
     a.motive["motive"].append(zweites)                                      # eines von zweien fehlt noch
     assert _hinweis_zeile(FEHLEN) in _seite(c)
+
+
+NEU = "Das neue Bild für Abschnitt 2 ist nicht gelungen. Das bisherige bleibt."
+FEHLT = "1 Bild aus einem Motiv fehlt. An seiner Stelle spricht die Figur, oder das Bild davor bleibt stehen."
+
+
+@pytest.mark.parametrize("art, satz", [("neu", NEU), ("fehlt", FEHLT)])
+def test_motiv_hinweis_nur_solange_seine_fassung_gilt(c, a, art, satz):
+    """motiv_(neu|fehlt)_<id8>_f<n> gilt, solange das Motiv mit dieser Kennung im Stand noch Fassung n hat. Steht es
+    auf einer hoeheren Fassung (Bild neu noch einmal gedrueckt), verschwindet der Hinweis. Ohne Stand, oder wenn die
+    Kennung im Stand fehlt, wie gespeichert."""
+    a.reel = True
+    a.zaehler = {"hinweise": [{"key": f"motiv_{art}_dddddddd_f2", "satz": satz}]}
+    assert _hinweis_zeile(satz) in _seite(c)                               # ohne Stand
+    _reel_mit_motiv(a, fassung=2)
+    assert _hinweis_zeile(satz) in _seite(c)                               # dieselbe Fassung
+    _reel_mit_motiv(a, fassung=3)
+    assert satz not in _seite(c)                                           # hoehere Fassung: vorbei
+    _reel_mit_motiv(a, fassung=3, id="eeeeeeee-5555-4555-8555-555555555555")
+    assert _hinweis_zeile(satz) in _seite(c)                               # Kennung nicht im Stand
+    _reel_mit_motiv(a, fassung=3, id="DDDDDDDD-4444-4444-8444-444444444444")
+    assert satz not in _seite(c)                                           # Kennung ohne Ruecksicht auf Gross/klein
+
+
+def test_kurzform_datenbank_nur_ohne_szenen(c, a):
+    """Der Hinweis "versucht es weiter" gilt, solange das Werk keine Szenen hat; hat die Datenbank das Reel
+    angenommen, verschwindet er."""
+    satz = "Die Datenbank nimmt das Reel <gerade> nicht an. Die Werkbank versucht es weiter."
+    a.reel = True
+    a.zaehler = {"hinweise": [{"key": "kurzform_datenbank", "satz": satz}]}
+    a.werk["szenen"] = []
+    assert _hinweis_zeile(satz) in _seite(c)
+    a.werk.pop("szenen")
+    assert _hinweis_zeile(satz) in _seite(c)
+    a.werk["szenen"] = [{"nr": 1, "stand": "geplant", "kurz": "Eins"}]
+    assert huelle.e(satz) not in _seite(c)
