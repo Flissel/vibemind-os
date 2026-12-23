@@ -190,7 +190,7 @@ def test_reel_api_409_wartet_422_gibt_auf(F, tmp_path, monkeypatch):   # KurzApi
     api.fehler = ApiFehler(422, "Szene 2: zu viele Schritte.")
     assert ein_durchlauf(api, fragen=wirft(AssertionError()), **F) == "fehler"
     assert [a["grund"] for a in api.rufe("gliederung_aufgegeben")] == [
-        "Die Werkbank nahm die Szene nicht an: Szene 2: zu viele Schritte."]
+        "Die Werkbank nahm das Reel nicht an: Szene 2: zu viele Schritte."]
     ein_durchlauf(api, fragen=wirft(AssertionError()), **F)          # geparkt: kein dritter Versuch
     assert api.zaehlt("kurzform") == 2 and api.zaehlt("aufruf") == 0 and api.rufe("hinweis") == []
 
@@ -203,6 +203,40 @@ def test_reel_api_5xx_ist_ein_fehler_des_schritts(F, tmp_path, monkeypatch):
     assert api.rufe("gliederung_aufgegeben") == []                  # voruebergehend: der naechste Durchlauf versucht es
     api.fehler = None
     assert ein_durchlauf(api, fragen=wirft(AssertionError()), **F) == "gliederung"
+
+
+def test_saetze_der_kurzform_route_wortgleich():
+    assert wa.SATZ_KURZFORM_ABGELEHNT == "Die Werkbank nahm das Reel nicht an: {grund}"
+    assert wa.SATZ_KURZFORM_DATENBANK == ("Die Datenbank nimmt das Reel gerade nicht an. Die Werkbank versucht es "
+                                          "weiter.")
+
+
+def test_reel_api_422_ohne_grund_endet_sauber(F, tmp_path, monkeypatch):
+    bilder_anlegen(tmp_path, monkeypatch)
+    api = KurzApi([werk(eingabe=REEL)])
+    api.fehler = ApiFehler(422, None)
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), **F) == "fehler"
+    assert [a["grund"] for a in api.rufe("gliederung_aufgegeben")] == ["Die Werkbank nahm das Reel nicht an:"]
+
+
+def test_reel_api_503_parkt_nichts_ein_hinweis_je_auftrag(F, tmp_path, monkeypatch):
+    """Die Route antwortet bei einem Fehler der Datenbank 503 (KURZFORM_DB_FEHLER): nichts geparkt, der naechste
+    Durchlauf versucht es wieder; einmal je Auftrag der Hinweis kurzform_datenbank, damit es nicht still bleibt. Ein
+    zweites Werk im selben Durchlauf laeuft weiter."""
+    bilder_anlegen(tmp_path, monkeypatch)
+    aid_b = "0123abcd-2222-4222-8333-444455556666"
+    api = KurzApi([werk(eingabe=REEL), werk(aid=aid_b, stand="text_ok", szenen=[zeile(1, stand="clip_wartet")])])
+    api.fehler = ApiFehler(503, "Die Datenbank hat das Reel gerade nicht angenommen.")
+    for _ in range(2):
+        ein_durchlauf(api, fragen=wirft(AssertionError()), **F)
+    assert api.zaehlt("kurzform") == 2                                   # jeder Durchlauf versucht es
+    assert api.rufe("gliederung_aufgegeben") == [] and api.rufe("szene_aufgegeben") == []
+    assert api.rufe("hinweis") == [{"aid": AID_A, "key": "kurzform_datenbank", "satz": wa.SATZ_KURZFORM_DATENBANK}]
+    arbeit_b = [n for n, a in api.log if isinstance(a, dict) and a.get("aid") == aid_b]
+    assert len(arbeit_b) >= 2                                            # das zweite Werk lief in beiden Durchlaeufen
+    api.fehler = None
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), **F) == "gliederung"
+    assert api.zaehlt("hinweis") == 1
 
 
 LANGFORM_AUFRUFE = ["arbeit", "selbst", "weiter", "naechster", "arbeit", "weiter", "aufruf", "weiter", "gliederung",
@@ -372,6 +406,21 @@ def test_schalter_an_dienst_nicht_lokal_wartet(F, ohne_stimm_umgebung, monkeypat
     ein_durchlauf(api, fragen=wirft(AssertionError()), heute=lambda: date(2026, 12, 24), **F)   # naechster Tag: wieder
     assert [h["key"] for h in api.rufe("hinweis")] == [SCHLUESSEL_NUR_LOKAL, "stimme_nur_lokal_2026_12_24"]
     assert api.rufe("szene_nehmen") == []
+
+
+def test_schalter_an_dienst_nicht_lokal_fragt_den_dienst_nie(F, ohne_stimm_umgebung, monkeypatch):
+    """Schalter an, Sprech-Dienst nicht auf diesem Rechner: die Sperre kommt vor der Bereitschaftspruefung, also geht
+    keine Anfrage hinaus (die eingespritzte Pruefung zeichnet auf). Mit lokalem Dienst wird sie wie bisher gefragt."""
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    monkeypatch.setattr(video_stimme, "DIENST", "http://10.0.0.5:8138")
+    gefragt = []
+    _wartet_ohne_nehmen(dict(F, stimme_bereit=lambda: gefragt.append("bereit") or True))
+    assert gefragt == []
+    monkeypatch.setattr(video_stimme, "DIENST", "http://127.0.0.1:8138")
+    z, api = _szene()
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()),
+                         stimme_bereit=lambda: gefragt.append("bereit") or True, **F) == "clip"
+    assert gefragt == ["bereit"]
 
 
 def test_schalter_an_bezahlte_stimme_direkt_wartet(F, ohne_stimm_umgebung, monkeypatch):

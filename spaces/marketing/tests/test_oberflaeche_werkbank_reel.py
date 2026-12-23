@@ -499,6 +499,7 @@ REEL_HINWEISE = [
     ("kurzform_motive_bestellen", "Die Werkbank konnte die Bilder nicht bestellen & so."),
     ("kurzform_bilderzeugung", "Die Bilderzeugung lief nicht. „Bild neu“ <i>hilft</i>."),
     ("kurzform_laenge", "Das Video ist 41 Sekunden lang, das Konzept nennt <30>."),
+    ("kurzform_datenbank", "Die Datenbank nimmt das Reel <gerade> nicht an."),
     ("motiv_neu_dddddddd_f2", "Das neue Bild für Abschnitt 2 <s>ist</s> nicht gelungen."),
     ("stimme_nur_lokal_2026_12_15", "Die Werkbank soll nur lokal sprechen <u>hier</u>."),
 ]
@@ -582,3 +583,25 @@ def test_lange_form_ohne_diese_schluessel_wie_bisher(c, a):
     ohne = _seite(c)
     a.zaehler = {"hinweise": alt}
     assert _seite(c) == ohne
+
+
+FEHLEN = "2 Bilder aus Motiven fehlen. An ihrer Stelle spricht die Figur, oder das Bild davor bleibt stehen."
+
+
+def test_bilder_fehlen_nur_solange_ein_bild_nicht_fertig_ist(c, a):
+    """kurzform_bilder_fehlen gilt, solange im Stand der Bildauftraege ein Bild nicht fertig ist; ohne Stand wie
+    gespeichert. Hat "Bild neu" alle Bilder ersetzt, verschwindet der Hinweis; andere Hinweise bleiben."""
+    hinweise = {"hinweise": [{"key": "kurzform_bilder_fehlen", "satz": FEHLEN},
+                             {"key": "kurzform_laenge", "satz": "Das Video ist 41 Sekunden lang."}]}
+    a.reel, a.zaehler = True, hinweise
+    assert _hinweis_zeile(FEHLEN) in _seite(c)                              # ohne Stand: wie gespeichert
+    for stand in ("gescheitert", "offen", "in_arbeit"):
+        _reel_mit_motiv(a, stand=stand, erledigt=False)
+        assert _hinweis_zeile(FEHLEN) in _seite(c), stand
+    _reel_mit_motiv(a)                                                      # alle fertig
+    t = _seite(c)
+    assert FEHLEN not in t and _hinweis_zeile("Das Video ist 41 Sekunden lang.") in t
+    zweites = {"id": "eeeeeeee-5555-4555-8555-555555555555", "abschnitt": 1, "bild": 0, "stand": "gescheitert",
+               "fassung": 1, "motiv": "Ofen", "fehler": None, "erledigt": True}
+    a.motive["motive"].append(zweites)                                      # eines von zweien fehlt noch
+    assert _hinweis_zeile(FEHLEN) in _seite(c)

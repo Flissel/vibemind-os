@@ -1134,22 +1134,28 @@ def zaehler_kaputt_heute(d: dict) -> bool:
 _NUR_LOKAL = re.compile(r"stimme_nur_lokal_(\d{4})_(\d{2})_(\d{2})")
 _MOTIV_NEU_HINWEIS = re.compile(r"motiv_neu_[0-9a-f]{8}_f[0-9]{1,9}")
 KURZFORM_HINWEIS = "kurzform_"
+BILDER_FEHLEN_HINWEIS = "kurzform_bilder_fehlen"
 
 
 def gespeicherte_hinweise(d: dict) -> list[str]:
     """Hinweise, deren gespeicherten Satz die Seite zeigt (Schlusswelle Plan B): der Arbeiter meldet sie als Hinweis
     des Werks (werkbank.hinweise), die Seite hat keinen eigenen Satz dafuer. Schluessel kurzform_* (fehlende Bilder,
-    Bestellen, Bilderzeugung, Laenge), motiv_neu_<8 hex>_f<Fassung> (Bild neu nicht gelungen) und
+    Bestellen, Bilderzeugung, Laenge, Datenbank; fehlende Bilder nur, solange im Stand der Bildauftraege
+    (motive_karte) ein Bild nicht fertig ist, ohne Stand wie gespeichert), motiv_neu_<8 hex>_f<Fassung> (Bild neu
+    nicht gelungen) und
     stimme_nur_lokal_<JJJJ_MM_TT> (nur am selben Tag). Jeder Satz einmal, gekuerzt wie die API ihn annimmt, in der
     Reihenfolge der Ablage; escaped wird beim Einsetzen."""
     zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
     heute, saetze = _heute(), []
+    karte = motive_karte(d)
+    # fehlende Bilder: nur solange im Stand der Bildauftraege eines nicht fertig ist (ohne Stand wie gespeichert)
+    fehlen_gilt = not karte or any(m.get("stand") != "fertig" for m in karte.values())
     for h in _liste(zaehler.get("hinweise")):
         if not isinstance(h, dict):
             continue
         key, satz = str(h.get("key") or ""), _kurz(h.get("satz"))
         lokal = _NUR_LOKAL.fullmatch(key)
-        if not satz or satz in saetze:
+        if not satz or satz in saetze or (key == BILDER_FEHLEN_HINWEIS and not fehlen_gilt):
             continue
         if (key.startswith(KURZFORM_HINWEIS) or _MOTIV_NEU_HINWEIS.fullmatch(key)
                 or (lokal and (int(lokal[1]), int(lokal[2]), int(lokal[3])) == (heute.year, heute.month, heute.day))):

@@ -74,6 +74,8 @@ SATZ_BILDERZEUGUNG = "Die Bilderzeugung lief in der Wartezeit nicht. Fehlende Bi
 SATZ_MOTIVE_BESTELLEN = ("Die Werkbank konnte die Bilder für dieses Reel nicht bestellen. Gib das Konzept neu an die "
                          "Werkbank.")
 SATZ_BILD_NEU_GESCHEITERT = "Das neue Bild für Abschnitt {abschnitt} ist nicht gelungen. Das bisherige bleibt."
+SATZ_KURZFORM_ABGELEHNT = "Die Werkbank nahm das Reel nicht an: {grund}"     # 422 der Route kurzform: aufgegeben
+SATZ_KURZFORM_DATENBANK = "Die Datenbank nimmt das Reel gerade nicht an. Die Werkbank versucht es weiter."   # 5xx
 
 
 class BudgetErschoepft(Exception):
@@ -328,7 +330,7 @@ def _gedaechtnis(api) -> dict:
              "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
              "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None,
              "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
-             "motive_abgewiesen": set()}
+             "motive_abgewiesen": set(), "kurzform_datenbank": set()}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -558,8 +560,9 @@ def _kurzform_bauen(c: _Lauf, werk: dict) -> werkbank_kurzform.Kurzform | None:
 def _kurzform(c: _Lauf, werk: dict) -> str | None:
     """Reel bauen und abgeben: "gliederung" (angenommen), "fehler" (aufgegeben mit Grund am Server, bis ein neuer
     Wunsch oder eine neue Fassung kommt) oder None (409: das Reel ist gerade nicht dran; oder es wartet auf die Bilder
-    seiner Motive). Ein Fund der Pruefung und ein 422 der API werden aufgegeben; andere Fehler der API gehen an
-    _schritt (der naechste Durchlauf versucht es).
+    seiner Motive). Ein Fund der Pruefung und ein 422 der API werden aufgegeben (SATZ_KURZFORM_ABGELEHNT); andere
+    Fehler der API gehen an _schritt (der naechste Durchlauf versucht es), bei 5xx (die Datenbank nahm das Reel nicht
+    an) mit einmal je Auftrag dem Hinweis kurzform_datenbank.
 
     Nennt das Konzept Motive (Stufe C), werden sie vor dem Bauen bestellt und entschieden (_motive_entscheiden):
     solange eines offen ist und die Frist der Datenbank nicht um ist, gibt der Durchlauf None zurueck, ohne zu schlafen
@@ -590,9 +593,13 @@ def _kurzform(c: _Lauf, werk: dict) -> str | None:
             return None
         if e.code == 422:                 # die API nimmt diese Form nie: aufgeben statt jeden Lauf neu bauen (N4)
             LOG.warning("Kurzform abgelehnt: API 422")
-            grund = f"{ABGELEHNT} {str(e.grund or '')[:200]}".rstrip()
+            grund = SATZ_KURZFORM_ABGELEHNT.format(grund=str(e.grund or "")[:200]).rstrip()
             c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, grund, wunsch), schluessel)
             return "fehler"
+        if isinstance(e.code, int) and e.code >= 500 and aid not in c.gedaechtnis["kurzform_datenbank"]:
+            # voruebergehend: nichts geparkt, der naechste Durchlauf versucht es; einmal je Auftrag sichtbar
+            c.hinweis(aid, "kurzform_datenbank", SATZ_KURZFORM_DATENBANK)
+            c.gedaechtnis["kurzform_datenbank"].add(aid)
         raise
     if k.fehlend > 0:
         c.hinweis(aid, "kurzform_bilder_fehlen", hinweis_fehlend(k.fehlend))
@@ -1645,13 +1652,15 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     wieder = naechste is not None and _ton_vorab(c, werk, naechste)
     weg = None
     if not wieder:
-        if not _stimme_bereit(c):   # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
-            return None
-        if _nur_lokal_gesperrt():   # vor dem Nehmen: keine Leihe, nichts gesprochen, nichts gebucht
+        # Sperre nur lokal vor der Bereitschaftspruefung: mit Schalter und fremdem Sprech-Dienst geht keine Anfrage
+        # hinaus. Vor dem Nehmen: keine Leihe, nichts gesprochen, nichts gebucht
+        if _nur_lokal_gesperrt():
             if not _szene_wartet(c, werk):
                 return None
             _tag_hinweis(c, aid, f"stimme_nur_lokal_{c.heute():%Y_%m_%d}", SATZ_NUR_LOKAL)    # einmal je Werk und Tag
             return "wartet"
+        if not _stimme_bereit(c):   # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
+            return None
         if naechste is not None:    # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
             name, wartet = stimme_bestimmen(werk, naechste, c.stimmen)
             if wartet:
