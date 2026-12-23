@@ -548,18 +548,36 @@ def test_keine_fremden_namen():
 
 # --- Task 3: Muster-Bauanleitung, Verteilung durch bauen.ps1, Ausroll-Anleitung ---
 
-MUSTER = SKILL.parent / "Bauanleitungen" / "Erklaer-Reel.md"
+BAUANLEITUNGEN = SKILL.parent / "Bauanleitungen"
+ERKLAER_REEL = BAUANLEITUNGEN / "Erklaer-Reel.md"
+SCHNELLES_REEL = BAUANLEITUNGEN / "Schnelles-Reel.md"
 BAUEN = HEADLESS / "bauen.ps1"
 AUSROLLEN = WURZEL / "docs" / "operations" / "2026-12-22-kurzvideo-stufe-1-ausrollen.md"
-MUSTER_UEBERSCHRIFTEN = ["# Erklär-Reel", "## Wofür", "## Aufbau", "## Bildfolge", "## Bewegtbild", "## Ton",
-                         "## Nicht"]
+_TEILE = ["## Wofür", "## Aufbau", "## Bildfolge", "## Bewegtbild", "## Ton", "## Nicht"]
+# Muster-Bauanleitung -> Ueberschriften in Reihenfolge und die Stelle, an der ein Clip lohnt.
+MUSTER = {
+    ERKLAER_REEL: (["# Erklär-Reel"] + _TEILE, "an der Frage"),
+    SCHNELLES_REEL: (["# Schnelles Reel"] + _TEILE, "an der Zuspitzung"),
+}
+_JE_MUSTER = pytest.mark.parametrize("datei", list(MUSTER), ids=[d.stem for d in MUSTER])
+_TAKT = re.compile(r"alle (\d+) bis (\d+) Sekunden ein (Bild)?[wW]echsel")
 
 
-def _muster_abschnitt(ueberschrift: str) -> str:
-    text = MUSTER.read_text(encoding="utf-8")
+def _muster_abschnitt(datei: Path, ueberschrift: str) -> str:
+    text = datei.read_text(encoding="utf-8")
     start = text.index(f"\n{ueberschrift}\n")
     ende = text.find("\n## ", start + 1)
     return text[start:] if ende < 0 else text[start:ende]
+
+
+def _vom_beispiel_genannt(datei: Path) -> bool:
+    return _beispiel()["kurzvideo"]["bauanleitung"] == f"Bauanleitungen/{datei.stem}"
+
+
+def test_beispiel_nennt_eine_muster_bauanleitung():
+    genannt = [d for d in MUSTER if _vom_beispiel_genannt(d)]
+    assert genannt == [SCHNELLES_REEL]
+    assert SCHNELLES_REEL.is_file()
 
 
 def _bauen_code() -> list[str]:
@@ -568,37 +586,89 @@ def _bauen_code() -> list[str]:
     return [z for z in code.splitlines() if not z.lstrip().startswith("#")]
 
 
-def test_muster_bauanleitung_ueberschriften():
-    text = MUSTER.read_text(encoding="utf-8")
+@_JE_MUSTER
+def test_muster_bauanleitung_ueberschriften(datei):
+    ueberschriften = MUSTER[datei][0]
+    text = datei.read_text(encoding="utf-8")
     positionen = []
-    for u in MUSTER_UEBERSCHRIFTEN:
+    for u in ueberschriften:
         treffer = [m.start() for m in re.finditer(rf"^{re.escape(u)}$", text, re.M)]
         assert len(treffer) == 1, u
         positionen.append(treffer[0])
     assert positionen == sorted(positionen)
-    assert len(re.findall(r"^#{1,2} ", text, re.M)) == len(MUSTER_UEBERSCHRIFTEN)
+    assert len(re.findall(r"^#{1,2} ", text, re.M)) == len(ueberschriften)
 
 
-def test_muster_bauanleitung_passt_zu_den_grenzen():
-    zahlen = [int(z) for z in re.findall(r"(?i)höchstens (\d+)", _muster_abschnitt("## Bewegtbild"))]
+@_JE_MUSTER
+def test_muster_bauanleitung_passt_zu_den_grenzen(datei):
+    zahlen = [int(z) for z in re.findall(r"(?i)höchstens (\d+)", _muster_abschnitt(datei, "## Bewegtbild"))]
     assert zahlen, "## Bewegtbild nennt keine Höchstzahl"
     assert all(z <= kv.CLIPS_MAX for z in zahlen), zahlen
-    # Takt des Wechsels: passt in die Grenzen je Abschnitt und zum Beispiel der Vorlage (60 s, 8 Abschnitte).
-    takt = re.search(r"alle (\d+) bis (\d+) Sekunden ein Wechsel", _muster_abschnitt("## Bildfolge"))
+    # Laenge in Sekunden: eine Bauanleitung darf enger sein als das Pruefprogramm, nie weiter.
+    laenge = re.search(r"(\d+) bis (\d+) Sekunden", _muster_abschnitt(datei, "## Wofür"))
+    assert laenge, "## Wofür nennt keine Länge"
+    assert kv.SEKUNDEN_MIN <= int(laenge.group(1)) <= int(laenge.group(2)) <= kv.SEKUNDEN_MAX
+    anzahl = re.search(r"(\d+) bis (\d+) Abschnitte", _muster_abschnitt(datei, "## Aufbau"))
+    if anzahl:
+        assert kv.ABSCHNITTE_MIN <= int(anzahl.group(1)) <= int(anzahl.group(2)) <= kv.ABSCHNITTE_MAX
+    takt = _TAKT.search(" ".join(_muster_abschnitt(datei, "## Bildfolge").split()))
     assert takt, "## Bildfolge nennt keinen Takt"
-    kurz, lang = int(takt.group(1)), int(takt.group(2))
-    assert kv.ABSCHNITT_S_MIN <= kurz <= lang <= kv.ABSCHNITT_S_MAX
-    beispiel = _beispiel()["kurzvideo"]
-    assert kurz <= beispiel["sekunden"] / len(beispiel["abschnitte"]) <= lang
+    kurz, lang, je_bild = int(takt.group(1)), int(takt.group(2)), takt.group(3) is not None
+    assert kurz <= lang
+    if je_bild:
+        # Takt je Bild: Ein Abschnitt traegt 1 bis 1 + WEITERE_MAX Bilder, seine Dauer muss dazu passen.
+        assert kurz <= kv.ABSCHNITT_S_MAX and lang * (1 + kv.WEITERE_MAX) >= kv.ABSCHNITT_S_MIN
+    else:
+        # Takt je Abschnitt: liegt in den Grenzen des Pruefprogramms.
+        assert kv.ABSCHNITT_S_MIN <= kurz <= lang <= kv.ABSCHNITT_S_MAX
+    if _vom_beispiel_genannt(datei):
+        # Das Beispiel der Vorlage (30 s, 8 Abschnitte, 11 Bilder) folgt dem Takt der Bauanleitung, die es nennt.
+        assert je_bild, "die vom Beispiel genannte Bauanleitung misst den Wechsel je Bild"
+        beispiel = _beispiel()["kurzvideo"]
+        bilder = sum(1 + len(a.get("weitere", [])) for a in beispiel["abschnitte"])
+        assert kurz <= beispiel["sekunden"] / bilder <= lang
 
 
-def test_muster_bauanleitung_einstieg_ist_figur_clips_an_der_frage():
-    bildfolge = " ".join(_muster_abschnitt("## Bildfolge").split())
-    bewegtbild = " ".join(_muster_abschnitt("## Bewegtbild").split())
+@_JE_MUSTER
+def test_muster_bauanleitung_einstieg_ist_figur_clip_stelle(datei):
+    stelle = MUSTER[datei][1]
+    bildfolge = " ".join(_muster_abschnitt(datei, "## Bildfolge").split())
+    bewegtbild = " ".join(_muster_abschnitt(datei, "## Bewegtbild").split())
     assert "Einstieg immer als Figur" in bildfolge
-    assert "an der Frage" in bewegtbild and "Einstieg" not in bewegtbild.replace("nie am Einstieg", "")
-    beispiel = _beispiel()["kurzvideo"]["abschnitte"]
-    assert beispiel[0]["bild"] == "avatar" and beispiel[1]["bild"] == "clip"
+    assert stelle in bewegtbild and "Einstieg" not in bewegtbild.replace("nie am Einstieg", "")
+    if _vom_beispiel_genannt(datei):
+        beispiel = _beispiel()["kurzvideo"]["abschnitte"]
+        assert beispiel[0]["bild"] == "avatar" and beispiel[1]["bild"] == "clip"
+
+
+@_JE_MUSTER
+def test_muster_bauanleitung_ohne_fremde_namen(datei):
+    if not WORKER.is_dir():
+        pytest.skip("Marketing-Worker fehlen")
+    sperrliste = sorted({p.name[: -len("_cli.py")].lower() for p in WORKER.glob("*_cli.py")} - {""})
+    text = datei.read_text(encoding="utf-8").lower()
+    for name in sperrliste:
+        assert name not in text
+
+
+def test_erklaer_reel_verbietet_keine_blenden():
+    assert "Übergangseffekte" not in ERKLAER_REEL.read_text(encoding="utf-8")
+    assert "45 bis 75 Sekunden" in _muster_abschnitt(ERKLAER_REEL, "## Wofür")
+
+
+def test_schnelles_reel_nennt_die_bildfolge():
+    bildfolge = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Bildfolge").split())
+    for teil in ("alle 2 bis 3 Sekunden ein Bildwechsel", "`weitere`", "`bei`", "ein Bild je Wort", "`motiv`",
+                 "ohne Text im Bild", "höchstens eine Folie"):
+        assert teil in bildfolge, teil
+    # Ein Bild je Wort endet an der Grenze des Pruefprogramms: ein Abschnitt plus seine weiteren Bilder.
+    je_abschnitt = re.search(r"höchstens (\d+) Bilder je Abschnitt", bildfolge)
+    assert je_abschnitt and int(je_abschnitt.group(1)) == 1 + kv.WEITERE_MAX
+    aufbau = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Aufbau").split())
+    # Clip an Stelle 2 liegt in der Zuspitzung, weil der Einstieg genau ein Satz ist.
+    assert "Einstieg mit der Überraschung (ein Satz)" in aufbau and "jeder ein kurzer ganzer Satz" in aufbau
+    nicht = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Nicht").split())
+    assert "Keine Folie am Einstieg" in nicht
 
 
 def test_bauen_kopiert_den_skill():
