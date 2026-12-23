@@ -40,6 +40,11 @@ class Ablauf:
         self.ist_offen = True
         self.rufe: list = []
         self.fehler: Exception | None = None
+        self.blind = False
+
+    def anzeige_ausgefallen(self) -> None:
+        self.blind = True
+        self.rufe.append("blind")
 
     def offen(self) -> bool:
         return self.ist_offen
@@ -121,6 +126,12 @@ def test_healthz(starten):
 def test_healthz_nennt_mikrofon_und_fehlenden_schluessel(starten):
     daten = json.loads(ruf(starten(mikrofon=True, schluessel=""), "GET", "/healthz")[1])
     assert (daten["mikrofon"], daten["schluessel"]) == (True, False)
+
+
+def test_healthz_sagt_mikrofon_aus_sobald_die_anzeige_fehlt(starten, ablauf):
+    port = starten(mikrofon=True)
+    ablauf.blind = True
+    assert json.loads(ruf(port, "GET", "/healthz")[1])["mikrofon"] is False
 
 
 def test_stand_ist_die_letzte_meldung_des_ablaufs(starten, ablauf):
@@ -319,24 +330,22 @@ def test_erst_steht_das_fenster_dann_werden_tasten_gelesen(ablauf, tasten, keine
     fenster.weiter.set()
     haupt.join(5)
     assert not haupt.is_alive() and capsys.readouterr().err == ""
-    assert not tasten.blind
+    assert not ablauf.blind
 
 
 @pytest.mark.parametrize("wann", ["vorher", "waehrend", "ohne Fehler zu"])
-def test_ohne_fenster_keine_aufnahme_aber_esc_haelt_weiter_an(ablauf, tasten, keine_tasten, capsys, wann):
+def test_ohne_fenster_erfaehrt_es_der_ablauf_und_esc_haelt_weiter_an(ablauf, tasten, keine_tasten, capsys, wann):
     unten, _ = keine_tasten
     fenster = Fenster(**({wann: RuntimeError(SATZ)} if wann in ("vorher", "waehrend") else {}))
     fenster.weiter.set()
     dienst._mit_fenster(fenster, ablauf, tasten, lambda: False)
     gesagt = capsys.readouterr().err
     assert "Anzeige" in gesagt and "Esc" in gesagt and SATZ not in gesagt
-    assert ablauf.rufe == [("abbruch", "ohne_anzeige")]     # eine laufende Aufnahme sähe niemand mehr
+    assert ablauf.rufe == ["blind"]
     time.sleep(0.08)
-    druecke(unten, TASTE)
     druecke(unten, ESC)
     druecke(unten, ESC)
     bis(lambda: ("stopp", False) in ablauf.rufe, "Stopp per Esc")
-    assert "druck" not in ablauf.rufe
 
 
 @pytest.mark.parametrize("kaputt", [True, False])
@@ -421,6 +430,115 @@ def test_ohne_mikrofon_laeuft_er_und_endet_sauber_bei_strg_c(umgebung, capsys):
     assert server[0].socket.fileno() == -1
     gesagt = capsys.readouterr().err
     assert "Mikrofon aus" in gesagt and "45 Sekunden" in gesagt and SCHLUESSEL not in gesagt
+
+
+class Mikrofon:
+    def __init__(self) -> None:
+        self.verlauf: list[str] = []
+
+    def beginnen(self) -> None:
+        self.verlauf.append("beginnen")
+
+    def beenden(self):
+        self.verlauf.append("beenden")
+
+    def verwerfen(self) -> None:
+        self.verlauf.append("verwerfen")
+
+
+@pytest.fixture
+def mit_mikrofon(umgebung, keine_tasten):
+    """``main`` mit eingeschaltetem Mikrofon, aber ohne eines: Fenster, Tasten und Mikrofon sind Attrappen."""
+    unten, _ = keine_tasten
+    mikrofon, server, fenster = Mikrofon(), [], []
+
+    class OhneFenster(FensterAnzeige):
+        kaputt = threading.Event()
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.zu = False
+            fenster.append(self)
+
+        def laufen(self, bereit) -> None:
+            bereit()
+            while self._schritt(time.monotonic()) is not None:
+                if self.kaputt.is_set():
+                    raise RuntimeError(SATZ)
+                time.sleep(0.005)
+            self.zu = True
+
+    bauen = dienst.server_bauen
+
+    def merken(*teile):
+        server.append(bauen(*teile))
+        return server[-1]
+
+    umgebung.setattr(dienst, "server_bauen", merken)
+    umgebung.setattr(dienst, "laden", lambda: angaben(mikrofon=True, taste_code=TASTE))
+    umgebung.setattr(dienst, "FensterAnzeige", OhneFenster)
+    umgebung.setattr(dienst, "SounddeviceMikrofon", lambda: mikrofon)
+
+    def laufen(bedienen) -> list:
+        """Ruft ``main``; nebenher bedient ``bedienen`` den Dienst, danach kommt Strg+C."""
+        fehler: list = []
+
+        def nebenher():
+            try:
+                bis(lambda: server, "Server")
+                port = server[0].server_address[1]
+                bis(lambda: ruf(port, "GET", "/healthz")[0] == 200, "Dienst")
+                time.sleep(0.08)        # eine beim Start gehaltene Taste zählt nicht
+                bedienen(port, unten)
+            except BaseException as f:
+                fehler.append(f)
+            finally:
+                signal.raise_signal(signal.SIGINT)
+
+        helfer = threading.Thread(target=nebenher)
+        helfer.start()
+        handler = signal.getsignal(signal.SIGINT)
+        assert dienst.main([]) == 0
+        helfer.join(5)
+        assert fehler == [] and server[0].socket.fileno() == -1
+        assert signal.getsignal(signal.SIGINT) is handler
+        assert not [f for f in threading.enumerate() if f.name.startswith("sprache")]
+
+    return laufen, mikrofon, fenster, OhneFenster
+
+
+def test_main_mit_mikrofon_bis_strg_c(mit_mikrofon, capsys):
+    laufen, mikrofon, fenster, _ = mit_mikrofon
+
+    def bedienen(port, unten):
+        assert json.loads(ruf(port, "GET", "/healthz")[1])["mikrofon"] is True
+        druecke(unten, TASTE)
+        bis(lambda: mikrofon.verlauf == ["beginnen", "verwerfen"], "Antippen")
+
+    laufen(bedienen)
+    assert [f.zu for f in fenster] == [True]        # das Fenster bekam gesagt, dass Schluss ist
+    gesagt = capsys.readouterr().err
+    assert "Mikrofon an" in gesagt and "Anzeige" not in gesagt
+
+
+def test_main_wenn_das_fenster_ausfaellt(mit_mikrofon, capsys):
+    laufen, mikrofon, fenster, klasse = mit_mikrofon
+
+    def bedienen(port, unten):
+        unten.add(TASTE)
+        bis(lambda: mikrofon.verlauf == ["beginnen"], "Aufnahme")
+        klasse.kaputt.set()
+        bis(lambda: mikrofon.verlauf == ["beginnen", "verwerfen"], "Aufnahme verworfen")
+        unten.discard(TASTE)
+        assert json.loads(ruf(port, "GET", "/healthz")[1])["mikrofon"] is False
+        time.sleep(0.08)
+        druecke(unten, TASTE)
+        assert ruf(port, "POST", "/stopp")[0] == 200    # anhalten geht weiter
+
+    laufen(bedienen)
+    assert mikrofon.verlauf == ["beginnen", "verwerfen"]
+    gesagt = capsys.readouterr().err
+    assert gesagt.count("Die Anzeige ist ausgefallen (RuntimeError)") == 1 and SATZ not in gesagt
 
 
 def test_waehrend_des_schliessens_behauptet_niemand_mehr_einen_stopp(umgebung):

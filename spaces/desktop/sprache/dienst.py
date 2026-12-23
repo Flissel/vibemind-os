@@ -2,7 +2,7 @@
 
 Wege, nur an diesem Rechner und nie aus einer Webseite:
 
-* ``GET  /healthz``  läuft er, ist das Mikrofon an, steht das Modell, gibt es einen Schlüssel
+* ``GET  /healthz``  läuft er, nimmt er auf, steht das Modell, gibt es einen Schlüssel
 * ``GET  /stand``    die letzte Meldung der Anzeige, und ob noch etwas offen ist
 * ``POST /stopp``    anhalten, wie per Zuruf
 
@@ -13,8 +13,8 @@ Fäden: Der Hauptfaden zeigt das Fenster, denn tkinter verlangt ihn, und wartet 
 nebenher. Die Tasten erst, wenn das Fenster steht: Sein Entstehen kann einmal den Fokus kosten, und das soll nicht
 in eine Aufnahme fallen.
 
-Fällt die Anzeige aus, sagt der Dienst es und nimmt nichts mehr auf: Niemand sähe, was er verstanden hat. Zweimal
-Esc wirkt weiter, denn ein übergebener Auftrag kann noch laufen.
+Fällt die Anzeige aus, sagt der Dienst es, und nichts Gesprochenes startet mehr (``Ablauf.anzeige_ausgefallen``).
+Zweimal Esc wirkt weiter, denn ein übergebener Auftrag kann noch laufen.
 
 Ungetestet: der Betrieb mit echtem Mikrofon, Fenster und Tasten. Die Tests setzen dafür Attrappen ein.
 """
@@ -123,7 +123,7 @@ def server_bauen(einstellungen: Einstellungen, ablauf: Ablauf, anzeige: StilleAn
     ``anzeige`` bleibt hier ungenutzt: Was sie zeigt, steht in ``ablauf.letzte``, auch wenn das Fenster ausfällt.
     """
     def healthz() -> dict[str, Any]:
-        return {"ok": True, "dienst": "desktop-sprache", "mikrofon": einstellungen.mikrofon,
+        return {"ok": True, "dienst": "desktop-sprache", "mikrofon": einstellungen.mikrofon and not ablauf.blind,
                 "erkenner": erkenner.stand(), "schluessel": bool(einstellungen.schluessel)}
 
     def stand() -> dict[str, Any]:
@@ -143,14 +143,12 @@ def server_bauen(einstellungen: Einstellungen, ablauf: Ablauf, anzeige: StilleAn
 
 
 class _Tasten:
-    """Der Tasten-Faden. ``blind`` heißt: Es gibt keine Anzeige, darum nur noch anhalten, nicht mehr aufnehmen."""
+    """Der Tasten-Faden."""
 
     def __init__(self, ablauf: Ablauf, taste_code: int) -> None:
-        self.blind = False
-        self._ablauf = ablauf
         gedrueckt, andere = windows_tasten(taste_code)
         self._waechter = TastenWaechter(taste_code=taste_code, gedrueckt=gedrueckt, andere=andere,
-                                        auf_druck=self._druck, auf_los=ablauf.los, auf_abbruch=ablauf.abbruch,
+                                        auf_druck=ablauf.druck, auf_los=ablauf.los, auf_abbruch=ablauf.abbruch,
                                         auf_stopp=ablauf.stopp)
         self._schluss = threading.Event()
         self._faden: threading.Thread | None = None
@@ -166,10 +164,6 @@ class _Tasten:
         if self._faden is not None:
             self._faden.join(1.0)       # länger nicht: Er kann gerade ein Mikrofon öffnen, das hängt
 
-    def _druck(self) -> None:
-        if not self.blind:
-            self._ablauf.druck()
-
     def _laufen(self) -> None:
         while not self._schluss.wait(TAKT_S):
             self._waechter.takt()
@@ -182,14 +176,14 @@ def _mit_fenster(anzeige: FensterAnzeige, ablauf: Ablauf, tasten: _Tasten, beend
         anzeige.laufen(tasten.starten)
     except Exception as fehler:
         grund = str(fehler) if isinstance(fehler, AnzeigeFehler) else type(fehler).__name__
-    gc.collect()        # hier im Hauptfaden: Räumt ein anderer Faden die Reste weg, bricht tkinter den Prozess ab
+    gc.collect()    # hier im Hauptfaden: Räumt ein anderer Faden die Reste weg, bricht tkinter den Prozess ab
     if beendet():
         return
-    tasten.blind = True
-    ablauf.abbruch("ohne_anzeige")
+    ablauf.anzeige_ausgefallen()
     tasten.starten()
-    _sage(f"Die Anzeige ist ausgefallen ({grund}). Ohne sie nimmt der Sprachdienst nichts mehr auf. Zweimal Esc hält "
-          "weiter an, was er gestartet hat. Zum Beheben beenden (Strg+C) und neu starten.")
+    _sage(f"Die Anzeige ist ausgefallen ({grund}). Ohne sie nimmt der Sprachdienst nichts mehr auf, und kein "
+          "Satz startet mehr. Zweimal Esc hält weiter an, was schon läuft. "
+          "Zum Beheben beenden (Strg+C) und neu starten.")
 
 
 # --- Zusammenbau, Start und Ende ------------------------------------------------------------

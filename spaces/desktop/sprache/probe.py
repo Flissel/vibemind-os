@@ -18,13 +18,14 @@ from typing import Any, Sequence
 
 import numpy
 
-from .ablauf import ABGELEHNT, GEHIRN_WEG_S, befehl
+from .ablauf import ABGELEHNT, GEHIRN_WEG_S, HOECHSTENS_ZEICHEN, befehl
 from .aufnahme import ABTASTRATE
 from .einstellungen import Einstellungen, EinstellungsFehler, laden
 from .erkenner import Erkannt, ErkennerFehler, WhisperErkenner, unsinn
 from .uebergabe import Klient, LeitstelleSagtNein, LeitstelleWeg, not_aus_setzen
 
 ABFRAGE_S = 1.0
+RATEN = (4000, 384000)      # was darunter oder darüber im Kopf steht, ist ein Schaden und keine Abtastrate
 
 
 class ProbenFehler(Exception):
@@ -39,13 +40,15 @@ def wav_lesen(pfad: str) -> numpy.ndarray:
             roh = datei.readframes(datei.getnframes())
     except OSError:
         raise ProbenFehler("Die Datei lässt sich nicht lesen. Bitte den Pfad prüfen.") from None
-    except (wave.Error, EOFError):
+    except (wave.Error, EOFError, RuntimeError):        # RuntimeError: falsche Längen im Kopf
         raise ProbenFehler("Das ist keine lesbare WAV-Datei. Gebraucht wird WAV mit 16 Bit PCM.") from None
     if breite != 2:
         raise ProbenFehler(f"Die Datei hat {8 * breite} Bit je Wert. Gebraucht wird WAV mit 16 Bit PCM.")
+    if not RATEN[0] <= rate <= RATEN[1]:
+        raise ProbenFehler("Die Datei nennt eine unmögliche Abtastrate. Vermutlich ist sie beschädigt.")
     werte = numpy.frombuffer(roh[:len(roh) // (2 * kanaele) * 2 * kanaele], dtype="<i2")
     ton = werte.reshape(-1, kanaele).mean(axis=1) / 32768.0
-    laenge = round(len(ton) * ABTASTRATE / rate) if rate > 0 else 0
+    laenge = round(len(ton) * ABTASTRATE / rate)
     if laenge == 0:
         raise ProbenFehler("Die Datei enthält keinen Ton.")
     if rate != ABTASTRATE:
@@ -73,6 +76,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if grund is not None and was != "stopp":        # wie im Dienst: Ein Stopp gilt auch undeutlich
             print(f"Urteil:     verworfen ({grund})")
             return 1
+        if was != "stopp" and len(text) > HOECHSTENS_ZEICHEN:
+            print(f"Urteil:     verworfen (zu_lang): höchstens {HOECHSTENS_ZEICHEN} Zeichen")
+            return 1
         if was is not None:
             print(f"Urteil:     Zuruf ({was}), kein Auftrag. Zurufe übergibt die Probe nicht.")
             return 1 if angaben.uebergeben else 0
@@ -97,7 +103,12 @@ def _fehler(text: str, rueckgabe: int = 1) -> int:
 def _erkennen(pfad: str, einstellungen: Einstellungen) -> Erkannt:
     ton = wav_lesen(pfad)
     beginn = time.perf_counter()
-    erkannt = WhisperErkenner(einstellungen.modell).erkenne(ton)
+    try:
+        erkannt = WhisperErkenner(einstellungen.modell).erkenne(ton)
+    except ErkennerFehler:
+        raise
+    except Exception as fehler:
+        raise ErkennerFehler(f"Beim Erkennen ist ein Fehler aufgetreten ({type(fehler).__name__}).") from fehler
     dauer = time.perf_counter() - beginn
     print(f"Dauer:      {len(ton) / ABTASTRATE:.1f} s Ton, {dauer:.1f} s Erkennung samt Laden des Modells\n"
           f"Sprache:    {erkannt.sprache}\n"

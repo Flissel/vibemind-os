@@ -153,6 +153,16 @@ def kein_wav(pfad):
     pfad.write_bytes(b"das ist kein Ton, nur Text")
 
 
+def kopf(stelle, roh):
+    """Eine gültige Datei mit verdorbenen Bytes im Kopf."""
+    def anlegen(pfad):
+        wav(pfad, sinus(440, 16000))
+        daten = bytearray(pfad.read_bytes())
+        daten[stelle:stelle + len(roh)] = roh
+        pfad.write_bytes(daten)
+    return anlegen
+
+
 def gleitkomma(pfad):       # Formatkennung 3: Python liest nur PCM
     wav(pfad, sinus(440, 16000))
     roh = bytearray(pfad.read_bytes())
@@ -166,11 +176,15 @@ def gleitkomma(pfad):       # Formatkennung 3: Python liest nur PCM
     (lambda p: p.write_bytes(b""), "WAV"),
     (kein_wav, "WAV"),
     (gleitkomma, "WAV"),
+    (kopf(16, b"\xff\xff\xff\x7f"), "WAV"),       # Länge des Formatblocks: ``wave`` wirft RuntimeError
+    (kopf(24, b"\x01\x00\x00\x00"), "Abtastrate"),   # 1 Hz: Die Umrechnung bräuchte zigtausendmal so viel Speicher
+    (kopf(24, b"\xff\xff\xff\xff"), "Abtastrate"),
     (lambda p: wav(p, b"\x80" * 100, breite=1), "8 Bit"),
     (lambda p: wav(p, b"\x00" * 300, breite=3), "24 Bit"),
     (lambda p: wav(p, b""), "keinen Ton"),
     (lambda p: wav(p, b"\x00\x00", rate=48000), "keinen Ton"),
-], ids=["fehlt", "ordner", "leer", "text", "gleitkomma", "8bit", "24bit", "ohne_ton", "ein_wert"])
+], ids=["fehlt", "ordner", "leer", "text", "gleitkomma", "blocklaenge", "rate_1", "rate_riesig",
+        "8bit", "24bit", "ohne_ton", "ein_wert"])
 def test_eine_unbrauchbare_datei_ist_ein_satz_und_2(tmp_path, capsys, anlegen, hinweis):
     pfad = tmp_path / "geheimer-ordner.wav"
     anlegen(pfad)
@@ -194,12 +208,26 @@ def test_wav_zeigt_text_sprache_sicherheit_urteil_und_dauer(tmp_path, erkenner, 
     (Erkannt("", "de", -9.0, 1.0), "nichts_verstanden"),
     (Erkannt("Hm ja", "de", -1.0, 0.9), "kein_ton"),
     (Erkannt("Hm ja", "de", -1.5, 0.1), "unsicher"),
+    (Erkannt("a" * 501, "de", -0.1, 0.0), "zu_lang"),
     (Erkannt("Vielen Dank fürs Zuschauen.", "de", -0.1, 0.0), "floskel"),
 ])
 def test_was_der_filter_verwirft_ist_1_und_wird_nie_uebergeben(tmp_path, erkenner, capsys, erkannt, code):
     erkenner.ergebnis = erkannt
     assert probe.main(["--wav", wav(tmp_path / "a.wav", sinus(440, 16000)), "--uebergeben"]) == 1
     assert f"verworfen ({code})" in capsys.readouterr().out
+
+
+def test_genau_500_zeichen_gehen_noch(capsys):
+    assert probe.main(["--text", "a" * 500]) == 0
+    assert probe.main(["--text", "a" * 501]) == 1
+    assert "höchstens 500 Zeichen" in capsys.readouterr().out
+
+
+def test_ein_fehler_beim_erkennen_ist_ein_satz(tmp_path, erkenner, capsys):
+    erkenner.ergebnis = ValueError(SATZ)
+    assert probe.main(["--wav", wav(tmp_path / "a.wav", sinus(440, 16000)), "--uebergeben"]) == 1
+    fehler = capsys.readouterr().err
+    assert "ValueError" in fehler and fehler.count("\n") == 1 and SATZ not in fehler
 
 
 def test_fehlt_das_modell_steht_der_satz_da(tmp_path, erkenner, capsys):

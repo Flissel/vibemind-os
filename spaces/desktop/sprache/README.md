@@ -99,7 +99,7 @@ $env:VIBEMIND_SPRACHE_SCHLUESSEL_FILE = "$env:LOCALAPPDATA\VibeMind\sprache-schl
 
 ### 2. Probe mit einer WAV-Datei
 
-Braucht kein Mikrofon, kein Gehirn und keinen laufenden Dienst. Die Probe nimmt WAV mit 16 Bit PCM, in jeder Abtastrate,
+Braucht kein Mikrofon, kein Gehirn und keinen laufenden Dienst. Die Probe nimmt WAV mit 16 Bit PCM, 4 bis 384 kHz,
 mono oder stereo. Windows kann eine solche Datei selbst sprechen (gut nur mit einer deutschen Stimme):
 
 ```powershell
@@ -165,7 +165,9 @@ $env:VIBEMIND_SPRACHE_MIKROFON = "1"
 Rechte Strg halten, „Öffne den Editor“ sagen, loslassen. Der erste Satz dauert länger, weil das Modell lädt. Danach
 die Liste unter [Von Hand prüfen](#von-hand-prüfen) durchgehen.
 
-Fällt das Fenster aus, sagt der Dienst es im PowerShell-Fenster und nimmt nichts mehr auf. Zweimal Esc wirkt weiter.
+Fällt das kleine Fenster aus, sagt der Dienst es im PowerShell-Fenster. Ab dann nimmt er nichts mehr auf, und ein Satz, der
+noch nicht übergeben war, startet nicht. `/healthz` meldet `mikrofon` als `False`. Schon übergebene Aufträge laufen weiter,
+zweimal Esc hält sie an. Danach den Dienst neu starten.
 
 ### 6. Echte Klicks
 
@@ -219,6 +221,8 @@ Remove-Item "$aufgaben\STOP"
 - **Ein Stopp sieht eine getippte Aufgabe nicht, die gerade erst startet.** Nach ein paar Sekunden noch einmal anhalten.
 - **Startet das Gehirn mitten in einer Aufgabe neu,** lehnt es neue Aufträge bis zu 10 Minuten lang ab. So lange gilt die
   alte Aufgabe im Aufgabenbuch noch als offen. Wartende Aufträge sind nach einem Neustart weg.
+- **Bedenkzeit nicht unter eine halbe Sekunde stellen.** Bis der Dienst merkt, dass sich das Fenster nicht zeichnen lässt,
+  vergehen bis zu etwa 0,3 Sekunden. Ist die Bedenkzeit kürzer, kann ein Satz ungesehen starten.
 - **Höchstens 5 Aufträge warten.** Den nächsten lehnt das Gehirn ab.
 - **„Untertitel der Folie …“ am Satzanfang** hält der Filter für Hintergrundgeräusch, weil Erkenner bei Stille solche Zeilen
   erfinden. Anders sagen, etwa „Ändere auf der Folie den Untertitel“.

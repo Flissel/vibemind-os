@@ -893,6 +893,94 @@ def test_nach_dem_schliessen_haelt_auch_ein_erkannter_stopp_nichts_mehr_an(b, mo
     assert b.klient.verlauf == []
 
 
+# --- Ohne Anzeige --------------------------------------------------------------------------
+
+
+def test_ohne_anzeige_wird_ein_gerade_oeffnendes_mikrofon_gleich_wieder_zugemacht(b):
+    b.mikrofon.tore["beginnen"].zu()
+    b.erkenner.saetze.append(SATZ)
+    taste = threading.Thread(target=b.ablauf.druck)
+    taste.start()
+    assert b.mikrofon.tore["beginnen"].da.wait(5)
+    b.ablauf.anzeige_ausgefallen()
+    b.mikrofon.tore["beginnen"].auf()
+    taste.join(5)
+    b.ablauf.los()
+    b.satz_vorbei()
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+    assert b.erkenner.gerufen == 0 and b.klient.verlauf == []
+
+
+def test_ohne_anzeige_wird_die_laufende_aufnahme_verworfen(b):
+    b.ablauf.druck()
+    b.ablauf.anzeige_ausgefallen()
+    b.ablauf.los()
+    b.satz_vorbei()
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"] and b.klient.verlauf == []
+    assert b.letzte == ("hinweis", ABGEBROCHEN)
+
+
+@pytest.mark.parametrize("satz, danach", [(SATZ, []), ("Stopp", ["stopp"])])
+def test_ohne_anzeige_wird_aus_einem_satz_beim_erkennen_nur_noch_ein_stopp(b, satz, danach):
+    b.erkenner.tor.zu()
+    b.sprich(satz)
+    assert b.erkenner.tor.da.wait(5)
+    b.ablauf.anzeige_ausgefallen()
+    b.erkenner.tor.auf()
+    b.satz_vorbei()
+    b.ruhig()
+    assert b.klient.verlauf == danach and b.texte("verstanden") == []
+
+
+def test_ohne_anzeige_endet_die_bedenkzeit_ohne_auftrag(buehne):
+    b = buehne(bedenkzeit_s=30)
+    b.sprich(SATZ)
+    b.bis_zeigt("verstanden", SATZ)
+    b.ablauf.anzeige_ausgefallen()
+    b.satz_vorbei()
+    assert b.klient.verlauf == [] and b.letzte == ("hinweis", ABGEBROCHEN)
+
+
+def test_ohne_anzeige_laeuft_uebergebenes_weiter_und_laesst_sich_anhalten(b):
+    b.gib_auftrag()
+    b.klient.tore["auftrag"].zu()
+    b.sprich(ZWEITER)
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.ablauf.anzeige_ausgefallen()
+    b.klient.tore["auftrag"].auf()
+    bis(lambda: "da-2" in b.klient.abgefragt, "Verfolgung des zweiten")
+    assert "stopp" not in b.klient.verlauf and b.klient.auftraege == [SATZ, ZWEITER]
+    b.ablauf.stopp()
+    bis(lambda: "stopp" in b.klient.verlauf, "Stopp")
+
+
+def test_ohne_anzeige_beginnt_keine_aufnahme_mehr(b):
+    assert not b.ablauf.blind
+    b.ablauf.anzeige_ausgefallen()
+    b.ablauf.anzeige_ausgefallen()
+    assert b.ablauf.blind and b.letzte == ("bereit", "")
+    b.ablauf.druck()
+    b.ablauf.los()
+    b.ablauf.verarbeite(np.zeros(16, dtype="float32"))
+    assert b.mikrofon.verlauf == [] and b.erkenner.gerufen == 0 and not b.ablauf.offen()
+
+
+def test_faellt_die_anzeige_aus_waehrend_ein_druck_noch_wartet_beginnt_er_nicht(b, monkeypatch):
+    """Nach einem Antippen wartet der nächste Druck, bis das Mikrofon zu ist."""
+    monkeypatch.setattr(modul, "VERWERFEN_S", 5.0)
+    b.mikrofon.tore["verwerfen"].zu()
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    assert b.mikrofon.tore["verwerfen"].da.wait(5)
+    taste = threading.Thread(target=b.ablauf.druck)
+    taste.start()
+    b.ablauf.anzeige_ausgefallen()
+    b.mikrofon.tore["verwerfen"].auf()
+    taste.join(5)
+    b.satz_vorbei()
+    assert b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+
+
 @pytest.fixture
 def b_zweiter(buehne) -> Buehne:
     """Der erste Auftrag geht sofort los, ab dem zweiten bleibt der Satz in der Bedenkzeit stehen."""

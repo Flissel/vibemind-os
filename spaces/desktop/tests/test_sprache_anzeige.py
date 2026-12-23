@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from spaces.desktop.sprache import anzeige
-from spaces.desktop.sprache.anzeige import FensterAnzeige, Meldung, StilleAnzeige, fenstertext
+from spaces.desktop.sprache.anzeige import AnzeigeFehler, FensterAnzeige, Meldung, StilleAnzeige, fenstertext
 
 SATZ = "Öffne den Editor"
 
@@ -185,8 +185,11 @@ class Wurzel:
     def quit(self): self.ende = True
 
     def mainloop(self):
-        while not self.ende:
+        for _ in range(1000):
+            if self.ende:
+                return
             self.warten.pop(0)()
+        pytest.fail("die Anzeige endet nicht")
 
 
 class Feld:
@@ -245,12 +248,14 @@ def test_zeigen_wechseln_und_verbergen():
     assert not wurzel.zu_sehen
 
 
-def test_ohne_bestaetigte_stile_bleibt_es_verborgen_und_warnt_einmal(caplog):
+def test_ohne_bestaetigte_stile_bleibt_es_verborgen_und_sagt_es_jedes_mal(caplog):
     wurzel, _, f = fenster(User32(haelt=False))
-    f.zeige("eins")
-    f.zeige(SATZ)
+    for text in ("eins", SATZ, SATZ):       # auch derselbe Text zweimal: Er steht ja nicht da
+        with pytest.raises(AnzeigeFehler):
+            f.zeige(text)
+    f.zeige("")                             # nichts zu zeigen geht immer
     assert (wurzel.gezeigt, wurzel.zu_sehen) == (0, False)
-    assert len(caplog.records) == 1 and SATZ not in caplog.text
+    assert SATZ not in caplog.text
 
 
 def test_gehen_die_stile_verloren_waehrend_es_zu_sehen_ist_verschwindet_es():
@@ -258,7 +263,8 @@ def test_gehen_die_stile_verloren_waehrend_es_zu_sehen_ist_verschwindet_es():
     wurzel, _, f = fenster(user32)
     f.zeige("eins")
     user32.stile[AUSSEN], user32.haelt = TOPMOST, False
-    f.zeige("zwei")
+    with pytest.raises(AnzeigeFehler):
+        f.zeige("zwei")
     assert not wurzel.zu_sehen
 
 
@@ -271,36 +277,65 @@ def test_gehen_die_stile_erst_beim_zeigen_verloren_verschwindet_es_auch(monkeypa
         user32.stile[AUSSEN], user32.haelt = TOPMOST, False
 
     monkeypatch.setattr(wurzel, "deiconify", deiconify)
-    f.zeige("eins")
+    with pytest.raises(AnzeigeFehler):
+        f.zeige("eins")
     assert not wurzel.zu_sehen
 
 
-@pytest.mark.parametrize("wo", ["schritt", "zeigen"])
-def test_ein_fehler_beendet_die_anzeige_nicht(monkeypatch, caplog, wo):
-    wurzel, feld, f = fenster(User32())
-    a = FensterAnzeige()
-    gesehen = []
-    schritte = iter([RuntimeError(SATZ), "eins", None])
+def scheitert(wurzel, mal):
+    """Lässt die nächsten ``mal`` Versuche zu zeichnen scheitern."""
+    rest = [None] * mal
+    echt = wurzel.deiconify
 
-    def schritt(jetzt):
-        gesehen.append(feld.text)
-        naechstes = next(schritte)
-        if wo == "schritt":
-            if isinstance(naechstes, Exception):
-                raise naechstes
-            return naechstes
-        return "kaputt" if isinstance(naechstes, Exception) else naechstes
-
-    def zeige(text):
-        if text == "kaputt":
+    def deiconify():
+        if rest:
+            rest.pop()
             raise RuntimeError(SATZ)
-        feld.text = text
+        echt()
 
-    monkeypatch.setattr(a, "_schritt", schritt)
-    monkeypatch.setattr(f, "zeige", zeige)
+    wurzel.deiconify = deiconify
+
+
+def test_ein_zeichenfehler_wird_mit_demselben_text_noch_einmal_versucht(caplog):
+    wurzel, feld, f = fenster(User32())
+    scheitert(wurzel, 1)
+    a = FensterAnzeige()
+    a.zeige(Meldung("hinweis", "eins"))
+    wurzel.warten.append(lambda: None)
+    takte = []
+    zeige = f.zeige
+
+    def zaehlen(text):
+        takte.append(text)
+        if len(takte) == 3:
+            a.schliessen()
+        zeige(text)
+
+    f.zeige = zaehlen
     a._schleife(wurzel, f)
-    assert gesehen == ["", "", "eins"]
+    assert takte == ["eins"] * 3 and (wurzel.zu_sehen, feld.text, wurzel.gezeigt) == (True, "eins", 1)
     assert "RuntimeError" in caplog.text and SATZ not in caplog.text
+
+
+@pytest.mark.parametrize("wie", ["zeichnen", "stile", "text", "takt"])
+def test_laesst_sich_nichts_mehr_zeigen_endet_die_anzeige_mit_einem_fehler(monkeypatch, caplog, wie):
+    """Still weiterlaufen darf sie nicht: Der Dienst nähme auf, und niemand sähe, was er versteht."""
+    user32 = User32()
+    wurzel, _, f = fenster(user32)
+    a = FensterAnzeige()
+    a.zeige(Meldung("verstanden", SATZ))
+    if wie == "zeichnen":
+        scheitert(wurzel, 2)
+    elif wie == "stile":
+        user32.stile[AUSSEN], user32.haelt = TOPMOST, False
+    elif wie == "text":
+        monkeypatch.setattr(anzeige, "fenstertext", lambda m: 1 / 0)
+    else:
+        nach = wurzel.after
+        monkeypatch.setattr(wurzel, "after", lambda ms, funktion: 1 / 0 if ms else nach(ms, funktion))
+    with pytest.raises((RuntimeError, ZeroDivisionError)):
+        a._schleife(wurzel, f)
+    assert SATZ not in caplog.text
 
 
 # laufen: wann das Fenster als bereit gilt, mit nachgebautem tkinter

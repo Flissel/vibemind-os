@@ -20,6 +20,10 @@ Ein neuer Druck, solange der vorige Satz noch unterwegs ist:
 Anhalten geht vor: Ein erkannter Zuruf „Stopp“ gilt auch undeutlich, wiederholt und nach Esc. Ist ungewiss, ob ein
 Auftrag läuft, wirkt Esc weiter, bis ein Stopp etwas angehalten oder verworfen hat oder der Not-Aus gesetzt ist.
 
+Fällt die Anzeige aus (``anzeige_ausgefallen``), startet nichts Gesprochenes mehr: Niemand sähe, was verstanden wurde.
+Der Satz, der gerade unterwegs ist, wird in jeder Phase vor der Übergabe abgebrochen, und keine Aufnahme beginnt mehr.
+Schon Übergebenes läuft weiter und lässt sich anhalten; auch ein „Stopp“, das gerade noch erkannt wird, gilt.
+
 Was ein gelungener Stopp sagt, gilt nur bis zur nächsten Übergabe. Danach stünde „Angehalten“ da, während der neue
 Auftrag schon Maus und Tastatur bedient.
 
@@ -159,6 +163,7 @@ class Ablauf:
 
         self._sperre = threading.RLock()
         self._zu = False
+        self.blind = False                          # nach anzeige_ausgefallen; bleibt so bis zum Neustart
         self._satz: _Satz | None = None
         self._offen: list[_Auftrag] = []
         self._nachrichten: list[Meldung] = []       # zeigt der Verfolger, sobald sie niemanden stören
@@ -184,7 +189,7 @@ class Ablauf:
             alter.vorbei.wait(VERWERFEN_S)
         with self._sperre:
             alter = self._satz
-            if self._zu or (alter is not None and alter.phase in (_OEFFNET, _NIMMT_AUF)):
+            if self._zu or self.blind or (alter is not None and alter.phase in (_OEFFNET, _NIMMT_AUF)):
                 return
             if alter is not None and alter.phase != _BEDENKZEIT:
                 self._melde(Meldung("hinweis", _BESETZT))
@@ -234,16 +239,28 @@ class Ablauf:
                 return
             satz = self._satz
             phase = satz.phase if satz is not None else None
-            if satz is not None and phase in (_OEFFNET, _NIMMT_AUF, _ERKENNT, _BEDENKZEIT):
-                satz.abbruch.set()
-                if phase == _NIMMT_AUF:
-                    self._verwirf(satz)
-                self._melde(Meldung("hinweis", _ABGEBROCHEN))
-                if phase == _BEDENKZEIT:
-                    return
+            if self._brich_ab() and phase == _BEDENKZEIT:
+                return
             uebergabe = satz if phase == _UEBERGABE else None
             if zuruf or uebergabe is not None or self._offen or self._ungewiss is not None:
                 self._halte_an(uebergabe)
+
+    def anzeige_ausgefallen(self) -> None:
+        """Ab jetzt startet nichts Gesprochenes mehr. Was schon übergeben ist, bleibt unberührt."""
+        with self._sperre:
+            self.blind = True
+            self._brich_ab()
+
+    def _brich_ab(self) -> bool:
+        """Nur unter der Sperre. Bricht den Satz ab, falls er noch nicht übergeben wird; ``True``, wenn es einen gab."""
+        satz = self._satz
+        if satz is None or satz.phase not in (_OEFFNET, _NIMMT_AUF, _ERKENNT, _BEDENKZEIT):
+            return False
+        satz.abbruch.set()
+        if satz.phase == _NIMMT_AUF:
+            self._verwirf(satz)
+        self._melde(Meldung("hinweis", _ABGEBROCHEN))
+        return True
 
     # --- Auskunft und Ende -----------------------------------------------------------------
 
@@ -279,7 +296,7 @@ class Ablauf:
     def verarbeite(self, ton: numpy.ndarray) -> None:
         """Wie nach dem Loslassen, aber im Faden des Aufrufers und mit seinem Ton."""
         with self._sperre:
-            if self._zu:
+            if self._zu or self.blind:
                 return
             if self._satz is not None:
                 self._melde(Meldung("hinweis", _BESETZT))

@@ -5,6 +5,9 @@ sich nur. Das Fenster nimmt nie den Fokus und lässt jeden Klick durch. Als Werk
 Desktop-Space beim Auflisten (``blick.py``), und unter einem Punkt findet Windows das Fenster dahinter. Halten
 diese Eigenschaften nicht, bleibt es unsichtbar: Lieber keine Anzeige als ein Klick des Ausführers daneben.
 
+Lässt sich ein Text auch beim zweiten Versuch nicht zeigen, endet ``laufen`` mit einem Fehler. Still weitermachen darf
+die Anzeige nicht: Der Dienst nähme auf, und niemand sähe, was er verstanden hat.
+
 Ungetestet: das echte Fenster, also ``laufen`` und ``_user32``. Die Tests öffnen kein Fenster; sie prüfen den
 Text, wie lange er steht, und die Reihenfolge am Fenster mit nachgebautem tkinter und ``user32``.
 """
@@ -39,6 +42,7 @@ _VERSCHWINDEN = ("bericht", "hinweis", "fehler")
 
 _GWL_EXSTYLE = -20
 _GA_ROOT = 2
+_NICHT_DURCHLAESSIG = "Das Fenster ließe sich nicht durchklicken"
 _STILE = 0x08000000 | 0x00000020 | 0x00000080 | 0x00080000     # NOACTIVATE, TRANSPARENT, TOOLWINDOW, LAYERED
 
 
@@ -108,7 +112,7 @@ class FensterAnzeige:
         return self._text if jetzt < self._bis else ""
 
     def laufen(self, bereit: Callable[[], Any]) -> None:
-        """Zeigt Meldungen, bis ``schliessen`` gerufen wird.
+        """Zeigt Meldungen, bis ``schliessen`` gerufen wird. Wirft, sobald sich nichts mehr zeigen lässt.
 
         ``bereit`` kommt einmal, sobald das Fenster steht: Stile bestätigt, Fokus zurückgegeben, noch unsichtbar.
         """
@@ -118,7 +122,7 @@ class FensterAnzeige:
         wurzel = _anlegen(tkinter.Tk, user32)
         try:
             if not _unberuehrbar(user32, wurzel.winfo_id()):
-                raise AnzeigeFehler("Das Fenster ließe sich nicht durchklicken.")
+                raise AnzeigeFehler(_NICHT_DURCHLAESSIG)
             feld = tkinter.Label(wurzel, font=("Segoe UI", 11), fg="white", bg="#202020", padx=14, pady=10,
                                  justify="left", wraplength=440)
             feld.pack()
@@ -128,19 +132,37 @@ class FensterAnzeige:
             wurzel.destroy()
 
     def _schleife(self, wurzel: Any, fenster: _Fenster) -> None:
+        gescheitert = False
+        ausfall: Exception | None = None
+
+        def zeige(text: str) -> None:
+            nonlocal gescheitert
+            try:
+                fenster.zeige(text)
+                gescheitert = False
+            except Exception as fehler:
+                if gescheitert:         # der nächste Takt versucht denselben Text noch einmal, aber nur einmal
+                    raise
+                gescheitert = True
+                LOG.warning("Anzeige gescheitert (%s)", type(fehler).__name__)
+
         def takt() -> None:
-            wurzel.after(_TAKT_MS, takt)        # zuerst: Ein Fehler darunter beendet die Anzeige nicht
+            nonlocal ausfall
             try:
                 text = self._schritt(time.monotonic())
                 if text is None:
                     wurzel.quit()
-                else:
-                    fenster.zeige(text)
-            except Exception as fehler:
-                LOG.warning("Anzeige gescheitert (%s)", type(fehler).__name__)
+                    return
+                zeige(text)
+                wurzel.after(_TAKT_MS, takt)
+            except Exception as fehler:     # hier gefangen: tkinter schriebe ihn nur nach stderr und liefe weiter
+                ausfall = fehler
+                wurzel.quit()
 
         wurzel.after(0, takt)
         wurzel.mainloop()
+        if ausfall is not None:
+            raise ausfall
 
 
 def _anlegen(bauen: Callable[[], Any], user32: Any) -> Any:
@@ -167,36 +189,33 @@ def _anlegen(bauen: Callable[[], Any], user32: Any) -> Any:
 
 
 class _Fenster:
-    """Zeigt und verbirgt das angelegte Fenster, und zeigt es nie ohne bestätigte Stile."""
+    """Zeigt und verbirgt das angelegte Fenster, und zeigt es nie ohne bestätigte Stile: dann ``AnzeigeFehler``."""
 
     def __init__(self, wurzel: Any, feld: Any, user32: Any) -> None:
         self._wurzel = wurzel
         self._feld = feld
         self._user32 = user32
-        self._gezeigt = ""
-        self._gewarnt = False
+        self._gezeigt: str | None = ""      # None: Der letzte Versuch scheiterte
 
     def zeige(self, text: str) -> None:
         if text == self._gezeigt:
             return
+        self._gezeigt = None
+        if text:
+            self._pruefe_stile()
+            self._feld.configure(text=text)
+            self._wurzel.update_idletasks()     # neue Größe, bevor es zu sehen ist
+            self._wurzel.deiconify()
+            self._wurzel.attributes("-alpha", 0.94)
+            self._pruefe_stile()                # falls tkinter beim Zeigen die Stile neu geschrieben hat
+        else:
+            self._wurzel.withdraw()
         self._gezeigt = text
-        if not text or not self._sicher():
-            self._wurzel.withdraw()
-            return
-        self._feld.configure(text=text)
-        self._wurzel.update_idletasks()     # neue Größe, bevor es zu sehen ist
-        self._wurzel.deiconify()
-        self._wurzel.attributes("-alpha", 0.94)
-        if not self._sicher():              # falls tkinter beim Zeigen die Stile neu geschrieben hat
-            self._wurzel.withdraw()
 
-    def _sicher(self) -> bool:
-        if _unberuehrbar(self._user32, self._wurzel.winfo_id()):
-            return True
-        if not self._gewarnt:
-            self._gewarnt = True
-            LOG.warning("Anzeige bleibt aus: Das Fenster ließe sich nicht durchklicken")
-        return False
+    def _pruefe_stile(self) -> None:
+        if not _unberuehrbar(self._user32, self._wurzel.winfo_id()):
+            self._wurzel.withdraw()
+            raise AnzeigeFehler(_NICHT_DURCHLAESSIG)
 
 
 def _user32() -> Any:
