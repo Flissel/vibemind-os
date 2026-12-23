@@ -16,6 +16,7 @@ import re
 import shutil
 import tempfile
 import threading
+from pathlib import Path
 from typing import Callable
 
 from fastapi import APIRouter, Body, Header, HTTPException, Query, Request
@@ -23,13 +24,16 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 
 from spaces.marketing.api import medien_mandant, medienablage
-from spaces.marketing.api.bilder import _bild_schluessel, _ordner
-from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _lesen, _lesen_einer, _schluessel, _schreiben,
-                                       _uuid_oder_404, lit)
-from spaces.marketing.api.video import _ist_mp4, _markenstimme_aufgeloest
+from spaces.marketing.api.bilder import _bild_schluessel, _jpeg_pruefen, _ordner
+from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _UNGUELTIGE_EINGABE, _lesen, _lesen_einer, _schluessel,
+                                       _schreiben, _uuid_oder_404, lit)
+from spaces.marketing.api.video import _ablegen, _ist_mp4, _markenstimme_aufgeloest
 from spaces.marketing.claw import ton_dienst                # Aussprache: Grenzen und Pruefung, eine Quelle (Brief 6)
-from spaces.marketing.claw.video_slides import VORLAGEN   # Slide-Vorlagen (Spec 5.4), eine Quelle
+from spaces.marketing.claw.video_slides import HOCH_VORLAGEN, VORLAGEN   # Slide-Vorlagen (Spec 5.4), eine Quelle
 from spaces.marketing.claw.werkbank_grenzen import BELEG_AUSSAGE_MAX, BELEG_QUELLE_MAX, BELEGE_MAX  # eine Quelle (N4)
+from spaces.marketing.claw.werkbank_grenzen import (KURZ_ABSCHNITTE_MAX, KURZ_ABSCHNITTE_MIN, KURZ_SCHRITTE_MAX,
+                                                    KURZ_SCHRITTE_MIN, KURZ_SZENEN_MAX, KURZ_SZENEN_MIN, REEL_SATZ,
+                                                    SATZ_BILD_KOMMT, bild_kommt)
 
 log = logging.getLogger(__name__)
 arbeiter_router = APIRouter(prefix="/api/werkbank/arbeiter")
@@ -104,11 +108,14 @@ def _ganz(wert, feld: str, minimum: int = 0, maximum: int = 10 ** 12) -> int:
 
 
 def _werk(aid: str) -> dict:
-    """Auftragszeile eines Marketing-Videoauftrags ({mandant, stand, werkbank, kein_kanal, kein_kanal_fassung});
-    sonst 404 (vor jedem Schreiben). kein_kanal: Vermerk aus Sales, wenn kein Kanal das Video genommen hat (112)."""
+    """Auftragszeile eines Marketing-Videoauftrags ({mandant, stand, werkbank, kein_kanal, kein_kanal_fassung, form});
+    sonst 404 (vor jedem Schreiben). kein_kanal: Vermerk aus Sales, wenn kein Kanal das Video genommen hat (112).
+    form: 'lang' oder 'kurz' (Reel, 119), per to_jsonb gelesen: ohne 119 NULL statt eines Fehlers, ohne Werk ebenso."""
     zeile = _lesen_einer(lambda:
         f"SELECT mandant, stand, ergebnis->'werkbank' AS werkbank, ergebnis->'kein_kanal' AS kein_kanal, "
-        f"ergebnis->'kein_kanal_fassung' AS kein_kanal_fassung FROM auftrag.auftraege "
+        f"ergebnis->'kein_kanal_fassung' AS kein_kanal_fassung, "
+        f"(SELECT to_jsonb(w)->>'form' FROM marketing.video_werke w WHERE w.auftrag = auftraege.id) AS form "
+        f"FROM auftrag.auftraege "
         f"WHERE id = {lit(aid)}::uuid AND an = {lit(AN)} AND art = {lit(ART)}")
     if not zeile:
         raise HTTPException(404, "Unbekannter Auftrag")
@@ -208,6 +215,43 @@ def _bild_pruefen(bild) -> dict:
         if not isinstance(x, dict) or x.get("vorlage") not in VORLAGEN:
             raise HTTPException(422, "Jeder Schritt braucht eine bekannte Vorlage")
     return bild
+
+
+def _kurzform_pruefen(payload: dict) -> tuple[dict, list[dict]]:
+    """Kurzform (Reel aus dem Konzept, Stufe B): {gliederung, szenen} vor dem Schreiben pruefen. Eigene Grenzen aus
+    werkbank_grenzen (2..6 Szenen, je 2..16 Schritte nur mit Vorlagen des Hochformats, Vorgabe mit 2..4 Abschnitten);
+    _gliederung_pruefen und _bild_pruefen der langen Form bleiben unberuehrt. Jeder Fehler ist 422 mit einem Satz,
+    Szenen und Schritte ab 1 gezaehlt. Rueckgabe (gliederung, szenen) unveraendert."""
+    if len(json.dumps(payload)) > JSON_MAX:
+        raise HTTPException(422, "Die Kurzform ist zu groß")
+    g = payload.get("gliederung")
+    if not isinstance(g, dict):
+        raise HTTPException(422, "Eine Kurzform braucht eine Gliederung")
+    szenen = payload.get("szenen")
+    if not isinstance(szenen, list) or not KURZ_SZENEN_MIN <= len(szenen) <= KURZ_SZENEN_MAX:
+        raise HTTPException(422, f"Eine Kurzform braucht {KURZ_SZENEN_MIN} bis {KURZ_SZENEN_MAX} Szenen")
+    for i, sz in enumerate(szenen, 1):
+        text = sz.get("sprechtext") if isinstance(sz, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(422, f"Szene {i}: Sprechtext fehlt")
+        _kurzform_bild_pruefen(sz.get("bild"), i)
+        vorgabe = sz.get("vorgabe")
+        if not isinstance(vorgabe, list) or not KURZ_ABSCHNITTE_MIN <= len(vorgabe) <= KURZ_ABSCHNITTE_MAX:
+            raise HTTPException(422, f"Szene {i}: Die Vorgabe nennt {KURZ_ABSCHNITTE_MIN} bis {KURZ_ABSCHNITTE_MAX} "
+                                     f"Abschnitte")
+    return g, szenen
+
+
+def _kurzform_bild_pruefen(bild: object, i: int) -> None:
+    """Bild einer Szene der Kurzform (i = Nummer der Szene, ab 1): {schritte} mit 2..16 Schritten, jeder mit einer
+    Vorlage des Hochformats; sonst 422 mit einem Satz. Gemeinsam fuer _kurzform_pruefen und den Weg motiv-bild."""
+    schritte = bild.get("schritte") if isinstance(bild, dict) else None
+    if not isinstance(schritte, list) or not KURZ_SCHRITTE_MIN <= len(schritte) <= KURZ_SCHRITTE_MAX:
+        raise HTTPException(422, f"Szene {i}: Ein Bild der Kurzform braucht {KURZ_SCHRITTE_MIN} bis "
+                                 f"{KURZ_SCHRITTE_MAX} Schritte")
+    for j, x in enumerate(schritte, 1):
+        if not isinstance(x, dict) or x.get("vorlage") not in HOCH_VORLAGEN:
+            raise HTTPException(422, f"Szene {i}: Schritt {j} hat keine Vorlage des Hochformats")
 
 
 def _auswahl(wert, erlaubt: tuple, feld: str) -> str:
@@ -485,6 +529,47 @@ def gliederung_setzen(aid: str, payload: dict = Body(...), x_bild_key: str | Non
     if not zeile.get("k"):
         raise HTTPException(409, "Die Gliederung ist gerade nicht dran")
     return {"kennung": zeile["k"]}
+
+
+KURZFORM_DB_FEHLER = "Die Datenbank hat das Reel gerade nicht angenommen."
+
+
+def _mit_nul(wert) -> bool:
+    """Steht irgendwo im (verschachtelten) Wert ein NUL-Zeichen, auch in einem Schluessel? Ohne Rekursion."""
+    stapel = [wert]
+    while stapel:
+        w = stapel.pop()
+        if isinstance(w, str):
+            if "\x00" in w:
+                return True
+        elif isinstance(w, dict):
+            stapel += [*w.keys(), *w.values()]
+        elif isinstance(w, (list, tuple)):
+            stapel += list(w)
+    return False
+
+
+@arbeiter_router.post("/{aid}/kurzform")
+def kurzform_setzen(aid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """Kurzform (Stufe B): Gliederung und alle Szenen eines Reels in einem Aufruf (119). Die Funktion gibt die Zahl
+    der Szenen zurueck, NULL = abgelehnt, nichts geaendert. Den Koerper hat der Weg vorher selbst geprueft: ein
+    Fehler der Datenbank beim Schreiben (Ablehnung mit ERROR:, keine Verbindung, keine Zeile) ist unerwartet und
+    503 mit dem festen Satz KURZFORM_DB_FEHLER, nie die rohe Zeile; der Arbeiter versucht es dann neu. Ein
+    NUL-Zeichen im Koerper ist eine Eingabe: 422 ohne SQL."""
+    _bild_schluessel(x_bild_key)
+    a = _uuid_oder_404(aid)
+    _werk(a)
+    g, szenen = _kurzform_pruefen(payload)
+    if _mit_nul((g, szenen)):                 # jsonb nimmt kein NUL: eine Eingabe, kein Fehler der Datenbank
+        raise HTTPException(422, _UNGUELTIGE_EINGABE)
+    try:
+        zeile = _schreiben(lambda:
+            f"SELECT marketing.video_kurzform_setzen({lit(a)}::uuid, {_json(g)}, {_json(szenen)}) AS n")
+    except HTTPException:
+        raise HTTPException(503, KURZFORM_DB_FEHLER) from None
+    if zeile.get("n") is None:
+        raise HTTPException(409, "Die Kurzform ist gerade nicht dran")
+    return {"szenen": zeile["n"]}
 
 
 @arbeiter_router.post("/szene/{sid}/text")
@@ -1085,6 +1170,318 @@ def hf_fehler(hid: str, payload: dict = Body(...), x_bild_key: str | None = Head
     return {"ok": _bool(zeile)}
 
 
+# ─── Arbeiter: Bilder aus Motiven (Migration 120) ────────────────────────
+# Ein Kurzvideo kann Bilder mit einem beschreibenden Satz (Motiv) nennen; der Bild-Arbeiter erzeugt sie und laedt sie
+# hier hoch. Sie liegen in einem eigenen Unterordner des Medienordners (_motive/<auftrag>/) und sind nie Markenbilder:
+# keine Zuordnung zu einer Firma (medien_mandant.zuordnen wird nie gerufen), nichts oben im Medienordner, darum in
+# keiner Bildauswahl einer Marke. Aus der Anfrage kommt nur die Motiv-ID, vor jedem SQL als UUID geprueft; Ordner und
+# Dateiname baut der Server aus der Zeile. Diese Wege stehen nach allen anderen des arbeiter_router, und
+# /motiv/naechster steht vor /motiv/{mid} (sonst faenge {mid} das Wort "naechster" ab).
+
+MOTIV_ORDNER = "_motive"
+MOTIV_NAME = re.compile(r"m[0-9]{2}-[0-9]-[0-9]{1,3}-[0-9]{1,2}\.jpg")     # wie der Check in video_motiv_fertig (120)
+MOTIV_FRIST = "10 minutes"
+MOTIV_NIMMT_NICHTS = "Der Bildauftrag nimmt kein Bild mehr an"
+MOTIV_UNBEKANNT = "Unbekanntes Bild"
+MOTIV_ABLAGE_FEHLER = "Das Bild konnte nicht abgelegt werden"
+
+
+def _motiv_ordner(aid: str) -> Path:
+    """Ordner der Motivbilder eines Auftrags. Nie medien_mandant.zuordnen: die Bilder gehoeren keiner Firma."""
+    return Path(_ordner()) / MOTIV_ORDNER / aid
+
+
+def _motiv_id(mid: str) -> str:
+    try:
+        return _uuid_oder_404(mid)
+    except HTTPException:
+        raise HTTPException(404, MOTIV_UNBEKANNT)
+
+
+def _motiv_befund(payload) -> str:
+    """Erster Befund als Text, hoechstens GRUND_MAX Zeichen. {"befund": [...]} wie vom Arbeiter; ein einzelner Text
+    geht auch (wie /reel-bild/{bid}/fehler). Leer ist erlaubt: dann setzt die SQL-Funktion ihren eigenen Satz."""
+    befund = payload.get("befund") if isinstance(payload, dict) else None
+    if isinstance(befund, list):
+        befund = befund[0] if befund else None
+    if befund is None:
+        return ""
+    if not isinstance(befund, str):
+        raise HTTPException(422, "befund muss eine Liste von Texten sein")
+    return befund.strip()[:GRUND_MAX]
+
+
+def _motiv_ziel(zeile: dict) -> tuple[str, str]:
+    """(Auftrag, Dateiname m<abschnitt:02>-<bild>-<fassung>-<versuche>.jpg) nur aus der Zeile; passt ein Wert nicht,
+    nimmt das Motiv nichts an (409)."""
+    try:
+        aid = _uuid_oder_404(str(zeile.get("auftrag")))
+    except HTTPException:
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    werte = [zeile.get(f) for f in ("abschnitt", "bild", "fassung", "versuche")]
+    if any(isinstance(w, bool) or not isinstance(w, int) or w < 0 for w in werte):
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    abschnitt, bild, fassung, versuche = werte
+    name = f"m{abschnitt:02d}-{bild}-{fassung}-{versuche}.jpg"
+    if not MOTIV_NAME.fullmatch(name):
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    return aid, name
+
+
+@arbeiter_router.post("/motiv/naechster")
+def motiv_naechster(x_bild_key: str | None = Header(None)):
+    """Naechstes Motiv {id, auftrag, abschnitt, bild, motiv, fassung, versuch} oder null."""
+    _bild_schluessel(x_bild_key)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_motiv_naechster({lit(MOTIV_FRIST)}::interval) AS m")
+    m = zeile.get("m")
+    return {"motiv": m if isinstance(m, dict) and m.get("id") else None}
+
+
+@arbeiter_router.post("/motiv/{mid}/weiter")
+def motiv_weiter(mid: str, x_bild_key: str | None = Header(None)):
+    """Leihe verlaengern: {"ok": true}; nimmt das Motiv nichts mehr an, 409 (der Arbeiter hoert auf)."""
+    _bild_schluessel(x_bild_key)
+    m = _motiv_id(mid)
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.video_motiv_verlaengern({lit(m)}::uuid, {lit(MOTIV_FRIST)}::interval) AS ok")
+    if not _bool(zeile):
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    return {"ok": True}
+
+
+@arbeiter_router.post("/motiv/{mid}/fehler")
+def motiv_fehler(mid: str, payload: dict | None = Body(None), x_bild_key: str | None = Header(None)):
+    """{"befund": [...]}: das Bild ist nicht gelungen. {"ok": false}, wenn das Motiv nicht mehr in Arbeit ist."""
+    _bild_schluessel(x_bild_key)
+    m = _motiv_id(mid)
+    befund = _motiv_befund(payload)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_motiv_fehler({lit(m)}::uuid, {lit(befund)}) AS ok")
+    return {"ok": _bool(zeile)}
+
+
+@arbeiter_router.post("/motiv/{mid}")
+async def motiv_bild_hochladen(mid: str, request: Request, x_bild_key: str | None = Header(None)):
+    """Rohes JPEG (hoechstens HF_BILD_MAX) fuer ein Motiv in Arbeit; Antwort {"name": <dateiname>}."""
+    _bild_schluessel(x_bild_key)
+    m = _motiv_id(mid)
+    kopf = request.headers.get("content-length", "")
+    if kopf.isdigit() and int(kopf) > HF_BILD_MAX:
+        raise HTTPException(413, "Das Bild ist zu gross")
+    daten = bytearray()
+    async for stueck in request.stream():
+        daten += stueck
+        if len(daten) > HF_BILD_MAX:
+            raise HTTPException(413, "Das Bild ist zu gross")
+    return await run_in_threadpool(_motiv_bild_speichern, m, bytes(daten))
+
+
+def _motiv_bild_speichern(m: str, roh: bytes) -> dict:
+    _jpeg_pruefen(roh)
+    zeile = _lesen_einer(lambda:
+        f"SELECT auftrag, abschnitt, bild, fassung, versuche, stand FROM marketing.video_motive WHERE id = {lit(m)}::uuid")
+    if not zeile:
+        raise HTTPException(404, MOTIV_UNBEKANNT)
+    if zeile.get("stand") != "in_arbeit":
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    aid, name = _motiv_ziel(zeile)
+    ordner = _motiv_ordner(aid)
+    try:
+        ordner.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise HTTPException(503, MOTIV_ABLAGE_FEHLER)
+    _ablegen(str(ordner), name, roh, MOTIV_ABLAGE_FEHLER)              # ueber .teil, dann os.replace
+    datei = str(ordner / name)
+    try:
+        fertig = _schreiben(lambda: f"SELECT marketing.video_motiv_fertig({lit(m)}::uuid, {lit(name)}) AS ok")
+    except HTTPException as e:
+        if e.status_code == 422:            # klare Ablehnung der DB. 503 = Ausgang unbekannt -> Datei bleibt
+            _motiv_abgelehnt(m, name, datei)
+        raise
+    if not _bool(fertig):
+        _motiv_abgelehnt(m, name, datei)
+    return {"name": name}
+
+
+def _motiv_abgelehnt(m: str, name: str, datei: str) -> None:
+    """Die DB nimmt das Bild nicht (false oder Ablehnung): Datei weg, ausser die Zeile gilt schon mit genau diesem
+    Namen als fertig (ein paralleler Upload desselben Versuchs hat dieselbe Datei per os.replace ueberschrieben).
+    Immer 409."""
+    if not _motiv_schon_fertig(m, name):
+        _teil_loeschen(datei)
+    raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+
+
+def _motiv_schon_fertig(m: str, name: str) -> bool:
+    """Wie beim Reel-Bild: hat ein paralleler Upload desselben Versuchs die Zeile mit genau diesem Namen fertig
+    gemeldet, gehoert die Datei zur Zeile und bleibt. Ist das nicht zu lesen, bleibt sie auch (eine verwaiste Datei
+    in _motive schadet nicht, eine fertige Zeile ohne Datei schon)."""
+    try:
+        jetzt = _lesen_einer(lambda: f"SELECT stand, datei FROM marketing.video_motive WHERE id = {lit(m)}::uuid")
+    except HTTPException:
+        return True
+    return bool(jetzt and jetzt.get("stand") == "fertig" and jetzt.get("datei") == name)
+
+
+# ─── Arbeiter: Bildauftraege eines Reels fuer den Werkbank-Arbeiter (Migration 120) ─────────────────
+# Der Werkbank-Arbeiter legt die Bildauftraege eines Reels an, liest ihren Stand, holt fertige Bilder ab, meldet sie
+# als gesehen, beendet nach der Frist die offenen und setzt ein neues Bild in eine Szene. Werte aus der Anfrage gehen
+# nur geprueft ins SQL: Kennungen als UUID (kanonisch), Zahlen als ganze Zahlen, Texte und JSON ueber lit/_json. Ein
+# Bild kommt nur aus _motiv_ordner(<gepruefte Kennung>) und nur mit einem Namen nach MOTIV_NAME.
+
+MOTIVE_MAX = 20
+MOTIV_TEXT_MAX = 600                        # wie der Check in video_motive_anlegen (120), nach dem Trimmen
+MOTIVE_ZAHL = "Bildaufträge brauchen 1 bis 20 Motive"
+MOTIV_FALSCH = "Motiv {i}: Abschnitt, Bild oder Text passt nicht"
+MOTIVE_ABGELEHNT = "Die Bildaufträge passen nicht zu diesem Auftrag"
+BILD_NEU_ABGELEHNT = "Das Bild kann gerade nicht neu erzeugt werden"
+MOTIV_IDS_FALSCH = "ids: höchstens 20 Kennungen von Bildaufträgen"
+_LEERZEICHEN = " \t\r\n"                     # was video_motive_anlegen (120) beim Trimmen entfernt
+_MOTIVE_LEER = {"motive": [], "frist_abgelaufen": False, "vergeben": False}
+
+
+def _ganz_in(wert: object, minimum: int, maximum: int) -> bool:
+    return type(wert) is int and minimum <= wert <= maximum
+
+
+def _motive_pruefen(wert: object) -> list[dict]:
+    """Liste von 1..MOTIVE_MAX Motiven {abschnitt: 1-99, bild: 0-9, motiv: 1-600 Zeichen nach dem Trimmen}, kein
+    Paar (abschnitt, bild) doppelt; sonst 422 mit einem Satz (Motive ab 1 gezaehlt). Zurueck nur die drei Felder,
+    der Text getrimmt."""
+    if not isinstance(wert, list) or not 1 <= len(wert) <= MOTIVE_MAX:
+        raise HTTPException(422, MOTIVE_ZAHL)
+    gesehen: set[tuple[int, int]] = set()
+    motive = []
+    for i, x in enumerate(wert, 1):
+        text = x.get("motiv") if isinstance(x, dict) else None
+        text = text.strip(_LEERZEICHEN) if isinstance(text, str) else ""
+        if (not isinstance(x, dict) or not _ganz_in(x.get("abschnitt"), 1, 99) or not _ganz_in(x.get("bild"), 0, 9)
+                or not 1 <= len(text) <= MOTIV_TEXT_MAX or (x["abschnitt"], x["bild"]) in gesehen):
+            raise HTTPException(422, MOTIV_FALSCH.format(i=i))
+        gesehen.add((x["abschnitt"], x["bild"]))
+        motive.append({"abschnitt": x["abschnitt"], "bild": x["bild"], "motiv": text})
+    return motive
+
+
+def _motiv_ids_sql(wert: object) -> str:
+    """Kennungen von Bildauftraegen als uuid[] fuer SQL: Liste mit hoechstens MOTIVE_MAX UUIDs (kanonisch, jede
+    einmal, in der Reihenfolge des ersten Auftretens); sonst 422."""
+    if not isinstance(wert, list) or len(wert) > MOTIVE_MAX or not all(isinstance(x, str) for x in wert):
+        raise HTTPException(422, MOTIV_IDS_FALSCH)
+    ids: list[str] = []
+    for x in wert:
+        try:
+            kennung = _uuid_oder_404(x)
+        except HTTPException:
+            raise HTTPException(422, MOTIV_IDS_FALSCH) from None
+        if kennung not in ids:
+            ids.append(kennung)
+    return f"ARRAY[{', '.join(f'{lit(k)}::uuid' for k in ids)}]::uuid[]"
+
+
+def _motive_stand(wert: object) -> dict:
+    """Das jsonb aus video_motive; ist es kein Objekt, der leere Stand."""
+    return wert if isinstance(wert, dict) else dict(_MOTIVE_LEER)
+
+
+MOTIV_DB_FEHLER = "Die Datenbank hat die Bilder gerade nicht angenommen."
+
+
+def _motiv_schreiben(bauen: Callable[[], str]) -> dict:
+    """Schreibwege der Bildauftraege (anlegen, erledigt, abschliessen, einsetzen) wie kurzform_setzen: den Koerper hat
+    der Weg vorher selbst geprueft (ein NUL-Zeichen ist dort schon 422). Ein Fehler der Datenbank beim Schreiben
+    (Ablehnung mit ERROR: wie Deadlock, Sperrfrist oder fehlende Funktion, keine Verbindung, keine Zeile) ist 503 mit
+    dem festen Satz MOTIV_DB_FEHLER, nie die rohe Zeile; der Arbeiter versucht es dann neu. Die eigenen Antworten
+    der Funktion (NULL, false, eine Zahl) kommen unveraendert zurueck."""
+    try:
+        return _schreiben(bauen)
+    except HTTPException:
+        raise HTTPException(503, MOTIV_DB_FEHLER) from None
+
+
+@arbeiter_router.post("/{aid}/motive")
+def motive_anlegen(aid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """{motive: [{abschnitt, bild, motiv}]}: Bildauftraege eines Reels anlegen (wiederholbar). Antwort {anzahl}: alle
+    Bildauftraege des Auftrags. NULL aus der Datenbank = abgelehnt, nichts geschrieben: 409. Ein Fehler der Datenbank:
+    503 (_motiv_schreiben)."""
+    _bild_schluessel(x_bild_key)
+    a = _uuid_oder_404(aid)
+    _werk(a)
+    motive = _motive_pruefen(payload.get("motive"))
+    if _mit_nul(motive):                      # jsonb nimmt kein NUL: eine Eingabe, kein Fehler der Datenbank
+        raise HTTPException(422, _UNGUELTIGE_EINGABE)
+    zeile = _motiv_schreiben(lambda: f"SELECT marketing.video_motive_anlegen({lit(a)}::uuid, {_json(motive)}) AS n")
+    if zeile.get("n") is None:
+        raise HTTPException(409, MOTIVE_ABGELEHNT)
+    return {"anzahl": int(zeile["n"])}
+
+
+@arbeiter_router.get("/{aid}/motive")
+def motive_lesen(aid: str, x_bild_key: str | None = Header(None)):
+    """Stand der Bildauftraege: {motive: [...], frist_abgelaufen, vergeben} (video_motive)."""
+    _bild_schluessel(x_bild_key)
+    a = _uuid_oder_404(aid)
+    _werk(a)
+    zeile = _lesen_einer(lambda: f"SELECT marketing.video_motive({lit(a)}::uuid) AS m")
+    return _motive_stand(zeile.get("m") if zeile else None)
+
+
+@arbeiter_router.get("/{aid}/motiv/{name}")
+def motiv_holen(aid: str, name: str, x_bild_key: str | None = Header(None)):
+    """Ein fertiges Motivbild des Auftrags. Der Name muss ganz MOTIV_NAME folgen (vor jedem SQL); die Datei kommt nur
+    aus _motiv_ordner(<gepruefte Kennung>)."""
+    _bild_schluessel(x_bild_key)
+    a = _uuid_oder_404(aid)
+    if not MOTIV_NAME.fullmatch(name):
+        raise HTTPException(404, MOTIV_UNBEKANNT)
+    _werk(a)
+    pfad = _motiv_ordner(a) / name
+    if not pfad.is_file():
+        raise HTTPException(404, MOTIV_UNBEKANNT)
+    return FileResponse(str(pfad), media_type="image/jpeg")
+
+
+@arbeiter_router.post("/{aid}/motive/erledigt")
+def motive_erledigt(aid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """{ids: [...]}: die Werkbank hat diese Bildauftraege gesehen. Antwort {anzahl}: wie viele sich geaendert haben."""
+    _bild_schluessel(x_bild_key)
+    a = _uuid_oder_404(aid)
+    _werk(a)
+    ids = _motiv_ids_sql(payload.get("ids"))
+    zeile = _motiv_schreiben(lambda: f"SELECT marketing.video_motive_erledigt({lit(a)}::uuid, {ids}) AS n")
+    return {"anzahl": int(zeile.get("n") or 0)}
+
+
+@arbeiter_router.post("/{aid}/motive/abschliessen")
+def motive_abschliessen(aid: str, x_bild_key: str | None = Header(None)):
+    """Die Zeit fuer die Bilder ist um: vor der Gliederung enden offene und vergebene Bildauftraege als gescheitert,
+    danach ein neu bestelltes Bild, das seit mehr als 14 Minuten offen ist (die Datenbank entscheidet). Antwort
+    {anzahl}; NULL aus der Datenbank (kein Werk) zaehlt als 0."""
+    _bild_schluessel(x_bild_key)
+    a = _uuid_oder_404(aid)
+    _werk(a)
+    zeile = _motiv_schreiben(lambda: f"SELECT marketing.video_motive_abschliessen({lit(a)}::uuid) AS n")
+    return {"anzahl": int(zeile.get("n") or 0)}
+
+
+@arbeiter_router.post("/szene/{sid}/motiv-bild")
+def motiv_bild_einsetzen(sid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """{bild, ids}: ein neues Bild (das ganze Bild der Szene, Regeln der Kurzform) in eine Szene eines Reels setzen;
+    ids: die Bildauftraege, die damit erledigt sind. {"ok": false} mit 200 heisst: gerade nicht, spaeter wieder. Ein
+    Fehler der Datenbank: 503 (_motiv_schreiben)."""
+    _bild_schluessel(x_bild_key)
+    s = _uuid_oder_404(sid)
+    z = _szene_werk(s)
+    _zu_gross(payload)
+    bild = payload.get("bild")
+    _kurzform_bild_pruefen(bild, z["nr"])
+    ids = _motiv_ids_sql(payload.get("ids"))
+    if _mit_nul(bild):                        # jsonb nimmt kein NUL: eine Eingabe, kein Fehler der Datenbank
+        raise HTTPException(422, _UNGUELTIGE_EINGABE)
+    zeile = _motiv_schreiben(lambda:
+        f"SELECT marketing.video_reel_bild_einsetzen({lit(s)}::uuid, {_json(bild)}, {ids}) AS ok")
+    return {"ok": _bool(zeile)}
+
+
 # ─── Pult: Szenenseite der Sales-UI ──────────────────────────────────────
 
 
@@ -1096,17 +1493,28 @@ def _pult_werk(aid: str, mandant: str) -> dict:
 
 
 def _vorschlag(kennung: str, mandant: str | None) -> dict:
-    """Vorschlagszeile mit Auftrag, Mandant und Szenennummer; 404 bei unbekannter Kennung oder fremdem Mandanten."""
+    """Vorschlagszeile mit Auftrag, Mandant, Szenennummer und Form des Werks ('lang'/'kurz', ohne 119 NULL); 404 bei
+    unbekannter Kennung oder fremdem Mandanten."""
     if not KENNUNG_MUSTER.fullmatch(kennung):
         raise HTTPException(404, "Unbekannter Vorschlag")
     z = _lesen_einer(lambda:
-        f"SELECT v.auftrag, v.szene, v.tor, v.stand, a.mandant, s.nr FROM marketing.video_vorschlaege v "
+        f"SELECT v.auftrag, v.szene, v.tor, v.stand, a.mandant, s.nr, "
+        f"(SELECT to_jsonb(w)->>'form' FROM marketing.video_werke w WHERE w.auftrag = v.auftrag) AS form "
+        f"FROM marketing.video_vorschlaege v "
         f"JOIN auftrag.auftraege a ON a.id = v.auftrag "
         f"LEFT JOIN marketing.video_szenen s ON s.id = v.szene "
         f"WHERE v.kennung = {lit(kennung)} AND a.an = {lit(AN)} AND a.art = {lit(ART)}")
     if not z or (mandant is not None and z.get("mandant") != mandant):
         raise HTTPException(404, "Unbekannter Vorschlag")
     return z
+
+
+def _reel_gesperrt(zeile: dict) -> None:
+    """Ein Reel (form 'kurz', 119) entsteht in einem Stück aus dem Konzept: Szenen, Text und Gliederung ändert der
+    Betreiber dort und gibt es neu an die Werkbank. Liest nur den schon gelesenen Kopf (keine Abfrage); ohne 119 ist
+    form NULL und nichts gesperrt. Steht direkt nach der Mandantenprüfung, vor jedem weiteren Lesen oder Schreiben."""
+    if zeile.get("form") == "kurz":
+        raise HTTPException(409, REEL_SATZ)
 
 
 def _kopf(payload: dict) -> str:
@@ -1127,6 +1535,23 @@ def _gesendet(aid: str) -> bool:
     """Ist das Video schon an einen Kanal gegangen (112)? Gelesen in derselben Anfrage direkt vor dem Schreiben;
     die Funktionen aus 099/106 pruefen das selbst nicht (ein Wettlauf im Sekundenfenster bleibt moeglich)."""
     return _bool(_lesen_einer(lambda: f"SELECT marketing._video_gesendet({lit(aid)}::uuid) AS gesendet"), "gesendet")
+
+
+def _an_sales_reel_pruefen(aid: str) -> None:
+    """Vor dem Weitergeben eines Reels: gesendet (wie _gesendet) und der Stand der Bildauftraege (120) in einer
+    Abfrage, also keine zusaetzliche. Gesendet: 409 GESENDET_SATZ. Steht ein Bild aus (bild_kommt: offen, in Arbeit,
+    oder fertig und noch nicht eingesetzt): 409 SATZ_BILD_KOMMT, derselbe Satz wie auf der Seite. Laesst sich der
+    Stand nicht lesen oder ist er kein Objekt mit einer Liste: 503, nie eine Weitergabe auf Verdacht."""
+    zeile = _lesen_einer(lambda: f"SELECT marketing._video_gesendet({lit(aid)}::uuid) AS gesendet, "
+                                 f"marketing.video_motive({lit(aid)}::uuid) AS motive")
+    if _bool(zeile, "gesendet"):
+        raise HTTPException(409, GESENDET_SATZ)
+    stand = (zeile or {}).get("motive")
+    motive = stand.get("motive") if isinstance(stand, dict) else None
+    if not isinstance(motive, list):
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    if bild_kommt(motive):
+        raise HTTPException(409, SATZ_BILD_KOMMT)
 
 
 def _kein_kanal(kopf: dict, werk: dict) -> str | None:
@@ -1214,6 +1639,9 @@ def pult_werk(aid: str, mandant: str = Query(...), x_pult_key: str | None = Head
     _schluessel(x_pult_key)
     a = _uuid_oder_404(aid)
     kopf = _pult_werk(a, mandant)
+    reel = kopf.get("form") == "kurz"                            # Kurzform (119); ohne 119 immer False
+    # Bildauftraege (120) nur beim Reel, als Spalte derselben Abfrage; die lange Form liest genau wie vorher
+    motive = f", marketing.video_motive({lit(a)}::uuid) AS motive" if reel else ""
     zeile = _lesen_einer(lambda:                  # gliederung_kennung: lebender Vorschlag der Gliederung (R13)
         f"SELECT marketing._video_werk_json({lit(a)}::uuid) AS w, "
         f"(SELECT v.kennung FROM marketing.video_vorschlaege v WHERE v.auftrag = {lit(a)}::uuid "
@@ -1228,17 +1656,21 @@ def pult_werk(aid: str, mandant: str = Query(...), x_pult_key: str | None = Head
         # Stimmwahl (116) per to_jsonb: ohne die Spalte NULL bzw. false statt eines Fehlers
         f"(SELECT to_jsonb(x)->>'stimme_wahl' FROM marketing.video_werke x WHERE x.auftrag = {lit(a)}::uuid) "
         f"AS stimme_wahl, (SELECT (to_jsonb(x)->'stimme_wahl') IS NOT NULL FROM marketing.video_werke x "
-        f"WHERE x.auftrag = {lit(a)}::uuid) AS stimmwahl_da")
+        f"WHERE x.auftrag = {lit(a)}::uuid) AS stimmwahl_da{motive}")
     if not zeile or not zeile.get("w"):
         raise HTTPException(404, "Der Auftrag hat noch kein Werk")
     werk = zeile["w"] if isinstance(zeile["w"], dict) else {}
     wahl = zeile.get("stimme_wahl")
-    return {"werk": zeile["w"], "stand": kopf.get("stand"), "werkbank": kopf.get("werkbank"),
-            "gliederung_kennung": zeile.get("gliederung_kennung"), "kennungen": zeile.get("kennungen") or {},
-            "gesendet": werk.get("gesendet") is True, "kein_kanal": _kein_kanal(kopf, werk),
-            "aussprache": _aussprache_auskunft(kopf.get("mandant")),
-            "stimmwahl": {"namen": list(stimmen_namen()), "werk": wahl if isinstance(wahl, str) else None,
-                          "da": zeile.get("stimmwahl_da") is True}}
+    antwort = {"werk": zeile["w"], "stand": kopf.get("stand"), "werkbank": kopf.get("werkbank"),
+               "gliederung_kennung": zeile.get("gliederung_kennung"), "kennungen": zeile.get("kennungen") or {},
+               "gesendet": werk.get("gesendet") is True, "kein_kanal": _kein_kanal(kopf, werk),
+               "aussprache": _aussprache_auskunft(kopf.get("mandant")),
+               "stimmwahl": {"namen": list(stimmen_namen()), "werk": wahl if isinstance(wahl, str) else None,
+                             "da": zeile.get("stimmwahl_da") is True},
+               "reel": reel}
+    if reel:
+        antwort["motive"] = _motive_stand(zeile.get("motive"))
+    return antwort
 
 
 @pult_router.get("/{aid}/szene/{nr}")
@@ -1263,7 +1695,7 @@ def pult_wunsch(kennung: str, payload: dict = Body(...), x_pult_key: str | None 
     # Schluessel oder ist er kein Text, bleibt es bei 422 wie zuvor
     roh = payload.get("wunsch")
     wunsch = _text(roh, "wunsch", WUNSCH_MAX, pflicht=not isinstance(roh, str)) or ""
-    _vorschlag(kennung, mandant)
+    _reel_gesperrt(_vorschlag(kennung, mandant))
     zeile = _schreiben(lambda: f"SELECT marketing.video_wunsch_setzen({lit(kennung)}, {lit(wunsch)}) AS ok")
     return {"ok": _bool(zeile)}
 
@@ -1274,7 +1706,9 @@ def pult_urteil(kennung: str, payload: dict = Body(...), x_pult_key: str | None 
     mandant = _kopf(payload)
     urteil = _auswahl(payload.get("urteil"), ("passt", "nochmal"), "urteil")
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX, pflicht=False)
-    _vorschlag(kennung, mandant)
+    vorschlag = _vorschlag(kennung, mandant)
+    if urteil == "nochmal" or wunsch:           # Reel: neu schreiben oder Wunsch nur ueber das Konzept; passt geht durch
+        _reel_gesperrt(vorschlag)
     if wunsch:                                  # ein mitgegebener Wunsch gilt schon fuer dieses Urteil
         _schreiben(lambda: f"SELECT marketing.video_wunsch_setzen({lit(kennung)}, {lit(wunsch)}) AS ok")
     zeile = _schreiben(lambda:
@@ -1306,7 +1740,7 @@ def pult_szene_wunsch(aid: str, nr: int, payload: dict = Body(...), x_pult_key: 
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX)
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     sid = _szene_id(a, nr)
     zeile = _schreiben(lambda: f"SELECT marketing.video_szene_wunsch({lit(sid)}::uuid, {lit(wunsch)}) AS ok")
     if not _bool(zeile):
@@ -1321,7 +1755,7 @@ def pult_gliederung_wunsch(aid: str, payload: dict = Body(...), x_pult_key: str 
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX)
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     zeile = _schreiben(lambda: f"SELECT marketing.video_gliederung_wunsch({lit(a)}::uuid, {lit(wunsch)}) AS ok")
     if not _bool(zeile):
         raise HTTPException(409, "Die Gliederung nimmt gerade keinen Wunsch an")
@@ -1348,7 +1782,9 @@ def pult_oeffnen(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str |
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX, pflicht=False)
-    _pult_werk(a, mandant)
+    kopf = _pult_werk(a, mandant)
+    if wunsch:                              # mit Wunsch neu schreiben ist beim Reel gesperrt, ohne nur ein neuer Clip
+        _reel_gesperrt(kopf)
     sid = _szene_id(a, nr)
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
@@ -1371,6 +1807,32 @@ def pult_ton_neu(aid: str, nr: int, payload: dict = Body(...), x_pult_key: str |
     zeile = _schreiben(lambda: f"SELECT marketing.video_szene_ton_neu({lit(sid)}::uuid) AS ok")
     if not _bool(zeile):
         raise HTTPException(409, "Die Szene kann gerade nicht neu gesprochen werden")
+    return {"ok": True}
+
+
+_ABSCHNITT_MUSTER = re.compile(r"[1-9][0-9]?")          # 1..99, wie video_motive (120)
+_BILD_MUSTER = re.compile(r"[0-9]")                     # 0..9
+
+
+@pult_router.post("/{aid}/motiv/{abschnitt}/{bild}/neu")
+def pult_motiv_neu(aid: str, abschnitt: str, bild: str, payload: dict = Body(...),
+                   x_pult_key: str | None = Header(None)):
+    """"Bild neu" (120): dieses eine Bild eines Reels neu erzeugen lassen; danach setzt die Werkbank es ein und baut
+    die Szene ohne neues Sprechen neu. Die eine Aenderung, die ein Reel erlaubt, darum ohne _reel_gesperrt. Reihenfolge
+    wie pult_ton_neu: Schluessel, Kennung, Zahlen (vor jedem SQL), Firma (fremd = 404 wie unbekannt), Reel, gesendet."""
+    _schluessel(x_pult_key)
+    a = _uuid_oder_404(aid)
+    if not _ABSCHNITT_MUSTER.fullmatch(abschnitt) or not _BILD_MUSTER.fullmatch(bild):
+        raise HTTPException(404, MOTIV_UNBEKANNT)
+    nr_abschnitt, nr_bild = int(abschnitt), int(bild)
+    kopf = _pult_werk(a, _kopf(payload))
+    if kopf.get("form") != "kurz":
+        raise HTTPException(404, MOTIV_UNBEKANNT)
+    if _gesendet(a):
+        raise HTTPException(409, GESENDET_SATZ)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_motiv_neu({lit(a)}::uuid, {nr_abschnitt}, {nr_bild}) AS ok")
+    if not _bool(zeile):
+        raise HTTPException(409, BILD_NEU_ABGELEHNT)
     return {"ok": True}
 
 
@@ -1420,7 +1882,7 @@ def pult_text_selbst(aid: str, nr: int, payload: dict = Body(...), x_pult_key: s
     mandant = _kopf(payload)
     text = _text(payload.get("text"), "text", SPRECHTEXT_MAX)
     fassung = _ganz(payload.get("fassung"), "fassung", 0, 100000)
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     sid = _szene_id(a, nr)
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
@@ -1475,7 +1937,7 @@ def pult_wunsch_entwurf(aid: str, nr: int, payload: dict = Body(...), x_pult_key
     mandant = _kopf(payload)
     roh = payload.get("text")
     text = _text(roh, "text", WUNSCH_MAX, pflicht=not isinstance(roh, str)) or ""
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     sid = _szene_id(a, nr)
     zeile = _schreiben(lambda: f"SELECT marketing.video_szene_wunsch_entwurf({lit(sid)}::uuid, {lit(text)}) AS ok")
     if not _bool(zeile):
@@ -1520,7 +1982,7 @@ def pult_verbessern(aid: str, payload: dict = Body(...), x_pult_key: str | None 
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     erwartet = _erwartet(payload.get("erwartet"))
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
     # als JSON behaelt erwartet auf dem Weg zu psql seine Zeilenenden
@@ -1546,7 +2008,7 @@ def pult_ganz_neu(aid: str, payload: dict = Body(...), x_pult_key: str | None = 
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     wunsch = _text(payload.get("wunsch"), "wunsch", WUNSCH_MAX)
-    _pult_werk(a, mandant)
+    _reel_gesperrt(_pult_werk(a, mandant))
     if _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
     zeile = _schreiben(lambda: f"SELECT marketing.video_ganz_neu({lit(a)}::uuid, {lit(wunsch)}) AS ok")
@@ -1557,13 +2019,16 @@ def pult_ganz_neu(aid: str, payload: dict = Body(...), x_pult_key: str | None = 
 
 @pult_router.post("/{aid}/an-sales")
 def pult_an_sales(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
-    """{mandant, von, fassung}: das Rohvideo der gesehenen Fassung an Sales geben (werkbank -> erzeugt)."""
+    """{mandant, von, fassung}: das Rohvideo der gesehenen Fassung an Sales geben (werkbank -> erzeugt). Beim Reel
+    nicht, solange ein Bild aussteht (_bild_kommt_reel); die lange Form wie bisher."""
     _schluessel(x_pult_key)
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     fassung = _ganz(payload.get("fassung"), "fassung", 1, 100000)
-    _pult_werk(a, mandant)
-    if _gesendet(a):
+    kopf = _pult_werk(a, mandant)
+    if kopf.get("form") == "kurz":
+        _an_sales_reel_pruefen(a)
+    elif _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
     zeile = _schreiben(lambda: f"SELECT marketing.video_an_sales({lit(a)}::uuid, {int(fassung)}) AS ok")
     if not _bool(zeile):
@@ -1611,9 +2076,11 @@ def zeilen_lf(wert: object) -> object:
     return wert.replace("\r\n", "\n").replace("\r", "\n") if isinstance(wert, str) else wert
 
 
-def _vormerken(aid: str, mandant: str, aufruf: Callable[[], str]) -> dict:
-    """Eine Funktion aus 118 rufen; ihre Ablehnung (grund) wird zum Satz."""
-    _pult_werk(aid, mandant)
+def _vormerken(aid: str, mandant: str, aufruf: Callable[[], str], reel_gesperrt: bool = False) -> dict:
+    """Eine Funktion aus 118 rufen; ihre Ablehnung (grund) wird zum Satz. reel_gesperrt: beim Reel 409 (Wuensche)."""
+    kopf = _pult_werk(aid, mandant)
+    if reel_gesperrt:
+        _reel_gesperrt(kopf)
     if _gesendet(aid):
         raise HTTPException(409, GESENDET_SATZ)
     erg = _schreiben(lambda: f"SELECT {aufruf()} AS e").get("e")
@@ -1641,7 +2108,7 @@ def wuensche_eintragen(aid: str, mandant: str, szenen: object, wunsch: object, e
     if bisher is not None and not isinstance(bisher, str):
         raise HTTPException(422, "bisher muss Text sein")
     return _vormerken(aid, mandant, lambda: f"marketing.video_wuensche_eintragen({lit(aid)}::uuid, {nrs}, {lit(neu)}, "
-                                            f"{lit(weg)}, {lit(bisher)})")
+                                            f"{lit(weg)}, {lit(bisher)})", reel_gesperrt=True)
 
 
 def ton_vormerken(aid: str, mandant: str, szenen: object, an: bool) -> dict:

@@ -30,6 +30,7 @@ from spaces.marketing.api.oberflaeche import daten, huelle, medien, werkbank
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 from spaces.marketing.api.oberflaeche.werkbank import MIT_CLIP, SEITE, WUNSCH_MAX, _CLIP, _ganz, _kurz, _liste
 from spaces.marketing.claw import ton_dienst
+from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ, SATZ_BILD_KOMMT, bild_kommt
 
 SKRIPT = f"{SEITE}/pruefen.js"
 SKRIPT_DATEI = Path(__file__).resolve().parent / "werkbank_pruefen.js"
@@ -152,6 +153,20 @@ TEXTE = {
         "zurueckgenommen": "Der gespeicherte Wunsch wurde zurückgenommen.",
         "anhalten": "In Szene {nr} ist inzwischen etwas anderes gespeichert. Sieh es dir an und drück dann noch "
                     "einmal.",
+        # Reel (Kurzform, 119): was das Konzept je Szene vorgab, und der Satz statt Verbessern
+        "vorgabe": "Vorgabe aus dem Konzept",
+        "vg_avatar": "Figur spricht", "vg_bild": "Bild {datei}", "vg_motiv": "Motiv: {motiv}",
+        "vg_clip": "Clip {datei}", "vg_folie": "Folie {art}", "vg_schlagwort": "Schlagwort: {text}",
+        "reel_satz": REEL_SATZ,
+        "bild_kommt": SATZ_BILD_KOMMT,         # derselbe Satz wie die API (pult_an_sales, 409)
+        # Bild neu (120): Stand je Bild aus einem Motiv und der eine Knopf, den ein Reel hat
+        "motiv_neu": "Bild neu",
+        "motiv_neu_satz": "Erzeugt dieses Bild neu, auf diesem Rechner. Danach wird die Szene ohne neues Sprechen neu "
+                          "gebaut.",
+        "m_motiv_neu": "Das Bild wird neu erzeugt.",
+        "mo_offen": "wartet auf die Bilderzeugung", "mo_in_arbeit": "entsteht gerade", "mo_fertig": "erzeugt",
+        "mo_gescheitert": "nicht gelungen: {fehler}",
+        "f_motiv_neu": "Das Bild kann gerade nicht neu erzeugt werden.",
     },
     "en": {
         "hinweis": "Watch the video, read the texts and write down a wish per scene. “Improve” rebuilds the scenes "
@@ -246,6 +261,18 @@ TEXTE = {
         "neu_gespeichert": "Now saved: “{wunsch}”. Saving your text replaces it.",
         "zurueckgenommen": "The saved wish was withdrawn.",
         "anhalten": "Something else has been saved in scene {nr} in the meantime. Have a look and then press again.",
+        "vorgabe": "Brief from the concept",
+        "vg_avatar": "Presenter speaks", "vg_bild": "Image {datei}", "vg_motiv": "Motif: {motiv}",
+        "vg_clip": "Clip {datei}", "vg_folie": "Slide {art}", "vg_schlagwort": "Keyword: {text}",
+        "reel_satz": "You change a reel in its concept and hand it to the workbench again.",
+        "bild_kommt": "An image is still being generated again. Once it is in place, you can hand the video on.",
+        "motiv_neu": "New image",
+        "motiv_neu_satz": "Generates this image again, on this computer. The scene is then rebuilt without speaking "
+                          "again.",
+        "m_motiv_neu": "The image is being generated again.",
+        "mo_offen": "waiting for image generation", "mo_in_arbeit": "being generated", "mo_fertig": "generated",
+        "mo_gescheitert": "failed: {fehler}",
+        "f_motiv_neu": "The image cannot be generated again right now.",
     },
 }
 
@@ -355,6 +382,100 @@ def ton_neu_erlaubt(szene: dict, auftrag_stand, offen: bool) -> bool:
     """Nur Ton neu: eine fertige Szene ohne Fehler (mit Fehler gilt Nochmal versuchen), solange das Video offen ist
     und der Auftrag in TON_STAENDE steht. Waehrend die Szene neu gesprochen wird, ist sie nicht fertig: kein Knopf."""
     return offen and auftrag_stand in TON_STAENDE and szene.get("stand") == "fertig" and not szene.get("fehler")
+
+
+# --- Bild neu (Migration 120): Bilder eines Reels, die aus einem Motiv entstehen ------------------------------
+# pult_werk meldet beim Reel motive = {motive: [{id, abschnitt, bild, stand, fassung, motiv, fehler, erledigt}], ...}.
+# Ein Bild der Vorgabe ist (Nummer des Abschnitts, Stelle): 0 das erste Bild des Abschnitts, ab 1 die weiteren.
+
+MOTIV_STAENDE = ("offen", "in_arbeit", "fertig", "gescheitert")      # wie video_motive (120)
+MOTIV_NEU_STAENDE = ("fertig", "gescheitert")                         # wie video_motiv_neu (120)
+
+
+def motiv_neu_erlaubt(m: dict, auftrag_stand, offen: bool) -> bool:
+    """Bild neu: ein Bild aus einem Motiv, das fertig oder gescheitert ist, solange das Video offen ist und der
+    Auftrag in TON_STAENDE steht (wie video_motiv_neu). Waehrend es wartet oder entsteht, kein Knopf."""
+    return offen and auftrag_stand in TON_STAENDE and m.get("stand") in MOTIV_NEU_STAENDE
+
+
+def motive_karte(d: dict) -> dict[tuple[int, int], dict]:
+    """Die Bildauftraege eines Reels aus dem Stand (pult_werk, Feld motive) je (abschnitt, bild). Leer bei der langen
+    Form, ohne Feld oder bei kaputtem Feld; Eintraege ohne ganze Zahlen oder mit unbekanntem Stand fallen weg."""
+    if not isinstance(d, dict) or d.get("reel") is not True or not isinstance(d.get("motive"), dict):
+        return {}
+    karte: dict[tuple[int, int], dict] = {}
+    for m in _liste(d["motive"].get("motive")):
+        if not isinstance(m, dict) or m.get("stand") not in MOTIV_STAENDE:
+            continue
+        paar = (_ganz(m.get("abschnitt")), _ganz(m.get("bild")))
+        if None not in paar:
+            karte.setdefault(paar, m)
+    return karte
+
+
+def reel_bild_kommt(d: dict) -> bool:
+    """Steht beim Reel ein Bild aus (bild_kommt, dieselbe Regel wie pult_an_sales)? Gelesen aus der ganzen Liste im
+    Stand, nicht aus motive_karte. Lange Form, ohne Feld oder bei kaputtem Feld: nein (die API entscheidet dann)."""
+    if not isinstance(d, dict) or d.get("reel") is not True or not isinstance(d.get("motive"), dict):
+        return False
+    return bild_kommt(_liste(d["motive"].get("motive")))
+
+
+def _mit_motiv(b: dict) -> bool:
+    """Zeigt _vorgabe_bild an diesem Bild eine Motiv-Zeile? (keine Figur, keine Folie, ein Motiv-Text)"""
+    return b.get("bild") not in ("avatar", "folie") and bool(_kurz(b.get("motiv")))
+
+
+def _vorgabe_bilder(a: dict) -> list[tuple[int, dict]]:
+    """Die Bilder eines Abschnitts der Vorgabe mit ihrer Stelle: 0 der Abschnitt selbst, ab 1 die weiteren (die Stelle
+    zaehlt in der Liste, auch wenn ein Eintrag kaputt ist)."""
+    return [(i, b) for i, b in enumerate((a, *_liste(a.get("weitere")))) if isinstance(b, dict)]
+
+
+MOTIV_LAEUFT = ("offen", "in_arbeit")                                # das Bild wird gerade (neu) erzeugt
+
+
+def motiv_szene(werk: dict, paar: tuple[int, int]) -> int | None:
+    """Die Nummer der Szene, deren Vorgabe das Bild (abschnitt, bild) mit Motiv-Zeile zeigt; sonst None."""
+    for s in _szenen(werk if isinstance(werk, dict) else {}):
+        for a in _liste(s.get("vorgabe")):
+            nr = _ganz(a.get("nr")) if isinstance(a, dict) else None
+            if nr is not None and any((nr, i) == paar and _mit_motiv(b) for i, b in _vorgabe_bilder(a)):
+                return s["nr"]
+    return None
+
+
+def motiv_entsteht(d: dict, paar: tuple[int, int]) -> bool:
+    """Fuer den Weg Bild neu: entsteht das Bild (abschnitt, bild) eines offenen Reels gerade schon (offen, in_arbeit)?
+    So sieht der frische Stand nach einem Doppelklick aus. Gesendet oder beendet: nein."""
+    werk = d.get("werk") if isinstance(d, dict) and isinstance(d.get("werk"), dict) else {}
+    gesendet = d.get("gesendet") is True or werk.get("gesendet") is True
+    m = motive_karte(d).get(paar)
+    return (m is not None and m.get("stand") in MOTIV_LAEUFT and not gesendet
+            and d.get("stand") not in BEENDET)
+
+
+def motiv_knoepfe(d: dict) -> dict[tuple[int, int], int]:
+    """Wo die Seite "Bild neu" zeigt, nach dem Stand (pult_werk): (abschnitt, bild) -> Nummer der Szene, deren
+    Vorgabe das Bild mit Motiv-Zeile zeigt. Nur bei einem Reel, offen (nicht gesendet, nicht beendet), Gliederung nicht
+    mehr geplant (sonst lehnt video_motiv_neu ab) und motiv_neu_erlaubt. Seite und Weg nehmen dieselbe Regel."""
+    werk = d.get("werk") if isinstance(d, dict) and isinstance(d.get("werk"), dict) else {}
+    gesendet = d.get("gesendet") is True or werk.get("gesendet") is True
+    offen = not gesendet and d.get("stand") not in BEENDET
+    karte = motive_karte(d)
+    if not karte or werk.get("gliederung_stand") == "geplant":
+        return {}
+    knoepfe: dict[tuple[int, int], int] = {}
+    for s in _szenen(werk):
+        for a in _liste(s.get("vorgabe")):
+            nr = _ganz(a.get("nr")) if isinstance(a, dict) else None
+            if nr is None:
+                continue
+            for i, b in _vorgabe_bilder(a):
+                m = karte.get((nr, i))
+                if m is not None and _mit_motiv(b) and motiv_neu_erlaubt(m, d.get("stand"), offen):
+                    knoepfe.setdefault((nr, i), s["nr"])
+    return knoepfe
 
 
 def aussprache_eintraege(d: dict) -> dict[str, str] | None:
@@ -526,18 +647,89 @@ def _mehr_html(k: Kontext, s: dict) -> str:
     return f'<details class="mehr"><summary>{e(k.t(TEXTE, "mehr"))}</summary>{"".join(teile)}</details>'
 
 
-def _szene_kopf(k: Kontext, s: dict, beginn: str = "", notiert: bool = False) -> str:
+def _vorgabe_bild(k: Kontext, b: dict) -> list[str]:
+    """Zeilen zu einem Bild der Vorgabe: Figur, Folie mit Art, sonst datei (Bild oder Clip) vor motiv."""
+    art = b.get("bild")
+    if art == "avatar":
+        return [k.t(TEXTE, "vg_avatar")]
+    if art == "folie":
+        folie = str(b.get("folie") or "")
+        name = _wt(k, "v_" + folie) if folie in werkbank.VORLAGEN else _kurz(folie, 40)
+        return [k.t(TEXTE, "vg_folie", art=name)] if name else []
+    zeilen = []
+    datei = _kurz(b.get("datei"))
+    if datei:
+        zeilen.append(k.t(TEXTE, "vg_clip" if art == "clip" else "vg_bild", datei=datei))
+    motiv = _kurz(b.get("motiv"))
+    if motiv:
+        zeilen.append(k.t(TEXTE, "vg_motiv", motiv=motiv))
+    return zeilen
+
+
+def _motiv_stand_html(k: Kontext, m: dict, paar: tuple[int, int] | None) -> str:
+    """Unter einem Motiv: sein Stand (mo_*), beim Scheitern mit dem Grund. paar: mit Knopf "Bild neu" (gehoert zum
+    kleinen Formular wb-motiv-{abschnitt}-{bild} nach dem grossen) und dem Satz, was er tut; None ohne Knopf."""
+    stand = str(m.get("stand"))
+    if stand == "gescheitert":
+        grund = _kurz(m.get("fehler"))
+        text = k.t(TEXTE, "mo_gescheitert", fehler=grund)
+        if not grund:                                   # ohne Grund nur "nicht gelungen", ohne Doppelpunkt
+            text = text.rstrip(": ")
+    else:
+        text = k.t(TEXTE, "mo_" + stand)
+    html = f'<p class="meta">{e(text)}</p>'
+    if paar is not None:
+        html += (f'<p><button type="submit" form="wb-motiv-{paar[0]}-{paar[1]}" class="leise">'
+                 f'{e(k.t(TEXTE, "motiv_neu"))}</button></p><p class="meta">{e(k.t(TEXTE, "motiv_neu_satz"))}</p>')
+    return html
+
+
+def _vorgabe_html(k: Kontext, s: dict, motive: dict[tuple[int, int], dict] | None = None,
+                  knoepfe: set[tuple[int, int]] | frozenset[tuple[int, int]] = frozenset()) -> str:
+    """Reel (Kurzform, 119): was das Konzept fuer diese Szene vorgab (vorgabe, die Abschnitte der Szene). Je Abschnitt
+    ein Listenpunkt mit seinem Text (sagt), darunter seine Bilder in ihrer Reihenfolge (erstes Bild, dann weitere) und
+    das Schlagwort. Alles kommt aus dem Konzept und geht gekuerzt und escaped in die Seite; ohne Vorgabe leer.
+    motive (120, motive_karte): unter jeder Motiv-Zeile, zu der es einen Bildauftrag gibt, sein Stand; knoepfe: die
+    Paare (abschnitt, bild) mit Knopf "Bild neu" (motiv_knoepfe). Ohne Bildauftraege wie vorher."""
+    punkte = []
+    for a in _liste(s.get("vorgabe")):
+        if not isinstance(a, dict):
+            continue
+        nr = _ganz(a.get("nr"))
+        teile, da = [], False
+        for i, b in _vorgabe_bilder(a):
+            zeilen = _vorgabe_bild(k, b)
+            teile += [f'<p class="meta">{e(z)}</p>' for z in zeilen]
+            da = da or bool(zeilen)
+            m = (motive or {}).get((nr, i)) if nr is not None and _mit_motiv(b) else None
+            if m is not None:
+                teile.append(_motiv_stand_html(k, m, (nr, i) if (nr, i) in knoepfe else None))
+        schlagwort = _kurz(a.get("schlagwort"))
+        if schlagwort:
+            teile.append(f'<p class="meta">{e(k.t(TEXTE, "vg_schlagwort", text=schlagwort))}</p>')
+            da = True
+        sagt = _kurz(a.get("sagt"))
+        if not sagt and not da:
+            continue
+        punkte.append("<li>" + (f'<p class="lesetext">{e(sagt)}</p>' if sagt else "") + "".join(teile) + "</li>")
+    if not punkte:
+        return ""
+    return f'<h3>{e(k.t(TEXTE, "vorgabe"))}</h3><ol>{"".join(punkte)}</ol>'
+
+
+def _szene_kopf(k: Kontext, s: dict, beginn: str = "", notiert: bool = False, reel: bool = False) -> str:
     """beginn: m:ss der Szene im fertigen Video (nur mit Kasten), rechts im Kopf. notiert: die Marke "Wunsch
     notiert" (Brief 8b) verborgen in den Chips neben dem Knopf; das Skript zeigt sie, solange ein Feld der Szene vom
     Anfangswert abweicht. Nur mit Kasten und offenen Feldern: dort steht die Eingabe oft ausser Sicht. Unter
     derselben Bedingung, unabhaengig davon und ohne Skript sichtbar: "Wunsch gespeichert", wenn der gespeicherte
     Entwurf (wunsch_entwurf) nicht leer ist; er geht mit Verbessern ebenfalls hinaus. Sonst steht auch sie verborgen
-    da, fuer einen Wunsch aus dem Chat."""
+    da, fuer einen Wunsch aus dem Chat. reel: ein Reel nimmt keinen Wunsch, darum ohne den Chip "braucht deinen
+    Wunsch" (der Grund steht weiter als rote Zeile in der Szene)."""
     nr, stand = s["nr"], str(s.get("stand") or "")
     kurz = _kurz(s.get("kurz"), 160)
     kopf = k.t(TEXTE, "szene_kurz", nr=nr, kurz=kurz) if kurz else _wt(k, "szene", nr=nr)
     chips = werkbank._stand_chip(k, stand, bool(s.get("fehler")))
-    if stand == "geplant" and _kurz(s.get("aufgegeben")):
+    if stand == "geplant" and _kurz(s.get("aufgegeben")) and not reel:
         chips += f' <span class="chip schlecht">{e(_wt(k, "braucht_wunsch"))}</span>'
     if _selbst_geaendert(s):
         chips += f' <span class="chip warn">{e(k.t(TEXTE, "selbst_chip"))}</span>'
@@ -731,7 +923,9 @@ def _wunsch_html(k: Kontext, s: dict) -> str:
 def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | None, offen: bool,
                meldung: str = "", quelle: str = "", ton: bool = False,
                aussprache: dict[str, str] | None = None, kasten: str = "",
-               stimme: tuple[list[str], bool] | None = None) -> str:
+               stimme: tuple[list[str], bool] | None = None, reel: bool = False,
+               motive: dict[tuple[int, int], dict] | None = None,
+               motiv_knoepfe: set[tuple[int, int]] | frozenset[tuple[int, int]] = frozenset()) -> str:
     """meldung: Rueckmeldung eines Einzel-Formulars dieser Szene (?s=nr), oben in der Szene statt oben auf der Seite.
     quelle: signierte Adresse des Clips (quellen), leer ohne Clip. offen: das Video laesst sich noch aendern (nicht
     gesendet); sonst nur lesen, ohne Felder und Knoepfe. ton: der Knopf Nur Ton neu (ton_neu_erlaubt).
@@ -739,10 +933,13 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
     stimme: (Namen, Werk hat eine Wahl) fuer die Auswahl an der Szene (Brief 9), None = keine Auswahl.
     kasten: Kopfzeile fuer den Kasten (kasten_kopf), nur mit fertigem Video. Dann steht alles nach dem Kopf in einem
     Rumpf (.kasten-rumpf, letztes Kind des li), den das Skript in den Kasten verschiebt; ohne bleibt das li wie
-    vorher."""
+    vorher. reel: ein Reel (Kurzform) wird nicht Szene fuer Szene geaendert; vor den Details steht die Vorgabe des
+    Konzepts, und es gibt weder Wunsch noch eigenen Text noch die Marken f-, v-, ws- des grossen Formulars (und damit
+    auch keine Marke "Wunsch notiert" im Kopf). motive, motiv_knoepfe: nur beim Reel, Stand der Bilder aus Motiven
+    und die Paare mit Knopf "Bild neu" (_vorgabe_html)."""
     nr = s["nr"]
     kopf = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
-    kopf.append(_szene_kopf(k, s, uhr(start) if kasten else "", bool(kasten) and offen))
+    kopf.append(_szene_kopf(k, s, uhr(start) if kasten else "", bool(kasten) and offen and not reel, reel))
     teile = []
     if _selbst_geaendert(s):
         teile.append(f'<p class="meta vermerk">{e(k.t(TEXTE, "selbst_satz"))}</p>')
@@ -762,8 +959,10 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
         teile.append(_stimme_szene_html(k, s, stimme[0], stimme[1]))
     if aussprache is not None and aussprache_erlaubt(s, offen):
         teile.append(_aussprache_html(k, s, aussprache))
+    if reel:
+        teile.append(_vorgabe_html(k, s, motive, motiv_knoepfe))
     teile.append(_mehr_html(k, s))
-    if offen:
+    if offen and not reel:
         teile.append(_wunsch_html(k, s))
         if selbst_erlaubt(s):
             teile.append(_selbst_html(k, s))
@@ -795,10 +994,11 @@ def gliederung_abschnitt(k: Kontext, werk: dict) -> str:
 
 def fertig_erlaubt(d: dict, werk: dict, gesendet: bool) -> int | None:
     """Fertig, an Sales: nur mit aktuellem Rohvideo (alle Szenen fertig, nicht veraltet, Fassung > 0), solange der
-    Auftrag in der Werkbank steht und nicht gesendet ist. -> die Fassung des Rohvideos, sonst None."""
+    Auftrag in der Werkbank steht und nicht gesendet ist; beim Reel nicht, solange ein Bild aussteht
+    (reel_bild_kommt). -> die Fassung des Rohvideos, sonst None."""
     fassung = _ganz(werk.get("video_fassung"))
     if (gesendet or d.get("stand") != AN_SALES_STAND or werk.get("alle_fertig") is not True
-            or werk.get("video_veraltet") is True or fassung is None or fassung <= 0):
+            or werk.get("video_veraltet") is True or fassung is None or fassung <= 0 or reel_bild_kommt(d)):
         return None
     return fassung
 
@@ -815,6 +1015,14 @@ def fuss_html(k: Kontext, aid: str, fertig: bool) -> str:
             f'<button type="submit" name="weg" value="verbessern">{e(k.t(TEXTE, "verbessern"))}</button>{an_sales}'
             f'</div><p class="meta anhalten" role="status" data-anhalten="{e(k.t(TEXTE, "anhalten"))}" hidden></p>'
             f'<p class="meta">{e(k.t(TEXTE, "verbessern_hinweis"))}</p></div>')
+
+
+def reel_fuss_html(k: Kontext, fertig: bool) -> str:
+    """Fuss eines offenen Reels statt der Knoepfe des grossen Formulars: wenn erlaubt, Fertig, an Sales (gehoert zum
+    eigenen Formular wb-an-sales, form=), sonst nichts. Der Satz, dass ein Reel im Konzept geaendert wird (reel_satz),
+    steht einmal oben als Hinweis der Seite (seite_bauen), nicht noch einmal hier."""
+    return (f'<p><button type="submit" form="wb-an-sales">{e(k.t(TEXTE, "fertig_an_sales"))}</button></p>'
+            if fertig else "")
 
 
 def ganz_neu_html(k: Kontext, aid: str) -> str:
@@ -840,12 +1048,14 @@ def _fertig_html(k: Kontext, werk: dict, zeile: dict | None, offen: bool) -> str
 def _kleine_formulare(aid: str, szenen: list[dict], werk: dict, kennungen: dict, fertig: int | None,
                       ton: set[int] | frozenset[int] = frozenset(),
                       aus: set[int] | frozenset[int] = frozenset(),
-                      stimme: set[int] | frozenset[int] = frozenset()) -> str:
+                      stimme: set[int] | frozenset[int] = frozenset(),
+                      motiv: set[tuple[int, int]] | frozenset[tuple[int, int]] = frozenset()) -> str:
     """Nochmal versuchen, Nur Ton neu, Aussprache, Neu zusammenfuegen und Fertig an Sales: eigene Formulare NACH dem
     grossen (keine verschachtelten). Die Szenen-Formulare tragen die Marke dessen, was die Seite zeigte (v); der Weg
     prueft sie gegen den frischen Stand. Fertig an Sales traegt die Fassung des gezeigten Rohvideos (die API prueft
     sie). ton: die Szenen mit Knopf Nur Ton neu; aus: die Szenen mit Aussprache-Zeile; stimme: die Szenen mit
-    Stimmwahl (Brief 9)."""
+    Stimmwahl (Brief 9); motiv: die Paare (abschnitt, bild) mit Knopf Bild neu (120), je ein Formular mit der Marke
+    des Videos (video_marke); im Weg stehen nur ganze Zahlen."""
     marke = werkbank._csrf()
 
     def klein(s: dict, weg: str, art: str) -> str:
@@ -858,6 +1068,9 @@ def _kleine_formulare(aid: str, szenen: list[dict], werk: dict, kennungen: dict,
         if s["nr"] in aus:
             teile += [klein(s, "aussprache", "aus"), klein(s, "aussprache-weg", "aus-weg")]
     teile += [klein(s, "stimme", "stimme") for s in szenen if s["nr"] in stimme]
+    for a, b in sorted(p for p in motiv if _ganz(p[0]) is not None and _ganz(p[1]) is not None):
+        teile.append(f'<form id="wb-motiv-{a}-{b}" method="post" action="{SEITE}/{aid}/motiv/{a}/{b}/neu">{marke}'
+                     f'<input type="hidden" name="v" value="{e(video_marke(werk))}"></form>')
     if _kurz(werk.get("video_fehler")) and werk.get("alle_fertig") is True:
         teile.append(f'<form id="wb-neu-bauen" method="post" action="{SEITE}/{aid}/neu-bauen">{marke}'
                      f'<input type="hidden" name="v" value="{e(video_marke(werk))}"></form>')
@@ -929,9 +1142,72 @@ def zaehler_kaputt_heute(d: dict) -> bool:
     return False
 
 
+_NUR_LOKAL = re.compile(r"stimme_nur_lokal_(\d{4})_(\d{2})_(\d{2})")
+_MOTIV_HINWEIS = re.compile(r"motiv_(?:neu|fehlt)_([0-9a-f]{8})_f([0-9]{1,9})")
+KURZFORM_HINWEIS = "kurzform_"
+BILDER_FEHLEN_HINWEIS = "kurzform_bilder_fehlen"
+DATENBANK_HINWEIS = "kurzform_datenbank"
+MOTIVE_DATENBANK_HINWEIS = "kurzform_motive_datenbank"
+
+
+def _motiv_hinweis_gilt(karte: dict[tuple[int, int], dict], id8: str, fassung: int) -> bool:
+    """motiv_(neu|fehlt)_<id8>_f<n> gilt, solange das Motiv mit dieser Kennung im Stand noch auf Fassung n steht.
+    Steht es nur noch auf hoeheren Fassungen (Bild neu noch einmal), ist der Hinweis vorbei. Ohne Stand oder ohne
+    das Motiv darin: wie gespeichert."""
+    fassungen = [_ganz(m.get("fassung")) for m in karte.values()
+                 if str(m.get("id") or "")[:8].lower() == id8]
+    fassungen = [f for f in fassungen if f is not None]
+    return not fassungen or any(f <= fassung for f in fassungen)
+
+
+def gespeicherte_hinweise(d: dict) -> list[str]:
+    """Hinweise, deren gespeicherten Satz die Seite zeigt (Schlusswelle Plan B): der Arbeiter meldet sie als Hinweis
+    des Werks (werkbank.hinweise), die Seite hat keinen eigenen Satz dafuer. Gezeigt, solange sie gelten:
+
+    - kurzform_* (Bestellen, Bilderzeugung, Laenge) wie gespeichert; kurzform_bilder_fehlen nur, solange im Stand der
+      Bildauftraege (motive_karte) ein Bild nicht fertig ist; kurzform_datenbank nur, solange das Werk keine Szenen
+      hat (danach hat die Datenbank das Reel angenommen); kurzform_motive_datenbank nur, solange im Stand ein Motiv
+      nicht erledigt ist. Ohne Stand der Bildauftraege wie gespeichert.
+    - motiv_neu_<8 hex>_f<n> (Bild neu nicht gelungen) und motiv_fehlt_<8 hex>_f<n> (Bild kommt nie): solange das
+      Motiv im Stand noch auf Fassung n steht (_motiv_hinweis_gilt).
+    - stimme_nur_lokal_<JJJJ_MM_TT>: nur am selben Tag.
+
+    Jeder Satz einmal, gekuerzt wie die API ihn annimmt, in der Reihenfolge der Ablage; escaped wird beim Einsetzen."""
+    zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
+    werk = d.get("werk") if isinstance(d.get("werk"), dict) else {}
+    heute, saetze = _heute(), []
+    karte = motive_karte(d)
+    fehlen_gilt = not karte or any(m.get("stand") != "fertig" for m in karte.values())
+    motive_db_gilt = not karte or any(m.get("erledigt") is not True for m in karte.values())
+    for h in _liste(zaehler.get("hinweise")):
+        if not isinstance(h, dict):
+            continue
+        key, satz = str(h.get("key") or ""), _kurz(h.get("satz"))
+        if not satz or satz in saetze:
+            continue
+        lokal, motiv = _NUR_LOKAL.fullmatch(key), _MOTIV_HINWEIS.fullmatch(key)
+        if key == BILDER_FEHLEN_HINWEIS:
+            gilt = fehlen_gilt
+        elif key == DATENBANK_HINWEIS:
+            gilt = not _szenen(werk)
+        elif key == MOTIVE_DATENBANK_HINWEIS:
+            gilt = motive_db_gilt
+        elif key.startswith(KURZFORM_HINWEIS):
+            gilt = True
+        elif motiv:
+            gilt = _motiv_hinweis_gilt(karte, motiv[1], int(motiv[2]))
+        else:
+            gilt = bool(lokal) and (int(lokal[1]), int(lokal[2]), int(lokal[3])) == (heute.year, heute.month,
+                                                                                    heute.day)
+        if gilt:
+            saetze.append(satz)
+    return saetze
+
+
 # --- Seite und Umleitung -----------------------------------------------------------------------------
 
-MELDUNGEN = ("wuensche", "ganz_neu", "an_sales", "ton_neu", "ton_laeuft", "aussprache", "aussprache_weg", "stimme")
+MELDUNGEN = ("wuensche", "ganz_neu", "an_sales", "ton_neu", "ton_laeuft", "aussprache", "aussprache_weg", "stimme",
+             "motiv_neu")
 
 
 def meldung_schluessel(m: str, n: int) -> str:
@@ -976,7 +1252,8 @@ def _meldung_szene(k: Kontext, szenen: list[dict]) -> int | None:
 
 
 def _hinweise(k: Kontext, d: dict, werk: dict, gesendet: bool, meldung_m: str) -> list[str]:
-    """Saetze unter der Leiste: gesendet (dann nichts sonst), bei Sales, kein Kanal, Deckel, Uebergaenge."""
+    """Saetze unter der Leiste: gesendet (dann nichts sonst), bei Sales, kein Kanal, Deckel, Tagesgrenze, Zaehler,
+    fehlende Stimme, gespeicherte Saetze des Arbeiters (gespeicherte_hinweise), gemischte Stimmen, Uebergaenge."""
     if gesendet:
         return [f'<p class="hinweis">{e(k.t(TEXTE, "gesendet"))}</p>']
     teile = []
@@ -994,6 +1271,12 @@ def _hinweise(k: Kontext, d: dict, werk: dict, gesendet: bool, meldung_m: str) -
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "zaehler_kaputt"))}</p>')
     for name in stimmen_fehlen_heute(d):                 # Brief 9: gewaehlte Stimme am Sprech-Rechner nicht eingetragen
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "stimme_fehlt", name=name))}</p>')
+    for satz in gespeicherte_hinweise(d):                # Reel-Weg und nur lokal: der Satz des Arbeiters
+        teile.append(f'<p class="hinweis">{e(satz)}</p>')
+    # Bild neu (120): solange ein Bild aussteht, geht das Reel nicht an Sales (fertig_erlaubt, pult_an_sales). Nur
+    # solange das Video offen ist und die Gliederung steht; waehrend der ersten Gliederung gibt es kein Video.
+    if (d.get("stand") not in BEENDET and werk.get("gliederung_stand") != "geplant" and reel_bild_kommt(d)):
+        teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "bild_kommt"))}</p>')
     gemischt = stimmen_gemischt(werk)
     if gemischt >= 2:
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "stimmen_gemischt", n=gemischt))}</p>')
@@ -1022,6 +1305,9 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     if gesendet:
         k.hinweis = k.t(TEXTE, "hinweis_gesendet")
     offen = not gesendet and d.get("stand") not in BEENDET
+    reel = d.get("reel") is True          # Kurzform (119): nur im Konzept zu aendern, kein grosses Formular
+    if reel and not gesendet:              # auch beendet: oben der Satz des Reels statt "Wunsch ..., Verbessern"
+        k.hinweis = k.t(TEXTE, "reel_satz")
     fertig = fertig_erlaubt(d, werk, gesendet)
     eigen = (_kurz(zeile.get("thema")) or _kurz(zeile.get("titel"))) if zeile else ""
     titel = eigen or _wt(k, "titel")
@@ -1053,21 +1339,26 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
     # Kasten (Brief 8): nur mit fertigem Video (gezeigter Modus video, dann gibt es auch die Startzeiten)
     kaesten = ({s["nr"]: kasten_kopf(k, s["nr"], len(szenen), starts.get(s["nr"]), s.get("dauer_s")) for s in szenen}
                if m == "video" else {})
+    motive = motive_karte(d) if reel else {}            # Bild neu (120): Stand je Bild aus einem Motiv, nur beim Reel
+    motiv = set(motiv_knoepfe(d)) if reel and offen else set()
     liste = [szene_html(k, s, kennungen.get(str(s["nr"])), m, starts.get(s["nr"]), offen,
                         meldung if s["nr"] == bei else "", clips.get(s["nr"], ""), s["nr"] in ton,
                         eintraege if s["nr"] in aus else None, kaesten.get(s["nr"], ""),
-                        (namen, wahl is not None) if s["nr"] in stimme else None) for s in szenen]
+                        (namen, wahl is not None) if s["nr"] in stimme else None, reel, motive, motiv)
+             for s in szenen]
     leer = "" if gliederung or liste else f'<p class="leer">{e(_wt(k, "noch_kein_werk"))}</p>'
     inhalt = f'{gliederung}{leer}<ol class="szenen">{"".join(liste)}</ol>'
-    if offen:
+    if offen and reel:
+        formular = f'<div class="reel">{inhalt}{reel_fuss_html(k, fertig is not None)}</div>'
+    elif offen:
         formular = (f'<form id="wb-abgabe" method="post" action="{SEITE}/{aid}/verbessern" autocomplete="off">'
                     f'{werkbank._csrf()}{inhalt}{fuss_html(k, aid, fertig is not None)}</form>')
     else:
         formular = f'<div class="nur-lesen">{inhalt}</div>'
     spieler = player_html(k, werk, szenen, m, video, clips, nicht_zeigbar=roh != "leer" and m == "leer")
     flaeche = f'<div class="flaeche">{spieler}{formular}</div>'
-    unten = (_fertig_html(k, werk, zeile, offen) + (ganz_neu_html(k, aid) if offen else "")
-             + (_kleine_formulare(aid, szenen, werk, kennungen, fertig, ton, aus, stimme) if offen else ""))
+    unten = (_fertig_html(k, werk, zeile, offen) + (ganz_neu_html(k, aid) if offen and not reel else "")
+             + (_kleine_formulare(aid, szenen, werk, kennungen, fertig, ton, aus, stimme, motiv) if offen else ""))
     rumpf = (f'<div class="werkbank pruefen" data-modus="{m}" data-aid="{aid}">{"".join(kopf)}{flaeche}'
              f'{unten}<script src="{SKRIPT}" defer></script>{karte_skript}</div>')
     k.skript_still = True

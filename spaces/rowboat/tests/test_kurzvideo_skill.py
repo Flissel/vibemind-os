@@ -93,9 +93,9 @@ def test_werkzeuge_gibt_es_im_fork():
 
 
 def test_laenge():
-    # 19000 war das Mass aus dem Plan der Stufe 1; der Lader selbst kennt keine Grenze. Die Probe im Chat
-    # brauchte zwei Zeilen zur Schlagwort-Laenge mehr, darum 19200. Nicht weiter anheben, sondern kuerzen.
-    assert len(_text()) <= 19200
+    # Version 2 beschreibt mehr Form (Wortlaut, weitere Bilder, Folienfelder), darum 24000 statt 19200; der Lader
+    # selbst kennt keine Grenze. Nicht weiter anheben, sondern kuerzen.
+    assert len(_text()) <= 24000
 
 
 def test_ueberschriften_in_reihenfolge():
@@ -134,12 +134,23 @@ def test_beispiel_ist_gueltig():
     objekt, satz = kv.lesen(html, kl)
     assert satz is None and objekt is not None
     assert kv.pruefen(objekt) == []
-    assert objekt["sekunden"] == 60 and len(objekt["abschnitte"]) == 8
+    assert objekt["version"] == kv.VERSION
+    assert objekt["sekunden"] == 30 and len(objekt["abschnitte"]) == 8
+    assert objekt["bauanleitung"] == "Bauanleitungen/Schnelles-Reel"
     abschnitte = objekt["abschnitte"]
     assert {a["bild"] for a in abschnitte} == set(kv.BILDER)
+    assert abschnitte[0]["bild"] == "avatar"
     assert any(a["bild"] == "bild" and "datei" in a for a in abschnitte)
     assert any(a["bild"] == "bild" and "motiv" in a for a in abschnitte)
-    assert any(a["bild"] == "clip" and "motiv" in a and "bewegung" in a for a in abschnitte)
+    bilder = [b for a in abschnitte for b in [a] + a.get("weitere", [])]
+    assert len(bilder) == 14          # wie das abgenommene Muster-Reel: 8 Saetze, 14 Bilder
+    clips = [i for i, a in enumerate(abschnitte) for b in [a] + a.get("weitere", [])
+             if b["bild"] == "clip" and "bewegung" in b]
+    assert clips == [1] and "motiv" in abschnitte[1]
+    assert any("weitere" in a and len(a["weitere"]) == 2 and all("bei" in e for e in a["weitere"])
+               for a in abschnitte)
+    assert any("weitere" in a and not any("bei" in e for e in a["weitere"]) for a in abschnitte)
+    assert [a["folie"] for a in abschnitte if a["bild"] == "folie"] == ["zahl"]
     daten = kl._json_parse(kl._block_finden(html))
     assert f"[[{objekt['bauanleitung']}]]" in daten["bezuege"]
 
@@ -161,7 +172,7 @@ def test_vorlage_zeichnet_kopf_tabelle_und_fusszeile():
     skript = _skript()
     for teil in ("textContent", "Bauanleitung öffnen", "rowboat:notiz-oeffnen", "'knowledge/' + ", "'.md'",
                  "Nr", "Was gesagt wird", "Bildart", "Was zu sehen ist", "Figur", "Bild", "Clip", "Folie",
-                 "Datei: ", "Motiv: ", "Bewegung: ", "Keine Clip-Stellen.",
+                 "Datei: ", "Motiv: ", "Bewegung: ", "'ab »'", "'dann: '", "' · '", "Keine Clip-Stellen.",
                  "Jeder Clip wird erst nach deinem Ja mit Preis bestellt.", "Sekunden", "Zielgruppe"):
         assert teil in skript, teil
     stil = _vorlage().split("<style>", 1)[1].split("</style>", 1)[0]
@@ -191,6 +202,14 @@ def _punkt(feld: str) -> str:
     return " ".join(text[start:ende].split())
 
 
+def _listenpunkt(anfang: str) -> str:
+    """Der Listenpunkt ``- <anfang>...`` bis zum naechsten Punkt oder Absatz, zu einer Zeile."""
+    text = _ohne_vorlage()
+    start = text.index(f"\n- {anfang}")
+    ende = min(i for i in (text.find("\n- ", start + 1), text.find("\n\n", start + 1), len(text)) if i >= 0)
+    return " ".join(text[start:ende].split())
+
+
 def test_zahlen_im_skill_folgen_dem_pruefprogramm():
     text = " ".join(_ohne_vorlage().split())
     endungen = ", ".join(f"`{e}`" for e in kv.BILD_ENDUNGEN[:-1]) + f" oder `{kv.BILD_ENDUNGEN[-1]}`"
@@ -198,10 +217,12 @@ def test_zahlen_im_skill_folgen_dem_pruefprogramm():
         f"{kv.SEKUNDEN_MIN} bis {kv.SEKUNDEN_MAX}",
         f"{kv.ABSCHNITTE_MIN} bis {kv.ABSCHNITTE_MAX}",
         str(kv.SCHLAGWORT_MAX),
-        str(kv.UNTERZEILE_MAX),
         f"{kv.MOTIV_MIN} bis {kv.MOTIV_MAX}",
         f"{kv.SAGT_MIN} bis {kv.SAGT_MAX}",
-        f"{kv.ZEIGT_MIN} bis {kv.ZEIGT_MAX}",
+        f"{kv.WORTE_MIN} bis {kv.WORTE_MAX} Wörter",
+        f"höchstens {kv.MOTIVE_MAX} Motive",
+        f"1 bis {kv.WEITERE_MAX} weiteren Bildern",
+        f"{kv.PUNKTE_MIN} bis {kv.PUNKTE_MAX} Texten zu je {kv.PUNKT_MAX}",
         str(kv.DATEI_MAX),
         f"höchstens {kv.CLIPS_MAX}",
         f"`thema`: {kv.THEMA_MIN} bis {kv.THEMA_MAX} Zeichen",
@@ -211,15 +232,26 @@ def test_zahlen_im_skill_folgen_dem_pruefprogramm():
         f"`sekunden / {_zahl(kv.ABSCHNITT_S_MIN)}`",
         f"ein Abschnitt dauert {_zahl(kv.ABSCHNITT_S_MIN)} bis {_zahl(kv.ABSCHNITT_S_MAX)} Sekunden",
         f"Ein Bild endet auf {endungen}, ein eigener Clip auf `{kv.CLIP_ENDUNG}`",
-    ] + [f"`{b}`" for b in kv.BILDER] + [f"`{f}`" for f in kv.FOLIEN]
+    ] + [f"`{b}`" for b in kv.BILDER] + [f"`{f}`" for f in kv.FOLIEN] + [
+        f"`{feld}`" for felder in kv.FOLIEN_FELDER.values() for feld in felder
+    ] + [f"`{feld}` {groesst}" for feld, groesst in kv.FELD_MAX.items()]
     for teil in erwartet:
         assert teil in text, teil
     assert f"höchstens {kv.BAUANLEITUNG_MAX} Zeichen" in _punkt("bauanleitung")
+    # Grenzen, deren Zahl auch anderswo steht (60), nur an ihrer eigenen Stelle binden.
+    assert f"1 bis {kv.BEI_MAX} Zeichen" in _listenpunkt("`bei`")
+    assert f"`unterzeile` höchstens {kv.UNTERZEILE_MAX} Zeichen" in _listenpunkt("`schlagwort`")
     # Die Beispiel-Spannen je Laenge folgen aus denselben Grenzen.
+    abschnitte, worte = [], []
     for s in (20, 30, 45, 60, 90):
         kleinst = max(kv.ABSCHNITTE_MIN, math.ceil(s / kv.ABSCHNITT_S_MAX))
         groesst = min(kv.ABSCHNITTE_MAX, math.floor(s / kv.ABSCHNITT_S_MIN))
-        assert f"{s} s {kleinst} bis {groesst}" in text, s
+        abschnitte.append(f"{s} s {kleinst} bis {groesst}")
+        worte.append(f"{s} s {(s * kv.WORTE_JE_10S_MIN + 5) // 10} bis {(s * kv.WORTE_JE_10S_MAX + 5) // 10}")
+    for teil in abschnitte + worte:
+        assert teil in text, teil
+    assert f"`sekunden × {_zahl(kv.WORTE_JE_10S_MIN / 10)}`" in text
+    assert f"`sekunden × {_zahl(kv.WORTE_JE_10S_MAX / 10)}`" in text
 
 
 def test_regeln_im_skill_folgen_dem_pruefprogramm():
@@ -245,6 +277,39 @@ def test_schlagwort_wird_vor_dem_abschluss_gezaehlt():
     schluss = " ".join(_abschnitt("## Vor dem Abschluss").split())
     assert f"Jedes `schlagwort` nachgezählt: höchstens {kv.SCHLAGWORT_MAX} Zeichen" in schluss
     assert "kürzen, bevor die Datei entsteht" in schluss
+
+
+def test_wortlaut_und_bildfolge_stehen_im_skill():
+    text = " ".join(_ohne_vorlage().split())
+    assert "die Werkbank ändert kein Wort" in text
+    assert "nenne mit `bei` das Wort" in text
+    assert "`auftrag`" in _punkt("datei")
+    schluss = " ".join(_abschnitt("## Vor dem Abschluss").split())
+    assert "Wörter gezählt" in schluss and "`bei`" in schluss
+
+
+def test_hinweise_satzende_stichpunkte_und_schlussliste():
+    text = " ".join(_ohne_vorlage().split())
+    assert ("`sagt` endet nie auf einer Abkürzung oder Ordnungszahl mit Punkt („usw.“, „31.“), denn dort erkennt "
+            "die Werkbank das Satzende nicht.") in text
+    assert "Schreib in eine `stichpunkte`-Folie höchstens 3 Punkte zu je höchstens 30 Zeichen: Steht die Figur groß im Bild, nimmt die Werkbank nicht mehr an, auch wenn die Tabelle mehr erlaubt." in text
+    schluss = " ".join(_abschnitt("## Vor dem Abschluss").split())
+    for teil in ("Jedes `sagt` beginnt mit Großbuchstabe, Ziffer oder Anführungszeichen und endet auf `.`, `!` oder "
+                 "`?`", "jedes `bei` steht wörtlich in seinem `sagt` hinter dem Beginn des Bildes davor",
+                 "alle oder keine weiteren Bilder eines Abschnitts tragen `bei`",
+                 "jede Folie hat genau die Felder ihrer Art"):
+        assert teil in schluss, teil
+
+
+def test_takt_steht_bei_der_bildart():
+    teil = " ".join(_abschnitt("## Bildart wählen").split())
+    assert ("Wechselt das Bild im Satz, nenne mit `bei` das Wort, mit dem das neue Bild beginnt. Ohne `bei` "
+            "verteilt die Werkbank die Bilder gleichmäßig über die Wörter.") in teil
+    assert "Ein Bild darf auf einem einzigen Wort stehen; spar dir das für Aufzählungen." in teil
+
+
+def test_alte_form_wird_neu_geschrieben():
+    assert "`\"version\": 1`" in _abschnitt("## Ändern")
 
 
 def test_clip_stelle_meint_bestellte_clips():
@@ -333,7 +398,8 @@ def _eigener_clip(nr: int, datei: str = "clips/eigen.mp4") -> dict:
     return {"sagt": f"Ein eigener Clip, Nummer {nr}, ohne Bestellung.", "bild": "clip", "datei": datei}
 
 
-def _zeichnen(tmp_path, faelle: dict) -> dict:
+def _seiten(tmp_path, faelle: dict) -> dict:
+    """Das Skript der Vorlage je Fall (Name -> Datenblock als Text) mit node gegen den DOM-Ersatz ausfuehren."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("node fehlt")
@@ -346,23 +412,85 @@ def _zeichnen(tmp_path, faelle: dict) -> dict:
     return json.loads(lauf.stdout.decode("utf-8"))
 
 
+def _zeichnen(tmp_path, daten: dict) -> str:
+    """Eine Seite aus dem Datenblock ``daten`` zeichnen; Ergebnis als JSON-Text (Umlaute und » unmaskiert)."""
+    seite = _seiten(tmp_path, {"seite": json.dumps(daten, ensure_ascii=False)})["seite"]
+    return json.dumps(seite, ensure_ascii=False)
+
+
+def _zeilen(seite: dict) -> list[list[dict]]:
+    """Die Zeilen der Tabelle (ohne Kopfzeile), je Zeile die vier Zellen."""
+    rumpf = next(k for k in _knoten(seite["tabelle"]) if k["tag"] == "tbody")
+    return [zeile["kinder"] for zeile in rumpf["kinder"]]
+
+
+BILDART = {"avatar": "Figur", "bild": "Bild", "clip": "Clip", "folie": "Folie"}
+FOLIE = {"titel": "Titel", "zahl": "Zahl", "zitat": "Zitat", "stichpunkte": "Stichpunkte"}
+
+
 def test_vorlage_zeichnet_das_beispiel(tmp_path):
-    seite = _zeichnen(tmp_path, {"beispiel": json.dumps(_beispiel(), ensure_ascii=False)})["beispiel"]
+    seite = json.loads(_zeichnen(tmp_path, _beispiel()))
     kopf = _texte(seite["kopf"])
     assert "Thema: Den Schreibtisch mit fünf Minuten am Tag frei halten" in kopf
-    assert "Länge: 60 Sekunden" in kopf and "Bauanleitung öffnen" in kopf
+    assert "Länge: 30 Sekunden" in kopf and "Bauanleitung öffnen" in kopf
     assert _tags(seite["tabelle"]).count("tr") == 9 and "warnung" not in json.dumps(seite)
     assert seite["fuss"] == "1 Clip-Stelle. Jeder Clip wird erst nach deinem Ja mit Preis bestellt."
+
+
+def test_vorlage_zeichnet_weitere_bilder(tmp_path):
+    ausgabe = _zeichnen(tmp_path, _beispiel())
+    assert "ab \u00bb" in ausgabe and "dann: " in ausgabe
+    abschnitte = _beispiel()["kurzvideo"]["abschnitte"]
+    zeilen = _zeilen(json.loads(ausgabe))
+    assert len(zeilen) == len(abschnitte)
+    for a, zeile in zip(abschnitte, zeilen):
+        weitere = a.get("weitere", [])
+        assert _texte(zeile[2]) == [BILDART[b["bild"]] for b in [a] + weitere]
+        # Je weiterem Bild eine Zeile, in derselben Reihenfolge ("dann: " kann mehrmals vorkommen).
+        zeilen_w = [t for t in _texte(zeile[3]) if t.startswith(("ab \u00bb", "dann: "))]
+        assert len(zeilen_w) == len(weitere), a["sagt"]
+        for e, zeile_e in zip(weitere, zeilen_w):
+            anfang = f"ab \u00bb{e['bei']}\u00ab: " if "bei" in e else "dann: "
+            assert zeile_e.startswith(anfang), (a["sagt"], anfang)
+            for k, vorn in (("datei", "Datei: "), ("motiv", "Motiv: "), ("bewegung", "Bewegung: ")):
+                if k in e:
+                    assert vorn + e[k] in zeile_e
+            if e["bild"] == "avatar":
+                assert "Figur" in zeile_e
+
+
+def test_vorlage_zeichnet_folien_mit_feldern(tmp_path):
+    abschnitte = _beispiel()["kurzvideo"]["abschnitte"]
+    zeilen = _zeilen(json.loads(_zeichnen(tmp_path, _beispiel())))
+    folien = [(a, z) for a, z in zip(abschnitte, zeilen) if a["bild"] == "folie"]
+    assert folien
+    for a, zeile in folien:
+        sichtbar = _texte(zeile[3])
+        assert FOLIE[a["folie"]] in sichtbar
+        for k, w in a["felder"].items():
+            assert (" \u00b7 ".join(w) if k == "punkte" else w) in sichtbar, k
+
+
+def test_fusszeile_zaehlt_clips_in_weitere(tmp_path):
+    daten = _beispiel()
+    daten["kurzvideo"]["abschnitte"][0]["weitere"] = [
+        {"bild": "clip", "motiv": "Ein Glas Wasser auf einem Tisch", "bewegung": "Wasser schwappt, Kamera ruhig"}]
+    assert "2 Clip-Stellen." in _zeichnen(tmp_path, daten)
 
 
 def test_vorlage_laesst_fehlende_kopfangaben_weg(tmp_path):
     def falsche_typen(v):
         v.update(thema=3, sekunden="60", zielgruppe=5, bauanleitung=7, hook=None, kernaussage=[], abschluss={})
 
-    seiten = _zeichnen(tmp_path, {
+    def falsche_bilder(v):
+        v["abschnitte"][0]["weitere"] = "x"
+        v["abschnitte"][4]["felder"] = None
+
+    seiten = _seiten(tmp_path, {
         "leer": json.dumps({"art": "konzept", "bezuege": [], "kurzvideo": {}}),
         "falsche_typen": _mit(falsche_typen),
         "abschnitte_text": _mit(lambda v: v.update(abschnitte="x")),
+        "falsche_bilder": _mit(falsche_bilder),
     })
     for name, seite in seiten.items():
         alles = json.dumps(seite, ensure_ascii=False)
@@ -410,7 +538,7 @@ def test_fusszeile_zaehlt_eigene_clips_extra(tmp_path):
     faelle = {name: _mit(aendern) for name, (aendern, _) in erwartet.items()}
     for name, block in faelle.items():
         assert kv.pruefen(json.loads(block)["kurzvideo"]) == [], name
-    seiten = _zeichnen(tmp_path, faelle)
+    seiten = _seiten(tmp_path, faelle)
     for name, (_, fuss) in erwartet.items():
         assert seiten[name]["fuss"] == fuss, name
 
@@ -443,18 +571,36 @@ def test_keine_fremden_namen():
 
 # --- Task 3: Muster-Bauanleitung, Verteilung durch bauen.ps1, Ausroll-Anleitung ---
 
-MUSTER = SKILL.parent / "Bauanleitungen" / "Erklaer-Reel.md"
+BAUANLEITUNGEN = SKILL.parent / "Bauanleitungen"
+ERKLAER_REEL = BAUANLEITUNGEN / "Erklaer-Reel.md"
+SCHNELLES_REEL = BAUANLEITUNGEN / "Schnelles-Reel.md"
 BAUEN = HEADLESS / "bauen.ps1"
 AUSROLLEN = WURZEL / "docs" / "operations" / "2026-12-22-kurzvideo-stufe-1-ausrollen.md"
-MUSTER_UEBERSCHRIFTEN = ["# Erklär-Reel", "## Wofür", "## Aufbau", "## Bildfolge", "## Bewegtbild", "## Ton",
-                         "## Nicht"]
+_TEILE = ["## Wofür", "## Aufbau", "## Bildfolge", "## Bewegtbild", "## Ton", "## Nicht"]
+# Muster-Bauanleitung -> Ueberschriften in Reihenfolge und die Stelle, an der ein Clip lohnt.
+MUSTER = {
+    ERKLAER_REEL: (["# Erklär-Reel"] + _TEILE, "an der Frage"),
+    SCHNELLES_REEL: (["# Schnelles Reel"] + _TEILE, "an der Zuspitzung"),
+}
+_JE_MUSTER = pytest.mark.parametrize("datei", list(MUSTER), ids=[d.stem for d in MUSTER])
+_TAKT = re.compile(r"alle (\d+) bis (\d+) Sekunden ein (Bild)?[wW]echsel")
 
 
-def _muster_abschnitt(ueberschrift: str) -> str:
-    text = MUSTER.read_text(encoding="utf-8")
+def _muster_abschnitt(datei: Path, ueberschrift: str) -> str:
+    text = datei.read_text(encoding="utf-8")
     start = text.index(f"\n{ueberschrift}\n")
     ende = text.find("\n## ", start + 1)
     return text[start:] if ende < 0 else text[start:ende]
+
+
+def _vom_beispiel_genannt(datei: Path) -> bool:
+    return _beispiel()["kurzvideo"]["bauanleitung"] == f"Bauanleitungen/{datei.stem}"
+
+
+def test_beispiel_nennt_eine_muster_bauanleitung():
+    genannt = [d for d in MUSTER if _vom_beispiel_genannt(d)]
+    assert genannt == [SCHNELLES_REEL]
+    assert SCHNELLES_REEL.is_file()
 
 
 def _bauen_code() -> list[str]:
@@ -463,37 +609,153 @@ def _bauen_code() -> list[str]:
     return [z for z in code.splitlines() if not z.lstrip().startswith("#")]
 
 
-def test_muster_bauanleitung_ueberschriften():
-    text = MUSTER.read_text(encoding="utf-8")
+@_JE_MUSTER
+def test_muster_bauanleitung_ueberschriften(datei):
+    ueberschriften = MUSTER[datei][0]
+    text = datei.read_text(encoding="utf-8")
     positionen = []
-    for u in MUSTER_UEBERSCHRIFTEN:
+    for u in ueberschriften:
         treffer = [m.start() for m in re.finditer(rf"^{re.escape(u)}$", text, re.M)]
         assert len(treffer) == 1, u
         positionen.append(treffer[0])
     assert positionen == sorted(positionen)
-    assert len(re.findall(r"^#{1,2} ", text, re.M)) == len(MUSTER_UEBERSCHRIFTEN)
+    assert len(re.findall(r"^#{1,2} ", text, re.M)) == len(ueberschriften)
 
 
-def test_muster_bauanleitung_passt_zu_den_grenzen():
-    zahlen = [int(z) for z in re.findall(r"(?i)höchstens (\d+)", _muster_abschnitt("## Bewegtbild"))]
+@_JE_MUSTER
+def test_muster_bauanleitung_passt_zu_den_grenzen(datei):
+    zahlen = [int(z) for z in re.findall(r"(?i)höchstens (\d+)", _muster_abschnitt(datei, "## Bewegtbild"))]
     assert zahlen, "## Bewegtbild nennt keine Höchstzahl"
     assert all(z <= kv.CLIPS_MAX for z in zahlen), zahlen
-    # Takt des Wechsels: passt in die Grenzen je Abschnitt und zum Beispiel der Vorlage (60 s, 8 Abschnitte).
-    takt = re.search(r"alle (\d+) bis (\d+) Sekunden ein Wechsel", _muster_abschnitt("## Bildfolge"))
+    # Laenge in Sekunden: eine Bauanleitung darf enger sein als das Pruefprogramm, nie weiter.
+    laenge = re.search(r"(\d+) bis (\d+) Sekunden", _muster_abschnitt(datei, "## Wofür"))
+    assert laenge, "## Wofür nennt keine Länge"
+    assert kv.SEKUNDEN_MIN <= int(laenge.group(1)) <= int(laenge.group(2)) <= kv.SEKUNDEN_MAX
+    anzahl = re.search(r"(\d+) bis (\d+) Abschnitte", _muster_abschnitt(datei, "## Aufbau"))
+    if anzahl:
+        assert kv.ABSCHNITTE_MIN <= int(anzahl.group(1)) <= int(anzahl.group(2)) <= kv.ABSCHNITTE_MAX
+    takt = _TAKT.search(" ".join(_muster_abschnitt(datei, "## Bildfolge").split()))
     assert takt, "## Bildfolge nennt keinen Takt"
-    kurz, lang = int(takt.group(1)), int(takt.group(2))
-    assert kv.ABSCHNITT_S_MIN <= kurz <= lang <= kv.ABSCHNITT_S_MAX
-    beispiel = _beispiel()["kurzvideo"]
-    assert kurz <= beispiel["sekunden"] / len(beispiel["abschnitte"]) <= lang
+    kurz, lang, je_bild = int(takt.group(1)), int(takt.group(2)), takt.group(3) is not None
+    assert kurz <= lang
+    if je_bild:
+        # Takt je Bild: Ein Abschnitt traegt 1 bis 1 + WEITERE_MAX Bilder, seine Dauer muss dazu passen.
+        assert kurz <= kv.ABSCHNITT_S_MAX and lang * (1 + kv.WEITERE_MAX) >= kv.ABSCHNITT_S_MIN
+    else:
+        # Takt je Abschnitt: liegt in den Grenzen des Pruefprogramms.
+        assert kv.ABSCHNITT_S_MIN <= kurz <= lang <= kv.ABSCHNITT_S_MAX
+    if _vom_beispiel_genannt(datei):
+        # Das Beispiel der Vorlage (30 s, 8 Abschnitte, 14 Bilder) folgt dem Takt der Bauanleitung, die es nennt.
+        assert je_bild, "die vom Beispiel genannte Bauanleitung misst den Wechsel je Bild"
+        beispiel = _beispiel()["kurzvideo"]
+        bilder = sum(1 + len(a.get("weitere", [])) for a in beispiel["abschnitte"])
+        assert kurz <= beispiel["sekunden"] / bilder <= lang
 
 
-def test_muster_bauanleitung_einstieg_ist_figur_clips_an_der_frage():
-    bildfolge = " ".join(_muster_abschnitt("## Bildfolge").split())
-    bewegtbild = " ".join(_muster_abschnitt("## Bewegtbild").split())
+@_JE_MUSTER
+def test_muster_bauanleitung_einstieg_ist_figur_clip_stelle(datei):
+    stelle = MUSTER[datei][1]
+    bildfolge = " ".join(_muster_abschnitt(datei, "## Bildfolge").split())
+    bewegtbild = " ".join(_muster_abschnitt(datei, "## Bewegtbild").split())
     assert "Einstieg immer als Figur" in bildfolge
-    assert "an der Frage" in bewegtbild and "Einstieg" not in bewegtbild.replace("nie am Einstieg", "")
-    beispiel = _beispiel()["kurzvideo"]["abschnitte"]
-    assert beispiel[0]["bild"] == "avatar" and beispiel[1]["bild"] == "clip"
+    assert stelle in bewegtbild and "Einstieg" not in bewegtbild.replace("nie am Einstieg", "")
+    if _vom_beispiel_genannt(datei):
+        beispiel = _beispiel()["kurzvideo"]["abschnitte"]
+        assert beispiel[0]["bild"] == "avatar" and beispiel[1]["bild"] == "clip"
+
+
+@_JE_MUSTER
+def test_muster_bauanleitung_ohne_fremde_namen(datei):
+    if not WORKER.is_dir():
+        pytest.skip("Marketing-Worker fehlen")
+    sperrliste = sorted({p.name[: -len("_cli.py")].lower() for p in WORKER.glob("*_cli.py")} - {""})
+    text = datei.read_text(encoding="utf-8").lower()
+    for name in sperrliste:
+        assert name not in text
+
+
+def test_erklaer_reel_verbietet_keine_blenden():
+    assert "Übergangseffekte" not in ERKLAER_REEL.read_text(encoding="utf-8")
+    assert "45 bis 75 Sekunden" in _muster_abschnitt(ERKLAER_REEL, "## Wofür")
+
+
+def test_schnelles_reel_nennt_die_bildfolge():
+    bildfolge = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Bildfolge").split())
+    for teil in ("alle 2 bis 3 Sekunden ein Bildwechsel", "Im Schnitt knapp zwei Bilder je Satz",
+                 "bekommt der Abschnitt ein `weitere` mit `bei`", "ein Bild je Wort", "`motiv`",
+                 "ohne Text im Bild", "höchstens eine Folie"):
+        assert teil in bildfolge, teil
+    assert "ein bis zwei Bilder" not in bildfolge and "zwei Folien" not in bildfolge
+    # Ein Bild je Wort endet an der Grenze des Pruefprogramms: ein Abschnitt plus seine weiteren Bilder.
+    je_abschnitt = re.search(r"höchstens (\d+) Bilder je Abschnitt", bildfolge)
+    assert je_abschnitt and int(je_abschnitt.group(1)) == 1 + kv.WEITERE_MAX
+    aufbau = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Aufbau").split())
+    # Clip an Stelle 2 liegt in der Zuspitzung, weil der Einstieg genau ein Satz ist.
+    assert "Einstieg mit der Überraschung (ein Satz)" in aufbau
+    assert ("6 bis 10 Abschnitte, im Schnitt mindestens 2,5 Sekunden je Abschnitt, jeder ein kurzer ganzer Satz."
+            in aufbau)
+    nicht = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Nicht").split())
+    assert "Keine Folie am Einstieg" in nicht
+
+
+_ZAHLWORT = {"eine": 1, "einer": 1, "zwei": 2, "drei": 3, "vier": 4}   # "höchstens eine Folie" -> 1
+
+
+def test_beispiel_folgt_der_bauanleitung_die_es_nennt():
+    """Das Beispiel der Vorlage haelt alles Zaehlbare der Bauanleitung ein, die es nennt."""
+    datei = next(d for d in MUSTER if _vom_beispiel_genannt(d))
+    abschnitte = _beispiel()["kurzvideo"]["abschnitte"]
+    bildfolge = " ".join(_muster_abschnitt(datei, "## Bildfolge").split())
+    bewegtbild = " ".join(_muster_abschnitt(datei, "## Bewegtbild").split())
+    nicht = " ".join(_muster_abschnitt(datei, "## Nicht").split())
+    folien = re.search(r"höchstens (\w+) Folien?\b", bildfolge)
+    assert folien and folien.group(1) in _ZAHLWORT, "## Bildfolge nennt keine Höchstzahl der Folien"
+    assert sum(a["bild"] == "folie" for a in abschnitte) <= _ZAHLWORT[folien.group(1)]
+    # "Im Schnitt knapp zwei Bilder je Satz": je Satz (Abschnitt) im Mittel 1,5 bis 2 Bilder.
+    assert "Im Schnitt knapp zwei Bilder je Satz" in bildfolge
+    je_satz = sum(1 + len(a.get("weitere", [])) for a in abschnitte) / len(abschnitte)
+    assert 1.5 <= je_satz <= 2.0, je_satz
+    clip_max = re.search(r"Höchstens (\d+) Clip-Stellen?", bewegtbild)
+    assert clip_max and "nie am Einstieg" in bewegtbild
+    clips = [i for i, a in enumerate(abschnitte) for b in [a] + a.get("weitere", [])
+             if b["bild"] == "clip" and "bewegung" in b]
+    assert len(clips) <= int(clip_max.group(1)) and 0 not in clips
+    assert "Einstieg immer als Figur" in bildfolge and abschnitte[0]["bild"] == "avatar"
+    assert "Keine Folie am Einstieg" in nicht
+    assert all(b["bild"] != "folie" for b in [abschnitte[0]] + abschnitte[0].get("weitere", []))
+
+
+def _programm_verwirft_anzahl(sekunden: int, anzahl: int) -> bool:
+    """Fragt das Pruefprogramm selbst, ob es diese Zahl Abschnitte fuer diese Laenge ablehnt.
+
+    Nur die Regel zur Anzahl der Abschnitte zaehlt; andere Saetze (etwa Woerter in "sagt") gehoeren nicht dazu.
+    """
+    daten = copy.deepcopy(_beispiel()["kurzvideo"])
+    einstieg = {k: v for k, v in daten["abschnitte"][0].items() if k != "weitere"}
+    daten["sekunden"], daten["abschnitte"] = sekunden, [copy.deepcopy(einstieg) for _ in range(anzahl)]
+    return any(f.startswith(f'Für {sekunden} Sekunden braucht "abschnitte"') for f in kv.pruefen(daten))
+
+
+def test_schnelles_reel_nie_weiter_als_das_pruefprogramm():
+    wofuer = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Wofür").split())
+    aufbau = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Aufbau").split())
+    laenge = re.search(r"(\d+) bis (\d+) Sekunden", wofuer)
+    anzahl = re.search(r"(\d+) bis (\d+) Abschnitte", aufbau)
+    mindestens = re.search(r"mindestens (\d+(?:,\d+)?) Sekunden je Abschnitt", aufbau)
+    assert laenge and anzahl and mindestens
+    # Die Mindestdauer je Abschnitt ist die des Pruefprogramms, nicht eine eigene Zahl.
+    s_min = float(mindestens.group(1).replace(",", "."))
+    assert s_min == kv.ABSCHNITT_S_MIN
+    verworfen = []
+    for s in range(int(laenge.group(1)), int(laenge.group(2)) + 1):
+        for n in range(int(anzahl.group(1)), int(anzahl.group(2)) + 1):
+            if s / n < s_min:          # schliesst die Bauanleitung selbst aus
+                continue
+            if _programm_verwirft_anzahl(s, n):
+                verworfen.append((s, n))
+    assert verworfen == [], f"Die Bauanleitung erlaubt, was das Prüfprogramm verwirft: {verworfen}"
+    # Gegenprobe: ohne die Mindestdauer wuerde das Programm Faelle verwerfen, die Pruefung oben greift also.
+    assert _programm_verwirft_anzahl(int(laenge.group(1)), int(anzahl.group(2)))
 
 
 def test_bauen_kopiert_den_skill():

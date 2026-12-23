@@ -1,4 +1,5 @@
 """Werkbank-API (Arbeiter, Pult, Upload in Teilen) ohne echte DB - FalscheDB wie test_auftrag_api."""
+import copy
 import hashlib
 import json
 import re
@@ -8,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import medien_mandant, medienablage, server, video, werkbank
+from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.sync import _db
 from spaces.marketing.tests.test_bilder_api import FalschePsql
 from spaces.marketing.tests.test_pult_api import FalscheDB
@@ -201,6 +203,140 @@ def test_gliederung_ohne_stufen_422(db, c):
 def test_gliederung_nicht_dran_409(db, c):
     db.antworten = [[KOPF_OK], [{"k": None}]]
     assert c.post(f"{A}/{AID}/gliederung", json={"gliederung": gliederung(8)}, headers=B).status_code == 409
+
+
+# ─── Kurzform: ein ganzes Reel in einem Aufruf (Stufe B) ─────────────────
+
+KURZ = {"gliederung": {"titel": "T", "stufen": [{"name": "Kurzvideo", "szenen": [{"kurz": "a"}, {"kurz": "b"}]}]},
+        "szenen": [{"kurz": "a", "sprechtext": "Eins zwei drei. Vier fünf sechs.",
+                    "bild": {"schritte": [{"vorlage": "avatar", "ab_satz": 0},
+                                          {"vorlage": "bildszene", "ab_satz": 1, "datei": "probe/a.png"}]},
+                    "vorgabe": [{"nr": 1}, {"nr": 2}]}] * 2}
+
+
+def _szenen_mit(nr: int, **feld) -> dict:
+    """Kopie der Szenen von KURZ (die beiden Eintraege sind dasselbe Objekt), Szene `nr` mit geaenderten Feldern."""
+    szenen = copy.deepcopy(KURZ["szenen"])
+    szenen[nr - 1] = {**szenen[nr - 1], **feld}
+    return {"szenen": szenen}
+
+
+def test_kurzform_setzt_ueber_die_neue_funktion(db, c):
+    db.antworten = [[KOPF_OK], [{"n": 2}]]
+    r = c.post(f"{A}/{AID}/kurzform", json=KURZ, headers=B)
+    assert r.status_code == 200 and r.json() == {"szenen": 2}
+    assert "to_jsonb(w)->>'form'" in db.sql[0]
+    assert db.sql[1].startswith(f"SELECT marketing.video_kurzform_setzen('{AID}'::uuid, ")
+
+
+def test_kurzform_nicht_dran_409(db, c):
+    db.antworten = [[KOPF_OK], [{"n": None}]]
+    r = c.post(f"{A}/{AID}/kurzform", json=KURZ, headers=B)
+    assert r.status_code == 409 and r.json()["detail"] == "Die Kurzform ist gerade nicht dran"
+    assert len(db.sql) == 2
+
+
+@pytest.mark.parametrize("fehler", [
+    RuntimeError("psql: ERROR:  Szene 3: Pflichtfeld fehlt\n"
+                 "CONTEXT:  PL/pgSQL function marketing.video_kurzform_setzen"),
+    RuntimeError("ssh: Verbindung abgebrochen"),
+    None])                                                   # keine Zeile zurueck
+def test_kurzform_datenbankfehler_503_mit_festem_satz(db, c, fehler):
+    """Der Weg hat den Koerper selbst geprueft: ein Fehler der Datenbank beim Schreiben ist unerwartet. Er ist 503
+    (der Arbeiter versucht es im naechsten Durchlauf neu) mit genau einem festen Satz, nie die rohe Zeile."""
+    db.antworten = [[KOPF_OK], []]
+    db.fehler = [None, fehler]
+    r = c.post(f"{A}/{AID}/kurzform", json=KURZ, headers=B)
+    assert r.status_code == 503 and r.json()["detail"] == werkbank.KURZFORM_DB_FEHLER
+    assert werkbank.KURZFORM_DB_FEHLER == "Die Datenbank hat das Reel gerade nicht angenommen."
+    assert "Szene" not in r.text and "video_kurzform_setzen" not in r.text and len(db.sql) == 2
+
+
+def test_kurzform_unzulaessiges_zeichen_bleibt_422_ohne_schreiben(db, c):
+    db.antworten = [[KOPF_OK]]
+    r = c.post(f"{A}/{AID}/kurzform", json={**KURZ, **_szenen_mit(1, sprechtext="Eins\x00zwei.")}, headers=B)
+    assert r.status_code == 422 and r.json()["detail"] == "Ungueltige Eingabe (unzulaessiges Zeichen)"
+    assert len(db.sql) == 1
+
+
+@pytest.mark.parametrize("aenderung, satz", [
+    ({"szenen": KURZ["szenen"][:1]}, "Eine Kurzform braucht 2 bis 6 Szenen"),
+    ({"szenen": KURZ["szenen"] * 4}, "Eine Kurzform braucht 2 bis 6 Szenen"),
+    (_szenen_mit(1, bild={"schritte": [{"vorlage": "avatar", "ab_satz": n} for n in range(17)]}),
+     "Szene 1: Ein Bild der Kurzform braucht 2 bis 16 Schritte"),
+    (_szenen_mit(2, bild={"schritte": [{"vorlage": "agenda", "ab_satz": 0}, {"vorlage": "avatar", "ab_satz": 1}]}),
+     "Szene 2: Schritt 1 hat keine Vorlage des Hochformats"),
+    (_szenen_mit(1, vorgabe=[{"nr": n} for n in range(1, 6)]), "Szene 1: Die Vorgabe nennt 2 bis 4 Abschnitte"),
+    ({"gliederung": None}, "Eine Kurzform braucht eine Gliederung")])
+def test_kurzform_grenzen_422_ohne_schreiben(db, c, aenderung, satz):
+    db.antworten = [[KOPF_OK]]
+    r = c.post(f"{A}/{AID}/kurzform", json={**KURZ, **aenderung}, headers=B)
+    assert r.status_code == 422 and r.json()["detail"] == satz and len(db.sql) == 1
+
+
+@pytest.mark.parametrize("aenderung, satz", [
+    (_szenen_mit(2, sprechtext="   "), "Szene 2: Sprechtext fehlt"),
+    (_szenen_mit(1, sprechtext=None), "Szene 1: Sprechtext fehlt"),
+    ({"szenen": [KURZ["szenen"][0], "kein Objekt"]}, "Szene 2: Sprechtext fehlt"),
+    (_szenen_mit(1, bild=None), "Szene 1: Ein Bild der Kurzform braucht 2 bis 16 Schritte"),
+    (_szenen_mit(2, bild={"schritte": [{"vorlage": "avatar"}, "titel"]}),
+     "Szene 2: Schritt 2 hat keine Vorlage des Hochformats"),
+    (_szenen_mit(2, vorgabe=[{"nr": 1}]), "Szene 2: Die Vorgabe nennt 2 bis 4 Abschnitte"),
+    (_szenen_mit(1, vorgabe=None), "Szene 1: Die Vorgabe nennt 2 bis 4 Abschnitte"),
+    ({"gliederung": ["keine", "Gliederung"]}, "Eine Kurzform braucht eine Gliederung"),
+    ({"szenen": None}, "Eine Kurzform braucht 2 bis 6 Szenen"),
+    (_szenen_mit(1, sprechtext="x" * (werkbank.JSON_MAX + 1)), "Die Kurzform ist zu groß")])
+def test_kurzform_weitere_saetze_422_ohne_schreiben(db, c, aenderung, satz):
+    db.antworten = [[KOPF_OK]]
+    r = c.post(f"{A}/{AID}/kurzform", json={**KURZ, **aenderung}, headers=B)
+    assert r.status_code == 422 and r.json()["detail"] == satz and len(db.sql) == 1
+
+
+def test_kurzform_ohne_schluessel_401_fremder_auftrag_404(db, c):
+    kaputt = {**KURZ, "szenen": []}                            # 401 und 404 kommen vor jeder Pruefung (422)
+    assert c.post(f"{A}/{AID}/kurzform", json=kaputt).status_code == 401
+    assert c.post(f"{A}/{AID}/kurzform", json=kaputt, headers={"X-Bild-Key": "falsch"}).status_code == 401
+    assert db.sql == []
+    assert c.post(f"{A}/kaputt/kurzform", json=kaputt, headers=B).status_code == 404 and db.sql == []
+    db.antworten = [[]]
+    r = c.post(f"{A}/{AID}/kurzform", json=kaputt, headers=B)
+    assert r.status_code == 404
+    assert len(db.sql) == 1 and "an = 'marketing'" in db.sql[0] and "art = 'video'" in db.sql[0]
+    assert "SELECT marketing.video_" not in db.sql[0]
+
+
+def test_kurzform_text_geht_nur_gequotet_ins_sql(db, c):
+    boese = "a'); DROP TABLE x; --"
+    body = {**KURZ, **_szenen_mit(1, sprechtext=boese)}
+    db.antworten = [[KOPF_OK], [{"n": 2}]]
+    assert c.post(f"{A}/{AID}/kurzform", json=body, headers=B).status_code == 200
+    assert boese not in db.sql[1] and "a''); DROP TABLE x; --" in db.sql[1]
+    assert db.sql[1].endswith("::jsonb) AS n")
+
+
+def test_lange_form_grenzen_unveraendert():
+    assert (werkbank.SZENEN_MIN, werkbank.SZENEN_MAX) == (8, 15) and werkbank.SCHRITTE_MAX == 5
+
+
+def test_pult_werk_meldet_reel(db, c):
+    db.antworten = [[{**KOPF_OK, "form": "kurz"}], [{"w": {"auftrag": AID}}]]
+    r = c.get(f"{PW}/{AID}?mandant=fin2gether", headers=P)
+    assert r.status_code == 200 and r.json()["reel"] is True
+    assert "(SELECT to_jsonb(w)->>'form' FROM marketing.video_werke w WHERE w.auftrag = auftraege.id) AS form" \
+        in db.sql[0]
+    assert len(db.sql) == 2                                    # keine eigene Abfrage fuer das Kennzeichen
+    for kopf in ({**KOPF_OK, "form": "lang"}, KOPF_OK, {**KOPF_OK, "form": None}):   # ohne 119: form NULL
+        db.antworten = [[kopf], [{"w": {"auftrag": AID}}]]
+        assert c.get(f"{PW}/{AID}?mandant=fin2gether", headers=P).json()["reel"] is False
+
+
+def test_vorschlag_kopf_liest_form(db, c):
+    db.antworten = [[{"auftrag": AID, "szene": None, "tor": "gliederung", "stand": "offen", "mandant": "fin2gether",
+                      "nr": None, "form": "kurz"}]]
+    assert c.get(f"{PW}/v/{KENNUNG}", headers=P).status_code == 200
+    assert "(SELECT to_jsonb(w)->>'form' FROM marketing.video_werke w WHERE w.auftrag = v.auftrag) AS form" \
+        in db.sql[0]
+    assert len(db.sql) == 1
 
 
 TEXT = {"sprechtext": "Hallo.", "bildart": "slide", "uebergang": "schnitt", "quellen": [],
@@ -620,7 +756,8 @@ def test_pult_werk_mit_lebender_gliederung_nennt_kennung(db, c):
     assert r.status_code == 200 and r.json()["gliederung_kennung"] == KENNUNG
     assert set(r.json()) == {"werk", "stand", "werkbank", "gliederung_kennung", "kennungen",   # bisherige bleiben
                              "gesendet", "kein_kanal", "aussprache",                   # Brief 6: Aussprache je Firma
-                             "stimmwahl"}                                              # Brief 9: Stimmwahl (116)
+                             "stimmwahl",                                              # Brief 9: Stimmwahl (116)
+                             "reel"}                                                   # Kurzform (119)
     sql = db.sql[1]
     assert "szene IS NULL" in sql and "tor = 'gliederung'" in sql and "'wartend', 'offen'" in sql
     assert f"v.auftrag = '{AID}'::uuid" in sql
@@ -1066,7 +1203,7 @@ def test_selbst_nur_fuer_marketing_video(db, c):
     r = c.post(f"{A}/{AID}/selbst", headers=B)
     assert r.status_code == 404
     assert len(db.sql) == 1 and "an = 'marketing'" in db.sql[0] and "art = 'video'" in db.sql[0]
-    assert "marketing.video_" not in db.sql[0]
+    assert "SELECT marketing.video_" not in db.sql[0]      # der Kopf liest video_werke nur fuer form (119)
     assert c.post(f"{A}/kaputt/selbst", headers=B).status_code == 404 and len(db.sql) == 1
 
 
@@ -1617,3 +1754,152 @@ def test_stimme_aendern_spricht_nichts(db, c, stimmen):
     aufrufe = [s for s in db.sql if s.startswith("SELECT marketing.video_")]
     assert [s.split("(")[0] for s in aufrufe] == ["SELECT marketing.video_szene_stimme_setzen",
                                                   "SELECT marketing.video_werk_stimme_setzen"]
+
+
+# ─── Reel (Kurzform, 119): nur über das Konzept ändern (Sperren an Pult und Chat) ─────────────────────────────────
+
+KOPF_REEL = {**KOPF_OK, "form": "kurz"}
+VZ_REEL = {**VZ, "form": "kurz"}
+GESPERRT = [("post", f"{PW}/{AID}/szene/2/wunsch", {"wunsch": "x"}),
+            ("post", f"{PW}/{AID}/gliederung/wunsch", {"wunsch": "x"}),
+            ("post", f"{PW}/{AID}/szene/2/wunsch-entwurf", {"text": "x"}),
+            ("post", f"{PW}/{AID}/verbessern", {}), ("post", f"{PW}/{AID}/ganz-neu", {"wunsch": "x"}),
+            ("post", f"{PW}/{AID}/szene/2/text", {"text": "x", "fassung": 1}),
+            ("post", f"{PW}/{AID}/szene/2/oeffnen", {"wunsch": "anders"})]
+
+
+@pytest.mark.parametrize("methode, pfad, extra", GESPERRT)
+def test_reel_gesperrt_ohne_schreiben(db, c, methode, pfad, extra):
+    db.antworten = [[KOPF_REEL]]
+    r = getattr(c, methode)(pfad, json={"mandant": KOPF_OK["mandant"], "von": "seite", **extra}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == REEL_SATZ and len(db.sql) == 1
+
+
+def test_reel_urteil_nochmal_und_wunsch_am_vorschlag_gesperrt(db, c):
+    body = {"mandant": VZ["mandant"], "von": "seite"}
+    for extra in ({"urteil": "nochmal"}, {"urteil": "nochmal", "wunsch": "mehr Tempo"}):
+        db.sql.clear()
+        db.antworten = [[VZ_REEL]]
+        r = c.post(f"{PW}/v/{KENNUNG}/urteil", json={**body, **extra}, headers=P)
+        assert r.status_code == 409 and r.json()["detail"] == REEL_SATZ and len(db.sql) == 1, extra
+    db.sql.clear()
+    db.antworten = [[VZ_REEL]]
+    r = c.post(f"{PW}/v/{KENNUNG}/wunsch", json={**body, "wunsch": "mehr Tempo"}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == REEL_SATZ and len(db.sql) == 1
+    db.sql.clear()                                                            # passt geht durch
+    db.antworten = [[VZ_REEL], [{"e": {"ok": True, "stand": "text_ok"}}]]
+    r = c.post(f"{PW}/v/{KENNUNG}/urteil", json={**body, "urteil": "passt"}, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True, "stand": "text_ok"}
+    assert len(db.sql) == 2 and "SELECT marketing.video_entscheiden(" in db.sql[1] and "'passt'" in db.sql[1]
+
+
+def test_reel_sperre_fremde_firma_404_zuerst(db, c):
+    db.antworten = [[KOPF_REEL]]
+    r = c.post(f"{PW}/{AID}/verbessern", json={"mandant": "beispielfirma", "von": "seite"}, headers=P)
+    assert r.status_code == 404 and REEL_SATZ not in r.text
+
+
+@pytest.mark.parametrize("methode, pfad, extra", GESPERRT)
+def test_reel_sperre_nach_schluessel_kennung_und_firma(db, c, methode, pfad, extra):
+    """Reihenfolge wie bisher: Schlüssel (401), Kennung (404 ohne SQL), Firma (404 mit nur der Kopfabfrage); erst
+    danach die Sperre. Die 404 einer fremden Firma verrät nicht, dass es ein Reel ist."""
+    body = {"mandant": KOPF_OK["mandant"], "von": "seite", **extra}
+    assert getattr(c, methode)(pfad, json=body).status_code == 401 and db.sql == []
+    kaputt = pfad.replace(AID, "kein-auftrag")
+    assert getattr(c, methode)(kaputt, json=body, headers=P).status_code == 404 and db.sql == []
+    db.antworten = [[KOPF_REEL]]
+    r = getattr(c, methode)(pfad, json={**body, "mandant": "beispielfirma"}, headers=P)
+    assert r.status_code == 404 and r.json() == {"detail": "Unbekannter Auftrag"} and len(db.sql) == 1
+
+
+def test_reel_sperre_am_vorschlag_fremde_firma_404_zuerst(db, c):
+    body = {"mandant": "beispielfirma", "von": "seite"}
+    for pfad, extra in (("urteil", {"urteil": "nochmal"}), ("wunsch", {"wunsch": "mehr Tempo"})):
+        db.sql.clear()
+        db.antworten = [[VZ_REEL]]
+        r = c.post(f"{PW}/v/{KENNUNG}/{pfad}", json={**body, **extra}, headers=P)
+        assert r.status_code == 404 and r.json() == {"detail": "Unbekannter Vorschlag"} and len(db.sql) == 1, pfad
+
+
+OK = [{"ok": True}]
+ERLAUBT = [
+    ("szene/2/ton-neu", {}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_ton_neu("),
+    ("szene/2/oeffnen", {}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_oeffnen("),
+    ("szene/2/oeffnen", {"wunsch": "   "}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_oeffnen("),
+    ("vorgemerkt/anwenden", {"marke": "m"}, [[KOPF_REEL], GESENDET_NEIN, [{"e": {"ok": True, "szenen": 1}}]],
+     "video_vorgemerkt_anwenden("),
+    # Reel: gesendet und der Stand der Bildauftraege (120) in einer Abfrage (Schlusswelle Plan C)
+    ("an-sales", {"fassung": 1}, [[KOPF_REEL], [{"gesendet": False, "motive": {"motive": []}}], OK, [{"n": 1}]],
+     "video_an_sales("),
+    ("szene/2/nochmal-versuchen", {}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_nochmal("),
+    ("video/neu-bauen", {}, [[KOPF_REEL], GESENDET_NEIN, OK], "video_neu_bauen("),
+    ("stimme", {"name": None}, [[KOPF_REEL], GESENDET_NEIN, OK], "video_werk_stimme_setzen("),
+    ("szene/2/stimme", {"name": None}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_stimme_setzen("),
+]
+
+
+@pytest.mark.parametrize("pfad, extra, antworten, funktion", ERLAUBT)
+def test_reel_erlaubte_wege_schreiben(db, c, pfad, extra, antworten, funktion):
+    db.antworten = list(antworten)
+    r = c.post(f"{PW}/{AID}/{pfad}", json={**BODY, **extra}, headers=P)
+    assert r.status_code == 200, r.text
+    assert any(s.startswith(f"SELECT marketing.{funktion}") for s in db.sql)
+
+
+@pytest.mark.parametrize("methode, pfad, extra", GESPERRT)
+def test_lange_form_auf_den_gesperrten_wegen_unveraendert(db, c, methode, pfad, extra):
+    """Lange Form ('lang', NULL ohne 119, oder gar kein Feld): dieselbe Antwort, dasselbe SQL, gleich viele Abfragen."""
+    folge = [[{"id": SID}], GESENDET_NEIN, OK, [{"e": {"ok": True, "szenen": 1}}]]
+    gesehen = []
+    for kopf in (KOPF_OK, {**KOPF_OK, "form": None}, {**KOPF_OK, "form": "lang"}):
+        db.sql.clear()
+        db.antworten = [[kopf], *folge]
+        r = getattr(c, methode)(pfad, json={"mandant": KOPF_OK["mandant"], "von": "seite", **extra}, headers=P)
+        assert REEL_SATZ not in r.text and len(db.sql) > 1
+        assert any(s.startswith("SELECT marketing.video_") for s in db.sql), pfad
+        gesehen.append((r.status_code, r.json(), list(db.sql)))
+    assert gesehen[0] == gesehen[1] == gesehen[2]
+
+
+@pytest.mark.parametrize("pfad, extra", [("urteil", {"urteil": "nochmal", "wunsch": "w"}), ("wunsch", {"wunsch": "w"})])
+def test_lange_form_am_vorschlag_unveraendert(db, c, pfad, extra):
+    gesehen = []
+    for vz in (VZ, {**VZ, "form": None}, {**VZ, "form": "lang"}):
+        db.sql.clear()
+        db.antworten = [[vz], OK, [{"e": {"ok": True, "stand": "text_ok"}}]]
+        r = c.post(f"{PW}/v/{KENNUNG}/{pfad}", json={"mandant": VZ["mandant"], "von": "seite", **extra}, headers=P)
+        assert r.status_code == 200 and REEL_SATZ not in r.text
+        gesehen.append((r.json(), list(db.sql)))
+    assert gesehen[0] == gesehen[1] == gesehen[2]
+
+
+# Fix-Runde 1: auch „passt“ mit Wunsch schreibt beim Reel keinen Wunsch; „passt“ ohne Wunsch bleibt offen.
+
+def test_reel_passt_mit_wunsch_gesperrt(db, c):
+    db.antworten = [[VZ_REEL]]
+    r = c.post(f"{PW}/v/{KENNUNG}/urteil",
+               json={"mandant": VZ["mandant"], "von": "seite", "urteil": "passt", "wunsch": "mehr Tempo"}, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == REEL_SATZ and len(db.sql) == 1
+    assert not any(s.startswith("SELECT marketing.video_") for s in db.sql)
+
+
+@pytest.mark.parametrize("extra", [{}, {"wunsch": "   "}, {"wunsch": ""}, {"wunsch": None}])
+def test_reel_passt_ohne_wunsch_geht_durch(db, c, extra):
+    db.antworten = [[VZ_REEL], [{"e": {"ok": True, "stand": "text_ok"}}]]
+    r = c.post(f"{PW}/v/{KENNUNG}/urteil",
+               json={"mandant": VZ["mandant"], "von": "seite", "urteil": "passt", **extra}, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True, "stand": "text_ok"}
+    assert len(db.sql) == 2 and db.sql[1] == f"SELECT marketing.video_entscheiden('{KENNUNG}', 'passt', 'seite') AS e"
+
+
+def test_lange_form_passt_mit_wunsch_unveraendert(db, c):
+    gesehen = []
+    for vz in (VZ, {**VZ, "form": None}, {**VZ, "form": "lang"}):
+        db.sql.clear()
+        db.antworten = [[vz], OK, [{"e": {"ok": True, "stand": "text_ok"}}]]
+        r = c.post(f"{PW}/v/{KENNUNG}/urteil",
+                   json={"mandant": VZ["mandant"], "von": "seite", "urteil": "passt", "wunsch": "mehr Tempo"}, headers=P)
+        assert r.status_code == 200 and REEL_SATZ not in r.text and len(db.sql) == 3
+        assert "video_wunsch_setzen" in db.sql[1] and "video_entscheiden" in db.sql[2]
+        gesehen.append((r.json(), list(db.sql)))
+    assert gesehen[0] == gesehen[1] == gesehen[2]

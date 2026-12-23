@@ -22,7 +22,12 @@ DB = Path(__file__).resolve().parents[1] / "db"
 
 # {tabelle: grund}. Nur fuer Tabellen, die nachweislich bleiben sollen oder anders geraeumt werden; der Grund
 # belegt das aus dem Kommentar der Migration. mandanten selbst braucht keinen Eintrag (wird am Ende geloescht).
-AUSNAHMEN: dict[str, str] = {}
+AUSNAHMEN: dict[str, str] = {
+    # 120, Kopf "Marke loeschen": kein Eintrag in pult_mandant_loeschen, damit 120 keine vorhandene Funktion ersetzt.
+    # Live belegt in test_migration_120.py (test_marke_loeschen_nimmt_motive_mit und der Gegentest ohne Trigger).
+    "video_motive": "Ein eigener Trigger an video_werke (video_werke_motive_mit, ENABLE ALWAYS) loescht die "
+                    "Bildauftraege mit dem Werk, auch im replica-Modus von pult_mandant_loeschen.",
+}
 
 # Zeichenketten, Dollar-Rumpf (Funktionen, DO-Bloecke) und Kommentare; leftmost-first, darum zuerst die Zeichenkette.
 _UNSICHTBAR = re.compile(r"'(?:[^']|'')*'|\$(\w*)\$.*?\$\1\$|--[^\n]*|/\*.*?\*/", re.DOTALL)

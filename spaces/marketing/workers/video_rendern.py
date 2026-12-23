@@ -215,7 +215,8 @@ def ablauf(gesprochen, plan: list, bloecke: list, einblendungen: list) -> dict:
     }
 
 
-def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path) -> float:
+def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path,
+                  auftrag_ordner: Path | None = None) -> float:
     """Eine gesprochene Szene -> ein Clip im Einheitsformat von `normal_argumente` (H.264 yuv420p, 30 fps,
     1920x1080 oder bei szene["format"] == "hoch" 1080x1920, AAC 48 kHz Stereo, faststart), damit sich Clips spaeter
     ohne Neukodierung verbinden lassen. Das Format liest `video_slides.format_von`; hochkant gibt es nur die
@@ -232,6 +233,9 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     die Kennung TAKT_KENNUNG (fuer die Szenenblende in video_zusammen). Fehlen dabei einem Satz
     die Wort-Zeiten (`video_slides.im_takt`), bricht die Szene vor jeder Datei mit `RenderFehler` ab. Ohne Takt bleibt
     jeder Aufruf wie zuvor und es entsteht keine `ablauf.json`; eine alte im Ordner wird immer zuerst entfernt.
+
+    Ordner des Auftrags (23.12.2026): `auftrag_ordner` geht an `video_bild.finden`; nur damit gibt es Bilder
+    "auftrag/<rel>" (Bilder aus Motiven dieses einen Auftrags). Ohne ihn bleibt jeder Aufruf wie zuvor.
     """
     ordner, ziel = Path(ordner), Path(ziel)
     (ordner / "ablauf.json").unlink(missing_ok=True)       # kein alter Ablauf zaehlt als neuer, auch nach Fehlern
@@ -282,7 +286,7 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     for i, p in enumerate(plan, 1):
         if p.vorlage not in video_bild.VORLAGEN_MIT_BILD:
             continue
-        quelle = video_bild.finden(p.felder.get("datei"), bild_ordner)
+        quelle = video_bild.finden(p.felder.get("datei"), bild_ordner, auftrag_ordner=auftrag_ordner)
         if quelle is None:
             raise RenderFehler(f"Das Bild nennt eine Bilddatei, die es nicht gibt (Schritt {i}).")
         name = f"bild{i}{quelle.suffix.lower()}"

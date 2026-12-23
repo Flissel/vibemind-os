@@ -33,6 +33,5 @@ Kurze Sätze, direkte Anrede. Keine Begrüßung, kein Abspann.
 
 ## Nicht
 
-- Keine Übergangseffekte zwischen Szenen.
 - Keine Kundennamen.
 - Keine Versprechen, die das Wissen nicht deckt.

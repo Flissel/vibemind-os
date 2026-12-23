@@ -65,6 +65,8 @@ class Attrappe:
         self.verbessert = 0
         self.aussprache: dict | None = None      # Brief 6: {eintraege, eingerichtet} aus pult_werk, None = fehlt
         self.stimmwahl: dict | None = None       # Brief 9: {namen, werk, da} aus pult_werk, None = fehlt (alte API)
+        self.reel: bool | None = None            # Kurzform (119): reel aus pult_werk, None = fehlt (alte API)
+        self.motive: dict | None = None          # Bilder aus Motiven (120): motive aus pult_werk, None = fehlt
 
     def einsetzen(self, monkeypatch):
         def mach(name, holen):
@@ -81,10 +83,12 @@ class Attrappe:
                                    "kennungen": self.kennungen, "stand": self.stand, "werkbank": self.zaehler,
                                    "gesendet": self.gesendet, "kein_kanal": self.kein_kanal,
                                    **({"aussprache": self.aussprache} if self.aussprache is not None else {}),
-                                   **({"stimmwahl": self.stimmwahl} if self.stimmwahl is not None else {})})
+                                   **({"stimmwahl": self.stimmwahl} if self.stimmwahl is not None else {}),
+                                   **({"reel": self.reel} if self.reel is not None else {}),
+                                   **({"motive": self.motive} if self.motive is not None else {})})
         for name in ("werk_wunsch", "werk_urteil", "werk_szene_nochmal", "werk_szene_oeffnen", "werk_szene_ton_neu",
                      "werk_neu_schreiben", "werk_neu_bauen", "werk_text_selbst", "werk_aussprache_merken",
-                     "werk_aussprache_entfernen", "werk_stimme", "werk_szene_stimme"):
+                     "werk_aussprache_entfernen", "werk_stimme", "werk_szene_stimme", "werk_motiv_neu"):
             mach(name, lambda *w: self.ok)
         for name in ("werk_wunsch_entwurf", "werk_ganz_neu", "werk_an_sales"):
             mach(name, lambda *w: {"ok": True})

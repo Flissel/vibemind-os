@@ -25,13 +25,16 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_slides,
                                    video_texte)
-from spaces.marketing.workers import video_takt
+from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
+from spaces.marketing.workers import kurzform_probe, video_stimme, video_takt, werkbank_ablage, werkbank_kurzform
+from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
 from spaces.marketing.workers.video_rendern import szene_rendern
@@ -62,6 +65,19 @@ SATZ_TAGESGRENZE = "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die
 SATZ_ZAEHLER = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
 SATZ_STIMME = "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
 STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
+NUR_LOKAL_ENV = "WERKBANK_STIMME_NUR_LOKAL"
+SATZ_NUR_LOKAL = ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst liegt nicht auf diesem Rechner oder "
+                  "die bezahlte Stimme ist direkt eingestellt. Gesprochen wird nichts.")
+SATZ_BEZAHLT_TROTZ_SCHALTER = ("Der Sprech-Dienst hat trotz Schalter mit der bezahlten Stimme gesprochen. Die Szene ist "
+                               "angehalten.")
+SATZ_BILDERZEUGUNG = "Die Bilderzeugung lief in der Wartezeit nicht. Fehlende Bilder holst du mit „Bild neu“ nach."
+SATZ_MOTIVE_BESTELLEN = ("Die Werkbank konnte die Bilder für dieses Reel nicht bestellen. Gib das Konzept neu an die "
+                         "Werkbank.")
+SATZ_BILD_NEU_GESCHEITERT = "Das neue Bild für Abschnitt {abschnitt} ist nicht gelungen. Das bisherige bleibt."
+SATZ_KURZFORM_ABGELEHNT = "Die Werkbank nahm das Reel nicht an: {grund}"     # 422 der Route kurzform: aufgegeben
+SATZ_KURZFORM_DATENBANK = "Die Datenbank nimmt das Reel gerade nicht an. Die Werkbank versucht es weiter."   # 5xx
+# 5xx beim Schreiben der Bildauftraege (anlegen, erledigt, abschliessen, einsetzen): einmal je Auftrag
+SATZ_MOTIVE_DATENBANK = "Die Datenbank nimmt die Bilder gerade nicht an. Die Werkbank versucht es weiter."
 
 
 class BudgetErschoepft(Exception):
@@ -207,6 +223,7 @@ class _Lauf:
         self.gedaechtnis = _gedaechtnis(api)
         self.budget = jetzt() < self.gedaechtnis.get("budget_bis", 0.0)
         self.zaehler: dict[str, int] = {}           # Modell-Aufrufe je Werk in diesem Takt (fuer den Deckel)
+        self.motive_offen: set[str] = set()         # Reels, die in diesem Takt nicht weitergegeben werden (_motive)
 
     def gezaehlt(self, aid: str) -> None:
         self.zaehler[aid] = self.zaehler.get(aid, 0) + 1
@@ -313,7 +330,9 @@ def _gedaechtnis(api) -> dict:
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
              "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
-             "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None}
+             "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None,
+             "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
+             "motive_abgewiesen": set(), "kurzform_datenbank": set(), "motive_datenbank": set()}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -440,6 +459,8 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
         return None
     if _gliederung_geparkt(c, werk):
         return None
+    if _ist_reel(werk):                   # Kurzform: vor Konzept-, Budget-, Deckel- und Modellweg
+        return _kurzform(c, werk)
     if (not wunsch and not werk.get("gliederung") and fassung == 0
             and aid not in c.gedaechtnis["konzept_verworfen"]):
         # Nur die ERSTE Fassung eines Konzept-Auftrags: eins zu eins aus dem Konzept, ohne Modell.
@@ -501,6 +522,452 @@ def _gliederung_speichern(c: _Lauf, werk: dict, gliederung: dict) -> str | None:
         raise
     c.selbst(aid)                         # Selbstlauf (112): der Vorschlag wird sofort entschieden
     return "gliederung"
+
+
+# --- Kurzform: ein Reel aus dem geprueften Konzept, ohne Modell (Stufe B, 23.12.2026) -------------------------
+# Traegt die Eingabe ein Objekt `kurzvideo`, baut der Arbeiter Gliederung und Szenen selbst (werkbank_kurzform) und
+# gibt sie der API in einem Aufruf. Kein Modell, kein Kontext, kein Budget, kein Deckel; auch eine Szene, die
+# spaeter nach `geplant` faellt, geht nie an das Modell (_texte gibt sie mit REEL_SATZ auf).
+
+def _ist_reel(werk: dict) -> bool:
+    """`eingabe` ist ein Objekt mit dem Schluessel `kurzvideo` (ob es gueltig ist, prueft erst die Kurzform)."""
+    eingabe = werk.get("eingabe")
+    return isinstance(eingabe, dict) and "kurzvideo" in eingabe
+
+
+def _figur_gross_fuer(werk: dict) -> Callable[[int, int], bool]:
+    """figur_gross(nr, anzahl) fuer die Pruefung der Kurzform: dieselbe Figur wie spaeter der Render (hochkant, mit
+    `anzahl` Szenen im Werk, Bildart slide)."""
+    def gross(nr: int, anzahl: int) -> bool:
+        probe = {**werk, "szenen": [{"nr": i} for i in range(1, anzahl + 1)]}
+        return _format_und_figur(probe, {"nr": nr, "format": "hoch", "bildart": "slide"}, {"bildart": "slide"})[1]
+    return gross
+
+
+def _kurzform_bauen(c: _Lauf, werk: dict) -> werkbank_kurzform.Kurzform | None:
+    """Pruefen und bauen (werkbank_kurzform.kurzform). Ein Fund wird aufgegeben (Grund am Server, bis ein neuer Wunsch
+    oder eine neue Fassung kommt); dann None."""
+    aid = str(werk["auftrag"])
+    wunsch = str(werk.get("gliederung_wunsch") or "").strip()
+    try:
+        return werkbank_kurzform.kurzform(aid, werk["eingabe"]["kurzvideo"], _figur_gross_fuer(werk))
+    except (KurzformFehler, ValueError) as f:
+        # ValueError: bauen und Pruefung widersprechen sich; der Text ist intern und geht nicht hinaus
+        grund = f.satz if isinstance(f, KurzformFehler) else SATZ_UNBAUBAR
+        LOG.warning("Kurzform nicht gebaut: %s", type(f).__name__)
+        c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, grund, wunsch), _gliederung_schluessel(werk))
+        return None
+
+
+def _kurzform(c: _Lauf, werk: dict) -> str | None:
+    """Reel bauen und abgeben: "gliederung" (angenommen), "fehler" (aufgegeben mit Grund am Server, bis ein neuer
+    Wunsch oder eine neue Fassung kommt) oder None (409: das Reel ist gerade nicht dran; oder es wartet auf die Bilder
+    seiner Motive). Ein Fund der Pruefung und ein 422 der API werden aufgegeben (SATZ_KURZFORM_ABGELEHNT); andere
+    Fehler der API gehen an _schritt (der naechste Durchlauf versucht es), bei 5xx (die Datenbank nahm das Reel nicht
+    an) mit einmal je Auftrag dem Hinweis kurzform_datenbank.
+
+    Nennt das Konzept Motive (Stufe C), werden sie vor dem Bauen bestellt und entschieden (_motive_entscheiden):
+    solange eines offen ist und die Frist der Datenbank nicht um ist, gibt der Durchlauf None zurueck, ohne zu schlafen
+    und ohne Versuch oder Hinweis; der naechste Durchlauf nimmt das Werk wieder (es steht weiter in `geplant`). Erst
+    danach wird mit den geholten Bildern noch einmal gebaut und abgegeben. Ohne Motive wie vorher, ohne weiteren
+    Aufruf."""
+    aid = str(werk["auftrag"])
+    wunsch = str(werk.get("gliederung_wunsch") or "").strip()
+    schluessel = _gliederung_schluessel(werk)
+    k = _kurzform_bauen(c, werk)
+    if k is None:
+        return "fehler"
+    liste = werkbank_kurzform.motive_aus(werk["eingabe"]["kurzvideo"])
+    gesehen: list[str] = []
+    if liste:
+        entschieden = _motive_entscheiden(c, werk, liste)
+        if not isinstance(entschieden, list):
+            return entschieden            # None: warten; "fehler": aufgegeben
+        gesehen = entschieden
+        k = _kurzform_bauen(c, werk)      # jetzt mit den Bildern im Ordner des Auftrags
+        if k is None:
+            return "fehler"
+    c.lease(aid)
+    try:
+        c.api.kurzform(aid, k.gliederung, k.szenen)
+    except ApiFehler as e:
+        if e.code == 409:                 # das Reel ist gerade nicht dran (anderer Stand)
+            return None
+        if e.code == 422:                 # die API nimmt diese Form nie: aufgeben statt jeden Lauf neu bauen (N4)
+            LOG.warning("Kurzform abgelehnt: API 422")
+            grund = SATZ_KURZFORM_ABGELEHNT.format(grund=str(e.grund or "")[:200]).rstrip()
+            c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, grund, wunsch), schluessel)
+            return "fehler"
+        if isinstance(e.code, int) and e.code >= 500 and aid not in c.gedaechtnis["kurzform_datenbank"]:
+            # voruebergehend: nichts geparkt, der naechste Durchlauf versucht es; einmal je Auftrag sichtbar
+            c.hinweis(aid, "kurzform_datenbank", SATZ_KURZFORM_DATENBANK)
+            c.gedaechtnis["kurzform_datenbank"].add(aid)
+        raise
+    if k.fehlend > 0:
+        c.hinweis(aid, "kurzform_bilder_fehlen", hinweis_fehlend(k.fehlend))
+    if gesehen:
+        _motive_gesehen(c, aid, gesehen)
+    c.selbst(aid)                         # Selbstlauf (112): der Vorschlag wird sofort entschieden
+    return "gliederung"
+
+
+# --- Bilder aus Motiven (Stufe C): bestellen, warten ohne zu schlafen, holen ---------------------------------------
+# Die Frist rechnet die Datenbank (video_motive: frist_abgelaufen); der Arbeiter rechnet keine Zeit und schlaeft nie.
+
+_MOTIV_OFFEN = ("offen", "in_arbeit")
+_MOTIV_DATEI = re.compile(r"m[0-9]{2}-[0-9]-[0-9]{1,3}-[0-9]{1,2}\.jpg")    # wie video_motiv_fertig (120)
+GRUND_MOTIVE = "Die Werkbank nahm die Bildaufträge nicht an:"             # 422 beim Anlegen, mit dem Satz der API
+
+
+def _ganzzahl(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _motive_datenbank(c: _Lauf, aid: str, e: Exception) -> None:
+    """Ein 5xx beim Schreiben der Bildauftraege (anlegen, erledigt, abschliessen, einsetzen): voruebergehend, der
+    naechste Durchlauf versucht es; einmal je Auftrag sichtbar (wie kurzform_datenbank). Sonst nichts."""
+    if (isinstance(e, ApiFehler) and isinstance(e.code, int) and e.code >= 500
+            and aid not in c.gedaechtnis["motive_datenbank"]):
+        c.hinweis(aid, "kurzform_motive_datenbank", SATZ_MOTIVE_DATENBANK)
+        c.gedaechtnis["motive_datenbank"].add(aid)
+
+
+def _motiv_zeilen(stand) -> list[dict]:
+    """Die Zeilen aus dem Stand von `api.motive`; ein Stand ohne Liste ist ein Fehler der API (ValueError, dann
+    versucht es der naechste Durchlauf)."""
+    zeilen = stand.get("motive") if isinstance(stand, dict) else None
+    if not isinstance(zeilen, list):
+        raise ValueError("Stand der Bildauftraege ohne Liste")
+    return [z for z in zeilen if isinstance(z, dict)]
+
+
+def _motive_holen(c: _Lauf, aid: str, motive: list[dict], endgueltig: list[str] | None = None) -> list[str]:
+    """Jede Zeile `fertig` mit `datei` nach `auftrag_ordner(aid) / motiv_name(abschnitt, bild, fassung)` laden, wenn
+    sie dort noch fehlt (ueber die .teil-Datei des Clients; ein Fehler hinterlaesst nichts). Rueckgabe: ids der
+    geladenen und schon vorhandenen Zeilen. Eine Zeile, die nicht geladen werden konnte, fehlt in der Rueckgabe und
+    bleibt damit ungesehen; ein spaeterer Durchlauf versucht es wieder. Wirft nie.
+
+    Mit der Liste `endgueltig` (nur _motive, nach der Gliederung): eine Zeile, deren Bild nie mehr kommen kann, landet
+    dort - 4xx beim Holen, oder `datei` am Server leer und das Bild fehlt hier (dann ohne Aufruf); eine leere `datei`
+    mit dem Bild hier zaehlt als vorhanden. Ohne die Liste gilt das bisherige Verhalten (Gliederung)."""
+    try:
+        ordner = werkbank_ablage.auftrag_ordner(aid)
+    except ValueError:
+        LOG.warning("Motivbilder: Kennung des Auftrags passt nicht")
+        return []
+    ids: list[str] = []
+    for m in motive:
+        if not isinstance(m, dict) or m.get("stand") != "fertig":
+            continue
+        mid, datei = m.get("id"), m.get("datei")
+        a, b, f = m.get("abschnitt"), m.get("bild"), m.get("fassung")
+        ohne_datei = endgueltig is not None and datei in (None, "")
+        datei_ok = ohne_datei or (isinstance(datei, str) and _MOTIV_DATEI.fullmatch(datei) is not None)
+        if not (isinstance(mid, str) and mid and datei_ok and _ganzzahl(a) and _ganzzahl(b) and _ganzzahl(f)):
+            LOG.warning("Motivbild mit unpassenden Angaben")
+            continue
+        try:
+            ziel = ordner / werkbank_kurzform.motiv_name(a, b, f)
+            if not ziel.is_file():
+                if ohne_datei:              # am Server weg: kein Aufruf, es kommt nie mehr
+                    endgueltig.append(mid)
+                    continue
+                ordner.mkdir(parents=True, exist_ok=True)
+                c.api.motiv_holen(aid, datei, ziel)
+        except Exception as e:  # noqa: BLE001 - ein Bild, das nicht kommt, haelt die anderen nicht auf
+            LOG.warning("Motivbild holen scheiterte: %s", type(e).__name__)
+            if endgueltig is not None and _endgueltig(e):
+                endgueltig.append(mid)
+            continue
+        ids.append(mid)
+    return ids
+
+
+def _motive_entscheiden(c: _Lauf, werk: dict, liste: list[dict]) -> list[str] | str | None:
+    """Die Motive bestellen (wiederholbar) und ihren Stand lesen. Rueckgabe:
+
+    - None: warten. Ein Motiv ist offen und die Frist ist nicht um; oder ein fertiges Bild liess sich vor der Frist
+      nicht holen; oder die Datenbank nimmt die Bestellung gerade nicht an (409, anderer Stand; einmal je Werk der
+      Hinweis SATZ_MOTIVE_BESTELLEN).
+    - "fehler": 422 beim Anlegen, aufgegeben mit Grund am Server.
+    - sonst die ids, die nach dem Setzen des Reels als gesehen gemeldet werden: geholte Bilder und gescheiterte.
+
+    Ist die Frist um und noch etwas offen, werden die offenen beendet (abschliessen) und der Stand neu gelesen; wurde
+    nie ein Motiv abgeholt, einmal der Hinweis SATZ_BILDERZEUGUNG. Andere Fehler der API gehen an _schritt."""
+    aid = str(werk["auftrag"])
+    c.lease(aid)
+    try:
+        c.api.motive_anlegen(aid, liste)
+    except ApiFehler as e:
+        if e.code == 409:                 # warten; ohne Zeilen gibt es keine Frist, also einmal je Werk ein Hinweis
+            LOG.warning("Bildauftraege nicht angelegt: API 409")
+            if aid not in c.gedaechtnis["motive_abgelehnt"]:
+                c.hinweis(aid, "kurzform_motive_bestellen", SATZ_MOTIVE_BESTELLEN)
+                c.gedaechtnis["motive_abgelehnt"].add(aid)
+            return None
+        if e.code == 422:                 # wie N4: nie wieder gleich, also aufgeben statt jeden Lauf neu bestellen
+            LOG.warning("Bildauftraege abgelehnt: API 422")
+            grund = f"{GRUND_MOTIVE} {str(e.grund or '')[:200]}".rstrip()
+            wunsch = str(werk.get("gliederung_wunsch") or "").strip()
+            c.aufgeben(lambda: c.api.gliederung_aufgegeben(aid, grund, wunsch), _gliederung_schluessel(werk))
+            return "fehler"
+        _motive_datenbank(c, aid, e)      # 5xx: an _schritt, der naechste Durchlauf bestellt wieder
+        raise
+    stand = c.api.motive(aid)
+    zeilen = _motiv_zeilen(stand)
+    abgelaufen = stand.get("frist_abgelaufen") is True
+    if any(z.get("stand") in _MOTIV_OFFEN for z in zeilen):
+        if not abgelaufen:
+            return None
+        try:
+            c.api.motive_abschliessen(aid)
+        except ApiFehler as e:
+            # 4xx aendert sich durch Wiederholen nicht: die Frist ist um, also mit dem bauen, was da ist (offene
+            # Bilder fehlen im Reel und bleiben ungesehen). 5xx und Netz gehen an _schritt (naechster Durchlauf).
+            if not _endgueltig(e):
+                _motive_datenbank(c, aid, e)
+                raise
+            LOG.warning("Bildauftraege beenden abgelehnt: API %s", e.code)
+        if stand.get("vergeben") is not True:
+            c.hinweis(aid, "kurzform_bilderzeugung", SATZ_BILDERZEUGUNG)
+        zeilen = _motiv_zeilen(c.api.motive(aid))     # ein Bild kann noch vor dem Beenden fertig geworden sein
+    geholt = _motive_holen(c, aid, zeilen)
+    fertige = [z.get("id") for z in zeilen if z.get("stand") == "fertig"]
+    if not abgelaufen and any(i not in geholt for i in fertige):
+        return None
+    gescheitert = [z["id"] for z in zeilen
+                   if z.get("stand") == "gescheitert" and isinstance(z.get("id"), str) and z["id"]]
+    return geholt + gescheitert
+
+
+def _motive_gesehen(c: _Lauf, aid: str, ids: list[str], fassung_von: dict | None = None) -> None:
+    """Die Bildauftraege als gesehen melden. Scheitert das voruebergehend, wird es nachgemeldet (N1); das gesetzte
+    Reel kostet es nicht. Lehnt die API endgueltig ab (4xx), merkt sich der Prozess je Motiv und Fassung, dass es
+    gemeldet ist (`motive_abgewiesen`): _motive meldet es dann nicht in jedem Durchlauf neu. Ohne `fassung_von`
+    (Gliederung) gilt Fassung 1 - "Bild neu" gibt es erst nach der Gliederung (video_motiv_neu, 120)."""
+    melden = lambda: c.api.motive_erledigt(aid, ids)    # noqa: E731
+    try:
+        melden()
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Bildauftraege als gesehen melden scheiterte: %s", type(e).__name__)
+        if not _endgueltig(e):
+            c.gedaechtnis["meldungen_offen"][("motive_erledigt", aid)] = melden
+            _motive_datenbank(c, aid, e)
+        else:
+            c.gedaechtnis["motive_abgewiesen"].update((aid, i, (fassung_von or {}).get(i, 1)) for i in ids)
+
+
+# --- "Bild neu" nach der Gliederung: neues Bild einsetzen (Stufe C) -----------------------------------------------
+# Der Betreiber bestellt ein Bild eines fertigen Reels neu (video_motiv_neu, 120). Der Auftrag steht dann wieder in
+# der Werkbank, waehrend alle Szenen fertig sein koennen. _motive gibt ihn nicht weiter (_fertig), solange ein Motiv
+# offen oder in Arbeit ist oder ein fertiges Bild noch nicht eingesetzt ist. frist_abgelaufen gilt nur vor der
+# Gliederung und wird hier nicht gelesen. Eingesetzt in eine fertige Szene, setzt die Datenbank ton_aus_variante:
+# _erzeugen rendert die Szene dann aus dem behaltenen Ton (_ton_wiederverwenden), ohne neu zu sprechen.
+
+def _motiv_reel(werk: dict) -> bool:
+    """Ein Reel, dessen Konzept Motive nennt: nur fuer solche Reels gibt es Bildauftraege, den Ordner des Auftrags
+    und den behaltenen Ton. Wirft nie."""
+    try:
+        return _ist_reel(werk) and bool(werkbank_kurzform.motive_aus(werk["eingabe"]["kurzvideo"]))
+    except Exception:  # noqa: BLE001 - ein unlesbares Konzept hat keine Motive
+        return False
+
+
+def _szene_mit_abschnitt(werk: dict, abschnitt: int) -> dict | None:
+    """Die Szene des Werks, deren `vorgabe` den Abschnitt `abschnitt` nennt (bauen packt jeden Abschnitt in genau eine
+    Szene), oder None."""
+    for s in werk.get("szenen") or []:
+        vorgabe = s.get("vorgabe") if isinstance(s, dict) else None
+        if isinstance(vorgabe, list) and any(isinstance(v, dict) and v.get("nr") == abschnitt
+                                             and _ganzzahl(v.get("nr")) for v in vorgabe):
+            return s
+    return None
+
+
+def _zeigt(bild, datei: str) -> bool:
+    """Nennt der gespeicherte Bildplan einer Szene genau diese Datei?"""
+    schritte = bild.get("schritte") if isinstance(bild, dict) else None
+    return isinstance(schritte, list) and any(isinstance(s, dict) and s.get("datei") == datei for s in schritte)
+
+
+def _bild_neu_gescheitert(c: _Lauf, aid: str, zeile: dict) -> None:
+    """Einmal je Motiv und Fassung (der Schluessel haelt es auch am Server) SATZ_BILD_NEU_GESCHEITERT."""
+    mid, fassung = str(zeile.get("id")), zeile.get("fassung")
+    if not (_ganzzahl(fassung) and _ganzzahl(zeile.get("abschnitt"))):
+        return
+    schluessel = f"motiv_neu_{mid[:8].lower()}_f{fassung}"
+    if (aid, schluessel) in c.gedaechtnis["bild_neu_gemeldet"]:
+        return
+    c.hinweis(aid, schluessel, SATZ_BILD_NEU_GESCHEITERT.format(abschnitt=zeile["abschnitt"]))
+    c.gedaechtnis["bild_neu_gemeldet"].add((aid, schluessel))
+
+
+def _bild_kommt_nie(c: _Lauf, aid: str, zeile: dict) -> None:
+    """Ein fertiges Bild, das nie mehr eingesetzt werden kann (Holen oder Einsetzen endgueltig abgelehnt): ein neu
+    bestelltes Bild (Fassung ab 2) mit SATZ_BILD_NEU_GESCHEITERT, ein Bild der ersten Fassung mit dem Satz der
+    Gliederung zu fehlenden Bildern (hinweis_fehlend(1): an seiner Stelle bleibt das Ersatzbild). Einmal je Motiv
+    und Fassung."""
+    fassung = zeile.get("fassung")
+    if _ganzzahl(fassung) and fassung >= 2:
+        _bild_neu_gescheitert(c, aid, zeile)
+        return
+    schluessel = f"motiv_fehlt_{str(zeile.get('id'))[:8].lower()}_f{fassung}"
+    if (aid, schluessel) in c.gedaechtnis["bild_neu_gemeldet"]:
+        return
+    c.hinweis(aid, schluessel, hinweis_fehlend(1))
+    c.gedaechtnis["bild_neu_gemeldet"].add((aid, schluessel))
+
+
+def _motiv_pfad(z: dict) -> str:
+    """Wie die Szene ein Motivbild nennt: auftrag/m<aa>-<b>-f<F>.jpg."""
+    return f"{video_bild.AUFTRAG}/{werkbank_kurzform.motiv_name(z['abschnitt'], z['bild'], z['fassung'])}"
+
+
+def _motive(c: _Lauf, werk: dict) -> str | None:
+    """Neue Bilder eines Reels nach der Gliederung. Ohne Reel mit Motiven oder vor der Gliederung sofort None, ohne
+    Aufruf. Sonst wird der Stand gelesen (nur Zeilen mit erledigt falsch zaehlen):
+
+    - gescheitert, neu bestellt (Fassung ab 2): der Hinweis, dann als gesehen gemeldet; das alte Bild bleibt. Die
+      erste Fassung gehoert der Gliederung (dort Hinweis und Nachmelden) und bleibt hier unberuehrt.
+    - fertig: in jedem Durchlauf werden alle fertigen Bilder geholt, die hier fehlen. Ist ein neues Bild am Server
+      endgueltig weg (4xx beim Holen, leere `datei`), der Hinweis (_bild_kommt_nie) und gesehen; das alte Bild
+      bleibt. Nennt keine Szene den Abschnitt, gesehen (kann nie gezeigt werden). Zeigt die Szene genau diese Datei
+      schon, nur gesehen; sonst das Reel neu bauen (werkbank_kurzform.bauen) und je betroffener Szene einmal
+      motiv_einsetzen mit dem neuen Bild der Szene. true -> "motiv" (der Rest dieses Werks ruht bis zum naechsten
+      Durchlauf, sein Stand ist veraltet); false, Holen oder Einsetzen mit 5xx/Netz -> spaeter wieder; Einsetzen
+      mit 4xx -> wie oben endgueltig.
+    - offen oder in_arbeit: warten, ohne Versuch und ohne zu schlafen. Ist ein neu bestelltes Bild (Fassung ab 2)
+      offen, einmal je Durchlauf abschliessen (_neu_bestellt_abschliessen: die Datenbank entscheidet die Frist).
+
+    Solange etwas wartet oder der Stand nicht lesbar ist, bleibt der Auftrag in `c.motive_offen`: _fertig gibt ihn
+    nicht weiter (fuegt nicht zusammen). Rueckgabe "motiv" oder None; ein Fehler beim Lesen geht an _schritt."""
+    if not _motiv_reel(werk) or werk.get("gliederung_stand") == "geplant":
+        return None
+    aid = str(werk["auftrag"])
+    c.motive_offen.add(aid)                 # fail-closed: erst ein gelesener, erledigter Stand gibt das Werk frei
+    zeilen = _motiv_zeilen(c.api.motive(aid))
+    wartet = any(z.get("stand") in _MOTIV_OFFEN for z in zeilen)
+    if any(z.get("stand") == "offen" and _ganzzahl(z.get("fassung")) and z["fassung"] >= 2 for z in zeilen):
+        _neu_bestellt_abschliessen(c, aid)
+    abgewiesen = c.gedaechtnis["motive_abgewiesen"]     # gemeldet, aber endgueltig abgelehnt: gilt als gesehen
+    neu = [z for z in zeilen if z.get("erledigt") is not True and isinstance(z.get("id"), str) and z["id"]
+           and (aid, z["id"], z.get("fassung")) not in abgewiesen]
+    gesehen: list[str] = []
+    for z in neu:
+        # die erste Fassung gehoert der Gliederung (Hinweis kurzform_bilder_fehlen, Nachmelden dort): hier nur
+        # ein neu bestelltes Bild (Fassung ab 2)
+        if z.get("stand") == "gescheitert" and _ganzzahl(z.get("fassung")) and z["fassung"] >= 2:
+            _bild_neu_gescheitert(c, aid, z)
+            gesehen.append(z["id"])
+    fertig = [z for z in neu if z.get("stand") == "fertig"]
+    je_szene: dict[str, tuple[dict, list[dict]]] = {}
+    # in jedem Durchlauf alle fertigen Bilder des Auftrags (nur fehlende werden geladen, sonst nur ein Blick auf die
+    # Datei): das neue Reel und jedes neue Rendern brauchen auch die alten, und das Aufraeumen kann sie entfernt haben
+    # je Auftrag, Motiv UND Fassung als endgueltig weg erkannt: diese Fassung nie wieder fragen; ein neues "Bild neu"
+    # (Fassung + 1, dieselbe id) wird wieder geholt
+    weg = c.gedaechtnis["motiv_weg"]
+    ist_weg = lambda z: (aid, z.get("id"), z.get("fassung")) in weg    # noqa: E731
+    nie: list[str] = []
+    geholt = set(_motive_holen(c, aid, [z for z in zeilen if z.get("stand") == "fertig" and not ist_weg(z)], nie))
+    weg.update((aid, z["id"], z.get("fassung")) for z in zeilen if z.get("id") in nie)
+    for z in fertig:
+        if z["id"] in nie or ist_weg(z):    # in diesem oder einem frueheren Durchlauf (dann scheiterte das Melden)
+            _bild_kommt_nie(c, aid, z)      # am Server endgueltig weg: Hinweis, gesehen, das alte Bild bleibt
+            gesehen.append(z["id"])
+            continue
+        if z["id"] not in geholt:
+            wartet = True                   # 5xx oder Netz: ein spaeterer Durchlauf holt es wieder
+            continue
+        szene = _szene_mit_abschnitt(werk, z["abschnitt"])
+        datei = _motiv_pfad(z)
+        if szene is None or not _ganzzahl(szene.get("nr")):
+            LOG.warning("Motivbild ohne passende Szene - als gesehen gemeldet")    # keine Szene kann es je zeigen
+            gesehen.append(z["id"])
+        elif _zeigt(szene.get("bild"), datei):
+            gesehen.append(z["id"])         # schon eingesetzt (etwa wenn das Melden scheiterte): nicht noch einmal
+        else:
+            je_szene.setdefault(str(szene.get("id")), (szene, []))[1].append(z)
+    gesetzt = False
+    if je_szene:
+        neues = werkbank_kurzform.bauen(aid, werk["eingabe"]["kurzvideo"])
+        for sid, (szene, liste) in je_szene.items():
+            ergebnis = _motiv_einsetzen(c, aid, sid, szene, liste, neues)
+            if ergebnis is True:
+                gesetzt = True
+            elif ergebnis is False:
+                wartet = True
+            else:
+                gesehen += ergebnis         # endgueltig abgelehnt: gemeldet, das alte Bild bleibt
+    if gesehen:
+        _motive_gesehen(c, aid, gesehen, {z["id"]: z.get("fassung") for z in neu})
+    if not wartet and not gesetzt:
+        c.motive_offen.discard(aid)
+    return "motiv" if gesetzt else None
+
+
+def _neu_bestellt_abschliessen(c: _Lauf, aid: str) -> None:
+    """Ein neu bestelltes Bild (Fassung ab 2) ist offen: die Datenbank beendet es, wenn seine Frist um ist
+    (video_motive_abschliessen, 14 Minuten ab "Bild neu"; der Arbeiter rechnet keine Zeit und schlaeft nicht). Einmal
+    je Durchlauf und Auftrag, die Zahl wird nicht gebraucht und der Stand nicht neu gelesen: der naechste Durchlauf
+    sieht es als gescheitert (Hinweis, gesehen, das alte Bild bleibt). Ein Fehler kostet den Durchlauf nicht; der
+    naechste fragt wieder (5xx: einmal je Auftrag der Hinweis). Wirft nie."""
+    try:
+        c.api.motive_abschliessen(aid)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Neu bestelltes Bild beenden scheiterte: %s", type(e).__name__)
+        _motive_datenbank(c, aid, e)
+
+
+def _motiv_einsetzen(c: _Lauf, aid: str, sid: str, szene: dict, zeilen: list[dict],
+                     neues: werkbank_kurzform.Kurzform) -> bool | list[str]:
+    """Das neue Bild der Szene (aus dem neu gebauten Reel) einsetzen. True = eingesetzt; False = spaeter wieder
+    (die Szene nimmt es gerade nicht, das Bild fehlt im neuen Plan, oder ein voruebergehender Fehler); eine Liste =
+    endgueltig abgelehnt (4xx): je Motiv der Hinweis, die ids gehen als gesehen zurueck. Wirft nie."""
+    nr = szene["nr"]
+    ids = [z["id"] for z in zeilen]
+    bild = neues.szenen[nr - 1].get("bild") if 1 <= nr <= len(neues.szenen) else None
+    if not all(_zeigt(bild, _motiv_pfad(z)) for z in zeilen):
+        LOG.warning("Neues Bild fehlt im neu gebauten Plan der Szene %d - spaeter wieder", nr)
+        return False
+    try:
+        return c.api.motiv_einsetzen(sid, bild, ids) is True
+    except Exception as e:  # noqa: BLE001 - ein Bild, das nicht kommt, haelt die anderen Szenen nicht auf
+        LOG.warning("Bild einsetzen scheiterte: %s", type(e).__name__)
+        if not _endgueltig(e):
+            _motive_datenbank(c, aid, e)
+            return False
+    for z in zeilen:
+        _bild_kommt_nie(c, aid, z)
+    return ids
+
+
+def _reel_szenen_aufgeben(c: _Lauf, werk: dict) -> None:
+    """Jede Szene eines Reels in `geplant` (noch nicht aufgegeben) einmal mit REEL_SATZ aufgeben: ein Reel wird im
+    Konzept geaendert, nie hier ueber das Modell."""
+    for s in werk.get("szenen") or []:
+        sid, wunsch = str(s.get("id")), str(s.get("wunsch") or "")
+        if (s.get("stand") != "geplant" or s.get("aufgegeben")
+                or ("szene", sid, wunsch) in c.gedaechtnis["aufgegeben"]):
+            continue
+        c.aufgeben(lambda sid=sid, wunsch=wunsch: c.api.szene_aufgegeben(sid, REEL_SATZ, wunsch),
+                   ("szene", sid, wunsch))
+
+
+def _reel_laenge_pruefen(c: _Lauf, werk: dict) -> None:
+    """Nach dem Zusammenfuegen eines Reels: weicht die Summe der Szenendauern um mehr als ein Viertel von
+    kurzvideo.sekunden ab, ein Hinweis an den Betreiber (ohne Neubau). Ohne lesbare Zahlen nichts. Wirft nie."""
+    try:
+        soll = werk["eingabe"]["kurzvideo"].get("sekunden")
+        dauern = [s.get("dauer_s") for s in werk.get("szenen") or [] if isinstance(s, dict)]
+        if (not isinstance(soll, (int, float)) or isinstance(soll, bool) or soll <= 0 or not dauern
+                or not all(isinstance(d, (int, float)) and not isinstance(d, bool) for d in dauern)):
+            return
+        ist = sum(dauern)
+        if abs(ist - soll) > soll / 4:
+            soll_text = int(soll) if float(soll).is_integer() else soll     # 30.0 heisst "30"
+            c.hinweis(str(werk["auftrag"]), "kurzform_laenge", SATZ_LAENGE.format(ist=round(ist), soll=soll_text))
+    except Exception as e:  # noqa: BLE001 - der Hinweis darf das fertige Video nicht kosten
+        LOG.warning("Laenge des Reels nicht pruefbar: %s", type(e).__name__)
 
 
 # --- Schritt 2: Szenentexte ----------------------------------------------------------------------
@@ -650,6 +1117,9 @@ def _fertige_folgen(werk: dict) -> dict[int, list[str]]:
 def _texte(c: _Lauf, werk: dict) -> str | None:
     if werk.get("gliederung_stand") != "text_ok":
         return None
+    if _ist_reel(werk):                   # Kurzform: kein Modell, auch nicht fuer eine Szene in `geplant`
+        _reel_szenen_aufgeben(c, werk)
+        return None
     aid = str(werk["auftrag"])
     zeilen = [s for s in werk.get("szenen") or [] if s.get("stand") == "geplant" and not s.get("aufgegeben")
               and ("szene", str(s.get("id")), str(s.get("wunsch") or "")) not in c.gedaechtnis["aufgegeben"]]
@@ -736,6 +1206,8 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
 def _satz_fuer(phase: str, e: Exception) -> str:
     """Kurzer deutscher Satz nach Phase und Fehlerklasse; nie der Ausnahmetext (kann Text oder Pfade enthalten)."""
     art = type(e).__name__
+    if phase == "sprechen" and _bezahlt_trotz_schalter(e):
+        return SATZ_BEZAHLT_TROTZ_SCHALTER
     if isinstance(e, TimeoutError) or art == "TimeoutExpired":
         return {"sprechen": "Das Sprechen der Szene hat zu lange gedauert.",
                 "rendern": "Das Rendern der Szene hat zu lange gedauert."}.get(phase, f"Der Schritt {phase} hat zu lange gedauert.")
@@ -781,6 +1253,24 @@ def _stimme_bereit(c: _Lauf) -> bool:
     return bereit
 
 
+def nur_lokal() -> bool:
+    """Schalter WERKBANK_STIMME_NUR_LOKAL = "1": die Werkbank spricht nur mit der lokalen Stimme, nie mit der
+    bezahlten. Bei jedem Aufruf gelesen; Vorgabe aus."""
+    return os.environ.get(NUR_LOKAL_ENV, "").strip() == "1"
+
+
+def _nur_lokal_gesperrt() -> bool:
+    """Schalter an, aber die bezahlte Stimme ist direkt eingestellt oder der Sprech-Dienst liegt nicht auf diesem
+    Rechner: dann wird gar nicht gesprochen."""
+    return nur_lokal() and (direkt_elevenlabs() or not kurzform_probe.dienst_lokal(video_stimme.DIENST))
+
+
+def _bezahlt_trotz_schalter(e: Exception) -> bool:
+    """Schalter an, und der Sprech-Dienst hat trotzdem mit der bezahlten Stimme gesprochen (Merkmal von
+    `kurzform_probe.lokal_senden`)."""
+    return nur_lokal() and getattr(e, kurzform_probe.BEZAHLT_GESPROCHEN, False) is True
+
+
 _ENDE_WEG = " \t\r\n.,;:!?…-–—/\\(|&+„‚«»\"'"     # am Ende einer gekuerzten Zeile nicht stehen lassen
 
 
@@ -806,8 +1296,9 @@ def an_wortgrenze(text: str, n: int = 60) -> str:
 # gesprochen hat. Eine lokale Stimme zaehlt nie und wird nie begrenzt.
 
 def _sprech_weg(c: _Lauf) -> str | None:
-    """"direkt", "dienst" oder None (ohne Zaehler: nicht zaehlen, nicht begrenzen)."""
-    if c.tageszaehler is None:
+    """"direkt", "dienst" oder None (ohne Zaehler oder mit dem Schalter nur lokal: nicht zaehlen, nicht
+    begrenzen; die lokale Stimme zaehlt nie)."""
+    if c.tageszaehler is None or nur_lokal():
         return None
     return "direkt" if direkt_elevenlabs() else "dienst"
 
@@ -969,11 +1460,18 @@ def _sprechen_gezaehlt(c: _Lauf, weg: str | None, aid8: str, nr: int, text: str,
     ueber den Dienst eine gezaehlte Zeile nur, wenn ElevenLabs sprach oder sprechen sollte. aussprache: die Liste
     der Firma (Brief 6), geht unveraendert an `c.sprechen`; an der Zaehlung aendert sie nichts. takt: Schluesselwoerter
     fuers Sprechen im Takt (`_takt_fuer`); None laesst den Aufruf wie bisher, damit jedes `sprechen` ohne diese
-    Schluesselwoerter weiter passt."""
+    Schluesselwoerter weiter passt.
+    Schalter nur lokal (`nur_lokal`): zusaetzlich `senden=kurzform_probe.lokal_senden`, jeder Satz geht also mit
+    der lokalen Stimme an den Sprech-Dienst; nennt die Antwort eine andere, scheitert die Szene (StimmeFehler).
+    `weg` ist dann None (`_sprech_weg`): gezaehlt wird nur ein Satz, den der Dienst trotzdem bezahlt sprach, wie
+    ein bezahlter Satz, der danach scheiterte. Ohne Schalter bleibt der Aufruf wortgleich wie bisher."""
+    weiter = {"senden": kurzform_probe.lokal_senden} if nur_lokal() else {}
     try:
-        gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {}, **(takt or {}))
+        gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {}, **(takt or {}), **weiter)
     except Exception as e:
-        if weg == "direkt":
+        if _bezahlt_trotz_schalter(e) and c.tageszaehler is not None:
+            _dienst_buchen(c, aid8, nr, "fehler")
+        elif weg == "direkt":
             _buchen(c, "ergebnis", aid8, nr, weg, "fehler")
         elif weg == "dienst" and getattr(e, "elevenlabs", False) is True:
             _dienst_buchen(c, aid8, nr, "fehler")
@@ -1100,20 +1598,110 @@ def _takt_fuer(werk: dict, zeile: dict, nr: int) -> dict | None:
     return {"takt": True, "endhalt_s": video_takt.ENDHALT_S if letzte else 0.0}
 
 
+def _ton_meta(variante: int, zeile: dict, stimme: str, takt: dict | None) -> dict:
+    """Was zum behaltenen Ton einer Szene gehoert, damit er spaeter nur zur selben Szene passt."""
+    return {"variante": variante, "sprechtext": str(zeile.get("sprechtext") or ""), "stimme": stimme,
+            "takt": takt is not None}
+
+
+def _ton_wiederverwenden(c: _Lauf, werk: dict, zeile: dict, stimme: str, ordner: Path):
+    """Der behaltene Ton fuer eine Reel-Szene, die nur wegen eines neuen Bildes neu gerendert wird, oder None (dann
+    wird gesprochen wie immer). Einziges Zeichen ist ton_aus_variante der Zeile (120): nicht NULL heisst, der Ton der
+    Variante mit genau dieser Nummer gilt. Er wird nur genommen, wenn ton.json genau diese Variante, denselben
+    Sprechtext, dieselbe Stimme und den Takt nennt und die Szene jetzt im Takt gesprochen wuerde; die WAV-Dateien
+    liegen danach in `ordner`. Passt er nicht, wird `ordner` wieder geleert. Wirft nie."""
+    alt = zeile.get("ton_aus_variante")
+    if not _ist_reel(werk) or not _ganzzahl(alt):
+        return None
+    try:
+        nr = int(zeile["nr"])
+        if _takt_fuer(werk, zeile, nr) is None:
+            return None
+        geladen = werkbank_ablage.ton_laden(werkbank_ablage.ton_ordner(str(werk["auftrag"]), nr), ordner)
+        if geladen is None:
+            LOG.warning("Behaltener Ton fehlt (Szene %d) - die Szene wird neu gesprochen", nr)
+        else:
+            meta, gesprochen = geladen
+            erwartet = _ton_meta(alt, zeile, stimme, {})
+            if (_ganzzahl(meta.get("variante")) and meta.get("takt") is True and gesprochen.takt is True
+                    and all(meta.get(k) == v for k, v in erwartet.items())):
+                LOG.info("Szene %d aus dem behaltenen Ton (Variante %d)", nr, alt)
+                return gesprochen
+            LOG.warning("Behaltener Ton passt nicht zur Szene %d - die Szene wird neu gesprochen", nr)
+    except Exception as e:  # noqa: BLE001 - ohne behaltenen Ton wird gesprochen wie immer
+        LOG.warning("Behaltener Ton nicht nutzbar: %s", type(e).__name__)
+    shutil.rmtree(ordner, ignore_errors=True)        # nichts vom nicht passenden Ton bleibt fuers Sprechen liegen
+    return None
+
+
+def _ton_schluessel(aid: str, zeile: dict) -> tuple:
+    return aid, zeile.get("nr"), zeile.get("ton_aus_variante")
+
+
+def _ton_vorab(c: _Lauf, werk: dict, naechste: dict) -> bool:
+    """Vor den Pruefungen zum Sprechen: wird die naechste Szene aus dem behaltenen Ton gerendert? Nur ein Reel mit
+    Motiven, ton_aus_variante eine ganze Zahl, und der Ton fuer genau diese Variante laedt und passt - dieselbe
+    Pruefung wie nach dem Nehmen (_ton_wiederverwenden mit dem Lader der Ablage, in den Arbeitsordner der Szene, der
+    danach wieder geleert wird). Ist der Ton fuer diese Szene und Variante einmal nach dem Nehmen nicht nutzbar
+    gewesen (_ton_nicht_nutzbar), immer nein: dann wird mit allen Pruefungen gesprochen, nie im Kreis. Wirft nie."""
+    if not _motiv_reel(werk) or not _ganzzahl(naechste.get("ton_aus_variante")) or not _ganzzahl(naechste.get("nr")):
+        return False
+    aid = str(werk["auftrag"])
+    if _ton_schluessel(aid, naechste) in c.gedaechtnis["ton_kaputt"]:
+        return False
+    try:
+        stimme, _ = stimme_bestimmen(werk, naechste, c.stimmen)     # nur der Name; nicht eingetragen hindert nicht
+        ordner = Path(c.ordner(aid.replace("-", "")[:8], naechste["nr"]))
+        shutil.rmtree(ordner, ignore_errors=True)
+        passt = _ton_wiederverwenden(c, werk, naechste, stimme, ordner) is not None
+        shutil.rmtree(ordner, ignore_errors=True)
+        return passt
+    except Exception as e:  # noqa: BLE001 - im Zweifel wird gesprochen wie immer
+        LOG.warning("Behaltenen Ton vorab pruefen scheiterte: %s", type(e).__name__)
+        return False
+
+
+def _ton_nicht_nutzbar(c: _Lauf, aid: str, zeile: dict) -> None:
+    """Merkt sich je Prozess: fuer diese Szene und Variante passt der behaltene Ton nicht (siehe _ton_vorab)."""
+    c.gedaechtnis["ton_kaputt"].add(_ton_schluessel(aid, zeile))
+    LOG.warning("Behaltener Ton fuer Szene %s nicht nutzbar - sie wird beim naechsten Mal gesprochen", zeile.get("nr"))
+
+
+def _ton_behalten(aid: str, nr: int, ordner: Path, gesprochen, meta: dict) -> None:
+    """Den Ton der Szene behalten (werkbank_ablage.ton_sichern), damit ein spaeteres "Bild neu" ihn wieder findet.
+    Scheitert das, nur eine Warnung: die Szene ist trotzdem fertig."""
+    try:
+        werkbank_ablage.ton_sichern(ordner, werkbank_ablage.ton_ordner(aid, nr), gesprochen, meta)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Ton der Szene %d nicht behalten: %s", nr, type(e).__name__)
+
+
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     aid = str(werk["auftrag"])
     _fehler_nachmelden(c, werk)
-    if not _stimme_bereit(c):       # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
-        return None
     naechste = _naechste_szene(c, werk)
-    if naechste is not None:        # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
-        name, wartet = stimme_bestimmen(werk, naechste, c.stimmen)
-        if wartet:
-            return _stimme_fehlt(c, aid, name)
-    weg = _sprech_weg(c)
-    frei = _tagesgrenze_frei(c, werk, weg)     # vor dem Nehmen: ueber der Grenze wird keine Leihe verbraucht
-    if frei is not True:
-        return None if frei is None else "tagesgrenze"
+    # "Bild neu" (Stufe C): wird die naechste Szene aus dem behaltenen Ton gerendert, gibt es keinen Weg zum Sprechen,
+    # also auch keine der vier Pruefungen davor (keine Anfrage an den Sprech-Dienst, keine Tagesgrenze)
+    wieder = naechste is not None and _ton_vorab(c, werk, naechste)
+    weg = None
+    if not wieder:
+        # Sperre nur lokal vor der Bereitschaftspruefung: mit Schalter und fremdem Sprech-Dienst geht keine Anfrage
+        # hinaus. Vor dem Nehmen: keine Leihe, nichts gesprochen, nichts gebucht
+        if _nur_lokal_gesperrt():
+            if not _szene_wartet(c, werk):
+                return None
+            _tag_hinweis(c, aid, f"stimme_nur_lokal_{c.heute():%Y_%m_%d}", SATZ_NUR_LOKAL)    # einmal je Werk und Tag
+            return "wartet"
+        if not _stimme_bereit(c):   # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
+            return None
+        if naechste is not None:    # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
+            name, wartet = stimme_bestimmen(werk, naechste, c.stimmen)
+            if wartet:
+                return _stimme_fehlt(c, aid, name)
+        weg = _sprech_weg(c)
+        frei = _tagesgrenze_frei(c, werk, weg)     # vor dem Nehmen: ueber der Grenze wird keine Leihe verbraucht
+        if frei is not True:
+            return None if frei is None else "tagesgrenze"
     zeile = c.api.szene_nehmen(aid)
     if not zeile:
         return None
@@ -1121,7 +1709,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     if sid in c.gedaechtnis["fehler_offen"]:        # der Server kennt ihren Fehler noch nicht: nicht noch einmal rendern
         return "fehler"
     stimme, wartet = stimme_bestimmen(werk, zeile, c.stimmen)     # die frisch genommene Zeile zaehlt
-    if wartet:
+    if wartet and not wieder:
         # inzwischen umgestellt: nicht sprechen, nicht buchen; die Leihe laeuft ab und die Szene wird neu vergeben
         return _stimme_fehlt(c, aid, stimme)
     variante = int(zeile.get("variante") or 0)
@@ -1129,7 +1717,14 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     name = f"wb-{aid8}-s{nr:02d}-f{variante}.mp4"
     ordner = Path(c.ordner(aid8, nr))
     shutil.rmtree(ordner, ignore_errors=True)       # hoechstens der letzte Versuch je Szene bleibt liegen
-    if weg == "direkt" and not _buchen(c, "sprechen", aid8, nr, weg, "begonnen"):
+    motiv_reel = _motiv_reel(werk)
+    gesprochen = _ton_wiederverwenden(c, werk, zeile, stimme, ordner)
+    if gesprochen is None and wieder:
+        # ohne die Pruefungen genommen, der Ton passt aber doch nicht: nicht sprechen, die Szene scheitert nicht. Die
+        # Leihe laeuft ab; _ton_vorab sagt fuer diese Szene und Variante ab jetzt nein, gesprochen wird mit Pruefungen.
+        _ton_nicht_nutzbar(c, aid, zeile)
+        return None
+    if gesprochen is None and weg == "direkt" and not _buchen(c, "sprechen", aid8, nr, weg, "begonnen"):
         # fail-closed: ohne gebuchte Zeile kein Sprechen. Die Szene wartet; ihre Leihe laeuft ab und sie wird neu
         # vergeben (kein Fehler, den erst "Nochmal versuchen" loest).
         _zaehler_kaputt(c, ZaehlerFehler())
@@ -1138,10 +1733,12 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     phase = "sprechen"
     try:
         ordner.mkdir(parents=True, exist_ok=True)
-        gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner,
-                                        firmen_aussprache(werk), _takt_fuer(werk, zeile, nr))
-        if getattr(gesprochen, "worte_quelle", "") == "geschaetzt":     # Untertitel ungenauer; die Szene laeuft weiter
-            LOG.warning("Wort-Zeiten geschaetzt (Szene %d)", nr)
+        takt = _takt_fuer(werk, zeile, nr)
+        if gesprochen is None:
+            gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner,
+                                            firmen_aussprache(werk), takt)
+            if getattr(gesprochen, "worte_quelle", "") == "geschaetzt":     # Untertitel ungenauer; Szene laeuft weiter
+                LOG.warning("Wort-Zeiten geschaetzt (Szene %d)", nr)
         phase = "rendern"
         ziel = ordner / name
         rahmen = erklaer_rahmen(werk, zeile)
@@ -1155,7 +1752,10 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         if isinstance(marke, dict) and not marke.get("grund_art"):   # Grund aus dem Stilprofil (stil_mandant)
             grund = stil_werkbank.grund_art(stil_mandant(werk))
             marke = {**marke, "grund_art": grund} if grund else marke
-        dauer = c.rendern(szene, gesprochen, marke, ordner, ziel)
+        if motiv_reel:                    # Bilder aus Motiven liegen im Ordner des Auftrags (auftrag/...)
+            dauer = c.rendern(szene, gesprochen, marke, ordner, ziel, werkbank_ablage.auftrag_ordner(aid))
+        else:
+            dauer = c.rendern(szene, gesprochen, marke, ordner, ziel)
         if not isinstance(dauer, (int, float)) or isinstance(dauer, bool):
             dauer = gesprochen.dauer_s
         phase = "hochladen"
@@ -1173,6 +1773,8 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         return _szene_scheitert(c, sid, phase, e)
     except Exception as e:  # noqa: BLE001 - jede Ausnahme gehoert dieser einen Szene (auch HTTPException)
         return _szene_scheitert(c, sid, phase, e)
+    if motiv_reel:                        # unter der neuen Variante: ein weiteres "Bild neu" findet ihn wieder
+        _ton_behalten(aid, nr, ordner, gesprochen, _ton_meta(variante, zeile, stimme, takt))
     shutil.rmtree(ordner, ignore_errors=True)
     return "clip"
 
@@ -1205,6 +1807,8 @@ def _schritt(werk: dict, schritt, c: _Lauf) -> str | None:
 def _fertig(c: _Lauf, werk: dict) -> str | None:
     if c.fertigstellen is None or not werk.get("alle_fertig"):
         return None
+    if str(werk["auftrag"]) in c.motive_offen:      # ein Bild aus "Bild neu" steht noch aus (_motive)
+        return None
     if werk.get("hf_blockiert"):      # ein Higgsfield-Uebergang wartet auf Vorschlag, Freigabe oder Clip (Migration 102)
         return None
     if int(werk.get("video_fassung") or 0) != 0 and not werk.get("video_veraltet"):
@@ -1229,6 +1833,8 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
     if ergebnis == "fehler":
         c.gedaechtnis["aufgegeben"][schluessel] = True
         return "fehler"
+    if _ist_reel(werk):                   # nur ein Hinweis, kein Neubau
+        _reel_laenge_pruefen(c, werk)
     return "video"
 
 
@@ -1237,8 +1843,9 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
                   brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
                   stimmen=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
-    Szenentexte, hoechstens eine Szene erzeugen, fertigstellen. Rueckgabe: das letzte Ergebnis - leer, gliederung,
-    texte, clip, video, wartet, deckel, tagesgrenze, stimme_fehlt, budget oder fehler (budget gewinnt, wenn die
+    Szenentexte, neue Bilder eines Reels einsetzen (_motive), hoechstens eine Szene erzeugen, fertigstellen.
+    Rueckgabe: das letzte Ergebnis - leer, gliederung, texte, motiv, clip, video, wartet, deckel, tagesgrenze,
+    stimme_fehlt, budget oder fehler (budget gewinnt, wenn die
     Tagesgrenze der Modell-Aufrufe im Durchlauf getroffen wurde; tagesgrenze = die Szene wartet auf den naechsten Tag
     fuers Sprechen; stimme_fehlt = die gewaehlte Stimme ist am Sprech-Rechner nicht eingetragen). Am Deckel haelt nur
     das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen. `stimmen`: liefert die bekannten
@@ -1265,7 +1872,7 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     ergebnis = "wartet" if werke else "leer"
     for werk in werke:
         gedeckelt = False
-        for schritt in (_gliederung, _texte, _erzeugen, _fertig):
+        for schritt in (_gliederung, _texte, _motive, _erzeugen, _fertig):
             if gedeckelt and schritt in (_gliederung, _texte):
                 continue
             try:
@@ -1275,6 +1882,13 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
                 gedeckelt, r = True, "deckel"
             if r:
                 ergebnis = r
+            # Der Stand dieses Werks ist veraltet: ein Bild ist eingesetzt (motiv), oder die Kurzform eines Reels legte
+            # die Szenen an, fertig fuers Sprechen (gliederung). Wer weiter mit ihm arbeitet, sieht die Szenen nicht:
+            # so nahm _erzeugen nach der Kurzform schon Szene 1, und _takt_fuer hielt sie fuer die letzte (Halt am
+            # Ende mitten im Reel). Der naechste Durchlauf liest den Stand neu. Die Langform bleibt wie bisher (ihre
+            # Szenen brauchen nach der Gliederung erst Texte).
+            if r == "motiv" or (r == "gliederung" and _ist_reel(werk)):
+                break
     return "budget" if c.budget else ergebnis
 
 
@@ -1290,6 +1904,24 @@ class _Gesundheit(BaseHTTPRequestHandler):
         pass
 
 
+_AUFGERAEUMT: dict = {"tag": None}
+
+
+def _taeglich_aufraeumen(heute: date, jetzt: float) -> None:
+    """Einmal am Tag je Prozess alte Ordner `ton` und `auftrag` der Ablage loeschen (werkbank_ablage.aufraeumen).
+    Nur zwischen zwei Durchlaeufen gerufen, also nie mitten im Schritt eines Auftrags. Ein Fehler steht nur im Log;
+    versucht wird es erst am naechsten Tag wieder."""
+    if _AUFGERAEUMT["tag"] == heute:
+        return
+    _AUFGERAEUMT["tag"] = heute
+    try:
+        geloescht = werkbank_ablage.aufraeumen(jetzt)
+        if geloescht:
+            LOG.info("Ablage aufgeraeumt: %d alte Ordner", geloescht)
+    except Exception as e:  # noqa: BLE001 - das Aufraeumen darf die Werkbank nie aufhalten
+        LOG.warning("Ablage aufraeumen scheiterte: %s", type(e).__name__)
+
+
 def main() -> None:
     umgebung_laden()
     basis, schluessel = os.environ.get("MARKETING_BILD_URL", ""), os.environ.get("MARKETING_BILD_KEY", "")
@@ -1298,6 +1930,7 @@ def main() -> None:
     api = WerkbankApi(basis, schluessel)
     threading.Thread(target=HTTPServer(("127.0.0.1", PORT), _Gesundheit).serve_forever, daemon=True).start()
     while True:
+        _taeglich_aufraeumen(date.today(), time.time())       # zwischen zwei Durchlaeufen, nie mitten im Schritt
         try:
             STAND["letztes_ergebnis"] = ein_durchlauf(api)
         except Exception as e:  # noqa: BLE001 - nichts darf die Schleife toeten (auch http.client.HTTPException)

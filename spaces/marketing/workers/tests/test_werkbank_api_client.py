@@ -194,3 +194,88 @@ def test_werkbank_api_stimmen():
     api = UploadApi([lambda m, p, k: (404, {"detail": "Not Found"})])
     with pytest.raises(ApiFehler):
         api.stimmen([])
+
+
+# --- Bildauftraege aus Motiven (Plan 2026-12-23) ----------------------------------------------
+
+SID_A = "9999abcd-1111-4222-8333-444455556666"
+MID_A = "0123abcd-8888-8888-8888-888888888888"
+MOTIVE = [{"abschnitt": 1, "bild": 0, "motiv": "Ein Feld im Nebel"}, {"abschnitt": 2, "bild": 1, "motiv": "Hände im Teig"}]
+
+
+class Aufzeichner(wa.WerkbankApi):
+    """Ersetzt `_anfrage`: zeichnet (Methode, Pfad, Koerper) auf und gibt die naechste vorbereitete Antwort."""
+    def __init__(self, *antworten):
+        self.antworten, self.rufe = list(antworten), []
+
+    def _anfrage(self, methode, pfad, daten=None):
+        self.rufe.append((methode, pfad, daten))
+        return self.antworten.pop(0) if self.antworten else {}
+
+
+def test_motive_anlegen():
+    api = Aufzeichner({"anzahl": 2}, {})
+    assert api.motive_anlegen(AID_A, MOTIVE) == 2
+    assert api.rufe == [("POST", f"/{AID_A}/motive", {"motive": MOTIVE})]
+    assert api.motive_anlegen(AID_A, MOTIVE) == 0
+
+
+def test_motive_anlegen_409_wird_api_fehler():
+    api = UploadApi([lambda m, p, k: (409, {"detail": "Die Bildaufträge passen nicht zu diesem Auftrag"})])
+    with pytest.raises(ApiFehler) as e:
+        api.motive_anlegen(AID_A, MOTIVE)
+    assert e.value.code == 409 and api.log[0][:2] == ("POST", f"/{AID_A}/motive")
+
+
+def test_motive_lesen():
+    stand = {"motive": [{"id": MID_A, "stand": "fertig"}], "frist_abgelaufen": False, "vergeben": True}
+    api = Aufzeichner(stand)
+    assert api.motive(AID_A) == stand
+    assert api.rufe == [("GET", f"/{AID_A}/motive", None)]
+
+
+def test_motive_erledigt():
+    api = Aufzeichner({"anzahl": 1})
+    assert api.motive_erledigt(AID_A, (MID_A,)) == 1
+    assert api.rufe == [("POST", f"/{AID_A}/motive/erledigt", {"ids": [MID_A]})]
+
+
+def test_motive_abschliessen():
+    api = Aufzeichner({"anzahl": 2}, {"anzahl": None})
+    assert api.motive_abschliessen(AID_A) == 2 and api.motive_abschliessen(AID_A) == 0
+    assert api.rufe == [("POST", f"/{AID_A}/motive/abschliessen", None)] * 2
+
+
+def test_motiv_einsetzen():
+    b = {"schritte": [{"vorlage": "avatar", "ab_satz": 0}, {"vorlage": "bildszene", "ab_satz": 1,
+                                                             "datei": "auftrag/m01-0-f2.jpg"}]}
+    api = Aufzeichner({"ok": True}, {"ok": False}, {})
+    assert api.motiv_einsetzen(SID_A, b, [MID_A]) is True
+    assert api.motiv_einsetzen(SID_A, b, [MID_A]) is False and api.motiv_einsetzen(SID_A, b, []) is False
+    assert api.rufe[0] == ("POST", f"/szene/{SID_A}/motiv-bild", {"bild": b, "ids": [MID_A]})
+    assert api.rufe[2] == ("POST", f"/szene/{SID_A}/motiv-bild", {"bild": b, "ids": []})
+
+
+def test_motiv_holen_ueber_teil_datei(tmp_path):
+    api = _holer(_Antwort(b"\xff\xd8\xff" + b"x" * 500))
+    ziel = tmp_path / "m01-0-1-1.jpg"
+    assert api.motiv_holen(AID_A, "m01-0-1-1.jpg", ziel) == 503
+    assert ziel.read_bytes() == b"\xff\xd8\xff" + b"x" * 500
+    assert api.gerufen == [f"/{AID_A}/motiv/m01-0-1-1.jpg"] and not list(tmp_path.glob("*.teil"))
+
+
+def test_motiv_holen_fehler_hinterlaesst_nichts(tmp_path):
+    import io
+    import urllib.error
+
+    def wirft(pfad, zeit=300):
+        raise urllib.error.HTTPError("u", 404, "n", {}, io.BytesIO(b"{}"))
+    api = wa.WerkbankApi("https://vm", "k")
+    api._oeffnen = wirft
+    with pytest.raises(ApiFehler) as e:
+        api.motiv_holen(AID_A, "m01-0-1-1.jpg", tmp_path / "m01-0-1-1.jpg")
+    assert e.value.code == 404 and list(tmp_path.iterdir()) == []
+    api = _holer(_Antwort(b"abc" * 10, bruch=True))
+    with pytest.raises(ConnectionResetError):
+        api.motiv_holen(AID_A, "m01-0-1-1.jpg", tmp_path / "m01-0-1-1.jpg")
+    assert list(tmp_path.iterdir()) == []

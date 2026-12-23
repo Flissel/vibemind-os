@@ -68,6 +68,11 @@ class WerkbankApi:
     def gliederung(self, aid: str, gliederung: dict, quellen: list) -> str:
         return self._anfrage("POST", f"/{aid}/gliederung", {"gliederung": gliederung, "quellen": quellen}).get("kennung", "")
 
+    def kurzform(self, aid: str, gliederung: dict, szenen: list[dict]) -> int:
+        """Kurzform (Stufe B): ein ganzes Reel in einem Aufruf; Rueckgabe: die Zahl der gesetzten Szenen."""
+        return int(self._anfrage("POST", f"/{aid}/kurzform", {"gliederung": gliederung, "szenen": szenen})
+                   .get("szenen") or 0)
+
     def szene_text(self, sid: str, koerper: dict) -> str:
         return self._anfrage("POST", f"/szene/{sid}/text", koerper).get("kennung", "")
 
@@ -154,12 +159,44 @@ class WerkbankApi:
         if status >= 400:
             raise ApiFehler(status, str(antwort.get("detail", ""))[:300])
 
+    # --- Bildauftraege eines Reels aus Motiven (Migration 120) ---
+
+    def motive_anlegen(self, aid: str, motive: list[dict]) -> int:
+        """[{abschnitt, bild, motiv}] als Bildauftraege anlegen (wiederholbar); Rueckgabe: alle Bildauftraege des
+        Auftrags. Lehnt die Datenbank ab, kommt ApiFehler mit 409."""
+        return int(self._anfrage("POST", f"/{aid}/motive", {"motive": list(motive)}).get("anzahl") or 0)
+
+    def motive(self, aid: str) -> dict:
+        """Stand: {motive: [{id, abschnitt, bild, motiv, stand, fassung, versuche, datei, fehler, erledigt}],
+        frist_abgelaufen, vergeben}."""
+        return self._anfrage("GET", f"/{aid}/motive")
+
+    def motiv_holen(self, aid: str, name: str, ziel: Path) -> int:
+        """Ein fertiges Motivbild in `ziel` laden (ueber eine .teil-Datei). Rueckgabe: Bytes."""
+        return self._jpeg_laden(f"/{aid}/motiv/{name}", ziel)
+
+    def motive_erledigt(self, aid: str, ids: list[str]) -> int:
+        """Diese Bildauftraege hat die Werkbank gesehen; Rueckgabe: wie viele sich geaendert haben."""
+        return int(self._anfrage("POST", f"/{aid}/motive/erledigt", {"ids": list(ids)}).get("anzahl") or 0)
+
+    def motive_abschliessen(self, aid: str) -> int:
+        """Die Frist ist um: offene Bildauftraege enden als gescheitert; Rueckgabe: wie viele."""
+        return int(self._anfrage("POST", f"/{aid}/motive/abschliessen").get("anzahl") or 0)
+
+    def motiv_einsetzen(self, sid: str, bild: dict, ids: list[str]) -> bool:
+        """Das neue Bild der Szene setzen; `ids` sind damit erledigt. False = gerade nicht, spaeter wieder."""
+        return self._anfrage("POST", f"/szene/{sid}/motiv-bild", {"bild": bild, "ids": list(ids)}).get("ok") is True
+
     def bild_holen(self, aid: str, name: str, ziel: Path) -> int:
         """Ein Standbild des Auftrags in `ziel` laden (ueber eine .teil-Datei). Rueckgabe: Bytes."""
+        return self._jpeg_laden(f"/{aid}/bild/{name}", ziel)
+
+    def _jpeg_laden(self, pfad: str, ziel: Path) -> int:
+        """Ein Bild ueber eine .teil-Datei in `ziel` laden; ein Fehler hinterlaesst nichts. Rueckgabe: Bytes."""
         ziel = Path(ziel)
         teil = ziel.with_name(ziel.name + ".teil")
         try:
-            with self._oeffnen(f"/{aid}/bild/{name}", 60) as r, teil.open("wb") as f:
+            with self._oeffnen(pfad, 60) as r, teil.open("wb") as f:
                 shutil.copyfileobj(r, f, 1024 * 1024)
             geladen = teil.stat().st_size
             teil.replace(ziel)

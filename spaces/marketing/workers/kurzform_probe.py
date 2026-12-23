@@ -47,6 +47,7 @@ SATZ_ADRESSE = ("Der Sprech-Dienst liegt nicht auf diesem Rechner (TON_DIENST_UR
                 "Abbruch vor dem ersten Satz.")
 SATZ_FREMDE_STIMME = ("Der Sprech-Dienst sprach nicht mit der lokalen Stimme; die Probe haelt vor dem naechsten "
                       "Satz an.")
+BEZAHLT_GESPROCHEN = "bezahlt_gesprochen"   # Merkmal am StimmeFehler: die Antwort nannte die bezahlte Stimme
 
 
 class ProbeAbbruch(Exception):
@@ -66,12 +67,16 @@ def lokal_senden(nutzlast: dict) -> tuple[int, dict, bytes]:
     """Ein Satz an den lokalen Sprech-Dienst, immer mit der lokalen Stimme: so kann der Dienst nie auf die bezahlte
     ausweichen, auch wenn er selbst auf sie gestellt ist. Nennt eine Antwort mit Status 200 nicht die lokale Stimme
     (X-Ton-Engine), endet die Szene mit StimmeFehler, bevor der naechste Satz geht; ein Fehlerstatus geht wie
-    bisher an szene_sprechen."""
+    bisher an szene_sprechen. Nannte die Antwort die bezahlte Stimme, traegt der Fehler zusaetzlich das Merkmal
+    BEZAHLT_GESPROCHEN = True: dieser Satz wurde bezahlt gesprochen (anders als `elevenlabs`, das auch ein Ausfall
+    der bezahlten Stimme setzt)."""
     status, kopf, rumpf = video_stimme._post({**nutzlast, "engine": LOKALE_ENGINE})
     if status == 200:
         engine = video_stimme._kopf(kopf, "X-Ton-Engine")
         if engine != LOKALE_ENGINE:
-            raise video_stimme.StimmeFehler(SATZ_FREMDE_STIMME, elevenlabs=engine == "elevenlabs")
+            fehler = video_stimme.StimmeFehler(SATZ_FREMDE_STIMME, elevenlabs=engine == "elevenlabs")
+            setattr(fehler, BEZAHLT_GESPROCHEN, engine == "elevenlabs")
+            raise fehler
     return status, kopf, rumpf
 
 

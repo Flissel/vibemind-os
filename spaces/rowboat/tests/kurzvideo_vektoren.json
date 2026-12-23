@@ -1,47 +1,62 @@
 {
- "_hinweis": "Pruefvektoren fuer kurzvideo_lesen.pruefen. Massgeblich ist diese Datei; jede Kopie des Moduls prueft gegen sie. aenderung: Schritte [\"setze\", pfad, wert] oder [\"entferne\", pfad] auf eine tiefe Kopie von basis; pfad aus Schluesseln und Indizes (ab 0), leerer pfad ersetzt das Ganze, ein Index gleich der Laenge haengt an. fehler_enthaelt ist ein Teiltext des ERSTEN Satzes.",
+ "_hinweis": "Pruefvektoren fuer kurzvideo_lesen.pruefen. Massgeblich ist diese Datei; jede Kopie des Moduls prueft gegen sie. aenderung: Schritte [\"setze\", pfad, wert] oder [\"entferne\", pfad] auf eine tiefe Kopie von basis; pfad aus Schluesseln und Indizes (ab 0), leerer pfad ersetzt das Ganze, ein Index gleich der Laenge haengt an. fehler_enthaelt ist ein Teiltext des ERSTEN Satzes; saetze (freiwillig) ist die genaue Zahl aller Saetze.",
  "basis": {
-  "version": 1,
+  "version": 2,
   "thema": "Drei einfache Wege, im Alltag Wasser zu sparen",
   "zielgruppe": "Haushalte, die ihre Nebenkosten senken wollen",
   "bauanleitung": "Bauanleitungen/Reel kurz",
-  "sekunden": 60,
+  "sekunden": 30,
   "hook": "Wusstest du, wie viel Wasser beim Zähneputzen einfach wegläuft?",
   "kernaussage": "Drei kleine Gewohnheiten sparen jeden Tag viele Liter Wasser.",
   "abschluss": "Probier es eine Woche aus und schau danach auf die Abrechnung.",
   "auftrag": null,
   "abschnitte": [
    {
-    "sagt": "Beim Zähneputzen laufen schnell zehn Liter Wasser durch.",
+    "sagt": "Beim Zähneputzen laufen schnell zehn Liter Wasser einfach durch.",
     "bild": "avatar",
     "schlagwort": "Zehn Liter",
     "unterzeile": "bei offenem Hahn"
    },
    {
-    "sagt": "Ein Becher statt laufendem Hahn spart das meiste davon.",
+    "sagt": "Ein Becher statt laufendem Hahn spart fast alles davon.",
     "bild": "bild",
     "datei": "ordner/becher.png",
     "schlagwort": "Becher nutzen"
    },
    {
-    "sagt": "Die Spülmaschine braucht weniger Wasser als das Spülbecken.",
+    "sagt": "Die volle Spülmaschine braucht weniger Wasser als das Spülbecken.",
     "bild": "bild",
     "motiv": "Eine voll beladene Spülmaschine in einer hellen Küche",
-    "schlagwort": "Voll beladen",
-    "unterzeile": "erst dann einschalten"
+    "unterzeile": "erst dann einschalten",
+    "weitere": [
+     {
+      "bild": "bild",
+      "datei": "ordner/maschine.png",
+      "bei": "weniger Wasser"
+     },
+     {
+      "bild": "bild",
+      "motiv": "Ein volles Spülbecken mit schmutzigem Geschirr",
+      "bei": "das Spülbecken"
+     }
+    ]
    },
    {
-    "sagt": "Ein Sparduschkopf halbiert den Verbrauch beim Duschen.",
+    "sagt": "Ein Sparduschkopf halbiert den Verbrauch beim Duschen, ohne dass es auffällt.",
     "bild": "clip",
     "motiv": "Ein Duschkopf, aus dem ein feiner Wasserstrahl kommt",
     "bewegung": "Wasser fließt, die Kamera fährt langsam heran",
     "schlagwort": "Halber Verbrauch"
    },
    {
-    "sagt": "Drei Gewohnheiten, die sofort wirken.",
+    "sagt": "Zusammen sind das gut 40 Liter am Tag.",
     "bild": "folie",
-    "folie": "titel",
-    "zeigt": "Drei Gewohnheiten für weniger Wasser"
+    "folie": "zahl",
+    "felder": {
+     "zahl": "40",
+     "einheit": "Liter am Tag",
+     "erklaerung": "spart ein Haushalt mit drei kleinen Gewohnheiten"
+    }
    },
    {
     "sagt": "Tropfende Hähne verlieren über das Jahr viel Wasser.",
@@ -50,15 +65,28 @@
     "bewegung": "Ein Tropfen fällt langsam, die Kamera bleibt ruhig"
    },
    {
-    "sagt": "Kleine Reparaturen lohnen sich also doppelt.",
+    "sagt": "Kleine Reparaturen am Hahn lohnen sich also gleich doppelt.",
     "bild": "avatar",
-    "schlagwort": "Doppelt sparen"
+    "schlagwort": "Doppelt sparen",
+    "weitere": [
+     {
+      "bild": "bild",
+      "motiv": "Ein tropfender Wasserhahn mit einem Schraubenschlüssel daneben"
+     }
+    ]
    },
    {
-    "sagt": "Hier noch einmal alles auf einen Blick.",
+    "sagt": "Hier noch einmal alles auf einen Blick zum Merken.",
     "bild": "folie",
     "folie": "stichpunkte",
-    "zeigt": "Becher, volle Maschine, Sparduschkopf"
+    "felder": {
+     "ueberschrift": "Drei Gewohnheiten",
+     "punkte": [
+      "Becher beim Zähneputzen",
+      "Spülmaschine nur voll",
+      "Sparduschkopf"
+     ]
+    }
    }
   ]
  },
@@ -76,7 +104,7 @@
      [
       "sekunden"
      ],
-     60.0
+     30.0
     ]
    ],
    "gueltig": true
@@ -89,7 +117,7 @@
      [
       "sekunden"
      ],
-     "60"
+     "30"
     ]
    ],
    "gueltig": false,
@@ -117,7 +145,7 @@
      [
       "sekunden"
      ],
-     60.5
+     30.5
     ]
    ],
    "gueltig": false,
@@ -160,6 +188,24 @@
       "sekunden"
      ],
      20
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      3,
+      "sagt"
+     ],
+     "Ein Sparduschkopf spart viel."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "sagt"
+     ],
+     "Alles auf einen Blick."
     ]
    ],
    "gueltig": true
@@ -173,6 +219,86 @@
       "sekunden"
      ],
      90
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Wer jeden Tag ein wenig achtsamer mit Wasser umgeht, spart über das ganze Jahr gerechnet erstaunlich viel Geld und schont dabei auch noch die Umwelt."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "sagt"
+     ],
+     "Wer jeden Tag ein wenig achtsamer mit Wasser umgeht, spart über das ganze Jahr gerechnet erstaunlich viel Geld und schont dabei auch noch die Umwelt."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "sagt"
+     ],
+     "Wer jeden Tag ein wenig achtsamer mit Wasser umgeht, spart über das ganze Jahr gerechnet erstaunlich viel Geld und schont dabei auch noch die Umwelt."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      3,
+      "sagt"
+     ],
+     "Wer jeden Tag ein wenig achtsamer mit Wasser umgeht, spart über das ganze Jahr gerechnet erstaunlich viel Geld und schont dabei auch noch die Umwelt."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "sagt"
+     ],
+     "Wer jeden Tag ein wenig achtsamer mit Wasser umgeht, spart über das ganze Jahr gerechnet erstaunlich viel Geld und schont dabei auch noch die Umwelt."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      5,
+      "sagt"
+     ],
+     "Wer jeden Tag ein wenig achtsamer mit Wasser umgeht, spart über das ganze Jahr gerechnet erstaunlich viel Geld und schont dabei auch noch die Umwelt."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "sagt"
+     ],
+     "Wer jeden Tag ein wenig achtsamer mit Wasser umgeht, spart über das ganze Jahr gerechnet erstaunlich viel Geld und schont dabei auch noch die Umwelt."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "sagt"
+     ],
+     "Wer jeden Tag ein wenig achtsamer mit Wasser umgeht, spart über das ganze Jahr gerechnet erstaunlich viel Geld und schont dabei auch noch die Umwelt."
+    ],
+    [
+     "entferne",
+     [
+      "abschnitte",
+      2,
+      "weitere"
+     ]
     ]
    ],
    "gueltig": true
@@ -224,18 +350,46 @@
    "fehler_enthaelt": "\"abschnitte\""
   },
   {
-   "name": "version_2",
+   "name": "version_1",
    "aenderung": [
     [
      "setze",
      [
       "version"
      ],
-     2
+     1
     ]
    ],
    "gueltig": false,
-   "fehler_enthaelt": "\"version\""
+   "fehler_enthaelt": "alte Form (Version 1)"
+  },
+  {
+   "name": "version_3",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "version"
+     ],
+     3
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"version\" muss die Zahl 2 sein."
+  },
+  {
+   "name": "version_1_gleitwert",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "version"
+     ],
+     1.0
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "alte Form (Version 1)"
   },
   {
    "name": "version_wahr",
@@ -259,7 +413,7 @@
      [
       "version"
      ],
-     "1"
+     "2"
     ]
    ],
    "gueltig": false,
@@ -273,7 +427,7 @@
      [
       "version"
      ],
-     1.0
+     2.0
     ]
    ],
    "gueltig": true
@@ -639,6 +793,130 @@
    "fehler_enthaelt": "Abschnitt 3: "
   },
   {
+   "name": "sagt_2_woerter",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Zähneputzen verschwendet."
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 1: \"sagt\" muss 3 bis 30 Wörter haben, nicht 2."
+  },
+  {
+   "name": "sagt_31_woerter",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Beim Zähneputzen laufen bei offenem Hahn in nur zwei Minuten schnell zehn Liter Wasser durch, die du mit einem einfachen Becher fast ganz sparen kannst, ohne dabei auf etwas zu verzichten."
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 1: \"sagt\" muss 3 bis 30 Wörter haben, nicht 31."
+  },
+  {
+   "name": "sagt_klein_am_anfang",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "beim Zähneputzen laufen schnell zehn Liter Wasser einfach durch."
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 1: \"sagt\" muss mit einem Großbuchstaben, einer Ziffer oder einem Anführungszeichen beginnen."
+  },
+  {
+   "name": "sagt_ziffer_am_anfang",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "10 Liter laufen beim Zähneputzen schnell einfach durch."
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "sagt_anfuehrung_am_anfang",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "„Zehn Liter“ laufen beim Zähneputzen einfach durch."
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "sagt_ohne_satzende",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Beim Zähneputzen laufen schnell zehn Liter Wasser einfach durch"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 1: \"sagt\" muss auf \".\", \"!\" oder \"?\" enden."
+  },
+  {
+   "name": "sagt_ende_mit_anfuehrung",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Viele sagen dazu nur: „Das sind doch nur Tropfen.“"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "sagt_leerraum_am_rand",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "  Beim Zähneputzen laufen  schnell zehn Liter Wasser einfach durch.  "
+    ]
+   ],
+   "gueltig": true
+  },
+  {
    "name": "bild_unbekannt",
    "aenderung": [
     [
@@ -666,8 +944,7 @@
      ]
     ]
    ],
-   "gueltig": false,
-   "fehler_enthaelt": "Abschnitt 2: "
+   "gueltig": true
   },
   {
    "name": "schlagwort_28",
@@ -922,6 +1199,22 @@
    "gueltig": true
   },
   {
+   "name": "datei_ordner_auftrag",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "datei"
+     ],
+     "auftrag/becher.png"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 2: \"datei\" darf nicht im Ordner \"auftrag\" liegen; der gehört der Werkbank."
+  },
+  {
    "name": "clip_eigen",
    "aenderung": [
     [
@@ -1100,19 +1393,296 @@
    "fehler_enthaelt": "Abschnitt 5: "
   },
   {
-   "name": "folie_ohne_zeigt",
+   "name": "felder_fehlt",
    "aenderung": [
     [
      "entferne",
      [
       "abschnitte",
       4,
-      "zeigt"
+      "felder"
      ]
     ]
    ],
    "gueltig": false,
-   "fehler_enthaelt": "Abschnitt 5: "
+   "fehler_enthaelt": "Abschnitt 5: \"felder\" muss ein Objekt mit den Texten der Folie sein."
+  },
+  {
+   "name": "folie_zeigt_gibt_es_nicht",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "zeigt"
+     ],
+     "Vierzig Liter am Tag"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 5: \"zeigt\" ist bei \"bild\": \"folie\" nicht erlaubt."
+  },
+  {
+   "name": "felder_kein_objekt",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "felder"
+     ],
+     "40 Liter am Tag"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 5: \"felder\" muss ein Objekt mit den Texten der Folie sein."
+  },
+  {
+   "name": "felder_fremdes_feld",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "felder",
+      "zeile"
+     ],
+     "Vierzig Liter"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 5: \"felder\" kennt bei \"folie\": \"zahl\" kein \"zeile\"."
+  },
+  {
+   "name": "felder_titel_ohne_unterzeile",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "folie"
+     ],
+     "titel"
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "felder"
+     ],
+     {
+      "zeile": "Drei Gewohnheiten"
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 5: \"felder\": \"unterzeile\" muss 1 bis 60 Zeichen lang sein."
+  },
+  {
+   "name": "felder_titel_gueltig",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "folie"
+     ],
+     "titel"
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "felder"
+     ],
+     {
+      "zeile": "Drei Gewohnheiten",
+      "unterzeile": "für weniger Wasser"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "felder_zahl_12_zeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "felder",
+      "zahl"
+     ],
+     "123456789012"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "felder_zahl_13_zeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "felder",
+      "zahl"
+     ],
+     "1234567890123"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 5: \"felder\": \"zahl\" muss 1 bis 12 Zeichen lang sein."
+  },
+  {
+   "name": "felder_erklaerung_81",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "felder",
+      "erklaerung"
+     ],
+     "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 5: \"felder\": \"erklaerung\" muss 1 bis 80 Zeichen lang sein."
+  },
+  {
+   "name": "felder_zitat_ohne_von",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "folie"
+     ],
+     "zitat"
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "felder"
+     ],
+     {
+      "zitat": "Jeder Tropfen zählt."
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 5: \"felder\": \"von\" muss 1 bis 60 Zeichen lang sein."
+  },
+  {
+   "name": "felder_punkte_einer",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "felder",
+      "punkte"
+     ],
+     [
+      "Becher"
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 8: \"felder\": \"punkte\" muss eine Liste mit 2 bis 5 Texten von je 1 bis 80 Zeichen sein."
+  },
+  {
+   "name": "felder_punkte_sechs",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "felder",
+      "punkte"
+     ],
+     [
+      "Becher",
+      "Maschine",
+      "Duschkopf",
+      "Hahn",
+      "Garten",
+      "Regentonne"
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 8: \"felder\": \"punkte\" muss eine Liste mit 2 bis 5 Texten von je 1 bis 80 Zeichen sein."
+  },
+  {
+   "name": "felder_punkt_leer",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "felder",
+      "punkte",
+      1
+     ],
+     " "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 8: \"felder\": \"punkte\" muss eine Liste mit 2 bis 5 Texten von je 1 bis 80 Zeichen sein."
+  },
+  {
+   "name": "felder_punkt_zahl",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "felder",
+      "punkte",
+      1
+     ],
+     3
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 8: \"felder\": \"punkte\" muss eine Liste mit 2 bis 5 Texten von je 1 bis 80 Zeichen sein."
+  },
+  {
+   "name": "felder_zeilenumbruch",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "felder",
+      "punkte",
+      1
+     ],
+     "Spülmaschine\nnur voll"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 8: \"punkte\" muss einzeilig"
   },
   {
    "name": "folie_mit_schlagwort",
@@ -1224,6 +1794,156 @@
     ]
    ],
    "gueltig": false
+  },
+  {
+   "name": "worte_zu_wenige",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Das spart Wasser."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "sagt"
+     ],
+     "Das spart Wasser."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "sagt"
+     ],
+     "Das spart Wasser."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "sagt"
+     ],
+     "Kleine Reparaturen am Hahn lohnen sich also doppelt."
+    ],
+    [
+     "entferne",
+     [
+      "abschnitte",
+      2,
+      "weitere"
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Für 30 Sekunden braucht das Konzept 54 bis 96 Wörter in \"sagt\", nicht 53."
+  },
+  {
+   "name": "worte_untere_grenze",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Das spart Wasser."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      1,
+      "sagt"
+     ],
+     "Das spart Wasser."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "sagt"
+     ],
+     "Das spart Wasser."
+    ],
+    [
+     "entferne",
+     [
+      "abschnitte",
+      2,
+      "weitere"
+     ]
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "worte_obere_grenze",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Beim Zähneputzen laufen bei offenem Hahn in nur zwei Minuten zehn Liter Wasser durch, die du mit einem einfachen Becher fast ganz sparen kannst, ohne dabei auf etwas zu verzichten."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "sagt"
+     ],
+     "Kleine Reparaturen am tropfenden Hahn lohnen sich also gleich doppelt für dich."
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "worte_zu_viele",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Beim Zähneputzen laufen bei offenem Hahn in nur zwei Minuten zehn Liter Wasser durch, die du mit einem einfachen Becher fast ganz sparen kannst, ohne dabei auf etwas zu verzichten."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "sagt"
+     ],
+     "Kleine Reparaturen am tropfenden Hahn lohnen sich also gleich doppelt für dich."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "sagt"
+     ],
+     "Hier noch einmal alles auf einen Blick zum späteren Merken."
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Für 30 Sekunden braucht das Konzept 54 bis 96 Wörter in \"sagt\", nicht 97."
   },
   {
    "name": "datei_laufwerk_als_teil",
@@ -1490,7 +2210,7 @@
       0,
       "sagt"
      ],
-     "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+     "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc."
     ]
    ],
    "gueltig": true
@@ -1544,20 +2264,21 @@
    "fehler_enthaelt": "Abschnitt 3: \"motiv\""
   },
   {
-   "name": "zeigt_200_plus_leerzeichen",
+   "name": "felder_erklaerung_80_plus_leerzeichen",
    "aenderung": [
     [
      "setze",
      [
       "abschnitte",
       4,
-      "zeigt"
+      "felder",
+      "erklaerung"
      ],
-     "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz "
+     "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee "
     ]
    ],
    "gueltig": false,
-   "fehler_enthaelt": "Abschnitt 5: \"zeigt\""
+   "fehler_enthaelt": "Abschnitt 5: \"felder\": \"erklaerung\""
   },
   {
    "name": "thema_300_plus_leerzeichen",
@@ -2004,6 +2725,1056 @@
    ],
    "gueltig": false,
    "fehler_enthaelt": "\"bauanleitung\""
+  },
+  {
+   "name": "weitere_bei_folie",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      4,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "avatar"
+      }
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 5: \"weitere\" ist bei \"bild\": \"folie\" nicht erlaubt."
+  },
+  {
+   "name": "weitere_leer",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "weitere"
+     ],
+     []
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 7: \"weitere\" muss eine Liste mit 1 bis 2 Bildern sein."
+  },
+  {
+   "name": "weitere_drei",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      2
+     ],
+     {
+      "bild": "avatar",
+      "bei": "Spülbecken"
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: \"weitere\" muss eine Liste mit 1 bis 2 Bildern sein."
+  },
+  {
+   "name": "weitere_kein_objekt",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1
+     ],
+     "Spülbecken"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 3. Bild: muss ein Objekt sein."
+  },
+  {
+   "name": "weitere_bild_folie",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "weitere",
+      0,
+      "bild"
+     ],
+     "folie"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 7: 2. Bild: \"bild\" muss einer von avatar, bild oder clip sein."
+  },
+  {
+   "name": "weitere_schlagwort",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "schlagwort"
+     ],
+     "Weniger Wasser"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 2. Bild: \"schlagwort\" ist bei \"bild\": \"bild\" nicht erlaubt."
+  },
+  {
+   "name": "weitere_bild_beides",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "motiv"
+     ],
+     "Eine Spülmaschine mit offener Klappe"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 2. Bild: \"bild\": \"bild\" braucht genau eines von \"datei\" und \"motiv\"."
+  },
+  {
+   "name": "weitere_bild_keines",
+   "aenderung": [
+    [
+     "entferne",
+     [
+      "abschnitte",
+      6,
+      "weitere",
+      0,
+      "motiv"
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 7: 2. Bild: \"bild\": \"bild\" braucht genau eines von \"datei\" und \"motiv\"."
+  },
+  {
+   "name": "weitere_clip_ohne_bewegung",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "weitere",
+      0,
+      "bild"
+     ],
+     "clip"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 7: 2. Bild: \"bewegung\" fehlt; ein Clip aus einem Startbild braucht sie."
+  },
+  {
+   "name": "weitere_clip_eigen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "weitere",
+      0
+     ],
+     {
+      "bild": "clip",
+      "datei": "ordner/reparatur.mp4"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "weitere_avatar",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1
+     ],
+     {
+      "bild": "avatar",
+      "bei": "das Spülbecken"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "weitere_zeilenumbruch",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1,
+      "motiv"
+     ],
+     "Ein volles Spülbecken\nmit schmutzigem Geschirr"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 3. Bild: \"motiv\" muss einzeilig sein (kein Zeilenumbruch, kein Steuerzeichen)."
+  },
+  {
+   "name": "bei_leer",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     " "
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 2. Bild: \"bei\" muss 1 bis 60 Zeichen lang sein."
+  },
+  {
+   "name": "bei_61",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 2. Bild: \"bei\" muss 1 bis 60 Zeichen lang sein."
+  },
+  {
+   "name": "bei_zahl",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     4
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: 2. Bild: \"bei\" muss 1 bis 60 Zeichen lang sein."
+  },
+  {
+   "name": "bei_nur_teils",
+   "aenderung": [
+    [
+     "entferne",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1,
+      "bei"
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: Entweder nennen alle weiteren Bilder \"bei\" oder keines."
+  },
+  {
+   "name": "bei_nicht_im_satz",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "Badewanne"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: \"bei\" im 2. Bild nennt Wörter, die in \"sagt\" dahinter nicht vorkommen."
+  },
+  {
+   "name": "bei_vor_dem_bild_davor",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "das Spülbecken"
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1,
+      "bei"
+     ],
+     "weniger Wasser"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: \"bei\" im 3. Bild nennt Wörter, die in \"sagt\" dahinter nicht vorkommen."
+  },
+  {
+   "name": "bei_nur_satzzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "– …"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Abschnitt 3: \"bei\" im 2. Bild nennt kein Wort."
+  },
+  {
+   "name": "bei_gross_klein_und_satzzeichen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1,
+      "bei"
+     ],
+     "„DAS Spülbecken!“"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "bei_zweites_vorkommen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "sagt"
+     ],
+     "Die volle Spülmaschine braucht weniger Wasser als das volle Spülbecken."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      1,
+      "bei"
+     ],
+     "volle"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "drei_bilder_auf_drei_woertern",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "sagt"
+     ],
+     "Reparieren lohnt doppelt."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      6,
+      "weitere",
+      1
+     ],
+     {
+      "bild": "avatar"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "motive_21",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Ein Waschbecken mit laufendem Wasserhahn"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Ein Zahnputzbecher neben dem Waschbecken"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      3,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Eine Sanduhr an der Wand der Dusche"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Ein Messbecher unter dem Duschstrahl"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      5,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Ein Eimer unter einem tropfenden Hahn"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Eine neue Dichtung in einer offenen Hand"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      8
+     ],
+     {
+      "sagt": "Auch beim Gießen lässt sich Wasser sparen.",
+      "bild": "bild",
+      "motiv": "Eine Gießkanne neben einem Blumenbeet",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Eine Regentonne an einer Hauswand"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Ein Garten am frühen Morgen"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      9
+     ],
+     {
+      "sagt": "Regenwasser reicht für den Garten fast immer aus.",
+      "bild": "bild",
+      "motiv": "Regentropfen auf einem großen Blatt",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Ein voller Eimer mit Regenwasser"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Ein grüner Rasen nach dem Regen"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      10
+     ],
+     {
+      "sagt": "Die Waschmaschine läuft am besten nur voll.",
+      "bild": "bild",
+      "motiv": "Eine volle Trommel einer Waschmaschine",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Ein Wäschekorb voller Kleidung"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Das Bedienfeld einer Waschmaschine"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      11
+     ],
+     {
+      "sagt": "Und ein kurzer Blick auf den Zähler zeigt den Erfolg.",
+      "bild": "bild",
+      "motiv": "Ein Wasserzähler im Keller",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Eine Hand notiert den Zählerstand"
+       }
+      ]
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"abschnitte\" hat 21 Motive; erlaubt sind höchstens 20."
+  },
+  {
+   "name": "clips_vier_mit_weitere",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "clip",
+       "motiv": "Ein Waschbecken mit laufendem Wasserhahn",
+       "bewegung": "Wasser läuft, die Kamera schwenkt nach unten"
+      },
+      {
+       "bild": "clip",
+       "motiv": "Ein Zahnputzbecher neben dem Waschbecken",
+       "bewegung": "Der Becher füllt sich langsam mit Wasser"
+      }
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"abschnitte\" hat 4 Clips mit \"bewegung\"; erlaubt sind höchstens 3."
+  },
+  {
+   "name": "clips_und_motive_zu_viele",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "sekunden"
+     ],
+     60
+    ],
+    [
+     "setze",
+     [
+      "abschnitte"
+     ],
+     [
+      {
+       "sagt": "Wasser sparen beginnt schon beim Händewaschen am Morgen.",
+       "bild": "clip",
+       "motiv": "Ein Waschbecken am Morgen",
+       "bewegung": "Wasser läuft, die Kamera fährt heran",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Ein Waschbecken am Morgen aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Ein Becher beim Zähneputzen hält den Hahn geschlossen.",
+       "bild": "clip",
+       "motiv": "Ein Zahnputzbecher am Waschbecken",
+       "bewegung": "Der Becher füllt sich langsam",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Ein Zahnputzbecher am Waschbecken aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Die Spülmaschine läuft erst, wenn sie wirklich voll ist.",
+       "bild": "clip",
+       "motiv": "Eine volle Spülmaschine in der Küche",
+       "bewegung": "Die Klappe schließt sich langsam",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine volle Spülmaschine in der Küche aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Ein Sparduschkopf halbiert den Verbrauch unter der Dusche.",
+       "bild": "clip",
+       "motiv": "Ein Duschkopf mit feinem Strahl",
+       "bewegung": "Wasser fließt, die Kamera bleibt ruhig",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Ein Duschkopf mit feinem Strahl aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Tropfende Hähne verlieren über das Jahr viele Liter.",
+       "bild": "clip",
+       "motiv": "Ein tropfender Wasserhahn im Bad",
+       "bewegung": "Ein Tropfen fällt, die Kamera bleibt",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Ein tropfender Wasserhahn im Bad aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Eine neue Dichtung kostet wenig und hält lange dicht.",
+       "bild": "clip",
+       "motiv": "Eine Dichtung in einer offenen Hand",
+       "bewegung": "Die Hand dreht die Dichtung langsam",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine Dichtung in einer offenen Hand aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Regenwasser reicht für den Garten fast immer völlig aus.",
+       "bild": "clip",
+       "motiv": "Eine Regentonne an einer Hauswand",
+       "bewegung": "Regen fällt in die Tonne hinein",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine Regentonne an einer Hauswand aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Die Waschmaschine läuft am besten nur mit voller Trommel.",
+       "bild": "clip",
+       "motiv": "Eine volle Trommel einer Waschmaschine",
+       "bewegung": "Die Trommel dreht sich langsam",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine volle Trommel einer Waschmaschine aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Kurz duschen statt baden spart jede Woche viel Wasser.",
+       "bild": "clip",
+       "motiv": "Eine leere Badewanne neben einer Dusche",
+       "bewegung": "Die Kamera schwenkt zur Dusche",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine leere Badewanne neben einer Dusche aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Gemüse im Becken waschen statt unter dem laufenden Hahn.",
+       "bild": "clip",
+       "motiv": "Gemüse in einer Schüssel mit Wasser",
+       "bewegung": "Hände bewegen das Gemüse im Wasser",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Gemüse in einer Schüssel mit Wasser aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Ein Blick auf den Zähler zeigt am Monatsende den Erfolg.",
+       "bild": "clip",
+       "motiv": "Ein Wasserzähler im Keller",
+       "bewegung": "Die Ziffern des Zählers drehen sich",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Ein Wasserzähler im Keller aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Probier es eine Woche lang aus und schau dann auf die Abrechnung.",
+       "bild": "clip",
+       "motiv": "Eine Abrechnung auf einem Küchentisch",
+       "bewegung": "Eine Hand legt einen Stift daneben",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine Abrechnung auf einem Küchentisch aus der Nähe"
+        }
+       ]
+      }
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"abschnitte\" hat 12 Clips mit \"bewegung\"; erlaubt sind höchstens 3.",
+   "saetze": 1
+  },
+  {
+   "name": "bei_ueber_gedankenstrich",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "sagt"
+     ],
+     "Die volle Spülmaschine braucht weniger Wasser – viel weniger als das Spülbecken."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "Wasser – viel"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "motive_20",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "sekunden"
+     ],
+     45
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Ein Waschbecken mit laufendem Wasserhahn"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Ein Zahnputzbecher neben dem Waschbecken"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      3,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Eine Sanduhr an der Wand der Dusche"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Ein Messbecher unter dem Duschstrahl"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      5,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Ein Eimer unter einem tropfenden Hahn"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Eine neue Dichtung in einer offenen Hand"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      8
+     ],
+     {
+      "sagt": "Auch beim Gießen lässt sich Wasser sparen.",
+      "bild": "bild",
+      "motiv": "Eine Gießkanne neben einem Blumenbeet",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Eine Regentonne an einer Hauswand"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Ein Garten am frühen Morgen"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      9
+     ],
+     {
+      "sagt": "Regenwasser reicht für den Garten fast immer aus.",
+      "bild": "bild",
+      "motiv": "Regentropfen auf einem großen Blatt",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Ein voller Eimer mit Regenwasser"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Ein grüner Rasen nach dem Regen"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      10
+     ],
+     {
+      "sagt": "Die Waschmaschine läuft am besten nur voll.",
+      "bild": "bild",
+      "motiv": "Eine volle Trommel einer Waschmaschine",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Ein Wäschekorb voller Kleidung"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Das Bedienfeld einer Waschmaschine"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      11
+     ],
+     {
+      "sagt": "Und ein kurzer Blick auf den Zähler zeigt den Erfolg.",
+      "bild": "bild",
+      "motiv": "Ein Wasserzähler im Keller"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "clips_drei",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "clip",
+       "motiv": "Ein Waschbecken mit laufendem Wasserhahn",
+       "bewegung": "Wasser läuft, die Kamera schwenkt nach unten"
+      }
+     ]
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "bei_60",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "sagt"
+     ],
+     "Die volle Spülmaschine braucht für eine Ladung Geschirr deutlich weniger Wasser als das Spülbecken."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "braucht für eine Ladung Geschirr deutlich weniger Wasser als"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "sagt_30_woerter",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Beim Zähneputzen laufen bei offenem Hahn in nur zwei Minuten zehn Liter Wasser durch, die du mit einem Becher fast ganz sparen kannst, ohne auf irgendetwas zu verzichten, ganz ehrlich."
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "felder_punkte_zwei",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "felder",
+      "punkte"
+     ],
+     [
+      "Becher beim Zähneputzen",
+      "Sparduschkopf"
+     ]
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "felder_punkte_fuenf",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "felder",
+      "punkte"
+     ],
+     [
+      "Becher",
+      "Spülmaschine voll",
+      "Sparduschkopf",
+      "Hahn dicht",
+      "Regentonne"
+     ]
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "version_fehlt",
+   "aenderung": [
+    [
+     "entferne",
+     [
+      "version"
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Im Kurzvideo-Konzept fehlt \"version\"."
   }
  ]
 }
