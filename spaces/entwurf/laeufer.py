@@ -1,7 +1,8 @@
 """Laeufer: arbeitet die Auftraege nacheinander ab, immer nur einen Lauf zur Zeit.
 
 Wer den Stand wechselt, entscheidet die Ablage. Der Laeufer rechnet deshalb jederzeit damit, dass ein
-Abbruch schneller war. Jede erlaubte Pruefung am Tageszaehler wird genau einmal gebucht.
+Abbruch schneller war. Jede erlaubte Pruefung am Tageszaehler wird genau einmal gebucht; was offen
+blieb, holen `beim_start` und `ein_schritt` nach.
 """
 from __future__ import annotations
 
@@ -20,6 +21,9 @@ from spaces.entwurf.werkzeug import Werkzeug, WerkzeugFehler
 LOG = logging.getLogger(__name__)
 
 _FASSUNG = 1
+
+# Unter Windows haelt etwa ein Virenscanner neue Dateien kurz offen, dann scheitert das Umbenennen.
+_UMBENENNEN_PAUSEN_S = (0.1, 0.2, 0.4, 0.6, 0.7)
 
 _ANTWORTET_NICHT = "Das Entwurfswerkzeug antwortet nicht"
 _ABGELEHNT = "Das Entwurfswerkzeug hat den Auftrag abgelehnt"
@@ -62,13 +66,19 @@ class Laeufer:
 
     def beim_start(self) -> None:
         """Raeumt auf, was das letzte Ende des Dienstes liegen liess. Vor dem ersten `ein_schritt` rufen."""
-        self._liegengebliebene_abschliessen(_NEUSTART)
+        self._abschluesse_nachholen(_NEUSTART)
         for auftrag in self._ablage.offene_laeufe():
             self._werkzeug.lauf_abbrechen(auftrag.lauf_id)
         # Auch bei beendeten Auftraegen: Windows entfernt keinen Ordner, in dem noch eine Datei offen ist.
-        daten = self._ablage.fassung_ordner("0" * 16, _FASSUNG).parents[1]
-        for teil in daten.glob("*/fassung-*.teil"):
-            _entfernen(teil)
+        for ordner in self._ablage.daten.glob("*/fassung-*"):
+            if ordner.suffix == ".teil" or self._ohne_fassung(ordner.parent.name):
+                _entfernen(ordner)
+
+    def _ohne_fassung(self, kennung: str) -> bool:
+        try:
+            return self._ablage.hole(kennung).stand != "fertig"
+        except KeyError:  # kein Ordner eines Auftrags
+            return False
 
     def schleife(self) -> None:
         """Arbeitet bis `stopp`."""
@@ -84,7 +94,7 @@ class Laeufer:
     def ein_schritt(self) -> bool:
         """Bearbeitet hoechstens einen Auftrag bis zu seinem Ende. False heisst: gerade nichts zu tun."""
         # Es gibt nur diesen Laeufer. Was hier noch baut, liess sich vorhin nicht abschliessen.
-        self._liegengebliebene_abschliessen(_UNERWARTET)
+        self._abschluesse_nachholen(_UNERWARTET)
         if not self._alte_laeufe_zu_ende():
             return False
         auftrag = self._ablage.naechster()
@@ -94,13 +104,24 @@ class Laeufer:
             self._bearbeiten(auftrag)
         return True
 
-    def _liegengebliebene_abschliessen(self, satz: str) -> None:
+    def _abschluesse_nachholen(self, satz: str) -> None:
+        """Beendet, was noch baut, und bucht jeden beendeten Lauf, dessen Buchung fehlt, auch nach einem Abbruch."""
         for auftrag in self._ablage.unterbrochene():
             self._ablage.beenden(auftrag.kennung, "fehler", fehler=satz)
-            if auftrag.gezaehlt:
-                # Die Zeit seit dem Beginn enthaelt auch die, in der der Dienst aus war.
-                self._buchen("fehler", min(self._seit(auftrag.gestartet), self._lauf_grenze_s))
+        for auftrag in self._ablage.ungebuchte():
+            self._verbuchen(auftrag)
+
+    def _verbuchen(self, auftrag: Auftrag) -> None:
+        """Bucht einen beendeten Lauf und entfernt seinen Ordner, wenn keine Fassung daraus wurde."""
+        fertig = auftrag.stand == "fertig"
+        if not fertig:
             _entfernen(self._ablage.fassung_ordner(auftrag.kennung, _FASSUNG))
+        # Beim Neustart enthaelt die Zeit bis `beendet` auch die, in der der Dienst aus war.
+        dauer = min(max(0.0, auftrag.beendet - auftrag.gestartet), self._lauf_grenze_s)
+        # Erst festhalten, dann buchen: Stirbt der Prozess genau dazwischen, fehlt diese eine Buchung.
+        # Andersherum gaebe es sie nach dem Neustart zweimal.
+        if self._ablage.buchung_festhalten(auftrag.kennung):
+            self._buchen("ok" if fertig else "fehler", dauer)
 
     def _alte_laeufe_zu_ende(self) -> bool:
         """Ob alle Laeufe beendeter Auftraege ausgelaufen sind oder nicht laenger abgewartet werden."""
@@ -123,7 +144,6 @@ class Laeufer:
 
     def _bearbeiten(self, auftrag: Auftrag) -> None:
         kennung = auftrag.kennung
-        beginn = self._uhr()
         erlaubt, grund = self._pruefen()
         if not erlaubt:
             self._ablage.beenden(kennung, "fehler", fehler=zaehler.satz(grund))
@@ -145,18 +165,15 @@ class Laeufer:
         except Exception as fehler:  # noqa: BLE001 - jeder Lauf braucht einen Endstand und eine Buchung
             LOG.error("Auftrag %s gescheitert: %s", kennung, _stelle(fehler))
 
-        # Nach einem Abbruch aendert `beenden` nichts und meldet False, egal mit welchem Satz.
+        # Nach einem Abbruch aendert `beenden` nichts, egal mit welchem Satz.
         if satz:
             self._ablage.beenden(kennung, "fehler", fehler=satz)
-            fertig = False
         else:
-            fertig = self._ablage.beenden(kennung, "fertig", fassung=_FASSUNG)
-        self._buchen("ok" if fertig else "fehler", self._seit(beginn))
-        if not fertig:
-            _entfernen(self._ablage.fassung_ordner(kennung, _FASSUNG))
-        stand = self._ablage.hole(kennung)
-        if stand.lauf_offen:  # bleibt gesetzt, bis `_alte_laeufe_zu_ende` das Ende sieht
-            self._werkzeug.lauf_abbrechen(stand.lauf_id)
+            self._ablage.beenden(kennung, "fertig", fassung=_FASSUNG)
+        beendet = self._ablage.hole(kennung)
+        self._verbuchen(beendet)
+        if beendet.lauf_offen:  # bleibt gesetzt, bis `_alte_laeufe_zu_ende` das Ende sieht
+            self._werkzeug.lauf_abbrechen(beendet.lauf_id)
 
     def _bauen(self, auftrag: Auftrag) -> None:
         """Ein ganzer Lauf bis zur fertigen Fassung. Jede Ausnahme heisst: Es gibt keine."""
@@ -208,12 +225,22 @@ class Laeufer:
         try:
             vermerke = einsammeln(self._werkzeug, projekt, teil, lambda: self._soll_enden(kennung))
             self._ablage.merken(kennung, vermerke=vermerke)
-            teil.rename(ziel)
+            self._umbenennen(teil, ziel)
         except KeineStartseite as fehler:
             self._ablage.merken(kennung, vermerke=fehler.vermerke)
             raise _Gescheitert(_KEINE_STARTSEITE) from None
         finally:
             _entfernen(teil)
+
+    def _umbenennen(self, teil: Path, ziel: Path) -> None:
+        for pause in _UMBENENNEN_PAUSEN_S:
+            try:
+                teil.rename(ziel)
+                return
+            except OSError:
+                if self._stopp.wait(pause):
+                    raise Abgebrochen from None
+        teil.rename(ziel)
 
     def _soll_enden(self, kennung: str) -> bool:
         return self._stopp.is_set() or self._ablage.hole(kennung).stand != "baut"

@@ -58,6 +58,7 @@ def test_anlegen(ablage):
     assert auftrag.ohne_marke is False
     assert auftrag.lauf_offen is False
     assert auftrag.gezaehlt is False
+    assert auftrag.gebucht is False
     assert (auftrag.erstellt, auftrag.gestartet, auftrag.beendet) == (1000.0, None, None)
     assert ablage.hole(auftrag.kennung) == auftrag
 
@@ -215,8 +216,8 @@ def test_merken(ablage):
     assert auftrag.stand == "baut"
 
 
-@pytest.mark.parametrize("felder", [{"stand": "fertig"}, {"fassung": 2}, {"lauf_id": "l1", "kennung": "b" * 16},
-                                    {"lauf_id = '', stand": "fertig"}])
+@pytest.mark.parametrize("felder", [{"stand": "fertig"}, {"fassung": 2}, {"gebucht": True},
+                                    {"lauf_id": "l1", "kennung": "b" * 16}, {"lauf_id = '', stand": "fertig"}])
 def test_merken_nimmt_nur_erlaubte_felder(ablage, felder):
     kennung = im_stand(ablage, "baut")
     vorher = ablage.hole(kennung)
@@ -244,6 +245,25 @@ def test_unterbrochene_und_offene_laeufe(ablage):
     assert [a.kennung for a in ablage.offene_laeufe()] == [fehler]
 
 
+def test_ungebuchte(ablage):
+    baut = im_stand(ablage, "baut", "idee-1")
+    beendet = [im_stand(ablage, stand, f"idee-{stand}") for stand in ("fertig", "fehler", "abgebrochen")]
+    im_stand(ablage, "abgebrochen", "idee-ohne-lauf")
+    for kennung in (baut, *beendet):
+        ablage.merken(kennung, gezaehlt=True)
+    assert [a.kennung for a in ablage.ungebuchte()] == beendet
+    assert ablage.buchung_festhalten(beendet[0]) is True
+    assert ablage.hole(beendet[0]).gebucht is True
+    assert [a.kennung for a in ablage.ungebuchte()] == beendet[1:]
+
+
+def test_buchung_nur_einmal_festhalten(ablage):
+    kennung = im_stand(ablage, "fehler")
+    assert ablage.buchung_festhalten(kennung) is True
+    assert ablage.buchung_festhalten(kennung) is False
+    assert ablage.buchung_festhalten("a" * 16) is False
+
+
 def test_neue_ablage_liest_alte_auftraege(tmp_path, uhr):
     daten = tmp_path / "tief" / "daten"
     alt = Ablage(daten, uhr)
@@ -255,6 +275,10 @@ def test_neue_ablage_liest_alte_auftraege(tmp_path, uhr):
     assert neu.hole(kennung).vermerke == ("eins",)
     spaeter = bestellen(neu, "idee-2")[0]
     assert neu.naechster().kennung == spaeter.kennung
+
+
+def test_daten(ablage, tmp_path):
+    assert ablage.daten == tmp_path / "daten"
 
 
 def test_fassung_ordner(ablage, tmp_path):

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from spaces.entwurf import laeufer as modul
 from spaces.entwurf.ablage import Ablage, Auftrag
 from spaces.entwurf.laeufer import Laeufer
 from spaces.entwurf.tests.platzhalter import Platzhalter
@@ -297,15 +298,47 @@ def test_lauf_laesst_sich_nicht_merken(u, monkeypatch):
     assert u.platzhalter.laeufe["lauf-1"]["status"] == "canceled"
 
 
-def test_umbenennen_scheitert(u, monkeypatch):
+def offene_datei(monkeypatch, fehlversuche: int) -> list[Path]:
+    """Umbenennen scheitert so oft wie angegeben, wie bei einer Datei, die ein Virenscanner offen haelt."""
+    versuche, rename = [], Path.rename
+
+    def umbenennen(pfad, ziel):
+        versuche.append(pfad)
+        if len(versuche) <= fehlversuche:
+            raise PermissionError("Datei ist offen")
+        return rename(pfad, ziel)
+
+    monkeypatch.setattr(Path, "rename", umbenennen)
+    return versuche
+
+
+def test_umbenennen_wird_wiederholt(u, monkeypatch):
     kennung = u.bestellen()
-
-    def wirft(*_):
-        raise PermissionError("Datei ist offen")
-
-    monkeypatch.setattr(Path, "rename", wirft)
+    monkeypatch.setattr(modul, "_UMBENENNEN_PAUSEN_S", (0.01, 0.01, 0.01))
+    versuche = offene_datei(monkeypatch, 2)
     u.laeufer().ein_schritt()
+    assert len(versuche) == 3
+    assert u.hole(kennung).stand == "fertig" and u.ordner(kennung) == ["fassung-1"] and u.ergebnisse() == ["ok"]
+
+
+def test_umbenennen_scheitert_immer(u, monkeypatch):
+    assert 1.5 <= sum(modul._UMBENENNEN_PAUSEN_S) <= 2.5
+    kennung = u.bestellen()
+    monkeypatch.setattr(modul, "_UMBENENNEN_PAUSEN_S", (0.01, 0.01, 0.01))
+    versuche = offene_datei(monkeypatch, 99)
+    u.laeufer().ein_schritt()
+    assert len(versuche) == 4
     gescheitert(u, kennung, UNERWARTET)
+
+
+def test_anhalten_beim_umbenennen(u, monkeypatch):
+    kennung = u.bestellen()
+    monkeypatch.setattr(modul, "_UMBENENNEN_PAUSEN_S", (60,))
+    versuche = offene_datei(monkeypatch, 99)
+    threading.Timer(0.3, u.stopp.set).start()
+    u.laeufer().ein_schritt()
+    assert len(versuche) == 1
+    assert u.hole(kennung).stand == "baut" and u.gebucht == [] and u.ordner(kennung) == []
 
 
 def test_ordner_laesst_sich_nicht_entfernen(u, monkeypatch, caplog):
@@ -507,6 +540,27 @@ def test_neustart_laesst_fertiges_und_wartendes_stehen(u):
     assert u.hole(wartet).stand == "wartet" and u.ergebnisse() == ["ok"]
 
 
+def test_neustart_raeumt_fassungen_ohne_fertigen_auftrag_weg(u):
+    ordner = {}
+    for nr, stand in enumerate(("fertig", "fehler", "abgebrochen")):
+        kennung = u.bestellen(nr)
+        u.ablage.beginnen(kennung)
+        u.ablage.abbrechen(kennung) if stand == "abgebrochen" else u.ablage.beenden(kennung, stand)
+        for name in ("fassung-1", "fassung-2.teil"):
+            (u.daten / kennung / name).mkdir(parents=True)
+        ordner[stand] = kennung
+    u.laeufer().beim_start()
+    assert {stand: u.ordner(kennung) for stand, kennung in ordner.items()} == {
+        "fertig": ["fassung-1"], "fehler": [], "abgebrochen": []}
+
+
+def test_neustart_laesst_fremde_ordner_stehen(u):
+    fremd = u.daten / "notizen" / "fassung-1"
+    fremd.mkdir(parents=True)
+    u.laeufer().beim_start()
+    assert fremd.is_dir()
+
+
 @pytest.mark.parametrize("weg", ["/runs/lauf-1", "/files/index.html"])
 def test_anhalten(u, weg):
     kennung = u.bestellen()
@@ -527,6 +581,117 @@ def test_anhalten_nach_abbruch_bucht_noch(u):
     bei(u, "GET", "/runs/lauf-1", lambda: (u.ablage.abbrechen(kennung), u.stopp.set()))
     u.laeufer().ein_schritt()
     assert u.hole(kennung).stand == "abgebrochen" and u.ergebnisse() == ["fehler"]
+
+
+# --- Offene Buchungen ---
+
+class Prozessende(BaseException):
+    """Steht fuer das harte Ende des Dienstes: Kein `except Exception` faengt es."""
+
+
+def neustarts(u: Umgebung, anzahl: int = 3) -> None:
+    for _ in range(anzahl):
+        laeufer = u.laeufer(stopp=threading.Event())
+        laeufer.beim_start()
+        laeufer.ein_schritt()
+
+
+def test_prozessende_nach_abbruch_wird_nachgebucht(u):
+    kennung = u.bestellen()
+    echt = u.werkzeug.lauf_stand
+
+    def abbruch_und_ende(lauf):
+        u.uhr.jetzt += 50
+        u.ablage.abbrechen(kennung)
+        u.uhr.jetzt += 9_000  # erst danach startet der Dienst wieder
+        raise Prozessende
+
+    u.werkzeug.lauf_stand = abbruch_und_ende
+    with pytest.raises(Prozessende):
+        u.laeufer().ein_schritt()
+    assert u.hole(kennung).stand == "abgebrochen" and u.gebucht == []
+
+    u.werkzeug.lauf_stand = echt
+    neustarts(u)
+    assert u.hole(kennung).stand == "abgebrochen" and u.pruefungen == 1
+    assert u.gebucht == [("fehler", 50)]
+    assert u.platzhalter.laeufe["lauf-1"]["status"] == "canceled"
+
+
+def test_abbruch_nach_dem_anhalten_wird_nachgebucht(u):
+    kennung = u.bestellen()
+    u.platzhalter.verlauf = ["running"]
+    bei(u, "GET", "/runs/lauf-1", u.stopp.set)
+    u.laeufer().ein_schritt()
+    assert u.ablage.abbrechen(kennung) is True and u.gebucht == []
+    neustarts(u)
+    assert u.hole(kennung).stand == "abgebrochen" and u.ergebnisse() == ["fehler"]
+
+
+def test_abbruch_und_klemmende_ablage(u, monkeypatch):
+    kennung = u.bestellen()
+    laeufer = u.laeufer()
+
+    def abgebrochen_und_wirft(*_, **__):
+        u.ablage.abbrechen(kennung)
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as m:
+        m.setattr(u.ablage, "beenden", abgebrochen_und_wirft)
+        with pytest.raises(sqlite3.OperationalError):
+            laeufer.ein_schritt()
+    assert u.ordner(kennung) == ["fassung-1"] and u.gebucht == []
+    laeufer.ein_schritt()
+    assert u.hole(kennung).stand == "abgebrochen"
+    assert u.ordner(kennung) == [] and u.ergebnisse() == ["fehler"]
+    neustarts(u)
+    assert u.ergebnisse() == ["fehler"]
+
+
+@pytest.mark.parametrize("nachholen", ["beim_start", "ein_schritt"])
+def test_fertiger_auftrag_wird_als_ok_nachgebucht(u, monkeypatch, nachholen):
+    kennung = u.bestellen()
+
+    def wirft(_):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as m:
+        m.setattr(u.ablage, "buchung_festhalten", wirft)
+        with pytest.raises(sqlite3.OperationalError):
+            u.laeufer().ein_schritt()
+    assert u.hole(kennung).stand == "fertig" and u.gebucht == []
+    getattr(u.laeufer(), nachholen)()
+    neustarts(u)
+    assert u.ergebnisse() == ["ok"] and u.ordner(kennung) == ["fassung-1"]
+
+
+def test_ende_beim_buchen_bucht_nicht_doppelt(u):
+    """Ob die Buchung noch ankam, weiss niemand. Dann lieber keine als zwei."""
+    u.bestellen()
+    versuche = []
+
+    def buchen(ergebnis, dauer):
+        versuche.append(ergebnis)
+        raise Prozessende
+
+    with pytest.raises(Prozessende):
+        u.laeufer(buchen=buchen).ein_schritt()
+    neustarts(u)
+    assert versuche == ["ok"] and u.gebucht == []
+
+
+def test_zaehlung_laesst_sich_nicht_merken(u, monkeypatch):
+    kennung = u.bestellen()
+
+    def wirft(*_, **__):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as m:
+        m.setattr(u.ablage, "merken", wirft)
+        u.laeufer().ein_schritt()
+    gescheitert(u, kennung, UNERWARTET)
+    neustarts(u)
+    assert u.ergebnisse() == ["fehler"]
 
 
 # --- Schleife ---

@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS auftraege (
     lauf_id          TEXT NOT NULL DEFAULT '',
     lauf_offen       INTEGER NOT NULL DEFAULT 0,
     gezaehlt         INTEGER NOT NULL DEFAULT 0,
+    gebucht          INTEGER NOT NULL DEFAULT 0,
     erstellt         REAL NOT NULL,
     gestartet        REAL,
     beendet          REAL
@@ -61,6 +62,7 @@ class Auftrag:
     lauf_id: str
     lauf_offen: bool
     gezaehlt: bool
+    gebucht: bool
     erstellt: float
     gestartet: float | None
     beendet: float | None
@@ -69,7 +71,7 @@ class Auftrag:
 def _auftrag(zeile: sqlite3.Row) -> Auftrag:
     werte = dict(zeile)
     del werte["nummer"]
-    for feld in ("ohne_marke", "lauf_offen", "gezaehlt"):
+    for feld in ("ohne_marke", "lauf_offen", "gezaehlt", "gebucht"):
         werte[feld] = bool(werte[feld])
     werte["vermerke"] = tuple(json.loads(werte["vermerke"]))
     return Auftrag(**werte)
@@ -83,6 +85,11 @@ class Ablage:
         daten.mkdir(parents=True, exist_ok=True)
         with self._verbindung() as db:
             db.execute(_TABELLE)
+
+    @property
+    def daten(self) -> Path:
+        """Datenordner; darin hat jeder Auftrag einen Ordner mit seiner Kennung als Namen."""
+        return self._daten
 
     @contextlib.contextmanager
     def _verbindung(self) -> Iterator[sqlite3.Connection]:
@@ -168,6 +175,14 @@ class Ablage:
             "UPDATE auftraege SET stand='abgebrochen', beendet=? WHERE kennung=? AND stand IN ('wartet', 'baut')",
             (self._uhr(), kennung),
         )
+
+    def buchung_festhalten(self, kennung: str) -> bool:
+        """True genau einmal je Auftrag: Nur wer True bekommt, darf den Lauf beim Tageszaehler buchen."""
+        return self._aendern("UPDATE auftraege SET gebucht=1 WHERE kennung=? AND gebucht=0", (kennung,))
+
+    def ungebuchte(self) -> list[Auftrag]:
+        """Beendete Auftraege, deren Lauf gezaehlt, aber noch nicht gebucht ist."""
+        return self._liste("gezaehlt=1 AND gebucht=0 AND stand<>'baut'")
 
     def unterbrochene(self) -> list[Auftrag]:
         """Auftraege, die beim letzten Ende des Dienstes noch gebaut wurden."""
