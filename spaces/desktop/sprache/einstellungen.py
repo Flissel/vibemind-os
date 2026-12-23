@@ -50,7 +50,7 @@ def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
     if taste not in TASTEN:
         raise EinstellungsFehler(f"VIBEMIND_SPRACHE_TASTE: erlaubt sind {', '.join(TASTEN)}.")
     return Einstellungen(
-        port=_port(wert("PORT", "8180")),
+        port=_port(wert("PORT", "8182")),
         brain_url=_brain_url(wert("BRAIN_URL", "http://127.0.0.1:5000")),
         modell=_modell(wert("MODELL", "small")),
         mikrofon=wert("MIKROFON") == "1",

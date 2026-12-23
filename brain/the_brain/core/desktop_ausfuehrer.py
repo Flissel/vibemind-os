@@ -4,7 +4,7 @@
 
 - ``VIBEMIND_DESKTOP_AUSFUEHRER``: ``schleife`` (Vorgabe) oder ``zweiter``. Ein Auftrag an die Leitstelle kann es
   für sich anders wünschen, eine getippte Aufgabe nicht.
-- ``VIBEMIND_DESKTOP_ZWEITER_URL``: seine Adresse auf diesem Rechner, vorgesehen ist ``http://127.0.0.1:8181``.
+- ``VIBEMIND_DESKTOP_ZWEITER_URL``: seine Adresse auf diesem Rechner, vorgesehen ist ``http://127.0.0.1:8183``.
 
 Keiner springt für den anderen ein: Kann der gewählte nicht, endet die Aufgabe mit Grund.
 

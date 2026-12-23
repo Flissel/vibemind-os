@@ -194,10 +194,10 @@ def test_ein_unbekannter_schalter_schliesst_die_aufgabe_und_faehrt_nichts(brain,
 
 
 @pytest.mark.parametrize("adresse", [
-    "https://127.0.0.1:8181", "http://192.0.2.7:8181", "http://boese.example:8181",
-    "http://127.0.0.1.boese.example:8181", "http://127.0.0.1:8181@boese.example", "http://nutzer@127.0.0.1:8181",
+    "https://127.0.0.1:8183", "http://192.0.2.7:8183", "http://boese.example:8183",
+    "http://127.0.0.1.boese.example:8183", "http://127.0.0.1:8183@boese.example", "http://nutzer@127.0.0.1:8183",
     "http://127.0.0.1:8765", "http://127.0.0.1:8766/", "http://127.0.0.1:08765", "http://[::1]:8766",
-    "http://127.0.0.1:0", "http://127.0.0.1:65536", "127.0.0.1:8181", "http://", "http://127.0.0.1:８１８１",
+    "http://127.0.0.1:0", "http://127.0.0.1:65536", "127.0.0.1:8183", "http://", "http://127.0.0.1:８１８３",
 ])
 def test_unzulaessige_adressen_werden_nie_angesprochen(adresse, monkeypatch):
     versucht = []
@@ -211,8 +211,8 @@ def test_ohne_adresse_ist_er_nicht_eingerichtet(adresse):
 
 
 @pytest.mark.parametrize(("adresse", "ziel"), [
-    ("http://127.0.0.1:8181", ("127.0.0.1", 8181)), ("http://localhost:8181/", ("127.0.0.1", 8181)),
-    ("HTTP://[::1]:8181", ("::1", 8181)), ("http://host.docker.internal:8181/weg", ("host.docker.internal", 8181)),
+    ("http://127.0.0.1:8183", ("127.0.0.1", 8183)), ("http://localhost:8183/", ("127.0.0.1", 8183)),
+    ("HTTP://[::1]:8183", ("::1", 8183)), ("http://host.docker.internal:8183/weg", ("host.docker.internal", 8183)),
 ])
 def test_erlaubte_adressen_werden_angesprochen(adresse, ziel, monkeypatch):
     versucht = []
@@ -254,7 +254,7 @@ def test_auch_eine_haengende_namensaufloesung_haelt_niemanden_auf(monkeypatch):
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: frei.wait(10))
     beginn = time.monotonic()
     try:
-        assert ZweiterAusfuehrer("http://host.docker.internal:8181", zeit_s=0.1).bereit() == "zweiter_nicht_erreichbar"
+        assert ZweiterAusfuehrer("http://host.docker.internal:8183", zeit_s=0.1).bereit() == "zweiter_nicht_erreichbar"
         assert time.monotonic() - beginn < 2
     finally:
         frei.set()
@@ -262,7 +262,7 @@ def test_auch_eine_haengende_namensaufloesung_haelt_niemanden_auf(monkeypatch):
 
 def test_die_verbindung_bekommt_auftrag_und_stopp():
     verbindung, halt, gemeldet = Verbindung(), threading.Event(), []
-    platzhalter = ZweiterAusfuehrer("http://127.0.0.1:8181", verbindung=verbindung)
+    platzhalter = ZweiterAusfuehrer("http://127.0.0.1:8183", verbindung=verbindung)
     assert (platzhalter.name, platzhalter.kann_trocken) == (ZWEITER, False)
     assert platzhalter.fuehre("A", melden=gemeldet.append, halt=halt)["zustand"] == "fertig"
     [(text, melden, derselbe)] = verbindung.auftraege
@@ -274,7 +274,7 @@ def test_die_verbindung_bekommt_auftrag_und_stopp():
 
 def test_nicht_erreichbar_wird_gemeldet_und_die_schleife_faehrt_nicht_ersatzweise(
         brain, echt, openfang, monkeypatch):  # noqa: F811
-    monkeypatch.setenv(ADRESSE, "http://127.0.0.1:8181")
+    monkeypatch.setenv(ADRESSE, "http://127.0.0.1:8183")
 
     def abgewiesen(*_, **__):
         raise ConnectionRefusedError

@@ -13,7 +13,7 @@ SCHLUESSEL = "k" * 31 + "Z"          # 32 Zeichen, gerade lang genug
 
 def test_vorgaben_ohne_jede_angabe():
     assert laden({}) == Einstellungen(
-        port=8180, brain_url="http://127.0.0.1:5000", modell="small", mikrofon=False,
+        port=8182, brain_url="http://127.0.0.1:5000", modell="small", mikrofon=False,
         taste="f9", taste_code=0x78, bedenkzeit_s=1.5, schluessel="")
 
 
@@ -28,12 +28,12 @@ def test_leere_angaben_sind_keine_angaben():
     assert laden({f"VIBEMIND_SPRACHE_{n}": " " for n in namen}) == laden({})
 
 
-@pytest.mark.parametrize("wert, port", [("1024", 1024), ("8180", 8180), (" 9000 ", 9000), ("65535", 65535)])
+@pytest.mark.parametrize("wert, port", [("1024", 1024), ("8182", 8182), (" 9000 ", 9000), ("65535", 65535)])
 def test_port_gut(wert, port):
     assert laden({"VIBEMIND_SPRACHE_PORT": wert}).port == port
 
 
-@pytest.mark.parametrize("wert", ["1023", "65536", "8765", "8766", "0", "-8180", "abc", "81.80", "8_180", "²", "99999999"])
+@pytest.mark.parametrize("wert", ["1023", "65536", "8765", "8766", "0", "-8182", "abc", "81.82", "8_182", "²", "99999999"])
 def test_port_schlecht(wert):
     with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_PORT"):
         laden({"VIBEMIND_SPRACHE_PORT": wert})

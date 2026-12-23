@@ -62,7 +62,7 @@ Alle kommen aus der Umgebung. Ein falscher Wert beendet den Start mit einem Satz
 
 | Name | Vorgabe | Erlaubt |
 |---|---|---|
-| `VIBEMIND_SPRACHE_PORT` | `8180` | 1024 bis 65535, nicht 8765 und 8766 |
+| `VIBEMIND_SPRACHE_PORT` | `8182` | 1024 bis 65535, nicht 8765 und 8766 |
 | `VIBEMIND_SPRACHE_BRAIN_URL` | `http://127.0.0.1:5000` | nur `http` zu `127.0.0.1`, `localhost` oder `[::1]`, ohne Pfad und ohne Schrägstrich am Ende |
 | `VIBEMIND_SPRACHE_MODELL` | `small` | `tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo` oder ein vorhandener Ordner |
 | `VIBEMIND_SPRACHE_MIKROFON` | aus | nur `1` schaltet ein |
@@ -157,7 +157,7 @@ nicht, setzt die Probe den Not-Aus.
 In einem zweiten Fenster:
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8180/healthz
+Invoke-RestMethod http://127.0.0.1:8182/healthz
 ```
 
 Erwartet: `ok` und `schluessel` sind `True`, `mikrofon` ist `False`, `erkenner` ist `nicht geladen` (das Modell lädt erst
@@ -194,13 +194,13 @@ Umgebung des Werkzeug-Dienstes. Ab dann bedient jeder angenommene Auftrag Maus u
 - **Von außen**, wirkt wie der Zuruf. `ok` heißt nur, dass der Dienst den Stopp angenommen hat:
 
 ```powershell
-Invoke-RestMethod -Method Post http://127.0.0.1:8180/stopp
+Invoke-RestMethod -Method Post http://127.0.0.1:8182/stopp
 ```
 
 - **Ob er geklappt hat,** steht in der Anzeige und hier:
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8180/stand
+Invoke-RestMethod http://127.0.0.1:8182/stand
 ```
 
 Der Schritt, der gerade läuft, endet noch. Danach kommt keiner mehr.
@@ -241,7 +241,7 @@ Beide Einstellungen gehören in die Umgebung des **Gehirns**, nicht in die des S
 | Name | Vorgabe | Bedeutung |
 |---|---|---|
 | `VIBEMIND_DESKTOP_AUSFUEHRER` | `schleife` | `schleife` oder `zweiter`. Ein einzelner Auftrag an die Leitstelle kann es anders wünschen, der Sprachdienst tut das nicht |
-| `VIBEMIND_DESKTOP_ZWEITER_URL` | leer | Adresse des Programms auf diesem Rechner, vorgesehen ist `http://127.0.0.1:8181`. Läuft das Gehirn im Container, heißt derselbe Rechner von dort aus `http://host.docker.internal:8181` |
+| `VIBEMIND_DESKTOP_ZWEITER_URL` | leer | Adresse des Programms auf diesem Rechner, vorgesehen ist `http://127.0.0.1:8183`. Läuft das Gehirn im Container, heißt derselbe Rechner von dort aus `http://host.docker.internal:8183` |
 
 **Bisher ist das nur ein Platzhalter.** Mit `zweiter` endet jede Aufgabe mit einem Grund, und die Schleife springt nicht ein:
 
@@ -335,6 +335,6 @@ am echten Rechner gelaufen sind:
 ## Was zum Ausrollen gehört und nicht getan ist
 
 - den Schlüssel im Gehirn und beim Sprachdienst hinterlegen, `BRAIN_HTTP_WORKERS=1` sicherstellen
-- die Zeilen `"desktop_sprache": 8180` und `"desktop_zweiter_ausfuehrer": 8181` in die Port-Registry
+- die Zeilen `"desktop_sprache": 8182` und `"desktop_zweiter_ausfuehrer": 8183` in die Port-Registry
   `vibemind.config.json` eintragen
 - den Dienst mit dem Space starten lassen. Es gibt keine geplante Aufgabe und keinen Autostart

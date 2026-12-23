@@ -276,7 +276,7 @@ def test_bekannte_erfindungen_bei_stille_sind_floskeln(text):
 @pytest.mark.parametrize("text", [
     "Schalte die Untertitel aus", "Untertitel ausschalten", "Untertitel", "Untertitelung 2020",
     "Untertitel deaktivieren", "Untertitel derzeit nicht zeigen", "Untertitel im Player ausschalten",
-    "Copyright-Hinweis einfügen", "Copyright-Seite auf Port 8180 öffnen", "Setze Copyright 2020 in die Fußzeile",
+    "Copyright-Hinweis einfügen", "Copyright-Seite auf Port 8182 öffnen", "Setze Copyright 2020 in die Fußzeile",
     "Turn off the subtitles by default", "Füge einen Copyright-Hinweis ein",
     "Schreibe vielen Dank fürs Zuschauen", "Thanks for watching my files, now close them",
     "Verschiebe das bis zum nächsten Mal", "Ok", "Öffne den Rechner",
