@@ -204,3 +204,73 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 3
+
+  # Vorbilder-Suche: MCP rowboat-vorbilder nur auf 127.0.0.1:8161/mcp. Sucht je Marke viel gesehene Kurzvideos bei YouTube,
+  # schreibt je Marke eine Seite nach knowledge/Vorbilder und haelt die Auswahl des Betreibers fest; laedt nie ein Video.
+  # Kein Modell hier: Es urteilt die Hintergrund-Aufgabe (Vorlage vorbilder/aufgabe.yaml).
+  # Vom Wissensordner sieht der Dienst nur companys (nur lesend) und Vorbilder. Fehlt ein Ordner oder eine der zwei
+  # Schluesseldateien (0600), legt compose den Container nicht an. Ist vorbilder-zugang leer, startet der Dienst nicht; ist
+  # youtube-schluessel leer, startet er und meldet beim Suchen "nicht eingerichtet".
+  # ./vorbilder.env traegt VORBILDER_MARKEN (kurzname=Firmenordner;...): kein Geheimnis, aber nicht fuers oeffentliche Repo.
+  # Profil "vorbilder" aus demselben Grund wie bei rowboat-auftraege; Start nur mit
+  # "docker compose --profile vorbilder up -d rowboat-vorbilder".
+  rowboat-vorbilder:
+    profiles: ["vorbilder"]
+    build: ./vorbilder
+    image: rowboat-vorbilder:local
+    network_mode: host
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.5"
+    pids_limit: 64
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    env_file:
+      - path: ./vorbilder.env
+        required: false
+    environment:
+      VORBILDER_PORT: "8161"
+      FIRMEN_ORDNER: /firmen
+      SEITEN_ORDNER: /seiten
+      ABLAGE_ORDNER: /ablage
+      VORBILDER_ZUGANG_DATEI: /schluessel/vorbilder-zugang
+      YOUTUBE_SCHLUESSEL_DATEI: /schluessel/youtube-schluessel
+    volumes:
+      - type: bind
+        source: /home/debian/rowboat-data/knowledge/companys
+        target: /firmen
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /home/debian/rowboat-data/knowledge/Vorbilder
+        target: /seiten
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./vorbilder-daten
+        target: /ablage
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./vorbilder-zugang
+        target: /schluessel/vorbilder-zugang
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./youtube-schluessel
+        target: /schluessel/youtube-schluessel
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8161/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3

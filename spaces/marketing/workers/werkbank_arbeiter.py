@@ -545,7 +545,8 @@ def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: 
     return {s["nr"]: s for s in gelesen}
 
 
-def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str = "") -> list[str]:
+def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str = "",
+              werk: dict | None = None) -> list[str]:
     if szene is None:
         return ["Die Szene fehlt in der Antwort oder ist nicht lesbar."]
     if zeile.get("rueckgabe_von") == "clip" and szene.get("aendert_text") is False:
@@ -553,7 +554,18 @@ def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str =
     # Code-Folien: die Zeilen kommen aus der Datei, nicht vom Modell (vor der Pruefung, damit die Form stimmt);
     # Bildschirm-Folien: das genannte Bild muss es in einem freigegebenen Bildordner geben
     return (video_code.aufloesen(szene) + video_bild.aufloesen(szene)
-            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept))
+            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept, *_format_und_figur(werk, zeile, szene)))
+
+
+def _format_und_figur(werk: dict | None, zeile: dict, szene: dict) -> tuple[str, bool]:
+    """Format und grosse Figur, mit denen die Szene spaeter gerendert wird (wie in _szene_erzeugen): das Format der
+    Zeile, die Figur aus erklaer_rahmen mit der Bildart der Antwort; gross nur, wenn es ihre Bilder gibt (komposition).
+    Quer zaehlt die Figur fuer die Pruefung nicht, darum wird der Rahmen nur hochkant bestimmt."""
+    format_ = video_slides.format_von(zeile)
+    if format_ != "hoch" or not isinstance(werk, dict):
+        return format_, False
+    rahmen = erklaer_rahmen(werk, {**zeile, "bildart": szene.get("bildart")})
+    return format_, bool(rahmen and rahmen.get("figur_gross") and video_slides.figur_dateien(rahmen.get("figur")))
 
 
 def _abgeben(c: _Lauf, aid: str, zeile: dict, szene: dict) -> bool | list[str]:
@@ -663,7 +675,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
         for gruppe in gruppen:
             antworten = _szenen_fragen(c, werk, ktx, gruppe, None, ziel)
-            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept) for z in gruppe}
+            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept, werk) for z in gruppe}
             bestanden = {nr: antworten[nr] for nr, f in fehler_je.items() if not f}
             if bestanden:                                  # nur in der ersten Runde: Abwechslung und Laenge
                 fehler_je.update(video_texte.video_pruefen(bestanden, vorher=folgen.get(min(bestanden) - 1),
@@ -685,7 +697,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
             antworten = _szenen_fragen(c, werk, ktx, [z for z, _ in stapel], {z["nr"]: f for z, f in stapel}, ziel)
             for zeile, _alt in stapel:
                 szene = antworten.get(zeile["nr"])
-                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept)
+                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept, werk)
                 versuch: list[tuple[dict, list[str]]] = []
                 if not fehler:
                     abgegeben += _abgeben_oder_durchfallen(c, aid, zeile, szene, versuch)
