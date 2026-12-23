@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import io
+import json
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -68,6 +70,25 @@ class EinordnungTests(unittest.TestCase):
         ergebnis, aufrufe = self._setzen("marketing", aenderung_id="plan_1")
         self._pruefe_schreibvorgang(aufrufe, "marketing")
         self.assertEqual(ergebnis, {"bubble_id": BUBBLE, "einordnung": "marketing"})
+
+    def test_aenderung_id_reist_als_kopf_zur_datenbank(self) -> None:
+        """Daran fassen die Ausloeser der Datenbank die Zeile zu einer Aenderung zusammen ("Zurueck")."""
+        server = load_server()
+        anfragen = []
+
+        def urlopen(anfrage, timeout):
+            anfragen.append(anfrage)
+            return io.BytesIO(json.dumps([{"id": BUBBLE}]).encode("utf-8"))
+
+        umgebung = {"SUPABASE_URL": "http://127.0.0.1:9", "SUPABASE_SERVICE_ROLE_KEY": "probe"}
+        with mock.patch.dict(server.os.environ, umgebung), \
+                mock.patch.object(server.urllib.request, "urlopen", side_effect=urlopen):
+            for einordnung in ("marketing", ""):
+                server.call_tool("bubble_einordnung",
+                                 {"bubble_id": BUBBLE, "einordnung": einordnung, "aenderung_id": "ideen_1"})
+        self.assertEqual([(a.get_method(), a.get_header("X-aenderung-id")) for a in anfragen],
+                         [("PATCH", "ideen_1"), ("PATCH", "ideen_1")])
+        self.assertEqual([json.loads(a.data)["category"] for a in anfragen], ["marketing", None])
 
     def test_ungueltige_argumente_schreiben_nichts(self) -> None:
         server = load_server()

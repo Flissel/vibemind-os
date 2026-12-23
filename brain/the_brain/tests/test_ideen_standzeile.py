@@ -41,6 +41,12 @@ def test_zeitueberschreitung_kommt_nicht_roh() -> None:
     assert "HTTPConnectionPool" not in _roh(ereignis)
 
 
+def test_einordnung_hat_einen_eigenen_namen() -> None:
+    from core.ideen_standzeile import schrittname
+
+    assert schrittname("idea.einordnen") == schrittname("idea_einordnen") == "Einordnung setzen"
+
+
 def test_ergebnis_ist_ein_satz_statt_repr() -> None:
     ergebnis = {"content": [{"type": "text", "text": json.dumps({"anzahl": 3})}], "isError": False}
     spec = HopSpec(step_id="s1", description="x", capability="idea.auto_link",

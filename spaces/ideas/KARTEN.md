@@ -330,6 +330,8 @@ prüft vor dem Öffnen dieselbe.
 
 - **Werkzeug `bubble_einordnung(bubble_id, einordnung)`:** setzt die Einordnung von Hand, `""` nimmt sie weg. Andere
   Werte lehnt es ab; die Datenbank prüft sie nicht. Antwort: `{bubble_id, einordnung}`. „Zurück“ nimmt es zurück.
+- **Weg:** In der offenen Bubble setzt sie der Knopf „Einordnung“ der App oder derselbe Satz im Chat („Ordne diese
+  Bubble als Marketing ein“, „Nimm die Einordnung dieser Bubble weg“) über den festen Aufruf `idea.einordnen`.
 - **Der Klassifizierer lässt die Idee danach in Ruhe**, auch nach dem Wegnehmen: Das Werkzeug setzt `classified_at`
   mit, und er nimmt nur Ideen ohne diesen Zeitpunkt. Nur ein Lauf mit ausdrücklich genannter Kennung überschreibt sie.
 - **Es entstehen keine Versand-Entwürfe:** `auto_classified` steht danach auf falsch, und der Verteiler nimmt nur

@@ -69,6 +69,18 @@ _UEBERBLICK = (
 )
 _KARTE = r"(?:(?:die|der|das)\s+)?(?:notiz|karte|idee)\s+"
 _WURZEL_BUBBLE = r"(?:\s+(?:dieser|der)\s+bubble)?"   # "... zur Wurzel [dieser Bubble]"
+# Einordnung der offenen Bubble (ideas.category). Das Menue der App sendet "Ordne diese Bubble als
+# Marketing ein" und "Nimm die Einordnung dieser Bubble weg". Gleich nach "Bubble" oder "Idee" muss
+# "als" folgen: ein Name dazwischen meint eine Karte oder eine andere Bubble, das ist kein fester Satz.
+_EINORDNEN = r"(?:bitte\s+)?ordne\s+(?:diese|die)\s+(?:bubble|idee)\s+(?:bitte\s+)?als\s+(?P<e>.+?)\s+ein"
+_EINORDNUNG_WEG = r"(?:bitte\s+)?nimm\s+(?:bitte\s+)?die\s+einordnung(?:\s+(?:dieser|der)\s+(?:bubble|idee))?\s+weg"
+_EINORDNUNGEN = (                # Muster, Wert in der Datenbank, Name im Satz
+    (r"marketing", "marketing", "Marketing"),
+    (r"crowdfunding", "crowdfunding", "Crowdfunding"),
+    (r"(?:code|software)[\s-]?projekt", "code_project", "Code-Projekt"),
+    (r"recherche|forschung", "research", "Recherche"),
+    (r"allgemein", "general", "Allgemein"),
+)
 
 
 # Kennungen, wie die Datenbank sie fuehrt: 8 Hex-Zeichen (Bubbles, Karten aus Gehirn und
@@ -992,6 +1004,14 @@ def _loese(text: str, kontext: dict) -> Optional[dict]:
         return _treffer("idea.root", {"bubble_id": _offene_bubble(kontext), "id": karte["id"]},
                         f"{_titel(karte)} ist jetzt die Wurzel dieser Bubble; das White Paper beginnt dort.")
 
+    # ── Einordnung der offenen Bubble setzen oder wegnehmen (ideas.category) ──
+    m = re.fullmatch(_EINORDNEN, text, _I)
+    if m:
+        return _einordnen(m.group("e"), _offene_bubble(kontext))
+    if re.fullmatch(_EINORDNUNG_WEG, text, _I):
+        return _treffer("idea.einordnen", {"bubble_id": _offene_bubble(kontext), "einordnung": ""},
+                        "Diese Bubble hat keine Einordnung mehr. Mit „Zurück“ nimmst du das zurück.")
+
     # ── formatieren ──
     m = (re.fullmatch(rf"mach(?:e)?\s+aus\s+(?P<k>.+?)\s+{_ARTIKEL}{_FORMAT}", text, _I)
          or re.fullmatch(rf"zeig(?:e)?\s+(?P<k>.+?)\s+als\s+{_ARTIKEL}{_FORMAT}", text, _I)
@@ -1146,6 +1166,19 @@ def _loese(text: str, kontext: dict) -> Optional[dict]:
     if m and not re.search(r"\bim\s+(?:web|netz|internet)\b", text, _I):
         return {"recherche": _recherche_argumente(m.group("rest"), kontext)}
     return None
+
+
+def _einordnen(wort: str, bubble_id: str) -> dict:
+    """Der feste Aufruf zu "... als Marketing ein"; ein anderes Wort ergibt eine Rueckfrage."""
+    wort = _normal(wort)
+    for muster, wert, name in _EINORDNUNGEN:
+        if re.fullmatch(muster, wort, _I):
+            zusatz = " Marketing-Ideen werden nicht bewertet und nicht befördert." if wert == "marketing" else ""
+            return _treffer("idea.einordnen", {"bubble_id": bubble_id, "einordnung": wert},
+                            f"Diese Bubble ist jetzt als {name} eingeordnet.{zusatz} "
+                            "Mit „Zurück“ nimmst du das zurück.")
+    raise _Rueckfrage("Diese Einordnung kenne ich nicht; geändert habe ich nichts. Möglich sind Marketing, "
+                      "Crowdfunding, Code-Projekt, Recherche und Allgemein.")
 
 
 RECHERCHE_THEMA_ZEICHEN = 500
@@ -1375,7 +1408,7 @@ _FELDNAMEN = {
     "title": "der Titel", "content": "der Inhalt", "text": "der Text", "score": "die Zahl",
     "format": "das Format", "idea_ids": "die verlinkten Karten", "order": "die Reihenfolge",
     "columns": "die Spaltenzahl", "limit": "die Anzahl", "aenderung_id": "die Kennung der Änderung",
-    "art": "die Art",
+    "art": "die Art", "einordnung": "die Einordnung",
 }
 _WERKZEUGFEHLER = {
     "idea_not_found": "Diese Karte gibt es nicht mehr.",
