@@ -227,8 +227,9 @@ Der Schlüssel schützt nur gegen Aufrufer, die ihn nicht kennen. Rowboat darf i
 im Rowboat-Kern nötig ist, steht in der Befund-Notiz `docs/superpowers/specs/2026-12-22-werkzeug-dienst-umweg-befund.md`.
 
 - Geheimnisse nur in `werkzeuge.env` (0600, `env_file` mit `required: false`), Kopie aus dem Tresor am PC
-  per `rowboat-zugang speichern|abgleichen <gruppe>` / `rowboat-zugang pc-schluessel` (ssh-stdin in
-  `werkzeuge-zugang-eintragen.sh`; behaelt nur die juengste Sicherung `werkzeuge.env.vor-*`).
+  per `rowboat-zugang speichern|abgleichen <gruppe>` / `rowboat-zugang pc-schluessel` /
+  `rowboat-zugang pc-browser-schluessel` (ssh-stdin in `werkzeuge-zugang-eintragen.sh`; behaelt nur die juengste
+  Sicherung `werkzeuge.env.vor-*`).
 - GitHub-Token je Besitzer: fein granuliert (`github_pat_…`), 90 Tage, alle Repos des Kontos, nur
   **Read**: Metadata, Contents, Issues, Pull requests, Actions (fuer `github_ci`), Commit statuses.
   Kein Write-Recht – auch nicht Issues oder Actions; Schreiben gehoert nicht in diesen Dienst.
@@ -260,6 +261,11 @@ im Rowboat-Kern nötig ist, steht in der Befund-Notiz `docs/superpowers/specs/20
   Abbruch, während der PC noch arbeitet.
   Anders als die zwoelf lesenden Werkzeuge kommt `pc_browser` nie in `readOnlyMcpTools`
   (`tests/test_zentrale_skill.py` prüft das).
+  Der Schlüssel kommt vom PC mit `rowboat-zugang pc-browser-schluessel`: Der Befehl erzeugt ihn, legt ihn im Tresor
+  als `ROWBOAT_PC_BROWSER_KEY` ab und trägt ihn über die Gruppe `pc_browser` von `werkzeuge-zugang-eintragen.sh` in
+  `werkzeuge.env` ein. Das Skript erzeugt dabei `rowboat-werkzeuge` neu, wenn der Dienst läuft (nur mit
+  Betreiber-OK). Die Brücke am PC liest den Schlüssel beim Start aus dem Tresor; nach einem neuen Schlüssel die
+  Brücke neu starten. Ohne den Schlüssel meldet `pc_browser` „Die Browser-Brücke ist nicht eingerichtet.“
 
 Beim ersten Ausrollen mit Dienstschlüssel gilt die Reihenfolge aus „Dienstschlüssel einrichten“ (unten): den Dienst
 erst nach dem Einrichte-Skript neu bauen.
