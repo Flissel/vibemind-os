@@ -11,7 +11,12 @@ schicken, etwa zu einem anderen Dienst auf diesem Rechner. Das kann nur eine Sei
 fuer einen Rahmen oder als Bild; sonst kommt unsere eigene Rahmenseite. Wofuer der Browser eine Datei
 holt, sagt `Sec-Fetch-Dest`: Den Kopf setzt er selbst, eine Seite kann ihn nicht faelschen.
 
-Was bleibt: WebRTC laesst sich mit keiner Richtlinie sperren.
+Was bleibt, gemessen in Chrome und Edge, laesst sich mit keiner Richtlinie sperren:
+- WebRTC.
+- `<link rel="prerender">`: Der Browser schickt von selbst ein GET an die fremde Adresse.
+- Ein bewusster Klick des Betreibers mit Strg oder der mittleren Maustaste oeffnet einen fremden Link in
+  einem neuen Tab.
+Eine Antwort bekommt der Prototyp in keinem dieser Faelle zu sehen.
 """
 from __future__ import annotations
 

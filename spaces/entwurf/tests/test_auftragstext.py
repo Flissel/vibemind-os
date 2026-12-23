@@ -73,3 +73,15 @@ def test_ohne_markendateien_neutral(dateien):
     text = auftragstext.bauen(TITEL, BESCHREIBUNG, dateien)
     assert "neutral" in text
     assert not any(name in text for name in MARKENDATEIEN)
+
+
+def test_symbole_stehen_in_der_seite():
+    vorher, _, _ = zerlegen(auftragstext.bauen(TITEL, BESCHREIBUNG, ()))
+    [regel] = [zeile for zeile in vorher.splitlines() if "<use" in zeile]
+    assert "direkt in" in regel and 'href="datei.svg#' in regel
+
+
+def test_kein_ordner_namens_fassung():
+    vorher, _, _ = zerlegen(auftragstext.bauen(TITEL, BESCHREIBUNG, ()))
+    [regel] = [zeile for zeile in vorher.splitlines() if '"fassung"' in zeile]
+    assert "Ordner" in regel and "kein" in regel.lower()

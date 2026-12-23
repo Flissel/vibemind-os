@@ -16,11 +16,14 @@ Baue einen klickbaren Prototyp als statische Webseite.
 
 Regeln:
 - Die Startseite heißt index.html und liegt ganz oben im Projekt.
+- Ganz oben im Projekt gibt es keinen Ordner mit dem Namen "fassung".
 - Verweise zwischen Dateien sind immer relative Pfade.
 - Nichts kommt aus dem Netz: keine CDN, keine Webschriften, keine fremden Skripte, Stile oder Bilder.
 - Erlaubt sind nur Dateien mit diesen Endungen: {endungen}.
 - Kein localStorage, keine Cookies, kein eval. Die Seite läuft abgeschottet, dort schlägt das fehl.
 - Benutze keine Bilder- oder Mediendienste. Zeichne Grafiken selbst als SVG oder mit CSS.
+- Symbole stehen direkt in der Seite. Ein Verweis in eine andere Datei wie <use href="datei.svg#name">
+  bleibt leer. Bilder und Hintergründe aus .svg-Dateien gehen.
 - Ist das Material deutsch, sind auch alle Texte im Prototyp deutsch.
 
 Aussehen:

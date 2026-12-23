@@ -78,11 +78,16 @@ def _auftrag(zeile: sqlite3.Row) -> Auftrag:
 
 
 class Ablage:
-    def __init__(self, daten: Path, uhr: Callable[[], float] = time.time) -> None:
+    def __init__(self, daten: Path, uhr: Callable[[], float] = time.time, *, einrichten: bool = True) -> None:
         self._daten = daten
         self._datei = daten / "auftraege.sqlite"
         self._uhr = uhr
-        daten.mkdir(parents=True, exist_ok=True)
+        if einrichten:
+            self.einrichten()
+
+    def einrichten(self) -> None:
+        """Legt Ordner und Tabelle an, falls sie fehlen. Davor veraendert die Ablage nichts und ist nicht nutzbar."""
+        self._daten.mkdir(parents=True, exist_ok=True)
         with self._verbindung() as db:
             db.execute(_TABELLE)
 
