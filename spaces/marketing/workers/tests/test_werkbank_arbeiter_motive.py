@@ -1,6 +1,7 @@
 """Kurzform mit Bildern aus Motiven (Stufe C): der Werkbank-Arbeiter bestellt die Bilder eines Reels, wartet ohne
 zu schlafen bis zur Frist der Datenbank, holt die fertigen in den Ordner des Auftrags und baut erst dann das Reel.
 Nach der Gliederung: "Bild neu" setzt das neue Bild ein, und die Szene wird aus dem behaltenen Ton neu gerendert."""
+import shutil
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
@@ -671,10 +672,22 @@ def test_kaputter_ton_mit_schalter_und_fernem_dienst_wartet(bild_neu, monkeypatc
     F = bild_neu
     api = BildNeuApi(motive=ALLE_ERLEDIGT)
     assert erzeugt(api, F, reel_szene()) == "clip"
+    (werkbank_ablage.ton_ordner(AID_A, 1) / werkbank_ablage.TON_DATEI).unlink()
     monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
     monkeypatch.setattr(video_stimme, "DIENST", "http://10.0.0.5:8138")
     assert erzeugt(api, F, reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)) == "wartet"
     assert len(F["sprechen"].gerufen) == 1 and api.zaehlt("szene_nehmen") == 1
+
+
+def test_schalter_und_ferner_dienst_hindern_bild_neu_nicht(bild_neu, monkeypatch):
+    # aus dem behaltenen Ton gibt es keinen Weg zum Sprechen: der Schalter hat nichts zu sperren
+    F = bild_neu
+    api = BildNeuApi(motive=ALLE_ERLEDIGT)
+    assert erzeugt(api, F, reel_szene()) == "clip"
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    monkeypatch.setattr(video_stimme, "DIENST", "http://10.0.0.5:8138")
+    assert erzeugt(api, F, reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)) == "clip"
+    assert len(F["sprechen"].gerufen) == 1 and api.rufe("hinweis") == []
 
 
 def test_lange_form_rendert_mit_fuenf_argumenten_und_ohne_ton_ablage(bild_neu, tmp_path):
@@ -799,18 +812,18 @@ def test_altes_gescheitertes_motiv_gehoert_der_gliederung(bild_neu, zusammen):
 
 
 def test_erstes_bild_nicht_gesehen_wird_nicht_jedes_mal_eingesetzt(bild_neu, zusammen):
-    # erste Fassung fertig und schon im Reel, das Melden scheiterte endgueltig (4xx): nie noch einmal einsetzen,
-    # nur wieder als gesehen melden
+    # erste Fassung fertig und schon im Reel, das Melden scheiterte endgueltig (4xx): nie noch einmal einsetzen und
+    # nicht in jedem Durchlauf neu melden
     F = bild_neu
     bilder_der_gliederung()
     api = BildNeuApi([fertiges_reel(video_fassung=0)],
                      motive=stand_m(zeile_m(1, 0, "fertig"), zeile_m(2, 1, "fertig")))
-    for _ in range(2):
+    for _ in range(3):
         api.motiv_fehler["motive_erledigt"] = ApiFehler(404, "Unbekannter Auftrag")
         lauf(api, F)
     assert api.rufe("motiv_einsetzen") == [] and api.rufe("motiv_holen") == []
-    assert api.rufe("motive_erledigt") == [{"aid": AID_A, "ids": [mid(1, 0), mid(2, 1)]}] * 2
-    assert zusammen == [AID_A, AID_A] and not wa._gedaechtnis(api)["meldungen_offen"]
+    assert api.rufe("motive_erledigt") == [{"aid": AID_A, "ids": [mid(1, 0), mid(2, 1)]}]
+    assert zusammen == [AID_A] * 3 and not wa._gedaechtnis(api)["meldungen_offen"]
 
 
 def test_bild_schon_in_der_szene_wird_nur_als_gesehen_gemeldet(bild_neu, zusammen):
@@ -941,3 +954,186 @@ def test_main_raeumt_zwischen_den_durchlaeufen_auf(monkeypatch):
     with pytest.raises(Halt):
         wa.main()
     assert reihe == [("aufraeumen", 5.0), "durchlauf", "schlafen", ("aufraeumen", 5.0), "durchlauf", "schlafen"]
+
+
+# --- Fix-Runde 1: "Bild neu" ohne Pruefungen zum Sprechen; endgueltig fehlende Bilder sperren nichts -----------------
+
+class Aufzeichnen:
+    """Eine Pruefung, die jeden Ruf merkt und dann wirft (oder `antwort` gibt)."""
+
+    def __init__(self, antwort=None):
+        self.rufe, self.antwort = 0, antwort
+
+    def __call__(self, *a, **k):
+        self.rufe += 1
+        if self.antwort is None:
+            raise AssertionError("Pruefung gerufen")
+        return self.antwort
+
+
+@pytest.fixture
+def ton_da(bild_neu):
+    """Szene 1 einmal normal erzeugt: ihr Ton (Variante 1) liegt in ton/s01."""
+    api = BildNeuApi(motive=ALLE_ERLEDIGT)
+    assert erzeugt(api, bild_neu, reel_szene()) == "clip"
+    return api
+
+
+def test_bild_neu_fragt_den_sprech_dienst_nicht(bild_neu, ton_da, monkeypatch):
+    # die echte Sprech-Funktion (ohne Einspritzen waere die Bereit-Pruefung an): weder Pruefung noch Senden
+    F, api = dict(bild_neu), ton_da
+    F.pop("sprechen")
+    gesendet = Aufzeichnen()
+    monkeypatch.setattr(wa, "dienst_stimme_bereit", gesendet)
+    monkeypatch.setattr(video_stimme, "_post", gesendet)
+    monkeypatch.setattr(video_stimme, "_post_elevenlabs", gesendet)
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    monkeypatch.setattr(video_stimme, "DIENST", "http://10.0.0.5:8138")
+    assert erzeugt(api, F, reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)) == "clip"
+    assert gesendet.rufe == 0 and api.rufe("szene_clip")[-1]["variante"] == 2
+
+
+def test_bild_neu_ohne_bereit_pruefung_und_ohne_stimmwahl(bild_neu, ton_da, monkeypatch):
+    F, api = bild_neu, ton_da
+    pruefung = Aufzeichnen()
+    namen = SimpleNamespace(namen=frozenset(), standard_ersatz=False)    # "anna" ist hier gerade nicht eingetragen
+    monkeypatch.setattr(wa, "_tagesgrenze_frei", Aufzeichnen())
+    api.werke = [reel_werk({**reel_szene(variante=2, ton_aus_variante=1), "stand": "text_ok"},
+                           stimme_wahl="anna")]
+    api.nehmen[AID_A] = reel_szene(variante=2, ton_aus_variante=1, stimme_wahl="anna")
+    assert ein_durchlauf(api, fragen=wirft(AssertionError("Modell beruehrt")), stimme_bereit=pruefung,
+                         stimmen=lambda: namen, **F) == "clip"
+    assert pruefung.rufe == 0 and len(F["sprechen"].gerufen) == 1 and api.rufe("hinweis") == []
+
+
+def test_tagesgrenze_erreicht_bild_neu_rendert_trotzdem(bild_neu, ton_da, monkeypatch):
+    F, api = bild_neu, ton_da
+    grenze = Aufzeichnen(antwort=False)                 # False: die Tagesgrenze ist erreicht
+    monkeypatch.setattr(wa, "_tagesgrenze_frei", grenze)
+    assert erzeugt(api, F, reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)) == "clip"
+    assert grenze.rufe == 0 and len(F["sprechen"].gerufen) == 1
+    # ohne behaltenen Ton gilt die Grenze wieder
+    shutil.rmtree(werkbank_ablage.ton_ordner(AID_A, 1))
+    assert erzeugt(api, F, reel_szene(variante=3, layout_versatz=-2, ton_aus_variante=2)) == "tagesgrenze"
+    assert grenze.rufe == 1 and len(F["sprechen"].gerufen) == 1
+
+
+def test_ton_weg_naechster_durchlauf_spricht_mit_pruefungen(bild_neu, ton_da):
+    F, api = bild_neu, ton_da
+    shutil.rmtree(werkbank_ablage.ton_ordner(AID_A, 1))
+    bereit = Aufzeichnen(antwort=True)
+    z2 = reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)
+    api.werke = [reel_werk({**z2, "stand": "text_ok"})]
+    api.nehmen[AID_A] = z2
+    assert ein_durchlauf(api, fragen=wirft(AssertionError("Modell beruehrt")), stimme_bereit=bereit, **F) == "clip"
+    assert bereit.rufe == 1 and len(F["sprechen"].gerufen) == 2 and ton_meta()["variante"] == 2
+
+
+def test_ton_passt_nach_dem_nehmen_nicht_kein_sprechen_dann_mit_pruefungen(bild_neu, ton_da):
+    # vorab passte der Ton (die Szene im Werk), die genommene Zeile hat aber einen anderen Text: diesmal weder
+    # sprechen noch scheitern; danach sagt die Vorabpruefung nein, und es wird mit allen Pruefungen gesprochen
+    F, api = bild_neu, ton_da
+    bereit = Aufzeichnen(antwort=True)
+    im_werk = reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)
+    genommen = {**im_werk, "sprechtext": "Der Teig ruht. Heute backt er."}
+    api.werke = [reel_werk({**im_werk, "stand": "text_ok"})]
+    api.nehmen[AID_A] = genommen
+    lauf_ = lambda: ein_durchlauf(api, fragen=wirft(AssertionError("Modell beruehrt")),  # noqa: E731
+                                  stimme_bereit=bereit, **F)
+    assert lauf_() is not None and bereit.rufe == 0
+    assert len(F["sprechen"].gerufen) == 1 and api.rufe("szene_fehler") == [] and api.zaehlt("szene_clip") == 1
+    assert lauf_() == "clip" and bereit.rufe == 1 and len(F["sprechen"].gerufen) == 2
+    assert lauf_() == "clip" and bereit.rufe == 2                          # nie im Kreis
+
+
+def zwei_fassungen():
+    """Bild 1 von Abschnitt 1 in Fassung 2 fertig (noch nicht gesehen), Bild 2 erledigt."""
+    return stand_m(zeile_m(1, 0, "fertig", fassung=2), zeile_m(2, 1, "fertig", erledigt=True))
+
+
+def test_holen_4xx_neues_bild_hinweis_und_nichts_gesperrt(bild_neu, zusammen):
+    F = bild_neu
+    bilder_der_gliederung()
+    api = BildNeuApi([fertiges_reel(video_fassung=0)], motive=zwei_fassungen())
+    api.motiv_fehler["motiv_holen"] = ApiFehler(404, "Das Bild gibt es nicht.")
+    assert lauf(api, F) == "video" and zusammen == [AID_A]
+    assert api.rufe("hinweis") == [{"aid": AID_A, "key": "motiv_neu_0100beef_f2",
+                                    "satz": SATZ_BILD_NEU_GESCHEITERT.format(abschnitt=1)}]
+    assert api.rufe("motive_erledigt") == [{"aid": AID_A, "ids": [mid(1, 0)]}] and api.rufe("motiv_einsetzen") == []
+    lauf(api, F)
+    assert api.zaehlt("motiv_holen") == 1 and api.zaehlt("hinweis") == 1      # nie wieder gefragt
+
+
+def test_holen_4xx_erste_fassung_hinweis_fehlendes_bild(bild_neu, zusammen):
+    F = bild_neu
+    api = BildNeuApi([fertiges_reel(video_fassung=0)],
+                     motive=stand_m(zeile_m(1, 0, "fertig"), zeile_m(2, 1, "fertig", erledigt=True)))
+    api.motiv_fehler["motiv_holen"] = ApiFehler(410, "weg")
+    assert lauf(api, F) == "video" and zusammen == [AID_A]
+    assert api.rufe("hinweis") == [{"aid": AID_A, "key": "motiv_fehlt_0100beef_f1", "satz": hinweis_fehlend(1)}]
+    assert api.rufe("motive_erledigt") == [{"aid": AID_A, "ids": [mid(1, 0)]}]
+
+
+def test_datei_am_server_leer_ohne_aufruf(bild_neu, zusammen):
+    F = bild_neu
+    stand = zwei_fassungen()
+    stand["motive"][0]["datei"] = None
+    api = BildNeuApi([fertiges_reel(video_fassung=0)], motive=stand)
+    bilder_der_gliederung()
+    assert lauf(api, F) == "video" and zusammen == [AID_A]
+    assert api.rufe("motiv_holen") == [] and api.zaehlt("hinweis") == 1
+    assert api.rufe("motive_erledigt") == [{"aid": AID_A, "ids": [mid(1, 0)]}]
+
+
+def test_datei_am_server_leer_bild_hier_wird_eingesetzt(bild_neu):
+    F = bild_neu
+    stand = zwei_fassungen()
+    stand["motive"][0]["datei"] = ""
+    ordner = bilder_der_gliederung()
+    (ordner / "m01-0-f2.jpg").write_bytes(JPEG)
+    api = BildNeuApi([fertiges_reel(video_fassung=0)], motive=stand)
+    assert lauf(api, F) == "motiv" and api.rufe("motiv_holen") == [] and api.zaehlt("motiv_einsetzen") == 1
+
+
+def test_holen_5xx_wartet_weiter(bild_neu, zusammen):
+    F = bild_neu
+    bilder_der_gliederung()
+    api = BildNeuApi([fertiges_reel(video_fassung=0)], motive=zwei_fassungen(), holen_fehler={"m01-0-2-1.jpg"})
+    for _ in range(3):
+        assert lauf(api, F) == "wartet"
+    assert zusammen == [] and api.zaehlt("motiv_holen") == 3 and api.rufe("hinweis") == []
+
+
+def test_aufgeraeumte_bilder_kommen_in_jedem_durchlauf_zurueck(bild_neu, zusammen):
+    # alles gesehen; das Aufraeumen hat den Ordner des Auftrags entfernt: das naechste Mal wird nachgeladen
+    F = bild_neu
+    api = BildNeuApi([fertiges_reel(video_fassung=0)], motive=ALLE_ERLEDIGT)
+    assert lauf(api, F) == "video"
+    assert sorted(r["ziel"] for r in api.rufe("motiv_holen")) == ["m01-0-f1.jpg", "m02-1-f1.jpg"]
+    lauf(api, F)
+    assert api.zaehlt("motiv_holen") == 2                       # nur ein Blick auf die Dateien
+    shutil.rmtree(werkbank_ablage.auftrag_ordner(AID_A))
+    lauf(api, F)
+    assert api.zaehlt("motiv_holen") == 4 and api.rufe("motive_erledigt") == []
+
+
+def test_erledigtes_bild_am_server_weg_sperrt_nicht_und_meldet_nichts(bild_neu, zusammen):
+    F = bild_neu
+    api = BildNeuApi([fertiges_reel(video_fassung=0)], motive=ALLE_ERLEDIGT)
+    api.motiv_fehler["motiv_holen"] = ApiFehler(404, "weg")
+    assert lauf(api, F) == "video" and zusammen == [AID_A]
+    assert api.rufe("hinweis") == [] and api.rufe("motive_erledigt") == []
+
+
+def test_keine_szene_nennt_den_abschnitt_einmal_gesehen(bild_neu, zusammen, caplog):
+    F = bild_neu
+    werk_ = fertiges_reel(video_fassung=0)
+    werk_["szenen"][0]["vorgabe"] = [{"nr": 1}]                 # Abschnitt 2 steht in keiner Szene
+    ordner = bilder_der_gliederung()
+    (ordner / "m02-1-f2.jpg").write_bytes(JPEG)
+    api = BildNeuApi([werk_], motive=stand_m(zeile_m(1, 0, "fertig", erledigt=True), zeile_m(2, 1, "fertig", fassung=2)))
+    with caplog.at_level("WARNING", logger=wa.LOG.name):
+        for _ in range(3):
+            assert lauf(api, F) == "video"
+    assert api.rufe("motive_erledigt") == [{"aid": AID_A, "ids": [mid(2, 1)]}] and api.rufe("motiv_einsetzen") == []
+    assert sum("ohne passende Szene" in r.getMessage() for r in caplog.records) == 1

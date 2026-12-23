@@ -327,7 +327,8 @@ def _gedaechtnis(api) -> dict:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
              "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
              "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None,
-             "motive_abgelehnt": set(), "bild_neu_gemeldet": set()}
+             "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
+             "motive_abgewiesen": set()}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -622,11 +623,15 @@ def _motiv_zeilen(stand) -> list[dict]:
     return [z for z in zeilen if isinstance(z, dict)]
 
 
-def _motive_holen(c: _Lauf, aid: str, motive: list[dict]) -> list[str]:
+def _motive_holen(c: _Lauf, aid: str, motive: list[dict], endgueltig: list[str] | None = None) -> list[str]:
     """Jede Zeile `fertig` mit `datei` nach `auftrag_ordner(aid) / motiv_name(abschnitt, bild, fassung)` laden, wenn
     sie dort noch fehlt (ueber die .teil-Datei des Clients; ein Fehler hinterlaesst nichts). Rueckgabe: ids der
     geladenen und schon vorhandenen Zeilen. Eine Zeile, die nicht geladen werden konnte, fehlt in der Rueckgabe und
-    bleibt damit ungesehen; ein spaeterer Durchlauf versucht es wieder. Wirft nie."""
+    bleibt damit ungesehen; ein spaeterer Durchlauf versucht es wieder. Wirft nie.
+
+    Mit der Liste `endgueltig` (nur _motive, nach der Gliederung): eine Zeile, deren Bild nie mehr kommen kann, landet
+    dort - 4xx beim Holen, oder `datei` am Server leer und das Bild fehlt hier (dann ohne Aufruf); eine leere `datei`
+    mit dem Bild hier zaehlt als vorhanden. Ohne die Liste gilt das bisherige Verhalten (Gliederung)."""
     try:
         ordner = werkbank_ablage.auftrag_ordner(aid)
     except ValueError:
@@ -638,17 +643,23 @@ def _motive_holen(c: _Lauf, aid: str, motive: list[dict]) -> list[str]:
             continue
         mid, datei = m.get("id"), m.get("datei")
         a, b, f = m.get("abschnitt"), m.get("bild"), m.get("fassung")
-        if not (isinstance(mid, str) and mid and isinstance(datei, str) and _MOTIV_DATEI.fullmatch(datei)
-                and _ganzzahl(a) and _ganzzahl(b) and _ganzzahl(f)):
+        ohne_datei = endgueltig is not None and datei in (None, "")
+        datei_ok = ohne_datei or (isinstance(datei, str) and _MOTIV_DATEI.fullmatch(datei) is not None)
+        if not (isinstance(mid, str) and mid and datei_ok and _ganzzahl(a) and _ganzzahl(b) and _ganzzahl(f)):
             LOG.warning("Motivbild mit unpassenden Angaben")
             continue
         try:
             ziel = ordner / werkbank_kurzform.motiv_name(a, b, f)
             if not ziel.is_file():
+                if ohne_datei:              # am Server weg: kein Aufruf, es kommt nie mehr
+                    endgueltig.append(mid)
+                    continue
                 ordner.mkdir(parents=True, exist_ok=True)
                 c.api.motiv_holen(aid, datei, ziel)
         except Exception as e:  # noqa: BLE001 - ein Bild, das nicht kommt, haelt die anderen nicht auf
             LOG.warning("Motivbild holen scheiterte: %s", type(e).__name__)
+            if endgueltig is not None and _endgueltig(e):
+                endgueltig.append(mid)
             continue
         ids.append(mid)
     return ids
@@ -709,9 +720,11 @@ def _motive_entscheiden(c: _Lauf, werk: dict, liste: list[dict]) -> list[str] | 
     return geholt + gescheitert
 
 
-def _motive_gesehen(c: _Lauf, aid: str, ids: list[str]) -> None:
+def _motive_gesehen(c: _Lauf, aid: str, ids: list[str], fassung_von: dict | None = None) -> None:
     """Die Bildauftraege als gesehen melden. Scheitert das voruebergehend, wird es nachgemeldet (N1); das gesetzte
-    Reel kostet es nicht."""
+    Reel kostet es nicht. Lehnt die API endgueltig ab (4xx), merkt sich der Prozess je Motiv und Fassung, dass es
+    gemeldet ist (`motive_abgewiesen`): _motive meldet es dann nicht in jedem Durchlauf neu. Ohne `fassung_von`
+    (Gliederung) gilt Fassung 1 - "Bild neu" gibt es erst nach der Gliederung (video_motiv_neu, 120)."""
     melden = lambda: c.api.motive_erledigt(aid, ids)    # noqa: E731
     try:
         melden()
@@ -719,6 +732,8 @@ def _motive_gesehen(c: _Lauf, aid: str, ids: list[str]) -> None:
         LOG.warning("Bildauftraege als gesehen melden scheiterte: %s", type(e).__name__)
         if not _endgueltig(e):
             c.gedaechtnis["meldungen_offen"][("motive_erledigt", aid)] = melden
+        else:
+            c.gedaechtnis["motive_abgewiesen"].update((aid, i, (fassung_von or {}).get(i, 1)) for i in ids)
 
 
 # --- "Bild neu" nach der Gliederung: neues Bild einsetzen (Stufe C) -----------------------------------------------
@@ -766,16 +781,40 @@ def _bild_neu_gescheitert(c: _Lauf, aid: str, zeile: dict) -> None:
     c.gedaechtnis["bild_neu_gemeldet"].add((aid, schluessel))
 
 
+def _bild_kommt_nie(c: _Lauf, aid: str, zeile: dict) -> None:
+    """Ein fertiges Bild, das nie mehr eingesetzt werden kann (Holen oder Einsetzen endgueltig abgelehnt): ein neu
+    bestelltes Bild (Fassung ab 2) mit SATZ_BILD_NEU_GESCHEITERT, ein Bild der ersten Fassung mit dem Satz der
+    Gliederung zu fehlenden Bildern (hinweis_fehlend(1): an seiner Stelle bleibt das Ersatzbild). Einmal je Motiv
+    und Fassung."""
+    fassung = zeile.get("fassung")
+    if _ganzzahl(fassung) and fassung >= 2:
+        _bild_neu_gescheitert(c, aid, zeile)
+        return
+    schluessel = f"motiv_fehlt_{str(zeile.get('id'))[:8].lower()}_f{fassung}"
+    if (aid, schluessel) in c.gedaechtnis["bild_neu_gemeldet"]:
+        return
+    c.hinweis(aid, schluessel, hinweis_fehlend(1))
+    c.gedaechtnis["bild_neu_gemeldet"].add((aid, schluessel))
+
+
+def _motiv_pfad(z: dict) -> str:
+    """Wie die Szene ein Motivbild nennt: auftrag/m<aa>-<b>-f<F>.jpg."""
+    return f"{video_bild.AUFTRAG}/{werkbank_kurzform.motiv_name(z['abschnitt'], z['bild'], z['fassung'])}"
+
+
 def _motive(c: _Lauf, werk: dict) -> str | None:
     """Neue Bilder eines Reels nach der Gliederung. Ohne Reel mit Motiven oder vor der Gliederung sofort None, ohne
     Aufruf. Sonst wird der Stand gelesen (nur Zeilen mit erledigt falsch zaehlen):
 
     - gescheitert, neu bestellt (Fassung ab 2): der Hinweis, dann als gesehen gemeldet; das alte Bild bleibt. Die
       erste Fassung gehoert der Gliederung (dort Hinweis und Nachmelden) und bleibt hier unberuehrt.
-    - fertig: holen; zeigt die Szene genau diese Datei schon, nur als gesehen melden; sonst das Reel neu bauen
-      (werkbank_kurzform.bauen) und je betroffener Szene einmal motiv_einsetzen mit dem neuen Bild der Szene.
-      true -> "motiv" (der Rest dieses Werks ruht bis zum naechsten Durchlauf, sein Stand ist veraltet); false,
-      Holen gescheitert oder Fehler (5xx, Netz) -> spaeter wieder. 4xx -> wie gescheitert.
+    - fertig: in jedem Durchlauf werden alle fertigen Bilder geholt, die hier fehlen. Ist ein neues Bild am Server
+      endgueltig weg (4xx beim Holen, leere `datei`), der Hinweis (_bild_kommt_nie) und gesehen; das alte Bild
+      bleibt. Nennt keine Szene den Abschnitt, gesehen (kann nie gezeigt werden). Zeigt die Szene genau diese Datei
+      schon, nur gesehen; sonst das Reel neu bauen (werkbank_kurzform.bauen) und je betroffener Szene einmal
+      motiv_einsetzen mit dem neuen Bild der Szene. true -> "motiv" (der Rest dieses Werks ruht bis zum naechsten
+      Durchlauf, sein Stand ist veraltet); false, Holen oder Einsetzen mit 5xx/Netz -> spaeter wieder; Einsetzen
+      mit 4xx -> wie oben endgueltig.
     - offen oder in_arbeit: warten, ohne Versuch und ohne zu schlafen.
 
     Solange etwas wartet oder der Stand nicht lesbar ist, bleibt der Auftrag in `c.motive_offen`: _fertig gibt ihn
@@ -786,7 +825,9 @@ def _motive(c: _Lauf, werk: dict) -> str | None:
     c.motive_offen.add(aid)                 # fail-closed: erst ein gelesener, erledigter Stand gibt das Werk frei
     zeilen = _motiv_zeilen(c.api.motive(aid))
     wartet = any(z.get("stand") in _MOTIV_OFFEN for z in zeilen)
-    neu = [z for z in zeilen if z.get("erledigt") is not True and isinstance(z.get("id"), str) and z["id"]]
+    abgewiesen = c.gedaechtnis["motive_abgewiesen"]     # gemeldet, aber endgueltig abgelehnt: gilt als gesehen
+    neu = [z for z in zeilen if z.get("erledigt") is not True and isinstance(z.get("id"), str) and z["id"]
+           and (aid, z["id"], z.get("fassung")) not in abgewiesen]
     gesehen: list[str] = []
     for z in neu:
         # die erste Fassung gehoert der Gliederung (Hinweis kurzform_bilder_fehlen, Nachmelden dort): hier nur
@@ -796,21 +837,30 @@ def _motive(c: _Lauf, werk: dict) -> str | None:
             gesehen.append(z["id"])
     fertig = [z for z in neu if z.get("stand") == "fertig"]
     je_szene: dict[str, tuple[dict, list[dict]]] = {}
-    if fertig:
-        # alle fertigen Bilder des Auftrags (nur fehlende werden geladen): das neue Reel braucht auch die alten
-        geholt = set(_motive_holen(c, aid, [z for z in zeilen if z.get("stand") == "fertig"]))
-        for z in fertig:
-            if z["id"] not in geholt:
-                wartet = True               # ein spaeterer Durchlauf holt es wieder
-                continue
-            szene = _szene_mit_abschnitt(werk, z["abschnitt"])
-            datei = f"{video_bild.AUFTRAG}/{werkbank_kurzform.motiv_name(z['abschnitt'], z['bild'], z['fassung'])}"
-            if szene is None or not _ganzzahl(szene.get("nr")):
-                LOG.warning("Motivbild ohne passende Szene - nichts eingesetzt")    # haelt das Werk nicht auf
-            elif _zeigt(szene.get("bild"), datei):
-                gesehen.append(z["id"])     # schon eingesetzt (etwa wenn das Melden scheiterte): nicht noch einmal
-            else:
-                je_szene.setdefault(str(szene.get("id")), (szene, []))[1].append(z)
+    # in jedem Durchlauf alle fertigen Bilder des Auftrags (nur fehlende werden geladen, sonst nur ein Blick auf die
+    # Datei): das neue Reel und jedes neue Rendern brauchen auch die alten, und das Aufraeumen kann sie entfernt haben
+    nie: list[str] = []
+    weg = c.gedaechtnis["motiv_weg"]          # schon als endgueltig weg erkannt: nie wieder fragen
+    geholt = set(_motive_holen(c, aid, [z for z in zeilen if z.get("stand") == "fertig" and z.get("id") not in weg],
+                               nie))
+    weg.update(nie)
+    for z in fertig:
+        if z["id"] in nie:
+            _bild_kommt_nie(c, aid, z)      # am Server endgueltig weg: Hinweis, gesehen, das alte Bild bleibt
+            gesehen.append(z["id"])
+            continue
+        if z["id"] not in geholt:
+            wartet = True                   # 5xx oder Netz: ein spaeterer Durchlauf holt es wieder
+            continue
+        szene = _szene_mit_abschnitt(werk, z["abschnitt"])
+        datei = _motiv_pfad(z)
+        if szene is None or not _ganzzahl(szene.get("nr")):
+            LOG.warning("Motivbild ohne passende Szene - als gesehen gemeldet")    # keine Szene kann es je zeigen
+            gesehen.append(z["id"])
+        elif _zeigt(szene.get("bild"), datei):
+            gesehen.append(z["id"])         # schon eingesetzt (etwa wenn das Melden scheiterte): nicht noch einmal
+        else:
+            je_szene.setdefault(str(szene.get("id")), (szene, []))[1].append(z)
     gesetzt = False
     if je_szene:
         neues = werkbank_kurzform.bauen(aid, werk["eingabe"]["kurzvideo"])
@@ -823,7 +873,7 @@ def _motive(c: _Lauf, werk: dict) -> str | None:
             else:
                 gesehen += ergebnis         # endgueltig abgelehnt: gemeldet, das alte Bild bleibt
     if gesehen:
-        _motive_gesehen(c, aid, gesehen)
+        _motive_gesehen(c, aid, gesehen, {z["id"]: z.get("fassung") for z in neu})
     if not wartet and not gesetzt:
         c.motive_offen.discard(aid)
     return "motiv" if gesetzt else None
@@ -837,8 +887,7 @@ def _motiv_einsetzen(c: _Lauf, aid: str, sid: str, szene: dict, zeilen: list[dic
     nr = szene["nr"]
     ids = [z["id"] for z in zeilen]
     bild = neues.szenen[nr - 1].get("bild") if 1 <= nr <= len(neues.szenen) else None
-    if not all(_zeigt(bild, f"{video_bild.AUFTRAG}/{werkbank_kurzform.motiv_name(z['abschnitt'], z['bild'], z['fassung'])}")
-               for z in zeilen):
+    if not all(_zeigt(bild, _motiv_pfad(z)) for z in zeilen):
         LOG.warning("Neues Bild fehlt im neu gebauten Plan der Szene %d - spaeter wieder", nr)
         return False
     try:
@@ -848,7 +897,7 @@ def _motiv_einsetzen(c: _Lauf, aid: str, sid: str, szene: dict, zeilen: list[dic
         if not _endgueltig(e):
             return False
     for z in zeilen:
-        _bild_neu_gescheitert(c, aid, z)
+        _bild_kommt_nie(c, aid, z)
     return ids
 
 
@@ -1545,6 +1594,39 @@ def _ton_wiederverwenden(c: _Lauf, werk: dict, zeile: dict, stimme: str, ordner:
     return None
 
 
+def _ton_schluessel(aid: str, zeile: dict) -> tuple:
+    return aid, zeile.get("nr"), zeile.get("ton_aus_variante")
+
+
+def _ton_vorab(c: _Lauf, werk: dict, naechste: dict) -> bool:
+    """Vor den Pruefungen zum Sprechen: wird die naechste Szene aus dem behaltenen Ton gerendert? Nur ein Reel mit
+    Motiven, ton_aus_variante eine ganze Zahl, und der Ton fuer genau diese Variante laedt und passt - dieselbe
+    Pruefung wie nach dem Nehmen (_ton_wiederverwenden mit dem Lader der Ablage, in den Arbeitsordner der Szene, der
+    danach wieder geleert wird). Ist der Ton fuer diese Szene und Variante einmal nach dem Nehmen nicht nutzbar
+    gewesen (_ton_nicht_nutzbar), immer nein: dann wird mit allen Pruefungen gesprochen, nie im Kreis. Wirft nie."""
+    if not _motiv_reel(werk) or not _ganzzahl(naechste.get("ton_aus_variante")) or not _ganzzahl(naechste.get("nr")):
+        return False
+    aid = str(werk["auftrag"])
+    if _ton_schluessel(aid, naechste) in c.gedaechtnis["ton_kaputt"]:
+        return False
+    try:
+        stimme, _ = stimme_bestimmen(werk, naechste, c.stimmen)     # nur der Name; nicht eingetragen hindert nicht
+        ordner = Path(c.ordner(aid.replace("-", "")[:8], naechste["nr"]))
+        shutil.rmtree(ordner, ignore_errors=True)
+        passt = _ton_wiederverwenden(c, werk, naechste, stimme, ordner) is not None
+        shutil.rmtree(ordner, ignore_errors=True)
+        return passt
+    except Exception as e:  # noqa: BLE001 - im Zweifel wird gesprochen wie immer
+        LOG.warning("Behaltenen Ton vorab pruefen scheiterte: %s", type(e).__name__)
+        return False
+
+
+def _ton_nicht_nutzbar(c: _Lauf, aid: str, zeile: dict) -> None:
+    """Merkt sich je Prozess: fuer diese Szene und Variante passt der behaltene Ton nicht (siehe _ton_vorab)."""
+    c.gedaechtnis["ton_kaputt"].add(_ton_schluessel(aid, zeile))
+    LOG.warning("Behaltener Ton fuer Szene %s nicht nutzbar - sie wird beim naechsten Mal gesprochen", zeile.get("nr"))
+
+
 def _ton_behalten(aid: str, nr: int, ordner: Path, gesprochen, meta: dict) -> None:
     """Den Ton der Szene behalten (werkbank_ablage.ton_sichern), damit ein spaeteres "Bild neu" ihn wieder findet.
     Scheitert das, nur eine Warnung: die Szene ist trotzdem fertig."""
@@ -1557,22 +1639,27 @@ def _ton_behalten(aid: str, nr: int, ordner: Path, gesprochen, meta: dict) -> No
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     aid = str(werk["auftrag"])
     _fehler_nachmelden(c, werk)
-    if not _stimme_bereit(c):       # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
-        return None
-    if _nur_lokal_gesperrt():       # vor dem Nehmen: keine Leihe, nichts gesprochen, nichts gebucht
-        if not _szene_wartet(c, werk):
-            return None
-        _tag_hinweis(c, aid, f"stimme_nur_lokal_{c.heute():%Y_%m_%d}", SATZ_NUR_LOKAL)    # einmal je Werk und Tag
-        return "wartet"
     naechste = _naechste_szene(c, werk)
-    if naechste is not None:        # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
-        name, wartet = stimme_bestimmen(werk, naechste, c.stimmen)
-        if wartet:
-            return _stimme_fehlt(c, aid, name)
-    weg = _sprech_weg(c)
-    frei = _tagesgrenze_frei(c, werk, weg)     # vor dem Nehmen: ueber der Grenze wird keine Leihe verbraucht
-    if frei is not True:
-        return None if frei is None else "tagesgrenze"
+    # "Bild neu" (Stufe C): wird die naechste Szene aus dem behaltenen Ton gerendert, gibt es keinen Weg zum Sprechen,
+    # also auch keine der vier Pruefungen davor (keine Anfrage an den Sprech-Dienst, keine Tagesgrenze)
+    wieder = naechste is not None and _ton_vorab(c, werk, naechste)
+    weg = None
+    if not wieder:
+        if not _stimme_bereit(c):   # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
+            return None
+        if _nur_lokal_gesperrt():   # vor dem Nehmen: keine Leihe, nichts gesprochen, nichts gebucht
+            if not _szene_wartet(c, werk):
+                return None
+            _tag_hinweis(c, aid, f"stimme_nur_lokal_{c.heute():%Y_%m_%d}", SATZ_NUR_LOKAL)    # einmal je Werk und Tag
+            return "wartet"
+        if naechste is not None:    # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
+            name, wartet = stimme_bestimmen(werk, naechste, c.stimmen)
+            if wartet:
+                return _stimme_fehlt(c, aid, name)
+        weg = _sprech_weg(c)
+        frei = _tagesgrenze_frei(c, werk, weg)     # vor dem Nehmen: ueber der Grenze wird keine Leihe verbraucht
+        if frei is not True:
+            return None if frei is None else "tagesgrenze"
     zeile = c.api.szene_nehmen(aid)
     if not zeile:
         return None
@@ -1580,7 +1667,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     if sid in c.gedaechtnis["fehler_offen"]:        # der Server kennt ihren Fehler noch nicht: nicht noch einmal rendern
         return "fehler"
     stimme, wartet = stimme_bestimmen(werk, zeile, c.stimmen)     # die frisch genommene Zeile zaehlt
-    if wartet:
+    if wartet and not wieder:
         # inzwischen umgestellt: nicht sprechen, nicht buchen; die Leihe laeuft ab und die Szene wird neu vergeben
         return _stimme_fehlt(c, aid, stimme)
     variante = int(zeile.get("variante") or 0)
@@ -1589,8 +1676,12 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     ordner = Path(c.ordner(aid8, nr))
     shutil.rmtree(ordner, ignore_errors=True)       # hoechstens der letzte Versuch je Szene bleibt liegen
     motiv_reel = _motiv_reel(werk)
-    # "Bild neu" (Stufe C): aus dem behaltenen Ton, ohne Sprechen und ohne Buchung; sonst wie immer
     gesprochen = _ton_wiederverwenden(c, werk, zeile, stimme, ordner)
+    if gesprochen is None and wieder:
+        # ohne die Pruefungen genommen, der Ton passt aber doch nicht: nicht sprechen, die Szene scheitert nicht. Die
+        # Leihe laeuft ab; _ton_vorab sagt fuer diese Szene und Variante ab jetzt nein, gesprochen wird mit Pruefungen.
+        _ton_nicht_nutzbar(c, aid, zeile)
+        return None
     if gesprochen is None and weg == "direkt" and not _buchen(c, "sprechen", aid8, nr, weg, "begonnen"):
         # fail-closed: ohne gebuchte Zeile kein Sprechen. Die Szene wartet; ihre Leihe laeuft ab und sie wird neu
         # vergeben (kein Fehler, den erst "Nochmal versuchen" loest).
@@ -1604,7 +1695,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         if gesprochen is None:
             gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner,
                                             firmen_aussprache(werk), takt)
-            if getattr(gesprochen, "worte_quelle", "") == "geschaetzt":     # Untertitel ungenauer; die Szene laeuft weiter
+            if getattr(gesprochen, "worte_quelle", "") == "geschaetzt":     # Untertitel ungenauer; Szene laeuft weiter
                 LOG.warning("Wort-Zeiten geschaetzt (Szene %d)", nr)
         phase = "rendern"
         ziel = ordner / name
