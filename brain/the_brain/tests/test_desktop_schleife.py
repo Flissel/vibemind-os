@@ -2805,6 +2805,10 @@ def test_ein_aelterer_werkzeug_dienst_ohne_oeffnen_laesst_die_schleife_wie_bishe
     ("Schreibe in Word Hilfe zu Zahlen aus Excel", {"word"}), ("Suche nach Microsoft Word Preis", set()),
     ("Öffne Word, neues Dokument und schreibe Hallo", {"word"}), ("Öffne Word, nein, öffne Excel", {"word", "excel"}),
     ("Öffne die Excel-Tabelle Umsatz und trage 5 ein", {"excel"}),
+    ("Schreibe an Erika die Zahlen stehen in der Excel-Tabelle", set()), ("Schreibe auf Slack ich bin in Excel", set()),
+    ("Schreibe bitte öffne Excel", set()), ("Schreibe ich öffne die Excel-Datei", set()),
+    ("Suche nach open excel file", set()), ("Write to Erika the numbers are in Excel", set()),
+    ("Klicke auf Neu und schreibe Hallo in Word", {"word"}), ("Kopiere aus Excel und schreibe es in Word", {"word", "excel"}),
 ])
 def test_office_zaehlt_nur_als_ort_oder_beim_oeffnen(satz, erwartet):
     """Word und Excel sind auch gewöhnliche Wörter im Text, den der Auftrag tippen lässt."""

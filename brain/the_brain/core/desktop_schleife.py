@@ -282,27 +282,32 @@ def _programm_aus(meldung: str, muster: str) -> Optional[str]:
 
 # Word, Excel und PowerPoint sind auch gewoehnliche Woerter in dem Text, den ein AUFTRAG tippen laesst ("schreibe
 # Excel ist toll", "type the word hello"). Als Programm zaehlen sie nur in der ersten Ortsangabe des Satzes ("in mein
-# Word", "in die Excel-Tabelle") und davor hinter einem Wort fuers Oeffnen, Vorholen oder "aus".
+# Word", "in die Excel-Tabelle") und davor hinter "aus" oder, vor dem Tippen, hinter einem Wort fuers Oeffnen und
+# Vorholen. Beim Tippen ist auch "an Erika" oder "auf Slack" ein Ort.
 _OFFICE = {"word": "word", "excel": "excel", "powerpoint": "power ?point"}
 _OFFICE_DAVOR = (r"(?:(?:das|dem|den|die|der|ein|eine[mnrs]?|meine?[mnrs]?|offene[mnrs]?|neue[mnrs]?|bitte|mal|mir|jetzt|zu|nach|to"
                  r"|microsoft|ms) ){0,3}")
 _OFFICE_DATEI = r"[ -](?:dokument|datei|tabelle|mappe|präsentation|document|file|sheet|presentation)"
+_TIPPEN = re.compile(r" (?:schreib|tipp|gib|trag|such|type|write|enter|search)")
 _ORTSANGABE = re.compile(r" (?:in|im|ins|into|bei) ")
+_ORT_BEIM_TIPPEN = re.compile(r" (?:in|im|ins|into|bei|an|ans|auf|to) ")
 _OFFICE_VERB = r" (?:öffne|oeffne|starte?|open|launch|hole?|bringe?|wechs(?:le|el|eln)|gehe?|switch|go) "
 
 
 def _office_genannt(text: str, schon: bool) -> set[str]:
     """Office-Programme, die der AUFTRAG (klein, nur Woerter) als Ziel nennt. ``schon``: eines steht bereits fest."""
-    ort = _ORTSANGABE.search(text)
+    tippen = _TIPPEN.search(text)
+    ab = tippen.start() if tippen else len(text)
+    ort = _ORTSANGABE.search(text, 0, ab + 1) or _ORT_BEIM_TIPPEN.search(text, ab)
     davor, danach = (text[:ort.start() + 1], text[ort.end():]) if ort else (text, "")
 
-    def treffer(muster: str) -> set[str]:
-        return {s for s, name in _OFFICE.items() if re.search(muster % name, davor)}
+    def treffer(muster: str, teil: str) -> set[str]:
+        return {s for s, name in _OFFICE.items() if re.search(muster % name, teil)}
 
-    ziele = treffer(_OFFICE_VERB + _OFFICE_DAVOR + "%s(?:" + _OFFICE_DATEI + ")? ")
+    ziele = treffer(_OFFICE_VERB + _OFFICE_DAVOR + "%s(?:" + _OFFICE_DATEI + ")? ", davor[:ab + 1])
     ziele |= {s for s, name in _OFFICE.items()
               if re.match(rf"{_OFFICE_DAVOR}{name}(?:{_OFFICE_DATEI})? |the {name}{_OFFICE_DATEI} ", danach)}
-    return ziele | treffer(r" (?:aus|from) (?:microsoft |ms )?%s ") if ziele or schon else set()
+    return ziele | treffer(r" (?:aus|from) (?:microsoft |ms )?%s ", davor) if ziele or schon else set()
 
 
 def genannte_programme(auftrag: str) -> frozenset[str]:
