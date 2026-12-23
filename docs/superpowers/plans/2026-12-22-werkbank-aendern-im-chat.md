@@ -143,6 +143,11 @@ video_vorgemerkt(p_auftrag uuid) RETURNS jsonb      -- NULL ohne Werk
   -- {marke, gesendet, szenen:[{nr, kurz, wunsch, ton}], alle:[{nr, wunsch}]}; szenen nur mit Wunsch oder Vermerk, nach nr
 video_vorgemerkt_anwenden(p_auftrag uuid, p_marke text) RETURNS jsonb
   -- {ok:true, szenen:n} | {ok:false, grund:'zu'|'leer'|'geaendert'|'belegt'}; belegt: nach rund 5 s noch gesperrt
+video_verbessern_gesehen(p_auftrag uuid, p_erwartet jsonb) RETURNS jsonb     -- „Verbessern“ der Prüfseite
+  -- nur, wenn genau die Wünsche aus p_erwartet ({"3": "Text"}) gespeichert sind; {ok:true, szenen:n}
+  -- | {ok:false, grund:'geaendert'|'zu'|'belegt', szenen:[{nr, wunsch}]}
+_video_ganz_sperren(p_auftrag uuid) RETURNS text    -- NULL: gesperrt; sonst 'belegt'|'zu'
+  -- sperrt für beide Anwenden-Wege zuerst das ganze Video, erst danach wird verglichen
 video_fassungen(p_auftrag uuid) RETURNS jsonb       -- Liste nach nr, zeit; mit abgenommen_am
 video_abnahme_merken(p_auftrag uuid) RETURNS int    -- Zahl der Szenen, deren jüngste Fassung jetzt abgenommen ist
 ```
@@ -378,13 +383,15 @@ der Chat eingetragen hat, nachdem die Seite geladen war. Neu:
   nennt die Szene und zeigt den neuen Wunsch; Getipptes steht dort zum Kopieren wie bisher.
 - `daten.werk_verbessern(mandant, aid, erwartet: dict[int, str] | None = None)` und `pult_verbessern` (Body `erwartet`,
   darf fehlen) geben die Wünsche mit, die nach dem Speichern dastehen müssen. Dieselbe Anweisung vergleicht sie mit den
-  gespeicherten und ruft `video_verbessern` nur bei Gleichheit; sonst 409 mit demselben Satz.
+  gespeicherten und ruft `video_verbessern` nur bei Gleichheit (`video_verbessern_gesehen`, 118); sonst 409
+  mit demselben Satz.
 - Satz: „In Szene {nr} ist inzwischen ein anderer Wunsch gespeichert. Sieh ihn dir an und drück dann noch einmal
   „Verbessern“.“ / “Scene {nr} now has a different saved wish. Have a look and then press “Improve” again.”
 
-**Feste Texte (de / en):** Titel „Vorgemerkt“ / “Noted”; „Nur Ton neu“ / “New audio only”; Knopf „Ja, anwenden“ /
-“Yes, apply”; „1 Szene wird neu gesprochen, das kann Geld kosten.“, „{n} Szenen werden neu gesprochen, das kann Geld
-kosten.“ / “1 scene will be spoken again, this can cost money.”, “{n} scenes will be spoken again, this can cost money.”;
+**Feste Texte (de / en):** Titel „Vorgemerkt“ / “Noted”; „Nur Ton neu“ / “Voice only, again”, wie der Knopf
+der Seite; Knopf „Ja, anwenden“ / “Yes, apply”; „1 Szene wird neu gesprochen, das kann Geld kosten.“, „{n} Szenen werden
+neu gesprochen, das kann Geld kosten.“ / “1 scene will be spoken again, this can cost money.”, “{n} scenes will be
+spoken again, this can cost money.”;
 „Die Tagesgrenze fürs Sprechen ist heute erreicht; die Szenen warten bis morgen.“ / “Today's speaking limit is reached;
 the scenes wait until tomorrow.”; „Inzwischen hat sich etwas geändert. Bitte sieh die Karte noch einmal an.“ /
 “Something has changed in the meantime. Please check the card again.”; belegt: „Gerade wird an diesem Video gearbeitet.
@@ -460,8 +467,10 @@ def test_getipptes_ja_im_chat_loest_nichts_aus(): ...
   Diensten und Schlüsseln. Erwartet: kein Treffer.
 - [ ] **Step 3: Ausroll-Liste schreiben**, jeder Schritt mit eigenem Ja des Betreibers und mit Rückweg:
   1. Probe wie in Task 8, unmittelbar vor dem Einspielen noch einmal.
-  2. Sichern (Rumpf von `pult_mandant_loeschen`), 118 einspielen, `verify_118` laufen lassen.
-  3. API, dann Chat-Arbeiter, dann Modell-Tür neu starten; Gesundheit über `/healthz`.
+  2. Sichern (Rumpf von `pult_mandant_loeschen`), 118 einspielen, `verify_118` laufen lassen. Vor dem Push nach
+     `master`: Ohne 118 lehnt auch „Verbessern“ auf der Prüfseite ab; Ansehen, „Wünsche speichern“ und „Nur Ton neu“
+     gehen weiter.
+  3. API, dann Modell-Tür, dann Chat-Arbeiter neu starten; Gesundheit über `/healthz`.
   4. Probe im Chat an einem Video, das der Betreiber nennt; das Ja drückt er selbst (kann Geld kosten).
   Rückweg: erst die drei Dienste auf den alten Stand, dann `rueckweg/118_…`; die Fassungen sind danach weg. Dazu die Regel
   „094, 095, 104, 107, 108, 110 und 117 nie ohne danach 118“.

@@ -255,9 +255,15 @@ Gliederung; dasselbe für den getrennten Reel-Weg.
 
 ## Ausrollen
 
-Ein Plan, ein Bau. Ausrollen heißt: zuerst Migration 118 (Probe mit ROLLBACK, dann einspielen), danach API,
-Chat-Arbeiter und Modell-Tür neu starten, je Schritt mit Ja des Betreibers. Ohne 118 lehnen die neuen Wege ab und die
-Karte bleibt weg; die Prüfseite läuft weiter wie heute.
+Ein Plan, ein Bau. Ausrollen heißt: zuerst Migration 118 (Probe mit ROLLBACK, dann einspielen), danach API, Modell-Tür
+und zuletzt den Chat-Arbeiter neu starten, je Schritt mit Ja des Betreibers.
+
+Ohne 118 lehnen die neuen Wege ab, und die Karte bleibt weg. Auch „Verbessern“ auf der Prüfseite lehnt dann ab; Ansehen,
+„Wünsche speichern“ und „Nur Ton neu“ gehen weiter. Darum kommt 118 vor dem Push nach `master`.
+
+„Verbessern“ läuft über `video_verbessern_gesehen`: angewendet wird nur, wenn genau die Wünsche gespeichert sind, die die
+Seite gezeigt hat. Diese Funktion und das Ja der Karte sperren zuerst über `_video_ganz_sperren` das ganze Video (rund
+5 Sekunden lang versucht, danach `belegt`) und vergleichen erst dann.
 
 ## Fehlerfälle
 
