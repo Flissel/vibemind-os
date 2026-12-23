@@ -1,6 +1,6 @@
 # Entwurfsdienst: klickbare Prototypen aus Ideen und Konzepten
 
-Stand: 2026-12-23. Entwurf, nichts gebaut, nichts installiert.
+Stand: 2026-12-23. Entwurf, vom Betreiber am 23.12. abgenommen. Nichts gebaut, nichts installiert.
 
 ## 1. Worum es geht
 
@@ -144,8 +144,8 @@ einem `Origin`-Kopf werden abgelehnt; so kann keine Webseite und kein Prototyp b
 **Ablauf eines Laufs.** Projekt anlegen (`POST /api/projects`), die Dateien des
 Markenaussehens in das Projekt laden (`POST /api/projects/{id}/upload`), Lauf starten
 (`POST /api/runs`), Stand abfragen, bis er endet. Bei Erfolg holt der Dienst die Dateien
-des Projekts über die Schnittstelle (`GET /api/projects/{id}/files` und der zugehörige
-Abruf) und legt sie als **eigene Kopie** unter `%LOCALAPPDATA%\VibeMind\entwurf\<auftrag>\
+des Projekts über die Schnittstelle (`GET /api/projects/{id}/files` und der Abruf je
+Datei, siehe Abschnitt 9) und legt sie als **eigene Kopie** unter `%LOCALAPPDATA%\VibeMind\entwurf\<auftrag>\
 fassung-<n>\` ab. Erlaubt sind nur diese Endungen: html, css, js, json, svg, png, jpg,
 webp, woff2. Je Datei höchstens 5 MB, je Fassung höchstens 50 MB und 500 Dateien. Alles
 andere wird übergangen und im Auftrag vermerkt. Fehlt danach `index.html`, ist der Lauf
@@ -301,23 +301,34 @@ Er kann jede umwerfen.
 - Der Dienst heißt Entwurfsdienst und liegt unter `spaces/entwurf`. Ports: 8180
   Steuerung, 8181 Auslieferung, 7456 Open Design; alle drei kommen in die Port-Liste.
 
-## 8. Fragen an den Betreiber
+## 8. Entscheidungen des Betreibers (23.12.)
 
-1. **Wo läuft Open Design?** Empfehlung: in der eigenen Distro (5.5). Die Alternative,
-   direkt im Benutzerkonto in einem eigenen Ordner, ist schneller eingerichtet, gibt dem
-   Agenten aber Zugriff auf alle Dateien des Betreibers.
-2. **Wann hängt der Prototyp?** Empfehlung: vor dem Befördern, als Karte an der Idee.
-3. **Tagesgrenze.** Empfehlung: 10 Läufe am Tag.
+Der Betreiber hat den Entwurf am 23.12. abgenommen ("Ja, so abnehmen"), mit diesen drei
+Antworten:
+
+1. **Wo läuft Open Design?** In der eigenen, abgeschotteten Distro (5.5).
+2. **Wann hängt der Prototyp?** Vor dem Befördern, als Karte an der Idee.
+3. **Tagesgrenze.** 10 Läufe am Tag.
+
+Die Abnahme gilt dem Entwurf. Je ein eigenes Ja brauchen weiter: das Laden der Quellen von
+Open Design, das Einrichten der Distro, die Anmeldung der CLI darin, das Zusammenführen und
+das Ausrollen.
 
 ## 9. Nicht geprüft
 
 - Open Design ist nicht ausprobiert: Dauer eines Laufs, Güte des Ergebnisses, ob es mit
   der Abo-Anmeldung in einer WSL-Distro läuft, ob der Bau aus dem Quelltext wirklich
   nichts sendet.
-- Die genaue Form der Datei-Schnittstelle von Open Design (Hochladen, Auflisten,
-  Abrufen). Die Doku nennt die Wege, die Antwortformen sind nicht gelesen. Trägt sie
-  nicht, ist der Entwurf an dieser Stelle neu zu entscheiden; ein Lesen aus dem
-  Dateisystem der Distro ist kein stiller Ersatz.
+- Die Datei-Schnittstelle von Open Design ist am Quelltext der Fassung 0.27.4 gelesen
+  (`apps/daemon/src/routes/project/index.ts`), aber nicht ausprobiert:
+  `POST /api/projects/{id}/upload` nimmt Dateien als Formular-Upload und antwortet mit
+  `{files: [{name, path, size, mtime, originalName}]}`; `GET /api/projects/{id}/files`
+  antwortet mit `{files: […]}`; einzelne Dateien liefert
+  `GET /api/projects/{id}/raw/<pfad>`. Offen: Der Abruf über `raw` schickt HTML durch
+  eine Vorschau-Aufbereitung. Der Bauende prüft, ob der Inhalt dabei verändert wird, und
+  nimmt sonst `GET /api/projects/{id}/files/<pfad>`. Trägt die Schnittstelle nicht, ist
+  der Entwurf an dieser Stelle neu zu entscheiden; ein Lesen aus dem Dateisystem der
+  Distro ist kein stiller Ersatz.
 - Ob Open Design hochgeladene Aussehens-Dateien so beachtet wie ein eingebautes
   Aussehens-Paket.
 - Ob sich der Pfad der CLI in Open Design so einstellen lässt, dass ein eigener Wrapper
