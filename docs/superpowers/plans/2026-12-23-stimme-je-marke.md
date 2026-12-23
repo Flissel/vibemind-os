@@ -86,7 +86,7 @@
   - `stimme_bestimmen` ruft `video_setup.stimme_fuer(werk, szene, stimmen.namen, konto, standard_ersatz=stimmen.standard_ersatz)`. Die drei Aufrufer übergeben `c.konto`.
   - `_Lauf.__init__` setzt `self.konto = frozenset()`.
   - Neue Konstanten neben `SATZ_STIMME`: `SATZ_KONTO_STIMME = "Die für die Marke gewählte Stimme kennt der Sprech-Rechner gerade nicht. Das Video wartet, bis sie wieder gemeldet ist oder an der Marke eine andere gewählt wird."` und `SATZ_SETUP_NICHT_LESBAR = "Die Video-Einstellungen der Marke lassen sich gerade nicht lesen. Das Video wartet."` (Schreibweise der Umlaute wie bei `SATZ_STIMME` in der Datei).
-  - `_stimme_fehlt`: beginnt der Name mit `KONTO_PRAEFIX` und genügt der Rest `KONTO_MUSTER`, Hinweis `SATZ_KONTO_STIMME` unter dem Schlüssel `stimme_<JJJJ_MM_TT>_konto_<kennung kleingeschrieben>`; Rückgabe weiter `"stimme_fehlt"`.
+  - `_stimme_fehlt`: beginnt der Name mit `KONTO_PRAEFIX` und genügt der Rest `KONTO_MUSTER`, Hinweis `SATZ_KONTO_STIMME` unter dem Schlüssel `stimme_konto_<JJJJ_MM_TT>_<kennung kleingeschrieben, erste 24 Zeichen>` (die API nimmt Schlüssel bis 60 Zeichen); Rückgabe weiter `"stimme_fehlt"`.
   - Setup nicht lesbar: an der Stelle, an der heute vor Tagesgrenze und Nehmen die Stimmwahl geprüft wird (etwa Zeile 1697), zuerst prüfen, ob `werk.get("setup")` ein dict mit `nicht_lesbar is True` ist; dann `_tag_hinweis` mit Schlüssel `setup_nicht_lesbar_<JJJJ_MM_TT>` und `SATZ_SETUP_NICHT_LESBAR`, Rückgabe `"wartet"`. Dieselbe Prüfung nach `szene_nehmen` ist nicht nötig, weil davor nichts genommen wird.
 - [ ] **Step 4: Tests laufen lassen:** die ganze Datei `test_werkbank_arbeiter.py`. Erwartet: alle grün.
 - [ ] **Step 5: Commit** `feat(marketing): Werkbank spricht mit der Stimme der Marke`.
@@ -147,3 +147,26 @@
 - [ ] **Step 3: Umsetzen.** `_stimme` baut `<label><span>Stimme</span> <select name="stimme">…</select></label>` wie `_foliensatz`, darunter das `<details class="aufklapp">` mit den Hörproben (`<ul class="stimmen">`, je Zeile Name und `<audio>`), im selben `<fieldset class="kp-wahl stimmen">` mit der vorhandenen `<legend>`. Kein Skript. `_radio` und `STIMMEN_OFFEN_MAX` entfernen, wenn nichts sie mehr nutzt; neue Texte `hoerproben` in beiden Sprachen, der Text `stimmen_alle` entfällt, wenn ungenutzt. Docstring von `_stimme` an die neue Form anpassen.
 - [ ] **Step 4: Tests laufen lassen:** `test_oberflaeche_marke_video.py` und `test_oberflaeche_einlass.py`. Erwartet: alle grün.
 - [ ] **Step 5: Commit** `feat(marketing): Stimme der Marke als Auswahlliste mit Hoerprobe`.
+
+### Task 5: Prüfseite zeigt die beiden neuen Hinweise
+
+Nachtrag beim Bau: Die Prüfseite der Werkbank zeigt nur Hinweis-Arten, die sie kennt. Ohne diese Aufgabe stünden die Hinweise aus Aufgabe 2 in der Datenbank, aber nie auf der Seite.
+
+**Files:**
+- Modify: `spaces/marketing/api/oberflaeche/werkbank_pruefen.py` (`gespeicherte_hinweise` und die Muster davor, etwa Zeile 1145 bis 1205)
+- Test: `spaces/marketing/tests/test_oberflaeche_werkbank_pruefen.py`
+
+**Interfaces:**
+- Consumes: die Schlüssel aus Aufgabe 2, wie der Arbeiter sie schreibt: `setup_nicht_lesbar_<JJJJ_MM_TT>` und `stimme_konto_<JJJJ_MM_TT>_<kennung klein, höchstens 24 Zeichen aus a-z0-9>`; der Satz steht am Hinweis (`satz`).
+- Produces: nur Anzeige. `gespeicherte_hinweise(d: dict) -> list[str]` gibt die Sätze dieser beiden Arten am selben Tag zurück.
+
+- [ ] **Step 1: Tests schreiben** (im Stil der vorhandenen Tests zu `gespeicherte_hinweise` und `stimme_nur_lokal`; das Datum über die vorhandene Stelle für „heute“ festlegen):
+  - `test_hinweis_konto_stimme_am_selben_tag_gezeigt`: Hinweis `stimme_konto_<heute>_abcdefgh12` mit Satz → der Satz steht in `gespeicherte_hinweise` und auf der Seite, maskiert.
+  - `test_hinweis_konto_stimme_von_gestern_nicht_gezeigt`.
+  - `test_hinweis_setup_nicht_lesbar_am_selben_tag_gezeigt` und `test_hinweis_setup_nicht_lesbar_von_gestern_nicht_gezeigt`.
+  - `test_hinweis_konto_stimme_zaehlt_nicht_als_fehlende_stimme`: derselbe Hinweis erzeugt keinen Eintrag in `stimmen_fehlen_heute` (kein zweiter Satz „Die Stimme … ist am Sprech-Rechner nicht eingetragen“).
+  - `test_gleicher_satz_zweier_konto_hinweise_nur_einmal`: zwei Hinweise mit verschiedenen Kennungen und gleichem Satz → der Satz steht einmal da.
+- [ ] **Step 2: Tests laufen lassen, sie müssen scheitern.**
+- [ ] **Step 3: Umsetzen.** Zwei Muster neben `_NUR_LOKAL` (`_SETUP_NICHT_LESBAR`, `_KONTO_STIMME`), in `gespeicherte_hinweise` gelten beide wie `stimme_nur_lokal` nur am selben Tag; die Prüfung des Tages einmal schreiben, nicht dreimal. Docstring der Funktion um die beiden Arten ergänzen.
+- [ ] **Step 4: Tests laufen lassen:** die ganze Datei `test_oberflaeche_werkbank_pruefen.py`. Erwartet: alle grün.
+- [ ] **Step 5: Commit** `feat(marketing): Pruefseite zeigt Hinweise zur Stimme der Marke`.
