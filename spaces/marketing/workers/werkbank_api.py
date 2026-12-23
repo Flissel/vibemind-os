@@ -68,6 +68,11 @@ class WerkbankApi:
     def gliederung(self, aid: str, gliederung: dict, quellen: list) -> str:
         return self._anfrage("POST", f"/{aid}/gliederung", {"gliederung": gliederung, "quellen": quellen}).get("kennung", "")
 
+    def kurzform(self, aid: str, gliederung: dict, szenen: list[dict]) -> int:
+        """Kurzform (Stufe B): ein ganzes Reel in einem Aufruf; Rueckgabe: die Zahl der gesetzten Szenen."""
+        return int(self._anfrage("POST", f"/{aid}/kurzform", {"gliederung": gliederung, "szenen": szenen})
+                   .get("szenen") or 0)
+
     def szene_text(self, sid: str, koerper: dict) -> str:
         return self._anfrage("POST", f"/szene/{sid}/text", koerper).get("kennung", "")
 

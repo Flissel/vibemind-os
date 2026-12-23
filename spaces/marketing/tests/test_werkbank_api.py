@@ -1,4 +1,5 @@
 """Werkbank-API (Arbeiter, Pult, Upload in Teilen) ohne echte DB - FalscheDB wie test_auftrag_api."""
+import copy
 import hashlib
 import json
 import re
@@ -201,6 +202,117 @@ def test_gliederung_ohne_stufen_422(db, c):
 def test_gliederung_nicht_dran_409(db, c):
     db.antworten = [[KOPF_OK], [{"k": None}]]
     assert c.post(f"{A}/{AID}/gliederung", json={"gliederung": gliederung(8)}, headers=B).status_code == 409
+
+
+# ─── Kurzform: ein ganzes Reel in einem Aufruf (Stufe B) ─────────────────
+
+KURZ = {"gliederung": {"titel": "T", "stufen": [{"name": "Kurzvideo", "szenen": [{"kurz": "a"}, {"kurz": "b"}]}]},
+        "szenen": [{"kurz": "a", "sprechtext": "Eins zwei drei. Vier fünf sechs.",
+                    "bild": {"schritte": [{"vorlage": "avatar", "ab_satz": 0},
+                                          {"vorlage": "bildszene", "ab_satz": 1, "datei": "probe/a.png"}]},
+                    "vorgabe": [{"nr": 1}, {"nr": 2}]}] * 2}
+
+
+def _szenen_mit(nr: int, **feld) -> dict:
+    """Kopie der Szenen von KURZ (die beiden Eintraege sind dasselbe Objekt), Szene `nr` mit geaenderten Feldern."""
+    szenen = copy.deepcopy(KURZ["szenen"])
+    szenen[nr - 1] = {**szenen[nr - 1], **feld}
+    return {"szenen": szenen}
+
+
+def test_kurzform_setzt_ueber_die_neue_funktion(db, c):
+    db.antworten = [[KOPF_OK], [{"n": 2}]]
+    r = c.post(f"{A}/{AID}/kurzform", json=KURZ, headers=B)
+    assert r.status_code == 200 and r.json() == {"szenen": 2}
+    assert "to_jsonb(w)->>'form'" in db.sql[0]
+    assert db.sql[1].startswith(f"SELECT marketing.video_kurzform_setzen('{AID}'::uuid, ")
+
+
+def test_kurzform_nicht_dran_409(db, c):
+    db.antworten = [[KOPF_OK], [{"n": None}]]
+    r = c.post(f"{A}/{AID}/kurzform", json=KURZ, headers=B)
+    assert r.status_code == 409 and r.json()["detail"] == "Die Kurzform ist gerade nicht dran"
+    assert len(db.sql) == 2
+
+
+@pytest.mark.parametrize("aenderung, satz", [
+    ({"szenen": KURZ["szenen"][:1]}, "Eine Kurzform braucht 2 bis 6 Szenen"),
+    ({"szenen": KURZ["szenen"] * 4}, "Eine Kurzform braucht 2 bis 6 Szenen"),
+    (_szenen_mit(1, bild={"schritte": [{"vorlage": "avatar", "ab_satz": n} for n in range(17)]}),
+     "Szene 1: Ein Bild der Kurzform braucht 2 bis 16 Schritte"),
+    (_szenen_mit(2, bild={"schritte": [{"vorlage": "agenda", "ab_satz": 0}, {"vorlage": "avatar", "ab_satz": 1}]}),
+     "Szene 2: Schritt 1 hat keine Vorlage des Hochformats"),
+    (_szenen_mit(1, vorgabe=[{"nr": n} for n in range(1, 6)]), "Szene 1: Die Vorgabe nennt 2 bis 4 Abschnitte"),
+    ({"gliederung": None}, "Eine Kurzform braucht eine Gliederung")])
+def test_kurzform_grenzen_422_ohne_schreiben(db, c, aenderung, satz):
+    db.antworten = [[KOPF_OK]]
+    r = c.post(f"{A}/{AID}/kurzform", json={**KURZ, **aenderung}, headers=B)
+    assert r.status_code == 422 and r.json()["detail"] == satz and len(db.sql) == 1
+
+
+@pytest.mark.parametrize("aenderung, satz", [
+    (_szenen_mit(2, sprechtext="   "), "Szene 2: Sprechtext fehlt"),
+    (_szenen_mit(1, sprechtext=None), "Szene 1: Sprechtext fehlt"),
+    ({"szenen": [KURZ["szenen"][0], "kein Objekt"]}, "Szene 2: Sprechtext fehlt"),
+    (_szenen_mit(1, bild=None), "Szene 1: Ein Bild der Kurzform braucht 2 bis 16 Schritte"),
+    (_szenen_mit(2, bild={"schritte": [{"vorlage": "avatar"}, "titel"]}),
+     "Szene 2: Schritt 2 hat keine Vorlage des Hochformats"),
+    (_szenen_mit(2, vorgabe=[{"nr": 1}]), "Szene 2: Die Vorgabe nennt 2 bis 4 Abschnitte"),
+    (_szenen_mit(1, vorgabe=None), "Szene 1: Die Vorgabe nennt 2 bis 4 Abschnitte"),
+    ({"gliederung": ["keine", "Gliederung"]}, "Eine Kurzform braucht eine Gliederung"),
+    ({"szenen": None}, "Eine Kurzform braucht 2 bis 6 Szenen"),
+    (_szenen_mit(1, sprechtext="x" * (werkbank.JSON_MAX + 1)), "Die Kurzform ist zu groß")])
+def test_kurzform_weitere_saetze_422_ohne_schreiben(db, c, aenderung, satz):
+    db.antworten = [[KOPF_OK]]
+    r = c.post(f"{A}/{AID}/kurzform", json={**KURZ, **aenderung}, headers=B)
+    assert r.status_code == 422 and r.json()["detail"] == satz and len(db.sql) == 1
+
+
+def test_kurzform_ohne_schluessel_401_fremder_auftrag_404(db, c):
+    kaputt = {**KURZ, "szenen": []}                            # 401 und 404 kommen vor jeder Pruefung (422)
+    assert c.post(f"{A}/{AID}/kurzform", json=kaputt).status_code == 401
+    assert c.post(f"{A}/{AID}/kurzform", json=kaputt, headers={"X-Bild-Key": "falsch"}).status_code == 401
+    assert db.sql == []
+    assert c.post(f"{A}/kaputt/kurzform", json=kaputt, headers=B).status_code == 404 and db.sql == []
+    db.antworten = [[]]
+    r = c.post(f"{A}/{AID}/kurzform", json=kaputt, headers=B)
+    assert r.status_code == 404
+    assert len(db.sql) == 1 and "an = 'marketing'" in db.sql[0] and "art = 'video'" in db.sql[0]
+    assert "SELECT marketing.video_" not in db.sql[0]
+
+
+def test_kurzform_text_geht_nur_gequotet_ins_sql(db, c):
+    boese = "a'); DROP TABLE x; --"
+    body = {**KURZ, **_szenen_mit(1, sprechtext=boese)}
+    db.antworten = [[KOPF_OK], [{"n": 2}]]
+    assert c.post(f"{A}/{AID}/kurzform", json=body, headers=B).status_code == 200
+    assert boese not in db.sql[1] and "a''); DROP TABLE x; --" in db.sql[1]
+    assert db.sql[1].endswith("::jsonb) AS n")
+
+
+def test_lange_form_grenzen_unveraendert():
+    assert (werkbank.SZENEN_MIN, werkbank.SZENEN_MAX) == (8, 15) and werkbank.SCHRITTE_MAX == 5
+
+
+def test_pult_werk_meldet_reel(db, c):
+    db.antworten = [[{**KOPF_OK, "form": "kurz"}], [{"w": {"auftrag": AID}}]]
+    r = c.get(f"{PW}/{AID}?mandant=fin2gether", headers=P)
+    assert r.status_code == 200 and r.json()["reel"] is True
+    assert "(SELECT to_jsonb(w)->>'form' FROM marketing.video_werke w WHERE w.auftrag = auftraege.id) AS form" \
+        in db.sql[0]
+    assert len(db.sql) == 2                                    # keine eigene Abfrage fuer das Kennzeichen
+    for kopf in ({**KOPF_OK, "form": "lang"}, KOPF_OK, {**KOPF_OK, "form": None}):   # ohne 119: form NULL
+        db.antworten = [[kopf], [{"w": {"auftrag": AID}}]]
+        assert c.get(f"{PW}/{AID}?mandant=fin2gether", headers=P).json()["reel"] is False
+
+
+def test_vorschlag_kopf_liest_form(db, c):
+    db.antworten = [[{"auftrag": AID, "szene": None, "tor": "gliederung", "stand": "offen", "mandant": "fin2gether",
+                      "nr": None, "form": "kurz"}]]
+    assert c.get(f"{PW}/v/{KENNUNG}", headers=P).status_code == 200
+    assert "(SELECT to_jsonb(w)->>'form' FROM marketing.video_werke w WHERE w.auftrag = v.auftrag) AS form" \
+        in db.sql[0]
+    assert len(db.sql) == 1
 
 
 TEXT = {"sprechtext": "Hallo.", "bildart": "slide", "uebergang": "schnitt", "quellen": [],
@@ -620,7 +732,8 @@ def test_pult_werk_mit_lebender_gliederung_nennt_kennung(db, c):
     assert r.status_code == 200 and r.json()["gliederung_kennung"] == KENNUNG
     assert set(r.json()) == {"werk", "stand", "werkbank", "gliederung_kennung", "kennungen",   # bisherige bleiben
                              "gesendet", "kein_kanal", "aussprache",                   # Brief 6: Aussprache je Firma
-                             "stimmwahl"}                                              # Brief 9: Stimmwahl (116)
+                             "stimmwahl",                                              # Brief 9: Stimmwahl (116)
+                             "reel"}                                                   # Kurzform (119)
     sql = db.sql[1]
     assert "szene IS NULL" in sql and "tor = 'gliederung'" in sql and "'wartend', 'offen'" in sql
     assert f"v.auftrag = '{AID}'::uuid" in sql
@@ -1066,7 +1179,7 @@ def test_selbst_nur_fuer_marketing_video(db, c):
     r = c.post(f"{A}/{AID}/selbst", headers=B)
     assert r.status_code == 404
     assert len(db.sql) == 1 and "an = 'marketing'" in db.sql[0] and "art = 'video'" in db.sql[0]
-    assert "marketing.video_" not in db.sql[0]
+    assert "SELECT marketing.video_" not in db.sql[0]      # der Kopf liest video_werke nur fuer form (119)
     assert c.post(f"{A}/kaputt/selbst", headers=B).status_code == 404 and len(db.sql) == 1
 
 

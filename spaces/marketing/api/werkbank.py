@@ -28,8 +28,10 @@ from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _lesen, _lesen_einer, 
                                        _uuid_oder_404, lit)
 from spaces.marketing.api.video import _ist_mp4, _markenstimme_aufgeloest
 from spaces.marketing.claw import ton_dienst                # Aussprache: Grenzen und Pruefung, eine Quelle (Brief 6)
-from spaces.marketing.claw.video_slides import VORLAGEN   # Slide-Vorlagen (Spec 5.4), eine Quelle
+from spaces.marketing.claw.video_slides import HOCH_VORLAGEN, VORLAGEN   # Slide-Vorlagen (Spec 5.4), eine Quelle
 from spaces.marketing.claw.werkbank_grenzen import BELEG_AUSSAGE_MAX, BELEG_QUELLE_MAX, BELEGE_MAX  # eine Quelle (N4)
+from spaces.marketing.claw.werkbank_grenzen import (KURZ_ABSCHNITTE_MAX, KURZ_ABSCHNITTE_MIN, KURZ_SCHRITTE_MAX,
+                                                    KURZ_SCHRITTE_MIN, KURZ_SZENEN_MAX, KURZ_SZENEN_MIN)
 
 log = logging.getLogger(__name__)
 arbeiter_router = APIRouter(prefix="/api/werkbank/arbeiter")
@@ -104,11 +106,14 @@ def _ganz(wert, feld: str, minimum: int = 0, maximum: int = 10 ** 12) -> int:
 
 
 def _werk(aid: str) -> dict:
-    """Auftragszeile eines Marketing-Videoauftrags ({mandant, stand, werkbank, kein_kanal, kein_kanal_fassung});
-    sonst 404 (vor jedem Schreiben). kein_kanal: Vermerk aus Sales, wenn kein Kanal das Video genommen hat (112)."""
+    """Auftragszeile eines Marketing-Videoauftrags ({mandant, stand, werkbank, kein_kanal, kein_kanal_fassung, form});
+    sonst 404 (vor jedem Schreiben). kein_kanal: Vermerk aus Sales, wenn kein Kanal das Video genommen hat (112).
+    form: 'lang' oder 'kurz' (Reel, 119), per to_jsonb gelesen: ohne 119 NULL statt eines Fehlers, ohne Werk ebenso."""
     zeile = _lesen_einer(lambda:
         f"SELECT mandant, stand, ergebnis->'werkbank' AS werkbank, ergebnis->'kein_kanal' AS kein_kanal, "
-        f"ergebnis->'kein_kanal_fassung' AS kein_kanal_fassung FROM auftrag.auftraege "
+        f"ergebnis->'kein_kanal_fassung' AS kein_kanal_fassung, "
+        f"(SELECT to_jsonb(w)->>'form' FROM marketing.video_werke w WHERE w.auftrag = auftraege.id) AS form "
+        f"FROM auftrag.auftraege "
         f"WHERE id = {lit(aid)}::uuid AND an = {lit(AN)} AND art = {lit(ART)}")
     if not zeile:
         raise HTTPException(404, "Unbekannter Auftrag")
@@ -208,6 +213,38 @@ def _bild_pruefen(bild) -> dict:
         if not isinstance(x, dict) or x.get("vorlage") not in VORLAGEN:
             raise HTTPException(422, "Jeder Schritt braucht eine bekannte Vorlage")
     return bild
+
+
+def _kurzform_pruefen(payload: dict) -> tuple[dict, list[dict]]:
+    """Kurzform (Reel aus dem Konzept, Stufe B): {gliederung, szenen} vor dem Schreiben pruefen. Eigene Grenzen aus
+    werkbank_grenzen (2..6 Szenen, je 2..16 Schritte nur mit Vorlagen des Hochformats, Vorgabe mit 2..4 Abschnitten);
+    _gliederung_pruefen und _bild_pruefen der langen Form bleiben unberuehrt. Jeder Fehler ist 422 mit einem Satz,
+    Szenen und Schritte ab 1 gezaehlt. Rueckgabe (gliederung, szenen) unveraendert."""
+    if len(json.dumps(payload)) > JSON_MAX:
+        raise HTTPException(422, "Die Kurzform ist zu groß")
+    g = payload.get("gliederung")
+    if not isinstance(g, dict):
+        raise HTTPException(422, "Eine Kurzform braucht eine Gliederung")
+    szenen = payload.get("szenen")
+    if not isinstance(szenen, list) or not KURZ_SZENEN_MIN <= len(szenen) <= KURZ_SZENEN_MAX:
+        raise HTTPException(422, f"Eine Kurzform braucht {KURZ_SZENEN_MIN} bis {KURZ_SZENEN_MAX} Szenen")
+    for i, sz in enumerate(szenen, 1):
+        text = sz.get("sprechtext") if isinstance(sz, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(422, f"Szene {i}: Sprechtext fehlt")
+        bild = sz.get("bild")
+        schritte = bild.get("schritte") if isinstance(bild, dict) else None
+        if not isinstance(schritte, list) or not KURZ_SCHRITTE_MIN <= len(schritte) <= KURZ_SCHRITTE_MAX:
+            raise HTTPException(422, f"Szene {i}: Ein Bild der Kurzform braucht {KURZ_SCHRITTE_MIN} bis "
+                                     f"{KURZ_SCHRITTE_MAX} Schritte")
+        for j, x in enumerate(schritte, 1):
+            if not isinstance(x, dict) or x.get("vorlage") not in HOCH_VORLAGEN:
+                raise HTTPException(422, f"Szene {i}: Schritt {j} hat keine Vorlage des Hochformats")
+        vorgabe = sz.get("vorgabe")
+        if not isinstance(vorgabe, list) or not KURZ_ABSCHNITTE_MIN <= len(vorgabe) <= KURZ_ABSCHNITTE_MAX:
+            raise HTTPException(422, f"Szene {i}: Die Vorgabe nennt {KURZ_ABSCHNITTE_MIN} bis {KURZ_ABSCHNITTE_MAX} "
+                                     f"Abschnitte")
+    return g, szenen
 
 
 def _auswahl(wert, erlaubt: tuple, feld: str) -> str:
@@ -485,6 +522,21 @@ def gliederung_setzen(aid: str, payload: dict = Body(...), x_bild_key: str | Non
     if not zeile.get("k"):
         raise HTTPException(409, "Die Gliederung ist gerade nicht dran")
     return {"kennung": zeile["k"]}
+
+
+@arbeiter_router.post("/{aid}/kurzform")
+def kurzform_setzen(aid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """Kurzform (Stufe B): Gliederung und alle Szenen eines Reels in einem Aufruf (119). Die Funktion gibt die Zahl
+    der Szenen zurueck, NULL = abgelehnt, nichts geaendert."""
+    _bild_schluessel(x_bild_key)
+    a = _uuid_oder_404(aid)
+    _werk(a)
+    g, szenen = _kurzform_pruefen(payload)
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.video_kurzform_setzen({lit(a)}::uuid, {_json(g)}, {_json(szenen)}) AS n")
+    if zeile.get("n") is None:
+        raise HTTPException(409, "Die Kurzform ist gerade nicht dran")
+    return {"szenen": zeile["n"]}
 
 
 @arbeiter_router.post("/szene/{sid}/text")
@@ -1096,11 +1148,14 @@ def _pult_werk(aid: str, mandant: str) -> dict:
 
 
 def _vorschlag(kennung: str, mandant: str | None) -> dict:
-    """Vorschlagszeile mit Auftrag, Mandant und Szenennummer; 404 bei unbekannter Kennung oder fremdem Mandanten."""
+    """Vorschlagszeile mit Auftrag, Mandant, Szenennummer und Form des Werks ('lang'/'kurz', ohne 119 NULL); 404 bei
+    unbekannter Kennung oder fremdem Mandanten."""
     if not KENNUNG_MUSTER.fullmatch(kennung):
         raise HTTPException(404, "Unbekannter Vorschlag")
     z = _lesen_einer(lambda:
-        f"SELECT v.auftrag, v.szene, v.tor, v.stand, a.mandant, s.nr FROM marketing.video_vorschlaege v "
+        f"SELECT v.auftrag, v.szene, v.tor, v.stand, a.mandant, s.nr, "
+        f"(SELECT to_jsonb(w)->>'form' FROM marketing.video_werke w WHERE w.auftrag = v.auftrag) AS form "
+        f"FROM marketing.video_vorschlaege v "
         f"JOIN auftrag.auftraege a ON a.id = v.auftrag "
         f"LEFT JOIN marketing.video_szenen s ON s.id = v.szene "
         f"WHERE v.kennung = {lit(kennung)} AND a.an = {lit(AN)} AND a.art = {lit(ART)}")
@@ -1238,7 +1293,8 @@ def pult_werk(aid: str, mandant: str = Query(...), x_pult_key: str | None = Head
             "gesendet": werk.get("gesendet") is True, "kein_kanal": _kein_kanal(kopf, werk),
             "aussprache": _aussprache_auskunft(kopf.get("mandant")),
             "stimmwahl": {"namen": list(stimmen_namen()), "werk": wahl if isinstance(wahl, str) else None,
-                          "da": zeile.get("stimmwahl_da") is True}}
+                          "da": zeile.get("stimmwahl_da") is True},
+            "reel": kopf.get("form") == "kurz"}                      # Kurzform (119); ohne 119 immer False
 
 
 @pult_router.get("/{aid}/szene/{nr}")
