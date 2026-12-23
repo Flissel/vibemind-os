@@ -89,12 +89,14 @@ def eintrag_aus_abschluss(abschluss: Mapping[str, Any]) -> dict[str, Any]:
     zustand, grund = abschluss.get("zustand"), abschluss.get("grund")
     im_buch = buch.get("zustand")
     if im_buch in ENDZUSTAENDE and im_buch != zustand:
-        # Das Buch war schon geschlossen (Stopp in der letzten Runde, Ablauf). Dann erklärt der
-        # Grund der Schleife dieses Ende nicht, etwa "agent_meldet_fertig" bei "abgebrochen".
-        grund = {"abgebrochen": "von_aussen_beendet", "abgelaufen": "abgelaufen"}.get(im_buch, grund)
+        # Das Buch war schon geschlossen (Stopp in der letzten Runde). Dann erklärt der Grund der
+        # Schleife dieses Ende nicht, etwa "agent_meldet_fertig" bei "abgebrochen".
         zustand = im_buch
+        grund = "von_aussen_beendet" if im_buch == "abgebrochen" else grund
     if zustand not in ENDZUSTAENDE:
         zustand = "fehlgeschlagen"
+    if zustand == "abgelaufen":
+        grund = "abgelaufen"     # die Schleife meldet auch das als "von_aussen_beendet"
     schritte = buch.get("schritte", abschluss.get("geplant"))
     begonnen, beendet = _zeit(buch.get("begonnen")), _zeit(buch.get("beendet"))
     trocken = buch.get("trocken")

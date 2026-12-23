@@ -63,6 +63,14 @@ def test_hat_das_buch_ein_anderes_ende_gilt_das_buch_auch_beim_grund(im_buch, gr
     assert (e["zustand"], e["grund"]) == (im_buch, grund)
 
 
+def test_abgelaufen_hat_seinen_eigenen_grund():
+    # Die Schleife liest "abgelaufen" im Buch und meldet dazu "von_aussen_beendet".
+    e = eintrag_aus_abschluss(abschluss(zustand="abgelaufen", grund="von_aussen_beendet",
+                                        aufgabe=buch(zustand="abgelaufen")))
+    assert e["grund"] == "abgelaufen"
+    assert einzelbericht(e) == f"Nicht geschafft: Öffne den Editor. {grund_satz('abgelaufen')} (3 Schritte, 12 s)"
+
+
 def test_ein_unbekannter_zustand_gilt_nie_als_offen_oder_fertig():
     e = eintrag_aus_abschluss({"task_id": "dt-1", "zustand": "unbekannt", "grund": "von_aussen_beendet"})
     assert e["zustand"] == "fehlgeschlagen"

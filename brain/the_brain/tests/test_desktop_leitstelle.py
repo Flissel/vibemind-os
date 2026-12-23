@@ -232,6 +232,54 @@ def test_ein_kaputter_start_beendet_den_auftrag_und_nicht_die_reihe(ls, welt, an
     assert welt.gestartet == ["B"]
 
 
+def test_eine_fremde_aufgabe_in_der_reihe_zaehlt_nicht_gegen_die_60_s(ls, welt):
+    a = auftrag(ls, "A")
+    welt.antworten = [{"ok": False, "grund": "schon_eine_aufgabe"}, {"ok": False, "grund": "beschaeftigt"}]
+    ls.schritt()
+    welt.laufend = "dt-getippt"
+    welt.zeit += 300
+    ls.schritt()
+    welt.laufend = None
+    ls.schritt()                                   # erster Versuch nach der getippten Aufgabe
+    assert len(welt.versuche) == 2 and ls.stand(a)["zustand"] == "wartet"
+    welt.zeit += 2
+    ls.schritt()
+    assert ls.stand(a)["zustand"] == "laeuft"
+
+
+def test_scheitert_der_start_nach_dem_beginn_gehoert_das_ende_zum_auftrag(ls, welt):
+    a = auftrag(ls, "A")
+    welt.antworten = [{"ok": False, "grund": "start_fehler", "task_id": "dt-1"}]
+    welt.beim_start = lambda _: ls.melde_ende(ende("dt-1", titel="A"))
+    ls.schritt()
+    assert (ls.stand(a)["zustand"], ls.stand(a)["task_id"]) == ("fertig", "dt-1")
+    assert ls.bericht()["beendet"] == 1
+
+
+def test_scheitert_der_start_und_die_aufgabe_laeuft_laeuft_auch_der_auftrag(ls, welt):
+    a = auftrag(ls, "A")
+    welt.antworten = [{"ok": False, "grund": "start_fehler", "task_id": "dt-1"}]
+    welt.laufend = None
+    welt.beim_start = lambda _: setattr(welt, "laufend", "dt-1")
+    ls.schritt()
+    assert ls.stand(a)["zustand"] == "laeuft"
+    ls.melde_ende(ende("dt-1", titel="A"))
+    assert ls.stand(a)["zustand"] == "fertig" and ls.bericht()["beendet"] == 1
+
+
+def test_eine_kennung_ohne_lauf_aendert_nichts_an_der_ablehnung(ls, welt):
+    # So antwortet die Schleife, wenn der Platz besetzt ist: neue Aufgabe im Buch, sofort abgebrochen.
+    a, b = auftrag(ls, "A"), auftrag(ls, "B")
+    welt.antworten = [{"ok": False, "grund": "schon_eine_aufgabe", "task_id": "dt-1"},
+                      {"ok": False, "grund": "not_aus", "task_id": "dt-2"}]
+    ls.schritt()
+    assert (ls.stand(a)["zustand"], ls.stand(a)["task_id"]) == ("wartet", None)
+    welt.zeit += 2
+    ls.schritt()
+    assert (ls.stand(a)["zustand"], ls.stand(a)["task_id"]) == ("abgelehnt", "dt-2")
+    assert ls.stand(b)["platz"] == 1
+
+
 def test_lauf_ohne_abschluss_blockiert_die_reihe_nicht(ls, welt):
     a = auftrag(ls, "A")
     auftrag(ls, "B")
@@ -296,20 +344,35 @@ def test_stopp_waehrend_des_starts_haelt_sofort_nach_dem_start_an(ls, welt):
     antworten = []
 
     def stopp(_):
+        # Die Schleife arbeitet schon, bevor ``starten`` zurückkehrt: Der Stopp wartet nicht darauf.
         antworten.append(ls.stopp())
-        assert welt.angehalten == []               # vor der Rückkehr gibt es keine Kennung
+        assert welt.angehalten == ["dt-A"]
 
     welt.beim_start = stopp
     ls.schritt()
-    assert welt.angehalten == ["dt-A"]
+    assert welt.angehalten == ["dt-A", "dt-A"]     # nach der Rückkehr noch einmal, zur Sicherheit
     assert ls.stand(a)["zustand"] == "laeuft"      # bis das Ende der Schleife kommt
     assert ls.stand(b)["zustand"] == "abgebrochen"
     # Aus dem Start heraus kann niemand auf ihn warten: Der Ausgang ist offen, also nicht "ok".
-    assert (antworten[0]["ok"], antworten[0]["angehalten"], antworten[0]["verworfen"]) == (False, None, 1)
+    assert (antworten[0]["ok"], antworten[0]["angehalten"], antworten[0]["verworfen"]) == (False, "dt-A", 1)
     ls.melde_ende(ende("dt-A", zustand="abgebrochen", grund="von_aussen_beendet"))
     welt.laufend, welt.beim_start = None, None
     ls.schritt()
     assert welt.gestartet == ["A"]
+
+
+def test_stopp_bevor_die_aufgabe_im_start_beginnt_haelt_nach_der_rueckkehr_an(ls, welt):
+    auftrag(ls, "A")
+
+    def stopp(_):
+        welt.laufend = None                        # der Start ist unterwegs, es läuft noch nichts
+        ls.stopp()
+        assert welt.angehalten == []
+        welt.laufend = "dt-A"
+
+    welt.beim_start = stopp
+    ls.schritt()
+    assert welt.angehalten == ["dt-A"]
 
 
 def test_stopp_waehrend_eines_besetzten_starts_versucht_es_nicht_wieder(ls, welt):
@@ -323,7 +386,7 @@ def test_stopp_waehrend_eines_besetzten_starts_versucht_es_nicht_wieder(ls, welt
     welt.beim_start = stopp
     ls.schritt()
     assert ls.stand(a)["zustand"] == "abgebrochen"
-    assert welt.angehalten == ["dt-getippt"]
+    assert welt.angehalten == ["dt-getippt", "dt-getippt"]
     welt.laufend = None
     welt.zeit += 5
     ls.schritt()
@@ -376,6 +439,29 @@ def test_bericht_waehrend_eine_getippte_laeuft(ls, welt):
     assert ls.bericht()["offen"] == 0              # gemeldet, nur noch nicht ausgetragen
 
 
+def test_unlesbare_laufende_aufgabe_stoert_weder_bericht_noch_log(welt, caplog):
+    fehler: list[Exception] = [RuntimeError("geheimer Satz")]
+
+    def laufende():
+        if fehler:
+            raise fehler[0]
+
+    ls = Leitstelle(starten=welt.starten, anhalten=welt.anhalten, laufende=laufende, mit_faden=False)
+    auftrag(ls, "A")
+    assert ls.bericht() == {"text": "Offen (1)\n- A (wartet)", "offen": 1, "beendet": 0}
+    caplog.clear()
+    for _ in range(3):
+        ls._runde()
+    assert caplog.text.count("RuntimeError") == 1 and "geheim" not in caplog.text
+    assert welt.gestartet == []                    # im Zweifel startet nichts
+    fehler[0] = ValueError()
+    ls._runde()
+    assert caplog.text.count("ValueError") == 1
+    fehler.clear()
+    ls._runde()
+    assert welt.gestartet == ["A"]
+
+
 def test_51_enden_lassen_50_uebrig(ls):
     assert MAX_BEENDET == 50
     verworfen = auftrag(ls, "A")
@@ -415,6 +501,7 @@ def test_nie_zwei_gleichzeitig_mit_echten_faeden():
     laufend: list[str] = []
     hoechstwert, starts = 0, 0
     angehalten: list[str] = []
+    antworten_anhalten: list[bool] = []            # leer heißt: Anhalten gelingt
     im_start, weiter = threading.Event(), threading.Event()
     weiter.set()
 
@@ -426,9 +513,16 @@ def test_nie_zwei_gleichzeitig_mit_echten_faeden():
 
     def starten(a):
         nonlocal hoechstwert, starts
+        task_id = f"dt-{a.text}"
+        if a.text == "C":                          # läuft schon, bevor der Start zurückkehrt
+            with sperre:
+                laufend.append(task_id)
         im_start.set()
         assert weiter.wait(5)
-        task_id = f"dt-{a.text}"
+        if a.text == "C":
+            return {"ok": True, "task_id": task_id}
+        if a.text == "D":
+            return {"ok": False, "grund": "beschaeftigt"}
         with sperre:
             laufend.append(task_id)
             starts += 1
@@ -443,7 +537,7 @@ def test_nie_zwei_gleichzeitig_mit_echten_faeden():
 
     def anhalten(task_id):
         angehalten.append(task_id)
-        return True
+        return antworten_anhalten.pop(0) if antworten_anhalten else True
 
     def warte_bis(bedingung):
         frist = time.monotonic() + 5
@@ -460,17 +554,51 @@ def test_nie_zwei_gleichzeitig_mit_echten_faeden():
     warte_bis(lambda: ls.bericht()["beendet"] == 5)
     assert (starts, hoechstwert) == (5, 1)
 
-    # Stopp aus einem anderen Faden, während der Start noch läuft: Er wartet auf den Ausgang.
-    im_start.clear()
-    weiter.clear()
-    ls.annehmen("B", herkunft=GETIPPT)
-    assert im_start.wait(5)
-    antworten: list[dict] = []
-    stopper = threading.Thread(target=lambda: antworten.append(ls.stopp()))
-    stopper.start()
-    stopper.join(0.05)
-    assert stopper.is_alive() and angehalten == []
-    weiter.set()
-    stopper.join(5)
-    assert (antworten[0]["ok"], antworten[0]["angehalten"]) == (True, "dt-B")
-    assert angehalten == ["dt-B"] and hoechstwert == 1
+    def stopp_im_start(text, stopps=1):
+        """Bestellt, stoppt aus eigenen Fäden während des Starts und gibt die Antworten danach zurück."""
+        im_start.clear()
+        weiter.clear()
+        angehalten.clear()
+        ls.annehmen(text, herkunft=GETIPPT)
+        assert im_start.wait(5)
+        antworten: list[dict] = []
+        stopper = [threading.Thread(target=lambda: antworten.append(ls.stopp())) for _ in range(stopps)]
+        for faden in stopper:
+            faden.start()
+            faden.join(0.05)
+            assert faden.is_alive()                # wartet auf den Ausgang des Starts
+        vor_der_rueckkehr = list(angehalten)
+        weiter.set()
+        for faden in stopper:
+            faden.join(5)
+        assert len(antworten) == stopps
+        return antworten, vor_der_rueckkehr
+
+    def zu_ende(task_id):
+        ls.melde_ende(ende(task_id, zustand="abgebrochen", grund="von_aussen_beendet"))
+        with sperre:
+            laufend.remove(task_id)
+
+    try:
+        # Es läuft noch nichts: Angehalten wird nach der Rückkehr.
+        antworten, vorher = stopp_im_start("B")
+        assert (antworten[0]["ok"], antworten[0]["angehalten"]) == (True, "dt-B")
+        assert (vorher, angehalten) == ([], ["dt-B"])
+        zu_ende("dt-B")
+
+        # Die Aufgabe läuft schon: sofort anhalten. Scheitert das, zählt das Anhalten danach.
+        antworten_anhalten[:] = [False, True]
+        antworten, vorher = stopp_im_start("C")
+        assert (antworten[0]["ok"], antworten[0]["angehalten"]) == (True, "dt-C")
+        assert (vorher, angehalten) == (["dt-C"], ["dt-C", "dt-C"])
+        zu_ende("dt-C")
+
+        # Zwei Stopps treffen denselben besetzten Start: Verworfen wird ein Auftrag, nicht zwei.
+        antworten, _ = stopp_im_start("D", stopps=2)
+        assert [a["ok"] for a in antworten] == [True, True]
+        assert sum(a["verworfen"] for a in antworten) == 1
+        assert hoechstwert == 1
+    finally:
+        weiter.set()
+        ls.schliessen()
+    assert not any(f.name == "desktop-leitstelle" and f.is_alive() for f in threading.enumerate())
