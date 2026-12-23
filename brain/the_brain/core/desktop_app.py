@@ -101,8 +101,8 @@ _VERB_HINTEN = r"\s+" + _HOEFLICH + r"(?:öffnen|oeffnen|starten|aufmachen)"
 # "nicht", "-Vorlagen") ist kein fester Auftrag.
 _OEFFNEN_REST = (_ORT + r"(?:,?\s+(?:bitte|please|für\s+mich|for\s+me))*"
                  r"(?:\s*[.!?]*|(?P<weiter>,?\s+(?:und|dann|danach|and|then)\s+\S.*|\s*[.!;]\s+\S.*"
-                 r"|,\s+(?:schreib|tipp|such|klick|geh|leg|erstell|mach|füg|fueg|trag|kopier|speicher"
-                 r"|write|type|search|click|go|create|add|copy|save)\w*\s+\S.*))")
+                 r"|,\s+(?:schreib|tipp|such|klick|geh|leg|erstell|mach|füg|fueg|trag|kopier|speicher|gib|drück|drueck|wähl|waehl"
+                 r"|write|type|enter|press|search|click|go|create|add|copy|save)\w*\s+\S.*))")
 # "Öffne Word und Excel bitte nicht": Bis zum "nicht" kommen nur noch Programme.
 _DOCH_NICHT = re.compile(rf"\s*(?:(?:und|and|bitte|{_EIN_NAME})\s+)*(?:nicht|not)\W*", re.IGNORECASE)
 _OEFFNEN = tuple(re.compile(_HOEFLICH + kern + _OEFFNEN_REST, re.IGNORECASE) for kern in (

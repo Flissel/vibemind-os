@@ -2798,6 +2798,13 @@ def test_ein_aelterer_werkzeug_dienst_ohne_oeffnen_laesst_die_schleife_wie_bishe
     ("Schreibe Hallo in das Word Dokument", {"word"}), ("Schreibe Hallo in das offene Word-Dokument", {"word"}),
     ("Schreibe Hallo in mein Word", {"word"}), ("Type hello in the word document", {"word"}),
     ("Trag 5 in die Excel-Tabelle ein", {"excel"}), ("Tippe Hallo bei Word", {"word"}), ("Type in the word hello", set()),
+    # Es zaehlt nur die erste Ortsangabe: Was danach kommt, kann Text zum Tippen sein.
+    ("Schreibe im Chat die Excel-Datei ist fertig", set()), ("Suche in Edge nach Excel Tabelle erstellen", set()),
+    ("Suche in Edge nach Kurs in Excel", set()), ("Schreibe im Chat ich bin gerade in Excel", set()),
+    ("Schreibe im Chat öffne Word", set()), ("Schreibe die Excel-Datei ist fertig", set()),
+    ("Schreibe in Word Hilfe zu Zahlen aus Excel", {"word"}), ("Suche nach Microsoft Word Preis", set()),
+    ("Öffne Word, neues Dokument und schreibe Hallo", {"word"}), ("Öffne Word, nein, öffne Excel", {"word", "excel"}),
+    ("Öffne die Excel-Tabelle Umsatz und trage 5 ein", {"excel"}),
 ])
 def test_office_zaehlt_nur_als_ort_oder_beim_oeffnen(satz, erwartet):
     """Word und Excel sind auch gewöhnliche Wörter im Text, den der Auftrag tippen lässt."""
