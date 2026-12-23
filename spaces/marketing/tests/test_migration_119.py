@@ -212,6 +212,7 @@ def test_setzen_legt_reel_an_und_selbstlauf_nimmt_es(pg):
     erwartet = [[i + 1, "Kurzvideo", s["kurz"], "text_wartet", "hoch", s["vorgabe"], "slide", "blende", s["bild"],
                  s["sprechtext"], 1, 0] for i, s in enumerate(SZENEN)]
     _probe(pg, _reel("r", "t119a")
+           + _ist(f"SELECT eingabe->'kurzvideo' FROM auftrag.auftraege WHERE id = {a}", {"version": 2})
            + _ist(f"to_jsonb({_setzen(a)})", 2)
            + _ist(f"SELECT jsonb_build_array(form, gliederung_stand, gliederung_fassung, gliederung, "
                   f"gliederung_aufgegeben) FROM marketing.video_werke WHERE auftrag = {a}",
@@ -285,6 +286,16 @@ def _fall(fall: str) -> tuple[str, str]:
         # lange Form mit zwei Szenen; die Gliederung zurueck auf geplant, damit allein die Szenen ablehnen
         return (_werk("w", "t119s") + "UPDATE marketing.video_werke SET gliederung_stand = 'geplant' "
                 f"WHERE auftrag = {_a('w')};\n" + f"INSERT INTO r119 SELECT 'r', {_a('w')};\n"), _setzen(a)
+    if fall == "lange_form":
+        # ein gewoehnlicher Auftrag der langen Form (kein kurzvideo in der Eingabe), Werk in geplant ohne Szenen
+        return ("INSERT INTO r119 SELECT 'r', auftrag.anlegen('sales', 'marketing', 't119l', 'probe', 'video', "
+                "'{\"thema\":\"Sauerteig\"}');\n"
+                f"UPDATE auftrag.auftraege SET stand = 'in_arbeit', vergeben_bis = now() + interval '10 min' "
+                f"WHERE id = {a};\n"
+                + _pruefe(f"marketing.video_werk_beginnen({a}) IS NOT NULL", "kein Werk")
+                + _pruefe(f"(SELECT NOT eingabe ? 'kurzvideo' FROM auftrag.auftraege WHERE id = {a}) AND "
+                          f"(SELECT gliederung_stand = 'geplant' FROM marketing.video_werke WHERE auftrag = {a})",
+                          "Aufbau")), _setzen(a)
     if fall == "ohne_werk":
         return (reel + f"DELETE FROM marketing.video_werke WHERE auftrag = {a};\n"), _setzen(a)
     raise AssertionError(fall)
@@ -293,7 +304,7 @@ def _fall(fall: str) -> tuple[str, str]:
 @_OHNE_PG
 @pytest.mark.parametrize("fall", ["eine_szene", "sieben_szenen", "ohne_text", "vorgabe_kein_array",
                                   "bild_kein_objekt", "auftrag_erzeugt", "schon_szenen", "eintrag_kein_objekt",
-                                  "gliederung_kein_objekt", "zweimal", "ohne_werk"])
+                                  "gliederung_kein_objekt", "zweimal", "ohne_werk", "lange_form"])
 def test_setzen_abgelehnt_aendert_nichts(pg, fall):
     """Ergebnis NULL; Werk, Szenen, Vorschlaege, Fassungen und Auftrag wie vorher."""
     aufbau, aufruf = _fall(fall)

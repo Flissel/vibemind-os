@@ -14,7 +14,9 @@
 --   (service_role darf ueber die Vorgaberechte aus 003).
 -- Sperren an vorhandenen Tabellen, bis COMMIT: ALTER TABLE nimmt ACCESS EXCLUSIVE auf marketing.video_werke und
 --   marketing.video_szenen (auch Lesen wartet). Die Spalten haben keine oder eine feste Vorgabe, die Tabellen werden
---   nicht neu geschrieben. Laeuft die Sperrfrist ab, bleibt nichts halb, und 119 laesst sich wiederholen.
+--   nicht neu geschrieben; fuer die neuen Regeln (CHECK) liest Postgres aber jede Tabelle einmal ganz, unter der
+--   exklusiven Sperre. lock_timeout begrenzt nur das Warten auf die Sperre, nicht dieses Lesen. Laeuft die Sperrfrist
+--   ab, bleibt nichts halb, und 119 laesst sich wiederholen.
 -- Rueckweg: rueckweg/119_video_kurzform_zurueck.sql.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -32,8 +34,9 @@ ALTER TABLE marketing.video_szenen ADD COLUMN IF NOT EXISTS vorgabe jsonb
 -- dann ist nichts geschrieben:
 --   * Eingabe falsch: Gliederung kein Objekt, keine Liste mit 2 bis 6 Eintraegen, ein Eintrag kein Objekt, bild kein
 --     Objekt, vorgabe keine Liste oder der Sprechtext leer (geprueft, bevor etwas gesperrt wird);
---   * kein Video-Auftrag an marketing in in_arbeit oder werkbank, kein Werk, die Gliederung nicht mehr geplant oder
---     schon Szenen da.
+--   * kein Video-Auftrag an marketing in in_arbeit oder werkbank, kein Kurzvideo-Konzept in seiner Eingabe
+--     (eingabe ? 'kurzvideo'; ein Auftrag der langen Form wird nie zum Reel), kein Werk, die Gliederung nicht mehr
+--     geplant oder schon Szenen da.
 -- Sonst: Werk auf kurz mit der Gliederung in text_ok (Fassung + 1), je Eintrag eine Szene (nr ab 1, Stufe = Name der
 -- ersten Stufe, sonst Kurzvideo; Folie mit Blende im Hochformat, Variante ab variante_ab wie bei der langen Form), ihr
 -- Text ueber video_szene_text_setzen. Liefert das NULL, bricht alles ab (RAISE). Danach geht der Auftrag von in_arbeit
@@ -45,6 +48,7 @@ RETURNS int
 LANGUAGE plpgsql AS $$
 DECLARE
     v_stand text;
+    v_konzept boolean;
     v_w marketing.video_werke;
     v_stufe text;
     v_x jsonb;
@@ -64,9 +68,9 @@ BEGIN
     -- erst Werk, dann Auftrag: die Reihenfolge von video_ganz_neu, video_an_sales und video_verbessern (112)
     SELECT * INTO v_w FROM marketing.video_werke WHERE auftrag = p_auftrag FOR UPDATE;
     IF v_w.auftrag IS NULL THEN RETURN NULL; END IF;
-    SELECT stand INTO v_stand FROM auftrag.auftraege
+    SELECT stand, coalesce(eingabe ? 'kurzvideo', false) INTO v_stand, v_konzept FROM auftrag.auftraege
      WHERE id = p_auftrag AND an = 'marketing' AND art = 'video' FOR UPDATE;
-    IF v_stand IS NULL OR v_stand NOT IN ('in_arbeit', 'werkbank') THEN RETURN NULL; END IF;
+    IF v_stand IS NULL OR v_stand NOT IN ('in_arbeit', 'werkbank') OR NOT v_konzept THEN RETURN NULL; END IF;
     IF v_w.gliederung_stand <> 'geplant'
        OR EXISTS (SELECT 1 FROM marketing.video_szenen WHERE auftrag = p_auftrag) THEN
         RETURN NULL; END IF;
