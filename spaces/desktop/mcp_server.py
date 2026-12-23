@@ -963,7 +963,31 @@ def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, A
     return None if unter["hwnd"] == hwnd else punkt_verdeckt_meldung(unter.get("programm"))
 
 
+# Das Gehirn wartet 60 s auf eine Antwort (CAPABILITY_HTTP_TIMEOUT_S). Dauert es hier laenger, gilt der Aufruf dort
+# als gescheitert: Am 23.12.2026 brauchte das Anlegen der Aufgabendatei bei ueberlasteter Platte fast drei Minuten.
+# Dann darf weder eine Aufgabe offen bleiben noch ein Klick nachkommen.
+ANTWORT_FRIST_S = 45
+START_ZU_SPAET = "Zu spät angelegt: Auf diesen Start wartet niemand mehr."
+_uhr = time.monotonic
+
+
+def _zu_spaet(eingang: float) -> bool:
+    return _uhr() - eingang > ANTWORT_FRIST_S
+
+
+def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    eingang = _uhr()
+    _nur(arguments, {"task", "beleg"})
+    arguments = _ohne_beleg("desktop_task_start", arguments)
+    aufgabe = aufgaben.beginnen(arguments.get("task"), trocken=not _ausfuehren_erlaubt(os.environ))
+    if _zu_spaet(eingang):
+        aufgaben.beenden(aufgabe["id"], zustand="abgebrochen", ergebnis=START_ZU_SPAET)
+        raise ToolError("start_zu_spaet: der Rechner war zu langsam; die Aufgabe ist geschlossen, getan wurde nichts")
+    return aufgabe
+
+
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    eingang = _uhr()
     # Zuerst der Beleg (nur mit Schalter): ohne ihn wird nichts geprueft, gebucht oder ausgefuehrt.
     arguments = _ohne_beleg("desktop_task_step", arguments)
     art, ins_buch, an_dienst, pfad = _schritt_auftrag(arguments)
@@ -1016,6 +1040,8 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     if art in OHNE_BLICK:
         aktiv = None
     try:
+        if art not in ("wait", "note") and _zu_spaet(eingang):
+            raise ToolError("schritt_zu_spaet: der Rechner war zu langsam; nichts ausgeführt")
         if art in APP_SCHRITTE:
             # Ein Schritt der laufenden Aufgabe (das Werkzeug desktop_app braeuchte eine eigene Aufgabe,
             # und es laeuft nur eine). Gestartet wird nur mit "oeffnen".
@@ -1090,10 +1116,7 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
         if name == "desktop_screenshot":
             return _screenshot(arguments)
         if name == "desktop_task_start":
-            _nur(arguments, {"task", "beleg"})
-            arguments = _ohne_beleg("desktop_task_start", arguments)
-            trocken = not _ausfuehren_erlaubt(os.environ)
-            return aufgaben.beginnen(arguments.get("task"), trocken=trocken)
+            return _task_start(arguments)
         if name == "desktop_task_step":
             return _task_step(arguments)
         if name == "desktop_task_finish":

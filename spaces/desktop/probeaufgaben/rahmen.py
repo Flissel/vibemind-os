@@ -62,6 +62,7 @@ OHNE_WERT = {
     "schon_eine_aufgabe": "eine andere Aufgabe lief",
     "beschaeftigt": "Gehirn beschäftigt",
     "start_fehler": "Start gescheitert",
+    "start_zu_spaet": "Start kam zu spät",
     "dienst_nicht_erreichbar": "Desktop-Dienst nicht erreichbar",
     "ausfuehrer_unbekannt": "Ausführer unbekannt",
     "zweiter_nicht_eingerichtet": "Ausführer nicht eingerichtet",

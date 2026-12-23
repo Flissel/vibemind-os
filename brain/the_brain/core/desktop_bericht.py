@@ -36,6 +36,8 @@ _GRUND = {
     "schon_eine_aufgabe": "Es lief schon eine andere Desktop-Aufgabe.",
     "beschaeftigt": "Das Gehirn war zu lange mit anderen Aufträgen beschäftigt.",
     "start_fehler": "Der Start der Aufgabe ist gescheitert.",
+    "start_zu_spaet": "Der Rechner hat auf den Start nicht rechtzeitig geantwortet; getan wurde nichts. "
+                      "Gib den Auftrag bitte noch einmal.",
     "ohne_abschluss": "Die Aufgabe endete ohne Abschluss; ob sie fertig wurde, ist nicht bekannt.",
     "dienst_nicht_erreichbar": "Der Desktop-Dienst läuft gerade nicht.",
     "abgelaufen": "Die Aufgabe wurde nicht rechtzeitig abgeschlossen.",
