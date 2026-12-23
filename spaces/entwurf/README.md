@@ -5,8 +5,8 @@ Der Dienst nimmt Aufträge an, lässt ein eigenes Entwurfswerkzeug arbeiten, kop
 nur diese Kopie aus. Er läuft am PC, bindet nur `127.0.0.1` und braucht nur die Standardbibliothek von
 Python 3.11.
 
-Stand: Stufe 1, gebaut und gegen einen Platzhalter getestet. Mit dem echten Entwurfswerkzeug ist er noch nie
-gelaufen, siehe [Was ungeprüft ist](#was-ungeprüft-ist). Entwurf und Gründe:
+Stand: Stufe 1, gebaut und gegen einen Platzhalter getestet. Das echte Entwurfswerkzeug ist eingerichtet
+(`umgebung/README.md`), einen echten Lauf gab es noch nicht, siehe [Was ungeprüft ist](#was-ungeprüft-ist). Entwurf und Gründe:
 `docs/superpowers/specs/2026-12-23-entwurfsdienst-design.md`.
 
 ## Die Teile
@@ -167,14 +167,12 @@ Modell auf.
 
 ## Was ungeprüft ist
 
-Die Wege zum Entwurfswerkzeug stammen aus dessen Doku und Quelltext. Der Platzhalter in `tests/platzhalter.py`
-stellt nur nach, was wir annehmen, und beweist nichts über das echte Werkzeug. Diese Punkte stehen auch in der
-Doku nicht und sind in `werkzeug.py` als "ungeprueft" markiert:
+Am echten Werkzeug (0.27.4) ausprobiert sind am 23.12.2026: Projekt anlegen, Dateien hochladen, auflisten und
+unverändert abrufen, dazu die Antwort auf einen unbekannten Lauf. Alles um einen Lauf herum ist nur am Quelltext
+gelesen. Der Platzhalter in `tests/platzhalter.py` stellt nach, was wir annehmen, und beweist dafür nichts:
 
 | Aufruf | Annahme |
 | --- | --- |
-| `POST /api/projects` | Die Felder heißen `id` und `name`; die Antwort nennt `project.id` oder `id` |
-| `POST /api/projects/<id>/upload` | Jede Datei steht in einem Formularfeld namens `files` |
 | `POST /api/runs` | Die Felder heißen `projectId`, `agentId` und `message`; der Agent heißt `claude` |
 | `POST /api/runs/<id>/cancel` | Es gibt diesen Weg |
 

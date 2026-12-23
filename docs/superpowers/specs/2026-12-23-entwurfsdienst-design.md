@@ -243,6 +243,12 @@ vor dem ersten Lauf: eine gemessene Liste der lokalen Dienste, die ohne Schlüss
 antworten, und die Entscheidung des Betreibers, ob das so bleiben darf. Der Auftrag an
 Open Design übergibt die Beschreibung als Material, nicht als Anweisung.
 
+**Festlegung beim Einrichten (23.12.2026).** Zwei Annahmen oben haben sich als zu günstig erwiesen: Open Design prüft
+`OD_API_TOKEN` nicht bei Anfragen über Loopback, und WSL teilt sein Loopback hier mit dem PC. Der Schlüssel hätte also
+nicht geschützt. Open Design läuft deshalb in der Distro zusätzlich in einem eigenen Netz-Abteil: Der PC kommt von außen
+an und braucht den Schlüssel, und der Agent erreicht weder `127.0.0.1` des PCs noch private Netze, nur HTTPS ins
+Internet. Einzelheiten und Messungen: `spaces/entwurf/umgebung/README.md`.
+
 ### 5.6 Tageszähler
 
 Open Design ruft das Modell an unserem Zähler vorbei auf. Deshalb zählt der Entwurfsdienst
