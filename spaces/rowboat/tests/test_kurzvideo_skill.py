@@ -658,7 +658,7 @@ def test_erklaer_reel_verbietet_keine_blenden():
 
 def test_schnelles_reel_nennt_die_bildfolge():
     bildfolge = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Bildfolge").split())
-    for teil in ("alle 2 bis 3 Sekunden ein Bildwechsel", "anderthalb bis zwei Bilder je Satz",
+    for teil in ("alle 2 bis 3 Sekunden ein Bildwechsel", "ein bis zwei Bilder je Satz",
                  "bekommt der Abschnitt ein `weitere` mit `bei`", "ein Bild je Wort", "`motiv`",
                  "ohne Text im Bild", "höchstens zwei Folien"):
         assert teil in bildfolge, teil

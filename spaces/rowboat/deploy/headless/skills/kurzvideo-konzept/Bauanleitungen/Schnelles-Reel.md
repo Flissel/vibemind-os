@@ -17,7 +17,7 @@ Eine Aussage in 20 bis 40 Sekunden, Hochformat, schnell geschnitten.
 
 - Einstieg immer als Figur.
 - Takt: alle 2 bis 3 Sekunden ein Bildwechsel.
-- Im Schnitt anderthalb bis zwei Bilder je Satz: Wo das Bild mitten im Satz wechseln soll, bekommt der Abschnitt
+- Im Schnitt ein bis zwei Bilder je Satz: Wo das Bild mitten im Satz wechseln soll, bekommt der Abschnitt
   ein `weitere` mit `bei`.
 - Eine Aufzählung bekommt ein Bild je Wort, höchstens 3 Bilder je Abschnitt.
 - Bilder als `motiv`, natürlich, ohne Text im Bild; höchstens zwei Folien.
