@@ -46,7 +46,7 @@ def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
     def wert(name: str, vorgabe: str = "") -> str:
         return (u.get(f"VIBEMIND_SPRACHE_{name}") or "").strip() or vorgabe
 
-    taste = wert("TASTE", "strg_rechts")
+    taste = wert("TASTE", "f9")
     if taste not in TASTEN:
         raise EinstellungsFehler(f"VIBEMIND_SPRACHE_TASTE: erlaubt sind {', '.join(TASTEN)}.")
     return Einstellungen(

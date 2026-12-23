@@ -437,3 +437,11 @@ Verhalten:
 - [ ] **Step 3: Umsetzen**
 - [ ] **Step 4: Grün sehen**, dazu ganz `spaces/desktop/tests`
 - [ ] **Step 5: Commit** `feat(desktop): Rahmen für Probeaufgaben mit drei Beispielen`
+
+## Nachträge aus der Schlussprüfung
+
+Drei Entscheidungen gelten anders als oben beschrieben:
+
+- **Sprechtaste:** Vorgabe ist `f9`, nicht mehr `strg_rechts` (weiter wählbar). Eine gehaltene Strg-Taste machte aus Klick und Enter der Automatisierung Strg+Klick und Strg+Enter.
+- **Andere Taste verwirft die Aufnahme:** nur noch bei `strg_rechts`. Bei den übrigen Tasten verwürfen sonst die Klicks der laufenden Aufgabe jede Aufnahme.
+- **Stopp in der Bedenkzeit:** Er verwirft den Satz und hält auch an, was schon läuft. Nur den Satz verwirft, wer die Sprechtaste antippt.

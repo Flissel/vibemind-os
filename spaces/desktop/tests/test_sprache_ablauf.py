@@ -9,14 +9,17 @@ import logging
 import threading
 import time
 import weakref
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from spaces.desktop.sprache import ablauf as modul
+from spaces.desktop.sprache import dienst
 from spaces.desktop.sprache.ablauf import Ablauf, befehl
-from spaces.desktop.sprache.anzeige import Meldung, fenstertext
+from spaces.desktop.sprache.anzeige import Meldung, StilleAnzeige, fenstertext
 from spaces.desktop.sprache.aufnahme import AufnahmeFehler
+from spaces.desktop.sprache.einstellungen import laden
 from spaces.desktop.sprache.erkenner import Erkannt, ErkennerFehler
 from spaces.desktop.sprache.uebergabe import LeitstelleSagtNein, LeitstelleWeg
 
@@ -29,6 +32,8 @@ SELBST = "Anhalten hat nicht geklappt. Bitte selbst eingreifen."
 VERGESSEN = "Das Gehirn kennt den Auftrag nicht mehr (neu gestartet?). Ich verfolge ihn nicht weiter."
 STUMM = "Das Gehirn antwortet nicht. Ob die Aufgabe noch läuft, weiß ich nicht."
 NICHT_NEU = "Der neue Satz wurde nicht gestartet, weil das Anhalten nicht bestätigt ist."
+ERSETZT = "Der vorige Satz wurde nicht gestartet."
+ANDERE_TASTE = "Aufnahme verworfen: Es kam eine andere Taste dazu."
 NICHT_ZU = "Das Mikrofon ließ sich nicht richtig schließen."
 
 
@@ -464,6 +469,35 @@ def test_abbruch_verwirft_die_aufnahme(b, grund, meldung):
     assert b.mikrofon.verlauf == ["beginnen", "verwerfen"] and b.erkenner.gerufen == 0
 
 
+def test_eine_andere_taste_nach_der_mindestdauer_sagt_es(b):
+    b.ablauf.druck()
+    b.jetzt += 0.4
+    b.ablauf.abbruch("kombination")
+    b.ruhig()
+    assert b.letzte == ("hinweis", ANDERE_TASTE) and b.mikrofon.verlauf == ["beginnen", "verwerfen"]
+
+
+def test_eine_kurze_kombination_bleibt_still_solange_nichts_offen_ist(b):
+    b.ablauf.druck()
+    b.jetzt += 0.2
+    b.ablauf.abbruch("kombination")
+    b.ruhig()
+    assert b.letzte == ("bereit", "")
+
+
+@pytest.mark.parametrize("ungewiss", [False, True])
+def test_ist_etwas_offen_sagt_es_auch_eine_kurze_kombination(b, ungewiss):
+    if ungewiss:
+        b.klient.auftrag_fehler = LeitstelleWeg("Zeit um")
+        b.sprich(SATZ)
+        b.satz_vorbei()
+    else:
+        b.gib_auftrag()
+    b.ablauf.druck()
+    b.ablauf.abbruch("kombination")
+    assert ANDERE_TASTE in b.texte("hinweis")
+
+
 def test_los_und_abbruch_ohne_aufnahme_tun_nichts(b):
     b.ablauf.los()
     b.ablauf.abbruch("zu_kurz")
@@ -518,7 +552,7 @@ def test_druck_in_der_bedenkzeit_ersetzt_den_vorigen_satz(buehne):
     b.ablauf.stopp()
     b.satz_vorbei()
     b.lesezeit_vorbei()
-    b.bis_zeigt("hinweis", "Der vorige Satz wurde nicht gestartet, weil in der Bedenkzeit ein neuer kam.")
+    b.bis_zeigt("hinweis", ERSETZT)
     assert b.klient.verlauf == []
 
 
@@ -655,14 +689,38 @@ def test_stopp_in_der_bedenkzeit_sendet_nichts(buehne):
     assert b.klient.auftraege == [] and b.klient.verlauf == []
 
 
-def test_stopp_in_der_bedenkzeit_laesst_den_laufenden_auftrag_in_ruhe(buehne):
-    b = buehne(bedenkzeit_s=30, warten=lambda e, s: e.wait(s if s < 1 or b.klient.auftraege else 0))
-    b.gib_auftrag()
-    b.sprich(ZWEITER)
-    b.bis_zeigt("verstanden", ZWEITER)
-    b.ablauf.stopp()
+@pytest.mark.parametrize("wie", ["taste", "zuruf", "http"])
+def test_stopp_in_der_bedenkzeit_haelt_auch_den_laufenden_auftrag_an(b_zweiter, wie):
+    b = b_zweiter
+    neuer_satz(b, "bedenkzeit")
+    if wie == "http":
+        with dienst.server_bauen(replace(laden({}), port=0), b.ablauf, StilleAnzeige(), b.erkenner) as server:
+            assert server.wege["/stopp"][1]() == {"ok": True}
+    else:
+        b.ablauf.stopp(zuruf=wie == "zuruf")
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
     b.satz_vorbei()
-    b.runden()
+    assert b.klient.verlauf.count("stopp") == 1 and b.klient.auftraege == [SATZ]
+
+
+def test_ein_zuruf_in_der_bedenkzeit_haelt_an_auch_wenn_hier_nichts_offen_ist(buehne):
+    """Im Gehirn kann eine getippte Aufgabe laufen."""
+    b = buehne(bedenkzeit_s=30)
+    neuer_satz(b, "bedenkzeit")
+    b.ablauf.stopp(zuruf=True)
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf == ["stopp"]
+
+
+def test_antippen_in_der_bedenkzeit_verwirft_nur_den_neuen_satz(b_zweiter):
+    b = b_zweiter
+    neuer_satz(b, "bedenkzeit")
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.bis_zeigt("hinweis", ERSETZT)
+    b.satz_vorbei()
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", SATZ)
     assert "stopp" not in b.klient.verlauf and b.klient.auftraege == [SATZ]
 
 

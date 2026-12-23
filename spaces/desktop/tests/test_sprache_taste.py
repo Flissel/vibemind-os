@@ -220,6 +220,14 @@ def test_welche_taste_als_andere_zaehlt(zustand, code, zaehlt):
     assert taste.windows_tasten(EIGENE)[1]() is zaehlt
 
 
+@pytest.mark.parametrize("code", [0x13, 0x77, 0x78], ids=["pause", "f8", "f9"])
+def test_nur_bei_der_strg_taste_gibt_es_kombinationen(zustand, code):
+    """Sonst verwürfe jeder Klick und jede Taste der laufenden Automatisierung die Aufnahme."""
+    zustand[BUCHSTABE] = zustand[0x01] = zustand[code] = -32768
+    gedrueckt, andere = taste.windows_tasten(code)
+    assert andere() is False and gedrueckt(code) is True
+
+
 def test_welche_taste_unten_ist_steht_nirgends(zustand, caplog):
     zustand[BUCHSTABE] = -32768
     with caplog.at_level(logging.DEBUG):

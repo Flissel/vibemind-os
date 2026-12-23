@@ -5,6 +5,10 @@ sich nur. Das Fenster nimmt nie den Fokus und lässt jeden Klick durch. Als Werk
 Desktop-Space beim Auflisten (``blick.py``), und unter einem Punkt findet Windows das Fenster dahinter. Halten
 diese Eigenschaften nicht, bleibt es unsichtbar: Lieber keine Anzeige als ein Klick des Ausführers daneben.
 
+Der Desktop-Agent liest den ganzen Bildschirm. Darum nimmt Windows das Fenster aus Bildschirmaufnahmen heraus. Lehnt es
+das ab, steht dort nur ``neutraler_text``, ohne Satz und ohne Bericht, und der volle Text auf der Konsole des Dienstes.
+Nie in einer Datei: Ist stderr umgeleitet, gilt die Anzeige als ausgefallen.
+
 Lässt sich ein Text auch beim zweiten Versuch nicht zeigen, endet ``laufen`` mit einem Fehler. Still weitermachen darf
 die Anzeige nicht: Der Dienst nähme auf, und niemand sähe, was er verstanden hat.
 
@@ -16,6 +20,7 @@ from __future__ import annotations
 import logging
 import math
 import queue
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -27,22 +32,39 @@ HOECHSTENS_ZEILEN = 20
 VERSCHWINDET_S = 20.0
 _TAKT_MS = 100
 
+_WEGE = "Verwerfen: Sprechtaste antippen. Alles anhalten: zweimal Esc"
 _VORLAGEN = {
     "bereit": "",
     "hoert": "Ich höre zu …",
     "erkennt": "Ich erkenne …",
-    "verstanden": "Verstanden: „{}“\nAbbrechen: zweimal Esc",
+    "verstanden": f"Verstanden: „{{}}“\n{_WEGE}",
     "wartet": "{}",
     "laeuft": "Läuft: {}",
     "bericht": "{}",
     "hinweis": "{}",
     "fehler": "{}",
 }
+# Ohne Satz und Bericht. Auch in Hinweis und Fehler kann ein Bericht stecken, wenn mehrere Meldungen zusammenstehen.
+_NEUTRAL = {
+    "bereit": "",
+    "hoert": "Ich höre zu …",
+    "erkennt": "Ich erkenne …",
+    "verstanden": f"Verstanden, starte gleich\n{_WEGE}",
+    "wartet": "Ein Auftrag wartet",
+    "laeuft": "Läuft",
+    "bericht": "Bericht liegt vor: im PowerShell-Fenster",
+    "hinweis": "Hinweis: im PowerShell-Fenster",
+    "fehler": "Fehler: im PowerShell-Fenster",
+}
 _VERSCHWINDEN = ("bericht", "hinweis", "fehler")
 
 _GWL_EXSTYLE = -20
 _GA_ROOT = 2
+_AUS_AUFNAHMEN = 0x11        # WDA_EXCLUDEFROMCAPTURE
 _NICHT_DURCHLAESSIG = "Das Fenster ließe sich nicht durchklicken"
+_MITLESBAR = "Das Fenster wäre in Bildschirmaufnahmen zu lesen"
+_WARUM_NEUTRAL = ("Windows nimmt das Fenster des Sprachdienstes nicht aus Bildschirmaufnahmen heraus. Darum steht dort "
+                  "nur, was gerade geschieht. Sätze und Berichte kommen hierher.")
 _STILE = 0x08000000 | 0x00000020 | 0x00000080 | 0x00080000     # NOACTIVATE, TRANSPARENT, TOOLWINDOW, LAYERED
 
 
@@ -58,7 +80,7 @@ class Meldung:
 
 def fenstertext(m: Meldung) -> str:
     """Höchstens ``HOECHSTENS_ZEICHEN`` und ``HOECHSTENS_ZEILEN``. Gekürzt wird der Text darin, nie die Zeile
-    zum Abbrechen."""
+    zum Verwerfen und Anhalten."""
     vorlage, text = _VORLAGEN[m.art], m.text
     zeilen = text.split("\n")
     platz = HOECHSTENS_ZEILEN - vorlage.count("\n")
@@ -68,6 +90,11 @@ def fenstertext(m: Meldung) -> str:
     if len(text) > platz:
         text = text[:platz - 1] + "…"
     return vorlage.format(text)
+
+
+def neutraler_text(m: Meldung) -> str:
+    """Was in einer Bildschirmaufnahme stehen darf."""
+    return _NEUTRAL[m.art]
 
 
 class AnzeigeFehler(RuntimeError):
@@ -88,7 +115,7 @@ class FensterAnzeige:
     def __init__(self) -> None:
         self._neu: queue.Queue[Meldung] = queue.Queue()
         self._zu = False
-        self._text = ""
+        self._text = self._neutral = ""
         self._bis = math.inf
 
     def zeige(self, m: Meldung) -> None:
@@ -107,7 +134,7 @@ class FensterAnzeige:
                 m = self._neu.get_nowait()
             except queue.Empty:
                 break
-            self._text = fenstertext(m)
+            self._text, self._neutral = fenstertext(m), neutraler_text(m)
             self._bis = jetzt + VERSCHWINDET_S if m.art in _VERSCHWINDEN else math.inf
         return self._text if jetzt < self._bis else ""
 
@@ -126,8 +153,10 @@ class FensterAnzeige:
             feld = tkinter.Label(wurzel, font=("Segoe UI", 11), fg="white", bg="#202020", padx=14, pady=10,
                                  justify="left", wraplength=440)
             feld.pack()
+            fenster = _Fenster(wurzel, feld, user32)
+            fenster.verborgen()     # sagt schon beim Start, wenn hier nur Neutrales stehen wird
             bereit()
-            self._schleife(wurzel, _Fenster(wurzel, feld, user32))
+            self._schleife(wurzel, fenster)
         finally:
             wurzel.destroy()
 
@@ -138,7 +167,7 @@ class FensterAnzeige:
         def zeige(text: str) -> None:
             nonlocal gescheitert
             try:
-                fenster.zeige(text)
+                fenster.zeige(text, self._neutral)
                 gescheitert = False
             except Exception as fehler:
                 if gescheitert:         # der nächste Takt versucht denselben Text noch einmal, aber nur einmal
@@ -196,18 +225,35 @@ class _Fenster:
         self._feld = feld
         self._user32 = user32
         self._gezeigt: str | None = ""      # None: Der letzte Versuch scheiterte
+        self._warum_gesagt = False
 
-    def zeige(self, text: str) -> None:
+    def verborgen(self) -> bool:
+        """Fehlt das Fenster in Bildschirmaufnahmen? Wenn nicht, sagt die Konsole einmal, was das heißt."""
+        if _aus_aufnahmen(self._user32, self._wurzel.winfo_id()):
+            return True
+        if not self._warum_gesagt:
+            _auf_die_konsole(_WARUM_NEUTRAL)
+            self._warum_gesagt = True
+        return False
+
+    def zeige(self, text: str, neutral: str) -> None:
+        """``neutral`` steht statt ``text`` da, wenn Bildschirmaufnahmen das Fenster enthielten."""
         if text == self._gezeigt:
             return
         self._gezeigt = None
         if text:
             self._pruefe_stile()
-            self._feld.configure(text=text)
+            verborgen = self.verborgen()        # bei jedem Zeigen neu: tkinter kann das Fenster neu gebaut haben
+            self._feld.configure(text=text if verborgen else neutral)
             self._wurzel.update_idletasks()     # neue Größe, bevor es zu sehen ist
             self._wurzel.deiconify()
             self._wurzel.attributes("-alpha", 0.94)
             self._pruefe_stile()                # falls tkinter beim Zeigen die Stile neu geschrieben hat
+            if verborgen and not _aus_aufnahmen(self._user32, self._wurzel.winfo_id()):
+                self._wurzel.withdraw()
+                raise AnzeigeFehler(_MITLESBAR)     # der nächste Versuch zeigt nur noch Neutrales
+            if not verborgen and text != neutral:
+                _auf_die_konsole(text)
         else:
             self._wurzel.withdraw()
         self._gezeigt = text
@@ -216,6 +262,12 @@ class _Fenster:
         if not _unberuehrbar(self._user32, self._wurzel.winfo_id()):
             self._wurzel.withdraw()
             raise AnzeigeFehler(_NICHT_DURCHLAESSIG)
+
+
+def _auf_die_konsole(text: str) -> None:
+    if sys.stderr is None or not sys.stderr.isatty():       # umgeleitet läge der Satz in einer Datei
+        raise AnzeigeFehler(f"{_MITLESBAR}, und es gibt keine Konsole für den Text")
+    print("".join(z if z.isprintable() or z == "\n" else " " for z in text), file=sys.stderr, flush=True)
 
 
 def _user32() -> Any:
@@ -230,6 +282,8 @@ def _user32() -> Any:
     user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
     user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
     user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
     user32.GetForegroundWindow.argtypes = []
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
@@ -237,10 +291,22 @@ def _user32() -> Any:
     return user32
 
 
+def _aeusseres(user32: Any, kennung: int) -> Any:
+    """``winfo_id`` ist nur das Innere. ``None``, solange es das Äußere noch nicht gibt; das Innere bleibt unberührt."""
+    haupt = user32.GetAncestor(kennung, _GA_ROOT)
+    return None if haupt == kennung else haupt
+
+
+def _aus_aufnahmen(user32: Any, kennung: int) -> bool:
+    """Nimmt das Fenster aus Bildschirmaufnahmen heraus. ``False``, wenn Windows es ablehnt."""
+    haupt = _aeusseres(user32, kennung)
+    return haupt is not None and bool(user32.SetWindowDisplayAffinity(haupt, _AUS_AUFNAHMEN))
+
+
 def _unberuehrbar(user32: Any, kennung: int) -> bool:
     """Kein Fokus, Klicks gehen durch, kein eigenes Fenster in Listen. ``False``, wenn Windows es nicht annimmt."""
-    haupt = user32.GetAncestor(kennung, _GA_ROOT)       # winfo_id ist nur das Innere, die Stile gehören nach außen
-    if haupt in (None, kennung):                        # das Äußere gibt es noch nicht; das Innere nicht anfassen
+    haupt = _aeusseres(user32, kennung)
+    if haupt is None:
         return False
     user32.SetWindowLongPtrW(haupt, _GWL_EXSTYLE, user32.GetWindowLongPtrW(haupt, _GWL_EXSTYLE) | _STILE)
     return user32.GetWindowLongPtrW(haupt, _GWL_EXSTYLE) & _STILE == _STILE

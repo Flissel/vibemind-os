@@ -2,8 +2,12 @@
 
 ``TastenWaechter`` ist der Zustandsautomat: Er fragt je Takt, ob eine Taste unten ist, und ruft dann die
 übergebenen Funktionen auf, im Faden von ``takt``. ``windows_tasten`` liefert ihm das echte Lesen, nur mit
-``GetAsyncKeyState``: kein Hook, nichts wird gesendet. Welche andere Taste unten ist, wird weder gemerkt noch
-geschrieben, und gefragt wird danach nur, solange die eigene Taste gehalten wird.
+``GetAsyncKeyState``: kein Hook, nichts wird gesendet.
+
+Eine andere Taste verwirft die Aufnahme nur, wenn die eigene die rechte Strg ist: Nur dort war dann eine
+Tastenkombination gemeint. Bei den anderen verwürfen sonst Klicks und Tasten der laufenden Automatisierung jede
+Aufnahme. Welche andere Taste unten ist, wird weder gemerkt noch geschrieben, und gefragt wird danach nur, solange
+die eigene gehalten wird.
 
 Ungetestet: das echte ``GetAsyncKeyState``. Die Tests setzen eine Attrappe ein und lesen keine Taste.
 """
@@ -22,6 +26,7 @@ ESC_FENSTER_S = 0.6
 TAKT_S = 0.02
 
 _ESC = 0x1B
+_STRG_RECHTS = 0xA3
 _STRG = 0x11        # Sammelcode: ist auch bei der rechten Strg-Taste gesetzt
 _UNTEN = 0x8000
 
@@ -93,7 +98,8 @@ class TastenWaechter:
 
 
 def windows_tasten(taste_code: int) -> tuple[Callable[[int], bool], Callable[[], bool]]:
-    """``gedrueckt`` und ``andere`` für den ``TastenWaechter``. Auch Maustasten zählen als andere Taste."""
+    """``gedrueckt`` und ``andere`` für den ``TastenWaechter``. Auch Maustasten zählen als andere
+    Taste, aber nur neben der rechten Strg."""
     lesen = ctypes.WinDLL("user32").GetAsyncKeyState
     lesen.argtypes = [ctypes.c_int]
     lesen.restype = ctypes.c_short
@@ -103,6 +109,6 @@ def windows_tasten(taste_code: int) -> tuple[Callable[[int], bool], Callable[[],
         return bool(lesen(code) & _UNTEN)
 
     def andere() -> bool:
-        return any(gedrueckt(code) for code in codes)
+        return taste_code == _STRG_RECHTS and any(gedrueckt(code) for code in codes)
 
     return gedrueckt, andere

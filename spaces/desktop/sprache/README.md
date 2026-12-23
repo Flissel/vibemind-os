@@ -9,8 +9,9 @@ unter [Ungetestet](#ungetestet).
 
 | Bedienung | Wirkung |
 |---|---|
-| Rechte Strg halten, sprechen, loslassen | Auftrag, höchstens 60 Sekunden Ton und 500 Zeichen Text |
-| Zweimal Esc innerhalb von 0,6 Sekunden | anhalten, solange dieser Dienst etwas Offenes hat |
+| F9 halten, sprechen, loslassen | Auftrag, höchstens 60 Sekunden Ton und 500 Zeichen Text |
+| F9 kurz antippen, solange „Verstanden“ dasteht | nur diesen Satz verwerfen; was schon läuft, läuft weiter |
+| Zweimal Esc innerhalb von 0,6 Sekunden | den Satz verwerfen und alles anhalten, was dieser Dienst offen hat |
 | „Stopp“ sprechen | anhalten, was gerade läuft, auch eine getippte Aufgabe |
 | „Bericht“ oder „Was ist fertig?“ sprechen | Übersicht über alle Aufträge |
 
@@ -65,11 +66,21 @@ Alle kommen aus der Umgebung. Ein falscher Wert beendet den Start mit einem Satz
 | `VIBEMIND_SPRACHE_BRAIN_URL` | `http://127.0.0.1:5000` | nur `http` zu `127.0.0.1`, `localhost` oder `[::1]`, ohne Pfad und ohne Schrägstrich am Ende |
 | `VIBEMIND_SPRACHE_MODELL` | `small` | `tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo` oder ein vorhandener Ordner |
 | `VIBEMIND_SPRACHE_MIKROFON` | aus | nur `1` schaltet ein |
-| `VIBEMIND_SPRACHE_TASTE` | `strg_rechts` | `strg_rechts`, `pause`, `f8`, `f9` |
+| `VIBEMIND_SPRACHE_TASTE` | `f9` | `f9`, `f8`, `pause`, `strg_rechts` ([welche passt](#welche-sprechtaste)) |
 | `VIBEMIND_SPRACHE_BEDENKZEIT` | `1.5` | 0 bis 10 Sekunden, mit Punkt |
 | `VIBEMIND_SPRACHE_SCHLUESSEL` oder `VIBEMIND_SPRACHE_SCHLUESSEL_FILE` | leer | mindestens 32 Zeichen |
 
 Dazu `HF_HOME` für das Modell und `VIBEMIND_DESKTOP_AUFGABEN_DIR` für den Aufgaben-Ordner.
+
+### Welche Sprechtaste
+
+- **`f9` (Vorgabe) und `f8`:** Das Programm im Vordergrund bekommt die Taste auch. Löst sie dort etwas aus, das stört, eine
+  andere wählen.
+- **`pause`:** Manche Tastaturen melden bei dieser Taste kein Halten. Dann endet jede Aufnahme sofort.
+- **`strg_rechts`:** **Vorsicht, solange eine Aufgabe läuft.** Klickt oder tippt der Ausführer, während die Taste gehalten
+  wird, macht Windows aus seinem Klick Strg+Klick und aus seinem Enter Strg+Enter. Nur bei dieser Taste verwirft jede andere
+  Taste oder Maustaste die Aufnahme, damit Tastenkombinationen weiter gehen, also auch ein Klick des Ausführers. Die Anzeige
+  sagt es dann.
 
 ## Ausprobieren
 
@@ -162,7 +173,7 @@ $env:VIBEMIND_SPRACHE_MIKROFON = "1"
 & $python -m spaces.desktop.sprache
 ```
 
-Rechte Strg halten, „Öffne den Editor“ sagen, loslassen. Der erste Satz dauert länger, weil das Modell lädt. Danach
+F9 halten, „Öffne den Editor“ sagen, loslassen. Der erste Satz dauert länger, weil das Modell lädt. Danach
 die Liste unter [Von Hand prüfen](#von-hand-prüfen) durchgehen.
 
 Fällt das kleine Fenster aus, sagt der Dienst es im PowerShell-Fenster. Ab dann nimmt er nichts mehr auf, und ein Satz, der
@@ -176,9 +187,10 @@ Umgebung des Werkzeug-Dienstes. Ab dann bedient jeder angenommene Auftrag Maus u
 
 ## Anhalten
 
-- **Zweimal Esc** ist der sicherste Weg: Er braucht keine Erkennung. In der Bedenkzeit startet der Satz gar nicht erst.
-  Er wirkt nur, solange dieser Dienst etwas Offenes hat; sonst bleibt Esc ohne Folgen.
+- **Zweimal Esc** ist der sicherste Weg: Er braucht keine Erkennung. Ein Satz in der Bedenkzeit startet nicht mehr, und
+  was dieser Dienst schon übergeben hat, hält an. Hat er nichts offen, bleibt Esc ohne Folgen.
 - **„Stopp“ sprechen** hält alles an, was die Leitstelle kennt. Dafür muss das Wort aber erst erkannt werden.
+- **Nur den neuen Satz verwerfen:** In der Bedenkzeit die Sprechtaste kurz antippen. Was schon läuft, läuft weiter.
 - **Von außen**, wirkt wie der Zuruf. `ok` heißt nur, dass der Dienst den Stopp angenommen hat:
 
 ```powershell
@@ -250,8 +262,7 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 - **„Untertitel der Folie …“ am Satzanfang** hält der Filter für Hintergrundgeräusch, weil Erkenner bei Stille solche Zeilen
   erfinden. Anders sagen, etwa „Ändere auf der Folie den Untertitel“.
 - **Ein neuer Satz in der Bedenkzeit ersetzt den vorigen.** Die Anzeige sagt das.
-- **Kommt eine andere Taste oder Maustaste dazu,** solange die Sprechtaste unten ist, wird die Aufnahme verworfen.
-  Tastenkombinationen mit der rechten Strg gehen also weiter.
+- **Andere Tasten und Klicks stören die Aufnahme nicht,** außer bei `strg_rechts` ([warum](#welche-sprechtaste)).
 
 ## Was wo bleibt
 
@@ -259,8 +270,14 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
   der Dienst endet.
 - **Auf der Platte:** Der Sprachdienst schreibt keinen Ton, keinen Satz und keinen Schlüssel, auch nicht ins Log. Dort stehen
   nur Fehlerarten. Seine einzige Datei ist `STOP` beim Not-Aus.
-- **Auf dem Bildschirm:** Verstandener Satz, laufende Aufträge und Berichte stehen im Fenster. Wer den Bildschirm sieht oder
-  geteilt bekommt, liest sie mit. Die letzte Meldung gibt `/stand` jedem Programm auf diesem Rechner, aber keiner Webseite.
+- **Auf dem Bildschirm:** Verstandener Satz, laufende Aufträge und Berichte stehen im Fenster. Wer vor dem Bildschirm sitzt,
+  liest sie mit. In Bildschirmaufnahmen fehlt das Fenster, denn der Desktop-Agent liest den ganzen Bildschirm. Darum ist
+  es auch bei geteiltem Bildschirm und in Aufzeichnungen unsichtbar.
+- **Auf der Konsole, nur wenn Windows das ablehnt:** Der Dienst sagt es einmal. Ab dann steht im Fenster nur, was gerade
+  geschieht, und Sätze und Berichte stehen im PowerShell-Fenster des Dienstes. Das ist in Aufnahmen zu lesen, auch für den
+  Desktop-Agenten; also verdecken oder auf einen anderen Bildschirm legen, der nicht aufgenommen wird. Die Ausgabe nicht in
+  eine Datei umleiten: Dann gibt es keinen Ort für die Texte, und die Anzeige gilt als ausgefallen.
+- **Über HTTP:** Die letzte Meldung gibt `/stand` jedem Programm auf diesem Rechner, aber keiner Webseite.
 - **Im Gehirn:** Ab der Übergabe wird der Satz behandelt wie ein getippter. Er steht im Plan-Verlauf und im Aufgabenbuch
   und geht an den Desktop-Agenten, dessen Sprachmodell nicht auf diesem Rechner läuft. Die Aufnahme geht nie dorthin.
 - **Im Zugriffsprotokoll des Gehirns** steht die volle Kennung jedes Auftrags. Wer sie kennt und das Gehirn erreicht, kann
@@ -277,18 +294,23 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 
 2. **Fenster bei der ersten Meldung:** In den Editor klicken, einen Satz sprechen, dann weitertippen, während das Fenster
    erscheint. Der Editor muss vorn bleiben. Ein Klick auf die Stelle des Fensters muss das Programm darunter treffen.
-3. **Mikrofon während der Aufnahme abziehen.** Es muss eine verständliche Meldung kommen. Danach: Mikrofon anstecken, einen
+3. **Bildschirmaufnahme:** Während das Fenster etwas zeigt, den ganzen Bildschirm aufnehmen (Druck-Taste oder
+   Win+Umschalt+S). Das Fenster darf in der Aufnahme nicht zu sehen sein.
+4. **Sprechtaste:** Während ein Auftrag läuft und klickt, mit F9 einen zweiten Satz sprechen. Die Aufnahme muss halten, und im
+   vorderen Programm darf F9 nichts Störendes auslösen. In der Bedenkzeit antippen: Nur dieser Satz ist weg. Noch einmal
+   sprechen und in der Bedenkzeit zweimal Esc: Auch der laufende Auftrag hält an.
+5. **Mikrofon während der Aufnahme abziehen.** Es muss eine verständliche Meldung kommen. Danach: Mikrofon anstecken, einen
    Auftrag starten, und zweimal Esc muss weiter anhalten.
-4. **Letztes Wort:** Mehrere Sätze sprechen und sofort loslassen. Ist das letzte Wort jedes Mal vollständig?
-5. **Lücken:** Unter Last sprechen, etwa während ein großes Programm startet. Kommt oft „Die Aufnahme hat Lücken“, meldet das
+6. **Letztes Wort:** Mehrere Sätze sprechen und sofort loslassen. Ist das letzte Wort jedes Mal vollständig?
+7. **Lücken:** Unter Last sprechen, etwa während ein großes Programm startet. Kommt oft „Die Aufnahme hat Lücken“, meldet das
    Gerät zu viele Überläufe.
-6. **Versionen** mit denen unter [Voraussetzungen](#voraussetzungen) vergleichen:
+8. **Versionen** mit denen unter [Voraussetzungen](#voraussetzungen) vergleichen:
 
    ```powershell
    & $python -c "from importlib.metadata import version; print({n: version(n) for n in ('sounddevice', 'faster-whisper', 'numpy')})"
    ```
 
-7. **Not-Aus:** Im Trockenlauf `STOP` setzen, einen Auftrag geben. Er muss abgelehnt werden. Dann lösen.
+9. **Not-Aus:** Im Trockenlauf `STOP` setzen, einen Auftrag geben. Er muss abgelehnt werden. Dann lösen.
 
 ## Ungetestet
 
@@ -297,7 +319,7 @@ am echten Rechner gelaufen sind:
 
 - das echte Mikrofon: Öffnen, Abziehen, Überläufe, letzter Tonblock
 - die echte Taste, zweimal Esc und das Zusammenspiel mit anderen Programmen, die dieselbe Taste nutzen
-- das echte Fenster: Fokus, Durchklicken, mehrere Bildschirme, Skalierung
+- das echte Fenster: Fokus, Durchklicken, ob es in Bildschirmaufnahmen wirklich fehlt, mehrere Bildschirme, Skalierung
 - der Dienst mit eingeschaltetem Mikrofon als Ganzes, auch Strg+C dabei
 - das echte Modell: Güte und Dauer der Erkennung
 - die Übergabe an ein laufendes Gehirn, vor allem an eines im Container

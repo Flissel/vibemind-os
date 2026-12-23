@@ -14,7 +14,7 @@ SCHLUESSEL = "k" * 31 + "Z"          # 32 Zeichen, gerade lang genug
 def test_vorgaben_ohne_jede_angabe():
     assert laden({}) == Einstellungen(
         port=8180, brain_url="http://127.0.0.1:5000", modell="small", mikrofon=False,
-        taste="strg_rechts", taste_code=0xA3, bedenkzeit_s=1.5, schluessel="")
+        taste="f9", taste_code=0x78, bedenkzeit_s=1.5, schluessel="")
 
 
 def test_ohne_umgebung_gilt_die_des_prozesses(monkeypatch):

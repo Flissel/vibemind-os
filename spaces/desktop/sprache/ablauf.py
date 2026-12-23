@@ -15,9 +15,12 @@ Ein neuer Druck, solange der vorige Satz noch unterwegs ist:
 - Beim Erkennen und Übergeben wird er abgelehnt, mit Hinweis. Der Arbeiter ist belegt und könnte die neue Aufnahme
   nicht rechtzeitig beenden; sie liefe nach dem Loslassen weiter.
 - In der Bedenkzeit ersetzt er den vorigen Satz. Wer dann spricht, verbessert sich oder ruft „Stopp“: Der alte Satz
-  darf nicht losgehen, während er redet. Dass er nicht gestartet ist, sagt die Anzeige danach.
+  darf nicht losgehen, während er redet. Dass er nicht gestartet ist, sagt die Anzeige danach. Die Sprechtaste nur
+  anzutippen verwirft also diesen einen Satz; was schon läuft, läuft weiter.
 
-Anhalten geht vor: Ein erkannter Zuruf „Stopp“ gilt auch undeutlich, wiederholt und nach Esc. Ist ungewiss, ob ein
+Anhalten geht vor: Ein Stopp verwirft den Satz, der gerade unterwegs ist, und hält in jeder Phase auch an, was schon
+läuft. Per Taste geht er nur hinaus, wenn hier etwas offen oder ungewiss ist, als Zuruf und über HTTP immer. Ein
+erkannter Zuruf „Stopp“ gilt auch undeutlich, wiederholt und nach Esc. Ist ungewiss, ob ein
 Auftrag läuft, wirkt Esc weiter, bis ein Stopp etwas angehalten oder verworfen hat oder der Not-Aus gesetzt ist.
 
 Fällt die Anzeige aus (``anzeige_ausgefallen``), startet nichts Gesprochenes mehr: Niemand sähe, was verstanden wurde.
@@ -48,6 +51,7 @@ from .anzeige import HOECHSTENS_ZEILEN as ANZEIGE_ZEILEN
 from .anzeige import Meldung
 from .aufnahme import AufnahmeFehler, Mikrofon
 from .erkenner import Erkannt, Erkenner, ErkennerFehler, unsinn
+from .taste import MINDESTDAUER_S
 from .uebergabe import Klient, LeitstelleSagtNein, LeitstelleWeg
 
 if TYPE_CHECKING:
@@ -68,7 +72,8 @@ _BERICHT = ("was ist fertig", "was ist erledigt", "bericht", "what is done", "st
 
 _ABGEBROCHEN = "Abgebrochen, nichts gestartet."
 _BESETZT = "Der vorige Satz ist noch in Arbeit. Bitte gleich noch einmal sprechen."
-_ERSETZT = "Der vorige Satz wurde nicht gestartet, weil in der Bedenkzeit ein neuer kam."
+_ERSETZT = "Der vorige Satz wurde nicht gestartet."
+_ANDERE_TASTE = "Aufnahme verworfen: Es kam eine andere Taste dazu."
 _AUFNAHME_ZU_LANG = "Die Aufnahme war zu lang: höchstens 60 Sekunden. Nichts gestartet."
 _SATZ_ZU_LANG = f"Der Satz ist zu lang: höchstens {HOECHSTENS_ZEICHEN} Zeichen. Nichts gestartet."
 _WEG = "Das Gehirn ist nicht erreichbar."
@@ -126,6 +131,7 @@ class _Satz:
         self.phase = phase
         self.abbruch = threading.Event()    # nur unter der Sperre setzen
         self.vorbei = threading.Event()
+        self.aufnahme_seit = 0.0
 
 
 @dataclass(frozen=True)
@@ -210,7 +216,7 @@ class Ablauf:
                 if satz.abbruch.is_set():           # Stopp, während das Mikrofon noch öffnete
                     self._verwirf(satz)
                 else:
-                    satz.phase = _NIMMT_AUF
+                    satz.phase, satz.aufnahme_seit = _NIMMT_AUF, self._uhr()
                     self._melde(Meldung("hoert", ""))
                 return
         self._fuehre(satz, self._mikrofon.beenden)  # geschlossen: Der Arbeiter ist schon weg
@@ -230,21 +236,27 @@ class Ablauf:
             if satz is None or satz.phase != _NIMMT_AUF:
                 return
             self._verwirf(satz)
-            # Nach Antippen oder Strg+C hat niemand gesprochen; da stört ein Hinweis nur.
-            self._melde(Meldung("hinweis", _AUFNAHME_ZU_LANG) if grund == "zu_lang" else Meldung("bereit", ""))
+            if grund == "zu_lang":
+                self._melde(Meldung("hinweis", _AUFNAHME_ZU_LANG))
+            elif grund == "kombination" and (self._etwas_offen()
+                                             or self._uhr() - satz.aufnahme_seit >= MINDESTDAUER_S):
+                self._melde(Meldung("hinweis", _ANDERE_TASTE))      # da kann schon jemand gesprochen haben
+            else:       # nach Antippen oder Strg+C hat niemand gesprochen; da stört ein Hinweis nur
+                self._melde(Meldung("bereit", ""))
 
     def stopp(self, *, zuruf: bool = False) -> None:
-        """Kehrt sofort zurück. Per Taste nur wirksam, wenn etwas offen ist; mit ``zuruf`` immer."""
+        """Kehrt sofort zurück. Verwirft den Satz und hält an: per Taste nur, was offen ist, mit ``zuruf`` immer."""
         with self._sperre:
             if self._zu:
                 return
-            satz = self._satz
-            phase = satz.phase if satz is not None else None
-            if self._brich_ab() and phase == _BEDENKZEIT:
-                return
-            uebergabe = satz if phase == _UEBERGABE else None
-            if zuruf or uebergabe is not None or self._offen or self._ungewiss is not None:
+            uebergabe = self._satz if self._satz is not None and self._satz.phase == _UEBERGABE else None
+            self._brich_ab()
+            if zuruf or uebergabe is not None or self._etwas_offen():
                 self._halte_an(uebergabe)
+
+    def _etwas_offen(self) -> bool:
+        """Nur unter der Sperre. Läuft oder wartet etwas Übergebenes, oder könnte es das?"""
+        return bool(self._offen) or self._ungewiss is not None
 
     def anzeige_ausgefallen(self) -> None:
         """Ab jetzt startet nichts Gesprochenes mehr. Was schon übergeben ist, bleibt unberührt."""
@@ -252,16 +264,15 @@ class Ablauf:
             self.blind = True
             self._brich_ab()
 
-    def _brich_ab(self) -> bool:
-        """Nur unter der Sperre. Bricht den Satz ab, falls er noch nicht übergeben wird; ``True``, wenn es einen gab."""
+    def _brich_ab(self) -> None:
+        """Nur unter der Sperre. Bricht den Satz ab, falls er noch nicht übergeben wird."""
         satz = self._satz
         if satz is None or satz.phase not in (_OEFFNET, _NIMMT_AUF, _ERKENNT, _BEDENKZEIT):
-            return False
+            return
         satz.abbruch.set()
         if satz.phase == _NIMMT_AUF:
             self._verwirf(satz)
         self._melde(Meldung("hinweis", _ABGEBROCHEN))
-        return True
 
     # --- Auskunft und Ende -----------------------------------------------------------------
 

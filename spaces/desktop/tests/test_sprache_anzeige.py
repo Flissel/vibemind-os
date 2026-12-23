@@ -9,9 +9,12 @@ from types import SimpleNamespace
 import pytest
 
 from spaces.desktop.sprache import anzeige
-from spaces.desktop.sprache.anzeige import AnzeigeFehler, FensterAnzeige, Meldung, StilleAnzeige, fenstertext
+from spaces.desktop.sprache.anzeige import (
+    AnzeigeFehler, FensterAnzeige, Meldung, StilleAnzeige, fenstertext, neutraler_text,
+)
 
 SATZ = "Öffne den Editor"
+WEGE = "Verwerfen: Sprechtaste antippen. Alles anhalten: zweimal Esc"
 
 
 @pytest.mark.parametrize("art, text, erwartet", [
@@ -19,8 +22,8 @@ SATZ = "Öffne den Editor"
     ("bereit", SATZ, ""),
     ("hoert", "", "Ich höre zu …"),
     ("erkennt", "", "Ich erkenne …"),
-    ("verstanden", SATZ, "Verstanden: „Öffne den Editor“\nAbbrechen: zweimal Esc"),
-    ("verstanden", "Tippe {0} und {x}", "Verstanden: „Tippe {0} und {x}“\nAbbrechen: zweimal Esc"),
+    ("verstanden", SATZ, f"Verstanden: „Öffne den Editor“\n{WEGE}"),
+    ("verstanden", "Tippe {0} und {x}", "Verstanden: „Tippe {0} und {x}“\n" + WEGE),
     ("wartet", "Wartet auf Platz 2: Öffne den Editor", "Wartet auf Platz 2: Öffne den Editor"),
     ("laeuft", SATZ, "Läuft: Öffne den Editor"),
     ("bericht", "Erledigt.\nDauer 4 s", "Erledigt.\nDauer 4 s"),
@@ -39,16 +42,27 @@ def test_hoechstens_1200_zeichen(art):
     assert "…" not in fenstertext(Meldung(art, "a" * genau))
 
 
-def test_beim_kuerzen_bleibt_der_weg_zum_abbrechen_stehen():
-    assert fenstertext(Meldung("verstanden", "a" * 5000)).endswith("a…“\nAbbrechen: zweimal Esc")
+def test_beim_kuerzen_bleiben_die_wege_zum_verwerfen_und_anhalten_stehen():
+    assert fenstertext(Meldung("verstanden", "a" * 5000)).endswith(f"a…“\n{WEGE}")
 
 
-@pytest.mark.parametrize("art, ende", [("bericht", "Zeile …"), ("verstanden", "Zeile …“\nAbbrechen: zweimal Esc")])
+@pytest.mark.parametrize("art, ende", [("bericht", "Zeile …"), ("verstanden", f"Zeile …“\n{WEGE}")])
 def test_hoechstens_20_zeilen(art, ende):
     lang = fenstertext(Meldung(art, "\n".join(["Zeile"] * 50)))
     assert lang.count("\n") == 19 and lang.endswith(ende)
     genau = 20 - fenstertext(Meldung(art, "")).count("\n")
     assert "…" not in fenstertext(Meldung(art, "\n".join(["Zeile"] * genau)))
+
+
+@pytest.mark.parametrize("art, erwartet", [
+    ("bereit", ""), ("hoert", "Ich höre zu …"), ("erkennt", "Ich erkenne …"),
+    ("verstanden", f"Verstanden, starte gleich\n{WEGE}"), ("wartet", "Ein Auftrag wartet"), ("laeuft", "Läuft"),
+    ("bericht", "Bericht liegt vor: im PowerShell-Fenster"), ("hinweis", "Hinweis: im PowerShell-Fenster"),
+    ("fehler", "Fehler: im PowerShell-Fenster"),
+])
+def test_der_neutrale_text_verraet_nichts(art, erwartet):
+    """Auch Hinweis und Fehler nicht: Stehen mehrere Meldungen zusammen, kann darin ein Bericht stecken."""
+    assert neutraler_text(Meldung(art, SATZ)) == erwartet
 
 
 def test_unbekannte_art_wird_abgelehnt():
@@ -122,6 +136,8 @@ class User32:
         self.stile = {INNEN: 0, AUSSEN: TOPMOST}
         self.aussen_da = True
         self.nach_vorn: list = []
+        self.verbirgt = True                    # nimmt Windows das Fenster aus Bildschirmaufnahmen?
+        self.verborgen: set = set()
 
     def GetAncestor(self, hwnd, art):
         assert art == 2
@@ -135,6 +151,12 @@ class User32:
         assert nummer == -20
         if self.haelt:
             self.stile[hwnd] = stil
+
+    def SetWindowDisplayAffinity(self, hwnd, art):
+        assert art == 0x11                      # WDA_EXCLUDEFROMCAPTURE
+        if self.verbirgt:
+            self.verborgen.add(hwnd)
+        return int(self.verbirgt)
 
     def GetForegroundWindow(self):
         return self.vorn
@@ -238,13 +260,13 @@ def test_hat_sich_vorn_nichts_geaendert_oder_war_dort_nichts_wird_nichts_nach_vo
 
 def test_zeigen_wechseln_und_verbergen():
     wurzel, feld, f = fenster(User32())
-    f.zeige("eins")
+    f.zeige("eins", "n")
     assert (wurzel.zu_sehen, feld.text) == (True, "eins") and wurzel.deckkraft > 0.9
-    f.zeige("eins")
+    f.zeige("eins", "n")
     assert wurzel.gezeigt == 1
-    f.zeige("zwei")
+    f.zeige("zwei", "n")
     assert (wurzel.zu_sehen, feld.text) == (True, "zwei")
-    f.zeige("")
+    f.zeige("", "")
     assert not wurzel.zu_sehen
 
 
@@ -252,8 +274,8 @@ def test_ohne_bestaetigte_stile_bleibt_es_verborgen_und_sagt_es_jedes_mal(caplog
     wurzel, _, f = fenster(User32(haelt=False))
     for text in ("eins", SATZ, SATZ):       # auch derselbe Text zweimal: Er steht ja nicht da
         with pytest.raises(AnzeigeFehler):
-            f.zeige(text)
-    f.zeige("")                             # nichts zu zeigen geht immer
+            f.zeige(text, "n")
+    f.zeige("", "")                             # nichts zu zeigen geht immer
     assert (wurzel.gezeigt, wurzel.zu_sehen) == (0, False)
     assert SATZ not in caplog.text
 
@@ -261,10 +283,10 @@ def test_ohne_bestaetigte_stile_bleibt_es_verborgen_und_sagt_es_jedes_mal(caplog
 def test_gehen_die_stile_verloren_waehrend_es_zu_sehen_ist_verschwindet_es():
     user32 = User32()
     wurzel, _, f = fenster(user32)
-    f.zeige("eins")
+    f.zeige("eins", "n")
     user32.stile[AUSSEN], user32.haelt = TOPMOST, False
     with pytest.raises(AnzeigeFehler):
-        f.zeige("zwei")
+        f.zeige("zwei", "n")
     assert not wurzel.zu_sehen
 
 
@@ -278,8 +300,108 @@ def test_gehen_die_stile_erst_beim_zeigen_verloren_verschwindet_es_auch(monkeypa
 
     monkeypatch.setattr(wurzel, "deiconify", deiconify)
     with pytest.raises(AnzeigeFehler):
-        f.zeige("eins")
+        f.zeige("eins", "n")
     assert not wurzel.zu_sehen
+
+
+# Bildschirmaufnahmen: Der Desktop-Agent liest den ganzen Bildschirm
+
+class Konsole:
+    """stderr des Dienstes."""
+
+    def __init__(self, konsole: bool = True) -> None:
+        self.konsole, self.text = konsole, ""
+
+    def isatty(self) -> bool:
+        return self.konsole
+
+    def write(self, text: str) -> None:
+        self.text += text
+
+    def flush(self) -> None:
+        pass
+
+
+def an_der_konsole(monkeypatch, stderr):
+    monkeypatch.setattr(anzeige, "sys", SimpleNamespace(stderr=stderr))     # nicht sys.stderr: Das tauscht pytest selbst
+    return stderr
+
+
+@pytest.fixture
+def konsole(monkeypatch) -> Konsole:
+    return an_der_konsole(monkeypatch, Konsole())
+
+
+def test_das_aeussere_fenster_fehlt_in_aufnahmen_und_zeigt_den_vollen_text(konsole):
+    user32 = User32()
+    wurzel, feld, f = fenster(user32)
+    f.zeige(SATZ, "neutral")
+    assert user32.verborgen == {AUSSEN} and (wurzel.zu_sehen, feld.text) == (True, SATZ)
+    assert konsole.text == ""
+
+
+def test_lehnt_windows_ab_steht_im_fenster_nur_neutrales_und_der_text_auf_der_konsole(konsole, caplog):
+    user32 = User32()
+    user32.verbirgt = False
+    wurzel, feld, f = fenster(user32)
+    f.zeige(SATZ, "Läuft")
+    f.zeige(SATZ, "Läuft")                  # jeder Takt fragt; gesagt wird es einmal
+    assert (wurzel.zu_sehen, feld.text) == (True, "Läuft") and konsole.text.count(SATZ) == 1
+    f.zeige("Ich höre zu …", "Ich höre zu …")
+    assert "Ich höre zu" not in konsole.text        # steht schon im Fenster
+    f.zeige("Erledigt.", "Bericht liegt vor")
+    assert feld.text == "Bericht liegt vor" and "Erledigt." in konsole.text
+    assert konsole.text.count("Bildschirmaufnahmen") == 1
+    assert caplog.text == ""
+
+
+def test_steuerzeichen_kommen_nicht_auf_die_konsole(konsole):
+    user32 = User32()
+    user32.verbirgt = False
+    fenster(user32)[2].zeige("a\x1b[2Jb\nc", "n")
+    assert "\x1b" not in konsole.text and "b\nc\n" in konsole.text
+
+
+@pytest.mark.parametrize("umgeleitet", [True, False], ids=["in_eine_datei", "gar_keine"])
+def test_ohne_konsole_wird_weder_mitlesbar_gezeigt_noch_in_eine_datei_geschrieben(monkeypatch, umgeleitet):
+    """Dann sähe niemand, was verstanden wurde: Die Anzeige gilt als ausgefallen."""
+    datei = Konsole(konsole=False)
+    an_der_konsole(monkeypatch, datei if umgeleitet else None)
+    user32 = User32()
+    user32.verbirgt = False
+    wurzel, feld, f = fenster(user32)
+    with pytest.raises(AnzeigeFehler):
+        f.zeige(SATZ, "Läuft")
+    assert datei.text == "" and SATZ not in feld.text and not wurzel.zu_sehen
+
+
+def test_wird_es_erst_beim_zeigen_mitlesbar_verschwindet_es_und_kommt_neutral_wieder(monkeypatch, konsole):
+    user32 = User32()
+    wurzel, feld, f = fenster(user32)
+    zeigen = wurzel.deiconify
+
+    def deiconify():
+        zeigen()
+        user32.verbirgt = False
+
+    monkeypatch.setattr(wurzel, "deiconify", deiconify)
+    with pytest.raises(AnzeigeFehler):
+        f.zeige(SATZ, "Läuft")
+    assert not wurzel.zu_sehen
+    f.zeige(SATZ, "Läuft")                  # so versucht es der nächste Takt
+    assert (wurzel.zu_sehen, feld.text) == (True, "Läuft") and SATZ in konsole.text
+
+
+def test_die_schleife_gibt_den_neutralen_text_mit(konsole):
+    user32 = User32()
+    user32.verbirgt = False
+    wurzel, feld, f = fenster(user32)
+    a = FensterAnzeige()
+    a.zeige(Meldung("verstanden", SATZ))
+    nach = wurzel.after
+    wurzel.after = lambda ms, funktion: (nach(ms, funktion), ms and a.schliessen())
+    a._schleife(wurzel, f)
+    assert feld.text == neutraler_text(Meldung("verstanden", SATZ)) and SATZ in konsole.text
 
 
 def scheitert(wurzel, mal):
@@ -305,11 +427,11 @@ def test_ein_zeichenfehler_wird_mit_demselben_text_noch_einmal_versucht(caplog):
     takte = []
     zeige = f.zeige
 
-    def zaehlen(text):
+    def zaehlen(text, neutral):
         takte.append(text)
         if len(takte) == 3:
             a.schliessen()
-        zeige(text)
+        zeige(text, neutral)
 
     f.zeige = zaehlen
     a._schleife(wurzel, f)
@@ -378,6 +500,43 @@ def test_halten_die_stile_beim_start_nicht_ist_das_ein_fehler_und_nie_bereit(tk)
     with pytest.raises(RuntimeError):
         FensterAnzeige().laufen(lambda: pytest.fail("bereit"))
     assert wurzeln[0].zerstoert
+
+
+@pytest.mark.parametrize("hat_konsole", [True, False])
+def test_warum_nur_neutrales_dasteht_sagt_er_beim_start(tk, monkeypatch, hat_konsole):
+    user32, _ = tk
+    user32.verbirgt = False
+    konsole = an_der_konsole(monkeypatch, Konsole(hat_konsole))
+    a, bereit = FensterAnzeige(), []
+
+    def steht():
+        bereit.append(konsole.text.count("Bildschirmaufnahmen"))
+        a.schliessen()
+
+    if hat_konsole:
+        a.laufen(steht)
+        assert bereit == [1]
+    else:
+        with pytest.raises(AnzeigeFehler):
+            a.laufen(steht)
+        assert bereit == [] and konsole.text == ""
+
+
+def test_user32_kennt_die_breite_aller_angaben(monkeypatch):
+    """Ohne argtypes und restype kürzt ctypes Fenster-Kennungen auf 32 Bit. Es wird nichts gerufen."""
+    funktionen = {}
+
+    class Bibliothek:
+        def __getattr__(self, name):
+            return funktionen.setdefault(name, SimpleNamespace())
+
+    import ctypes
+    from ctypes import wintypes
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name: Bibliothek(), raising=False)
+    anzeige._user32()
+    assert all(hasattr(f, "argtypes") and hasattr(f, "restype") for f in funktionen.values())
+    verbergen = funktionen["SetWindowDisplayAffinity"]
+    assert (verbergen.argtypes, verbergen.restype) == ([wintypes.HWND, wintypes.DWORD], wintypes.BOOL)
 
 
 def test_schliessen_wartet_auf_keine_sperre():
