@@ -747,3 +747,37 @@ Datenbank in der Probe vom 16.12.2026 (117, `verify_117`, 117, `verify_117`, Rü
 Rückweg; Schritt 1), in den Tests aber nicht in dieser Form. Die Hörprobe in der App ist ungeprüft. Dass ein Werk
 wartet, wenn dem Arbeiter ein Bild der Figur fehlt oder einer Marke noch keine Ordner zugeteilt sind, ist nicht
 gebaut und von keinem Test belegt (Folgepunkt für den Anschluss).
+
+## Nachtrag 23.12.2026: Stimme je Marke angeschlossen
+
+Dieser Nachtrag ist nur Dokumentation; nichts davon ist gelaufen. Jeder Schritt braucht sein eigenes Ja des
+Betreibers, auch der Rückweg.
+
+**Was neu wirkt:** Eine an der Marke gewählte Stimme gilt ab dem Neustart für alle bezahlt vertonten Videos der Marke.
+Eine Wahl am Auftrag oder an der Szene geht weiter vor. Von den übrigen Einstellungen der Marke (Foliensatz, Figur,
+Rahmen, Ordner) liest der Werkbank-Arbeiter weiter nichts. Eine Stimme aus dem Konto des Stimm-Anbieters spricht nur,
+wenn der Arbeiter weiß, dass das Konto sie noch hat; sonst wartet das Video mit einem Hinweis. Lassen sich die
+Einstellungen der Marke nicht lesen, wartet das Video ebenfalls mit einem Hinweis, statt still mit einer anderen
+Stimme zu sprechen. Es wird dann nichts gesprochen und nichts gezählt.
+
+**Reihenfolge,** je Schritt mit eigenem Ja:
+
+1. Die API am Rechner der Datenbank und am PC auf den neuen Stand bringen und neu starten, wie in Schritt 3.
+2. Danach den Werkbank-Arbeiter am PC neu starten.
+
+**Der erste Durchlauf liest beim Anbieter.** Gleich im ersten Durchlauf nach dem Neustart liest der Arbeiter die
+Stimmenliste des Kontos beim Stimm-Anbieter. Das ist ein lesender Aufruf: Es wird nichts gesprochen und keine Hörprobe
+erzeugt. Danach liest er höchstens einmal je Stunde, nach einem Fehler frühestens nach zehn Minuten wieder. Er liest
+nur, wenn er direkt beim Anbieter spricht und der Schalter „nur lokal“ aus ist. Weil schon der erste Durchlauf den Anbieter
+ruft, braucht der Neustart des Arbeiters (Punkt 2) das Ja des Betreibers. Die Liste geht an die API, damit die
+Markenseite sie zur Auswahl zeigt. Scheitert das Lesen, bleibt die zuletzt gelesene Liste stehen; im Log steht nur die
+Art des Fehlers, nie der Schlüssel.
+
+**Prüfen** (liest nur): Die Markenseite einer Marke zeigt im Abschnitt „Video“ bei „Stimme“ die Stimmen des Kontos in
+der Auswahlliste.
+
+**Rückweg:** Die Stimme an der Marke auf „wie im Markenprofil“ stellen und speichern; das wirkt sofort, ohne Neustart.
+Ganz zurück: den vorigen Stand auschecken und dieselben Dienste neu starten (die API am Rechner der Datenbank und am
+PC, danach den Werkbank-Arbeiter). Datenbank-Schritte gibt es keine.
+
+Nur mit eigenem Ja des Betreibers.

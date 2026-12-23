@@ -2688,25 +2688,34 @@ SATZ_KONTO_STIMME = ("Die für die Marke gewählte Stimme kennt der Sprech-Rechn
                      "sie wieder gemeldet ist oder an der Marke eine andere gewählt wird.")
 SATZ_SETUP_NICHT_LESBAR = "Die Video-Einstellungen der Marke lassen sich gerade nicht lesen. Das Video wartet."
 KONTO_WAHL = "konto:AbCdEfGh12"
+KONTO_STIMMEN = [{"kennung": "AbCdEfGh12", "name": "Eins", "art": "premade", "sprache": "de", "probe": ""},
+                 {"kennung": "ZyXwVuTs98", "name": "Zwei", "art": "cloned", "sprache": "en", "probe": ""}]
 
 
-@pytest.fixture
-def lauf_konto(monkeypatch):
-    """Haelt fest, mit welchem `konto` jeder _Lauf startet, und setzt es auf Wunsch (im Betrieb fuellt es Aufgabe 3).
-    Rueckgabe: setzen(kennungen | "vorgabe") -> Liste der gesehenen Vorgaben."""
-    gesehen = []
+class KontoApi(StimmenApi):
+    """Wie StimmenApi, dazu die Meldung der Stimmen des Kontos; `konto_antwort`: True, False oder eine Ausnahme."""
+    konto_antwort = True
 
-    def setzen(kennungen="vorgabe"):
-        echt = wa._Lauf.__init__
+    def konto_stimmen(self, stimmen):
+        self._("konto_stimmen", stimmen=list(stimmen))
+        if isinstance(self.konto_antwort, Exception):
+            raise self.konto_antwort
+        return self.konto_antwort
 
-        def init(self, *a, **kw):
-            echt(self, *a, **kw)
-            gesehen.append(self.konto)
-            if kennungen != "vorgabe":
-                self.konto = kennungen
-        monkeypatch.setattr(wa._Lauf, "__init__", init)
-        return gesehen
-    return setzen
+
+class Quelle:
+    """Eingespritzte Stimmenliste des Kontos: gibt der Reihe nach `antworten` (die letzte bleibt stehen; eine
+    Ausnahme wird geworfen) und zaehlt die Rufe."""
+
+    def __init__(self, *antworten):
+        self.antworten, self.rufe = list(antworten), 0
+
+    def __call__(self):
+        self.rufe += 1
+        a = self.antworten.pop(0) if len(self.antworten) > 1 else self.antworten[0]
+        if isinstance(a, Exception):
+            raise a
+        return a
 
 
 def _setup_api(setup, **kw):
@@ -2761,14 +2770,12 @@ def test_stimme_bestimmen_ohne_setup_wie_bisher(konto, setup):
     assert sb({}, {}, weiss_nicht) == ("standard", False)
 
 
-def test_konto_stimme_fehlt_gibt_hinweis_und_spricht_nicht(F, tmp_path, direkt, lauf_konto):
+def test_konto_stimme_fehlt_gibt_hinweis_und_spricht_nicht(F, tmp_path, direkt):
     from datetime import date
-    gesehen = lauf_konto()                                       # c.konto bleibt die Vorgabe
-    _, api = _setup_api({"stimme": KONTO_WAHL})
+    _, api = _setup_api({"stimme": KONTO_WAHL})                  # keine Quelle eingespritzt: c.konto bleibt leer
     zaehler = _zaehler(tmp_path / "el")
     st = _st("anna", "standard")
     assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=st, **F) == "stimme_fehlt"
-    assert gesehen == [frozenset()]
     assert not sprechen_fake.gerufen and not api.rufe("szene_nehmen") and not api.rufe("szene_clip")
     assert not api.rufe("szene_fehler") and zaehler.stand()[0] == 0 and not (tmp_path / "el").exists()
     h = api.rufe("hinweis")
@@ -2779,10 +2786,9 @@ def test_konto_stimme_fehlt_gibt_hinweis_und_spricht_nicht(F, tmp_path, direkt, 
     assert len(api.rufe("hinweis")) == 1 and not sprechen_fake.gerufen and not api.rufe("szene_nehmen")
 
 
-def test_konto_stimme_lange_kennung_schluessel_passt(F, lauf_konto):
+def test_konto_stimme_lange_kennung_schluessel_passt(F):
     """Die API nimmt Hinweis-Schluessel bis 60 Zeichen; auch eine Kennung mit 64 Zeichen gibt einen gueltigen."""
     from datetime import date
-    lauf_konto()
     kennung = "AbCdEfGh12" * 6 + "XyZ9"                          # 64 Zeichen, die Obergrenze von KONTO_MUSTER
     _, api = _setup_api({"stimme": "konto:" + kennung})
     assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "standard"), **F) == "stimme_fehlt"
@@ -2808,10 +2814,144 @@ def test_setup_nicht_lesbar_wartet_und_spricht_nicht(F, tmp_path, direkt):
     assert len(api.rufe("hinweis")) == 1 and not sprechen_fake.gerufen and not api.rufe("szene_nehmen")
 
 
-def test_konto_stimme_wird_gesprochen(F, lauf_konto):
-    lauf_konto(frozenset({"AbCdEfGh12"}))
-    _, api = _setup_api({"stimme": KONTO_WAHL})
-    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "standard"), **F) == "clip"
+def test_konto_stimme_wird_gesprochen(F, direkt):
+    _, api = _setup_api({"stimme": KONTO_WAHL}, api_klasse=KontoApi)
+    assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "standard"), konto_stimmen=Quelle(KONTO_STIMMEN),
+                         **F) == "clip"
     assert sprechen_fake.gerufen == [(SATZ, KONTO_WAHL)]
     assert [x["stimme"] for x in api.rufe("szene_clip")] == [KONTO_WAHL]       # gemeldet = gesprochen
     assert not api.rufe("hinweis")
+
+
+# --- Stimmenliste des Kontos lesen und melden (Stimme je Marke, Aufgabe 3) ------------------------------------------
+# Nur auf dem direkten Weg, ohne den Schalter nur lokal und mit Quelle (im Betrieb konto_stimmen.liste): gelesen beim
+# ersten Durchlauf, danach hoechstens einmal je Stunde, nach einem Fehler nach 10 Minuten. Die Kennungen stehen in
+# c.konto (None = nie gelesen), die Liste geht an api.konto_stimmen.
+
+def _konto_lauf(api, quelle, uhr, F):
+    """Ein Durchlauf bis zur Stimmenliste: _Lauf wie in ein_durchlauf, dann _konto_feststellen."""
+    from datetime import date
+    c = wa._Lauf(api, Fragen(), F["kontext"], F["sprechen"], F["rendern"], None, F["warte"], F["marke"], F["ordner"],
+                 F["brief"], uhr, date.today, konto_stimmen=quelle)
+    wa._konto_feststellen(c)
+    return c
+
+
+def test_konto_liste_beim_ersten_durchlauf_gelesen_und_gemeldet(F, direkt):
+    api, quelle = KontoApi([]), Quelle(KONTO_STIMMEN)
+    c = _konto_lauf(api, quelle, Uhr(), F)
+    assert c.konto == frozenset({"AbCdEfGh12", "ZyXwVuTs98"}) and quelle.rufe == 1
+    assert api.rufe("konto_stimmen") == [{"stimmen": KONTO_STIMMEN}]
+
+
+def test_konto_liste_hoechstens_einmal_je_stunde(F, direkt):
+    api, uhr = KontoApi([]), Uhr()
+    quelle = Quelle(KONTO_STIMMEN, KONTO_STIMMEN[:1])
+    assert _konto_lauf(api, quelle, uhr, F).konto == frozenset({"AbCdEfGh12", "ZyXwVuTs98"})
+    uhr.t += 3599
+    assert _konto_lauf(api, quelle, uhr, F).konto == frozenset({"AbCdEfGh12", "ZyXwVuTs98"})
+    assert quelle.rufe == 1 and len(api.rufe("konto_stimmen")) == 1
+    uhr.t += 1                                                   # 3600 s nach dem Lesen: neu gelesen
+    assert _konto_lauf(api, quelle, uhr, F).konto == frozenset({"AbCdEfGh12"})
+    assert quelle.rufe == 2 and api.rufe("konto_stimmen")[-1] == {"stimmen": KONTO_STIMMEN[:1]}
+
+
+def test_konto_liste_fehler_laesst_die_alte_stehen(F, direkt):
+    from spaces.marketing.workers.konto_stimmen import KontoFehler
+    api, uhr = KontoApi([]), Uhr()
+    quelle = Quelle(KONTO_STIMMEN, KontoFehler("ElevenLabs HTTP 503"), KONTO_STIMMEN[1:])
+    _konto_lauf(api, quelle, uhr, F)
+    uhr.t += 3600
+    c = _konto_lauf(api, quelle, uhr, F)                         # die Quelle wirft
+    assert c.konto == frozenset({"AbCdEfGh12", "ZyXwVuTs98"}) and quelle.rufe == 2
+    assert len(api.rufe("konto_stimmen")) == 1                   # nach dem Fehler nichts gemeldet
+    uhr.t += 599
+    assert _konto_lauf(api, quelle, uhr, F).konto == frozenset({"AbCdEfGh12", "ZyXwVuTs98"}) and quelle.rufe == 2
+    uhr.t += 1                                                   # 600 s nach dem Fehler: der naechste Versuch
+    assert _konto_lauf(api, quelle, uhr, F).konto == frozenset({"ZyXwVuTs98"}) and quelle.rufe == 3
+    assert api.rufe("konto_stimmen")[-1] == {"stimmen": KONTO_STIMMEN[1:]}
+
+
+def test_konto_liste_nie_gelesen_ist_nicht_feststellbar(F, tmp_path, direkt):
+    from spaces.marketing.workers.konto_stimmen import KontoFehler
+    assert _konto_lauf(KontoApi([]), Quelle(KontoFehler("x")), Uhr(), F).konto is None
+    _, api = _setup_api({"stimme": KONTO_WAHL}, api_klasse=KontoApi)
+    zaehler = _zaehler(tmp_path / "el")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=_st("anna", "standard"),
+                         konto_stimmen=Quelle(KontoFehler("x")), **F) == "stimme_fehlt"
+    assert not sprechen_fake.gerufen and not api.rufe("szene_nehmen") and not api.rufe("szene_clip")
+    assert zaehler.stand()[0] == 0 and not (tmp_path / "el").exists() and not api.rufe("konto_stimmen")
+    assert [h["satz"] for h in api.rufe("hinweis")] == [SATZ_KONTO_STIMME]
+
+
+def test_konto_liste_nicht_auf_dem_weg_ueber_den_sprech_dienst(F, monkeypatch):
+    monkeypatch.delenv("WERKBANK_STIMME", raising=False)
+    api, quelle = KontoApi([]), Quelle(KONTO_STIMMEN)
+    assert _konto_lauf(api, quelle, Uhr(), F).konto == frozenset()
+    assert quelle.rufe == 0 and not api.rufe("konto_stimmen")
+
+
+def test_konto_liste_nicht_bei_nur_lokal(F, direkt, monkeypatch):
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    api, quelle = KontoApi([]), Quelle(KONTO_STIMMEN)
+    assert _konto_lauf(api, quelle, Uhr(), F).konto == frozenset()
+    assert quelle.rufe == 0 and not api.rufe("konto_stimmen")
+
+
+@pytest.mark.parametrize("antwort, grund", [(ApiFehler(404, "Not Found"), "ApiFehler"), (False, "abgelehnt")])
+def test_konto_melden_scheitert_kostet_den_durchlauf_nicht(F, direkt, caplog, antwort, grund):
+    _, api = _setup_api({"stimme": KONTO_WAHL}, api_klasse=KontoApi)
+    api.konto_antwort = antwort
+    uhr, quelle = Uhr(), Quelle(KONTO_STIMMEN)
+
+    def zeilen():
+        return [r.getMessage() for r in caplog.records if "Stimmen des Kontos melden" in r.getMessage()]
+    with caplog.at_level("WARNING", logger="werkbank_arbeiter"):
+        for _ in range(2):                                       # derselbe Fehler zweimal: eine Zeile
+            assert ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "standard"), konto_stimmen=quelle,
+                                 jetzt=uhr, **F) == "clip"       # c.konto gesetzt, die Szene spricht
+            uhr.t += 3600
+        assert quelle.rufe == 2 and len(api.rufe("konto_stimmen")) == 2 and zeilen() == [
+            f"Stimmen des Kontos melden scheiterte: {grund}"]
+        api.konto_antwort = True
+        ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "standard"), konto_stimmen=quelle, jetzt=uhr, **F)
+        uhr.t += 3600
+        api.konto_antwort = antwort                              # wieder ein Wechsel: wieder eine Zeile
+        ein_durchlauf(api, fragen=Fragen(), stimmen=_st("anna", "standard"), konto_stimmen=quelle, jetzt=uhr, **F)
+    assert len(zeilen()) == 2 and sprechen_fake.gerufen == [(SATZ, KONTO_WAHL)] * 4
+
+
+@pytest.mark.parametrize("klasse", ["KontoFehler", "RuntimeError"])
+def test_konto_log_ohne_schluessel(F, direkt, caplog, klasse):
+    from spaces.marketing.workers.konto_stimmen import KontoFehler
+    falsch = "sk_" + "9f3a" * 12                                 # sieht aus wie ein Schluessel
+    fehler = (KontoFehler if klasse == "KontoFehler" else RuntimeError)(f"Schluessel {falsch} abgelehnt")
+    with caplog.at_level("DEBUG", logger="werkbank_arbeiter"):
+        assert _konto_lauf(KontoApi([]), Quelle(fehler), Uhr(), F).konto is None
+    assert caplog.records and falsch not in caplog.text and "abgelehnt" not in caplog.text
+    assert [r.getMessage() for r in caplog.records] == [f"Stimmenliste des Kontos nicht lesbar: {klasse}"]
+
+
+def test_ohne_eingespritzte_quelle_und_eingespritztem_sprechen_kein_abruf(F, direkt):
+    from spaces.marketing.workers import konto_stimmen
+    c = _konto_lauf(KontoApi([]), None, Uhr(), F)
+    assert c.konto_quelle is None and c.konto == frozenset()
+    # im Betrieb (echtes szene_sprechen, nichts eingespritzt) ist die Quelle die Liste des Kontos; hier nicht gerufen
+    betrieb = wa._Lauf(KontoApi([]), None, None, wa.szene_sprechen, None, None, None, None, None, None, Uhr(), None)
+    assert betrieb.konto_quelle is konto_stimmen.liste
+
+
+def test_setup_nicht_lesbar_nach_dem_nehmen_spricht_nicht(F, tmp_path, direkt):
+    """Das Werk zeigt keine Szene, die szene_nehmen vergeben wuerde, szene_nehmen gibt aber doch eine: auch dann
+    spricht ein Setup, das sich nicht lesen liess, nie still mit der Stimme des Markenprofils."""
+    from datetime import date
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    vorher = {**z, "vergeben_bis": "2999-01-01T00:00:00+00:00"}          # Leihe laeuft noch: kein Kandidat
+    api = StimmenApi([werk(szenen=[vorher], stand="text_ok", setup={"nicht_lesbar": True})], nehmen={AID_A: z})
+    zaehler = _zaehler(tmp_path / "el")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=_st("anna", "standard"), **F) == "wartet"
+    assert api.rufe("szene_nehmen") and not sprechen_fake.gerufen and not api.rufe("szene_clip")
+    assert not api.rufe("szene_fehler") and zaehler.stand()[0] == 0
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["satz"] == SATZ_SETUP_NICHT_LESBAR
+    assert h[0]["key"] == f"setup_nicht_lesbar_{date.today():%Y_%m_%d}"

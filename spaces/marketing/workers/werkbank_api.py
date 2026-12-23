@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from spaces.marketing.claw import video_setup
 from spaces.marketing.workers.bild_worker import ApiFehler, tls_kontext
 
 TEIL_BYTES = 8 * 1024 * 1024     # Teilgroesse des Uploads (die API nimmt hoechstens 8 MB je Teil)
@@ -114,6 +115,11 @@ class WerkbankApi:
     def stimmen(self, namen: list[str]) -> int:
         """Stimmwahl (Brief 9): die Stimmnamen dieses Sprech-Rechners melden (nur Namen, nie IDs)."""
         return int(self._anfrage("POST", "/stimmen", {"namen": list(namen)}).get("namen") or 0)
+
+    def konto_stimmen(self, stimmen: list[dict], oeffnen=None) -> bool:
+        """Stimme je Marke: die Stimmen des Kontos ({kennung, name, art, sprache, probe}) ueber die Route des
+        Video-Setups melden, mit Adresse und Schluessel dieses Zugangs. Wirft nie; False bei einem Fehler."""
+        return video_setup.konto_stimmen_melden(self.basis, self.schluessel, list(stimmen), oeffnen=oeffnen)
 
     def aufruf(self, aid: str) -> int:
         return int(self._anfrage("POST", f"/{aid}/aufruf").get("aufrufe") or 0)

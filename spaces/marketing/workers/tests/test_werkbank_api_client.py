@@ -196,6 +196,43 @@ def test_werkbank_api_stimmen():
         api.stimmen([])
 
 
+def test_konto_stimmen_meldet_ueber_video_setup():
+    """Stimme je Marke: POST video_setup.PFAD_KONTO_STIMMEN mit {stimmen: [...]} und dem Schluessel des Arbeiters;
+    True bei Status 200, False bei einem Fehler (wirft nicht)."""
+    import urllib.error
+
+    from spaces.marketing.claw import video_setup
+
+    class Antwort:
+        def __init__(self, roh, status):
+            self.roh, self.status = roh, status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n=-1):
+            return self.roh
+
+    def netz(status=200, fehler=None):
+        def oeffnen(req, timeout):
+            gesehen.append((req.get_method(), req.full_url, req.get_header("X-bild-key"), json.loads(req.data)))
+            if fehler is not None:
+                raise fehler
+            return Antwort(json.dumps({"ok": status == 200, "anzahl": 1}).encode(), status)
+        return oeffnen
+
+    stimmen = [{"kennung": "AbCdEfGh12", "name": "Eins", "art": "premade", "sprache": "de", "probe": ""}]
+    api, gesehen = wa.WerkbankApi("https://vm/", "k-arbeiter"), []
+    assert api.konto_stimmen(stimmen, oeffnen=netz()) is True
+    assert gesehen == [("POST", "https://vm" + video_setup.PFAD_KONTO_STIMMEN, "k-arbeiter", {"stimmen": stimmen})]
+    assert api.konto_stimmen(stimmen, oeffnen=netz(503)) is False
+    assert api.konto_stimmen(stimmen, oeffnen=netz(fehler=urllib.error.HTTPError("u", 404, "n", {}, None))) is False
+    assert api.konto_stimmen(stimmen, oeffnen=netz(fehler=OSError("weg"))) is False
+
+
 # --- Bildauftraege aus Motiven (Plan 2026-12-23) ----------------------------------------------
 
 SID_A = "9999abcd-1111-4222-8333-444455556666"

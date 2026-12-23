@@ -34,6 +34,7 @@ from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_
                                    video_slides, video_texte)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import kurzform_probe, video_stimme, video_takt, werkbank_ablage, werkbank_kurzform
+from spaces.marketing.workers import konto_stimmen as konto_liste
 from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
@@ -69,6 +70,9 @@ SATZ_KONTO_STIMME = ("Die für die Marke gewählte Stimme kennt der Sprech-Rechn
 SATZ_SETUP_NICHT_LESBAR = "Die Video-Einstellungen der Marke lassen sich gerade nicht lesen. Das Video wartet."
 KONTO_HINWEIS_ZEICHEN = 24       # so viel der Kennung steht im Schluessel: die API nimmt hoechstens 60 Zeichen
 STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
+KONTO_ABSTAND_S = 3600           # die Stimmenliste des Kontos hoechstens einmal je Stunde lesen
+KONTO_FEHLER_ABSTAND_S = 600     # nach einem Fehler beim Lesen der naechste Versuch
+KONTO_MELDEN_MAX = 500           # so viele Stimmen des Kontos werden gemeldet (wie konto_stimmen.HOECHSTENS)
 NUR_LOKAL_ENV = "WERKBANK_STIMME_NUR_LOKAL"
 SATZ_NUR_LOKAL = ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst liegt nicht auf diesem Rechner oder "
                   "die bezahlte Stimme ist direkt eingestellt. Gesprochen wird nichts.")
@@ -208,7 +212,7 @@ class _Lauf:
     """Alles, was ein Durchlauf braucht (die einspritzbaren Teile und das Gedaechtnis des Arbeiters)."""
 
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-                 stimme_bereit=None, tageszaehler=None, stimmen=None):
+                 stimme_bereit=None, tageszaehler=None, stimmen=None, konto_stimmen=None):
         self.stimme_bereit = stimme_bereit
         # Stimmwahl (Brief 9): im Betrieb (echtes szene_sprechen) die Namen dieses Sprech-Rechners; mit eingespritztem
         # `sprechen` ohne eingespritzte Liste (Tests) nicht feststellbar und nichts gemeldet.
@@ -217,7 +221,12 @@ class _Lauf:
         self.stimmen_quelle = stimmen
         self.stimmen = Stimmen(None, False)
         # Kennungen der Stimmen des Kontos (konto:<kennung> im Setup der Marke): leer = keine bekannt, None = nicht
-        # feststellbar. Eine Wahl konto:<kennung> spricht nur, wenn ihre Kennung hier steht.
+        # feststellbar. Eine Wahl konto:<kennung> spricht nur, wenn ihre Kennung hier steht. Quelle der Liste: im
+        # Betrieb (echtes szene_sprechen) die Stimmen des Kontos; mit eingespritztem `sprechen` ohne eingespritzte
+        # Quelle (Tests) wird nichts gelesen (_konto_feststellen).
+        if konto_stimmen is None and sprechen is szene_sprechen:
+            konto_stimmen = konto_liste.liste
+        self.konto_quelle = konto_stimmen
         self.konto: frozenset[str] | None = frozenset()
         # Tagesgrenze fuers Sprechen ueber ElevenLabs (Brief 5): im Betrieb (echtes szene_sprechen) immer mit dem
         # Zaehler am PC; mit eingespritztem `sprechen` ohne eingespritzten Zaehler (Tests) wird nicht gezaehlt.
@@ -332,12 +341,14 @@ def _wunsch_zusatz(wuensche) -> str:
 
 def _gedaechtnis(api) -> dict:
     """Merkzettel je Api-Objekt: geparkte Aufgaben (bis neuer Wunsch), noch nicht gemeldete Aufgaben und Videos
-    (meldungen_offen, N1), Szenenfehler zum Nachmelden und die Budget-Pause."""
+    (meldungen_offen, N1), Szenenfehler zum Nachmelden, die Budget-Pause und der Stand der Stimmenliste des Kontos
+    (konto_*: Kennungen, None = nie gelesen; naechster Zeitpunkt zum Lesen; letzte Fehler fuers Log)."""
     g = getattr(api, "_werkbank_gedaechtnis", None)
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
              "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
              "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None,
+             "konto_kennungen": None, "konto_naechst": None, "konto_fehler": None, "konto_melden_fehler": None,
              "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
              "motive_abgewiesen": set(), "kurzform_datenbank": set(), "motive_datenbank": set()}
         try:
@@ -1426,6 +1437,51 @@ def _stimmen_feststellen(c: _Lauf) -> None:
             LOG.warning("Stimmen melden scheiterte: %s", fehler)
 
 
+def _konto_feststellen(c: _Lauf) -> None:
+    """Je Durchlauf: c.konto = die Kennungen der Stimmen des Kontos (konto:<kennung>). Ohne Quelle, nicht auf dem
+    direkten Weg oder mit dem Schalter nur lokal bleibt es leer und nichts wird gelesen. Sonst gilt der Stand im
+    Gedaechtnis: gelesen wird beim ersten Mal und dann, wenn c.jetzt() den vermerkten Zeitpunkt erreicht hat. Erfolg:
+    Kennungen merken, hoechstens KONTO_MELDEN_MAX Stimmen melden, wieder lesen nach KONTO_ABSTAND_S. Fehler: die alten
+    Kennungen bleiben (nie gelesen: None = nicht feststellbar), nichts gemeldet, neuer Versuch nach
+    KONTO_FEHLER_ABSTAND_S. Logzeilen nur mit dem Namen der Ausnahmeklasse (ihr Text koennte den Schluessel tragen),
+    eine je Wechsel. Wirft nie."""
+    if c.konto_quelle is None or not direkt_elevenlabs() or nur_lokal():
+        c.konto = frozenset()
+        return
+    g = c.gedaechtnis
+    try:
+        jetzt = c.jetzt()
+        if g["konto_naechst"] is None or jetzt >= g["konto_naechst"]:
+            _konto_lesen(c, jetzt)
+    except Exception as e:  # noqa: BLE001 - die Stimmenliste kostet den Durchlauf nie
+        LOG.warning("Stimmenliste des Kontos nicht feststellbar: %s", type(e).__name__)
+    c.konto = g["konto_kennungen"]
+
+
+def _konto_lesen(c: _Lauf, jetzt: float) -> None:
+    g = c.gedaechtnis
+    try:
+        stimmen = c.konto_quelle()
+        if not isinstance(stimmen, list):
+            raise TypeError("keine Liste")
+        kennungen = konto_liste.kennungen(stimmen)
+    except Exception as e:  # noqa: BLE001 - jede Ausnahme der Quelle heisst: nicht lesbar
+        g["konto_naechst"] = jetzt + KONTO_FEHLER_ABSTAND_S
+        if type(e).__name__ != g["konto_fehler"]:
+            g["konto_fehler"] = type(e).__name__
+            LOG.warning("Stimmenliste des Kontos nicht lesbar: %s", type(e).__name__)
+        return
+    g["konto_kennungen"], g["konto_naechst"], g["konto_fehler"] = kennungen, jetzt + KONTO_ABSTAND_S, None
+    try:
+        fehler = None if c.api.konto_stimmen(stimmen[:KONTO_MELDEN_MAX]) else "abgelehnt"
+    except Exception as e:  # noqa: BLE001 - eine alte API ohne die Route oder ein Fehler kostet den Durchlauf nicht
+        fehler = type(e).__name__
+    if fehler != g["konto_melden_fehler"]:
+        g["konto_melden_fehler"] = fehler
+        if fehler:
+            LOG.warning("Stimmen des Kontos melden scheiterte: %s", fehler)
+
+
 def _naechste_szene(c: _Lauf, werk: dict) -> dict | None:
     """Die Szene, die szene_nehmen jetzt vergeben wuerde (kleinste nr, wie video_szene_nehmen), oder None."""
     jetzt, offen = datetime.now(timezone.utc), c.gedaechtnis["fehler_offen"]
@@ -1452,6 +1508,17 @@ def _stimme_fehlt(c: _Lauf, aid: str, name: str) -> str:
     else:
         LOG.warning("Gewaehlte Stimme ist kein gueltiger Name - die Szene wartet")
     return "stimme_fehlt"
+
+
+def _setup_wartet(c: _Lauf, werk: dict) -> bool:
+    """Das Setup der Marke liess sich nicht lesen: das Werk wartet (Hinweis einmal je Werk und Tag), nie still mit
+    einer anderen Stimme. Vor und nach dem Nehmen derselbe Schluessel."""
+    setup = werk.get("setup")
+    if not (isinstance(setup, dict) and setup.get("nicht_lesbar") is True):
+        return False
+    _tag_hinweis(c, str(werk["auftrag"]), f"{video_setup.SETUP_NICHT_LESBAR}_{c.heute():%Y_%m_%d}",
+                 SATZ_SETUP_NICHT_LESBAR)
+    return True
 
 
 def _buchen(c: _Lauf, art: str, aid8: str, nr: int, weg: str, ergebnis: str) -> bool:
@@ -1704,9 +1771,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         if not _stimme_bereit(c):   # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
             return None
         if naechste is not None:    # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
-            setup = werk.get("setup")
-            if isinstance(setup, dict) and setup.get("nicht_lesbar") is True:    # nie still mit einer anderen Stimme
-                _tag_hinweis(c, aid, f"{video_setup.SETUP_NICHT_LESBAR}_{c.heute():%Y_%m_%d}", SATZ_SETUP_NICHT_LESBAR)
+            if _setup_wartet(c, werk):
                 return "wartet"
             name, wartet = stimme_bestimmen(werk, naechste, c.stimmen, c.konto)
             if wartet:
@@ -1721,6 +1786,8 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     sid, nr = str(zeile["id"]), int(zeile["nr"])
     if sid in c.gedaechtnis["fehler_offen"]:        # der Server kennt ihren Fehler noch nicht: nicht noch einmal rendern
         return "fehler"
+    if not wieder and _setup_wartet(c, werk):       # auch ohne Kandidat vor dem Nehmen: weder sprechen noch buchen
+        return "wartet"
     stimme, wartet = stimme_bestimmen(werk, zeile, c.stimmen, c.konto)     # die frisch genommene Zeile zaehlt
     if wartet and not wieder:
         # inzwischen umgestellt: nicht sprechen, nicht buchen; die Leihe laeuft ab und die Szene wird neu vergeben
@@ -1854,7 +1921,7 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
 def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen=szene_sprechen, rendern=szene_rendern,
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
                   brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
-                  stimmen=None) -> str:
+                  stimmen=None, konto_stimmen=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, neue Bilder eines Reels einsetzen (_motive), hoechstens eine Szene erzeugen, fertigstellen.
     Rueckgabe: das letzte Ergebnis - leer, gliederung, texte, motiv, clip, video, wartet, deckel, tagesgrenze,
@@ -1862,10 +1929,12 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     Tagesgrenze der Modell-Aufrufe im Durchlauf getroffen wurde; tagesgrenze = die Szene wartet auf den naechsten Tag
     fuers Sprechen; stimme_fehlt = die gewaehlte Stimme ist am Sprech-Rechner nicht eingetragen). Am Deckel haelt nur
     das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen. `stimmen`: liefert die bekannten
-    Stimmnamen (Brief 9; im Betrieb bekannte_stimmen)."""
+    Stimmnamen (Brief 9; im Betrieb bekannte_stimmen). `konto_stimmen`: liefert die Stimmen des Kontos (im Betrieb
+    konto_stimmen.liste, siehe _konto_feststellen)."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-              stimme_bereit, tageszaehler, stimmen)
+              stimme_bereit, tageszaehler, stimmen, konto_stimmen)
     _stimmen_feststellen(c)
+    _konto_feststellen(c)
     _meldungen_nachholen(c)          # N1: vor dem Lesen, damit arbeit() den gemeldeten Grund schon zeigt
     werke = api.arbeit()
     # Selbstlauf (112): Vorschlaege, die ein Absturz offen liess, vor dem ersten Modellaufruf entscheiden
