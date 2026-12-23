@@ -263,9 +263,12 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
   Aufruf noch offen, kommt er wieder auf die Karte; sonst bestellt der Aufruf neu und verbraucht einen weiteren Lauf
   des Tages.
 - **Felder in `metadata`:** `auftrag` (Kennung beim Dienst, 16 Zeichen), `stand` (`wartet`, `baut`, `fertig`,
-  `fehler`, `abgebrochen`), `fehler` (Grund eines Fehlschlags, sonst leer), `ohne_markenaussehen`, dazu `width` und
-  `height`. Stand und Fehlergrund stehen nur hier, nicht im Text der Karte. Eine Adresse steht nirgends; wer den
-  Prototyp öffnet, bildet sie aus `auftrag`.
+  `fehler`, `abgebrochen`), `stand_am` (ISO-Zeit in UTC), `fassung` (ganze Zahl, 0 = noch keine), `fehler` (Grund
+  eines Fehlschlags, sonst leer), `ohne_markenaussehen`, dazu `width` und `height`. Das alles steht nur hier, nicht im
+  Text der Karte. Eine Adresse steht nirgends; wer den Prototyp öffnet, bildet sie aus `auftrag`.
+- **Zeitpunkt und Fassung:** `stand_am` ändert sich nur mit `auftrag`, `stand` oder `fassung`. Eine Karte von früher
+  bekommt beide Felder beim nächsten Nachsehen. Nach einer Bestellung ist `fassung` 0, ebenso, wenn der Dienst den
+  Auftrag nicht mehr kennt.
 - **Eine Karte je Idee:** Die Kennung der Karte folgt aus der Kennung der Bubble. Gehört sie schon zu etwas anderem,
   kommt `idea_prototyp_conflict`, und nichts wird bestellt. Denselben Fehler gibt es, wenn die Karte verschwindet oder
   sich ändert, während der Dienst antwortet; dann wird nichts geschrieben und eine neue Bestellung abgebrochen.

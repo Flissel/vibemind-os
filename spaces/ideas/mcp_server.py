@@ -2630,17 +2630,17 @@ def _auftrag_bestellen(bestellung: Mapping[str, Any]) -> tuple[str, str, bool]:
     return auftrag, stand, schon_bestellt
 
 
-def _auftrag_zeigen(auftrag: str) -> tuple[str, str, bool, int]:
-    """(stand, fehler, ohne_markenaussehen, number of notes); the notes contain foreign file names and stay here."""
+def _auftrag_zeigen(auftrag: str) -> tuple[str, str, bool, int, int]:
+    """(stand, fehler, ohne_markenaussehen, fassung, number of notes); notes hold foreign file names and stay here."""
     antwort = _entwurf("GET", f"/auftraege/{auftrag}")
-    stand, fehler, ohne_marke, vermerke = (
-        antwort.get(feld) for feld in ("stand", "fehler", "ohne_markenaussehen", "vermerke"))
+    stand, fehler, ohne_marke, fassung, vermerke = (
+        antwort.get(feld) for feld in ("stand", "fehler", "ohne_markenaussehen", "fassung", "vermerke"))
     if (antwort.get("auftrag") != auftrag or stand not in ENTWURF_STAENDE or not isinstance(fehler, str)
-            or not isinstance(ohne_marke, bool)
+            or not isinstance(ohne_marke, bool) or type(fassung) is not int or fassung < 0  # bool ist auch ein int
             or not isinstance(vermerke, list) or not all(isinstance(vermerk, str) for vermerk in vermerke)):
         raise ToolError("entwurfsdienst_invalid_response")
     fehler = _eine_zeile(fehler)[:PROTOTYP_FEHLER_ZEICHEN].rstrip()  # vor dem Ersetzen: das rechnet quadratisch
-    return stand, _ADRESSE_IM_TEXT.sub("…", fehler), ohne_marke, len(vermerke)
+    return stand, _ADRESSE_IM_TEXT.sub("…", fehler), ohne_marke, fassung, len(vermerke)
 
 
 def _eine_zeile(text: Any) -> str:
@@ -2695,12 +2695,20 @@ def _prototyp_metadata(karte: Mapping[str, Any] | None) -> Mapping[str, Any]:
 
 
 def _prototyp_inhalt(karte: Mapping[str, Any] | None, titel: str, auftrag: str, stand: str, fehler: str,
-                     ohne_marke: bool) -> dict[str, Any]:
-    """Text and metadata of the card; size and rating of an existing card stay."""
+                     ohne_marke: bool, fassung: int) -> dict[str, Any]:
+    """Text and metadata of the card; size and rating of an existing card stay.
+
+    `stand_am` stays too while order, state and version are the same, so looking again writes nothing.
+    """
+    bisher = _prototyp_metadata(karte)
+    neu = {"auftrag": auftrag, "stand": stand, "fassung": fassung}
+    stand_am = bisher.get("stand_am")
+    if not isinstance(stand_am, str) or any(bisher.get(feld) != wert for feld, wert in neu.items()):
+        stand_am = _jetzt_iso()
     return {
         "content": _prototyp_text(titel),
-        "metadata": {"width": 320.0, "height": 220.0, **_prototyp_metadata(karte), "art": PROTOTYPE_KIND,
-                     "auftrag": auftrag, "stand": stand, "ohne_markenaussehen": ohne_marke, "fehler": fehler},
+        "metadata": {"width": 320.0, "height": 220.0, **bisher, "art": PROTOTYPE_KIND, **neu, "stand_am": stand_am,
+                     "ohne_markenaussehen": ohne_marke, "fehler": fehler},
     }
 
 
@@ -2736,13 +2744,13 @@ def _prototyp_auffrischen(bubble_id: str, karte: Mapping[str, Any], titel: str) 
         if not _ist_auftrag(auftrag):  # andere Werkzeuge koennen die Karte veraendert haben
             auftrag = ""
             raise ToolError(ENTWURF_UNBEKANNT)
-        stand, fehler, ohne_marke, hinweise = _auftrag_zeigen(auftrag)
+        stand, fehler, ohne_marke, fassung, hinweise = _auftrag_zeigen(auftrag)
     except ToolError as exc:
         if str(exc) != ENTWURF_UNBEKANNT:
             raise
         stand, fehler = "fehler", "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
-        ohne_marke, hinweise = metadata.get("ohne_markenaussehen") is True, 0
-    angaben = (titel, auftrag, stand, fehler, ohne_marke)
+        ohne_marke, fassung, hinweise = metadata.get("ohne_markenaussehen") is True, 0, 0
+    angaben = (titel, auftrag, stand, fehler, ohne_marke, fassung)
     veraltet = False
     if _weicht_ab(karte, _prototyp_inhalt(karte, *angaben)):
         frisch = _prototyp_karte_lesen(bubble_id, karte["id"])
@@ -2773,7 +2781,7 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
         bestellung["marke"] = marke
     auftrag, stand, schon_bestellt = _auftrag_bestellen(bestellung)
 
-    angaben = (titel, auftrag, stand, "", False)
+    angaben = (titel, auftrag, stand, "", False, 0)  # ein offener Auftrag hat noch keine Fassung
     veraltet = karte is None
     try:
         if karte is None:
@@ -2938,8 +2946,7 @@ def _verweis_anlegen(bubble_id: str, karten_id: str, titel: str, neu: Mapping[st
 
 def _verweis_metadata(bisher: Mapping[str, Any], neu: Mapping[str, Any]) -> dict[str, Any]:
     """The stored fields with the new ones on top; "unbekannt" keeps the time of the last known state."""
-    stand_am = (bisher.get("stand_am") if neu["stand"] == "unbekannt"
-                else datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
+    stand_am = bisher.get("stand_am") if neu["stand"] == "unbekannt" else _jetzt_iso()
     return {**bisher, **neu, "stand_am": stand_am}
 
 
