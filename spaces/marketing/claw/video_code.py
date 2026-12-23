@@ -119,7 +119,13 @@ def aufloesen(szene: dict, erlaubt: frozenset[str] | None = None) -> list[str]:
             fehler.append(f"Schritt {i}: {ergebnis}")
             continue
         zeilen, anzeige = ergebnis
-        markiert = st.get("markiert") if isinstance(st.get("markiert"), list) else []
+        # video_slides._felder legt ein Unterobjekt `felder` ueber die flachen Felder: dort stuende erfundener Code
+        # ueber den gelesenen Zeilen. Darum hier herausnehmen; `markiert` darf von dort kommen.
+        nested = st.get("felder") if isinstance(st.get("felder"), dict) else {}
+        roh = nested.get("markiert", st.get("markiert"))
+        markiert = roh if isinstance(roh, list) else []
+        for feld in ("zeilen", "ab_zeile", "datei", "markiert"):
+            nested.pop(feld, None)
         st["zeilen"], st["ab_zeile"] = zeilen, q["von"]
         st["datei"] = f"{anzeige}:{q['von']}-{q['bis']}"[-video_slides.CODE_DATEI_MAX:]
         st["markiert"] = [m for m in markiert if isinstance(m, int) and not isinstance(m, bool) and 0 <= m < len(zeilen)]
