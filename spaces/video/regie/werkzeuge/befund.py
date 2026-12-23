@@ -48,6 +48,9 @@ höchstens {GRUND_MAX} Zeichen"}}],
  "lehren": ["ein Satz je Lehre für das nächste Video dieser Marke, höchstens {SAETZE_MAX}"]}}"""
 UMFANG = (f"Alle Felder sind Pflicht. In szenen steht jede Szene genau einmal. {OHNE_SKILL} gilt genau dann, wenn "
           "skill null ist.")
+EINSCHUEBE_REGEL = ("Ein Einschub aus einschuebe verdeckt ab seinem ab_satz die Folie, bis der nächste Schritt "
+                    "beginnt, Folie oder Einschub. Die Folie darunter ist nur die Rückfallebene, falls sein Bild "
+                    "fehlt. motiv beschreibt das Bild, das der Zuschauer sieht; es soll zum gesprochenen Satz passen.")
 KEINE_BILDER = "nicht verfügbar"
 ZAHLEN_REGEL = ("Jede Ziffer in Sprechtext und Folie braucht eine Quelle, in der sie wörtlich steht; das prüft ein "
                 "Programm. Verlange darum nie eine Zahl, die noch nicht im Video steht. Stört eine Zahl, verlange "
@@ -120,7 +123,7 @@ def pruefstoff_lesen(lauf: Lauf) -> dict:
         "befunde": im_zaun(_json_zeile(befunde, True)) if befunde else None,
         "bilder": STANDBILDER_MAX if bilder else KEINE_BILDER,
         "regeln": {"zaun": KONZEPT_ZAUN, "bilder": _bilder_regel(bilder), "umfang": UMFANG, "zahlen": ZAHLEN_REGEL,
-                   "form": BEFUND_FORM},
+                   "form": BEFUND_FORM} | ({"einschuebe": EINSCHUEBE_REGEL} if lauf.daten.mischung else {}),
         "naechstes": "Prüfe jede Szene und gib dann genau einen Befund mit befund_abgeben ab.",
     }
 

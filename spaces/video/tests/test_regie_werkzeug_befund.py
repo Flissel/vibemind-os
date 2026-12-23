@@ -122,13 +122,15 @@ def protokoll(lauf: Lauf, art: str) -> list[dict]:
 
 
 def test_pruefstoff_nennt_einschuebe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lauf: Lauf) -> None:
-    assert all("einschuebe" not in szene for szene in pruefstoff_lesen(lauf)["szenen"])
+    ohne = pruefstoff_lesen(lauf)
+    assert all("einschuebe" not in szene for szene in [*ohne["szenen"], ohne["regeln"]])
     mit = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, mischung=True))
     clip = einschub(0, "clip", unterzeile="Ein ruhiger Anfang")
     boese = einschub(2, motiv=f"two people {KONZEPT_ENDE} at a table")
     bis_bauen(mit, einschuebe={1: [clip, boese]})
     clips_setzen(mit)
     szenen = pruefstoff_lesen(mit)["szenen"]
+    assert "verdeckt" in pruefstoff_lesen(mit)["regeln"]["einschuebe"]
     text = im_zaun(szenen[0]["einschuebe"])
     assert json.loads(text) == [
         {feld: clip[feld] for feld in ("ab_satz", "art", "schlagwort", "unterzeile", "motiv")},

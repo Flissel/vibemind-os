@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from collections.abc import Collection
 
 from spaces.marketing.claw import video_slides
 from spaces.marketing.claw.video_saetze import saetze
@@ -62,7 +63,9 @@ def regel(mit_figur: bool, clip_szenen: list[int] | None) -> str:
         "fertig, läuft die Folie darunter weiter.\n"
         "motiv beschreibt auf Englisch ein Foto: wer oder was, wo, was gerade geschieht. Zeig, wovon der Satz gerade "
         "spricht, oder ein klares Vergleichsbild dafür: Menschen, Hände, Dinge, Orte. Nie Bildschirme mit Text, "
-        "Schilder, Logos oder Diagramme. Kein Motiv kommt im Video zweimal vor. Schreibst du eine Szene neu, behalte "
+        "Schilder, Logos oder Diagramme. Kein Motiv kommt im Video zweimal vor. Vergeben sind die "
+        "Motive und Clips der angenommenen Szenen (einschuebe) und die der früheren Fassung (bisher) jeder anderen "
+        "offenen Szene. Schreibst du eine Szene neu, behalte "
         "passende Motive wörtlich.\n"
         "schlagwort und unterzeile stehen groß im Bild. Zahlen gehören mit Beleg auf eine Folie, nie in einen "
         "Einschub.\n"
@@ -82,9 +85,9 @@ def _einheitlich(text: object) -> str:
 def _text_fehler(name: str, wert: object, kleinste: int, groesste: int, *, ziffern: bool = True) -> list[str]:
     if not isinstance(wert, str) or not wert.strip():
         return [f"{name} fehlt oder ist kein Text."]
-    fehler = []
-    if len(wert.strip()) < kleinste or len(wert) > groesste:
-        fehler.append(f"{name} hat {len(wert)} Zeichen, erlaubt sind {kleinste} bis {groesste}.")
+    fehler, laenge = [], len(wert.strip())
+    if not kleinste <= laenge <= groesste:
+        fehler.append(f"{name} hat {laenge} Zeichen, erlaubt sind {kleinste} bis {groesste}.")
     if not _einzeilig(wert):
         fehler.append(f"{name} enthält einen Umbruch oder ein Steuerzeichen.")
     if not ziffern and any(zeichen.isnumeric() for zeichen in wert):
@@ -119,8 +122,9 @@ def _einschub_fehler(einschub: object, anzahl: int, mit_figur: bool, clip_erlaub
     if art == "clip":
         fehler += _text_fehler("bewegung", einschub.get("bewegung"), BEWEGUNG_MIN, BEWEGUNG_MAX)
     fehler += _text_fehler("schlagwort", einschub.get("schlagwort"), 1, video_slides.SCHLAGWORT_MAX, ziffern=False)
-    if einschub.get("unterzeile") not in (None, ""):
-        fehler += _text_fehler("unterzeile", einschub["unterzeile"], 1, video_slides.ZEILE_MAX, ziffern=False)
+    unterzeile = einschub.get("unterzeile")
+    if unterzeile is not None and (not isinstance(unterzeile, str) or unterzeile.strip()):    # leer heisst: keine
+        fehler += _text_fehler("unterzeile", unterzeile, 1, video_slides.ZEILE_MAX, ziffern=False)
     return fehler
 
 
@@ -196,24 +200,44 @@ def pruefen(szene: dict, *, mit_figur: bool, clip_erlaubt: bool) -> list[str]:
     return fehler
 
 
-def video_fehler(szenen: dict[int, dict]) -> dict[int, list[str]]:
-    """Was erst ueber alle Szenen auffaellt, je Nummer der spaeteren Szene: ein Motiv, das es schon gibt (gross und
-    klein geschrieben gleich), und Clips ueber ``CLIPS_MAX`` hinaus."""
+def _bilder(szene: dict) -> list[tuple[int, str, str]]:
+    """Nummer, Art und vereinheitlichtes Motiv der Einschuebe, die ein Bild oder einen Clip brauchen; Unsinn faellt
+    weg, den meldet ``pruefen``."""
+    mischung = szene.get("mischung")
+    return [(i, e["art"], _einheitlich(e["motiv"]).casefold())
+            for i, e in enumerate(mischung if isinstance(mischung, list) else [], 1)
+            if isinstance(e, dict) and e.get("art") in ("bild", "clip") and isinstance(e.get("motiv"), str)]
+
+
+def neben_fehler(szene: dict, andere: dict[int, dict]) -> list[str]:
+    """Was in ``szene`` neben den anderen Szenen des Videos nicht geht: ein Motiv, das es dort schon gibt (gross und
+    klein geschrieben gleich), und ein Clip ueber ``CLIPS_MAX`` hinaus."""
+    vergeben = {nr: _bilder(text) for nr, text in sorted(andere.items())}
+    motive: dict[str, int] = {}
+    for nr, bilder in vergeben.items():
+        for _, _, motiv in bilder:
+            motive.setdefault(motiv, nr)
+    clips = [str(nr) for nr, bilder in vergeben.items() for _, art, _ in bilder if art == "clip"]
+    fehler = []
+    for i, art, motiv in _bilder(szene):
+        if motiv in motive:
+            fehler.append(f"Einschub {i}: Das Motiv gibt es schon in Szene {motive[motiv]}. Nimm ein anderes.")
+        if art == "clip" and len(clips) >= CLIPS_MAX:
+            fehler.append(f"Einschub {i}: Clips gibt es schon in den Szenen {', '.join(clips)}, und im ganzen Video "
+                          f"sind höchstens {CLIPS_MAX} Clips erlaubt. Nimm hier ein bild.")
+    return fehler
+
+
+def video_fehler(szenen: dict[int, dict], zuerst: Collection[int] = ()) -> dict[int, list[str]]:
+    """``neben_fehler`` ueber alle Szenen, je Nummer der spaeteren. Szenen in ``zuerst`` stehen fest: Ein Verstoss
+    trifft nach Moeglichkeit eine andere."""
     fehler: dict[int, list[str]] = {}
-    gesehen: dict[str, int] = {}
-    clips = 0
-    for nr, szene in sorted(szenen.items()):
-        for einschub in szene.get("mischung") or []:
-            if einschub["art"] == "figur":
-                continue
-            zuerst = gesehen.setdefault(_einheitlich(einschub["motiv"]).casefold(), nr)
-            if zuerst != nr:
-                fehler.setdefault(nr, []).append(f"Das Motiv ab Satz {einschub['ab_satz']} gibt es schon in Szene "
-                                                 f"{zuerst}. Nimm ein anderes.")
-            if einschub["art"] == "clip":
-                clips += 1
-                if clips > CLIPS_MAX:
-                    fehler.setdefault(nr, []).append(f"Das Video hat schon {CLIPS_MAX} Clips. Nimm hier ein bild.")
+    davor: dict[int, dict] = {}
+    for nr in sorted(szenen, key=lambda nr: (nr not in zuerst, nr)):
+        saetze = neben_fehler(szenen[nr], davor)
+        if saetze:
+            fehler[nr] = saetze
+        davor[nr] = szenen[nr]
     return fehler
 
 
@@ -238,7 +262,7 @@ def mischen(bild: dict, mischung: list[dict], medien: dict[str, tuple[str, str]]
             schritt = {"vorlage": medium[0], "ab_satz": einschub["ab_satz"], "datei": medium[1]}
         else:
             continue
-        plan[einschub["ab_satz"]] = schritt | {feld: einschub[feld] for feld in ("schlagwort", "unterzeile")
-                                               if einschub.get(feld)}
+        plan[einschub["ab_satz"]] = schritt | {feld: text for feld in ("schlagwort", "unterzeile")
+                                               if (text := (einschub.get(feld) or "").strip())}
     gemischt["schritte"] = [plan[ab] for ab in sorted(plan)]
     return gemischt

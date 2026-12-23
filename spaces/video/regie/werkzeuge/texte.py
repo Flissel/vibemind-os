@@ -474,6 +474,12 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
     abgelehnt: dict[int, list[str]] = {}
     verbraucht: dict[int, str] = {}
 
+    def andere(nr: int) -> dict[int, dict]:
+        """Was neben Szene ``nr`` im Video steht. Eine offene zaehlt mit ihrer frueheren Fassung, die kann wieder
+        gelten."""
+        texte = {zeile["nr"]: zeile["text"] or zeile.get("ersatz") for zeile in stand["szenen"] if zeile["nr"] != nr}
+        return {nr: text for nr, text in texte.items() if text is not None}
+
     def versuch(zeile: dict, saetze: list[str]) -> None:
         abgelehnt[zeile["nr"]] = saetze
         zeile["versuche"] += 1
@@ -494,7 +500,7 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
             # Bei einer zurueckgegebenen Szene geht der Wunsch dem Laengenziel vor, wie in der Werkbank.
             nachbar = video_texte.video_pruefen({nr: szene}, vorher=davor and video_texte.vorlagen_folge(davor),
                                                 ziel_woerter=ziel if zeile["runde"] == 0 else None)
-            saetze = list(dict.fromkeys(fehler[nr] + nachbar.get(nr, [])))
+            saetze = list(dict.fromkeys(fehler[nr] + nachbar.get(nr, []) + mischung.neben_fehler(szene, andere(nr))))
             if saetze and "ersatz" in zeile and zeile["versuche"] + 1 >= VERSUCHE_SZENE:
                 zeile.update(text=zeile.pop("ersatz"), bisher=None, wunsch=None, versuche=VERSUCHE_SZENE,
                              gescheitert=saetze[0])
@@ -512,8 +518,12 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
         # mehr einen, werden alle betroffenen offen, und der Lauf haelt.
         texte = {nr: zeile["text"] for nr, zeile in zeilen.items()}
         befunde = video_texte.video_pruefen(texte)
-        for nr, saetze in mischung.video_fehler(texte).items():
-            befunde.setdefault(nr, []).extend(saetze)
+        # Einschuebe sind schon bei der Annahme verglichen. Stoeren kann nur noch eine zurueckgeholte Fassung; dann wird
+        # eine neu geschriebene Szene offen, die ihre eigene noch hat. Gibt es keine, bleibt es so, statt zu halten.
+        neu = {nr for nr, zeile in zeilen.items() if "ersatz" in zeile and zeile["versuche"] + 1 < VERSUCHE_SZENE}
+        for nr, saetze in mischung.video_fehler(texte, zuerst=set(zeilen) - neu).items():
+            if nr in neu:
+                befunde.setdefault(nr, []).extend(saetze)
         mit_versuch = {nr: saetze for nr, saetze in befunde.items() if zeilen[nr]["versuche"] + 1 < VERSUCHE_SZENE}
         for nr, saetze in (mit_versuch or befunde).items():
             zeilen[nr].update(bisher=zeilen[nr]["text"], wunsch=" ".join(saetze), text=None, clip=None)
@@ -616,7 +626,10 @@ def _regeln(lauf: Lauf, daten: dict) -> dict:
 
 def _szene_zeigen(zeile: dict) -> dict:
     if zeile["text"] is not None:
-        return {"nr": zeile["nr"]}
+        if "mischung" not in zeile["text"]:
+            return {"nr": zeile["nr"]}
+        einschuebe = [{feld: e[feld] for feld in ("art", "motiv") if feld in e} for e in zeile["text"]["mischung"]]
+        return {"nr": zeile["nr"], "einschuebe": im_zaun(_json_zeile(einschuebe, True))}
     return {"nr": zeile["nr"], "bildart": zeile["bildart"],
             "wunsch": None if zeile["wunsch"] is None else im_zaun(zeile["wunsch"]),
             "bisher": None if zeile["bisher"] is None else im_zaun(_json_zeile(zeile["bisher"], True))}

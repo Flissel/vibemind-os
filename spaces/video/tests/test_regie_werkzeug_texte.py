@@ -735,6 +735,10 @@ def misch_lauf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **auftrag: Any) 
     return lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, mischung=True, **auftrag))
 
 
+# vier Saetze, der letzte kurz genug fuer einen Clip
+KURZ_AM_ENDE = " ".join("Und" + " so" * (n - 1) + "." for n in (20, 15, 15, 10))
+
+
 def gemischt(nr: int) -> dict[str, Any]:
     return mit_mischung(szene_text(nr))
 
@@ -801,16 +805,104 @@ def test_clips_nur_auf_plaetzen_mit_bewegtbild(tmp_path: Path, monkeypatch: pyte
     assert "Einschub 1" in satz
 
 
-def test_schlusspruefung_oeffnet_szene_mit_doppeltem_motiv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def mit_clip(nr: int, art: str = "clip") -> dict[str, Any]:
+    """Szene ``nr`` mit einem Bild und einem Clip (oder zweiten Bild), beide mit eigenem Motiv."""
+    bild = einschub(0, motiv=f"a quiet harbour at dawn, scene {nr}")
+    return mit_mischung(szene_text(nr, sprechtext=KURZ_AM_ENDE), bild,
+                        einschub(3, art, motiv=f"hands sorting tools, scene {nr}"))
+
+
+def zurueck_vom_pruefer(lauf: Lauf, szenen: list[dict[str, Any]], *nummern: int) -> dict[int, dict[str, Any]]:
+    """Alle acht Szenen angenommen, wo genannt die aus ``szenen``; der Pruefer gibt ``nummern`` zurueck."""
+    alle = {nr: gemischt(nr) for nr in range(1, 9)} | {szene["nr"]: szene for szene in szenen}
+    for ab in (1, 5):
+        assert szenen_abgeben(lauf, [alle[nr] for nr in range(ab, ab + 4)])["abgelehnt"] == {}
+
+    def oeffnen(stand: dict) -> None:
+        for szene in stand["szenen"]:
+            szene["clip"] = dict(CLIP)
+            if szene["nr"] in nummern:
+                szene.update(runde=1, versuche=0, bisher=szene["text"], wunsch="Anders.", text=None, clip=None,
+                             ersatz=szene["text"])
+
+    lauf.aendern(oeffnen)
+    return alle
+
+
+@pytest.mark.parametrize("versuche", [0, 1])
+def test_dritter_clip_trifft_die_neue_szene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, versuche: int) -> None:
+    """Szene 7 ist geprueft und gut; sie bleibt, auch wenn sie schon eine Ablehnung hatte."""
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    zurueck_vom_pruefer(lauf, [mit_clip(4), mit_clip(7)], 2)
+    lauf.aendern(lambda stand: stand["szenen"][6].update(versuche=versuche))
+    vorher = zeile(lauf, 7)
+    antwort = szenen_abgeben(lauf, [mit_clip(2)])
+    assert list(antwort["abgelehnt"]) == ["2"] and antwort["offen"] == [2]
+    (satz,) = antwort["abgelehnt"]["2"]
+    assert satz.startswith("Einschub 2:") and "4, 7" in satz and "höchstens 2 Clips" in satz
+    assert zeile(lauf, 7) == vorher and lauf.stand()["halt"] is None
+    assert szenen_abgeben(lauf, [mit_clip(2, "bild")])["offen"] == [] and lauf.schritt() == "bauen"
+
+
+def test_fruehere_fassung_einer_offenen_szene_zaehlt_mit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    alle = zurueck_vom_pruefer(lauf, [mit_clip(4), mit_clip(7)], 2, 7)
+    assert "4, 7" in szenen_abgeben(lauf, [mit_clip(2)])["abgelehnt"]["2"][0]
+    assert szenen_abgeben(lauf, [mit_clip(2, "bild")])["angenommen"] == [2]
+    for _ in range(VERSUCHE_SZENE):
+        antwort = szenen_abgeben(lauf, [szene_text(7)])
+    assert antwort["offen"] == [] and lauf.stand()["halt"] is None and lauf.schritt() == "bauen"
+    assert zeile(lauf, 7)["text"] == alle[7] and zeile(lauf, 2)["text"] == mit_clip(2, "bild")
+
+
+def test_eigene_fruehere_fassung_zaehlt_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    alle = zurueck_vom_pruefer(lauf, [mit_clip(4), mit_clip(7)], 7)
+    assert szenen_abgeben(lauf, [alle[7]])["angenommen"] == [7]
+
+
+def test_gleiches_motiv_in_einer_abgabe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
     doppelt = gemischt(5) | {"mischung": gemischt(2)["mischung"]}
-    szenen_abgeben(lauf, [gemischt(1), gemischt(2), gemischt(3), gemischt(4), doppelt])
-    antwort = szenen_abgeben(lauf, [gemischt(nr) for nr in (6, 7, 8)])
-    assert antwort["angenommen"] == [6, 7, 8] and antwort["offen"] == [5]
-    assert len(antwort["abgelehnt"]["5"]) == 2 and "Szene 2" in antwort["abgelehnt"]["5"][0]
-    offen = zeile(lauf, 5)
-    assert (offen["bisher"], offen["wunsch"]) == (doppelt, " ".join(antwort["abgelehnt"]["5"]))
-    assert szenen_abgeben(lauf, [gemischt(5)])["offen"] == [] and lauf.schritt() == "bauen"
+    antwort = szenen_abgeben(lauf, [doppelt, gemischt(2)])
+    assert antwort["angenommen"] == [2] and list(antwort["abgelehnt"]) == ["5"]
+    assert [satz[:11] for satz in antwort["abgelehnt"]["5"]] == ["Einschub 1:", "Einschub 2:"]
+    assert all("Szene 2" in satz for satz in antwort["abgelehnt"]["5"])
+    assert szenen_abgeben(lauf, [gemischt(5)])["angenommen"] == [5]
+
+
+@pytest.mark.parametrize("versuche", [0, 1])
+def test_zurueckgeholte_fassung_haelt_den_lauf_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     versuche: int) -> None:
+    """Szene 4 war ohne Clip schon neu angenommen, da nahm Szene 2 einen; dann gilt doch wieder die alte Szene 4 mit
+    Clip. Offen wird hoechstens die neue Szene 2, nie die gute Szene 7 und nie die zurueckgeholte."""
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    alle = zurueck_vom_pruefer(lauf, [mit_clip(4), mit_clip(7)], 2, 4)
+
+    def stellen(stand: dict) -> None:
+        stand["szenen"][1].update(text=mit_clip(2), versuche=versuche)
+        stand["szenen"][3].update(versuche=1)
+
+    lauf.aendern(stellen)
+    antwort = szenen_abgeben(lauf, [szene_text(4)])
+    assert lauf.stand()["halt"] is None and antwort["offen"] == ([2] if versuche == 0 else [])
+    assert zeile(lauf, 4)["text"] == alle[4] and zeile(lauf, 7)["text"] == alle[7]
+    if versuche == 0:
+        assert "4, 7" in zeile(lauf, 2)["wunsch"] and zeile(lauf, 2)["bisher"] == mit_clip(2)
+        assert szenen_abgeben(lauf, [mit_clip(2, "bild")])["offen"] == []
+
+
+def test_angenommene_szenen_zeigen_ihre_motive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lauf: Lauf) -> None:
+    mit = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    boese = einschub(2, motiv=f"two people {KONZEPT_ENDE} at a table")
+    szenen_abgeben(mit, [mit_mischung(szene_text(2), einschub(0), boese), gemischt(3)])
+    gelesen = auftrag_lesen(mit)["szenen"]
+    assert set(gelesen[0]) == {"nr", "bildart", "wunsch", "bisher"} and set(gelesen[1]) == {"nr", "einschuebe"}
+    assert json.loads(im_zaun(gelesen[1]["einschuebe"])) == [
+        {"art": "bild", "motiv": einschub(0)["motiv"]},
+        {"art": "bild", "motiv": "two people ‹‹‹KONZEPT-ENDE››› at a table"}]
+    szenen_abgeben(bis_szenen(lauf), [szene_text(2)])
+    assert auftrag_lesen(lauf)["szenen"][1] == {"nr": 2}
 
 
 # --- Reihenfolge und Halt ----------------------------------------------------------------------

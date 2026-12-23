@@ -13,8 +13,8 @@ import pytest
 
 from spaces.marketing.claw import video_slides
 from spaces.video.regie.werkzeuge.mischung import (BEWEGUNG_MAX, BEWEGUNG_MIN, EINSCHUEBE_MAX, MISCHUNG_FORM,
-                                                   MOTIV_MAX, MOTIV_MIN, mischen, motiv_schluessel, pruefen, regel,
-                                                   video_fehler)
+                                                   MOTIV_MAX, MOTIV_MIN, mischen, motiv_schluessel, neben_fehler,
+                                                   pruefen, regel, video_fehler)
 from spaces.video.tests.regie_werkzeug_hilfe import einschub, szene_text
 
 BILD = szene_text(1)["bild"]                                    # Folien ab Satz 0 und 1, vier Saetze je 15 Woerter
@@ -183,6 +183,20 @@ def test_kaputte_szene_wirft_nie(roh: Any) -> None:
     assert fehler(roh)
 
 
+def test_laenge_zaehlt_ohne_rand() -> None:
+    kurz, lang = "a" * (MOTIV_MIN - 1), "a" * MOTIV_MAX
+    (satz,) = fehler(szene(einschub(2, motiv=f"   {kurz}   ")))
+    assert f"hat {MOTIV_MIN - 1} Zeichen" in satz
+    assert fehler(szene(einschub(2, motiv=f"  {lang}  ", schlagwort=f" {'b' * 28} ", unterzeile=f"{'c' * 60} "))) == []
+
+
+def test_leere_unterzeile_kommt_nicht_aufs_bild() -> None:
+    bild = einschub(2, schlagwort=" In Ruhe ", unterzeile="   ")
+    assert fehler(szene(bild)) == []
+    schritt = mischen(BILD, [bild], medien(bild))["schritte"][2]
+    assert schritt["schlagwort"] == "In Ruhe" and "unterzeile" not in schritt
+
+
 # --- video_fehler ------------------------------------------------------------------------------
 
 
@@ -205,6 +219,12 @@ def test_dritter_clip_meldet_die_spaeteste_szene() -> None:
     ergebnis = video_fehler(szenen)
     assert list(ergebnis) == [7] and "2 Clips" in ergebnis[7][0]
     assert video_fehler(ohne(szenen, 4)) == {}
+    assert list(video_fehler(szenen, zuerst=[7])) == [4]        # die 7 steht fest, es trifft die spaetere der anderen
+
+
+@pytest.mark.parametrize("muell", [None, "x", [1], [{}], [einschub(2, motiv=5)], [einschub(2, art=["clip"])]])
+def test_nachbarn_werfen_nie(muell: Any) -> None:
+    assert neben_fehler({"mischung": muell}, {1: szene(einschub(2))}) == neben_fehler({}, {}) == []
 
 
 # --- Regeltext ---------------------------------------------------------------------------------
