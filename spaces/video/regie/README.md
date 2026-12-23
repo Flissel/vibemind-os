@@ -17,8 +17,8 @@ JSON-Beispiele, Ordner, Pfade mit `<…>`, CSS-Stücke. Ein Wort gilt als gefund
    Szenen. Der Lauf hält nach 3 Ablehnungen (Konzept, Gliederung, Befund), 2 je Szene, 5 unlesbaren Abgaben in Folge.
 3. **Bauen:** je Szene Ton oder Stille, dann der Clip. Gebaut wird nur, wenn 3 GB Speicher frei sind und die Werkbank
    aus ist oder ihre letzte Meldung höchstens 45 s alt ist und keine Arbeit nennt. Nach 30 Minuten Warten hält der Lauf.
-4. **Prüfen:** Im ersten Befund kann der Prüfer jede Szene einmal zurückgeben. Sie wird neu geschrieben und gebaut, dann
-   folgt der zweite Befund. Was er noch bemängelt, steht als offener Punkt im Bericht; das Video entsteht trotzdem.
+4. **Prüfen:** Im ersten Befund kann der Prüfer jede Szene einmal zurückgeben. Sie wird neu geschrieben (scheitert das,
+   gilt die frühere Fassung) und gebaut. Was der zweite Befund bemängelt, steht offen im Bericht; das Video entsteht.
 5. **Zusammenfügen**, dann Eintrag ins Werkbuch der Marke (nicht im Trockenlauf) und Bericht.
 
 Alle Befehle laufen in der Wurzel des Repositorys:

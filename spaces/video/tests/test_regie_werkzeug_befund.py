@@ -136,11 +136,43 @@ def test_nachbessern_oeffnet_die_szene(lauf: Lauf) -> None:
     assert antwort["zurueck"] == [2]
     nachher = lauf.stand()["szenen"]
     assert nachher[1] == vorher[1] | {"runde": 1, "versuche": 0, "bisher": vorher[1]["text"],
-                                      "wunsch": "Der Einstieg ist zu lang.", "text": None, "clip": None}
+                                      "wunsch": "Der Einstieg ist zu lang.", "text": None, "clip": None,
+                                      "ersatz": vorher[1]["text"]}
     assert nachher[:1] + nachher[2:] == vorher[:1] + vorher[2:]
     assert lauf.stand()["befunde"][0]["offen"] == []
     assert lauf.schritt() == "szenen"
     assert "Der Einstieg ist zu lang." in im_zaun(auftrag_lesen(lauf)["szenen"][1]["wunsch"])
+
+
+def test_gescheiterte_nachbesserung_behaelt_die_fruehere_fassung(lauf: Lauf) -> None:
+    """Der erste echte Lauf hielt hier: Der Pruefer verlangte eine Zahl, die keine Quelle hat."""
+    vorher = lauf.stand()["szenen"][3]["text"]
+    befund_abgeben(lauf, befund_text(lauf, {4: "Zeige 3 Stufen."}))
+    ohne_beleg = szene_text(4, ["zahl", "vergleich"], belege=[], ohne_sachaussage=True)
+    assert szenen_abgeben(lauf, [ohne_beleg])["offen"] == [4]
+    antwort = szenen_abgeben(lauf, [ohne_beleg])
+    assert antwort["angenommen"] == [] and antwort["offen"] == [] and lauf.stand()["halt"] is None
+    assert "keinen Beleg" in antwort["abgelehnt"]["4"][0] and "frühere Fassung" in antwort["abgelehnt"]["4"][-1]
+    szene = lauf.stand()["szenen"][3]
+    assert (szene["text"], szene["bisher"], szene["wunsch"], szene["runde"]) == (vorher, None, None, 1)
+    assert "ersatz" not in szene and lauf.schritt() == "bauen"
+    assert protokoll(lauf, "nachbesserung_gescheitert")[0]["nr"] == 4
+
+    clips_setzen(lauf)
+    befund_abgeben(lauf, befund_text(lauf, offen=["Der Schluss ist knapp."]))
+    offen = lauf.stand()["befunde"][1]["offen"]
+    assert offen[0].startswith("Szene 4: Die Nachbesserung gelang nicht") and offen[1:] == ["Der Schluss ist knapp."]
+
+
+def test_fruehere_fassung_hilft_nur_einmal(lauf: Lauf) -> None:
+    """Passt sie nicht mehr zu den neuen Nachbarn, haelt der Lauf wie sonst, statt sich im Kreis zu drehen."""
+    folge = [schritt["vorlage"] for schritt in lauf.stand()["szenen"][3]["text"]["bild"]["schritte"]]
+    befund_abgeben(lauf, befund_text(lauf, {4: "Zu lang.", 5: "Anderes Bild."}))
+    assert szenen_abgeben(lauf, [szene_text(5, folge)])["angenommen"] == [5]
+    szenen_abgeben(lauf, [szene_text(4, sprechtext="Viel zu kurz.")])
+    antwort = szenen_abgeben(lauf, [szene_text(4, sprechtext="Viel zu kurz.")])
+    assert antwort["offen"] == [5]      # sie hat noch einen Versuch und kann es beheben
+    assert "ersatz" not in lauf.stand()["szenen"][3]
 
 
 def test_zweite_rueckgabe_oeffnet_nicht(lauf: Lauf) -> None:
@@ -374,6 +406,11 @@ def test_pruefstoff_ohne_skill(lauf: Lauf) -> None:
     assert stoff["skill"] is None and stoff["bauplan"] is None
     # 3 Minuten auf 8 Szenen: das Laengenziel, das auch die Regie bekam
     assert stoff["szenen"][0]["soll_s"] == pytest.approx(22, abs=1)
+
+
+def test_pruefer_kennt_die_belegregel(lauf: Lauf) -> None:
+    regel = pruefstoff_lesen(lauf)["regeln"]["zahlen"]
+    assert "Quelle" in regel and "Verlange" in regel
 
 
 def test_pruefstoff_sagt_ob_es_bilder_gibt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lauf: Lauf) -> None:

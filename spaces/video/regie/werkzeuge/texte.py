@@ -4,6 +4,7 @@ Der Agent ``video-regie`` schreibt, dieses Modul entscheidet; die Regeln selbst 
 ``video_bild``, ``video_code`` und ``bauplan``. Eine Abgabe, die nicht gilt, ist ``Abgelehnt`` mit Saetzen fuer den
 Agenten; bei Szenen steht jede Ablehnung unter ihrer Nummer, und die anderen Szenen der Abgabe bleiben davon unberuehrt.
 
+- **Nachbesserung:** Scheitert eine vom Pruefer zurueckgegebene Szene, gilt wieder ihre fruehere Fassung (``ersatz``).
 - **Versuche:** Gezaehlt werden Ablehnungen, je Szene und Runde bis ``VERSUCHE_SZENE``, bei Konzept und Gliederung bis
   ``VERSUCHE_FORM``; danach haelt der Lauf. Unlesbares zaehlt eigens (``unlesbar`` im Stand, nur in Folge).
 - **Belege:** Ein Konzept des Betreibers ist eine Quelle. Eines der Regie ist keine, sonst koennte sie eine Zahl
@@ -42,6 +43,7 @@ from .vorgaben import eigenes_konzept, eingabe, erlaubte_ordner, material, skill
 
 VERSUCHE_SZENE = 2
 VERSUCHE_FORM = 3
+_BEHAELT = "behält ihre frühere Fassung. Gib sie nicht noch einmal ab."
 SZENEN_JE_ABGABE = 5
 UNLESBAR_MAX = 5
 
@@ -418,7 +420,8 @@ def _szenen_pruefen(lauf: Lauf, szenen: list[dict]) -> dict[int, list[str]]:
 def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
                  ziel: int | None) -> tuple[dict[int, list[str]], tuple[int, str] | None]:
     """Traegt eine Abgabe in den Stand ein. Zurueck kommen die Ablehnungen und, wenn eine Szene keinen Versuch mehr hat,
-    ihre Nummer mit dem ersten Satz."""
+    ihre Nummer mit dem ersten Satz. Hat der Pruefer sie zurueckgegeben, gilt stattdessen einmal wieder die Fassung, die
+    er gesehen hat (``ersatz``); der Satz steht dann als ``gescheitert`` an der Szene."""
     zeilen = {zeile["nr"]: zeile for zeile in stand["szenen"]}
     anzahl = Counter(szene["nr"] for szene in szenen)
     abgelehnt: dict[int, list[str]] = {}
@@ -445,7 +448,11 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
             nachbar = video_texte.video_pruefen({nr: szene}, vorher=davor and video_texte.vorlagen_folge(davor),
                                                 ziel_woerter=ziel if zeile["runde"] == 0 else None)
             saetze = list(dict.fromkeys(fehler[nr] + nachbar.get(nr, [])))
-            if saetze:
+            if saetze and "ersatz" in zeile and zeile["versuche"] + 1 >= VERSUCHE_SZENE:
+                zeile.update(text=zeile.pop("ersatz"), bisher=None, wunsch=None, versuche=VERSUCHE_SZENE,
+                             gescheitert=saetze[0])
+                abgelehnt[nr] = [*saetze, f"Szene {nr} {_BEHAELT}"]
+            elif saetze:
                 versuch(zeile, saetze)
             else:
                 zeile.update(text=szene, bisher=None, wunsch=None)
@@ -486,6 +493,9 @@ def szenen_abgeben(lauf: Lauf, szenen: list) -> dict:
         return [zeile["nr"] for zeile in stand["szenen"] if zeile["text"] is None], abgelehnt, verbraucht
 
     offen, abgelehnt, verbraucht = lauf.aendern(eintragen)
+    for nr, saetze in abgelehnt.items():
+        if saetze[-1].endswith(_BEHAELT):
+            lauf.protokoll("nachbesserung_gescheitert", nr=nr, grund=saetze[0])
     if verbraucht is not None:
         versuche_verbraucht(lauf, f"Szene {verbraucht[0]} wurde zweimal", verbraucht[1])
     return {"angenommen": sorted({szene["nr"] for szene in gelesen} - set(abgelehnt)),

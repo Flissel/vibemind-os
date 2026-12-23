@@ -49,6 +49,10 @@ höchstens {GRUND_MAX} Zeichen"}}],
 UMFANG = (f"Alle Felder sind Pflicht. In szenen steht jede Szene genau einmal. {OHNE_SKILL} gilt genau dann, wenn "
           "skill null ist.")
 KEINE_BILDER = "nicht verfügbar"
+ZAHLEN_REGEL = ("Jede Ziffer in Sprechtext und Folie braucht eine Quelle, in der sie wörtlich steht; das prüft ein "
+                "Programm. Verlange darum nie eine Zahl, die noch nicht im Video steht. Stört eine Zahl, verlange "
+                "Worte an ihrer Stelle. Schreibt der Bauplan dort eine Zahlfolie vor, bleibt ihre Zahl, und du "
+                "verlangst, dass der Satz sie erklärt.")
 
 _NICHTS = "Es gibt gerade nichts zu prüfen. Beende deine Antwort."
 
@@ -105,7 +109,8 @@ def pruefstoff_lesen(lauf: Lauf) -> dict:
                     "woerter": len(zeile["text"]["sprechtext"].split())} for zeile in stand["szenen"]],
         "befunde": im_zaun(_json_zeile(befunde, True)) if befunde else None,
         "bilder": STANDBILDER_MAX if bilder else KEINE_BILDER,
-        "regeln": {"zaun": KONZEPT_ZAUN, "bilder": _bilder_regel(bilder), "umfang": UMFANG, "form": BEFUND_FORM},
+        "regeln": {"zaun": KONZEPT_ZAUN, "bilder": _bilder_regel(bilder), "umfang": UMFANG, "zahlen": ZAHLEN_REGEL,
+                   "form": BEFUND_FORM},
         "naechstes": "Prüfe jede Szene und gib dann genau einen Befund mit befund_abgeben ab.",
     }
 
@@ -200,9 +205,12 @@ def _annehmen(stand: dict, befund: dict) -> None:
         if szene["urteil"] != NACHBESSERN:
             continue
         if runde == 0:
-            zeile.update(runde=1, versuche=0, bisher=zeile["text"], wunsch=szene["grund"], text=None, clip=None)
+            zeile.update(runde=1, versuche=0, bisher=zeile["text"], wunsch=szene["grund"], text=None, clip=None,
+                         ersatz=zeile["text"])
         else:
             gruende.append(f"Szene {szene['nr']}: {szene['grund']}")
+    gruende += [f"Szene {nr}: Die Nachbesserung gelang nicht, im Video steht die frühere Fassung. {zeile['gescheitert']}"
+                for nr, zeile in zeilen.items() if "gescheitert" in zeile]
     neu["offen"] = gruende + neu["offen"]
     # Was die erste Runde gesehen hat, gilt nur fuer dieselbe Fassung. ``runde`` reicht dafuer nicht: Auch die
     # Schlusspruefung in ``texte`` laesst Szenen neu schreiben.
