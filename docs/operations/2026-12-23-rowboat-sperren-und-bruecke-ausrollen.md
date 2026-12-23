@@ -390,8 +390,13 @@ Nicht zurückholen lassen sich die älteren Sicherungen `werkzeuge.env.vor-*`, d
 
 ### Schritt 6. Browser-Brücke am PC (Paket C, Schritt 1)
 
-Der Betreiber hat laut Koordination am 23.12. Ja gesagt. Begonnen ist nichts. Der Ablauf unten ist am Code geprüft,
-aber keiner der Befehle lief gegen die Zentrale, den Tresor oder die Aufgabenplanung.
+**Ausgerollt am 23.12. um 15:16 durch die Koordination, mit Ja des Betreibers.** Gelaufen sind 6.1 bis 6.4, 6.6
+und 6.7 ohne den Aufruf aus einem Chat. Eine Firewall-Regel (6.5) wurde nicht angelegt. Der Betriebs-Checkout
+steht seitdem auf dem lokalen Commit `6fca82ae` (Zweig `cc/pc-browser-betrieb`, nicht hochgeladen). Geprüft: Von
+der Zentrale antwortet die Brücke ohne Schlüssel mit 403; ein direkter Aufruf von `pc_browser` am Werkzeug-Dienst,
+ohne Modell, meldet „Browser MCP ist am PC nicht eingerichtet.“, und das Log am PC nennt den Ausgang
+`nicht_eingerichtet`. Der Ablauf unten bleibt als Anleitung für einen neuen Schlüssel oder einen neuen Rechner
+stehen.
 
 Voraussetzungen:
 
