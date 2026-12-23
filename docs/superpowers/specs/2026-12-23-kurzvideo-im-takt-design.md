@@ -44,7 +44,8 @@ bezahltes Bewegtbild, Bild als Datei oder als Motiv).
   Zentrale schreibt, braucht dort den neuen Skill; das Ablegen und die Probe im Chat brauchen je ein eigenes Ja.
 - N7: Höchstens 20 erzeugte Bilder je Konzept. Ein Bild braucht lokal rund zwei Minuten, der erste Start des
   Bildmodells rund zehn.
-- N8: Die Kamerafahrt je Bild (hinein, heraus) setzt das Programm im Wechsel; das Konzept nennt sie nicht.
+- N8: Die Kamerafahrt je Bild setzt das Programm (hinein und heraus im Wechsel, ganz kurze Bilder nah); das Konzept
+  nennt sie nicht.
 
 ## Ziele, Nicht-Ziele, Anti-Ziele
 
@@ -140,9 +141,11 @@ Wie Version 1, mit diesen Änderungen:
 - Bildfolge eines Abschnitts mit `n` Wörtern und `m` Bildern: Das erste Bild beginnt bei Wort 0. Entweder tragen alle
   weiteren Bilder `bei` oder keines. Mit `bei` beginnt das Bild am ersten Vorkommen der Wortfolge hinter dem Beginn des
   Bildes davor (Vergleich ohne Groß- und Kleinschreibung und ohne Satzzeichen an den Wortenden). Ohne `bei` beginnt
-  Bild `k` (ab 0) bei Wort `round(k·n/m)`. Jedes Bild umfasst mindestens 3 Wörter. Verstöße sind ein Satz („Abschnitt
-  4: "bei" im 2. Bild nennt Wörter, die in "sagt" dahinter nicht vorkommen.“, „Abschnitt 4: Jedes Bild braucht
-  mindestens 3 Wörter; das 2. Bild hat 1.“).
+  Bild `k` (ab 0) bei Wort `round(k·n/m)` (ab ,5 aufgerundet). Jedes Bild umfasst mindestens ein Wort: Das
+  abgenommene Probe-Reel zeigt an einer Stelle drei Bilder auf drei Wörtern. Ein Verstoß ist ein Satz („Abschnitt 4:
+  "bei" im 2. Bild nennt Wörter, die in "sagt" dahinter nicht vorkommen.“).
+- `schlagwort` ist auch bei `bild` freiwillig (Version 1 verlangte es). Das abgenommene Probe-Reel zeigt keines, und
+  die Werkbank verlangt es hochkant nicht.
 - `folie`: statt `zeigt` das Objekt `felder`, wörtlich, mit genau den Feldern, die die Werkbank für die Vorlage
   verlangt (`video_slides._felder_fehler`), alle Pflicht: `titel` hat `zeile` und `unterzeile`; `zahl` hat `zahl`
   (höchstens 12 Zeichen), `einheit` und `erklaerung`; `zitat` hat `zitat` und `von`; `stichpunkte` hat
@@ -192,8 +195,9 @@ Ablauf im Arbeiter, an der Stelle der heutigen Gliederung:
    `avatar`, `bild` → `bildszene`, `clip` → `clipszene` (eigene `.mp4`) oder Ersatzbild 2, `folie` → die Folienart mit
    ihren `felder`. `ab_satz` und `ab_wort` kommen aus `bildfolge`, umgerechnet auf Satz und Wort im Satz mit dem
    Satz-Trenner der Werkbank; ein Bild am Satzanfang trägt kein `ab_wort`. `schlagwort` und `unterzeile` stehen am
-   ersten Bild des Abschnitts. Jede `bildszene` bekommt `bewegung` im Wechsel `rein`, `raus`, gezählt über das ganze
-   Video.
+   ersten Bild des Abschnitts. Jede `bildszene` bekommt `bewegung`: Ein Bild, das weniger als 3 Wörter lang steht,
+   bekommt `nah`; die übrigen wechseln `rein`, `raus`, gezählt über das ganze Video. Diese Regel ergibt für das
+   abgenommene Probe-Reel genau dessen Kamerafahrten.
 8. Jede Szene trägt `format: "hoch"` und ihre Vorgabe (die Abschnitte samt Feldern). Danach läuft alles wie heute im
    Selbstlauf: sprechen im Takt, rendern, verbinden mit Blende, Prüfseite.
 
