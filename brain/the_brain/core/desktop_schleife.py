@@ -156,6 +156,9 @@ def _akkusativ(schluessel: str) -> str:
 MIT_HINWEIS = ("fenster_gesperrt", "programm_fehlt", "start_fehlgeschlagen", "start_ungewiss", "falsches_fenster")
 
 
+SCHRITT_ZU_SPAET_TEXT = "Der Rechner war zu langsam; der letzte Schritt wurde nicht mehr ausgeführt."
+
+
 def _sperre_aus(meldung: str) -> Optional[dict[str, Optional[str]]]:
     treffer = SPERR_ZUSATZ.search(meldung)
     return {"grund": treffer.group(1), "programm": treffer.group(2)} if treffer else None
@@ -210,6 +213,8 @@ def _programm_oeffnen(task_id: str, schluessel: str, nur_oeffnen: bool, werkzeug
     meldung = str(ausgang.get("meldung") or "")
     gebucht(schritt, ausgang.get("ok"))
     if ausgang.get("ok") is not True:
+        if meldung.startswith("schritt_zu_spaet"):
+            return True, abschluss("fehlgeschlagen", "schritt_zu_spaet", SCHRITT_ZU_SPAET_TEXT)
         if meldung.startswith("programm_fehlt"):
             return True, abschluss("fehlgeschlagen", "programm_fehlt", f"{nom} ist auf diesem Rechner nicht zu finden.")
         if meldung.startswith("nicht_vorn"):
@@ -268,6 +273,8 @@ def _zielprogramm_vorholen(task_id: str, gemeint: str, werkzeug: Callable[[str, 
         # wenn der Auftrag damit beginnt. Die Aufgabe laeuft weiter wie bisher, ueber gepruefte Klicks. Vor jedem Tippen prueft die Schleife ohnehin, welches Programm
         # vorn ist; dann endet die Aufgabe mit Grund. Der gescheiterte Schritt steht im Aufgabenbuch.
         return None
+    if meldung.startswith("schritt_zu_spaet"):
+        return abschluss("fehlgeschlagen", "schritt_zu_spaet", SCHRITT_ZU_SPAET_TEXT)
     if meldung.startswith("nicht_vorn"):
         return abschluss("fehlgeschlagen", "falsches_fenster",
                          f"Windows hat {akk} nicht nach vorn gelassen; getippt wurde nichts.")
@@ -740,6 +747,8 @@ def fuehre_aufgabe(
                     return abschluss("fehlgeschlagen", "punkt_nicht_pruefbar",
                                      "Welches Fenster unter dem Ziel liegt, war nicht bestimmbar; "
                                      "geklickt wurde nichts.")
+                if meldung.startswith("schritt_zu_spaet"):
+                    return abschluss("fehlgeschlagen", "schritt_zu_spaet", SCHRITT_ZU_SPAET_TEXT)
                 if meldung.startswith("nicht_angekommen"):
                     # Gesendet, aber der Text des Feldes ist unveraendert: nicht noch einmal versuchen.
                     return abschluss("fehlgeschlagen", "tippen_ohne_wirkung", TIPPEN_OHNE_WIRKUNG_TEXT)

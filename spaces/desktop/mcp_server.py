@@ -971,25 +971,51 @@ START_ZU_SPAET = "Zu spät angelegt: Auf diesen Start wartet niemand mehr."
 _uhr = time.monotonic
 
 
+def _eingang(arguments: Mapping[str, Any]) -> float:
+    """Seit wann das Gehirn wartet, auf ``_uhr``. Erst nach ``_ohne_beleg`` rufen: Dann ist das Zeichen geprueft.
+
+    OpenFang laesst Aufrufe nacheinander durch. Diese Wartezeit steht nur im Zeichen, das unmittelbar vor dem
+    Aufruf entsteht; ohne Zeichen zaehlt die Zeit ab hier.
+    """
+    if not beleg_verlangt(os.environ):
+        return _uhr()
+    return _uhr() - max(0.0, time.time() - int(str(arguments[BELEG_FELD]).partition(".")[0]))
+
+
 def _zu_spaet(eingang: float) -> bool:
     return _uhr() - eingang > ANTWORT_FRIST_S
 
 
+def _zu_spaeten_start_schliessen(kennung: str) -> None:
+    for versuch in range(5):
+        try:
+            aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=START_ZU_SPAET)
+            return
+        except OSError:           # ein Leser haelt die Datei; Windows laesst dann keinen Tausch zu
+            if versuch == 4:
+                raise
+            time.sleep(0.2)
+
+
 def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    eingang = _uhr()
+    empfangen = _uhr()
     _nur(arguments, {"task", "beleg"})
-    arguments = _ohne_beleg("desktop_task_start", arguments)
+    ohne = _ohne_beleg("desktop_task_start", arguments)
+    eingang = min(empfangen, _eingang(arguments))
+    arguments = ohne
     aufgabe = aufgaben.beginnen(arguments.get("task"), trocken=not _ausfuehren_erlaubt(os.environ))
     if _zu_spaet(eingang):
-        aufgaben.beenden(aufgabe["id"], zustand="abgebrochen", ergebnis=START_ZU_SPAET)
+        _zu_spaeten_start_schliessen(aufgabe["id"])
         raise ToolError("start_zu_spaet: der Rechner war zu langsam; die Aufgabe ist geschlossen, getan wurde nichts")
     return aufgabe
 
 
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    eingang = _uhr()
+    empfangen = _uhr()
     # Zuerst der Beleg (nur mit Schalter): ohne ihn wird nichts geprueft, gebucht oder ausgefuehrt.
-    arguments = _ohne_beleg("desktop_task_step", arguments)
+    ohne = _ohne_beleg("desktop_task_step", arguments)
+    eingang = min(empfangen, _eingang(arguments))
+    arguments = ohne
     art, ins_buch, an_dienst, pfad = _schritt_auftrag(arguments)
     kennung = arguments.get("task_id")
     warum = arguments.get("why")

@@ -36,7 +36,7 @@ _GRUND = {
     "schon_eine_aufgabe": "Es lief schon eine andere Desktop-Aufgabe.",
     "beschaeftigt": "Das Gehirn war zu lange mit anderen Aufträgen beschäftigt.",
     "start_fehler": "Der Start der Aufgabe ist gescheitert.",
-    "start_zu_spaet": "Der Rechner hat auf den Start nicht rechtzeitig geantwortet; getan wurde nichts. "
+    "start_zu_spaet": "Der Rechner hat den Start nicht bestätigt; getan wurde nichts. "
                       "Gib den Auftrag bitte noch einmal.",
     "ohne_abschluss": "Die Aufgabe endete ohne Abschluss; ob sie fertig wurde, ist nicht bekannt.",
     "dienst_nicht_erreichbar": "Der Desktop-Dienst läuft gerade nicht.",
@@ -59,6 +59,7 @@ _GRUND = {
     "start_ungewiss": "Ob das Programm geöffnet wurde, ist ungewiss.",
     "falsches_fenster": "Das gemeinte Programm war nicht das aktive Fenster.",
     "auswahl_nicht_bestaetigt": "Der gewählte Eintrag war danach nicht ausgewählt.",
+    "schritt_zu_spaet": "Der Rechner war zu langsam; der letzte Schritt wurde nicht mehr ausgeführt.",
     "tippen_ohne_wirkung": "Der getippte Text kam am Bildschirm nicht an.",
     "kein_textziel": "Kein Textfeld hatte den Fokus.",
     "punkt_verdeckt": "Über dem Ziel lag ein anderes Fenster.",

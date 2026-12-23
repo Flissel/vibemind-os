@@ -33,6 +33,8 @@ _FEHLER = (
     ("schon eine Desktop-Aufgabe", "Es läuft schon eine Desktop-Aufgabe. Warte, bis sie fertig ist, oder halte sie an."),
     ("aufgabe_laeuft", "Es läuft schon eine Desktop-Aufgabe. Warte, bis sie fertig ist, oder halte sie an."),
     ("not_aus", "Der Not-Aus ist gesetzt, deshalb wird nichts ausgeführt."),
+    ("start_zu_spaet", "Der Rechner hat den Start nicht bestätigt; getan wurde nichts. "
+                       "Gib den Auftrag bitte noch einmal."),
     ("dienst_nicht_erreichbar", "Der Desktop-Dienst läuft gerade nicht."),
     ("dienst_veraltet", "Der Desktop-Dienst ist zu alt für diese Anfrage."),
     ("dienst_fehler", "Der Desktop-Dienst hat keine brauchbare Antwort gegeben."),

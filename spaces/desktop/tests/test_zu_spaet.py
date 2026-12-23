@@ -100,6 +100,44 @@ class ZuSpaetTests(unittest.TestCase):
         self.assertIs(gebucht["schritt"]["ok"], True)
         self.assertEqual(len(self.aufrufe), 1)
 
+    def test_die_wartezeit_vor_dem_dienst_zaehlt_ab_dem_zeichen_des_gehirns(self) -> None:
+        # OpenFang laesst Aufrufe nacheinander durch: 30 s Warten und 30 s hier sind fuer das Gehirn 60 s.
+        self.ersetzen(self.server, "beleg_pruefen", lambda *a, **k: True)
+        zeichen = f"{int(self.server.time.time()) - 30}.x"
+        kennung = self.aufgabe()
+        with mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1"}):
+            with self.dauert("schritt_beginnen", 30):
+                gebucht = self.server.call_tool("desktop_task_step", {
+                    "task_id": kennung, "action": "click", "x": 5, "y": 5, "why": "x", "beleg": zeichen})
+            self.assertTrue(gebucht["schritt"]["meldung"].startswith("schritt_zu_spaet: "))
+            self.assertEqual(self.aufrufe, [])
+            self.server.aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis="")
+            with self.dauert("beginnen", 30), self.assertRaisesRegex(self.server.ToolError, "^start_zu_spaet: "):
+                self.server.call_tool("desktop_task_start", {"task": "Öffne Word", "beleg": zeichen})
+        self.assertEqual(self.server.aufgaben.letzte()["zustand"], "abgebrochen")
+
+    def test_ein_zeichen_aus_der_zukunft_verlaengert_die_frist_nicht(self) -> None:
+        self.ersetzen(self.server, "beleg_pruefen", lambda *a, **k: True)
+        zeichen = f"{int(self.server.time.time()) + 50}.x"
+        with mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1"}), self.dauert("beginnen", 50), \
+                self.assertRaisesRegex(self.server.ToolError, "^start_zu_spaet: "):
+            self.server.call_tool("desktop_task_start", {"task": "Öffne Word", "beleg": zeichen})
+
+    def test_ist_die_datei_beim_schliessen_kurz_gesperrt_wird_es_noch_einmal_versucht(self) -> None:
+        echt, versuche = self.server.aufgaben.beenden, []
+
+        def beenden(*a, **k):
+            versuche.append(1)
+            if len(versuche) == 1:
+                raise PermissionError("gesperrt")
+            return echt(*a, **k)
+
+        self.ersetzen(self.server.aufgaben, "beenden", beenden)
+        self.ersetzen(self.server.time, "sleep", lambda s: None)
+        with self.dauert("beginnen", 161), self.assertRaisesRegex(self.server.ToolError, "^start_zu_spaet: "):
+            self.server.call_tool("desktop_task_start", {"task": "Öffne Word"})
+        self.assertEqual((self.server.aufgaben.letzte()["zustand"], len(versuche)), ("abgebrochen", 2))
+
 
 if __name__ == "__main__":
     unittest.main()

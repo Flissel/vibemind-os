@@ -1347,6 +1347,8 @@ def test_bildschirm_lesen_gekuerzt_und_foto_ohne_pfad():
     ("runtime authority approval pending: zulassung-geheim", "Das wartet noch auf eine Freigabe."),
     ("desktop.task: es laeuft schon eine Desktop-Aufgabe", "Es läuft schon eine Desktop-Aufgabe. Warte, bis sie fertig ist, oder halte sie an."),
     (r"not_aus: C:\geheim", "Der Not-Aus ist gesetzt, deshalb wird nichts ausgeführt."),
+    ("RuntimeError: start_zu_spaet", "Der Rechner hat den Start nicht bestätigt; getan wurde nichts. "
+                                     "Gib den Auftrag bitte noch einmal."),
     ("{'_meta': 1}", "Das hat am Desktop nicht geklappt."),
 ])
 def test_fehler_werden_zu_einem_satz_ohne_rohtext(fehler, satz):
@@ -2764,6 +2766,27 @@ def test_laesst_sich_das_programm_nicht_starten_steht_der_grund_da(echt, monkeyp
     ergebnis = echt.lauf(kennung, echt.agent_mit())
     assert (ergebnis["zustand"], ergebnis["grund"]) == ("fehlgeschlagen", grund) and "Word" in ergebnis["ergebnis"]
     assert "geheim" not in json.dumps(echt.buch(kennung), ensure_ascii=False)
+
+
+@pytest.mark.parametrize("auftrag, vorn, art", [
+    ("Öffne Word", "electron", "oeffnen"), (NUR_SCHREIBEN, "electron", "vorholen"), (NUR_SCHREIBEN, "notepad", "type"),
+])
+def test_ein_zu_spaeter_schritt_ist_kein_fehler_des_programms(echt, monkeypatch, auftrag, vorn, art):
+    """Der Werkzeug-Dienst fuehrt ihn nicht aus, weil der Rechner zu langsam war; das steht dann auch so da."""
+    echt.programm = vorn
+    _mit_vorholen(echt, monkeypatch)
+    urspruenglich = echt.werkzeug
+
+    def werkzeug(name, argumente):
+        if name == "desktop_task_step" and argumente["action"] == art:
+            return {"schritt": {"ok": False, "echt": False, "meldung": "schritt_zu_spaet: der Rechner war zu langsam"}}
+        return urspruenglich(name, argumente)
+
+    from core.desktop_schleife import fuehre_aufgabe
+    ergebnis = fuehre_aufgabe(echt.start(auftrag), auftrag, werkzeug=werkzeug, uhr=lambda: 0.0, budget_rest=lambda: 30,
+                              agent=echt.agent_mit(j(aktion="type", text="Hallo Welt", warum="Text schreiben")))
+    assert (ergebnis["zustand"], ergebnis["grund"]) == ("fehlgeschlagen", "schritt_zu_spaet")
+    assert "zu langsam" in ergebnis["ergebnis"] and echt.dienst_aufrufe == []
 
 
 def test_ein_aelterer_werkzeug_dienst_ohne_oeffnen_laesst_die_schleife_wie_bisher_laufen(echt, monkeypatch):

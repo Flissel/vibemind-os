@@ -62,7 +62,7 @@ OHNE_WERT = {
     "schon_eine_aufgabe": "eine andere Aufgabe lief",
     "beschaeftigt": "Gehirn beschäftigt",
     "start_fehler": "Start gescheitert",
-    "start_zu_spaet": "Start kam zu spät",
+    "start_zu_spaet": "Start nicht bestätigt",
     "dienst_nicht_erreichbar": "Desktop-Dienst nicht erreichbar",
     "ausfuehrer_unbekannt": "Ausführer unbekannt",
     "zweiter_nicht_eingerichtet": "Ausführer nicht eingerichtet",
@@ -88,6 +88,7 @@ OHNE_WERT = {
     "start_ungewiss": "Programmstart ungewiss",
     "freigabe_ausstehend": "wartete auf eine Freigabe",
     "beleg_abgelehnt": "Beleg nicht angenommen",
+    "schritt_zu_spaet": "Rechner zu langsam",
     # Hinter diesen kann der Ausführer stecken oder ein Ausfall der Technik; der Grund sagt nicht, was es war.
     "schritt_abgelehnt": "Schritt abgelehnt, Ursache offen",
     "schritt_fehlgeschlagen": "Schritt gescheitert, Ursache offen",
