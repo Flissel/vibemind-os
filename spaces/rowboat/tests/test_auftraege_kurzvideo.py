@@ -97,8 +97,12 @@ def test_vektoren_vollstaendig():
         "bei_nur_teils", "bei_nicht_im_satz", "bei_vor_dem_bild_davor", "bei_nur_satzzeichen",
         "bei_gross_klein_und_satzzeichen", "bei_zweites_vorkommen", "drei_bilder_auf_drei_woertern", "motive_21",
         "clips_vier_mit_weitere",
+        # Abschlusspruefung: ein Satz je Feld, "bei" ueber Satzzeichen, Grenzfaelle
+        "clips_und_motive_zu_viele", "bei_ueber_gedankenstrich", "motive_20", "clips_drei", "bei_60",
+        "sagt_30_woerter", "felder_punkte_zwei", "felder_punkte_fuenf", "version_fehlt",
     ):
         assert muss in namen, muss
+    assert len(FAELLE) == 186
 
 
 def test_basis_zeigt_alle_bildarten_und_beide_quellen():
@@ -118,6 +122,25 @@ def test_vektoren(fall):
     assert (fehler == []) is fall["gueltig"], fehler
     if not fall["gueltig"] and "fehler_enthaelt" in fall:
         assert fall["fehler_enthaelt"] in fehler[0], fehler
+    if "saetze" in fall:
+        assert len(fehler) == fall["saetze"], fehler
+
+
+def test_grenzfaelle_liegen_genau_auf_der_grenze():
+    """Die gueltigen Grenzvektoren treffen ihre Grenze genau, nicht nur ungefaehr."""
+    namen = ("motive_20", "clips_drei", "bei_60", "sagt_30_woerter", "felder_punkte_zwei", "felder_punkte_fuenf",
+             "clips_und_motive_zu_viele")
+    fall = {f["name"]: _anwenden(BASIS, f["aenderung"]) for f in FAELLE if f["name"] in namen}
+    bilder = {n: [b for a in o["abschnitte"] for b in [a] + a.get("weitere", [])] for n, o in fall.items()}
+    assert sum("motiv" in b for b in bilder["motive_20"]) == kv.MOTIVE_MAX
+    assert sum(b["bild"] == "clip" and "bewegung" in b for b in bilder["clips_drei"]) == kv.CLIPS_MAX
+    assert len(fall["bei_60"]["abschnitte"][2]["weitere"][0]["bei"]) == kv.BEI_MAX
+    assert len(fall["sagt_30_woerter"]["abschnitte"][0]["sagt"].split()) == kv.WORTE_MAX
+    assert len(fall["felder_punkte_zwei"]["abschnitte"][7]["felder"]["punkte"]) == kv.PUNKTE_MIN
+    assert len(fall["felder_punkte_fuenf"]["abschnitte"][7]["felder"]["punkte"]) == kv.PUNKTE_MAX
+    zu_viele = bilder["clips_und_motive_zu_viele"]
+    assert sum(b["bild"] == "clip" and "bewegung" in b for b in zu_viele) > kv.CLIPS_MAX
+    assert sum("motiv" in b for b in zu_viele) > kv.MOTIVE_MAX
 
 
 def test_basis_ist_gueltig_und_wird_nicht_veraendert():
@@ -244,6 +267,9 @@ def test_folienfelder_decken_die_vier_folien():
     ("Dein Team nutzt laengst KI, heimlich.", [{"bild": "avatar", "bei": "Heimlich"}], [0, 5]),
     ("Erst die Daten, dann die Daten der Kunden.", [{"bild": "avatar", "bei": "die Daten"},
                                                    {"bild": "avatar", "bei": "die daten"}], [0, 1, 4]),
+    # "bei" woertlich ueber ein Wort nur aus Satzzeichen hinweg; die Zahlen zaehlen weiter nach sagt.split().
+    ("Erst die Kiste \u2013 dann die Ablage f\u00fcr alle Zettel.", [{"bild": "avatar", "bei": "Kiste \u2013 dann"},
+                                                                  {"bild": "avatar", "bei": "Ablage"}], [0, 2, 6]),
 ])
 def test_bildfolge(sagt, weitere, erwartet):
     a = {"sagt": sagt, "bild": "avatar"}
@@ -257,6 +283,7 @@ def test_bildfolge(sagt, weitere, erwartet):
     ("Eins zwei drei.", [{"bild": "avatar", "bei": "Eins"}], "dahinter nicht vorkommen"),
     ("Eins zwei drei.", [{"bild": "avatar", "bei": "\u2013 \u2026"}], "nennt kein Wort"),
     ("Eins zwei drei vier.", [{"bild": "avatar", "bei": "zwei"}, {"bild": "avatar"}], "Entweder nennen alle"),
+    ("Eins zwei.", [{"bild": "avatar"}, {"bild": "avatar"}], "brauchen mindestens"),
 ])
 def test_bildfolge_fehler(sagt, weitere, teil):
     ergebnis = kv.bildfolge({"sagt": sagt, "bild": "avatar", "weitere": weitere})

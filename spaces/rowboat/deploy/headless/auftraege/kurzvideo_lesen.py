@@ -358,7 +358,8 @@ def bildfolge(abschnitt: dict) -> list[int] | str:
     Vorbedingung: ``sagt`` ist Text, ``weitere`` fehlt oder ist eine Liste von Objekten. Das erste Bild startet bei 0,
     die Folge steigt streng. Ohne ``bei`` teilen sich die Bilder die Woerter gleichmaessig; mit ``bei`` startet ein
     Bild an der ersten Stelle nach dem Start des Bildes davor, deren Woerter denen von ``bei`` gleichen (verglichen
-    ohne Satzzeichen am Wortrand und ohne Gross-/Kleinschreibung; ``bei``-Woerter nur aus Satzzeichen zaehlen nicht).
+    ohne Satzzeichen am Wortrand und ohne Gross-/Kleinschreibung; Woerter nur aus Satzzeichen zaehlen auf keiner
+    Seite, ein ``bei`` darf also ueber einen Gedankenstrich reichen). Die Zahlen bleiben Stellen in ``sagt.split()``.
     """
     woerter = abschnitt["sagt"].split()
     weitere = abschnitt.get("weitere") or []
@@ -370,7 +371,8 @@ def bildfolge(abschnitt: dict) -> list[int] | str:
         if m > n:
             return f'{m} Bilder brauchen mindestens {m} W\u00f6rter; "sagt" hat {n}.'
         return [(2 * k * n + m) // (2 * m) for k in range(m)]
-    satz = [_wort(w) for w in woerter]
+    stellen = [i for i, w in enumerate(woerter) if _wort(w)]    # Woerter mit Buchstaben oder Ziffern
+    satz = [_wort(woerter[i]) for i in stellen]
     folge = [0]
     for nr, e in enumerate(weitere, start=2):
         bei = e["bei"]
@@ -378,7 +380,8 @@ def bildfolge(abschnitt: dict) -> list[int] | str:
         if not gesucht:
             return f'"bei" im {nr}. Bild nennt kein Wort.'
         g = len(gesucht)
-        start = next((i for i in range(folge[-1] + 1, n - g + 1) if satz[i:i + g] == gesucht), None)
+        start = next((stellen[j] for j in range(len(satz) - g + 1)
+                      if stellen[j] > folge[-1] and satz[j:j + g] == gesucht), None)
         if start is None:
             return f'"bei" im {nr}. Bild nennt W\u00f6rter, die in "sagt" dahinter nicht vorkommen.'
         folge.append(start)
@@ -443,11 +446,12 @@ def _abschnitte(v: dict) -> list[str]:
             f.append(f"Abschnitt {i}: {satz}")
     bilder = [b for a in liste for b in _bilder(a)]
     clips = sum(1 for b in bilder if b.get("bild") == "clip" and "bewegung" in b)
-    if clips > CLIPS_MAX and not anzahl_satz:
-        f.append(f'"abschnitte" hat {clips} Clips mit "bewegung"; erlaubt sind h\u00f6chstens {CLIPS_MAX}.')
     motive = sum(1 for b in bilder if "motiv" in b)
-    if motive > MOTIVE_MAX and not anzahl_satz:
-        f.append(f'"abschnitte" hat {motive} Motive; erlaubt sind h\u00f6chstens {MOTIVE_MAX}.')
+    if not anzahl_satz:                             # je Feld hoechstens ein Satz: erst Clips, dann Motive
+        if clips > CLIPS_MAX:
+            f.append(f'"abschnitte" hat {clips} Clips mit "bewegung"; erlaubt sind h\u00f6chstens {CLIPS_MAX}.')
+        elif motive > MOTIVE_MAX:
+            f.append(f'"abschnitte" hat {motive} Motive; erlaubt sind h\u00f6chstens {MOTIVE_MAX}.')
     if not f and _sekunden_ok(v.get("sekunden")):      # ohne Satz bis hier ist jedes "sagt" ein gueltiger Text
         s = int(v["sekunden"])
         kleinst = (s * WORTE_JE_10S_MIN + 5) // 10

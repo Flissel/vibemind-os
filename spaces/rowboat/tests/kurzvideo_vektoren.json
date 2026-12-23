@@ -1,5 +1,5 @@
 {
- "_hinweis": "Pruefvektoren fuer kurzvideo_lesen.pruefen. Massgeblich ist diese Datei; jede Kopie des Moduls prueft gegen sie. aenderung: Schritte [\"setze\", pfad, wert] oder [\"entferne\", pfad] auf eine tiefe Kopie von basis; pfad aus Schluesseln und Indizes (ab 0), leerer pfad ersetzt das Ganze, ein Index gleich der Laenge haengt an. fehler_enthaelt ist ein Teiltext des ERSTEN Satzes.",
+ "_hinweis": "Pruefvektoren fuer kurzvideo_lesen.pruefen. Massgeblich ist diese Datei; jede Kopie des Moduls prueft gegen sie. aenderung: Schritte [\"setze\", pfad, wert] oder [\"entferne\", pfad] auf eine tiefe Kopie von basis; pfad aus Schluesseln und Indizes (ab 0), leerer pfad ersetzt das Ganze, ein Index gleich der Laenge haengt an. fehler_enthaelt ist ein Teiltext des ERSTEN Satzes; saetze (freiwillig) ist die genaue Zahl aller Saetze.",
  "basis": {
   "version": 2,
   "thema": "Drei einfache Wege, im Alltag Wasser zu sparen",
@@ -3321,6 +3321,460 @@
    ],
    "gueltig": false,
    "fehler_enthaelt": "\"abschnitte\" hat 4 Clips mit \"bewegung\"; erlaubt sind höchstens 3."
+  },
+  {
+   "name": "clips_und_motive_zu_viele",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "sekunden"
+     ],
+     60
+    ],
+    [
+     "setze",
+     [
+      "abschnitte"
+     ],
+     [
+      {
+       "sagt": "Wasser sparen beginnt schon beim Händewaschen am Morgen.",
+       "bild": "clip",
+       "motiv": "Ein Waschbecken am Morgen",
+       "bewegung": "Wasser läuft, die Kamera fährt heran",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Ein Waschbecken am Morgen aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Ein Becher beim Zähneputzen hält den Hahn geschlossen.",
+       "bild": "clip",
+       "motiv": "Ein Zahnputzbecher am Waschbecken",
+       "bewegung": "Der Becher füllt sich langsam",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Ein Zahnputzbecher am Waschbecken aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Die Spülmaschine läuft erst, wenn sie wirklich voll ist.",
+       "bild": "clip",
+       "motiv": "Eine volle Spülmaschine in der Küche",
+       "bewegung": "Die Klappe schließt sich langsam",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine volle Spülmaschine in der Küche aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Ein Sparduschkopf halbiert den Verbrauch unter der Dusche.",
+       "bild": "clip",
+       "motiv": "Ein Duschkopf mit feinem Strahl",
+       "bewegung": "Wasser fließt, die Kamera bleibt ruhig",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Ein Duschkopf mit feinem Strahl aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Tropfende Hähne verlieren über das Jahr viele Liter.",
+       "bild": "clip",
+       "motiv": "Ein tropfender Wasserhahn im Bad",
+       "bewegung": "Ein Tropfen fällt, die Kamera bleibt",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Ein tropfender Wasserhahn im Bad aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Eine neue Dichtung kostet wenig und hält lange dicht.",
+       "bild": "clip",
+       "motiv": "Eine Dichtung in einer offenen Hand",
+       "bewegung": "Die Hand dreht die Dichtung langsam",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine Dichtung in einer offenen Hand aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Regenwasser reicht für den Garten fast immer völlig aus.",
+       "bild": "clip",
+       "motiv": "Eine Regentonne an einer Hauswand",
+       "bewegung": "Regen fällt in die Tonne hinein",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine Regentonne an einer Hauswand aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Die Waschmaschine läuft am besten nur mit voller Trommel.",
+       "bild": "clip",
+       "motiv": "Eine volle Trommel einer Waschmaschine",
+       "bewegung": "Die Trommel dreht sich langsam",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine volle Trommel einer Waschmaschine aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Kurz duschen statt baden spart jede Woche viel Wasser.",
+       "bild": "clip",
+       "motiv": "Eine leere Badewanne neben einer Dusche",
+       "bewegung": "Die Kamera schwenkt zur Dusche",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine leere Badewanne neben einer Dusche aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Gemüse im Becken waschen statt unter dem laufenden Hahn.",
+       "bild": "clip",
+       "motiv": "Gemüse in einer Schüssel mit Wasser",
+       "bewegung": "Hände bewegen das Gemüse im Wasser",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Gemüse in einer Schüssel mit Wasser aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Ein Blick auf den Zähler zeigt am Monatsende den Erfolg.",
+       "bild": "clip",
+       "motiv": "Ein Wasserzähler im Keller",
+       "bewegung": "Die Ziffern des Zählers drehen sich",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Ein Wasserzähler im Keller aus der Nähe"
+        }
+       ]
+      },
+      {
+       "sagt": "Probier es eine Woche lang aus und schau dann auf die Abrechnung.",
+       "bild": "clip",
+       "motiv": "Eine Abrechnung auf einem Küchentisch",
+       "bewegung": "Eine Hand legt einen Stift daneben",
+       "weitere": [
+        {
+         "bild": "bild",
+         "motiv": "Eine Abrechnung auf einem Küchentisch aus der Nähe"
+        }
+       ]
+      }
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"abschnitte\" hat 12 Clips mit \"bewegung\"; erlaubt sind höchstens 3.",
+   "saetze": 1
+  },
+  {
+   "name": "bei_ueber_gedankenstrich",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "sagt"
+     ],
+     "Die volle Spülmaschine braucht weniger Wasser – viel weniger als das Spülbecken."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "Wasser – viel"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "motive_20",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "sekunden"
+     ],
+     45
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Ein Waschbecken mit laufendem Wasserhahn"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Ein Zahnputzbecher neben dem Waschbecken"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      3,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Eine Sanduhr an der Wand der Dusche"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Ein Messbecher unter dem Duschstrahl"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      5,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "bild",
+       "motiv": "Ein Eimer unter einem tropfenden Hahn"
+      },
+      {
+       "bild": "bild",
+       "motiv": "Eine neue Dichtung in einer offenen Hand"
+      }
+     ]
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      8
+     ],
+     {
+      "sagt": "Auch beim Gießen lässt sich Wasser sparen.",
+      "bild": "bild",
+      "motiv": "Eine Gießkanne neben einem Blumenbeet",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Eine Regentonne an einer Hauswand"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Ein Garten am frühen Morgen"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      9
+     ],
+     {
+      "sagt": "Regenwasser reicht für den Garten fast immer aus.",
+      "bild": "bild",
+      "motiv": "Regentropfen auf einem großen Blatt",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Ein voller Eimer mit Regenwasser"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Ein grüner Rasen nach dem Regen"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      10
+     ],
+     {
+      "sagt": "Die Waschmaschine läuft am besten nur voll.",
+      "bild": "bild",
+      "motiv": "Eine volle Trommel einer Waschmaschine",
+      "weitere": [
+       {
+        "bild": "bild",
+        "motiv": "Ein Wäschekorb voller Kleidung"
+       },
+       {
+        "bild": "bild",
+        "motiv": "Das Bedienfeld einer Waschmaschine"
+       }
+      ]
+     }
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      11
+     ],
+     {
+      "sagt": "Und ein kurzer Blick auf den Zähler zeigt den Erfolg.",
+      "bild": "bild",
+      "motiv": "Ein Wasserzähler im Keller"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "clips_drei",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "weitere"
+     ],
+     [
+      {
+       "bild": "clip",
+       "motiv": "Ein Waschbecken mit laufendem Wasserhahn",
+       "bewegung": "Wasser läuft, die Kamera schwenkt nach unten"
+      }
+     ]
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "bei_60",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "sagt"
+     ],
+     "Die volle Spülmaschine braucht für eine Ladung Geschirr deutlich weniger Wasser als das Spülbecken."
+    ],
+    [
+     "setze",
+     [
+      "abschnitte",
+      2,
+      "weitere",
+      0,
+      "bei"
+     ],
+     "braucht für eine Ladung Geschirr deutlich weniger Wasser als"
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "sagt_30_woerter",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      0,
+      "sagt"
+     ],
+     "Beim Zähneputzen laufen bei offenem Hahn in nur zwei Minuten zehn Liter Wasser durch, die du mit einem Becher fast ganz sparen kannst, ohne auf irgendetwas zu verzichten, ganz ehrlich."
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "felder_punkte_zwei",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "felder",
+      "punkte"
+     ],
+     [
+      "Becher beim Zähneputzen",
+      "Sparduschkopf"
+     ]
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "felder_punkte_fuenf",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "abschnitte",
+      7,
+      "felder",
+      "punkte"
+     ],
+     [
+      "Becher",
+      "Spülmaschine voll",
+      "Sparduschkopf",
+      "Hahn dicht",
+      "Regentonne"
+     ]
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "version_fehlt",
+   "aenderung": [
+    [
+     "entferne",
+     [
+      "version"
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "Im Kurzvideo-Konzept fehlt \"version\"."
   }
  ]
 }
