@@ -1,6 +1,7 @@
 """Falsche Claude-CLI fuer die Shim-Tests (kein echtes Modell)."""
 import json
 import os
+import stat
 import sys
 import time
 
@@ -25,7 +26,7 @@ if protokoll:
             with open(argv[argv.index("--system-prompt-file") + 1], encoding="utf-8") as sf:
                 system = sf.read()
         json.dump({"argv": argv, "stdin": eingabe, "ordner": ordner, "dateien": dateien,
-                   "system": system}, f)
+                   "system": system, "stdin_datei": stat.S_ISREG(os.fstat(0).st_mode)}, f)
 
 
 def delta(text):
@@ -37,6 +38,14 @@ def denk_delta(text):
     print('{"type":"stream_event","event":{"type":"content_block_delta","index":0,'
           '"delta":{"type":"thinking_delta","thinking":"%s"}}}' % text, flush=True)
 
+
+prioritaet = os.environ.get("FALSCH_PRIORITAET")
+if prioritaet:
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    with open(prioritaet, "w", encoding="utf-8") as f:
+        f.write(str(k32.GetPriorityClass(ctypes.c_void_p(k32.GetCurrentProcess()))))
 
 zaehler = os.environ.get("FALSCH_ZAEHLER")
 if zaehler:
