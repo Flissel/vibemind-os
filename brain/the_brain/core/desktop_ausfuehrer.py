@@ -26,6 +26,8 @@ ein echtes Programm als ``verbindung`` dahinterkommt:
 - Die Sperrliste (Kennwortmanager, Bank, private Fenster) und der Vertrag je Schritt gelten für ein fremdes Programm
   NICHT. Es klickt, was es will.
 - ``auftrag`` darf erst zurückkehren, auch mit einem Fehler, wenn das Programm die Maus wirklich losgelassen hat.
+- ``stoppen`` muss auch dann ohne Fehler zurückkehren, wenn das Programm gar nicht mehr läuft, etwa weil es jemand von
+  Hand beendet hat. Sonst bleibt der Platz belegt.
 - Esc und Tasten, die ein fremdes Programm sendet, sieht auch der Tastenfaden des Sprachdienstes: Zwei Esc in 0,6 s
   zählen dort als Stopp.
 - Ob Trockenlauf ist, wird nur beim Start gelesen. Wer ihn unterwegs einschaltet, hält das Programm damit nicht an.
@@ -269,9 +271,25 @@ def steht(task_id: str) -> bool:
         return True
     frist_ende = time.monotonic() + HALT_WARTET_S
     fahrt.faden.join(HALT_WARTET_S)
-    if _arbeitet(fahrt) and fahrt.stopper is not None:
-        fahrt.stopper.join(max(0.0, frist_ende - time.monotonic()))
-    return not _arbeitet(fahrt)
+    return _steht_bis(fahrt, frist_ende)
+
+
+def _steht_bis(fahrt: _Fahrt, frist_ende: float) -> bool:
+    """Wartet das laufende ``stoppen`` ab. True, wenn das Programm nicht mehr arbeitet.
+
+    Ein anderer Faden kann jederzeit das nächste beginnen: ``stopp_ok`` ist dann wieder offen, und eingetragen ist
+    der neue Faden kurz, bevor er läuft. Darum sieht nur nach, wer die Sperre hat.
+    """
+    while True:
+        with _SPERRE:
+            stopper = fahrt.stopper
+            laeuft = _lebt(stopper)               # zuerst: Ist er zu Ende, steht sein ``stopp_ok`` schon fest
+            if not _arbeitet(fahrt):
+                return True
+        rest = frist_ende - time.monotonic()
+        if rest <= 0 or not laeuft:
+            return False
+        stopper.join(rest)
 
 
 def _stoppen(fahrt: _Fahrt) -> None:
@@ -494,4 +512,4 @@ def _anhalten(fahrt: _Fahrt) -> bool:
     frist_ende = time.monotonic() + HALT_WARTET_S
     for faden in faeden:
         faden.join(max(0.0, frist_ende - time.monotonic()))
-    return not _arbeitet(fahrt)
+    return _steht_bis(fahrt, frist_ende)

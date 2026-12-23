@@ -11,6 +11,7 @@ import re
 import socket
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -884,6 +885,76 @@ def test_ein_stopp_wartet_bis_das_programm_wirklich_steht(echt, openfang, bauen)
     assert attrappe.begonnen.wait(5)
     assert anhalten(kennung) is True and attrappe.zurueck.is_set()
     lauf.join(5)
+
+
+class WirftBeimHalt(Attrappe):
+    """Beendet sich auf den Halt hin mit einem Fehler; anhalten lässt es sich immer."""
+
+    def fuehre(self, auftrag, *, melden, halt):
+        self.begonnen.set()
+        halt.wait(20)
+        time.sleep(0.02)                                   # da wartet der Stopp schon auf das Ende
+        raise RuntimeError("angehalten")
+
+
+def offenes_buch(name, argumente):
+    return {"id": argumente["task_id"], "zustand": "laeuft", "trocken": False, "not_aus": False}
+
+
+def test_wer_auf_den_halt_hin_wirft_gilt_jedes_mal_als_angehalten(monkeypatch):
+    """Das Programm endet, und die Fahrt ruft ihr eigenes ``stoppen``, gerade bevor der Stopp nachsieht. Damit das
+    jedes Mal zusammentrifft, wartet der Stopp hier darauf, und der neue Faden beginnt 5 ms, nachdem er eingetragen ist."""
+    echtes_start, echtes_join, eingetragen = threading.Thread.start, threading.Thread.join, threading.Event()
+    stoppt = threading.current_thread()
+
+    def start(faden):
+        if faden.name.startswith("desktop-stoppen") and threading.current_thread() is not stoppt:
+            eingetragen.set()
+            time.sleep(0.005)
+        echtes_start(faden)
+
+    def join(faden, timeout=None):
+        echtes_join(faden, timeout)
+        if faden.name.startswith("desktop-zweiter") and threading.current_thread() is stoppt:
+            assert eingetragen.wait(5)
+
+    monkeypatch.setattr(modul, "ordner", lambda: None)
+    monkeypatch.setattr(desktop_leitstelle, "_im_buch_schliessen", lambda *_, **__: True)
+    bestaetigt = []
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", start)
+        m.setattr(threading.Thread, "join", join)
+        for nr in range(100):
+            attrappe, kennung = WirftBeimHalt(), f"dt-20260101-000000-{nr:06x}"
+            eingetragen.clear()
+            lauf = im_faden(lambda: fremd_fahren(attrappe)(kennung, AUFTRAG, werkzeug=offenes_buch))
+            assert attrappe.begonnen.wait(5)
+            try:
+                bestaetigt.append(anhalten(kennung))
+            except RuntimeError as fehler:
+                bestaetigt.append(str(fehler))
+            lauf.join(5)
+            warte_bis(lambda: not haengt())
+    assert Counter(bestaetigt) == {True: 100}
+
+
+def test_ein_weiterer_stopp_macht_aus_einem_gelungenen_kein_reagiert_nicht(monkeypatch):
+    """Er kommt, wenn die Fahrt ihr eigenes ``stoppen`` gerade abgewartet hat, und läuft noch, wenn sie nachsieht."""
+    monkeypatch.setattr(modul, "ordner", lambda: None)
+    kennung, attrappe, weitere = "dt-20260101-000000-abcdef", WirftBeimHalt(), []
+    attrappe.stoppen = lambda: time.sleep(0.05)
+    echtes_join = threading.Thread.join
+
+    def join(faden, timeout=None):
+        echtes_join(faden, timeout)
+        if faden.name.startswith("desktop-stoppen") and not weitere:
+            weitere.append(halt_setzen(kennung))
+
+    monkeypatch.setattr(threading.Thread, "join", join)
+    im_faden(lambda: attrappe.begonnen.wait(5) and halt_setzen(kennung))
+    ergebnis = fremd_fahren(attrappe)(kennung, AUFTRAG, werkzeug=offenes_buch)
+    assert (weitere, ergebnis["grund"]) == ([True], "gestoppt")
+    warte_bis(lambda: not haengt())
 
 
 def test_der_eigene_stopp_gilt_auch_bei_mehreren_prozessen(echt, openfang, bauen, monkeypatch):  # noqa: F811
