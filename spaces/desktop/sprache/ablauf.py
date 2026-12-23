@@ -20,6 +20,9 @@ Ein neuer Druck, solange der vorige Satz noch unterwegs ist:
 Anhalten geht vor: Ein erkannter Zuruf „Stopp“ gilt auch undeutlich, wiederholt und nach Esc. Ist ungewiss, ob ein
 Auftrag läuft, wirkt Esc weiter, bis ein Stopp etwas angehalten oder verworfen hat oder der Not-Aus gesetzt ist.
 
+Was ein gelungener Stopp sagt, gilt nur bis zur nächsten Übergabe. Danach stünde „Angehalten“ da, während der neue
+Auftrag schon Maus und Tastatur bedient.
+
 Berichte und Fehler gehen nicht verloren: Was noch keine ``LESEZEIT_S`` stand, kommt nach einer Unterbrechung wieder.
 
 Die Sperre schützt den Zustand und die Reihenfolge der Meldungen. Unter ihr wird nie auf Mikrofon, Erkenner,
@@ -33,6 +36,7 @@ import re
 import threading
 import time
 import traceback
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 from .anzeige import HOECHSTENS_ZEICHEN as ANZEIGE_ZEICHEN
@@ -96,7 +100,6 @@ ABGELEHNT = {
 
 _NACHRICHTEN = ("bericht", "hinweis", "fehler")     # was der Betreiber in Ruhe lesen können soll
 _ERGEBNISSE = (_ERSETZT, _VERGESSEN, _STUMM, _NICHT_NEU)    # Hinweise, die sagen, was aus einem Auftrag wurde
-_UNGEKLAERT = (_UNGEWISS, _SELBST_EINGREIFEN)       # gelten nur, solange ``_ungewiss`` gesetzt ist
 
 # Wo ein Satz gerade ist
 _OEFFNET, _NIMMT_AUF, _VERWIRFT = "oeffnet", "nimmt_auf", "verwirft"
@@ -118,6 +121,13 @@ class _Satz:
         self.phase = phase
         self.abbruch = threading.Event()    # nur unter der Sperre setzen
         self.vorbei = threading.Event()
+
+
+@dataclass(frozen=True)
+class _Angehalten(Meldung):
+    """Was ein gelungener Stopp sagt."""
+
+    halt_bei: int       # Stand von ``_uebergaben`` bei diesem Stopp
 
 
 class _Auftrag:
@@ -153,6 +163,7 @@ class Ablauf:
         self._offen: list[_Auftrag] = []
         self._nachrichten: list[Meldung] = []       # zeigt der Verfolger, sobald sie niemanden stören
         self._ungewiss: object | None = None        # gesetzt, solange etwas laufen kann, das niemand verfolgt
+        self._fehlschlag: object | None = None      # gesetzt, solange weder Stopp noch Not-Aus geklappt hat
         self._uebergaben = 0
         self._halt_bei: int | None = None           # Stand von _uebergaben, als der laufende Stopp begann
         self._stopps: list[threading.Thread] = []
@@ -385,13 +396,13 @@ class Ablauf:
         self._halt_bei = self._uebergaben
 
     def _anhalten(self, uebergabe: _Satz | None, halt_bei: int) -> None:
-        meldung, wirkte = self._ein_stopp()
+        meldung, wirkte = self._ein_stopp(halt_bei)
         if uebergabe is not None:
             # Was schon lief, ist jetzt angehalten. Der Auftrag unterwegs kann erst danach ankommen.
             if meldung.art == "fehler":
                 self._melde(meldung)
             if uebergabe.vorbei.wait(UEBERGABE_S):
-                danach, _ = self._ein_stopp()
+                danach, _ = self._ein_stopp(halt_bei)
             else:       # sie kann immer noch ankommen, also ist nichts bestätigt
                 danach, _ = self._not_aus_statt_stopp()
             if danach.art == "fehler" or not wirkte:
@@ -405,19 +416,22 @@ class Ablauf:
     def _zeige_stopp(self, meldung: Meldung) -> None:
         """Nur unter der Sperre. Inzwischen kann ein neuer Satz unterwegs sein, den dieser Stopp nicht meinte."""
         neuer = self._satz if self._satz is not None and not self._satz.abbruch.is_set() else None
-        if neuer is None:
-            self._melde(meldung)
-        elif meldung.art != "fehler":
-            self._nachrichten.append(meldung)
-        elif neuer.phase in (_ERKENNT, _BEDENKZEIT):
+        if isinstance(meldung, _Angehalten):
+            if neuer is not None:
+                self._nachrichten.append(meldung)
+            elif self._gilt_noch(meldung):
+                self._melde(meldung)
+            return
+        self._nachrichten = [m for m in self._nachrichten if not isinstance(m, _Angehalten)]    # widerlegt
+        if neuer is not None and neuer.phase in (_ERKENNT, _BEDENKZEIT):
             neuer.abbruch.set()         # hat das Anhalten nicht geklappt, fängt nichts Neues an
             self._melde(meldung, Meldung("hinweis", _NICHT_NEU))
         else:
             self._melde(meldung)
 
-    def _ein_stopp(self) -> tuple[Meldung, bool]:
+    def _ein_stopp(self, halt_bei: int) -> tuple[Meldung, bool]:
         """Was zu zeigen ist, und ob dieser Stopp etwas bewirkt hat. Ohne Bestätigung folgt der Not-Aus."""
-        ungewiss = self._ungewiss
+        ungewiss, fehlschlag = self._ungewiss, self._fehlschlag
         try:
             antwort = self._klient.stopp()
             bestaetigt = antwort["ok"] is True
@@ -428,23 +442,25 @@ class Ablauf:
             return self._not_aus_statt_stopp()
         text = antwort.get("text")
         wirkte = bool(antwort.get("angehalten") or antwort.get("verworfen"))
-        if wirkte:                      # sonst kann der ungewisse Auftrag noch kommen
-            self._geklaert(ungewiss)
-        return Meldung("hinweis", text if isinstance(text, str) and text else "Angehalten."), wirkte
+        with self._sperre:              # nur, was dieser Stopp schon vorfand; inzwischen kann Neues dazugekommen sein
+            if self._fehlschlag is fehlschlag:
+                self._fehlschlag = None
+            if wirkte and self._ungewiss is ungewiss:       # ohne Wirkung kann der ungewisse Auftrag noch kommen
+                self._ungewiss = None
+        return _Angehalten("hinweis", text if isinstance(text, str) and text else "Angehalten.", halt_bei), wirkte
 
     def _not_aus_statt_stopp(self) -> tuple[Meldung, bool]:
-        ungewiss = self._ungewiss
-        if self._not_aus_gesetzt():
-            self._geklaert(ungewiss)
-            return Meldung("fehler", _NOT_AUS), True
+        ungewiss, fehlschlag = self._ungewiss, self._fehlschlag
+        gesetzt = self._not_aus_gesetzt()
         with self._sperre:
-            self._ungewiss = object()   # auch nach einem Zuruf, der nichts Offenes kannte: Esc soll weiter wirken
-        return Meldung("fehler", _SELBST_EINGREIFEN), False
-
-    def _geklaert(self, ungewiss: object | None) -> None:
-        with self._sperre:
-            if self._ungewiss is ungewiss:      # sonst kam inzwischen etwas Neues dazu
+            if not gesetzt:     # auch nach einem Zuruf, der nichts Offenes kannte: Esc soll weiter wirken
+                self._ungewiss = self._fehlschlag = object()
+                return Meldung("fehler", _SELBST_EINGREIFEN), False
+            if self._fehlschlag is fehlschlag:
+                self._fehlschlag = None
+            if self._ungewiss is ungewiss:
                 self._ungewiss = None
+            return Meldung("fehler", _NOT_AUS), True
 
     def _not_aus_gesetzt(self) -> bool:
         try:
@@ -543,7 +559,11 @@ class Ablauf:
         return self.letzte.art in _NACHRICHTEN and self._uhr() - self._gezeigt_um < LESEZEIT_S
 
     def _gilt_noch(self, meldung: Meldung) -> bool:
-        return self._ungewiss is not None or meldung.text not in _UNGEKLAERT
+        if isinstance(meldung, _Angehalten):
+            return meldung.halt_bei == self._uebergaben
+        if meldung.text == _SELBST_EINGREIFEN:
+            return self._fehlschlag is not None
+        return meldung.text != _UNGEWISS or self._ungewiss is not None
 
     def _melde(self, *teile: Meldung, satz: _Satz | None = None) -> None:
         """Mehrere Teile stehen untereinander. Mit ``satz`` nur, solange er nicht abgebrochen ist."""

@@ -249,12 +249,14 @@ def test_ein_zuruf_zum_anhalten(text):
     assert befehl(text) == "stopp"
 
 
-@pytest.mark.parametrize("text", ["Was ist fertig?", "was ist erledigt", "Bericht!", "What is done?", "Status  report."])
+@pytest.mark.parametrize("text", ["Was ist fertig?", "was ist erledigt", "Bericht!", "What is done?",
+                                  "Status  report."])
 def test_ein_zuruf_nach_dem_bericht(text):
     assert befehl(text) == "bericht"
 
 
-@pytest.mark.parametrize("text", ["", "…", SATZ, "Stopp die Musik", "Stopp Bericht", "Schreib einen Bericht", "nicht abbrechen"])
+@pytest.mark.parametrize("text", ["", "…", SATZ, "Stopp die Musik", "Stopp Bericht", "Schreib einen Bericht",
+                                  "nicht abbrechen"])
 def test_alles_andere_ist_kein_befehl(text):
     assert befehl(text) is None
 
@@ -964,6 +966,109 @@ def test_ein_gescheiterter_alter_stopp_steht_auch_waehrend_der_aufnahme_sofort_d
     b.bis_zeigt("fehler", NOT_AUS)
 
 
+def test_ein_alter_stopp_verspricht_nichts_ueber_einen_schon_uebergebenen_auftrag(b):
+    b.gib_auftrag()
+    alter_stopp(b, ANGEHALTEN)
+    b.gib_auftrag(ZWEITER)
+    b.klient.tore["stopp"].auf()
+    bis(lambda: b.ablauf._halt_bei is None and not any(f.is_alive() for f in b.ablauf._stopps))
+    # Was aus dem angehaltenen wurde, sagt sein eigener Bericht.
+    b.klient.staende["da-1"] = stand("abgebrochen", bericht="Angehalten: eins.")
+    b.lesezeit_vorbei()
+    b.bis_zeigt("bericht", "Angehalten: eins.")
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", ZWEITER)
+    assert ANGEHALTEN["text"] not in b.texte()
+
+
+def test_ein_wartender_alter_erfolg_verfaellt_mit_der_naechsten_uebergabe(buehne):
+    los = threading.Event()
+
+    def warten(ereignis, sekunden):
+        if sekunden < 1:
+            return ereignis.wait(sekunden)
+        return bool(b.klient.auftraege) and not los.wait(5)
+
+    b = buehne(bedenkzeit_s=30, warten=warten)
+    b.gib_auftrag()
+    alter_stopp(b, ANGEHALTEN)
+    b.klient.staende["da-2"] = stand("laeuft", ZWEITER)
+    neuer_satz(b, "bedenkzeit")
+    b.klient.tore["stopp"].auf()
+    bis(lambda: b.ablauf._halt_bei is None)
+    assert [m.text for m in b.ablauf._nachrichten] == [ANGEHALTEN["text"]]      # fällig erst nach dem neuen Satz
+    los.set()
+    b.bis_zeigt("laeuft", f"{SATZ}\n{ZWEITER}")
+    b.lesezeit_vorbei()
+    b.runden()
+    assert ANGEHALTEN["text"] not in b.texte()
+
+
+@pytest.mark.parametrize("not_aus, meldung", [(True, NOT_AUS), (False, SELBST)], ids=["not_aus", "nicht_einmal_der"])
+def test_ein_spaeter_alter_erfolg_verdraengt_den_neueren_fehlschlag_nicht(b, not_aus, meldung):
+    b.not_aus_ergebnis = not_aus
+    b.gib_auftrag()
+    alter_stopp(b, ANGEHALTEN)
+    b.gib_auftrag(ZWEITER)
+
+    def neuer_stopp():
+        raise LeitstelleWeg("weg")
+
+    b.klient.stopp = neuer_stopp        # der alte hängt noch in der Attrappe
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", meldung)
+    b.klient.tore["stopp"].auf()
+    for faden in list(b.ablauf._stopps):
+        faden.join(5)
+    assert b.letzte == ("fehler", meldung)
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.bis_zeigt("fehler", meldung)      # auch die Unterbrechung nimmt ihn nicht weg
+    b.lesezeit_vorbei()
+    b.runden()
+    assert ANGEHALTEN["text"] not in b.texte()
+
+
+def test_ein_wartender_erfolg_kommt_nach_einem_neueren_fehlschlag_nicht_mehr(b):
+    b.gib_auftrag()
+    alter_stopp(b, ANGEHALTEN)
+    b.ablauf.druck()
+    b.klient.tore["stopp"].auf()
+    bis(lambda: b.ablauf._halt_bei is None)
+    b.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", NOT_AUS)
+    b.satz_vorbei()
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", SATZ)
+    assert ANGEHALTEN["text"] not in b.texte()
+
+
+def test_nach_einem_bestaetigten_stopp_kommt_selbst_eingreifen_nicht_wieder(b):
+    b.not_aus_ergebnis = False
+    b.klient.stopp_antworten = [LeitstelleWeg("weg"), NICHTS_LIEF]
+    b.sprich("Stopp")
+    b.bis_zeigt("fehler", SELBST)
+    b.ruhig()
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", NICHTS_LIEF["text"])
+    b.lesezeit_vorbei()
+    b.ruhig()
+    assert b.texte("fehler") == [SELBST]
+
+
+def test_ob_der_auftrag_gestartet_ist_bleibt_nach_einem_leeren_stopp_offen(b):
+    b.klient.auftrag_fehler = LeitstelleWeg("Zeit um")
+    b.sprich(SATZ)
+    b.satz_vorbei()
+    ungewiss = b.letzte
+    b.klient.stopp_antworten = [NICHTS_LIEF]
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", NICHTS_LIEF["text"])
+    b.lesezeit_vorbei()
+    b.bis_zeigt(*ungewiss)
+
+
 def test_kehrt_die_uebergabe_nicht_zurueck_kommt_der_not_aus(b, monkeypatch):
     monkeypatch.setattr(modul, "UEBERGABE_S", 0.02)
     b.klient.tore["auftrag"].zu()
@@ -1012,7 +1117,7 @@ def test_ein_alter_stopp_klaert_keinen_spaeteren_ungewissen_auftrag(b):
     b.klient.staende["da-1"] = stand("abgebrochen", bericht="Angehalten: eins.")
     bis(lambda: not b.ablauf._offen)
     b.klient.tore["stopp"].auf()
-    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    bis(lambda: b.ablauf._halt_bei is None)
     b.ablauf.stopp()
     bis(lambda: b.klient.verlauf.count("stopp") == 2, "Esc wirkt noch")
 
