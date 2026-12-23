@@ -196,8 +196,10 @@ Ablauf im Arbeiter, an der Stelle der heutigen Gliederung:
    ihren `felder`. `ab_satz` und `ab_wort` kommen aus `bildfolge`, umgerechnet auf Satz und Wort im Satz mit dem
    Satz-Trenner der Werkbank; ein Bild am Satzanfang trägt kein `ab_wort`. `schlagwort` und `unterzeile` stehen am
    ersten Bild des Abschnitts. Jede `bildszene` bekommt `bewegung`: Ein Bild, das weniger als 3 Wörter lang steht,
-   bekommt `nah`; die übrigen wechseln `rein`, `raus`, gezählt über das ganze Video. Diese Regel ergibt für das
-   abgenommene Probe-Reel genau dessen Kamerafahrten.
+   bekommt `nah`; die übrigen wechseln `rein`, `raus`, gezählt über das ganze Video. Für die erste Szene des
+   abgenommenen Probe-Reels ergibt die Regel genau dessen Kamerafahrten. Danach stehen hinein und heraus
+   gegenüber dem Muster vertauscht, weil das Muster in jeder seiner drei Szenen von Hand neu mit `rein` begann;
+   der Wechsel selbst ist derselbe (Berichtigung vom 23.12. nach dem Nachzählen am Muster).
 8. Jede Szene trägt `format: "hoch"` und ihre Vorgabe (die Abschnitte samt Feldern). Danach läuft alles wie heute im
    Selbstlauf: sprechen im Takt, rendern, verbinden mit Blende, Prüfseite.
 
@@ -214,12 +216,14 @@ Ersatzbilder (die einzigen stillen Abweichungen):
 Grenzen der Kurzform (neben denen der langen Form, verzweigt am Kennzeichen): 2 bis 6 Szenen, 2 bis 16 Schritte je
 Szene mit den Vorlagen des Hochformats, keine Wortgrenze je Szene außer der, die sich aus den Abschnitten ergibt.
 
-Datenbank (eine Migration, Nummer 119, nur auf der Wegwerf-Datenbank; Namen legt der Bauende fest):
-- Kennzeichen der Form am Werk, Format und Vorgabe je Szene, eine Reihe für die Bildaufträge (Auftrag, Abschnitt,
-  Bildnummer, Motiv, Stand, Versuche, Leihe, Dateiname, Fehlersatz).
+Datenbank (zwei Migrationen, nur auf der Wegwerf-Datenbank; Namen legt der Bauende fest. Nachtrag vom 23.12.:
+statt einer Migration je Stufe eine, damit Stufe B für sich prüfbar bleibt):
+- 119 (Stufe B): Kennzeichen der Form am Werk, Format und Vorgabe je Szene.
+- 120 (Stufe C): eine Reihe für die Bildaufträge (Auftrag, Abschnitt, Bildnummer, Motiv, Stand, Versuche, Leihe,
+  Dateiname, Fehlersatz).
 - Neue Funktionen für den Weg der Kurzform stehen neben den alten. Jede bestehende Funktion, die die Migration doch
-  ersetzen muss, steht mit Grund im Kopf der Migration, und die Regel „nie … erneut ohne danach 119“ nennt die
-  betroffenen älteren Dateien. Mit `verify_119` und einer Rückweg-Datei wie bei 117 und 118.
+  ersetzen muss, steht mit Grund im Kopf der Migration, und die Regel „nie … erneut ohne danach 119“ (bzw. 120)
+  nennt die betroffenen älteren Dateien. Je Migration ein `verify` und eine Rückweg-Datei wie bei 117 und 118.
 - Die Fassungen (118) merken weiter Sprechtext und Bildplan; Format und Vorgabe ändern sich je Szene nie und werden
   nicht mitgeführt.
 - Welche Bildart eine Szene der Kurzform trägt (ein bestehender Wert oder ein neuer), legt der Bauende fest; die
