@@ -55,6 +55,14 @@ def test_p1_grenze_zaehlt_als_durchgefallen():
     assert vp.p1(daten, R, [0.71])["bestanden"] is True                  # 0,09 s
 
 
+def test_p2_schnitt_am_ende_der_aufnahme_besteht_trotz_rundung_im_ablauf():
+    # die Aufnahme endet mit der Sprache (68514 Samples = 2,85475 s); ablauf.json fuehrt den Schnitt gerundet als 2,855
+    aufnahme = (ton(3.0))[:2 * 68514]
+    assert vp.p2(aufnahme, R, (0.0, 2.855))["bestanden"] is True
+    e = vp.p2(aufnahme, R, (0.0, 2.90))                                  # klar hinter dem Ende: kein Messwert
+    assert e["bestanden"] is False and e["faelle"][0]["wert_s"] is None
+
+
 def test_p2_nennt_die_sprache_hinter_dem_schnitt():
     e = vp.p2(stille(0.05) + ton(1.0) + stille(0.24), R, (0.01, 0.90))
     assert [(f["zeit_s"], round(f["wert_s"], 2)) for f in e["faelle"]] == [(0.90, 0.15)]

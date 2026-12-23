@@ -147,8 +147,10 @@ def p2(aufnahme: bytes, rate: int, schnitt: tuple[float, float]) -> dict:
     dauer = len(aufnahme) // 2 / rate
     faelle: list[dict] = []
     for t in (ab, bis):
-        # ein halbes Sample Spiel: Schnittstellen sind Samplezahl durch Rate und koennen genau am Ende liegen
-        if not -0.5 / rate <= t <= dauer + 0.5 / rate:
+        # Spiel: Schnittstellen sind Samplezahl durch Rate und koennen genau am Ende liegen (ein halbes Sample);
+        # ablauf.json fuehrt sie auf drei Nachkommastellen, die Rundung kann knapp hinter das Ende zeigen
+        spiel = max(0.5 / rate, P3_RUNDUNG_S)
+        if not -spiel <= t <= dauer + spiel:
             faelle.append({"zeit_s": t, "wert_s": None, "grund": "Der Schnitt liegt ausserhalb der Aufnahme."})
     vorn = [i for i in range(min(math.ceil(ab / ABSCHNITT_S - _EPS), len(p))) if p[i] > schwelle]
     hinten = [i for i in range(max(_index(bis), 0), len(p)) if p[i] > schwelle]
