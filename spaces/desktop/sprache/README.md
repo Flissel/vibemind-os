@@ -4,7 +4,7 @@ Taste halten, sprechen, loslassen. Der Dienst erkennt den Satz auf diesem Rechne
 Bedenkzeit und übergibt ihn an die Leitstelle im Gehirn. Dort läuft er als Desktop-Aufgabe, eine nach der anderen. Den
 Bericht zeigt das kleine Fenster unten rechts.
 
-**Stand:** gebaut und gegen Attrappen getestet, nicht ausgerollt. Was noch niemand am echten Rechner geprüft hat, steht
+**Stand:** gegen Attrappen getestet, am echten Rechner erst kurz benutzt. Was dort noch niemand geprüft hat, steht
 unter [Ungetestet](#ungetestet).
 
 | Bedienung | Wirkung |
@@ -153,10 +153,11 @@ Ohne `--uebergeben` geht nichts hinaus:
 & $python -m spaces.desktop.sprache.probe --text "Öffne den Editor"
 ```
 
-Mit `--uebergeben` geht der Satz sofort und ohne Bedenkzeit an das Gehirn. Er löst dort Läufe des Desktop-Agenten aus:
+Mit `--uebergeben` geht der Satz sofort und ohne Bedenkzeit an das Gehirn. Dieser löst dort Läufe des Desktop-Agenten aus;
+„Öffne den Editor“ allein käme ohne ihn aus:
 
 ```powershell
-& $python -m spaces.desktop.sprache.probe --text "Öffne den Editor" --uebergeben
+& $python -m spaces.desktop.sprache.probe --text "Öffne den Editor und schreibe Hallo" --uebergeben
 ```
 
 Der Bericht muss mit „Trockenlauf, nichts ausgeführt“ beginnen. Strg+C lässt die Leitstelle anhalten; bestätigt sie das
@@ -187,7 +188,7 @@ $env:VIBEMIND_SPRACHE_MIKROFON = "1"
 & $python -m spaces.desktop.sprache
 ```
 
-F9 halten, „Öffne den Editor“ sagen, loslassen. Der erste Satz dauert länger, weil das Modell lädt. Danach
+F9 halten, „Öffne den Editor und schreibe Hallo“ sagen, loslassen. Der erste Satz dauert länger, weil das Modell lädt. Danach
 die Liste unter [Von Hand prüfen](#von-hand-prüfen) durchgehen.
 
 Fällt das kleine Fenster aus, sagt der Dienst es im PowerShell-Fenster. Ab dann nimmt er nichts mehr auf, und ein Satz, der
@@ -344,19 +345,18 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 
 ## Ungetestet
 
-- **Der echte Start von Word, Excel und PowerPoint** aus einer Aufgabe, und ob Windows das Fenster nach vorn lässt. Nach acht
-  Sekunden ohne Fenster meldet der Bericht das.
-Getestet ist der Weg vom Tastendruck bis zum Bericht mit Attrappen für Mikrofon, Erkenner, Agent und Klicks. Noch nie
-am echten Rechner gelaufen sind:
+Getestet ist der Weg vom Tastendruck bis zum Bericht mit Attrappen für Mikrofon, Erkenner, Agent und Klicks. Am 23.12.2026
+liefen am echten Rechner zum ersten Mal Mikrofon, Erkennung, Übergabe und Bericht; ausgeführt wurde dabei kein Auftrag. Nicht
+geprüft sind:
 
-- das echte Mikrofon: Öffnen, Abziehen, Überläufe, letzter Tonblock
+- das echte Mikrofon im Einzelnen: Abziehen, Überläufe, letzter Tonblock
 - die echte Taste, zweimal Esc und das Zusammenspiel mit anderen Programmen, die dieselbe Taste nutzen
 - das echte Fenster: Fokus, Durchklicken, ob es in Bildschirmaufnahmen wirklich fehlt, mehrere Bildschirme, Skalierung
 - der Dienst mit eingeschaltetem Mikrofon als Ganzes, auch Strg+C dabei
-- das echte Modell: Güte und Dauer der Erkennung
-- die Übergabe an ein laufendes Gehirn, vor allem an eines im Container
+- das echte Modell: Güte der Erkennung mit der eigenen Stimme und dem eigenen Mikrofon
 - der Not-Aus zusammen mit dem laufenden Werkzeug-Dienst
 - echte Klicks aus einem gesprochenen Auftrag
+- der echte Start von Word, Excel und PowerPoint, und ob Windows das Fenster nach vorn lässt
 - der Dauerbetrieb: Speicher, Ruhezustand, Bildschirmsperre
 
 ## Was zum Ausrollen gehört und nicht getan ist

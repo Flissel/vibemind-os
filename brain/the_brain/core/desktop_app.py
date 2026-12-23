@@ -90,15 +90,17 @@ _VERHOERT = {"wort": "word", "wörter": "word", "woerter": "word"}
 _OEFFNEN_NAME = "(?P<programm>" + "|".join(
     re.escape(n).replace(r"\ ", r"\s+")
     for n in sorted({*_VERHOERT, *(n for ns in NAMEN.values() for n in ns)}, key=len, reverse=True)) + ")"
-_OEFFNEN_ZIEL = r"(?:(?:den|das|die|the|my|meinen?)\s+)?" + _OEFFNEN_NAME
-_HOEFLICH = r"(?:(?:bitte|mal|mir|jetzt|please|now)\s+)*"
-_FRAGE = r"(?:(?:kannst|könntest|koenntest|würdest|wuerdest)\s+du|(?:can|could|would)\s+you)\s+"
-_VERB = r"(?:öffne|oeffne|starte|start|open|launch)\s+"
+_OEFFNEN_ZIEL = r"(?:(?:den|das|die|the|my|meinen?)\s+)?(?:(?:programm|app)\s+)?" + _OEFFNEN_NAME
+_HOEFLICH = r"(?:(?:bitte|mal|einmal|doch|kurz|schnell|mir|jetzt|okay|ok|hey|also|ja|please|now),?\s+)*"
+_FRAGE = (r"(?:(?:kannst|könntest|koenntest|würdest|wuerdest)\s+du|(?:können|könnten|koennen|koennten)\s+sie"
+          r"|(?:can|could|would)\s+you|ich\s+(?:möchte|moechte|will))\s+")
+_VERB = r"(?:öffne|oeffne|starte|start|open(?:\s+up)?|launch)\s+"
 _VERB_HINTEN = r"\s+" + _HOEFLICH + r"(?:öffnen|oeffnen|starten|aufmachen)"
 # Danach ist der Satz zu Ende, oder es folgt ein weiterer Teil des Auftrags. Alles andere ("mit geheim.txt",
 # "nicht", "-Vorlagen") ist kein fester Auftrag.
-_OEFFNEN_REST = (_ORT + r"(?:\s+(?:bitte|please))?"
-                 r"(?:\s*[.!?]*|(?P<weiter>(?:\s*,)?\s+(?:und|dann|danach|and|then)\s+\S.*|\s*[.!;]\s+\S.*))")
+_OEFFNEN_REST = (_ORT + r"(?:,?\s+(?:bitte|please|für\s+mich|for\s+me))*"
+                 r"(?:\s*[.!?]*|(?P<weiter>\s+(?:und|dann|danach|and|then)\s+\S.*|\s*[,.!;]\s+\S.*))")
+_DOCH_NICHT = re.compile(r"\W*(?:\w+\W+){0,2}(?:nicht|not)\W*", re.IGNORECASE)      # "Öffne Word und Excel nicht"
 _OEFFNEN = tuple(re.compile(_HOEFLICH + kern + _OEFFNEN_REST, re.IGNORECASE) for kern in (
     rf"(?:{_FRAGE})?{_HOEFLICH}{_VERB}{_HOEFLICH}{_OEFFNEN_ZIEL}",
     rf"mache?\s+{_HOEFLICH}{_OEFFNEN_ZIEL}\s+{_HOEFLICH}auf",
@@ -119,8 +121,10 @@ def oeffnen_aus_auftrag(satz: Any) -> Optional[Tuple[str, bool]]:
         m = muster.fullmatch(text)
         if m:
             wort = " ".join(m.group("programm").lower().split())
-            schluessel = _VERHOERT.get(wort) or schluessel_aus_wort(wort)
-            return (schluessel, m.group("weiter") is None) if schluessel else None
+            schluessel, weiter = _VERHOERT.get(wort) or schluessel_aus_wort(wort), m.group("weiter")
+            if schluessel is None or (weiter and _DOCH_NICHT.fullmatch(weiter)):
+                return None
+            return schluessel, weiter is None
     return None
 
 

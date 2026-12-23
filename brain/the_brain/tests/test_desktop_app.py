@@ -58,6 +58,15 @@ def test_alles_andere_hat_keinen_festen_weg(satz):
     ("Word starten", ("word", True)),
     ("Mach mal bitte Excel auf", ("excel", True)),
     ("Can you please open PowerPoint?", ("powerpoint", True)),
+    ("Okay, öffne mal schnell Word", ("word", True)),
+    ("Bitte, öffne Word.", ("word", True)),
+    ("Öffne Word, bitte.", ("word", True)),
+    ("Öffne das Programm Excel für mich, bitte.", ("excel", True)),
+    ("Ich möchte Word öffnen", ("word", True)),
+    ("Können Sie Word öffnen?", ("word", True)),
+    ("Could you open up Word, please?", ("word", True)),
+    ("Öffne Word, schreib Hallo", ("word", False)),
+    ("Öffne Word und schreibe das geht so nicht", ("word", False)),
     ("Bitte öffne Excel und lege eine neue Tabelle an.", ("excel", False)),
     ("Öffne den Editor und schreibe Hallo Welt", ("editor", False)),
     ("Öffne Word, dann schreib Hallo", ("word", False)),
@@ -68,7 +77,8 @@ def test_ein_auftrag_der_mit_dem_oeffnen_beginnt(satz, erwartet):
 
 
 @pytest.mark.parametrize("satz", [
-    "Öffne nicht Word", "Öffne die Datei Word", "Öffne Word-Vorlagen", "Öffne Chrome --incognito", "Schreib Hallo in Word",
+    "Öffne nicht Word", "Bitte öffne Word nicht", "Öffne Word und Excel nicht", "Ich möchte Word nicht öffnen",
+    "Schreibe Hallo und öffne Word", "Öffne die Datei Word", "Öffne Word-Vorlagen", "Öffne Chrome --incognito", "Schreib Hallo in Word",
     "Öffne C:/Windows/notepad.exe", "Öffne den Editor mit geheim.txt", "Das Wort öffnen heißt auf Englisch open",
     "Kannst du sagen, ob Word offen ist?", "Schließe Word", "Öffne cmd", "", None, 5,
 ])

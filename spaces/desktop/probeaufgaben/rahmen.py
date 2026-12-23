@@ -84,6 +84,7 @@ OHNE_WERT = {
     "bildschirm_nicht_lesbar": "Bildschirm nicht lesbar",
     "programm_fehlt": "Programm nicht installiert",
     "start_fehlgeschlagen": "Programm nicht gestartet",
+    "start_ungewiss": "Programmstart ungewiss",
     "freigabe_ausstehend": "wartete auf eine Freigabe",
     "beleg_abgelehnt": "Beleg nicht angenommen",
     # Hinter diesen kann der Ausführer stecken oder ein Ausfall der Technik; der Grund sagt nicht, was es war.

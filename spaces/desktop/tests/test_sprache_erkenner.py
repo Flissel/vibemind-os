@@ -96,6 +96,11 @@ def test_klar_erkannte_und_die_bevorzugte_sprache_bleiben(sprache, anteil):
     assert (erkannt.text, erkannt.sprache, len(modell.gerufen)) == ("Open Word.", sprache, 1)
 
 
+def test_leer_bleibt_leer_auch_mit_bevorzugter_sprache():
+    erkannt = WhisperErkenner("small", sprache="de", fabrik=Modell(sprache="en", anteil=0.3).fabrik).erkenne(TON)
+    assert (erkannt.text, erkannt.kein_ton, unsinn(erkannt)) == ("", 1.0, "nichts_verstanden")
+
+
 def test_im_log_stehen_messwerte_und_nie_der_satz(caplog):
     caplog.set_level(logging.INFO)
     modell = Modell(abschnitt(" Geheimer Satz", avg_logprob=-0.5, no_speech_prob=0.25), sprache="en", anteil=0.4,

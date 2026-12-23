@@ -2757,12 +2757,136 @@ def test_ein_aelterer_werkzeug_dienst_ohne_oeffnen_laesst_die_schleife_wie_bishe
 
 
 @pytest.mark.parametrize("satz, erwartet", [
-    ("Öffne Wörter und schreib Hallo", "word"), ("Open the word and type hello", "word"),
-    ("Type the word hello", None), ("Öffne Word und kopiere aus Chrome", None), ("Schreib Hallo in Word", "word"),
+    ("Öffne Wörter und schreib Hallo", {"word"}), ("Open the word and type hello", {"word"}),
+    ("Type the word hello", set()), ("Type my last word hello", set()), ("Öffne Word und kopiere aus Chrome", {"word", "chrome"}),
+    ("Schreib Hallo in Word", {"word"}), ("Kopiere aus Excel in Word", {"excel", "word"}),
+    ("Schreibe Excel ist toll in den Editor", {"editor"}), ("Öffne den Editor und schreibe Excel ist toll", {"editor"}),
+    ("Suche in Chrome nach Excel", {"chrome"}), ("Tippe Hallo in Microsoft Word", {"word"}),
 ])
-def test_ein_verhoertes_word_zaehlt_nur_beim_oeffnen(satz, erwartet):
-    from core.desktop_schleife import gemeintes_programm
-    assert gemeintes_programm(satz) == erwartet
+def test_office_zaehlt_nur_als_ort_oder_beim_oeffnen(satz, erwartet):
+    """Word und Excel sind auch gewöhnliche Wörter im Text, den der Auftrag tippen lässt."""
+    from core.desktop_schleife import genannte_programme
+    assert genannte_programme(satz) == erwartet
+
+
+@pytest.mark.parametrize("satz", ["Öffne den Editor und schreibe Excel ist toll", "Schreibe Excel ist toll in den Editor",
+                                  "Kopiere Excel ist toll aus Chrome in den Editor"])
+def test_wechselt_das_fenster_waehrend_der_agent_ueberlegt_wird_nicht_getippt(echt, satz):
+    kennung = echt.start(satz)
+
+    def agent(nachricht):
+        echt.programm = "electron"
+        return j(aktion="type", text="Excel ist toll", warum="Text schreiben")
+
+    ergebnis = echt.lauf(kennung, agent)
+    assert (ergebnis["zustand"], ergebnis["grund"], echt.dienst_aufrufe) == ("fehlgeschlagen", "falsches_fenster", [])
+
+
+def test_office_im_zu_tippenden_text_verhindert_das_vorholen_nicht(echt, monkeypatch):
+    echt.programm = "electron"
+    gerufen = _mit_vorholen(echt, monkeypatch)
+    ergebnis = echt.lauf(echt.start("Schreibe Excel ist toll in den Editor"), echt.agent_mit(
+        j(aktion="type", text="Excel ist toll", warum="Text schreiben"), j(aktion="fertig", ergebnis="Geschrieben.")))
+    assert (ergebnis["zustand"], gerufen) == ("fertig", [("editor", "vorholen")])
+
+
+def test_der_explorer_gilt_nie_schon_als_offen(echt, monkeypatch):
+    """Desktop und Taskleiste sind dasselbe Programm; nur der Werkzeug-Dienst kennt die Fensterklasse."""
+    echt.programm = "explorer"
+    gerufen = _mit_vorholen(echt, monkeypatch, ausgang="gestartet", danach="explorer")
+    ergebnis = echt.lauf(echt.start("Öffne den Explorer"), echt.agent_mit())
+    assert (ergebnis["ergebnis"], gerufen) == ("Der Explorer ist geöffnet.", [("explorer", "oeffnen")])
+
+
+def _mit_schrittfehler(echt, fehler):
+    versuche = []
+
+    def werkzeug(name, argumente):
+        if argumente.get("action") == "oeffnen":
+            versuche.append(1)
+            raise fehler
+        return echt.werkzeug(name, argumente)
+
+    return werkzeug, versuche
+
+
+@pytest.mark.parametrize("meldung, zustand, grund", [
+    ("timed out", "fehlgeschlagen", "start_ungewiss"), ("aufgabe_beendet: von außen", "abgebrochen", "von_aussen_beendet"),
+    ("nur_getippt: kein Beleg", "fehlgeschlagen", "beleg_abgelehnt"),
+])
+def test_scheitert_der_aufruf_zum_oeffnen_wird_der_agent_nicht_gefragt(echt, meldung, zustand, grund):
+    from core.desktop_schleife import WerkzeugFehler, fuehre_aufgabe
+    werkzeug, versuche = _mit_schrittfehler(echt, WerkzeugFehler(meldung))
+    ergebnis = fuehre_aufgabe(echt.start("Öffne Word"), "Öffne Word", werkzeug=werkzeug, agent=echt.agent_mit(),
+                              uhr=lambda: 0.0, budget_rest=lambda: 0)
+    assert (ergebnis["zustand"], ergebnis["grund"], len(versuche)) == (zustand, grund, 1)
+
+
+def test_wartet_das_oeffnen_auf_eine_freigabe_haelt_die_aufgabe_an(echt):
+    from core.desktop_schleife import FreigabeAusstehend, fuehre_aufgabe
+    werkzeug, _ = _mit_schrittfehler(echt, FreigabeAusstehend("wartet"))
+    ergebnis = fuehre_aufgabe(echt.start("Öffne Word"), "Öffne Word", werkzeug=werkzeug, agent=echt.agent_mit(),
+                              uhr=lambda: 0.0, budget_rest=lambda: 30)
+    assert ergebnis["grund"] == "freigabe_ausstehend" and echt.fragen == []
+
+
+def test_ein_aelterer_dienst_wird_nur_einmal_gefragt_ob_er_oeffnen_kann(echt):
+    from core.desktop_schleife import WerkzeugFehler, fuehre_aufgabe
+    echt.programm = "electron"
+    werkzeug, versuche = _mit_schrittfehler(echt, WerkzeugFehler("eingabe_ungueltig: action muss eine von click sein"))
+    fuehre_aufgabe(echt.start("Öffne Word und kopiere aus Chrome"), "Öffne Word und kopiere aus Chrome", werkzeug=werkzeug,
+                   agent=echt.agent_mit(j(aktion="wait", seconds=0, warum="kurz"), j(aktion="fertig", ergebnis="Ja.")),
+                   uhr=lambda: 0.0, budget_rest=lambda: 30)
+    assert versuche == [1]
+
+
+def test_im_trockenlauf_steht_kein_elementname_im_hinweis_des_berichts(trocken):
+    from core.desktop_bericht import einzelbericht, eintrag_aus_abschluss
+    kennung = trocken.start()
+
+    def agent(nachricht):
+        return j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen")
+
+    urspruenglich = trocken.werkzeug
+
+    def werkzeug(name, argumente):
+        ergebnis = urspruenglich(name, argumente)
+        if name == "desktop_task_step":
+            trocken.vorn = GESPERRT_VORN
+        return ergebnis
+
+    from core.desktop_schleife import fuehre_aufgabe
+    ergebnis = fuehre_aufgabe(kennung, AUFTRAG, werkzeug=werkzeug, agent=agent, uhr=lambda: 0.0, budget_rest=lambda: 30)
+    assert ergebnis["grund"] == "fenster_gesperrt" and "„Editor“ klicken" in ergebnis["ergebnis"]
+    text = einzelbericht(eintrag_aus_abschluss({**ergebnis, "aufgabe": trocken.buch(kennung)}))
+    assert "Klick ein anderes Fenster an" in text and "klicken" not in text and "Geplant" not in text
+
+
+def test_ein_aelterer_werkzeug_dienst_ohne_grund_der_sperre(echt):
+    from core.desktop_schleife import fuehre_aufgabe
+    echt.vorn = GESPERRT_VORN
+
+    def werkzeug(name, argumente):
+        ergebnis = echt.werkzeug(name, argumente)
+        return {k: v for k, v in ergebnis.items() if k != "sperre"} if name == "desktop_elements" else ergebnis
+
+    ergebnis = fuehre_aufgabe(echt.start(NUR_SCHREIBEN), NUR_SCHREIBEN, werkzeug=werkzeug, agent=echt.agent_mit(),
+                              uhr=lambda: 0.0, budget_rest=lambda: 30)
+    assert ergebnis["ergebnis"].startswith("Das aktive Fenster steht auf der Sperrliste; ")
+
+
+def test_auch_die_sperre_im_moment_des_schritts_nennt_das_programm(echt):
+    kennung = echt.start("Klicke auf Editor")
+
+    def agent(nachricht):
+        echt.programm = "claude"
+        echt.eintraege = [{"name": "Geheim-Token", "control_type": "ListItemControl",
+                           "bounds": {"left": 300, "top": 5, "width": 80, "height": 20}}]
+        return j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen")
+
+    ergebnis = echt.lauf(kennung, agent)
+    assert ergebnis["grund"] == "fenster_gesperrt" and "(claude)" in ergebnis["hinweis"]
+    assert "Geheim" not in json.dumps([ergebnis, echt.buch(kennung)], ensure_ascii=False)
 
 
 def test_reines_oeffnen_braucht_kein_modell_und_kein_tagesbudget(echt, monkeypatch):

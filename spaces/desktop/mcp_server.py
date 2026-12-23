@@ -982,7 +982,7 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     if art not in OHNE_BLICK:
         aktiv = None
         try:
-            aktiv = _aktives_fenster()
+            aktiv, sperre = _fenster_pruefen()
             frei = aktiv is not None
             pruef_fehler = ""
         except ToolError as exc:
@@ -1000,7 +1000,9 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
             except aufgaben.AufgabenFehler:
                 pass  # schon beendet: der Schritt bleibt abgelehnt
-            raise ToolError("gesperrt: " + SCHRITT_GESPERRT)
+            # In Klammern der Grund fuer die Meldung des Gehirns, feste Form (siehe _fenster_pruefen).
+            zusatz = " ".join(f"{k}={v}" for k, v in (sperre or {}).items())
+            raise ToolError(f"gesperrt: {SCHRITT_GESPERRT} [{zusatz}]")
         # Trifft der Klick ueberhaupt das gepruefte Fenster? Sonst kein Schritt; die Aufgabe laeuft
         # weiter, der Aufrufer entscheidet (die Schleife beendet sie mit Grund).
         verdeckt = _punkt_pruefen(aktiv, art, an_dienst)

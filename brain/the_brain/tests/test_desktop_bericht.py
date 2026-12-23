@@ -147,16 +147,21 @@ def test_andere_abbrueche_sind_nicht_angehalten():
     assert einzelbericht(eintrag(zustand="abgelaufen", grund="von_aussen_beendet")).startswith("Nicht geschafft: ")
 
 
-@pytest.mark.parametrize("grund", ["fenster_gesperrt", "programm_fehlt", "start_fehlgeschlagen", "falsches_fenster"])
-def test_wo_die_schleife_mehr_weiss_steht_ihr_satz_im_bericht(grund):
-    text = einzelbericht(eintrag(zustand="abgebrochen", grund=grund, ergebnis="Klick ein anderes Fenster an."))
-    assert "Klick ein anderes Fenster an." in text and grund_satz(grund) not in text
-    assert grund_satz(grund) in einzelbericht(eintrag(zustand="abgebrochen", grund=grund, ergebnis=""))
+def test_weiss_die_schleife_mehr_steht_ihr_hinweis_im_bericht():
+    e = eintrag_aus_abschluss(abschluss(zustand="abgebrochen", grund="fenster_gesperrt", hinweis="Klick woanders hin.",
+                                        aufgabe=None))
+    assert "Klick woanders hin." in einzelbericht(e) and grund_satz("fenster_gesperrt") not in einzelbericht(e)
 
 
-def test_sonst_bleibt_der_feste_satz():
-    text = einzelbericht(eintrag(zustand="abgebrochen", grund="agent_bricht_ab", ergebnis="Text vom Agenten"))
-    assert "Text vom Agenten" not in text
+def test_ohne_hinweis_bleibt_der_feste_satz_und_das_ergebnis_draussen():
+    text = einzelbericht(eintrag(zustand="abgebrochen", grund="fenster_gesperrt", ergebnis="Text vom Bildschirm"))
+    assert grund_satz("fenster_gesperrt") in text and "Bildschirm" not in text
+
+
+def test_ein_von_aussen_beendetes_buch_verwirft_den_hinweis():
+    e = eintrag_aus_abschluss({"zustand": "fehlgeschlagen", "grund": "start_ungewiss", "hinweis": "Ungewiss.",
+                               "aufgabe": {"aufgabe": "Öffne Word", "zustand": "abgebrochen"}})
+    assert e["grund"] == "von_aussen_beendet" and "hinweis" not in e
 
 
 def test_null_schritte():

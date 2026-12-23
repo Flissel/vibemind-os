@@ -54,6 +54,7 @@ _GRUND = {
     "fenster_gesperrt": "Das aktive Fenster steht auf der Sperrliste.",
     "programm_fehlt": "Das Programm ist auf diesem Rechner nicht zu finden.",
     "start_fehlgeschlagen": "Windows hat das Programm nicht gestartet.",
+    "start_ungewiss": "Ob das Programm geöffnet wurde, ist ungewiss.",
     "falsches_fenster": "Das gemeinte Programm war nicht das aktive Fenster.",
     "auswahl_nicht_bestaetigt": "Der gewählte Eintrag war danach nicht ausgewählt.",
     "tippen_ohne_wirkung": "Der getippte Text kam am Bildschirm nicht an.",
@@ -81,11 +82,6 @@ _GRUND = {
     "reagiert_nicht": "Der zweite Ausführer hat nicht angehalten; bis er endet, startet keine neue Desktop-Aufgabe.",
     "maus_nicht_frei": "Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei.",
 }
-
-
-# Hier sagt das Ergebnis der Schleife mehr als der feste Satz: welches Programm und was zu tun ist. Es ist in
-# diesen Faellen immer ihr eigener Wortlaut, nie Text vom Bildschirm oder aus dem Modell.
-_ERGEBNIS_GENAUER = ("fenster_gesperrt", "programm_fehlt", "start_fehlgeschlagen", "falsches_fenster")
 
 
 def grund_satz(grund: Optional[str]) -> str:
@@ -127,6 +123,8 @@ def eintrag_aus_abschluss(abschluss: Mapping[str, Any]) -> dict[str, Any]:
     if abschluss.get("ausfuehrer") in _FREMD:
         # Ein fremdes Programm schreibt nicht ins Buch; gezählt sind seine Meldungen.
         fremd, anzahl = {"ausfuehrer": abschluss["ausfuehrer"]}, int(abschluss.get("aufrufe") or 0)
+    if grund == abschluss.get("grund") and abschluss.get("hinweis"):
+        fremd["hinweis"] = str(abschluss["hinweis"])    # eigener Satz der Schleife, genauer als der feste zum Grund
     begonnen, beendet = _zeit(buch.get("begonnen")), _zeit(buch.get("beendet"))
     # Unbekannt bleibt None: Wer den Stand liest, darf es nie für echte Klicks halten.
     trocken = next((t for t in (buch.get("trocken"), abschluss.get("trocken")) if isinstance(t, bool)), None)
@@ -172,8 +170,8 @@ def _teile(eintrag: Mapping[str, Any]) -> tuple[str, str]:
         return vorsatz, " ".join(teil for teil in (titel, _ergebnis(eintrag), umfang) if teil)
     if eintrag.get("zustand") == "abgebrochen" and eintrag.get("grund") in ANGEHALTEN:
         return "Angehalten: ", f"{titel} Bis dahin: {schritte}{f' ({fremd})' if fremd else ''}."
-    genauer = _ergebnis(eintrag) if eintrag.get("grund") in _ERGEBNIS_GENAUER else ""
-    return _NICHT_GESCHAFFT, f"{titel} {genauer or grund_satz(eintrag.get('grund'))} {umfang}"
+    warum = _satz(eintrag.get("hinweis"), MAX_ERGEBNIS_ZITAT) or grund_satz(eintrag.get("grund"))
+    return _NICHT_GESCHAFFT, f"{titel} {warum} {umfang}"
 
 
 def einzelbericht(eintrag: Mapping[str, Any]) -> str:
