@@ -1828,7 +1828,9 @@ ERLAUBT = [
     ("szene/2/oeffnen", {"wunsch": "   "}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_oeffnen("),
     ("vorgemerkt/anwenden", {"marke": "m"}, [[KOPF_REEL], GESENDET_NEIN, [{"e": {"ok": True, "szenen": 1}}]],
      "video_vorgemerkt_anwenden("),
-    ("an-sales", {"fassung": 1}, [[KOPF_REEL], GESENDET_NEIN, OK, [{"n": 1}]], "video_an_sales("),
+    # Reel: gesendet und der Stand der Bildauftraege (120) in einer Abfrage (Schlusswelle Plan C)
+    ("an-sales", {"fassung": 1}, [[KOPF_REEL], [{"gesendet": False, "motive": {"motive": []}}], OK, [{"n": 1}]],
+     "video_an_sales("),
     ("szene/2/nochmal-versuchen", {}, [[KOPF_REEL], [{"id": SID}], GESENDET_NEIN, OK], "video_szene_nochmal("),
     ("video/neu-bauen", {}, [[KOPF_REEL], GESENDET_NEIN, OK], "video_neu_bauen("),
     ("stimme", {"name": None}, [[KOPF_REEL], GESENDET_NEIN, OK], "video_werk_stimme_setzen("),

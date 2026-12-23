@@ -498,6 +498,137 @@ def test_pult_werk_motive_nur_beim_reel(db, c):
         assert db.sql[1] == reel_sql.replace(f", marketing.video_motive('{AID}'::uuid) AS motive", "")
 
 
+# ─── Datenbankfehler in den Schreibwegen der Bildaufträge (Schlusswelle Plan C) ─
+# Wie der Weg kurzform: der Weg hat den Körper selbst geprüft, ein Fehler der Datenbank (Ablehnung mit ERROR:, keine
+# Verbindung, keine Zeile) ist 503 mit einem festen Satz, nie die rohe Zeile. Der Arbeiter versucht es dann neu; ein
+# 422 hielte er für endgültig.
+
+DB_FEHLER = [
+    RuntimeError("psql: ERROR:  deadlock detected\nDETAIL:  Process 7 waits for ShareLock on transaction 9"),
+    RuntimeError("psql: ERROR:  function marketing.video_motive_anlegen(uuid, jsonb) does not exist"),
+    RuntimeError("psql: ERROR:  canceling statement due to lock timeout"),
+    RuntimeError("ssh: Verbindung abgebrochen"),
+    None]                                                            # keine Zeile zurueck
+SCHREIBWEGE = [
+    ("motive", {"motive": MOTIVE}, [KOPF_OK], "video_motive_anlegen("),
+    ("motive/erledigt", {"ids": [MID]}, [KOPF_OK], "video_motive_erledigt("),
+    ("motive/abschliessen", None, [KOPF_OK], "video_motive_abschliessen("),
+    ("szene/{sid}/motiv-bild", {"bild": BILD_HOCH, "ids": [MID]}, [SZENE_OK], "video_reel_bild_einsetzen("),
+]
+
+
+def _schreibweg(c, pfad, koerper):
+    url = f"{A}/{pfad.format(sid=SID)}" if "{sid}" in pfad else f"{A}/{AID}/{pfad}"
+    return c.post(url, json=koerper, headers=B) if koerper is not None else c.post(url, headers=B)
+
+
+@pytest.mark.parametrize("fehler", DB_FEHLER, ids=["deadlock", "ohne_120", "sperrfrist", "verbindung", "keine_zeile"])
+@pytest.mark.parametrize("pfad, koerper, kopf, funktion", SCHREIBWEGE, ids=[w[0] for w in SCHREIBWEGE])
+def test_motiv_schreibwege_datenbankfehler_503_mit_festem_satz(db, c, pfad, koerper, kopf, funktion, fehler):
+    db.antworten = [kopf, []]
+    db.fehler = [None, fehler]
+    r = _schreibweg(c, pfad, koerper)
+    assert r.status_code == 503 and r.json()["detail"] == werkbank.MOTIV_DB_FEHLER
+    assert werkbank.MOTIV_DB_FEHLER == "Die Datenbank hat die Bilder gerade nicht angenommen."
+    for roh in ("deadlock", "does not exist", "lock timeout", "ssh", "video_motive", "ERROR"):
+        assert roh not in r.text, roh
+    assert len(db.sql) == 2 and db.sql[1].startswith(f"SELECT marketing.{funktion}")
+
+
+@pytest.mark.parametrize("pfad, koerper", [
+    ("motive", {"motive": [{"abschnitt": 1, "bild": 0, "motiv": "Ein Feld\x00im Nebel"}]}),
+    ("szene/{sid}/motiv-bild", {"bild": {**BILD_HOCH, "schritte": [
+        BILD_HOCH["schritte"][0], {**BILD_HOCH["schritte"][1], "bewegung": "rein\x00"}]}, "ids": [MID]})])
+def test_motiv_schreibwege_nul_bleibt_422_ohne_schreiben(db, c, pfad, koerper):
+    db.antworten = [[SZENE_OK] if "{sid}" in pfad else [KOPF_OK]]
+    r = _schreibweg(c, pfad, koerper)
+    assert r.status_code == 422 and r.json()["detail"] == "Ungueltige Eingabe (unzulaessiges Zeichen)"
+    assert len(db.sql) == 1
+
+
+def test_motiv_schreibwege_eigene_antworten_behalten_ihre_codes(db, c):
+    """NULL -> 409 (anlegen), false -> {"ok": false} (einsetzen), Zahlen bleiben Zahlen; NULL beim Beenden zaehlt 0."""
+    db.antworten = [[KOPF_OK], [{"n": None}]]
+    assert c.post(f"{A}/{AID}/motive", json={"motive": MOTIVE}, headers=B).status_code == 409
+    db.antworten = [[SZENE_OK], [{"ok": False}]]
+    r = c.post(f"{A}/szene/{SID}/motiv-bild", json={"bild": BILD_HOCH, "ids": [MID]}, headers=B)
+    assert r.status_code == 200 and r.json() == {"ok": False}
+    db.antworten = [[KOPF_OK], [{"n": 3}]]
+    assert c.post(f"{A}/{AID}/motive/erledigt", json={"ids": [MID]}, headers=B).json() == {"anzahl": 3}
+    db.antworten = [[KOPF_OK], [{"n": None}]]
+    assert c.post(f"{A}/{AID}/motive/abschliessen", headers=B).json() == {"anzahl": 0}
+
+
+# ─── Keine Weitergabe, solange ein Bild aussteht (Schlusswelle Plan C) ──────
+# Ein Reel liest beim Weitergeben neben "gesendet" den Stand seiner Bildaufträge (dieselbe Abfrage, keine zusätzliche).
+# Wartet ein Bild (offen, in Arbeit, oder fertig und noch nicht eingesetzt), 409 mit dem Satz der Seite.
+
+AN_SALES = {"mandant": KOPF_OK["mandant"], "von": "seite", "fassung": 2}
+GESENDET_REEL = (f"SELECT marketing._video_gesendet('{AID}'::uuid) AS gesendet, "
+                 f"marketing.video_motive('{AID}'::uuid) AS motive")
+
+
+def _stand(*zeilen) -> dict:
+    return {"motive": [{"id": MID, "abschnitt": 1, "bild": i, "fassung": 2, **z} for i, z in enumerate(zeilen)],
+            "frist_abgelaufen": True, "vergeben": True}
+
+
+@pytest.mark.parametrize("zeile", [{"stand": "offen", "erledigt": False}, {"stand": "in_arbeit", "erledigt": False},
+                                   {"stand": "fertig", "erledigt": False}, {"stand": "fertig"}],
+                         ids=["offen", "in_arbeit", "fertig_ungesehen", "fertig_ohne_feld"])
+def test_an_sales_reel_wartet_auf_ein_bild_409(db, c, zeile):
+    db.antworten = [[KOPF_REEL], [{"gesendet": False, "motive": _stand({"stand": "gescheitert"}, zeile)}]]
+    r = c.post(f"{PW}/{AID}/an-sales", json=AN_SALES, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == werkbank.SATZ_BILD_KOMMT
+    assert werkbank.SATZ_BILD_KOMMT == ("Ein Bild wird noch neu erzeugt. Sobald es eingesetzt ist, kannst du das "
+                                        "Video weitergeben.")
+    assert db.sql[1] == GESENDET_REEL and len(db.sql) == 2
+    assert not any("video_an_sales" in s or "video_abnahme_merken" in s for s in db.sql)
+
+
+@pytest.mark.parametrize("motive", [STAND_LEER, _stand({"stand": "fertig", "erledigt": True},
+                                                       {"stand": "gescheitert", "erledigt": False},
+                                                       {"stand": "gescheitert", "erledigt": True})],
+                         ids=["ohne_motive", "alle_erledigt_oder_gescheitert"])
+def test_an_sales_reel_ohne_wartendes_bild_gibt_weiter(db, c, motive):
+    db.antworten = [[KOPF_REEL], [{"gesendet": False, "motive": motive}], [{"ok": True}], [{"n": 1}]]
+    r = c.post(f"{PW}/{AID}/an-sales", json=AN_SALES, headers=P)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert db.sql[1:] == [GESENDET_REEL, f"SELECT marketing.video_an_sales('{AID}'::uuid, 2) AS ok",
+                          f"SELECT marketing.video_abnahme_merken('{AID}'::uuid) AS n"]      # so viele wie vorher
+
+
+@pytest.mark.parametrize("fehler, zeile", [(RuntimeError("weg"), []), (None, [{"gesendet": False}]),
+                                           (None, [{"gesendet": False, "motive": None}]),
+                                           (None, [{"gesendet": False, "motive": {"motive": "kaputt"}}]),
+                                           (None, [{"gesendet": False, "motive": "x"}])],
+                         ids=["lesen_scheitert", "ohne_spalte", "null", "liste_kaputt", "kein_objekt"])
+def test_an_sales_reel_stand_unklar_503_nie_weiter(db, c, fehler, zeile):
+    db.antworten = [[KOPF_REEL], zeile]
+    db.fehler = [None, fehler]
+    r = c.post(f"{PW}/{AID}/an-sales", json=AN_SALES, headers=P)
+    assert r.status_code == 503 and r.json()["detail"] == "Marketing-Datenbank nicht erreichbar"
+    assert not any("video_an_sales" in s for s in db.sql)
+
+
+def test_an_sales_reel_gesendet_zuerst(db, c):
+    db.antworten = [[KOPF_REEL], [{"gesendet": True, "motive": _stand({"stand": "offen", "erledigt": False})}]]
+    r = c.post(f"{PW}/{AID}/an-sales", json=AN_SALES, headers=P)
+    assert r.status_code == 409 and r.json()["detail"] == werkbank.GESENDET_SATZ
+
+
+def test_an_sales_lange_form_wie_vorher(db, c):
+    """Lange Form ('lang', NULL ohne 119): dieselben Abfragen wie vorher, keine nach den Bildaufträgen."""
+    for kopf in (KOPF_OK, {**KOPF_OK, "form": None}, {**KOPF_OK, "form": "lang"}):
+        db.sql.clear()
+        db.antworten = [[kopf], GESENDET_NEIN, [{"ok": True}], [{"n": 1}]]
+        r = c.post(f"{PW}/{AID}/an-sales", json=AN_SALES, headers=P)
+        assert r.status_code == 200 and len(db.sql) == 4
+        assert db.sql[1:] == [f"SELECT marketing._video_gesendet('{AID}'::uuid) AS gesendet",
+                              f"SELECT marketing.video_an_sales('{AID}'::uuid, 2) AS ok",
+                              f"SELECT marketing.video_abnahme_merken('{AID}'::uuid) AS n"]
+
+
 # ─── Reihenfolge der neuen Wege (beide Richtungen, ganze App) ─────────────
 
 NEUE_WEGE = {("POST", f"{A}/{{aid}}/motive"), ("GET", f"{A}/{{aid}}/motive"), ("GET", f"{A}/{{aid}}/motiv/{{name}}"),

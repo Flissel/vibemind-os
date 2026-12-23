@@ -32,7 +32,8 @@ from spaces.marketing.claw import ton_dienst                # Aussprache: Grenze
 from spaces.marketing.claw.video_slides import HOCH_VORLAGEN, VORLAGEN   # Slide-Vorlagen (Spec 5.4), eine Quelle
 from spaces.marketing.claw.werkbank_grenzen import BELEG_AUSSAGE_MAX, BELEG_QUELLE_MAX, BELEGE_MAX  # eine Quelle (N4)
 from spaces.marketing.claw.werkbank_grenzen import (KURZ_ABSCHNITTE_MAX, KURZ_ABSCHNITTE_MIN, KURZ_SCHRITTE_MAX,
-                                                    KURZ_SCHRITTE_MIN, KURZ_SZENEN_MAX, KURZ_SZENEN_MIN, REEL_SATZ)
+                                                    KURZ_SCHRITTE_MIN, KURZ_SZENEN_MAX, KURZ_SZENEN_MIN, REEL_SATZ,
+                                                    SATZ_BILD_KOMMT, bild_kommt)
 
 log = logging.getLogger(__name__)
 arbeiter_router = APIRouter(prefix="/api/werkbank/arbeiter")
@@ -1382,15 +1383,33 @@ def _motive_stand(wert: object) -> dict:
     return wert if isinstance(wert, dict) else dict(_MOTIVE_LEER)
 
 
+MOTIV_DB_FEHLER = "Die Datenbank hat die Bilder gerade nicht angenommen."
+
+
+def _motiv_schreiben(bauen: Callable[[], str]) -> dict:
+    """Schreibwege der Bildauftraege (anlegen, erledigt, abschliessen, einsetzen) wie kurzform_setzen: den Koerper hat
+    der Weg vorher selbst geprueft (ein NUL-Zeichen ist dort schon 422). Ein Fehler der Datenbank beim Schreiben
+    (Ablehnung mit ERROR: wie Deadlock, Sperrfrist oder fehlende Funktion, keine Verbindung, keine Zeile) ist 503 mit
+    dem festen Satz MOTIV_DB_FEHLER, nie die rohe Zeile; der Arbeiter versucht es dann neu. Die eigenen Antworten
+    der Funktion (NULL, false, eine Zahl) kommen unveraendert zurueck."""
+    try:
+        return _schreiben(bauen)
+    except HTTPException:
+        raise HTTPException(503, MOTIV_DB_FEHLER) from None
+
+
 @arbeiter_router.post("/{aid}/motive")
 def motive_anlegen(aid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
     """{motive: [{abschnitt, bild, motiv}]}: Bildauftraege eines Reels anlegen (wiederholbar). Antwort {anzahl}: alle
-    Bildauftraege des Auftrags. NULL aus der Datenbank = abgelehnt, nichts geschrieben: 409."""
+    Bildauftraege des Auftrags. NULL aus der Datenbank = abgelehnt, nichts geschrieben: 409. Ein Fehler der Datenbank:
+    503 (_motiv_schreiben)."""
     _bild_schluessel(x_bild_key)
     a = _uuid_oder_404(aid)
     _werk(a)
     motive = _motive_pruefen(payload.get("motive"))
-    zeile = _schreiben(lambda: f"SELECT marketing.video_motive_anlegen({lit(a)}::uuid, {_json(motive)}) AS n")
+    if _mit_nul(motive):                      # jsonb nimmt kein NUL: eine Eingabe, kein Fehler der Datenbank
+        raise HTTPException(422, _UNGUELTIGE_EINGABE)
+    zeile = _motiv_schreiben(lambda: f"SELECT marketing.video_motive_anlegen({lit(a)}::uuid, {_json(motive)}) AS n")
     if zeile.get("n") is None:
         raise HTTPException(409, MOTIVE_ABGELEHNT)
     return {"anzahl": int(zeile["n"])}
@@ -1428,25 +1447,27 @@ def motive_erledigt(aid: str, payload: dict = Body(...), x_bild_key: str | None 
     a = _uuid_oder_404(aid)
     _werk(a)
     ids = _motiv_ids_sql(payload.get("ids"))
-    zeile = _schreiben(lambda: f"SELECT marketing.video_motive_erledigt({lit(a)}::uuid, {ids}) AS n")
+    zeile = _motiv_schreiben(lambda: f"SELECT marketing.video_motive_erledigt({lit(a)}::uuid, {ids}) AS n")
     return {"anzahl": int(zeile.get("n") or 0)}
 
 
 @arbeiter_router.post("/{aid}/motive/abschliessen")
 def motive_abschliessen(aid: str, x_bild_key: str | None = Header(None)):
-    """Die Zeit fuer die Bilder ist um: offene und vergebene Bildauftraege enden als gescheitert. Antwort {anzahl};
-    NULL aus der Datenbank (Gliederung nicht mehr geplant) zaehlt als 0."""
+    """Die Zeit fuer die Bilder ist um: vor der Gliederung enden offene und vergebene Bildauftraege als gescheitert,
+    danach ein neu bestelltes Bild, das seit mehr als 14 Minuten offen ist (die Datenbank entscheidet). Antwort
+    {anzahl}; NULL aus der Datenbank (kein Werk) zaehlt als 0."""
     _bild_schluessel(x_bild_key)
     a = _uuid_oder_404(aid)
     _werk(a)
-    zeile = _schreiben(lambda: f"SELECT marketing.video_motive_abschliessen({lit(a)}::uuid) AS n")
+    zeile = _motiv_schreiben(lambda: f"SELECT marketing.video_motive_abschliessen({lit(a)}::uuid) AS n")
     return {"anzahl": int(zeile.get("n") or 0)}
 
 
 @arbeiter_router.post("/szene/{sid}/motiv-bild")
 def motiv_bild_einsetzen(sid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
     """{bild, ids}: ein neues Bild (das ganze Bild der Szene, Regeln der Kurzform) in eine Szene eines Reels setzen;
-    ids: die Bildauftraege, die damit erledigt sind. {"ok": false} mit 200 heisst: gerade nicht, spaeter wieder."""
+    ids: die Bildauftraege, die damit erledigt sind. {"ok": false} mit 200 heisst: gerade nicht, spaeter wieder. Ein
+    Fehler der Datenbank: 503 (_motiv_schreiben)."""
     _bild_schluessel(x_bild_key)
     s = _uuid_oder_404(sid)
     z = _szene_werk(s)
@@ -1454,7 +1475,9 @@ def motiv_bild_einsetzen(sid: str, payload: dict = Body(...), x_bild_key: str | 
     bild = payload.get("bild")
     _kurzform_bild_pruefen(bild, z["nr"])
     ids = _motiv_ids_sql(payload.get("ids"))
-    zeile = _schreiben(lambda:
+    if _mit_nul(bild):                        # jsonb nimmt kein NUL: eine Eingabe, kein Fehler der Datenbank
+        raise HTTPException(422, _UNGUELTIGE_EINGABE)
+    zeile = _motiv_schreiben(lambda:
         f"SELECT marketing.video_reel_bild_einsetzen({lit(s)}::uuid, {_json(bild)}, {ids}) AS ok")
     return {"ok": _bool(zeile)}
 
@@ -1512,6 +1535,23 @@ def _gesendet(aid: str) -> bool:
     """Ist das Video schon an einen Kanal gegangen (112)? Gelesen in derselben Anfrage direkt vor dem Schreiben;
     die Funktionen aus 099/106 pruefen das selbst nicht (ein Wettlauf im Sekundenfenster bleibt moeglich)."""
     return _bool(_lesen_einer(lambda: f"SELECT marketing._video_gesendet({lit(aid)}::uuid) AS gesendet"), "gesendet")
+
+
+def _an_sales_reel_pruefen(aid: str) -> None:
+    """Vor dem Weitergeben eines Reels: gesendet (wie _gesendet) und der Stand der Bildauftraege (120) in einer
+    Abfrage, also keine zusaetzliche. Gesendet: 409 GESENDET_SATZ. Steht ein Bild aus (bild_kommt: offen, in Arbeit,
+    oder fertig und noch nicht eingesetzt): 409 SATZ_BILD_KOMMT, derselbe Satz wie auf der Seite. Laesst sich der
+    Stand nicht lesen oder ist er kein Objekt mit einer Liste: 503, nie eine Weitergabe auf Verdacht."""
+    zeile = _lesen_einer(lambda: f"SELECT marketing._video_gesendet({lit(aid)}::uuid) AS gesendet, "
+                                 f"marketing.video_motive({lit(aid)}::uuid) AS motive")
+    if _bool(zeile, "gesendet"):
+        raise HTTPException(409, GESENDET_SATZ)
+    stand = (zeile or {}).get("motive")
+    motive = stand.get("motive") if isinstance(stand, dict) else None
+    if not isinstance(motive, list):
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    if bild_kommt(motive):
+        raise HTTPException(409, SATZ_BILD_KOMMT)
 
 
 def _kein_kanal(kopf: dict, werk: dict) -> str | None:
@@ -1979,13 +2019,16 @@ def pult_ganz_neu(aid: str, payload: dict = Body(...), x_pult_key: str | None = 
 
 @pult_router.post("/{aid}/an-sales")
 def pult_an_sales(aid: str, payload: dict = Body(...), x_pult_key: str | None = Header(None)):
-    """{mandant, von, fassung}: das Rohvideo der gesehenen Fassung an Sales geben (werkbank -> erzeugt)."""
+    """{mandant, von, fassung}: das Rohvideo der gesehenen Fassung an Sales geben (werkbank -> erzeugt). Beim Reel
+    nicht, solange ein Bild aussteht (_bild_kommt_reel); die lange Form wie bisher."""
     _schluessel(x_pult_key)
     a = _uuid_oder_404(aid)
     mandant = _kopf(payload)
     fassung = _ganz(payload.get("fassung"), "fassung", 1, 100000)
-    _pult_werk(a, mandant)
-    if _gesendet(a):
+    kopf = _pult_werk(a, mandant)
+    if kopf.get("form") == "kurz":
+        _an_sales_reel_pruefen(a)
+    elif _gesendet(a):
         raise HTTPException(409, GESENDET_SATZ)
     zeile = _schreiben(lambda: f"SELECT marketing.video_an_sales({lit(a)}::uuid, {int(fassung)}) AS ok")
     if not _bool(zeile):

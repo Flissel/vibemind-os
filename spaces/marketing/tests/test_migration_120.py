@@ -545,7 +545,100 @@ def test_abschliessen_setzt_offene_auf_gescheitert(pg):
            + _ist(f"to_jsonb({_setzen(a)})", 2)
            + f"UPDATE marketing.video_motive SET stand = 'offen' WHERE auftrag = {a} AND abschnitt = 3;\n"
            + _merken(a)
-           + _ist(f"to_jsonb(marketing.video_motive_abschliessen({a}))", None) + _unveraendert(a), "abschliessen")
+           # nach der Gliederung: eine Zahl (nur neu bestellte Bilder enden noch), die erste Fassung bleibt offen
+           + _ist(f"to_jsonb(marketing.video_motive_abschliessen({a}))", 0) + _unveraendert(a), "abschliessen")
+
+
+# --- Frist fuer ein neu bestelltes Bild ("Bild neu", Fassung ab 2) ---------------------------------------------------
+# video_motive_abschliessen beendet nach der Gliederung offene Motive ab Fassung 2, deren letzte Aenderung (geaendert,
+# gesetzt von video_motiv_neu) mehr als 14 Minuten zurueckliegt (10 + 4 x 1 wie die erste Frist).
+
+ZEIT_UM_BILD = "Die Zeit für das Bild ist abgelaufen."
+
+
+def _neu_bestellt(name: str) -> str:
+    """kurz120(name), Motiv (1, 0) fertig und gesehen, dann "Bild neu": Fassung 2, offen."""
+    a = _r(name)
+    return (kurz120(name) + _fertig(a, 1, 0)
+            + f"UPDATE marketing.video_motive SET erledigt = true WHERE id = {_m(a, 1, 0)};\n"        # Testaufbau
+            + _pruefe(_neu(a), "Bild neu abgelehnt")
+            + _ist(f"SELECT jsonb_build_array(stand, fassung) FROM marketing.video_motive WHERE id = {_m(a, 1, 0)}",
+                   ["offen", 2]))
+
+
+def _vor(a: str, dauer: str, abschnitt: int = 1, bild: int = 0) -> str:
+    """Die letzte Aenderung des Motivs liegt `dauer` zurueck (Testaufbau)."""
+    return (f"UPDATE marketing.video_motive SET geaendert = now() - interval '{dauer}' "
+            f"WHERE id = {_m(a, abschnitt, bild)};\n")
+
+
+def _abschliessen(a: str, n: object) -> str:
+    return _ist(f"to_jsonb(marketing.video_motive_abschliessen({a}))", n)
+
+
+def test_satz_fuer_ein_neu_bestelltes_bild():
+    assert f"'{ZEIT_UM_BILD}'" in _sql()
+    assert "interval '14 minutes'" in _ohne_kommentare(_definition(_sql(), "video_motive_abschliessen"))
+
+
+@_OHNE_PG
+def test_abschliessen_neu_bestelltes_bild_erst_nach_14_minuten(pg):
+    a = _r("r")
+    zeile = (f"SELECT jsonb_build_array(stand, fassung, fehler, vergeben_bis, erledigt, datei) "
+             f"FROM marketing.video_motive WHERE id = {_m(a, 1, 0)}")
+    _probe(pg, _neu_bestellt("r")
+           + _abschliessen(a, 0) + _ist(zeile, ["offen", 2, None, None, False, None])
+           + _vor(a, "14 minutes") + _merken(a)
+           + _abschliessen(a, 0) + _unveraendert(a)                                  # genau 14 Minuten: noch nicht
+           + _vor(a, "14 minutes 1 second")
+           + _abschliessen(a, 1) + _ist(zeile, ["gescheitert", 2, ZEIT_UM_BILD, None, False, None])
+           + _pruefe(f"(SELECT geaendert = now() FROM marketing.video_motive WHERE id = {_m(a, 1, 0)})", "geaendert")
+           + _abschliessen(a, 0)
+           # das andere Motiv des Auftrags (erste Fassung, offen) bleibt, wie es ist
+           + _ist(_felder(a, "abschnitt", "stand", "fassung"), [[1, "gescheitert", 2], [2, "offen", 1]])
+           # danach geht "Bild neu" wieder (aus gescheitert): Fassung 3, offen
+           + _pruefe(_neu(a), "Bild neu nach Ablauf abgelehnt")
+           + _ist(f"SELECT jsonb_build_array(stand, fassung) FROM marketing.video_motive WHERE id = {_m(a, 1, 0)}",
+                  ["offen", 3]), "neu_frist")
+
+
+@_OHNE_PG
+def test_abschliessen_laesst_erste_fassung_nach_der_gliederung(pg):
+    a = _r("r")
+    _probe(pg, kurz120("r") + _vor(a, "2 hours", 2, 1) + _vor(a, "2 hours", 1, 0) + _merken(a)
+           + _abschliessen(a, 0) + _unveraendert(a), "erste_fassung")
+
+
+@_OHNE_PG
+def test_abschliessen_laesst_neu_bestelltes_in_arbeit(pg):
+    """In Arbeit gilt die Leihe (video_motiv_naechster), nicht diese Frist."""
+    a = _r("r")
+    _probe(pg, _neu_bestellt("r") + _vergeben(a, 1, 0) + _vor(a, "2 hours") + _merken(a)
+           + _abschliessen(a, 0) + _unveraendert(a), "in_arbeit")
+
+
+@_OHNE_PG
+def test_abschliessen_nur_der_eigene_auftrag(pg):
+    a, b = _r("r"), _r("s")
+    _probe(pg, _neu_bestellt("r") + kurz120("s")
+           + f"UPDATE marketing.video_motive SET fassung = 2 WHERE id = {_m(b, 1, 0)};\n"            # Testaufbau
+           + _vor(a, "15 minutes") + _vor(b, "15 minutes")
+           + _merken(b, "vor_s")
+           + _abschliessen(a, 1)
+           + _ist(f"SELECT to_jsonb(stand) FROM marketing.video_motive WHERE id = {_m(a, 1, 0)}", "gescheitert")
+           + _unveraendert(b, "vor_s")
+           + _abschliessen(b, 1), "andere")
+
+
+@_OHNE_PG
+def test_abschliessen_in_der_gliederung_zaehlt_beide_arten(pg):
+    """Steht die Gliederung (wieder) auf geplant, enden alle offenen und vergebenen wie bisher; die Zahl ist eine."""
+    a = _r("r")
+    _probe(pg, _neu_bestellt("r") + _vor(a, "15 minutes")
+           + f"UPDATE marketing.video_werke SET gliederung_stand = 'geplant' WHERE auftrag = {a};\n"   # Testaufbau
+           + _abschliessen(a, 2)
+           + _ist(_felder(a, "abschnitt", "stand", "fehler"),
+                  [[1, "gescheitert", ZEIT_UM], [2, "gescheitert", ZEIT_UM]]), "geplant")
 
 
 @_OHNE_PG

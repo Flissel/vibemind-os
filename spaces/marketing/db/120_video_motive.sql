@@ -15,9 +15,10 @@
 --      Arbeitsform und in video_szene_nehmen; keine vorhandene Funktion wird dafuer ersetzt.
 --   3) Anlegen und lesen (video_motive_anlegen, video_motive), vergeben (video_motiv_naechster: eine Leihe fuer alle
 --      Auftraege zugleich, ueber eine Sperre der Transaktion geordnet), verlaengern, fertig, Fehler, neu bestellen
---      (video_motiv_neu), gesehen (video_motive_erledigt), die Frist beenden (video_motive_abschliessen) und ein Bild
---      einsetzen (video_reel_bild_einsetzen; aus fertig wie video_szene_ton_neu aus 115, dazu das Bild und die
---      Herkunft des Tons).
+--      (video_motiv_neu), gesehen (video_motive_erledigt), die Frist beenden (video_motive_abschliessen: vor der
+--      Gliederung alle offenen und vergebenen, danach ein neu bestelltes Bild, das seit mehr als 14 Minuten offen
+--      ist) und ein Bild einsetzen (video_reel_bild_einsetzen; aus fertig wie video_szene_ton_neu aus 115, dazu das
+--      Bild und die Herkunft des Tons).
 --   Abgelehnte Aufrufe geben NULL oder false zurueck, dann ist nichts geschrieben. Nur wenn ein innerer Aufruf
 --   unerwartet scheitert (auftrag.stand_setzen), bricht alles ab (RAISE). Ein Werk der langen Form beruehrt 120 nicht.
 -- Annahmen und Grenzen fuer die Arbeiter:
@@ -29,10 +30,12 @@
 --   * "Einer nach dem anderen" gilt unter READ COMMITTED (Vorgabe): jede Anweisung nach der Sperre sieht die Leihe des
 --     Vorgaengers. Unter REPEATABLE READ ist der Schnappschuss des Aufrufers aelter als die Sperre.
 --   * frist_abgelaufen hat nur Sinn, solange die Gliederung des Werks geplant ist. Nach "Bild neu" ist sie fuer diesen
---     Auftrag immer wahr; der Arbeiter darf sie dann nicht lesen.
+--     Auftrag immer wahr; der Arbeiter darf sie dann nicht lesen. Fuer ein neu bestelltes Bild entscheidet
+--     video_motive_abschliessen selbst (14 Minuten ab "Bild neu"); der Arbeiter ruft sie, solange es offen ist.
 --   * Nach "Bild neu" steht der Auftrag wieder in der Werkbank, waehrend alle Szenen fertig sein koennen. Der
---     Werkbank-Arbeiter darf den Auftrag nicht weitergeben, solange ein Motiv davon offen oder in Arbeit ist; 120 kann
---     das nicht sperren, weil es keine Funktion ersetzt.
+--     Werkbank-Arbeiter fuegt nicht zusammen, und die API gibt den Auftrag nicht an Sales (pult_an_sales), solange
+--     ein Motiv davon offen, in Arbeit oder fertig und nicht erledigt ist; 120 kann das nicht sperren, weil es keine
+--     Funktion ersetzt (video_an_sales aus 112 prueft keine Motive).
 --   * Marke loeschen prueft keine Leihe eines Motivs: ein Bild in Arbeit geht still verloren, fertig des Arbeiters
 --     antwortet danach false.
 -- Marke loeschen: pult_mandant_loeschen (118) loescht die Werke im replica-Modus, und dort feuern die Trigger der
@@ -293,22 +296,35 @@ BEGIN
     RETURN v_n;
 END $$;
 
--- Die Zeit fuer die Bilder ist um: nur solange die Gliederung des Werks geplant ist (sonst NULL). Offene und
--- vergebene Motive enden als gescheitert. Gibt deren Zahl zurueck. Sperrt zuerst das Werk.
+-- Die Zeit fuer die Bilder ist um. Zwei Arten, die Zahl zaehlt beide zusammen (ohne Werk NULL):
+--   1) Solange die Gliederung des Werks geplant ist: offene und vergebene Motive enden als gescheitert.
+--   2) Immer: ein neu bestelltes Bild ("Bild neu", Fassung ab 2), das noch offen ist und dessen letzte Aenderung
+--      (geaendert, von video_motiv_neu gesetzt) mehr als 14 Minuten zurueckliegt (10 + 4 x 1 wie die erste Frist),
+--      endet als gescheitert. Ein vergebenes (in_arbeit) bleibt der Leihe ueberlassen (video_motiv_naechster).
+-- Sperrt zuerst das Werk (wie video_motiv_neu: Werk, dann Motiv).
 CREATE OR REPLACE FUNCTION marketing.video_motive_abschliessen(p_auftrag uuid) RETURNS int
 LANGUAGE plpgsql AS $$
 DECLARE
     v_w marketing.video_werke;
-    v_n int;
+    v_n int := 0;
+    v_neu int;
 BEGIN
     SELECT * INTO v_w FROM marketing.video_werke WHERE auftrag = p_auftrag FOR UPDATE;
-    IF v_w.auftrag IS NULL OR v_w.gliederung_stand <> 'geplant' THEN RETURN NULL; END IF;
+    IF v_w.auftrag IS NULL THEN RETURN NULL; END IF;
+    IF v_w.gliederung_stand = 'geplant' THEN
+        UPDATE marketing.video_motive
+           SET stand = 'gescheitert', fehler = 'Die Zeit für die Bilder ist abgelaufen.', vergeben_bis = NULL,
+               geaendert = now()
+         WHERE auftrag = p_auftrag AND stand IN ('offen', 'in_arbeit');
+        GET DIAGNOSTICS v_n = ROW_COUNT;
+    END IF;
     UPDATE marketing.video_motive
-       SET stand = 'gescheitert', fehler = 'Die Zeit für die Bilder ist abgelaufen.', vergeben_bis = NULL,
+       SET stand = 'gescheitert', fehler = 'Die Zeit für das Bild ist abgelaufen.', vergeben_bis = NULL,
            geaendert = now()
-     WHERE auftrag = p_auftrag AND stand IN ('offen', 'in_arbeit');
-    GET DIAGNOSTICS v_n = ROW_COUNT;
-    RETURN v_n;
+     WHERE auftrag = p_auftrag AND fassung >= 2 AND stand = 'offen'
+       AND geaendert < now() - interval '14 minutes';
+    GET DIAGNOSTICS v_neu = ROW_COUNT;
+    RETURN v_n + v_neu;
 END $$;
 
 -- Ein neues Bild in eine Szene eines Reels setzen. p_bild: das ganze Bild der Szene (Objekt), p_ids: die Motive, die

@@ -14,3 +14,16 @@ KURZ_SCHRITTE_MIN, KURZ_SCHRITTE_MAX = 2, 16      # Schritte je Szene (Vorlagen 
 NAH_WORTE = 3                                     # ein Bild, das kuerzer steht (in Woertern), faehrt "nah"
 # Einzige Quelle fuer API, Arbeiter und Seite: so wird ein Reel geaendert (nicht in der Werkbank)
 REEL_SATZ = "Ein Reel änderst du im Konzept und gibst es neu an die Werkbank."
+
+# "Bild neu" (Migration 120): solange ein Bild eines Reels aussteht, geht das Video nicht an Sales. Einzige Quelle fuer
+# die API (pult_an_sales) und die Seite (werkbank_pruefen.fertig_erlaubt).
+SATZ_BILD_KOMMT = "Ein Bild wird noch neu erzeugt. Sobald es eingesetzt ist, kannst du das Video weitergeben."
+MOTIV_WARTET = ("offen", "in_arbeit")          # das Bild entsteht noch (Staende aus video_motive, 120)
+
+
+def bild_kommt(motive) -> bool:
+    """Steht ein Bild aus? Ein Bildauftrag (Zeile aus video_motive, 120) ist offen oder in Arbeit, oder fertig und
+    noch nicht eingesetzt (erledigt nicht true). Gescheiterte zaehlen nicht; was kein Objekt ist, auch nicht."""
+    return any(isinstance(m, dict) and (m.get("stand") in MOTIV_WARTET
+                                        or (m.get("stand") == "fertig" and m.get("erledigt") is not True))
+               for m in motive)
