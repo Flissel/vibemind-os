@@ -658,8 +658,9 @@ def test_erklaer_reel_verbietet_keine_blenden():
 
 def test_schnelles_reel_nennt_die_bildfolge():
     bildfolge = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Bildfolge").split())
-    for teil in ("alle 2 bis 3 Sekunden ein Bildwechsel", "`weitere`", "`bei`", "ein Bild je Wort", "`motiv`",
-                 "ohne Text im Bild", "höchstens eine Folie"):
+    for teil in ("alle 2 bis 3 Sekunden ein Bildwechsel", "anderthalb bis zwei Bilder je Satz",
+                 "bekommt der Abschnitt ein `weitere` mit `bei`", "ein Bild je Wort", "`motiv`",
+                 "ohne Text im Bild", "höchstens zwei Folien"):
         assert teil in bildfolge, teil
     # Ein Bild je Wort endet an der Grenze des Pruefprogramms: ein Abschnitt plus seine weiteren Bilder.
     je_abschnitt = re.search(r"höchstens (\d+) Bilder je Abschnitt", bildfolge)
@@ -669,6 +670,62 @@ def test_schnelles_reel_nennt_die_bildfolge():
     assert "Einstieg mit der Überraschung (ein Satz)" in aufbau and "jeder ein kurzer ganzer Satz" in aufbau
     nicht = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Nicht").split())
     assert "Keine Folie am Einstieg" in nicht
+
+
+_ZAHLWORT = {"eine": 1, "einer": 1, "zwei": 2, "drei": 3, "vier": 4}   # "höchstens zwei Folien" -> 2
+
+
+def test_beispiel_folgt_der_bauanleitung_die_es_nennt():
+    """Das Beispiel der Vorlage haelt alles Zaehlbare der Bauanleitung ein, die es nennt."""
+    datei = next(d for d in MUSTER if _vom_beispiel_genannt(d))
+    abschnitte = _beispiel()["kurzvideo"]["abschnitte"]
+    bildfolge = " ".join(_muster_abschnitt(datei, "## Bildfolge").split())
+    bewegtbild = " ".join(_muster_abschnitt(datei, "## Bewegtbild").split())
+    nicht = " ".join(_muster_abschnitt(datei, "## Nicht").split())
+    folien = re.search(r"höchstens (\w+) Folien?\b", bildfolge)
+    assert folien and folien.group(1) in _ZAHLWORT, "## Bildfolge nennt keine Höchstzahl der Folien"
+    assert sum(a["bild"] == "folie" for a in abschnitte) <= _ZAHLWORT[folien.group(1)]
+    clip_max = re.search(r"Höchstens (\d+) Clip-Stellen?", bewegtbild)
+    assert clip_max and "nie am Einstieg" in bewegtbild
+    clips = [i for i, a in enumerate(abschnitte) for b in [a] + a.get("weitere", [])
+             if b["bild"] == "clip" and "bewegung" in b]
+    assert len(clips) <= int(clip_max.group(1)) and 0 not in clips
+    assert "Einstieg immer als Figur" in bildfolge and abschnitte[0]["bild"] == "avatar"
+    assert "Keine Folie am Einstieg" in nicht
+    assert all(b["bild"] != "folie" for b in [abschnitte[0]] + abschnitte[0].get("weitere", []))
+
+
+def _programm_verwirft_anzahl(sekunden: int, anzahl: int) -> bool:
+    """Fragt das Pruefprogramm selbst, ob es diese Zahl Abschnitte fuer diese Laenge ablehnt.
+
+    Nur die Regel zur Anzahl der Abschnitte zaehlt; andere Saetze (etwa Woerter in "sagt") gehoeren nicht dazu.
+    """
+    daten = copy.deepcopy(_beispiel()["kurzvideo"])
+    einstieg = {k: v for k, v in daten["abschnitte"][0].items() if k != "weitere"}
+    daten["sekunden"], daten["abschnitte"] = sekunden, [copy.deepcopy(einstieg) for _ in range(anzahl)]
+    return any(f.startswith(f'Für {sekunden} Sekunden braucht "abschnitte"') for f in kv.pruefen(daten))
+
+
+def test_schnelles_reel_nie_weiter_als_das_pruefprogramm():
+    wofuer = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Wofür").split())
+    aufbau = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Aufbau").split())
+    laenge = re.search(r"(\d+) bis (\d+) Sekunden", wofuer)
+    anzahl = re.search(r"(\d+) bis (\d+) Abschnitte", aufbau)
+    mindestens = re.search(r"mindestens (\d+(?:,\d+)?) Sekunden je Abschnitt", aufbau)
+    assert laenge and anzahl and mindestens
+    # Die Mindestdauer je Abschnitt ist die des Pruefprogramms, nicht eine eigene Zahl.
+    s_min = float(mindestens.group(1).replace(",", "."))
+    assert s_min == kv.ABSCHNITT_S_MIN
+    verworfen = []
+    for s in range(int(laenge.group(1)), int(laenge.group(2)) + 1):
+        for n in range(int(anzahl.group(1)), int(anzahl.group(2)) + 1):
+            if s / n < s_min:          # schliesst die Bauanleitung selbst aus
+                continue
+            if _programm_verwirft_anzahl(s, n):
+                verworfen.append((s, n))
+    assert verworfen == [], f"Die Bauanleitung erlaubt, was das Prüfprogramm verwirft: {verworfen}"
+    # Gegenprobe: ohne die Mindestdauer wuerde das Programm Faelle verwerfen, die Pruefung oben greift also.
+    assert _programm_verwirft_anzahl(int(laenge.group(1)), int(anzahl.group(2)))
 
 
 def test_bauen_kopiert_den_skill():
