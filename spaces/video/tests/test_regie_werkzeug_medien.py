@@ -386,6 +386,22 @@ def test_geloeschtes_bezahltes_medium_kommt_ohne_bestellung_wieder(neu: Any) -> 
     assert vorlagen(lauf, clip("a"), bild("b")) == ["clipszene", "bildszene"] and welt.bestellt == vorher
 
 
+@pytest.mark.parametrize("lokal_an", [True, False])
+def test_verlorenes_bezahltes_bild_wird_nie_nachgekauft(neu: Any, lokal_an: bool) -> None:
+    """Die Datei ist weg, und Higgsfield kennt den alten Auftrag nur noch als abgelaufen."""
+    lauf, welt = neu(40, [bild("a")])
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    next(lauf.ordner.glob("medien/*.jpg")).unlink()
+    quellen, welt.lokal_an = welt.quellen(), lokal_an
+    quellen.stand = lambda _: {"zustand": "gescheitert", "url": None}
+    for _ in range(2):
+        beschaffen(lauf, quellen, mit_kosten=True)
+    assert len(welt.bestellt) == 1 and ausgegeben(lauf) == BILD_PREIS
+    assert vorlagen(lauf, bild("a")) == ["bildszene" if lokal_an else None]
+    if not lokal_an:
+        assert medien.SATZ_WEG in zusammenfassung(lauf)["entfallen"][0]
+
+
 def test_clip_ohne_sein_startbild_braucht_kein_neues(neu: Any) -> None:
     """Der Clip ist da, sein Startbild geloescht und nicht mehr zu holen: Dafuer wird nichts mehr bezahlt."""
     lauf, welt = neu(40, [clip("a")])
@@ -867,16 +883,37 @@ def test_unlesbares_wird_neu_geladen_nicht_neu_bestellt(neu: Any, art: str, kapu
 
 
 @pytest.mark.parametrize("art", ["bild", "clip"])
+def test_je_durchgang_zaehlt_ein_ladeversuch(neu: Any, art: str) -> None:
+    """ffprobe scheitert etwa am Speichermangel: Das verwirft nichts Bezahltes und kauft kein zweites Bild."""
+    e = clip("a") if art == "clip" else bild("a")
+    lauf, welt = neu(40, [e])
+    welt.lokal_an = False
+    welt.kuerzen = [*([None] if art == "clip" else []), *[2] * 50]
+    unlesbar_melden(welt)
+    bestellt = 2 if art == "clip" else 1
+    for durchgang in (1, 2):
+        welt.aufrufe.clear()
+        beschaffen(lauf, welt.quellen(), mit_kosten=True)
+        offen = buch(lauf)[-1]
+        assert (offen["zustand"], offen["ladeversuche"]) == ("bestellt", durchgang)
+        assert len(welt.bestellt) == bestellt
+        assert welt.zahl("laden") == medien.LADEVERSUCHE_MAX + (art == "clip" and durchgang == 1)
+    welt.kuerzen = []
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert vorlagen(lauf, e) == [f"{art}szene"] and len(welt.bestellt) == bestellt
+
+
+@pytest.mark.parametrize("art", ["bild", "clip"])
 def test_dreimal_unlesbar_ist_endgueltig_auch_ueber_neustarts(neu: Any, art: str) -> None:
     lauf, welt = neu(40, [clip("a") if art == "clip" else bild("a")])
-    welt.kuerzen = [*([None] if art == "clip" else []), 2, 2, 2]
+    welt.kuerzen = [*([None] if art == "clip" else []), *[2] * 50]
     unlesbar_melden(welt)
 
     def schlafen(_: float) -> None:
         raise KeyboardInterrupt
 
     geladen = []
-    for _ in range(1 if art == "bild" else 2):                          # ein Bild laedt schon das Bestellen einmal
+    for _ in range(2):
         quellen = welt.quellen()
         quellen.schlafen = schlafen
         with pytest.raises(KeyboardInterrupt):
@@ -884,7 +921,7 @@ def test_dreimal_unlesbar_ist_endgueltig_auch_ueber_neustarts(neu: Any, art: str
         offen = buch(lauf)[-1]
         assert offen["zustand"] == "bestellt" and "lesbar" in offen["grund"]
         geladen.append(offen["ladeversuche"])
-    assert geladen == ([2] if art == "bild" else [1, 2])
+    assert geladen == [1, 2]
     bestellt = len(welt.bestellt)
     assert bestellt == (1 if art == "bild" else 2)
     welt.preise["bild"] = None                                          # das zweite Bild kommt also vom PC

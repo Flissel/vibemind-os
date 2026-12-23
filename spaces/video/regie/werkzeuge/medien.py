@@ -8,13 +8,14 @@ Lauf nie an.
 
 - ``bestellt``: eingetragen, das Ergebnis steht aus. So steht jeder bezahlte Auftrag da, bevor er abgeht; stirbt das
   Programm danach, wird nur noch nach ihm gesucht und nie noch einmal bestellt. Kommt die Datei unlesbar an, bleibt er
-  so und wird neu geladen; ``ladeversuche`` zaehlt mit, nach ``LADEVERSUCHE_MAX`` gilt er als ``durchgefallen``.
+  so und wird neu geladen; ``ladeversuche`` zaehlt die Durchgaenge, in denen das geschah, nach ``LADEVERSUCHE_MAX``
+  gilt er als ``durchgefallen``.
 - ``bestanden``, ``durchgefallen``: geprueft. ``gescheitert``: Higgsfield konnte ihn nicht erfuellen.
 - ``nicht_bestellt``: ging sicher nicht ab. Nur dieser zaehlt weder als Versuch noch als ausgegeben.
 
 Bestandenes traegt die ``pruefsumme`` seiner Datei: Fehlt sie oder ist sie beschaedigt, wird sie neu geladen oder neu
-erzeugt. ``hinweise`` nennt je Motiv, warum es zuletzt nicht weiterging. Ein Bild hat ``VERSUCHE_MAX`` Versuche, ein Clip
-einen.
+erzeugt. Bezahltes traegt dann ``war_bestanden`` und wird nie nachgekauft. ``hinweise`` nennt je Motiv, warum es zuletzt
+nicht weiterging. Ein Bild hat ``VERSUCHE_MAX`` Versuche, ein Clip einen.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import re
 import tempfile
 import time
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -53,7 +55,7 @@ MEDIEN_ORDNER, BUCH_DATEI = "medien", "medien/bestellbuch.json"
 BUCH_VERSION = 1
 VERSUCHE_MAX = 2
 VERSUCHE = {"bild": VERSUCHE_MAX, "clip": 1}
-LADEVERSUCHE_MAX = 3
+LADEVERSUCHE_MAX = 3                # so oft wird je Durchgang geladen, und so viele Durchgaenge zaehlen
 
 BESTELLT, BESTANDEN, DURCHGEFALLEN = "bestellt", "bestanden", "durchgefallen"
 GESCHEITERT, NICHT_BESTELLT = "gescheitert", "nicht_bestellt"
@@ -364,6 +366,7 @@ class _Beschaffung:
         self._geprobt = False                       # hat ``bereit`` in diesem Durchgang schon zugestimmt?
         self._ungeprueft: set[tuple[str, str]] = set()      # Motiv und Art, deren Pruefung in diesem Durchgang ausfiel
         self._nachgesehen: set[int] = set()         # ``id`` der Eintraege, nach denen schon gesehen wurde
+        self._unlesbar: Counter[int] = Counter()    # ``id`` der Eintraege: so oft kam die Datei unlesbar an
 
     def sichern(self) -> None:
         """Schreibt das Buch und legt beim ersten Mal den Ordner an."""
@@ -391,7 +394,7 @@ class _Beschaffung:
         for eintrag in [e for art in VERSUCHE for e in _versuche(self.buch, m.schluessel, art)]:
             if eintrag["zustand"] == BESTANDEN and not _unversehrt(self.lauf, eintrag):
                 if eintrag["weg"] == "bezahlt":
-                    eintrag.update(zustand=BESTELLT, ladeversuche=0, pruefsumme="")
+                    eintrag.update(zustand=BESTELLT, ladeversuche=0, pruefsumme="", war_bestanden=True)
                 else:
                     self.buch["bestellungen"].remove(eintrag)
                 self.sichern()
@@ -479,7 +482,8 @@ class _Beschaffung:
             self._setzen(eintrag, nummer=nummer)
         antwort = self._fragen(self.q.stand, eintrag["nummer"]) or {}
         if antwort.get("zustand") == "gescheitert":
-            self._setzen(eintrag, zustand=GESCHEITERT)
+            self._setzen(eintrag, zustand=GESCHEITERT,
+                         grund=SATZ_WEG if eintrag.get("war_bestanden") else eintrag["grund"])
         if antwort.get("zustand") != "fertig":
             return None
         return self._laden(eintrag, antwort["url"])
@@ -503,6 +507,7 @@ class _Beschaffung:
                 if roh is not None:
                     self._pruefen(m, eintrag, roh)
             offen = [(m, eintrag) for m, eintrag in offen if eintrag["zustand"] == BESTELLT and geduld(eintrag)
+                     and self._unlesbar[id(eintrag)] < LADEVERSUCHE_MAX
                      and (m.schluessel, eintrag["art"]) not in self._ungeprueft]
             if not offen:
                 return
@@ -561,7 +566,10 @@ class _Beschaffung:
             return
         if eintrag["weg"] == "bezahlt" and maengel in ([sichtpruefung.SATZ_BILD_UNLESBAR],
                                                        [sichtpruefung.SATZ_CLIP_UNLESBAR]):
-            geladen = eintrag["ladeversuche"] + 1       # vielleicht lag es am Download: nicht gleich verwerfen
+            # Vielleicht lag es am Download oder am vollen Speicher: nicht gleich verwerfen, und je Durchgang zaehlt
+            # es nur einmal, sonst waeren die Versuche in Sekunden verbraucht.
+            self._unlesbar[id(eintrag)] += 1
+            geladen = eintrag["ladeversuche"] + (self._unlesbar[id(eintrag)] == 1)
             self._setzen(eintrag, ladeversuche=geladen, grund=maengel[0],
                          zustand=BESTELLT if geladen < LADEVERSUCHE_MAX else DURCHGEFALLEN)
             return
@@ -584,8 +592,9 @@ class _Beschaffung:
 
     def _bild_bezahlt(self, m: _Motiv) -> bool:
         """``True``, wenn das ein Versuch war. Ein zweites Bild wird nur bezahlt, wenn das erste nichts taugte: nicht,
-        solange es offen ist, und auch nicht, wenn es bestanden hat und nur seine Datei weg ist."""
-        if not self.bezahlt or any(e["weg"] == "bezahlt" and e["zustand"] in (BESTELLT, BESTANDEN)
+        solange es offen ist, und auch nicht, wenn es einmal bestanden hat und nur seine Datei weg ist."""
+        if not self.bezahlt or any(e["weg"] == "bezahlt"
+                                   and (e["zustand"] in (BESTELLT, BESTANDEN) or e.get("war_bestanden"))
                                    for e in _versuche(self.buch, m.schluessel, "bild")):
             return False
         prompt = self._text(m, "motiv", BILD_STIL)

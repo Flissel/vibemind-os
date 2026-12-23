@@ -11,6 +11,7 @@ import json
 import os
 import random
 import shutil
+import struct
 import subprocess
 import sys
 import types
@@ -95,6 +96,21 @@ def test_zuschneiden_verzerrt_nicht(tmp_path: Path) -> None:
 def test_schlechte_form_ist_ein_satz_und_keine_datei(tmp_path: Path, roh: bytes, wort: str) -> None:
     satz = bild_zurichten(roh, tmp_path / "bild.jpg")
     assert satz is not None and wort in satz and satz.endswith(".")
+    assert list(tmp_path.iterdir()) == []
+
+
+def gedreht(marke: int, art: int, wert: bytes) -> bytes:
+    """Ein sonst gutes Bild mit Drehung in den EXIF-Daten und dahinter einer kaputten Angabe."""
+    felder = struct.pack("<HHIHH", 0x0112, 3, 1, 6, 0) + struct.pack("<HHI", marke, art, 1) + wert
+    strom = io.BytesIO()
+    bild(1, 1376, 768).save(strom, "JPEG", exif=b"Exif\0\0II*\0\x08\0\0\0\x02\0" + felder + b"\0\0\0\0")
+    return strom.getvalue()
+
+
+@pytest.mark.parametrize("angabe", [(0x011A, 2, b"ab\0\0"), (0xA005, 1, b"ab\0\0"), (0x010F, 11, b"ab\0\0")],
+                         ids=["TypeError", "struct.error", "AttributeError"])
+def test_kaputte_exif_daten_heissen_nicht_lesbar(tmp_path: Path, angabe: tuple[int, int, bytes]) -> None:
+    assert bild_zurichten(gedreht(*angabe), tmp_path / "bild.jpg") == sichtpruefung.SATZ_BILD_UNLESBAR
     assert list(tmp_path.iterdir()) == []
 
 

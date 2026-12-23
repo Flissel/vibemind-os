@@ -477,7 +477,8 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
     def andere(nr: int) -> dict[int, dict]:
         """Was neben Szene ``nr`` im Video steht. Eine offene zaehlt mit ihrer frueheren Fassung, die kann wieder
         gelten."""
-        texte = {zeile["nr"]: zeile["text"] or zeile.get("ersatz") for zeile in stand["szenen"] if zeile["nr"] != nr}
+        texte = {zeile["nr"]: zeile["text"] or zeile.get("ersatz") or zeile["bisher"]
+                 for zeile in stand["szenen"] if zeile["nr"] != nr}
         return {nr: text for nr, text in texte.items() if text is not None}
 
     def versuch(zeile: dict, saetze: list[str]) -> None:

@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -193,7 +194,7 @@ def bild_zurichten(roh: bytes, ziel: Path) -> str | None:
     try:
         with Image.open(io.BytesIO(roh)) as offen:
             bild = ImageOps.exif_transpose(offen).convert("RGB")
-    except _UNLESBAR:
+    except (*_UNLESBAR, TypeError, AttributeError, struct.error):       # die drei wirft Pillow bei kaputtem EXIF
         return SATZ_BILD_UNLESBAR
     breite, hoehe = bild.size
     if abs(breite / hoehe - 16 / 9) > SEITEN_SPIEL:
