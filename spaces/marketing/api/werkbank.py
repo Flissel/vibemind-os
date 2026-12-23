@@ -16,6 +16,7 @@ import re
 import shutil
 import tempfile
 import threading
+from pathlib import Path
 from typing import Callable
 
 from fastapi import APIRouter, Body, Header, HTTPException, Query, Request
@@ -23,10 +24,10 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 
 from spaces.marketing.api import medien_mandant, medienablage
-from spaces.marketing.api.bilder import _bild_schluessel, _ordner
+from spaces.marketing.api.bilder import _bild_schluessel, _jpeg_pruefen, _ordner
 from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _lesen, _lesen_einer, _schluessel, _schreiben,
                                        _uuid_oder_404, lit)
-from spaces.marketing.api.video import _ist_mp4, _markenstimme_aufgeloest
+from spaces.marketing.api.video import _ablegen, _ist_mp4, _markenstimme_aufgeloest
 from spaces.marketing.claw import ton_dienst                # Aussprache: Grenzen und Pruefung, eine Quelle (Brief 6)
 from spaces.marketing.claw.video_slides import HOCH_VORLAGEN, VORLAGEN   # Slide-Vorlagen (Spec 5.4), eine Quelle
 from spaces.marketing.claw.werkbank_grenzen import BELEG_AUSSAGE_MAX, BELEG_QUELLE_MAX, BELEGE_MAX  # eine Quelle (N4)
@@ -1135,6 +1136,152 @@ def hf_fehler(hid: str, payload: dict = Body(...), x_bild_key: str | None = Head
     _hf_clip(h)
     zeile = _schreiben(lambda: f"SELECT marketing.video_hf_fehler({lit(h)}::uuid, {lit(grund)}) AS ok")
     return {"ok": _bool(zeile)}
+
+
+# ─── Arbeiter: Bilder aus Motiven (Migration 120) ────────────────────────
+# Ein Kurzvideo kann Bilder mit einem beschreibenden Satz (Motiv) nennen; der Bild-Arbeiter erzeugt sie und laedt sie
+# hier hoch. Sie liegen in einem eigenen Unterordner des Medienordners (_motive/<auftrag>/) und sind nie Markenbilder:
+# keine Zuordnung zu einer Firma (medien_mandant.zuordnen wird nie gerufen), nichts oben im Medienordner, darum in
+# keiner Bildauswahl einer Marke. Aus der Anfrage kommt nur die Motiv-ID, vor jedem SQL als UUID geprueft; Ordner und
+# Dateiname baut der Server aus der Zeile. Diese Wege stehen nach allen anderen des arbeiter_router, und
+# /motiv/naechster steht vor /motiv/{mid} (sonst faenge {mid} das Wort "naechster" ab).
+
+MOTIV_ORDNER = "_motive"
+MOTIV_NAME = re.compile(r"m[0-9]{2}-[0-9]-[0-9]{1,3}-[0-9]{1,2}\.jpg")     # wie der Check in video_motiv_fertig (120)
+MOTIV_FRIST = "10 minutes"
+MOTIV_NIMMT_NICHTS = "Der Bildauftrag nimmt kein Bild mehr an"
+MOTIV_UNBEKANNT = "Unbekanntes Bild"
+MOTIV_ABLAGE_FEHLER = "Das Bild konnte nicht abgelegt werden"
+
+
+def _motiv_ordner(aid: str) -> Path:
+    """Ordner der Motivbilder eines Auftrags. Nie medien_mandant.zuordnen: die Bilder gehoeren keiner Firma."""
+    return Path(_ordner()) / MOTIV_ORDNER / aid
+
+
+def _motiv_id(mid: str) -> str:
+    try:
+        return _uuid_oder_404(mid)
+    except HTTPException:
+        raise HTTPException(404, MOTIV_UNBEKANNT)
+
+
+def _motiv_befund(payload) -> str:
+    """Erster Befund als Text, hoechstens GRUND_MAX Zeichen. {"befund": [...]} wie vom Arbeiter; ein einzelner Text
+    geht auch (wie /reel-bild/{bid}/fehler). Leer ist erlaubt: dann setzt die SQL-Funktion ihren eigenen Satz."""
+    befund = payload.get("befund") if isinstance(payload, dict) else None
+    if isinstance(befund, list):
+        befund = befund[0] if befund else None
+    if befund is None:
+        return ""
+    if not isinstance(befund, str):
+        raise HTTPException(422, "befund muss eine Liste von Texten sein")
+    return befund.strip()[:GRUND_MAX]
+
+
+def _motiv_ziel(zeile: dict) -> tuple[str, str]:
+    """(Auftrag, Dateiname m<abschnitt:02>-<bild>-<fassung>-<versuche>.jpg) nur aus der Zeile; passt ein Wert nicht,
+    nimmt das Motiv nichts an (409)."""
+    try:
+        aid = _uuid_oder_404(str(zeile.get("auftrag")))
+    except HTTPException:
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    werte = [zeile.get(f) for f in ("abschnitt", "bild", "fassung", "versuche")]
+    if any(isinstance(w, bool) or not isinstance(w, int) or w < 0 for w in werte):
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    abschnitt, bild, fassung, versuche = werte
+    name = f"m{abschnitt:02d}-{bild}-{fassung}-{versuche}.jpg"
+    if not MOTIV_NAME.fullmatch(name):
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    return aid, name
+
+
+@arbeiter_router.post("/motiv/naechster")
+def motiv_naechster(x_bild_key: str | None = Header(None)):
+    """Naechstes Motiv {id, auftrag, abschnitt, bild, motiv, fassung, versuch} oder null."""
+    _bild_schluessel(x_bild_key)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_motiv_naechster({lit(MOTIV_FRIST)}::interval) AS m")
+    m = zeile.get("m")
+    return {"motiv": m if isinstance(m, dict) and m.get("id") else None}
+
+
+@arbeiter_router.post("/motiv/{mid}/weiter")
+def motiv_weiter(mid: str, x_bild_key: str | None = Header(None)):
+    """Leihe verlaengern: {"ok": true}; nimmt das Motiv nichts mehr an, 409 (der Arbeiter hoert auf)."""
+    _bild_schluessel(x_bild_key)
+    m = _motiv_id(mid)
+    zeile = _schreiben(lambda:
+        f"SELECT marketing.video_motiv_verlaengern({lit(m)}::uuid, {lit(MOTIV_FRIST)}::interval) AS ok")
+    if not _bool(zeile):
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    return {"ok": True}
+
+
+@arbeiter_router.post("/motiv/{mid}/fehler")
+def motiv_fehler(mid: str, payload: dict | None = Body(None), x_bild_key: str | None = Header(None)):
+    """{"befund": [...]}: das Bild ist nicht gelungen. {"ok": false}, wenn das Motiv nicht mehr in Arbeit ist."""
+    _bild_schluessel(x_bild_key)
+    m = _motiv_id(mid)
+    befund = _motiv_befund(payload)
+    zeile = _schreiben(lambda: f"SELECT marketing.video_motiv_fehler({lit(m)}::uuid, {lit(befund)}) AS ok")
+    return {"ok": _bool(zeile)}
+
+
+@arbeiter_router.post("/motiv/{mid}")
+async def motiv_bild_hochladen(mid: str, request: Request, x_bild_key: str | None = Header(None)):
+    """Rohes JPEG (hoechstens HF_BILD_MAX) fuer ein Motiv in Arbeit; Antwort {"name": <dateiname>}."""
+    _bild_schluessel(x_bild_key)
+    m = _motiv_id(mid)
+    kopf = request.headers.get("content-length", "")
+    if kopf.isdigit() and int(kopf) > HF_BILD_MAX:
+        raise HTTPException(413, "Das Bild ist zu gross")
+    daten = bytearray()
+    async for stueck in request.stream():
+        daten += stueck
+        if len(daten) > HF_BILD_MAX:
+            raise HTTPException(413, "Das Bild ist zu gross")
+    return await run_in_threadpool(_motiv_bild_speichern, m, bytes(daten))
+
+
+def _motiv_bild_speichern(m: str, roh: bytes) -> dict:
+    _jpeg_pruefen(roh)
+    zeile = _lesen_einer(lambda:
+        f"SELECT auftrag, abschnitt, bild, fassung, versuche, stand FROM marketing.video_motive WHERE id = {lit(m)}::uuid")
+    if not zeile:
+        raise HTTPException(404, MOTIV_UNBEKANNT)
+    if zeile.get("stand") != "in_arbeit":
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    aid, name = _motiv_ziel(zeile)
+    ordner = _motiv_ordner(aid)
+    try:
+        ordner.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise HTTPException(503, MOTIV_ABLAGE_FEHLER)
+    _ablegen(str(ordner), name, roh, MOTIV_ABLAGE_FEHLER)              # ueber .teil, dann os.replace
+    datei = str(ordner / name)
+    try:
+        fertig = _schreiben(lambda: f"SELECT marketing.video_motiv_fertig({lit(m)}::uuid, {lit(name)}) AS ok")
+    except HTTPException as e:
+        if e.status_code == 422:            # klare Ablehnung der DB: Datei weg. 503 = Ausgang unbekannt -> Datei bleibt
+            _teil_loeschen(datei)
+            raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+        raise
+    if not _bool(fertig):
+        if not _motiv_schon_fertig(m, name):
+            _teil_loeschen(datei)
+        raise HTTPException(409, MOTIV_NIMMT_NICHTS)
+    return {"name": name}
+
+
+def _motiv_schon_fertig(m: str, name: str) -> bool:
+    """Wie beim Reel-Bild: hat ein paralleler Upload desselben Versuchs die Zeile mit genau diesem Namen fertig
+    gemeldet, gehoert die Datei zur Zeile und bleibt. Ist das nicht zu lesen, bleibt sie auch (eine verwaiste Datei
+    in _motive schadet nicht, eine fertige Zeile ohne Datei schon)."""
+    try:
+        jetzt = _lesen_einer(lambda: f"SELECT stand, datei FROM marketing.video_motive WHERE id = {lit(m)}::uuid")
+    except HTTPException:
+        return True
+    return bool(jetzt and jetzt.get("stand") == "fertig" and jetzt.get("datei") == name)
 
 
 # ─── Pult: Szenenseite der Sales-UI ──────────────────────────────────────

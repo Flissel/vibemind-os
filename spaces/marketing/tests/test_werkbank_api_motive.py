@@ -1,0 +1,208 @@
+"""Arbeiter-Wege des Bild-Arbeiters fuer Bilder aus Motiven (Migration 120) ohne echte DB. Die Motivbilder liegen
+in einem eigenen Unterordner des Medienordners und sind nie Markenbilder: keine Zuordnung zu einer Firma, nichts
+oben im Medienordner, nichts in der Bildauswahl einer Marke."""
+import io
+import json
+import re
+
+from spaces.marketing.api import medien_mandant, server, video, werkbank
+from spaces.marketing.tests.test_werkbank_api import A, AID, B, KOPF_OK, c, db  # noqa: F401 (Fixtures)
+
+MID = "0123abcd-8888-8888-8888-888888888888"
+
+
+def _jpeg(w: int = 96, h: int = 160) -> bytes:
+    from PIL import Image
+    puffer = io.BytesIO()
+    Image.new("RGB", (w, h), (40, 90, 120)).save(puffer, "JPEG", quality=80)
+    return puffer.getvalue()
+
+
+# Ein echtes JPEG: _jpeg_pruefen dekodiert das Bild ganz, ein Kopf mit Nullen dahinter ist "kaputt" (422).
+JPEG = _jpeg()
+ZEILE = {"auftrag": AID, "abschnitt": 3, "bild": 1, "fassung": 2, "versuche": 1, "stand": "in_arbeit"}
+LESEN = (f"SELECT auftrag, abschnitt, bild, fassung, versuche, stand FROM marketing.video_motive "
+         f"WHERE id = '{MID}'::uuid")
+FERTIG = f"SELECT marketing.video_motiv_fertig('{MID}'::uuid, 'm03-1-2-1.jpg') AS ok"
+JH = {**B, "Content-Type": "image/jpeg"}
+SICHT_LEER = {"name": "Testmarke", "eigene": [], "fremde": [], "gemeinsam": []}
+
+
+def _hochladen(c, roh=JPEG, mid=MID, kopf=JH):
+    return c.post(f"{A}/motiv/{mid}", content=roh, headers=kopf)
+
+
+def _alle_dateien(ordner):
+    return sorted(p.relative_to(ordner).as_posix() for p in ordner.rglob("*") if p.is_file())
+
+
+# ─── Hochladen ───────────────────────────────────────────────────────────
+
+
+def test_motivbild_nie_in_der_markenauswahl(db, c, monkeypatch):
+    zugeordnet = []
+    monkeypatch.setattr(medien_mandant, "zuordnen", lambda *a, **k: zugeordnet.append(a))
+    db.antworten = [[ZEILE], [{"ok": True}]]
+    r = _hochladen(c)
+    assert r.status_code == 200 and r.json() == {"name": "m03-1-2-1.jpg"}
+    assert db.sql == [LESEN, FERTIG]
+    assert db.sql[-1] == FERTIG
+    assert (db.ordner / "_motive" / AID / "m03-1-2-1.jpg").read_bytes() == JPEG
+    assert zugeordnet == [] and db.psql.sql == [] and not list(db.ordner.glob("*.jpg"))   # oben liegt nichts
+    assert _alle_dateien(db.ordner) == [f"_motive/{AID}/m03-1-2-1.jpg"]                   # auch kein .teil
+    db.antworten = [[SICHT_LEER]]                                     # medien_mandant.sicht der Marke
+    assert "m03-1-2-1.jpg" not in json.dumps(video._medienbilder(KOPF_OK["mandant"]))
+
+
+def test_motivbild_abgelehnt_datei_weg(db, c):
+    db.antworten = [[ZEILE], [{"ok": False}]]
+    r = _hochladen(c)
+    assert r.status_code == 409 and r.json()["detail"] == "Der Bildauftrag nimmt kein Bild mehr an"
+    assert not (db.ordner / "_motive" / AID).exists() or not any((db.ordner / "_motive" / AID).iterdir())
+    assert db.sql[1] == FERTIG and "FROM marketing.video_motive WHERE id = " in db.sql[2]
+
+
+def test_motivbild_abgelehnt_aber_schon_fertig_mit_diesem_namen_bleibt(db, c):
+    """Wie beim Reel-Bild: hat ein paralleler Upload desselben Versuchs die Zeile mit genau diesem Namen fertig
+    gemeldet, gehoert die Datei zur Zeile und bleibt."""
+    db.antworten = [[ZEILE], [{"ok": False}], [{"stand": "fertig", "datei": "m03-1-2-1.jpg"}]]
+    assert _hochladen(c).status_code == 409
+    assert (db.ordner / "_motive" / AID / "m03-1-2-1.jpg").read_bytes() == JPEG
+
+
+def test_motivbild_ablehnung_der_db_datei_weg_ausgang_unbekannt_bleibt(db, c):
+    db.antworten = [[ZEILE]]
+    db.fehler = [None, RuntimeError("ERROR:  Motiv passt nicht")]
+    r = _hochladen(c)
+    assert r.status_code == 409 and r.json()["detail"] == "Der Bildauftrag nimmt kein Bild mehr an"
+    assert _alle_dateien(db.ordner) == []
+    db.sql.clear()
+    db.antworten = [[ZEILE]]
+    db.fehler = [None, RuntimeError("Verbindung weg")]               # 503: ob die Zeile fertig ist, weiss niemand
+    assert _hochladen(c).status_code == 503
+    assert _alle_dateien(db.ordner) == [f"_motive/{AID}/m03-1-2-1.jpg"]
+
+
+def test_motivbild_nicht_in_arbeit_409_ohne_schreiben(db, c):
+    db.antworten = [[{**ZEILE, "stand": "fertig"}]]
+    r = _hochladen(c)
+    assert r.status_code == 409 and r.json()["detail"] == "Der Bildauftrag nimmt kein Bild mehr an"
+    assert db.sql == [LESEN] and _alle_dateien(db.ordner) == []
+
+
+def test_motivbild_kein_jpeg_oder_zu_gross(db, c):
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 200
+    assert _hochladen(c, roh=png).status_code == 422
+    assert _hochladen(c, roh=b"\xff\xd8\xff\xe0" + b"\x00" * 200).status_code == 422    # Kopf allein reicht nicht
+    assert _hochladen(c, roh=b"\xff" * (werkbank.HF_BILD_MAX + 1)).status_code == 413
+    assert db.sql == [] and _alle_dateien(db.ordner) == []
+
+
+def test_motivbild_unbekannt_404(db, c):
+    db.antworten = [[]]
+    r = _hochladen(c)
+    assert r.status_code == 404 and r.json()["detail"] == "Unbekanntes Bild"
+    assert db.sql == [LESEN] and _alle_dateien(db.ordner) == []
+
+
+def test_motiv_id_aus_dem_pfad_nie_ungeprueft(db, c):
+    for mid in ("kein-uuid", "..%2F..%2Fx", "0123abcd-8888-8888-8888-88888888888g"):
+        r = _hochladen(c, mid=mid)
+        assert r.status_code == 404, mid
+        assert c.post(f"{A}/motiv/{mid}/weiter", headers=B).status_code == 404
+        assert c.post(f"{A}/motiv/{mid}/fehler", json={"befund": ["x"]}, headers=B).status_code == 404
+    assert db.sql == [] and _alle_dateien(db.ordner) == []
+
+
+def test_motivbild_name_nur_aus_der_zeile(db, c):
+    """Unpassende Werte in der Zeile ergeben keinen Namen und keine Datei; der Auftrag der Zeile ist der Ordner."""
+    for zeile in ({**ZEILE, "auftrag": "../x"}, {**ZEILE, "abschnitt": 100}, {**ZEILE, "bild": 10},
+                  {**ZEILE, "fassung": "2/../../x"}, {**ZEILE, "versuche": True}):
+        db.antworten = [[zeile]]
+        assert _hochladen(c).status_code == 409, zeile
+    assert _alle_dateien(db.ordner) == [] and not any("video_motiv_fertig" in s for s in db.sql)
+
+
+# ─── Naechster, weiter, Fehler ───────────────────────────────────────────
+
+
+def test_naechster_weiter_fehler(db, c):
+    db.antworten = [[{"m": {"id": MID, "auftrag": AID, "abschnitt": 3, "bild": 1, "motiv": "Ein Feld im Nebel",
+                            "fassung": 1, "versuch": 1}}]]
+    assert c.post(f"{A}/motiv/naechster", headers=B).json()["motiv"]["id"] == MID
+    assert db.sql[-1] == "SELECT marketing.video_motiv_naechster('10 minutes'::interval) AS m"
+    db.antworten = [[{"ok": False}]]
+    assert c.post(f"{A}/motiv/{MID}/weiter", headers=B).status_code == 409
+    db.antworten = [[{"ok": True}]]
+    assert c.post(f"{A}/motiv/{MID}/fehler", json={"befund": ["Schrift im Bild"]}, headers=B).status_code == 200
+    assert db.sql[-1] == f"SELECT marketing.video_motiv_fehler('{MID}'::uuid, 'Schrift im Bild') AS ok"
+
+
+def test_naechster_leer_und_weiter_ok(db, c):
+    db.antworten = [[{"m": None}]]
+    assert c.post(f"{A}/motiv/naechster", headers=B).json() == {"motiv": None}
+    db.antworten = [[{"ok": True}]]
+    r = c.post(f"{A}/motiv/{MID}/weiter", headers=B)
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert db.sql[-1] == f"SELECT marketing.video_motiv_verlaengern('{MID}'::uuid, '10 minutes'::interval) AS ok"
+    db.antworten = [[{"ok": False}]]
+    r = c.post(f"{A}/motiv/{MID}/weiter", headers=B)
+    assert r.status_code == 409 and r.json()["detail"] == "Der Bildauftrag nimmt kein Bild mehr an"
+
+
+def test_fehler_befund_formen(db, c):
+    db.antworten = [[{"ok": False}]]
+    r = c.post(f"{A}/motiv/{MID}/fehler", json={"befund": ["x" * 500, "zweiter"]}, headers=B)
+    assert r.status_code == 200 and r.json() == {"ok": False}
+    assert db.sql[-1] == f"SELECT marketing.video_motiv_fehler('{MID}'::uuid, '{'x' * 300}') AS ok"
+    for body, text in (({"befund": "  als Text  "}, "als Text"), ({"befund": []}, ""), ({}, ""), (None, "")):
+        db.antworten = [[{"ok": True}]]
+        r = c.post(f"{A}/motiv/{MID}/fehler", headers=B, **({"json": body} if body is not None else {}))
+        assert r.status_code == 200 and r.json() == {"ok": True}, body
+        assert db.sql[-1] == f"SELECT marketing.video_motiv_fehler('{MID}'::uuid, '{text}') AS ok"
+    n = len(db.sql)
+    for body in ({"befund": 5}, {"befund": [5]}):
+        assert c.post(f"{A}/motiv/{MID}/fehler", json=body, headers=B).status_code == 422
+    assert len(db.sql) == n
+
+
+def test_ohne_schluessel_401_ohne_sql(db, c):
+    for kopf in ({}, {"X-Bild-Key": "falsch"}):
+        assert c.post(f"{A}/motiv/naechster", headers=kopf).status_code == 401
+        assert c.post(f"{A}/motiv/{MID}/weiter", headers=kopf).status_code == 401
+        assert c.post(f"{A}/motiv/{MID}/fehler", json={"befund": ["x"]}, headers=kopf).status_code == 401
+        assert _hochladen(c, kopf={**kopf, "Content-Type": "image/jpeg"}).status_code == 401
+    assert db.sql == [] and _alle_dateien(db.ordner) == []
+
+
+# ─── Reihenfolge der Wege ────────────────────────────────────────────────
+
+
+def test_motiv_wege_werden_nicht_verdeckt():
+    wege = [(w.path, m) for w in werkbank.arbeiter_router.routes for m in w.methods]
+    for i, (pfad, methode) in enumerate(wege):
+        if "/motiv" in pfad:
+            frueher = [w for w in werkbank.arbeiter_router.routes[:i] if methode in w.methods]
+            assert not any(w.path_regex.match(pfad.replace("{mid}", MID).replace("{aid}", AID)) for w in frueher)
+
+
+def _beispiel(pfad: str) -> str:
+    return re.sub(r"\{[^}]+\}", lambda m: MID if m.group(0) in ("{mid}", "{aid}", "{sid}", "{hid}") else "x1", pfad)
+
+
+def test_motiv_wege_verdecken_nichts_und_werden_in_der_app_nicht_verdeckt():
+    """Beide Richtungen, ueber alle Wege der App: kein frueherer Weg faengt einen Motiv-Weg ab, und kein Motiv-Weg
+    faengt einen spaeteren Weg ab."""
+    routen = [r for r in server.app.routes if getattr(r, "methods", None) and hasattr(r, "path_regex")]
+    motiv = [i for i, r in enumerate(routen) if r.path.startswith(f"{A}/motiv")]
+    assert sorted(routen[i].path for i in motiv) == sorted(
+        [f"{A}/motiv/naechster", f"{A}/motiv/{{mid}}/weiter", f"{A}/motiv/{{mid}}/fehler", f"{A}/motiv/{{mid}}"])
+    for i in motiv:
+        r = routen[i]
+        for j, anderer in enumerate(routen):
+            if j == i or not (r.methods & anderer.methods):
+                continue
+            if j < i:
+                assert not anderer.path_regex.match(_beispiel(r.path)), (anderer.path, r.path)
+            else:
+                assert not r.path_regex.match(_beispiel(anderer.path)), (r.path, anderer.path)
