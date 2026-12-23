@@ -143,14 +143,14 @@ def test_beispiel_ist_gueltig():
     assert any(a["bild"] == "bild" and "datei" in a for a in abschnitte)
     assert any(a["bild"] == "bild" and "motiv" in a for a in abschnitte)
     bilder = [b for a in abschnitte for b in [a] + a.get("weitere", [])]
-    assert 10 <= len(bilder) <= 15
+    assert len(bilder) == 14          # wie das abgenommene Muster-Reel: 8 Saetze, 14 Bilder
     clips = [i for i, a in enumerate(abschnitte) for b in [a] + a.get("weitere", [])
              if b["bild"] == "clip" and "bewegung" in b]
     assert clips == [1] and "motiv" in abschnitte[1]
     assert any("weitere" in a and len(a["weitere"]) == 2 and all("bei" in e for e in a["weitere"])
                for a in abschnitte)
     assert any("weitere" in a and not any("bei" in e for e in a["weitere"]) for a in abschnitte)
-    assert {a["folie"] for a in abschnitte if a["bild"] == "folie"} == {"zahl", "stichpunkte"}
+    assert [a["folie"] for a in abschnitte if a["bild"] == "folie"] == ["zahl"]
     daten = kl._json_parse(kl._block_finden(html))
     assert f"[[{objekt['bauanleitung']}]]" in daten["bezuege"]
 
@@ -202,6 +202,14 @@ def _punkt(feld: str) -> str:
     return " ".join(text[start:ende].split())
 
 
+def _listenpunkt(anfang: str) -> str:
+    """Der Listenpunkt ``- <anfang>...`` bis zum naechsten Punkt oder Absatz, zu einer Zeile."""
+    text = _ohne_vorlage()
+    start = text.index(f"\n- {anfang}")
+    ende = min(i for i in (text.find("\n- ", start + 1), text.find("\n\n", start + 1), len(text)) if i >= 0)
+    return " ".join(text[start:ende].split())
+
+
 def test_zahlen_im_skill_folgen_dem_pruefprogramm():
     text = " ".join(_ohne_vorlage().split())
     endungen = ", ".join(f"`{e}`" for e in kv.BILD_ENDUNGEN[:-1]) + f" oder `{kv.BILD_ENDUNGEN[-1]}`"
@@ -209,13 +217,11 @@ def test_zahlen_im_skill_folgen_dem_pruefprogramm():
         f"{kv.SEKUNDEN_MIN} bis {kv.SEKUNDEN_MAX}",
         f"{kv.ABSCHNITTE_MIN} bis {kv.ABSCHNITTE_MAX}",
         str(kv.SCHLAGWORT_MAX),
-        str(kv.UNTERZEILE_MAX),
         f"{kv.MOTIV_MIN} bis {kv.MOTIV_MAX}",
         f"{kv.SAGT_MIN} bis {kv.SAGT_MAX}",
         f"{kv.WORTE_MIN} bis {kv.WORTE_MAX} Wörter",
         f"höchstens {kv.MOTIVE_MAX} Motive",
         f"1 bis {kv.WEITERE_MAX} weiteren Bildern",
-        str(kv.BEI_MAX),
         f"{kv.PUNKTE_MIN} bis {kv.PUNKTE_MAX} Texten zu je {kv.PUNKT_MAX}",
         str(kv.DATEI_MAX),
         f"höchstens {kv.CLIPS_MAX}",
@@ -232,6 +238,9 @@ def test_zahlen_im_skill_folgen_dem_pruefprogramm():
     for teil in erwartet:
         assert teil in text, teil
     assert f"höchstens {kv.BAUANLEITUNG_MAX} Zeichen" in _punkt("bauanleitung")
+    # Grenzen, deren Zahl auch anderswo steht (60), nur an ihrer eigenen Stelle binden.
+    assert f"1 bis {kv.BEI_MAX} Zeichen" in _listenpunkt("`bei`")
+    assert f"`unterzeile` höchstens {kv.UNTERZEILE_MAX} Zeichen" in _listenpunkt("`schlagwort`")
     # Die Beispiel-Spannen je Laenge folgen aus denselben Grenzen.
     abschnitte, worte = [], []
     for s in (20, 30, 45, 60, 90):
@@ -277,6 +286,19 @@ def test_wortlaut_und_bildfolge_stehen_im_skill():
     assert "`auftrag`" in _punkt("datei")
     schluss = " ".join(_abschnitt("## Vor dem Abschluss").split())
     assert "Wörter gezählt" in schluss and "`bei`" in schluss
+
+
+def test_hinweise_satzende_stichpunkte_und_schlussliste():
+    text = " ".join(_ohne_vorlage().split())
+    assert ("`sagt` endet nie auf einer Abkürzung oder Ordnungszahl mit Punkt („usw.“, „31.“), denn dort erkennt "
+            "die Werkbank das Satzende nicht.") in text
+    assert "Neben der großen Figur hat eine `stichpunkte`-Folie höchstens 3 Punkte zu je höchstens 30 Zeichen." in text
+    schluss = " ".join(_abschnitt("## Vor dem Abschluss").split())
+    for teil in ("Jedes `sagt` beginnt mit Großbuchstabe, Ziffer oder Anführungszeichen und endet auf `.`, `!` oder "
+                 "`?`", "jedes `bei` steht wörtlich in seinem `sagt` hinter dem Beginn des Bildes davor",
+                 "alle oder keine weiteren Bilder eines Abschnitts tragen `bei`",
+                 "jede Folie hat genau die Felder ihrer Art"):
+        assert teil in schluss, teil
 
 
 def test_takt_steht_bei_der_bildart():
@@ -424,16 +446,17 @@ def test_vorlage_zeichnet_weitere_bilder(tmp_path):
     for a, zeile in zip(abschnitte, zeilen):
         weitere = a.get("weitere", [])
         assert _texte(zeile[2]) == [BILDART[b["bild"]] for b in [a] + weitere]
-        sichtbar = _texte(zeile[3])
-        for e in weitere:
+        # Je weiterem Bild eine Zeile, in derselben Reihenfolge ("dann: " kann mehrmals vorkommen).
+        zeilen_w = [t for t in _texte(zeile[3]) if t.startswith(("ab \u00bb", "dann: "))]
+        assert len(zeilen_w) == len(weitere), a["sagt"]
+        for e, zeile_e in zip(weitere, zeilen_w):
             anfang = f"ab \u00bb{e['bei']}\u00ab: " if "bei" in e else "dann: "
-            zeile_e = [t for t in sichtbar if t.startswith(anfang)]
-            assert len(zeile_e) == 1, (a["sagt"], anfang)
+            assert zeile_e.startswith(anfang), (a["sagt"], anfang)
             for k, vorn in (("datei", "Datei: "), ("motiv", "Motiv: "), ("bewegung", "Bewegung: ")):
                 if k in e:
-                    assert vorn + e[k] in zeile_e[0]
+                    assert vorn + e[k] in zeile_e
             if e["bild"] == "avatar":
-                assert "Figur" in zeile_e[0]
+                assert "Figur" in zeile_e
 
 
 def test_vorlage_zeichnet_folien_mit_feldern(tmp_path):
@@ -622,7 +645,7 @@ def test_muster_bauanleitung_passt_zu_den_grenzen(datei):
         # Takt je Abschnitt: liegt in den Grenzen des Pruefprogramms.
         assert kv.ABSCHNITT_S_MIN <= kurz <= lang <= kv.ABSCHNITT_S_MAX
     if _vom_beispiel_genannt(datei):
-        # Das Beispiel der Vorlage (30 s, 8 Abschnitte, 11 Bilder) folgt dem Takt der Bauanleitung, die es nennt.
+        # Das Beispiel der Vorlage (30 s, 8 Abschnitte, 14 Bilder) folgt dem Takt der Bauanleitung, die es nennt.
         assert je_bild, "die vom Beispiel genannte Bauanleitung misst den Wechsel je Bild"
         beispiel = _beispiel()["kurzvideo"]
         bilder = sum(1 + len(a.get("weitere", [])) for a in beispiel["abschnitte"])
@@ -658,21 +681,24 @@ def test_erklaer_reel_verbietet_keine_blenden():
 
 def test_schnelles_reel_nennt_die_bildfolge():
     bildfolge = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Bildfolge").split())
-    for teil in ("alle 2 bis 3 Sekunden ein Bildwechsel", "ein bis zwei Bilder je Satz",
+    for teil in ("alle 2 bis 3 Sekunden ein Bildwechsel", "Im Schnitt knapp zwei Bilder je Satz",
                  "bekommt der Abschnitt ein `weitere` mit `bei`", "ein Bild je Wort", "`motiv`",
-                 "ohne Text im Bild", "höchstens zwei Folien"):
+                 "ohne Text im Bild", "höchstens eine Folie"):
         assert teil in bildfolge, teil
+    assert "ein bis zwei Bilder" not in bildfolge and "zwei Folien" not in bildfolge
     # Ein Bild je Wort endet an der Grenze des Pruefprogramms: ein Abschnitt plus seine weiteren Bilder.
     je_abschnitt = re.search(r"höchstens (\d+) Bilder je Abschnitt", bildfolge)
     assert je_abschnitt and int(je_abschnitt.group(1)) == 1 + kv.WEITERE_MAX
     aufbau = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Aufbau").split())
     # Clip an Stelle 2 liegt in der Zuspitzung, weil der Einstieg genau ein Satz ist.
-    assert "Einstieg mit der Überraschung (ein Satz)" in aufbau and "jeder ein kurzer ganzer Satz" in aufbau
+    assert "Einstieg mit der Überraschung (ein Satz)" in aufbau
+    assert ("6 bis 10 Abschnitte, im Schnitt mindestens 2,5 Sekunden je Abschnitt, jeder ein kurzer ganzer Satz."
+            in aufbau)
     nicht = " ".join(_muster_abschnitt(SCHNELLES_REEL, "## Nicht").split())
     assert "Keine Folie am Einstieg" in nicht
 
 
-_ZAHLWORT = {"eine": 1, "einer": 1, "zwei": 2, "drei": 3, "vier": 4}   # "höchstens zwei Folien" -> 2
+_ZAHLWORT = {"eine": 1, "einer": 1, "zwei": 2, "drei": 3, "vier": 4}   # "höchstens eine Folie" -> 1
 
 
 def test_beispiel_folgt_der_bauanleitung_die_es_nennt():
@@ -685,6 +711,10 @@ def test_beispiel_folgt_der_bauanleitung_die_es_nennt():
     folien = re.search(r"höchstens (\w+) Folien?\b", bildfolge)
     assert folien and folien.group(1) in _ZAHLWORT, "## Bildfolge nennt keine Höchstzahl der Folien"
     assert sum(a["bild"] == "folie" for a in abschnitte) <= _ZAHLWORT[folien.group(1)]
+    # "Im Schnitt knapp zwei Bilder je Satz": je Satz (Abschnitt) im Mittel 1,5 bis 2 Bilder.
+    assert "Im Schnitt knapp zwei Bilder je Satz" in bildfolge
+    je_satz = sum(1 + len(a.get("weitere", [])) for a in abschnitte) / len(abschnitte)
+    assert 1.5 <= je_satz <= 2.0, je_satz
     clip_max = re.search(r"Höchstens (\d+) Clip-Stellen?", bewegtbild)
     assert clip_max and "nie am Einstieg" in bewegtbild
     clips = [i for i, a in enumerate(abschnitte) for b in [a] + a.get("weitere", [])

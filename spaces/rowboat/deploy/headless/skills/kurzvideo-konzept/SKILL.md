@@ -98,7 +98,8 @@ Jeder Abschnitt hat `sagt` und `bild`, einer von `avatar`, `bild`, `clip` oder `
 `sagt` ist der Wortlaut: wörtlich das, was gesprochen wird; die Werkbank ändert kein Wort. 10 bis 200
 Zeichen und 3 bis 30 Wörter (ein Wort reicht bis zum nächsten Leerzeichen); beginnt mit einem
 Großbuchstaben, einer Ziffer, einem Anführungszeichen oder einer Klammer und endet auf `.`, `!` oder `?`
-(dahinter darf noch ein schließendes Anführungszeichen oder eine Klammer stehen).
+(dahinter darf noch ein schließendes Anführungszeichen oder eine Klammer stehen). `sagt` endet nie auf einer
+Abkürzung oder Ordnungszahl mit Punkt („usw.“, „31.“), denn dort erkennt die Werkbank das Satzende nicht.
 
 Dazu je Bildart nur diese Schlüssel:
 
@@ -134,6 +135,8 @@ stehen wörtlich auf der Folie:
 | `zahl` | `zahl` 12, `einheit` 60, `erklaerung` 80 |
 | `zitat` | `zitat` 80, `von` 60 |
 | `stichpunkte` | `ueberschrift` 60, `punkte`: Liste mit 2 bis 5 Texten zu je 80 |
+
+Neben der großen Figur hat eine `stichpunkte`-Folie höchstens 3 Punkte zu je höchstens 30 Zeichen.
 
 ## Bildart wählen
 
@@ -194,12 +197,15 @@ ist gültig; ersetze seinen Inhalt vollständig (der Pfad bei `datei` zeigt nur 
           { "bild": "bild", "motiv": "Lose Zettel liegen ordentlich gestapelt in einer flachen Ablage", "bei": "Zweitens" },
           { "bild": "bild", "motiv": "Eine fast leere Schreibtischplatte mit nur einem Notizbuch darauf", "bei": "Drittens" }
         ] },
-      { "sagt": "So findest du morgen jeden Zettel auf den ersten Griff.", "bild": "bild", "datei": "bilder/ablage.png" },
+      { "sagt": "So findest du morgen jeden Zettel auf den ersten Griff.", "bild": "bild", "datei": "bilder/ablage.png",
+        "weitere": [{ "bild": "bild", "motiv": "Eine Hand zieht einen einzelnen Zettel aus der Ablage", "bei": "auf den ersten Griff" }] },
       { "sagt": "Das alles dauert nicht länger als fünf Minuten.", "bild": "folie", "folie": "zahl", "felder": { "zahl": "5", "einheit": "Minuten am Tag", "erklaerung": "Mehr braucht ein freier Schreibtisch nicht." } },
       { "sagt": "Vor dir liegt dann nur noch, woran du gerade arbeitest.", "bild": "avatar", "schlagwort": "Freie Fläche",
-        "weitere": [{ "bild": "bild", "motiv": "Ein aufgeräumter Schreibtisch mit Laptop und einer Tasse Tee" }] },
-      { "sagt": "Hier noch einmal alle drei Handgriffe auf einen Blick.", "bild": "folie", "folie": "stichpunkte", "felder": { "ueberschrift": "Drei Handgriffe", "punkte": ["Fremdes in die Kiste", "Zettel in die Ablage", "Fläche frei lassen"] } },
-      { "sagt": "Probier es heute Abend aus und sieh morgen den Unterschied.", "bild": "avatar", "schlagwort": "Heute Abend", "unterzeile": "fünf Minuten genügen" }
+        "weitere": [{ "bild": "bild", "motiv": "Ein aufgeräumter Schreibtisch mit Laptop und einer Tasse Tee" },
+          { "bild": "bild", "motiv": "Eine Hand schiebt den Laptop in die Mitte der freien Fläche" }] },
+      { "sagt": "Am Morgen setzt du dich hin und fängst sofort an.", "bild": "bild", "motiv": "Ein Stuhl wird am Morgen an einen freien Schreibtisch gezogen" },
+      { "sagt": "Probier es heute Abend aus und sieh morgen den Unterschied.", "bild": "avatar", "schlagwort": "Heute Abend", "unterzeile": "fünf Minuten genügen",
+        "weitere": [{ "bild": "bild", "motiv": "Ein freier Schreibtisch im ersten Morgenlicht", "bei": "sieh morgen" }] }
     ]
   }
 }
@@ -436,7 +442,9 @@ in einem Satz. `video_auftrag_aus_konzept` nie für ein Kurzvideo-Konzept rufen,
 - [ ] Datenblock: gültiges JSON, `bezuege` vollständig, alle Grenzen oben eingehalten, `</script` maskiert.
 - [ ] Jedes `schlagwort` nachgezählt: höchstens 28 Zeichen; längere kürzen, bevor die Datei entsteht.
 - [ ] Wörter gezählt, je `sagt` und alle zusammen; beides passt zu den Grenzen oben.
-- [ ] Jedes `bei` steht wörtlich in seinem `sagt`.
+- [ ] Jedes `sagt` beginnt mit Großbuchstabe, Ziffer oder Anführungszeichen und endet auf `.`, `!` oder `?`;
+  jedes `bei` steht wörtlich in seinem `sagt` hinter dem Beginn des Bildes davor, und alle oder keine weiteren
+  Bilder eines Abschnitts tragen `bei`; jede Folie hat genau die Felder ihrer Art.
 - [ ] Titel zweimal gleich; Zusammenfassung nennt Thema und Kernaussage.
 - [ ] Nichts Externes; Namen und `datei` nur auf Nennung des Betreibers.
 - [ ] Ein Satz an den Betreiber mit Pfad und Clip-Stellen; kein HTML im Chat, Datei nicht selbst geöffnet.
