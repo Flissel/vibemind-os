@@ -5,6 +5,7 @@ Fehlertexte nennen immer den Namen der Einstellung und nie ihren Wert, auch nich
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -57,9 +58,9 @@ def lesen(umgebung: Mapping[str, str]) -> Einstellungen:
         marketing_url=_wert(umgebung, "MARKETING_API_URL", "http://127.0.0.1:5510"),
         aussehen_schluessel=_wert(umgebung, "MARKETING_AUSSEHEN_KEY"),
     )
-    modul = _wert(umgebung, "VIBEMIND_BUDGET_MODUL")
-    if not modul or not Path(modul).is_file():
-        LOG.warning("VIBEMIND_BUDGET_MODUL nennt keine Datei: Ohne Tageszaehler wird nichts gebaut")
+    # os.path.isfile statt Path.is_file: Das wirft bei fehlenden Rechten, und hier soll es nur warnen.
+    if not os.path.isfile(_wert(umgebung, "VIBEMIND_BUDGET_MODUL")):
+        LOG.warning("VIBEMIND_BUDGET_MODUL nennt keine erreichbare Datei: Ohne Tageszaehler wird nichts gebaut")
     return einstellungen
 
 

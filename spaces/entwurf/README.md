@@ -72,8 +72,8 @@ es keine gibt, steht dort der Stand; die Seite lädt sich beim Warten selbst neu
 
 Einen Prototyp hat ein Modell gebaut, vielleicht nach Text aus dem Netz. Er gilt deshalb als fremd:
 
-- **Inhaltsrichtlinie mit `sandbox`** auf jeder Antwort: keine Cookies, kein Speicher, keine Anfragen, keine
-  Formulare, nichts aus dem Netz.
+- **Inhaltsrichtlinie mit `sandbox`** auf jeder Antwort: keine Cookies, kein Speicher, kein `fetch`, keine
+  Formulare, keine Skripte, Stile, Bilder oder Schriften aus dem Netz.
 - **Rahmenseite.** Keine Richtlinie hindert eine Seite daran, sich selbst zu einer anderen Adresse zu schicken,
   etwa zu einem anderen Dienst auf diesem Rechner. Das kann nur eine Seite darum herum. Wer einen Prototyp
   öffnet, bekommt deshalb eine eigene Seite ohne Skripte, die ihn in einem Rahmen zeigt und dort nur Adressen
@@ -82,13 +82,14 @@ Einen Prototyp hat ein Modell gebaut, vielleicht nach Text aus dem Netz. Er gilt
 Gemessen in Chrome und Edge kamen nicht durch: Umleitung per Skript, Meta-Refresh, einfache Links, `_top`,
 `_blank`, Formulare, `fetch`, Beacon, Bilder, `prefetch` und Speculation Rules.
 
-**Bekannter Rest.** Drei Wege nach außen schließt keine Richtlinie. Eine Antwort bekommt der Prototyp dabei nie
-zu sehen:
+**Bekannter Rest.** Drei Wege nach außen schließt keine Richtlinie:
 
-1. WebRTC.
-2. `<link rel="prerender">`: Der Browser schickt von selbst ein `GET` an eine fremde Adresse.
+1. WebRTC: Mit einer Gegenstelle, die mitspielt, kann ein Prototyp Daten senden und empfangen. Gewöhnliche
+   HTTP-Dienste erreicht er so nicht.
+2. `<link rel="prerender">`: Der Browser schickt von selbst ein `GET` an eine fremde Adresse. Die Antwort
+   bekommt der Prototyp nicht zu sehen.
 3. Klickt der Betreiber einen fremden Link bewusst mit Strg oder der mittleren Maustaste an, öffnet er sich in
-   einem neuen Tab.
+   einem neuen Tab. Auch davon sieht der Prototyp keine Antwort.
 
 ## Einstellungen
 
@@ -120,10 +121,9 @@ Aus dem Wurzelordner des Repos:
 python -m spaces.entwurf
 ```
 
-Strg+C oder Strg+Pause beendet den Dienst nach wenigen Sekunden mit `0`. Nur beim Aufräumen während des Starts
-kann es länger dauern: Hängt das Entwurfswerkzeug, wartet der Dienst bis zu 30 Sekunden je offenem Lauf. Kann er nicht starten, steht ein Satz
-auf stderr, und der Rückgabewert ist `2`. Das Protokoll geht nach stderr und enthält weder Schlüssel noch
-Auftragstexte.
+Strg+C oder Strg+Pause beendet den Dienst nach wenigen Sekunden mit `0`, auch wenn das Entwurfswerkzeug
+gerade hängt. Kann er nicht starten, steht ein Satz auf stderr, und der Rückgabewert ist `2`. Das Protokoll
+geht nach stderr und enthält weder Schlüssel noch Auftragstexte.
 
 Der Dienst bindet beide Ports, bevor er etwas anfasst. Eine zweite Instanz auf denselben Ports ändert also
 nichts. Je Datenordner darf nur ein Dienst laufen, auch auf anderen Ports. Ein Lauf, den das Ende unterbricht,
@@ -157,10 +157,13 @@ Doku nicht und sind in `werkzeug.py` als "ungeprueft" markiert:
 
 | Aufruf | Annahme |
 | --- | --- |
-| `POST /api/projects` | Die Felder heißen `id` und `name`; die Kennung steht in der Antwort unter `project.id` oder `id` |
+| `POST /api/projects` | Die Felder heißen `id` und `name`; die Antwort nennt `project.id` oder `id` |
 | `POST /api/projects/<id>/upload` | Jede Datei steht in einem Formularfeld namens `files` |
 | `POST /api/runs` | Die Felder heißen `projectId`, `agentId` und `message`; der Agent heißt `claude` |
-| `POST /api/runs/<id>/cancel` | Es gibt diesen Weg. Wenn nicht, läuft ein abgebrochener Lauf im Werkzeug zu Ende, und der nächste wartet höchstens 30 Minuten darauf |
+| `POST /api/runs/<id>/cancel` | Es gibt diesen Weg |
+
+Fehlt der Weg zum Abbrechen, läuft ein abgebrochener Lauf im Werkzeug zu Ende, und der nächste wartet
+höchstens 30 Minuten darauf.
 
 Dateien holt der Dienst über `files/<pfad>`, weil `raw/<pfad>` HTML durch die Vorschau des Werkzeugs schickt.
 Weicht die Größe trotzdem von der Dateiliste ab, steht das als Vermerk im Auftrag. Offen ist auch, wie lange ein

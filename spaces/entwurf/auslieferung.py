@@ -12,11 +12,12 @@ fuer einen Rahmen oder als Bild; sonst kommt unsere eigene Rahmenseite. Wofuer d
 holt, sagt `Sec-Fetch-Dest`: Den Kopf setzt er selbst, eine Seite kann ihn nicht faelschen.
 
 Was bleibt, gemessen in Chrome und Edge, laesst sich mit keiner Richtlinie sperren:
-- WebRTC.
-- `<link rel="prerender">`: Der Browser schickt von selbst ein GET an die fremde Adresse.
+- WebRTC: Mit einer Gegenstelle, die mitspielt, kann der Prototyp Daten senden und empfangen. Gewoehnliche
+  HTTP-Dienste erreicht er so nicht.
+- `<link rel="prerender">`: Der Browser schickt von selbst ein GET an die fremde Adresse. Die Antwort
+  bekommt der Prototyp nicht zu sehen.
 - Ein bewusster Klick des Betreibers mit Strg oder der mittleren Maustaste oeffnet einen fremden Link in
-  einem neuen Tab.
-Eine Antwort bekommt der Prototyp in keinem dieser Faelle zu sehen.
+  einem neuen Tab. Auch davon sieht der Prototyp keine Antwort.
 """
 from __future__ import annotations
 

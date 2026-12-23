@@ -520,8 +520,53 @@ def test_neustart_mit_gezaehltem_lauf(u):
     auftrag = u.hole(kennung)
     assert (auftrag.stand, auftrag.fehler, auftrag.lauf_offen) == ("fehler", NEUSTART, True)
     assert u.gebucht == [("fehler", 1800)]
-    assert u.platzhalter.laeufe[lauf]["status"] == "canceled"
     assert u.ordner(kennung) == []
+    assert not u.abbruch_gerufen()  # ein haengendes Werkzeug darf den Start nicht aufhalten
+
+    laeufer.ein_schritt()
+    assert u.platzhalter.laeufe[lauf]["status"] == "canceled"
+    assert u.hole(kennung).lauf_offen is False and u.gebucht == [("fehler", 1800)]
+
+
+def test_neustart_lange_nach_einem_abbruch_bittet_vor_der_freigabe(u):
+    """Die Grenze ist beim Start schon vorbei. Der alte Lauf darf trotzdem nicht ungebeten weiterlaufen."""
+    alt = abgebrochener_lauf(u)
+    neu = u.bestellen(2)
+    u.platzhalter.abbruch_wirkt = True
+    u.platzhalter.anfragen.clear()
+    u.uhr.jetzt += 100_000
+    laeufer = u.laeufer()
+    laeufer.beim_start()
+    assert u.platzhalter.anfragen == []
+    bei(u, "POST", "/runs", lambda: u.ablage.abbrechen(neu))  # sonst liefe der neue endlos
+    laeufer.ein_schritt()
+    assert u.platzhalter.anfragen[0] == ("POST", "/api/runs/lauf-1/cancel")
+    assert u.platzhalter.laeufe["lauf-1"]["status"] == "canceled"
+    assert u.hole(alt).lauf_offen is False and u.hole(neu).stand != "wartet"
+
+
+def test_neustart_mit_weiterlaufendem_lauf_haelt_den_naechsten_auf(u):
+    lauf = u.werkzeug.lauf_starten(u.werkzeug.projekt_anlegen("a" * 16, "Stadtfest"), "Text")
+    unterbrochen(u, gezaehlt=True, lauf_id=lauf, lauf_offen=True)
+    neu = u.bestellen(2)
+    u.platzhalter.verlauf = ["running"]
+    u.platzhalter.abbruch_wirkt = False
+    laeufer = u.laeufer()
+    laeufer.beim_start()
+    assert laeufer.ein_schritt() is False
+    assert u.abbruch_gerufen()
+    assert u.hole(neu).stand == "wartet" and u.pruefungen == 0
+
+
+def test_anhalten_waehrend_der_alte_lauf_auslaeuft_beginnt_nichts_neues(u):
+    abgebrochener_lauf(u)
+    neu = u.bestellen(2)
+    u.platzhalter.abbruch_wirkt = True
+    bei(u, "POST", "/runs/lauf-1/cancel", u.stopp.set)
+    laeufer = u.laeufer()
+    laeufer.beim_start()
+    assert laeufer.ein_schritt() is False
+    assert u.hole(neu).stand == "wartet" and u.pruefungen == 1  # der erste Auftrag
 
 
 def test_neustart_vor_der_zaehlung(u):

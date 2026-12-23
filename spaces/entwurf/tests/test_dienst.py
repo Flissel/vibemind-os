@@ -127,6 +127,22 @@ def test_ohne_zaehlmodul_nur_eine_warnung(caplog, tmp_path):
     assert caplog.records == []
 
 
+def test_unzugaengliches_zaehlmodul_haelt_den_start_nicht_auf(caplog, monkeypatch, tmp_path):
+    pfad = str(tmp_path / "gesperrt.py")
+    echt = os.stat
+
+    def stat(datei, *rest, **mehr):
+        if str(datei) == pfad:
+            raise PermissionError(13, "Zugriff verweigert", pfad)
+        return echt(datei, *rest, **mehr)
+
+    monkeypatch.setattr(os, "stat", stat)
+    assert lesen(PFLICHT | {"VIBEMIND_BUDGET_MODUL": pfad}).port_steuerung == 8180
+    [zeile] = caplog.records
+    assert zeile.levelname == "WARNING" and "VIBEMIND_BUDGET_MODUL" in zeile.getMessage()
+    assert "gesperrt.py" not in caplog.text
+
+
 # --- Dienst ---
 
 @pytest.fixture
@@ -303,39 +319,58 @@ def test_beenden_mitten_im_lauf(e, bauen, platzhalter):
     neu = bauen()
     neu.starten()
     assert zeigen(neu, kennung)["fehler"] == NEUSTART
-    assert ("POST", "/api/runs/lauf-1/cancel") in platzhalter.anfragen
+    warten(lambda: ("POST", "/api/runs/lauf-1/cancel") in platzhalter.anfragen)
 
 
 def laeufer_faeden() -> list[threading.Thread]:
     return [faden for faden in threading.enumerate() if faden.name == "entwurf-laeufer"]
 
 
-def test_beenden_wartet_nicht_auf_eine_haengende_anfrage(bauen, platzhalter):
-    haengt, weiter = threading.Event(), threading.Event()
+@pytest.fixture
+def haengt(platzhalter):
+    """Ab jetzt bleibt jede Anfrage im Werkzeug haengen, bis der Test vorbei ist; gesetzt, sobald eine kam."""
+    da, weiter = threading.Event(), threading.Event()
 
     def haken(*_):
-        haengt.set()
+        da.set()
         weiter.wait(30)
 
     platzhalter.haken = haken
+    yield da
+    weiter.set()
+    for faden in laeufer_faeden():
+        faden.join(10)
+
+
+def test_haengendes_werkzeug_haelt_start_und_ende_nicht_auf(e, bauen, haengt):
+    kennung = bauender_auftrag(e.daten)
+    Ablage(e.daten).merken(kennung, lauf_id="lauf-1", lauf_offen=True)
+    dienst = bauen()
+    beginn = time.monotonic()
+    dienst.starten()
+    assert anfrage(dienst.ports[0], "GET", "/health")[0] == 200
+    assert time.monotonic() - beginn < 2
+    assert zeigen(dienst, kennung)["fehler"] == NEUSTART
+    assert haengt.wait(15)
+    beginn = time.monotonic()
+    dienst.beenden()
+    assert time.monotonic() - beginn < 5
+
+
+def test_beenden_wartet_nicht_auf_eine_haengende_anfrage(bauen, haengt):
     dienst = bauen()
     dienst.starten()
-    try:
-        bestellen(dienst)
-        assert haengt.wait(15)
-        beginn = time.monotonic()
-        dienst.beenden()
-        assert time.monotonic() - beginn < 5
-        assert not any(lauscht(port) for port in dienst.ports)
-        [faden] = laeufer_faeden()
-        assert faden.daemon  # haelt das Ende des Prozesses nicht auf
-        beginn = time.monotonic()
-        dienst.beenden()  # auch jetzt ein zweites Mal
-        assert time.monotonic() - beginn < 5
-    finally:
-        weiter.set()
-        for faden in laeufer_faeden():
-            faden.join(10)
+    bestellen(dienst)
+    assert haengt.wait(15)
+    beginn = time.monotonic()
+    dienst.beenden()
+    assert time.monotonic() - beginn < 5
+    assert not any(lauscht(port) for port in dienst.ports)
+    [faden] = laeufer_faeden()
+    assert faden.daemon  # haelt das Ende des Prozesses nicht auf
+    beginn = time.monotonic()
+    dienst.beenden()  # auch jetzt ein zweites Mal
+    assert time.monotonic() - beginn < 5
 
 
 def test_steuerung_schliesst_vor_dem_laeufer(bauen, monkeypatch):

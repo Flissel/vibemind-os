@@ -63,12 +63,15 @@ class Laeufer:
         self._auslauf_grenze_s = auslauf_grenze_s
         self._uhr = uhr
         self._stopp = threading.Event() if stopp is None else stopp
+        self._neu_gestartet = False
 
     def beim_start(self) -> None:
-        """Raeumt auf, was das letzte Ende des Dienstes liegen liess. Vor dem ersten `ein_schritt` rufen."""
+        """Raeumt auf, was das letzte Ende des Dienstes liegen liess. Vor dem ersten `ein_schritt` rufen.
+
+        Spricht nicht mit dem Entwurfswerkzeug: Haengt es, soll der Dienst trotzdem starten und enden koennen.
+        """
         self._abschluesse_nachholen(_NEUSTART)
-        for auftrag in self._ablage.offene_laeufe():
-            self._werkzeug.lauf_abbrechen(auftrag.lauf_id)
+        self._neu_gestartet = True
         # Auch bei beendeten Auftraegen: Windows entfernt keinen Ordner, in dem noch eine Datei offen ist.
         for ordner in self._ablage.daten.glob("*/fassung-*"):
             if ordner.suffix == ".teil" or self._ohne_fassung(ordner.parent.name):
@@ -95,7 +98,12 @@ class Laeufer:
         """Bearbeitet hoechstens einen Auftrag bis zu seinem Ende. False heisst: gerade nichts zu tun."""
         # Es gibt nur diesen Laeufer. Was hier noch baut, liess sich vorhin nicht abschliessen.
         self._abschluesse_nachholen(_UNERWARTET)
-        if not self._alte_laeufe_zu_ende():
+        if self._neu_gestartet:
+            # Erst bitten, dann nachsehen: War der Dienst lange aus, ist die Grenze fuers Auslaufen schon vorbei.
+            for auftrag in self._ablage.offene_laeufe():
+                self._werkzeug.lauf_abbrechen(auftrag.lauf_id)
+            self._neu_gestartet = False
+        if not self._alte_laeufe_zu_ende() or self._stopp.is_set():
             return False
         auftrag = self._ablage.naechster()
         if auftrag is None:
