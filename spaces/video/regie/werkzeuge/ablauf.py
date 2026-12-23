@@ -71,10 +71,10 @@ Melden = Callable[[str], None]
 # --- Fahren --------------------------------------------------------------------------------------------------------
 
 
-def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: Bauteile, *, freigeben: bool = False,
+def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: Bauteile, *, konzept_frei: bool = False,
            trockenlauf: bool = False, melden: Melden = lambda _: None) -> str:
     """Bereitet den Lauf vor und tut Schritt um Schritt, bis er ``FERTIG`` ist, haelt (``HALT``) oder auf den
-    Betreiber wartet (``HALT_KONZEPT``). ``freigeben`` gibt ein wartendes Konzept frei. ``LaufFehler``, wenn sich der
+    Betreiber wartet (``HALT_KONZEPT``). ``konzept_frei`` gibt ein wartendes Konzept frei. ``LaufFehler``, wenn sich der
     Lauf nicht vorbereiten laesst. Der Aufrufer haelt die Sperre des Laufs."""
     if lauf.stand()["halt"] is not None:
         return HALT
@@ -84,7 +84,7 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
             vorbereiten(lauf, dataclasses.replace(bausteine, probe=probe))
         except Angehalten:                              # beim Warten auf die Bildpruefung; der Halt steht im Stand
             return HALT
-        if freigeben and lauf.schritt() == HALT_KONZEPT and konzept_freigeben(lauf):
+        if konzept_frei and lauf.schritt() == HALT_KONZEPT and konzept_freigeben(lauf):
             material_erneuern(lauf, bausteine)
         if vorgaben(lauf)["skill"] is None:         # den Grund hat ``vorbereiten`` als Hinweis abgelegt
             grund = next((h for h in vorgaben(lauf)["hinweise"] if h.startswith("Ohne Video-Skill")), "")
@@ -376,13 +376,13 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
             _nachzaehlen(lauf, sitzung)
         stand = lauf.stand()
         # Nur wer vom fertigen Konzept gelesen hat, gibt es mit fortsetzen frei; nach einem anderen Halt galt der Befehl dem
-        freigeben = (args.befehl == "fortsetzen" and lauf.schritt() == HALT_KONZEPT and stand["halt"] is None
-                     and stand.get("konzept_gemeldet") is True)
+        konzept_frei = (args.befehl == "fortsetzen" and lauf.schritt() == HALT_KONZEPT and stand["halt"] is None
+                        and stand.get("konzept_gemeldet") is True)
         if args.befehl == "fortsetzen":
             _weiter(lauf, args.deckel_plus)
-        if freigeben:
+        if konzept_frei:
             _konzept_abweichungen(lauf, melden)
-        ende = fahren(lauf, sitzung, bausteine or Bausteine.echt(), t, freigeben=freigeben, trockenlauf=args.trocken,
+        ende = fahren(lauf, sitzung, bausteine or Bausteine.echt(), t, konzept_frei=konzept_frei, trockenlauf=args.trocken,
                       melden=melden)
         if ende == HALT:
             satz, *weiter = _halt_saetze(lauf, lauf.stand()["halt"])

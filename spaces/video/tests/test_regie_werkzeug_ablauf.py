@@ -758,7 +758,7 @@ def test_material_kommt_zum_freigegebenen_konzept(tmp_path: Path, monkeypatch: p
     def nichts(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
         return Sitzung(0, "", "Ende.")
 
-    assert fahren(lauf, nichts, teile_von_aussen, teile.bauteile(), freigeben=True) == HALT
+    assert fahren(lauf, nichts, teile_von_aussen, teile.bauteile(), konzept_frei=True) == HALT
     assert lauf.stand()["gliederung"] is not None
     assert ["Neuer Gedanke" in frage for frage in fragen] == ([False, True] if geaendert else [False])
     unterlagen = lauf.lesen_json("material.json")

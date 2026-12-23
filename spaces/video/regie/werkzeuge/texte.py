@@ -281,14 +281,14 @@ def konzept_freigeben(lauf: Lauf) -> bool:
     if fehler:
         raise LaufFehler(" ".join(fehler))
 
-    def freigeben(stand: dict) -> bool:
+    def als_frei(stand: dict) -> bool:
         _wartet_auf_freigabe(lauf)
         geaendert = konzept != stand["konzept"]
         lauf.schreiben_json(KONZEPT_DATEI, konzept)
         stand.update(konzept=konzept, konzept_frei=True)
         return geaendert
 
-    geaendert = lauf.aendern(freigeben)
+    geaendert = lauf.aendern(als_frei)
     lauf.protokoll("konzept_freigegeben", geaendert=geaendert)
     return geaendert
 

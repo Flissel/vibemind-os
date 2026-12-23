@@ -77,7 +77,7 @@ davon geht von selbst nach Rowboat oder in die Marketing-Datenbank, veröffentli
 **Was der Prüfer kann:** Er bekommt Konzept, Skill, Texte und Dauer jeder Szene, weder Ton noch Bilder; das Aussehen
 prüft der Betreiber. `--bildweg mcp` geht nur trocken, bis belegt ist, dass Bilder beim Modell ankommen.
 
-**Stand 22.12.2026:** nur mit Attrappen getestet, nie echt gelaufen (Hermes, Modell, Stimme, HyperFrames, Bildprüfung).
+**Stand 23.12.2026:** ein Trockenlauf mit echtem Bau und eine echte Bildprüfung; Hermes, Modell und Stimme liefen nie.
 Vor einem echten Lauf fehlen je Agent eine Zeile im Budget (100 am Tag) und ein Abo-Zugang, sonst beginnt nichts.
 
 ## Umgebung und Ablage
