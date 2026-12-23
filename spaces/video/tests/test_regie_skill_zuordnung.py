@@ -278,6 +278,31 @@ def test_standard_nicht_nutzbar_ist_nicht_vorgegeben(tmp_path: Path) -> None:
     assert z.skill is None and z.stufe == 6 and z.grund.startswith("Standard-Skill weg nicht nutzbar: ")
 
 
+def test_standard_aus_dem_setup_ersetzt_die_datei(tmp_path: Path) -> None:
+    """``standard`` (der Skill aus dem Setup der Marke) gilt in Stufe 5 statt des Eintrags in ``zuordnung.json``."""
+    for name in ("aus-datei", "aus-setup", "genannt"):
+        skill_kopieren(tmp_path, name, mandant="firma-a", stand=FREI)
+    skill_kopieren(tmp_path, "setup-roh", mandant="firma-a")
+    _zuordnung_schreiben(tmp_path, {"version": 1, "standard": {"firma-a": {"erklaervideo": "aus-datei"}}})
+    auftrag = Auftrag(mandant="firma-a")
+
+    z = zuordnen(auftrag, wurzel=tmp_path, marke={}, standard="aus-setup")
+    assert z.skill is not None and (z.skill.name, z.stufe) == ("aus-setup", 5) and "aus-setup" in z.grund
+
+    # nicht nutzbar: Stufe 6 mit dem Satz, nie still der Eintrag der Datei
+    z = zuordnen(auftrag, wurzel=tmp_path, marke={}, standard="setup-roh")
+    assert z.skill is None and z.stufe == 6
+    assert z.grund == "Standard-Skill setup-roh nicht nutzbar: Skill setup-roh ist ein Entwurf, nicht freigegeben."
+
+    # None: wie bisher der Eintrag der Datei
+    z = zuordnen(auftrag, wurzel=tmp_path, marke={}, standard=None)
+    assert z.skill is not None and (z.skill.name, z.stufe) == ("aus-datei", 5)
+
+    # ein genannter Skill geht weiter vor
+    z = zuordnen(dataclasses.replace(auftrag, skill="genannt"), wurzel=tmp_path, marke={}, standard="aus-setup")
+    assert z.skill is not None and (z.skill.name, z.stufe) == ("genannt", 1)
+
+
 # --- zuordnung.json --------------------------------------------------------------------------
 
 

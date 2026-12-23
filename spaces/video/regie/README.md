@@ -1,16 +1,84 @@
-# Video-Regie Stufe 1: Skills und Katalog
+# Video-Regie: Videos machen, Skills, Katalog
 
-Schnittstelle der Pakete `skills/` (Video-Skills) und `katalog/` (Vorbild-Videos und ihre Messung) für die nächste
-Stufe und die Anbindung. Maßgeblich ist der Code. `spaces/video/tests/test_regie_readme.py` prüft jede Spanne in
-Backticks außerhalb der Codeblöcke, die ganz ein Name ist: mit Punkten muss sie in den Modulen beider Pakete aufgehen
-(Modul, Klasse, Funktion, Konstante, Feld), ohne Punkt genügt ein Name, Parameter oder Feld dieser Module, ein Text im
-Code oder ein Schlüssel der Schemas (wenige Ausnahmen stehen im Test); mit Klammer gleicht er ganze Parameterliste,
-Vorgaben und den Typ nach `->` mit dem Code ab. Dazu CSS-Variablen, Pfade und die Befehlszeilen gegen den Parser des
-Befehls. Blindstellen: Ein Wort, das irgendwo im Code als Text oder Parametername steht, gilt als gefunden, auch wenn
-es hier etwas anderes meint; Pfade mit `<…>`, Ordner wie `skills/`, CSS-Stücke und `var(…)` prüft er nicht; eine
-Funktion ohne Klammer nur darauf, dass es sie gibt. Nicht geprüft: Fließtext, JSON-Beispiele, der Ordnerbaum. Grenzen
-und Muster stehen als Konstanten im Code (`grenzen.NAME`, `grenzen.MANDANT`, `grenzen.KUERZEL`, …) und werden hier nur
-beim Namen genannt.
+Für den Betreiber: „Regie und Prüfer“ (Videos machen) und „Befehl des Betreibers“ (Skills freigeben). Der Rest ist die
+Schnittstelle der Pakete `skills/` (Video-Skills) und `katalog/` (Vorbild-Videos und ihre Messung) für die Anbindung.
+Maßgeblich ist der Code; Grenzen und Muster stehen dort als Konstanten (`grenzen.NAME`, `grenzen.MANDANT`,
+`grenzen.KUERZEL`, …). `spaces/video/tests/test_regie_readme.py` prüft Namen in Backticks, ganze Signaturen, Schalter,
+CSS-Variablen, Pfade und Befehlszeilen gegen den Code; wie genau, steht in seinem Kopf. Nicht geprüft: Fließtext,
+JSON-Beispiele, Ordner, Pfade mit `<…>`, CSS-Stücke. Ein Wort gilt als gefunden, sobald es irgendwo im Code steht.
+
+## Regie und Prüfer (Stufe 2)
+
+`werkzeuge/ablauf.py` macht aus einem Auftrag oder einem Konzept ein Erklärvideo. `video-regie` schreibt,
+`video-pruefer` urteilt, beide über Hermes, nur mit den Werkzeugen ihrer Rolle (`server.ROLLEN`). Der Rest ist Programm:
+
+1. **Vorbereiten:** Setup der Marke, Skill, Bauplan, Material; dazu die Bildprüfung, wenn sie für diese Marke fehlt.
+2. **Schreiben:** Konzept (entfällt mit `--konzept-pfad`), Gliederung (ohne Modell, wenn das Konzept schon passt),
+   Szenen. Der Lauf hält nach 3 Ablehnungen (Konzept, Gliederung, Befund), 2 je Szene, 5 unlesbaren Abgaben in Folge.
+3. **Bauen:** je Szene Ton oder Stille, dann der Clip. Gebaut wird nur, wenn 3 GB Speicher frei sind und die Werkbank
+   aus ist oder ihre letzte Meldung höchstens 45 s alt ist und keine Arbeit nennt. Nach 30 Minuten Warten hält der Lauf.
+4. **Prüfen:** Im ersten Befund kann der Prüfer jede Szene einmal zurückgeben. Sie wird neu geschrieben und gebaut, dann
+   folgt der zweite Befund. Was er noch bemängelt, steht als offener Punkt im Bericht; das Video entsteht trotzdem.
+5. **Zusammenfügen**, dann Eintrag ins Werkbuch der Marke (nicht im Trockenlauf) und Bericht.
+
+Alle Befehle laufen in der Wurzel des Repositorys:
+
+```text
+# Trockenlauf: kein Modell, Mustertexte, stumm, aber echt gebaut
+python -m spaces.video.regie.werkzeuge.ablauf neu --mandant allgemein --thema "Wie eine Übergabe gelingt" --zielgruppe "Teams im Schichtbetrieb" --minuten 3 --skill muster-erklaer --auch-entwurf
+python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --trocken
+# Echter Lauf: kostet Aufrufe, nur mit dem Ja des Betreibers
+python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --thema "<Thema>" --zielgruppe "<Zielgruppe>" --minuten 4 --halt-nach-konzept
+python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --konzept-pfad <datei>
+python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --zugang-regie <adresse> --zugang-pruefer <adresse> --budget <skript>
+python -m spaces.video.regie.werkzeuge.ablauf fortsetzen <kennung> --zugang-regie <adresse> --zugang-pruefer <adresse> --budget <skript>
+python -m spaces.video.regie.werkzeuge.ablauf stand <kennung>
+python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das Werkbuch>"
+```
+
+- **Angaben:** `neu` legt nur an und nennt die Kennung. Ohne Konzept sind Thema, Zielgruppe und 3 bis 5 Minuten Pflicht;
+  ein fertiges liegt im Ordner Konzepte von Rowboat. Ein Zugang hat die Form `http://127.0.0.1:<port>/v1`, das
+  Budget-Skript die Funktion `tagesstand`. Wird Hermes nicht gefunden, hilft `--hermes`; fehlt ihm das Paket `mcp`,
+  `--paket-ordner`; `--python-hermes` ist das Python des Werkzeug-Servers.
+- **Trockenlauf:** Er geht nur mit `--trocken` weiter, ein echter Lauf nie damit. Mit einer Marke statt `allgemein`
+  fragt auch er die Marketing-API. Für das Beispiel `skills/muster/muster-erklaer` nach `<Ablage>/skills/` kopieren.
+- **Skill:** Ohne `--skill` wählt die Zuordnung. Nennt der Auftrag einen Skill und fehlt `VIDEO_SKILL_ABLAGE`, beginnt
+  der Lauf nicht, auch nicht trocken; bei freier Wahl läuft er dann ohne Skill und sagt es. Mit `--auch-entwurf` gilt
+  auch ein Skill ohne Freigabe, das Video ist dann eine Probe.
+- **Halt nach dem Konzept:** Mit `--halt-nach-konzept` (nicht mit `--konzept-pfad`) wartet der Lauf. `konzept.html`
+  lässt sich ändern (nur der Datenblock im Kopf, ohne Minuten und Zielgruppe); `fortsetzen` gibt es frei.
+- **Halt:** `stand` nennt den Grund, `fortsetzen` macht dort weiter, Fertiges bleibt. Haben sich Skill, Konzept oder
+  Marke seit der Gliederung geändert, braucht es einen neuen Lauf. Hat eine Sitzung im Budget nichts gebucht, hält der
+  Lauf (falscher Zugang?). Arbeitet Hermes aus einem früheren Start noch, nennt das Programm die PID und startet
+  nichts; ein Hermes mit höheren Rechten, dessen Befehlszeile nicht lesbar ist, erkennt es nicht.
+- **Hart beendet beim Rendern:** Dann können ein Browser und ein Ordner `renders/szene-<…>` der Werkbank übrig bleiben.
+- **Deckel je Lauf** (`lauf.DECKEL`): Regie 16 Aufrufe und 10 je Szene, Prüfer 4 und 2 je Szene. Ist er erreicht, gibt
+  `fortsetzen` mit `--deckel-plus 20` (1 bis 50) dieser Rolle mehr. Die Tagesgrenze des Budgets bleibt.
+- **Stimme:** Vorgabe ist stumm. Gesprochen wird nur mit `--stimme setup` bei `neu` und `--mit-kosten` bei jedem Start;
+  das kann ElevenLabs kosten und braucht das Ja des Betreibers. Fertiger Ton bleibt; wechselt zwischen zwei Starts der
+  Sprechweg (`WERKBANK_STIMME`), werden Szenen mit Ton, aber ohne Clip noch einmal gesprochen.
+- **Rückgabe:** 0 getan (auch der Halt nach dem Konzept), 1 Halt oder Fehler, 2 falsche Angaben.
+
+| Variable (dazu die Ablage, siehe unten) | Wofür |
+| --- | --- |
+| `VIDEO_REGIE_ARBEIT` | Pflicht: vorhandener Ordner für alle Läufe, keine Vorgabe |
+| `MARKETING_STIL_ABLAGE` | Stilprofile der Marken |
+| `WERKBANK_BILD_WURZELN`, `WERKBANK_CODE_WURZELN` | Ordner für Folien mit Bild und Code: `<name>=<pfad>;…` |
+| `WERKBANK_ROWBOAT_QUELLEN` | Wissensquellen, die ins Material dürfen, mit Komma getrennt |
+| `MARKETING_BILD_URL`, `MARKETING_BILD_KEY` | Marketing-API für das Setup einer Marke, sonst aus der `.env` |
+| `WERKBANK_STIMME`, `TON_ELEVENLABS_STIMMEN`, `ELEVENLABS_API_KEY` | Stimme direkt über ElevenLabs |
+| `TON_DIENST_URL`, `TON_STIMMEN_ORDNER` | Stimme über den Sprech-Dienst |
+| `WERKBANK_ELEVENLABS_TAG`, `MARKETING_VIDEO_MUSIK_ORDNER` | mit Stimme: Szenen am Tag, Musik je Marke |
+
+**Ergebnis** in `<VIDEO_REGIE_ARBEIT>/<kennung>/`: `video.mp4` (Probe: `probe-video.mp4`), `bericht.md`, `bericht.json`
+und `konzept.html`, dazu `lauf.json` (Auftrag), `stand.json`, `protokoll.jsonl` und `szenen/` mit Ton und Clips. Nichts
+davon geht von selbst nach Rowboat oder in die Marketing-Datenbank, veröffentlicht wird nichts.
+
+**Was der Prüfer kann:** Er bekommt Konzept, Skill, Texte und Dauer jeder Szene, weder Ton noch Bilder; das Aussehen
+prüft der Betreiber. `--bildweg mcp` geht nur trocken, bis belegt ist, dass Bilder beim Modell ankommen.
+
+**Stand 23.12.2026:** ein Trockenlauf mit echtem Bau und eine echte Bildprüfung; Hermes, Modell und Stimme liefen nie.
+Vor einem echten Lauf fehlen je Agent eine Zeile im Budget (100 am Tag) und ein Abo-Zugang, sonst beginnt nichts.
 
 ## Umgebung und Ablage
 
@@ -28,17 +96,17 @@ beim Namen genannt.
   zuordnung.json                  pflegt der Betreiber von Hand
   freigaben.json                  Freigabe-Register; schreibt nur freigabe.py auf den Befehl des Betreibers
   bildpruefung/<name>/<marke>/    ergebnis.json und <vorlage>-v<layout>.png je Skill und Marke; schreibt nur die Probe
+  werkbuch/<marke>.jsonl          Befunde und Urteile je Marke; schreibt nur werkzeuge/werkbuch.py
 ```
 
 - **Skill-Ordner** (`skill.PFLICHT_DATEIEN`, nur echte Dateien bis `skill.DATEI_MAX_BYTES`, keine Verknüpfungen):
-  `SKILL.md` (Kopf mit `name`, gleich dem Ordnernamen, und `description`; dann die Anleitung an das Modell),
-  `stil.json` (Schema `skills/schema/stil.schema.json`: `version` 1, `format`, `fuehrt_zu` mit `art` und `satz`,
-  `aufbau`, `tempo`, `bildfolge`, `aussehen`, `bewegung`, `bewegtbild`, `ton`, `nicht_uebertragbar`, `bauplan` mit
-  `ziel_s`, `wiederholbar`, `szenen`; Werte mit `herkunft` aus `grenzen.HERKUENFTE`), `stilblatt.css` (darf leer
-  sein), `herkunft.json` (Schema `skills/schema/herkunft.schema.json`: `vorbild`, `datum`, `mandant`, `auswertung`,
-  `stand`, bei Fehlern `grund`). `herkunft.json` ist nur Auskunft: `stand` und `mandant` dort geben nichts frei und
-  setzen keine Marke. `belege/` und `probe/` sind nur im Entwurf erlaubt; sie machen eine Freigabe ungültig. Ein
-  Muster liegt in `skill.MUSTER_SKILL`.
+  `SKILL.md` (Kopf mit `name`, gleich dem Ordnernamen, und `description`; dann die Anleitung), `stil.json` (Schema
+  `skills/schema/stil.schema.json`: `version` 1, `format`, `fuehrt_zu` mit `art` und `satz`, `aufbau`, `tempo`,
+  `bildfolge`, `aussehen`, `bewegung`, `bewegtbild`, `ton`, `nicht_uebertragbar`, `bauplan` mit `ziel_s`,
+  `wiederholbar`, `szenen`; Werte mit `herkunft` aus `grenzen.HERKUENFTE`), `stilblatt.css` (darf leer sein),
+  `herkunft.json` (Schema `skills/schema/herkunft.schema.json`: `vorbild`, `datum`, `mandant`, `auswertung`, `stand`,
+  bei Fehlern `grund`). `stand` und `mandant` darin sind nur Auskunft, sie geben nichts frei und setzen keine Marke.
+  `belege/` und `probe/` sind nur im Entwurf erlaubt; sie machen eine Freigabe ungültig. Muster: `skill.MUSTER_SKILL`.
 - **Katalog-Eintrag:** `video<endung>` (`eintrag.ENDUNGEN`) oder eine hingelegte Datei, die nie umbenannt wird;
   `quelle.json` (Schlüssel `eintrag.REIHENFOLGE`; `art` der `herkunft` aus `eintrag.ARTEN`); nach gelungenem
   Messlauf `messung.json`, `transkript.json`, `bilder/szene-<nnn>-<k>.jpg`. Namen und Adressen von Vorbildern stehen
@@ -51,8 +119,7 @@ beim Namen genannt.
   nutzbar ist, ist kein Fehler, sondern Stufe 6 mit Grund. `zuordnen` liest die Datei erst in Stufe 4. Die Vorschau
   der Freigabe zeigt die Marken, denen die Datei den Skill zuordnet, ohne Ergebnis als „noch nicht geprüft“.
 - **`freigaben.json`:** `{"version": 1, "freigaben": {"<name>": {"mandant": "<marke|allgemein>", "pruefsumme":
-  "<sha256>", "datum": "JJJJ-MM-TT"}}}`; gelesen als `Freigabe.skill`, `Freigabe.mandant`, `Freigabe.pruefsumme`,
-  `Freigabe.datum`.
+  "<sha256>", "datum": "JJJJ-MM-TT"}}}`; gelesen als `Freigabe` (`skill`, `mandant`, `pruefsumme`, `datum`).
 - **`ergebnis.json`** der Bildprüfung: `skill`, `mandant`, `version`, `pruefsumme`, `womit`
   (`bildpruefung.WOMIT_SCHLUESSEL`), `bestanden`, `folien`, `fehler`, `hinweise`, `vorbestehend`.
 
@@ -61,12 +128,11 @@ beim Namen genannt.
 `...` steht für einen Vorgabewert im Code. Die Anbindung übergibt nie `wurzel` (Regel 1); der Parameter ist für Tests.
 #### Ablage, Auftrag, Skill
 - `spaces.video.regie.skills.ablage.ablage() -> Path | None`; dazu `skills_ordner`, `katalog_ordner`,
-  `eingang_ordner`, `zuordnung_datei`, `freigaben_datei`, `bildpruefung_ordner` (je mit dem Parameter `wurzel`).
+  `eingang_ordner`, `zuordnung_datei`, `freigaben_datei`, `bildpruefung_ordner`, `werkbuch_ordner` (je mit `wurzel`).
 - `spaces.video.regie.skills.auftrag.Auftrag(mandant, format='erklaervideo', skill=None, konzept_name='',
   konzept_skill=None, konzept_art=None, minuten=None, foliensatz=None) -> Auftrag`: nur Daten.
 - `spaces.video.regie.skills.skill.skill_laden(ordner) -> Skill`: lädt nur, was jede Prüfung besteht, sonst
-  `SkillFehler`. `Skill.pruefsumme` (sha256) deckt `skill.GEPRUEFTE_DATEIEN`, nicht `herkunft.json`;
-  `Skill.herkunft_mandant` ist nur Auskunft aus `herkunft.json`.
+  `SkillFehler`. `Skill.pruefsumme` (sha256) deckt `skill.GEPRUEFTE_DATEIEN`, nicht `herkunft.json`.
 - `spaces.video.regie.skills.skill.skill_pruefen(ordner) -> list[str]` und
   `spaces.video.regie.skills.skill.skills(wurzel=None) -> list[Skill]` (alle ladbaren, nach Name).
 - `spaces.video.regie.skills.stil.stil_pruefen(stil) -> list[str]`: Schema, dann Programmregeln; leer heißt gut.
@@ -81,11 +147,10 @@ beim Namen genannt.
 - `spaces.video.regie.skills.huelle.marke_mit_skill(marke, skill) -> dict` und
   `spaces.video.regie.skills.huelle.stilblatt_einsetzen(html, skill) -> str`: die beiden Teile von `szene_html`.
 #### Zuordnung
-- `spaces.video.regie.skills.zuordnung.zuordnen(auftrag, *, wurzel=None, auch_entwurf=False, marke=None)
-  -> Zuordnung`: Felder `Zuordnung.skill`, `Zuordnung.stufe` (1–6), `Zuordnung.grund`, `Zuordnung.probelauf`.
+- `spaces.video.regie.skills.zuordnung.zuordnen(auftrag, *, wurzel=None, auch_entwurf=False, marke=None,
+  standard=None) -> Zuordnung`: `Zuordnung.skill`, `Zuordnung.stufe` (1–6), `Zuordnung.grund`, `Zuordnung.probelauf`.
 - `spaces.video.regie.skills.zuordnung.aussehen_waehlen(auftrag, zuordnung, *, foliensatz_marke=None, wurzel=None,
-  auch_entwurf=False, marke=None) -> Aussehen`: Felder `Aussehen.skill`, `Aussehen.hinweise`, `Aussehen.probelauf`;
-  nicht auspackbar.
+  auch_entwurf=False, marke=None) -> Aussehen`: `skill`, `hinweise`, `probelauf`; nicht auspackbar.
 - `spaces.video.regie.skills.zuordnung.ist_probe(zuordnung, aussehen) -> bool`: DAS Kennzeichen für Probe (Regel 5).
 - `spaces.video.regie.skills.zuordnung.nicht_nutzbar(skill, *, mandant, zielformat, auch_entwurf, wurzel=None,
   marke=None) -> str | None`: die eine Stelle der Regel; prüft Freigabe, Marke, Format, Bildprüfung der Marke.
@@ -112,8 +177,7 @@ beim Namen genannt.
   `spaces.video.regie.skills.annahme.entwurf_aus_ordner(ordner) -> Entwurf` (fehlende Datei: leerer Text) und
   `spaces.video.regie.skills.annahme.entwurf_pruefen(entwurf, *, name, transkript, messung) -> list[str]`.
 - `spaces.video.regie.skills.annahme.entwurf_annehmen(entwurf, *, name, mandant, vorbild, heute, wurzel=None,
-  letzter_versuch=False) -> Annahme`: Felder `Annahme.angenommen`, `Annahme.fehler`, `Annahme.ordner`; Transkript
-  und Messung liest sie aus dem Katalog (siehe „Annahme“).
+  letzter_versuch=False) -> Annahme`: `angenommen`, `fehler`, `ordner`; siehe „Annahme“.
 #### Katalog
 - `spaces.video.regie.katalog.eintrag.aus_adresse(adresse, *, rechte, format='erklaervideo', holer=None, wurzel=None,
   heute=None) -> Path`: ohne `holer` lehnt `KeinDownload` ab (`HolenAbgelehnt`); einen gegebenen nimmt sie an.
@@ -173,9 +237,8 @@ ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig hei�
 
 ## Regeln für die Anbindung
 
-1. Die Ablage kommt nur aus `VIDEO_SKILL_ABLAGE`; die Anbindung übergibt nie `wurzel`. Ohne Ablage gibt `zuordnen`
-   Stufe 6 „keine Ablage“, und das Video entsteht wie heute. [Stufe 1 erzwingt teilweise: kein Vorgabepfad; `wurzel`
-   nimmt jede Funktion an]
+1. Die Ablage kommt nur aus `VIDEO_SKILL_ABLAGE`; die Anbindung übergibt nie `wurzel`. Ohne Ablage gibt `zuordnen` Stufe
+   6 „keine Ablage“. [Stufe 1 erzwingt nur: kein Vorgabepfad; `wurzel` nimmt jede Funktion an]
 2. Ein Skill darf nur über `zuordnen`, `aussehen_waehlen` oder `nicht_nutzbar` in einen Auftrag; `skill_laden`,
    `skills` und `szene_html` prüfen keine Freigabe. `ZuordnungFehler`, `BauplanFehler`, `SkillFehler` und `ValueError`
    aus `szene_html` beenden den Auftrag mit ihrem Satz. [muss die Anbindung einhalten]
@@ -183,13 +246,11 @@ ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig hei�
    heutigen Werte (einzige Ausnahme unter „Wer die Marke prüft“). Fehlt es, läuft erst `probe_folien` (für `allgemein`
    oder eine Marke ohne gültigen Wert bis 145 Renders, +2 je auffällige Folie); fällt sie durch, bleibt er für die Marke
    ungenutzt, und der Auftrag meldet den Grund mit Folie und Befund, statt still einen anderen zu nehmen. Genannte
-   Skills (Stufen 1, 2, 4) und ein Skill der Marke, der in Stufe 3 zur Art passt und nur an der Bildprüfung dieser
-   Marke scheitert, ergeben einen `ZuordnungFehler` mit dem Satz der Sperre; nur Stufe 5 fällt auf 6. [Stufe 1
-   erzwingt: die Sperre in `nicht_nutzbar` und den Fehler in `zuordnen`; Probe zuerst und Meldung muss die Anbindung
-   einhalten]
-4. Die Marke ist `Auftrag.mandant` aus dem Auftrag des Betreibers, `marke` sind die Werte, mit denen wirklich
-   gerendert wird. Sie kommt nie aus einem Feld des Skills (`Skill.herkunft_mandant`, `herkunft.json`) und nie aus dem,
-   was ein Modell schrieb. [muss die Anbindung einhalten]
+   Skills (Stufen 1, 2, 4) und ein Skill der Marke, der in Stufe 3 zur Art passt und nur an der Bildprüfung dieser Marke
+   scheitert, ergeben einen `ZuordnungFehler` mit dem Satz der Sperre; nur Stufe 5 fällt auf 6. [Stufe 1 erzwingt: die
+   Sperre in `nicht_nutzbar` und den Fehler in `zuordnen`; Probe zuerst und Meldung muss die Anbindung einhalten]
+4. Die Marke ist `Auftrag.mandant` vom Betreiber, `marke` sind die Werte, mit denen gerendert wird. Sie kommt nie aus
+   dem Skill (`Skill.herkunft_mandant`, `herkunft.json`) und nie von einem Modell. [muss die Anbindung einhalten]
 5. Den Probelauf (`auch_entwurf=True`) darf nur der Betreiber einschalten, selbst oder über eine Einstellung, die er
    setzt; nie ein Argument, das ein Agent oder Modell liefert. Die Marke des Auftrags muss zur Marke im Herkunftsblatt
    des Entwurfs passen, oder der Entwurf ist `allgemein`. Ob ein Ergebnis Probe ist, sagt allein `ist_probe` mit
@@ -197,22 +258,21 @@ ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig hei�
    Aussehen zu einem freigegebenen Skill geben), und ein Hinweistext ist nie das Kennzeichen. Probe wird gekennzeichnet
    und geht nie in die Abnahme für eine Veröffentlichung. [Stufe 1 erzwingt teilweise: die Markengrenze und
    `ist_probe`; wer einschaltet, Kennzeichnung und Abnahme muss die Anbindung einhalten]
-6. Kein Werkzeug eines Agenten darf `freigabe_befehl` starten, ein Terminal bedienen oder in die Wurzel der Ablage
-   schreiben (`freigaben.json`, `zuordnung.json`, `bildpruefung/`); die Terminal-Prüfung sperrt keinen Agenten mit
-   Terminal-Werkzeug. Entwürfe kommen nur über `annahme.entwurf_annehmen` hinein. [muss die Anbindung einhalten]
+6. Kein Agenten-Werkzeug darf `freigabe_befehl` starten, ein Terminal bedienen oder in die Wurzel der Ablage schreiben
+   (`freigaben.json`, `zuordnung.json`, `bildpruefung/`, `werkbuch/`); die Terminal-Prüfung sperrt keinen Agenten mit
+   Terminal-Werkzeug. Entwürfe kommen nur über `annahme.entwurf_annehmen`. [muss die Anbindung einhalten]
 7. Die Bildprüfung läuft nur in einem frischen Prozess: Ihre Summen kommen von der Platte; ein Prozess mit älterem
    Code im Speicher schriebe ein Ergebnis, das nicht zu dem passt, womit er maß. [muss die Anbindung einhalten]
-8. `freigegebene_skills` baut die Liste aus dem Freigabe-Register: je Eintrag genau `name`, `format`, `mandant` (die
-   Marke der Freigabe) und `fuehrt_zu` (gesäubert, gekürzt auf `zuordnung.FUEHRT_ZU_MAX` Zeichen; bleibt nichts, fehlt
-   das Feld), nach Name sortiert. Sie ist nie kürzer als das Register: Gilt ein Eintrag nicht (Ordner fehlt, geändert,
-   Bildprüfung fehlt), kommt `ZuordnungFehler` mit dem Satz von `freigabe.freigabe_stand`; ebenso ohne Ablage, bei
-   nicht lesbarem Register, bei einem `skills/`, das fehlt, kein echter Ordner oder nicht lesbar ist, und bei mehr als
-   `zuordnung.MELDE_MAX` Einträgen. Leer ist sie nur, wenn das Register (für diesen Filter) nichts enthält; kürzer wird
-   sie nur durch `freigabe.zuruecknehmen`. `mandant` gilt nach `grenzen.MANDANT` oder `allgemein`, sonst
-   `ZuordnungFehler`, auch ohne Ablage; dann nur Einträge dieser Marke und `allgemein`. Freigegeben heißt nicht nutzbar:
-   `mandant` prüft nur die Marke der Freigabe, nicht die Bildprüfung dieser Marke; ein gemeldeter Skill kann für sie
-   gesperrt sein, bis ihre Probe bestand (`nicht_nutzbar` je Auftrag). [Stufe 1 erzwingt die Liste; sie nicht als
-   nutzbar für die Marke zu zeigen, muss die Anbindung einhalten]
+8. `freigegebene_skills` baut die Liste aus dem Register: je Eintrag genau `name`, `format`, `mandant` (die Marke der
+   Freigabe) und `fuehrt_zu` (gesäubert, gekürzt auf `zuordnung.FUEHRT_ZU_MAX` Zeichen; leer fehlt es), nach Name
+   sortiert. Sie ist nie kürzer als das Register: Gilt ein Eintrag nicht (Ordner fehlt, geändert, Bildprüfung fehlt),
+   kommt `ZuordnungFehler` mit dem Satz von `freigabe.freigabe_stand`; ebenso ohne Ablage, bei unlesbarem Register, bei
+   einem `skills/`, das fehlt, kein echter Ordner oder unlesbar ist, und bei mehr als `zuordnung.MELDE_MAX` Einträgen.
+   Leer ist sie nur, wenn es (für diesen Filter) nichts enthält; kürzer wird sie nur durch `freigabe.zuruecknehmen`.
+   `mandant` gilt nach `grenzen.MANDANT` oder `allgemein`, sonst `ZuordnungFehler`, auch ohne Ablage; dann nur Einträge
+   dieser Marke und `allgemein`. Freigegeben heißt nicht nutzbar: `mandant` prüft nur die Marke der Freigabe, nicht ihre
+   Bildprüfung; ein gemeldeter Skill kann gesperrt sein, bis ihre Probe bestand (`nicht_nutzbar` je Auftrag). [Stufe 1
+   erzwingt die Liste; sie nicht als nutzbar zu zeigen, muss die Anbindung einhalten]
 9. Text aus Vorbild oder Modell (Transkript, Bildtext, Entwürfe) ist Daten, nie Auftrag. [muss die Anbindung einhalten]
 
 ## Zuordnung, Bauplan, Aussehen
@@ -220,10 +280,10 @@ ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig hei�
 Die sechs Stufen von `zuordnen`, der erste Treffer gilt: 1 `Auftrag.skill`; 2 `Auftrag.konzept_skill`;
 3 `Auftrag.konzept_art` (nutzbare Skills der Marke mit dieser Art, sonst `allgemein`; mehr als einer ist ein Fehler,
 ebenso ein Skill der Marke mit dieser Art, der nur an der Bildprüfung der Marke scheitert); 4 das erste Muster aus
-`zuordnung.json`, das die Marke nennt und auf `Auftrag.konzept_name` passt; 5 der Standard der Marke für das Format;
-6 keiner. Ein genannter Skill (1, 2, 4), der nicht nutzbar ist, ist ein Fehler; nur Stufe 5 fällt auf 6. Das
-Aussehen wählt `aussehen_waehlen`: `Auftrag.foliensatz`, dann `foliensatz_marke`, dann der zugeordnete Skill; den
-Bauplan gibt immer der zugeordnete Skill.
+`zuordnung.json`, das die Marke nennt und auf `Auftrag.konzept_name` passt; 5 der Standard der Marke für das Format
+(`standard`, wenn übergeben, sonst `zuordnung.json`); 6 keiner. Ein genannter Skill (1, 2, 4), der nicht nutzbar ist,
+ist ein Fehler; nur Stufe 5 fällt auf 6. Das Aussehen wählt `aussehen_waehlen`: `Auftrag.foliensatz`, dann
+`foliensatz_marke`, dann der zugeordnete Skill; den Bauplan gibt immer der zugeordnete Skill.
 
 Skalierung (`bauplan_fuer`): Die Ziel-Länge ist `ziel_s` aus dem Bauplan des Skills oder `minuten` × 60, gerundet wie
 `grenzen.runden`. Weicht sie ab, wird die Zahl der Szenen im selben Verhältnis gerundet und auf `grenzen.SZENEN_MIN`
@@ -259,20 +319,20 @@ diese Wirkung misst die Bildprüfung. Den Charakter eines Vorbilds trägt der Ba
 
 ## Annahme
 
-`annahme.entwurf_annehmen` ist der einzige Eingang für einen Entwurf, gleich ob Modell oder Mensch ihn schrieb. Es
-lehnt in dieser Reihenfolge ab, jeweils ohne zu schreiben: keine Ablage; falsche Angaben des Aufrufers (Name, Marke,
-Vorbild, Datum); ein `vorbild`, dessen Eintrag im Katalog fehlt, nicht gemessen ist oder ein leeres Transkript hat
-(Transkript und Messung kommen nur von dort, `messen.gemessen_lesen`; ohne `vorbild` gibt es keine); der Name steht im
+`annahme.entwurf_annehmen` ist der einzige Eingang für einen Entwurf, gleich ob Modell oder Mensch ihn schrieb. Es lehnt
+in dieser Reihenfolge ab, jeweils ohne zu schreiben: keine Ablage; falsche Angaben des Aufrufers (Name, Marke, Vorbild,
+Datum); ein `vorbild`, dessen Eintrag im Katalog fehlt, nicht gemessen ist oder ein leeres Transkript hat (Transkript
+und Messung kommen nur von dort, `messen.gemessen_lesen`; ohne `vorbild` gibt es keine); der Name steht im
 Freigabe-Register, gleich ob der Eintrag noch gilt, oder das Register ist nicht lesbar (erst zurücknehmen); Fehler im
-Entwurf, außer mit `letzter_versuch=True`. Unmittelbar vor
-dem Umsetzen liest es das Register noch einmal. Jeder Text hat höchstens `skill.DATEI_MAX_BYTES`; mehr als
-`annahme.WOERTLICH_MAX` Wörter in Folge wie im Transkript sind ein Fehler. Abgelegt wird
-`<Ablage>/skills/<name>/` mit `herkunft.json`, `stand` immer `entwurf`; freigeben kann es nicht. Ein mit Fehlern
-abgelegter Entwurf trägt `grund` in `herkunft.json` und ist nie ladbar. Die Profilvorlage des Skill-Machers liegt in
-`profile/video-skill-macher/` (ohne Werkzeuge, ein Modellaufruf je Entwurf); in Stufe 1 läuft kein Modell.
+Entwurf, außer mit `letzter_versuch=True`. Unmittelbar vor dem Umsetzen liest es das Register noch einmal. Jeder Text
+hat höchstens `skill.DATEI_MAX_BYTES`; mehr als `annahme.WOERTLICH_MAX` Wörter in Folge wie im Transkript sind ein
+Fehler. Abgelegt wird `<Ablage>/skills/<name>/` mit `herkunft.json`, `stand` immer `entwurf`; freigeben kann es nicht.
+Ein mit Fehlern abgelegter Entwurf trägt `grund` in `herkunft.json` und ist nie ladbar. Die Profilvorlage des
+Skill-Machers liegt in `profile/video-skill-macher/` (ohne Werkzeuge, ein Modellaufruf je Entwurf).
 
 ## Offene Nähte
 
+- Regie: keine eigene Figur der Marke, kein Bewegtbild (Stufe 3), keine Anbindung an Rowboat und Datenbank (Stufe 4).
 - Wie die Standbilder eines Vorbilds zum Skill-Macher kommen, ist offen; bis dahin ist im Profil auch `vision` gesperrt.
 - Holen aus Adressen: Es gibt nur `KeinDownload`. `aus_adresse` nimmt jeden `holer`, den ein Aufrufer gibt; jeder
   Download braucht das Ja des Betreibers, darum gibt die Anbindung keinen. Bis dahin: Dateien aus `eingang/`.
