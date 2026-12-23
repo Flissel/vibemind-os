@@ -67,8 +67,19 @@ class _FristSocket(socket.socket):
         super().sendall(*args)
 
 
+class _Antwort(http.client.HTTPResponse):
+    def _safe_read(self, amt: int) -> bytes:
+        # Eine Blockgroesse von -1 hiesse sonst: alles bis zum Ende lesen, an jeder Grenze vorbei.
+        # Andere negative Groessen lehnt schon das Lesen selbst mit ValueError ab.
+        if amt < 0:
+            raise ValueError("negative Blockgroesse")
+        return super()._safe_read(amt)
+
+
 class _FristVerbindung(http.client.HTTPConnection):
     """`timeout` gilt fuer die ganze Anfrage. Sonst haelt eine tropfende Antwort den Aufrufer beliebig lange."""
+
+    response_class = _Antwort
 
     def connect(self) -> None:
         beginn = time.monotonic()
@@ -87,7 +98,7 @@ class _FristHandler(urllib.request.HTTPHandler):
 def oeffner() -> urllib.request.OpenerDirector:
     """Oeffner ohne Proxy und ohne Umleitungen: Beides truege den Schluessel an fremde Stellen.
 
-    `timeout` beim Oeffnen begrenzt die ganze Anfrage bis zum letzten gelesenen Byte.
+    `timeout` beim Oeffnen begrenzt die ganze Anfrage bis zum letzten gelesenen Byte, aber nur bei http://.
     """
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _KeineUmleitung, _FristHandler)
 
@@ -186,7 +197,7 @@ class Werkzeug:
             raise WerkzeugFehler("abgelehnt", f"Entwurfswerkzeug antwortet mit {fehler.code}", fehler.code) from None
         except (OSError, http.client.IncompleteRead):
             raise WerkzeugFehler("nicht_erreichbar", "Entwurfswerkzeug ist nicht erreichbar") from None
-        except http.client.HTTPException:
+        except (http.client.HTTPException, ValueError):  # ValueError: negative Blockgroesse, siehe _Antwort
             raise WerkzeugFehler("antwort", "Entwurfswerkzeug antwortet nicht mit lesbarem HTTP") from None
         if abgerissen:
             raise WerkzeugFehler("nicht_erreichbar", "Verbindung zum Entwurfswerkzeug ist abgerissen")

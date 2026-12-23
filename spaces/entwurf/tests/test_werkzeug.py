@@ -231,6 +231,26 @@ def test_frist_gilt_auch_beim_senden():
     assert fehler.value.art == "nicht_erreichbar"
 
 
+# -1 ist ein eigener Fall: http.client liest dann ohne Grenze bis zum Ende der Verbindung.
+@pytest.mark.parametrize("groesse", [b"-5", b"-1"])
+def test_negative_blockgroesse(groesse):
+    with feste_antwort(groesse + b"\r\n{}\r\n0\r\n\r\n", Transfer_Encoding="chunked") as server:
+        werkzeug = Werkzeug(server.url, TOKEN)
+        for aufruf in (lambda: werkzeug.lauf_stand("lauf-1"), lambda: werkzeug.datei_holen("p", "index.html", 100)):
+            with pytest.raises(WerkzeugFehler) as fehler:
+                aufruf()
+            assert fehler.value.art == "antwort"
+        werkzeug.lauf_abbrechen("lauf-1")
+        assert len(server.anfragen) == 3
+
+
+def test_antwort_in_bloecken():
+    with feste_antwort(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n", Transfer_Encoding="chunked") as server:
+        werkzeug = Werkzeug(server.url, TOKEN)
+        assert werkzeug.datei_holen("p", "index.html", 5) == b"abcde"
+        assert werkzeug.datei_holen("p", "index.html", 4) is None
+
+
 def test_abgerissener_koerper_ist_kein_ergebnis():
     with feste_antwort(b"<p>halb", Content_Length="100") as server:
         with pytest.raises(WerkzeugFehler) as fehler:
