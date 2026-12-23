@@ -10,6 +10,8 @@ Zwei Zeichen, beide "<zeit>.<hmac-sha256>", beide 60 s gültig:
 Der Vorsatz im gezeichneten Text trennt sie voneinander und vom Zeichen der App
 (``desktop_tagesrest.eingabe_zeichen``), auch bei versehentlich gleichem Schlüssel.
 
+Welche Zeichen verbraucht sind, steht nur im Arbeitsspeicher dieses Prozesses.
+
 Ohne Schlüssel, mit zu kurzem Schlüssel oder unlesbarer Schlüsseldatei gilt kein Zeichen.
 """
 from __future__ import annotations
@@ -58,7 +60,10 @@ def _stimmt(zeichen: object, erwartet: Callable[[str, int], str], umgebung: Opti
         return False
     if abs(jetzt - int(zeit_text)) > ZEICHEN_FENSTER_S:
         return False
-    return hmac.compare_digest(zeichen, erwartet(schluessel, int(zeit_text)))
+    try:
+        return hmac.compare_digest(zeichen, erwartet(schluessel, int(zeit_text)))
+    except UnicodeEncodeError:      # einzelnes Surrogat im Satz: So etwas hat niemand gezeichnet
+        return False
 
 
 def gesprochen_pruefen(satz: str, zeichen: object, *, umgebung: Optional[Mapping[str, str]] = None,

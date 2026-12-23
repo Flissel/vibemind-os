@@ -129,6 +129,12 @@ def test_von_aussen_wird_auch_mit_nachweis_abgelehnt(ls):
     assert ls.annehmen("A", herkunft=GETIPPT, antwortweg="telegram") == {"ok": False, "grund": "herkunft"}
 
 
+def test_nach_dem_schliessen_wird_nichts_mehr_angenommen(ls, welt):
+    ls.schliessen()
+    assert ls.annehmen("A", herkunft=GETIPPT) == {"ok": False, "grund": "geschlossen"}
+    assert ls.bericht()["offen"] == 0
+
+
 # --- Reihe ---------------------------------------------------------------------------------
 
 def test_der_zweite_auftrag_wartet_und_startet_nach_dem_ende_des_ersten(ls, welt):
@@ -554,7 +560,7 @@ def test_nie_zwei_gleichzeitig_mit_echten_faeden():
     warte_bis(lambda: ls.bericht()["beendet"] == 5)
     assert (starts, hoechstwert) == (5, 1)
 
-    def stopp_im_start(text, stopps=1):
+    def stopp_im_start(text, stopps=1, wartet=True):
         """Bestellt, stoppt aus eigenen Fäden während des Starts und gibt die Antworten danach zurück."""
         im_start.clear()
         weiter.clear()
@@ -565,8 +571,8 @@ def test_nie_zwei_gleichzeitig_mit_echten_faeden():
         stopper = [threading.Thread(target=lambda: antworten.append(ls.stopp())) for _ in range(stopps)]
         for faden in stopper:
             faden.start()
-            faden.join(0.05)
-            assert faden.is_alive()                # wartet auf den Ausgang des Starts
+            faden.join(0.05 if wartet else 5)
+            assert faden.is_alive() is wartet      # auf den Ausgang des Starts
         vor_der_rueckkehr = list(angehalten)
         weiter.set()
         for faden in stopper:
@@ -586,11 +592,14 @@ def test_nie_zwei_gleichzeitig_mit_echten_faeden():
         assert (vorher, angehalten) == ([], ["dt-B"])
         zu_ende("dt-B")
 
-        # Die Aufgabe läuft schon: sofort anhalten. Scheitert das, zählt das Anhalten danach.
+        # Die Aufgabe läuft schon: sofort anhalten. Scheitert das, erfährt es der Aufrufer sofort
+        # (Not-Aus), und der Arbeiter hält nach der Rückkehr des Starts trotzdem noch einmal an.
         antworten_anhalten[:] = [False, True]
-        antworten, vorher = stopp_im_start("C")
-        assert (antworten[0]["ok"], antworten[0]["angehalten"]) == (True, "dt-C")
-        assert (vorher, angehalten) == (["dt-C"], ["dt-C", "dt-C"])
+        antworten, vorher = stopp_im_start("C", wartet=False)
+        assert antworten[0] == {"ok": False, "angehalten": None, "verworfen": 0,
+                                "text": "Das Anhalten hat nicht geklappt."}
+        assert vorher == ["dt-C"]
+        warte_bis(lambda: angehalten == ["dt-C", "dt-C"])
         zu_ende("dt-C")
 
         # Zwei Stopps treffen denselben besetzten Start: Verworfen wird ein Auftrag, nicht zwei.

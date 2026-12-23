@@ -99,6 +99,10 @@ def test_was_kein_zeichen_ist_wird_abgelehnt_und_wirft_nicht(zeichen):
     assert lesen_pruefen(zeichen, umgebung=U, jetzt_ts=ZEIT) is False
 
 
+def test_ein_satz_mit_einzelnem_surrogat_ist_nie_belegt_und_wirft_nicht():
+    assert gesprochen_pruefen("Öffne \ud800", f"{ZEIT}.{FEST}", umgebung=U, jetzt_ts=ZEIT) is None
+
+
 def test_ein_leerer_satz_ist_nie_belegt():
     assert gesprochen_pruefen("", sprach_zeichen(K, "", ZEIT), umgebung=U, jetzt_ts=ZEIT) is None
 

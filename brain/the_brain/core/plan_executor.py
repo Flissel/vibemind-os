@@ -915,6 +915,12 @@ class PlanExecutor:
         beginn = time.time()
 
         def ende(abschluss: Dict[str, Any]) -> None:
+            # Zuerst die Leitstelle (Reihe und Bericht), auch fuer getippte Aufgaben und ohne Plan-Kennung.
+            try:
+                from .desktop_leitstelle import ende_melden
+                ende_melden(abschluss)
+            except Exception as e:  # noqa: BLE001 - die Meldung an den Nutzer haengt nicht daran
+                logger.debug(f"[plan-executor] Leitstelle nicht benachrichtigt: {type(e).__name__}")
             if not plan_id:
                 return
             zustand = abschluss.get("zustand")

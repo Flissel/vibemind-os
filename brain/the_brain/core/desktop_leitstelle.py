@@ -9,6 +9,9 @@ wird, weiß sie nicht; das kommt als Funktion herein:
 - ``anhalten(task_id)`` -> nur ``True`` heißt angehalten,
 - ``laufende()`` -> Kennung der Aufgabe, die gerade läuft, sonst ``None``.
 
+Unten steht die Bindung im Betrieb: ``leitstelle()`` gibt die eine Leitstelle des Prozesses, die über
+den Plan-Ausführer startet, über das Aufgabenbuch anhält und ihre Enden von ``ende_melden`` bekommt.
+
 Alles liegt im Arbeitsspeicher: Ein Neustart verwirft Wartendes, statt alte Aufträge später
 auszuführen. Die Akte bleibt das Aufgabenbuch.
 
@@ -23,6 +26,7 @@ ein Stopp sieht sie nicht.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 import uuid
@@ -33,6 +37,8 @@ from typing import Any, Callable, Mapping, Optional
 from .desktop_antwort import _mehrzahl
 from .desktop_bericht import ENDZUSTAENDE, einzelbericht, eintrag_aus_abschluss, sammelbericht
 from .desktop_freigabe import desktop_herkunft
+from .desktop_schleife import FreigabeAusstehend, WerkzeugFehler, fester_aufruf, laufende_aufgabe, laufzeit_kontext
+from .plan_schema import HopSpec, Plan
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +116,8 @@ class Leitstelle:
         auftrag = Auftrag(id=f"da-{uuid.uuid4().hex}", text=satz, herkunft=herkunft, antwortweg=antwortweg,
                           ausfuehrer=ausfuehrer, eingang=self._uhr())
         with self._sperre:
+            if self._schluss.is_set():
+                return {"ok": False, "grund": "geschlossen"}
             if len(self._wartend) >= MAX_WARTEND:
                 return {"ok": False, "grund": "voll"}
             self._faden_sichern()
@@ -167,7 +175,8 @@ class Leitstelle:
         ``starten`` zurückkehrt. Darum wird sofort angehalten, was ``laufende`` nennt, und nach der
         Rückkehr hält der Arbeiter noch einmal an, denn die Aufgabe kann auch erst danach beginnen.
         Sein Ausgang zählt. Der Aufrufer muss ihn erfahren, also wartet der Stopp darauf, aber
-        nicht endlos: Ein offener Ausgang ist kein Erfolg.
+        nicht endlos: Ein offener Ausgang ist kein Erfolg. Scheitert schon das sofortige Anhalten,
+        wartet er nicht: Der Aufrufer soll gleich zum Not-Aus greifen können.
         """
         with self._sperre:
             start, aktiv = self._start, self._aktiv
@@ -180,7 +189,7 @@ class Leitstelle:
         verworfen = len(verwerfen)
         ok, angehalten = self._alles_anhalten(aktiv.task_id if aktiv is not None else None)
         offen = False
-        if start is not None:
+        if start is not None and ok:
             # Ruft ``starten`` selbst den Stopp, wartete er hier auf sich selbst.
             offen = start.faden == threading.get_ident() or not start.fertig.wait(STOPP_WARTET_S)
             if offen:
@@ -229,10 +238,12 @@ class Leitstelle:
             self._faden = faden
 
     def schliessen(self) -> None:
-        """Beendet den Arbeiter. Danach startet diese Leitstelle nichts mehr."""
-        self._schluss.set()
-        if self._faden is not None:
-            self._faden.join(5)
+        """Beendet den Arbeiter. Danach nimmt diese Leitstelle nichts mehr an und startet nichts mehr."""
+        with self._sperre:
+            self._schluss.set()
+            faden = self._faden
+        if faden is not None:
+            faden.join(5)
 
     def _arbeiten(self) -> None:
         while not self._schluss.is_set():
@@ -362,3 +373,116 @@ class Leitstelle:
     def _ablegen(self, auftrag: Optional[Auftrag], eintrag: dict[str, Any], kennung: Any) -> None:
         self._beendet.append((auftrag, eintrag))
         logger.info("[desktop] Auftrag %s endete: zustand=%s grund=%s", kennung, eintrag["zustand"], eintrag["grund"])
+
+
+# --- Bindung an Plan-Ausführer und Aufgabenbuch --------------------------------------------
+
+_KENNUNG_SPERRE = threading.Lock()
+_LETZTE_MS = 0
+# Ein Code des Werkzeug-Dienstes im Fehlertext, auch hinter dem Namen einer Ausnahme: "RuntimeError: not_aus".
+_CODE = re.compile(r"(?:^|: )([a-z]+(?:_[a-z]+)+)(?=:|$)")
+
+
+def _plan_kennung(vorsatz: str) -> str:
+    """``<vorsatz>_<Millisekunden>``, in diesem Prozess nie zweimal dieselbe."""
+    global _LETZTE_MS
+    with _KENNUNG_SPERRE:
+        _LETZTE_MS = max(int(time.time() * 1000), _LETZTE_MS + 1)
+        return f"{vorsatz}_{_LETZTE_MS}"
+
+
+def _fehlercode(text: Any) -> Optional[str]:
+    """Nur der Code: Der übrige Text kann einen Auftragssatz enthalten."""
+    treffer = _CODE.search(str(text or ""))
+    return treffer.group(1) if treffer else None
+
+
+def _start_plan(text: str) -> Plan:
+    """Ein fester Schritt, wie die Abkürzung für "Desktop-Aufgabe: ..." (web/routers/introspection.py)."""
+    return Plan(
+        plan_id=_plan_kennung("shortcut"), intent=f"Desktop-Aufgabe: {text}", rationale="Desktop-Leitstelle",
+        hops=[HopSpec(step_id="s1", description="desktop_task_start der Leitstelle",
+                      capability="desktop_task_start", arg_kwarg="task", arg_template=text)])
+
+
+def _start_ergebnis(antwort: Mapping[str, Any]) -> dict[str, Any]:
+    """Die Antwort des Plan-Ausführers in der Form, die ``Leitstelle`` von ``starten`` erwartet."""
+    if antwort.get("busy") is True:
+        return {"ok": False, "grund": "beschaeftigt"}
+    schritt = (antwort.get("executed") or {}).get("s1") or {}
+    ergebnis = schritt.get("result")
+    ergebnis = ergebnis if isinstance(ergebnis, Mapping) else {}
+    kennung = {"task_id": ergebnis["task_id"]} if ergebnis.get("task_id") else {}
+    if schritt.get("ok") is True and kennung:
+        return {"ok": True, **kennung}
+    if schritt.get("pending") is True:
+        grund = "freigabe_ausstehend"
+    else:
+        grund = ergebnis.get("grund") or _fehlercode(schritt.get("error")) or "start_fehler"
+    # Der Werkzeug-Dienst nennt denselben Fall anders als die Schleife.
+    return {"ok": False, "grund": "schon_eine_aufgabe" if grund == "aufgabe_laeuft" else grund, **kennung}
+
+
+def starten_ueber(plan_executor: Any) -> Callable[[Auftrag], dict]:
+    """``starten`` über den Plan-Ausführer. Wirft nie; nennt die Kennung auch bei einem Fehlschlag."""
+    def starten(auftrag: Auftrag) -> dict[str, Any]:
+        try:
+            return _start_ergebnis(plan_executor.execute(
+                _start_plan(auftrag.text), antwortkanal={"art": "api"}, eingabe_herkunft=auftrag.herkunft))
+        except Exception as fehler:  # noqa: BLE001
+            logger.warning("[desktop] Start von %s: %s", auftrag.id, type(fehler).__name__)
+            return {"ok": False, "grund": "start_fehler"}
+    return starten
+
+
+def anhalten(task_id: str) -> bool:
+    """Schließt die Aufgabe im Aufgabenbuch; die Schleife sieht es vor ihrem nächsten Schritt.
+
+    Eine schon beendete Aufgabe zählt als angehalten.
+    """
+    plan_id = _plan_kennung("stopp")
+    laufzeit = {"plan_id": plan_id, "plan_revision": 1, "correlation_id": plan_id, "step_id": "s1",
+                "task_id": task_id}
+    try:
+        fester_aufruf("desktop_task_finish",
+                      {"task_id": task_id, "state": "abgebrochen", "result": "Vom Betreiber angehalten."},
+                      laufzeit_kontext("desktop_task_finish", laufzeit, "stopp"))
+    except FreigabeAusstehend:
+        code: Optional[str] = "freigabe_ausstehend"
+    except WerkzeugFehler as fehler:
+        code = _fehlercode(fehler)
+        if code == "aufgabe_beendet":
+            return True
+    else:
+        return True
+    logger.warning("[desktop] Anhalten von %s: %s", task_id, code or "werkzeug_fehler")
+    return False
+
+
+_EINZIGE_SPERRE = threading.Lock()
+_EINZIGE: Optional[Leitstelle] = None
+_AUSFUEHRER: Any = None
+
+
+def _starten_im_betrieb(auftrag: Auftrag) -> dict[str, Any]:
+    # Erst beim Start nachsehen: Ein Ende kann die Leitstelle anlegen, bevor es den Ausführer gibt.
+    return starten_ueber(_AUSFUEHRER)(auftrag)
+
+
+def leitstelle(plan_executor: Any = None) -> Leitstelle:
+    """Die eine Leitstelle dieses Prozesses. Ein genannter Plan-Ausführer gilt ab dem nächsten Start."""
+    global _EINZIGE, _AUSFUEHRER
+    with _EINZIGE_SPERRE:
+        if plan_executor is not None:
+            _AUSFUEHRER = plan_executor
+        if _EINZIGE is None:
+            _EINZIGE = Leitstelle(starten=_starten_im_betrieb, anhalten=anhalten, laufende=laufende_aufgabe)
+        return _EINZIGE
+
+
+def ende_melden(abschluss: Mapping[str, Any]) -> None:
+    """Vom Plan-Ausführer am Ende jeder Desktop-Aufgabe, auch einer getippten vor dem ersten Auftrag. Wirft nie."""
+    try:
+        leitstelle().melde_ende(abschluss)
+    except Exception as fehler:  # noqa: BLE001
+        logger.warning("[desktop] Ende nicht gemeldet: %s", type(fehler).__name__)

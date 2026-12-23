@@ -771,6 +771,12 @@ def laufende_schleife() -> Optional[threading.Thread]:
         return next(iter(_LAUFEND.values()), None)
 
 
+def laufende_aufgabe() -> Optional[str]:
+    """Die Kennung der Aufgabe, deren Schleife gerade laeuft, sonst None."""
+    with _LAUFEND_SPERRE:
+        return next(iter(_LAUFEND), None)
+
+
 # So lange wartet das Ende einer Aufgabe auf den Eintrag des Aufgabenbuchs (fuer die Bereichs-Spur).
 BUCH_ZEIT_S = 2.0
 
@@ -789,9 +795,10 @@ def nach_aufgabenstart(
     """Der Eingriff im Plan-Ausfuehrer: nach gelungenem ``desktop_task_start`` die Schleife fahren.
 
     Liefert ``(ok, ergebnis, fehler)`` fuer den Hop. Geschlossen bei Zweifel:
-    - ``herkunft`` muss "getippt" oder "frei" sein (``desktop_freigabe.desktop_herkunft``).
-      "frei" ist die Vorgabe; nur mit ``VIBEMIND_DESKTOP_RUECKFRAGE=1`` kommt None, und die
-      Aufgabe wird sofort abgebrochen, ohne dass der Agent gefragt wird.
+    - ``herkunft`` muss "getippt", "gesprochen_belegt" (vom Sprachdienst gezeichnet, ``desktop_sprache``)
+      oder "frei" sein (``desktop_freigabe.desktop_herkunft``). "frei" ist die Vorgabe; mit
+      ``VIBEMIND_DESKTOP_RUECKFRAGE=1`` oder ``VIBEMIND_DESKTOP_NUR_GETIPPT=1`` kommt ohne Beleg None,
+      und die Aufgabe wird sofort abgebrochen, ohne dass der Agent gefragt wird.
     - ``spur(text)`` bekommt je ausgefuehrter Aktion eine Zeile fuer die Spur des Satzes.
     - ``tagesrest`` ist die Zahl der Laeufe, die brain-desktop heute noch hat (Zahl oder
       Funktion). Fehlt sie, gilt 0.
