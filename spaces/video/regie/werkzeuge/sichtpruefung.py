@@ -27,6 +27,8 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills.bildpruefung import BILD_BREITE, BILD_HOEHE
 from spaces.video.regie.skills.probe import WerkbankRenderer
 
+from .lauf import _bei_zugriff_wiederholen
+
 BREITE_MIN, MOTIV_MIN_WERT, STREUUNG_MIN, DOPPELT_ABSTAND, CLIP_MIN_S = 1280, 0.23, 12.0, 6, 4.5
 SEITEN_SPIEL = 0.1              # so weit darf Breite durch Hoehe von 16:9 abweichen
 BEWEGUNG_MIN = 1.0              # mittlerer Unterschied zweier Clipbilder in Graustufen; Bildrauschen bleibt unter 0,7
@@ -171,7 +173,7 @@ def bild_zurichten(roh: bytes, ziel: Path) -> str | None:
         return "Das Bild ist fast einfarbig."
     teil = ziel.with_name(f"{ziel.name}.teil")
     ImageOps.fit(bild, (BILD_BREITE, BILD_HOEHE), Image.Resampling.LANCZOS).save(teil, "JPEG", quality=92)
-    os.replace(teil, ziel)
+    _bei_zugriff_wiederholen(lambda: os.replace(teil, ziel))
     return None
 
 
