@@ -254,6 +254,8 @@ _CHAT_MODUL = "spaces.marketing.claw.chat_werkzeuge"
 # 23.12.2026). Zweimal diese Frist und eine Antwort muessen in chat_worker.LLM_ZEITLIMIT_S (300 s) passen.
 _CHAT_STARTFRIST_MS = 90_000
 _CHAT_VERSUCHE = 2
+# Beide Versuche und die Antwort zusammen: knapp unter chat_worker.LLM_ZEITLIMIT_S (300 s), danach hoert niemand mehr zu.
+_CHAT_ZEITLIMIT_S = 290.0
 # marketing_ohne_werkzeuge darf dabei sein (der Arbeiter schickt es mit, damit eine alte Tuer ohne marketing_chat
 # auf "keine Werkzeuge" faellt); marketing_chat gewinnt, die Runde bleibt genau dieselbe.
 _CHAT_NICHT_MIT = ("marketing_stream", "marketing_websuche")
@@ -620,6 +622,18 @@ def _laufen_mit_zeitlimit(argv: list[str], eingabe: str, *, timeout: float, cwd:
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
+def _sicher_beenden(proc: subprocess.Popen) -> None:
+    """Baum beenden, ohne selbst zu scheitern: unter Last kann auch taskkill zu lange brauchen."""
+    try:
+        _baum_beenden(proc.pid)
+    except (subprocess.TimeoutExpired, OSError):
+        proc.kill()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _werkzeuge_da(start: dict[str, Any], server: str) -> bool:
     """Startmeldung der CLI (system/init): ist der Server verbunden und mindestens eines seiner Werkzeuge da?"""
     verbunden = any(isinstance(s, dict) and s.get("name") == server and s.get("status") == "connected"
@@ -642,7 +656,7 @@ def _chat_versuch(argv: list[str], eingabe: str, *, server: str, timeout: float,
 
         def _abbruch() -> None:
             zeit_ueberschritten.set()
-            _baum_beenden(proc.pid)
+            _sicher_beenden(proc)
 
         def _eingabe() -> None:
             try:
@@ -665,7 +679,8 @@ def _chat_versuch(argv: list[str], eingabe: str, *, server: str, timeout: float,
                     continue
                 if not isinstance(meldung, dict):
                     continue
-                if meldung.get("type") == "system" and meldung.get("subtype") == "init":
+                # nur die erste Startmeldung zaehlt: danach kann das Modell schon etwas eingetragen haben
+                if not geprueft and meldung.get("type") == "system" and meldung.get("subtype") == "init":
                     if not _werkzeuge_da(meldung, server):
                         raise WerkzeugeFehlen("chat tool server did not start")
                     geprueft = True
@@ -675,8 +690,7 @@ def _chat_versuch(argv: list[str], eingabe: str, *, server: str, timeout: float,
         finally:
             timer.cancel()
             if proc.poll() is None:
-                _baum_beenden(proc.pid)
-                proc.wait(timeout=10)
+                _sicher_beenden(proc)
         if zeit_ueberschritten.is_set():
             raise ShimError(f"Claude Code CLI timed out after {timeout:.0f}s")
         if rc != 0:
@@ -697,7 +711,7 @@ def _chat_versuch(argv: list[str], eingabe: str, *, server: str, timeout: float,
 def _chat_laufen(argv: list[str], eingabe: str, *, server: str, timeout: float, cwd: str,
                  env: dict[str, str]) -> dict[str, Any]:
     """Eine Chat-Runde: fehlt der Werkzeug-Server, genau ein neuer Versuch. Das Zeitlimit gilt fuer beide zusammen."""
-    ende = time.monotonic() + timeout
+    ende = time.monotonic() + min(timeout, _CHAT_ZEITLIMIT_S)
     for versuch in range(1, _CHAT_VERSUCHE + 1):
         try:
             return _chat_versuch(argv, eingabe, server=server, timeout=ende - time.monotonic(), cwd=cwd, env=env)
@@ -739,10 +753,16 @@ def run_claude(
     )
 
     try:
-        with tempfile.TemporaryDirectory(prefix="claude-shim-", ignore_cleanup_errors=True) as workdir:
-            if chat is not None:
+        if chat is not None:
+            # Nicht TemporaryDirectory: haelt ein Unterprozess den Ordner noch fest, verdeckt dessen Aufraeumen
+            # (RecursionError trotz ignore_cleanup_errors) den eigentlichen Grund.
+            workdir = tempfile.mkdtemp(prefix="claude-shim-")
+            try:
                 return _chat_laufen(argv, transcript, server=_chat_module()["werkzeuge"].SERVER, timeout=timeout,
                                     cwd=workdir, env=environment)
+            finally:
+                shutil.rmtree(workdir, ignore_errors=True)
+        with tempfile.TemporaryDirectory(prefix="claude-shim-", ignore_cleanup_errors=True) as workdir:
             completed = _laufen_mit_zeitlimit(argv, transcript, timeout=timeout, cwd=workdir, env=environment)
     finally:
         _unlink_quiet(system_prompt_file)

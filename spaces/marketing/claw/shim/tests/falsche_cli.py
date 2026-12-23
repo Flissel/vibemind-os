@@ -56,6 +56,9 @@ if '"mkchat"' in " ".join(argv) and "stream-json" in argv:
     if stand != "ohne":
         print(json.dumps({"type": "system", "subtype": "init", "tools": namen, "mcp_servers": [
             {"name": "mkchat", "status": "connected" if stand == "leer" else stand}]}), flush=True)
+    if modus == "zweite_startmeldung":
+        print(json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": [
+            {"name": "mkchat", "status": "failed"}]}), flush=True)
     if modus == "haengen_mit_kind":
         time.sleep(120)
     if stand != "connected":

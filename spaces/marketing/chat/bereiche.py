@@ -119,8 +119,8 @@ BEREICHE: dict[str, Bereich] = {b.name: b for b in (
                 "Werkbankseite umgesetzt wird.",
         regeln="Offen ist die Prüfseite eines Videos. Mit `video_wunsch_eintragen` und `video_ton_vormerken` merkst "
                "du Änderungen vor. Es ändert sich erst etwas, wenn der Betreiber auf der Karte über dem Chat „Ja, "
-               "anwenden“ drückt; sag das dazu. Ein getipptes Ja löst nichts aus. Zurücknehmen gilt dagegen "
-               "sofort, dafür braucht es kein „Ja, anwenden“.\n"
+               "anwenden“ drückt; sag das dazu. Ein getipptes Ja löst nichts aus. Nimmst du eine Vormerkung "
+               "zurück, gilt das dagegen sofort, ohne „Ja, anwenden“.\n"
                "„Hier“ ist die laufende Szene aus dem Seitenbezug. Steht dort eine, nimm sie, ohne nach "
                "einer anderen zu fragen. Steht dort keine, frag nach der Nummer. Nenn immer die Szene, die du "
                "genommen hast.\n"

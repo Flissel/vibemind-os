@@ -1208,13 +1208,55 @@ def test_chat_runde_gemeldeter_fehler_bleibt_ein_fehler(chat_cli):
     assert chat_cli.laeufe() == 1
 
 
-def test_chat_runde_zeitlimit_gilt_fuer_beide_versuche_zusammen(chat_cli):
-    chat_cli.staende("pending,connected")
+def test_chat_runde_zeitlimit_beendet_den_lauf(chat_cli):
     chat_cli.modus("haengen_mit_kind")
     start = time.monotonic()
     with pytest.raises(shim.ShimError, match="timed out"):
         _chat_lauf(timeout=4)
     assert time.monotonic() - start < 25
+
+
+def _fristen(monkeypatch, timeout: float) -> list[float]:
+    """Zeitlimit je Versuch, wenn der erste 100 s braucht und beide ohne Werkzeuge enden."""
+    uhr, fristen = [1000.0], []
+
+    def versuch(argv, eingabe, *, timeout, **kw):
+        fristen.append(timeout)
+        uhr[0] += 100
+        raise shim.WerkzeugeFehlen("x")
+    monkeypatch.setattr(shim, "_chat_versuch", versuch)
+    monkeypatch.setattr(shim.time, "monotonic", lambda: uhr[0])
+    with pytest.raises(shim.WerkzeugeFehlen):
+        shim._chat_laufen([], "", server="mkchat", timeout=timeout, cwd=".", env={})
+    return fristen
+
+
+def test_chat_runde_zeitlimit_gilt_fuer_beide_versuche_zusammen(monkeypatch):
+    assert _fristen(monkeypatch, 200) == [200, 100]
+
+
+def test_chat_runde_endet_vor_dem_arbeiter(monkeypatch):
+    """Der Arbeiter gibt nach 300 s auf; die Tuer (Vorgabe 600 s) soll dann nicht weiterarbeiten."""
+    from spaces.marketing.workers import chat_worker
+    assert _fristen(monkeypatch, 600) == [290, 190] and 290 < chat_worker.LLM_ZEITLIMIT_S
+
+
+def test_chat_runde_zweite_startmeldung_wiederholt_nichts(chat_cli):
+    """Nach der ersten guten Startmeldung kann schon etwas eingetragen sein: dann nie ein zweiter Lauf."""
+    chat_cli.modus("zweite_startmeldung")
+    assert _chat_lauf()["result"] == "Grüße: eins zwei drei"
+    assert chat_cli.laeufe() == 1
+
+
+def test_chat_runde_langsames_beenden_verdeckt_den_grund_nicht(chat_cli, monkeypatch):
+    """Unter Last kann auch das Beenden zu lange dauern; Neuversuch und ehrliche Meldung muessen trotzdem kommen."""
+    def zu_langsam(pid):
+        raise subprocess.TimeoutExpired("taskkill", 30)
+    monkeypatch.setattr(shim, "_baum_beenden", zu_langsam)
+    chat_cli.staende("pending")
+    with pytest.raises(shim.WerkzeugeFehlen):
+        _chat_lauf()
+    assert chat_cli.laeufe() == 2
 
 
 def test_chat_runde_ohne_werkzeuge_meldet_die_tuer_erkennbar(server, monkeypatch):
