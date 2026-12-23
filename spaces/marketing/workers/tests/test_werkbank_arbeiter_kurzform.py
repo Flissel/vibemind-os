@@ -36,6 +36,28 @@ class KurzApi(FakeApi):
             raise self.fehler
         return len(szenen)
 
+    # Bildauftraege (Stufe C): hier entsteht nie ein Bild; jedes bestellte Motiv ist gescheitert
+    motiv_zeilen = ()
+
+    def motive_anlegen(self, aid, motive):
+        self._("motive_anlegen", aid=aid, motive=motive)
+        self.motiv_zeilen = [{**m, "id": f"m{m['abschnitt']}-{m['bild']}", "stand": "gescheitert"} for m in motive]
+        return len(motive)
+
+    def motive(self, aid):
+        self._("motive", aid=aid)
+        return {"motive": list(self.motiv_zeilen), "frist_abgelaufen": True, "vergeben": True}
+
+    def motive_erledigt(self, aid, ids):
+        self._("motive_erledigt", aid=aid, ids=list(ids))
+        return len(ids)
+
+    def motiv_holen(self, aid, name, ziel):
+        raise AssertionError("kein fertiges Bild")
+
+    def motive_abschliessen(self, aid):
+        raise AssertionError("nichts offen")
+
 
 def test_client_kurzform_schickt_gliederung_und_szenen_in_einem_aufruf():
     api = WerkbankApi("https://vm", "k")

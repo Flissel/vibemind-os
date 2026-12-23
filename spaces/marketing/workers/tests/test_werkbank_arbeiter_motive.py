@@ -339,13 +339,55 @@ def test_voruebergehender_fehler_wird_im_naechsten_durchlauf_wiederholt(ohne_sch
     assert [h["key"] for h in api.rufe("hinweis")] == ["kurzform_bilderzeugung", "kurzform_bilder_fehlen"]
 
 
-def test_anlegen_409_wartet_ohne_zu_lesen(ohne_schlaf):
+def test_anlegen_409_wartet_und_meldet_einmal(ohne_schlaf):
+    # ohne Zeilen gibt es keine Frist: das Reel wartet, der Betreiber erfaehrt es genau einmal; die lange Form im
+    # selben Durchlauf laeuft
     F = ohne_schlaf
-    api = MotivKurzApi([werk(eingabe=REEL_MOTIVE)], motive=stand_m(zeile_m(1, 0, "fertig"), zeile_m(2, 1, "fertig")))
-    api.motiv_fehler["motive_anlegen"] = ApiFehler(409, "Die Bildaufträge passen nicht zu diesem Auftrag")
-    assert lauf(api, F) == "wartet"
+    api = MotivKurzApi([werk(eingabe=REEL_MOTIVE), werk(aid=AID_B)],
+                       motive=stand_m(zeile_m(1, 0, "fertig"), zeile_m(2, 1, "fertig")))
+    for _ in range(2):
+        api.motiv_fehler["motive_anlegen"] = ApiFehler(409, "Die Bildaufträge passen nicht zu diesem Auftrag")
+        ein_durchlauf(api, fragen=Fragen(), **F)
+    assert api.zaehlt("motive_anlegen") == 2
+    assert api.rufe("hinweis") == [{"aid": AID_A, "key": "kurzform_motive_bestellen",
+                                    "satz": wa.SATZ_MOTIVE_BESTELLEN}]
+    assert wa.SATZ_MOTIVE_BESTELLEN == ("Die Werkbank konnte die Bilder für dieses Reel nicht bestellen. Gib das "
+                                        "Konzept neu an die Werkbank.")
     assert api.rufe("motive") == [] and api.rufe("kurzform") == [] and api.rufe("gliederung_aufgegeben") == []
+    assert [g["aid"] for g in api.rufe("gliederung")] == [AID_B, AID_B]     # die lange Form lief in beiden
+    assert [a["aid"] for a in api.rufe("aufruf")] == [AID_B, AID_B]
+    api.werke = [werk(eingabe=REEL_MOTIVE)]
+    assert lauf(api, F) == "gliederung"                 # die Datenbank nimmt die Bestellung wieder an
+    assert api.zaehlt("hinweis") == 1
+
+
+def test_abschliessen_409_baut_mit_dem_was_da_ist(ohne_schlaf):
+    # Frist um, beenden abgelehnt (4xx, aendert sich durch Wiederholen nicht): gebaut wird mit dem fertigen Bild;
+    # das noch offene fehlt im Reel und bleibt ungesehen
+    F = ohne_schlaf
+    api = MotivKurzApi([werk(eingabe=REEL_MOTIVE)],
+                       motive=stand_m(zeile_m(1, 0, "in_arbeit"), zeile_m(2, 1, "fertig"), frist=True,
+                                      vergeben=True))
+    api.motiv_fehler["motive_abschliessen"] = ApiFehler(409, "nicht dran")
     assert lauf(api, F) == "gliederung"
+    assert api.zaehlt("motive_abschliessen") == 1 and api.zaehlt("motive") == 2
+    assert api.rufe("hinweis") == [{"aid": AID_A, "key": "kurzform_bilder_fehlen", "satz": hinweis_fehlend(1)}]
+    assert "auftrag/m02-1-f1.jpg" in [s.get("datei") for s in schritte(api.rufe("kurzform")[0])]
+    assert api.rufe("motive_erledigt") == [{"aid": AID_A, "ids": [mid(2, 1)]}]
+    assert api.rufe("gliederung_aufgegeben") == []
+
+
+def test_erledigt_4xx_wird_nicht_nachgemeldet(ohne_schlaf):
+    # die Antwort aendert sich nicht: das Reel bleibt gesetzt, nichts wird nachgemeldet, kein Neubau
+    F = ohne_schlaf
+    api = MotivKurzApi([werk(eingabe=REEL_MOTIVE)],
+                       motive=stand_m(zeile_m(1, 0, "fertig"), zeile_m(2, 1, "gescheitert"), vergeben=True))
+    api.motiv_fehler["motive_erledigt"] = ApiFehler(404, "Unbekannter Auftrag")
+    assert lauf(api, F) == "gliederung"
+    api.werke = [werk(eingabe=REEL_MOTIVE, stand="text_ok")]
+    lauf(api, F)
+    assert api.zaehlt("motive_erledigt") == 1 and api.zaehlt("kurzform") == 1
+    assert not wa._gedaechtnis(api)["meldungen_offen"]
 
 
 def test_anlegen_422_gibt_mit_satz_auf(ohne_schlaf):
@@ -393,13 +435,6 @@ def test_ohne_motive_wie_plan_b(ohne_schlaf):
     assert mit.log == vorher.log
     for name in MOTIV_WEGE:
         assert mit.zaehlt(name) == 0, name
-
-
-def test_echter_client_bietet_die_motivwege():
-    # die Rueckfall-Naht (_bietet_motive) gilt nur fuer Apis ohne diese Wege, nie fuer den Client des Betriebs
-    from spaces.marketing.workers.werkbank_api import WerkbankApi
-    assert wa._bietet_motive(WerkbankApi("https://vm", "k")) is True
-    assert wa._bietet_motive(MotivKurzApi()) is True and wa._bietet_motive(KurzApi()) is False
 
 
 def test_auftrag_ohne_kurzvideo_ruft_keine_motivwege(F):

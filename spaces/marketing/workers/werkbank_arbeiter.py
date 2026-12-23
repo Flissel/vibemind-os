@@ -71,6 +71,8 @@ SATZ_NUR_LOKAL = ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst 
 SATZ_BEZAHLT_TROTZ_SCHALTER = ("Der Sprech-Dienst hat trotz Schalter mit der bezahlten Stimme gesprochen. Die Szene ist "
                                "angehalten.")
 SATZ_BILDERZEUGUNG = "Die Bilderzeugung lief in der Wartezeit nicht. Fehlende Bilder holst du mit „Bild neu“ nach."
+SATZ_MOTIVE_BESTELLEN = ("Die Werkbank konnte die Bilder für dieses Reel nicht bestellen. Gib das Konzept neu an die "
+                         "Werkbank.")
 
 
 class BudgetErschoepft(Exception):
@@ -322,7 +324,8 @@ def _gedaechtnis(api) -> dict:
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
              "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
-             "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None}
+             "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None,
+             "motive_abgelehnt": set()}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -568,7 +571,7 @@ def _kurzform(c: _Lauf, werk: dict) -> str | None:
         return "fehler"
     liste = werkbank_kurzform.motive_aus(werk["eingabe"]["kurzvideo"])
     gesehen: list[str] = []
-    if liste and _bietet_motive(c.api):
+    if liste:
         entschieden = _motive_entscheiden(c, werk, liste)
         if not isinstance(entschieden, list):
             return entschieden            # None: warten; "fehler": aufgegeben
@@ -602,13 +605,6 @@ def _kurzform(c: _Lauf, werk: dict) -> str | None:
 _MOTIV_OFFEN = ("offen", "in_arbeit")
 _MOTIV_DATEI = re.compile(r"m[0-9]{2}-[0-9]-[0-9]{1,3}-[0-9]{1,2}\.jpg")    # wie video_motiv_fertig (120)
 GRUND_MOTIVE = "Die Werkbank nahm die Bildaufträge nicht an:"             # 422 beim Anlegen, mit dem Satz der API
-
-
-def _bietet_motive(api) -> bool:
-    """Hat die Api die Wege fuer Bildauftraege (WerkbankApi ab Stufe C immer)? Ohne sie baut ein Reel mit Motiven
-    wie in Stufe B sofort, mit Ersatzbild 1 und dem Hinweis kurzform_bilder_fehlen."""
-    return all(callable(getattr(api, n, None))
-               for n in ("motive_anlegen", "motive", "motiv_holen", "motive_erledigt", "motive_abschliessen"))
 
 
 def _ganzzahl(x) -> bool:
@@ -660,7 +656,8 @@ def _motive_entscheiden(c: _Lauf, werk: dict, liste: list[dict]) -> list[str] | 
     """Die Motive bestellen (wiederholbar) und ihren Stand lesen. Rueckgabe:
 
     - None: warten. Ein Motiv ist offen und die Frist ist nicht um; oder ein fertiges Bild liess sich vor der Frist
-      nicht holen; oder die Datenbank nimmt die Bestellung gerade nicht an (409, anderer Stand).
+      nicht holen; oder die Datenbank nimmt die Bestellung gerade nicht an (409, anderer Stand; einmal je Werk der
+      Hinweis SATZ_MOTIVE_BESTELLEN).
     - "fehler": 422 beim Anlegen, aufgegeben mit Grund am Server.
     - sonst die ids, die nach dem Setzen des Reels als gesehen gemeldet werden: geholte Bilder und gescheiterte.
 
@@ -671,7 +668,11 @@ def _motive_entscheiden(c: _Lauf, werk: dict, liste: list[dict]) -> list[str] | 
     try:
         c.api.motive_anlegen(aid, liste)
     except ApiFehler as e:
-        if e.code == 409:
+        if e.code == 409:                 # warten; ohne Zeilen gibt es keine Frist, also einmal je Werk ein Hinweis
+            LOG.warning("Bildauftraege nicht angelegt: API 409")
+            if aid not in c.gedaechtnis["motive_abgelehnt"]:
+                c.hinweis(aid, "kurzform_motive_bestellen", SATZ_MOTIVE_BESTELLEN)
+                c.gedaechtnis["motive_abgelehnt"].add(aid)
             return None
         if e.code == 422:                 # wie N4: nie wieder gleich, also aufgeben statt jeden Lauf neu bestellen
             LOG.warning("Bildauftraege abgelehnt: API 422")
@@ -686,7 +687,14 @@ def _motive_entscheiden(c: _Lauf, werk: dict, liste: list[dict]) -> list[str] | 
     if any(z.get("stand") in _MOTIV_OFFEN for z in zeilen):
         if not abgelaufen:
             return None
-        c.api.motive_abschliessen(aid)
+        try:
+            c.api.motive_abschliessen(aid)
+        except ApiFehler as e:
+            # 4xx aendert sich durch Wiederholen nicht: die Frist ist um, also mit dem bauen, was da ist (offene
+            # Bilder fehlen im Reel und bleiben ungesehen). 5xx und Netz gehen an _schritt (naechster Durchlauf).
+            if not _endgueltig(e):
+                raise
+            LOG.warning("Bildauftraege beenden abgelehnt: API %s", e.code)
         if stand.get("vergeben") is not True:
             c.hinweis(aid, "kurzform_bilderzeugung", SATZ_BILDERZEUGUNG)
         zeilen = _motiv_zeilen(c.api.motive(aid))     # ein Bild kann noch vor dem Beenden fertig geworden sein
