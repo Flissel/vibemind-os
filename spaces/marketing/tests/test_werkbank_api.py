@@ -236,6 +236,29 @@ def test_kurzform_nicht_dran_409(db, c):
     assert len(db.sql) == 2
 
 
+@pytest.mark.parametrize("fehler", [
+    RuntimeError("psql: ERROR:  Szene 3: Pflichtfeld fehlt\n"
+                 "CONTEXT:  PL/pgSQL function marketing.video_kurzform_setzen"),
+    RuntimeError("ssh: Verbindung abgebrochen"),
+    None])                                                   # keine Zeile zurueck
+def test_kurzform_datenbankfehler_503_mit_festem_satz(db, c, fehler):
+    """Der Weg hat den Koerper selbst geprueft: ein Fehler der Datenbank beim Schreiben ist unerwartet. Er ist 503
+    (der Arbeiter versucht es im naechsten Durchlauf neu) mit genau einem festen Satz, nie die rohe Zeile."""
+    db.antworten = [[KOPF_OK], []]
+    db.fehler = [None, fehler]
+    r = c.post(f"{A}/{AID}/kurzform", json=KURZ, headers=B)
+    assert r.status_code == 503 and r.json()["detail"] == werkbank.KURZFORM_DB_FEHLER
+    assert werkbank.KURZFORM_DB_FEHLER == "Die Datenbank hat das Reel gerade nicht angenommen."
+    assert "Szene" not in r.text and "video_kurzform_setzen" not in r.text and len(db.sql) == 2
+
+
+def test_kurzform_unzulaessiges_zeichen_bleibt_422_ohne_schreiben(db, c):
+    db.antworten = [[KOPF_OK]]
+    r = c.post(f"{A}/{AID}/kurzform", json={**KURZ, **_szenen_mit(1, sprechtext="Eins\x00zwei.")}, headers=B)
+    assert r.status_code == 422 and r.json()["detail"] == "Ungueltige Eingabe (unzulaessiges Zeichen)"
+    assert len(db.sql) == 1
+
+
 @pytest.mark.parametrize("aenderung, satz", [
     ({"szenen": KURZ["szenen"][:1]}, "Eine Kurzform braucht 2 bis 6 Szenen"),
     ({"szenen": KURZ["szenen"] * 4}, "Eine Kurzform braucht 2 bis 6 Szenen"),

@@ -18,7 +18,7 @@ import re
 from spaces.marketing.claw import video_slides
 from spaces.marketing.claw.video_kontext import Kontext
 from spaces.marketing.claw.video_saetze import saetze
-from spaces.marketing.claw.werkbank_grenzen import BELEG_AUSSAGE_MAX, BELEG_QUELLE_MAX, BELEGE_MAX
+from spaces.marketing.claw.werkbank_grenzen import BELEG_AUSSAGE_MAX, BELEG_QUELLE_MAX, BELEGE_MAX, KURZ_SZENEN_MAX
 
 BLOCK = 10
 SZENEN_MIN, SZENEN_MAX = 8, 15
@@ -878,6 +878,7 @@ def belege_grenzen(belege: list) -> list[str]:
 # --- Kopf -------------------------------------------------------------------------------------
 
 TITEL_MAX, BESCHREIBUNG_MAX_BYTES = 100, 5000
+REEL_STUFE = "Kurzvideo"       # die eine Stufe eines Reels, wie workers/werkbank_kurzform.STUFE (ein Test prueft das)
 
 
 def _zeit(sekunden: float) -> str:
@@ -896,14 +897,26 @@ def _wortgrenze(text: str, grenze: int, in_bytes: bool = False) -> str:
     return (text.rsplit(" ", 1)[0] if " " in text else text).rstrip(" ,;:-")
 
 
+def _ist_reel(gliederung: dict) -> bool:
+    """Die Gliederung eines Reels (workers/werkbank_kurzform): genau eine Stufe REEL_STUFE mit hoechstens
+    KURZ_SZENEN_MAX Szenen. Die lange Form hat mindestens SZENEN_MIN Szenen und faellt nie darunter."""
+    stufen = gliederung.get("stufen")
+    if not isinstance(stufen, list) or len(stufen) != 1 or not isinstance(stufen[0], dict):
+        return False
+    szenen = stufen[0].get("szenen")
+    return (_text(stufen[0].get("name")) == REEL_STUFE and isinstance(szenen, list)
+            and len(szenen) <= KURZ_SZENEN_MAX < SZENEN_MIN)
+
+
 def kopf(gliederung: dict, szenen: list[dict]) -> dict:
     """{titel, beschreibung, zeitmarken: [{zeit: "m:ss", name}]}: eine Marke je Stufe, Zeit = Summe der
     Szenendauern (`dauer_s`, Reihenfolge wie in der Gliederung) vor der ersten Szene der Stufe. Ohne Modell.
-    Titel hoechstens 100 Zeichen, Beschreibung hoechstens 5000 Bytes (der Hook wird gekuerzt, der KI-Hinweis bleibt)."""
+    Titel hoechstens 100 Zeichen, Beschreibung hoechstens 5000 Bytes (der Hook wird gekuerzt, der KI-Hinweis bleibt).
+    Ein Reel (_ist_reel) hat keine Kapitel: keine Zeitmarken und keine Kapitelzeile in der Beschreibung."""
     gliederung = gliederung if isinstance(gliederung, dict) else {}
     rest = [x for x in szenen if isinstance(x, dict)] if isinstance(szenen, list) else []
     t, marken = 0.0, []
-    for st in gliederung.get("stufen") or []:
+    for st in [] if _ist_reel(gliederung) else gliederung.get("stufen") or []:
         if not isinstance(st, dict):
             continue
         marken.append({"zeit": _zeit(t), "name": _text(st.get("name"))})

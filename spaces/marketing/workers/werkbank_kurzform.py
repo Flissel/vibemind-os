@@ -346,7 +346,7 @@ def _hoch_fehler(szene: dict, satz: str) -> str:
         treffer = _SCHRITT.match(satz)
         nr = _abschnitt_des_schritts(szene, int(treffer.group(1)) - 1) if treffer else szene["vorgabe"][0]["nr"]
         grund = satz
-    return SATZ_HOCH.format(nr=nr, grund=grund)
+    return SATZ_HOCH.format(nr=nr, grund=grund.rstrip().removesuffix("."))   # endet sauber auf ")." statt ".)."
 
 
 def kurzform(auftrag: str, kurzvideo: dict, figur_gross: Callable[[int, int], bool]) -> Kurzform:

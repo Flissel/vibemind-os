@@ -320,7 +320,8 @@ def test_hochformat_ohne_schrittnummer_erster_abschnitt_der_szene(tmp_path, monk
     monkeypatch.setattr(werkbank_kurzform, "bauen", bauen_mit_einem_schritt)
     with pytest.raises(KurzformFehler) as f:
         kurzform("aid", KONZEPT, lambda nr, n: False)
-    assert f.value.satz == "Abschnitt 5: Die Folie passt nicht ins Hochformat (Ein Bild braucht 2 bis 16 Schritte.)."
+    assert f.value.satz == "Abschnitt 5: Die Folie passt nicht ins Hochformat (Ein Bild braucht 2 bis 16 Schritte)."
+    assert ".)." not in f.value.satz
 
 
 def test_nichts_entsteht_vor_den_pruefungen(tmp_path, monkeypatch):

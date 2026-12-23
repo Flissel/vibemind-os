@@ -416,6 +416,36 @@ def test_kopf_kappt_titel_und_beschreibung():
     assert kopf({"stufen": "x"}, "y")["zeitmarken"] == []
 
 
+def _reel_gliederung(n: int, name: str = "Kurzvideo") -> dict:
+    return {"titel": "Brot über Nacht", "hook": "Der Teig ruht.",
+            "stufen": [{"name": name, "szenen": [{"kurz": f"s{i}", "bildart": "slide"} for i in range(n)]}]}
+
+
+def test_kopf_reel_ohne_kapitelzeile():
+    """Ein Reel hat die eine Stufe "Kurzvideo" (werkbank_kurzform): keine Zeitmarken, keine Kapitelzeile in der
+    Beschreibung; Titel und KI-Hinweis wie sonst."""
+    k = kopf(_reel_gliederung(2), [{"dauer_s": 12.0}, {"dauer_s": 14.0}])
+    assert k == {"titel": "Brot über Nacht", "beschreibung": "Der Teig ruht.\n\n" + video_texte.KI_HINWEIS,
+                 "zeitmarken": []}
+    assert "0:00" not in k["beschreibung"] and "Kurzvideo" not in k["beschreibung"]
+    assert kopf(_reel_gliederung(6), [{"dauer_s": 5}] * 6)["zeitmarken"] == []
+
+
+def test_kopf_lange_form_mit_einer_stufe_behaelt_die_marke():
+    """Die lange Form darf eine einzige Stufe haben (8 bis 15 Szenen): sie behaelt ihre Marke, auch wenn die Stufe
+    zufaellig "Kurzvideo" heisst; ebenso eine einzige Stufe mit anderem Namen."""
+    for gl in (_reel_gliederung(8), _reel_gliederung(2, "Einstieg"), _reel_gliederung(8, "Einstieg")):
+        k = kopf(gl, [{"dauer_s": 5}] * len(gl["stufen"][0]["szenen"]))
+        name = gl["stufen"][0]["name"]
+        assert k["zeitmarken"] == [{"zeit": "0:00", "name": name}]
+        assert k["beschreibung"] == f"Der Teig ruht.\n0:00 {name}\n\n{video_texte.KI_HINWEIS}"
+
+
+def test_reel_stufe_wie_die_kurzform():
+    from spaces.marketing.workers import werkbank_kurzform
+    assert video_texte.REEL_STUFE == werkbank_kurzform.STUFE
+
+
 # --- Gliederung eins zu eins aus dem Konzept ---------------------------------------------------
 
 def KONZEPT_EINGABE(stufen=3, je=3, **kw):

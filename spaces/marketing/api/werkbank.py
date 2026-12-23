@@ -25,8 +25,8 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from spaces.marketing.api import medien_mandant, medienablage
 from spaces.marketing.api.bilder import _bild_schluessel, _jpeg_pruefen, _ordner
-from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _lesen, _lesen_einer, _schluessel, _schreiben,
-                                       _uuid_oder_404, lit)
+from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _UNGUELTIGE_EINGABE, _lesen, _lesen_einer, _schluessel,
+                                       _schreiben, _uuid_oder_404, lit)
 from spaces.marketing.api.video import _ablegen, _ist_mp4, _markenstimme_aufgeloest
 from spaces.marketing.claw import ton_dienst                # Aussprache: Grenzen und Pruefung, eine Quelle (Brief 6)
 from spaces.marketing.claw.video_slides import HOCH_VORLAGEN, VORLAGEN   # Slide-Vorlagen (Spec 5.4), eine Quelle
@@ -530,16 +530,42 @@ def gliederung_setzen(aid: str, payload: dict = Body(...), x_bild_key: str | Non
     return {"kennung": zeile["k"]}
 
 
+KURZFORM_DB_FEHLER = "Die Datenbank hat das Reel gerade nicht angenommen."
+
+
+def _mit_nul(wert) -> bool:
+    """Steht irgendwo im (verschachtelten) Wert ein NUL-Zeichen, auch in einem Schluessel? Ohne Rekursion."""
+    stapel = [wert]
+    while stapel:
+        w = stapel.pop()
+        if isinstance(w, str):
+            if "\x00" in w:
+                return True
+        elif isinstance(w, dict):
+            stapel += [*w.keys(), *w.values()]
+        elif isinstance(w, (list, tuple)):
+            stapel += list(w)
+    return False
+
+
 @arbeiter_router.post("/{aid}/kurzform")
 def kurzform_setzen(aid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
     """Kurzform (Stufe B): Gliederung und alle Szenen eines Reels in einem Aufruf (119). Die Funktion gibt die Zahl
-    der Szenen zurueck, NULL = abgelehnt, nichts geaendert."""
+    der Szenen zurueck, NULL = abgelehnt, nichts geaendert. Den Koerper hat der Weg vorher selbst geprueft: ein
+    Fehler der Datenbank beim Schreiben (Ablehnung mit ERROR:, keine Verbindung, keine Zeile) ist unerwartet und
+    503 mit dem festen Satz KURZFORM_DB_FEHLER, nie die rohe Zeile; der Arbeiter versucht es dann neu. Ein
+    NUL-Zeichen im Koerper ist eine Eingabe: 422 ohne SQL."""
     _bild_schluessel(x_bild_key)
     a = _uuid_oder_404(aid)
     _werk(a)
     g, szenen = _kurzform_pruefen(payload)
-    zeile = _schreiben(lambda:
-        f"SELECT marketing.video_kurzform_setzen({lit(a)}::uuid, {_json(g)}, {_json(szenen)}) AS n")
+    if _mit_nul((g, szenen)):                 # jsonb nimmt kein NUL: eine Eingabe, kein Fehler der Datenbank
+        raise HTTPException(422, _UNGUELTIGE_EINGABE)
+    try:
+        zeile = _schreiben(lambda:
+            f"SELECT marketing.video_kurzform_setzen({lit(a)}::uuid, {_json(g)}, {_json(szenen)}) AS n")
+    except HTTPException:
+        raise HTTPException(503, KURZFORM_DB_FEHLER) from None
     if zeile.get("n") is None:
         raise HTTPException(409, "Die Kurzform ist gerade nicht dran")
     return {"szenen": zeile["n"]}

@@ -488,3 +488,97 @@ def test_reel_englisch(c, a):
     assert "You change a reel in its concept and hand it to the workbench again." in t
     assert "Brief from the concept" in t and "Presenter speaks" in t and "Image probe/c.png" in t
     assert "Motif: Brot auf dem Tisch" in t and "Keyword: Über Nacht" in t
+
+
+# --- Hinweise des Reel-Wegs (Schlusswelle Plan B): der gespeicherte Satz steht escaped unter der Leiste ----------
+# Der Arbeiter meldet sie mit c.hinweis (werkbank_arbeiter): kurzform_bilder_fehlen, kurzform_motive_bestellen,
+# kurzform_bilderzeugung, kurzform_laenge, motiv_neu_<8 hex>_f<Fassung> und stimme_nur_lokal_<JJJJ_MM_TT>.
+
+REEL_HINWEISE = [
+    ("kurzform_bilder_fehlen", "Es fehlen 2 Bilder <b>jetzt</b>."),
+    ("kurzform_motive_bestellen", "Die Werkbank konnte die Bilder nicht bestellen & so."),
+    ("kurzform_bilderzeugung", "Die Bilderzeugung lief nicht. „Bild neu“ <i>hilft</i>."),
+    ("kurzform_laenge", "Das Video ist 41 Sekunden lang, das Konzept nennt <30>."),
+    ("motiv_neu_dddddddd_f2", "Das neue Bild für Abschnitt 2 <s>ist</s> nicht gelungen."),
+    ("stimme_nur_lokal_2026_12_15", "Die Werkbank soll nur lokal sprechen <u>hier</u>."),
+]
+
+
+def _hinweis_zeile(satz: str) -> str:
+    return f'<p class="hinweis">{huelle.e(satz)}</p>'
+
+
+def test_reel_hinweise_zeigen_den_gespeicherten_satz_escaped(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    a.reel = True
+    a.zaehler = {"hinweise": [{"key": k, "satz": s} for k, s in REEL_HINWEISE]}
+    t = _seite(c)
+    for _key, satz in REEL_HINWEISE:
+        assert _hinweis_zeile(satz) in t, satz
+        assert satz not in t                                   # nie roh
+    # in der Reihenfolge der Ablage
+    stellen = [t.index(_hinweis_zeile(s)) for _k, s in REEL_HINWEISE]
+    assert stellen == sorted(stellen)
+
+
+def test_reel_hinweis_nur_lokal_nur_von_heute(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    a.reel = True
+    satz = "Die Werkbank soll nur lokal sprechen."
+    a.zaehler = {"hinweise": [{"key": "stimme_nur_lokal_2026_12_14", "satz": satz}]}
+    assert satz not in _seite(c)
+    a.zaehler = {"hinweise": [{"key": "stimme_nur_lokal_2026_12_15", "satz": satz}]}
+    assert _hinweis_zeile(satz) in _seite(c)
+
+
+@pytest.mark.parametrize("key", ["kurzformx", "kurzform", "motiv_neu_dddddddd", "motiv_neu_DDDDDDDD_f1",
+                                 "motiv_neu_ddddddd_f1", "motiv_neu_dddddddd_f1_x", "stimme_nur_lokal_2026_12_15x",
+                                 "stimme_nur_lokal", "gliederung_f1", "budget_2026_12_15", "szene_s1_f1"])
+def test_fremde_schluessel_zeigen_keinen_satz(c, a, monkeypatch, key):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    a.reel = True
+    a.zaehler = {"hinweise": [{"key": key, "satz": "Ein fremder Satz."}]}
+    assert "Ein fremder Satz." not in _seite(c)
+
+
+def test_reel_hinweis_ohne_satz_oder_kaputt_zeigt_nichts(c, a):
+    a.reel = True
+    leer = _seite(c)
+    for zaehler in ({"hinweise": [{"key": "kurzform_laenge"}]},
+                    {"hinweise": [{"key": "kurzform_laenge", "satz": "  "}]},
+                    {"hinweise": [{"key": "kurzform_laenge", "satz": 42}]}, {"hinweise": [None, "x", 3]},
+                    {"hinweise": "kaputt"}):
+        a.zaehler = zaehler
+        assert _seite(c).count('class="hinweis"') == leer.count('class="hinweis"')
+
+
+def test_reel_hinweis_doppelt_nur_einmal_und_nicht_wenn_gesendet(c, a):
+    a.reel = True
+    satz = "Das Video ist 41 Sekunden lang, das Konzept nennt 30."
+    a.zaehler = {"hinweise": [{"key": "kurzform_laenge", "satz": satz}, {"key": "kurzform_laenge", "satz": satz}]}
+    assert _seite(c).count(satz) == 1
+    a.gesendet = True
+    assert satz not in _seite(c)
+
+
+def test_bezahlt_trotz_schalter_steht_als_fehler_der_szene(c, a):
+    """Der Satz "bezahlt trotz Schalter" ist kein Hinweis des Werks: der Arbeiter meldet ihn als Fehler der Szene
+    (szene_fehler), und die Seite zeigt ihn dort escaped, beim Reel wie bei der langen Form."""
+    satz = ("Der Sprech-Dienst hat trotz Schalter mit der bezahlten Stimme gesprochen. Die Szene ist "
+            "angehalten.")
+    a.reel = True
+    a.werk["szenen"][2]["fehler"] = satz
+    assert huelle.e(satz) in _seite(c)
+
+
+def test_lange_form_ohne_diese_schluessel_wie_bisher(c, a):
+    """Lange Form mit bekannten und fremden Schluesseln: die Seite ist dieselbe wie ohne die fremden."""
+    alt = [{"key": "budget_2026_12_15", "satz": "x"}, {"key": "gliederung_f1", "satz": "Gliederung kam nicht."},
+           {"key": "szene_s1_f1", "satz": "Szene 1 kam nicht."}]
+    a.zaehler = {"hinweise": []}
+    ohne = _seite(c)
+    a.zaehler = {"hinweise": alt}
+    assert _seite(c) == ohne

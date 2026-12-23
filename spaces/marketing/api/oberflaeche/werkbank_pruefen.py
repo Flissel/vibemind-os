@@ -1131,6 +1131,32 @@ def zaehler_kaputt_heute(d: dict) -> bool:
     return False
 
 
+_NUR_LOKAL = re.compile(r"stimme_nur_lokal_(\d{4})_(\d{2})_(\d{2})")
+_MOTIV_NEU_HINWEIS = re.compile(r"motiv_neu_[0-9a-f]{8}_f[0-9]{1,9}")
+KURZFORM_HINWEIS = "kurzform_"
+
+
+def gespeicherte_hinweise(d: dict) -> list[str]:
+    """Hinweise, deren gespeicherten Satz die Seite zeigt (Schlusswelle Plan B): der Arbeiter meldet sie als Hinweis
+    des Werks (werkbank.hinweise), die Seite hat keinen eigenen Satz dafuer. Schluessel kurzform_* (fehlende Bilder,
+    Bestellen, Bilderzeugung, Laenge), motiv_neu_<8 hex>_f<Fassung> (Bild neu nicht gelungen) und
+    stimme_nur_lokal_<JJJJ_MM_TT> (nur am selben Tag). Jeder Satz einmal, gekuerzt wie die API ihn annimmt, in der
+    Reihenfolge der Ablage; escaped wird beim Einsetzen."""
+    zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
+    heute, saetze = _heute(), []
+    for h in _liste(zaehler.get("hinweise")):
+        if not isinstance(h, dict):
+            continue
+        key, satz = str(h.get("key") or ""), _kurz(h.get("satz"))
+        lokal = _NUR_LOKAL.fullmatch(key)
+        if not satz or satz in saetze:
+            continue
+        if (key.startswith(KURZFORM_HINWEIS) or _MOTIV_NEU_HINWEIS.fullmatch(key)
+                or (lokal and (int(lokal[1]), int(lokal[2]), int(lokal[3])) == (heute.year, heute.month, heute.day))):
+            saetze.append(satz)
+    return saetze
+
+
 # --- Seite und Umleitung -----------------------------------------------------------------------------
 
 MELDUNGEN = ("wuensche", "ganz_neu", "an_sales", "ton_neu", "ton_laeuft", "aussprache", "aussprache_weg", "stimme",
@@ -1179,7 +1205,8 @@ def _meldung_szene(k: Kontext, szenen: list[dict]) -> int | None:
 
 
 def _hinweise(k: Kontext, d: dict, werk: dict, gesendet: bool, meldung_m: str) -> list[str]:
-    """Saetze unter der Leiste: gesendet (dann nichts sonst), bei Sales, kein Kanal, Deckel, Uebergaenge."""
+    """Saetze unter der Leiste: gesendet (dann nichts sonst), bei Sales, kein Kanal, Deckel, Tagesgrenze, Zaehler,
+    fehlende Stimme, gespeicherte Saetze des Arbeiters (gespeicherte_hinweise), gemischte Stimmen, Uebergaenge."""
     if gesendet:
         return [f'<p class="hinweis">{e(k.t(TEXTE, "gesendet"))}</p>']
     teile = []
@@ -1197,6 +1224,8 @@ def _hinweise(k: Kontext, d: dict, werk: dict, gesendet: bool, meldung_m: str) -
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "zaehler_kaputt"))}</p>')
     for name in stimmen_fehlen_heute(d):                 # Brief 9: gewaehlte Stimme am Sprech-Rechner nicht eingetragen
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "stimme_fehlt", name=name))}</p>')
+    for satz in gespeicherte_hinweise(d):                # Reel-Weg und nur lokal: der Satz des Arbeiters
+        teile.append(f'<p class="hinweis">{e(satz)}</p>')
     gemischt = stimmen_gemischt(werk)
     if gemischt >= 2:
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "stimmen_gemischt", n=gemischt))}</p>')
