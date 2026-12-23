@@ -367,3 +367,16 @@ Per Richtlinie nicht zu sperren sind drei Wege: WebRTC (senden und empfangen mit
 mitwirkenden Gegenstelle), `<link rel="prerender">` (der Browser schickt eine einzelne
 Anfrage, der Prototyp sieht keine Antwort) und ein bewusster Strg- oder Mittelklick auf
 einen fremden Link.
+
+Weitere Festlegungen aus der Schlussprüfung:
+
+- **Zeitpunkt der Zählung (zu 5.6).** Geprüft und damit gezählt wird erst unmittelbar vor
+  dem Start des Laufs, nach dem Anlegen des Projekts und dem Hochladen. Antwortet das
+  Entwurfswerkzeug nicht, kostet das keinen Tageslauf. Lehnt der Zähler ab, bleibt ein
+  leeres Projekt im Werkzeug zurück.
+- **Bewertung (zu 5.3).** Der Kartentext nennt den Stand. Er ändert sich beim Bestellen
+  und beim Ende des Laufs, und jede Änderung macht eine vorhandene Bewertung der Idee
+  veraltet. Das Werkzeug meldet das in seiner Antwort. Bewertet wird also am besten, wenn
+  der Prototyp fertig ist.
+- **Versteckte Dateien.** Pfade mit einem Teil, der mit einem Punkt beginnt, holt der
+  Dienst nie ab und liefert sie nie aus.
