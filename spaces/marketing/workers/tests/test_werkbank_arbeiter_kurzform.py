@@ -2,6 +2,7 @@
 import io
 import wave
 from copy import deepcopy
+from datetime import date
 
 import pytest
 
@@ -10,7 +11,7 @@ from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import kurzform_probe, video_stimme
 from spaces.marketing.workers import werkbank_arbeiter as wa
 from spaces.marketing.workers import werkbank_kurzform
-from spaces.marketing.workers.video_stimme import Stimmen
+from spaces.marketing.workers.video_stimme import StimmeFehler, Stimmen, ZaehlerFehler
 from spaces.marketing.workers.bild_worker import ApiFehler
 from spaces.marketing.workers.tests.kurzform_hilfen import KONZEPT, bilder_anlegen
 from spaces.marketing.workers.tests.test_werkbank_arbeiter import (AID_A, F, FakeApi, Fragen,  # noqa: F401 - Fixture
@@ -263,19 +264,29 @@ def _szene():
 
 
 class Zaehler:
-    """Tageszaehler-Fake: heute nichts gezaehlt; jede Buchung wird aufgezeichnet."""
+    """Tageszaehler-Fake: `stand` wie angegeben (Vorgabe: heute nichts gezaehlt), mit `kaputt` werfen Lesen und
+    Pruefen ZaehlerFehler; jedes Lesen und jede Buchung wird aufgezeichnet."""
 
-    def __init__(self):
-        self.gebucht = []
+    def __init__(self, stand=(0, False), kaputt=False):
+        self._stand, self.kaputt, self.gebucht, self.gelesen = stand, kaputt, [], []
 
     def stand(self):
-        return 0, False
+        self.gelesen.append("stand")
+        if self.kaputt:
+            raise ZaehlerFehler("kaputt")
+        return self._stand
 
     def schreibbar(self):
-        return None
+        self.gelesen.append("schreibbar")
+        if self.kaputt:
+            raise ZaehlerFehler("kaputt")
 
     def buchen(self, *a):
         self.gebucht.append(a)
+
+
+TAG = date(2026, 12, 23)
+SCHLUESSEL_NUR_LOKAL = "stimme_nur_lokal_2026_12_23"
 
 
 def _aufzeichnend(gerufen):
@@ -319,8 +330,8 @@ def _wartet_ohne_nehmen(F, zaehler=None):
     gerufen = []
     F["sprechen"] = _aufzeichnend(gerufen)
     z, api = _szene()
-    assert ein_durchlauf(api, fragen=wirft(AssertionError()), tageszaehler=zaehler, **F) == "wartet"
-    assert api.rufe("hinweis") == [{"aid": AID_A, "key": "stimme_nur_lokal", "satz": wa.SATZ_NUR_LOKAL}]
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), tageszaehler=zaehler, heute=lambda: TAG, **F) == "wartet"
+    assert api.rufe("hinweis") == [{"aid": AID_A, "key": SCHLUESSEL_NUR_LOKAL, "satz": wa.SATZ_NUR_LOKAL}]
     assert api.rufe("szene_nehmen") == [] and gerufen == [] and api.rufe("szene_fehler") == []
     return api
 
@@ -334,8 +345,11 @@ def test_schalter_an_dienst_nicht_lokal_wartet(F, ohne_stimm_umgebung, monkeypat
     monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
     monkeypatch.setattr(video_stimme, "DIENST", "http://10.0.0.5:8138")
     api = _wartet_ohne_nehmen(F)
-    ein_durchlauf(api, fragen=wirft(AssertionError()), **F)          # naechster Durchlauf: kein zweiter Hinweis
+    ein_durchlauf(api, fragen=wirft(AssertionError()), heute=lambda: TAG, **F)    # derselbe Tag: kein zweiter Hinweis
     assert api.zaehlt("hinweis") == 1 and api.rufe("szene_nehmen") == []
+    ein_durchlauf(api, fragen=wirft(AssertionError()), heute=lambda: date(2026, 12, 24), **F)   # naechster Tag: wieder
+    assert [h["key"] for h in api.rufe("hinweis")] == [SCHLUESSEL_NUR_LOKAL, "stimme_nur_lokal_2026_12_24"]
+    assert api.rufe("szene_nehmen") == []
 
 
 def test_schalter_an_bezahlte_stimme_direkt_wartet(F, ohne_stimm_umgebung, monkeypatch):
@@ -372,7 +386,7 @@ def test_schalter_an_fremde_stimme_bricht_ab(F, ohne_stimm_umgebung, monkeypatch
     z, api = _szene()
     assert ein_durchlauf(api, fragen=wirft(AssertionError()), tageszaehler=zaehler, **F) == "fehler"
     assert gesendet == [{"text": TEIG, "engine": "chatterbox"}]      # ueber lokal_senden, nicht an senden=None
-    assert [f["sid"] for f in api.rufe("szene_fehler")] == [z["id"]]
+    assert api.rufe("szene_fehler") == [{"sid": z["id"], "grund": "Die Szene ließ sich nicht sprechen (StimmeFehler)."}]
     assert api.rufe("szene_clip") == [] and api.rufe("hochladen") == [] and zaehler.gebucht == []
 
 
@@ -435,6 +449,86 @@ def test_schalter_an_ausfall_meldung_des_dienstes_bucht_nichts(F, ohne_stimm_umg
     assert ein_durchlauf(api, fragen=wirft(AssertionError()), **_echt(F, mit)) == "fehler"
     assert mit.gebucht == [] and bezahlt_verboten == [] and api.zaehlt("szene_fehler") == 1
     assert api.rufe("szene_clip") == [] and api.rufe("hochladen") == []
+
+
+# --- Fix-Runde 1: kein Zaehler der bezahlten Stimme mit Schalter; ein trotzdem bezahlter Satz wird gebucht -----------
+
+@pytest.mark.parametrize("an", [False, True])
+def test_tagesgrenze_der_bezahlten_stimme_haelt_lokales_sprechen_nicht_an(F, ohne_stimm_umgebung, monkeypatch, an):
+    if an:
+        monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    gerufen = []
+    F["sprechen"] = _aufzeichnend(gerufen)
+    zaehler = Zaehler(stand=(40, True))                    # der Dienst sprach heute schon 40 Saetze bezahlt
+    z, api = _szene()
+    ergebnis = ein_durchlauf(api, fragen=wirft(AssertionError()), tageszaehler=zaehler, heute=lambda: TAG, **F)
+    if an:
+        assert ergebnis == "clip" and len(gerufen) == 1 and api.zaehlt("szene_clip") == 1
+        assert zaehler.gelesen == [] and zaehler.gebucht == [] and api.rufe("hinweis") == []
+    else:                                                  # wie bisher
+        assert ergebnis == "tagesgrenze" and gerufen == [] and api.rufe("szene_nehmen") == []
+        assert api.rufe("hinweis") == [{"aid": AID_A, "key": "elevenlabs_tag_2026_12_23_g40",
+                                        "satz": wa.SATZ_TAGESGRENZE.format(n=40)}]
+
+
+@pytest.mark.parametrize("an", [False, True])
+def test_kaputter_zaehler_haelt_lokales_sprechen_nicht_an(F, ohne_stimm_umgebung, monkeypatch, an):
+    if an:
+        monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    gerufen = []
+    F["sprechen"] = _aufzeichnend(gerufen)
+    zaehler = Zaehler(kaputt=True)
+    z, api = _szene()
+    ergebnis = ein_durchlauf(api, fragen=wirft(AssertionError()), tageszaehler=zaehler, heute=lambda: TAG, **F)
+    if an:
+        assert ergebnis == "clip" and len(gerufen) == 1 and zaehler.gelesen == [] and api.rufe("hinweis") == []
+    else:                                                  # wie bisher: die Szene wartet mit dem Zaehler-Hinweis
+        assert ergebnis == "wartet" and gerufen == [] and api.rufe("szene_nehmen") == []
+        assert api.rufe("hinweis") == [{"aid": AID_A, "key": "elevenlabs_zaehler_2026_12_23",
+                                        "satz": wa.SATZ_ZAEHLER}]
+
+
+def test_lokal_senden_markiert_nur_den_bezahlt_gesprochenen_satz(monkeypatch):
+    # Merkmal fuer den Arbeiter; was die Probe sieht (Satz, elevenlabs), bleibt gleich
+    for engine, bezahlt in (("elevenlabs", True), ("fremd", False), ("", False)):
+        monkeypatch.setattr(video_stimme, "_post", lambda n, url=None, e=engine: (200, {"X-Ton-Engine": e}, b""))
+        with pytest.raises(StimmeFehler) as fehler:
+            kurzform_probe.lokal_senden({"text": TEIG})
+        assert getattr(fehler.value, kurzform_probe.BEZAHLT_GESPROCHEN) is bezahlt
+        assert fehler.value.grund == kurzform_probe.SATZ_FREMDE_STIMME and fehler.value.elevenlabs is bezahlt
+    monkeypatch.setattr(video_stimme, "_post", lambda n, url=None: (502, {"X-Ton-Engine-Fehler": "aus"}, b""))
+    assert kurzform_probe.lokal_senden({"text": TEIG})[0] == 502                    # Ausfall: kein Merkmal, kein Wurf
+
+
+def test_schalter_an_bezahlter_satz_wird_gebucht_und_benannt(F, ohne_stimm_umgebung, monkeypatch, bezahlt_verboten):
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    gesendet = []
+    monkeypatch.setattr(video_stimme, "_post",
+                        lambda n, url=None: gesendet.append(n) or (200, {"X-Ton-Engine": "elevenlabs"}, _wav()))
+    zaehler = Zaehler()
+    z, api = _szene()
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), **_echt(F, zaehler)) == "fehler"
+    assert len(gesendet) == 1 and gesendet[0]["engine"] == "chatterbox"      # kein zweiter Satz
+    assert zaehler.gebucht == [("sprechen", "0123abcd", 3, "dienst", "fehler")] and zaehler.gelesen == []
+    assert api.rufe("szene_fehler") == [{"sid": z["id"], "grund": wa.SATZ_BEZAHLT_TROTZ_SCHALTER}]
+    assert wa.SATZ_BEZAHLT_TROTZ_SCHALTER == ("Der Sprech-Dienst hat trotz Schalter mit der bezahlten Stimme "
+                                              "gesprochen. Die Szene ist angehalten.")
+    assert api.rufe("szene_clip") == [] and api.rufe("hochladen") == [] and bezahlt_verboten == []
+
+
+def test_ohne_schalter_merkmal_wie_bisher(F, ohne_stimm_umgebung):
+    # ohne Schalter zaehlt das Merkmal nicht: allgemeiner Satz, Buchung wie jeder Ausfall ueber den Dienst
+    fehler = StimmeFehler("x", elevenlabs=True)
+    setattr(fehler, kurzform_probe.BEZAHLT_GESPROCHEN, True)
+
+    def scheitert(text, stimme, ordner, **_):
+        raise fehler
+    zaehler = Zaehler()
+    z, api = _szene()
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), tageszaehler=zaehler, heute=lambda: TAG,
+                         **{**F, "sprechen": scheitert}) == "fehler"
+    assert api.rufe("szene_fehler") == [{"sid": z["id"], "grund": "Die Szene ließ sich nicht sprechen (StimmeFehler)."}]
+    assert zaehler.gebucht == [("sprechen", "0123abcd", 3, "dienst", "fehler")]
 
 
 def test_laenge_ohne_kurzvideo_kein_hinweis(F):

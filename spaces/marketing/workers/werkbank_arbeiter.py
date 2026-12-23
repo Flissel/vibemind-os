@@ -68,6 +68,8 @@ STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
 NUR_LOKAL_ENV = "WERKBANK_STIMME_NUR_LOKAL"
 SATZ_NUR_LOKAL = ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst liegt nicht auf diesem Rechner oder "
                   "die bezahlte Stimme ist direkt eingestellt. Gesprochen wird nichts.")
+SATZ_BEZAHLT_TROTZ_SCHALTER = ("Der Sprech-Dienst hat trotz Schalter mit der bezahlten Stimme gesprochen. Die Szene ist "
+                               "angehalten.")
 
 
 class BudgetErschoepft(Exception):
@@ -829,6 +831,8 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
 def _satz_fuer(phase: str, e: Exception) -> str:
     """Kurzer deutscher Satz nach Phase und Fehlerklasse; nie der Ausnahmetext (kann Text oder Pfade enthalten)."""
     art = type(e).__name__
+    if phase == "sprechen" and _bezahlt_trotz_schalter(e):
+        return SATZ_BEZAHLT_TROTZ_SCHALTER
     if isinstance(e, TimeoutError) or art == "TimeoutExpired":
         return {"sprechen": "Das Sprechen der Szene hat zu lange gedauert.",
                 "rendern": "Das Rendern der Szene hat zu lange gedauert."}.get(phase, f"Der Schritt {phase} hat zu lange gedauert.")
@@ -886,6 +890,12 @@ def _nur_lokal_gesperrt() -> bool:
     return nur_lokal() and (direkt_elevenlabs() or not kurzform_probe.dienst_lokal(video_stimme.DIENST))
 
 
+def _bezahlt_trotz_schalter(e: Exception) -> bool:
+    """Schalter an, und der Sprech-Dienst hat trotzdem mit der bezahlten Stimme gesprochen (Merkmal von
+    `kurzform_probe.lokal_senden`)."""
+    return nur_lokal() and getattr(e, kurzform_probe.BEZAHLT_GESPROCHEN, False) is True
+
+
 _ENDE_WEG = " \t\r\n.,;:!?…-–—/\\(|&+„‚«»\"'"     # am Ende einer gekuerzten Zeile nicht stehen lassen
 
 
@@ -911,8 +921,9 @@ def an_wortgrenze(text: str, n: int = 60) -> str:
 # gesprochen hat. Eine lokale Stimme zaehlt nie und wird nie begrenzt.
 
 def _sprech_weg(c: _Lauf) -> str | None:
-    """"direkt", "dienst" oder None (ohne Zaehler: nicht zaehlen, nicht begrenzen)."""
-    if c.tageszaehler is None:
+    """"direkt", "dienst" oder None (ohne Zaehler oder mit dem Schalter nur lokal: nicht zaehlen, nicht
+    begrenzen; die lokale Stimme zaehlt nie)."""
+    if c.tageszaehler is None or nur_lokal():
         return None
     return "direkt" if direkt_elevenlabs() else "dienst"
 
@@ -1077,16 +1088,15 @@ def _sprechen_gezaehlt(c: _Lauf, weg: str | None, aid8: str, nr: int, text: str,
     Schluesselwoerter weiter passt.
     Schalter nur lokal (`nur_lokal`): zusaetzlich `senden=kurzform_probe.lokal_senden`, jeder Satz geht also mit
     der lokalen Stimme an den Sprech-Dienst; nennt die Antwort eine andere, scheitert die Szene (StimmeFehler).
-    Gebucht wird dann nichts, denn der Arbeiter hat keine bezahlte Stimme verlangt. Ohne Schalter bleibt der
-    Aufruf wortgleich wie bisher."""
-    lokal = nur_lokal()
-    weiter = {"senden": kurzform_probe.lokal_senden} if lokal else {}
-    if lokal and weg == "dienst":
-        weg = None
+    `weg` ist dann None (`_sprech_weg`): gezaehlt wird nur ein Satz, den der Dienst trotzdem bezahlt sprach, wie
+    ein bezahlter Satz, der danach scheiterte. Ohne Schalter bleibt der Aufruf wortgleich wie bisher."""
+    weiter = {"senden": kurzform_probe.lokal_senden} if nur_lokal() else {}
     try:
         gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {}, **(takt or {}), **weiter)
     except Exception as e:
-        if weg == "direkt":
+        if _bezahlt_trotz_schalter(e) and c.tageszaehler is not None:
+            _dienst_buchen(c, aid8, nr, "fehler")
+        elif weg == "direkt":
             _buchen(c, "ergebnis", aid8, nr, weg, "fehler")
         elif weg == "dienst" and getattr(e, "elevenlabs", False) is True:
             _dienst_buchen(c, aid8, nr, "fehler")
@@ -1221,7 +1231,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     if _nur_lokal_gesperrt():       # vor dem Nehmen: keine Leihe, nichts gesprochen, nichts gebucht
         if not _szene_wartet(c, werk):
             return None
-        _tag_hinweis(c, aid, "stimme_nur_lokal", SATZ_NUR_LOKAL)      # einmal je Werk und Prozess
+        _tag_hinweis(c, aid, f"stimme_nur_lokal_{c.heute():%Y_%m_%d}", SATZ_NUR_LOKAL)    # einmal je Werk und Tag
         return "wartet"
     naechste = _naechste_szene(c, werk)
     if naechste is not None:        # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
