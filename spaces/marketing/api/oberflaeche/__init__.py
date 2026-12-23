@@ -189,9 +189,9 @@ huelle.vorab_auslassen(OHNE_PRUEFUNG)
 
 
 # --- Beim Start von marketing-api (Welle 1b): Marken, die keine Organisation werden koennen ----------------------
-# Der Hook haengt am Router; server.py bindet ihn ein und uebernimmt damit den Start (api/server.py bleibt unberuehrt,
-# test_migration_112.test_kein_video_py_server_py). FastAPI ruft einen Router-Hook ueber include_router zweimal auf
-# (on_startup und zusammengefuehrte lifespan): darum startet die Pruefung je Prozess hoechstens einmal.
+# Der Hook haengt am Router; server.py bindet ihn ein und uebernimmt damit den Start. FastAPI ruft einen Router-Hook
+# ueber include_router zweimal auf (on_startup und zusammengefuehrte lifespan): darum startet die Pruefung je Prozess
+# hoechstens einmal.
 
 def mandanten_warnungen(mandanten: list) -> list[str]:
     """Je Zeile aus marketing.mandanten, deren id kein Kurzname einer Marke ist (^[a-z][a-z0-9]{1,30}$,

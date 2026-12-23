@@ -470,7 +470,7 @@ def test_getipptes_ja_im_chat_loest_nichts_aus(): ...
   2. Sichern (Rumpf von `pult_mandant_loeschen`), 118 einspielen, `verify_118` laufen lassen. Vor dem Push nach
      `master`: Ohne 118 lehnt auch „Verbessern“ auf der Prüfseite ab; Ansehen, „Wünsche speichern“ und „Nur Ton neu“
      gehen weiter.
-  3. API, dann Modell-Tür, dann Chat-Arbeiter neu starten; Gesundheit über `/healthz`.
+  3. API, dann Modell-Tür, dann Chat-Arbeiter neu starten; Gesundheit über `/api/health`, `/healthz`, `/`.
   4. Probe im Chat an einem Video, das der Betreiber nennt; das Ja drückt er selbst (kann Geld kosten).
   Rückweg: erst die drei Dienste auf den alten Stand, dann `rueckweg/118_…`; die Fassungen sind danach weg. Dazu die Regel
   „094, 095, 104, 107, 108, 110 und 117 nie ohne danach 118“.
