@@ -74,6 +74,8 @@ Konnektoren, danach keiner, auch beim direkten Aufruf der CLI ohne die Hülle.
 
 Was bleibt:
 
+- Die Sperre der Konnektoren gilt für die CLI. Der Agent kann die Anmeldung lesen und könnte die Konnektoren damit
+  selbst anzusprechen versuchen; im Netz ist ihre Adresse nicht gesperrt. Ob das gelänge, ist nicht geprüft.
 - Der Agent kann jede Adresse im Internet per HTTPS erreichen, nicht nur das Modell.
 - Er teilt sich den Benutzer mit Open Design. Er kann also dessen Daten, andere Projekte darin und die Anmeldung der CLI
   lesen und Open Design ohne Schlüssel ansprechen.
@@ -91,7 +93,7 @@ der CLI (`DISABLE_TELEMETRY` und weitere). Belegt am 23.12.2026:
   IPv6-Nachbarsuche des Kernels. Eine Gegenprobe am Ende tauchte in der Messung auf.
 
 Im ersten echten Lauf (24.12.2026, 36 Sekunden) gingen Verbindungen nur an `api.anthropic.com` und
-`mcp-proxy.anthropic.com`, die Adresse der Konnektoren, die seitdem gesperrt sind. Erneut messen:
+`mcp-proxy.anthropic.com`, die Adresse der Konnektoren, die die CLI seitdem nicht mehr lädt. Erneut messen:
 
 ```powershell
 wsl -d vibemind-entwurf -u root --cd / -- /usr/local/lib/vibemind/verkehr.sh 600

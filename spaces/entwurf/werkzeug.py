@@ -1,7 +1,7 @@
 """Schmale Schicht zum Entwurfswerkzeug: Projekt, Hochladen, Lauf, Dateien. Nur HTTP auf 127.0.0.1.
 
-Am echten Werkzeug (0.27.4) ausprobiert ist alles ausser dem Abbrechen, unten mit "ungeprueft" markiert.
-Alles, was zurueckkommt, gilt als fremde Eingabe.
+Am echten Werkzeug (0.27.4) ausprobiert ist jeder Aufruf ausser dem Abbrechen (unten "ungeprueft"), der ganze Weg nur
+mit einer Attrappe statt der CLI und nur bis `succeeded`. Alles, was zurueckkommt, gilt als fremde Eingabe.
 """
 from __future__ import annotations
 

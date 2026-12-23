@@ -170,7 +170,8 @@ Modell auf.
 **Der erste echte Lauf (24.12.2026) ergab keine Seite.** Open Design arbeitet in der Vorgabe in zwei Läufen: Der erste
 plant nur, danach startet von selbst ein zweiter und baut. Der Dienst nahm das Ende des ersten für das Ende des
 Auftrags. Behoben ist das durch `OD_NEXT_STRATEGY_ROLLOUT=off` in `umgebung/abteil.sh`, damit baut ein einziger Lauf.
-Rückfragen verbieten `skipDiscoveryBrief` beim Anlegen des Projekts und der Auftragstext.
+Nach einem vorübergehenden Fehler kann Open Design die CLI darin noch bis zu zweimal starten; der Tageszähler bucht
+einen. `skipDiscoveryBrief` schaltet den Fragebogen ab, der Auftragstext verbietet jede Rückfrage.
 
 Danach lief ein Auftrag durch das echte Werkzeug (0.27.4) bis zur fertigen Fassung, mit einer Attrappe an der Stelle
 der Agenten-CLI. Belegt sind damit Anlegen, Hochladen, Start, Stand und Abholen. Der Platzhalter in

@@ -48,8 +48,11 @@ def test_abteil_laesst_kein_privates_netz_zu():
 
 def test_open_design_baut_in_einem_lauf():
     """Sonst plant der erste Lauf nur, und der Dienst haelt dessen Ende fuer das Ende des Auftrags."""
-    start = (UMGEBUNG / "abteil.sh").read_text(encoding="utf-8").rpartition("exec $frei env -i")[2]
-    assert "OD_NEXT_STRATEGY_ROLLOUT=off" in start.partition("node /opt")[0]
+    skript = (UMGEBUNG / "abteil.sh").read_text(encoding="utf-8").replace("\\\n", " ")
+    [start] = [zeile for zeile in skript.splitlines() if zeile.endswith("--no-open")]
+    umgebung, node, _ = start.partition(" node ")
+    assert node and "#" not in start
+    assert "OD_NEXT_STRATEGY_ROLLOUT=off" in umgebung.split()
 
 
 def test_cli_laedt_keine_konnektoren_des_kontos():
