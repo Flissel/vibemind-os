@@ -218,6 +218,12 @@ def test_bereit_ohne_ffmpeg(monkeypatch: pytest.MonkeyPatch, stueck: str) -> Non
     assert satz is not None and "ffmpeg" in satz
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg fehlt")
+def test_bereit_mit_echtem_ffmpeg() -> None:
+    echt = Augen.echt()
+    assert bereit(augen(clip=echt.clip, clipbild=echt.clipbild)) is None
+
+
 def fastembed_attrappe(monkeypatch: pytest.MonkeyPatch, fehler: Exception | None = None) -> list[tuple]:
     """Setzt ``fastembed`` durch ein Modul ohne Modell; die Liste haelt, womit geladen und was gemessen wurde."""
     aufrufe: list[tuple] = []

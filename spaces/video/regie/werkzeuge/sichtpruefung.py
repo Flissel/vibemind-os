@@ -135,16 +135,18 @@ def _clipbild(clip: Path, sekunde: float, ziel: Path) -> None:
 
 
 def bereit(augen: Augen) -> str | None:
-    """``None``, wenn die Pruefung laufen kann, sonst ein Satz. Probiert alle Augen an einem gezeichneten Bild, das
-    ffmpeg auch als Clip liest."""
+    """``None``, wenn die Pruefung laufen kann, sonst ein Satz. Probiert alle Augen an einem gezeichneten Bild und einem
+    kleinen bewegten GIF, das ffmpeg wie einen Clip liest."""
     with tempfile.TemporaryDirectory(prefix="sicht-", ignore_cleanup_errors=True) as ordner:
-        probe = Path(ordner) / "probe.jpg"
-        Image.linear_gradient("L").resize((BREITE_MIN, BREITE_MIN * 9 // 16)).convert("RGB").save(probe)
+        probe, clip = Path(ordner) / "probe.jpg", Path(ordner) / "probe.gif"
+        verlauf = Image.linear_gradient("L").resize((BREITE_MIN, BREITE_MIN * 9 // 16))
+        verlauf.convert("RGB").save(probe)
+        verlauf.save(clip, save_all=True, append_images=[ImageOps.flip(verlauf)] * 2, duration=200)
         try:
             _schrift([probe], augen)
             augen.motiv(probe, "a soft grey gradient")
-            augen.clip(probe)
-            augen.clipbild(probe, 0.0, Path(ordner) / "clip.png")
+            augen.clip(clip)
+            augen.clipbild(clip, 0.0, Path(ordner) / "clip.png")
         except PruefungFehlt as fehler:
             return str(fehler)
         except RenderFehler:
