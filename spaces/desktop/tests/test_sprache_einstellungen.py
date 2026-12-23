@@ -1,0 +1,140 @@
+"""Einstellungen des Sprachdienstes: jede Zeile der Tabelle mit gutem und schlechtem Wert."""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from spaces.desktop.sprache.einstellungen import Einstellungen, EinstellungsFehler, laden
+
+SCHLUESSEL = "k" * 31 + "Z"          # 32 Zeichen, gerade lang genug
+
+
+def test_vorgaben_ohne_jede_angabe():
+    assert laden({}) == Einstellungen(
+        port=8180, brain_url="http://127.0.0.1:5000", modell="small", mikrofon=False,
+        taste="strg_rechts", taste_code=0xA3, bedenkzeit_s=1.5, schluessel="")
+
+
+def test_ohne_umgebung_gilt_die_des_prozesses(monkeypatch):
+    monkeypatch.setenv("VIBEMIND_SPRACHE_PORT", "8190")
+    monkeypatch.delenv("VIBEMIND_SPRACHE_SCHLUESSEL_FILE", raising=False)
+    assert laden().port == 8190
+
+
+def test_leere_angaben_sind_keine_angaben():
+    namen = ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE")
+    assert laden({f"VIBEMIND_SPRACHE_{n}": " " for n in namen}) == laden({})
+
+
+@pytest.mark.parametrize("wert, port", [("1024", 1024), ("8180", 8180), (" 9000 ", 9000), ("65535", 65535)])
+def test_port_gut(wert, port):
+    assert laden({"VIBEMIND_SPRACHE_PORT": wert}).port == port
+
+
+@pytest.mark.parametrize("wert", ["1023", "65536", "8765", "8766", "0", "-8180", "abc", "81.80", "8_180", "²", "99999999"])
+def test_port_schlecht(wert):
+    with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_PORT"):
+        laden({"VIBEMIND_SPRACHE_PORT": wert})
+
+
+@pytest.mark.parametrize("wert", ["http://127.0.0.1:5000", "http://localhost:5001", "http://[::1]:5000",
+                                  "http://127.0.0.1"])
+def test_brain_url_gut(wert):
+    assert laden({"VIBEMIND_SPRACHE_BRAIN_URL": wert}).brain_url == wert
+
+
+@pytest.mark.parametrize("wert", [
+    "https://127.0.0.1:5000", "http://192.0.2.7:5000", "http://example.invalid", "127.0.0.1:5000",
+    "http://127.0.0.1:5000/", "http://127.0.0.1:5000/api", "http://127.0.0.1:5000?a=1", "http://127.0.0.1:5000#a",
+    "http://127.0.0.1@example.invalid", "http://nutzer:geheim@127.0.0.1:5000", "http://localhost.example.invalid",
+    "http://127.0.0.1:0", "http://127.0.0.1:65536", "http://127.0.0.1:", "http://::1:5000", "http://127.0.0.1:5000\n/x",
+])
+def test_brain_url_schlecht_und_die_meldung_nennt_sie_nicht(wert):
+    with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_BRAIN_URL") as fehler:
+        laden({"VIBEMIND_SPRACHE_BRAIN_URL": wert})
+    assert "geheim" not in str(fehler.value)
+
+
+@pytest.mark.parametrize("wert", ["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"])
+def test_modell_gut(wert):
+    assert laden({"VIBEMIND_SPRACHE_MODELL": wert}).modell == wert
+
+
+def test_modell_als_vorhandener_ordner(tmp_path):
+    assert laden({"VIBEMIND_SPRACHE_MODELL": str(tmp_path)}).modell == str(tmp_path)
+
+
+def test_modell_schlecht(tmp_path):
+    datei = tmp_path / "modell.bin"
+    datei.write_bytes(b"")
+    for wert in ("riesig", "fremd/modell", str(tmp_path / "fehlt"), str(datei)):
+        with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_MODELL"):
+            laden({"VIBEMIND_SPRACHE_MODELL": wert})
+
+
+@pytest.mark.parametrize("wert, an", [("1", True), ("0", False), ("true", False), ("ja", False), ("11", False)])
+def test_nur_die_eins_schaltet_das_mikrofon_ein(wert, an):
+    assert laden({"VIBEMIND_SPRACHE_MIKROFON": wert}).mikrofon is an
+
+
+@pytest.mark.parametrize("wert, code", [("strg_rechts", 0xA3), ("pause", 0x13), ("f8", 0x77), ("f9", 0x78)])
+def test_taste_gut(wert, code):
+    e = laden({"VIBEMIND_SPRACHE_TASTE": wert})
+    assert (e.taste, e.taste_code) == (wert, code)
+
+
+def test_taste_schlecht():
+    with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_TASTE"):
+        laden({"VIBEMIND_SPRACHE_TASTE": "leertaste"})
+
+
+@pytest.mark.parametrize("wert, sekunden", [("0", 0.0), ("1.5", 1.5), ("10", 10.0)])
+def test_bedenkzeit_gut(wert, sekunden):
+    assert laden({"VIBEMIND_SPRACHE_BEDENKZEIT": wert}).bedenkzeit_s == sekunden
+
+
+@pytest.mark.parametrize("wert", ["-0.1", "10.1", "nan", "inf", "-inf", "1,5", "gleich"])
+def test_bedenkzeit_schlecht(wert):
+    with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_BEDENKZEIT"):
+        laden({"VIBEMIND_SPRACHE_BEDENKZEIT": wert})
+
+
+def test_schluessel_aus_der_umgebung():
+    assert laden({"VIBEMIND_SPRACHE_SCHLUESSEL": f" {SCHLUESSEL}\n"}).schluessel == SCHLUESSEL
+
+
+@pytest.mark.parametrize("vorsatz", [b"", b"\xef\xbb\xbf"])          # ohne und mit BOM
+def test_schluesseldatei_geht_vor(tmp_path, vorsatz):
+    datei = tmp_path / "schluessel"
+    datei.write_bytes(vorsatz + SCHLUESSEL.encode() + b"\r\n")
+    e = laden({"VIBEMIND_SPRACHE_SCHLUESSEL_FILE": str(datei), "VIBEMIND_SPRACHE_SCHLUESSEL": "u" * 40})
+    assert e.schluessel == SCHLUESSEL
+
+
+def test_unlesbare_schluesseldatei_heisst_kein_schluessel(tmp_path, caplog):
+    """Nie still auf die Umgebung ausweichen: Dort könnte ein vergessener alter Wert stehen."""
+    utf16 = tmp_path / "utf16"
+    utf16.write_text(SCHLUESSEL, encoding="utf-16")
+    for pfad in (tmp_path / "fehlt", tmp_path, utf16, "a\0b"):
+        caplog.clear()
+        e = laden({"VIBEMIND_SPRACHE_SCHLUESSEL_FILE": str(pfad), "VIBEMIND_SPRACHE_SCHLUESSEL": "u" * 40})
+        assert e.schluessel == ""
+        assert "VIBEMIND_SPRACHE_SCHLUESSEL_FILE" in caplog.text
+        assert "u" * 40 not in caplog.text
+
+
+def test_zu_kurzer_schluessel_zaehlt_nicht_und_steht_nicht_im_log(caplog):
+    kurz = "geheim-und-zu-kurz-31-zeichen-x"
+    assert len(kurz) == 31
+    with caplog.at_level(logging.DEBUG):
+        assert laden({"VIBEMIND_SPRACHE_SCHLUESSEL": kurz}).schluessel == ""
+    assert [s.levelno for s in caplog.records] == [logging.WARNING]
+    assert kurz not in caplog.text
+
+
+def test_die_darstellung_zeigt_den_schluessel_nicht():
+    e = laden({"VIBEMIND_SPRACHE_SCHLUESSEL": SCHLUESSEL})
+    assert e.schluessel == SCHLUESSEL
+    assert SCHLUESSEL not in repr(e) and SCHLUESSEL not in str(e)
