@@ -7,10 +7,11 @@ sind erfunden.
 WELCHE KAPUTTE FASSUNG FAENGT DAS?
 -------------------------------------------------------------------------
 Ein Abschnitt, der die gewaehlten Werte nicht vorbelegt (Speichern setzte still alles auf die Vorgabe); eine Stimme
-des Kontos ohne "konto:"; eine Hoerprobe von fremder Adresse oder mit Skript; mehr als 12 Stimmen ohne Aufklappen;
-ein Formular, obwohl 117 fehlt; ein Lesefehler, der die Markenseite umwirft; Kaestchen fuer Ordner oder Ordner-Felder
-im Formular; der Besitzer einer fremden Figur oder irgendetwas einer anderen Marke im HTML; Speichern ohne CSRF oder in
-eine andere Marke als die des Einlasses; ein Hochladen, das ein Bild verliert, oder ein Satz der API, der zum
+des Kontos ohne "konto:"; eine Hoerprobe von fremder Adresse oder mit Skript; Radioknoepfe statt der Auswahlliste,
+eine gewaehlte, nicht gemeldete Stimme, die aus der Liste faellt, oder ein unmaskierter Stimmname; ein Formular,
+obwohl 117 fehlt; ein Lesefehler, der die Markenseite umwirft; Kaestchen fuer Ordner oder Ordner-Felder im Formular;
+der Besitzer einer fremden Figur oder irgendetwas einer anderen Marke im HTML; Speichern ohne CSRF oder in eine andere
+Marke als die des Einlasses; ein Hochladen, das ein Bild verliert, oder ein Satz der API, der zum
 Serverfehler wird; Loeschen ohne Bestaetigung; eine Hoerprobe-Route ohne Signatur oder mit eigenem oeffnen; deutsche
 Reste auf der englischen Seite.
 """
@@ -168,10 +169,10 @@ def test_abschnitt_zeigt_gewaehlte_werte(c, v):
     assert '<option value="tux">Tux – freigegeben</option>' in wahl
     assert ">Vorgabe des Rechners</option>" in wahl and ">keine Figur</option>" in wahl
     # Stimme: "wie im Markenprofil" und jede gemeldete Stimme als konto:<kennung>; gewaehlt: S1
-    assert '<input type="radio" name="stimme" value="">' in a and "wie im Markenprofil" in a
-    assert f'<input type="radio" name="stimme" value="konto:{S1}" checked>' in a
-    assert f'<input type="radio" name="stimme" value="konto:{S2}">' in a
-    assert "Ruhig · premade · de" in a and "Hell · cloned · en" in a
+    wahl = _stimmwahl(a)
+    assert '<option value="">wie im Markenprofil</option>' in wahl
+    assert f'<option value="konto:{S1}" selected>Ruhig · premade · de</option>' in wahl
+    assert f'<option value="konto:{S2}">Hell · cloned · en</option>' in wahl
     # Figuren dieser Marke: Name, Schild, Freigabe-Schalter mit Zahl, Loeschen mit Kaestchen; Vorschlag mit Verwerfen
     assert "<h3>Figuren dieser Marke</h3>" in a
     assert 'name="freigegeben" value="an" checked' in a and "von 2 anderen Marken gewählt" in a
@@ -190,29 +191,123 @@ def test_abschnitt_zeigt_gewaehlte_werte(c, v):
     assert a.count('<input type="hidden" name="firma" value="vibemind">') == formulare
 
 
-def test_stimme_mit_hoerprobe_und_ohne(c, v):
+def _stimmen_feld(a: str) -> str:
+    return a.split('<fieldset class="kp-wahl stimmen">', 1)[1].split("</fieldset>", 1)[0]
+
+
+def _stimmwahl(a: str) -> str:
+    return a.split('<select name="stimme">', 1)[1].split("</select>", 1)[0]
+
+
+def _gewaehlt(a: str) -> list[str]:
+    return re.findall(r'<option value="([^"]*)" selected>', _stimmwahl(a))
+
+
+def test_stimme_ist_eine_auswahlliste(c, v):
     a = _abschnitt(c.get(SEITE, headers=H).text)
-    audios = re.findall(r"<audio [^>]*>", a)
-    assert len(audios) == 1
-    assert 'controls preload="none"' in audios[0]
-    assert f'src="{WEG}/stimmprobe/{S1}?' in audios[0]
-    assert S2 + "?" not in a                      # ohne Probe keine Adresse
-    hell = a.split("Hell · cloned · en", 1)[1].split("</li>", 1)[0]
-    assert "keine Hörprobe" in hell and "<audio" not in hell
-    assert a.count("keine Hörprobe") == 1
-
-
-def test_viele_stimmen_in_details(c, v):
+    assert a.count('<select name="stimme">') == 1
+    assert re.findall(r'<input [^>]*type="radio"[^>]*name="stimme"', a) == [] and 'type="radio"' not in a
+    feld = _stimmen_feld(a)
+    assert feld.startswith("<legend>Stimme</legend><label><span>Stimme</span> <select name=\"stimme\">")
+    wahl = _stimmwahl(a)
+    assert re.findall(r'<option value="([^"]*)"', wahl) == ["", f"konto:{S1}", f"konto:{S2}"]
+    assert re.findall(r"<option [^>]*>([^<]*)</option>", wahl) == ["wie im Markenprofil", "Ruhig · premade · de",
+                                                                   "Hell · cloned · en"]
+    # viele Stimmen: alle in derselben Liste, keine Grenze und kein Aufklappen der Auswahl
     v["stand"]["auswahl"]["stimmen"] = [stimme(n) for n in range(1, 14)]
+    wahl = _stimmwahl(_abschnitt(c.get(SEITE, headers=H).text))
+    assert re.findall(r'<option value="([^"]*)"', wahl) == [""] + [f"konto:Ton{n:04d}abcde" for n in range(1, 14)]
+    assert ">Probe 13 · premade · de</option>" in wahl
+
+
+def test_gewaehlte_stimme_ist_ausgewaehlt(c, v):
     a = _abschnitt(c.get(SEITE, headers=H).text)
-    assert a.count("<details") == 1
-    innen = a.split("<details", 1)[1].split("</details>", 1)[0]
-    assert innen.count('name="stimme" value="konto:') == 13 and "13" in innen
-    assert " open" in a.split("<details", 1)[1].split(">", 1)[0]        # die gewaehlte S1 steht darin
-    assert '<input type="radio" name="stimme" value="">' not in innen  # die Vorgabe bleibt draussen
-    v["stand"]["auswahl"]["stimmen"] = [stimme(n) for n in range(1, 13)]
+    assert _gewaehlt(a) == [f"konto:{S1}"] and _stimmwahl(a).count(" selected") == 1
+    v["stand"]["setup"]["stimme"] = f"konto:{S2}"
     a = _abschnitt(c.get(SEITE, headers=H).text)
-    assert "<details" not in a and a.count('name="stimme" value="konto:') == 12
+    assert _gewaehlt(a) == [f"konto:{S2}"] and _stimmwahl(a).count(" selected") == 1
+    v["stand"]["setup"]["stimme"] = None
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert _gewaehlt(a) == [""] and _stimmwahl(a).count(" selected") == 1
+    assert '<option value="" selected>wie im Markenprofil</option>' in a
+
+
+def test_unbekannte_gewaehlte_stimme_bleibt_waehlbar(c, v):
+    """Ein Name aus dem Startskript, den die Liste des Kontos nicht kennt: eigene Option mit genau diesem Wert,
+    gewaehlt, damit Speichern ohne Anfassen des Feldes ihn behaelt."""
+    v["stand"]["setup"]["stimme"] = "anna"
+    wahl = _stimmwahl(_abschnitt(c.get(SEITE, headers=H).text))
+    assert re.findall(r'<option value="([^"]*)"', wahl) == ["", "anna", f"konto:{S1}", f"konto:{S2}"]
+    assert '<option value="anna" selected>anna</option>' in wahl
+    assert wahl.count(" selected") == 1
+
+
+def test_hoerproben_stehen_unter_der_auswahl(c, v, monkeypatch):
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    feld = _stimmen_feld(a)
+    assert feld.index("</select>") < feld.index("<details")
+    assert feld.count("<details") == 1 and a.count("<details") == 1
+    proben = feld.split('<details class="aufklapp">', 1)[1].split("</details>", 1)[0]
+    assert proben.startswith('<summary>Hörproben</summary><ul class="stimmen">')
+    zeilen = re.findall(r"<li>(.*?)</li>", proben)
+    assert len(zeilen) == 1                                       # nur S1 hat eine Hoerprobe
+    assert zeilen[0].startswith("<span>Ruhig</span> <audio controls preload=\"none\" ")
+    audios = re.findall(r"<audio [^>]*>", a)
+    assert len(audios) == 1 and 'aria-label="Hörprobe: Ruhig"' in audios[0]
+    assert f'src="{WEG}/stimmprobe/{S1}?' in audios[0]
+    assert S2 + "?" not in a and "Hell</span>" not in a       # ohne Probe keine Adresse und keine Zeile
+    assert "keine Hörprobe" not in a
+    # gibt es keine einzige Hoerprobe, fehlt das <details>
+    v["stand"]["auswahl"]["stimmen"] = [stimme(1, probe=False), stimme(2, probe=False)]
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "<details" not in _stimmen_feld(a) and "Hörproben" not in a and "<audio" not in a
+    assert re.findall(r'<option value="([^"]*)"', _stimmwahl(a)) == ["", "konto:Ton0001abcde",
+                                                                     "konto:Ton0002abcde"]
+    # Hoerprobe gemeldet, aber keine signierte Adresse (kein Schluessel): keine Zeile, wie bisher kein <audio>
+    v["stand"]["auswahl"]["stimmen"] = [stimme(1)]
+    assert "<audio" in _abschnitt(c.get(SEITE, headers=H).text)
+    monkeypatch.setattr(marke_video, "probe_adresse", lambda firma, kennung, jetzt=None: None)
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "<audio" not in a and "<details" not in a
+
+
+def test_ohne_gemeldete_stimmen(c, v):
+    v["stand"]["auswahl"]["stimmen"] = []
+    v["stand"]["setup"]["stimme"] = None
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    feld = _stimmen_feld(a)
+    assert re.findall(r'<option value="([^"]*)"', _stimmwahl(a)) == [""]
+    assert feld.index("</select>") < feld.index('<p class="leer">Der Rechner hat noch keine Stimmen gemeldet.</p>')
+    assert "<details" not in feld
+    # die gewaehlte, nicht gemeldete Stimme bleibt in der Liste
+    v["stand"]["setup"]["stimme"] = "anna"
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert re.findall(r'<option value="([^"]*)"', _stimmwahl(a)) == ["", "anna"] and _gewaehlt(a) == ["anna"]
+    assert "Der Rechner hat noch keine Stimmen gemeldet." in a
+
+
+def test_namen_werden_maskiert(c, v):
+    v["stand"]["auswahl"]["stimmen"] = [{"kennung": S1, "name": '<b>"x"', "art": "premade", "sprache": "de",
+                                         "hoerprobe": True}]
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "<b>" not in a and '"x"' not in a
+    assert f'<option value="konto:{S1}" selected>&lt;b&gt;&quot;x&quot; · premade · de</option>' in _stimmwahl(a)
+    assert "<span>&lt;b&gt;&quot;x&quot;</span> <audio " in a
+    assert 'aria-label="Hörprobe: &lt;b&gt;&quot;x&quot;"' in a
+    v["stand"]["setup"]["stimme"] = '<b>"x"'                    # auch die unbekannte gewaehlte
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert "<b>" not in a
+    assert '<option value="&lt;b&gt;&quot;x&quot;" selected>&lt;b&gt;&quot;x&quot;</option>' in a
+
+
+def test_stimme_auswahl_englisch(c, v):
+    c.cookies.set("sprache", "en")
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    feld = _stimmen_feld(a)
+    assert feld.startswith("<legend>Voice</legend><label><span>Voice</span> ")
+    assert '<option value="">as in the brand profile</option>' in _stimmwahl(a)
+    assert "<summary>Voice samples</summary>" in feld and 'aria-label="Voice sample: Ruhig"' in feld
+    assert "Hörprobe" not in a and "Stimme<" not in a
 
 
 def test_nicht_eingerichtet_ohne_formular(c, v):
@@ -239,7 +334,7 @@ def test_nichts_gemeldet_saetze(c, v):
     assert "Der Rechner hat noch keine Stimmen gemeldet." in a
     assert "Dieser Marke ist noch kein Ordner zugeteilt." in a
     assert "Der Rechner hat noch keine Ordner gemeldet." not in a
-    assert "wie im Markenprofil" in a and '<input type="radio" name="stimme" value="" checked>' not in a
+    assert "wie im Markenprofil" in a and '<option value="" selected>' not in _stimmwahl(a)
     assert "Ist ein Skill gewählt" not in a      # ohne Skill kein Satz dazu
 
 
@@ -279,7 +374,7 @@ def test_hinweis_stimme_nicht_gemeldet(c, v):
     v["stand"]["setup"].update(stimme="konto:Weg0001abcde", hinweise=["stimme_nicht_gemeldet"])
     a = _abschnitt(c.get(SEITE, headers=H).text)
     assert "Die gewählte Stimme gibt es im Konto nicht mehr. Videos warten, bis eine andere gewählt ist." in a
-    assert 'value="konto:Weg0001abcde" checked' in a
+    assert '<option value="konto:Weg0001abcde" selected>konto:Weg0001abcde</option>' in _stimmwahl(a)
     v["stand"]["setup"]["hinweise"] = []
     assert "Die gewählte Stimme gibt es im Konto nicht mehr." not in _abschnitt(c.get(SEITE, headers=H).text)
 
@@ -517,7 +612,7 @@ def test_englisch(c, v):
     v["stand"]["setup"]["code_ordner"] = []
     a = _abschnitt(c.get(SEITE, headers=H).text)
     for satz in ("Slide set", "as the computer sets it", "Plain", "Explainer frame with figure",
-                 "computer default", "no figure", "– shared", "as in the brand profile", "no voice sample",
+                 "computer default", "no figure", "– shared", "as in the brand profile", "Voice samples",
                  "Figures of this brand", "chosen by 2 other brands", "Upload a new figure", "Discard",
                  "Folders are assigned by the operator.", "Images from: fotos", "Code from: none",
                  "The chosen figure is no longer shared.",
