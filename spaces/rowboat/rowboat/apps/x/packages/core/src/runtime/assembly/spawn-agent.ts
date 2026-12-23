@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): children of desktop chats are exempt from the headless sandbox (Teil E).
+// Modified for VibeMind (Flissel/rowboat vibemind): children of desktop chats are exempt from the headless sandbox (Teil E); a session parent counts only with a human (shell lock); a child carries the parent turn's brand (organisation).
 import { z } from "zod";
 import type { TurnAnalytics } from "@x/shared/dist/analytics.js";
 import {
@@ -124,6 +124,11 @@ export async function runSpawnedAgent(
     // VibeMind Teil E: a child of a desktop user chat is not sandboxed;
     // children of anything else (headless runs, unreadable parents) are.
     let parentIsDesktopUser = false;
+    // VibeMind Welle 1c: the child acts for exactly the parent's brand, read
+    // from the parent's durable turn_created. SpawnAgentInput has no field for
+    // it, so the model can neither set nor change it. No parent brand (or an
+    // unreadable parent) means no brand for the child.
+    let parentOrganisation: string | undefined;
     try {
         const parent = reduceTurn(
             (await turnRuntime.getTurn(opts.parentTurnId)).events,
@@ -138,11 +143,15 @@ export async function runSpawnedAgent(
         parentModel = parentAgent.resolved.model;
         parentAnalytics = parent.definition.analytics ?? parentAnalytics;
         const pd = parent.definition;
+        // VibeMind shell lock: a session parent counts only with a human
+        // (a copilot_chat session run without one, e.g. a to-do run, does not).
         parentIsDesktopUser =
             !pd.config.channel &&
             ((pd.sessionId !== null &&
+                pd.config.humanAvailable === true &&
                 (pd.analytics?.useCase ?? "copilot_chat") === "copilot_chat") ||
                 (pd.sessionId === null && pd.config.sandbox?.exempt === true));
+        parentOrganisation = pd.config.organisation;
     } catch {
         // Parent unreadable (legacy runs path): fall back to app defaults.
         parentModel = undefined;
@@ -212,6 +221,7 @@ export async function runSpawnedAgent(
             ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
             signal: opts.signal,
             ...(parentIsDesktopUser ? { sandbox: { exempt: true } } : {}),
+            ...(parentOrganisation === undefined ? {} : { organisation: parentOrganisation }),
         });
     } catch (error) {
         // Resolution failures (unknown agent id, unknown tool name) reject

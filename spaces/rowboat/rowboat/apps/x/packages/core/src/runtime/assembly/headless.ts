@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): HeadlessAgentOptions.sandbox (Teil E).
+// Modified for VibeMind (Flissel/rowboat vibemind): HeadlessAgentOptions.sandbox (Teil E), HeadlessAgentOptions.organisation.
 import type { z } from "zod";
 import type { UseCase } from "@x/shared/dist/analytics.js";
 import type { AssistantMessage } from "@x/shared/dist/message.js";
@@ -52,6 +52,10 @@ export interface HeadlessAgentOptions {
     // run's own target here (live note, bg-task folder, ...); spawn-agent sets
     // exempt for children of a desktop user chat.
     sandbox?: TurnSandboxScope;
+    // Modified for VibeMind (Flissel/rowboat vibemind): the active brand the
+    // run acts for (turn_created.config.organisation). spawn-agent sets it to
+    // the parent turn's brand, unchanged; other runners leave it unset.
+    organisation?: string;
 }
 
 export interface HeadlessAgentResult {
@@ -181,6 +185,9 @@ export class HeadlessAgentRunner implements IHeadlessAgentRunner {
                 ...(options.sandbox === undefined
                     ? {}
                     : { sandbox: options.sandbox }),
+                ...(options.organisation === undefined
+                    ? {}
+                    : { organisation: options.organisation }),
             },
         });
 

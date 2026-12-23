@@ -1,9 +1,13 @@
+// Modified for VibeMind (Flissel/rowboat vibemind): human presence by origin on the live channel: a connection whose upgrade carries x-rowboat-human (any value, the rule of server.ts via announcedAsProgram; header only, no query parameter) is a program, and broadcast skips the human-only channels (EMBED_HUMAN_ONLY_PUSH, the terminal output) for it.
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket } from 'ws';
 import { z } from 'zod';
 import { isDurableTurnEvent, type TurnBusEvent } from '@x/shared/dist/turns.js';
+import { isEmbedHumanOnlyPush } from '@x/shared/dist/embed-channels.js';
+import { HUMAN_ABSENT_HEADER } from '@x/core/dist/security/human-presence-header.js';
 import { extractBearer, tokenMatches } from './auth.js';
+import { announcedAsProgram } from './auth-context.js';
 
 // One WebSocket at /events carries every push channel. Delivery mirrors the
 // Electron-window semantics in apps/main/src/ipc.ts: durable events broadcast
@@ -53,6 +57,8 @@ interface Connection {
   helloed: boolean;
   deltaSubs: Set<string>;
   capabilities: Set<string>;
+  // VibeMind: the upgrade announced the connection as a program (x-rowboat-human).
+  unattended: boolean;
 }
 
 const HELLO_TIMEOUT_MS = 5000;
@@ -111,7 +117,10 @@ export function createWsHub(): WsHub {
   };
 
   const broadcast = (channel: PushChannel, payload: unknown) => {
+    // VibeMind: the terminal output belongs to the terminal a human opened.
+    const humanOnly = isEmbedHumanOnlyPush(channel);
     for (const conn of connections) {
+      if (humanOnly && conn.unattended) continue;
       if (conn.helloed) send(conn, { type: 'event', channel, payload });
     }
   };
@@ -159,8 +168,16 @@ export function createWsHub(): WsHub {
       });
     });
 
-    wss.on('connection', (socket: WebSocket) => {
-      const conn: Connection = { socket, seq: 0, helloed: false, deltaSubs: new Set(), capabilities: new Set() };
+    wss.on('connection', (socket: WebSocket, request: IncomingMessage) => {
+      const conn: Connection = {
+        socket,
+        seq: 0,
+        helloed: false,
+        deltaSubs: new Set(),
+        capabilities: new Set(),
+        // Header only: a ?token= browser client cannot announce itself.
+        unattended: announcedAsProgram(request.headers[HUMAN_ABSENT_HEADER]),
+      };
       connections.add(conn);
 
       const helloTimer = setTimeout(() => {

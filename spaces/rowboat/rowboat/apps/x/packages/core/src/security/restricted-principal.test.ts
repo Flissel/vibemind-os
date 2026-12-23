@@ -25,8 +25,12 @@ const {
     originIsRestricted,
     answeredByForOrigin,
     forwardHeadersForOrigin,
+    humanPresentForOrigin,
+    HUMAN_ABSENT_HEADER,
+    HUMAN_ABSENT_VALUE,
     embedMayServe,
 } = await import("./restricted-principal.js");
+type CallerOrigin = import("./restricted-principal.js").CallerOrigin;
 const { ipcSchemas } = await import("@x/shared/dist/ipc.js");
 
 const deps = { codeSessionCwd: async (id: string) => (id === "ws" ? root : id === "other" ? path.join(root, "knowledge") : null) };
@@ -263,23 +267,56 @@ describe("embed trust switch", () => {
         expect(originIsRestricted("embed")).toBe(!EMBED_IS_TRUSTED);
     });
 
-    it.each([true, false])("trusted=%s: the renderer is never restricted, a call with no recorded origin always is", (trusted) => {
-        expect(originIsRestricted("renderer", trusted)).toBe(false);
-        expect(originIsRestricted("unknown", trusted)).toBe(true);
-        expect(originIsRestricted("embed", trusted)).toBe(!trusted);
+    // Human presence: an embed connection that announced itself as a program
+    // ("embed-agent") keeps the embed's trust but is never the human. The
+    // announcement can only lower, never raise.
+    const PRINCIPAL = { "x-rowboat-principal": "restricted" };
+    const ABSENT = { "x-rowboat-human": "absent" };
+    const table: Array<{
+        origin: CallerOrigin;
+        trusted: boolean;
+        restricted: boolean;
+        human: boolean;
+        headers: Record<string, string>;
+    }> = [
+        { origin: "renderer", trusted: true, restricted: false, human: true, headers: {} },
+        { origin: "renderer", trusted: false, restricted: false, human: true, headers: {} },
+        { origin: "embed", trusted: true, restricted: false, human: true, headers: {} },
+        { origin: "embed", trusted: false, restricted: true, human: false, headers: PRINCIPAL },
+        { origin: "embed-agent", trusted: true, restricted: false, human: false, headers: ABSENT },
+        { origin: "embed-agent", trusted: false, restricted: true, human: false, headers: { ...PRINCIPAL, ...ABSENT } },
+        { origin: "unknown", trusted: true, restricted: true, human: false, headers: PRINCIPAL },
+        { origin: "unknown", trusted: false, restricted: true, human: false, headers: PRINCIPAL },
+    ];
+
+    it.each(table)("$origin, trusted=$trusted: restricted=$restricted", ({ origin, trusted, restricted }) => {
+        expect(originIsRestricted(origin, trusted)).toBe(restricted);
     });
 
-    it.each([true, false])("trusted=%s: who answered a permission request", (trusted) => {
-        expect(answeredByForOrigin("renderer", trusted)).toBe("human");
-        expect(answeredByForOrigin("unknown", trusted)).toBe("delegated");
-        expect(answeredByForOrigin("embed", trusted)).toBe(trusted ? "human" : "delegated");
+    it.each(table)("$origin, trusted=$trusted: human present=$human", ({ origin, trusted, human }) => {
+        expect(humanPresentForOrigin(origin, trusted)).toBe(human);
     });
 
-    it.each([true, false])("trusted=%s: the principal header on calls forwarded to the server", (trusted) => {
-        const restrictedHeader = { "x-rowboat-principal": "restricted" };
-        expect(forwardHeadersForOrigin("renderer", trusted)).toEqual({});
-        expect(forwardHeadersForOrigin("unknown", trusted)).toEqual(restrictedHeader);
-        expect(forwardHeadersForOrigin("embed", trusted)).toEqual(trusted ? {} : restrictedHeader);
+    it.each(table)("$origin, trusted=$trusted: who answered a permission request", ({ origin, trusted, human }) => {
+        expect(answeredByForOrigin(origin, trusted)).toBe(human ? "human" : "delegated");
+    });
+
+    it.each(table)("$origin, trusted=$trusted: the headers on calls forwarded to the server", ({ origin, trusted, headers }) => {
+        expect(forwardHeadersForOrigin(origin, trusted)).toEqual(headers);
+    });
+
+    it("the default switch value applies when none is given", () => {
+        for (const { origin, restricted, human, headers } of table.filter((row) => row.trusted === EMBED_IS_TRUSTED)) {
+            expect(originIsRestricted(origin), origin).toBe(restricted);
+            expect(humanPresentForOrigin(origin), origin).toBe(human);
+            expect(answeredByForOrigin(origin), origin).toBe(human ? "human" : "delegated");
+            expect(forwardHeadersForOrigin(origin), origin).toEqual(headers);
+        }
+    });
+
+    it("names the human-absent header", () => {
+        expect(HUMAN_ABSENT_HEADER).toBe("x-rowboat-human");
+        expect(HUMAN_ABSENT_VALUE).toBe("absent");
     });
 
     it.each([true, false])("trusted=%s: app://workspace serves protected entries to the embed only when trusted", async (trusted) => {
@@ -306,6 +343,15 @@ describe("restricted caller: Spaces authority, tool execution, app consent (fix 
             "oauth:deliverLoopbackCallback", "referral:claim",
         ]) {
             expect(RESTRICTED_DENIED_CHANNELS.has(channel), channel).toBe(true);
+        }
+    });
+
+    // The terminal channels start and drive a shell on the core's machine:
+    // only a human (the hosts also refuse every caller that is not the human).
+    it("denies the terminal channels", async () => {
+        for (const channel of ["terminal:ensure", "terminal:input", "terminal:resize", "terminal:dispose"]) {
+            expect(RESTRICTED_DENIED_CHANNELS.has(channel), channel).toBe(true);
+            expect(await refused(channel, {}), channel).toBe(true);
         }
     });
 

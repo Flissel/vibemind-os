@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): executeMcpTool forwards ToolContext.trustedMcp to executeTool; addMcpServer writes a stdio entry only with ToolContext.humanApproved (#330 Task 17).
+// Modified for VibeMind (Flissel/rowboat vibemind): executeMcpTool forwards ToolContext.trustedMcp to executeTool and ToolContext.organisation (executeTool sets the handover's marke from it); addMcpServer writes a stdio entry only with ToolContext.humanApproved (#330 Task 17); entries reach the model only with secret values hidden (error texts already arrive cleaned from mcp.ts), and hidden placeholders are never written back (mcp/verdeckt.ts).
 // Builtin tools: mcp domain. Entries moved VERBATIM from the historical
 // monolith — the merge order in ../builtin-tools.ts preserves the original
 // catalog key order (provider-payload bytes; see the key-order test there).
@@ -6,6 +6,7 @@
 import { z } from "zod";
 import type { ToolContext } from "../exec-tool.js";
 import { executeTool, listServers, listTools } from "../../../mcp/mcp.js";
+import { enthaeltVerdecktes } from "../../../mcp/verdeckt.js";
 import container from "../../../di/container.js";
 import { IMcpConfigRepo } from "../../../mcp/repo.js";
 import { approveStdioEntry } from "../../../mcp/stdio-approvals.js";
@@ -36,6 +37,16 @@ export const mcpTools: z.infer<typeof BuiltinToolsSchema> = {
                     };
                 }
                 const definition = validationResult.data;
+
+                // VibeMind: listMcpServers shows secret values as "[hidden]".
+                // Writing such a definition back would replace the real
+                // secret with the placeholder, so nothing is written.
+                if (enthaeltVerdecktes(definition)) {
+                    return {
+                        success: false,
+                        error: 'This definition contains "[hidden]" placeholders from listMcpServers. Hidden values cannot be written back: saving them would replace the real secret. Ask the human to enter the value or to change the server in Settings.',
+                    };
+                }
 
                 // VibeMind (ticket #330, Task 17): a stdio entry starts a
                 // process, so it is written (and approved to start) only when
@@ -70,12 +81,12 @@ export const mcpTools: z.infer<typeof BuiltinToolsSchema> = {
 
     listMcpServers: {
         permission: "none",
-        description: 'List all available MCP servers from the configuration',
+        description: 'List all available MCP servers from the configuration. Secret values (header values, env values, command arguments and everything in a URL after the host) are shown as "[hidden]".',
         inputSchema: z.object({}),
         execute: async () => {
             try {
                 const result = await listServers();
-                
+
                 return {
                     result,
                     count: Object.keys(result.mcpServers).length,
@@ -123,11 +134,17 @@ export const mcpTools: z.infer<typeof BuiltinToolsSchema> = {
             try {
                 // VibeMind: a prompt-free (trusted) call connects only if the
                 // entry used now still has the checked URL (mcp.ts executeTool).
+                // The handover's `marke` comes from the run, not the model:
+                // only the run's brand is handed on, executeTool sets or
+                // removes `marke` on the entry it resolves.
                 const result = await executeTool(
                     serverName,
                     toolName,
                     args,
-                    ctx?.trustedMcp ? { vertraut: ctx.trustedMcp } : {},
+                    {
+                        ...(ctx?.trustedMcp ? { vertraut: ctx.trustedMcp } : {}),
+                        ...(ctx?.organisation ? { organisation: ctx.organisation } : {}),
+                    },
                 );
                 return {
                     success: true,

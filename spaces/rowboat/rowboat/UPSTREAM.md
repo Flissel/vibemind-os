@@ -8,14 +8,43 @@ To re-pin the kernel plugin catalog, change `DESKTOP_PLUGIN_CATALOG_PIN` on bran
 Flissel/rowboat (in `apps/x/apps/renderer/src/lib/rowboat-plugin-api.ts`), then run the sync.
 
 - Fork: https://github.com/Vibemind-LAB/vibemind-business-data-space (branch `vibemind`)
-- Fork commit: `d4d2eeb3742e39455b7533d9ba799c63459ac5b0`
-- Note: this fork commit is on the local branch `cc/haengender-lauf` of Flissel/rowboat (nine commits on top of `b25fde636`), not pushed and not merged into `vibemind` yet.
+- Fork commit: `af90c8c9574b04a0544071e6a58e9cd17b95580c`
+- Note: this fork commit is on the local branch `cc/browser-sperre-ohne-menschen` of Flissel/rowboat (29 commits on top of `d4d2eeb37`), not pushed and not merged into `vibemind` yet.
 - Upstream base: rowboatlabs/rowboat `72e9d8c`
 - EHL repo: https://github.com/Flissel/ehl-munich-2026 (`schema/`)
 - EHL commit: `44c1024c7804c696bc283bd14a9d08bd87a38230`
 
 ## Patches on top of upstream (EHL hierarchy graph, VibeMind)
 
+- af90c8c95 feat(server): Live-Kanal gibt Terminal-Ausgabe nicht an angemeldete Programme
+- a14fc6f28 test(sessions): nicht lesbarer Lauf lenkt nichts, Eintraege bleiben in Reihenfolge
+- 7866a692e fix(runtime): eingebauter Browser nur mit ausdruecklich begleitetem Lauf, auch in der alten Laufzeit
+- c99af85ba feat(server): Terminal-Ausgabe geht nicht an angemeldete Programme
+- dbdb3751f feat(terminal): Terminal-Kanaele nur fuer einen Menschen
+- 07632a048 feat(server): Einbettung bestaetigt die Anmeldung als Programm
+- 6164eb136 merge: laufender Stand (Pfadgrenze, Marke am Lauf) in die Sperren fuer Laeufe ohne Menschen
+- ca9e4ed24 fix(core): wer kein Mensch ist, aendert, setzt fort und antwortet nur ohne Menschen
+- 2df708af2 feat(server): Mensch dabei folgt dem Aufrufer, nicht der Anfrage
+- 3c62c96a9 feat(core): Mensch dabei nach Herkunft
+- 2d0277b71 fix(core): launch-code-task in keinem Lauf, Sperrtext nach toolId
+- aaa210a21 feat(core): Coding-Agenten fallen unter die Shell-Sperre
+- edcf077b3 fix(core): Shell-Sperre auch bei Skill-Zusaetzen, gespeicherten Werkzeugsaetzen und Unter-Agenten
+- b6e8ad1f1 feat(core): eingebautes Shell-Werkzeug nur in Laeufen mit einem Menschen
+- 8073d1e4a test(core): Beleg zur Rueckfrage bei Shell-Befehlen von der Erlaubnisliste
+- 1f76e75ba fix(core): kaputte MCP-Konfiguration zitiert die Datei nicht mehr, Fehlertexte lesbarer
+- a0fa3f005 fix(core): MCP-Fehlertexte werden an der Quelle bereinigt
+- 929209f26 fix(core): MCP-Eintraege werden nur verdeckt aufgelistet
+- 0ffcda0d8 fix(core): Laeufe ohne Menschen starten keine begleiteten Aufgaben-Laeufe
+- ef2508a44 feat(core): eingebauter Browser nur in Zuegen mit einem Menschen
+- 8275e1cd1 test(core): Beleg, dass Laeufe ohne Menschen den eingebauten Browser bekommen
+- ab527aef3 chore(runtime): Testadresse und Kommentar neutral gefasst
+- cd66271e6 fix(runtime): wartende Nachricht laeuft auch nach einem gescheiterten Lauf
+- 0e4681b14 fix(runtime): Kind-Lauf erbt die Marke des Eltern-Laufs
+- 14d844762 test(runtime): Freigabe-Antwort bleibt beim Lauf und seiner Marke
+- fd0335c7d fix(runtime): Nachricht steuert nur einen Lauf derselben Marke
+- 2eaf976dc feat(server): Kopf X-VibeMind-Organisation gilt fuer den Lauf
+- 3ad5402ca fix(runtime): Markenregel zentral am aufgeloesten MCP-Eintrag
+- 9a4289cc2 feat(runtime): aktive Marke am Lauf, Kern setzt das Argument der Videouebergabe
 - d4d2eeb37 test(server): Pfadgrenze unter Linux - Schreibweise, Symlinks, Hardlinks
 - 3ca180f0a feat(server): Pfadgrenze fuer enge Schluessel
 - c5c405e6e feat(renderer): wartender Lauf sagt, worauf er wartet; Hinweis nach 15 Minuten

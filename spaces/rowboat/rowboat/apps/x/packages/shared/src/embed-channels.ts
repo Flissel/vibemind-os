@@ -5,6 +5,9 @@
 // mirrored – an alle Fenster gesendet (broadcastToWindows, spaces:events, power:caffeinateChanged);
 //            geht zusaetzlich an jede Einbettungs-Verbindung. turns:events: durable Ereignisse hier,
 //            die Text-Deltas kommen absenderbezogen ueber turns:subscribe.
+//            Davon nur fuer Menschen (EMBED_HUMAN_ONLY_PUSH): die Terminal-Ausgabe geht weder in der
+//            Einbettung noch im Live-Kanal des Servers (/events) an eine als Programm angemeldete
+//            Verbindung.
 // sender   – absenderbezogen (event.sender.send); erreicht die Einbettung ueber ihren eigenen Absender.
 // window   – gehoert zu Rowboats eigenem Fenster (Menue, Quick-Ask, PTT, Deeplinks, Meeting-Popup,
 //            Updater, Browser-Bereich, Video-Popout) und geht nie an die Einbettung.
@@ -33,10 +36,22 @@ export const EMBED_WINDOW_PUSH = [
 /** Aufrufe, die ein eigenes Rowboat-Fenster brauchen und eingebettet `embed_unsupported` liefern. */
 export const EMBED_UNSUPPORTED_INVOKE_PREFIXES = ['browser:', 'video:'] as const
 
+/**
+ * Gespiegelte Kanaele, die nur an Verbindungen mit einem Menschen gehen: die Ausgabe des Terminals,
+ * das ein Mensch geoeffnet hat. Eine als Programm angemeldete Verbindung (hello mit unattended: true)
+ * bekommt sie nicht. Jeder Eintrag steht zusaetzlich in EMBED_MIRRORED_PUSH.
+ */
+export const EMBED_HUMAN_ONLY_PUSH = ['terminal:data', 'terminal:exit'] as const
+
 const mirrored: ReadonlySet<string> = new Set(EMBED_MIRRORED_PUSH)
+const humanOnly: ReadonlySet<string> = new Set(EMBED_HUMAN_ONLY_PUSH)
 
 export function isEmbedMirrored(channel: string): boolean {
   return mirrored.has(channel)
+}
+
+export function isEmbedHumanOnlyPush(channel: string): boolean {
+  return humanOnly.has(channel)
 }
 
 export function isEmbedUnsupportedInvoke(channel: string): boolean {

@@ -50,11 +50,12 @@ interface WsProbe {
   closed: Promise<number>;
 }
 
-function connect(url: string, opts?: { token?: string; hello?: boolean }): WsProbe {
-  const socket = new WebSocket(
-    url,
-    opts?.token ? { headers: { authorization: `Bearer ${opts.token}` } } : undefined,
-  );
+function connect(url: string, opts?: { token?: string; hello?: boolean; headers?: Record<string, string> }): WsProbe {
+  const headers = {
+    ...(opts?.token ? { authorization: `Bearer ${opts.token}` } : {}),
+    ...opts?.headers,
+  };
+  const socket = new WebSocket(url, Object.keys(headers).length > 0 ? { headers } : undefined);
   const messages: Array<Record<string, unknown>> = [];
   const waiters: Array<{ predicate: (m: Record<string, unknown>) => boolean; resolve: (m: Record<string, unknown>) => void }> = [];
   socket.on('message', (data) => {
@@ -89,11 +90,13 @@ describe('rowboat-server transport', () => {
   const turnBus = makeEmitter<TurnBusEvent>();
   const sessionBus = makeEmitter<never>();
   const knowledgeBus = makeEmitter<void>();
+  const terminalBus = makeEmitter<{ channel: 'terminal:data' | 'terminal:exit'; payload: unknown }>();
 
   const events: EventSources = {
     subscribeTurnEvents: turnBus.subscribe,
     subscribeSessionEvents: sessionBus.subscribe,
     subscribeKnowledgeEvents: (listener) => knowledgeBus.subscribe(listener),
+    subscribeTerminalEvents: terminalBus.subscribe,
   };
 
   beforeAll(async () => {
@@ -341,6 +344,32 @@ describe('rowboat-server transport', () => {
 
     sub.socket.close();
     bystander.socket.close();
+  });
+
+  // VibeMind (human presence by origin): the terminal output belongs to the
+  // terminal a human opened. A connection that announced itself as a program
+  // (any x-rowboat-human header, even empty) does not get terminal:data or
+  // terminal:exit; every other channel still reaches it.
+  it('does not send terminal output to a connection announced as a program', async () => {
+    const url = `ws://127.0.0.1:${server.port}/events`;
+    const human = connect(url, { token: server.key, hello: true });
+    const program = connect(url, { token: server.key, hello: true, headers: { 'x-rowboat-human': 'absent' } });
+    const programEmpty = connect(url, { token: server.key, hello: true, headers: { 'x-rowboat-human': '' } });
+    for (const probe of [human, program, programEmpty]) await probe.next((m) => m.type === 'welcome');
+
+    terminalBus.emit({ channel: 'terminal:data', payload: { id: 't', data: 'secret' } });
+    terminalBus.emit({ channel: 'terminal:exit', payload: { id: 't', exitCode: 0 } });
+    knowledgeBus.emit();
+
+    // Per connection the order is kept: knowledge:didCommit comes last, so
+    // terminal output sent to a program would already be in its messages.
+    for (const probe of [human, program, programEmpty]) await probe.next((m) => m.channel === 'knowledge:didCommit');
+    const channels = (probe: WsProbe) => probe.messages.filter((m) => m.type === 'event').map((m) => m.channel);
+    expect(channels(human)).toEqual(['terminal:data', 'terminal:exit', 'knowledge:didCommit']);
+    expect(channels(program)).toEqual(['knowledge:didCommit']);
+    expect(channels(programEmpty)).toEqual(['knowledge:didCommit']);
+
+    for (const probe of [human, program, programEmpty]) probe.socket.close();
   });
 
   it('drops clients that never say hello', async () => {

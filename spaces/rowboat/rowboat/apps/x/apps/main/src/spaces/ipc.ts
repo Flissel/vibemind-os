@@ -15,6 +15,7 @@ import { SpaceSubscriptions, harborChannelHandlers, type HarborChannel } from '@
 import { createAgent37Instance, listAgent37Instances } from '@x/core/dist/spaces/agent37.js';
 import { fetchLinkPreview } from './link-preview.js';
 import { mirrorToEmbed, senderWindow } from '../embed-sink.js';
+import { humanPresentForCaller } from '../ipc-origin.js';
 
 type IPCChannels = ipc.IPCChannels;
 
@@ -220,7 +221,9 @@ export const spacesIpcHandlers: SpacesHandlers = {
 
   'spaces:linkPreview': async (_event, args) => ({ preview: await fetchLinkPreview(args.url) }),
 
-  'spaces:invokeRowboat': async (_event, args) => invokeTopicAgent(args),
+  // VibeMind (human presence by origin): the topic turn is attended only for
+  // the human caller (ipc-origin.ts), never by the request.
+  'spaces:invokeRowboat': async (_event, args) => invokeTopicAgent({ ...args, humanAvailable: humanPresentForCaller() }),
 
   'spaces:topicSession': async (_event, args) => ({
     sessionId: topicSessionId(args.orgId, args.spaceId, args.threadRootId),

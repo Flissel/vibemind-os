@@ -199,6 +199,114 @@ describe('Einbettungszugang: Absender und Push', () => {
   })
 })
 
+// Anmeldung als Programm (Mensch-dabei nach Herkunft): hello mit unattended: true legt pro Verbindung
+// fest, dass kein Mensch dahinter steht. Ohne das Feld bleibt alles wie bisher; ein spaeteres hello
+// aendert nichts.
+describe('Einbettungszugang: Anmeldung als Programm', () => {
+  async function senderNach(hello: Msg, danach?: Msg) {
+    const seen: EmbedSender[] = []
+    const { b } = await bridge({ invoke: async (_c, s) => { seen.push(s); return null } })
+    const c = client(b); await c.opened
+    c.send(hello)
+    expect((await c.next()).type).toBe('welcome')
+    if (danach) c.send(danach)
+    c.send({ type: 'invoke', id: 1, channel: 'workspace:exists', args: null })
+    expect((await c.next()).id).toBe(1)
+    return seen[0]!
+  }
+  it('hello mit unattended: true ergibt einen Absender mit unattended === true', async () => {
+    expect((await senderNach({ type: 'hello', v: 1, token: TOKEN, unattended: true })).unattended).toBe(true)
+  })
+  it('hello ohne das Feld ergibt unattended === false', async () => {
+    expect((await senderNach({ type: 'hello', v: 1, token: TOKEN })).unattended).toBe(false)
+  })
+  it('hello mit unattended: false ergibt unattended === false', async () => {
+    expect((await senderNach({ type: 'hello', v: 1, token: TOKEN, unattended: false })).unattended).toBe(false)
+  })
+  it('ein spaeteres hello aendert die Anmeldung nicht', async () => {
+    expect((await senderNach(
+      { type: 'hello', v: 1, token: TOKEN },
+      { type: 'hello', v: 1, token: TOKEN, unattended: true },
+    )).unattended).toBe(false)
+    expect((await senderNach(
+      { type: 'hello', v: 1, token: TOKEN, unattended: true },
+      { type: 'hello', v: 1, token: TOKEN, unattended: false },
+    )).unattended).toBe(true)
+  })
+  // Bestaetigung im welcome: ein aelteres Rowboat verwirft das Feld stillschweigend; das Programm
+  // erkennt die Anmeldung nur an welcome.unattended === true. Ohne Anmeldung fehlt der Schluessel.
+  async function welcomeNach(hello: Msg) {
+    const { b } = await bridge()
+    const c = client(b); await c.opened
+    c.send(hello)
+    return c.next()
+  }
+  it('welcome bestaetigt hello mit unattended: true mit unattended: true', async () => {
+    const welcome = await welcomeNach({ type: 'hello', v: 1, token: TOKEN, unattended: true })
+    expect(welcome.type).toBe('welcome')
+    expect(welcome.unattended).toBe(true)
+  })
+  it('welcome nach hello ohne das Feld hat keinen Schluessel unattended', async () => {
+    const welcome = await welcomeNach({ type: 'hello', v: 1, token: TOKEN })
+    expect(welcome.type).toBe('welcome')
+    expect(Object.keys(welcome)).not.toContain('unattended')
+  })
+  it('welcome nach hello mit unattended: false hat keinen Schluessel unattended', async () => {
+    const welcome = await welcomeNach({ type: 'hello', v: 1, token: TOKEN, unattended: false })
+    expect(welcome.type).toBe('welcome')
+    expect(Object.keys(welcome)).not.toContain('unattended')
+  })
+  // Terminal-Ausgabe (terminal:data, terminal:exit) gehoert zu dem Terminal, das ein Mensch geoeffnet
+  // hat: eine als Programm angemeldete Verbindung bekommt sie nicht; andere gespiegelte Kanaele schon.
+  async function menschUndProgramm() {
+    const seen: EmbedSender[] = []
+    const { b } = await bridge({ invoke: async (_c, s) => { seen.push(s); return null } })
+    const mensch = client(b); await mensch.opened
+    mensch.send({ type: 'hello', v: 1, token: TOKEN })
+    expect((await mensch.next()).type).toBe('welcome')
+    const programm = client(b); await programm.opened
+    programm.send({ type: 'hello', v: 1, token: TOKEN, unattended: true })
+    expect((await programm.next()).type).toBe('welcome')
+    return { b, seen, mensch, programm }
+  }
+  it('broadcast: terminal:data und terminal:exit erreichen nur die nicht angemeldete Verbindung', async () => {
+    const { b, mensch, programm } = await menschUndProgramm()
+    b.broadcast('terminal:data', { id: 't', data: 'geheim' })
+    b.broadcast('terminal:exit', { id: 't', exitCode: 0 })
+    b.broadcast('sessions:events', { x: 1 })
+    expect(await mensch.next()).toEqual({ type: 'push', channel: 'terminal:data', payload: { id: 't', data: 'geheim' } })
+    expect(await mensch.next()).toEqual({ type: 'push', channel: 'terminal:exit', payload: { id: 't', exitCode: 0 } })
+    expect(await mensch.next()).toEqual({ type: 'push', channel: 'sessions:events', payload: { x: 1 } })
+    // Waere die Terminal-Ausgabe durchgesickert, kaeme sie hier vor sessions:events.
+    expect(await programm.next()).toEqual({ type: 'push', channel: 'sessions:events', payload: { x: 1 } })
+  })
+  it('broadcastExcept: ueberspringt Terminal-Ausgabe fuer die angemeldete Verbindung und zaehlt nur echte Empfaenger', async () => {
+    const { b, seen, mensch, programm } = await menschUndProgramm()
+    // Dritte Verbindung (Mensch), deren Absender als except dient.
+    const dritte = client(b); await dritte.opened
+    dritte.send({ type: 'hello', v: 1, token: TOKEN })
+    expect((await dritte.next()).type).toBe('welcome')
+    dritte.send({ type: 'invoke', id: 1, channel: 'workspace:exists', args: null })
+    expect((await dritte.next()).id).toBe(1)
+    const except = seen[0]!
+    expect(b.broadcastExcept('terminal:data', { id: 't', data: 'x' }, except)).toBe(1)
+    expect(b.broadcastExcept('sessions:events', { y: 2 }, except)).toBe(2)
+    expect(await mensch.next()).toEqual({ type: 'push', channel: 'terminal:data', payload: { id: 't', data: 'x' } })
+    expect(await mensch.next()).toEqual({ type: 'push', channel: 'sessions:events', payload: { y: 2 } })
+    expect(await programm.next()).toEqual({ type: 'push', channel: 'sessions:events', payload: { y: 2 } })
+    // Der Absender von except bekommt nichts: das naechste ist die Antwort auf seinen eigenen Aufruf.
+    dritte.send({ type: 'invoke', id: 2, channel: 'workspace:exists', args: null })
+    expect((await dritte.next()).id).toBe(2)
+  })
+  it('unattended, das kein Wahrheitswert ist, schliesst mit 4401', async () => {
+    const { b, calls } = await bridge()
+    const c = client(b); await c.opened
+    c.send({ type: 'hello', v: 1, token: TOKEN, unattended: 'ja' })
+    expect(await c.closed).toBe(EMBED_CLOSE_UNAUTHORIZED)
+    expect(calls).toEqual([])
+  })
+})
+
 describe('Einbettungszugang: Schliessen und Fehlerpfade', () => {
   it('close() endet zuegig, auch mit unangemeldeter Verbindung', async () => {
     const { b } = await bridge({ helloTimeoutMs: 60_000 })

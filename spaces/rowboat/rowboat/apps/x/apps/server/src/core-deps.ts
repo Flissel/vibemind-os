@@ -21,8 +21,10 @@ import {
   workspaceOpTouchesProtected,
   type HumanWorkspaceOp,
 } from '@x/core/dist/config/human-config-writes.js';
-import { currentAuthKind } from './auth-context.js';
+import { currentAuthKind, currentHumanPresent, currentOrganisation } from './auth-context.js';
 import {
+  HUMAN_ONLY_ANSWER,
+  HUMAN_ONLY_TERMINAL,
   RESTRICTED_GUARDED_CHANNELS,
   RESTRICTED_REFUSAL,
   restrictedCallRefused,
@@ -179,6 +181,17 @@ async function workspaceWrite<T>(op: HumanWorkspaceOp, perform: () => Promise<T>
   return perform();
 }
 
+// VibeMind (active brand): the brand a run acts for comes only from the header
+// the full owner key sent (server.ts, auth-context.ts). An `organisation` in the
+// request body is always dropped, even if a schema let it through.
+function withRequestOrganisation<C extends Record<string, unknown>>(config: C): C & { organisation?: string } {
+  const result: Record<string, unknown> = { ...config };
+  delete result.organisation;
+  const organisation = currentOrganisation();
+  if (organisation) result.organisation = organisation;
+  return result as C & { organisation?: string };
+}
+
 // Canonical implementations of the exposed channels against the @x/core DI
 // container — the same thin pass-throughs Electron main registers in
 // apps/main/src/ipc.ts, minus the Electron event argument. As channels
@@ -203,13 +216,21 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
     },
     'sessions:get': async (args) => sessions().getSession(args.sessionId),
     'sessions:getTurn': async (args) => sessions().getTurn(args.turnId),
-    'sessions:sendMessage': async (args) => sessions().sendMessage(args.sessionId, args.input, args.config),
+    // VibeMind: the brand comes only from the owner key's header
+    // (withRequestOrganisation); whether the turn has a human comes from the
+    // caller (currentHumanPresent), never from the request — set last.
+    'sessions:sendMessage': async (args) =>
+      sessions().sendMessage(args.sessionId, args.input, {
+        ...withRequestOrganisation(args.config),
+        humanAvailable: currentHumanPresent(),
+      }),
     'sessions:respondToPermission': async (args) => {
       await sessions().respondToPermission(args.turnId, args.toolCallId, args.decision, args.metadata, answeredBy());
       return { success: true };
     },
     'sessions:respondToAskHuman': async (args) => {
-      await sessions().respondToAskHuman(args.turnId, args.toolCallId, args.answer);
+      // VibeMind: a caller that is not the human is refused (core sessions).
+      await sessions().respondToAskHuman(args.turnId, args.toolCallId, args.answer, answeredBy());
       return { success: true };
     },
     'sessions:stopTurn': async (args) => {
@@ -217,7 +238,9 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
       return { success: true, dequeued };
     },
     'sessions:resumeTurn': async (args) => {
-      await sessions().resumeTurn(args.sessionId);
+      // VibeMind (human presence by origin): a caller that is not the human
+      // resumes only an unattended turn (core sessions).
+      await sessions().resumeTurn(args.sessionId, answeredBy());
       return { success: true };
     },
     'sessions:setTitle': async (args) => {
@@ -495,7 +518,8 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
         const text = links.length > 0 ? `${args.text} ${todoLinksToText(links)}` : args.text;
         const item = await addTodoItem(text);
         if (args.run || item.delegated) {
-          void runTodoItem(item.key, undefined, { model: args.model, autoPermission: args.permissionMode !== 'manual', code: args.code }).catch(() => {});
+          // VibeMind (human presence by origin): attended only for the human.
+          void runTodoItem(item.key, undefined, { model: args.model, autoPermission: args.permissionMode !== 'manual', code: args.code, humanAvailable: currentHumanPresent() }).catch(() => {});
         }
         todoBus.publish({ type: 'list_changed' });
         return { success: true };
@@ -510,7 +534,7 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
         const child = await addTodoSubItem(args.parentKey, text);
         if (!child) return { success: false, error: 'Parent not found' };
         if (args.run || child.delegated) {
-          void runTodoItem(child.key, undefined, { model: args.model, autoPermission: args.permissionMode !== 'manual' }).catch(() => {});
+          void runTodoItem(child.key, undefined, { model: args.model, autoPermission: args.permissionMode !== 'manual', humanAvailable: currentHumanPresent() }).catch(() => {});
         }
         todoBus.publish({ type: 'list_changed' });
         return { success: true };
@@ -520,7 +544,7 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
     },
     'todo:runItem': async (args) => {
       try {
-        void runTodoItem(args.key, args.context, { model: args.model, autoPermission: args.permissionMode !== 'manual' }).catch(() => {});
+        void runTodoItem(args.key, args.context, { model: args.model, autoPermission: args.permissionMode !== 'manual', humanAvailable: currentHumanPresent() }).catch(() => {});
         return { success: true };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -536,7 +560,8 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
     },
     'todo:startChat': async (args) => {
       try {
-        const result = await startHomeChat(args.text);
+        // VibeMind (human presence by origin): as todo:addItem.
+        const result = await startHomeChat(args.text, { humanAvailable: currentHumanPresent() });
         return result.sessionId
           ? { success: true, sessionId: result.sessionId }
           : { success: false, error: result.error ?? 'Failed to start chat' };
@@ -548,7 +573,7 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
       try {
         const links = await importTodoAttachments(args.attachments ?? []);
         const message = links.length > 0 ? `${args.message}\n\nAttached: ${todoLinksToText(links)}` : args.message;
-        void replyHomeChat(args.sessionId, message, { model: args.model, autoPermission: args.permissionMode !== 'manual' }).catch(() => {});
+        void replyHomeChat(args.sessionId, message, { model: args.model, autoPermission: args.permissionMode !== 'manual', humanAvailable: currentHumanPresent() }).catch(() => {});
         return { success: true };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -558,7 +583,7 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
       try {
         const links = await importTodoAttachments(args.attachments ?? []);
         const message = links.length > 0 ? `${args.message}\n\nAttached: ${todoLinksToText(links)}` : args.message;
-        void commentOnTodoItem(args.key, message, { model: args.model, autoPermission: args.permissionMode !== 'manual' }).catch(() => {});
+        void commentOnTodoItem(args.key, message, { model: args.model, autoPermission: args.permissionMode !== 'manual', humanAvailable: currentHumanPresent() }).catch(() => {});
         return { success: true };
       } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -1073,6 +1098,8 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
 
 
     'mcp:executeTool': async (args) => {
+      // VibeMind: no run, so no brand — never pass `organisation` from the
+      // request; executeTool then removes `marke` for the trusted handover.
       return { result: await mcpCore.executeTool(args.serverName, args.toolName, args.input) };
     },
     'runs:create': async (args) => {
@@ -1086,6 +1113,9 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
       return { success: true };
     },
     'runs:provideHumanInput': async (args) => {
+      // VibeMind (human presence by origin): the question was put to the
+      // human; a caller that is not the human cannot answer it.
+      if (!currentHumanPresent()) throw new Error(HUMAN_ONLY_ANSWER);
       await runsCore.replyToHumanInputRequest(args.runId, args.reply);
       return { success: true };
     },
@@ -1106,10 +1136,19 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
     // renderer reconciles via the sessions:events feed. Input-routing calls
     // settle with that advance's outcome (the renderer fire-and-forgets).
     'sessions:sendOrQueueMessage': async (args) => {
-      return container.resolve<ISessions>('sessions').sendOrQueueMessage(args.sessionId, args.input, args.config);
+      // VibeMind: the brand comes only from the owner key's header
+      // (withRequestOrganisation), human presence only from the caller
+      // (currentHumanPresent) — humanAvailable last, so nothing in the request
+      // can override it.
+      return container.resolve<ISessions>('sessions').sendOrQueueMessage(args.sessionId, args.input, {
+        ...withRequestOrganisation(args.config),
+        humanAvailable: currentHumanPresent(),
+      });
     },
     'sessions:editQueued': async (args) => {
-      container.resolve<ISessions>('sessions').editQueued(args.sessionId, args.queueId, args.message);
+      // VibeMind (human presence by origin): a caller that is not the human
+      // edits only an unattended entry (core sessions).
+      container.resolve<ISessions>('sessions').editQueued(args.sessionId, args.queueId, args.message, answeredBy());
       return { success: true };
     },
     'sessions:removeQueued': async (args) => {
@@ -1617,18 +1656,25 @@ export function createCoreRpcHandlers(opts?: { sessionsIndexReady?: Promise<void
         return { success: false, error: message };
       }
     },
+    // VibeMind (terminal only for a human): a shell on the core's machine with
+    // its whole environment; a caller that is not the human is refused before
+    // the core is reached.
     'terminal:ensure': async (args) => {
+      if (!currentHumanPresent()) throw new Error(HUMAN_ONLY_TERMINAL);
       return ensureTerminal(args.id, args.cwd, args.cols, args.rows);
     },
     'terminal:input': async (args) => {
+      if (!currentHumanPresent()) throw new Error(HUMAN_ONLY_TERMINAL);
       writeTerminal(args.id, args.data);
       return { success: true };
     },
     'terminal:resize': async (args) => {
+      if (!currentHumanPresent()) throw new Error(HUMAN_ONLY_TERMINAL);
       resizeTerminal(args.id, args.cols, args.rows);
       return { success: true };
     },
     'terminal:dispose': async (args) => {
+      if (!currentHumanPresent()) throw new Error(HUMAN_ONLY_TERMINAL);
       disposeTerminal(args.id);
       return { success: true };
     },
@@ -1678,9 +1724,10 @@ export function guardRestrictedCallers(handlers: RpcHandlers): RpcHandlers {
 }
 
 // VibeMind (ticket #330, Task 17 fix round 1, review I-2): only the owner key
-// answers a permission request as the human.
+// answers a permission request as the human. Human presence by origin: and
+// only when it did not announce itself as a program (currentHumanPresent).
 function answeredBy(): 'human' | 'delegated' {
-  return currentAuthKind() === 'owner' ? 'human' : 'delegated';
+  return currentHumanPresent() ? 'human' : 'delegated';
 }
 
 // Turn/session feeds come from core's in-process buses. workspace:didChange

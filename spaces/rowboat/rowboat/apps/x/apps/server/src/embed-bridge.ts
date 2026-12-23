@@ -6,12 +6,16 @@ import { Readable, type Duplex } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { z } from 'zod';
+import { isEmbedHumanOnlyPush } from '@x/shared/dist/embed-channels.js';
 import { extractBearer, tokenMatches } from './auth.js';
 
 // VibeMind-Einbettung (Spec vibemind-os 2026-10-17-rowboat-einbettung): ein lokaler Zugang, ueber
 // den eine fremde Electron-Ansicht (die Multiverse-Ansicht der voice-App) Rowboats eigene
 // IPC-Handler aufruft. Nur 127.0.0.1, Token pro Start, erste Nachricht = hello. Der Kern hier
 // kennt kein Electron; apps/main/src/embed-host.ts verdrahtet ihn mit der Handler-Tabelle.
+// Modified for VibeMind (Flissel/rowboat vibemind): hello mit unattended, EmbedSender.unattended
+// (Mensch-dabei nach Herkunft); welcome bestaetigt die Anmeldung mit unattended: true;
+// Terminal-Ausgabe (EMBED_HUMAN_ONLY_PUSH) geht nicht an als Programm angemeldete Verbindungen.
 
 export const EMBED_PROTOCOL_VERSION = 1;
 export const EMBED_MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
@@ -36,6 +40,12 @@ let nextSenderId = 1_000_000_000;
 /** Nachgebauter `event.sender` einer Einbettungs-Verbindung (das, was Handler davon benutzen). */
 export interface EmbedSender {
   readonly id: number;
+  /**
+   * Mensch-dabei nach Herkunft: true, wenn sich die Verbindung im hello als Programm angemeldet
+   * hat (unattended: true). Pro Verbindung beim hello festgelegt; ein spaeteres hello aendert es
+   * nicht. Main ruft dann mit der Herkunft "embed-agent" statt "embed".
+   */
+  readonly unattended: boolean;
   send(channel: string, payload: unknown): void;
   isDestroyed(): boolean;
   on(event: 'destroyed', listener: () => void): this;
@@ -48,7 +58,10 @@ class EmbedSenderImpl extends EventEmitter implements EmbedSender {
   readonly id = nextSenderId++;
   private destroyed = false;
 
-  constructor(private readonly deliver: (channel: string, payload: unknown) => void) {
+  constructor(
+    private readonly deliver: (channel: string, payload: unknown) => void,
+    readonly unattended: boolean,
+  ) {
     super();
   }
 
@@ -103,7 +116,8 @@ export interface EmbedBridge {
 }
 
 const ClientMessage = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('hello'), v: z.literal(EMBED_PROTOCOL_VERSION), token: z.string() }),
+  // unattended: die Verbindung meldet sich als Programm an (Mensch-dabei nach Herkunft).
+  z.object({ type: z.literal('hello'), v: z.literal(EMBED_PROTOCOL_VERSION), token: z.string(), unattended: z.boolean().optional() }),
   z.object({ type: z.literal('invoke'), id: z.number().int().nonnegative(), channel: z.string().min(1), args: z.unknown() }),
   z.object({ type: z.literal('show-app') }),
   z.object({ type: z.literal('open-url'), id: z.number().int().nonnegative(), url: z.string() }),
@@ -175,7 +189,10 @@ export async function startEmbedBridge(opts: EmbedBridgeOptions): Promise<EmbedB
           return;
         }
         clearTimeout(helloTimer);
-        const own = new EmbedSenderImpl((channel, payload) => sendJson({ type: 'push', channel, payload }));
+        const own = new EmbedSenderImpl(
+          (channel, payload) => sendJson({ type: 'push', channel, payload }),
+          msg.unattended === true,
+        );
         sender = own;
         const entry: Connection = { socket, sender: own };
         connections.add(entry);
@@ -187,7 +204,14 @@ export async function startEmbedBridge(opts: EmbedBridgeOptions): Promise<EmbedB
         } catch (err) {
           log(`[embed] invokeChannels failed: ${errorMessage(err)}`);
         }
-        sendJson({ type: 'welcome', v: EMBED_PROTOCOL_VERSION, invokeChannels: channels });
+        // Bestaetigt die Anmeldung als Programm: unattended: true nur dann, sonst fehlt das Feld ganz.
+        // So erkennt das Programm ein Rowboat, das das Feld im hello verworfen haette.
+        sendJson({
+          type: 'welcome',
+          v: EMBED_PROTOCOL_VERSION,
+          invokeChannels: channels,
+          ...(own.unattended ? { unattended: true } : {}),
+        });
         return;
       }
       if (msg.type === 'hello') return;
@@ -318,12 +342,18 @@ export async function startEmbedBridge(opts: EmbedBridgeOptions): Promise<EmbedB
       return port;
     },
     broadcast(channel, payload) {
-      for (const c of connections) c.sender.send(channel, payload);
+      const humanOnly = isEmbedHumanOnlyPush(channel);
+      for (const c of connections) {
+        if (humanOnly && c.sender.unattended) continue;
+        c.sender.send(channel, payload);
+      }
     },
     broadcastExcept(channel, payload, except) {
+      const humanOnly = isEmbedHumanOnlyPush(channel);
       let n = 0;
       for (const c of connections) {
         if (c.sender === except || c.sender.isDestroyed()) continue;
+        if (humanOnly && c.sender.unattended) continue;
         c.sender.send(channel, payload);
         n++;
       }

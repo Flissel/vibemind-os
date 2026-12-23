@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { ipcSchemas, isPushChannel } from './ipc.js'
 import { PUSH_CHANNELS } from './push-channels.js'
 import {
-  EMBED_MIRRORED_PUSH, EMBED_SENDER_PUSH, EMBED_WINDOW_PUSH,
-  isEmbedMirrored, isEmbedUnsupportedInvoke,
+  EMBED_MIRRORED_PUSH, EMBED_SENDER_PUSH, EMBED_WINDOW_PUSH, EMBED_HUMAN_ONLY_PUSH,
+  isEmbedMirrored, isEmbedUnsupportedInvoke, isEmbedHumanOnlyPush,
 } from './embed-channels.js'
 
 const allPush = Object.keys(ipcSchemas)
@@ -27,6 +27,14 @@ describe('Einbettung: Push-Kanaele', () => {
     expect(isEmbedMirrored('voice:tts-chunk')).toBe(false)
     expect(isEmbedMirrored('quick-ask:submit')).toBe(false)
     expect(isEmbedMirrored('gibt-es-nicht')).toBe(false)
+  })
+  it('Terminal-Ausgabe ist nur fuer Menschen und bleibt gespiegelt', () => {
+    expect([...EMBED_HUMAN_ONLY_PUSH]).toEqual(['terminal:data', 'terminal:exit'])
+    for (const c of EMBED_HUMAN_ONLY_PUSH) expect(isEmbedMirrored(c), c).toBe(true)
+    expect(isEmbedHumanOnlyPush('terminal:data')).toBe(true)
+    expect(isEmbedHumanOnlyPush('terminal:exit')).toBe(true)
+    expect(isEmbedHumanOnlyPush('sessions:events')).toBe(false)
+    expect(isEmbedHumanOnlyPush('gibt-es-nicht')).toBe(false)
   })
   it('Browser-Bereich und Video-Popout sind eingebettet nicht verfuegbar', () => {
     expect(isEmbedUnsupportedInvoke('browser:setVisible')).toBe(true)

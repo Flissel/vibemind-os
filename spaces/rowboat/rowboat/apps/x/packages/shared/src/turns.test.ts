@@ -388,6 +388,17 @@ describe("schemas", () => {
         });
         expect(() => TurnCreated.parse(bad)).toThrowError();
     });
+
+    // VibeMind Welle 1c: aktive Marke am Lauf, nur als Kurzname.
+    it("config.organisation: Kurzname gilt, alles andere wird abgelehnt, fehlen darf sie", () => {
+        const mit = created({ config: { ...created().config, organisation: "markeb" } });
+        expect(TurnCreated.parse(mit).config.organisation).toBe("markeb");
+        expect(TurnCreated.parse(created()).config).not.toHaveProperty("organisation");
+        for (const falsch of ["Marke B", "markeB", "1marke", "m", "marke-b", ""]) {
+            const bad = created({ config: { ...created().config, organisation: falsch } });
+            expect(() => TurnCreated.parse(bad), falsch).toThrowError();
+        }
+    });
 });
 
 describe("plain completion", () => {

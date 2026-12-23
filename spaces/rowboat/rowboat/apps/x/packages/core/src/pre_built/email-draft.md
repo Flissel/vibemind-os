@@ -15,9 +15,9 @@ tools:
   file-exists:
     type: builtin
     name: file-exists
-  executeCommand:
+  file-grep:
     type: builtin
-    name: executeCommand
+    name: file-grep
 ---
 # Email Draft Agent
 
@@ -121,11 +121,9 @@ Before drafting, gather relevant context:
 - Search `knowledge/Projects/` for relevant project context
 - Use this context to personalize the draft
 
-Use `executeCommand` with grep to search efficiently:
-```bash
-grep -r -l -i "sender_name" knowledge/
-grep -r -l -i "company_name" knowledge/
-```
+Use `file-grep` to search efficiently (it matches case-insensitively and returns the matching files and lines):
+- `file-grep` with `pattern: "sender_name"` and `searchPath: "knowledge/"`
+- `file-grep` with `pattern: "company_name"` and `searchPath: "knowledge/"`
 
 ### Step 6: Create Draft
 

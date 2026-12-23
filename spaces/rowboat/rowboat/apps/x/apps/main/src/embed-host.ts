@@ -46,7 +46,11 @@ export async function startEmbedHost(options: {
       await embedPfadPruefen(channel, args, pfadDeps);
       // VibeMind (#330, Task 17): 'embed'. Fix round 3: restricted only while
       // core's EMBED_IS_TRUSTED is false; trusted, it is treated as the renderer.
-      return invokeIpcChannel(channel, { sender } as unknown as IpcMainInvokeEvent, args, 'embed');
+      // Human presence by origin: a connection that announced itself as a
+      // program (hello with unattended: true) calls as 'embed-agent' — same
+      // trust, but never the human (unattended runs, delegated answers).
+      const origin = sender.unattended ? 'embed-agent' : 'embed';
+      return invokeIpcChannel(channel, { sender } as unknown as IpcMainInvokeEvent, args, origin);
     },
     invokeChannels: listInvokeChannels,
     isUnsupported: isEmbedUnsupportedInvoke,

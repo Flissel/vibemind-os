@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): CreateTurnInput.config.channel (Teil E).
+// Modified for VibeMind (Flissel/rowboat vibemind): CreateTurnInput.config.channel (Teil E), .organisation.
 import type { z } from "zod";
 import type { TurnAnalytics } from "@x/shared/dist/analytics.js";
 import type { AssistantMessage, UserMessage } from "@x/shared/dist/message.js";
@@ -33,6 +33,9 @@ export interface CreateTurnInput {
         // mobile-channel bridge only. Restricts the turn to tools without
         // external effect (see channel-run-guard.ts); omitted = desktop turn.
         channel?: { readOnlyMcpTools: string[] };
+        // Modified for VibeMind (Flissel/rowboat vibemind): short name of the
+        // active brand (shared turns.ts config.organisation); omitted = none.
+        organisation?: string;
         // VibeMind Teil E round 3: scope of the headless-run sandbox (see
         // shared turns.ts config.sandbox).
         sandbox?: TurnSandboxScope;

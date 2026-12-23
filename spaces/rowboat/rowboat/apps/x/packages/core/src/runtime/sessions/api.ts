@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): SendMessageConfig.channel pass-through (Teil E).
+// Modified for VibeMind (Flissel/rowboat vibemind): SendMessageConfig.channel pass-through (Teil E), SendMessageConfig.organisation (active brand); respondToAskHuman answeredBy, editQueued editedBy, resumeTurn resumedBy (human presence by origin).
 import type { z } from "zod";
 import type { UseCase } from "@x/shared/dist/analytics.js";
 import type { UserMessage } from "@x/shared/dist/message.js";
@@ -33,6 +33,9 @@ export interface SendMessageConfig {
     // Default true (a chat has a human). Autonomous senders (background code
     // tasks) pass false so the turn never suspends waiting for an answer
     // that can't come — ask-human is unavailable and gated tools auto-deny.
+    // VibeMind (human presence by origin): the hosts (apps/server, apps/main)
+    // always set it from the caller's origin, never from the request. A
+    // queued entry with false never steers a live turn that has a human.
     humanAvailable?: boolean;
     maxModelCalls?: number;
     reasoningEffort?: "low" | "medium" | "high";
@@ -47,6 +50,11 @@ export interface SendMessageConfig {
     // when the message starts one: sendOrQueueMessage steering into a live
     // turn keeps that turn's own restriction.
     channel?: { readOnlyMcpTools: string[] };
+    // Modified for VibeMind (Flissel/rowboat vibemind): short name of the
+    // surrounding app's active brand. Lands on the turn only when the message
+    // starts one (steering into a live turn keeps that turn's brand); never
+    // inherited from an earlier turn of the session.
+    organisation?: string;
 }
 
 export interface ISessions {
@@ -90,10 +98,14 @@ export interface ISessions {
     // process-memory operations; queue-changed bus events mirror every
     // mutation to the renderer.
     listQueued(sessionId: string): QueuedSessionMessage[];
+    // VibeMind (human presence by origin): editedBy "delegated" (a caller
+    // that is not the human) may change only an unattended entry
+    // (config.humanAvailable === false); otherwise it is refused.
     editQueued(
         sessionId: string,
         queueId: string,
         message: z.infer<typeof UserMessage>,
+        editedBy?: "human" | "delegated",
     ): void;
     removeQueued(
         sessionId: string,
@@ -113,10 +125,14 @@ export interface ISessions {
         answeredBy: "human" | "delegated",
     ): Promise<void>;
     // The dedicated ask-human endpoint; sendMessage never routes here.
+    // VibeMind (human presence by origin): answeredBy "delegated" (a caller
+    // that is not the human) is refused and never reaches the turn. Default
+    // "human" for the in-process callers (todo runner, channel bridge).
     respondToAskHuman(
         turnId: string,
         toolCallId: string,
         answer: string,
+        answeredBy?: "human" | "delegated",
     ): Promise<void>;
     deliverAsyncToolResult(
         turnId: string,
@@ -132,7 +148,9 @@ export interface ISessions {
         reason?: string,
     ): Promise<{ dequeued: QueuedSessionMessage[] }>;
     // Recovery entry for turns left idle by a crash; runs in the background.
-    resumeTurn(sessionId: string): Promise<void>;
+    // VibeMind (human presence by origin): resumedBy "delegated" resumes only
+    // an unattended turn; an attended (or unreadable) one is refused.
+    resumeTurn(sessionId: string, resumedBy?: "human" | "delegated"): Promise<void>;
 
     setTitle(sessionId: string, title: string): Promise<void>;
     deleteSession(sessionId: string): Promise<void>;

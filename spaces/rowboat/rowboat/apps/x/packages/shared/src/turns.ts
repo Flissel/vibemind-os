@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): turn_created.config.channel (channel-run restrictions) and config.sandbox (headless runs); tool_invocation_requested.trustedMcp.
+// Modified for VibeMind (Flissel/rowboat vibemind): turn_created.config.channel (channel-run restrictions), config.organisation (active brand) and config.sandbox (headless runs); tool_invocation_requested.trustedMcp.
 import { z } from "zod";
 import {
     AssistantContentPart,
@@ -165,6 +165,10 @@ export const TurnUsage = z.object({
 // Durable events
 // ---------------------------------------------------------------------------
 
+// Modified for VibeMind (Flissel/rowboat vibemind): a brand's short name, as
+// carried by turn_created.config.organisation.
+export const TurnOrganisation = z.string().regex(/^[a-z][a-z0-9]{1,30}$/);
+
 export const TurnCreated = z.object({
     type: z.literal("turn_created"),
     schemaVersion: z.literal(1),
@@ -203,6 +207,12 @@ export const TurnCreated = z.object({
         channel: z
             .object({ readOnlyMcpTools: z.array(z.string()) })
             .optional(),
+        // Modified for VibeMind (Flissel/rowboat vibemind): short name of the
+        // surrounding app's active brand when the message was sent. Restricts
+        // nothing; executing tools receive it (ToolContext.organisation) and
+        // the trusted video handover takes its `marke` argument from it, never
+        // from the model. Absent = no brand, behaviour unchanged.
+        organisation: TurnOrganisation.optional(),
         // Modified for VibeMind (Flissel/rowboat vibemind): scope of the
         // file sandbox that confines headless runs (core
         // runtime/tools/headless-sandbox.ts). `exempt` marks a child spawned

@@ -47,6 +47,14 @@
 //    bridge only while EMBED_IS_TRUSTED is false; a call with no recorded
 //    origin always (fails closed). originIsRestricted() and the helpers below
 //    are what main uses for the embed bridge.
+// 6. Human presence by origin: humanPresentForOrigin() decides whether a run a
+//    caller starts is attended (config.humanAvailable) and whether its answers
+//    are the human's. An embed connection that announced itself as a program
+//    ("embed-agent") is never the human; the server's counterpart is the
+//    HUMAN_ABSENT_HEADER on the owner key (apps/server auth-context.ts).
+// 7. Terminal only for a human: the terminal:* invoke channels are in the deny
+//    set, and both hosts refuse them for every caller that is not the human
+//    (HUMAN_ONLY_TERMINAL).
 
 import path from "node:path";
 import container from "../di/container.js";
@@ -54,6 +62,7 @@ import type { ICodeSessionsRepo } from "../code-mode/sessions/repo.js";
 import { isProtectedEntryPath, isProtectedPath } from "../runtime/tools/protected-paths.js";
 import { workspaceOpTouchesProtected, type HumanWorkspaceOp } from "../config/human-config-writes.js";
 import { isPlainHomePrefix, resolveShellPath } from "../workspace/shell-path.js";
+import { HUMAN_ABSENT_HEADER, HUMAN_ABSENT_VALUE, HUMAN_ONLY_ANSWER, HUMAN_ONLY_TERMINAL } from "./human-presence-header.js";
 
 export const RESTRICTED_REFUSAL =
     "This caller may not read or change protected workspace entries (config/, keys, channels/, app data).";
@@ -71,21 +80,34 @@ export const RESTRICTED_REFUSAL =
  * Setting this to false restores the restricted embed (fix rounds 1 and 2).
  * A scoped server key stays restricted either way, and so does a call with
  * no recorded origin.
+ *
+ * An embed connection that announces itself as a program (hello with
+ * unattended: true, origin "embed-agent") keeps this trust but never counts
+ * as the human: its runs are unattended and its answers are delegated.
  */
 export const EMBED_IS_TRUSTED = true;
 
 // Who made an IPC call in apps/main: the app's own renderer, the embed bridge,
-// or nobody recorded ("unknown": a handler reached outside invokeIpcChannel).
-export type CallerOrigin = "renderer" | "embed" | "unknown";
+// an embed connection that announced itself as a program ("embed-agent"), or
+// nobody recorded ("unknown": a handler reached outside invokeIpcChannel).
+export type CallerOrigin = "renderer" | "embed" | "embed-agent" | "unknown";
 
 export function originIsRestricted(origin: CallerOrigin, embedTrusted: boolean = EMBED_IS_TRUSTED): boolean {
     if (origin === "renderer") return false;
-    if (origin === "embed") return !embedTrusted;
+    if (origin === "embed" || origin === "embed-agent") return !embedTrusted;
     return true;
 }
 
+// Whether a human is present behind this caller: its answers count as the
+// human's, and it has not announced itself as a program. The announcement
+// only lowers, never raises.
+export function humanPresentForOrigin(origin: CallerOrigin, embedTrusted: boolean = EMBED_IS_TRUSTED): boolean {
+    if (origin === "embed-agent") return false;
+    return !originIsRestricted(origin, embedTrusted);
+}
+
 export function answeredByForOrigin(origin: CallerOrigin, embedTrusted: boolean = EMBED_IS_TRUSTED): "human" | "delegated" {
-    return originIsRestricted(origin, embedTrusted) ? "delegated" : "human";
+    return humanPresentForOrigin(origin, embedTrusted) ? "human" : "delegated";
 }
 
 // The owner key may lower itself to a restricted caller with this header
@@ -93,8 +115,16 @@ export function answeredByForOrigin(origin: CallerOrigin, embedTrusted: boolean 
 // restricted origin.
 export const RESTRICTED_PRINCIPAL_HEADER = "x-rowboat-principal";
 
+// A caller announces itself as a program with HUMAN_ABSENT_HEADER (defined in
+// the import-free leaf human-presence-header.ts, which the server's auth
+// middleware reads without loading the core).
+export { HUMAN_ABSENT_HEADER, HUMAN_ABSENT_VALUE, HUMAN_ONLY_ANSWER, HUMAN_ONLY_TERMINAL };
+
 export function forwardHeadersForOrigin(origin: CallerOrigin, embedTrusted: boolean = EMBED_IS_TRUSTED): Record<string, string> {
-    return originIsRestricted(origin, embedTrusted) ? { [RESTRICTED_PRINCIPAL_HEADER]: "restricted" } : {};
+    return {
+        ...(originIsRestricted(origin, embedTrusted) ? { [RESTRICTED_PRINCIPAL_HEADER]: "restricted" } : {}),
+        ...(origin === "embed-agent" ? { [HUMAN_ABSENT_HEADER]: HUMAN_ABSENT_VALUE } : {}),
+    };
 }
 
 /**
@@ -342,6 +372,13 @@ export const RESTRICTED_DENIED_CHANNELS: ReadonlyMap<string, string> = new Map([
     ["todo:setPlanner", "the todo planner's scheduled headless agent"],
     ["oauth:deliverLoopbackCallback", "completes an in-flight OAuth sign-in with a callback URL of the caller's choosing"],
     ["referral:claim", "redeems a referral code on the user's Rowboat account"],
+    // Terminal only for a human: a shell on the core's machine with its whole
+    // environment. The hosts also refuse every caller that is not the human
+    // (HUMAN_ONLY_TERMINAL); this entry refuses a restricted caller first.
+    ["terminal:ensure", "starts a shell on the core's machine with its whole environment"],
+    ["terminal:input", "types into a shell on the core's machine"],
+    ["terminal:resize", "resizes a shell on the core's machine"],
+    ["terminal:dispose", "ends a shell on the core's machine"],
 ]);
 
 // Refused only for some arguments. The first three set an approval policy: the

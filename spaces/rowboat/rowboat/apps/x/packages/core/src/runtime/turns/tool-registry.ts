@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): ToolExecutionContext.channel (Teil E), .trustedMcp, .humanApproved (#330).
+// Modified for VibeMind (Flissel/rowboat vibemind): ToolExecutionContext.channel (Teil E), .organisation, .trustedMcp, .humanApproved (#330), .humanAvailable, .shellLocked (shell and coding-agent lock).
 import type { z } from "zod";
 import type { VertrauterMcpAufruf } from "@x/shared/dist/vertraute-mcp-werkzeuge.js";
 import type {
@@ -20,6 +20,9 @@ export interface ToolExecutionContext {
     // Modified for VibeMind (Flissel/rowboat vibemind): the turn's
     // config.channel for channel-origin turns (Teil E); absent otherwise.
     channel?: { readOnlyMcpTools: string[] };
+    // Modified for VibeMind (Flissel/rowboat vibemind): the turn's
+    // config.organisation (active brand short name); absent otherwise.
+    organisation?: string;
     // True unless the turn is a desktop user chat: write tools then refuse
     // to introduce autorun content (knowledge/autorun-write-check.ts).
     autorunContentForbidden?: boolean;
@@ -33,6 +36,12 @@ export interface ToolExecutionContext {
     // VibeMind (ticket #330): set only when a human allowed this call in the
     // permission prompt; execTool writes protected paths only then.
     humanApproved?: boolean;
+    // VibeMind: the turn's config.humanAvailable, set for every tool call.
+    humanAvailable?: boolean;
+    // VibeMind shell lock: true for every tool call of a run that must not
+    // use the shell (shell-lock.ts); execTool then refuses executeCommand and
+    // the coding agents (code_agent_run, launch-code-task).
+    shellLocked?: boolean;
 }
 
 export interface SyncRuntimeTool {

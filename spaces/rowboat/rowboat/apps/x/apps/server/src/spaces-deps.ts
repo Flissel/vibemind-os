@@ -11,6 +11,7 @@ import { resolveResponseSession, startSpaceResponseIndex } from '@x/core/dist/sp
 import { fetchLinkPreview } from '@x/core/dist/spaces/link-preview.js';
 import { SpaceSubscriptions, harborChannelHandlers, type HarborChannelHandlers } from '@x/spaces-client';
 import { openExternalUrl } from '@x/core/dist/auth/url-opener.js';
+import { currentHumanPresent } from './auth-context.js';
 
 // Spaces handlers, server-side (Phase 9). The channels that are one Harbor
 // call each are the shared table in @x/spaces-client (2026-10-09); these are
@@ -174,7 +175,9 @@ export const spacesRpcHandlers: SpacesHandlers = {
 
   'spaces:linkPreview': async (args) => ({ preview: await fetchLinkPreview(args.url) }),
 
-  'spaces:invokeRowboat': async (args) => invokeTopicAgent(args),
+  // VibeMind (human presence by origin): the topic turn is attended only for
+  // the human caller; the server decides, never the request.
+  'spaces:invokeRowboat': async (args) => invokeTopicAgent({ ...args, humanAvailable: currentHumanPresent() }),
 
   'spaces:topicSession': async (args) => ({
     sessionId: topicSessionId(args.orgId, args.spaceId, args.threadRootId),

@@ -266,6 +266,17 @@ describe("HeadlessAgentRunner", () => {
         expect(runtime.createInputs[1].config).not.toHaveProperty("sandbox");
     });
 
+    // VibeMind Welle 1c: spawn-agent hands the parent's brand on; the runner
+    // puts it on the child's turn config, and nothing without it.
+    it("passes the brand onto the turn config; none without it", async () => {
+        const runtime = new FakeRuntime(turnLog({ responseText: "ok" }), completedOutcome);
+        const { runner } = createRunner(runtime);
+        await runner.start({ agentId: "worker", message: "go", organisation: "markeb" });
+        await runner.start({ agentId: "worker", message: "go" });
+        expect(runtime.createInputs[0].config.organisation).toBe("markeb");
+        expect(runtime.createInputs[1].config).not.toHaveProperty("organisation");
+    });
+
     it("omits the model override when neither model nor provider is set", async () => {
         const runtime = new FakeRuntime(turnLog({ responseText: "ok" }), completedOutcome);
         const { runner, resolve } = createRunner(runtime);

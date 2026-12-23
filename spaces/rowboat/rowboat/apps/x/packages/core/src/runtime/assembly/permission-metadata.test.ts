@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): humanOnly requests for protected paths (ticket #330).
+// Modified for VibeMind (Flissel/rowboat vibemind): humanOnly requests for protected paths (ticket #330); record of the allow-list fast path for the shell lock.
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -202,6 +202,25 @@ describe("executeCommand fast path", () => {
         const result = await check("executeCommand", { command: "rm notes.txt" });
         expect(result).toMatchObject({ required: true, request: { kind: "command", commandNames: ["rm"] } });
         expect((result as { request: object }).request).not.toHaveProperty("humanOnly");
+    });
+
+    // Shell lock (record of today's state): the allow-list fast path only sees
+    // the command text. These commands ask nobody, so a run without a human
+    // must not be offered executeCommand at all (runtime/turns/shell-lock.ts).
+    it("shell lock record: allow-listed reads that name no protected entry literally ask nobody", async () => {
+        await writeSecurity({ allowedCommands: ["cat", "grep", "env", "printenv"], allowedFileAccess: [] });
+        const { getToolPermissionMetadata } = await import("./permission-metadata.js");
+        const meta = (command: string) =>
+            getToolPermissionMetadata(
+                { type: "tool-call", toolCallId: "c", toolName: "executeCommand", arguments: { command } },
+                { type: "builtin", name: "executeCommand" },
+                new Set(),
+                [],
+            );
+        for (const command of ["cat conf*/mcp.json", "grep -ri bearer .", "env", "printenv"]) {
+            expect(await meta(command), command).toBeNull();
+        }
+        expect(await meta("cat config/mcp.json")).toMatchObject({ kind: "command", humanOnly: true });
     });
 
     it("null-device redirects and 2>&1 stay on the fast path", async () => {

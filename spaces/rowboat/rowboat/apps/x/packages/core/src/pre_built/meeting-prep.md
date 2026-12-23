@@ -15,9 +15,9 @@ tools:
   file-exists:
     type: builtin
     name: file-exists
-  executeCommand:
+  file-grep:
     type: builtin
-    name: executeCommand
+    name: file-grep
 ---
 # Meeting Prep Agent
 
@@ -92,11 +92,11 @@ Extract:
 
 For each attendee, search the notes for relevant information:
 
+Search with `file-grep` (it matches case-insensitively and returns the matching files and lines).
+
 **Search People notes:**
-```bash
-grep -r -l -i "attendee_name" knowledge/People/
-grep -r -l -i "attendee_email" knowledge/People/
-```
+- `file-grep` with `pattern: "attendee_name"` and `searchPath: "knowledge/People/"`
+- `file-grep` with `pattern: "attendee_email"` and `searchPath: "knowledge/People/"`
 
 If a person file exists, read it to extract:
 - Their role/title
@@ -105,14 +105,10 @@ If a person file exists, read it to extract:
 - Previous interactions
 
 **Search Organization notes:**
-```bash
-grep -r -l -i "company_name" knowledge/Organizations/
-```
+- `file-grep` with `pattern: "company_name"` and `searchPath: "knowledge/Organizations/"`
 
 **Search Meeting history:**
-```bash
-grep -r -l -i "attendee_name" knowledge/meetings/
-```
+- `file-grep` with `pattern: "attendee_name"` and `searchPath: "knowledge/meetings/"`
 
 Read recent meeting notes involving this person to build:
 - History of interactions
@@ -120,10 +116,8 @@ Read recent meeting notes involving this person to build:
 - Open action items
 
 **Search Projects:**
-```bash
-grep -r -l -i "attendee_name" knowledge/Projects/
-grep -r -l -i "company_name" knowledge/Projects/
-```
+- `file-grep` with `pattern: "attendee_name"` and `searchPath: "knowledge/Projects/"`
+- `file-grep` with `pattern: "company_name"` and `searchPath: "knowledge/Projects/"`
 
 ### Step 5: Create Meeting Brief
 

@@ -174,6 +174,16 @@ describe("RealToolRegistry", () => {
         expect(calls[1].ctx).not.toHaveProperty("channel");
     });
 
+    // VibeMind Welle 1c: the run's active brand reaches the builtin.
+    it("passes the run's organisation into the ToolContext (and omits it without one)", async () => {
+        const { registry, calls } = makeRegistry(async () => ({ ok: 1 }));
+        const tool = (await registry.resolve(descriptor())) as SyncRuntimeTool;
+        await tool.execute({}, makeCtx({ organisation: "markeb" }));
+        await tool.execute({}, makeCtx());
+        expect(calls[0].ctx.organisation).toBe("markeb");
+        expect(calls[1].ctx).not.toHaveProperty("organisation");
+    });
+
     it("passes autorunContentForbidden into the ToolContext only when set", async () => {
         const { registry, calls } = makeRegistry(async () => ({ ok: 1 }));
         const tool = (await registry.resolve(descriptor())) as SyncRuntimeTool;
@@ -181,6 +191,32 @@ describe("RealToolRegistry", () => {
         await tool.execute({}, makeCtx());
         expect(calls[0].ctx.autorunContentForbidden).toBe(true);
         expect(calls[1].ctx).not.toHaveProperty("autorunContentForbidden");
+    });
+
+    // Modified for VibeMind (Flissel/rowboat vibemind): attendance reaches the builtin (todo-add).
+    it("passes humanAvailable into the ToolContext as given (false and true), omits it when unknown", async () => {
+        const { registry, calls } = makeRegistry(async () => ({ ok: 1 }));
+        const tool = (await registry.resolve(descriptor())) as SyncRuntimeTool;
+        await tool.execute({}, makeCtx({ humanAvailable: false }));
+        await tool.execute({}, makeCtx({ humanAvailable: true }));
+        await tool.execute({}, makeCtx());
+        expect(calls[0].ctx.humanAvailable).toBe(false);
+        expect(calls[1].ctx.humanAvailable).toBe(true);
+        expect(calls[2].ctx).not.toHaveProperty("humanAvailable");
+    });
+
+    // Modified for VibeMind (Flissel/rowboat vibemind): the shell lock reaches execTool.
+    it("passes shellLocked into the ToolContext only when strictly true", async () => {
+        const { registry, calls } = makeRegistry(async () => ({ ok: 1 }));
+        const tool = (await registry.resolve(descriptor())) as SyncRuntimeTool;
+        await tool.execute({}, makeCtx({ shellLocked: true }));
+        await tool.execute({}, makeCtx({ shellLocked: false }));
+        await tool.execute({}, makeCtx());
+        await tool.execute({}, makeCtx({ shellLocked: "yes" } as unknown as Partial<ToolExecutionContext>));
+        expect(calls[0].ctx.shellLocked).toBe(true);
+        expect(calls[1].ctx).not.toHaveProperty("shellLocked");
+        expect(calls[2].ctx).not.toHaveProperty("shellLocked");
+        expect(calls[3].ctx).not.toHaveProperty("shellLocked");
     });
 
     it("passes headlessSandbox into the ToolContext only when set", async () => {

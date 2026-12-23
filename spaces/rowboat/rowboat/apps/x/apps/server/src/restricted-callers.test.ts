@@ -5,13 +5,30 @@
 // permission request as the human. Real server over loopback, real handlers,
 // a real SessionsImpl + TurnRuntime with a scripted model (no network, no
 // process start: addMcpServer only writes mcp.json and records the approval).
+// Human presence by origin: the runs a caller starts are attended only for
+// the owner key that neither announced itself as a program nor was lowered.
+// The terminal channels (a shell on the core's machine) serve only the human.
 import fs from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JsonValue, ResolvedAgent, ToolDescriptor, TurnEvent } from '@x/shared/dist/turns.js';
 import type { z } from 'zod';
 import type { RowboatServer } from './server.js';
+
+// Terminal channels: the core's terminal functions are spies, so no test here
+// starts a shell. Everything else of the module stays real.
+const terminalCore = vi.hoisted(() => ({
+  ensureTerminal: vi.fn(() => ({ backlog: '', running: true })),
+  writeTerminal: vi.fn(() => undefined),
+  resizeTerminal: vi.fn(() => undefined),
+  disposeTerminal: vi.fn(() => undefined),
+}));
+vi.mock('@x/core/dist/terminal/terminal.js', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ...terminalCore,
+}));
 
 const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rowboat-restricted-'));
 process.env.ROWBOAT_WORKDIR = workDir;
@@ -147,6 +164,12 @@ describe('restricted callers (scoped key, embed via the restricted header)', () 
       'workspace:readFile', 'workspace:readdir', 'workspace:stat', 'workspace:exists', 'workspace:writeFile',
       'sessions:respondToPermission', 'runs:authorizePermission',
       'codeRun:resolvePermission', 'channels:getConfig', 'channels:setConfig', 'codeSession:update',
+      // Human presence by origin.
+      'sessions:sendMessage', 'sessions:sendOrQueueMessage', 'sessions:respondToAskHuman',
+      'todo:addItem', 'todo:addSubItem', 'todo:runItem', 'todo:startChat', 'todo:chatReply', 'todo:comment',
+      'spaces:invokeRowboat', 'sessions:editQueued', 'sessions:resumeTurn', 'runs:provideHumanInput',
+      // Terminal: only a human.
+      'terminal:ensure', 'terminal:input', 'terminal:resize', 'terminal:dispose',
     ]);
     server = await createRowboatServer({
       workDir,
@@ -535,6 +558,338 @@ describe('restricted callers (scoped key, embed via the restricted header)', () 
       expect((await call('channels:setConfig', widened, server.key, unknown)).status).not.toBe(200);
       expect((await call('workspace:readFile', { path: 'cipher-key' }, server.key, unknown)).text).not.toContain(KEY_MARKER);
       expect(JSON.parse(await fs.readFile(channelsFile, 'utf8'))).toEqual(CHANNELS);
+    });
+  });
+
+  // Human presence by origin: whether a run is attended (config.humanAvailable)
+  // comes from who called — the owner key, not announced as a program
+  // (x-rowboat-human: absent) and not lowered to a restricted principal —
+  // never from the request body. The core never runs here: sendMessage and
+  // sendOrQueueMessage record what reached them and stop.
+  describe('human presence by origin', () => {
+    const MODEL = { provider: 'fake', model: 'm' };
+    const ABSENT = { 'x-rowboat-human': 'absent' };
+    const reached: Array<{ via: string; humanAvailable: unknown }> = [];
+    let previousModelRepo: unknown;
+    let n = 0;
+
+    beforeAll(() => {
+      // todo:startChat has no model argument; it reads the assistant default.
+      previousModelRepo = (container.registrations as Record<string, unknown>).modelConfigRepo;
+      container.register({ modelConfigRepo: value({ getConfig: async () => ({ assistantModel: MODEL }) }) as never });
+    });
+    afterAll(() => {
+      if (previousModelRepo) container.register({ modelConfigRepo: previousModelRepo as never });
+    });
+    beforeEach(() => {
+      reached.length = 0;
+      vi.spyOn(sessions, 'sendMessage').mockImplementation(async (_sessionId, _input, config) => {
+        reached.push({ via: 'sendMessage', humanAvailable: config.humanAvailable });
+        throw new Error('recorded, not run');
+      });
+      vi.spyOn(sessions, 'sendOrQueueMessage').mockImplementation(async (_sessionId, _input, config) => {
+        reached.push({ via: 'sendOrQueueMessage', humanAvailable: config.humanAvailable });
+        throw new Error('recorded, not run');
+      });
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function reachedOnce(): Promise<{ via: string; humanAvailable: unknown }> {
+      for (let i = 0; i < 300 && reached.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(reached).toHaveLength(1);
+      return reached[0]!;
+    }
+
+    async function newItemKey(): Promise<string> {
+      const text = `presence item ${++n}`;
+      expect((await call('todo:addItem', { text, run: false }, server.key)).status).toBe(200);
+      const got = await call('todo:get', null, server.key);
+      const blocks = (got.json as unknown as { list: { blocks: Array<{ kind: string; item?: { key: string; text: string } }> } }).list.blocks;
+      const item = blocks.filter((b) => b.kind === 'item').map((b) => b.item!).find((i) => i.text === text);
+      if (!item) throw new Error(`item not found: ${text}`);
+      return item.key;
+    }
+
+    const message = { role: 'user', content: 'hi' };
+    // Each action makes exactly one send into the session runtime.
+    const actions: Array<[string, () => Promise<[string, unknown]>]> = [
+      ['sessions:sendMessage', async () => ['sessions:sendMessage', { sessionId: 's', input: message, config: { agent: { agentId: 'copilot' } } }]],
+      ['sessions:sendOrQueueMessage', async () => ['sessions:sendOrQueueMessage', { sessionId: 's', input: message, config: { agent: { agentId: 'copilot' } } }]],
+      ['todo:addItem', async () => ['todo:addItem', { text: `presence run ${++n}`, run: true, model: MODEL }]],
+      ['todo:addSubItem', async () => ['todo:addSubItem', { parentKey: await newItemKey(), text: `presence child ${++n}`, run: true, model: MODEL }]],
+      ['todo:runItem', async () => ['todo:runItem', { key: await newItemKey(), model: MODEL }]],
+      ['todo:startChat', async () => ['todo:startChat', { text: 'hello' }]],
+      ['todo:chatReply', async () => ['todo:chatReply', { sessionId: `chat-${++n}`, message: 'more', model: MODEL }]],
+      ['todo:comment', async () => ['todo:comment', { key: await newItemKey(), message: 'note', model: MODEL }]],
+      ['spaces:invokeRowboat', async () => ['spaces:invokeRowboat', {
+        orgId: 'org', spaceId: 'space', threadRootId: `root-${++n}`, threadLabel: 'thread', spaceName: 'space',
+        messageId: 'msg', body: '@rowboat hi', options: { model: MODEL },
+      }]],
+    ];
+
+    describe.each(actions)('%s', (_name, build) => {
+      it('owner key: attended', async () => {
+        const [channel, body] = await build();
+        await call(channel, body, server.key);
+        expect((await reachedOnce()).humanAvailable).toBe(true);
+      });
+
+      it('owner key announced as a program (x-rowboat-human: absent): unattended', async () => {
+        const [channel, body] = await build();
+        await call(channel, body, server.key, ABSENT);
+        expect((await reachedOnce()).humanAvailable).toBe(false);
+      });
+
+      it('scoped key: unattended', async () => {
+        const [channel, body] = await build();
+        await call(channel, body, scoped);
+        expect((await reachedOnce()).humanAvailable).toBe(false);
+      });
+
+      it('owner key lowered to a restricted principal: unattended', async () => {
+        const [channel, body] = await build();
+        await call(channel, body, server.key, RESTRICTED);
+        expect((await reachedOnce()).humanAvailable).toBe(false);
+      });
+
+      it.each([true, false])('an embed-agent call forwarded by main (EMBED_IS_TRUSTED=%s): unattended', async (trusted) => {
+        const [channel, body] = await build();
+        await call(channel, body, server.key, restricted.forwardHeadersForOrigin('embed-agent', trusted));
+        expect((await reachedOnce()).humanAvailable).toBe(false);
+      });
+    });
+
+    it('a humanAvailable in the request body has no effect', async () => {
+      const send = (headers: Record<string, string>, humanAvailable: boolean) =>
+        call('sessions:sendMessage', { sessionId: 's', input: message, config: { agent: { agentId: 'copilot' }, humanAvailable } }, server.key, headers);
+      await send(ABSENT, true);
+      await send({}, false);
+      await call('sessions:sendOrQueueMessage', { sessionId: 's', input: message, config: { agent: { agentId: 'copilot' }, humanAvailable: true } }, scoped);
+      await call('spaces:invokeRowboat', {
+        orgId: 'org', spaceId: 'space', threadRootId: `root-${++n}`, threadLabel: 'thread', spaceName: 'space',
+        messageId: 'msg', body: '@rowboat hi', options: { model: MODEL }, humanAvailable: true,
+      }, server.key, ABSENT);
+      for (let i = 0; i < 300 && reached.length < 4; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(reached.map((r) => r.humanAvailable)).toEqual([false, true, false, false]);
+    });
+
+    it('sessions:respondToAskHuman from a caller that is not the human is refused; the owner key reaches the core as the human', async () => {
+      for (const [token, headers] of [[server.key, ABSENT], [scoped, {}], [server.key, RESTRICTED]] as const) {
+        const r = await call('sessions:respondToAskHuman', { turnId: 'no-such-turn', toolCallId: 'q', answer: 'x' }, token, headers);
+        expect(r.status).not.toBe(200);
+        expect(r.json.error?.message).toMatch(/only a human/i);
+      }
+      const answered: unknown[][] = [];
+      vi.spyOn(sessions, 'respondToAskHuman').mockImplementation(async (...args) => {
+        answered.push(args);
+      });
+      const owner = await call('sessions:respondToAskHuman', { turnId: 't-owner', toolCallId: 'q', answer: 'x' }, server.key);
+      expect(owner.status).toBe(200);
+      expect(answered).toEqual([['t-owner', 'q', 'x', 'human']]);
+    });
+
+    // Any x-rowboat-human header, whatever its value or spelling, means the
+    // caller is not the human; only its absence leaves the owner key human.
+    describe('any x-rowboat-human header lowers the owner key', () => {
+      // node:http so that the header can go out empty or several times.
+      const rawSend = (values: string | string[]) => new Promise<number>((resolve, reject) => {
+        const body = JSON.stringify({ sessionId: 's', input: message, config: { agent: { agentId: 'copilot' } } });
+        const req = httpRequest(`${base}/rpc/sessions:sendMessage`, { method: 'POST' }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        });
+        req.on('error', reject);
+        req.setHeader('authorization', `Bearer ${server.key}`);
+        req.setHeader('content-type', 'application/json');
+        req.setHeader('x-rowboat-human', values);
+        req.end(body);
+      });
+
+      it.each([
+        ['Absent', 'Absent'],
+        ['absent, absent', 'absent, absent'],
+        ['the header twice', ['absent', 'absent']],
+        ['an empty value', ''],
+        ['any other value', 'present'],
+      ] as const)('%s: unattended', async (_name, values) => {
+        await rawSend(typeof values === 'string' ? values : [...values]);
+        expect((await reachedOnce()).humanAvailable).toBe(false);
+      });
+    });
+
+    // A queued message is edited as the human only by the human; a caller
+    // that is not the human changes only an entry that is already unattended.
+    describe('sessions:editQueued', () => {
+      async function queuedBehindSuspended(humanAvailable: boolean) {
+        vi.restoreAllMocks();
+        script.push(respondCalls({ id: 'Q', name: 'addMcpServer', args: { serverName: `q${++n}`, config: { url: 'http://127.0.0.1:9002/mcp' } } }));
+        const sessionId = await sessions.createSession();
+        const { turnId } = await sessions.sendMessage(sessionId, { role: 'user', content: 'go' }, { agent: { agentId: 'copilot' } });
+        await waitForPermission(turnId, 'Q');
+        const q = await sessions.sendOrQueueMessage(sessionId, { role: 'user', content: 'queued' }, { agent: { agentId: 'copilot' }, humanAvailable });
+        if (!q.queued) throw new Error('expected queued');
+        return { sessionId, turnId, queueId: q.queueId };
+      }
+      const edit = (sessionId: string, queueId: string, token: string, headers: Record<string, string> = {}) =>
+        call('sessions:editQueued', { sessionId, queueId, message: { role: 'user', content: 'replaced' } }, token, headers);
+
+      it('an attended entry: refused for the owner key announced as a program and for a scoped key; the owner key edits it', async () => {
+        const { sessionId, turnId, queueId } = await queuedBehindSuspended(true);
+        try {
+          for (const [token, headers] of [[server.key, ABSENT], [scoped, {}], [server.key, RESTRICTED]] as const) {
+            const r = await edit(sessionId, queueId, token, headers);
+            expect(r.status).not.toBe(200);
+            expect(r.json.error?.message).toMatch(/only a human/i);
+            expect(sessions.listQueued(sessionId)[0]!.message).toEqual({ role: 'user', content: 'queued' });
+          }
+          expect((await edit(sessionId, queueId, server.key)).status).toBe(200);
+          expect(sessions.listQueued(sessionId)[0]!.message).toEqual({ role: 'user', content: 'replaced' });
+        } finally {
+          await sessions.stopTurn(turnId);
+        }
+      });
+
+      it('an unattended entry: the owner key announced as a program may edit it', async () => {
+        const { sessionId, turnId, queueId } = await queuedBehindSuspended(false);
+        try {
+          expect((await edit(sessionId, queueId, server.key, ABSENT)).status).toBe(200);
+          expect(sessions.listQueued(sessionId)[0]!.message).toEqual({ role: 'user', content: 'replaced' });
+        } finally {
+          await sessions.stopTurn(turnId);
+        }
+      });
+    });
+
+    describe('sessions:resumeTurn', () => {
+      async function settledTurn(humanAvailable: boolean) {
+        vi.restoreAllMocks();
+        script.push(respondText('done'));
+        const sessionId = await sessions.createSession();
+        await sessions.sendMessage(sessionId, { role: 'user', content: 'go' }, { agent: { agentId: 'copilot' }, humanAvailable });
+        return sessionId;
+      }
+
+      it('an attended turn: refused for the owner key announced as a program, a scoped key and a lowered owner key', async () => {
+        const sessionId = await settledTurn(true);
+        const resumed: unknown[][] = [];
+        for (const [token, headers] of [[server.key, ABSENT], [scoped, {}], [server.key, RESTRICTED]] as const) {
+          const r = await call('sessions:resumeTurn', { sessionId }, token, headers);
+          expect(r.status).not.toBe(200);
+          expect(r.json.error?.message).toMatch(/only a human/i);
+        }
+        // The owner key reaches the core as the human.
+        vi.spyOn(sessions, 'resumeTurn').mockImplementation(async (...args) => {
+          resumed.push(args);
+        });
+        expect((await call('sessions:resumeTurn', { sessionId }, server.key)).status).toBe(200);
+        expect(resumed).toEqual([[sessionId, 'human']]);
+      });
+
+      it('an unattended turn: a caller that is not the human reaches the core as delegated', async () => {
+        const sessionId = await settledTurn(false);
+        const resumed: unknown[][] = [];
+        vi.spyOn(sessions, 'resumeTurn').mockImplementation(async (...args) => {
+          resumed.push(args);
+        });
+        expect((await call('sessions:resumeTurn', { sessionId }, server.key, ABSENT)).status).toBe(200);
+        expect(resumed).toEqual([[sessionId, 'delegated']]);
+      });
+    });
+
+    it('runs:provideHumanInput: only the human; a caller that is not the human is refused and nothing is delivered', async () => {
+      const reply = { toolCallId: 'H', response: 'yes', subflow: [] };
+      for (const [token, headers] of [[server.key, ABSENT], [scoped, {}], [server.key, RESTRICTED]] as const) {
+        const r = await call('runs:provideHumanInput', { runId: 'r', reply }, token, headers);
+        expect(r.status).not.toBe(200);
+        expect(r.json.error?.message).toMatch(/only a human/i);
+      }
+      expect(legacy.appended).toEqual([]);
+      expect((await call('runs:provideHumanInput', { runId: 'r', reply }, server.key)).status).toBe(200);
+      expect(legacy.appended).toMatchObject([{ type: 'ask-human-response', toolCallId: 'H', response: 'yes' }]);
+    });
+
+    it('sessions:respondToPermission from an owner key announced as a program counts as delegated', async () => {
+      vi.restoreAllMocks();
+      script.push(respondCalls({ id: 'P', name: 'addMcpServer', args: { serverName: 'web2', config: { url: 'http://127.0.0.1:9001/mcp' } } }), respondText('done'));
+      const sessionId = await sessions.createSession();
+      const { turnId } = await sessions.sendMessage(sessionId, { role: 'user', content: 'go' }, { agent: { agentId: 'copilot' } });
+      await waitForPermission(turnId, 'P');
+      const r = await call('sessions:respondToPermission', { turnId, toolCallId: 'P', decision: 'allow' }, server.key, ABSENT);
+      expect(r.status).toBe(200);
+      const { events } = await sessions.getTurn(turnId);
+      expect((events as TEvent[]).find((e) => e.type === 'tool_permission_resolved')).toMatchObject({ decision: 'allow', source: 'delegated' });
+    });
+  });
+
+  // The terminal channels start and drive a shell on the core's machine with
+  // its whole environment: only the human. The owner key without any
+  // x-rowboat-human header reaches the core; every other caller is refused
+  // before it. The core functions are spies (terminalCore), no shell starts.
+  describe('terminal channels: only a human', () => {
+    const terminalCalls: Array<[string, unknown, keyof typeof terminalCore]> = [
+      ['terminal:ensure', { id: 't', cwd: '.', cols: 80, rows: 24 }, 'ensureTerminal'],
+      ['terminal:input', { id: 't', data: 'echo hi\r' }, 'writeTerminal'],
+      ['terminal:resize', { id: 't', cols: 100, rows: 30 }, 'resizeTerminal'],
+      ['terminal:dispose', { id: 't' }, 'disposeTerminal'],
+    ];
+
+    // node:http so that the x-rowboat-human header can go out with an empty value.
+    const rawCall = (channel: string, body: unknown, headers: Record<string, string>) =>
+      new Promise<{ status: number; message: string | undefined }>((resolve, reject) => {
+        const req = httpRequest(`${base}/rpc/${channel}`, { method: 'POST' }, (res) => {
+          let text = '';
+          res.setEncoding('utf8');
+          res.on('data', (c: string) => { text += c; });
+          res.on('end', () => {
+            const json = JSON.parse(text) as { error?: { message?: string } };
+            resolve({ status: res.statusCode ?? 0, message: json.error?.message });
+          });
+        });
+        req.on('error', reject);
+        req.setHeader('authorization', `Bearer ${server.key}`);
+        req.setHeader('content-type', 'application/json');
+        for (const [name, v] of Object.entries(headers)) req.setHeader(name, v);
+        req.end(JSON.stringify(body));
+      });
+
+    beforeEach(() => {
+      for (const spy of Object.values(terminalCore)) spy.mockClear();
+    });
+
+    const reachedCore = () => Object.values(terminalCore).reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+
+    it('the refusal names the human', () => {
+      expect(restricted.HUMAN_ONLY_TERMINAL).toMatch(/only a human/i);
+    });
+
+    describe.each(terminalCalls)('%s', (channel, body, core) => {
+      it('owner key without the header: reaches the core', async () => {
+        const r = await call(channel, body, server.key);
+        expect(r.status).toBe(200);
+        expect(terminalCore[core]).toHaveBeenCalledTimes(1);
+        expect(reachedCore()).toBe(1);
+      });
+
+      it.each([['absent'], ['']])('owner key with x-rowboat-human %j: refused, the core is not reached', async (v) => {
+        const r = await rawCall(channel, body, { 'x-rowboat-human': v });
+        expect(r.status).not.toBe(200);
+        expect(r.message).toBe(restricted.HUMAN_ONLY_TERMINAL);
+        expect(reachedCore()).toBe(0);
+      });
+
+      it('owner key lowered to a restricted principal: refused, the core is not reached', async () => {
+        const r = await call(channel, body, server.key, RESTRICTED);
+        expect(r.status).not.toBe(200);
+        expect(reachedCore()).toBe(0);
+      });
+
+      it('scoped key issued this channel: refused, the core is not reached', async () => {
+        const r = await call(channel, body, scoped);
+        expect(r.status).not.toBe(200);
+        expect(reachedCore()).toBe(0);
+      });
     });
   });
 });

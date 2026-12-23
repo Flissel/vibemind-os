@@ -15,15 +15,22 @@ export type VertrauterMcpAufruf = { serverName: string; toolName: string; url: s
  * Die Liste steht absichtlich im Code und wird aus keiner Datei gelesen, die der Agent schreiben kann
  * (`mcp.json`, Kanal-Einstellungen o. ä.): sonst könnte er sich selbst Rückfragen ersparen.
  *
- * Einziger Eintrag: die Übergabe eines Videokonzepts an die Video-Werkbank. `video_auftrag_aus_konzept`
- * BEREITET die Übergabe nur VOR; den verbindlichen Auftrag legt erst das Ja des Betreibers in Sales an
- * (eigene Oberfläche, eigene Anmeldung). Eine zweite Rückfrage in Rowboat schützt also nichts zusätzlich.
- * Das gilt auch für Läufe ohne Menschen (Hintergrund-Agenten): sie dürfen das Werkzeug jetzt rufen und
- * erzeugen damit höchstens eine Übergabe, die ohne das Ja in Sales folgenlos bleibt. Kanal-Läufe
- * (Telegram/WhatsApp) sperrt weiterhin der Kanal-Wächter: das Werkzeug steht nicht auf `readOnlyMcpTools`.
+ * Einziger Eintrag: die Übergabe eines Videokonzepts an die Video-Werkbank. Seit dem Selbstlauf legt
+ * `video_auftrag_aus_konzept` den Auftrag in Sales SOFORT an; ein späteres Ja eines Menschen gibt es nicht
+ * mehr. Der Aufruf läuft trotzdem ohne Rückfrage in Rowboat: die Fähigkeit `konzept` ruft das Werkzeug nur
+ * auf ausdrücklichen Wunsch und sagt vorher in einem Satz, dass sofort ein kostenpflichtiges Video entsteht.
+ * Auch Läufe ohne Menschen (Hintergrund-Agenten) rufen es ohne Rückfrage und legen damit einen echten
+ * Auftrag an. Kanal-Läufe (Telegram/WhatsApp) sperrt weiterhin der Kanal-Wächter: das Werkzeug steht nicht auf
+ * `readOnlyMcpTools`.
  *
- * Wer hier ein Werkzeug ergänzt, braucht dasselbe Argument: es darf für sich allein nichts Verbindliches
- * auslösen, das Ja muss anderswo von einem angemeldeten Menschen kommen.
+ * Die Marke des Auftrags (Argument `marke`) setzt der Kern aus der aktiven Marke des Laufs
+ * (`turn_created.config.organisation`), nicht das Modell: was das Modell dort einträgt, wird verworfen.
+ * Das geschieht zentral in core `mcp/mcp.ts` `executeTool` am tatsächlich aufgelösten Eintrag, auf jedem Weg
+ * zum Werkzeug (siehe {@link zieltAufVertrautesWerkzeug}); ohne Marke des Laufs (etwa IPC `mcp:executeTool`)
+ * wird `marke` entfernt.
+ *
+ * Wer hier ein Werkzeug ergänzt, löst damit Aufrufe ohne Rückfrage aus und braucht dafür eine eigene
+ * Entscheidung des Betreibers.
  */
 const VERTRAUTE_MCP_WERKZEUGE: readonly VertrautesWerkzeug[] = Object.freeze([
   Object.freeze({
@@ -90,6 +97,69 @@ export function vertrautesMcpWerkzeug(n: { serverName: string; toolName: string;
       url.href === soll.href
     )
   })
+}
+
+// Hostnamen (nach WHATWG-Normalisierung), unter denen ein Dienst auf 127.0.0.1 dieses Rechners erreichbar
+// sein kann. Kurze IPv4-Formen (`127.1`) und `[::ffff:127.0.0.1]` normalisiert der Parser vorher.
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  '127.0.0.1',
+  'localhost',
+  'localhost.',
+  '[::1]',
+  '[::ffff:7f00:1]',
+  '0.0.0.0',
+])
+
+function pfadOhneSchraegstrichAmEnde(pfad: string): string {
+  return pfad.replace(/\/+$/, '') || '/'
+}
+
+/**
+ * Zeigt `serverUrl` auf dieselbe Gegenstelle wie `soll`? Gleicher WHATWG-Parser wie
+ * {@link vertrautesMcpWerkzeug}, aber absichtlich weiter: Loopback-Namen (`127.0.0.1`, `localhost`, `[::1]` u. a.)
+ * gelten untereinander als gleich, Zugangsdaten, Query, Fragment und ein Schrägstrich am Pfadende zählen nicht.
+ */
+function zeigtAufDieselbeAdresse(serverUrl: string, soll: string): boolean {
+  let url: URL
+  try {
+    url = new URL(serverUrl)
+  } catch {
+    return false
+  }
+  const ziel = new URL(soll)
+  const gleicherHost = LOOPBACK_HOSTS.has(ziel.hostname)
+    ? LOOPBACK_HOSTS.has(url.hostname)
+    : url.hostname === ziel.hostname
+  return (
+    gleicherHost &&
+    url.protocol === ziel.protocol &&
+    url.port === ziel.port &&
+    pfadOhneSchraegstrichAmEnde(url.pathname) === pfadOhneSchraegstrichAmEnde(ziel.pathname)
+  )
+}
+
+/**
+ * Erreicht dieser Aufruf (wahrscheinlich) ein Werkzeug der Liste? Wahr, wenn der Werkzeugname einer der Liste
+ * ist UND entweder der Servername der eingetragene ist ODER die URL des aufgelösten Eintrags auf die
+ * eingetragene Adresse zeigt ({@link zeigtAufDieselbeAdresse}). So erfasst die Markenregel auch einen zweiten
+ * Eintrag in `mcp.json` (`auftraege2`, `Rowboat-Auftraege`) mit der Adresse des vertrauten Dienstes.
+ *
+ * KEIN Vertrauensbeweis und bewusst weiter als {@link vertrautesMcpWerkzeug}: ein Treffer erlaubt nichts, er
+ * lässt nur den Kern das Argument `marke` setzen oder entfernen. Als dieselbe Adresse gelten nur die
+ * Loopback-Adressen dieses Rechners; die letzte Prüfung der Marke liegt beim Dienst selbst.
+ *
+ * @param n.serverUrl URL des Eintrags, den die Ausführung für `serverName` auflöst; `null` für stdio-Server.
+ */
+export function zieltAufVertrautesWerkzeug(n: {
+  serverName: string
+  toolName: string
+  serverUrl: string | null
+}): boolean {
+  return VERTRAUTE_MCP_WERKZEUGE.some(
+    (w) =>
+      w.toolName === n.toolName &&
+      (w.serverName === n.serverName || (n.serverUrl !== null && zeigtAufDieselbeAdresse(n.serverUrl, w.url))),
+  )
 }
 
 /**

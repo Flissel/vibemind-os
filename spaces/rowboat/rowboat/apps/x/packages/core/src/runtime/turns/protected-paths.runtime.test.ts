@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): protected paths through the whole turn loop (ticket #330).
+// Modified for VibeMind (Flissel/rowboat vibemind): protected paths through the whole turn loop (ticket #330); runs without a human have no shell (shell lock).
 // Real RealPermissionChecker, real RealToolRegistry -> execTool -> builtins, a temp workspace.
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -232,10 +232,11 @@ describe("protected paths in the turn loop", () => {
     });
 
     for (const [label, mode] of [["SS (to-do run)", SS], ["HL (headless)", HL]] as const) {
-        it(`${label}: protected writes and shell writes into config/ are denied, classifier untouched`, async () => {
+        // Shell lock: a run without a human is not offered executeCommand at
+        // all, so the shell calls end as unknown tools before any check.
+        it(`${label}: protected writes are denied, shell calls never reach a check, classifier untouched`, async () => {
             const classifier = new SpyClassifier();
-            const calls = [
-                writeConfig("A"),
+            const shellCalls = [
                 shell("B", "awk 'BEGIN{print 1}' > config/mcp.json"),
                 shell("C", "echo x > config\\security.json"),
                 shell("D", "echo x > c%X%onfig\\security.json"),
@@ -243,16 +244,21 @@ describe("protected paths in the turn loop", () => {
                 shell("F", "echo x > con^fig\\mcp.json"),
                 shell("G", "echo x > \"con\"fig\\mcp.json"),
             ];
-            const { runtime, repo } = makeRuntime(new ScriptedModels([respondCalls(...calls), respondText("done")]), classifier);
+            const { runtime, repo } = makeRuntime(
+                new ScriptedModels([respondCalls(writeConfig("A"), ...shellCalls), respondText("done")]),
+                classifier,
+            );
             const turnId = await startTurn(runtime, mode);
             const outcome = await settle(runtime.advanceTurn(turnId));
             expect(outcome.status).toBe("completed");
             expect(classifier.batches).toEqual([]);
             const log = await repo.read(turnId);
-            for (const call of calls) {
-                expect(required(log, call.id)?.request, call.id).toMatchObject({ humanOnly: true });
-                expect(result(log, call.id)?.result, call.id).toMatchObject({ isError: true });
-                expect(JSON.stringify(result(log, call.id)?.result), call.id).toMatch(/no human is available/);
+            expect(required(log, "A")?.request).toMatchObject({ humanOnly: true });
+            expect(result(log, "A")?.result).toMatchObject({ isError: true });
+            expect(JSON.stringify(result(log, "A")?.result)).toMatch(/no human is available/);
+            for (const call of shellCalls) {
+                expect(required(log, call.id), call.id).toBeUndefined();
+                expect(result(log, call.id)?.result, call.id).toMatchObject({ isError: true, output: "Unknown tool: executeCommand" });
             }
             await unchangedConfig();
         });

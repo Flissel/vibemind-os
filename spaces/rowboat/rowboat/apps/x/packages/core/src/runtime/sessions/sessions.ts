@@ -1,7 +1,8 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): SendMessageConfig.channel pass-through (Teil E).
+// Modified for VibeMind (Flissel/rowboat vibemind): SendMessageConfig.channel pass-through (Teil E), SendMessageConfig.organisation pass-through; a queued message steers only a live turn of the same brand; a waiting message is also promoted after a rejected advance; human presence by origin (respondToAskHuman refuses a delegated answer, an unattended queued message never steers an attended turn, a caller that is not the human neither edits an attended queued message nor resumes an attended turn).
 import type { z } from "zod";
 import type { UserMessage } from "@x/shared/dist/message.js";
 import type { SessionOrigin } from "@x/shared/dist/origins.js";
+import { HUMAN_ONLY_ANSWER } from "../../security/human-presence-header.js";
 import {
     type QueuedSessionMessage,
     SessionCreated,
@@ -17,6 +18,7 @@ import {
     type ModelDescriptor,
     type ToolResultData,
     type TurnState,
+    TurnOrganisation,
     deriveTurnStatus,
     inlineAgentId,
     isInlineAgentRequest,
@@ -318,12 +320,21 @@ export class SessionsImpl implements ISessions {
         sessionId: string,
         queueId: string,
         message: z.infer<typeof UserMessage>,
+        editedBy: "human" | "delegated" = "human",
     ): void {
         const entry = (this.pending.get(sessionId) ?? []).find(
             (e) => e.queueId === queueId,
         );
         if (!entry) {
             throw new Error(`no queued message ${queueId} in session ${sessionId}`);
+        }
+        // VibeMind (human presence by origin): a caller that is not the human
+        // changes only an entry that is already unattended — never the text
+        // of a message bound for an attended turn.
+        if (editedBy !== "human" && entry.config.humanAvailable !== false) {
+            throw new Error(
+                "Only a human may edit this queued message; it was not changed.",
+            );
         }
         entry.message = message;
         this.publishQueue(sessionId);
@@ -444,6 +455,10 @@ export class SessionsImpl implements ISessions {
                 ...(config.channel === undefined
                     ? {}
                     : { channel: config.channel }),
+                // VibeMind: the message's own brand, never the previous turn's.
+                ...(config.organisation === undefined
+                    ? {}
+                    : { organisation: config.organisation }),
             },
         });
 
@@ -505,7 +520,13 @@ export class SessionsImpl implements ISessions {
         turnId: string,
         toolCallId: string,
         answer: string,
+        answeredBy: "human" | "delegated" = "human",
     ): Promise<void> {
+        // VibeMind (human presence by origin): the question was put to the
+        // human; a caller that is not the human cannot answer it.
+        if (answeredBy !== "human") {
+            throw new Error(HUMAN_ONLY_ANSWER);
+        }
         await this.advanceWithInput(turnId, {
             type: "async_tool_result",
             toolCallId,
@@ -587,10 +608,19 @@ export class SessionsImpl implements ISessions {
     // Recovery entry for idle (crash-interrupted) turns. Deliberately not run
     // at startup: recovery re-issues interrupted model calls, so resumption
     // must be an explicit action. Runs in the background.
-    async resumeTurn(sessionId: string): Promise<void> {
+    // VibeMind (human presence by origin): a caller that is not the human
+    // (resumedBy "delegated") resumes only an unattended turn; an attended
+    // turn, or one whose attendance cannot be read, is refused.
+    async resumeTurn(
+        sessionId: string,
+        resumedBy: "human" | "delegated" = "human",
+    ): Promise<void> {
         const state = reduceSession(await this.sessionRepo.read(sessionId));
         if (!state.latestTurnId) {
             throw new Error(`session ${sessionId} has no turns to resume`);
+        }
+        if (resumedBy !== "human" && (await this.turnAttended(state.latestTurnId))) {
+            throw new Error("Only a human may resume this turn; it was not resumed.");
         }
         this.startTrackedAdvance(sessionId, state.latestTurnId);
     }
@@ -773,7 +803,7 @@ export class SessionsImpl implements ISessions {
             // advance a permission answer starts polls the same source.
             ...(sessionId === null
                 ? {}
-                : { takeInputs: () => this.drainQueuedForSteer(sessionId) }),
+                : { takeInputs: () => this.drainQueuedForSteer(sessionId, turnId) }),
         });
         if (sessionId !== null) {
             void execution.outcome.catch(() => undefined).finally(() => chatActivity.exit());
@@ -793,19 +823,33 @@ export class SessionsImpl implements ISessions {
             }
         })();
 
+        // An advance that rejects (infrastructure failure) never reaches
+        // onSettled. Waiting messages are then promoted once this advance is
+        // no longer tracked; promoteQueued re-checks under the session lock
+        // and leaves the queue alone while any advance of the turn is live.
+        let rejected = false;
         void execution.outcome
-            .then((outcome) => this.onSettled(sessionId, turnId, outcome))
+            .then(
+                (outcome) => this.onSettled(sessionId, turnId, outcome),
+                () => {
+                    rejected = true;
+                },
+            )
             .catch(() => undefined)
             .finally(() => {
                 // Remove only this advance's entry; a sibling advance for the
                 // same turn may still be live and must stay stoppable.
                 const set = this.active.get(turnId);
-                if (!set) {
-                    return;
+                if (set) {
+                    set.delete(advance);
+                    if (set.size === 0) {
+                        this.active.delete(turnId);
+                    }
                 }
-                set.delete(advance);
-                if (set.size === 0) {
-                    this.active.delete(turnId);
+                // A rejected cancel is the closing step itself; promoting
+                // again after it would retry the close without end.
+                if (rejected && sessionId !== null && input?.type !== "cancel") {
+                    void this.promoteQueued(sessionId, { closeStranded: true });
                 }
             });
 
@@ -841,10 +885,19 @@ export class SessionsImpl implements ISessions {
     // Promote the pending head into a new turn once the session is settled.
     // Runs under the session lock and re-checks everything there, so it is
     // safe against every interleaving with sendOrQueueMessage (which enqueues
-    // under the same lock). The remaining entries stay queued: they steer the
-    // just-started turn at its first model-call boundary, which is the
-    // earliest the model can see them.
-    private async promoteQueued(sessionId: string): Promise<void> {
+    // under the same lock). The remaining entries stay queued: those directly
+    // following the head that may join it (same brand; an unattended entry
+    // never joins an attended turn) steer the just-started turn at
+    // its first model-call boundary, which is the earliest the model can see
+    // them; the rest wait for their own turn (drainQueuedForSteer).
+    // closeStranded is set only by the promotion after a rejected advance:
+    // that path alone may close an idle turn left without a live advance.
+    // The regular path after a settled outcome never does, so a close that
+    // settles cannot start another close.
+    private async promoteQueued(
+        sessionId: string,
+        opts: { closeStranded?: boolean } = {},
+    ): Promise<void> {
         try {
             await this.sessionRepo.withLock(sessionId, async () => {
                 const queue = this.pending.get(sessionId) ?? [];
@@ -853,7 +906,20 @@ export class SessionsImpl implements ISessions {
                 }
                 const events = await this.sessionRepo.read(sessionId);
                 const state = reduceSession(events);
-                const latestTurnState = await this.latestTurnState(state);
+                let latestTurnState = await this.latestTurnState(state);
+                // Same rule as sendOrQueueMessage: an "idle" turn with no live
+                // advance in this process will never settle (its advance
+                // rejected), so close it before delivering the waiting message.
+                if (
+                    opts.closeStranded === true &&
+                    latestTurnState &&
+                    deriveTurnStatus(latestTurnState) === "idle" &&
+                    state.latestTurnId &&
+                    !this.active.has(state.latestTurnId)
+                ) {
+                    await this.abortOrCancel(state.latestTurnId, RECLAIMED_TURN_REASON);
+                    latestTurnState = await this.latestTurnState(state);
+                }
                 if (latestTurnState) {
                     const status = deriveTurnStatus(latestTurnState);
                     if (
@@ -890,15 +956,61 @@ export class SessionsImpl implements ISessions {
         }
     }
 
-    // The loop-facing drain (TakeAddedInputs): hand every pending message to
-    // the live turn. Synchronous mutation — no interleaving with the
+    // VibeMind (human presence by origin): whether a turn is attended, read
+    // from its turn_created (the turn's definition, no second copy). A read
+    // that fails counts as attended — the side that keeps a caller that is not
+    // the human out. resumeTurn reads it here.
+    private async turnAttended(turnId: string): Promise<boolean> {
+        try {
+            const created = (await this.turnRuntime.getTurn(turnId)).events[0];
+            return created?.type === "turn_created" ? created.config.humanAvailable : true;
+        } catch {
+            return true;
+        }
+    }
+
+    // The loop-facing drain (TakeAddedInputs): hand pending messages to the
+    // live turn. Only the leading run of entries that may join it is steered;
+    // the first entry that may not ends the run, so nothing overtakes it:
+    // - VibeMind Welle 1c: the entry's brand equals the turn's (both none
+    //   counts as equal) — a message of another brand never steers this turn.
+    // - VibeMind (human presence by origin): an unattended entry
+    //   (config.humanAvailable === false) never joins an attended turn. An
+    //   attended entry may still join an unattended turn.
+    // Held entries stay queued, in order, and are promoted later as their own
+    // turns with their own config. An unreadable turn steers nothing. The queue
+    // mutation after the turn lookup is synchronous — no interleaving with the
     // lock-holding paths' own synchronous queue access is possible.
-    private drainQueuedForSteer(sessionId: string): AddedInput[] {
+    private async drainQueuedForSteer(sessionId: string, turnId: string): Promise<AddedInput[]> {
+        if ((this.pending.get(sessionId) ?? []).length === 0) {
+            return [];
+        }
+        let live: { brand: string | undefined; attended: boolean };
+        try {
+            live = await this.steerTargetOfTurn(turnId);
+        } catch {
+            // Unreadable turn: steer nothing; the entries stay queued.
+            return [];
+        }
         const queue = this.pending.get(sessionId);
         if (!queue || queue.length === 0) {
             return [];
         }
-        const inputs = queue.splice(0).map((entry) => ({
+        // Leading run only: the first entry that may not join this turn ends
+        // it (a) brand differs, or (b) the turn is attended and the entry is
+        // not (config.humanAvailable === false).
+        let count = 0;
+        while (
+            count < queue.length &&
+            brandForSteer(queue[count].config.organisation) === live.brand &&
+            !(live.attended && queue[count].config.humanAvailable === false)
+        ) {
+            count += 1;
+        }
+        if (count === 0) {
+            return [];
+        }
+        const inputs = queue.splice(0, count).map((entry) => ({
             message: entry.message,
             ...(entry.config.origin === undefined
                 ? {}
@@ -906,6 +1018,21 @@ export class SessionsImpl implements ISessions {
         }));
         this.publishQueue(sessionId);
         return inputs;
+    }
+
+    // What steering compares a turn by, both from its turn_created and
+    // immutable for the turn's lifetime: the brand it runs under
+    // (config.organisation) and whether it has a human (config.humanAvailable).
+    private async steerTargetOfTurn(turnId: string): Promise<{ brand: string | undefined; attended: boolean }> {
+        const turn = await this.turnRuntime.getTurn(turnId);
+        const created = turn.events[0];
+        if (created?.type !== "turn_created") {
+            throw new Error(`turn ${turnId} has no turn_created event`);
+        }
+        return {
+            brand: brandForSteer(created.config.organisation),
+            attended: created.config.humanAvailable,
+        };
     }
 
     private publishQueue(sessionId: string): void {
@@ -924,6 +1051,13 @@ export class SessionsImpl implements ISessions {
             entry,
         });
     }
+}
+
+// VibeMind Welle 1c: the brand compared for steering — the valid short name,
+// or undefined. An invalid value on a message counts as no brand here (turn
+// creation still rejects it when the message starts its own turn).
+function brandForSteer(organisation: string | undefined): string | undefined {
+    return TurnOrganisation.safeParse(organisation).success ? organisation : undefined;
 }
 
 function errorMessage(error: unknown): string {

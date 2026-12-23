@@ -1,4 +1,6 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): channel-run tests (Teil E).
+// Modified for VibeMind (Flissel/rowboat vibemind): channel-run tests (Teil E);
+// the built-in browser, the built-in shell and the coding agents
+// (code_agent_run, launch-code-task) in turns without a human.
 import { describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import {
@@ -39,6 +41,7 @@ import type { IChannelRunGuard } from "./channel-run-guard.js";
 import { RealPermissionChecker } from "./bridges/real-permission-checker.js";
 import { quarantineMode } from "../tools/channel-quarantine.js";
 import { getCurrentUseCase } from "../../analytics/use_case.js";
+import { buildBackgroundTaskAgent } from "../../background-tasks/agent.js";
 import type {
     IToolRegistry,
     RuntimeTool,
@@ -3975,5 +3978,1017 @@ describe("channel runs (VibeMind Teil E)", () => {
         const log = await persisted(repo, turnId);
         expect(resultFor(log, "G")).toMatchObject({ source: "runtime", result: { isError: true } });
         expect(executed).toEqual([]);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// VibeMind: the built-in browser in turns without a human
+// ---------------------------------------------------------------------------
+
+describe("built-in browser in turns without a human (VibeMind)", () => {
+    const BROWSER_TOOLS = ["browser-control", "load-browser-skill"];
+
+    const builtin = (name: string): z.infer<typeof ToolDescriptor> => ({
+        toolId: `builtin:${name}`,
+        name,
+        description: name,
+        inputSchema: {},
+        execution: "sync",
+        requiresHuman: false,
+    });
+
+    // The background-task agent's builtin attachments as the descriptors the
+    // real resolver produces for them (toolId "builtin:<name>").
+    function backgroundToolNames(): string[] {
+        return Object.keys(buildBackgroundTaskAgent().tools ?? {});
+    }
+
+    function backgroundAgent(): z.infer<typeof ResolvedAgent> {
+        return {
+            agentId: "background-task-agent",
+            systemPrompt: "SYS",
+            model: { provider: "fake", model: "m" },
+            tools: backgroundToolNames().map(builtin),
+        };
+    }
+
+    async function offeredTools(repo: InMemoryTurnRepo, turnId: string): Promise<string[]> {
+        const created = (await persisted(repo, turnId))[0] as Extract<TEvent, { type: "turn_created" }>;
+        return (created.agent.resolved as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    }
+
+    // Still true on purpose: the agent definition keeps attaching the browser.
+    // The rule sits on the turn (humanAvailable), not in per-agent lists.
+    it("the background-task agent attaches both browser tools", () => {
+        expect(backgroundToolNames()).toEqual(expect.arrayContaining(BROWSER_TOOLS));
+    });
+
+    // The background-task agent also attaches launch-code-task, which the
+    // shell lock withholds from the same turn (shell-lock.ts).
+    const SHELL_LOCKED_BUILTINS = ["executeCommand", "code_agent_run", "launch-code-task"];
+
+    it("a turn without a human does not keep the browser tools (nor the shell-locked builtins) in its persisted tool set; all others stay", async () => {
+        const { runtime, repo, models } = makeRuntime({
+            agent: backgroundAgent(),
+            // Every builtin resolves to an inert live tool, so the turn can advance.
+            toolRegistry: {
+                resolve: async (descriptor) =>
+                    syncTool(descriptor, async () => ({ output: "ok", isError: false })),
+            },
+            models: [respond(completedResp(assistantText("done")))],
+        });
+        const turnId = await newTurn(runtime, {
+            agent: { agentId: "background-task-agent" },
+            sessionId: null,
+            config: { humanAvailable: false, autoPermission: true },
+        });
+        const offered = await offeredTools(repo, turnId);
+        expect(offered).toEqual(
+            backgroundToolNames().filter((name) => !BROWSER_TOOLS.includes(name) && !SHELL_LOCKED_BUILTINS.includes(name)),
+        );
+        // The provider payload is rebuilt from the snapshot.
+        await advanceAndSettle(runtime, turnId);
+        expect(models.requests[0].tools.map((t) => t.name)).toEqual(offered);
+    });
+
+    it("the same agent with a human keeps both browser tools (launch-code-task is never offered)", async () => {
+        const { runtime, repo } = makeRuntime({ agent: backgroundAgent() });
+        const turnId = await newTurn(runtime, {
+            agent: { agentId: "background-task-agent" },
+            config: { humanAvailable: true },
+        });
+        expect(await offeredTools(repo, turnId)).toEqual(
+            backgroundToolNames().filter((name) => name !== "launch-code-task"),
+        );
+    });
+
+    it("a channel turn without a human still does not offer them (both filters apply)", async () => {
+        const { runtime, repo } = makeRuntime({ agent: backgroundAgent() });
+        const turnId = await newTurn(runtime, {
+            agent: { agentId: "background-task-agent" },
+            config: { humanAvailable: false, autoPermission: true, channel: { readOnlyMcpTools: [] } },
+        });
+        const offered = await offeredTools(repo, turnId);
+        for (const name of BROWSER_TOOLS) {
+            expect(offered).not.toContain(name);
+        }
+        // The channel filter still applies on top: no MCP config, but loadSkill stays.
+        expect(backgroundToolNames()).toContain("addMcpServer");
+        expect(offered).not.toContain("addMcpServer");
+        expect(offered).toContain("loadSkill");
+        expect(offered.length).toBeLessThan(backgroundToolNames().length - BROWSER_TOOLS.length);
+    });
+
+    describe("skill additions mid-turn", () => {
+        const fileRead = builtin("file-readText");
+        const browser = builtin("browser-control");
+
+        function skillRuntime() {
+            const loader = syncTool(echoDescriptor, async () => ({
+                output: { success: true },
+                isError: false,
+                metadata: { toolAdditions: { source: "web-skill", tools: [browser, fileRead] } },
+            }));
+            const ok = (descriptor: z.infer<typeof ToolDescriptor>) =>
+                syncTool(descriptor, async () => ({ output: "ok", isError: false }));
+            return makeRuntime({
+                agent: { ...defaultAgent, tools: [echoDescriptor] },
+                tools: [loader, ok(browser), ok(fileRead)],
+                models: [
+                    respond(completedResp(assistantCalls(toolCallPart("tc1", "echo")))),
+                    respond(completedResp(assistantText("done"))),
+                ],
+            });
+        }
+
+        async function extendedNames(humanAvailable: boolean): Promise<string[]> {
+            const { runtime, repo } = skillRuntime();
+            const turnId = await newTurn(runtime, { config: { humanAvailable } });
+            const { outcome } = await advanceAndSettle(runtime, turnId);
+            expect(outcome?.status).toBe("completed");
+            const log = await persisted(repo, turnId);
+            return log
+                .filter((e): e is Extract<TEvent, { type: "tools_extended" }> => e.type === "tools_extended")
+                .flatMap((e) => e.tools.map((t) => t.name));
+        }
+
+        it("without a human browser-control is not added, other skill tools are", async () => {
+            expect(await extendedNames(false)).toEqual(["file-readText"]);
+        });
+
+        it("with a human browser-control is added", async () => {
+            expect(await extendedNames(true)).toEqual(["browser-control", "file-readText"]);
+        });
+    });
+
+    it("a stored tool set that still holds the browser: the call is refused without executing", async () => {
+        const SEED_ID = "2026-07-02T10-00-00Z-0000001-000";
+        const browser = builtin("browser-control");
+        const executed: string[] = [];
+        const repo = new InMemoryTurnRepo();
+        repo.seed([
+            {
+                type: "turn_created",
+                schemaVersion: 1,
+                turnId: SEED_ID,
+                ts: TS,
+                sessionId: null,
+                agent: {
+                    requested: { agentId: "background-task-agent" },
+                    resolved: { ...defaultAgent, agentId: "background-task-agent", tools: [browser, echoDescriptor] },
+                },
+                context: [],
+                input: user("hello"),
+                config: { autoPermission: true, humanAvailable: false, maxModelCalls: 20 },
+            },
+        ]);
+        const { runtime } = makeRuntime({
+            repo,
+            tools: [
+                syncTool(browser, async () => {
+                    executed.push("browser-control");
+                    return { output: "navigated", isError: false };
+                }),
+                defaultTools[0],
+            ],
+            models: [
+                respond(completedResp(assistantCalls(toolCallPart("B", "browser-control", { action: "navigate" })))),
+                respond(completedResp(assistantText("done"))),
+            ],
+        });
+        const { outcome } = await advanceAndSettle(runtime, SEED_ID);
+        expect(outcome?.status).toBe("completed");
+        const log = await persisted(repo, SEED_ID);
+        expect(
+            log.find((e) => e.type === "tool_result" && e.toolCallId === "B"),
+        ).toMatchObject({
+            source: "runtime",
+            result: {
+                output: "The built-in browser is only available when a human is present.",
+                isError: true,
+            },
+        });
+        expect(executed).toEqual([]);
+    });
+
+    it("an older log whose browser call already carries an allow record: never executed without a human", async () => {
+        const SEED_ID = "2026-07-02T10-00-00Z-0000001-000";
+        const browser = builtin("browser-control");
+        const executed: string[] = [];
+        const repo = new InMemoryTurnRepo();
+        repo.seed([
+            {
+                type: "turn_created",
+                schemaVersion: 1,
+                turnId: SEED_ID,
+                ts: TS,
+                sessionId: null,
+                agent: {
+                    requested: { agentId: "background-task-agent" },
+                    resolved: { ...defaultAgent, agentId: "background-task-agent", tools: [browser, echoDescriptor] },
+                },
+                context: [],
+                input: user("hello"),
+                config: { autoPermission: true, humanAvailable: false, maxModelCalls: 20 },
+            },
+            {
+                type: "model_call_requested",
+                turnId: SEED_ID,
+                ts: TS,
+                modelCallIndex: 0,
+                request: { messages: ["input"], parameters: {} },
+            },
+            {
+                type: "model_call_completed",
+                turnId: SEED_ID,
+                ts: TS,
+                modelCallIndex: 0,
+                message: assistantCalls(toolCallPart("B", "browser-control", { action: "navigate" })),
+                finishReason: "stop",
+                usage: {},
+            },
+            {
+                type: "tool_permission_required",
+                turnId: SEED_ID,
+                ts: TS,
+                toolCallId: "B",
+                toolName: "browser-control",
+                request: {},
+            },
+            {
+                type: "tool_permission_resolved",
+                turnId: SEED_ID,
+                ts: TS,
+                toolCallId: "B",
+                decision: "allow",
+                source: "classifier",
+            },
+        ]);
+        const { runtime } = makeRuntime({
+            repo,
+            tools: [
+                syncTool(browser, async () => {
+                    executed.push("browser-control");
+                    return { output: "navigated", isError: false };
+                }),
+                defaultTools[0],
+            ],
+            models: [respond(completedResp(assistantText("done")))],
+        });
+        const { outcome } = await advanceAndSettle(runtime, SEED_ID);
+        expect(outcome?.status).toBe("completed");
+        const log = await persisted(repo, SEED_ID);
+        expect(
+            log.find((e) => e.type === "tool_result" && e.toolCallId === "B"),
+        ).toMatchObject({
+            source: "runtime",
+            result: {
+                output: "The built-in browser is only available when a human is present.",
+                isError: true,
+            },
+        });
+        expect(log.some((e) => e.type === "tool_invocation_requested" && e.toolCallId === "B")).toBe(false);
+        expect(executed).toEqual([]);
+    });
+
+    it("hands the turn's humanAvailable to every executing tool", async () => {
+        const contexts: ToolExecutionContext[] = [];
+        const recordingEcho = syncTool(echoDescriptor, async (_input, ctx) => {
+            contexts.push(ctx);
+            return { output: "ok", isError: false };
+        });
+        for (const humanAvailable of [false, true]) {
+            const { runtime } = makeRuntime({
+                tools: [recordingEcho, ...defaultTools.slice(1)],
+                models: [
+                    respond(completedResp(assistantCalls(toolCallPart("E1", "echo"), toolCallPart("E2", "echo")))),
+                    respond(completedResp(assistantText("done"))),
+                ],
+            });
+            const turnId = await newTurn(runtime, { config: { humanAvailable, autoPermission: true } });
+            await advanceAndSettle(runtime, turnId);
+        }
+        expect(contexts.map((c) => c.humanAvailable)).toEqual([false, false, true, true]);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// VibeMind: the built-in shell (executeCommand) in turns without a human
+// ---------------------------------------------------------------------------
+
+describe("built-in shell in turns without a human (VibeMind)", () => {
+    const builtin = (name: string): z.infer<typeof ToolDescriptor> => ({
+        toolId: `builtin:${name}`,
+        name,
+        description: name,
+        inputSchema: {},
+        execution: "sync",
+        requiresHuman: false,
+    });
+    const shell = builtin("executeCommand");
+    const fileGrep = builtin("file-grep");
+
+    const shellAgent: z.infer<typeof ResolvedAgent> = {
+        ...defaultAgent,
+        tools: [shell, fileGrep, echoDescriptor],
+    };
+
+    // A guard that lets everything through: the shell lock alone must hold
+    // in a channel run, not only the channel filter.
+    const permissiveGuard: IChannelRunGuard = {
+        offers: () => true,
+        check: async () => ({ kind: "allow" as const }),
+    };
+
+    type Mode = Partial<Parameters<TurnRuntime["createTurn"]>[0]>;
+    const LOCKED: Array<[string, Mode]> = [
+        ["channel run", { sessionId: "s1", config: { humanAvailable: true, autoPermission: true, channel: { readOnlyMcpTools: [] } } }],
+        ["headless run (no session, no human)", { sessionId: null, config: { humanAvailable: false, autoPermission: true } }],
+        ["session run without a human", { sessionId: "s1", config: { humanAvailable: false, autoPermission: true } }],
+    ];
+    const OPEN: Array<[string, Mode]> = [
+        ["attended chat", { sessionId: "s1", config: { humanAvailable: true } }],
+        ["child of a desktop chat", { sessionId: null, config: { humanAvailable: false, autoPermission: true, sandbox: { exempt: true } } }],
+    ];
+
+    async function offeredTools(repo: InMemoryTurnRepo, turnId: string): Promise<string[]> {
+        const created = (await persisted(repo, turnId))[0] as Extract<TEvent, { type: "turn_created" }>;
+        return (created.agent.resolved as { tools: Array<{ toolId: string }> }).tools.map((t) => t.toolId);
+    }
+
+    for (const [label, mode] of LOCKED) {
+        it(`${label}: the persisted tool set has no builtin:executeCommand`, async () => {
+            const { runtime, repo } = makeRuntime({ agent: shellAgent, channelRunGuard: permissiveGuard });
+            const turnId = await newTurn(runtime, mode);
+            const offered = await offeredTools(repo, turnId);
+            expect(offered).not.toContain("builtin:executeCommand");
+            expect(offered).toContain("builtin:file-grep");
+        });
+    }
+
+    for (const [label, mode] of OPEN) {
+        it(`${label}: builtin:executeCommand stays offered`, async () => {
+            const { runtime, repo } = makeRuntime({ agent: shellAgent, channelRunGuard: permissiveGuard });
+            const turnId = await newTurn(runtime, mode);
+            expect(await offeredTools(repo, turnId)).toEqual(["builtin:executeCommand", "builtin:file-grep", "tool.echo"]);
+        });
+    }
+
+    it("an MCP tool that happens to be named executeCommand stays in a locked run", async () => {
+        const mcpShell = { ...builtin("executeCommand"), toolId: "mcp:some-server:executeCommand" };
+        const { runtime, repo } = makeRuntime({ agent: { ...defaultAgent, tools: [mcpShell, echoDescriptor] }, channelRunGuard: permissiveGuard });
+        const turnId = await newTurn(runtime, { sessionId: null, config: { humanAvailable: false, autoPermission: true } });
+        expect(await offeredTools(repo, turnId)).toEqual(["mcp:some-server:executeCommand", "tool.echo"]);
+    });
+
+    async function contextFor(mode: Mode): Promise<ToolExecutionContext> {
+        const contexts: ToolExecutionContext[] = [];
+        const recordingEcho = syncTool(echoDescriptor, async (_input, ctx) => {
+            contexts.push(ctx);
+            return { output: "ok", isError: false };
+        });
+        const { runtime } = makeRuntime({
+            tools: [recordingEcho, ...defaultTools.slice(1)],
+            channelRunGuard: permissiveGuard,
+            models: [
+                respond(completedResp(assistantCalls(toolCallPart("E1", "echo")))),
+                respond(completedResp(assistantText("done"))),
+            ],
+        });
+        const turnId = await newTurn(runtime, mode);
+        await advanceAndSettle(runtime, turnId);
+        expect(contexts).toHaveLength(1);
+        return contexts[0];
+    }
+
+    for (const [label, mode] of LOCKED) {
+        it(`${label}: every tool call carries shellLocked: true`, async () => {
+            expect((await contextFor(mode)).shellLocked).toBe(true);
+        });
+    }
+
+    for (const [label, mode] of OPEN) {
+        it(`${label}: no shellLocked in the tool context`, async () => {
+            expect(await contextFor(mode)).not.toHaveProperty("shellLocked");
+        });
+    }
+
+    // Round 1: skill additions and stored tool sets.
+    describe("skill additions mid-turn", () => {
+        const fileRead = builtin("file-readText");
+
+        async function extendedNames(mode: Mode): Promise<string[]> {
+            const loader = syncTool(echoDescriptor, async () => ({
+                output: { success: true },
+                isError: false,
+                metadata: { toolAdditions: { source: "shell-skill", tools: [shell, fileRead] } },
+            }));
+            const ok = (descriptor: z.infer<typeof ToolDescriptor>) =>
+                syncTool(descriptor, async () => ({ output: "ok", isError: false }));
+            const { runtime, repo } = makeRuntime({
+                agent: { ...defaultAgent, tools: [echoDescriptor] },
+                tools: [loader, ok(shell), ok(fileRead)],
+                channelRunGuard: permissiveGuard,
+                models: [
+                    respond(completedResp(assistantCalls(toolCallPart("tc1", "echo")))),
+                    respond(completedResp(assistantText("done"))),
+                ],
+            });
+            const turnId = await newTurn(runtime, mode);
+            const { outcome } = await advanceAndSettle(runtime, turnId);
+            expect(outcome?.status).toBe("completed");
+            return (await persisted(repo, turnId))
+                .filter((e): e is Extract<TEvent, { type: "tools_extended" }> => e.type === "tools_extended")
+                .flatMap((e) => e.tools.map((t) => t.name));
+        }
+
+        for (const [label, mode] of LOCKED) {
+            it(`${label}: executeCommand is not added, other skill tools are`, async () => {
+                expect(await extendedNames(mode)).toEqual(["file-readText"]);
+            });
+        }
+
+        for (const [label, mode] of OPEN) {
+            it(`${label}: executeCommand is added`, async () => {
+                expect(await extendedNames(mode)).toEqual(["executeCommand", "file-readText"]);
+            });
+        }
+    });
+
+    describe("a stored tool set that still holds executeCommand", () => {
+        const SEED_ID = "2026-07-02T10-00-00Z-0000001-000";
+        const LOCKED_MESSAGE = /Shell commands are not available in runs without a human/;
+
+        function seeded(
+            mode: { sessionId: string | null; config: { humanAvailable: boolean; channel?: { readOnlyMcpTools: string[] }; sandbox?: { exempt: true } } },
+            extra: Array<z.infer<typeof TurnEvent>> = [],
+        ): InMemoryTurnRepo {
+            const repo = new InMemoryTurnRepo();
+            repo.seed([
+                {
+                    type: "turn_created",
+                    schemaVersion: 1,
+                    turnId: SEED_ID,
+                    ts: TS,
+                    sessionId: mode.sessionId,
+                    agent: {
+                        requested: { agentId: "copilot" },
+                        resolved: { ...defaultAgent, tools: [shell, echoDescriptor] },
+                    },
+                    context: [],
+                    input: user("hello"),
+                    config: { autoPermission: true, maxModelCalls: 20, ...mode.config },
+                } as z.infer<typeof TurnEvent>,
+                ...extra,
+            ]);
+            return repo;
+        }
+
+        function shellRuntime(repo: InMemoryTurnRepo, executed: string[], models: ScriptedCall[]) {
+            const checker = new FakePermissionChecker();
+            const classifier = new FakePermissionClassifier((requests) =>
+                requests.map((r) => ({ toolCallId: r.toolCallId, decision: "allow" as const, reason: "ok" })),
+            );
+            const made = makeRuntime({
+                repo,
+                checker,
+                classifier,
+                channelRunGuard: permissiveGuard,
+                tools: [
+                    syncTool(shell, async () => {
+                        executed.push("executeCommand");
+                        return { output: "ran", isError: false };
+                    }),
+                    defaultTools[0],
+                ],
+                models,
+            });
+            return { ...made, checker, classifier };
+        }
+
+        const LOCKED_SEEDS: Array<[string, { sessionId: string | null; config: { humanAvailable: boolean; channel?: { readOnlyMcpTools: string[] }; sandbox?: { exempt: true } } }]> = [
+            ["session run without a human", { sessionId: "s1", config: { humanAvailable: false } }],
+            ["headless run", { sessionId: null, config: { humanAvailable: false } }],
+            ["channel run", { sessionId: "s1", config: { humanAvailable: true, channel: { readOnlyMcpTools: [] } } }],
+        ];
+
+        for (const [label, mode] of LOCKED_SEEDS) {
+            it(`${label}: refused by the runtime before the checker and the classifier see it`, async () => {
+                const executed: string[] = [];
+                const repo = seeded(mode);
+                const { runtime, checker, classifier } = shellRuntime(repo, executed, [
+                    respond(completedResp(assistantCalls(toolCallPart("S", "executeCommand", { command: "ls" })))),
+                    respond(completedResp(assistantText("done"))),
+                ]);
+                const { outcome } = await advanceAndSettle(runtime, SEED_ID);
+                expect(outcome?.status).toBe("completed");
+                const log = await persisted(repo, SEED_ID);
+                const refusal = log.find((e) => e.type === "tool_result" && e.toolCallId === "S");
+                expect(refusal).toMatchObject({ source: "runtime", result: { isError: true } });
+                expect(JSON.stringify(refusal)).toMatch(LOCKED_MESSAGE);
+                expect(log.some((e) => e.type === "tool_invocation_requested" && e.toolCallId === "S")).toBe(false);
+                expect(log.some((e) => e.type === "tool_permission_required" && e.toolCallId === "S")).toBe(false);
+                expect(checker.calls.map((c) => c.toolName)).not.toContain("executeCommand");
+                expect(classifier.batches).toEqual([]);
+                expect(executed).toEqual([]);
+            });
+        }
+
+        it("an older log whose shell call already carries an allow record: never executed when locked", async () => {
+            const executed: string[] = [];
+            const repo = seeded({ sessionId: "s1", config: { humanAvailable: false } }, [
+                { type: "model_call_requested", turnId: SEED_ID, ts: TS, modelCallIndex: 0, request: { messages: ["input"], parameters: {} } },
+                {
+                    type: "model_call_completed",
+                    turnId: SEED_ID,
+                    ts: TS,
+                    modelCallIndex: 0,
+                    message: assistantCalls(toolCallPart("S", "executeCommand", { command: "ls" })),
+                    finishReason: "stop",
+                    usage: {},
+                },
+                { type: "tool_permission_required", turnId: SEED_ID, ts: TS, toolCallId: "S", toolName: "executeCommand", request: {} },
+                { type: "tool_permission_resolved", turnId: SEED_ID, ts: TS, toolCallId: "S", decision: "allow", source: "classifier" },
+            ] as Array<z.infer<typeof TurnEvent>>);
+            const { runtime } = shellRuntime(repo, executed, [respond(completedResp(assistantText("done")))]);
+            const { outcome } = await advanceAndSettle(runtime, SEED_ID);
+            expect(outcome?.status).toBe("completed");
+            const log = await persisted(repo, SEED_ID);
+            expect(JSON.stringify(log.find((e) => e.type === "tool_result" && e.toolCallId === "S"))).toMatch(LOCKED_MESSAGE);
+            expect(log.some((e) => e.type === "tool_invocation_requested" && e.toolCallId === "S")).toBe(false);
+            expect(executed).toEqual([]);
+        });
+
+        it("a child of a desktop chat still runs it (checked as before)", async () => {
+            const executed: string[] = [];
+            const repo = seeded({ sessionId: null, config: { humanAvailable: false, sandbox: { exempt: true } } });
+            const { runtime, checker } = shellRuntime(repo, executed, [
+                respond(completedResp(assistantCalls(toolCallPart("S", "executeCommand", { command: "ls" })))),
+                respond(completedResp(assistantText("done"))),
+            ]);
+            await advanceAndSettle(runtime, SEED_ID);
+            expect(checker.calls.map((c) => c.toolName)).toContain("executeCommand");
+            expect(executed).toEqual(["executeCommand"]);
+        });
+    });
+});
+
+// ---------------------------------------------------------------------------
+// VibeMind: the coding agents (code_agent_run, launch-code-task) fall under
+// the same shell lock. Every tool here is a fake: no coding agent runs.
+// ---------------------------------------------------------------------------
+
+describe("coding agents in turns without a human (VibeMind shell lock)", () => {
+    const builtin = (name: string): z.infer<typeof ToolDescriptor> => ({
+        toolId: `builtin:${name}`,
+        name,
+        description: name,
+        inputSchema: {},
+        execution: "sync",
+        requiresHuman: false,
+    });
+    const shell = builtin("executeCommand");
+    const codeAgent = builtin("code_agent_run");
+    const launchTask = builtin("launch-code-task");
+    const fileGrep = builtin("file-grep");
+    const CODING_AGENTS = [codeAgent, launchTask];
+
+    const codingAgent: z.infer<typeof ResolvedAgent> = {
+        ...defaultAgent,
+        tools: [shell, codeAgent, launchTask, fileGrep, echoDescriptor],
+    };
+
+    const permissiveGuard: IChannelRunGuard = {
+        offers: () => true,
+        check: async () => ({ kind: "allow" as const }),
+    };
+
+    type Mode = Partial<Parameters<TurnRuntime["createTurn"]>[0]>;
+    const LOCKED: Array<[string, Mode, IChannelRunGuard | undefined]> = [
+        ["headless run (no session, no human)", { sessionId: null, config: { humanAvailable: false, autoPermission: true } }, undefined],
+        ["session run without a human", { sessionId: "s1", config: { humanAvailable: false, autoPermission: true } }, undefined],
+        [
+            "code session without a human",
+            { sessionId: "s1", analytics: { useCase: "code_session" }, config: { humanAvailable: false, autoPermission: true } },
+            undefined,
+        ],
+        // The channel-run guard already withholds both; it stays that way.
+        ["channel run (default guard)", { sessionId: "s1", config: { humanAvailable: true, autoPermission: true, channel: { readOnlyMcpTools: [] } } }, undefined],
+        // The shell lock alone holds as well.
+        ["channel run (permissive guard)", { sessionId: "s1", config: { humanAvailable: true, autoPermission: true, channel: { readOnlyMcpTools: [] } } }, permissiveGuard],
+    ];
+    const OPEN: Array<[string, Mode]> = [
+        ["attended chat", { sessionId: "s1", config: { humanAvailable: true } }],
+        ["attended code session", { sessionId: "s1", analytics: { useCase: "code_session" }, config: { humanAvailable: true } }],
+        ["child of a desktop chat", { sessionId: null, config: { humanAvailable: false, autoPermission: true, sandbox: { exempt: true } } }],
+    ];
+
+    async function offeredTools(repo: InMemoryTurnRepo, turnId: string): Promise<string[]> {
+        const created = (await persisted(repo, turnId))[0] as Extract<TEvent, { type: "turn_created" }>;
+        return (created.agent.resolved as { tools: Array<{ toolId: string }> }).tools.map((t) => t.toolId);
+    }
+
+    for (const [label, mode, guard] of LOCKED) {
+        it(`${label}: the persisted tool set has neither coding agent`, async () => {
+            const { runtime, repo } = makeRuntime({ agent: codingAgent, ...(guard ? { channelRunGuard: guard } : {}) });
+            const turnId = await newTurn(runtime, mode);
+            const offered = await offeredTools(repo, turnId);
+            expect(offered).not.toContain("builtin:code_agent_run");
+            expect(offered).not.toContain("builtin:launch-code-task");
+        });
+    }
+
+    it("a locked run keeps the other builtins", async () => {
+        const { runtime, repo } = makeRuntime({ agent: codingAgent });
+        const turnId = await newTurn(runtime, { sessionId: "s1", config: { humanAvailable: false, autoPermission: true } });
+        expect(await offeredTools(repo, turnId)).toEqual(["builtin:file-grep", "tool.echo"]);
+    });
+
+    // Round 1: launch-code-task is switched off in every turn (the session it
+    // starts never has a human); executeCommand and code_agent_run stay.
+    for (const [label, mode] of OPEN) {
+        it(`${label}: executeCommand and code_agent_run stay offered, launch-code-task does not`, async () => {
+            const { runtime, repo } = makeRuntime({ agent: codingAgent });
+            const turnId = await newTurn(runtime, mode);
+            expect(await offeredTools(repo, turnId)).toEqual([
+                "builtin:executeCommand",
+                "builtin:code_agent_run",
+                "builtin:file-grep",
+                "tool.echo",
+            ]);
+        });
+    }
+
+    for (const [label, mode] of [
+        ["a locked run", { sessionId: null, config: { humanAvailable: false, autoPermission: true } }],
+        ["an attended chat", { sessionId: "s1", config: { humanAvailable: true } }],
+    ] as Array<[string, Mode]>) {
+        it(`MCP tools that happen to carry the same names stay in ${label}`, async () => {
+            const mcp = CODING_AGENTS.map((d) => ({ ...d, toolId: `mcp:some-server:${d.name}` }));
+            const { runtime, repo } = makeRuntime({ agent: { ...defaultAgent, tools: [...mcp, echoDescriptor] }, channelRunGuard: permissiveGuard });
+            const turnId = await newTurn(runtime, mode);
+            expect(await offeredTools(repo, turnId)).toEqual([
+                "mcp:some-server:code_agent_run",
+                "mcp:some-server:launch-code-task",
+                "tool.echo",
+            ]);
+        });
+    }
+
+    describe("skill additions mid-turn", () => {
+        const fileRead = builtin("file-readText");
+        const SKILL_LOCKED: Array<[string, Mode]> = [
+            ["headless run (no session, no human)", { sessionId: null, config: { humanAvailable: false, autoPermission: true } }],
+            ["session run without a human", { sessionId: "s1", config: { humanAvailable: false, autoPermission: true } }],
+            ["channel run", { sessionId: "s1", config: { humanAvailable: true, autoPermission: true, channel: { readOnlyMcpTools: [] } } }],
+        ];
+
+        async function extendedNames(mode: Mode): Promise<string[]> {
+            const loader = syncTool(echoDescriptor, async () => ({
+                output: { success: true },
+                isError: false,
+                metadata: { toolAdditions: { source: "code-skill", tools: [codeAgent, launchTask, fileRead] } },
+            }));
+            const ok = (descriptor: z.infer<typeof ToolDescriptor>) =>
+                syncTool(descriptor, async () => ({ output: "ok", isError: false }));
+            const { runtime, repo } = makeRuntime({
+                agent: { ...defaultAgent, tools: [echoDescriptor] },
+                tools: [loader, ok(codeAgent), ok(launchTask), ok(fileRead)],
+                channelRunGuard: permissiveGuard,
+                models: [
+                    respond(completedResp(assistantCalls(toolCallPart("tc1", "echo")))),
+                    respond(completedResp(assistantText("done"))),
+                ],
+            });
+            const turnId = await newTurn(runtime, mode);
+            const { outcome } = await advanceAndSettle(runtime, turnId);
+            expect(outcome?.status).toBe("completed");
+            return (await persisted(repo, turnId))
+                .filter((e): e is Extract<TEvent, { type: "tools_extended" }> => e.type === "tools_extended")
+                .flatMap((e) => e.tools.map((t) => t.name));
+        }
+
+        for (const [label, mode] of SKILL_LOCKED) {
+            it(`${label}: neither coding agent is added, other skill tools are`, async () => {
+                expect(await extendedNames(mode)).toEqual(["file-readText"]);
+            });
+        }
+
+        // Round 1: launch-code-task is never added, not even with a human.
+        for (const [label, mode] of OPEN) {
+            it(`${label}: code_agent_run is added, launch-code-task is not`, async () => {
+                expect(await extendedNames(mode)).toEqual(["code_agent_run", "file-readText"]);
+            });
+        }
+    });
+
+    describe("a stored tool set that still holds a coding agent", () => {
+        const SEED_ID = "2026-07-02T10-00-00Z-0000001-000";
+        const LOCKED_MESSAGE = /Coding agents are not available in runs without a human/;
+
+        type SeedMode = {
+            sessionId: string | null;
+            analytics?: { useCase: "code_session" };
+            config: { humanAvailable: boolean; channel?: { readOnlyMcpTools: string[] }; sandbox?: { exempt: true } };
+        };
+
+        function seeded(mode: SeedMode, extra: Array<z.infer<typeof TurnEvent>> = []): InMemoryTurnRepo {
+            const repo = new InMemoryTurnRepo();
+            repo.seed([
+                {
+                    type: "turn_created",
+                    schemaVersion: 1,
+                    turnId: SEED_ID,
+                    ts: TS,
+                    sessionId: mode.sessionId,
+                    agent: {
+                        requested: { agentId: "copilot" },
+                        resolved: { ...defaultAgent, tools: [codeAgent, launchTask, echoDescriptor] },
+                    },
+                    context: [],
+                    input: user("hello"),
+                    ...(mode.analytics ? { analytics: mode.analytics } : {}),
+                    config: { autoPermission: true, maxModelCalls: 20, ...mode.config },
+                } as z.infer<typeof TurnEvent>,
+                ...extra,
+            ]);
+            return repo;
+        }
+
+        function agentRuntime(repo: InMemoryTurnRepo, executed: string[], models: ScriptedCall[]) {
+            const checker = new FakePermissionChecker();
+            const classifier = new FakePermissionClassifier((requests) =>
+                requests.map((r) => ({ toolCallId: r.toolCallId, decision: "allow" as const, reason: "ok" })),
+            );
+            const made = makeRuntime({
+                repo,
+                checker,
+                classifier,
+                channelRunGuard: permissiveGuard,
+                tools: [
+                    ...CODING_AGENTS.map((descriptor) =>
+                        syncTool(descriptor, async () => {
+                            executed.push(descriptor.name);
+                            return { output: "ran", isError: false };
+                        }),
+                    ),
+                    defaultTools[0],
+                ],
+                models,
+            });
+            return { ...made, checker, classifier };
+        }
+
+        const LOCKED_SEEDS: Array<[string, SeedMode]> = [
+            ["session run without a human", { sessionId: "s1", config: { humanAvailable: false } }],
+            ["code session without a human", { sessionId: "s1", analytics: { useCase: "code_session" }, config: { humanAvailable: false } }],
+            ["headless run", { sessionId: null, config: { humanAvailable: false } }],
+            ["channel run", { sessionId: "s1", config: { humanAvailable: true, channel: { readOnlyMcpTools: [] } } }],
+        ];
+
+        for (const descriptor of CODING_AGENTS) {
+            for (const [label, mode] of LOCKED_SEEDS) {
+                it(`${descriptor.name}, ${label}: refused by the runtime before the checker and the classifier see it`, async () => {
+                    const executed: string[] = [];
+                    const repo = seeded(mode);
+                    const { runtime, checker, classifier } = agentRuntime(repo, executed, [
+                        respond(completedResp(assistantCalls(toolCallPart("C", descriptor.name, { prompt: "x" })))),
+                        respond(completedResp(assistantText("done"))),
+                    ]);
+                    const { outcome } = await advanceAndSettle(runtime, SEED_ID);
+                    expect(outcome?.status).toBe("completed");
+                    const log = await persisted(repo, SEED_ID);
+                    const refusal = log.find((e) => e.type === "tool_result" && e.toolCallId === "C");
+                    expect(refusal).toMatchObject({ source: "runtime", result: { isError: true } });
+                    expect(JSON.stringify(refusal)).toMatch(LOCKED_MESSAGE);
+                    expect(log.some((e) => e.type === "tool_invocation_requested" && e.toolCallId === "C")).toBe(false);
+                    expect(log.some((e) => e.type === "tool_permission_required" && e.toolCallId === "C")).toBe(false);
+                    expect(checker.calls.map((c) => c.toolName)).not.toContain(descriptor.name);
+                    expect(classifier.batches).toEqual([]);
+                    expect(executed).toEqual([]);
+                });
+            }
+
+            it(`${descriptor.name}: an older log whose call already carries an allow record is never executed when locked`, async () => {
+                const executed: string[] = [];
+                const repo = seeded({ sessionId: "s1", config: { humanAvailable: false } }, [
+                    { type: "model_call_requested", turnId: SEED_ID, ts: TS, modelCallIndex: 0, request: { messages: ["input"], parameters: {} } },
+                    {
+                        type: "model_call_completed",
+                        turnId: SEED_ID,
+                        ts: TS,
+                        modelCallIndex: 0,
+                        message: assistantCalls(toolCallPart("C", descriptor.name, { prompt: "x" })),
+                        finishReason: "stop",
+                        usage: {},
+                    },
+                    { type: "tool_permission_required", turnId: SEED_ID, ts: TS, toolCallId: "C", toolName: descriptor.name, request: {} },
+                    { type: "tool_permission_resolved", turnId: SEED_ID, ts: TS, toolCallId: "C", decision: "allow", source: "classifier" },
+                ] as Array<z.infer<typeof TurnEvent>>);
+                const { runtime } = agentRuntime(repo, executed, [respond(completedResp(assistantText("done")))]);
+                const { outcome } = await advanceAndSettle(runtime, SEED_ID);
+                expect(outcome?.status).toBe("completed");
+                const log = await persisted(repo, SEED_ID);
+                expect(JSON.stringify(log.find((e) => e.type === "tool_result" && e.toolCallId === "C"))).toMatch(LOCKED_MESSAGE);
+                expect(log.some((e) => e.type === "tool_invocation_requested" && e.toolCallId === "C")).toBe(false);
+                expect(executed).toEqual([]);
+            });
+
+            // Round 1: launch-code-task is refused in every run by execTool
+            // (shell-lock.runtime.test.ts, real chain); the runtime refusal
+            // stays limited to locked runs. Only code_agent_run still runs.
+            if (descriptor !== codeAgent) continue;
+            for (const [label, mode] of [
+                ["attended code session", { sessionId: "s1", analytics: { useCase: "code_session" }, config: { humanAvailable: true } }],
+                ["child of a desktop chat", { sessionId: null, config: { humanAvailable: false, sandbox: { exempt: true } } }],
+            ] as Array<[string, SeedMode]>) {
+                it(`${descriptor.name}, ${label}: still runs (checked as before)`, async () => {
+                    const executed: string[] = [];
+                    const repo = seeded(mode);
+                    const { runtime, checker } = agentRuntime(repo, executed, [
+                        respond(completedResp(assistantCalls(toolCallPart("C", descriptor.name, { prompt: "x" })))),
+                        respond(completedResp(assistantText("done"))),
+                    ]);
+                    await advanceAndSettle(runtime, SEED_ID);
+                    expect(checker.calls.map((c) => c.toolName)).toContain(descriptor.name);
+                    expect(executed).toEqual([descriptor.name]);
+                });
+            }
+        }
+
+        // Round 1: the refusal text follows the toolId (which decides the
+        // lock), not the descriptor's name.
+        for (const [label, renamed, expected] of [
+            ["builtin:executeCommand named \"run\"", { ...shell, name: "run" }, /Shell commands are not available in runs without a human/],
+            ["builtin:code_agent_run named \"executeCommand\"", { ...codeAgent, name: "executeCommand" }, LOCKED_MESSAGE],
+        ] as Array<[string, z.infer<typeof ToolDescriptor>, RegExp]>) {
+            it(`a renamed descriptor (${label}) gets the text of its toolId`, async () => {
+                const executed: string[] = [];
+                const repo = new InMemoryTurnRepo();
+                repo.seed([
+                    {
+                        type: "turn_created",
+                        schemaVersion: 1,
+                        turnId: SEED_ID,
+                        ts: TS,
+                        sessionId: "s1",
+                        agent: {
+                            requested: { agentId: "copilot" },
+                            resolved: { ...defaultAgent, tools: [renamed, echoDescriptor] },
+                        },
+                        context: [],
+                        input: user("hello"),
+                        config: { autoPermission: true, maxModelCalls: 20, humanAvailable: false },
+                    } as z.infer<typeof TurnEvent>,
+                ]);
+                const { runtime } = makeRuntime({
+                    repo,
+                    channelRunGuard: permissiveGuard,
+                    tools: [
+                        syncTool(renamed, async () => {
+                            executed.push(renamed.name);
+                            return { output: "ran", isError: false };
+                        }),
+                        defaultTools[0],
+                    ],
+                    models: [
+                        respond(completedResp(assistantCalls(toolCallPart("R", renamed.name, {})))),
+                        respond(completedResp(assistantText("done"))),
+                    ],
+                });
+                const { outcome } = await advanceAndSettle(runtime, SEED_ID);
+                expect(outcome?.status).toBe("completed");
+                const refusal = (await persisted(repo, SEED_ID)).find((e) => e.type === "tool_result" && e.toolCallId === "R");
+                expect(refusal).toMatchObject({ source: "runtime", result: { isError: true } });
+                expect(JSON.stringify(refusal)).toMatch(expected);
+                expect(executed).toEqual([]);
+            });
+        }
+    });
+});
+
+// ---------------------------------------------------------------------------
+// VibeMind Welle 1c: the surrounding app's active brand rides on the turn
+// (turn_created.config.organisation) and reaches every executing tool. It
+// restricts nothing; the MCP handover sets its `marke` argument from it.
+// ---------------------------------------------------------------------------
+
+describe("active brand on the turn (VibeMind Welle 1c)", () => {
+    const echoAgent: z.infer<typeof ResolvedAgent> = { ...defaultAgent, tools: [echoDescriptor] };
+
+    function created(log: TEvent[]) {
+        return log[0] as Extract<TEvent, { type: "turn_created" }>;
+    }
+
+    it("stores organisation on turn_created and hands it to executing tools (none without)", async () => {
+        const contexts: ToolExecutionContext[] = [];
+        const createdEvents: Array<Extract<TEvent, { type: "turn_created" }>> = [];
+        for (const config of [
+            { humanAvailable: true, organisation: "markeb" },
+            { humanAvailable: true },
+        ]) {
+            const { runtime, repo } = makeRuntime({
+                agent: echoAgent,
+                tools: [
+                    syncTool(echoDescriptor, async (_input, ctx) => {
+                        contexts.push(ctx);
+                        return { output: { ok: true }, isError: false };
+                    }),
+                ],
+                models: [
+                    respond(completedResp(assistantCalls(toolCallPart("A", "echo")))),
+                    respond(completedResp(assistantText("done"))),
+                ],
+            });
+            const turnId = await newTurn(runtime, { config });
+            await advanceAndSettle(runtime, turnId);
+            createdEvents.push(created(await persisted(repo, turnId)));
+        }
+        expect(createdEvents[0].config.organisation).toBe("markeb");
+        expect(createdEvents[1].config).not.toHaveProperty("organisation");
+        expect(contexts[0].organisation).toBe("markeb");
+        expect(contexts[1]).not.toHaveProperty("organisation");
+    });
+
+    it("refuses a turn whose organisation is not a short name", async () => {
+        const { runtime } = makeRuntime();
+        await expect(
+            newTurn(runtime, { config: { humanAvailable: true, organisation: "Marke B" } }),
+        ).rejects.toThrow();
+    });
+
+    it("sendOrQueueMessage: the turn keeps its brand; a second message with another brand runs as its own turn", async () => {
+        const { SessionsImpl } = await import("../sessions/sessions.js");
+        const { InMemorySessionRepo } = await import("../sessions/in-memory-session-repo.js");
+        const { EmitterSessionBus } = await import("../sessions/bus.js");
+
+        const contexts: ToolExecutionContext[] = [];
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const { runtime, repo } = makeRuntime({
+            agent: echoAgent,
+            tools: [
+                syncTool(echoDescriptor, async (_input, ctx) => {
+                    contexts.push(ctx);
+                    // The first call holds the turn busy until the second
+                    // message has been sent.
+                    if (contexts.length === 1) await gate;
+                    return { output: { ok: true }, isError: false };
+                }),
+            ],
+            models: [
+                // Turn 1 (markeb): one tool call, then done.
+                respond(completedResp(assistantCalls(toolCallPart("A", "echo")))),
+                respond(completedResp(assistantText("done"))),
+                // Turn 2 (acme), promoted from the queue: one tool call, then done.
+                respond(completedResp(assistantCalls(toolCallPart("B", "echo")))),
+                respond(completedResp(assistantText("done"))),
+            ],
+        });
+        let sessionIds = 0;
+        const sessions = new SessionsImpl({
+            sessionRepo: new InMemorySessionRepo(),
+            turnRuntime: runtime,
+            idGenerator: {
+                next: async () => `2026-07-02T10-00-00Z-s${String(++sessionIds).padStart(6, "0")}-000`,
+            },
+            clock: new FakeClock(),
+            sessionBus: new EmitterSessionBus(),
+        });
+        // A title skips the background title generation (a model call).
+        const sessionId = await sessions.createSession({ title: "Marke am Lauf" });
+        const first = await sessions.sendOrQueueMessage(sessionId, user("Video aus dem Konzept"), {
+            agent: { agentId: "copilot" },
+            organisation: "markeb",
+        });
+        if (first.queued) throw new Error("the first message must start a turn");
+        await vi.waitFor(() => expect(contexts).toHaveLength(1));
+
+        const second = await sessions.sendOrQueueMessage(sessionId, user("jetzt für acme"), {
+            agent: { agentId: "copilot" },
+            organisation: "acme",
+        });
+        expect(second.queued).toBe(true);
+        release();
+
+        let secondTurnId = "";
+        await vi.waitFor(async () => {
+            const state = await sessions.getSession(sessionId);
+            expect(state.turns).toHaveLength(2);
+            secondTurnId = state.turns[1].turnId;
+            const log = await repo.read(secondTurnId);
+            expect(log.some((e) => e.type === "turn_completed")).toBe(true);
+        });
+        const log = await repo.read(first.turnId);
+        expect(created(log).config.organisation).toBe("markeb");
+        // The second message did not steer the markeb turn ...
+        expect(log.some((e) => e.type === "input_added")).toBe(false);
+        // ... it ran afterwards as its own turn with its own brand.
+        const secondLog = await repo.read(secondTurnId);
+        expect(created(secondLog).config.organisation).toBe("acme");
+        expect(contexts.map((c) => c.organisation)).toEqual(["markeb", "acme"]);
+        expect(sessions.listQueued(sessionId)).toEqual([]);
     });
 });

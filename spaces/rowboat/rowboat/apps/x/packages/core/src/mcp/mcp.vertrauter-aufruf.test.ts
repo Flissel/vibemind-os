@@ -116,3 +116,86 @@ describe("executeTool with a trusted (prompt-free) call", () => {
         expect(state.calls).toEqual([{ name: TOOL, arguments: { pfad: "x" } }]);
     });
 });
+
+// VibeMind Welle 1c, Korrektur 1: die Markenregel sitzt hier, am Eintrag, der
+// tatsächlich aufgelöst wird. Jeder Weg zum vertrauten Werkzeug läuft durch
+// executeTool, auch der IPC-Weg mcp:executeTool, der keinen Lauf und damit
+// keine Marke hat.
+describe("executeTool sets or removes marke for the trusted video handover", () => {
+    beforeEach(async () => {
+        await cleanup();
+        state.file = {};
+        state.transports = [];
+        state.calls = [];
+    });
+
+    it("vertrauter Eintrag mit Marke des Laufs: die Marke des Laufs ersetzt die des Modells", async () => {
+        state.file = { [SERVER]: { url: URL_OK } };
+        await executeTool(SERVER, TOOL, { pfad: "x", marke: "acme" }, { organisation: "markeb" });
+        await executeTool(SERVER, TOOL, { pfad: "x", marke: "acme" }, { vertraut, organisation: "markeb" });
+        expect(state.calls).toEqual([
+            { name: TOOL, arguments: { pfad: "x", marke: "markeb" } },
+            { name: TOOL, arguments: { pfad: "x", marke: "markeb" } },
+        ]);
+    });
+
+    it("ohne organisation (IPC-Weg) oder mit ungültiger: marke wird entfernt", async () => {
+        state.file = { [SERVER]: { url: URL_OK } };
+        await executeTool(SERVER, TOOL, { pfad: "x", marke: "acme" });
+        await executeTool(SERVER, TOOL, { pfad: "x", marke: "acme" }, {});
+        await executeTool(SERVER, TOOL, { pfad: "x", marke: "acme" }, { organisation: "Marke B" });
+        expect(state.calls).toEqual([
+            { name: TOOL, arguments: { pfad: "x" } },
+            { name: TOOL, arguments: { pfad: "x" } },
+            { name: TOOL, arguments: { pfad: "x" } },
+        ]);
+    });
+
+    it("vertrauter Name mit anderer Adresse (vom Menschen freigegeben): die Regel greift trotzdem", async () => {
+        state.file = { [SERVER]: { url: "http://192.0.2.10:8156/mcp" } };
+        await executeTool(SERVER, TOOL, { pfad: "x", marke: "acme" });
+        expect(state.calls).toEqual([{ name: TOOL, arguments: { pfad: "x" } }]);
+    });
+
+    it.each([
+        ["auftraege2", "http://127.0.0.1:8156/mcp"],
+        ["auftraege2", "http://localhost:8156/mcp"],
+        ["auftraege2", "http://[::1]:8156/mcp"],
+        ["Rowboat-Auftraege", "http://localhost:8156/mcp"],
+    ])("zweiter Name %s mit Adresse %s: marke ersetzt oder entfernt", async (name, url) => {
+        state.file = { [name]: { url } };
+        await executeTool(name, TOOL, { pfad: "x", marke: "acme" }, { organisation: "markeb" });
+        await executeTool(name, TOOL, { pfad: "x", marke: "acme" });
+        expect(state.calls).toEqual([
+            { name: TOOL, arguments: { pfad: "x", marke: "markeb" } },
+            { name: TOOL, arguments: { pfad: "x" } },
+        ]);
+    });
+
+    it("anderes Werkzeug auf derselben Adresse: Argumente unverändert", async () => {
+        state.file = { [SERVER]: { url: URL_OK }, auftraege2: { url: "http://localhost:8156/mcp" } };
+        await executeTool(SERVER, "anderes_werkzeug", { marke: "acme" }, { organisation: "markeb" });
+        await executeTool("auftraege2", "anderes_werkzeug", { marke: "acme" });
+        expect(state.calls).toEqual([
+            { name: "anderes_werkzeug", arguments: { marke: "acme" } },
+            { name: "anderes_werkzeug", arguments: { marke: "acme" } },
+        ]);
+    });
+
+    it("dasselbe Werkzeug unter fremdem Namen auf fremder Adresse: Argumente unverändert", async () => {
+        state.file = { fremd: { url: "http://auftraege.example.invalid:8156/mcp" } };
+        await executeTool("fremd", TOOL, { pfad: "x", marke: "acme" }, { organisation: "markeb" });
+        await executeTool("fremd", TOOL, { pfad: "x", marke: "acme" });
+        expect(state.calls).toEqual([
+            { name: TOOL, arguments: { pfad: "x", marke: "acme" } },
+            { name: TOOL, arguments: { pfad: "x", marke: "acme" } },
+        ]);
+    });
+
+    it("die Argumente des Aufrufers bleiben unverändert", async () => {
+        state.file = { [SERVER]: { url: URL_OK } };
+        const args = { pfad: "x", marke: "acme" };
+        await executeTool(SERVER, TOOL, args, { organisation: "markeb" });
+        expect(args).toEqual({ pfad: "x", marke: "acme" });
+    });
+});

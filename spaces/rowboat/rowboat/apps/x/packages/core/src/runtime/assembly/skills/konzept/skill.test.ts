@@ -18,8 +18,21 @@ describe('Fähigkeit konzept: Übergabe an die Werkbank (Auftrag sofort, Link na
   it('nennt das Werkzeug mit genau einem Parameter pfad und die zwei Antwortformen', () => {
     expect(abschnitt).toContain('rowboat-auftraege:video_auftrag_aus_konzept');
     expect(abschnitt).toMatch(/ONE parameter: the concept path in \`pfad\`/);
-    expect(abschnitt).toContain('{ "status": "angelegt", "auftrag": "<8 hex>", "link"?: "<URL>" }');
+    expect(abschnitt).toContain(
+      '{ "status": "angelegt", "auftrag": "<8 hex>", "marke"?: "<short name>", "hinweis"?: "<sentence>", "link"?: "<URL>" }',
+    );
     expect(abschnitt).toContain('{ "fehler": "<sentence>" }');
+  });
+
+  it('Schritt 5: die Marke setzt die App, der Agent nennt marke und hinweis aus dem Ergebnis', () => {
+    const schritt5 = abschnitt.slice(abschnitt.indexOf('\n5. '), abschnitt.indexOf('\n6. '));
+    expect(schritt5).toMatch(/Never put `marke` into the arguments yourself/);
+    expect(schritt5).toMatch(/the app sets it/);
+    expect(schritt5).toMatch(/name the brand from the result's `marke`/);
+    expect(schritt5).toMatch(/`hinweis`[^.]*word for word/);
+    // der Aufruf selbst bleibt bei genau einem Argument
+    expect(abschnitt).toContain('"arguments": { "pfad": "knowledge/Konzepte/<Name>.html" }');
+    expect(abschnitt).not.toMatch(/"arguments": \{[^}]*"marke"/);
   });
 
   it('nennt den Weg zum Werkzeug: MCP-Fähigkeit, Ausführungswerkzeug, Server, Werkzeug, Argument', () => {

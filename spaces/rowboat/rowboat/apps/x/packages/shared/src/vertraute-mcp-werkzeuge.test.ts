@@ -1,9 +1,45 @@
 import { describe, expect, it } from 'vitest'
-import { istVertrauterMcpName, vertrauterAufrufPasst, vertrautesMcpWerkzeug } from './vertraute-mcp-werkzeuge.js'
+import {
+  istVertrauterMcpName,
+  vertrauterAufrufPasst,
+  vertrautesMcpWerkzeug,
+  zieltAufVertrautesWerkzeug,
+} from './vertraute-mcp-werkzeuge.js'
 
 const SERVER = 'rowboat-auftraege'
 const WERKZEUG = 'video_auftrag_aus_konzept'
 const URL_OK = 'http://127.0.0.1:8156/mcp'
+
+// VibeMind Welle 1c, Korrektur 1: wohin die Markenregel greift. Absichtlich weiter als die
+// Vertrauensprüfung, denn ein Treffer erlaubt nichts, er setzt nur `marke`.
+describe('zieltAufVertrautesWerkzeug', () => {
+  it.each([
+    ['vertrauter Name und Adresse', SERVER, URL_OK],
+    ['vertrauter Name, fremde Adresse', SERVER, 'http://192.0.2.10:8156/mcp'],
+    ['vertrauter Name, stdio-Eintrag', SERVER, null],
+    ['zweiter Name, 127.0.0.1', 'auftraege2', URL_OK],
+    ['zweiter Name, localhost', 'auftraege2', 'http://localhost:8156/mcp'],
+    ['zweiter Name, [::1]', 'auftraege2', 'http://[::1]:8156/mcp'],
+    ['Name mit Großbuchstaben, localhost', 'Rowboat-Auftraege', 'http://localhost:8156/mcp'],
+    ['zweiter Name, Pfad mit Schrägstrich am Ende', 'auftraege2', 'http://127.0.0.1:8156/mcp/'],
+    ['zweiter Name, Query und Zugangsdaten', 'auftraege2', 'http://a:b@127.0.0.1:8156/mcp?x=1#y'],
+    ['zweiter Name, kurze IPv4-Form', 'auftraege2', 'http://127.1:8156/mcp'],
+  ])('%s: trifft', (_fall, serverName, serverUrl) => {
+    expect(zieltAufVertrautesWerkzeug({ serverName, toolName: WERKZEUG, serverUrl })).toBe(true)
+  })
+
+  it.each([
+    ['anderes Werkzeug auf derselben Adresse', 'auftraege2', 'anderes_werkzeug', URL_OK],
+    ['anderes Werkzeug unter dem vertrauten Namen', SERVER, 'anderes_werkzeug', URL_OK],
+    ['dasselbe Werkzeug, fremder Name, fremde Adresse', 'fremd', WERKZEUG, 'http://auftraege.example.com:8156/mcp'],
+    ['dasselbe Werkzeug, fremder Name, anderer Port', 'fremd', WERKZEUG, 'http://127.0.0.1:8157/mcp'],
+    ['dasselbe Werkzeug, fremder Name, anderer Pfad', 'fremd', WERKZEUG, 'http://127.0.0.1:8156/mcp2'],
+    ['dasselbe Werkzeug, fremder Name, stdio', 'fremd', WERKZEUG, null],
+    ['dasselbe Werkzeug, fremder Name, kaputte Adresse', 'fremd', WERKZEUG, 'nicht eine url'],
+  ])('%s: trifft nicht', (_fall, serverName, toolName, serverUrl) => {
+    expect(zieltAufVertrautesWerkzeug({ serverName, toolName, serverUrl })).toBe(false)
+  })
+})
 
 describe('vertrautesMcpWerkzeug', () => {
   it('genau der eingetragene Server, das Werkzeug und die URL: vertraut', () => {

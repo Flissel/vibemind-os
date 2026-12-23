@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): forwards ToolExecutionContext.channel to builtins (Teil E), .trustedMcp and .humanApproved (#330).
+// Modified for VibeMind (Flissel/rowboat vibemind): forwards ToolExecutionContext.channel to builtins (Teil E), .organisation, .trustedMcp and .humanApproved (#330), .humanAvailable, .shellLocked (shell and coding-agent lock).
 import type { ChildProcess } from "child_process";
 import type { z } from "zod";
 import type { ToolAttachment } from "@x/shared/dist/agent.js";
@@ -180,6 +180,10 @@ export class RealToolRegistry implements IToolRegistry {
                             abortRegistry,
                             // VibeMind Teil E: execution-time channel layers.
                             ...(ctx.channel ? { channel: ctx.channel } : {}),
+                            // VibeMind: the turn's active brand.
+                            ...(ctx.organisation
+                                ? { organisation: ctx.organisation }
+                                : {}),
                             ...(ctx.autorunContentForbidden
                                 ? { autorunContentForbidden: true }
                                 : {}),
@@ -192,6 +196,15 @@ export class RealToolRegistry implements IToolRegistry {
                             // VibeMind #330: strictly true, nothing else.
                             ...(ctx.humanApproved === true
                                 ? { humanApproved: true }
+                                : {}),
+                            // VibeMind: attendance as the turn has it; unset stays unknown.
+                            ...(typeof ctx.humanAvailable === "boolean"
+                                ? { humanAvailable: ctx.humanAvailable }
+                                : {}),
+                            // VibeMind shell lock (shell and coding agents):
+                            // strictly true, nothing else.
+                            ...(ctx.shellLocked === true
+                                ? { shellLocked: true }
                                 : {}),
                             publish: async (event) => {
                                 if (event.type === "tool-output-stream") {

@@ -1,4 +1,4 @@
-// Modified for VibeMind (Flissel/rowboat vibemind): todo-add / todo-propose from a channel run never delegate (Teil E, fix round 4).
+// Modified for VibeMind (Flissel/rowboat vibemind): todo-add / todo-propose from a channel run never delegate (Teil E, fix round 4); from a run without a human, delegated items start unattended.
 // Builtin tools: todo domain (the home to-do list).
 
 import { z } from "zod";
@@ -13,6 +13,18 @@ function channelDelegationError(ctx: ToolContext | undefined, text: string, pare
     if (!ctx?.channel) return null;
     if (isDelegated(text) || (parent !== undefined && isDelegated(parent))) {
         return `${text} (@rowboat items cannot be added from a mobile channel — add it without @rowboat)`;
+    }
+    return null;
+}
+
+// VibeMind (built-in browser lock): a run without a human must not extend a
+// delegated item's run — a sub-item of an @rowboat parent becomes a step of
+// a run whose attendance this turn cannot change. Only an explicit false
+// counts; unset (legacy runs) is unknown and stays as before.
+function withoutHumanDelegationError(ctx: ToolContext | undefined, text: string, parent: string | undefined, isDelegated: (t: string) => boolean): string | null {
+    if (ctx?.humanAvailable !== false) return null;
+    if (parent !== undefined && isDelegated(parent)) {
+        return `${text} (sub-items of an @rowboat item cannot be added from a run without a human)`;
     }
     return null;
 }
@@ -37,7 +49,9 @@ export const todoTools: z.infer<typeof BuiltinToolsSchema> = {
                 const added: string[] = [];
                 const failed: string[] = [];
                 for (const entry of items) {
-                    const refused = channelDelegationError(ctx, entry.text, entry.parent, isDelegated);
+                    const refused =
+                        channelDelegationError(ctx, entry.text, entry.parent, isDelegated) ??
+                        withoutHumanDelegationError(ctx, entry.text, entry.parent, isDelegated);
                     if (refused) {
                         failed.push(refused);
                         continue;
@@ -52,7 +66,12 @@ export const todoTools: z.infer<typeof BuiltinToolsSchema> = {
                     added.push(item.text);
                     if (isDelegated(item.text) && !ctx?.channel) {
                         const { runTodoItem } = await import("../../../todo/runner.js");
-                        void runTodoItem(item.key).catch(() => {});
+                        // A run without a human starts the item unattended,
+                        // so the browser lock applies to that run as well.
+                        const started = ctx?.humanAvailable === false
+                            ? runTodoItem(item.key, undefined, { humanAvailable: false })
+                            : runTodoItem(item.key);
+                        void started.catch(() => {});
                     }
                 }
                 todoBus.publish({ type: 'list_changed' });

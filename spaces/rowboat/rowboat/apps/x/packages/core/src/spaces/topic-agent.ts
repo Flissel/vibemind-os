@@ -1,3 +1,4 @@
+// Modified for VibeMind (Flissel/rowboat vibemind): InvokeTopicAgentInput.humanAvailable, passed to the session (human presence by origin).
 import fs from 'fs';
 import path from 'path';
 import type { ISessions } from '../runtime/sessions/api.js';
@@ -52,6 +53,12 @@ export interface InvokeTopicAgentInput {
     searchEnabled?: boolean;
     codeMode?: 'claude' | 'codex';
   };
+  /**
+   * VibeMind (human presence by origin): whether a human sent this mention,
+   * decided by the host from the caller's origin — never part of the IPC
+   * request. Absent = the sessions default.
+   */
+  humanAvailable?: boolean;
 }
 
 export interface InvokeTopicAgentResult {
@@ -200,6 +207,7 @@ export async function invokeTopicAgent(input: InvokeTopicAgentInput): Promise<In
       // Auto unless the composer asked for manual approval prompts (they
       // surface in the topic's session, reachable from the working chip).
       autoPermission: (input.options?.permissionMode ?? 'auto') === 'auto',
+      ...(input.humanAvailable === undefined ? {} : { humanAvailable: input.humanAvailable }),
     },
   );
 
