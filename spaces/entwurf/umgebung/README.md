@@ -1,0 +1,99 @@
+# Umgebung des Entwurfswerkzeugs
+
+Richtet am PC eine eigene WSL2-Distro `vibemind-entwurf` ein, in der Open Design ohne Oberfläche und die Agenten-CLI
+laufen. Der Entwurfsdienst spricht nur über `http://127.0.0.1:7456` mit ihr. Andere Distros, Docker und die globale
+`.wslconfig` bleiben unberührt.
+
+Stand 23.12.2026: eingerichtet und ohne Modell geprüft. Die CLI ist nicht angemeldet, einen echten Lauf gab es nicht.
+
+## Was geladen wird
+
+Fassungen und Prüfsummen stehen in `fassung.env`. Stimmt eine Prüfsumme oder der Commit nicht, bricht das Einrichten ab.
+
+| Was | Fassung | Woher | Größe |
+| --- | --- | --- | --- |
+| Alpine Linux (Grundsystem) | 3.23.8 | `dl-cdn.alpinelinux.org` | 3,7 MB geladen |
+| Pakete von Alpine: Node 24, git, nftables, slirp4netns u. a. | Zweig v3.23, Stand des Einrichtens | `dl-cdn.alpinelinux.org` | rund 100 MB |
+| Open Design (Apache-2.0) | `open-design-v0.27.4`, Commit `ed27ee54…` | `github.com/nexu-io/open-design` | 782 MB eingespielt |
+| Abhängigkeiten von Open Design | nach dessen `pnpm-lock.yaml` | `registry.npmjs.org` | im Bau 1,3 GB und mehr, danach gelöscht |
+| Claude Code (Agenten-CLI) | 2.1.352, musl | `downloads.claude.ai` | 311 MB |
+
+Belegt sind rund 1,2 GB in der Distro. Die Plattendatei `ext4.vhdx` ist durch den Bau auf 4,8 GB gewachsen und
+schrumpft nicht von selbst. Nicht auf eine Fassung festgelegt sind nur die Pakete von Alpine.
+
+## Befehle
+
+```powershell
+pwsh -File einrichten.ps1 -Ordner <Ordner für die Distro>   # wiederholbar, überspringt Fertiges
+pwsh -File pruefen.ps1                                       # Abschottung prüfen, ohne Modell und ohne Anmeldung
+pwsh -File starten.ps1                                       # läuft im Vordergrund, braucht OD_API_TOKEN(_FILE)
+pwsh -File stoppen.ps1                                       # hält nur diese Distro an
+pwsh -File dienste_messen.ps1 -Ausgabe <Datei>               # welche Dienste des PCs ohne Schlüssel antworten
+                                                             # -Ports misst nur einzelne nach
+```
+
+`einrichten.ps1` misst vor jedem schweren Schritt den freien Speicher und bricht unter 6 GB ab. Es braucht keine
+Administratorrechte.
+
+**Vorher auf die Platte achten.** Liegt die Distro auf derselben Festplatte wie eine Auslagerungsdatei von Windows,
+bremst jeder schwere Schritt die ausgelagerten Dienste. Nach dem ersten Einrichten antworteten mehrere Dienste des PCs
+lange nicht, ihre Threads warteten auf ausgelagerten Speicher. Ob der Bau allein die Ursache war, ist nicht geklärt.
+
+## Anmelden
+
+Das macht nur der Betreiber, einmal, in einem eigenen Fenster:
+
+```powershell
+wsl -d vibemind-entwurf -u entwurf --cd /home/entwurf -- claude auth login
+```
+
+Die CLI zeigt eine Adresse. Die im Browser öffnen, zustimmen, den Code ins Fenster einfügen. Die Anmeldung liegt danach
+nur in der Distro und ist von der am PC getrennt. Prüfen lässt sie sich mit `claude auth status` statt `claude auth login`,
+aufheben mit `claude auth logout`.
+
+## Abschottung
+
+Der Agent in Open Design arbeitet ohne Rückfragen. Deshalb gibt es zwei Hüllen:
+
+1. **Die Distro**: keine Windows-Laufwerke, keine Windows-Programme, eigener Benutzer `entwurf` ohne Rechte. Programm und
+   CLI gehören root und sind für ihn nur lesbar.
+2. **Das Abteil** (`abteil.sh`): eigenes Netz, eigene Prozesse, eigene Einhängungen. Hinaus gehen nur
+   Namensauflösung und HTTPS ins Internet (`netz.nft`). Der PC, das Heimnetz, das Tailnet und andere Distros sind gesperrt.
+
+Das Abteil ist mehr, als der Entwurf in 5.5 verlangt. Der Grund ist ein Fund am Quelltext: Open Design prüft
+`OD_API_TOKEN` nicht, wenn eine Anfrage über Loopback kommt (`apps/daemon/src/server.ts`). Teilt WSL sein Loopback mit
+dem PC, wäre 7456 für jedes Programm am PC ohne Schlüssel offen. Im Abteil kommt der PC von außen an und braucht ihn.
+Gemessen: ohne und mit falschem Schlüssel `401`, mit dem richtigen `200`, über die anderen Adressen des PCs zu.
+
+Was bleibt:
+
+- Der Agent kann jede Adresse im Internet per HTTPS erreichen, nicht nur das Modell.
+- Er teilt sich den Benutzer mit Open Design. Er kann also dessen Daten, andere Projekte darin und die Anmeldung der CLI
+  lesen und Open Design ohne Schlüssel ansprechen.
+- `claude auth login` und `dienste_messen.ps1` laufen ohne Abteil.
+
+## Nutzungsdaten
+
+Abgeschaltet durch dreierlei: eine leere Umgebung ohne jedes Ziel, `app-config.json` mit allem auf „aus“ und die Schalter
+der CLI (`DISABLE_TELEMETRY` und weitere). Belegt am 23.12.2026:
+
+- `GET /api/analytics/config` antwortet `{"enabled":false,…,"key":null,"host":null}`; das Protokoll meldet beim Start
+  `effective run sink { kind: 'none' }`.
+- `verkehr.sh` hat vom Start an 150 Sekunden mitgezählt, samt Anlegen eines Projekts, Hochladen, Abrufen und
+  Agentenliste: keine Namensanfrage, keine Verbindung, kein abgelehnter Versuch. Zehn verworfene Pakete waren die
+  IPv6-Nachbarsuche des Kernels. Eine Gegenprobe am Ende tauchte in der Messung auf.
+
+Nicht gemessen ist der Verkehr während eines echten Laufs. Das geht mit demselben Skript:
+
+```powershell
+wsl -d vibemind-entwurf -u root --cd / -- /usr/local/lib/vibemind/verkehr.sh 600
+```
+
+## Entfernen
+
+`--unregister` löscht die Distro samt Anmeldung und allen Projekten darin endgültig. Danach den Ordner löschen, der bei
+`-Ordner` stand.
+
+```powershell
+wsl --unregister vibemind-entwurf
+```
