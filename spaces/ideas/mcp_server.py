@@ -816,9 +816,12 @@ FORMAT_NAMES = {
     "swot": "SWOT-Analyse", "user_story": "Nutzergeschichten", "flowchart": "Ablauf",
     "comparison_table": "Vergleich", "research": "Recherche",
     "zusammenfassung": "Zusammenfassung", "white_paper": "White Paper",
+    "prototyp": "Prototyp",
 }
 # Dokument-Karten (idea_document): node_type "dokument", die Art steht in metadata.art.
 DOCUMENT_KINDS = ("zusammenfassung", "white_paper")
+# Eigene Art, die idea_document nicht annimmt: keine Prototyp-Karte ohne Auftrag beim Entwurfsdienst.
+PROTOTYPE_KIND = "prototyp"
 DOCUMENT_NODE_TYPE = "dokument"
 DOCUMENT_MAX_CHARS = 300_000
 DOCUMENT_MAX_SOURCES = 500
@@ -848,7 +851,7 @@ def _card_format(row: Mapping[str, Any]) -> str:
     """The idea's format name as stored: content_json.type, else the schema's const."""
     if row.get("node_type") == DOCUMENT_NODE_TYPE:
         metadata = row.get("metadata") if isinstance(row.get("metadata"), Mapping) else {}
-        return metadata.get("art") if metadata.get("art") in DOCUMENT_KINDS else "white_paper"
+        return metadata.get("art") if metadata.get("art") in (*DOCUMENT_KINDS, PROTOTYPE_KIND) else "white_paper"
     structured = row.get("content_json")
     fmt = structured.get("type") if isinstance(structured, Mapping) else None
     if not isinstance(fmt, str) or not fmt:
@@ -2344,7 +2347,7 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
 
 
 def _document_write(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """Create or replace one document card; never touches a card of another kind or bubble."""
+    """Create or replace one document card; never touches a prototype, another kind of card or another bubble."""
     _only_arguments(arguments, {"id", "bubble_id", "title", "art", "content", "quellen"})
     node_id = _durable_id(arguments, "id")
     bubble_id = _durable_id(arguments, "bubble_id")
@@ -2364,10 +2367,11 @@ def _document_write(arguments: Mapping[str, Any]) -> dict[str, Any]:
     metadata = {"width": 320.0, "height": 220.0, "art": art, "quellen": list(dict.fromkeys(sources))}
     existing = _first_row(_request(
         "GET", "canvas_nodes",
-        params={"select": "id,node_type,linked_idea_id", "id": f"eq.{node_id}", "limit": "1"},
+        params={"select": "id,node_type,linked_idea_id,metadata", "id": f"eq.{node_id}", "limit": "1"},
     ))
     if existing is not None:
-        if existing.get("node_type") != DOCUMENT_NODE_TYPE or existing.get("linked_idea_id") != bubble_id:
+        if (existing.get("node_type") != DOCUMENT_NODE_TYPE or existing.get("linked_idea_id") != bubble_id
+                or _card_format(existing) == PROTOTYPE_KIND):
             raise ToolError("idea_document_conflict")
         updated = _first_row(_request(
             "PATCH", "canvas_nodes", params={"id": f"eq.{node_id}"},
