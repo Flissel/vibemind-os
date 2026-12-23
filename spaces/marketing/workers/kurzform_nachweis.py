@@ -2,23 +2,27 @@
 ganze Strecke und schreibt einen Bericht.
 
     python -m spaces.marketing.workers.kurzform_nachweis --konzept <datei> --ziel <ordner> [--stimme <name>]
-        [--pg-bin <ordner>] [--speicher-min-gb 6] [--frist-min 180] [--ohne-bild-neu]
+        [--pg-bin <ordner>] [--speicher-min-gb 6] [--speicher-lauf-gb 3] [--frist-min 180] [--ohne-bild-neu]
 
 Ablauf: Vorpruefung (bricht vor dem Start ab, ohne etwas anzulegen) -> Wegwerf-Postgres in `<ziel>/pg` mit `KETTE` ->
 Marketing-API im eigenen Prozess (nur 127.0.0.1, eigene Zufallsschluessel, nie eine .env) -> Auftrag der Firma `probe`
 mit dem Konzept -> Bild-Arbeiter (nur Motive) und Werkbank-Arbeiter in eigenen Faeden -> warten auf das Video ->
 Video, Ton, Pruefung (P1 bis P4), Standbilder und Motivbilder ins Ziel -> mit "Bild neu" (ueber die Pult-Route wie die
-Seite) dasselbe noch einmal fuer die zweite Fassung -> aufraeumen (Faeden, eigene Kindprozesse per PID, API,
-Netzwaechter, Umgebung, Wegwerf-Postgres), auch bei Fehler, Frist und Strg+C.
+Seite) dasselbe noch einmal fuer die zweite Fassung, mit Pruefung des Neubaus -> aufraeumen (Faeden, API, eigene
+Kindprozesse per PID, Render-Spiegel im Repository, Wegwerf-Postgres), auch bei Fehler, Frist und Strg+C.
 
 Ein Netzwaechter laesst nur 127.0.0.1, ::1 und localhost zu. Die Bilderzeugung und den Sprech-Dienst startet und
 stoppt der Nachweis nie; er liest nur ihren Zustand. Gesprochen wird nur lokal (WERKBANK_STIMME_NUR_LOKAL=1).
-Ausgaben nennen nie Text des Konzepts, nie einen Schluessel und keinen Pfad ausserhalb des Ziels."""
+Laeuft nach dem Ende noch ein eigener Faden, bekommt er nie die echte Datenbank: der Datenbankweg bleibt gesperrt,
+Netzwaechter und Umgebung bleiben bis zum Prozessende. Ausgaben nennen nie Text des Konzepts, nie einen Schluessel und
+keinen Pfad ausserhalb des Ziels."""
 from __future__ import annotations
 
 import argparse
 import ctypes
 import errno
+import hashlib
+import importlib
 import ipaddress
 import json
 import logging
@@ -27,6 +31,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -64,6 +69,9 @@ KETTE: list[Path] = [
     _DB / "119_video_kurzform.sql", _DB / "120_video_motive.sql",
     _HIER.parent / "tests" / "nachweis_unterbau.sql",
 ]
+# Ordner, in den der Renderer eine Szene ausserhalb des Projektordners spiegelt (video_rendern.szene_rendern); ein
+# beendeter Faden raeumt seinen Spiegel nicht mehr weg, das tut der Nachweis am Ende.
+RENDER_SPIEGEL = video_rendern.WERKBANK / "renders"
 
 SATZ_KONZEPT = "Das Konzept ist nicht lesbar oder hat nicht Version 2."
 SATZ_KONZEPT_IM_REPO = "Das Konzept liegt im Repository; der Nachweis liest es nur von außerhalb."
@@ -74,14 +82,26 @@ SATZ_BILDER_AUS = "Die Bilderzeugung antwortet nicht; der Nachweis startet sie n
 SATZ_BILDER_BELEGT = "Die Bilderzeugung hat noch Aufträge in ihrer Schlange. Abbruch vor dem Start."
 SATZ_ZEIT = "Der Nachweis ist in {min} Minuten nicht fertig geworden."
 SATZ_NETZ = "Verbindung nach außen verweigert: {ziel}"
-# Zusaetzlich zum Brief (gleiche Form, keine Pfade):
+# Zusaetzlich zum Brief (gleiche Form, keine Pfade, kein Text des Konzepts):
 SATZ_KONZEPT_PRUEFUNG = "Das Konzept besteht die Prüfung der Werkbank nicht. Abbruch vor dem Start."
 SATZ_OHNE_MOTIV = "Das Konzept nennt kein Motiv; der Nachweis braucht mindestens eines. Abbruch vor dem Start."
+SATZ_KONZEPT_DATEI = ("Das Konzept nennt ein Bild aus einer Datei; der Nachweis baut nur Motive, Avatar und Folien. "
+                      "Abbruch vor dem Start.")
 SATZ_ZIEL_BELEGT = "Das Ziel ist nicht leer; der Nachweis schreibt nur in ein leeres Ziel. Abbruch vor dem Start."
 SATZ_PG = "Kein Postgres-Programmordner (--pg-bin oder MARKETING_TEST_PG_BIN). Abbruch vor dem Start."
 SATZ_SPEICHER_LAUF = "Zu wenig freier Speicher ({frei:.1f} GB, verlangt {min} GB). Der Nachweis hält an."
 SATZ_VIDEO_FEHLER = "Das Video ließ sich nicht zusammenfügen; der Grund steht am Auftrag."
+SATZ_AUFGEGEBEN = "Die Werkbank hat das Reel oder eine Szene aufgegeben. Der Nachweis hält an."
+SATZ_AUFTRAG_STAND = "Der Auftrag hat die Werkbank unerwartet verlassen. Der Nachweis hält an."
+SATZ_FEHLERFOLGE = "Ein Arbeiter meldete {n}-mal hintereinander einen Fehler. Der Nachweis hält an."
 SATZ_BILD_NEU_ABGELEHNT = "Die Werkbank nahm „Bild neu“ nicht an."
+SATZ_SCHLUESSEL = "Die API hält nicht die Schlüssel dieses Laufs. Abbruch."
+SATZ_FESTGEHALTEN = ("Ein Faden des Nachweises lief nach dem Ende noch; Datenbankweg, Netzwächter und Umgebung bleiben "
+                     "bis zum Prozessende gesperrt.")
+SATZ_DB_GESPERRT = "Der Datenbankweg des Nachweises ist gesperrt."
+SATZ_BILD_LAEUFT_WEITER = ("Hinweis: Ein Bildauftrag, der bei einem Abbruch schon bei der Bilderzeugung lag, wird nicht "
+                           "abgebrochen und läuft dort zu Ende.")
+SATZ_LOG_FEHLER = "Fehler in einem Teil des Nachweises"
 
 FIRMA = "probe"                 # Mandant des Nachweis-Auftrags (wie reel119)
 LADEN = "nachweis"
@@ -91,7 +111,13 @@ LOKAL = ("127.0.0.1", "::1", "localhost")
 WARTEN_TAKT_S = 10
 BILD_PAUSE_S = 5
 STANDBILD_VERSATZ_S = 0.4
-FADEN_FRIST_S = 30              # so lange darf ein Faden nach dem Stoppsignal seinen Schritt noch beenden
+FADEN_FRIST_S = 30              # so lange duerfen die Faeden nach dem Stoppsignal ihren Schritt noch beenden
+SERVER_FRIST_S = 30
+PSQL_ZEITLIMIT_S = 120
+FEHLER_FOLGE_MAX = 5
+AUFTRAG_STAENDE = ("in_arbeit", "werkbank", "erzeugt", "wartet_freigabe")   # erwartete Staende waehrend des Laufs
+# Bestehende Variablennamen, die waehrend des Laufs fehlen: der direkte Schluessel der bezahlten Stimme und ihr Schalter.
+OHNE_UMGEBUNG = ("ELEVENLABS_API_KEY", "WERKBANK_STIMME")
 _LOGGER = ("kurzform_nachweis", "werkbank_arbeiter", "bild_worker", "video_zusammen", "video_stimme")
 _AID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _NAMEN = {"p1": "P1 Wortanfang am Ton", "p2": "P2 Satzende ausgeklungen",
@@ -154,17 +180,36 @@ def bilderzeugung_frei(url: str) -> bool | None:
 
 # --- Vorpruefung --------------------------------------------------------------------------------------------------------
 
+def _in_git_arbeitsbaum(pfad: Path) -> bool:
+    """Liegt `pfad` (auch ein noch nicht vorhandener) in irgendeinem git-Arbeitsbaum (ein `.git` darueber)?"""
+    p = Path(pfad).resolve()
+    return any((d / ".git").exists() for d in (p, *p.parents))
+
+
 def _im_repo(pfad: Path) -> bool:
-    return Path(pfad).resolve().is_relative_to(REPO.resolve())
+    return Path(pfad).resolve().is_relative_to(REPO.resolve()) or _in_git_arbeitsbaum(pfad)
+
+
+def _bild_aus_datei(konzept: dict) -> bool:
+    """Nennt ein Bild des Konzepts (Abschnitt oder `weitere`) eine `datei`? Ohne Bildordner (WERKBANK_BILD_WURZELN
+    leer) gibt die Kurzform ein solches Reel auf (werkbank_kurzform._datei_fehler). Ohne `datei` baut sie: Motive
+    (`bild`/`clip` mit `motiv`), Avatar und Folien."""
+    for a in konzept.get("abschnitte") or []:
+        if not isinstance(a, dict):
+            continue
+        for b in (a, *(a.get("weitere") or [])):
+            if isinstance(b, dict) and "datei" in b:
+                return True
+    return False
 
 
 def vorpruefen(konzept: Path, ziel: Path, speicher_min: float, *, speicher=None, render=None, bilder=None,
                stimme_bereit=None) -> dict:
-    """In dieser Reihenfolge: Konzept ausserhalb des Repos, lesbar, Version 2, besteht die Pruefung der Werkbank und
-    nennt ein Motiv; Ziel ausserhalb des Repos und leer; bezahlte Stimme nicht direkt eingestellt; Sprech-Dienst auf
-    diesem Rechner und bereit; Bilderzeugung auf diesem Rechner, antwortet und ist frei; kein Render; genug Speicher.
-    Der erste Fund wirft NachweisAbbruch. Rueckgabe: das Konzept. Legt nichts an. Die Vorgaben der Messungen werden
-    erst beim Aufruf nachgeschlagen."""
+    """In dieser Reihenfolge: Konzept ausserhalb jedes git-Arbeitsbaums, lesbar, Version 2, besteht die Pruefung der
+    Werkbank, nennt ein Motiv und kein Bild aus einer Datei; Ziel ausserhalb jedes git-Arbeitsbaums und leer; bezahlte
+    Stimme nicht direkt eingestellt; Sprech-Dienst auf diesem Rechner und bereit; Bilderzeugung auf diesem Rechner,
+    antwortet und ist frei; kein Render; genug Speicher. Der erste Fund wirft NachweisAbbruch. Rueckgabe: das Konzept.
+    Legt nichts an. Die Vorgaben der Messungen werden erst beim Aufruf nachgeschlagen."""
     speicher = speicher or freier_speicher_gb
     render = render or rendert_gerade
     bilder = bilder or bilderzeugung_frei
@@ -181,6 +226,8 @@ def vorpruefen(konzept: Path, ziel: Path, speicher_min: float, *, speicher=None,
         raise NachweisAbbruch(SATZ_KONZEPT_PRUEFUNG)
     if not werkbank_kurzform.motive_aus(roh):
         raise NachweisAbbruch(SATZ_OHNE_MOTIV)
+    if _bild_aus_datei(roh):
+        raise NachweisAbbruch(SATZ_KONZEPT_DATEI)
     if _im_repo(ziel):
         raise NachweisAbbruch(SATZ_ZIEL_IM_REPO)
     if Path(ziel).exists() and (not Path(ziel).is_dir() or any(Path(ziel).iterdir())):
@@ -215,16 +262,23 @@ def _server_schluessel() -> tuple[str, ...]:
     return tuple(t.strip().strip('"') for t in kopf.replace("\n", " ").split(",") if t.strip())
 
 
-def umgebung(ziel: Path, stimme: str = "") -> dict[str, str]:
-    """Neue Werte fuer os.environ: jeder Schluessel der API (server._ENV_KEYS) und MARKETING_BILD_KEY zufaellig, die
-    Ablagen im Ziel, keine Bildordner, nur lokale Stimme, keine Selbstpruefung der Bilder. MARKETING_STIMMEN nennt nur
-    die gewaehlte Stimme (oder nichts); dazu kein Proxy fuer die eigenen Aufrufe und kein Kanal-Autostart."""
+def _schluessel_namen() -> tuple[str, ...]:
+    return (*_server_schluessel(), "MARKETING_BILD_KEY")
+
+
+def umgebung(ziel: Path, stimme: str = "") -> dict[str, str | None]:
+    """Werte fuer os.environ waehrend des Laufs; None heisst: die Variable fehlt waehrend des Laufs.
+    Jeder Schluessel der API (server._ENV_KEYS) und MARKETING_BILD_KEY zufaellig, die Ablagen im Ziel (auch die
+    Firmen-Ablage, die /arbeit liest), keine Bildordner, nur lokale Stimme, keine Selbstpruefung der Bilder,
+    MARKETING_STIMMEN nur die gewaehlte Stimme (oder nichts), kein Proxy fuer die eigenen Aufrufe, kein
+    Kanal-Autostart. Es fehlen: der direkte Schluessel der bezahlten Stimme, ihr Schalter und jedes SUPABASE_*."""
     ziel = Path(ziel)
-    werte = {k: secrets.token_hex(16) for k in (*_server_schluessel(), "MARKETING_BILD_KEY")}
+    werte: dict[str, str | None] = {k: secrets.token_hex(16) for k in _schluessel_namen()}
     werte.update({
         "LOCALAPPDATA": str(ziel / "lokal"),
         "MARKETING_BILD_ORDNER": str(ziel / "ablage"),
         "MARKETING_MEDIEN_ORDNER": str(ziel / "ablage"),
+        "MARKETING_FIRMEN_ABLAGE": str(ziel / "firmen"),
         "WERKBANK_BILD_WURZELN": "",
         "WERKBANK_STIMME_NUR_LOKAL": "1",
         "BILD_SELBSTPRUEFUNG": "0",
@@ -233,6 +287,8 @@ def umgebung(ziel: Path, stimme: str = "") -> dict[str, str]:
         "NO_PROXY": "127.0.0.1,localhost,::1",
         "no_proxy": "127.0.0.1,localhost,::1",
     })
+    for k in (*OHNE_UMGEBUNG, *(k for k in os.environ if k.upper().startswith("SUPABASE_"))):
+        werte[k] = None
     return werte
 
 
@@ -251,10 +307,11 @@ def _lokal(host) -> bool:
 
 
 def nur_lokales_netz() -> Callable[[], None]:
-    """Ersetzt socket.socket.connect (und connect_ex), socket.create_connection und socket.getaddrinfo: erreichbar
-    sind nur 127.0.0.1, ::1 und localhost, sonst ConnectionRefusedError(SATZ_NETZ). Rueckgabe: stellt alles zurueck."""
+    """Ersetzt socket.socket.connect (und connect_ex), socket.create_connection, socket.getaddrinfo,
+    socket.gethostbyname und socket.gethostbyname_ex: erreichbar und aufloesbar sind nur 127.0.0.1, ::1 und
+    localhost, sonst ConnectionRefusedError(SATZ_NETZ). Gilt nur in diesem Prozess. Rueckgabe: stellt alles zurueck."""
+    alt = {n: getattr(socket, n) for n in ("create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex")}
     alt_connect, alt_ex = socket.socket.connect, socket.socket.connect_ex
-    alt_create, alt_gai = socket.create_connection, socket.getaddrinfo
 
     def pruefen(adresse) -> None:
         host = adresse[0] if isinstance(adresse, tuple) and adresse else adresse
@@ -275,37 +332,55 @@ def nur_lokales_netz() -> Callable[[], None]:
 
     def create_connection(adresse, *a, **k):
         pruefen(adresse)
-        return alt_create(adresse, *a, **k)
+        return alt["create_connection"](adresse, *a, **k)
 
     def getaddrinfo(host, *a, **k):
         if host is not None and host != "" and not _lokal(host):
             raise ConnectionRefusedError(SATZ_NETZ.format(ziel=host))
-        return alt_gai(host, *a, **k)
+        return alt["getaddrinfo"](host, *a, **k)
+
+    def gethostbyname(host):
+        pruefen(host)
+        return alt["gethostbyname"](host)
+
+    def gethostbyname_ex(host):
+        pruefen(host)
+        return alt["gethostbyname_ex"](host)
 
     socket.socket.connect, socket.socket.connect_ex = connect, connect_ex
     socket.create_connection, socket.getaddrinfo = create_connection, getaddrinfo
+    socket.gethostbyname, socket.gethostbyname_ex = gethostbyname, gethostbyname_ex
 
     def zurueck() -> None:
         socket.socket.connect, socket.socket.connect_ex = alt_connect, alt_ex
-        socket.create_connection, socket.getaddrinfo = alt_create, alt_gai
+        for n, f in alt.items():
+            setattr(socket, n, f)
 
     return zurueck
 
 
-def psql_weg(w: Wegwerf) -> Callable[..., str]:
+def psql_weg(w: Wegwerf, zeitlimit_s: float = PSQL_ZEITLIMIT_S) -> Callable[..., str]:
     """Ersatz fuer _db._run_psql gegen den Wegwerf-Postgres: SQL ueber stdin, Ausgabe wie dort (-tA), streng mit
-    ON_ERROR_STOP; ein Fehler wird RuntimeError wie im Original. -X: keine psqlrc des Rechners."""
+    ON_ERROR_STOP; ein Fehler (auch das Zeitlimit) wird RuntimeError wie im Original. -X: keine psqlrc des Rechners."""
     def run_psql(sql: str, container: str | None = None, streng: bool = False) -> str:
         argv = [str(w.psql), "-X", "-h", "127.0.0.1", "-p", str(w.port), "-U", "postgres", "-d", "postgres"]
         if streng:
             argv += ["-v", "ON_ERROR_STOP=1"]
         argv += ["-tA", "-f", "-"]
-        res = subprocess.run(argv, input=sql, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                             check=False, env=wegwerf_pg._umgebung())
+        try:
+            res = subprocess.run(argv, input=sql, capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", check=False, env=wegwerf_pg._umgebung(), timeout=zeitlimit_s)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("psql failed: Zeitlimit") from None
         if res.returncode != 0:
             raise RuntimeError(f"psql failed: {res.stderr.strip()[:500]}")
         return res.stdout
     return run_psql
+
+
+def _db_gesperrt(*_a, **_k) -> str:
+    """Datenbankweg nach dem Ende: jeder Aufruf scheitert, nie die echte Datenbank."""
+    raise RuntimeError(SATZ_DB_GESPERRT)
 
 
 def _sql_text(wert: str) -> str:
@@ -347,6 +422,8 @@ class Lauf:
     faeden: list[threading.Thread] = field(default_factory=list)
     bild_dauern: list[float] = field(default_factory=list)          # Sekunden je erzeugtem Bild
     szenen_dauern: list[tuple[int, str, float]] = field(default_factory=list)   # (Szene, sprechen|rendern, s)
+    fehler_folge: dict[str, int] = field(default_factory=dict)      # Fehler hintereinander je Schleife
+    festgehalten: bool = False                                      # ein Faden lief nach dem Ende noch
 
 
 def _freier_port() -> int:
@@ -376,55 +453,107 @@ def _eigene_kinder(ausser: set[int]) -> list:
         return []
 
 
-def starten(w: Wegwerf, ziel: Path, stimme: str = "") -> tuple[Lauf, Callable[[], None]]:
-    """Umgebung setzen, Netzwaechter an, _db._run_psql auf den Wegwerf-Postgres, erst DANN api.server importieren
-    und die API in einem Faden auf 127.0.0.1 starten (wartet auf /api/health). Rueckgabe: der Lauf und eine
-    Funktion, die alles beendet und zurueckstellt (Arbeiterfaeden, eigene neue Kindprozesse per PID, API,
-    Datenbankweg, Netzwaechter, Umgebung). Sie darf mehrmals gerufen werden."""
+def _kinder_beenden(kinder_vorher: set[int]) -> None:
+    """Eigene, waehrend des Laufs entstandene Kindprozesse per PID beenden (ein Render, der noch laeuft), nie den
+    Wegwerf-Postgres. Ein Prozess, der beim Nachsehen schon weg ist (jeder Datenbankaufruf der API ist ein kurzer
+    psql-Kindprozess), wird uebersprungen."""
+    import psutil
+    for p in _eigene_kinder(kinder_vorher):
+        try:
+            if p.is_running() and p.name().lower() not in ("postgres.exe", "pg_ctl.exe"):
+                LOG.warning("Eigener Kindprozess laeuft noch, wird beendet: %s", p.name())
+                video_rendern._baum_beenden(p.pid)
+        except (psutil.Error, OSError):
+            continue
+
+
+def _beenden(lauf: Lauf, server, server_faden: threading.Thread | None, kinder_vorher: set[int],
+             frist_s: float = FADEN_FRIST_S, server_frist_s: float = SERVER_FRIST_S) -> list[str]:
+    """Stoppsignal an die Arbeiter, die API soll enden (VOR dem Beenden der Kindprozesse), Faeden abwarten, eigene
+    Kindprozesse beenden, API-Faden abwarten. Rueckgabe: Namen der Faeden, die danach noch laufen."""
+    lauf.stoppen.set()
+    if server is not None:
+        server.should_exit = True
+    ende = time.monotonic() + frist_s
+    for f in list(lauf.faeden):
+        f.join(timeout=max(0.1, ende - time.monotonic()))
+    _kinder_beenden(kinder_vorher)
+    if server_faden is not None:
+        server_faden.join(timeout=server_frist_s)
+    return [f.name for f in (*lauf.faeden, server_faden) if f is not None and f.is_alive()]
+
+
+def _aufraeumer(lauf: Lauf, zustand: dict, kinder_vorher: set[int], wiederherstellen: Callable[[], None],
+                zurueckstellen: bool, frist_s: float = FADEN_FRIST_S,
+                server_frist_s: float = SERVER_FRIST_S) -> Callable[[], bool]:
+    """Die Aufraeum-Funktion eines Laufs. Rueckgabe beim Aufruf: True, wenn kein eigener Faden mehr laeuft.
+    Laeuft noch einer (oder scheitert das Beenden), bleibt alles gesperrt: _db._run_psql wirft, Netzwaechter und
+    Umgebung bleiben, lauf.festgehalten wird gesetzt. Zurueckgestellt wird nur mit `zurueckstellen` (Tests); im
+    Kommandozeilenweg endet der Prozess ohnehin, der Datenbankweg bleibt dort immer gesperrt."""
+    def aufraeumen() -> bool:
+        if zustand.get("fertig"):
+            return bool(zustand.get("sauber"))
+        zustand["fertig"] = True
+        sauber = False
+        try:
+            lebend = _beenden(lauf, zustand.get("server"), zustand.get("faden"), kinder_vorher, frist_s,
+                              server_frist_s)
+            sauber = not lebend
+            if lebend:
+                LOG.warning("%s", SATZ_FESTGEHALTEN)
+        finally:
+            zustand["sauber"] = sauber
+            if not sauber:
+                lauf.festgehalten = True
+            if sauber and zurueckstellen:
+                wiederherstellen()
+            else:
+                _db._run_psql = _db_gesperrt
+        return sauber
+    return aufraeumen
+
+
+def starten(w: Wegwerf, ziel: Path, stimme: str = "", *, zurueckstellen: bool = False
+            ) -> tuple[Lauf, Callable[[], bool]]:
+    """Umgebung setzen, Netzwaechter an, _db._run_psql auf den Wegwerf-Postgres, erst DANN api.server importieren,
+    pruefen, dass die API die Schluessel dieses Laufs haelt, und sie in einem Faden auf 127.0.0.1 starten (wartet auf
+    /api/health). Rueckgabe: der Lauf und die Aufraeum-Funktion (_aufraeumer); sie darf mehrmals gerufen werden."""
     neu = umgebung(ziel, stimme)
     vorher_env = {k: os.environ.get(k) for k in neu}
     kinder_vorher = {p.pid for p in _eigene_kinder(set())}
     for k, v in neu.items():
-        os.environ[k] = v
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
     zurueck_netz = nur_lokales_netz()
     alt_psql, alt_geladen = _db._run_psql, _db._config_loaded
     _db._run_psql, _db._config_loaded = psql_weg(w), True       # nie die .env, nie docker oder ssh
     lauf = Lauf(api_url="", stoppen=threading.Event(), sprechen_zaehler=[0])
-    zustand: dict = {"server": None, "faden": None, "fertig": False}
+    zustand: dict = {"server": None, "faden": None}
 
-    def aufraeumen() -> None:
-        if zustand["fertig"]:
-            return
-        zustand["fertig"] = True
-        try:
-            lauf.stoppen.set()
-            ende = time.monotonic() + FADEN_FRIST_S
-            for f in list(lauf.faeden):
-                f.join(timeout=max(0.1, ende - time.monotonic()))
-            for p in _eigene_kinder(kinder_vorher):          # ein Render, der noch laeuft: nur unsere, per PID
-                if p.is_running() and p.name().lower() not in ("postgres.exe", "pg_ctl.exe"):
-                    LOG.warning("Eigener Kindprozess laeuft noch, wird beendet: %s", p.name())
-                    video_rendern._baum_beenden(p.pid)
-            if zustand["server"] is not None:
-                zustand["server"].should_exit = True
-            if zustand["faden"] is not None:
-                zustand["faden"].join(timeout=30)
-        finally:
-            _db._run_psql, _db._config_loaded = alt_psql, alt_geladen
-            zurueck_netz()
-            for k, v in vorher_env.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+    def wiederherstellen() -> None:
+        _db._run_psql, _db._config_loaded = alt_psql, alt_geladen
+        zurueck_netz()
+        for k, v in vorher_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
+    aufraeumen = _aufraeumer(lauf, zustand, kinder_vorher, wiederherstellen, zurueckstellen)
     try:
-        Path(neu["MARKETING_BILD_ORDNER"]).mkdir(parents=True, exist_ok=True)
-        Path(neu["LOCALAPPDATA"]).mkdir(parents=True, exist_ok=True)
+        for k in ("MARKETING_BILD_ORDNER", "LOCALAPPDATA", "MARKETING_FIRMEN_ABLAGE"):
+            Path(str(neu[k])).mkdir(parents=True, exist_ok=True)
         import uvicorn
-        from spaces.marketing.api import server
+        server = importlib.import_module("spaces.marketing.api.server")
+        if (getattr(server, "API_KEY", None) != neu["MARKETING_API_KEY"]
+                or not set(getattr(server, "_ENV_KEYS", ())) <= set(neu)
+                or any(os.environ.get(k) != neu[k] for k in _schluessel_namen())):
+            raise NachweisGescheitert(SATZ_SCHLUESSEL)
         port = _freier_port()
-        srv = uvicorn.Server(uvicorn.Config(server.app, host="127.0.0.1", port=port, log_level="warning"))
+        srv = uvicorn.Server(uvicorn.Config(server.app, host="127.0.0.1", port=port, log_level="warning",
+                                            log_config=None, timeout_graceful_shutdown=10))
         faden = threading.Thread(target=srv.run, name="nachweis-api", daemon=True)
         zustand["server"], zustand["faden"] = srv, faden
         faden.start()
@@ -440,10 +569,14 @@ def _pause(lauf: Lauf, schlafen):
     return schlafen if schlafen is not None else (lambda s: lauf.stoppen.wait(s))
 
 
+def _folge(lauf: Lauf, schleife: str, fehler: bool) -> None:
+    lauf.fehler_folge[schleife] = lauf.fehler_folge.get(schleife, 0) + 1 if fehler else 0
+
+
 def bild_schleife(lauf: Lauf, comfy=None, prompt=None, messen=None, schlafen=None) -> None:
     """Der Bild-Arbeiter nur fuer Motive: motiv_durchlauf bis lauf.stoppen; nach "leer", einem voruebergehenden
-    Ergebnis oder einem Fehler BILD_PAUSE_S Pause. Nie _dienste_bereit, nie dienste_starten, nie Ollama: die
-    Bilderzeugung bleibt, wie sie ist."""
+    Ergebnis oder einem Fehler BILD_PAUSE_S Pause. Nie _dienste_bereit, nie dienste_starten, nie das Sprachmodell
+    starten: die Bilderzeugung bleibt, wie sie ist. Fehler hintereinander zaehlen in lauf.fehler_folge["bild"]."""
     comfy = comfy if comfy is not None else bild_comfy
     prompt = prompt if prompt is not None else bild_prompt
     messen = messen if messen is not None else bild_messen
@@ -456,6 +589,7 @@ def bild_schleife(lauf: Lauf, comfy=None, prompt=None, messen=None, schlafen=Non
         except Exception as e:  # noqa: BLE001 - die Schleife lebt weiter, wie im Bild-Arbeiter
             LOG.warning("Bild-Schleife: %s", type(e).__name__)
             erg = "fehler"
+        _folge(lauf, "bild", erg in ("fehler", "motiv_fehler"))
         if erg == "motiv_bild":
             lauf.bild_dauern.append(time.monotonic() - beginn)
             LOG.info("Bild aus Motiv fertig (%.0f s)", time.monotonic() - beginn)
@@ -480,7 +614,8 @@ def werkbank_schleife(lauf: Lauf, sprechen=None, rendern=None, fertigstellen=Non
     """Der Werkbank-Arbeiter: werkbank_arbeiter.ein_durchlauf mit WerkbankApi(lauf.api_url, MARKETING_BILD_KEY) bis
     lauf.stoppen, dazwischen TAKT_S. fragen und kontext werfen (ein Reel fragt kein Modell). sprechen ist umwickelt
     und zaehlt in lauf.sprechen_zaehler; weil es damit nicht mehr das echte szene_sprechen ist, werden Bereitschaft
-    des Sprech-Dienstes, Stimmnamen und Tageszaehler ausdruecklich uebergeben (Vorgaben wie im Betrieb). Marke neutral."""
+    des Sprech-Dienstes, Stimmnamen und Tageszaehler ausdruecklich uebergeben (Vorgaben wie im Betrieb). Marke neutral.
+    "fehler" und Ausnahmen hintereinander zaehlen in lauf.fehler_folge["werkbank"]."""
     sprechen = sprechen if sprechen is not None else video_stimme.szene_sprechen
     rendern = rendern if rendern is not None else video_rendern.szene_rendern
     fertigstellen = fertigstellen if fertigstellen is not None else video_zusammen.fertigstellen
@@ -522,7 +657,8 @@ def werkbank_schleife(lauf: Lauf, sprechen=None, rendern=None, fertigstellen=Non
             zuletzt = erg
         except Exception as e:  # noqa: BLE001 - nichts darf die Schleife toeten (wie werkbank_arbeiter.main)
             LOG.warning("Werkbank-Schleife: %s", type(e).__name__)
-            zuletzt = None
+            erg = zuletzt = "fehler"
+        _folge(lauf, "werkbank", erg == "fehler")
         if lauf.stoppen.is_set():
             break
         pause(werkbank_arbeiter.TAKT_S)
@@ -538,46 +674,60 @@ def _protokoll(ziel: Path | None, zeile: str) -> None:
         f.write(f"{time.strftime('%H:%M:%S')} {zeile}\n")
 
 
-def _stand(psql, aid: str) -> str:
-    """Kurzer Stand des Werks fuers Protokoll (Gliederung, Szenen, Motive, Fassung, Videofehler); nie Text."""
-    sql = (f"SELECT w.gliederung_stand, "
-           f"(SELECT string_agg(s.stand || ':' || s.n, ',') FROM (SELECT stand, count(*) n FROM marketing.video_szenen "
-           f"WHERE auftrag = w.auftrag GROUP BY stand ORDER BY stand) s), "
-           f"(SELECT string_agg(m.stand || ':' || m.n, ',') FROM (SELECT stand, count(*) n FROM marketing.video_motive "
-           f"WHERE auftrag = w.auftrag GROUP BY stand ORDER BY stand) m), "
-           f"w.video_fassung, (w.video_fehler IS NOT NULL) "
-           f"FROM marketing.video_werke w WHERE w.auftrag = '{aid}'::uuid")
-    try:
-        return psql(sql, None, True).strip()
-    except Exception as e:  # noqa: BLE001 - der Stand ist nur fuers Protokoll
-        return f"Stand nicht lesbar ({type(e).__name__})"
+def _status(psql, aid: str, bedingung_sql: str) -> dict | None:
+    """Ein Blick auf Werk und Auftrag: erfuellt (die Bedingung ueber `w`), Stand des Auftrags, Gliederung, Fassung,
+    Videofehler, aufgegeben (Gliederung oder eine Szene), Szenen und Motive je Stand. None, wenn es kein Werk gibt."""
+    sql = (
+        "SELECT json_build_object("
+        f"'erfuellt', coalesce(({bedingung_sql}), false), "
+        f"'auftrag', (SELECT a.stand FROM auftrag.auftraege a WHERE a.id = w.auftrag), "
+        "'gliederung', w.gliederung_stand, 'fassung', w.video_fassung, "
+        "'video_fehler', w.video_fehler IS NOT NULL, "
+        "'aufgegeben', (w.gliederung_aufgegeben IS NOT NULL OR EXISTS (SELECT 1 FROM marketing.video_szenen s "
+        "WHERE s.auftrag = w.auftrag AND s.aufgegeben IS NOT NULL)), "
+        "'szenen', (SELECT string_agg(x.stand || ':' || x.n, ',') FROM (SELECT stand, count(*) n "
+        "FROM marketing.video_szenen WHERE auftrag = w.auftrag GROUP BY stand ORDER BY stand) x), "
+        "'motive', (SELECT string_agg(x.stand || ':' || x.n, ',') FROM (SELECT stand, count(*) n "
+        "FROM marketing.video_motive WHERE auftrag = w.auftrag GROUP BY stand ORDER BY stand) x)"
+        f") FROM marketing.video_werke w WHERE w.auftrag = '{aid}'::uuid;")
+    aus = psql(sql, None, True).strip()
+    return json.loads(aus) if aus else None
 
 
 def warten_bis(w, aid: str, bedingung_sql: str, frist_s: float, schlafen=time.sleep, *, ziel: Path | None = None,
                speicher=None, speicher_min: float = 0.0, messungen: list | None = None, uhr=time.monotonic,
-               frist_min: float | None = None) -> None:
+               frist_min: float | None = None, fehler_folge: Callable[[], int] | None = None) -> None:
     """Fragt alle WARTEN_TAKT_S, ob `bedingung_sql` (ein Wahrheitsausdruck ueber die Zeile `w` aus
     marketing.video_werke dieses Auftrags) gilt; misst dabei den freien Speicher und schreibt beides mit dem Stand des
-    Werks nach ziel/protokoll.txt. NachweisGescheitert bei abgelaufener Frist (SATZ_ZEIT), zu wenig Speicher
-    (SATZ_SPEICHER_LAUF) oder einem Video, das sich nicht zusammenfuegen liess."""
+    Werks nach ziel/protokoll.txt. Haelt frueh an (NachweisGescheitert): Video liess sich nicht zusammenfuegen,
+    Reel oder Szene aufgegeben, Auftrag ausserhalb der Werkbank-Staende, FEHLER_FOLGE_MAX Fehler eines Arbeiters
+    hintereinander, freier Speicher unter `speicher_min`; sonst nach der Frist (SATZ_ZEIT)."""
     if not _AID.fullmatch(aid):
         raise ValueError("Kennung des Auftrags")
     speicher = speicher or freier_speicher_gb
+    fehler_folge = fehler_folge or (lambda: 0)
     psql = psql_weg(w)
     ende = uhr() + frist_s
-    sql = (f"SELECT coalesce((SELECT ({bedingung_sql}) FROM marketing.video_werke w "
-           f"WHERE w.auftrag = '{aid}'::uuid), false);")
     while True:
         frei = speicher()
         if messungen is not None:
             messungen.append(frei)
-        erfuellt = psql(sql, None, True).strip() == "t"
-        stand = _stand(psql, aid)
-        _protokoll(ziel, f"{'erfuellt' if erfuellt else 'wartet'}; frei {frei:.1f} GB; Stand {stand}")
+        s = _status(psql, aid, bedingung_sql)
+        kurz = ("kein Werk" if s is None else
+                f"{s.get('auftrag')}|{s.get('gliederung')}|{s.get('szenen') or ''}|{s.get('motive') or ''}|"
+                f"{s.get('fassung')}|{'t' if s.get('video_fehler') else 'f'}")
+        erfuellt = bool(s and s.get("erfuellt"))
+        _protokoll(ziel, f"{'erfuellt' if erfuellt else 'wartet'}; frei {frei:.1f} GB; Stand {kurz}")
         if erfuellt:
             return
-        if stand.endswith("|t"):
+        if s is None or s.get("auftrag") not in AUFTRAG_STAENDE:
+            raise NachweisGescheitert(SATZ_AUFTRAG_STAND)
+        if s.get("video_fehler"):
             raise NachweisGescheitert(SATZ_VIDEO_FEHLER)
+        if s.get("aufgegeben"):
+            raise NachweisGescheitert(SATZ_AUFGEGEBEN)
+        if fehler_folge() >= FEHLER_FOLGE_MAX:
+            raise NachweisGescheitert(SATZ_FEHLERFOLGE.format(n=FEHLER_FOLGE_MAX))
         if frei < speicher_min:
             raise NachweisGescheitert(SATZ_SPEICHER_LAUF.format(frei=frei, min=f"{speicher_min:g}"))
         if uhr() >= ende:
@@ -624,6 +774,62 @@ def bild_neu(lauf: Lauf, aid: str, abschnitt: int, bild: int) -> None:
         raise NachweisGescheitert(SATZ_BILD_NEU_ABGELEHNT)
 
 
+# --- Render-Spiegel im Repository --------------------------------------------------------------------------------------
+
+def _ist_link(p: Path) -> bool:
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return True
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)   # Verknuepfung/Junction
+
+
+def render_spiegel_stand(ordner: Path) -> set[str]:
+    """Namen der `szene-*`-Ordner im Render-Spiegel vor dem Lauf."""
+    try:
+        return {p.name for p in Path(ordner).iterdir() if p.name.startswith("szene-")}
+    except OSError:
+        return set()
+
+
+def _kennungen(wurzel: Path) -> set[str]:
+    """sha256 aller Aufnahmen (*.wav) unter `wurzel`. Der Spiegel einer Szene enthaelt ihre Aufnahmen; dieselben
+    Dateien behaelt der Werkbank-Arbeiter unter LOCALAPPDATA (werkbank_ablage.ton_sichern), also im Ziel."""
+    kennungen = set()
+    for p in Path(wurzel).rglob("*.wav") if Path(wurzel).is_dir() else []:
+        try:
+            if p.is_file() and not _ist_link(p):
+                kennungen.add(hashlib.sha256(p.read_bytes()).hexdigest())
+        except OSError:
+            continue
+    return kennungen
+
+
+def render_spiegel_aufraeumen(ordner: Path, vorher: set[str], eigene: Path) -> tuple[int, int]:
+    """Entfernt `szene-*`-Ordner im Render-Spiegel, die waehrend des Laufs entstanden sind UND aus diesem Lauf stammen
+    (eine ihrer Aufnahmen gleicht einer Aufnahme unter `eigene`, LOCALAPPDATA im Ziel). Fremde neue Ordner (etwa ein
+    Render einer anderen Sitzung) bleiben stehen und werden gezaehlt; ebenso ein eigener, dessen Ton nicht behalten
+    wurde. Nie Verknuepfungen, nie Dateien. Rueckgabe: (entfernt, stehen gelassen)."""
+    entfernt = fremd = 0
+    eigen = None
+    try:
+        neue = [p for p in Path(ordner).iterdir() if p.name.startswith("szene-") and p.name not in vorher]
+    except OSError:
+        return 0, 0
+    for p in neue:
+        if _ist_link(p) or not p.is_dir():
+            fremd += 1
+            continue
+        eigen = _kennungen(eigene) if eigen is None else eigen
+        kennung = _kennungen(p)
+        if kennung and kennung & eigen:
+            shutil.rmtree(p, ignore_errors=True)
+            entfernt += 0 if p.exists() else 1
+        else:
+            fremd += 1
+    return entfernt, fremd
+
+
 # --- Der Nachweis --------------------------------------------------------------------------------------------------
 
 def _zeilen(psql, sql: str) -> list[dict]:
@@ -631,9 +837,51 @@ def _zeilen(psql, sql: str) -> list[dict]:
     return json.loads(aus or "[]")
 
 
-def _bild_der_szene(szene: dict) -> str | None:
-    schritte = ((szene.get("bild") or {}).get("schritte") or []) if isinstance(szene.get("bild"), dict) else []
-    return next((s.get("datei") for s in schritte if isinstance(s, dict) and s.get("datei")), None)
+def _bilder_der_szene(szene: dict | None) -> list[str]:
+    bild = (szene or {}).get("bild")
+    schritte = (bild.get("schritte") or []) if isinstance(bild, dict) else []
+    return [s["datei"] for s in schritte if isinstance(s, dict) and isinstance(s.get("datei"), str)]
+
+
+def _szene_des_abschnitts(stand: dict, abschnitt: int) -> dict | None:
+    return next((s for s in stand.get("szenen") or [] if any(
+        isinstance(v, dict) and v.get("nr") == abschnitt for v in s.get("vorgabe") or [])), None)
+
+
+def _motiv(stand: dict, abschnitt: int, bild: int) -> dict | None:
+    return next((m for m in stand.get("motive") or [] if m.get("abschnitt") == abschnitt and m.get("bild") == bild),
+                None)
+
+
+def _kennung(pfad: Path) -> str | None:
+    try:
+        return hashlib.sha256(Path(pfad).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def neubau_pruefen(vorher: dict, nachher: dict, abschnitt: int, bild: int, video_1: Path, video_2: Path,
+                   sprechen_vorher: int, sprechen_nachher: int) -> list[tuple[str, bool]]:
+    """Ist die Szene nach "Bild neu" wirklich mit dem neuen Bild neu gebaut, ohne zu sprechen? Jeder Teil einzeln:
+    das Motiv in der naechsten Fassung und fertig; der Bildplan der Szene nennt dessen Datei; die Variante der Szene
+    ist gestiegen; die Szene ist wieder fertig; das zweite Video ist ein anderes als das erste; nicht gesprochen."""
+    m_vor, m_nach = _motiv(vorher, abschnitt, bild), _motiv(nachher, abschnitt, bild)
+    fassung = int((m_vor or {}).get("fassung") or 1) + 1
+    datei = f"auftrag/{werkbank_kurzform.motiv_name(abschnitt, bild, fassung)}"
+    s_vor = _szene_des_abschnitts(vorher, abschnitt)
+    nr = (s_vor or {}).get("nr")
+    s_nach = next((s for s in nachher.get("szenen") or [] if nr is not None and s.get("nr") == nr), None)
+    k1, k2 = _kennung(video_1), _kennung(video_2)
+    return [
+        (f"Motiv Abschnitt {abschnitt}, Bild {bild} in Fassung {fassung} fertig",
+         bool(m_nach and m_nach.get("fassung") == fassung and m_nach.get("stand") == "fertig")),
+        (f"Bildplan der Szene {nr} nennt die Motivdatei der Fassung {fassung}", datei in _bilder_der_szene(s_nach)),
+        (f"Variante der Szene {nr} gestiegen",
+         bool(s_vor and s_nach and int(s_nach.get("variante") or 0) > int(s_vor.get("variante") or 0))),
+        (f"Szene {nr} wieder fertig", bool(s_nach and s_nach.get("stand") == "fertig")),
+        ("Zweites Video ist ein anderes als das erste", bool(k1 and k2 and k1 != k2)),
+        ("Beim Neubau nicht gesprochen", sprechen_vorher == sprechen_nachher),
+    ]
 
 
 def _momentaufnahme(psql, aid: str) -> dict:
@@ -701,19 +949,39 @@ def _bericht(ziel: Path, b: dict) -> str:
                     if isinstance(soll, (int, float)) and soll else ""))
     if b.get("speicher_min") is not None:
         z.append(f"Freier Speicher, kleinster Wert: {b['speicher_min']:.1f} GB")
-    if b.get("bild_neu") and "ohne_sprechen" in b:
+    if b.get("bild_neu") and b.get("neubau"):
+        z += ["", f"Neubau der Szene {b.get('bild_neu_szene', '?')} nach Bild neu:"]
+        z += [f"{text}: {'ja' if ok else 'nein'}" for text, ok in b["neubau"]]
         z.append(f"Szene {b.get('bild_neu_szene', '?')} neu gebaut ohne Sprechen: "
-                 f"{'ja' if b.get('ohne_sprechen') else 'nein'}")
+                 f"{'ja' if all(ok for _, ok in b['neubau']) else 'nein'}")
+    if "spiegel_entfernt" in b:
+        z.append(f"Render-Spiegel im Repository: {b['spiegel_entfernt']} eigene entfernt, "
+                 f"{b.get('spiegel_fremd', 0)} stehen gelassen")
     if b.get("fehler"):
         z += ["", f"Abbruch: {b['fehler']}"]
+    if b.get("festgehalten"):
+        z.append(SATZ_FESTGEHALTEN)
+    z += ["", SATZ_BILD_LAEUFT_WEITER]
     text = "\n".join(z) + "\n"
     (ziel / "bericht.txt").write_text(text, encoding="utf-8")
     return text
 
 
+class _Formatierer(logging.Formatter):
+    """Ausnahmen und Meldungen des Servers nur als fester Satz mit Typname: keine Pfade, kein SQL, keine Spur."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        if record.exc_info or record.name.startswith("uvicorn") or record.name.startswith("fastapi"):
+            fehler = record.exc_info[1] if record.exc_info else None
+            typ = f" ({type(fehler).__name__})" if fehler is not None else ""
+            zeit = self.formatTime(record, self.datefmt)
+            return f"{zeit} {record.name} {record.levelname} {SATZ_LOG_FEHLER}{typ}"
+        return super().format(record)
+
+
 def _log_an(ziel: Path) -> logging.Handler:
     h = logging.FileHandler(ziel / "protokoll.txt", encoding="utf-8")
-    h.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s", "%H:%M:%S"))
+    h.setFormatter(_Formatierer("%(asctime)s %(name)s %(levelname)s %(message)s", "%H:%M:%S"))
     h.setLevel(logging.INFO)
     logging.getLogger().addHandler(h)
     h.alte_stufen = {}                                  # type: ignore[attr-defined]
@@ -733,25 +1001,31 @@ def _log_ab(h: logging.Handler) -> None:
 
 
 def nachweis(konzept: Path, ziel: Path, stimme: str, pg_bin: Path | None, speicher_min: float, frist_min: float,
-             bild_neu: bool, *, teile: dict | None = None) -> dict:
-    """Der ganze Nachweis (siehe Modultext). `teile` (nur fuer Tests): Argumente fuer bild_schleife ("bild"),
-    werkbank_schleife ("werkbank") und die Pause beim Warten ("warten"). Rueckgabe: ein dict mit dem Ergebnis
-    (bestanden, Pruefungen, Momentaufnahmen); geschrieben werden pruefung*.json, bericht.txt und protokoll.txt."""
+             bild_neu: bool, *, speicher_lauf: float = 3.0, zurueckstellen: bool = False,
+             render_spiegel: Path | None = None, teile: dict | None = None) -> dict:
+    """Der ganze Nachweis (siehe Modultext). `speicher_min`: Startbedingung; `speicher_lauf`: Untergrenze waehrend
+    des Laufs. `zurueckstellen` (nur Tests): nach sauberem Ende Datenbankweg, Netzwaechter und Umgebung zurueck.
+    `render_spiegel` (Tests): statt RENDER_SPIEGEL. `teile` (nur Tests): Argumente fuer bild_schleife ("bild"),
+    werkbank_schleife ("werkbank"), die Pause beim Warten ("warten") und "bild_neu". Rueckgabe: ein dict mit dem
+    Ergebnis; geschrieben werden pruefung*.json, bericht.txt und protokoll.txt."""
     teile = teile or {}
     konzept_daten = vorpruefen(Path(konzept), Path(ziel), speicher_min)
     if not pg_bin or not (Path(pg_bin) / f"pg_ctl{'.exe' if os.name == 'nt' else ''}").is_file():
         raise NachweisAbbruch(SATZ_PG)
     ziel = Path(ziel)
+    spiegel = Path(render_spiegel) if render_spiegel is not None else RENDER_SPIEGEL
     ziel.mkdir(parents=True, exist_ok=True)
     handler = _log_an(ziel)
     ende = time.monotonic() + frist_min * 60
     b: dict = {"bild_neu": bild_neu, "sekunden": konzept_daten.get("sekunden"), "bestanden": False}
     messungen: list[float] = []
     warten_pause = teile.get("warten", time.sleep)
+    spiegel_vorher = render_spiegel_stand(spiegel)
 
-    def warten(w, aid, bedingung):
+    def warten(w, aid, bedingung, lauf):
         warten_bis(w, aid, bedingung, max(0.0, ende - time.monotonic()), warten_pause, ziel=ziel,
-                   speicher_min=speicher_min, messungen=messungen, frist_min=frist_min)
+                   speicher_min=speicher_lauf, messungen=messungen, frist_min=frist_min,
+                   fehler_folge=lambda: max(lauf.fehler_folge.values(), default=0))
 
     try:
         _protokoll(ziel, "Wegwerf-Postgres startet")
@@ -762,8 +1036,7 @@ def nachweis(konzept: Path, ziel: Path, stimme: str, pg_bin: Path | None, speich
             aid = auftrag_anlegen(w, konzept_daten, stimme)
             b["aid"] = aid
             psql = psql_weg(w)
-            lauf, aufraeumen = starten(w, ziel, stimme)
-            b["schluessel_probe"] = [os.environ[k] for k in (*_server_schluessel(), "MARKETING_BILD_KEY")]
+            lauf, aufraeumen = starten(w, ziel, stimme, zurueckstellen=zurueckstellen)
             try:
                 _protokoll(ziel, "API laeuft auf 127.0.0.1; Arbeiter starten")
                 for name, ziel_fn, kw in (("nachweis-bild", bild_schleife, teile.get("bild", {})),
@@ -771,7 +1044,7 @@ def nachweis(konzept: Path, ziel: Path, stimme: str, pg_bin: Path | None, speich
                     f = threading.Thread(target=ziel_fn, args=(lauf,), kwargs=kw, name=name, daemon=True)
                     lauf.faeden.append(f)
                     f.start()
-                warten(w, aid, "w.video_fassung >= 1")
+                warten(w, aid, "w.video_fassung >= 1", lauf)
                 stand_1 = _momentaufnahme(psql, aid)
                 b["stand_1"] = stand_1
                 b["motive_erzeugt"] = sum(1 for m in stand_1["motive"] if m["stand"] == "fertig")
@@ -781,21 +1054,19 @@ def nachweis(konzept: Path, ziel: Path, stimme: str, pg_bin: Path | None, speich
                 standbilder(video, ablaeufe, ziel)
                 b["laenge"] = _laenge(video)
                 if bild_neu:
-                    erstes = next(m for m in stand_1["motive"])
-                    szene = next((s for s in stand_1["szenen"] if any(
-                        isinstance(v, dict) and v.get("nr") == erstes["abschnitt"] for v in s.get("vorgabe") or [])),
-                                 None)
+                    erstes = stand_1["motive"][0]
+                    szene = _szene_des_abschnitts(stand_1, erstes["abschnitt"])
                     b["bild_neu_szene"] = szene["nr"] if szene else "?"
                     b["sprechen_vorher"] = lauf.sprechen_zaehler[0]
                     _protokoll(ziel, f"Bild neu fuer Abschnitt {erstes['abschnitt']}, Bild {erstes['bild']}")
-                    bild_neu_aufruf = teile.get("bild_neu", globals()["bild_neu"])
-                    bild_neu_aufruf(lauf, aid, erstes["abschnitt"], erstes["bild"])
-                    warten(w, aid, "w.video_fassung >= 2")
+                    teile.get("bild_neu", globals()["bild_neu"])(lauf, aid, erstes["abschnitt"], erstes["bild"])
+                    warten(w, aid, "w.video_fassung >= 2", lauf)
                     b["sprechen_nachher"] = lauf.sprechen_zaehler[0]
-                    b["ohne_sprechen"] = b["sprechen_nachher"] == b["sprechen_vorher"]
                     stand_2 = _momentaufnahme(psql, aid)
                     b["stand_2"] = stand_2
                     video_2 = _video_holen(ziel, aid, 2, "video-2.mp4")
+                    b["neubau"] = neubau_pruefen(stand_1, stand_2, erstes["abschnitt"], erstes["bild"], video,
+                                                 video_2, b["sprechen_vorher"], b["sprechen_nachher"])
                     b["pruefung_2"], ablaeufe_2 = _pruefen(ziel, aid, stand_2["szenen"], video_2, "video-2.wav",
                                                            "pruefung-2.json")
                     standbilder_2 = ziel / "standbilder-2"
@@ -812,18 +1083,27 @@ def nachweis(konzept: Path, ziel: Path, stimme: str, pg_bin: Path | None, speich
                     shutil.copyfile(p, ziel / "motive" / p.name)
             finally:
                 b["bild_dauern"], b["szenen_dauern"] = list(lauf.bild_dauern), list(lauf.szenen_dauern)
-                aufraeumen()
-                _protokoll(ziel, "Arbeiter, API und Netzwaechter beendet")
+                sauber = aufraeumen()
+                b["festgehalten"] = not sauber
+                _protokoll(ziel, "Arbeiter und API beendet" if sauber else SATZ_FESTGEHALTEN)
         _protokoll(ziel, "Wegwerf-Postgres beendet und geloescht")
         b["bestanden"] = bool((b.get("pruefung") or {}).get("bestanden")) and (
-            not bild_neu or (bool((b.get("pruefung_2") or {}).get("bestanden")) and bool(b.get("ohne_sprechen"))
+            not bild_neu or (bool((b.get("pruefung_2") or {}).get("bestanden"))
+                             and bool(b.get("neubau")) and all(ok for _, ok in b["neubau"])
                              and b.get("video_fassung") == 2))
-    except (NachweisGescheitert, Exception) as e:
-        b["fehler"] = str(e) if isinstance(e, NachweisGescheitert) else f"{type(e).__name__}"
+    except BaseException as e:
+        b["fehler"] = (str(e) if isinstance(e, NachweisGescheitert) else
+                       "angehalten" if isinstance(e, KeyboardInterrupt) else f"{type(e).__name__}")
+        try:
+            e.festgehalten = bool(b.get("festgehalten"))     # type: ignore[attr-defined]
+        except AttributeError:
+            pass
         raise
     finally:
         b["speicher_min"] = min(messungen) if messungen else None
         try:
+            b["spiegel_entfernt"], b["spiegel_fremd"] = render_spiegel_aufraeumen(spiegel, spiegel_vorher,
+                                                                                   ziel / "lokal")
             _bericht(ziel, b)
         finally:
             _log_ab(handler)
@@ -835,35 +1115,47 @@ def main(argv: list[str] | None = None) -> int:
     teiler = argparse.ArgumentParser(prog="python -m spaces.marketing.workers.kurzform_nachweis",
                                      description="Nachweis: ein Reel aus Motiven auf einer Wegwerf-Datenbank.")
     teiler.add_argument("--konzept", required=True, type=Path, help="Kurzvideo-Konzept (JSON, Version 2)")
-    teiler.add_argument("--ziel", required=True, type=Path, help="leerer Ordner ausserhalb des Repositorys")
+    teiler.add_argument("--ziel", required=True, type=Path, help="leerer Ordner ausserhalb jedes git-Arbeitsbaums")
     teiler.add_argument("--stimme", default="", help="Name der lokalen Stimme (sonst standard)")
     teiler.add_argument("--pg-bin", type=Path, default=Path(os.environ[wegwerf_pg.BIN_NAME])
                         if os.environ.get(wegwerf_pg.BIN_NAME) else None, help="Postgres-bin-Ordner")
-    teiler.add_argument("--speicher-min-gb", type=float, default=6.0)
+    teiler.add_argument("--speicher-min-gb", type=float, default=6.0, help="freier Speicher zum Start")
+    teiler.add_argument("--speicher-lauf-gb", type=float, default=3.0, help="Untergrenze waehrend des Laufs")
     teiler.add_argument("--frist-min", type=float, default=180.0)
     teiler.add_argument("--ohne-bild-neu", action="store_true")
     a = teiler.parse_args(argv)
     if a.stimme and not video_stimme.STIMME_NAME.fullmatch(a.stimme):
         print("Der Stimmname ist ungueltig. Abbruch vor dem Start.")
         return 2
+
+    def nachsatz(e) -> None:
+        if getattr(e, "festgehalten", False):
+            print(SATZ_FESTGEHALTEN)
+        if (a.ziel / "bericht.txt").is_file():
+            print(f"Bericht: {a.ziel / 'bericht.txt'}")
+
     try:
-        b = nachweis(a.konzept, a.ziel, a.stimme, a.pg_bin, a.speicher_min_gb, a.frist_min, not a.ohne_bild_neu)
+        b = nachweis(a.konzept, a.ziel, a.stimme, a.pg_bin, a.speicher_min_gb, a.frist_min, not a.ohne_bild_neu,
+                     speicher_lauf=a.speicher_lauf_gb)
     except NachweisAbbruch as abbruch:
         print(str(abbruch))
         return 2
     except NachweisGescheitert as fehler:
         print(str(fehler))
-        print(f"Bericht: {a.ziel / 'bericht.txt'}")
+        nachsatz(fehler)
         return 1
-    except KeyboardInterrupt:
-        print("Der Nachweis wurde angehalten; alles Gestartete ist beendet.")
+    except KeyboardInterrupt as halt:
+        print("Der Nachweis wurde angehalten." + ("" if getattr(halt, "festgehalten", False)
+                                                  else " Alles Gestartete ist beendet."))
+        nachsatz(halt)
         return 1
     except Exception as fehler:  # noqa: BLE001 - nur der Typname, nie ein Pfad oder Text
         print(f"Der Nachweis ist gescheitert ({type(fehler).__name__}).")
-        if Path(a.ziel / "bericht.txt").is_file():
-            print(f"Bericht: {a.ziel / 'bericht.txt'}")
+        nachsatz(fehler)
         return 1
     print("Nachweis bestanden." if b["bestanden"] else "Nachweis nicht bestanden.")
+    if b.get("festgehalten"):
+        print(SATZ_FESTGEHALTEN)
     for name in ("video.mp4", "video-2.mp4", "bericht.txt", "protokoll.txt"):
         if (a.ziel / name).is_file():
             print(f"{name}: {a.ziel / name}")
