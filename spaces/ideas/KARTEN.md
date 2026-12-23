@@ -271,7 +271,13 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
   Auftrag nicht mehr kennt.
 - **Eine Karte je Idee:** Die Kennung der Karte folgt aus der Kennung der Bubble. Gehört sie schon zu etwas anderem,
   kommt `idea_prototyp_conflict`, und nichts wird bestellt. Denselben Fehler gibt es, wenn die Karte verschwindet oder
-  sich ändert, während der Dienst antwortet; dann wird nichts geschrieben und eine neue Bestellung abgebrochen.
+  einen anderen Auftrag bekommt, während der Dienst antwortet; dann wird nichts geschrieben und eine neue Bestellung
+  abgebrochen.
+- **Gleichzeitiges Schreiben:** Fremde Felder in `metadata` bleiben. Ändert jemand die Karte zwischen Lesen und
+  Schreiben, liest das Werkzeug sie einmal neu. Beim Nachsehen fragt es dann auch den Dienst neu, damit eine ältere
+  Antwort keine neuere überschreibt; ändert sie sich wieder, kommt `idea_prototyp_conflict`. Beim Bestellen wird
+  nicht noch einmal bestellt: Trägt die Karte den Auftrag schon, bleibt sie, wie sie ist; ändert sie sich wieder,
+  kommt `idea_prototyp_not_written`, und eine neue Bestellung wird abgebrochen.
 - **Kartenstand:** Eine neue Prototyp-Karte ändert ihn wie jede Karte; eine Bewertung davor gilt danach als veraltet.
   Danach bleibt der Text gleich, egal wie der Bau ausgeht oder ob neu bestellt wird: Er nennt nur den Titel der Idee
   und einen festen Satz, und `metadata` zählt nicht mit. Er ändert sich nur, wenn die Idee umbenannt oder die Karte
@@ -306,7 +312,8 @@ prüft vor dem Öffnen dieselbe.
 - **Eine Karte je Idee, Art und Kennung:** Ihre Kennung folgt aus diesen drei. Ein zweiter Aufruf frischt auf. Liegt
   dort etwas anderes, kommt `idea_verweis_conflict`, und nichts wird geschrieben.
 - **Geschrieben wird nur bei einem neuen Stand oder einer neuen Fassung**, und dann nur `metadata`. Der Titel zählt
-  nur beim Anlegen. So bleibt eine Bewertung der Idee gültig; nur das Anlegen lässt sie veralten.
+  nur beim Anlegen. So bleibt eine Bewertung der Idee gültig; nur das Anlegen lässt sie veralten. Die App zählt
+  Konzept-, Video- und Prototyp-Karten bei „veraltet“ gar nicht mit; beim Befördern prüft der Dienst.
 - **`unbekannt`** (der Dienst antwortet nicht) lässt `stand_am` stehen: Es zeigt, wie alt das letzte Wissen ist.
 - **Gleichzeitiges Schreiben:** Fremde Felder in `metadata` bleiben. Ändert jemand die Karte zwischen Lesen und
   Schreiben, liest das Werkzeug einmal neu; ändert sie sich wieder, kommt `idea_verweis_conflict`.

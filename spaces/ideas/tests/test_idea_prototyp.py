@@ -62,13 +62,26 @@ def ist_jetzt(zeit):
 
 
 class Datenbank:
-    """Haelt Karten wie PostgREST: nur die Spalten aus `select`, Filter auf Kennung und Bubble."""
+    """Haelt Karten wie PostgREST: nur die Spalten aus `select`, Filter auf Kennung, Bubble und `updated_at`.
+
+    Jede Aenderung einer Karte, auch eine des Tests, setzt `updated_at` neu, wie der Ausloeser der Datenbank.
+    """
 
     def __init__(self, *karten, titel="Stadtfest"):
         self.bubble = {"id": BUBBLE, "title": titel, "metadata": {}}
         self.karten = {k["id"]: k for k in karten}
-        self.geschrieben = []
+        self.geschrieben = []  # was wirklich in der Datenbank ankam
         self.stoerung = None  # wird statt des Schreibens gerufen
+        self.zeit = 0
+        self.bekannt = {}
+        self.ausloeser()
+
+    def ausloeser(self):
+        for kennung, karte in self.karten.items():
+            inhalt = json.dumps({feld: wert for feld, wert in karte.items() if feld != "updated_at"})
+            if self.bekannt.setdefault(kennung, inhalt) != inhalt:
+                self.zeit += 1
+                karte["updated_at"], self.bekannt[kennung] = f"zeit-{self.zeit}", inhalt
 
     def __call__(self, method, path, *, params=None, body=None):
         params = params or {}
@@ -78,24 +91,28 @@ class Datenbank:
         assert path == "canvas_nodes"
         if method != "GET":
             json.dumps(body, ensure_ascii=False).encode("utf-8")  # so schickt es der Server
-            self.geschrieben.append((method, body))
             if self.stoerung is not None:
                 return self.stoerung(method, params, body)
         return self.ausfuehren(method, params, body)
 
     def ausfuehren(self, method, params, body):
+        self.ausloeser()
         if method == "POST":
+            self.geschrieben.append((method, body))
             self.karten[body["id"]] = {"summary": None, "content_json": None, "updated_at": "2026-12-01", **body}
             return [self.karten[body["id"]]]
         treffer = [k for k in self.karten.values()
                    if params.get("id") in (None, f"eq.{k['id']}")
-                   and params.get("linked_idea_id") in (None, f"eq.{k['linked_idea_id']}")]
+                   and params.get("linked_idea_id") in (None, f"eq.{k['linked_idea_id']}")
+                   and params.get("updated_at") in (None, f"eq.{k['updated_at']}")]
         if method == "PATCH":
+            self.geschrieben += [(method, body) for _ in treffer]
             for karte in treffer:
-                karte.update(body)
+                karte.update(json.loads(json.dumps(body)))
+            self.ausloeser()
             return treffer
         assert method == "GET"
-        return [{feld: k.get(feld) for feld in params["select"].split(",")} for k in treffer]
+        return [json.loads(json.dumps({feld: k.get(feld) for feld in params["select"].split(",")})) for k in treffer]
 
 
 class Entwurf:
@@ -671,6 +688,120 @@ def test_kein_schreiben_wenn_ein_anderer_schneller_war(server, entwurf, mit):
     assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", False)
     assert db.geschrieben == []
     assert db.karten[KARTE]["metadata"]["stand_am"] == DAMALS
+
+
+# --- Gleichzeitiges Schreiben ---
+
+def dazwischen(db, aenderung, *, immer=False):
+    """`aenderung` trifft die Karte genau zwischen dem Lesen und dem Schreiben des Werkzeugs."""
+    offen = [aenderung]
+
+    def stoerung(*anfrage):
+        if offen:
+            (offen[0] if immer else offen.pop())(db.karten[KARTE])
+        return db.ausfuehren(*anfrage)
+
+    db.stoerung = stoerung
+
+
+def bewerten(karte):
+    wert = karte["metadata"].get("bewertung", {}).get("wert", 0)
+    karte["metadata"] = {**karte["metadata"], "bewertung": {"wert": wert + 1}}
+
+
+def test_aeltere_antwort_ueberschreibt_keine_neuere(server, entwurf, mit):
+    """Zwei Aufrufe: Dieser bekommt noch "wartet", der andere schon "fertig" und schreibt zuerst."""
+    db = mit(prototyp("baut"))
+    andere = prototyp("fertig", fassung=1)["metadata"]
+
+    def antworten():
+        if len(entwurf.rufe) == 1:
+            entwurf.stand("wartet")
+            db.karten[KARTE]["metadata"] = andere
+        else:
+            entwurf.stand("fertig", fassung=1)
+
+    entwurf.waehrenddessen = antworten
+    quittung = rufen(server)
+    assert db.karten[KARTE]["metadata"] == andere
+    assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", False)
+    assert entwurf.wege == [gezeigt(), gezeigt()]  # neu gefragt statt das Alte noch einmal geschrieben
+    assert db.geschrieben == []
+
+
+@pytest.mark.parametrize("stand, wege", [("baut", [gezeigt(), gezeigt()]), ("fehler", [BESTELLT])])
+def test_bewertung_im_letzten_augenblick_bleibt(server, entwurf, mit, stand, wege):
+    db = mit(papier(), prototyp(stand, ZWEI if stand == "fehler" else EINS))
+    entwurf.stand("fertig", fassung=1)
+    dazwischen(db, bewerten)
+    quittung = rufen(server)
+    metadata = db.karten[KARTE]["metadata"]
+    assert metadata["bewertung"] == {"wert": 1}
+    assert (metadata["stand"], metadata["auftrag"]) == (quittung["stand"], EINS)
+    assert entwurf.wege == wege
+    assert len(db.geschrieben) == 1
+
+
+@pytest.mark.parametrize("stand, schon_bestellt, wege, fehler", [
+    ("baut", False, [gezeigt(), gezeigt()], "^idea_prototyp_conflict: "),
+    ("fehler", False, [BESTELLT, ABGEBROCHEN], "^idea_prototyp_not_written$"),
+    ("fehler", True, [BESTELLT], "^idea_prototyp_not_written$")])
+def test_staendige_aenderung_schreibt_nichts(server, entwurf, mit, stand, schon_bestellt, wege, fehler):
+    db = mit(papier(), prototyp(stand, ZWEI if stand == "fehler" else EINS))
+    entwurf.stand("fertig")
+    entwurf.bestellt["schon_bestellt"] = schon_bestellt
+    dazwischen(db, bewerten, immer=True)
+    with pytest.raises(server.ToolError, match=fehler):
+        rufen(server)
+    assert entwurf.wege == wege  # nie zweimal bestellt, ein neuer Auftrag ohne Karte wird abgebrochen
+    assert db.geschrieben == []
+    assert db.karten[KARTE]["metadata"]["bewertung"] == {"wert": 2}
+
+
+@pytest.mark.parametrize("wann", ["waehrend-der-bestellung", "vor-dem-schreiben"])
+@pytest.mark.parametrize("alter_auftrag", [ZWEI, EINS])
+def test_derselbe_auftrag_steht_schon_mit_neuerem_stand_auf_der_karte(server, entwurf, mit, wann, alter_auftrag):
+    db = mit(papier(), prototyp("fehler", alter_auftrag))
+    neuer = prototyp("baut", EINS, fassung=1)["metadata"]
+
+    def anderer_aufruf(*_):
+        db.karten[KARTE]["metadata"] = neuer
+
+    if wann == "vor-dem-schreiben":
+        dazwischen(db, anderer_aufruf)
+    else:
+        entwurf.waehrenddessen = anderer_aufruf
+    quittung = rufen(server)
+    assert db.karten[KARTE]["metadata"] == neuer
+    assert (quittung["auftrag"], quittung["bewertung_veraltet"]) == (EINS, False)
+    assert entwurf.wege == [BESTELLT]
+    assert db.geschrieben == []
+
+
+@pytest.mark.parametrize("wann", ["waehrend-der-bestellung", "vor-dem-schreiben"])
+def test_anderer_neuer_auftrag_auf_der_karte_verliert_sie_nicht(server, entwurf, mit, wann):
+    db = mit(papier(), prototyp("fehler", ZWEI))
+    anderer = prototyp("wartet", "drittes012345678")["metadata"]
+
+    def anderer_aufruf(*_):
+        db.karten[KARTE]["metadata"] = anderer
+
+    if wann == "vor-dem-schreiben":
+        dazwischen(db, anderer_aufruf)
+    else:
+        entwurf.waehrenddessen = anderer_aufruf
+    with pytest.raises(server.ToolError, match="^idea_prototyp_conflict: "):
+        rufen(server)
+    assert db.karten[KARTE]["metadata"] == anderer
+    assert entwurf.wege == [BESTELLT, ABGEBROCHEN]
+
+
+def test_verlorene_kennung_auf_der_karte_ist_kein_anderer_auftrag(server, entwurf, mit):
+    db = mit(papier(), prototyp("fehler", ZWEI))
+    entwurf.waehrenddessen = lambda: db.karten[KARTE]["metadata"].pop("auftrag", None)
+    assert rufen(server)["auftrag"] == EINS
+    assert db.karten[KARTE]["metadata"]["auftrag"] == EINS
+    assert entwurf.wege == [BESTELLT]
 
 
 # --- Werkzeugliste ---

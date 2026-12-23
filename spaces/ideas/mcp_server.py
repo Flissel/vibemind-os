@@ -2738,31 +2738,32 @@ def _idea_prototyp(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _prototyp_auffrischen(bubble_id: str, karte: Mapping[str, Any], titel: str) -> dict[str, Any]:
-    metadata = _prototyp_metadata(karte)
-    auftrag = metadata.get("auftrag")
-    try:
-        if not _ist_auftrag(auftrag):  # andere Werkzeuge koennen die Karte veraendert haben
-            auftrag = ""
-            raise ToolError(ENTWURF_UNBEKANNT)
-        stand, fehler, ohne_marke, fassung, hinweise = _auftrag_zeigen(auftrag)
-    except ToolError as exc:
-        if str(exc) != ENTWURF_UNBEKANNT:
-            raise
-        stand, fehler = "fehler", "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
-        ohne_marke, fassung, hinweise = metadata.get("ohne_markenaussehen") is True, 0, 0
-    angaben = (titel, auftrag, stand, fehler, ohne_marke, fassung)
-    veraltet = False
-    if _weicht_ab(karte, _prototyp_inhalt(karte, *angaben)):
-        frisch = _prototyp_karte_lesen(bubble_id, karte["id"])
-        if _prototyp_metadata(frisch).get("auftrag") != metadata.get("auftrag"):
+    """Bring the card up to date. The card is read before the service is asked and only written unchanged:
+    whoever wrote in between may have had a newer answer, so the second try asks again."""
+    auf_der_karte = _prototyp_metadata(karte).get("auftrag")
+    for versuch in range(2):
+        if versuch:
+            karte = _prototyp_karte_lesen(bubble_id, karte["id"])
+        metadata = _prototyp_metadata(karte)
+        if metadata.get("auftrag") != auf_der_karte:
             raise ToolError(f"idea_prototyp_conflict: card {karte['id']} got another order meanwhile, nothing written")
-        inhalt = _prototyp_inhalt(frisch, *angaben)
-        if _weicht_ab(frisch, inhalt) and _first_row(_request(
-                "PATCH", "canvas_nodes", params={"id": f"eq.{karte['id']}"}, body=inhalt)) is None:
-            raise ToolError("idea_not_found")
-        veraltet = _neuer_text(frisch, inhalt)
-    return {"auftrag": auftrag, "stand": stand, "fehler": fehler, "ohne_markenaussehen": ohne_marke,
-            "neu_bestellt": False, "ausgelassene_karten": 0, "hinweise": hinweise, "bewertung_veraltet": veraltet}
+        auftrag = auf_der_karte
+        try:
+            if not _ist_auftrag(auftrag):  # andere Werkzeuge koennen die Karte veraendert haben
+                auftrag = ""
+                raise ToolError(ENTWURF_UNBEKANNT)
+            stand, fehler, ohne_marke, fassung, hinweise = _auftrag_zeigen(auftrag)
+        except ToolError as exc:
+            if str(exc) != ENTWURF_UNBEKANNT:
+                raise
+            stand, fehler = "fehler", "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
+            ohne_marke, fassung, hinweise = metadata.get("ohne_markenaussehen") is True, 0, 0
+        inhalt = _prototyp_inhalt(karte, titel, auftrag, stand, fehler, ohne_marke, fassung)
+        if not _weicht_ab(karte, inhalt) or _karte_schreiben(karte, inhalt):
+            return {"auftrag": auftrag, "stand": stand, "fehler": fehler, "ohne_markenaussehen": ohne_marke,
+                    "neu_bestellt": False, "ausgelassene_karten": 0, "hinweise": hinweise,
+                    "bewertung_veraltet": _neuer_text(karte, inhalt)}
+    raise ToolError(f"idea_prototyp_conflict: card {karte['id']} keeps changing, nothing written")
 
 
 def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequence[Mapping[str, Any]],
@@ -2785,17 +2786,23 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
     veraltet = karte is None
     try:
         if karte is None:
-            geschrieben = _request("POST", "canvas_nodes", body={
-                "id": karten_id, "node_type": DOCUMENT_NODE_TYPE,
-                "title": f"Prototyp: {titel}"[:PROTOTYP_TITEL_ZEICHEN].rstrip(), "x": 360, "y": -300,
-                "linked_idea_id": bubble_id, **_prototyp_inhalt(None, *angaben)})
+            if _first_row(_request("POST", "canvas_nodes", body={
+                    "id": karten_id, "node_type": DOCUMENT_NODE_TYPE,
+                    "title": f"Prototyp: {titel}"[:PROTOTYP_TITEL_ZEICHEN].rstrip(), "x": 360, "y": -300,
+                    "linked_idea_id": bubble_id, **_prototyp_inhalt(None, *angaben)})) is None:
+                raise ToolError("idea_prototyp_not_written")
         else:
-            frisch = _prototyp_karte_lesen(bubble_id, karten_id)
-            inhalt = _prototyp_inhalt(frisch, *angaben)
-            veraltet = _neuer_text(frisch, inhalt)
-            geschrieben = _request("PATCH", "canvas_nodes", params={"id": f"eq.{karten_id}"}, body=inhalt)
-        if _first_row(geschrieben) is None:
-            raise ToolError("idea_prototyp_not_written")
+            for _ in range(2):
+                frisch = _prototyp_karte_lesen(bubble_id, karten_id)
+                veraltet = False
+                if _anderer_hat_belegt(karte, frisch, auftrag):
+                    break
+                inhalt = _prototyp_inhalt(frisch, *angaben)
+                veraltet = _neuer_text(frisch, inhalt)
+                if _karte_schreiben(frisch, inhalt):
+                    break
+            else:
+                raise ToolError("idea_prototyp_not_written")
     except Exception as exc:  # noqa: BLE001 - kein Fehler darf einen Auftrag ohne Karte zuruecklassen
         if not _traegt_auftrag(karten_id, auftrag):
             if not schon_bestellt:
@@ -2804,6 +2811,30 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
     return {"auftrag": auftrag, "stand": stand, "fehler": "", "ohne_markenaussehen": False,
             "neu_bestellt": not schon_bestellt, "ausgelassene_karten": 0 if schon_bestellt else ausgelassen,
             "hinweise": 0, "bewertung_veraltet": veraltet}
+
+
+def _anderer_hat_belegt(vorher: Mapping[str, Any], frisch: Mapping[str, Any], auftrag: str) -> bool:
+    """Whether another call has put this order on the card since `vorher`; its state is as new or newer and stays.
+
+    A different new order there is a conflict: overwriting it would leave that one without a card.
+    """
+    alt, neu = _prototyp_metadata(vorher), _prototyp_metadata(frisch)
+    if _ist_auftrag(neu.get("auftrag")) and neu["auftrag"] not in (auftrag, alt.get("auftrag")):
+        raise ToolError(f"idea_prototyp_conflict: card {vorher['id']} got another order meanwhile, nothing written")
+    return neu.get("auftrag") == auftrag and any(neu.get(feld) != alt.get(feld) for feld in ("auftrag", "stand"))
+
+
+def _karte_schreiben(karte: Mapping[str, Any], felder: Mapping[str, Any]) -> bool:
+    """Write `felder` if the card is still as it was read; False if somebody changed or removed it since.
+
+    Jede Aenderung setzt `updated_at` neu (Ausloeser der Datenbank). Der Filter darauf bewahrt, was andere
+    inzwischen geschrieben haben.
+    """
+    gelesen = karte.get("updated_at")
+    return _first_row(_request(
+        "PATCH", "canvas_nodes",
+        params={"id": f"eq.{karte['id']}", "updated_at": "is.null" if gelesen is None else f"eq.{gelesen}"},
+        body=felder)) is not None
 
 
 def _karte_lesen(karten_id: str) -> dict[str, Any] | None:
@@ -2952,7 +2983,7 @@ def _verweis_metadata(bisher: Mapping[str, Any], neu: Mapping[str, Any]) -> dict
 
 def _verweis_auffrischen(bubble_id: str, karten_id: str, karte: Mapping[str, Any] | None,
                          neu: Mapping[str, Any]) -> bool:
-    """Write state and version if they differ. The filter on `updated_at` keeps what others wrote meanwhile."""
+    """Write state and version if they differ; what others wrote meanwhile stays."""
     for versuch in range(2):
         if versuch:
             karte = _karte_lesen(karten_id)
@@ -2962,11 +2993,7 @@ def _verweis_auffrischen(bubble_id: str, karten_id: str, karte: Mapping[str, Any
             raise ToolError(f"idea_verweis_conflict: card {karten_id} is not this reference card, nothing written")
         if metadata.get("stand") == neu["stand"] and neu.get("fassung") in (None, _fassung(metadata)):
             return False
-        gelesen = karte.get("updated_at")
-        if _first_row(_request(
-                "PATCH", "canvas_nodes",
-                params={"id": f"eq.{karten_id}", "updated_at": "is.null" if gelesen is None else f"eq.{gelesen}"},
-                body={"metadata": _verweis_metadata(metadata, neu)})) is not None:
+        if _karte_schreiben(karte, {"metadata": _verweis_metadata(metadata, neu)}):
             return True
     raise ToolError(f"idea_verweis_conflict: card {karten_id} keeps changing, nothing written")
 
