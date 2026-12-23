@@ -2007,6 +2007,89 @@ def test_stimme_fehlt_hinweis_nur_fuer_heute(c, a, monkeypatch):
     assert _seite(c).count("am Sprech-Rechner nicht eingetragen") == 1
 
 
+# --- Hinweise zur Stimme der Marke: setup_nicht_lesbar_<JJJJ_MM_TT> und stimme_konto_<JJJJ_MM_TT>_<kennung> -------
+# Der Arbeiter schreibt sie mit seinem Satz; die Seite zeigt den gespeicherten Satz escaped, nur am selben Tag.
+
+KONTO_SATZ = "Die gewählte Stimme kennt der Sprech-Rechner gerade nicht <b>jetzt</b>. Das Video wartet."
+SETUP_SATZ = "Die Video-Einstellungen lassen sich gerade nicht lesen & so. Das Video wartet."
+
+
+def _hinweis_zeile(satz: str) -> str:
+    return f'<p class="hinweis">{huelle.e(satz)}</p>'
+
+
+def _mit_hinweisen(*hinweise: tuple[str, str]) -> dict:
+    return {"werkbank": {"hinweise": [{"key": k, "satz": s} for k, s in hinweise]}}
+
+
+def test_hinweis_konto_stimme_am_selben_tag_gezeigt(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    d = _mit_hinweisen(("stimme_konto_2026_12_15_abcdefgh12", KONTO_SATZ))
+    assert werkbank_pruefen.gespeicherte_hinweise(d) == [KONTO_SATZ]
+    a.zaehler = d["werkbank"]
+    t = _seite(c)
+    assert _hinweis_zeile(KONTO_SATZ) in t and KONTO_SATZ not in t             # escaped, nie roh
+    a.zaehler = _mit_hinweisen(("stimme_konto_2026_12_15_" + "a1" * 12, KONTO_SATZ))["werkbank"]   # 24 Zeichen
+    assert _hinweis_zeile(KONTO_SATZ) in _seite(c)
+
+
+def test_hinweis_konto_stimme_von_gestern_nicht_gezeigt(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    for key in ("stimme_konto_2026_12_14_abcdefgh12", "stimme_konto_2026_12_16_abcdefgh12",
+                "stimme_konto_2026_12_15_", "stimme_konto_2026_12_15_ABCDEFGH12", "stimme_konto_2026_12_15_abc-defgh",
+                "stimme_konto_2026_12_15_" + "a" * 25, "stimme_konto_2026_12_15", "stimme_konto_abcdefgh12"):
+        d = _mit_hinweisen((key, KONTO_SATZ))
+        assert werkbank_pruefen.gespeicherte_hinweise(d) == [], key
+        a.zaehler = d["werkbank"]
+        assert _hinweis_zeile(KONTO_SATZ) not in _seite(c), key
+
+
+def test_hinweis_setup_nicht_lesbar_am_selben_tag_gezeigt(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    d = _mit_hinweisen(("setup_nicht_lesbar_2026_12_15", SETUP_SATZ))
+    assert werkbank_pruefen.gespeicherte_hinweise(d) == [SETUP_SATZ]
+    a.zaehler = d["werkbank"]
+    t = _seite(c)
+    assert _hinweis_zeile(SETUP_SATZ) in t and SETUP_SATZ not in t
+
+
+def test_hinweis_setup_nicht_lesbar_von_gestern_nicht_gezeigt(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    for key in ("setup_nicht_lesbar_2026_12_14", "setup_nicht_lesbar_2026_12_16", "setup_nicht_lesbar_2026_12_15x",
+                "setup_nicht_lesbar", "setup_nicht_lesbar_2026_12"):
+        d = _mit_hinweisen((key, SETUP_SATZ))
+        assert werkbank_pruefen.gespeicherte_hinweise(d) == [], key
+        a.zaehler = d["werkbank"]
+        assert _hinweis_zeile(SETUP_SATZ) not in _seite(c), key
+
+
+def test_hinweis_konto_stimme_zaehlt_nicht_als_fehlende_stimme(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    d = _mit_hinweisen(("stimme_konto_2026_12_15_abcdefgh12", KONTO_SATZ))
+    assert werkbank_pruefen.stimmen_fehlen_heute(d) == []
+    a.zaehler = d["werkbank"]
+    t = _seite(c)
+    assert t.count(_hinweis_zeile(KONTO_SATZ)) == 1 and "am Sprech-Rechner nicht eingetragen" not in t
+    # auch mit einem Satz in der Form der fehlenden Stimme passt der Schluessel nicht zu stimme_<Tag>_<Name>
+    form = "Die Stimme \u201akonto\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
+    assert werkbank_pruefen.stimmen_fehlen_heute(_mit_hinweisen(("stimme_konto_2026_12_15_abcdefgh12", form))) == []
+
+
+def test_gleicher_satz_zweier_konto_hinweise_nur_einmal(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    d = _mit_hinweisen(("stimme_konto_2026_12_15_abcdefgh12", KONTO_SATZ),
+                       ("stimme_konto_2026_12_15_zyxwvuts98", KONTO_SATZ))
+    assert werkbank_pruefen.gespeicherte_hinweise(d) == [KONTO_SATZ]
+    a.zaehler = d["werkbank"]
+    assert _seite(c).count(_hinweis_zeile(KONTO_SATZ)) == 1
+
+
 def test_stimme_skript_schickt_einmal():
     skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
     teil = skript[skript.index("function einmalSenden"):]
