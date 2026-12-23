@@ -1,14 +1,15 @@
 """Datenblock eines Kurzvideo-Konzepts (Reel) lesen und pruefen.
 
-Stand: 2026-12-22, Stufe 1 (Konzept in Rowboat, ohne Uebergabe an die Werkbank).
+Stand: 2026-12-23, Version 2 des Konzepts (woertlicher Sprechtext, Folien mit woertlichen Feldern, Wortzahl passend
+zur Laenge). Ein Konzept der Version 1 bekommt genau einen Satz und wird nicht weiter geprueft.
 
 Eine Konzeptseite traegt im Datenblock ``rowboat-konzept`` neben ``"art": "konzept"`` und ``bezuege`` das Objekt
 ``kurzvideo``. Dieses Modul holt es aus der Seite und prueft es gegen feste Grenzen. Massstab sind die Pruefvektoren
 ``spaces/rowboat/tests/kurzvideo_vektoren.json``: fuer jeden Fall gleiche Gueltigkeit und gleicher erster Satz.
 
-VENDORING-REGEL: Diese Datei liegt spaeter BYTE-GLEICH an drei Orten (Rowboat-Dienst, Sales, Marketing) und prueft
-dort gegen dieselben Vektoren. Deshalb: genau eine Datei, nur Standardbibliothek, keine Importe aus diesem Repo,
-keine Ein-/Ausgabe, nur reine Funktionen, und die Quelle ist reines ASCII (Umlaute als ``\\uXXXX``-Escapes).
+VENDORING-REGEL: Diese Datei liegt BYTE-GLEICH beim Rowboat-Dienst und im Marketing, spaeter auch bei Sales, und
+prueft dort gegen dieselben Vektoren. Deshalb: genau eine Datei, nur Standardbibliothek, keine Importe aus diesem
+Repo, keine Ein-/Ausgabe, nur reine Funktionen, und die Quelle ist reines ASCII (Umlaute als ``\\uXXXX``-Escapes).
 Aenderungen nur hier (vibemind-os ``spaces/rowboat/deploy/headless/auftraege/``) und danach erneut kopieren.
 Das Lesen des Blocks und das JSON kommen aus ``konzept_lesen`` (``kl``); es wird als Argument gereicht, weil die
 drei Orte es verschieden importieren.
@@ -21,15 +22,16 @@ Oeffentlich:
   der obersten Ebene hoechstens ein Satz (mit dem Feldnamen in doppelten Anfuehrungszeichen), je Abschnitt hoechstens
   einer (beginnt mit ``Abschnitt <n>: ``). Mindestlaengen zaehlen die Zeichen ohne Leerraum an den Raendern
   (``str.strip``), Hoechstlaengen den rohen Text samt Leerraum (auch die Summe aus Hook, Kernaussage und Abschluss).
+  Woerter zaehlen nach ``str.split()``; Anfang und Ende von ``sagt`` gelten nach ``str.strip``.
   Ganzzahlige Gleitwerte (``60.0``) gelten als ganze Zahl: so kommt JSON in Python an, wenn es nicht ueber ``kl`` geht.
-- Die Grenzen als Konstanten (``VERSION`` bis ``CLIP_ENDUNG``).
+- Die Grenzen als Konstanten (``VERSION`` bis ``FELD_MAX``); die Folienfelder stehen hier, nicht im Folienbau.
 """
 from __future__ import annotations
 
 import math
 import re
 
-VERSION = 1
+VERSION = 2
 BILDER = ("avatar", "bild", "clip", "folie")
 FOLIEN = ("titel", "zahl", "zitat", "stichpunkte")
 SEKUNDEN_MIN, SEKUNDEN_MAX = 20, 90
@@ -44,10 +46,27 @@ SCHLAGWORT_MAX = 28
 UNTERZEILE_MAX = 60
 DATEI_MAX = 120
 MOTIV_MIN, MOTIV_MAX = 10, 300
-ZEIGT_MIN, ZEIGT_MAX = 10, 200
 CLIPS_MAX = 3
 BILD_ENDUNGEN = (".png", ".jpg", ".jpeg", ".webp")
 CLIP_ENDUNG = ".mp4"
+WORTE_MIN, WORTE_MAX = 3, 30                    # je "sagt"
+WORTE_JE_10S_MIN, WORTE_JE_10S_MAX = 18, 32     # alle "sagt" zusammen, je 10 Sekunden
+ZEILE_MAX, PUNKT_MAX, ZAHL_MAX = 60, 80, 12
+PUNKTE_MIN, PUNKTE_MAX = 2, 5
+WERKBANK_ORDNER = "auftrag"
+FOLIEN_FELDER = {
+    "titel": ("zeile", "unterzeile"),
+    "zahl": ("zahl", "einheit", "erklaerung"),
+    "zitat": ("zitat", "von"),
+    "stichpunkte": ("ueberschrift", "punkte"),
+}
+FELD_MAX = {"zeile": ZEILE_MAX, "unterzeile": ZEILE_MAX, "zahl": ZAHL_MAX, "einheit": ZEILE_MAX,
+            "erklaerung": PUNKT_MAX, "zitat": PUNKT_MAX, "von": ZEILE_MAX, "ueberschrift": ZEILE_MAX}
+
+_ALTE_VERSION = 1
+_SAGT_ANFANG = '"\u201e\u201c\u00bb\u00ab\'\u2018(['
+_SAGT_SCHLUSS = '"\u201c\u201d\u201e\u2019\')\u00bb\u00ab'
+_SAGT_ENDE = (".", "!", "?")
 
 _FELDER = ("version", "thema", "zielgruppe", "bauanleitung", "sekunden", "hook", "kernaussage", "abschluss",
            "auftrag", "abschnitte")
@@ -55,7 +74,7 @@ _ERLAUBT = {
     "avatar": ("sagt", "bild", "schlagwort", "unterzeile"),
     "bild": ("sagt", "bild", "schlagwort", "unterzeile", "datei", "motiv"),
     "clip": ("sagt", "bild", "schlagwort", "unterzeile", "datei", "motiv", "bewegung"),
-    "folie": ("sagt", "bild", "folie", "zeigt"),
+    "folie": ("sagt", "bild", "folie", "felder"),
 }
 _ORDNER = re.compile(r"[a-z0-9_]{1,30}")
 _AUFTRAG = re.compile(r"[0-9a-f]{8}")
@@ -174,6 +193,8 @@ def _datei(w, endungen: tuple[str, ...]) -> str | None:
         return ('"datei" muss die Form <ordner>/<pfad> haben (ordner aus a-z, 0-9 und _; jeder Teil danach nicht '
                 'leer, ohne \\ : * ? " < > | und Steuerzeichen, nicht mit "." am Anfang, nicht mit "." oder '
                 'Leerzeichen am Ende).')
+    if teile[0] == WERKBANK_ORDNER:
+        return f'"datei" darf nicht im Ordner "{WERKBANK_ORDNER}" liegen; der geh\u00f6rt der Werkbank.'
     if not w.lower().endswith(endungen):
         return f'"datei" muss auf {_oder(endungen)} enden.'
     return None
@@ -193,8 +214,6 @@ def _avatar(a: dict) -> str | None:
 
 
 def _bild(a: dict) -> str | None:
-    if "schlagwort" not in a:
-        return '"schlagwort" fehlt; bei "bild": "bild" ist es Pflicht.'
     return _avatar(a) or _genau_eine_quelle(a, BILD_ENDUNGEN)
 
 
@@ -215,31 +234,81 @@ def _clip(a: dict) -> str | None:
     return _laenge(a, "bewegung", MOTIV_MIN, MOTIV_MAX)
 
 
+def _punkte_ok(w) -> bool:
+    return (isinstance(w, list) and PUNKTE_MIN <= len(w) <= PUNKTE_MAX
+            and all(_text(p, 1, PUNKT_MAX) for p in w))
+
+
 def _folie(a: dict) -> str | None:
-    if a.get("folie") not in FOLIEN:
+    art = a.get("folie")
+    if art not in FOLIEN:
         return f'"folie" muss einer von {_oder(FOLIEN)} sein.'
-    if not _text(a.get("zeigt"), ZEIGT_MIN, ZEIGT_MAX):
-        return f'"zeigt" muss {ZEIGT_MIN} bis {ZEIGT_MAX} Zeichen lang sein.'
+    felder = a.get("felder")
+    if not isinstance(felder, dict):
+        return '"felder" muss ein Objekt mit den Texten der Folie sein.'
+    namen = FOLIEN_FELDER[art]
+    for k in felder:
+        if k not in namen:
+            return f'"felder" kennt bei "folie": "{art}" kein "{k}".'
+    for k in namen:
+        if k == "punkte":
+            if not _punkte_ok(felder.get(k)):
+                return (f'"felder": "punkte" muss eine Liste mit {PUNKTE_MIN} bis {PUNKTE_MAX} Texten von je 1 bis '
+                        f'{PUNKT_MAX} Zeichen sein.')
+        elif not _text(felder.get(k), 1, FELD_MAX[k]):
+            return f'"felder": "{k}" muss 1 bis {FELD_MAX[k]} Zeichen lang sein.'
     return None
 
 
 _NACH_BILD = {"avatar": _avatar, "bild": _bild, "clip": _clip, "folie": _folie}
 
 
+def _wortlaut(sagt: str) -> str | None:
+    """Satz, wenn ``sagt`` (ein Text mit passender Laenge) kein ganzer Satz mit 3 bis 30 Woertern ist."""
+    n = len(sagt.split())
+    if not WORTE_MIN <= n <= WORTE_MAX:
+        return f'"sagt" muss {WORTE_MIN} bis {WORTE_MAX} W\u00f6rter haben, nicht {n}.'
+    rein = sagt.strip()
+    erstes = rein[0]
+    if not (erstes.isupper() or erstes.isdigit() or erstes in _SAGT_ANFANG):
+        return ('"sagt" muss mit einem Gro\u00dfbuchstaben, einer Ziffer oder einem Anf\u00fchrungszeichen '
+                'beginnen.')
+    if not rein.rstrip(_SAGT_SCHLUSS).endswith(_SAGT_ENDE):
+        return '"sagt" muss auf ".", "!" oder "?" enden.'
+    return None
+
+
+def _texte(a: dict):
+    """Alle Texte des Abschnitts mit ihrem Feldnamen: die Werte der obersten Ebene, dazu jeder Text in ``felder``
+    (auch in Listen wie ``punkte``)."""
+    for k, w in a.items():
+        if isinstance(w, str):
+            yield k, w
+        elif k == "felder" and isinstance(w, dict):
+            for fk, fw in w.items():
+                for t in fw if isinstance(fw, list) else (fw,):
+                    if isinstance(t, str):
+                        yield fk, t
+
+
 def _abschnitt(a) -> str | None:
     """Erster Verstoss eines Abschnitts (ohne Praefix) oder None."""
     if not isinstance(a, dict):
         return "Ein Abschnitt muss ein Objekt sein."
-    if not _text(a.get("sagt"), SAGT_MIN, SAGT_MAX):
+    sagt = a.get("sagt")
+    if not _text(sagt, SAGT_MIN, SAGT_MAX):
         return f'"sagt" muss {SAGT_MIN} bis {SAGT_MAX} Zeichen lang sein.'
+    satz = _wortlaut(sagt)
+    if satz:
+        return satz
     art = a.get("bild")
     if not isinstance(art, str) or art not in BILDER:
         return f'"bild" muss einer von {_oder(BILDER)} sein.'
     for k in a:
         if k not in _ERLAUBT[art]:
             return f'"{k}" ist bei "bild": "{art}" nicht erlaubt.'
-    for k, w in a.items():
-        if isinstance(w, str) and _ZEILE_VERBOTEN.search(w):
+    for k, w in _texte(a):
+        if _ZEILE_VERBOTEN.search(w):
             return f'"{k}" muss einzeilig sein (kein Zeilenumbruch, kein Steuerzeichen).'
     return _NACH_BILD[art](a)
 
@@ -269,6 +338,14 @@ def _abschnitte(v: dict) -> list[str]:
     clips = sum(1 for a in liste if isinstance(a, dict) and a.get("bild") == "clip" and "bewegung" in a)
     if clips > CLIPS_MAX and not anzahl_satz:
         f.append(f'"abschnitte" hat {clips} Clips mit "bewegung"; erlaubt sind h\u00f6chstens {CLIPS_MAX}.')
+    if not f and _sekunden_ok(v.get("sekunden")):      # ohne Satz bis hier ist jedes "sagt" ein gueltiger Text
+        s = int(v["sekunden"])
+        kleinst = (s * WORTE_JE_10S_MIN + 5) // 10
+        groesst = (s * WORTE_JE_10S_MAX + 5) // 10
+        worte = sum(len(a["sagt"].split()) for a in liste)
+        if not kleinst <= worte <= groesst:
+            f.append(f'F\u00fcr {s} Sekunden braucht das Konzept {kleinst} bis {groesst} W\u00f6rter in "sagt", '
+                     f'nicht {worte}.')
     return f
 
 
@@ -306,6 +383,8 @@ def pruefen(objekt: object) -> list[str]:
     if not isinstance(objekt, dict):
         return ["Das Kurzvideo-Konzept muss ein Objekt sein."]
     v = objekt
+    if _ganz(v.get("version")) and v["version"] == _ALTE_VERSION:
+        return ["Dieses Konzept hat die alte Form (Version 1). Lass es neu schreiben."]
     f: list[str] = []
     for k in v:
         if k not in _FELDER:

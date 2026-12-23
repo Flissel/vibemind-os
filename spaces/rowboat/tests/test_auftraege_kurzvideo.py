@@ -68,8 +68,8 @@ def test_vektoren_vollstaendig():
     for muss in (
         "basis", "sekunden_gleitwert_ganz", "sekunden_text", "sekunden_wahr", "sekunden_bruch", "sekunden_19",
         "sekunden_91", "sekunden_20_mit_8", "sekunden_90_mit_8", "sekunden_90_mit_7", "sekunden_20_mit_9",
-        "version_2", "version_wahr", "thema_kurz", "zielgruppe_leer", "bauanleitung_null", "bauanleitung_md",
-        "bauanleitung_hoch", "hook_leer", "kopf_zu_lang", "auftrag_hex", "auftrag_gross", "fremder_schluessel",
+        "version_1", "version_3", "version_wahr", "thema_kurz", "zielgruppe_leer", "bauanleitung_null",
+        "bauanleitung_md", "bauanleitung_hoch", "hook_leer", "kopf_zu_lang", "auftrag_hex", "auftrag_gross", "fremder_schluessel",
         "schluessel_fehlt", "abschnitte_5", "sagt_kurz", "bild_unbekannt", "bild_ohne_schlagwort", "schlagwort_29",
         "bild_beides", "bild_keines", "datei_ohne_ordner", "datei_hoch", "datei_endung", "datei_grosse_endung",
         "clip_eigen", "clip_mp4_mit_bewegung", "clip_ohne_bewegung", "clip_vier", "folie_unbekannt",
@@ -82,12 +82,20 @@ def test_vektoren_vollstaendig():
         "surrogat_hoch_im_thema", "surrogat_im_schluessel", "surrogat_paar_als_zeichen", "bauanleitung_laufwerk",
         "bauanleitung_kanal", "bauanleitung_heim", "bauanleitung_versteckt", "bauanleitung_schraegstrich_am_ende",
         "bauanleitung_unterordner",
+        # Version 2
+        "sagt_2_woerter", "sagt_31_woerter", "sagt_klein_am_anfang", "sagt_ziffer_am_anfang",
+        "sagt_anfuehrung_am_anfang", "sagt_ohne_satzende", "sagt_ende_mit_anfuehrung", "sagt_leerraum_am_rand",
+        "datei_ordner_auftrag", "folie_zeigt_gibt_es_nicht", "felder_fehlt", "felder_kein_objekt",
+        "felder_fremdes_feld", "felder_titel_ohne_unterzeile", "felder_zahl_13_zeichen", "felder_erklaerung_81",
+        "felder_zitat_ohne_von", "felder_punkte_einer", "felder_punkte_sechs", "felder_punkt_leer",
+        "felder_punkt_zahl", "felder_zeilenumbruch", "worte_zu_wenige", "worte_zu_viele", "worte_untere_grenze",
+        "worte_obere_grenze",
     ):
         assert muss in namen, muss
 
 
 def test_basis_zeigt_alle_bildarten_und_beide_quellen():
-    assert BASIS["sekunden"] == 60 and len(BASIS["abschnitte"]) == 8
+    assert BASIS["sekunden"] == 30 and len(BASIS["abschnitte"]) == 8
     assert {a["bild"] for a in BASIS["abschnitte"]} == set(kv.BILDER)
     bilder = [a for a in BASIS["abschnitte"] if a["bild"] in ("bild", "clip")]
     assert any("datei" in a for a in bilder) and any("motiv" in a for a in bilder)
@@ -111,7 +119,11 @@ def test_basis_ist_gueltig_und_wird_nicht_veraendert():
 
 @pytest.mark.parametrize("objekt", [None, 3, "x", [], {"abschnitte": 3}, {"abschnitte": [None, 3, "x"]},
                                     {"\ud800": "\udfff"}, {"abschnitte": ["\udc00", {"\ud800": 1}]},
-                                    {"bauanleitung": "Bauanleitungen/\ud800", "abschnitte": [{"datei": "\udfff"}]}])
+                                    {"bauanleitung": "Bauanleitungen/\ud800", "abschnitte": [{"datei": "\udfff"}]},
+                                    {"version": 2, "abschnitte": [
+                                        {"sagt": 3, "bild": "folie", "felder": 3},
+                                        {"sagt": "A b c.", "bild": "folie", "folie": "stichpunkte",
+                                         "felder": {"punkte": [None, 3]}}]}])
 def test_pruefen_wirft_nie(objekt):
     fehler = kv.pruefen(objekt)
     assert isinstance(fehler, list) and fehler
@@ -157,9 +169,9 @@ def test_nul_und_surrogat_teilen_einen_satz():
 
 def test_hoechstlaenge_zaehlt_rohen_text_mindestlaenge_ohne_raender():
     objekt = copy.deepcopy(BASIS)
-    objekt["abschnitte"][0]["sagt"] = "   " + "s" * 10 + "   "
+    objekt["abschnitte"][0]["sagt"] = "   " + "Aa bb ccc." + "   "      # 10 Zeichen, drei Woerter, ganzer Satz
     assert kv.pruefen(objekt) == []
-    objekt["abschnitte"][0]["sagt"] = "   " + "s" * 9 + "   "
+    objekt["abschnitte"][0]["sagt"] = "   " + "Aa bb cc." + "   "
     assert kv.pruefen(objekt)[0].startswith('Abschnitt 1: "sagt"')
     objekt["abschnitte"][0]["sagt"] = "s" * kv.SAGT_MAX + " " * 1000
     assert kv.pruefen(objekt)[0].startswith('Abschnitt 1: "sagt"')
@@ -173,6 +185,41 @@ def test_anzahl_satz_nennt_beide_grenzen():
     del objekt["abschnitte"][7]
     (satz,) = kv.pruefen(objekt)
     assert '"abschnitte"' in satz and "8" in satz and "24" in satz, satz
+
+
+def test_version_1_ist_genau_ein_satz():
+    objekt = copy.deepcopy(BASIS)
+    objekt["version"] = 1
+    objekt["abschnitte"][0]["sagt"] = "kurz"
+    assert kv.pruefen(objekt) == ["Dieses Konzept hat die alte Form (Version 1). Lass es neu schreiben."]
+
+
+def _kurz(a):
+    """Abschnitt mit drei Woertern und ohne weitere Bilder (deren "bei" sonst nicht mehr im Satz stuende)."""
+    return {k: w for k, w in a.items() if k != "weitere"} | {"sagt": "Eins zwei drei."}
+
+
+def test_wortgrenzen_folgen_den_konstanten():
+    assert (kv.WORTE_MIN, kv.WORTE_MAX) == (3, 30)
+    assert (kv.WORTE_JE_10S_MIN, kv.WORTE_JE_10S_MAX) == (18, 32)
+    objekt = copy.deepcopy(BASIS)
+    objekt["abschnitte"] = [_kurz(a) for a in objekt["abschnitte"]]
+    fehler = kv.pruefen(objekt)
+    assert fehler == ['F\u00fcr 30 Sekunden braucht das Konzept 54 bis 96 W\u00f6rter in "sagt", nicht 24.']
+
+
+def test_wortsatz_schweigt_bei_abschnittsfehlern():
+    objekt = copy.deepcopy(BASIS)
+    objekt["abschnitte"] = [_kurz(a) for a in objekt["abschnitte"]]
+    objekt["abschnitte"][2]["sagt"] = "eins zwei drei."
+    fehler = kv.pruefen(objekt)
+    assert len(fehler) == 1 and fehler[0].startswith("Abschnitt 3: ")
+
+
+def test_folienfelder_decken_die_vier_folien():
+    assert set(kv.FOLIEN_FELDER) == set(kv.FOLIEN)
+    for felder in kv.FOLIEN_FELDER.values():
+        assert all(k == "punkte" or k in kv.FELD_MAX for k in felder)
 
 
 # --- lesen --------------------------------------------------------------------------------------------
