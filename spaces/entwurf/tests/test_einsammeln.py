@@ -70,10 +70,27 @@ def test_ziel_muss_neu_sein(ziel):
 
 
 def test_design_still_andere_endungen_mit_vermerk(ziel):
-    werkzeug = Attrappe({"DESIGN.md": b"x", "index.html": INDEX, "app.ts": b"x", ".env": b"x"})
-    assert sammeln(werkzeug, ziel) == ["Endung nicht erlaubt: 2 Dateien (app.ts, .env)"]
+    werkzeug = Attrappe({"DESIGN.md": b"x", "index.html": INDEX, "app.ts": b"x", "README": b"x"})
+    assert sammeln(werkzeug, ziel) == ["Endung nicht erlaubt: 2 Dateien (app.ts, README)"]
     assert liegt(ziel) == {"index.html": INDEX}
     assert werkzeug.geholt == ["index.html"]
+
+
+def test_versteckte_dateien_werden_nicht_geholt(ziel):
+    versteckt = [".claude/settings.json", ".git/config", ".env.json", ".env", "css/.alt/a.css", "..a.html"]
+    werkzeug = Attrappe({**dict.fromkeys(versteckt, b"x"), "index.html": INDEX, "css/a.b.css": b""})
+    assert sammeln(werkzeug, ziel) == [
+        "Versteckte Datei: 6 Dateien (.claude/settings.json, .git/config, .env.json, .env, css/.alt/a.css, …)"]
+    assert werkzeug.geholt == ["index.html", "css/a.b.css"]
+    assert set(liegt(ziel)) == {"index.html", "css/a.b.css"}
+
+
+def test_versteckte_dateien_verbrauchen_die_grenze_nicht(ziel):
+    werkzeug = Attrappe({**{f".git/{n}.json": b"" for n in range(600)}, **{f"{n}.css": b"" for n in range(499)},
+                         "index.html": INDEX})
+    [vermerk] = sammeln(werkzeug, ziel)
+    assert vermerk.startswith("Versteckte Datei: 600 Dateien (")
+    assert len(liegt(ziel)) == 500
 
 
 def test_ausbruch_wird_nicht_geschrieben(ziel, tmp_path):
@@ -236,11 +253,66 @@ def test_abbruch_waehrend_der_letzten_datei(ziel, dateien):
         einsammeln(werkzeug, "projekt", ziel, lambda: len(werkzeug.geholt) == holbar)
 
 
-def test_werkzeugfehler_geht_an_den_aufrufer(ziel):
-    werkzeug = Attrappe({"index.html": INDEX})
+def stolpern(werkzeug: Attrappe, name: str, *arten: str) -> list[tuple]:
+    """Die ersten Aufrufe von `name` scheitern mit diesen Arten. Gibt die Liste aller Aufrufe zurueck."""
+    echt, offen, rufe = getattr(werkzeug, name), list(arten), []
 
-    def holen(*_: object) -> bytes:
-        raise WerkzeugFehler("nicht_erreichbar", "weg")
+    def rufen(*angaben):
+        rufe.append(angaben)
+        if offen:
+            raise WerkzeugFehler(offen.pop(0), "kaputt")
+        return echt(*angaben)
+
+    setattr(werkzeug, name, rufen)
+    return rufe
+
+
+@pytest.mark.parametrize("art", ["nicht_erreichbar", "antwort"])
+@pytest.mark.parametrize("name", ["dateien", "datei_holen"])
+def test_ein_aussetzer_wird_wiederholt(ziel, name, art):
+    werkzeug = Attrappe({"index.html": INDEX, "a.css": b"1"})
+    rufe, pausen = stolpern(werkzeug, name, art), []
+    assert einsammeln(werkzeug, "projekt", ziel, lambda: False, lambda: pausen.append(len(rufe))) == []
+    assert rufe[0] == rufe[1] and pausen == [1]
+    assert liegt(ziel) == {"index.html": INDEX, "a.css": b"1"}
+
+
+def test_jede_datei_darf_einmal_stolpern(ziel):
+    werkzeug = Attrappe({"index.html": INDEX, "a.css": b"1"})
+    echt, gesehen = werkzeug.datei_holen, set()
+
+    def holen(projekt, pfad, grenze):
+        if pfad not in gesehen:
+            gesehen.add(pfad)
+            raise WerkzeugFehler("nicht_erreichbar", "kurz weg")
+        return echt(projekt, pfad, grenze)
+
     werkzeug.datei_holen = holen
-    with pytest.raises(WerkzeugFehler):
+    assert sammeln(werkzeug, ziel) == []
+    assert set(liegt(ziel)) == {"index.html", "a.css"}
+
+
+def test_wiederholungen_verbrauchen_die_grenze_nicht(ziel, monkeypatch):
+    monkeypatch.setattr(modul, "DATEIEN_MAX", 2)
+    werkzeug = Attrappe({"index.html": INDEX, "a.css": b"1"})
+    stolpern(werkzeug, "datei_holen", "nicht_erreichbar")
+    assert sammeln(werkzeug, ziel) == []
+
+
+@pytest.mark.parametrize("name", ["dateien", "datei_holen"])
+@pytest.mark.parametrize("arten", [["abgelehnt"], ["nicht_erreichbar"] * 2, ["nicht_erreichbar", "abgelehnt"]])
+def test_werkzeugfehler_geht_an_den_aufrufer(ziel, name, arten):
+    werkzeug = Attrappe({"index.html": INDEX})
+    rufe = stolpern(werkzeug, name, *arten)
+    with pytest.raises(WerkzeugFehler) as fehler:
         sammeln(werkzeug, ziel)
+    assert fehler.value.art == arten[-1] and len(rufe) == len(arten)
+
+
+@pytest.mark.parametrize("name", ["dateien", "datei_holen"])
+def test_abbruch_zwischen_zwei_versuchen(ziel, name):
+    werkzeug = Attrappe({"index.html": INDEX})
+    rufe, abgebrochen = stolpern(werkzeug, name, "nicht_erreichbar"), []
+    with pytest.raises(Abgebrochen):
+        einsammeln(werkzeug, "projekt", ziel, lambda: bool(abgebrochen), lambda: abgebrochen.append(True))
+    assert len(rufe) == 1

@@ -286,6 +286,17 @@ def test_fremde_dateien_im_fassungsordner_bleiben_zu(hole, ablage):
             assert hole(vorn + name).status == 404, name
 
 
+def test_versteckte_dateien_bleiben_zu(hole, ablage):
+    kennung = fertig(ablage)
+    for name in (".claude/settings.json", ".env.json", "css/.alt/a.css", ".git/index.html"):
+        legen(ablage, kennung, name, GEHEIM)
+        for vorn in (f"/{kennung}/", f"/{kennung}/fassung/1/"):
+            assert hole(vorn + name).status == 404, name
+            assert hole(vorn + name.replace(".", "%2e", 1)).status == 404, name
+    for ordner in (".git", ".git/"):
+        assert hole(f"/{kennung}/{ordner}").status == 404
+
+
 def test_verknuepfter_ordner(hole, ablage, tmp_path):
     kennung = fertig(ablage)
     ziel = tmp_path / "privat"

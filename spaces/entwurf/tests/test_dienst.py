@@ -271,7 +271,7 @@ def test_ohne_zaehlmodul_endet_der_auftrag_mit_dem_satz_des_zaehlers(e, platzhal
         assert zeigen(dienst, kennung)["fehler"] == "Der Tageszähler antwortet nicht"
     finally:
         dienst.beenden()
-    assert platzhalter.anfragen == []
+    assert platzhalter.laeufe == {}
 
 
 @pytest.mark.parametrize("belegt", ["port_steuerung", "port_auslieferung"])

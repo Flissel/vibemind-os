@@ -45,7 +45,7 @@ def neue_kennung() -> str:
 
 def teile(pfad: str) -> tuple[str, ...] | None:
     """Zerlegt einen relativen POSIX-Pfad in sichere Teile, sonst None. Die Endung prueft der Aufrufer."""
-    if len(pfad) > _PFAD_MAX or _VERBOTEN.search(pfad):
+    if len(pfad) > _PFAD_MAX or _VERBOTEN.search(pfad) or versteckt(pfad):
         return None
     ergebnis = tuple(pfad.split("/"))
     for teil in ergebnis:
@@ -53,6 +53,11 @@ def teile(pfad: str) -> tuple[str, ...] | None:
         if not teil or teil[-1] in ". " or _GERAET.fullmatch(teil):
             return None
     return ergebnis
+
+
+def versteckt(pfad: str) -> bool:
+    """Ob ein Teil mit einem Punkt beginnt, etwa .git oder .env.json. "." und ".." sind keine Namen."""
+    return any(teil.startswith(".") and teil.strip(".") for teil in pfad.split("/"))
 
 
 def endung(teile: tuple[str, ...]) -> str:

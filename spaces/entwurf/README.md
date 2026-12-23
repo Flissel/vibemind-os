@@ -19,8 +19,8 @@ Besteller (ein Programm mit Dienstschlüssel)        Browser des Betreibers
                               │      ▲                      │
                               ▼      │                      ▼
                              Läufer ─┴────────► Ordner der Fassungen
-                              │  fragt vorher den Tageszähler
                               │  holt das Aussehen der Marke
+                              │  fragt vor jedem Lauf den Tageszähler
                               ▼
                   Entwurfswerkzeug, Port 7456, nur über HTTP
 ```
@@ -64,6 +64,21 @@ Eine Bestellung (`Content-Type: application/json`):
 `marke` darf fehlen, `herkunft.art` ist `ideen` oder `rowboat`. Ist für dieselbe Herkunft noch ein Auftrag
 offen, kommt dieser mit `200` und `"schon_bestellt": true` zurück. Die Stände sind `wartet`, `baut`, `fertig`,
 `fehler` und `abgebrochen`.
+
+## Ein Lauf
+
+1. Der Läufer holt das Markenaussehen, legt im Entwurfswerkzeug ein Projekt an und lädt das Aussehen hoch.
+2. **Erst jetzt, unmittelbar vor dem Lauf, zählt der Tageszähler.** Endet ein Auftrag vorher, weil das Werkzeug
+   nicht antwortet oder ablehnt, weil er abgebrochen wird oder der Dienst endet, kostet er nichts vom Tag. Lehnt
+   der Zähler ab, startet kein Lauf, und der Auftrag endet mit `fehler`; das angelegte Projekt bleibt im Werkzeug.
+3. Ein gezählter Lauf wird höchstens einmal gebucht, als `ok` oder `fehler`. Er bleibt auch dann gezählt, wenn
+   der Start scheitert oder jemand abbricht.
+4. Ist der Lauf fertig, kopiert der Dienst die Dateien. Antwortet das Werkzeug bei der Dateiliste oder einer Datei
+   nicht, versucht er es nach einer kurzen Pause genau einmal wieder. Lehnt es ab, gilt das sofort.
+
+Was der Dienst nicht übernimmt, steht als Vermerk im Auftrag: falsche Endung, zu groß, mehr als 500 Dateien,
+unsicherer Name. Dateien, bei denen ein Teil des Pfads mit einem Punkt beginnt (`.git/…`, `.claude/settings.json`,
+`.env.json`), holt er nie; sie zählen nicht zu den 500, und die Auslieferung lehnt solche Pfade ebenfalls ab.
 
 ## Auslieferung
 
@@ -111,7 +126,8 @@ Alle kommen aus der Umgebung. Ist eine unbrauchbar, startet der Dienst nicht und
 `ENTWURF_SCHLUESSEL` und `OD_API_TOKEN` gehen auch als `<NAME>_FILE` mit dem Pfad einer UTF-8-Datei. Ist eine
 Datei genannt, gilt nur sie. Leerraum am Anfang und Ende zählt nirgends.
 
-Fehlt der Tageszähler, warnt der Dienst beim Start. Bestellungen enden dann mit "Der Tageszähler antwortet nicht".
+Fehlt der Tageszähler, warnt der Dienst beim Start. Bestellungen enden dann vor dem Lauf mit "Der Tageszähler
+antwortet nicht".
 
 ## Starten und beenden
 

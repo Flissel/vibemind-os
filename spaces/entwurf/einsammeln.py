@@ -6,10 +6,14 @@ nur ohne index.html ist das Ergebnis unbrauchbar.
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
+from typing import TypeVar
 
 from spaces.entwurf import pfade
-from spaces.entwurf.werkzeug import Datei, Werkzeug
+from spaces.entwurf.werkzeug import Datei, Werkzeug, WerkzeugFehler
+
+_T = TypeVar("_T")
 
 DATEI_MAX = 5 * 1024 * 1024
 FASSUNG_MAX = 50 * 1024 * 1024
@@ -31,13 +35,18 @@ class Abgebrochen(Exception):
     pass
 
 
-def einsammeln(werkzeug: Werkzeug, projekt: str, ziel: Path, abgebrochen: Callable[[], bool]) -> list[str]:
-    """Legt `ziel` neu an, fuellt es und gibt die Vermerke zurueck. Bei einer Ausnahme raeumt der Aufrufer auf."""
+def einsammeln(werkzeug: Werkzeug, projekt: str, ziel: Path, abgebrochen: Callable[[], bool],
+               pausieren: Callable[[], object] = lambda: None) -> list[str]:
+    """Legt `ziel` neu an, fuellt es und gibt die Vermerke zurueck. Bei einer Ausnahme raeumt der Aufrufer auf.
+
+    `pausieren` laeuft vor jedem zweiten Versuch.
+    """
     ziel.mkdir(parents=True)
+    abrufen = partial(_mit_zweitem_versuch, abgebrochen, pausieren)
     uebergangen: dict[str, list[str]] = {}  # Grund -> Pfade
     summe = abrufe = 0
     startseite = False
-    for datei, teile in _auswahl(werkzeug.dateien(projekt), uebergangen):
+    for datei, teile in _auswahl(abrufen(werkzeug.dateien, projekt), uebergangen):
         groesse = datei.groesse or 0
         grund = None
         if not startseite and datei.pfad != _STARTSEITE:  # sie steht vorn, also kommt sie nicht mehr
@@ -53,7 +62,7 @@ def einsammeln(werkzeug: Werkzeug, projekt: str, ziel: Path, abgebrochen: Callab
                 raise Abgebrochen
             abrufe += 1
             platz = FASSUNG_MAX - summe
-            inhalt = werkzeug.datei_holen(projekt, datei.pfad, min(DATEI_MAX, platz))
+            inhalt = abrufen(werkzeug.datei_holen, projekt, datei.pfad, min(DATEI_MAX, platz))
             if inhalt is None:
                 grund = "Zu groß" if platz >= DATEI_MAX else "Fassung zu groß"
             elif not _schreiben(ziel.joinpath(*teile), inhalt):
@@ -73,6 +82,20 @@ def einsammeln(werkzeug: Werkzeug, projekt: str, ziel: Path, abgebrochen: Callab
     return vermerke
 
 
+def _mit_zweitem_versuch(abgebrochen: Callable[[], bool], pausieren: Callable[[], object],
+                         abruf: Callable[..., _T], *angaben: object) -> _T:
+    """Der Lauf ist fertig und gezaehlt, ein Aussetzer soll ihn nicht kosten. Eine Ablehnung gilt sofort."""
+    try:
+        return abruf(*angaben)
+    except WerkzeugFehler as fehler:
+        if fehler.art == "abgelehnt":
+            raise
+    pausieren()
+    if abgebrochen():
+        raise Abgebrochen
+    return abruf(*angaben)
+
+
 def _auswahl(liste: list[Datei], uebergangen: dict[str, list[str]]) -> list[tuple[Datei, tuple[str, ...]]]:
     """Dateien mit sicherem Pfad und erlaubter Endung, index.html zuerst, von jeder Schreibweise nur die erste."""
     auswahl = {}
@@ -81,7 +104,9 @@ def _auswahl(liste: list[Datei], uebergangen: dict[str, list[str]]) -> list[tupl
         schluessel = datei.pfad.lower()  # Windows unterscheidet Gross und Klein nicht, auch nicht bei Ordnern
         if datei.pfad == _EIGENE:
             continue
-        if teile is None:
+        if pfade.versteckt(datei.pfad):  # Einstellungen und Ablagen von Werkzeugen, manchmal mit Schluesseln
+            uebergangen.setdefault("Versteckte Datei", []).append(datei.pfad)
+        elif teile is None:
             uebergangen.setdefault("Name nicht erlaubt", []).append(datei.pfad)
         elif pfade.endung(teile) not in pfade.INHALTSTYPEN:
             uebergangen.setdefault("Endung nicht erlaubt", []).append(datei.pfad)

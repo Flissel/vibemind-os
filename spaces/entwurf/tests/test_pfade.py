@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from spaces.entwurf.pfade import INHALTSTYPEN, KENNUNG, datei_im_ordner, endung, neue_kennung, teile
+from spaces.entwurf.pfade import INHALTSTYPEN, KENNUNG, datei_im_ordner, endung, neue_kennung, teile, versteckt
 
 
 @pytest.mark.parametrize("pfad", [
@@ -37,6 +37,19 @@ def test_geraetenamen_in_jedem_teil(name):
     assert teile(f"{name}/index.html") is None
 
 
+@pytest.mark.parametrize("pfad", [
+    ".env", ".env.json", ".claude/settings.json", "css/.alt/a.css", "a/.b.html", "..a.html", ".git/a:b",
+])
+def test_versteckte_pfade_werden_abgelehnt(pfad):
+    assert versteckt(pfad)
+    assert teile(pfad) is None
+
+
+@pytest.mark.parametrize("pfad", ["", "a.html", "a.b/c.d.html", "../a.html", "./a.html", "a/../b.html", "..", "a/"])
+def test_nicht_versteckt(pfad):
+    assert not versteckt(pfad)
+
+
 @pytest.mark.parametrize("pfad", ["console.html", "com.html", "com10.html", "lpt.css", "nullen/aux1.js", "a.con"])
 def test_aehnliche_namen_sind_keine_geraete(pfad):
     assert teile(pfad) == tuple(pfad.split("/"))
@@ -51,12 +64,12 @@ def test_guter_pfad():
 
 
 def test_endung_wird_nicht_geprueft():
-    assert teile(".env") == (".env",)
+    assert teile("README") == ("README",)
     assert teile("src/app.ts") == ("src", "app.ts")
 
 
 @pytest.mark.parametrize("pfad, erwartet", [
-    ("index.html", ".html"), ("a/LOGO.PNG", ".png"), ("a.b/lies", ""), ("a.tar.css", ".css"), (".env", ""),
+    ("index.html", ".html"), ("a/LOGO.PNG", ".png"), ("a.b/lies", ""), ("a.tar.css", ".css"),
 ])
 def test_endung(pfad, erwartet):
     assert endung(teile(pfad)) == erwartet

@@ -1,8 +1,9 @@
 """Laeufer: arbeitet die Auftraege nacheinander ab, immer nur einen Lauf zur Zeit.
 
 Wer den Stand wechselt, entscheidet die Ablage. Der Laeufer rechnet deshalb jederzeit damit, dass ein
-Abbruch schneller war. Jede erlaubte Pruefung am Tageszaehler wird genau einmal gebucht; was offen
-blieb, holen `beim_start` und `ein_schritt` nach.
+Abbruch schneller war. Gezaehlt wird erst unmittelbar vor dem Lauf: Ein Auftrag, der vorher endet, kostet
+nichts vom Tag. Jede erlaubte Pruefung am Tageszaehler wird genau einmal gebucht; was offen blieb, holen
+`beim_start` und `ein_schritt` nach.
 """
 from __future__ import annotations
 
@@ -152,14 +153,18 @@ class Laeufer:
 
     def _bearbeiten(self, auftrag: Auftrag) -> None:
         kennung = auftrag.kennung
-        erlaubt, grund = self._pruefen()
-        if not erlaubt:
-            self._ablage.beenden(kennung, "fehler", fehler=zaehler.satz(grund))
-            return
+        gezaehlt = False  # nicht aus der Ablage: Die Zaehlung gilt auch, wenn das Merken scheitert
         satz = _UNERWARTET
         try:
+            projekt, text = self._vorbereiten(auftrag)
+            if self._soll_enden(kennung):
+                raise Abgebrochen
+            erlaubt, grund = self._pruefen()
+            if not erlaubt:
+                raise _Gescheitert(zaehler.satz(grund))
+            gezaehlt = True
             self._ablage.merken(kennung, gezaehlt=True)
-            self._bauen(auftrag)
+            self._bauen(kennung, projekt, text)
             satz = ""
         except Abgebrochen:
             if self._ablage.hole(kennung).stand == "baut":
@@ -170,7 +175,7 @@ class Laeufer:
             LOG.warning("Auftrag %s gescheitert: %s", kennung, fehler)
             # "antwort" heisst: Es kam etwas, aber nichts Brauchbares. Fuer den Besteller ist das keine Antwort.
             satz = _ABGELEHNT if fehler.art == "abgelehnt" else _ANTWORTET_NICHT
-        except Exception as fehler:  # noqa: BLE001 - jeder Lauf braucht einen Endstand und eine Buchung
+        except Exception as fehler:  # noqa: BLE001 - jeder Auftrag braucht einen Endstand
             LOG.error("Auftrag %s gescheitert: %s", kennung, _stelle(fehler))
 
         # Nach einem Abbruch aendert `beenden` nichts, egal mit welchem Satz.
@@ -178,13 +183,15 @@ class Laeufer:
             self._ablage.beenden(kennung, "fehler", fehler=satz)
         else:
             self._ablage.beenden(kennung, "fertig", fassung=_FASSUNG)
+        if not gezaehlt:
+            return  # es gab keinen Lauf, also auch nichts zu buchen, aufzuraeumen oder anzuhalten
         beendet = self._ablage.hole(kennung)
         self._verbuchen(beendet)
         if beendet.lauf_offen:  # bleibt gesetzt, bis `_alte_laeufe_zu_ende` das Ende sieht
             self._werkzeug.lauf_abbrechen(beendet.lauf_id)
 
-    def _bauen(self, auftrag: Auftrag) -> None:
-        """Ein ganzer Lauf bis zur fertigen Fassung. Jede Ausnahme heisst: Es gibt keine."""
+    def _vorbereiten(self, auftrag: Auftrag) -> tuple[str, str]:
+        """Legt das Projekt an und laedt das Aussehen hoch. Gibt Projekt und Auftragstext zurueck."""
         kennung = auftrag.kennung
         dateien = self._aussehen_holen(auftrag.marke or self._vorgabe_marke)
         if not dateien:
@@ -193,8 +200,11 @@ class Laeufer:
         self._ablage.merken(kennung, projekt_id=projekt)
         if dateien:
             self._werkzeug.hochladen(projekt, dateien)
-        text = auftragstext.bauen(auftrag.titel, auftrag.beschreibung, dateien)
-        if self._soll_enden(kennung):
+        return projekt, auftragstext.bauen(auftrag.titel, auftrag.beschreibung, dateien)
+
+    def _bauen(self, kennung: str, projekt: str, text: str) -> None:
+        """Ein ganzer Lauf bis zur fertigen Fassung. Jede Ausnahme heisst: Es gibt keine."""
+        if self._soll_enden(kennung):  # noch einmal: Das Zaehlmodul kann den Laeufer aufgehalten haben
             raise Abgebrochen
         lauf = self._werkzeug.lauf_starten(projekt, text)
         try:
@@ -231,7 +241,8 @@ class Laeufer:
         ziel = self._ablage.fassung_ordner(kennung, _FASSUNG)
         teil = ziel.with_name(ziel.name + ".teil")
         try:
-            vermerke = einsammeln(self._werkzeug, projekt, teil, lambda: self._soll_enden(kennung))
+            vermerke = einsammeln(self._werkzeug, projekt, teil, lambda: self._soll_enden(kennung),
+                                  lambda: self._stopp.wait(self._pause_s))
             self._ablage.merken(kennung, vermerke=vermerke)
             self._umbenennen(teil, ziel)
         except KeineStartseite as fehler:

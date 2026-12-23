@@ -92,12 +92,12 @@ def u(tmp_path):
         notbremse.cancel()
 
 
-def gescheitert(u: Umgebung, kennung: str, satz: str) -> None:
-    """Fehlerstand mit diesem Satz, genau eine Buchung, keine Reste im Ordner."""
+def gescheitert(u: Umgebung, kennung: str, satz: str, *, gezaehlt: bool = True) -> None:
+    """Fehlerstand mit diesem Satz, keine Reste im Ordner, je Zaehlung genau eine Buchung."""
     auftrag = u.hole(kennung)
     assert (auftrag.stand, auftrag.fehler, auftrag.fassung) == ("fehler", satz, 0)
-    assert u.ergebnisse() == ["fehler"]
-    assert u.pruefungen == 1
+    assert u.ergebnisse() == (["fehler"] if gezaehlt else [])
+    assert u.pruefungen == (1 if gezaehlt else 0)
     assert u.ordner(kennung) == []
 
 
@@ -157,7 +157,25 @@ def test_zaehler_lehnt_ab(u):
     assert u.laeufer().ein_schritt() is True
     auftrag = u.hole(kennung)
     assert (auftrag.stand, auftrag.fehler, auftrag.gezaehlt) == ("fehler", "Tagesgrenze erreicht", False)
-    assert u.platzhalter.anfragen == [] and u.gebucht == [] and u.marken == []
+    neustarts(u)
+    assert u.pruefungen == 1 and u.gebucht == []
+    assert u.platzhalter.laeufe == {} and not u.abbruch_gerufen()
+
+
+def test_gezaehlt_wird_unmittelbar_vor_dem_lauf(u):
+    kennung = u.bestellen()
+    u.aussehen = {"tokens.css": b":root{}\n"}
+    vorher, beim_start = [], []
+
+    def pruefen():
+        vorher.extend(u.platzhalter.anfragen)
+        return True, "ok"
+
+    bei(u, "POST", "/api/runs", lambda: beim_start.append(u.hole(kennung).gezaehlt))
+    u.laeufer(pruefen=pruefen).ein_schritt()
+    assert vorher == [("POST", "/api/projects"), ("POST", f"/api/projects/entwurf-{kennung}/upload")]
+    assert u.platzhalter.anfragen[2] == ("POST", "/api/runs")
+    assert beim_start == [True] and u.ergebnisse() == ["ok"]
 
 
 @pytest.mark.parametrize("ende, satz", [("failed", NICHT_GEBAUT), ("canceled", FREMD_ABGEBROCHEN)])
@@ -189,30 +207,37 @@ def test_toter_server(u):
     kennung = u.bestellen()
     with Platzhalter() as tot:
         u.werkzeug = Werkzeug(tot.url, tot.token, frist_s=5)
-    u.laeufer().ein_schritt()
-    gescheitert(u, kennung, STUMM)
-    assert u.hole(kennung).lauf_offen is False
+    u.bestellen(2)
+    laeufer = u.laeufer()
+    laeufer.ein_schritt()
+    laeufer.ein_schritt()
+    gescheitert(u, kennung, STUMM, gezaehlt=False)
+    assert u.hole(kennung).lauf_offen is False and u.hole(kennung).gezaehlt is False
+    neustarts(u)
+    assert u.gebucht == []
 
 
 def test_falscher_token(u, caplog):
     kennung = u.bestellen()
     u.werkzeug = Werkzeug(u.platzhalter.url, "falscher-token-123")
     u.laeufer().ein_schritt()
-    gescheitert(u, kennung, ABGELEHNT)
+    gescheitert(u, kennung, ABGELEHNT, gezaehlt=False)
     assert "falscher-token-123" not in caplog.text and GEHEIM not in caplog.text
 
 
 @pytest.mark.parametrize("art, satz", [("nicht_erreichbar", STUMM), ("antwort", STUMM), ("abgelehnt", ABGELEHNT)])
-@pytest.mark.parametrize("stelle", ["projekt_anlegen", "lauf_starten", "dateien"])
-def test_werkzeugfehler_an_jeder_stelle(u, stelle, art, satz):
+@pytest.mark.parametrize("stelle, gezaehlt", [
+    ("projekt_anlegen", False), ("hochladen", False), ("lauf_starten", True), ("dateien", True)])
+def test_werkzeugfehler_an_jeder_stelle(u, stelle, gezaehlt, art, satz):
     kennung = u.bestellen()
+    u.aussehen = {"tokens.css": b":root{}\n"}
 
     def wirft(*_):
         raise WerkzeugFehler(art, "kaputt")
 
     setattr(u.werkzeug, stelle, wirft)
     u.laeufer().ein_schritt()
-    gescheitert(u, kennung, satz)
+    gescheitert(u, kennung, satz, gezaehlt=gezaehlt)
     assert u.hole(kennung).lauf_offen is False
 
 
@@ -250,6 +275,41 @@ def test_kurzer_aussetzer_schadet_nicht(u):
     assert u.hole(kennung).stand == "fertig" and u.ergebnisse() == ["ok"]
 
 
+def test_aussetzer_beim_einsammeln_kostet_keinen_fertigen_lauf(u):
+    kennung = u.bestellen()
+    offen = {"dateien", "datei_holen"}
+
+    def stolpernd(name, echt):
+        def rufen(*angaben):
+            if name in offen:
+                offen.remove(name)
+                raise WerkzeugFehler("nicht_erreichbar", "kurz weg")
+            return echt(*angaben)
+        return rufen
+
+    for name in tuple(offen):
+        setattr(u.werkzeug, name, stolpernd(name, getattr(u.werkzeug, name)))
+    u.laeufer().ein_schritt()
+    assert offen == set()
+    assert u.hole(kennung).stand == "fertig" and u.ergebnisse() == ["ok"]
+
+
+def test_anhalten_zwischen_zwei_versuchen(u):
+    kennung = u.bestellen()
+    u.platzhalter.verlauf = ["succeeded"]
+    versuche = []
+
+    def wirft(projekt):
+        versuche.append(projekt)
+        u.stopp.set()
+        raise WerkzeugFehler("nicht_erreichbar", "weg")
+
+    u.werkzeug.dateien = wirft
+    u.laeufer(pause_s=60).ein_schritt()
+    assert len(versuche) == 1
+    assert u.hole(kennung).stand == "baut" and u.gebucht == [] and u.ordner(kennung) == []
+
+
 def test_lauf_dauert_zu_lange(u):
     kennung = u.bestellen()
     u.platzhalter.verlauf = ["running"]
@@ -266,7 +326,7 @@ def test_unerwartete_ausnahme(u, caplog):
         raise RuntimeError(f"{GEHEIM} {u.platzhalter.token}")
 
     u.laeufer(aussehen_holen=wirft).ein_schritt()
-    gescheitert(u, kennung, UNERWARTET)
+    gescheitert(u, kennung, UNERWARTET, gezaehlt=False)
     assert "RuntimeError" in caplog.text
     assert GEHEIM not in caplog.text and u.platzhalter.token not in caplog.text
 
@@ -335,7 +395,14 @@ def test_anhalten_beim_umbenennen(u, monkeypatch):
     kennung = u.bestellen()
     monkeypatch.setattr(modul, "_UMBENENNEN_PAUSEN_S", (60,))
     versuche = offene_datei(monkeypatch, 99)
-    threading.Timer(0.3, u.stopp.set).start()
+    warten = u.stopp.wait
+
+    def anhalten_in_der_pause(pause):
+        if pause == 60:
+            threading.Timer(0.05, u.stopp.set).start()
+        return warten(pause)
+
+    monkeypatch.setattr(u.stopp, "wait", anhalten_in_der_pause)
     u.laeufer().ein_schritt()
     assert len(versuche) == 1
     assert u.hole(kennung).stand == "baut" and u.gebucht == [] and u.ordner(kennung) == []
@@ -398,7 +465,23 @@ def test_abbruch_vor_dem_start_des_laufs(u):
     bei(u, "POST", "/api/projects", lambda: u.ablage.abbrechen(kennung))
     u.laeufer().ein_schritt()
     assert u.hole(kennung).stand == "abgebrochen" and u.hole(kennung).lauf_offen is False
-    assert u.platzhalter.laeufe == {} and u.ergebnisse() == ["fehler"]
+    neustarts(u)
+    assert u.platzhalter.laeufe == {} and u.pruefungen == 0 and u.gebucht == []
+
+
+@pytest.mark.parametrize("erlaubt, gebucht", [(True, ["fehler"]), (False, [])])
+def test_abbruch_waehrend_der_zaehlung(u, erlaubt, gebucht):
+    kennung = u.bestellen()
+
+    def pruefen():
+        u.pruefungen += 1
+        u.ablage.abbrechen(kennung)
+        return erlaubt, "tagesgrenze"
+
+    u.laeufer(pruefen=pruefen).ein_schritt()
+    assert (u.hole(kennung).stand, u.hole(kennung).fehler) == ("abgebrochen", "")
+    neustarts(u)
+    assert u.platzhalter.laeufe == {} and u.pruefungen == 1 and u.ergebnisse() == gebucht
 
 
 def test_abbruch_beim_einsammeln(u):
@@ -620,6 +703,31 @@ def test_anhalten(u, weg):
     gescheitert(u, kennung, NEUSTART)
 
 
+def test_anhalten_vor_der_zaehlung(u):
+    kennung = u.bestellen()
+    bei(u, "POST", "/api/projects", u.stopp.set)
+    u.laeufer().ein_schritt()
+    assert u.hole(kennung).stand == "baut" and u.pruefungen == 0
+    neustarts(u)
+    gescheitert(u, kennung, NEUSTART, gezaehlt=False)
+    assert u.platzhalter.laeufe == {}
+
+
+def test_anhalten_waehrend_der_zaehlung(u):
+    kennung = u.bestellen()
+
+    def pruefen():
+        u.pruefungen += 1
+        u.stopp.set()
+        return True, "ok"
+
+    u.laeufer(pruefen=pruefen).ein_schritt()
+    assert u.hole(kennung).stand == "baut" and u.hole(kennung).gezaehlt and u.gebucht == []
+    neustarts(u)
+    gescheitert(u, kennung, NEUSTART)
+    assert u.platzhalter.laeufe == {}
+
+
 def test_anhalten_nach_abbruch_bucht_noch(u):
     kennung = u.bestellen()
     u.platzhalter.verlauf = ["running"]
@@ -727,14 +835,18 @@ def test_ende_beim_buchen_bucht_nicht_doppelt(u):
 
 def test_zaehlung_laesst_sich_nicht_merken(u, monkeypatch):
     kennung = u.bestellen()
+    merken = u.ablage.merken
 
-    def wirft(*_, **__):
-        raise sqlite3.OperationalError("database is locked")
+    def wirft(kennung, **felder):
+        if "gezaehlt" in felder:
+            raise sqlite3.OperationalError("database is locked")
+        merken(kennung, **felder)
 
     with monkeypatch.context() as m:
         m.setattr(u.ablage, "merken", wirft)
         u.laeufer().ein_schritt()
     gescheitert(u, kennung, UNERWARTET)
+    assert u.platzhalter.laeufe == {}
     neustarts(u)
     assert u.ergebnisse() == ["fehler"]
 
@@ -770,7 +882,7 @@ def test_schleife_ueberlebt_fehler(u, monkeypatch, caplog):
     assert not faden.is_alive()
     assert [u.hole(kennung).stand for kennung in kennungen] == ["fehler", "fertig", "fertig"]
     assert u.hole(kennungen[0]).fehler == UNERWARTET
-    assert u.ergebnisse() == ["fehler", "ok", "ok"]
+    assert u.pruefungen == 2 and u.ergebnisse() == ["ok", "ok"]
     assert "OperationalError" in caplog.text and GEHEIM not in caplog.text
 
 
