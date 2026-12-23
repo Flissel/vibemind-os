@@ -193,11 +193,13 @@ def test_agenten_schluessel_oeffnet_keinen_pult_weg_der_werkbank(monkeypatch, ap
     monkeypatch.setattr(server, "API_KEY", api_key)
     wege = {(m, r.path) for r in server.app.routes if getattr(r, "path", "").startswith("/api/pult/werkbank")
             for m in r.methods}
-    for ende in ("ganz-neu", "an-sales", "verbessern", "ton-neu", "vorgemerkt/anwenden", "urteil", "nochmal"):
+    for ende in ("ganz-neu", "an-sales", "verbessern", "ton-neu", "vorgemerkt/anwenden", "urteil", "nochmal",
+                 "motiv/{abschnitt}/{bild}/neu"):
         assert any(m == "POST" and p.endswith("/" + ende) for m, p in wege), ende
     c = TestClient(server.app)
     for methode, pfad in sorted(wege):
         ziel = pfad.replace("{nr}", "3").replace("{aid}", WERK).replace("{hid}", STUECK).replace("{kennung}", STUECK)
+        ziel = ziel.replace("{abschnitt}", "1").replace("{bild}", "0")      # "Bild neu" fuer ein Bild aus einem Motiv
         assert "{" not in ziel, pfad
         for kopf in ({"X-Agent-Key": "agent-k"}, {"X-Agent-Key": "agent-k", "X-Pult-Key": "agent-k"}):
             r = c.request(methode, ziel, params={"mandant": "alpha"}, headers={"X-API-Key": api_key, **kopf},
