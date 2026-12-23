@@ -1,0 +1,166 @@
+"""Der Bericht der Desktop-Leitstelle: aus Abschlüssen wird lesbarer Text.
+
+Reine Textarbeit ohne Zustand, Netz und Modell. Ein "Eintrag" ist das Ende EINER Aufgabe in der
+Form von ``eintrag_aus_abschluss``; der Sammelbericht nimmt dazu offene Aufgaben (``titel``,
+``zustand`` "laeuft" oder "wartet"). Die Texte enthalten Auftragssätze und gehören nie in ein Log.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Mapping, Optional, Sequence
+
+from .desktop_antwort import MAX_AUFTRAG_ZITAT, MAX_ERGEBNIS_ZITAT, _mehrzahl, _zitat
+
+ENDZUSTAENDE = ("fertig", "fehlgeschlagen", "abgebrochen", "abgelaufen", "abgelehnt")
+# "von_aussen_beendet": So meldet die Schleife, dass jemand ihre Aufgabe im Buch geschlossen hat.
+ANGEHALTEN = ("gestoppt", "von_aussen_beendet")
+MAX_IM_BERICHT = 10
+MAX_GRUND_ZEICHEN = 60
+LEER = "Seit dem letzten Start des Gehirns lief keine Desktop-Aufgabe."
+OHNE_TITEL = "Desktop-Aufgabe ohne lesbaren Text"
+GRUND_UNBEKANNT = "Der Grund ist nicht bekannt."
+
+_ERLEDIGT = "Erledigt: "
+_NICHT_GESCHAFFT = "Nicht geschafft: "
+_OFFEN = {"laeuft": "läuft", "wartet": "wartet"}
+# So beginnt das Ergebnis eines Trockenlaufs (``desktop_schleife.trocken_abschluss``); der Bericht sagt es selbst.
+_TROCKEN_VORSATZ = re.compile(r"^Trockenlauf – nichts ausgeführt[.,]\s*")
+
+_GRUND = {
+    # Leitstelle und Start
+    "gestoppt": "Die Aufgabe wurde angehalten.",
+    "herkunft": "Der Satz war weder als getippt noch als gesprochen belegt.",
+    "schon_eine_aufgabe": "Es lief schon eine andere Desktop-Aufgabe.",
+    "beschaeftigt": "Das Gehirn war zu lange mit anderen Aufträgen beschäftigt.",
+    "start_fehler": "Der Start der Aufgabe ist gescheitert.",
+    "ohne_abschluss": "Die Aufgabe endete ohne Abschluss; ob sie fertig wurde, ist nicht bekannt.",
+    "dienst_nicht_erreichbar": "Der Desktop-Dienst läuft gerade nicht.",
+    "abgelaufen": "Die Aufgabe wurde nicht rechtzeitig abgeschlossen.",
+    # Schleife (``desktop_schleife``)
+    "not_aus": "Der Not-Aus ist gesetzt, deshalb wird nichts ausgeführt.",
+    "von_aussen_beendet": "Die Aufgabe wurde von außen beendet.",
+    "budget_erschoepft": "Das Tagesbudget des Desktop-Agenten ist aufgebraucht.",
+    "aufrufgrenze": "Die Grenze der Modellaufrufe für eine Aufgabe ist erreicht.",
+    "zeitgrenze": "Die Zeitgrenze für eine Aufgabe ist erreicht.",
+    "rundengrenze": "Nach der höchsten Zahl an Runden war die Aufgabe nicht fertig.",
+    "aufgabenbuch_nicht_lesbar": "Das Aufgabenbuch des Desktops war nicht lesbar.",
+    "bildschirm_nicht_lesbar": "Der Bildschirm konnte nicht gelesen werden.",
+    "fenster_gesperrt": "Das aktive Fenster steht auf der Sperrliste.",
+    "falsches_fenster": "Das gemeinte Programm war nicht das aktive Fenster.",
+    "auswahl_nicht_bestaetigt": "Der gewählte Eintrag war danach nicht ausgewählt.",
+    "tippen_ohne_wirkung": "Der getippte Text kam am Bildschirm nicht an.",
+    "kein_textziel": "Kein Textfeld hatte den Fokus.",
+    "punkt_verdeckt": "Über dem Ziel lag ein anderes Fenster.",
+    "punkt_nicht_pruefbar": "Welches Fenster unter dem Ziel lag, war nicht bestimmbar.",
+    "beleg_abgelehnt": "Der Desktop-Dienst hat den Beleg für einen Schritt nicht angenommen.",
+    "schritt_abgelehnt": "Der Desktop-Dienst hat einen Schritt abgelehnt.",
+    "schritt_fehlgeschlagen": "Ein Schritt ist fehlgeschlagen.",
+    "vorschlaege_abgelehnt": "Die Vorschläge des Agenten waren nicht zulässig.",
+    "verlauf_nicht_leerbar": "Der Verlauf des Agenten ließ sich vor der Aufgabe nicht leeren.",
+    "agent_hat_werkzeug_benutzt": "Der Agent hat selbst ein Werkzeug angesetzt.",
+    "agent_nicht_erreichbar": "Der Desktop-Agent hat nicht geantwortet.",
+    "agent_bricht_ab": "Der Desktop-Agent hat die Aufgabe abgebrochen.",
+    "freigabe_ausstehend": "Ein Schritt wartete auf eine Freigabe.",
+    "schleife_abgebrochen": "Die Ausführung brach unerwartet ab.",
+}
+
+
+def grund_satz(grund: Optional[str]) -> str:
+    """Der Grund als Satz; ein unbekannter Code steht in Klammern dahinter."""
+    satz = _GRUND.get(str(grund or ""))
+    if satz:
+        return satz
+    code = _zitat(grund, MAX_GRUND_ZEICHEN)
+    return f"{GRUND_UNBEKANNT} ({code})" if code else GRUND_UNBEKANNT
+
+
+def _zeit(wert: Any) -> Optional[float]:
+    return float(wert) if isinstance(wert, (int, float)) and not isinstance(wert, bool) else None
+
+
+def eintrag_aus_abschluss(abschluss: Mapping[str, Any]) -> dict[str, Any]:
+    """Das Ende einer Aufgabe in fester Form. Quelle ist das Aufgabenbuch, der Abschluss ergänzt es.
+
+    Das Ergebnis trägt immer einen Endzustand: Diese Aufgabe läuft nicht mehr, auch wenn ihr
+    Eintrag im Buch offen blieb oder der gemeldete Zustand unbekannt ist.
+    """
+    buch = abschluss.get("aufgabe")
+    buch = buch if isinstance(buch, Mapping) else {}
+    zustand, grund = abschluss.get("zustand"), abschluss.get("grund")
+    im_buch = buch.get("zustand")
+    if im_buch in ENDZUSTAENDE and im_buch != zustand:
+        # Das Buch war schon geschlossen (Stopp in der letzten Runde, Ablauf). Dann erklärt der
+        # Grund der Schleife dieses Ende nicht, etwa "agent_meldet_fertig" bei "abgebrochen".
+        grund = {"abgebrochen": "von_aussen_beendet", "abgelaufen": "abgelaufen"}.get(im_buch, grund)
+        zustand = im_buch
+    if zustand not in ENDZUSTAENDE:
+        zustand = "fehlgeschlagen"
+    schritte = buch.get("schritte", abschluss.get("geplant"))
+    begonnen, beendet = _zeit(buch.get("begonnen")), _zeit(buch.get("beendet"))
+    trocken = buch.get("trocken")
+    return {
+        "titel": str(buch.get("aufgabe") or ""),
+        "zustand": zustand,
+        "grund": grund,
+        "ergebnis": str(buch.get("ergebnis") or abschluss.get("ergebnis") or ""),
+        "trocken": (trocken if isinstance(trocken, bool) else abschluss.get("trocken")) is True,
+        "schritte": len(schritte) if isinstance(schritte, (list, tuple)) else 0,
+        "dauer_s": None if begonnen is None or beendet is None else max(0, round(beendet - begonnen)),
+        "task_id": abschluss.get("task_id") or buch.get("id"),
+    }
+
+
+def _satz(text: Any, hoechstens: int) -> str:
+    kurz = _zitat(text, hoechstens)
+    return kurz if not kurz or kurz[-1] in ".!?…" else kurz + "."
+
+
+def _titel(eintrag: Mapping[str, Any]) -> str:
+    return _zitat(eintrag.get("titel"), MAX_AUFTRAG_ZITAT) or OHNE_TITEL
+
+
+def _ergebnis(eintrag: Mapping[str, Any]) -> str:
+    text = str(eintrag.get("ergebnis") or "")
+    if eintrag.get("trocken") is True:
+        text = _TROCKEN_VORSATZ.sub("", text)
+        text = text[:1].upper() + text[1:]
+    return _satz(text, MAX_ERGEBNIS_ZITAT)
+
+
+def _teile(eintrag: Mapping[str, Any]) -> tuple[str, str]:
+    """Vorsatz und Rest des Einzelberichts, getrennt für die Abschnitte des Sammelberichts."""
+    titel = _satz(_titel(eintrag), MAX_AUFTRAG_ZITAT)
+    schritte = _mehrzahl(int(eintrag.get("schritte") or 0), "Schritt", "Schritte")
+    dauer = eintrag.get("dauer_s")
+    umfang = f"({schritte})" if dauer is None else f"({schritte}, {dauer} s)"
+    if eintrag.get("zustand") == "fertig":
+        vorsatz = "Trockenlauf, nichts ausgeführt: " if eintrag.get("trocken") is True else _ERLEDIGT
+        return vorsatz, " ".join(teil for teil in (titel, _ergebnis(eintrag), umfang) if teil)
+    if eintrag.get("zustand") == "abgebrochen" and eintrag.get("grund") in ANGEHALTEN:
+        return "Angehalten: ", f"{titel} Bis dahin: {schritte}."
+    return _NICHT_GESCHAFFT, f"{titel} {grund_satz(eintrag.get('grund'))} {umfang}"
+
+
+def einzelbericht(eintrag: Mapping[str, Any]) -> str:
+    """Der Bericht zu einer beendeten Aufgabe, eine Zeile."""
+    return "".join(_teile(eintrag))
+
+
+def _zeile(eintrag: Mapping[str, Any]) -> str:
+    vorsatz, rest = _teile(eintrag)
+    # Was die Überschrift schon sagt, steht nicht noch einmal in der Zeile.
+    return rest if vorsatz in (_ERLEDIGT, _NICHT_GESCHAFFT) else vorsatz + rest
+
+
+def sammelbericht(eintraege: Sequence[Mapping[str, Any]]) -> str:
+    """Alle Aufgaben in einem Text. ``eintraege`` steht in zeitlicher Reihenfolge, älteste zuerst."""
+    beendet = [e for e in eintraege if e.get("zustand") in ENDZUSTAENDE][-MAX_IM_BERICHT:][::-1]
+    offen = [e for e in eintraege if e.get("zustand") not in ENDZUSTAENDE]
+    abschnitte = (
+        ("Erledigt", [_zeile(e) for e in beendet if e["zustand"] == "fertig"]),
+        ("Nicht geschafft", [_zeile(e) for e in beendet if e["zustand"] != "fertig"]),
+        ("Offen", [f"{_titel(e)} ({_OFFEN.get(str(e.get('zustand')), 'offen')})" for e in offen]),
+    )
+    bloecke = ["\n".join([f"{name} ({len(zeilen)})", *(f"- {z}" for z in zeilen)])
+               for name, zeilen in abschnitte if zeilen]
+    return "\n\n".join(bloecke) or LEER

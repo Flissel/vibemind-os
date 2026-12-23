@@ -1,0 +1,199 @@
+"""Der Bericht der Leitstelle: aus Abschlüssen wird lesbarer Text (core/desktop_bericht.py)."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from core import desktop_schleife
+from core.desktop_bericht import (
+    LEER, einzelbericht, eintrag_aus_abschluss, grund_satz, sammelbericht,
+)
+
+UNBEKANNT = "Der Grund ist nicht bekannt."
+
+
+def buch(**anders):
+    return {"id": "dt-1", "aufgabe": "Öffne den Editor", "zustand": "fertig", "trocken": False,
+            "begonnen": 1000.0, "beendet": 1012.2, "schritte": [{}, {}, {}], "ergebnis": "Editor ist offen", **anders}
+
+
+def abschluss(**anders):
+    return {"task_id": "dt-1", "zustand": "fertig", "grund": "agent_meldet_fertig", "ergebnis": "aus der Schleife",
+            "trocken": False, "geplant": ["a", "b"], "aufgabe": buch(), **anders}
+
+
+def eintrag(**anders):
+    return {"titel": "Öffne den Editor", "zustand": "fertig", "grund": None, "ergebnis": "Editor ist offen",
+            "trocken": False, "schritte": 3, "dauer_s": 12, "task_id": "dt-1", **anders}
+
+
+# --- Eintrag aus dem Abschluss -------------------------------------------------------------
+
+def test_das_aufgabenbuch_ist_die_quelle():
+    assert eintrag_aus_abschluss(abschluss()) == {
+        "titel": "Öffne den Editor", "zustand": "fertig", "grund": "agent_meldet_fertig",
+        "ergebnis": "Editor ist offen", "trocken": False, "schritte": 3, "dauer_s": 12, "task_id": "dt-1"}
+
+
+def test_ohne_buch_gilt_der_abschluss_allein():
+    ohne = {k: v for k, v in abschluss(trocken=True).items() if k != "aufgabe"}
+    assert eintrag_aus_abschluss(ohne) == {
+        "titel": "", "zustand": "fertig", "grund": "agent_meldet_fertig", "ergebnis": "aus der Schleife",
+        "trocken": True, "schritte": 2, "dauer_s": None, "task_id": "dt-1"}
+
+
+def test_was_im_buch_fehlt_kommt_aus_dem_abschluss():
+    e = eintrag_aus_abschluss(abschluss(aufgabe={"aufgabe": "Öffne den Editor"}, trocken=True))
+    assert (e["zustand"], e["ergebnis"], e["trocken"], e["dauer_s"]) == ("fertig", "aus der Schleife", True, None)
+
+
+def test_ein_noch_offenes_buch_verdeckt_das_ende_nicht():
+    e = eintrag_aus_abschluss(abschluss(zustand="abgebrochen", grund="freigabe_ausstehend",
+                                        aufgabe=buch(zustand="laeuft", beendet=None, ergebnis=None)))
+    assert (e["zustand"], e["grund"], e["dauer_s"]) == ("abgebrochen", "freigabe_ausstehend", None)
+    assert e["ergebnis"] == "aus der Schleife"
+
+
+@pytest.mark.parametrize("im_buch, grund", [("abgebrochen", "von_aussen_beendet"), ("abgelaufen", "abgelaufen")])
+def test_hat_das_buch_ein_anderes_ende_gilt_das_buch_auch_beim_grund(im_buch, grund):
+    # Stopp während der letzten Runde: Die Schleife meldet "fertig", das Buch war schon geschlossen.
+    e = eintrag_aus_abschluss(abschluss(aufgabe=buch(zustand=im_buch)))
+    assert (e["zustand"], e["grund"]) == (im_buch, grund)
+
+
+def test_ein_unbekannter_zustand_gilt_nie_als_offen_oder_fertig():
+    e = eintrag_aus_abschluss({"task_id": "dt-1", "zustand": "unbekannt", "grund": "von_aussen_beendet"})
+    assert e["zustand"] == "fehlgeschlagen"
+
+
+# --- Einzelbericht -------------------------------------------------------------------------
+
+def test_erledigt():
+    assert einzelbericht(eintrag()) == "Erledigt: Öffne den Editor. Editor ist offen. (3 Schritte, 12 s)"
+
+
+def test_satzzeichen_werden_nicht_verdoppelt():
+    assert einzelbericht(eintrag(titel="Öffne den Editor.", ergebnis="Editor ist offen!")) == (
+        "Erledigt: Öffne den Editor. Editor ist offen! (3 Schritte, 12 s)")
+
+
+def test_ohne_ergebnis_und_ohne_dauer():
+    assert einzelbericht(eintrag(ergebnis="", dauer_s=None)) == "Erledigt: Öffne den Editor. (3 Schritte)"
+
+
+def test_trockenlauf():
+    assert einzelbericht(eintrag(trocken=True)) == (
+        "Trockenlauf, nichts ausgeführt: Öffne den Editor. Editor ist offen. (3 Schritte, 12 s)")
+
+
+def test_der_trockenlauf_satz_der_schleife_steht_nicht_doppelt():
+    aus_der_schleife = desktop_schleife.trocken_abschluss("Fertig.", ["Editor anklicken"])
+    assert einzelbericht(eintrag(trocken=True, ergebnis=aus_der_schleife, schritte=1)) == (
+        "Trockenlauf, nichts ausgeführt: Öffne den Editor. Geplant war: 1. Editor anklicken. Fertig. (1 Schritt, 12 s)")
+    ohne_schritt = desktop_schleife.trocken_abschluss("Fertig.", [])
+    assert einzelbericht(eintrag(trocken=True, ergebnis=ohne_schritt, schritte=0)) == (
+        "Trockenlauf, nichts ausgeführt: Öffne den Editor. Kein Schritt geplant. Fertig. (0 Schritte, 12 s)")
+
+
+def test_nicht_geschafft():
+    assert einzelbericht(eintrag(zustand="fehlgeschlagen", grund="zeitgrenze", schritte=1)) == (
+        f"Nicht geschafft: Öffne den Editor. {grund_satz('zeitgrenze')} (1 Schritt, 12 s)")
+
+
+def test_ein_gescheiterter_trockenlauf_ist_nicht_geschafft():
+    text = einzelbericht(eintrag(zustand="fehlgeschlagen", grund="zeitgrenze", trocken=True))
+    assert text.startswith("Nicht geschafft: Öffne den Editor.")
+
+
+@pytest.mark.parametrize("grund", ["gestoppt", "von_aussen_beendet"])
+def test_angehalten(grund):
+    assert einzelbericht(eintrag(zustand="abgebrochen", grund=grund, schritte=2)) == (
+        "Angehalten: Öffne den Editor. Bis dahin: 2 Schritte.")
+
+
+def test_andere_abbrueche_sind_nicht_angehalten():
+    assert einzelbericht(eintrag(zustand="abgebrochen", grund="fenster_gesperrt")).startswith("Nicht geschafft: ")
+    assert einzelbericht(eintrag(zustand="abgelaufen", grund="von_aussen_beendet")).startswith("Nicht geschafft: ")
+
+
+def test_null_schritte():
+    assert einzelbericht(eintrag(zustand="abgebrochen", grund="gestoppt", schritte=0)).endswith("Bis dahin: 0 Schritte.")
+
+
+def test_titel_und_ergebnis_werden_gekuerzt():
+    passt = einzelbericht(eintrag(titel="t" * 80, ergebnis="e" * 300))
+    assert passt == f"Erledigt: {'t' * 80}. {'e' * 300}. (3 Schritte, 12 s)"
+    zu_lang = einzelbericht(eintrag(titel="t" * 81, ergebnis="e" * 301))
+    assert zu_lang == f"Erledigt: {'t' * 79}… {'e' * 299}… (3 Schritte, 12 s)"
+
+
+def test_ohne_titel_bleibt_der_satz_lesbar():
+    assert einzelbericht(eintrag(titel="")).startswith("Erledigt: Desktop-Aufgabe ohne lesbaren Text. ")
+
+
+# --- Sammelbericht -------------------------------------------------------------------------
+
+def test_sammelbericht_mit_allen_abschnitten_neueste_zuerst():
+    text = sammelbericht([
+        eintrag(titel="Eins"),
+        eintrag(titel="Zwei", zustand="fehlgeschlagen", grund="zeitgrenze"),
+        eintrag(titel="Drei", trocken=True),
+        eintrag(titel="Vier", zustand="abgebrochen", grund="gestoppt", schritte=2),
+        {"titel": "Fünf", "zustand": "laeuft"},
+        {"titel": "Sechs", "zustand": "wartet"},
+    ])
+    assert text == "\n".join([
+        "Erledigt (2)",
+        "- Trockenlauf, nichts ausgeführt: Drei. Editor ist offen. (3 Schritte, 12 s)",
+        "- Eins. Editor ist offen. (3 Schritte, 12 s)",
+        "",
+        "Nicht geschafft (2)",
+        "- Angehalten: Vier. Bis dahin: 2 Schritte.",
+        f"- Zwei. {grund_satz('zeitgrenze')} (3 Schritte, 12 s)",
+        "",
+        "Offen (2)",
+        "- Fünf (läuft)",
+        "- Sechs (wartet)",
+    ])
+
+
+def test_leere_abschnitte_entfallen():
+    assert sammelbericht([{"titel": "Fünf", "zustand": "laeuft"}]) == "Offen (1)\n- Fünf (läuft)"
+
+
+def test_hoechstens_die_letzten_zehn_beendeten():
+    text = sammelbericht([eintrag(titel=f"Nr {n}") for n in range(12)])
+    titel = re.findall(r"^- (Nr \d+)\.", text, re.M)
+    assert text.startswith("Erledigt (10)\n")
+    assert titel == [f"Nr {n}" for n in range(11, 1, -1)]
+
+
+def test_sammelbericht_ohne_eintrag():
+    assert sammelbericht([]) == LEER == "Seit dem letzten Start des Gehirns lief keine Desktop-Aufgabe."
+
+
+# --- Gründe --------------------------------------------------------------------------------
+
+def test_jeder_grund_der_schleife_hat_einen_satz():
+    quelle = Path(desktop_schleife.__file__).read_text(encoding="utf-8")
+    codes = set(re.findall(r'abschluss\(\s*(?:zustand|"[a-z]+"),\s*"([a-z_]+)"', quelle))
+    codes |= set(re.findall(r'"grund": "([a-z_]+)"', quelle)) | set(re.findall(r'abbrechen\("([a-z_]+)"', quelle))
+    assert {"budget_erschoepft", "rundengrenze", "schleife_abgebrochen", "schon_eine_aufgabe"} <= codes
+    ohne_satz = sorted(c for c in codes - {"agent_meldet_fertig"} if grund_satz(c).startswith(UNBEKANNT))
+    assert ohne_satz == []
+
+
+@pytest.mark.parametrize("code", [
+    "budget_erschoepft", "zeitgrenze", "herkunft", "schon_eine_aufgabe", "beschaeftigt", "gestoppt",
+    "ohne_abschluss", "start_fehler", "not_aus", "dienst_nicht_erreichbar", "abgelaufen",
+])
+def test_die_gruende_der_leitstelle_haben_einen_satz(code):
+    satz = grund_satz(code)
+    assert not satz.startswith(UNBEKANNT) and satz.endswith(".") and code not in satz
+
+
+def test_unbekannter_grund_nennt_den_code():
+    assert grund_satz("etwas_neues") == "Der Grund ist nicht bekannt. (etwas_neues)"
+    assert grund_satz(None) == UNBEKANNT
