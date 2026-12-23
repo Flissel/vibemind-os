@@ -22,6 +22,8 @@ Anhalten geht vor: Ein Stopp verwirft den Satz, der gerade unterwegs ist, und h�
 läuft. Per Taste geht er nur hinaus, wenn hier etwas offen oder ungewiss ist, als Zuruf und über HTTP immer. Ein
 erkannter Zuruf „Stopp“ gilt auch undeutlich, wiederholt und nach Esc. Ist ungewiss, ob ein
 Auftrag läuft, wirkt Esc weiter, bis ein Stopp etwas angehalten oder verworfen hat oder der Not-Aus gesetzt ist.
+Reagiert ein fremder Ausführer nicht, hilft auch der Not-Aus nicht sicher gegen ihn: Dann wirkt Esc weiter, bis ein
+Stopp bestätigt ist.
 
 Fällt die Anzeige aus (``anzeige_ausgefallen``), startet nichts Gesprochenes mehr: Niemand sähe, was verstanden wurde.
 Der Satz, der gerade unterwegs ist, wird in jeder Phase vor der Übergabe abgebrochen, und keine Aufnahme beginnt mehr.
@@ -83,6 +85,7 @@ _VERGESSEN = "Das Gehirn kennt den Auftrag nicht mehr (neu gestartet?). Ich verf
 _STUMM = "Das Gehirn antwortet nicht. Ob die Aufgabe noch läuft, weiß ich nicht."
 _NOT_AUS = ("Not-Aus gesetzt: Es wird kein Schritt mehr ausgeführt. Zum Weitermachen die Datei STOP im "
             "Aufgaben-Ordner löschen.")
+NOT_AUS_FREMD = "Not-Aus gesetzt, aber das fremde Programm reagiert nicht. Bitte selbst eingreifen."
 _SELBST_EINGREIFEN = "Anhalten hat nicht geklappt. Bitte selbst eingreifen."
 _NICHT_NEU = "Der neue Satz wurde nicht gestartet, weil das Anhalten nicht bestätigt ist."
 
@@ -95,7 +98,7 @@ _UNSINN = {
 ABGELEHNT = {
     "herkunft": "Das Gehirn lässt gesprochene Aufträge gerade nicht zu.",
     "nicht_belegt": "Das Gehirn hat das Zeichen des Sprachdienstes nicht angenommen. Vermutlich ist der Schlüssel "
-                    "nicht auf beiden Seiten derselbe.",
+                    "nicht auf beiden Seiten derselbe, oder die Uhren gehen mehr als eine Minute auseinander.",
     "kein_schluessel": "Dem Sprachdienst fehlt der Schlüssel. Bitte VIBEMIND_SPRACHE_SCHLUESSEL setzen und den Dienst "
                        "neu starten.",
     "voll": "Es warten schon zu viele Aufträge. Bitte später noch einmal sprechen.",
@@ -114,6 +117,11 @@ _ERGEBNISSE = (_ERSETZT, _VERGESSEN, _STUMM, _NICHT_NEU)    # Hinweise, die sage
 # Wo ein Satz gerade ist
 _OEFFNET, _NIMMT_AUF, _VERWIRFT = "oeffnet", "nimmt_auf", "verwirft"
 _ERKENNT, _BEDENKZEIT, _UEBERGABE = "erkennt", "bedenkzeit", "uebergabe"
+
+
+def reagiert_nicht(antwort: Any) -> bool:
+    """Sagt die Leitstelle auf einen Stopp, dass ein fremder Ausführer nicht reagiert?"""
+    return isinstance(antwort, dict) and antwort.get("grund") == "reagiert_nicht"
 
 
 def befehl(text: str) -> str | None:
@@ -175,7 +183,7 @@ class Ablauf:
         self._offen: list[_Auftrag] = []
         self._nachrichten: list[Meldung] = []       # zeigt der Verfolger, sobald sie niemanden stören
         self._ungewiss: object | None = None        # gesetzt, solange etwas laufen kann, das niemand verfolgt
-        self._fehlschlag: object | None = None      # gesetzt, solange weder Stopp noch Not-Aus geklappt hat
+        self._fehlschlag: object | None = None      # gesetzt, solange weder Stopp noch Not-Aus sicher wirkt
         self._uebergaben = 0
         self._halt_bei: int | None = None           # Stand von _uebergaben, als der laufende Stopp begann
         self._stopps: list[threading.Thread] = []
@@ -256,7 +264,7 @@ class Ablauf:
 
     def _etwas_offen(self) -> bool:
         """Nur unter der Sperre. Läuft oder wartet etwas Übergebenes, oder könnte es das?"""
-        return bool(self._offen) or self._ungewiss is not None
+        return bool(self._offen) or self._ungewiss is not None or self._fehlschlag is not None
 
     def anzeige_ausgefallen(self) -> None:
         """Ab jetzt startet nichts Gesprochenes mehr. Was schon übergeben ist, bleibt unberührt."""
@@ -461,6 +469,7 @@ class Ablauf:
     def _ein_stopp(self, halt_bei: int) -> tuple[Meldung, bool]:
         """Was zu zeigen ist, und ob dieser Stopp etwas bewirkt hat. Ohne Bestätigung folgt der Not-Aus."""
         ungewiss, fehlschlag = self._ungewiss, self._fehlschlag
+        antwort: Any = None
         try:
             antwort = self._klient.stopp()
             bestaetigt = antwort["ok"] is True
@@ -468,7 +477,7 @@ class Ablauf:
             LOG.warning("Stopp gescheitert (%s)", type(fehler).__name__)
             bestaetigt = False
         if not bestaetigt:
-            return self._not_aus_statt_stopp()
+            return self._not_aus_statt_stopp(reagiert_nicht(antwort))
         text = antwort.get("text")
         wirkte = bool(antwort.get("angehalten") or antwort.get("verworfen"))
         with self._sperre:              # nur, was dieser Stopp schon vorfand; inzwischen kann Neues dazugekommen sein
@@ -478,7 +487,7 @@ class Ablauf:
                 self._ungewiss = None
         return _Angehalten("hinweis", text if isinstance(text, str) and text else "Angehalten.", halt_bei), wirkte
 
-    def _not_aus_statt_stopp(self) -> tuple[Meldung, bool]:
+    def _not_aus_statt_stopp(self, fremder_haengt: bool = False) -> tuple[Meldung, bool]:
         ungewiss, fehlschlag = self._ungewiss, self._fehlschlag
         gesetzt = self._not_aus_gesetzt()
         with self._sperre:
@@ -489,6 +498,9 @@ class Ablauf:
                 self._fehlschlag = None
             if self._ungewiss is ungewiss:
                 self._ungewiss = None
+            if fremder_haengt:      # er klickt am Not-Aus vorbei: Esc soll weiter wirken
+                self._fehlschlag = object()
+                return Meldung("fehler", NOT_AUS_FREMD), True
             return Meldung("fehler", _NOT_AUS), True
 
     def _not_aus_gesetzt(self) -> bool:
@@ -590,7 +602,7 @@ class Ablauf:
     def _gilt_noch(self, meldung: Meldung) -> bool:
         if isinstance(meldung, _Angehalten):
             return meldung.halt_bei == self._uebergaben
-        if meldung.text == _SELBST_EINGREIFEN:
+        if meldung.text in (_SELBST_EINGREIFEN, NOT_AUS_FREMD):
             return self._fehlschlag is not None
         return meldung.text != _UNGEWISS or self._ungewiss is not None
 

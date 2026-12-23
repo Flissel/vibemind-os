@@ -14,7 +14,7 @@ Je Aufgabe und Ausführer:
 | Wert | Woher |
 |---|---|
 | geschafft | deine Antwort auf „Geschafft? (j/n)“, gemessen an `geschafft_wenn`. Der Ausführer entscheidet das nicht selbst |
-| Dauer | von da an, wo der Auftrag nicht mehr wartet, bis zur Meldung der Leitstelle, dass er zu Ende ist. War er nie wartend zu sehen, ab der Übergabe. Nachgesehen wird alle 0,5 Sekunden, genauer ist die Zahl nicht |
+| Dauer | von da an, wo der Auftrag nicht mehr wartet, bis zur Meldung der Leitstelle, dass er zu Ende ist. War er nie wartend zu sehen, ab der Übergabe. Nachgesehen wird alle 0,5 Sekunden, genauer ist die Zahl nicht. Während des Starts zeigt der Stand noch „wartet“; sehr kurze Aufgaben können darum fast 0 Sekunden zeigen |
 | Eingriffe | deine Antwort auf „Wie oft musstest du eingreifen?“ |
 
 Wartezeit steht am Terminal, zählt aber nicht, etwa wenn vorher noch ein fremder Auftrag läuft.
@@ -35,7 +35,7 @@ Fenster, Text nicht angekommen. Dann wirst du gefragt, und deine Antwort gilt. D
 ## Die Regel für das Urteil
 
 - **besser:** Der zweite Ausführer hat mehr Aufgaben geschafft als die Schleife **und** war bei keiner Aufgabe, die beide
-  geschafft haben, langsamer. Bis zu 0,5 Sekunden Unterschied (der Abstand zwischen zwei Abfragen) gelten als gleich schnell.
+  geschafft haben, langsamer. Bis zu 1 Sekunde Unterschied gilt als gleich schnell, denn jede der beiden Dauern ist nur auf 0,5 Sekunden genau.
 - **nicht besser:** Alles ist gemessen, aber eine der beiden Bedingungen fehlt.
 - **offen:** Es gibt keine echte Aufgabe, eine Messung fehlt, oder eine Messung belegt nichts (siehe oben).
 

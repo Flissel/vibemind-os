@@ -12,12 +12,13 @@ Der Vorsatz im gezeichneten Text trennt sie voneinander und vom Zeichen der App
 
 Welche Zeichen verbraucht sind, steht nur im Arbeitsspeicher dieses Prozesses.
 
-Ohne Schlüssel, mit zu kurzem Schlüssel oder unlesbarer Schlüsseldatei gilt kein Zeichen.
+Ohne Schlüssel, mit zu kurzem Schlüssel oder unlesbarer Schlüsseldatei (auch: nicht in UTF-8) gilt kein Zeichen.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import threading
 import time
 from typing import Callable, Mapping, Optional
@@ -25,6 +26,8 @@ from typing import Callable, Mapping, Optional
 from .desktop_freigabe import GESPROCHEN
 from .desktop_tagesrest import SCHLUESSEL_MINDESTLAENGE, ZEICHEN_FENSTER_S
 from .geheimnis import geheimnis
+
+logger = logging.getLogger(__name__)
 
 KOPF_SPRACHE = "X-Vibemind-Sprache"
 SCHLUESSEL_NAME = "VIBEMIND_SPRACHE_SCHLUESSEL"
@@ -48,10 +51,18 @@ def lese_zeichen(schluessel: str, zeit: int) -> str:
     return _zeichen(schluessel, "sprache-lesen-v1", zeit, "bericht")
 
 
+def _schluessel(umgebung: Optional[Mapping[str, str]]) -> str:
+    try:
+        return geheimnis(SCHLUESSEL_NAME, umgebung)
+    except UnicodeDecodeError:
+        logger.warning("%s_FILE ist kein UTF-8", SCHLUESSEL_NAME)
+        return ""
+
+
 def _stimmt(zeichen: object, erwartet: Callable[[str, int], str], umgebung: Optional[Mapping[str, str]],
             jetzt: float) -> bool:
     """Passt das Zeichen zum Schlüssel, und liegt seine Zeit im Fenster? Verbraucht nichts."""
-    schluessel = geheimnis(SCHLUESSEL_NAME, umgebung)
+    schluessel = _schluessel(umgebung)
     # Nur ASCII: int() und compare_digest() werfen bei anderen Zeichen, und der Kopf kommt von außen.
     if len(schluessel) < SCHLUESSEL_MINDESTLAENGE or not isinstance(zeichen, str) or not zeichen.isascii():
         return False

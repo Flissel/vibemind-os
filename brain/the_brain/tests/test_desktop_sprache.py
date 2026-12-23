@@ -88,6 +88,16 @@ def test_ohne_brauchbaren_schluessel_gilt_nichts(tmp_path):
         assert lesen_pruefen(lese_zeichen(schluessel, ZEIT), umgebung=umgebung, jetzt_ts=ZEIT) is False
 
 
+def test_eine_schluesseldatei_in_utf16_zaehlt_als_kein_schluessel(tmp_path, caplog):
+    """So schreibt sie ``Out-File`` in der alten PowerShell. Ein Fehler daraus wäre eine 500."""
+    datei = tmp_path / "schluessel"
+    datei.write_text(K, encoding="utf-16")
+    umgebung = {SCHLUESSEL_NAME: K, f"{SCHLUESSEL_NAME}_FILE": str(datei)}
+    assert gesprochen_pruefen(SATZ, sprach_zeichen(K, SATZ, ZEIT), umgebung=umgebung, jetzt_ts=ZEIT) is None
+    assert lesen_pruefen(lese_zeichen(K, ZEIT), umgebung=umgebung, jetzt_ts=ZEIT) is False
+    assert "UTF-8" in caplog.text and K not in caplog.text and str(datei) not in caplog.text
+
+
 def test_ein_zeichen_der_app_gilt_nicht_als_gesprochen():
     z = eingabe_zeichen(K, SATZ, ZEIT)
     assert gesprochen_pruefen(SATZ, z, umgebung=U, jetzt_ts=ZEIT) is None

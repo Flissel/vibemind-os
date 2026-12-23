@@ -18,7 +18,7 @@ from typing import Any, Callable, Sequence
 
 import numpy
 
-from .ablauf import ABGELEHNT, GEHIRN_WEG_S, HOECHSTENS_ZEICHEN, befehl
+from .ablauf import ABGELEHNT, GEHIRN_WEG_S, HOECHSTENS_ZEICHEN, NOT_AUS_FREMD, befehl, reagiert_nicht
 from .aufnahme import ABTASTRATE
 from .einstellungen import Einstellungen, EinstellungsFehler, laden
 from .erkenner import Erkannt, ErkennerFehler, WhisperErkenner, unsinn
@@ -196,6 +196,8 @@ def halte_an(klient: Klient) -> int:
         print(antwort.get("text") or "Angehalten.")
         return 1
     if not_aus_setzen():
+        if reagiert_nicht(antwort):
+            return _fehler(NOT_AUS_FREMD)
         return _fehler("Anhalten nicht bestätigt, darum Not-Aus gesetzt: Es wird kein Schritt mehr ausgeführt. Zum "
                        "Weitermachen die Datei STOP im Aufgaben-Ordner löschen.")
     return _fehler("Anhalten hat nicht geklappt. Bitte selbst eingreifen.")

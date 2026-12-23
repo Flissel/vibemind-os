@@ -487,6 +487,16 @@ def test_stopp_meldet_wenn_das_anhalten_scheitert(ls, welt, antwort):
                         "text": "Das Anhalten hat nicht geklappt. 1 wartender Auftrag verworfen."}
 
 
+@pytest.mark.parametrize(("anhalten", "haengt", "grund"), [
+    (False, True, "reagiert_nicht"), (False, False, None), (True, True, None)])
+def test_stopp_nennt_den_grund_wenn_ein_fremder_ausfuehrer_nicht_reagiert(welt, anhalten, haengt, grund):
+    welt.laufend, welt.anhalten_antwort = "dt-fremd", anhalten
+    ls = Leitstelle(starten=welt.starten, anhalten=welt.anhalten, laufende=lambda: welt.laufend,
+                    reagiert_nicht=lambda: haengt, mit_faden=False)
+    antwort = ls.stopp()
+    assert (antwort["ok"], antwort.get("grund")) == (anhalten, grund) and ("grund" in antwort) is (grund is not None)
+
+
 def test_stopp_meldet_wenn_unklar_ist_ob_etwas_laeuft(welt):
     def laufende():
         raise RuntimeError("nicht lesbar")

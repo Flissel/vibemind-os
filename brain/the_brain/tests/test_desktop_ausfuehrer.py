@@ -83,6 +83,7 @@ def _kurze_takte(monkeypatch):
     monkeypatch.setattr(modul, "TAKT_S", 0.01)
     monkeypatch.setattr(modul, "BUCH_TAKT_S", 0.02)
     monkeypatch.setattr(modul, "HALT_WARTET_S", 0.3)
+    monkeypatch.setattr(modul, "NACHWACHT_S", 0.02)
 
 
 @pytest.fixture
@@ -169,7 +170,13 @@ def test_ohne_schalter_faehrt_die_heutige_schleife_unveraendert(echt):  # noqa: 
         # der Zufallsteil, darum darf die erste hier nicht liegen bleiben.
         (echt.ordner / f"{ergebnis.pop('task_id')}.json").unlink()
         ablaeufe.append((ergebnis, list(echt.aufrufe)))
-    assert ablaeufe[0] == ablaeufe[1]
+    runde = ["desktop_task_status", "desktop_elements", "desktop_screen_read", "desktop_task_status"]
+    aufrufe = runde + ["desktop_task_step"] + runde + ["desktop_task_finish"]
+    ergebnis = {"zustand": "fertig", "grund": "agent_meldet_fertig", "ergebnis": "Editor ist offen.",
+                "agentenlaeufe": 2, "aufrufe": 0, "trocken": False, "geplant": ["auf „Editor“ klicken"],
+                "auftrag": AUFTRAG,
+                "nachweis": dict.fromkeys(("plan_id", "plan_revision", "correlation_id", "step_id"))}
+    assert ablaeufe == [(ergebnis, aufrufe)] * 2
 
 
 def test_ein_unbekannter_schalter_schliesst_die_aufgabe_und_faehrt_nichts(brain, echt, openfang, monkeypatch):  # noqa: F811
@@ -485,6 +492,42 @@ def test_wird_das_buch_unterwegs_unlesbar_wird_angehalten(echt, bauen, monkeypat
     assert ergebnis["grund"] == "aufgabenbuch_nicht_lesbar" and attrappe.gestoppt >= 1
 
 
+@pytest.mark.parametrize("ausfall", ["wirft", "leer"])
+def test_ein_einzelner_fehlversuch_beim_stand_beendet_die_fahrt_nicht(echt, bauen, monkeypatch, ausfall):  # noqa: F811
+    """Erst zwei hintereinander: Jeder zweite scheitert hier, und die Fahrt geht trotzdem zu Ende."""
+    monkeypatch.setattr(modul, "ordner", lambda: None)
+    attrappe, fragen = bauen("taub"), []
+
+    def werkzeug(name, argumente):
+        if name == "desktop_task_status" and attrappe.begonnen.is_set():
+            fragen.append(1)
+            if len(fragen) == 8:
+                attrappe.loslassen.set()
+            if len(fragen) % 2:
+                if ausfall == "leer":
+                    return None
+                raise WerkzeugFehler("weg")
+        return echt.werkzeug(name, argumente)
+
+    ergebnis, _ = fahren(echt, attrappe, werkzeug=werkzeug)
+    assert ergebnis["zustand"] == "fertig" and len(fragen) >= 8 and attrappe.gestoppt == 0
+
+
+def test_vor_dem_start_genuegt_ein_fehlversuch(echt, bauen, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(modul, "ordner", lambda: None)
+    attrappe, gefragt = bauen(), []
+
+    def werkzeug(name, argumente):
+        if name == "desktop_task_status":
+            gefragt.append(1)
+            if len(gefragt) == 2:                          # nach ``bereit``, unmittelbar vor dem Start
+                raise WerkzeugFehler("weg")
+        return echt.werkzeug(name, argumente)
+
+    ergebnis, _ = fahren(echt, attrappe, werkzeug=werkzeug)
+    assert (ergebnis["grund"], attrappe.auftraege) == ("aufgabenbuch_nicht_lesbar", [])
+
+
 def test_ein_haengendes_buch_haelt_den_waechter_nicht_auf(echt, bauen, monkeypatch):  # noqa: F811
     monkeypatch.setattr(modul, "ordner", lambda: None)
     monkeypatch.setattr(modul, "BUCH_ZEIT_S", 0.05)
@@ -612,6 +655,69 @@ def test_ein_haengender_fremder_haelt_die_maus_und_sperrt_auch_die_schleife(echt
     assert ergebnis["zustand"] == "fertig" and len(enden) == 1
 
 
+def test_wer_nicht_reagiert_wird_weiter_angehalten_bis_er_steht(echt, bauen):  # noqa: F811
+    attrappe, zugleich, hoechstens, sperre = bauen("taub"), [0], [0], threading.Lock()
+
+    def stoppen():
+        with sperre:
+            zugleich[0] += 1
+            hoechstens[0] = max(hoechstens[0], zugleich[0])
+        time.sleep(0.05)                                   # länger als der Abstand der Nachwache
+        with sperre:
+            zugleich[0] -= 1
+            attrappe.gestoppt += 1
+
+    attrappe.stoppen = stoppen
+    lauf = im_faden(lambda: fahren(echt, attrappe))
+    assert attrappe.begonnen.wait(5)
+    (echt.ordner / "STOP").touch()
+    lauf.join(5)
+    assert not lauf.is_alive() and haengt() and modul.reagiert_nicht()
+    vorher = attrappe.gestoppt
+    warte_bis(lambda: attrappe.gestoppt >= vorher + 4)     # ohne dass jemand noch einmal Stopp sagt
+    assert hoechstens == [1]
+    attrappe.loslassen.set()
+    warte_bis(lambda: not haengt())
+    warte_bis(lambda: not [f for f in threading.enumerate() if f.name.startswith(("desktop-nach", "desktop-stoppen"))])
+    vorher = attrappe.gestoppt
+    time.sleep(0.1)
+    assert attrappe.gestoppt == vorher and not modul.reagiert_nicht()
+
+
+def test_wirft_er_und_scheitert_das_anhalten_bleibt_der_platz_belegt(echt, bauen, caplog):  # noqa: F811
+    """Sein Faden ist zu Ende, aber niemand weiß, ob das Programm die Maus losgelassen hat."""
+    attrappe, rufe, geht = bauen("wirft"), [], threading.Event()
+
+    def stoppen():
+        rufe.append(1)
+        if not geht.is_set():
+            raise OSError("geheimer Satz")
+
+    attrappe.stoppen = stoppen
+    try:
+        ergebnis, buch = fahren(echt, attrappe)
+        assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == (
+            "fehlgeschlagen", "reagiert_nicht", "fehlgeschlagen")
+        assert haengt() and modul.reagiert_nicht() and modul.steht(ergebnis["task_id"]) is False
+        assert fahren(echt, bauen())[0]["grund"] == "maus_nicht_frei"
+        warte_bis(lambda: len(rufe) >= 5)
+        assert haengt() and caplog.text.count("stoppen: OSError") == 1 and "geheim" not in caplog.text
+    finally:
+        geht.set()
+    warte_bis(lambda: not haengt())                        # die Nachwache holt es nach
+    assert fahren(echt, bauen())[0]["zustand"] == "fertig"
+
+
+def test_solange_er_noch_anhaelt_heisst_es_nicht_reagiert_nicht(echt, bauen):  # noqa: F811
+    attrappe = bauen("taub")
+    lauf = im_faden(lambda: fahren(echt, attrappe))
+    assert attrappe.begonnen.wait(5)
+    assert haengt() and not modul.reagiert_nicht()         # niemand hat angehalten
+    attrappe.loslassen.set()
+    lauf.join(5)
+    assert not modul.reagiert_nicht()
+
+
 def test_viele_starts_zugleich_fahren_nie_zu_zweit(echt):  # noqa: F811
     """Ohne das Buch als Hilfe: Nur die Sperre von ``fremd_fahren`` trennt die Fäden."""
     gleichzeitig, hoechstens, sperre = [0], [0], threading.Lock()
@@ -722,7 +828,8 @@ def test_haengt_der_zweite_ist_kein_stopp_ok_und_nichts_neues_startet(brain, pe,
     erster = bestellen(brain, {"text": AUFTRAG, "ausfuehrer": "zweiter"})[1]["id"]
     assert attrappe.begonnen.wait(10)
     warte_bis(lambda: leitstelle().stand(erster)["zustand"] == "laeuft")
-    assert brain.post("/api/desktop/stopp").json()["ok"] is False
+    antwort = brain.post("/api/desktop/stopp").json()
+    assert (antwort["ok"], antwort["grund"]) == (False, "reagiert_nicht")
     warte_bis(lambda: laufende_aufgabe() is None)
     # Das Buch hat der Stopp geschlossen. Trotzdem darf nirgends "Angehalten" stehen.
     assert leitstelle().stand(erster)["bericht"].startswith("Nicht geschafft: ")
@@ -730,7 +837,8 @@ def test_haengt_der_zweite_ist_kein_stopp_ok_und_nichts_neues_startet(brain, pe,
     # Auch jetzt, wo keine Aufgabe mehr offen ist, wäre "es lief nichts" falsch.
     vorher = attrappe.gestoppt
     antwort = brain.post("/api/desktop/stopp").json()
-    assert (antwort["ok"], antwort["text"]) == (False, "Das Anhalten hat nicht geklappt.")
+    assert (antwort["ok"], antwort["text"], antwort["grund"]) == (
+        False, "Das Anhalten hat nicht geklappt.", "reagiert_nicht")
     assert attrappe.gestoppt > vorher                      # und jeder Stopp versucht es noch einmal
 
     getippte_aufgabe(pe)
@@ -742,7 +850,8 @@ def test_haengt_der_zweite_ist_kein_stopp_ok_und_nichts_neues_startet(brain, pe,
 
     attrappe.loslassen.set()
     warte_bis(lambda: not haengt())
-    assert brain.post("/api/desktop/stopp").json()["ok"] is True
+    antwort = brain.post("/api/desktop/stopp").json()
+    assert antwort["ok"] is True and "grund" not in antwort
     openfang.agent_antworten = [j(aktion="fertig", ergebnis="Editor ist offen.")]
     dritter = bestellen(brain, {"text": AUFTRAG})[1]["id"]
     warte_bis(lambda: leitstelle().stand(dritter)["fertig"])

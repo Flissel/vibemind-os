@@ -176,10 +176,12 @@ def _mit_fenster(anzeige: FensterAnzeige, ablauf: Ablauf, tasten: _Tasten, beend
         anzeige.laufen(tasten.starten)
     except Exception as fehler:
         grund = str(fehler) if isinstance(fehler, AnzeigeFehler) else type(fehler).__name__
+    ausgefallen = not beendet()
+    if ausgefallen:
+        ablauf.anzeige_ausgefallen()    # zuerst: Ab jetzt sieht niemand mehr, was gleich startete
     gc.collect()    # hier im Hauptfaden: Räumt ein anderer Faden die Reste weg, bricht tkinter den Prozess ab
-    if beendet():
+    if not ausgefallen:
         return
-    ablauf.anzeige_ausgefallen()
     tasten.starten()
     _sage(f"Die Anzeige ist ausgefallen ({grund}). Ohne sie nimmt der Sprachdienst nichts mehr auf, und kein "
           "Satz startet mehr. Zweimal Esc hält weiter an, was schon läuft. "

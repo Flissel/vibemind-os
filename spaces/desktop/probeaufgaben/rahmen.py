@@ -36,7 +36,7 @@ from spaces.desktop.sprache.uebergabe import Klient, LeitstelleSagtNein, Leitste
 
 SCHLEIFE, ZWEITER = AUSFUEHRER = ("schleife", "zweiter")     # so heißen sie im Gehirn
 HOECHSTENS_ECHTE = 10
-ABFRAGE_S = 0.5             # so genau ist die Dauer; ein Unterschied bis hierhin zählt nicht als langsamer
+ABFRAGE_S = 0.5             # so genau ist jede Dauer; ein Unterschied bis zum Doppelten zählt nicht als langsamer
 
 # Zustände, die der Rahmen selbst vergibt; dazu kommen die Gründe aus OHNE_WERT. Alle anderen nennt die Leitstelle.
 ABGELEHNT, ANDERER, GRUND_UNBEKANNT = "abgelehnt", "anderer_ausfuehrer", "grund_unbekannt"
@@ -353,7 +353,7 @@ def _urteil(echte: list[str], letzte: dict[tuple[str, str], Messung]) -> tuple[s
     gruende = [f"Geschafft von {len(echte)}: {SCHLEIFE} {erste}, {ZWEITER} {zweite}."]
     langsamer = [f"{kennung}: {ZWEITER} war langsamer ({_sekunden(z.dauer_s)} statt {_sekunden(s.dauer_s)})."
                  for kennung, s, z in paare
-                 if s.geschafft and z.geschafft and round(z.dauer_s - s.dauer_s, 1) > ABFRAGE_S]
+                 if s.geschafft and z.geschafft and round(z.dauer_s - s.dauer_s, 1) > 2 * ABFRAGE_S]
     return "besser" if zweite > erste and not langsamer else "nicht_besser", gruende + langsamer
 
 

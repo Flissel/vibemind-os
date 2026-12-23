@@ -64,7 +64,7 @@ def _eingabe_lesen(daten: Any) -> Optional[tuple[str, str, dict[str, Any]]]:
         text.encode("utf-8")
     except UnicodeEncodeError:      # einzelnes Surrogat: weder zu zeichnen noch zu speichern
         return None
-    return text, antwortweg, {k: daten[k] for k in ("ausfuehrer",) if k in daten}
+    return text, antwortweg, {"ausfuehrer": daten["ausfuehrer"]} if "ausfuehrer" in daten else {}
 
 
 def _annehmen(plan_ausfuehrer: Any, text: str, antwortweg: str, wunsch: dict[str, Any], sprache: Optional[str],

@@ -9,8 +9,10 @@
 Keiner springt für den anderen ein: Kann der gewählte nicht, endet die Aufgabe mit Grund.
 
 **Nie zwei an der Maus.** Es gibt höchstens eine Fahrt. Ihr Platz wird erst frei, wenn der Faden des fremden
-Programms wirklich zu Ende ist, auch wenn die Aufgabe längst als ``reagiert_nicht`` geschlossen wurde. So lange
-startet weder er noch die Schleife etwas Neues (``haengt``). Das gilt nur in diesem Prozess.
+Programms wirklich zu Ende ist, auch wenn die Aufgabe längst als ``reagiert_nicht`` geschlossen wurde. Endete er mit
+einem Fehler, muss dazu auch ein ``stoppen`` ohne Fehler zurückgekehrt sein: Sonst arbeitet das Programm vielleicht
+noch. So lange startet weder er noch die Schleife etwas Neues (``haengt``), und die Nachwache ruft ``stoppen`` immer
+wieder, nie zwei zugleich. Das gilt nur in diesem Prozess.
 
 **Trockenlauf.** Ob echte Klicks an sind, weiß allein der Werkzeug-Dienst. Wie die Schleife liest die Fahrt es aus
 dem Aufgabenbuch (``trocken``); steht dort nicht klar "nein", gilt es als Trockenlauf.
@@ -24,6 +26,9 @@ ein echtes Programm als ``verbindung`` dahinterkommt:
 - Die Sperrliste (Kennwortmanager, Bank, private Fenster) und der Vertrag je Schritt gelten für ein fremdes Programm
   NICHT. Es klickt, was es will.
 - ``auftrag`` darf erst zurückkehren, auch mit einem Fehler, wenn das Programm die Maus wirklich losgelassen hat.
+- Esc und Tasten, die ein fremdes Programm sendet, sieht auch der Tastenfaden des Sprachdienstes: Zwei Esc in 0,6 s
+  zählen dort als Stopp.
+- Ob Trockenlauf ist, wird nur beim Start gelesen. Wer ihn unterwegs einschaltet, hält das Programm damit nicht an.
 - Startet das Gehirn neu, weiß es nichts mehr von einer Fahrt; das Programm arbeitet womöglich weiter. ``bereit``
   muss das dann erkennen.
 """
@@ -56,6 +61,7 @@ TAKT_S = 0.5               # so oft sieht der Wächter nach
 BUCH_TAKT_S = 5.0          # so oft fragt er den Werkzeug-Dienst, wenn er das Buch nicht selbst lesen kann
 BUCH_ZEIT_S = 5.0          # so lange wartet er dabei auf die Antwort
 HALT_WARTET_S = 5.0        # so lange darf das Programm nach dem Anhalten noch brauchen
+NACHWACHT_S = 2.0          # so oft versucht es die Nachwache danach noch einmal
 MAX_ERGEBNIS_ZEICHEN = 500                    # wie im Aufgabenbuch
 MAX_MELDUNG_ZEICHEN = 200
 MAX_SPUR_ZEILEN = 40       # gezählt wird weiter
@@ -198,7 +204,10 @@ class _Fahrt:
     halt: threading.Event = field(default_factory=threading.Event)
     begleitet: bool = True                        # ``fremd_fahren`` ist noch dabei
     faden: Optional[threading.Thread] = None      # erst gesetzt, wenn das Programm wirklich fährt
+    zurueck: bool = False                         # ``fuehre`` ist ohne Fehler zurückgekehrt
     stopper: Optional[threading.Thread] = None
+    stopp_ok: bool = False                        # das letzte ``stoppen`` ist ohne Fehler zurückgekehrt
+    stopp_gemeldet: bool = False                  # ein Fehler daraus steht nur einmal im Log
     meldungen: int = 0
     antwort: Any = None
 
@@ -211,9 +220,14 @@ def _lebt(faden: Optional[threading.Thread]) -> bool:
     return faden is not None and faden.is_alive()
 
 
+def _arbeitet(fahrt: _Fahrt) -> bool:
+    """Kann das Programm die Maus noch haben? Solange sein Faden lebt, und nach einem Fehler, bis es angehalten ist."""
+    return fahrt.faden is not None and (_lebt(fahrt.faden) or not (fahrt.zurueck or fahrt.stopp_ok))
+
+
 def _jetzige() -> Optional[_Fahrt]:
     """Die Fahrt, die den Platz an der Maus hat. Nur unter der Sperre rufen."""
-    return _FAHRT if _FAHRT is not None and (_FAHRT.begleitet or _lebt(_FAHRT.faden)) else None
+    return _FAHRT if _FAHRT is not None and (_FAHRT.begleitet or _arbeitet(_FAHRT)) else None
 
 
 def haelt_maus() -> Optional[str]:
@@ -224,8 +238,15 @@ def haelt_maus() -> Optional[str]:
 
 
 def haengt() -> bool:
-    """Lebt noch ein fremder Faden? Dann darf niemand sonst beginnen."""
+    """Hat ein fremder Ausführer die Maus noch? Dann darf niemand sonst beginnen."""
     return haelt_maus() is not None
+
+
+def reagiert_nicht() -> bool:
+    """Wurde ein fremdes Programm angehalten und arbeitet womöglich trotzdem weiter?"""
+    with _SPERRE:
+        fahrt = _jetzige()
+        return fahrt is not None and fahrt.halt.is_set() and _arbeitet(fahrt)
 
 
 def halt_setzen(task_id: str) -> bool:
@@ -244,26 +265,45 @@ def steht(task_id: str) -> bool:
     halt_setzen(task_id)
     with _SPERRE:
         fahrt = _jetzige()
-        faden = fahrt.faden if fahrt is not None and fahrt.task_id == task_id else None
-    if faden is None:
+    if fahrt is None or fahrt.task_id != task_id or fahrt.faden is None:
         return True
-    faden.join(HALT_WARTET_S)
-    return not faden.is_alive()
+    frist_ende = time.monotonic() + HALT_WARTET_S
+    fahrt.faden.join(HALT_WARTET_S)
+    if _arbeitet(fahrt) and fahrt.stopper is not None:
+        fahrt.stopper.join(max(0.0, frist_ende - time.monotonic()))
+    return not _arbeitet(fahrt)
 
 
 def _stoppen(fahrt: _Fahrt) -> None:
     """Ruft ``stoppen`` im eigenen Faden, denn auch das kann hängen. Nur unter der Sperre rufen."""
     if fahrt.faden is None or _lebt(fahrt.stopper):
         return
+    fahrt.stopp_ok = False
 
     def rufen() -> None:
         try:
             fahrt.ausfuehrer.stoppen()
-        except Exception as fehler:  # noqa: BLE001 - ob es wirkte, zeigt der Faden der Fahrt
-            logger.warning("[desktop] %s: stoppen: %s", fahrt.task_id, type(fehler).__name__)
+            fahrt.stopp_ok = True
+        except Exception as fehler:  # noqa: BLE001 - ``_arbeitet`` sieht es
+            if not fahrt.stopp_gemeldet:
+                fahrt.stopp_gemeldet = True
+                logger.warning("[desktop] %s: stoppen: %s", fahrt.task_id, type(fehler).__name__)
 
     fahrt.stopper = threading.Thread(target=rufen, name=f"desktop-stoppen-{fahrt.task_id}", daemon=True)
     fahrt.stopper.start()
+
+
+def _nachwachen(fahrt: _Fahrt) -> None:
+    """Hält ein Programm weiter an, das beim Ende seiner Aufgabe noch arbeitete, bis es steht."""
+    while True:
+        if _lebt(fahrt.faden):
+            fahrt.faden.join(NACHWACHT_S)
+        else:
+            time.sleep(NACHWACHT_S)
+        with _SPERRE:
+            if not _arbeitet(fahrt):
+                return
+            _stoppen(fahrt)
 
 
 def _sauber(text: Any, hoechstens: int) -> str:
@@ -308,7 +348,7 @@ class _Waechter:
 
     def __init__(self, fahrt: _Fahrt, werkzeug: Callable[[str, dict], Any], uhr: Callable[[], float]) -> None:
         self._fahrt, self._werkzeug, self._uhr = fahrt, werkzeug, uhr
-        self._beginn, self._naechste_frage = uhr(), 0.0
+        self._beginn, self._naechste_frage, self._ohne_stand = uhr(), 0.0, 0
 
     def ende(self) -> Optional[_Ende]:
         if self._fahrt.halt.is_set():
@@ -320,9 +360,11 @@ class _Waechter:
                 stand, _ = frist.mit_frist(
                     lambda: self._werkzeug("desktop_task_status", {"task_id": self._fahrt.task_id}),
                     BUCH_ZEIT_S, vorgabe=None, name="desktop_buch", immer=True)
-                self._naechste_frage = time.monotonic() + BUCH_TAKT_S
+                self._naechste_frage = time.monotonic() + (BUCH_TAKT_S if isinstance(stand, Mapping) else 0.0)
+            self._ohne_stand = 0 if isinstance(stand, Mapping) else self._ohne_stand + 1
             ende = _ende_im_buch(stand)
-            if ende is not None:
+            # Unterwegs beendet ein einzelner Fehlversuch nichts: Der nächste Takt fragt gleich noch einmal.
+            if ende is not None and not (self._ohne_stand == 1 and self._fahrt.faden is not None):
                 return ende
         if self._uhr() - self._beginn > ZEITGRENZE_SEKUNDEN:
             return "fehlgeschlagen", "zeitgrenze", f"Zeitgrenze von {ZEITGRENZE_SEKUNDEN} s erreicht.", False
@@ -400,7 +442,11 @@ def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
             raise
         finally:
             with _SPERRE:
-                fahrt.begleitet = False           # Den Platz hält ab jetzt nur noch ein Faden, der weiterläuft.
+                fahrt.begleitet = False           # Den Platz hält ab jetzt nur noch ein Programm, das weiterarbeitet.
+                offen = _arbeitet(fahrt)
+            if offen:
+                threading.Thread(target=_nachwachen, args=(fahrt,), name=f"desktop-nachwache-{task_id}",
+                                 daemon=True).start()
     return fahren
 
 
@@ -425,6 +471,7 @@ def _losfahren(fahrt: _Fahrt, auftrag: str, spur: Optional[Callable[[str], None]
     def lauf() -> None:
         try:
             fahrt.antwort = fahrt.ausfuehrer.fuehre(auftrag, melden=melden, halt=fahrt.halt)
+            fahrt.zurueck = True
         except Exception as fehler:  # noqa: BLE001 - ohne Antwort ist die Aufgabe gescheitert
             logger.warning("[desktop] %s: zweiter Ausführer: %s", fahrt.task_id, type(fehler).__name__)
 
@@ -439,7 +486,7 @@ def _losfahren(fahrt: _Fahrt, auftrag: str, spur: Optional[Callable[[str], None]
 
 def _anhalten(fahrt: _Fahrt) -> bool:
     """Hält das Programm an und wartet kurz. Auch nach einem Fehler: Sein Faden ist dann zu Ende, das Programm
-    vielleicht nicht. True, wenn der Faden zu Ende ist."""
+    vielleicht nicht. True, wenn es nicht mehr arbeitet."""
     with _SPERRE:
         fahrt.halt.set()
         _stoppen(fahrt)
@@ -447,4 +494,4 @@ def _anhalten(fahrt: _Fahrt) -> bool:
     frist_ende = time.monotonic() + HALT_WARTET_S
     for faden in faeden:
         faden.join(max(0.0, frist_ende - time.monotonic()))
-    return not _lebt(fahrt.faden)
+    return not _arbeitet(fahrt)

@@ -323,7 +323,7 @@ class Konsole:
 
 
 def an_der_konsole(monkeypatch, stderr):
-    monkeypatch.setattr(anzeige, "sys", SimpleNamespace(stderr=stderr))     # nicht sys.stderr: Das tauscht pytest selbst
+    monkeypatch.setattr(anzeige, "sys", SimpleNamespace(stderr=stderr))     # sys.stderr selbst tauscht pytest
     return stderr
 
 

@@ -22,6 +22,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping, Optional
 
+from .desktop_freigabe import GESPROCHEN
 from .desktop_schleife_contract import (
     AGENT, ANWEISUNG, EREIGNISSE, AktionAbgelehnt, AufrufAbgelehnt, ZIEL_SERVER, auswahl_bestaetigt, protokoll_ziel,
     pruefe_aktion, pruefe_aufruf,
@@ -229,7 +230,8 @@ def _abdruck(fenster: str, text: str, elemente: list) -> tuple:
 
 def _frage(auftrag: str, runde: int, runden: int, schritte: list, text: str, elemente: list,
            fenster: str, abgelehnt: Optional[str], *, programm: str = "", sichtbar: Optional[list] = None,
-           text_gesperrt: bool = False, elemente_gekuerzt: bool = False, tippen_ohne_wirkung: bool = False) -> str:
+           text_gesperrt: bool = False, elemente_gekuerzt: bool = False, tippen_ohne_wirkung: bool = False,
+           herkunft: str = "") -> str:
     bisher = [
         {"nr": s.get("nr"), "art": s.get("art"), "ok": s.get("ok"), "warum": (s.get("angaben") or {}).get("warum")}
         for s in schritte
@@ -239,7 +241,7 @@ def _frage(auftrag: str, runde: int, runden: int, schritte: list, text: str, ele
         # System-Text (gemessen 24.11.2026: eigenes JSON-Format, Vertrag lehnte jeden Vorschlag ab).
         ANWEISUNG,
         "",
-        f"AUFTRAG (von einem Menschen getippt): {auftrag}",
+        f"AUFTRAG (von einem Menschen {'gesprochen' if herkunft == GESPROCHEN else 'getippt'}): {auftrag}",
         f"RUNDE {runde} von {runden}.",
         "BISHERIGE SCHRITTE: " + json.dumps(bisher, ensure_ascii=False),
     ]
@@ -463,7 +465,7 @@ def fuehre_aufgabe(
                 antwort = agent(_frage(auftrag, runde, runden, list(stand.get("schritte") or []), text, elemente,
                                        fenster, abgelehnt, programm=programm, sichtbar=sichtbar,
                                        text_gesperrt=text_gesperrt, elemente_gekuerzt=elemente_gekuerzt,
-                                       tippen_ohne_wirkung=tippen_ohne_wirkung))
+                                       tippen_ohne_wirkung=tippen_ohne_wirkung, herkunft=herkunft))
             except VerlaufNichtLeerbar:
                 laeufe -= 1  # es wurde nicht gefragt
                 return abschluss("fehlgeschlagen", "verlauf_nicht_leerbar",

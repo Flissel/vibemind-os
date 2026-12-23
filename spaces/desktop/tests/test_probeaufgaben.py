@@ -389,8 +389,8 @@ def paar(aufgabe, schleife, zweiter):
 @pytest.mark.parametrize("a, b, urteil", [
     ((10, 10), (None, 20), "besser"),               # mehr geschafft, gleich schnell
     ((10, 9), (None, 20), "besser"),
-    ((10, 10.5), (None, 20), "besser"),             # eine Abfrage Unterschied ist Messfehler
-    ((10, 10.6), (None, 20), "nicht_besser"),       # mehr geschafft, eine langsamer
+    ((10, 11.0), (None, 20), "besser"),             # beide Dauern sind je auf eine Abfrage genau
+    ((10, 11.1), (None, 20), "nicht_besser"),       # mehr geschafft, eine langsamer
     ((10, 5), (20, 10), "nicht_besser"),            # gleich viele, nur schneller
     ((10, None), (None, 20), "nicht_besser"),       # gleich viele, andere
     ((10, 5), (20, None), "nicht_besser"),

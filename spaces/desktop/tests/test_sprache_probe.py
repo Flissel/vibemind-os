@@ -343,6 +343,14 @@ def test_ohne_bestaetigten_stopp_kommt_der_not_aus(uebergeben, monkeypatch, caps
     assert gerufen == [1] and ("STOP" in fehler if gesetzt else "selbst eingreifen" in fehler)
 
 
+def test_reagiert_das_fremde_programm_nicht_verspricht_die_probe_keinen_halt(uebergeben, monkeypatch, capsys):
+    monkeypatch.setattr(probe, "not_aus_setzen", lambda: True)
+    haengt = {"ok": False, "text": "x", "grund": "reagiert_nicht"}
+    assert uebergeben(Klient(auftrag=LeitstelleWeg("x"), stopp=haengt)) == 1
+    fehler = capsys.readouterr().err
+    assert "fremde Programm reagiert nicht. Bitte selbst eingreifen." in fehler and "kein Schritt" not in fehler
+
+
 def test_strg_c_vor_der_uebergabe_ist_kein_absturz(tmp_path, erkenner, capsys):
     def erkenne(self, ton):
         raise KeyboardInterrupt

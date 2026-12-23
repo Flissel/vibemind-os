@@ -541,6 +541,23 @@ def test_main_wenn_das_fenster_ausfaellt(mit_mikrofon, capsys):
     assert gesagt.count("Die Anzeige ist ausgefallen (RuntimeError)") == 1 and SATZ not in gesagt
 
 
+def test_faellt_das_fenster_aus_startet_schon_vor_dem_aufraeumen_nichts_mehr(monkeypatch):
+    """Aufräumen kann dauern; bis dahin liefe eine Bedenkzeit ab, die niemand mehr sieht."""
+    ablauf, dabei = Ablauf(), []
+    monkeypatch.setattr(dienst.gc, "collect", lambda: dabei.append(ablauf.blind))
+
+    class Kaputt:
+        def laufen(self, bereit):
+            raise RuntimeError
+
+    class Tasten:
+        def starten(self):
+            pass
+
+    dienst._mit_fenster(Kaputt(), ablauf, Tasten(), lambda: False)
+    assert dabei == [True]
+
+
 def test_waehrend_des_schliessens_behauptet_niemand_mehr_einen_stopp(umgebung):
     """Der Ablauf nimmt beim Schließen keinen Stopp mehr an: Dann darf auch ``POST /stopp`` nicht mehr antworten."""
     umgebung.setattr(dienst, "laden", angaben)

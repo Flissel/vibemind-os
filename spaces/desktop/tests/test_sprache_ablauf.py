@@ -28,6 +28,7 @@ ZWEITER = "Hol Chrome nach vorn"
 ABGEBROCHEN = "Abgebrochen, nichts gestartet."
 NOT_AUS = ("Not-Aus gesetzt: Es wird kein Schritt mehr ausgeführt. Zum Weitermachen die Datei STOP im "
            "Aufgaben-Ordner löschen.")
+FREMD = "Not-Aus gesetzt, aber das fremde Programm reagiert nicht. Bitte selbst eingreifen."
 SELBST = "Anhalten hat nicht geklappt. Bitte selbst eingreifen."
 VERGESSEN = "Das Gehirn kennt den Auftrag nicht mehr (neu gestartet?). Ich verfolge ihn nicht weiter."
 STUMM = "Das Gehirn antwortet nicht. Ob die Aufgabe noch läuft, weiß ich nicht."
@@ -115,6 +116,8 @@ def stand(zustand, text=SATZ, platz=None, bericht=None) -> dict:
 
 
 ANGEHALTEN = {"ok": True, "angehalten": "dt-1", "verworfen": 0, "text": "Angehalten, es folgt kein weiterer Schritt."}
+HAENGT = {"ok": False, "angehalten": None, "verworfen": 0, "text": "Das Anhalten hat nicht geklappt.",
+          "grund": "reagiert_nicht"}
 NICHTS_LIEF = {"ok": True, "angehalten": None, "verworfen": 0, "text": "Es lief keine Desktop-Aufgabe."}
 
 
@@ -496,6 +499,13 @@ def test_ist_etwas_offen_sagt_es_auch_eine_kurze_kombination(b, ungewiss):
     b.ablauf.druck()
     b.ablauf.abbruch("kombination")
     assert ANDERE_TASTE in b.texte("hinweis")
+
+
+def test_das_abgelehnte_zeichen_nennt_auch_die_uhren(b):
+    b.klient.auftrag_fehler = LeitstelleSagtNein("nicht_belegt")
+    b.sprich(SATZ)
+    b.ruhig()
+    assert "Schlüssel" in b.letzte[1] and "die Uhren gehen mehr als eine Minute auseinander" in b.letzte[1]
 
 
 def test_los_und_abbruch_ohne_aufnahme_tun_nichts(b):
@@ -880,6 +890,40 @@ def test_ohne_bestaetigtes_anhalten_kommt_der_not_aus(b, caplog, antwort):
     b.ablauf.stopp()
     b.bis_zeigt("fehler", NOT_AUS)
     assert b.not_aus_gerufen == 1 and SATZ not in caplog.text
+
+
+def test_reagiert_das_fremde_programm_nicht_verspricht_niemand_einen_halt(b):
+    """Der Not-Aus steht, aber ein fremdes Programm klickt an ihm vorbei. Esc wirkt weiter, bis es wirklich steht."""
+    kennung = b.gib_auftrag()
+    b.klient.stopp_antworten = [HAENGT, HAENGT, NICHTS_LIEF]
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", FREMD)
+    assert b.not_aus_gerufen == 1 and NOT_AUS not in b.texte()
+    b.klient.staende[kennung] = stand("fehlgeschlagen", bericht="Nicht geschafft.")
+    bis(lambda: not b.ablauf._offen, "Ende des Auftrags")
+    b.ablauf.stopp()
+    bis(lambda: b.not_aus_gerufen == 2, "zweiter Versuch")
+    bis(lambda: b.ablauf._halt_bei is None, "Ende des Stopps")
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", NICHTS_LIEF["text"])
+    bis(lambda: b.ablauf._halt_bei is None, "Ende des Stopps")
+    b.ablauf.stopp()                        # jetzt steht es: Esc bleibt ohne Folgen
+    assert b.klient.verlauf.count("stopp") == 3
+    gezeigt = len(b.gezeigt)
+    b.lesezeit_vorbei()
+    b.gib_auftrag(ZWEITER)
+    b.bis_zeigt("bericht", "Nicht geschafft.")
+    b.lesezeit_vorbei()
+    b.bis_zeigt("laeuft", ZWEITER)
+    assert not [m for m in b.gezeigt[gezeigt:] if FREMD in m.text]      # die überholte Meldung kommt nicht wieder
+
+
+def test_scheitert_beim_haengenden_programm_auch_der_not_aus_heisst_es_wie_sonst(b):
+    b.gib_auftrag()
+    b.klient.stopp_antworten = [HAENGT]
+    b.not_aus_ergebnis = False
+    b.ablauf.stopp()
+    b.bis_zeigt("fehler", SELBST)
 
 
 @pytest.mark.parametrize("ergebnis", [False, None, OSError("weg")], ids=["falsch", "nichts", "ausnahme"])

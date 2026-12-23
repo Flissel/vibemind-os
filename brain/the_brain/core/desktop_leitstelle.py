@@ -9,7 +9,9 @@ wird, weiß sie nicht; das kommt als Funktion herein:
 - ``anhalten(task_id)`` -> nur ``True`` heißt angehalten,
 - ``laufende()`` -> Kennung der Aufgabe, die gerade läuft, sonst ``None``,
 - ``haelt_maus()`` -> Kennung der Aufgabe, deren fremder Ausführer die Maus noch hat, auch wenn die Aufgabe
-  schon beendet ist (``desktop_ausfuehrer``). Solange er nicht steht, ist kein Stopp ``ok``.
+  schon beendet ist (``desktop_ausfuehrer``). Solange er nicht steht, ist kein Stopp ``ok``,
+- ``reagiert_nicht()`` -> hat dieser Ausführer trotz Halt nicht aufgehört? Dann trägt ein Stopp, der nicht ``ok``
+  ist, den ``grund`` "reagiert_nicht": Der Not-Aus gilt nur für die eigenen Werkzeuge, ein Mensch muss eingreifen.
 
 Unten steht die Bindung im Betrieb: ``leitstelle()`` gibt die eine Leitstelle des Prozesses, die über
 den Plan-Ausführer startet, über das Aufgabenbuch anhält und ihre Enden von ``ende_melden`` bekommt.
@@ -123,9 +125,10 @@ class _Start:
 class Leitstelle:
     def __init__(self, *, starten: Callable[[Auftrag], dict], anhalten: Callable[[str], bool],
                  laufende: Callable[[], Optional[str]], haelt_maus: Callable[[], Optional[str]] = lambda: None,
+                 reagiert_nicht: Callable[[], bool] = lambda: False,
                  uhr: Callable[[], float] = time.time, pause: float = 0.2, mit_faden: bool = True) -> None:
         self._starten, self._anhalten, self._laufende = starten, anhalten, laufende
-        self._haelt_maus = haelt_maus
+        self._haelt_maus, self._reagiert_nicht = haelt_maus, reagiert_nicht
         self._uhr, self._pause, self._mit_faden = uhr, pause, mit_faden
         self._sperre = threading.Lock()
         self._faden: Optional[threading.Thread] = None
@@ -258,7 +261,8 @@ class Leitstelle:
         if verworfen:
             text += f" {_mehrzahl(verworfen, 'wartender Auftrag', 'wartende Aufträge')} verworfen."
         logger.info("[desktop] Stopp: ok=%s angehalten=%s verworfen=%d", ok, angehalten, verworfen)
-        return {"ok": ok, "angehalten": angehalten, "verworfen": verworfen, "text": text}
+        grund = {} if ok or not self._reagiert_nicht() else {"grund": "reagiert_nicht"}
+        return {"ok": ok, "angehalten": angehalten, "verworfen": verworfen, "text": text, **grund}
 
     def _alles_anhalten(self, eigene: Optional[str]) -> tuple[bool, Optional[str]]:
         """Hält die eigene Aufgabe an und jede andere, die gerade läuft oder die Maus noch hat. Ohne die Sperre rufen."""
@@ -494,7 +498,7 @@ def anhalten(task_id: str) -> bool:
     """Schließt die Aufgabe im Aufgabenbuch; die Schleife sieht es vor ihrem nächsten Schritt.
 
     Ein fremder Ausführer wird davor und danach selbst angehalten: davor, damit er sofort steht, danach, weil er
-    dazwischen begonnen haben kann. Angehalten heißt bei ihm, dass sein Faden zu Ende ist.
+    dazwischen begonnen haben kann. Angehalten heißt bei ihm, dass er nicht mehr arbeitet (``steht``).
 
     Eine schon beendete Aufgabe zählt als angehalten, außer bei mehreren Prozessen: Dann kann in einem
     anderen längst die nächste laufen.
@@ -550,7 +554,8 @@ def leitstelle(plan_executor: Any = None) -> Leitstelle:
             _AUSFUEHRER = plan_executor
         if _EINZIGE is None:
             _EINZIGE = Leitstelle(starten=_starten_im_betrieb, anhalten=anhalten, laufende=laufende_aufgabe,
-                                  haelt_maus=desktop_ausfuehrer.haelt_maus)
+                                  haelt_maus=desktop_ausfuehrer.haelt_maus,
+                                  reagiert_nicht=desktop_ausfuehrer.reagiert_nicht)
         return _EINZIGE
 
 
