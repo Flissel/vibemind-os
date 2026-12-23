@@ -25,6 +25,7 @@ import logging
 import re
 import signal
 import socket
+import sys
 import threading
 import time
 from http.server import ThreadingHTTPServer
@@ -34,12 +35,15 @@ from typing import Any, Callable, Sequence
 from ..sprache import dienst as sprachdienst
 from ..sprache.dienst import ADRESSE
 from .einstellungen import Einstellungen, EinstellungsFehler, installation, laden
-from .lauf import Starter
+from .lauf import Starter, kennung_gilt
+
+LOG = logging.getLogger("desktop.starter.dienst")
 
 KOPF = "X-Vibemind-Starter"
 FENSTER_S = 60                  # so weit darf die Zeit eines Zeichens von der eigenen Uhr abweichen
 GEMERKT_S = 3600                # weit über das Fenster hinaus: Die Uhr kann zurückgestellt werden
 KOERPER_HOECHSTENS = 16 * 1024
+VERWORFEN_HOECHSTENS = 1024 * 1024      # so viel eines zu großen Körpers wird noch gelesen, damit die 413 ankommt
 WIRTE = (ADRESSE, "localhost", "host.docker.internal")      # der letzte, wenn das Gehirn im Container läuft
 
 _WARTETAKT_S = 0.2              # so oft sieht der Hauptfaden nach, ob Strg+C kam
@@ -81,6 +85,9 @@ class _Server(sprachdienst._Server):
     schluessel: str
     uhr: Callable[[], float]
     verbraucht: _Verbraucht
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        LOG.warning("Anfrage gescheitert (%s)", type(sys.exc_info()[1]).__name__)
 
 
 class _BisFrist(io.RawIOBase):
@@ -141,10 +148,17 @@ class _Anfrage(sprachdienst._Anfrage):
         laenge = angaben[0].strip()
         if len(angaben) != 1 or not re.fullmatch(r"[0-9]+", laenge):
             return _FALSCH
-        if len(laenge) > 9 or int(laenge) > KOERPER_HOECHSTENS:
+        anzahl = int(laenge) if len(laenge) <= 9 else sys.maxsize       # sehr lange Zahlen wandelt Python nicht um
+        if anzahl > KOERPER_HOECHSTENS:
+            if anzahl <= VERWORFEN_HOECHSTENS:
+                self._verwerfen(anzahl)
             return 413, "zu_gross"
-        koerper = self.rfile.read(int(laenge))
-        return koerper if len(koerper) == int(laenge) else _FALSCH
+        koerper = self.rfile.read(anzahl)
+        return koerper if len(koerper) == anzahl else _FALSCH
+
+    def _verwerfen(self, anzahl: int) -> None:
+        while anzahl > 0 and (stueck := self.rfile.read(min(anzahl, KOERPER_HOECHSTENS))):
+            anzahl -= len(stueck)
 
     def _zeichen_gilt(self, koerper: bytes) -> bool:
         schluessel, jetzt = self.server.schluessel, self.server.uhr()
@@ -174,7 +188,8 @@ class _Anfrage(sprachdienst._Anfrage):
 
     def _stopp(self, koerper: bytes) -> None:
         daten = _lesen(koerper, _STOPP)
-        if daten is None:
+        # Der Starter hielte bei einer unmöglichen Kennung nichts an und sagte trotzdem ja.
+        if daten is None or not kennung_gilt(daten["id"]):
             return self._nein(*_FALSCH)
         if not self.server.starter.stoppen(daten["id"]):
             return self._nein(503, "reagiert_nicht")

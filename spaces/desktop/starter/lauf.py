@@ -57,6 +57,11 @@ class _Lauf:
     fertig: threading.Event = field(default_factory=threading.Event)
 
 
+def kennung_gilt(kennung: Any) -> bool:
+    """Ob das die Kennung eines Laufs sein kann: 32 Zeichen aus 0-9 und a-f."""
+    return isinstance(kennung, str) and _KENNUNG.fullmatch(kennung) is not None
+
+
 def abo_da(abo_url: str, zeit_s: float = 2.0) -> bool:
     """Ob der Abo-Zugang sich gesund meldet. ``http.client`` kennt weder Proxy noch Weiterleitung."""
     ziel = urlsplit(abo_url)
@@ -107,7 +112,7 @@ class Starter:
     def beginnen(self, kennung: str, auftrag: str, app: str, *, trocken: bool, grenze_s: int) -> str | None:
         """``None``: Der Lauf mit dieser Kennung hat begonnen, jetzt oder schon vorher. Sonst der Grund dagegen."""
         beginn = self._uhr()
-        if not (isinstance(kennung, str) and _KENNUNG.fullmatch(kennung) and isinstance(app, str)
+        if not (kennung_gilt(kennung) and isinstance(app, str)
                 and isinstance(auftrag, str) and auftrag.strip() and len(auftrag) <= 2000
                 and type(grenze_s) is int and 120 <= grenze_s <= 3600):
             return "zweiter_aufruf_falsch"

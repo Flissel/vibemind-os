@@ -226,12 +226,12 @@ def test_alles_andere_ist_404(d, lauf, methode, weg):
     assert lauf.rufe == []
 
 
-@pytest.mark.parametrize("methode", ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "QUATSCH"])
-@pytest.mark.parametrize("weg", ["/stand", "/lauf", "/stopp"])
+@pytest.mark.parametrize("methode, weg", [
+    (methode, weg) for methode in ("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "QUATSCH")
+    for weg in ("/stand", "/lauf", "/stopp") if (methode, weg) not in KOERPER])
 def test_falsche_methode_ist_405(d, lauf, methode, weg):
-    if (methode, weg) not in KOERPER:
-        assert d.ruf(methode, weg)[0] == 405
-        assert lauf.rufe == []
+    assert d.ruf(methode, weg)[0] == 405
+    assert lauf.rufe == []
 
 
 # --- Körper ---------------------------------------------------------------------------------
@@ -255,6 +255,14 @@ def test_falscher_koerper_ist_400(d, lauf, caplog, weg, koerper):
     assert lauf.rufe == [] and caplog.text == ""
 
 
+@pytest.mark.parametrize("kennung", ["", "A" * 32, "kein hex", "a" * 5000, "a" * 31, A + "\n"],
+                         ids=["leer", "groß", "kein hex", "zu lang", "zu kurz", "Zeilenende"])
+def test_ein_stopp_mit_unzulaessiger_kennung_ist_400(d, lauf, kennung):
+    """Ein „ok“ hieße für den Aufrufer, dass nichts mehr läuft."""
+    assert d.ruf("POST", "/stopp", {"id": kennung}) == nein(400, "zweiter_aufruf_falsch")
+    assert lauf.rufe == []
+
+
 def test_koerper_bis_16_kb(d, lauf):
     leer = len(json.dumps(LAUF | {"auftrag": ""}))
     satz = "a" * (16 * 1024 - leer)
@@ -262,8 +270,16 @@ def test_koerper_bis_16_kb(d, lauf):
     assert lauf.rufe[0][2] == satz
 
 
-@pytest.mark.parametrize("laenge", [str(16 * 1024 + 1), "9" * 30, "9" * 5000])
-def test_ein_zu_grosser_koerper_ist_413_ohne_ihn_zu_lesen(d, lauf, laenge):
+@pytest.mark.parametrize("bytes_", [16 * 1024 + 1, 60_000, 1024 * 1024])
+def test_ein_zu_grosser_koerper_ist_413_und_die_antwort_kommt_an(d, lauf, bytes_):
+    """Bliebe er ungelesen, risse Windows die Verbindung oft vor der Antwort ab, aber nicht immer: darum mehrmals."""
+    for _ in range(20):
+        assert d.ruf("POST", "/lauf", b"a" * bytes_) == nein(413, "zu_gross")
+    assert lauf.rufe == []
+
+
+@pytest.mark.parametrize("laenge", [str(1024 * 1024 + 1), "9" * 30, "9" * 5000], ids=len)
+def test_ein_riesiger_koerper_ist_413_ohne_ihn_zu_lesen(d, lauf, laenge):
     """Die Antwort kommt, obwohl kein Byte des Körpers unterwegs ist."""
     assert d.ruf("POST", "/lauf", laenge=laenge) == nein(413, "zu_gross")
     assert lauf.rufe == []
@@ -453,13 +469,14 @@ def test_nur_an_diesem_rechner_und_der_port_gehoert_ihm_allein(d, lauf):
             fremd.bind(("127.0.0.1", d.port))
 
 
-@pytest.mark.parametrize("wo", ["erste Zeile", "Köpfe", "Körper"])
+@pytest.mark.parametrize("wo", ["erste Zeile", "Köpfe", "Körper", "zu großer Körper"])
 def test_eine_troepfelnde_anfrage_endet_mit_ihrer_zeit(d, lauf, monkeypatch, wo):
     """Die Grenze gilt für die ganze Anfrage: Ein Byte dann und wann verlängert sie nicht."""
     assert dienst._Anfrage.timeout == 5.0
     monkeypatch.setattr(dienst._Anfrage, "timeout", 0.4)
+    bis_zum_koerper = f"POST /stopp HTTP/1.1\r\nHost: 127.0.0.1:{d.port}\r\nContent-Length: "
     anfang = {"erste Zeile": "", "Köpfe": "POST /stopp HTTP/1.1\r\n",
-              "Körper": f"POST /stopp HTTP/1.1\r\nHost: 127.0.0.1:{d.port}\r\nContent-Length: 9999\r\n\r\n"}[wo]
+              "Körper": f"{bis_zum_koerper}9999\r\n\r\n", "zu großer Körper": f"{bis_zum_koerper}99999\r\n\r\n"}[wo]
     with socket.create_connection(("127.0.0.1", d.port), timeout=0.05) as roh:
         roh.sendall(anfang.encode())
         beginn, offen = time.monotonic(), True
@@ -489,6 +506,7 @@ def test_auftrag_ergebnis_und_anfrage_stehen_in_keinem_log(d, lauf, capfd, caplo
     with pytest.raises((http.client.HTTPException, OSError)):       # ohne Antwort, nie ein falsches „ok“
         d.ruf("GET", "/stand")
     bis(lambda: "RuntimeError" in caplog.text, "Warnung")
+    assert {eintrag.name for eintrag in caplog.records} == {"desktop.starter.dienst"}
     gesagt = (caplog.text + "".join(capfd.readouterr())).casefold()
     assert "vertraulich" not in gesagt and SCHLUESSEL not in gesagt
 
