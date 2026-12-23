@@ -205,8 +205,10 @@ Auftrag und auf der Karte.
      voraussetzt.
   3. Hat die Idee noch keine Prototyp-Karte, bestellt es und legt die Karte an:
      `node_type="dokument"`, `metadata.art="prototyp"`, `metadata.auftrag=<Kennung>`,
-     `metadata.stand`, dazu ein kurzer Text mit Titel und Stand. Hat sie schon eine,
-     fragt es den Stand beim Dienst ab und frischt `metadata.stand` und den Text auf.
+     `metadata.stand`, dazu ein kurzer Text mit Titel und einem festen Satz, ohne Stand.
+     Hat sie schon eine, fragt es den Stand beim Dienst ab und frischt `metadata.stand`
+     auf. Der Text ändert sich durch einen Standwechsel nicht, damit eine Bewertung der
+     Idee nur einmal veraltet, beim Anlegen der Karte. (Festlegung der Koordination im Auftrag des Betreibers, 23.12.)
 - Ab Stufe 2 nimmt das Werkzeug zusätzlich `wunsch` und ruft dann `prototyp_aendern`.
 - Die Karte speichert **keine Adresse**, nur die Kennung des Auftrags.
 - Beim Befördern reist die Karte in der Übergabe mit wie jede andere Dokument-Karte, mit
@@ -374,9 +376,10 @@ Weitere Festlegungen aus der Schlussprüfung:
   dem Start des Laufs, nach dem Anlegen des Projekts und dem Hochladen. Antwortet das
   Entwurfswerkzeug nicht, kostet das keinen Tageslauf. Lehnt der Zähler ab, bleibt ein
   leeres Projekt im Werkzeug zurück.
-- **Bewertung (zu 5.3).** Der Kartentext nennt den Stand. Er ändert sich beim Bestellen
-  und beim Ende des Laufs, und jede Änderung macht eine vorhandene Bewertung der Idee
-  veraltet. Das Werkzeug meldet das in seiner Antwort. Bewertet wird also am besten, wenn
-  der Prototyp fertig ist.
+- **Bewertung (zu 5.3).** Der Stand steht nur in den Kartendaten (`metadata.stand`), der
+  Grund eines Fehlschlags in `metadata.fehler`. Eine vorhandene Bewertung der Idee
+  veraltet nur, wenn die Karte angelegt wird, die Idee umbenannt oder der Text der Karte
+  von Hand geändert wurde. Das Werkzeug meldet das in seiner Antwort.
+  (Festlegung der Koordination im Auftrag des Betreibers, 23.12.)
 - **Versteckte Dateien.** Pfade mit einem Teil, der mit einem Punkt beginnt, holt der
   Dienst nie ab und liefert sie nie aus.

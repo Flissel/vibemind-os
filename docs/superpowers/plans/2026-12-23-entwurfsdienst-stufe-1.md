@@ -44,6 +44,7 @@
 - **Dateiabruf** über `files/<pfad>` statt `raw/<pfad>`, weil `raw` HTML umbauen könnte und das ohne das Werkzeug nicht zu prüfen ist. Weicht die Größe von der Liste ab, steht das im Auftrag.
 - **Inhaltsrichtlinie mit `sandbox`** (ohne `allow-same-origin`): Cookies gelten je Rechnername, nicht je Port. Ohne `sandbox` könnte ein Prototyp Cookies anderer Dienste auf `127.0.0.1` lesen.
 - **Rahmenseite (im Bau festgelegt):** Die Richtlinie aus Task 7 hindert eine Seite nicht daran, sich selbst umzuleiten. HTML und SVG gehen deshalb nur mit `Sec-Fetch-Dest: iframe` oder `image` direkt heraus, sonst kommt eine skriptlose Rahmenseite; `RICHTLINIE` trägt `frame-ancestors 'self'` statt `'none'`. Näheres im Entwurf, Abschnitt 11. Wo Task 7 anderes sagt, gilt dieser Punkt.
+- **Kartentext ohne Stand (nach dem Bau geändert):** Der Text der Karte nennt nur Titel und einen festen Satz; Stand und Fehlergrund stehen in `metadata`. Näheres im Entwurf, 5.3 und 11. Wo Task 10 anderes sagt, gilt dieser Punkt. (Festlegung der Koordination im Auftrag des Betreibers, 23.12.)
 - **Wieder bestellen:** Steht die Karte schon auf `fehler` oder `abgebrochen`, bestellt ein erneuter Aufruf neu, auf derselben Karte.
 - **Marke:** `idea_prototyp` nimmt wahlweise `marke`; fehlt sie, entscheidet der Dienst.
 
