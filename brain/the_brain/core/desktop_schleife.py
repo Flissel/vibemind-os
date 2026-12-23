@@ -288,10 +288,18 @@ _OFFICE = {"word": "word", "excel": "excel", "powerpoint": "power ?point"}
 _OFFICE_DAVOR = (r"(?:(?:das|dem|den|die|der|ein|eine[mnrs]?|meine?[mnrs]?|offene[mnrs]?|neue[mnrs]?|bitte|mal|mir|jetzt|zu|nach|to"
                  r"|microsoft|ms) ){0,3}")
 _OFFICE_DATEI = r"[ -](?:dokument|datei|tabelle|mappe|präsentation|document|file|sheet|presentation)"
-_TIPPEN = re.compile(r" (?:schreib|tipp|gib|trag|such|type|write|enter|search)")
+_TIPPEN = re.compile(r" (?:schreib|tipp|gib|trag|füg|fueg|such|find|google|antwort|send|schick|sag"
+                     r"|type|write|enter|search|reply|answer)")
 _ORTSANGABE = re.compile(r" (?:in|im|ins|into|bei) ")
 _ORT_BEIM_TIPPEN = re.compile(r" (?:in|im|ins|into|bei|an|ans|auf|to) ")
 _OFFICE_VERB = r" (?:öffne|oeffne|starte?|open|launch|hole?|bringe?|wechs(?:le|el|eln)|gehe?|switch|go) "
+
+
+_OFFICE_BEGINN = r"(?: (?:bitte|mal|jetzt|okay|ok|hey|please|now))*" + _OFFICE_VERB
+
+
+def _nur_woerter(auftrag: Any) -> str:
+    return " " + re.sub(r"[^0-9a-zäöüß-]+", " ", str(auftrag or "").lower()).strip() + " "
 
 
 def _office_genannt(text: str, schon: bool) -> set[str]:
@@ -320,7 +328,7 @@ def genannte_programme(auftrag: str) -> frozenset[str]:
         from .desktop_app import NAMEN
     except Exception:  # noqa: BLE001
         return frozenset()
-    text = " " + re.sub(r"[^0-9a-zäöüß-]+", " ", str(auftrag or "").lower()) + " "
+    text = _nur_woerter(auftrag)
     gefunden = {schluessel for schluessel, namen in NAMEN.items() if schluessel not in _OFFICE
                 and any(" " + " ".join(n.split()) + " " in text for n in namen)}
     oeffnen = _oeffnen_aus(auftrag)
@@ -331,9 +339,19 @@ def genannte_programme(auftrag: str) -> frozenset[str]:
 
 
 def gemeintes_programm(auftrag: str) -> Optional[str]:
-    """Das Programm, das nach vorn gehoert: das zu oeffnende, sonst das einzige genannte; None bei mehreren."""
+    """Das Programm, das nach vorn gehoert: das zu oeffnende, sonst das einzige genannte; None bei mehreren.
+
+    Office kommt nur nach vorn, wenn der AUFTRAG mit dem Oeffnen oder Vorholen beginnt. "Schreibe Hallo in Word" und
+    "Schreibe die Zahlen stehen in Excel" sind gleich gebaut; dort wird nur geprueft, ob es schon vorn ist.
+    """
     oeffnen, genannt = _oeffnen_aus(auftrag), genannte_programme(auftrag)
-    return oeffnen[0] if oeffnen else next(iter(genannt)) if len(genannt) == 1 else None
+    if oeffnen:
+        return oeffnen[0]
+    schluessel = next(iter(genannt)) if len(genannt) == 1 else None
+    if schluessel in _OFFICE and not re.match(
+            _OFFICE_BEGINN + _OFFICE_DAVOR + _OFFICE[schluessel] + r"\b", _nur_woerter(auftrag)):
+        return None
+    return schluessel
 
 
 def _oeffnen_aus(auftrag: Any) -> Optional[tuple[str, bool]]:
@@ -663,7 +681,8 @@ def fuehre_aufgabe(
             # AUFTRAG ein festes Programm, wird jetzt (nach dem Ueberlegen des Agenten) frisch gelesen,
             # welches Programm vorn ist. Ist es ein anderes oder nicht bestimmbar: kein Schritt.
             if genannt and aktion["schritt"].get("action") in BLIND_NACH_TIPPEN:
-                falsch = (FALSCHES_FENSTER_TEXT.format(nom=_nominativ(gemeint), akk=_akkusativ(gemeint)) if gemeint
+                ziel = gemeint or (next(iter(genannt)) if len(genannt) == 1 else None)
+                falsch = (FALSCHES_FENSTER_TEXT.format(nom=_nominativ(ziel), akk=_akkusativ(ziel)) if ziel
                           else "Keines der genannten Programme ist das aktive Fenster; getippt wurde nichts.")
                 try:
                     jetzt = werkzeug("desktop_elements", {})

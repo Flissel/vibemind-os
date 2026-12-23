@@ -2807,6 +2807,8 @@ def test_ein_aelterer_werkzeug_dienst_ohne_oeffnen_laesst_die_schleife_wie_bishe
     ("Öffne die Excel-Tabelle Umsatz und trage 5 ein", {"excel"}),
     ("Schreibe an Erika die Zahlen stehen in der Excel-Tabelle", set()), ("Schreibe auf Slack ich bin in Excel", set()),
     ("Schreibe bitte öffne Excel", set()), ("Schreibe ich öffne die Excel-Datei", set()),
+    ("Antworte auf die Mail ich bin in Excel", set()), ("Sende an Erika ich öffne die Excel-Datei", set()),
+    ("Sag Erika ich öffne Excel", set()), ("Finde open excel file", set()), ("Füge Hallo in Word ein", {"word"}),
     ("Suche nach open excel file", set()), ("Write to Erika the numbers are in Excel", set()),
     ("Klicke auf Neu und schreibe Hallo in Word", {"word"}), ("Kopiere aus Excel und schreibe es in Word", {"word", "excel"}),
 ])
@@ -2828,6 +2830,28 @@ def test_wechselt_das_fenster_waehrend_der_agent_ueberlegt_wird_nicht_getippt(ec
 
     ergebnis = echt.lauf(kennung, agent)
     assert (ergebnis["zustand"], ergebnis["grund"], echt.dienst_aufrufe) == ("fehlgeschlagen", "falsches_fenster", [])
+
+
+@pytest.mark.parametrize("satz, erwartet", [
+    ("Öffne Word und schreibe Hallo", "word"), ("Hol bitte Word nach vorn und schreibe Hallo", "word"),
+    ("Kannst du mal zu Excel wechseln", None), ("Wechsle zu Excel und tippe 5", "excel"),
+    ("Öffne die Excel-Tabelle Umsatz und trage 5 ein", "excel"), ("Schreibe Hallo in den Editor", "editor"),
+    # nur geprueft, nie geholt: Der Satz koennte Text sein, der woanders hingehoert
+    ("Schreibe Hallo in Word", None), ("Schreibe die Zahlen stehen in der Excel-Tabelle", None),
+    ("Öffne Teams und schreibe ich bin in Excel", None), ("Antworte Erika die Zahlen stehen in Excel", None),
+])
+def test_office_kommt_nur_nach_vorn_wenn_der_auftrag_damit_beginnt(satz, erwartet):
+    from core.desktop_schleife import gemeintes_programm
+    assert gemeintes_programm(satz) == erwartet
+
+
+def test_steht_office_nur_als_ort_da_wird_ohne_vorholen_nicht_getippt(echt, monkeypatch):
+    echt.programm = "electron"
+    gerufen = _mit_vorholen(echt, monkeypatch)
+    ergebnis = echt.lauf(echt.start("Schreibe Hallo in Word"), echt.agent_mit(
+        j(aktion="type", text="Hallo", warum="Text schreiben")))
+    assert (ergebnis["grund"], gerufen, echt.dienst_aufrufe) == ("falsches_fenster", [], [])
+    assert "Word ist nicht das aktive Fenster" in ergebnis["hinweis"] and "„Hol Word nach vorn“" in ergebnis["hinweis"]
 
 
 def test_office_im_zu_tippenden_text_verhindert_das_vorholen_nicht(echt, monkeypatch):

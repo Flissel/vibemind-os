@@ -280,8 +280,9 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
   schon offen, kommt es nach vorn. Dabei wird kein Modell gefragt, und es geht auch, wenn vorn ein gesperrtes Fenster
   liegt, denn dort geschieht nichts. Was danach im Satz steht, läuft im neuen Fenster mit allen Prüfungen.
 - **Word, Excel und PowerPoint im Text:** „Schreibe Hallo in Word“ und „Schreibe, die Zahlen stehen in der Excel-Tabelle“
-  sind gleich gebaut. In beiden Fällen gilt das Office-Programm als Ziel und kommt nach vorn, wenn es offen ist. Wer es nur
-  im Text meint, nennt zuerst den Ort: „Schreibe im Chat, die Zahlen stehen in der Excel-Tabelle“.
+  sind gleich gebaut. Darum holen solche Sätze kein Office-Programm nach vorn: Ist es nicht schon vorn, wird nichts getippt.
+  Sicher geht „Öffne Word und schreibe Hallo“. Für ein anderes Ziel zuerst den Ort nennen: „Schreibe im Chat, die Zahlen
+  stehen in der Excel-Tabelle“.
 - **„Im aktiven Fenster (…) steht etwas, das nach Zugangsdaten aussieht“:** Die Sperrliste hält die Aufgabe an. Sie achtet
   auch auf Namen von Reitern und Listeneinträgen wie „Schlüssel“ oder „Token“. Darum kann sie ein harmloses Fenster
   treffen, zum Beispiel einen Chat, in dem diese Wörter vorkommen. Ein anderes Fenster anklicken und es noch einmal sagen.
