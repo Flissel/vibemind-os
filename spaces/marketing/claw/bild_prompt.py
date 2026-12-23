@@ -210,6 +210,17 @@ def reel_prompt(idee: str, platz: dict) -> str:
     return f"{kern}. Bildstil: {_bildstil(platz)}, {QUALITAET}, {VERBOT}"
 
 
+MOTIV_STIL = "natürliches Foto, natürliches Licht, echte Farben"
+
+
+def motiv_prompt(motiv: str) -> str:
+    """Prompt fuer ein Bild aus einem Motiv eines Kurzvideos (Plan 2026-12-23-kurzvideo-bilder-aus-motiven): der Satz
+    des Konzepts woertlich plus ein natuerlicher Fotostil, Qualitaet und Verbot - ohne Sprachmodell, OHNE Bildstil
+    der Marke und ohne ohne_schrift. Das Bild soll natuerlich wirken, nicht in Markenfarben getraenkt."""
+    kern = motiv.strip().rstrip(".")[:REEL_IDEE_MAX]
+    return f"{kern}. {MOTIV_STIL}, {QUALITAET}, {VERBOT}"
+
+
 def aenderungs_prompt(anweisung: str, platz: dict) -> str:
     """Anweisung fuer FLUX.2-Aendern (Referenz 1 = das Bild selbst): der Wunsch woertlich plus fester Rahmen,
     OHNE Ollama und ohne Markenstil. Echter Lauf 18.10.: die Umschreibung machte aus "warmes Licht wie ein

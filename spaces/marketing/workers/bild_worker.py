@@ -233,6 +233,28 @@ class ReelApi(ArbeiterApi):
     quelle = vorlage = fertig = zurueck = None
 
 
+class MotivApi(ArbeiterApi):
+    """Arbeiter-Routen der Bilder aus Motiven eines Kurzvideos (X-Bild-Key). Wie ReelApi ein Adapter: weiter und bild
+    mit der Motiv-ID statt der Auftrags-ID, damit _bilder und _halten unveraendert laufen. Nimmt das Motiv nichts
+    mehr an, antwortet die API mit 409 (ApiFehler) - auch bei weiter."""
+    PRAEFIX = "/api/werkbank/arbeiter/motiv"
+
+    def naechster(self):
+        return self._post("/naechster").get("motiv")
+
+    def weiter(self, mid):
+        return self._post(f"/{mid}/weiter").get("ok") is not False
+
+    def bild(self, mid, platz, daten: bytes, format: str = "jpg") -> str:
+        """Rohes JPEG; den Namen vergibt die API, die Zeile wird fertig."""
+        return self._post(f"/{mid}", roh=daten, typ="image/jpeg")["name"]
+
+    def fehler(self, mid, befund: list[str]) -> dict:
+        return self._post(f"/{mid}/fehler", {"befund": [str(b)[:500] for b in befund]})
+
+    quelle = vorlage = fertig = zurueck = None
+
+
 EINBAU_MIN_LANG = 768   # Vorlagentreue: echter Lauf 19.10. bei 336x256 verlor Farben/Form der Vorlage
 
 
@@ -721,14 +743,31 @@ def _reel_bild(reel, bild, comfy, prompt, messen) -> str:
                               erzeug_breite=breite, erzeug_hoehe=hoehe, verhaeltnis=REEL_VERHAELTNIS[fmt],
                               leer=True, url="", alt=idee[:200], kontext="")
     befunde: list[str] = []
+
+    def text() -> str:
+        return prompt.reel_prompt(idee, {**platz.als_dict(), "bildstil": _bildstil(bild)})
+    erg = _ki_bild(reel, bid, platz, text, comfy, prompt, messen, befunde)
+    if erg in ("verworfen", "frist"):
+        return erg
+    if not erg[0]:
+        reel.fehler(bid, "; ".join(befunde) or "Kein Bild bestanden")
+        return "reel_fehler"
+    return "reel_bild"
+
+
+def _ki_bild(api, bid, platz, text_bauen, comfy, prompt, messen, befunde: list[str]):
+    """Gemeinsamer Kern von _reel_bild und _motiv_bild: ein Platz ueber _bilder, Bildmodell per Schalter modell(),
+    ohne Referenzen. Der Text wird erst hier gebaut, damit auch dessen Fehler dieselbe Zuordnung bekommen.
+    Rueckgabe "verworfen" (404/409, Vergabe weg), "frist" (5xx, Zeitlimit, Netz: die Frist laeuft ab, neu vergeben)
+    oder (ergebnis, messwerte); endgueltige Gruende landen in befunde."""
     try:
-        text = prompt.reel_prompt(idee, {**platz.als_dict(), "bildstil": _bildstil(bild)})
+        text = text_bauen()
         art = modell()
         _modelle_fuer(comfy, art)
         erzeuger = None if art == "flux1" else (
             lambda t, w, h, s: comfy.erzeugen_flux2(t, w, h, s, [], zeitlimit_s=zeitlimit_s()))
         je_bild_freigeben = os.environ.get("BILD_SELBSTPRUEFUNG", "") == "1"
-        erg = _bilder(reel, bid, [(platz, text, None, erzeuger)], 100, "", comfy, prompt, messen,
+        erg = _bilder(api, bid, [(platz, text, None, erzeuger)], 100, "", comfy, prompt, messen,
                       je_bild_freigeben, befunde)
     except ApiFehler as e:           # 422 beim Hochladen behandelt _bilder selbst (Befund bzw. verworfen)
         if e.code in (404, 409):
@@ -747,12 +786,7 @@ def _reel_bild(reel, bild, comfy, prompt, messen) -> str:
     except (ValueError, KeyError, TypeError) as e:
         befunde.append(f"Erzeugung unterbrochen: {type(e).__name__}: {e}")
         erg = ({}, {})
-    if erg == "verworfen":
-        return "verworfen"
-    if not erg[0]:
-        reel.fehler(bid, "; ".join(befunde) or "Kein Bild bestanden")
-        return "reel_fehler"
-    return "reel_bild"
+    return erg
 
 
 def reel_durchlauf(reel, comfy, prompt, messen, ollama_starten, uhr, schlafen) -> str:
@@ -766,17 +800,58 @@ def reel_durchlauf(reel, comfy, prompt, messen, ollama_starten, uhr, schlafen) -
     return "leer"
 
 
+# --- Bilder aus Motiven eines Kurzvideos (Plan 2026-12-23-kurzvideo-bilder-aus-motiven) ------------------------
+
+def _motiv_bild(api: MotivApi, auftrag: dict, comfy, prompt, messen) -> str:
+    """Ein Satz des Konzepts wird ein natuerliches Foto im Hochformat 864x1536 (REEL_MASSE["reel"]), ohne Bildstil der
+    Marke: bild_prompt.motiv_prompt. Gebaut wie _reel_bild (gleicher Kern _ki_bild: Fehlerzuordnung, Versuche je
+    Platz, Vergabe halten); Hochladen unter der Motiv-ID, den Namen vergibt die API. Kein Bild -> fehler mit den
+    Befunden. Ergebnis "motiv_bild", "motiv_fehler", "verworfen" oder "frist"."""
+    mid = str(auftrag["id"])
+    motiv = " ".join(str(auftrag.get("motiv") or "").split())
+    try:
+        abschnitt, nr = int(auftrag["abschnitt"]), int(auftrag["bild"])
+    except (KeyError, TypeError, ValueError):
+        api.fehler(mid, ["Motiv ohne Abschnitt oder Bildnummer"])
+        return "motiv_fehler"
+    if not motiv:
+        api.fehler(mid, ["Motiv ohne Text"])
+        return "motiv_fehler"
+    breite, hoehe = REEL_MASSE["reel"]
+    platz = bildplaetze.Platz(id=f"m{abschnitt:02d}{nr}", anzeige_breite=breite, anzeige_hoehe=hoehe,
+                              erzeug_breite=breite, erzeug_hoehe=hoehe, verhaeltnis=REEL_VERHAELTNIS["reel"],
+                              leer=True, url="", alt=motiv[:200], kontext="")
+    befunde: list[str] = []
+    erg = _ki_bild(api, mid, platz, lambda: prompt.motiv_prompt(motiv), comfy, prompt, messen, befunde)
+    if erg in ("verworfen", "frist"):
+        return erg
+    if not erg[0]:
+        api.fehler(mid, befunde or ["Kein Bild bestanden"])
+        return "motiv_fehler"
+    return "motiv_bild"
+
+
+def motiv_durchlauf(motiv: MotivApi, comfy, prompt, messen) -> str:
+    """Nur wenn Newsletter und Reel nichts zu tun haben: ein Motiv, sonst "leer"."""
+    auftrag = motiv.naechster()
+    if not auftrag:
+        return "leer"
+    return _motiv_bild(motiv, auftrag, comfy, prompt, messen)
+
+
 def ein_durchlauf(api, comfy=bild_comfy, prompt=bild_prompt, starten=dienste_starten,
                   uhr=time.monotonic, sehen=bild_sehen, messen=bild_messen,
-                  ollama_starten=ollama_starten, schlafen=time.sleep, reel=None) -> str:
-    """Ein Takt: Newsletter-Bildauftrag zuerst; ist keiner da und reel (ReelApi) gesetzt, Reels aus KI-Bildern."""
+                  ollama_starten=ollama_starten, schlafen=time.sleep, reel=None, motiv=None) -> str:
+    """Ein Takt: Newsletter-Bildauftrag zuerst; ist keiner da und reel (ReelApi) gesetzt, Reels aus KI-Bildern
+    (Ideen, dann Bild); melden beide "leer" und ist motiv (MotivApi) gesetzt, ein Bild aus einem Motiv."""
     if not _dienste_bereit(comfy, starten, uhr):
         return "wartet"
     auftrag = api.naechster()
     if not auftrag:
-        if reel is None:
-            return "leer"
-        return reel_durchlauf(reel, comfy, prompt, messen, ollama_starten, uhr, schlafen)
+        erg = "leer" if reel is None else reel_durchlauf(reel, comfy, prompt, messen, ollama_starten, uhr, schlafen)
+        if erg != "leer" or motiv is None:
+            return erg
+        return motiv_durchlauf(motiv, comfy, prompt, messen)
     aid = str(auftrag["id"])
     # Ab hier gehoert der Auftrag dem Arbeiter: jede Stoerung gibt ihn zurueck,
     # statt die Vergabe bis zum Ablauf zu blockieren.
@@ -849,12 +924,12 @@ def main() -> None:
     basis, schluessel = os.environ.get("MARKETING_BILD_URL", ""), os.environ.get("MARKETING_BILD_KEY", "")
     if not basis or not schluessel:
         raise SystemExit("MARKETING_BILD_URL/MARKETING_BILD_KEY fehlen in Vibemind_V1/.env")
-    api, reel = ArbeiterApi(basis, schluessel), ReelApi(basis, schluessel)
+    api, reel, motiv = ArbeiterApi(basis, schluessel), ReelApi(basis, schluessel), MotivApi(basis, schluessel)
     START["arbeiter"] = time.monotonic()
     threading.Thread(target=HTTPServer(("127.0.0.1", PORT), _Gesundheit).serve_forever, daemon=True).start()
     while True:
         try:
-            STAND["letztes_ergebnis"] = ein_durchlauf(api, reel=reel)
+            STAND["letztes_ergebnis"] = ein_durchlauf(api, reel=reel, motiv=motiv)
         except Exception as e:  # noqa: BLE001 - ein Fehler darf die Schleife nicht toeten
             STAND["letztes_ergebnis"] = f"fehler: {type(e).__name__}: {e}"[:300]
         STAND["letzter_lauf"] = time.strftime("%Y-%m-%d %H:%M:%S")
