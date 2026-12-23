@@ -15,7 +15,7 @@ hochgeladen.
 | 1 Server der Zentrale | erledigt 13:39. `rowboat-server.cjs` aus `af90c8c95`, Sicherung `app.vor-sperren-20261223`, Dienst healthy |
 | 2 Live-Kanal am PC | erledigt, der Kanal steht |
 | 3 PC-App | erledigt 14:02. Abgleich der gepinnten Kopie als Commit `97ab072f` im Zweig `cc/rowboat-sperren-abgleich` (hochgeladen, nicht im Hauptzweig), Betriebs-Checkout der App losgelöst darauf |
-| 4 UI-Brücke | erledigt 14:18. `cc/rowboat-ui-bestaetigung` als Merge `6e281764` auf dem Arbeitszweig des äußeren Repos. Die App bestätigt die Anmeldung als Programm, ein Terminal-Aufruf als Programm wird abgelehnt |
+| 4 UI-Brücke | erledigt 14:18. `cc/rowboat-ui-bestaetigung` als Merge `6e281764` auf dem Arbeitszweig des äußeren Repos. Die App bestätigt die Anmeldung als Programm, ein Terminal-Aufruf als Programm wird abgelehnt. Probe 14:32: Programm-Chat bekommt keine Shell; Gegenprobe des Betreibers steht aus |
 | V3 dieser Zweig | lokal erledigt, siehe unten |
 | 5 Dienstschlüssel | offen, eigenes Ja. Was genau geschieht, steht unter Schritt 5 |
 | 6 Browser-Brücke am PC | offen, eigenes Ja |
@@ -247,8 +247,9 @@ bauen, starten. Server und App lassen sich einzeln zurücknehmen.
 ### Schritt 4. Die UI-Brücke meldet sich an und verlangt die Bestätigung (Paket D)
 
 **Erledigt am 23.12. um 14:18.** Merge `6e281764` auf dem Arbeitszweig des äußeren Repos. Gelesen: Die App bestätigt
-die Anmeldung als Programm, ein Terminal-Aufruf als Programm wird abgelehnt. Die Probe unten (ein Chat mit echtem
-Modell über die Brücke) ist noch offen.
+die Anmeldung als Programm, ein Terminal-Aufruf als Programm wird abgelehnt. Die Probe unten lief laut Koordination
+um 14:32 mit echtem Modell: Ein Chat, den ein Programm über die Brücke schickt, bekommt keine Shell. Die Gegenprobe
+des Betreibers in seiner Oberfläche steht aus.
 
 Voraussetzung: Schritt 1 und Schritt 3 sind gelaufen (Server und App bestätigen die Anmeldung).
 
@@ -419,8 +420,8 @@ aus“.
 
 ## Was ungeprüft bleibt, bis es einmal an der Zentrale gelaufen ist
 
-- Ein Chat mit echtem Modell über die UI-Brücke (die Probe aus Schritt 4). Seit Schritt 1, 3 und 4 läuft der
-  zusammengeführte Stand aus V1 an der Zentrale und in der App; geprüft ist dort bisher nur lesend.
+- Die Gegenprobe aus Schritt 4: dieselbe Bitte, vom Betreiber in seiner Oberfläche getippt, wird ausgeführt. Die
+  Probe selbst (Programm-Chat ohne Shell) lief laut Koordination am 23.12. um 14:32.
 - Was an der Zentrale im Ordner des Werkzeug-Dienstes und als `compose.yml` liegt. 5.1 liest das vor dem Übertragen.
 - Der neue Werkzeug-Dienst lief nie als Container, nur in Tests unter Windows.
 - Eine wartende Nachricht eines Programms kann nach einem gescheiterten Schritt den begleiteten Lauf des
