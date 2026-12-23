@@ -9,6 +9,8 @@ import http.client
 import json
 import re
 import secrets
+import socket
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -38,13 +40,56 @@ class Datei:
 
 
 class _KeineUmleitung(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *_: object, **__: object) -> None:
+    # Nicht erst `redirect_request`: Davor zerlegt urllib die fremde Location und kann daran scheitern.
+    def http_error_302(self, *_: object) -> None:
         return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+class _FristSocket(socket.socket):
+    """Gibt jedem Lesen und Senden nur den Rest einer gemeinsamen Frist."""
+
+    ende: float
+
+    def _rest_setzen(self) -> None:
+        rest = self.ende - time.monotonic()
+        if rest <= 0:
+            raise TimeoutError("Frist abgelaufen")
+        self.settimeout(rest)
+
+    def recv_into(self, *args: object) -> int:
+        self._rest_setzen()
+        return super().recv_into(*args)
+
+    def sendall(self, *args: object) -> None:
+        self._rest_setzen()
+        super().sendall(*args)
+
+
+class _FristVerbindung(http.client.HTTPConnection):
+    """`timeout` gilt fuer die ganze Anfrage. Sonst haelt eine tropfende Antwort den Aufrufer beliebig lange."""
+
+    def connect(self) -> None:
+        beginn = time.monotonic()
+        super().connect()
+        frist = self.sock.gettimeout()
+        if frist is not None:
+            self.sock = _FristSocket(fileno=self.sock.detach())
+            self.sock.ende = beginn + frist
+
+
+class _FristHandler(urllib.request.HTTPHandler):
+    def http_open(self, anfrage: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_FristVerbindung, anfrage)
 
 
 def oeffner() -> urllib.request.OpenerDirector:
-    """Oeffner ohne Proxy und ohne Umleitungen: Beides truege den Schluessel an fremde Stellen."""
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _KeineUmleitung)
+    """Oeffner ohne Proxy und ohne Umleitungen: Beides truege den Schluessel an fremde Stellen.
+
+    `timeout` beim Oeffnen begrenzt die ganze Anfrage bis zum letzten gelesenen Byte.
+    """
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _KeineUmleitung, _FristHandler)
 
 
 class Werkzeug:
@@ -141,7 +186,7 @@ class Werkzeug:
             raise WerkzeugFehler("abgelehnt", f"Entwurfswerkzeug antwortet mit {fehler.code}", fehler.code) from None
         except (OSError, http.client.IncompleteRead):
             raise WerkzeugFehler("nicht_erreichbar", "Entwurfswerkzeug ist nicht erreichbar") from None
-        except (http.client.HTTPException, ValueError):  # ValueError: unlesbare Location einer Umleitung
+        except http.client.HTTPException:
             raise WerkzeugFehler("antwort", "Entwurfswerkzeug antwortet nicht mit lesbarem HTTP") from None
         if abgerissen:
             raise WerkzeugFehler("nicht_erreichbar", "Verbindung zum Entwurfswerkzeug ist abgerissen")

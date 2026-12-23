@@ -5,6 +5,7 @@ import contextlib
 import json
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -67,11 +68,51 @@ def feste_antwort(koerper=b"{}", status=200, **kopf):
         faden.join()
 
 
+@contextlib.contextmanager
+def troepfelnd(anfang, stueck=b"x"):
+    """Server, der beim ersten Mal nach `anfang` nur noch tropft (hoechstens 2 s), danach normal antwortet."""
+    schluss = threading.Event()
+
+    def bedienen():
+        for tropft in (True, False):
+            try:
+                verbindung, _ = server.accept()
+            except OSError:  # Test ist schon zu Ende
+                return
+            with verbindung, contextlib.suppress(OSError):  # der Client legt auf
+                verbindung.recv(65536)
+                if not tropft:
+                    verbindung.sendall(b'HTTP/1.0 200 OK\r\n\r\n{"status": "running"}')
+                    continue
+                verbindung.sendall(anfang)
+                for _ in range(100):
+                    if schluss.wait(0.02):
+                        break
+                    verbindung.sendall(stueck)
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        faden = threading.Thread(target=bedienen, daemon=True)
+        faden.start()
+        try:
+            yield f"http://127.0.0.1:{server.getsockname()[1]}"
+        finally:
+            schluss.set()
+            server.close()  # weckt ein wartendes accept
+            faden.join(5)
+
+
 @pytest.fixture
 def tote_url():
     with socket.socket() as s:  # gebunden, aber ohne listen: der Port bleibt belegt und stumm
         s.bind(("127.0.0.1", 0))
         yield f"http://127.0.0.1:{s.getsockname()[1]}"
+
+
+def test_platzhalter_liefert_auch_bei_sofortigem_erfolg(platzhalter, werkzeug, projekt):
+    platzhalter.verlauf = ["succeeded"]
+    lauf = werkzeug.lauf_starten(projekt, "Text")
+    assert werkzeug.lauf_stand(lauf) == "succeeded"
+    assert [d.pfad for d in werkzeug.dateien(projekt)] == ["index.html"]
 
 
 def test_ganzer_weg(platzhalter, werkzeug):
@@ -164,6 +205,32 @@ def test_zeitueberschreitung():
     assert fehler.value.art == "nicht_erreichbar"
 
 
+@pytest.mark.parametrize("anfang", [
+    b"", b"HTTP/1.0 200 OK\r\nX-Lang: ", b"HTTP/1.0 200 OK\r\nContent-Length: 9999\r\n\r\n",
+    b"HTTP/1.0 200 OK\r\n\r\n",
+], ids=["statuszeile", "kopf", "koerper", "koerper-ohne-laenge"])
+def test_frist_gilt_fuer_die_ganze_anfrage(anfang):
+    with troepfelnd(anfang) as url:
+        werkzeug = Werkzeug(url, TOKEN, frist_s=0.3)
+        beginn = time.monotonic()
+        with pytest.raises(WerkzeugFehler) as fehler:
+            werkzeug.lauf_stand("lauf-1")
+        assert time.monotonic() - beginn < 1
+        assert fehler.value.art == "nicht_erreichbar"
+        # Die Frist zaehlt je Anfrage: Nach der abgelaufenen gelingt die naechste.
+        assert werkzeug.lauf_stand("lauf-1") == "running"
+
+
+def test_frist_gilt_auch_beim_senden():
+    with socket.create_server(("127.0.0.1", 0)) as server:  # nimmt an, liest nie
+        beginn = time.monotonic()
+        with pytest.raises(WerkzeugFehler) as fehler:
+            Werkzeug(f"http://127.0.0.1:{server.getsockname()[1]}", TOKEN, frist_s=0.3).hochladen(
+                "p", {"gross.png": bytes(30 * 1024 * 1024)})
+        assert time.monotonic() - beginn < 1
+    assert fehler.value.art == "nicht_erreichbar"
+
+
 def test_abgerissener_koerper_ist_kein_ergebnis():
     with feste_antwort(b"<p>halb", Content_Length="100") as server:
         with pytest.raises(WerkzeugFehler) as fehler:
@@ -211,9 +278,11 @@ def test_umleitung_wird_nicht_verfolgt(status, aufruf):
     assert ziel.anfragen == []
 
 
-def test_umleitung_mit_kaputtem_ziel():
-    with feste_antwort(status=302, Location="http://[") as server, pytest.raises(WerkzeugFehler):
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_umleitung_mit_kaputtem_ziel(status):
+    with feste_antwort(status=status, Location="http://[") as server, pytest.raises(WerkzeugFehler) as fehler:
         Werkzeug(server.url, TOKEN).lauf_stand("lauf-1")
+    assert (fehler.value.art, fehler.value.status) == ("abgelehnt", status)
 
 
 def test_haken_laeuft_vor_der_antwort(platzhalter, werkzeug, projekt):

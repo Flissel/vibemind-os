@@ -95,7 +95,7 @@ class Platzhalter:
         if angaben["projectId"] not in self.projekte or angaben["agentId"] != "claude":
             return 400, {"error": "run"}
         lauf = f"lauf-{len(self.laeufe) + 1}"
-        self.laeufe[lauf] = {"projekt": angaben["projectId"], "text": angaben["message"], "status": self.verlauf[0]}
+        self.laeufe[lauf] = {"projekt": angaben["projectId"], "text": angaben["message"], "status": "queued"}
         self._abfragen[lauf] = 0
         return 202, {"runId": lauf}
 
