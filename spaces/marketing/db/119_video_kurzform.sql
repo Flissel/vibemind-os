@@ -38,7 +38,8 @@ ALTER TABLE marketing.video_szenen ADD COLUMN IF NOT EXISTS vorgabe jsonb
 -- ersten Stufe, sonst Kurzvideo; Folie mit Blende im Hochformat, Variante ab variante_ab wie bei der langen Form), ihr
 -- Text ueber video_szene_text_setzen. Liefert das NULL, bricht alles ab (RAISE). Danach geht der Auftrag von in_arbeit
 -- auf werkbank (wie video_gliederung_setzen).
--- Sperren: der Auftrag, dann das Werk (beide FOR UPDATE); die neuen Szenen sieht niemand vor COMMIT.
+-- Sperren: das Werk, dann der Auftrag (beide FOR UPDATE), wie die vorhandenen Funktionen; so verklemmen sich zwei
+-- Aufrufe am selben Auftrag nicht. Die neuen Szenen sieht niemand vor COMMIT.
 CREATE OR REPLACE FUNCTION marketing.video_kurzform_setzen(p_auftrag uuid, p_gliederung jsonb, p_szenen jsonb)
 RETURNS int
 LANGUAGE plpgsql AS $$
@@ -60,11 +61,13 @@ BEGIN
                    OR coalesce(btrim(x->>'sprechtext', E' \t\r\n'), '') = '') THEN
         RETURN NULL; END IF;
 
+    -- erst Werk, dann Auftrag: die Reihenfolge von video_ganz_neu, video_an_sales und video_verbessern (112)
+    SELECT * INTO v_w FROM marketing.video_werke WHERE auftrag = p_auftrag FOR UPDATE;
+    IF v_w.auftrag IS NULL THEN RETURN NULL; END IF;
     SELECT stand INTO v_stand FROM auftrag.auftraege
      WHERE id = p_auftrag AND an = 'marketing' AND art = 'video' FOR UPDATE;
     IF v_stand IS NULL OR v_stand NOT IN ('in_arbeit', 'werkbank') THEN RETURN NULL; END IF;
-    SELECT * INTO v_w FROM marketing.video_werke WHERE auftrag = p_auftrag FOR UPDATE;
-    IF v_w.auftrag IS NULL OR v_w.gliederung_stand <> 'geplant'
+    IF v_w.gliederung_stand <> 'geplant'
        OR EXISTS (SELECT 1 FROM marketing.video_szenen WHERE auftrag = p_auftrag) THEN
         RETURN NULL; END IF;
 
@@ -76,6 +79,8 @@ BEGIN
     v_stufe := coalesce(nullif(btrim(p_gliederung->'stufen'->0->>'name'), ''), 'Kurzvideo');
     FOR v_x, v_nr IN SELECT e.x, e.o::int FROM jsonb_array_elements(p_szenen) WITH ORDINALITY AS e(x, o) ORDER BY e.o
     LOOP
+        -- variante ab variante_ab (wie video_entscheiden in 112): nach "Ganz neu" ueberschreibt kein neuer Clipname
+        -- einen alten
         INSERT INTO marketing.video_szenen (auftrag, nr, stufe, kurz, bildart, uebergang, format, vorgabe, stand,
                                             variante)
         VALUES (p_auftrag, v_nr, v_stufe, left(coalesce(v_x->>'kurz', ''), 200), 'slide', 'blende', 'hoch',

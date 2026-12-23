@@ -80,6 +80,13 @@ def test_spalten_wiederholbar_mit_regel_inline():
     assert len(re.findall(r"\bALTER\s+TABLE\b", oben)) == len(SPALTEN)
 
 
+def test_sperrt_erst_werk_dann_auftrag():
+    """Wie video_ganz_neu, video_an_sales und video_verbessern (112): sonst verklemmten sich zwei Aufrufe."""
+    sperren = re.findall(r"FROM\s+(marketing\.video_werke|auftrag\.auftraege)\b[^;]*FOR\s+UPDATE",
+                         _ohne_kommentare(_sql()))
+    assert sperren == ["marketing.video_werke", "auftrag.auftraege"]
+
+
 def test_verify_119_in_rollback_und_zusammen_eine_transaktion():
     """Die Klammern stehen allein auf ihrer Zeile: sonst uebersaehe migration_probe.zusammensetzen ein COMMIT und die
     Probe auf der echten Datenbank schriebe fest."""
