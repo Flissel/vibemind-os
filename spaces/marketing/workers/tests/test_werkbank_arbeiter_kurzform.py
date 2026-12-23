@@ -1,9 +1,16 @@
 """Kurzform (Stufe B): ein Reel aus dem Konzept in einem Aufruf an die Werkbank-API, ohne Modell."""
+import io
+import wave
 from copy import deepcopy
 
+import pytest
+
+from spaces.marketing.claw import ton_dienst
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
+from spaces.marketing.workers import kurzform_probe, video_stimme
 from spaces.marketing.workers import werkbank_arbeiter as wa
 from spaces.marketing.workers import werkbank_kurzform
+from spaces.marketing.workers.video_stimme import Stimmen
 from spaces.marketing.workers.bild_worker import ApiFehler
 from spaces.marketing.workers.tests.kurzform_hilfen import KONZEPT, bilder_anlegen
 from spaces.marketing.workers.tests.test_werkbank_arbeiter import (AID_A, F, FakeApi, Fragen,  # noqa: F401 - Fixture
@@ -175,10 +182,18 @@ def test_reel_api_5xx_ist_ein_fehler_des_schritts(F, tmp_path, monkeypatch):
     assert ein_durchlauf(api, fragen=wirft(AssertionError()), **F) == "gliederung"
 
 
+LANGFORM_AUFRUFE = ["arbeit", "selbst", "weiter", "naechster", "arbeit", "weiter", "aufruf", "weiter", "gliederung",
+                    "selbst", "szene_nehmen"]
+
+
 def test_auftrag_ohne_kurzvideo_wie_bisher(F):
+    # dieselbe Aufzeichnung wie die Tests der Langform (FakeApi): jeder zusaetzliche Aufruf faellt hier auf
     api = KurzApi([werk()], naechster={"id": AID_A})
     assert ein_durchlauf(api, fragen=Fragen(), **F) == "gliederung"
-    assert api.rufe("kurzform") == [] and api.zaehlt("gliederung") == 1
+    lang = FakeApi([werk()], naechster={"id": AID_A})
+    assert ein_durchlauf(lang, fragen=Fragen(), **F) == "gliederung"
+    assert [n for n, _ in api.log] == LANGFORM_AUFRUFE
+    assert api.log == lang.log
 
 
 def test_ton_neu_eines_reels_spricht_im_takt(F):
@@ -215,6 +230,211 @@ def test_reel_laenge_weicht_ab_hinweis(F):   # alle_fertig, fertigstellen=lambda
     assert _laenge(F, 18.4, 18.4) == ([], 1)    # 36,8 s: weniger als ein Viertel daneben
     hinweise, _ = _laenge(F, 10.6, 10.6)        # 21,2 s: mehr als ein Viertel zu kurz
     assert [h["satz"] for h in hinweise] == [SATZ_LAENGE.format(ist=21, soll=30)]
+
+
+def test_reel_laenge_ganze_sekunden_ohne_komma(F, monkeypatch):
+    # sekunden als 30.0 im Konzept: im Hinweis steht "30", nicht "30.0"; ein Bruchteil bleibt stehen
+    monkeypatch.setitem(REEL, "kurzvideo", {**KONZEPT, "sekunden": 30.0})
+    (h,), _ = _laenge(F, 25, 25)
+    assert h["satz"] == "Das Video ist 50 Sekunden lang, das Konzept nennt 30. Neu gebaut wird es deshalb nicht."
+    monkeypatch.setitem(REEL, "kurzvideo", {**KONZEPT, "sekunden": 30.5})
+    (h,), _ = _laenge(F, 25, 25)
+    assert "das Konzept nennt 30.5." in h["satz"]
+
+
+# --- Schalter "nur lokal" fuer die Stimme (WERKBANK_STIMME_NUR_LOKAL) ---------------------------------------------
+
+TEIG = "Der Teig ruht ueber Nacht. Am Morgen wird er geformt."
+LOKAL = "http://127.0.0.1:8138"
+
+
+@pytest.fixture
+def ohne_stimm_umgebung(monkeypatch):
+    for name in ("WERKBANK_STIMME_NUR_LOKAL", "WERKBANK_STIMME", "WERKBANK_ELEVENLABS_TAG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(video_stimme, "DIENST", LOKAL)
+
+
+def _szene():
+    """Ein Werk mit einer Szene, die jetzt gesprochen wuerde (vor dem Nehmen text_ok, genommen wird_erzeugt)."""
+    z = zeile(3, stand="wird_erzeugt", sprechtext=TEIG, bild={"schritte": [{"vorlage": "titel", "ab_satz": 0,
+                                                                           "zeile": "Brot", "unterzeile": "Teig"}]})
+    return z, FakeApi([werk(szenen=[{**z, "stand": "text_ok"}], stand="text_ok")], nehmen={AID_A: z})
+
+
+class Zaehler:
+    """Tageszaehler-Fake: heute nichts gezaehlt; jede Buchung wird aufgezeichnet."""
+
+    def __init__(self):
+        self.gebucht = []
+
+    def stand(self):
+        return 0, False
+
+    def schreibbar(self):
+        return None
+
+    def buchen(self, *a):
+        self.gebucht.append(a)
+
+
+def _aufzeichnend(gerufen):
+    def sprechen(text, stimme, ordner, **kw):
+        gerufen.append(kw)
+        return sprechen_fake(text, stimme, ordner)
+    return sprechen
+
+
+def test_nur_lokal_liest_den_schalter_bei_jedem_aufruf(monkeypatch):
+    assert wa.NUR_LOKAL_ENV == "WERKBANK_STIMME_NUR_LOKAL"
+    monkeypatch.delenv(wa.NUR_LOKAL_ENV, raising=False)
+    assert wa.nur_lokal() is False
+    for wert, an in ((" 1 ", True), ("1", True), ("0", False), ("ja", False), ("", False), ("11", False)):
+        monkeypatch.setenv(wa.NUR_LOKAL_ENV, wert)
+        assert wa.nur_lokal() is an, wert
+
+
+def test_ohne_schalter_kein_senden(F, ohne_stimm_umgebung):
+    gerufen = []
+    F["sprechen"] = _aufzeichnend(gerufen)
+    z, api = _szene()
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), **F) == "clip"
+    assert gerufen == [{"aussprache": {}}]                     # wortgleich wie bisher: kein senden
+    assert api.rufe("hinweis") == []
+
+
+def test_schalter_an_lokal_senden(F, ohne_stimm_umgebung, monkeypatch):
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    monkeypatch.setattr(video_stimme, "DIENST", "http://127.0.0.1:8138")
+    gerufen = []
+    F["sprechen"] = _aufzeichnend(gerufen)
+    z, api = _szene()
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), **F) == "clip"
+    assert gerufen[0]["senden"] is kurzform_probe.lokal_senden
+    assert gerufen == [{"aussprache": {}, "senden": kurzform_probe.lokal_senden}]
+    assert api.zaehlt("szene_clip") == 1 and api.rufe("hinweis") == []
+
+
+def _wartet_ohne_nehmen(F, zaehler=None):
+    gerufen = []
+    F["sprechen"] = _aufzeichnend(gerufen)
+    z, api = _szene()
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), tageszaehler=zaehler, **F) == "wartet"
+    assert api.rufe("hinweis") == [{"aid": AID_A, "key": "stimme_nur_lokal", "satz": wa.SATZ_NUR_LOKAL}]
+    assert api.rufe("szene_nehmen") == [] and gerufen == [] and api.rufe("szene_fehler") == []
+    return api
+
+
+def test_satz_nur_lokal_wortgleich():
+    assert wa.SATZ_NUR_LOKAL == ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst liegt nicht auf diesem "
+                                 "Rechner oder die bezahlte Stimme ist direkt eingestellt. Gesprochen wird nichts.")
+
+
+def test_schalter_an_dienst_nicht_lokal_wartet(F, ohne_stimm_umgebung, monkeypatch):
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    monkeypatch.setattr(video_stimme, "DIENST", "http://10.0.0.5:8138")
+    api = _wartet_ohne_nehmen(F)
+    ein_durchlauf(api, fragen=wirft(AssertionError()), **F)          # naechster Durchlauf: kein zweiter Hinweis
+    assert api.zaehlt("hinweis") == 1 and api.rufe("szene_nehmen") == []
+
+
+def test_schalter_an_bezahlte_stimme_direkt_wartet(F, ohne_stimm_umgebung, monkeypatch):
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    monkeypatch.setattr(wa, "direkt_elevenlabs", lambda: True)
+    zaehler = Zaehler()
+    _wartet_ohne_nehmen(F, zaehler)
+    assert zaehler.gebucht == []                                     # auch kein "begonnen" des direkten Wegs
+
+
+def test_schalter_an_direkt_ueber_die_umgebung_wartet(F, ohne_stimm_umgebung, monkeypatch):
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    zaehler = Zaehler()
+    _wartet_ohne_nehmen(F, zaehler)
+    assert zaehler.gebucht == []
+
+
+def test_schalter_an_ohne_wartende_szene_kein_hinweis(F, ohne_stimm_umgebung, monkeypatch):
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    monkeypatch.setattr(video_stimme, "DIENST", "http://10.0.0.5:8138")
+    api = FakeApi([werk(stand="text_ok", szenen=[zeile(1, stand="fertig"), zeile(2, stand="clip_wartet")])])
+    ein_durchlauf(api, fragen=wirft(AssertionError()), **F)
+    assert api.rufe("hinweis") == [] and api.rufe("szene_nehmen") == []
+
+
+def test_schalter_an_fremde_stimme_bricht_ab(F, ohne_stimm_umgebung, monkeypatch):
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    gesendet = []
+    monkeypatch.setattr(video_stimme, "_post",
+                        lambda n, url=None: gesendet.append(n) or (200, {"X-Ton-Engine": "fremd"}, b""))
+    F["sprechen"] = lambda text, stimme, ordner, senden=None, **kw: senden({"text": text})
+    zaehler = Zaehler()
+    z, api = _szene()
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), tageszaehler=zaehler, **F) == "fehler"
+    assert gesendet == [{"text": TEIG, "engine": "chatterbox"}]      # ueber lokal_senden, nicht an senden=None
+    assert [f["sid"] for f in api.rufe("szene_fehler")] == [z["id"]]
+    assert api.rufe("szene_clip") == [] and api.rufe("hochladen") == [] and zaehler.gebucht == []
+
+
+def _wav() -> bytes:
+    puffer = io.BytesIO()
+    with wave.open(puffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(b"\x00\x00" * 2400)
+    return puffer.getvalue()
+
+
+@pytest.fixture
+def bezahlt_verboten(monkeypatch):
+    """Jeder bezahlte Sprechweg wirft (und zeichnet auf); die gemeinsame Aussprache-Liste ist leer."""
+    beruehrt = []
+
+    def bezahlt(*a, **k):
+        beruehrt.append(a)
+        raise AssertionError("bezahlte Stimme beruehrt")
+    monkeypatch.setattr(video_stimme, "_post_elevenlabs", bezahlt)
+    monkeypatch.setattr(ton_dienst, "sprechen_elevenlabs", bezahlt)
+    monkeypatch.setattr(ton_dienst, "aussprache_laden", lambda: {})
+    return beruehrt
+
+
+def _echt(F, zaehler):
+    """Ein Durchlauf mit dem echten szene_sprechen (Sendeweg gefaelscht), ohne Netz und ohne Dienstpruefung."""
+    return dict(F, sprechen=wa.szene_sprechen, stimme_bereit=lambda: True, tageszaehler=zaehler,
+                stimmen=lambda: Stimmen(None, False))
+
+
+def test_schalter_an_echtes_sprechen_erreicht_die_bezahlte_stimme_nie(F, ohne_stimm_umgebung, monkeypatch,
+                                                                       bezahlt_verboten):
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    gesendet = []
+    monkeypatch.setattr(video_stimme, "_post",
+                        lambda n, url=None: gesendet.append(n) or (200, {"X-Ton-Engine": "chatterbox"}, _wav()))
+    zaehler = Zaehler()
+    z, api = _szene()
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), **_echt(F, zaehler)) == "clip"
+    assert len(gesendet) == 2 and {n["engine"] for n in gesendet} == {"chatterbox"}
+    assert bezahlt_verboten == [] and zaehler.gebucht == []
+    assert api.rufe("szene_clip")[0]["engine"] == "chatterbox"
+
+
+def test_schalter_an_ausfall_meldung_des_dienstes_bucht_nichts(F, ohne_stimm_umgebung, monkeypatch,
+                                                                bezahlt_verboten):
+    # der Dienst meldet den Ausfall der bezahlten Stimme (502): ohne Schalter wird das gebucht, mit Schalter nicht
+    monkeypatch.setattr(video_stimme, "_post",
+                        lambda n, url=None: (502, {"X-Ton-Engine-Fehler": "aus"}, b""))
+    ohne = Zaehler()
+    z, api = _szene()
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), **_echt(F, ohne)) == "fehler"
+    assert [b[0] for b in ohne.gebucht] == ["sprechen"]                     # so war es bisher
+    monkeypatch.setenv("WERKBANK_STIMME_NUR_LOKAL", "1")
+    mit = Zaehler()
+    z, api = _szene()
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), **_echt(F, mit)) == "fehler"
+    assert mit.gebucht == [] and bezahlt_verboten == [] and api.zaehlt("szene_fehler") == 1
+    assert api.rufe("szene_clip") == [] and api.rufe("hochladen") == []
 
 
 def test_laenge_ohne_kurzvideo_kein_hinweis(F):

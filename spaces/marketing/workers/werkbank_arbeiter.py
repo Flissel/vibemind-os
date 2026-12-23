@@ -33,7 +33,7 @@ from pathlib import Path
 from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_slides,
                                    video_texte)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
-from spaces.marketing.workers import video_takt, werkbank_kurzform
+from spaces.marketing.workers import kurzform_probe, video_stimme, video_takt, werkbank_kurzform
 from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
@@ -65,6 +65,9 @@ SATZ_TAGESGRENZE = "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die
 SATZ_ZAEHLER = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
 SATZ_STIMME = "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
 STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
+NUR_LOKAL_ENV = "WERKBANK_STIMME_NUR_LOKAL"
+SATZ_NUR_LOKAL = ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst liegt nicht auf diesem Rechner oder "
+                  "die bezahlte Stimme ist direkt eingestellt. Gesprochen wird nichts.")
 
 
 class BudgetErschoepft(Exception):
@@ -584,7 +587,8 @@ def _reel_laenge_pruefen(c: _Lauf, werk: dict) -> None:
             return
         ist = sum(dauern)
         if abs(ist - soll) > soll / 4:
-            c.hinweis(str(werk["auftrag"]), "kurzform_laenge", SATZ_LAENGE.format(ist=round(ist), soll=soll))
+            soll_text = int(soll) if float(soll).is_integer() else soll     # 30.0 heisst "30"
+            c.hinweis(str(werk["auftrag"]), "kurzform_laenge", SATZ_LAENGE.format(ist=round(ist), soll=soll_text))
     except Exception as e:  # noqa: BLE001 - der Hinweis darf das fertige Video nicht kosten
         LOG.warning("Laenge des Reels nicht pruefbar: %s", type(e).__name__)
 
@@ -870,6 +874,18 @@ def _stimme_bereit(c: _Lauf) -> bool:
     return bereit
 
 
+def nur_lokal() -> bool:
+    """Schalter WERKBANK_STIMME_NUR_LOKAL = "1": die Werkbank spricht nur mit der lokalen Stimme, nie mit der
+    bezahlten. Bei jedem Aufruf gelesen; Vorgabe aus."""
+    return os.environ.get(NUR_LOKAL_ENV, "").strip() == "1"
+
+
+def _nur_lokal_gesperrt() -> bool:
+    """Schalter an, aber die bezahlte Stimme ist direkt eingestellt oder der Sprech-Dienst liegt nicht auf diesem
+    Rechner: dann wird gar nicht gesprochen."""
+    return nur_lokal() and (direkt_elevenlabs() or not kurzform_probe.dienst_lokal(video_stimme.DIENST))
+
+
 _ENDE_WEG = " \t\r\n.,;:!?…-–—/\\(|&+„‚«»\"'"     # am Ende einer gekuerzten Zeile nicht stehen lassen
 
 
@@ -1058,9 +1074,17 @@ def _sprechen_gezaehlt(c: _Lauf, weg: str | None, aid8: str, nr: int, text: str,
     ueber den Dienst eine gezaehlte Zeile nur, wenn ElevenLabs sprach oder sprechen sollte. aussprache: die Liste
     der Firma (Brief 6), geht unveraendert an `c.sprechen`; an der Zaehlung aendert sie nichts. takt: Schluesselwoerter
     fuers Sprechen im Takt (`_takt_fuer`); None laesst den Aufruf wie bisher, damit jedes `sprechen` ohne diese
-    Schluesselwoerter weiter passt."""
+    Schluesselwoerter weiter passt.
+    Schalter nur lokal (`nur_lokal`): zusaetzlich `senden=kurzform_probe.lokal_senden`, jeder Satz geht also mit
+    der lokalen Stimme an den Sprech-Dienst; nennt die Antwort eine andere, scheitert die Szene (StimmeFehler).
+    Gebucht wird dann nichts, denn der Arbeiter hat keine bezahlte Stimme verlangt. Ohne Schalter bleibt der
+    Aufruf wortgleich wie bisher."""
+    lokal = nur_lokal()
+    weiter = {"senden": kurzform_probe.lokal_senden} if lokal else {}
+    if lokal and weg == "dienst":
+        weg = None
     try:
-        gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {}, **(takt or {}))
+        gesprochen = c.sprechen(text, stimme, ordner, aussprache=aussprache or {}, **(takt or {}), **weiter)
     except Exception as e:
         if weg == "direkt":
             _buchen(c, "ergebnis", aid8, nr, weg, "fehler")
@@ -1194,6 +1218,11 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     _fehler_nachmelden(c, werk)
     if not _stimme_bereit(c):       # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
         return None
+    if _nur_lokal_gesperrt():       # vor dem Nehmen: keine Leihe, nichts gesprochen, nichts gebucht
+        if not _szene_wartet(c, werk):
+            return None
+        _tag_hinweis(c, aid, "stimme_nur_lokal", SATZ_NUR_LOKAL)      # einmal je Werk und Prozess
+        return "wartet"
     naechste = _naechste_szene(c, werk)
     if naechste is not None:        # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
         name, wartet = stimme_bestimmen(werk, naechste, c.stimmen)
