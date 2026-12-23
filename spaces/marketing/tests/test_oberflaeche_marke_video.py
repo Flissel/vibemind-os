@@ -238,12 +238,26 @@ def test_gewaehlte_stimme_ist_ausgewaehlt(c, v):
 
 def test_unbekannte_gewaehlte_stimme_bleibt_waehlbar(c, v):
     """Ein Name aus dem Startskript, den die Liste des Kontos nicht kennt: eigene Option mit genau diesem Wert,
-    gewaehlt, damit Speichern ohne Anfassen des Feldes ihn behaelt."""
+    gewaehlt, damit Speichern ohne Anfassen des Feldes ihn behaelt. Ihr Text sagt dazu, dass die Liste sie nicht
+    kennt (stimme_nicht_gemeldet); der Wert bleibt der gespeicherte."""
     v["stand"]["setup"]["stimme"] = "anna"
     wahl = _stimmwahl(_abschnitt(c.get(SEITE, headers=H).text))
     assert re.findall(r'<option value="([^"]*)"', wahl) == ["", "anna", f"konto:{S1}", f"konto:{S2}"]
-    assert '<option value="anna" selected>anna</option>' in wahl
+    assert '<option value="anna" selected>anna (nicht gemeldet)</option>' in wahl
     assert wahl.count(" selected") == 1
+    v["stand"]["setup"]["stimme"] = "konto:AbCdEfGh12"                 # eine Stimme des Kontos, die nicht gemeldet ist
+    wahl = _stimmwahl(_abschnitt(c.get(SEITE, headers=H).text))
+    assert re.findall(r'<option value="([^"]*)"', wahl) == ["", "konto:AbCdEfGh12", f"konto:{S1}", f"konto:{S2}"]
+    assert '<option value="konto:AbCdEfGh12" selected>konto:AbCdEfGh12 (nicht gemeldet)</option>' in wahl
+    assert wahl.count(" selected") == 1
+
+
+def test_unbekannte_gewaehlte_stimme_englisch(c, v):
+    c.cookies.set("sprache", "en")
+    v["stand"]["setup"]["stimme"] = "konto:AbCdEfGh12"
+    wahl = _stimmwahl(_abschnitt(c.get(SEITE, headers=H).text))
+    assert '<option value="konto:AbCdEfGh12" selected>konto:AbCdEfGh12 (not reported)</option>' in wahl
+    assert "nicht gemeldet" not in wahl
 
 
 def test_doppelte_kennung_nur_einmal(c, v):
@@ -314,7 +328,7 @@ def test_namen_werden_maskiert(c, v):
     v["stand"]["setup"]["stimme"] = '<b>"x"'                    # auch die unbekannte gewaehlte
     a = _abschnitt(c.get(SEITE, headers=H).text)
     assert "<b>" not in a
-    assert '<option value="&lt;b&gt;&quot;x&quot;" selected>&lt;b&gt;&quot;x&quot;</option>' in a
+    assert '<option value="&lt;b&gt;&quot;x&quot;" selected>&lt;b&gt;&quot;x&quot; (nicht gemeldet)</option>' in a
 
 
 def test_stimme_auswahl_englisch(c, v):
@@ -391,7 +405,8 @@ def test_hinweis_stimme_nicht_gemeldet(c, v):
     v["stand"]["setup"].update(stimme="konto:Weg0001abcde", hinweise=["stimme_nicht_gemeldet"])
     a = _abschnitt(c.get(SEITE, headers=H).text)
     assert "Die gewählte Stimme gibt es im Konto nicht mehr. Videos warten, bis eine andere gewählt ist." in a
-    assert '<option value="konto:Weg0001abcde" selected>konto:Weg0001abcde</option>' in _stimmwahl(a)
+    assert ('<option value="konto:Weg0001abcde" selected>konto:Weg0001abcde (nicht gemeldet)</option>'
+            in _stimmwahl(a))
     v["stand"]["setup"]["hinweise"] = []
     assert "Die gewählte Stimme gibt es im Konto nicht mehr." not in _abschnitt(c.get(SEITE, headers=H).text)
 

@@ -69,6 +69,7 @@ TEXTE = {
         "figur_freigegeben": "{name} – freigegeben",
         "stimme": "Stimme",
         "stimme_profil": "wie im Markenprofil",
+        "stimme_nicht_gemeldet": "{name} (nicht gemeldet)",
         "hoerproben": "Hörproben",
         "probe": "Hörprobe: {name}",
         "keine_stimmen": "Der Rechner hat noch keine Stimmen gemeldet.",
@@ -167,6 +168,7 @@ TEXTE = {
         "figur_freigegeben": "{name} – shared",
         "stimme": "Voice",
         "stimme_profil": "as in the brand profile",
+        "stimme_nicht_gemeldet": "{name} (not reported)",
         "hoerproben": "Voice samples",
         "probe": "Voice sample: {name}",
         "keine_stimmen": "The computer has not reported any voices yet.",
@@ -396,8 +398,10 @@ def _stimme(k: Kontext, setup: dict, auswahl: dict) -> str:
     """Feld wie _foliensatz und _figur (Beschriftung und Auswahlliste): wie im Markenprofil, dann jede gemeldete Stimme
     des Kontos (konto:<kennung>) mit Name, Art und Sprache; eine doppelt gemeldete Kennung nur mit ihrem ersten
     Eintrag. Steht im Setup eine Stimme, die die Liste nicht kennt (ein Name aus dem Startskript), bleibt sie als
-    eigene Option gewaehlt: Speichern behaelt sie. Darunter in einem <details> je Stimme mit Hoerprobe Name und
-    <audio> (ohne eine einzige Hoerprobe kein <details>), ohne gemeldete Stimmen der Satz keine_stimmen. Ohne Skript."""
+    eigene Option gewaehlt: Speichern behaelt sie; ihr Text ist der gespeicherte Wert mit dem Zusatz
+    stimme_nicht_gemeldet, damit niemand sie fuer eine gemeldete haelt. Darunter in einem <details> je Stimme mit
+    Hoerprobe Name und <audio> (ohne eine einzige Hoerprobe kein <details>), ohne gemeldete Stimmen der Satz
+    keine_stimmen. Ohne Skript."""
     aktuell = _text(setup.get("stimme"))
     erste: dict[str, dict] = {}                     # je Kennung nur der erste Eintrag: nie zwei Optionen gewaehlt
     for s in _liste(auswahl.get("stimmen")):
@@ -406,7 +410,7 @@ def _stimme(k: Kontext, setup: dict, auswahl: dict) -> str:
     stimmen = list(erste.values())
     optionen = [_option("", k.t(TEXTE, "stimme_profil"), aktuell)]
     if aktuell and aktuell not in {"konto:" + s["kennung"] for s in stimmen}:
-        optionen.append(_option(aktuell, aktuell, aktuell))
+        optionen.append(_option(aktuell, k.t(TEXTE, "stimme_nicht_gemeldet", name=aktuell), aktuell))
     zeilen = []
     for s in stimmen:
         name = _text(s.get("name")) or s["kennung"]
