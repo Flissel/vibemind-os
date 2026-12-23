@@ -577,18 +577,19 @@ def _vorgabe_html(k: Kontext, s: dict) -> str:
     return f'<h3>{e(k.t(TEXTE, "vorgabe"))}</h3><ol>{"".join(punkte)}</ol>'
 
 
-def _szene_kopf(k: Kontext, s: dict, beginn: str = "", notiert: bool = False) -> str:
+def _szene_kopf(k: Kontext, s: dict, beginn: str = "", notiert: bool = False, reel: bool = False) -> str:
     """beginn: m:ss der Szene im fertigen Video (nur mit Kasten), rechts im Kopf. notiert: die Marke "Wunsch
     notiert" (Brief 8b) verborgen in den Chips neben dem Knopf; das Skript zeigt sie, solange ein Feld der Szene vom
     Anfangswert abweicht. Nur mit Kasten und offenen Feldern: dort steht die Eingabe oft ausser Sicht. Unter
     derselben Bedingung, unabhaengig davon und ohne Skript sichtbar: "Wunsch gespeichert", wenn der gespeicherte
     Entwurf (wunsch_entwurf) nicht leer ist; er geht mit Verbessern ebenfalls hinaus. Sonst steht auch sie verborgen
-    da, fuer einen Wunsch aus dem Chat."""
+    da, fuer einen Wunsch aus dem Chat. reel: ein Reel nimmt keinen Wunsch, darum ohne den Chip "braucht deinen
+    Wunsch" (der Grund steht weiter als rote Zeile in der Szene)."""
     nr, stand = s["nr"], str(s.get("stand") or "")
     kurz = _kurz(s.get("kurz"), 160)
     kopf = k.t(TEXTE, "szene_kurz", nr=nr, kurz=kurz) if kurz else _wt(k, "szene", nr=nr)
     chips = werkbank._stand_chip(k, stand, bool(s.get("fehler")))
-    if stand == "geplant" and _kurz(s.get("aufgegeben")):
+    if stand == "geplant" and _kurz(s.get("aufgegeben")) and not reel:
         chips += f' <span class="chip schlecht">{e(_wt(k, "braucht_wunsch"))}</span>'
     if _selbst_geaendert(s):
         chips += f' <span class="chip warn">{e(k.t(TEXTE, "selbst_chip"))}</span>'
@@ -795,7 +796,7 @@ def szene_html(k: Kontext, s: dict, kennung: str | None, m: str, start: float | 
     auch keine Marke "Wunsch notiert" im Kopf)."""
     nr = s["nr"]
     kopf = [f'<p class="meldung">{e(meldung)}</p>'] if meldung else []
-    kopf.append(_szene_kopf(k, s, uhr(start) if kasten else "", bool(kasten) and offen and not reel))
+    kopf.append(_szene_kopf(k, s, uhr(start) if kasten else "", bool(kasten) and offen and not reel, reel))
     teile = []
     if _selbst_geaendert(s):
         teile.append(f'<p class="meta vermerk">{e(k.t(TEXTE, "selbst_satz"))}</p>')
@@ -873,11 +874,11 @@ def fuss_html(k: Kontext, aid: str, fertig: bool) -> str:
 
 
 def reel_fuss_html(k: Kontext, fertig: bool) -> str:
-    """Fuss eines offenen Reels statt der Knoepfe des grossen Formulars: der Satz, dass ein Reel im Konzept geaendert
-    wird, und, wenn erlaubt, Fertig, an Sales (gehoert zum eigenen Formular wb-an-sales, form=)."""
-    an_sales = (f'<p><button type="submit" form="wb-an-sales">{e(k.t(TEXTE, "fertig_an_sales"))}</button></p>'
-                if fertig else "")
-    return f'<p class="hinweis">{e(k.t(TEXTE, "reel_satz"))}</p>{an_sales}'
+    """Fuss eines offenen Reels statt der Knoepfe des grossen Formulars: wenn erlaubt, Fertig, an Sales (gehoert zum
+    eigenen Formular wb-an-sales, form=), sonst nichts. Der Satz, dass ein Reel im Konzept geaendert wird (reel_satz),
+    steht einmal oben als Hinweis der Seite (seite_bauen), nicht noch einmal hier."""
+    return (f'<p><button type="submit" form="wb-an-sales">{e(k.t(TEXTE, "fertig_an_sales"))}</button></p>'
+            if fertig else "")
 
 
 def ganz_neu_html(k: Kontext, aid: str) -> str:
@@ -1086,6 +1087,8 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
         k.hinweis = k.t(TEXTE, "hinweis_gesendet")
     offen = not gesendet and d.get("stand") not in BEENDET
     reel = d.get("reel") is True          # Kurzform (119): nur im Konzept zu aendern, kein grosses Formular
+    if offen and reel:                     # oben der Satz des Reels statt "Wunsch aufschreiben, Verbessern"
+        k.hinweis = k.t(TEXTE, "reel_satz")
     fertig = fertig_erlaubt(d, werk, gesendet)
     eigen = (_kurz(zeile.get("thema")) or _kurz(zeile.get("titel"))) if zeile else ""
     titel = eigen or _wt(k, "titel")
