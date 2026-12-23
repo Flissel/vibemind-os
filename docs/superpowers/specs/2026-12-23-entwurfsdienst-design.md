@@ -345,3 +345,25 @@ das Ausrollen.
 Aufbau der Dateien unter `spaces/entwurf`, Form der Warteseite, Wortlaut der Fehlertexte,
 Tabellen der SQLite-Datei, Wortlaut des Auftrags an Open Design, Einrichtungs-Skript der
 Distro, Erzeugung der Auftragskennung.
+
+## 11. Nachtrag aus dem Bau von Stufe 1 (23.12.)
+
+Abschnitt 5.1 verspricht, dass ein Prototyp keine Anfragen an andere lokale Dienste
+schicken kann. Die dort genannte Inhaltsrichtlinie allein hält das nicht: Eine Seite
+konnte sich in Chrome und Edge selbst auf eine andere Adresse umleiten und so eine
+Anfrage auslösen. Gebaut ist deshalb zusätzlich:
+
+- **Rahmenseite.** Öffnet der Browser eine Seite oder SVG-Datei eines Prototyps als
+  eigenes Dokument, bekommt er eine eigene Seite ohne Skript, die den Prototyp in einem
+  abgeschotteten Rahmen (`iframe` mit `sandbox`) zeigt. Die Rahmenseite trägt
+  `frame-src 'self'` und `frame-ancestors 'none'`, der Inhalt `frame-ancestors 'self'`.
+- **`sandbox` in der Richtlinie.** Cookies gelten je Rechnername, nicht je Port. Der
+  eigene Port allein trennt sie also nicht, die Abschottung schon.
+
+Gemessen in Chrome und Edge: Umleitung per Skript, Meta-Umleitung, Links, neue Fenster,
+Formulare, `fetch` und Bilder erreichen einen anderen lokalen Dienst nicht mehr.
+
+Per Richtlinie nicht zu sperren sind drei Wege: WebRTC (senden und empfangen mit einer
+mitwirkenden Gegenstelle), `<link rel="prerender">` (der Browser schickt eine einzelne
+Anfrage, der Prototyp sieht keine Antwort) und ein bewusster Strg- oder Mittelklick auf
+einen fremden Link.

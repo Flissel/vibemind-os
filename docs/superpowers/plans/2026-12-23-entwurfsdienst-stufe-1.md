@@ -43,6 +43,7 @@
 - **Auslaufen.** Nach Abbruch, Zeitgrenze oder Neustart bittet der Dienst das Werkzeug um Abbruch und wartet, bis der alte Lauf endet (höchstens 30 Minuten), bevor der nächste beginnt.
 - **Dateiabruf** über `files/<pfad>` statt `raw/<pfad>`, weil `raw` HTML umbauen könnte und das ohne das Werkzeug nicht zu prüfen ist. Weicht die Größe von der Liste ab, steht das im Auftrag.
 - **Inhaltsrichtlinie mit `sandbox`** (ohne `allow-same-origin`): Cookies gelten je Rechnername, nicht je Port. Ohne `sandbox` könnte ein Prototyp Cookies anderer Dienste auf `127.0.0.1` lesen.
+- **Rahmenseite (im Bau festgelegt):** Die Richtlinie aus Task 7 hindert eine Seite nicht daran, sich selbst umzuleiten. HTML und SVG gehen deshalb nur mit `Sec-Fetch-Dest: iframe` oder `image` direkt heraus, sonst kommt eine skriptlose Rahmenseite; `RICHTLINIE` trägt `frame-ancestors 'self'` statt `'none'`. Näheres im Entwurf, Abschnitt 11. Wo Task 7 anderes sagt, gilt dieser Punkt.
 - **Wieder bestellen:** Steht die Karte schon auf `fehler` oder `abgebrochen`, bestellt ein erneuter Aufruf neu, auf derselben Karte.
 - **Marke:** `idea_prototyp` nimmt wahlweise `marke`; fehlt sie, entscheidet der Dienst.
 
