@@ -3,7 +3,10 @@
 Dieser Entwurf setzt den Entwurf „Desktop per Sprache führen“ vom 22.12.2026 fort
 (`docs/superpowers/specs/2026-12-22-desktop-per-sprache-design.md`, Zweig `cc/desktop-sprache`). Dort steht hinter
 der Leitstelle ein zweiter Ausführer als Platzhalter. Hier steht, wie das offene Projekt Freefall an diese Stelle
-kommt. Gebaut wird erst nach der Abnahme durch den Betreiber.
+kommt.
+
+**Abgenommen vom Betreiber am 23.12.2026 um 20:42 Uhr**, mit den vier Empfehlungen unter „Offene Punkte“: erst
+eine App je Aufgabe, 150 Aufrufe am Tag für den Planer, die veröffentlichte Version, der Browser noch nicht als Ziel.
 
 ## Absicht
 
@@ -244,7 +247,7 @@ Stufe 1 setzt voraus, dass der Zweig `cc/desktop-sprache` abgenommen und zusamme
 - Die vorhandenen Tests des Platzhalters zu Adresse und Erreichbarkeit bleiben gültig.
 - Kein Test ruft ein Modell, startet Freefall oder klickt.
 
-## Offene Punkte für den Betreiber
+## Offene Punkte für den Betreiber (alle vier am 23.12.2026 nach der Empfehlung entschieden)
 
 1. Erst eine App je Aufgabe (Weg A), der ganze Schirm später? Empfehlung: ja. Es ist der Teil, der unter Windows
    heute vorgesehen ist.
