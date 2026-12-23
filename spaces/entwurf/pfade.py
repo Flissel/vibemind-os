@@ -67,7 +67,10 @@ def _ist_verknuepfung(info: os.stat_result) -> bool:
 
 
 def datei_im_ordner(ordner: Path, teile: tuple[str, ...]) -> Path | None:
-    """Pfad einer regulaeren Datei unter `ordner`, sonst None. Kein Teil darf eine Verknuepfung sein."""
+    """Pfad einer regulaeren Datei unter `ordner`, sonst None. Kein Teil darf eine Verknuepfung sein.
+
+    Die Teile muessen, bis auf Gross und Klein, die wirklichen Namen sein.
+    """
     pfad = ordner
     try:
         info = os.lstat(ordner)
@@ -78,8 +81,10 @@ def datei_im_ordner(ordner: Path, teile: tuple[str, ...]) -> Path | None:
                 return None
         if not stat.S_ISREG(info.st_mode):
             return None
-        if not pfad.resolve(strict=True).is_relative_to(ordner.resolve(strict=True)):
-            return None
-    except (OSError, ValueError):  # ValueError: Nullzeichen im Namen
+        wirklich = pfad.resolve(strict=True).relative_to(ordner.resolve(strict=True)).parts
+    except (OSError, ValueError):  # ValueError: Nullzeichen im Namen, oder die Datei liegt nicht unter `ordner`
+        return None
+    # Windows kennt jede Datei auch unter einem Kurznamen: GEHEIM~1.CSS kann geheimnisvoll.css2 sein.
+    if [teil.casefold() for teil in wirklich] != [teil.casefold() for teil in teile]:
         return None
     return pfad

@@ -1,6 +1,7 @@
 """Auslieferung: Wege zu den Fassungen, Koepfe auf jeder Antwort, kein Weg aus dem Ordner hinaus."""
 from __future__ import annotations
 
+import html
 import http.client
 import io
 import json
@@ -12,7 +13,7 @@ import pytest
 
 from spaces.entwurf import auslieferung, pfade
 from spaces.entwurf.ablage import Ablage
-from spaces.entwurf.tests.test_steuerung import Laufend, status_von
+from spaces.entwurf.tests.laufend import Laufend, status_von
 
 START = "<!doctype html><title>Stadtfest</title><h1>Losbude &amp; Riesenrad ü</h1>\r\n".encode()
 GEHEIM = b"Losbude mit Riesenrad"
@@ -41,10 +42,12 @@ def dienst(ablage):
 
 @pytest.fixture
 def hole(dienst):
-    """Schickt den Weg Byte fuer Byte wie angegeben; kein Client glaettet ihn."""
-    def hole(weg: str | bytes, methode: str = "GET", *weitere: str, host: str | None = None) -> Antwort:
+    """Schickt den Weg Byte fuer Byte wie angegeben; kein Client glaettet ihn. Ohne `fuer` wie aus dem Rahmen."""
+    def hole(weg: str | bytes, methode: str = "GET", *weitere: str, host: str | None = None,
+             fuer: tuple[str, ...] = ("iframe",)) -> Antwort:
         weg = weg if isinstance(weg, bytes) else weg.encode()
         zeilen = [f"Host: {host or f'127.0.0.1:{dienst.port}'}", *weitere]
+        zeilen[1:1] = [f"Sec-Fetch-Dest: {wert}" for wert in fuer]
         return Antwort(dienst.roh(methode.encode() + b" " + weg + b" HTTP/1.1\r\n" + "\r\n".join(zeilen).encode()
                                   + b"\r\n\r\n"))
     return hole
@@ -69,6 +72,19 @@ def legen(ablage, kennung, name, inhalt=b"x", n=1) -> Path:
     datei.parent.mkdir(parents=True, exist_ok=True)
     datei.write_bytes(inhalt)
     return datei
+
+
+def kurzname(pfad: Path) -> str:
+    """Der 8.3-Name, den Windows einem langen Namen zusaetzlich gibt."""
+    if os.name != "nt":
+        pytest.skip("Kurznamen gibt es nur unter Windows")
+    import ctypes
+    puffer = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.kernel32.GetShortPathNameW(str(pfad), puffer, len(puffer))
+    kurz = Path(puffer.value).name
+    if not kurz or kurz.lower() == pfad.name.lower():
+        pytest.skip("Kurznamen sind auf diesem Laufwerk abgeschaltet")
+    return kurz
 
 
 # --- Dateien ---
@@ -108,10 +124,27 @@ def test_ordner_zeigt_seine_startseite(hole, ablage):
     legen(ablage, kennung, "leer/a.css")
     for vorn in (f"/{kennung}/", f"/{kennung}/fassung/1/"):
         assert hole(vorn + "seiten/").inhalt == b"innen"
-        assert hole(vorn + "seiten").inhalt == b"innen"
         assert hole(vorn + "leer/").status == 404
         assert hole(vorn + "leer").status == 404
         assert hole(vorn + "index.html/").status == 404
+
+
+def test_gross_und_klein_wie_im_dateisystem(hole, ablage):
+    kennung = fertig(ablage)
+    if not (ablage.fassung_ordner(kennung, 1) / "INDEX.HTML").exists():
+        pytest.skip("Das Dateisystem unterscheidet Gross und Klein")
+    legen(ablage, kennung, "Seiten/Über.html", b"innen")
+    assert hole(f"/{kennung}/INDEX.HTML").inhalt == START + b"1"
+    assert hole(f"/{kennung}/sEITEN/%C3%BCBER.Html").inhalt == b"innen"
+
+
+def test_kurzname_umgeht_die_endung_nicht(hole, ablage):
+    kennung = fertig(ablage)
+    datei = legen(ablage, kennung, "geheimnisvoll.css2", GEHEIM)
+    kurz = kurzname(datei)
+    assert kurz.lower().endswith(".css")
+    assert datei.with_name(kurz).read_bytes() == GEHEIM
+    assert hole(f"/{kennung}/{kurz}").status == 404
 
 
 def test_abfrage_stoert_nicht(hole, ablage):
@@ -172,6 +205,25 @@ def test_umleitungen(hole, ablage):
         assert antwort.koepfe.get_all("Location") == [ziel]
 
 
+def test_ordner_ohne_schraegstrich_leitet_um(hole, ablage):
+    kennung = fertig(ablage)
+    legen(ablage, kennung, "seiten/index.html")
+    legen(ablage, kennung, "über uns/50%25 & 'mehr'/index.html")
+    legen(ablage, kennung, "leer/a.css")
+    legen(ablage, kennung, "stil.css/index.html")
+    for vorn in (f"/{kennung}/", f"/{kennung}/fassung/1/"):
+        for weg, ziel in [("seiten", "seiten/"), ("seiten?x=//example.org", "seiten/"), ("stil.css", "stil.css/"),
+                          ("%73eiten", "seiten/"),
+                          ("%C3%BCber%20uns/50%2525%20&%20'mehr'", "%C3%BCber%20uns/50%2525%20%26%20%27mehr%27/")]:
+            for fuer in (("iframe",), ("document",), ()):
+                antwort = hole(vorn + weg, fuer=fuer)
+                assert (antwort.status, antwort.inhalt) == (302, b"")
+                assert antwort.koepfe.get_all("Location") == [vorn + ziel]
+                assert hole(vorn + ziel).status == 200
+        for weg in ("leer", "fehlt", "seiten/fehlt", "index.html/index.html"):
+            assert hole(vorn + weg).status == 404
+
+
 @pytest.mark.parametrize("weg", [
     "//example.org", "//example.org/", "///example.org", "/%2f%2fexample.org", "/%2fexample.org", "/\\example.org",
     "http://example.org", "http://example.org/{k}", "https:/{k}", "//{k}.example.org", "/{k}.example.org",
@@ -192,8 +244,8 @@ def test_keine_offene_umleitung(hole, ablage, weg):
     "/{k}/fassung/1/%2e%2e/fassung-1/index.html", "/{k}/fassung/1//index.html", "/{k}/index.html%20",
     "/{k}/index.html.", "/{k}/./index.html", "/{k}/index.html::$DATA", "/{k}/index.html:strom.html",
     "/{k}/index.html:strom", "/{k}/css::$INDEX_ALLOCATION/a.css", "/{k}/%252e%252e/x", "/{k}/%ff",
-    "/{k}/%c0%ae%c0%ae/x",
-    "/{k}/%ed%a0%80.html", "/{k}/nul", "/{k}/con.html", "/{k}/%5c%5c127.0.0.1%5cx%5ca.html", "/{k}/index.html%3Fx",
+    "/{k}/%c0%ae%c0%ae/x", "/{k}/%ed%a0%80.html", "/{k}/nul", "/{k}/con.html",
+    "/{k}/%5c%5c127.0.0.1%5cx%5ca.html", "/{k}/index.html%3Fx",
     "/{k}/..", "/{k}/../", "/{k}/.", "/{k}/fassung-1/index.html", "/{k}/" + "a" * 300 + ".html",
     "/{k}/../../auftraege.sqlite", "/{k}/%2e%2e%2f%2e%2e%2fauftraege.sqlite", "/{k}/..%5c..%5cauftraege.sqlite",
     "/{k}/fassung/1/../../../auftraege.sqlite", "/auftraege.sqlite", "/../auftraege.sqlite", "/./auftraege.sqlite",
@@ -206,9 +258,10 @@ def test_ausbruch(hole, ablage, weg):
     if os.name == "nt":  # Nebenstrom an einer erlaubten Datei
         Path(f"{startseite}:strom").write_bytes(GEHEIM)
         Path(f"{startseite}:strom.html").write_bytes(GEHEIM)
-    antwort = hole(weg.format(k=kennung, a=andere))
-    assert antwort.status == 404
-    assert json.loads(antwort.inhalt) == {"fehler": "Diese Seite gibt es nicht"}
+    for fuer in (("iframe",), ("document",)):
+        antwort = hole(weg.format(k=kennung, a=andere), fuer=fuer)
+        assert antwort.status == 404
+        assert json.loads(antwort.inhalt) == {"fehler": "Diese Seite gibt es nicht"}
 
 
 def test_rohe_bytes_im_weg(hole, ablage):
@@ -271,6 +324,76 @@ def test_unbekannte_kennungen_sehen_gleich_aus(hole, ablage):
     assert status_von(antworten.pop()) == 404
 
 
+# --- Rahmen ---
+
+def rahmen_src(antwort: Antwort) -> str:
+    """Adresse im Rahmen, so wie der Browser sie liest."""
+    treffer = re.findall(r'<iframe [^>]*src="([^"]*)"', antwort.inhalt.decode())
+    assert len(treffer) == 1
+    return html.unescape(treffer[0])
+
+
+@pytest.mark.parametrize("fuer", [(), ("document",), ("iframe", "iframe"), ("document", "iframe"), ("Iframe",),
+                                  ("iframe, iframe",), ("frame",), ("embed",), ("object",), ("empty",), ("",)], ids=str)
+def test_html_nur_im_rahmen(hole, ablage, fuer):
+    kennung = fertig(ablage, titel="<script>x</script>\"'&")
+    for weg in (f"/{kennung}/", f"/{kennung}/index.html", f"/{kennung}/fassung/1/", f"/{kennung}/fassung/1/index.html"):
+        antwort = hole(weg + "?x=<b>", fuer=fuer)
+        text = antwort.inhalt.decode()
+        assert (antwort.status, antwort.koepfe["Content-Type"]) == (200, "text/html; charset=utf-8")
+        assert antwort.koepfe.get_all("Content-Security-Policy") == [auslieferung.RICHTLINIE_RAHMEN]
+        assert rahmen_src(antwort) == weg + "?innen"
+        assert 'sandbox="allow-scripts allow-forms allow-modals"' in text and 'title="' in text
+        assert "<title>&lt;script&gt;x&lt;/script&gt;&quot;&#x27;&amp;</title>" in text
+        assert "<script" not in text and "<b>" not in text and "Losbude" not in text
+        innen = hole(rahmen_src(antwort))
+        assert innen.inhalt == START + b"1"
+        assert innen.koepfe.get_all("Content-Security-Policy") == [auslieferung.RICHTLINIE]
+
+
+@pytest.mark.parametrize(("name", "roh", "src"), [
+    ("seiten/über uns.html", "seiten/%c3%bcber%20uns.html", "seiten/%C3%BCber%20uns.html"),
+    ("a'b&amp;`c.html", "a'b&amp;`c.html", "a%27b%26amp%3B%60c.html"),
+    ("100%25#x.html", "100%2525%23x.html", "100%2525%23x.html"),
+    ("Ordner '1'/index.html", "Ordner%20'1'/", "Ordner%20%271%27/"),
+    ("”onload=x.html", "%E2%80%9Donload=x.html", "%E2%80%9Donload%3Dx.html"),
+])
+def test_adresse_im_rahmen(hole, ablage, name, roh, src):
+    kennung = fertig(ablage)
+    legen(ablage, kennung, name, b"innen")
+    for vorn in (f"/{kennung}/", f"/{kennung}/fassung/1/"):
+        antwort = hole(vorn + roh, fuer=("document",))
+        assert f'src="{vorn}{src}?innen"' in antwort.inhalt.decode()
+        assert hole(rahmen_src(antwort)).inhalt == b"innen"
+
+
+def test_nur_html_bekommt_einen_rahmen(hole, ablage):
+    kennung = fertig(ablage)
+    for name in ("a.css", "a.js", "s.woff2", "a.json", "a.svg", "a.png", "a.jpg", "a.webp"):
+        legen(ablage, kennung, name, b"inhalt")
+        for fuer in ((), ("document",), ("script",)):
+            antwort = hole(f"/{kennung}/{name}", fuer=fuer)
+            assert (antwort.status, antwort.inhalt) == (200, b"inhalt")
+            assert antwort.koepfe.get_all("Content-Security-Policy") == [auslieferung.RICHTLINIE]
+
+
+def test_kein_rahmen_um_andere_antworten(hole, ablage):
+    wartend, kennung = bestellen(ablage, "Umzug"), fertig(ablage)
+    for weg, status in [(f"/{wartend}/", 200), (f"/{kennung}", 302), (f"/{kennung}/fehlt.html", 404),
+                        (f"/{kennung}/fassung/2/", 404), (f"/{wartend}/index.html", 404), ("/x", 404)]:
+        for fuer in ((), ("document",)):
+            antwort = hole(weg, fuer=fuer)
+            assert antwort.status == status
+            assert b"<iframe" not in antwort.inhalt
+            assert antwort.koepfe.get_all("Content-Security-Policy") == [auslieferung.RICHTLINIE]
+
+
+def test_verschwundene_datei_bekommt_keinen_rahmen(hole, ablage, monkeypatch):
+    kennung = fertig(ablage)
+    monkeypatch.setattr(Path, "read_bytes", lambda _: open(ablage.daten / "fehlt", "rb"))
+    assert hole(f"/{kennung}/", fuer=("document",)).status == 404
+
+
 # --- Solange es keine Fassung gibt ---
 
 @pytest.mark.parametrize("baut", [False, True])
@@ -325,8 +448,11 @@ def test_richtlinie():
     assert auslieferung.RICHTLINIE == (
         "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; "
-        "frame-ancestors 'none'; base-uri 'none'; sandbox allow-scripts allow-forms allow-modals")
+        "frame-ancestors 'self'; base-uri 'none'; sandbox allow-scripts allow-forms allow-modals")
     assert "allow-same-origin" not in auslieferung.RICHTLINIE
+    assert auslieferung.RICHTLINIE_RAHMEN == (
+        "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; form-action 'none'; "
+        "frame-ancestors 'none'; base-uri 'none'")
 
 
 def test_koepfe_auf_jeder_antwort(dienst, hole, ablage, monkeypatch):
@@ -338,11 +464,13 @@ def test_koepfe_auf_jeder_antwort(dienst, hole, ablage, monkeypatch):
         (414, hole("/" + "x" * 70_000)), (431, hole("/", "GET", "X: " + "x" * 70_000)),
         (505, Antwort(dienst.roh(b"GET / HTTP/2.0\r\n\r\n"))),
     ]
+    rahmen = hole(f"/{kennung}/", fuer=())
     monkeypatch.setattr(ablage, "hole", lambda _: 1 / 0)
     antworten.append((500, hole(f"/{kennung}/")))
-    for erwartet, antwort in antworten:
+    for erwartet, antwort in [*antworten, (200, rahmen)]:
         assert antwort.status == erwartet
-        for name, wert in [("Content-Security-Policy", auslieferung.RICHTLINIE), ("X-Content-Type-Options", "nosniff"),
+        richtlinie = auslieferung.RICHTLINIE_RAHMEN if antwort is rahmen else auslieferung.RICHTLINIE
+        for name, wert in [("Content-Security-Policy", richtlinie), ("X-Content-Type-Options", "nosniff"),
                            ("Referrer-Policy", "no-referrer"), ("Cache-Control", "no-store")]:
             assert antwort.koepfe.get_all(name) == [wert], (erwartet, name)
         assert "Access-Control-Allow-Origin" not in antwort.koepfe
@@ -373,12 +501,13 @@ def test_head(hole, ablage):
     wartend, kennung = bestellen(ablage, "Umzug"), fertig(ablage)
     legen(ablage, kennung, "a.js", b"x" * 1000)
     for weg in (f"/{kennung}/", f"/{kennung}/a.js", f"/{wartend}/", f"/{kennung}", "/x"):
-        voll, kopf = hole(weg), hole(weg, "HEAD")
-        assert kopf.inhalt == b""
-        assert kopf.status == voll.status
-        del voll.koepfe["Date"], kopf.koepfe["Date"]
-        assert kopf.koepfe.items() == voll.koepfe.items()
-        assert kopf.koepfe["Content-Length"] == str(len(voll.inhalt))
+        for fuer in (("iframe",), ("document",)):
+            voll, kopf = hole(weg, fuer=fuer), hole(weg, "HEAD", fuer=fuer)
+            assert kopf.inhalt == b""
+            assert kopf.status == voll.status
+            del voll.koepfe["Date"], kopf.koepfe["Date"]
+            assert kopf.koepfe.items() == voll.koepfe.items()
+            assert kopf.koepfe["Content-Length"] == str(len(voll.inhalt))
 
 
 def test_host(dienst, hole, ablage):

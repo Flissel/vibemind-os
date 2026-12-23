@@ -149,3 +149,20 @@ def test_ordner_selbst_darf_hinter_einer_verknuepfung_liegen(tmp_path):
     (echt / "a.html").write_bytes(b"x")
     _ordner_verknuepfen(echt, tmp_path / "daten")
     assert datei_im_ordner(tmp_path / "daten", ("a.html",)) == tmp_path / "daten" / "a.html"
+
+
+def test_anderer_name_derselben_datei_gilt_nicht(tmp_path, monkeypatch):
+    # So antwortet Windows auf einen Kurznamen: GEHEIM~1.CSS ist in Wahrheit geheimnisvoll.css2.
+    (tmp_path / "GEHEIM~1.CSS").write_bytes(b"x")
+    assert datei_im_ordner(tmp_path, ("GEHEIM~1.CSS",)) is not None
+    echt = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda pfad, strict=False: (
+        echt(pfad, strict).with_name("geheimnisvoll.css2") if pfad.name == "GEHEIM~1.CSS" else echt(pfad, strict)))
+    assert datei_im_ordner(tmp_path, ("GEHEIM~1.CSS",)) is None
+
+
+def test_gross_und_klein_entscheidet_das_dateisystem(tmp_path):
+    (tmp_path / "Seiten").mkdir()
+    (tmp_path / "Seiten" / "Über.html").write_bytes(b"x")
+    erwartet = (tmp_path / "seiten").exists()
+    assert (datei_im_ordner(tmp_path, ("sEITEN", "üBER.HTML")) is not None) == erwartet

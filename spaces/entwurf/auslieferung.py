@@ -1,14 +1,23 @@
 """Auslieferung des Entwurfsdienstes: zeigt fertige Prototypen im Browser des Betreibers, nur lesend.
 
-Die Seiten hat ein Modell gebaut, sie gelten als fremd. Zwei Dinge halten sie im Zaum: die
-Inhaltsrichtlinie auf jeder Antwort und die Pfadpruefung vor jeder Datei. Einen Schluessel gibt es
-nicht; Anfragen mit Origin sind erlaubt, weil eine Seite in der Sandbox "Origin: null" schickt.
+Die Seiten hat ein Modell gebaut, sie gelten als fremd. Drei Dinge halten sie im Zaum: die
+Inhaltsrichtlinie auf jeder Antwort, die Pfadpruefung vor jeder Datei und der Rahmen um jede Seite.
+Einen Schluessel gibt es nicht; Anfragen mit Origin sind erlaubt, weil eine Seite in der Sandbox
+"Origin: null" schickt.
+
+Der Rahmen: Keine Richtlinie hindert eine Seite daran, sich selbst zu einer anderen Adresse zu
+schicken, etwa zu einem anderen Dienst auf diesem Rechner. Das kann nur eine Seite darum herum, mit
+`frame-src 'self'`. Darum gibt es HTML nur, wenn der Browser es fuer einen Rahmen holt; sonst kommt
+unsere eigene Rahmenseite. Ob es ein Rahmen ist, sagt `Sec-Fetch-Dest`: Den Kopf setzt der Browser,
+eine Seite kann ihn nicht faelschen.
+
+Was bleibt: WebRTC laesst sich mit keiner Richtlinie sperren.
 """
 from __future__ import annotations
 
 import html
 import re
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from spaces.entwurf import pfade
 from spaces.entwurf.ablage import Ablage, Auftrag
@@ -18,7 +27,13 @@ from spaces.entwurf.netz import HOST, Anfrage, Server
 RICHTLINIE = (
     "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; "
-    "frame-ancestors 'none'; base-uri 'none'; sandbox allow-scripts allow-forms allow-modals"
+    "frame-ancestors 'self'; base-uri 'none'; sandbox allow-scripts allow-forms allow-modals"
+)
+
+# Ohne `sandbox`: Sonst haette der Rahmen keine Herkunft, und `frame-ancestors 'self'` des Inhalts passte nie.
+RICHTLINIE_RAHMEN = (
+    "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; form-action 'none'; "
+    "frame-ancestors 'none'; base-uri 'none'"
 )
 
 _NUMMER = re.compile(r"[1-9][0-9]{0,3}")
@@ -68,11 +83,11 @@ class _Griff(Anfrage):
             if not _NUMMER.fullmatch(angabe) or (nummer := int(angabe)) > auftrag.fassung:
                 raise _NichtGefunden
             if schraegstrich:
-                self._datei(auftrag, nummer, pfad)
+                self._datei(auftrag, nummer, f"/{auftrag.kennung}/fassung/{nummer}/", pfad)
             else:
                 self._umleiten(f"/{auftrag.kennung}/fassung/{nummer}/")
         elif auftrag.fassung:
-            self._datei(auftrag, auftrag.fassung, rest)
+            self._datei(auftrag, auftrag.fassung, f"/{auftrag.kennung}/", rest)
         elif not rest:
             self.antworten(200, _standseite(auftrag), pfade.INHALTSTYPEN[".html"])
         else:
@@ -93,31 +108,60 @@ class _Griff(Anfrage):
             raise _NichtGefunden from None
 
     def _umleiten(self, ziel: str) -> None:
-        # `ziel` besteht nur aus geprueften Werten und beginnt mit "/<Kennung>", fuehrt also nie zu einem anderen Host.
+        # `ziel` ist aus geprueften Teilen neu gebaut und beginnt mit "/<Kennung>/", bleibt also auf diesem Host.
         self.antworten(302, b"", "text/plain; charset=utf-8", {"Location": ziel})
 
-    def _datei(self, auftrag: Auftrag, nummer: int, pfad: str) -> None:
-        teile: tuple[str, ...] | None = ()
-        if pfad:
-            teile = pfade.teile(pfad.removesuffix("/"))  # immer zuerst: Nur `teile` haelt Nebenstroeme ab
-            if teile is None:
-                raise _NichtGefunden
+    def _datei(self, auftrag: Auftrag, nummer: int, vorn: str, pfad: str) -> None:
+        """Beantwortet `pfad` aus einer Fassung. `vorn` ist der gepruefte Weg bis dorthin, mit Schraegstrich am Ende."""
+        # Immer zuerst: Nur `teile` haelt Nebenstroeme ab.
+        teile = pfade.teile(pfad.removesuffix("/")) if pfad else ()
+        if teile is None:
+            raise _NichtGefunden
+        weg = vorn + "/".join(quote(teil, safe="") for teil in teile)
         ordner = self.ablage.fassung_ordner(auftrag.kennung, nummer)
+        als_ordner = not pfad or pfad.endswith("/")
         datei = None
-        if not pfad.endswith("/") and pfade.endung(teile) in pfade.INHALTSTYPEN:
-            datei = pfade.datei_im_ordner(ordner, teile)
-        if datei is None:  # vielleicht ein Ordner
-            teile = (*teile, _STARTSEITE)
+        if not als_ordner and pfade.endung(teile) in pfade.INHALTSTYPEN:
             datei = pfade.datei_im_ordner(ordner, teile)
         if datei is None:
-            raise _NichtGefunden
+            datei = pfade.datei_im_ordner(ordner, (*teile, _STARTSEITE))
+            if datei is None:
+                raise _NichtGefunden
+            if not als_ordner:  # sonst zeigten relative Verweise der Seite eine Ebene zu hoch
+                self._umleiten(weg + "/")
+                return
+            if teile:
+                weg += "/"
         try:
             inhalt = datei.read_bytes()
         except OSError:  # seit der Pruefung verschwunden
             raise _NichtGefunden from None
-        endung = pfade.endung(teile)
+        endung = pfade.endung(datei.parts)
+        if endung == ".html" and self.kopf("Sec-Fetch-Dest") != "iframe":
+            self.koepfe = {**self.koepfe, "Content-Security-Policy": RICHTLINIE_RAHMEN}
+            inhalt = _rahmenseite(auftrag, weg)
         self.antworten(200, inhalt, pfade.INHALTSTYPEN[endung],
                        {"Access-Control-Allow-Origin": "null"} if endung in _MIT_CORS else None)
+
+
+def _rahmenseite(auftrag: Auftrag, weg: str) -> bytes:
+    # "?innen" liest niemand. Ohne den Zusatz haette der Rahmen dieselbe Adresse wie die Seite, und das
+    # lehnen Browser ab.
+    return f"""<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(auftrag.titel)}</title>
+<style>
+html, body, iframe {{ display: block; width: 100%; height: 100%; margin: 0; border: 0; }}
+</style>
+</head>
+<body>
+<iframe title="Prototyp" sandbox="allow-scripts allow-forms allow-modals" src="{html.escape(weg)}?innen"></iframe>
+</body>
+</html>
+""".encode()
 
 
 def _standseite(auftrag: Auftrag) -> bytes:
