@@ -152,11 +152,15 @@ Festlegungen der Koordination im Auftrag des Betreibers, soweit nicht anders ver
 ### Fremder Text
 
 - F19: Alles, was Freefall ausgibt, gilt als fremder Text: gekürzt, von Steuerzeichen befreit, in Spur und
-  Ergebnis, nie im Log. Über Erfolg entscheidet allein der Endwert, nicht der Wortlaut.
+  Ergebnis, nie im Log. Ein Satz in der Ausgabe macht eine Aufgabe nie zum Erfolg.
+- F20: Endwert 0 allein heißt nicht „fertig“: Er steht auch für einen Stopp per zweimal Esc. Als fertig gilt eine
+  Aufgabe nur bei Endwert 0, wenn weder die Leitstelle angehalten hat noch der Client einen Stopp meldet. Woran der
+  Stopp in der Ausgabe sicher zu erkennen ist, hält Stufe 0 fest; bis dahin gilt ein Lauf, den unser Sprachdienst
+  als gestoppt sah, als gestoppt.
 
 ### Woher das Programm kommt
 
-- F20: Für Stufe 0 und den Vergleich wird die veröffentlichte Version 0.3.0 benutzt, die der Betreiber selbst
+- F21: Für Stufe 0 und den Vergleich wird die veröffentlichte Version 0.3.0 benutzt, die der Betreiber selbst
   installiert. Der Fork im Desktop Space dient zum Lesen und für spätere Änderungen. Aus dem Fork wird in dieser
   Stufe nichts gebaut.
 
