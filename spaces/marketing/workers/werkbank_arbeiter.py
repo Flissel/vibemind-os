@@ -846,13 +846,15 @@ def _motive(c: _Lauf, werk: dict) -> str | None:
     je_szene: dict[str, tuple[dict, list[dict]]] = {}
     # in jedem Durchlauf alle fertigen Bilder des Auftrags (nur fehlende werden geladen, sonst nur ein Blick auf die
     # Datei): das neue Reel und jedes neue Rendern brauchen auch die alten, und das Aufraeumen kann sie entfernt haben
+    # je Auftrag, Motiv UND Fassung als endgueltig weg erkannt: diese Fassung nie wieder fragen; ein neues "Bild neu"
+    # (Fassung + 1, dieselbe id) wird wieder geholt
+    weg = c.gedaechtnis["motiv_weg"]
+    ist_weg = lambda z: (aid, z.get("id"), z.get("fassung")) in weg    # noqa: E731
     nie: list[str] = []
-    weg = c.gedaechtnis["motiv_weg"]          # schon als endgueltig weg erkannt: nie wieder fragen
-    geholt = set(_motive_holen(c, aid, [z for z in zeilen if z.get("stand") == "fertig" and z.get("id") not in weg],
-                               nie))
-    weg.update(nie)
+    geholt = set(_motive_holen(c, aid, [z for z in zeilen if z.get("stand") == "fertig" and not ist_weg(z)], nie))
+    weg.update((aid, z["id"], z.get("fassung")) for z in zeilen if z.get("id") in nie)
     for z in fertig:
-        if z["id"] in nie:
+        if z["id"] in nie or ist_weg(z):    # in diesem oder einem frueheren Durchlauf (dann scheiterte das Melden)
             _bild_kommt_nie(c, aid, z)      # am Server endgueltig weg: Hinweis, gesehen, das alte Bild bleibt
             gesehen.append(z["id"])
             continue

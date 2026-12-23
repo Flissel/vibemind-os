@@ -1137,3 +1137,44 @@ def test_keine_szene_nennt_den_abschnitt_einmal_gesehen(bild_neu, zusammen, capl
             assert lauf(api, F) == "video"
     assert api.rufe("motive_erledigt") == [{"aid": AID_A, "ids": [mid(2, 1)]}] and api.rufe("motiv_einsetzen") == []
     assert sum("ohne passende Szene" in r.getMessage() for r in caplog.records) == 1
+
+
+# --- Fix-Runde 2: der Merker "endgueltig weg" gilt je Fassung ------------------------------------------------------
+
+def test_weg_in_fassung_2_neues_bild_in_fassung_3_kommt_an(bild_neu, ton_da, zusammen):
+    F, api = bild_neu, ton_da
+    api.werke = [fertiges_reel(video_fassung=0)]
+    api.nehmen.pop(AID_A, None)
+    api.stand = zwei_fassungen()
+    api.motiv_fehler["motiv_holen"] = ApiFehler(404, "Das Bild gibt es nicht.")
+    assert lauf(api, F) == "video" and api.zaehlt("hinweis") == 1          # Fassung 2: Hinweis, gesehen, frei
+    # der Betreiber bestellt noch einmal neu: dieselbe id, Fassung 3, mit Datei
+    api.stand = stand_m(zeile_m(1, 0, "fertig", fassung=3), zeile_m(2, 1, "fertig", erledigt=True))
+    assert lauf(api, F) == "motiv"
+    assert api.rufe("motiv_holen")[-1] == {"aid": AID_A, "name": "m01-0-3-1.jpg", "ziel": "m01-0-f3.jpg"}
+    (e,) = api.rufe("motiv_einsetzen")
+    assert e["ids"] == [mid(1, 0)] and e["bild"]["schritte"][0]["datei"] == "auftrag/m01-0-f3.jpg"
+    # die Datenbank setzt Szene 1 zurueck (ton_aus_variante 1, Variante 2): gerendert aus dem behaltenen Ton
+    api.stand["motive"][0]["erledigt"] = True
+    s1 = reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1, bild=e["bild"])
+    w = fertiges_reel(video_veraltet=True, alle_fertig=False)
+    w["szenen"][0] = {**s1, "stand": "text_ok"}
+    api.werke, api.nehmen[AID_A] = [w], s1
+    assert lauf(api, F) == "clip" and len(F["sprechen"].gerufen) == 1
+    assert F["rendern"].aufrufe[-1].szene["bild"]["schritte"][0]["datei"] == "auftrag/m01-0-f3.jpg"
+
+
+def test_weg_und_melden_scheitert_sperrt_spaeter_nicht(bild_neu, zusammen):
+    # Holen 4xx -> gemerkt; das Melden scheitert erst mit 5xx, das Nachmelden dann mit 4xx: die Zeile bleibt
+    # ungesehen. Der naechste Durchlauf darf trotzdem nicht warten.
+    F = bild_neu
+    bilder_der_gliederung()
+    api = BildNeuApi([fertiges_reel(video_fassung=0)], motive=zwei_fassungen())
+    api.motiv_fehler["motiv_holen"] = ApiFehler(404, "Das Bild gibt es nicht.")
+    api.motiv_fehler["motive_erledigt"] = ApiFehler(503, "kurz weg")
+    assert lauf(api, F) == "video" and zusammen == [AID_A]
+    api.motiv_fehler["motive_erledigt"] = ApiFehler(404, "Unbekannter Auftrag")       # trifft das Nachmelden
+    assert lauf(api, F) == "video" and zusammen == [AID_A, AID_A]
+    assert api.zaehlt("motiv_holen") == 1 and api.zaehlt("hinweis") == 1
+    assert api.stand["motive"][0]["erledigt"] is True                     # neu gemeldet, diesmal angenommen
+    assert lauf(api, F) == "video" and zusammen == [AID_A] * 3
