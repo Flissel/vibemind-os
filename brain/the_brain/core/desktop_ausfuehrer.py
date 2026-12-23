@@ -1,0 +1,450 @@
+"""Der zweite Ausführer: ein fremdes Programm, das eine Desktop-Aufgabe anstelle der Schleife fährt.
+
+``nach_aufgabenstart`` (``desktop_schleife``) startet jede Aufgabe. ``fahrer`` sagt, womit:
+
+- ``VIBEMIND_DESKTOP_AUSFUEHRER``: ``schleife`` (Vorgabe) oder ``zweiter``. Ein Auftrag an die Leitstelle kann es
+  für sich anders wünschen, eine getippte Aufgabe nicht.
+- ``VIBEMIND_DESKTOP_ZWEITER_URL``: seine Adresse auf diesem Rechner, vorgesehen ist ``http://127.0.0.1:8181``.
+
+Keiner springt für den anderen ein: Kann der gewählte nicht, endet die Aufgabe mit Grund.
+
+**Nie zwei an der Maus.** Es gibt höchstens eine Fahrt. Ihr Platz wird erst frei, wenn der Faden des fremden
+Programms wirklich zu Ende ist, auch wenn die Aufgabe längst als ``reagiert_nicht`` geschlossen wurde. So lange
+startet weder er noch die Schleife etwas Neues (``haengt``). Das gilt nur in diesem Prozess.
+
+**Trockenlauf.** Ob echte Klicks an sind, weiß allein der Werkzeug-Dienst. Wie die Schleife liest die Fahrt es aus
+dem Aufgabenbuch (``trocken``); steht dort nicht klar "nein", gilt es als Trockenlauf.
+
+**Fremder Text.** Was das Programm meldet und antwortet, wird gekürzt und von Steuerzeichen befreit. Es landet in der
+Spur und im Ergebnis, nie im Log, und aus seiner Antwort zählt nur, ob ``zustand`` genau "fertig" ist.
+
+Angebunden ist noch nichts: ``ZweiterAusfuehrer`` ist ein Platzhalter, der sagt, warum er nicht fährt. Offen, bevor
+ein echtes Programm als ``verbindung`` dahinterkommt:
+
+- Die Sperrliste (Kennwortmanager, Bank, private Fenster) und der Vertrag je Schritt gelten für ein fremdes Programm
+  NICHT. Es klickt, was es will.
+- ``auftrag`` darf erst zurückkehren, auch mit einem Fehler, wenn das Programm die Maus wirklich losgelassen hat.
+- Startet das Gehirn neu, weiß es nichts mehr von einer Fahrt; das Programm arbeitet womöglich weiter. ``bereit``
+  muss das dann erkennen.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import socket
+import threading
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping, Optional, Protocol
+
+from . import frist
+from .desktop_bericht import grund_satz
+from .desktop_klicks import ID_MUSTER, ordner
+from .desktop_schleife import ZEITGRENZE_SEKUNDEN, FreigabeAusstehend, WerkzeugFehler
+
+logger = logging.getLogger(__name__)
+
+SCHALTER = "VIBEMIND_DESKTOP_AUSFUEHRER"      # schleife (Vorgabe) | zweiter
+ADRESSE = "VIBEMIND_DESKTOP_ZWEITER_URL"
+SCHLEIFE, ZWEITER = "schleife", "zweiter"
+AUSFUEHRER = (SCHLEIFE, ZWEITER)
+
+TAKT_S = 0.5               # so oft sieht der Wächter nach
+BUCH_TAKT_S = 5.0          # so oft fragt er den Werkzeug-Dienst, wenn er das Buch nicht selbst lesen kann
+BUCH_ZEIT_S = 5.0          # so lange wartet er dabei auf die Antwort
+HALT_WARTET_S = 5.0        # so lange darf das Programm nach dem Anhalten noch brauchen
+MAX_ERGEBNIS_ZEICHEN = 500                    # wie im Aufgabenbuch
+MAX_MELDUNG_ZEICHEN = 200
+MAX_SPUR_ZEILEN = 40       # gezählt wird weiter
+
+FREMDE_PORTS = (8765, 8766)
+_URL = re.compile(r"http://(127\.0\.0\.1|localhost|\[::1\]|host\.docker\.internal)(?::([0-9]{1,5}))?(?:/[\w./~-]*)?",
+                  re.IGNORECASE | re.ASCII)
+
+
+class Ausfuehrer(Protocol):
+    name: str
+    # True nur, wenn er im Trockenlauf von sich aus nichts anfasst: ``fuehre`` sagt ihm nicht, dass es einer ist.
+    kann_trocken: bool
+
+    def bereit(self) -> Optional[str]:
+        """None heißt bereit, sonst ein Grund-Code mit Satz in ``desktop_bericht``. Antwortet in wenigen Sekunden."""
+
+    def fuehre(self, auftrag: str, *, melden: Callable[[str], None], halt: threading.Event) -> dict:
+        """Fährt den Auftrag zu Ende: ``{"zustand", "ergebnis", "grund"?}``. Kehrt erst zurück, wenn die Maus frei ist."""
+
+    def stoppen(self) -> None:
+        """Sofort anhalten. Aus jedem Faden, auch mehrfach und auch, wenn nichts mehr läuft."""
+
+
+# --- Der Platzhalter -----------------------------------------------------------------------
+
+
+class ZweiterAusfuehrer:
+    """Das fremde Programm. ``verbindung`` ist die Stelle dafür: ``auftrag(text, melden, halt) -> dict``, ``stopp()``."""
+
+    name = ZWEITER
+    kann_trocken = False
+
+    def __init__(self, adresse: Optional[str], *, verbindung: Any = None, zeit_s: float = 2.0) -> None:
+        self._adresse = (adresse or "").strip()
+        self._verbindung, self._zeit_s = verbindung, zeit_s
+
+    def bereit(self) -> Optional[str]:
+        if not self._adresse:
+            return "zweiter_nicht_eingerichtet"
+        ziel = _ziel(self._adresse)
+        if ziel is None:
+            return "zweiter_adresse_unzulaessig"
+        if not _erreichbar(ziel, self._zeit_s):
+            return "zweiter_nicht_erreichbar"
+        return "zweiter_anbindung_fehlt" if self._verbindung is None else None
+
+    def fuehre(self, auftrag: str, *, melden: Callable[[str], None], halt: threading.Event) -> dict:
+        return self._verbindung.auftrag(auftrag, melden, halt)
+
+    def stoppen(self) -> None:
+        if self._verbindung is not None:
+            self._verbindung.stopp()
+
+
+def _ziel(adresse: str) -> Optional[tuple[str, int]]:
+    """Host und Port, nur auf diesem Rechner; ``None`` heißt unzulässig."""
+    treffer = _URL.fullmatch(adresse)
+    if treffer is None:
+        return None
+    host, port = treffer[1].lower().strip("[]"), int(treffer[2] or 80)
+    if not 1 <= port <= 65535 or port in FREMDE_PORTS:
+        return None
+    # "localhost" probiert unter Windows zuerst ::1, und das allein kostet die 2 s.
+    return "127.0.0.1" if host == "localhost" else host, port
+
+
+def _erreichbar(ziel: tuple[str, int], zeit_s: float) -> bool:
+    """Nimmt dort jemand einen TCP-Anschluss an? Im eigenen Faden: Für die Namensauflösung gilt keine Zeitgrenze."""
+    da = threading.Event()
+
+    def verbinden() -> None:
+        try:
+            with socket.create_connection(ziel, timeout=zeit_s):
+                da.set()
+        except Exception:  # noqa: BLE001 - jeder Fehler heißt: nicht erreichbar
+            pass
+
+    faden = threading.Thread(target=verbinden, name="desktop-zweiter-probe", daemon=True)
+    faden.start()
+    faden.join(zeit_s)
+    return da.is_set()
+
+
+# --- Die Wahl ------------------------------------------------------------------------------
+
+
+def gewaehlt(wunsch: Optional[str] = None, umgebung: Optional[Mapping[str, str]] = None) -> str:
+    """Wunsch vor Schalter vor Vorgabe. Ein unbekannter Wert kommt zurück, wie er ist."""
+    if wunsch is not None:
+        return wunsch
+    werte = os.environ if umgebung is None else umgebung
+    return (werte.get(SCHALTER) or "").strip().lower() or SCHLEIFE
+
+
+def fahrer(wunsch: Optional[str] = None, umgebung: Optional[Mapping[str, str]] = None) -> Optional[Callable]:
+    """Womit ``nach_aufgabenstart`` fährt; ``None`` ist die heutige Schleife."""
+    wahl = gewaehlt(wunsch, umgebung)
+    if wahl == SCHLEIFE:
+        return None
+    if wahl == ZWEITER:
+        werte = os.environ if umgebung is None else umgebung
+        return fremd_fahren(ZweiterAusfuehrer(werte.get(ADRESSE)))
+    return _niemand_fahren
+
+
+def _niemand_fahren(task_id: str, auftrag: str, *, werkzeug: Callable[[str, dict], Any], **_: Any) -> dict[str, Any]:
+    """Der Schalter nennt keinen bekannten Ausführer: Aufgabe schließen, statt einen zu raten."""
+    grund = "ausfuehrer_unbekannt"
+    return _abschliessen(werkzeug, task_id, "fehlgeschlagen", grund, grund_satz(grund))
+
+
+def _abschliessen(werkzeug: Callable[[str, dict], Any], task_id: str, zustand: str, grund: str, text: str, *,
+                  ausfuehrer: Optional[str] = None, aufrufe: int = 0, trocken: Optional[bool] = None,
+                  schon_beendet: bool = False) -> dict[str, Any]:
+    """Schließt das Buch und liefert dieselben Schlüssel wie ``fuehre_aufgabe``, dazu ``ausfuehrer``.
+
+    ``aufrufe`` zählt hier die Meldungen des Programms: Es schreibt nicht ins Buch, im Bericht sind das seine Schritte.
+    """
+    for versuch in range(0 if schon_beendet else 3):
+        try:
+            werkzeug("desktop_task_finish",
+                     {"task_id": task_id, "state": zustand, "result": text[:MAX_ERGEBNIS_ZEICHEN]})
+        except (WerkzeugFehler, FreigabeAusstehend) as fehler:
+            if "aufgabenbuch_unlesbar" in str(fehler) and versuch < 2:
+                time.sleep(0.1)  # Ein Stopp schreibt gerade dieselbe Datei; Windows lässt nur einen.
+                continue
+        break  # geschlossen, oder etwa inzwischen von außen beendet: Der Stand im Buch gilt.
+    return {"task_id": task_id, "zustand": zustand, "grund": grund, "ergebnis": text, "agentenlaeufe": 0,
+            "aufrufe": aufrufe, "trocken": trocken, "geplant": [], "ausfuehrer": ausfuehrer}
+
+
+# --- Die eine Fahrt ------------------------------------------------------------------------
+
+
+@dataclass(eq=False)
+class _Fahrt:
+    task_id: str
+    ausfuehrer: Ausfuehrer
+    halt: threading.Event = field(default_factory=threading.Event)
+    begleitet: bool = True                        # ``fremd_fahren`` ist noch dabei
+    faden: Optional[threading.Thread] = None      # erst gesetzt, wenn das Programm wirklich fährt
+    stopper: Optional[threading.Thread] = None
+    meldungen: int = 0
+    antwort: Any = None
+
+
+_SPERRE = threading.Lock()
+_FAHRT: Optional[_Fahrt] = None
+
+
+def _lebt(faden: Optional[threading.Thread]) -> bool:
+    return faden is not None and faden.is_alive()
+
+
+def _jetzige() -> Optional[_Fahrt]:
+    """Die Fahrt, die den Platz an der Maus hat. Nur unter der Sperre rufen."""
+    return _FAHRT if _FAHRT is not None and (_FAHRT.begleitet or _lebt(_FAHRT.faden)) else None
+
+
+def haelt_maus() -> Optional[str]:
+    """Kennung der Aufgabe, deren fremder Ausführer die Maus hat, auch wenn sie im Buch schon zu ist."""
+    with _SPERRE:
+        fahrt = _jetzige()
+        return None if fahrt is None else fahrt.task_id
+
+
+def haengt() -> bool:
+    """Lebt noch ein fremder Faden? Dann darf niemand sonst beginnen."""
+    return haelt_maus() is not None
+
+
+def halt_setzen(task_id: str) -> bool:
+    """Hält die Fahrt dieser Aufgabe an, ohne auf sie zu warten. True, wenn ein fremder Ausführer fuhr."""
+    with _SPERRE:
+        fahrt = _jetzige()
+        if fahrt is None or fahrt.task_id != task_id:
+            return False
+        fahrt.halt.set()                          # unter der Sperre: Danach beginnt ihr Faden nicht mehr
+        _stoppen(fahrt)
+        return True
+
+
+def steht(task_id: str) -> bool:
+    """Hält noch einmal an und wartet kurz. True, wenn für diese Aufgabe kein fremdes Programm mehr arbeitet."""
+    halt_setzen(task_id)
+    with _SPERRE:
+        fahrt = _jetzige()
+        faden = fahrt.faden if fahrt is not None and fahrt.task_id == task_id else None
+    if faden is None:
+        return True
+    faden.join(HALT_WARTET_S)
+    return not faden.is_alive()
+
+
+def _stoppen(fahrt: _Fahrt) -> None:
+    """Ruft ``stoppen`` im eigenen Faden, denn auch das kann hängen. Nur unter der Sperre rufen."""
+    if fahrt.faden is None or _lebt(fahrt.stopper):
+        return
+
+    def rufen() -> None:
+        try:
+            fahrt.ausfuehrer.stoppen()
+        except Exception as fehler:  # noqa: BLE001 - ob es wirkte, zeigt der Faden der Fahrt
+            logger.warning("[desktop] %s: stoppen: %s", fahrt.task_id, type(fehler).__name__)
+
+    fahrt.stopper = threading.Thread(target=rufen, name=f"desktop-stoppen-{fahrt.task_id}", daemon=True)
+    fahrt.stopper.start()
+
+
+def _sauber(text: Any, hoechstens: int) -> str:
+    """Fremder Text in einer Zeile, ohne Steuer- und Richtungszeichen."""
+    if not isinstance(text, str):
+        return ""
+    zeichen = (z if unicodedata.category(z)[0] not in "CZ" else " " for z in text[:hoechstens * 4])
+    return " ".join("".join(zeichen).split())[:hoechstens]
+
+
+def _buch_aus_datei(task_id: str) -> Optional[dict[str, Any]]:
+    """Der Eintrag aus dem Ordner des Aufgabenbuchs; ``None``, wenn er von hier nicht lesbar ist."""
+    try:
+        pfad = ordner()
+        if pfad is None or not ID_MUSTER.fullmatch(task_id):
+            return None
+        buch = json.loads((pfad / f"{task_id}.json").read_text(encoding="utf-8"))
+        return {**buch, "not_aus": (pfad / "STOP").exists()} if isinstance(buch, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+# Warum eine Fahrt endet: Zustand, Grund, Text und ob das Buch schon zu ist.
+_Ende = tuple[str, str, str, bool]
+_GESTOPPT: _Ende = ("abgebrochen", "gestoppt", "Vom Betreiber angehalten.", False)
+
+
+def _ende_im_buch(stand: Any) -> Optional[_Ende]:
+    if not isinstance(stand, Mapping):
+        grund = "aufgabenbuch_nicht_lesbar"
+        return "fehlgeschlagen", grund, grund_satz(grund), False
+    if stand.get("zustand") != "laeuft":
+        return (str(stand.get("zustand") or "unbekannt"), "von_aussen_beendet",
+                "Die Aufgabe wurde außerhalb des zweiten Ausführers beendet.", True)
+    if stand.get("not_aus") is True:
+        return "abgebrochen", "not_aus", "Angehalten über die Datei STOP.", False
+    return None
+
+
+class _Waechter:
+    """Sagt, ob eine Fahrt enden muss: Halt, Not-Aus, geschlossenes Buch oder Zeitgrenze."""
+
+    def __init__(self, fahrt: _Fahrt, werkzeug: Callable[[str, dict], Any], uhr: Callable[[], float]) -> None:
+        self._fahrt, self._werkzeug, self._uhr = fahrt, werkzeug, uhr
+        self._beginn, self._naechste_frage = uhr(), 0.0
+
+    def ende(self) -> Optional[_Ende]:
+        if self._fahrt.halt.is_set():
+            return _GESTOPPT
+        stand: Any = _buch_aus_datei(self._fahrt.task_id)
+        if stand is not None or time.monotonic() >= self._naechste_frage:
+            if stand is None:
+                # Mit Frist: Ein Dienst, der hängt, darf weder Halt noch Zeitgrenze aufhalten.
+                stand, _ = frist.mit_frist(
+                    lambda: self._werkzeug("desktop_task_status", {"task_id": self._fahrt.task_id}),
+                    BUCH_ZEIT_S, vorgabe=None, name="desktop_buch", immer=True)
+                self._naechste_frage = time.monotonic() + BUCH_TAKT_S
+            ende = _ende_im_buch(stand)
+            if ende is not None:
+                return ende
+        if self._uhr() - self._beginn > ZEITGRENZE_SEKUNDEN:
+            return "fehlgeschlagen", "zeitgrenze", f"Zeitgrenze von {ZEITGRENZE_SEKUNDEN} s erreicht.", False
+        return None
+
+
+def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
+    """Ein Fahrer mit der Aufrufform von ``fuehre_aufgabe``, der diesen Ausführer bewacht."""
+
+    def fahren(task_id: str, auftrag: str, *, werkzeug: Callable[[str, dict], Any],
+               uhr: Callable[[], float] = time.monotonic, spur: Optional[Callable[[str], None]] = None,
+               herkunft: str = "", **_: Any) -> dict[str, Any]:
+        global _FAHRT
+        fahrt = _Fahrt(task_id, ausfuehrer)
+        trocken: Optional[bool] = None
+
+        def abschluss(zustand: str, grund: str, text: str, schon_beendet: bool = False) -> dict[str, Any]:
+            return _abschliessen(werkzeug, task_id, zustand, grund, text, ausfuehrer=ausfuehrer.name,
+                                 aufrufe=fahrt.meldungen, trocken=trocken, schon_beendet=schon_beendet)
+
+        # Den Platz nehmen, BEVOR das Buch gelesen wird: Ein Stopp schließt das Buch und hält danach noch einmal
+        # an (``steht``). So sieht entweder diese Fahrt das geschlossene Buch oder der Stopp diese Fahrt.
+        with _SPERRE:
+            besetzt = _jetzige() is not None
+            if not besetzt:
+                _FAHRT = fahrt
+        if besetzt:
+            return abschluss("fehlgeschlagen", "maus_nicht_frei", grund_satz("maus_nicht_frei"))
+        try:
+            waechter = _Waechter(fahrt, werkzeug, uhr)
+            try:
+                stand = werkzeug("desktop_task_status", {"task_id": task_id})
+            except WerkzeugFehler:
+                stand = None
+            except FreigabeAusstehend:
+                return abschluss("abgebrochen", "freigabe_ausstehend", grund_satz("freigabe_ausstehend"))
+            ende = _ende_im_buch(stand)
+            if ende is not None:
+                return abschluss(*ende)
+            trocken = stand["trocken"] if isinstance(stand.get("trocken"), bool) else None
+            if trocken is not False and ausfuehrer.kann_trocken is not True:
+                return abschluss("fehlgeschlagen", "trockenlauf_nicht_moeglich",
+                                 grund_satz("trockenlauf_nicht_moeglich"))
+            grund = ausfuehrer.bereit()
+            if grund is not None:
+                return abschluss("fehlgeschlagen", grund, grund_satz(grund))
+            ende = waechter.ende()                # ``bereit`` kann Sekunden gedauert haben
+            if ende is not None:
+                return abschluss(*ende)
+            if not _losfahren(fahrt, auftrag, spur, herkunft):
+                return abschluss(*_GESTOPPT)
+
+            while ende is None and _lebt(fahrt.faden):
+                fahrt.faden.join(TAKT_S)
+                if _lebt(fahrt.faden):
+                    ende = waechter.ende()
+            if ende is None and fahrt.halt.is_set():
+                ende = _GESTOPPT
+            antwort = fahrt.antwort if isinstance(fahrt.antwort, Mapping) else {}
+            fertig = ende is None and antwort.get("zustand") == "fertig"
+            if not fertig and not _anhalten(fahrt):
+                logger.warning("[desktop] %s: zweiter Ausführer reagiert nicht", task_id)
+                return abschluss("fehlgeschlagen", "reagiert_nicht", grund_satz("reagiert_nicht"))
+            if ende is not None:
+                return abschluss(*ende)
+            text = _sauber(antwort.get("ergebnis"), MAX_ERGEBNIS_ZEICHEN)
+            if not fertig:
+                text = text or _sauber(antwort.get("grund"), MAX_ERGEBNIS_ZEICHEN)
+                return abschluss("fehlgeschlagen", "zweiter_gescheitert", text or grund_satz("zweiter_gescheitert"))
+            text = text or "Der zweite Ausführer meldet die Aufgabe als fertig."
+            return abschluss("fertig", "zweiter_meldet_fertig",
+                             f"Trockenlauf – nichts ausgeführt. {text}" if trocken is not False else text)
+        except BaseException:
+            _anhalten(fahrt)                      # nie unbewacht weiterfahren lassen
+            raise
+        finally:
+            with _SPERRE:
+                fahrt.begleitet = False           # Den Platz hält ab jetzt nur noch ein Faden, der weiterläuft.
+    return fahren
+
+
+def _losfahren(fahrt: _Fahrt, auftrag: str, spur: Optional[Callable[[str], None]], herkunft: str) -> bool:
+    """Startet den Faden des Programms. False, wenn vorher ein Halt kam."""
+    def melden(text: Any) -> None:
+        with _SPERRE:
+            if not fahrt.begleitet:
+                return                            # ein Nachzügler nach dem Ende der Aufgabe
+            fahrt.meldungen += 1
+            nummer = fahrt.meldungen
+        if spur is None or nummer > MAX_SPUR_ZEILEN:
+            return
+        try:
+            # Als JSON in Anführungszeichen: Die Meldung kann keine weiteren Angaben vortäuschen.
+            spur(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} ausfuehrer={fahrt.ausfuehrer.name} "
+                 f"aufgabe={fahrt.task_id} herkunft={herkunft or '?'} "
+                 f"meldung={json.dumps(_sauber(text, MAX_MELDUNG_ZEICHEN), ensure_ascii=False)}")
+        except Exception:  # noqa: BLE001 - die Spur darf die Aufgabe nie stören
+            pass
+
+    def lauf() -> None:
+        try:
+            fahrt.antwort = fahrt.ausfuehrer.fuehre(auftrag, melden=melden, halt=fahrt.halt)
+        except Exception as fehler:  # noqa: BLE001 - ohne Antwort ist die Aufgabe gescheitert
+            logger.warning("[desktop] %s: zweiter Ausführer: %s", fahrt.task_id, type(fehler).__name__)
+
+    faden = threading.Thread(target=lauf, name=f"desktop-zweiter-{fahrt.task_id}", daemon=True)
+    with _SPERRE:
+        if fahrt.halt.is_set():
+            return False
+        faden.start()
+        fahrt.faden = faden
+    return True
+
+
+def _anhalten(fahrt: _Fahrt) -> bool:
+    """Hält das Programm an und wartet kurz. Auch nach einem Fehler: Sein Faden ist dann zu Ende, das Programm
+    vielleicht nicht. True, wenn der Faden zu Ende ist."""
+    with _SPERRE:
+        fahrt.halt.set()
+        _stoppen(fahrt)
+        faeden = [f for f in (fahrt.faden, fahrt.stopper) if f is not None]
+    frist_ende = time.monotonic() + HALT_WARTET_S
+    for faden in faeden:
+        faden.join(max(0.0, frist_ende - time.monotonic()))
+    return not _lebt(fahrt.faden)

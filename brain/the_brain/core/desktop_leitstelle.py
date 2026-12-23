@@ -7,7 +7,9 @@ wird, weiß sie nicht; das kommt als Funktion herein:
 - ``starten(auftrag)`` -> ``{"ok": True, "task_id"}`` oder ``{"ok": False, "grund"}``, auch dann mit
   ``task_id``, wenn sie bekannt ist: Ein Start kann scheitern, nachdem die Aufgabe schon begann,
 - ``anhalten(task_id)`` -> nur ``True`` heißt angehalten,
-- ``laufende()`` -> Kennung der Aufgabe, die gerade läuft, sonst ``None``.
+- ``laufende()`` -> Kennung der Aufgabe, die gerade läuft, sonst ``None``,
+- ``haelt_maus()`` -> Kennung der Aufgabe, deren fremder Ausführer die Maus noch hat, auch wenn die Aufgabe
+  schon beendet ist (``desktop_ausfuehrer``). Solange er nicht steht, ist kein Stopp ``ok``.
 
 Unten steht die Bindung im Betrieb: ``leitstelle()`` gibt die eine Leitstelle des Prozesses, die über
 den Plan-Ausführer startet, über das Aufgabenbuch anhält und ihre Enden von ``ende_melden`` bekommt.
@@ -23,7 +25,7 @@ selbst eine offene Aufgabe geschlossen hat; sonst muss der Aufrufer den Not-Aus 
 
 Fäden: ``annehmen``, ``stopp``, ``stand``, ``bericht`` und ``melde_ende`` kommen aus beliebigen
 Fäden, ``schritt`` nur aus einem (dem Arbeiter). Die Sperre schützt nur den eigenen Zustand und
-wird während der drei Funktionen oben nie gehalten: ``melde_ende`` kann eintreffen, während
+wird während der Funktionen oben nie gehalten: ``melde_ende`` kann eintreffen, während
 ``starten`` noch läuft. Ins Log gehen Kennung (gekürzt), Zustand und Grund, nie ein Satz.
 
 Hingenommene Lücke: Eine getippte Aufgabe, die gerade erst startet, nennt ``laufende`` noch nicht;
@@ -41,6 +43,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
+from . import desktop_ausfuehrer
 from .desktop_antwort import _mehrzahl
 from .desktop_bericht import ENDZUSTAENDE, einzelbericht, eintrag_aus_abschluss, sammelbericht
 from .desktop_freigabe import desktop_herkunft
@@ -104,9 +107,10 @@ class _Start:
 
 class Leitstelle:
     def __init__(self, *, starten: Callable[[Auftrag], dict], anhalten: Callable[[str], bool],
-                 laufende: Callable[[], Optional[str]], uhr: Callable[[], float] = time.time,
-                 pause: float = 0.2, mit_faden: bool = True) -> None:
+                 laufende: Callable[[], Optional[str]], haelt_maus: Callable[[], Optional[str]] = lambda: None,
+                 uhr: Callable[[], float] = time.time, pause: float = 0.2, mit_faden: bool = True) -> None:
         self._starten, self._anhalten, self._laufende = starten, anhalten, laufende
+        self._haelt_maus = haelt_maus
         self._uhr, self._pause, self._mit_faden = uhr, pause, mit_faden
         self._sperre = threading.Lock()
         self._faden: Optional[threading.Thread] = None
@@ -132,6 +136,8 @@ class Leitstelle:
             return {"ok": False, "grund": "leer"}
         if len(satz) > MAX_ZEICHEN:
             return {"ok": False, "grund": "zu_lang"}
+        if ausfuehrer is not None and ausfuehrer not in desktop_ausfuehrer.AUSFUEHRER:
+            return {"ok": False, "grund": "ausfuehrer_unbekannt"}
         if desktop_herkunft(herkunft, kanal={"art": antwortweg}) is None:
             return {"ok": False, "grund": "herkunft"}
         auftrag = Auftrag(id=f"da-{uuid.uuid4().hex}", text=satz, herkunft=herkunft, antwortweg=antwortweg,
@@ -236,13 +242,13 @@ class Leitstelle:
         return {"ok": ok, "angehalten": angehalten, "verworfen": verworfen, "text": text}
 
     def _alles_anhalten(self, eigene: Optional[str]) -> tuple[bool, Optional[str]]:
-        """Hält die eigene Aufgabe an und jede andere, die gerade läuft. Ohne die Sperre rufen."""
+        """Hält die eigene Aufgabe an und jede andere, die gerade läuft oder die Maus noch hat. Ohne die Sperre rufen."""
         kennungen = [eigene] if eigene else []
         ok = True
         try:
-            laufend = self._laufende()
-            if laufend and laufend not in kennungen:
-                kennungen.append(laufend)
+            for laufend in (self._laufende(), self._haelt_maus()):
+                if laufend and laufend not in kennungen:
+                    kennungen.append(laufend)
         except Exception as fehler:  # noqa: BLE001 - nicht lesbar heißt: nicht als angehalten melden
             logger.warning("[desktop] laufende Aufgabe nicht lesbar: %s", type(fehler).__name__)
             ok = False
@@ -455,9 +461,10 @@ def _start_ergebnis(antwort: Mapping[str, Any]) -> dict[str, Any]:
 def starten_ueber(plan_executor: Any) -> Callable[[Auftrag], dict]:
     """``starten`` über den Plan-Ausführer. Wirft nie; nennt die Kennung auch bei einem Fehlschlag."""
     def starten(auftrag: Auftrag) -> dict[str, Any]:
+        wunsch = {} if auftrag.ausfuehrer is None else {"desktop_ausfuehrer": auftrag.ausfuehrer}
         try:
             return _start_ergebnis(plan_executor.execute(
-                _start_plan(auftrag.text), antwortkanal={"art": "api"}, eingabe_herkunft=auftrag.herkunft))
+                _start_plan(auftrag.text), antwortkanal={"art": "api"}, eingabe_herkunft=auftrag.herkunft, **wunsch))
         except Exception as fehler:  # noqa: BLE001
             logger.warning("[desktop] Start von %s: %s", _kurz(auftrag.id), type(fehler).__name__)
             return {"ok": False, "grund": "start_fehler"}
@@ -467,24 +474,41 @@ def starten_ueber(plan_executor: Any) -> Callable[[Auftrag], dict]:
 def anhalten(task_id: str) -> bool:
     """Schließt die Aufgabe im Aufgabenbuch; die Schleife sieht es vor ihrem nächsten Schritt.
 
+    Ein fremder Ausführer wird davor und danach selbst angehalten: davor, damit er sofort steht, danach, weil er
+    dazwischen begonnen haben kann. Angehalten heißt bei ihm, dass sein Faden zu Ende ist.
+
     Eine schon beendete Aufgabe zählt als angehalten, außer bei mehreren Prozessen: Dann kann in einem
     anderen längst die nächste laufen.
     """
+    fremd = desktop_ausfuehrer.halt_setzen(task_id)
+    geschlossen = _im_buch_schliessen(task_id, beendet_zaehlt=fremd or not mehrere_prozesse())
+    if not desktop_ausfuehrer.steht(task_id):
+        logger.warning("[desktop] Anhalten von %s: reagiert_nicht", task_id)
+        return False
+    return geschlossen
+
+
+def _im_buch_schliessen(task_id: str, *, beendet_zaehlt: bool) -> bool:
     plan_id = _plan_kennung("stopp")
     laufzeit = {"plan_id": plan_id, "plan_revision": 1, "correlation_id": plan_id, "step_id": "s1",
                 "task_id": task_id}
-    try:
-        fester_aufruf("desktop_task_finish",
-                      {"task_id": task_id, "state": "abgebrochen", "result": "Vom Betreiber angehalten."},
-                      laufzeit_kontext("desktop_task_finish", laufzeit, "stopp"))
-    except FreigabeAusstehend:
-        code: Optional[str] = "freigabe_ausstehend"
-    except WerkzeugFehler as fehler:
-        code = _fehlercode(fehler)
-        if code == "aufgabe_beendet" and not mehrere_prozesse():
+    for versuch in ("stopp", "stopp-2"):
+        try:
+            fester_aufruf("desktop_task_finish",
+                          {"task_id": task_id, "state": "abgebrochen", "result": "Vom Betreiber angehalten."},
+                          laufzeit_kontext("desktop_task_finish", laufzeit, versuch))
+        except FreigabeAusstehend:
+            code: Optional[str] = "freigabe_ausstehend"
+        except WerkzeugFehler as fehler:
+            code = _fehlercode(fehler)
+            if code == "aufgabe_beendet" and beendet_zaehlt:
+                return True
+        else:
             return True
-    else:
-        return True
+        if code != "aufgabenbuch_unlesbar":
+            break
+        # Der angehaltene Ausführer schließt im selben Augenblick dieselbe Datei; Windows lässt nur einen.
+        time.sleep(0.2)
     logger.warning("[desktop] Anhalten von %s: %s", task_id, code or "werkzeug_fehler")
     return False
 
@@ -506,7 +530,8 @@ def leitstelle(plan_executor: Any = None) -> Leitstelle:
         if plan_executor is not None:
             _AUSFUEHRER = plan_executor
         if _EINZIGE is None:
-            _EINZIGE = Leitstelle(starten=_starten_im_betrieb, anhalten=anhalten, laufende=laufende_aufgabe)
+            _EINZIGE = Leitstelle(starten=_starten_im_betrieb, anhalten=anhalten, laufende=laufende_aufgabe,
+                                  haelt_maus=desktop_ausfuehrer.haelt_maus)
         return _EINZIGE
 
 

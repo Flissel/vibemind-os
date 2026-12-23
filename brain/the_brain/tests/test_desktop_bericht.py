@@ -121,6 +121,27 @@ def test_angehalten(grund):
         "Angehalten: Öffne den Editor. Bis dahin: 2 Schritte.")
 
 
+def test_ein_anderer_ausfuehrer_als_die_schleife_steht_dabei():
+    zweiter = eintrag(ausfuehrer="zweiter", schritte=4, dauer_s=20)
+    assert einzelbericht(zweiter).endswith(" (zweiter Ausführer, 4 Schritte, 20 s)")
+    assert einzelbericht({**zweiter, "dauer_s": None}).endswith(" (zweiter Ausführer, 4 Schritte)")
+    assert "- Öffne den Editor. Editor ist offen. (zweiter Ausführer, 4 Schritte, 20 s)" in sammelbericht([zweiter])
+    assert einzelbericht({**zweiter, "zustand": "abgebrochen", "grund": "gestoppt"}) == (
+        "Angehalten: Öffne den Editor. Bis dahin: 4 Schritte (zweiter Ausführer).")
+
+
+def test_die_schritte_des_zweiten_kommen_aus_dem_abschluss():
+    # Ein fremdes Programm schreibt nicht ins Buch.
+    e = eintrag_aus_abschluss(abschluss(ausfuehrer="zweiter", aufrufe=4, geplant=[], aufgabe=buch(schritte=[])))
+    assert (e["ausfuehrer"], e["schritte"]) == ("zweiter", 4)
+
+
+def test_reagiert_nicht_bleibt_auch_wenn_das_buch_schon_zu_war():
+    e = eintrag_aus_abschluss(abschluss(zustand="fehlgeschlagen", grund="reagiert_nicht", ausfuehrer="zweiter",
+                                        aufrufe=0, aufgabe=buch(zustand="abgebrochen")))
+    assert (e["zustand"], e["grund"]) == ("fehlgeschlagen", "reagiert_nicht")
+
+
 def test_andere_abbrueche_sind_nicht_angehalten():
     assert einzelbericht(eintrag(zustand="abgebrochen", grund="fenster_gesperrt")).startswith("Nicht geschafft: ")
     assert einzelbericht(eintrag(zustand="abgelaufen", grund="von_aussen_beendet")).startswith("Nicht geschafft: ")

@@ -121,6 +121,9 @@ def test_ein_unbekannter_auftrag_ist_404(client):
     ({"text": "A", "antwortweg": ["api"]}, "eingabe_ungueltig"),
     ({"text": "Öffne \ud800"}, "eingabe_ungueltig"),       # einzelnes Surrogat: nicht als UTF-8 darstellbar
     ({"text": " \n "}, "leer"), ({"text": "x" * 501}, "zu_lang"),
+    ({"text": "A", "ausfuehrer": "drittes"}, "ausfuehrer_unbekannt"),
+    ({"text": "A", "ausfuehrer": None}, "ausfuehrer_unbekannt"),
+    ({"text": "A", "ausfuehrer": ["zweiter"]}, "ausfuehrer_unbekannt"),
 ])
 def test_unbrauchbare_eingaben(client, ls, koerper, grund):
     antwort = client.post("/api/desktop/auftrag", content=json.dumps(koerper))     # ASCII, Surrogat als \ud800
@@ -154,6 +157,16 @@ def test_ohne_plan_ausfuehrer_503_und_das_zeichen_bleibt_gueltig(ls):
 def test_eine_geschlossene_leitstelle_ist_503(client, ls):
     ls.schliessen()
     assert bestellen(client, {"text": "A"}) == (503, {"ok": False, "grund": "geschlossen"})
+
+
+def test_ein_unbekannter_ausfuehrer_verbraucht_das_zeichen_nicht(client, ls):
+    koepfe = gesprochen("A")
+    assert bestellen(client, {"text": "A", "ausfuehrer": "drittes"}, koepfe) == (
+        400, {"ok": False, "grund": "ausfuehrer_unbekannt"})
+    assert bestellen(client, {"text": "A", "ausfuehrer": "zweiter"}, koepfe)[0] == 202
+    assert bestellen(client, {"text": "A", "ausfuehrer": "schleife"})[0] == 202
+    assert bestellen(client, {"text": "A"})[0] == 202
+    assert [a.ausfuehrer for a in ls._wartend] == ["zweiter", "schleife", None]
 
 
 def test_mit_mehreren_prozessen_kein_auftrag_und_das_zeichen_bleibt_gueltig(client, monkeypatch):
@@ -254,8 +267,8 @@ class Ausfuehrer:
         return self.antwort
 
 
-def auftrag(text="Öffne den Editor", herkunft=GESPROCHEN):
-    return Auftrag(id="da-1", text=text, herkunft=herkunft, antwortweg="sprache", ausfuehrer=None, eingang=0.0)
+def auftrag(text="Öffne den Editor", herkunft=GESPROCHEN, ausfuehrer=None):
+    return Auftrag(id="da-1", text=text, herkunft=herkunft, antwortweg="sprache", ausfuehrer=ausfuehrer, eingang=0.0)
 
 
 def schritt(ok, ergebnis=None, fehler=None, **mehr):
@@ -279,12 +292,21 @@ def test_der_plan_hat_einen_festen_schritt_und_eine_eigene_kennung(monkeypatch):
         "s1", "desktop_task_start", "task", "Öffne den Editor")
 
 
+def test_nur_ein_ausdruecklicher_wunsch_geht_an_den_plan_ausfuehrer():
+    pe = Ausfuehrer(schritt(True, {"task_id": "dt-1", "zustand": "laeuft"}))
+    starten_ueber(pe)(auftrag(ausfuehrer="zweiter"))
+    starten_ueber(pe)(auftrag())
+    assert [a.get("desktop_ausfuehrer", "fehlt") for _, a in pe.aufrufe] == ["zweiter", "fehlt"]
+
+
 @pytest.mark.parametrize(("antwort", "erwartet"), [
     ({"ok": False, "busy": True, "error": "cap"}, {"grund": "beschaeftigt"}),
     ({**schritt(False, pending=True, fehler="runtime authority approval pending"), "pending": True},
      {"grund": "freigabe_ausstehend"}),
     (schritt(False, {"task_id": "dt-9", "zustand": "abgebrochen", "grund": "schon_eine_aufgabe"}, "desktop.task: x"),
      {"grund": "schon_eine_aufgabe", "task_id": "dt-9"}),
+    (schritt(False, {"task_id": "dt-9", "zustand": "abgebrochen", "grund": "maus_nicht_frei"}, "desktop.task: x"),
+     {"grund": "maus_nicht_frei", "task_id": "dt-9"}),
     (schritt(False, {"task_id": "dt-9", "zustand": "laeuft"}, "validator blocked: x"),
      {"grund": "start_fehler", "task_id": "dt-9"}),
     (schritt(False, None, "RuntimeError: not_aus"), {"grund": "not_aus"}),

@@ -100,6 +100,12 @@ def test_der_starter_bekommt_die_belegte_herkunft_und_den_ausfuehrer(ls, welt):
     assert (a.herkunft, a.antwortweg, a.ausfuehrer, a.eingang) == (None, "app", "zweiter", 1000.0)
 
 
+@pytest.mark.parametrize("wunsch", ["", "drittes", "Zweiter", 5, ["zweiter"]])
+def test_ein_unbekannter_ausfuehrer_wird_nicht_angenommen(ls, wunsch):
+    assert ls.annehmen("A", herkunft=GETIPPT, ausfuehrer=wunsch) == {"ok": False, "grund": "ausfuehrer_unbekannt"}
+    assert ls.bericht()["offen"] == 0
+
+
 @pytest.mark.parametrize("text", ["", "  \n ", None])
 def test_leerer_text(ls, text):
     assert ls.annehmen(text, herkunft=GETIPPT) == {"ok": False, "grund": "leer"}
@@ -346,6 +352,15 @@ def test_stopp_trifft_auch_eine_fremde_aufgabe_neben_einem_verwaisten_auftrag(ls
 def test_stopp_ohne_offenes(ls, welt):
     assert ls.stopp() == {"ok": True, "angehalten": None, "verworfen": 0, "text": "Es lief keine Desktop-Aufgabe."}
     assert welt.angehalten == []
+
+
+def test_stopp_haelt_auch_an_wessen_aufgabe_zu_ist_und_die_maus_trotzdem_hat(welt):
+    welt.laufend = "dt-getippt"
+    ls = Leitstelle(starten=welt.starten, anhalten=welt.anhalten, laufende=lambda: welt.laufend,
+                    haelt_maus=lambda: "dt-haengt", mit_faden=False)
+    welt.anhalten_antwort = False
+    assert ls.stopp()["ok"] is False
+    assert welt.angehalten == ["dt-getippt", "dt-haengt"]
 
 
 def test_stopp_waehrend_des_starts_haelt_sofort_nach_dem_start_an(ls, welt):

@@ -100,6 +100,7 @@ ABGELEHNT = {
     "geschlossen": "Das Gehirn fährt gerade herunter und nimmt keine Aufträge mehr an.",
     "nur_lokal": "Das Gehirn nimmt Desktop-Aufträge nur von diesem Rechner an.",
     "leer": "Beim Gehirn kam ein leerer Satz an.",
+    "ausfuehrer_unbekannt": "Das Gehirn kennt den gewünschten Ausführer nicht.",
 }
 
 _NACHRICHTEN = ("bericht", "hinweis", "fehler")     # was der Betreiber in Ruhe lesen können soll

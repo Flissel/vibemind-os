@@ -26,6 +26,9 @@ _OFFEN = {"laeuft": "läuft", "wartet": "wartet"}
 # So beginnt das Ergebnis eines Trockenlaufs (``desktop_schleife.trocken_abschluss``); der Bericht sagt es selbst.
 _TROCKEN_VORSATZ = re.compile(r"^Trockenlauf – nichts ausgeführt[.,]\s*")
 
+# Die Schleife ist der Regelfall und wird nicht genannt.
+_FREMD = {"zweiter": "zweiter Ausführer"}
+
 _GRUND = {
     # Leitstelle und Start
     "gestoppt": "Die Aufgabe wurde angehalten.",
@@ -65,6 +68,16 @@ _GRUND = {
     "agent_bricht_ab": "Der Desktop-Agent hat die Aufgabe abgebrochen.",
     "freigabe_ausstehend": "Ein Schritt wartete auf eine Freigabe.",
     "schleife_abgebrochen": "Die Ausführung brach unerwartet ab.",
+    # Zweiter Ausführer (``desktop_ausfuehrer``)
+    "ausfuehrer_unbekannt": "Der eingestellte Ausführer ist nicht bekannt.",
+    "zweiter_nicht_eingerichtet": "Der zweite Ausführer ist nicht eingerichtet.",
+    "zweiter_adresse_unzulaessig": "Die Adresse des zweiten Ausführers ist nicht zulässig.",
+    "zweiter_nicht_erreichbar": "Der zweite Ausführer läuft nicht.",
+    "zweiter_anbindung_fehlt": "Der zweite Ausführer läuft, ist aber noch nicht angebunden.",
+    "trockenlauf_nicht_moeglich": "Der zweite Ausführer kann keinen Trockenlauf; echte Klicks sind aus.",
+    "zweiter_gescheitert": "Der zweite Ausführer hat die Aufgabe nicht geschafft.",
+    "reagiert_nicht": "Der zweite Ausführer hat nicht angehalten; bis er endet, startet keine neue Desktop-Aufgabe.",
+    "maus_nicht_frei": "Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei.",
 }
 
 
@@ -91,9 +104,10 @@ def eintrag_aus_abschluss(abschluss: Mapping[str, Any]) -> dict[str, Any]:
     buch = buch if isinstance(buch, Mapping) else {}
     zustand, grund = abschluss.get("zustand"), abschluss.get("grund")
     im_buch = buch.get("zustand")
-    if im_buch in ENDZUSTAENDE and im_buch != zustand:
+    if im_buch in ENDZUSTAENDE and im_buch != zustand and grund != "reagiert_nicht":
         # Das Buch war schon geschlossen (Stopp in der letzten Runde). Dann erklärt der Grund der
-        # Schleife dieses Ende nicht, etwa "agent_meldet_fertig" bei "abgebrochen".
+        # Schleife dieses Ende nicht, etwa "agent_meldet_fertig" bei "abgebrochen". Ein Programm, das
+        # nicht reagiert, ist dagegen auch dann nicht angehalten, wenn das Buch es sagt.
         zustand = im_buch
         grund = "von_aussen_beendet" if im_buch == "abgebrochen" else grund
     if zustand not in ENDZUSTAENDE:
@@ -101,6 +115,11 @@ def eintrag_aus_abschluss(abschluss: Mapping[str, Any]) -> dict[str, Any]:
     if zustand == "abgelaufen":
         grund = "abgelaufen"     # die Schleife meldet auch das als "von_aussen_beendet"
     schritte = buch.get("schritte", abschluss.get("geplant"))
+    anzahl = len(schritte) if isinstance(schritte, (list, tuple)) else 0
+    fremd = {}
+    if abschluss.get("ausfuehrer") in _FREMD:
+        # Ein fremdes Programm schreibt nicht ins Buch; gezählt sind seine Meldungen.
+        fremd, anzahl = {"ausfuehrer": abschluss["ausfuehrer"]}, int(abschluss.get("aufrufe") or 0)
     begonnen, beendet = _zeit(buch.get("begonnen")), _zeit(buch.get("beendet"))
     trocken = buch.get("trocken")
     return {
@@ -109,9 +128,10 @@ def eintrag_aus_abschluss(abschluss: Mapping[str, Any]) -> dict[str, Any]:
         "grund": grund,
         "ergebnis": str(buch.get("ergebnis") or abschluss.get("ergebnis") or ""),
         "trocken": (trocken if isinstance(trocken, bool) else abschluss.get("trocken")) is True,
-        "schritte": len(schritte) if isinstance(schritte, (list, tuple)) else 0,
+        "schritte": anzahl,
         "dauer_s": None if begonnen is None or beendet is None else max(0, round(beendet - begonnen)),
         "task_id": abschluss.get("task_id") or buch.get("id"),
+        **fremd,
     }
 
 
@@ -137,12 +157,13 @@ def _teile(eintrag: Mapping[str, Any]) -> tuple[str, str]:
     titel = _satz(_titel(eintrag), MAX_AUFTRAG_ZITAT)
     schritte = _mehrzahl(int(eintrag.get("schritte") or 0), "Schritt", "Schritte")
     dauer = eintrag.get("dauer_s")
-    umfang = f"({schritte})" if dauer is None else f"({schritte}, {dauer} s)"
+    fremd = _FREMD.get(str(eintrag.get("ausfuehrer")))
+    umfang = f"({', '.join(teil for teil in (fremd, schritte, None if dauer is None else f'{dauer} s') if teil)})"
     if eintrag.get("zustand") == "fertig":
         vorsatz = "Trockenlauf, nichts ausgeführt: " if eintrag.get("trocken") is True else _ERLEDIGT
         return vorsatz, " ".join(teil for teil in (titel, _ergebnis(eintrag), umfang) if teil)
     if eintrag.get("zustand") == "abgebrochen" and eintrag.get("grund") in ANGEHALTEN:
-        return "Angehalten: ", f"{titel} Bis dahin: {schritte}."
+        return "Angehalten: ", f"{titel} Bis dahin: {schritte}{f' ({fremd})' if fremd else ''}."
     return _NICHT_GESCHAFFT, f"{titel} {grund_satz(eintrag.get('grund'))} {umfang}"
 
 

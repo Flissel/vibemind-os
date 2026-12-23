@@ -1385,7 +1385,7 @@ def test_ein_bericht_der_nicht_kommt_sagt_warum(b, antwort, text):
 
 def test_jede_ablehnung_wird_ein_eigener_satz(b):
     gruende = ("herkunft", "nicht_belegt", "kein_schluessel", "voll", "zu_lang", "kein_ausfuehrer", "mehrere_prozesse",
-               "geschlossen", "nur_lokal", "leer")
+               "geschlossen", "nur_lokal", "leer", "ausfuehrer_unbekannt")
     for grund in gruende:
         b.klient.auftrag_fehler = LeitstelleSagtNein(grund)
         b.sprich(SATZ)

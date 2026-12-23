@@ -1,6 +1,7 @@
 """Der Eingang der Desktop-Leitstelle (core/desktop_leitstelle.py).
 
-* ``POST /api/desktop/auftrag`` ``{"text", "antwortweg"?}``  einen Auftrag einreihen
+* ``POST /api/desktop/auftrag`` ``{"text", "antwortweg"?, "ausfuehrer"?}``  einen Auftrag einreihen;
+  ``ausfuehrer`` ("schleife" oder "zweiter") geht dem Schalter vor (core/desktop_ausfuehrer.py)
 * ``GET  /api/desktop/auftrag/{id}``  sein Stand
 * ``POST /api/desktop/stopp``  Wartendes verwerfen und anhalten, was läuft
 * ``GET  /api/desktop/bericht``  alle Aufträge in einem Text
@@ -30,6 +31,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from core.desktop_ausfuehrer import AUSFUEHRER
 from core.desktop_leitstelle import leitstelle, mehrere_prozesse
 from core.desktop_sprache import KOPF_SPRACHE, gesprochen_pruefen, lesen_pruefen
 from core.desktop_tagesrest import KOPF_EINGABE, herkunft_pruefen
@@ -50,9 +52,10 @@ def _erlaubt(request: Request, *, lesen: bool) -> bool:
     return host_ist_lokal(request) and not aus_einer_webseite(request, gleicher_ursprung_ok=lesen)
 
 
-def _eingabe_lesen(daten: Any) -> Optional[tuple[str, str]]:
-    """Text und Antwortweg; ``None`` bei jeder anderen Form."""
-    if not isinstance(daten, dict) or set(daten) - {"text", "antwortweg"}:
+def _eingabe_lesen(daten: Any) -> Optional[tuple[str, str, dict[str, Any]]]:
+    """Text, Antwortweg und der Wunsch nach einem Ausführer (leer, wenn keiner genannt ist; noch nicht geprüft).
+    ``None`` bei jeder anderen Form."""
+    if not isinstance(daten, dict) or set(daten) - {"text", "antwortweg", "ausfuehrer"}:
         return None
     text, antwortweg = daten.get("text"), daten.get("antwortweg", "api")
     if not isinstance(text, str) or antwortweg not in ANTWORTWEGE:
@@ -61,10 +64,10 @@ def _eingabe_lesen(daten: Any) -> Optional[tuple[str, str]]:
         text.encode("utf-8")
     except UnicodeEncodeError:      # einzelnes Surrogat: weder zu zeichnen noch zu speichern
         return None
-    return text, antwortweg
+    return text, antwortweg, {k: daten[k] for k in ("ausfuehrer",) if k in daten}
 
 
-def _annehmen(ausfuehrer: Any, text: str, antwortweg: str, sprache: Optional[str],
+def _annehmen(plan_ausfuehrer: Any, text: str, antwortweg: str, wunsch: dict[str, Any], sprache: Optional[str],
               eingabe: Optional[str]) -> JSONResponse:
     herkunft = None
     if eingabe is not None:
@@ -77,7 +80,7 @@ def _annehmen(ausfuehrer: Any, text: str, antwortweg: str, sprache: Optional[str
         herkunft = gesprochen_pruefen(text, sprache)
         if herkunft is None:
             return _nein("nicht_belegt", 403)
-    antwort = leitstelle(ausfuehrer).annehmen(text, herkunft=herkunft, antwortweg=antwortweg)
+    antwort = leitstelle(plan_ausfuehrer).annehmen(text, herkunft=herkunft, antwortweg=antwortweg, **wunsch)
     if antwort["ok"]:
         return JSONResponse(antwort, status_code=202)
     return _nein(antwort["grund"], _STATUS.get(antwort["grund"], 400))
@@ -93,16 +96,18 @@ async def desktop_auftrag(request: Request) -> JSONResponse:
         eingabe = None
     if eingabe is None:
         return _nein("eingabe_ungueltig", 400)
-    text, antwortweg = eingabe
+    text, antwortweg, wunsch = eingabe
     if not text.strip():
         return _nein("leer", 400)
+    if wunsch and wunsch["ausfuehrer"] not in AUSFUEHRER:       # vor der Prüfung, die das Zeichen verbraucht
+        return _nein("ausfuehrer_unbekannt", 400)
     if mehrere_prozesse():
         return _nein("mehrere_prozesse", 503)
-    ausfuehrer = getattr(request.app.state, "plan_executor", None)
-    if ausfuehrer is None:
+    plan_ausfuehrer = getattr(request.app.state, "plan_executor", None)
+    if plan_ausfuehrer is None:
         return _nein("kein_ausfuehrer", 503)
-    return await run_in_threadpool(_annehmen, ausfuehrer, text, antwortweg, request.headers.get(KOPF_SPRACHE),
-                                   request.headers.get(KOPF_EINGABE))
+    return await run_in_threadpool(_annehmen, plan_ausfuehrer, text, antwortweg, wunsch,
+                                   request.headers.get(KOPF_SPRACHE), request.headers.get(KOPF_EINGABE))
 
 
 # Ohne ``async`` laufen diese Wege im Threadpool: Ein Stopp wartet unter Umständen mehrere Sekunden.
