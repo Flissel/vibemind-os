@@ -1,9 +1,24 @@
 # Sperren für Läufe ohne Menschen und Browser-Brücke: Liste fürs Ausrollen
 
-Stand: 2026-12-23, nach dem Vereinen der Fork-Zweige (V1) und dem Bau der Bestätigung (V2). Dies ist ein Plan.
-Nichts ist in einen Hauptzweig zusammengeführt, nichts hochgeladen, keine App und kein Server-Bündel gebaut, nichts
-ausgerollt, nichts neu gestartet. Diese Sitzung hat weder die Zentrale noch die laufende App angefasst. Alle Angaben
-zum laufenden Stand stammen aus Notizen früherer Ausroll-Schritte und sind als solche markiert.
+Stand: 2026-12-23, 14:40. Schritt 0 bis 4 sind ausgerollt, V3 ist lokal erledigt. Offen sind Schritt 5 und 6, je mit
+eigenem Ja des Betreibers.
+
+Wer was getan hat: Die Schritte 0 bis 4 hat die Koordinations-Sitzung ausgeführt, je mit Ja des Betreibers. Die
+Angaben dazu unten (Uhrzeiten, Stände, Prüfergebnisse) stammen aus ihrer Meldung und sind hier nicht nachgeprüft.
+Die Sitzung, die diese Liste schreibt, hat weder die Zentrale noch die laufende App angefasst. Sie hat die Zweige
+gebaut und V3 lokal zusammengeführt; in den Hauptzweig dieses Repos ist davon nichts zusammengeführt und nichts
+hochgeladen.
+
+| Schritt | Stand |
+|---|---|
+| 0 Stand lesen | erledigt. An der Zentrale lief genau der Stand vom 16.12. |
+| 1 Server der Zentrale | erledigt 13:39. `rowboat-server.cjs` aus `af90c8c95`, Sicherung `app.vor-sperren-20261223`, Dienst healthy |
+| 2 Live-Kanal am PC | erledigt, der Kanal steht |
+| 3 PC-App | erledigt 14:02. Abgleich der gepinnten Kopie als Commit `97ab072f` im Zweig `cc/rowboat-sperren-abgleich` (hochgeladen, nicht im Hauptzweig), Betriebs-Checkout der App losgelöst darauf |
+| 4 UI-Brücke | erledigt 14:18. `cc/rowboat-ui-bestaetigung` als Merge `6e281764` auf dem Arbeitszweig des äußeren Repos. Die App bestätigt die Anmeldung als Programm, ein Terminal-Aufruf als Programm wird abgelehnt |
+| V3 dieser Zweig | lokal erledigt, siehe unten |
+| 5 Dienstschlüssel | offen, eigenes Ja. Was genau geschieht, steht unter Schritt 5 |
+| 6 Browser-Brücke am PC | offen, eigenes Ja |
 
 Entwurf: `docs/superpowers/specs/2026-12-22-rowboat-browser-bruecke-design.md`.
 Betrieb der Zentrale: `spaces/rowboat/deploy/headless/README.md`.
@@ -16,7 +31,10 @@ laufende App berühren.
 die maschinenweite Koordinationsdatei im Vault), beide sofort committen, nach dem Schritt freigeben. Bei fremdem
 aktivem Claim auf Rowboat, der Zentrale oder der PC-App: nicht anfangen, den Betreiber fragen.
 
-## Was ausgerollt würde
+## Was ausgerollt wird
+
+Paket A und D laufen seit dem 23.12. (Schritt 1, 3 und 4). Paket B und C sind offen. Die Spalte „Wo es liegt“
+nennt die Zweige; der Fork-Zweig ist weiter nur lokal.
 
 | Paket | Inhalt | Wo es liegt | Wo es wirkt |
 |---|---|---|---|
@@ -28,10 +46,9 @@ aktivem Claim auf Rowboat, der Zentrale oder der PC-App: nicht anfangen, den Bet
 Paket A ist die Voraussetzung für B und C: Der Entwurf verlangt die Sperre „Browser nur mit Menschen“ und das
 Verbergen der Schlüssel, bevor die Brücke erreichbar wird.
 
-## Was heute im Weg steht
+## Was im Weg stand
 
-V1 und V2 sind seit dem 23.12. lokal gebaut und geprüft. V3 und V4 müssen vor den Schritten erledigt sein, die sie
-nennen. Jeder ist eigene Arbeit mit eigenem Ja.
+V1, V2 und V3 sind erledigt. V4 gilt weiter: kein volles `bauen.ps1`.
 
 ### V1. Der Sperren-Zweig setzte auf einem älteren Stand auf als dem, der läuft (lokal erledigt)
 
@@ -89,17 +106,35 @@ Die zweite Hälfte liegt bewusst nicht auf dem Arbeitszweig des äußeren Repos:
 von dort, und gegen das heute laufende Rowboat wäre das Chat-Senden über die Brücke in jeder neuen Sitzung aus.
 Sie kommt in Schritt 4 dazu.
 
-### V3. Dieser Zweig ist hinter dem Hauptzweig
+### V3. Dieser Zweig war hinter dem Hauptzweig (lokal erledigt)
 
-Gemessen gegen `origin/master` (`49c86c2d`): dem Zweig fehlen 123 Commits, er hat 34 eigene. Fünf Dateien haben
-beide Seiten geändert. Die Probe im Speicher zeigt drei Konfliktstellen, je eine in:
+Vor dem Zusammenführen fehlten dem Zweig 131 Commits des Hauptzweigs (`origin/master`, `e43c1b4a`), er hatte 36
+eigene. Der Hauptzweig ist als Merge-Commit `ca98f93e` in den Zweig geholt (Eltern `7a5b189b` und `e43c1b4a`,
+nichts umgeschrieben). Danach: 0 Commits hinter dem Hauptzweig, 37 davor. Nur lokal, nichts hochgeladen.
 
-- `spaces/rowboat/deploy/headless/bauen.ps1`
-- `spaces/rowboat/tests/test_headless_deploy.py`
-- `spaces/rowboat/tests/test_zentrale_skill.py`
+Fünf Dateien hatten beide Seiten geändert. Drei hatten je eine Konfliktstelle:
 
-`README.md` und `mcp-eintrag.json` im selben Ordner lassen sich ohne Konflikt zusammenführen. Nach der
-Zusammenführung die Tests unter `spaces/rowboat/tests` neu laufen lassen.
+- `spaces/rowboat/deploy/headless/bauen.ps1`: beide Seiten gelten. Der volle Lauf überträgt den Skill der
+  Vorbilder-Suche, und der Schlusshinweis nennt den Dienstschlüssel vor dem Start und beide Profile.
+- `spaces/rowboat/tests/test_headless_deploy.py`: beide Seiten gelten. Die Vorlage `mcp-eintrag.json` trägt den
+  Platzhalter-Kopf am Werkzeug-Dienst und den Eintrag der Vorbilder-Suche.
+- `spaces/rowboat/tests/test_zentrale_skill.py`: beide Seiten untereinander. Die Tests zu `pc_browser` und zum
+  Dienstschlüssel bleiben, der Test zur Vorbilder-Suche kommt dazu.
+
+`README.md` und `mcp-eintrag.json` im selben Ordner hat git ohne Konflikt vereint. `bauen.ps1` ist auf Syntax
+geprüft, aber nicht gelaufen.
+
+Tests auf dem vereinten Stand, unter Windows:
+
+| Lauf | Ergebnis |
+|---|---|
+| alle Tests unter `spaces/rowboat/tests` | 2805 grün, 11 übersprungen, 2 rot |
+| davon die Browser-Brücke (`test_pc_browser*.py`, `test_werkzeuge_browser_relay.py`) | 500 grün |
+| davon Dienstschlüssel und Ausroll-Dateien (`test_headless_deploy.py`, `test_zentrale_skill.py`, `test_werkzeuge_server.py`, `test_werkzeuge_dienstschluessel_skript.py`, `test_werkzeuge_zugang*.py`) | 227 grün, 6 übersprungen |
+
+Die zwei roten Tests stehen in `test_agenten_verzeichnis.py`: Der Space `musik` steht im Verzeichnis der Bereiche,
+hat aber keine Rolle im Skript des Agenten-Verzeichnisses. Das ist auf dem Hauptzweig genauso rot und war es in
+diesem Zweig schon vor dem Zusammenführen; die Eingaben dieser Tests sind auf beiden Seiten gleich.
 
 ### V4. Die gepinnte Rowboat-Kopie
 
@@ -108,8 +143,14 @@ abgeglichen ist“. Grund: Ein volles `bauen.ps1` baut den Server aus der gepinn
 Hauptzweig `411f37602`, im Betriebs-Checkout der PC-App `d4d2eeb37`. Beide sind älter als das, was an der Zentrale
 läuft. Ein voller Lauf brächte den alten Kern zurück.
 
-Diese Liste kommt ohne volles `bauen.ps1` aus. Die Sperre bleibt bestehen, bis die Kopie auf den Stand aus V1
-abgeglichen ist (Schritt 3 unten macht das für die PC-App).
+Diese Liste kommt ohne volles `bauen.ps1` aus. Die Sperre bleibt bestehen.
+
+Stand 23.12.: Schritt 3 hat die Kopie abgeglichen, aber nur im Zweig `cc/rowboat-sperren-abgleich` (`97ab072f`),
+auf dem der Betriebs-Checkout der App jetzt steht. Im Hauptzweig dieses Repos und damit auch in diesem Zweig nennt
+`spaces/rowboat/rowboat/UPSTREAM.md` weiter `411f37602`. Ein voller Lauf baut aus dem Ordner, den `-Quelle` nennt;
+die Vorgabe ist die Kopie im Betriebs-Checkout der App. Aus der Kopie des Hauptzweigs gebaut käme weiter der alte
+Kern. Ein voller Lauf überträgt außerdem die Dateien aller Dienste und alle Skills, also viel mehr, als Schritt 5
+braucht. Die Koordination hält die Sperre aufrecht, bis der Abgleich im Hauptzweig liegt.
 
 ## Reihenfolge
 
@@ -118,6 +159,8 @@ Server und App vertragen sich in jeder Mischung: Ein alter Server übergeht die 
 Herkunft“ greift für die UI-Brücke aber erst, wenn Schritt 1, 3 und 4 alle erledigt sind.
 
 ### Schritt 0. Stand lesen (nur lesen)
+
+**Erledigt am 23.12.** An der Zentrale lief genau der Stand vom 16.12.
 
 An der Zentrale:
 
@@ -139,6 +182,9 @@ Am PC:
 Was der Betreiber sieht: nichts ändert sich.
 
 ### Schritt 1. Rowboat-Server an der Zentrale tauschen (Paket A, schmal)
+
+**Erledigt am 23.12. um 13:39.** `rowboat-server.cjs` aus `af90c8c95`, Sicherung `app.vor-sperren-20261223`, Dienst
+healthy.
 
 Regel: Den Server nur schmal ausrollen. Nicht im Betriebs-Checkout bauen, kein volles `bauen.ps1`, nur die eine
 Datei `rowboat-server.cjs` tauschen, nur diesen einen Dienst neu starten.
@@ -167,6 +213,8 @@ sonst liest der alte Server sie als Schlüssel ohne Grenze.
 
 ### Schritt 2. Live-Kanal am PC prüfen (nach jedem Neustart des Servers)
 
+**Erledigt am 23.12. nach Schritt 1.** Der Kanal steht. Der Schritt gilt weiter nach jedem Neustart des Servers.
+
 Nach einem Neustart des Servers hat die Einbettung am PC früher ihren Live-Kanal verloren: Nachrichten kamen an,
 aber Zwischenstände, Antworten und Rückfragen erschienen nicht.
 
@@ -178,6 +226,9 @@ aber Zwischenstände, Antworten und Rückfragen erschienen nicht.
 Was der Betreiber sieht: Er schickt eine kurze Nachricht in einen Chat, und die Antwort erscheint laufend.
 
 ### Schritt 3. PC-App neu bauen (Paket A)
+
+**Erledigt am 23.12. um 14:02.** Abgleich als Commit `97ab072f` im Zweig `cc/rowboat-sperren-abgleich`
+(hochgeladen, nicht im Hauptzweig), Betriebs-Checkout der App losgelöst darauf.
 
 1. Gepinnte Kopie abgleichen, in einem eigenen Arbeitsbaum dieses Repos auf dem Betriebsstand, nie im
    Betriebs-Checkout: `python spaces/rowboat/scripts/sync_desktop.py` mit dem Fork-Stand aus V1. `UPSTREAM.md` nennt
@@ -194,6 +245,10 @@ eigenen Chats haben weiter Shell und Browser.
 bauen, starten. Server und App lassen sich einzeln zurücknehmen.
 
 ### Schritt 4. Die UI-Brücke meldet sich an und verlangt die Bestätigung (Paket D)
+
+**Erledigt am 23.12. um 14:18.** Merge `6e281764` auf dem Arbeitszweig des äußeren Repos. Gelesen: Die App bestätigt
+die Anmeldung als Programm, ein Terminal-Aufruf als Programm wird abgelehnt. Die Probe unten (ein Chat mit echtem
+Modell über die Brücke) ist noch offen.
 
 Voraussetzung: Schritt 1 und Schritt 3 sind gelaufen (Server und App bestätigen die Anmeldung).
 
@@ -217,25 +272,118 @@ Paket A zurückgeht und Programme trotzdem Chats senden sollen; sie laufen dann 
 
 ### Schritt 5. Dienstschlüssel am Werkzeug-Dienst (Paket B)
 
-Voraussetzung: V3 erledigt. Reihenfolge ohne Lücke, wie in der README unter „Dienstschlüssel einrichten“:
+Voraussetzungen, beide erfüllt: V3 ist erledigt, und Paket A läuft an der Zentrale (Schritt 1). Seit Paket A zeigt
+Rowboat den Schlüssel beim Auflisten der MCP-Server nicht mehr.
 
-1. Nur die Dateien des Werkzeug-Dienstes und das Einrichte-Skript übertragen (`bauen.ps1 -NurWerkzeuge`, kein
-   voller Lauf). Den Dienst danach nicht sofort neu bauen: ohne Schlüssel lehnt der neue Dienst jeden Aufruf ab.
-2. An der Zentrale `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh`. Das Skript erzeugt den Schlüssel dort,
-   trägt ihn in die Einstellungen des Dienstes und in die MCP-Konfiguration von Rowboat ein, gibt ihn nie aus und
-   startet nichts neu.
-3. Das laufende Abbild festhalten (`docker tag rowboat-werkzeuge:local rowboat-werkzeuge:vor-dienstschluessel`, nur
-   beim ersten Mal), dann `docker compose up -d --build --no-deps rowboat-werkzeuge`.
-4. Prüfen: `/health` des Dienstes nennt `"zugang": "gesetzt"`, ein Aufruf ohne Schlüssel bekommt 401, ein
-   Werkzeug-Aufruf aus dem Chat geht durch. Meldet der Chat 401, den Rowboat-Server einmal neu starten (eigenes Ja,
-   danach Schritt 2).
+Der Lauf startet aus dem Arbeitsbaum dieses Zweigs. Der Hauptzweig und der Betriebs-Checkout kennen den neuen
+Dienst und das Einrichte-Skript noch nicht. Soll er aus dem Hauptzweig starten, kommt vorher das Zusammenführen
+dieses Zweigs dazu (eigenes Ja).
 
-Was der Betreiber sieht: Die Werkzeuge der Zentrale gehen im Chat wie vorher. Beim Auflisten der MCP-Server zeigt
-Rowboat den Schlüssel nicht (das kommt aus Paket A).
+#### 5.1 Was übertragen wird
 
-**Rückweg:** `docker tag rowboat-werkzeuge:vor-dienstschluessel rowboat-werkzeuge:local`, dann
-`docker compose up -d --no-build --force-recreate --no-deps rowboat-werkzeuge`. Die eingetragenen Zeilen dürfen
-stehen bleiben, der alte Dienst stört sich nicht daran.
+Befehl am PC: `pwsh -File spaces/rowboat/deploy/headless/bauen.ps1 -NurWerkzeuge`. Das ist kein voller Lauf: kein
+npm-Bau, kein Server-Bündel, keine Skills. Das Skript legt an der Zentrale `~/rowboat-headless/werkzeuge` an, falls
+der Ordner fehlt, und kopiert elf Dateien. Es löscht nichts, überschreibt aber Dateien gleichen Namens ohne
+Sicherung, und es startet nichts.
+
+Die Spalte „gegenüber dem Hauptzweig“ vergleicht mit `origin/master` (`e43c1b4a`). Was heute an der Zentrale liegt,
+ist nicht gelesen.
+
+| Ziel an der Zentrale | Datei | gegenüber dem Hauptzweig |
+|---|---|---|
+| `~/rowboat-headless/werkzeuge/` | `server.py` | geändert: verlangt den Dienstschlüssel, bringt das Werkzeug `pc_browser` mit |
+| | `pc_browser_relay.py` | neu |
+| | `Dockerfile` | geändert: kopiert das neue Modul mit |
+| | `github_lesen.py`, `gitea_lesen.py`, `pc_suche_relay.py` | gleich |
+| `~/rowboat-headless/` | `werkzeuge-dienstschluessel.sh` | neu |
+| | `mcp-eintrag.json` | geändert. Nur eine Vorlage zum Nachlesen, Rowboat liest sie nicht |
+| | `compose.yml` | gleich. Enthält den Dienst der Vorbilder-Suche in eigenem Profil; er startet dadurch nicht |
+| | `.dockerignore` | gleich |
+| | `werkzeuge-zugang-eintragen.sh` | gleich |
+
+Nicht übertragen werden: der Rowboat-Server, die Skills, `werkzeuge.env`, irgendein Schlüssel. Der Skill
+`zentrale-werkzeuge` an der Zentrale bleibt der alte und nennt `pc_browser` nicht.
+
+Davor, weil das Skript nicht sichert (nur lesen und kopieren an der Zentrale, gehört zum selben Ja):
+
+```sh
+cd ~/rowboat-headless
+sha256sum compose.yml .dockerignore mcp-eintrag.json werkzeuge-zugang-eintragen.sh werkzeuge/*   # was liegt heute da
+mkdir -m 0700 vor-dienstschluessel-20261223
+cp -a compose.yml .dockerignore mcp-eintrag.json werkzeuge-zugang-eintragen.sh werkzeuge vor-dienstschluessel-20261223/
+```
+
+Dieselbe `sha256sum`-Zeile am PC in der Git-Bash, im Ordner `spaces/rowboat/deploy/headless` dieses Arbeitsbaums,
+gibt die Gegenwerte (die Dateien liegen dort mit denselben Zeilenenden wie an der Zentrale). Der Vergleich zeigt vor
+dem Übertragen, welche der elf Dateien sich an der Zentrale wirklich ändern. Erwartet sind `server.py`, `Dockerfile`
+und `mcp-eintrag.json`; `compose.yml` und `.dockerignore` nur, wenn an der Zentrale noch der Stand vor der
+Vorbilder-Suche liegt. Zeigt `compose.yml` dort etwas, das der Hauptzweig nicht hat, erst klären und nicht
+übertragen.
+
+#### 5.2 Was das Einrichte-Skript anfasst
+
+Befehl an der Zentrale: `bash ~/rowboat-headless/werkzeuge-dienstschluessel.sh`. Es fasst genau zwei Dateien an:
+
+- `~/rowboat-headless/werkzeuge.env`: setzt die eine Zeile `WERKZEUGE_ZUGANG=…`. Alle anderen Zeilen bleiben. Vorher
+  legt es eine Sicherung `werkzeuge.env.vor-dienstschluessel-<Zeitstempel>` an (Rechte 600) und **löscht alle
+  älteren Sicherungen `werkzeuge.env.vor-*`**, auch die des Zugangs-Skripts. Das ist Absicht: jede Sicherung ist
+  eine weitere Kopie der Schlüssel.
+- `~/rowboat-data/config/mcp.json`: setzt unter `mcpServers` beim Eintrag `vibemind-werkzeuge` die Kopfzeile
+  `Authorization`. Die Datei wird dabei als Ganzes neu geschrieben (gleicher Inhalt, Einrückung zwei Zeichen). Von
+  dieser Datei legt das Skript **keine** Sicherung an.
+
+Es erzeugt den Schlüssel an der Zentrale selbst, gibt ihn nie aus und startet nichts neu. Fehlt etwas (der Ordner,
+`mcp.json`, der Eintrag `vibemind-werkzeuge` unter `mcpServers`, oder gehört eine der Dateien einem anderen
+Benutzer), bricht es ab und ändert nichts. Ein zweiter Lauf ändert nichts. Der noch laufende alte Dienst stört sich
+an Zeile und Kopfzeile nicht; Rowboat liest `mcp.json` bei jedem Aufruf neu.
+
+Empfohlen davor, weil das Skript `mcp.json` nicht sichert: `cp -p ~/rowboat-data/config/mcp.json
+~/rowboat-data/config/mcp.json.vor-dienstschluessel` (die Kopie enthält die Kopfzeilen der anderen MCP-Server, also
+Rechte 600 lassen und nach der Prüfung in 5.4 löschen).
+
+#### 5.3 Was neu gestartet wird
+
+Nur der eine Dienst `rowboat-werkzeuge`, und erst nach dem Einrichte-Skript (ohne Schlüssel lehnt der neue Dienst
+jeden Aufruf mit 503 ab):
+
+```sh
+cd ~/rowboat-headless
+docker tag rowboat-werkzeuge:local rowboat-werkzeuge:vor-dienstschluessel    # nur beim ersten Mal
+docker compose up -d --build --no-deps rowboat-werkzeuge
+```
+
+Der Rowboat-Server, der Shim, die Bedeutungssuche und der Auftrags-Dienst laufen weiter. Während des Neubaus sind
+die Werkzeuge der Zentrale im Chat kurz weg. Der Rowboat-Server wird nur dann einmal neu gestartet, wenn der Chat
+danach 401 meldet (eigenes Ja, danach Schritt 2).
+
+#### 5.4 Prüfen
+
+```sh
+curl -s http://127.0.0.1:8150/health                                          # "zugang":"gesetzt"
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8150/mcp   # 401 ohne Schlüssel
+docker compose logs --since 5m rowboat-werkzeuge | grep Zugang                # Schreibproben wie vorher
+```
+
+Dazu ein Werkzeug-Aufruf aus dem Chat (zum Beispiel die Liste der Repos). Das ist ein Agentenlauf.
+
+Was der Betreiber sieht: Die Werkzeuge der Zentrale gehen im Chat wie vorher. Neu steht `pc_browser` in der Liste
+der Werkzeuge. Ruft ein Chat es auf, kommt „Die Browser-Brücke ist nicht eingerichtet.“, bis Schritt 6 gelaufen
+ist. Aus Telegram und WhatsApp ist es nicht aufrufbar, es steht in keiner Freigabeliste.
+
+#### 5.5 Rückweg
+
+```sh
+cd ~/rowboat-headless
+docker tag rowboat-werkzeuge:vor-dienstschluessel rowboat-werkzeuge:local
+docker compose up -d --no-build --force-recreate --no-deps rowboat-werkzeuge
+```
+
+Damit läuft wieder der alte Dienst ohne Schlüssel und ohne `pc_browser`. Die Zeile in `werkzeuge.env` und die
+Kopfzeile in `mcp.json` dürfen stehen bleiben, der alte Dienst stört sich nicht daran. Die übertragenen Dateien
+liegen dann noch neu im Ordner: ein späteres `docker compose up --build` würde wieder den neuen Dienst bauen. Wer
+ganz zurück will, kopiert deshalb die Sicherung aus 5.1 zurück (`cp -a vor-dienstschluessel-20261223/. .`).
+
+Nicht zurückholen lassen sich die älteren Sicherungen `werkzeuge.env.vor-*`, die das Einrichte-Skript gelöscht hat.
 
 ### Schritt 6. Browser-Brücke am PC (Paket C, Schritt 1)
 
@@ -244,6 +392,10 @@ stehen bleiben, der alte Dienst stört sich nicht daran.
 2. Firewall-Regel am PC für Port 8159, nur von der Zentrale. Das Start-Skript legt sie nicht an.
 3. Die geplante Aufgabe anlegen: `pwsh -File spaces\rowboat\pc_browser\pc_browser_aufgabe.ps1 -Install`.
 4. Den Werkzeug-Dienst an der Zentrale neu erzeugen, damit er den Schlüssel der Brücke liest.
+5. Den Skill `zentrale-werkzeuge` an die Zentrale bringen: nur die eine Datei
+   `spaces/rowboat/deploy/headless/skills/zentrale-werkzeuge/SKILL.md` nach
+   `~/rowboat-data/skills/zentrale-werkzeuge/`. `-NurWerkzeuge` überträgt keine Skills; ohne diesen Schritt kennt der
+   Agent das Werkzeug `pc_browser` nur aus dessen eigener Beschreibung.
 
 Was der Betreiber sieht: Bittet er in einem eigenen Chat um eine Browser-Aktion am PC, meldet der Agent „Browser MCP
 ist am PC nicht eingerichtet.“ Das zeigt, dass die Kette Zentrale, Werkzeug-Dienst, PC steht. Ein Fenster zur
@@ -267,9 +419,10 @@ aus“.
 
 ## Was ungeprüft bleibt, bis es einmal an der Zentrale gelaufen ist
 
-- Welcher Stand an der Zentrale und in der PC-App wirklich läuft. Schritt 0 klärt das.
-- Der zusammengeführte Stand aus V1 ist nur unter Windows und nur in Tests gelaufen, nie als gebautes Bündel und
-  nie an der Zentrale oder in der App.
+- Ein Chat mit echtem Modell über die UI-Brücke (die Probe aus Schritt 4). Seit Schritt 1, 3 und 4 läuft der
+  zusammengeführte Stand aus V1 an der Zentrale und in der App; geprüft ist dort bisher nur lesend.
+- Was an der Zentrale im Ordner des Werkzeug-Dienstes und als `compose.yml` liegt. 5.1 liest das vor dem Übertragen.
+- Der neue Werkzeug-Dienst lief nie als Container, nur in Tests unter Windows.
 - Eine wartende Nachricht eines Programms kann nach einem gescheiterten Schritt den begleiteten Lauf des
   Betreibers schließen (er ist danach nicht mehr fortsetzbar). Das kommt aus dem laufenden Stand und verletzt
   keine der Regeln; ob es so bleiben soll, ist offen.
@@ -288,9 +441,10 @@ aus“.
 
 ## Offene Entscheidungen des Betreibers
 
-1. Die Terminal-Sperre behalten oder zurücknehmen. Sie beruht auf einer weitergegebenen mündlichen Erlaubnis, nicht
-   auf einem getippten Ja. Zurücknehmen in dieser Reihenfolge: `af90c8c95`, `c99af85ba`, dann `dbdb3751f`
-   (`07632a048` bleibt, es gehört zu V2). Empfohlen: behalten.
-2. Die geänderte Lenkregel aus V1 („nichts überholt“) so lassen. Empfohlen: ja.
-3. Danach, je einzeln: V3, Schritt 0 bis 6 in dieser Reihenfolge. Zusammenführen und Hochladen der Fork-Zweige
-   bleibt ein eigener Schritt.
+1. Entschieden am 23.12.: Die Terminal-Sperre bleibt im Fork-Zweig.
+2. Die geänderte Lenkregel aus V1 („nichts überholt“) so lassen. Empfohlen: ja. Sie läuft seit Schritt 1.
+3. Schritt 5, dann Schritt 6, je mit eigenem Ja.
+4. Zusammenführen dieses Zweigs in den Hauptzweig und Hochladen. Der Zweig ist seit V3 ohne Rückstand.
+5. Zusammenführen und Hochladen der Fork-Zweige. Der Fork ist öffentlich.
+6. Den Abgleich der gepinnten Kopie (`cc/rowboat-sperren-abgleich`) in den Hauptzweig bringen. Erst danach fällt
+   die Sperre „kein volles `bauen.ps1`“ (V4).
