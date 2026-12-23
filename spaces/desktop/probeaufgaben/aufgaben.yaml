@@ -1,0 +1,24 @@
+# Probeaufgaben für den Vergleich der beiden Ausführer (README.md).
+#
+# Die zehn echten Aufgaben fehlen noch. Sie entstehen später zusammen mit dem Betreiber und stehen dann hier mit
+# "beispiel: false". Die drei Einträge unten sind nur Beispiele: Sie zeigen die Form und zählen nie für das Urteil.
+#
+# Regeln: nichts speichern, löschen, senden oder kaufen; keine Marken, keine Namen, keine privaten Daten.
+
+- id: beispiel-texteditor
+  auftrag: "Öffne den Texteditor und schreibe den Satz: Heute ist ein guter Tag."
+  geschafft_wenn: "Der Texteditor ist offen, und genau dieser Satz steht darin."
+  vorher: "Kein Texteditor ist offen."
+  beispiel: true
+
+- id: beispiel-tabelle
+  auftrag: "Öffne die Tabellenkalkulation, schreibe 12 in A1 und 30 in A2 und lass in A3 die Summe ausrechnen."
+  geschafft_wenn: "In A3 steht 42, berechnet aus A1 und A2."
+  vorher: "Die Tabellenkalkulation ist geschlossen."
+  beispiel: true
+
+- id: beispiel-browser
+  auftrag: "Öffne im Browser die Seite example.com und suche die Überschrift der Seite."
+  geschafft_wenn: "Die Seite ist offen, und der Bericht nennt ihre Überschrift."
+  vorher: "Der Browser ist offen und zeigt eine leere Seite."
+  beispiel: true

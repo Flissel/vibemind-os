@@ -216,6 +216,29 @@ Ihn wieder lösen, sobald nichts mehr läuft:
 Remove-Item "$aufgaben\STOP"
 ```
 
+## Zweiter Ausführer
+
+Das Gehirn kann eine Desktop-Aufgabe statt mit seiner eigenen Schleife auch von einem fremden Programm erledigen lassen.
+Beide Einstellungen gehören in die Umgebung des **Gehirns**, nicht in die des Sprachdienstes:
+
+| Name | Vorgabe | Bedeutung |
+|---|---|---|
+| `VIBEMIND_DESKTOP_AUSFUEHRER` | `schleife` | `schleife` oder `zweiter`. Ein einzelner Auftrag an die Leitstelle kann es anders wünschen, der Sprachdienst tut das nicht |
+| `VIBEMIND_DESKTOP_ZWEITER_URL` | leer | Adresse des Programms auf diesem Rechner, vorgesehen ist `http://127.0.0.1:8181`. Läuft das Gehirn im Container, heißt derselbe Rechner von dort aus `http://host.docker.internal:8181` |
+
+**Bisher ist das nur ein Platzhalter.** Mit `zweiter` endet jede Aufgabe mit einem Grund, und die Schleife springt nicht ein:
+
+- Echte Klicks sind aus: „Der zweite Ausführer kann keinen Trockenlauf; echte Klicks sind aus.“
+- Keine Adresse eingetragen: „Der zweite Ausführer ist nicht eingerichtet.“
+- Die Adresse zeigt nicht auf diesen Rechner: „Die Adresse des zweiten Ausführers ist nicht zulässig.“
+- Dort antwortet niemand: „Der zweite Ausführer läuft nicht.“
+- Dort antwortet jemand: „Der zweite Ausführer läuft, ist aber noch nicht angebunden.“
+
+**Vorsicht, bevor ein echtes Programm dahinterkommt:** Die Sperrliste (Kennwortmanager, Bank, private Fenster) und die
+Prüfung jedes einzelnen Schritts gelten für ein fremdes Programm nicht. Es klickt, was es will.
+
+Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../probeaufgaben/README.md).
+
 ## Gut zu wissen
 
 - **Ein Stopp sieht eine getippte Aufgabe nicht, die gerade erst startet.** Nach ein paar Sekunden noch einmal anhalten.
@@ -285,5 +308,6 @@ am echten Rechner gelaufen sind:
 ## Was zum Ausrollen gehört und nicht getan ist
 
 - den Schlüssel im Gehirn und beim Sprachdienst hinterlegen, `BRAIN_HTTP_WORKERS=1` sicherstellen
-- die Zeile `"desktop_sprache": 8180` in die Port-Registry `vibemind.config.json` eintragen
+- die Zeilen `"desktop_sprache": 8180` und `"desktop_zweiter_ausfuehrer": 8181` in die Port-Registry
+  `vibemind.config.json` eintragen
 - den Dienst mit dem Space starten lassen. Es gibt keine geplante Aufgabe und keinen Autostart

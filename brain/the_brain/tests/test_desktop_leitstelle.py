@@ -52,6 +52,7 @@ def _lockere_schalter(monkeypatch):
     monkeypatch.delenv(RUECKFRAGE, raising=False)
     monkeypatch.delenv(NUR_GETIPPT, raising=False)
     monkeypatch.delenv(PROZESSE, raising=False)
+    monkeypatch.delenv("VIBEMIND_DESKTOP_AUSFUEHRER", raising=False)
 
 
 @pytest.fixture
@@ -86,7 +87,7 @@ def test_annehmen_nennt_kennung_und_platz(ls):
     assert zweiter["platz"] == 2 and zweiter["id"] != erster["id"]
     assert ls.stand(erster["id"]) == {
         "id": erster["id"], "zustand": "wartet", "platz": 1, "text": "Öffne den Editor", "task_id": None,
-        "fertig": False, "bericht": None}
+        "fertig": False, "bericht": None, "trocken": None, "grund": None, "ausfuehrer": None}
     assert ls.stand("da-gibt-es-nicht") is None
 
 
@@ -161,6 +162,35 @@ def test_der_zweite_auftrag_wartet_und_startet_nach_dem_ende_des_ersten(ls, welt
     stand = ls.stand(a)
     assert (stand["zustand"], stand["fertig"]) == ("fertig", True)
     assert stand["bericht"] == "Erledigt: A. Editor ist offen. (2 Schritte, 12 s)"
+    assert (stand["trocken"], stand["grund"], stand["ausfuehrer"]) == (False, "agent_meldet_fertig", "schleife")
+
+
+@pytest.mark.parametrize("trocken", [True, False, None])
+def test_der_stand_sagt_ob_es_ein_trockenlauf_war_und_unbekannt_bleibt_unbekannt(ls, trocken):
+    a = auftrag(ls, "A")
+    ls.schritt()
+    assert ls.stand(a)["trocken"] is None          # erst das Ende weiß es
+    ls.melde_ende({"task_id": "dt-A", "zustand": "fertig", "grund": "agent_meldet_fertig", "trocken": trocken})
+    assert ls.stand(a)["trocken"] is trocken
+
+
+def test_der_stand_nennt_den_gewuenschten_und_am_ende_den_gewaehlten_ausfuehrer(ls, monkeypatch):
+    monkeypatch.setenv("VIBEMIND_DESKTOP_AUSFUEHRER", "zweiter")
+    a, b = auftrag(ls, "A", ausfuehrer="schleife"), auftrag(ls, "B")
+    assert (ls.stand(a)["ausfuehrer"], ls.stand(b)["ausfuehrer"]) == ("schleife", None)
+    ls.schritt()
+    ls.melde_ende(ende("dt-A"))
+    assert ls.stand(a)["ausfuehrer"] == "schleife"
+    ls.stopp()
+    assert ls.stand(b)["ausfuehrer"] == "zweiter"
+
+
+def test_nach_einer_ablehnung_nennt_der_stand_den_grund(ls, welt):
+    welt.antworten = [{"ok": False, "grund": "not_aus"}]
+    a = auftrag(ls, "A", ausfuehrer="zweiter")
+    ls.schritt()
+    stand = ls.stand(a)
+    assert (stand["trocken"], stand["grund"], stand["ausfuehrer"]) == (None, "not_aus", "zweiter")
 
 
 def test_ein_ende_vor_der_rueckkehr_von_starten_geht_nicht_verloren(ls, welt):

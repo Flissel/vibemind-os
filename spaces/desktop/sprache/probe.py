@@ -137,7 +137,7 @@ def _uebergeben(klient: Klient, text: str) -> int:
             if not weg.ungewiss:
                 return _fehler("Das Gehirn ist nicht erreichbar. Nichts gestartet.")
             _fehler("Das Gehirn hat nicht geantwortet. Ob die Aufgabe läuft, ist ungewiss, darum wird angehalten.")
-            return _halte_an(klient)
+            return halte_an(klient)
         print("Übergeben. Anhalten: Strg+C")
         zuletzt, zustand = time.monotonic(), None
         while not gewollt:
@@ -146,7 +146,7 @@ def _uebergeben(klient: Klient, text: str) -> int:
             except (LeitstelleSagtNein, LeitstelleWeg):
                 if time.monotonic() - zuletzt >= GEHIRN_WEG_S:
                     _fehler("Das Gehirn antwortet nicht mehr, darum wird angehalten.")
-                    return _halte_an(klient)
+                    return halte_an(klient)
             else:
                 zuletzt = time.monotonic()
                 if stand is None:
@@ -158,12 +158,12 @@ def _uebergeben(klient: Klient, text: str) -> int:
                     zustand = stand.get("zustand")
                     print("Läuft …" if zustand == "laeuft" else "Wartet …")
             time.sleep(ABFRAGE_S)
-        return _halte_an(klient)
+        return halte_an(klient)
     finally:
         signal.signal(signal.SIGINT, vorher)
 
 
-def _halte_an(klient: Klient) -> int:
+def halte_an(klient: Klient) -> int:
     """Wie im Dienst: Ohne Bestätigung der Leitstelle folgt der Not-Aus. Gibt immer 1."""
     try:
         antwort = klient.stopp()

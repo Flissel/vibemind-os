@@ -171,11 +171,16 @@ class Leitstelle:
             auftrag = next((a for a in alle if a is not None and a.id == auftrag_id), None)
             if auftrag is None:
                 return None
+            ende = auftrag.eintrag or {}
             return {
                 "id": auftrag.id, "zustand": auftrag.zustand,
                 "platz": self._wartend.index(auftrag) + 1 if auftrag.zustand == "wartet" else None,
                 "text": auftrag.text, "task_id": auftrag.task_id, "fertig": auftrag.zustand in ENDZUSTAENDE,
                 "bericht": einzelbericht(auftrag.eintrag) if auftrag.eintrag is not None else None,
+                "trocken": ende.get("trocken"), "grund": ende.get("grund"),
+                # Vor dem Ende der gewünschte, danach der gewählte; die Schleife nennt sich im Eintrag nicht.
+                "ausfuehrer": (ende.get("ausfuehrer") or desktop_ausfuehrer.gewaehlt(auftrag.ausfuehrer) if ende
+                               else auftrag.ausfuehrer),
             }
 
     def bericht(self) -> dict[str, Any]:

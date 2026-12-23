@@ -121,13 +121,14 @@ def eintrag_aus_abschluss(abschluss: Mapping[str, Any]) -> dict[str, Any]:
         # Ein fremdes Programm schreibt nicht ins Buch; gezählt sind seine Meldungen.
         fremd, anzahl = {"ausfuehrer": abschluss["ausfuehrer"]}, int(abschluss.get("aufrufe") or 0)
     begonnen, beendet = _zeit(buch.get("begonnen")), _zeit(buch.get("beendet"))
-    trocken = buch.get("trocken")
+    # Unbekannt bleibt None: Wer den Stand liest, darf es nie für echte Klicks halten.
+    trocken = next((t for t in (buch.get("trocken"), abschluss.get("trocken")) if isinstance(t, bool)), None)
     return {
         "titel": str(buch.get("aufgabe") or ""),
         "zustand": zustand,
         "grund": grund,
         "ergebnis": str(buch.get("ergebnis") or abschluss.get("ergebnis") or ""),
-        "trocken": (trocken if isinstance(trocken, bool) else abschluss.get("trocken")) is True,
+        "trocken": trocken,
         "schritte": anzahl,
         "dauer_s": None if begonnen is None or beendet is None else max(0, round(beendet - begonnen)),
         "task_id": abschluss.get("task_id") or buch.get("id"),
