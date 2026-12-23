@@ -1,6 +1,7 @@
 # Sperren für Läufe ohne Menschen und Browser-Brücke: Liste fürs Ausrollen
 
-Stand: 2026-12-23. Dies ist ein Plan. Nichts ist zusammengeführt, nichts hochgeladen, nichts neu gebaut, nichts
+Stand: 2026-12-23, nach dem Vereinen der Fork-Zweige (V1) und dem Bau der Bestätigung (V2). Dies ist ein Plan.
+Nichts ist in einen Hauptzweig zusammengeführt, nichts hochgeladen, keine App und kein Server-Bündel gebaut, nichts
 ausgerollt, nichts neu gestartet. Diese Sitzung hat weder die Zentrale noch die laufende App angefasst. Alle Angaben
 zum laufenden Stand stammen aus Notizen früherer Ausroll-Schritte und sind als solche markiert.
 
@@ -19,62 +20,74 @@ aktivem Claim auf Rowboat, der Zentrale oder der PC-App: nicht anfangen, den Bet
 
 | Paket | Inhalt | Wo es liegt | Wo es wirkt |
 |---|---|---|---|
-| A | Sperren im Rowboat-Fork: Browser, Shell und Coding-Agent nur in Läufen mit einem Menschen; Schlüssel beim Auflisten der MCP-Server verborgen; ob ein Lauf begleitet ist, setzt der Host nach der Herkunft des Aufrufs | Fork-Zweig `cc/browser-sperre-ohne-menschen`, Kopf `ca9e4ed24`, 14 Commits über `411f37602`, nur lokal | Server der Zentrale und PC-App |
-| B | Dienstschlüssel am Werkzeug-Dienst | dieser Zweig `cc/rowboat-browser-bruecke`, Kopf `b2f292fb`, nur lokal | Zentrale |
+| A | Sperren im Rowboat-Fork: Browser, Shell und Coding-Agent nur in Läufen mit einem Menschen (Browser auch in der alten Laufzeit); Schlüssel beim Auflisten der MCP-Server verborgen; ob ein Lauf begleitet ist, setzt der Host nach der Herkunft des Aufrufs; die Einbettung bestätigt die Anmeldung als Programm; Terminal nur für einen Menschen, Terminal-Ausgabe nicht an angemeldete Programme | Fork-Zweig `cc/browser-sperre-ohne-menschen`, Kopf `af90c8c95`, nur lokal. Enthält den laufenden Stand `cc/orga-1c` (`ab527aef3`) als Vorfahr. Der Kopf vor dem Vereinen steht zusätzlich als Zweig `cc/browser-sperre-vor-orga-1c` (`ca9e4ed24`) | Server der Zentrale und PC-App |
+| B | Dienstschlüssel am Werkzeug-Dienst | dieser Zweig `cc/rowboat-browser-bruecke`, nur lokal | Zentrale |
 | C | Browser-Brücke, Schritt 1: Dienst am PC (Port 8159) und Weiterleitung im Werkzeug-Dienst. Noch ohne das Browser-Werkzeug selbst | derselbe Zweig | PC und Zentrale |
-| D | Die UI-Brücke meldet sich beim Verbinden als Programm an | äußeres Repo, Commit `4096fb0f`, nur lokal | wirkt erst zusammen mit A |
+| D | Die UI-Brücke meldet sich beim Verbinden als Programm an (D1) und sendet einen Chat nur, wenn Rowboat die Anmeldung bestätigt hat (D2) | äußeres Repo: D1 Commit `4096fb0f` auf dem Arbeitszweig, D2 Commit `9d768a52` im eigenen Zweig `cc/rowboat-ui-bestaetigung`, beides nur lokal | D1 wirkt erst zusammen mit A. D2 darf erst nach A auf den Arbeitszweig, sonst sendet die Brücke gar keinen Chat mehr |
 
 Paket A ist die Voraussetzung für B und C: Der Entwurf verlangt die Sperre „Browser nur mit Menschen“ und das
 Verbergen der Schlüssel, bevor die Brücke erreichbar wird.
 
 ## Was heute im Weg steht
 
-Diese vier Punkte müssen vor Schritt 1 erledigt sein. Jeder ist eigene Arbeit mit eigenem Ja.
+V1 und V2 sind seit dem 23.12. lokal gebaut und geprüft. V3 und V4 müssen vor den Schritten erledigt sein, die sie
+nennen. Jeder ist eigene Arbeit mit eigenem Ja.
 
-### V1. Der Sperren-Zweig setzt auf einem älteren Stand auf als dem, der läuft
+### V1. Der Sperren-Zweig setzte auf einem älteren Stand auf als dem, der läuft (lokal erledigt)
 
-Gemessen am 23.12.:
+Der Fehler: Die 14 Commits der Sperren begannen bei `411f37602`, dem Stand der gepinnten Rowboat-Kopie auf dem
+Hauptzweig dieses Repos. An der Zentrale läuft laut den Ausroll-Notizen vom 16.12. aber ein Bündel aus dem Fork-Zweig
+`cc/orga-1c` (`ab527aef3`), die PC-App ist laut ihrem Betriebs-Checkout aus `d4d2eeb37` gebaut (beides nicht live
+geprüft). Dem Sperren-Zweig fehlten damit 19 Commits: Pfadgrenze für enge Schlüssel, Marke am Lauf, Kopfzeile für
+die Organisation, Korrekturen am hängenden Lauf.
 
-- Der Sperren-Zweig beginnt bei `411f37602`. Das ist der Stand, den die gepinnte Rowboat-Kopie auf dem Hauptzweig
-  dieses Repos nennt (`spaces/rowboat/rowboat/UPSTREAM.md`).
-- An der Zentrale läuft laut den Ausroll-Notizen vom 16.12. ein Bündel aus dem Fork-Zweig `cc/orga-1c`, Kopf
-  `ab527aef3`. Die PC-App ist laut ihrem Betriebs-Checkout aus `d4d2eeb37` gebaut. Beides nicht live geprüft.
-- `cc/orga-1c` enthält 19 Commits, die dem Sperren-Zweig fehlen. Darunter: die Pfadgrenze für enge Schlüssel, die
-  Marke am Lauf, die Kopfzeile für die Organisation und die Korrekturen am hängenden Lauf.
+Was gebaut ist: `cc/orga-1c` ist in den Sperren-Zweig zusammengeführt, als Merge-Commit `6164eb136` (Eltern
+`ca9e4ed24` und `ab527aef3`, nichts umgeschrieben). 14 Dateien hatten zusammen 25 Konfliktstellen, elf davon nur im
+Kopfkommentar. Die drei heiklen Stellen und ihre Lösung:
 
-Folge: Würde der Sperren-Zweig so ausgerollt, wie er ist, fielen diese 19 Commits an der Zentrale weg. Enge
-Schlüssel mit Pfadgrenze würden dann als Schlüssel ohne Grenze gelesen.
+- `sessions.ts`, Lenken einer wartenden Nachricht in den laufenden Lauf: Beide Bedingungen gelten. Gelenkt wird nur
+  die führende Folge wartender Einträge mit derselben Marke, die nicht unbegleitet in einen begleiteten Lauf gingen.
+  Der erste Eintrag, der eine Bedingung verletzt, beendet die Folge; nichts überholt ihn. **Geändertes Verhalten:**
+  Eine Nachricht des Betreibers hinter einer zurückgehaltenen Programm-Nachricht wartet jetzt, statt vorgezogen zu
+  werden. Ist der laufende Lauf nicht lesbar, wird nichts gelenkt.
+- `server.ts` und `auth-context.ts`: ein Speicher je Anfrage mit Schlüsselart, Anmeldung als Programm, Pfadgrenze
+  und Marke. Ein enger Schlüssel behält seine Pfadgrenze und ist nie ein Mensch.
+- `mcp.ts`: Die Markenregel am aufgelösten MCP-Eintrag läuft immer, Fehlertexte bleiben verdeckt.
 
-Was zu tun ist: den Sperren-Zweig mit `cc/orga-1c` zusammenbringen, im eigenen Zweig. Eine Probe im Speicher (ohne
-Arbeitsbaum, ohne Zweig zu ändern) zeigt 14 Dateien mit zusammen 25 Konfliktstellen:
+Geprüft: eine unabhängige Prüfung des Merge-Commits (alle 25 Stellen und die Stellen, die git selbst vereint hat;
+kein Test einer Seite fehlt oder ist abgeschwächt), danach eine zweite für die Commits darauf. Tests auf dem
+Endstand `af90c8c95`, unter Windows:
 
-| Datei (unter `apps/x`) | Stellen |
+| Lauf | Ergebnis |
 |---|---|
-| `apps/server/src/server.ts` | 4 |
-| `packages/core/src/runtime/sessions/sessions.ts` | 4 |
-| `apps/server/src/auth-context.ts` | 3 |
-| `apps/server/src/core-deps.ts` | 3 |
-| `packages/core/src/mcp/mcp.ts` | 2 |
-| neun weitere im Kern (`spawn-agent`, `sessions/api`, `tools/domains/mcp`, `exec-tool`, `real-tool-registry`, `runtime`, `tool-registry`, zwei Tests) | je 1 |
+| Kern, Ordner `runtime`, `security`, `mcp`, `spaces`, `todo` (auf `a14fc6f28`; der letzte Commit ändert den Kern nicht) | 78 Dateien, 1380 Tests grün |
+| Server | 320 grün, 2 rot, 1 Datei lädt nicht |
+| geteiltes Paket, Einbettungs-Kanäle | 5 grün |
+| Typprüfung Kern, Bau des Kerns | 0 Fehler |
+| Typprüfung Server, App | nur die bekannten Fehler um `@x/client` (6 und 9) |
 
-Heikel sind drei Stellen, weil dort zwei Regeln denselben Code ändern:
+Rot am Server sind die drei bekannten Fälle: zwei Tests setzen Unix voraus (Dateirechte, Prozess 1), eine
+Testdatei lädt nicht, weil `@x/client` nicht übersetzt ist. Die ganze Kernsuite lief nicht als mein Lauf; ein Lauf
+des Umsetzers zeigte dort wechselnde Zeitüberschreitungen in Dateien, die keine Seite geändert hat.
 
-- `sessions.ts`: Beide Seiten ändern, wann eine wartende Nachricht in einen laufenden Lauf gesteuert wird (dort
-  „nur bei derselben Marke“, hier „eine Programm-Nachricht nie in einen begleiteten Lauf“). Beide Bedingungen
-  müssen gelten.
-- `server.ts` und `auth-context.ts`: Beide Seiten lesen eine eigene Kopfzeile und legen sie am Aufruf ab.
-- `mcp.ts`: Dort die Markenregel am MCP-Eintrag, hier das Verbergen der Schlüssel.
+Die unabhängige Prüfung fand dabei eine ältere Lücke der Sperren selbst: Über die alte Laufzeit (`runs:create`,
+`runs:createMessage`) lief der eingebaute Browser ohne Menschen. Behoben in `7866a692e`: Der Browser läuft nur noch
+in einem ausdrücklich begleiteten Lauf. In der alten Laufzeit gibt es ihn damit gar nicht mehr; die Oberfläche
+nutzt sie nicht.
 
-Danach nötig: alle Tests des Kerns und des Servers neu, Typprüfung, eine unabhängige Prüfung der zusammengeführten
-Stellen. Die bisherigen Testzahlen (Kern 1243, Server 219) gelten nur für den Stand vor der Zusammenführung.
+### V2. Die Brücke prüfte nicht, ob ihre Anmeldung angekommen ist (lokal erledigt)
 
-### V2. Die Brücke prüft nicht, ob ihre Anmeldung angekommen ist
+Paket D1 schickt beim Verbinden das Feld `unattended`. Ein Rowboat ohne Paket A verwirft das Feld stillschweigend.
+Gebaut sind beide Hälften:
 
-Paket D schickt beim Verbinden das Feld `unattended`. Ein Rowboat ohne Paket A verwirft das Feld stillschweigend,
-und die Brücke merkt es nicht. Empfohlen, zusammen mit V1 zu bauen: Rowboat bestätigt die Anmeldung in seiner
-Antwort, und die Brücke lehnt das Senden eines Chats ab, wenn die Bestätigung fehlt. Lesen und Notizen gingen
-weiter. Ohne diesen Punkt bleibt nach dem Ausrollen ein stiller Fehlerfall: Wird die App später auf einen älteren
-Stand zurückgesetzt, gelten Chats der Brücke wieder als begleitet, ohne dass es jemand sieht.
+- Fork, `07632a048`: Rowboat bestätigt die Anmeldung in seiner Begrüßung mit `unattended: true`. Ohne Anmeldung
+  fehlt das Feld.
+- Äußeres Repo, `9d768a52` im Zweig `cc/rowboat-ui-bestaetigung` (106 Tests grün): Die Brücke legt ohne diese
+  Bestätigung keine Sitzung an und sendet keinen Chat. Lesen, Auflisten und Notizen gehen weiter.
+
+Die zweite Hälfte liegt bewusst nicht auf dem Arbeitszweig des äußeren Repos: Die Werkzeug-Profile laden das Skript
+von dort, und gegen das heute laufende Rowboat wäre das Chat-Senden über die Brücke in jeder neuen Sitzung aus.
+Sie kommt in Schritt 4 dazu.
 
 ### V3. Dieser Zweig ist hinter dem Hauptzweig
 
@@ -130,7 +143,7 @@ Was der Betreiber sieht: nichts ändert sich.
 Regel: Den Server nur schmal ausrollen. Nicht im Betriebs-Checkout bauen, kein volles `bauen.ps1`, nur die eine
 Datei `rowboat-server.cjs` tauschen, nur diesen einen Dienst neu starten.
 
-1. Bau im Fork-Arbeitsbaum mit dem Stand aus V1: in `apps/x/packages/core` `npx tsc -p tsconfig.build.json` (ohne
+1. Bau im Fork-Arbeitsbaum mit dem Stand aus V1 (`af90c8c95`): in `apps/x/packages/core` `npx tsc -p tsconfig.build.json` (ohne
    den Ausgabeordner vorher zu löschen), dann in `apps/x/apps/server` `node scripts/build-headless.mjs`. Prüfsumme der
    erzeugten `rowboat-server.cjs` notieren.
 2. An der Zentrale sichern: `cp -a ~/rowboat-headless/app ~/rowboat-headless/app.vor-sperren-<JJJJMMTT>`.
@@ -143,7 +156,9 @@ Was der Betreiber sieht: Seine Chats in der App laufen wie vorher, mit Shell und
 dieser Stelle nichts, weil die App noch keine neue Kopfzeile schickt.
 
 Was sich für Programme ändert, sofort: Ein Aufruf mit eingeschränktem Schlüssel startet nur noch Läufe ohne Shell,
-Coding-Agent und Browser. Das Werkzeug zum Starten einer Code-Aufgabe ist in jedem Lauf aus.
+Coding-Agent und Browser. Das Werkzeug zum Starten einer Code-Aufgabe ist in jedem Lauf aus. Die Terminal-Kanäle
+gehen nur noch mit dem Besitzer-Schlüssel ohne Programm-Kopfzeile. Läufe über die alte Laufzeit (`runs:create`)
+bekommen keinen Browser mehr. Eine Nachricht hinter einer zurückgehaltenen Programm-Nachricht wartet (V1).
 
 **Rückweg:** Sicherung aus 2 zurückkopieren, Prüfsumme prüfen, `docker compose build rowboat-server`,
 `docker compose up -d --no-deps rowboat-server`, dann Schritt 2. Die Sicherung ist der Stand vom 16.12. und kennt
@@ -178,21 +193,27 @@ eigenen Chats haben weiter Shell und Browser.
 **Rückweg:** Einbettung stoppen wie in 2, Betriebs-Checkout losgelöst auf den in Schritt 0 notierten Stand zurück,
 bauen, starten. Server und App lassen sich einzeln zurücknehmen.
 
-### Schritt 4. Die UI-Brücke meldet sich an (Paket D)
+### Schritt 4. Die UI-Brücke meldet sich an und verlangt die Bestätigung (Paket D)
 
-Der Commit liegt schon im äußeren Repo. Eine laufende Sitzung hat das alte Skript geladen. Die Anmeldung gilt für
-eine Sitzung erst, wenn ihr Werkzeug-Server `rowboat-ui` neu gestartet ist, also in jeder neuen Sitzung oder nach
-einem Neuladen des Werkzeug-Servers.
+Voraussetzung: Schritt 1 und Schritt 3 sind gelaufen (Server und App bestätigen die Anmeldung).
+
+1. Den Zweig `cc/rowboat-ui-bestaetigung` (`9d768a52`) im äußeren Repo auf den Arbeitszweig übernehmen. D1
+   (`4096fb0f`) liegt dort schon.
+2. Eine laufende Sitzung hat das alte Skript geladen. Die Änderung gilt für eine Sitzung erst, wenn ihr
+   Werkzeug-Server `rowboat-ui` neu gestartet ist, also in jeder neuen Sitzung oder nach einem Neuladen des
+   Werkzeug-Servers.
 
 Probe (ein Agentenlauf, eigenes Ja): Aus einer neuen Sitzung über die UI-Brücke einen Chat schicken, der um einen
 Shell-Befehl bittet. Erwartet: Der Agent meldet, dass ihm in diesem Lauf keine Shell zur Verfügung steht. Gegenprobe:
 Dieselbe Bitte, vom Betreiber in seiner Oberfläche getippt, wird ausgeführt.
 
 Was der Betreiber sieht: Chats, die ein Programm über die Brücke gestartet hat, antworten weiter, führen aber keine
-Befehle aus, starten keinen Coding-Agenten und öffnen keinen Browser.
+Befehle aus, starten keinen Coding-Agenten und öffnen keinen Browser. Meldet die Brücke stattdessen „Rowboat hat die
+Anmeldung als Programm nicht bestätigt“, läuft in der App noch der alte Stand (Schritt 3 fehlt oder wurde
+zurückgenommen).
 
-**Rückweg:** den Commit im äußeren Repo zurücknehmen. Nötig ist das nur, wenn ein Programm über die Brücke Shell
-oder Browser wirklich braucht.
+**Rückweg:** die Übernahme aus 1 im äußeren Repo zurücknehmen. Nötig ist das, wenn die App auf einen Stand ohne
+Paket A zurückgeht und Programme trotzdem Chats senden sollen; sie laufen dann wieder wie begleitet.
 
 ### Schritt 5. Dienstschlüssel am Werkzeug-Dienst (Paket B)
 
@@ -236,15 +257,22 @@ aus“.
 
 - **Das Browser-Werkzeug selbst (Schritt 2 des Entwurfs).** Es kommt aus dem Netz. Laden und Starten braucht ein
   eigenes Ja. Die Chrome-Erweiterung fügt der Betreiber selbst hinzu und gibt sie selbst frei.
-- **Die Terminal-Kanäle.** Über sie bekommt ein Aufrufer mit Besitzer-Schlüssel oder Einbettungszugang direkt eine
-  Shell auf dem Rechner des Servers, ohne Agentenlauf. Paket A ändert daran nichts. Der Befund mit Wegen liegt dem
-  Betreiber vor.
+- **Zwei Reste beim Terminal.** Paket A sperrt Starten, Tippen und Lesen für alle, die kein Mensch sind
+  (`dbdb3751f`, `c99af85ba`, `af90c8c95`). Offen bleibt: Die Kanäle `codeSession:delete` und `codeSession:setDone`
+  beenden das Terminal einer Code-Sitzung ohne diese Prüfung. Und ein Programm mit dem Besitzer-Schlüssel, das
+  sich nicht als Programm meldet, gilt weiter als Mensch; das ist die Grundannahme der ganzen Regel.
+- **Marke bei Läufen aus Aufgaben und Spaces.** Sie tragen „begleitet oder nicht“ vom Host, aber keine Marke. Das
+  hat der laufende Stand nie gebaut; es gehört zur Arbeit an Organisation und Marken.
 - **Zusammenführen der Fork-Zweige in den Hauptzweig des Forks** und das Hochladen. Der Fork ist öffentlich.
 
 ## Was ungeprüft bleibt, bis es einmal an der Zentrale gelaufen ist
 
 - Welcher Stand an der Zentrale und in der PC-App wirklich läuft. Schritt 0 klärt das.
-- Der zusammengeführte Stand aus V1 existiert noch nicht. Alle bisherigen Tests liefen auf dem Stand davor.
+- Der zusammengeführte Stand aus V1 ist nur unter Windows und nur in Tests gelaufen, nie als gebautes Bündel und
+  nie an der Zentrale oder in der App.
+- Eine wartende Nachricht eines Programms kann nach einem gescheiterten Schritt den begleiteten Lauf des
+  Betreibers schließen (er ist danach nicht mehr fortsetzbar). Das kommt aus dem laufenden Stand und verletzt
+  keine der Regeln; ob es so bleiben soll, ist offen.
 - Das Zusammenspiel über drei Stationen: Brücke meldet sich an, App reicht die Kopfzeile weiter, Server setzt den
   Lauf auf unbegleitet. Jede Station ist einzeln getestet, die Kette als Ganzes nie. Für den Hauptprozess der App
   gibt es keine Tests, nur die Typprüfung.
@@ -260,7 +288,9 @@ aus“.
 
 ## Offene Entscheidungen des Betreibers
 
-1. V1 bauen lassen: den Sperren-Zweig mit dem laufenden Stand zusammenbringen. Ohne das geht Schritt 1 nicht.
-2. V2 dazunehmen: Bestätigung der Anmeldung. Empfohlen.
-3. Terminal-Kanäle: nur für einen Menschen sperren. Empfohlen, im selben Zug wie V1.
-4. Danach, je einzeln: V3, Schritt 0 bis 6 in dieser Reihenfolge.
+1. Die Terminal-Sperre behalten oder zurücknehmen. Sie beruht auf einer weitergegebenen mündlichen Erlaubnis, nicht
+   auf einem getippten Ja. Zurücknehmen in dieser Reihenfolge: `af90c8c95`, `c99af85ba`, dann `dbdb3751f`
+   (`07632a048` bleibt, es gehört zu V2). Empfohlen: behalten.
+2. Die geänderte Lenkregel aus V1 („nichts überholt“) so lassen. Empfohlen: ja.
+3. Danach, je einzeln: V3, Schritt 0 bis 6 in dieser Reihenfolge. Zusammenführen und Hochladen der Fork-Zweige
+   bleibt ein eigener Schritt.
