@@ -203,15 +203,36 @@ def test_auftrag_mit_denselben_regeln(tmp_path, monkeypatch):
     assert video_bild.finden("auftrag/m01-0-f1.jpg", auftrag_ordner=tmp_path / "fehlt") is None
 
 
-def test_auftrag_nie_in_namen_liste_und_erlaubte_namen(tmp_path, monkeypatch):
+def test_auftrag_nie_in_namen_und_liste(tmp_path, monkeypatch):
     a = tmp_path / "auftrag"
     a.mkdir()
     (a / "m01-0-f1.jpg").write_bytes(JPEG_KLEIN)
     monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"auftrag={a};test={a}")
     assert "auftrag" not in video_bild.wurzeln() and video_bild.namen() == ["test"]
+    assert "auftrag" not in video_bild.wurzeln(frozenset({"auftrag", "test"}))
     assert video_bild.liste() == ["test/m01-0-f1.jpg"]
-    assert video_bild.erlaubte_namen({"auftrag", "test"}) == frozenset({"test"})
+    assert video_bild.liste(frozenset({"auftrag"})) == []
     assert video_bild.finden("test/m01-0-f1.jpg") == (a / "m01-0-f1.jpg").resolve()     # andere Namen wie bisher
+
+
+@pytest.mark.parametrize("erlaubt", [None, frozenset({"auftrag"}), ["auftrag", "test"]])
+def test_eingerichteter_ordner_auftrag_zaehlt_nie(tmp_path, monkeypatch, erlaubt):
+    """Ein eingerichteter Ordner, der woertlich `auftrag` heisst, liefert weder Bilder noch Clips, auch wenn
+    `erlaubt` ihn nennt; ohne Ordner des Auftrags gibt es `auftrag/...` nicht."""
+    a = tmp_path / "auftrag"
+    a.mkdir()
+    (a / "x.jpg").write_bytes(JPEG_KLEIN)
+    (a / "x.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 16)
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"auftrag={a}")
+    assert video_bild.finden("auftrag/x.jpg", erlaubt) is None
+    assert video_bild.finden_clip("auftrag/x.mp4", erlaubt) is None
+    szene = {"bild": {"schritte": [{"vorlage": "bildszene", "ab_satz": 0, "datei": "auftrag/x.jpg"},
+                                   {"vorlage": "clipszene", "ab_satz": 1, "datei": "auftrag/x.mp4"}]}}
+    assert len(video_bild.aufloesen(szene, erlaubt)) == 2
+    assert video_bild.erlaubt(erlaubt) is False
+    # mit dem Ordner des Auftrags (hier zufaellig derselbe) gibt es beide
+    assert video_bild.finden("auftrag/x.jpg", erlaubt, auftrag_ordner=a) == (a / "x.jpg").resolve()
+    assert video_bild.finden_clip("auftrag/x.mp4", erlaubt, auftrag_ordner=a) == (a / "x.mp4").resolve()
 
 
 def test_aufloesen_mit_dem_ordner_des_auftrags(tmp_path, monkeypatch):

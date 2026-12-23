@@ -173,10 +173,20 @@ def motiv_datei(auftrag: str, abschnitt: int, bild: int) -> str | None:
     return f"{video_bild.AUFTRAG}/{beste[1]}" if beste else None
 
 
+def _ist_motiv(b: dict) -> bool:
+    """Baut ``bauen`` dieses Bild aus seinem Motiv (``motiv_datei``)? Ein ``bild`` mit ``motiv`` und ein ``clip`` mit
+    ``motiv`` und ``bewegung``; ``datei`` zaehlt dabei nicht (auch nicht ``None`` oder leer). Ein ``clip`` ohne
+    ``bewegung`` ist immer eine eigene Clip-Datei. Dieselbe Regel gilt in ``motive_aus``."""
+    art = b.get("bild")
+    if art == "clip" and "bewegung" not in b:
+        return False
+    return art in ("bild", "clip") and "motiv" in b
+
+
 def motive_aus(kurzvideo: dict) -> list[dict]:
     """Je Motiv ``{"abschnitt", "bild", "motiv"}`` (Abschnitt ab 1; erstes Bild 0, ``weitere`` ab 1) in der
-    Reihenfolge des Konzepts, hoechstens die ersten ``kurzvideo_lesen.MOTIVE_MAX``. Ein Bild mit ``datei`` ist kein
-    Motiv. Die Eingabe bleibt unveraendert."""
+    Reihenfolge des Konzepts, hoechstens die ersten ``kurzvideo_lesen.MOTIVE_MAX``. Ein Motiv ist, was ``bauen`` aus
+    seinem Motiv baut (``_ist_motiv``). Die Eingabe bleibt unveraendert."""
     aus: list[dict] = []
     abschnitte = kurzvideo.get("abschnitte") if isinstance(kurzvideo, dict) else None
     for nr, a in enumerate(abschnitte if isinstance(abschnitte, list) else [], start=1):
@@ -184,7 +194,7 @@ def motive_aus(kurzvideo: dict) -> list[dict]:
             continue
         weitere = a.get("weitere") if isinstance(a.get("weitere"), list) else []
         for i, b in enumerate([a, *weitere]):
-            if isinstance(b, dict) and isinstance(b.get("motiv"), str) and "datei" not in b:
+            if isinstance(b, dict) and _ist_motiv(b):
                 aus.append({"abschnitt": nr, "bild": i, "motiv": b["motiv"]})
     return aus[:kurzvideo_lesen.MOTIVE_MAX]
 
@@ -200,7 +210,7 @@ def _vorlage(auftrag: str, nr: int, i: int, b: dict) -> dict | None:
     datei = b.get("datei")
     if art == "clip" and "bewegung" not in b:            # eigene .mp4 (die Pruefung laesst nichts anderes zu)
         return {"vorlage": "clipszene", "datei": datei}
-    if "motiv" in b:                                     # bild oder clip mit Startbild (Ersatzbild 2)
+    if _ist_motiv(b):                                    # bild oder clip mit Startbild (Ersatzbild 2)
         datei = motiv_datei(auftrag, nr, i)
         if datei is None:
             return None

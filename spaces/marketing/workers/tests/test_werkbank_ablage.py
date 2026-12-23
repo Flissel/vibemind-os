@@ -275,6 +275,23 @@ def test_motive_aus_reihenfolge_und_hoechstens_20():
     assert werkbank_kurzform.motive_aus(KONZEPT) == []
 
 
+def test_motive_aus_und_bauen_zaehlen_dieselben_bilder(monkeypatch):
+    """Ein Bild mit ``motiv`` und ``datei: None`` oder ``""`` nennt ``motive_aus`` genau dann, wenn ``bauen`` es aus
+    dem Motiv baut (``motiv_datei`` fragt); ein Clip ohne ``bewegung`` ist nie ein Motiv."""
+    k = deepcopy(KONZEPT)
+    ab = k["abschnitte"]
+    ab[0]["datei"] = None; ab[0]["motiv"] = "Ein Teig ruht in einer Schuessel."
+    ab[1]["weitere"][0]["datei"] = ""; ab[1]["weitere"][0]["motiv"] = "Ein luftiges Brot."
+    ab[2]["weitere"][1].pop("datei"); ab[2]["weitere"][1]["motiv"] = "Drei Zutaten auf einem Brett."
+    ab[3] = {**ab[3], "bild": "clip", "motiv": "Ein flacher Teig.", "bewegung": "Teig sinkt ein"}
+    ab[5] = {**ab[5], "bild": "clip", "datei": "probe/k.mp4", "motiv": "Kein Motiv, eigener Clip."}
+    gefragt = []
+    monkeypatch.setattr(werkbank_kurzform, "motiv_datei", lambda a, n, b: gefragt.append((n, b)) or None)
+    werkbank_kurzform.bauen("aid", k)
+    assert [(m["abschnitt"], m["bild"]) for m in werkbank_kurzform.motive_aus(k)] == gefragt == [
+        (1, 0), (2, 1), (3, 2), (4, 0)]
+
+
 # --- Renderer -----------------------------------------------------------------------------------------------------
 
 def test_rendern_reicht_den_ordner_weiter(tmp_path, monkeypatch):

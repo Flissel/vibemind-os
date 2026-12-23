@@ -42,12 +42,12 @@ AUFTRAG = "auftrag"       # erster Teil eines Namens im Ordner des Auftrags; nie
 
 
 def erlaubte_namen(erlaubt) -> frozenset[str] | None:
-    """`erlaubt` als Menge ganzer Namen: None = alle; set, frozenset, list oder tuple = diese Zeichenketten (ohne
-    AUFTRAG); jede andere Form (auch eine Zeichenkette, sonst traefe `in` Teilstuecke) = keiner."""
+    """`erlaubt` als Menge ganzer Namen: None = alle; set, frozenset, list oder tuple = diese Zeichenketten; jede
+    andere Form (auch eine Zeichenkette, sonst traefe `in` Teilstuecke) = keiner."""
     if erlaubt is None:
         return None
     if isinstance(erlaubt, (set, frozenset, list, tuple)):
-        return frozenset(n for n in erlaubt if isinstance(n, str) and n != AUFTRAG)
+        return frozenset(n for n in erlaubt if isinstance(n, str))
     return frozenset()
 
 

@@ -11,6 +11,12 @@ from spaces.marketing.workers.werkbank_kurzform import (KurzformFehler, bauen, b
                                                         szenen_packen)
 
 
+@pytest.fixture(autouse=True)
+def _lokaler_datenordner(tmp_path, monkeypatch):
+    """Kein Test dieser Datei liest den echten lokalen Datenordner (``motiv_datei`` sucht seit Stufe C dort)."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "lokal"))
+
+
 def _abgewandelt(nr: int, abschnitt: dict) -> dict:
     """``deepcopy(KONZEPT)`` mit Abschnitt ``nr`` (ab 1) ersetzt; das Ergebnis besteht die Pruefung."""
     k = deepcopy(KONZEPT)
