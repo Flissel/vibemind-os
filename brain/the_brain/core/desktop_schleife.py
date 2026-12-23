@@ -23,8 +23,8 @@ import time
 from typing import Any, Callable, Mapping, Optional
 
 from .desktop_schleife_contract import (
-    AGENT, ANWEISUNG, EREIGNISSE, AktionAbgelehnt, AufrufAbgelehnt, ZIEL_SERVER, auswahl_bestaetigt, protokoll_ziel,
-    pruefe_aktion, pruefe_aufruf,
+    AGENT, ANWEISUNG, EREIGNISSE, SPERR_ZUSATZ, AktionAbgelehnt, AufrufAbgelehnt, ZIEL_SERVER, auswahl_bestaetigt,
+    protokoll_ziel, pruefe_aktion, pruefe_aufruf,
 )
 
 logger = logging.getLogger(__name__)
@@ -154,11 +154,10 @@ def _akkusativ(schluessel: str) -> str:
 # Bei diesen Gruenden sagt der Satz der Schleife mehr als der feste im Bericht: welches Programm und was zu tun ist.
 # Er ist hier immer eigener Wortlaut, nie Text vom Bildschirm oder aus dem Modell.
 MIT_HINWEIS = ("fenster_gesperrt", "programm_fehlt", "start_fehlgeschlagen", "start_ungewiss", "falsches_fenster")
-_SPERRE_IM_SCHRITT = re.compile(r"\[grund=(fenster|inhalt)(?: programm=([a-z0-9._-]{1,40}))?\]")
 
 
 def _sperre_aus(meldung: str) -> Optional[dict[str, Optional[str]]]:
-    treffer = _SPERRE_IM_SCHRITT.search(meldung)
+    treffer = SPERR_ZUSATZ.search(meldung)
     return {"grund": treffer.group(1), "programm": treffer.group(2)} if treffer else None
 
 
@@ -282,13 +281,23 @@ def _programm_aus(meldung: str, muster: str) -> Optional[str]:
 
 
 # Word, Excel und PowerPoint sind auch gewoehnliche Woerter in dem Text, den ein AUFTRAG tippen laesst ("schreibe
-# Excel ist toll", "type the word hello"). Als Programm zaehlen sie nur als Ort oder mit dem Hersteller davor.
+# Excel ist toll", "type the word hello"). Als Programm zaehlen sie nur als Ort ("in mein Word"), als Datei
+# ("Excel-Tabelle"), hinter einem Wort fuers Vorholen oder mit dem Hersteller davor.
 _OFFICE = {"word": "word", "excel": "excel", "powerpoint": "power ?point"}
-_OFFICE_ORT = r" (?:(?:in|im|ins|into|to|zu|aus|from) (?:microsoft |ms )?|microsoft |ms )%s "
+_OFFICE_ORT = (
+    r" (?:(?:in|im|ins|into|bei) (?:(?:das|dem|den|die|der|ein|eine[mnrs]?|meine?[mnrs]?|offene[mnrs]?|neue[mnrs]?|microsoft|ms) ){0,3}"
+    r"|(?:hole?|bringe?|wechs(?:le|el|eln)|gehe?|switch|go) (?:(?:bitte|mal|mir|jetzt|zu|nach|to|den|das|microsoft|ms) ){0,3}"
+    r"|microsoft |ms )%(name)s "
+    r"| %(name)s[ -](?:dokument|datei|tabelle|mappe|präsentation|document|file|sheet|presentation) ")
+_OFFICE_QUELLE = r" (?:aus|from) (?:microsoft |ms )?%(name)s "      # allein sagt das nicht, wohin getippt wird
 
 
 def genannte_programme(auftrag: str) -> frozenset[str]:
-    """Schluessel der festen Programme, die der AUFTRAG nennt."""
+    """Schluessel der festen Programme, die der AUFTRAG nennt.
+
+    Editor, Chrome und Explorer gehen vor: Sind sie genannt, kann Office auch nur im zu tippenden Text stehen
+    ("Schreibe Gern in Excel in den Editor"). Das Programm, mit dessen Oeffnen der AUFTRAG beginnt, zaehlt immer.
+    """
     try:
         from .desktop_app import NAMEN
     except Exception:  # noqa: BLE001
@@ -296,9 +305,13 @@ def genannte_programme(auftrag: str) -> frozenset[str]:
     text = " " + re.sub(r"[^0-9a-zäöüß-]+", " ", str(auftrag or "").lower()) + " "
     gefunden = {schluessel for schluessel, namen in NAMEN.items() if schluessel not in _OFFICE
                 and any(" " + " ".join(n.split()) + " " in text for n in namen)}
-    gefunden |= {schluessel for schluessel, name in _OFFICE.items() if re.search(_OFFICE_ORT % name, text)}
     oeffnen = _oeffnen_aus(auftrag)
-    return frozenset(gefunden | ({oeffnen[0]} if oeffnen else set()))
+    start = {oeffnen[0]} if oeffnen else set()
+    if not gefunden:
+        gefunden = start | {s for s, name in _OFFICE.items() if re.search(_OFFICE_ORT % {"name": name}, text)}
+        if gefunden:
+            gefunden |= {s for s, name in _OFFICE.items() if re.search(_OFFICE_QUELLE % {"name": name}, text)}
+    return frozenset(gefunden | start)
 
 
 def gemeintes_programm(auftrag: str) -> Optional[str]:

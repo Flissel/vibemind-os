@@ -2597,7 +2597,7 @@
   space: desktop
   description: "open (start) or bring to the front one of a fixed list of programs on the user's Windows desktop: Editor/Notepad, Chrome, Explorer, Word, Excel, PowerPoint. Started without arguments; blocked windows are never brought to the front. Booked in the desktop task book."
   match_patterns:
-    - "^(?:bitte\\s+)?(?:öffne|oeffne|starte)\\s+(?:den\\s+|die\\s+|das\\s+)?(?:editor|notepad|chrome|explorer|datei-explorer|word|excel|powerpoint)(?![\\w-])"
+    - "^(?:bitte\\s+)?(?:öffne|oeffne|starte)\\s+(?:den\\s+|die\\s+|das\\s+)?(?:editor|notepad|chrome|explorer|datei-explorer|word|excel|powerpoint)(?![\\w-]|\\s+(?:dokument|datei|tabelle|mappe|präsentation)\\b)"
     - "^(?:bitte\\s+)?(?:hol|hole|bring|bringe)\\s+(?:den\\s+|die\\s+|das\\s+)?(?:editor|notepad|chrome|explorer|word|excel|powerpoint)\\S*\\s+(?:nach\\s+vorn|in\\s+den\\s+vordergrund)"
   execution_target: "direct:core.desktop_app:app"
 

@@ -153,15 +153,16 @@ Ohne `--uebergeben` geht nichts hinaus:
 & $python -m spaces.desktop.sprache.probe --text "Öffne den Editor"
 ```
 
-Mit `--uebergeben` geht der Satz sofort und ohne Bedenkzeit an das Gehirn. Dieser löst dort Läufe des Desktop-Agenten aus;
-„Öffne den Editor“ allein käme ohne ihn aus:
+Mit `--uebergeben` geht der Satz sofort und ohne Bedenkzeit an das Gehirn. „Öffne den Editor“ kommt ohne den
+Desktop-Agenten aus, andere Aufträge lösen Läufe des Agenten aus:
 
 ```powershell
-& $python -m spaces.desktop.sprache.probe --text "Öffne den Editor und schreibe Hallo" --uebergeben
+& $python -m spaces.desktop.sprache.probe --text "Öffne den Editor" --uebergeben
 ```
 
-Der Bericht muss mit „Trockenlauf, nichts ausgeführt“ beginnen. Strg+C lässt die Leitstelle anhalten; bestätigt sie das
-nicht, setzt die Probe den Not-Aus.
+Der Bericht muss mit „Trockenlauf, nichts ausgeführt“ beginnen. Aufträge, die danach im Editor tippen sollen, enden im
+Trockenlauf mit „Nicht geschafft“, wenn er nicht schon vorn liegt: Geöffnet wird ja nichts. Strg+C lässt die Leitstelle
+anhalten; bestätigt sie das nicht, setzt die Probe den Not-Aus.
 
 ### 4. Dienst ohne Mikrofon
 
@@ -188,7 +189,7 @@ $env:VIBEMIND_SPRACHE_MIKROFON = "1"
 & $python -m spaces.desktop.sprache
 ```
 
-F9 halten, „Öffne den Editor und schreibe Hallo“ sagen, loslassen. Der erste Satz dauert länger, weil das Modell lädt. Danach
+F9 halten, „Öffne den Editor“ sagen, loslassen. Der erste Satz dauert länger, weil das Modell lädt. Danach
 die Liste unter [Von Hand prüfen](#von-hand-prüfen) durchgehen.
 
 Fällt das kleine Fenster aus, sagt der Dienst es im PowerShell-Fenster. Ab dann nimmt er nichts mehr auf, und ein Satz, der

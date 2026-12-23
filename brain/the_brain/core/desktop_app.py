@@ -87,11 +87,12 @@ def auftrag_aus_satz(satz: Any) -> Optional[Tuple[str, str]]:
 # So versteht der Spracherkenner "Word" (gemessen 23.12.2026). Nur hinter einem Wort fuers Oeffnen: Sonst ist
 # "Wort" ein gewoehnliches Wort und darf kein Programm meinen.
 _VERHOERT = {"wort": "word", "wörter": "word", "woerter": "word"}
-_OEFFNEN_NAME = "(?P<programm>" + "|".join(
+_EIN_NAME = "|".join(
     re.escape(n).replace(r"\ ", r"\s+")
-    for n in sorted({*_VERHOERT, *(n for ns in NAMEN.values() for n in ns)}, key=len, reverse=True)) + ")"
+    for n in sorted({*_VERHOERT, *(n for ns in NAMEN.values() for n in ns)}, key=len, reverse=True))
+_OEFFNEN_NAME = f"(?P<programm>{_EIN_NAME})"
 _OEFFNEN_ZIEL = r"(?:(?:den|das|die|the|my|meinen?)\s+)?(?:(?:programm|app)\s+)?" + _OEFFNEN_NAME
-_HOEFLICH = r"(?:(?:bitte|mal|einmal|doch|kurz|schnell|mir|jetzt|okay|ok|hey|also|ja|please|now),?\s+)*"
+_HOEFLICH = r"(?:(?:bitte|für\s+mich|mal|einmal|doch|kurz|schnell|mir|jetzt|okay|ok|hey|also|ja|please|now),?\s+)*"
 _FRAGE = (r"(?:(?:kannst|könntest|koenntest|würdest|wuerdest)\s+du|(?:können|könnten|koennen|koennten)\s+sie"
           r"|(?:can|could|would)\s+you|ich\s+(?:möchte|moechte|will))\s+")
 _VERB = r"(?:öffne|oeffne|starte|start|open(?:\s+up)?|launch)\s+"
@@ -99,8 +100,11 @@ _VERB_HINTEN = r"\s+" + _HOEFLICH + r"(?:öffnen|oeffnen|starten|aufmachen)"
 # Danach ist der Satz zu Ende, oder es folgt ein weiterer Teil des Auftrags. Alles andere ("mit geheim.txt",
 # "nicht", "-Vorlagen") ist kein fester Auftrag.
 _OEFFNEN_REST = (_ORT + r"(?:,?\s+(?:bitte|please|für\s+mich|for\s+me))*"
-                 r"(?:\s*[.!?]*|(?P<weiter>\s+(?:und|dann|danach|and|then)\s+\S.*|\s*[,.!;]\s+\S.*))")
-_DOCH_NICHT = re.compile(r"\W*(?:\w+\W+){0,2}(?:nicht|not)\W*", re.IGNORECASE)      # "Öffne Word und Excel nicht"
+                 r"(?:\s*[.!?]*|(?P<weiter>,?\s+(?:und|dann|danach|and|then)\s+\S.*|\s*[.!;]\s+\S.*"
+                 r"|,\s+(?:schreib|tipp|such|klick|geh|leg|erstell|mach|füg|fueg|trag|kopier|speicher"
+                 r"|write|type|search|click|go|create|add|copy|save)\w*\s+\S.*))")
+# "Öffne Word und Excel bitte nicht": Bis zum "nicht" kommen nur noch Programme.
+_DOCH_NICHT = re.compile(rf"\s*(?:(?:und|and|bitte|{_EIN_NAME})\s+)*(?:nicht|not)\W*", re.IGNORECASE)
 _OEFFNEN = tuple(re.compile(_HOEFLICH + kern + _OEFFNEN_REST, re.IGNORECASE) for kern in (
     rf"(?:{_FRAGE})?{_HOEFLICH}{_VERB}{_HOEFLICH}{_OEFFNEN_ZIEL}",
     rf"mache?\s+{_HOEFLICH}{_OEFFNEN_ZIEL}\s+{_HOEFLICH}auf",

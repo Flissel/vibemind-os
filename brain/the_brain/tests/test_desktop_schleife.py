@@ -1021,6 +1021,34 @@ def test_der_fehlercode_des_werkzeugs_kommt_durch_den_echten_executor(echt, open
     assert str(fehler.value).startswith("aufgabe_beendet")  # nur der Code, kein freier Text
 
 
+@pytest.mark.parametrize("programm, klammer", [("claude", "(claude)"), ("eine app", "Im aktiven Fenster steht")])
+def test_der_grund_der_sperre_kommt_durch_den_echten_executor(echt, openfang, programm, klammer):
+    from core.desktop_schleife import _gesperrt_text, _sperre_aus, fester_aufruf, laufzeit_kontext
+    kennung = echt.start(NUR_SCHREIBEN)
+    echt.werkzeug("desktop_elements", {})
+    echt.programm = programm
+    echt.eintraege = [{"name": "Geheim-Token", "control_type": "ListItemControl",
+                       "bounds": {"left": 300, "top": 5, "width": 80, "height": 20}}]
+    kontext = laufzeit_kontext("desktop_task_step", {**LAUFZEIT, "task_id": kennung}, "001")
+    with pytest.raises(WerkzeugFehler) as fehler:
+        fester_aufruf("desktop_task_step", {"task_id": kennung, "action": "key", "key": "enter", "why": "x"}, kontext)
+    assert str(fehler.value).startswith("gesperrt") and "Geheim" not in str(fehler.value)
+    text = _gesperrt_text(_sperre_aus(str(fehler.value)))
+    assert klammer in text and "Zugangsdaten" in text
+
+
+@pytest.mark.parametrize("fehler, erwartet", [
+    ("gesperrt: Text [grund=inhalt programm=claude]", "gesperrt: [grund=inhalt programm=claude]"),
+    ("gesperrt: Text [grund=fenster]", "gesperrt: [grund=fenster]"),
+    ("gesperrt: Konto von Erika [grund=inhalt programm=Konto von Erika]", "gesperrt"),
+    ("gesperrt: Konto von Erika", "gesperrt"),
+    ("not_aus: Text [grund=fenster]", "not_aus"),
+])
+def test_vom_fehlertext_kommt_nur_der_feste_zusatz_durch(fehler, erwartet):
+    from core.desktop_schleife_contract import fehlercode_aus_ergebnis
+    assert fehlercode_aus_ergebnis({"content": [{"text": json.dumps({"error": fehler})}]}) == erwartet
+
+
 @pytest.mark.parametrize("laufzeit", [None, {}, {**LAUFZEIT, "plan_revision": 0}, {**LAUFZEIT, "plan_id": ""},
                                       {**LAUFZEIT, "plan_revision": True}])
 def test_ohne_plan_angaben_erreicht_kein_fester_aufruf_das_netz(echt, openfang, laufzeit):
@@ -2762,6 +2790,14 @@ def test_ein_aelterer_werkzeug_dienst_ohne_oeffnen_laesst_die_schleife_wie_bishe
     ("Schreib Hallo in Word", {"word"}), ("Kopiere aus Excel in Word", {"excel", "word"}),
     ("Schreibe Excel ist toll in den Editor", {"editor"}), ("Öffne den Editor und schreibe Excel ist toll", {"editor"}),
     ("Suche in Chrome nach Excel", {"chrome"}), ("Tippe Hallo in Microsoft Word", {"word"}),
+    # Editor, Chrome und Explorer gehen vor: Office kann daneben auch nur im Text stehen, der getippt wird.
+    ("Schreibe Ich arbeite gern in Excel in den Editor", {"editor"}), ("Suche in Chrome nach Hilfe zu Excel", {"chrome"}),
+    ("Öffne den Editor und schreibe Hilfe zu Excel", {"editor"}), ("Öffne Word und kopiere aus Excel", {"word", "excel"}),
+    ("Suche in Edge nach Tipps zu Excel", set()), ("Suche in Edge nach Zahlen aus Excel", set()),
+    ("Hol Word nach vorn und schreibe Hallo", {"word"}), ("Wechsle bitte zu Excel und tippe 5", {"excel"}),
+    ("Schreibe Hallo in das Word Dokument", {"word"}), ("Schreibe Hallo in das offene Word-Dokument", {"word"}),
+    ("Schreibe Hallo in mein Word", {"word"}), ("Type hello in the word document", {"word"}),
+    ("Trag 5 in die Excel-Tabelle ein", {"excel"}), ("Tippe Hallo bei Word", {"word"}), ("Type in the word hello", set()),
 ])
 def test_office_zaehlt_nur_als_ort_oder_beim_oeffnen(satz, erwartet):
     """Word und Excel sind auch gewöhnliche Wörter im Text, den der Auftrag tippen lässt."""
@@ -2770,13 +2806,14 @@ def test_office_zaehlt_nur_als_ort_oder_beim_oeffnen(satz, erwartet):
 
 
 @pytest.mark.parametrize("satz", ["Öffne den Editor und schreibe Excel ist toll", "Schreibe Excel ist toll in den Editor",
+                                  "Öffne den Editor und schreibe Hilfe zu Excel", "Schreibe Gern in Excel in den Editor",
                                   "Kopiere Excel ist toll aus Chrome in den Editor"])
 def test_wechselt_das_fenster_waehrend_der_agent_ueberlegt_wird_nicht_getippt(echt, satz):
     kennung = echt.start(satz)
 
     def agent(nachricht):
-        echt.programm = "electron"
-        return j(aktion="type", text="Excel ist toll", warum="Text schreiben")
+        echt.programm = "excel"
+        return j(aktion="type", text="Excel", warum="Text schreiben")
 
     ergebnis = echt.lauf(kennung, agent)
     assert (ergebnis["zustand"], ergebnis["grund"], echt.dienst_aufrufe) == ("fehlgeschlagen", "falsches_fenster", [])

@@ -491,6 +491,9 @@ EREIGNISSE = {
 # Eine Desktop-Aufgabe beginnt nur mit diesem Vorsatz. Ins Aufgabenbuch kommt der Rest des Satzes.
 _VORSATZ = re.compile(r"^\s*desktop[-\s]?aufgabe\s*:\s*(\S.*?)\s*$", re.IGNORECASE | re.DOTALL)
 _FEHLERCODE = re.compile(r"[a-z][a-z_]{0,39}")
+# Warum der Werkzeug-Dienst einen Schritt am gesperrten Fenster abgelehnt hat. Der Programmname kommt dort aus
+# blick.programm_kurz: einfache Zeichen oder der neutrale Ersatz.
+SPERR_ZUSATZ = re.compile(r"\[grund=(fenster|inhalt)(?: programm=([a-z0-9._-]{1,40}|einem anderen Programm))?\]")
 
 
 def auftrag_aus_absicht(absicht: Any) -> Optional[str]:
@@ -545,7 +548,8 @@ def protokoll_ziel(schritt: Mapping[str, Any], ziel: Any = None) -> str:
 def fehlercode_aus_ergebnis(ergebnis: Any) -> str:
     """Nur der Code einer Fehlerantwort des Werkzeug-Dienstes ("not_aus", "aufgabe_beendet").
 
-    Freier Text bleibt draussen: Er kann Bildschirmtext enthalten.
+    Freier Text bleibt draussen: Er kann Bildschirmtext enthalten. Nur bei "gesperrt" kommt der feste Zusatz
+    SPERR_ZUSATZ mit, damit die Meldung sagen kann, woran es lag.
     """
     try:
         texte = [t.get("text") for t in ergebnis.get("content") if isinstance(t, Mapping)]
@@ -553,6 +557,9 @@ def fehlercode_aus_ergebnis(ergebnis: Any) -> str:
         code = str(fehler).split(":", 1)[0].strip()
     except Exception:  # noqa: BLE001 - jede unlesbare Form heisst: kein Code
         return "werkzeug_fehler"
+    zusatz = SPERR_ZUSATZ.search(str(fehler)) if code == "gesperrt" else None
+    if zusatz:
+        return f"gesperrt: {zusatz.group(0)}"
     return code if _FEHLERCODE.fullmatch(code) else "werkzeug_fehler"
 
 
