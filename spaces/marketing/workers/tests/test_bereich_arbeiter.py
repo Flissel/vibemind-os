@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import io
 import json
 import logging
 import threading
@@ -48,9 +49,9 @@ WERK = "7d8e9f00-1122-4334-8556-778899aabbcc"
 VIDEO_REGELN = (
     "Offen ist die Prüfseite eines Videos. Mit `video_wunsch_eintragen` und `video_ton_vormerken` merkst du Änderungen "
     "vor. Es ändert sich erst etwas, wenn der Betreiber auf der Karte über dem Chat „Ja, anwenden“ drückt; sag das "
-    "dazu. Ein getipptes Ja löst nichts aus.\n"
-    "„Hier“ ist die laufende Szene aus dem Seitenbezug. Steht dort keine, frag nach der Nummer. Nenn immer die Szene, "
-    "die du genommen hast.\n"
+    "dazu. Ein getipptes Ja löst nichts aus. Zurücknehmen gilt dagegen sofort, dafür braucht es kein „Ja, anwenden“.\n"
+    "„Hier“ ist die laufende Szene aus dem Seitenbezug. Steht dort eine, nimm sie, ohne nach einer anderen zu fragen. "
+    "Steht dort keine, frag nach der Nummer. Nenn immer die Szene, die du genommen hast.\n"
     "Trag die Worte des Betreibers ein. Lös nur Bezüge wie „hier“ auf, formulier nichts aus und füg nichts hinzu.\n"
     "Ein weiterer Wunsch ergänzt den gespeicherten. Ersetz oder leer ihn nur, wenn der Betreiber es sagt; bei einem "
     "Widerspruch frag vorher. Lies dafür zuerst `video_lesen` und gib den gespeicherten Text wörtlich als `bisher` "
@@ -375,6 +376,37 @@ def test_frage_chat_netzfehler_wird_llmfehler(monkeypatch):
     monkeypatch.setattr(ba.urllib.request, "urlopen", urlopen)
     with pytest.raises(cw.LlmFehler):
         ba.frage_chat("S", [], {"firma": "alpha"}, url="http://127.0.0.1:9/v1")
+
+
+def _http_fehler(monkeypatch, rumpf: bytes):
+    def urlopen(req, timeout=None, **kw):
+        raise ba.urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, io.BytesIO(rumpf))
+    monkeypatch.setattr(ba.urllib.request, "urlopen", urlopen)
+
+
+def test_frage_chat_erkennt_fehlende_werkzeuge(monkeypatch):
+    _http_fehler(monkeypatch, b'{"error": {"message": "x", "type": "werkzeuge_fehlen"}}')
+    with pytest.raises(ba.WerkzeugeFehlen):
+        ba.frage_chat("S", [], {"firma": "alpha"}, url="http://127.0.0.1:9/v1")
+
+
+@pytest.mark.parametrize("rumpf", [b'{"error": {"type": "shim_error"}}', b"kein json", b"[]", b'{"error": "x"}'])
+def test_frage_chat_andere_tuerfehler_bleiben_llmfehler(monkeypatch, rumpf):
+    _http_fehler(monkeypatch, rumpf)
+    with pytest.raises(cw.LlmFehler) as f:
+        ba.frage_chat("S", [], {"firma": "alpha"}, url="http://127.0.0.1:9/v1")
+    assert not isinstance(f.value, ba.WerkzeugeFehlen)
+
+
+def test_fehlende_werkzeuge_enden_als_ehrlicher_fehler():
+    api = Api(_bitte())
+
+    def fragen(system, nachrichten, runde):
+        raise ba.WerkzeugeFehlen("502")
+    assert ba.ein_durchlauf(api, fragen=fragen, halten=_halten_attrappe([])) == "fehler"
+    assert api.fertig_rufe == [] and api.zurueck_rufe == [(BID, ba.OHNE_WERKZEUGE)]
+    assert ba.OHNE_WERKZEUGE == ("Das hat nicht geklappt: Der Assistent konnte seine Werkzeuge nicht starten. "
+                                 "Es wurde nichts eingetragen. Schick deine Nachricht bitte noch einmal.")
 
 
 # --- Ein Durchlauf -------------------------------------------------------------------------------------------

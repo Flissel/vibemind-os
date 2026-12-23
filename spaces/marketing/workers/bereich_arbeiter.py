@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import urllib.error
 import urllib.request
 from collections.abc import Sequence
 
@@ -28,6 +29,8 @@ __all__ = ["BittenApi", "NICHT_ERREICHBAR", "VERLAUF_RUNDEN", "VERLAUF_ZEICHEN",
 log = logging.getLogger(__name__)
 
 NICHT_ERREICHBAR = "Der Assistent ist gerade nicht erreichbar"
+OHNE_WERKZEUGE = ("Das hat nicht geklappt: Der Assistent konnte seine Werkzeuge nicht starten. "
+                  "Es wurde nichts eingetragen. Schick deine Nachricht bitte noch einmal.")
 VERLAUF_RUNDEN, VERLAUF_ZEICHEN = 6, 400
 ANTWORT_MAX = 4000              # wie chat_bitte_fertig (107)
 
@@ -150,12 +153,23 @@ def auftrag_bauen(bitte: dict, merkzettel: Sequence[str] | None = ()) -> tuple[s
     return "\n\n".join(teile), nachrichten
 
 
+class WerkzeugeFehlen(chat_worker.LlmFehler):
+    """Die Tuer hat die Runde abgebrochen, weil der Werkzeug-Server auch beim zweiten Versuch fehlte."""
+
+
+def _werkzeuge_fehlen(e: urllib.error.HTTPError) -> bool:
+    try:
+        return json.loads(e.read())["error"]["type"] == "werkzeuge_fehlen"
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return False
+
+
 def frage_chat(system: str, nachrichten: list[dict], runde: dict, url: str = chat_worker.LLM_URL,
                modell: str = chat_worker.MODELL) -> str:
     """Wie chat_worker.frage, aber mit `marketing_chat = runde`, kein Strom. `marketing_ohne_werkzeuge` geht
     trotzdem mit: eine Tuer, die `marketing_chat` nicht kennt, laedt sonst die grosse Werkzeugliste (mit den
     bestellenden Werkzeugen); so faellt sie auf "keine Werkzeuge". Die neue Tuer laesst `marketing_chat` gewinnen.
-    Jeder Fehler (Netz, HTTP, Muell, leere Antwort) -> chat_worker.LlmFehler."""
+    Jeder Fehler (Netz, HTTP, Muell, leere Antwort) -> chat_worker.LlmFehler, fehlende Werkzeuge -> WerkzeugeFehlen."""
     koerper = {"model": modell, "marketing_chat": runde, "marketing_ohne_werkzeuge": True,
                "messages": [{"role": "system", "content": system}, *nachrichten]}
     req = urllib.request.Request(url.rstrip("/") + "/chat/completions",
@@ -165,8 +179,10 @@ def frage_chat(system: str, nachrichten: list[dict], runde: dict, url: str = cha
         with urllib.request.urlopen(req, timeout=chat_worker.LLM_ZEITLIMIT_S) as r:
             antwort = json.loads(r.read())
         text = antwort["choices"][0]["message"]["content"]
+    except urllib.error.HTTPError as e:
+        raise (WerkzeugeFehlen if _werkzeuge_fehlen(e) else chat_worker.LlmFehler)(type(e).__name__) from None
     except (OSError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as e:
-        # OSError deckt URLError/HTTPError, ValueError deckt JSONDecodeError.
+        # OSError deckt URLError, ValueError deckt JSONDecodeError.
         raise chat_worker.LlmFehler(type(e).__name__) from None
     if not isinstance(text, str) or not text.strip():
         raise chat_worker.LlmFehler("Leere Antwort")
@@ -184,11 +200,11 @@ def _runde(bitte: dict, bid: str) -> dict:
             "bitte": bid, "quelle": bitte.get("quelle")}
 
 
-def _zurueckgeben(api, bid: str, name: str) -> str:
-    """Bitte einmal zurueckgeben (Platz frei, Antwort "nicht erreichbar"). Scheitert auch das, bleibt es beim
+def _zurueckgeben(api, bid: str, name: str, grund: str = NICHT_ERREICHBAR) -> str:
+    """Bitte einmal zurueckgeben (Platz frei, `grund` als Antwort). Scheitert auch das, bleibt es beim
     Log: die Zeile ist dann weg oder schon erledigt, ein Faden stirbt daran nie."""
     try:
-        api.zurueck(bid, NICHT_ERREICHBAR)
+        api.zurueck(bid, grund)
     except Exception as e:  # noqa: BLE001 - der Faden muss weiterlaufen
         log.warning("Bitte %s (Bereich %s): zurueckgeben gescheitert (%s)", bid, name, type(e).__name__)
     return "fehler"
@@ -220,6 +236,9 @@ def ein_durchlauf(api, fragen=frage_chat, halten=chat_worker.halten) -> str:
             text = fragen(system, nachrichten, runde)
         if not isinstance(text, str) or not text.strip():
             raise chat_worker.LlmFehler("Leere Antwort")
+    except WerkzeugeFehlen:
+        log.warning("Bitte %s (Bereich %s): Werkzeug-Server nicht gestartet", bid, name)
+        return _zurueckgeben(api, bid, name, OHNE_WERKZEUGE)
     except Exception as e:  # noqa: BLE001 - die Bitte gehoert uns, also zurueckgeben
         log.warning("Bitte %s (Bereich %s): keine Antwort (%s)", bid, name, type(e).__name__)
         return _zurueckgeben(api, bid, name)

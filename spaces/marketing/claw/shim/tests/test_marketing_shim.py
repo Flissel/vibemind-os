@@ -1134,3 +1134,104 @@ def test_chat_modul_nicht_ladbar_ist_sauberer_fehler(monkeypatch):
     body = {"messages": [{"role": "user", "content": "hi"}]}
     h._antworten(body, body["messages"], "claude-code", None, time.monotonic())
     assert [s for s, _ in h.gesendet] == [200] and aufrufe == [None]
+
+
+# --- Chat-Runde ohne gestarteten Werkzeug-Server (23.12.2026: "fertig", obwohl nichts eingetragen war) -----------
+
+
+@pytest.fixture()
+def chat_cli(tmp_path, monkeypatch):
+    """Falsche CLI fuer Chat-Runden. laeufe(): wie oft sie startete, modell(): welche Laeufe zu Ende dachten."""
+    zaehler, modell = tmp_path / "laeufe.txt", tmp_path / "modell.txt"
+    monkeypatch.setenv("CLAUDE_CODE_CLI", _cli_huelle(tmp_path))
+    monkeypatch.setenv("FALSCH_ZAEHLER", str(zaehler))
+    monkeypatch.setenv("FALSCH_MODELL", str(modell))
+
+    def zeilen(datei):
+        return datei.read_text(encoding="utf-8").split() if datei.exists() else []
+
+    class Cli:
+        laeufe = staticmethod(lambda: len(zeilen(zaehler)))
+        modell = staticmethod(lambda: zeilen(modell))
+        staende = staticmethod(lambda s: monkeypatch.setenv("FALSCH_MKCHAT", s))
+        modus = staticmethod(lambda m: monkeypatch.setenv("FALSCH_MODUS", m))
+    return Cli
+
+
+def _chat_lauf(timeout=60):
+    return shim.run_claude(system_prompt="s", transcript="t", model=None, timeout=timeout,
+                           chat=shim.chat_runde({"marketing_chat": _chat()}))
+
+
+def test_chat_runde_mit_werkzeugen_laeuft_einmal(chat_cli):
+    antwort = shim.to_completion(_chat_lauf(), "m")
+    assert antwort["choices"][0]["message"]["content"] == "Grüße: eins zwei drei"
+    assert antwort["usage"]["completion_tokens"] == 3
+    assert chat_cli.laeufe() == 1
+
+
+@pytest.mark.parametrize("stand", ["pending", "failed", "leer"])
+def test_chat_runde_ohne_werkzeuge_wird_einmal_wiederholt(chat_cli, stand):
+    chat_cli.staende(stand + ",connected")
+    assert _chat_lauf()["result"] == "Grüße: eins zwei drei"
+    assert chat_cli.laeufe() == 2
+    # der erste Lauf endet, bevor das Modell antwortet: kein verschenkter Aufruf und keine Antwort ohne Werkzeuge
+    assert chat_cli.modell() == ["connected"]
+
+
+def test_chat_runde_zweimal_ohne_werkzeuge_ist_ein_fehler(chat_cli):
+    chat_cli.staende("pending")
+    with pytest.raises(shim.WerkzeugeFehlen):
+        _chat_lauf()
+    assert chat_cli.laeufe() == 2 and chat_cli.modell() == []
+
+
+def test_chat_runde_ohne_startmeldung_ist_ein_fehler_ohne_neuversuch(chat_cli):
+    """Das Modell kann dann schon etwas eingetragen haben: nicht wiederholen und nicht "nichts eingetragen" sagen."""
+    chat_cli.staende("ohne")
+    with pytest.raises(shim.ShimError) as f:
+        _chat_lauf()
+    assert not isinstance(f.value, shim.WerkzeugeFehlen) and chat_cli.laeufe() == 1
+
+
+def test_chat_runde_cli_fehler_wird_nicht_wiederholt(chat_cli):
+    chat_cli.modus("exit")
+    with pytest.raises(shim.ShimError, match="exited 3: kaputt") as f:
+        _chat_lauf()
+    assert not isinstance(f.value, shim.WerkzeugeFehlen) and chat_cli.laeufe() == 1
+
+
+def test_chat_runde_gemeldeter_fehler_bleibt_ein_fehler(chat_cli):
+    chat_cli.modus("angemeldet_nicht")
+    with pytest.raises(shim.ShimError, match="Not logged in"):
+        _chat_lauf()
+    assert chat_cli.laeufe() == 1
+
+
+def test_chat_runde_zeitlimit_gilt_fuer_beide_versuche_zusammen(chat_cli):
+    chat_cli.staende("pending,connected")
+    chat_cli.modus("haengen_mit_kind")
+    start = time.monotonic()
+    with pytest.raises(shim.ShimError, match="timed out"):
+        _chat_lauf(timeout=4)
+    assert time.monotonic() - start < 25
+
+
+def test_chat_runde_ohne_werkzeuge_meldet_die_tuer_erkennbar(server, monkeypatch):
+    monkeypatch.setenv("FALSCH_MKCHAT", "pending")
+    resp = _post_body(server(), _chat_body())
+    assert resp.status == 502
+    assert json.loads(resp.read())["error"]["type"] == "werkzeuge_fehlen"
+
+
+def test_chat_runde_laesst_dem_werkzeug_server_90_sekunden(tmp_path, monkeypatch):
+    """Vorgabe der CLI sind 30 s, unter Last zu wenig. Zwei Versuche muessen in die 300 s des Arbeiters passen."""
+    _volle_umgebung(tmp_path, monkeypatch)
+    monkeypatch.delenv("MCP_TIMEOUT", raising=False)
+
+    def frist(**kw):
+        _, datei, umgebung = shim._build_command(system_prompt="", model=None, response_format=None,
+                                                 streaming=False, **kw)
+        return umgebung.get("MCP_TIMEOUT")
+    assert frist(chat=shim.chat_runde({"marketing_chat": _chat()})) == "90000"
+    assert frist() is None
