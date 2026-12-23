@@ -8,12 +8,15 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import logging
 import re
 import urllib.error
 import urllib.request
 
 from spaces.entwurf import werkzeug
 from spaces.marketing.claw import schriften
+
+LOG = logging.getLogger(__name__)
 
 MARKE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")  # nur mit fullmatch: `$` liesse ein Zeilenende durch
 
@@ -58,22 +61,35 @@ def aus_antwort(antwort: object) -> dict[str, bytes]:
             "DESIGN.md": ("\n".join(design) + "\n").encode(), **bilder}
 
 
-def holen(basis_url: str, schluessel: str, marke: str, *, frist_s: float = 10.0) -> dict[str, bytes]:
+def holen(basis_url: str | None, schluessel: str | None, marke: str | None, *,
+          frist_s: float = 10.0) -> dict[str, bytes]:
     """Aussehen der Marke von der Marketing-API. Wirft nie: Ohne Aussehen wird neutral gebaut, nicht abgebrochen."""
-    if not _SCHLUESSEL.fullmatch(schluessel) or not MARKE.fullmatch(marke):
+    if not schluessel or not marke:  # so schaltet der Betreiber das Markenaussehen ab
         return {}
+    if not _SCHLUESSEL.fullmatch(schluessel) or not MARKE.fullmatch(marke):
+        return _nicht_geholt("Schluessel oder Marke enthaelt unerlaubte Zeichen")
     try:
-        anfrage = urllib.request.Request(f"{basis_url.rstrip('/')}/api/pult/marke/aussehen?mandant={marke}",
+        anfrage = urllib.request.Request(f"{(basis_url or '').rstrip('/')}/api/pult/marke/aussehen?mandant={marke}",
                                          headers={"X-Aussehen-Key": schluessel})
-        with werkzeug.oeffner().open(anfrage, timeout=frist_s) as antwort:
-            roh = antwort.read(_ANTWORT_MAX + 1)
-        return aus_antwort(json.loads(roh)) if len(roh) <= _ANTWORT_MAX else {}
+        with werkzeug.oeffner().open(anfrage, timeout=frist_s) as verbindung:
+            roh = verbindung.read(_ANTWORT_MAX + 1)
+        if len(roh) > _ANTWORT_MAX:
+            return _nicht_geholt("Antwort zu gross")
+        antwort = json.loads(roh)
     except urllib.error.HTTPError as fehler:
         fehler.close()
-        return {}
+        return _nicht_geholt(f"HTTP {fehler.code}")
     # ValueError: kaputte Adresse, kein JSON, negative Blockgroesse. RecursionError: tief geschachteltes JSON.
-    except (OSError, http.client.HTTPException, ValueError, RecursionError):
-        return {}
+    except (OSError, http.client.HTTPException, ValueError, RecursionError) as fehler:
+        return _nicht_geholt(type(fehler).__name__)  # nur die Klasse: der Text kann Adresse oder Antwort nennen
+    if not isinstance(antwort, dict):
+        return _nicht_geholt("Antwort ist kein JSON-Objekt")
+    return aus_antwort(antwort)
+
+
+def _nicht_geholt(grund: str) -> dict[str, bytes]:
+    LOG.warning("Markenaussehen nicht geholt: %s", grund)
+    return {}
 
 
 def _farbe(wert: object) -> str | None:

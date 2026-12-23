@@ -142,6 +142,20 @@ def test_logo_endungen_liefert_der_dienst_aus():
 
 # --- holen ---
 
+SCHLUESSEL = "geheimer-schluessel-1"
+
+
+@pytest.fixture
+def warnungen(caplog):
+    """Die geloggten Zeilen. Am Ende jedes Tests: nie der Schluessel, keine Ablaufspur."""
+    caplog.set_level("DEBUG")
+    yield lambda: [(r.levelname, r.getMessage()) for r in caplog.records]
+    assert SCHLUESSEL not in caplog.text and "Traceback" not in caplog.text
+
+
+def eine_warnung(grund):
+    return [("WARNING", f"Markenaussehen nicht geholt: {grund}")]
+
 
 @contextlib.contextmanager
 def marketing(koerper=b"{}", status=200, **kopf):
@@ -202,11 +216,18 @@ def rohe_antwort(anfang, stueck=b""):
 
 
 @pytest.mark.parametrize("schraegstrich", ["", "/"])
-def test_holen(schraegstrich):
+def test_holen(schraegstrich, warnungen):
     with marketing(json.dumps(VOLL).encode()) as m:
         dateien = aussehen.holen(m.url + schraegstrich, "schluessel-1", "stadtfest_01")
     assert dateien == aussehen.aus_antwort(VOLL) != {}
     assert m.anfragen == [("/api/pult/marke/aussehen?mandant=stadtfest_01", "schluessel-1")]
+    assert warnungen() == []
+
+
+def test_holen_leeres_aussehen_ist_kein_fehler(warnungen):
+    with marketing(json.dumps(antwort()).encode()) as m:
+        assert aussehen.holen(m.url, SCHLUESSEL, "stadtfest") == {}
+    assert warnungen() == []
 
 
 def test_holen_mit_zwei_groessten_logos():
@@ -215,29 +236,41 @@ def test_holen_mit_zwei_groessten_logos():
         assert {"logo.png", "logo-dunkel.png"} <= set(aussehen.holen(m.url, "k", "stadtfest"))
 
 
-def test_holen_liest_nur_begrenzt():
+def test_holen_liest_nur_begrenzt(warnungen):
     with marketing(json.dumps(VOLL).encode() + b" " * (8 * 1024 * 1024)) as m:
-        assert aussehen.holen(m.url, "k", "stadtfest") == {}
+        assert aussehen.holen(m.url, SCHLUESSEL, "stadtfest") == {}
+    assert warnungen() == eine_warnung("Antwort zu gross")
 
 
 @pytest.mark.parametrize("status", [401, 404, 500])
-def test_holen_abgelehnt(status):
+def test_holen_abgelehnt(status, warnungen):
     with marketing(json.dumps(VOLL).encode(), status) as m:
-        assert aussehen.holen(m.url, "k", "stadtfest") == {}
+        assert aussehen.holen(m.url, SCHLUESSEL, "stadtfest") == {}
     assert len(m.anfragen) == 1
+    assert warnungen() == eine_warnung(f"HTTP {status}")
 
 
-@pytest.mark.parametrize("koerper", [b"", b"<html>", b"[]", b"null", b"\xff\xfe\xfa", b"[" * 200_000, b"9" * 5000,
-                                     json.dumps(VOLL).encode()[:-5]], ids=range(8))
-def test_holen_kein_brauchbares_json(koerper):
+@pytest.mark.parametrize("koerper, grund", [
+    (b"", "JSONDecodeError"),
+    (b"<html>", "JSONDecodeError"),
+    (b"[]", "Antwort ist kein JSON-Objekt"),
+    (b"null", "Antwort ist kein JSON-Objekt"),
+    (b"\xff\xfe\xfa", "UnicodeDecodeError"),
+    (b"[" * 200_000, "RecursionError"),
+    (b"9" * 5000, "ValueError"),
+    (json.dumps(VOLL).encode()[:-5], "JSONDecodeError"),
+], ids=range(8))
+def test_holen_kein_brauchbares_json(koerper, grund, warnungen):
     with marketing(koerper) as m:
-        assert aussehen.holen(m.url, "k", "stadtfest") == {}
+        assert aussehen.holen(m.url, SCHLUESSEL, "stadtfest") == {}
+    assert warnungen() == eine_warnung(grund)
 
 
-def test_holen_folgt_keiner_umleitung():
+def test_holen_folgt_keiner_umleitung(warnungen):
     with marketing(json.dumps(VOLL).encode()) as ziel, marketing(status=302, Location=ziel.url + "/x") as m:
-        assert aussehen.holen(m.url, "k", "stadtfest") == {}
+        assert aussehen.holen(m.url, SCHLUESSEL, "stadtfest") == {}
     assert len(m.anfragen) == 1 and ziel.anfragen == []
+    assert warnungen() == eine_warnung("HTTP 302")
 
 
 def test_holen_benutzt_keinen_proxy(monkeypatch):
@@ -273,16 +306,27 @@ def test_holen_nicht_erreichbar():
         assert aussehen.holen(f"http://127.0.0.1:{s.getsockname()[1]}", "k", "stadtfest", frist_s=0.2) == {}
 
 
-@pytest.mark.parametrize("url", ["", "kaputt", "http://127.0.0.1:abc", "http://[::1", "http://127.0.0.1:1 2"])
-def test_holen_kaputte_adresse(url):
-    assert aussehen.holen(url, "k", "stadtfest") == {}
+@pytest.mark.parametrize("url", [None, "", "kaputt", "http://127.0.0.1:abc", "http://[::1", "http://127.0.0.1:1 2"])
+def test_holen_kaputte_adresse(url, warnungen):
+    assert aussehen.holen(url, SCHLUESSEL, "stadtfest") == {}
+    ((stufe, text),) = warnungen()
+    assert stufe == "WARNING" and text.endswith((": ValueError", ": InvalidURL"))
+
+
+@pytest.mark.parametrize("schluessel, marke", [("", "stadtfest"), (None, "stadtfest"), (SCHLUESSEL, ""),
+                                               (SCHLUESSEL, None), ("", ""), (None, None)])
+def test_holen_ohne_schluessel_oder_marke_ist_absicht(schluessel, marke, warnungen):
+    with marketing(json.dumps(VOLL).encode()) as m:
+        assert aussehen.holen(m.url, schluessel, marke) == {}
+    assert m.anfragen == [] and warnungen() == []
 
 
 @pytest.mark.parametrize("schluessel, marke", [
-    ("", "stadtfest"), (" ", "stadtfest"), ("k\r\nX-Fremd: 1", "stadtfest"), ("k\u20ac", "stadtfest"),
-    ("k", ""), ("k", "../x"), ("k", "Stadtfest"), ("k", "stadtfest\n"), ("k", "-fest"), ("k", "a&mandant=b"),
-    ("k", "a" * 65)])
-def test_holen_ohne_anfrage(schluessel, marke):
+    (" ", "stadtfest"), (SCHLUESSEL + "\r\nX-Fremd: 1", "stadtfest"), (SCHLUESSEL + "\u20ac", "stadtfest"),
+    (SCHLUESSEL, "../x"), (SCHLUESSEL, "Stadtfest"), (SCHLUESSEL, "stadtfest\n"), (SCHLUESSEL, "-fest"),
+    (SCHLUESSEL, "a&mandant=b"), (SCHLUESSEL, "a" * 65)])
+def test_holen_ohne_anfrage(schluessel, marke, warnungen):
     with marketing(json.dumps(VOLL).encode()) as m:
         assert aussehen.holen(m.url, schluessel, marke) == {}
     assert m.anfragen == []
+    assert warnungen() == eine_warnung("Schluessel oder Marke enthaelt unerlaubte Zeichen")
