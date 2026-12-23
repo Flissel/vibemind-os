@@ -1,0 +1,514 @@
+"""Der Weg vom Tastendruck bis zum Bericht.
+
+Aufnehmen, erkennen, zeigen, Bedenkzeit, an die Leitstelle übergeben, verfolgen, berichten, anhalten. Es ist immer
+höchstens EIN Satz unterwegs (``_Satz``), aber beliebig viele übergebene Aufträge werden verfolgt.
+
+Fäden:
+- ``druck``, ``los``, ``abbruch`` und ``stopp`` kommen aus dem Tasten-Faden. Solange einer davon blockiert, wird Esc
+  nicht gelesen. Darum öffnet dort nur ``druck`` das Mikrofon; alles andere läuft in eigenen Fäden.
+- Der Arbeiter schließt das Mikrofon, erkennt und übergibt. Hängt der Treiber, hängt nur er.
+- Der Verfolger fragt den Stand aller offenen Aufträge ab.
+- Je Stopp ein kurzer Faden: Er wartet weder auf den Erkenner noch auf eine laufende Übergabe.
+
+Ein neuer Druck, solange der vorige Satz noch unterwegs ist:
+- Beim Erkennen und Übergeben wird er abgelehnt, mit Hinweis. Der Arbeiter ist belegt und könnte die neue Aufnahme
+  nicht rechtzeitig beenden; sie liefe nach dem Loslassen weiter.
+- In der Bedenkzeit ersetzt er den vorigen Satz. Wer dann spricht, verbessert sich oder ruft „Stopp“: Der alte Satz
+  darf nicht losgehen, während er redet. Dass er nicht gestartet ist, sagt die Anzeige danach.
+
+Ist ungewiss, ob ein Auftrag läuft, wirkt Esc weiter, bis ein Anhalten bestätigt ist.
+
+Die Sperre schützt den Zustand und die Reihenfolge der Meldungen. Unter ihr wird nie auf Mikrofon, Erkenner,
+Gehirn oder Not-Aus gewartet. Im Log steht nie ein Satz, nur der Name der Ausnahme.
+"""
+from __future__ import annotations
+
+import logging
+import queue
+import re
+import threading
+import time
+import traceback
+from typing import TYPE_CHECKING, Any, Callable
+
+from .anzeige import Meldung
+from .aufnahme import AufnahmeFehler, Mikrofon
+from .erkenner import Erkannt, Erkenner, ErkennerFehler, unsinn
+from .uebergabe import Klient, LeitstelleSagtNein, LeitstelleWeg
+
+if TYPE_CHECKING:
+    import numpy
+
+LOG = logging.getLogger("desktop.sprache.ablauf")
+
+HOECHSTENS_ZEICHEN = 500        # wie in der Leitstelle
+GEHIRN_WEG_S = 30.0
+LESEZEIT_S = 6.0                # so lange verdrängt die Verfolgung keinen Bericht, Hinweis oder Fehler
+VERWERFEN_S = 0.5               # so lange wartet ein Druck darauf, dass das Mikrofon nach einem Antippen schließt
+UEBERGABE_S = 10.0              # so lange wartet ein Stopp auf eine Übergabe; sie selbst gibt nach 5 s auf
+SCHLIESSEN_S = 15.0             # für alle Fäden zusammen; ein Stopp unterwegs braucht bis zu 12 s
+
+_STOPP = ("stopp", "stop", "halt", "anhalten", "abbrechen", "cancel")
+_BERICHT = ("was ist fertig", "was ist erledigt", "bericht", "what is done", "status report")
+
+_ABGEBROCHEN = "Abgebrochen, nichts gestartet."
+_BESETZT = "Der vorige Satz ist noch in Arbeit. Bitte gleich noch einmal sprechen."
+_ERSETZT = "Der vorige Satz wurde nicht gestartet, weil in der Bedenkzeit ein neuer kam."
+_AUFNAHME_ZU_LANG = "Die Aufnahme war zu lang: höchstens 60 Sekunden. Nichts gestartet."
+_SATZ_ZU_LANG = f"Der Satz ist zu lang: höchstens {HOECHSTENS_ZEICHEN} Zeichen. Nichts gestartet."
+_WEG = "Das Gehirn ist nicht erreichbar."
+_UNGEWISS = ("Das Gehirn hat nicht geantwortet. Ob die Aufgabe gestartet ist, weiß ich nicht. "
+             "Anhalten: zweimal Esc.")
+_VERGESSEN = "Das Gehirn kennt den Auftrag nicht mehr (neu gestartet?). Ich verfolge ihn nicht weiter."
+_STUMM = "Das Gehirn antwortet nicht. Ob die Aufgabe noch läuft, weiß ich nicht."
+_NOT_AUS = ("Not-Aus gesetzt: Es wird kein Schritt mehr ausgeführt. Zum Weitermachen die Datei STOP im "
+            "Aufgaben-Ordner löschen.")
+_SELBST_EINGREIFEN = "Anhalten hat nicht geklappt. Bitte selbst eingreifen."
+
+_UNSINN = {
+    "nichts_verstanden": "Ich habe nichts verstanden. Nichts gestartet.",
+    "kein_ton": "Ich habe keine Sprache gehört. Nichts gestartet.",
+    "unsicher": "Das war zu undeutlich. Bitte noch einmal sprechen. Nichts gestartet.",
+    "floskel": "Das klang nach Hintergrundgeräusch und nicht nach einem Auftrag. Nichts gestartet.",
+}
+ABGELEHNT = {
+    "herkunft": "Das Gehirn lässt gesprochene Aufträge gerade nicht zu.",
+    "nicht_belegt": "Das Gehirn hat das Zeichen des Sprachdienstes nicht angenommen. Vermutlich ist der Schlüssel "
+                    "nicht auf beiden Seiten derselbe.",
+    "kein_schluessel": "Dem Sprachdienst fehlt der Schlüssel. Bitte VIBEMIND_SPRACHE_SCHLUESSEL setzen und den Dienst "
+                       "neu starten.",
+    "voll": "Es warten schon zu viele Aufträge. Bitte später noch einmal sprechen.",
+    "zu_lang": "Der Satz ist dem Gehirn zu lang.",
+    "kein_ausfuehrer": "Das Gehirn kann gerade keine Desktop-Aufgaben ausführen.",
+    "mehrere_prozesse": "Das Gehirn läuft mit mehreren Prozessen und nimmt so keine Desktop-Aufträge an.",
+    "geschlossen": "Das Gehirn fährt gerade herunter und nimmt keine Aufträge mehr an.",
+    "nur_lokal": "Das Gehirn nimmt Desktop-Aufträge nur von diesem Rechner an.",
+    "leer": "Beim Gehirn kam ein leerer Satz an.",
+}
+
+_NACHRICHTEN = ("bericht", "hinweis", "fehler")     # was der Betreiber in Ruhe lesen können soll
+
+# Wo ein Satz gerade ist
+_OEFFNET, _NIMMT_AUF, _VERWIRFT = "oeffnet", "nimmt_auf", "verwirft"
+_ERKENNT, _BEDENKZEIT, _UEBERGABE = "erkennt", "bedenkzeit", "uebergabe"
+
+
+def befehl(text: str) -> str | None:
+    """``stopp`` oder ``bericht``, wenn der ganze Satz genau so ein Zuruf ist."""
+    satz = " ".join(re.findall(r"\w+", text.casefold()))
+    if satz in _STOPP:
+        return "stopp"
+    return "bericht" if satz in _BERICHT else None
+
+
+class _Satz:
+    """Ein Satz vom Tastendruck bis zur Übergabe."""
+
+    def __init__(self, phase: str) -> None:
+        self.phase = phase
+        self.abbruch = threading.Event()    # nur unter der Sperre setzen
+        self.vorbei = threading.Event()
+
+
+class _Auftrag:
+    """Ein übergebener Auftrag. Nach dem Anlegen fasst ihn nur der Verfolger an."""
+
+    def __init__(self, kennung: str, text: str, platz: Any) -> None:
+        self.id = kennung
+        self.text = text
+        self.laeuft = False
+        self.platz = platz
+        self.weg_seit: float | None = None      # seit wann keine brauchbare Antwort kommt
+
+
+class Ablauf:
+    """``zeige`` darf aus jedem Faden kommen und nicht blockieren."""
+
+    def __init__(self, *, erkenner: Erkenner, mikrofon: Mikrofon, klient: Klient, zeige: Callable[[Meldung], None],
+                 bedenkzeit_s: float, not_aus: Callable[[], bool], abfrage_s: float = 1.0,
+                 warten: Callable[[threading.Event, float], bool] | None = None,
+                 uhr: Callable[[], float] = time.monotonic) -> None:
+        self._erkenner, self._mikrofon, self._klient = erkenner, mikrofon, klient
+        self._zeige, self._not_aus = zeige, not_aus
+        self._bedenkzeit_s, self._abfrage_s = bedenkzeit_s, abfrage_s
+        self._warten = warten or threading.Event.wait
+        self._uhr = uhr
+        self.letzte = Meldung("bereit", "")
+        self._gezeigt_um = 0.0
+
+        self._sperre = threading.RLock()
+        self._zu = False
+        self._satz: _Satz | None = None
+        self._offen: list[_Auftrag] = []
+        self._nachrichten: list[Meldung] = []       # zeigt der Verfolger, sobald sie niemanden stören
+        self._ungewiss: object | None = None        # gesetzt, solange etwas laufen kann, das niemand verfolgt
+        self._uebergaben = 0
+        self._halt_bei: int | None = None           # Stand von _uebergaben, als der laufende Stopp begann
+        self._stopps: list[threading.Thread] = []
+
+        self._arbeit: queue.SimpleQueue[_Satz | None] = queue.SimpleQueue()     # None: Ende
+        self._weiter = threading.Event()            # weckt den Verfolger
+        self._arbeiter = threading.Thread(target=self._arbeiten, name="sprache-arbeiter", daemon=True)
+        self._verfolger = threading.Thread(target=self._verfolgen, name="sprache-verfolger", daemon=True)
+        self._arbeiter.start()
+        self._verfolger.start()
+
+    # --- Tasten ----------------------------------------------------------------------------
+
+    def druck(self) -> None:
+        with self._sperre:
+            alter = self._satz if self._satz is not None and self._satz.phase == _VERWIRFT else None
+        if alter is not None:
+            alter.vorbei.wait(VERWERFEN_S)
+        with self._sperre:
+            alter = self._satz
+            if self._zu or (alter is not None and alter.phase in (_OEFFNET, _NIMMT_AUF)):
+                return
+            if alter is not None and alter.phase != _BEDENKZEIT:
+                self._melde(Meldung("hinweis", _BESETZT))
+                return
+            if alter is not None and not alter.abbruch.is_set():
+                alter.abbruch.set()
+                self._nachrichten.append(Meldung("hinweis", _ERSETZT))
+            satz = self._satz = _Satz(_OEFFNET)
+        try:
+            self._mikrofon.beginnen()
+        except Exception as fehler:
+            self._gescheitert(satz, fehler)
+            self._beende(satz)
+            return
+        with self._sperre:
+            if not self._zu:
+                if satz.abbruch.is_set():           # Stopp, während das Mikrofon noch öffnete
+                    self._verwirf(satz)
+                else:
+                    satz.phase = _NIMMT_AUF
+                    self._melde(Meldung("hoert", ""))
+                return
+        self._fuehre(satz, self._mikrofon.beenden)  # geschlossen: Der Arbeiter ist schon weg
+
+    def los(self) -> None:
+        with self._sperre:
+            satz = self._satz
+            if satz is None or satz.phase != _NIMMT_AUF:
+                return
+            satz.phase = _ERKENNT
+            self._melde(Meldung("erkennt", ""))
+            self._arbeit.put(satz)
+
+    def abbruch(self, grund: str) -> None:
+        with self._sperre:
+            satz = self._satz
+            if satz is None or satz.phase != _NIMMT_AUF:
+                return
+            self._verwirf(satz)
+            # Nach Antippen oder Strg+C hat niemand gesprochen; da stört ein Hinweis nur.
+            self._melde(Meldung("hinweis", _AUFNAHME_ZU_LANG) if grund == "zu_lang" else Meldung("bereit", ""))
+
+    def stopp(self, *, zuruf: bool = False) -> None:
+        """Kehrt sofort zurück. Per Taste nur wirksam, wenn etwas offen ist; mit ``zuruf`` immer."""
+        with self._sperre:
+            if self._zu:
+                return
+            satz = self._satz
+            phase = satz.phase if satz is not None else None
+            if satz is not None and phase in (_OEFFNET, _NIMMT_AUF, _ERKENNT, _BEDENKZEIT):
+                satz.abbruch.set()
+                if phase == _NIMMT_AUF:
+                    self._verwirf(satz)
+                self._melde(Meldung("hinweis", _ABGEBROCHEN))
+                if phase == _BEDENKZEIT:
+                    return
+            uebergabe = satz if phase == _UEBERGABE else None
+            if zuruf or uebergabe is not None or self._offen or self._ungewiss is not None:
+                self._halte_an(uebergabe)
+
+    # --- Auskunft und Ende -----------------------------------------------------------------
+
+    def offen(self) -> bool:
+        """Ist noch etwas unterwegs, bis hin zum Bericht, der noch nicht gezeigt ist?"""
+        with self._sperre:
+            return bool(self._satz is not None or self._offen or self._nachrichten or self._halt_bei is not None)
+
+    def schliessen(self) -> None:
+        """Verwirft Aufnahme und Bedenkzeit und beendet die Fäden, in höchstens ``SCHLIESSEN_S``.
+
+        Übergebene Aufträge laufen weiter; anhalten ist Sache von ``stopp``.
+        """
+        with self._sperre:
+            if not self._zu:
+                self._zu = True
+                satz = self._satz
+                if satz is not None and satz.phase != _UEBERGABE:
+                    satz.abbruch.set()
+                    if satz.phase == _NIMMT_AUF:
+                        self._verwirf(satz)
+                self._arbeit.put(None)
+                self._weiter.set()
+            faeden = [self._arbeiter, self._verfolger, *self._stopps]
+        ende = time.monotonic() + SCHLIESSEN_S
+        for faden in faeden:
+            faden.join(max(0.0, ende - time.monotonic()))
+
+    # --- Satz ------------------------------------------------------------------------------
+
+    def verarbeite(self, ton: numpy.ndarray) -> None:
+        """Wie nach dem Loslassen, aber im Faden des Aufrufers und mit seinem Ton."""
+        with self._sperre:
+            if self._zu:
+                return
+            if self._satz is not None:
+                self._melde(Meldung("hinweis", _BESETZT))
+                return
+            satz = self._satz = _Satz(_ERKENNT)
+            self._melde(Meldung("erkennt", ""))
+        kiste = [ton]
+        del ton                     # sonst hielte dieser Aufruf den Ton noch in der Bedenkzeit fest
+        self._fuehre(satz, kiste.pop)
+
+    def _arbeiten(self) -> None:
+        while (satz := self._arbeit.get()) is not None:
+            self._fuehre(satz, self._mikrofon.beenden)
+
+    def _fuehre(self, satz: _Satz, ton_holen: Callable[[], numpy.ndarray]) -> None:
+        try:
+            if satz.abbruch.is_set():
+                self._mikrofon.verwerfen()
+            else:
+                # Der Ton bekommt hier keinen Namen: Nach der Erkennung hält ihn niemand mehr.
+                self._verstehe(satz, self._erkenner.erkenne(ton_holen()))
+        except Exception as fehler:
+            traceback.clear_frames(fehler.__traceback__)    # auch die Ausnahme soll den Ton nicht festhalten
+            self._gescheitert(satz, fehler)
+        finally:
+            self._beende(satz)
+
+    def _verstehe(self, satz: _Satz, erkannt: Erkannt) -> None:
+        grund = unsinn(erkannt)
+        text = " ".join(erkannt.text.split())
+        if grund is not None:
+            self._melde(Meldung("hinweis", _UNSINN[grund]), satz)
+        elif len(text) > HOECHSTENS_ZEICHEN:
+            self._melde(Meldung("hinweis", _SATZ_ZU_LANG), satz)
+        elif (was := befehl(text)) == "stopp":
+            with self._sperre:
+                if not satz.abbruch.is_set():
+                    self._beende(satz)
+                    self._halte_an(None)
+        elif was == "bericht":
+            self._melde(Meldung("bericht", self._klient.bericht()["text"]), satz)
+        elif self._bedenkzeit(satz, text):
+            self._uebergib(satz, text)
+
+    def _bedenkzeit(self, satz: _Satz, text: str) -> bool:
+        """Zeigt den Satz und wartet. ``False``, wenn er abgebrochen wurde."""
+        with self._sperre:
+            if satz.abbruch.is_set():
+                return False
+            satz.phase = _BEDENKZEIT
+            self._melde(Meldung("verstanden", text))
+        self._warten(satz.abbruch, self._bedenkzeit_s)
+        with self._sperre:          # hier entscheidet sich, ob ein Stopp vor oder nach der Übergabe kam
+            if satz.abbruch.is_set():
+                return False
+            satz.phase = _UEBERGABE
+            self._uebergaben += 1
+            return True
+
+    def _uebergib(self, satz: _Satz, text: str) -> None:
+        try:
+            antwort = self._klient.auftrag(text)
+            auftrag = _Auftrag(antwort["id"], text, antwort.get("platz"))
+        except LeitstelleSagtNein as nein:
+            self._gescheitert(satz, nein)
+        except Exception as fehler:
+            LOG.warning("Übergabe gescheitert (%s)", type(fehler).__name__)
+            with self._sperre:
+                if isinstance(fehler, LeitstelleWeg) and not fehler.ungewiss:
+                    self._melde(Meldung("fehler", f"{_WEG} Nichts gestartet."))
+                else:
+                    self._ungewiss = object()
+                    self._melde(Meldung("fehler", _UNGEWISS))
+        else:
+            with self._sperre:
+                self._offen.append(auftrag)
+                self._beende(satz)      # im selben Zug: Wer den Auftrag schon sieht, kann den nächsten sprechen
+
+    def _verwirf(self, satz: _Satz) -> None:
+        """Nur unter der Sperre. Schließen darf hängen, also macht es der Arbeiter."""
+        satz.abbruch.set()
+        satz.phase = _VERWIRFT
+        self._arbeit.put(satz)
+
+    def _beende(self, satz: _Satz) -> None:
+        with self._sperre:
+            if self._satz is satz:      # in der Bedenkzeit kann ihn schon ein neuer ersetzt haben
+                self._satz = None
+            satz.vorbei.set()
+            self._weiter.set()
+
+    def _gescheitert(self, satz: _Satz, fehler: Exception) -> None:
+        LOG.warning("Satz gescheitert (%s)", type(fehler).__name__)
+        meldung = Meldung("fehler", _fehlertext(fehler))
+        with self._sperre:
+            if satz.abbruch.is_set():
+                self._nachrichten.append(meldung)       # was der Stopp gerade zeigt, geht vor
+            else:
+                self._melde(meldung)
+
+    # --- Anhalten --------------------------------------------------------------------------
+
+    def _halte_an(self, uebergabe: _Satz | None) -> None:
+        """Nur unter der Sperre. Mehrmals Esc ist derselbe Stopp, solange nichts Neues übergeben wurde."""
+        if self._halt_bei == self._uebergaben:
+            return
+        faden = threading.Thread(target=self._anhalten, args=(uebergabe, self._uebergaben), name="sprache-stopp",
+                                 daemon=True)
+        faden.start()       # zuerst: Scheitert das, muss das nächste Esc es neu versuchen können
+        self._stopps = [f for f in self._stopps if f.is_alive()] + [faden]
+        self._halt_bei = self._uebergaben
+
+    def _anhalten(self, uebergabe: _Satz | None, halt_bei: int) -> None:
+        meldung, wirkte = self._ein_stopp()
+        if uebergabe is not None:
+            # Was schon lief, ist jetzt angehalten. Der Auftrag unterwegs kann erst danach ankommen.
+            if meldung.art == "fehler":
+                self._melde(meldung)
+            uebergabe.vorbei.wait(UEBERGABE_S)
+            danach, _ = self._ein_stopp()
+            if danach.art == "fehler" or not wirkte:
+                meldung = danach
+        with self._sperre:
+            if self._halt_bei == halt_bei:
+                self._halt_bei = None
+            self._melde(meldung)
+
+    def _ein_stopp(self) -> tuple[Meldung, bool]:
+        """Was zu zeigen ist, und ob dieser Stopp etwas bewirkt hat. Ohne Bestätigung folgt der Not-Aus."""
+        with self._sperre:
+            ungewiss = self._ungewiss
+        try:
+            antwort = self._klient.stopp()
+            bestaetigt = antwort["ok"] is True
+        except Exception as fehler:
+            LOG.warning("Stopp gescheitert (%s)", type(fehler).__name__)
+            bestaetigt = False
+        if bestaetigt:
+            text = antwort.get("text")
+            meldung = Meldung("hinweis", text if isinstance(text, str) and text else "Angehalten.")
+            wirkte = bool(antwort.get("angehalten"))
+        else:
+            wirkte = self._not_aus_gesetzt()
+            meldung = Meldung("fehler", _NOT_AUS if wirkte else _SELBST_EINGREIFEN)
+        with self._sperre:
+            if not (bestaetigt or wirkte):
+                self._ungewiss = object()       # auch ein Zuruf, der nichts Offenes kannte: Esc soll weiter wirken
+            elif self._ungewiss is ungewiss:
+                self._ungewiss = None
+        return meldung, wirkte
+
+    def _not_aus_gesetzt(self) -> bool:
+        try:
+            return self._not_aus() is True
+        except Exception as fehler:
+            LOG.warning("Not-Aus gescheitert (%s)", type(fehler).__name__)
+            return False
+
+    # --- Verfolgen -------------------------------------------------------------------------
+
+    def _verfolgen(self) -> None:
+        while True:
+            self._weiter.clear()        # zuerst: Was ab jetzt geschieht, weckt die nächste Runde
+            with self._sperre:
+                offen = list(self._offen)
+            for auftrag in offen:
+                if self._zu:
+                    break
+                self._frage_nach(auftrag)
+            with self._sperre:
+                if self._zu:
+                    return
+                self._zeige_stand()
+                ruhe = not self._offen and not self._nachrichten
+            if ruhe:
+                self._weiter.wait()
+            else:
+                self._warten(self._weiter, self._abfrage_s)
+
+    def _frage_nach(self, auftrag: _Auftrag) -> None:
+        beginn = self._uhr()
+        try:
+            stand = self._klient.stand(auftrag.id)
+            fertig = stand is not None and stand.get("fertig") is True
+            if stand is not None and not fertig:
+                if stand["zustand"] not in ("wartet", "laeuft"):
+                    raise ValueError("unbekannter Zustand")
+                auftrag.laeuft, auftrag.platz = stand["zustand"] == "laeuft", stand.get("platz")
+        except Exception as fehler:     # nur dieser Auftrag; die anderen fragt dieselbe Runde weiter ab
+            if auftrag.weg_seit is None:
+                auftrag.weg_seit = beginn
+                LOG.warning("Stand eines Auftrags nicht lesbar (%s)", type(fehler).__name__)
+            if self._uhr() - auftrag.weg_seit >= GEHIRN_WEG_S:
+                self._verfolgt(auftrag, Meldung("hinweis", _STUMM), ungewiss=True)
+            return
+        auftrag.weg_seit = None
+        if stand is None:
+            self._verfolgt(auftrag, Meldung("hinweis", _VERGESSEN))
+        elif fertig:
+            bericht = stand.get("bericht")
+            self._verfolgt(auftrag, Meldung("bericht", bericht if isinstance(bericht, str) and bericht
+                                            else "Die Aufgabe ist beendet. Ein Bericht dazu fehlt."))
+
+    def _verfolgt(self, auftrag: _Auftrag, meldung: Meldung, *, ungewiss: bool = False) -> None:
+        with self._sperre:
+            self._offen.remove(auftrag)
+            self._nachrichten.append(meldung)
+            if ungewiss:
+                self._ungewiss = object()
+
+    def _zeige_stand(self) -> None:
+        """Nur unter der Sperre. Nachrichten gehen vor, danach steht wieder da, was gerade läuft und wartet."""
+        if self._satz is not None:
+            return
+        if self.letzte.art in _NACHRICHTEN and self._uhr() - self._gezeigt_um < LESEZEIT_S:
+            return
+        if self._nachrichten:
+            arten = {m.art for m in self._nachrichten}
+            # Alle auf einmal: Nacheinander stünde jede nur einen Augenblick da.
+            text = "\n".join(dict.fromkeys(m.text for m in self._nachrichten))
+            self._nachrichten.clear()
+            self._melde(Meldung(arten.pop() if len(arten) == 1 else "hinweis", text))
+            return
+        laufend = [a.text for a in self._offen if a.laeuft]
+        wartend = [f"Wartet auf Platz {a.platz}: {a.text}" for a in self._offen if not a.laeuft]
+        if wartend:         # was läuft, steht darüber: Die Art ``wartet`` zeigt den Text, wie er ist
+            meldung = Meldung("wartet", "\n".join([f"Läuft: {text}" for text in laufend] + wartend))
+        elif laufend:
+            meldung = Meldung("laeuft", "\n".join(laufend))
+        else:
+            return
+        if meldung != self.letzte:
+            self._melde(meldung)
+
+    # --- Anzeige ---------------------------------------------------------------------------
+
+    def _melde(self, meldung: Meldung, satz: _Satz | None = None) -> None:
+        """Mit ``satz`` nur, solange er nicht abgebrochen ist."""
+        with self._sperre:
+            if satz is not None and satz.abbruch.is_set():
+                return
+            self.letzte, self._gezeigt_um = meldung, self._uhr()
+            try:
+                self._zeige(meldung)
+            except Exception as fehler:
+                LOG.warning("Anzeige gescheitert (%s)", type(fehler).__name__)
+
+
+def _fehlertext(fehler: Exception) -> str:
+    if isinstance(fehler, (AufnahmeFehler, ErkennerFehler)):
+        return str(fehler)
+    if isinstance(fehler, LeitstelleSagtNein):
+        return ABGELEHNT.get(fehler.grund, f"Die Leitstelle hat abgelehnt ({fehler.grund}).")
+    if isinstance(fehler, LeitstelleWeg):
+        return _WEG
+    return f"Unerwarteter Fehler im Sprachdienst ({type(fehler).__name__})."
