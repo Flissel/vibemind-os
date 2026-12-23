@@ -4,9 +4,11 @@ from copy import deepcopy
 
 import pytest
 
+from spaces.marketing.claw import video_saetze
 from spaces.marketing.workers import kurzvideo_lesen, werkbank_kurzform
-from spaces.marketing.workers.tests.kurzform_hilfen import KONZEPT
-from spaces.marketing.workers.werkbank_kurzform import bauen, bewegungen, stelle, szenen_packen
+from spaces.marketing.workers.tests.kurzform_hilfen import KONZEPT, bilder_anlegen
+from spaces.marketing.workers.werkbank_kurzform import (KurzformFehler, bauen, bewegungen, kurzform, stelle,
+                                                        szenen_packen)
 
 
 def _abgewandelt(nr: int, abschnitt: dict) -> dict:
@@ -178,3 +180,155 @@ def test_bauen_wirft_bei_ungeprueftem_konzept():
     konzept["abschnitte"][0]["weitere"][0]["bei"] = "gibt es nicht"
     with pytest.raises(ValueError):
         bauen("aid", konzept)
+
+
+# --- kurzform: Pruefungen vor dem Bau ----------------------------------------------------------------------
+
+def _stichpunkte(sagt: str, n: int) -> dict:
+    """Ein Abschnitt als Folie ``stichpunkte`` mit ``n`` kurzen Punkten."""
+    return {"sagt": sagt, "bild": "folie", "folie": "stichpunkte",
+            "felder": {"ueberschrift": "Was der Teig braucht", "punkte": [f"Punkt {i}" for i in range(1, n + 1)]}}
+
+
+def test_kurzform_gueltig(tmp_path, monkeypatch):
+    bilder_anlegen(tmp_path, monkeypatch)
+    gefragt = []
+    k = kurzform("aid", KONZEPT, lambda nr, n: gefragt.append((nr, n)) or False)
+    assert len(k.szenen) == 2 and gefragt == [(1, 2), (2, 2)]
+    assert k == bauen("aid", KONZEPT)
+
+
+def test_alte_version_erster_satz(tmp_path, monkeypatch):
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", {**KONZEPT, "version": 1}, lambda nr, n: False)
+    assert f.value.satz == "Dieses Konzept hat die alte Form (Version 1). Lass es neu schreiben."
+
+
+def test_satzgrenze_abkuerzung_scheitert(tmp_path, monkeypatch):
+    # Abschnitt 4: "Ein Rezept hilft nichts, dann bleibt der Teig flach usw."
+    bilder_anlegen(tmp_path, monkeypatch)
+    konzept = _mit(4, sagt="Ein Rezept hilft nichts, dann bleibt der Teig flach usw.")
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", konzept, lambda nr, n: False)
+    assert f.value.satz == "Abschnitt 4 endet nicht an einer Satzgrenze."
+
+
+def test_satzgrenze_ordnungszahl_scheitert(tmp_path, monkeypatch):
+    # Abschnitt 6 endet auf einer Ordnungszahl ("am 2."), Abschnitt 7 beginnt gross: der Satztrenner trennt dort nicht
+    bilder_anlegen(tmp_path, monkeypatch)
+    konzept = _mit(6, sagt="Kein Kneten mehr am 2.")
+    assert video_saetze.saetze(konzept["abschnitte"][5]["sagt"]) == ["Kein Kneten mehr am 2."]
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", konzept, lambda nr, n: False)
+    assert f.value.satz == "Abschnitt 6 endet nicht an einer Satzgrenze."
+
+
+def test_satz_worte_weichen_ab(tmp_path, monkeypatch):
+    # Teilt der Satztrenner ein Wort (hier mit kuenstlich kleiner Satzlaenge), zaehlt die Werkbank andere Woerter
+    bilder_anlegen(tmp_path, monkeypatch)
+    monkeypatch.setattr(video_saetze, "TEXT_MAX", 5)
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", KONZEPT, lambda nr, n: False)
+    assert f.value.satz == "Abschnitt 1: Die Werkbank zählt in \"sagt\" andere Wörter als das Konzept."
+
+
+def test_datei_fehlt(tmp_path, monkeypatch):
+    (bilder_anlegen(tmp_path, monkeypatch) / "c.png").unlink()
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", KONZEPT, lambda nr, n: False)
+    assert f.value.satz == "Abschnitt 2: Das Bild probe/c.png gibt es nicht."
+    # Pfad nach oben ("probe/../c.png") faellt ebenso durch, schon in der Pruefung des Konzepts (Schritt 1)
+    konzept = deepcopy(KONZEPT)
+    konzept["abschnitte"][1]["datei"] = "probe/../c.png"
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", konzept, lambda nr, n: False)
+    assert f.value.satz.startswith('Abschnitt 2: "datei" muss die Form <ordner>/<pfad> haben')
+
+
+def test_weiteres_bild_fehlt_und_reihenfolge(tmp_path, monkeypatch):
+    # erst das erste Bild, dann die weiteren; Abschnitt 3 vor Abschnitt 5
+    ordner = bilder_anlegen(tmp_path, monkeypatch)
+    for x in "gj":
+        (ordner / f"{x}.png").unlink()
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", KONZEPT, lambda nr, n: False)
+    assert f.value.satz == "Abschnitt 3: Das Bild probe/g.png gibt es nicht."
+
+
+def test_ordner_nicht_freigegeben(tmp_path, monkeypatch):
+    bilder_anlegen(tmp_path, monkeypatch)
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", "")
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", KONZEPT, lambda nr, n: False)
+    assert f.value.satz == "Abschnitt 1: Das Bild probe/a.png gibt es nicht."
+
+
+def test_clip_ueber_finden_clip(tmp_path, monkeypatch):
+    ordner = bilder_anlegen(tmp_path, monkeypatch)
+    konzept = _mit(6, bild="clip", datei="probe/k.mp4")
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", konzept, lambda nr, n: False)
+    assert f.value.satz == "Abschnitt 6: Den Clip probe/k.mp4 gibt es nicht."
+    (ordner / "k.mp4").write_bytes(b"mp4-probe")
+    assert kurzform("aid", konzept, lambda nr, n: False).szenen[1]["bild"]["schritte"][1]["vorlage"] == "clipszene"
+    # ein Clip mit bewegung hat ein Startbild: das geht ueber finden (probe/k.png gibt es)
+    assert kurzform("aid", _mit(6, bild="clip", bewegung="Dampf steigt auf"), lambda nr, n: False).fehlend == 0
+
+
+def test_folie_zu_eng_neben_grosser_figur(tmp_path, monkeypatch):
+    # Abschnitt 3 als stichpunkte mit 4 Punkten; figur_gross immer True (hochkant gross: hoechstens 3 Punkte)
+    bilder_anlegen(tmp_path, monkeypatch)
+    konzept = _abgewandelt(3, _stichpunkte("Mehl, Wasser, Salz.", 4))
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", konzept, lambda nr, n: True)
+    assert f.value.satz.startswith("Abschnitt 3: Die Folie passt nicht ins Hochformat (")
+    assert f.value.satz == ("Abschnitt 3: Die Folie passt nicht ins Hochformat (stichpunkte: neben der grossen Figur "
+                            "passt hochkant weniger Text, hoechstens 3 Punkte (statt 4); fasse Punkte zusammen oder "
+                            "lass welche weg).")
+    # dieselbe Folie mit figur_gross False: gueltig
+    assert len(kurzform("aid", konzept, lambda nr, n: False).szenen) == 2
+
+
+def test_folie_zu_eng_in_der_zweiten_szene(tmp_path, monkeypatch):
+    # Abschnitt 6 (zweiter Abschnitt der zweiten Szene, dort Schritt 2) als stichpunkte mit 4 Punkten; nur Szene 2
+    # zeigt die grosse Figur
+    bilder_anlegen(tmp_path, monkeypatch)
+    konzept = _abgewandelt(6, _stichpunkte("Kein Kneten mehr am Morgen.", 4))
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", konzept, lambda nr, n: nr == 2)
+    assert f.value.satz.startswith("Abschnitt 6: Die Folie passt nicht ins Hochformat (stichpunkte: ")
+    assert len(kurzform("aid", konzept, lambda nr, n: nr == 1).szenen) == 2
+
+
+def test_hochformat_ohne_schrittnummer_erster_abschnitt_der_szene(tmp_path, monkeypatch):
+    # Ein Satz ohne "Schritt i" (hier: zu wenige Schritte) gehoert zum ersten Abschnitt der Szene
+    bilder_anlegen(tmp_path, monkeypatch)
+    echt = werkbank_kurzform.bauen
+
+    def bauen_mit_einem_schritt(auftrag, kurzvideo):
+        k = echt(auftrag, kurzvideo)
+        k.szenen[1]["bild"]["schritte"] = k.szenen[1]["bild"]["schritte"][:1]
+        return k
+
+    monkeypatch.setattr(werkbank_kurzform, "bauen", bauen_mit_einem_schritt)
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", KONZEPT, lambda nr, n: False)
+    assert f.value.satz == "Abschnitt 5: Die Folie passt nicht ins Hochformat (Ein Bild braucht 2 bis 16 Schritte.)."
+
+
+def test_nichts_entsteht_vor_den_pruefungen(tmp_path, monkeypatch):
+    gebaut = []
+    monkeypatch.setattr(werkbank_kurzform, "bauen", lambda *a: gebaut.append(a))
+    # Datei fehlt -> KurzformFehler, bauen nie gerufen
+    (bilder_anlegen(tmp_path, monkeypatch) / "n.png").unlink()
+    with pytest.raises(KurzformFehler) as f:
+        kurzform("aid", KONZEPT, lambda nr, n: False)
+    assert f.value.satz == "Abschnitt 8: Das Bild probe/n.png gibt es nicht."
+    assert gebaut == []
+
+
+def test_kurzform_aendert_die_eingabe_nicht(tmp_path, monkeypatch):
+    bilder_anlegen(tmp_path, monkeypatch)
+    konzept = deepcopy(KONZEPT)
+    kurzform("aid", konzept, lambda nr, n: False)
+    assert konzept == KONZEPT

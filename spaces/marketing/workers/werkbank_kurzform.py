@@ -1,10 +1,26 @@
 """Kurzform der Video-Werkbank (Stufe B, 23.12.2026): aus einem geprueften Kurzvideo-Konzept (Version 2, siehe
 ``kurzvideo_lesen``) werden Gliederung, Szenen und Bildschritte im Hochformat, ohne Modell.
 
-Reines Modul: keine Ein- und Ausgabe, kein Netz, keine Datenbank. Importiert nur ``claw.video_saetze`` (Satztrenner
-der Werkbank), ``claw.werkbank_grenzen`` und ``workers.kurzvideo_lesen`` (``bildfolge``).
+Kein Netz, keine Datenbank, nichts wird geschrieben; gelesen wird nur in ``kurzform``, ob die genannten Dateien in
+den freigegebenen Bildordnern liegen. Importiert ``claw.video_saetze`` (Satztrenner der Werkbank),
+``claw.werkbank_grenzen``, ``claw.video_bild`` (``finden``, ``finden_clip``), ``claw.video_slides`` (``bild_pruefen``)
+und ``workers.kurzvideo_lesen`` (``pruefen``, ``bildfolge``).
 
 Oeffentlich:
+
+- ``kurzform(auftrag, kurzvideo, figur_gross) -> Kurzform``: prueft in fester Reihenfolge und wirft beim ersten Fund
+  ``KurzformFehler`` mit genau einem Satz; erst danach wird gebaut (``bauen``). ``figur_gross(nr, anzahl)`` sagt, ob
+  Szene ``nr`` (ab 1) von ``anzahl`` die grosse Figur zeigt.
+
+  1. ``kurzvideo_lesen.pruefen``: der erste Fehlersatz.
+  2. Satztrenner: je Abschnitt dieselbe Wortzahl wie ``sagt.split()`` (``SATZ_WORTE``), dann je Nachbarpaar, dass
+     der Satztrenner an der Grenze trennt (``SATZ_GRENZE`` mit der Nummer des vorderen Abschnitts; z. B. ein
+     Abschnitt, der auf "usw." oder einer Ordnungszahl endet).
+  3. Jede ``datei`` in Abschnittsreihenfolge (erstes Bild, dann ``weitere``) liegt in einem freigegebenen Ordner:
+     ``.mp4`` ohne ``bewegung`` ueber ``finden_clip`` (``SATZ_CLIP``), alles andere ueber ``finden`` (``SATZ_BILD``),
+     je mit ``erlaubt=None``.
+  4. Nach ``bauen`` je Szene ``bild_pruefen(..., "hoch", figur_gross(nr, anzahl), ...)``; der erste Satz wird
+     ``SATZ_HOCH`` des Abschnitts, zu dem sein Schritt gehoert (ohne Schrittnummer: der erste der Szene).
 
 - ``szenen_packen(n)``: Abschnittsindizes (ab 0) je Szene; ``k = ceil(n / 4)`` Szenen, so gleich gross wie moeglich,
   die vorderen bekommen den Rest. Dieselbe Eingabe ergibt dieselben Szenen.
@@ -33,11 +49,15 @@ Regeln fuer ``bauen`` je Abschnitt (Nummer ab 1), Bilder = der Abschnitt und sei
 from __future__ import annotations
 
 import math
+import re
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 
+from spaces.marketing.claw import video_bild, video_slides
 from spaces.marketing.claw.video_saetze import saetze, woerter
 from spaces.marketing.claw.werkbank_grenzen import KURZ_ABSCHNITTE_JE_SZENE, NAH_WORTE
+from spaces.marketing.workers import kurzvideo_lesen
 from spaces.marketing.workers.kurzvideo_lesen import bildfolge
 
 STUFE = "Kurzvideo"
@@ -45,6 +65,23 @@ BILDART = "slide"
 KURZ_WORTE = 8                                    # so viele Woerter des ersten "sagt" nennt "kurz"
 _MIT_SCHLAGWORT = ("bildszene", "avatar", "clipszene")
 _FAHRTEN = ("rein", "raus")
+
+SATZ_GRENZE = "Abschnitt {nr} endet nicht an einer Satzgrenze."
+SATZ_WORTE = "Abschnitt {nr}: Die Werkbank zählt in \"sagt\" andere Wörter als das Konzept."
+SATZ_BILD = "Abschnitt {nr}: Das Bild {datei} gibt es nicht."
+SATZ_CLIP = "Abschnitt {nr}: Den Clip {datei} gibt es nicht."
+SATZ_HOCH = "Abschnitt {nr}: Die Folie passt nicht ins Hochformat ({grund})."
+_CLIP_ENDUNG = ".mp4"
+_SCHRITT_GRUND = re.compile(r"Schritt (\d+)(?::|,) (.*)", re.DOTALL)   # "Schritt i: grund", "Schritt i, vorlage: ..."
+_SCHRITT = re.compile(r"Schritt (\d+)\b")                                      # "Schritt 1 muss ..."
+
+
+class KurzformFehler(Exception):
+    """Ein Fund der Pruefungen vor dem Bau; ``satz`` ist genau ein deutscher Satz fuer den Betreiber."""
+
+    def __init__(self, satz: str) -> None:
+        super().__init__(satz)
+        self.satz = satz
 
 
 @dataclass(frozen=True)
@@ -155,7 +192,10 @@ def _abschnitt_bauen(auftrag: str, nr: int, a: dict, saetze_davor: int) -> tuple
 
 
 def bauen(auftrag: str, kurzvideo: dict) -> Kurzform:
-    """Gliederung und Szenen aus einem geprueften Konzept; prueft selbst nichts und aendert die Eingabe nicht."""
+    """Gliederung und Szenen aus einem geprueften Konzept; prueft selbst nichts und aendert die Eingabe nicht.
+
+    ``ab_satz`` zaehlt die Saetze je Abschnitt; das stimmt fuer den Sprechtext der Szene nur, weil ``kurzform`` vorher
+    geprueft hat, dass jede Abschnittsgrenze auch eine Satzgrenze des Satztrenners ist."""
     abschnitte = kurzvideo["abschnitte"]
     packung = szenen_packen(len(abschnitte))
     je_abschnitt: list[list[dict]] = [[] for _ in abschnitte]
@@ -188,3 +228,83 @@ def bauen(auftrag: str, kurzvideo: dict) -> Kurzform:
         "fehlt": [],
     }
     return Kurzform(gliederung=gliederung, szenen=szenen, fehlend=fehlend)
+
+
+# --- kurzform: Pruefungen vor dem Bau ----------------------------------------------------------------------
+
+def _satztrenner_fehler(abschnitte: list[dict]) -> str | None:
+    """Pruefung 2: erst je Abschnitt die Wortzahl, dann je Nachbarpaar die Satzgrenze."""
+    for nr, a in enumerate(abschnitte, start=1):
+        sagt = a["sagt"]
+        if sum(len(woerter(s)) for s in saetze(sagt)) != len(sagt.split()):
+            return SATZ_WORTE.format(nr=nr)
+    for nr, (a, b) in enumerate(zip(abschnitte, abschnitte[1:]), start=1):
+        if saetze(a["sagt"] + " " + b["sagt"]) != saetze(a["sagt"]) + saetze(b["sagt"]):
+            return SATZ_GRENZE.format(nr=nr)
+    return None
+
+
+def _datei_fehler(abschnitte: list[dict]) -> str | None:
+    """Pruefung 3: jede ``datei`` in Abschnittsreihenfolge (erstes Bild, dann ``weitere``) in einem freigegebenen
+    Ordner, wie ``szene_rendern`` ohne ``bild_ordner`` (``erlaubt=None``)."""
+    for nr, a in enumerate(abschnitte, start=1):
+        for b in (a, *a.get("weitere", [])):
+            datei = b.get("datei")
+            if datei is None:
+                continue
+            if datei.lower().endswith(_CLIP_ENDUNG) and "bewegung" not in b:
+                if video_bild.finden_clip(datei, erlaubt=None) is None:
+                    return SATZ_CLIP.format(nr=nr, datei=datei)
+            elif video_bild.finden(datei, erlaubt=None) is None:
+                return SATZ_BILD.format(nr=nr, datei=datei)
+    return None
+
+
+def _abschnitt_des_schritts(szene: dict, schritt: int) -> int:
+    """Nummer (ab 1) des Abschnitts, zu dem Schritt ``schritt`` (ab 0) der Szene gehoert: der Abschnitt, in dessen
+    Saetzen sein ``ab_satz`` liegt. Ohne passenden Schritt der erste Abschnitt der Szene."""
+    vorgabe = szene["vorgabe"]
+    schritte = szene["bild"]["schritte"]
+    ab = schritte[schritt].get("ab_satz") if 0 <= schritt < len(schritte) else None
+    if isinstance(ab, int):
+        davor = 0
+        for v in vorgabe:
+            davor += len(saetze(v["sagt"]))
+            if ab < davor:
+                return v["nr"]
+    return vorgabe[0]["nr"]
+
+
+def _hoch_fehler(szene: dict, satz: str) -> str:
+    """``SATZ_HOCH`` zum ersten Satz von ``bild_pruefen``: ``Schritt i: grund`` und ``Schritt i, vorlage: ...``
+    gehoeren zum Abschnitt von Schritt ``i`` (ab 1) und verlieren ``Schritt i`` samt Trenner (``vorlage: ...`` bleibt
+    stehen); sonst der erste Abschnitt der Szene mit dem ganzen Satz."""
+    treffer = _SCHRITT_GRUND.fullmatch(satz)
+    if treffer:
+        nr, grund = _abschnitt_des_schritts(szene, int(treffer.group(1)) - 1), treffer.group(2)
+    else:
+        treffer = _SCHRITT.match(satz)
+        nr = _abschnitt_des_schritts(szene, int(treffer.group(1)) - 1) if treffer else szene["vorgabe"][0]["nr"]
+        grund = satz
+    return SATZ_HOCH.format(nr=nr, grund=grund)
+
+
+def kurzform(auftrag: str, kurzvideo: dict, figur_gross: Callable[[int, int], bool]) -> Kurzform:
+    """Prueft das Konzept in fester Reihenfolge (siehe Modultext) und baut erst danach; der erste Fund wirft
+    ``KurzformFehler``. Vor ``bauen`` entsteht nichts; ``bauen`` laeuft nur fuer ein Konzept ohne Fund in 1 bis 3."""
+    fehler = kurzvideo_lesen.pruefen(kurzvideo)
+    if fehler:
+        raise KurzformFehler(fehler[0])
+    abschnitte = kurzvideo["abschnitte"]
+    satz = _satztrenner_fehler(abschnitte) or _datei_fehler(abschnitte)
+    if satz:
+        raise KurzformFehler(satz)
+    k = bauen(auftrag, kurzvideo)
+    anzahl = len(k.szenen)
+    for nr, szene in enumerate(k.szenen, start=1):
+        s = saetze(szene["sprechtext"])
+        befund = video_slides.bild_pruefen(szene["bild"], len(s), "hoch", figur_gross(nr, anzahl),
+                                           [len(woerter(x)) for x in s])
+        if befund:
+            raise KurzformFehler(_hoch_fehler(szene, befund[0]))
+    return k
