@@ -203,7 +203,7 @@ Es braucht drei Lesezugriffe: die Karte, ihre Kanten und die Titel der Nachbarn.
    - eine eigene Kurzfassung (`summary` ist bei allen 241 Karten leer);
    - ein verlässliches Änderungsdatum (alle haben dasselbe).
 
-## 4. Aufräum-Vorschlag (nichts gelöscht; entscheidet Felix)
+## 4. Aufräum-Vorschlag (nichts gelöscht; entscheidet der Betreiber)
 
 Die Liste mit Namen liegt nicht in diesem Repo, sondern im privaten Repo der Koordination.
 
@@ -217,7 +217,7 @@ Die Liste mit Namen liegt nicht in diesem Repo, sondern im privaten Repo der Koo
 - **Karten in Bubbles ohne lesbaren Inhalt** (nur Titel oder Vorlagentext) sind keine Testreste, sondern
   Stichworte. Vorschlag: nicht löschen, sondern als „Noch ohne Inhalt“ zeigen; ausfüllen bei Bedarf.
 
-**Ein Löschlauf bräuchte eine Kennungsliste.** Die stelle ich auf Zuruf zusammen. Gelöscht wird erst nach Felix'
+**Ein Löschlauf bräuchte eine Kennungsliste.** Die stelle ich auf Zuruf zusammen. Gelöscht wird erst nach dem
 Ja, und auch nur über das Änderungsprotokoll, damit „zurück“ greift.
 
 ## 5. Dokument-Karten: Zusammenfassung und White Paper
