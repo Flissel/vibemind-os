@@ -1087,7 +1087,7 @@ async def seite_bauen(k: Kontext) -> tuple[str, str]:
         k.hinweis = k.t(TEXTE, "hinweis_gesendet")
     offen = not gesendet and d.get("stand") not in BEENDET
     reel = d.get("reel") is True          # Kurzform (119): nur im Konzept zu aendern, kein grosses Formular
-    if offen and reel:                     # oben der Satz des Reels statt "Wunsch aufschreiben, Verbessern"
+    if reel and not gesendet:              # auch beendet: oben der Satz des Reels statt "Wunsch ..., Verbessern"
         k.hinweis = k.t(TEXTE, "reel_satz")
     fertig = fertig_erlaubt(d, werk, gesendet)
     eigen = (_kurz(zeile.get("thema")) or _kurz(zeile.get("titel"))) if zeile else ""

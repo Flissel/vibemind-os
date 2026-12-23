@@ -118,6 +118,30 @@ def test_reel_hinweis_oben_ist_der_satz(c, a):
     assert f'<p class="untertitel">{satz}</p>' in t and t.count(satz) == 1
 
 
+def test_reel_beendet_nicht_gesendet_hinweis_ist_der_satz(c, a):
+    """Beendet, aber nicht gesendet (nur lesen): auch dann steht oben der Satz des Reels, einmal, ohne Wunsch-Hinweis;
+    die lange Form zeigt im selben Stand wie bisher ihren Hinweis."""
+    for stand in ("abgebrochen", "fertig"):
+        a.stand, a.reel = stand, None
+        lang = _seite(c)
+        assert f'<p class="untertitel">{werkbank_pruefen.TEXTE["de"]["hinweis"]}</p>' in lang and REEL_SATZ not in lang
+        a.reel = True
+        t = _seite(c)
+        assert '<div class="nur-lesen">' in t
+        assert werkbank_pruefen.TEXTE["de"]["hinweis"] not in t
+        assert f'<p class="untertitel">{REEL_SATZ}</p>' in t and t.count(REEL_SATZ) == 1
+        t = c.get(f"/oberflaeche/werkbank/{AID}", headers=EN).text
+        satz = werkbank_pruefen.TEXTE["en"]["reel_satz"]
+        assert werkbank_pruefen.TEXTE["en"]["hinweis"] not in t and t.count(satz) == 1
+
+
+def test_reel_gesendet_hinweis_gesendet(c, a):
+    a.reel, a.gesendet = True, True
+    t = _seite(c)
+    assert f'<p class="untertitel">{werkbank_pruefen.TEXTE["de"]["hinweis_gesendet"]}</p>' in t
+    assert REEL_SATZ not in t and werkbank_pruefen.TEXTE["de"]["hinweis"] not in t
+
+
 def test_lange_form_hinweis_unveraendert(c, a):
     t = _seite(c)
     assert f'<p class="untertitel">{werkbank_pruefen.TEXTE["de"]["hinweis"]}</p>' in t and REEL_SATZ not in t
