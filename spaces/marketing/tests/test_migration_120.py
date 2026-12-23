@@ -42,6 +42,9 @@ NEU = {
 # Trigger-Funktion: pult_mandant_loeschen loescht die Werke im replica-Modus, dort greift ON DELETE CASCADE nicht.
 TRIGGER = "video_werke_motive_mit"
 MIT_WERK = {"_video_motive_mit_werk": "marketing._video_motive_mit_werk()"}
+# Trigger-Funktion: die Herkunft des Tons verfaellt bei neuem Text oder neuer Variante (wie video_szenen_ton_weg, 118).
+TRIGGER_SZENEN = "video_szenen_ton_herkunft_weg"
+HERKUNFT = {"_video_szene_ton_herkunft_weg": "marketing._video_szene_ton_herkunft_weg()"}
 SPALTE = "ALTER TABLE marketing.video_szenen ADD COLUMN IF NOT EXISTS ton_aus_variante int;"
 ZWEIMAL = "Die Bilderzeugung brach zweimal ab."
 NICHT_GELUNGEN = "Das Bild ist nicht gelungen."
@@ -70,21 +73,21 @@ def test_kopf_regel_und_eine_transaktion():
 
 def test_keine_vorhandene_funktion_ersetzt():
     namen = re.findall(r"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+marketing\.(\w+)\(", _ohne_kommentare(_sql()))
-    assert sorted(namen) == sorted([*NEU, *MIT_WERK])
+    assert sorted(namen) == sorted([*NEU, *MIT_WERK, *HERKUNFT])
     assert not re.search(r"CREATE\s+FUNCTION", _ohne_kommentare(_sql()))
     assert LOESCHEN not in _ohne_kommentare(_sql())             # die Loesch-Funktion bleibt die aus 118
     # keiner der Namen kommt in einer frueheren Migration vor
     for datei in sorted(DB.glob("[0-9][0-9][0-9]_*.sql")):
         if datei.name < "120":
             alt = _ohne_kommentare(datei.read_text(encoding="utf-8"))
-            for name in [*NEU, *MIT_WERK]:
+            for name in [*NEU, *MIT_WERK, *HERKUNFT]:
                 assert not re.search(rf"FUNCTION\s+marketing\.{name}\(", alt), (datei.name, name)
 
 
 def test_rechte_nur_entzogen():
     code = _ohne_kommentare(_sql())
     assert re.findall(r"^REVOKE ALL ON FUNCTION ([^;]*) FROM PUBLIC;", code, flags=re.MULTILINE) == [
-        *NEU.values(), *MIT_WERK.values()]
+        *NEU.values(), *MIT_WERK.values(), *HERKUNFT.values()]
     assert "REVOKE ALL ON TABLE marketing.video_motive FROM PUBLIC, anon, authenticated, sales_app;" in code
     assert not re.search(r"\bGRANT\b|SECURITY\s+DEFINER", code, flags=re.IGNORECASE)
 
@@ -97,11 +100,23 @@ def test_tabelle_spalte_und_trigger_wiederholbar():
     oben = _ohne_rumpfe(_sql())
     assert oben.count("CREATE TABLE IF NOT EXISTS marketing.video_motive (") == 1
     assert oben.count(SPALTE) == 1
-    assert re.findall(r"\bALTER\s+TABLE\s+[^;]*;", oben) == [
-        SPALTE, f"ALTER TABLE marketing.video_werke ENABLE ALWAYS TRIGGER {TRIGGER};"]
-    assert oben.count(f"DROP TRIGGER IF EXISTS {TRIGGER} ON marketing.video_werke;") == 1
+    assert re.findall(r"\bALTER\s+TABLE\s+[^;]*;", oben) == [SPALTE]
+    # der Trigger an video_werke entsteht nur, wenn er fehlt (DO-Block): kein DROP, ein weiterer Lauf sperrt nicht
+    code = _ohne_kommentare(_sql())
+    assert code.count("DO $$") == 1 and f"DROP TRIGGER IF EXISTS {TRIGGER}" not in code
+    do = code[code.index("DO $$"):code.index("END $$;", code.index("DO $$"))]
+    assert do.index("IF v_an IS NULL THEN") < do.index(
+        f"CREATE TRIGGER {TRIGGER} AFTER DELETE ON marketing.video_werke FOR EACH ROW")
+    assert do.index("IF v_an IS DISTINCT FROM 'A' THEN") < do.index(
+        f"ALTER TABLE marketing.video_werke ENABLE ALWAYS TRIGGER {TRIGGER};")
+    # der Trigger der Szenen wie video_szenen_ton_weg in 118: DROP IF EXISTS, dann CREATE, nach der Spalte
+    drop = f"DROP TRIGGER IF EXISTS {TRIGGER_SZENEN} ON marketing.video_szenen;"
+    neu = f"CREATE TRIGGER {TRIGGER_SZENEN} BEFORE UPDATE ON marketing.video_szenen FOR EACH ROW"
+    assert oben.count(drop) == 1 and oben.count(neu) == 1
+    assert oben.index(SPALTE) < oben.index(drop) < oben.index(neu)
     # kein Datenumbau ausserhalb der Funktionsrumpfe
-    assert not re.search(r"\b(DELETE|UPDATE|INSERT|TRUNCATE)\b", re.sub(r"ON\s+DELETE\s+CASCADE|AFTER\s+DELETE", "", oben))
+    assert not re.search(r"\b(DELETE|UPDATE|INSERT|TRUNCATE)\b",
+                         re.sub(r"ON\s+DELETE\s+CASCADE|BEFORE\s+UPDATE", "", oben))
 
 
 def test_sperrt_erst_werk_dann_auftrag():
@@ -142,8 +157,9 @@ def test_verify_120_liest_nur_und_prueft_alles():
     code = _ohne_rumpfe(v) + "\n".join(re.findall(r"\$\$(.*?)\$\$", _ohne_kommentare(v), re.DOTALL))
     assert not re.search(r"\b(INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|GRANT|REVOKE|TRUNCATE)\b", code,
                          flags=re.IGNORECASE)
-    for sig in [*NEU.values(), *MIT_WERK.values()]:
+    for sig in [*NEU.values(), *MIT_WERK.values(), *HERKUNFT.values()]:
         assert f"'{sig}'" in v, sig
+    assert f"'{TRIGGER}'" in v and f"'{TRIGGER_SZENEN}'" in v and "tgtype = 9" in v and "tgtype = 19" in v
     for rolle in ("anon", "authenticated", "sales_app"):
         assert f"'{rolle}'" in v
     assert "confdeltype" in v and "ton_aus_variante" in v and "tgenabled" in v
@@ -224,9 +240,15 @@ def _vergeben(a: str, abschnitt: int, bild: int) -> str:
         f"(SELECT stand = 'in_arbeit' FROM marketing.video_motive WHERE id = {_m(a, abschnitt, bild)})", "vergeben")
 
 
-def _fertig(a: str, abschnitt: int, bild: int, datei: str = "m01-0-1-1.jpg") -> str:
+def _name(abschnitt: int, bild: int, fassung: int = 1, versuch: int = 1) -> str:
+    """Der Dateiname, den die API aus der Zeile baut (_motiv_ziel in api/werkbank.py)."""
+    return f"m{abschnitt:02d}-{bild}-{fassung}-{versuch}.jpg"
+
+
+def _fertig(a: str, abschnitt: int, bild: int) -> str:
+    """Vergeben (Fassung 1, Versuch 1) und fertig mit dem Namen aus der Zeile."""
     return _vergeben(a, abschnitt, bild) + _pruefe(
-        f"marketing.video_motiv_fertig({_m(a, abschnitt, bild)}, '{datei}')", "fertig")
+        f"marketing.video_motiv_fertig({_m(a, abschnitt, bild)}, '{_name(abschnitt, bild)}')", "fertig")
 
 
 def _felder(a: str, *felder: str) -> str:
@@ -285,8 +307,9 @@ def test_sperren_wie_im_kopf_zweiter_lauf(pg):
     rumpf = "\n".join(z for z in _sql().splitlines() if z.strip() not in ("BEGIN;", "COMMIT;"))
     aus = pg.ausfuehren("BEGIN;\n" + rumpf + "\n" + SPERREN_SQL + "\nROLLBACK;\n")
     assert [z.strip().removeprefix("SPERRE ") for z in aus.splitlines() if "SPERRE " in z and "||" not in z] == [
-        "marketing.video_szenen AccessExclusiveLock", "marketing.video_werke AccessExclusiveLock",
-        "marketing.video_werke AccessShareLock", "marketing.video_werke ShareRowExclusiveLock"]
+        # video_werke gar nicht: der Trigger dort steht schon, der DO-Block legt nichts an
+        "marketing.video_szenen AccessExclusiveLock", "marketing.video_szenen AccessShareLock",
+        "marketing.video_szenen ShareRowExclusiveLock"]
 
 
 # --- Anlegen und lesen -----------------------------------------------------------------------------------------------
@@ -469,14 +492,15 @@ def test_fertig_und_fehler_nur_in_arbeit(pg):
            + _vergeben(a, 1, 0)
            + "".join(_pruefe(f"NOT marketing.video_motiv_fertig({m1}, {_q(d)})", f"Datei {d}") for d in (
                "x.jpg", "m1-0-1-1.jpg", "m01-0-1-1.png", "m01-10-1-1.jpg", "m01-0-1234-1.jpg", "m01-0-1-123.jpg",
-               "../m01-0-1-1.jpg", "m01-0-1-1.jpg\n", None))
+               "../m01-0-1-1.jpg", "m01-0-1-1.jpg\n", None,
+               "m01-0-2-1.jpg", "m01-0-1-2.jpg", "m01-0-1-0.jpg", "m02-1-1-1.jpg", "m01-1-1-1.jpg"))
            + _pruefe(f"(SELECT stand = 'in_arbeit' FROM marketing.video_motive WHERE id = {m1})", "geaendert")
            + f"UPDATE marketing.video_motive SET fehler = 'alt', erledigt = true WHERE id = {m1};\n"   # Testaufbau
-           + _pruefe(f"marketing.video_motiv_fertig({m1}, 'm01-0-999-12.jpg')", "fertig")
+           + _pruefe(f"marketing.video_motiv_fertig({m1}, 'm01-0-1-1.jpg')", "fertig")
            + _ist(f"SELECT jsonb_build_array(stand, datei, fehler, vergeben_bis, erledigt, versuche) "
                   f"FROM marketing.video_motive WHERE id = {m1}",
-                  ["fertig", "m01-0-999-12.jpg", None, None, False, 1])
-           + _pruefe(f"NOT marketing.video_motiv_fertig({m1}, 'm01-0-1-2.jpg')", "zweimal fertig")
+                  ["fertig", "m01-0-1-1.jpg", None, None, False, 1])
+           + _pruefe(f"NOT marketing.video_motiv_fertig({m1}, 'm01-0-1-1.jpg')", "zweimal fertig")
            + _pruefe(f"NOT marketing.video_motiv_fehler({m1}, 'kaputt')", "fehler nach fertig")
            + _vergeben(a, 2, 1)
            + _pruefe(f"marketing.video_motiv_fehler({m2}, '   ')", "fehler leer")
@@ -486,6 +510,24 @@ def test_fertig_und_fehler_nur_in_arbeit(pg):
            + _pruefe(f"marketing.video_motiv_fehler({m2}, repeat('z', 400))", "fehler lang")
            + _ist(f"SELECT to_jsonb(fehler) FROM marketing.video_motive WHERE id = {m2}", "z" * 300)
            + _pruefe(f"marketing.video_motiv_fehler({m2}, NULL) IS FALSE", "fehler zweimal"), "fertig_fehler")
+
+
+@_OHNE_PG
+def test_fertig_nach_neuer_vergabe_nimmt_den_alten_namen_nicht(pg):
+    """Ein veralteter Halter (Versuch 1, Leihe abgelaufen) meldet fertig, nachdem das Motiv als Versuch 2 neu
+    hinausging: abgelehnt, die Zeile bleibt in Arbeit. Nur der Name von Versuch 2 nimmt sie an (Abschnitt zweistellig).
+    """
+    a = _r("r")
+    m = _m(a, 12, 3)
+    zeile = f"SELECT jsonb_build_array(stand, versuche, datei) FROM marketing.video_motive WHERE id = {m}"
+    _probe(pg, reel120("r") + _ist(f"to_jsonb({_anlegen(a, [{'abschnitt': 12, 'bild': 3, 'motiv': 'Ofenlicht'}])})", 1)
+           + _ist(f"{_naechster()}->'versuch'", 1)
+           + f"UPDATE marketing.video_motive SET vergeben_bis = now() - interval '1 s' WHERE auftrag = {a};\n"
+           + _ist(f"{_naechster()}->'versuch'", 2)
+           + _pruefe(f"NOT marketing.video_motiv_fertig({m}, '{_name(12, 3, 1, 1)}')", "alter Versuch angenommen")
+           + _ist(zeile, ["in_arbeit", 2, None])
+           + _pruefe(f"marketing.video_motiv_fertig({m}, '{_name(12, 3, 1, 2)}')", "neuer Versuch abgelehnt")
+           + _ist(zeile, ["fertig", 2, "m12-3-1-2.jpg"]), "neue_vergabe")
 
 
 @_OHNE_PG
@@ -534,7 +576,8 @@ def test_einsetzen_vor_dem_sprechen_nur_bild(pg):
            + f"CREATE TEMP TABLE s0 AS SELECT to_jsonb(s) AS x FROM marketing.video_szenen s WHERE id = {s1};\n"
            + f"CREATE TEMP TABLE w0 AS SELECT jsonb_build_array((SELECT to_jsonb(w) FROM marketing.video_werke w "
              f"WHERE auftrag = {a}), (SELECT to_jsonb(x) FROM auftrag.auftraege x WHERE id = {a})) AS x;\n"
-           + _pruefe(_einsetzen(s1, f"ARRAY[{_m(a, 1, 0)}]"), "eingesetzt")
+           # das offene Motiv (2, 1) steht mit in der Liste: es bleibt unerledigt
+           + _pruefe(_einsetzen(s1, f"ARRAY[{_m(a, 1, 0)}, {_m(a, 2, 1)}]"), "eingesetzt")
            + _pruefe(f"(SELECT (SELECT x FROM s0) || jsonb_build_object('bild', {_q(json.dumps(BILD_NEU))}::jsonb, "
                      f"'geaendert', to_jsonb(now())) = to_jsonb(s) FROM marketing.video_szenen s WHERE id = {s1})",
                      "Szene anders als nur das Bild")
@@ -543,7 +586,8 @@ def test_einsetzen_vor_dem_sprechen_nur_bild(pg):
            + _pruefe(f"(SELECT x FROM w0) = jsonb_build_array((SELECT to_jsonb(w) FROM marketing.video_werke w "
                      f"WHERE auftrag = {a}), (SELECT to_jsonb(x) FROM auftrag.auftraege x WHERE id = {a}))",
                      "Werk oder Auftrag geaendert")
-           + _ist(_felder(a, "abschnitt", "erledigt"), [[1, True], [2, False]]), "vor_sprechen")
+           + _ist(_felder(a, "abschnitt", "stand", "erledigt"), [[1, "fertig", True], [2, "offen", False]]),
+           "vor_sprechen")
 
 
 @_OHNE_PG
@@ -613,6 +657,57 @@ def test_einsetzen_fertig_aus_werkbank_bleibt_werkbank(pg):
                   f"WHERE id = {s1}", ["text_ok", 1, 0]), "fertig_werkbank")
 
 
+def _herkunft(s: str) -> str:
+    return f"SELECT jsonb_build_array(variante, ton_aus_variante) FROM marketing.video_szenen WHERE id = {s}"
+
+
+def _eingesetzt_aus_fertig(a: str, s1: str) -> str:
+    """Szene 1 fertig mit Variante 2, dann das Bild eingesetzt: Variante 3, Ton aus Variante 2."""
+    return (_fertig(a, 1, 0) + _fertig_oeffnen(a)
+            + _pruefe(_einsetzen(s1, f"ARRAY[{_m(a, 1, 0)}]"), "eingesetzt") + _ist(_herkunft(s1), [3, 2]))
+
+
+@_OHNE_PG
+def test_herkunft_verfaellt_bei_neuem_text(pg):
+    """Nach dem Einsetzen ein Wunsch und ein neuer Text (Fassung + 1, Variante bleibt): der behaltene Ton passt nicht
+    mehr zum Text, die Herkunft wird NULL."""
+    a = _r("r")
+    s1 = _szene(a, 1)
+    _probe(pg, kurz120("r") + _eingesetzt_aus_fertig(a, s1)
+           + _pruefe(f"marketing.video_szene_neu_mit_wunsch({s1}, 'Kuerzer, bitte')", "Wunsch abgelehnt")
+           + _pruefe(f"marketing.video_szene_text_setzen({s1}, "
+                     f"'{{\"sprechtext\":\"Ganz neuer Text\",\"bildart\":\"slide\"}}') IS NOT NULL", "Text abgelehnt")
+           + _ist(_herkunft(s1), [3, None]), "herkunft_text")
+
+
+@_OHNE_PG
+def test_herkunft_verfaellt_bei_ton_neu(pg):
+    """Nach dem Einsetzen und Rendern "Ton neu" (115): neue Variante ohne Herkunft, also neuer Ton."""
+    a = _r("r")
+    s1 = _szene(a, 1)
+    _probe(pg, kurz120("r") + _eingesetzt_aus_fertig(a, s1)
+           + f"UPDATE marketing.video_szenen SET stand = 'fertig', clip_datei = 'neu.mp4' WHERE id = {s1};\n"
+           + _ist(_herkunft(s1), [3, 2])
+           + _pruefe(f"marketing.video_szene_ton_neu({s1})", "Ton neu abgelehnt")
+           + _ist(_herkunft(s1), [4, None]), "herkunft_ton_neu")
+
+
+@_OHNE_PG
+def test_herkunft_bleibt_ohne_neuen_text_und_beim_zweiten_bild(pg):
+    """Aenderungen ohne neuen Text und ohne neue Variante lassen die Herkunft stehen; ein zweites Bild direkt danach
+    (Szene wieder fertig) setzt die neue Herkunft, und die bleibt."""
+    a = _r("r")
+    s1 = _szene(a, 1)
+    _probe(pg, kurz120("r") + _eingesetzt_aus_fertig(a, s1)
+           + _ist(f"SELECT jsonb_build_array(n->'nr', n->'variante', n->'ton_aus_variante') "
+                  f"FROM (SELECT marketing.video_szene_nehmen({a}, interval '10 min') AS n) x", [1, 3, 2])
+           + f"UPDATE marketing.video_szenen SET stand = 'fertig', clip_datei = 'neu.mp4', dauer_s = 4, "
+             f"sprechtext = sprechtext, fassung = fassung, variante = variante, bild = '{{}}' WHERE id = {s1};\n"
+           + _ist(_herkunft(s1), [3, 2])
+           + _pruefe(_einsetzen(s1, "ARRAY[]::uuid[]"), "zweites Bild abgelehnt")
+           + _ist(_herkunft(s1), [4, 3]), "herkunft_bleibt")
+
+
 def _einsetzen_fall(fall: str) -> tuple[str, str]:
     """-> (Aufbau, Aufruf) fuer einen Fall, der false ergibt. Der Auftrag heisst r."""
     a = _r("r")
@@ -671,6 +766,10 @@ def test_bild_neu_nur_nach_fertig_oder_gescheitert_und_nie_gesendet(pg):
            + _ist(f"SELECT to_jsonb(stand) FROM auftrag.auftraege WHERE id = {a}", "werkbank")
            + _ist(f"{_naechster()} - 'id' - 'auftrag' - 'motiv'", {"abschnitt": 1, "bild": 0, "fassung": 2,
                                                                     "versuch": 1})
+           # der Name der alten Fassung nimmt das neue Bild nicht an
+           + _pruefe(f"NOT marketing.video_motiv_fertig({_m(a, 1, 0)}, '{_name(1, 0, 1, 1)}')", "alte Fassung")
+           + _ist(f"SELECT jsonb_build_array(stand, datei) FROM marketing.video_motive WHERE id = {_m(a, 1, 0)}",
+                  ["in_arbeit", None])
            + _pruefe(f"marketing.video_motiv_fehler({_m(a, 1, 0)}, NULL)", "fehler")
            + _pruefe(f"auftrag.stand_setzen({a}, 'werkbank', 'erzeugt')", "erzeugt")
            + _pruefe(_neu(a), "gescheitert nicht neu")
@@ -770,6 +869,8 @@ def test_lange_form_unberuehrt(pg):
                      f"'variante', (x->>'variante')::int + 1, 'layout_versatz', (x->>'layout_versatz')::int - 1, "
                      f"'clip_datei', null, 'dauer_s', null, 'geaendert', to_jsonb(now())) FROM s0) = "
                      f"(SELECT to_jsonb(s) FROM marketing.video_szenen s WHERE id = {s1})", "Ton neu anders")
+           + _ist(f"SELECT jsonb_agg(to_jsonb(s)->'ton_aus_variante' ORDER BY nr) FROM marketing.video_szenen s "
+                  f"WHERE auftrag = {w}", [None, None])
            + _ist(f"to_jsonb({_anlegen(w, ZWEI)})", None)
            + _pruefe(f"marketing.video_motiv_neu({w}, 1, 0) IS FALSE", "neu")
            + _ist(f"marketing.video_motive({w})", {"motive": [], "frist_abgelaufen": False, "vergeben": False}),
@@ -779,7 +880,7 @@ def test_lange_form_unberuehrt(pg):
 @_OHNE_PG
 def test_fremde_rollen_duerfen_nicht(pg):
     teile = [f"NOT has_function_privilege('{r}', '{sig}', 'EXECUTE')"
-             for sig in [*NEU.values(), *MIT_WERK.values()] for r in ROLLEN]
+             for sig in [*NEU.values(), *MIT_WERK.values(), *HERKUNFT.values()] for r in ROLLEN]
     teile += [f"NOT has_table_privilege('{r}', 'marketing.video_motive', 'SELECT')" for r in ROLLEN]
     _lauf(pg, _pruefe(" AND ".join(teile), "Rechte zu weit"), "rechte")
 

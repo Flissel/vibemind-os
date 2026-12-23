@@ -1,5 +1,5 @@
--- verify_120: Bildauftraege (video_motive), Herkunft des Tons, Trigger und die zehn Funktionen (120). Klammert sich
--- selbst in BEGIN ... ROLLBACK und liest nur. Ueber scripts/migration_probe (120 + verify_120) laeuft alles in einer
+-- verify_120: Bildauftraege (video_motive), Herkunft des Tons, die zwei Trigger und die zwoelf Funktionen (zehn
+-- aufrufbare, zwei Trigger-Funktionen) aus 120. Klammert sich selbst in BEGIN ... ROLLBACK und liest nur. Ueber scripts/migration_probe (120 + verify_120) laeuft alles in einer
 -- Transaktion mit ROLLBACK.
 BEGIN;
 
@@ -66,14 +66,21 @@ BEGIN
     RAISE EXCEPTION 'verify_120: (3) video_szenen.ton_aus_variante fehlt oder falsch'; END IF;
 END $$;
 
--- 120.4: der Trigger an video_werke, der auch im replica-Modus feuert (tgenabled 'A')
+-- 120.4: die zwei Trigger. tgtype-Bits: 1 je Zeile, 2 davor, 8 beim Loeschen, 16 beim Aendern.
+-- video_werke_motive_mit: nach dem Loeschen, je Zeile (9), feuert auch im replica-Modus (tgenabled 'A').
+-- video_szenen_ton_herkunft_weg: vor dem Aendern, je Zeile (19), mit Bedingung, wie gewohnt an (tgenabled 'O').
 DO $$
 BEGIN
-  IF (SELECT tgenabled FROM pg_trigger
-       WHERE tgrelid = 'marketing.video_werke'::regclass AND tgname = 'video_werke_motive_mit'
-         AND tgfoid = to_regprocedure('marketing._video_motive_mit_werk()'))
-     IS DISTINCT FROM 'A' THEN
-    RAISE EXCEPTION 'verify_120: (4) Trigger video_werke_motive_mit fehlt oder feuert nicht immer'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgrelid = 'marketing.video_werke'::regclass AND tgname = 'video_werke_motive_mit'
+                    AND tgfoid = to_regprocedure('marketing._video_motive_mit_werk()')
+                    AND tgtype = 9 AND tgenabled = 'A' AND tgqual IS NULL) THEN
+    RAISE EXCEPTION 'verify_120: (4) Trigger video_werke_motive_mit fehlt, falsch oder feuert nicht immer'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgrelid = 'marketing.video_szenen'::regclass AND tgname = 'video_szenen_ton_herkunft_weg'
+                    AND tgfoid = to_regprocedure('marketing._video_szene_ton_herkunft_weg()')
+                    AND tgtype = 19 AND tgenabled = 'O' AND tgqual IS NOT NULL) THEN
+    RAISE EXCEPTION 'verify_120: (4) Trigger video_szenen_ton_herkunft_weg fehlt oder falsch'; END IF;
 END $$;
 
 -- 120.5: die Funktionen mit genau diesen Signaturen und Rueckgaben, ohne SECURITY DEFINER; zu fuer public, anon,
@@ -95,7 +102,8 @@ BEGIN
       ('marketing.video_motive_erledigt(uuid, uuid[])', 'integer'),
       ('marketing.video_motive_abschliessen(uuid)', 'integer'),
       ('marketing.video_reel_bild_einsetzen(uuid, jsonb, uuid[])', 'boolean'),
-      ('marketing._video_motive_mit_werk()', 'trigger')) v(sig, rueck) LOOP
+      ('marketing._video_motive_mit_werk()', 'trigger'),
+      ('marketing._video_szene_ton_herkunft_weg()', 'trigger')) v(sig, rueck) LOOP
     IF (SELECT prorettype::regtype::text FROM pg_proc WHERE oid = to_regprocedure(f.sig) AND NOT prosecdef)
        IS DISTINCT FROM f.rueck THEN
       RAISE EXCEPTION 'verify_120: (5) % fehlt oder falsch', f.sig; END IF;

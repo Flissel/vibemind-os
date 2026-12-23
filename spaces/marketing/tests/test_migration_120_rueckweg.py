@@ -22,7 +22,7 @@ from spaces.marketing.tests.test_migration_117_rueckweg import _ohne_klammer
 from spaces.marketing.tests.test_migration_118 import KETTE_BIS_117, M118, _ist
 from spaces.marketing.tests.test_migration_119 import HILFEN_119, M119, SZENEN, _r, _reel, _setzen, _szene
 from spaces.marketing.tests.test_migration_120 import (
-    HILFEN_120, M120, MIT_WERK, NEU, TRIGGER, VERIFY, ZWEI, _anlegen, _einsetzen, _m,
+    HERKUNFT, HILFEN_120, M120, MIT_WERK, NEU, TRIGGER, TRIGGER_SZENEN, VERIFY, ZWEI, _anlegen, _einsetzen, _m,
 )
 
 RUECKWEG = DB / "rueckweg" / "120_video_motive_zurueck.sql"
@@ -64,6 +64,8 @@ def test_rueckweg_nimmt_genau_das_aus_120():
         [f"DROP FUNCTION IF EXISTS {sig};" for sig in NEU.values()]
         + [f"DROP TRIGGER IF EXISTS {TRIGGER} ON marketing.video_werke;"]
         + [f"DROP FUNCTION IF EXISTS {sig};" for sig in MIT_WERK.values()]
+        + [f"DROP TRIGGER IF EXISTS {TRIGGER_SZENEN} ON marketing.video_szenen;"]
+        + [f"DROP FUNCTION IF EXISTS {sig};" for sig in HERKUNFT.values()]
         + ["DROP TABLE IF EXISTS marketing.video_motive;",
            "ALTER TABLE marketing.video_szenen DROP COLUMN IF EXISTS ton_aus_variante;"])
     assert not re.search(r"\bCASCADE\b", oben, flags=re.IGNORECASE)
@@ -97,8 +99,8 @@ def test_sperren_wie_im_kopf_erster_lauf(pg):
     rumpf = "\n".join(z for z in M120.read_text(encoding="utf-8").splitlines() if z.strip() not in ("BEGIN;", "COMMIT;"))
     aus = pg.ausfuehren("BEGIN;\n" + rumpf + "\n" + SPERREN_SQL + "\nROLLBACK;\n")
     assert _sperren(aus) == [
-        "marketing.video_szenen AccessExclusiveLock", "marketing.video_werke AccessShareLock",
-        "marketing.video_werke ShareRowExclusiveLock"]
+        "marketing.video_szenen AccessExclusiveLock", "marketing.video_szenen ShareRowExclusiveLock",
+        "marketing.video_werke AccessShareLock", "marketing.video_werke ShareRowExclusiveLock"]
 
 
 def _sperren(aus: str) -> list[str]:
@@ -115,8 +117,8 @@ def test_sperren_rueckweg_wie_im_kopf(pg):
     aus = pg.ausfuehren("BEGIN;\n" + rumpf + "\n" + SPERREN_SQL + "\nROLLBACK;\n")
     pg.ausfuehren(_rueckweg())
     assert _stand(pg) == vorher
-    assert _sperren(aus) == ["marketing.video_szenen AccessExclusiveLock", "marketing.video_werke AccessExclusiveLock",
-                             "marketing.video_werke AccessShareLock"]
+    assert _sperren(aus) == ["marketing.video_szenen AccessExclusiveLock", "marketing.video_szenen AccessShareLock",
+                             "marketing.video_werke AccessExclusiveLock", "marketing.video_werke AccessShareLock"]
 
 
 @_OHNE_PG
@@ -133,10 +135,14 @@ def test_rueckweg_zweimal_und_120_wieder(pg):
     dazu = sorted(" ".join(z.split()[:2]) for z in neu - alt)
     assert [z for z in dazu if z.startswith("funktion ")] == sorted(
         "funktion " + sig.replace(", ", ",").replace("(int,", "(integer,").replace(",int)", ",integer)")
-        .replace(",int,", ",integer,") for sig in [*NEU.values(), *MIT_WERK.values()])
+        .replace(",int,", ",integer,") for sig in [*NEU.values(), *MIT_WERK.values(), *HERKUNFT.values()])
     assert "spalte marketing.video_szenen.ton_aus_variante" in dazu
     assert "spalte marketing.video_motive.motiv" in dazu and "objekt marketing.video_motive" in dazu
-    assert [z for z in neu - alt if z.startswith("trigger ")] == [
+    assert sorted(z for z in neu - alt if z.startswith("trigger ")) == [
+        f"trigger CREATE TRIGGER {TRIGGER_SZENEN} BEFORE UPDATE ON marketing.video_szenen FOR EACH ROW WHEN "
+        "(((new.ton_aus_variante IS NOT NULL) AND (((new.sprechtext IS DISTINCT FROM old.sprechtext) OR "
+        "(new.fassung IS DISTINCT FROM old.fassung)) OR ((new.variante IS DISTINCT FROM old.variante) AND (NOT (new.ton_aus_variante IS DISTINCT "
+        "FROM old.ton_aus_variante)))))) EXECUTE FUNCTION marketing._video_szene_ton_herkunft_weg() O",
         f"trigger CREATE TRIGGER {TRIGGER} AFTER DELETE ON marketing.video_werke FOR EACH ROW EXECUTE FUNCTION "
         "marketing._video_motive_mit_werk() A"]
     assert not [z for z in dazu if z.startswith(("loeschen ", "regel marketing.video_werke",
@@ -161,12 +167,13 @@ def test_rueckweg_laesst_reels_und_lange_form_heil(pg):
           + f"UPDATE marketing.video_szenen SET stand = 'fertig' WHERE id = {_szene(a, 1)};\n"   # Testaufbau
           + _pruefe(_einsetzen(_szene(a, 1), f"ARRAY[{_m(a, 1, 0)}]"), "eingesetzt")
           + _ohne_klammer(RUECKWEG)
-          + _pruefe(" AND ".join(f"to_regprocedure('{sig}') IS NULL" for sig in [*NEU.values(), *MIT_WERK.values()]),
-                    "Funktion da")
+          + _pruefe(" AND ".join(f"to_regprocedure('{sig}') IS NULL"
+                                 for sig in [*NEU.values(), *MIT_WERK.values(), *HERKUNFT.values()]), "Funktion da")
           + _pruefe("to_regclass('marketing.video_motive') IS NULL", "Tabelle da")
           + _pruefe("NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'marketing' AND "
                     "table_name = 'video_szenen' AND column_name = 'ton_aus_variante')", "Spalte da")
-          + _pruefe(f"NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = '{TRIGGER}')", "Trigger da")
+          + _pruefe(f"NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname IN ('{TRIGGER}', '{TRIGGER_SZENEN}'))",
+                    "Trigger da")
           + _ist(f"SELECT jsonb_agg(jsonb_build_array(nr, stand, sprechtext, bild->'schritte'->1->'datei') "
                  f"ORDER BY nr) FROM marketing.video_szenen WHERE auftrag = {a}",
                  [[1, "text_ok", SZENEN[0]["sprechtext"], "_motive/m01-0-1-1.jpg"],

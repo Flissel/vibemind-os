@@ -7,8 +7,12 @@
 --   1) marketing.video_motive: ein Bildauftrag je Abschnitt und Bild (hoechstens 20 je Auftrag), mit Stand, Fassung,
 --      Versuchen, Leihe, Datei und Fehler. erledigt: die Werkbank hat das Ergebnis gesehen.
 --   2) video_szenen.ton_aus_variante: aus welcher Variante der Ton der Szene stammt, wenn sie nur wegen eines neuen
---      Bildes neu gerendert wird; sonst NULL. Die Spalte kommt ueber to_jsonb(s) von selbst in die Arbeitsform und in
---      video_szene_nehmen; keine vorhandene Funktion wird dafuer ersetzt.
+--      Bildes neu gerendert wird; sonst NULL. Regel fuer den Werkbank-Arbeiter: nicht NULL -> die Szene aus dem
+--      behaltenen Ton dieser Variante neu rendern; NULL -> neuen Ton. Ein Trigger vor jedem UPDATE der Szene (wie
+--      video_szenen_ton_weg in 118) setzt die Spalte auf NULL, sobald sich Sprechtext oder Fassung aendern oder die
+--      Variante sich aendert, ohne dass dasselbe UPDATE die Herkunft selbst setzt ("Ton neu", Clip ohne Wunsch
+--      abgelehnt, neuer Text nach Rueckgabe vom Clip-Tor). Die Spalte kommt ueber to_jsonb(s) von selbst in die
+--      Arbeitsform und in video_szene_nehmen; keine vorhandene Funktion wird dafuer ersetzt.
 --   3) Anlegen und lesen (video_motive_anlegen, video_motive), vergeben (video_motiv_naechster: eine Leihe fuer alle
 --      Auftraege zugleich, ueber eine Sperre der Transaktion geordnet), verlaengern, fertig, Fehler, neu bestellen
 --      (video_motiv_neu), gesehen (video_motive_erledigt), die Frist beenden (video_motive_abschliessen) und ein Bild
@@ -16,20 +20,37 @@
 --      Herkunft des Tons).
 --   Abgelehnte Aufrufe geben NULL oder false zurueck, dann ist nichts geschrieben. Nur wenn ein innerer Aufruf
 --   unerwartet scheitert (auftrag.stand_setzen), bricht alles ab (RAISE). Ein Werk der langen Form beruehrt 120 nicht.
+-- Annahmen und Grenzen fuer die Arbeiter:
+--   * Es gibt genau EINEN Bild-Arbeiter, und er arbeitet streng eines nach dem anderen. Die Leihe traegt kein Zeichen
+--     ihres Halters: ein veralteter Halter (seine Leihe lief ab, das Motiv ging neu hinaus) wirkt mit verlaengern,
+--     fertig und Fehler auf die Leihe, die die Zeile jetzt hat. fertig verlangt deshalb genau den Dateinamen aus der
+--     Zeile (m<abschnitt zweistellig>-<bild>-<fassung>-<versuche>.jpg, wie die API ihn baut): der Name eines alten
+--     Versuchs oder einer alten Fassung wird abgelehnt.
+--   * "Einer nach dem anderen" gilt unter READ COMMITTED (Vorgabe): jede Anweisung nach der Sperre sieht die Leihe des
+--     Vorgaengers. Unter REPEATABLE READ ist der Schnappschuss des Aufrufers aelter als die Sperre.
+--   * frist_abgelaufen hat nur Sinn, solange die Gliederung des Werks geplant ist. Nach "Bild neu" ist sie fuer diesen
+--     Auftrag immer wahr; der Arbeiter darf sie dann nicht lesen.
+--   * Nach "Bild neu" steht der Auftrag wieder in der Werkbank, waehrend alle Szenen fertig sein koennen. Der
+--     Werkbank-Arbeiter darf den Auftrag nicht weitergeben, solange ein Motiv davon offen oder in Arbeit ist; 120 kann
+--     das nicht sperren, weil es keine Funktion ersetzt.
+--   * Marke loeschen prueft keine Leihe eines Motivs: ein Bild in Arbeit geht still verloren, fertig des Arbeiters
+--     antwortet danach false.
 -- Marke loeschen: pult_mandant_loeschen (118) loescht die Werke im replica-Modus, und dort feuern die Trigger der
 --   Fremdschluessel nicht; ON DELETE CASCADE allein naehme die Bildauftraege also nicht mit. Deshalb loescht sie ein
 --   eigener Trigger an video_werke mit (ENABLE ALWAYS: er feuert auch im replica-Modus). So traegt 120 das Loeschen
 --   einer Marke ohne neue Loesch-Funktion; der Fremdschluessel mit ON DELETE CASCADE deckt jedes andere Loeschen.
+--   Der Trigger laeuft mit den Rechten der Rolle, die das Werk loescht.
 -- Rechte wie 118 und 119: die Marketing-API verbindet als Besitzer; REVOKE ... FROM PUBLIC, kein GRANT, kein
 --   SECURITY DEFINER (service_role darf ueber die Vorgaberechte aus 003). Die Tabelle ist zu fuer PUBLIC, anon,
 --   authenticated und sales_app (wie video_szenen_fassungen in 118).
 -- Sperren an vorhandenen Tabellen, bis COMMIT (gemessen: test_sperren_wie_im_kopf_*):
---   ACCESS EXCLUSIVE (auch Lesen wartet) auf marketing.video_szenen durch ALTER TABLE ... ADD COLUMN, bei jedem Lauf.
+--   ACCESS EXCLUSIVE (auch Lesen wartet) auf marketing.video_szenen durch ALTER TABLE ... ADD COLUMN und den Trigger
+--   der Szenen (DROP TRIGGER IF EXISTS + CREATE TRIGGER wie 118), bei jedem Lauf.
 --   SHARE ROW EXCLUSIVE (Schreiben wartet, Lesen nicht) auf marketing.video_werke durch den Fremdschluessel, CREATE
---   TRIGGER und ENABLE ALWAYS. Bei jedem weiteren Lauf (der Trigger steht schon) nimmt DROP TRIGGER IF EXISTS dazu
---   ACCESS EXCLUSIVE auf video_werke. Die neue Spalte hat weder Vorgabe noch Regel: Postgres schreibt video_szenen
---   nicht neu und liest sie auch nicht. lock_timeout begrenzt nur das Warten auf eine Sperre; laeuft die Frist ab,
---   bleibt nichts halb, und 120 laesst sich wiederholen.
+--   TRIGGER und ENABLE ALWAYS, nur beim ersten Lauf: der Trigger dort entsteht nur, wenn er fehlt, ein weiterer Lauf
+--   sperrt video_werke nicht. Die neue Spalte hat weder Vorgabe noch Regel: Postgres schreibt video_szenen nicht neu
+--   und liest sie auch nicht. lock_timeout begrenzt nur das Warten auf eine Sperre; laeuft die Frist ab, bleibt nichts
+--   halb, und 120 laesst sich wiederholen.
 -- Rueckweg: rueckweg/120_video_motive_zurueck.sql.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -65,10 +86,37 @@ BEGIN
     RETURN NULL;
 END $$;
 
-DROP TRIGGER IF EXISTS video_werke_motive_mit ON marketing.video_werke;
-CREATE TRIGGER video_werke_motive_mit AFTER DELETE ON marketing.video_werke FOR EACH ROW
-    EXECUTE FUNCTION marketing._video_motive_mit_werk();
-ALTER TABLE marketing.video_werke ENABLE ALWAYS TRIGGER video_werke_motive_mit;
+-- Nur anlegen, wenn er fehlt (ein weiterer Lauf sperrt video_werke nicht); feuert er nicht immer, wieder auf ALWAYS.
+DO $$
+DECLARE v_an "char";
+BEGIN
+    SELECT tgenabled INTO v_an FROM pg_trigger
+     WHERE tgrelid = 'marketing.video_werke'::regclass AND tgname = 'video_werke_motive_mit';
+    IF v_an IS NULL THEN
+        CREATE TRIGGER video_werke_motive_mit AFTER DELETE ON marketing.video_werke FOR EACH ROW
+            EXECUTE FUNCTION marketing._video_motive_mit_werk();
+    END IF;
+    IF v_an IS DISTINCT FROM 'A' THEN
+        ALTER TABLE marketing.video_werke ENABLE ALWAYS TRIGGER video_werke_motive_mit;
+    END IF;
+END $$;
+
+-- Die Herkunft des Tons verfaellt (siehe Kopf, 2). BEFORE UPDATE wie video_szenen_ton_weg (118); beide Trigger
+-- setzen verschiedene Spalten, ihre Reihenfolge (nach Namen) spielt keine Rolle.
+CREATE OR REPLACE FUNCTION marketing._video_szene_ton_herkunft_weg() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.ton_aus_variante := NULL;
+    RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS video_szenen_ton_herkunft_weg ON marketing.video_szenen;
+CREATE TRIGGER video_szenen_ton_herkunft_weg BEFORE UPDATE ON marketing.video_szenen FOR EACH ROW
+    WHEN (NEW.ton_aus_variante IS NOT NULL
+          AND ((NEW.sprechtext, NEW.fassung) IS DISTINCT FROM (OLD.sprechtext, OLD.fassung)
+               OR (NEW.variante IS DISTINCT FROM OLD.variante
+                   AND NEW.ton_aus_variante IS NOT DISTINCT FROM OLD.ton_aus_variante)))
+    EXECUTE FUNCTION marketing._video_szene_ton_herkunft_weg();
 
 -- 3) Motive anlegen: p_motive ist eine Liste mit 1 bis 20 Eintraegen {abschnitt: 1-99, bild: 0-9, motiv: Text mit 1
 -- bis 600 Zeichen nach dem Trimmen}, kein Paar (abschnitt, bild) doppelt. Nur fuer einen Video-Auftrag an marketing in
@@ -178,14 +226,17 @@ BEGIN
     RETURN FOUND;
 END $$;
 
--- Bild fertig: nur in_arbeit, Dateiname m<abschnitt>-<bild>-<fassung>-<versuch>.jpg (ohne Ordner).
+-- Bild fertig: nur in_arbeit und nur mit genau dem Namen aus der Zeile, m<abschnitt zweistellig>-<bild>-<fassung>-
+-- <versuche>.jpg (ohne Ordner, wie _motiv_ziel der API). Ein Name aus einem frueheren Versuch oder einer frueheren
+-- Fassung wird abgelehnt (siehe Kopf: ein Bild-Arbeiter).
 CREATE OR REPLACE FUNCTION marketing.video_motiv_fertig(p_id uuid, p_datei text) RETURNS boolean
 LANGUAGE plpgsql AS $$
 BEGIN
     IF p_datei IS NULL OR p_datei !~ '^m[0-9]{2}-[0-9]-[0-9]{1,3}-[0-9]{1,2}\.jpg$' THEN RETURN false; END IF;
     UPDATE marketing.video_motive
        SET stand = 'fertig', datei = p_datei, fehler = NULL, vergeben_bis = NULL, erledigt = false, geaendert = now()
-     WHERE id = p_id AND stand = 'in_arbeit';
+     WHERE id = p_id AND stand = 'in_arbeit'
+       AND p_datei = 'm' || lpad(abschnitt::text, 2, '0') || '-' || bild || '-' || fassung || '-' || versuche || '.jpg';
     RETURN FOUND;
 END $$;
 
@@ -269,7 +320,8 @@ END $$;
 --     auf werkbank.
 --   sonst (wird_erzeugt, clip_wartet): false.
 -- false ohne Aenderung auch, wenn p_bild kein Objekt ist, die Szene zu keinem Reel gehoert oder ein Motiv aus p_ids
--- nicht zu ihrem Auftrag. Bei true sind die Motive aus p_ids erledigt.
+-- nicht zu ihrem Auftrag. Bei true sind die Motive aus p_ids erledigt, soweit sie fertig oder gescheitert sind; ein
+-- offenes oder vergebenes Motiv bleibt, wie es ist.
 -- Sperren: das Werk, die Szene, dann der Auftrag (wie video_ganz_neu in 112: Werk, Szenen, Auftrag).
 CREATE OR REPLACE FUNCTION marketing.video_reel_bild_einsetzen(p_szene uuid, p_bild jsonb, p_ids uuid[])
 RETURNS boolean
@@ -314,7 +366,7 @@ BEGIN
     END IF;
 
     UPDATE marketing.video_motive SET erledigt = true, geaendert = now()
-     WHERE auftrag = v_auftrag AND id = ANY (p_ids);
+     WHERE auftrag = v_auftrag AND id = ANY (p_ids) AND stand IN ('fertig', 'gescheitert');
     RETURN true;
 END $$;
 
@@ -329,5 +381,6 @@ REVOKE ALL ON FUNCTION marketing.video_motive_erledigt(uuid, uuid[]) FROM PUBLIC
 REVOKE ALL ON FUNCTION marketing.video_motive_abschliessen(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing.video_reel_bild_einsetzen(uuid, jsonb, uuid[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION marketing._video_motive_mit_werk() FROM PUBLIC;
+REVOKE ALL ON FUNCTION marketing._video_szene_ton_herkunft_weg() FROM PUBLIC;
 
 COMMIT;
