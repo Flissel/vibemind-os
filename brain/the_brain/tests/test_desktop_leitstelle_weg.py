@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 
@@ -18,7 +19,9 @@ from fastapi.testclient import TestClient
 from core import desktop_leitstelle, desktop_sprache
 from core.capability_router import CapabilityRouter
 from core.desktop_freigabe import GESPROCHEN, GETIPPT, NUR_GETIPPT, RUECKFRAGE
-from core.desktop_leitstelle import Auftrag, Leitstelle, anhalten, ende_melden, leitstelle, starten_ueber
+from core.desktop_leitstelle import (
+    PROZESSE, Auftrag, Leitstelle, anhalten, ende_melden, leitstelle, starten_ueber,
+)
 from core.desktop_schleife import laufende_aufgabe, laufende_schleife
 from core.desktop_sprache import KOPF_SPRACHE, lese_zeichen, sprach_zeichen
 from core.desktop_tagesrest import KOPF_EINGABE, eingabe_zeichen
@@ -34,7 +37,7 @@ APP = "erfundener-schluessel-der-app-0123456789-abc"
 
 @pytest.fixture(autouse=True)
 def umgebung(monkeypatch):
-    for name in (RUECKFRAGE, NUR_GETIPPT, "VIBEMIND_SPRACHE_SCHLUESSEL_FILE", "VIBEMIND_EINGABE_SCHLUESSEL_FILE"):
+    for name in (RUECKFRAGE, NUR_GETIPPT, PROZESSE, "VIBEMIND_SPRACHE_SCHLUESSEL_FILE", "VIBEMIND_EINGABE_SCHLUESSEL_FILE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("VIBEMIND_SPRACHE_SCHLUESSEL", SPRACHE)
     monkeypatch.setenv("VIBEMIND_EINGABE_SCHLUESSEL", APP)
@@ -153,6 +156,19 @@ def test_eine_geschlossene_leitstelle_ist_503(client, ls):
     assert bestellen(client, {"text": "A"}) == (503, {"ok": False, "grund": "geschlossen"})
 
 
+def test_mit_mehreren_prozessen_kein_auftrag_und_das_zeichen_bleibt_gueltig(client, monkeypatch):
+    koepfe = gesprochen("A")
+    monkeypatch.setenv(PROZESSE, "2")
+    assert bestellen(client, {"text": "A"}, koepfe) == (503, {"ok": False, "grund": "mehrere_prozesse"})
+    monkeypatch.setenv(PROZESSE, "1")                      # gelesen wird bei jedem Aufruf neu
+    assert bestellen(client, {"text": "A"}, koepfe)[0] == 202
+
+
+def test_ein_neuer_ablehnungsgrund_ist_400_und_kein_500(client, ls, monkeypatch):
+    monkeypatch.setattr(ls, "annehmen", lambda *a, **k: {"ok": False, "grund": "etwas_neues"})
+    assert bestellen(client, {"text": "A"}) == (400, {"ok": False, "grund": "etwas_neues"})
+
+
 def test_die_herkunft_kommt_aus_dem_zeichen(client, ls):
     satz = "Öffne  den Editor"                             # gezeichnet wird der Text genau wie im Körper
     assert bestellen(client, {"text": satz}, gesprochen(satz))[0] == 202
@@ -254,6 +270,8 @@ def test_der_plan_hat_einen_festen_schritt_und_eine_eigene_kennung(monkeypatch):
     (erster, angaben), (zweiter, ohne) = pe.aufrufe
     assert angaben == {"antwortkanal": {"art": "api"}, "eingabe_herkunft": GESPROCHEN}
     assert ohne["eingabe_herkunft"] is None
+    # dieselbe Form, die /api/multihop/execute vergibt
+    assert re.fullmatch(r"tr_[0-9a-f]{12}", erster.trace_id) and erster.trace_id != zweiter.trace_id
     assert erster.plan_id.startswith("shortcut_18000000") and erster.plan_id != zweiter.plan_id
     assert erster.intent == "Desktop-Aufgabe: Öffne den Editor"
     [hop] = erster.hops
@@ -273,6 +291,8 @@ def test_der_plan_hat_einen_festen_schritt_und_eine_eigene_kennung(monkeypatch):
     (schritt(False, None, "not_aus: die Datei STOP liegt im Aufgaben-Ordner"), {"grund": "not_aus"}),
     (schritt(False, None, "RuntimeError: aufgabe_laeuft"), {"grund": "schon_eine_aufgabe"}),
     (schritt(False, None, "RuntimeError: dienst_nicht_erreichbar"), {"grund": "dienst_nicht_erreichbar"}),
+    (schritt(False, None, "RuntimeError: nur_getippt"), {"grund": "nur_getippt"}),
+    (schritt(False, None, "desktop.task: nur aus getippter Eingabe"), {"grund": "herkunft"}),
     (schritt(False, None, "ConnectionError: http://127.0.0.1:4200/mcp geheim_er Satz"), {"grund": "start_fehler"}),
     (schritt(True, {"zustand": "laeuft"}), {"grund": "start_fehler"}),
     ({"ok": False, "executed": {}}, {"grund": "start_fehler"}),
@@ -434,6 +454,13 @@ def test_anhalten_mit_eigener_plan_kennung_je_aufruf(echt, openfang, monkeypatch
     assert openfang.werkzeuge == ["desktop_task_finish"] * 2
 
 
+def test_bei_mehreren_prozessen_sagt_eine_beendete_aufgabe_nichts_ueber_die_anderen(echt, openfang, monkeypatch):  # noqa: F811
+    monkeypatch.setenv(PROZESSE, "2")
+    kennung = echt.start()
+    assert anhalten(kennung) is True                       # selbst geschlossen: Es gab nur diese eine
+    assert anhalten(kennung) is False                      # schon zu: Woanders kann eine neue laufen
+
+
 def test_anhalten_ohne_bestaetigung_ist_keins(echt, openfang, caplog):  # noqa: F811
     assert anhalten("dt-20260101-000000-abcdef") is False  # steht nicht im Buch
     kennung = echt.start()
@@ -441,6 +468,16 @@ def test_anhalten_ohne_bestaetigung_ist_keins(echt, openfang, caplog):  # noqa: 
     assert anhalten(kennung) is False
     assert echt.buch(kennung)["zustand"] == "laeuft"
     assert "aufgabe_unbekannt" in caplog.text and "freigabe_ausstehend" in caplog.text
+
+
+def test_jede_aktion_steht_in_der_spur_des_auftrags(brain, pe, openfang):  # noqa: F811
+    openfang.agent_antworten = [j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"),
+                                j(aktion="fertig", ergebnis="Editor ist offen.")]
+    kennung = bestellen(brain, {"text": AUFTRAG}, gesprochen(AUFTRAG))[1]["id"]
+    warte_bis(lambda: leitstelle().stand(kennung)["fertig"])
+    [spur] = [s for t, s in pe.recorder._by_trace.items() if t.startswith("tr_")]
+    [zeile] = [s["outcome"] for s in spur["stages"] if s["stage"] == "desktop"]
+    assert "ziel=click 'Editor' @100,200" in zeile and "herkunft=gesprochen_belegt" in zeile
 
 
 def test_not_aus_lehnt_den_auftrag_mit_grund_ab(brain, echt, openfang):  # noqa: F811

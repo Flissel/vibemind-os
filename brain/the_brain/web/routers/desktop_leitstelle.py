@@ -11,7 +11,11 @@ lesen darf auch eine Seite vom selben Ursprung.
 Ein Auftrag trägt höchstens zwei Zeichen, über den Text genau wie im Körper: das des Sprachdienstes
 (``X-Vibemind-Sprache``, core/desktop_sprache.py) oder das der App (``X-Vibemind-Eingabe``). Ohne
 Kopf entscheiden die Schalter (core/desktop_freigabe.py). Ein Kopf, der nicht stimmt, ist immer
-eine Ablehnung und nie "frei".
+eine Ablehnung und nie "frei". Jeder Versuch braucht ein frisches Zeichen, auch nach einer Ablehnung
+wie 429: Das Zeichen des Sprachdienstes kann dabei schon verbraucht sein.
+
+Läuft das Gehirn mit mehreren Prozessen, gibt es keinen Auftrag (503 ``mehrere_prozesse``): Ein Stopp
+träfe womöglich den falschen Prozess (Begründung in core/desktop_leitstelle.py).
 
 Der Port des Gehirns kann von außen erreichbar sein, und Host-Kopf wie Absender lassen sich
 vortäuschen. Der Bericht zeigt Auftragstexte und braucht darum das Lesezeichen des Sprachdienstes.
@@ -26,7 +30,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from core.desktop_leitstelle import leitstelle
+from core.desktop_leitstelle import leitstelle, mehrere_prozesse
 from core.desktop_sprache import KOPF_SPRACHE, gesprochen_pruefen, lesen_pruefen
 from core.desktop_tagesrest import KOPF_EINGABE, herkunft_pruefen
 
@@ -76,7 +80,7 @@ def _annehmen(ausfuehrer: Any, text: str, antwortweg: str, sprache: Optional[str
     antwort = leitstelle(ausfuehrer).annehmen(text, herkunft=herkunft, antwortweg=antwortweg)
     if antwort["ok"]:
         return JSONResponse(antwort, status_code=202)
-    return _nein(antwort["grund"], _STATUS[antwort["grund"]])
+    return _nein(antwort["grund"], _STATUS.get(antwort["grund"], 400))
 
 
 @router.post("/api/desktop/auftrag")
@@ -92,6 +96,8 @@ async def desktop_auftrag(request: Request) -> JSONResponse:
     text, antwortweg = eingabe
     if not text.strip():
         return _nein("leer", 400)
+    if mehrere_prozesse():
+        return _nein("mehrere_prozesse", 503)
     ausfuehrer = getattr(request.app.state, "plan_executor", None)
     if ausfuehrer is None:
         return _nein("kein_ausfuehrer", 503)

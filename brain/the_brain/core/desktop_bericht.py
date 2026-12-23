@@ -36,6 +36,9 @@ _GRUND = {
     "ohne_abschluss": "Die Aufgabe endete ohne Abschluss; ob sie fertig wurde, ist nicht bekannt.",
     "dienst_nicht_erreichbar": "Der Desktop-Dienst läuft gerade nicht.",
     "abgelaufen": "Die Aufgabe wurde nicht rechtzeitig abgeschlossen.",
+    # Der Dienst verlangt einen Beleg des Gehirns (``desktop_beleg``) und bekam keinen gültigen.
+    "nur_getippt": "Der Desktop-Dienst hat den Beleg des Gehirns nicht angenommen; vermutlich fehlt der Schlüssel "
+                   "für belegte Desktop-Aufgaben, oder er ist nicht auf beiden Seiten derselbe.",
     # Schleife (``desktop_schleife``)
     "not_aus": "Der Not-Aus ist gesetzt, deshalb wird nichts ausgeführt.",
     "von_aussen_beendet": "Die Aufgabe wurde von außen beendet.",

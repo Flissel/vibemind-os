@@ -195,7 +195,7 @@ def test_jeder_grund_der_schleife_hat_einen_satz():
 
 @pytest.mark.parametrize("code", [
     "budget_erschoepft", "zeitgrenze", "herkunft", "schon_eine_aufgabe", "beschaeftigt", "gestoppt",
-    "ohne_abschluss", "start_fehler", "not_aus", "dienst_nicht_erreichbar", "abgelaufen",
+    "ohne_abschluss", "start_fehler", "not_aus", "dienst_nicht_erreichbar", "abgelaufen", "nur_getippt",
 ])
 def test_die_gruende_der_leitstelle_haben_einen_satz(code):
     satz = grund_satz(code)

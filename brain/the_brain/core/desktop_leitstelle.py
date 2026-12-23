@@ -15,10 +15,16 @@ den Plan-Ausführer startet, über das Aufgabenbuch anhält und ihre Enden von `
 Alles liegt im Arbeitsspeicher: Ein Neustart verwirft Wartendes, statt alte Aufträge später
 auszuführen. Die Akte bleibt das Aufgabenbuch.
 
+Nur für ein Gehirn mit EINEM Prozess: Reihe, laufende Schleife (``desktop_schleife._LAUFEND``) und
+verbrauchte Zeichen (``desktop_sprache``) kennt nur der Prozess, in dem sie liegen. Mit mehreren
+(``BRAIN_HTTP_WORKERS`` über 1) beantwortet irgendeiner den Stopp und sieht die Aufgabe eines anderen
+nicht. Dann nimmt der Eingang keinen Auftrag an, und ein Stopp ist nur ``ok``, wenn dieser Prozess
+selbst eine offene Aufgabe geschlossen hat; sonst muss der Aufrufer den Not-Aus setzen.
+
 Fäden: ``annehmen``, ``stopp``, ``stand``, ``bericht`` und ``melde_ende`` kommen aus beliebigen
 Fäden, ``schritt`` nur aus einem (dem Arbeiter). Die Sperre schützt nur den eigenen Zustand und
 wird während der drei Funktionen oben nie gehalten: ``melde_ende`` kann eintreffen, während
-``starten`` noch läuft. Ins Log gehen Kennung, Zustand und Grund, nie ein Satz.
+``starten`` noch läuft. Ins Log gehen Kennung (gekürzt), Zustand und Grund, nie ein Satz.
 
 Hingenommene Lücke: Eine getippte Aufgabe, die gerade erst startet, nennt ``laufende`` noch nicht;
 ein Stopp sieht sie nicht.
@@ -26,6 +32,7 @@ ein Stopp sieht sie nicht.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import time
@@ -54,6 +61,20 @@ OHNE_ABSCHLUSS_NACH_S = 10.0
 # Plan-Ausführers dauert einer mehrere Sekunden. Der Aufrufer gibt dem Stopp 12 s, der Rest bleibt
 # für das Anhalten selbst.
 STOPP_WARTET_S = 8.0
+PROZESSE = "BRAIN_HTTP_WORKERS"      # gelesen wie in start_server.py
+
+
+def mehrere_prozesse() -> bool:
+    """Läuft das Gehirn mit mehr als einem Prozess? Bei jedem Aufruf frisch aus der Umgebung."""
+    try:
+        return int(os.environ.get(PROZESSE, "1")) > 1
+    except ValueError:
+        return False
+
+
+def _kurz(auftrag_id: str) -> str:
+    """Für das Log: Mit der ganzen Kennung ließe sich der Text des Auftrags abrufen."""
+    return auftrag_id[:11]
 
 
 @dataclass
@@ -123,7 +144,7 @@ class Leitstelle:
             self._faden_sichern()
             self._wartend.append(auftrag)
             platz = len(self._wartend)
-        logger.info("[desktop] Auftrag %s wartet auf Platz %d", auftrag.id, platz)
+        logger.info("[desktop] Auftrag %s wartet auf Platz %d", _kurz(auftrag.id), platz)
         return {"ok": True, "id": auftrag.id, "zustand": "wartet", "platz": platz}
 
     def melde_ende(self, abschluss: Mapping[str, Any]) -> None:
@@ -198,7 +219,12 @@ class Leitstelle:
                 ok, zuletzt = start.ausgang
                 angehalten = (zuletzt or angehalten) if ok else None
                 verworfen += start.verworfen if erster_stopp else 0
-        if offen:
+        blind = ok and angehalten is None and mehrere_prozesse()
+        if blind:
+            ok = False
+            text = ("Hier lief keine Desktop-Aufgabe. Das Gehirn hat aber mehrere Prozesse, und ob in einem anderen "
+                    "eine läuft, ist nicht bekannt.")
+        elif offen:
             text = "Gerade startet eine Aufgabe. Ob sie angehalten wurde, ist noch nicht bekannt."
         elif not ok:
             text = "Das Anhalten hat nicht geklappt."
@@ -309,7 +335,7 @@ class Leitstelle:
             if task_id is not None:
                 return task_id, True, "", ""
         except Exception as fehler:  # noqa: BLE001 - beendet den Auftrag, nie den Faden
-            logger.warning("[desktop] Start von %s: %s", auftrag.id, type(fehler).__name__)
+            logger.warning("[desktop] Start von %s: %s", _kurz(auftrag.id), type(fehler).__name__)
         return task_id, False, "fehlgeschlagen", "start_fehler"
 
     def _nach_start(self, start: _Start, erster: float, task_id: Optional[str], laeuft: bool, zustand: str,
@@ -322,7 +348,7 @@ class Leitstelle:
                 self._wartend.remove(auftrag)
                 auftrag.zustand, auftrag.task_id = "laeuft", task_id
                 self._aktiv, self._ohne_seit = auftrag, None
-                logger.info("[desktop] Auftrag %s laeuft als %s", auftrag.id, task_id)
+                logger.info("[desktop] Auftrag %s laeuft als %s", _kurz(auftrag.id), task_id)
                 if eigenes is not None:
                     self._fruehe_enden.remove(eigenes)
                     self._beenden(auftrag, eigenes)
@@ -360,7 +386,7 @@ class Leitstelle:
             self._aktiv = None
         else:
             self._wartend.remove(auftrag)
-        self._ablegen(auftrag, eintrag, auftrag.id)
+        self._ablegen(auftrag, eintrag, _kurz(auftrag.id))
 
     def _fremd_beenden(self, abschluss: Mapping[str, Any]) -> None:
         eintrag = eintrag_aus_abschluss(abschluss)
@@ -393,6 +419,8 @@ def _plan_kennung(vorsatz: str) -> str:
 
 def _fehlercode(text: Any) -> Optional[str]:
     """Nur der Code: Der übrige Text kann einen Auftragssatz enthalten."""
+    if text == "desktop.task: nur aus getippter Eingabe":
+        return "herkunft"            # So lehnt der Plan-Ausführer vor dem Start ab, ohne Code.
     treffer = _CODE.search(str(text or ""))
     return treffer.group(1) if treffer else None
 
@@ -401,6 +429,7 @@ def _start_plan(text: str) -> Plan:
     """Ein fester Schritt, wie die Abkürzung für "Desktop-Aufgabe: ..." (web/routers/introspection.py)."""
     return Plan(
         plan_id=_plan_kennung("shortcut"), intent=f"Desktop-Aufgabe: {text}", rationale="Desktop-Leitstelle",
+        trace_id=f"tr_{uuid.uuid4().hex[:12]}",     # sonst gäbe es keine Spur je Aktion
         hops=[HopSpec(step_id="s1", description="desktop_task_start der Leitstelle",
                       capability="desktop_task_start", arg_kwarg="task", arg_template=text)])
 
@@ -430,7 +459,7 @@ def starten_ueber(plan_executor: Any) -> Callable[[Auftrag], dict]:
             return _start_ergebnis(plan_executor.execute(
                 _start_plan(auftrag.text), antwortkanal={"art": "api"}, eingabe_herkunft=auftrag.herkunft))
         except Exception as fehler:  # noqa: BLE001
-            logger.warning("[desktop] Start von %s: %s", auftrag.id, type(fehler).__name__)
+            logger.warning("[desktop] Start von %s: %s", _kurz(auftrag.id), type(fehler).__name__)
             return {"ok": False, "grund": "start_fehler"}
     return starten
 
@@ -438,7 +467,8 @@ def starten_ueber(plan_executor: Any) -> Callable[[Auftrag], dict]:
 def anhalten(task_id: str) -> bool:
     """Schließt die Aufgabe im Aufgabenbuch; die Schleife sieht es vor ihrem nächsten Schritt.
 
-    Eine schon beendete Aufgabe zählt als angehalten.
+    Eine schon beendete Aufgabe zählt als angehalten, außer bei mehreren Prozessen: Dann kann in einem
+    anderen längst die nächste laufen.
     """
     plan_id = _plan_kennung("stopp")
     laufzeit = {"plan_id": plan_id, "plan_revision": 1, "correlation_id": plan_id, "step_id": "s1",
@@ -451,7 +481,7 @@ def anhalten(task_id: str) -> bool:
         code: Optional[str] = "freigabe_ausstehend"
     except WerkzeugFehler as fehler:
         code = _fehlercode(fehler)
-        if code == "aufgabe_beendet":
+        if code == "aufgabe_beendet" and not mehrere_prozesse():
             return True
     else:
         return True

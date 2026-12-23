@@ -9,7 +9,9 @@ import pytest
 
 from core.desktop_bericht import LEER
 from core.desktop_freigabe import GESPROCHEN, GETIPPT, NUR_GETIPPT, RUECKFRAGE
-from core.desktop_leitstelle import ENDZUSTAENDE, MAX_BEENDET, MAX_WARTEND, MAX_ZEICHEN, Leitstelle
+from core.desktop_leitstelle import (
+    ENDZUSTAENDE, MAX_BEENDET, MAX_WARTEND, MAX_ZEICHEN, PROZESSE, Leitstelle, mehrere_prozesse,
+)
 
 
 class Welt:
@@ -49,6 +51,7 @@ class Welt:
 def _lockere_schalter(monkeypatch):
     monkeypatch.delenv(RUECKFRAGE, raising=False)
     monkeypatch.delenv(NUR_GETIPPT, raising=False)
+    monkeypatch.delenv(PROZESSE, raising=False)
 
 
 @pytest.fixture
@@ -428,6 +431,29 @@ def test_stopp_meldet_wenn_unklar_ist_ob_etwas_laeuft(welt):
     assert ls.stopp()["ok"] is False
 
 
+@pytest.mark.parametrize(("wert", "mehrere"), [
+    (None, False), ("", False), ("1", False), ("0", False), ("zwei", False), ("2", True), (" 4 ", True)])
+def test_mehrere_prozesse_stehen_in_der_umgebung(monkeypatch, wert, mehrere):
+    if wert is not None:
+        monkeypatch.setenv("BRAIN_HTTP_WORKERS", wert)
+    assert mehrere_prozesse() is mehrere
+
+
+def test_stopp_ohne_fund_ist_bei_mehreren_prozessen_kein_erfolg(ls, welt, monkeypatch):
+    monkeypatch.setenv(PROZESSE, "2")
+    antwort = ls.stopp()
+    assert antwort == {"ok": False, "angehalten": None, "verworfen": 0,
+                       "text": "Hier lief keine Desktop-Aufgabe. Das Gehirn hat aber mehrere Prozesse, und ob in einem "
+                               "anderen eine läuft, ist nicht bekannt."}
+
+
+def test_stopp_haelt_auch_bei_mehreren_prozessen_an_was_er_sieht(ls, welt, monkeypatch):
+    monkeypatch.setenv(PROZESSE, "2")
+    welt.laufend = "dt-getippt"
+    antwort = ls.stopp()
+    assert (antwort["ok"], antwort["angehalten"], welt.angehalten) == (True, "dt-getippt", ["dt-getippt"])
+
+
 # --- Bericht -------------------------------------------------------------------------------
 
 def test_bericht_ohne_aufgaben_und_waehrend_eine_laeuft(ls, welt):
@@ -485,9 +511,9 @@ def test_ein_unlesbares_ende_haelt_nichts_auf(ls, welt):
     assert ls.stand(a)["zustand"] in ENDZUSTAENDE and ls.stand(a)["fertig"] is True
 
 
-def test_kein_satztext_im_log(ls, welt, caplog):
+def test_kein_satztext_und_keine_ganze_kennung_im_log(ls, welt, caplog):
     caplog.set_level(logging.DEBUG)
-    auftrag(ls, "geheimer Satz")
+    kennung = auftrag(ls, "geheimer Satz")
     auftrag(ls, "geheimer Satz")
     welt.antworten = [RuntimeError("geheimer Satz"), {"ok": True, "task_id": "dt-1"}]
     ls.schritt()
@@ -498,6 +524,8 @@ def test_kein_satztext_im_log(ls, welt, caplog):
     assert ls.bericht()["beendet"] == 2
     assert "start_fehler" in caplog.text
     assert "geheimer" not in caplog.text
+    # Die ganze Kennung öffnet über GET /api/desktop/auftrag/{id} den Text des Auftrags.
+    assert kennung[:11] in caplog.text and kennung[:12] not in caplog.text
 
 
 # --- Echte Fäden (nur hier) ----------------------------------------------------------------
