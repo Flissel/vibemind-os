@@ -61,7 +61,7 @@ _AUFTRAGSVERB = re.compile(
     r"|open|launch|get|got|fetch|writ|wrot|typ|enter|press|search|click|go|went|creat|mak|add|copy|sav|delet|remov"
     r"|clos|switch|stop|cancel|sent|read|call|play|translat)"
     r"(?:e|st|est|t|et|en|n|te|test|ten|ete|eten|end|s|es|d|ed|ing|ting|ping)?")
-_VERNEINUNG = re.compile(r"nein|nee|no|nope|nichts?|nie|niemals|kein\w*|not|never|dont|\w+n['’]t")
+_VERNEINUNG = re.compile(r"nein|nee|no|nope|nichts?|nie|niemals|kein\w*|not|never|dont|\w+n't")
 # Damit ist auch ein Satz, der wie eine Aussage beginnt, ein Wunsch, eine Bedingung oder eine Verbesserung.
 _VORBEHALT = frozenset((
     "bitte möchte moechte möchten will wollen muss müssen soll sollst sollen brauche brauchen kannst könntest wenn "
@@ -69,12 +69,14 @@ _VORBEHALT = frozenset((
     "wrong").split())
 _GRUSS = re.compile(r"(?:(?:ok|okay|ja|hallo|hey|hi|moin|servus|also|so|gut|super|prima|guten (?:morgen|tag|abend)"
                     r"|hello|yes|yeah|well|good (?:morning|evening)) )*")
-_AUSSAGE_KURZ = frozenset("es ich wir it i we".split())     # „Es regnet“ ist schon ganz, „Die Rechnung“ nicht
-_AUSSAGE = _AUSSAGE_KURZ | frozenset((
-    "das der die er sie man dies diese dieser dieses mein meine unser unsere hier heute gestern "
-    "the this that these he she they my our there today yesterday").split())
-# So endet, was abbricht („Das Bild und“) oder doch ein Auftrag ist („Das hier kürzen“, „Die Tür zu“).
-_ENDET_OFFEN = re.compile(r"und|oder|aber|dass|and|or|but|that|zu|auf|aus|an|ab|ein|weg|\w+(?:en|eln|ern)")
+_AUSSAGE = frozenset((
+    "es ich wir das der die er sie man dies diese dieser dieses mein meine unser unsere hier heute gestern "
+    "it i we the this that these he she they my our there today yesterday").split())
+# Ohne so ein Verb ist es keine Aussage: „Die Musik leiser“, „Ich verbiete das“.
+_AUSSAGEVERB = frozenset((
+    "ist sind bin war waren hat habe haben wird regnet schneit is are am was were has have it's that's i'm").split())
+# So endet auch mit Aussageverb, was abbricht („Das Bild ist groß und“) oder ein Auftrag ist („Das ist zu kürzen“).
+_ENDET_OFFEN = re.compile(r"und|oder|aber|dass|and|or|but|that|\w+(?:en|eln|ern)")
 
 
 def _saetze(text: str) -> Iterator[str]:
@@ -100,16 +102,15 @@ def _macht_unklar(satz: str) -> bool:
     """Ob ein Satz vor dem Befehl selbst etwas wollen kann. Stehen bleiben nur Gruß und Aussage, denn alle Wörter für
     einen Auftrag kennt keine Liste. Der Erkenner setzt Punkte, wo jemand nur Luft holt („Bitte nicht. Word öffnen.“).
     """
-    worte = re.findall(r"[\w'’]+", satz.casefold())
+    worte = re.findall(r"[\w']+", satz.casefold().replace("’", "'"))
     if any(_AUFTRAGSVERB.fullmatch(wort) or _VERNEINUNG.fullmatch(wort) or wort in _VORBEHALT for wort in worte):
         return True
     text = " ".join(worte) + " "
     rest = text[_GRUSS.match(text).end():].split()
     if not rest:
         return False
-    beginn = re.split("['’]", rest[0])[0]       # „it's“
-    return (beginn not in _AUSSAGE or (len(rest) < 3 and beginn not in _AUSSAGE_KURZ)
-            or _ENDET_OFFEN.fullmatch(rest[-1]) is not None)
+    return (rest[0].partition("'")[0] not in _AUSSAGE       # „it's“
+            or _AUSSAGEVERB.isdisjoint(rest) or _ENDET_OFFEN.fullmatch(rest[-1]) is not None)
 
 
 # ─── Satzmuster ──────────────────────────────────────────────────────────────

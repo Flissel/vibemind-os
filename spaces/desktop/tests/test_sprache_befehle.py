@@ -86,6 +86,8 @@ def test_was_das_gehirn_nicht_als_namen_kennt_ist_auch_hier_keiner(satz):
 
 @pytest.mark.parametrize("text", [
     "Das Wetter ist schön. Kannst du mir Word öffnen?", "Öffne Word. Danke.", "Öffne Word. Vielen Dank! Tschüss.",
+    "Das Wetter ist schön. Öffne Word.", "Es regnet. Öffne Word.", "Ok. Öffne Word.", "Der Brief ist fertig. Öffne Word.",
+    "It's late. Open Word.", "It’s late. Open Word.", "I'm back. Open Word.", "Die Tür ist zu. Öffne Word.",
     "Hallo. Öffne Word.", "Guten Morgen! Öffne Word.", "Okay, das ist gut. Öffne Word.", "Ja. Öffne Word.",
     "Ich bin wieder da. Öffne Word.", "It is raining. Open Word.", "The weather is nice. Open Word.",
     "Vielen Dank. Öffne Word.", "Es regnet heute… Öffne Word", "Öffne Word ! ", "Öffne Word . . .",
@@ -132,6 +134,11 @@ def test_eine_verneinung_davor_macht_es_unklar(text):
     "I want a new table.", "I need the invoice.", "The invoice, please.", "Das erst in fünf Minuten.", "Das Bild und.",
     "Du verfasst einen Brief.", "Das hier kürzen.", "Das alles zusammenfassen.", "Die Tür zu.", "Die Rechnung.",
     "Heute Abend.",
+    # beginnt wie eine Aussage, sagt aber nichts aus
+    "Die Musik leiser.", "Das Fenster nach links.", "Heute um acht Uhr.", "Ich hätte gern eine Tabelle.",
+    "I'd like a table.", "I’d like a table.", "Ich verbiete das.", "Der Ton leiser.",
+    # mit Aussageverb und trotzdem ein Auftrag oder abgebrochen
+    "Das ist noch zu kürzen.", "Das Bild ist groß und.", "Kauf Milch, die ist alle.",
 ])
 def test_davor_darf_nur_ein_gruss_oder_eine_aussage_stehen(davor):
     assert verstehe(f"{davor} Öffne Word.") is None
