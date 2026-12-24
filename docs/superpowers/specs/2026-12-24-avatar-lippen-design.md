@@ -267,10 +267,13 @@ Nachbarsätze; wie viele Lippen-Clips je Fassung im Speicher bleiben (Vorgabe: d
 7. Die Ablage beider `marketing-api` gegen die Datenbank abgleichen: Clips von Personen, die es nicht mehr gibt,
    entfernen (etwa nach einem Widerruf über die andere API).
 8. Der Hinweis am fertigen Video prüft nur beim Zusammenfügen. Gebaut in der Schlusswelle: Der Arbeiter vermerkt je
-   Auftrag Kennung und Fassung jeder Person einer gemeldeten Szene, vergleicht den Vermerk direkt vor dem
-   Zusammenfügen mit der Liste der gültigen Personen (dieselbe Abfrage und Regel wie das stündliche Aufräumen) und
-   gibt `person_widerrufen_f<n>` oder, bei nicht lesbarer Liste, `person_ungeprueft_f<n>`; die Prüfseite zeigt den
-   Satz, solange das Video die Fassung `n` ist. Offen: ein Widerruf nach dem Zusammenfügen, und der Vermerk vergisst
-   keine Person, deren Szene später ohne sie neu gebaut wurde.
+   Auftrag Kennung und Fassung jeder Person einer Szene, bevor er deren Clip meldet, vergleicht den Vermerk direkt vor
+   dem Zusammenfügen mit der Liste der gültigen Personen (dieselbe Abfrage und Regel wie das stündliche Aufräumen) und
+   gibt `person_widerrufen_f<n>`, sonst `person_ungeprueft_f<n>` bei nicht lesbarer Liste, bei einem Vermerk, der da
+   ist, sich aber nicht lesen lässt, oder wenn das Vermerken scheiterte (nur im Speicher gemerkt). Ein Hinweis, der
+   nicht ankommt, wird über die Meldungen zum Nachholen neu geschickt; jeder Durchlauf frischt den Vermerk der
+   Aufträge auf, die er bearbeitet. Die Prüfseite zeigt den Satz, solange das Video die Fassung `n` ist. Offen: ein
+   Widerruf nach dem Zusammenfügen; ein gescheitertes Vermerken oder ein nicht nachgeholter Hinweis vor einem
+   Neustart des Arbeiters; der Vermerk vergisst keine Person, deren Szene später ohne sie neu gebaut wurde.
 9. Die Prüfseite zeigt die Hinweise zu Lippen, Person und Bildfigur (gebaut in der Schlusswelle); die Hinweise zu
    Szenen ohne Lippen-Bewegung oder ohne Figur stehen dort nur am Tag des Hinweises und nennen die Szene nicht.

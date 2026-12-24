@@ -373,9 +373,15 @@ die Marke frei ist, sonst laufen sie ohne Figur; wie in Abschnitt 1 für eine le
 Widerruft jemand über die andere `marketing-api`, liegt der Clip dort nicht. Dann sagt die Markenseite statt
 „gelöscht“: „Die Einwilligung ist widerrufen und der Eintrag ist gelöscht. Der hochgeladene Clip liegt aber nicht an
 diesem Zugang und muss am anderen Zugang gelöscht werden. Bitte gib dem Betreiber Bescheid.“ Ebenso, wenn die Ablage
-dort nicht eingerichtet ist oder sich der Ordner nicht entfernen ließ. Im Log dieser API steht eine Warnung ohne
-Kennung und Namen. Den Ordner des Clips entfernt dann der Betreiber an der API, über die hochgeladen wurde (eigenes
-Ja).
+dort nicht eingerichtet ist. Im Log dieser API steht eine Warnung ohne Kennung und Namen. Den Ordner des Clips
+entfernt dann der Betreiber an der API, über die hochgeladen wurde (eigenes Ja).
+
+Liegt der Ordner an diesem Zugang, lässt sich aber nicht entfernen (gesperrte Datei, fehlendes Recht, eine
+Verknüpfung an seiner Stelle), sagt die Markenseite: „Die Einwilligung ist widerrufen und der Eintrag ist gelöscht.
+Der hochgeladene Clip liegt aber noch an diesem Zugang: Er ließ sich nicht entfernen. Bitte versuche es noch einmal
+oder lass ihn von Hand entfernen (Betreiber).“ Im Log steht ein Fehler mit der Art der Störung (Klasse der Ausnahme),
+ohne Kennung, Marke und Pfad. Ein zweiter Widerruf findet den Eintrag nicht mehr; den Ordner
+`<Ablage>\_figuren\<kennung>` entfernt dann der Betreiber an dieser API von Hand (eigenes Ja).
 
 Am Rechner des Arbeiters liegen Kopien an vier Stellen:
 
@@ -421,22 +427,39 @@ behalten die schon gebauten Szenen mit der Person und werden damit fertig. Wer d
 vorher.“ Ein Werk, das ohne die Person weiterlaufen soll, also vor dem Widerruf verwerfen. Videos in Arbeit beim
 Widerruf anzuhalten ist ein Folgebau (Abschnitt 8).
 
-**Hinweis am fertigen Video.** Nach jeder gemeldeten Szene mit einer Person vermerkt der Arbeiter deren Kennung und
-Fassung im Ordner des Auftrags (`%LOCALAPPDATA%\VibeMind\werkbank\<aid8>\personen.json`, kein Name). Direkt bevor er das
-Video zusammenfügt, vergleicht er den Vermerk mit der Liste der gültigen Personen, mit derselben Abfrage und derselben
-Regel wie das stündliche Aufräumen. Ist eine vermerkte Person nicht mehr gültig (auch: eine andere Fassung), bekommt das
-Werk „Dieses Video zeigt eine Person, deren Einwilligung inzwischen widerrufen ist. Prüfe es vor der Freigabe oder
-verwirf es.“ Ist die Liste nicht lesbar: „Ob die Person in diesem Video noch eingewilligt hat, ließ sich gerade nicht
-prüfen. Prüfe es vor der Freigabe.“ Die Prüfseite zeigt den Satz, solange das Video diese Fassung ist. Es bleibt ein
-Hinweis: Das Video wird trotzdem zusammengefügt und gemeldet, und der Selbstlauf übergibt ohnehin nie an Sales. Grenzen:
+**Hinweis am fertigen Video.** Bevor der Arbeiter den Clip einer Szene mit einer Person meldet, vermerkt er deren
+Kennung und Fassung im Ordner des Auftrags (`%LOCALAPPDATA%\VibeMind\werkbank\<aid8>\personen.json`, kein Name). Geht
+die Antwort auf die Meldung verloren, steht die Person also trotzdem im Vermerk. Direkt bevor er das Video
+zusammenfügt, vergleicht er den Vermerk mit der Liste der gültigen Personen, mit derselben Abfrage und derselben Regel
+wie das stündliche Aufräumen. Ist eine vermerkte Person nicht mehr gültig (auch: eine andere Fassung), bekommt das Werk
+„Dieses Video zeigt eine Person, deren Einwilligung inzwischen widerrufen ist. Prüfe es vor der Freigabe oder verwirf
+es.“ Sonst kommt „Ob die Person in diesem Video noch eingewilligt hat, ließ sich gerade nicht prüfen. Prüfe es vor der
+Freigabe.“, wenn
 
-- Geprüft wird nur beim Zusammenfügen. Wird die Person erst danach widerrufen, kommt kein Hinweis. Vor dem Übergeben an
-  Sales also bei einem älteren Video selbst prüfen.
-- Der Vermerk sammelt jede Person, die je eine gemeldete Szene des Auftrags hatte. Wurde eine Szene später ohne sie neu
-  gebaut, kann der Hinweis kommen, obwohl das Video sie nicht mehr zeigt.
-- Der Vermerk geht im täglichen Aufräumen nach derselben Frist wie der behaltene Ton (14 Tage ohne neue Szene mit
-  Person). Fügt der Arbeiter erst danach zusammen, prüft er nichts.
-- Ein kaputter oder fehlender Vermerk heißt: nichts zu prüfen, kein Hinweis.
+- die Liste der Personen nicht lesbar ist,
+- der Vermerk da ist, sich aber nicht lesen lässt (kaputt, zu groß, ein Ordner oder eine Verknüpfung an seiner
+  Stelle); dann nie „widerrufen“, denn niemand weiß, wer darin stand. Ein solcher Vermerk wird nicht ersetzt,
+- oder das Vermerken einer Szene scheiterte. Die Szene wird dann trotzdem gemeldet (ihr Ton ist bezahlt); der
+  Arbeiter merkt sich den Auftrag nur im Speicher.
+
+Die Prüfseite zeigt den Satz, solange das Video diese Fassung ist. Kommt der Hinweis nicht beim Server an (Netz,
+Zeitlimit, Serverfehler), schickt der Arbeiter ihn in jedem weiteren Durchlauf neu, bis der Server ihn nimmt
+(dieselbe Liste wie für andere nachzuholende Meldungen); lehnt der Server ihn ab (4xx), steht das nur im Log. Es
+bleibt ein Hinweis: Das Video wird trotzdem zusammengefügt und gemeldet, und der Selbstlauf übergibt ohnehin nie an
+Sales. Den Vermerk frischt jeder Durchlauf für jeden Auftrag auf, den er bearbeitet; das tägliche Aufräumen löscht ihn
+erst, wenn 14 Tage lang kein Durchlauf den Auftrag hatte.
+
+Was weiterhin keinen Hinweis gibt:
+
+- Ein Widerruf, nachdem das Video zusammengefügt ist. Vor dem Übergeben an Sales also bei einem älteren Video selbst
+  prüfen.
+- Ein gescheitertes Vermerken, wenn der Arbeiter vor dem Zusammenfügen neu startet: Die Merkliste liegt nur im
+  Speicher und geht mit dem Neustart verloren. Ebenso gehen noch nicht nachgeholte Hinweise mit einem Neustart
+  verloren.
+- Ein Auftrag, den 14 Tage lang kein Durchlauf hatte und der danach zusammengefügt wird: Sein Vermerk ist weg.
+
+Und zu viel: Der Vermerk sammelt jede Person, die je eine Szene des Auftrags hatte, auch eine, deren Meldung danach
+scheiterte. Wurde eine Szene später ohne sie neu gebaut, kann der Hinweis kommen, obwohl das Video sie nicht mehr zeigt.
 
 ## 6. Zurück
 
@@ -483,8 +506,11 @@ Je Schritt mit eigenem Ja.
   im Zwischenspeicher neu vor, und die Lippen-Clips dieser Fassung gehen.
 - Fertige Videos bleiben nach einem Widerruf. Videos in Arbeit behalten die schon gebauten Szenen mit der Person und
   werden damit fertig. Folgebau: Videos in Arbeit beim Widerruf anhalten.
-- Der Hinweis am fertigen Video prüft nur beim Zusammenfügen und kann nach einer neu gebauten Szene zu viel melden
-  (Abschnitt 5 d).
+- Der Hinweis am fertigen Video prüft nur beim Zusammenfügen und kann nach einer neu gebauten Szene zu viel melden.
+  Kein Hinweis nach einem Widerruf, der erst nach dem Zusammenfügen kommt, und keiner, wenn das Vermerken scheiterte
+  und der Arbeiter vor dem Zusammenfügen neu startete (Abschnitt 5 d).
+- Ein Clip, der beim Widerruf an diesem Zugang liegen blieb, bleibt, bis der Betreiber ihn von Hand entfernt; die
+  Markenseite bietet keinen zweiten Versuch an, denn der Eintrag ist schon gelöscht (Abschnitt 5 d).
 - Die Hinweise zu Szenen ohne Lippen-Bewegung oder ohne Figur stehen nur am Tag des Hinweises auf der Prüfseite und
   nennen die Szene nicht (Abschnitt 4).
 - Die Ablage der beiden `marketing-api` wird nicht gegen die Datenbank abgeglichen: Ein Clip, der nach einem Widerruf

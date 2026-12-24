@@ -235,15 +235,25 @@ seine neueste echte Datei aelter als `ZUSAMMEN_RESTE_S` (24 Stunden) ist, und en
 eine Datei mit Zeitstempel in der Zukunft haelt ihn, Verknuepfungen und Unterordner bleiben unberuehrt. Die drei
 Ordner-Aufraeumer laufen auch, wenn die Liste der Personen nicht lesbar ist.
 
-Widerruf an der Markenseite: Lag der Clip nicht in der Ablage dieser `marketing-api` oder blieb er liegen, sagt die
-Seite das statt „geloescht“ (`m_widerrufen_anderswo`), und das Log warnt ohne Kennung und Namen. Der Satz am Widerruf
-sagt, dass fertige Videos bleiben und Videos in Arbeit die schon gebauten Szenen mit der Person behalten. Nach jeder
-gemeldeten Szene mit Person vermerkt der Arbeiter Kennung und Fassung im Ordner des Auftrags
-(`<aid8>\personen.json`, `werkbank_ablage.person_vermerken`); direkt vor dem Zusammenfuegen vergleicht
-`_personen_pruefen` den Vermerk mit der Liste der gueltigen Personen (dieselbe Abfrage und Regel wie das stuendliche
-Aufraeumen) und gibt `person_widerrufen_f<n>` oder, bei nicht lesbarer Liste, `person_ungeprueft_f<n>`. Das ist nur
-ein Hinweis, das Video wird trotzdem gemeldet; das taegliche Aufraeumen nimmt den Vermerk nach der Frist des
-behaltenen Tons mit. Das Formular fuer Personen zeigt die Seite erst, wenn es die Funktion aus Migration 121 gibt
+Widerruf an der Markenseite: Lag der Clip nicht in der Ablage dieser `marketing-api`, sagt die Seite das statt
+„geloescht“ (`m_widerrufen_anderswo`), und das Log warnt ohne Kennung und Namen. Lag er hier und liess sich nicht
+entfernen (auch: eine Verknuepfung an seiner Stelle), sagt sie `m_widerrufen_blieb`, und `video_setup` loggt einen
+Fehler mit der Klasse der Ausnahme (`figur_loeschen_mit_ordner` gibt `ORDNER_ENTFERNT`, `ORDNER_NICHT_HIER` oder
+`ORDNER_BLIEB`). Der Satz am Widerruf sagt, dass fertige Videos bleiben und Videos in Arbeit die schon gebauten
+Szenen mit der Person behalten.
+
+Vor der Meldung jedes Clips mit Person vermerkt der Arbeiter Kennung und Fassung im Ordner des Auftrags
+(`<aid8>\personen.json`, `werkbank_ablage.person_vermerken`); scheitert das, wird die Szene trotzdem gemeldet und
+der Auftrag im Gedaechtnis gemerkt (`vermerk_unvollstaendig`, nur bis zum Neustart). Direkt vor dem Zusammenfuegen
+vergleicht `_personen_pruefen` den Vermerk (`werkbank_ablage.vermerk_lesen`: fehlt, da oder unlesbar) mit der Liste
+der gueltigen Personen (dieselbe Abfrage und Regel wie das stuendliche Aufraeumen) und gibt
+`person_widerrufen_f<n>`, sonst `person_ungeprueft_f<n>` bei nicht lesbarer Liste, unlesbarem Vermerk oder
+unvollstaendigem Vermerken. Ein Hinweis, der nicht ankommt, geht in `meldungen_offen` und wird in jedem Durchlauf
+nachgeholt, bis der Server antwortet. Das ist nur ein Hinweis, das Video wird trotzdem gemeldet. Jeder Durchlauf
+frischt den Vermerk der Auftraege aus `arbeit()` auf (`werkbank_ablage.personen_benutzt`); das taegliche Aufraeumen
+nimmt ihn erst, wenn 14 Tage lang kein Durchlauf den Auftrag hatte. Kein Hinweis: bei einem Widerruf nach dem
+Zusammenfuegen und wenn der Arbeiter nach einem gescheiterten Vermerken vor dem Zusammenfuegen neu startet. Das
+Formular fuer Personen zeigt die Seite erst, wenn es die Funktion aus Migration 121 gibt
 (`video_setup.personen_eingerichtet`).
 Zeiten und Rueckweg: `docs/operations/2026-12-24-avatar-lippen-ausrollen.md`.
 
