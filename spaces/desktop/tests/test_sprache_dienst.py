@@ -280,6 +280,24 @@ def test_mit_schalter_alles_da_aber_noch_nichts_an(keine_tasten):
         teile.ablauf.schliessen()
 
 
+def test_das_protokoll_liegt_wo_die_einstellung_es_will(tmp_path):
+    datei = tmp_path / "protokoll.jsonl"
+    teile = dienst._bauen(angaben(protokoll=datei))
+    try:
+        teile.ablauf.druck()                # ohne Mikrofon ist der Satz gleich vorbei
+    finally:
+        teile.ablauf.schliessen()
+    assert [json.loads(z)["ausgang"] for z in datei.read_text(encoding="utf-8").splitlines()] == ["fehler"]
+
+
+def test_ohne_angabe_schreibt_der_ablauf_kein_protokoll():
+    teile = dienst._bauen(angaben())
+    try:
+        assert teile.ablauf._protokoll is None
+    finally:
+        teile.ablauf.schliessen()
+
+
 # --- Fenster und Tasten ---------------------------------------------------------------------
 
 TASTE, ESC = 0xA3, 0x1B
@@ -374,6 +392,7 @@ def umgebung(monkeypatch, tmp_path):
     for name in ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE"):
         monkeypatch.delenv(f"VIBEMIND_SPRACHE_{name}", raising=False)
     monkeypatch.setenv("VIBEMIND_DESKTOP_AUFGABEN_DIR", str(tmp_path))
+    monkeypatch.setenv("VIBEMIND_SPRACHE_PROTOKOLL", str(tmp_path / "protokoll.jsonl"))
     vorher = set(threading.enumerate())
     yield monkeypatch
     bis(lambda: not {f for f in threading.enumerate() if f not in vorher and f.name.startswith("sprache")}, "Fäden")

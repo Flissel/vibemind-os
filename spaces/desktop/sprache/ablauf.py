@@ -35,7 +35,10 @@ Auftrag schon Maus und Tastatur bedient.
 Berichte und Fehler gehen nicht verloren: Was noch keine ``LESEZEIT_S`` stand, kommt nach einer Unterbrechung wieder.
 
 Die Sperre schützt den Zustand und die Reihenfolge der Meldungen. Unter ihr wird nie auf Mikrofon, Erkenner,
-Gehirn oder Not-Aus gewartet. Im Log steht nie ein Satz, nur der Name der Ausnahme.
+Gehirn, Not-Aus oder das Protokoll gewartet. Im Log steht nie ein Satz, nur der Name der Ausnahme.
+
+Je Satz schreibt der Arbeiter eine Zeile ins Protokoll, sobald sein Ausgang feststeht; ``uebergeben`` heißt, das Gehirn
+hat den Auftrag angenommen. Was es daraus macht, steht dort nicht. Wer die Taste nur antippt, hat keinen Satz gesprochen.
 """
 from __future__ import annotations
 
@@ -45,14 +48,15 @@ import re
 import threading
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from .anzeige import HOECHSTENS_ZEICHEN as ANZEIGE_ZEICHEN
 from .anzeige import HOECHSTENS_ZEILEN as ANZEIGE_ZEILEN
 from .anzeige import Meldung
-from .aufnahme import AufnahmeFehler, Mikrofon
+from .aufnahme import ABTASTRATE, AufnahmeFehler, Mikrofon
 from .erkenner import Erkannt, Erkenner, ErkennerFehler, unsinn
+from .protokoll import Protokoll
 from .taste import MINDESTDAUER_S
 from .uebergabe import Klient, LeitstelleSagtNein, LeitstelleWeg
 
@@ -140,6 +144,15 @@ class _Satz:
         self.abbruch = threading.Event()    # nur unter der Sperre setzen
         self.vorbei = threading.Event()
         self.aufnahme_seit = 0.0
+        # Für das Protokoll. Alle Zeiten nach der Uhr des Ablaufs, None: So weit kam er nicht.
+        self.ausgang: str | None = None         # None am Ende: abgebrochen
+        self.spur = "keine"
+        self.angetippt = False                  # niemand hat gesprochen
+        self.ton_s: float | None = None
+        self.erkannt: Erkannt | None = None     # nur die Messwerte, ohne den Text
+        self.losgelassen: float | None = None
+        self.start: float | None = None         # Beginn der Übergabe
+        self.ende: float | None = None
 
 
 @dataclass(frozen=True)
@@ -166,12 +179,12 @@ class Ablauf:
     def __init__(self, *, erkenner: Erkenner, mikrofon: Mikrofon, klient: Klient, zeige: Callable[[Meldung], None],
                  bedenkzeit_s: float, not_aus: Callable[[], bool], abfrage_s: float = 1.0,
                  warten: Callable[[threading.Event, float], bool] | None = None,
-                 uhr: Callable[[], float] = time.monotonic) -> None:
+                 uhr: Callable[[], float] = time.monotonic, protokoll: Protokoll | None = None) -> None:
         self._erkenner, self._mikrofon, self._klient = erkenner, mikrofon, klient
         self._zeige, self._not_aus = zeige, not_aus
         self._bedenkzeit_s, self._abfrage_s = bedenkzeit_s, abfrage_s
         self._warten = warten or threading.Event.wait
-        self._uhr = uhr
+        self._uhr, self._protokoll = uhr, protokoll
         self.letzte = Meldung("bereit", "")
         self._teile: list[Meldung] = []             # die Meldungen, aus denen ``letzte`` besteht
         self._gezeigt_um = 0.0
@@ -218,6 +231,11 @@ class Ablauf:
         except Exception as fehler:
             self._gescheitert(satz, fehler)
             self._beende(satz)
+            with self._sperre:
+                if not self._zu:
+                    self._arbeit.put(satz)          # nur noch fürs Protokoll: Hier hielte das Schreiben Esc auf
+                    return
+            self._protokolliere(satz)
             return
         with self._sperre:
             if not self._zu:
@@ -234,7 +252,7 @@ class Ablauf:
             satz = self._satz
             if satz is None or satz.phase != _NIMMT_AUF:
                 return
-            satz.phase = _ERKENNT
+            satz.phase, satz.losgelassen = _ERKENNT, self._uhr()
             self._melde(Meldung("erkennt", ""))
             self._arbeit.put(satz)
 
@@ -245,11 +263,13 @@ class Ablauf:
                 return
             self._verwirf(satz)
             if grund == "zu_lang":
+                satz.ausgang = "zu_lang"
                 self._melde(Meldung("hinweis", _AUFNAHME_ZU_LANG))
             elif grund == "kombination" and (self._etwas_offen()
                                              or self._uhr() - satz.aufnahme_seit >= MINDESTDAUER_S):
                 self._melde(Meldung("hinweis", _ANDERE_TASTE))      # da kann schon jemand gesprochen haben
             else:       # nach Antippen oder Strg+C hat niemand gesprochen; da stört ein Hinweis nur
+                satz.angetippt = True
                 self._melde(Meldung("bereit", ""))
 
     def stopp(self, *, zuruf: bool = False) -> None:
@@ -322,6 +342,7 @@ class Ablauf:
                 self._melde(Meldung("hinweis", _BESETZT))
                 return
             satz = self._satz = _Satz(_ERKENNT)
+            satz.losgelassen = self._uhr()
             self._melde(Meldung("erkennt", ""))
         kiste = [ton]
         del ton                     # sonst hielte dieser Aufruf den Ton noch in der Bedenkzeit fest
@@ -329,7 +350,10 @@ class Ablauf:
 
     def _arbeiten(self) -> None:
         while (satz := self._arbeit.get()) is not None:
-            self._fuehre(satz, self._mikrofon.beenden)
+            if satz.vorbei.is_set():        # das Mikrofon ging gar nicht erst auf
+                self._protokolliere(satz)
+            else:
+                self._fuehre(satz, self._mikrofon.beenden)
 
     def _fuehre(self, satz: _Satz, ton_holen: Callable[[], numpy.ndarray]) -> None:
         try:
@@ -338,31 +362,46 @@ class Ablauf:
             else:
                 # Auch nach einem Abbruch: Der Satz kann „Stopp“ heißen.
                 # Der Ton bekommt hier keinen Namen: Nach der Erkennung hält ihn niemand mehr.
-                self._verstehe(satz, self._erkenner.erkenne(ton_holen()))
+                self._verstehe(satz, self._erkenner.erkenne(self._gemessen(satz, ton_holen())))
         except Exception as fehler:
             traceback.clear_frames(fehler.__traceback__)    # auch die Ausnahme soll den Ton nicht festhalten
             self._gescheitert(satz, fehler)
         finally:
             self._beende(satz)
+        self._protokolliere(satz)       # erst jetzt: Der nächste Satz muss nicht darauf warten
+
+    @staticmethod
+    def _gemessen(satz: _Satz, ton: numpy.ndarray) -> numpy.ndarray:
+        satz.ton_s = len(ton) / ABTASTRATE
+        return ton
 
     def _verstehe(self, satz: _Satz, erkannt: Erkannt) -> None:
+        satz.erkannt = replace(erkannt, text="")
         text = " ".join(erkannt.text.split())
         was = befehl(text)
         if was == "stopp":          # vor dem Filter und trotz Abbruch: Ein Stopp geht nie verloren
             with self._sperre:
                 if not self._zu:
+                    satz.ausgang = "stopp"
                     self._beende(satz)
                     self._halte_an(None)
             return
         grund = unsinn(erkannt)
         if grund is not None:
-            self._melde(Meldung("hinweis", _UNSINN[grund]), satz=satz)
+            self._schliesse_ab(satz, grund, Meldung("hinweis", _UNSINN[grund]))
         elif len(text) > HOECHSTENS_ZEICHEN:
-            self._melde(Meldung("hinweis", _SATZ_ZU_LANG), satz=satz)
+            self._schliesse_ab(satz, "zu_lang", Meldung("hinweis", _SATZ_ZU_LANG))
         elif was == "bericht":
-            self._melde(Meldung("bericht", self._klient.bericht()["text"]), satz=satz)
+            self._schliesse_ab(satz, "bericht", Meldung("bericht", self._klient.bericht()["text"]))
         elif self._bedenkzeit(satz, text):
             self._uebergib(satz, text)
+
+    def _schliesse_ab(self, satz: _Satz, ausgang: str, meldung: Meldung) -> None:
+        """Sagt, was aus dem Satz wurde. Nach einem Abbruch nichts mehr: Dann gilt, was der gesagt hat."""
+        with self._sperre:
+            if not satz.abbruch.is_set():
+                satz.ausgang = ausgang
+                self._melde(meldung)
 
     def _bedenkzeit(self, satz: _Satz, text: str) -> bool:
         """Zeigt den Satz und wartet. ``False``, wenn er abgebrochen wurde."""
@@ -375,7 +414,7 @@ class Ablauf:
         with self._sperre:          # hier entscheidet sich, ob ein Stopp vor oder nach der Übergabe kam
             if satz.abbruch.is_set():
                 return False
-            satz.phase = _UEBERGABE
+            satz.phase, satz.spur, satz.start = _UEBERGABE, "gehirn", self._uhr()
             self._uebergaben += 1
             return True
 
@@ -389,13 +428,16 @@ class Ablauf:
             LOG.warning("Übergabe gescheitert (%s)", type(fehler).__name__)
             with self._sperre:
                 if isinstance(fehler, LeitstelleWeg) and not fehler.ungewiss:
+                    satz.ausgang = "gehirn_weg"
                     self._melde(Meldung("fehler", f"{_WEG} Nichts gestartet."))
                 else:
+                    satz.ausgang = "ungewiss"
                     self._ungewiss = object()
                     self._melde(Meldung("fehler", _UNGEWISS))
         else:
             with self._sperre:
                 self._offen.append(auftrag)
+                satz.ausgang = "uebergeben"
                 self._beende(satz)      # im selben Zug: Wer den Auftrag schon sieht, kann den nächsten sprechen
 
     def _verwirf(self, satz: _Satz) -> None:
@@ -408,6 +450,8 @@ class Ablauf:
         with self._sperre:
             if self._satz is satz:      # in der Bedenkzeit kann ihn schon ein neuer ersetzt haben
                 self._satz = None
+            if satz.ende is None:
+                satz.ende = self._uhr()
             satz.vorbei.set()
             self._weiter.set()
 
@@ -415,10 +459,26 @@ class Ablauf:
         LOG.warning("Satz gescheitert (%s)", type(fehler).__name__)
         meldung = Meldung("fehler", _fehlertext(fehler))
         with self._sperre:
+            satz.ausgang = _fehlerausgang(fehler)       # auch nach einem Abbruch, denn gezeigt wird er trotzdem
             if satz.abbruch.is_set():
                 self._nachrichten.append(meldung)       # was der Stopp gerade zeigt, geht vor
             else:
                 self._melde(meldung)
+
+    def _protokolliere(self, satz: _Satz) -> None:
+        """Nie unter der Sperre und erst nach ``_beende``: Danach ändert niemand mehr den Satz."""
+        if self._protokoll is None or (satz.angetippt and satz.ausgang is None):
+            return
+
+        def seit_loslassen(zeit: float | None) -> int | None:
+            return None if zeit is None or satz.losgelassen is None else round((zeit - satz.losgelassen) * 1000)
+
+        e = satz.erkannt
+        messwerte: dict[str, object] = {} if e is None else {
+            "erkennung_s": e.dauer_s, "durchgaenge": e.durchgaenge, "geraten": e.geraten, "anteil": e.anteil,
+            "sprache": e.sprache, "sicherheit": e.sicherheit, "kein_ton": e.kein_ton}
+        self._protokoll.schreibe(ton_s=satz.ton_s, **messwerte, spur=satz.spur, ausgang=satz.ausgang or "abgebrochen",
+                                 bis_start_ms=seit_loslassen(satz.start), seit_loslassen_ms=seit_loslassen(satz.ende))
 
     # --- Anhalten --------------------------------------------------------------------------
 
@@ -606,14 +666,12 @@ class Ablauf:
             return self._fehlschlag is not None
         return meldung.text != _UNGEWISS or self._ungewiss is not None
 
-    def _melde(self, *teile: Meldung, satz: _Satz | None = None) -> None:
-        """Mehrere Teile stehen untereinander. Mit ``satz`` nur, solange er nicht abgebrochen ist."""
+    def _melde(self, *teile: Meldung) -> None:
+        """Mehrere Teile stehen untereinander."""
         arten = {m.art for m in teile}
         art = arten.pop() if len(arten) == 1 else "fehler" if "fehler" in arten else "hinweis"
         meldung = Meldung(art, "\n".join(m.text for m in teile))
         with self._sperre:
-            if satz is not None and satz.abbruch.is_set():
-                return
             if self._wird_gelesen():        # noch nicht zu Ende gelesen: später noch einmal, vor allem anderen
                 self._nachrichten[:0] = [m for m in self._teile if m.art != "hinweis" or m.text in _ERGEBNISSE]
             # Derselbe Fehler steht damit schon da; Berichte gehören dagegen je zu einem Auftrag.
@@ -633,3 +691,9 @@ def _fehlertext(fehler: Exception) -> str:
     if isinstance(fehler, LeitstelleWeg):
         return _WEG
     return f"Unerwarteter Fehler im Sprachdienst ({type(fehler).__name__})."
+
+
+def _fehlerausgang(fehler: Exception) -> str:
+    if isinstance(fehler, LeitstelleSagtNein):
+        return "abgelehnt"
+    return "gehirn_weg" if isinstance(fehler, LeitstelleWeg) else "fehler"

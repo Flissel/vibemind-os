@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -14,7 +15,7 @@ SCHLUESSEL = "k" * 31 + "Z"          # 32 Zeichen, gerade lang genug
 def test_vorgaben_ohne_jede_angabe():
     assert laden({}) == Einstellungen(
         port=8182, brain_url="http://127.0.0.1:5000", modell="small", mikrofon=False,
-        taste="f9", taste_code=0x78, bedenkzeit_s=1.5, schluessel="", sprache="de")
+        taste="f9", taste_code=0x78, bedenkzeit_s=1.5, schluessel="", sprache="de", protokoll=None)
 
 
 def test_ohne_umgebung_gilt_die_des_prozesses(monkeypatch):
@@ -24,7 +25,8 @@ def test_ohne_umgebung_gilt_die_des_prozesses(monkeypatch):
 
 
 def test_leere_angaben_sind_keine_angaben():
-    namen = ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE", "SPRACHE")
+    namen = ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE", "SPRACHE",
+             "PROTOKOLL")
     assert laden({f"VIBEMIND_SPRACHE_{n}": " " for n in namen}) == laden({})
 
 
@@ -110,6 +112,32 @@ def test_bedenkzeit_gut(wert, sekunden):
 def test_bedenkzeit_schlecht(wert):
     with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_BEDENKZEIT"):
         laden({"VIBEMIND_SPRACHE_BEDENKZEIT": wert})
+
+
+def test_protokoll_liegt_ohne_angabe_bei_den_daten_des_benutzers(tmp_path):
+    daten = {"LOCALAPPDATA": str(tmp_path)}
+    ort = tmp_path / "VibeMind" / "desktop-sprache" / "protokoll.jsonl"
+    assert laden(daten).protokoll == ort == laden({**daten, "VIBEMIND_SPRACHE_PROTOKOLL": " "}).protokoll
+    assert list(tmp_path.iterdir()) == []           # Lesen legt nichts an
+
+
+def test_protokoll_aus_oder_an_einem_anderen_ort(tmp_path):
+    daten = {"LOCALAPPDATA": str(tmp_path / "a")}
+    assert laden({**daten, "VIBEMIND_SPRACHE_PROTOKOLL": "aus"}).protokoll is None
+    assert laden({**daten, "VIBEMIND_SPRACHE_PROTOKOLL": f" {tmp_path / 'b.jsonl'} "}).protokoll == tmp_path / "b.jsonl"
+    assert isinstance(laden({"VIBEMIND_SPRACHE_PROTOKOLL": str(tmp_path / "b.jsonl")}).protokoll, Path)
+
+
+@pytest.mark.parametrize("umgebung", [{}, {"LOCALAPPDATA": ""}, {"LOCALAPPDATA": " "}])
+def test_ohne_ordner_des_benutzers_kein_protokoll(umgebung):
+    assert laden(umgebung).protokoll is None
+
+
+@pytest.mark.parametrize("wert", ["an", "AUS", "geheim.jsonl", "ordner/geheim.jsonl"])
+def test_protokoll_schlecht_und_die_meldung_nennt_den_wert_nicht(wert):
+    with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_PROTOKOLL") as fehler:
+        laden({"VIBEMIND_SPRACHE_PROTOKOLL": wert})
+    assert "geheim" not in str(fehler.value)
 
 
 def test_schluessel_aus_der_umgebung():

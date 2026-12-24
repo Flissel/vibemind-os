@@ -9,7 +9,8 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Protocol
 
@@ -46,6 +47,10 @@ class Erkannt:
     sprache: str
     sicherheit: float        # mittlere Log-Wahrscheinlichkeit: 0 ist sicher, je kleiner, desto unsicherer
     kein_ton: float          # 0 bis 1: wie wahrscheinlich niemand gesprochen hat
+    geraten: str = ""        # welche Sprache das Modell zuerst vermutet hat, und wie sicher
+    anteil: float = 0.0
+    dauer_s: float = 0.0     # alle Durchgänge zusammen, ohne das Laden des Modells
+    durchgaenge: int = 1
 
 
 class ErkennerFehler(Exception):
@@ -71,11 +76,13 @@ def _whisper_modell(modell: str, **angaben: Any) -> Any:
 class WhisperErkenner:
     """Lädt das Modell beim ersten Gebrauch. Nach einem Fehlschlag versucht es der nächste Gebrauch neu."""
 
-    def __init__(self, modell: str, *, sprache: str | None = None, fabrik: Callable[..., Any] | None = None) -> None:
+    def __init__(self, modell: str, *, sprache: str | None = None, fabrik: Callable[..., Any] | None = None,
+                 uhr: Callable[[], float] = time.monotonic) -> None:
         """``sprache`` gilt, wenn das Modell die gesprochene nicht klar erkennt; ``None``: seine Vermutung gilt immer."""
         self._name = modell
         self._sprache = sprache
         self._fabrik = fabrik or _whisper_modell
+        self._uhr = uhr
         self._sperre = threading.Lock()
         self._modell: Any = None
         self._stand = "nicht geladen"
@@ -85,18 +92,23 @@ class WhisperErkenner:
         return self._stand
 
     def erkenne(self, ton: numpy.ndarray) -> Erkannt:
-        abschnitte, info = self._verstehe(ton, None)
+        modell = self._geladen()
+        beginn, durchgaenge = self._uhr(), 1
+        abschnitte, info = self._verstehe(modell, ton, None)
         geraten, anteil = info.language, info.language_probability
         if self._sprache is not None and geraten != self._sprache and anteil < SPRACHE_KLAR:
-            abschnitte, info = self._verstehe(ton, self._sprache)
+            abschnitte, info = self._verstehe(modell, ton, self._sprache)
+            durchgaenge = 2
         erkannt = self._zusammen(list(abschnitte), info.language)    # erkannt wird erst beim Durchlaufen
+        erkannt = replace(erkannt, geraten=geraten, anteil=anteil, dauer_s=self._uhr() - beginn, durchgaenge=durchgaenge)
         # Nur Messwerte, nie der Satz: Ohne sie ist hinterher nicht zu klären, warum etwas falsch verstanden wurde.
         LOG.info("Erkannt: ton=%.1fs geraten=%s %.2f sprache=%s sicherheit=%.2f kein_ton=%.2f", len(ton) / 16000,
                  geraten, anteil, erkannt.sprache, erkannt.sicherheit, erkannt.kein_ton)
         return erkannt
 
-    def _verstehe(self, ton: numpy.ndarray, sprache: str | None) -> Any:
-        return self._geladen().transcribe(ton, language=sprache, vad_filter=True, condition_on_previous_text=False)
+    @staticmethod
+    def _verstehe(modell: Any, ton: numpy.ndarray, sprache: str | None) -> Any:
+        return modell.transcribe(ton, language=sprache, vad_filter=True, condition_on_previous_text=False)
 
     @staticmethod
     def _zusammen(abschnitte: list[Any], sprache: str) -> Erkannt:

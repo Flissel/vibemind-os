@@ -40,6 +40,7 @@ from .anzeige import AnzeigeFehler, FensterAnzeige, StilleAnzeige
 from .aufnahme import KeinMikrofon, SounddeviceMikrofon
 from .einstellungen import Einstellungen, EinstellungsFehler, laden
 from .erkenner import Erkenner, WhisperErkenner
+from .protokoll import Protokoll
 from .taste import TAKT_S, TastenWaechter, windows_tasten
 from .uebergabe import Klient, not_aus_setzen
 
@@ -204,9 +205,11 @@ def _bauen(einstellungen: Einstellungen) -> _Teile:
     an = einstellungen.mikrofon
     erkenner = WhisperErkenner(einstellungen.modell, sprache=einstellungen.sprache)
     anzeige = FensterAnzeige() if an else StilleAnzeige()
+    protokoll = Protokoll(einstellungen.protokoll) if einstellungen.protokoll is not None else None
     ablauf = Ablauf(erkenner=erkenner, mikrofon=SounddeviceMikrofon() if an else KeinMikrofon(),
                     klient=Klient(einstellungen.brain_url, einstellungen.schluessel), zeige=anzeige.zeige,
-                    bedenkzeit_s=einstellungen.bedenkzeit_s, not_aus=not_aus_setzen)
+                    bedenkzeit_s=einstellungen.bedenkzeit_s, not_aus=not_aus_setzen,
+                    protokoll=protokoll)
     return _Teile(erkenner, anzeige, ablauf, _Tasten(ablauf, einstellungen.taste_code) if an else None)
 
 

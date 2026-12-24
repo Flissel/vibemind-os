@@ -5,6 +5,7 @@ Die Uhr stellt der Test. Gewartet wird nur auf Fäden, und nie länger als nöti
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -21,6 +22,7 @@ from spaces.desktop.sprache.anzeige import Meldung, StilleAnzeige, fenstertext
 from spaces.desktop.sprache.aufnahme import AufnahmeFehler
 from spaces.desktop.sprache.einstellungen import laden
 from spaces.desktop.sprache.erkenner import Erkannt, ErkennerFehler
+from spaces.desktop.sprache.protokoll import Protokoll
 from spaces.desktop.sprache.uebergabe import LeitstelleSagtNein, LeitstelleWeg
 
 SATZ = "Öffne den Editor"
@@ -1631,3 +1633,230 @@ def test_kein_satz_und_kein_schluessel_im_log(b, caplog):
     assert offene and "RuntimeError" in caplog.text
     for text in (caplog.text, repr(b.ablauf), repr(offene), repr(b.ablauf.letzte)):
         assert SATZ not in text and schluessel not in text
+
+
+# --- Protokoll je Satz ---------------------------------------------------------------------
+
+KENNWORT = "Kirschbaum"
+
+
+@pytest.fixture
+def mit_protokoll(buehne, tmp_path):
+    """Eine Bühne mit Protokoll. ``zeilen`` beendet sie zuerst: Dann ist alles geschrieben."""
+    datei = tmp_path / "protokoll.jsonl"
+
+    def bauen(**angaben) -> Buehne:
+        b = buehne(**{"protokoll": Protokoll(datei), **angaben})
+
+        def zeilen() -> list[dict]:
+            b.ende()
+            b.ablauf._arbeiter.join(5)
+            return [json.loads(z) for z in datei.read_text(encoding="utf-8").splitlines()] if datei.exists() else []
+
+        b.zeilen, b.datei = zeilen, datei
+        return b
+
+    return bauen
+
+
+def test_eine_zeile_je_satz_ohne_den_satz(mit_protokoll):
+    b = mit_protokoll()
+    b.gib_auftrag(f"Öffne den Editor und schreibe {KENNWORT}")
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["programm"]) == ("uebergeben", "gehirn", None)
+    assert KENNWORT not in b.datei.read_text(encoding="utf-8")
+
+
+def test_die_zeile_nennt_messwerte_und_zeiten(mit_protokoll):
+    def warten(ereignis, sekunden):
+        if sekunden == 1.5:
+            b.jetzt += 1.5
+            return False
+        return ereignis.wait(sekunden)
+
+    b = mit_protokoll(bedenkzeit_s=1.5, warten=warten)
+    b.erkenner.tor.zu()
+    b.klient.tore["auftrag"].zu()
+    b.sprich(Erkannt(SATZ, "de", -0.25, 0.125, geraten="en", anteil=0.5, dauer_s=2.0, durchgaenge=2))
+    assert b.erkenner.tor.da.wait(5)
+    b.jetzt += 2
+    b.erkenner.tor.auf()
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.jetzt += 0.25
+    b.klient.tore["auftrag"].auf()
+    b.satz_vorbei()
+    b.jetzt += 60                       # was danach geschieht, zählt nicht mehr
+    (zeile,) = b.zeilen()
+    del zeile["zeit"]
+    assert zeile == {
+        "ton_s": 0.1, "erkennung_s": 2.0, "durchgaenge": 2, "geraten": "en", "anteil": 0.5, "sprache": "de",
+        "sicherheit": -0.25, "kein_ton": 0.125, "spur": "gehirn", "ausgang": "uebergeben", "programm": None,
+        "bis_start_ms": 3500, "seit_loslassen_ms": 3750}
+
+
+@pytest.mark.parametrize("satz, ausgang", [
+    ("Stopp", "stopp"), ("Was ist fertig?", "bericht"), (Erkannt("", "de", -9.0, 1.0), "nichts_verstanden"),
+    (Erkannt("Hm ja", "de", -1.0, 0.9), "kein_ton"), (Erkannt(SATZ, "de", -1.5, 0.0), "unsicher"),
+    ("Vielen Dank fürs Zuschauen!", "floskel"), ("a" * 501, "zu_lang")],
+    ids=["stopp", "bericht", "nichts_verstanden", "kein_ton", "unsicher", "floskel", "zu_lang"])
+def test_was_kein_auftrag_wird_steht_mit_seinem_grund_da(mit_protokoll, satz, ausgang):
+    b = mit_protokoll()
+    b.klient.berichte = [{"text": "Erledigt (0)"}]
+    b.sprich(satz)
+    b.satz_vorbei()
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["bis_start_ms"]) == (ausgang, "keine", None)
+    assert zeile["seit_loslassen_ms"] == 0 and zeile["ton_s"] == 0.1 and zeile["sprache"] == "de"
+
+
+@pytest.mark.parametrize("fehler, ausgang", [
+    (LeitstelleSagtNein("voll"), "abgelehnt"), (LeitstelleWeg("aus", ungewiss=False), "gehirn_weg"),
+    (LeitstelleWeg("Zeit um"), "ungewiss"), (RuntimeError(KENNWORT), "ungewiss")],
+    ids=["abgelehnt", "gehirn_weg", "zeit_um", "ausnahme"])
+def test_eine_gescheiterte_uebergabe_steht_mit_ihrem_grund_da(mit_protokoll, fehler, ausgang):
+    b = mit_protokoll()
+    b.klient.auftrag_fehler = fehler
+    b.sprich(SATZ)
+    b.satz_vorbei()
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["bis_start_ms"]) == (ausgang, "gehirn", 0)
+
+
+@pytest.mark.parametrize("antwort, ausgang", [
+    (LeitstelleSagtNein("nicht_belegt"), "abgelehnt"), (LeitstelleWeg("Zeit um"), "gehirn_weg"), ({}, "fehler")],
+    ids=["nein", "weg", "leer"])
+def test_ein_bericht_der_nicht_kommt_steht_mit_seinem_grund_da(mit_protokoll, antwort, ausgang):
+    b = mit_protokoll()
+    b.klient.berichte = [antwort]
+    b.sprich("Bericht")
+    b.satz_vorbei()
+    assert [z["ausgang"] for z in b.zeilen()] == [ausgang]
+
+
+@pytest.mark.parametrize("wo", ["beginnen", "beenden", "erkennen"])
+def test_ein_ausfall_von_mikrofon_oder_erkenner_ist_ein_fehler_ohne_messwerte(mit_protokoll, wo):
+    b = mit_protokoll()
+    if wo == "erkennen":
+        b.sprich(ErkennerFehler("Das Modell fehlt."))
+    else:
+        b.mikrofon.fehler[wo] = AufnahmeFehler("Kein Ton.")
+        b.ablauf.druck()
+        b.ablauf.los()
+    b.satz_vorbei()
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["erkennung_s"], zeile["durchgaenge"]) == ("fehler", "keine", None, None)
+    assert zeile["ton_s"] == (0.1 if wo == "erkennen" else None)
+    assert zeile["seit_loslassen_ms"] == (None if wo == "beginnen" else 0)
+
+
+@pytest.mark.parametrize("ende", ["stopp", "anzeige_ausgefallen", "schliessen"])
+@pytest.mark.parametrize("phase", ["aufnahme", "erkennen", "unsinn", "bedenkzeit"])
+def test_ein_abgebrochener_satz_steht_als_abgebrochen_da(mit_protokoll, monkeypatch, phase, ende):
+    monkeypatch.setattr(modul, "SCHLIESSEN_S", 0.05)
+    b = mit_protokoll(bedenkzeit_s=30)
+    if phase == "aufnahme":
+        b.ablauf.druck()
+    elif phase == "bedenkzeit":
+        b.sprich(SATZ)
+        b.bis_zeigt("verstanden", SATZ)
+    else:
+        b.erkenner.tor.zu()
+        b.sprich(SATZ if phase == "erkennen" else Erkannt("", "de", -9.0, 1.0))
+        assert b.erkenner.tor.da.wait(5)
+    getattr(b.ablauf, ende)()
+    b.erkenner.tor.auf()
+    b.satz_vorbei()
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["bis_start_ms"]) == ("abgebrochen", "keine", None)
+    assert zeile["seit_loslassen_ms"] == (None if phase == "aufnahme" else 0)
+
+
+def test_ein_ersetzter_satz_und_sein_nachfolger_haben_je_eine_zeile(mit_protokoll):
+    b = mit_protokoll(bedenkzeit_s=30)
+    b.sprich(SATZ)
+    b.bis_zeigt("verstanden", SATZ)
+    b.sprich("Stopp")
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert [z["ausgang"] for z in b.zeilen()] == ["abgebrochen", "stopp"]
+
+
+@pytest.mark.parametrize("grund, gehalten_s, ausgaenge", [
+    ("zu_kurz", 0.1, []), ("kombination", 0.1, []), ("kombination", 0.4, ["abgebrochen"]), ("zu_lang", 60, ["zu_lang"])])
+def test_verworfene_aufnahmen_zaehlen_nur_wenn_jemand_gesprochen_haben_kann(mit_protokoll, grund, gehalten_s, ausgaenge):
+    """Sonst schriebe mit ``strg_rechts`` jedes Kopieren eine Zeile."""
+    b = mit_protokoll()
+    b.ablauf.druck()
+    b.jetzt += gehalten_s
+    b.ablauf.abbruch(grund)
+    b.satz_vorbei()
+    assert [z["ausgang"] for z in b.zeilen()] == ausgaenge
+
+
+def test_laesst_sich_das_mikrofon_nach_dem_antippen_nicht_schliessen_steht_es_da(mit_protokoll):
+    b = mit_protokoll()
+    b.mikrofon.fehler["verwerfen"] = AufnahmeFehler(NICHT_ZU)
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.satz_vorbei()
+    assert [z["ausgang"] for z in b.zeilen()] == ["fehler"]
+
+
+def test_auch_beim_schliessen_geht_keine_zeile_verloren(mit_protokoll):
+    """Der Arbeiter ist da schon weg."""
+    b = mit_protokoll()
+    b.mikrofon.tore["beginnen"].zu()
+    b.mikrofon.fehler["beginnen"] = AufnahmeFehler("Geht nicht auf.")
+    taste = threading.Thread(target=b.ablauf.druck)
+    taste.start()
+    assert b.mikrofon.tore["beginnen"].da.wait(5)
+    b.ablauf.schliessen()
+    b.mikrofon.tore["beginnen"].auf()
+    taste.join(5)
+    assert [z["ausgang"] for z in b.zeilen()] == ["fehler"]
+
+
+def test_verarbeite_schreibt_auch_eine_zeile(mit_protokoll):
+    b = mit_protokoll()
+    b.erkenner.saetze.append(SATZ)
+    b.ablauf.verarbeite(np.zeros(8000, dtype="float32"))
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["ton_s"], zeile["seit_loslassen_ms"]) == ("uebergeben", 0.5, 0)
+
+
+def test_ein_schreibfehler_haelt_keinen_satz_auf(mit_protokoll, caplog):
+    b = mit_protokoll()
+    b.datei.mkdir()
+    b.gib_auftrag()
+    b.gib_auftrag(ZWEITER)
+    b.ende()
+    assert b.klient.auftraege == [SATZ, ZWEITER] and b.texte("fehler") == []
+    assert "Protokoll" in caplog.text and SATZ not in caplog.text
+
+
+def test_geschrieben_wird_ohne_sperre_und_nie_im_tasten_faden(buehne):
+    """Hängt die Platte, müssen Esc und der Verfolger weiter gehen."""
+    frei, faeden = [], []
+
+    class Langsam:
+        def schreibe(self, **werte):
+            faeden.append(threading.current_thread().name)
+
+            def greif():
+                frei.append(b.ablauf._sperre.acquire(timeout=2))
+                if frei[-1]:
+                    b.ablauf._sperre.release()
+
+            anderer = threading.Thread(target=greif)
+            anderer.start()
+            anderer.join(5)
+
+    b = buehne(protokoll=Langsam())
+    b.gib_auftrag()
+    for satz in ("Stopp", Erkannt("", "de", -9.0, 1.0), RuntimeError("x")):
+        b.sprich(satz)
+        b.satz_vorbei()
+        bis(lambda: b.ablauf._halt_bei is None, "Ende des Stopps")
+    b.mikrofon.fehler["beginnen"] = AufnahmeFehler("Geht nicht auf.")
+    b.ablauf.druck()
+    b.ende()
+    assert frei == [True] * 5 and faeden == ["sprache-arbeiter"] * 5

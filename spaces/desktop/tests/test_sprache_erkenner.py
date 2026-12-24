@@ -111,6 +111,52 @@ def test_im_log_stehen_messwerte_und_nie_der_satz(caplog):
     assert "Geheim" not in caplog.text
 
 
+class Uhr:
+    """Steht, bis das Modell rechnet."""
+
+    def __init__(self) -> None:
+        self.jetzt = 1000.0
+
+    def __call__(self) -> float:
+        return self.jetzt
+
+
+class LangsamesModell(Modell):
+    """Laden kostet 100 s, Sprache raten 2 s, Erkennen 3 s."""
+
+    def __init__(self, uhr, *abschnitte, **angaben):
+        super().__init__(*abschnitte, **angaben)
+        self.uhr = uhr
+
+    def fabrik(self, *args, **angaben):
+        self.uhr.jetzt += 100
+        return super().fabrik(*args, **angaben)
+
+    def transcribe(self, ton, **angaben):
+        self.uhr.jetzt += 2
+        return super().transcribe(ton, **angaben)
+
+    def _lies(self, abschnitte):
+        self.uhr.jetzt += 3
+        yield from super()._lies(abschnitte)
+
+
+@pytest.mark.parametrize("anteil, durchgaenge, dauer", [(0.99, 1, 5.0), (0.4, 2, 7.0)], ids=["klar", "unklar"])
+def test_das_erkannte_nennt_vermutung_durchgaenge_und_dauer_ohne_das_laden(anteil, durchgaenge, dauer):
+    uhr = Uhr()
+    modell = LangsamesModell(uhr, abschnitt(" Open"), sprache="en", anteil=anteil, erzwungen=(abschnitt(" Offen"),))
+    erkenner = WhisperErkenner("small", sprache="de", fabrik=modell.fabrik, uhr=uhr)
+    for _ in range(2):                  # beim ersten Mal lädt es das Modell
+        erkannt = erkenner.erkenne(TON)
+        assert (erkannt.durchgaenge, erkannt.geraten, erkannt.anteil) == (durchgaenge, "en", anteil)
+        assert erkannt.dauer_s == dauer
+
+
+def test_ohne_messung_gelten_die_vorgaben():
+    erkannt = Erkannt("Hallo", "de", -0.2, 0.0)
+    assert (erkannt.geraten, erkannt.anteil, erkannt.dauer_s, erkannt.durchgaenge) == ("", 0.0, 0.0, 1)
+
+
 def test_sicherheit_wiegt_nach_dauer_und_kein_ton_ist_das_hoechste():
     modell = Modell(abschnitt(" a", 0.0, 3.0, avg_logprob=-0.2, no_speech_prob=0.7),
                     abschnitt(" b", 3.0, 4.0, avg_logprob=-1.0, no_speech_prob=0.1))
@@ -126,7 +172,7 @@ def test_abschnitte_ohne_dauer_teilen_nicht_durch_null():
 
 def test_ohne_abschnitte_ist_nichts_erkannt():
     erkannt = WhisperErkenner("small", fabrik=Modell(sprache="en").fabrik).erkenne(TON)
-    assert erkannt == Erkannt(text="", sprache="en", sicherheit=-9.0, kein_ton=1.0)
+    assert (erkannt.text, erkannt.sprache, erkannt.sicherheit, erkannt.kein_ton) == ("", "en", -9.0, 1.0)
     assert unsinn(erkannt) == "nichts_verstanden"
 
 
