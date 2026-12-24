@@ -259,6 +259,9 @@ $Dienste = @(
         # der Wert wird beim Ausrollen von Felix festgelegt, bis dahin gilt die Vorgabe im Code (40).
         Env  = @{ TON_STIMMEN_ORDNER = 'E:\marketing-stimmen'; WERKBANK_ROWBOAT_QUELLEN = ''; WERKBANK_ERKLAER = '1';
                   WERKBANK_STIMME = 'elevenlabs'; ELEVENLABS_FORMAT = 'mp3_44100_192'
+                  # Lippen-Bewegung fuer Personen-Figuren: nur wenn die Lippen-Laufzeit am selben Rechner laeuft.
+                  # Ohne die Zeile ist der Baustein aus; Videos einer Marke mit einer Person als Figur warten dann.
+                  # WERKBANK_LIPPEN_URL = 'http://127.0.0.1:8901'
                   TON_ELEVENLABS_STIMMEN = '{"standard": "onwK4e9ZLuTAKqWW03F9"}'
                   WERKBANK_FIGUR = 'tux'
                   # Stilprofil der Marke (15.12.2026): dieselbe Ablage wie der Marken-Assistent; leer = ohne Unterlagen-Stil
