@@ -470,8 +470,9 @@ def _elements() -> dict[str, Any]:
     ``gesperrt`` und den Grund, keine Elemente und keinen Titel. Geprueft werden bis zu 200 Elemente (ein
     Kennwortfeld steht oft erst weit hinten), hinaus gehen hoechstens ``MAX_ELEMENTE``.
 
-    Nennt Windows das Programm nicht, kommt die Antwort ohne Titel und Elemente, mit ``programm_unbekannt``, und
-    zaehlt nicht als Hinsehen. Kein Fehler: Das Gehirn holt dann noch das Zielprogramm nach vorn.
+    Nennt Windows das Programm nicht, bleiben ``fenster`` und ``elemente`` leer, dazu ``programm_unbekannt``; das zaehlt
+    nicht als Hinsehen. Kein Fehler: Das Gehirn holt dann noch das Zielprogramm nach vorn. In ``sichtbare_fenster`` steht
+    das Fenster wie jedes andere, mit seinem Titel, sofern der nicht auf der Sperrliste steht.
     """
     try:
         aktiv, sperre = _fenster_pruefen()
