@@ -87,11 +87,26 @@ Eine Adresse im eigenen Netz wird nie gelesen. „Ort unbekannt“ nach jedem Kl
 abgefragt.
 
 Die Abfrage vor der Bestätigung ist die eine Abweichung vom Satz „vor der Bestätigung geht nichts ans
-Hilfsprogramm“: Sie liest nur, startet nie einen Prozess, und ihre Antwort (darin Titel und Adressen aller offenen
-Tabs) verlässt die Brücke nicht und steht in keinem Log.
+Hilfsprogramm“: Sie liest nur, die Brücke startet dafür nie ihr Hilfsprogramm, und ihre Antwort (darin Titel und
+Adressen aller offenen Tabs) verlässt die Brücke nicht und steht in keinem Log der Brücke. Was das Programm dabei
+selbst tut, liegt nicht in ihrer Hand: Es startet seinen Hintergrundprozess neu, wenn er fehlt, und hängt sich an
+den Tab, den es abfragt.
+
+**Grenze: eingebettete Rahmen.** `snapshot` und `find` lesen Rahmen mit, die eine Seite einbettet, auch von anderen
+Rechnern (Werbung, eingebettete Anmeldung; denkbar auch eine Adresse im eigenen Netz). Die Brücke prüft nur die
+Adresse des Tabs. Die Zusage „nur von einem gezeigten Rechner“ gilt also für die Seite, nicht für alles, was sie
+einbettet. Schließen ließe sich das nur im Programm oder mit einem Lese-Befehl, der Rahmen auslässt; das ist nicht
+gebaut.
 
 Grenze: Zwischen zwei Abfragen kann der Betreiber dem Programm einen seiner Tabs übergeben. Der nächste Befehl
 desselben Aufrufs liefe dann dort; sein Ergebnis bliebe zurück. Ganz schließen ließe sich das nur im Programm.
+
+**Dialoge.** Öffnet eine Seite ein Dialogfenster, scheitert im Programm jeder Lese-Befehl, auch die Abfrage. Die
+Brücke meldet das in einem festen Satz, gibt den Tab auf und öffnet beim nächsten Aufruf einen neuen. Der Befehl
+`dialog` aus der Tabelle hilft dabei nicht (er ist ohnehin „handeln“ und abgeschaltet).
+
+**Alte Tabs.** Die Brücke schließt keinen Tab. Gibt sie einen auf (Dialog, fremder aktueller Tab, unklare Antwort),
+bleibt er im Chrome offen, bis der Betreiber ihn schließt.
 
 **Zustand der Erweiterung.** Fehlt der Browser, wartet die Erweiterung auf die Freigabe oder ist sie pausiert,
 antwortet das Programm mit einem festen Satz. Die Brücke erkennt nur diese ganzen Antworten, nie Text mitten in
@@ -104,7 +119,11 @@ zur Bestätigung erscheint dafür nicht.
 Benutzer, lauscht nur auf dem PC selbst, hält die Verbindung zur Erweiterung). Die Brücke beendet ihr Kind samt
 dessen Kindern; ob das den Hintergrundprozess immer trifft, ist erst am laufenden Programm zu sehen. Er endet sonst
 von selbst nach zehn Minuten ohne verbundenes Programm. Nutzt ein anderes Programm des Betreibers dieselbe
-Erweiterung, teilen sich beide diesen Prozess.
+Erweiterung, teilen sich beide diesen Prozess. Der Hintergrundprozess formt die Antworten; hat ihn ein anderes
+Programm in einer neueren Fassung gestartet, benutzt das Programm der Brücke ihn mit. Die Brücke liest deshalb nach
+jedem `tab new` die Version, die der Hintergrundprozess in seine eigene Datei schreibt, und arbeitet nur mit der
+festgelegten; ist die Datei nicht lesbar, steht ein Hinweis im Log und sie arbeitet weiter. Der Hintergrundprozess
+führt ein eigenes Log im Benutzerprofil, in dem Fehlertexte gescheiterter Schritte stehen können.
 
 **Feste Version.** `package.json` und `package-lock.json` (mit Prüfsummen) liegen unter
 `spaces/rowboat/pc_browser/werkzeug/`. Wo `node` und das Programm am PC liegen, steht in der Einstellungsdatei der

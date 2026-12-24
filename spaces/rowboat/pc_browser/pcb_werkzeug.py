@@ -18,6 +18,13 @@ nicht aus dessen Doku. Eine andere Version ist eine neue Änderung im Repo: ``ki
 - Das Programm startet beim ersten Werkzeugaufruf einen eigenen Hintergrundprozess (einer je Benutzer), der die
   Verbindung zur Erweiterung hält und nur auf dem PC selbst lauscht. Er endet mit dem Kindprozess der Brücke, wenn
   dieser ihn gestartet hat, sonst von selbst nach zehn Minuten ohne verbundenes Programm.
+- Dieser Hintergrundprozess formt die Antworten. Läuft schon einer in einer neueren Fassung (ein anderes Programm
+  am PC hat ihn gestartet), benutzt das Programm ihn mit. ``hintergrund_fassung`` liest seine Version aus der
+  Datei, die er selbst schreibt; die Brücke arbeitet nur mit der festgelegten.
+- Ist auf der Seite ein Dialog offen, scheitert jeder Lese-Befehl, auch ``get url``, mit einem festen Satz.
+
+Grenze, die am Programm liegt: ``snapshot`` und ``find`` lesen eingebettete Rahmen der Seite mit, auch solche von
+anderen Rechnern. Die Brücke prüft nur die Adresse des Tabs.
 """
 from __future__ import annotations
 
@@ -49,6 +56,7 @@ _KEIN_BROWSER = "No browser is connected. "
 _PAUSIERT = "The user paused Browser MCP. "
 _VERSIONEN = ("The Browser MCP extension is outdated. ", "The Browser MCP extension is newer than this server. ")
 _KEIN_TAB = "There's no tab yet"
+_DIALOG_ENDE = " is open. Answer it with `dialog accept` or `dialog dismiss` first"
 
 
 def tab_nummer(antwort: str) -> int | None:
@@ -87,7 +95,8 @@ def fehler_art(text: str | None) -> tuple[str, str | None]:
     """Ordnet eine Fehlerantwort des Programms ein: (``art``, Code der Kopplung oder ``None``).
 
     ``kein_browser``, ``kopplung``, ``pausiert`` und ``version`` nur, wenn die ganze Antwort der feste Satz des
-    Programms ist; ``kein_tab``, wenn eine gescheiterte Zeile den fehlenden Tab nennt; sonst ``sonst``.
+    Programms ist; ``kein_tab`` und ``dialog``, wenn eine gescheiterte Zeile den fehlenden Tab oder einen offenen
+    Dialog nennt; sonst ``sonst``.
     """
     if not isinstance(text, str) or not text:
         return "sonst", None
@@ -102,9 +111,28 @@ def fehler_art(text: str | None) -> tuple[str, str | None]:
             return "pausiert", None
         if text.startswith(_VERSIONEN):
             return "version", None
-    if any(zeile.startswith(f"{_KREUZ} step ") and _KEIN_TAB in zeile for zeile in zeilen):
+    gescheitert = [zeile for zeile in zeilen if zeile.startswith(f"{_KREUZ} step ")]
+    if any(_KEIN_TAB in zeile for zeile in gescheitert):
         return "kein_tab", None
+    if any(zeile.endswith(_DIALOG_ENDE) for zeile in gescheitert):
+        return "dialog", None
     return "sonst", None
+
+
+def hintergrund_fassung(umgebung: dict | None = None) -> str | None:
+    """Version des laufenden Hintergrundprozesses laut seiner eigenen Datei; ``None``, wenn sie nicht lesbar ist.
+
+    Die Datei liegt im Ordner des Programms im Benutzerprofil (``BROWSER_MCP_HOME`` überschreibt ihn). Sie enthält
+    auch den Zugang des Programms zu seinem Hintergrundprozess; gelesen wird nur die Version.
+    """
+    umgebung = os.environ if umgebung is None else umgebung
+    ordner = umgebung.get("BROWSER_MCP_HOME") or str(Path.home() / ".browsermcp")
+    try:
+        daten = json.loads(Path(ordner, "daemon.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    version = daten.get("version") if isinstance(daten, dict) else None
+    return version if isinstance(version, str) and version else None
 
 
 def kind_befehl(einstellung: Path) -> tuple[list[str] | None, str]:

@@ -11,7 +11,8 @@ antwortet nie; ``get sterben`` → beendet sich ohne Antwort; ``get fehler`` →
 Bild-Teil; ``get wechsel`` → liefert Text und steht danach auf ``anders.example``; ``click wechsel`` → Tab steht
 danach auf ``anders.example``; ``click nachinnen`` → auf ``http://localhost:8080/``; ``click tabtausch`` → ein
 fremder Tab (99) ist der aktuelle; ``click zu`` → kein Tab mehr; ``click kaputt`` → die Abfrage antwortet Unsinn;
-alles andere → ``ok: <befehl>``.
+``goto https://dialog.example/…`` → die Seite öffnet einen Dialog, die Abfrage scheitert daran wie im echten
+Programm; alles andere → ``ok: <befehl>``.
 
 ``--zustand-datei <datei>``: steht darin ``kein_browser``, ``kopplung``, ``kopplung_ohne_code``, ``pausiert`` oder
 ``erweiterung_alt``, antwortet jeder Werkzeugaufruf mit der Fehlermeldung des echten Programms dazu.
@@ -56,6 +57,7 @@ class Zustand:
         self.tab: int | None = None
         self.ort = LEER
         self.kaputt = False
+        self.dialog = False
 
 
 def _schreiben(objekt: dict[str, Any]) -> None:
@@ -73,7 +75,7 @@ def _fehler(text: str) -> dict[str, Any]:
 
 def _neuer_tab(z: Zustand) -> None:
     z.tabs += 1
-    z.tab, z.ort, z.kaputt = z.tabs, LEER, False
+    z.tab, z.ort, z.kaputt, z.dialog = z.tabs, LEER, False, False
 
 
 def _abfrage(z: Zustand) -> dict[str, Any]:
@@ -83,6 +85,10 @@ def _abfrage(z: Zustand) -> dict[str, Any]:
     if z.tab is None:
         return _fehler(f"\u2713 tab list\n{fremd}\n\u2717 step 2: get url \u2014 {KEIN_TAB}\n")
     eigen = f'* {z.tab} "Titel" \u2014 {z.ort} (yours)'
+    if z.dialog:
+        return _fehler(f"\u2713 tab list\n{fremd}\n{eigen}\n\u2717 step 2: get url \u2014 alert dialog "
+                       '"Hallo\\nWelt" is open. Answer it with `dialog accept` or `dialog dismiss` first\n'
+                       f'Page: {z.ort} \u2014 "Titel"')
     return _text(f"\u2713 tab list\n{fremd}\n{eigen}\n\u2713 get url\n{z.ort}")
 
 
@@ -98,6 +104,7 @@ def _werkzeug_ergebnis(befehl: str, z: Zustand) -> dict[str, Any]:
         adresse = befehl.split()[1]
         rechner = adresse.split("://", 1)[-1].split("/", 1)[0]
         z.ort = UMLEITUNG.get(rechner, adresse)
+        z.dialog = rechner == "dialog.example"
         return _text(f"ok: {befehl}")
     if befehl == "get title":
         return _text("Titel: Beispiel")

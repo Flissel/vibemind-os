@@ -633,6 +633,9 @@ Was der Anschluss tut:
 - Steht der Tab auf einer Adresse im eigenen Netz oder auf einer Seite des Browsers selbst, wird nie gelesen.
 - Hat der Betreiber einen anderen Tab zum aktuellen gemacht oder den Arbeits-Tab geschlossen, läuft kein Befehl
   dort; der nächste Aufruf öffnet einen neuen eigenen Tab.
+- Läuft am PC schon ein Hintergrundprozess des Programms in einer anderen Fassung (ein anderes Programm hat ihn
+  gestartet), arbeitet die Brücke nicht und sagt das.
+- Öffnet eine Seite ein Dialogfenster, sagt die Meldung das; der nächste Aufruf arbeitet in einem neuen Tab.
 - Wartet die Erweiterung auf die Freigabe, ist sie pausiert oder fehlt Chrome, sagt die Meldung das in einem
   festen Satz (bei der Freigabe mit dem sechsstelligen Code, den die Erweiterung zeigt). Am PC erscheint dafür kein
   Fenster zur Bestätigung.
@@ -807,6 +810,14 @@ Pause). Ohne sie gibt er die Meldungen trotzdem wörtlich weiter; sie sind für 
   Tab ab; erprobt ist das nur am Platzhalter.
 - Die Priorität 4 in der Aufgabe (gemessen wird sie erst nach 7.4) und ob das Anlegen der Aufgabe sie ohne erhöhte
   Rechte annimmt.
+- Eingebettete Rahmen: `snapshot` und `find` des Programms lesen Rahmen mit, die eine Seite einbettet, auch von
+  anderen Rechnern. Die Brücke prüft nur die Adresse des Tabs. Das ist eine bekannte Grenze, kein offener Test.
+- Die Brücke schließt keine Tabs. Aufgegebene Arbeits-Tabs bleiben im Chrome offen.
+- Wo der Hintergrundprozess seine Datei mit der Version ablegt, ist aus dem Quelltext gelesen (Ordner
+  `.browsermcp` im Benutzerprofil). Findet die Brücke sie nicht, schreibt sie „Fassung des Hintergrundprozesses
+  nicht lesbar“ ins Log und arbeitet ohne diese Prüfung weiter. Nach dem ersten Aufruf im Log nachsehen.
+- Der Hintergrundprozess führt im selben Ordner ein eigenes Log; darin können Fehlertexte gescheiterter Schritte
+  stehen. Die Brücke schreibt dort nichts und liest es nicht.
 - Die Antwort auf die Abfrage enthält am PC die Titel und Adressen aller offenen Tabs. Die Brücke wertet nur die
   Zeile des eigenen Tabs aus, gibt nichts davon zurück und schreibt nichts davon ins Log (Test dafür: nur am
   Platzhalter).

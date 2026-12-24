@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pc_browser"))
 
 import pcb_werkzeug  # noqa: E402
 from pcb_befehle import KLASSEN, Abgelehnt, einordnen  # noqa: E402
-from pcb_werkzeug import fehler_art, kind_befehl, stand, tab_nummer  # noqa: E402
+from pcb_werkzeug import fehler_art, hintergrund_fassung, kind_befehl, stand, tab_nummer  # noqa: E402
 
 WERKZEUG_ORDNER = Path(__file__).resolve().parents[1] / "pc_browser" / "werkzeug"
 HAKEN, KREUZ, STRICH = "\u2713", "\u2717", "\u2014"
@@ -152,6 +152,10 @@ def test_stand_seitentext_kann_keinen_tab_vortaeuschen():
     ("The Browser MCP extension is newer than this server. Use @browsermcp/mcp@latest", "version", None),
     (f"{HAKEN} tab list\n(no tabs)\n{KREUZ} step 2: get url {STRICH} There's no tab yet: use `goto <url>`",
      "kein_tab", None),
+    (f'{HAKEN} tab list\n{KREUZ} step 2: get url {STRICH} alert dialog "Hallo\\nWelt" is open. Answer it with '
+     f'`dialog accept` or `dialog dismiss` first\nPage: https://example.org/ {STRICH} "T"', "dialog", None),
+    (f"{HAKEN} get text\nalert dialog is open. Answer it with `dialog accept` or `dialog dismiss` first",
+     "sonst", None),                                           # nur eine gescheiterte Zeile des Programms zählt
     ("Fehler im Platzhalter", "sonst", None),
     ("", "sonst", None),
     (None, "sonst", None),
@@ -239,3 +243,24 @@ def test_kind_befehl_grund_nennt_nie_einen_pfad(tmp_path):
                   _einstellung(tmp_path, node=sys.executable, werkzeug_ordner=str(ordner))):
         grund = kind_befehl(datei)[1]
         assert str(tmp_path) not in grund and "\\" not in grund and "/" not in grund
+
+
+# --- Version des laufenden Hintergrundprozesses ------------------------------------------------------------------
+
+def test_hintergrund_fassung_liest_nur_die_version(tmp_path):
+    (tmp_path / "daemon.json").write_text(json.dumps({"port": 9010, "pid": 1, "version": "2.6.0", "token": "t"}),
+                                          encoding="utf-8")
+    assert hintergrund_fassung({"BROWSER_MCP_HOME": str(tmp_path)}) == "2.6.0"
+
+
+def test_hintergrund_fassung_ohne_lesbare_datei_ist_none(tmp_path, monkeypatch):
+    assert hintergrund_fassung({"BROWSER_MCP_HOME": str(tmp_path)}) is None
+    for inhalt in ("{", "[]", '{"version": 5}', '{"version": ""}', '{"port": 9010}'):
+        (tmp_path / "daemon.json").write_text(inhalt, encoding="utf-8")
+        assert hintergrund_fassung({"BROWSER_MCP_HOME": str(tmp_path)}) is None, inhalt
+    # Ohne die Variable gilt der Ordner im Benutzerprofil.
+    heim = tmp_path / "heim"
+    (heim / ".browsermcp").mkdir(parents=True)
+    (heim / ".browsermcp" / "daemon.json").write_text('{"version": "2.5.0"}', encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: heim))
+    assert hintergrund_fassung({}) == "2.5.0"

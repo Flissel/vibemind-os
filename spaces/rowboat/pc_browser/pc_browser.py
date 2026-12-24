@@ -54,8 +54,10 @@ from pcb_werkzeug import (  # noqa: E402
     ABFRAGE,
     ARGUMENT,
     TAB_NEU,
+    VERSION,
     WERKZEUG,
     fehler_art,
+    hintergrund_fassung,
     kind_befehl,
     stand,
     tab_nummer,
@@ -91,6 +93,10 @@ _TAB_GEWECHSELT = "Der Arbeits-Tab der Brücke ist nicht mehr der aktuelle Tab. 
 _TAB_GESCHLOSSEN = "Der Arbeits-Tab ist geschlossen worden. Den Aufruf mit goto neu senden."
 _PAUSIERT = "Browser MCP ist am PC pausiert. Der Betreiber muss in der Erweiterung auf „Resume“ klicken."
 _VERSION = "Erweiterung und Browser-Werkzeug am PC passen nicht zusammen. Das richtet der Betreiber am PC."
+_ANDERE_FASSUNG = ("Am PC läuft das Browser-Werkzeug in einer anderen Fassung als der geprüften; ein anderes "
+                   "Programm hat es gestartet. Das richtet der Betreiber am PC.")
+_DIALOG = ("Die Seite hat ein Dialogfenster geöffnet; solange es offen ist, lässt sich dort nichts lesen. Der "
+           "nächste Aufruf arbeitet in einem neuen Tab.")
 _UNLESBAR = {"ok": False, "meldung": "Anfrage nicht lesbar"}
 
 log = logging.getLogger("pc_browser")
@@ -175,6 +181,7 @@ class Dienst:
                  befehl_zeitlimit_s: float = BEFEHL_ZEITLIMIT_S,
                  aufloesen: Callable[[str], list[str]] | None = None,
                  aufloesen_zeitlimit_s: float = AUFLOESEN_ZEITLIMIT_S,
+                 fassung: Callable[[], str | None] | None = None,
                  uhr: Callable[[], float] = time.monotonic) -> None:
         self._erlaubnis = erlaubnis
         self._kind = kind
@@ -184,6 +191,8 @@ class Dienst:
         self._aufloesen_zeitlimit_s = aufloesen_zeitlimit_s
         self._uhr = uhr
         self._sperre = threading.Lock()
+        # Liest die Version des laufenden Hintergrundprozesses des Programms; ``None`` als Rückgabe: unbekannt.
+        self._fassung = fassung
         self._tab_offen = False
         self._tab_start = 0      # ``kind.starts`` der Instanz, in der der Arbeits-Tab offen ist
         self._tab_nr: int | None = None   # Nummer des Arbeits-Tabs laut Antwort auf ``TAB_NEU``
@@ -304,6 +313,15 @@ class Dienst:
                 nummer = tab_nummer(antwort)
                 if nummer is None:
                     raise KindFehler("antwort")
+                # Die Antworten formt der Hintergrundprozess des Programms. Hat ihn ein anderes Programm in einer
+                # anderen Fassung gestartet, sind sie ungeprüft: dann läuft kein Befehl. Nach ``TAB_NEU`` läuft er
+                # sicher; wechselt er später, verliert die Brücke ihren Tab und kommt wieder hier vorbei.
+                if self._fassung is not None:
+                    laeuft = self._fassung()
+                    if laeuft is None:
+                        self._log.warning("Fassung des Hintergrundprozesses nicht lesbar – nicht geprüft")
+                    elif laeuft != VERSION:
+                        raise KindFehler("fassung")
                 self._tab_start = kind.starts
                 self._tab_nr = nummer
                 self._tab_offen = True
@@ -342,7 +360,7 @@ class Dienst:
         except KindFehler as e:
             self._tab_unbekannt()
             programm = fehler_art(e.text) if e.art == "werkzeug" else ("sonst", None)
-            if not kind.laeuft() or kind.starts != self._tab_start or programm[0] == "kein_tab":
+            if not kind.laeuft() or kind.starts != self._tab_start or programm[0] in ("kein_tab", "dialog"):
                 self._tab_offen = False
             return self._kindfehler(e.art, wort_jetzt, chrome_frage, _ergebnisse(gelesen), programm)
         ergebnisse = _ergebnisse(gelesen)
@@ -356,6 +374,11 @@ class Dienst:
         Namensauflösung geprüft) oder hat ihn als unbekannt gemeldet, und der Aufruf endet ohne Fenster, wenn der
         Tab auf einer Adresse steht, die über die Brücke nie gelesen wird. Immer ohne Fenster endet er, wenn die
         Erweiterung nicht bereit ist.
+
+        Die Abfrage startet nie den Kindprozess. Was das Programm dabei selbst tut, liegt nicht in der Hand der
+        Brücke: Es startet seinen Hintergrundprozess neu, wenn er fehlt, hängt sich an den Tab, den es abfragt,
+        und übernimmt einen Tab, den der Betreiber ihm inzwischen übergeben hat (den die Brücke dann als fremd
+        erkennt).
         """
         try:
             gefunden = stand(kind.rufen(WERKZEUG, {ARGUMENT: ABFRAGE}, min(VORAB_ZEITLIMIT_S, self._rest(ende)),
@@ -442,6 +465,10 @@ class Dienst:
         """
         if art == "start":
             return _aus("nicht_eingerichtet", _NICHT_EINGERICHTET, ergebnisse=ergebnisse)
+        if art == "fassung":
+            return _aus("version", _ANDERE_FASSUNG, ergebnisse=ergebnisse)
+        if programm[0] == "dialog":
+            return _aus("dialog", _DIALOG, ergebnisse=ergebnisse)
         if programm[0] == "kein_browser":
             return _aus("chrome_nicht_verbunden", _CHROME_NICHT_VERBUNDEN, ergebnisse=ergebnisse)
         if programm[0] == "kopplung":
@@ -653,7 +680,8 @@ def main(argv: list[str] | None = None, *, tresor: Callable[[str], str | None] |
     # Das Browser-Programm startet erst beim ersten bestätigten Aufruf, und nur in der festgelegten Version aus dem
     # Ordner, den die Einstellung am PC nennt. Fehlt etwas davon, meldet jeder Aufruf „nicht eingerichtet“.
     befehl, grund = kind_befehl(einstellung)
-    dienst = Dienst(erlaubnis=erlaubnis, kind=Kind(befehl) if befehl else None, log=log)
+    dienst = Dienst(erlaubnis=erlaubnis, kind=Kind(befehl) if befehl else None, log=log,
+                    fassung=hintergrund_fassung)
     handler = handler_bauen(einst, schluessel, dienst)
     del schluessel
     # Tailscale kann bei der Anmeldung später kommen als dieser Dienst: Bindung bis zu 1 h wiederholen.

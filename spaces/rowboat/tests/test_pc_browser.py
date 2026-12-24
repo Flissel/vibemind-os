@@ -1224,3 +1224,53 @@ def test_main_baut_das_kind_aus_der_einstellung_und_startet_es_nicht(tmp_path, m
     pc_browser.main(["--log", str(log)], tresor=lambda n: "k", schlafen=lambda s: None, server_klasse=FalscherServer)
     assert gesehen["kind"] is None
     assert "eingerichtet: nein (andere Version)" in log.read_text(encoding="utf-8")
+
+
+def test_dialog_auf_der_seite_klare_meldung_und_danach_neuer_tab(tmp_path):
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e)
+    r = d.ausfuehren(["goto https://dialog.example/", "snapshot"], "z")
+    assert r == {"ok": False, "art": "dialog", "meldung": pc_browser._DIALOG, "ergebnisse": []}
+    assert "Hallo" not in json.dumps(r) and protokoll() == ["tab new", "goto https://dialog.example/"]
+    assert d.ausfuehren(["goto https://example.org", "get title"], "z")["ok"] is True
+    assert protokoll()[2:] == ["tab new", "goto https://example.org", "get title"]
+
+
+@pytest.mark.parametrize("laeuft, ok", [("2.5.0", True), ("2.6.0", False), ("2.4.9", False), (None, True)])
+def test_nur_mit_der_geprueften_fassung_des_hintergrundprozesses(tmp_path, laeuft, ok, caplog):
+    k = MerkKind()
+    d = Dienst(erlaubnis=Ja(), kind=k, log=logging.getLogger("fassung"), aufloesen=oeffentlich,
+               fassung=lambda: laeuft)
+    with caplog.at_level(logging.WARNING, logger="fassung"):
+        r = d.ausfuehren(["goto https://example.org", "snapshot"], "z")
+    if ok:
+        assert r["ok"] is True
+        assert ("nicht lesbar" in caplog.text) == (laeuft is None)            # unbekannt: Hinweis im Log, kein Halt
+    else:
+        assert (r["art"], r["meldung"], r["ergebnisse"]) == ("version", pc_browser._ANDERE_FASSUNG, [])
+        assert [b for b, _, _ in k.gerufen] == ["tab new"]                    # kein Befehl des Agenten ging hinaus
+        d.ausfuehren(["goto https://example.org"], "z")
+        assert [b for b, _, _ in k.gerufen] == ["tab new", "tab new"]         # und es bleibt dabei
+
+
+def test_main_gibt_dem_dienst_die_pruefung_der_fassung(tmp_path, monkeypatch):
+    gesehen: dict = {}
+
+    class FalscherServer:
+        def __init__(self, adresse, handler):
+            pass
+
+        def serve_forever(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    def dienst_merken(**kw):
+        gesehen.update(kw)
+        return Dienst(**kw)
+
+    monkeypatch.setattr(pc_browser, "Dienst", dienst_merken)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert pc_browser.main([], tresor=lambda n: "k", schlafen=lambda s: None, server_klasse=FalscherServer) == 0
+    assert gesehen["fassung"] is pc_browser.hintergrund_fassung
