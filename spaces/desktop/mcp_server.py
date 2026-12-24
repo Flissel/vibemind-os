@@ -736,11 +736,12 @@ def _beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
 def _eigene_aufgabe_beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
     """Schliesst die kurze Aufgabe von ``_app`` und ``_hand_klick``. Deren Ausgang steht hier schon fest.
 
-    Laesst sich die Datei nicht schreiben, bleibt es bei der Antwort; die Aufgabe laeuft dann ab.
+    Laesst sich die Datei nicht schreiben, bleibt es bei der Antwort; die Aufgabe laeuft dann ab. Hat sie jemand
+    waehrend des Wartens beendet, gilt dessen Eintrag.
     """
     try:
         _beenden(kennung, zustand=zustand, ergebnis=ergebnis)
-    except OSError:
+    except (aufgaben.AufgabenFehler, OSError):
         pass
 
 
@@ -751,8 +752,11 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     Modus, Ausgang. Not-Aus (STOP) und eine laufende Aufgabe lehnen ab, bevor etwas geschieht.
     Ohne VIBEMIND_DESKTOP_AUSFUEHREN=1 wird nur gebucht. Fenstertitel stehen nirgends.
     """
+    empfangen = _uhr()
     _nur(arguments, {"programm", "modus", "beleg"})
-    arguments = _ohne_beleg("desktop_app", arguments)
+    ohne = _ohne_beleg("desktop_app", arguments)
+    eingang = min(empfangen, _eingang(arguments))
+    arguments = ohne
     schluessel, modus = arguments.get("programm"), arguments.get("modus")
     if schluessel not in app_start.PROGRAMME:
         raise ToolError("eingabe_ungueltig: programm muss eines von " + ", ".join(app_start.PROGRAMME) + " sein")
@@ -773,11 +777,13 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
             halt = _stop_vor_dem_handeln()
             if halt:
                 meldung = halt
+            elif _zu_spaet(eingang):
+                meldung = "start_zu_spaet: der Rechner war zu langsam; nichts gestartet und nichts nach vorn geholt"
             elif trocken:
                 ok, meldung = True, "trocken: gebucht, nicht ausgeführt"
             else:
                 echt = True  # ab hier kann Windows gehandelt haben
-                ergebnis = app_start.ausfuehren(schluessel, modus)
+                ergebnis = app_start.ausfuehren(schluessel, modus, darf=lambda: _darf_weiter(kennung, eingang))
                 ok = ergebnis["getan"] in ("vorgeholt", "gestartet")
                 meldung = app_start.meldung(ergebnis)
         except app_start.AppFehler as exc:
@@ -1103,6 +1109,19 @@ def _zu_spaet(eingang: float) -> bool:
     return _uhr() - eingang > ANTWORT_FRIST_S
 
 
+def _darf_weiter(kennung: str, eingang: float) -> bool:
+    """Darf ein App-Start noch auf sein Fenster warten und es nach vorn holen?
+
+    Nein nach STOP, wenn die Aufgabe beendet oder abgelaufen ist, wenn das Buch nicht lesbar ist, und wenn das
+    Gehirn bald aufgibt: Die Zeit nach ``ANTWORT_FRIST_S`` bleibt fuer das Buchen und die Antwort.
+    """
+    try:
+        aufgaben.noch_erlaubt(kennung)
+    except (aufgaben.AufgabenFehler, OSError):
+        return False
+    return not _zu_spaet(eingang)
+
+
 def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
     empfangen = _uhr()
     _nur(arguments, {"task", "beleg"})
@@ -1207,7 +1226,7 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 meldung = "trocken: gebucht, nicht ausgeführt"
             else:
                 echt = True
-                ausgang = app_start.ausfuehren(ins_buch["programm"], art)
+                ausgang = app_start.ausfuehren(ins_buch["programm"], art, darf=lambda: _darf_weiter(kennung, eingang))
                 ok = ausgang["getan"] in ("vorgeholt", "gestartet")
                 meldung = app_start.meldung(ausgang)
         elif art == "wait":

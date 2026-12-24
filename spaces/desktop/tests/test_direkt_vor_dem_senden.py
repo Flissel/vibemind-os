@@ -56,7 +56,7 @@ class Aufbau(unittest.TestCase):
             self.waehrend()
             return {"success": True, "window": {"title": "Notizen", "hwnd": self.dienst_hwnd}, "elements": []}
 
-        def ausfuehren(programm, modus):
+        def ausfuehren(programm, modus, **_):
             self.gestartet.append((programm, modus))
             return {"getan": "vorgeholt", "fenster_da": True, "vorn": True, "gesperrt_uebersprungen": 0}
 

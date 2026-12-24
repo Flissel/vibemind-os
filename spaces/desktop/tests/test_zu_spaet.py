@@ -51,7 +51,7 @@ class ZuSpaetTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def programm(self, schluessel, modus):
+    def programm(self, schluessel, modus, **_):
         self.aufrufe.append(f"app {schluessel}")
         raise self.server.app_start.AppFehler("start_fehlgeschlagen: Attrappe")
 
@@ -99,6 +99,31 @@ class ZuSpaetTests(unittest.TestCase):
                                                                   "why": "x"})
         self.assertIs(gebucht["schritt"]["ok"], True)
         self.assertEqual(len(self.aufrufe), 1)
+
+    def test_ein_zu_spaeter_app_aufruf_startet_nichts_und_schliesst_seine_aufgabe(self) -> None:
+        for modus in ("oeffnen", "vorholen"):
+            for langsam in ("beginnen", "schritt_beginnen"):
+                with self.subTest(modus=modus, langsam=langsam):
+                    with self.dauert(langsam, 46):
+                        stand = self.server.call_tool("desktop_app", {"programm": "word", "modus": modus})
+                    self.assertEqual((stand["ok"], stand["echt"], stand["getan"]), (False, False, "nichts"))
+                    self.assertTrue(stand["meldung"].startswith("start_zu_spaet: "), stand["meldung"])
+                    self.assertEqual(self.aufrufe, [])
+                    buch = self.server.aufgaben.letzte()
+                    self.assertEqual((buch["zustand"], buch["schritte"][0]["ok"]), ("fehlgeschlagen", False))
+
+    def test_ein_langsamer_app_aufruf_innerhalb_der_frist_wird_ausgefuehrt(self) -> None:
+        with self.dauert("beginnen", 40):
+            self.server.call_tool("desktop_app", {"programm": "word", "modus": "oeffnen"})
+        self.assertEqual(self.aufrufe, ["app word"])
+
+    def test_beim_app_aufruf_zaehlt_die_wartezeit_ab_dem_zeichen(self) -> None:
+        self.ersetzen(self.server, "beleg_pruefen", lambda *a, **k: True)
+        zeichen = f"{int(self.server.time.time()) - 30}.x"
+        with mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1"}), self.dauert("beginnen", 30):
+            stand = self.server.call_tool("desktop_app", {"programm": "word", "modus": "oeffnen", "beleg": zeichen})
+        self.assertTrue(stand["meldung"].startswith("start_zu_spaet: "), stand["meldung"])
+        self.assertEqual(self.aufrufe, [])
 
     def test_die_wartezeit_vor_dem_dienst_zaehlt_ab_dem_zeichen_des_gehirns(self) -> None:
         # OpenFang laesst Aufrufe nacheinander durch: 30 s Warten und 30 s hier sind fuer das Gehirn 60 s.
