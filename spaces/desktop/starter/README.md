@@ -343,8 +343,9 @@ geklappt hat.
   danach, wenn das Gehirn ausfällt.
 - **Echte Klicks ausschalten** (`VIBEMIND_DESKTOP_AUSFUEHREN` am Werkzeug-Dienst) hält einen echten Auftrag an, aber erst,
   wenn der Werkzeug-Dienst **neu gestartet** ist, denn er liest den Schalter nur beim Start. Danach merkt es das Gehirn in
-  etwa 5 Sekunden, antwortet der Dienst nur langsam, auch später. Wenn es eilt, einen der beiden Wege darüber nehmen. Wer echte
-  Klicks einschaltet, ändert an einem laufenden Trockenlauf nichts.
+  etwa 5 Sekunden. Hängt der Dienst, wartet eine Frage bis zum HTTP-Limit des Gehirns (`CAPABILITY_HTTP_TIMEOUT_S`, Vorgabe
+  60 Sekunden), und erst danach kommt die nächste: Dann dauert es gut eine Minute. Wenn es eilt, einen der beiden Wege darüber
+  nehmen. Wer echte Klicks einschaltet, ändert an einem laufenden Trockenlauf nichts.
 - **Den Starter beenden** (Strg+C): Er hält den Auftrag an. Das Programm kann dabei noch bis zu 4 Sekunden weiterlaufen.
   Wird der Starter abgeschossen, endet das Programm sofort mit ihm.
 - **Zweimal Esc** sehen Freefall und der Sprachdienst. Der Sprachdienst hält damit nur an, was er selbst übergeben hat, und
@@ -368,6 +369,13 @@ Desktop-Aufgabe ist nicht gelungen.“ Das hilft:
 2. **Wurde der Schlüssel getauscht?** Dann nimmt der Starter auch das Anhalten nicht an. Auf beiden Seiten denselben
    Schlüssel eintragen und den Starter neu starten. Liest das Gehirn ihn aus der Datei, merkt es den neuen von selbst. Steht
    er in seiner Umgebung, muss auch das Gehirn neu starten.
+
+**Ist der Schlüssel falsch oder fehlt er, sperrt schon ein Stopp den ganzen Desktop.** Ist am Gehirn die Adresse des Starters
+gesetzt, fragt es bei jedem Stopp auch dort nach. Nimmt der Starter den Schlüssel nicht an, gilt kein Stopp als bestätigt, auch
+wenn nur die Schleife lief. Nach „Stopp“ oder zweimal Esc setzt der Sprachdienst dann den Not-Aus, und kein Auftrag läuft
+mehr, bis die Datei `STOP` von Hand gelöscht ist. Fehlt der Schlüssel am Gehirn und läuft es im Container, geschieht das auch
+ohne laufenden Starter. Erst den Schlüssel richten, dann [`STOP` löschen](../sprache/README.md#not-aus), sonst setzt der
+nächste Stopp sie wieder.
 
 ## Gründe und was hilft
 
