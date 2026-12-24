@@ -211,9 +211,9 @@ Bestätigt das Gehirn einen Stopp nicht, legt der Sprachdienst die Datei `STOP` 
 liegt, führt der Werkzeug-Dienst keinen Schritt aus, auch keinen getippten.
 
 Ein [zweiter Ausführer](#zweiter-ausführer) klickt selbst, am Werkzeug-Dienst vorbei. Reagiert er auf den Stopp nicht, steht
-im Fenster: „Not-Aus gesetzt, aber das fremde Programm reagiert nicht. Bitte selbst eingreifen.“ Dann das Programm von Hand
-beenden. Das Gehirn versucht das Anhalten weiter, und zweimal Esc wirkt, bis es bestätigt ist. Nimmt das Gehirn danach
-keinen Auftrag an, das Gehirn neu starten.
+im Fenster: „Not-Aus gesetzt, aber das fremde Programm reagiert nicht. Bitte selbst eingreifen.“ Dann seinen
+[Starter neu starten](../starter/README.md#wenn-der-desktop-belegt-bleibt): Das Programm endet mit ihm, und das Gehirn nimmt
+wieder Aufträge an. Es versucht das Anhalten auch von selbst weiter, und zweimal Esc wirkt, bis es bestätigt ist.
 
 Den Ordner bestimmen:
 

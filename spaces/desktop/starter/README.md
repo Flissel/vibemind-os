@@ -44,7 +44,8 @@ Betreibers und kein Schritt dieser Anleitung. Danach hier noch einmal fragen.
 
 ### Am Starter
 
-Alle kommen aus der Umgebung. Ein falscher Wert beendet den Start mit einem Satz und Rückgabe 2.
+Alle kommen aus der Umgebung. Ein falscher Wert beendet den Start mit einem Satz und Rückgabe 2. Nur beim Schlüssel nicht: Ist
+er zu kurz oder seine Datei nicht lesbar, startet der Dienst, aber es gilt keiner, und er lehnt jede Anfrage ab.
 
 | Name | Vorgabe | Erlaubt |
 |---|---|---|
@@ -99,7 +100,8 @@ Das fremde Programm ist nicht eingerichtet. Seinen Ort nennt VIBEMIND_DESKTOP_FR
 Der Abo-Zugang ist nicht eingerichtet. Seine Adresse nennt VIBEMIND_DESKTOP_FREEFALL_ABO_URL.
 ```
 
-Steht dort auch „Es gilt kein Schlüssel“, stimmt der Pfad zur Schlüsseldatei nicht. „Port 8183 ist belegt“ heißt meistens:
+Steht dort auch „Es gilt kein Schlüssel“, stimmt der Pfad zur Schlüsseldatei nicht, oder der Schlüssel darin hat weniger als
+32 Zeichen. „Port 8183 ist belegt“ heißt meistens:
 Der Starter läuft schon.
 
 ### 3. Den Stand lesen
@@ -151,8 +153,8 @@ Vorher muss da sein:
 
 - **Freefall 0.3.0,** vom Betreiber selbst installiert. Neben dem Ordner `bin` mit `freefall-windows.exe` muss der Ordner
   `brain` liegen, darin `python\python.exe`.
-- **Eine eigene Instanz des Abo-Zugangs** mit eigenem Budget. Es gibt sie noch nicht
-  ([was dafür zu tun ist](#was-zum-ausrollen-gehört-und-nicht-getan-ist)).
+- **Eine eigene Instanz des Abo-Zugangs** mit eigenem Budget, und zwar in der Textfassung, die Bilder wegwirft. Es gibt sie noch
+  nicht ([was dafür zu tun ist](#was-zum-ausrollen-gehört-und-nicht-getan-ist)).
 - **Das Gehirn** mit den [Einstellungen von oben](#am-gehirn), einem Prozess (`BRAIN_HTTP_WORKERS=1`) und danach neu gestartet.
 
 Bitte in dieser Reihenfolge, und erst weiter, wenn ein Schritt klappt.
@@ -161,7 +163,58 @@ Bitte in dieser Reihenfolge, und erst weiter, wenn ein Schritt klappt.
 
 [Wie oben](#zuerst-sind-echte-klicks-an): Die Antwort muss „Trockenlauf“ enthalten. Sonst hier aufhören.
 
-### 2. Freefall und den Abo-Zugang nennen
+### 2. Prüfen, dass der Abo-Zugang Bilder wegwirft
+
+Beides kostet keinen Aufruf des Modells.
+
+**a) Welche Datei läuft?** Der Abo-Zugang nennt sie beim Start in seiner ersten Zeile. Je nach Start steht sie in seinem Fenster
+oder in seiner Log-Datei. Es muss `desktop-freefall` dastehen und am Ende `claude_code_openai_shim.py`:
+
+```text
+budget-waechter aktiv fuer desktop-freefall (shim: C:\…\.local\bin\claude_code_openai_shim.py)
+```
+
+**b) Wirft diese Datei Bilder weg?** Im zweiten Fenster, nach Schritt 1 „Vorbereiten“ von oben. In der letzten Zeile des Blocks
+muss derselbe Pfad stehen wie eben:
+
+```powershell
+$bildprobe = @'
+import http.client, json, os, sys, threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+for name in [n for n in os.environ if n.upper().startswith(("SHIM_", "VIBEMIND_"))]:
+    del os.environ[name]
+sys.dont_write_bytecode = True
+datei = Path(sys.argv[1])
+sys.path.insert(0, str(datei.parent))
+shim = __import__(datei.stem)
+beim_modell = []
+def statt_modell(**was):
+    beim_modell.append(was["transcript"])
+    raise shim.ShimError("nur eine Probe")
+shim.run_claude = statt_modell
+dienst = ThreadingHTTPServer(("127.0.0.1", 0), shim.Handler)
+threading.Thread(target=dienst.serve_forever, daemon=True).start()
+teile = [{"type": "text", "text": "Nur Text"},
+         {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]
+leitung = http.client.HTTPConnection("127.0.0.1", dienst.server_port, timeout=20)
+leitung.request("POST", "/v1/chat/completions", json.dumps({"messages": [{"role": "user", "content": teile}]}))
+leitung.getresponse().read()
+print("Bild verworfen" if beim_modell == ["User: Nur Text"] else "NICHT VERWENDEN: " + repr(beim_modell))
+'@
+$bildprobe | & $python - "$env:USERPROFILE\.local\bin\claude_code_openai_shim.py"
+```
+
+Der Block startet die Datei für einen Augenblick auf einem freien Port, schickt ihr einen Text mit einem erfundenen Bild und
+zeigt, was beim Modell angekommen wäre. Statt des Modells antwortet er selbst.
+
+Am Ende muss `Bild verworfen` dastehen; die zwei Zeilen davor gehören zur Probe. **Steht dort etwas anderes, hier
+aufhören.** Wird der Abo-Zugang geändert oder neu gestartet, noch einmal prüfen.
+
+Das prüft die Datei, nicht den laufenden Dienst. Ihn selbst zu fragen geht nicht ohne Aufruf des Modells, denn beide Fassungen
+melden sich gleich. Darum braucht es a) und b).
+
+### 3. Freefall und den Abo-Zugang nennen
 
 Im ersten Fenster, nach Schritt 1 „Vorbereiten“ von oben. Pfad und Port anpassen:
 
@@ -173,16 +226,16 @@ $env:VIBEMIND_DESKTOP_FREEFALL_ABO_URL = "http://127.0.0.1:8185/v1"
 
 Jetzt darf nur noch der Satz „Starter läuft auf …“ erscheinen.
 
-### 3. Den Stand lesen
+### 4. Den Stand lesen
 
 Im zweiten Fenster, Block von oben. Jetzt muss `"grund": null` dastehen.
 
-### 4. Den Editor vorbereiten
+### 5. Den Editor vorbereiten
 
 Alles speichern, was offen ist. Den Editor öffnen und leer lassen. Im Trockenlauf startet der Starter keine App, sie muss
 schon offen sein.
 
-### 5. Noch einmal prüfen, diesmal über den ganzen Weg
+### 6. Noch einmal prüfen, diesmal über den ganzen Weg
 
 Im zweiten Fenster diesen Block einfügen. Er merkt sich nur, wie ein Auftrag an Freefall geht, und sendet noch nichts. Läuft
 das Gehirn nicht unter `http://127.0.0.1:5000`, vorher `$env:VIBEMIND_SPRACHE_BRAIN_URL` setzen.
@@ -219,17 +272,29 @@ Nicht geschafft: Sage nur, ob echte Klicks an sind. Der Auftrag nennt keine App,
 ```
 
 **Steht bei `trocken` `False` oder `None`, hier aufhören.** Steht dort ein anderer Grund, hilft die
-[Tabelle](#gründe-und-was-hilft). Endet der Block mit `LeitstelleWeg`, läuft das Gehirn nicht. Endet er mit
-`nicht_belegt`, hat das Gehirn einen anderen Schlüssel.
+[Tabelle](#gründe-und-was-hilft).
 
-### 6. Der erste Auftrag
+Der Block kann auch mit einem Fehler enden:
+
+- `nicht_belegt`: Das Gehirn hat einen anderen Schlüssel. Es hat nichts angenommen.
+- `LeitstelleWeg`: Das Gehirn läuft nicht, oder es hat nicht rechtzeitig geantwortet. Dann kann der Auftrag trotzdem
+  angenommen sein: zuerst [anhalten](#anhalten), dann neu versuchen.
+
+**Strg+C beendet nur das Warten, nicht den Auftrag.** Er läuft weiter, bis er fertig ist oder jemand ihn
+[anhält](#anhalten).
+
+### 7. Der erste Auftrag
+
+Der Schalter kann seit eben umgelegt worden sein. Darum den Satz ohne App aus Schritt 6 **unmittelbar vorher noch einmal**
+schicken, und nur bei `trocken: True` gleich danach:
 
 ```powershell
 $bestelle | & $python - "Schreibe im Editor Hallo Welt"
 ```
 
 Das kann einige Minuten dauern. Danach steht `trocken: True` da und ein Bericht, der mit „Trockenlauf, nichts ausgeführt“
-oder „Nicht geschafft“ beginnt. Der Editor muss immer noch leer sein. Steht etwas darin, nicht weitermachen.
+oder „Nicht geschafft“ beginnt. **Steht dort `trocken: False`, hier aufhören:** Dann lief dieser
+Auftrag schon mit echten Klicks. Der Editor muss immer noch leer sein. Steht etwas darin, nicht weitermachen.
 
 Echte Klicks gehören nicht in diese Anleitung. Darüber entscheidet der Betreiber, wenn der Trockenlauf samt Anhalten
 geklappt hat.
@@ -254,7 +319,8 @@ Reißt nur die Verbindung zum Gehirn ab, beendet der Starter den Auftrag spätes
 ## Wenn der Desktop belegt bleibt
 
 Hält Freefall nicht an, startet das Gehirn keine neue Desktop-Aufgabe, auch keine für die Schleife. Jeder Auftrag endet dann
-mit „Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei. …“. Das hilft:
+mit „Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei. …“. So steht es im Fenster des Sprachdienstes
+und im Block oben. Bei einer im Chat getippten Aufgabe steht nur „Die Desktop-Aufgabe ist nicht gelungen.“ Das hilft:
 
 1. **Den Starter neu starten:** Strg+C, dann wieder `& $python -m spaces.desktop.starter`. Das Programm endet mit ihm, und
    das Gehirn gibt den Platz nach wenigen Sekunden frei.
@@ -264,11 +330,13 @@ mit „Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei.
 
 ## Gründe und was hilft
 
-Links steht, was die beiden Blöcke oben als `grund` zeigen. Der Bericht sagt dasselbe als Satz.
+Links steht, was die Blöcke oben als `grund` zeigen. Der Bericht sagt dasselbe als Satz. Hier steht, was auf dem Weg über
+Freefall entstehen kann; andere Gründe betreffen jede Desktop-Aufgabe.
 
 | Grund | Was hilft |
 |---|---|
 | `zweiter_nicht_erreichbar` | Starter starten; `VIBEMIND_DESKTOP_ZWEITER_URL` am Gehirn prüfen |
+| `zweiter_adresse_unzulaessig` | `VIBEMIND_DESKTOP_ZWEITER_URL` zeigt nicht auf diesen Rechner; [so muss sie lauten](#am-gehirn) |
 | `trockenlauf_nicht_moeglich` | Am Gehirn fehlt `VIBEMIND_DESKTOP_ZWEITER_URL`, oder die Adresse zeigt nicht auf diesen Rechner |
 | `zweiter_nicht_eingerichtet` | Adresse am Gehirn, Pfad zu Freefall oder Adresse des Abo-Zugangs fehlt oder stimmt nicht |
 | `zweiter_unvollstaendig` | Der Ordner `brain` neben `bin` fehlt; Freefall neu installieren |
@@ -281,6 +349,15 @@ Links steht, was die beiden Blöcke oben als `grund` zeigen. Der Bericht sagt da
 | `ziel_app_nicht_offen` | Trockenlauf: Die App vorher selbst öffnen |
 | `ziel_app_startet_nicht` | Die App von Hand öffnen und den Auftrag noch einmal geben |
 | `fenster_gesperrt` | Ein Fenster der App steht auf der Sperrliste; dieses Fenster schließen |
+| `zweiter_gescheitert` | Freefall hat es nicht geschafft. Am Bildschirm nachsehen, wie weit es kam, dann einfacher sagen oder von Hand erledigen |
+| `zweiter_abgebrochen` | Starter oder Freefall endete mitten im Auftrag, oder das Gehirn meldete sich 30 Sekunden lang nicht. Läuft der Starter noch? Am Bildschirm nachsehen, dann neu versuchen |
+| `zweiter_aufruf_falsch` | Ein Fehler im Starter oder eine andere Fassung von Freefall als 0.3.0; Fassung prüfen, sonst melden |
+| `zeitgrenze` | Der Auftrag dauerte zu lange, möglich sind höchstens etwa 7 Minuten; in kleinere Aufträge teilen |
+| `not_aus` | Die Datei `STOP` liegt im Aufgaben-Ordner; [so wird der Not-Aus aufgehoben](../sprache/README.md#not-aus) |
+| `gestoppt`, `von_aussen_beendet` | Jemand hat den Auftrag angehalten; nichts zu tun |
+| `aufgabenbuch_nicht_lesbar` | Der Werkzeug-Dienst antwortet nicht; läuft er? |
+| `freigabe_ausstehend` | Der Auftrag wartet in OpenFang auf eine Freigabe |
+| `schleife_abgebrochen` | Ein unerwarteter Fehler im Gehirn; in dessen Log nachsehen |
 | `braucht_bestaetigung` | [Siehe unten](#bestätigungen) |
 | `reagiert_nicht`, `maus_nicht_frei` | [Der Desktop bleibt belegt](#wenn-der-desktop-belegt-bleibt) |
 | `budget_erschoepft` | Das Tagesbudget für Freefall ist aufgebraucht |
@@ -293,8 +370,14 @@ Freefall plant mit einem Modell. Dorthin gehen über den Abo-Zugang:
 - Namen und Werte der Bedienelemente der **einen** App, die der Auftrag nennt, also auch Text, der dort in Feldern steht,
 - die Antworten des Modells, als Verlauf bei jeder weiteren Runde.
 
-**Auch im Trockenlauf.** Kein Bild, kein Ton und nichts aus anderen Fenstern: Das Bild, das Freefall mitschickt, verwirft der
-Abo-Zugang auf diesem PC. Freefall fragt vor dem ersten Mal nach einer Zustimmung dazu. Der Starter gibt sie bei jedem Aufruf
+**Auch im Trockenlauf.** Ton und Text aus anderen Fenstern gehören nicht dazu.
+
+**Freefall schickt aber auch ein Bild des Bildschirms mit.** Es bleibt nur dann auf diesem PC, wenn dort die Textfassung des
+Abo-Zugangs läuft (`claude_code_openai_shim.py`): Sie wirft Bilder weg und reicht nur Text weiter. Der Abo-Zugang des Marketings
+(`marketing_shim.py`) gibt Bilder an das Modell. Mit ihm verließe alles den Rechner, was auf dem Bildschirm zu sehen ist. Der
+Starter merkt den Unterschied nicht. Darum vorher [selbst prüfen](#2-prüfen-dass-der-abo-zugang-bilder-wegwirft).
+
+Freefall fragt vor dem ersten Mal nach einer Zustimmung dazu. Der Starter gibt sie bei jedem Aufruf
 mit (`--yes`), und Freefall merkt sie sich im Benutzerordner. Wer das nicht will, darf Freefall hier nicht eintragen.
 
 Den Auftrag und die Ausgabe von Freefall schreibt der Starter in kein Log. Auftrag und Bericht stehen im Aufgabenbuch auf
@@ -374,7 +457,10 @@ Schlüssel und ein Starter, der mitten im Auftrag stirbt. Fenster, App-Start und
    ```
 
 3. **Eine eigene Instanz des Abo-Zugangs** auf Port 8185, nur an `127.0.0.1`, die als `desktop-freefall` bucht
-   (`VIBEMIND_AGENT=desktop-freefall`).
+   (`VIBEMIND_AGENT=desktop-freefall`). Es muss die Textfassung sein: `scripts/brain_devops_shim.py` aus dem äußeren Repo. Sie
+   bucht das Budget und lädt `.local\bin\claude_code_openai_shim.py` aus dem Benutzerordner. `SHIM_MODUL` darf nicht gesetzt
+   sein, sonst lädt sie eine andere Datei. `SHIM_DUMP_DIR` auch nicht, sonst legt sie jede Anfrage samt Bild auf der Platte ab.
+   **Nicht nehmen:** `spaces/marketing/claw/shim/marketing_shim.py`, denn sie gibt Bilder an das Modell.
 4. **Freefall 0.3.0 installieren.** Das macht der Betreiber selbst.
 5. **Den Schlüssel** am Gehirn und am Starter hinterlegen, dazu `VIBEMIND_DESKTOP_ZWEITER_URL` am Gehirn.
 6. **Starter und Abo-Zugang in die Startliste** des Betriebs aufnehmen. Es gibt keine geplante Aufgabe und keinen Autostart.

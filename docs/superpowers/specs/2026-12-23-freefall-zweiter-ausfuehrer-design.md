@@ -64,6 +64,7 @@ Bei uns, Zweig `cc/desktop-sprache` (gebaut, noch nicht abgenommen):
 - Der Platzhalter prüft, ob an einer festen Adresse etwas lauscht; vorgesehen war Port 8181. Die Adresse darf
   auch der Rechner aus Sicht eines Containers sein, denn das Gehirn kann im Container laufen.
 - Unser Abo-Zugang am PC ist ein OpenAI-kompatibler Dienst. Er reicht nur Text weiter und verwirft Bilder.
+  Das gilt für die Textfassung (`claude_code_openai_shim.py`), nicht für die des Marketings (`marketing_shim.py`).
 - `spaces/desktop/probeaufgaben` enthält den Rahmen für den Vergleich mit drei Beispielen.
 
 ## Ziele, Nicht-Ziele, Anti-Ziele
@@ -148,14 +149,17 @@ Festlegungen der Koordination im Auftrag des Betreibers, soweit nicht anders ver
   am PC (`FREEFALL_OPENAI_COMPATIBLE_BASE_URL`) und die Höchstzahl der Planungsrunden (`FREEFALL_MAX_TURNS`,
   Vorgabe dort 6). Einen Schlüssel braucht es nicht. Ein abgerechneter Schlüssel scheidet aus.
 - F13: Die eigene Instanz des Abo-Zugangs bekommt einen eigenen Eintrag im Budget. Eine Planungsrunde ist ein Aufruf.
-- F14: Der Abo-Zugang verwirft das Bildschirmbild. Der Planer arbeitet mit der Tabelle der Bedienelemente, die als
+- F14: Der Abo-Zugang verwirft das Bildschirmbild. Bedingung: Es läuft die Textfassung (`claude_code_openai_shim.py`);
+  `marketing_shim.py` gibt Bilder an das Modell weiter und scheidet aus.
+  Der Planer arbeitet mit der Tabelle der Bedienelemente, die als
   Text in derselben Nachricht steht. Sie hat höchstens 150 Einträge, Namen und Werte sind auf 60 Zeichen gekürzt.
   Ob das für die Probeaufgaben reicht und ob unser Abo-Zugang die Anfrage von Freefall (gestreamt, Inhalt als Liste
   aus Bild und Text) annimmt, misst Stufe 0. Reicht es nicht, ist der nächste Versuch „Bild als Datei“ aus dem
   Entwurf vom 22.12., nicht ein abgerechneter Schlüssel.
 - F15: Die Sicherheitsprüfung von Freefall bleibt auf dem mitgelieferten Prüfer ohne Netz.
 - F16: Was den Rechner verlässt: der Auftrag, die Namen und Werte der Bedienelemente der einen Ziel-App und die
-  Antworten des Planers, über das Abo. Kein Bild, kein Ton, nichts aus anderen Fenstern. Der Client verlangt vor
+  Antworten des Planers, über das Abo. Kein Bild (nur unter der Bedingung aus F14), kein Ton, nichts
+  aus anderen Fenstern. Der Client verlangt vor
   dem ersten Bild eine Zustimmung zu den Empfängern; der Starter gibt sie mit `--yes` und schließt die Eingabe.
   Freefall merkt sich das in einer Datei im Benutzerordner. Grundlage ist die Abnahme dieses Entwurfs.
 
