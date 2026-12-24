@@ -140,10 +140,11 @@ def test_laesst_sich_die_karte_nicht_freigeben_gilt_der_satz_trotzdem():
 
 
 def test_kehrt_das_freigeben_still_zurueck_wird_es_wiederholt(monkeypatch):
-    monkeypatch.setattr(erkenner_modul.time, "sleep", lambda _: None)
+    pausen = []
+    monkeypatch.setattr(erkenner_modul.time, "sleep", pausen.append)
     r = Rechner()
     r.karte.taub = 3
-    assert r.satz() == "Karte"
+    assert r.satz() == "Karte" and pausen == [0.02] * 3
     assert r.karte.model_is_loaded is False and r.erkenner._karte is r.karte
 
 
@@ -165,6 +166,28 @@ def test_die_auf_der_karte_verlorene_zeit_steht_im_log(caplog):
 
     r.karte._schritt = langsam
     assert r.satz() == "Prozessor" and "nach 15.0 s" in caplog.text
+
+
+def test_auch_die_zeit_des_ladens_zaehlt_dazu(caplog):
+    r = Rechner(laden=RuntimeError("weg"))
+    echte = r.erkenner._fabrik
+
+    def langsam(*args, **angaben):
+        r.uhr.jetzt += 4
+        return echte(*args, **angaben)
+
+    r.erkenner._fabrik = langsam
+    assert r.satz() == "Prozessor" and "nach 4.0 s" in caplog.text
+
+
+def test_fehlt_das_paket_kommt_der_gewohnte_fehler(monkeypatch):
+    def fehlt():
+        raise ImportError("faster_whisper")
+
+    monkeypatch.setattr(erkenner_modul, "_paket", fehlt)
+    for frei in (VIEL, 0, None):
+        with pytest.raises(ErkennerFehler, match="nichts nachgeladen"):
+            WhisperErkenner("small", geraet="automatisch", frei=lambda: frei).erkenne(TON)
 
 
 def test_das_paket_wird_geladen_bevor_nach_dem_freien_speicher_gesehen_wird(monkeypatch):

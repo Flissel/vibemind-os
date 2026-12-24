@@ -100,7 +100,8 @@ Karte Vorrang, vor allem die Bilderzeugung:
 - Das Modell liegt nur während eines Satzes auf der Karte und dazwischen im Arbeitsspeicher. Vor jedem Satz sieht der Dienst
   nach, ob mindestens 2 GB frei sind (bei größeren Modellen als `small` und bei einem eigenen Modell-Ordner 6 GB, nicht gemessen).
 - Ist weniger frei, gibt es keine Karte oder tritt dort ein Fehler auf, erkennt der Prozessor denselben Satz. Nach einem
-  Fehler versucht der Dienst es fünf Minuten lang nicht wieder. Der Grund steht einmal im PowerShell-Fenster, und jede Zeile
+  Fehler versucht der Dienst es fünf Minuten lang nicht wieder. Der Grund steht einmal im PowerShell-Fenster (ein Fehler
+  bei jedem neuen Versuch), und jede Zeile
   mit Messwerten nennt mit `ort=`, wer gerechnet hat.
 - `grafikkarte` und `automatisch` rechnen gleich. Fehlt die Karte ganz, ist das nur bei `grafikkarte` eine Warnung.
 - Hängt die Karte, statt einen Fehler zu melden, wartet der Dienst mit. Eine Zeitgrenze gibt es nicht.
