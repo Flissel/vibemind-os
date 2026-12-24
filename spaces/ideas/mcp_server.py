@@ -454,6 +454,22 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "idea_prototyp_stand",
+        "description": (
+            "Look up the state of an existing prototype card and write it on the card; 'id' is the card. Never "
+            "orders anything. If the design service gives no answer the state becomes 'unbekannt' and 'stand_am' "
+            "keeps the time of the last known state. A failed or cancelled build is final and not looked up."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": _ID_SCHEMA_PATTERN},
+            },
+            "required": ["id"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "idea_verweis",
         "description": (
             "Create or refresh the card of a bubble that points to a result in another service: a 'konzept' in "
@@ -601,6 +617,8 @@ TOOLS: list[dict[str, Any]] = [
 # Datenbank; dort fassen die Ausloeser alle Schreibvorgaenge mit derselben Kennung zu
 # einer Aenderung zusammen, die aenderung_zurueck in einem Zug zuruecknimmt. Ohne
 # Kennung gilt ein Schreibvorgang wie bisher als Handaenderung.
+# Ohne idea_prototyp_stand: es laeuft beim Oeffnen der Idee von selbst; mit Kennung naehme "zurueck" den
+# geholten Stand zurueck statt der letzten Aenderung.
 CHANGE_WRITE_TOOLS = frozenset({
     "bubble_create", "bubble_update", "bubble_delete", "bubble_promote",
     "idea_create", "idea_update", "idea_delete", "idea_connect", "idea_disconnect",
@@ -2747,23 +2765,61 @@ def _prototyp_auffrischen(bubble_id: str, karte: Mapping[str, Any], titel: str) 
         metadata = _prototyp_metadata(karte)
         if metadata.get("auftrag") != auf_der_karte:
             raise ToolError(f"idea_prototyp_conflict: card {karte['id']} got another order meanwhile, nothing written")
-        auftrag = auf_der_karte
-        try:
-            if not _ist_auftrag(auftrag):  # andere Werkzeuge koennen die Karte veraendert haben
-                auftrag = ""
-                raise ToolError(ENTWURF_UNBEKANNT)
-            stand, fehler, ohne_marke, fassung, hinweise = _auftrag_zeigen(auftrag)
-        except ToolError as exc:
-            if str(exc) != ENTWURF_UNBEKANNT:
-                raise
-            stand, fehler = "fehler", "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
-            ohne_marke, fassung, hinweise = metadata.get("ohne_markenaussehen") is True, 0, 0
+        auftrag, stand, fehler, ohne_marke, fassung, hinweise = _stand_holen(metadata)
         inhalt = _prototyp_inhalt(karte, titel, auftrag, stand, fehler, ohne_marke, fassung)
         if not _weicht_ab(karte, inhalt) or _karte_schreiben(karte, inhalt):
             return {"auftrag": auftrag, "stand": stand, "fehler": fehler, "ohne_markenaussehen": ohne_marke,
                     "neu_bestellt": False, "ausgelassene_karten": 0, "hinweise": hinweise,
                     "bewertung_veraltet": _neuer_text(karte, inhalt)}
     raise ToolError(f"idea_prototyp_conflict: card {karte['id']} keeps changing, nothing written")
+
+
+def _stand_holen(metadata: Mapping[str, Any]) -> tuple[str, str, str, bool, int, int]:
+    """(auftrag, stand, fehler, ohne_markenaussehen, fassung, number of notes) of the order on a card."""
+    auftrag = metadata.get("auftrag")
+    try:
+        if not _ist_auftrag(auftrag):  # andere Werkzeuge koennen die Karte veraendert haben
+            auftrag = ""
+            raise ToolError(ENTWURF_UNBEKANNT)
+        return auftrag, *_auftrag_zeigen(auftrag)
+    except ToolError as exc:
+        if str(exc) != ENTWURF_UNBEKANNT:
+            raise
+        return (auftrag, "fehler", "Der Entwurfsdienst kennt diesen Auftrag nicht mehr",
+                metadata.get("ohne_markenaussehen") is True, 0, 0)
+
+
+def _idea_prototyp_stand(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Look up the state of a prototype card when its idea is opened: only metadata changes, nothing is ordered."""
+    _only_arguments(arguments, {"id"})
+    karten_id = _durable_id(arguments, "id")
+    karte = _karte_lesen(karten_id)
+    if karte is None:
+        raise ToolError("idea_not_found")
+    if not _ist_prototyp(karte):
+        raise ToolError("idea_not_a_prototype")
+    auftrag = _prototyp_metadata(karte).get("auftrag")
+    for versuch in range(2):
+        if versuch:  # wer dazwischen schrieb, hatte vielleicht die neuere Antwort: noch einmal fragen
+            karte = _prototyp_karte_lesen(karte.get("linked_idea_id"), karten_id)
+        metadata = _prototyp_metadata(karte)
+        if metadata.get("auftrag") != auftrag:
+            raise ToolError(f"idea_prototyp_conflict: card {karten_id} got another order meanwhile, nothing written")
+        if metadata.get("stand") in ("fehler", "abgebrochen"):  # endgueltig; bestellt wird nur auf Wunsch
+            neu = metadata
+        else:
+            try:
+                kennung, stand, fehler, ohne_marke, fassung, _ = _stand_holen(metadata)
+                neu = _prototyp_inhalt(karte, "", kennung, stand, fehler, ohne_marke, fassung)["metadata"]
+            except ToolError as exc:
+                if not str(exc).startswith("entwurfsdienst_"):  # eine fehlende Einstellung ist kein Stand
+                    raise
+                neu = {**metadata, "stand": "unbekannt"}
+        geschrieben = neu != metadata
+        if not geschrieben or _karte_schreiben(karte, {"metadata": neu}):
+            return {"karte": karten_id, "stand": neu["stand"], "stand_am": neu.get("stand_am"),
+                    "geschrieben": geschrieben}
+    raise ToolError(f"idea_prototyp_conflict: card {karten_id} keeps changing, nothing written")
 
 
 def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequence[Mapping[str, Any]],
@@ -3250,6 +3306,8 @@ def _call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
         return _document_write(arguments)
     if name == "idea_prototyp":
         return _idea_prototyp(arguments)
+    if name == "idea_prototyp_stand":
+        return _idea_prototyp_stand(arguments)
     if name == "idea_verweis":
         return _idea_verweis(arguments)
     if name == "idea_create":

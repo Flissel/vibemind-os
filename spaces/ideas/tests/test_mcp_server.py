@@ -73,6 +73,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
                 "bubble_rate",
                 "idea_document",
                 "idea_prototyp",
+                "idea_prototyp_stand",
                 "idea_verweis",
                 "bubble_wurzel",
                 "bubble_bewertung",

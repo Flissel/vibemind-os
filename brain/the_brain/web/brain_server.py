@@ -1699,6 +1699,10 @@ def create_app(testing: bool = False) -> FastAPI:
     from web.routers.desktop_klicks import router as desktop_klicks_router
     app.include_router(desktop_klicks_router)
 
+    # Ideen: Stand der Prototyp-Karte beim Oeffnen der Idee holen (nur lokal, nie aus Webseiten)
+    from web.routers.prototyp_stand import router as prototyp_stand_router
+    app.include_router(prototyp_stand_router)
+
     # Desktop-Leitstelle: Auftrag, Stand, Stopp, Bericht (nur lokal, nie aus Webseiten)
     from web.routers.desktop_leitstelle import router as desktop_leitstelle_router
     app.include_router(desktop_leitstelle_router)
