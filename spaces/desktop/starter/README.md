@@ -149,12 +149,16 @@ Im Trockenlauf soll Freefall die App nur lesen und planen, aber weder klicken no
 darum nur mit einem leeren Editor probieren. Auch im Trockenlauf [verlässt etwas den Rechner](#was-den-rechner-verlässt),
 und jede Planungsrunde kostet einen Aufruf des Abos.
 
+**Der Trockenlauf schützt nicht vor fremdem Text.** Auch hier liest das Modell, was in der App steht. Steht dort eine Anweisung,
+kann es ihr folgen. Darum darf es auf diesem PC keine Werkzeuge haben ([Schritt 2](#2-prüfen-was-der-abo-zugang-zulässt)).
+
 Vorher muss da sein:
 
 - **Freefall 0.3.0,** vom Betreiber selbst installiert. Neben dem Ordner `bin` mit `freefall-windows.exe` muss der Ordner
   `brain` liegen, darin `python\python.exe`.
-- **Eine eigene Instanz des Abo-Zugangs** mit eigenem Budget, und zwar in der Textfassung, die Bilder wegwirft. Es gibt sie noch
-  nicht ([was dafür zu tun ist](#was-zum-ausrollen-gehört-und-nicht-getan-ist)).
+- **Eine eigene Instanz des Abo-Zugangs** mit eigenem Budget, und zwar in der Textfassung und ohne Werkzeuge. Es gibt sie noch
+  nicht. [Was dafür zu tun ist](#was-zum-ausrollen-gehört-und-nicht-getan-ist), steht am Ende; auch die beiden Fragen in Schritt 4
+  dort müssen geklärt sein.
 - **Das Gehirn** mit den [Einstellungen von oben](#am-gehirn), einem Prozess (`BRAIN_HTTP_WORKERS=1`) und danach neu gestartet.
 
 Bitte in dieser Reihenfolge, und erst weiter, wenn ein Schritt klappt.
@@ -163,18 +167,23 @@ Bitte in dieser Reihenfolge, und erst weiter, wenn ein Schritt klappt.
 
 [Wie oben](#zuerst-sind-echte-klicks-an): Die Antwort muss „Trockenlauf“ enthalten. Sonst hier aufhören.
 
-### 2. Prüfen, dass der Abo-Zugang Bilder wegwirft
+### 2. Prüfen, was der Abo-Zugang zulässt
 
-Beides kostet keinen Aufruf des Modells.
+Er muss Bilder wegwerfen und dem Modell alle Werkzeuge nehmen. Beides zu prüfen kostet keinen Aufruf des Modells.
 
-**a) Welche Datei läuft?** Der Abo-Zugang nennt sie beim Start in seiner ersten Zeile. Je nach Start steht sie in seinem Fenster
-oder in seiner Log-Datei. Es muss `desktop-freefall` dastehen und am Ende `claude_code_openai_shim.py`:
+**a) Welche Datei läuft, und wie?** Der Abo-Zugang nennt die Datei beim Start in seiner ersten Zeile. Je nach Start
+steht sie in seinem Fenster oder in seiner Log-Datei. Es muss `desktop-freefall` dastehen und am Ende `claude_code_openai_shim.py`:
 
 ```text
 budget-waechter aktiv fuer desktop-freefall (shim: C:\…\.local\bin\claude_code_openai_shim.py)
 ```
 
-**b) Wirft diese Datei Bilder weg?** Im zweiten Fenster, nach Schritt 1 „Vorbereiten“ von oben. In der letzten Zeile des Blocks
+Ob die Werkzeuge aus sind, zeigt er beim Start **nicht**. Das steht nur in seiner Startdatei: Sie muss alle Zeilen aus
+[Ausroll-Schritt 3](#was-zum-ausrollen-gehört-und-nicht-getan-ist) enthalten. Nach dem ersten Auftrag, der Freefall wirklich
+startet, muss in seinem Log außerdem eine Zeile mit `round:` stehen. Fehlt sie, hier aufhören: Dann waren die
+Werkzeuge an, oder der Aufruf des Modells ist gescheitert.
+
+**b) Was tut diese Datei?** Im zweiten Fenster, nach Schritt 1 „Vorbereiten“ von oben. In der letzten Zeile des Blocks
 muss derselbe Pfad stehen wie eben:
 
 ```powershell
@@ -190,26 +199,38 @@ sys.path.insert(0, str(datei.parent))
 shim = __import__(datei.stem)
 beim_modell = []
 def statt_modell(**was):
-    beim_modell.append(was["transcript"])
+    beim_modell.append((was["transcript"], was.get("disable_builtin_tools") is True))
     raise shim.ShimError("nur eine Probe")
 shim.run_claude = statt_modell
 dienst = ThreadingHTTPServer(("127.0.0.1", 0), shim.Handler)
 threading.Thread(target=dienst.serve_forever, daemon=True).start()
 teile = [{"type": "text", "text": "Nur Text"},
          {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]
-leitung = http.client.HTTPConnection("127.0.0.1", dienst.server_port, timeout=20)
-leitung.request("POST", "/v1/chat/completions", json.dumps({"messages": [{"role": "user", "content": teile}]}))
-leitung.getresponse().read()
-print("Bild verworfen" if beim_modell == ["User: Nur Text"] else "NICHT VERWENDEN: " + repr(beim_modell))
+anfrage = json.dumps({"stream": True, "messages": [{"role": "user", "content": teile}]})
+for schalter in ("1", ""):
+    os.environ["SHIM_TOOL_CALLS"] = schalter
+    leitung = http.client.HTTPConnection("127.0.0.1", dienst.server_port, timeout=20)
+    leitung.request("POST", "/v1/chat/completions", anfrage)
+    leitung.getresponse().read()
+    [(text, ohne_werkzeuge)] = beim_modell
+    beim_modell.clear()
+    print("mit SHIM_TOOL_CALLS=1:" if schalter else "ohne den Schalter:",
+          "Bild verworfen," if text == "User: Nur Text" else "BILD GEHT WEITER,",
+          "Werkzeuge aus" if ohne_werkzeuge else "WERKZEUGE AN")
 '@
 $bildprobe | & $python - "$env:USERPROFILE\.local\bin\claude_code_openai_shim.py"
 ```
 
 Der Block startet die Datei für einen Augenblick auf einem freien Port, schickt ihr einen Text mit einem erfundenen Bild und
-zeigt, was beim Modell angekommen wäre. Statt des Modells antwortet er selbst.
+zeigt, was beim Modell angekommen wäre. Statt des Modells antwortet er selbst. Zwischen anderen Zeilen müssen diese stehen:
 
-Am Ende muss `Bild verworfen` dastehen; die zwei Zeilen davor gehören zur Probe. **Steht dort etwas anderes, hier
-aufhören.** Wird der Abo-Zugang geändert oder neu gestartet, noch einmal prüfen.
+```text
+mit SHIM_TOOL_CALLS=1: Bild verworfen, Werkzeuge aus
+ohne den Schalter: Bild verworfen, WERKZEUGE AN
+```
+
+Die erste zählt, so soll der Dienst laufen. Die zweite zeigt, warum der Schalter Pflicht ist. **Steht in der ersten etwas
+anderes, hier aufhören.** Wird der Abo-Zugang geändert oder neu gestartet, noch einmal prüfen.
 
 Das prüft die Datei, nicht den laufenden Dienst. Ihn selbst zu fragen geht nicht ohne Aufruf des Modells, denn beide Fassungen
 melden sich gleich. Darum braucht es a) und b).
@@ -375,7 +396,7 @@ Freefall plant mit einem Modell. Dorthin gehen über den Abo-Zugang:
 **Freefall schickt aber auch ein Bild des Bildschirms mit.** Es bleibt nur dann auf diesem PC, wenn dort die Textfassung des
 Abo-Zugangs läuft (`claude_code_openai_shim.py`): Sie wirft Bilder weg und reicht nur Text weiter. Der Abo-Zugang des Marketings
 (`marketing_shim.py`) gibt Bilder an das Modell. Mit ihm verließe alles den Rechner, was auf dem Bildschirm zu sehen ist. Der
-Starter merkt den Unterschied nicht. Darum vorher [selbst prüfen](#2-prüfen-dass-der-abo-zugang-bilder-wegwirft).
+Starter merkt den Unterschied nicht. Darum vorher [selbst prüfen](#2-prüfen-was-der-abo-zugang-zulässt).
 
 Freefall fragt vor dem ersten Mal nach einer Zustimmung dazu. Der Starter gibt sie bei jedem Aufruf
 mit (`--yes`), und Freefall merkt sie sich im Benutzerordner. Wer das nicht will, darf Freefall hier nicht eintragen.
@@ -433,6 +454,9 @@ Schlüssel und ein Starter, der mitten im Auftrag stirbt. Fenster, App-Start und
 - **alles mit dem echten Freefall:** ob es mit unseren Einstellungen startet, was es ausgibt, wie es anhält, ob ein
   Trockenlauf wirklich nichts anfasst
 - ob der Abo-Zugang die Anfragen von Freefall annimmt, ob es ohne Bild zurechtkommt, und wie lange eine Runde dauert
+- ob Freefall mit der gestreamten Antwort zurechtkommt, die der Abo-Zugang mit `SHIM_TOOL_CALLS=1` gibt
+- ob das Modell trotz allem Konnektoren des Abo-Kontos (Post, Kalender, Ablage) als Werkzeuge bekommt; vor dem ersten Lauf zu
+  prüfen, siehe [Ausroll-Schritt 4](#was-zum-ausrollen-gehört-und-nicht-getan-ist)
 - der echte Start von Word, Excel und Editor: Ob das Startbild von Office schon als Fenster zählt, und was geschieht, wenn die
   App dabei eine frühere Sitzung mit alten Dokumenten wiederherstellt
 - der Weg aus dem Container als Ganzes. Gemessen ist dort nur ein einzelner Ruf an einen Starter, der nicht läuft: Er wird in
@@ -456,13 +480,30 @@ Schlüssel und ein Starter, der mitten im Auftrag stirbt. Fenster, App-Start und
    desktop-freefall: {bereich: betrieb, klasse: auftrag, modell: sonnet, tagesgrenze: 150, wrapper: shim}
    ```
 
-3. **Eine eigene Instanz des Abo-Zugangs** auf Port 8185, nur an `127.0.0.1`, die als `desktop-freefall` bucht
-   (`VIBEMIND_AGENT=desktop-freefall`). Es muss die Textfassung sein: `scripts/brain_devops_shim.py` aus dem äußeren Repo. Sie
-   bucht das Budget und lädt `.local\bin\claude_code_openai_shim.py` aus dem Benutzerordner. `SHIM_MODUL` darf nicht gesetzt
-   sein, sonst lädt sie eine andere Datei. `SHIM_DUMP_DIR` auch nicht, sonst legt sie jede Anfrage samt Bild auf der Platte ab.
-   **Nicht nehmen:** `spaces/marketing/claw/shim/marketing_shim.py`, denn sie gibt Bilder an das Modell.
-4. **Freefall 0.3.0 installieren.** Das macht der Betreiber selbst.
-5. **Den Schlüssel** am Gehirn und am Starter hinterlegen, dazu `VIBEMIND_DESKTOP_ZWEITER_URL` am Gehirn.
-6. **Starter und Abo-Zugang in die Startliste** des Betriebs aufnehmen. Es gibt keine geplante Aufgabe und keinen Autostart.
+3. **Eine eigene Instanz des Abo-Zugangs** auf Port 8185, nur an `127.0.0.1`. Es muss die Textfassung sein:
+   `scripts/brain_devops_shim.py` aus dem äußeren Repo. Sie bucht das Budget und lädt `.local\bin\claude_code_openai_shim.py` aus
+   dem Benutzerordner. **Nicht nehmen:** `spaces/marketing/claw/shim/marketing_shim.py`, denn sie gibt Bilder an das Modell.
+   In die Startdatei gehören alle diese Zeilen:
+
+   ```bat
+   set "VIBEMIND_AGENT=desktop-freefall"
+   set "SHIM_TOOL_CALLS=1"
+   set "ENABLE_CLAUDEAI_MCP_SERVERS=false"
+   set "SHIM_EXTRA_MCP_CONFIG="
+   set "CAPTAIN_ARTIFACT_ROOT="
+   set "SHIM_MODUL="
+   set "SHIM_DUMP_DIR="
+   ```
+
+   **`SHIM_TOOL_CALLS=1` ist Pflicht:** Nur damit verliert das Modell die eingebauten Werkzeuge der Claude-CLI (Dateien, Befehle,
+   Netz), und es liest hier fremden Text. Die vier leeren Zeilen löschen geerbte Werte: Die ersten beiden gäben dem Modell wieder
+   Werkzeuge, `SHIM_MODUL` lüde eine andere Datei, `SHIM_DUMP_DIR` legte jede Anfrage samt Bild auf der Platte ab.
+4. **Vor dem ersten Lauf zwei Dinge klären:**
+   - **Konnektoren des Abo-Kontos:** `SHIM_TOOL_CALLS=1` nimmt sie nicht weg. In der Umgebung des Dienstes `claude mcp list`
+     aufrufen; dort darf keiner stehen (Post, Kalender, Ablage). `ENABLE_CLAUDEAI_MCP_SERVERS=false` soll sie sperren.
+   - **Gestreamte Antwort:** ob Freefall sie mit `SHIM_TOOL_CALLS=1` versteht.
+5. **Freefall 0.3.0 installieren.** Das macht der Betreiber selbst.
+6. **Den Schlüssel** am Gehirn und am Starter hinterlegen, dazu `VIBEMIND_DESKTOP_ZWEITER_URL` am Gehirn.
+7. **Starter und Abo-Zugang in die Startliste** des Betriebs aufnehmen. Es gibt keine geplante Aufgabe und keinen Autostart.
 
 Ob Freefall besser ist als die Schleife, misst danach der Rahmen für [Probeaufgaben](../probeaufgaben/README.md).

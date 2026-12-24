@@ -151,6 +151,7 @@ Festlegungen der Koordination im Auftrag des Betreibers, soweit nicht anders ver
 - F13: Die eigene Instanz des Abo-Zugangs bekommt einen eigenen Eintrag im Budget. Eine Planungsrunde ist ein Aufruf.
 - F14: Der Abo-Zugang verwirft das Bildschirmbild. Bedingung: Es läuft die Textfassung (`claude_code_openai_shim.py`);
   `marketing_shim.py` gibt Bilder an das Modell weiter und scheidet aus.
+  Pflicht ist `SHIM_TOOL_CALLS=1`: Der Planer liest fremden Text, darum darf das Modell keine Werkzeuge der CLI haben.
   Der Planer arbeitet mit der Tabelle der Bedienelemente, die als
   Text in derselben Nachricht steht. Sie hat höchstens 150 Einträge, Namen und Werte sind auf 60 Zeichen gekürzt.
   Ob das für die Probeaufgaben reicht und ob unser Abo-Zugang die Anfrage von Freefall (gestreamt, Inhalt als Liste
