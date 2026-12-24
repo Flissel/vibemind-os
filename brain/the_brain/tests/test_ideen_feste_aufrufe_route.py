@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import copy
+import importlib.util
 import json
 import sys
 import time
@@ -18,6 +19,15 @@ from core.capability_validator import CapabilityValidator
 from core.plan_executor import PlanExecutor
 from core.plan_schema import HopSpec
 from core import world_observer
+
+
+def _kartenregeln():
+    """Ueber den Pfad geladen, damit der Test nicht vom Startordner abhaengt."""
+    spec = importlib.util.spec_from_file_location(
+        "kartenregeln_unter_test", ROOT / "spaces" / "_contract" / "kartenregeln.py")
+    modul = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    return modul
 
 
 def _quittung(inhalt):
@@ -188,7 +198,7 @@ def _bestellen(monkeypatch, argumente, plan_ctx=GETIPPT, executor=None):
 @pytest.mark.parametrize("marke", [{}, {"marke": "stadtfest"}])
 def test_bestellung_traegt_den_beleg_nur_zum_werkzeug(monkeypatch, marke) -> None:
     from core.prototyp_bestellung import mit_schluessel
-    from spaces._contract import kartenregeln as regeln
+    regeln = _kartenregeln()
     argumente = {"bubble_id": "bub1", **marke}
 
     result, built, executor = _bestellen(monkeypatch, mit_schluessel(argumente))
