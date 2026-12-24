@@ -63,11 +63,18 @@ PFAD_ORDNER = PRAEFIX + "/ordner"
 PFAD_FOLIENSAETZE = PRAEFIX + "/foliensaetze"
 PFAD_FIGUR_VORSCHLAG = PRAEFIX + "/figur-vorschlag"
 PFAD_FIGUR_BILD = PRAEFIX + "/figuren/{kennung}/{bild}"
+PFAD_FIGUR_CLIP = PRAEFIX + "/figuren/{kennung}/clip"
+PFAD_PERSONEN = PRAEFIX + "/personen"
 
 ZEIT_S = 60                              # wie WerkbankApi._senden
 ANTWORT_MAX = 1024 * 1024                # JSON-Antwort; das Setup ist klein
 FIGUR_BYTES_MAX = 4 * 1024 * 1024        # wie api/video_setup.FIGUR_BYTES_MAX
+CLIP_BYTES_MAX = 48 * 1024 * 1024        # wie api/video_setup.PERSON_BYTES_MAX
+CLIP_ZEIT_S = 300                        # ein Clip ist bis zu 48 MB gross
 FIGUR_BILDER = ("zu", "halb", "offen")
+FIGUR_ARTEN = ("mundbilder", "person")   # wie 121 (video_figuren.art); die erste ist die Vorgabe
+AUSSCHNITTE = ("anfang", "mitte", "ende")
+AUSSCHNITT_VORGABE = "mitte"
 SCHILD_VORGABE = "KI-Figur"
 FIGUR_VORGABE = "tux"
 FIGUR_NICHT_MEHR_ERLAUBT = "figur_nicht_mehr_erlaubt"
@@ -87,7 +94,9 @@ KONTO_PRAEFIX = "konto:"
 @dataclass(frozen=True)
 class Werte:
     """Feste Werte einer Marke fuer ein Video. foliensatz "" = keiner gewaehlt (foliensatz_art "vorgabe"). figur None
-    = ohne Figur (dann figur_name, schild, nennung, figur_fassung, figur_quelle leer). schild "" = kein Schild.
+    = ohne Figur (dann figur_name, schild, nennung, figur_fassung, figur_quelle, figur_art, figur_ausschnitt leer).
+    schild "" = kein Schild. figur_art "mundbilder" oder "person", figur_ausschnitt "anfang", "mitte" oder "ende";
+    jeder andere gelieferte Wert und jede Figur ohne Eintrag im Setup gilt als "mundbilder" bzw. "mitte".
     stimme: die Stimme im Setup (None = keine). bild_ordner/code_ordner None = alle wie heute (ohne Setup), eine
     Menge = nur diese Namen, leer = keine."""
     foliensatz: str
@@ -99,6 +108,8 @@ class Werte:
     nennung: str
     figur_fassung: str
     figur_quelle: str
+    figur_art: str
+    figur_ausschnitt: str
     stimme: str | None
     bild_ordner: frozenset[str] | None
     code_ordner: frozenset[str] | None
@@ -124,17 +135,21 @@ def _foliensatz(wert) -> str:
 
 
 def _figur_werte(figur: str | None, eintrag: dict | None) -> dict:
-    """figur_name, schild, nennung, figur_fassung, figur_quelle: aus dem Eintrag des Setups, sonst wie heute."""
+    """figur_name, schild, nennung, figur_fassung, figur_quelle, figur_art, figur_ausschnitt: aus dem Eintrag des
+    Setups, sonst wie heute (eine Bildfigur, Ausschnitt mitte)."""
     if figur is None:
-        return {"figur_name": "", "schild": "", "nennung": "", "figur_fassung": "", "figur_quelle": ""}
+        return {"figur_name": "", "schild": "", "nennung": "", "figur_fassung": "", "figur_quelle": "",
+                "figur_art": "", "figur_ausschnitt": ""}
     if eintrag is not None and eintrag.get("kennung") == figur:
-        schild = eintrag.get("schild")
+        schild, art, ausschnitt = eintrag.get("schild"), eintrag.get("art"), eintrag.get("ausschnitt")
         return {"figur_name": _text(eintrag.get("name")).strip() or figur.capitalize(),
                 "schild": schild if isinstance(schild, str) else SCHILD_VORGABE,
                 "nennung": _text(eintrag.get("nennung")), "figur_fassung": _text(eintrag.get("fassung")),
-                "figur_quelle": _text(eintrag.get("quelle"))}
+                "figur_quelle": _text(eintrag.get("quelle")),
+                "figur_art": art if art in FIGUR_ARTEN else FIGUR_ARTEN[0],
+                "figur_ausschnitt": ausschnitt if ausschnitt in AUSSCHNITTE else AUSSCHNITT_VORGABE}
     return {"figur_name": figur.capitalize(), "schild": SCHILD_VORGABE, "nennung": "", "figur_fassung": "",
-            "figur_quelle": "haus"}
+            "figur_quelle": "haus", "figur_art": FIGUR_ARTEN[0], "figur_ausschnitt": AUSSCHNITT_VORGABE}
 
 
 def _gesperrt(setup: dict) -> frozenset[str] | None:
@@ -272,17 +287,17 @@ def _urlopen(req, timeout):
 
 
 def _antwort(api: str, schluessel: str, methode: str, pfad: str, daten: dict | None, oeffnen,
-             grenze: int = ANTWORT_MAX) -> tuple[int | None, bytes | None]:
+             grenze: int = ANTWORT_MAX, zeit: int = ZEIT_S) -> tuple[int | None, bytes | None]:
     """(Status, Rumpf): der Rumpf nur bei Status 200 (hoechstens `grenze` Bytes), sonst None; Status None ohne
-    Antwort (Netz, Zeitlimit). Wirft nie; die Logzeile nennt nur Pfad-Art und Fehlerklasse bzw. Status (nie
-    Schluessel, Adresse oder Inhalte)."""
+    Antwort (Netz, Zeitlimit von `zeit` Sekunden). Wirft nie; die Logzeile nennt nur Pfad-Art und Fehlerklasse bzw.
+    Status (nie Schluessel, Adresse oder Inhalte)."""
     was = pfad[len(PRAEFIX) + 1:].split("/")[0]       # marke, ordner, figuren ...: nie Marke oder Kennung
     try:
         koerper = json.dumps(daten, ensure_ascii=False).encode("utf-8") if daten is not None else None
         req = urllib.request.Request(str(api).rstrip("/") + pfad, data=koerper, method=methode,
                                      headers={"Content-Type": "application/json"})
         req.add_unredirected_header("X-Bild-Key", str(schluessel or "").strip())
-        with (oeffnen or _urlopen)(req, timeout=ZEIT_S) as antwort:
+        with (oeffnen or _urlopen)(req, timeout=zeit) as antwort:
             status = getattr(antwort, "status", None)
             if status != 200:
                 log.warning("Video-Setup: %s abgelehnt (Status %s)", was, status)
@@ -377,3 +392,44 @@ def figur_bild_holen(api: str, schluessel: str, kennung: str, bild: str, oeffnen
     roh = _anfrage(api, schluessel, "GET", PFAD_FIGUR_BILD.format(kennung=kennung, bild=bild), None, oeffnen,
                    grenze=FIGUR_BYTES_MAX)
     return roh or None
+
+
+def figur_clip_holen(api: str, schluessel: str, kennung: str, oeffnen=None) -> bytes | None:
+    """Der Clip einer hochgeladenen Person, fuer video_figuren.person_dateien (das prueft ftyp und Fassung). Die
+    Kennung geht erst nach der Pruefung in die Adresse; ohne Status 200, leer oder groesser als CLIP_BYTES_MAX: None.
+    Zeitlimit CLIP_ZEIT_S. Wirft nie."""
+    if not isinstance(kennung, str) or not KENNUNG_MUSTER.fullmatch(kennung):
+        log.warning("Video-Setup: ungueltige Figur, kein Clip geholt")
+        return None
+    roh = _antwort(api, schluessel, "GET", PFAD_FIGUR_CLIP.format(kennung=kennung), None, oeffnen,
+                   grenze=CLIP_BYTES_MAX, zeit=CLIP_ZEIT_S)[1]
+    if not roh:
+        log.warning("Video-Setup: kein Clip geholt")
+        return None
+    return roh
+
+
+def _person(eintrag) -> tuple[str, str] | None:
+    if not isinstance(eintrag, dict):
+        return None
+    kennung, fassung = eintrag.get("kennung"), eintrag.get("fassung")
+    if (isinstance(kennung, str) and KENNUNG_MUSTER.fullmatch(kennung)
+            and isinstance(fassung, str) and video_figuren.FASSUNG_MUSTER.fullmatch(fassung)):
+        return kennung, fassung
+    return None
+
+
+def personen_holen(api: str, schluessel: str, oeffnen=None) -> frozenset[tuple[str, str]] | None:
+    """Die Personen-Figuren aller Marken als Menge von (kennung, fassung), fuer video_figuren.personen_aufraeumen
+    (das loescht jede Person, die nicht in der Menge steht). Eine Menge nur bei Status 200 mit {"personen": [...]},
+    in der JEDER Eintrag ein Objekt mit Kennung und Fassung nach dem Muster ist; {"personen": []} ist die leere Menge.
+    Jeder andere Fall heisst nicht lesbar: None, nie eine leere oder gekuerzte Menge (anderer Status, Netz, kein
+    JSON, personen fehlt oder ist keine Liste, ein einziger falscher Eintrag). Wirft nie."""
+    antwort = _json(_anfrage(api, schluessel, "GET", PFAD_PERSONEN, None, oeffnen))
+    liste = antwort.get("personen") if antwort is not None else None
+    if isinstance(liste, list):
+        paare = [_person(e) for e in liste]
+        if all(p is not None for p in paare):
+            return frozenset(paare)
+    log.warning("Video-Setup: Liste der Personen nicht lesbar")
+    return None

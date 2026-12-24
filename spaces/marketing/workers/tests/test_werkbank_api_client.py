@@ -233,6 +233,69 @@ def test_konto_stimmen_meldet_ueber_video_setup():
     assert api.konto_stimmen(stimmen, oeffnen=netz(fehler=OSError("weg"))) is False
 
 
+def test_api_client_reicht_weiter(monkeypatch):
+    """Avatar mit Lippen-Bewegung: figur_bild, figur_clip und personen reichen an video_setup weiter, mit Adresse
+    und Schluessel dieses Zugangs und dem eingespritzten oeffnen; die Rueckgabe kommt unveraendert zurueck."""
+    from spaces.marketing.claw import video_setup
+
+    gerufen = []
+    oeffnen = object()
+    personen = frozenset({("a", "f" * 64)})
+
+    def bild(api, schluessel, kennung, teil, oeffnen=None):
+        gerufen.append(("bild", api, schluessel, kennung, teil, oeffnen))
+        return b"png"
+
+    def clip(api, schluessel, kennung, oeffnen=None):
+        gerufen.append(("clip", api, schluessel, kennung, oeffnen))
+        return b"mp4"
+
+    def liste(api, schluessel, oeffnen=None):
+        gerufen.append(("personen", api, schluessel, oeffnen))
+        return personen
+
+    monkeypatch.setattr(video_setup, "figur_bild_holen", bild)
+    monkeypatch.setattr(video_setup, "figur_clip_holen", clip)
+    monkeypatch.setattr(video_setup, "personen_holen", liste)
+    api = wa.WerkbankApi("https://vm/", "k-arbeiter")
+    assert api.figur_bild("eule", "halb", oeffnen=oeffnen) == b"png"
+    assert api.figur_clip("sprecherin", oeffnen=oeffnen) == b"mp4"
+    assert api.personen(oeffnen=oeffnen) is personen
+    assert gerufen == [("bild", "https://vm", "k-arbeiter", "eule", "halb", oeffnen),
+                       ("clip", "https://vm", "k-arbeiter", "sprecherin", oeffnen),
+                       ("personen", "https://vm", "k-arbeiter", oeffnen)]
+    # ohne oeffnen geht None weiter (das echte Oeffnen); None (nicht lesbar) kommt unveraendert zurueck
+    monkeypatch.setattr(video_setup, "personen_holen", lambda a, s, oeffnen=None: gerufen.append(oeffnen))
+    assert api.personen() is None and gerufen[-1] is None
+
+
+def test_api_client_personen_nicht_lesbar_bleibt_none():
+    """Ueber den echten Weg: eine Liste mit falschem Eintrag ist nicht lesbar (None), nie eine gekuerzte Menge."""
+    class Antwort:
+        status = 200
+
+        def __init__(self, roh):
+            self.roh = roh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n=-1):
+            return self.roh
+
+    def netz(daten):
+        return lambda req, timeout: Antwort(json.dumps(daten).encode())
+
+    api = wa.WerkbankApi("https://vm", "k")
+    gut = {"kennung": "a", "fassung": "f" * 64}
+    assert api.personen(oeffnen=netz({"personen": [gut]})) == frozenset({("a", "f" * 64)})
+    assert api.personen(oeffnen=netz({"personen": []})) == frozenset()
+    assert api.personen(oeffnen=netz({"personen": [gut, {"kennung": "B", "fassung": "f" * 64}]})) is None
+
+
 # --- Bildauftraege aus Motiven (Plan 2026-12-23) ----------------------------------------------
 
 SID_A = "9999abcd-1111-4222-8333-444455556666"
