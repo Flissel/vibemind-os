@@ -33,6 +33,7 @@ Felder, die erst im Lauf dazukommen:
 - ``sitzung_offen``: die laufende Sitzung mit ``rolle``, ``vorher`` und ``datum`` (Budgetstand vor dem Start),
   ``max_turns``, ``heim``, ``pid`` und ``gestartet``. Steht es nach einem Absturz noch da, sind ihre Aufrufe noch nicht
   gezaehlt.
+- ``vertont_von``: in einer Vertonung die Kennung des stummen Laufs.
 - ``deckel_bis``: je Rolle die Grenze der Aufrufe, die der Betreiber mit ``--deckel-plus`` gehoben hat.
 """
 
@@ -68,6 +69,7 @@ AUFTRAG_DATEI = "lauf.json"
 STAND_DATEI = "stand.json"
 PROTOKOLL_DATEI = "protokoll.jsonl"
 STAND_VERSION = 1
+VERTONT_VON = "vertont_von"         # Feld im Stand: die Kennung des stummen Laufs
 
 # Schritte eines Laufs, in dieser Reihenfolge (``Lauf.schritt``)
 KONZEPT = "konzept"

@@ -27,8 +27,8 @@ from spaces.marketing.workers import higgsfield_cli as hf
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.werkzeuge import medien, sichtpruefung
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler
-from spaces.video.regie.werkzeuge.medien import (BUCH_DATEI, Quellen, ausgegeben, beschaffen, fertige, kann_kosten,
-                                                 zusammenfassung)
+from spaces.video.regie.werkzeuge.medien import (BUCH_DATEI, Quellen, ausgegeben, beschaffen, fertige,
+                                                 film_ausgegeben, kann_kosten, kopieren, startbild, zusammenfassung)
 from spaces.video.regie.werkzeuge.mischung import motiv_schluessel
 from spaces.video.regie.werkzeuge.sichtpruefung import Augen, PruefungFehlt
 from spaces.video.tests.regie_werkzeug_hilfe import einschub, lauf_anlegen
@@ -285,7 +285,7 @@ def test_kann_kosten_solange_noch_etwas_zu_bezahlen_ist(neu: Any, monkeypatch: p
                                                         credits: int) -> None:
     lauf, welt = neu(credits, [bild("a")], None)
     monkeypatch.setattr(Lauf, "schritt", lambda _: schritt)
-    kann = functools.partial(kann_kosten, lauf, welt.quellen())
+    kann = functools.partial(kann_kosten, lauf)
     schritt = "szenen"
     assert kann() is (credits > 0)
     lauf.aendern(lambda stand: stand["befunde"].append({}))         # danach gibt der Pruefer nichts mehr zurueck
@@ -306,7 +306,134 @@ def test_kann_nichts_kosten_wenn_die_obergrenze_erreicht_ist(neu: Any, monkeypat
     lauf, welt = neu(4, [bild("a")], [bild("b")])
     monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
     beschaffen(lauf, welt.quellen(), mit_kosten=True)
-    assert ausgegeben(lauf) == 4 and kann_kosten(lauf, welt.quellen()) is False
+    assert ausgegeben(lauf) == 4 and kann_kosten(lauf) is False
+
+
+# --- ein Film, mehrere Fassungen -----------------------------------------------------------------
+
+
+def vertonung(stumm: Lauf, *szenen: list[dict[str, Any]]) -> Lauf:
+    """Eine Vertonung, wie ``vertonen.anlegen`` sie hinterlaesst: Medien und Buch kopiert, alle Szenen ungebaut."""
+    neu = Lauf.anlegen(replace(stumm.daten, stimme="setup"))
+    kopieren(stumm, neu)
+    neu.aendern(lambda stand: stand.update(vertont_von=stumm.kennung))
+    szenen_setzen(neu, *szenen)
+    return neu
+
+
+def besorgen(welt: Welt, lauf: Lauf) -> None:
+    welt.lauf = lauf
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+
+
+def test_vertonungen_teilen_sich_die_obergrenze(neu: Any) -> None:
+    stumm, welt = neu(40, [clip("a"), bild("b")], [clip("c")])
+    welt.lokal_an = False
+    szenen = [clip("a"), bild("b")], [clip("c")]
+    eine, andere = vertonung(stumm, *szenen), vertonung(stumm, *szenen)
+    besorgen(welt, eine)
+    assert ausgegeben(eine) == 23.5 and len(welt.bestellt) == 5
+    besorgen(welt, andere)                                      # dieselben Motive: uebernommen, nichts gekauft
+    assert len(welt.bestellt) == 5 and vorlagen(andere, clip("a"), bild("b"), clip("c")) == [
+        "clipszene", "bildszene", "clipszene"]
+    szenen_setzen(andere, [clip("d"), bild("e")], [clip("f")])
+    besorgen(welt, andere)                                      # neue Motive: nur der gemeinsame Rest von 16,5
+    assert sum(welt.preise[art] for art, _ in welt.bestellt) == 38.25
+    assert [film_ausgegeben(lauf) for lauf in (stumm, eine, andere)] == [38.25] * 3
+    assert medien.SATZ_REST in " ".join(zusammenfassung(andere)["entfallen"])
+    assert ausgegeben(stumm) == 0 and zusammenfassung(eine)["film"] == 38.25
+
+
+def test_stummer_lauf_kauft_nach_einer_vertonung_nichts_doppelt(neu: Any) -> None:
+    stumm, welt = neu(6, [bild("a")], [bild("b")])
+    besorgen(welt, stumm)
+    eine = vertonung(stumm, [bild("a")], [bild("c")])
+    besorgen(welt, eine)
+    assert (ausgegeben(stumm), ausgegeben(eine), film_ausgegeben(stumm)) == (4, 6, 6)      # Kopiertes zaehlt einmal
+    szenen_setzen(stumm, [bild("c")], [bild("d")])
+    welt.lokal_an = False
+    besorgen(welt, stumm)
+    assert len(welt.bestellt) == 3 and vorlagen(stumm, bild("c"), bild("d")) == ["bildszene", None]
+    assert film_ausgegeben(eine) == film_ausgegeben(stumm) == 6
+
+
+def test_offener_auftrag_im_geschwister_wird_uebernommen(neu: Any) -> None:
+    stumm, welt = neu(40, [clip("a")])
+    welt.lokal_an, welt.liste_sichtbar = False, False
+    welt.antworten = [GLATT, (hf.HfUnklar("x"), True)]          # der Clip kam an, seine Nummer nicht zurueck
+    eine, andere = vertonung(stumm, [clip("a")]), vertonung(stumm, [clip("a")])
+    besorgen(welt, eine)
+    besorgen(welt, andere)
+    assert len(welt.bestellt) == 2 and film_ausgegeben(andere) == ausgegeben(andere) == 10.75
+    assert vorlagen(andere, clip("a")) == ["bildszene"]
+    welt.liste_sichtbar = True
+    besorgen(welt, andere)
+    assert vorlagen(andere, clip("a")) == ["clipszene"] and film_ausgegeben(eine) == 10.75
+    welt.aufrufe.clear()
+    besorgen(welt, eine)                                        # sein Eintrag ist derselbe Auftrag: Die Datei ist da
+    assert vorlagen(eine, clip("a")) == ["clipszene"] and "laden" not in welt.aufrufe and len(buch(eine)) == 2
+    assert film_ausgegeben(stumm) == 10.75
+
+
+def test_uebernommenes_ueberschreibt_keine_eigene_datei(neu: Any) -> None:
+    stumm, welt = neu(40, [bild("a")])
+    eine, andere = vertonung(stumm, [bild("a")]), vertonung(stumm, [bild("a")])
+    welt.urteile = [0.1, 0.1]                                   # beide Bilder vom PC taugen nichts
+    beschaffen(eine, welt.quellen(), mit_kosten=False)
+    assert vorlagen(eine, bild("a")) == [None]
+    besorgen(welt, andere)
+    besorgen(welt, eine)
+    assert vorlagen(eine, bild("a")) == ["bildszene"]
+    assert len({eintrag["datei"] for eintrag in buch(eine)}) == 3 and len(welt.bestellt) == 1
+
+
+def test_versuche_zaehlen_fuer_den_ganzen_film(neu: Any) -> None:
+    stumm, welt = neu(40, [bild("a")])
+    eine, andere = vertonung(stumm, [bild("a")]), vertonung(stumm, [bild("a")])
+    welt.lokal_an, welt.urteile = False, [0.1, 0.1]
+    besorgen(welt, eine)
+    besorgen(welt, andere)
+    assert len(welt.bestellt) == 2 and vorlagen(andere, bild("a")) == [None] and film_ausgegeben(stumm) == 4
+
+
+@pytest.mark.parametrize("kaputt", ["medien/bestellbuch.json", "stand.json"])
+def test_unlesbare_fassung_heisst_nichts_bezahlen(neu: Any, monkeypatch: pytest.MonkeyPatch, kaputt: str) -> None:
+    stumm, welt = neu(40, [bild("a")])
+    eine, andere = vertonung(stumm, [bild("a")]), vertonung(stumm, [bild("b")])
+    besorgen(welt, eine)
+    (eine.ordner / kaputt).write_text("{", encoding="utf-8")
+    welt.aufrufe.clear()
+    welt.lokal_an = False
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    assert film_ausgegeben(andere) is None and kann_kosten(andere) is False
+    besorgen(welt, andere)
+    assert welt.bezahltes() == set() and zusammenfassung(andere)["film"] is None
+    (satz,) = zusammenfassung(andere)["entfallen"]
+    assert medien.SATZ_FASSUNG in satz and eine.kennung not in satz and "\\" not in satz
+
+
+def test_fremde_laeufe_zaehlen_nicht(neu: Any) -> None:
+    """Ein anderer Film mit Ausgaben, einer mit kaputtem Buch, ein Ordner ohne Lauf."""
+    teuer, welt = neu(4, [bild("x")], [bild("y")])
+    besorgen(welt, teuer)
+    fremd, _ = neu(4, [bild("x")])
+    (fremd.ordner / "medien").mkdir()
+    (fremd.ordner / BUCH_DATEI).write_text("{", encoding="utf-8")
+    (teuer.ordner.parent / "notizen").mkdir()
+    lauf, _ = neu(4, [bild("a")])
+    besorgen(welt, lauf)
+    assert film_ausgegeben(lauf) == 2 and len(welt.bestellt) == 3
+
+
+def test_kann_nichts_kosten_was_eine_fassung_schon_hat(neu: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    stumm, welt = neu(40, [bild("a")])
+    eine, andere = vertonung(stumm, [bild("a")]), vertonung(stumm, [bild("a")])
+    for lauf in (eine, andere):
+        lauf.aendern(lambda stand: stand["befunde"].append({}))
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    assert kann_kosten(andere) is True
+    besorgen(welt, eine)
+    assert kann_kosten(andere) is False
 
 
 # --- Bestellbuch ---------------------------------------------------------------------------------
@@ -1175,6 +1302,7 @@ class Stoerer(Welt):
 
     def __init__(self, lauf: Lauf, wuerfel: random.Random) -> None:
         super().__init__(lauf)
+        self.fassungen = [lauf]
         self.wuerfel = wuerfel
         self.erlaubt: set[str] = set()
         self.halbe: dict[str, int] = {}
@@ -1211,7 +1339,8 @@ class Stoerer(Welt):
 
     def _motiv_zu(self, nummer: str) -> str:
         prompt = next(auftrag["prompt"] for auftrag in self.konto if auftrag["nummer"] == nummer)
-        return next(eintrag["motiv"] for eintrag in buch(self.lauf) if eintrag["prompt"] == prompt)
+        return next(eintrag["motiv"] for lauf in self.fassungen if (lauf.ordner / BUCH_DATEI).is_file()
+                    for eintrag in buch(lauf) if eintrag["prompt"] == prompt)
 
     def _annehmen(self, art: str, prompt: str) -> dict:
         motiv, da = buch(self.lauf)[-1]["motiv"], [a["nummer"] for a in self.konto if a["art"] == art]
@@ -1244,6 +1373,41 @@ class Stoerer(Welt):
         if self.halbe[nummer] >= 3:
             self.erlaubt.add(self._motiv_zu(nummer))
         return ganz[:len(ganz) // 2]
+
+
+def test_zufallsprobe_ueber_drei_fassungen(neu: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Der stumme Lauf und zwei Vertonungen im Wechsel, mit Abstuerzen und verlorenen Dateien: ein Topf, kein Motiv ohne
+    Grund zweimal, und alle drei nennen dieselbe Summe."""
+    for name, wert in (("BREITE_MIN", 160), ("BILD_BREITE", 160), ("BILD_HOEHE", 90)):
+        monkeypatch.setattr(sichtpruefung, name, wert)
+    monkeypatch.setattr(os, "fsync", lambda _: None)
+    wuerfel = random.Random(20261224)
+    schreiben = Lauf.schreiben_json
+    clips = uebernommen = 0
+    for folge in range(FOLGEN):
+        grenze = wuerfel.choice([3, 5, 13, 25, 60])
+        szenen = [clip(f"a{folge}"), bild(f"b{folge}")], [bild(f"c{folge}")]
+        stumm, _ = neu(grenze, *szenen)
+        fassungen = [stumm, vertonung(stumm, *szenen), vertonung(stumm, *szenen)]
+        welt = Stoerer(stumm, wuerfel)
+        welt.fassungen = fassungen
+        for _ in range(9):
+            welt.lauf = lauf = wuerfel.choice(fassungen)
+            for datei in lauf.ordner.glob("medien/*.jpg"):
+                if wuerfel.random() < 0.1:
+                    datei.write_bytes(b"")
+            with monkeypatch.context() as gestoert:
+                gestoert.setattr(Lauf, "schreiben_json", welt.stoeren(schreiben))
+                try:
+                    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+                except KeyboardInterrupt:
+                    pass
+            bezahlt = sum(welt.preise[auftrag["art"]] for auftrag in welt.konto)
+            (summe,) = {film_ausgegeben(fassung) for fassung in fassungen}
+            assert bezahlt <= summe <= grenze
+        clips += sum(auftrag["art"] == "clip" for auftrag in welt.konto)
+        uebernommen += sum(ausgegeben(lauf) for lauf in fassungen) > summe
+    assert clips >= 5 and uebernommen >= 5
 
 
 def test_zufallsprobe_nie_doppelt_nie_ueber_der_grenze(neu: Any, monkeypatch: pytest.MonkeyPatch) -> None:

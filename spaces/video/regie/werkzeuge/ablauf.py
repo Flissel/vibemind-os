@@ -65,6 +65,7 @@ _ORDNER, _WURZELN = (ABLAGE_VAR, "MARKETING_STIL_ABLAGE"), ("WERKBANK_BILD_WURZE
 _UMGEBUNG = _ORDNER + _WURZELN + ("WERKBANK_ROWBOAT_QUELLEN",)
 _UMGEBUNG_STIMME = ("WERKBANK_STIMME", "TON_ELEVENLABS_STIMMEN", "MARKETING_VIDEO_MUSIK_ORDNER")
 _UMGEBUNG_DIENST = ("TON_STIMMEN_ORDNER",)      # nur, wenn der Sprech-Dienst spricht
+_UMGEBUNG_MISCHUNG = ("FASTEMBED_CACHE_PATH",)  # ohne das Messmodell wird kein Bild beschafft
 
 SitzungStarten = Callable[[Lauf, str, int], Sitzung]
 Melden = Callable[[str], None]
@@ -298,11 +299,26 @@ def _stimme_nennen(t: Bauteile, melden: Melden) -> None:
         melden("WERKBANK_ELEVENLABS_TAG ist nicht gesetzt, es gilt die Vorgabe aus dem Code.")
 
 
+def _credits_nennen(lauf: Lauf, mit_kosten: bool, melden: Melden) -> None:
+    """``LaufFehler``, wenn dieser Start etwas bestellen koennte und der Schalter fehlt."""
+    ausgegeben = medien.film_ausgegeben(lauf)
+    if ausgegeben is None:
+        melden(medien.SATZ_FASSUNG)
+    elif medien.kann_kosten(lauf):
+        grenze = (f"Bilder und Clips dürfen in diesem Film mit allen seinen Vertonungen bis zu {lauf.daten.credits} "
+                  "Credits kosten")
+        if not mit_kosten:
+            raise LaufFehler(f"{grenze}. Weiter geht es nur mit --mit-kosten.")
+        melden(f"{grenze}, ausgegeben sind {ausgegeben:g}.")
+
+
 def _umgebung_nennen(lauf: Lauf, melden: Melden) -> None:
     """Nennt nur Namen, nie Werte."""
     namen = _UMGEBUNG
     if lauf.daten.stimme == "setup":
         namen += _UMGEBUNG_STIMME + (() if video_stimme.direkt_elevenlabs() else _UMGEBUNG_DIENST)
+    if lauf.daten.mischung:
+        namen += _UMGEBUNG_MISCHUNG
     fehlt = [name for name in namen if not os.environ.get(name, "").strip()]
     if fehlt:
         melden(f"In dieser Umgebung nicht gesetzt: {', '.join(fehlt)}")
@@ -372,12 +388,28 @@ def _darf_laufen(lauf: Lauf, args: argparse.Namespace) -> None:
     if args.befehl == "fortsetzen" and args.deckel_plus is not None and (stand["halt"] or {}).get("grund") != "deckel":
         raise LaufFehler("--deckel-plus geht nur, wenn der Lauf an seinem Deckel angehalten ist.")
     if args.befehl == "starten" and lauf.schritt() == HALT_KONZEPT:
-        raise LaufFehler(f"Das Konzept wartet auf die Freigabe. Weiter mit: fortsetzen {lauf.kennung}")
+        raise LaufFehler(f"Das Konzept wartet auf die Freigabe. Weiter mit: {_fortsetzen(lauf)}")
+
+
+def _braucht_schalter(lauf: Lauf) -> bool:
+    """Geht dieser Lauf nur mit ``--mit-kosten`` weiter? Ein kaputtes Bestellbuch meldet sich erst beim Weiterfahren."""
+    if lauf.stand().get("trocken"):
+        return False
+    try:
+        return lauf.daten.stimme == "setup" or medien.kann_kosten(lauf)
+    except LaufFehler:
+        return False
+
+
+def _fortsetzen(lauf: Lauf) -> str:
+    return f"fortsetzen {lauf.kennung}" + (" --mit-kosten" if _braucht_schalter(lauf) else "")
 
 
 def _halt_saetze(lauf: Lauf, halt: dict[str, Any]) -> list[str]:
-    """Der Satz des Halts und wie es weitergeht; am Deckel steht das schon in seinem Satz."""
-    return [halt["satz"]] + ([] if halt["grund"] == "deckel" else [f"Weiter mit: fortsetzen {lauf.kennung}"])
+    """Der Satz des Halts und wie es weitergeht; am Deckel steht das bis auf ``--mit-kosten`` schon in seinem Satz."""
+    if halt["grund"] != "deckel":
+        return [halt["satz"], f"Weiter mit: {_fortsetzen(lauf)}"]
+    return [halt["satz"]] + (["Dazu gehört auch --mit-kosten."] if _braucht_schalter(lauf) else [])
 
 
 def _konzept_abweichungen(lauf: Lauf, melden: Melden) -> None:
@@ -403,11 +435,8 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
             if not args.mit_kosten:
                 raise LaufFehler("Dieser Lauf spricht mit Stimme, das kann kosten. Weiter geht es nur mit "
                                  "--mit-kosten.")
-        if not args.trocken and medien.kann_kosten(lauf, t.quellen):
-            grenze = f"Bilder und Clips dürfen in diesem Lauf bis zu {lauf.daten.credits} Credits kosten"
-            if not args.mit_kosten:
-                raise LaufFehler(f"{grenze}. Weiter geht es nur mit --mit-kosten.")
-            melden(f"{grenze}, ausgegeben sind {medien.ausgegeben(lauf):g}.")
+        if not args.trocken and lauf.daten.mischung and lauf.daten.credits:
+            _credits_nennen(lauf, args.mit_kosten, melden)
         if args.trocken:
             melden("Trockenlauf: Es antwortet kein Modell, die Texte sind Muster.")
         sitzung: SitzungStarten = _keine_sitzung if args.nur_bauen else trocken.sitzung
@@ -432,7 +461,7 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
             return 1
         if ende == HALT_KONZEPT:
             melden(f"Das Konzept ist fertig: {lauf.pfad(KONZEPT_SEITE)}")
-            melden(f"Es lässt sich dort ändern. Freigeben und weiter mit: fortsetzen {lauf.kennung}")
+            melden(f"Es lässt sich dort ändern. Freigeben und weiter mit: {_fortsetzen(lauf)}")
             lauf.aendern(lambda stand: stand.update(konzept_gemeldet=True))
             return 0
         melden(f"Fertig: {lauf.pfad(lauf.stand()['video']['datei'])}")

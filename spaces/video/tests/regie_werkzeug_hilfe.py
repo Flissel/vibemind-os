@@ -207,6 +207,7 @@ class QuellenAttrappe:
     aufrufe: list[str] = dataclasses.field(default_factory=list)
     uhr: datetime = datetime(2026, 12, 23, 18, 0, tzinfo=UTC)
     bilder: int = 0
+    bestellt: int = 0
 
     def quellen(self) -> Quellen:
         return Quellen(
@@ -229,7 +230,8 @@ class QuellenAttrappe:
 
     def _nummer(self, art: str) -> str:
         self.aufrufe.append(f"{art}_bestellen")
-        return f"{art}-{len(self.aufrufe)}"
+        self.bestellt += 1
+        return f"{art}-{self.bestellt}"
 
     def _stand(self, nummer: str) -> dict[str, Any]:
         zustand = self.clip_zustand if nummer.startswith("clip") else "fertig"

@@ -14,7 +14,7 @@ import pytest
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
 from spaces.marketing.workers import video_rendern
 from spaces.video.regie.skills.ablage import werkbuch_ordner
-from spaces.video.regie.werkzeuge import ablauf
+from spaces.video.regie.werkzeuge import ablauf, bericht, medien
 from spaces.video.regie.werkzeuge.ablauf import fahren, main
 from spaces.video.regie.werkzeuge.befund import befund_abgeben
 from spaces.video.regie.werkzeuge.lauf import FERTIG, Lauf
@@ -133,12 +133,12 @@ def test_medien_kommen_mit_und_werden_nicht_neu_bestellt(bebildert: Lauf, teile:
     vorher = dateien(bebildert)
     neu = vertont(teile, bebildert)
     capsys.readouterr()
-    medien = {name: inhalt for name, inhalt in vorher.items()
-              if name.startswith("medien/") and not name.endswith(".teil")}
-    assert len(medien) > 16 and {n: i for n, i in dateien(neu).items() if n.startswith("medien/")} == medien
+    kopiert = {name: inhalt for name, inhalt in vorher.items()
+               if name.startswith("medien/") and not name.endswith(".teil")}
+    assert len(kopiert) > 16 and {n: i for n, i in dateien(neu).items() if n.startswith("medien/")} == kopiert
     assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0, capsys.readouterr().out
     assert teile.quellen.aufrufe == []
-    assert dateien(neu)["medien/bestellbuch.json"] == medien["medien/bestellbuch.json"]
+    assert dateien(neu)["medien/bestellbuch.json"] == kopiert["medien/bestellbuch.json"]
     daten = json.loads((neu.ordner / "bericht.json").read_text(encoding="utf-8"))
     assert (daten["mischung"]["credits"], daten["mischung"]["entfallen"]) == (4, [])
     assert dateien(bebildert) == vorher
@@ -149,10 +149,48 @@ def test_obergrenze_gilt_ueber_beide_laeufe(bebildert: Lauf, teile: BauteileAttr
     neu = vertont(teile, bebildert)
     buch = json.loads((neu.ordner / "medien" / "bestellbuch.json").read_text(encoding="utf-8"))
     lokal = next(eintrag for eintrag in buch["bestellungen"] if eintrag["weg"] == "lokal")
-    (neu.ordner / lokal["datei"]).unlink()
+    for lauf in (bebildert, neu):                       # sonst kaeme es von dort
+        (lauf.ordner / lokal["datei"]).unlink()
     teile.quellen.lokal_an = False
     assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0
     assert "bild_preis" in teile.quellen.aufrufe and "bild_bestellen" not in teile.quellen.aufrufe
+
+
+def test_zweite_vertonung_kauft_nichts_doppelt_und_der_bericht_nennt_den_film(
+        bebildert: Lauf, teile: BauteileAttrappe, capsys: pytest.CaptureFixture[str]) -> None:
+    """Den stummen Lauf hebt keiner mehr an: Was die erste Vertonung nachkauft, zaehlt fuer die zweite mit."""
+    auftrag = json.loads((bebildert.ordner / "lauf.json").read_text(encoding="utf-8"))
+    (bebildert.ordner / "lauf.json").write_text(json.dumps(auftrag | {"credits": 7}), encoding="utf-8")
+    quelle = Lauf.laden(bebildert.ordner)
+    for eintrag in [e for e in medien.bestellungen(quelle) if e["weg"] == "lokal"][:2]:
+        (quelle.ordner / eintrag["datei"]).unlink()
+    erste, zweite = vertont(teile, quelle), vertont(teile, quelle)
+    teile.quellen.lokal_an = False
+    assert befehl(teile, "starten", erste.kennung, "--nur-bauen", "--mit-kosten") == 0
+    assert teile.quellen.aufrufe.count("bild_bestellen") == 1           # 3 Credits Rest: ein Bild fuer 2
+    capsys.readouterr()
+    assert befehl(teile, "starten", zweite.kennung, "--nur-bauen", "--mit-kosten") == 0
+    assert teile.quellen.aufrufe.count("bild_bestellen") == 1           # es kommt herueber, der Rest kauft keins
+    assert "ausgegeben sind 6" in capsys.readouterr().out
+    text = (zweite.ordner / "bericht.md").read_text(encoding="utf-8")
+    assert "- Credits: 6 von höchstens 7 ausgegeben, mit denen des stummen Laufs" in text
+    assert bericht._mischung(quelle, quelle.stand(), 60.0)["credits_film"] == 6
+    zeilen = "\n".join(bericht._mischung_text(bericht._mischung(quelle, quelle.stand(), 60.0), False))
+    assert "- Credits: 4 in diesem Lauf, 6 mit allen Fassungen dieses Films, höchstens 7" in zeilen
+    (erste.ordner / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
+    zeilen = "\n".join(bericht._mischung_text(bericht._mischung(quelle, quelle.stand(), 60.0), False))
+    assert "- Credits: 4 in diesem Lauf, höchstens 7; das Bestellbuch einer anderen Fassung ist nicht lesbar" in zeilen
+
+
+def test_unlesbare_fassung_wird_beim_start_genannt(bebildert: Lauf, teile: BauteileAttrappe,
+                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    erste, zweite = vertont(teile, bebildert), vertont(teile, bebildert)
+    (erste.ordner / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
+    capsys.readouterr()
+    assert befehl(teile, "starten", zweite.kennung, "--nur-bauen", "--mit-kosten") == 0
+    ausgabe = capsys.readouterr().out
+    assert medien.SATZ_FASSUNG in ausgabe and "ausgegeben sind 0" not in ausgabe
+    assert not {"bild_preis", "bild_bestellen"} & set(teile.quellen.aufrufe)
 
 
 def test_kaputtes_bestellbuch_legt_nichts_an(bebildert: Lauf, teile: BauteileAttrappe,

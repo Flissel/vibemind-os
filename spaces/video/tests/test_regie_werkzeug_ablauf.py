@@ -25,6 +25,7 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.probe import lauf as probe_lauf
 from spaces.video.regie.skills.ablage import werkbuch_ordner
 from spaces.video.regie.werkzeuge import ablauf, mischung, server, sitzung, trocken
+from spaces.video.regie.werkzeuge import bericht as bericht_modul
 from spaces.video.regie.werkzeuge.ablauf import HALT, Sitzung, deckel, fahren, main
 from spaces.video.regie.werkzeuge.befund import befund_abgeben
 from spaces.video.regie.werkzeuge.lauf import FERTIG, HALT_KONZEPT, Lauf, LaufFehler, sperre
@@ -320,6 +321,44 @@ def test_obergrenze_braucht_den_schalter(tmp_path: Path, monkeypatch: pytest.Mon
     assert befehl(teile, "fortsetzen", fertig.kennung, *angaben, starten=hermes, abrufen=antwortet) == 0
 
 
+def test_weiter_mit_nennt_den_schalter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe,
+                                       capsys: pytest.CaptureFixture[str]) -> None:
+    """Der Satz laesst sich abtippen: Er nennt ``--mit-kosten``, wenn es ohne nicht weitergeht."""
+    def weiter(stand: dict[str, Any] | None = None, **auftrag: Any) -> list[str]:
+        lauf = lauf_anlegen(tmp_path, monkeypatch, **auftrag)
+        lauf.halten("werkbank", "Der Lauf wartet.")
+        lauf.aendern(lambda alt: alt.update(stand or {}))
+        return [satz.replace(lauf.kennung, "X") for satz in ablauf._halt_saetze(lauf, lauf.stand()["halt"])[1:]]
+
+    assert weiter(mischung=True, credits=40) == weiter(stimme="setup") == ["Weiter mit: fortsetzen X --mit-kosten"]
+    assert weiter(mischung=True) == weiter() == ["Weiter mit: fortsetzen X"]
+    assert weiter({"trocken": True}, mischung=True, credits=40) == ["Weiter mit: fortsetzen X"]
+
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True, credits=40)
+    (lauf.ordner / "medien").mkdir()
+    (lauf.ordner / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
+    assert ablauf._halt_saetze(lauf, {"grund": "medien", "satz": "Kaputt."}) == [
+        "Kaputt.", f"Weiter mit: fortsetzen {lauf.kennung}"]            # das Buch darf den Satz nicht verhindern
+    deckel = lauf_anlegen(tmp_path, monkeypatch, mischung=True, credits=40)
+    assert "--mit-kosten" in " ".join(ablauf._halt_saetze(deckel, {"grund": "deckel", "satz": "Voll."})[1:])
+
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True, credits=40, halt_nach_konzept=True)
+
+    def antwort(_: str) -> str:
+        hermes.buchen("video-regie", 2)
+        konzept_abgeben(lauf, konzept_text())
+        return "Ende."
+
+    hermes = FalscherHermes(tmp_path, antwort)
+    mehr = {"starten": hermes, "abrufen": antwortet}
+    satz = f"weiter mit: fortsetzen {lauf.kennung} --mit-kosten"
+    capsys.readouterr()
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), "--mit-kosten", **mehr) == 0
+    assert satz in capsys.readouterr().out.lower()
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), "--mit-kosten", **mehr) == 1
+    assert satz in capsys.readouterr().out.lower()
+
+
 def test_obergrenze_null_braucht_keinen_schalter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                  teile: BauteileAttrappe) -> None:
     lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True)
@@ -372,8 +411,25 @@ def test_bericht_nennt_was_nach_dem_bauen_kam(tmp_path: Path, monkeypatch: pytes
     assert daten["mischung"]["clips"] == {} and daten["mischung"]["credits"] == 21.5
     clips = [satz for satz in daten["mischung"]["entfallen"] if satz.startswith(("Szene 1,", "Szene 2,"))]
     assert len(clips) == 2
-    assert all("Startbild" in satz and "Beim Bauen war der Clip nicht da." in satz for satz in clips)
+    assert all("Startbild" in satz and "Der Clip ließ sich nicht einbauen." in satz for satz in clips)
     assert "- Bezahlt, aber nicht im Video: 2 Clips, zusammen 17,5 Credits" in text
+
+
+def test_startbild_eines_gezeigten_clips_fehlt_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     teile: BauteileAttrappe) -> None:
+    """Seine Datei ging nach dem Clip verloren und wird neu geladen: bezahlt und im Video, weil es im Clip steckt."""
+    lauf = gemischt_fertig(tmp_path, monkeypatch, teile, 48)
+    pfad = lauf.ordner / "medien" / "bestellbuch.json"
+    buch = json.loads(pfad.read_text(encoding="utf-8"))
+    motiv = next(e["motiv"] for e in buch["bestellungen"] if e["art"] == "clip")
+    bild = next(e for e in buch["bestellungen"] if e["art"] == "bild" and e["motiv"] == motiv)
+    bild.update(zustand="bestellt", war_bestanden=True, pruefsumme="")
+    pfad.write_text(json.dumps(buch), encoding="utf-8")
+    stand = lauf.stand()
+    assert bericht_modul._mischung(lauf, stand, 60.0)["nicht_im_video"] == ""
+    del bild["war_bestanden"]
+    pfad.write_text(json.dumps(buch), encoding="utf-8")
+    assert bericht_modul._mischung(lauf, stand, 60.0)["nicht_im_video"] == "1 Bild, zusammen 2 Credits"
 
 
 def test_bericht_ohne_mischung_hat_keinen_abschnitt(lauf: Lauf, teile: BauteileAttrappe) -> None:
@@ -1466,6 +1522,20 @@ def test_fehlende_variablen_werden_genannt(tmp_path: Path, monkeypatch: pytest.M
     namen = set(satz.split(": ")[1].split(", "))
     assert namen & {"WERKBANK_ROWBOAT_QUELLEN", "MARKETING_VIDEO_MUSIK_ORDNER", "TON_STIMMEN_ORDNER"} == genannt
     assert "MARKETING_STIL_ABLAGE" not in namen and "geheim" not in satz
+
+
+@pytest.mark.parametrize("gemischt", [True, False])
+def test_messmodell_wird_nur_mit_mischung_genannt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  gemischt: bool) -> None:
+    saetze: list[str] = []
+    monkeypatch.delenv("FASTEMBED_CACHE_PATH", raising=False)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=gemischt)
+    ablauf._umgebung_nennen(lauf, saetze.append)
+    assert ("FASTEMBED_CACHE_PATH" in " ".join(saetze)) is gemischt
+    monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(tmp_path))
+    saetze.clear()
+    ablauf._umgebung_nennen(lauf, saetze.append)
+    assert "FASTEMBED_CACHE_PATH" not in " ".join(saetze)
 
 
 def test_ohne_skill_wird_vor_der_ersten_sitzung_gesagt(lauf: Lauf, teile: BauteileAttrappe) -> None:

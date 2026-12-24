@@ -13,11 +13,9 @@ import shutil
 from typing import Any
 
 from . import medien
-from .lauf import FERTIG, Lauf, LaufFehler, _einzeilig
+from .lauf import FERTIG, VERTONT_VON, Lauf, LaufFehler, _einzeilig
 from .texte import KONZEPT_DATEI, KONZEPT_SEITE, STUFENNAME_MAX
 from .vorgaben import MATERIAL_DATEI, VORGABEN_DATEI, Bausteine, stimme_der_marke, vorgaben
-
-VERTONT_VON = "vertont_von"         # Feld im Stand: die Kennung des stummen Laufs
 
 
 def anlegen(quelle: Lauf, bausteine: Bausteine, schilder: dict[int, str]) -> tuple[Lauf, dict[str, str]]:
