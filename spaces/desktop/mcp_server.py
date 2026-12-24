@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, NoReturn, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aufgaben  # noqa: E402  (Geschwisterdatei; der Dienst wird als Skript gestartet)
@@ -968,6 +968,42 @@ def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, A
     return None if unter["hwnd"] == hwnd else punkt_verdeckt_meldung(unter.get("programm"))
 
 
+# Tasten gehen an das Fenster, das im Moment des Sendens vorn liegt. Geprueft wurde das, was zu Beginn der
+# Fensterpruefung vorn lag; dazwischen liegen bis zu 45 s. Darum wird direkt vor dem Senden noch einmal gelesen.
+FENSTER_GEWECHSELT = "fenster_gewechselt: das aktive Fenster ist nicht mehr das geprüfte; nichts gesendet"
+FENSTER_UNPRUEFBAR = "fenster_nicht_pruefbar: das aktive Fenster ist nicht bestimmbar; nichts gesendet"
+FENSTER_GESPERRT = "gesperrt: aktives Fenster auf der Sperrliste"
+
+
+def _fensterkennung(wert: Any) -> Optional[int]:
+    """Ein hwnd, vergleichbar gemacht; None, wenn es keines ist.
+
+    Der Desktop-Dienst liest es als 32-Bit-Zahl mit Vorzeichen, ``blick`` als Zeiger ohne. Windows benutzt
+    davon nur 32 Bit: Ohne die Angleichung waere ein Fenster ab 0x80000000 nie dasselbe.
+    """
+    if not isinstance(wert, int) or isinstance(wert, bool):
+        return None
+    return (wert & 0xFFFFFFFF) or None
+
+
+def _vordergrund_pruefen(aktiv: Mapping[str, Any], art: str) -> Optional[str]:
+    """None, wenn Tippen und Tasten jetzt noch das gepruefte Fenster treffen; sonst die Meldung ohne Titel und Namen.
+
+    Fuer Klick und Scrollen gilt ``_punkt_pruefen``. Im selben Fenster kann inzwischen etwas Gesperrtes stehen
+    (Reiterwechsel): Dann ``FENSTER_GESPERRT``. Geprueft werden hier nur Programm und Titel, nicht die Elemente.
+    """
+    if art not in ("type", "key", "hotkey"):
+        return None
+    vorn = blick.vordergrund()
+    geprueft = _fensterkennung(aktiv.get("hwnd"))
+    jetzt = _fensterkennung(vorn.get("hwnd")) if isinstance(vorn, Mapping) else None
+    if geprueft is None or jetzt is None:
+        return FENSTER_UNPRUEFBAR
+    if jetzt != geprueft:
+        return FENSTER_GEWECHSELT
+    return FENSTER_GESPERRT if blick.gesperrt(vorn.get("programm"), vorn.get("titel")) else None
+
+
 # Das Gehirn wartet 60 s auf eine Antwort (CAPABILITY_HTTP_TIMEOUT_S). Dauert es hier laenger, gilt der Aufruf dort
 # als gescheitert: Am 23.12.2026 brauchte das Anlegen der Aufgabendatei bei ueberlasteter Platte fast drei Minuten.
 # Dann darf weder eine Aufgabe offen bleiben noch ein Klick nachkommen.
@@ -1038,6 +1074,18 @@ def _noch_erlaubt(kennung: str, nr: int, start: float) -> None:
     raise ToolError(meldung)
 
 
+def _schritt_gesperrt(kennung: str, nr: int, start: float, sperre: Optional[Mapping[str, str]]) -> NoReturn:
+    """Das Fenster steht auf der Sperrliste: Schritt und Aufgabe schließen, dann ToolError."""
+    _schritt_ablehnen(kennung, nr, start, FENSTER_GESPERRT)
+    try:
+        aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
+    except aufgaben.AufgabenFehler:
+        pass  # schon beendet: der Schritt bleibt abgelehnt
+    # In Klammern der Grund fuer die Meldung des Gehirns, feste Form (siehe _fenster_pruefen).
+    zusatz = " ".join(f"{k}={v}" for k, v in (sperre or {}).items())
+    raise ToolError(f"gesperrt: {SCHRITT_GESPERRT} [{zusatz}]")
+
+
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     empfangen = _uhr()
     # Zuerst der Beleg (nur mit Schalter): ohne ihn wird nichts geprueft, gebucht oder ausgefuehrt.
@@ -1058,28 +1106,13 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     # Vor jedem handelnden Schritt laeuft deshalb dieselbe Pruefung wie vor dem Lesen, auch im
     # Trockenlauf. Der Schritt steht dann als nicht ausgefuehrt im Aufgabenbuch.
     if art not in OHNE_BLICK:
-        aktiv = None
         try:
             aktiv, sperre = _fenster_pruefen()
-            frei = aktiv is not None
-            pruef_fehler = ""
         except ToolError as exc:
-            frei, pruef_fehler = False, str(exc)
-        if not frei:
-            gesperrt = not pruef_fehler
-            abgelehnt = _schritt_ablehnen(
-                kennung, begonnen["nr"], start,
-                "gesperrt: aktives Fenster auf der Sperrliste" if gesperrt else pruef_fehler)
-            if not gesperrt:
-                # Elemente nicht pruefbar: kein Schritt, die Aufgabe laeuft weiter (wie ein Dienstfehler).
-                return abgelehnt
-            try:
-                aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
-            except aufgaben.AufgabenFehler:
-                pass  # schon beendet: der Schritt bleibt abgelehnt
-            # In Klammern der Grund fuer die Meldung des Gehirns, feste Form (siehe _fenster_pruefen).
-            zusatz = " ".join(f"{k}={v}" for k, v in (sperre or {}).items())
-            raise ToolError(f"gesperrt: {SCHRITT_GESPERRT} [{zusatz}]")
+            # Elemente nicht pruefbar: kein Schritt, die Aufgabe laeuft weiter (wie ein Dienstfehler).
+            return _schritt_ablehnen(kennung, begonnen["nr"], start, str(exc))
+        if aktiv is None:
+            _schritt_gesperrt(kennung, begonnen["nr"], start, sperre)
 
     if art not in OHNE_HANDLUNG:
         # Die Fensterpruefung dauert bis zu 45 s. Not-Aus und Zustand gelten im Moment des Sendens, nicht des
@@ -1090,9 +1123,11 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             return _schritt_ablehnen(kennung, begonnen["nr"], start,
                                      "schritt_zu_spaet: der Rechner war zu langsam; nichts ausgeführt")
     if art not in OHNE_BLICK:
-        # Trifft der Klick ueberhaupt das gepruefte Fenster? Sonst kein Schritt; die Aufgabe laeuft
-        # weiter, der Aufrufer entscheidet (die Schleife beendet sie mit Grund).
-        abweichung = _punkt_pruefen(aktiv, art, an_dienst)
+        # Trifft der Klick, das Scrollen oder die Taste ueberhaupt das gepruefte Fenster? Sonst kein Schritt;
+        # die Aufgabe laeuft weiter, der Aufrufer entscheidet (die Schleife beendet sie mit Grund).
+        abweichung = _punkt_pruefen(aktiv, art, an_dienst) or _vordergrund_pruefen(aktiv, art)
+        if abweichung == FENSTER_GESPERRT:
+            _schritt_gesperrt(kennung, begonnen["nr"], start, {"grund": "fenster"})
         if abweichung:
             return _schritt_ablehnen(kennung, begonnen["nr"], start, abweichung)
 

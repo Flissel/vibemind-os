@@ -265,5 +265,110 @@ class NotAusTests(Aufbau):
         self.assertEqual(self.buch(stand["task_id"])["zustand"], "fehlgeschlagen")
 
 
+class VordergrundTests(Aufbau):
+    """Punkt 2: Tippen, Taste und Tastenkürzel gehen nur in das geprüfte Fenster."""
+
+    def vorn_wird(self, fenster: object) -> None:
+        self.waehrend = lambda: setattr(self, "vorn", fenster)
+
+    def abgelehnt(self, angaben: dict, meldung: str) -> None:
+        kennung = self.aufgabe()
+        s = self.schritt(kennung, angaben)
+        self.assertEqual(s["meldung"], meldung)
+        self.nichts_gesendet(kennung, meldung)
+        self.assertEqual(self.buch(kennung)["zustand"], "laeuft")   # der Aufrufer entscheidet
+
+    def test_wechselt_das_fenster_waehrend_der_pruefung_geht_nichts_hinaus(self) -> None:
+        for angaben in TASTATUR:
+            with self.subTest(angaben["action"]):
+                self.vorn = self.fenster()
+                self.vorn_wird(self.fenster(ANDERES, "Geheimer Titel", "geheimprogramm"))
+                self.abgelehnt(angaben, "fenster_gewechselt: das aktive Fenster ist nicht mehr das geprüfte; "
+                                        "nichts gesendet")
+                alles = "".join(d.read_text(encoding="utf-8") for d in self.ordner.glob("dt-*.json"))
+                self.assertNotIn("eheim", alles)
+
+    def test_ist_das_fenster_nicht_lesbar_geht_nichts_hinaus(self) -> None:
+        meldung = "fenster_nicht_pruefbar: das aktive Fenster ist nicht bestimmbar; nichts gesendet"
+        for vorn in (None, {}, "Fenster", *(self.fenster(h) for h in (None, "4711", 4711.0, True, 0))):
+            with self.subTest(vorn=vorn):
+                self.vorn = self.fenster()
+                self.vorn_wird(vorn)
+                self.abgelehnt(TASTATUR[0], meldung)
+
+    def test_nennt_niemand_das_gepruefte_fenster_geht_nichts_hinaus(self) -> None:
+        self.dienst_hwnd = None
+        for angaben in TASTATUR:
+            self.vorn = None
+            self.vorn_wird(self.fenster())   # jetzt lesbar, aber geprüft wurde ein unbekanntes
+            self.abgelehnt(angaben, "fenster_nicht_pruefbar: das aktive Fenster ist nicht bestimmbar; nichts gesendet")
+        self.dienst_hwnd = True   # kein Fenster, auch wenn True == 1 ist
+        self.vorn = None
+        self.vorn_wird(self.fenster(1))
+        self.abgelehnt(TASTATUR[0], "fenster_nicht_pruefbar: das aktive Fenster ist nicht bestimmbar; nichts gesendet")
+
+    def test_im_geprueften_fenster_geht_genau_ein_aufruf_hinaus_auch_mit_neuem_titel(self) -> None:
+        for angaben in TASTATUR:
+            with self.subTest(angaben["action"]):
+                self.vorn = self.fenster()
+                self.vorn_wird(self.fenster(titel="*Notizen"))
+                s = self.schritt(self.aufgabe(), angaben)
+                self.assertEqual((s["ok"], s["echt"], len(self.posts)), (True, True, 1), s["meldung"])
+
+    def test_dasselbe_fenster_in_anderer_schreibweise_ist_dasselbe(self) -> None:
+        # Der Desktop-Dienst liest die Kennung als 32-Bit-Zahl mit Vorzeichen, Windows hier als Zeiger ohne: Ab
+        # 0x80000000 sind es verschiedene Zahlen fuer dasselbe Fenster. Tippen waere dort sonst immer zu.
+        for dienst, hier in ((-2147415492, 0x80010A3C), (-2147415492, 0xFFFFFFFF80010A3C), (0x120A3C, 0x120A3C)):
+            with self.subTest(hier=hex(hier)):
+                self.dienst_hwnd, self.vorn = dienst, self.fenster(hier)
+                s = self.schritt(self.aufgabe(), TASTATUR[0])
+                self.assertEqual((s["ok"], len(self.posts)), (True, 1), s["meldung"])
+        self.dienst_hwnd, self.vorn = -2147415492, self.fenster(0x80010A3D)
+        self.assertTrue(self.schritt(self.aufgabe(), TASTATUR[0])["meldung"].startswith("fenster_gewechselt"))
+
+    def test_steht_im_selben_fenster_jetzt_etwas_gesperrtes_bricht_die_aufgabe_ab(self) -> None:
+        for angaben in TASTATUR:
+            with self.subTest(angaben["action"]):
+                self.vorn = self.fenster()
+                self.vorn_wird(self.fenster(titel="Beispielbank - Banking"))
+                kennung = self.aufgabe()
+                with self.assertRaises(self.server.ToolError) as fehler:
+                    self.schritt(kennung, angaben)
+                self.assertEqual(str(fehler.exception), f"gesperrt: {self.server.SCHRITT_GESPERRT} [grund=fenster]")
+                self.nichts_gesendet(kennung, "gesperrt: ")
+                buch = self.buch(kennung)
+                self.assertEqual((buch["zustand"], buch["ergebnis"]), ("abgebrochen", self.server.SCHRITT_GESPERRT))
+                self.assertNotIn("Beispielbank", json.dumps(buch))
+
+    def test_auch_im_trockenlauf_wird_das_fenster_geprueft(self) -> None:
+        with mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_AUSFUEHREN": ""}):
+            self.vorn_wird(self.fenster(ANDERES))
+            self.abgelehnt(TASTATUR[1], self.server.FENSTER_GEWECHSELT)
+            self.vorn, self.waehrend = self.fenster(), lambda: None
+            s = self.schritt(self.aufgabe(), TASTATUR[1])
+            self.assertEqual((s["ok"], s["echt"]), (True, False))
+
+    def test_klick_und_scrollen_fragen_nicht_nach_dem_vordergrund(self) -> None:
+        # Fuer sie zaehlt das Fenster unter dem Punkt (test_punkt.py), nicht der Vordergrund.
+        for angaben in MAUS:
+            self.vorn = self.fenster()
+            self.vorn_wird(self.fenster(ANDERES))
+            s = self.schritt(self.aufgabe(), angaben)
+            self.assertEqual((s["ok"], len(self.posts)), (True, 1), s["meldung"])
+
+    def test_zuletzt_das_fenster_erst_danach_wird_gesendet(self) -> None:
+        folge: list = []
+        for ziel, name in ((self.server.aufgaben, "noch_erlaubt"), (self.server, "_zu_spaet"),
+                           (self.server, "_vordergrund_pruefen")):
+            echt = getattr(ziel, name)
+            self.ersetzen(ziel, name, lambda *a, echt=echt, name=name, **k: (folge.append(name), echt(*a, **k))[1])
+        dienst = self.server._http
+        self.ersetzen(self.server, "_http", lambda *a, **k: (folge.append(a[0]), dienst(*a, **k))[1])
+        kennung = self.aufgabe()
+        folge.clear()
+        self.schritt(kennung, TASTATUR[0])
+        self.assertEqual(folge, ["GET", "noch_erlaubt", "_zu_spaet", "_vordergrund_pruefen", "POST"])
+
+
 if __name__ == "__main__":
     unittest.main()

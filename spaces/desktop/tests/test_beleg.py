@@ -49,7 +49,7 @@ class BelegTests(unittest.TestCase):
 
         ersatz = ((self.server, "_http", dienst),
                   (self.server, "_punkt_pruefen", lambda aktiv, art, an_dienst: None),
-                  (self.server.blick, "vordergrund", lambda: None),
+                  (self.server.blick, "vordergrund", lambda: {"hwnd": 7, "titel": "Notizen", "programm": "notepad"}),
                   (self.server.blick, "sichtbare_fenster", lambda: []),
                   (self.server.blick, "programm_aus_pid", lambda pid: "notepad"),
                   (self.server.blick, "fenster_unter_punkt",

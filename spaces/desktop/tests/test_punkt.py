@@ -160,6 +160,7 @@ class PunktTests(unittest.TestCase):
     def test_tippen_und_tasten_laufen_auch_unter_einem_fenster_darueber_und_sagen_es(self) -> None:
         # Tasten gehen an das aktive Fenster. Liegt ein anderes darueber, sieht niemand, was getippt wird:
         # Der Schritt laeuft, und beim Schritt steht das Programm darueber (nie sein Titel).
+        self.vorn = {"hwnd": AKTIV, "titel": "Notizen", "programm": "editor", "pid": 1}
         self.unter = {"hwnd": DARUEBER, "titel": "Immer vorn", "programm": "Anderes.exe"}
         for angaben in ({"action": "type", "text": "hallo"}, {"action": "key", "key": "enter"},
                         {"action": "hotkey", "keys": ["ctrl", "s"]}):
@@ -171,6 +172,7 @@ class PunktTests(unittest.TestCase):
         self.assertEqual(len(self.posts), 3)
 
     def test_ohne_fenster_darueber_bleibt_die_meldung_wie_bisher(self) -> None:
+        self.vorn = {"hwnd": AKTIV, "titel": "Notizen", "programm": "editor", "pid": 1}
         s = self.schritt(action="key", key="enter")
         self.assertEqual(s["meldung"], "ausgeführt")
         self.mitte = None   # Mitte nicht lesbar (z. B. minimiert): keine Aussage

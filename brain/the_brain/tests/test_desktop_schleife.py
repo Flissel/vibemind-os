@@ -286,6 +286,8 @@ class Aufbau:
         monkeypatch.setattr(self.server.app_start, "starten", nie)
         monkeypatch.setattr(self.server.app_start, "nach_vorn", nie)
         monkeypatch.setattr(self.server, "_punkt_pruefen", lambda aktiv, art, an_dienst: self.punkt)
+        # Vorn liegt noch das gepruefte Fenster (die Pruefung selbst: test_direkt_vor_dem_senden.py, dort daneben).
+        monkeypatch.setattr(self.server, "_vordergrund_pruefen", lambda aktiv, art: None)
 
     def werkzeug(self, name, argumente):
         self.aufrufe.append(name)

@@ -52,6 +52,10 @@ class DesktopMcpServerTests(unittest.TestCase):
         punkt = mock.patch.object(self.server, "_punkt_pruefen", lambda aktiv, art, an_dienst: None)
         punkt.start()
         self.addCleanup(punkt.stop)
+        # Vorn liegt hier noch das gepruefte Fenster; die Pruefung selbst steht in test_direkt_vor_dem_senden.py.
+        vorn = mock.patch.object(self.server, "_vordergrund_pruefen", lambda aktiv, art: None)
+        vorn.start()
+        self.addCleanup(vorn.stop)
         # Die Fenster dieses Rechners gehoeren nicht in den Test: erfundene Lage, nichts gesperrt.
         self.vorn = None
         self.sichtbar: list = []
