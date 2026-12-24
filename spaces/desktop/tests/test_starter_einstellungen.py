@@ -69,7 +69,12 @@ def test_exe_gut(tmp_path):
 @pytest.mark.parametrize("wert", ["freefall-windows.exe", "bin/freefall-windows.exe", "../freefall-windows.exe",
                                   "C:freefall-windows.exe"])
 def test_exe_muss_absolut_sein(wert):
-    _abgelehnt({EXE: wert}, EXE)
+    _abgelehnt({EXE: wert}, EXE, "Laufwerk", "Netzwerkpfad")
+
+
+def test_auch_ein_netzwerkpfad_ist_vollstaendig():
+    wert = r"\\rechner.invalid\freigabe\bin\freefall-windows.exe"
+    assert str(laden({EXE: wert}).exe) == wert
 
 
 @pytest.mark.parametrize("wert", ["http://127.0.0.1:1/v1", "http://127.0.0.1:8099/v1", "http://127.0.0.1:65535/v1"])

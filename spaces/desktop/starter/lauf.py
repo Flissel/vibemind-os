@@ -54,6 +54,7 @@ class _Lauf:
     gefragt: float                              # letztes Lebenszeichen des Aufrufers
     zustand: str = "startet"
     ergebnis: Ergebnis | None = None
+    ende: float | None = None
     halt: threading.Event = field(default_factory=threading.Event)
     fertig: threading.Event = field(default_factory=threading.Event)
 
@@ -147,8 +148,9 @@ class Starter:
             if lauf is None:
                 return {"grund": grund, "lauf": None}
             lauf.gefragt = self._uhr()
+            bis = lauf.gefragt if lauf.ende is None else lauf.ende
             return {"grund": grund, "lauf": {
-                "id": lauf.kennung, "zustand": lauf.zustand, "seit_s": int(lauf.gefragt - lauf.beginn),
+                "id": lauf.kennung, "zustand": lauf.zustand, "seit_s": int(bis - lauf.beginn),
                 "ergebnis": None if lauf.ergebnis is None else asdict(lauf.ergebnis)}}
 
     def stoppen(self, kennung: str, frist_s: float = 4.0) -> bool:
@@ -184,7 +186,7 @@ class Starter:
             ergebnis = _ohne_programm("zweiter_abgebrochen")
         LOG.info("Lauf %s endet: %s, %s", lauf.kennung, ergebnis.zustand, ergebnis.grund)
         with self._sperre:
-            lauf.ergebnis = ergebnis
+            lauf.ergebnis, lauf.ende = ergebnis, self._uhr()
             lauf.zustand = "beendet"
         lauf.fertig.set()
 

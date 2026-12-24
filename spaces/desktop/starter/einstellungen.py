@@ -77,7 +77,7 @@ def _exe(text: str) -> Path | None:
     exe = Path(text)
     if not exe.is_absolute():
         raise EinstellungsFehler("VIBEMIND_DESKTOP_FREEFALL_EXE: erlaubt ist nur ein vollständiger Pfad, "
-                                 "der mit dem Laufwerk beginnt.")
+                                 "mit Laufwerk oder als Netzwerkpfad.")
     return exe
 
 

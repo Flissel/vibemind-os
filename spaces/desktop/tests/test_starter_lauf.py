@@ -324,6 +324,8 @@ def test_ein_lauf_von_anfang_bis_ende(buehne):
         "zustand": "fertig", "grund": "zweiter_meldet_fertig", "ergebnis": "Erledigt.", "schritte": 4}
     assert buehne.starter.stand()["grund"] is None   # bereit, und der letzte Lauf bleibt lesbar
     assert buehne.starter.stand()["lauf"]["id"] == A
+    buehne.jetzt += 60                               # die Dauer bleibt stehen
+    assert buehne.starter.stand()["lauf"]["seit_s"] == 3
     assert not p.ordner.exists()
     buehne.laufen(B)
     assert buehne.starter.stand()["lauf"] == {"id": B, "zustand": "laeuft", "seit_s": 0, "ergebnis": None}
