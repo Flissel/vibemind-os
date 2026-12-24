@@ -35,8 +35,8 @@ from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_
                                    video_setup, video_slides, video_texte)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import konto_stimmen as konto_liste
-from spaces.marketing.workers import (kurzform_probe, lippen, video_stimme, video_takt, werkbank_ablage,
-                                      werkbank_kurzform)
+from spaces.marketing.workers import (kurzform_probe, lippen, video_rendern, video_stimme, video_takt,
+                                      werkbank_ablage, werkbank_kurzform)
 from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
@@ -1598,10 +1598,17 @@ def _stimme_fehlt(c: _Lauf, aid: str, name: str) -> str:
 def _setup_wartet(c: _Lauf, werk: dict) -> bool:
     """Das Setup der Marke liess sich nicht lesen: das Werk wartet (Hinweis einmal je Werk und Tag), nie still mit
     einer anderen Stimme. Ebenso wartet es, wenn die Figur der Marke eine Person ist, die sich jetzt nicht bauen
-    laesst (_figur_wartet). Vor und nach dem Nehmen dieselben Schluessel; nie fuer eine Szene aus dem behaltenen Ton."""
+    laesst (_figur_wartet). Vor und nach dem Nehmen dieselben Schluessel. Eine Szene aus dem behaltenen Ton prueft
+    nur Setup und Person (_erzeugen), nie die Lippen-Laufzeit."""
+    return _setup_nicht_lesbar_wartet(c, werk) or _figur_wartet(c, werk)
+
+
+def _setup_nicht_lesbar_wartet(c: _Lauf, werk: dict) -> bool:
+    """Liess sich das Setup der Marke nicht lesen: Hinweis setup_nicht_lesbar_<Tag> (einmal je Werk und Tag), True.
+    Gilt auch fuer eine Szene aus dem behaltenen Ton: sie entstuende sonst mit einer anderen Figur als gewaehlt."""
     setup = werk.get("setup")
     if not (isinstance(setup, dict) and setup.get("nicht_lesbar") is True):
-        return _figur_wartet(c, werk)
+        return False
     _tag_hinweis(c, str(werk["auftrag"]), f"{video_setup.SETUP_NICHT_LESBAR}_{c.heute():%Y_%m_%d}",
                  SATZ_SETUP_NICHT_LESBAR)
     return True
@@ -1730,7 +1737,8 @@ def _lippen_clips_weg(ordner: Path) -> None:
 
 def _person_marke_setzen(ordner: Path) -> None:
     """Vor dem Rendern einer Person: die leere Datei PERSON_MARKE in den Ordner der Szene (frischer Zeitstempel).
-    Nach einem Absturz leert das stuendliche Aufraeumen einen so markierten Ordner (_lippen_reste_aufraeumen)."""
+    Nach einem Absturz leert das stuendliche Aufraeumen einen so markierten Ordner (_lippen_reste_aufraeumen) und
+    entfernt einen so markierten Spiegel des Renderers (_spiegel_aufraeumen; der Spiegel ist eine Kopie des Ordners)."""
     pfad = Path(ordner) / PERSON_MARKE
     pfad.write_bytes(b"")
     os.utime(pfad)
@@ -1742,28 +1750,44 @@ def _ist_szenen_ton(name: str) -> bool:
 
 def _szene_leeren(ordner: Path, jetzt: float | None = None) -> int:
     """Alle echten Dateien direkt in `ordner` entfernen, ausser dem Ton der Szene (SZENE_TON: *.wav, ablauf.json).
-    Bilder und Videos einer Person (Standbilder, Clips, Roh- und fertiges Video, Seite, PERSON_MARKE) sind danach
-    weg. Verknuepfungen und Unterordner bleiben (der Renderer legt nur schriften/ an: Schriftdateien). Mit `jetzt`
-    bleibt jede Datei, deren Zeitstempel nach `jetzt` liegt. Gibt die Zahl der entfernten Dateien. Wirft nie."""
-    entfernt = 0
+    Bilder und Videos einer Person (Standbilder, Clips, Roh- und fertiges Video, Seite) sind danach weg. Echte
+    Unterordner bleiben (der Renderer legt nur schriften/ an: Schriftdateien). Mit `jetzt` bleibt jede Datei, deren
+    Zeitstempel nach `jetzt` liegt. PERSON_MARKE geht zuletzt und nur, wenn keine andere Datei bleiben musste (nicht
+    entfernbar, Zeitstempel in der Zukunft, Verknuepfung oder keine echte Datei); sonst bleibt sie, und das naechste
+    stuendliche Aufraeumen versucht es wieder. Gibt die Zahl der entfernten Dateien. Wirft nie."""
+    entfernt, geblieben = 0, False
     try:
         with os.scandir(ordner) as eintraege:
-            namen = [e.name for e in eintraege if not _ist_szenen_ton(e.name)]
+            namen = [e.name for e in eintraege if not _ist_szenen_ton(e.name) and e.name != PERSON_MARKE]
     except OSError:
         return 0
     for name in namen:
         pfad = Path(ordner) / name
         try:
             st = os.lstat(pfad)
-            if (not stat.S_ISREG(st.st_mode) or video_figuren.verknuepfung(pfad)
-                    or (jetzt is not None and st.st_mtime > jetzt)):
+            link = video_figuren.verknuepfung(pfad)
+            if stat.S_ISDIR(st.st_mode) and not link:
+                continue                          # echter Unterordner: Schriften, nichts von der Person
+            if not stat.S_ISREG(st.st_mode) or link or (jetzt is not None and st.st_mtime > jetzt):
+                geblieben = True
                 continue
             os.remove(pfad)
             entfernt += 1
         except FileNotFoundError:
             continue
         except OSError as e:
+            geblieben = True
             LOG.warning("Datei der Szene nicht entfernt: %s", type(e).__name__)
+    if not geblieben:
+        marke = Path(ordner) / PERSON_MARKE
+        try:
+            if stat.S_ISREG(os.lstat(marke).st_mode) and not video_figuren.verknuepfung(marke):
+                os.remove(marke)
+                entfernt += 1
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            LOG.warning("Marke der Szene nicht entfernt: %s", type(e).__name__)
     return entfernt
 
 
@@ -1830,6 +1854,72 @@ def _lippen_reste_aufraeumen(wurzel: Path, jetzt: float) -> int:
     return entfernt
 
 
+def _spiegel_ort() -> tuple[Path, re.Pattern] | None:
+    """Ordner und Namensmuster der Spiegel, die video_rendern.szene_rendern fuer einen Ordner ausserhalb von WERKBANK
+    anlegt (WERKBANK / SPIEGEL_NAME.format(uuid4().hex), eine Kopie des Ordners der Szene). Beides aus video_rendern
+    gelesen: der Text vor dem Feld ist Unterordner und Vorsilbe, die Laenge des Felds die Zahl der Hex-Zeichen. Passt
+    der Name nicht in diese Form, None (dann wird nichts geraeumt)."""
+    vorlage = video_rendern.SPIEGEL_NAME
+    leer = vorlage.format("")
+    laenge = len(vorlage.format("0" * 64)) - len(leer)
+    teile = leer.replace("\\", "/").split("/")
+    if not 0 < laenge < 64 or len(teile) < 2 or not teile[-1] or any(t in ("", ".", "..") for t in teile[:-1]):
+        return None
+    return (Path(video_rendern.WERKBANK).joinpath(*teile[:-1]),
+            re.compile(re.escape(teile[-1]) + f"[0-9a-f]{{{laenge}}}"))
+
+
+def _spiegel_weg(spiegel: Path) -> None:
+    """Einen Spiegel ganz entfernen, PERSON_MARKE zuletzt: scheitert vorher etwas, bleibt die Marke (und das naechste
+    Aufraeumen versucht es wieder). Eine Verknuepfung darin wird nur selbst entfernt, nie betreten. Wirft OSError."""
+    with os.scandir(spiegel) as eintraege:
+        namen = [e.name for e in eintraege if e.name != PERSON_MARKE]
+    for name in namen:
+        pfad = spiegel / name
+        if video_figuren.verknuepfung(pfad):
+            try:
+                os.remove(pfad)
+            except (IsADirectoryError, PermissionError):
+                os.rmdir(pfad)                    # Verknuepfung auf einen Ordner: nur sie selbst
+        elif stat.S_ISDIR(os.lstat(pfad).st_mode):
+            shutil.rmtree(pfad)
+        else:
+            os.remove(pfad)
+    marke = spiegel / PERSON_MARKE
+    if os.path.lexists(marke):
+        os.remove(marke)
+    os.rmdir(spiegel)
+
+
+def _spiegel_aufraeumen(jetzt: float) -> int:
+    """Reste nach einem Absturz waehrend des Renderns: jeder echte Ordner (keine Verknuepfung) unter dem Ort der
+    Spiegel (_spiegel_ort), dessen Name ganz auf das Muster passt und der eine Marke PERSON_MARKE aelter als
+    LIPPEN_RESTE_S traegt (_marke_alt; eine Marke in der Zukunft ist nicht alt), wird ganz entfernt. Die Marke kommt
+    mit, weil der Spiegel eine Kopie des Ordners der Szene ist und sie vor dem Rendern dort liegt. Ordner ohne Marke
+    bleiben. Ein gescheitertes Entfernen wird gemeldet (nur die Art des Fehlers). Gibt die Zahl der entfernten
+    Spiegel. Wirft nie."""
+    entfernt = 0
+    try:
+        ort = _spiegel_ort()
+        if ort is None:
+            LOG.warning("Ort der Spiegel nicht bestimmbar - nichts geraeumt")
+            return 0
+        wurzel, muster = ort
+        if not os.path.isdir(wurzel) or video_figuren.verknuepfung(wurzel):
+            return 0
+        for spiegel in _echte_unterordner(wurzel, muster):
+            if not _marke_alt(spiegel, jetzt):
+                continue
+            try:
+                _spiegel_weg(spiegel)
+                entfernt += 1
+            except OSError as e:
+                LOG.warning("Spiegel einer Szene nicht entfernt: %s", type(e).__name__)
+    except Exception as e:  # noqa: BLE001 - das Aufraeumen haelt die Werkbank nie auf
+        LOG.warning("Spiegel aufraeumen scheiterte: %s", type(e).__name__)
+    return entfernt
+
+
 def _arbeitswurzel(c: _Lauf) -> Path:
     """Wurzel der Arbeitsordner: eine Szene liegt unter <wurzel>/<aid8>/s<nr> (arbeitsordner)."""
     return Path(c.ordner("0" * 8, 1)).parent.parent
@@ -1837,7 +1927,8 @@ def _arbeitswurzel(c: _Lauf) -> Path:
 
 def _personen_aufraeumen(c: _Lauf) -> None:
     """Am Anfang eines Durchlaufs, hoechstens einmal je PERSONEN_ABSTAND_S (Zeitstempel im Gedaechtnis, ueber
-    c.jetzt): alte Lippen-Clips in den Arbeitsordnern entfernen (_lippen_reste_aufraeumen) und die Liste der
+    c.jetzt): alte Lippen-Clips und alte markierte Ordner in den Arbeitsordnern leeren (_lippen_reste_aufraeumen),
+    alte markierte Spiegel des Renderers entfernen (_spiegel_aufraeumen) und die Liste der
     Personen lesen. Ist sie eine frozenset, raeumt video_figuren.personen_aufraeumen den Zwischenspeicher danach auf
     (Personen, deren Einwilligung zurueckgenommen ist). None, jede andere Antwort und jede Ausnahme heissen nicht
     lesbar: nichts wird geloescht, neuer Versuch nach PERSONEN_FEHLER_ABSTAND_S. Wirft nie."""
@@ -1852,6 +1943,9 @@ def _personen_aufraeumen(c: _Lauf) -> None:
                 LOG.info("Alte Lippen-Clips entfernt: %d", reste)
         except Exception as e:  # noqa: BLE001
             LOG.warning("Alte Lippen-Clips aufraeumen scheiterte: %s", type(e).__name__)
+        spiegel = _spiegel_aufraeumen(time.time())
+        if spiegel:
+            LOG.info("Alte Spiegel einer Szene entfernt: %d", spiegel)
         try:
             gueltig = c.personen_quelle()
             fehler = None if isinstance(gueltig, frozenset) else "nicht_lesbar"
@@ -2080,6 +2174,16 @@ def _ton_schluessel(aid: str, zeile: dict) -> tuple:
     return aid, zeile.get("nr"), zeile.get("ton_aus_variante")
 
 
+def _ton_auffrischen(werk: dict, naechste: dict) -> None:
+    """Die Szene wartet aus dem behaltenen Ton: ihn als benutzt vermerken (werkbank_ablage.ton_benutzt), damit die
+    Frist des taeglichen Aufraeumens ab diesem Warten zaehlt. Legt nichts an. Wirft nie."""
+    try:
+        if not werkbank_ablage.ton_benutzt(werkbank_ablage.ton_ordner(str(werk["auftrag"]), naechste["nr"])):
+            LOG.warning("Behaltener Ton beim Warten nicht als benutzt vermerkt")
+    except Exception as e:  # noqa: BLE001 - das Warten haelt den Durchlauf nie auf
+        LOG.warning("Behaltenen Ton auffrischen scheiterte: %s", type(e).__name__)
+
+
 def _ton_vorab(c: _Lauf, werk: dict, naechste: dict) -> bool:
     """Vor den Pruefungen zum Sprechen: wird die naechste Szene aus dem behaltenen Ton gerendert? Nur ein Reel mit
     Motiven, ton_aus_variante eine ganze Zahl, und der Ton fuer genau diese Variante laedt und passt - dieselbe
@@ -2125,9 +2229,11 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     # "Bild neu" (Stufe C): wird die naechste Szene aus dem behaltenen Ton gerendert, gibt es keinen Weg zum Sprechen,
     # also auch keine der vier Pruefungen davor (keine Anfrage an den Sprech-Dienst, keine Tagesgrenze)
     wieder = naechste is not None and _ton_vorab(c, werk, naechste)
-    if wieder and _person_wartet(c, werk):
-        # die Person ist nicht bereit: ohne Figur entstuende die Szene anders als die anderen des Videos. Vor dem
-        # Nehmen: keine Leihe, nichts gesprochen; der behaltene Ton bleibt in der Ablage
+    if wieder and (_setup_nicht_lesbar_wartet(c, werk) or _person_wartet(c, werk)):
+        # Setup nicht lesbar oder die Person nicht bereit: die Szene entstuende mit einer anderen Figur als die
+        # anderen des Videos. Vor dem Nehmen: keine Leihe, nichts gesprochen; der behaltene Ton bleibt in der Ablage
+        # und gilt als benutzt (die Frist des taeglichen Aufraeumens zaehlt ab diesem Warten)
+        _ton_auffrischen(werk, naechste)
         return "wartet"
     weg = None
     if not wieder:

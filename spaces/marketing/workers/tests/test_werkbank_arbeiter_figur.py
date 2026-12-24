@@ -4,13 +4,14 @@ Rendern sind Attrappen; kein Lauf der Lippen-Laufzeit, kein Netz."""
 import logging
 import os
 import time
+import uuid
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from spaces.marketing.workers import werkbank_ablage
+from spaces.marketing.workers import video_rendern, werkbank_ablage
 from spaces.marketing.workers import werkbank_arbeiter as wa
 from spaces.marketing.workers.bild_worker import ApiFehler
 from spaces.marketing.workers.tests.kurzform_hilfen import KONZEPT, bilder_anlegen
@@ -104,7 +105,9 @@ def _api(setup="fehlt", eingabe=ERKLAER, **kw):
 
 
 @pytest.fixture(autouse=True)
-def umgebung(monkeypatch):
+def umgebung(monkeypatch, tmp_path_factory):
+    # die Spiegel des Renderers liegen unter video_rendern.WERKBANK: im Test nie der echte Projektordner
+    monkeypatch.setattr(video_rendern, "WERKBANK", tmp_path_factory.mktemp("werkbank_render"))
     for name in ("WERKBANK_ERKLAER", "WERKBANK_FIGUR", "WERKBANK_ERKLAER_MARKEN", "WERKBANK_LIPPEN_URL",
                  "WERKBANK_LIPPEN_MAX_S", "WERKBANK_STIMME_NUR_LOKAL", "WERKBANK_STIMME"):
         monkeypatch.delenv(name, raising=False)
@@ -404,8 +407,12 @@ def test_aufraeumen_leert_alten_markierten_ordner(tmp_path):
     (alt / "zukunft.png").write_bytes(b"x")
     os.utime(alt / "zukunft.png", (jetzt + 600, jetzt + 600))           # Zeitstempel in der Zukunft: bleibt
     (alt / "schriften").mkdir()
-    assert wa._lippen_reste_aufraeumen(tmp_path, jetzt) == 4             # figur_zu, index, Video, Marke
-    assert sorted(p.name for p in alt.iterdir()) == ["ablauf.json", "schriften", "stimme.wav", "zukunft.png"]
+    assert wa._lippen_reste_aufraeumen(tmp_path, jetzt) == 3             # figur_zu, index, Video
+    # eine Datei blieb (Zeitstempel in der Zukunft): die Marke bleibt, ein spaeteres Aufraeumen versucht es wieder
+    assert sorted(p.name for p in alt.iterdir()) == ["ablauf.json", wa.PERSON_MARKE, "schriften", "stimme.wav",
+                                                     "zukunft.png"]
+    assert wa._lippen_reste_aufraeumen(tmp_path, jetzt + 700) == 2        # die Datei ist nicht mehr kuenftig, Marke
+    assert sorted(p.name for p in alt.iterdir()) == ["ablauf.json", "schriften", "stimme.wav"]
     voll = ["ablauf.json", "figur_zu.png", "index.html", "stimme.wav", "szene-3-v1.mp4"]
     assert sorted(p.name for p in frisch.iterdir()) == sorted([*voll, wa.PERSON_MARKE])
     assert sorted(p.name for p in ohne.iterdir()) == voll                 # ohne Marke: nur die Lippen-Regel
@@ -474,6 +481,127 @@ def test_neuer_versuch_aus_behaltenem_ton_spricht_nicht_noch_einmal(bild_neu, tm
     assert len(F["sprechen"].gerufen) == 1 and len(render.aufrufe) == 3
 
 
+# --- Fix-Runde 2, Punkt 2: die Marke geht zuletzt, und nur, wenn nichts von der Person blieb -----------------------
+
+def _sperren(monkeypatch, gesperrt: set[str]) -> None:
+    """os.remove scheitert fuer die genannten Dateinamen (wie eine gesperrte Datei); sonst wie immer."""
+    echt = os.remove
+
+    def remove(pfad, *a, **k):
+        if Path(pfad).name in gesperrt:
+            raise PermissionError(13, "gesperrt")
+        return echt(pfad, *a, **k)
+    monkeypatch.setattr(wa.os, "remove", remove)
+
+
+def test_marke_bleibt_wenn_eine_datei_nicht_weg_geht(tmp_path, monkeypatch):
+    ordner = tmp_path / "0123abcd" / "s3"
+    _dateien(ordner, time.time() - 7200)
+    _marke(ordner, time.time() - 7200)
+    gesperrt = {"figur_zu.png"}
+    _sperren(monkeypatch, gesperrt)
+    wa._szene_leeren(ordner)
+    assert sorted(p.name for p in ordner.iterdir()) == ["ablauf.json", "figur_zu.png", wa.PERSON_MARKE, "stimme.wav"]
+    gesperrt.clear()                                     # das Hindernis ist weg
+    assert wa._szene_leeren(ordner) == 2                 # erst die Datei, dann die Marke
+    assert sorted(p.name for p in ordner.iterdir()) == ["ablauf.json", "stimme.wav"]
+
+
+def test_marke_bleibt_beim_stuendlichen_aufraeumen(tmp_path, monkeypatch):
+    jetzt = 100000.0
+    ordner = tmp_path / "0123abcd" / "s1"
+    _dateien(ordner, jetzt - 7200)
+    _marke(ordner, jetzt - 7200)
+    gesperrt = {"index.html"}
+    _sperren(monkeypatch, gesperrt)
+    assert wa._lippen_reste_aufraeumen(tmp_path, jetzt) == 2             # figur_zu, Video; nicht die Marke
+    assert (ordner / wa.PERSON_MARKE).is_file() and (ordner / "index.html").is_file()
+    gesperrt.clear()
+    assert wa._lippen_reste_aufraeumen(tmp_path, jetzt + 3600) == 2      # die naechste Stunde: index, dann Marke
+    assert sorted(p.name for p in ordner.iterdir()) == ["ablauf.json", "stimme.wav"]
+
+
+def test_marke_bleibt_wenn_die_gescheiterte_szene_nicht_leer_wird(F, tmp_path, monkeypatch):
+    _sperren(monkeypatch, {"figur_halb.png"})
+    _, ordner = _scheitern("rendern", SETUP_PERSON, Felder(person_felder(tmp_path / "ablage")), F)
+    assert sorted(p.name for p in ordner.iterdir()) == ["figur_halb.png", wa.PERSON_MARKE, "stimme.wav"]
+
+
+# --- Fix-Runde 2, Punkt 1: Spiegel des Renderers -------------------------------------------------------------------
+
+def _spiegel(alter_s: float | None, name: str | None = None) -> Path:
+    """Ein Spiegel wie video_rendern.szene_rendern ihn anlegt (Kopie des Ordners der Szene), mit Marke des Alters
+    `alter_s` (None: ohne Marke)."""
+    pfad = video_rendern.WERKBANK / (name or video_rendern.SPIEGEL_NAME.format(uuid.uuid4().hex))
+    _dateien(pfad, time.time() - 7200)
+    (pfad / "schriften").mkdir()
+    (pfad / "schriften" / "a.woff2").write_bytes(b"x")
+    if alter_s is not None:
+        _marke(pfad, time.time() - alter_s)
+    return pfad
+
+
+def test_spiegel_name_kommt_aus_dem_renderer():
+    name = video_rendern.SPIEGEL_NAME.format(uuid.uuid4().hex)
+    pfad = video_rendern.WERKBANK / name
+    ort, muster = wa._spiegel_ort()
+    assert pfad.parent == ort and muster.fullmatch(pfad.name)
+    assert not muster.fullmatch(pfad.name + "0") and not muster.fullmatch(pfad.name[:-1])
+
+
+def test_alter_markierter_spiegel_geht_ganz(tmp_path):
+    alt, frisch, ohne = _spiegel(7200), _spiegel(60), _spiegel(None)
+    zukunft = _spiegel(-3600)
+    assert wa._spiegel_aufraeumen(time.time()) == 1
+    assert not alt.exists()
+    assert frisch.is_dir() and ohne.is_dir() and zukunft.is_dir()
+    assert (frisch / "figur_zu.png").is_file() and (ohne / "figur_zu.png").is_file()
+
+
+def test_spiegel_nur_mit_passendem_namen(tmp_path):
+    echt = video_rendern.SPIEGEL_NAME.format(uuid.uuid4().hex)
+    eltern = Path(echt).parent
+    fremd = [_spiegel(7200, str(eltern / n)) for n in ("anders-0123abcd", Path(echt).name + "x",
+                                                         Path(echt).name.upper())]
+    assert wa._spiegel_aufraeumen(time.time()) == 0
+    assert all(p.is_dir() and (p / "figur_zu.png").is_file() for p in fremd)
+
+
+def test_spiegel_verknuepfung_wird_nicht_betreten(tmp_path, tmp_path_factory):
+    aussen = tmp_path_factory.mktemp("aussen_spiegel")
+    _dateien(aussen, time.time() - 7200)
+    _marke(aussen, time.time() - 7200)
+    link = video_rendern.WERKBANK / video_rendern.SPIEGEL_NAME.format(uuid.uuid4().hex)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    _verbinden(link, aussen)
+    try:
+        assert wa._spiegel_aufraeumen(time.time()) == 0
+        assert (aussen / "figur_zu.png").is_file() and (aussen / wa.PERSON_MARKE).is_file()
+    finally:
+        os.rmdir(link)
+
+
+def test_spiegel_entfernen_scheitert_wird_gemeldet(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING)
+    alt = _spiegel(7200)
+    _sperren(monkeypatch, {"figur_zu.png"})
+    assert wa._spiegel_aufraeumen(time.time()) == 0
+    assert (alt / "figur_zu.png").is_file() and (alt / wa.PERSON_MARKE).is_file()   # die Marke bleibt fuer spaeter
+    assert "PermissionError" in caplog.text and str(alt) not in caplog.text and alt.name not in caplog.text
+
+
+def test_spiegel_ohne_ordner_wirft_nie():
+    assert not (video_rendern.WERKBANK / video_rendern.SPIEGEL_NAME.format("")).parent.exists()
+    assert wa._spiegel_aufraeumen(time.time()) == 0
+
+
+def test_spiegel_im_stuendlichen_aufraeumen(F, monkeypatch):
+    monkeypatch.setattr(wa.video_figuren, "personen_aufraeumen", lambda gueltig, wurzel=None: 0)
+    alt, frisch = _spiegel(7200), _spiegel(60)
+    assert ein_durchlauf(FakeApi([]), personen=lambda: None, **F) == "leer"
+    assert not alt.exists() and frisch.is_dir()
+
+
 # --- Fix-Runde 1, Punkt 2: behaltener Ton und eine Person, deren Clip nicht bereit ist -----------------------------
 
 def test_behaltener_ton_person_nicht_bereit_wartet(bild_neu, tmp_path, monkeypatch):
@@ -506,6 +634,82 @@ def test_behaltener_ton_person_nicht_bereit_wartet(bild_neu, tmp_path, monkeypat
     felder.antwort = person_felder(tmp_path / "ablage")
     assert erzeugt(z2) == "clip"
     assert len(F["sprechen"].gerufen) == 1 and callable(render.aufrufe[1].kw["lippen"])
+
+
+# --- Fix-Runde 2, Punkt 3: Warten aus dem behaltenen Ton (Setup nicht lesbar, Person nicht bereit) --------------
+
+TAG_S = 24 * 3600
+
+
+def _reel_mit_ton(F, tmp_path, setup):
+    """Ein Reel mit Person, dessen Szene 1 einmal gesprochen und behalten ist; gibt (api, felder, erzeugt)."""
+    felder = Felder(person_felder(tmp_path / "ablage"))
+    api = BildNeuApi(motive=ALLE_ERLEDIGT)
+
+    def erzeugt(z, setup_jetzt):
+        api.werke = [werk(eingabe=REEL_MOTIVE, stand="text_ok", szenen=[{**z, "stand": "text_ok"}],
+                          setup=setup_jetzt)]
+        api.nehmen[AID_A] = z
+        return ein_durchlauf(api, fragen=wirft(AssertionError("Modell beruehrt")), figur_felder=felder,
+                             lippen_bereit=lambda: True, personen=lambda: None, **F)
+    assert erzeugt(reel_szene(), setup) == "clip" and len(F["sprechen"].gerufen) == 1
+    return api, felder, erzeugt
+
+
+def test_behaltener_ton_setup_nicht_lesbar_wartet(bild_neu, tmp_path, monkeypatch):
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    F = bild_neu
+    render = Render()
+    F["rendern"] = render
+    api, felder, erzeugt = _reel_mit_ton(F, tmp_path, SETUP_PERSON)
+    ton = werkbank_ablage.ton_ordner(AID_A, 1)
+    vorher = sorted(p.name for p in ton.iterdir())
+    nehmen_vorher = len(api.rufe("szene_nehmen"))
+    z2 = reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)
+    assert erzeugt(z2, {"nicht_lesbar": True}) == "wartet"
+    assert len(F["sprechen"].gerufen) == 1 and len(render.aufrufe) == 1
+    assert len(api.rufe("szene_nehmen")) == nehmen_vorher
+    assert sorted(p.name for p in ton.iterdir()) == vorher
+    assert _hinweise(api) == [(f"setup_nicht_lesbar_{TAG}", SATZ_SETUP_NICHT_LESBAR)]
+    assert erzeugt(z2, SETUP_PERSON) == "clip"                      # wieder lesbar: aus dem behaltenen Ton
+    assert len(F["sprechen"].gerufen) == 1 and callable(render.aufrufe[1].kw["lippen"])
+
+
+@pytest.mark.parametrize("fall", ["setup", "person", "ohne_warten"])
+def test_warten_aus_behaltenem_ton_frischt_sein_alter_auf(bild_neu, tmp_path, monkeypatch, fall):
+    """Behalten vor 14 Tagen, gewartet jetzt: das taegliche Aufraeumen einen Tag spaeter (15 Tage nach dem Behalten,
+    1 Tag nach dem Warten) laesst den Ton liegen. Ohne Warten waere er weg."""
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    F = bild_neu
+    F["rendern"] = Render()
+    api, felder, erzeugt = _reel_mit_ton(F, tmp_path, SETUP_PERSON)
+    ton = werkbank_ablage.ton_ordner(AID_A, 1)
+    vor_14_tagen = time.time() - 14 * TAG_S
+    for p in [ton.parent, *ton.parent.rglob("*")]:
+        os.utime(p, (vor_14_tagen, vor_14_tagen))
+    z2 = reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)
+    if fall == "setup":
+        assert erzeugt(z2, {"nicht_lesbar": True}) == "wartet"
+    elif fall == "person":
+        felder.antwort = {"grund": "person_nicht_bereit"}
+        assert erzeugt(z2, SETUP_PERSON) == "wartet"
+    geloescht = werkbank_ablage.aufraeumen(time.time() + TAG_S)
+    assert (geloescht, ton.is_dir()) == ((1, False) if fall == "ohne_warten" else (0, True))
+    assert len(F["sprechen"].gerufen) == 1
+
+
+def test_auffrischen_wirft_nie_und_legt_nichts_an(bild_neu, tmp_path, monkeypatch):
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    F = bild_neu
+    F["rendern"] = Render()
+    api, felder, erzeugt = _reel_mit_ton(F, tmp_path, SETUP_PERSON)
+
+    def kaputt(*a, **k):
+        raise RuntimeError("kaputt")
+    monkeypatch.setattr(wa.werkbank_ablage, "ton_benutzt", kaputt)
+    felder.antwort = {"grund": "person_nicht_bereit"}
+    z2 = reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)
+    assert erzeugt(z2, SETUP_PERSON) == "wartet" and len(F["sprechen"].gerufen) == 1
 
 
 # --- Fix-Runde 1, Punkt 3: Texte und Reel-Plan warten auf die Person ------------------------------------------------

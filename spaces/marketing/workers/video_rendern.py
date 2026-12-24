@@ -23,6 +23,7 @@ from spaces.marketing.claw import video_bild, video_mund, video_slides, video_un
 LOG = logging.getLogger("video_rendern")
 
 WERKBANK = Path(__file__).resolve().parent.parent / "video_werkbank"
+SPIEGEL_NAME = "renders/szene-{:.8}"  # Spiegel einer Szene unter WERKBANK; .format(uuid4().hex) kuerzt auf 8 Zeichen
 FPS = 30
 
 
@@ -391,7 +392,7 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
         try:
             ordner.resolve().relative_to(WERKBANK.resolve())
         except ValueError:
-            spiegel = WERKBANK / "renders" / f"szene-{uuid.uuid4().hex[:8]}"
+            spiegel = WERKBANK / SPIEGEL_NAME.format(uuid.uuid4().hex)
             shutil.copytree(ordner, spiegel)
             komposition, roh = spiegel / "index.html", spiegel / "roh.mp4"
         rendern(komposition, roh)

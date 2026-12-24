@@ -223,6 +223,64 @@ def test_aufraeumen_ohne_basis(tmp_path):
     assert werkbank_ablage.aufraeumen(2_000_000_000.0) == 0
 
 
+def test_ton_benutzt_zaehlt_die_frist_ab_jetzt(tmp_path):
+    jetzt = 2_000_000_000.0
+    ziel = werkbank_ablage.ton_ordner(AID, 1)
+    werkbank_ablage.ton_sichern(tmp_path / "a", ziel, _szene(tmp_path / "a"), {"lauf": 1})
+    inhalt = {p.name: p.read_bytes() for p in ziel.iterdir()}
+    _alt_machen(ziel.parent, jetzt - 15 * TAG)                                   # behalten vor 15 Tagen
+    assert werkbank_ablage.ton_benutzt(ziel, jetzt - TAG) is True                 # gewartet vor einem Tag
+    assert werkbank_ablage.aufraeumen(jetzt) == 0 and ziel.is_dir()
+    assert {p.name: p.read_bytes() for p in ziel.iterdir()} == inhalt            # nur die Zeit, nie der Inhalt
+    assert werkbank_ablage.aufraeumen(jetzt + 14 * TAG) == 1                      # 15 Tage nach dem Warten
+
+
+def test_ton_benutzt_ohne_zeit_nimmt_die_uhr(tmp_path):
+    import time
+    ziel = werkbank_ablage.ton_ordner(AID, 1)
+    werkbank_ablage.ton_sichern(tmp_path / "a", ziel, _szene(tmp_path / "a"), {})
+    _alt_machen(ziel.parent, time.time() - 15 * TAG)
+    assert werkbank_ablage.ton_benutzt(ziel) is True
+    assert werkbank_ablage.aufraeumen(time.time() + TAG) == 0
+
+
+def test_ton_benutzt_legt_nichts_an(tmp_path, lokal):
+    ziel = werkbank_ablage.ton_ordner(AID, 1)
+    assert werkbank_ablage.ton_benutzt(ziel, 1.0) is False                        # kein Ordner
+    assert not lokal.exists()
+    ziel.mkdir(parents=True)
+    (ziel / "stimme.wav").write_bytes(b"RIFF")
+    assert werkbank_ablage.ton_benutzt(ziel, 1.0) is False                        # ohne ton.json kein behaltener Ton
+    assert sorted(p.name for p in ziel.iterdir()) == ["stimme.wav"]
+    (ziel / "ton.json").mkdir()
+    assert werkbank_ablage.ton_benutzt(ziel, 1.0) is False                        # keine Datei
+    assert werkbank_ablage.ton_benutzt(None, 1.0) is False                        # wirft nie
+    (ziel / "ton.json").rmdir()
+    (ziel / "ton.json").write_text("{}", encoding="utf-8")
+    assert werkbank_ablage.ton_benutzt(ziel, "spaet") is False                    # keine Zeit: nichts geaendert
+
+
+def test_ton_benutzt_folgt_keiner_verknuepfung(tmp_path):
+    aussen = tmp_path / "aussen"
+    werkbank_ablage.ton_sichern(tmp_path / "a", aussen, _szene(tmp_path / "a"), {})
+    os.utime(aussen / "ton.json", (1000.0, 1000.0))
+    ziel = werkbank_ablage.ton_ordner(AID, 1)
+    ziel.parent.mkdir(parents=True)
+    try:
+        import _winapi
+        _winapi.CreateJunction(str(aussen), str(ziel))
+    except (ImportError, AttributeError, OSError):
+        try:
+            os.symlink(aussen, ziel, target_is_directory=True)
+        except OSError:
+            pytest.skip("weder Junction noch Symlink moeglich")
+    try:
+        assert werkbank_ablage.ton_benutzt(ziel, 2_000_000_000.0) is False
+        assert (aussen / "ton.json").stat().st_mtime == 1000.0
+    finally:
+        os.rmdir(ziel)
+
+
 # --- Bilder aus Motiven -----------------------------------------------------------------------------------------
 
 def test_motiv_datei_hoechste_fassung(tmp_path, monkeypatch):

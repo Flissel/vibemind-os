@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import stat
+import time
 from pathlib import Path
 
 from spaces.marketing.claw.video_bild import AUFTRAG
@@ -219,6 +220,26 @@ def ton_laden(ziel: Path, szene_ordner: Path) -> tuple[dict, Gesprochen] | None:
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
         LOG.info("Behaltener Ton nicht ladbar (%s)", type(e).__name__)
         return None
+
+
+def ton_benutzt(ziel: Path, jetzt: float | None = None) -> bool:
+    """Vermerkt, dass der behaltene Ton in ``ziel`` noch gebraucht wird: setzt die Aenderungszeit von ``ziel/ton.json``
+    auf ``jetzt`` (ohne Angabe: die Uhr), damit ``aufraeumen`` die Frist ab hier zaehlt. Liest und schreibt keinen
+    Inhalt und legt nie etwas an: fehlt ``ziel`` oder ``ton.json``, ist eines davon (oder der Ordner darueber) eine
+    Verknuepfung oder ``ton.json`` keine Datei, False. True, wenn die Zeit gesetzt ist. Wirft nie."""
+    try:
+        ziel = Path(ziel)
+        datei = ziel / TON_DATEI
+        if _verweis(ziel.parent) or _verweis(ziel) or _verweis(datei) or not stat.S_ISREG(os.lstat(datei).st_mode):
+            return False
+        t = time.time() if jetzt is None else float(jetzt)
+        if not math.isfinite(t):
+            return False
+        os.utime(datei, (t, t))
+        return True
+    except Exception as e:  # noqa: BLE001 - ein Vermerk haelt den Arbeiter nie auf
+        LOG.info("Behaltener Ton nicht als benutzt vermerkt (%s)", type(e).__name__)
+        return False
 
 
 # --- Aufraeumen -----------------------------------------------------------------------------------------------------
