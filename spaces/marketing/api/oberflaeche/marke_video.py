@@ -14,8 +14,9 @@ ohne Text der API.
 
 - Fehlt 117 (eingerichtet False): nur ein Satz, kein Formular. Nicht lesbar: ein Satz, die Markenseite bleibt (200).
   Fehlt 121 (personen nicht True): kein Formular fuer Personen.
-- Widerruf einer Person: lag ihr Clip nicht in der Ablage dieses Zugangs oder blieb er liegen, sagt die Seite das
-  (widerrufen_anderswo) statt "geloescht"; dazu eine Warnung im Log, ohne Kennung, Marke und Namen.
+- Widerruf einer Person: lag ihr Clip nicht in der Ablage dieses Zugangs, sagt die Seite das (widerrufen_anderswo)
+  statt "geloescht", dazu eine Warnung im Log; lag er hier und liess sich nicht entfernen, sagt sie das
+  (widerrufen_blieb), den Fehler loggt video_setup. Logzeilen ohne Kennung, Marke und Namen.
 - Marken sehen einander nicht: an einer waehlbaren fremden Figur steht nur "freigegeben", nie ein Besitzer; an einer
   eigenen, freigegebenen die Zahl der anderen Marken, die sie gewaehlt haben (wie viele, nicht welche).
 - Ordner teilt der Betreiber zu: die Seite zeigt sie nur an, das Formular schickt keine.
@@ -47,8 +48,9 @@ ANKER = "video"
 WEG = f"{marke.SEITE}/video"
 OHNE = "-"                          # Wert "keine Figur" in der Auswahl; keine Kennung einer Figur sieht so aus
 MELDUNGEN = ("gespeichert", "figur_neu", "freigegeben", "zurueckgenommen", "geloescht", "verworfen", "person_neu",
-             "widerrufen_anderswo")
-WARNUNGEN = ("widerrufen_anderswo",)   # Meldungen, die als Warnung (class fehler) erscheinen, nicht als Erfolg
+             "widerrufen_anderswo", "widerrufen_blieb")
+# Meldungen, die als Warnung (class fehler) erscheinen, nicht als Erfolg
+WARNUNGEN = ("widerrufen_anderswo", "widerrufen_blieb")
 HINWEISE = ("figur_nicht_mehr_erlaubt", "foliensatz_nicht_gemeldet", "skill_nicht_gemeldet", "stimme_nicht_gemeldet")
 FIGUR_ANNEHMEN = "image/png,image/jpeg"
 # Drei Bilder zu FIGUR_BYTES_MAX und Platz fuer Kopfzeilen und Felder; was darueber geht, wird nicht gelesen
@@ -159,6 +161,9 @@ TEXTE = {
         "m_widerrufen_anderswo": "Die Einwilligung ist widerrufen und der Eintrag ist gelöscht. Der hochgeladene Clip "
                                  "liegt aber nicht an diesem Zugang und muss am anderen Zugang gelöscht werden. Bitte "
                                  "gib dem Betreiber Bescheid.",
+        "m_widerrufen_blieb": "Die Einwilligung ist widerrufen und der Eintrag ist gelöscht. Der hochgeladene Clip "
+                              "liegt aber noch an diesem Zugang: Er ließ sich nicht entfernen. Bitte versuche es "
+                              "noch einmal oder lass ihn von Hand entfernen (Betreiber).",
         "f_person_zu_gross": f"Der Clip ist zu groß. Erlaubt sind bis zu {PERSON_MB} MB. Hochgeladen wurde nichts.",
         "f_firma": "Die Marke wurde inzwischen gewechselt. Bitte die Seite neu laden und noch einmal versuchen. "
                    "Geändert wurde nichts.",
@@ -290,6 +295,9 @@ TEXTE = {
         "m_widerrufen_anderswo": "The consent is withdrawn and the entry is deleted. The uploaded clip, however, is "
                                  "not stored at this access point and must be deleted at the other one. Please let "
                                  "the operator know.",
+        "m_widerrufen_blieb": "The consent is withdrawn and the entry is deleted. The uploaded clip, however, is "
+                              "still stored at this access point: it could not be removed. Please try again or have "
+                              "it removed by hand (operator).",
         "f_person_zu_gross": f"The clip is too large. Up to {PERSON_MB} MB is allowed. Nothing was uploaded.",
         "f_firma": "The brand was switched in the meantime. Please reload the page and try again. Nothing was "
                    "changed.",
@@ -811,24 +819,27 @@ async def figur_freigabe(request: Request) -> Response:
 
 async def figur_loeschen(request: Request) -> Response:
     """Eigene Figur loeschen, nur mit angehaktem Bestaetigungs-Kaestchen. Der Widerruf einer Person (Feld art=person)
-    geht ueber figur_loeschen_mit_ordner: lag ihr Clip nicht in der Ablage dieses Zugangs oder blieb er liegen, sagt
-    die Seite das (widerrufen_anderswo) und das Log warnt (feste Worte). Das Feld waehlt nur den Satz; geloescht
-    wird in beiden Faellen gleich (die Datenbank prueft Besitz und Art)."""
+    geht ueber figur_loeschen_mit_ordner: lag ihr Clip nicht in der Ablage dieses Zugangs, sagt die Seite das
+    (widerrufen_anderswo) und das Log warnt (feste Worte); lag er hier und liess sich nicht entfernen, sagt sie das
+    (widerrufen_blieb; den Fehler mit Klasse loggt video_setup). Das Feld waehlt nur den Satz; geloescht wird in
+    jedem Fall gleich (die Datenbank prueft Besitz und Art)."""
     fehler, s, form, firma = await _formular_lesen(request)
     if fehler is not None:
         return fehler
     if form.get("bestaetigt") != "an":
         return _abgelehnt(s, tx(s, "f_bestaetigen"))
     kennung = str(form.get("kennung") or "")
-    weg = True
+    zustand = video_setup.ORDNER_ENTFERNT
     try:
         if form.get("art") == "person":
-            _, weg = await run_in_threadpool(video_setup.figur_loeschen_mit_ordner, firma, kennung, marke.VON)
+            _, zustand = await run_in_threadpool(video_setup.figur_loeschen_mit_ordner, firma, kennung, marke.VON)
         else:
             await run_in_threadpool(video_setup.figur_loeschen, firma, kennung, marke.VON)
     except HTTPException as f:
         return _absage(s, f)
-    if weg is not True:
+    if zustand == video_setup.ORDNER_BLIEB:
+        return RedirectResponse(_adresse("widerrufen_blieb"), status_code=303)
+    if zustand != video_setup.ORDNER_ENTFERNT:
         log.warning("Figuren: Einwilligung widerrufen, der Clip liegt nicht in der Ablage dieses Zugangs")
         return RedirectResponse(_adresse("widerrufen_anderswo"), status_code=303)
     return RedirectResponse(_adresse("geloescht"), status_code=303)

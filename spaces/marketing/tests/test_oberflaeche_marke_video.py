@@ -108,7 +108,7 @@ def v(monkeypatch):
     monkeypatch.setattr(video_setup, "figur_loeschen", _schreibend("geloescht", lambda: g["n"]))
     monkeypatch.setattr(video_setup, "vorschlag_stand", _schreibend("stand_gesetzt", lambda: g["offen"]))
     # Schluss-Fix F3: Widerruf einer Person sagt, ob der Ordner hier lag und weg ist
-    g["ordner_weg"], g["widerrufen"] = True, []
+    g["ordner_weg"], g["widerrufen"] = video_setup.ORDNER_ENTFERNT, []
     monkeypatch.setattr(video_setup, "figur_loeschen_mit_ordner",
                         _schreibend("widerrufen", lambda: (g["n"], g["ordner_weg"])), raising=False)
     # Schluss-Fix F12: das Formular fuer Personen erst mit 121
@@ -812,7 +812,7 @@ def test_widerruf_person_ordner_weg(c, v, caplog):
 
 def test_widerruf_person_clip_liegt_anderswo(c, v, caplog):
     caplog.set_level("WARNING")
-    v["ordner_weg"] = False
+    v["ordner_weg"] = video_setup.ORDNER_NICHT_HIER
     r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person", "bestaetigt": "an"})
     assert r.status_code == 303 and r.headers["location"] == _ziel("widerrufen_anderswo")
     assert "widerrufen_anderswo" in marke_video.MELDUNGEN
@@ -829,6 +829,30 @@ def test_widerruf_person_clip_liegt_anderswo(c, v, caplog):
     c.cookies.set("sprache", "en")
     a = _abschnitt(c.get(f"{SEITE}?video=widerrufen_anderswo", headers=H).text)
     assert marke_video.TEXTE["en"]["m_widerrufen_anderswo"] in a and satz not in a
+
+
+def test_widerruf_person_clip_blieb_hier_liegen(c, v, caplog):
+    """Schluss-Fix B5: lag der Ordner hier und liess sich nicht entfernen, sagt die Seite genau das - nicht, der Clip
+    liege anderswo. Den Fehler samt Klasse loggt video_setup; die Route fuegt keine Zeile hinzu."""
+    caplog.set_level("WARNING")
+    v["ordner_weg"] = video_setup.ORDNER_BLIEB
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person", "bestaetigt": "an"})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("widerrufen_blieb")
+    assert "widerrufen_blieb" in marke_video.MELDUNGEN and "widerrufen_blieb" in marke_video.WARNUNGEN
+    assert v["widerrufen"] == [("vibemind", "gesicht", marke.VON)] and not caplog.records
+    a = _abschnitt(c.get(f"{SEITE}?video=widerrufen_blieb", headers=H).text)
+    satz = marke_video.TEXTE["de"]["m_widerrufen_blieb"]
+    assert f'<p class="fehler">{satz}</p>' in a and '<p class="erfolg">' not in a
+    for teil in ("Einwilligung ist widerrufen", "Eintrag ist gelöscht", "liegt aber noch an diesem Zugang",
+                 "nicht entfernen", "noch einmal", "von Hand"):
+        assert teil in satz, teil
+    assert marke_video.TEXTE["de"]["m_widerrufen_anderswo"] not in a and "anderen Zugang" not in satz
+    c.cookies.set("sprache", "en")
+    a = _abschnitt(c.get(f"{SEITE}?video=widerrufen_blieb", headers=H).text)
+    en = marke_video.TEXTE["en"]["m_widerrufen_blieb"]
+    assert en in a and satz not in a
+    for teil in ("still stored at this access point", "could not be removed", "again", "by hand"):
+        assert teil in en, teil
 
 
 def test_loeschen_bildfigur_bleibt_beim_alten_weg(c, v):

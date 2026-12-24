@@ -1239,7 +1239,7 @@ def test_figur_loeschen_entfernt_clip(db, ablage):
 def test_figur_loeschen_mit_ordner_meldet_entfernt(db, ablage):
     ordner = _person_ordner(ablage)
     db.antworten = [[{"n": 0}]]
-    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (0, True)
+    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (0, video_setup.ORDNER_ENTFERNT)
     assert f"marketing.video_figur_loeschen('{PERSON}', 'vibemind', 'Betreiber') AS n" in db.sql[0]
     assert not ordner.exists()
 
@@ -1247,7 +1247,7 @@ def test_figur_loeschen_mit_ordner_meldet_entfernt(db, ablage):
 def test_figur_loeschen_mit_ordner_ordner_fehlt_hier(db, ablage):
     (ablage / "_figuren").mkdir()
     db.antworten = [[{"n": 0}]]
-    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (0, False)
+    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (0, video_setup.ORDNER_NICHT_HIER)
     assert len(db.sql) == 1                                                 # die Datenbank hat geloescht
 
 
@@ -1257,15 +1257,49 @@ def test_figur_loeschen_mit_ordner_ohne_ablage(db, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     assert medienablage.wurzel() is None
     db.antworten = [[{"n": 2}]]
-    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (2, False)
+    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (2, video_setup.ORDNER_NICHT_HIER)
 
 
-def test_figur_loeschen_mit_ordner_entfernen_scheitert(db, ablage, monkeypatch):
+def test_figur_loeschen_mit_ordner_entfernen_scheitert(db, ablage, monkeypatch, caplog):
+    """Schluss-Fix B5: der Ordner lag hier und blieb liegen - nicht "liegt nicht hier"."""
+    caplog.set_level(logging.WARNING)
     ordner = _person_ordner(ablage)
     monkeypatch.setattr(video_setup.shutil, "rmtree", lambda pfad, ignore_errors=False: None)   # bleibt liegen
     db.antworten = [[{"n": 0}]]
-    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (0, False)
+    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (0, video_setup.ORDNER_BLIEB)
     assert ordner.is_dir()
+    assert [r.levelname for r in caplog.records] == ["ERROR"] and PERSON not in caplog.text
+
+
+def test_figur_loeschen_mit_ordner_entfernen_wirft(db, ablage, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING)
+    ordner = _person_ordner(ablage)
+
+    def rmtree(pfad, ignore_errors=False):
+        raise PermissionError("gesperrt")
+    monkeypatch.setattr(video_setup.shutil, "rmtree", rmtree)
+    db.antworten = [[{"n": 1}]]
+    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (1, video_setup.ORDNER_BLIEB)
+    assert ordner.is_dir()
+    assert [r.levelname for r in caplog.records] == ["ERROR"] and "PermissionError" in caplog.text
+    assert PERSON not in caplog.text and "vibemind" not in caplog.text and str(ablage) not in caplog.text
+
+
+def test_figur_loeschen_mit_ordner_verknuepfung_bleibt(db, ablage, tmp_path, caplog):
+    """Eine Verknuepfung an der Stelle des Ordners wird nie betreten und nie entfernt: sie bleibt (ORDNER_BLIEB)."""
+    caplog.set_level(logging.WARNING)
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+    (fremd / "clip.mp4").write_bytes(MP4)
+    (ablage / "_figuren").mkdir()
+    try:
+        os.symlink(fremd, ablage / "_figuren" / PERSON, target_is_directory=True)
+    except OSError:
+        pytest.skip("Verknuepfungen sind hier nicht erlaubt")
+    db.antworten = [[{"n": 0}]]
+    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (0, video_setup.ORDNER_BLIEB)
+    assert (fremd / "clip.mp4").is_file()
+    assert [r.levelname for r in caplog.records] == ["ERROR"]
 
 
 def test_figur_loeschen_bleibt_eine_zahl(db, ablage):

@@ -659,11 +659,18 @@ def figur_loeschen(mandant: str, kennung: str, von: str) -> int:
     return figur_loeschen_mit_ordner(mandant, kennung, von)[0]
 
 
-def figur_loeschen_mit_ordner(mandant: str, kennung: str, von: str) -> tuple[int, bool]:
-    """Wie figur_loeschen -> (Zahl der anderen Marken, Ordner entfernt). Ordner entfernt ist nur True, wenn der Ordner
-    der Figur in der Ablage DIESES Zugangs lag und jetzt weg ist. False heisst: keine Ablage eingestellt, kein Ordner
-    hier (die beiden Zugaenge teilen die Datenbank, nicht die Ablage; hochgeladen wurde dann am anderen) oder das
-    Entfernen scheiterte. Die Datenbank hat in jedem Fall geloescht (sonst HTTPException wie figur_loeschen)."""
+ORDNER_ENTFERNT = "entfernt"        # der Ordner der Figur lag in der Ablage dieses Zugangs und ist weg
+ORDNER_NICHT_HIER = "nicht_hier"    # keine Ablage eingestellt oder kein Ordner hier (hochgeladen am anderen Zugang)
+ORDNER_BLIEB = "blieb"              # der Ordner liegt hier und liess sich nicht entfernen (auch: eine Verknuepfung)
+
+
+def figur_loeschen_mit_ordner(mandant: str, kennung: str, von: str) -> tuple[int, str]:
+    """Wie figur_loeschen -> (Zahl der anderen Marken, Zustand des Ordners): ORDNER_ENTFERNT, wenn der Ordner der Figur
+    in der Ablage DIESES Zugangs lag und jetzt weg ist; ORDNER_NICHT_HIER ohne Ablage oder ohne Ordner hier (die beiden
+    Zugaenge teilen die Datenbank, nicht die Ablage; hochgeladen wurde dann am anderen); ORDNER_BLIEB, wenn er hier
+    liegt und das Entfernen scheiterte oder an seiner Stelle eine Verknuepfung steht (nie betreten, nie entfernt), mit
+    einem Fehler im Log (Klasse der Ausnahme, ohne Kennung, Marke und Pfad). Die Datenbank hat in jedem Fall geloescht
+    (sonst HTTPException wie figur_loeschen)."""
     m = _marke_kennung(mandant)
     v = _von({"von": von})
     k = _figur_kennung(kennung)
@@ -671,13 +678,22 @@ def figur_loeschen_mit_ordner(mandant: str, kennung: str, von: str) -> tuple[int
         f"SELECT marketing.video_figur_loeschen({lit(k)}, {lit(m)}, {lit(v)}) AS n"), "n")
     wurzel = medienablage.wurzel()
     ordner = os.path.join(wurzel, FIGUREN_ORDNER, k) if wurzel is not None else None
-    if ordner is None or not os.path.isdir(ordner) or os.path.islink(ordner):
-        return n, False
-    shutil.rmtree(ordner, ignore_errors=True)
-    if os.path.exists(ordner):
-        log.warning("Figuren: Ordner einer geloeschten Figur blieb liegen")
-        return n, False
-    return n, True
+    if ordner is None or not os.path.lexists(ordner):
+        return n, ORDNER_NICHT_HIER
+    try:
+        if _verknuepfung(ordner):
+            log.error("Figuren: an der Stelle des Ordners einer geloeschten Figur steht eine Verknuepfung, sie bleibt")
+            return n, ORDNER_BLIEB
+        if not os.path.isdir(ordner):
+            return n, ORDNER_NICHT_HIER
+        shutil.rmtree(ordner)
+    except OSError as e:
+        log.error("Figuren: Ordner einer geloeschten Figur liess sich nicht entfernen (%s)", type(e).__name__)
+        return n, ORDNER_BLIEB
+    if os.path.lexists(ordner):
+        log.error("Figuren: Ordner einer geloeschten Figur blieb liegen")
+        return n, ORDNER_BLIEB
+    return n, ORDNER_ENTFERNT
 
 
 # ─── Figur-Ordner einer geloeschten Marke (marke.marke_loeschen) ─────────
