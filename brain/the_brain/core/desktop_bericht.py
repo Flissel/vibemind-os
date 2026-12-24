@@ -28,8 +28,8 @@ _TROCKEN_VORSATZ = re.compile(r"^Trockenlauf – nichts ausgeführt[.,]\s*")
 
 # Die Schleife ist der Regelfall und wird nicht genannt.
 _FREMD = {"zweiter": "zweiter Ausführer"}
-_NEUSTART = " Bleibt es dabei, hilft ein Neustart des Starters."
 
+# Nur feste Texte: Der Rahmen für Probeaufgaben liest diese Tabelle aus dem Quelltext.
 _GRUND = {
     # Leitstelle und Start
     "gestoppt": "Die Aufgabe wurde angehalten.",
@@ -92,13 +92,14 @@ _GRUND = {
     "zweiter_abgebrochen": "Der zweite Ausführer brach unerwartet ab.",
     "reagiert_nicht": "Der zweite Ausführer hat nicht angehalten; bis er endet, startet keine neue Desktop-Aufgabe.",
     # Trifft jeden weiteren Auftrag, auch einen für die Schleife. Darum steht der Ausweg hier für alle.
-    "maus_nicht_frei": f"Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei.{_NEUSTART}",
+    "maus_nicht_frei": "Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei. "
+                       "Bleibt es dabei, hilft ein Neustart des Starters.",
 }
 
 # Fährt ein fremdes Programm, genügt irgendein gesperrtes Fenster der App. Hält es nicht an, endet es mit dem Starter.
 _GRUND_FREMD = {
     "fenster_gesperrt": "Ein Fenster der App steht auf der Sperrliste.",
-    "reagiert_nicht": _GRUND["reagiert_nicht"] + _NEUSTART,
+    "reagiert_nicht": _GRUND["reagiert_nicht"] + " Bleibt es dabei, hilft ein Neustart des Starters.",
 }
 
 
