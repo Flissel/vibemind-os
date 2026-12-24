@@ -835,6 +835,158 @@ def test_sperre_stat_verweigert_ist_ein_warteschritt(tmp_path):
         immer.nehmen()
 
 
+def _gestoert(echt, pfad: Path, nummer: int, fehler: OSError):
+    """Dateigriff, der beim `nummer`-ten Aufruf fuer `pfad` einmal `fehler` wirft. FileNotFoundError beim Entfernen
+    heisst: der Besitzer hat sie eben selbst entfernt (die Datei ist danach wirklich weg)."""
+    aufrufe = []
+
+    def griff(p, *a, **k):
+        if Path(p) == pfad:
+            aufrufe.append(1)
+            if len(aufrufe) == nummer:
+                if isinstance(fehler, FileNotFoundError):
+                    echt(p, *a, **k)
+                raise fehler
+        return echt(p, *a, **k)
+    return griff
+
+
+UEBERNAHME_STOERUNGEN = [
+    ("_stat", 2, PermissionError(13, "verweigert"), 1),                   # zweiter Blick in der Uebernahme
+    ("_entfernen", 1, PermissionError(13, "verweigert"), 1),              # Entfernen der alten Sperre
+    ("_entfernen", 1, FileNotFoundError(2, "weg"), 0),                    # der Besitzer gab sie eben selbst frei
+    ("_oeffnen", 2, PermissionError(13, "verweigert"), 1),                # Anlegen auf einem Namen, der eben geht
+]
+STOERUNG_IDS = ["zweiter_blick", "entfernen_verweigert", "entfernen_schon_weg", "anlegen_verweigert"]
+
+
+@pytest.mark.parametrize("griff, nummer, fehler, schritte", UEBERNAHME_STOERUNGEN, ids=STOERUNG_IDS)
+def test_uebernahme_fehler_im_dateisystem_ist_ein_warteschritt(tmp_path, griff, nummer, fehler, schritte):
+    pfad = _liegen_gebliebene(tmp_path / "lippen.sperre")
+    gewartet = []
+    s = lippen.Sperre(pfad, warte=gewartet.append, jetzt=time.time)
+    setattr(s, griff, _gestoert(getattr(s, griff), pfad, nummer, fehler))
+    s.nehmen()
+    try:
+        assert s.besitzt() and gewartet == [2.0] * schritte
+        assert not (tmp_path / lippen.UEBERNAHME).exists()                # Waechter auf jedem Weg frei
+    finally:
+        s.freigeben()
+    assert not pfad.exists()
+
+
+@pytest.mark.parametrize("griff, nummer, fehler, schritte", UEBERNAHME_STOERUNGEN, ids=STOERUNG_IDS)
+def test_uebernahme_fehler_zaehlt_keinen_ausfall(ablage, tmp_path, monkeypatch, griff, nummer, fehler, schritte):
+    echte_sperre = lippen.Sperre
+
+    def gestoerte(pfad, warte, jetzt):
+        s = echte_sperre(pfad, warte, jetzt)
+        setattr(s, griff, _gestoert(getattr(s, griff), Path(pfad), nummer, fehler))
+        return s
+
+    monkeypatch.setattr(lippen, "Sperre", gestoerte)
+    wav = _sinus(tmp_path / "ton.wav", 4.0)
+    bewegen, gewartet = Bewegen(), []
+    l = _lippen(ablage, bewegen, warte=gewartet.append, jetzt=time.time)
+    _liegen_gebliebene(ablage / video_figuren.SPERRE)
+    assert l.clip(wav, 0.0, 2.0) is not None
+    assert l.ausfaelle == 0 and len(bewegen.aufrufe) == 1 and gewartet == [2.0] * schritte
+    assert _reste(ablage) == []
+
+
+def test_waechter_nur_entfernt_wenn_noch_derselbe(tmp_path):
+    """Zwischen dem ersten und dem zweiten Blick hat ein anderer den liegen gebliebenen Waechter ersetzt: er bleibt."""
+    pfad = _liegen_gebliebene(tmp_path / "lippen.sperre")
+    waechter = _liegen_gebliebene(tmp_path / lippen.UEBERNAHME)
+    s = lippen.Sperre(pfad, warte=_abbruch_nach(1), jetzt=time.time)
+
+    def haken(name):
+        if name == "waechter_alt_gesehen":
+            waechter.unlink()
+            waechter.write_text("neu")
+
+    s.zwischenschritt = haken
+    with pytest.raises(Abbruch):
+        s.nehmen()
+    assert waechter.read_text() == "neu" and not s.besitzt() and pfad.read_text() == "tot"
+
+
+def test_nach_dem_nehmen_noch_einmal_geprueft(tmp_path):
+    """Ist die Datei gleich nach dem Nehmen nicht mehr die eigene, wird weiter gewartet; ist sie nicht pruefbar,
+    wird nachgesehen statt aufgegeben."""
+    pfad = tmp_path / "lippen.sperre"
+    gewartet, runden = [], []
+
+    def warte(s):
+        gewartet.append(s)
+        if pfad.exists():
+            pfad.unlink()                                                 # der andere gibt seine frei
+
+    def haken(name):
+        if name == "genommen" and not runden:
+            runden.append(1)
+            pfad.unlink()
+            pfad.write_text("fremd")                                      # eben ersetzt
+
+    s = lippen.Sperre(pfad, warte=warte, jetzt=time.time)
+    s.zwischenschritt = haken
+    s.nehmen()
+    try:
+        assert s.besitzt() and gewartet == [2.0]
+    finally:
+        s.freigeben()
+    assert not pfad.exists()
+
+    gewartet.clear()
+    s2 = lippen.Sperre(pfad, warte=gewartet.append, jetzt=time.time)
+    s2._stat = _gestoert(os.stat, pfad, 1, PermissionError(13, "verweigert"))
+    s2.nehmen()
+    try:
+        assert s2.besitzt() and gewartet == [2.0]
+    finally:
+        s2.freigeben()
+    assert not pfad.exists()
+
+
+def test_auffrischen_uebersteht_voruebergehende_fehler(tmp_path, monkeypatch):
+    monkeypatch.setattr(lippen, "SPERRE_AUFFRISCHEN_S", 0.02)
+    pfad = tmp_path / "lippen.sperre"
+    s = lippen.Sperre(pfad, warte=nie, jetzt=time.time)
+    s.nehmen()
+    try:
+        echt, fehler = os.stat, []
+
+        def stat(p, *a, **k):
+            if Path(p) == pfad and len(fehler) < 3:
+                fehler.append(1)
+                raise PermissionError(13, "verweigert")
+            return echt(p, *a, **k)
+
+        s._stat = stat                      # zuerst die Stoerung, dann alt machen: auffrischen geht erst danach
+        _alt_machen(pfad)
+        frist = time.time() + 5
+        while os.stat(pfad).st_mtime < time.time() - 100 and time.time() < frist:
+            time.sleep(0.01)
+        assert len(fehler) == 3 and os.stat(pfad).st_mtime > time.time() - 100 and _faden_laeuft()
+    finally:
+        s.freigeben()
+    assert not pfad.exists() and not _faden_laeuft()
+
+
+def test_lippen_nach_zeitlimit_kein_weiteres_warten(ablage, tmp_path):
+    """Gegen eine haengende Laufzeit kostet jedes weitere Fenster sonst rund 900 s plus bis zu 960 s Warten."""
+    wav = _stufen(tmp_path / "ton.wav", 6)
+    bewegen = Bewegen(fehler=TimeoutError())
+    l = _lippen(ablage, bewegen, warte=lambda s: pytest.fail("darf nicht warten"))
+    assert l.clip(wav, 0.0, 2.0) is None
+    start = time.monotonic()
+    assert l.clip(wav, 2.0, 2.0) is None and l.clip(wav, 4.0, 1.0) is None
+    assert time.monotonic() - start < 1.0
+    assert len(bewegen.aufrufe) == 1 and l.ausfaelle == 3 and l.verbraucht_s == 2.0 and l.gekappt == 0
+    assert (ablage / video_figuren.SPERRE).exists()                       # die liegen gelassene Sperre
+    assert [r for r in _reste(ablage) if r != video_figuren.SPERRE] == []
+
+
 # --- figur_felder -------------------------------------------------------------------------------------------------
 
 def _werte(**anders) -> video_setup.Werte:
