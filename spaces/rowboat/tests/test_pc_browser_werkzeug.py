@@ -6,6 +6,7 @@ festgelegten Version schreibt; der Ordner des Programms ist ein Nachbau aus leer
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -54,6 +55,14 @@ def test_befehle_des_programms_ausserhalb_der_tabelle_sind_gesperrt(wort):
     with pytest.raises(Abgelehnt) as e:
         einordnen([f"{wort} x"], "z")
     assert e.value.meldung == f"Dieser Befehl ist über die Brücke nicht erlaubt: {wort}."
+
+
+def test_schalter_des_programms_feste_liste():
+    s = pcb_werkzeug.PROGRAMM_SCHALTER
+    assert len(set(s)) == len(s) == 21
+    assert all(re.fullmatch(r"--[a-z]{2,12}|-[a-z]", x) for x in s)
+    for x in ("-i", "--depth", "--max"):                                   # die Schalter der Lese-Befehle
+        assert x in s
 
 
 def test_gesperrt_bleibt_was_schreibt_ausfuehrt_oder_andere_tabs_beruehrt():

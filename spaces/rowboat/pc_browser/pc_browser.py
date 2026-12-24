@@ -38,6 +38,7 @@ if str(_HIER.parent / "pc_suche") not in sys.path:
 
 import pc_suche  # noqa: E402
 from pcb_befehle import (  # noqa: E402
+    KLASSEN,
     MAX_AUFRUF_ZEICHEN,
     MAX_ERGEBNIS_ZEICHEN,
     Abgelehnt,
@@ -53,6 +54,8 @@ from pcb_kind import Kind, KindFehler  # noqa: E402
 from pcb_werkzeug import (  # noqa: E402
     ABFRAGE,
     ARGUMENT,
+    PROGRAMM_BEFEHLE,
+    PROGRAMM_SCHALTER,
     TAB_NEU,
     VERSION,
     WERKZEUG,
@@ -162,6 +165,28 @@ def _ergebnisse(gelesen: list[tuple[Befehl, str]]) -> list[dict]:
     return aus
 
 
+_LOG_WOERTER = frozenset(KLASSEN) | frozenset(PROGRAMM_BEFEHLE)
+_LOG_SCHALTER = frozenset(PROGRAMM_SCHALTER)
+
+
+def _log_grund(e: Abgelehnt) -> str:
+    """Woran die Prüfung der Befehle scheiterte, für das Log: nur Wörter aus festen Listen, nie Text des Aufrufers.
+
+    Befehlswörter und Schalter stammen vom Agenten und können alles enthalten. Ins Log kommt ein Wort nur, wenn es
+    ein Befehl oder Schalter des Programms ist; sonst steht dort „anderes Wort“ oder „anderem Schalter“. Scheitert
+    der Aufruf nicht an einem Befehl (Form, Zweck), steht dort „Form“.
+    """
+    if e.wort is None:
+        return "Form"
+    wort = e.wort if e.wort in _LOG_WOERTER else "anderes Wort"
+    if e.zusatz is None:
+        return wort
+    if e.zusatz in KLASSEN:
+        return f"{wort} mit {e.zusatz}"
+    schalter = e.zusatz.split("=", 1)[0]
+    return f"{wort} mit {schalter}" if schalter in _LOG_SCHALTER else f"{wort} mit anderem Schalter"
+
+
 class _ZeitUm(Exception):
     """Die Frist des Aufrufs ist vor dem nächsten Schritt abgelaufen; der Schritt wird nicht mehr gesendet."""
 
@@ -222,14 +247,15 @@ class Dienst:
             self._protokollieren(anzahl, [], "beschaeftigt")
             return _aus("beschaeftigt", _BESCHAEFTIGT)
         eingeordnet: list[Befehl] = []
+        grund: list[str] = []    # höchstens ein Eintrag: woran die Prüfung der Befehle scheiterte
         try:
-            ergebnis = self._ablauf(befehle, zweck, eingeordnet, ende)
+            ergebnis = self._ablauf(befehle, zweck, eingeordnet, ende, grund)
         except Exception as e:  # noqa: BLE001 - nur der Typ, nie Inhalte
             self._tab_unbekannt()
             ergebnis = _aus("fehler", f"Interner Fehler im Dienst: {type(e).__name__}.")
         finally:
             self._sperre.release()
-        self._protokollieren(anzahl, eingeordnet, "erlaubt" if ergebnis["ok"] else ergebnis["art"])
+        self._protokollieren(anzahl, eingeordnet, "erlaubt" if ergebnis["ok"] else ergebnis["art"], grund)
         return ergebnis
 
     def stoppen(self) -> None:
@@ -241,10 +267,11 @@ class Dienst:
 
     # --- intern -------------------------------------------------------------------------------------------
 
-    def _ablauf(self, befehle: object, zweck: object, eingeordnet: list[Befehl], ende: float) -> dict:
+    def _ablauf(self, befehle: object, zweck: object, eingeordnet: list[Befehl], ende: float,
+                grund: list[str]) -> dict:
         gelesen: list[tuple[Befehl, str]] = []
         try:
-            return self._schritte(befehle, zweck, eingeordnet, ende, gelesen)
+            return self._schritte(befehle, zweck, eingeordnet, ende, gelesen, grund)
         except _ZeitUm:
             # Der nächste Schritt ging nicht mehr hinaus; der Tab bleibt, wo er ist, das Kind läuft weiter.
             return _aus("zeit_um", _ZEIT_UM, ergebnisse=_ergebnisse(gelesen))
@@ -266,10 +293,11 @@ class Dienst:
         return rest
 
     def _schritte(self, befehle: object, zweck: object, eingeordnet: list[Befehl], ende: float,
-                  gelesen: list[tuple[Befehl, str]]) -> dict:
+                  gelesen: list[tuple[Befehl, str]], grund: list[str]) -> dict:
         try:
             liste, zweck_text = einordnen(befehle, zweck)
         except Abgelehnt as e:
+            grund.append(_log_grund(e))
             return _aus("nicht_erlaubt", e.meldung)
         eingeordnet.extend(liste)
 
@@ -544,10 +572,13 @@ class Dienst:
         except Exception as e:  # noqa: BLE001 - nur der Typ
             self._log.warning("Erlaubnis-Stelle: tab_unbekannt fehlgeschlagen (%s)", type(e).__name__)
 
-    def _protokollieren(self, anzahl: int, eingeordnet: list[Befehl], ausgang: str) -> None:
+    def _protokollieren(self, anzahl: int, eingeordnet: list[Befehl], ausgang: str,
+                        grund: list[str] | tuple[str, ...] = ()) -> None:
         klassen = ",".join(dict.fromkeys(b.klasse for b in eingeordnet)) or "-"
         ziele = ",".join(dict.fromkeys(b.ziel for b in eingeordnet if b.ziel)) or "-"
-        self._log.info("Aufruf: %d Befehle, Klassen %s, Ziele %s, Ausgang %s", anzahl, klassen, ziele, ausgang)
+        zusatz = f", gescheitert an: {grund[0]}" if grund else ""
+        self._log.info("Aufruf: %d Befehle, Klassen %s, Ziele %s, Ausgang %s%s", anzahl, klassen, ziele, ausgang,
+                       zusatz)
 
 
 def handler_bauen(einst: Einstellungen, schluessel: str, dienst: Dienst) -> type[BaseHTTPRequestHandler]:

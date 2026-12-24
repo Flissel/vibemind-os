@@ -46,6 +46,11 @@ PROGRAMM_BEFEHLE = ("goto", "back", "forward", "reload", "click", "hover", "drag
                     "select", "check", "uncheck", "upload", "wait", "dialog", "tab", "browser", "snapshot", "find",
                     "get", "screenshot", "pdf", "download", "eval", "console", "requests", "request", "cdp", "help")
 
+# Schalter, die das Programm an seinen Befehlen kennt (aus den Befehlsdefinitionen der festgelegten Version).
+PROGRAMM_SCHALTER = ("-i", "--body", "--browser", "--button", "--depth", "--double", "--errors", "--filter", "--full",
+                     "--gone", "--in", "--landscape", "--max", "--modifiers", "--path", "--slowly", "--static",
+                     "--submit", "--text", "--timeout", "--url")
+
 _HAKEN, _KREUZ, _STRICH = "\u2713", "\u2717", "\u2014"
 _TAB_NEU_ANTWORT = re.compile(rf"{_HAKEN} tab new {_STRICH} tab ([0-9]{{1,15}})(?:(?: in |; ).*)?")
 _SCHLUSSZEILE = re.compile(rf'Page: (\S+) {_STRICH} ".*"')

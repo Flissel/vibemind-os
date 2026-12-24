@@ -775,6 +775,29 @@ Zurück: `ssh <Zentrale> 'cp -p ~/rowboat-data/skills/zentrale-werkzeuge.SKILL.m
 - Der Hintergrundprozess des Programms endet mit der Aufgabe, wenn die Brücke ihn gestartet hat, sonst von selbst
   nach zehn Minuten ohne verbundenes Programm. Die Erweiterung entfernt der Betreiber selbst.
 
+#### 7.9 Befunde vom ersten Tag (24.12.) und Nachbau am Log
+
+**„Chrome am PC ist nicht verbunden“ ist kein Fehler der Brücke.** Der Hintergrundprozess des Programms meldet das
+sofort, wenn keine Erweiterung verbunden ist; er wartet nur in den ersten zehn Sekunden nach seinem Start oder nach
+dem Trennen einer Erweiterung auf sie. Am ersten Tag kam die Meldung zweimal: einmal in der Lücke zwischen „Allow“
+und dem Neuverbinden der Erweiterung (rund 20 Sekunden), einmal, weil Chrome geschlossen war. Die Brücke startet
+Chrome nicht; der Betreiber öffnet ihn, danach läuft der nächste Aufruf.
+
+**Das Log nennt, woran die Prüfung der Befehle scheiterte** (gebaut, noch nicht am PC). Lehnt die Brücke einen
+Aufruf schon beim Prüfen der Befehle ab, endet die Zeile mit „gescheitert an: …“:
+
+- ein Befehlswort des Programms (`scroll`, `eval`, `goto` …),
+- bei Lese-Befehlen zusätzlich das Wort oder der Schalter, an dem es lag („get mit --max“),
+- „anderes Wort“ oder „anderem Schalter“, wenn es kein Befehl oder Schalter des Programms ist,
+- „Form“, wenn es nicht an einem Befehl lag (keine Liste, leerer Zweck).
+
+Text des Aufrufers kommt dabei nie ins Log, nur Wörter aus festen Listen. So lässt sich nach ein paar Tagen sagen,
+welche Befehle der Agent vermisst (Entscheidung 8).
+
+Ausrollen am PC: wie 7.3 und 7.4 (drei Dateien unter `spaces/rowboat/pc_browser`: `pc_browser.py`,
+`pcb_befehle.py`, `pcb_werkzeug.py`; Aufgabe stoppen, auf `Ready` warten, starten; neu anlegen ist nicht nötig).
+Zurück: dieselben drei Dateien auf den Stand davor, Aufgabe neu starten.
+
 ## Nicht in dieser Liste
 
 - **Lese-Schalter und weitere Befehle.** Die Tabelle der erlaubten Befehle ist beim Anschluss nicht gewachsen:

@@ -328,3 +328,28 @@ def test_ort_aus_adresse_lange_adressen_sind_in_ordnung():
 def test_ort_aus_adresse_gleicht_dem_ziel_von_goto():
     for adresse in ("https://example.org/pfad", "http://sub.example.com:81/"):
         assert ort_aus_adresse(adresse) == einordnen([f"goto {adresse}"], "z")[0][0].ziel
+
+
+# --- Die Ablehnung trägt Befehlswort und Zusatz (für das Log des Dienstes) ----------------------------------------
+
+@pytest.mark.parametrize("befehle, wort, zusatz", [
+    (["scroll down"], "scroll", None),
+    (["eval 1"], "eval", None),
+    (["Snapshot -i"], "snapshot", "-i"),
+    (["get text --max all"], "get", "--max"),
+    (["find CLICK"], "find", "click"),
+    (["goto ftp://x.example"], "goto", None),
+    (["goto"], "goto", None),
+])
+def test_ablehnung_traegt_befehlswort_und_zusatz(befehle, wort, zusatz):
+    with pytest.raises(Abgelehnt) as e:
+        einordnen(befehle, "z")
+    assert (e.value.wort, e.value.zusatz) == (wort, zusatz)
+
+
+@pytest.mark.parametrize("befehle, zweck", [([], "z"), ("kein Liste", "z"), ([1], "z"), (["snapshot"], ""),
+                                            ([" "], "z"), (["x"] * 11, "z")])
+def test_ablehnung_der_form_traegt_kein_befehlswort(befehle, zweck):
+    with pytest.raises(Abgelehnt) as e:
+        einordnen(befehle, zweck)
+    assert e.value.wort is None and e.value.zusatz is None

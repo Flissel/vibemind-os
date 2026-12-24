@@ -53,11 +53,17 @@ class Befehl:
 
 
 class Abgelehnt(ValueError):
-    """Anfrage passt nicht zu den Regeln der Brücke; ``meldung`` ist für Menschen und enthält nie einen Wert."""
+    """Anfrage passt nicht zu den Regeln der Brücke; ``meldung`` ist für Menschen und enthält nie einen Wert.
 
-    def __init__(self, meldung: str) -> None:
+    ``wort`` ist das erste Wort des Befehls, an dem es lag, ``zusatz`` das Wort oder der Schalter darin. Beide kommen
+    ungeprüft vom Aufrufer: Wer sie ausgibt, vergleicht sie vorher mit einer festen Liste.
+    """
+
+    def __init__(self, meldung: str, *, wort: str | None = None, zusatz: str | None = None) -> None:
         super().__init__(meldung)
         self.meldung = meldung
+        self.wort = wort
+        self.zusatz = zusatz
 
 
 # Cc Steuerzeichen, Cf Formatzeichen (Bidi, Nullbreite), Zl/Zp Zeilen- und Absatztrenner.
@@ -216,9 +222,10 @@ def _lesen_pruefen(text: str) -> None:
     for teil in text.split()[1:]:
         klein = teil.lower()
         if klein in _NICHT_IM_LESEN:
-            raise Abgelehnt(f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {klein}.")
+            raise Abgelehnt(f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {klein}.", zusatz=klein)
         if teil.startswith("-"):
-            raise Abgelehnt(f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {teil[:_MAX_SCHALTER_ZEICHEN]}.")
+            raise Abgelehnt(f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {teil[:_MAX_SCHALTER_ZEICHEN]}.",
+                            zusatz=teil)
 
 
 def einordnen(befehle: object, zweck: object) -> tuple[list[Befehl], str]:
@@ -253,12 +260,16 @@ def einordnen(befehle: object, zweck: object) -> tuple[list[Befehl], str]:
         wort = text.split()[0].lower()
         klasse = KLASSEN.get(wort, "unbekannt")
         if klasse in ("gesperrt", "unbekannt"):
-            raise Abgelehnt(f"Dieser Befehl ist über die Brücke nicht erlaubt: {wort}.")
+            raise Abgelehnt(f"Dieser Befehl ist über die Brücke nicht erlaubt: {wort}.", wort=wort)
         ziel = None
-        if klasse == "oeffnen":
-            ziel, text = _goto_pruefen(text)
-        elif klasse == "lesen":
-            _lesen_pruefen(text)
+        try:
+            if klasse == "oeffnen":
+                ziel, text = _goto_pruefen(text)
+            elif klasse == "lesen":
+                _lesen_pruefen(text)
+        except Abgelehnt as e:
+            e.wort = wort
+            raise
         ergebnis.append(Befehl(text=text, wort=wort, klasse=klasse, ziel=ziel))
     return ergebnis, zweck_text
 

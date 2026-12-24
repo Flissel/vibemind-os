@@ -341,7 +341,13 @@ def test_log_je_aufruf_genau_eine_zeile(tmp_path, caplog, erlaubnis, befehle, au
     with caplog.at_level(logging.INFO):
         d.ausfuehren(befehle, "z")
     assert len(caplog.records) == 1 and ausgang in caplog.records[0].getMessage()
-    assert "eval" not in caplog.text
+    # Das Befehlswort steht nur bei einer Ablehnung der Brücke im Log, und nur als Wort aus einer festen Liste.
+    erwartet = {"abgelehnt": None, "nicht_erlaubt": "eval" if isinstance(befehle, list) else "Form"}[ausgang]
+    zeile = caplog.records[0].getMessage()
+    assert ("gescheitert an" in zeile) == (erwartet is not None)
+    if erwartet:
+        assert zeile.endswith(f"Ausgang nicht_erlaubt, gescheitert an: {erwartet}")
+    assert "eval 1" not in zeile and " 1" not in zeile.split("Ausgang", 1)[1]
 
 
 # --- Ort des Arbeits-Tabs an die Erlaubnis-Stelle melden ---------------------------------------------------------
@@ -1287,3 +1293,45 @@ def test_main_gibt_dem_dienst_die_pruefung_der_fassung(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     assert pc_browser.main([], tresor=lambda n: "k", schlafen=lambda s: None, server_klasse=FalscherServer) == 0
     assert gesehen["fassung"] is pc_browser.hintergrund_fassung
+
+
+# --- Log nennt, woran die Prüfung der Befehle scheiterte ---------------------------------------------------------
+
+@pytest.mark.parametrize("befehle, grund, fehlt", [
+    (["scroll down"], "scroll", "down"),                                   # Befehl des Programms, nicht freigegeben
+    (["cdp Page.navigate"], "cdp", "Page"),
+    (["geheimeswort123 abc"], "anderes Wort", "geheimeswort123"),          # kein Befehl des Programms: nie ins Log
+    (["snapshot -i"], "snapshot mit -i", "zzz"),
+    (["get text --max all"], "get mit --max", "all"),
+    (["get text --max=all"], "get mit --max", "all"),
+    (["get text --geheim123"], "get mit anderem Schalter", "geheim123"),   # unbekannter Schalter: nie ins Log
+    (["find click"], "find mit click", "zzz"),
+    (["goto ftp://rechner.example/datei"], "goto", "rechner.example"),
+    (["goto http://192.168.1.5/"], "goto", "192.168"),
+    (["goto https://example.org", "eval 1"], "eval", "example.org"),       # der erste abgelehnte Befehl zählt
+    ([], "Form", "zzz"),
+])
+def test_log_nennt_woran_die_pruefung_scheiterte_nur_aus_festen_listen(tmp_path, caplog, befehle, grund, fehlt):
+    d, protokoll = dienst(tmp_path, Ja())
+    with caplog.at_level(logging.INFO):
+        r = d.ausfuehren(befehle, "Geheimer Zweck")
+    assert r["art"] == "nicht_erlaubt" and protokoll() == []
+    assert len(caplog.records) == 1
+    zeile = caplog.records[0].getMessage()
+    assert zeile.endswith(f"Ausgang nicht_erlaubt, gescheitert an: {grund}"), zeile
+    assert fehlt not in zeile and "Geheimer" not in zeile
+
+
+def test_log_bei_leerem_zweck_nennt_die_form_und_keinen_befehl(tmp_path, caplog):
+    d, _ = dienst(tmp_path, Ja())
+    with caplog.at_level(logging.INFO):
+        d.ausfuehren(["snapshot"], "   ")
+    assert caplog.records[0].getMessage().endswith("Ausgang nicht_erlaubt, gescheitert an: Form")
+
+
+def test_log_ohne_ablehnung_der_pruefung_bleibt_wie_bisher(tmp_path, caplog):
+    d, _ = dienst(tmp_path, Ja())
+    with caplog.at_level(logging.INFO):
+        d.ausfuehren(["goto https://example.org", "get title"], "z")
+        d.ausfuehren(["goto https://nachinnen.example/"], "z")              # Adresse im eigenen Netz, kein Befehlswort
+    assert [r.getMessage().split("Ausgang ", 1)[1] for r in caplog.records] == ["erlaubt", "nicht_erlaubt"]
