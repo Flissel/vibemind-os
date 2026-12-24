@@ -7,6 +7,9 @@ Je Befehl ein Faden. ``beginne`` und ``halte_an`` nehmen nur kurz die Sperre; un
 ``fertig`` gewartet. Ein neuer Befehl löst alle früheren ab: Wer noch nicht gestartet hat, startet nicht mehr; wer auf
 sein Fenster wartet, hört damit auf, und sein Programm geht trotzdem auf.
 
+Lässt sich eine Aufgabe nicht schließen, nimmt das Buch bis zu zehn Minuten lang keine neue an. Darum merkt die Spur sie
+sich und holt es vor dem nächsten Befehl nach.
+
 Der gesprochene Satz kommt hier nie an. Im Log steht nur ein Code oder der Name der Ausnahme, denn in ihrem Text kann
 ein Pfad stehen.
 """
@@ -90,6 +93,7 @@ class SchnelleSpur:
         self._lage = threading.Condition()          # die Sperre; meldet, wenn sich an einem Lauf etwas ändert
         self._laeufe: list[_Lauf] = []
         self._faeden: set[threading.Thread] = set()     # auch die, die gerade noch ``fertig`` rufen
+        self._offen: dict[str, _Ende] = {}      # Aufgaben, die sich nicht schließen ließen, nach ihrer Kennung
         self._zu = False
 
     def beginne(self, befehl: Befehl, fertig: Callable[[Ausgang], None]) -> None:
@@ -119,6 +123,17 @@ class SchnelleSpur:
             self._beende_laeufe("abgebrochen")
             return bool(self._laeufe)
 
+    def loese_ab(self) -> bool:
+        """Löst ab, was läuft, und wartet höchstens ``ABLOESEN_S`` auf dessen Ende. Nicht aus ``fertig`` rufen.
+
+        ``True``: Von hier ist im Buch nichts mehr offen, ein anderer kann dort beginnen.
+        """
+        with self._lage:
+            self._beende_laeufe("abgeloest")
+            if not self._lage.wait_for(lambda: not self._laeufe, ABLOESEN_S):
+                return False
+        return self._hole_nach()
+
     def schliessen(self, sekunden: float) -> None:
         """Hält an und wartet höchstens so lange, bis alles gebucht und gemeldet ist."""
         with self._lage:
@@ -135,6 +150,17 @@ class SchnelleSpur:
             lauf.grund = lauf.grund or grund
         self._lage.notify_all()
 
+    def _hole_nach(self) -> bool:
+        """Schließt, was offen geblieben ist, mit je einem Versuch. ``True``, wenn nichts mehr offen ist."""
+        with self._lage:
+            offen = dict(self._offen)
+        for kennung, ende in offen.items():
+            if _schliesse_aufgabe(kennung, ende, versuche=1):
+                with self._lage:
+                    self._offen.pop(kennung, None)
+        with self._lage:
+            return not self._offen
+
     # --- Im Faden des Befehls ---------------------------------------------------------------
 
     def _fuehre(self, lauf: _Lauf) -> None:
@@ -147,7 +173,7 @@ class SchnelleSpur:
             LOG.warning("Schnelle Spur gescheitert (%s)", _code(fehler))
         finally:
             with self._lage:
-                lauf.vorbei = True
+                lauf.vorbei = True      # erst jetzt, denn wer darauf wartet, will ins Buch
                 self._laeufe.remove(lauf)
                 self._lage.notify_all()
             try:
@@ -169,12 +195,19 @@ class SchnelleSpur:
                 return _aufgehoert(lauf.grund)
         if not frei:
             return Ausgang("belegt", "hinweis", _BELEGT)
+        nachgeholt = self._hole_nach()
+        if lauf.grund is not None:
+            return _aufgehoert(lauf.grund)
+        if not nachgeholt:              # „belegt“ wäre falsch: Es läuft nichts, was sich anhalten ließe
+            return _gescheitert(befehl, _BUCH)
         try:
             kennung = aufgaben.beginnen(f"Sprache: {_vorhaben(befehl)}", trocken=self._trocken)["id"]
         except Exception as fehler:
             return _nicht_gestartet(lauf, fehler)
         ende = self._schritt(lauf, kennung)
-        _schliesse("Aufgabe", lambda: aufgaben.beenden(kennung, zustand=ende.zustand, ergebnis=ende.text))
+        if not _schliesse_aufgabe(kennung, ende):
+            with self._lage:
+                self._offen[kennung] = ende
         return ende.ausgang
 
     def _schritt(self, lauf: _Lauf, kennung: str) -> _Ende:
@@ -211,7 +244,7 @@ class SchnelleSpur:
         except app_start.AppFehler as fehler:
             grund = _APP_GRUENDE.get(_code(fehler), _UNERWARTET)
         except OSError:
-            grund = _WINDOWS
+            grund = _WINDOWS if befehl.modus == "oeffnen" else _UNERWARTET
         except Exception as fehler:
             LOG.warning("Start gescheitert (%s)", _code(fehler))
             grund = _UNERWARTET
@@ -226,7 +259,8 @@ class SchnelleSpur:
             return _Ende(Ausgang("gescheitert", "fehler", f"{name} ist offen, kam aber nicht nach vorn."), echt=True)
         if getan not in ("vorgeholt", "gestartet"):
             raise ValueError("unbekanntes Ergebnis")
-        # Nur nach einem Start wurde gewartet. Ein unlesbares Buch beendet das Warten, angehalten hat aber niemand.
+        # Nur nach einem Start wurde gewartet. Auch ein unlesbares Buch und eine abgelaufene Aufgabe beenden das Warten;
+        # angehalten hat dann niemand.
         grund = _spricht_dagegen(lauf, kennung) if getan == "gestartet" else None
         darueber = _VERDECKT if ergebnis.get("verdeckt_von") else ""
         if grund in ("abgebrochen", "abgeloest"):
@@ -286,31 +320,39 @@ def _nicht_gestartet(lauf: _Lauf, fehler: Exception) -> Ausgang:
 
 
 def _spricht_dagegen(lauf: _Lauf, kennung: str) -> str | None:
-    """Warum das Warten auf das Fenster enden muss: ``abgebrochen``, ``abgeloest``, ``unlesbar`` oder ``None``."""
+    """Warum das Warten auf das Fenster enden muss: ``abgebrochen``, ``abgeloest``, ``buch`` oder ``None``."""
     if lauf.grund is None:
         try:
             aufgaben.noch_erlaubt(kennung)
         except Exception as fehler:
-            return lauf.grund or ("abgebrochen" if _code(fehler) in ("not_aus", "aufgabe_beendet") else "unlesbar")
+            # Abgelaufen ist sie nach einem Ruhezustand. Das Buch sagt es nur im Text.
+            angehalten = (_code(fehler) in ("not_aus", "aufgabe_beendet")
+                          and str(fehler) != "aufgabe_beendet: Zustand ist abgelaufen")
+            return lauf.grund or ("abgebrochen" if angehalten else "buch")
     return lauf.grund
 
 
-def _schliesse(was: str, tun: Callable[[], object]) -> None:
-    """Mehrere Versuche, solange jemand die Datei hält. Wirft nie: Der Ausgang steht schon fest.
+def _schliesse_aufgabe(kennung: str, ende: _Ende, *, versuche: int = SCHLIESSEN_VERSUCHE) -> bool:
+    return _schliesse("Aufgabe", lambda: aufgaben.beenden(kennung, zustand=ende.zustand, ergebnis=ende.text), versuche)
 
-    Bliebe die Aufgabe offen, nähme das Buch bis zu zehn Minuten lang keine neue an.
+
+def _schliesse(was: str, tun: Callable[[], object], versuche: int = SCHLIESSEN_VERSUCHE) -> bool:
+    """Mehrere Versuche, solange jemand die Datei hält. ``True``, wenn danach nichts mehr offen ist.
+
+    Wirft nie: Der Ausgang steht schon fest.
     """
     code = ""
-    for versuch in range(SCHLIESSEN_VERSUCHE):
+    for versuch in range(versuche):
         if versuch:
             time.sleep(SCHLIESSEN_TAKT_S)
         try:
             tun()
-            return
+            return True
         except Exception as fehler:
             code = _code(fehler)
-            if code == "aufgabe_beendet":       # von außen beendet: Dessen Eintrag gilt
-                return
+            if code in ("aufgabe_beendet", "aufgabe_unbekannt"):    # beendet, dann gilt dessen Eintrag, oder gelöscht
+                return True
             if isinstance(fehler, aufgaben.AufgabenFehler) and code != "aufgabenbuch_unlesbar":
                 break                           # das ändert auch ein weiterer Versuch nicht
     LOG.warning("%s nicht geschlossen (%s)", was, code)
+    return False

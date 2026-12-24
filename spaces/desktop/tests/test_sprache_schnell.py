@@ -205,6 +205,7 @@ def test_gelungen(baue, rufe, buch, befehl, ergebnis, code, text, im_schritt):
     (WORD, AppFehler(GEHEIM), UNERWARTET),
     (WORD, FileNotFoundError(2, GEHEIM, f"C:\\{GEHEIM}\\winword.exe"),
      "Word ließ sich nicht öffnen: Windows hat das Programm nicht gestartet."),
+    (WORD_VOR, OSError(GEHEIM), "Word ließ sich nicht nach vorn holen: Es gab einen unerwarteten Fehler."),
     (WORD, ValueError(GEHEIM), UNERWARTET),
     (WORD, {"getan": GEHEIM}, UNERWARTET),
     (WORD, None, UNERWARTET),
@@ -285,6 +286,16 @@ def test_beendet_jemand_die_aufgabe_endet_das_warten_und_sein_eintrag_bleibt(bau
     assert rufe.warte().code == "abgebrochen"
     assert [(a["zustand"], a["ergebnis"]) for a in eintraege(buch)] == [("abgebrochen", "Von außen beendet.")]
     assert caplog.records == []
+
+
+def test_laeuft_die_aufgabe_beim_warten_ab_hat_niemand_angehalten(baue, rufe, buch, monkeypatch):
+    """So nach einem Ruhezustand: Der Rechner wacht auf, und die zehn Minuten sind um."""
+    def verschlafen():
+        monkeypatch.setattr(aufgaben, "_jetzt", lambda: time.time() + aufgaben.LAUFZEIT_SEKUNDEN + 1)
+
+    baue(Starter(warten=("word",), waehrend=verschlafen)).beginne(WORD, rufe.fuer("a"))
+    assert rufe.warte().code == "gestartet_ohne_fenster"
+    assert [a["zustand"] for a in eintraege(buch)] == ["abgelaufen"]
 
 
 # --- Anhalten -----------------------------------------------------------------------------
@@ -410,6 +421,34 @@ def test_anhalten_trifft_auch_den_der_auf_seinen_vorgaenger_wartet(baue, rufe, m
     assert rufe.warte("a").code == "abgeloest"          # der erste Grund gilt
 
 
+def test_loese_ab_wartet_bis_die_aufgabe_geschlossen_ist(baue, rufe, buch):
+    starter = Starter(warten=("word",))
+    spur = baue(starter)
+    spur.beginne(WORD, rufe.fuer("a"))
+    bis(lambda: starter.rufe, "Start")
+    assert spur.loese_ab() and not spur.laeuft()
+    assert [a["zustand"] for a in eintraege(buch)] == ["fertig"]        # schon jetzt, nicht erst mit ``fertig``
+    assert rufe.warte().code == "abgeloest"
+    spur.beginne(EXCEL, rufe.fuer("b"))
+    assert rufe.warte("b").code == "geoeffnet"
+
+
+def test_loese_ab_ohne_lauf_fasst_das_buch_nicht_an(baue, buch, monkeypatch):
+    monkeypatch.setattr(modul, "aufgaben", None)
+    assert baue(Starter()).loese_ab() and not buch.exists()
+
+
+def test_loese_ab_wartet_nicht_laenger_als_vorgesehen(baue, rufe, monkeypatch):
+    monkeypatch.setattr(modul, "ABLOESEN_S", 0.05)
+    starter = HaengtImStart(baue.tor())
+    spur = baue(starter)
+    spur.beginne(WORD, rufe.fuer("a"))
+    bis(lambda: starter.gestartet, "Start")
+    assert not spur.loese_ab() and spur.laeuft()
+    starter.weiter.set()
+    assert rufe.warte().code == "abgeloest" and spur.loese_ab()
+
+
 # --- Das Buch hakt ------------------------------------------------------------------------
 
 
@@ -452,6 +491,100 @@ def test_ein_kurz_gesperrtes_buch_wird_doch_geschlossen(baue, rufe, buch, monkey
     assert rufe.warte().code == "vorgeholt" and caplog.records == [] and ohne_pause == [0.2] * 4
     (aufgabe,) = eintraege(buch)
     assert aufgabe["zustand"] == "fertig" and aufgabe["schritte"][0]["ok"] is True
+
+
+class Riegel:
+    """Solange er ``zu`` ist, lässt sich im Aufgabenbuch nichts schreiben."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.zu, self.versuche, self._schreiben = False, 0, aufgaben._schreiben
+        monkeypatch.setattr(aufgaben, "_schreiben", self._schreibe)
+
+    def _schreibe(self, pfad, aufgabe) -> None:
+        if self.zu:
+            self.versuche += 1
+            raise PermissionError(13, GEHEIM, str(pfad))
+        self._schreiben(pfad, aufgabe)
+
+    def schliessen(self) -> None:
+        self.zu = True
+
+
+@pytest.fixture
+def offen_geblieben(baue, rufe, buch, monkeypatch, ohne_pause):
+    """Word ist gestartet, aber seine Aufgabe ließ sich nicht schließen. Der Riegel ist noch zu."""
+    riegel = Riegel(monkeypatch)
+    spur = baue(Starter(waehrend=riegel.schliessen))
+    spur.beginne(WORD, rufe.fuer("a"))
+    assert rufe.warte().code == "geoeffnet" and [a["zustand"] for a in eintraege(buch)] == ["laeuft"]
+    ohne_pause.clear()
+    riegel.versuche = 0
+    spur._starten.waehrend = lambda: None
+    return spur, riegel
+
+
+def test_der_naechste_befehl_schliesst_eine_offen_gebliebene_aufgabe(offen_geblieben, rufe, buch):
+    spur, riegel = offen_geblieben
+    riegel.zu = False
+    spur.beginne(EXCEL, rufe.fuer("b"))
+    assert rufe.warte("b").code == "geoeffnet"
+    assert [(a["zustand"], a["ergebnis"]) for a in eintraege(buch)] == [
+        ("fertig", "Word ist offen."), ("fertig", "Excel ist offen.")]
+
+
+def test_geht_es_wieder_nicht_liegt_es_am_buch_und_nicht_an_einer_anderen_aufgabe(offen_geblieben, rufe, caplog,
+                                                                                 ohne_pause):
+    spur, riegel = offen_geblieben
+    spur.beginne(EXCEL, rufe.fuer("b"))
+    assert rufe.warte("b") == Ausgang("gescheitert", "fehler", BUCH_KAPUTT.replace("Word", "Excel"), None)
+    assert not spur.loese_ab() and not spur.laeuft()
+    assert riegel.versuche == 2 and ohne_pause == []        # je Anlass nur einer
+    assert spur._starten.rufe == [("word", "oeffnen")] and GEHEIM not in caplog.text
+    riegel.zu = False
+    spur.beginne(EXCEL, rufe.fuer("c"))
+    assert rufe.warte("c").code == "geoeffnet"
+
+
+def test_loese_ab_schliesst_eine_offen_gebliebene_aufgabe(offen_geblieben, buch, monkeypatch):
+    spur, riegel = offen_geblieben
+    riegel.zu = False
+    assert spur.loese_ab()
+    assert [(a["zustand"], a["ergebnis"]) for a in eintraege(buch)] == [("fertig", "Word ist offen.")]
+    monkeypatch.setattr(modul, "aufgaben", None)
+    assert spur.loese_ab()                                  # vergessen: kein Griff ins Buch mehr
+
+
+@pytest.mark.parametrize("wie", ["beendet", "geloescht"])
+def test_hat_sich_die_offene_aufgabe_erledigt_geht_es_weiter(offen_geblieben, rufe, buch, wie):
+    spur, riegel = offen_geblieben
+    riegel.zu = False
+    davor = ["Von außen beendet."] if wie == "beendet" else []
+    if davor:
+        aufgaben.beenden(aufgaben.letzte()["id"], zustand="abgebrochen", ergebnis="Von außen beendet.")
+    else:
+        (buch / f"{aufgaben.letzte()['id']}.json").unlink()
+    spur.beginne(EXCEL, rufe.fuer("b"))
+    assert rufe.warte("b").code == "geoeffnet" and spur.loese_ab()
+    assert [a["ergebnis"] for a in eintraege(buch)] == davor + ["Excel ist offen."]
+
+
+def test_beim_nachholen_bleibt_die_spur_frei_und_ein_halt_gilt(offen_geblieben, baue, rufe, monkeypatch):
+    """Das Buch hängt beim Nachholen. Unter der Sperre dürfte das nicht geschehen: ``halte_an`` käme nicht zurück."""
+    spur, riegel = offen_geblieben
+    da, weiter, beenden = threading.Event(), baue.tor(), aufgaben.beenden
+
+    def haengt(*args, **kwargs):
+        da.set()
+        assert weiter.wait(10)
+        return beenden(*args, **kwargs)
+
+    riegel.zu = False
+    monkeypatch.setattr(aufgaben, "beenden", haengt)
+    spur.beginne(EXCEL, rufe.fuer("b"))
+    assert da.wait(5) and spur.halte_an()
+    weiter.set()
+    assert rufe.warte("b") == Ausgang("abgebrochen", "hinweis", "Angehalten.", None)
+    assert spur._starten.rufe == [("word", "oeffnen")]
 
 
 @pytest.mark.parametrize("fehler", [PermissionError(13, GEHEIM), ValueError(GEHEIM)], ids=["gesperrt", "unerwartet"])
