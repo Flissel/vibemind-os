@@ -777,7 +777,38 @@ class OhneProgrammTests(Aufbau):
 
     # ── aktives Fenster ─────────────────────────────────────────────────────
 
-    def test_kein_lesen_am_aktiven_fenster_und_kein_hinsehen(self) -> None:
+    def ohne_inhalt(self, liste: list) -> dict:
+        return {"gesperrt": False, "programm_unbekannt": True, "fenster": "", "programm": "", "elemente": [],
+                "elemente_gekuerzt": False, "sichtbare_fenster": liste}
+
+    def test_die_elemente_kommen_ohne_jeden_inhalt_und_zaehlen_nicht_als_hinsehen(self) -> None:
+        # Kein Fehler: Das Gehirn muss weiterlaufen koennen, um das Zielprogramm nach vorn zu holen.
+        self.dienst_titel = "Mein Fenstertitel"
+        self.elemente = [{"name": "Mein Elementname", "control_type": "ButtonControl",
+                          "bounds": {"left": 0, "top": 0, "width": 20, "height": 20}}]
+        self.ersetzen(self.server.blick, "sichtbare_fenster", lambda: [self.fenster(ANDERES, "Rechner", "rechner")])
+        kennung = self.server.call_tool("desktop_task_start", {"task": "Probe"})["id"]
+        for vorn in self.namenlos():
+            with self.subTest(vorn=vorn):
+                self.vorn = vorn
+                self.assertEqual(self.server.call_tool("desktop_elements", {}), self.ohne_inhalt(
+                    [{"gesperrt": False, "programm": "rechner", "titel": "Rechner"}]))
+                self.assertIs(self.buch(kennung)["blick"], False)
+                with self.assertRaisesRegex(self.server.ToolError, "^nicht_hingesehen"):
+                    self.schritt(kennung, MAUS[0])
+        self.assertEqual((self.posts, self.buch(kennung)["schritte"]), ([], []))
+        self.vorn = self.fenster()
+        bekannt = self.server.call_tool("desktop_elements", {})
+        self.assertEqual((bekannt["fenster"], len(bekannt["elemente"])), ("Mein Fenstertitel", 1))
+        self.assertNotIn("programm_unbekannt", bekannt)
+        self.assertIs(self.buch(kennung)["blick"], True)
+
+    def test_liefert_der_dienst_keine_elemente_bleibt_es_ein_fehler(self) -> None:
+        self.vorn = self.fenster(programm="")
+        with mock.patch.object(self.server, "_http", lambda *a, **k: {"success": False}):
+            self.assertTrue(self.lesen("desktop_elements").startswith("dienst_fehler: "))
+
+    def test_kein_text_kein_foto_keine_suche_und_kein_hinsehen(self) -> None:
         self.dienst_titel = "Mein Fenstertitel"
         self.ersetzen(self.server.blick, "sichtbare_fenster", lambda: [self.fenster()])   # die Liste allein ist frei
         kennung = self.aufgabe()
@@ -785,7 +816,7 @@ class OhneProgrammTests(Aufbau):
         self.posts.clear()
         for vorn in self.namenlos():
             self.vorn = vorn
-            for werkzeug in ("desktop_elements", "desktop_screen_read", "desktop_find", "desktop_screenshot"):
+            for werkzeug in ("desktop_screen_read", "desktop_find", "desktop_screenshot"):
                 with self.subTest(werkzeug, vorn=vorn):
                     self.assertTrue(self.lesen(werkzeug).startswith(self.UNPRUEFBAR))
         self.vorn = self.fenster()
@@ -798,8 +829,8 @@ class OhneProgrammTests(Aufbau):
         for vorn in (self.fenster(), None):
             self.vorn = vorn
             with mock.patch.object(self.server.blick, "programm_aus_pid", lambda pid: ""):
-                self.assertTrue(self.lesen("desktop_elements").startswith(self.UNPRUEFBAR))
-            self.assertIs(self.server.call_tool("desktop_elements", {})["gesperrt"], False)
+                self.assertEqual(self.server.call_tool("desktop_elements", {}), self.ohne_inhalt([]))
+            self.assertEqual(self.server.call_tool("desktop_elements", {})["fenster"], "Notizen")
 
     def test_kein_schritt_und_die_aufgabe_laeuft_weiter(self) -> None:
         for angaben in TASTATUR + MAUS:

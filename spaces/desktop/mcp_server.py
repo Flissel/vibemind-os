@@ -251,6 +251,10 @@ class ToolError(Exception):
     """Fehler, dessen Text an den Aufrufer zurück darf."""
 
 
+class ProgrammUnbekannt(ToolError):
+    """Windows nennt das Programm des aktiven Fensters nicht; gesperrt ist es nach Titel und Elementen nicht."""
+
+
 def _basis(env: Mapping[str, str]) -> str:
     url = env.get("DESKTOP_AUTOMATION_URL", "").strip() or DEFAULT_URL
     teile = urllib.parse.urlsplit(url)
@@ -389,7 +393,8 @@ def _fenster_pruefen() -> tuple[Optional[dict[str, Any]], Optional[dict[str, str
 
     Geprueft werden bis zu 200 Elemente (ein Kennwortfeld steht oft erst weit
     hinten). Ist das Fenster schon am Programm oder Titel gesperrt, wird der Dienst nicht gefragt.
-    Wirft ToolError, wenn der Dienst die Elemente nicht liefert oder das Programm des Fensters nicht bekannt ist.
+    Wirft ToolError, wenn der Dienst die Elemente nicht liefert, und ``ProgrammUnbekannt``, wenn Windows das
+    Programm des Fensters nicht nennt.
     """
     vorn = blick.vordergrund()
     if vorn is not None and blick.gesperrt(vorn.get("programm"), vorn.get("titel")):
@@ -411,7 +416,7 @@ def _fenster_pruefen() -> tuple[Optional[dict[str, Any]], Optional[dict[str, str
     if blick.gesperrt(programm, titel, alle):
         return None, {"grund": "inhalt", "programm": blick.programm_kurz(programm)}
     if _ohne_programm(programm):
-        raise ToolError("fenster_nicht_pruefbar: Windows nennt das Programm des aktiven Fensters nicht")
+        raise ProgrammUnbekannt("fenster_nicht_pruefbar: Windows nennt das Programm des aktiven Fensters nicht")
     # hwnd des Fensters, das der Dienst gelesen und das die Sperrliste geprueft hat (fuer die Pruefung,
     # ob ein Klick wirklich dieses Fenster trifft). None, wenn weder Dienst noch Windows es nennen.
     hwnd = fenster.get("hwnd") if isinstance(fenster.get("hwnd"), int) and not isinstance(fenster.get("hwnd"), bool) else None
@@ -464,8 +469,15 @@ def _elements() -> dict[str, Any]:
     Dieselbe Sperrliste wie ``desktop_blick``: Ein gesperrtes aktives Fenster liefert nur
     ``gesperrt`` und den Grund, keine Elemente und keinen Titel. Geprueft werden bis zu 200 Elemente (ein
     Kennwortfeld steht oft erst weit hinten), hinaus gehen hoechstens ``MAX_ELEMENTE``.
+
+    Nennt Windows das Programm nicht, kommt die Antwort ohne Titel und Elemente, mit ``programm_unbekannt``, und
+    zaehlt nicht als Hinsehen. Kein Fehler: Das Gehirn holt dann noch das Zielprogramm nach vorn.
     """
-    aktiv, sperre = _fenster_pruefen()
+    try:
+        aktiv, sperre = _fenster_pruefen()
+    except ProgrammUnbekannt:
+        return {"gesperrt": False, "programm_unbekannt": True, "fenster": "", "programm": "", "elemente": [],
+                "elemente_gekuerzt": False, "sichtbare_fenster": _sichtbare_fenster()[0]}
     if aktiv is None:
         return {"gesperrt": True, "sperre": sperre, "fenster": "", "programm": "", "elemente": [], "sichtbare_fenster": []}
     titel, programm, alle = aktiv["titel"], aktiv["programm"], aktiv["alle"]
@@ -1326,8 +1338,9 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
             else:
                 _nur(arguments, set())
                 ergebnis = _screen_read() if name == "desktop_screen_read" else _elements()
-                gesehen = ergebnis.get("gesperrt") is not True
-            # Nur ein gelungener Blick zählt. Ein gesperrtes Lesen hat nichts gesehen: Danach darf
+                gesehen = ergebnis.get("gesperrt") is not True and "programm_unbekannt" not in ergebnis
+            # Nur ein gelungener Blick zählt. Ein gesperrtes Lesen hat nichts gesehen, ebenso eines, bei dem
+            # Windows das Programm nicht nennt (die Antwort kommt dann ohne Inhalt): Danach darf
             # kein Schritt folgen, als wäre der Bildschirm geprüft worden. Eine Suche hat nur etwas
             # gesehen, wenn sie auf dem Bildschirm etwas gefunden hat.
             if gesehen:
