@@ -415,6 +415,13 @@ def test_ohne_schnelle_spur_kein_hinweis(monkeypatch, zusammenbau, schnell, hinw
     assert angegeben == [hinweis]
 
 
+@pytest.mark.parametrize("geraet", ["prozessor", "automatisch"])
+def test_der_erkenner_bekommt_das_eingestellte_geraet(zusammenbau, geraet):
+    _, _, teile = zusammenbau
+    teile.append(dienst._bauen(angaben(geraet=geraet)))
+    assert teile[-1].erkenner._geraet == geraet
+
+
 # --- Fenster und Tasten ---------------------------------------------------------------------
 
 TASTE, ESC = 0xA3, 0x1B

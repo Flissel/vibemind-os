@@ -52,8 +52,8 @@ def erkenner(monkeypatch):
         ergebnis: object = Erkannt(SATZ, "de", -0.21, 0.02)
         toene: list = []
 
-        def __init__(self, modell, *, sprache):
-            assert (modell, sprache) == ("small", "de")
+        def __init__(self, modell, *, sprache, geraet):
+            assert (modell, sprache, geraet) == ("small", "de", "prozessor")
 
         def erkenne(self, ton):
             self.toene.append(ton)

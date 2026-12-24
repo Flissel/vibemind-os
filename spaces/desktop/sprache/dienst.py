@@ -223,7 +223,7 @@ def _bauen(einstellungen: Einstellungen) -> _Teile:
     an = einstellungen.mikrofon
     mit_spur = einstellungen.schnell != AUS
     erkenner = WhisperErkenner(einstellungen.modell, sprache=einstellungen.sprache,
-                               hinweis=HINWEIS if mit_spur else None)
+                               hinweis=HINWEIS if mit_spur else None, geraet=einstellungen.geraet)
     anzeige = FensterAnzeige() if an else StilleAnzeige()
     protokoll = Protokoll(einstellungen.protokoll) if einstellungen.protokoll is not None else None
     ablauf = Ablauf(erkenner=erkenner, mikrofon=SounddeviceMikrofon() if an else KeinMikrofon(),

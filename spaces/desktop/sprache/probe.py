@@ -105,7 +105,8 @@ def _erkennen(pfad: str, einstellungen: Einstellungen) -> Erkannt:
     ton = wav_lesen(pfad)
     beginn = time.perf_counter()
     try:
-        erkannt = WhisperErkenner(einstellungen.modell, sprache=einstellungen.sprache).erkenne(ton)
+        erkannt = WhisperErkenner(einstellungen.modell, sprache=einstellungen.sprache,
+                                  geraet=einstellungen.geraet).erkenne(ton)
     except ErkennerFehler:
         raise
     except Exception as fehler:

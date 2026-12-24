@@ -22,6 +22,7 @@ SPRACHEN = ("de", "en", "fr", "es", "it", "pt", "nl", "pl", "tr", "ru", "uk", "a
 RATEN = "raten"
 AUS = "aus"
 SCHNELL = (AUS, "trocken", "an")
+PROZESSOR, GRAFIKKARTE, AUTOMATISCH = GERAETE = ("prozessor", "grafikkarte", "automatisch")
 TASTEN = {"strg_rechts": 0xA3, "pause": 0x13, "f8": 0x77, "f9": 0x78}    # virtuelle Tastencodes von Windows
 FREMDE_PORTS = (8765, 8766)              # dort laufen andere Dienste
 SCHLUESSEL_MINDESTLAENGE = 32            # wie im Brain: Ein kürzerer gilt dort nicht
@@ -46,6 +47,7 @@ class Einstellungen:
     sprache: str | None         # bevorzugt, wenn die gesprochene nicht klar ist; None: immer raten
     protokoll: Path | None      # Zeiten und Ausgang je Satz; None: aus
     schnell: str                # einer aus SCHNELL: ob der Dienst klare Befehle selbst ausführt
+    geraet: str = PROZESSOR     # einer aus GERAETE: wo die Spracherkennung rechnet
 
 
 def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
@@ -69,6 +71,7 @@ def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
         sprache=_sprache(wert("SPRACHE", "de")),
         protokoll=_protokoll(wert("PROTOKOLL"), (u.get("LOCALAPPDATA") or "").strip()),
         schnell=_schnell(wert("SCHNELL", AUS)),
+        geraet=_geraet(wert("GERAET", PROZESSOR)),
     )
 
 
@@ -127,6 +130,12 @@ def _protokoll(text: str, daten: str) -> Path | None:
 def _schnell(text: str) -> str:
     if text not in SCHNELL:
         raise EinstellungsFehler(f"VIBEMIND_SPRACHE_SCHNELL: erlaubt sind {', '.join(SCHNELL)}.")
+    return text
+
+
+def _geraet(text: str) -> str:
+    if text not in GERAETE:
+        raise EinstellungsFehler(f"VIBEMIND_SPRACHE_GERAET: erlaubt sind {', '.join(GERAETE)}.")
     return text
 
 

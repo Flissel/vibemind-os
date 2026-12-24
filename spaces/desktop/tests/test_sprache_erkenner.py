@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from spaces.desktop.sprache.erkenner import Erkannt, ErkennerFehler, WhisperErkenner, unsinn
+from spaces.desktop.sprache.erkenner import FAEDEN, Erkannt, ErkennerFehler, WhisperErkenner, unsinn
 
 WURZEL = Path(__file__).resolve().parents[3]
 TON = np.zeros(16000, dtype=np.float32)
@@ -56,7 +56,7 @@ def test_laedt_erst_beim_ersten_gebrauch_und_nur_vom_eigenen_rechner():
     erkenner.erkenne(TON)
     erkenner.erkenne(TON)
     assert erkenner.stand() == "geladen"
-    assert modell.geladen == [(("small",), {"device": "cpu", "compute_type": "int8", "local_files_only": True})]
+    assert modell.geladen == [(("small",), {"device": "cpu", "compute_type": "int8", "local_files_only": True, "cpu_threads": FAEDEN})]
     assert modell.geladen[0][1]["local_files_only"] is True
 
 
@@ -306,7 +306,7 @@ def test_eigene_fabrik_laedt_das_paket_nur_oertlich(paket):
     assert WhisperErkenner("small").erkenne(TON).text == "Hallo"
     assert paket.gesucht == [("small", {"local_files_only": True})]
     assert paket.modell.geladen == [
-        (("small",), {"device": "cpu", "compute_type": "int8", "local_files_only": True})]
+        (("small",), {"device": "cpu", "compute_type": "int8", "local_files_only": True, "cpu_threads": FAEDEN})]
 
 
 @pytest.mark.parametrize("als_ordner", [False, True])
