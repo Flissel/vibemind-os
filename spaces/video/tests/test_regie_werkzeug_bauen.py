@@ -35,6 +35,7 @@ from spaces.video.regie.werkzeuge.bauen import (Angehalten, alle_bauen, medien_h
                                                 video_zusammenfuegen, warten, werkbank_frei)
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler, sperre
+from spaces.video.regie.werkzeuge.person import Personen
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren, skill_stil
 from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, bis_bauen, einschub, lauf_anlegen,
@@ -1049,7 +1050,8 @@ def test_echte_bauteile_ohne_aufruf(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Tageszaehler, "stand", verboten)
     teile = vars(Bauteile.echt())
     assert isinstance(teile["quellen"], medien.Quellen)
-    assert all(callable(teil) for name, teil in teile.items() if name not in ("zaehler", "quellen"))
+    assert isinstance(teile["personen"], Personen)
+    assert all(callable(teil) for name, teil in teile.items() if name not in ("zaehler", "quellen", "personen"))
 
 
 @pytest.mark.parametrize(("clip_s", "dauer_s", "faktor"), [(5, 6, "1.2000"), (5, 9, "1.4000"), (5, 4, "1.0000")])
