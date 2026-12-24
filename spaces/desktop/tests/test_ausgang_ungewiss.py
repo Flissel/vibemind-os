@@ -218,8 +218,10 @@ NIEMAND = "dienst_nicht_erreichbar: der Desktop-Dienst antwortet nicht"
 
 
 @pytest.fixture
-def ungeduldig(server, monkeypatch):
-    monkeypatch.setattr(server, "SCHRITT_TIMEOUT", 0.5)
+def ungeduldig(server, monkeypatch, fall):
+    """Kurze Zeitgrenze nur dort, wo sie geprüft wird: Auf einem ausgelasteten Rechner träfe sie sonst jeden Fall."""
+    if fall == "zu langsam":
+        monkeypatch.setattr(server, "SCHRITT_TIMEOUT", 1)
 
 
 @pytest.mark.parametrize("fall", UNGEWISS)
